@@ -583,7 +583,7 @@ class TestLunchParamsValidation:
 
 # --- C1a: 시나리오-우선 트리거 해석 (entry_strategy 2차 라벨 + scenario_entry 좌표 = 집행 SSOT) ---
 #
-# design_C1.md §C1a 분기표 전수 + 시나리오-less 파리티 + chase-demote/lunch 시나리오 경로 발동.
+# flow_V2/entry/design_C1.md §C1a 분기표 전수 + 시나리오-less 파리티 + chase-demote/lunch 시나리오 경로 발동.
 
 
 def _scen_cand(

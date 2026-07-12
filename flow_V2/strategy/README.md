@@ -1,6 +1,6 @@
-# trade/strategy — 엔진·전략 카탈로그 (작동원리 한눈에 보기)
+# strategy 계층 — 엔진·전략 카탈로그 (작동원리 한눈에 보기)
 
-> **이 파일 = "각 엔진이 어떤 원리로 작동하나"의 단일 SSOT.** 아키텍처·역할은 [DESIGN.md](DESIGN.md),
+> **이 파일 = "각 엔진이 어떤 원리로 작동하나"의 단일 SSOT.** 아키텍처·역할은 [DESIGN.md](../../trade/strategy/DESIGN.md),
 > 여기는 **개별 엔진/전략의 원리**. 코드에 흩어진 docstring을 한 장으로 통합했다(원리 원문 = 각 행의 `file:line`).
 > 갱신 규칙: 엔진/전략을 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
 
@@ -30,7 +30,7 @@
 
 ---
 
-## 1. 스캔 전략 (검색식 10종) — [screeners.py](ranking/screeners.py)
+## 1. 스캔 전략 (검색식 10종) — [screeners.py](../../trade/strategy/ranking/screeners.py)
 
 > 검색식 = 탐지 엔진 태그를 **AND-조합**해 이름 붙인 cohort. 전부 **측정축(family={}·trade-inert)** — 랭킹/진입에
 > 직접 가중하지 않고 forward edge를 측정한 뒤 승격한다(원칙 G measure-then-weight). 판정 = 순수 함수(부수효과 0).
@@ -54,7 +54,7 @@ overnight 문헌. **prior는 shadow forward로 조정**(값 자체 미검증 다
 
 ---
 
-## 2. 탐지 엔진 (57종) — [engine_registry.py](engine_registry.py)
+## 2. 탐지 엔진 (57종) — [engine_registry.py](../../trade/strategy/engine_registry.py)
 
 > 엔진 = 후보에 **태그(vote)를 찍는 감지기**. 역할(role)로 구분: **INFRA** 1 · **COHORT_AXIS**(분류축) 4 ·
 > **CONTEXT**(맥락·레벨 생산·vote-only) 29 · **ENTRY_SETUP**(진입권한 playbook 부여) 23 = 57. 검색식(§1)이
@@ -125,7 +125,7 @@ overnight 문헌. **prior는 shadow forward로 조정**(값 자체 미검증 다
 
 ---
 
-## 3. 진입 전략 (playbook 10종) — [strategy_spec.py](strategy_spec.py)
+## 3. 진입 전략 (playbook 10종) — [strategy_spec.py](../../trade/strategy/strategy_spec.py)
 
 > 진입 전략 = "어떻게 들어가고 관리하나". 각 playbook은 **아키타입**(돌파/눌림/리클레임)·**thesis**(논지)·
 > **트리거**(진입 레벨)·**손절 소스**·**관리 파라미터**(익절 R·비율·트레일)를 갖는다. 단타(intraday)는 15:19 EOD 청산.
@@ -183,9 +183,9 @@ overnight 문헌. **prior는 shadow forward로 조정**(값 자체 미검증 다
 ## 부록 — 코드 SSOT 지도
 | 층 | 파일 | 역할 |
 |---|---|---|
-| 스캔 전략(검색식) | [ranking/screeners.py](ranking/screeners.py) | 검색식 정의·판정 함수 |
-| 탐지 엔진 | [engine_registry.py](engine_registry.py) | 57 엔진 카탈로그(역할·패턴·부여 playbook) |
-| 진입 전략(playbook) | [strategy_spec.py](strategy_spec.py) | 아키타입·thesis·트리거·손절·관리 |
-| 진입 라벨·매트릭스 | [labels.py](labels.py) · [matrix.py](matrix.py) | 2차 라벨 도메인·스캔→진입 매핑 SSOT |
-| 시나리오 산출 | [trade_plan.py](trade_plan.py) | 1·2차 사다리 진입/손절/타깃 |
-| 진입 트리거 해석 | [../entry/watch/watcher.py](../entry/watch/watcher.py) | 라벨+좌표 → 시장가/지정가/대기(C1a·C1b) |
+| 스캔 전략(검색식) | [ranking/screeners.py](../../trade/strategy/ranking/screeners.py) | 검색식 정의·판정 함수 |
+| 탐지 엔진 | [engine_registry.py](../../trade/strategy/engine_registry.py) | 57 엔진 카탈로그(역할·패턴·부여 playbook) |
+| 진입 전략(playbook) | [strategy_spec.py](../../trade/strategy/strategy_spec.py) | 아키타입·thesis·트리거·손절·관리 |
+| 진입 라벨·매트릭스 | [labels.py](../../trade/strategy/labels.py) · [matrix.py](../../trade/strategy/matrix.py) | 2차 라벨 도메인·스캔→진입 매핑 SSOT |
+| 시나리오 산출 | [trade_plan.py](../../trade/strategy/trade_plan.py) | 1·2차 사다리 진입/손절/타깃 |
+| 진입 트리거 해석 | [../entry/watch/watcher.py](../../trade/entry/watch/watcher.py) | 라벨+좌표 → 시장가/지정가/대기(C1a·C1b) |

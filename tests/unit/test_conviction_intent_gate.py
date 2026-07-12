@@ -1,4 +1,4 @@
-"""C1b conviction intent 게이트 (owner 승인 2026-07-12 · flow_V2/10_alpha_loop/design_C1.md §C1b).
+"""C1b conviction intent 게이트 (owner 승인 2026-07-12 · flow_V2/entry/design_C1.md §C1b).
 
 분기표 전수(원칙 H): grade{A,B,C} x intent{IMMEDIATE,PULLBACK_LIMIT,QUEUE,WATCH} + 앵커 부재 폴백.
 불변식: 강등-only(격상 금지) — 게이트는 어떤 입력에서도 진입 intent 를 만들지 않는다(IMMEDIATE→QUEUE/

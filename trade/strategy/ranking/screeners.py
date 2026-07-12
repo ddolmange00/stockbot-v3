@@ -102,7 +102,7 @@ LITERAL_GUARDED_TAGS: tuple[str, ...] = (
 class ScreenerThresholds:
     """숫자 게이트 임계값(prior 기본·env 튜닝 대상 — scan_runner 가 주입). trade-inert 측정축 floor 라
     curve-fit 아님 — prior-first: 이론값으로 채우고 shadow forward edge 로 조정(원칙 G). 리터럴 근거 =
-    flow_V2/10_alpha_loop/plan.md §외부조사(Grok prior). 미주입 시 이 기본값(=prior)으로 측정."""
+    flow_V2/strategy/README.md §1 신뢰도(Grok prior). 미주입 시 이 기본값(=prior)으로 측정."""
 
     theme_leader_turnover_floor_krw: float = 5e9    # 50억(테마 대장주 유동성 바닥·Grok prior)
     day_scalp_turnover_floor_krw: float = 3e10      # 300억(단타 유동성 실무컷·Grok prior)

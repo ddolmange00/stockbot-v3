@@ -4,6 +4,18 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 (attended) — flow_V2 재편: 재설계 과정 일지 → 계층별 엔진 사전(trade/ 미러)]**
+owner 지시: flow_V2가 "재설계 과정 단계(S0~S7)"로 나뉘어 엔진을 한눈에 못 봄 → **trade/ 코드 계층을 미러**한
+엔진 사전으로 재편. **산출**: ①`flow_V2/{observe,levels,strategy,entry,risk,execute,manage,learn,infra,shared,
+surface}/README.md` 11종(계층당 1문서·엔진별 표[뭘 하나·원리·자료조사 근거·file:line]·병렬 서브에이전트 생성·
+개수 전수 실측) ②`flow_V2/README.md` = 계층 지도 인덱스 ③`flow_V2/BACKLOG.md` = 열린 항목만(B2·B3집행·C1c·
+C4·잔여 위험) ④strategy README = 구 CATALOG(스캔전략 10·탐지엔진 57·진입전략 10·매트릭스) 이관. **제거**:
+구 S0~S7 스테이지 폴더 9개 + CROSS_REVIEW(과정 일지 — 자료조사·구현 내용은 계층 README로 흡수·git 이력 보존).
+**보존**: 00_MASTER_PLAN(D1~D5 아키텍처)·02_external_ideas. design_C1.md → entry/(C1c 미완·코드 참조).
+참조 갱신: 계층 문서 구폴더 링크 제거·코드/테스트 주석 경로 11건·STATUS/CLAUDE/trade-README/AB-0009 evidence.
+**부산물 결함 표면화**(BACKLOG 등재): shared→코어 역의존 6건·execute 미배선 모듈 2종·levels 이중 클러스터.
+검증: 계층 문서 11/11·구경로 실행참조 0·pytest·drift audit(별도 확인). 실코드 무접촉(주석 경로만).
+─────────────────────────────────────────
 현재: **[2026-07-12 /loop #18 — 알파 C3 구현: Allocator 배분층 배선 (승인 루프 3/4·AB-0008 닫힘)]**
 /loop 순차 계속. **C3 ✅구현**: allocator_cap_for_entry 어댑터(allocate_portfolio 수식 SSOT 소비·
 drawdown 부호 변환 -pct/100 단일 차단 지점·ADV v1 제외[정직 소스 부재]) → 4지점 배선 = live 단일진입
@@ -110,7 +122,7 @@ cohort(family={}·trade-inert)·env prior 4종·theme 패밀리 CMH 등록. **�
 (S0~S2 0·측정무결/look-ahead/CMH 강제 프로그램 probe 증명) → S3 3건 즉시 수정(결측 turnover 알파벳
 리더 차단·mcap honest-skip·docstring). verdict = `self-reviewed, no cross-model`(측정층. 단 외부 조사는
 Grok 실소환). 검증: **9917 passed/2 skipped/0 failed·ruff clean**. 백로그 재동기화(AB-0009 절반흡수 →
-C1 귀속). SSOT = flow_V2/10_alpha_loop/plan.md(백로그 A~C 표).
+C1 귀속). SSOT = flow_V2/BACKLOG.md(열린 백로그) + flow_V2 계층 README(엔진 사전).
 **다음**: ①**B1 TRENDLINE producer**(빗각 좌표 신설 — 2단 라벨 마지막 공백·pytrendline/neurotrader prior)
 ②C1 entry_strategy→집행 차별화 설계(lead) ③(평일) 봇 재가동+장중 실관측+B2 probe.
 ─────────────────────────────────────────

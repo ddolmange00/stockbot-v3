@@ -1,6 +1,6 @@
 """S3 SL3 — Signal(A2) 계약 표준화 레이어 검증.
 
-계약(flow_V2/05_S3_strategy_core/research.md §2 D3-5):
+계약(flow_V2/strategy/README.md D3-5):
   - context_score([0,100]) → conviction([-1,+1]) 선형 재스케일(50=0 중립·새 상수 0).
   - vote-only(크기 원천 부재) → conviction=0.0 abstain.
   - as_of(date) look-ahead 계약 전파.

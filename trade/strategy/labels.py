@@ -1,6 +1,6 @@
 """2단 전략 라벨 — 1차(스캔 전략 provenance) + 2차(진입 대기 상태) 라벨 도출 (D3-1·D3-3).
 
-flow_V2/05_S3_strategy_core/research.md §2. 2단 라벨 = 후보 표시 계약(owner 지시):
+flow_V2/strategy/README.md §4 (2차 라벨). 2단 라벨 = 후보 표시 계약(owner 지시):
   ① scan_strategy(1차) = 어떤 검색식/엔진 조합이 이 후보를 뽑았나(provenance 라벨).
   ② entry_strategy(2차) = 장중 진입의 현재 대기 상태(EntryStrategyLabel).
 

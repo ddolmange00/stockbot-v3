@@ -1,6 +1,6 @@
 """2단 전략 라벨 도출(trade/strategy/labels.py) — 우선순위 분기표 전수 + enum 예약 + 스키마 왕복 + 실배선.
 
-D3-1·D3-3(flow_V2/05_S3_strategy_core). 1차 = scan_strategy(SCREENER_* > specialist DETECTED > candidate_type),
+D3-1·D3-3(flow_V2/strategy/README.md §4). 1차 = scan_strategy(SCREENER_* > specialist DETECTED > candidate_type),
 2차 = entry_strategy(v0 archetype 근사·SL1b 매트릭스 교체). trade-inert 표시 메타(랭킹/진입 무영향).
 """
 from __future__ import annotations

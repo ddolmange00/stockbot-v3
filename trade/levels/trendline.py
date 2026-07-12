@@ -1,6 +1,6 @@
 """빗각(대각) 추세선 지지·저항 레벨 (멀티TF 레벨 맵 L-8 · B1).
 
-설계 = flow_V2/10_alpha_loop/plan.md B1. trade/levels 에 수평 레벨만 있고 **빗각 producer 가
+설계 = flow_V2/levels/README.md (B1·trendline). trade/levels 에 수평 레벨만 있고 **빗각 producer 가
 0건**이라(swing/fibonacci/level_confluence/ma/overhead_supply/weekly 전부 수평), 급등일-되돌림·
 채널 지지 같은 대각 구조를 좌표로 못 냈다. 이 모듈이 동측 swing 피벗 쌍으로 직선을 세워 유효한
 지지/저항 추세선을 처음으로 산출한다.

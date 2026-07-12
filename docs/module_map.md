@@ -9,7 +9,7 @@
 > - **잔류(flat)**: engine_registry(토글 SSOT)·scan_profile·activation_policy·신호수식(connors_rsi·anchored_vwap·market_breadth·sector_rs 등)·models.
 > - **거버넌스**: `aibrain/intake/`(자료 인테이크/분류, IN-*.md + INDEX.md + intake_index.py).
 > ⚠️ 신호수식 flat 그룹화(signals/)는 대표님 비전(레이어 기반 거시→섹터→테마→종목)과 충돌소지로 **보류**.
-> **🏗️ 2026-07-12 flow_V2 캠페인 완주(S0~S7)**: 최상위 트리 = `trade/`(코어) + `surface/{discord,telegram}/`(무키 표면) + `dashboard/` + **`data/` 4계층**(state·ledger·learning·observe — 경로 SSOT=trade/shared/paths.py·구 shared/ 물리 소멸·legacy SHARED_* env=부팅 fail-loud). `engine/`·`v3_discord/`·`v3_trader/`·`out_*` **전부 소멸**. 아래 구경로 행들의 서사는 이력 보존 — 현 경로는 실트리 grep + `flow_V2/` result.md 가 권위.
+> **🏗️ 2026-07-12 flow_V2 캠페인 완주(S0~S7)**: 최상위 트리 = `trade/`(코어) + `surface/{discord,telegram}/`(무키 표면) + `dashboard/` + **`data/` 4계층**(state·ledger·learning·observe — 경로 SSOT=trade/shared/paths.py·구 shared/ 물리 소멸·legacy SHARED_* env=부팅 fail-loud). `engine/`·`v3_discord/`·`v3_trader/`·`out_*` **전부 소멸**. 아래 구경로 행들의 서사는 이력 보존 — 현 경로는 실트리 grep + `flow_V2/<계층>/README.md`(엔진 사전·2026-07-12 계층 미러 재편) 가 권위.
 > **🔄 2026-07-02 경로 일괄 갱신(AI-OS 감사 STEP 5)**: engine/ 12계층 갈아엎기(2026-06-21~) 반영 — 죽은 경로 182건(파일 171+디렉토리 11)을 현행 경로로 기계 치환(basename 매핑·타깃 실존 검증·dead 잔여 0). 행 설명의 서사(추가 당시 맥락)는 이력으로 보존, **경로만 현행**.
 
 | 파일 | 역할 | 추가일 |

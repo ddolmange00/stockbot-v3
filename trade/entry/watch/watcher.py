@@ -41,7 +41,7 @@ from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_pla
 _RECLAIM = Archetype.RECLAIM
 _PULLBACK = Archetype.PULLBACK
 
-# C1a(2026-07-12): 시나리오-우선 트리거 해석 (라벨+좌표 = 집행 SSOT · flow_V2/10_alpha_loop/design_C1.md).
+# C1a(2026-07-12): 시나리오-우선 트리거 해석 (라벨+좌표 = 집행 SSOT · flow_V2/entry/design_C1.md).
 # 후보의 2차 라벨(entry_strategy)이 아래 매핑에 있고 시나리오 진입 좌표(scenario_entry)가 유효하면, playbook
 # 파생 _PLAYBOOK_SPEC 대신 **라벨이 지시하는 archetype + 시나리오 진입가**로 기존 _breakout/_pullback 핸들러를
 # 구동한다(신규 시맨틱 발명 0 — trigger_ref 소스만 좌표로 주입). VWAP_RECLAIM_WAIT 는 의도적으로 부재:
@@ -90,7 +90,7 @@ _WATCH_NONE = WatchResult(
 
 
 def demote_immediate_for_conviction(watch: WatchResult, grade: str) -> WatchResult:
-    """C1b(owner 승인 2026-07-12 · flow_V2/10_alpha_loop/design_C1.md §C1b): conviction intent 게이트.
+    """C1b(owner 승인 2026-07-12 · flow_V2/entry/design_C1.md §C1b): conviction intent 게이트.
 
     강등-only(격상 금지·새 진입 경로 0): A = 무변경(IMMEDIATE 허용) · B/C = IMMEDIATE(시장가 추격)만
     금지 → QUEUE(리테스트 대기·limit=trigger_ref) 강등. 강등 목적지가 watcher 내부 chase-demote(X-2)와

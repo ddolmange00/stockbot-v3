@@ -1,38 +1,37 @@
-# flow_V2 — V3 시스템 재설계 캠페인 (2026-07-11 착수)
+# flow_V2 — 매매 엔진 설계·구현 사전 (계층별 = trade/ 미러)
 
-> **owner 지시(2026-07-11)**: "trade 폴더 내에서 바로 스캔→트레이드가 한 번에. discord/telegram/dashboard는
-> 별도 폴더로 분리 운영. 크립토 프로젝트처럼 재설계. 설계·지휘=Fable, 구현=opus 서브에이전트. 뼈대부터."
->
-> **설계 SSOT = [`00_MASTER_PLAN.md`](00_MASTER_PLAN.md).** 기존 `flow/`는 구 설계 아카이브로 보존(수정 금지),
-> 각 스테이지 research.md가 필요한 문서를 흡수·승계한다.
+> **구조(owner 2026-07-12 재편)**: flow_V2는 이제 **재설계 과정 일지**(구 S0~S7 단계)가 아니라, **trade/ 코드
+> 계층을 그대로 미러**한 **엔진 사전**이다. 각 계층 폴더 = trade/ 의 같은 이름 폴더에 대응하고, 그 안 `README.md`
+> 하나가 **그 층 엔진들이 뭘 하는지 · 어떤 전략/원리로 작동하는지 · 자료조사 근거 · 최종 구현 세부**를 담는다.
+> 코드가 SSOT, 이 문서는 미러(각 엔진 행에 `file:line`) — 엔진을 추가·변경하면 그 커밋에서 해당 계층 문서도 갱신.
 
-## 캠페인 규율 (CRYPTO_PROJECT flow_V2 규율 이식)
+## 계층 지도 (매매 흐름 순)
 
-1. **3파일 규율**: 각 스테이지 = `flow_V2/NN_<stage>/` 폴더에 `research.md`(조사 사실·file:line) →
-   `plan.md`(계약 8항목·슬라이스) → `result.md`(검증 출력 인용·잔여위험 귀속) 누적. 다음 세션이 그 지점에서 이어받는다.
-2. **전면 교체 도리** (전역 §9② = 크립토 도리 B): 구 시스템 살려두고 신 로직 병행 관측(shadow/record-only) 이행
-   금지. 검증(pytest·REFUTE·replay)은 **교체 전 오프라인** 완료 → 기존 파일 수정 또는 삭제-후-신규로 갈아엎기 →
-   교체 후 구 코드·플래그 잔존 0.
-3. **안전 불변식은 교체의 제약**(교체 대상 아님): MASTER §3 참조. 안전코어(risk·kill_switch)는 byte-identical 이주만.
-4. **작업 체제**: Fable(lead) = 설계·지휘·검수 ground-truth / opus coder ×N = 슬라이스 구현(워크트리 격리) /
-   opus researcher = 스테이지 research.md. 검수 = safety-auditor·quant-reviewer 선행 + order-path는 Grok 교차(고위험 예약).
-5. **세션 단위 = 스테이지(또는 슬라이스) 1개** 완결(자료조사→계획→구현→검수→커밋). 한 세션 두 스테이지 금지.
-6. **이주 = 재설계·업그레이드, 재배치 아님(owner 2026-07-11 #2)**: 각 단계는 신 구조에 맞는 파일을 새로
-   만들며 변형·보완·최적화한다. migration_map = 로직 유실 방지 인벤토리(커버리지 추적용). 예외 = 안전 불변식
-   구현체만 거동 보존(MASTER §5 이주 철학).
+| flow_V2 계층 | ↔ trade/ | 무엇을 담나 | 문서 |
+|---|---|---|---|
+| **observe** | trade/observe (57) | 유니버스 스캔 펀넬·데이터 provider·시장맥락 — "무엇을 후보로 볼까" | [observe/README.md](observe/README.md) |
+| **levels** | trade/levels (11) | 지지/저항 좌표 생산(수평·이평·피보·빗각 추세선) | [levels/README.md](levels/README.md) |
+| **strategy** | trade/strategy (93) | **스캔 전략(검색식)·탐지 엔진 57·진입 전략(playbook)·매트릭스** — 결정핵 | [strategy/README.md](strategy/README.md) |
+| **entry** | trade/entry (23) | 활성화·트리거 감시·진입 결정·시나리오 큐·사다리 | [entry/README.md](entry/README.md) |
+| **risk** | trade/risk (10) | 리스크 사이징·kill_switch·포트폴리오 heat·Allocator | [risk/README.md](risk/README.md) |
+| **execute** | trade/execute (13) | 발주 유일 지점·주문 상태기·reconcile·체결 모델 | [execute/README.md](execute/README.md) |
+| **manage** | trade/manage (12) | 포지션 관리(손절 트레일·부분익절·time-stop·피라미딩) | [manage/README.md](manage/README.md) |
+| **learn** | trade/learn (38) | 측정·귀인·forward 검증·reject 추적·환류 | [learn/README.md](learn/README.md) |
+| **infra** | trade/infra (23) | 단일 러너·런타임 루프·표면 export·알림 sink·영속 | [infra/README.md](infra/README.md) |
+| **shared** | trade/shared | 계약(contracts)·KIS 스택·경로 SSOT·유틸 | [shared/README.md](shared/README.md) |
+| **surface** | surface/ | 운영표면(discord 무키·telegram sink) | [surface/README.md](surface/README.md) |
 
-> 외부 아이디어 차용 등록부 = [02_external_ideas.md](02_external_ideas.md) (owner 트위터 좋아요 검증 2026-07-11 —
-> 눌림목 3-tier→S3·Signal 인터페이스→S3·거래량 피벗/역할반전→S1·위생감사 레시피→S7. aibrain LEDGER §1 동기 등재).
+## 각 계층 문서의 공통 형식
 
-## 진행 현황
+1. **계층 역할** — 이 층이 매매 흐름에서 하는 일 + 입력→출력 + 불변식/red line.
+2. **엔진 표** — 엔진(파일)별: 뭘 하나 · 어떤 전략/원리 · 자료조사 근거 · 구현 세부 · `file:line`.
+3. **잔여/미해결** — 열린 백로그 항목(prior 조정·평일 probe·후속 슬라이스).
 
-| 스테이지 | 내용 | 상태 |
-|---|---|---|
-| S0 | 뼈대 확정: trade/ 트리·이주 지도·env/키 지도 (D1 방화벽 재정의 ✅owner 승인 2026-07-11) | ✅ ([01_S0_skeleton/result.md](01_S0_skeleton/result.md)) |
-| S1 | 커널·관측·좌표 재설계 (shared·observe·levels — W1 이주+W2 업그레이드) | ✅ ([03_S1_kernel_observe/result.md](03_S1_kernel_observe/result.md) · rate probe는 평일 장중 독립 태스크) |
-| S2 | 워치리스트 1급 SSOT (등록/제거 기준·universe seed·영속·러너 활성) | ✅ ([04_S2_watchlist/result.md](04_S2_watchlist/result.md)) |
-| S3 | 전략 결정핵 통일 (2단 라벨·매트릭스 SSOT·regime canonical·Signal 계약·시나리오 보장·눌림목 신설+진입권한) | ✅ ([05_S3_strategy_core/result.md](05_S3_strategy_core/result.md)) |
-| S4 | 진입·집행 직결 (큐 경계 컷오버·E2 게이트·단일 러너·RunMode.LIVE — v3-safety+Grok 교차) | ✅ ([06_S4_execution/result.md](06_S4_execution/result.md)) |
-| S5 | 관리·학습 재설계 (plant 센서·fill SSOT·큐 원장·hard gate·벌크 이주) | ✅ ([07_S5_manage_learn/result.md](07_S5_manage_learn/result.md)) |
-| S6 | 운영표면 분리 (dashboard export 디커플·discord 무키·telegram sink·수동 워치 명령) | ✅ ([08_S6_surfaces/result.md](08_S6_surfaces/result.md)) |
-| S7 | 구조 청산·재기준선·shadow 재가동 검증 | ✅ ([09_S7_cleanup/result.md](09_S7_cleanup/result.md) · 장중 실관측만 평일 이월) |
+## 설계 이력·백로그
+
+- **아키텍처 결정(D1~D5)** = [00_MASTER_PLAN.md](00_MASTER_PLAN.md) (단일 프로세스·워치리스트 SSOT·전략 결정핵·
+  표면 디커플·data/ 4계층). 요약은 [.claude/rules/architecture.md](../.claude/rules/architecture.md).
+- **외부 아이디어 차용** = [02_external_ideas.md](02_external_ideas.md).
+- **열린 백로그**(평일 probe·후속 슬라이스·prior 조정) = [BACKLOG.md](BACKLOG.md).
+- 구 S0~S7 **과정 일지**(단계별 plan/research/result)는 재편 시 제거 — 자료조사·구현 내용은 위 계층 문서로
+  흡수됐고, 과정 기록은 git 이력(`git log -- flow_V2/`)에 보존된다.

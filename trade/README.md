@@ -54,7 +54,7 @@ infra/      러너·supervisor·크래시-온리 영속·notify sink·운영표�
 
 > **✅ 이주 완료 (S1~S7·2026-07-12).** 라이브 시스템은 전부 `trade/`로 이주됐고 구 `engine/`·`v3_trader/`는
 > **소멸**(파일시스템 확인 = 없음). 각 폴더에 실코드·상세 DESIGN이 채워졌으며 재기준선 = pytest 9976
-> passed(캠페인 완주 시점 9875). 잔여 = 장중 실관측·KIS_QUOTE_* 실키(평일 재가동 절차 — flow_V2/09_S7 result).
+> passed(캠페인 완주 시점 9875). 잔여 = 장중 실관측·KIS_QUOTE_* 실키(평일 재가동 절차 — flow_V2/infra·BACKLOG).
 
 | trade/ | 이주 원천 (구 engine/ 위치 — 소멸 완료) | 대략 파일 수 | 귀속 | 상태 |
 |---|---|---|---|---|
