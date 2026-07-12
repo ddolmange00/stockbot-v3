@@ -104,7 +104,7 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 ⚠️**이들은 raw 업스트림 = 다른 하니스 철학**. 호출해 따르되, **V3 SSOT가 항상 우선**(충돌 시 V3 승):
 - **불가침 floor 무시 금지**: 시크릿/KIS키/ENABLE_TRADING 방화벽·order-path 안전(합성스톱·kill·naked)·원칙 A(날조 금지)·원칙 G(미측정 팩터 라이브 가중 금지). 스킬이 이걸 건드리면 floor 우선.
 - **자율루프**: 스킬의 "유저 승인 전 코드 금지" HARD-GATE는 `/loop` 자율권한과 충돌 → autonomous 모드선 설계기록·자가검토만 하고 진행([[feedback-autonomous-loop-20260621]]).
-- **계획 SSOT**: spec/plan은 스킬 기본경로(`docs/superpowers/...`)가 아니라 **`flow/NN_*/plan`**. 별도 계획파일 금지.
+- **계획 SSOT**: spec/plan은 스킬 기본경로(`docs/superpowers/...`)가 아니라 **`flow_V2/BACKLOG.md`(국장 열린 항목)·`us_flow/plan.md`(미장)**. 별도 계획파일 금지. (구 `flow/NN_*/plan` 체계 = 2026-07-12 삭제·git 이력.)
 - **검수 SSOT**: requesting/receiving-code-review·verification은 보조. order-path 검수는 ⛔Codex 중단(2026-06-28) → `/deep-review` order-path 렌즈 다보트 + 자체 narrow-verifier + read-only 구조강제(internal_review.md 최상 강도·모델-독립 부재 정직 표기). (옛 `/codex-safety`+`/codex-redteam` 의무는 폐기·[[feedback-no-codex-20260628]].)
 - `using-superpowers`(세션 시작 탈취 메타스킬)는 ⛔세션 대기 프로토콜과 충돌 → **비활성**.
 
