@@ -106,7 +106,7 @@ from trade.entry.watch.entry_confirm import (
 )
 from trade.entry.watch.invalidation import evaluate_candidate_invalidation
 from trade.entry.watch.models import Archetype
-from trade.entry.watch.watcher import WatcherParams
+from trade.entry.watch.watcher import WatcherParams, demote_immediate_for_conviction
 from trade.execute.broker_order_client import BrokerOrderClient
 from trade.execute.entry_gate import (
     GateAction,
@@ -3004,6 +3004,37 @@ def _evaluate_and_submit_entry(
         candidate, snapshot, vi_recent=_vi_recent, now=_confirm_now,
         primary_override=primary_override,
     )
+    # P2(flow/13 S00): graded conviction — observe _dry_run_entry 와 같은 순수 함수·같은 입력·같은 진입가
+    # 유도(PULLBACK_LIMIT=tick-내림 앵커·그 외=관측가 — 아래 entry_px 결정과 동형이라 값 byte-identical).
+    # C1b 게이트(아래) 입력이라 watcher 직후로 끌어올림 — 단일 계산을 decide 스탬프까지 재사용.
+    if (watch.intent is TriggerIntent.PULLBACK_LIMIT
+            and watch.limit_price is not None and watch.limit_price > 0):
+        _grade_px = float(round_to_kr_tick(watch.limit_price, "down"))
+    else:
+        _grade_px = snapshot.price
+    conviction = grade_entry(
+        candidate,
+        entry_price=_grade_px,
+        trigger_level=watch.trigger_ref,
+        rvol_band=activation.rvol_band,
+        params=rt.observe.conviction_params,
+    )
+    # C1b(owner 승인 2026-07-12·design_C1.md §C1b): conviction intent 게이트 — 강등-only(격상 금지·새
+    # 진입 경로 0). B/C 의 IMMEDIATE(시장가 추격)를 QUEUE(리테스트 대기)로 강등 → 아래 breakout_retest_
+    # queue 가 기존 리테스트 사다리(계획 지정가 leg) 경로로 라우팅(지정가/사다리 진입은 등급 무관 허용 —
+    # C 사이징 0.5x는 grade risk_multiplier 체인이 기존 담당). observe _dry_run_entry 와 같은 순수 함수
+    # (단일 소스 parity). 이후 trigger/triggering/eval_row/decide 전부 강등 후 verdict 를 소비한다.
+    _pre_gate_watch = watch
+    watch = demote_immediate_for_conviction(watch, conviction.grade)
+    _intent_demoted_by = "conviction" if watch is not _pre_gate_watch else None
+    if _intent_demoted_by is not None:
+        log.info(
+            "c1b_conviction_intent_demote",
+            extra={
+                "symbol": symbol, "grade": conviction.grade, "score": conviction.score,
+                "demoted_to": watch.intent.value, "queue_limit": watch.limit_price,
+            },
+        )
     trigger = watch.intent
     # P2-2 adaptive cadence: derive the poll proximity[0,1] + tier from the SAME watcher verdict the
     # entry decision uses (so the recorded tier can never diverge from the levels the watcher fired on),
@@ -3092,6 +3123,11 @@ def _evaluate_and_submit_entry(
         breakout_retest_queue=breakout_retest_queue,  # 사다리 라우팅(shadow parity)
         breakout_trigger=_bo_trigger if breakout_retest_queue else None,
         regime_state_used=_regime_used,  # 안 B: board-routed 레짐 측정축(단일 kospi 와 병기)
+        # C1b: 등급 + 강등 provenance(측정 무결 — observe eval row 와 동일 스탬프. 등급 없이
+        # provenance 만 있으면 강등 빈도의 등급 분해가 불가하므로 함께 기록).
+        conviction_grade=conviction.grade,
+        conviction_score=conviction.score,
+        intent_demoted_by=_intent_demoted_by,
     )
 
     # 사다리(2-leg) 우선 라우팅(shadow ``_shadow_enter_or_plan`` 미러): 눌림/리테스트 대상이면 단일 진입 대신
@@ -3197,15 +3233,9 @@ def _evaluate_and_submit_entry(
         entry_px = snapshot.price
         submit_limit = watch.limit_price  # breakout IMMEDIATE = None(market·limit 무시)
 
-    # P2(flow/13 S00): graded conviction — 5축 결정론 등급(순수 함수·observe 와 단일 소스).
-    # trigger_level = watcher 앵커(trigger_ref)·rvol_band = activation 산출·레짐 = tick 라벨 스레딩.
-    conviction = grade_entry(
-        candidate,
-        entry_price=entry_px,
-        trigger_level=watch.trigger_ref,
-        rvol_band=activation.rvol_band,
-        params=rt.observe.conviction_params,
-    )
+    # P2 graded conviction: 위 watcher 직후 1회 계산(C1b 게이트 입력) 재사용 — entry_px 와 _grade_px 는
+    # 동형 유도(PULLBACK_LIMIT=tick-내림·IMMEDIATE=관측가)라 값 동일(이원화 0). 여기 도달한 IMMEDIATE 는
+    # 게이트 통과분(grade A)뿐이다.
     # F2 sleeve-aware primary(§9.2): 한 틱 내 3회 소비(ctx_mults·구조스톱·strategy_id 스탬프) → 1회 계산 재사용.
     # 공존 B: primary_override 지정 시 그 setup 의 playbook 으로(전략/context/구조스톱을 이 setup 축으로 해석).
     _primary_pb = (

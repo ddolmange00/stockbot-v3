@@ -16,6 +16,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
+from trade.entry.conviction import ConvictionParams
 from trade.execute.order_state_machine import OrderState
 from trade.execute.paper_broker import OrderType, Side
 from trade.infra.runtime.live_boot import build_live_runtime
@@ -165,15 +166,22 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None,
 
 def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None,
         vwap=None, live_equity: float | None = _EQUITY, risk_params=None,
-        vi_code: str = "N", acml_vol: str = "1000000"):
+        vi_code: str = "N", acml_vol: str = "1000000", conviction_params=None):
     box = holdings_box if holdings_box is not None else {"rows": []}
     http = httpx.Client(
         transport=_router(holdings_box=box, price=price, order_response=order_response, vwap=vwap,
                           live_equity=live_equity, vi_code=vi_code, acml_vol=acml_vol)
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(),
-                             risk_params=risk_params)
+    # C1b conviction intent 게이트와 직교화: 이 파일의 테스트는 시장가/지정가 제출 **역학**을 검증한다
+    # (등급 정책 아님) — 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등돼 제출 자체가
+    # 사라진다. A 컷을 1로 내려 전 후보 A등급(게이트 무발동) 고정. 게이트 자체의 분기표/통합 검증 =
+    # test_conviction_intent_gate.py. (env 키가 아니라 직접 주입 — 테스트는 runner 진입점의
+    # load_conviction_params 를 우회해 build_order_runtime 을 직접 호출하므로.)
+    rt = build_order_runtime(
+        runtime, indicators=indicators or _StubIndicators(), risk_params=risk_params,
+        conviction_params=conviction_params or ConvictionParams(grade_a_min=1, grade_b_min=0),
+    )
     return runtime, rt, box
 
 
@@ -271,7 +279,9 @@ def test_entry_fires_in_bear_regime(tmp_path):
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(
-        runtime, indicators=_StubIndicators(), kospi_regime_feed=_StubRegimeFeed(bear)
+        runtime, indicators=_StubIndicators(), kospi_regime_feed=_StubRegimeFeed(bear),
+        # C1b 게이트 직교화(_rt 와 동일 사유): 레짐 무게이트 검증용 — A등급 고정.
+        conviction_params=ConvictionParams(grade_a_min=1, grade_b_min=0),
     )
     report = order_tick(
         runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
@@ -281,6 +291,31 @@ def test_entry_fires_in_bear_regime(tmp_path):
 
 
 # --------------------------- entry submission (stub indicators) ---------------------------
+
+
+def test_c1b_b_grade_immediate_demoted_no_market_buy(tmp_path):
+    """C1b(owner 승인 2026-07-12) 통합 양성: **기본** ConvictionParams(a_min=3)에서 이 픽스처 후보는
+    score<3(B등급) — 동일 입력이 A등급 강제 시 시장가 BUY 를 내는데(아래 test_stub_indicator_...),
+    기본 등급에선 IMMEDIATE 가 QUEUE 로 강등돼 **시장가 제출 0**. eval row 에 강등 provenance 스탬프.
+    지정가/사다리 경로(리테스트 leg)는 허용 — 금지는 시장가 추격뿐이므로 MARKET 부재만 단정한다."""
+    from trade.entry.conviction import ConvictionParams as _CP
+
+    runtime, rt, _ = _rt(tmp_path, conviction_params=_CP())  # 기본 등급 경계(a_min=3) = 실전 값
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    ev = report.entry_evals[TARGET]
+    assert ev.conviction_grade in ("B", "C")          # 전제: 픽스처가 실제 비-A 등급
+    assert ev.intent_demoted_by == "conviction"       # C1b 강등 provenance(측정 무결)
+    assert ev.trigger_intent == "queue"               # IMMEDIATE → QUEUE(리테스트 대기)
+    assert ev.would_trigger is False                  # QUEUE ∉ triggering
+    # 시장가 주문은 구조적으로 0 — 강등 후 진입로는 리테스트 지정가(사다리 leg)뿐.
+    assert all(
+        rec.order_type is not OrderType.MARKET for rec in rt.observe.osm.all_orders()
+    )
+    sub = report.submissions.get(TARGET)
+    if sub is not None and sub.submitted:
+        assert sub.action == "ENTER_LIMIT_PULLBACK"   # 허용된 유일 제출 = resting LIMIT leg
 
 
 def test_stub_indicator_submits_one_market_buy(tmp_path):
@@ -832,6 +867,8 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     rt = build_order_runtime(
         runtime, indicators=_StubIndicators(),
         risk_params=RiskParams(max_gross_exposure_pct=25.0),
+        # C1b 게이트 직교화(_rt 와 동일 사유): gross 캡 역학 검증용 — A등급 고정.
+        conviction_params=ConvictionParams(grade_a_min=1, grade_b_min=0),
     )
     ledger = LoopLedger()
     report = order_tick(
@@ -876,6 +913,8 @@ def _heat_rt(tmp_path, *, heat_pct=5.0):
         risk_params=RiskParams(
             max_gross_exposure_pct=100.0, portfolio_heat_limit_pct=heat_pct
         ),
+        # C1b 게이트 직교화(_rt 와 동일 사유): heat 캡 역학 검증용 — 전 후보 A등급 고정.
+        conviction_params=ConvictionParams(grade_a_min=1, grade_b_min=0),
     )
     return runtime, rt
 

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+from trade.entry.conviction import ConvictionParams
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.observe_loop import (
     EntryEvalRow,
@@ -40,6 +41,19 @@ _NOW = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)
 _TS = "2026-06-29T01:00:00+00:00"
 _FIX = Path(__file__).resolve().parents[1] / "fixtures" / "kis"
 
+
+
+# C1b conviction intent 게이트 직교화: 이 파일은 관측/shadow **역학**을 검증한다(등급 정책 아님) —
+# 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. 모듈-로컬 래퍼로 전 호출부에
+# A 컷=1(전 후보 A등급·게이트 무발동)을 주입한다(명시 conviction_params 는 존중). 게이트 검증 =
+# test_conviction_intent_gate.py + test_order_loop_entry.py::test_c1b_b_grade_immediate_demoted_*.
+_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
+_real_build_observe_runtime = build_observe_runtime
+
+
+def build_observe_runtime(runtime, **kwargs):
+    kwargs.setdefault("conviction_params", _C1B_GRADE_A)
+    return _real_build_observe_runtime(runtime, **kwargs)
 
 class _FakeIndicators:
     """Injectable IndicatorFeed stub — fixed rvol, records get_rvol calls (today_volume parity)."""

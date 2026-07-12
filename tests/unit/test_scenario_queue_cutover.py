@@ -16,6 +16,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
+from trade.entry.conviction import ConvictionParams
 from trade.entry.scenario_intake import scenarios_from_candidates
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.infra.runtime.live_boot import build_live_runtime
@@ -42,6 +43,12 @@ _SYM = "000660"
 _EXPIRES = "2999-01-01T00:00:00+00:00"
 _NOW = datetime(2026, 5, 29, 4, 0, 0, tzinfo=UTC)
 
+
+
+# C1b conviction intent 게이트 직교화: 이 파일은 제출/사다리/shadow **역학**을 검증한다(등급 정책 아님)
+# — 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 1로 내려 전 후보
+# A등급(게이트 무발동) 고정. 게이트 검증 = test_conviction_intent_gate.py + test_order_loop_entry.py.
+_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
 
 def _holding_candidate(symbol: str = _SYM) -> CandidateItem:
     """A schema-valid, scenario-HOLDING INTRADAY_ORB candidate: orb_high (72000) below the live
@@ -144,7 +151,7 @@ def _router(price: float = 72600.0) -> httpx.MockTransport:
 def _entry_eval_for(item: CandidateItem, tmp_path):
     http = httpx.Client(transport=_router())
     runtime = build_live_runtime(_settings(tmp_path), now_iso=_NOW_ISO, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime, indicators=_StubIndicators())
+    rt = build_order_runtime(runtime, indicators=_StubIndicators(), conviction_params=_C1B_GRADE_A)
     report = order_tick(
         runtime, rt, {}, candidates=[item], account_equity=_EQUITY, now=_FRI_MIDDAY
     )

@@ -79,7 +79,7 @@ from trade.entry.watch.entry_confirm import (
 )
 from trade.entry.watch.invalidation import evaluate_candidate_invalidation
 from trade.entry.watch.models import Archetype
-from trade.entry.watch.watcher import Watcher, WatcherParams
+from trade.entry.watch.watcher import Watcher, WatcherParams, demote_immediate_for_conviction
 from trade.execute.entry_gate import (
     GateAction,
     GateDecision,
@@ -379,6 +379,11 @@ class EntryEvalRow:
     # 별 축 — shadow 가 "단일 KOSPI 레짐 vs 보드별 레짐"의 cohort net-R 을 비교(안 B 측정 근거). None =
     # 레짐 미가용/KOSPI 폴백 결과 None. OBSERVE 텔레메트리(진입 결정 무영향 — 소프트 사이징 축).
     regime_state_used: str | None = None
+    # C1b(owner 승인 2026-07-12): trigger_intent 가 conviction 게이트로 강등된 틱의 provenance.
+    # "conviction" = B/C 등급 IMMEDIATE→QUEUE(또는 앵커 부재 WATCH) 강등. None = 무강등(자연 intent —
+    # watcher chase-demote 는 watcher 내부라 이 축 아님). forward 측정(강등 빈도·intent 분포 diff)이
+    # chase-demote/자연 QUEUE 와 혼동하지 않게 별도 스탬프(측정 무결). OBSERVE 텔레메트리.
+    intent_demoted_by: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -401,6 +406,7 @@ class EntryEvalRow:
             "breakout_retest_queue": self.breakout_retest_queue,  # S0D M-5
             "breakout_trigger": self.breakout_trigger,  # S0D M-5: 돌파선(leg1)
             "regime_state_used": self.regime_state_used,  # 안 B: board-routed 레짐 측정축
+            "intent_demoted_by": self.intent_demoted_by,  # C1b: conviction 강등 provenance
         }
 
 
@@ -1325,7 +1331,6 @@ def _dry_run_entry(
     watch = obs.watcher.evaluate(
         candidate, snapshot, vi_recent=_vi_recent, now=_now, primary_override=primary_override,
     )
-    triggering = watch.intent in _TRIGGERING_INTENTS
     # 슬라이스 2-d 무효화: order_loop과 동일 코드(evaluate_candidate_invalidation)로 후보 thesis 무효 여부를
     # tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다. raw_rvol_opt
     # (RAW Optional·None=생산자 없음 — order_loop과 동일하게 rvol_collapse veto 입력. 0.0-normalised 값을
@@ -1346,6 +1351,14 @@ def _dry_run_entry(
         rvol_band=activation.rvol_band,
         params=obs.conviction_params,
     )
+    # C1b(owner 승인 2026-07-12·design_C1.md §C1b): conviction intent 게이트 — 강등-only. B/C 의
+    # IMMEDIATE(시장가 추격)를 QUEUE(리테스트 대기)로 강등 → 아래 _breakout_retest_queue 가 기존 리테스트
+    # 사다리(계획 지정가 leg) 경로로 라우팅(지정가/사다리 진입은 등급 무관 허용). order_loop 과 같은 순수
+    # 함수(단일 소스 parity). triggering 은 게이트 **후** 산출(강등 반영 — QUEUE ∉ triggering).
+    _pre_gate_watch = watch
+    watch = demote_immediate_for_conviction(watch, conviction.grade)
+    _intent_demoted_by = "conviction" if watch is not _pre_gate_watch else None
+    triggering = watch.intent in _TRIGGERING_INTENTS
     # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
     # ③-b: primary_override 지정 시 그 setup 의 전략으로 stop_source 해석(2차 setup 은 자기 전략 stop).
     _primary_pb = (
@@ -1455,6 +1468,7 @@ def _dry_run_entry(
         support_floor=watch.support_floor,
         structure_stop=_structure_stop,  # S0D-D0: ShadowBook 이 구조 스톱 도출(order_loop parity)
         regime_state_used=_regime_used,  # 안 B: board-routed 레짐 측정축(단일 kospi 와 병기)
+        intent_demoted_by=_intent_demoted_by,  # C1b: conviction 강등 provenance(측정 무결)
     )
 
 

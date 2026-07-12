@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from trade.entry.conviction import ConvictionParams
 from trade.execute.position_ownership import OwnershipStatus
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.observe_loop import (
@@ -56,6 +57,19 @@ _PRICE = {
 }
 _BOOK = {"rt_cd": "0", "output1": {"bidp1": "72500", "askp1": "72600"}}
 
+
+
+# C1b conviction intent 게이트 직교화: 이 파일은 관측/shadow **역학**을 검증한다(등급 정책 아님) —
+# 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. 모듈-로컬 래퍼로 전 호출부에
+# A 컷=1(전 후보 A등급·게이트 무발동)을 주입한다(명시 conviction_params 는 존중). 게이트 검증 =
+# test_conviction_intent_gate.py + test_order_loop_entry.py::test_c1b_b_grade_immediate_demoted_*.
+_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
+_real_build_observe_runtime = build_observe_runtime
+
+
+def build_observe_runtime(runtime, **kwargs):
+    kwargs.setdefault("conviction_params", _C1B_GRADE_A)
+    return _real_build_observe_runtime(runtime, **kwargs)
 
 def _balance_fixture() -> dict:
     return json.loads((_FIXTURES / "inquire_balance_with_holding.json").read_text())

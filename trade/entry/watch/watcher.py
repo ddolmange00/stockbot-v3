@@ -21,7 +21,7 @@ a trigger.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from datetime import time as dtime
 
@@ -87,6 +87,33 @@ _WATCH_NONE = WatchResult(
     trigger_ref=None,
     ref_source="none",
 )
+
+
+def demote_immediate_for_conviction(watch: WatchResult, grade: str) -> WatchResult:
+    """C1b(owner 승인 2026-07-12 · flow_V2/10_alpha_loop/design_C1.md §C1b): conviction intent 게이트.
+
+    강등-only(격상 금지·새 진입 경로 0): A = 무변경(IMMEDIATE 허용) · B/C = IMMEDIATE(시장가 추격)만
+    금지 → QUEUE(리테스트 대기·limit=trigger_ref) 강등. 강등 목적지가 watcher 내부 chase-demote(X-2)와
+    동일한 QUEUE 시맨틱이라, 하류(breakout_retest_queue 리테스트 사다리 라우팅·would_trigger·eval row)가
+    기존 기계를 그대로 상속한다 — 지정가/사다리 진입(PULLBACK_LIMIT·QUEUE·ladder leg)은 등급 무관 허용.
+    C 사이징 0.5x는 별도 축이 아니라 기존 grade risk_multiplier(risk_mult_c=0.5·ctx_mults 체인)가 담당
+    (이원화 방지·design ②). 과열도는 grade 5축의 extension 축에 내재.
+
+    watcher.evaluate 내부가 아닌 caller-side 순수 함수인 이유: grade 는 watcher 출력(trigger_ref 확장도)
+    + activation(rvol_band)이 입력이라 watcher 후에만 계산 가능(순환 차단). order_loop 과 observe
+    _dry_run_entry 가 같은 함수를 소비한다(단일 소스 parity). 무강등이면 입력 객체를 그대로 반환 —
+    caller 는 identity 비교(`is not`)로 강등 여부를 판정한다(측정 provenance).
+    """
+    if watch.intent is not TriggerIntent.IMMEDIATE or grade == "A":
+        return watch
+    ref = watch.trigger_ref
+    if ref is None or not math.isfinite(ref) or ref <= 0:
+        # 앵커 부재(방어적 — IMMEDIATE 는 breakout/scenario 기하라 통상 trigger_ref 보유): QUEUE 는
+        # limit 필수 계약이라 불가 → WATCH(관망·다음 틱 재평가). 어느 폴백도 진입을 만들지 않는다.
+        return replace(watch, intent=TriggerIntent.WATCH, limit_price=None)
+    # chase-demote 와 동일 형상: QUEUE limit = trigger 레벨 raw(호가 정렬은 이후 PULLBACK_LIMIT
+    # 발화 틱 또는 사다리 leg 배치가 수행 — watcher QUEUE 방출과 동일 계약).
+    return replace(watch, intent=TriggerIntent.QUEUE, limit_price=float(ref))
 
 
 @dataclass(frozen=True)

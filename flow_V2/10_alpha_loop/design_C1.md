@@ -43,9 +43,27 @@ Watcher.evaluate 우선순위:
   ② 과열도는 grade_entry의 extension 축이 이미 내재 — 별도 축 신설 금지(이원화 방지).
   ③ 검증 = §7-8⑤: 구현 전 shadow replay로 A/B/C 분포·강등 빈도·기대 net-R 영향 오프라인 산출 →
      (owner 승인 완료) → 배선(shadow 먼저) → forward 측정 후 상시화.
+     **실측 정직 기록(2026-07-12 구현 시)**: replay 분포 산출을 시도했으나 과거 graded 이벤트 표본 =
+     n≈5(counterfactual trade_events A×3·B×1·C×1) — 이 표본으로 분포/net-R 추정 불가(원칙 G: 통계
+     불충분 표본으로 파라미터 판단 금지). **대체 오프라인 검증** = 분기표 전수 테스트(grade×intent
+     12칸 + 앵커 폴백 + 강등-only 불변식 전수·test_conviction_intent_gate.py 41건) + B등급 통합
+     probe(기본 params에서 시장가 제출 0·test_order_loop_entry.py::test_c1b_*) + 전체 회귀. 분포·
+     강등 빈도·net-R = **forward shadow 측정으로 귀속**(EntryEvalRow.intent_demoted_by provenance
+     필드가 chase-demote/자연 QUEUE 와 혼동 없이 C1b 강등만 계수 — 평일 재가동 후 intent 분포 diff).
   **결정 근거(owner 2026-07-12)**: 원안 C=watch-only(관망)는 진입 기회 자체를 버려 "과도한 안전차단 거부·
   비대칭 공격" 철학과 상충 → C 등급도 계획된 지정가 진입은 허용하되 IMMEDIATE(시장가 추격)만 금지 + 사이징
   0.5× 축소로 리스크만 낮추는 대안 채택. AB-0009 잔여의 닫힘 지점.
+  **✅ 구현(2026-07-12 · safety-audit MERGE-OK·S0/S1 0)**: 순수 함수 `demote_immediate_for_conviction`
+  (watcher.py — 강등-only·앵커 무효 시 WATCH 폴백) + order_loop/observe 동일 소비(단일 소스 parity·
+  conviction 계산 watcher 직후 상향 이동 = 제출 경로 byte-identical 감사 확인) + EntryEvalRow
+  `intent_demoted_by` provenance(+order eval row 에 conviction_grade/score 스탬프 — shadow-live 측정
+  parity 갭 동시 해소). 강등된 B/C 돌파는 기존 breakout_retest_queue → 리테스트 사다리(계획 지정가
+  leg·완전 리스크게이트) 경로로 자연 라우팅. verdict = `self-reviewed, no cross-model`(Grok = 점화
+  체크리스트 예약 — trade-inert/shadow 단계 merge 는 자체 스택·감사 의견 채택).
+  **감사 latent 기록(§3-J — 현재 무해·미래 결합 주의)**: ①adaptive-poll cadence tier 가 강등 **후**
+  intent 로 산출됨(QUEUE-tier 폴링) — cadence 는 "IF/WHAT to trade 아님"이라 안전 중립이나 미래 cadence
+  리팩터 시 버그로 오독 금지. ②비-breakout archetype 이 미래에 IMMEDIATE 를 방출하면 강등 시 사다리
+  대신 침묵 no-submit(X-2 상속 거동 — 현재 IMMEDIATE=breakout 전용이라 inert).
 
 ## 검증 계획
 분기표 전수 테스트(라벨 7 × 가격 위치) + 시나리오-less 파리티 probe(동일 입력 → 현행/신규 WatchResult

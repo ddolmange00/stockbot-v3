@@ -11,6 +11,7 @@ import inspect
 
 import httpx
 import pytest
+from trade.entry.conviction import ConvictionParams
 from trade.execute.kis_order_client import OrderGateError
 from trade.infra.runtime import order_loop as order_loop_mod
 from trade.infra.runtime.live_boot import build_live_runtime
@@ -31,6 +32,12 @@ PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-05-30T06:00:00+00:00"
 ACCT = "12345678"
 
+
+
+# C1b conviction intent 게이트 직교화: 이 파일은 관측/틱 **역학**을 검증한다(등급 정책 아님) — 기본
+# 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 1로 내려 전 후보 A등급
+# (게이트 무발동) 고정. 게이트 검증 = test_conviction_intent_gate.py + test_order_loop_entry.py.
+_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
 
 def _settings(tmp_path, *, enable_trading="true", **overrides):
     base = {
@@ -307,7 +314,7 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
 
     http = httpx.Client(transport=_transport())
     live = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(live)
+    rt = build_order_runtime(live, conviction_params=_C1B_GRADE_A)
     rt = dataclasses.replace(
         rt,
         observe=dataclasses.replace(rt.observe, activation=_StubActivation(), watcher=_StubWatcher()),

@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from trade.entry.conviction import ConvictionParams
 from trade.execute.kis_order_client import OrderGateError
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
@@ -57,6 +58,12 @@ _FRI_MIDDAY = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)
 # 2026-05-30 is a Saturday -> outside any session.
 _SAT_MIDDAY = datetime(2026, 5, 30, 5, 0, tzinfo=UTC)
 
+
+
+# C1b conviction intent 게이트 직교화: 이 파일은 관측/틱 **역학**을 검증한다(등급 정책 아님) — 기본
+# 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 1로 내려 전 후보 A등급
+# (게이트 무발동) 고정. 게이트 검증 = test_conviction_intent_gate.py + test_order_loop_entry.py.
+_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
 
 def _price_body(price: float) -> dict:
     return {
@@ -153,7 +160,7 @@ def _rt(tmp_path, *, balance_rows=(), price=None, enable_trading="true", live_eq
         _settings(tmp_path, enable_trading=enable_trading),
         now_iso=NOW, nonce="ab12", http=http,
     )
-    return runtime, build_order_runtime(runtime)
+    return runtime, build_order_runtime(runtime, conviction_params=_C1B_GRADE_A)
 
 
 def _h(symbol: str, qty: int, avg: float = 70000.0) -> Holding:

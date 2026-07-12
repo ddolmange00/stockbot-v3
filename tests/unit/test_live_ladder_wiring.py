@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from trade.entry.conviction import ConvictionParams
 from trade.execute.paper_broker import OrderType, Side
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.order_loop import (
@@ -72,6 +73,12 @@ _RUN_ID = "counterfactual-20260627010000-ab12"
 
 # --------------------------- test harness (real order_tick path) ---------------------------
 
+
+
+# C1b conviction intent 게이트 직교화: 이 파일은 제출/사다리/shadow **역학**을 검증한다(등급 정책 아님)
+# — 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 1로 내려 전 후보
+# A등급(게이트 무발동) 고정. 게이트 검증 = test_conviction_intent_gate.py + test_order_loop_entry.py.
+_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
 
 class _StubIndicators:
     """rvol 2.0(>= 1.5 cold-start CONFIRMED) + atr 2000. rvol=None = no producer(reap fail-open 검증)."""
@@ -162,7 +169,8 @@ def _rt(tmp_path, *, rows=(), price=None, indicators=None, equity=_EQ):
     price_box = {"price": price}
     http = httpx.Client(transport=_router(holdings_box=holdings_box, price_box=price_box, equity=equity))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators())
+    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(),
+                             conviction_params=_C1B_GRADE_A)
     return runtime, rt, holdings_box, price_box
 
 
@@ -197,7 +205,8 @@ def _rt_wide(tmp_path, *, rows=(), price=None, indicators=None, equity=_EQ):
     price_box = {"price": price}
     http = httpx.Client(transport=_router(holdings_box=holdings_box, price_box=price_box, equity=equity))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(), risk_params=_wide_stop_rp())
+    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(), risk_params=_wide_stop_rp(),
+                             conviction_params=_C1B_GRADE_A)
     return runtime, rt, holdings_box, price_box
 
 
@@ -467,7 +476,8 @@ def test_leg2_reaped_when_volume_gone(tmp_path):
                ledger=ledger, dynamic_placement_enabled=False)
     assert _lk.has(ledger.ladder_triggers, SYM)
     # rvol drops below floor (1.0) → volume_gone reap. price stays above leg2 (no fill).
-    rt2 = build_order_runtime(runtime, indicators=_StubIndicators(rvol=0.3, atr=2000.0), risk_params=_wide_stop_rp())
+    rt2 = build_order_runtime(runtime, indicators=_StubIndicators(rvol=0.3, atr=2000.0), risk_params=_wide_stop_rp(),
+                              conviction_params=_C1B_GRADE_A)
     price_box["price"] = 74000.0
     r3 = order_tick(runtime, rt2, managed, candidates=[_ladder_candidate()], account_equity=_EQ, now=_FRI,
                     ledger=ledger, dynamic_placement_enabled=False)

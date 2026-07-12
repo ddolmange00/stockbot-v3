@@ -18,6 +18,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
+from trade.entry.conviction import ConvictionParams
 from trade.entry.limit_reaper import ReapParams
 from trade.execute.paper_broker import OrderType, Side
 from trade.infra.runtime.live_boot import build_live_runtime
@@ -67,6 +68,12 @@ _SWING_PB = "SWING_BREAKOUT"
 _DAY_STRAT = "S01_orb"
 _SWING_STRAT = "S04_swing_breakout"
 
+
+
+# C1b conviction intent 게이트 직교화: 이 파일은 제출/사다리/shadow **역학**을 검증한다(등급 정책 아님)
+# — 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 1로 내려 전 후보
+# A등급(게이트 무발동) 고정. 게이트 검증 = test_conviction_intent_gate.py + test_order_loop_entry.py.
+_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
 
 class _StubIndicators:
     def __init__(self, rvol: float | None = 2.0, atr: float | None = 1000.0) -> None:
@@ -154,7 +161,7 @@ def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, risk_par
     http = httpx.Client(transport=_router(holdings_box=box, price=price))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(),
-                             risk_params=risk_params)
+                             risk_params=risk_params, conviction_params=_C1B_GRADE_A)
     return runtime, rt, box
 
 
