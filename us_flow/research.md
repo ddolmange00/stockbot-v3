@@ -276,13 +276,16 @@ oversold는 net-negative) ③가격제약(US=LULD/서킷) 거리를 진입·타�
 |---|---|---|---|
 | **KIS 해외 앱키**(주문+시세) | 주력 브로커·시세·주문 | trader(US)·`US_KIS_*` 네임스페이스 | 현 read-only discord 앱키로 시세 도달성 3/3 실측 ✅. 주문용 계좌키는 실거래 전환 시 |
 | **TOSS_API_KEY** | 실거래 승격 보조·USD 금액주문 | trader만(거래가능 키) | **discord 주입 절대 금지**(스코프 결함 S2). trader.paper.env 주입됨(값 미확인·소비 0) |
-| **FINNHUB_API_KEY** | 시총·어닝캘린더·SUE | discord(분석) | 발급 필요(무료 60/min) |
-| ALPACA(옵션) | 무료 WS 교차검증 | discord | probe ④(한국 거주자 계좌 가능?) |
-| FRED_API_KEY | 매크로 레짐 | discord | 발급 필요 |
-| USD_KRW_RATE | 환율 스탬프 | 공용 | 소스 확정 필요 |
+| **FINNHUB_API_KEY** | 시총·어닝캘린더·SUE | trader.paper.env·discord | ✅ **실값 있음**(2026-07-12 env 이름-대조 실측 — placeholder 아님·값 미확인). PEAD 시드 데이터원 |
+| FRED_API_KEY | 매크로 레짐 | trader.paper.env·discord | ✅ **실값 있음**(동 실측) |
+| POLYGON/TIINGO/TWELVE_DATA/ALPHA_VANTAGE/SIM_FIN/NEWS/DART/BOK | 시세·분석·펀더 | trader.paper.env(+discord 일부) | ✅ **실값 있음**(동 실측 — 데이터 공급자 10종 전부 채워짐) |
+| ALPACA(옵션) | 무료 WS 교차검증 | discord | ❌ 미발급 — probe ④(한국 거주자 계좌 가능?)·owner 수동 |
+| USD_KRW_RATE | 환율 스탬프 | 공용 | ❌ 소스 확정 필요(v1 비차단 — U4 net 은 USD 축) |
 
 - **불가침 방화벽**: 거래가능 키 2개 동시 주입 금지 · discord엔 시세/분석 키만(계좌키·토스키 금지) · env 값
-  절대 로깅/출력 금지. US판 boot guard 필수(`US_KIS_*`). env 값은 원칙상 접근 안 함 — 위는 **발급/배치 필요 목록**만.
+  절대 로깅/출력 금지. US판 boot guard = **KIS_* 재사용**(U2 재기준 — US_KIS_* 전제 폐기). env 값은 원칙상
+  접근 안 함 — 위 현황은 **키 이름-대조 실측**(2026-07-12 V2→V3 마이그레이션 시도 결과: V3 에 이미 전부
+  채워져 있어 이동 불필요·값 미출력)이며 각 키의 **유효성**(만료·쿼터)은 미확인.
 
 ---
 
