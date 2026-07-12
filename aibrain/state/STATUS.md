@@ -4,6 +4,27 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 (attended) — ★U1 완료: 미장 커널 3종 + us_trade 골격 (owner "us_flow에 엔진별 계획·조사·완료설명 만들며 진행")]**
+**us_flow 문서 체계 확립**: flow_V2 동형 계층 사전 — 계층 폴더당 research(자료조사)→plan(구현계약)→
+README(완료설명) 3종·슬라이스 착수 시 생성(us_flow/README.md 규약·shared/ 첫 완주). **자료조사 2트랙
+병렬**: 외부(1차출처 — SEC fee $20.60/1M=0.00206% 매도/2026-04-04·TAF $0.000195/주 cap $9.79 매도/
+2026-01-01·틱 Rule 612 2단만[$0.005 개정=2027-11 재연장·미구현 판정]·KIS 미국 0.25%·2026 단축장=11/27·
+12/24 2일뿐[7/3=전일 휴장]) + 내부(researcher — 재사용 확정: MARKET_TIMEZONES US·market_trading_date·
+Market enum·TradingDayCalendar Protocol / 신설 판정: 세션·틱·비용 전부 별도 모듈·paths 무접촉[us_trade
+루트 파라미터화]·경계 가드 사각). **U1 ✅구현**: us_session(ET 앵커·DST zoneinfo·단축장 13:00·완료판정
+look-ahead 차단)·us_tick(Decimal 정확 산술 — FP 미끄러짐 0 probe)·UsCostModel(round_trip price 환산·
+TAF cap·분할매도 비선형 정직)·us_trade 8계층 골격+paths·test_us_layer_boundary(KR 코어+kr_tick/
+cost_model import 기계 차단·from-parent AST 홀 폐쇄=KR 가드보다 강함)·pyproject/Makefile/CLAUDE §4
+현행화(stale 5종 제거+us_trade). **검수**: quant-reviewer **MERGE-OK**(S0~S2 0·수치 전량 1차출처 일치
+실증·KR 커널 diff 0 실증·적대 FP probe 전 통과). latent 4건 = us_flow/plan.md §3-b 귀속(CostModel
+Protocol=U4·early_close 소스=U2 선결·경매 phase=U5·KR 가드 홀=flow_V2/BACKLOG). duck-호환 오버클레임
+문구 3곳 정직화. verdict = `self-reviewed, no cross-model`(커널-측·Grok 비예약). 신규 테스트 91.
+검증: **전체 pytest 10,132 수집·실패 0·skip 2·exit 0·ruff clean**. ⚠️ .claude/agents 변경 3건
+(strategy-reviewer 신설 등) = 이 세션 작업 아님·커밋 제외(owner 확인 대상).
+**다음**: ①U2(데이터/캘린더 — KIS 해외 read-only TR·NYSE 휴장/단축장 provider[early_close 소스 설계
+선결 §3-b②]·us_flow/observe 문서 사이클) ②(평일) 봇 재가동 — 배치2 발화율·주입 랭킹 diff 실관측
+③owner 액션: Alpaca 가입(probe ④).
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — 구 flow/ 삭제 + us_flow 미장 구축 킥오프 (owner "flow 지우고 us_flow 구축 시작")]**
 ①**flow/ 삭제(151aedf)**: 뼈대 캠페인 과정 일지 14폴더+system_flow_map 삭제(632K·git 이력 보존 — 열린
 항목은 flow_V2/BACKLOG 승계 기확인). 거버넌스 포인터 5곳 현행화(PHASES 박제 선언·CLAUDE 부트스트랩 =

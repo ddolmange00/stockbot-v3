@@ -26,11 +26,11 @@ test-cov:
 	$(PYTEST) --cov --cov-report=term-missing
 
 lint:
-	$(RUFF) check trade/ surface/ dashboard/ tests/ scripts/
+	$(RUFF) check trade/ us_trade/ surface/ dashboard/ tests/ scripts/
 
 fmt:
-	$(RUFF) format trade/ surface/ dashboard/ tests/ scripts/
-	$(RUFF) check --fix trade/ surface/ dashboard/ tests/ scripts/
+	$(RUFF) format trade/ us_trade/ surface/ dashboard/ tests/ scripts/
+	$(RUFF) check --fix trade/ us_trade/ surface/ dashboard/ tests/ scripts/
 
 typecheck:
 	$(MYPY) trade/ surface/ dashboard/
