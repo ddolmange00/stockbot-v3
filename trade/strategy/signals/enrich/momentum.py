@@ -49,9 +49,14 @@ class SectorRsProvider(Protocol):
 
 
 def sector_rs_vote(signal: SectorRsSignal | None) -> SpecialistVote | None:
-    """sector RS → SpecialistVote 태그. leading→SECTOR_LEADING, lagging→SECTOR_LAGGING,
-    중립/None → None(omit, data-honest). family_scores 비움 = 랭킹 무영향(가중 배선은 prior-first로 예정).
-    leading·lagging은 상호배타(같은 신호가 둘 다일 수 없음, sector_rs 랭크 보장)."""
+    """sector RS → SpecialistVote 태그 + 섹터 percentile raw(랭킹 주입·owner 2026-07-12 "전부 주입").
+
+    leading→SECTOR_LEADING, lagging→SECTOR_LAGGING(상호배타 — sector_rs 랭크 보장). **섹터 랭크
+    percentile 은 ranked 면 무조건 raw emit**(rs_rating_vote 동형 — 극단만 내면 mid-pack 이 momentum
+    family 서 빠져 selection 편향): sector_rs_pctile = (n_sectors - rank)/(n_sectors - 1) x 100
+    (rank 1 = 최강 → 100·parameter-free·섹터 universe 내 순위라 이미 정규화 = ranker pass-through
+    소비·재rank 금지). n_sectors < 2 = percentile 산출 불가 → raw omit(honest). family_scores 비움 =
+    aggregate 채널 무영향(랭킹 실채널 = raw_factors·owner D1). None → None(omit)."""
     if signal is None:
         return None
     votes: list[str] = []
@@ -59,8 +64,11 @@ def sector_rs_vote(signal: SectorRsSignal | None) -> SpecialistVote | None:
         votes.append(TAG_SECTOR_LEADING)
     if signal.is_lagging:
         votes.append(TAG_SECTOR_LAGGING)
-    if not votes:
-        return None
+    raw: dict[str, float] = {}
+    if signal.n_sectors >= 2 and 1 <= signal.rank <= signal.n_sectors:
+        raw["sector_rs_pctile"] = (signal.n_sectors - signal.rank) / (signal.n_sectors - 1) * 100.0
+    if not votes and not raw:
+        return None  # 태그도 percentile 도 없음(degenerate) → omit(구거동)
     return SpecialistVote(
         engine_name="sector_rs",
         family_scores={},
@@ -69,6 +77,7 @@ def sector_rs_vote(signal: SectorRsSignal | None) -> SpecialistVote | None:
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],
+        raw_factors=raw,
     )
 
 
@@ -163,9 +172,13 @@ class DynamicMomentumProvider(Protocol):
 
 
 def residual_momentum_vote(signal: ResidualMomentumSignal | None) -> SpecialistVote | None:
-    """잔차 모멘텀(beta-hedged) → SpecialistVote 태그. leader→RESIDUAL_MOMENTUM_LEADER, laggard→
-    RESIDUAL_MOMENTUM_LAGGARD, 중립/None → None(omit). family_scores 비움 = 랭킹 무영향(측정 후
-    가중, V3 ⑤). leader·laggard는 상호배타(단일 percentile이라 동시 불가, factor_momentum 분위 보장)."""
+    """잔차 모멘텀(beta-hedged) → SpecialistVote 태그 + rating raw(랭킹 주입·owner 2026-07-12 "전부 주입").
+
+    leader→RESIDUAL_MOMENTUM_LEADER, laggard→RESIDUAL_MOMENTUM_LAGGARD(상호배타 — 단일 percentile).
+    **rating(1-99)은 rated면 무조건 raw_factors로 emit**(rs_rating_vote 동형 — leader/laggard 만 raw 를
+    내면 mid-pack 이 momentum family 서 빠져 selection-conditioned 편향): 중립도 votes=[]+raw. ranker
+    SWING_FAMILIES["momentum"] 가 momentum_affine(BYPASS normalize — 이미 횡단면 percentile)으로 소비.
+    family_scores 비움 = aggregate 채널 무영향(랭킹 실채널 = raw_factors·owner D1). None → None(omit)."""
     if signal is None:
         return None
     votes: list[str] = []
@@ -173,8 +186,6 @@ def residual_momentum_vote(signal: ResidualMomentumSignal | None) -> SpecialistV
         votes.append(TAG_RESIDUAL_MOMENTUM_LEADER)
     if signal.is_laggard:
         votes.append(TAG_RESIDUAL_MOMENTUM_LAGGARD)
-    if not votes:
-        return None
     return SpecialistVote(
         engine_name="residual_momentum",
         family_scores={},
@@ -183,13 +194,16 @@ def residual_momentum_vote(signal: ResidualMomentumSignal | None) -> SpecialistV
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],
+        raw_factors={"residual_mom_rating": float(signal.rating)},  # 1-99·momentum_affine 소비
     )
 
 
 def dynamic_momentum_vote(signal: DynamicMomentumSignal | None) -> SpecialistVote | None:
-    """변동성-스케일 모멘텀 → SpecialistVote 태그. leader→DYNAMIC_MOMENTUM_LEADER, laggard→
-    DYNAMIC_MOMENTUM_LAGGARD, 중립/None → None(omit). family_scores 비움 = 랭킹 무영향(측정 후
-    가중, V3 ⑤). leader·laggard 상호배타(단일 percentile)."""
+    """변동성-스케일 모멘텀 → SpecialistVote 태그 + rating raw(랭킹 주입·owner 2026-07-12 "전부 주입").
+
+    leader→DYNAMIC_MOMENTUM_LEADER, laggard→DYNAMIC_MOMENTUM_LAGGARD(상호배타·단일 percentile).
+    rating(1-99) 무조건 raw emit = residual_momentum_vote/rs_rating_vote 동형(selection 편향 방지·
+    momentum_affine BYPASS 소비). family_scores 비움 = aggregate 채널 무영향. None → None(omit)."""
     if signal is None:
         return None
     votes: list[str] = []
@@ -197,8 +211,6 @@ def dynamic_momentum_vote(signal: DynamicMomentumSignal | None) -> SpecialistVot
         votes.append(TAG_DYNAMIC_MOMENTUM_LEADER)
     if signal.is_laggard:
         votes.append(TAG_DYNAMIC_MOMENTUM_LAGGARD)
-    if not votes:
-        return None
     return SpecialistVote(
         engine_name="dynamic_momentum",
         family_scores={},
@@ -207,6 +219,7 @@ def dynamic_momentum_vote(signal: DynamicMomentumSignal | None) -> SpecialistVot
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],
+        raw_factors={"dynamic_mom_rating": float(signal.rating)},  # 1-99·momentum_affine 소비
     )
 
 

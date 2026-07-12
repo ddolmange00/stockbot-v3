@@ -963,3 +963,72 @@ def test_s3b7_momentum_does_not_pollute_day():
     ranked_both = rank(both)
     assert day_before == [r.intraday_potential_score for r in ranked_both]
     assert all(r.swing_context_score == 100.0 for r in ranked_both)  # rating 99 → momentum 100
+
+
+# ── 전부 주입(owner 2026-07-12): flow family 신설 + momentum 확장(residual/dynamic/sector) ──
+
+
+def _tagged_vote(*tags: str) -> SpecialistVote:
+    """태그만 나르는 vote(flow enrich 동형) — ranker 태그→ordinal 도출 경로 검증용."""
+    return SpecialistVote(
+        engine_name="flow_enrich", family_scores={}, votes=list(tags), key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+
+
+def test_flow_family_supply_tags_lift_swing_score():
+    """수급 태그(streak+accel) → flow family=100 → swing_context_score 100(scout 50 분리).
+    day 축은 무오염(flow ordinal ∉ DAY_PROFILE → intraday = scout fallback)."""
+    cands = [
+        _scored(f"F{i:02d}", 50.0,
+                [_tagged_vote("SUPPLY_FOREIGN_INST_STREAK", "SUPPLY_ACCELERATING")])
+        for i in range(35)
+    ]
+    for r in rank(cands):
+        assert r.swing_context_score == 100.0   # flow family (100+100)/2
+        assert r.intraday_potential_score == 50.0  # day 오염 없음
+        assert r.context_score == 50.0             # zero-disp → scout fallback(정렬 불변)
+
+
+def test_flow_family_bidirectional_short_and_member():
+    """양방향 쌍: 숏커버/외국계 매집=100 vs 공매도급증/분산=0 — flow family 가 방향을 분리."""
+    good = [_scored(f"G{i:02d}", 50.0,
+                    [_tagged_vote("SHORT_COVER_CANDIDATE", "FOREIGN_MEMBER_ACCUMULATION")])
+            for i in range(18)]
+    bad = [_scored(f"B{i:02d}", 50.0,
+                   [_tagged_vote("SHORT_SURGE_RISK", "FOREIGN_MEMBER_DISTRIBUTION")])
+           for i in range(17)]
+    ranked = {r.scored.classified.scout.symbol: r for r in rank(good + bad)}
+    assert all(ranked[f"G{i:02d}"].swing_context_score == 100.0 for i in range(18))
+    assert all(ranked[f"B{i:02d}"].swing_context_score == 0.0 for i in range(17))
+
+
+def test_flow_tags_absent_no_penalty():
+    """flow 태그 부재 = family absent(0 벌점 아님) — 다른 swing family 없으면 scout fallback 유지."""
+    cands = [_scored(f"N{i:02d}", 50.0, []) for i in range(35)]
+    for r in rank(cands):
+        assert r.swing_context_score == 50.0
+
+
+def test_momentum_family_blends_rs_and_residual():
+    """momentum family available-mean: rs_rating 99(→100) + residual 1(→0) = 50 —
+    단일 rating 독주가 아니라 다각 모멘텀 합성."""
+    cands = [
+        _scored(f"M{i:02d}", 50.0,
+                [_swing_raw_vote(rs_rating=99.0, residual_mom_rating=1.0)])
+        for i in range(35)
+    ]
+    for r in rank(cands):
+        assert r.swing_context_score == 50.0
+
+
+def test_momentum_family_sector_pctile_passthrough():
+    """sector_rs_pctile(0-100·이미 섹터 universe percentile) = pass-through(재rank 금지) —
+    dynamic rating 과 함께 momentum family available-mean."""
+    cands = [
+        _scored(f"K{i:02d}", 50.0,
+                [_swing_raw_vote(sector_rs_pctile=100.0, dynamic_mom_rating=99.0)])
+        for i in range(35)
+    ]
+    for r in rank(cands):
+        assert r.swing_context_score == 100.0  # (100 + 100)/2

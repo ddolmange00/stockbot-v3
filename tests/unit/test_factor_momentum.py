@@ -370,6 +370,7 @@ def test_residual_vote_leader_and_laggard():
     assert v is not None and v.votes == [TAG_RESIDUAL_MOMENTUM_LEADER]
     assert v.family_scores == {} and v.allowed_playbooks == []
     assert v.engine_name == "residual_momentum"
+    assert v.raw_factors == {"residual_mom_rating": 95.0}  # 랭킹 주입(momentum family 소비)
     assert residual_momentum_vote(_res_sig(5)).votes == [TAG_RESIDUAL_MOMENTUM_LAGGARD]
 
 
@@ -378,13 +379,18 @@ def test_dynamic_vote_leader_and_laggard():
     assert v is not None and v.votes == [TAG_DYNAMIC_MOMENTUM_LEADER]
     assert v.family_scores == {}
     assert v.engine_name == "dynamic_momentum"
+    assert v.raw_factors == {"dynamic_mom_rating": 95.0}
     assert dynamic_momentum_vote(_dyn_sig(5)).votes == [TAG_DYNAMIC_MOMENTUM_LAGGARD]
 
 
-def test_votes_neutral_and_none():
-    assert residual_momentum_vote(_res_sig(50)) is None
+def test_votes_neutral_emit_raw_unconditionally():
+    """중립(rated)도 votes=[]+rating raw emit — rs_rating_vote 동형(mid-pack 이 momentum family 서
+    빠지는 selection-conditioned 편향 방지·owner 2026-07-12 전부 주입). None(미랭크)만 omit."""
+    v = residual_momentum_vote(_res_sig(50))
+    assert v is not None and v.votes == [] and v.raw_factors == {"residual_mom_rating": 50.0}
+    d = dynamic_momentum_vote(_dyn_sig(50))
+    assert d is not None and d.votes == [] and d.raw_factors == {"dynamic_mom_rating": 50.0}
     assert residual_momentum_vote(None) is None
-    assert dynamic_momentum_vote(_dyn_sig(50)) is None
     assert dynamic_momentum_vote(None) is None
 
 

@@ -4,6 +4,23 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 (attended) — 랭킹 "전부 주입": 묵힌 enrich 신호 → raw_factors 채널 스윙 質 배선 (owner 승인)]**
+owner "전부 주입 시작하자" 이행. **핵심 교정(researcher 지형 조사)**: family_scores 는 랭킹 dead
+channel(owner D1) — 실 주입 채널 = raw_factors → SWING_FAMILIES. **주입 3축**: ①momentum family 확장 —
+residual/dynamic momentum rating(1-99·signal 에 있으나 버려지던 연속값)을 rs_rating 동형 **무조건 raw
+emit**(중립도 votes=[]+raw = selection-conditioned 편향 방지) + momentum_affine BYPASS 소비 ②sector_rs_
+pctile = (n-rank)/(n-1)x100 무조건 emit(섹터 universe percentile·pass-through 재rank 금지) ③**flow
+family 신설**(구 accumulation defer #5 를 owner 승인으로 해제) — 수급 태그 6종 binary ordinal(supply
+streak/accel·short surge0/cover1·credit·broker·foreign_member distrib0/accum1 — value_quality coarse-
+binary 패턴 동형·부재=absent 무벌점·연속값 스케일링은 shadow 후속). **검수**: quant-reviewer **MERGE-OK·
+apply now**(S0~S2 0 — §G 비위반[owner 승인 prior-first]·look-ahead 무신규·SHORT surge/cover 구조적
+배타 실증[threshold disjoint]·sector 이원화 아님[한 소스 두 표현]·rating 1 클램프로 absent 경계 정직).
+latent 2건(momentum 3-rating 고상관 삼중가중·단방향 flow 태그 비변별 가능) → BACKLOG "랭킹 주입 잔여"
+등재(shadow 상관 실측·flow_cohort edge 검증 귀속). verdict = `self-reviewed, no cross-model`(scanner-측).
+테스트: vote 계약 갱신(중립 emit) + e2e 5종(flow lift·양방향 분리·무벌점·momentum blend·sector
+passthrough). 검증: 전체 pytest exit 0·ruff clean(커밋 시 인용). **다음**: (평일) 봇 재가동 — 배치2
+검색식 발화율 + 주입 후 랭킹 순위 diff 실관측·flow/momentum family 실효 shadow 계측.
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — 전략 확장 배치2: 검색식 5종 + 진입전략 S10 Wyckoff Spring (owner "스캔·진입 전략 더 만들자")]**
 조사 2트랙 병렬(내부 커버리지 갭 지도 researcher + aibrain/02_external_ideas 아이디어 수확 34장) → 등급화
 → 구현. **배치2-a(커밋 b1f26f0) 검색식 5종**: 태그 emit·per-tag 측정까지 배선돼 있는데 SELECT 만 부재하던

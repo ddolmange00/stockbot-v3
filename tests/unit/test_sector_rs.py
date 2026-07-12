@@ -201,8 +201,19 @@ def test_sector_rs_vote_lagging():
 
 def test_sector_rs_vote_neutral_and_none():
     look = SectorRsLookup(_three_sectors())
-    assert sector_rs_vote(look.get_sector_rs("B0")) is None  # middle sector → omit
-    assert sector_rs_vote(None) is None
+    # 중립(중간 섹터)도 percentile raw 는 무조건 emit(rs_rating 동형·selection 편향 방지 —
+    # owner 2026-07-12 전부 주입): rank 2/3 → (3-2)/(3-1)x100 = 50.
+    v = sector_rs_vote(look.get_sector_rs("B0"))
+    assert v is not None and v.votes == []
+    assert v.raw_factors == {"sector_rs_pctile": 50.0}
+    assert sector_rs_vote(None) is None  # 미랭크만 omit
+
+
+def test_sector_rs_vote_pctile_endpoints():
+    """rank 1(최강) → 100 · rank n(최약) → 0 (parameter-free affine — 섹터 universe percentile)."""
+    look = SectorRsLookup(_three_sectors())
+    assert sector_rs_vote(look.get_sector_rs("A0")).raw_factors == {"sector_rs_pctile": 100.0}
+    assert sector_rs_vote(look.get_sector_rs("C0")).raw_factors == {"sector_rs_pctile": 0.0}
 
 
 def test_enrich_sector_omits_without_provider():

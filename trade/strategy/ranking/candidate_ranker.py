@@ -44,6 +44,16 @@ from trade.strategy.ranking.screeners import (
 )
 from trade.strategy.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
 from trade.strategy.signal_contract import Signal, project_signal
+from trade.strategy.signals.enrich.flow import (
+    TAG_CREDIT_BALANCE_DROP,
+    TAG_FOREIGN_BROKER_NET_BUY,
+    TAG_FOREIGN_MEMBER_ACCUM,
+    TAG_FOREIGN_MEMBER_DISTRIB,
+    TAG_SHORT_COVER,
+    TAG_SHORT_SURGE,
+    TAG_SUPPLY_ACCEL,
+    TAG_SUPPLY_STREAK,
+)
 from trade.strategy.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
@@ -100,16 +110,38 @@ _SUPPORT_STATE_ORD: dict[str, float] = {  # htf_support·_tag_value_cohorts emit
 # (중간 f-score는 무태그=absent·honest). raw sue_value monotone rank는 후속(shadow·cross-sectional).
 _FUND_QUALITY_ORD: dict[str, float] = {TAG_FUND_QUALITY_WEAK: 0.0, TAG_FUND_QUALITY_STRONG: 1.0}
 _SUE_ORD: dict[str, float] = {TAG_SUE_DRIFT: 0.0, TAG_SUE_PREMIUM: 1.0}
+# flow(수급) 태그 → binary ordinal(owner 2026-07-12 "전부 주입" — 구 accumulation defer #5 해제).
+# value_quality 와 동일 coarse-binary 패턴: 중간 강도 = 무태그 = absent(honest·0 으로 안 끌어내림).
+# 연속값(streak 일수·cover_drop 비율 등)은 signal 객체에 있으나 v1 은 태그 READ 만(§171 sue raw 후속과
+# 동형 — 연속 스케일링은 shadow/cross-sectional 검증 후). 양방향 쌍(short surge/cover·member distrib/
+# accum)은 악재=0·호재=1(상호배타 emit — producer 방향 판정이 배타적). 단방향(supply streak/accel·
+# credit drop·broker net-buy)은 존재=1.
+_SUPPLY_STREAK_ORD: dict[str, float] = {TAG_SUPPLY_STREAK: 1.0}
+_SUPPLY_ACCEL_ORD: dict[str, float] = {TAG_SUPPLY_ACCEL: 1.0}
+_SHORT_FLOW_ORD: dict[str, float] = {TAG_SHORT_SURGE: 0.0, TAG_SHORT_COVER: 1.0}
+_CREDIT_FLOW_ORD: dict[str, float] = {TAG_CREDIT_BALANCE_DROP: 1.0}
+_BROKER_FLOW_ORD: dict[str, float] = {TAG_FOREIGN_BROKER_NET_BUY: 1.0}
+_FOREIGN_MEMBER_ORD: dict[str, float] = {
+    TAG_FOREIGN_MEMBER_DISTRIB: 0.0, TAG_FOREIGN_MEMBER_ACCUM: 1.0,
+}
 # (태그맵, swing raw 키) — _apply_profile_scores가 engine_votes에서 도출(중복 compute 0). family 구성은
 # 아래 SWING_FAMILIES. 같은 family(value_quality)가 다 sub-signal(fund_quality·sue)을 가질 수 있음.
 _TAG_ORDINAL_FACTORS: tuple[tuple[dict[str, float], str], ...] = (
     (_SUPPORT_STATE_ORD, "support_state_ord"),
     (_FUND_QUALITY_ORD, "fund_quality_ord"),
     (_SUE_ORD, "sue_ord"),
+    (_SUPPLY_STREAK_ORD, "supply_streak_ord"),
+    (_SUPPLY_ACCEL_ORD, "supply_accel_ord"),
+    (_SHORT_FLOW_ORD, "short_flow_ord"),
+    (_CREDIT_FLOW_ORD, "credit_flow_ord"),
+    (_BROKER_FLOW_ORD, "broker_flow_ord"),
+    (_FOREIGN_MEMBER_ORD, "foreign_member_ord"),
 )
 # family → {raw factor: per-candidate scorer(raw→0-100|None)}. S3b = reversion(connors·pullback)·
 # trend_quality(trend_state ordinal)·support_structure(support_state ordinal)·value_quality(piotroski·SUE
-# coarse)·momentum(rs_rating affine·BYPASS normalize). accumulation(flow)는 owner #5 defer(원칙 D — dead 금지).
+# coarse)·momentum(rs_rating + residual/dynamic rating affine + sector percentile — 전부 이미 universe-
+# percentile 이라 BYPASS normalize)·flow(수급 6 sub-signal binary ordinal — 구 accumulation defer #5 를
+# owner 2026-07-12 "전부 주입"으로 해제).
 SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
     "reversion": {
         "connors_rsi": lambda v: reversion_band(
@@ -140,6 +172,25 @@ SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
         # 0-100. **normalize_batch BYPASS**(재rank 금지·§167): _swing_family_scores는 per-candidate scorer라
         # 횡단면 재정규화를 안 거친다 = 이미 universe-percentile인 rating을 그대로 affine(selection-bias 차단).
         "rs_rating": momentum_affine,
+        # 잔차/동적 모멘텀 rating(1-99·rs_rating 과 동일 percentile 관행 _percentile_rank 승계 —
+        # factor_momentum.py) → 동일 affine BYPASS. 3 rating + 섹터 percentile 의 family 내
+        # available-mean = 다각 모멘텀 합성(가용분만·결측 무벌점). owner 2026-07-12 "전부 주입".
+        "residual_mom_rating": momentum_affine,
+        "dynamic_mom_rating": momentum_affine,
+        # 섹터 랭크 percentile(0-100·sector_rs_vote 산출 (n-rank)/(n-1)x100 — 섹터 universe 내 순위라
+        # 이미 정규화) → pass-through(범위 밖/None = absent·재rank 금지 동일 논거).
+        "sector_rs_pctile": lambda v: v if (v is not None and 0.0 <= v <= 100.0) else None,
+    },
+    "flow": {
+        # 수급 6 sub-signal binary ordinal(위 _*_ORD 맵 — 태그 READ·재compute 0). 단방향 신호(supply
+        # streak/accel·credit·broker)는 태그 존재=100·부재=absent(0 벌점 아님 — available-mean 제외),
+        # 양방향(short·foreign_member)은 악재 0/호재 100. family 내 available-mean = 수급 합성 축.
+        "supply_streak_ord": lambda v: ordinal_score(v, n_levels=2),
+        "supply_accel_ord": lambda v: ordinal_score(v, n_levels=2),
+        "short_flow_ord": lambda v: ordinal_score(v, n_levels=2),
+        "credit_flow_ord": lambda v: ordinal_score(v, n_levels=2),
+        "broker_flow_ord": lambda v: ordinal_score(v, n_levels=2),
+        "foreign_member_ord": lambda v: ordinal_score(v, n_levels=2),
     },
 }
 
