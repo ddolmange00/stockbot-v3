@@ -270,3 +270,158 @@ def test_placement_budget_none_still_honest() -> None:
         created_at_utc="t", weights=(60.0, 40.0), placement=placement,
     )
     assert plan is None  # budget 부족 → honest None
+
+
+# ─────────────────────────────────────── C4a: leg3 (구조-only 3차 rung, owner 승인 2026-07-12)
+def test_leg3_adopted_when_third_structure_within_cap() -> None:
+    """3번째 구조 레벨이 깊이 상한(anchor-k3*ATR=8500) 이내·leg2 아래·invalidation 없음 → leg3 채택.
+    anchor 10000·ATR 1000·구조[9800,9200,8700]: floor3 8500 <= 8700 < leg2 9200 → leg3=8700(structure)."""
+    p = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9200.0, 8700.0], atr=1000.0
+    )
+    assert p is not None
+    assert p.leg3 == 8700.0
+    assert p.leg3_source == "structure"
+    assert p.leg1 == 9800.0 and p.leg2 == 9200.0  # 상위 leg 무영향(가산-only)
+
+
+def test_leg3_none_with_only_two_structures() -> None:
+    """구조 2개뿐이면 leg3 없음(2-leg 그대로 — 가산 필드 both None)."""
+    p = place_dynamic_ladder(anchor=10000.0, structures_below=[9800.0, 9200.0], atr=1000.0)
+    assert p is not None
+    assert p.leg3 is None and p.leg3_source is None
+
+
+def test_leg3_no_atr_fallback_when_structure_too_deep() -> None:
+    """leg3 는 구조-only: 3번째 구조가 깊이 상한(8500)보다 깊으면(8400) ATR 폴백 없이 그냥 None
+    (leg1/leg2 와 달리 deepest rung 좌표를 ATR 만으로 날조하지 않는다 — 원칙 A)."""
+    p = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9200.0, 8400.0], atr=1000.0
+    )
+    assert p is not None
+    assert p.leg3 is None
+
+
+def test_leg3_rejected_on_invalidation_conflict() -> None:
+    """invalidation(Bulkowski 실증 축)이 struct3 이상이면 leg3 를 버린다(실증 축 > 이론 rung).
+    impulse(10400,8000)·span 2400: invalidation=10400-0.67*2400=8792 >= struct3 8700 → leg3 None.
+    (leg2 는 되돌림 밴드 8984 로 하향 — 8984 > invalidation 8792 라 placement 자체는 성립.)"""
+    p = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9200.0, 8700.0], atr=1000.0,
+        impulse=(10400.0, 8000.0),
+    )
+    assert p is not None
+    assert p.leg2 == pytest.approx(8984.0)  # retrace band
+    assert p.leg3 is None
+
+
+def test_leg3_rejected_when_retrace_band_pulls_leg2_below_struct3() -> None:
+    """되돌림 밴드가 leg2 를 struct3(9100) 아래(8820)로 당기면 strict 내림(leg2>leg3) 불가 → leg3 None."""
+    p = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9200.0, 9100.0], atr=1000.0,
+        impulse=(10000.0, 8000.0),
+    )
+    assert p is not None
+    assert p.leg2 == pytest.approx(8820.0)
+    assert p.leg3 is None
+
+
+# ─────────────────────────────────────── C4a: 조립 함수 3-leg 통합
+def _placement_with_leg3(
+    *, leg1: float = 9800.0, leg2: float = 9200.0, leg3: float = 8700.0,
+    invalidation: float | None = None,
+) -> LadderPlacement:
+    return LadderPlacement(
+        leg1=leg1, leg2=leg2, invalidation_price=invalidation, ttl_hint_sec=None,
+        leg1_source="structure", leg2_source="structure", leg3=leg3, leg3_source="structure",
+    )
+
+
+def test_build_ladder_plan_three_legs_from_placement() -> None:
+    """placement.leg3 존재 → 3-leg 계획: 가격 strict 내림·plan_stop = leg3 - buffer*ATR(최심 leg 아래)·
+    qty 비증가(anti-martingale)·총 리스크 <= 1R budget — 전부 build_tranche_plan 기계 강제."""
+    from trade.strategy.trade_plan import build_ladder_plan
+
+    plan = build_ladder_plan(
+        plan_id="p", symbol="005930", zone_hi=10000.0, zone_lo=9000.0, daily_atr=1000.0,
+        structure_buffer_atr=0.4, total_risk_budget_krw=1_000_000.0,
+        account_equity=100_000_000.0, created_at_utc="2026-07-12T01:00:00+00:00",
+        weights=(1.0, 1.0), placement=_placement_with_leg3(),
+    )
+    assert plan is not None
+    assert [leg.trigger_price for leg in plan.legs] == [9800.0, 9200.0, 8700.0]
+    assert plan.plan_stop == pytest.approx(8700.0 - 0.4 * 1000.0)  # 최심 leg 기준 재도출
+    qtys = [leg.qty for leg in plan.legs]
+    assert qtys[0] >= qtys[1] >= qtys[2] >= 1
+    assert plan.total_risk_krw() <= 1_000_000.0 + 1e-6  # 총-1R cap 보존
+
+
+def test_build_ladder_plan_leg3_tick_collapse_falls_back_two_leg() -> None:
+    """leg3 가 tick 정렬 후 leg2 와 붕괴(9203→9200, 9201→9200)하면 3-leg 불성립 → 2-leg 폴백
+    (plan_stop 도 leg2 기준으로 재도출 = 구거동)."""
+    from trade.strategy.trade_plan import build_ladder_plan
+
+    plan = build_ladder_plan(
+        plan_id="p", symbol="005930", zone_hi=10000.0, zone_lo=9000.0, daily_atr=1000.0,
+        structure_buffer_atr=0.4, total_risk_budget_krw=1_000_000.0,
+        account_equity=100_000_000.0, created_at_utc="2026-07-12T01:00:00+00:00",
+        weights=(1.0, 1.0),
+        placement=_placement_with_leg3(leg1=9800.0, leg2=9203.0, leg3=9201.0),
+    )
+    assert plan is not None
+    assert len(plan.legs) == 2
+    assert [leg.trigger_price for leg in plan.legs] == [9800.0, 9200.0]
+    assert plan.plan_stop == pytest.approx(9200.0 - 0.4 * 1000.0)  # 2-leg 규약 스톱
+
+
+def test_build_ladder_plan_leg3_unfunded_tail_falls_back_two_leg() -> None:
+    """3번째 rung 이 예산으로 1주도 못 사면(3-leg tail drop) 3-leg 를 버리고 2-leg 로 재조립 —
+    미자금 rung 기준 깊은 스톱을 남기지 않는다(스톱 = 실제 자금 배정된 최심 rung 아래).
+    수치: leg(10000,9000,8500)·buffer 0.5*ATR1000 → stop3 8000·psr(2000,1000,500)·w(2,1,1) →
+    risk_per_base 5500·budget 5000 → base 0.909 → tail qty 0 → 폴백. 2-leg: stop 8500·psr(1500,500)·
+    w(2,1) → base 1.428 → qty(2,1)."""
+    from trade.strategy.trade_plan import build_ladder_plan
+
+    plan = build_ladder_plan(
+        plan_id="p", symbol="005930", zone_hi=10500.0, zone_lo=8600.0, daily_atr=1000.0,
+        structure_buffer_atr=0.5, total_risk_budget_krw=5_000.0,
+        account_equity=100_000_000.0, created_at_utc="2026-07-12T01:00:00+00:00",
+        weights=(2.0, 1.0),
+        placement=_placement_with_leg3(leg1=10000.0, leg2=9000.0, leg3=8500.0),
+    )
+    assert plan is not None
+    assert len(plan.legs) == 2
+    assert plan.plan_stop == pytest.approx(8500.0)  # leg2(9000) - 0.5*1000
+    assert [leg.qty for leg in plan.legs] == [2, 1]
+
+
+def test_build_retest_ladder_plan_three_legs_shared_helper() -> None:
+    """retest 조립도 같은 공유 헬퍼로 3-leg(눌림 사다리와 이원화 0)."""
+    from trade.strategy.trade_plan import build_retest_ladder_plan
+
+    plan = build_retest_ladder_plan(
+        plan_id="p", symbol="005930", breakout_trigger=10000.0, support_zone_hi=9500.0,
+        support_zone_lo=9000.0, daily_atr=1000.0, structure_buffer_atr=0.4,
+        total_risk_budget_krw=1_000_000.0, account_equity=100_000_000.0,
+        created_at_utc="2026-07-12T01:00:00+00:00", weights=(1.0, 1.0),
+        placement=_placement_with_leg3(),
+    )
+    assert plan is not None
+    assert [leg.trigger_price for leg in plan.legs] == [9800.0, 9200.0, 8700.0]
+    assert plan.plan_stop == pytest.approx(8700.0 - 0.4 * 1000.0)
+
+
+def test_three_leg_weights_extension() -> None:
+    """2-leg 배분(60/40)이 3-leg 로 (60,40,40) 확장 — 비율 비증가 보존·qty 도 비증가."""
+    from trade.strategy.trade_plan import build_ladder_plan
+
+    plan = build_ladder_plan(
+        plan_id="p", symbol="005930", zone_hi=10000.0, zone_lo=9000.0, daily_atr=1000.0,
+        structure_buffer_atr=0.4, total_risk_budget_krw=1_000_000.0,
+        account_equity=100_000_000.0, created_at_utc="2026-07-12T01:00:00+00:00",
+        weights=(60.0, 40.0), placement=_placement_with_leg3(),
+    )
+    assert plan is not None and len(plan.legs) == 3
+    q1, q2, q3 = (leg.qty for leg in plan.legs)
+    assert q1 >= q2 >= q3 >= 1
+    assert q2 == q3  # 확장 = 마지막 weight 복제(40,40) → 동일 qty(같은 base 스칼라)

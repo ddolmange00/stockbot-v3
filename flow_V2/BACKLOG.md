@@ -12,7 +12,7 @@
 | **B3-집행** | 종가배팅 집행 배선 | 측정 cohort는 ✅(SCREENER_CLOSE_BET_WHIPLASH). 종가 단일가(15:20-15:30) 매수·익일 시가 청산 **집행 배선** + overnight 수익 분해 측정 | **평일 probe**(종가 세션 실체결) | [entry](entry/README.md)·[learn](learn/README.md) |
 | **C1c** | RETEST 2-phase | 돌파 관측 → 리테스트 limit 재무장 상태머신(현 v1 = pullback 근사) | 설계 선행(lead)·order-path 검수 | [entry](entry/README.md) |
 | **C1-3축** | 라벨↔playbook↔candidate_types 정합 상류 통일 | 현재는 집행측 정합 게이트가 방어 — 랭커/매트릭스에서 라벨 부여 시 playbook 아키타입 검증 | 설계(lead) | [strategy](strategy/README.md)·[entry](entry/README.md) |
-| **C4** | 3rd tranche 배선 | 2-leg → 3차 leg(구조-only·anti-martingale·1R cap 유지). **owner 승인 2026-07-12** — 구현 진행 중(C4a) | 오프라인 검증(사다리 replay) → safety-auditor | [entry](entry/README.md) |
+| ~~**C4**~~ | ~~3rd tranche 배선~~ | ✅ **구현 완료(2026-07-12 C4a)** — 2-leg → 3-leg 전 경로: placement leg3(구조-only·ATR 폴백 없음)·조립 2종 공유 헬퍼(불성립=2-leg 폴백·스톱 재도출)·shadow pending 순회 일반화(중간 leg 침묵 누락 해소)·live LadderTrigger leg3+rearm·boot 크래시-윈도우 rearm(감사 S3 즉시 해소). safety-auditor MERGE-OK. 오프라인 검증 = 분기표 28 테스트(사다리 경계 replay 표본은 점화 게이트 귀속) | 잔여 = 점화 게이트 + C4a 잔여 위험 3건(아래) | [entry](entry/README.md) |
 
 ## 잔여 위험 (해소 메커니즘·귀속)
 
@@ -23,7 +23,8 @@
 - **C3 throttle·resize 실효** — 축소 빈도·net-R 영향 = forward shadow 측정(평일). → [risk](risk/README.md).
 - **B1 trendline prior**(weight 1.5·touch_tol 0.25×ATR·penetration 0.1) — shadow forward 보정. TRENDLINE_WAIT 발동률·SUPPORT_WAIT 대비 edge 측정. → [levels](levels/README.md)·[strategy](strategy/README.md).
 - **theme cohort day-clustering** — within-day 상관은 CMH 층화로 제거 안 됨 → 승격 probation 게이트가 흡수. → [strategy](strategy/README.md)·[learn](learn/README.md).
-- **점화 게이트**(라이브 전) — order-path 사이징·트리거 변경분(C1b·C2·C3)은 **Grok 교차 실소환** + 장중 실관측 + TR_ID/264봉/rate probe 필수. self-reviewed 상시 잔여(no cross-model)를 흡수하는 귀속처.
+- **C4a 3-leg 잔여 3건**(감사 latent·2026-07-12) — ①weights 3-tuple 직접 주입 시 2-leg 폴백이 len 불일치로 전체 무산(현재 도달 불가 — 3-leg 전용 배분 env 신설 시 `_three_leg_weights`/폴백 경로 동시 확장으로 닫힘·설계 lock) ②leg3 앞당김의 침투 게이트가 leg1 존 기준이라 3차 rung 에선 사실상 상시 충족(shadow-live 파리티 보존 — 실효는 forward shadow 앞당김 빈도 관측 후 leg별 게이트 도입 판정) ③조기체결 leg2 축소분 대비 leg3 계획 qty 초과 가능(leg별 1R 예산 보존 = 기존 2-leg 조기체결과 동형 — forward 관측만). → [entry](entry/README.md).
+- **점화 게이트**(라이브 전) — order-path 사이징·트리거 변경분(C1b·C2·C3·**C4a**)은 **Grok 교차 실소환** + 장중 실관측 + TR_ID/264봉/rate probe 필수(+C4a: 사다리 경계 replay probe·크래시-윈도우 leg3 rearm 실확인). self-reviewed 상시 잔여(no cross-model)를 흡수하는 귀속처.
 
 ## 문서 재편 중 표면화된 아키텍처 결함 — 해소·판정 완료 (2026-07-12)
 

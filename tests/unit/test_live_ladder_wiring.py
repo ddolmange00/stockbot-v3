@@ -902,3 +902,146 @@ def test_parity_stop_ratchet_same_final_state(tmp_path):
 def _holding(symbol: str, qty: int):
     from trade.shared.kis.order_records import Holding
     return Holding(symbol=symbol, qty=qty, avg_price=75000.0, current_price=75000.0)
+
+
+# ============================ C4a: 3-leg (leg3 rearm · owner 승인 2026-07-12) ============================
+# 픽스처(shadow test_shadow_ladder_placement 3-leg 와 동일 좌표): anchor 75000·ATR 500·구조 3개 =
+# ma 74800(leg1)·support 74600(leg2)·weekly 74300(leg3). plan_stop = 74300-0.4*500 = 74100.
+
+
+def _ladder3_candidate(symbol: str = SYM) -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=80.0, candidate_types=("SWING_PULLBACK",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
+        key_levels=KeyLevels(
+            support=74600.0, support_zone_lo=74600.0, support_zone_hi=75000.0,
+            ma_support=74800.0, weekly_support=74300.0, resistance=90000.0,
+        ),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=75000.0, scenario_stop=74000.0, scenario_target=90000.0,
+    )
+
+
+def test_ladder_trigger_leg3_roundtrip_and_backcompat():
+    """LadderTrigger leg3 필드: to_dict→from_dict 왕복 보존 + 구파일(leg3 키 부재) = None 하위호환."""
+    from trade.manage.position_store import _ladder_trigger_from_dict
+
+    trig = replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=10)
+    back = _ladder_trigger_from_dict(trig.to_dict())
+    assert back == trig
+    legacy = {k: v for k, v in trig.to_dict().items() if not k.startswith("leg3")}
+    old = _ladder_trigger_from_dict(legacy)
+    assert old.leg3_price is None and old.leg3_qty is None  # 구파일 = 2-leg 그대로
+
+
+def test_ladder_trigger_leg3_invariants_fail_loud():
+    """leg3 불변식: ①leg2>leg3>plan_stop ②both-or-neither ③anti-martingale(leg3_qty<=leg2_qty)."""
+    from trade.manage.position_store import StateStoreError
+
+    with pytest.raises(StateStoreError):
+        replace(_armed_trigger(), leg3_price=72500.0, leg3_qty=10)   # leg3 >= leg2
+    with pytest.raises(StateStoreError):
+        replace(_armed_trigger(), leg3_price=71000.0, leg3_qty=10)   # leg3 <= plan_stop
+    with pytest.raises(StateStoreError):
+        replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=None)  # both-or-neither
+    with pytest.raises(StateStoreError):
+        replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=22)   # qty 비증가 위반(leg2=21)
+
+
+def test_ladder_build_three_leg_parity_with_shadow(tmp_path):
+    """3-leg 후보: live _build_ladder_for_candidate == shadow build 좌표·qty·stop 파리티 +
+    trigger 에 leg2=중간 rung(legs[1])·leg3=최심 rung(legs[2]) 정확 적재(legs[-1] 언팩 회귀 방지)."""
+    cand = _ladder3_candidate()
+    shadow_plan = _shadow_plan_legs(_shadow_book(tmp_path, dynamic=True), cand, atr=500.0)
+    assert len(shadow_plan.legs) == 3  # 픽스처 자체 검증
+    build = _build_ladder_for_candidate(
+        _RtStub(atr=500.0), cand, primary_pb="SWING_PULLBACK_BUY", breakout_retest_queue=False,
+        breakout_trigger=None, atr=500.0, account_equity=_EQ, trading_date=_TRADING_DATE,
+        run_id="r1", ladder_params=LadderParams(), dynamic_placement_enabled=True,
+    )
+    assert build is not None
+    assert build.entry_price == pytest.approx(shadow_plan.legs[0].trigger_price)
+    assert build.leg1_sizing.qty == shadow_plan.legs[0].qty
+    assert build.trigger.leg2_price == pytest.approx(shadow_plan.legs[1].trigger_price)
+    assert build.trigger.leg2_qty == shadow_plan.legs[1].qty
+    assert build.trigger.leg3_price == pytest.approx(shadow_plan.legs[2].trigger_price)
+    assert build.trigger.leg3_qty == shadow_plan.legs[2].qty
+    assert build.trigger.plan_stop == pytest.approx(shadow_plan.plan_stop)
+
+
+def test_e2e_leg3_rearm_after_leg2_grow_then_final_fill(tmp_path):
+    """rearm e2e: leg3 보유 트리거 → leg2 터치·grow 후 트리거가 **rearm**(leg3 승격·disarm 아님) →
+    다음 틱 leg3 터치 → grow → 트리거 해소(사다리 종료). 앞당김 추적 상태 승계 확인."""
+    runtime, rt, box, price_box = _rt_wide(
+        tmp_path, rows=[_balance_row(SYM, 21, avg=75000.0)], price=72000.0,
+    )
+    ledger = LoopLedger()
+    trig = replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=10)
+    ledger.ladder_triggers[SYM] = trig
+    managed = {SYM: _armed_position()}
+    # tick1: price 72000 = leg2 터치 → MARKET BUY·grow(21→42) → rearm(leg3 승격)
+    r1 = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger)
+    assert r1.ladder_submissions[SYM].submitted is True
+    assert r1.ladder_submissions[SYM].action == "leg2_fill"
+    assert _lk.get(managed, SYM).qty_open == 42
+    assert _lk.has(ledger.ladder_triggers, SYM)  # disarm 아님 — rearm
+    t2 = _lk.get(ledger.ladder_triggers, SYM)
+    assert t2.leg1_price == pytest.approx(72000.0)   # 직전 rung = 앞당김 band 상단
+    assert t2.leg2_price == pytest.approx(71500.0)   # leg3 승격
+    assert t2.leg2_qty == 10
+    assert t2.leg3_price is None and t2.leg3_qty is None  # 소거(다음 rung 1개만)
+    assert SYM not in ledger.ladder_leg2_markers  # 마커 해소
+    # tick2: 잔고 42 동기 + price 71500 = 승격 rung 터치 → grow(42→52) → 트리거 해소
+    box["rows"] = [_balance_row(SYM, 42, avg=73500.0)]
+    price_box["price"] = 71500.0
+    r2 = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger)
+    assert r2.ladder_submissions[SYM].submitted is True
+    grown = _lk.get(managed, SYM)
+    assert grown.qty_open == 52
+    assert grown.current_stop == pytest.approx(71200.0)  # plan_stop 불변(raise-only)
+    assert not _lk.has(ledger.ladder_triggers, SYM)  # 마지막 rung → 사다리 종료
+
+
+def test_boot_crash_window_rearms_leg3_instead_of_dropping(tmp_path):
+    """감사 S3 해소: 크래시-윈도우 leg2 회복 grow 시 **leg3 보유** 트리거는 boot 가 rearm(leg3 승격)해
+    살린다 — 구거동(무조건 해소)이면 leg3 침묵 소실(라이브 rearm 미영속 크래시 = under-exposure 갭)."""
+    _runtime, rt, _box, _price_box = _rt(tmp_path, rows=[_balance_row(SYM, 42, 73500.0)], price=72000.0)
+    pos = _armed_position()  # orig qty 21
+    trig = replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=10)
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=21, price=72000.0, expected_pyramid_count=1, orig_qty_open=21,
+        trading_date=_TRADING_DATE, run_id="r", created_at_utc=NOW,
+    )
+    rt.position_store.save(RuntimeState(
+        positions={SYM: pos}, declared_external=frozenset(),
+        ladder_triggers={SYM: trig}, ladder_leg2_markers={SYM: marker},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=(_holding(SYM, 42),), now=_FRI)
+    assert SYM in boot.ladder_recovered
+    assert _lk.get(boot.managed, SYM).qty_open == 42  # 회복 grow 그대로
+    t = _lk.get(boot.ladder_triggers, SYM)            # 해소 아님 — rearm 생존
+    assert t.leg1_price == pytest.approx(72000.0)     # 직전 rung(구 leg2) = band 상단
+    assert t.leg2_price == pytest.approx(71500.0)     # leg3 승격
+    assert t.leg2_qty == 10
+    assert t.leg3_price is None and t.leg3_qty is None
+    assert SYM not in boot.ladder_leg2_markers        # 마커는 종전대로 해소
+
+
+def test_boot_crash_window_two_leg_trigger_still_resolved_pin(tmp_path):
+    """파리티 pin: leg3 없는(2-leg) 트리거는 회복 grow 후 종전대로 해소(구거동 byte-동형) —
+    기존 test_boot_recovers_crash_window_leg2_fill 과 동일 형상 재확인(S3 수정의 무영향 증명)."""
+    _runtime, rt, _box, _price_box = _rt(tmp_path, rows=[_balance_row(SYM, 42, 73500.0)], price=72000.0)
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=21, price=72000.0, expected_pyramid_count=1, orig_qty_open=21,
+        trading_date=_TRADING_DATE, run_id="r", created_at_utc=NOW,
+    )
+    rt.position_store.save(RuntimeState(
+        positions={SYM: _armed_position()}, declared_external=frozenset(),
+        ladder_triggers={SYM: _armed_trigger()}, ladder_leg2_markers={SYM: marker},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=(_holding(SYM, 42),), now=_FRI)
+    assert SYM in boot.ladder_recovered
+    assert not _lk.has(boot.ladder_triggers, SYM)  # 2-leg = 트리거 해소(구거동)

@@ -55,6 +55,24 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-12 (attended) — ①② 커밋 + C4a 3rd tranche 배선 완료 (owner 승인 4건 전부 소화·알파 C 트랙 종결)]**
+owner "manifest 재생성 실행했어. ①② 커밋하고 ③ C4a 배선 마저 진행해" 지시 이행.
+**①커밋(50439c5)**: 계층 경계 정리 — shared→코어 역의존 6건 해소(순수 어휘 3모듈 git mv: strategy_catalog·
+daily_bar→shared/contracts·market_session→shared)+test_layer_boundary AST 가드+execute 미배선 2종 git rm+
+levels "의도된 분리" 판정. **②커밋(901acdf)**: validate_state 경로 현행화+MANIFEST(owner 재생성분) —
+aibrain 테스트 2건 예상실패 해소. **③C4a ✅구현**: placement leg3(구조-only — 3번째 구조 레벨 ∧ 1.5×ATR
+이내 ∧ invalidation 비충돌·ATR 폴백 없음=좌표 날조 금지) → 조립 2종 _try_three_leg_plan 공유(성립=plan_stop
+leg3 기준·불성립=2-leg 폴백 스톱 재도출) → **shadow pending 순회 일반화**(legs[-1] 하드코딩이 3-leg 중간
+leg 를 침묵 누락하던 지뢰 해소·fill-through·앞당김 band=(다음 pending, 최저 FILLED 계획가)) → **live
+LadderTrigger leg3_* + rearm**(grow 후 leg3→leg2 승격·트리거는 항상 다음 rung 1개·구파일 하위호환).
+불변식(anti-martingale·1R·strict 내림) = build_tranche_plan SSOT 무접촉. **검수**: safety-auditor
+MERGE-OK(S0~S2 0·S3 1건 = boot 크래시-윈도우 leg3 침묵 소실[under-exposure·fail-safe 방향] → **즉시 근본
+수정**: boot recovery 가 leg3 보유 트리거를 라이브 rearm 동형으로 재구성+pin 테스트 2). latent 3건 =
+BACKLOG "C4a 3-leg 잔여" 등재(해소 메커니즘 명시). verdict = `self-reviewed, no cross-model`(Grok = 점화
+체크리스트 예약 — BACKLOG 점화 게이트에 C4a+경계 replay probe+rearm 실확인 추가). 신규 테스트 28.
+검증: **전체 pytest exit 0(10,011 수집·실패 0)·ruff clean**. **다음**: (평일) 봇 재가동+장중 실관측·
+B2/B3집행 probe — 주말 가용 백로그 소진. C1c/C1-3축 = 설계 선행(lead).
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — flow_V2 재편: 재설계 과정 일지 → 계층별 엔진 사전(trade/ 미러)]**
 owner 지시: flow_V2가 "재설계 과정 단계(S0~S7)"로 나뉘어 엔진을 한눈에 못 봄 → **trade/ 코드 계층을 미러**한
 엔진 사전으로 재편. **산출**: ①`flow_V2/{observe,levels,strategy,entry,risk,execute,manage,learn,infra,shared,

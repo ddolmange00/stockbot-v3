@@ -1663,8 +1663,9 @@ class ShadowBook:
         self, key: str, snapshot: PriceSnapshot | None, raw_rvol: float | None, *, now: datetime,
         session_open: bool = True,
     ) -> None:
-        """진행 중 사다리 1건(복합키)을 1틱 평가. leg1·leg2 = resting PULLBACK_LIMIT(관측가 풀백 시 계획가
-        체결). ``key`` = plans 복합키(③-b 순회 축 — 공존 사다리 각각 독립 평가).
+        """진행 중 사다리 1건(복합키)을 1틱 평가. 모든 leg = resting PULLBACK_LIMIT(관측가 풀백 시 계획가
+        체결·C4a: 2~3 leg — leg 처리 는 pending 순회로 일반화). ``key`` = plans 복합키(③-b 순회 축 —
+        공존 사다리 각각 독립 평가).
 
         순서(order_loop resting-LIMIT + 반사실 미러·주문 0):
           1) reap ①전량청산(leg1 filled 였는데 positions 소멸) — 사다리 소멸.
@@ -1672,17 +1673,18 @@ class ShadowBook:
           3) reap ②state INITIAL_RISK 이탈(TP1) — 미체결 leg2 소멸.
           4) reap ④stale horizon(미체결 timeout·가격 무관) — 소멸.
           5) blind(가격 결손) — 보류(가격 필요 이후 no-op).
-          6) NEW activity(체결·앞당김) 는 session_open 시만: leg1 체결(price<=leg1) → leg2 체결
-             (price<=leg2) → 2차 앞당김(조건 AND). **fill-through: leg 는 각 지정가로 resting BUY LIMIT
-             이므로 gap-through(price<=plan_stop) 시 두 leg 모두 지정가로 체결된다**(consider_pending
-             확립 규약 — invalidation reap 을 체결보다 선행하면 gap-through 손실 trade 를 cohort 에서
-             삭제해 expectancy 상방 편향·[[feedback-shadow-faithful-to-live-20260629]]).
+          6) NEW activity(체결·앞당김) 는 session_open 시만: leg1 체결(price<=leg1) → 하위 pending leg
+             순회 체결(price<=trigger 인 leg 전부·내림차순) → 앞당김(조건 AND). **fill-through: leg 는 각
+             지정가로 resting BUY LIMIT 이므로 gap-through(price<=plan_stop) 시 모든 leg 가 지정가로
+             체결된다**(consider_pending 확립 규약 — invalidation reap 을 체결보다 선행하면 gap-through
+             손실 trade 를 cohort 에서 삭제해 expectancy 상방 편향·[[feedback-shadow-faithful-to-live-20260629]]).
           7) reap ③PLAN_INVALIDATED(관측가<=plan_stop) — **체결 평가 후에도 남은 미체결 leg 에만** 적용.
              gap-through 로 체결된/재구축된 포지션의 stop-out 은 다음 consider_manage 패스가 기록(손실
              삭제 아님).
 
-        앞당김(전부 AND): leg1 filled ∧ leg2 pending ∧ INITIAL_RISK ∧ p∈(leg2,leg1) ∧ zone 50% 침투
-        후 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → p 체결(qty 재계산·<1주 skip)."""
+        앞당김(전부 AND·C4a 일반화): leg1 filled ∧ 다음 pending leg 존재 ∧ INITIAL_RISK ∧ p∈(다음 pending,
+        최저 FILLED 계획가) ∧ zone 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → p 체결(qty 재계산·
+        <1주 skip). 2-leg 에선 구 (leg2, leg1) band 와 byte-동형."""
         self._rotate_partition(now)
         sp_plan = self.plans.get(key)
         if sp_plan is None:
@@ -1749,9 +1751,9 @@ class ShadowBook:
         #    닫혀 있으면 체결도 invalidation reap 도 하지 않고 보류(휴장/마감 auction 체결·취소 날조 차단).
         if not session_open:
             return
-        leg1, leg2 = plan.legs[0], plan.legs[-1]
+        leg1 = plan.legs[0]
         # leg1(zone_hi) resting 체결: 관측가가 leg1 로 풀백(price<=leg1) → leg1 가에 체결(_fill_leg → _open ·
-        # position 생성). gap-through(price<=leg2<=leg1)면 이 패스에서 leg2 도 이어서 체결(fill-through 아래).
+        # position 생성). gap-through(price<=하위 leg<=leg1)면 이 패스에서 하위 leg 도 이어서 체결(fill-through 아래).
         if leg1.status is TrancheStatus.PENDING and price <= leg1.trigger_price:
             self._fill_leg(key, leg1.tranche_id, snapshot=snapshot, now=now)
             # leg1 체결 후 앞당김 추적 시작(이 관측가 = leg1 이후 최저·직전가 기준).
@@ -1772,12 +1774,18 @@ class ShadowBook:
         two_up = up and sp_plan.prev_up
         if sp_plan.min_price_since_leg1 is None or price < sp_plan.min_price_since_leg1:
             sp_plan.min_price_since_leg1 = price
-        leg2 = plan.legs[-1]
-        # leg2 체결(fill-through 포함): 관측가가 leg2 로 풀백(price<=leg2·gap-through 시 leg1 과 같은 패스)
-        # → leg2 가에 체결(canonical resting·slippage 0). gap-through 로 진입한 포지션의 stop-out 은 다음
+        # 하위 leg 체결(fill-through 일반화 — C4a 3-leg): pending leg(가격 내림차순 = tranche_id 오름차순)
+        # 를 순회하며 price<=trigger 인 leg 를 전부 이 패스에서 체결(canonical resting·slippage 0). 내림차순
+        # 이라 첫 미달 leg 에서 중단. gap-through(price<=최심 leg)면 전 pending 이 한 패스에 체결 — 2-leg
+        # 에선 구 leg2 단일 분기와 byte-동형. gap-through 로 진입한 포지션의 stop-out 은 다음
         # consider_manage 패스가 기록(손실 삭제 아님·아래 invalidation reap 은 체결 후 잔여에만).
-        if leg2.status is TrancheStatus.PENDING and price <= leg2.trigger_price:
-            self._fill_leg(key, leg2.tranche_id, snapshot=snapshot, now=now)
+        filled_any = False
+        for leg in plan.pending_legs():
+            if price > leg.trigger_price:
+                break  # 내림차순 — 이후 leg 는 더 낮아 도달 불가
+            self._fill_leg(key, leg.tranche_id, snapshot=snapshot, now=now)
+            filled_any = True
+        if filled_any:
             self._maybe_close_plan(key)
             sp_plan.prev_price, sp_plan.prev_up = price, up
             self._persist()
@@ -1788,20 +1796,29 @@ class ShadowBook:
         if price <= plan.plan_stop:
             self._cancel_pending_legs(key)
             return
-        # 2차 앞당김(전부 AND): p∈(leg2,leg1) ∧ zone 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=min. qty_early 재계산·
-        # <1주면 skip(pending 유지). 불변식 3종(1R·내림차순·비증가)은 _fill_leg_early 가 강제.
-        if (
-            leg1.trigger_price > price > leg2.trigger_price
-            and sp_plan.min_price_since_leg1 is not None
-            and sp_plan.min_price_since_leg1 <= sp_plan.zone_hi
-            - _EARLY_PENETRATION_FRAC * (sp_plan.zone_hi - sp_plan.zone_lo)
-            and two_up
-            and raw_rvol is not None
-            and math.isfinite(raw_rvol)
-            and raw_rvol >= self._ladder_params.early_rvol_min
-        ):
-            self._fill_leg_early(key, leg2.tranche_id, price=price, snapshot=snapshot, now=now)
-            self._maybe_close_plan(key)
+        # 앞당김(전부 AND·C4a 일반화): 다음 pending(최고가 pending) leg 를 직전 체결 rung 아래 band 에서
+        # 조기 체결 — p∈(다음 pending, 최저 FILLED 계획가) ∧ zone 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=min.
+        # 2-leg 에선 (leg2, leg1) = 구거동 byte-동형. FILLED 계획가 기준(조기체결 관측가 아님)이라 band 는
+        # 결정론(계획 좌표만 소비). qty_early 재계산·<1주면 skip(pending 유지). 불변식 3종(1R·내림차순·
+        # 비증가)은 _fill_leg_early 가 강제.
+        pending = plan.pending_legs()
+        if pending:
+            next_leg = pending[0]
+            band_hi = min(
+                x.trigger_price for x in plan.legs if x.status is TrancheStatus.FILLED
+            )
+            if (
+                band_hi > price > next_leg.trigger_price
+                and sp_plan.min_price_since_leg1 is not None
+                and sp_plan.min_price_since_leg1 <= sp_plan.zone_hi
+                - _EARLY_PENETRATION_FRAC * (sp_plan.zone_hi - sp_plan.zone_lo)
+                and two_up
+                and raw_rvol is not None
+                and math.isfinite(raw_rvol)
+                and raw_rvol >= self._ladder_params.early_rvol_min
+            ):
+                self._fill_leg_early(key, next_leg.tranche_id, price=price, snapshot=snapshot, now=now)
+                self._maybe_close_plan(key)
         sp_plan.prev_price, sp_plan.prev_up = price, up
         self._persist()
 
@@ -1843,38 +1860,44 @@ class ShadowBook:
             else:  # 진입 거부(계약 위반 등) → 사다리 무산(honest)
                 del self.plans[key]
         else:
-            self._rebuild_position_on_leg(key, leg.trigger_price, leg.qty, now=now)
+            self._rebuild_position_on_leg(
+                key, leg.trigger_price, leg.qty, now=now, tranche_id=tranche_id,
+            )
 
     def _fill_leg_early(
         self, key: str, tranche_id: int, *, price: float, snapshot: PriceSnapshot, now: datetime,
     ) -> None:
-        """2차 앞당김: leg2 를 계획가가 아닌 관측가 ``price`` 에 조기 체결. ``key`` = plan 복합키(F2).
-        qty_early = min(qty2_planned, floor(잔여리스크 / (p - plan_stop))). <1주면 skip(pending 유지). 불변식
-        보존: 잔여리스크 = 계획 총 리스크(1R) - leg1 리스크 → 총손실 ≤1R·qty_early≤qty2(잔여예산·higher price)·price<leg1(내림차순)."""
+        """앞당김: pending leg(``tranche_id``)를 계획가가 아닌 관측가 ``price`` 에 조기 체결. ``key`` =
+        plan 복합키(F2). qty_early = min(계획 qty, floor(그 leg 계획 리스크 / (p - plan_stop))). <1주면
+        skip(pending 유지). 불변식 보존: 예산 = **그 leg 의 계획 리스크**(qty x (계획가 - plan_stop) —
+        2-leg 에선 구 "총 1R - leg1 리스크" 와 동치·C4a 일반화) → 총손실 ≤1R·qty_early≤계획 qty(관측가가
+        계획가보다 높아 psr 커짐)·price<직전 rung(호출부 band·내림차순)."""
         sp_plan = self.plans[key]
         plan = sp_plan.plan
         pos_sp = self.positions.get(key)
         if pos_sp is None:  # leg1 미체결이면 앞당김 불가(이론상 도달 안 함)
             return
-        leg2 = next(x for x in plan.legs if x.tranche_id == tranche_id)
+        leg = next(x for x in plan.legs if x.tranche_id == tranche_id)
         per_share_risk_early = price - plan.plan_stop
         if per_share_risk_early <= 0:
             return
-        leg1 = plan.legs[0]
-        leg1_risk = leg1.qty * (leg1.trigger_price - plan.plan_stop)
-        remaining_risk = plan.total_risk_krw() - leg1_risk  # 계획된 leg2 리스크 예산(1R 잔여)
-        qty_early = min(leg2.qty, int(remaining_risk // per_share_risk_early))
+        remaining_risk = leg.risk_krw(plan.plan_stop)  # 이 leg 의 계획 리스크 예산(1R 内 분할분)
+        qty_early = min(leg.qty, int(remaining_risk // per_share_risk_early))
         if qty_early < 1:
-            return  # 잔여예산으로 1주도 못 삼 → 앞당김 무산(leg2 pending 유지)
-        # leg2 를 조기 체결로 마킹(FILLED)·qty 는 축소분(계획 qty 이하). 관측가 체결(LIMIT 개선 = slippage 0).
+            return  # 잔여예산으로 1주도 못 삼 → 앞당김 무산(leg pending 유지)
+        # leg 를 조기 체결로 마킹(FILLED)·qty 는 축소분(계획 qty 이하). 관측가 체결(LIMIT 개선 = slippage 0).
         sp_plan.plan = plan.with_status(tranche_id, TrancheStatus.FILLED)
-        self._rebuild_position_on_leg(key, price, qty_early, now=now, early=True)
+        self._rebuild_position_on_leg(key, price, qty_early, now=now, early=True, tranche_id=tranche_id)
 
     def _rebuild_position_on_leg(
         self, key: str, leg_price: float, leg_qty: int, *, now: datetime, early: bool = False,
+        tranche_id: int | None = None,
     ) -> None:
-        """leg2 체결 → position rebuild(가중평균 entry·per_share_risk 재산·raise-only stop). ``key`` = plan/
-        position 공유 복합키(F2). 같은 trade_id 로 ENTRY FILL emit(추가 leg). initial_stop = plan_stop 불변(R 분모는 신규 평단 기준)."""
+        """추가 leg(2차/3차) 체결 → position rebuild(가중평균 entry·per_share_risk 재산·raise-only stop).
+        ``key`` = plan/position 공유 복합키(F2). 같은 trade_id 로 ENTRY FILL emit(추가 leg).
+        initial_stop = plan_stop 불변(R 분모는 신규 평단 기준). ``tranche_id`` = 체결된 leg 의 인덱스
+        (event id·payload 스탬프 — C4a: 3-leg 에서 중간 leg 를 legs[-1] 로 오기록하지 않기 위한 명시 전달.
+        None = 구 호출부 폴백 legs[-1])."""
         sp = self.positions.get(key)
         sp_plan = self.plans.get(key)
         if sp is None or sp_plan is None:
@@ -1891,11 +1914,13 @@ class ShadowBook:
         ts = now.isoformat()
         # 추가 leg ENTRY FILL(같은 trade_id·leg 메타) — build_closed_trades 가 fills 누적(진입 VWAP 은
         # Position.entry_price 가 담당·closed_trade_builder 는 첫 SNAPSHOT 채택). 결정론 entry leg id
-        # (2차 leg = tranche_id 2·앞당김이든 정상 체결이든 유일 → replay dedup·가격 독립).
+        # (tranche_id·앞당김이든 정상 체결이든 leg 당 유일 → replay dedup·가격 독립). C4a: 체결 leg 의
+        # 실제 tranche_id 를 스탬프(구 legs[-1] 하드코딩은 3-leg 중간 체결을 "3"으로 오기록).
+        _leg_id = tranche_id if tranche_id is not None else sp_plan.plan.legs[-1].tranche_id
         self._emit(
             TradeEvent(
                 event_id=make_event_id(
-                    "shadow_entry_leg_fill", sp.trade_id, f"entryleg:{sp_plan.plan.legs[-1].tranche_id}",
+                    "shadow_entry_leg_fill", sp.trade_id, f"entryleg:{_leg_id}",
                     leg_qty, None, "",
                 ),
                 event_type=TradeEventType.FILL,
@@ -1906,7 +1931,7 @@ class ShadowBook:
                         side=TradeSide.LONG, qty=leg_qty, price_krw=leg_price, ts=ts,
                         fill_id=sp.trade_id,
                     ).to_dict(),
-                    "leg": sp_plan.plan.legs[-1].tranche_id,
+                    "leg": _leg_id,
                     "early": early,
                 },
             )

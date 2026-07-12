@@ -322,10 +322,12 @@ def _pyramid_marker_from_dict(d: Mapping[str, object]) -> PyramidAddMarker:
 
 @dataclass(frozen=True)
 class LadderTrigger:
-    """live 사다리 배선(2-leg): leg1 체결 후 leg2 를 브로커에 미리 걸지 않고 **루프-관리 합성 트리거**로
-    arm 하는 durable 상태. leg1 = 기존 resting LIMIT 진입 경로 재사용(단일 working 주문); leg2 = 관측가가
-    ``leg2_price`` 이하로 터치하면 그 틱 MARKET BUY 를 제출하고(피라미딩 마커 기계 재사용) shadow
-    ``_rebuild_position_on_leg`` 동형으로 포지션을 grow 한다(가중평균 entry·plan_stop 고정·raise-only).
+    """live 사다리 배선(2~3 leg): leg1 체결 후 다음 rung 을 브로커에 미리 걸지 않고 **루프-관리 합성
+    트리거**로 arm 하는 durable 상태. leg1 = 기존 resting LIMIT 진입 경로 재사용(단일 working 주문);
+    leg2 = 관측가가 ``leg2_price`` 이하로 터치하면 그 틱 MARKET BUY 를 제출하고(피라미딩 마커 기계
+    재사용) shadow ``_rebuild_position_on_leg`` 동형으로 포지션을 grow 한다(가중평균 entry·plan_stop
+    고정·raise-only). C4a 3-leg: ``leg3_*`` 가 set 이면 leg2 grow 후 트리거가 rearm 된다(leg3 → leg2
+    자리 승격·leg3 소거 — 트리거는 항상 "다음 rung 1개"만 본다. 상세 = order_loop._submit_ladder_leg2).
 
     **동시 복수 브로커 지정가 금지 제약의 귀결**: paper 브로커 뷰가 position-level 이라 같은 심볼 2개 open
     order 의 order-level 체결 귀속이 구조적으로 모호 → leg2 를 브로커에 resting 하지 않고 터치-제출한다.
@@ -360,6 +362,11 @@ class LadderTrigger:
     early_min_price: float | None = None
     early_prev_price: float | None = None
     early_prev_up: bool = False
+    # C4a(owner 승인 2026-07-12): 3차 leg — 구조-only 3-leg 계획일 때만 both-set(아니면 both-None =
+    # 2-leg·구파일/구경로 byte-동형). leg2 체결(grow) 후 트리거를 rearm 할 때 leg2 자리로 승격되고
+    # 여기는 None 으로 소거된다(_submit_ladder_leg2 — 한 트리거는 항상 "다음 rung 1개"만 arm).
+    leg3_price: float | None = None
+    leg3_qty: int | None = None
 
     def __post_init__(self) -> None:
         if not self.symbol.strip():
@@ -396,6 +403,32 @@ class LadderTrigger:
         ):
             if val is not None and (not math.isfinite(val) or val <= 0):
                 raise StateStoreError(f"LadderTrigger.{name} must be finite > 0 or None, got {val}")
+        # C4a leg3 불변식: both-or-neither·leg2 > leg3 > plan_stop(strict 내림)·qty 비증가(anti-martingale
+        # — build_tranche_plan 이 계획 시점에 강제했지만 durable 재로드/수기 손상 파일도 fail-loud).
+        if (self.leg3_price is None) != (self.leg3_qty is None):
+            raise StateStoreError(
+                f"LadderTrigger.leg3_price/leg3_qty must be both set or both None, "
+                f"got {self.leg3_price!r}/{self.leg3_qty!r}"
+            )
+        if self.leg3_price is not None and self.leg3_qty is not None:
+            if not (math.isfinite(self.leg3_price) and self.leg3_price > 0.0):
+                raise StateStoreError(
+                    f"LadderTrigger.leg3_price must be finite > 0, got {self.leg3_price}"
+                )
+            if self.leg3_qty <= 0:
+                raise StateStoreError(
+                    f"LadderTrigger.leg3_qty must be > 0, got {self.leg3_qty}"
+                )
+            if not (self.leg2_price > self.leg3_price > self.plan_stop):
+                raise StateStoreError(
+                    f"LadderTrigger requires leg2 {self.leg2_price} > leg3 {self.leg3_price} > "
+                    f"plan_stop {self.plan_stop} (ladder-down / anti-martingale)"
+                )
+            if self.leg3_qty > self.leg2_qty:
+                raise StateStoreError(
+                    f"LadderTrigger anti-martingale violated: leg3_qty {self.leg3_qty} > "
+                    f"leg2_qty {self.leg2_qty}"
+                )
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -415,6 +448,8 @@ class LadderTrigger:
             "early_min_price": self.early_min_price,
             "early_prev_price": self.early_prev_price,
             "early_prev_up": self.early_prev_up,
+            "leg3_price": self.leg3_price,
+            "leg3_qty": self.leg3_qty,
         }
 
 
@@ -423,6 +458,8 @@ def _ladder_trigger_from_dict(d: Mapping[str, object]) -> LadderTrigger:
         inval = d.get("invalidation_price")
         emin = d.get("early_min_price")
         eprev = d.get("early_prev_price")
+        l3p = d.get("leg3_price")   # C4a: 구파일 키 부재 = None(2-leg 하위호환)
+        l3q = d.get("leg3_qty")
         return LadderTrigger(
             symbol=str(d["symbol"]),
             leg1_price=float(d["leg1_price"]),            # type: ignore[arg-type]
@@ -440,6 +477,8 @@ def _ladder_trigger_from_dict(d: Mapping[str, object]) -> LadderTrigger:
             early_min_price=None if emin is None else float(emin),  # type: ignore[arg-type]
             early_prev_price=None if eprev is None else float(eprev),  # type: ignore[arg-type]
             early_prev_up=bool(d.get("early_prev_up", False)),
+            leg3_price=None if l3p is None else float(l3p),  # type: ignore[arg-type]
+            leg3_qty=None if l3q is None else int(l3q),      # type: ignore[arg-type]
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise StateStoreError(f"corrupt persisted ladder trigger: {exc}") from exc

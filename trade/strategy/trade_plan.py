@@ -329,6 +329,10 @@ def _build_generic_plan(
 # 이 leg2 보다 위. 값은 이론 prior 이며 shadow forward 로 보정(원칙 G·하드코딩 단정 아님).
 _LADDER_K1_ATR = 0.5    # leg1 ATR 폴백 배수 【이론 prior — Alvarez B급·미재검. 얕은 되돌림 선호(Grimes 정성)】
 _LADDER_K2_ATR = 1.0    # leg2 ATR 폴백 배수 【미검증 prior】
+# C4a(owner 승인 2026-07-12·3rd tranche): leg3 깊이 상한 배수 — leg3 는 **구조-only**(3번째 구조 레벨이
+# 실재하고 anchor-k3xATR 이내일 때만 채택·ATR 단독 폴백 없음 = 구조 근거 없는 깊은 rung 좌표 날조 금지,
+# 원칙 A). 0.5/1.0/1.5 등차 진행 【이론 prior — shadow forward 보정】.
+_LADDER_K3_ATR = 1.5
 # 임펄스가 있으면 leg2 를 중앙 되돌림 대(median) 지향으로 더 깊게 당긴다(하향 클램프만).
 _LADDER_RETRACE_MID = 0.59  # 중앙 되돌림 비율 【실증 — Bulkowski n=1,956·중앙 되돌림 59%】
 # 대기 취소가(invalidation) = swing_hi - frac x (swing_hi - swing_lo). 임펄스 67% 초과 되돌림 = 셋업 무효.
@@ -350,6 +354,10 @@ class LadderPlacement:
     ttl_hint_sec: int | None
     leg1_source: str
     leg2_source: str
+    # C4a(2026-07-12): 3차 leg — 구조-only(3번째 구조 레벨 실재 ∧ anchor-k3xATR 이내 ∧ 순서/invalidation
+    # 정합일 때만·아니면 None=2-leg). additive 기본값 = 기존 생성자·소비자 무변경(하위호환).
+    leg3: float | None = None
+    leg3_source: str | None = None
 
 
 def place_dynamic_ladder(
@@ -361,6 +369,7 @@ def place_dynamic_ladder(
     ttl_hint_sec: int | None = None,
     k1: float = _LADDER_K1_ATR,
     k2: float = _LADDER_K2_ATR,
+    k3: float = _LADDER_K3_ATR,
     retrace_mid: float = _LADDER_RETRACE_MID,
     retrace_invalid_frac: float = _LADDER_RETRACE_INVALID,
 ) -> LadderPlacement | None:
@@ -433,6 +442,20 @@ def place_dynamic_ladder(
     if invalidation is not None and not (0.0 < invalidation < leg2):
         return None  # 대기 취소가가 leg2 이상 = 즉시 무효 = 셋업 불성립
 
+    # ── leg3 (C4a·구조-only): 3번째 구조 레벨이 실재하고 ①깊이 상한(anchor - k3xATR) 이내 ②leg2 보다
+    # 아래(strict) ③invalidation 과 비충돌(invalidation 은 leg3 보다도 아래여야 — Bulkowski 실증 축이
+    # 이론-prior rung 보다 우선이라 충돌 시 leg3 를 버린다·2-leg 폴백)일 때만. ATR 단독 폴백 없음
+    # (구조 근거 없는 깊은 물타기 좌표 날조 금지 — leg1/leg2 와 달리 deepest rung 은 구조 필수).
+    leg3: float | None = None
+    leg3_source: str | None = None
+    struct3 = below[2] if len(below) >= 3 else None
+    if struct3 is not None:
+        atr_floor3 = a - k3 * atr
+        if struct3 >= atr_floor3 and leg2 > struct3 > 0.0 and (
+            invalidation is None or invalidation < struct3
+        ):
+            leg3, leg3_source = struct3, "structure"
+
     return LadderPlacement(
         leg1=leg1,
         leg2=leg2,
@@ -440,7 +463,71 @@ def place_dynamic_ladder(
         ttl_hint_sec=ttl_hint_sec,
         leg1_source=leg1_source,
         leg2_source=leg2_source,
+        leg3=leg3,
+        leg3_source=leg3_source,
     )
+
+
+def _three_leg_weights(weights: tuple[float, ...] | None) -> tuple[float, ...] | None:
+    """2-leg 배분 weights 를 3-leg 로 확장(C4a 단일 지점). None(균등)은 None 그대로. len==2 면 마지막
+    값을 복제해 (w1, w2, w2) — 비율 비증가(anti-martingale) 보존·env 신설 없이 기존 TRANCHE_SPLIT prior
+    승계(50/50 → 균등 1/3, build_tranche_plan 이 base 스칼라로 정규화하므로 절대값 무의미·비율만 유효).
+    len==3 이미 제공이면 그대로(장래 3-leg 전용 배분 주입 허용). 그 외 길이는 build_tranche_plan 의
+    len(weights)!=n 가드가 honest-None 처리(여기서 조용히 고치지 않음)."""
+    if weights is None or len(weights) == 3:
+        return weights
+    if len(weights) == 2:
+        return (weights[0], weights[1], weights[1])
+    return weights
+
+
+def _try_three_leg_plan(
+    *,
+    plan_id: str,
+    symbol: str,
+    leg1: float,
+    leg2: float,
+    placement: LadderPlacement,
+    daily_atr: float,
+    structure_buffer_atr: float,
+    total_risk_budget_krw: float,
+    account_equity: float,
+    created_at_utc: str,
+    weights: tuple[float, ...] | None,
+    max_position_pct: float,
+) -> TranchePlan | None:
+    """C4a: placement.leg3(구조-only)가 있을 때 3-leg 계획을 시도(두 조립 함수 공유 — 이원화 0).
+
+    plan_stop = leg3 - buffer x ATR(스톱은 항상 **최심 leg** 아래 — 2-leg 의 leg2-buffer 규약 일반화).
+    None 반환 = 3-leg 불성립 → 호출부는 2-leg(스톱 = leg2-buffer)로 폴백한다. 불성립 사유:
+      ① leg3 tick 정렬 후 leg2 와 붕괴(strict 내림 위반) ② plan_stop 비양수 ③ build_tranche_plan
+      거절/tail drop(<1주 → 3번째 rung 미자금). ③에서 2-leg 폴백으로 다시 짓는 이유: 미자금 leg3 기준
+      깊은 스톱을 2-leg 에 남기면 "예산 없는 rung 이 스톱만 깊게 만드는" 부정직 계획이 된다 — 스톱은
+      실제 자금 배정된 최심 rung 아래여야 한다."""
+    if placement.leg3 is None:
+        return None
+    leg3 = float(round_to_kr_tick(placement.leg3, "down"))
+    if not (leg2 > leg3 > 0.0):
+        return None  # tick 붕괴/역전 — 3-leg 불성립
+    plan_stop3 = leg3 - structure_buffer_atr * daily_atr
+    if not (0.0 < plan_stop3 < leg3):
+        return None
+    plan = build_tranche_plan(
+        plan_id=plan_id,
+        symbol=symbol,
+        ladder_prices=(leg1, leg2, leg3),
+        plan_stop=plan_stop3,
+        total_risk_budget_krw=total_risk_budget_krw,
+        account_equity=account_equity,
+        created_at_utc=created_at_utc,
+        max_position_pct=max_position_pct,
+        weights=_three_leg_weights(weights),
+        first_is_immediate=False,  # 사다리 leg 전부 resting PULLBACK_LIMIT(2-leg 조립과 동일 규약)
+    )
+    # tail drop(<1주)으로 3-leg 가 못 서면 None → 호출부 2-leg 폴백(스톱 재도출). 정확히 3 leg 일 때만 채택.
+    if plan is None or len(plan.legs) != 3:
+        return None
+    return plan
 
 
 def build_ladder_plan(
@@ -468,6 +555,9 @@ def build_ladder_plan(
     plan_stop 을 그 leg2 아래(buffer x ATR)로 재도출한다(고정 zone_hi/zone_lo 좌표 대신 종목별 동적
     배치). **None(기본)이면 현행 좌표 그대로**(byte-identical — 실배선 전 안전). 불변식은 어느 경로든
     ``build_tranche_plan`` 이 최종 재검증(placement 를 강제 통과시키지 않는다).
+    ``placement.leg3`` (C4a·구조-only) 존재 시 3-leg 를 시도한다 — 성립하면 plan_stop 은 leg3 아래
+    (buffer x ATR)로 내려가고, 불성립(tick 붕괴·3번째 rung 미자금)이면 2-leg 로 폴백(스톱 = leg2 기준
+    재도출·leg3 None 경로는 byte-동형). 상세 = ``_try_three_leg_plan``.
 
     round_to_kr_tick(down): leg 가격을 KR 호가단위로 정렬(shadow 체결가/앵커 일치·watcher 앵커=zone_hi
     와 동형). plan_stop 은 정렬 안 함(스톱은 R 분모·<leg 검증만 필요)."""
@@ -491,6 +581,17 @@ def build_ladder_plan(
     # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
         return None
+    # C4a: placement.leg3(구조-only) 존재 시 3-leg 시도 — 성립하면 채택, 불성립(tick 붕괴·미자금 tail)이면
+    # 아래 2-leg 로 폴백(leg3 None 경로는 이 분기 자체를 안 타 byte-동형).
+    if placement is not None and placement.leg3 is not None:
+        plan3 = _try_three_leg_plan(
+            plan_id=plan_id, symbol=symbol, leg1=leg1, leg2=leg2, placement=placement,
+            daily_atr=daily_atr, structure_buffer_atr=structure_buffer_atr,
+            total_risk_budget_krw=total_risk_budget_krw, account_equity=account_equity,
+            created_at_utc=created_at_utc, weights=weights, max_position_pct=max_position_pct,
+        )
+        if plan3 is not None:
+            return plan3
     return build_tranche_plan(
         plan_id=plan_id,
         symbol=symbol,
@@ -535,7 +636,8 @@ def build_retest_ladder_plan(
     을 그 leg2 아래(buffer x ATR)로 재도출한다. Mesfin 2026 반증 흡수 — 리테스트에서 trigger 바로 밑
     얕은 leg 는 지수 실증 실패(19.3% 승률)이라 trigger-앵커 고정을 구조 레벨 기반 동적 배치로 대체할 수
     있게 한다. **None(기본)이면 현행 좌표(trigger/support_zone_hi) 그대로**(byte-identical). 불변식은
-    어느 경로든 ``build_tranche_plan`` 이 최종 재검증.
+    어느 경로든 ``build_tranche_plan`` 이 최종 재검증. ``placement.leg3`` (C4a) 존재 시 3-leg 시도 —
+    눌림 사다리와 동일 공유 헬퍼(``_try_three_leg_plan``)·불성립이면 2-leg 폴백.
 
     조립·불변식(가격 strict 내림차순·수량 non-increasing·단일 plan_stop<모든 leg·총합≤1R·notional cap)은
     ``build_tranche_plan`` 에 위임(눌림 사다리와 동일 기계 강제 재사용 — anti-martingale·1R 캡 SSOT).
@@ -566,6 +668,16 @@ def build_retest_ladder_plan(
     # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
         return None
+    # C4a: placement.leg3 존재 시 3-leg 시도(눌림 사다리와 동일 공유 헬퍼 — 불성립이면 2-leg 폴백).
+    if placement is not None and placement.leg3 is not None:
+        plan3 = _try_three_leg_plan(
+            plan_id=plan_id, symbol=symbol, leg1=leg1, leg2=leg2, placement=placement,
+            daily_atr=daily_atr, structure_buffer_atr=structure_buffer_atr,
+            total_risk_budget_krw=total_risk_budget_krw, account_equity=account_equity,
+            created_at_utc=created_at_utc, weights=weights, max_position_pct=max_position_pct,
+        )
+        if plan3 is not None:
+            return plan3
     return build_tranche_plan(
         plan_id=plan_id,
         symbol=symbol,

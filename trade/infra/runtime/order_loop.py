@@ -908,10 +908,27 @@ def boot_rehydrate_or_halt(
     surviving_triggers: dict[str, LadderTrigger] = {}
     for trig_key, trig in state.ladder_triggers.items():
         _tsym = trig.symbol
-        if _tsym in ladder_recovered:
-            continue  # 회복 grow 로 leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
         _tmkey = _managed_key_for_symbol(managed, _tsym)
         pos = managed[_tmkey] if _tmkey is not None else None
+        if _tsym in ladder_recovered:
+            # 회복 grow 로 leg2 체결 완료. C4a(감사 S3 해소): 트리거가 leg3 를 보유하면 여기서도
+            # rearm(_submit_ladder_leg2 동형 승격) — rearm 이 end-of-tick persist 前 크래시로 미영속
+            # 이어도 boot 가 재구성해 leg3 가 침묵 소실되지 않는다. 유효성 게이트 = 회복 position 이
+            # INITIAL_RISK(아래 일반 disarm 조건과 동일 — 청산/상태진행이면 rearm 무의미). 2-leg(leg3
+            # 없음)는 종전대로 해소(사다리 종료).
+            if (
+                trig.leg3_price is not None and trig.leg3_qty is not None
+                and pos is not None and pos.state is PositionState.INITIAL_RISK
+            ):
+                surviving_triggers[trig_key] = replace(
+                    trig, leg1_price=trig.leg2_price, leg2_price=trig.leg3_price,
+                    leg2_qty=trig.leg3_qty, leg3_price=None, leg3_qty=None,
+                )
+                log.info(
+                    "ladder_leg3_rearmed_boot",
+                    extra={"symbol": _tsym, "leg3": trig.leg3_price, "leg3_qty": trig.leg3_qty},
+                )
+            continue
         # leg1 position 이 INITIAL_RISK 로 재입양됐거나(leg2 arm 유효) leg1 이 아직 미체결(open_buys, leg1
         # 체결 후 arm 의미)이면 트리거 유지. 청산/상태진행/미보유면 disarm.
         if pos is not None and pos.state is PositionState.INITIAL_RISK:
@@ -2754,14 +2771,16 @@ def _assemble_ladder_build(
     created_at: str,
     daily_atr: float | None,
 ) -> LadderBuild | None:
-    """조립된 TranchePlan 을 leg1 SizingResult + leg2 LadderTrigger 로 변환. 2-leg 아니면(단일 leg 성립)
-    None — 사다리는 정의상 2-leg(shadow build_ladder_plan 이 <1주 tail 을 drop 하면 단일 leg 만 남을 수
-    있으나, 그건 사다리가 아니라 단일 진입이므로 단일 경로에 위임 = None). leg1 사이징 = 사다리 계획
-    qty/plan_stop 을 담은 SizingResult(사이저 대체 — 호출부 RiskEngine 게이트+decider 로 EntryDecision
-    조립·shadow _finalize 게이트 동형)."""
+    """조립된 TranchePlan 을 leg1 SizingResult + leg2(+leg3) LadderTrigger 로 변환. 2-leg 미만(단일 leg
+    성립)이면 None — 사다리는 정의상 ≥2-leg(shadow build_ladder_plan 이 <1주 tail 을 drop 하면 단일 leg 만
+    남을 수 있으나, 그건 사다리가 아니라 단일 진입이므로 단일 경로에 위임 = None). C4a: 3-leg 계획이면
+    leg2 = legs[1](중간 rung — 구 legs[-1] 언팩은 3-leg 에서 중간 leg 를 침묵 드랍)·leg3 는 트리거에
+    실려 leg2 grow 후 rearm 으로 소비된다. leg1 사이징 = 사다리 계획 qty/plan_stop 을 담은 SizingResult
+    (사이저 대체 — 호출부 RiskEngine 게이트+decider 로 EntryDecision 조립·shadow _finalize 게이트 동형)."""
     if len(tranche.legs) < 2:
         return None
-    leg1, leg2 = tranche.legs[0], tranche.legs[-1]
+    leg1, leg2 = tranche.legs[0], tranche.legs[1]
+    leg3 = tranche.legs[2] if len(tranche.legs) >= 3 else None
     # leg1 사이징 = 사다리 계획 qty/plan_stop(사이저 산출 대체). notional/risk 는 leg1 좌표 기준. stop_basis
     # = "structure"(사다리 스톱 = 구조·shadow prov 동형). 호출부가 이 SizingResult 로 RiskEngine 게이트
     # (stop_width/min_rr/gross/heat) + decider 로 EntryDecision(ENTER_LIMIT_PULLBACK)을 조립한다.
@@ -2795,6 +2814,8 @@ def _assemble_ladder_build(
             run_id=run_id,
             created_at_utc=created_at,
             invalidation_price=inval,
+            leg3_price=(leg3.trigger_price if leg3 is not None else None),
+            leg3_qty=(leg3.qty if leg3 is not None else None),
         )
     except StateStoreError:
         return None  # 불변식 위반(이론상 build_tranche_plan 이 차단) — honest 폴백
@@ -5032,8 +5053,11 @@ def _tick_ladder(
       4) VOLUME_GONE(rvol < floor) → disarm(shadow X-4·SUPPORT_LOST 는 fill-before-stop 편향으로 leg2
          pending 에 **비적용** — shadow consider_plan_key 와 동일 규약).
       5) leg2 체결(price <= leg2_price·터치): 게이트 통과 시 마커 durable → MARKET BUY → grow(rebuild
-         수학) → 트리거 disarm. gap-through(price<=plan_stop)도 leg2 를 먼저 체결(shadow fill-through 규약 —
-         invalidation reap 을 체결보다 선행하면 gap-through 손실 trade 를 cohort 에서 삭제해 상방 편향).
+         수학) → 트리거 disarm(C4a: leg3 보유 시 rearm — leg3 승격·다음 틱부터 같은 기계가 3차 rung 처리.
+         shadow 는 gap-through 시 한 패스에 전 leg 체결하나 live 는 심볼당 틱당 1주문 직렬화[F-2]라 rung 당
+         1틱 — 기존 leg1[브로커 LIMIT]/leg2 순차와 동일한 구조적 편차·정직 표기). gap-through
+         (price<=plan_stop)도 leg2 를 먼저 체결(shadow fill-through 규약 — invalidation reap 을 체결보다
+         선행하면 gap-through 손실 trade 를 cohort 에서 삭제해 상방 편향).
       6) PLAN_INVALIDATED(price <= plan_stop): 체결 평가 후에도 남은 미체결 leg 에만(leg2>plan_stop 이므로
          정상 도달 안 함 — 5)가 이미 체결·defense-in-depth) → disarm.
       7) 2차 앞당김(전부 AND): p∈(leg2,leg1) ∧ 50% 침투 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → 관측가 조기
@@ -5224,7 +5248,8 @@ def _submit_ladder_leg2(
     ordered_symbols: set[str] | None = None,
 ) -> LadderLegSubmissionRow:
     """leg2(또는 앞당김) 체결: 진입-리스크 게이트 → 마커 durable → MARKET BUY → grow(rebuild 수학) →
-    트리거 disarm. 피라미딩 ``_tick_pyramid_add`` 와 **동형 게이트·S2 크래시 방어**(marker 기계 재사용).
+    트리거 disarm(C4a: leg3 보유 트리거는 disarm 대신 **rearm** — leg3 가 leg2 자리로 승격돼 다음 rung
+    으로 계속). 피라미딩 ``_tick_pyramid_add`` 와 **동형 게이트·S2 크래시 방어**(marker 기계 재사용).
 
     공존 B: ``trig_key``(ladder_triggers dict 키)·``position_key``(managed 복합키)는 caller(_tick_ladder)가
     이 사다리 setup 으로 이미 해석한 확정 키 — 같은 종목 2 setup 공존 시 정확한 setup 을 조작.
@@ -5311,7 +5336,23 @@ def _submit_ladder_leg2(
     if grown is not None:
         managed[_position_key(grown)] = grown
         del ledger.ladder_leg2_markers[symbol]
-        del ledger.ladder_triggers[trig_key]  # leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
+        if trig.leg3_price is not None and trig.leg3_qty is not None:
+            # C4a rearm: leg2 해소 → leg3 를 다음 rung 으로 승격(트리거는 항상 "다음 rung 1개"만 —
+            # 이후 틱은 기존 2-leg 기계가 승격된 좌표로 byte-동일 로직 수행: 터치 제출·ratchet disarm·
+            # reap·앞당김 전부). leg1_price := 방금 소비한 leg2 계획가(앞당김 band 상단 = 직전 체결
+            # rung — shadow band_hi=min(FILLED 계획가) 동형). early_* 추적 상태는 승계(shadow 가
+            # min_price_since_leg1 을 계획 전체에서 연속 추적·리셋 없음과 동형). 불변식(leg1>leg2>
+            # plan_stop·재검증)은 replace 가 __post_init__ 재실행으로 기계 보장.
+            ledger.ladder_triggers[trig_key] = replace(
+                trig, leg1_price=trig.leg2_price, leg2_price=trig.leg3_price,
+                leg2_qty=trig.leg3_qty, leg3_price=None, leg3_qty=None,
+            )
+            log.info(
+                "ladder_leg3_rearmed",
+                extra={"symbol": symbol, "leg3": trig.leg3_price, "leg3_qty": trig.leg3_qty},
+            )
+        else:
+            del ledger.ladder_triggers[trig_key]  # 마지막 rung 체결 → 트리거 해소(사다리 종료)
         log.info(
             "ladder_leg2_grew_position",
             extra={"symbol": symbol, "action": action, "qty": grown.qty_open,

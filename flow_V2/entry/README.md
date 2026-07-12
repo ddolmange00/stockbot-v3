@@ -146,14 +146,14 @@ observe candidate(§observe) + PriceSnapshot/IndicatorFeed(feed seam)
 | 1 | **C1c RETEST 2-phase** — RETEST_WAIT 는 v1 에서 pullback 매핑(레벨 복귀 대기 지정가). 정식 "돌파 관측 → 리테스트 limit 재무장" 2-phase 미구현 | 돌파 관측 상태 추가 후 리테스트 재무장 배선 | C1c(design_C1) |
 | 2 | **라벨↔playbook↔candidate_types 3축 상류 통일** — 현재는 집행측 정합 게이트(C1a)가 방어. 랭커/매트릭스에서 라벨 부여 시 playbook 아키타입 검증(상류)은 미통일 | 랭커·매트릭스 라벨 부여 시 아키타입 검증 배선 | C1b 병행 설계(§3-J) |
 | 3 | **C1b intent 분포·강등 빈도·net-R 미측정** — replay 표본 n≈5(원칙 G 불충분) → 분기표 41건+통합 probe 로 대체 검증. 실제 분포는 forward shadow | 평일 재가동 후 intent 분포 diff(EntryEvalRow.intent_demoted_by 로 C1b 강등만 분리 계수) | 알파 루프·forward shadow |
-| 4 | **C4 3rd tranche 실배선** — tranche_plan substrate 는 MAX_TRANCHES=3 지원하나 실배선은 현 2-leg. 3차 leg 추가(anti-martingale·1R 불변식 유지) | owner 승인 완료(2026-07-12) → 오프라인 검증 후 배선 | C4(구현 대기) |
+| 4 | ~~**C4 3rd tranche 실배선**~~ ✅ **완료(2026-07-12 C4a)** — placement leg3(구조-only: 3번째 구조 레벨 ∧ anchor-1.5×ATR 이내 ∧ invalidation 비충돌·ATR 폴백 없음) → 조립 2종 `_try_three_leg_plan` 공유(성립=plan_stop leg3 기준·불성립=2-leg 폴백) → shadow pending 순회 fill-through·앞당김 band 일반화 → live `LadderTrigger.leg3_*`+grow 후 rearm(leg3→leg2 승격)+boot 크래시-윈도우 rearm(감사 S3 해소). 불변식(anti-martingale·1R·strict 내림) = build_tranche_plan SSOT 무접촉 | 잔여 3건(latent) = BACKLOG "C4a 3-leg 잔여" — 점화 게이트에 replay probe·rearm 실확인 등재 | ✅(2026-07-12) |
 | 5 | **loose_entry 실배선** — 결정 순수 함수는 완비되나 order_loop WATCH 드롭 지점 override·1/3 트랜치·나머지 ladder 추가·shadow parity 배선은 소비 슬라이스2 소관(기본 enabled=False) | 소비 슬라이스2 배선 + shadow 검증 후 on | AB-0009 후속 |
 | 6 | **limit_reaper order-path 배선** — reap 결정 순수 로직만 존재. 실제 cancel(kis_order_client.cancel + OSM request/confirm_cancel) 배선은 KIS resting-limit 세션 수명 미검증 probe 대기 | L3 라이브 probe(평일)로 수명 확정 후 cancel cadence 배선 | 평일 probe 게이트 |
 | 7 | **activation 조건·rvol_band 임계 미검증** — conditions V2-앵커 없는 값·rvol_band candidate_type 정규화 계수 default 1.0(실측 분포 캘리브레이션 전) | forward 측정 후 조정(원칙 G·env 튜닝·auto-tune 금지) | 알파 루프 |
 
-> C1a/C1b/C2/C3 검수 = safety-auditor MERGE-OK/FIX-FIRST·verdict `self-reviewed, no cross-model`
-> (C1a 만 Grok 교차 실소환 = `+ cross-model (grok-4.5)`). order-path 사이징 변경(C1b/C3)의 Grok 교차는
-> **라이브 점화 직전 예약**(plan.md §점화 게이트).
+> C1a/C1b/C2/C3/C4a 검수 = safety-auditor MERGE-OK/FIX-FIRST·verdict `self-reviewed, no cross-model`
+> (C1a 만 Grok 교차 실소환 = `+ cross-model (grok-4.5)`). order-path 사이징 변경(C1b/C3/C4a)의 Grok 교차는
+> **라이브 점화 직전 예약**(BACKLOG §점화 게이트).
 
 ---
 

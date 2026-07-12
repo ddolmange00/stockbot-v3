@@ -270,3 +270,109 @@ def test_placement_degenerate_falls_back_no_lost_entry(tmp_path):
     assert plan.legs[0].trigger_price > plan.legs[1].trigger_price
     assert plan.legs[0].qty >= plan.legs[1].qty
     assert plan.plan_stop < plan.legs[1].trigger_price
+
+
+# ═══════════════════════════════════════════ (F) C4a 3-leg 사다리 (owner 승인 2026-07-12)
+# 픽스처: anchor 75000·ATR 500·구조 3개 = ma_support 74800(leg1)·support/zone_lo 74600(leg2)·
+# weekly_support 74300(leg3 — floor3 = 75000-1.5*500 = 74250 이내). plan_stop = 74300-0.4*500 = 74100.
+_PB_LEG3_DYN = 74300.0
+_PB_STOP_3LEG = 74100.0
+
+
+def _pb3_cand(symbol: str = "005930") -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        key_levels=KeyLevels(
+            support=74600.0, support_zone_lo=74600.0, support_zone_hi=75000.0,
+            ma_support=74800.0, weekly_support=_PB_LEG3_DYN, resistance=90000.0,
+        ),
+        activation_required=("level_respect",), risk_flags=(), engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=75000.0, scenario_stop=71000.0, scenario_target=90000.0,
+    )
+
+
+def test_pullback_three_leg_placement(tmp_path):
+    """구조 3개 → 3-leg 계획: 좌표 [74800, 74600, 74300]·plan_stop = 최심 leg - 0.4*ATR·qty 비증가."""
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_pb3_cand(), _snap(price=76000.0), now=_NOW, atr=_PB_ATR)
+    plan = _plan(book, "005930").plan
+    assert [leg.trigger_price for leg in plan.legs] == [_PB_LEG1_DYN, _PB_LEG2_DYN, _PB_LEG3_DYN]
+    assert plan.plan_stop == pytest.approx(_PB_STOP_3LEG)
+    qtys = [leg.qty for leg in plan.legs]
+    assert qtys[0] >= qtys[1] >= qtys[2] >= 1
+
+
+def test_three_leg_sequential_fills_no_middle_skip(tmp_path):
+    """순차 풀백: leg1(74800) → leg2(74600·**중간 leg** — 구 legs[-1] 하드코딩이면 침묵 skip) →
+    leg3(74300). 각 단계 qty 누적·전 leg 체결 후 사다리 종료."""
+    book = _book(tmp_path)
+    sym = "005930"
+    book.consider_plan_entry(_pb3_cand(), _snap(price=76000.0), now=_NOW, atr=_PB_ATR)
+    q1, q2, q3 = (leg.qty for leg in _plan(book, sym).plan.legs)
+    book.consider_plan(sym, _snap(price=74800.0), None, now=_NOW)  # leg1
+    key = book._pos_key_for_symbol(sym)
+    assert book.positions[key].position.qty_open == q1
+    book.consider_plan(sym, _snap(price=74600.0), None, now=_NOW)  # leg2(중간)
+    assert book.positions[key].position.qty_open == q1 + q2
+    assert _has_plan(book, sym)  # leg3 아직 pending
+    book.consider_plan(sym, _snap(price=74300.0), None, now=_NOW)  # leg3
+    assert book.positions[key].position.qty_open == q1 + q2 + q3
+    assert not _has_plan(book, sym)  # 전 leg 체결 → 사다리 종료
+    # 평단 = 계획가 가중평균·스톱 = plan_stop 불변(raise-only 하에서 INITIAL_RISK 유지)
+    pos = book.positions[key].position
+    expected_entry = (q1 * 74800.0 + q2 * 74600.0 + q3 * 74300.0) / (q1 + q2 + q3)
+    assert pos.entry_price == pytest.approx(expected_entry)
+    assert pos.current_stop == pytest.approx(_PB_STOP_3LEG)
+
+
+def test_three_leg_gap_through_fills_all_one_pass(tmp_path):
+    """gap-through: leg1 pending 상태에서 관측가가 74150(최심 leg 아래·plan_stop 위)으로 갭 →
+    한 패스에 3 leg 전부 계획가 체결(fill-through 규약 — 손실 trade 삭제 편향 차단)."""
+    book = _book(tmp_path)
+    sym = "005930"
+    book.consider_plan_entry(_pb3_cand(), _snap(price=76000.0), now=_NOW, atr=_PB_ATR)
+    total = _plan(book, sym).plan.total_qty()
+    book.consider_plan(sym, _snap(price=74150.0), None, now=_NOW)
+    key = book._pos_key_for_symbol(sym)
+    assert book.positions[key].position.qty_open == total
+    assert not _has_plan(book, sym)
+
+
+def test_three_leg_early_advance_next_pending_rung(tmp_path):
+    """앞당김 일반화: leg1·leg2 체결 후 band = (leg3, **leg2 계획가**)(구 leg1 고정 상단이면 오발화 범위
+    확대). 조건 충족 시 leg3 를 관측가 조기 체결 — qty_early = floor(leg3 계획 risk / psr_early)."""
+    book = _book(tmp_path)
+    sym = "005930"
+    book.consider_plan_entry(_pb3_cand(), _snap(price=76000.0), now=_NOW, atr=_PB_ATR)
+    q1, q2, q3 = (leg.qty for leg in _plan(book, sym).plan.legs)
+    book.consider_plan(sym, _snap(price=74800.0), 9.9, now=_NOW)  # leg1 fill
+    book.consider_plan(sym, _snap(price=74600.0), 9.9, now=_NOW)  # leg2 fill
+    # 침투(min 74500 <= zone mid 74550) + 2연속 상승(74520→74540) + rvol → leg3 조기 체결 @74540
+    book.consider_plan(sym, _snap(price=74500.0), 9.9, now=_NOW)
+    book.consider_plan(sym, _snap(price=74520.0), 9.9, now=_NOW)
+    book.consider_plan(sym, _snap(price=74540.0), 9.9, now=_NOW)
+    key = book._pos_key_for_symbol(sym)
+    expected_early = min(q3, int(q3 * (_PB_LEG3_DYN - _PB_STOP_3LEG) // (74540.0 - _PB_STOP_3LEG)))
+    assert expected_early >= 1  # 픽스처 자체 검증(무의미 통과 방지)
+    assert book.positions[key].position.qty_open == q1 + q2 + expected_early
+    assert not _has_plan(book, sym)  # leg3 FILLED(조기) → 사다리 종료
+
+
+def test_two_leg_plan_behaviour_unchanged_pin(tmp_path):
+    """파리티 pin: 구조 2개(leg3 없음) 후보는 일반화 후에도 2-leg 계획·순차 체결 거동 그대로."""
+    book = _book(tmp_path)
+    sym = "005930"
+    book.consider_plan_entry(_pb_cand(), _snap(price=76000.0), now=_NOW, atr=_PB_ATR)
+    plan = _plan(book, sym).plan
+    assert [leg.trigger_price for leg in plan.legs] == [_PB_LEG1_DYN, _PB_LEG2_DYN]
+    assert plan.plan_stop == pytest.approx(_PB_STOP_DYN)
+    q1, q2 = (leg.qty for leg in plan.legs)
+    book.consider_plan(sym, _snap(price=74800.0), None, now=_NOW)
+    book.consider_plan(sym, _snap(price=74600.0), None, now=_NOW)
+    key = book._pos_key_for_symbol(sym)
+    assert book.positions[key].position.qty_open == q1 + q2
+    assert not _has_plan(book, sym)
