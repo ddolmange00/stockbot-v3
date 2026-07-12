@@ -2746,3 +2746,136 @@ now=None wall-clock 경로 커버 1(2000-01-01 영원과거).
 **다음**: ①shadow 관측=SEPA_STAGE2·MEGA_MULTIDAY cohort forward edge(프리마켓-데일리 eligible 모집단) ②검색식 변종
 (MEGA_MULTIDAY_NEAR·TEMPLATE_NEAR — 브랜치 미구현·owner 판단) ③flow-upgrades 브랜치 잔여 처리 ④(기존) B-1 슬라이스2·
 ②-s2 컷오버·heat cap.
+
+## STATUS 커서 이관 (2026-07-12 — cursor-cap, verbatim)
+
+현재: **[2026-07-12 /loop #18 — 알파 C3 구현: Allocator 배분층 배선 (승인 루프 3/4·AB-0008 닫힘)]**
+/loop 순차 계속. **C3 ✅구현**: allocator_cap_for_entry 어댑터(allocate_portfolio 수식 SSOT 소비·
+drawdown 부호 변환 -pct/100 단일 차단 지점·ADV v1 제외[정직 소스 부재]) → 4지점 배선 = live 단일진입
+(size_long 직후 qty 축소·**경계 1주 margin**[cap==잔여 일치 시 heat backstop >= 가 축소 진입을 차단하는
+결함 근본 수정])·live 사다리 budget·shadow 단일(_resolve_stop_qty)·shadow 사다리 2지점. budget = heat
+6% 단일 소스(이중화 0)·Allocator=배분(resize)·heat=차단 backstop 층 분리. open_risk = R2-b grow 집계
+재사용·shadow 는 _open_risk_committed_krw 추출(gate 와 공유). 기존 heat 차단 4테스트 = "축소 진입+총합
+≤예산 불변식" 계약 갱신(owner 비대칭 공격 정합 — 감사 렌즈6 = 완화 아님 판정). **검수**: safety-auditor
+**FIX-FIRST→즉시 해소**(S2: live base=사이징 예산(risk_amount_krw)→실현 risk(psr x qty) 1줄 수정 —
+notional-cap binding 포지션에서 live 만 과축소되는 shadow 파리티 위반 적발·파리티 pin 테스트 추가).
+verdict = `self-reviewed, no cross-model`(Grok = 점화 체크리스트 예약·C1b/C2 와 일괄). 잔여 귀속 =
+plan.md(S3 사다리 경계 replay probe·pyramid add=backstop 전담·ADV producer 후속). 검증: **10024
+passed/2 skipped·ruff clean**(예상 실패 2 = validate_state MANIFEST 대기·무관). **다음**: C4 3rd
+tranche(placement 2-leg→3-leg 설계) → 이후 owner manifest --generate 시 validate_state 커밋 마무리.
+─────────────────────────────────────────
+현재: **[2026-07-12 /loop #17 — 알파 C1b 구현: conviction intent 게이트 (승인 4건 순차 루프 1/4·2/4)]**
+owner /loop 지시(승인 4건 순차·바로바로). **C1b ✅구현+커밋(1f7f7a9)**: 순수 함수 demote_immediate_for_
+conviction(강등-only 기계증명: A=무변경·B/C=IMMEDIATE→QUEUE[limit=trigger_ref]·앵커무효=WATCH) →
+order_loop/observe 단일 소스 소비(conviction 계산 watcher 직후 상향 = 제출경로 byte-identical) → 강등
+B/C 돌파는 기존 리테스트 사다리(완전 리스크게이트)로 자연 라우팅. C 0.5x = 기존 risk_mult_c 체인(축
+신설 0). EntryEvalRow.intent_demoted_by provenance + order eval row grade/score 스탬프(측정 parity 갭
+동시 해소). **검수**: safety-auditor MERGE-OK(6렌즈·S0/S1 0·latent 2건 design_C1 lock)·verdict =
+`self-reviewed, no cross-model`(Grok = 점화 체크리스트 예약·C2 와 일괄). 오프라인 검증 정직 기록:
+replay 표본 n≈5 불가(원칙 G) → 분기표 41건+통합 probe 대체·분포/net-R = forward shadow(intent_demoted_
+by 로 분리 계수). 검증: **커밋 HEAD 10016 passed/2 skipped/0 failed·ruff clean**.
+**validate_state 경로 현행화(2/4) 코드 완료·게이트 대기**: PATH_IMPACT trade/4계층+data/state 교체·
+evidence whitelist data/learning/verdict_reports·파생 impact probe 13/13 OK — 단 **MANIFEST 재생성 =
+owner 직접 실행 경계(훅)**: `.venv/bin/python scripts/aibrain/manifest.py --generate` 1회 실행 후 커밋
+가능(그 전까지 working tree 에 aibrain 테스트 2건 예상 실패 잔존). **다음**: C3 Allocator 배선(§7-8⑤
+오프라인 검증 선행) → C4 3rd tranche(placement 2-leg → 3-leg 설계·substrate MAX_TRANCHES=3 지원 확인).
+─────────────────────────────────────────
+현재: **[2026-07-12 — owner 승인 4건 + 진행 마커 최신화(문서 sync·코드 무접촉)]**
+owner가 승인 대기 4건 **전부 승인**(C1b intent 게이트=대안 후보[C등급 사이징 0.5×+IMMEDIATE만 금지·
+지정가 진입 허용]·validate_state 경로 현행화·C3 Allocator·C4 3rd tranche) — 각 §7-8⑤ 오프라인 검증
+선행 후 구현. 진행 마커 stale 최신화: ①**trade/README.md** 이주 지도 = status skeleton→migrated·경고
+"이주 0건·전부 engine/"→"이주 완료 S1~S7·engine/·v3_trader/ 소멸(fs 확인)"·표 10행 ◻→✅ ②design_C1.md
+§C1b owner 승인안 잠금 ③alpha plan.md C1b/C3/C4 게이트 승인 반영 ④STATUS 승인 대기→승인됨 이관.
+코드·테스트 무접촉(문서 sync only). **다음**: 승인 4건 오프라인 검증 착수(C1b shadow replay 우선) 또는
+평일 게이트(봇 재가동·장중 실관측).
+─────────────────────────────────────────
+현재: **[2026-07-12 /loop #16 — 알파 C2: chandelier·target-TP1 live 파리티 (FIX-FIRST 즉시 수정 포함)]**
+/loop 자율 계속. **산출**: live 진입 시 Position에 atr_at_entry(chandelier 앵커)·target_at_entry(target-
+TP1)를 스탬프 — shadow가 실평가하는 트레일을 live가 안 하던 충실도 위반(net-R 예측 계통 이탈) 해소.
+경로 = EntryDecision carrier 2필드(비직렬화) → decide/사다리 leg1 스탬프(shadow와 동일 소스: indicators.
+get_atr + scenario_target·finite>0 이중가드) → factory 통과. **검수**: safety-auditor FIX-FIRST —
+불변식은 S0/S1 0(raise-only = max+raise_only 구조 증명·발주게이트/kill/risk 무접촉·경로 정합)이나
+**position_store 미영속 적발**(재시작 시 파리티 침묵 소실+docstring overclaim) → lead 즉시 수정(2필드
+영속+구파일 None 하위호환+roundtrip 테스트+정직 docstring). Grok = "이 diff 한정 불필요·점화 직전 예약"
+의견 채택. verdict = `self-reviewed, no cross-model`(+점화 게이트에 Grok 예약 등재).
+검증: **9976 passed/2 skipped/0 failed·ruff clean**. 잔여 = crash-window 앵커(안전 방향 폴백)·
+risk_cut_done 미영속(pre-existing) → plan.md 귀속.
+**주말 가용 백로그 소진** — 이후 루프는 평일 게이트 대기 모드(봇 재가동·장중 실관측·B2/B3 집행 probe·
+intent 분포 diff·prior shadow 보정) + C1b 설계 준비.
+─────────────────────────────────────────
+현재: **[2026-07-12 /loop #15 — 알파 B3(측정분): 종가배팅 Whiplash cohort + velocity 상한 정렬]**
+/loop 자율 계속. **산출**: ①SCREENER_CLOSE_BET_WHIPLASH(10번째 cohort — 시가<전일저 ∧ 종가>중심선 ∧ 양봉
+∧ turnover≥50억[env prior]·OHLC/전일저 결측=honest-skip·systrader79 단일출처 정직 표기·JFE overnight
+문헌 근거) — v0=태그만(집행 0·family={}·trade-inert), 기존 per-tag forward 측정이 자동 커버 ②matrix seed
+= IMMEDIATE·**RECLAIM**(갭다운 회복=리클레임 기하 — BREAKOUT 오분류 회피, coder 판단 lead 수용) ③이월
+수정: compute_news_velocity `<= now` 상한(replay 미래 표제 계상 차단·라이브 불변) ④종가 단일가 세션 모델
+(15:20-15:30) 실재 확인 — 집행 배선 기반 존재. 검증: **9962 passed/2 skipped/0 failed·ruff clean**.
+verdict = `self-reviewed, no cross-model`(측정층·동일 세션 quant-review 패턴 반복 — lead 좁은 대조).
+**다음**: ①C2 chandelier live atr_at_entry 스탬프(order-path 소검수) ②(평일) 봇 재가동+장중 실관측+B2/B3
+집행 probe+intent 분포 diff ③C1b 설계 준비(owner 게이트).
+─────────────────────────────────────────
+현재: **[2026-07-12 /loop #14 — 알파 C1a: 시나리오-우선 트리거 (라벨+좌표=집행 SSOT · Grok 교차 실소환)]**
+/loop 자율 계속. **§3-J 최대 갭 해소**: entry_strategy(2차 라벨)가 표시 전용이던 것을 집행 구동축으로 승격
+— watcher.evaluate에 시나리오-우선 해석(라벨→아키타입 매핑으로 기존 _breakout/_pullback 핸들러를
+trigger_ref=scenario_entry로 구동·시나리오-less는 _PLAYBOOK_SPEC byte-보존 파리티). **검수 체인 완주**:
+①safety-auditor 최상(MERGE-OK·S2 적발: RETEST_WAIT→breakout 오분류가 눌림 지정가 대기를 시장가로 뒤집음
+→ **RETEST=pullback 정정**[리테스트=레벨 복귀 대기 지정가]) ②**Grok 교차 실소환**(MAJOR-1 적발: 라벨↔
+playbook 기하 불일치 시 지지가 위 시장가 격상 → **정합 게이트**[라벨 아키타입≡playbook 아키타입일 때만
+시나리오-우선] 근본수정·반증 과제 3건 전부 반증 실패=건전[stop≥entry 침묵진입 불가·사다리 불변식 fail-
+closed]) ③S3: IMMEDIATE inert 주석 정정(DAY_SCALP로 도달 가능). verdict = **`self-reviewed + cross-model
+(grok-4.5)`**. 검증: **9954 passed/2 skipped/0 failed·ruff clean**(+43 테스트·파리티 5종).
+**잔여 귀속(design_C1)**: C1b(grade×과열 intent 게이트 — 정책급·오프라인 검증+owner)·C1c(RETEST 2-phase)·
+3축(라벨/playbook/types) 상류 통일·intent 분포 shadow 관측(평일).
+**다음**: ①(평일) 봇 재가동+장중 실관측(S7 잔여)+intent 분포 diff+B2 probe ②B3 종가배팅(krx_session
+재확인) ③C1b 설계(owner 승인 게이트).
+─────────────────────────────────────────
+현재: **[2026-07-12 /loop #13 — 알파 B1: 빗각 추세선(TRENDLINE) producer + TRENDLINE_WAIT 발급 (2단 라벨 진입축 공백 해소)]**
+/loop 자율 계속. **산출**: ①trade/levels/trendline.py 신설 — detect_swings 재사용(피벗 SSOT)·동측 피벗쌍
+O(P²)·유효선 = ≥3터치 ∧ 무관통 ∧ 방향정합(지지<현재가)·score=touches/mean_dist×recency·**as-of 투영**
+(완료봉만 — look-ahead 테스트 증명)·TrendlineParams(tol 0.25×ATR·lookback 120봉 env prior) ②level_map
+배선(스칼라→_collect 계약 준수·weight 1.5 prior·candidate_schema trendline_support/resistance)
+③**TRENDLINE_WAIT 가산 refine** — base 라벨 SUPPORT_WAIT ∧ trendline이 현재가 아래 최강 지지일 때만
+정밀화(BREAKOUT 등 flip 금지·trendline 미보유 후보 byte-무변경 실측) ④시나리오 자연 연결(지지-눌림
+generic 경로가 레벨 풀에서 자연 소비 — 통합 테스트). **order-path 인접 lead 검증**: 사다리 leg 배치
+(build_structures_below)가 신규 좌표를 소비하나 build_tranche_plan이 불변식(strict 내림·plan_stop<전
+leg·1R cap)을 입력 무관 독립 강제함을 실코드 확인 — 침해 구조적 불가. verdict = `self-reviewed, no
+cross-model`. 검증: **9930 passed/2 skipped/0 failed·ruff clean**(신규 15 테스트).
+**다음**: ①C1 entry_strategy→집행 차별화 설계(lead — §3-J 최대 갭) ②(평일) 봇 재가동+장중 실관측+B2
+probe+trendline/theme prior shadow 보정 ③B3 종가배팅(krx_session 재확인 후).
+─────────────────────────────────────────
+현재: **[2026-07-12 /loop #12 — 알파 구체화 A1~A3: THEME_LEADER 배선 + 검색식 2종 (조사 2트랙→구현→검수)]**
+/loop 자율 계속(캠페인 후속 = owner 알파 루프). **조사 2트랙**: 내부 researcher(전략 커버리지 지형 —
+THEME=배선만 부재·TRENDLINE=producer 부재·AB-0009=이미 배선[stale]·entry_strategy 2차 라벨=집행 무연결
+[§3-J 최대 갭]) + **Grok research 실소환**(SEPA/CANSLIM 수치·네이버테마·JFE overnight·ignition 실무컷·
+추세선 실코드 3종 — 신뢰도 등급). **구현(A1~A3·coder 1기)**: ①THEME_LEADER — detect_theme_clusters
+orchestration 배선(스캔당 1회·no-double-fetch)+리더 판정(turnover rank≤2∨RS_LEADER)+SCREENER_THEME_LEADER
++MPL 대장주 게이트 v1 확장(superset 증명) ②SCREENER_DAY_SCALP_VOLATILITY(rvol≥2·300억·atr3%·CLOSE_STRONG)
+③SCREENER_LIMIT_UP_IMMINENT daily-proxy(머니서지∧종가강∧매물대∧상한근접∧시총≤2조) — 전부 측정축
+cohort(family={}·trade-inert)·env prior 4종·theme 패밀리 CMH 등록. **검수**: quant-reviewer MERGE-OK
+(S0~S2 0·측정무결/look-ahead/CMH 강제 프로그램 probe 증명) → S3 3건 즉시 수정(결측 turnover 알파벳
+리더 차단·mcap honest-skip·docstring). verdict = `self-reviewed, no cross-model`(측정층. 단 외부 조사는
+Grok 실소환). 검증: **9917 passed/2 skipped/0 failed·ruff clean**. 백로그 재동기화(AB-0009 절반흡수 →
+C1 귀속). SSOT = flow_V2/BACKLOG.md(열린 백로그) + flow_V2 계층 README(엔진 사전).
+**다음**: ①**B1 TRENDLINE producer**(빗각 좌표 신설 — 2단 라벨 마지막 공백·pytrendline/neurotrader prior)
+②C1 entry_strategy→집행 차별화 설계(lead) ③(평일) 봇 재가동+장중 실관측+B2 probe.
+─────────────────────────────────────────
+현재: **[2026-07-12 /loop #11 — ★S7 완료 = flow_V2 캠페인 코드 완주 (v3_trader 소멸·D5 일원화·재기준선 9875)]**
+/loop 자율 계속. S7 = 캠페인 최종 청산: ①**v3_trader/ 완전 소멸**(shim 8 삭제·프로덕션 4 직결·테스트
+24 repath — 구 네임스페이스 실행성 참조 0) ②**2중 영속 루트 해소(D5 완결)**: 구 shared/ 14종 →
+data/{state,ledger,learning,observe} 물리 이동(193파일 무결)·경로 SSOT=trade/shared/paths.py·
+**legacy SHARED_* env=부팅 fail-loud**(4점 배선·alias 금지=조용한 이원화 차단) ③DiscordEnvGuard 폐기
+(KIS 8스크립트=trade.env+TraderEnvGuard·로컬 6=무가드·파일별 KIS 사용 분류표 판정) ④scan CLI 러너
+heartbeat 차단(cross-process 레이스 구조 마감·손상 스탬프=보수 차단) ⑤launchd scan plist 3종 폐기
+(러너 _SCAN_SLOTS 흡수 실증) ⑥provenance="trade.infra.scan_runner" ⑦**스캔 quote 자격증명 수렴**
+(build_quote_client가 KIS_QUOTE_* split 우선 — 러너 in-process 스캔이 trade.env에서 KIS 신호 omit하던
+S4 이월 잠복 결함 재가동 전 제거) ⑧architecture.md/security.md 신 세계관 재작성.
+**검수**: safety-auditor **MERGE-OK**(kill/arm/heartbeat/order-state 시맨틱 byte-동형·발주 게이트
+diff 0·불변식 6/6) + closeout 3건 즉시 집행(protected_paths=data/ 복구·restart_bot scan env·PROFILE
+checks). verdict = `self-reviewed, no cross-model`(로직 diff 0·Grok 예약 미해당).
+검증: **9875 passed/2 skipped/0 failed·ruff clean·validate_state ✅·shared/ 소멸**.
+**잔여 귀속(result.md 5건)**: 장중 실관측+KIS_QUOTE_* 실키(→평일 재가동 절차)·validate_state 경로
+(→owner 승인 게이트)·설치 launchd(→owner 재가동)·문서 역사서술(보존 판정).
+**다음**: ①**알파 구체화 루프**(owner 2026-07-11 — 캠페인 완주 후 스캔 전략·세부 진입 전략 추가:
+S3 이월[264봉 probe·MPL prior shadow 재보정·theme provider·TRENDLINE]·신규 스캔/진입 전략 조사·설계)
+②(평일) 봇 재가동 + 장중 실관측(S7 잔여 1) + rate/264봉/TR_ID probe.
+─────────────────────────────────────────

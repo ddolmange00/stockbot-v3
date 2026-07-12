@@ -27,7 +27,7 @@
 | us_flow 계층 | ↔ 코드 | 슬라이스 | 상태 |
 |---|---|---|---|
 | [**shared**](shared/README.md) | trade/shared US 확장(us_session·us_tick·us_cost_model·paths) + us_trade/ 골격 | U1 | ✅ 완료(2026-07-12) |
-| observe | us_trade/observe (유니버스·KIS 해외 시세·캘린더 배선) | U2~U3 | ◻ |
+| [**observe**](observe/README.md) | us_trade/observe (유니버스·KIS 해외 시세·캘린더 배선) | U2~U3 | 🔶 U2 ✅(2026-07-12) · U3 ◻ |
 | strategy | us_trade/strategy (US 검색식·진입전략 카탈로그 — plan §4 시드) | U3~U4 | ◻ |
 | entry | us_trade/entry (널널한 1차 + 계획 사다리 — research §1 철학) | U4 | ◻ |
 | risk | us_trade/risk (1R·사다리 총노출 cap·심야 무인 auto-kill) | U4~U5 | ◻ |
