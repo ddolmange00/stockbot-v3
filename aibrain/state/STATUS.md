@@ -4,6 +4,22 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 (attended) — 구 flow/ 삭제 + us_flow 미장 구축 킥오프 (owner "flow 지우고 us_flow 구축 시작")]**
+①**flow/ 삭제(151aedf)**: 뼈대 캠페인 과정 일지 14폴더+system_flow_map 삭제(632K·git 이력 보존 — 열린
+항목은 flow_V2/BACKLOG 승계 기확인). 거버넌스 포인터 5곳 현행화(PHASES 박제 선언·CLAUDE 부트스트랩 =
+"알파 확장+us_flow 구축"·workflow 계획 SSOT = flow_V2/BACKLOG+us_flow/plan·principles §G 인용·STATUS
+다음시드). 코드 docstring "flow/10" 류 = 이력 인용 보존(실행성 0). validate_state ✅.
+②**us_flow 킥오프**: 기존 자산 정독(plan 2026-07-05 구판·research 397줄) + **커널 실사(researcher·
+file:line)** → plan.md 신 세계관 전면 재기준. 핵심 발견: **구 착수 게이트(R5/R6) 사실상 충족** —
+BrokerOrderClient Protocol 실재·transport tr_id 파라미터·candidate MARKETS US 기지원·risk_sizer FX
+참조율 기존재 → 재사용 그대로(사다리/사이저/결정핵 순수 수학·측정 스택·auth/transport). 신설 최소 =
+세션(ET·DST)·tick($ 서브페니)·UsCostModel 3종 + US order 어댑터(U5). **재기준 2건**: 구 us_engine/
+us_shared → `us_trade/`+`data/us/`(권장 확정 제안)·US_KIS_* 전제 폐기(KIS 해외 = 동일 appkey/계좌 →
+KIS_*+TraderEnvGuard 재사용·프로세스 분리로 정합). U0 probe = 비차단(③해소·①②실거래 시점 이월·④=owner
+Alpaca 가입 수동). **U1(커널 확장 3종+us_trade 골격) = 게이트 없음·착수 가능** — 다음 세션 첫 단위.
+**다음**: ①U1 구현(fresh 세션 — us_session·us_tick·us_cost_model·paths US 루트·us_trade 골격+경계 테스트)
+②(평일) 봇 재가동 — 배치2 발화율·주입 랭킹 diff 실관측 ③owner 액션: Alpaca 가입(probe ④).
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — 랭킹 "전부 주입": 묵힌 enrich 신호 → raw_factors 채널 스윙 質 배선 (owner 승인)]**
 owner "전부 주입 시작하자" 이행. **핵심 교정(researcher 지형 조사)**: family_scores 는 랭킹 dead
 channel(owner D1) — 실 주입 채널 = raw_factors → SWING_FAMILIES. **주입 3축**: ①momentum family 확장 —
