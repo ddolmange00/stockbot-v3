@@ -334,3 +334,13 @@ D2 `realized_net_krw` 비용 전부 재사용 — driver 는 bar-구동 루프 +
 **TDD 케이스(최소)**: stop-hit(+gap-down 체결)·TP1/TP2 사다리 부분청산·pyramid add 후 총-1R·RUNNER trail raise·time_stop(bars_held
 off-by-one)·멀티leg net-R 합·전량청산 후 잔량0·데이터불량 HOLD. **S0 완료 = 이 케이스 green + replay 소량(2~3일) end-to-end 스모크.**
 그 다음 S1(대량 baseline 측정) → S2(변형 비교). **S0 자체는 거동변경 0(측정 툴)이라 owner 게이트 불요 — S3 배선만 게이트.**
+
+**빌드 로그 (2026-07-14 세션5)**: **S0 코어 `trade/learn/measurement/manage_resim.py` 완성**(순수 `resim_campaign`·12 TDD
+green·ruff clean). 빌드 중 확정한 추가 규약 2건(결과 영향 → 명시):
+  · **gap 판정은 bar-레벨(`bar.open`)**: stop_hit fill = 장중 관통이면 스탑가·**갭다운 시가로 열렸을 때만** 시가(저가로 과대손실
+    계상 금지). tick 분해 아티팩트 제거(테스트 `test_stop_hit_intrabar_fills_at_stop_not_low` vs `_gap_down_` 로 고정).
+  · **bar 당 불타기 1회 cap**: 합성 [open,low,high,close] tick 이 한 bar 에서 pyramid 를 2회(open·high 둘 다 신고가) 발화시키는
+    아티팩트 방지 — 일봉=확인된 강세 1회·**첫 신고가 tick(=open)에 보수 체결**(고가 아님). 실 shadow 는 intraday 다틱이라 이론상
+    다회 가능하나 일봉 fidelity 에선 1회가 정석·보수.
+  · 검증 중 실측: **TP1 후 giveback(M-3)·TP1_LOCKED 에서 pyramid** 가 실발화 관측(하네스가 5레버 캐스케이드를 정확히 구동 확인).
+**S0 잔여 = replay 드라이버**(`replay_dates`→cohort→`build_signal_paths` entry+stop 추출→`resim_campaign`→집계 CLI) + 소량 스모크.

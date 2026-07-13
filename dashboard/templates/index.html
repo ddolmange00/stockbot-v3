@@ -412,6 +412,22 @@
           <div id="usCandTable"></div>
         </div>
       </section>
+      <!-- 미장 shadow 실매매 성과 (US counterfactual trade_events + us_shadow_book · 통화=USD·net) -->
+      <section>
+        <h2>💵 미장 매매 성과 <span class="hint muted" id="usPerfMeta">US shadow 실매매(counterfactual·net_usd) — 오픈/청산·KPI · net(비용 반영)</span></h2>
+        <div class="body">
+          <div id="usPerfStatus" class="muted" style="margin-bottom:8px"></div>
+          <div id="usPerfKpis" class="kpis"></div>
+        </div>
+      </section>
+      <section>
+        <h2>📂 미장 오픈 포지션 <span class="hint muted">현재가·미실현손익($) = shadow 관측 실시간가(us_shadow_book)</span></h2>
+        <div class="body"><div id="usOpenPos"></div></div>
+      </section>
+      <section>
+        <h2>📜 미장 청산 피드 <span class="hint muted">진입→청산·사유·net($)·net R·보유(최근 50건)</span></h2>
+        <div class="body"><div id="usClosedFeed"></div></div>
+      </section>
     </div>
   </main>
 
@@ -1194,6 +1210,52 @@
       ], true);
     }
 
+    // 💵 미장 shadow 실매매 성과 — /api/us/shadow_perf(US counterfactual trade_events + us_shadow_book).
+    // 통화=USD·net(비용 반영·net_usd). 러너 미가동 시 available=false(offline-honest).
+    function paintUsShadowPerf(us) {
+      us = us || {};
+      const status = $("usPerfStatus"), kpisEl = $("usPerfKpis");
+      const openEl = $("usOpenPos"), feedEl = $("usClosedFeed");
+      if (!status) return;
+      const k = us.kpis || {}, e = us.entries || {};
+      if (!us.available) {
+        status.innerHTML = `<span class="muted">미장 매매 데이터 없음 — shadow 러너 미가동(원장 파티션 부재).</span>`;
+        kpisEl.innerHTML = ""; openEl.innerHTML = table([], []); feedEl.innerHTML = table([], []); return;
+      }
+      status.innerHTML = `모드 <b>${esc(us.mode || "")}</b> · 통화 <b>USD</b> · 오픈 <b>${fmt(e.n_open)}</b> · 청산 <b>${fmt(e.n_closed)}</b> · 종목 <b>${fmt(e.n_symbols)}</b>${us.book_loaded ? "" : ' · <span class="bad">book 미적재</span>'}`;
+      kpisEl.innerHTML = [
+        `<div><div class="label">순손익(net $)</div><div class="v ${cls(k.total_net_usd)}">${num(k.total_net_usd, 2)}</div></div>`,
+        `<div><div class="label">누적 realized(book $)</div><div class="v ${cls(k.realized_net_usd_total)}">${k.realized_net_usd_total==null?"—":num(k.realized_net_usd_total, 2)}</div></div>`,
+        `<div><div class="label">승률</div><div class="v">${k.win_rate==null?"—":num(k.win_rate*100, 1)+"%"}</div></div>`,
+        `<div><div class="label">청산 수</div><div class="v">${fmt(k.n_closed)}</div></div>`,
+        `<div><div class="label">평균 net R</div><div class="v ${cls(k.avg_net_r)}">${k.avg_net_r==null?"—":num(k.avg_net_r, 3)}</div></div>`,
+        `<div><div class="label">Profit Factor</div><div class="v">${k.profit_factor==null?"—":num(k.profit_factor, 2)}</div></div>`,
+      ].join("");
+      openEl.innerHTML = table(us.open_positions || [], [
+        { key:"symbol", label:"심볼", render:v=>`<b>${esc(v)}</b>` },
+        { key:"qty", label:"수량", num:true },
+        { key:"avg_price_usd", label:"평단($)", num:true, render:v=>v==null?"—":num(v,2) },
+        { key:"last_price_usd", label:"현재가($)", num:true, render:v=>v==null?"—":num(v,2) },
+        { key:"unrealized_usd", label:"미실현($)", num:true, render:v=>v==null?"—":`<span class="${cls(v)}">${num(v,2)}</span>` },
+        { key:"unrealized_pct", label:"미실현%", num:true, render:v=>v==null?"—":`<span class="${cls(v)}">${pct(v,2)}</span>` },
+        { key:"unrealized_r", label:"미실현 R", num:true, render:rBadge },
+        { key:"stop_usd", label:"스탑($)", num:true, render:v=>v==null?"—":num(v,2) },
+        { key:"target_usd", label:"타깃($)", num:true, render:v=>v==null?"—":num(v,2) },
+        { key:"strategy_id", label:"전략", render:v=>`<span class="muted" style="font-size:10px">${esc(v||"—")}</span>` },
+      ], true);
+      feedEl.innerHTML = table(us.closed_feed || [], [
+        { key:"symbol", label:"심볼", render:v=>`<b>${esc(v)}</b>` },
+        { key:"entry_price_usd", label:"진입($)", num:true, render:v=>v==null?"—":num(v,2) },
+        { key:"exit_price_usd", label:"청산($)", num:true, render:v=>v==null?"—":num(v,2) },
+        { key:"closed_qty", label:"수량", num:true },
+        { key:"net_usd", label:"net($)", num:true, render:v=>v==null?"—":`<span class="${cls(v)}">${num(v,2)}</span>` },
+        { key:"net_r", label:"net R", num:true, render:rBadge },
+        { key:"exit_reason", label:"청산 사유", render:v=>`<span class="badge">${esc(v)}</span>` },
+        { key:"holding_min", label:"보유(분)", num:true, render:v=>v==null?"—":num(v,1) },
+        { key:"strategy_id", label:"전략", render:v=>`<span class="muted" style="font-size:10px">${esc(v||"—")}</span>` },
+      ], true);
+    }
+
     // ── 주식봇 섀도우/성과 (페이퍼 원장 집계 + reject_tracker forward 측정) ──
     // 주식봇 섀도우 측정(verdict·cost_model) — /api/shadow. 💰 손익 패널은 별도 paintShadowPerf(Gen2)가 담당.
     function paintShadow(s) {
@@ -1403,10 +1465,10 @@
 
       // 주식봇: 단일 운영표면 스냅샷(/api/surface — 시스템·포지션·성과·워치리스트·시나리오·후보) 직독 +
       // 측정/관찰/발전은 각자 소스. allSettled로 격리(한 엔드포인트 실패해도 나머지 패널 갱신).
-      const stockPaths = ["/api/surface","/api/shadow","/api/shadow_perf","/api/alerts","/api/observation_history","/api/improvement","/api/us/scan"];
+      const stockPaths = ["/api/surface","/api/shadow","/api/shadow_perf","/api/alerts","/api/observation_history","/api/improvement","/api/us/scan","/api/us/shadow_perf"];
       const settled = await Promise.allSettled(stockPaths.map(getJSON));
       const ok = settled.map(r => r.status === "fulfilled" ? r.value : null);
-      const [surface, shadow, shadowPerf, alerts, obsHistory, improvement, usScan] = ok;
+      const [surface, shadow, shadowPerf, alerts, obsHistory, improvement, usScan, usShadowPerf] = ok;
       const fails = settled.filter(r => r.status === "rejected").length;
       if (surface !== null) latestScan = surface;  // 진입 차트가 후보/포지션 참조(surface 로 승계)
       paintRiskBanner(surface);                     // 운영 시그니처 배너(mode·러너·kill — surface null=오프라인)
@@ -1424,6 +1486,7 @@
         paintSectorRs(surface.sector_rs || {}, surface.candidates || {});
       }
       paintUsScan(usScan);  // 🇺🇸 미장 관측(최신 US candidate.v1 직독 — null=fetch err)
+      paintUsShadowPerf(usShadowPerf);  // 💵 미장 매매 성과(US shadow trade_events + book — null=fetch err)
       paintObservationHistory(obsHistory);  // 관찰 이력 — 왜 그날 못 샀나 (DASH-4)
       const cst = (surface && surface.candidates) || {}, f = cst.freshness;
       const ds = surface && surface.data_status;

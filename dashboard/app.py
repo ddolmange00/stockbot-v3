@@ -40,6 +40,11 @@ from dashboard.stock_chart_reader import StockChartReader
 from dashboard.surface_reader import SurfaceReader
 from dashboard.ticker_names import TickerNameResolver
 from dashboard.us_observe_reader import DEFAULT_US_CANDIDATES_DIR, UsObserveReader
+from dashboard.us_shadow_perf_reader import (
+    DEFAULT_US_LEDGER_DIR,
+    DEFAULT_US_STATE_DIR,
+    UsShadowPerfReader,
+)
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
 # All persisted dirs resolve via trade.shared.paths (D5 SSOT — data/ 4계층); env overrides below.
@@ -82,6 +87,8 @@ def create_app(
     improvement_dir: str | Path = DEFAULT_IMPROVEMENT_DIR,
     surface_snapshot_path: str | Path = DEFAULT_SURFACE_SNAPSHOT,
     us_candidates_dir: str | Path = DEFAULT_US_CANDIDATES_DIR,
+    us_ledger_dir: str | Path = DEFAULT_US_LEDGER_DIR,
+    us_state_dir: str | Path = DEFAULT_US_STATE_DIR,
 ) -> FastAPI:
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
@@ -102,6 +109,9 @@ def create_app(
     observation = ObservationReader(state_dir)
     # 미장(US) 후보 직독(U3 수동 스캔 산출 — US 표면 export 는 U4+): read-only·offline-honest.
     us_observe = UsObserveReader(us_candidates_dir)
+    # 미장(US) shadow 실매매 성과 — US counterfactual trade_events(net_usd) + us_shadow_book(오픈·running
+    # realized). 국장 ShadowPerfReader 미러(통화=USD·net 반영). read-only·us_trade 미import·offline-honest.
+    us_shadow_perf = UsShadowPerfReader(us_ledger_dir, us_state_dir, mode="counterfactual")
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
@@ -167,6 +177,13 @@ def create_app(
         """미장 후보 패널 — 최신 US candidate.v1 직독(U3 수동 스캔·offline-honest)."""
         return JSONResponse(us_observe.state())
 
+    @app.get("/api/us/shadow_perf")
+    def us_shadow_perf_state() -> JSONResponse:
+        """미장 shadow 실매매 성과 — US counterfactual trade_events(net_usd) + us_shadow_book 집계:
+        오픈 포지션·청산 피드·KPI(net USD 합·승률·청산수). 통화=USD·net 반영. 러너 미가동 시
+        available=False(offline-honest)."""
+        return JSONResponse(us_shadow_perf.state())
+
     @app.get("/api/shadow")
     def shadow_state() -> JSONResponse:
         """주식봇 섀도우/성과: 페이퍼 원장 집계 + reject_tracker forward 측정(read-only)."""
@@ -218,10 +235,12 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
         settings.get("US_DASHBOARD_CANDIDATES_DIR", DEFAULT_US_CANDIDATES_DIR)
         or DEFAULT_US_CANDIDATES_DIR
     )
+    us_ledger = settings.get("US_DASHBOARD_LEDGER_DIR", DEFAULT_US_LEDGER_DIR) or DEFAULT_US_LEDGER_DIR
+    us_state = settings.get("US_DASHBOARD_STATE_DIR", DEFAULT_US_STATE_DIR) or DEFAULT_US_STATE_DIR
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
     app = create_app(
         state_dir, log_dir, verdict_dir, candidates_dir, improvement_dir,
-        surface_snapshot, us_candidates,
+        surface_snapshot, us_candidates, us_ledger, us_state,
     )
     uvicorn.run(app, host="127.0.0.1", port=port)
 
