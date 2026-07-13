@@ -58,9 +58,12 @@ KRX OpenAPI 실가치=지수(regime·코스피 7475.94)·파생·수급.
 **I2 완료(`ab7e043`)**: KRX OpenAPI client greenfield(`krx_openapi_client.py`·순수 parse+fetch 주입·지수/일별매매·헤더 AUTH_KEY·
 env KRX_OPENAPI_KEY[owner]). 실 smoke: 지수 51 bars(코스피 close OK)·종목 945→DailyBar 945/945·시총 전부. 파생/ESG=via-negativa.
 **세션 구현: I1(DART호재)·I3a(강섹터×승자)·I5(확신도×과열도)·I2(KRX client) — 4슬라이스.**
-**다음 착수순**: **I4 regime 활성**(KRX 지수 client → regime provider → exit_forecast 레짐축[현 inert·49<264봉]+entry context_multipliers
-regime_mult·live get_json 배선=live_providers·dart_client 선례·2010~ 이력으로 264봉 warmup) → I3b(sector 필드 plumbing) → I6(keystone·측정후).
-병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명 unblocked). 키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle 기록.
+**★I4 source 재판정(원칙A probe·§14)**: pykrx get_index_ohlcv=KRX MDC login(KRX_ID/PW) 필요·미설정 실패 / KRX OpenAPI idx=**단일일**
+(range param 0행)→264봉 warmup=264콜 / KIS ~100봉. → **I4 설계**: KRX OpenAPI client(I2)로 264거래일 백필+**디스크캐시(time-series)+증분**
+(첫 264콜 1회·이후 1콜/일)→compute_kospi_regime→기존 소비(context_multipliers regime_mult·exit_forecast 레짐축). = substantial backfill build(fresh 컨텍스트).
+**다음 착수순**: **I4 build**(index-history 백필 provider+캐시+증분·KRX OpenAPI client 주입·no-network TDD → compute_kospi_regime 배선·
+정책급 shadow) → I3b(sector 필드 plumbing) → I6(keystone·측정후). 병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명 unblocked).
+⚠️STATUS 커서 ~9k자 — 오래된 완료블록 trim 필요(cap 20k). 키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle 기록.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
