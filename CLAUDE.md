@@ -132,12 +132,14 @@ httpx AUTH_KEY·fail-soft). **세션 구현 8슬라이스: I1·I3a·I5·I2·I4a�
 None=inert 유지)·bulk warmup 은 out-of-band. **위험 유계화 완료**(fail-soft KIS 폴백·bounded·콜드=기존거동)라 최종 wiring 저위험.
 **I4b-2c 운영도구 완료(`23ebee5`)**: paths.index_history_cache_path 리졸버 + scripts/warmup_regime_index.py(out-of-band bulk warmup).
 **세션 구현 10슬라이스: I1·I3a·I5·I2·I4a·I4b-1·I4b-2a·I4b-2b·I4b-2c-provider·derisk·운영도구.** cache_path·warmup·provider·seam·adapter 전부 완성.
-**★I4b-2c 최종 = 순수 order-path 런타임 배선만 잔여**: ①build_observe_runtime(observe_loop:631)에 kospi_regime_feed/kosdaq_regime_feed
-주입 param 추가(build_order_runtime:505 선례 미러·설정 없으면 기존 KIS 빌드) ②양 main(observe_loop:2231 shadow·order_loop:6207 live)에서
-build_krx_regime_bar_source(settings, index_history_cache_path(mkt), max_fetch_per_call=5)→None아니면 KospiRegimeFeed(bar_source=krx,alert,
-calendar) 조립·pass·else KIS 폴백(fail-soft·회귀0). KOSDAQ 동형. ③TDD ④**safety-auditor 검수(deep-review order-path 렌즈·regime→
-regime_mult 사이징 behavior change·red line[raise-only·1R·kill·발주게이트] 무접촉)** → 커밋·§14 I4 ✅ 완결. 저위험(fail-soft·bounded·콜드=inert).
-병행 unblocked: I3b(sector 필드·threading·deferred consumer)·I6(keystone·측정후). red line 불변·env 훅차단(owner). Grok=order-path/점화직전.
+**★I4 완결(`c128ceb`·shadow regime 활성)**: build_observe_runtime regime feed 주입 param + observe main 에서 build_krx_regime_feeds 배선
+(KRX 264봉 백필→LABEL 활성·KIS ~100봉 inert 해소). **code-reviewer 적대검수**: #4 라이브 order-path 누출 CLEAN·fail-soft CLEAN·look-ahead
+CLEAN. **★S2 CONFIRMED 수정**: build_regime_bar_source 가 오늘(td) 캐시하던 오염(None=2주내 stale-inert/partial=settled 오인 MA왜곡)을
+"완료봉(<td)만 백필"로 원천차단(회귀테스트 2). 라이브 order_loop 무접촉(shadow-only·실발주 없음)·fail-soft(키/warmup 부재→KIS/inert).
+**세션 구현 11슬라이스: I1·I3a·I5·I2·I4a~I4b-2c 완결.** DART 자동라이브(owner 키)·regime shadow 활성(warmup CLI 실행 시).
+**다음(잔여 대부분 gated/deferred)**: ①라이브 order_loop regime 패리티=calendar+실거래 활성화 시 safety-auditor(gated) ②I3b sector 필드=
+deferred consumer(원칙D 주의·dashboard/breadth/portfolio 미구축) ③I6 exit-forecast keystone=S1/S2 EV 측정 gated(시간) ④코어 manage M2-M4=
+S1 표본 시간-gated. **unblocked 저-중가치**: I3b(sector 필드·판단 필요) or 추가 lever 특성화. red line 불변·env 훅차단(owner). Grok=라이브 점화 직전.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
