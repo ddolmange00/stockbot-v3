@@ -101,7 +101,8 @@ V2 channel IDs present (all real, len-19 snowflakes): `ANALYSIS_CHANNEL_ID`, `BR
 | `UNSPLASH_ACCESS_KEY` / `_APPLICATION_ID` / `_SECRET_KEY` | R | Unsplash (images) | Cosmetic (chart imagery). Also in V2. Not migration-relevant. |
 
 > CRYPTO_PROJECT shares `TELEGRAM_*`, `FINNHUB`, `FRED`, `NEWS_API` key NAMES with V2/V3 but is a
-> distinct bot. Its dashboard is consumed read-only by V3 via `CRYPTO_DASHBOARD_STATE` path (not a key).
+> distinct bot. It now self-hosts its own dashboard (in CRYPTO_PROJECT); V3 no longer reads it, and
+> `CRYPTO_DASHBOARD_STATE` is no longer used by V3 (the crypto reader + `/api/crypto*` routes were removed).
 > No crypto credential belongs in any V3 stock-bot env file.
 
 ---

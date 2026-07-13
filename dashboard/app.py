@@ -9,7 +9,7 @@ trade.infra.surface_export) directly — the loop dashboard.json dependency and 
 were retired. When the bot is OFF the last exported snapshot still renders (통점 e); when nothing
 has been exported the API serves an honest offline state (blank_reason), and a corrupt/wrong-schema
 snapshot is surfaced as broken (error) rather than fabricated numbers. Measurement panels keep their
-own sources (ShadowReader / ShadowPerfReader / ImprovementReader / ObservationReader / CryptoReader).
+own sources (ShadowReader / ShadowPerfReader / ImprovementReader / ObservationReader).
 
 Design note (deviation from the PHASES.md sketch, justified): the sketch lists six route
 modules under dashboard/routes/. Because this is a pure consumer each handler is a single
@@ -32,7 +32,6 @@ from trade.shared.paths import (
     verdict_reports_dir,
 )
 
-from dashboard.crypto_reader import CryptoReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
@@ -43,8 +42,6 @@ from dashboard.ticker_names import TickerNameResolver
 from dashboard.us_observe_reader import DEFAULT_US_CANDIDATES_DIR, UsObserveReader
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
-# Crypto bot (separate repo) exports its snapshot here by default; env CRYPTO_DASHBOARD_STATE overrides.
-DEFAULT_CRYPTO_STATE = "/Users/ljm/CRYPTO_PROJECT/data/crypto_dashboard.json"
 # All persisted dirs resolve via trade.shared.paths (D5 SSOT — data/ 4계층); env overrides below.
 # reject_tracker verdict runner writes forward-measurement reports here (gitignored).
 DEFAULT_VERDICT_DIR = str(verdict_reports_dir())
@@ -80,14 +77,12 @@ def derive_alerts(system: dict) -> list[dict[str, str]]:
 def create_app(
     state_dir: str | Path,
     log_dir: str | Path,
-    crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE,
     verdict_dir: str | Path = DEFAULT_VERDICT_DIR,
     candidates_dir: str | Path = DEFAULT_CANDIDATES_DIR,
     improvement_dir: str | Path = DEFAULT_IMPROVEMENT_DIR,
     surface_snapshot_path: str | Path = DEFAULT_SURFACE_SNAPSHOT,
     us_candidates_dir: str | Path = DEFAULT_US_CANDIDATES_DIR,
 ) -> FastAPI:
-    crypto = CryptoReader(crypto_state_path)
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
     # 코드→한글명 resolver(pykrx 무인증·백그라운드 캐시·시크릿 0). surface/shadow_perf 가 공유(단일 캐시·
@@ -199,26 +194,6 @@ def create_app(
         """봇 발전(P1-4): improvement_loop promotion 기록 — 측정 통과한 가중 후보 증거(read-only)."""
         return JSONResponse(improvement.state())
 
-    @app.get("/api/crypto")
-    def crypto_state() -> JSONResponse:
-        """Crypto bot's exported snapshot (system/pnl/engines/diagnostics/alerts)."""
-        return JSONResponse(crypto.state())
-
-    @app.get("/api/crypto/alerts")
-    def crypto_alerts() -> JSONResponse:
-        """Crypto system-health alerts (what needs fixing)."""
-        return JSONResponse(crypto.alerts())
-
-    @app.get("/api/crypto/analysis")
-    def crypto_analysis() -> JSONResponse:
-        """Crypto detailed analysis sub-object (gates/ai/queue/shadow/policy_lab/reviews)."""
-        return JSONResponse(crypto.analysis())
-
-    @app.get("/api/crypto/chart")
-    def crypto_chart(symbol: str = "BTCUSDT", interval: str = "4h", limit: int = 300) -> JSONResponse:
-        """Per-symbol candlestick (live testnet klines) + entry/exit markers."""
-        return JSONResponse(crypto.chart(symbol, interval, limit))
-
     return app
 
 
@@ -233,7 +208,6 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     settings = load_env(env_path) if env_path.exists() else Settings({}, source="<defaults>")
     state_dir = settings.get("DASHBOARD_STATE_DIR", DATA_STATE_DIR)
     log_dir = settings.get("DASHBOARD_LOG_DIR", DATA_LEDGER_DIR)
-    crypto_state = settings.get("CRYPTO_DASHBOARD_STATE", DEFAULT_CRYPTO_STATE) or DEFAULT_CRYPTO_STATE
     verdict_dir = settings.get("DASHBOARD_VERDICT_DIR", DEFAULT_VERDICT_DIR) or DEFAULT_VERDICT_DIR
     candidates_dir = settings.get("DASHBOARD_CANDIDATES_DIR", DEFAULT_CANDIDATES_DIR) or DEFAULT_CANDIDATES_DIR
     improvement_dir = settings.get("DASHBOARD_IMPROVEMENT_DIR", DEFAULT_IMPROVEMENT_DIR) or DEFAULT_IMPROVEMENT_DIR
@@ -246,7 +220,7 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     )
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
     app = create_app(
-        state_dir, log_dir, crypto_state, verdict_dir, candidates_dir, improvement_dir,
+        state_dir, log_dir, verdict_dir, candidates_dir, improvement_dir,
         surface_snapshot, us_candidates,
     )
     uvicorn.run(app, host="127.0.0.1", port=port)

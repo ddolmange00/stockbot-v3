@@ -13,7 +13,7 @@ V2의 섀도우 "기록" 알고리즘은 두 층이었다:
           mode 혼합 위험 없음.
 
 이 리더는 *생산자가 스냅샷 파일을 쓰는* 계약(DashboardState)이 아니라, 기존 로그/리포트를
-**읽으며 집계**한다(crypto_reader.py와 동형). 그래서 별도 contract 데이터클래스는 두지 않는다
+**읽으며 집계**한다. 그래서 별도 contract 데이터클래스는 두지 않는다
 (over-abstraction 금지, 원칙 D). 두 데이터 소스:
 
   1. 페이퍼 트레이드 원장 — ``<log_dir>/paper_order_log.jsonl``(PaperFill) + ``entry_decision_log``

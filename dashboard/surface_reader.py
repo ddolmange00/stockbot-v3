@@ -2,8 +2,8 @@
 
 통점 e: 대시보드가 트레이딩 루프의 in-tick 스냅샷(``shared/state/dashboard.json``)이나 candidate 파일 glob
 대신, 트레이드 러너가 주기적으로 durable 소스에서 조립해 쓴 **단일 표면 스냅샷**(``surface_snapshot.v1``,
-생산자 = ``trade.infra.surface_export``)을 읽는다. 이로써 봇이 OFF 여도 마지막 스냅샷이 렌더된다(crypto_reader
-가 별도 프로세스의 export 를 읽는 것과 동형 — 코어 import 0, 파일만).
+생산자 = ``trade.infra.surface_export``)을 읽는다. 이로써 봇이 OFF 여도 마지막 스냅샷이 렌더된다(별도
+프로세스의 export 를 파일로만 읽어 코어 import 0).
 
 honest-blank vs broken-blank(통점 e 구분)
   · 스냅샷 파일 부재            → data_status="offline", 각 섹션 blank_reason("봇 export 전")
