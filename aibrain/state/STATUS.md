@@ -27,8 +27,15 @@ P5 집중cap=order/사이징 거동변경→KR replay). 코어 manage 동적화(
 owner D1 anti-curve-fit 충돌 + owner 의도는 sector_rs→**불타기 conviction**(강섹터×승자·#11·KRX-gated)이지 랭킹가중 아님 / P2=KR 후보에
 sector 필드 부재(candidate 실측 0)→KR sector plumbing 선결(KRX-gated). **결론: 코어 KR 동적화 전부 KRX auth attended 게이트로 수렴.**
 **다음(gated)**: (owner) attended 에서 S1 baseline 측정 열어주면 M2→M3→M4(#11 불타기 conviction 배선·Grok 점화직전) 즉시 진행 —
-`manage_resim_replay --dates <scenario_stop 보유일 06-30~> --forward-days 10 --attribution`. unblocked 여지=synthetic archetype manage
-거동 특성화(진단·regression fixture·KRX불요) = 저-중 가치. 코어 알파는 owner 게이트 대기.
+`manage_resim_replay --dates ... --forward-days 5 --attribution`.
+**iteration5 = 정적 manage 거동 특성화 완료**(`89b85dd`·`tests/unit/test_manage_resim_archetypes.py` 6테스트·plan §11-10). ★structural
+발견: 강한 상승추세서 **불타기 전혀 미발화** — TP1(1.0R)·pyramid_arm_r(1.0R) 동일 임계라 TP1 이 브랜치 우선순위로 선점. ablation:
+TP off 시 불타기 3발화·net-R +1.90→+3.71R = **iter4 shadow 0-발화의 샘플부족 위 structural 원인**(§11-3 발견1 실증·S2 crux 승격).
+4/5 sane(arm=-1R→BE·gap 정직·time_stop·v-recovery 생존). caveat: 단일 favorable 추세선·"TP 제거" 결론금지·순효과=S2 replay(KRX).
+**owner S1 실행 진단(owner 터미널 실측)**: 2게이트 확인 — (a)**KRX_ID/KRX_PW 미설정**(attended 터미널도·owner 셸 env 설정 필요)
+(b)forward_days=10 미성숙. 06-30=intraday(11:50 KST)라 look-ahead skip(07-01~은 premarket OK). **작동 커맨드(creds 후)**:
+`--dates 2026-07-01,2026-07-02,2026-07-03,2026-07-06,2026-07-07 --forward-days 5 --attribution`(premarket·scenario_stop 20~41개·5봉 성숙).
+**다음(gated)**: owner KRX creds 설정→S1 즉시 M2→M3→M4. unblocked 여지=추가 lever 특성화(giveback/risk_cut·저-중가치).
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
