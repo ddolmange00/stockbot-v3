@@ -491,6 +491,13 @@ HELP)**·giveback_off Δ-0.0055·trail_off Δ0. **★핵심**: iter5 synthetic �
 **착수순**: K1(sector·최대갭·unblocked)→K2(regime)→K3(OHLCV 품질)→K4(sentiment v2)→K5(macro v3). K1 이 DART D2 와 병행 가능
 (둘 다 scanner/manage-side·prior-first). 신규 client 는 순수 fetch/parse 분리(dart_client 패턴)·same-day 캐시·fail-soft.
 
+**★정정(I2 probe·2026-07-14·원칙A)**: KRX Open API 전 컬럼 실probe → **K1 데이터소스 재판정**: `SECT_TP_NM` 채움율 =
+**유가(KOSPI) 0/945(완전 empty)·코스닥 1820/1820**. KOSPI 대형주(삼성전자 포함) 섹터 = KRX Open API 로 **불가**.
+→ **K1 sector 소스 = 기존 pykrx `krx_sector.py`**(get_market_sector_classifications·양 시장·sector_rs 이미 소비)이지 KRX
+Open API 아님. **K1/I3 = KRX Open API client 불요**(기존 provider 로 sector 필드만 candidate 에 additive 각인). **KRX Open API
+실가치 = 지수(regime·`idx/kospi_dd_trd` IDX_NM="코스피"=7475.94·2010~ 264봉 warmup)·파생·수급·공식 OHLCV/MKTCAP/거래대금**
+(sector 아님). → I2(KRX client) 재우선순위 = K2(regime)·K4(파생/수급) 용도로만·I3(sector)는 greenfield client 없이 선행 가능.
+
 ## 14. ★마스터 데이터×flow 설계 종합 (3 flow-design researcher 수렴·owner "모든 데이터 각 flow에 제대로")
 > scan/entry/manage 3 flow-design 병렬 감사 종합. 각 flow 배치 원리(load-bearing 제약):
 > - **manage**: (A)exit-forecast 소프트청산 축 = **4개 동결**(데이터 추가 금지=−0.062R 재발) · (B)비대칭 레버(불타기 add-gate/trim) = 새 conviction 데이터 전부 여기.
