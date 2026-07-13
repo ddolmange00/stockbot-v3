@@ -352,3 +352,67 @@ green·ruff clean). 빌드 중 확정한 추가 규약 2건(결과 영향 → �
     다회 가능하나 일봉 fidelity 에선 1회가 정석·보수.
   · 검증 중 실측: **TP1 후 giveback(M-3)·TP1_LOCKED 에서 pyramid** 가 실발화 관측(하네스가 5레버 캐스케이드를 정확히 구동 확인).
 **S0 잔여 = replay 드라이버**(`replay_dates`→cohort→`build_signal_paths` entry+stop 추출→`resim_campaign`→집계 CLI) + 소량 스모크.
+
+**빌드 로그 (2026-07-14 세션6·루프) — S0 replay 드라이버 완성**: `trade/learn/measurement/manage_resim_replay.py`
+(순수 `extract_stop_map`/`assemble_campaign_inputs`/`run_manage_replay`/`attribution_sweep` + `load_and_replay` 오케스트레이션 +
+CLI·10 TDD green·ruff clean). SSOT 재사용(이원화 0): look-ahead 게이트+forward OHLC = `load_candidate_entries`/`build_signal_paths`,
+단일 캠페인 = `resim_campaign`. **신규 = scenario_stop→initial_stop 매핑 + R-예산 qty 사이징 + 코호트 집계 + 레버 ablation**.
+**end-to-end 스모크 실측(2026-07-14)**: 파이프라인 무크래시·honest-skip 회계 작동 확인. **그러나 실 측정(S1)은 2 게이트로 차단**:
+  · **(a) KRX auth = attended 전용** — pykrx OHLCV fetch 가 authed KRX 세션 필요(스모크서 `KRX 로그인 실패` → 전 심볼 no_path).
+    자율 루프는 credentials 미로드(§7 pause) → S1 대량 baseline 측정은 **attended 세션 게이트**.
+  · **(b) scenario_stop × forward 성숙 텐션** — 실측: 06-10 파일=scenario_stop 0/10(필드 도입 전)·06-30~07-10=대부분 존재
+    (19/28·23/27·37/38). 그러나 forward_days=20 요구 시 scenario_stop 보유 날짜는 아직 20거래일 미경과 → 완성게이트 탈락.
+    **해소**: attended 재가동 시 forward_days=10 + scenario_stop 보유 코호트(06-30~)로 S1 실행(또는 며칠 더 경과 후 =20).
+
+### 11-7. ★검증된 21결정 커버리지 맵 (owner task#1 — 3-researcher file:line 감사·2026-07-14 세션6)
+> **판정 = 실코드 Read/grep 대조**(3 병렬 researcher, 각 결정별 file:line). **국장 현황 = 0/19 DYNAMIC** — 배선된 관리결정은
+> 전부 정적 임계, 나머지는 미구현. 코인봇(4/21)보다 뒤(코인봇은 4·7·8·11 동적). **관통 발견(3 researcher 수렴·CONFIRMED)**:
+> **conviction 엔진 `exit_forecast.py:205 compute_exit_forecast` 는 완성·safety-audit 됐으나 완전 dead code**(trade/ 전역 호출 0).
+> 입력축(rvol/rsi/vwap/day_high/day_low/regime)은 **live(`order_loop.py:1519-1523`)·shadow(`shadow_lifecycle.py:2569-2573`)
+> 양 caller 가 이미 `ManageContext` 에 채워 전달**하나 `PositionManager.manage`(`position_manager.py:88-296`)가 last_price/
+> data_ok/bars_held 만 읽고 축을 무시 → **엔진 진입점 1줄만 없어 dark**. 폐기 사유 주석(`position_manager.py:259-262`) =
+> 2026-07-13 대량표본(2571 trades)서 forecast **소프트청산** −0.062R 열위 → **불타기 conviction 게이트로 재타깃 예정(미구현)**.
+
+| # | 결정 | 검증 file:line | 판정 | conviction 소비? / 실발화 |
+|---|---|---|---|---|
+| 1 | 하드 SL 백스톱 | `position_manager.py:124-130`(stop_hit) | 🔒불변식(정적이 옳음) | 안전축 — conviction 대상 아님 · ✅live+shadow |
+| 2 | 조기손절 | `anticipatory_exit.py:33-34,69`(confirm_polls=3·rvol=1.5 고정 AND) + risk_cut(기본OFF) | STATIC | ✗ · anticipatory ✅live+shadow / risk_cut ❌dead(env OFF) |
+| 3 | 조기/부분익절·giveback | `position_manager.py:132-148,200-230`·상수 `models.py:71-95` | STATIC | ✗ · ✅live+shadow |
+| 4 | 시간청산(time-stop) | `position_manager.py:274-288`→`time_stop.py:79-80`(5봉/0.5R 고정) | STATIC | ✗(MFE=자기이탈) · ✅live+shadow |
+| 5 | thesis 무효화 | `close_confirm_break.py:62,79`(0.5%·15:20 고정) / `news_invalidation.py:41-51,89`(악재 화이트리스트) | STATIC | ✗ · close_confirm ⚠️**shadow-only(live 미배선)** / news ✅live+shadow |
+| 6 | 역신호 청산 | **MISSING**(grep reverse/counter/flip/mss 0건, scope=manage+runtime) | MISSING | 신설 필요 · ❌부재 |
+| 7 | 손절끌어올리기(트레일) | `stop_manager.py:31`·`position_manager.py:234`·`models.py:75,82`(trail_r=1.0·chandelier=3.0 max결합) | STATIC | ✗ · ✅live |
+| 8 | 트레일 조임/보류 | **MISSING**(`stop_manager.py:58-71` 항상 max=타이트만·defer 로직 0) | MISSING | 신설 필요 · ❌부재 |
+| 9 | BE 이동 타이밍 | `position_manager.py:185-212`·`stop_manager.py:75`·`models.py:87`(arm_r=0.75 고정) | STATIC | ✗ · ✅live |
+| 10 | no-retreat(넓힘거부) | `stop_manager.py:21 raise_only`(max clamp — 전 스탑갱신 경유) | 🔒불변식(정적이 옳음) | red line · ✅상시강제 |
+| **11**★ | **불타기(pyramid add)** | `position_manager.py:298-340 _maybe_pyramid`(gate 310/314/319·`models.py:112-114`) | STATIC | ✗ **conviction 게이트無** — 순수 `price>high_water ∧ mfe_r≥1.0 ∧ count<3`(exit_forecast/sector_rs 참조 0) · ✅live shadow `_apply_pyramid_add:1953` |
+| **12**★ | **2차진입(계획 ladder)** | plan `tranche_plan.py:287`(가격/리스크-only)·집행 `shadow_lifecycle.py:1441,1527` | STATIC | ✗ 가격-only · ✅live shadow |
+| **12t**★ | **↳FILL leg 메타 traceability** | 스키마 `trade_journal.py:168-194 TradeFill`(leg 필드 부재)·emit ad-hoc `shadow_lifecycle.py:1934,2005`·집계 `closed_trade_builder.py:89 from_dict` | **결함 CONFIRMED** | emit엔 `"leg"/"pyramid"` payload 넣으나 **`_assemble_one` 이 스키마 필드만 재파싱→메타 폐기** → ClosedTrade 원장서 add/leg 발화 셀 수 없음(owner "leg 메타 0" 코드확정) |
+| 13 | 부분 디레버리징 | `position_manager.py:158-175`·`models.py:125`(risk_cut 기본OFF) | STATIC+dead | ✗ · ❌기본 무발화 |
+| 14 | heat/상관 캡 | heat `risk_engine.py:62`(6% 고정)·corr `portfolio_allocator.py:8-9`(후속·부재) | heat STATIC / corr MISSING | ✗ · heat ✅live / corr ❌부재 |
+| 15 | 청산가 근접 디레버 | **N/A**(현물·롱온리 — 청산가 없음) | N/A | — |
+| 16 | 동적 TP 재설정 | `take_profit_manager.py:17-41`·`position_manager.py:97-99,201,216`(target_at_entry 진입시 동결·tp_r 고정) | STATIC | ✗(reanchor 로직 0) · ✅발화(정적) |
+| 17 | 부분청산 사다리 규모 | `models.py:72,74`·`take_profit_manager.py:44-48`(tp1_frac=0.4·tp2_frac=0.5 고정) | STATIC | ✗ · ✅발화(정적) |
+| 18 | 펀딩비 관리 | **N/A**(현물) | N/A | — |
+| 19 | 이벤트 리스크 디레버 | **MISSING**(manage에 earnings/fomc/event 0건·news=사후 reactive≠사전) | MISSING | 신설(이벤트 캘린더) · ❌부재 |
+| 20 | 스타일 승격(단타→스윙) | **MISSING**(PositionAction enum `models.py:47-52` 에 EXTEND/PROMOTE 액션 자체 없음) | MISSING | 신설(액션+게이트) · ❌부재 |
+| 21 | 재진입(stop후 재확증) | **MISSING**(`order_loop.py:2189…` re-entry = stale-ledger 청소 배관뿐·전략 판정 0) | MISSING | 신설(재확증 게이트) · ❌기계배관만 |
+
+**요약: STATIC 11(#2·3·4·5·7·9·11·12·13·14heat·16·17 — 배선되나 정적) · MISSING 6(#6·8·19·20·21 + #14corr) · 🔒불변식 2(#1·10) · N/A 2(#15·18).
+DYNAMIC = 0.** owner 지목 2갭 코드확정: **#11 conviction 게이트無**(순수 가격 발화) · **#12t leg 메타 저널 소실**(traceability 결함).
+
+### 11-8. 슬라이스 재정렬 (커버리지 맵 → 착수 순서·KR-gate 반영)
+**핵심 통찰: conviction 훅은 이미 배관됨**(축 live+shadow 주입 완료) — `manage()` 에 `compute_exit_forecast` **호출 1줄 + 소비 분기**만
+추가하면 dead 엔진이 살아난다(최소변경). 단 **소프트청산 재현 금지**(−0.062R 교훈) → conviction 은 **레버 변조**(불타기 게이트·
+winner-timing 파라미터)로만 소비, 승자 청산엔 미사용(§11-2 비대칭).
+
+| 슬라이스 | 내용 | KRX/replay 게이트? | 상태 |
+|---|---|---|---|
+| **M0**(S0) | manage-resim 하네스 코어+replay 드라이버 | 툴(거동0) | ✅완료(세션5·6) |
+| **M1**★ | **#12t leg 메타 traceability 복구** — `TradeFill` 에 leg_index/tranche/is_pyramid 1급 필드 + `from_dict` + `closed_trade_builder` 읽기 | ❌無(스키마+plumbing·unit test) | **다음(unblocked)** — 발화 측정 전제 |
+| **M2**(S1) | baseline 대량 replay 측정 + 레버 ablation(pyramid/trail/TP/giveback) | ✅KRX auth(attended) + forward 성숙 | attended 게이트 |
+| **M3**(S2) | conviction-exposure 변형 오프라인 비교(발견1 TP존폐·#11 게이트·winner-timing) | ✅KRX + replay | M2 후 |
+| **M4**(S3) | 확정 설계 전면배선(#11 conviction 게이트 우선)+2렌즈+Grok(점화직전) | ✅owner 게이트 | M3 후 |
+
+**남은 위험 귀속**: (a) KRX auth = M2 attended 게이트가 흡수 · (b) forward 성숙 = 경과/forward_days=10 로 해소(M2) ·
+(c) 소프트청산 역edge = M3 replay EV 가 재판정(선입견 배선 금지) · (d) #12t 복구 정확성 = M1 TDD+2렌즈.
