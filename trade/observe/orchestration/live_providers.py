@@ -349,8 +349,10 @@ def build_disclosure_provider(
 ) -> DisclosureProvider | None:
     """라이브 DART 부정공시 provider(T6, **daily profile 전용** — 공시는 daily-cadence).
 
-    discord.env DART_API_KEY(분석키, KIS-scope 아님)로 corpCode 매핑 + list.json 공시검색을 바인딩.
-    키 부재 → None(omit, 부정공시는 보조 신호라 스캔 중단 금지). probe(scripts/probe_dart.py)로
+    trade 러너 env 의 DART_API_KEY(분석키, KIS-scope 아님)로 corpCode 매핑 + list.json 공시검색을
+    바인딩한다 — 이 provider 는 scan_runner(--env-file=trade 러너 env)가 빌드하므로 키는 **런타임이
+    읽는 trade 러너 env** 에 있어야 한다(discord 표면 env 아님 — warmup regime 과 동일 오귀속 정정
+    2026-07-14). 키 부재 → None(omit, 부정공시는 보조 신호라 스캔 중단 금지). probe(scripts/probe_dart.py)로
     응답 구조 라이브 검증 완료.
 
     F 등록부 항목 'F' (DART risk as-of scan-time 분리, owner 위임 판정 2026-07-06): 가격/측정 앵커는

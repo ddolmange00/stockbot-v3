@@ -26,7 +26,7 @@ def _mask(present: bool) -> str:
 
 
 def main() -> int:
-    settings = load_env("env/discord.env")
+    settings = load_env("env/trade.env")   # DART_API_KEY = 런타임 scan_runner 와 동일 소스(trade 러너 env)
     key = settings.get("DART_API_KEY", "") or ""
     print(f"[env] DART_API_KEY: {_mask(bool(key))}")
     if not key:
