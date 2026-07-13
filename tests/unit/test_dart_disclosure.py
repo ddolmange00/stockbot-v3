@@ -242,3 +242,53 @@ def test_delisting_dominates_injunction_keyword():
     # "가처분"(litigation -30) 과 "상장폐지"(delisting -90) 동시 → 최부정(delisting) 우선·차단 유지.
     c = classify_disclosure("상장폐지결정 등 효력정지 가처분 신청 기각")
     assert c.category == "delisting" and c.block_entry is True
+
+
+# ── I1 호재(best_positive) + 호재 negation 가드 (실 DART report_nm·2026-07 probe) ──────
+
+def test_treasury_acquire_is_positive_best():
+    c = classify_disclosure("주요사항보고서(자기주식취득결정)")
+    assert c.category == "treasury_acquire" and c.severity == 30
+    a = assess_recent_disclosures([DisclosureRecord("주요사항보고서(자기주식취득결정)", "20260710")], as_of="20260710")
+    assert a.best_positive is not None and a.best_positive.category == "treasury_acquire"
+    assert a.max_severity == 30 and a.block_entry is False
+
+
+def test_buyback_trust_start_stays_positive():
+    # "자기주식취득신탁계약체결결정"(신탁 체결=매집 시작) → 호재 유지("체결"은 negation 아님).
+    c = classify_disclosure("주요사항보고서(자기주식취득신탁계약체결결정)")
+    assert c.category == "treasury_acquire" and c.severity == 30
+
+
+def test_buyback_trust_termination_is_neutralized():
+    # ★latent 오탐 해결: "자기주식취득신탁계약해지결정"(신탁 해지=매집 종료)은 +30 아님 → 중화.
+    c = classify_disclosure("주요사항보고서(자기주식취득신탁계약해지결정)")
+    assert c.reversed_polarity is True and c.severity == 0
+    a = assess_recent_disclosures([DisclosureRecord("주요사항보고서(자기주식취득신탁계약해지결정)", "20260710")], as_of="20260710")
+    assert a.best_positive is None and a.max_severity == 0
+
+
+def test_contract_signing_is_positive():
+    c = classify_disclosure("단일판매ㆍ공급계약체결")
+    assert c.category == "major_contract" and c.severity == 20
+
+
+def test_contract_termination_is_neutralized():
+    # "공급계약 해지"(계약 파기) → 호재 아님.
+    c = classify_disclosure("단일판매ㆍ공급계약 해지")
+    assert c.reversed_polarity is True and c.severity == 0
+
+
+def test_best_positive_none_when_only_negative():
+    a = assess_recent_disclosures([DisclosureRecord("상장폐지 사유 발생", "20260710")], as_of="20260710")
+    assert a.best_positive is None and a.max_severity == 0
+    assert a.worst is not None and a.block_entry is True
+
+
+def test_worst_and_best_both_surface_when_mixed():
+    # 악재+호재 동시 보유 → worst(음)·best_positive(양) 둘 다.
+    recs = [DisclosureRecord("주요사항보고서(자기주식취득결정)", "20260710"),
+            DisclosureRecord("유상증자결정", "20260710")]
+    a = assess_recent_disclosures(recs, as_of="20260710")
+    assert a.worst is not None and a.worst.category == "rights_issue"
+    assert a.best_positive is not None and a.best_positive.category == "treasury_acquire"

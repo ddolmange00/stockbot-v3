@@ -34,7 +34,10 @@ from trade.strategy.signals.enrich.flow import (
 )
 from trade.strategy.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
+    TAG_DISCLOSURE_BONUS,
+    TAG_DISCLOSURE_BUYBACK,
     TAG_DISCLOSURE_CLEAR,
+    TAG_DISCLOSURE_CONTRACT,
     TAG_DISCLOSURE_WARN_RISK,
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
@@ -95,7 +98,10 @@ from trade.strategy.signals.enrich.news import (
 __all__ = [
     "TAG_CREDIT_BALANCE_DROP",
     "TAG_DISCLOSURE_BLOCK_RISK",
+    "TAG_DISCLOSURE_BONUS",
+    "TAG_DISCLOSURE_BUYBACK",
     "TAG_DISCLOSURE_CLEAR",
+    "TAG_DISCLOSURE_CONTRACT",
     "TAG_DISCLOSURE_WARN_RISK",
     "TAG_DYNAMIC_MOMENTUM_LAGGARD",
     "TAG_DYNAMIC_MOMENTUM_LEADER",

@@ -32,6 +32,13 @@ log = get_logger(__name__)
 # "거래재개"가 이미 중화한다.
 _REVERSAL_TERMS: tuple[str, ...] = ("해제", "해소", "철회", "취소", "거래재개")
 
+# 호재를 **중화**하는 negation 어(I1·2026-07-14, negative reversal 대칭). 실 report_nm 검증:
+# "자기주식취득신탁계약**해지**결정"(바이백 신탁 종료=매집 끝·비호재)이 "자기주식취득" 부분매칭으로 treasury
+# +30 오분류되는 것 차단. "공급계약 해지/해제"(계약 파기)·"무상증자 철회/취소"도 동류. "정정"(기재정정)은
+# 부정형 아님(계약 체결 정정=여전히 체결·negative 규약과 동일) → 제외. "처분"(자기주식 처분=매도)은 "취득"
+# 키워드에 매칭 안 되나 방어적 포함(진짜 "취득결정"엔 미출현 → false-중화 무위험).
+_POSITIVE_REVERSAL_TERMS: tuple[str, ...] = ("해지", "해제", "철회", "취소", "처분")
+
 # 역전어가 **절대 중화할 수 없는** 실존 위험 카테고리(Codex 종합감사 MAJOR, fail-OPEN 차단):
 # any()-over-text 역전 매칭은 역전어를 부정 키워드에 묶지 않아, "횡령ㆍ배임 혐의발생 및 고소 취소"
 # (고소 취소=형사고소 철회, 횡령은 그대로) / "상장폐지 관련 이의신청 취소"(이의신청 취소=상폐 가능성↑)
@@ -116,6 +123,10 @@ class DisclosureAssessment:
     n_filings: int
     worst: DisclosureClassification | None = None  # 가장 부정 공시(없으면 None)
     categories: list[str] = field(default_factory=list)
+    # I1(2026-07-14): 가장 **긍정** 공시(severity>0·자사주/공급계약/무상증자). 호재 소비자(스캔 양수
+    # 태그·불타기 add 촉매)가 소비. worst 와 대칭 — 호재 없으면 None(negation 중화분은 severity 0 이라 제외).
+    best_positive: DisclosureClassification | None = None
+    max_severity: int = 0             # 가장 긍정 severity(공시 0건·호재 없으면 0)
 
 
 def classify_disclosure(
@@ -140,6 +151,14 @@ def classify_disclosure(
     if (primary_sev < 0
             and primary_cat not in _NON_REVERSIBLE_CATEGORIES
             and any(rt in text for rt in _REVERSAL_TERMS)):
+        return DisclosureClassification(
+            category="reversed", severity=0, matched_keyword=primary_kw,
+            block_entry=False, warn=False, reversed_polarity=True,
+        )
+    # 호재 negation 가드(I1): 양수 primary(=양성 키워드만 매칭)에 부정형(해지/처분 등) 포함 시 중화.
+    # primary_sev>0 은 매칭이 전부 양성일 때만(min 이 음수를 우선하므로) → "자기주식취득신탁계약해지결정"
+    # 처럼 매집 종료를 +30 호재로 오각인하는 것 차단(neutral).
+    if primary_sev > 0 and any(pt in text for pt in _POSITIVE_REVERSAL_TERMS):
         return DisclosureClassification(
             category="reversed", severity=0, matched_keyword=primary_kw,
             block_entry=False, warn=False, reversed_polarity=True,
@@ -184,6 +203,7 @@ def assess_recent_disclosures(
         return DisclosureAssessment(block_entry=False, min_severity=0, n_filings=0)
     classified = [classify_disclosure(r.report_nm, p) for r in records]
     worst = min(classified, key=lambda c: c.severity)
+    best = max(classified, key=lambda c: c.severity)  # 가장 긍정(호재)
     cats = sorted({c.category for c in classified if c.category != "neutral"})
     if as_of is None and worst.block_entry:
         log.warning(
@@ -198,4 +218,6 @@ def assess_recent_disclosures(
         n_filings=len(records),
         worst=worst if worst.severity < 0 else None,
         categories=cats,
+        best_positive=best if best.severity > 0 else None,
+        max_severity=best.severity if best.severity > 0 else 0,
     )

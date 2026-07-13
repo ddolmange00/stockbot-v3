@@ -32,6 +32,18 @@ TAG_DISCLOSURE_WARN_RISK = "DISCLOSURE_WARN_RISK"
 
 TAG_DISCLOSURE_CLEAR = "DISCLOSURE_CLEAR"
 
+# I1(2026-07-14) 호재 공시 태그 — dart_disclosure 양성 카테고리(best_positive)를 표면화. family={}
+# measure-then-weight(D1 정합·랭킹 무직접) → 스크리너 cohort·불타기 add 촉매·진입 catalyst 가 소비.
+TAG_DISCLOSURE_BUYBACK = "DISCLOSURE_BUYBACK"       # treasury_acquire(자사주 취득·매집 시작)
+TAG_DISCLOSURE_CONTRACT = "DISCLOSURE_CONTRACT"     # major_contract(단일판매·공급계약 체결)
+TAG_DISCLOSURE_BONUS = "DISCLOSURE_BONUS"           # free_share(무상증자)
+# 양성 카테고리 → 태그 매핑(best_positive.category 단일 소비).
+_POSITIVE_CATEGORY_TAGS: dict[str, str] = {
+    "treasury_acquire": TAG_DISCLOSURE_BUYBACK,
+    "major_contract": TAG_DISCLOSURE_CONTRACT,
+    "free_share": TAG_DISCLOSURE_BONUS,
+}
+
 
 @runtime_checkable
 class FundamentalsProvider(Protocol):
@@ -139,10 +151,17 @@ def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote |
         # DART 키 부재)와 구분 불가 → 우량 cohort가 'BLOCK 부재=깨끗'으로 오염(차단공시 종목 오분류).
         # CLEAR로 '평가됨'을 명시해 S7a cohort가 미평가를 우량서 배제(cohort 측정 무결성).
         tag = TAG_DISCLOSURE_CLEAR
+    # I1: 호재 공시 태그를 **추가**(평가-evidence 태그는 유지 → falling-knife 질필터 _DISCLOSURE_EVALUATED
+    # 무영향). block/warn 종목이라도 호재 공시가 함께 있으면 양성 태그 병기(관측·측정 cohort). family={} 유지.
+    votes = [tag]
+    if assessment.best_positive is not None:
+        pos_tag = _POSITIVE_CATEGORY_TAGS.get(assessment.best_positive.category)
+        if pos_tag is not None:
+            votes.append(pos_tag)
     return SpecialistVote(
         engine_name="dart_disclosure",
         family_scores={},
-        votes=[tag],
+        votes=votes,
         key_levels={},
         activation_conditions=[],
         risk_flags=risk_flags,

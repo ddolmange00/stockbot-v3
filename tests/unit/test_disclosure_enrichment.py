@@ -8,6 +8,11 @@ from trade.strategy.signals.enrich import (
     disclosure_vote,
     enrich_disclosure,
 )
+from trade.strategy.signals.enrich.fundamentals import (
+    TAG_DISCLOSURE_BONUS,
+    TAG_DISCLOSURE_BUYBACK,
+    TAG_DISCLOSURE_CONTRACT,
+)
 from trade.strategy.signals.fundamentals.dart_disclosure import (
     DisclosureRecord,
     assess_recent_disclosures,
@@ -41,10 +46,38 @@ def test_clear_disclosure_carries_no_risk_flags():
     assert v.risk_flags == []
 
 
-def test_neutral_or_positive_disclosure_is_clear():
+def test_neutral_disclosure_is_clear():
     # deep-review 2026-06-11: 평가됨+부정공시 없음 → DISCLOSURE_CLEAR(provenance), None(미평가) 아님
-    assert disclosure_vote(_assess("단일판매ㆍ공급계약체결")).votes == [TAG_DISCLOSURE_CLEAR]
     assert disclosure_vote(_assess("정기주주총회결과")).votes == [TAG_DISCLOSURE_CLEAR]
+
+
+# ── I1 호재 태그(best_positive 표면화·평가 evidence 태그는 유지) ─────────────────────
+def test_positive_disclosure_emits_contract_tag_plus_clear():
+    v = disclosure_vote(_assess("단일판매ㆍ공급계약체결"))
+    assert v.votes == [TAG_DISCLOSURE_CLEAR, TAG_DISCLOSURE_CONTRACT]  # 평가 evidence + 호재
+    assert v.family_scores == {} and v.risk_flags == []               # measure-then-weight·비차단
+
+
+def test_buyback_and_bonus_tags():
+    assert disclosure_vote(_assess("주요사항보고서(자기주식취득결정)")).votes == [
+        TAG_DISCLOSURE_CLEAR, TAG_DISCLOSURE_BUYBACK]
+    assert disclosure_vote(_assess("주요사항보고서(무상증자결정)")).votes == [
+        TAG_DISCLOSURE_CLEAR, TAG_DISCLOSURE_BONUS]
+
+
+def test_buyback_termination_no_positive_tag():
+    # ★latent 오탐: 신탁 해지(매집 종료)는 호재 태그 미부착.
+    assert disclosure_vote(_assess("주요사항보고서(자기주식취득신탁계약해지결정)")).votes == [TAG_DISCLOSURE_CLEAR]
+
+
+def test_positive_tag_coexists_with_warn():
+    # 악재(유증 warn) + 호재(자사주) 동시 → warn 태그 + 호재 태그 병기.
+    a = assess_recent_disclosures([
+        DisclosureRecord("유상증자결정", "20260605"),
+        DisclosureRecord("주요사항보고서(자기주식취득결정)", "20260605"),
+    ], as_of="20260605")
+    v = disclosure_vote(a)
+    assert v.votes == [TAG_DISCLOSURE_WARN_RISK, TAG_DISCLOSURE_BUYBACK]
 
 
 def test_none_assessment_is_none():
