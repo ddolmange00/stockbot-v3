@@ -55,6 +55,21 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-14 (loop·opus 세션6) — ★검증된 21결정 커버리지 맵(owner task#1 완료) + S0 replay 드라이버 완성 (owner "루프로 국장 파이프라인 전과정 동적화·정교·고수익 알파·간격 최소·그록 활용")]**
+**자율 루프 iteration1.** ①**owner task#1 = 21결정 커버리지 맵 verified**(3 병렬 researcher·각 결정 file:line 실측): **국장 = 0/19 DYNAMIC**
+— 배선된 관리결정 전부 정적 임계, 나머지 미구현. **관통 발견(3 researcher 수렴·CONFIRMED)**: conviction 엔진 `exit_forecast.py:205
+compute_exit_forecast` = 완성·safety-audit 됐으나 **dead code**(trade/ 호출 0). 입력축(rvol/rsi/vwap/day_h/l/regime)은
+live(`order_loop.py:1519`)·shadow(`shadow_lifecycle.py:2569`) **양 caller 가 이미 ManageContext 주입**하나 `manage()`(position_manager.py:88-296)가
+last_price/data_ok/bars_held 만 읽고 축 무시 → **엔진 진입점 1줄만 없어 dark**. owner 2갭 코드확정: **#11 불타기 conviction 게이트無**
+(순수 `price>high_water ∧ mfe≥1R ∧ count<3`)·**#12t FILL leg 메타 저널 소실**(TradeFill 스키마 leg 필드 부재→`closed_trade_builder.py:89
+from_dict` 가 ad-hoc payload 폐기). 맵+슬라이스재정렬 = `flow_V2/manage/plan.md §11-7/§11-8`. ②**S0 replay 드라이버 완성**
+(`trade/learn/measurement/manage_resim_replay.py`·10 TDD·SSOT 재사용 이원화0·extract_stop_map+assemble(honest-skip)+run+ablation+CLI).
+end-to-end 스모크 무크래시. **S1 실측 = 2게이트 차단**: (a)KRX auth=attended 전용(자율루프 credentials 미로드) (b)scenario_stop×forward
+성숙(06-10=0/10 필드 前·06-30~=대부분 有지만 forward_days=20 미경과) → attended 재가동+forward_days=10 로 해소. 커밋 `6254304`.
+**다음 슬라이스(M1·unblocked)**: **#12t leg 메타 traceability 복구** — `TradeFill`(trade_journal.py:168)에 leg_index/tranche/is_pyramid
+1급 필드 + from_dict/to_dict + `closed_trade_builder` 읽기(발화 측정 전제·스키마+plumbing·unit test·KRX 불요). 그 후 M2(S1 대량 baseline
+측정=attended)→M3(S2 변형비교·#11 게이트·winner-timing EV)→M4(전면배선+2렌즈+Grok 점화직전). Grok=M4 고위험 배선 직전 예약.
+─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
 **"관리 21결정 전수 동적화"**를 SSOT로 지정 — 내 5레버(불타기·조기익절·조기손절·2차진입·손절끌어올리기)는 그 §3-K 부분집합.
@@ -148,118 +163,6 @@ exit_forecast 엔진·축(ctx rvol/rsi/vwap/day_hl/regime)·RSI piggyback·calle
 **다음(fresh 세션)**: ①**전-유니버스 US 스캔 빌드**(NASDAQ파일+yfinance→게이트→스캔·대량검증 동반) ②**불타기 conviction**
 (exit_forecast 엔진을 청산→승자선별 재타깃·conviction-pyramid vs plain 대량표본 검증 후 배선) ③스탑배치(진입TF·strategy층).
 owner 액션: US 정규장 재스캔 관측·불타기 shadow 승자 확인. **커밋됨(main)**·US shadow 러너 백그라운드 유지 중.
-─────────────────────────────────────────
-현재: **[2026-07-13 (attended·opus) — ★국장 포지션 관리 전면 업그레이드 *설계* + shadow 성과분석/giveback 완성 (owner "포지션관리 형편없으니 제대로 설계·자료조사 후 종합"·"예시=원리로 행동")]**
-**① shadow 성과분석 완성·봇 재기동**: 대시보드 분석 3블록(R분포·월별·전략별)+`giveback_r` 측정(leg1-R 정규화=
-대시보드 gross_r byte동일 단위). code-reviewer S0/1/2=0·S3 4건 전부 ground-truth 후 수정(giveback 단위 이원화·
-avg_hold 렌더·monthly docstring·실경로 테스트). 봇 3종 재기동(대시보드 py3.11 단일=2인스턴스 이상 해소·discord·
-러너 shadow auth_ok) — 중 env/trade.env line1 malformed 크래시(owner 수정). 검증 전체 pytest exit0·ruff clean.
-**② replay 캘리브레이션(오프라인)**: 청산 7건(2승5손·**5손 전부 TIME_STOP**) 일봉 MFE 복원(pykrx)+
-`PositionManager.manage` 재시뮬 → **arm_r 0.75→0.35 확정**(구제가능 2손 breakeven·2승 구조적 불변). env `ARM_R`
-레버 실재. 정직: 일봉 fidelity 한계·7건 과적합 경계.
-**★포지션 관리 업그레이드 설계(원리 수준·flow SSOT·4트랙 자료조사+7건 실측 종합)**:
- · **동적 관리** = `flow_V2/manage/plan.md`: 다요인 **exit-forecast**(구조·모멘텀·거래량·레짐 ≤4 무상관축·연속
-   가중)로 hold/add/trim/exit를 **판단**(AND게이트 아님·안전 1R/anti-martingale만 하드 clamp). 현 관리 결정면=
-   price/rvol/DART/시간뿐=knife-edge → RSI(wilder_rsi piggyback)·레짐(라우팅)·snapshot 무료입력 저비용 4축. 과적합
-   방어=축 상한·상관>0.9 배제·shadow-tune. 4축 forecast 실측(승자 홀드/add·흔들기 생존·회복 add·dead money는 time_stop).
- · **진입 스탑** = `flow_V2/strategy/plan_stop_placement.md`: 근본=stop_source가 **일봉 스케일**이라 변동성종목
-   −22~43%. **진입시각 30m 전저점=−2~9% 실측** → 스탑TF=진입TF(`detect_swings` 분봉 재호출 재사용). hybrid
-   wider-of-two+ATR floor·R:R게이트/1R사이징(기존 배선). **전 후보 분봉**(top-20캡 폐기·arm-time fetch·quote-split키
-   1순위/토스 조건부 폴백[order-scope 함정]).
-**메타 교훈**([[feedback-example-is-principle-not-target-20260713]]): 예시 point-fix·표본 curve-fit 금지 = 든 이유(원리)로 설계.
-**다음 우선순위**: ①env `ARM_R=0.35` A/B 플립은 즉시 가능(owner env 편집) ②슬라이스 착수(M-U/S-U) — **분봉 fetch
-rate probe(평일 게이트)가 진입TF 스탑 실현의 제1 관문** ③설계는 오프라인 검증 선행 후 shadow·라이브는 owner 게이트.
-─────────────────────────────────────────
-현재: **[2026-07-13 (attended·opus 이어받음) — ★U5 러너 통합(완전 미러·오프라인) 완료: 라이브 주문 러너 배선 (owner "STATUS 이어받아 U5 러너 통합부터"·"완전 미러" 선택)]**
-**자료조사**: execute 5모듈 인터페이스 실사 + researcher(KR `order_loop.py` 6725줄 배선 지도 — OSM
-ephemeral·durability=durable state 소유·equity 분모=실계좌 잔고+anchor 동결·kill_switch 시장중립). 설계
-잠금 = `us_flow/execute/plan.md`(신설·계층 문서 규약). owner 게이트 = **완전 미러**(via-negativa: KR 6725줄
-복제 아님·US v1 안전 불변식 전부 갖춘 얇은 러너).
-**U5 ✅구현**(전부 `prod∧ENABLE_TRADING∧CONFIRM_LIVE` 게이트 뒤·오프라인 발주 0·KR 무접촉):
-①`us_trade/infra/us_order_runner.py`(러너 — boot rehydrate[귀속불가=HALT fail-closed]·per-tick
-reconcile→assess→exit[always]→entry[gated]·submit 예외=sentinel UNKNOWN freeze[never assume flat]·
-daily-loss/DD auto-kill[anchor 분모·durable HWM]·ODNO 키 일원화·합성 stop=marketable limit)
-②`us_cash_ledger.py`(현금/BP 원장 §6-6 hard gate — 체결 시 equity 차감·can_afford BP 게이트)
-③`us_kill_switch.py`(US kill 미러 — boundary상 trade.risk import 불가) ④OSM `resolve_from_broker`(F4 cum
-정합) ⑤`fetch_holdings`(boot 포지션 귀속) ⑥cost model 편측 비용 헬퍼.
-**검수 safety-auditor 완료**(order-path 최고강도·deep-review 렌즈+narrow-repro): S2 3건·uncertain 1·
-S3 4건. **결정론적 버그 3건 즉시 수정+pin 4**: S2-1(broker 살아있는 UNKNOWN 조기 CANCELLED→naked resting
-→ nccs 재확인 후 재입양)·S2-2(청산 churn 키 비대칭→재청산 영구 차단 → `_churn_plan` 대칭화)·S3-1(세션 중
-유령=로그-only → 진입 freeze). 나머지(S2-3 합성 stop 미재가격·S2-4 excd 완전성·S3-2/3/4)=점화 게이트
-귀속(plan §6). **Grok 모델-독립 교차 = 소환 시도했으나 채널 네트워크 장애(proxy)로 미교차** — 원래 점화
-직전 예약이라 오프라인 비차단·점화 직전 재시도. verdict=`self-reviewed, no cross-model`(정직 표기).
-검증: **전체 pytest 10358 passed·2 skipped·0 fail·ruff clean·KR 무접촉(boundary PASS)**. 신규 테스트 36.
-**U5 잔여(라이브 점화 게이트·비타협·plan §6 전부 등재)**: ①Grok 교차(채널 복구 후)·②점화 체크리스트
-US판·③실계좌 probe P-U5-1~5(rt_cd=0→ccnl 지연·부분·LOC·rate·**excd 완전성 S2-4**·**합성 stop fill 거동
-S2-3**)·④owner ENABLE_TRADING 게이트·⑤phantom/boot clamp 자동회복(U6). **오프라인 완성·라이브는 전부 게이트 뒤.**
-**다음(owner "다 해보자" 목록)**: U4b(분봉 fill 상향·ORB 시드)·레짐 v1(SPY/QQQ)·표면 2종·launchd 야간·
-대시보드 shadow 패널.
-─────────────────────────────────────────
-현재: **[2026-07-13 (attended) — ★U5 코어(오프라인) 완료: 미장 주문경로 OSM·클라이언트·reconciler·churn (owner "다 해보자 차근차근 정확하게·안되면 opus")]**
-**정리 선행**: ①API 키 = V3 env 에 데이터공급자 10종+KIS 이미 채워짐(V2 마이그레이션 불필요·값 미출력
-실측)·미발급=Alpaca/USD_KRW ②V2/V2_1/backup 391M 삭제(휴지통·U5 급소 2건 docs/reference 수확 후).
-**U5 실전 주문 계약 1차출처 확정**(open-trading-api byte 검증 — us_flow/execute/research.md §2): TR
-TTTT1002U/1006U·OVRS_EXCG_CD 주문계 NASD/NYSE/AMEX·매수 ORD_DVSN 00/32/34(시장가 매수 부재=limit-only
-정합)·hashkey 미사용·rt_cd=0=접수≠체결·ccnl ft_ccld_qty=체결진실. 정정 1건=모의 매도 TR 자기모순 미확인.
-**U5 ✅구현**(us_trade/execute·전부 미러 — KR 라이브 안전코어 무접촉): us_order_state(PENDING 합법
-OSM·PENDING_SUBMIT→FILL 직행 전이 부재로 postmortem -15.9% 오인 구조차단·overfill/UNKNOWN blocking/
-fail-safe)·us_kis_order_client(4중 게이트 KR 미러·§2 body verbatim·발주 재시도 금지·ODNO fail-closed·
-us_tick 매수내림/매도올림)·us_order_query(nccs/ccnl 파서·KIS error=raise)·us_fill_reconcile(ccnl 델타
-멱등·lost-ack 복구·불일치=UNKNOWN 동결)·us_order_churn(멱등키+rate cap). **검수 safety-auditor
-MERGE-OK**(오프라인 게이트·콜러 0=실피해 경로 부재) — F1 sub-$1 포맷 즉시수정·F3 org_no 정합화·F4
-latent 등재. 신규 테스트 78. verdict=`self-reviewed, no cross-model`(Grok=라이브 점화 직전 예약).
-검증: **전체 pytest 10322 passed·2 skipped·ruff clean·KR 무접촉**.
-**U5 잔여(라이브 점화 게이트·비타협)**: ①러너 통합(OSM+client+reconciler 배선·daily-loss auto-kill·
-F4 cum 정합)·②Grok 모델-독립 교차·③점화 체크리스트 US판·④실계좌 probe P-U5-1~5(rt_cd=0→ccnl 지연·
-부분체결·LOC·rate·EXCD 코드 불일치)·⑤owner ENABLE_TRADING 게이트. **오프라인까진 완성·라이브는 전부
-게이트 뒤.**
-**남은 프로그램(owner "다 해보자")**: U4b(분봉 fill 상향·ORB 시드)·레짐 v1(SPY/QQQ ETF)·표면 2종
-(discord 무키 브리핑/검색/포지션/스캔알림/추천 + telegram 자동매매 알림)·launchd 야간·대시보드 shadow
-패널. **다음 세션/Opus 이어받기 지점 = 이 목록**(각 us_flow 계층 research/plan 규약).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — ★U4 완료: 미장 shadow 매매 v1 (owner "미장 매매 구축 이어서 진행")]**
-**실사 반증이 슬라이스를 재기준**(researcher·lead 대조): 킥오프 "ShadowBook 재사용(tick_fn 주입)" =
-존재하지 않는 seam(grep 0건·코어 8계층+kr_tick/cost_model 결합 = 경계 양립 불가) → **US 미러 신설**.
-"tranche_plan·risk_sizer 순수" = 실증 → **trade/shared/quant 승격**(git mv 순수 이동·43참조 일괄·
-KR/US 불변식[anti-martingale·1R] 단일 SSOT — quant 검수 diff 본문 0 실증). entry_decider 순수 주장 =
-FALSE·risk_sizer "FX 참조율" = KR tier 상수(오해 정정). plan.md §1 반증 주석 등재.
-**U4 ✅구현**(us_trade/{strategy,entry,manage,infra} + tests 31): us_catalog(시드 3종 — S01 gap·S04
-volume surge·S02 52w pullback = 데이터 가용 honest gate·ORB/PEAD 제외·playbook 어휘 shared 재사용 =
-KR pin 무접촉)·us_scenario(널널한 1차+계획 2차 사다리[shared build_tranche_plan]·구조 stop·1R·us_tick·
-honest gap 6종)·us_shadow_book(touch-fill[낙관 편향 P-U4-1 문서화]·stop=관측 last/target=지정가 보수
-비대칭·SL raise-only·plan invalidation 선행·crash-only)·us_trade_journal(shared TradeEvent — **KR 리더
-round-trip 실계약 테스트** 통과·data/us/ledger/counterfactual)·us_shadow_runner(--once/--loop·오늘
-trading_date 등록 게이트). **검수 2렌즈 병렬**: quant-reviewer FIX-FIRST(S2 시간외 leg 체결) →
-**fills_enabled 세션 플래그로 즉시 해소** · strategy-reviewer(F1 S0 포트폴리오 거버너 부재 → **gross
-100%/at-risk 2% cap 즉시 배선**·F4 거래정지 생존편향 sink → **stale 강제청산+DATA_STALE 태깅**·F5 gap
-시드 무효화 센서 어긋남 → **stop anchor=prior_high 정합**·F2/F3/F6/L1/L2 = research §5 P-U4-4~8 등재 +
-**U5 라이브 hard gate 신설**[전역 plan §6-6 — 현금/BP 원장 없이 실자본 금지]). 검수 pin 테스트 4 동반.
-verdict = `self-reviewed, no cross-model`(shadow/측정-측·Grok 비예약 — net-R 편향 검증은 U6 체크리스트
-귀속). 문서 = us_flow/entry/{research,plan,README} 3종 신설.
-검증: **전체 pytest 10278 passed·2 skipped·실패 0·ruff clean**·KR 승격 = 순수 이동 실증.
-**다음**: ①(평일) 봇 재가동 + **미장 야간 사이클 첫 가동**(저녁 us_scan → us_shadow_runner --loop 관측)
-②U4b(분봉 fill 상향 — P-U3-4/P-U4-1) 또는 U5 주문경로(hard gate 3종 선결) ③owner: Alpaca(probe ④).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — 대시보드 S7: 전략 카드 + 섹터 우세 + 국장/미장 페이지 분리 (owner "진행하자"+"국장/미장 딱 분류")]**
-**owner 질문("표면 3종 마무리?")로 표면화**: KR 표면 3종 = 재설계 S6 완료(실확인만 평일 게이트)·US 표면 =
-미배선(계획 미등재 gap → us_flow/plan.md §5 등재). 이어 owner 지시로 S7 슬라이스 실행.
-**①전략별 후보 카드**(국장 탭): 검색식별 박스 — primary(scan_strategy) 1곳 배치·나머지 +N 뱃지·**발화 0
-전략도 회색 카드**(배치2 발화율 관측 표면). 데이터 = surface 스냅샷 candidates.items(신규 화이트리스트
-투영: 2단 라벨·types·style·sector_rs_flag) + strategy_vocab(SSOT = screeners.SCREENER_TAGS 15종 파생).
-**②섹터 우세**: 후보 섹터 정합 스택바(SECTOR_LEADING/LAGGING 태그 조성) + 섹터별 RS 센터-제로 바 보드 —
-스캐너가 매 스캔 계산 후 버리던 per-sector RS 맵을 **producer 영속**(scan_runner fail-soft 1지점 →
-`sector_rs_snapshot_{market}.json` sector_rs.v1) → surface 스냅샷 sector_rs 섹션 → 대시보드 재계산 0.
-**③국장/미장 페이지 분리**: 스톡 탭 리네임(국장 3종) + 🇺🇸 미장 관측 탭 신설 — UsObserveReader(U3 산출
-US_*.json 최신 직독·/api/us/scan·offline-honest)·타입별 카드(미장 라벨은 U4 시드 소관) + 전체 랭킹 표.
-**검수**: code-reviewer **MERGE-OK**(S0~S2 0) — S3(예외 폭 계약 불일치)+latent L1(스냅샷 시장 미분리
-last-writer-wins)+NIT 2 = **전부 즉시 수정**(except Exception 계약 일치·market 네임스페이스 producer/
-consumer 대칭·esc/정렬 tiebreak). verdict = `self-reviewed, no cross-model`(관측/표시-측). 신규 테스트 10.
-검증: **전체 pytest 10247 passed·2 skipped·실패 0·ruff clean** + 실데이터 렌더 스모크(KR items 38·
-vocab 15·섹터 플래그/한글명 조인 작동·US 후보 25 = TD/JNJ/CSCO/AAPL…). 라벨·섹터 보드 실채움은 평일
-재가동 첫 스캔부터(구 스냅샷은 정직 문구 폴백).
-**다음**: ①U4(미장 shadow 매매) ②(평일) 봇 재가동 — 배치2 발화율(전략 카드로 실관측)·주입 랭킹 diff·
-US 장중 스캔(P-U3-6)·섹터 RS 스냅샷 첫 생성 확인 ③owner: Alpaca 가입(probe ④).
-─────────────────────────────────────────
 ## backlog 요약
 > generated by `aibrain_validate_state.py --fix-status`
 | id | title | status | pri |
