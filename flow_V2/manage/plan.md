@@ -509,7 +509,7 @@ Open API 아님. **K1/I3 = KRX Open API client 불요**(기존 provider 로 sect
 | 구현순 | 데이터 | scan | entry | manage | 게이트 | 비고 |
 |---|---|---|---|---|---|---|
 | **I1**★ | **DART 호재**(자사주+30·공급계약+20·무상증자+10) | 양수 태그+스크리너 2(계약모멘텀·자사주지지) | catalyst 촉매 | 불타기 add 촉매 | 🟢PFW·**데이터 이미 fetch중·표면화만** | `DisclosureAssessment.best_positive` 필드 신설(현 worst만)·latent "해지"오탐 해결 |
-| **I2** | KRX OpenAPI client(greenfield) | — | — | — | 🟢INFRA | 신규 `krx_openapi_client.py`·env `KRX_OPENAPI_KEY`·U3c 패턴(probe→provider)·I3/I4 선결 |
+| ~~**I2**~~ ✅ | KRX OpenAPI client(지수+일별매매) | — | — | — | 🟢INFRA | ✅**완료(`ad11f04`)** — 순수 parse+fetch(주입)·실 smoke 지수51/종목945 DailyBar·파생/ESG via-negativa |
 | **I3** | KR sector(SECT_TP_NM)+강섹터×승자 | sector 필드 각인·sector breadth | **conviction 5축**(engine_votes SECTOR_LEADING∧RS_LEADER·신규producer 0) | 불타기 conviction 배수 | 🟢PFW | entry P1=engine_votes 이미 각인=즉시·owner 명시 |
 | **I4** | KRX 지수→regime 활성 | scan-level 게이트(임계/top_n) | 사이징 배수(non-BREAKOUT 확장) | exit-forecast 레짐 축(inert 해소·2010~ 264봉 충족) | 🟢unblocked | ⚠️scan은 per-candidate 금지 |
 | ~~**I5**~~ ✅ | RSI 과열축 → **확신도×과열도**(context_multipliers overheat_mult·RSI>70 사이징 축소·floor 0.6) | — | ✅ get_rsi 진입 배선·soft_code 기록 | (exit-forecast 모멘텀축 별개) | 🟢PFW | ✅**완료(`cc02ddb`)**·order_loop:275 stale 정정·extension(위치)vs 과열(모멘텀) §3-J 분리 |
