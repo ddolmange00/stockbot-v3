@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
+from trade.observe.market_context.krx_index_history import build_regime_bar_source
 from trade.observe.orchestration.scan_orchestrator import (
     StockStatusProvider,
 )
@@ -375,3 +376,28 @@ def build_disclosure_provider(
         datetime.strptime(end_de, "%Y%m%d").date() - timedelta(days=lookback_days)
     ).strftime("%Y%m%d")
     return _WindowedDisclosure(inner, bgn_de, end_de)
+
+
+def build_krx_regime_bar_source(
+    settings: Settings,
+    *,
+    cache_path,
+    market: str = "KOSPI",
+    idx_name: str = "코스피",
+):
+    """KRX Open API 지수 백필 bar_source(KospiRegimeFeed 주입용·I4b·§14). env ``KRX_OPENAPI_KEY``.
+
+    키 부재 → None(fail-soft — KospiRegimeFeed 는 KIS 소스/inert 기존 거동 유지·회귀 0). dart 선례
+    (build_disclosure_provider) 동형. ⚠️콜드 캐시 첫 호출 warmup(264콜)은 out-of-band 권장(어댑터 도크).
+    """
+    key = settings.get("KRX_OPENAPI_KEY", "") or ""
+    if not key:
+        log.warning("regime: KRX_OPENAPI_KEY 부재 — KRX regime bar_source omit(KIS/inert 폴백)")
+        return None
+
+    def _get_json(url: str, params: dict[str, str], headers: dict[str, str]) -> dict:
+        return httpx.get(url, params=params, headers=headers, timeout=30.0).json()
+
+    return build_regime_bar_source(
+        _get_json, key, cache_path=cache_path, market=market, idx_name=idx_name
+    )

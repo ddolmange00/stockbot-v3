@@ -139,3 +139,15 @@ def test_build_regime_bar_source_caches_and_incremental(tmp_path):
     fetched.clear()
     src("20260710")
     assert fetched == []                        # 증분: 비블로킹
+
+
+def test_build_krx_regime_bar_source_gates_on_key(tmp_path):
+    from trade.observe.orchestration.live_providers import build_krx_regime_bar_source
+
+    class _S:
+        def __init__(self, v): self._v = v
+        def get(self, k, default=""): return self._v if k == "KRX_OPENAPI_KEY" else default
+
+    assert build_krx_regime_bar_source(_S(""), cache_path=tmp_path / "c.json") is None   # 키 부재→None(fail-soft)
+    src = build_krx_regime_bar_source(_S("KEY"), cache_path=tmp_path / "c.json")
+    assert callable(src)   # 키 있으면 bar_source 반환
