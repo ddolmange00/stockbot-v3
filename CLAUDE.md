@@ -70,9 +70,10 @@ failed_batches 0)→quality 6460→**liquidity 2758**→typed 1192→written 25,
 품질 도약). **검수 quant-reviewer**: S0/S1=0·S2 1(flat N>1 fan-out latent)·S3 3(파일덮어씀·EOD타이밍·docstring과장) 전부
 수정+pin, 키분기 테스트 추가. look-ahead/prior-first/경계/silent-drop/계약 clean 확인. verdict=`self-reviewed, no cross-model`
 (scanner-side). **검증**: 전체 pytest **10373 passed·2 skipped·0 fail·ruff clean·KR diff 0**.
-**다음(fresh 세션)**: ①**불타기 conviction**(exit_forecast 엔진을 청산→승자선별 재타깃·대량표본 검증 후 배선) ②스탑배치
-(진입TF·strategy층) ③평일 라이브 shadow 커토버(owner 게이트 — 러너 다음 호출부터 전-유니버스). 잔여=R-U3b-1~4(plan §U3b 귀속·
-심볼 정규화 잔여·yfinance 신뢰성·EOD 타이밍·CEF/REIT 펀드성 종목). **커밋 예정(main)**.
+**다음(fresh 세션 — owner 승인 병행)**: ①**불타기 conviction + 섹터-RS 병행**(불타기=exit_forecast 엔진을 청산→승자선별
+재타깃·대량표본 검증 후 배선 / 섹터-RS=U3c 시드 승인 = 전-유니버스 횡단면에 sector_rs family 추가로 대형주 편향 완화 + 강섹터×승자
+conviction 입력 — 두 트랙 시너지, plan §U3c) ②스탑배치(진입TF·strategy층) ③평일 라이브 shadow 커토버(owner 게이트 — 러너
+다음 호출부터 전-유니버스). 잔여=R-U3b-1~4(plan §U3b 귀속·심볼 정규화 잔여·yfinance 신뢰성·EOD 타이밍·CEF/REIT 펀드성 종목). **커밋됨(main)**.
 ─────────────────────────────────────────
 현재: **[2026-07-13 (attended·opus) — ★관리 edge 재발견(청산 아닌 승자/불타기) + 미장 shadow 라이브 + 미장 스캔 유니버스 진단 (owner "대량표본으로·토글금지·전면교체"·"승자쪽"·"미장 접목"·"나스닥 전종목 스캔")]**
 **① exit-forecast 소프트청산 = 잘못된 레버(폐기)**: 다요인 4축 청산 설계·구현·safety-auditor(S0~S2=0) 통과했으나

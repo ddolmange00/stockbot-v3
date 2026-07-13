@@ -231,3 +231,24 @@ KR 커널·코어 9계층(trade/) diff 0(git diff 증명) · us_trade는 trade.s
 - **R-U3b-4 라이브 shadow 커토버**: 러너는 다음 스캔 호출부터 전-유니버스 사용 — 실 shadow 커토버는 owner
   게이트(저녁 스캔 재호출). 귀속 = owner 액션(STATUS).
 - 정직: `self-reviewed, no cross-model`(scanner-side·측정 측 — Grok은 order-path/점화 예약).
+
+---
+
+# U3c 시드 — 섹터 상대강도(sector-RS) family (owner 승인 2026-07-13 · 다음 세션 = 불타기와 병행)
+
+> 승인만 됨·미착수. 다음 세션에서 자료조사→설계→구현. 불타기 conviction 트랙과 **병행**(시너지 = 강섹터×승자).
+
+**왜**: U3b 전-유니버스로 진짜 시장 횡단면(2758 유동종목)이 열림 → 이제 섹터-RS를 실측 가능. 현 scout는
+종목 절대신호만 봐서 **대형주 편향**(실측: written 25 top이 TD/JNJ/SPG/RY 등 대형주 일색). 섹터-RS를 family에
+넣으면 대형주 편향 없이 **각 섹터 리더**를 부각하고, 그 자체가 불타기 conviction 입력(강섹터 winner=conviction↑).
+
+**결정 필요(다음 세션 자료조사 대상 — 추정 금지)**:
+1. **섹터 매핑 소스** — NASDAQ 파일엔 섹터 없음. 후보: (a) yfinance `Ticker.info['sector']` per-ticker(느림·
+   6962콜 rate-limit → **1회 빌드 후 영속 캐시** 필요·섹터는 저빈도 변경) (b) 정적 GICS 매핑 파일 (c) KR 섹터
+   인프라 재사용성(SECTOR_LEADING/LAGGING·`sector_rs_snapshot_{market}.json` — 대시보드 S7). → 소스 판정 선행.
+2. **통합점** — `us_scout.score_cross_section`에 `sector_rs` family 추가(FAMILY_WEIGHTS·섹터 집계 RS 또는
+   섹터-내 percentile). prior-first: sector-momentum 문헌 prior로 가중 채우고 shadow 보정(§원칙 G).
+3. **불타기 연동** — 불타기 conviction(exit_forecast 엔진을 청산→승자선별 재타깃)에 sector-RS를 conviction
+   축으로 주입("강섹터 승자"=피라미드 add 신호). 두 트랙 계약 정합을 착수 시 사전 분리(§3-J).
+
+**반과적합**: sector momentum은 문헌 지지(Moskowitz-Grinblatt). 축 상한·상관>0.9 배제·shadow-tune(U3b scout 규율 승계).
