@@ -452,3 +452,21 @@ HELP)**·giveback_off Δ-0.0055·trail_off Δ0. **★핵심**: iter5 synthetic �
   원천봉쇄·승자 trim). **S2 crux 로 승격**: 1R 임계서 TP-trim vs 불타기-add 의 순효과.
 - **정직 caveat(원칙 A)**: 단일 favorable 추세선 결과 — whipsaw 서 불타기는 손실증폭 → "TP 제거" 결론 금지.
   추세이득 vs whipsaw보호 순효과 = KRX-gated S1/S2 replay 소관(§11-8 M2/M3). 이 특성화가 그 crux 를 정조준.
+
+## 12. DART 공시 + 미장 섹터 → 국장 매매 전과정 정교화 (owner 2026-07-14 지시·researcher 2기 감사)
+> owner: "DART 공시 제대로 이용해 스캔/진입/관리에 싹 구체화·모든 경우의 수 구현 + 미장 섹터도 국장 매매 활용."
+> §3-K: "모든 경우의 수" = DART 이벤트타입 × (스캔/진입/관리) 분기표 전수(§H). 유효 openDART 키 확인(status 000).
+> **DART 통합 현황(감사)**: fetch=corpCode+list.json 2개뿐. severity=하드코딩 `_SEVERITY_CATEGORIES`(env 미노출).
+> 소비=scan hard-block(block만)·manage 즉시청산(block+warn malaise)·**호재 3종 분류만 하고 완전 미사용(최대 갭)**.
+
+| 슬라이스 | 내용 | 게이트 | 상태 |
+|---|---|---|---|
+| **D1**★ | DART taxonomy 확장(CB/BW·불성실공시·조회공시·소송·실 report_nm 검증) + malaise 편입 | unblocked(SSOT 확장) | ✅**완료(iter6·`2974fe9`)** |
+| **D2** | **호재 3종 배선**(자사주·공급계약·무상증자 — 현재 분류만·미사용=최대 알파 갭) — `DisclosureAssessment.best`(positive) 필드 + scan 신호 소비. latent 버그 해결("자기주식취득신탁계약해지결정"=바이백종료가 treasury +30 오탐) | prior-first(buyback drift 문헌)·D1 랭킹설계 유의 | ⬜ 다음 |
+| **D3** | DartSeverityParams(block/warn/age+카테고리 severity) env 노출 = shadow 튜닝 | pure-infra | ⬜ |
+| **D4** | DART 상세 API(단일회사 주요사항·재무) 배선 — 계약규모/실적수치 파싱(list.json 표제론 불가) | 키 활성(있음) | ⬜ |
+| **S-cross** | 미장 섹터→국장: ①US sector_rs 스냅샷 export(us_scan·KR `_export_sector_rs_snapshot` 대칭) ②KR 후보 sector-name 필드 additive ③US12↔KRX업종 crosswalk SSOT | **cross-market prior edge 미검증** → investigate(리드-래그 문헌)+shadow | ⬜ |
+| **M-conv** | DART severity·섹터를 ManageContext graded 축 신설(현 binary→연속 conviction·add/trim/hold) — 생성 3곳(order_loop:1519·shadow_lifecycle:2570·manage_resim:151 §6 일괄) | 거동변경→replay EV | ⬜ M2후 |
+
+**착수순**: D2(호재·최대갭·prior-first)→D3(env)→S-cross(미장섹터·investigate 선행)→D4(상세API)→M-conv(측정후).
+`sector_rs.py` 순수엔진=KR·US 이미 공유(재사용 즉시). `SectorAlignmentCondition`(진입)=기존 seam. DART 관리청산=존재(binary).
