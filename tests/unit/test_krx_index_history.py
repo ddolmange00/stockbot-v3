@@ -1,0 +1,77 @@
+"""KRX 지수 history 백필 → regime state (I4). 순수 로직·fetch 주입(무네트워크)."""
+from __future__ import annotations
+
+from trade.observe.market_context.krx_index_history import (
+    cache_to_bars,
+    calendar_dates,
+    index_bar_to_ohlc,
+    pick_index_close,
+    refresh_cache,
+    regime_state_from_cache,
+)
+from trade.observe.providers.krx_openapi_client import KrxIndexBar
+
+
+def _ib(name, o, h, low_, c):
+    return KrxIndexBar(idx_name=name, date="20260710", open=o, high=h, low=low_, close=c,
+                       change_pct=None, value_krw=None)
+
+
+def test_index_bar_to_ohlc_valid_and_invalid():
+    assert index_bar_to_ohlc(_ib("코스피", 100, 110, 95, 105)) == [100, 110, 95, 105]
+    assert index_bar_to_ohlc(_ib("코스피", None, 110, 95, 105)) is None      # 빈 close
+    assert index_bar_to_ohlc(_ib("코스피", 100, 90, 95, 105)) is None        # high<low
+    assert index_bar_to_ohlc(_ib("코스피", 100, 110, 95, 120)) is None       # close>high
+
+
+def test_pick_index_close_targets_name():
+    bars = [_ib("코스피 (외국주포함)", None, None, None, None), _ib("코스피", 100, 110, 95, 105)]
+    assert pick_index_close(bars, "코스피") == [100, 110, 95, 105]
+    assert pick_index_close(bars, "코스닥") is None   # 부재
+
+
+def test_calendar_dates():
+    ds = calendar_dates("20260710", 3)
+    assert ds == ["20260707", "20260708", "20260709", "20260710"]   # 오래된→최신
+
+
+def test_refresh_cache_incremental_and_marks_non_trading():
+    calls = []
+
+    def _fetch(d):
+        calls.append(d)
+        return [100.0, 110.0, 95.0, 105.0] if d != "20260711" else None  # 11=비거래일
+
+    cache: dict = {"20260709": [1, 2, 0.5, 1.5]}   # 이미 캐시됨
+    refresh_cache(_fetch, ["20260709", "20260710", "20260711"], cache)
+    assert calls == ["20260710", "20260711"]        # 캐시된 09 는 재fetch 안 함(증분)
+    assert cache["20260711"] is None                # 비거래일 마커(재fetch 방지)
+    # 두 번째 호출 = 아무것도 재fetch 안 함
+    calls.clear()
+    refresh_cache(_fetch, ["20260710", "20260711"], cache)
+    assert calls == []
+
+
+def test_cache_to_bars_chronological_skips_none():
+    cache = {"20260710": [1, 2, 0.5, 1.5], "20260709": None, "20260708": [10, 12, 9, 11]}
+    bars = cache_to_bars(cache)
+    assert [b.date for b in bars] == ["20260708", "20260710"]   # None 스킵·오름차순
+    assert bars[0].close == 11 and bars[0].volume == 0.0
+
+
+def test_regime_state_none_below_264():
+    cache = {f"2026{i:04d}": [100, 101, 99, 100] for i in range(1, 100)}  # <264
+    assert regime_state_from_cache(cache) is None
+
+
+def test_regime_state_activates_on_264_uptrend():
+    # 300봉 강한 상승추세 → regime LABEL 활성(None 아님·classify_kospi_state 산출).
+    from datetime import date, timedelta
+    start = date(2025, 1, 1)
+    cache = {}
+    for i in range(300):
+        d = (start + timedelta(days=i)).strftime("%Y%m%d")
+        base = 1000.0 + i * 5.0     # 단조 상승
+        cache[d] = [base, base + 4, base - 2, base + 3]
+    state = regime_state_from_cache(cache)
+    assert state is not None and state in {"bull", "sideways", "bear"}  # inert 해소(264봉 충족)
