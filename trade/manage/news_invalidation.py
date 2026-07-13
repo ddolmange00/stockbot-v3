@@ -34,10 +34,14 @@ log = get_logger(__name__)
 # `_SEVERITY_CATEGORIES` 실재 카테고리 매핑). 새 어휘 발명 금지(원칙 A) — 아래는 전부 그 테이블에 존재:
 #   audit_rejection(감사의견거절)·embezzlement(횡령·배임)·delisting(상폐/관리종목)·bankruptcy(부도/회생)
 #   ·trading_halt(거래정지)  = block 등급(severity ≤ -70)
-#   capital_reduction(감자)·rights_issue(유상증자)                = warn 등급(-50/-40, 희석·오버행)
-# ⚠️ [E4] 유형 중 dart_disclosure 에 **키워드가 없는** 것(CB/BW 발행·불성실공시법인 지정·5%룰 대량매도
-# 신고)은 여기 넣지 않는다(매칭 카테고리가 없어 발화 불가 — 원칙 A: 없는 어휘로 트리거 만들지 않음).
-# 확장은 dart_disclosure `_SEVERITY_CATEGORIES` 키워드 추가(별 슬라이스·owner 판단) 후 이 목록에 편입.
+#   capital_reduction(감자)·rights_issue(유상증자)·dilutive_bond(CB/BW 발행)·unfaithful_disclosure
+#     (불성실공시법인 지정)                                       = warn 등급(-40~-50, 희석·오버행·신뢰성)
+# iter6(2026-07-14): dilutive_bond·unfaithful_disclosure 키워드를 `_SEVERITY_CATEGORIES` 에 추가(실 DART
+#   report_nm 검증)했으므로, 설계 로드맵(구 주석 "키워드 추가 후 이 목록에 편입")대로 여기 편입 —
+#   CB/BW 발행 = rights_issue 동류 희석 자본조달(§3-K 동일 클래스), 불성실공시 = 공시 신뢰성 훼손.
+# ⚠️ 아직 키워드 없는 5%룰 대량매도 신고, 그리고 방향불명 참고 카테고리(inquiry 조회공시·litigation 소송)는
+#   여기 넣지 않는다 — inquiry/litigation 은 방향/규모 불명이라 즉시청산이 승자컷 위험(참고·표시만·미래
+#   graded conviction 축 입력). 원칙 A: 없는 어휘로 트리거 만들지 않음.
 _DEFAULT_MALAISE_CATEGORIES: frozenset[str] = frozenset(
     {
         "audit_rejection",
@@ -47,6 +51,8 @@ _DEFAULT_MALAISE_CATEGORIES: frozenset[str] = frozenset(
         "trading_halt",
         "capital_reduction",
         "rights_issue",
+        "dilutive_bond",
+        "unfaithful_disclosure",
     }
 )
 

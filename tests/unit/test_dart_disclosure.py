@@ -193,3 +193,52 @@ def test_custom_threshold():
     strict = DartSeverityParams(block_threshold=-50, warn_threshold=-30)
     assert classify_disclosure("감자결정", strict).block_entry is True   # -50 <= -50
     assert classify_disclosure("유상증자", strict).block_entry is False  # -40 > -50
+
+
+# ── iter6 신규 카테고리 (실 DART report_nm 검증·2026-07 probe) ──────────────────
+
+def test_dilutive_bond_cb_issuance_warns():
+    # 실 report_nm: "주요사항보고서(전환사채권발행결정)" — CB 발행=희석/오버행(rights_issue 동류 warn).
+    c = classify_disclosure("주요사항보고서(전환사채권발행결정)")
+    assert c.category == "dilutive_bond"
+    assert c.warn is True and c.block_entry is False
+
+
+def test_cb_buyback_not_matched_as_dilutive():
+    # ⚠️ CB 만기전취득/재매각(=바이백, 비희석)은 "전환사채" 포함해도 dilutive_bond 오탐 금지
+    # (실 report_nm: "주요사항보고서(자기전환사채만기전취득결정)"). "발행결정" suffix 한정이라 미매칭.
+    c = classify_disclosure("주요사항보고서(자기전환사채만기전취득결정)")
+    assert c.category != "dilutive_bond"
+
+
+def test_unfaithful_disclosure_warns():
+    # 실 report_nm: "불성실공시법인지정예고" — 공시 신뢰성 훼손 → warn.
+    c = classify_disclosure("불성실공시법인지정예고")
+    assert c.category == "unfaithful_disclosure"
+    assert c.warn is True and c.block_entry is False
+
+
+def test_unfaithful_designation_lifted_is_reversed():
+    # "불성실공시법인지정 해제"(list 제외=호재) → 역전 중화(가역 카테고리).
+    c = classify_disclosure("불성실공시법인지정 해제")
+    assert c.reversed_polarity is True and c.warn is False
+
+
+def test_inquiry_is_reference_not_warn():
+    # 실 report_nm: "조회공시요구(현저한시황변동)" — 방향불명 참고(자동 청산 안 함).
+    c = classify_disclosure("조회공시요구(현저한시황변동)")
+    assert c.category == "inquiry"
+    assert c.warn is False and c.block_entry is False
+
+
+def test_litigation_is_reference():
+    # 실 report_nm: "소송등의판결ㆍ결정" — 방향/규모 불명 참고.
+    c = classify_disclosure("소송등의판결ㆍ결정")
+    assert c.category == "litigation"
+    assert c.warn is False and c.block_entry is False
+
+
+def test_delisting_dominates_injunction_keyword():
+    # "가처분"(litigation -30) 과 "상장폐지"(delisting -90) 동시 → 최부정(delisting) 우선·차단 유지.
+    c = classify_disclosure("상장폐지결정 등 효력정지 가처분 신청 기각")
+    assert c.category == "delisting" and c.block_entry is True

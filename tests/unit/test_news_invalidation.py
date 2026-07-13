@@ -89,6 +89,9 @@ def test_positive_disclosure_holds():
         ("주권매매거래정지", "trading_halt"),
         ("감자결정", "capital_reduction"),
         ("유상증자결정", "rights_issue"),
+        # iter6 신규(실 DART report_nm) — CB/BW 발행·불성실공시 즉시청산 편입
+        ("주요사항보고서(전환사채권발행결정)", "dilutive_bond"),
+        ("불성실공시법인지정예고", "unfaithful_disclosure"),
     ],
 )
 def test_malaise_categories_fire(report_nm, expected_cat):
