@@ -470,3 +470,23 @@ HELP)**·giveback_off Δ-0.0055·trail_off Δ0. **★핵심**: iter5 synthetic �
 
 **착수순**: D2(호재·최대갭·prior-first)→D3(env)→S-cross(미장섹터·investigate 선행)→D4(상세API)→M-conv(측정후).
 `sector_rs.py` 순수엔진=KR·US 이미 공유(재사용 즉시). `SectorAlignmentCondition`(진입)=기존 seam. DART 관리청산=존재(binary).
+
+## 13. KRX Open API 데이터 통합 (owner 2026-07-14 전 서비스 구독·"데이터 다 섞어 제대로 활용")
+> owner 가 KRX 정보데이터시스템 Open API 전 서비스 구독(지수·주식·증권상품·채권·파생·상품·ESG, 2010~).
+> 키 E3C5…(채팅노출→재발급 권고) = 실검증 HTTP200. base=`https://data-dbg.krx.co.kr/svc/apis/`·헤더 `AUTH_KEY`.
+> **프로젝트에 KRX Open API 통합 전무 = greenfield**(신규 client `krx_openapi_client.py`·env `KRX_OPENAPI_KEY` owner 추가 필요).
+> ⚠️§7-6 via-negativa: 30개 전부 배선 금지 — 매매 알파에 load-bearing 만. prior-first·기존 provider 이원화 유의.
+
+**검증된 엔드포인트(실 probe)**: `sto/stk_bydd_trd`(유가 일별매매·945행·**SECT_TP_NM**·FLUC_RT·OHLC)·`sto/ksq_bydd_trd`(코스닥·1820행)·
+`sto/stk_isu_base_info`(종목기본·**SECT_TP_NM**·SECUGRP_NM·LIST_DD)·`idx/kospi_dd_trd`(KOSPI 지수 OHLC·51행).
+
+| 슬라이스 | 데이터 | 매매 활용(알파) | 우선 |
+|---|---|---|---|
+| **K1**★ | 종목기본정보/일별매매 **SECT_TP_NM** → KR 후보 sector 필드 | **"KR 후보 sector 부재" 갭 해결** → 섹터 conviction(강섹터×승자)·KR sector_rs day랭킹·cross-market 조인 개통 | **최우선(unblocked·두 감사 지목 병목)** |
+| **K2** | KOSPI/KOSDAQ **지수 일별시세** → regime feed | plan §2 inert 레짐(49<264 bars) 해결 — 공식 지수 이력(2010~)로 regime 승수 활성 → manage/entry 레짐 라우팅 | 고(unblocked) |
+| K3 | 일별매매 공식 OHLCV+FLUC_RT | naver 스크래핑 보완/대체(신뢰성·거래대금) — replay/스캔 데이터 품질 | 중 |
+| K4 | 파생(옵션 put/call·선물 basis)·ETF/ETN flow | 시장 sentiment 축(공포/탐욕)·자금 flow — manage 레짐/conviction 보강 | 중(v2) |
+| K5 | 채권/상품(금·유가)·ESG | 매크로 context·리스크오프 감지 | 저(v3·과설계 주의) |
+
+**착수순**: K1(sector·최대갭·unblocked)→K2(regime)→K3(OHLCV 품질)→K4(sentiment v2)→K5(macro v3). K1 이 DART D2 와 병행 가능
+(둘 다 scanner/manage-side·prior-first). 신규 client 는 순수 fetch/parse 분리(dart_client 패턴)·same-day 캐시·fail-soft.
