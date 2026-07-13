@@ -55,6 +55,25 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-13 (attended·opus) — ★미장 전-유니버스 스캔 전면교체 완료: NASDAQ 상장파일 + yfinance 벌크 → 전종목 스캔 (owner "전-유니버스 US 스캔 빌드·나스닥 전종목·KR 방식 접목·진행하자")]**
+**배경**: 미장 스캔이 KIS 거래대금순위 top-slice(오늘 57행·정규장 ~390)에 갇혀 breadth 부재였음(전 세션 진단). §7-9②
+전면교체·§7-8③ 펀넬 무변경 재사용. 이중트랙 자료조사(내부 KR 전-유니버스 패턴 + 외부 NASDAQ파일/yfinance 1차출처) +
+라이브 probe 실측(nasdaqlisted 5562·otherlisted 7461·yfinance 1.4.0 벌크 40ms/종목).
+**구현(신설 2 + 전면교체 2 + 은퇴 3)**: ①`nasdaq_universe.py`(nasdaqlisted+otherlisted 다운로드/same-day캐시/파싱 —
+footer절단·Test/ETF/특수심볼 필터·`.→-` 정규화·counts 표면화·**하드 ETF플래그가 ename 휴리스틱 대체**) ②`yf_bar_provider.py`
+(배치 yf.download→DailyBar 어댑터·재시도·silent-drop 표면화·download 주입 offline테스트) ③`us_scan.py` **전면교체**
+(run_us_scan DI·펀넬[gate/scout/writer] 무변경 재사용·deep_limit 제거·gap_pct=바에서 계산) ④러너 배선. 은퇴=`us_universe.py`
+(build_us_universe 삭제)·`fetch_us_daily_bars_paged`+`_resolve_excd`(제거)+테스트.
+**★대량검증(라이브 전종목 1회)**: 13023 raw→**6962 개별주**(ETF 5510 하드분리)→yfinance 6945 반환(17 empty 정직표면화·
+failed_batches 0)→quality 6460→**liquidity 2758**→typed 1192→written 25, **348초(5.8분)**. Top=TD/TRP/JNJ/SPG/RY 등
+실 강추세 대형주. **핵심 도약**: ctx=96.2가 이제 "상위150 중"이 아니라 **전 시장 2758 유동종목 중 상위 4%**(cross-section
+품질 도약). **검수 quant-reviewer**: S0/S1=0·S2 1(flat N>1 fan-out latent)·S3 3(파일덮어씀·EOD타이밍·docstring과장) 전부
+수정+pin, 키분기 테스트 추가. look-ahead/prior-first/경계/silent-drop/계약 clean 확인. verdict=`self-reviewed, no cross-model`
+(scanner-side). **검증**: 전체 pytest **10373 passed·2 skipped·0 fail·ruff clean·KR diff 0**.
+**다음(fresh 세션)**: ①**불타기 conviction**(exit_forecast 엔진을 청산→승자선별 재타깃·대량표본 검증 후 배선) ②스탑배치
+(진입TF·strategy층) ③평일 라이브 shadow 커토버(owner 게이트 — 러너 다음 호출부터 전-유니버스). 잔여=R-U3b-1~4(plan §U3b 귀속·
+심볼 정규화 잔여·yfinance 신뢰성·EOD 타이밍·CEF/REIT 펀드성 종목). **커밋 예정(main)**.
+─────────────────────────────────────────
 현재: **[2026-07-13 (attended·opus) — ★관리 edge 재발견(청산 아닌 승자/불타기) + 미장 shadow 라이브 + 미장 스캔 유니버스 진단 (owner "대량표본으로·토글금지·전면교체"·"승자쪽"·"미장 접목"·"나스닥 전종목 스캔")]**
 **① exit-forecast 소프트청산 = 잘못된 레버(폐기)**: 다요인 4축 청산 설계·구현·safety-auditor(S0~S2=0) 통과했으나
 **대량표본 백테스트(2571 trades·스캔후보 63종목×여러 진입점)에서 baseline 대비 −0.062R 열위**(승자 잘림·평균회귀

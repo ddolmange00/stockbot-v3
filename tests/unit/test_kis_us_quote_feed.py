@@ -31,7 +31,6 @@ from us_trade.observe.providers.kis_us_quote_feed import (
     UsQuote,
     build_us_quote_client,
     fetch_us_daily_bars,
-    fetch_us_daily_bars_paged,
     fetch_us_minute_bars,
     fetch_us_quote,
 )
@@ -155,52 +154,6 @@ def test_daily_bars_all_exchanges_empty_is_honest_empty():
     stub = _StubClient([{"rt_cd": "0", "output2": []}] * 3)
     assert fetch_us_daily_bars(stub, "ZZZZ", end_yyyymmdd="20260710") == []
     assert len(stub.calls) == 3
-
-
-# ── fetch_us_daily_bars_paged (U3 — probe-measured BYMD cursor, P-U2-1) ──────────
-
-
-def test_daily_paged_merges_inclusive_boundary_dedupe():
-    # probe 2026-07-12: page at BYMD=oldest is boundary-INCLUSIVE (cursor row repeats)
-    page1 = {"rt_cd": "0", "output2": [_daily_row("20260710"), _daily_row("20260709")]}
-    page2 = {"rt_cd": "0", "output2": [_daily_row("20260709"), _daily_row("20260708")]}
-    stub = _StubClient([page1, page2])
-    bars = fetch_us_daily_bars_paged(
-        stub, "AAPL", end_yyyymmdd="20260710", min_bars=3, excd="NAS"
-    )
-    assert [b.date for b in bars] == ["20260708", "20260709", "20260710"]  # dedupe=1행
-    assert stub.calls[1]["params"]["BYMD"] == "20260709"  # cursor = previous oldest
-
-
-def test_daily_paged_stops_on_no_progress():
-    # server answers ONLY the cursor row (no older history): oldest == cursor means a
-    # further page cannot reach anything new — must stop immediately, never loop
-    page = {"rt_cd": "0", "output2": [_daily_row("20260710")]}
-    stub = _StubClient([page] * 10)
-    bars = fetch_us_daily_bars_paged(
-        stub, "AAPL", end_yyyymmdd="20260710", min_bars=100, max_pages=6, excd="NAS"
-    )
-    assert [b.date for b in bars] == ["20260710"]
-    assert len(stub.calls) == 1  # cursor made no backward progress — stop at page 1
-
-
-def test_daily_paged_stops_at_min_bars():
-    page1 = {"rt_cd": "0", "output2": [_daily_row("20260710"), _daily_row("20260709")]}
-    stub = _StubClient([page1])
-    bars = fetch_us_daily_bars_paged(
-        stub, "AAPL", end_yyyymmdd="20260710", min_bars=2, excd="NAS"
-    )
-    assert len(bars) == 2 and len(stub.calls) == 1  # no second page requested
-
-
-def test_daily_paged_empty_first_page_is_honest_empty():
-    stub = _StubClient([{"rt_cd": "0", "output2": []}])
-    assert (
-        fetch_us_daily_bars_paged(
-            stub, "ZZZZ", end_yyyymmdd="20260710", min_bars=10, excd="NAS"
-        )
-        == []
-    )
 
 
 # ── fetch_us_minute_bars ─────────────────────────────────────────────────────────

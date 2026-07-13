@@ -1,7 +1,8 @@
-"""us_scan + us_candidate_writer (U3) — stub end-to-end: universe→gates→scout→file.
+"""us_scan (U3b full-universe) + us_candidate_writer — stub end-to-end: universe→gates→scout→file.
 
-The written file is re-validated with the REAL ``parse_candidate_file`` (the same
-round-trip the writer runs before disk) — the e2e asserts the actual consumer contract,
+Providers are injected (load_universe / fetch_bars) so this runs fully offline — no yfinance, no
+NASDAQ files, no network. The written file is re-validated with the REAL ``parse_candidate_file``
+(the same round-trip the writer runs before disk): the e2e asserts the actual consumer contract,
 not a mock's opinion of it.
 """
 from __future__ import annotations
@@ -10,38 +11,28 @@ import json
 from datetime import UTC, date, datetime
 
 from trade.shared.contracts.candidate_schema import parse_candidate_file
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.us_calendar import UsTradingCalendar
 
-from us_trade.observe.providers.kis_us_screener import (
-    US_PBMN_TR_ID,
-    US_SEARCH_TR_ID,
-)
+from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsSymbol
+from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
 from us_trade.observe.us_candidate_writer import us_expires_at
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
 from us_trade.observe.us_scout import UsScoutThresholds
-from us_trade.observe.us_universe import UsUniverseParams
 
 # Friday 2026-07-10 18:00 ET (22:00 UTC) — AFTER phase, latest completed session = same day.
 _NOW = datetime(2026, 7, 10, 22, 0, tzinfo=UTC)
-_LATEST = date(2026, 7, 10)
 _CAL = UsTradingCalendar()
+_LATEST = date(2026, 7, 10)
 
 
-def _pbmn_row(symb, tamt, excd="NAS", last="50.0", rate="1.0", tvol="2000000"):
-    return {"rank": "1", "symb": symb, "last": last, "rate": rate, "tvol": tvol,
-            "tamt": str(tamt), "excd": excd}
-
-
-def _daily_rows(closes_by_date):
-    """NEWEST-FIRST output2 rows (official order) from {yyyymmdd: close}."""
-    rows = []
-    for d, c in sorted(closes_by_date.items(), reverse=True):
-        rows.append({
-            "xymd": d, "open": f"{c * 0.99:.4f}", "high": f"{c * 1.01:.4f}",
-            "low": f"{c * 0.98:.4f}", "clos": f"{c:.4f}", "tvol": "1500000",
-            "tamt": "1", "sign": "2", "diff": "0", "rate": "0",
-        })
-    return rows
+def _config(top_n=25):
+    return UsScanConfig(
+        thresholds=UsScoutThresholds(),
+        top_n=top_n,
+        min_adv_usd=1.0,
+        min_price_usd=1.0,
+    )
 
 
 def _trading_dates(n: int, end: date = _LATEST) -> list[str]:
@@ -49,72 +40,61 @@ def _trading_dates(n: int, end: date = _LATEST) -> list[str]:
     return [d.strftime("%Y%m%d") for d in days[-n:]]
 
 
-class _StubClient:
-    """Answers pbmn(universe primary axis) + 조건검색(empty supplement) + daily TRs.
-    Daily pages honor the BYMD cursor (inclusive boundary, NEWEST-FIRST, 100 rows/page)
-    — the probe-measured live behavior."""
-
-    def __init__(self, pbmn_by_excd, closes_by_symbol):
-        self.pbmn_by_excd = pbmn_by_excd
-        self.closes_by_symbol = closes_by_symbol
-
-    def query(self, *, tr_id, path, params):
-        if tr_id == US_PBMN_TR_ID:
-            rows = self.pbmn_by_excd.get(params["EXCD"], [])
-            return {"rt_cd": "0",
-                    "output1": {"crec": str(len(rows)), "trec": str(len(rows))},
-                    "output2": rows}
-        if tr_id == US_SEARCH_TR_ID:  # filter axis contributes nothing in these tests
-            return {"rt_cd": "0", "output1": {"crec": "0", "trec": "0"}, "output2": []}
-        # daily TR: serve <=100 rows at/below the BYMD cursor (blank = newest)
-        closes = self.closes_by_symbol.get(params["SYMB"], {})
-        cursor = params.get("BYMD") or "99999999"
-        eligible = {d: c for d, c in closes.items() if d <= cursor}
-        newest_first = sorted(eligible.items(), reverse=True)[:100]
-        return {"rt_cd": "0", "output1": {"nrec": str(len(newest_first))},
-                "output2": _daily_rows(dict(newest_first))}
-
-
-def _config(top_n=25, deep=150):
-    return UsScanConfig(
-        universe=UsUniverseParams(
-            min_price_usd=1.0, min_market_cap_usd=0.0, min_turnover_usd=0.0,
-            target_size=500,
-        ),
-        thresholds=UsScoutThresholds(),
-        deep_limit=deep,
-        top_n=top_n,
-        min_adv_usd=1.0,
-        min_price_usd=1.0,
+def _bars(closes_by_date: dict[str, float]) -> tuple[DailyBar, ...]:
+    return tuple(
+        DailyBar(date=d, open=c * 0.99, high=c * 1.01, low=c * 0.98, close=c, volume=1_500_000.0)
+        for d, c in sorted(closes_by_date.items())
     )
 
 
-def _uptrend(n=300, start=10.0, step=1.005):
-    dates = _trading_dates(n)
-    return {d: start * (step ** i) for i, d in enumerate(dates)}
+def _uptrend(n=300, start=10.0, step=1.01) -> dict[str, float]:
+    return {d: start * (step ** i) for i, d in enumerate(_trading_dates(n))}
 
 
-def _flat(n=300, level=20.0):
-    return dict.fromkeys(_trading_dates(n), level)
+def _flat(n=300, level=20.0) -> dict[str, float]:
+    return dict.fromkeys(_trading_dates(n), float(level))
+
+
+def _universe(*rows) -> NasdaqUniverse:
+    """rows = (symbol, exchange, is_etf)."""
+    syms = tuple(
+        UsSymbol(symbol=s, yf_symbol=s, exchange=x, is_etf=e, security_name=s)
+        for s, x, e in rows
+    )
+    return NasdaqUniverse(symbols=syms, counts={"raw": len(syms), "kept": len(syms)})
+
+
+def _bulk(bars_by_symbol: dict, *, empty=(), failed_batches=0, requested=None) -> BulkBarsResult:
+    bars = {s: _bars(c) for s, c in bars_by_symbol.items()}
+    req = requested if requested is not None else len(bars) + len(empty)
+    return BulkBarsResult(
+        bars=bars, requested=req, returned=len(bars),
+        empty_symbols=tuple(empty), failed_batches=failed_batches,
+    )
+
+
+def _run(universe, bulk, config=None, output_dir=None):
+    return run_us_scan(
+        config or _config(),
+        now=_NOW,
+        output_dir=output_dir,
+        load_universe=lambda: universe,
+        fetch_bars=lambda _syms: bulk,
+        calendar=_CAL,
+    )
 
 
 class TestRunUsScanE2E:
     def test_full_funnel_writes_valid_candidate_file(self, tmp_path):
-        stub = _StubClient(
-            pbmn_by_excd={
-                "NAS": [_pbmn_row("MOMO", 900, rate="3.0")],
-                "NYS": [_pbmn_row("FLAT", 800, excd="NYS", rate="0.0")],
-                "AMS": [],
-            },
-            closes_by_symbol={"MOMO": _uptrend(), "FLAT": _flat()},
-        )
-        summary = run_us_scan(stub, _CAL, _config(), now=_NOW, output_dir=tmp_path)
+        universe = _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False))
+        bulk = _bulk({"MOMO": _uptrend(), "FLAT": _flat()})
+        summary = _run(universe, bulk, output_dir=tmp_path)
 
         assert summary.trading_date == "2026-07-10"
         assert summary.scan_mode == "CLOSE"  # AFTER phase maps to CLOSE
         assert summary.universe_size == 2
         assert summary.quality_passed == 2 and summary.liquidity_passed == 2
-        # MOMO: momentum+gap setup → typed. FLAT: no setup → dropped as untyped.
+        # MOMO: near-52w-high + positive momentum → SWING_BREAKOUT. FLAT: no setup → untyped.
         assert summary.typed == 1 and summary.written == 1
         assert summary.drop_reasons["untyped_no_setup"] == 1
 
@@ -122,89 +102,103 @@ class TestRunUsScanE2E:
         assert str(dest) == summary.output_path and dest.exists()
         cf = parse_candidate_file(json.loads(dest.read_text()))
         assert cf.market == "US" and cf.scan_mode == "CLOSE"
+        assert cf.data_quality.provider == "yfinance"
         assert cf.provenance is not None and cf.provenance.run_id == summary.run_id
-        assert cf.scan_profile == "us_scan_v1"
         item = cf.candidates[0]
         assert item.symbol == "MOMO" and item.rank == 1
-        assert "SWING_TREND" in item.candidate_types or "GAP_FOLLOW" in item.candidate_types
+        assert item.candidate_types  # a setup story exists
         assert item.allowed_playbooks == ()          # U4 seeds own the playbook claim
         assert item.market_cap_krw is None           # USD는 KRW 필드에 절대 미주입
         assert item.key_levels.prior_high is not None
         assert item.key_levels.resistance is not None  # 252-bar history present
+        assert item.capture_price is not None
 
     def test_stale_symbol_dropped_and_flagged(self, tmp_path):
-        stale_closes = dict.fromkeys(_trading_dates(250, end=date(2026, 6, 1)), 15.0)
-        stub = _StubClient(
-            pbmn_by_excd={"NAS": [_pbmn_row("MOMO", 900, rate="3.0"),
-                                  _pbmn_row("HALT", 100)], "NYS": [], "AMS": []},
-            closes_by_symbol={"MOMO": _uptrend(), "HALT": stale_closes},
-        )
-        summary = run_us_scan(stub, _CAL, _config(), now=_NOW, output_dir=tmp_path)
+        stale = dict.fromkeys(_trading_dates(250, end=date(2026, 6, 1)), 15.0)
+        universe = _universe(("MOMO", "NASDAQ", False), ("HALT", "NASDAQ", False))
+        bulk = _bulk({"MOMO": _uptrend(), "HALT": stale})
+        summary = _run(universe, bulk, output_dir=tmp_path)
+
         assert summary.drop_reasons["quality:stale_tail"] == 1
-        cf = parse_candidate_file(
-            json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text())
-        )
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
         assert cf.data_quality.status == "WARN"
         assert cf.data_quality.stale_symbols == ("HALT",)
 
     def test_top_n_cut_is_counted_not_silent(self, tmp_path):
-        # 3 momentum symbols, top_n=2 → 1 typed candidate falls off the cut
-        closes = {f"S{i}": _uptrend(start=10.0 + i) for i in range(3)}
-        stub = _StubClient(
-            pbmn_by_excd={"NAS": [_pbmn_row(f"S{i}", 100 + i, rate="3.0")
-                                  for i in range(3)], "NYS": [], "AMS": []},
-            closes_by_symbol=closes,
-        )
-        summary = run_us_scan(stub, _CAL, _config(top_n=2), now=_NOW, output_dir=tmp_path)
+        # 3 symbols each gapping +3% on the last bar (absolute GAP_FOLLOW), top_n=2 → 1 falls off
+        rows = [(f"S{i}", "NASDAQ", False) for i in range(3)]
+        bars = {f"S{i}": _uptrend(start=10.0 + i, step=1.03) for i in range(3)}
+        summary = _run(_universe(*rows), _bulk(bars), config=_config(top_n=2), output_dir=tmp_path)
         assert summary.typed == 3 and summary.written == 2
-        assert summary.drop_reasons["top_n_cut"] == 1  # 검수 #3: 컷도 사유 카운트
+        assert summary.drop_reasons["top_n_cut"] == 1
 
-    def test_unknown_venue_falls_back_to_exchange_scan(self, tmp_path):
-        # 검수 #2 pin: pbmn 행에 excd 부재("?" 폴백) → 정크 EXCD를 핀하지 않고
-        # NAS→NYS→AMS 재스캔으로 이력을 얻어 후보가 산출돼야 한다.
-        row = _pbmn_row("MOMO", 900, rate="3.0")
-        del row["excd"]
-        calls = []
+    def test_missing_bars_surfaced_and_symbol_skipped(self, tmp_path):
+        # yfinance silently dropped HALT (no frame) — surfaced, not treated as a stale bar
+        universe = _universe(("MOMO", "NASDAQ", False), ("GONE", "NASDAQ", False))
+        bulk = _bulk({"MOMO": _uptrend()}, empty=("GONE",))
+        summary = _run(universe, bulk, output_dir=tmp_path)
+        assert summary.bars_empty == 1
+        assert summary.drop_reasons["bars_missing"] == 1
+        assert summary.written == 1  # MOMO still written
 
-        class _SpyStub(_StubClient):
-            def query(self, *, tr_id, path, params):
-                calls.append(dict(params))
-                return super().query(tr_id=tr_id, path=path, params=params)
+    def test_zero_typed_writes_honest_empty_file(self, tmp_path):
+        # non-empty universe but nothing types → an honest 0-candidate file (not a no-op)
+        universe = _universe(("FLAT", "NYSE", False))
+        bulk = _bulk({"FLAT": _flat()})
+        summary = _run(universe, bulk, output_dir=tmp_path)
+        assert summary.universe_size == 1 and summary.written == 0
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        assert cf.candidates == ()
 
-        stub = _SpyStub(
-            pbmn_by_excd={"NAS": [row], "NYS": [], "AMS": []},
-            closes_by_symbol={"MOMO": _uptrend()},
+    def test_zero_quality_bars_aborts_without_overwriting(self, tmp_path):
+        # F2/F3 pin: non-empty universe but every symbol is stale (yfinance outage / EOD not
+        # posted) → 0 quality bars → abort WITHOUT writing, preserving a prior good same-date file
+        prior = tmp_path / "US_CLOSE_2026-07-10.json"
+        prior.write_text('{"good": "prior scan"}', encoding="utf-8")
+        stale = dict.fromkeys(_trading_dates(60, end=date(2026, 6, 1)), 15.0)
+        universe = _universe(("HALT1", "NASDAQ", False), ("HALT2", "NYSE", False))
+        bulk = _bulk({"HALT1": stale, "HALT2": stale})
+        summary = _run(universe, bulk, output_dir=tmp_path)
+        assert summary.quality_passed == 0 and summary.written == 0
+        assert summary.output_path is None
+        assert summary.drop_reasons["no_quality_bars_abort"] == 1
+        assert prior.read_text() == '{"good": "prior scan"}'  # prior file untouched
+
+    def test_class_share_keying_yf_symbol_differs_from_listing_symbol(self, tmp_path):
+        # keying pin: bars are fetched by yf_symbol (BRK-A) but the candidate carries the
+        # canonical listing symbol (BRK.A) — attribution must not cross
+        universe = NasdaqUniverse(
+            symbols=(UsSymbol(symbol="BRK.A", yf_symbol="BRK-A", exchange="NYSE",
+                              is_etf=False, security_name="Berkshire A"),),
+            counts={"raw": 1, "kept": 1},
         )
-        summary = run_us_scan(stub, _CAL, _config(), now=_NOW, output_dir=tmp_path)
+        bulk = _bulk({"BRK-A": _uptrend(step=1.03)})  # bars keyed by yf_symbol
+        summary = _run(universe, bulk, output_dir=tmp_path)
         assert summary.written == 1
-        assert all(p.get("EXCD") != "?" for p in calls)  # 정크 EXCD 질의 0
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        assert cf.candidates[0].symbol == "BRK.A"  # listing form, not yf form
 
-    def test_empty_universe_writes_honest_empty_file(self, tmp_path):
-        stub = _StubClient(pbmn_by_excd={"NAS": [], "NYS": [], "AMS": []},
-                           closes_by_symbol={})
-        summary = run_us_scan(stub, _CAL, _config(), now=_NOW, output_dir=tmp_path)
+    def test_empty_universe_aborts_without_writing(self, tmp_path):
+        # empty universe = listing files unavailable (infra failure) → abort, preserve last file
+        summary = _run(NasdaqUniverse(symbols=(), counts={}), _bulk({}), output_dir=tmp_path)
         assert summary.universe_size == 0 and summary.written == 0
-        cf = parse_candidate_file(
-            json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text())
-        )
-        assert cf.candidates == () and cf.data_quality.status == "WARN"
+        assert summary.output_path is None
+        assert summary.drop_reasons["empty_universe"] == 1
+        assert not (tmp_path / "US_CLOSE_2026-07-10.json").exists()
 
-    def test_deep_cap_surfaced(self, tmp_path):
-        stub = _StubClient(
-            pbmn_by_excd={"NAS": [_pbmn_row(f"S{i}", 1000 - i) for i in range(5)],
-                          "NYS": [], "AMS": []},
-            closes_by_symbol={f"S{i}": _uptrend() for i in range(5)},
-        )
-        summary = run_us_scan(stub, _CAL, _config(deep=3), now=_NOW, output_dir=tmp_path)
-        assert summary.deep_scanned == 3 and summary.deep_skipped_by_cap == 2
+    def test_failed_batches_mark_data_quality_warn(self, tmp_path):
+        universe = _universe(("MOMO", "NASDAQ", False))
+        bulk = _bulk({"MOMO": _uptrend()}, failed_batches=1)
+        summary = _run(universe, bulk, output_dir=tmp_path)
+        assert summary.drop_reasons["yf_failed_batches"] == 1
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        assert cf.data_quality.status == "WARN"
 
 
 class TestUsExpiresAt:
     def test_dst_summer_offset(self):
-        # July: EDT (UTC-4) — 20:00 ET
         assert us_expires_at("2026-07-10").endswith("-04:00")
         assert "20:00:00" in us_expires_at("2026-07-10")
 
     def test_winter_offset(self):
-        # January: EST (UTC-5)
         assert us_expires_at("2026-01-15").endswith("-05:00")

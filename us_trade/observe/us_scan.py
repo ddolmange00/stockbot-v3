@@ -1,36 +1,40 @@
-"""US scan orchestrator v1 — universe → gates → scout → candidate file (U3).
+"""US scan orchestrator — full-universe (NASDAQ files + yfinance bulk) → gates → scout → file (U3b).
 
-One pass, injected dependencies only (client/calendar/clock) — every stage is a pure
-module this file wires, mirroring the KR funnel ROLE (scan_orchestrator) without its
-namespace (layer boundary). Funnel counts are first-class output: every drop has a
-reason and every cap is surfaced (no silent caps).
+전면교체 (2026-07-13, owner "나스닥 전종목 스캔·전면교체"): the KIS ranking top-slice
+(build_us_universe) + per-symbol KIS daily pagination (deep_limit=150) are retired. The universe is
+now EVERY listed common stock (nasdaq_universe, ~thousands) and daily bars arrive in bulk from
+yfinance (yf_bar_provider) — so the rate-limit that capped the deep scan at 150 no longer binds and
+the cross-section percentile is computed over the WHOLE liquid market, not a turnover top-slice.
+This is the US analogue of the KR full-universe scan (all KRX tickers → threshold gate → score).
 
-Look-ahead discipline: daily history is requested UP TO the latest COMPLETED session and
-the quality gate enforces that the newest bar IS that session — a partial today-bar can
-never feed momentum/RVOL math.
+The funnel downstream of the data source is UNCHANGED and reused verbatim (no dualization,
+§7-8③): us_gates (quality look-ahead cut + liquidity) · us_scout (currency-neutral signals +
+cross-sectional demeaned-rank) · us_candidate_writer (candidate.v1 contract). Providers are
+injected (load_universe / fetch_bars) so tests run fully offline. Funnel counts are first-class
+output: every drop has a reason, every silent yfinance drop is surfaced.
+
+Look-ahead discipline: bars are fetched with ~2y history; the quality gate cuts any bar dated after
+the latest COMPLETED US session and requires the newest remaining bar to BE that session, so a
+partial/lagging bar can never feed momentum/RVOL math.
 """
 from __future__ import annotations
 
 import logging
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import DataQuality
-from trade.shared.kis.client import KisReadOnlyClient
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.time_utils import market_trading_date
 
-from us_trade.observe.providers.kis_us_quote_feed import (
-    US_EXCHANGE_CODES,
-    fetch_us_daily_bars_paged,
-)
-from us_trade.observe.us_candidate_writer import (
-    UsCandidateInput,
-    write_us_candidate_file,
-)
+from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsUniverseParams
+from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
+from us_trade.observe.us_candidate_writer import UsCandidateInput, write_us_candidate_file
 from us_trade.observe.us_gates import check_us_bars_quality, check_us_liquidity
 from us_trade.observe.us_market_clock import latest_completed_session, us_phase
 from us_trade.observe.us_scout import (
@@ -38,16 +42,12 @@ from us_trade.observe.us_scout import (
     compute_signals,
     score_cross_section,
 )
-from us_trade.observe.us_universe import UsUniverseParams, build_us_universe
 
 logger = logging.getLogger(__name__)
 
 _MOMENTUM_BARS = 252
-# history request floor: momentum(252) + skip-month margin — 3 BYMD pages (~100 bars each)
-_HISTORY_MIN_BARS = 260
-_HISTORY_MAX_PAGES = 4
-# quality floor: RVOL20 needs 21 completed bars; shorter history is not a data DEFECT,
-# deeper signals simply stay absent-neutral (scout discipline)
+# quality floor: RVOL20 needs 21 completed bars; shorter history is not a DEFECT — deeper
+# signals simply stay absent-neutral (scout discipline).
 _QUALITY_MIN_BARS = 21
 
 _PHASE_TO_SCAN_MODE = {
@@ -62,10 +62,9 @@ _PHASE_TO_SCAN_MODE = {
 class UsScanConfig:
     """Scan knobs (env-sourced by the runner; validated dataclasses downstream)."""
 
-    universe: UsUniverseParams
+    universe: UsUniverseParams = field(default_factory=UsUniverseParams)
     thresholds: UsScoutThresholds = field(default_factory=UsScoutThresholds)
-    deep_limit: int = 150   # symbols given the 3-page history budget (rate-limit conscious)
-    top_n: int = 25         # candidate pass width (wide net — research §1)
+    top_n: int = 25          # candidate pass width (wide net — research §1)
     min_adv_usd: float = 10e6
     min_price_usd: float = 1.0
 
@@ -78,26 +77,37 @@ class UsScanSummary:
     scan_mode: str = ""
     phase: str = ""
     universe_size: int = 0
-    deep_scanned: int = 0
-    deep_skipped_by_cap: int = 0
+    bars_fetched: int = 0
+    bars_empty: int = 0
     quality_passed: int = 0
     liquidity_passed: int = 0
     typed: int = 0
     written: int = 0
     output_path: str | None = None
     run_id: str | None = None
+    universe_counts: dict = field(default_factory=dict)
     drop_reasons: Counter = field(default_factory=Counter)
 
 
+def _gap_pct_from_bars(bars: tuple[DailyBar, ...]) -> float | None:
+    """Last completed session's return % — the EOD analogue of the intraday screener 'rate'
+    (event/continuation axis). None on <2 bars (absent-neutral, never a penalty)."""
+    if len(bars) < 2 or bars[-2].close <= 0:
+        return None
+    return (bars[-1].close / bars[-2].close - 1.0) * 100.0
+
+
 def run_us_scan(
-    client: KisReadOnlyClient,
-    calendar: UsTradingCalendar,
     config: UsScanConfig,
     *,
     now: datetime,
     output_dir: Path,
+    load_universe: Callable[[], NasdaqUniverse],
+    fetch_bars: Callable[[list[str]], BulkBarsResult],
+    calendar: UsTradingCalendar | None = None,
 ) -> UsScanSummary:
-    """One full scan pass. Returns the funnel summary; the candidate file is the artifact."""
+    """One full-universe scan pass. Returns the funnel summary; the candidate file is the artifact."""
+    calendar = calendar or UsTradingCalendar()
     summary = UsScanSummary()
     phase = us_phase(now, calendar)
     summary.phase = str(phase)
@@ -109,67 +119,54 @@ def run_us_scan(
         summary.drop_reasons["no_completed_session_in_window"] += 1
         logger.warning("us_scan aborted: no completed US session in lookback window")
         return summary
-    end_yyyymmdd = latest_completed.strftime("%Y%m%d")
 
-    universe = build_us_universe(client, config.universe)
-    summary.universe_size = len(universe.rows)
-    for excd in universe.truncated_exchanges:
-        summary.drop_reasons[f"universe_truncated:{excd}"] += 1
-    for excd in universe.empty_exchanges:
-        summary.drop_reasons[f"universe_empty:{excd}"] += 1
-    if universe.funds_excluded:
-        summary.drop_reasons["universe_fund_etp"] += universe.funds_excluded
+    universe = load_universe()
+    summary.universe_size = len(universe.symbols)
+    summary.universe_counts = dict(universe.counts)
+    if not universe.symbols:
+        summary.drop_reasons["empty_universe"] += 1
+        logger.warning("us_scan aborted: empty universe (listing files unavailable?)")
+        return summary
 
-    deep_rows = universe.rows[: config.deep_limit]
-    summary.deep_scanned = len(deep_rows)
-    summary.deep_skipped_by_cap = max(0, len(universe.rows) - len(deep_rows))
-    if summary.deep_skipped_by_cap:
-        logger.info(
-            "us_scan deep cap: %d of %d universe rows get history (US_SCAN_DEEP_LIMIT)",
-            len(deep_rows), len(universe.rows),
-        )
+    bulk = fetch_bars([s.yf_symbol for s in universe.symbols])
+    summary.bars_fetched = bulk.returned
+    summary.bars_empty = len(bulk.empty_symbols)
+    if bulk.failed_batches:
+        summary.drop_reasons["yf_failed_batches"] += bulk.failed_batches
+    summary.drop_reasons["bars_missing"] += len(bulk.empty_symbols)
 
     signal_sets = []
     adv_map: dict[str, float] = {}
     meta: dict[str, dict] = {}
     stale_symbols: list[str] = []
-    for row in deep_rows:
-        bars = fetch_us_daily_bars_paged(
-            client,
-            row.symbol,
-            end_yyyymmdd=end_yyyymmdd,
-            min_bars=_HISTORY_MIN_BARS,
-            max_pages=_HISTORY_MAX_PAGES,
-            # a row without a KNOWN venue must fall back to the NAS→NYS→AMS scan, not
-            # pin a junk EXCD (검수 #2: "?" pin은 KIS error → 심볼 통째 드롭이 됐다)
-            excd=row.excd if row.excd in US_EXCHANGE_CODES else None,
-        )
+    for sym in universe.symbols:
+        bars = list(bulk.bars.get(sym.yf_symbol, ()))
+        if not bars:
+            continue
         quality = check_us_bars_quality(
             bars, latest_completed=latest_completed, min_bars=_QUALITY_MIN_BARS
         )
         if not quality.ok:
             summary.drop_reasons[f"quality:{(quality.reason or 'unknown').split(':')[0]}"] += 1
             if quality.reason and quality.reason.startswith("stale_tail"):
-                stale_symbols.append(row.symbol)
+                stale_symbols.append(sym.symbol)
             continue
         summary.quality_passed += 1
         liquidity = check_us_liquidity(
-            quality.bars,
-            min_price_usd=config.min_price_usd,
-            min_adv_usd=config.min_adv_usd,
+            quality.bars, min_price_usd=config.min_price_usd, min_adv_usd=config.min_adv_usd
         )
         if not liquidity.ok:
             summary.drop_reasons[f"liquidity:{(liquidity.reason or 'unknown').split(':')[0]}"] += 1
             continue
         summary.liquidity_passed += 1
-        adv_map[row.symbol] = liquidity.adv20_usd or 0.0
+        adv_map[sym.symbol] = liquidity.adv20_usd or 0.0
         signal_sets.append(
-            compute_signals(row.symbol, quality.bars, gap_pct=row.rate)
+            compute_signals(sym.symbol, quality.bars, gap_pct=_gap_pct_from_bars(quality.bars))
         )
         last_bar = quality.bars[-1]
-        meta[row.symbol] = {
-            "capture_price": row.last,
-            "capture_volume": int(row.tvol),
+        meta[sym.symbol] = {
+            "capture_price": last_bar.close,
+            "capture_volume": int(last_bar.volume),
             "prior_high": last_bar.high,
             "prior_low": last_bar.low,
             "resistance_52w": (
@@ -179,18 +176,30 @@ def run_us_scan(
             ),
         }
 
+    # ZERO quality bars on a NON-EMPTY universe = a data-source failure (yfinance outage, or
+    # the EOD daily bar not yet posted so every symbol reduces to stale_tail), NOT a real "no
+    # setups today" — a live market always has liquid, fresh names. Writing an honest-empty file
+    # here would os.replace over an earlier GOOD same-date scan, destroying it. Abort, preserve.
+    if summary.quality_passed == 0:
+        summary.drop_reasons["no_quality_bars_abort"] += 1
+        logger.warning(
+            "us_scan aborted: 0 quality bars on a %d-symbol universe (data outage / EOD not posted) "
+            "— preserving any prior candidate file", summary.universe_size,
+        )
+        return summary
+
     results = score_cross_section(signal_sets, adv_map, thresholds=config.thresholds)
     typed = [r for r in results if r.candidate_types]
     summary.typed = len(typed)
     summary.drop_reasons["untyped_no_setup"] += len(results) - len(typed)
     typed.sort(key=lambda r: (-r.context_score, r.symbol))
     selected = typed[: config.top_n]
-    if len(typed) > len(selected):  # 검수 #3: top_n 컷도 사유 카운트(관측 대칭)
+    if len(typed) > len(selected):
         summary.drop_reasons["top_n_cut"] += len(typed) - len(selected)
 
-    status = "WARN" if (universe.truncated_exchanges or universe.empty_exchanges or stale_symbols) else "OK"
+    status = "WARN" if (bulk.failed_batches or stale_symbols) else "OK"
     data_quality = DataQuality(
-        status=status, provider="kis_us", stale_symbols=tuple(stale_symbols)
+        status=status, provider="yfinance", stale_symbols=tuple(stale_symbols)
     )
     inputs = [
         UsCandidateInput(
@@ -214,8 +223,8 @@ def run_us_scan(
     summary.output_path = str(dest)
     summary.run_id = run_id
     logger.info(
-        "us_scan done: universe=%d deep=%d quality=%d liquidity=%d typed=%d written=%d -> %s",
-        summary.universe_size, summary.deep_scanned, summary.quality_passed,
+        "us_scan done: universe=%d bars=%d quality=%d liquidity=%d typed=%d written=%d -> %s",
+        summary.universe_size, summary.bars_fetched, summary.quality_passed,
         summary.liquidity_passed, summary.typed, summary.written, dest.name,
     )
     return summary

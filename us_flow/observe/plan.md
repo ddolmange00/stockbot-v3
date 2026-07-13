@@ -175,3 +175,59 @@ git diff --stat HEAD -- trade/   # = 빈 출력(KR 커널·코어 무접촉 증�
 
 - 완료 = 목표 결과 1~7 + quant-reviewer 검수 + README(완료 설명) 갱신 + research §6 열린 항목
   전부 소유 트랙 지정(P-U3-1/2 평일 스모크·P-U3-3 스키마 확장 결정·P-U3-4 U4).
+
+---
+
+# U3b 구현 계약 — 전-유니버스 전면교체 (NASDAQ 상장파일 + yfinance 벌크)
+
+> 2026-07-13 (owner "나스닥 전종목 스캔·전면교체"). 근거 = 라이브 probe 실측(nasdaqlisted 5562·
+> otherlisted 7461·yfinance 1.4.0 벌크 40ms/종목·배치200=8s) + 내부/외부 이중트랙 자료조사. §7-9②
+> 전면교체(구 KIS 스캔경로 은퇴)·§7-8③ 펀넬 무변경 재사용(데이터소스만 교체·이원화 0).
+
+## 무엇을 왜 바꿨나 (상위 문제 §3-K)
+
+owner 예시 "나스닥 전종목 스캔"이 대표하는 클래스 = **미장 스캔 유니버스가 브로커 rate-limit에
+종속돼 좁다**. 인스턴스 2개(둘 다 병목): ①유니버스 소스 = KIS 거래대금순위 100행/거래소 캡
+→ NASDAQ 상장파일 전종목(~8000). ②딥스캔 바 = per-symbol KIS 일봉(deep_limit=150) → yfinance
+벌크(콜=배치수, rate-limit 무관). 부수효과: cross-section percentile이 상위150 → **전 시장
+횡단면**(신호 품질 도약) + 상장파일의 하드 ETF/Test Issue 플래그가 ename 휴리스틱(P-U3-5) 대체.
+
+## 파일 (신설 2 + 변경 2 + 테스트 3 + 은퇴 3)
+
+| 파일 | 내용 |
+|---|---|
+| `us_trade/observe/providers/nasdaq_universe.py` | 신설 — nasdaqlisted+otherlisted 다운로드(same-day 캐시)·파싱(footer 절단·Test/ETF/특수심볼 필터·`.→-` 정규화)·거래소 매핑·dedupe·counts 표면화 |
+| `us_trade/observe/providers/yf_bar_provider.py` | 신설 — 배치 `yf.download`(auto_adjust·group_by=ticker) → DailyBar 어댑터(YYYYMMDD·오름차순·NaN/≤0 drop)·재시도·silent-drop 표면화·download 주입(테스트 offline) |
+| `us_trade/observe/us_scan.py` | **전면교체** — `run_us_scan` DI(load_universe/fetch_bars)·펀넬 재사용·deep_limit 제거·gap_pct=바에서 계산 |
+| `us_trade/infra/us_scan_runner.py` | 배선 — nasdaq_universe + yf_bar_provider(KIS 클라이언트 미사용, env는 knobs·TraderEnvGuard 유지) |
+| tests | `test_nasdaq_universe.py`·`test_yf_bar_provider.py`·`test_us_scan.py`(재작성·DI stub) |
+| 은퇴 | `us_universe.py`(build_us_universe) + `test_us_universe.py` 삭제 · `fetch_us_daily_bars_paged`+`_resolve_excd`(kis_us_quote_feed.py) + paged 테스트 제거 |
+
+## env 파라미터 (기본값 = 출처 있는 prior)
+
+- `US_SCAN_MIN_PRICE_USD=1.0` · `US_SCAN_MIN_ADV_USD=10e6`(20일 평균 dollar-vol 유동성 하한 = 유일한
+  실질 컷) · `US_SCAN_TOP_N=25` · `US_SCAN_EXCLUDE_ETF=true`(하드 ETF 플래그) ·
+  `US_SCAN_YF_PERIOD=2y`(≥252봉) · `US_SCAN_YF_BATCH=200`(probe 실측 ~8s/200).
+- 제거된 knob: MIN_MARKET_CAP_USD·MIN_TURNOVER_USD·UNIVERSE_TARGET·DEEP_LIMIT·EXCLUDE_FUNDS
+  (KIS 랭킹/서버필터/캡 전용 — 은퇴).
+
+## 경계 (건드리지 않는 것)
+
+KR 커널·코어 9계층(trade/) diff 0(git diff 증명) · us_trade는 trade.shared만 소비 · order-path/KIS
+시세 provider primitive(fetch_us_quote/daily/minute) 무변경 · 실 네트워크 호출은 러너/probe만
+(테스트 stub) · 실행 중 shadow 무간섭(검증은 scratch 출력).
+
+## 잔여 위험 + 귀속 트랙 (공지-only 아님 — feedback-risk-residual-plan)
+
+- **R-U3b-1 심볼 정규화 잔여 커버리지**: `_classify_symbol` 휴리스틱(우선주 `$`·워런트/유닛/권리 dot-suffix
+  제외·class share `.→-`)은 완전하지 않음(rare `.A`≠class 오분류·nasdaqlisted 5자리 우선주 미탐). → 해소 =
+  `dropped_special`/`bars_missing` 카운트 관측 + 평일 첫 스캔 오분류 표본 검토. 귀속 = 이 plan §U3b 관측.
+- **R-U3b-2 yfinance 신뢰성(비공식 스크레이퍼)**: 429/부분실패/데이터 지연 = shadow 무해(실자본 아님)이나
+  스캔 공백 가능. → 해소 = failed_batches/bars_empty 표면화 + `data_quality.status=WARN` + (평일 관측 후
+  필요 시) KIS 폴백 또는 curl_cffi 설치 결정. 귀속 = 이 plan §U3b + owner 평일 관측.
+- **R-U3b-3 partial today-bar**: yfinance 장중 조회 시 당일 미완료봉 포함 가능 — gate의 look-ahead 컷이
+  차단(latest_completed 이후 drop + freshness 강제)하나 야간(pre-market) 스캔이라 실무상 미발생. → 해소 =
+  gate 계약(check_us_bars_quality) + 평일 스모크. 귀속 = P-U3-1 평일 스모크.
+- **R-U3b-4 라이브 shadow 커토버**: 러너는 다음 스캔 호출부터 전-유니버스 사용 — 실 shadow 커토버는 owner
+  게이트(저녁 스캔 재호출). 귀속 = owner 액션(STATUS).
+- 정직: `self-reviewed, no cross-model`(scanner-side·측정 측 — Grok은 order-path/점화 예약).

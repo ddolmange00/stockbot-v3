@@ -1,22 +1,21 @@
-"""US scan runner v1 — manual one-shot CLI for the U3 scanner (read-only, no order path).
+"""US scan runner — manual one-shot CLI for the full-universe scanner (read-only, no order path).
 
 Usage:
     .venv/bin/python -m us_trade.infra.us_scan_runner [--dry-run]
 
-Env resolution mirrors the KR trade process (env/trade.env, fallback env/trader.paper.env)
-+ ``TraderEnvGuard`` — the US feed rides the SAME appkey as domestic (probe ③). The client
-is account-less read-only (``KisQuoteOnlyConfig`` — no order capability by construction).
+전면교체 (U3b): the scan no longer touches KIS — the universe is the NASDAQ Symbol Directory files
+and daily bars come from yfinance in bulk (no per-symbol rate limit, no account key). env is still
+loaded (US_SCAN_* knobs + data root) and TraderEnvGuard still asserts a sane, order-disabled posture
+as defense-in-depth, but no KIS client is built for the scan.
 
-All scan knobs are env-tunable with sourced defaults (us_flow/observe/plan.md U3 §파라미터):
-  US_SCAN_MIN_PRICE_USD      default 1.0    (NYSE/Nasdaq $1 continued-listing rule)
-  US_SCAN_MIN_MARKET_CAP_USD default 3e8    (V2 penny cut, measured operating value)
-  US_SCAN_MIN_TURNOVER_USD   default 1e7    (liquidity floor — operating knob, shadow-tuned)
-  US_SCAN_MIN_ADV_USD        default 1e7    (local 20d average re-check of the same floor)
-  US_SCAN_UNIVERSE_TARGET    default 500
-  US_SCAN_DEEP_LIMIT         default 150    (history budget: ~3 calls/symbol at 20/s)
-  US_SCAN_TOP_N              default 25     (candidate pass width — wide net)
-  US_SCAN_EXCLUDE_FUNDS      default true   (fund/ETP heuristic — 개별주 셋업 시스템)
-Scheduling (launchd com.stockbot.us.*) is a later slice — U3 is manual/cron-invocable.
+Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
+  US_SCAN_MIN_PRICE_USD  default 1.0    (NYSE/Nasdaq $1 continued-listing rule)
+  US_SCAN_MIN_ADV_USD    default 1e7    (20d average dollar-volume liquidity floor — the durable cut)
+  US_SCAN_TOP_N          default 25     (candidate pass width — wide net)
+  US_SCAN_EXCLUDE_ETF    default true   (개별주 셋업 시스템 — hard ETF flag from the listing files)
+  US_SCAN_YF_PERIOD      default 2y     (history depth — >=252 sessions for 12-1 momentum)
+  US_SCAN_YF_BATCH       default 200    (yfinance tickers per download call — probe-measured ~8s/200)
+Scheduling (launchd com.stockbot.us.*) is a later slice — this is manual/cron-invocable.
 """
 from __future__ import annotations
 
@@ -28,11 +27,15 @@ from pathlib import Path
 
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from trade.shared.utils.time_utils import market_trading_date
 
-from us_trade.observe.providers.kis_us_quote_feed import build_us_quote_client
+from us_trade.observe.providers.nasdaq_universe import (
+    UsUniverseParams,
+    load_nasdaq_universe,
+)
+from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
 from us_trade.observe.us_scout import UsScoutThresholds
-from us_trade.observe.us_universe import UsUniverseParams
 from us_trade.paths import US_DATA_OBSERVE_DIR
 
 logger = logging.getLogger(__name__)
@@ -52,19 +55,19 @@ def env_int(settings: Settings, key: str, default: int) -> int:
     return int(env_float(settings, key, float(default)))
 
 
+def env_bool(settings: Settings, key: str, default: bool) -> bool:
+    raw = settings.get(key)
+    if raw is None or str(raw).strip() == "":
+        return default
+    return str(raw).strip().lower() != "false"
+
+
 def build_config(settings: Settings) -> UsScanConfig:
     return UsScanConfig(
         universe=UsUniverseParams(
-            min_price_usd=env_float(settings, "US_SCAN_MIN_PRICE_USD", 1.0),
-            min_market_cap_usd=env_float(settings, "US_SCAN_MIN_MARKET_CAP_USD", 300e6),
-            min_turnover_usd=env_float(settings, "US_SCAN_MIN_TURNOVER_USD", 10e6),
-            target_size=env_int(settings, "US_SCAN_UNIVERSE_TARGET", 500),
-            exclude_funds=str(
-                settings.get("US_SCAN_EXCLUDE_FUNDS") or "true"
-            ).strip().lower() != "false",
+            exclude_etf=env_bool(settings, "US_SCAN_EXCLUDE_ETF", True),
         ),
         thresholds=UsScoutThresholds(),
-        deep_limit=env_int(settings, "US_SCAN_DEEP_LIMIT", 150),
         top_n=env_int(settings, "US_SCAN_TOP_N", 25),
         min_adv_usd=env_float(settings, "US_SCAN_MIN_ADV_USD", 10e6),
         min_price_usd=env_float(settings, "US_SCAN_MIN_PRICE_USD", 1.0),
@@ -86,24 +89,45 @@ def main(argv: list[str] | None = None) -> int:
     settings = load_env(resolve_env_file())
     TraderEnvGuard.check(settings)
     config = build_config(settings)
-    client = build_us_quote_client(settings)
     calendar = UsTradingCalendar()
+    now = datetime.now(tz=UTC)
+
     observe_root = Path(settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR)
     output_dir = observe_root / "candidates"
+    universe_cache = observe_root / "universe"
+    today_yyyymmdd = market_trading_date("US", now).replace("-", "")
+
+    yf_period = str(settings.get("US_SCAN_YF_PERIOD") or "2y").strip()
+    yf_batch = env_int(settings, "US_SCAN_YF_BATCH", 200)
+
+    def load_universe():
+        return load_nasdaq_universe(
+            config.universe, cache_dir=universe_cache, today_yyyymmdd=today_yyyymmdd
+        )
+
+    def fetch_bars(yf_symbols):
+        return fetch_yf_daily_bars_bulk(yf_symbols, period=yf_period, batch_size=yf_batch)
 
     if dry_run:
-        print(f"[us-scan] dry-run: config={config} output_dir={output_dir}")
+        print(f"[us-scan] dry-run: config={config} period={yf_period} batch={yf_batch} output_dir={output_dir}")
         return 0
 
     summary = run_us_scan(
-        client, calendar, config, now=datetime.now(tz=UTC), output_dir=output_dir
+        config,
+        now=now,
+        output_dir=output_dir,
+        load_universe=load_universe,
+        fetch_bars=fetch_bars,
+        calendar=calendar,
     )
     print(
         f"[us-scan] {summary.trading_date} phase={summary.phase} mode={summary.scan_mode} "
-        f"universe={summary.universe_size} deep={summary.deep_scanned} "
+        f"universe={summary.universe_size} bars={summary.bars_fetched} empty={summary.bars_empty} "
         f"quality={summary.quality_passed} liquidity={summary.liquidity_passed} "
         f"typed={summary.typed} written={summary.written} run_id={summary.run_id}"
     )
+    if summary.universe_counts:
+        print(f"  universe {summary.universe_counts}")
     if summary.drop_reasons:
         for reason, count in summary.drop_reasons.most_common():
             print(f"  drop {reason}: {count}")
