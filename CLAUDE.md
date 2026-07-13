@@ -136,7 +136,13 @@ None=inert 유지)·bulk warmup 은 out-of-band. **위험 유계화 완료**(fai
 (KRX 264봉 백필→LABEL 활성·KIS ~100봉 inert 해소). **code-reviewer 적대검수**: #4 라이브 order-path 누출 CLEAN·fail-soft CLEAN·look-ahead
 CLEAN. **★S2 CONFIRMED 수정**: build_regime_bar_source 가 오늘(td) 캐시하던 오염(None=2주내 stale-inert/partial=settled 오인 MA왜곡)을
 "완료봉(<td)만 백필"로 원천차단(회귀테스트 2). 라이브 order_loop 무접촉(shadow-only·실발주 없음)·fail-soft(키/warmup 부재→KIS/inert).
-**세션 구현 11슬라이스: I1·I3a·I5·I2·I4a~I4b-2c 완결.** DART 자동라이브(owner 키)·regime shadow 활성(warmup CLI 실행 시).
+**세션 구현 11슬라이스: I1·I3a·I5·I2·I4a~I4b-2c 완결.**
+**★키 소스 오귀속 §3-K 클래스 정정 + 라이브 데이터 실검증(2026-07-14·owner 지적 "왜 discord env? trade관련")**: 근본원인=모든 tooling
+(warmup·probe·docstring)이 KRX/DART 키를 discord 표면 env 에서 찾았으나, **런타임(observe/scan_runner)은 trade 러너 env**(restart_bot.sh:44
+trade_runner=TRADE_ENV) 를 로드 → owner 가 두 키를 trade.env 에 올바로 넣었는데 tooling 만 엉뚱한 파일. 3 인스턴스 전수정: warmup(`5a2df2e`)·
+DART docstring+probe(`8b09271`). **실검증**: ①regime warmup 실행 → KOSPI/KOSDAQ 각 **268 완료봉·regime LABEL 활성**(state=sideways·span
+2025-06-09~2026-07-10·오늘 제외 S2 정상) → **regime shadow 실활성**(다음 러너 기동부터 소비) ②DART probe status 000·corpCode 3977·
+list.json **66건 실공시**(자기주식처분·대량보유) = **DART 라이브 실작동 확인**. 두 데이터 원 모두 owner 키로 실가동 개통.
 **다음(잔여 대부분 gated/deferred)**: ①라이브 order_loop regime 패리티=calendar+실거래 활성화 시 safety-auditor(gated) ②I3b sector 필드=
 deferred consumer(원칙D 주의·dashboard/breadth/portfolio 미구축) ③I6 exit-forecast keystone=S1/S2 EV 측정 gated(시간) ④코어 manage M2-M4=
 S1 표본 시간-gated. **unblocked 저-중가치**: I3b(sector 필드·판단 필요) or 추가 lever 특성화. red line 불변·env 훅차단(owner). Grok=라이브 점화 직전.
