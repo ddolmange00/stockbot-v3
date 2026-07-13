@@ -92,6 +92,9 @@ class _StubIndicators:
     def get_atr(self, symbol: str) -> float | None:
         return self._atr
 
+    def get_rsi(self, symbol: str) -> float | None:
+        return None
+
 
 def _settings(tmp_path) -> object:
     from trade.shared.utils.env_loader import Settings

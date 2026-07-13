@@ -256,6 +256,10 @@ class PositionManager:
         # 상호작용(보수 방향·의도): high_water 는 max 유지(add 로 리셋 X) → giveback 분모(high-new_avg)가
         # new_avg 상승으로 축소돼 giveback 이 더 민감해진다(이익보호 강화 = 보수). pyramid_max_adds==0 이면
         # 이 블록은 조건 ③ 이 항상 거짓이라 완전 무발화(기능 off).
+        # NB(2026-07-13 대량표본 백테스트): 다요인 forecast 를 **소프트 청산**으로 쓰는 것은 KR 롱에서
+        # baseline 대비 -0.062R 열위(승자 잘림·평균회귀 역edge, 2571 trades·persist/mfe/thr 스윕 전패)라
+        # **폐기**. 다요인 엔진(exit_forecast.py)은 청산이 아니라 **불타기(피라미드) conviction 게이트**로
+        # 재타깃한다(승자 트레일 +0.027R·불타기 +0.087R = 실측 우위). 관리 청산은 하드 브랜치 + time-stop 유지.
         add_result = self._maybe_pyramid(position, price, new_high, r, p)
         if add_result is not None:
             return add_result

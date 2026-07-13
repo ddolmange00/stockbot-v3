@@ -2528,7 +2528,8 @@ class ShadowBook:
         self.consider_manage_key(key, snapshot, now=now)
 
     def consider_manage_key(
-        self, key: str, snapshot: PriceSnapshot, *, now: datetime
+        self, key: str, snapshot: PriceSnapshot, *, now: datetime,
+        rvol: float | None = None, rsi: float | None = None, regime_state: str | None = None,
     ) -> None:
         """한 반사실 포지션(복합키)을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage
         사용. ``key`` = positions 복합키(③-b 순회 축 — 공존 setup 각각 독립 관리·스톱 발화).
@@ -2560,10 +2561,15 @@ class ShadowBook:
         if snapshot.has_finite_price():
             sp.seen_trading_dates.add(market_trading_date("KR", now))
             bars_held = len(sp.seen_trading_dates) - 1
+        # exit-forecast 축(caller-computed·decider 는 소비만·feed/IO 무접촉 red-line). vwap/day_high/day_low
+        # 는 이 snapshot 에서 직접, rvol/rsi/regime_state 는 caller(observe_loop)가 주입. 전부 None 가능
+        # (축 부재 → forecast 중립·byte-inert 폴백).
         result = self._manager.manage(
             pos,
             ManageContext(
-                last_price=price, data_ok=snapshot.has_finite_price(), bars_held=bars_held
+                last_price=price, data_ok=snapshot.has_finite_price(), bars_held=bars_held,
+                rvol=rvol, rsi=rsi, regime_state=regime_state,
+                vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
             ),
         )
         ts = now.isoformat()

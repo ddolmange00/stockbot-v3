@@ -377,6 +377,21 @@ class ManageContext:
     # None = 미배선(live 경로) → compute_time_stop 이 REASON_NO_HOLDING_DATA 로 HOLD(절대 유령 청산
     # 안 함, time_stop.py None-계약). manage() 는 mfe_r 을 Position(high_water/entry/R)에서 자체 산출.
     bars_held: int | None = None
+    # ── 다요인 exit-forecast 축 입력(flow_V2/manage/plan.md §4) ────────────────────────────────
+    # 순수 decider 의 결정면을 얇은 price/data_ok/bars_held 에서 4 무상관 축으로 넓히는 caller-computed
+    # 입력. **red line 보존**: decider 는 이 값들을 소비만 할 뿐 절대 fetch 하지 않는다(feed/IO 무접촉) —
+    # caller(shadow consider_manage_key · live _manage_position)가 이미 손에 쥔 값을 넘긴다. 전부 None
+    # 기본값 = 축 부재 → exit_forecast 가 그 축을 중립(0 기여)으로 처리 → forecast 미배선 경로/구 호출부/
+    # 테스트에서 기존 거동 byte-identical. None-계약은 bars_held(위)와 동형(honest degradation·유령 신호 0).
+    rvol: float | None = None          # ③거래량: 당일 상대거래량(get_rvol). None=미조달
+    rsi: float | None = None           # ②모멘텀: Wilder RSI(완료봉 piggyback·[0,100]). None=바 부족/미조달
+    vwap: float | None = None          # ①구조: 당일 VWAP(snapshot.vwap). None=미조달
+    day_high: float | None = None      # ①구조: 당일 고가(snapshot.day_high). None=미조달
+    day_low: float | None = None       # ①구조: 당일 저가(snapshot.day_low). None=미조달
+    # ④레짐 축: KospiRegimeState value("bull"/"sideways"/"bear"). None=미분류(264봉 미충족/미배선) →
+    # regime 가산 bias 0(중립) 로 graceful degrade(레짐 warmup 을 기다리지 않고 forecast 작동). 레짐은
+    # **가산 bias**(승수 아님) — 부호 forecast 에 곱은 비대칭 오류라 교정(exit_forecast.py `_regime_bias`).
+    regime_state: str | None = None
 
 
 @dataclass(frozen=True)

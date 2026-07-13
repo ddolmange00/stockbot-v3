@@ -967,6 +967,7 @@ def observe_once(
                 news_monitor=obs.news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·fail-soft)
                 setup_evals=setup_evals,  # ③-b: 후보당 2차 setup(공존 진입 축·shadow-only)
                 fire_gate=_fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
+                regime_state=kospi_state,  # exit-forecast ④레짐 축(pass-level KOSPI·None=미분류 graceful)
             )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
             log.warning("shadow_step_failed", extra={"error": repr(exc)})
@@ -1028,6 +1029,7 @@ def _run_shadow_step(
     news_monitor: NewsDisclosureMonitor | None = None,
     setup_evals: dict[str, list[tuple[str, EntryEvalRow]]] | None = None,
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
+    regime_state: str | None = None,
 ) -> None:
     """One counterfactual-shadow tick: manage held shadow positions, then open new would_trigger ones.
 
@@ -1103,10 +1105,20 @@ def _run_shadow_step(
 
     def _manage_then_anticipatory(key: str, snap: PriceSnapshot) -> None:
         sym = _symbol_of_key(key)
-        shadow_book.consider_manage_key(key, snap, now=now)
-        # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
-        # rvol = 라이브 producer(보유 심볼은 후보 아닐 수 있어 직접 조회). key not in positions 면 청산됨 → no-op.
+        # exit-forecast 축(rvol/rsi)을 manage 前 산출해 decider 에 주입. rvol 은 원래 anticipatory 用으로만
+        # manage 後 계산했으나(같은 get_rvol 1콜) 순서만 앞당김 = 추가 API 0. rsi = _Baseline piggyback
+        # (get_rvol 이 이미 build 한 same baseline·추가 fetch 0). regime_state 는 pass-level(closure 캡처·
+        # KOSPI 폴백·board 라우팅은 v2). None 가능.
+        # safety-auditor F1: 라이브(_manage_position)는 forecast OFF 시 feed 접근을 enabled 게이트 뒤로
+        # 두지만(보호 SELL latency), shadow 는 게이트하지 않는다 — counterfactual 이라 보호경로 latency 가
+        # 무의미하고, rvol 은 아래 anticipatory 가 어차피 매틱 계산하며 rsi 는 그 baseline free piggyback.
         rvol = indicators.get_rvol(sym, today_volume=snap.volume) if indicators is not None else None
+        rsi = indicators.get_rsi(sym) if indicators is not None else None
+        shadow_book.consider_manage_key(
+            key, snap, now=now, rvol=rvol, rsi=rsi, regime_state=regime_state,
+        )
+        # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
+        # key not in positions 면 청산됨 → no-op.
         shadow_book.consider_anticipatory_key(key, snap, rvol, now=now)
         # S0D M-6: 스톱/선제손절이 안 건드린 보유분에 악재 공시 즉시청산 판정. monitor 가 심볼당
         # NEWS_CHECK_INTERVAL_SEC 간격으로만 DART 폴(미도래/실패 → None = no_data, 발화 없음·fail-soft).

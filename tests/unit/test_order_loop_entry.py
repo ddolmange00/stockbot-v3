@@ -74,6 +74,9 @@ class _StubIndicators:
     def get_atr(self, symbol: str) -> float | None:
         return self._atr
 
+    def get_rsi(self, symbol: str) -> float | None:
+        return None
+
 
 def _price_body(price: float, vwap: float | None = None, *, vi_code: str = "N",
                 acml_vol: str = "1000000") -> dict:

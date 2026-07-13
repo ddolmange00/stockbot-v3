@@ -168,12 +168,13 @@ anti-martingale(≤0.5× 직전 leg)·합산 stop ≤1R 로 clamp([stop_manager.
 
 | # | 슬라이스 | 재사용/신규 | 상태 |
 |---|---|---|---|
-| M-U0 | `scenario_stop` max-거리 캡 (루트 결함·독립) | `_finish_plan` 확장 | [ ] |
-| M-U1 | 구조 축 — snapshot vwap/day_high/low 소비 + 종가vs structure_lo | 무료 입력 배선 | [ ] |
-| M-U2 | 모멘텀 축 — `get_rsi` 를 IndicatorFeed 에 추가(캐시 bars piggyback) | wilder_rsi 재사용 | [ ] |
-| M-U3 | 거래량 축 — RVOL(있음)+dryup 파생 | 캐시 bars 파생 | [ ] |
-| M-U4 | 레짐 승수 — kospi_regime 를 manage 로 라우팅(+regime 바 부족 fix) | 이미 계산·전달만 | [ ] |
-| M-U5 | **exit-forecast 결합기**(4축 hand-crafted 가중·롱온리 floor·행동 매핑) | manage 전용 신설 | [ ] |
+| M-U0 | ~~`scenario_stop` max-거리 캡~~ **재귀속(제외)** — −43%는 tier-ATR 폴백 산물이고 `risk_engine._chk_stop_width`(3%/8%)가 이미 REJECT(shadow P0-4 미러). manage clamp 중복=REJECT 게이트 충돌 → 진짜 해결은 strategy 층 진입TF 스탑(`../strategy/plan_stop_placement.md`) | — | [—] |
+| M-U-ctx | **ManageContext 4축 확장**(rvol/rsi/vwap/day_high/day_low/regime_state·default None=byte-inert) — 순수 decider 경계 보존(caller-computed) | models.py | [x] |
+| M-U1 | 구조 축 — snapshot vwap/day_high/low 소비 + 종가vs structure_lo | exit_forecast `_structure_axis`·caller 배선 | [x] |
+| M-U2 | 모멘텀 축 — RSI(exit_forecast `_momentum_axis`)·`_Baseline` piggyback + caller | wilder_rsi 재사용 | [x] |
+| M-U3 | 거래량 축 — RVOL dryup(soft)/surge(exit_forecast `_volume_axis`)·caller 배선 | 캐시 bars 파생 | [x] |
+| M-U4 | 레짐 축 — **가산 bias**·None→0 graceful degrade·caller threading(KOSPI·board v2) | exit_forecast `_regime_bias` | [x] |
+| M-U5 | **exit-forecast 결합기** 순수모듈+17테스트+**decider wire-in**(default OFF·replay 검증·precedence 6테스트) | `trade/manage/exit_forecast.py` | [x]† |
 | M-U6 | thesis-invalidation 채널(anticipatory·close-confirm·time 재사용을 forecast 로 통합) | 재사용 통합 | [ ] |
 | M-U7 | 2차진입 = forecast 게이트 + VOLUME_GONE reap 을 forecast-기반으로 | 기존 트리거 수정 | [ ] |
 | M-U8 | structure_lo 보유 중 raise-only(확정 higher-low) | raise_only 재사용 | [ ] |
@@ -191,6 +192,56 @@ anti-martingale(≤0.5× 직전 leg)·합산 stop ≤1R 로 clamp([stop_manager.
 - **anti-martingale** — add ≤ 0.5× 직전 leg.
 - **손실 red 충동 add 금지** — 계획 사다리·free-roll·exit-forecast 게이트만.
 - **kill_switch · 발주 3중 게이트 · 순수 decider(shadow-우선)** — 무접촉.
+
+## 10. lead 재판단 + 구현 로그 (2026-07-13 세션2 — owner "괜찮아 보여도 다시 판단·갈아엎어")
+
+researcher 로 plan 의 load-bearing 주장 6개를 file:line 재검증 → **설계 방향 SOUND 확정**(ManageContext
+가 문자 그대로 last_price/data_ok/bars_held 3필드뿐 = 결정면 얇음 실증). **plan 교정 3건:**
+1. **순수 decider 경계 잠금** — 4축은 `ManageContext` caller-computed 필드로(feed/IO 무접촉 red-line). 두
+   caller 가 이미 3.5/4축 손에 쥠(구조 snapshot·structure_lo·RVOL[순서만 앞당김]). RSI=`_Baseline` closes-
+   retain(신규 API 0)·레짐=param threading.
+2. **M-U0 제외·재귀속**(위 §7 표) — −43%는 `_chk_stop_width` 가 이미 REJECT. manage clamp 중복 금지.
+3. **레짐 = 곱→가산 bias**(exit_forecast docstring) — 부호 forecast 에 곱은 비대칭 오류. + **min_axes≥2**
+   게이트로 단일-축 knife-edge 구조 차단(owner 문제의식 원천 해결).
+
+**구현(byte-inert·검증 10372 passed·ruff clean):** `trade/manage/exit_forecast.py`(순수 4축 결합기·
+17 단위테스트 — 흔들기 생존/dead-money/healthy-add/레짐 비대칭/None degrade/min_axes/부재축 중립) +
+ManageContext 6축 필드. **표식**: `[x]`=완료 · `[x]*`=축 로직은 결합기에 구현·caller 입력배선 대기 ·
+`[~]`=부분. **미배선 = decider wire-in(soft-exit + pyramid add-gate) + caller 축 populate + replay sim
+7건 재현이 다음 단위**(order_loop 인접 → safety-auditor 동반·§6 오프라인 선행).
+
+### 세션3 (2026-07-13) — 배선 + replay 검증 + decider wire-in (owner "caller 배선+replay+wire-in" 선택)
+
+**caller 배선 완료(byte-inert·10372 passed)**: shadow(consider_manage_key + observe_loop _manage_then_
+anticipatory rvol 앞당김·rsi·regime threading) · live(order_loop _manage_position) 양 경로 4축 populate ·
+RSI `_Baseline` piggyback(추가 fetch 0) · IndicatorFeed Protocol + 8 stub get_rsi 일괄(§3-K).
+
+**replay sim(오프라인·pykrx 일봉·§6 게이트 PASS)**: 7건 forecast 궤적 — ✅승자(111710/013580) never
+EXIT·초반 ADD·보존 ✅dead-money(035890/006340) **day+2(07-08) EXIT = 07-13 time_stop 보다 5일 조기 청산
+손실 축소** ✅007610/045100 day+2~4 EXIT≈breakeven(표류 −0.2R 보다 나음) ⚠️119850 미구제(강세신호 실재·
+악화 안 함). ADD-lean 일부 진입일 관측되나 하드 피라미드 게이트(MFE≥1R)가 non-mover 실발화 차단.
+**정직 한계**: 일봉 fidelity(vwap≈typical price·last=종가)·structure_lo≈initial_stop 프록시·7표본 —
+fitting 아닌 sanity check. sim=scratchpad(비영속·1회 검증).
+
+**decider wire-in 완료(default OFF·10378 passed·ruff clean)**: position_manager `_maybe_pyramid` 直前
+소프트 청산 브랜치(`p.exit_forecast_enabled ∧ lean==EXIT → FULL_EXIT reason="forecast_exit"`) — 피라미드
+先(청산 시 add 금지)·time-stop 先. **기본 OFF=byte-inert**(order-path 정책급 → safety-auditor + owner
+shadow 플립 게이트). precedence 테스트 6종(하드 stop/TP1 선점·min_axes 무해·time-stop 선점).
+
+**safety-auditor 적대검수(order-path 인접) — verdict `apply now`·`self-reviewed, no cross-model`**:
+S0/S1/S2=0·결정론버그 0. 안전 불변식(raise-only·1R·anti-martingale·kill_switch·3중게이트) 무접촉 실증·
+precedence 정확·default OFF byte-inert·순수 decider·look-ahead 0 전부 PASS. **S3 3건 즉시 수정**:
+①**F1**(핵심) live `_manage_position` 이 forecast OFF 여도 feed 3콜 무조건 호출 → 보호 stop 前 KIS
+fetch(boot-rehydrate 심볼 ~1.5s·timeout 46s) → `PositionManager.exit_forecast_enabled_for` 게이트 뒤로
+이동(OFF=feed 접근 0·pre-change byte-inert). shadow 는 counterfactual+rvol anticipatory 공용이라 미게이트
+(§3-J 주석). ②**F2** ManageContext.regime_state 주석 "승수"→가산 bias 정렬. ③**F3** ForecastLean.ADD
+미소비=정보성 명시(피라미드 게이트=Phase C). 수정 후 **10378 passed·ruff clean**·gate SSOT 테스트 추가.
+
+**잔여(비차단·owner 게이트) = owner ENABLE 플립 → shadow forward 가중/임계 tune(prior-first·아래 스윕) →
+라이브 점화 직전 Grok 모델-독립 교차 → 실자본 owner.** 크립토 검증(2026-07-13 owner): 다인자 conviction
+이 naive/단일인자 압도(mean −0.293→−0.049R)·**conv_cut 임계 스윕서 날카로운 개선점**(−0.20~−0.10) — 이
+KR forecast 와 동형 패턴. KR 은 7표본(과적합)이라 스윕은 shadow 표본 축적 후(ExitForecastParams 전 노브가
+스윕 대상: exit_thr·가중·dryup 등). **다음 단위 = Phase C(2차진입 forecast 게이트·VOLUME_GONE reap forecast화).**
 
 ## 9. 잔여·미해결
 

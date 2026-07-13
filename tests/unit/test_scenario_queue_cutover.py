@@ -123,6 +123,9 @@ class _StubIndicators:
     def get_atr(self, symbol):
         return 1000.0
 
+    def get_rsi(self, symbol):
+        return None
+
 
 def _router(price: float = 72600.0) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:

@@ -4,6 +4,25 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-13 (attended·opus) — ★관리 edge 재발견(청산 아닌 승자/불타기) + 미장 shadow 라이브 + 미장 스캔 유니버스 진단 (owner "대량표본으로·토글금지·전면교체"·"승자쪽"·"미장 접목"·"나스닥 전종목 스캔")]**
+**① exit-forecast 소프트청산 = 잘못된 레버(폐기)**: 다요인 4축 청산 설계·구현·safety-auditor(S0~S2=0) 통과했으나
+**대량표본 백테스트(2571 trades·스캔후보 63종목×여러 진입점)에서 baseline 대비 −0.062R 열위**(승자 잘림·평균회귀
+역edge·exit_thr/MFE/persist 스윕 전패). 7건 replay는 과적합 착시였음. **owner 지적 3건 교정**: measure-first
+없이 배선(§7-9② 위반)·토글 설계 금지(전면교체)·대량표본 필수. → **소프트청산 wire-in 되돌림**(baseline 복원·green).
+**② 진짜 승자 레버 실측**: 승자트레일 +0.027R·**불타기(pyramid) +0.087R·win% 41.9→51%** = baseline 압도.
+크립토 conviction과 동형(승자 타고·불타기). **불타기는 이미 KR M-4로 배선·기본ON**(`PYRAMID_MAX_ADDS`3·shadow
+실집행) = KR 관리는 win레버 있음(shadow 표본이 승자청산 미축적이라 안 보였을 뿐). 진짜 손실원인 = **−43% 스탑배치**(strategy층).
+exit_forecast 엔진·축(ctx rvol/rsi/vwap/day_hl/regime)·RSI piggyback·caller 배선 = **보존**(불타기 conviction용 재타깃 예정).
+**③ 미장 shadow 라이브(오늘밤)**: `us_scan` 저녁 1회 → `US_PREMARKET_2026-07-13.json` 23후보 → `us_shadow_runner --loop`
+백그라운드 기동(12 pending·phase 게이트·PID 73860). US 개장(22:30 KST) 후 원장 축적 = KR 방식 shadow 데이터.
+**④ 미장 스캔 유니버스 부실 진단(owner)**: 하드코딩 아님이나 universe=**KIS 거래대금순위 top-slice**(전 나스닥 아님·
+오늘 57=pre-market 얇음·정규장 ~390). 근본=V3에 **전 유니버스 소스 없음**(U3가 yfinance/Finnhub 버림). Fix 무료 확인:
+**NASDAQ 상장파일(5563+otherlisted≈8000) + yfinance 1.4.0 벌크 일봉 → 기본게이트 → 전-유니버스 스캔**(KR 방식 접목).
+**검증**: 전체 pytest 10372 passed·2 skipped·ruff clean(되돌림 후). 신규=exit_forecast.py+test(17)·RSI piggyback.
+**다음(fresh 세션)**: ①**전-유니버스 US 스캔 빌드**(NASDAQ파일+yfinance→게이트→스캔·대량검증 동반) ②**불타기 conviction**
+(exit_forecast 엔진을 청산→승자선별 재타깃·conviction-pyramid vs plain 대량표본 검증 후 배선) ③스탑배치(진입TF·strategy층).
+owner 액션: US 정규장 재스캔 관측·불타기 shadow 승자 확인. **커밋됨(main)**·US shadow 러너 백그라운드 유지 중.
+─────────────────────────────────────────
 현재: **[2026-07-13 (attended·opus) — ★국장 포지션 관리 전면 업그레이드 *설계* + shadow 성과분석/giveback 완성 (owner "포지션관리 형편없으니 제대로 설계·자료조사 후 종합"·"예시=원리로 행동")]**
 **① shadow 성과분석 완성·봇 재기동**: 대시보드 분석 3블록(R분포·월별·전략별)+`giveback_r` 측정(leg1-R 정규화=
 대시보드 gross_r byte동일 단위). code-reviewer S0/1/2=0·S3 4건 전부 ground-truth 후 수정(giveback 단위 이원화·
@@ -114,126 +133,6 @@ vocab 15·섹터 플래그/한글명 조인 작동·US 후보 25 = TD/JNJ/CSCO/A
 재가동 첫 스캔부터(구 스냅샷은 정직 문구 폴백).
 **다음**: ①U4(미장 shadow 매매) ②(평일) 봇 재가동 — 배치2 발화율(전략 카드로 실관측)·주입 랭킹 diff·
 US 장중 스캔(P-U3-6)·섹터 RS 스냅샷 첫 생성 확인 ③owner: Alpaca 가입(probe ④).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — ★U3 완료: 미장 스캐너 v1 (owner "U3 진행하자" — 유니버스→gate→scout→후보 쓰기 + 라이브 실측 스모크)]**
-**선결 probe 실측 해소(read-only·scripts/probe_kis_us_pagination.py)**: P-U2-1(일봉 = **BYMD 자체가
-커서**·경계 포함 중복 1행 → date-dedupe / 분봉 = NEXT="1"+KEYB[**ET축**·最古봉−nmin] 공식 legacy 정답지
-실측 일치·KST축 커서는 오배치)·P-U2-2(rate = US-only 30콜@33/s 거절 7 vs KR/US 교차@50/s 거절 3 —
-완전 합산 아닌 정황·설계는 보수적 합산 가정 유지). **자료조사 2트랙**: 외부(open-trading-api verbatim —
-조건검색 HHDFS76410000·순위 TR 9종·분봉 연속조회 정답지) + 내부(researcher — 퍼널 로직 전부 FORBIDDEN
-네임스페이스 = 미러 신설·candidate.v1/atomic_json/provenance/market_trading_date 재사용·BarData.market_
-cap_krw 오염 함정 식별). **라이브 실측 3건이 설계를 뒤집음**: ①조건검색 = 서버 100행 캡·**가격 내림차순**
-정렬(유동성 소스 불가) → **거래대금순위 HHDFS76320010 = 유니버스 주축**(top~100/거래소) 재설계 ②단위
-교차 확정(avol==tamt=USD·valx=천USD — SNDK 동일값) ③1차 스캔 상위 = ETF 도배(SGOV T-bill이 저변동
-랭크 100으로 1위 = 계통 편향) → ename 토큰 펀드 제외(기본 on·IVZ 오탐 1건 수용 문서화). **U3 ✅구현**
-(us_trade/observe + infra): kis_us_screener(2TR·단위 정규화·crec/trec 절단 표면화)·fetch_us_daily_bars_
-paged(BYMD 커서·no-progress 중단)·us_universe(2축 합집합·펀드 제외·turnover-desc cut)·us_gates(look-
-ahead 절단·L3 무결성 전수·$1+ADV20)·us_scout(모멘텀12-1 위험조정·RVOL20·52w근접[모멘텀 confluence]·
-저변동126·gap → demeaned-rank·ordinal prior 강2/중1/보조0.5·**absent=중립 무벌점**)·us_candidate_writer
-(candidate.v1 재사용·mcap_krw 미주입·쓰기직전 parse round-trip·expires ET20:00)·us_scan+us_scan_runner
-(퍼널 카운트 1급·US_SCAN_* env). **라이브 스모크 2회**: universe 390→deep 150→quality 148→typed 65→
-후보 25 **전부 개별주**(TD/JNJ/CSCO/AAPL/GOOG/NVDA…)·US_CLOSE_2026-07-12.json 스키마 round-trip 통과.
-**검수**: quant-reviewer **MERGE-OK**(S0~S2 0·산술 probe 전량 통과·look-ahead 이중 방어 실증). findings
-#1 중복로그·#2 excd="?" 정크핀·#3 top_n 컷 미카운트 = **즉시 수정+pin 테스트**. latent U3-L1(gap as-of
-→U-learn)·L3(ename 소실→U4)·L4(중립50 모호→U4) = observe/research.md §6 귀속. verdict = `self-reviewed,
-no cross-model`(scanner-측·Grok 비예약). 신규 테스트 71.
-검증: **전체 pytest 10236 passed·2 skipped·실패 0·ruff clean·KR trade/ diff 0**.
-**다음**: ①U4(shadow 매매 — ShadowBook 재사용·UsCostModel 주입·US 진입전략 시드 + 분봉 pagination
-병합기[P-U3-4]·USD 시총 스키마 확장[P-U3-3]) ②(평일) 봇 재가동 — 배치2 발화율·주입 랭킹 diff + **US 장중
-스캔 실관측(P-U3-6·스크리닝 TR 재확정)** ③owner 액션: Alpaca 가입(probe ④).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — ★U2 완료: 미장 데이터/캘린더 (owner "U2 진행하자" — us_flow/observe 사이클 완주)]**
-**자료조사 2트랙 병렬**: 외부(NYSE 캘린더 = 100% 규칙 계산 가능 판정 — Rule 7.2 관측[토→전금·일→익월]·
-New Year's 토 미관측 특례[nyse.com 2028 각주+선례 4건]·computus Good Friday·단축장 3조건[BF 무조건·
-7/3·12/24 월~목만]·2026/2027/2028 공표치 = V2 테이블과 독립 2소스 전 항목 일치) + 내부(researcher —
-V2 캘린더 = 정적테이블 지뢰[미커버 연도 = 빈 셋 → 전 평일 개장 오판]라 데이터만 재사용·KIS query seam
-TR-agnostic 재사용·TraderEnvGuard US 충돌 없음 본문 확인). **해외 3TR 공식 verbatim 재확정**(open-
-trading-api 직접 fetch): 현재가 HHDFS00000300 output 11필드(rsym~ordy)·일봉 76240000 output2 xymd/
-clos·분봉 76950200 xymd/xhms(ET축 채택 — V2는 KST축)·**EXCD 시세계 정본 = NAS/NYS/AMS**(V2의 주문계
-NASD류 혼용 비승계)·PINC = 전일포함여부(V2 주석 오독 정정). **U2 ✅구현**: us_calendar(커널 4호 —
-규칙 캘린더+US_AD_HOC_CLOSURES override+UsTradingCalendar[Protocol 만족+is_early_close_day 가산 =
-**§3-b② 선결 해소**])·kis_us_quote_feed(빌더 KR 미러·토큰캐시 KR 공유 = 단일 발급·현재가/일봉/분봉
-honest-None/empty·KEYB pagination 미구현 = P-U2-1 probe 대기)·us_market_clock(phase·완료 거래일 —
-단축장 13:00 완료 look-ahead 경계). **검수**: quant-reviewer **MERGE-OK**(S0~S2 0·캘린더 2029~2039
-독립 계산 반례 공격 전부 방어·KIS 계약 원칙 A 전 대조·토큰캐시 byte-identical 실증). latent 4건 =
-L1 즉시 정직화(분봉 partial caveat)·L2~L4 observe/research.md §4 귀속(U3/Protocol 확장). verdict =
-`self-reviewed, no cross-model`(데이터/캘린더-측·Grok 비예약). 신규 테스트 35.
-검증: **전체 pytest 10165 passed·2 skipped·실패 0·ruff clean·KR 커널 diff 0**.
-**다음**: ①U3(스캐너 v1 — US 유니버스·gate·scout·후보 쓰기 + 선결 probe P-U2-1[분봉 KEYB]·P-U2-2
-[rate 합산]) ②(평일) 봇 재가동 — 배치2 발화율·주입 랭킹 diff 실관측 ③owner 액션: Alpaca 가입(probe ④).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — ★U1 완료: 미장 커널 3종 + us_trade 골격 (owner "us_flow에 엔진별 계획·조사·완료설명 만들며 진행")]**
-**us_flow 문서 체계 확립**: flow_V2 동형 계층 사전 — 계층 폴더당 research(자료조사)→plan(구현계약)→
-README(완료설명) 3종·슬라이스 착수 시 생성(us_flow/README.md 규약·shared/ 첫 완주). **자료조사 2트랙
-병렬**: 외부(1차출처 — SEC fee $20.60/1M=0.00206% 매도/2026-04-04·TAF $0.000195/주 cap $9.79 매도/
-2026-01-01·틱 Rule 612 2단만[$0.005 개정=2027-11 재연장·미구현 판정]·KIS 미국 0.25%·2026 단축장=11/27·
-12/24 2일뿐[7/3=전일 휴장]) + 내부(researcher — 재사용 확정: MARKET_TIMEZONES US·market_trading_date·
-Market enum·TradingDayCalendar Protocol / 신설 판정: 세션·틱·비용 전부 별도 모듈·paths 무접촉[us_trade
-루트 파라미터화]·경계 가드 사각). **U1 ✅구현**: us_session(ET 앵커·DST zoneinfo·단축장 13:00·완료판정
-look-ahead 차단)·us_tick(Decimal 정확 산술 — FP 미끄러짐 0 probe)·UsCostModel(round_trip price 환산·
-TAF cap·분할매도 비선형 정직)·us_trade 8계층 골격+paths·test_us_layer_boundary(KR 코어+kr_tick/
-cost_model import 기계 차단·from-parent AST 홀 폐쇄=KR 가드보다 강함)·pyproject/Makefile/CLAUDE §4
-현행화(stale 5종 제거+us_trade). **검수**: quant-reviewer **MERGE-OK**(S0~S2 0·수치 전량 1차출처 일치
-실증·KR 커널 diff 0 실증·적대 FP probe 전 통과). latent 4건 = us_flow/plan.md §3-b 귀속(CostModel
-Protocol=U4·early_close 소스=U2 선결·경매 phase=U5·KR 가드 홀=flow_V2/BACKLOG). duck-호환 오버클레임
-문구 3곳 정직화. verdict = `self-reviewed, no cross-model`(커널-측·Grok 비예약). 신규 테스트 91.
-검증: **전체 pytest 10,132 수집·실패 0·skip 2·exit 0·ruff clean**. ⚠️ .claude/agents 변경 3건
-(strategy-reviewer 신설 등) = 이 세션 작업 아님·커밋 제외(owner 확인 대상).
-**다음**: ①U2(데이터/캘린더 — KIS 해외 read-only TR·NYSE 휴장/단축장 provider[early_close 소스 설계
-선결 §3-b②]·us_flow/observe 문서 사이클) ②(평일) 봇 재가동 — 배치2 발화율·주입 랭킹 diff 실관측
-③owner 액션: Alpaca 가입(probe ④).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — 구 flow/ 삭제 + us_flow 미장 구축 킥오프 (owner "flow 지우고 us_flow 구축 시작")]**
-①**flow/ 삭제(151aedf)**: 뼈대 캠페인 과정 일지 14폴더+system_flow_map 삭제(632K·git 이력 보존 — 열린
-항목은 flow_V2/BACKLOG 승계 기확인). 거버넌스 포인터 5곳 현행화(PHASES 박제 선언·CLAUDE 부트스트랩 =
-"알파 확장+us_flow 구축"·workflow 계획 SSOT = flow_V2/BACKLOG+us_flow/plan·principles §G 인용·STATUS
-다음시드). 코드 docstring "flow/10" 류 = 이력 인용 보존(실행성 0). validate_state ✅.
-②**us_flow 킥오프**: 기존 자산 정독(plan 2026-07-05 구판·research 397줄) + **커널 실사(researcher·
-file:line)** → plan.md 신 세계관 전면 재기준. 핵심 발견: **구 착수 게이트(R5/R6) 사실상 충족** —
-BrokerOrderClient Protocol 실재·transport tr_id 파라미터·candidate MARKETS US 기지원·risk_sizer FX
-참조율 기존재 → 재사용 그대로(사다리/사이저/결정핵 순수 수학·측정 스택·auth/transport). 신설 최소 =
-세션(ET·DST)·tick($ 서브페니)·UsCostModel 3종 + US order 어댑터(U5). **재기준 2건**: 구 us_engine/
-us_shared → `us_trade/`+`data/us/`(권장 확정 제안)·US_KIS_* 전제 폐기(KIS 해외 = 동일 appkey/계좌 →
-KIS_*+TraderEnvGuard 재사용·프로세스 분리로 정합). U0 probe = 비차단(③해소·①②실거래 시점 이월·④=owner
-Alpaca 가입 수동). **U1(커널 확장 3종+us_trade 골격) = 게이트 없음·착수 가능** — 다음 세션 첫 단위.
-**다음**: ①U1 구현(fresh 세션 — us_session·us_tick·us_cost_model·paths US 루트·us_trade 골격+경계 테스트)
-②(평일) 봇 재가동 — 배치2 발화율·주입 랭킹 diff 실관측 ③owner 액션: Alpaca 가입(probe ④).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — 랭킹 "전부 주입": 묵힌 enrich 신호 → raw_factors 채널 스윙 質 배선 (owner 승인)]**
-owner "전부 주입 시작하자" 이행. **핵심 교정(researcher 지형 조사)**: family_scores 는 랭킹 dead
-channel(owner D1) — 실 주입 채널 = raw_factors → SWING_FAMILIES. **주입 3축**: ①momentum family 확장 —
-residual/dynamic momentum rating(1-99·signal 에 있으나 버려지던 연속값)을 rs_rating 동형 **무조건 raw
-emit**(중립도 votes=[]+raw = selection-conditioned 편향 방지) + momentum_affine BYPASS 소비 ②sector_rs_
-pctile = (n-rank)/(n-1)x100 무조건 emit(섹터 universe percentile·pass-through 재rank 금지) ③**flow
-family 신설**(구 accumulation defer #5 를 owner 승인으로 해제) — 수급 태그 6종 binary ordinal(supply
-streak/accel·short surge0/cover1·credit·broker·foreign_member distrib0/accum1 — value_quality coarse-
-binary 패턴 동형·부재=absent 무벌점·연속값 스케일링은 shadow 후속). **검수**: quant-reviewer **MERGE-OK·
-apply now**(S0~S2 0 — §G 비위반[owner 승인 prior-first]·look-ahead 무신규·SHORT surge/cover 구조적
-배타 실증[threshold disjoint]·sector 이원화 아님[한 소스 두 표현]·rating 1 클램프로 absent 경계 정직).
-latent 2건(momentum 3-rating 고상관 삼중가중·단방향 flow 태그 비변별 가능) → BACKLOG "랭킹 주입 잔여"
-등재(shadow 상관 실측·flow_cohort edge 검증 귀속). verdict = `self-reviewed, no cross-model`(scanner-측).
-테스트: vote 계약 갱신(중립 emit) + e2e 5종(flow lift·양방향 분리·무벌점·momentum blend·sector
-passthrough). 검증: 전체 pytest exit 0·ruff clean(커밋 시 인용). **다음**: (평일) 봇 재가동 — 배치2
-검색식 발화율 + 주입 후 랭킹 순위 diff 실관측·flow/momentum family 실효 shadow 계측.
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — 전략 확장 배치2: 검색식 5종 + 진입전략 S10 Wyckoff Spring (owner "스캔·진입 전략 더 만들자")]**
-조사 2트랙 병렬(내부 커버리지 갭 지도 researcher + aibrain/02_external_ideas 아이디어 수확 34장) → 등급화
-→ 구현. **배치2-a(커밋 b1f26f0) 검색식 5종**: 태그 emit·per-tag 측정까지 배선돼 있는데 SELECT 만 부재하던
-갭 — SUPPLY_LEADER(외인/기관 streak∧리더/가속)·SHORT_SQUEEZE_SETUP(숏커버 연료∧점화)·EARNINGS_SURPRISE_
-DRIFT(SUE∧방향확인 = PEAD)·52W_HIGH_LEADER(신고가∧RS∧천장clear)·SECTOR_ROTATION_LEADER(섹터주도∧종목RS).
-전부 순수 태그-조합(producer 0·env 0·랭커 무접촉)·trade-inert·matrix 시드 5행. **배치2-b S10 Wyckoff
-Spring(진입전략 11번째)**: wyckoff_spring.py 디텍터(레인지 지지 고거래량[1.5x] 거짓 이탈 → 2봉 내 종가
-복귀 = spring·저거래[0.7x] Test 확인 — traders_classic.md 수치 prior·전부 params 노출) → adapter/runner/
-engine_registry(58) → catalog S10 행(grant=WYCKOFF_SPRING_DETECTED·PLAYBOOK_ORDER 11 파생 확장) →
-spec(PULLBACK·oversold_reversion·S09 manage 승계·stop=support_zone_lo)·labels(REVERSAL_CONFIRM_WAIT).
-watcher = S09 byte-동형 경로 실행(파생 자동). pin 계약 갱신 6종(HEAD order·firewall 2·frozen 4).
-**검수**: quant-reviewer **MERGE-OK**(S0~S2 0·look-ahead/측정무결/grant 5자 정합/경계/prior 전부 PASS —
-Python 실행 실증). latent 4건 = 전부 S3 → BACKLOG "배치2 잔여" 등재(support 병합 분포 관측·shadow 보정)
-+ 권고 look-ahead pin 테스트 즉시 추가. verdict = `self-reviewed, no cross-model`(scanner-측 = Grok
-비예약 대상). 신규 테스트: screener 14 + wyckoff 12. 검증: 전체 pytest exit 0·ruff clean(커밋 시 인용).
-카탈로그 현황 = 검색식 15·엔진 58·playbook 11(README 사전 동기). **다음**: (평일) 봇 재가동·배치2 발화율
-실관측 + C급 보류(분봉 계열 = B2 probe 게이트·TD Sequential/일목/다이버전스 = 다음 배치·Douglas 표본격리
-= prior-first 충돌·owner 게이트).
 ─────────────────────────────────────────
 ## backlog 요약
 > generated by `aibrain_validate_state.py --fix-status`

@@ -69,6 +69,9 @@ class _FakeIndicators:
     def get_atr(self, symbol: str) -> float | None:
         return None
 
+    def get_rsi(self, symbol: str) -> float | None:
+        return None
+
 
 # ============================================================ (A) _run_shadow_step
 def _cand(

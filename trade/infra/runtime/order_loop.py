@@ -1501,8 +1501,26 @@ def _manage_position(
     # M-7 time-stop(live 배선 s1): bars_held = 진입 후 관측된 완료 KR 세션 수(caller 가 seen_trading_dates
     # 로 산출·shadow 와 동형). None = 미배선/구 호출부 → compute_time_stop 이 REASON_NO_HOLDING_DATA HOLD
     # (유령 청산 없음). manage() 는 mfe_r 을 Position(high_water/entry/R)에서 자체 산출.
+    # exit-forecast 축(caller-computed·decider 는 소비만·feed/IO 무접촉 red-line). rvol/rsi = 캐시
+    # baseline piggyback(today_volume 주입으로 fetch 없음·get_rsi 는 completed-bar RSI). regime = day-cached
+    # KOSPI state(board 라우팅은 v2·None=미분류 graceful degrade). vwap/day_high/day_low 는 snapshot 직접.
+    # forecast 는 매매 관리의 상시 로직(토글 없음)이라 축을 항상 산출한다. ⚠️라이브 점화 숙제: 미캐시
+    # boot-rehydrate 심볼의 첫 틱은 baseline fetch(~1.5s·timeout ~46s)가 보호 stop 평가 前에 실행 —
+    # 라이브 점화 체크리스트에서 baseline pre-warm 또는 hard-stop 선평가로 최적화(shadow 는 latency 무의미).
+    _fc_rvol = rt.indicators.get_rvol(position.symbol, today_volume=snapshot.volume)
+    _fc_rsi = rt.indicators.get_rsi(position.symbol)
+    _fc_regime: str | None = None
+    if rt.kospi_regime_feed is not None:
+        _rg = rt.kospi_regime_feed.get_regime()
+        if _rg is not None and _rg.state is not None:
+            _fc_regime = _rg.state.value
     result = rt.position_manager.manage(
-        position, ManageContext(last_price=snapshot.price, data_ok=True, bars_held=bars_held)
+        position,
+        ManageContext(
+            last_price=snapshot.price, data_ok=True, bars_held=bars_held,
+            rvol=_fc_rvol, rsi=_fc_rsi, regime_state=_fc_regime,
+            vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
+        ),
     )
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
     eval_row = ManageEvalRow(

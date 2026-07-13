@@ -117,6 +117,9 @@ class _SentinelIndicators:
     def get_atr(self, symbol):
         return None
 
+    def get_rsi(self, symbol):
+        return None
+
 
 def test_build_order_runtime_default_indicators_is_live_on_prod(tmp_path):
     # S4 E2: a LIVE (prod) order build with no indicators/factory auto-wires the LIVE

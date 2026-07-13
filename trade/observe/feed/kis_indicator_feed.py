@@ -48,7 +48,7 @@ from zoneinfo import ZoneInfo
 from trade.observe.feed.kis_daily_records import parse_daily_bars
 from trade.observe.feed.kis_feed import _PRICE_PATH
 from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.indicators import avg_volume, wilder_atr
+from trade.shared.indicators import avg_volume, wilder_atr, wilder_rsi
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
 from trade.shared.kis.order_records import _finite_or_none, _to_float
 from trade.shared.market_session import (
@@ -102,6 +102,9 @@ class _Baseline:
     avg_volume: float | None
     last_completed_date: str | None  # YYYYMMDD of newest completed bar, or None if empty
     stale: bool                      # newest completed bar older than the staleness window
+    # ②모멘텀 축(exit-forecast) piggyback: 같은 완료봉에서 Wilder RSI 를 계산해 retain — 추가 fetch 0.
+    # 바 부족(period+1 미만)/stale/empty → None(honest·기존 _Baseline(...) 3-arg 생성자는 default None 유지).
+    rsi: float | None = None
 
 
 class KisIndicatorFeed:
@@ -117,6 +120,7 @@ class KisIndicatorFeed:
         *,
         now_fn: Callable[[], datetime] = utc_now,
         atr_period: int = 14,
+        rsi_period: int = 14,
         vol_window: int = 20,
         max_bar_staleness_days: int = 6,
         session_normalize: bool = True,
@@ -128,6 +132,7 @@ class KisIndicatorFeed:
         self._client = client
         self._now_fn = now_fn
         self._atr_period = atr_period
+        self._rsi_period = rsi_period
         self._vol_window = vol_window
         self._max_staleness = max_bar_staleness_days
         self._session_normalize = session_normalize
@@ -148,6 +153,11 @@ class KisIndicatorFeed:
 
     def get_atr(self, symbol: str) -> float | None:
         return self._baseline(symbol).atr
+
+    def get_rsi(self, symbol: str) -> float | None:
+        """②모멘텀 축(exit-forecast): 완료봉 Wilder RSI([0,100]). 바 부족/stale → None. 추가 fetch 0
+        (get_atr 와 동일 캐시 baseline piggyback)."""
+        return self._baseline(symbol).rsi
 
     def get_rvol(self, symbol: str, today_volume: float | None = None) -> float | None:
         baseline = self._baseline(symbol)
@@ -270,6 +280,7 @@ class KisIndicatorFeed:
         return _Baseline(
             atr=wilder_atr(completed, self._atr_period),
             avg_volume=avg_volume(completed, self._vol_window),
+            rsi=wilder_rsi([b.close for b in completed], self._rsi_period),
             last_completed_date=last_date,
             stale=False,
         )

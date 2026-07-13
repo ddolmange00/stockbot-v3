@@ -323,3 +323,8 @@ def test_result_carries_run_id_and_serializes():
     assert out["symbol"] == _SYM
     assert out["action"] == "hold"
     assert out["new_state"] == "initial_risk"
+
+
+# NB(2026-07-13): exit-forecast 소프트 청산 wire-in 은 대량표본 백테스트서 KR 롱 열위(-0.062R)로
+# 폐기·되돌림. 다요인 엔진(exit_forecast.py·test_exit_forecast.py)은 보존하되 불타기 conviction 게이트로
+# 재타깃 예정. 이 절의 soft-exit 브랜치 테스트는 브랜치 제거와 함께 삭제(엔진 단위테스트는 test_exit_forecast).

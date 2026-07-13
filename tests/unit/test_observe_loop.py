@@ -347,6 +347,9 @@ class _StubIndicators:
     def get_atr(self, symbol):
         return self._atr
 
+    def get_rsi(self, symbol):
+        return None
+
 
 def test_entry_dry_run_vi_active_holds(tmp_path):
     """S0D X-3 (shadow parity): with a live rvol producer (activation passes) and IMMEDIATE, a VI-

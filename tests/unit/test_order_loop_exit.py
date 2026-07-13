@@ -1742,6 +1742,9 @@ class _StubRvolFeed:
     def get_atr(self, symbol):
         return None
 
+    def get_rsi(self, symbol):
+        return None
+
 
 def _rt_rvol(tmp_path, *, rvol, price):
     import dataclasses as _d

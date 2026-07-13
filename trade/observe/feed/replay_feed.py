@@ -83,6 +83,10 @@ class ReplayFeed:
         tick = self._current(symbol)
         return tick.atr if tick is not None else None
 
+    def get_rsi(self, symbol: str) -> float | None:
+        # 스크립트 replay 는 RSI 를 모델링하지 않음 → None(exit-forecast 모멘텀 축 중립·honest).
+        return None
+
 
 class NullIndicatorFeed:
     """IndicatorFeed with no producer -- always None (honest no-entry default)."""
@@ -91,4 +95,7 @@ class NullIndicatorFeed:
         return None
 
     def get_atr(self, symbol: str) -> float | None:
+        return None
+
+    def get_rsi(self, symbol: str) -> float | None:
         return None
