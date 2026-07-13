@@ -55,8 +55,11 @@ KRX OpenAPI 실가치=지수(regime·코스피 7475.94)·파생·수급.
 (사이징+soft_code 관측·주석275 stale 정정). 자료조사 발견: risk_score→사이징 폐기됨(entry_decider:147)→과열은 context_multipliers 신규
 배수로. extension(위치)vs 과열(모멘텀) §3-J 분리. env 3(RSI_OVERHEAT_*·OVERHEAT_MULT_FLOOR). 전체 pytest exit0·테스트+3.
 **세션 구현분: I1(DART 호재)·I3a(강섹터×승자)·I5(확신도×과열도) — entry/scan flow 3슬라이스.**
-**다음 착수순**: I2(KRX OpenAPI client greenfield=K2 regime/K4 파생·신규 krx_openapi_client.py·env KRX_OPENAPI_KEY[owner]·U3c 패턴 fetch/
-parse 분리+캐시+fail-soft) → I4(regime 활성·지수→exit_forecast 레짐축) → I3b(sector 필드 plumbing) → I6(exit-forecast keystone·측정후).
+**I2 완료(`ab7e043`)**: KRX OpenAPI client greenfield(`krx_openapi_client.py`·순수 parse+fetch 주입·지수/일별매매·헤더 AUTH_KEY·
+env KRX_OPENAPI_KEY[owner]). 실 smoke: 지수 51 bars(코스피 close OK)·종목 945→DailyBar 945/945·시총 전부. 파생/ESG=via-negativa.
+**세션 구현: I1(DART호재)·I3a(강섹터×승자)·I5(확신도×과열도)·I2(KRX client) — 4슬라이스.**
+**다음 착수순**: **I4 regime 활성**(KRX 지수 client → regime provider → exit_forecast 레짐축[현 inert·49<264봉]+entry context_multipliers
+regime_mult·live get_json 배선=live_providers·dart_client 선례·2010~ 이력으로 264봉 warmup) → I3b(sector 필드 plumbing) → I6(keystone·측정후).
 병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명 unblocked). 키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle 기록.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
