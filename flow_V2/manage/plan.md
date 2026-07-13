@@ -410,12 +410,20 @@ winner-timing 파라미터)로만 소비, 승자 청산엔 미사용(§11-2 비�
 |---|---|---|---|
 | **M0**(S0) | manage-resim 하네스 코어+replay 드라이버 | 툴(거동0) | ✅완료(세션5·6) |
 | **M1**★ | **#12t leg 메타 traceability 복구** — `TradeFill` 에 tranche_id/is_pyramid/pyramid_count 1급 필드 + `from_dict`(구 ad-hoc 폴백) + 생산자 emit 전환 | ❌無(스키마+plumbing·unit test) | ✅**완료(세션6·`5bc2a66`)** — 회귀테스트로 결함 재현→해소 |
-| **M2**(S1) | baseline 대량 replay 측정 + 레버 ablation(pyramid/trail/TP/giveback) | ✅KRX auth(attended) + forward 성숙 | attended 게이트 |
-| **M3**(S2) | conviction-exposure 변형 오프라인 비교(발견1 TP존폐·#11 게이트·winner-timing) | ✅KRX + replay | M2 후 |
+| **M2**(S1) | baseline 대량 replay 측정 + 레버 ablation(pyramid/trail/TP/giveback) | ~~KRX attended~~ **OHLCV 익명(KRX 불요)** · forward 성숙만 | 🟡**1차 실측(iter6)** |
+| **M3**(S2) | conviction-exposure 변형 오프라인 비교(발견1 TP존폐·#11 게이트·winner-timing) | replay(OHLCV 익명) | M2 표본 확대 후 |
 | **M4**(S3) | 확정 설계 전면배선(#11 conviction 게이트 우선)+2렌즈+Grok(점화직전) | ✅owner 게이트 | M3 후 |
 
-**남은 위험 귀속**: (a) KRX auth = M2 attended 게이트가 흡수 · (b) forward 성숙 = 경과/forward_days=10 로 해소(M2) ·
-(c) 소프트청산 역edge = M3 replay EV 가 재판정(선입견 배선 금지) · (d) #12t 복구 정확성 = M1 TDD+2렌즈.
+**★정정(iter6·2026-07-14)**: M2 는 **KRX auth attended 게이트가 아니었다** — manage-resim replay 가 쓰는 OHLCV 는 pykrx **naver 백엔드 익명**
+동작(`krx_session.py` 도크: "OHLCV 만 naver 백엔드라 익명"). owner S1 실행 실패는 순전히 `forward_days=10` 과길어 전량 forward-incomplete
+였던 것. **S1 1차 실측(iter6·116 campaign·07-01~07-07·forward 5봉)**: **mean_net_R=-0.40R·win 17.2%·gross -0.37·74/116 open_marked
+(5봉 호라이즌 미해결)**. 레버 ablation: pyramid_off Δ-0.0018(불타기 1회만 발화)·**tp_ladder_off Δ-0.0402(=TP 사다리가 이 cohort서
+HELP)**·giveback_off Δ-0.0055·trail_off Δ0. **★핵심**: iter5 synthetic 상승추세선("TP 가 불타기 선점·net-R drag")과 **정반대** —
+실 cohort(choppy/losing 주간)서 TP 가 보호(§11-2 regime 의존성 실증·measure-first 정당화). **정직 caveat**: 표본 소(116)·호라이즌 단(5봉·
+64% 미해결)·단일 약세주간 → 미확정. 표본확대(더 많은 premarket 날짜)+호라이즌 성숙(경과 후 forward 10~20)이 M3 선결.
+
+**남은 위험 귀속**: (a) ~~KRX auth~~ = **해소(OHLCV 익명 실증)** · (b) forward 성숙 = 경과/forward_days=5 로 1차 해소(성숙 시 확대) ·
+(c) TP 존폐/소프트청산 = M3 replay EV 가 재판정(iter5 synthetic vs iter6 real 상충 = 표본확대로 수렴) · (d) #12t = M1 완료.
 
 ### 11-9. 파이프라인-전과정 알파 로드맵 (manage 밖 — owner "전과정 업그레이드"·2026-07-14 세션6 researcher audit)
 > manage 레이어 밖(entry·observe/scan·risk) 알파 갭 file:line 실측. **게이트 분류로 unblocked/attended 를 분리** — 코어 manage
