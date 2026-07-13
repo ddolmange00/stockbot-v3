@@ -99,9 +99,13 @@ synthetic(TP=drag)과 정반대 → §11-2 regime 의존성·measure-first 정�
 호재 태그 3종(BUYBACK/CONTRACT/BONUS·family={} D1정합). 전체 pytest exit0·테스트+12.
 **★I2 probe 정정(원칙A)**: KRX SECT_TP_NM 유가 0/945(코스닥만) → **K1 sector 소스=기존 pykrx krx_sector**(KRX OpenAPI 아님).
 KRX OpenAPI 실가치=지수(regime·코스피 7475.94)·파생·수급.
-**다음 착수순(정정 반영)**: **I3 sector 필드**(기존 pykrx로 candidate 에 sector additive+강섹터×승자 conviction·greenfield client 불요·unblocked) →
-I2(KRX OpenAPI client=K2 regime/K4 파생용) → I4(regime) → I5(RSI 과열 AB-0009) → I6(exit-forecast keystone·측정후). 병행: 코어 manage
-동적화(M2 S1 표본확대·OHLCV 익명 unblocked). 키 env 추가=owner(훅차단). Grok=order-path/점화직전. verdict=self-reviewed, no cross-model.
+**I3a 완료(`a7f20dd`)**: 강섹터×승자 conviction 축 — grade_entry 5번째 sector 축(LEADING=+1/LAGGING=−1·docstring 이 애초 "5축"인데
+4축만 있던 설계 복원·신규producer 0·Asness-Moskowitz-Pedersen prior). 강섹터 grade↑→사이징↑(shadow 우선). §3-J SectorAlignment(inert)
+실배선 시 이중계상→soft 강등 예정. pytest exit0·테스트+2.
+**다음 착수순**: **I5 RSI 과열 축**(확신도×과열도 AB-0009·get_rsi producer 실존·진입 tick 배선 order_loop:2890·extension축 이중계상 주의·
+soft penalty+사이징·I3a 동형 prior-first) → I2(KRX OpenAPI client greenfield=K2 regime/K4 파생) → I4(regime 활성) → I3b(sector 필드
+plumbing) → I6(exit-forecast keystone·측정후). 병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명 unblocked). 키 env=owner(훅차단).
+Grok=order-path/점화직전. verdict=self-reviewed, no cross-model.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
