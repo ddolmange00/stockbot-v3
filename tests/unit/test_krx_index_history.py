@@ -112,3 +112,30 @@ def test_build_index_fetch_one_failsoft():
         raise RuntimeError("network")
     fetch_one = build_index_fetch_one(_boom, "KEY")
     assert fetch_one("20260710") is None   # 예외 → honest-None(regime 안전)
+
+
+def test_build_regime_bar_source_caches_and_incremental(tmp_path):
+    from trade.observe.market_context.krx_index_history import build_regime_bar_source
+    cp = tmp_path / "kospi_hist.json"
+    fetched = []
+
+    def gj(url, params, headers):
+        d = params["basDd"]
+        fetched.append(d)
+        # 20260710 만 거래일(코스피 행), 나머지 비거래일(빈 OutBlock)
+        if d == "20260710":
+            return {"OutBlock_1": [{"IDX_NM": "코스피", "BAS_DD": d, "CLSPRC_IDX": "7475.94",
+                    "OPNPRC_IDX": "7400", "HGPRC_IDX": "7500", "LWPRC_IDX": "7380", "FLUC_RT": "1"}]}
+        return {"OutBlock_1": []}
+
+    src = build_regime_bar_source(gj, "KEY", cache_path=cp, lookback_cal_days=3)
+    bars = src("20260710")   # 콜드: 4 date fetch(07-07~10)
+    assert len(bars) == 1 and bars[0].date == "20260710" and bars[0].close == 7475.94
+    assert cp.exists()                          # 디스크 캐시 영속
+    n_cold = len(fetched)
+    assert n_cold == 4                          # lookback 3 + end = 4 dates
+
+    # 웜 캐시 재호출(같은 날) = 재fetch 0(전부 캐시됨·비거래일 마커 포함)
+    fetched.clear()
+    src("20260710")
+    assert fetched == []                        # 증분: 비블로킹

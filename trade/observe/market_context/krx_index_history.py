@@ -133,9 +133,37 @@ def build_index_fetch_one(
     return _fetch_one
 
 
+def build_regime_bar_source(
+    get_json: Callable[[str, dict[str, str], dict[str, str]], dict],
+    api_key: str,
+    *,
+    cache_path: str | Path,
+    market: str = "KOSPI",
+    idx_name: str = "코스피",
+    lookback_cal_days: int = DEFAULT_LOOKBACK_CAL_DAYS,
+) -> Callable[[str], list[DailyBar]]:
+    """KospiRegimeFeed ``bar_source`` 어댑터: ``td``(YYYYMMDD) → 완료봉 DailyBar[](디스크캐시 load→증분
+    refresh→save→bars). fail-soft(fetch_one 예외→그 date None·regime 안전 degrade).
+
+    ⚠️**운영 주의(warmup 블로킹)**: 콜드 캐시 첫 호출 = ``lookback_cal_days``(~400) fetch(264봉 warmup·
+    수분) → order_loop tick 을 블록한다. **out-of-band 사전 warmup 권장**(러너 기동 전 1회 이 소스를 호출해
+    캐시 채움) → 이후 웜 캐시 호출은 오늘 1 date 만 fetch(비블로킹). KRX OpenAPI rate 는 캐시로 1회화.
+    """
+    fetch_one = build_index_fetch_one(get_json, api_key, market=market, idx_name=idx_name)
+
+    def _bar_source(td: str) -> list[DailyBar]:
+        cache = load_cache(cache_path)
+        refresh_cache(fetch_one, calendar_dates(td, lookback_cal_days), cache)
+        save_cache(cache_path, cache, idx_name=idx_name)
+        return cache_to_bars(cache)
+
+    return _bar_source
+
+
 __all__ = [
     "DEFAULT_LOOKBACK_CAL_DAYS",
     "build_index_fetch_one",
+    "build_regime_bar_source",
     "cache_to_bars",
     "calendar_dates",
     "index_bar_to_ohlc",
