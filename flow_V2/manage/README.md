@@ -8,6 +8,7 @@
 > 통과한다. 코드에 흩어진 docstring 을 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 관리 규칙/파라미터를 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
 > 재설계 근거 = ../07_S5_manage_learn/result.md · ../10_alpha_loop/plan.md (C2 chandelier live 파리티) · memory `feedback-pro-trader-dynamic-20260707`.
+> **▶ 다음 판(업그레이드 설계) = [plan.md](plan.md)** — 거래량-인지 동적 관리 + 2차진입(휩쏘 판별). 국장 shadow 7건 실측 + 3트랙 자료조사 종합(2026-07-13). 구현 완료분은 이 README 로 흡수·plan 항목 `[x]` 마감.
 
 **규모(실측 2026-07-12): `trade/manage/` 하위 Python 파일 총 12개**(순수 스톱/익절/time 판정 3 · 조율·모델 2 ·
 동적 청산 판정 4 · 영속·정체성 2 · 패키지 마커 1). `__init__.py` 는 `PositionManager`·모델·`RiskSizer` re-export 마커.

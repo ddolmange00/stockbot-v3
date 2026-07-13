@@ -55,6 +55,27 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-13 (attended·opus) — ★국장 포지션 관리 전면 업그레이드 *설계* + shadow 성과분석/giveback 완성 (owner "포지션관리 형편없으니 제대로 설계·자료조사 후 종합"·"예시=원리로 행동")]**
+**① shadow 성과분석 완성·봇 재기동**: 대시보드 분석 3블록(R분포·월별·전략별)+`giveback_r` 측정(leg1-R 정규화=
+대시보드 gross_r byte동일 단위). code-reviewer S0/1/2=0·S3 4건 전부 ground-truth 후 수정(giveback 단위 이원화·
+avg_hold 렌더·monthly docstring·실경로 테스트). 봇 3종 재기동(대시보드 py3.11 단일=2인스턴스 이상 해소·discord·
+러너 shadow auth_ok) — 중 env/trade.env line1 malformed 크래시(owner 수정). 검증 전체 pytest exit0·ruff clean.
+**② replay 캘리브레이션(오프라인)**: 청산 7건(2승5손·**5손 전부 TIME_STOP**) 일봉 MFE 복원(pykrx)+
+`PositionManager.manage` 재시뮬 → **arm_r 0.75→0.35 확정**(구제가능 2손 breakeven·2승 구조적 불변). env `ARM_R`
+레버 실재. 정직: 일봉 fidelity 한계·7건 과적합 경계.
+**★포지션 관리 업그레이드 설계(원리 수준·flow SSOT·4트랙 자료조사+7건 실측 종합)**:
+ · **동적 관리** = `flow_V2/manage/plan.md`: 다요인 **exit-forecast**(구조·모멘텀·거래량·레짐 ≤4 무상관축·연속
+   가중)로 hold/add/trim/exit를 **판단**(AND게이트 아님·안전 1R/anti-martingale만 하드 clamp). 현 관리 결정면=
+   price/rvol/DART/시간뿐=knife-edge → RSI(wilder_rsi piggyback)·레짐(라우팅)·snapshot 무료입력 저비용 4축. 과적합
+   방어=축 상한·상관>0.9 배제·shadow-tune. 4축 forecast 실측(승자 홀드/add·흔들기 생존·회복 add·dead money는 time_stop).
+ · **진입 스탑** = `flow_V2/strategy/plan_stop_placement.md`: 근본=stop_source가 **일봉 스케일**이라 변동성종목
+   −22~43%. **진입시각 30m 전저점=−2~9% 실측** → 스탑TF=진입TF(`detect_swings` 분봉 재호출 재사용). hybrid
+   wider-of-two+ATR floor·R:R게이트/1R사이징(기존 배선). **전 후보 분봉**(top-20캡 폐기·arm-time fetch·quote-split키
+   1순위/토스 조건부 폴백[order-scope 함정]).
+**메타 교훈**([[feedback-example-is-principle-not-target-20260713]]): 예시 point-fix·표본 curve-fit 금지 = 든 이유(원리)로 설계.
+**다음 우선순위**: ①env `ARM_R=0.35` A/B 플립은 즉시 가능(owner env 편집) ②슬라이스 착수(M-U/S-U) — **분봉 fetch
+rate probe(평일 게이트)가 진입TF 스탑 실현의 제1 관문** ③설계는 오프라인 검증 선행 후 shadow·라이브는 owner 게이트.
+─────────────────────────────────────────
 현재: **[2026-07-13 (attended·opus 이어받음) — ★U5 러너 통합(완전 미러·오프라인) 완료: 라이브 주문 러너 배선 (owner "STATUS 이어받아 U5 러너 통합부터"·"완전 미러" 선택)]**
 **자료조사**: execute 5모듈 인터페이스 실사 + researcher(KR `order_loop.py` 6725줄 배선 지도 — OSM
 ephemeral·durability=durable state 소유·equity 분모=실계좌 잔고+anchor 동결·kill_switch 시장중립). 설계

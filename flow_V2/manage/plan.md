@@ -1,0 +1,201 @@
+# manage 계층 — 포지션 관리 업그레이드 설계 (다요인 exit-forecast + 2차진입)
+
+> **이 파일 = 관리층 "다음 판(upgrade)"의 설계 SSOT.** 현재 시스템(코드 미러·엔진 사전) = [README.md](README.md).
+> 이 plan 은 **뭘·왜·어떻게 바꾸나**(설계 계약)를 담고, 구현 완료 시 그 내용이 README 로 흡수되고 이 plan 의
+> 해당 항목이 `[x]` 로 닫힌다. 상위 인덱스 = [../README.md](../README.md) · 백로그 = [../BACKLOG.md](../BACKLOG.md).
+>
+> **작성 근거 (2026-07-13, attended·opus)**: 국장 shadow 청산 **7건 실측**(2승 5손) + **4트랙 자료조사**
+> (외부 Wyckoff/거래량 · 외부 다요인 청산 프레임워크 · 내부 관리-시점 신호 가용성 전수 · 내부 코드지형).
+> owner 지시 = "포지션 관리 형편없으니 전면 업그레이드 설계 — 자료조사 + 이미 구현된 알고리즘 싹 조사 후 종합.
+> **거래량은 예시 하나일 뿐, 공시·뉴스·시장상황 등 여러 지표를 제대로·자세하게 결합하라.**"
+>
+> **red line(교체 대상 아님·제약)**: raise-only 불변식 · 1R 리스크 예산 고정 · anti-martingale · kill_switch ·
+> prod∧ENABLE_TRADING 발주 게이트 · 순수 decider(shadow-우선).
+
+---
+
+## 0. 문제 진단 — 7건 shadow 실측 + 관리 결정면이 너무 얇다
+
+`data/ledger/counterfactual` 청산 7건(국장·shadow). **2승 5손, 5손 전부 `TIME_STOP`**(소액 손절):
+
+| sym | 결과 | 진입 스탑폭 | MFE(일봉) | 거래량 시그니처 | 성격 |
+|---|---|---|---|---|---|
+| 111710 | +0.35R | — | 1.29~1.84R | 진입 16.4x→4.3x (고) | 승 |
+| 013580 | +1.31R | — | 2.07R | 3.6→34.8x (폭발) | 승 |
+| 007610 | −0.23R | −43.6% | 0.36~0.45R | 하락 0.4~0.5x·회복 4.17x | 저거래 흔들기 |
+| 006340 | −0.56R | −28.1% | 0.39R | 0.39~0.43x | 저거래 누수 |
+| 045100 | −0.21R | −21.8% | 0.07R | 저~중·07-13 2.33x 회복 | 표류→회복 |
+| 035890 | −0.67R | −22.3% | 0.04R | 0.51→0.21x 고갈 | dead money |
+| 119850 | −0.27R | −23.1% | 0.10~0.41R | 진입 2.93x→감소 | 애매 |
+
+**결함 3개(실측):** ①진입 스탑 −22~−43% 과대(스탑에 안 닿고 흘러 time_stop) ②저거래 흔들기 후 회복에서 2차진입 미발화 ③파라미터 미검증 prior.
+
+**그러나 더 근본 = 관리 결정면(decision surface)이 얇다.** 내부 전수 조사 결과, 매 tick 관리 decider 에 닿는 것은
+**price/호가/vwap/day_high/low/volume(PriceSnapshot) + rvol + DART assessment + 시간(bars_held) + 진입-동결 필드뿐**
+(researcher 실측·재대조). **모멘텀(RSI)·시장 레짐·live 구조/저항·수급은 전부 스캐너-측만 계산되고 manage 에 안 흐른다.**
+즉 지금 관리는 "가격이 스탑 닿았나 + rvol 낮나 + 악재공시 떴나" 3개로만 청산을 판단한다 → **단일-축 knife-edge**.
+owner 지적("여러 지표 결합")의 핵심이 이것: **거래량 하나가 아니라, 얇은 결정면을 소수의 무상관 축으로 넓혀야** 한다.
+
+---
+
+## 1. 설계 원리 — 다요인 **exit-forecast**(연속) + hard override (자료조사 종합)
+
+외부 4트랙이 **세 진영(systematic Carver · technical confluence · 과적합 방어)에서 독립적으로 같은 결론**에 수렴:
+
+**A. 청산/홀드/추가 = 이산 트리거가 아니라 연속 exit-forecast.**
+각 축을 연속 강도(−N~+N)로 변환 → **hand-crafted 가중합** → 행동 매핑. forecast 감쇠=부분청산, 0↓=청산,
+상승=계획 추가(2차진입). **롱온리는 음수 floor=0**(Carver 명시 지원·STOCKBOT 정확 일치). 단일 신호가 약해지면
+forecast 가 매끄럽게 내려가 knife-edge 제거. [CONFIRMED: Carver systematic · getpinescript confluence]
+
+**B. 과적합 방어가 중심 규율 — 신호 늘리기는 청산에서 역방향 압력.**
+- **소수의 *무상관* 축만**(4개 권장) — 상관>0.9 신호 배제(RSI+Stoch=한 신호). "9개 다 쌓기"는 가짜 confluence.
+- **hand-crafted 가중**(상관 그룹핑) > 데이터 최적화 가중(in-sample 과최적). prior-first → shadow 조정.
+- 세 진영 삼중 교차 = 최상 신뢰도. [CONFIRMED: Carver · confluence · overfitting 3진영]
+
+**C. 요인은 전부 들어가되 *제 역할·제 비용*으로 배치**(단일 게이트도, 9개 무더기도 아님):
+
+| 배치 | 요인 | 왜 |
+|---|---|---|
+| **Hard override**(forecast 우회·즉시청산) | 악재공시(DART)·kill_switch·데이터손상·하드스탑·단타 EOD | 객관적·비가역 — 소프트화 금지(§7 red line) |
+| **exit-forecast 가산 축(≤4 무상관)** | ①구조 ②모멘텀 ③거래량 ④(레짐=승수) | 알파 신호 = 소프트 연속 가중 |
+| **thesis-invalidation**(forecast hard 성분) | 진입 근거 요인별 붕괴 · time-invalidation | "왜 샀나"가 깨지면 forecast 급감 [CONFIRMED] |
+| **레짐 승수**(가산 아닌 곱) | 시장/섹터 상태 | 약세=exit 민감도↑·percentile(이산 "약세장 전량청산" 금지) [CONFIRMED] |
+| **이벤트 오버레이** | 실적=사전 캘린더 축소·뉴스=advisor 소프트 | "structure over headlines"·실시간 override 지양 [CONFIRMED] |
+
+---
+
+## 2. 관리 시점 신호 가용성 (싹 조사 — 싸게 붙일 것 vs 비싼 것)
+
+내부 전수 조사(9요인族 × DONE/PARTIAL/MISSING·file:line·researcher 실측·재대조):
+
+| # | 요인 | 상태 | manage 배선 방법 · 비용 |
+|---|---|---|---|
+| 공시(DART) | **DONE** | `news_invalidation`·5분 게이트([observe_loop.py:1101](../../trade/infra/runtime/observe_loop.py)). 악재→exit만(호재 add 미사용) |
+| 시간 | **DONE** | `compute_time_stop`·bars_held 배선 |
+| 거래량(RVOL) | **DONE** | `get_rvol` day-cache([observe_loop.py:1109](../../trade/infra/runtime/observe_loop.py)) |
+| **구조** | PARTIAL | 진입-동결 structure_lo만. **snapshot `vwap/day_high/day_low` 미소비**(무료 입력)·live 저항/higher-low·종가vs wick 부재 |
+| **모멘텀(RSI)** | PARTIAL | `wilder_rsi` 순수함수 **존재·런타임 호출 0**(직접 검증·[daily_indicators.py:99](../../trade/shared/indicators/daily_indicators.py)). KisIndicatorFeed 캐시 bars 에 **piggyback = 추가 콜 ~0** |
+| **레짐** | PARTIAL | `kospi_regime_feed` 이미 매 pass live 계산([observe_loop.py:846](../../trade/infra/runtime/observe_loop.py))·**entry 전용·manage 미라우팅**(전달만=저비용). ⚠️현재 봇 **inert**(49 bars<264 필요·러너 로그 실측) |
+| 거래량族(OBV·매물대·dryup) | PARTIAL | scan-측만. dryup 은 캐시 bars 파생 가능(저비용)·매물대는 비쌈 |
+| **수급**(외인/기관·공매도) | PARTIAL | scan-측·**일단위 granularity=per-tick 부적합** → 저빈도 게이트 or 진입-동결 |
+| 뉴스 velocity | PARTIAL | scan-측·명시 defer([news_invalidation.py:13](../../trade/manage/news_invalidation.py)) |
+| thesis rich snapshot | PARTIAL | provenance 동결(strategy_id·scenario_*·playbook)은 있으나 scan-time family/tag 미보존(feature_snapshot=측정측·decider 접근 불가) |
+
+**결론(v1 축 선정 = 저비용·무상관 4축):**
+- **v1 = ①구조(snapshot vwap/day_high/low + structure_lo) ②모멘텀(RSI piggyback) ③거래량(RVOL+dryup) ④레짐(kospi_regime 라우팅·승수)** — 전부 추가 fetch 0~1.
+- **v2 이후(저빈도 게이트로)**: 수급·뉴스velocity·매물대·섹터RS(장중 producer 신설 필요)·rich thesis snapshot. **과적합 규율상 v1 에 몰아넣지 않는다.**
+- ⚠️`FamilyScoreAggregator` 는 scan 객체 입력이라 **manage confluence 재사용 불가** — 결합기는 manage 전용 신설.
+
+---
+
+## 3. 결정적 코드 결함 (2차진입이 왜 안 됐나)
+
+1. **`VOLUME_GONE reap`(`decide_volume_gone`·rvol<floor 1.0 시 resting leg 취소·[shadow_lifecycle.py:470](../../trade/infra/runtime/shadow_lifecycle.py))이 저거래를 흔들기/dead-money 구분 없이 reap** — 035890(dead)엔 옳으나 007610(흔들기→4.17x 회복)엔 틀림. **exit-forecast 화하면 자동 해소**: 저거래라도 구조·레짐·모멘텀이 살아있으면 forecast 가 안 무너져 leg 유지.
+2. **2차 트리거 가격-only**([shadow_lifecycle.py:1783](../../trade/infra/runtime/shadow_lifecycle.py)) — 하락 성격 무판별 발화. → 트리거에 **exit-forecast 게이트**(bearish 아닐 때만 add).
+3. **즉시진입 계열(gap/momentum) 사다리 부재** — leg2 자체 없음 → 조건부 사다리 부여.
+4. **진입 스탑 max-거리 캡 부재**([trade_plan.py:190](../../trade/strategy/trade_plan.py) min-캡만) → −43% 스탑의 루트.
+
+---
+
+## 4. exit-forecast 설계 (원칙 H·4축 연속·hand-crafted 가중)
+
+**forecast(pos, tick) = clip( Σ wᵢ·axisᵢ , −20, +20 ) × regime_mult**, 롱온리 행동 매핑은 음수 floor.
+
+| 축 | 입력(저비용) | 강세(+)=thesis 살아있음 | 약세(−)=thesis 죽음 |
+|---|---|---|---|
+| **①구조** | 종가 vs structure_lo·day_high/low·vwap | 지지 위 종가·higher-low·vwap 위 | full-body 지지 이탈·lower-low |
+| **②모멘텀** | RSI(piggyback)·가격 vs 이평 | RSI 회복·이평 위 | RSI 붕괴·이평 이탈 |
+| **③거래량** | RVOL·dryup·이탈 vs 회복 거래량 | 고거래 회복봉·건강한 저거래 눌림 | 고거래 종가이탈·거래량 고갈 |
+| **④레짐(승수)** | kospi/kosdaq regime·(섹터RS v2) | 강세장 → exit 민감도↓(여유) | 약세장 → exit 민감도↑(타이트) |
+
+**행동 = 게이트가 아니라 판단(weighed evidence·owner 2026-07-13 "진짜 동적 관리").** 축들을 *저울질한 강도*로
+홀드·불타기를 판단한다 — "몇 개 조건 충족(AND)"이 아니라 "증거 종합이 얼마나 강한가":
+- **청산 판단** — forecast **≤ exit_thr**: 약세 증거 종합이 청산 문턱 도달(축 하나가 아니라 합).
+- **홀딩해도 되겠다** — **exit_thr < f < add_thr**: 한 축(예 거래량)이 약해도 다른 축(구조·레짐)이 받치면 홀드.
+  단일 조건 붕괴로 청산 안 함 = 흔들기 생존. (감정청산 금지·저거래 흔들기 특수해가 여기서 자연 발생)
+- **불타도 되겠다** — **f ≥ add_thr ∧ 계획 leg 대기**: 구조·모멘텀·거래량·레짐이 *종합적으로* 강함(=불탈 자격).
+  '조건 6개 전부 참'이 아니라 '저울질한 forecast 강도'가 add 문턱을 넘는가.
+
+**판단(불탈까) vs 안전 clamp(얼마나) 분리 — clamp 만 하드·비협상:** add 로 *판단*돼도 **크기**는
+anti-martingale(≤0.5× 직전 leg)·합산 stop ≤1R 로 clamp([stop_manager.py:126](../../trade/manage/stop_manager.py)).
+충족 불가면 축소하거나 미add. 이건 **알파 판단이 아니라 리스크 예산 red-line**이라 유일하게 하드 — 나머지(거래량·
+구조·모멘텀·레짐·thesis)는 전부 forecast 로 *저울질*되지 AND 게이트 아님. free-roll(1차익≥2차리스크)도 add 를
+막는 veto 가 아니라 forecast 를 높이는 강세 증거의 하나.
+
+**hard override(forecast 우회·즉시청산·§7 red line):** 악재공시·kill·stale·하드스탑·단타 EOD. 이것만 판단 우회.
+**thesis-invalidation(forecast 급감 채널):** 구조 확정이탈(anticipatory·close-confirm 재사용)·time-invalidation(time_stop) → forecast 를 exit_thr 아래로 끌어내리는 강한 약세 증거(자동 청산 아니라 판단에 무겁게 반영).
+
+> **거래량-흔들기 로직은 이 프레임의 특수해**: "저거래 wick 이탈+종가복귀"는 ③거래량 약세 약함 + ①구조 강세
+> 유지 → forecast 안 무너짐 → HOLD. "고거래 회복봉"은 ③+① 동반 상승 → forecast≥add_thr → ADD. 단일 규칙이
+> 아니라 축 합의 자연스러운 결과. dead money(035890)는 ③거래량 고갈 + ②모멘텀 붕괴 + MFE<min → forecast 급락 → exit.
+
+**임계·가중은 전부 prior(hand-crafted)·shadow-tune** (매직넘버 금지·§6 과적합 규율).
+
+---
+
+## 5. 자료조사 근거 (CONFIRMED 우선 — 매직넘버는 shadow-tune 표기)
+
+| 규칙 | prior | 검증 |
+|---|---|---|
+| 연속 forecast 가중합·롱온리 floor·부분청산 매핑 | 구조 | CONFIRMED (Carver) |
+| 소수 무상관 축·상관>0.9 배제·hand-crafted 가중 | ≤4축 | CONFIRMED (Carver·confluence·overfit 3진영) |
+| thesis-invalidation(요인별 붕괴·time-invalidation) = 별도 청산채널 | 구조 | CONFIRMED (ChartMini·TradeProb·SMB) |
+| 레짐 = exit 민감도 승수·percentile(이산 전량청산 금지) | 승수 | CONFIRMED (VolatilityBox·LuxAlgo)·⚠️과조절 반대관점 1 |
+| 이벤트 = 사전 캘린더 축소(실적 2~3일전)+구조붕괴 조기청산·뉴스 override 지양 | 구조 | CONFIRMED (StockForecast·SharePlanner·Schwab) |
+| 진짜붕괴=종가이탈+vol>1.5~2.0x / 흔들기=wick+종가복귀+vol<1.0x (Bulkowski 65/39%) | 임계 | CONFIRMED (Bookmap·LuxAlgo·Bulkowski) |
+| 동적스탑=확정 higher-low 아래로만·raise-only·Chandelier 완충 | 5봉/3ATR | CONFIRMED (Darvas·StockCharts) |
+| 거래량 고갈→청산 정량임계 | 없음 | ⚠️**문헌 표준 부재**=shadow 발견 |
+
+---
+
+## 6. 검증 계획 + 과적합 규율 (§7-8⑤ 오프라인 선행 → shadow)
+
+**정책급·order-path 인접이므로 교체 전 오프라인 검증 필수. 바로 코딩 금지.**
+1. **[오프라인] replay sim 확장** — `PositionManager.manage` 재시뮬(일봉·pykrx)에 exit-forecast(4축)를 모델링해 7건 재현: 5손 개선·2승 불변·045100 흔들기 add 생존 확인. axis 별 기여 분해.
+2. **[검수] 적대 2렌즈** — quant-reviewer(측정 정직성·상관 축 검증) + safety-auditor(order-path 인접). 점화 직전 Grok 교차.
+3. **[shadow] forward 측정** — 배선 후 shadow 코호트로 가중·임계 조정(prior-first·auto-tune 금지·원칙 G). 축 = giveback_r(①leg1-R 수정 완료)·2차 구제율 vs winner-cap율.
+4. **[게이트] 실자본** = owner 승인.
+
+**과적합 방어(v3-quant-design ⑤·최우선·이번 세션 실수에서 배움):**
+- **축 개수 상한 4·상관>0.9 배제**(RSI+Stoch 중복 금지). 신호 늘리기 = 청산에서 역방향 압력.
+- 임계·가중 = **문헌 prior/hand-crafted → shadow-tune**, 7건 curve-fit 금지.
+- 거래량 고갈(dryup) 임계는 문헌 부재 = shadow 없이 load-bearing 금지.
+- ⚠️ **이 설계 자체가 과적합 위험**: "예시 하나(거래량)에 꽂혀 단일축 설계"한 것이 이번 세션 실수 → 다요인화가 교정. 반대로 다요인이 "축 무한 추가"로 흐르지 않게 4축 상한이 가드.
+
+---
+
+## 7. 슬라이스 분해 (구현 순서 — 각 단위 오프라인 검증 후)
+
+| # | 슬라이스 | 재사용/신규 | 상태 |
+|---|---|---|---|
+| M-U0 | `scenario_stop` max-거리 캡 (루트 결함·독립) | `_finish_plan` 확장 | [ ] |
+| M-U1 | 구조 축 — snapshot vwap/day_high/low 소비 + 종가vs structure_lo | 무료 입력 배선 | [ ] |
+| M-U2 | 모멘텀 축 — `get_rsi` 를 IndicatorFeed 에 추가(캐시 bars piggyback) | wilder_rsi 재사용 | [ ] |
+| M-U3 | 거래량 축 — RVOL(있음)+dryup 파생 | 캐시 bars 파생 | [ ] |
+| M-U4 | 레짐 승수 — kospi_regime 를 manage 로 라우팅(+regime 바 부족 fix) | 이미 계산·전달만 | [ ] |
+| M-U5 | **exit-forecast 결합기**(4축 hand-crafted 가중·롱온리 floor·행동 매핑) | manage 전용 신설 | [ ] |
+| M-U6 | thesis-invalidation 채널(anticipatory·close-confirm·time 재사용을 forecast 로 통합) | 재사용 통합 | [ ] |
+| M-U7 | 2차진입 = forecast 게이트 + VOLUME_GONE reap 을 forecast-기반으로 | 기존 트리거 수정 | [ ] |
+| M-U8 | structure_lo 보유 중 raise-only(확정 higher-low) | raise_only 재사용 | [ ] |
+| M-U9 | arm_r prior 0.75→0.35 (env `ARM_R`·이미 오프라인 확정) | env 플립 | [ ] |
+| — | (v2 deferred) 수급·뉴스velocity·매물대·섹터RS·rich thesis = 저빈도 게이트 | 후속 | [ ] |
+
+> M-U9(arm_r=0.35)는 이 세션 replay sim 으로 이미 확정(5손 중 구제가능 2건 breakeven·2승 불변) — env 플립만.
+
+---
+
+## 8. 안전 불변식 (교체 대상 아님 = 제약)
+
+- **raise-only**([stop_manager.py:21](../../trade/manage/stop_manager.py)) — structure_lo raise·트레일·breakeven 전부 통과.
+- **1R 리스크 예산 고정** — 2차/3차 add 합산 stop ≤ 최초 1R([stop_manager.py:126](../../trade/manage/stop_manager.py)).
+- **anti-martingale** — add ≤ 0.5× 직전 leg.
+- **손실 red 충동 add 금지** — 계획 사다리·free-roll·exit-forecast 게이트만.
+- **kill_switch · 발주 3중 게이트 · 순수 decider(shadow-우선)** — 무접촉.
+
+## 9. 잔여·미해결
+
+- README §3-1(파라미터 미검증)·§3-5(트레일 tier) = 이 업그레이드 shadow 조정으로 부분 해소.
+- **레짐 feed inert(49 bars<264)** = M-U4 선결(바 축적 or fetch 확장).
+- 분봉 부재 → wick/close·intraday 흔들기는 종가확정 기준(안전)으로 시작·분봉(P-U3-4/U4b) 후 정밀화.
+- dryup 정량임계·단일출처 prior(Test 40~50%·복귀 3~5봉·5봉 swing) = 실데이터 재보정.
+- v2 요인(수급·뉴스·매물대·섹터RS)의 저빈도 게이트 설계 = 후속 슬라이스.
