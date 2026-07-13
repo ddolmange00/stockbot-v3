@@ -490,3 +490,25 @@ HELP)**·giveback_off Δ-0.0055·trail_off Δ0. **★핵심**: iter5 synthetic �
 
 **착수순**: K1(sector·최대갭·unblocked)→K2(regime)→K3(OHLCV 품질)→K4(sentiment v2)→K5(macro v3). K1 이 DART D2 와 병행 가능
 (둘 다 scanner/manage-side·prior-first). 신규 client 는 순수 fetch/parse 분리(dart_client 패턴)·same-day 캐시·fail-soft.
+
+## 14. ★마스터 데이터×flow 설계 종합 (3 flow-design researcher 수렴·owner "모든 데이터 각 flow에 제대로")
+> scan/entry/manage 3 flow-design 병렬 감사 종합. 각 flow 배치 원리(load-bearing 제약):
+> - **manage**: (A)exit-forecast 소프트청산 축 = **4개 동결**(데이터 추가 금지=−0.062R 재발) · (B)비대칭 레버(불타기 add-gate/trim) = 새 conviction 데이터 전부 여기.
+> - **scan**: D1 = family_scores 랭킹 미소비 · 새 신호 = raw_factors profile 또는 스크리너 cohort(measure-then-weight) · market-wide(regime/breadth) = scan-level만(per-candidate day-cluster 오승격 금지).
+> - **entry**: soft-gate 철학(hard 차단 최소·red line만) · conviction 축(사이징 tier)·context 배수로 소비 · disclosure_block hard만 유지.
+
+**★수렴 우선순위(3 flow 교차 = 최고 신뢰):**
+
+| 구현순 | 데이터 | scan | entry | manage | 게이트 | 비고 |
+|---|---|---|---|---|---|---|
+| **I1**★ | **DART 호재**(자사주+30·공급계약+20·무상증자+10) | 양수 태그+스크리너 2(계약모멘텀·자사주지지) | catalyst 촉매 | 불타기 add 촉매 | 🟢PFW·**데이터 이미 fetch중·표면화만** | `DisclosureAssessment.best_positive` 필드 신설(현 worst만)·latent "해지"오탐 해결 |
+| **I2** | KRX OpenAPI client(greenfield) | — | — | — | 🟢INFRA | 신규 `krx_openapi_client.py`·env `KRX_OPENAPI_KEY`·U3c 패턴(probe→provider)·I3/I4 선결 |
+| **I3** | KR sector(SECT_TP_NM)+강섹터×승자 | sector 필드 각인·sector breadth | **conviction 5축**(engine_votes SECTOR_LEADING∧RS_LEADER·신규producer 0) | 불타기 conviction 배수 | 🟢PFW | entry P1=engine_votes 이미 각인=즉시·owner 명시 |
+| **I4** | KRX 지수→regime 활성 | scan-level 게이트(임계/top_n) | 사이징 배수(non-BREAKOUT 확장) | exit-forecast 레짐 축(inert 해소·2010~ 264봉 충족) | 🟢unblocked | ⚠️scan은 per-candidate 금지 |
+| **I5** | RSI 과열축(get_rsi 실존·진입 미배선) | — | **확신도×과열도**(AB-0009·soft penalty+사이징) | (이미 exit-forecast 모멘텀축) | 🟢PFW | order_loop:275 stale 주석("no RSI") 정정·extension축과 이중계상 주의 |
+| **I6**(keystone) | exit-forecast 엔진 활성(4축 dark) | — | — | **불타기 add-gate**(compute_exit_forecast 1줄+ADD lean·소프트청산 금지) | 🟡MG(replay EV·M3) | 21결정 DYNAMIC=0 첫 돌파·거동변경→S0 하네스 검증선행 |
+| P-defer | DART 조회/소송 trim·US섹터 cross·투자자flow·put/call | — | 조회=진입보류 | graded trim | 🔴MG/investigate | 측정·외부검증 게이트 |
+| ✕reject | 상품(금/유가)·채권·ESG·ETF flow | via-negativa(스캔 알파 미미) | — | — | — | §7-6 빼기 |
+
+**착수순 근거**: I1(최고 ROI·데이터 이미 확보·3 flow 수렴·D1정합) → I2(KRX client 인프라=I3/I4 선결) → I3(섹터·owner 명시·entry 즉시) → I4(regime inert 해소) → I5(과열 매트릭스) → I6(keystone·측정후). 정책급(사이징) 변경 = shadow/replay 검증 선행(§7-8⑤). red line 불변. cross-market/flow/put-call = investigate+shadow 게이트.
+**⚠️정합 선결**: entry SectorAlignment(conditions.py:181)=binary hard 게이트 — soft-gate 철학 충돌·I3 conviction 축과 이중(§3-J) → hard 강등/제거 판정 후 I3 배선.
