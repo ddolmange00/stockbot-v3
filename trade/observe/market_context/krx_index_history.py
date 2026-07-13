@@ -57,14 +57,21 @@ def refresh_cache(
     fetch_one: Callable[[str], list[float] | None],
     dates: Sequence[str],
     cache: dict[str, list[float] | None],
+    *,
+    max_fetch: int | None = None,
 ) -> dict[str, list[float] | None]:
     """캐시에 없는 날짜만 fetch_one 으로 채운다(증분·비거래일도 None 으로 캐시해 재fetch 방지). in-place+반환.
 
     ``fetch_one(date)`` = 그 날짜 대상지수 OHLC(``[o,h,l,c]``) 또는 None(비거래일/무효). 순수(주입).
+    ``max_fetch`` = 이 호출에서 fetch 할 결측 날짜 상한(런타임 tick-블록 방지·**최신 결측 우선**=오늘봉
+    확보). None=무제한(out-of-band warmup 용·264봉 bulk). 264봉 LABEL 은 trailing window 전체가 필요해
+    on-tick 증분으론 못 채운다(오래된 봉 결손) → bulk warmup 은 CLI, 런타임은 max_fetch 로 non-blocking.
     """
-    for d in dates:
-        if d not in cache:
-            cache[d] = fetch_one(d)
+    missing = [d for d in dates if d not in cache]
+    if max_fetch is not None:
+        missing = missing[-max_fetch:]  # 최신 결측 우선(dates=오래된→최신 → 오늘봉 포함)
+    for d in missing:
+        cache[d] = fetch_one(d)
     return cache
 
 
@@ -141,19 +148,21 @@ def build_regime_bar_source(
     market: str = "KOSPI",
     idx_name: str = "코스피",
     lookback_cal_days: int = DEFAULT_LOOKBACK_CAL_DAYS,
+    max_fetch_per_call: int | None = None,
 ) -> Callable[[str], list[DailyBar]]:
     """KospiRegimeFeed ``bar_source`` 어댑터: ``td``(YYYYMMDD) → 완료봉 DailyBar[](디스크캐시 load→증분
     refresh→save→bars). fail-soft(fetch_one 예외→그 date None·regime 안전 degrade).
 
-    ⚠️**운영 주의(warmup 블로킹)**: 콜드 캐시 첫 호출 = ``lookback_cal_days``(~400) fetch(264봉 warmup·
-    수분) → order_loop tick 을 블록한다. **out-of-band 사전 warmup 권장**(러너 기동 전 1회 이 소스를 호출해
-    캐시 채움) → 이후 웜 캐시 호출은 오늘 1 date 만 fetch(비블로킹). KRX OpenAPI rate 는 캐시로 1회화.
+    ``max_fetch_per_call``: **런타임 배선은 작은 값(예 5)** 으로 tick-블록 방지(콜드 캐시서도 오늘봉 몇 개만
+    fetch·regime 은 264봉 채워질 때까지 None) · **out-of-band warmup 은 None**(bulk 264봉). 264봉 LABEL 은
+    trailing window 전체가 필요해 on-tick 증분으론 못 채운다 → warmup CLI 로 bulk, 런타임은 warm 캐시 위 1콜.
     """
     fetch_one = build_index_fetch_one(get_json, api_key, market=market, idx_name=idx_name)
 
     def _bar_source(td: str) -> list[DailyBar]:
         cache = load_cache(cache_path)
-        refresh_cache(fetch_one, calendar_dates(td, lookback_cal_days), cache)
+        refresh_cache(fetch_one, calendar_dates(td, lookback_cal_days), cache,
+                     max_fetch=max_fetch_per_call)
         save_cache(cache_path, cache, idx_name=idx_name)
         return cache_to_bars(cache)
 

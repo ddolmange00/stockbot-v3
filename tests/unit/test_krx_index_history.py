@@ -151,3 +151,18 @@ def test_build_krx_regime_bar_source_gates_on_key(tmp_path):
     assert build_krx_regime_bar_source(_S(""), cache_path=tmp_path / "c.json") is None   # 키 부재→None(fail-soft)
     src = build_krx_regime_bar_source(_S("KEY"), cache_path=tmp_path / "c.json")
     assert callable(src)   # 키 있으면 bar_source 반환
+
+
+def test_refresh_cache_max_fetch_caps_newest_first():
+    calls = []
+
+    def _fetch(d):
+        calls.append(d)
+        return [1.0, 2.0, 0.5, 1.5]
+
+    cache: dict = {}
+    # dates 오래된→최신 10개·max_fetch=3 → 최신 3만 fetch(오늘봉 포함)
+    dates = [f"202607{d:02d}" for d in range(1, 11)]
+    refresh_cache(_fetch, dates, cache, max_fetch=3)
+    assert calls == ["20260708", "20260709", "20260710"]   # 최신 3(=trailing·오늘봉 확보)
+    assert set(cache) == {"20260708", "20260709", "20260710"}
