@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--market", choices=("KOSPI", "KOSDAQ"), default="KOSPI")
     args = ap.parse_args(argv)
 
-    settings = load_env("env/discord.env")   # KRX_OPENAPI_KEY 위치(owner 설정)
+    settings = load_env("env/trade.env")   # KRX_OPENAPI_KEY = trade 데이터 키(런타임 observe 러너와 동일 소스)
     cache_path = index_history_cache_path(args.market)
     # max_fetch_per_call=None = bulk(264봉 warmup) — 이 CLI 전용(런타임은 소값).
     src = build_krx_regime_bar_source(
