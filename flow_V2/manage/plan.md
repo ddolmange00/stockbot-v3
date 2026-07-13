@@ -512,7 +512,7 @@ Open API 아님. **K1/I3 = KRX Open API client 불요**(기존 provider 로 sect
 | **I2** | KRX OpenAPI client(greenfield) | — | — | — | 🟢INFRA | 신규 `krx_openapi_client.py`·env `KRX_OPENAPI_KEY`·U3c 패턴(probe→provider)·I3/I4 선결 |
 | **I3** | KR sector(SECT_TP_NM)+강섹터×승자 | sector 필드 각인·sector breadth | **conviction 5축**(engine_votes SECTOR_LEADING∧RS_LEADER·신규producer 0) | 불타기 conviction 배수 | 🟢PFW | entry P1=engine_votes 이미 각인=즉시·owner 명시 |
 | **I4** | KRX 지수→regime 활성 | scan-level 게이트(임계/top_n) | 사이징 배수(non-BREAKOUT 확장) | exit-forecast 레짐 축(inert 해소·2010~ 264봉 충족) | 🟢unblocked | ⚠️scan은 per-candidate 금지 |
-| **I5** | RSI 과열축(get_rsi 실존·진입 미배선) | — | **확신도×과열도**(AB-0009·soft penalty+사이징) | (이미 exit-forecast 모멘텀축) | 🟢PFW | order_loop:275 stale 주석("no RSI") 정정·extension축과 이중계상 주의 |
+| ~~**I5**~~ ✅ | RSI 과열축 → **확신도×과열도**(context_multipliers overheat_mult·RSI>70 사이징 축소·floor 0.6) | — | ✅ get_rsi 진입 배선·soft_code 기록 | (exit-forecast 모멘텀축 별개) | 🟢PFW | ✅**완료(`cc02ddb`)**·order_loop:275 stale 정정·extension(위치)vs 과열(모멘텀) §3-J 분리 |
 | **I6**(keystone) | exit-forecast 엔진 활성(4축 dark) | — | — | **불타기 add-gate**(compute_exit_forecast 1줄+ADD lean·소프트청산 금지) | 🟡MG(replay EV·M3) | 21결정 DYNAMIC=0 첫 돌파·거동변경→S0 하네스 검증선행 |
 | P-defer | DART 조회/소송 trim·US섹터 cross·투자자flow·put/call | — | 조회=진입보류 | graded trim | 🔴MG/investigate | 측정·외부검증 게이트 |
 | ✕reject | 상품(금/유가)·채권·ESG·ETF flow | via-negativa(스캔 알파 미미) | — | — | — | §7-6 빼기 |

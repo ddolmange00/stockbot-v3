@@ -194,6 +194,12 @@ class ContextMultParams:
     vol_mult_hi: float = 1.5
     regime_mult_bear_breakout: float = 0.6
     regime_mult_sideways_breakout: float = 0.8
+    # I5(2026-07-14) 과열도(RSI) 사이징 배수 — 확신도x과열도(AB-0009·비대칭공격 "추격 작게"). RSI<=start
+    # =1.0(중립)·>=full=floor(최대 축소)·사이 선형. extension grade 축(위치적 추격)과 별개 축 = RSI 모멘텀
+    # 과열(§3-J: 둘 다 과열이나 다른 측정 — 위치 vs 모멘텀·과확장 진입 이중 감쇠는 의도적 보수). prior.
+    rsi_overheat_start: float = 70.0    # RSI 이 이상부터 과열 감쇠 시작(표준 과매수)
+    rsi_overheat_full: float = 85.0     # RSI 이 이상 = 최대 감쇠(극단 과매수)
+    overheat_mult_floor: float = 0.6    # 과열 최대 축소 배수(regime_bear 0.6 동류·0 금지=표본 유지)
     chain_clamp_lo: float = 0.25
     chain_clamp_hi: float = 2.0
 
@@ -204,11 +210,19 @@ class ContextMultParams:
             ("regime_mult_bear_breakout", self.regime_mult_bear_breakout),
             ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
             ("chain_clamp_lo", self.chain_clamp_lo), ("chain_clamp_hi", self.chain_clamp_hi),
+            ("rsi_overheat_start", self.rsi_overheat_start),
+            ("rsi_overheat_full", self.rsi_overheat_full),
+            ("overheat_mult_floor", self.overheat_mult_floor),
         ):
             if not (math.isfinite(val) and val > 0):
                 raise ValueError(f"ContextMultParams.{name} must be finite > 0, got {val!r}")
         if self.vol_mult_lo > self.vol_mult_hi or self.chain_clamp_lo > self.chain_clamp_hi:
             raise ValueError("ContextMultParams clamp bounds inverted")
+        # I5 과열 배수: start < full(선형 구간 성립)·floor in (0,1](0=차단 금지·>1=과열이 확대=모순).
+        if not (self.rsi_overheat_start < self.rsi_overheat_full):
+            raise ValueError("rsi_overheat_start must be < rsi_overheat_full")
+        if not (0.0 < self.overheat_mult_floor <= 1.0):
+            raise ValueError("overheat_mult_floor must be in (0, 1]")
         # research 04 하한: 레짐 감쇠는 0.5 밑으로 못 내려간다(하드 게이트化 금지·표본 보존) —
         # bear/sideways 양쪽 모두(deep-review r1: sideways floor 미검증 적출).
         for name, val in (
@@ -225,12 +239,14 @@ class ContextMultipliers:
 
     vol_mult: float
     regime_mult: float
-    final_multiplier: float  # clamp(grade x vol x regime)
+    overheat_mult: float     # I5: RSI 과열 감쇠(<=start=1.0·>=full=floor)
+    final_multiplier: float  # clamp(grade x vol x regime x overheat)
 
     def to_meta(self) -> dict[str, float]:
         return {
             "vol_mult": self.vol_mult,
             "regime_mult": self.regime_mult,
+            "overheat_mult": self.overheat_mult,
             "final_multiplier": self.final_multiplier,
         }
 
@@ -241,11 +257,14 @@ def context_multipliers(
     playbook: str | None,
     kospi_regime_state: str | None,
     realized_vol_annual_pct: float | None,
+    rsi_14: float | None = None,
     params: ContextMultParams | None = None,
 ) -> ContextMultipliers:
-    """grade 배수 x vol-targeting x 레짐x전략 → 최종 사이징 배수(클램프). 신호 부재 = 1.0(중립·honest).
+    """grade 배수 x vol-targeting x 레짐x전략 x 과열(RSI) → 최종 사이징 배수(클램프). 신호 부재=1.0(중립·honest).
 
-    레짐 축은 여기 **한 곳만**(grade 4축과 이중계상 금지). RECLAIM x 레짐 = 1.0(문헌 근거 부재·정직).
+    레짐 축은 여기 **한 곳만**(grade 축과 이중계상 금지). RECLAIM x 레짐 = 1.0(문헌 근거 부재·정직).
+    I5 과열: RSI 과매수 진입은 사이징 축소(확신도x과열도·"추격 작게"). extension grade 축(위치 추격)과 별
+    측정(모멘텀 과열)이라 이중계상 아님 — 과확장 진입 이중 감쇠는 의도적 보수(§3-J docstring).
     """
     p = params or ContextMultParams()
     vol_mult = 1.0
@@ -262,8 +281,18 @@ def context_multipliers(
             regime_mult = p.regime_mult_bear_breakout
         elif kospi_regime_state == "sideways":
             regime_mult = p.regime_mult_sideways_breakout
-    final = min(max(grade.risk_multiplier * vol_mult * regime_mult, p.chain_clamp_lo), p.chain_clamp_hi)
-    return ContextMultipliers(vol_mult=vol_mult, regime_mult=regime_mult, final_multiplier=final)
+    # I5 과열도: RSI<=start=1.0(중립)·>=full=floor(최대 축소)·사이 선형 감쇠. 부재(None)=1.0(honest).
+    overheat_mult = 1.0
+    if rsi_14 is not None and math.isfinite(rsi_14) and rsi_14 > p.rsi_overheat_start:
+        frac = min((rsi_14 - p.rsi_overheat_start) / (p.rsi_overheat_full - p.rsi_overheat_start), 1.0)
+        overheat_mult = 1.0 - frac * (1.0 - p.overheat_mult_floor)
+    final = min(
+        max(grade.risk_multiplier * vol_mult * regime_mult * overheat_mult, p.chain_clamp_lo),
+        p.chain_clamp_hi,
+    )
+    return ContextMultipliers(
+        vol_mult=vol_mult, regime_mult=regime_mult, overheat_mult=overheat_mult, final_multiplier=final
+    )
 
 
 def load_context_mult_params(settings) -> ContextMultParams:
@@ -281,4 +310,7 @@ def load_context_mult_params(settings) -> ContextMultParams:
         ),
         chain_clamp_lo=settings.get_float("SIZING_MULT_CLAMP_LO", d.chain_clamp_lo),
         chain_clamp_hi=settings.get_float("SIZING_MULT_CLAMP_HI", d.chain_clamp_hi),
+        rsi_overheat_start=settings.get_float("RSI_OVERHEAT_START", d.rsi_overheat_start),
+        rsi_overheat_full=settings.get_float("RSI_OVERHEAT_FULL", d.rsi_overheat_full),
+        overheat_mult_floor=settings.get_float("OVERHEAT_MULT_FLOOR", d.overheat_mult_floor),
     )

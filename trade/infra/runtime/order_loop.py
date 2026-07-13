@@ -272,9 +272,11 @@ from trade.strategy.trade_plan import (
 
 log = get_logger(__name__)
 
-# Entry-decision absent signals (P0-2): with no live sector / MTF / RSI producer the RiskContext
-# fields are None = "signal absent" — a soft penalty fires only on a REAL adverse reading, never
-# on absence (honest-absent; absence-as-penalty was the pre-P0 constant bias). The book stays
+# Entry-decision absent signals (P0-2): with no live sector / MTF producer those RiskContext fields
+# are None = "signal absent" — a soft penalty fires only on a REAL adverse reading, never on absence
+# (honest-absent; absence-as-penalty was the pre-P0 constant bias). RSI is now wired at entry (I5,
+# 2026-07-14: get_rsi producer, order_loop:1511 manage 와 동일) → RSI_OVERBOUGHT soft_code 기록 +
+# context_multipliers overheat_mult 사이징. The book stays
 # conservative where it must (absent/crossed book -> spread_too_wide hard block below).
 # Tier is no longer a constant (audit 2026-06-10 M4: "large" 고정이
 # 소형주 스톱 과소·수량 ~2배) — it is derived per candidate from the contract's market_cap_krw
@@ -2887,7 +2889,7 @@ def _submit_ladder_leg1(
             current_spread_pct=_spread_pct(snapshot),
             volume_ratio=raw_rvol,
             candidate_risk_flags=candidate.risk_flags,
-            rsi_14=None,
+            rsi_14=rt.indicators.get_rsi(candidate.symbol),  # I5: 진입 RSI 배선(soft_code 기록)
             is_mtf_aligned=None,
             sector_score=None,
             style=candidate.style,  # P0-4: 손절폭 상한(_chk_stop_width) — 사다리 leg1 기준(가장 넓은 stop)
@@ -3322,11 +3324,16 @@ def _evaluate_and_submit_entry(
     # P3: 컨텍스트 소프트 곱셈 체인 — grade x vol-targeting x 레짐x전략, clamp(레짐 축은 여기만).
     # 안 B: 레짐은 위에서 산출한 board-routed 값(_regime_used) 주입(observe _dry_run_entry parity·conviction
     # 은 board 무지 — context_multipliers 규약 무변경). eval_row 스탬프와 사이징이 같은 레짐 값 사용(발산 0).
+    # I5(2026-07-14): 진입 tick RSI 를 과열 사이징 배수(overheat_mult)로 소비 — 과매수 진입 축소
+    # (확신도x과열도·"추격 작게"). get_rsi producer 는 manage 서 이미 소비(order_loop:1511)·진입만 미배선
+    # 이던 갭 해소(구 주석 "no live RSI producer" = stale). None(피드 미배선/부족)=1.0(honest-absent).
+    _entry_rsi = rt.indicators.get_rsi(symbol)
     ctx_mults = context_multipliers(
         conviction,
         playbook=_primary_pb,
         kospi_regime_state=_regime_used,
         realized_vol_annual_pct=kospi_realized_vol_pct,
+        rsi_14=_entry_rsi,
         params=rt.observe.context_mult_params,
     )
     # S0D-D0(flow/13, 2026-07-03): 전략 stop_source(예: S01=orb_low)가 있으면 구조 스톱 배치.
@@ -3409,7 +3416,7 @@ def _evaluate_and_submit_entry(
                 current_spread_pct=_spread_pct(snapshot),
                 volume_ratio=raw_rvol,
                 candidate_risk_flags=candidate.risk_flags,
-                rsi_14=None,
+                rsi_14=_entry_rsi,     # I5: 진입 RSI 배선 — RSI_OVERBOUGHT soft_code 기록(측정·관측)
                 is_mtf_aligned=None,   # MTF 신호 미배선 — 부재는 페널티 아님(honest-absent)
                 sector_score=None,     # sector feed 미배선 — 동일 취지
                 style=candidate.style,  # P0-4: sleeve 축(DAY/SWING) → 손절폭 상한(_chk_stop_width)

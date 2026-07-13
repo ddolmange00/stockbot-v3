@@ -399,3 +399,43 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
         events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
     assert snap_ev["payload"]["feature_snapshot"]["stop_basis"] == "structure"
+
+
+# ----------------------------------------------------------------- I5 과열도(RSI) 사이징 배수
+def test_overheat_mult_rsi():
+    from trade.entry.conviction import context_multipliers
+    b = _grade(rvol_band="rvol_confirmed")  # B급 1.0x
+
+    def _oh(rsi):
+        return context_multipliers(
+            b, playbook=None, kospi_regime_state=None, realized_vol_annual_pct=None, rsi_14=rsi,
+        ).overheat_mult
+
+    assert _oh(None) == 1.0            # 부재=중립
+    assert _oh(65.0) == 1.0            # start(70) 미만=중립
+    assert _oh(70.0) == 1.0            # 경계=중립
+    assert _oh(85.0) == pytest.approx(0.6)   # full=floor
+    assert _oh(95.0) == pytest.approx(0.6)   # full 초과=floor(클램프)
+    # 중간(77.5 = start~full 중앙) = 1.0 - 0.5*(1-0.6) = 0.8
+    assert _oh(77.5) == pytest.approx(0.8)
+
+
+def test_overheat_mult_folds_into_final():
+    from trade.entry.conviction import context_multipliers
+    a = _grade(_cand(support_zone_count=2,
+                     engine_votes=("STOCK_TREND_UPTREND", "SECTOR_LEADING")))  # A급 1.5x
+    # 과매수(RSI 85) → overheat 0.6 → final = clamp(1.5*1*1*0.6)=0.9(과열 진입 축소)
+    m = context_multipliers(a, playbook=None, kospi_regime_state=None,
+                            realized_vol_annual_pct=None, rsi_14=85.0)
+    assert m.overheat_mult == pytest.approx(0.6)
+    assert m.final_multiplier == pytest.approx(0.9)
+
+
+def test_overheat_params_validation():
+    from trade.entry.conviction import ContextMultParams
+    with pytest.raises(ValueError):
+        ContextMultParams(rsi_overheat_start=85.0, rsi_overheat_full=70.0)  # start >= full
+    with pytest.raises(ValueError):
+        ContextMultParams(overheat_mult_floor=0.0)   # 0 = 차단
+    with pytest.raises(ValueError):
+        ContextMultParams(overheat_mult_floor=1.5)   # >1 = 과열이 확대(모순)
