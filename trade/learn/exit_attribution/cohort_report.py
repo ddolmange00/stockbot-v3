@@ -15,12 +15,12 @@ shrinkage 를 그대로 — 계층 shrinkage(global→style→playbook)는 표�
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from trade.learn.exit_attribution.closed_trade_builder import build_closed_trades
 from trade.learn.exit_attribution.journal_writer import TRADE_EVENTS_STEM
-from trade.shared.contracts.trade_journal import TradeEvent, TradeStatus
+from trade.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
 from trade.shared.quant.trade_journal_cohort import build_cohort_stats
 from trade.shared.utils.atomic_json import read_jsonl
 from trade.shared.utils.log_partition import dated_log_partition_paths
@@ -28,6 +28,42 @@ from trade.shared.utils.log_partition import dated_log_partition_paths
 logger = logging.getLogger(__name__)
 
 COHORT_REPORT_VERSION = 1
+
+
+def summarize_leg_firing(trades: Sequence[ClosedTrade]) -> dict:
+    """ClosedTrade[] → 불타기(pyramid)·2차진입(ladder) leg **실발화** 집계 (순수·결정론).
+
+    M1(#12t) 이 복원한 ``TradeFill`` leg 메타(``is_pyramid``/``pyramid_count``/``tranche_id``)의 소비자
+    (원칙 D — 신규 필드는 소비처가 있어야 dead 가 아니다). owner 의 "#12 leg 메타 태깅+실발화 검증" 완결:
+    태깅(M1) 위에 **얼마나 자주 실제로 발화했나**를 원장에서 센다. 진입 leg1 은 ``_emit_fill`` 경로라 leg
+    메타 default(None/False) → 불타기·사다리 add 만 카운트(entry 는 미포함). 0 이면 "샘플에 승자추세 부재로
+    미발화"(버그 아님)를 정직 표면화 — shadow 표본이 커지면 이 수치가 실동적화 검증의 1급 입력이 된다.
+    """
+    pyramid_fills = 0
+    pyramid_trades = 0
+    max_pyramid_count = 0
+    ladder_add_fills = 0
+    ladder_trades = 0
+    for t in trades:
+        has_pyr = has_ladder = False
+        for f in t.fills:
+            if f.is_pyramid:
+                pyramid_fills += 1
+                has_pyr = True
+                if f.pyramid_count is not None:
+                    max_pyramid_count = max(max_pyramid_count, f.pyramid_count)
+            if f.tranche_id is not None:  # 사다리 add leg(진입 leg1 은 tranche_id None)
+                ladder_add_fills += 1
+                has_ladder = True
+        pyramid_trades += has_pyr
+        ladder_trades += has_ladder
+    return {
+        "pyramid_add_fills": pyramid_fills,
+        "pyramid_trades": pyramid_trades,
+        "max_pyramid_count": max_pyramid_count,
+        "ladder_add_fills": ladder_add_fills,
+        "ladder_trades": ladder_trades,
+    }
 
 
 def trade_event_partition_paths(log_dir: str | Path) -> list[Path]:
@@ -130,6 +166,8 @@ def build_cohort_report(
             "cohort_count": len(cohorts),
             "malformed_events_skipped": malformed_events,
         },
+        # #12t 실발화: 불타기·2차진입 leg 이 실제로 몇 번 발화했나(M1 leg 메타 소비자·원칙 D).
+        "leg_firing": summarize_leg_firing(trades),
         "cohorts": [c.to_dict() for c in cohorts],
         "grade_cohorts": [c.to_dict() for c in grade_cohorts],
         "strategy_cohorts": [c.to_dict() for c in strategy_cohorts],
@@ -141,5 +179,6 @@ __all__ = [
     "build_cohort_report",
     "read_trade_events",
     "read_trade_events_span",
+    "summarize_leg_firing",
     "trade_event_partition_paths",
 ]

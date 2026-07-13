@@ -15,6 +15,7 @@ from trade.learn.exit_attribution.cohort_report import (
     COHORT_REPORT_VERSION,
     build_cohort_report,
     read_trade_events,
+    summarize_leg_firing,
 )
 from trade.learn.exit_attribution.journal_writer import TRADE_EVENTS_LOG, TradeJournalWriter
 from trade.shared.contracts.trade_journal import (
@@ -25,6 +26,7 @@ from trade.shared.contracts.trade_journal import (
     Market,
     TradeEvent,
     TradeEventType,
+    TradeFill,
     TradeSide,
     make_event_id,
 )
@@ -77,6 +79,47 @@ def _closed_ev(
 
 def _closed_trade_events(trade_id: str, setup: str, r: float) -> list[TradeEvent]:
     return [_entry_ev(trade_id, setup), _closed_ev(trade_id, r)]
+
+
+def _fill_ev(trade_id: str, qty: int, price: float, fill_id: str, ts: str, **leg) -> TradeEvent:
+    fill = TradeFill(side=TradeSide.LONG, qty=qty, price_krw=price, ts=ts, fill_id=fill_id, **leg)
+    return TradeEvent(
+        event_id=make_event_id("fill", trade_id, fill_id, qty, price, ts),
+        event_type=TradeEventType.FILL, trade_id=trade_id, ts=ts, payload=fill.to_dict(),
+    )
+
+
+# ----------------------------------------------------------------- #12t leg 실발화 집계
+
+
+def test_summarize_leg_firing_zero_for_plain_fills():
+    from trade.learn.exit_attribution.closed_trade_builder import build_closed_trades
+    events = [_entry_ev("t1", "INTRADAY_ORB"),
+              _fill_ev("t1", 10, 10000.0, "f1", "2026-06-29T00:01:00Z"),
+              _closed_ev("t1", 1.0)]
+    lf = summarize_leg_firing(build_closed_trades(events))
+    assert lf == {"pyramid_add_fills": 0, "pyramid_trades": 0, "max_pyramid_count": 0,
+                  "ladder_add_fills": 0, "ladder_trades": 0}
+
+
+def test_report_leg_firing_counts_pyramid_and_ladder():
+    events = [
+        _entry_ev("t1", "INTRADAY_ORB"),
+        _fill_ev("t1", 10, 10000.0, "f1", "2026-06-29T00:01:00Z"),                    # 진입 leg1(메타 없음)
+        _fill_ev("t1", 8, 9800.0, "f2", "2026-06-29T00:30:00Z", tranche_id=2),        # 2차진입 ladder add
+        _fill_ev("t1", 6, 10500.0, "f3", "2026-06-29T01:00:00Z",
+                 is_pyramid=True, pyramid_count=1),                                    # 불타기 add
+        _fill_ev("t1", 4, 11000.0, "f4", "2026-06-29T01:30:00Z",
+                 is_pyramid=True, pyramid_count=2),                                    # 불타기 add 2
+        _closed_ev("t1", 2.5),
+    ]
+    rep = build_cohort_report(events, **_META)
+    lf = rep["leg_firing"]
+    assert lf["pyramid_add_fills"] == 2
+    assert lf["pyramid_trades"] == 1
+    assert lf["max_pyramid_count"] == 2
+    assert lf["ladder_add_fills"] == 1
+    assert lf["ladder_trades"] == 1
 
 
 # ----------------------------------------------------------------------------- read_trade_events
