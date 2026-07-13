@@ -66,9 +66,13 @@ from_dict` 가 ad-hoc payload 폐기). 맵+슬라이스재정렬 = `flow_V2/mana
 (`trade/learn/measurement/manage_resim_replay.py`·10 TDD·SSOT 재사용 이원화0·extract_stop_map+assemble(honest-skip)+run+ablation+CLI).
 end-to-end 스모크 무크래시. **S1 실측 = 2게이트 차단**: (a)KRX auth=attended 전용(자율루프 credentials 미로드) (b)scenario_stop×forward
 성숙(06-10=0/10 필드 前·06-30~=대부분 有지만 forward_days=20 미경과) → attended 재가동+forward_days=10 로 해소. 커밋 `6254304`.
-**다음 슬라이스(M1·unblocked)**: **#12t leg 메타 traceability 복구** — `TradeFill`(trade_journal.py:168)에 leg_index/tranche/is_pyramid
-1급 필드 + from_dict/to_dict + `closed_trade_builder` 읽기(발화 측정 전제·스키마+plumbing·unit test·KRX 불요). 그 후 M2(S1 대량 baseline
-측정=attended)→M3(S2 변형비교·#11 게이트·winner-timing EV)→M4(전면배선+2렌즈+Grok 점화직전). Grok=M4 고위험 배선 직전 예약.
+**iteration2 = M1 #12t traceability 복구 완료**(`5bc2a66`·TradeFill 1급 필드 tranche_id/is_pyramid/pyramid_count·구 ad-hoc 폴백·
+생산자 emit 전환·회귀테스트로 결함 재현→해소·전체 pytest exit0). **iteration3 = 파이프라인 알파 로드맵**(researcher audit·plan §11-9):
+manage 밖 top5 — **unblocked 2건**: **P1 sector_rs→1급 랭킹 prior 승격**(🟢PRIOR-FIRST·O'Neil 선도주·momentum family_scores={} 희석
+해소·U3c 선례)·**P2 섹터/클러스터 집중 측정 stamp**(🟢PURE-INFRA·거동0·P5 EV데이터 생산) · attended 3건(P3 chase_cap·P4 regime랭킹·
+P5 집중cap=order/사이징 거동변경→KR replay). 코어 manage 동적화(M2 S1측정→M3 S2변형→M4 배선)=KRX auth attended 게이트(오프라인
+캐시 부재 실측). **다음(unblocked 루프)**: P1(랭킹 prior·quant-reviewer 2렌즈) 또는 P2(pure-infra) 착수. Grok=M4/P3(order-path) 점화직전 예약.
+owner 액션(코어 게이트 해제): attended 에서 `manage_resim_replay --dates <scenario_stop일> --forward-days 10 --attribution` → S1 baseline.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`

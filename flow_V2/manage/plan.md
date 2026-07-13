@@ -409,10 +409,26 @@ winner-timing 파라미터)로만 소비, 승자 청산엔 미사용(§11-2 비�
 | 슬라이스 | 내용 | KRX/replay 게이트? | 상태 |
 |---|---|---|---|
 | **M0**(S0) | manage-resim 하네스 코어+replay 드라이버 | 툴(거동0) | ✅완료(세션5·6) |
-| **M1**★ | **#12t leg 메타 traceability 복구** — `TradeFill` 에 leg_index/tranche/is_pyramid 1급 필드 + `from_dict` + `closed_trade_builder` 읽기 | ❌無(스키마+plumbing·unit test) | **다음(unblocked)** — 발화 측정 전제 |
+| **M1**★ | **#12t leg 메타 traceability 복구** — `TradeFill` 에 tranche_id/is_pyramid/pyramid_count 1급 필드 + `from_dict`(구 ad-hoc 폴백) + 생산자 emit 전환 | ❌無(스키마+plumbing·unit test) | ✅**완료(세션6·`5bc2a66`)** — 회귀테스트로 결함 재현→해소 |
 | **M2**(S1) | baseline 대량 replay 측정 + 레버 ablation(pyramid/trail/TP/giveback) | ✅KRX auth(attended) + forward 성숙 | attended 게이트 |
 | **M3**(S2) | conviction-exposure 변형 오프라인 비교(발견1 TP존폐·#11 게이트·winner-timing) | ✅KRX + replay | M2 후 |
 | **M4**(S3) | 확정 설계 전면배선(#11 conviction 게이트 우선)+2렌즈+Grok(점화직전) | ✅owner 게이트 | M3 후 |
 
 **남은 위험 귀속**: (a) KRX auth = M2 attended 게이트가 흡수 · (b) forward 성숙 = 경과/forward_days=10 로 해소(M2) ·
 (c) 소프트청산 역edge = M3 replay EV 가 재판정(선입견 배선 금지) · (d) #12t 복구 정확성 = M1 TDD+2렌즈.
+
+### 11-9. 파이프라인-전과정 알파 로드맵 (manage 밖 — owner "전과정 업그레이드"·2026-07-14 세션6 researcher audit)
+> manage 레이어 밖(entry·observe/scan·risk) 알파 갭 file:line 실측. **게이트 분류로 unblocked/attended 를 분리** — 코어 manage
+> 동적화(M2~M4)가 KRX-gated 인 동안 루프가 계속 unblocked 알파를 전진하도록. 각 = load-bearing 판정만(문서양산 금지).
+
+| # | 기회 | 게이트 | 노력 | 현재 상태 file:line |
+|---|---|---|---|---|
+| **P1**★ | **RS/sector_rs → 1급 랭킹 prior 승격**(O'Neil 선도주=비대칭공격 핵심축) | 🟢 PRIOR-FIRST-WIREABLE(KRX 불요) | M | `momentum.py:74·127·191` family_scores={} · `candidate_ranker.py:170-183`(swing 1/6 family 희석)·89-93(day 부재) |
+| **P2** | **섹터/클러스터 집중 노출 측정 stamp**(상관가드 선결·잃을때 작게) | 🟢 PURE-INFRA(거동0) | S | 집중 cap grep 0건 · allocator=총R+ADV만 `portfolio_allocator.py:150-172` (P5 EV데이터 무료생산) |
+| P3 | conviction→진입 타이밍(chase_cap 차별화·`do_not_chase_above` 활성 AB-0009) | 🔴 MEASUREMENT-GATED(order-path·강도최상) | M | chase_cap 고정 `watcher.py:125` · conviction 사이징만 `order_loop.py:3085` · do_not_chase_above dead |
+| P4 | regime-적응 랭킹/사이징 라우팅(bull 돌파·bear 반전) | 🔴 MEASUREMENT-GATED | M | regime=라벨 전용 `order_loop.py:3040` · 랭킹 regime-blind `candidate_ranker.py:436` |
+| P5 | 포트폴리오 섹터-클러스터 active cap + breadth throttle(AB-0008) | 🔴 MEASUREMENT-GATED(P2 표본 후) | M | 집중 cap 0건(P2) · breadth=태그전용 `krx_breadth_provider.py:67-97` |
+
+**정정**: AB-0008 "allocate_portfolio 소비자 0" = **stale** — 래퍼 `allocator_cap_for_entry` 는 배선됨(총R+ADV cap·`order_loop.py:2667·3363`).
+빠진 것은 섹터/클러스터/상관 **집중** cap(P2→P5). **루프 착수순**: P1(prior-first 랭킹)·P2(pure-infra 측정) = unblocked 즉시 → P3/P4/P5 = attended+replay EV 후.
+잔여: P1 sector_rs 라이브 커버리지(평일 스캔 실측 미확인 — 배선 후 shadow 커토버로 확인·prior-first SOP).
