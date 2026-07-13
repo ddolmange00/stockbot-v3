@@ -115,10 +115,13 @@ env KRX_OPENAPI_KEY[owner]). 실 smoke: 지수 51 bars(코스피 close OK)·종�
 **I4a core 완료(`c2fa692`)**: KOSPI 지수 history 백필+regime core(krx_index_history.py·index_bar_to_ohlc/pick_index_close/refresh_cache
 [증분·비거래일 마커]/cache_to_bars/regime_state_from_cache·classify_kospi_state 단일소스). TDD 7·**264봉 uptrend regime 활성 실증**·
 실 smoke 라이브 코스피 9봉 OHLC. **세션 구현 5슬라이스: I1·I3a·I5·I2·I4a.**
-**다음 착수순**: **I4b 런타임통합**(디스크 캐시 영속[paths.py]+live get_json[httpx·AUTH_KEY] live_providers 배선[dart_client 선례]+
-consumer 배선[context_multipliers regime_mult·exit_forecast 레짐축]·264콜 warmup 캐시 1회화·정책급 shadow) → I3b(sector 필드) →
-I6(keystone·측정후). 병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명). ⚠️STATUS 커서 ~10k — 다음 오래된 완료블록 trim(cap 20k).
-키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle 기록.
+**I4b-1 완료(`c4f0855`)**: regime index 캐시 영속(load/save_cache·버전 envelope·None 마커 보존)+live fetch_one 빌더(get_json→KRX
+OpenAPI 지수·fail-soft). TDD +4(누적 I4a+I4b-1=11). **세션 구현 5.5슬라이스: I1·I3a·I5·I2·I4a·I4b-1.** STATUS 오래된 07-13 블록 trim(25.5k→15k).
+**다음 착수순**: **I4b-2 런타임 feed 통합** — KospiRegimeFeed 가 KIS client 하드코딩(bar source 미주입)이라 **feed 리팩터(source 주입) or
+신규 KrxRegimeFeed** 판정(order-path 인접·설계판정) → krx_index_history(백필+캐시+regime) 를 order_loop:577 regime feed 로 배선 →
+consumer(context_multipliers regime_mult) 활성. live get_json=live_providers(dart 선례). 264콜 warmup=디스크캐시 1회화·정책급 shadow.
+→ 그 후 I3b(sector 필드 plumbing)→I6(keystone·측정후). 병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명). 키 env=owner(훅차단).
+Grok=order-path/점화직전. 각 완료마다 §14 lifecycle 기록.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
@@ -138,81 +141,6 @@ traceability 결함). 코인봇 방법론(slice별 replay +EV→2-lens→배선,
 **다음(국장 우선·fresh 세션)**: **국장 21결정 검증 커버리지 맵**(각 결정 file:line·정적/동적 판정 verified) → ❌/⚠️ gap을 conviction
 엔진으로 동적화(S0 하네스 slice별 replay +EV 검증 선행·2-lens·§7-9②전면교체) → #11 conviction게이트·#12 leg 메타 태깅+실발화 검증 우선.
 **운영 정리 필요**: 봇 ad-hoc detached 금지·전부 restart_bot.sh PID관리(off-스위치 `--stop`/`sweep`). 도는 봇=66999 KR러너·58353 discord·77659 대시보드.
-─────────────────────────────────────────
-현재: **[2026-07-13 (attended·opus) — ★U3c 섹터-RS family 배선 완료 + market_cap 관통 (owner "창의 아이디어 승인·남은 위험 처리·다음 작업 이어가")]**
-**소스 판정(앞 커서) 이어받아 구현.** 신설/변경 6: ①`us_sector_provider.py`(NASDAQ 스크리너 download fetch/same-day캐시/
-파싱·클래스주 `/`→`.` 정규화·blank 섹터 격리·marketCap[빈/0→None]·counts 가드·NASDAQ 12 taxonomy SSOT) ②`sector_rs.py`
-**순수엔진 승격**(`trade/observe/market_context/`→`trade/shared/quant/` — us_trade 레이어경계[kernel-only] 준수·git mv R100
-0-diff·KR 무변경·7 importer 일괄) ③`us_scout` sector_rs family prior 배선(FAMILY_WEIGHTS=1.0[중·AMP 2013]·이미 0-100
-직접 fold·context+swing·**sector 없으면 byte-identical**) ④`us_scan` fail-soft load_sectors·`_return_pct_nday`(21일·완료봉)·
-market_cap_usd 관통 ⑤`candidate_schema.market_cap_usd`(additive·통화명시·omit=KR byte불변·**P-U3-3 해소**) ⑥러너 주입.
-**창의(owner 승인)**: 스크리너가 sector와 함께 주는 marketCap을 후보파일 각인 → 향후 시총-버킷 유동성/사이징 게이트 무료 개통.
-**대형주 편향 완화 메커니즘 라이브 실증**: 강섹터(Energy) 극소형주 GBR = 메가캡 XOM 동일 sector_rs_pctile=100(직교 축이
-소형주 동등 부양). **검수 quant-reviewer MERGE-OK**(S0/1/2=0·look-ahead REFUTED·이중정규화 REFUTED·fail-soft byte-identical
-확인). **S3 2건 즉시 수정**: S3-1(pctile 발화 임계를 엔진 min_sectors_for_rank=3에 정렬·섹터<3 미발화·§3-J 결합제거)·
-S3-2(paths.py 옛경로 주석). 테스트 +26·**전체 pytest 10399 passed·2 skipped·0 fail·ruff clean·러너 dry-run 정상**.
-verdict=`self-reviewed, no cross-model`(scanner-side). sector_rs 가중=shadow net-R 실측 전까지 prior(미검증 edge).
-**다음(별도 세션)**: ①**불타기 conviction**(exit_forecast 엔진 청산→승자선별 재타깃·"강섹터×승자"=이 sector_rs를 add 신호로
-소비·대량표본 검증 후 배선) ②US sector_rs 스냅샷 export(대시보드 S7) ③평일 shadow 커토버로 sector_rs prior 보정(owner 게이트).
-잔여=plan §U3c 잔여위험 (a)~(e)·R-U3b-1~4. **커밋 예정(main)**.
-─────────────────────────────────────────
-현재: **[2026-07-13 (attended·opus) — ★U3c 섹터-RS 매핑 소스 판정 확정 + 설계 잠금 (제1 관문 완결 · owner "섹터 매핑 소스 판정=착수 제1 관문·진행하자")]**
-**게이트 = 소스 판정(구현 아님).** 3트랙 자료조사 병렬(내부 researcher[KR sector_rs 인프라·US 펀넬 지형 file:line] +
-외부 investigate[GICS/yfinance/스크리너/SIC 실사] + 직접 라이브 probe) → **적대 교차검증까지 수렴**.
-**★판정 = NASDAQ 스크리너 download API** (`api.nasdaq.com/api/screener/stocks?download=true`) — 라이브 실측(2회 독립
-0.46s/1.8s): **1콜·7018행·sector+industry+marketCap 동시 공급**·커버리지 89.8%(blank 10.2%=워런트/우선주/SPAC=이미
-필터되는 비보통주)·12섹터·무료·무키·동일 nasdaq.com 소스계열. **결정적**: US 펀넬이 없는 load-bearing 필드(sector**와**
-market_cap) 둘 다 한 콜로 공급 = KR pykrx "single authed call" 이점 재현. **기각**: yfinance `.info`(422~970ms/종목→콜드
-49분~1.9h·429 rate-limit·벌크 우회 전부 부적합 → 갭필 폴백만)·정적 GICS CSV(지수 구성종목만)·SEC SIC(제조공정 기준·
-GICS 크로스워크 없음)·FMP(250콜/일). **재사용성**: `sector_rs.py` RS엔진=순수·통화중립 완전 재사용(`SectorMemberReturn`만
-조립)·`krx_sector.py`+pykrx provider=US 재사용 불가(신규 provider 필요)·현 US 펀넬엔 sector·cap 둘 다 0.
-**설계 잠금**(`us_flow/observe/plan.md §U3c` 박제): ①신규 `us_sector_provider.py`(스크리너 fetch/same-day캐시/파싱·
-blank="Unknown" 격리·counts 표면화 가드) ②taxonomy SSOT=NASDAQ 12섹터 1개 못박기(§3-J 혼용차단) ③삽입=quality/liquidity
-루프 직후·score_cross_section 직전 US SectorRsLookup 1회 구성 ④랭킹=sector-momentum 문헌 prior로 family 즉시 채움(빈칸
-금지·[[feedback-prior-first-not-defer]]·정책급→오프라인 검증 선행) ⑤불타기 conviction 축 주입("강섹터×승자"=피라미드 add).
-**검증**: 코드 무변경(판정+설계 문서만)·라이브 probe 실측 인용·`self-reviewed, no cross-model`(scanner-side).
-**다음 슬라이스(별도 세션)**: ①`us_sector_provider.py` 빌드(read-only 데이터 plumbing·비정책급·pytest 동반) →
-②펀넬 삽입 + family prior 배선(정책급 → 백테·2-lens REFUTE 오프라인 검증 선행) → ③불타기 conviction 재타깃 병행.
-잔여 위험=plan §U3c 잔여 위험 (a)~(e) 전부 귀속 등록됨.
-─────────────────────────────────────────
-현재: **[2026-07-13 (attended·opus) — ★미장 전-유니버스 스캔 전면교체 완료: NASDAQ 상장파일 + yfinance 벌크 → 전종목 스캔 (owner "전-유니버스 US 스캔 빌드·나스닥 전종목·KR 방식 접목·진행하자")]**
-**배경**: 미장 스캔이 KIS 거래대금순위 top-slice(오늘 57행·정규장 ~390)에 갇혀 breadth 부재였음(전 세션 진단). §7-9②
-전면교체·§7-8③ 펀넬 무변경 재사용. 이중트랙 자료조사(내부 KR 전-유니버스 패턴 + 외부 NASDAQ파일/yfinance 1차출처) +
-라이브 probe 실측(nasdaqlisted 5562·otherlisted 7461·yfinance 1.4.0 벌크 40ms/종목).
-**구현(신설 2 + 전면교체 2 + 은퇴 3)**: ①`nasdaq_universe.py`(nasdaqlisted+otherlisted 다운로드/same-day캐시/파싱 —
-footer절단·Test/ETF/특수심볼 필터·`.→-` 정규화·counts 표면화·**하드 ETF플래그가 ename 휴리스틱 대체**) ②`yf_bar_provider.py`
-(배치 yf.download→DailyBar 어댑터·재시도·silent-drop 표면화·download 주입 offline테스트) ③`us_scan.py` **전면교체**
-(run_us_scan DI·펀넬[gate/scout/writer] 무변경 재사용·deep_limit 제거·gap_pct=바에서 계산) ④러너 배선. 은퇴=`us_universe.py`
-(build_us_universe 삭제)·`fetch_us_daily_bars_paged`+`_resolve_excd`(제거)+테스트.
-**★대량검증(라이브 전종목 1회)**: 13023 raw→**6962 개별주**(ETF 5510 하드분리)→yfinance 6945 반환(17 empty 정직표면화·
-failed_batches 0)→quality 6460→**liquidity 2758**→typed 1192→written 25, **348초(5.8분)**. Top=TD/TRP/JNJ/SPG/RY 등
-실 강추세 대형주. **핵심 도약**: ctx=96.2가 이제 "상위150 중"이 아니라 **전 시장 2758 유동종목 중 상위 4%**(cross-section
-품질 도약). **검수 quant-reviewer**: S0/S1=0·S2 1(flat N>1 fan-out latent)·S3 3(파일덮어씀·EOD타이밍·docstring과장) 전부
-수정+pin, 키분기 테스트 추가. look-ahead/prior-first/경계/silent-drop/계약 clean 확인. verdict=`self-reviewed, no cross-model`
-(scanner-side). **검증**: 전체 pytest **10373 passed·2 skipped·0 fail·ruff clean·KR diff 0**.
-**다음(fresh 세션 — owner 승인 병행)**: ①**불타기 conviction + 섹터-RS 병행**(불타기=exit_forecast 엔진을 청산→승자선별
-재타깃·대량표본 검증 후 배선 / 섹터-RS=U3c 시드 승인 = 전-유니버스 횡단면에 sector_rs family 추가로 대형주 편향 완화 + 강섹터×승자
-conviction 입력 — 두 트랙 시너지, plan §U3c) ②스탑배치(진입TF·strategy층) ③평일 라이브 shadow 커토버(owner 게이트 — 러너
-다음 호출부터 전-유니버스). 잔여=R-U3b-1~4(plan §U3b 귀속·심볼 정규화 잔여·yfinance 신뢰성·EOD 타이밍·CEF/REIT 펀드성 종목). **커밋됨(main)**.
-─────────────────────────────────────────
-현재: **[2026-07-13 (attended·opus) — ★관리 edge 재발견(청산 아닌 승자/불타기) + 미장 shadow 라이브 + 미장 스캔 유니버스 진단 (owner "대량표본으로·토글금지·전면교체"·"승자쪽"·"미장 접목"·"나스닥 전종목 스캔")]**
-**① exit-forecast 소프트청산 = 잘못된 레버(폐기)**: 다요인 4축 청산 설계·구현·safety-auditor(S0~S2=0) 통과했으나
-**대량표본 백테스트(2571 trades·스캔후보 63종목×여러 진입점)에서 baseline 대비 −0.062R 열위**(승자 잘림·평균회귀
-역edge·exit_thr/MFE/persist 스윕 전패). 7건 replay는 과적합 착시였음. **owner 지적 3건 교정**: measure-first
-없이 배선(§7-9② 위반)·토글 설계 금지(전면교체)·대량표본 필수. → **소프트청산 wire-in 되돌림**(baseline 복원·green).
-**② 진짜 승자 레버 실측**: 승자트레일 +0.027R·**불타기(pyramid) +0.087R·win% 41.9→51%** = baseline 압도.
-크립토 conviction과 동형(승자 타고·불타기). **불타기는 이미 KR M-4로 배선·기본ON**(`PYRAMID_MAX_ADDS`3·shadow
-실집행) = KR 관리는 win레버 있음(shadow 표본이 승자청산 미축적이라 안 보였을 뿐). 진짜 손실원인 = **−43% 스탑배치**(strategy층).
-exit_forecast 엔진·축(ctx rvol/rsi/vwap/day_hl/regime)·RSI piggyback·caller 배선 = **보존**(불타기 conviction용 재타깃 예정).
-**③ 미장 shadow 라이브(오늘밤)**: `us_scan` 저녁 1회 → `US_PREMARKET_2026-07-13.json` 23후보 → `us_shadow_runner --loop`
-백그라운드 기동(12 pending·phase 게이트·PID 73860). US 개장(22:30 KST) 후 원장 축적 = KR 방식 shadow 데이터.
-**④ 미장 스캔 유니버스 부실 진단(owner)**: 하드코딩 아님이나 universe=**KIS 거래대금순위 top-slice**(전 나스닥 아님·
-오늘 57=pre-market 얇음·정규장 ~390). 근본=V3에 **전 유니버스 소스 없음**(U3가 yfinance/Finnhub 버림). Fix 무료 확인:
-**NASDAQ 상장파일(5563+otherlisted≈8000) + yfinance 1.4.0 벌크 일봉 → 기본게이트 → 전-유니버스 스캔**(KR 방식 접목).
-**검증**: 전체 pytest 10372 passed·2 skipped·ruff clean(되돌림 후). 신규=exit_forecast.py+test(17)·RSI piggyback.
-**다음(fresh 세션)**: ①**전-유니버스 US 스캔 빌드**(NASDAQ파일+yfinance→게이트→스캔·대량검증 동반) ②**불타기 conviction**
-(exit_forecast 엔진을 청산→승자선별 재타깃·conviction-pyramid vs plain 대량표본 검증 후 배선) ③스탑배치(진입TF·strategy층).
-owner 액션: US 정규장 재스캔 관측·불타기 shadow 승자 확인. **커밋됨(main)**·US shadow 러너 백그라운드 유지 중.
 ## backlog 요약
 > generated by `aibrain_validate_state.py --fix-status`
 | id | title | status | pri |
