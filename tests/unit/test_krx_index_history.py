@@ -75,3 +75,40 @@ def test_regime_state_activates_on_264_uptrend():
         cache[d] = [base, base + 4, base - 2, base + 3]
     state = regime_state_from_cache(cache)
     assert state is not None and state in {"bull", "sideways", "bear"}  # inert 해소(264봉 충족)
+
+
+def test_cache_disk_round_trip_preserves_none(tmp_path):
+    from trade.observe.market_context.krx_index_history import load_cache, save_cache
+    cache = {"20260708": [10.0, 12.0, 9.0, 11.0], "20260709": None, "20260710": [11.0, 13.0, 10.0, 12.0]}
+    p = tmp_path / "kospi_index_history.json"
+    save_cache(p, cache, idx_name="코스피")
+    back = load_cache(p)
+    assert back == cache                      # None(비거래일 마커) 보존
+    assert load_cache(tmp_path / "missing.json") == {}   # 부재 → {}
+
+
+def test_load_cache_drops_corrupt_rows(tmp_path):
+    from trade.observe.market_context.krx_index_history import load_cache
+    from trade.shared.utils.atomic_json import write_json
+    p = tmp_path / "c.json"
+    write_json(p, {"version": 1, "idx_name": "코스피",
+                   "bars": {"20260708": [1, 2, 0.5, 1.5], "20260709": [1, 2], "bad": "x"}})
+    got = load_cache(p)
+    assert "20260708" in got and "20260709" not in got and "bad" not in got  # 손상 omit(재fetch)
+
+
+def test_build_index_fetch_one_injected():
+    from trade.observe.market_context.krx_index_history import build_index_fetch_one
+    payload = {"OutBlock_1": [
+        {"IDX_NM": "코스피", "BAS_DD": "20260710", "CLSPRC_IDX": "7475.94",
+         "OPNPRC_IDX": "7400", "HGPRC_IDX": "7500", "LWPRC_IDX": "7380", "FLUC_RT": "1.0"}]}
+    fetch_one = build_index_fetch_one(lambda u, p, h: payload, "KEY", market="KOSPI")
+    assert fetch_one("20260710") == [7400.0, 7500.0, 7380.0, 7475.94]
+
+
+def test_build_index_fetch_one_failsoft():
+    from trade.observe.market_context.krx_index_history import build_index_fetch_one
+    def _boom(u, p, h):
+        raise RuntimeError("network")
+    fetch_one = build_index_fetch_one(_boom, "KEY")
+    assert fetch_one("20260710") is None   # 예외 → honest-None(regime 안전)

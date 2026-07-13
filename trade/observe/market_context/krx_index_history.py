@@ -12,13 +12,17 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from trade.observe.market_context.kospi_regime import classify_kospi_state
-from trade.observe.providers.krx_openapi_client import KrxIndexBar
+from trade.observe.providers.krx_openapi_client import KrxIndexBar, fetch_index_daily
 from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
+
+_CACHE_VERSION = 1
 
 # 264 거래일 ≈ 264*7/5 + 공휴일 여유 ≈ 400 cal days(warmup 상한·§14).
 DEFAULT_LOOKBACK_CAL_DAYS = 400
@@ -88,12 +92,56 @@ def regime_state_from_cache(cache: dict[str, list[float] | None]) -> str | None:
     return state.value if state is not None else None
 
 
+def load_cache(path: str | Path) -> dict[str, list[float] | None]:
+    """디스크 → 캐시 dict(``{date: [o,h,l,c] | None}``). 부재/손상 → {}(honest·warmup 재백필)."""
+    data = read_json_or_none(path)
+    if not data or data.get("version") != _CACHE_VERSION:
+        return {}
+    bars = data.get("bars")
+    if not isinstance(bars, dict):
+        return {}
+    out: dict[str, list[float] | None] = {}
+    for d, v in bars.items():
+        if v is None:
+            out[str(d)] = None
+        elif isinstance(v, list) and len(v) == 4 and all(isinstance(x, (int, float)) for x in v):
+            out[str(d)] = [float(x) for x in v]
+        # 그 외(손상 행)는 omit → 다음 refresh 가 재fetch(honest)
+    return out
+
+
+def save_cache(path: str | Path, cache: dict[str, list[float] | None], *, idx_name: str) -> None:
+    """캐시 → 디스크(atomic·버전 envelope). None(비거래일 마커) 보존."""
+    write_json(path, {"version": _CACHE_VERSION, "idx_name": idx_name, "bars": cache})
+
+
+def build_index_fetch_one(
+    get_json: Callable[[str, dict[str, str], dict[str, str]], dict],
+    api_key: str,
+    *,
+    market: str = "KOSPI",
+    idx_name: str = "코스피",
+) -> Callable[[str], list[float] | None]:
+    """라이브 fetch_one(date)=KRX OpenAPI 지수 → 대상지수 OHLC 빌더. fail-soft(예외→None·regime honest)."""
+    def _fetch_one(bas_dd: str) -> list[float] | None:
+        try:
+            bars = fetch_index_daily(get_json, api_key, bas_dd, market=market)
+        except Exception as exc:  # 네트워크/API 오류 = honest-None(비거래일과 같이 처리·재시도 가능)
+            log.warning("krx index fetch failed for %s: %s", bas_dd, type(exc).__name__)
+            return None
+        return pick_index_close(bars, idx_name)
+    return _fetch_one
+
+
 __all__ = [
     "DEFAULT_LOOKBACK_CAL_DAYS",
+    "build_index_fetch_one",
     "cache_to_bars",
     "calendar_dates",
     "index_bar_to_ohlc",
+    "load_cache",
     "pick_index_close",
     "refresh_cache",
     "regime_state_from_cache",
+    "save_cache",
 ]
