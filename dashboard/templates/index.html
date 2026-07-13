@@ -164,6 +164,23 @@
     nav button, .pill, button { transition: color var(--dur-fast) var(--ease-out),
                 border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur) var(--ease-out),
                 background var(--dur-fast) var(--ease-out) }
+    /* ── 리스크-상태 배너 (운영 시그니처 — 항상 보이는 봇 펄스) ── */
+    .risk-banner { display:flex; align-items:center; gap:10px; padding:9px 20px; font-size:12px; font-weight:600;
+      letter-spacing:.2px; border-bottom:1px solid var(--line); background:var(--panel2);
+      position:sticky; top:84px; z-index:8; }
+    .risk-banner .rb-dot { width:8px; height:8px; border-radius:50%; flex:none; background:var(--muted); }
+    .risk-banner b { color:var(--txt); font-weight:700; }
+    .risk-banner .rb-sep { color:var(--line); margin:0 2px; }
+    .risk-banner .rb-right { margin-left:auto; color:var(--muted); font-weight:500; }
+    .rb-mode { padding:2px 9px; border-radius:6px; font-size:11px; font-weight:800; letter-spacing:.6px; }
+    .rb-mode.shadow { background:rgba(88,166,255,.14); color:var(--blue); border:1px solid rgba(88,166,255,.30); }
+    .rb-mode.live   { background:rgba(248,81,73,.16); color:var(--red);  border:1px solid rgba(248,81,73,.45); }
+    .risk-banner.safe { background:linear-gradient(90deg, rgba(63,185,80,.09), var(--panel2) 42%); }
+    .risk-banner.safe .rb-dot { background:var(--green); box-shadow:0 0 7px 1px rgba(63,185,80,.55); animation:pillGlowOk 2.8s ease-in-out infinite; }
+    .risk-banner.warn { background:linear-gradient(90deg, rgba(210,153,34,.12), var(--panel2) 42%); }
+    .risk-banner.warn .rb-dot { background:var(--amber); }
+    .risk-banner.halt { background:linear-gradient(90deg, rgba(248,81,73,.18), var(--panel2) 46%); }
+    .risk-banner.halt .rb-dot { background:var(--red); animation:pillPulseBad 1.15s ease-in-out infinite; }
     @media (prefers-reduced-motion: reduce) {                      /* emilkowalski: 접근성 필수 */
       * { animation-duration:.001ms!important; animation-iteration-count:1!important; transition-duration:.001ms!important }
     }
@@ -183,6 +200,7 @@
     <button data-tab="stockDetail">🔬 국장 측정 <span class="hint muted" style="font-size:10px">시기상조</span></button>
     <button data-tab="usStock">🇺🇸 미장 관측</button>
   </nav>
+  <div id="riskBanner" class="risk-banner"><span class="rb-dot"></span><span id="rbBody" class="muted">시스템 상태 확인 중 …</span></div>
   <main>
     <!-- ============== STOCK · 매매현황 (P&L 최상단·성과·후보·루프) ============== -->
     <div id="stock" class="tab active">
@@ -223,6 +241,27 @@
             </div>
           </div>
         </div>
+      </section>
+      <!-- 성과 분석 (net-new: R분포·월별·전략별 — shadow_perf 파생·프로 tearsheet 표준) -->
+      <section>
+        <h2>📊 R-멀티플 분포 · 월별 성과 <span class="hint muted" id="rdistMeta"></span></h2>
+        <div class="body">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px">
+            <div>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">R-멀티플 분포 <span class="muted">엣지 모양·음의 skew 경고</span></h4>
+              <div class="chart-wrap" style="height:200px"><canvas id="rDistChart"></canvas></div>
+            </div>
+            <div>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">월별 실현 R <span class="muted">🟩 양 / 🟥 음</span></h4>
+              <div id="monthlyHeat"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- 전략별 성과 (setup expectancy — 어느 전략이 책을 먹여살리나) -->
+      <section>
+        <h2>🎯 전략별 성과 <span class="hint muted" id="bySetupMeta"></span></h2>
+        <div class="body"><div id="bySetupTable"></div></div>
       </section>
       <!-- 후보→매매 전환 + 반사실 오픈/청산 (S4) -->
       <section>
@@ -402,7 +441,7 @@
     const cls = (v) => v === null || v === undefined ? "neu" : (v > 0 ? "pos" : v < 0 ? "neg" : "neu");
     const chartOk = () => typeof Chart !== "undefined";           // 공유 차트 가드(주식 P&L·tag lift 등에서 사용 — 크립토 strip 회귀 복원)
     // ── 차트 공유 상수·헬퍼 (크립토 strip 회귀 복원 — 주식 P&L·tag lift 차트가 사용) ──
-    let tagChart = null, stPnlChart = null;                       // 차트 인스턴스 핸들(strip이 선언 줄까지 삭제 → 복원)
+    let tagChart = null, stPnlChart = null, rDistChart = null;    // 차트 인스턴스 핸들(strip이 선언 줄까지 삭제 → 복원)
     let spgCumRChart = null, spgRollRChart = null, spgUwRChart = null;  // 성장 추세(R) 차트 핸들
     let latestScan = null, latestShadow = null, latestShadowPerf = null;  // 탭 전환 재렌더용 전역 데이터 상태
     const CH_GRID = "rgba(139,148,158,0.10)", CH_TICK = "#8b949e";
@@ -836,6 +875,9 @@
       ].join("");
       renderStockPnl(p.pnl_series || []);  // 일/주/월 막대 + 누적 선 (gross)
       renderStockGrowth(p.growth || {});   // 성장 추세 3그래프 (R-multiple)
+      renderRDist(p.r_distribution);       // 📊 R-멀티플 분포 (엣지 모양·skew)
+      renderMonthly(p.monthly_returns);    // 월별 실현 R 히트맵
+      renderBySetup(p.by_setup);           // 🎯 전략별 성과 (setup expectancy)
       // S4: 전환 퍼널 + 반사실 오픈/청산 피드
       paintConversion(p);
       $("spOpenPos").innerHTML = table(p.open_positions, [
@@ -1218,6 +1260,78 @@
     }
 
     // 시스템·포지션·워치리스트 패널 — surface 스냅샷 직독(봇 off 여도 마지막 스냅샷 렌더 = 통점 e).
+    const _R_NEG = new Set(["≤-2R", "-2~-1R", "-1~0R"]);           // 손실 구간 = 빨강
+    function renderRDist(rd) {
+      const el = $("rDistChart"); if (!el || !chartOk()) return;
+      rd = rd || {}; const bins = rd.bins || [];
+      $("rdistMeta").textContent = rd.n ? `n=${rd.n} · 평균 ${rd.mean_r != null ? rd.mean_r.toFixed(2) : "—"}R` : "청산 없음";
+      rDistChart = upsertChart(rDistChart, el, {
+        type: "bar",
+        data: { labels: bins.map(b => b.label), datasets: [{ data: bins.map(b => b.count),
+          backgroundColor: bins.map(b => _R_NEG.has(b.label) ? CH_RED : CH_GREEN), borderRadius: 4 }] },
+        options: { animation: false, responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false },
+            tooltip: { callbacks: { afterLabel: (x) => `합계 ${bins[x.dataIndex].sum_r}R` } } },
+          scales: { x: { ticks: { color: CH_TICK, font: { size: 10 } }, grid: { display: false } },
+            y: { beginAtZero: true, ticks: { color: CH_TICK, precision: 0 }, grid: { color: CH_GRID } } } },
+      });
+    }
+    function renderMonthly(rows) {
+      const el = $("monthlyHeat"); if (!el) return;
+      rows = rows || [];
+      if (!rows.length) { el.innerHTML = '<div class="empty">청산 트레이드 없음</div>'; return; }
+      const mx = Math.max(1, ...rows.map(r => Math.abs(r.sum_r || 0)));
+      el.innerHTML = '<div style="display:flex;flex-wrap:wrap;gap:8px">' + rows.map(r => {
+        const v = r.sum_r || 0, a = Math.min(1, Math.abs(v) / mx);
+        const bg = v >= 0 ? `rgba(63,185,80,${(0.10 + a * 0.5).toFixed(2)})` : `rgba(248,81,73,${(0.10 + a * 0.5).toFixed(2)})`;
+        return `<div style="min-width:76px;padding:8px 11px;border-radius:8px;background:${bg};border:1px solid var(--line)">
+          <div style="font-size:10px;color:var(--muted)">${esc(r.month)}</div>
+          <div class="num" style="font-size:15px;font-weight:700;color:${v >= 0 ? "var(--green)" : "var(--red)"}">${v >= 0 ? "+" : ""}${v.toFixed(2)}R</div>
+          <div style="font-size:10px;color:var(--muted)">${fmt(r.count)}건${r.win_rate != null ? " · " + Math.round(r.win_rate * 100) + "%" : ""}</div>
+        </div>`;
+      }).join("") + "</div>";
+    }
+    function renderBySetup(rows) {
+      const el = $("bySetupTable"); if (!el) return;
+      rows = rows || [];
+      if (!rows.length) { el.innerHTML = '<div class="empty">청산 트레이드 없음 (전략 판정 전)</div>'; return; }
+      $("bySetupMeta").textContent = `${rows.length}개 전략 · 누적 R 순`;
+      el.innerHTML = table(rows, [
+        { key: "strategy_id", label: "전략" },
+        { key: "count", label: "건", num: true },
+        { key: "win_rate", label: "승률", num: true, render: v => v != null ? `${Math.round(v * 100)}%` : "—" },
+        { key: "expectancy_r", label: "기대값 R", num: true, render: v => v != null ? `<span class="${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : ""}${v.toFixed(2)}R</span>` : "—" },
+        { key: "profit_factor", label: "PF", num: true, render: v => v != null ? v.toFixed(2) : "—" },
+        { key: "total_r", label: "누적 R", num: true, render: v => `<span class="${(v || 0) >= 0 ? "pos" : "neg"}" style="font-weight:700">${(v || 0) >= 0 ? "+" : ""}${(v || 0).toFixed(2)}R</span>` },
+        { key: "avg_hold_min", label: "평균보유", num: true, render: v => v == null ? "—" : (v >= 60 ? `${(v / 60).toFixed(1)}h` : `${Math.round(v)}m`) },
+      ], false);
+    }
+    function paintRiskBanner(surface) {
+      const el = $("riskBanner"), body = $("rbBody");
+      if (!el || !body) return;
+      if (!surface || surface.data_status === "offline") {
+        el.className = "risk-banner warn";
+        body.innerHTML = '<span class="muted">스냅샷 없음 — 봇 export 대기 (오프라인)</span>';
+        return;
+      }
+      const sys = surface.system || {}, cand = surface.candidates || {};
+      const isLive = (sys.mode || "").toLowerCase() === "live";
+      const running = !!sys.loop_running, killOn = !!sys.kill_switch_active;
+      const dataBroken = surface.data_status === "broken";
+      const state = (killOn || dataBroken) ? "halt" : (running ? "safe" : "warn");
+      el.className = "risk-banner " + state;
+      const parts = [
+        `<span class="rb-mode ${isLive ? "live" : "shadow"}">${isLive ? "🔴 LIVE" : "🟢 SHADOW"}</span>`,
+        sys.env ? `<span class="muted">${esc(sys.env)}</span>` : "",
+        '<span class="rb-sep">|</span>',
+        running ? '<b class="ok">러너 가동</b>' : '<b class="bad">러너 정지</b>',
+        '<span class="rb-sep">|</span>',
+        killOn ? `<b class="bad">🛑 KILL ACTIVE</b>${sys.kill_switch_reason ? ` <span class="muted">${esc(sys.kill_switch_reason)}</span>` : ""}` : '<span class="ok">kill off</span>',
+        dataBroken ? '<span class="rb-sep">|</span> <b class="bad">데이터 손상</b>' : "",
+        `<span class="rb-right">${cand.created_at_utc ? `스캔 <b class="${freshClass(cand.freshness)}">${relAge(cand.age_minutes)} 전</b>` : "스캔 없음"}</span>`,
+      ];
+      body.innerHTML = parts.filter(Boolean).join(" ");
+    }
     function paintStock(surface, alerts) {
       surface = surface || {};
       const sys = surface.system || {}, pos = surface.positions || {}, wl = surface.watchlist || {};
@@ -1295,6 +1409,7 @@
       const [surface, shadow, shadowPerf, alerts, obsHistory, improvement, usScan] = ok;
       const fails = settled.filter(r => r.status === "rejected").length;
       if (surface !== null) latestScan = surface;  // 진입 차트가 후보/포지션 참조(surface 로 승계)
+      paintRiskBanner(surface);                     // 운영 시그니처 배너(mode·러너·kill — surface null=오프라인)
       if (shadow !== null) latestShadow = shadow;
       if (shadowPerf !== null) latestShadowPerf = shadowPerf;
       if (surface !== null || shadow !== null) paintSafety(surface, shadow);

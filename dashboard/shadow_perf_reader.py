@@ -126,6 +126,9 @@ class ShadowPerfReader:
             "closed_feed": closed_rows,
             "by_archetype": self._by_archetype(closed),
             "by_strategy": self._by_strategy(closed),  # D4: 정책축 병기(측정축 by_archetype 와 별개)
+            "r_distribution": self._r_distribution(closed),
+            "monthly_returns": self._monthly_returns(closed),
+            "by_setup": self._by_setup(closed),
             "reasoning_feed": reasoning_rows,
         }
 
@@ -383,6 +386,94 @@ class ShadowPerfReader:
         return self._grouped_gross(
             closed, lambda t: t.entry.strategy_id or "UNKNOWN", "strategy_id"
         )
+
+    # ---- 분석 블록(대시보드 표시 전용·측정/order-path 무접촉) --------------------
+    # 고정 R 구간(엣지 mutually-exclusive·gap 0): r 하나가 정확히 한 bin 에만 귀속.
+    _R_BINS: tuple[tuple[str, Callable[[float], bool]], ...] = (
+        ("≤-2R", lambda r: r <= -2),
+        ("-2~-1R", lambda r: -2 < r <= -1),
+        ("-1~0R", lambda r: -1 < r < 0),
+        ("0~1R", lambda r: 0 <= r < 1),
+        ("1~2R", lambda r: 1 <= r < 2),
+        ("2~3R", lambda r: 2 <= r < 3),
+        ("≥3R", lambda r: r >= 3),
+    )
+
+    def _r_distribution(self, closed: list[ClosedTrade]) -> dict[str, Any]:
+        """per-trade gross R 히스토그램(고정 구간). gross R 부재(None)는 분모서 제외·정직.
+        빈 bin 은 count 0·sum_r 0.0 로 항상 전 구간 표시(offline 도 동일 뼈대)."""
+        rs = [r for r in (_gross_r(t) for t in closed) if r is not None]
+        buckets: dict[str, list[float]] = {label: [] for label, _ in self._R_BINS}
+        for r in rs:
+            for label, pred in self._R_BINS:
+                if pred(r):
+                    buckets[label].append(r)
+                    break
+        bins = [
+            {"label": label, "count": len(buckets[label]),
+             "sum_r": round(sum(buckets[label]), 3) if buckets[label] else 0.0}
+            for label, _ in self._R_BINS
+        ]
+        mean_r = round(sum(rs) / len(rs), 4) if rs else None
+        return {"bins": bins, "mean_r": mean_r, "n": len(rs)}
+
+    def _monthly_returns(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+        """월별(YYYY-MM) gross R 합·건수·승률. 귀속월 = ``_exit_date`` — D0 에선 exit_decision_ts 부재로
+        진입일 폴백이라 **진입월** 그룹핑(intraday day-sleeve 는 진입=청산 동월이라 정확; swing 청산가
+        정밀화되면 자동으로 청산월로 전환·:func:`_exit_date` 규약). _exit_date None 인 trade 제외(정직).
+        월 오름차순. win_rate = wins/(wins+losses) — _gross_pnl 부호 0 제외(무손익=미결정)·_kpis 규약과 동일."""
+        by_month: dict[str, list[ClosedTrade]] = defaultdict(list)
+        for t in closed:
+            d = _exit_date(t)
+            if d is None:
+                continue
+            by_month[d[:7]].append(t)
+        out: list[dict[str, Any]] = []
+        for month in sorted(by_month):
+            ts = by_month[month]
+            rs = [r for r in (_gross_r(t) for t in ts) if r is not None]
+            gross = [g for g in (_gross_pnl(t) for t in ts) if g is not None]
+            wins = sum(1 for g in gross if g > 0)
+            losses = sum(1 for g in gross if g < 0)
+            win_loss = wins + losses
+            out.append({
+                "month": month,
+                "sum_r": round(sum(rs), 3) if rs else 0.0,
+                "count": len(ts),
+                "win_rate": round(wins / win_loss, 4) if win_loss > 0 else None,
+            })
+        return out
+
+    def _by_setup(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+        """전략(strategy_id)별 확장 성과(win_rate·expectancy_r·profit_factor·total_r·avg_hold_min).
+        win/loss/PF/expectancy 규약 = _kpis 와 동일(0-PnL 은 win/loss 제외·손실 0 → PF None). total_r 내림차순."""
+        groups: dict[str, list[ClosedTrade]] = defaultdict(list)
+        for t in closed:
+            groups[t.entry.strategy_id or "UNKNOWN"].append(t)
+        out: list[dict[str, Any]] = []
+        for strategy_id, ts in groups.items():
+            gross = [g for g in (_gross_pnl(t) for t in ts) if g is not None]
+            rs = [r for r in (_gross_r(t) for t in ts) if r is not None]
+            wins = [g for g in gross if g > 0]
+            losses = [g for g in gross if g < 0]
+            win_loss = len(wins) + len(losses)
+            win_rate = (len(wins) / win_loss) if win_loss > 0 else None
+            expectancy_r = (sum(rs) / len(rs)) if rs else None
+            profit_factor = (sum(wins) / abs(sum(losses))) if losses else None  # 손실 0 → None(소표본)
+            holds = [t.outcome.holding_seconds for t in ts
+                     if t.outcome is not None and t.outcome.holding_seconds is not None]
+            avg_hold_min = (sum(holds) / len(holds) / 60.0) if holds else None
+            out.append({
+                "strategy_id": strategy_id,
+                "count": len(ts),
+                "win_rate": round(win_rate, 4) if win_rate is not None else None,
+                "expectancy_r": round(expectancy_r, 4) if expectancy_r is not None else None,
+                "profit_factor": round(profit_factor, 3) if profit_factor is not None else None,
+                "total_r": round(sum(rs), 3) if rs else 0.0,
+                "avg_hold_min": round(avg_hold_min, 1) if avg_hold_min is not None else None,
+            })
+        out.sort(key=lambda row: row["total_r"], reverse=True)
+        return out
 
 
 __all__ = ["ShadowPerfReader"]

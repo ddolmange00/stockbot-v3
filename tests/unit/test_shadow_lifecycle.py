@@ -360,6 +360,20 @@ def test_stop_hit_full_exit_closes_trade(tmp_path):
     assert p["pnl"]["realized_r_multiple"] == pytest.approx(-1.579575)
 
 
+def test_giveback_r_computed_on_close_from_leg1_r(tmp_path):
+    """① giveback_r = mfe_r - realized_r 가 실경로(_build_closed_outcome)로 산출돼 TRADE_CLOSED payload 에
+    실린다. R 단위 = leg1 동결 1R(= total_1r_krw/qty_initial = 대시보드 gross_r 분모). high_water 를
+    breakeven arm 미만(mfe 0.7R < arm_r 0.75)으로 올려 arm 간섭 없이 giveback 만 검증."""
+    book = _entered(tmp_path)  # entry 72000, initial_stop 70000, leg1 1R=2000, qty 50, high_water 72000
+    book.consider_manage("005930", _snap(price=73400.0), now=_NOW)  # HOLD: high_water→73400 (mfe 0.7R, <tp1 74000)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # price<=stop(70000) → FULL_EXIT @관측 69000
+    assert not _has_pos(book, "005930")
+    p = next(e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED")["payload"]
+    # mfe_r=(73400-72000)/2000=0.7 · realized_gross=(69000-72000)*50=-150000 · realized_r=-150000/(2000*50)=-1.5
+    # giveback_r = 0.7 - (-1.5) = 2.2 (수익권 0.7R 갔다가 -1.5R 로 되돌린 총 2.2R 스윙)
+    assert p["giveback_r"] == pytest.approx(2.2)
+
+
 def test_exit_fill_price_is_observed_not_target(tmp_path):
     """DD-3: TP 체결가 = 관측가(74500), tp_target(74000) 아님 — 시뮬 broker 없음."""
     book = _entered(tmp_path)

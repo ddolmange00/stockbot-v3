@@ -3223,6 +3223,28 @@ class ShadowBook:
             except ValueError as exc:
                 log.warning("shadow_pnl_skip", extra={"symbol": pos.symbol, "error": repr(exc)})
 
+        # ① giveback = mfe_r - realized_r ("수익권 갔다가 되돌린 R"). R 단위 = **leg1 동결 1R**
+        #   (leg1_psr = total_1r_krw / qty_initial). 이는 EntrySnapshot.initial_risk_per_share_krw(=leg1
+        #   진입 시 pos.per_share_risk 스탬프)와 항상 같고(Position 불변식: 미피라미딩=fallback qty_initial x
+        #   (entry-initial_stop), 피라미딩=원 진입값으로 frozen), 대시보드 gross_r(=realized/(leg1_psr·qty))과
+        #   **byte-동일 분모**다. 사다리/피라미딩으로 pos.per_share_risk 가 weighted 로 mutate 돼도 giveback 은
+        #   원 1R 예산 단위를 유지 → 원장 cohort 에서 gross_r 과 직접 비교 가능(단위 이원화 차단). mfe_r 는
+        #   high_water 와 (add 후 blended) entry 의 차를 이 leg1 R 로 잰다(max(0,·) 로 하한). 단일-leg 는
+        #   leg1_psr == pos.per_share_risk 라 값 불변. 청산 결정 로직 무변경 — 측정 필드만 채움.
+        #   (MAE/full excursions 는 low_water 미추적이라 여전히 None — 별도 후속.)
+        giveback_r: float | None = None
+        if (
+            total_qty > 0
+            and pos.qty_initial > 0
+            and pnl is not None
+            and pnl.realized_gross_pnl_krw is not None
+        ):
+            leg1_psr = pos.total_1r_krw / pos.qty_initial  # leg1 동결 per-share 1R = 대시보드 gross_r 분모
+            if leg1_psr > 0:
+                mfe_r = max(0.0, (pos.high_water_price - pos.entry_price) / leg1_psr)
+                realized_r = pnl.realized_gross_pnl_krw / (leg1_psr * total_qty)
+                giveback_r = round(mfe_r - realized_r, 4)
+
         return ClosedOutcome(
             exit_reason=exit_reason,
             exit_tier=exit_tier,
@@ -3233,8 +3255,8 @@ class ShadowBook:
             final_stop_price_krw=pos.current_stop,
             holding_seconds=self._holding_seconds(sp.entry_decision_ts, now),
             max_data_age_seconds=None,
-            excursions=None,  # 경로 미보존(틱당 1스냅샷) — honest None(봇 가동 후 path 추적 시 enrich)
-            giveback_r=None,  # = mfe_r - realized_r 인데 mfe_r 부재(경로 미보존) → None(realized_r 은 D2 산출됨)
+            excursions=None,  # MAE(low_water) 미추적 → full excursions 는 여전히 None(후속). giveback 은 아래서 산출.
+            giveback_r=giveback_r,  # ① mfe_r - realized_r ("관리 누수" — 진입은 갔는데 관리로 되돌린 R)
             pnl=pnl,
         )
 
