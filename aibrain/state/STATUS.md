@@ -4,6 +4,25 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-13 (attended·opus) — ★U3c 섹터-RS 매핑 소스 판정 확정 + 설계 잠금 (제1 관문 완결 · owner "섹터 매핑 소스 판정=착수 제1 관문·진행하자")]**
+**게이트 = 소스 판정(구현 아님).** 3트랙 자료조사 병렬(내부 researcher[KR sector_rs 인프라·US 펀넬 지형 file:line] +
+외부 investigate[GICS/yfinance/스크리너/SIC 실사] + 직접 라이브 probe) → **적대 교차검증까지 수렴**.
+**★판정 = NASDAQ 스크리너 download API** (`api.nasdaq.com/api/screener/stocks?download=true`) — 라이브 실측(2회 독립
+0.46s/1.8s): **1콜·7018행·sector+industry+marketCap 동시 공급**·커버리지 89.8%(blank 10.2%=워런트/우선주/SPAC=이미
+필터되는 비보통주)·12섹터·무료·무키·동일 nasdaq.com 소스계열. **결정적**: US 펀넬이 없는 load-bearing 필드(sector**와**
+market_cap) 둘 다 한 콜로 공급 = KR pykrx "single authed call" 이점 재현. **기각**: yfinance `.info`(422~970ms/종목→콜드
+49분~1.9h·429 rate-limit·벌크 우회 전부 부적합 → 갭필 폴백만)·정적 GICS CSV(지수 구성종목만)·SEC SIC(제조공정 기준·
+GICS 크로스워크 없음)·FMP(250콜/일). **재사용성**: `sector_rs.py` RS엔진=순수·통화중립 완전 재사용(`SectorMemberReturn`만
+조립)·`krx_sector.py`+pykrx provider=US 재사용 불가(신규 provider 필요)·현 US 펀넬엔 sector·cap 둘 다 0.
+**설계 잠금**(`us_flow/observe/plan.md §U3c` 박제): ①신규 `us_sector_provider.py`(스크리너 fetch/same-day캐시/파싱·
+blank="Unknown" 격리·counts 표면화 가드) ②taxonomy SSOT=NASDAQ 12섹터 1개 못박기(§3-J 혼용차단) ③삽입=quality/liquidity
+루프 직후·score_cross_section 직전 US SectorRsLookup 1회 구성 ④랭킹=sector-momentum 문헌 prior로 family 즉시 채움(빈칸
+금지·[[feedback-prior-first-not-defer]]·정책급→오프라인 검증 선행) ⑤불타기 conviction 축 주입("강섹터×승자"=피라미드 add).
+**검증**: 코드 무변경(판정+설계 문서만)·라이브 probe 실측 인용·`self-reviewed, no cross-model`(scanner-side).
+**다음 슬라이스(별도 세션)**: ①`us_sector_provider.py` 빌드(read-only 데이터 plumbing·비정책급·pytest 동반) →
+②펀넬 삽입 + family prior 배선(정책급 → 백테·2-lens REFUTE 오프라인 검증 선행) → ③불타기 conviction 재타깃 병행.
+잔여 위험=plan §U3c 잔여 위험 (a)~(e) 전부 귀속 등록됨.
+─────────────────────────────────────────
 현재: **[2026-07-13 (attended·opus) — ★미장 전-유니버스 스캔 전면교체 완료: NASDAQ 상장파일 + yfinance 벌크 → 전종목 스캔 (owner "전-유니버스 US 스캔 빌드·나스닥 전종목·KR 방식 접목·진행하자")]**
 **배경**: 미장 스캔이 KIS 거래대금순위 top-slice(오늘 57행·정규장 ~390)에 갇혀 breadth 부재였음(전 세션 진단). §7-9②
 전면교체·§7-8③ 펀넬 무변경 재사용. 이중트랙 자료조사(내부 KR 전-유니버스 패턴 + 외부 NASDAQ파일/yfinance 1차출처) +

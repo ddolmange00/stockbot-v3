@@ -242,13 +242,55 @@ KR 커널·코어 9계층(trade/) diff 0(git diff 증명) · us_trade는 trade.s
 종목 절대신호만 봐서 **대형주 편향**(실측: written 25 top이 TD/JNJ/SPG/RY 등 대형주 일색). 섹터-RS를 family에
 넣으면 대형주 편향 없이 **각 섹터 리더**를 부각하고, 그 자체가 불타기 conviction 입력(강섹터 winner=conviction↑).
 
-**결정 필요(다음 세션 자료조사 대상 — 추정 금지)**:
-1. **섹터 매핑 소스** — NASDAQ 파일엔 섹터 없음. 후보: (a) yfinance `Ticker.info['sector']` per-ticker(느림·
-   6962콜 rate-limit → **1회 빌드 후 영속 캐시** 필요·섹터는 저빈도 변경) (b) 정적 GICS 매핑 파일 (c) KR 섹터
-   인프라 재사용성(SECTOR_LEADING/LAGGING·`sector_rs_snapshot_{market}.json` — 대시보드 S7). → 소스 판정 선행.
-2. **통합점** — `us_scout.score_cross_section`에 `sector_rs` family 추가(FAMILY_WEIGHTS·섹터 집계 RS 또는
-   섹터-내 percentile). prior-first: sector-momentum 문헌 prior로 가중 채우고 shadow 보정(§원칙 G).
-3. **불타기 연동** — 불타기 conviction(exit_forecast 엔진을 청산→승자선별 재타깃)에 sector-RS를 conviction
-   축으로 주입("강섹터 승자"=피라미드 add 신호). 두 트랙 계약 정합을 착수 시 사전 분리(§3-J).
+## 섹터 매핑 소스 판정 — ★확정 (2026-07-13 · 3트랙 자료조사[내부 researcher + 외부 investigate] + 라이브 probe + 적대 교차검증)
 
-**반과적합**: sector momentum은 문헌 지지(Moskowitz-Grinblatt). 축 상한·상관>0.9 배제·shadow-tune(U3b scout 규율 승계).
+**★소스 = NASDAQ 스크리너 download API** `https://api.nasdaq.com/api/screener/stocks?download=true`
+(sector+industry+**marketCap**+volume+lastsale를 **단일 콜로 동시 공급**).
+
+**라이브 probe 실측(오늘 2회 독립 = 0.46s / 1.8s)**: 1콜·**7018행**·응답키 `symbol,name,lastsale,netchange,
+pctchange,volume,marketCap,country,ipoyear,industry,sector,url`·sector 커버리지 **89.8%(6302/7018)**·12섹터
+(Finance 1582/Consumer Discretionary 1114/Health Care 1084/Technology 778/Industrials 619/Real Estate 289/
+Energy 197/Utilities 181/Consumer Staples 148/Basic Materials 143/Telecommunications 104/Miscellaneous 63)·
+무료·무키. blank 10.2%(716)=워런트/우선주(`^`)/유닛/SPAC = **우리 유니버스 필터가 이미 제거하는 비-보통주** →
+유효 보통주 커버리지 사실상 최상. 동일 nasdaq.com 소스계열(`nasdaq_universe.py`와 심볼 정규화 `.→-` 규칙 공유).
+
+**기각된 후보(근거)**:
+- **yfinance `.info`**: 커버리지 100%(20/20)이나 **422~970ms/종목 직렬 → 6962콜 콜드 49분~1.9h + Yahoo 429
+  rate-limit**(GH #2614/#2422/#2289). 벌크 우회(`yf.Sector.top_companies`=50행만·`yf.screen`=글로벌노이즈+sector필드 없음)
+  전부 부적합. → **갭필 폴백만**(스크리너 miss·신규상장 종목 한정 per-ticker 1회, throttle).
+- **정적 GICS CSV(Kaggle/GitHub)**: 지수 구성종목(500~수천)만 커버·갱신 부정기 → 전 유니버스 미포함, 기각.
+- **SEC EDGAR SIC**: SIC는 제조공정 기준(시장행태 아님)·GICS 공식 크로스워크 없음(lossy) → 트레이딩 RS 부적합, 기각.
+- **FMP 무료**: 250콜/일 한도·키 필요 → 열위, 기각.
+
+## 재사용성 판정 (researcher file:line 확인)
+
+- **RS 엔진 = 완전 재사용**: `trade/observe/market_context/sector_rs.py`(순수·통화중립·"Pure: no I/O").
+  `SectorMemberReturn(symbol, sector, cap, return_pct)` 리스트만 만들어 `compute_sector_rs_map`→`SectorRsLookup`에
+  투입하면 KR과 동일 로직으로 LEADING/LAGGING·pctile 산출. `market_cap_krw` 필드는 **이름만 KRW·가중치로만 사용** →
+  USD cap 그대로 투입 가능(⚠️§3-J: 구현 시 `market_cap`으로 통화중립 리네임 검토 — KR 동반 수정·§6 일괄).
+- **분리 필요(KR 결합·재사용 불가)**: `trade/observe/providers/krx_sector.py`(pykrx `get_market_sector_classifications`)·
+  `live_providers.py:131-167 build_sector_rs_provider`(pykrx 하드결합) → US 신규 provider로 대체.
+- **현 US 펀넬엔 sector·market_cap 둘 다 0** — NASDAQ파일·yf_bar_provider(OHLCV만)·us_scan meta 전 지점 부재.
+  → 스크리너 API가 이 둘을 동시 공급하는 것이 결정적(KR "single authed call" 이점을 US에서 재현).
+
+## 설계 잠금 (구현 슬라이스 계약 — 착수 = 별도 세션, §7-8⑤ 오프라인 검증 선행)
+
+1. **신규 provider `us_trade/observe/providers/us_sector_provider.py`** — 스크리너 download API fetch(same-day 캐시=
+   `nasdaq_universe` 패턴 미러·User-Agent 헤더·counts 표면화로 스키마변경/Cloudflare 감지)·파싱 → `symbol → (sector, market_cap)`
+   맵. blank 섹터 = **"Unknown" 버킷 격리(강제 추정 금지·원칙 A)** — RS 계산 제외, 중립.
+2. **taxonomy SSOT 1개 못박기(§3-J)** — NASDAQ 12섹터를 **US 섹터 SSOT**로 채택(폴백 yfinance 라벨은 SSOT로 정규화:
+   Financial Services→Finance, Healthcare→Health Care 등 매핑표 1곳 고정). 소스 혼용 라벨 불일치 원천 차단.
+3. **삽입 지점** — `us_scan.py` quality/liquidity 통과 루프 직후·`score_cross_section` 직전: 통과 종목의
+   `(symbol, sector, cap, return_pct[바에서 계산])` cross-section을 모아 US `SectorRsLookup` 1회 구성.
+4. **랭킹 배선 = prior로 채움(빈칸 금지·[[feedback-prior-first-not-defer]])** — `score_cross_section`에 `sector_rs` family
+   추가하고 sector-momentum 문헌 prior(Moskowitz-Grinblatt)로 FAMILY_WEIGHTS 즉시 채움 → shadow 보정. KR처럼
+   `family_scores={}`로 미루지 않음(사이징/랭킹=정책급 → 오프라인 검증[백테·2-lens REFUTE] 선행 후 배선).
+5. **불타기 연동** — sector-RS를 불타기 conviction(exit_forecast 엔진 재타깃·청산→승자선별)의 conviction 축으로 주입
+   ("강섹터×승자"=피라미드 add 신호). 두 트랙 계약 정합을 착수 시 사전 분리(§3-J).
+
+**반과적합**: sector momentum 문헌 지지(Moskowitz-Grinblatt). 축 상한·상관>0.9 배제·shadow-tune(U3b scout 규율 승계).
+
+**잔여 위험(귀속)**: (a) 비문서 엔드포인트 스키마/Cloudflare 변경 → provider counts 표면화 가드가 흡수(항목 1). (b) blank
+섹터 종목 = "Unknown" 격리(항목 1). (c) 12↔11 라벨 매핑 이원화 → taxonomy SSOT 매핑표(항목 2). (d) prior 가중 과적합 →
+오프라인 검증+shadow-tune(항목 4). (e) return_pct horizon(KR=1일 vs US 다일 모멘텀) 미정 → 구현 슬라이스에서 확정.
+검증 = `self-reviewed, no cross-model`(scanner-side·측정 측).
