@@ -4,6 +4,31 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-13 (attended·opus 이어받음) — ★U5 러너 통합(완전 미러·오프라인) 완료: 라이브 주문 러너 배선 (owner "STATUS 이어받아 U5 러너 통합부터"·"완전 미러" 선택)]**
+**자료조사**: execute 5모듈 인터페이스 실사 + researcher(KR `order_loop.py` 6725줄 배선 지도 — OSM
+ephemeral·durability=durable state 소유·equity 분모=실계좌 잔고+anchor 동결·kill_switch 시장중립). 설계
+잠금 = `us_flow/execute/plan.md`(신설·계층 문서 규약). owner 게이트 = **완전 미러**(via-negativa: KR 6725줄
+복제 아님·US v1 안전 불변식 전부 갖춘 얇은 러너).
+**U5 ✅구현**(전부 `prod∧ENABLE_TRADING∧CONFIRM_LIVE` 게이트 뒤·오프라인 발주 0·KR 무접촉):
+①`us_trade/infra/us_order_runner.py`(러너 — boot rehydrate[귀속불가=HALT fail-closed]·per-tick
+reconcile→assess→exit[always]→entry[gated]·submit 예외=sentinel UNKNOWN freeze[never assume flat]·
+daily-loss/DD auto-kill[anchor 분모·durable HWM]·ODNO 키 일원화·합성 stop=marketable limit)
+②`us_cash_ledger.py`(현금/BP 원장 §6-6 hard gate — 체결 시 equity 차감·can_afford BP 게이트)
+③`us_kill_switch.py`(US kill 미러 — boundary상 trade.risk import 불가) ④OSM `resolve_from_broker`(F4 cum
+정합) ⑤`fetch_holdings`(boot 포지션 귀속) ⑥cost model 편측 비용 헬퍼.
+**검수 safety-auditor 완료**(order-path 최고강도·deep-review 렌즈+narrow-repro): S2 3건·uncertain 1·
+S3 4건. **결정론적 버그 3건 즉시 수정+pin 4**: S2-1(broker 살아있는 UNKNOWN 조기 CANCELLED→naked resting
+→ nccs 재확인 후 재입양)·S2-2(청산 churn 키 비대칭→재청산 영구 차단 → `_churn_plan` 대칭화)·S3-1(세션 중
+유령=로그-only → 진입 freeze). 나머지(S2-3 합성 stop 미재가격·S2-4 excd 완전성·S3-2/3/4)=점화 게이트
+귀속(plan §6). **Grok 모델-독립 교차 = 소환 시도했으나 채널 네트워크 장애(proxy)로 미교차** — 원래 점화
+직전 예약이라 오프라인 비차단·점화 직전 재시도. verdict=`self-reviewed, no cross-model`(정직 표기).
+검증: **전체 pytest 10358 passed·2 skipped·0 fail·ruff clean·KR 무접촉(boundary PASS)**. 신규 테스트 36.
+**U5 잔여(라이브 점화 게이트·비타협·plan §6 전부 등재)**: ①Grok 교차(채널 복구 후)·②점화 체크리스트
+US판·③실계좌 probe P-U5-1~5(rt_cd=0→ccnl 지연·부분·LOC·rate·**excd 완전성 S2-4**·**합성 stop fill 거동
+S2-3**)·④owner ENABLE_TRADING 게이트·⑤phantom/boot clamp 자동회복(U6). **오프라인 완성·라이브는 전부 게이트 뒤.**
+**다음(owner "다 해보자" 목록)**: U4b(분봉 fill 상향·ORB 시드)·레짐 v1(SPY/QQQ)·표면 2종·launchd 야간·
+대시보드 shadow 패널.
+─────────────────────────────────────────
 현재: **[2026-07-13 (attended) — ★U5 코어(오프라인) 완료: 미장 주문경로 OSM·클라이언트·reconciler·churn (owner "다 해보자 차근차근 정확하게·안되면 opus")]**
 **정리 선행**: ①API 키 = V3 env 에 데이터공급자 10종+KIS 이미 채워짐(V2 마이그레이션 불필요·값 미출력
 실측)·미발급=Alpaca/USD_KRW ②V2/V2_1/backup 391M 삭제(휴지통·U5 급소 2건 docs/reference 수확 후).
@@ -188,36 +213,6 @@ Python 실행 실증). latent 4건 = 전부 S3 → BACKLOG "배치2 잔여" 등�
 카탈로그 현황 = 검색식 15·엔진 58·playbook 11(README 사전 동기). **다음**: (평일) 봇 재가동·배치2 발화율
 실관측 + C급 보류(분봉 계열 = B2 probe 게이트·TD Sequential/일목/다이버전스 = 다음 배치·Douglas 표본격리
 = prior-first 충돌·owner 게이트).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — ①② 커밋 + C4a 3rd tranche 배선 완료 (owner 승인 4건 전부 소화·알파 C 트랙 종결)]**
-owner "manifest 재생성 실행했어. ①② 커밋하고 ③ C4a 배선 마저 진행해" 지시 이행.
-**①커밋(50439c5)**: 계층 경계 정리 — shared→코어 역의존 6건 해소(순수 어휘 3모듈 git mv: strategy_catalog·
-daily_bar→shared/contracts·market_session→shared)+test_layer_boundary AST 가드+execute 미배선 2종 git rm+
-levels "의도된 분리" 판정. **②커밋(901acdf)**: validate_state 경로 현행화+MANIFEST(owner 재생성분) —
-aibrain 테스트 2건 예상실패 해소. **③C4a ✅구현**: placement leg3(구조-only — 3번째 구조 레벨 ∧ 1.5×ATR
-이내 ∧ invalidation 비충돌·ATR 폴백 없음=좌표 날조 금지) → 조립 2종 _try_three_leg_plan 공유(성립=plan_stop
-leg3 기준·불성립=2-leg 폴백 스톱 재도출) → **shadow pending 순회 일반화**(legs[-1] 하드코딩이 3-leg 중간
-leg 를 침묵 누락하던 지뢰 해소·fill-through·앞당김 band=(다음 pending, 최저 FILLED 계획가)) → **live
-LadderTrigger leg3_* + rearm**(grow 후 leg3→leg2 승격·트리거는 항상 다음 rung 1개·구파일 하위호환).
-불변식(anti-martingale·1R·strict 내림) = build_tranche_plan SSOT 무접촉. **검수**: safety-auditor
-MERGE-OK(S0~S2 0·S3 1건 = boot 크래시-윈도우 leg3 침묵 소실[under-exposure·fail-safe 방향] → **즉시 근본
-수정**: boot recovery 가 leg3 보유 트리거를 라이브 rearm 동형으로 재구성+pin 테스트 2). latent 3건 =
-BACKLOG "C4a 3-leg 잔여" 등재(해소 메커니즘 명시). verdict = `self-reviewed, no cross-model`(Grok = 점화
-체크리스트 예약 — BACKLOG 점화 게이트에 C4a+경계 replay probe+rearm 실확인 추가). 신규 테스트 28.
-검증: **전체 pytest exit 0(10,011 수집·실패 0)·ruff clean**. **다음**: (평일) 봇 재가동+장중 실관측·
-B2/B3집행 probe — 주말 가용 백로그 소진. C1c/C1-3축 = 설계 선행(lead).
-─────────────────────────────────────────
-현재: **[2026-07-12 (attended) — flow_V2 재편: 재설계 과정 일지 → 계층별 엔진 사전(trade/ 미러)]**
-owner 지시: flow_V2가 "재설계 과정 단계(S0~S7)"로 나뉘어 엔진을 한눈에 못 봄 → **trade/ 코드 계층을 미러**한
-엔진 사전으로 재편. **산출**: ①`flow_V2/{observe,levels,strategy,entry,risk,execute,manage,learn,infra,shared,
-surface}/README.md` 11종(계층당 1문서·엔진별 표[뭘 하나·원리·자료조사 근거·file:line]·병렬 서브에이전트 생성·
-개수 전수 실측) ②`flow_V2/README.md` = 계층 지도 인덱스 ③`flow_V2/BACKLOG.md` = 열린 항목만(B2·B3집행·C1c·
-C4·잔여 위험) ④strategy README = 구 CATALOG(스캔전략 10·탐지엔진 57·진입전략 10·매트릭스) 이관. **제거**:
-구 S0~S7 스테이지 폴더 9개 + CROSS_REVIEW(과정 일지 — 자료조사·구현 내용은 계층 README로 흡수·git 이력 보존).
-**보존**: 00_MASTER_PLAN(D1~D5 아키텍처)·02_external_ideas. design_C1.md → entry/(C1c 미완·코드 참조).
-참조 갱신: 계층 문서 구폴더 링크 제거·코드/테스트 주석 경로 11건·STATUS/CLAUDE/trade-README/AB-0009 evidence.
-**부산물 결함 표면화**(BACKLOG 등재): shared→코어 역의존 6건·execute 미배선 모듈 2종·levels 이중 클러스터.
-검증: 계층 문서 11/11·구경로 실행참조 0·pytest·drift audit(별도 확인). 실코드 무접촉(주석 경로만).
 ─────────────────────────────────────────
 ## backlog 요약
 > generated by `aibrain_validate_state.py --fix-status`

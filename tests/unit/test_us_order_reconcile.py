@@ -144,3 +144,18 @@ class TestReconcileOpenOrders:
         # 유령 주문은 OSM 에 만들어지지 않는다(날조 금지) — 경고만
         reconcile_open_orders(sm, {"0030770100"}, broker, at_utc=_TS)
         assert "GHOST999" not in {sm.state_of("0030770100")}  # OSM 에 없음(state_of 는 raise)
+
+
+def test_parse_holdings_verbatim_and_filters_zero_qty():
+    from us_trade.execute.us_order_query import parse_holdings
+    out = [
+        {"ovrs_pdno": "aapl", "ovrs_cblc_qty": "10", "ord_psbl_qty": "8", "pchs_avg_pric": "199.5"},
+        {"ovrs_pdno": "SGOV", "ovrs_cblc_qty": "0", "ord_psbl_qty": "0", "pchs_avg_pric": "100"},  # 0 = 보유 아님
+        {"ovrs_pdno": "", "ovrs_cblc_qty": "5"},  # 심볼 없음 → skip
+        "junk",
+    ]
+    rows = parse_holdings(out)
+    assert len(rows) == 1
+    h = rows[0]
+    assert h.symbol == "AAPL" and h.qty == 10 and h.orderable_qty == 8
+    assert h.avg_price == 199.5

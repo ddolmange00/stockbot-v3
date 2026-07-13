@@ -23,6 +23,9 @@ US_NCCS_PATH = "/uapi/overseas-stock/v1/trading/inquire-nccs"
 # 체결내역 조회 [v1_해외주식-007]
 US_CCNL_TR_ID = "TTTS3035R"
 US_CCNL_PATH = "/uapi/overseas-stock/v1/trading/inquire-ccnl"
+# 잔고 조회 [v1_해외주식-006]
+US_BALANCE_TR_ID = "TTTS3012R"
+US_BALANCE_PATH = "/uapi/overseas-stock/v1/trading/inquire-balance"
 
 
 def _f(raw: object) -> float | None:
@@ -144,6 +147,54 @@ def fetch_fills(
     )
     output = envelope.get("output")
     return parse_fills(output) if isinstance(output, list) else ()
+
+
+@dataclass(frozen=True)
+class UsHolding:
+    """inquire-balance output1 보유 1행(§2-E verbatim 필드만 — 미확인 현금 필드는 넣지 않음·원칙 A).
+
+    ★ boot rehydrate 의 포지션 귀속 진실(§6-3). 현금 seed 는 여기서 파생하지 않는다 — 잔고 output2
+    의 '가용현금' 필드명이 1차출처 미확정(P-U5-5 인접)이라 러너가 env 로 seed 하고 이 조회는 **보유
+    수량 대조**에만 쓴다(귀속불가=HALT)."""
+
+    symbol: str        # ovrs_pdno
+    qty: int           # ovrs_cblc_qty (잔고수량)
+    orderable_qty: int # ord_psbl_qty (주문가능수량)
+    avg_price: float   # pchs_avg_pric (매입평균가·USD)
+
+
+def parse_holdings(output: list) -> tuple[UsHolding, ...]:
+    rows: list[UsHolding] = []
+    for item in output:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("ovrs_pdno") or "").strip().upper()
+        qty = _i(item.get("ovrs_cblc_qty"))
+        if not symbol or qty <= 0:  # 0 잔고 행은 보유 아님
+            continue
+        rows.append(UsHolding(
+            symbol=symbol,
+            qty=qty,
+            orderable_qty=_i(item.get("ord_psbl_qty")),
+            avg_price=_f(item.get("pchs_avg_pric")) or 0.0,
+        ))
+    return tuple(rows)
+
+
+def fetch_holdings(
+    client: KisReadOnlyClient, *, cano: str, acnt_prdt_cd: str, excd: str = "NASD"
+) -> tuple[UsHolding, ...]:
+    """해외 잔고 보유 조회(§2-E). excd="NASD"=미국전체(잔고선 코드 — 주문계와 또 다름·P-U5-5).
+    TR_CRCY_CD="USD". KIS error 는 raise(보유 진실 손실을 '없음'으로 강등 금지 — boot HALT 입력)."""
+    envelope = client.query(
+        tr_id=US_BALANCE_TR_ID, path=US_BALANCE_PATH,
+        params={
+            "CANO": cano, "ACNT_PRDT_CD": acnt_prdt_cd, "OVRS_EXCG_CD": excd,
+            "TR_CRCY_CD": "USD", "CTX_AREA_FK200": "", "CTX_AREA_NK200": "",
+        },
+    )
+    output = envelope.get("output1")
+    return parse_holdings(output) if isinstance(output, list) else ()
 
 
 def probe_ccnl_reachable(client: KisReadOnlyClient, *, cano: str, acnt_prdt_cd: str,

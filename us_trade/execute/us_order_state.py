@@ -225,3 +225,40 @@ class UsOrderStateMachine:
                 order_id, rec.symbol, frm, to, event, at_utc, rec.cum_filled_qty,
                 accepted=True, detail=detail, fill_qty=fill_qty, fill_price=fill_price,
             )
+
+    def resolve_from_broker(
+        self, order_id: str, *, broker_ccld_qty: int, at_utc: str,
+        resolve_to: UsOrderState, detail: str = "",
+    ) -> UsOrderTransition:
+        """UNKNOWN 주문을 브로커 진실로 해소하며 ``cum_filled_qty`` 를 정합(F4·research §4-b).
+
+        ``apply(FILL)`` 은 UNKNOWN 에서 불가하므로(allowed_events) 이 경로로만 해소한다. ``broker_ccld_qty``
+        = ccnl 누적 체결(진실). cum 을 그 절대값으로 **set**(델타 아님 → 재폴링 멱등)한 뒤 RESOLVE 한다 —
+        resolve 후 cum 이 어긋나 재진입/원장이 틀어지던 F4 결함(RESOLVE 가 cum 미조정)을 구조 차단.
+
+        UNKNOWN 상태에서만·resolve_to 는 concrete broker fate(_RESOLVABLE_TARGETS)만·overfill fail-loud.
+        반환 ``fill_qty`` = 이번에 새로 반영된 체결(broker 누적 - 기존 cum·>0 일 때) — 러너가 원장/포지션
+        갱신 시 참조(체결가는 ccnl 진실에서 러너가 별도 소싱)."""
+        with self._lock:
+            rec = self._get(order_id)
+            if rec.state is not UsOrderState.UNKNOWN:
+                raise UsOrderStateError(
+                    f"resolve_from_broker requires UNKNOWN state, got {rec.state} ({order_id})"
+                )
+            if resolve_to not in _RESOLVABLE_TARGETS:
+                raise UsOrderStateError(f"RESOLVE needs a concrete broker fate, got {resolve_to}")
+            if broker_ccld_qty < 0 or broker_ccld_qty > rec.target_qty:
+                raise UsOrderStateError(
+                    f"broker_ccld_qty {broker_ccld_qty} out of range [0,{rec.target_qty}] ({order_id})"
+                )
+            prior = rec.cum_filled_qty
+            rec.cum_filled_qty = broker_ccld_qty  # 브로커 진실로 정합(F4)
+            frm = rec.state
+            rec.state = resolve_to
+            newly = broker_ccld_qty - prior
+            return UsOrderTransition(
+                order_id, rec.symbol, frm, resolve_to, UsOrderEvent.RESOLVE, at_utc,
+                rec.cum_filled_qty, accepted=True,
+                detail=detail or f"resolve cum {prior}->{broker_ccld_qty}",
+                fill_qty=newly if newly > 0 else None,
+            )

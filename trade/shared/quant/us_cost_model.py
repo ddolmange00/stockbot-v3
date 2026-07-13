@@ -123,3 +123,20 @@ def realized_net_usd(
     gross = qty * (exit_price - entry_price)
     commission, sec_fee, taf = realized_costs_usd(entry_price, exit_price, qty, model)
     return gross - commission - sec_fee - taf
+
+
+def buy_cost_usd(price: float, qty: int, model: UsCostModel) -> float:
+    """One-side BUY 비용(USD) = commission only (SEC fee·TAF 는 SELL-only). 라이브 현금원장이
+    체결마다 편측 비용을 차감할 때 사용(round-trip realized_costs_usd 와 정합 — 매수측 몫)."""
+    return (model.commission_rate_pct / 100.0) * price * qty
+
+
+def sell_cost_usd(price: float, qty: int, model: UsCostModel) -> float:
+    """One-side SELL 비용(USD) = commission + SEC fee + TAF(per-trade cap·분할매도 단위 호출).
+
+    TAF cap 은 per-trade 라 매 매도 체결 단위로 호출해야 정직하다(realized_costs_usd docstring 규약)."""
+    notional = price * qty
+    commission = (model.commission_rate_pct / 100.0) * notional
+    sec_fee = (model.sec_fee_rate_pct / 100.0) * notional
+    taf = min(qty * model.taf_per_share_usd, model.taf_cap_per_trade_usd)
+    return commission + sec_fee + taf

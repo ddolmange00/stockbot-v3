@@ -158,3 +158,62 @@ class TestWiringGuards:
         d = t.to_dict()
         assert d["from_state"] == "created" and d["to_state"] == "pending_submit"
         assert d["accepted"] is True and d["event"] == "submit"
+
+
+def _to_unknown(sm, oid="o1", cum=0):
+    """oid 를 UNKNOWN 으로 몰기(+선택 부분체결 cum). ACK→(FILL)→MARK_UNKNOWN."""
+    sm.apply(oid, UsOrderEvent.SUBMIT, at_utc=_TS)
+    sm.apply(oid, UsOrderEvent.ACK, at_utc=_TS)
+    if cum > 0:
+        sm.apply(oid, UsOrderEvent.FILL, at_utc=_TS, fill_qty=cum)
+    sm.apply(oid, UsOrderEvent.MARK_UNKNOWN, at_utc=_TS)
+
+
+class TestF4ResolveFromBroker:
+    def test_resolve_sets_cum_to_broker_truth_and_fills(self):
+        sm = _sm(qty=10)
+        _to_unknown(sm)  # cum 0
+        t = sm.resolve_from_broker("o1", broker_ccld_qty=10, at_utc=_TS,
+                                   resolve_to=UsOrderState.FILLED)
+        assert t.accepted and t.to_state is UsOrderState.FILLED
+        assert sm.cum_filled("o1") == 10       # ★ cum 이 브로커 진실로 정합(F4)
+        assert t.fill_qty == 10                # 새로 반영된 델타
+
+    def test_resolve_partial_then_cancelled_preserves_filled_cum(self):
+        sm = _sm(qty=10)
+        _to_unknown(sm, cum=3)                 # 이미 3 체결 후 UNKNOWN
+        t = sm.resolve_from_broker("o1", broker_ccld_qty=3, at_utc=_TS,
+                                   resolve_to=UsOrderState.CANCELLED)
+        assert t.to_state is UsOrderState.CANCELLED
+        assert sm.cum_filled("o1") == 3        # 체결분 보존·나머지 취소
+        assert t.fill_qty is None              # 신규 델타 없음(3→3)
+
+    def test_resolve_late_delta_reconciles_cum(self):
+        sm = _sm(qty=10)
+        _to_unknown(sm, cum=3)                 # OSM 은 3 인데
+        t = sm.resolve_from_broker("o1", broker_ccld_qty=7, at_utc=_TS,
+                                   resolve_to=UsOrderState.CANCELLED)  # 브로커는 7 체결 후 소멸
+        assert sm.cum_filled("o1") == 7        # 정합
+        assert t.fill_qty == 4                 # 3→7 델타
+
+    def test_resolve_requires_unknown_state(self):
+        sm = _sm()
+        sm.apply("o1", UsOrderEvent.SUBMIT, at_utc=_TS)
+        sm.apply("o1", UsOrderEvent.ACK, at_utc=_TS)  # ACKNOWLEDGED, not UNKNOWN
+        with pytest.raises(UsOrderStateError, match="UNKNOWN"):
+            sm.resolve_from_broker("o1", broker_ccld_qty=0, at_utc=_TS,
+                                   resolve_to=UsOrderState.CANCELLED)
+
+    def test_resolve_overfill_fail_loud(self):
+        sm = _sm(qty=10)
+        _to_unknown(sm)
+        with pytest.raises(UsOrderStateError, match="out of range"):
+            sm.resolve_from_broker("o1", broker_ccld_qty=11, at_utc=_TS,
+                                   resolve_to=UsOrderState.FILLED)
+
+    def test_resolve_illegal_target_fail_loud(self):
+        sm = _sm(qty=10)
+        _to_unknown(sm)
+        with pytest.raises(UsOrderStateError, match="concrete broker fate"):
+            sm.resolve_from_broker("o1", broker_ccld_qty=0, at_utc=_TS,
+                                   resolve_to=UsOrderState.PENDING_SUBMIT)
