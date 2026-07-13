@@ -69,11 +69,14 @@ OpenAPI 지수·fail-soft). TDD +4(누적 I4a+I4b-1=11). **세션 구현 5.5슬�
 **I4b-2a 완료(`7a3165f`)**: KospiRegimeFeed bar-source seam(client XOR bar_source·정확히 하나·_fetch_bars 추출·KIS 경로 byte-identical
 18기존테스트 통과·신규 3 seam/XOR/fail-soft). 판정=feed 리팩터(source 주입) 채택(신규 feed 아님·최소변경). **세션 구현 6.5슬라이스:
 I1·I3a·I5·I2·I4a·I4b-1·I4b-2a.**
-**다음 착수순**: **I4b-2b order_loop 배선(regime 활성·behavior change)** — order_loop:577 에서 KRX bar_source 조립(krx_index_history:
-load_cache→build_index_fetch_one[get_json·live_providers httpx AUTH_KEY]→refresh_cache[264콜 warmup 1회·디스크캐시]→cache_to_bars→
-save_cache) → KospiRegimeFeed(bar_source=...) → 264봉→regime 활성→context_multipliers regime_mult 사이징 영향. **⚠️order-path 인접·
-사이징 behavior change → safety-auditor 검수 + shadow 우선**(정책급). → 그 후 I3b(sector 필드)→I6(keystone·측정후). 병행: 코어 manage
-동적화(M2 S1 표본확대). 키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle.
+**I4b-2b 완료(`f651334`)**: regime bar_source 어댑터(build_regime_bar_source·load_cache→refresh→save→bars·콜드 warmup/웜 증분·
+fail-soft). **★I4 코드 완결**: 전 reusable 조각 빌드+테스트(I4a backfill+regime·I4b-1 cache+live builder·I4b-2a feed seam·I4b-2b
+adapter·12 TDD). **세션 구현 7슬라이스: I1·I3a·I5·I2·I4a·I4b-1·I4b-2a·I4b-2b.**
+**★I4b-2c(런타임 배선) = GATED**: ①owner env `KRX_OPENAPI_KEY` 추가 필요(훅차단·미설정 시 fail-soft regime None=기존거동) ②order-path
+인접·사이징 behavior change → safety-auditor 검수 필수 ③out-of-band warmup(264콜 tick 블록 회피 설계). = 3게이트라 attended/owner 소관.
+**다음 착수순(unblocked)**: **I3b(sector 필드 plumbing)**(SectorRsSignal.sector 를 candidate 에 각인·votes/raw 로 string 불가라 신
+mechanism·breadth/portfolio/cross-market 인프라) 또는 **코어 manage M2**(S1 표본확대·OHLCV 익명 unblocked·manage_resim_replay 더 많은
+premarket 날짜·forward 성숙). → I6(keystone·측정후). red line 불변. 키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
