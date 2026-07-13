@@ -41,9 +41,16 @@ synthetic(TP=drag)과 정반대 → §11-2 regime 의존성·measure-first 정�
 **두 키 채팅노출→재발급 권고**. ③**owner 신지시(대형)**: DART 공시+미장섹터→국장 scan/entry/manage 전과정 정교화·"모든 경우의
 수". researcher 2기 감사 완료→plan §12 로드맵(D1~D4·S-cross·M-conv). **D1 완료(`2974fe9`)**: DART taxonomy +4(CB/BW·불성실공시·
 조회공시·소송·실 report_nm probe 검증) + malaise 편입(dilutive_bond·unfaithful=warn 즉시청산·§3-K). 전체 pytest exit0.
-**다음(unblocked·prior-first)**: **D2 호재 3종 배선**(자사주·공급계약·무상증자 — 현재 분류만·미사용=최대 알파 갭·`DisclosureAssessment.best`
-필드+scan 소비·latent "해지"오탐 해결)→D3 env 노출→S-cross 미장섹터(investigate 선행)→M-conv(측정후). 코어 manage 동적화(M2 표본확대→
-M3 변형 EV→M4 #11 배선)=OHLCV 익명이라 unblocked·forward 성숙만 대기. Grok=order-path/점화직전.
+**★owner 대형지시(2026-07-14)**: "모든 데이터(DART+KRX OpenAPI 전서비스+미장섹터)를 scan/entry/manage 각 flow에 제대로·풍부하게
+설계+구현." **KRX OpenAPI 전서비스 구독 실작동**(E3C5키·지수/주식/파생/수급/채권/ESG·2010~). **3 flow-design researcher 종합→마스터
+설계 §14**(배치원리: manage A소프트청산4축동결/B비대칭레버·scan D1·entry soft-gate). **수렴 우선순위 I1~I6**.
+**I1 완료(`f441606`)**: DART 호재 배선 — `best_positive` 필드+negation 가드(해지/처분 latent 오탐 해결·실 report_nm 검증)+
+호재 태그 3종(BUYBACK/CONTRACT/BONUS·family={} D1정합). 전체 pytest exit0·테스트+12.
+**★I2 probe 정정(원칙A)**: KRX SECT_TP_NM 유가 0/945(코스닥만) → **K1 sector 소스=기존 pykrx krx_sector**(KRX OpenAPI 아님).
+KRX OpenAPI 실가치=지수(regime·코스피 7475.94)·파생·수급.
+**다음 착수순(정정 반영)**: **I3 sector 필드**(기존 pykrx로 candidate 에 sector additive+강섹터×승자 conviction·greenfield client 불요·unblocked) →
+I2(KRX OpenAPI client=K2 regime/K4 파생용) → I4(regime) → I5(RSI 과열 AB-0009) → I6(exit-forecast keystone·측정후). 병행: 코어 manage
+동적화(M2 S1 표본확대·OHLCV 익명 unblocked). 키 env 추가=owner(훅차단). Grok=order-path/점화직전. verdict=self-reviewed, no cross-model.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
