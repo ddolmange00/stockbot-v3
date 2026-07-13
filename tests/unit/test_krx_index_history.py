@@ -122,20 +122,20 @@ def test_build_regime_bar_source_caches_and_incremental(tmp_path):
     def gj(url, params, headers):
         d = params["basDd"]
         fetched.append(d)
-        # 20260710 만 거래일(코스피 행), 나머지 비거래일(빈 OutBlock)
-        if d == "20260710":
+        # 20260709 만 거래일(코스피 행)·나머지 비거래일(빈 OutBlock). 20260710=오늘(td)은 fetch 자체 안 됨.
+        if d == "20260709":
             return {"OutBlock_1": [{"IDX_NM": "코스피", "BAS_DD": d, "CLSPRC_IDX": "7475.94",
                     "OPNPRC_IDX": "7400", "HGPRC_IDX": "7500", "LWPRC_IDX": "7380", "FLUC_RT": "1"}]}
         return {"OutBlock_1": []}
 
     src = build_regime_bar_source(gj, "KEY", cache_path=cp, lookback_cal_days=3)
-    bars = src("20260710")   # 콜드: 4 date fetch(07-07~10)
-    assert len(bars) == 1 and bars[0].date == "20260710" and bars[0].close == 7475.94
+    bars = src("20260710")   # 콜드: 완료봉(07-07~09)만 fetch·오늘(10) 제외
+    assert len(bars) == 1 and bars[0].date == "20260709" and bars[0].close == 7475.94
     assert cp.exists()                          # 디스크 캐시 영속
-    n_cold = len(fetched)
-    assert n_cold == 4                          # lookback 3 + end = 4 dates
+    assert "20260710" not in fetched            # ★S2: 오늘(미settle)은 fetch/캐시 금지(오염 방지)
+    assert len(fetched) == 3                     # 완료 세션 3(07-07/08/09)만
 
-    # 웜 캐시 재호출(같은 날) = 재fetch 0(전부 캐시됨·비거래일 마커 포함)
+    # 웜 캐시 재호출(같은 날) = 재fetch 0(완료봉 전부 캐시됨·비거래일 마커 포함)
     fetched.clear()
     src("20260710")
     assert fetched == []                        # 증분: 비블로킹
@@ -173,3 +173,35 @@ def test_index_history_cache_path_market_namespaced(tmp_path):
     assert index_history_cache_path("KOSPI").name == "kospi_index_history.json"
     assert index_history_cache_path("KOSDAQ").name == "kosdaq_index_history.json"
     assert index_history_cache_path("KOSPI", tmp_path).parent == tmp_path   # state_dir 격리
+
+
+def test_build_krx_regime_feeds_gates_on_key():
+    from trade.observe.orchestration.live_providers import build_krx_regime_feeds
+
+    class _S:
+        def __init__(self, v): self._v = v
+        def get(self, k, default=""): return self._v if k == "KRX_OPENAPI_KEY" else default
+
+    # 키 부재 → (None, None) = KIS 폴백(회귀0)
+    assert build_krx_regime_feeds(_S("")) == (None, None)
+    # 키 있으면 KOSPI feed 반환(KOSDAQ 도 KRX 지수라 별 소스)
+    kospi, kosdaq = build_krx_regime_feeds(_S("KEY"))
+    assert kospi is not None and hasattr(kospi, "get_regime")
+    assert kosdaq is not None and hasattr(kosdaq, "get_regime")
+
+
+def test_bar_source_never_caches_today_even_if_partial(tmp_path):
+    """★S2 회귀: 오늘(td)이 partial/값을 줘도 캐시 안 함(settled 오인=MA 왜곡·영구고착 방지)."""
+    from trade.observe.market_context.krx_index_history import build_regime_bar_source, load_cache
+
+    def gj(url, params, headers):
+        d = params["basDd"]
+        return {"OutBlock_1": [{"IDX_NM": "코스피", "BAS_DD": d, "CLSPRC_IDX": "999",
+                "OPNPRC_IDX": "999", "HGPRC_IDX": "1000", "LWPRC_IDX": "998"}]}
+
+    cp = tmp_path / "c.json"
+    src = build_regime_bar_source(gj, "KEY", cache_path=cp, lookback_cal_days=2)
+    src("20260710")
+    cache = load_cache(cp)
+    assert "20260710" not in cache             # 오늘 미캐시(partial 오염 원천차단)
+    assert cache and all(d < "20260710" for d in cache)  # 완료 세션(<td)만

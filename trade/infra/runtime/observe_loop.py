@@ -647,6 +647,8 @@ def build_observe_runtime(
     news_monitor: NewsDisclosureMonitor | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
+    kospi_regime_feed: KospiRegimeFeed | None = None,
+    kosdaq_regime_feed: KospiRegimeFeed | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -697,15 +699,20 @@ def build_observe_runtime(
     # it to surface the BULL/SIDEWAYS/BEAR cohort LABEL (observability axis, NOT a gate); tests and
     # the order-loop wire their own. KOSPI index daily fetch is a quote-type read -> quote client when
     # split (1콜/거래일, tiny but keeps the main key purely account-path).
+    # I4b-2c(§14): 주입된 regime feed(KRX 백필 소스·main 조립) 우선 — 없으면 기존 KIS 지수 소스로 빌드
+    # (byte-identical). 주입 경로는 264봉 KRX 백필로 regime LABEL 활성(KIS ~100봉 inert 해소).
     kospi_regime_feed = (
-        KospiRegimeFeed(quote_client or client) if enable_kospi_regime else None
+        kospi_regime_feed if kospi_regime_feed is not None
+        else (KospiRegimeFeed(quote_client or client) if enable_kospi_regime else None)
     )
-    # 안 B(board별 레짐): KOSDAQ 지수 feed — 같은 KospiRegimeFeed 메커니즘(canonical trend_state·S3-SL2)을 KOSDAQ index_iscd
-    # 로 돌린 2번째 인스턴스. kospi regime 이 켜져 있고(enable_kospi_regime) KOSDAQ 지수코드가 확정 주입된
-    # 경우에만 구성(미주입=None → board 라우팅 KOSPI 폴백·byte-identical). 추가 콜 = 지수 1개/거래일(day-cached).
+    # 안 B(board별 레짐): KOSDAQ 지수 feed — 주입 우선, 없으면 기존 KIS(canonical trend_state·S3-SL2)를 KOSDAQ
+    # index_iscd 로 돌린 2번째 인스턴스. 미주입+미빌드=None → board 라우팅 KOSPI 폴백·byte-identical. day-cached.
     kosdaq_regime_feed = (
-        KospiRegimeFeed(quote_client or client, index_iscd=kosdaq_index_iscd)
-        if (enable_kospi_regime and kosdaq_index_iscd) else None
+        kosdaq_regime_feed if kosdaq_regime_feed is not None
+        else (
+            KospiRegimeFeed(quote_client or client, index_iscd=kosdaq_index_iscd)
+            if (enable_kospi_regime and kosdaq_index_iscd) else None
+        )
     )
     # D0-S4: live rvol producer for the dry-run so observe's would_trigger matches the order loop
     # (order_loop defaults to KisIndicatorFeed in paper). Injected feed (tests) wins; else opt-in
@@ -2228,10 +2235,19 @@ def main(argv: list[str] | None = None) -> None:
                 "news_invalidation_disabled",
                 extra={"reason": "DART_API_KEY absent — 보유 공시 체크 비활성(관찰은 계속)"},
             )
+    # I4b-2c(§14): regime 소스를 KRX OpenAPI 264봉 백필로 승격(KIS ~100봉 → LABEL inert 해소). 키
+    # (KRX_OPENAPI_KEY) 부재/warmup 미실행 → (None, None) → build_observe_runtime 이 기존 KIS 소스로
+    # 폴백(fail-soft·회귀0). max_fetch 소값이라 콜드 캐시서도 tick 무블록(regime None=inert). 정책급→shadow.
+    from trade.observe.orchestration.live_providers import build_krx_regime_feeds
+    _krx_kospi_regime, _krx_kosdaq_regime = build_krx_regime_feeds(
+        settings, kosdaq_index_iscd=(settings.get("KOSDAQ_INDEX_ISCD") or None),
+    )
     obs = build_observe_runtime(
         runtime,
         finding_sink=lambda rec: append_dated_jsonl(reconcile_log, rec),  # D4 날짜파티션(at_utc 자기-라우팅)
         enable_kospi_regime=True,  # surfaces the BULL/SIDEWAYS/BEAR cohort LABEL (observability, not a gate)
+        kospi_regime_feed=_krx_kospi_regime,    # I4b-2c: KRX 백필 소스(None=KIS 폴백)
+        kosdaq_regime_feed=_krx_kosdaq_regime,
         # 안 B(board별 레짐): KOSDAQ 지수코드(env) — 미주입/공백이면 None → KOSDAQ feed 미구성 → board
         # 라우팅이 KOSPI 폴백(현 거동 byte-identical). ⚠️ KIS KOSDAQ index_iscd 는 probe 미확정(코드 주석
         # _KOSDAQ_ISCD_PRIOR) — 확정 후 env KOSDAQ_INDEX_ISCD 로 주입해야 KOSDAQ 레짐이 실제 라우팅된다.

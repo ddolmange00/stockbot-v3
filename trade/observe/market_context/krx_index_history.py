@@ -161,8 +161,13 @@ def build_regime_bar_source(
 
     def _bar_source(td: str) -> list[DailyBar]:
         cache = load_cache(cache_path)
-        refresh_cache(fetch_one, calendar_dates(td, lookback_cal_days), cache,
-                     max_fetch=max_fetch_per_call)
+        # ★S2 fix(code-review 2026-07-14): **오늘(td)은 캐시 금지**. td 는 EOD 미마감이라 장중 fetch 가
+        # None(지수 EOD row 미공개) 또는 partial close 를 반환하는데, refresh_cache 는 캐시된 키를 절대
+        # 재fetch 안 함(d not in cache) → 그 오염값이 영구 고착(None=regime 2주 내 stale-inert / partial=
+        # settled close 로 오인돼 MA/regime 왜곡). regime 은 완료봉(<td·kospi_regime_feed 완료필터)만 쓰므로
+        # 오늘 fetch 는 무의미+유해 → 완료 세션(<td)만 백필(다음날 td 가 <td' 되면 settled 봉으로 fetch).
+        dates = [d for d in calendar_dates(td, lookback_cal_days) if d < td]
+        refresh_cache(fetch_one, dates, cache, max_fetch=max_fetch_per_call)
         save_cache(cache_path, cache, idx_name=idx_name)
         return cache_to_bars(cache)
 

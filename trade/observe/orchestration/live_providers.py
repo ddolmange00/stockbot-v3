@@ -384,11 +384,12 @@ def build_krx_regime_bar_source(
     cache_path,
     market: str = "KOSPI",
     idx_name: str = "코스피",
+    max_fetch_per_call: int | None = None,
 ):
     """KRX Open API 지수 백필 bar_source(KospiRegimeFeed 주입용·I4b·§14). env ``KRX_OPENAPI_KEY``.
 
     키 부재 → None(fail-soft — KospiRegimeFeed 는 KIS 소스/inert 기존 거동 유지·회귀 0). dart 선례
-    (build_disclosure_provider) 동형. ⚠️콜드 캐시 첫 호출 warmup(264콜)은 out-of-band 권장(어댑터 도크).
+    (build_disclosure_provider) 동형. ``max_fetch_per_call``: 런타임 배선=소값(tick-블록 방지)·warmup=None(bulk).
     """
     key = settings.get("KRX_OPENAPI_KEY", "") or ""
     if not key:
@@ -399,5 +400,41 @@ def build_krx_regime_bar_source(
         return httpx.get(url, params=params, headers=headers, timeout=30.0).json()
 
     return build_regime_bar_source(
-        _get_json, key, cache_path=cache_path, market=market, idx_name=idx_name
+        _get_json, key, cache_path=cache_path, market=market, idx_name=idx_name,
+        max_fetch_per_call=max_fetch_per_call,
     )
+
+
+def build_krx_regime_feeds(
+    settings: Settings,
+    *,
+    alert=None,
+    calendar=None,
+    kosdaq_index_iscd: str | None = None,
+    runtime_max_fetch: int = 5,
+):
+    """KRX OpenAPI 백필 소스로 (KOSPI, KOSDAQ) regime feed 조립 (I4b-2c·§14).
+
+    키(``KRX_OPENAPI_KEY``) 부재 → ``(None, None)`` = 호출자(main)가 기존 KIS 소스로 폴백(회귀0·fail-soft).
+    런타임 배선용이라 ``runtime_max_fetch``(소값)로 tick-블록 방지(콜드=regime None inert·warmup=CLI).
+    KOSDAQ 는 kosdaq_index_iscd 무관하게 KRX 지수(코스닥)로 산출(KIS iscd 계와 별개·자체 소스).
+    """
+    from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
+    from trade.shared.paths import index_history_cache_path
+
+    kospi_src = build_krx_regime_bar_source(
+        settings, cache_path=index_history_cache_path("KOSPI"),
+        market="KOSPI", idx_name="코스피", max_fetch_per_call=runtime_max_fetch,
+    )
+    if kospi_src is None:
+        return None, None   # 키 부재 → 전체 KIS 폴백(호출자 처리)
+    kospi = KospiRegimeFeed(bar_source=kospi_src, alert=alert, calendar=calendar)
+    kosdaq_src = build_krx_regime_bar_source(
+        settings, cache_path=index_history_cache_path("KOSDAQ"),
+        market="KOSDAQ", idx_name="코스닥", max_fetch_per_call=runtime_max_fetch,
+    )
+    kosdaq = (
+        KospiRegimeFeed(bar_source=kosdaq_src, alert=alert, calendar=calendar)
+        if kosdaq_src is not None else None
+    )
+    return kospi, kosdaq
