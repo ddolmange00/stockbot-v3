@@ -394,9 +394,9 @@ def test_shadow_executes_pyramid_add(tmp_path):
     total_1r = pos1.total_1r_krw
     assert pos1.qty_open * (pos1.entry_price - pos1.current_stop) <= total_1r + 1e-6
     assert pos1.current_stop >= pos0.current_stop  # raise-only
-    # add leg 이 FILL(pyramid 메타)로 emit.
+    # add leg 이 FILL(불타기 1급 메타 is_pyramid)로 emit — M1 #12t: 구 ad-hoc "pyramid" 키 → "is_pyramid".
     fills = [e for e in _events(tmp_path)
-             if e["event_type"] == "FILL" and e.get("payload", {}).get("pyramid") is True]
+             if e["event_type"] == "FILL" and e.get("payload", {}).get("is_pyramid") is True]
     assert len(fills) == 1
     assert fills[0]["payload"]["pyramid_count"] == 1
 

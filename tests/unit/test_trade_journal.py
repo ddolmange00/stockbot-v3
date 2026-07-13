@@ -75,6 +75,37 @@ def test_closed_trade_round_trip():
     assert ClosedTrade.from_dict(ct.to_dict()) == ct
 
 
+def test_trade_fill_leg_meta_round_trip():
+    """M1 #12t: 사다리/불타기 leg 메타(tranche_id·is_pyramid·pyramid_count)가 round-trip 보존된다."""
+    ladder = TradeFill(side=TradeSide.LONG, qty=30, price_krw=69000.0, ts="t2", fill_id="tid",
+                       tranche_id=2)
+    pyr = TradeFill(side=TradeSide.LONG, qty=15, price_krw=72000.0, ts="t3", fill_id="tid",
+                    is_pyramid=True, pyramid_count=1)
+    assert TradeFill.from_dict(ladder.to_dict()) == ladder
+    assert TradeFill.from_dict(pyr.to_dict()) == pyr
+    assert ladder.to_dict()["tranche_id"] == 2
+    assert pyr.to_dict()["is_pyramid"] is True and pyr.to_dict()["pyramid_count"] == 1
+
+
+def test_trade_fill_omits_leg_keys_when_default():
+    """일반 진입/청산 fill(leg 메타 default) 은 5-키 그대로 — payload byte-identical(非결합)."""
+    plain = TradeFill(side=TradeSide.LONG, qty=40, price_krw=70010.0, ts="t2")
+    assert set(plain.to_dict()) == {"side", "qty", "price_krw", "ts", "fill_id"}
+    assert TradeFill.from_dict(plain.to_dict()) == plain
+
+
+def test_trade_fill_backward_compat_adhoc_keys():
+    """구 저널의 ad-hoc 키("leg"/"pyramid"/"pyramid_count")도 폴백 판독(과거 데이터 무손실)."""
+    old_ladder = {"side": "long", "qty": 30, "price_krw": 69000.0, "ts": "t2", "fill_id": "tid",
+                  "leg": 2, "early": True}
+    old_pyr = {"side": "long", "qty": 15, "price_krw": 72000.0, "ts": "t3", "fill_id": "tid",
+               "pyramid": True, "pyramid_count": 1, "new_stop": 68000.0}
+    f1 = TradeFill.from_dict(old_ladder)
+    assert f1.tranche_id == 2 and not f1.is_pyramid
+    f2 = TradeFill.from_dict(old_pyr)
+    assert f2.is_pyramid is True and f2.pyramid_count == 1 and f2.tranche_id is None
+
+
 def test_open_trade_round_trip():
     ct = ClosedTrade(entry=_entry())  # status defaults OPEN, outcome None
     assert ct.status is TradeStatus.OPEN

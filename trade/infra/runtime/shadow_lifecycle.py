@@ -1927,11 +1927,12 @@ class ShadowBook:
                 trade_id=sp.trade_id,
                 ts=ts,
                 payload={
+                    # leg 정체성 = TradeFill 1급 필드(tranche_id) — M1 #12t: 구 ad-hoc "leg" 키 폐지
+                    # (from_dict 가 폐기하던 경로 제거·이제 round-trip). "early" 는 진단 extra 로 유지.
                     **TradeFill(
                         side=TradeSide.LONG, qty=leg_qty, price_krw=leg_price, ts=ts,
-                        fill_id=sp.trade_id,
+                        fill_id=sp.trade_id, tranche_id=_leg_id,
                     ).to_dict(),
-                    "leg": _leg_id,
                     "early": early,
                 },
             )
@@ -1998,12 +1999,12 @@ class ShadowBook:
                 trade_id=sp.trade_id,
                 ts=ts,
                 payload={
+                    # 불타기 정체성 = TradeFill 1급 필드(is_pyramid·pyramid_count) — M1 #12t: 구 ad-hoc
+                    # "pyramid"/"pyramid_count" 키 폐지(이제 round-trip). "new_stop" 은 진단 extra 로 유지.
                     **TradeFill(
                         side=TradeSide.LONG, qty=add_qty, price_krw=price, ts=ts,
-                        fill_id=sp.trade_id,
+                        fill_id=sp.trade_id, is_pyramid=True, pyramid_count=pos.pyramid_count + 1,
                     ).to_dict(),
-                    "pyramid": True,
-                    "pyramid_count": pos.pyramid_count + 1,
                     "new_stop": new_stop,
                 },
             )

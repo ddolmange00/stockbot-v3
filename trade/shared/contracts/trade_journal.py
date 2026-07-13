@@ -166,22 +166,41 @@ def _pnl_from_dict(d: object) -> PnlAttribution | None:
 
 @dataclass(frozen=True)
 class TradeFill:
-    """한 logical trade 아래 1 체결(부분체결 보존). research §5.1 fills[]."""
+    """한 logical trade 아래 1 체결(부분체결 보존). research §5.1 fills[].
+
+    **leg 정체성 (M1·#12t traceability 복구·2026-07-14)**: 사다리 2차진입·불타기 add 를 1급 필드로
+    보존한다. 구: emit 이 payload ad-hoc ``"leg"``/``"pyramid"`` 키로만 넣고 ``from_dict`` 가 스키마 필드만
+    읽어 폐기 → ``ClosedTrade`` 원장에서 add/leg 발화를 셀 수 없었다(owner "leg 메타 0" 결함). 이제
+    ``tranche_id``/``is_pyramid``/``pyramid_count`` 를 round-trip 한다. ``from_dict`` 는 구 ad-hoc 키
+    (``"leg"``/``"pyramid"``)도 폴백 판독(과거 저널 무손실). 일반 진입/청산 fill 은 default → to_dict 가
+    이 키들을 omit(payload byte-identical 유지·非결합).
+    """
 
     side: TradeSide
     qty: int
     price_krw: float
     ts: str
     fill_id: str | None = None
+    tranche_id: int | None = None       # 사다리 leg 인덱스(1-based·2차진입 add). 진입 leg1/불타기/청산 = None
+    is_pyramid: bool = False            # 불타기(pyramid) add leg 인가
+    pyramid_count: int | None = None    # 불타기 누적 횟수(1-based, is_pyramid 일 때만 의미)
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        d: dict[str, object] = {
             "side": self.side.value,
             "qty": self.qty,
             "price_krw": self.price_krw,
             "ts": self.ts,
             "fill_id": self.fill_id,
         }
+        # leg 메타는 non-default 일 때만 각인 — 일반 진입/청산 fill 은 5-키 그대로(byte-identical).
+        if self.tranche_id is not None:
+            d["tranche_id"] = self.tranche_id
+        if self.is_pyramid:
+            d["is_pyramid"] = True
+        if self.pyramid_count is not None:
+            d["pyramid_count"] = self.pyramid_count
+        return d
 
     @classmethod
     def from_dict(cls, d: Mapping[str, object]) -> TradeFill:
@@ -191,6 +210,10 @@ class TradeFill:
             price_krw=_req_float(d, "price_krw"),
             ts=_req_str(d, "ts"),
             fill_id=d.get("fill_id") if isinstance(d.get("fill_id"), str) else None,
+            # 신 1급 키 우선, 구 ad-hoc 키("leg"/"pyramid") 폴백(과거 저널 무손실).
+            tranche_id=_opt_int(d["tranche_id"] if "tranche_id" in d else d.get("leg")),
+            is_pyramid=bool(d.get("is_pyramid") or d.get("pyramid")),
+            pyramid_count=_opt_int(d.get("pyramid_count")),
         )
 
 

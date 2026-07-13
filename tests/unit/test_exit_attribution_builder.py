@@ -189,6 +189,38 @@ def test_happy_path_closed_trade():
     assert len(t.fills) == 1 and t.fills[0].qty == 10
 
 
+def _leg_fill_ev(trade_id, qty, price, fill_id, ts, **leg_meta):
+    fill = TradeFill(side=TradeSide.LONG, qty=qty, price_krw=price, ts=ts, fill_id=fill_id, **leg_meta)
+    return TradeEvent(
+        event_id=make_event_id("fill", trade_id, fill_id, qty, price, ts),
+        event_type=TradeEventType.FILL, trade_id=trade_id, ts=ts, payload=fill.to_dict(),
+    )
+
+
+def test_build_closed_trades_preserves_leg_meta():
+    """M1 #12t 회귀: 사다리 add·불타기 add FILL 의 leg 메타가 ClosedTrade.fills 까지 살아남는다.
+
+    구 결함: emit 이 ad-hoc payload 키로 넣었으나 _assemble_one 의 TradeFill.from_dict 가 스키마 필드만
+    읽어 폐기 → 원장서 add/leg 발화 계수 불가. 이제 1급 필드로 round-trip 되어 발화를 셀 수 있다.
+    """
+    events = [
+        _entry_ev("t1"),
+        _leg_fill_ev("t1", 10, 10000.0, "f1", "2026-06-26T01:00:01Z"),                 # 진입 leg1
+        _leg_fill_ev("t1", 8, 9500.0, "f2", "2026-06-26T01:30:00Z", tranche_id=2),     # 2차진입 add
+        _leg_fill_ev("t1", 6, 10500.0, "f3", "2026-06-26T02:00:00Z",
+                     is_pyramid=True, pyramid_count=1),                                 # 불타기 add
+    ]
+    trades = build_closed_trades(events)
+    assert len(trades) == 1
+    fills = trades[0].fills
+    assert len(fills) == 3
+    # 발화 계수 = owner 가 요구한 traceability
+    assert sum(1 for f in fills if f.is_pyramid) == 1
+    assert {f.tranche_id for f in fills if f.tranche_id is not None} == {2}
+    pyr = next(f for f in fills if f.is_pyramid)
+    assert pyr.pyramid_count == 1
+
+
 def test_open_trade_without_close():
     events = [_entry_ev("t1"), _fill_ev("t1", 5, 10000.0, "f1", "2026-06-26T01:00:01Z")]
     trades = build_closed_trades(events)
