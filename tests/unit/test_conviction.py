@@ -1,6 +1,6 @@
 """flow/13 S00 P2-1 — graded conviction 결정론 5축 점수 분기표 (원칙 H).
 
-축: confluence / rvol / trend / extension / regime. 부재=0점(honest-absent)·등급 경계
+축: confluence / rvol / trend / extension / sector. 부재=0점(honest-absent)·등급 경계
 (A>=3 / B 1~2 / C<=0)·배수 단조(A>=B>=C)·전략별 오버라이드·params 검증.
 """
 from __future__ import annotations
@@ -53,7 +53,7 @@ def _grade(cand=None, **kw):
 def test_all_signals_absent_scores_zero_grade_c():
     g = _grade()
     assert g.score == 0 and g.grade == "C" and g.risk_multiplier == 0.5
-    assert g.inputs == {"confluence": 0, "rvol": 0, "trend": 0, "extension": 0}
+    assert g.inputs == {"confluence": 0, "rvol": 0, "trend": 0, "extension": 0, "sector": 0}
 
 
 # ----------------------------------------------------------------- 축별 분기
@@ -74,6 +74,24 @@ def test_trend_axis():
     assert _grade(_cand(engine_votes=("STOCK_TREND_DOWNTREND",))).inputs["trend"] == -1
     assert _grade(_cand(engine_votes=("STOCK_TREND_SIDEWAYS",))).inputs["trend"] == 0
     assert _grade(_cand(engine_votes=())).inputs["trend"] == 0
+
+
+def test_sector_axis():
+    # I3 강섹터x승자: SECTOR_LEADING=+1·SECTOR_LAGGING=-1·미분류=0.
+    assert _grade(_cand(engine_votes=("SECTOR_LEADING",))).inputs["sector"] == 1
+    assert _grade(_cand(engine_votes=("SECTOR_LAGGING",))).inputs["sector"] == -1
+    assert _grade(_cand(engine_votes=())).inputs["sector"] == 0
+
+
+def test_sector_axis_lifts_grade():
+    # 강섹터x승자 = confluence+trend+sector 3축 → score 3 → A(강섹터가 등급 상승 = 사이징 확대).
+    g = _grade(_cand(support_zone_count=2,
+                     engine_votes=("STOCK_TREND_UPTREND", "SECTOR_LEADING")))
+    assert g.inputs["sector"] == 1 and g.inputs["trend"] == 1
+    assert g.score == 3 and g.grade == "A"
+    # 후행섹터는 등급 강등(약섹터 사이징 축소)
+    weak = _grade(_cand(support_zone_count=2, engine_votes=("SECTOR_LAGGING",)))
+    assert weak.inputs["sector"] == -1 and weak.score == 0
 
 
 def test_extension_axis():

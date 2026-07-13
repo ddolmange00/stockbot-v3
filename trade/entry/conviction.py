@@ -24,6 +24,11 @@ from trade.strategy.strategy_spec import resolve_strategy, select_primary_playbo
 # 종목 추세 태그(trend_state_engine·adapters/cohort.py votes 리터럴과 정합 — 드리프트 가드 테스트).
 _TAG_TREND_UP = "STOCK_TREND_UPTREND"
 _TAG_TREND_DOWN = "STOCK_TREND_DOWNTREND"
+# I3(2026-07-14) 강섹터x승자 축 — sector_rs_vote 가 각인하는 SECTOR_LEADING/LAGGING(momentum.py:17-20)
+# 를 로컬 리터럴로(trend 태그 패턴 동일·import 결합 회피). 선도섹터=+1·후행섹터=-1(O'Neil "선도그룹의
+# 선도주"·Asness-Moskowitz-Pedersen 2013 섹터로테이션 — sector_rs.py docstring 근거). 부재=0(honest).
+_TAG_SECTOR_LEADING = "SECTOR_LEADING"
+_TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
 
 
 @dataclass(frozen=True)
@@ -89,11 +94,17 @@ def grade_entry(
     rvol_band: str | None,
     params: ConvictionParams | None = None,
 ) -> ConvictionGrade:
-    """4축 결정론 점수 → 등급(**종목 셋업 질만** — 시장 레짐은 P3 컨텍스트 연속 배수가 전담,
+    """5축 결정론 점수 → 등급(**종목 셋업 질만** — 시장 레짐은 P3 컨텍스트 연속 배수가 전담,
     grade 축과 이중계상 금지). 전 입력이 이미 계산되는 실존 신호(원칙 A — plan §P2-1 표):
 
     ①레벨 confluence(``key_levels.support_zone_count``) ②rvol 밴드(activation ``rvol_band``)
-    ③종목 추세(``engine_votes`` STOCK_TREND_*) ④확장도(진입가 vs 트리거 레벨 %). 부재 신호 = 0점.
+    ③종목 추세(``engine_votes`` STOCK_TREND_*) ④확장도(진입가 vs 트리거 레벨 %) ⑤강섹터(``engine_votes``
+    SECTOR_LEADING/LAGGING — I3 강섹터x승자·grade_a_min 이 애초 5축 기준이라 이 축이 설계 완성). 부재 신호 = 0점.
+
+    ⚠️§3-J latent: activation ``SectorAlignmentCondition``(conditions.py:181)이 sector_score 를 소비하나
+    현재 placeholder(None/50)로 inert. 향후 sector_score 실배선 시 이 conviction 축과 이중계상 위험 →
+    그 때 SectorAlignment 를 soft 강등/제거(entry P3 판정). 섹터=종목의 횡단면 속성(어느 섹터·그 섹터 강세)
+    이라 '종목 셋업 질' 계약 정합(시장-wide 레짐 아님·이중계상 없음).
     """
     p = params or ConvictionParams()
     inputs: dict[str, int] = {}
@@ -110,6 +121,15 @@ def grade_entry(
         inputs["trend"] = -1
     else:
         inputs["trend"] = 0
+
+    # ⑤강섹터x승자(I3): 선도섹터=+1·후행섹터=-1·미분류=0. sector_rs_vote 가 각인(SECTOR_LEADING/LAGGING
+    # 상호배타). 종목 셋업 질(횡단면 섹터강세)이라 grade 축 정합·레짐 이중계상 아님(위 docstring §3-J).
+    if _TAG_SECTOR_LEADING in votes:
+        inputs["sector"] = 1
+    elif _TAG_SECTOR_LAGGING in votes:
+        inputs["sector"] = -1
+    else:
+        inputs["sector"] = 0
 
     ext = 0
     if (
