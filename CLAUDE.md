@@ -112,9 +112,13 @@ env KRX_OPENAPI_KEY[owner]). 실 smoke: 지수 51 bars(코스피 close OK)·종�
 **★I4 source 재판정(원칙A probe·§14)**: pykrx get_index_ohlcv=KRX MDC login(KRX_ID/PW) 필요·미설정 실패 / KRX OpenAPI idx=**단일일**
 (range param 0행)→264봉 warmup=264콜 / KIS ~100봉. → **I4 설계**: KRX OpenAPI client(I2)로 264거래일 백필+**디스크캐시(time-series)+증분**
 (첫 264콜 1회·이후 1콜/일)→compute_kospi_regime→기존 소비(context_multipliers regime_mult·exit_forecast 레짐축). = substantial backfill build(fresh 컨텍스트).
-**다음 착수순**: **I4 build**(index-history 백필 provider+캐시+증분·KRX OpenAPI client 주입·no-network TDD → compute_kospi_regime 배선·
-정책급 shadow) → I3b(sector 필드 plumbing) → I6(keystone·측정후). 병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명 unblocked).
-⚠️STATUS 커서 ~9k자 — 오래된 완료블록 trim 필요(cap 20k). 키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle 기록.
+**I4a core 완료(`c2fa692`)**: KOSPI 지수 history 백필+regime core(krx_index_history.py·index_bar_to_ohlc/pick_index_close/refresh_cache
+[증분·비거래일 마커]/cache_to_bars/regime_state_from_cache·classify_kospi_state 단일소스). TDD 7·**264봉 uptrend regime 활성 실증**·
+실 smoke 라이브 코스피 9봉 OHLC. **세션 구현 5슬라이스: I1·I3a·I5·I2·I4a.**
+**다음 착수순**: **I4b 런타임통합**(디스크 캐시 영속[paths.py]+live get_json[httpx·AUTH_KEY] live_providers 배선[dart_client 선례]+
+consumer 배선[context_multipliers regime_mult·exit_forecast 레짐축]·264콜 warmup 캐시 1회화·정책급 shadow) → I3b(sector 필드) →
+I6(keystone·측정후). 병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명). ⚠️STATUS 커서 ~10k — 다음 오래된 완료블록 trim(cap 20k).
+키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle 기록.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
