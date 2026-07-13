@@ -66,11 +66,14 @@ env KRX_OPENAPI_KEY[owner]). 실 smoke: 지수 51 bars(코스피 close OK)·종�
 실 smoke 라이브 코스피 9봉 OHLC. **세션 구현 5슬라이스: I1·I3a·I5·I2·I4a.**
 **I4b-1 완료(`c4f0855`)**: regime index 캐시 영속(load/save_cache·버전 envelope·None 마커 보존)+live fetch_one 빌더(get_json→KRX
 OpenAPI 지수·fail-soft). TDD +4(누적 I4a+I4b-1=11). **세션 구현 5.5슬라이스: I1·I3a·I5·I2·I4a·I4b-1.** STATUS 오래된 07-13 블록 trim(25.5k→15k).
-**다음 착수순**: **I4b-2 런타임 feed 통합** — KospiRegimeFeed 가 KIS client 하드코딩(bar source 미주입)이라 **feed 리팩터(source 주입) or
-신규 KrxRegimeFeed** 판정(order-path 인접·설계판정) → krx_index_history(백필+캐시+regime) 를 order_loop:577 regime feed 로 배선 →
-consumer(context_multipliers regime_mult) 활성. live get_json=live_providers(dart 선례). 264콜 warmup=디스크캐시 1회화·정책급 shadow.
-→ 그 후 I3b(sector 필드 plumbing)→I6(keystone·측정후). 병행: 코어 manage 동적화(M2 S1 표본확대·OHLCV 익명). 키 env=owner(훅차단).
-Grok=order-path/점화직전. 각 완료마다 §14 lifecycle 기록.
+**I4b-2a 완료(`7a3165f`)**: KospiRegimeFeed bar-source seam(client XOR bar_source·정확히 하나·_fetch_bars 추출·KIS 경로 byte-identical
+18기존테스트 통과·신규 3 seam/XOR/fail-soft). 판정=feed 리팩터(source 주입) 채택(신규 feed 아님·최소변경). **세션 구현 6.5슬라이스:
+I1·I3a·I5·I2·I4a·I4b-1·I4b-2a.**
+**다음 착수순**: **I4b-2b order_loop 배선(regime 활성·behavior change)** — order_loop:577 에서 KRX bar_source 조립(krx_index_history:
+load_cache→build_index_fetch_one[get_json·live_providers httpx AUTH_KEY]→refresh_cache[264콜 warmup 1회·디스크캐시]→cache_to_bars→
+save_cache) → KospiRegimeFeed(bar_source=...) → 264봉→regime 활성→context_multipliers regime_mult 사이징 영향. **⚠️order-path 인접·
+사이징 behavior change → safety-auditor 검수 + shadow 우선**(정책급). → 그 후 I3b(sector 필드)→I6(keystone·측정후). 병행: 코어 manage
+동적화(M2 S1 표본확대). 키 env=owner(훅차단). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
