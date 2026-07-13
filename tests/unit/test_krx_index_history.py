@@ -166,3 +166,10 @@ def test_refresh_cache_max_fetch_caps_newest_first():
     refresh_cache(_fetch, dates, cache, max_fetch=3)
     assert calls == ["20260708", "20260709", "20260710"]   # 최신 3(=trailing·오늘봉 확보)
     assert set(cache) == {"20260708", "20260709", "20260710"}
+
+
+def test_index_history_cache_path_market_namespaced(tmp_path):
+    from trade.shared.paths import index_history_cache_path
+    assert index_history_cache_path("KOSPI").name == "kospi_index_history.json"
+    assert index_history_cache_path("KOSDAQ").name == "kosdaq_index_history.json"
+    assert index_history_cache_path("KOSPI", tmp_path).parent == tmp_path   # state_dir 격리

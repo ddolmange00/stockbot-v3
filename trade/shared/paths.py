@@ -45,6 +45,7 @@ __all__ = [
     "factor_snapshots_dir",
     "first5m_volume_dir",
     "improvement_dir",
+    "index_history_cache_path",
     "measurement_candidates_dir",
     "measurement_factor_snapshots_dir",
     "measurement_reject_records_dir",
@@ -195,6 +196,15 @@ def scenario_queue_path(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / SCENARIO_QUEUE_FILENAME
+
+
+def index_history_cache_path(market: str = "KOSPI", state_dir: str | Path | None = None) -> Path:
+    """regime 백필 지수 history 캐시 경로(I4·재기동 복구용 time-series·market 별 파일).
+
+    KRX OpenAPI 지수 264봉 warmup 을 1회화(디스크 캐시·증분). ``state_dir`` 미지정 시 기본.
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / f"{market.lower()}_index_history.json"
 
 
 def watchlist_path(state_dir: str | Path | None = None) -> Path:
