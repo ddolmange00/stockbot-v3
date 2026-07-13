@@ -128,10 +128,13 @@ adapter·12 TDD). **세션 구현 7슬라이스: I1·I3a·I5·I2·I4a·I4b-1·I4
 **★owner 두 키 env 설정 완료(2026-07-14·discord/trade env)** → DART 자동 라이브(build_disclosure_provider·다음 스캔부터 호재/malaise
 데이터 흐름)·KRX regime 데이터 게이트 해제. **I4b-2c provider 완료(`c85ba39`)**: `build_krx_regime_bar_source`(env KRX_OPENAPI_KEY·
 httpx AUTH_KEY·fail-soft). **세션 구현 8슬라이스: I1·I3a·I5·I2·I4a·I4b-1·I4b-2a·I4b-2b·I4b-2c-provider.** S1 표본-cap 확인(116·시간게이트).
-**다음(I4b-2c 최종·safety 검수)**: ①warmup CLI(out-of-band·264콜 tick블록 회피·owner 러너 기동 전 1회) ②order_loop:577 배선
-(build_krx_regime_bar_source→KospiRegimeFeed(bar_source=krx)·키부재/None=KIS 폴백 fail-soft·cache_path=paths 추가) ③**safety-auditor 검수**
-(regime→사이징 behavior change·deep-review order-path 렌즈) → 커밋·§14 I4 ✅. 병행 unblocked: I3b(sector 필드·threading·deferred consumer)·
-I6(keystone·측정후). red line 불변·env 훅차단(owner). Grok=order-path/점화직전. 각 완료마다 §14 lifecycle.
+**I4b-2c de-risk 완료(`5a70b68`)**: refresh_cache/bar_source max_fetch 상한 — 런타임 tick-블록 방지(콜드캐시=오늘봉 몇개만·regime
+None=inert 유지)·bulk warmup 은 out-of-band. **위험 유계화 완료**(fail-soft KIS 폴백·bounded·콜드=기존거동)라 최종 wiring 저위험.
+**다음(I4b-2c 최종·safety 검수·저위험)**: ①cache_path 리졸버(paths.py·data/state 하위) ②warmup CLI(out-of-band bulk 264봉·owner 러너
+기동 전 1회) ③**2점 배선**: order_loop:577(live)+observe_loop:700(shadow·prior-first 주경로) — build_krx_regime_bar_source(settings,
+cache_path, max_fetch_per_call=소값)→None아니면 KospiRegimeFeed(bar_source=krx) else KIS 폴백(fail-soft·회귀0). KOSDAQ 동형. ④TDD ⑤
+**safety-auditor 검수(deep-review order-path 렌즈·regime→context_multipliers regime_mult 사이징 behavior change·red line 무접촉)** → 커밋·§14 I4 ✅.
+병행 unblocked: I3b(sector 필드·threading·deferred consumer)·I6(keystone·측정후). red line 불변·env 훅차단(owner). Grok=order-path/점화직전.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
