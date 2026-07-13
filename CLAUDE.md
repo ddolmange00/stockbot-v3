@@ -83,10 +83,18 @@ sector 필드 부재(candidate 실측 0)→KR sector plumbing 선결(KRX-gated).
 발견: 강한 상승추세서 **불타기 전혀 미발화** — TP1(1.0R)·pyramid_arm_r(1.0R) 동일 임계라 TP1 이 브랜치 우선순위로 선점. ablation:
 TP off 시 불타기 3발화·net-R +1.90→+3.71R = **iter4 shadow 0-발화의 샘플부족 위 structural 원인**(§11-3 발견1 실증·S2 crux 승격).
 4/5 sane(arm=-1R→BE·gap 정직·time_stop·v-recovery 생존). caveat: 단일 favorable 추세선·"TP 제거" 결론금지·순효과=S2 replay(KRX).
-**owner S1 실행 진단(owner 터미널 실측)**: 2게이트 확인 — (a)**KRX_ID/KRX_PW 미설정**(attended 터미널도·owner 셸 env 설정 필요)
-(b)forward_days=10 미성숙. 06-30=intraday(11:50 KST)라 look-ahead skip(07-01~은 premarket OK). **작동 커맨드(creds 후)**:
-`--dates 2026-07-01,2026-07-02,2026-07-03,2026-07-06,2026-07-07 --forward-days 5 --attribution`(premarket·scenario_stop 20~41개·5봉 성숙).
-**다음(gated)**: owner KRX creds 설정→S1 즉시 M2→M3→M4. unblocked 여지=추가 lever 특성화(giveback/risk_cut·저-중가치).
+**★iter6 = S1 실측 돌파 + DART taxonomy 확장.** ①**S1 UNBLOCKED(KRX creds 불요)**: replay OHLCV=pykrx naver 익명 동작 —
+내 "KRX 게이트" 오귀속 정정. owner S1 실패는 forward_days=10 과길어 forward-incomplete 였던 것뿐. **S1 1차 실측(116 camp·
+07-01~07-07·5봉): mean_net_R=-0.40·win17.2%·74 open_marked. ablation: TP 사다리가 이 choppy cohort서 HELP(Δ-0.04)=iter5
+synthetic(TP=drag)과 정반대 → §11-2 regime 의존성·measure-first 정당화**. caveat: 표본소·호라이즌단·단일 약세주간=미확정
+(표본확대+호라이즌 성숙이 M3 선결). ②**키 검증**: openDART `a779…`=✅유효(status 000·2596공시). KRX OpenAPI `E3C5…`=401
+(포털 API 구독 필요·급하지않음). 보안 훅이 env 쓰기 차단 → owner 가 `env/discord.env` 에 `DART_API_KEY=a779…` 추가 필요·
+**두 키 채팅노출→재발급 권고**. ③**owner 신지시(대형)**: DART 공시+미장섹터→국장 scan/entry/manage 전과정 정교화·"모든 경우의
+수". researcher 2기 감사 완료→plan §12 로드맵(D1~D4·S-cross·M-conv). **D1 완료(`2974fe9`)**: DART taxonomy +4(CB/BW·불성실공시·
+조회공시·소송·실 report_nm probe 검증) + malaise 편입(dilutive_bond·unfaithful=warn 즉시청산·§3-K). 전체 pytest exit0.
+**다음(unblocked·prior-first)**: **D2 호재 3종 배선**(자사주·공급계약·무상증자 — 현재 분류만·미사용=최대 알파 갭·`DisclosureAssessment.best`
+필드+scan 소비·latent "해지"오탐 해결)→D3 env 노출→S-cross 미장섹터(investigate 선행)→M-conv(측정후). 코어 manage 동적화(M2 표본확대→
+M3 변형 EV→M4 #11 배선)=OHLCV 익명이라 unblocked·forward 성숙만 대기. Grok=order-path/점화직전.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
