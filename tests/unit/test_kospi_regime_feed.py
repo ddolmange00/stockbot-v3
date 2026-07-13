@@ -321,3 +321,39 @@ def test_feed_today_partial_does_not_change_state():
     assert a is not None and b is not None
     assert a.state is not None and a.state is b.state  # today's partial excluded from state too
     assert b.price == a.price  # (and from the numbers)
+
+
+# --------------------------------------------------------------------------- #
+# I4b-2 bar_source seam (KRX 백필 등 주입)
+# --------------------------------------------------------------------------- #
+
+def _bar(date, close):
+    return SimpleNamespace(date=date, open=close, high=close + 10, low=close - 10, close=close)
+
+
+def _completed_25_bars():
+    # oldest-first(chronological) — bar_source 계약(compute_kospi_regime MA 는 시간순).
+    dates = [f"202605{d:02d}" for d in range(9, 32)] + ["20260601", "20260602"]
+    return [_bar(d, 100.0 + i) for i, d in enumerate(dates)]
+
+
+def test_feed_bar_source_seam_computes():
+    bars = _completed_25_bars()
+    feed = KospiRegimeFeed(bar_source=lambda td: bars, now_fn=_now)   # client 없이 주입 소스만
+    reg = feed.get_regime()
+    assert reg is not None and reg.price == 124.0 and reg.above_ma20 is True   # KIS 경로와 동일 결과
+
+
+def test_feed_requires_exactly_one_source():
+    import pytest
+    with pytest.raises(ValueError, match="exactly one"):
+        KospiRegimeFeed()                                      # 둘 다 None
+    with pytest.raises(ValueError, match="exactly one"):
+        KospiRegimeFeed(_FakeClient(), bar_source=lambda td: [])  # 둘 다 지정
+
+
+def test_feed_bar_source_failsoft():
+    def _boom(td):
+        raise RuntimeError("source down")
+    feed = KospiRegimeFeed(bar_source=_boom, now_fn=_now)
+    assert feed.get_regime() is None   # 주입 소스 예외 → honest-None(regime 안전)

@@ -24,7 +24,7 @@ signals (kospi_price / kospi_ma20 / kospi_return_20d_pct).
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -78,8 +78,9 @@ class KospiRegimeFeed:
 
     def __init__(
         self,
-        client: KisReadOnlyClient,
+        client: KisReadOnlyClient | None = None,
         *,
+        bar_source: Callable[[str], Sequence] | None = None,
         index_iscd: str = _KOSPI_ISCD,
         ma_window: int = _MA_WINDOW,
         max_bar_staleness_days: int = 11,
@@ -90,7 +91,13 @@ class KospiRegimeFeed:
         calendar: object | None = None,  # KrTradingCalendar duck-type (B-1-6①); None = 11일 근사만
         max_missed_open_days: int = 1,
     ) -> None:
+        # I4b-2 bar-source seam: 정확히 하나 — client(KIS 지수차트·기존 기본) XOR bar_source(주입·KRX
+        # 백필 등). bar_source(td_yyyymmdd)→완료봉 Sequence(.date/.open/.high/.low/.close 구조). 나머지
+        # (완료봉 필터·staleness·compute·label)는 소스 무관 동일(이원화 0). KIS 경로 = byte-identical.
+        if (client is None) == (bar_source is None):
+            raise ValueError("KospiRegimeFeed requires exactly one of client / bar_source")
         self._client = client
+        self._bar_source = bar_source
         self._iscd = index_iscd
         self._window = ma_window
         self._max_staleness = max_bar_staleness_days
@@ -101,7 +108,7 @@ class KospiRegimeFeed:
         self._warned_insufficient_bars = False
         self._now_fn = now_fn
         self._alert = alert
-        self._tr = client.config.tr_ids.index_chart
+        self._tr = client.config.tr_ids.index_chart if client is not None else None
         self._cache: dict[str, KospiRegime] = {}  # successes ONLY (failures retry, never pinned)
         self._stale_alerted: set[str] = set()  # one-shot per trading date
         self._stale_reason: str | None = None  # 마지막 stale 판정 사유(alert 문구 정확화)
@@ -147,8 +154,18 @@ class KospiRegimeFeed:
     def _trading_date(self) -> str:
         return market_trading_date("KR", self._now_fn())  # YYYY-MM-DD
 
-    def _fetch_regime(self, trading_date: str) -> KospiRegime | None:
-        td = trading_date.replace("-", "")  # YYYY-MM-DD -> YYYYMMDD (KIS param format)
+    def _fetch_bars(self, td: str) -> Sequence | None:
+        """완료 후보봉(.date/.open/.high/.low/.close) 소스 — bar_source(주입·KRX) XOR KIS 지수차트(기본).
+
+        I4b-2 seam: 소스만 갈리고 이후 처리(완료봉 필터·staleness·compute·label)는 동일. KIS 경로는
+        기존과 byte-identical. 예외는 honest-None(regime 안전 degrade·거동 무변).
+        """
+        if self._bar_source is not None:
+            try:
+                return self._bar_source(td)
+            except Exception as exc:  # 주입 소스 실패 = honest-None(regime None·거동 안전)
+                logger.warning("kospi regime bar_source failed: %s", type(exc).__name__)
+                return None
         try:
             start = datetime.strptime(td, "%Y%m%d") - timedelta(days=_FETCH_CALENDAR_DAYS)
         except ValueError:
@@ -165,8 +182,13 @@ class KospiRegimeFeed:
         except KisApiError as exc:
             logger.warning("kis index chart query failed: %s", exc)
             return None
+        return parse_index_daily_bars(payload)
 
-        bars = parse_index_daily_bars(payload)
+    def _fetch_regime(self, trading_date: str) -> KospiRegime | None:
+        td = trading_date.replace("-", "")  # YYYY-MM-DD -> YYYYMMDD
+        bars = self._fetch_bars(td)
+        if bars is None:
+            return None
         # Keep only COMPLETED bars = strictly BEFORE today (b.date < td, lexicographic on YYYYMMDD).
         # This drops today's partial intraday bar AND any FUTURE-dated bar (clock skew / bad data)
         # that ``!= td`` would have let through as the "latest" close — a look-ahead leak into both
