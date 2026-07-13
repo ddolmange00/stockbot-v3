@@ -273,7 +273,27 @@ Energy 197/Utilities 181/Consumer Staples 148/Basic Materials 143/Telecommunicat
 - **현 US 펀넬엔 sector·market_cap 둘 다 0** — NASDAQ파일·yf_bar_provider(OHLCV만)·us_scan meta 전 지점 부재.
   → 스크리너 API가 이 둘을 동시 공급하는 것이 결정적(KR "single authed call" 이점을 US에서 재현).
 
-## 설계 잠금 (구현 슬라이스 계약 — 착수 = 별도 세션, §7-8⑤ 오프라인 검증 선행)
+## ✅ 구현 완료 (2026-07-13 attended·opus — 소스 판정 이어받아 배선)
+
+**신설/변경**: ①`us_sector_provider.py`(스크리너 fetch/same-day캐시/파싱·`/`→`.` 클래스주 정규화·blank 섹터=""
+격리·`marketCap` 파싱[빈/0/음수→None]·counts 가드·NASDAQ 12 taxonomy SSOT verbatim·member 빌더) ②`sector_rs.py`
+**순수엔진 `trade/observe/market_context/`→`trade/shared/quant/` 승격**(us_trade 레이어경계=kernel만 import 준수·
+git mv R100 0-diff·KR 무변경·7 importer 일괄) ③`us_scout.score_cross_section` sector_rs family prior 배선
+(FAMILY_WEIGHTS `sector_rs`=1.0[중·AMP 2013]·이미 0-100이라 직접 fold·context+swing·**sector 없으면 byte-identical**)
+④`us_scan` fail-soft `load_sectors`(fetch/parse 실패→sector RS 부재·scan 무중단)·`_return_pct_nday`(21일·완료봉만)·
+market_cap_usd 관통 ⑤`candidate_schema.market_cap_usd`(additive·통화명시·omit-when-absent=KR byte불변) ⑥러너 주입.
+**창의(owner 승인) 관통**: NASDAQ 스크리너가 sector와 함께 주는 `marketCap`을 `market_cap_usd`로 후보파일 각인 →
+향후 시총-버킷 유동성/사이징 게이트 무료 개통(P-U3-3 해소).
+**검증**: quant-reviewer **MERGE-OK**(S0/1/2=0·look-ahead REFUTED·이중정규화 REFUTED·fail-soft byte-identical 확인).
+S3 2건 즉시 수정: **S3-1**(rankability floor 불일치 — pctile 발화 임계를 엔진 `min_sectors_for_rank`=3에 정렬,
+섹터<3=미발화 neutral·§3-J 미래결합 제거)·**S3-2**(paths.py 잔존 옛경로 주석 정정). 라이브 probe로 대형주 편향
+완화 메커니즘 실증(강섹터 소형주 GBR = 메가캡 XOM 동일 sector_rs_pctile=100). 테스트 +26·**전체 pytest 10399
+passed·0 fail·ruff clean**. verdict = `self-reviewed, no cross-model`(scanner-side·측정 측).
+**남은(다음 트랙)**: 아래 설계잠금 **항목 5 불타기 conviction**(exit_forecast 재타깃)만 미착수 = 별도 세션.
+sector_rs 가중은 shadow net-R 실측 전까지 **prior(미검증 edge)** — shadow 커토버 후 보정(잔여위험 d).
+US sector_rs 스냅샷 export(대시보드 S7)도 후속.
+
+## 설계 잠금 (구현 슬라이스 계약 — 항목 1~4 ✅완료 / 항목 5 다음 세션)
 
 1. **신규 provider `us_trade/observe/providers/us_sector_provider.py`** — 스크리너 download API fetch(same-day 캐시=
    `nasdaq_universe` 패턴 미러·User-Agent 헤더·counts 표면화로 스키마변경/Cloudflare 감지)·파싱 → `symbol → (sector, market_cap)`

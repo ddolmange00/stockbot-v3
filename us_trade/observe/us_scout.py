@@ -30,12 +30,16 @@ from trade.shared.contracts.daily_bar import DailyBar
 
 # ── ordinal prior weights (research §4: trend 강 · low-vol 강 · volume/level 중 · 보조) ──
 FAMILY_WEIGHTS: dict[str, float] = {
-    "trend": 2.0,      # momentum 12-1 — US 강(+) 1급 (Jegadeesh-Titman)
-    "risk": 2.0,       # low-volatility — US 강(+) (Ang 2006)
-    "volume": 1.0,     # RVOL activity — scout 계열 중
-    "level": 1.0,      # 52w-high proximity — S/R·leadership 계열 중
-    "event": 0.5,      # gap/change — 보조 (gap-continuation prior, V2 계열)
-    "liquidity": 0.5,  # ADV — 보조 (질서 유지·알파 주장 아님)
+    "trend": 2.0,       # momentum 12-1 — US 강(+) 1급 (Jegadeesh-Titman)
+    "risk": 2.0,        # low-volatility — US 강(+) (Ang 2006)
+    "volume": 1.0,      # RVOL activity — scout 계열 중
+    "level": 1.0,       # 52w-high proximity — S/R·leadership 계열 중
+    "sector_rs": 1.0,   # sector relative-strength — 섹터-로테이션 모멘텀 중 (Asness-Moskowitz-
+    #                     Pedersen 2013). CONTEXT 축(종목 절대신호와 직교) → 대형주 편향 완화:
+    #                     강섹터의 소형주가 약섹터의 대형주보다 위로. U3c. prior-first: ordinal 중=1.0,
+    #                     shadow cohort net-R가 사후 보정 (day/swing 공통 context).
+    "event": 0.5,       # gap/change — 보조 (gap-continuation prior, V2 계열)
+    "liquidity": 0.5,   # ADV — 보조 (질서 유지·알파 주장 아님)
 }
 
 _MOMENTUM_WINDOW = 252   # 12 months of sessions
@@ -171,10 +175,18 @@ def score_cross_section(
     adv_usd: dict[str, float],
     *,
     thresholds: UsScoutThresholds,
+    sector_rs_pctiles: dict[str, float] | None = None,
 ) -> list[UsScoutResult]:
     """Percentile-rank every signal cross-sectionally, combine with ordinal-prior weights,
-    and assign candidate types. Returns ALL scored symbols (caller filters typed + top-N)."""
+    and assign candidate types. Returns ALL scored symbols (caller filters typed + top-N).
+
+    ``sector_rs_pctiles`` (symbol → 0-100, U3c) is the symbol's SECTOR's relative-strength
+    percentile — ALREADY a cross-sectional percentile (computed over sectors by the sector-RS
+    lookup), so it is folded into the family mix DIRECTLY, never re-ranked. Absent symbol =
+    neutral omission (the sector_rs family simply drops from that symbol's weighted mean), so a
+    scan with no sector provider scores byte-identically to before (backward-compatible)."""
     syms = [s.symbol for s in signal_sets]
+    srs_pctiles = sector_rs_pctiles or {}
     pct_by_family: dict[str, list[float | None]] = {
         "trend": percentile_ranks([s.momentum_12_1 for s in signal_sets]),
         "volume": percentile_ranks([s.rvol_20 for s in signal_sets]),
@@ -193,13 +205,16 @@ def score_cross_section(
             for fam, ranks in pct_by_family.items()
             if ranks[i] is not None
         }
+        srs = srs_pctiles.get(sset.symbol)
+        if srs is not None:  # already 0-100 (sector-level percentile) — direct, not re-ranked
+            fams["sector_rs"] = srs
         context = _weighted_mean(fams, FAMILY_WEIGHTS)
         intraday = _weighted_mean(
             {f: v for f, v in fams.items() if f in ("volume", "event")},
             {"volume": 1.0, "event": 1.0},
         )
         swing = _weighted_mean(
-            {f: v for f, v in fams.items() if f in ("trend", "level", "risk")},
+            {f: v for f, v in fams.items() if f in ("trend", "level", "risk", "sector_rs")},
             FAMILY_WEIGHTS,
         )
         types = _derive_types(sset, fams, thresholds)
@@ -214,6 +229,12 @@ def score_cross_section(
             )
             if fam in fams and raw is not None
         )
+        if srs is not None:  # sector-RS provenance (family already folded into context/swing)
+            votes = (
+                *votes,
+                {"engine": "US_SECTOR_RS", "family": "sector_rs",
+                 "pctile": round(srs, 2), "raw": None},
+            )
         results.append(
             UsScoutResult(
                 symbol=sset.symbol,

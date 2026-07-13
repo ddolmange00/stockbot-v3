@@ -682,6 +682,46 @@ class TestMarketCapKrw:
             parse_candidate_file(raw)
 
 
+# market_cap_usd (U3c / P-U3-3: currency-explicit USD cap for the US scanner)
+# ---------------------------------------------------------------------------
+
+class TestMarketCapUsd:
+    def test_absent_parses_to_none(self):
+        cf = parse_candidate_file(_sample())  # KR/older files carry no market_cap_usd
+        assert cf.candidates[0].market_cap_usd is None
+
+    def test_roundtrip(self):
+        raw = _sample()
+        raw["candidates"][0]["market_cap_usd"] = 37_807_046_104.0
+        cf = parse_candidate_file(raw)
+        assert cf.candidates[0].market_cap_usd == 37_807_046_104.0
+        out = cf.to_dict()
+        assert out["candidates"][0]["market_cap_usd"] == 37_807_046_104.0
+        assert parse_candidate_file(out).candidates[0].market_cap_usd == 37_807_046_104.0
+
+    def test_none_omitted_keeps_kr_bytes_stable(self):
+        cf = parse_candidate_file(_sample())
+        assert "market_cap_usd" not in cf.to_dict()["candidates"][0]
+
+    def test_non_number_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["market_cap_usd"] = "big"
+        with pytest.raises(CandidateSchemaError, match="market_cap_usd"):
+            parse_candidate_file(raw)
+
+    def test_bool_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["market_cap_usd"] = True
+        with pytest.raises(CandidateSchemaError, match="market_cap_usd"):
+            parse_candidate_file(raw)
+
+    def test_nonpositive_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["market_cap_usd"] = 0
+        with pytest.raises(CandidateSchemaError, match="market_cap_usd"):
+            parse_candidate_file(raw)
+
+
 # ---------------------------------------------------------------------------
 # capture_price / capture_volume (DASH-2b: scan-time price/volume, observability)
 # ---------------------------------------------------------------------------

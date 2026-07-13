@@ -15,6 +15,7 @@ from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.us_calendar import UsTradingCalendar
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsSymbol
+from us_trade.observe.providers.us_sector_provider import UsSectorMap, UsSectorRow
 from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
 from us_trade.observe.us_candidate_writer import us_expires_at
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
@@ -73,15 +74,24 @@ def _bulk(bars_by_symbol: dict, *, empty=(), failed_batches=0, requested=None) -
     )
 
 
-def _run(universe, bulk, config=None, output_dir=None):
+def _run(universe, bulk, config=None, output_dir=None, load_sectors=None):
     return run_us_scan(
         config or _config(),
         now=_NOW,
         output_dir=output_dir,
         load_universe=lambda: universe,
         fetch_bars=lambda _syms: bulk,
+        load_sectors=load_sectors,
         calendar=_CAL,
     )
+
+
+def _sector_map(rows):
+    """rows = (symbol, sector, market_cap_usd)."""
+    return UsSectorMap(rows={
+        s: UsSectorRow(symbol=s, sector=sec, market_cap_usd=cap, industry="ind")
+        for s, sec, cap in rows
+    })
 
 
 class TestRunUsScanE2E:
@@ -193,6 +203,76 @@ class TestRunUsScanE2E:
         assert summary.drop_reasons["yf_failed_batches"] == 1
         cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
         assert cf.data_quality.status == "WARN"
+
+
+class TestSectorRsWiring:
+    """U3c: the injected sector provider feeds the sector-RS family + market_cap_usd stamp,
+    fail-soft (a provider error never aborts the scan)."""
+
+    def _nine(self):
+        # 3 sectors x 3 members, all uptrend → all type as SWING candidates.
+        rows = [(f"S{i}", "NASDAQ", False) for i in range(9)]
+        universe = _universe(*rows)
+        bulk = _bulk({f"S{i}": _uptrend() for i in range(9)})
+        sectors = ["X", "Y", "Z"]
+        smap = _sector_map([
+            (f"S{i}", sectors[i // 3], 1e9 * (i + 1)) for i in range(9)
+        ])
+        return universe, bulk, smap
+
+    def test_sector_rs_stamps_cap_counts_and_vote(self, tmp_path):
+        universe, bulk, smap = self._nine()
+        summary = _run(universe, bulk, output_dir=tmp_path, load_sectors=lambda: smap)
+        assert summary.sector_counts.get("rs_sectors_ranked") == 3
+        assert summary.sector_counts.get("rs_members") == 9
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        assert cf.candidates, "expected typed candidates"
+        # every written candidate carries its USD market cap (currency-explicit) …
+        assert all(c.market_cap_usd is not None for c in cf.candidates)
+        assert all(c.market_cap_krw is None for c in cf.candidates)  # never the KRW field
+        # … and a sector-RS provenance vote (folded into ranking + surfaced)
+        assert any(
+            any(v.get("engine") == "US_SECTOR_RS" for v in c.engine_votes)
+            for c in cf.candidates
+        )
+
+    def test_below_rankability_floor_omits_sector_rs(self, tmp_path):
+        # only 2 qualifying sectors (< min_sectors_for_rank=3) → a degenerate 0/100 split. The
+        # engine calls that cross-section unrankable, so NO sector_rs pctile is fed to ranking
+        # (neutral omission), even though the members exist. §3-J floor alignment.
+        rows = [(f"S{i}", "NASDAQ", False) for i in range(6)]
+        universe = _universe(*rows)
+        bulk = _bulk({f"S{i}": _uptrend() for i in range(6)})
+        smap = _sector_map([(f"S{i}", ["X", "Y"][i // 3], 1e9) for i in range(6)])
+        summary = _run(universe, bulk, output_dir=tmp_path, load_sectors=lambda: smap)
+        assert summary.sector_counts.get("rs_members") == 6
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        assert cf.candidates
+        assert all(
+            all(v.get("engine") != "US_SECTOR_RS" for v in c.engine_votes)
+            for c in cf.candidates
+        )
+        # market cap is still stamped (independent of sector rankability)
+        assert all(c.market_cap_usd is not None for c in cf.candidates)
+
+    def test_fail_soft_provider_error_still_writes(self, tmp_path):
+        universe, bulk, _ = self._nine()
+
+        def boom():
+            raise OSError("cloudflare 403")
+
+        summary = _run(universe, bulk, output_dir=tmp_path, load_sectors=boom)
+        assert summary.drop_reasons["sector_rs_unavailable"] == 1
+        assert summary.written > 0  # scan completed regardless
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        assert all(c.market_cap_usd is None for c in cf.candidates)  # no provider → no cap
+
+    def test_no_provider_leaves_cap_absent(self, tmp_path):
+        universe = _universe(("MOMO", "NASDAQ", False))
+        summary = _run(universe, _bulk({"MOMO": _uptrend()}), output_dir=tmp_path)
+        assert summary.sector_counts == {}
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        assert cf.candidates[0].market_cap_usd is None
 
 
 class TestUsExpiresAt:

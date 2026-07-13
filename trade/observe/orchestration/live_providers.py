@@ -11,7 +11,6 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from trade.observe.market_context.sector_rs import SectorRsLookup
 from trade.observe.orchestration.scan_orchestrator import (
     StockStatusProvider,
 )
@@ -36,6 +35,7 @@ from trade.observe.providers.krx_session import authenticate_krx
 from trade.observe.providers.naver_news import NaverNewsProvider
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.config import KisConfigError
+from trade.shared.quant.sector_rs import SectorRsLookup
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.enrich import (

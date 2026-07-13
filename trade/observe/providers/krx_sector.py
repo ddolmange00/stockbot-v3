@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from trade.observe.market_context.sector_rs import SectorMemberReturn
+from trade.shared.quant.sector_rs import SectorMemberReturn
 
 _COL_SECTOR = "업종명"
 _COL_PCT = "등락률"

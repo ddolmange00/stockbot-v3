@@ -33,6 +33,7 @@ from us_trade.observe.providers.nasdaq_universe import (
     UsUniverseParams,
     load_nasdaq_universe,
 )
+from us_trade.observe.providers.us_sector_provider import load_us_sectors
 from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
 from us_trade.observe.us_scout import UsScoutThresholds
@@ -108,6 +109,11 @@ def main(argv: list[str] | None = None) -> int:
     def fetch_bars(yf_symbols):
         return fetch_yf_daily_bars_bulk(yf_symbols, period=yf_period, batch_size=yf_batch)
 
+    sector_cache = observe_root / "universe"  # co-located with the listing-file cache
+
+    def load_sectors():
+        return load_us_sectors(cache_dir=sector_cache, today_yyyymmdd=today_yyyymmdd)
+
     if dry_run:
         print(f"[us-scan] dry-run: config={config} period={yf_period} batch={yf_batch} output_dir={output_dir}")
         return 0
@@ -118,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         output_dir=output_dir,
         load_universe=load_universe,
         fetch_bars=fetch_bars,
+        load_sectors=load_sectors,
         calendar=calendar,
     )
     print(
@@ -128,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if summary.universe_counts:
         print(f"  universe {summary.universe_counts}")
+    if summary.sector_counts:
+        print(f"  sector {summary.sector_counts}")
     if summary.drop_reasons:
         for reason, count in summary.drop_reasons.most_common():
             print(f"  drop {reason}: {count}")

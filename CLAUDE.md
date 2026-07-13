@@ -55,6 +55,23 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-13 (attended·opus) — ★U3c 섹터-RS family 배선 완료 + market_cap 관통 (owner "창의 아이디어 승인·남은 위험 처리·다음 작업 이어가")]**
+**소스 판정(앞 커서) 이어받아 구현.** 신설/변경 6: ①`us_sector_provider.py`(NASDAQ 스크리너 download fetch/same-day캐시/
+파싱·클래스주 `/`→`.` 정규화·blank 섹터 격리·marketCap[빈/0→None]·counts 가드·NASDAQ 12 taxonomy SSOT) ②`sector_rs.py`
+**순수엔진 승격**(`trade/observe/market_context/`→`trade/shared/quant/` — us_trade 레이어경계[kernel-only] 준수·git mv R100
+0-diff·KR 무변경·7 importer 일괄) ③`us_scout` sector_rs family prior 배선(FAMILY_WEIGHTS=1.0[중·AMP 2013]·이미 0-100
+직접 fold·context+swing·**sector 없으면 byte-identical**) ④`us_scan` fail-soft load_sectors·`_return_pct_nday`(21일·완료봉)·
+market_cap_usd 관통 ⑤`candidate_schema.market_cap_usd`(additive·통화명시·omit=KR byte불변·**P-U3-3 해소**) ⑥러너 주입.
+**창의(owner 승인)**: 스크리너가 sector와 함께 주는 marketCap을 후보파일 각인 → 향후 시총-버킷 유동성/사이징 게이트 무료 개통.
+**대형주 편향 완화 메커니즘 라이브 실증**: 강섹터(Energy) 극소형주 GBR = 메가캡 XOM 동일 sector_rs_pctile=100(직교 축이
+소형주 동등 부양). **검수 quant-reviewer MERGE-OK**(S0/1/2=0·look-ahead REFUTED·이중정규화 REFUTED·fail-soft byte-identical
+확인). **S3 2건 즉시 수정**: S3-1(pctile 발화 임계를 엔진 min_sectors_for_rank=3에 정렬·섹터<3 미발화·§3-J 결합제거)·
+S3-2(paths.py 옛경로 주석). 테스트 +26·**전체 pytest 10399 passed·2 skipped·0 fail·ruff clean·러너 dry-run 정상**.
+verdict=`self-reviewed, no cross-model`(scanner-side). sector_rs 가중=shadow net-R 실측 전까지 prior(미검증 edge).
+**다음(별도 세션)**: ①**불타기 conviction**(exit_forecast 엔진 청산→승자선별 재타깃·"강섹터×승자"=이 sector_rs를 add 신호로
+소비·대량표본 검증 후 배선) ②US sector_rs 스냅샷 export(대시보드 S7) ③평일 shadow 커토버로 sector_rs prior 보정(owner 게이트).
+잔여=plan §U3c 잔여위험 (a)~(e)·R-U3b-1~4. **커밋 예정(main)**.
+─────────────────────────────────────────
 현재: **[2026-07-13 (attended·opus) — ★U3c 섹터-RS 매핑 소스 판정 확정 + 설계 잠금 (제1 관문 완결 · owner "섹터 매핑 소스 판정=착수 제1 관문·진행하자")]**
 **게이트 = 소스 판정(구현 아님).** 3트랙 자료조사 병렬(내부 researcher[KR sector_rs 인프라·US 펀넬 지형 file:line] +
 외부 investigate[GICS/yfinance/스크리너/SIC 실사] + 직접 라이브 probe) → **적대 교차검증까지 수렴**.

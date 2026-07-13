@@ -1027,8 +1027,8 @@ def test_export_sector_rs_snapshot_writes_v1_payload(tmp_path):
     import json as _json
 
     from trade.infra.scan_runner import _export_sector_rs_snapshot
-    from trade.observe.market_context.sector_rs import SectorMemberReturn, SectorRsLookup
     from trade.shared.paths import sector_rs_snapshot_path
+    from trade.shared.quant.sector_rs import SectorMemberReturn, SectorRsLookup
 
     members = [
         SectorMemberReturn(symbol=f"S{i}{j}", sector=f"섹터{i}", market_cap_krw=1e9,

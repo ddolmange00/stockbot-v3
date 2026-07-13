@@ -10,10 +10,11 @@ module re-assembles only the shared pieces: ``candidate_schema`` + ``atomic_json
      before touching disk — a schema-invalid file is a writer/engine bug and must fail
      loud, never be written quietly.
 
-Deliberate omissions (honest, not gaps): ``market_cap_krw`` is NEVER stamped (a USD value
-in a KRW-named field is silent semantic corruption — research §5-E; the USD field is a
-future additive schema decision, §6 P-U3-3). ``allowed_playbooks``/``activation_required``
-stay empty — U3 makes watch candidates only; the US entry-strategy seeds are U4's contract.
+Currency discipline: ``market_cap_krw`` is NEVER stamped (a USD value in a KRW-named field is
+silent semantic corruption — research §5-E). The USD cap goes in the currency-EXPLICIT
+``market_cap_usd`` field (U3c / P-U3-3 resolved — additive, omitted when absent so KR files stay
+byte-identical). ``allowed_playbooks``/``activation_required`` stay empty — U3 makes watch
+candidates only; the US entry-strategy seeds are U4's contract.
 """
 from __future__ import annotations
 
@@ -59,6 +60,8 @@ class UsCandidateInput:
     prior_high: float | None = None       # last completed session's high
     prior_low: float | None = None
     resistance_52w: float | None = None   # 252-session high (when history suffices)
+    market_cap_usd: float | None = None   # NASDAQ-screener market cap (U3c/P-U3-3) — None when
+    #                                       the sector provider is absent/blank for this symbol
 
 
 def us_expires_at(trading_date: str) -> str:
@@ -107,6 +110,11 @@ def _to_item(rank: int, inp: UsCandidateInput) -> CandidateItem:
         engine_votes=tuple(r.votes),
         capture_price=inp.capture_price if inp.capture_price > 0 else None,
         capture_volume=inp.capture_volume if inp.capture_volume > 0 else None,
+        market_cap_usd=(
+            inp.market_cap_usd
+            if inp.market_cap_usd is not None and inp.market_cap_usd > 0
+            else None
+        ),
     )
 
 

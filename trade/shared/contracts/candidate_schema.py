@@ -363,6 +363,11 @@ class CandidateItem:
     # (파생 라벨 아님 — tier 분류는 트레이더 정책). Optional: 구파일/시총 미제공 소스는 None →
     # 트레이더는 tier "unknown"으로 각 소비처의 보수 폴백을 탄다.
     market_cap_krw: float | None = None
+    # 시가총액(USD, 사실값) — U3c/P-U3-3: 미장 스캐너가 NASDAQ 스크리너 스냅샷의 시총을 그대로 스탬프.
+    # market_cap_krw와 별 축(통화-명시 = KRW/USD 혼동·의미오염 원천차단, research §5-E). 미장 sector-RS
+    # cap-weighting의 소스이자 향후 시총-버킷 유동성/사이징 게이트 입력. Optional: KR/구파일/미제공 소스는
+    # None → to_dict 생략(byte 불변). 파생 라벨 아님(tier 분류는 소비처 정책).
+    market_cap_usd: float | None = None
     # 만료 시각(ISO8601) — CandidateFile 루트의 expires_at을 LOADER가 per-item에 부착한다(C1).
     # 트레이더 order_tick이 per-tick 만료 후보를 진입서 제외하는 데 쓴다(부팅 스냅샷 고정 → 만료
     # 스캔으로 진입하던 갭 차단). 파일 JSON엔 per-item 없음(루트 expires_at가 SSOT) → to_dict 미포함.
@@ -449,6 +454,8 @@ class CandidateItem:
             }
         if self.market_cap_krw is not None:  # omitted when absent (older-file byte stability)
             out["market_cap_krw"] = self.market_cap_krw
+        if self.market_cap_usd is not None:  # omitted when absent (KR/older-file byte stability)
+            out["market_cap_usd"] = self.market_cap_usd
         if self.capture_price is not None:  # DASH-2b: omitted when absent (older-file byte stability)
             out["capture_price"] = self.capture_price
         if self.capture_volume is not None:
@@ -824,6 +831,20 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
             )
         market_cap_krw = mc_val
 
+    # 시가총액 USD(optional, U3c/P-U3-3): 부재 → None(KR/구파일 하위호환). 존재하면 양수 유한 강제
+    # (writer가 무효값 미emit — 위반은 fail-loud, 조용한 None 강등 금지, 원칙 A).
+    mcu_raw = raw.get("market_cap_usd")
+    market_cap_usd: float | None = None
+    if mcu_raw is not None:
+        if not isinstance(mcu_raw, (int, float)) or isinstance(mcu_raw, bool):
+            raise CandidateSchemaError(f"candidates[{idx}].market_cap_usd must be number")
+        mcu_val = float(mcu_raw)
+        if not math.isfinite(mcu_val) or mcu_val <= 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].market_cap_usd must be positive finite, got {mcu_raw!r}"
+            )
+        market_cap_usd = mcu_val
+
     # 포착시점 가격/거래량(optional, DASH-2b): 부재 → None(하위호환). 존재하면 유한 양수 강제(관찰
     # 메타데이터지만 무효값 silent None 강등 금지, 원칙 A). 거래량은 정수.
     capture_price: float | None = None
@@ -946,6 +967,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         engine_votes=engine_votes,
         playbook_levels=playbook_levels,
         market_cap_krw=market_cap_krw,
+        market_cap_usd=market_cap_usd,
         capture_price=capture_price,
         capture_volume=capture_volume,
         thesis_type=thesis_type,

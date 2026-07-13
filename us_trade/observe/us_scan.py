@@ -28,11 +28,18 @@ from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import DataQuality
 from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.quant.sector_rs import SectorRsLookup, SectorRsParams
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.time_utils import market_trading_date
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsUniverseParams
+from us_trade.observe.providers.us_sector_provider import (
+    UsSectorMap,
+    UsSectorParseError,
+    UsSectorScreenerError,
+    build_us_sector_members,
+)
 from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
 from us_trade.observe.us_candidate_writer import UsCandidateInput, write_us_candidate_file
 from us_trade.observe.us_gates import check_us_bars_quality, check_us_liquidity
@@ -67,6 +74,10 @@ class UsScanConfig:
     top_n: int = 25          # candidate pass width (wide net — research §1)
     min_adv_usd: float = 10e6
     min_price_usd: float = 1.0
+    # sector-RS return horizon (U3c): the per-symbol N-session total return that feeds each
+    # sector's cap-weighted RS. 21 sessions (~1 month) = the standard sector-rotation momentum
+    # window (Asness-Moskowitz-Pedersen 2013) — a 1-day return is too noisy to rank sectors.
+    sector_rs_horizon_days: int = 21
 
 
 @dataclass
@@ -86,6 +97,7 @@ class UsScanSummary:
     output_path: str | None = None
     run_id: str | None = None
     universe_counts: dict = field(default_factory=dict)
+    sector_counts: dict = field(default_factory=dict)   # provider coverage + RS members/ranked
     drop_reasons: Counter = field(default_factory=Counter)
 
 
@@ -97,6 +109,53 @@ def _gap_pct_from_bars(bars: tuple[DailyBar, ...]) -> float | None:
     return (bars[-1].close / bars[-2].close - 1.0) * 100.0
 
 
+def _return_pct_nday(bars: tuple[DailyBar, ...], n: int) -> float | None:
+    """N-session total return % over COMPLETED bars (look-ahead-safe: bars are already cut to
+    completed sessions by us_gates). None on insufficient history / non-positive base — the
+    sector-RS member builder omits such symbols (neutral, never fabricated)."""
+    if n < 1 or len(bars) < n + 1:
+        return None
+    base = bars[-1 - n].close
+    if base <= 0:
+        return None
+    return (bars[-1].close / base - 1.0) * 100.0
+
+
+def _build_sector_rs_pctiles(
+    sector_map: UsSectorMap,
+    return_pct_by_symbol: dict[str, float],
+    summary: UsScanSummary,
+) -> dict[str, float]:
+    """Cross-sectional sector RS for the liquid pass → {symbol: sector_rs_pctile 0-100}.
+
+    Reuses the pure KR RS engine (``SectorRsLookup``): members aggregate by sector (cap-weighted
+    N-day return), each sector's RS is ranked, and every member inherits its SECTOR's percentile
+    (rank 1 = strongest → 100). A symbol whose sector is unranked (too few members) → omitted
+    (neutral). Empty on no usable members. Surfaces member/ranked counts (observability)."""
+    members = build_us_sector_members(sector_map, return_pct_by_symbol)
+    lookup = SectorRsLookup(members)
+    signals = lookup.sector_signals()
+    summary.sector_counts = {
+        **sector_map.counts,
+        "rs_members": len(members),
+        "rs_sectors_ranked": len(signals),
+    }
+    # Emit a sector_rs pctile ONLY when the cross-section is genuinely rankable per the shared
+    # engine's own contract (``min_sectors_for_rank``, default 3 = also the is_leading/is_lagging
+    # floor). Below that, one sector at 100 vs another at 0 is noise, and the engine considers the
+    # cross-section unrankable — so we omit (neutral), never feed a degenerate binary into the
+    # ranking. Production US (~12 sectors) always clears this; the guard bites only on a collapsed
+    # universe (screener-coverage failure), where sector RS SHOULD go quiet. §3-J alignment.
+    min_rank = SectorRsParams().min_sectors_for_rank
+    out: dict[str, float] = {}
+    for m in members:
+        sig = lookup.get_sector_rs(m.symbol)
+        if sig is None or sig.n_sectors < min_rank or not (1 <= sig.rank <= sig.n_sectors):
+            continue
+        out[m.symbol] = (sig.n_sectors - sig.rank) / (sig.n_sectors - 1) * 100.0
+    return out
+
+
 def run_us_scan(
     config: UsScanConfig,
     *,
@@ -104,9 +163,15 @@ def run_us_scan(
     output_dir: Path,
     load_universe: Callable[[], NasdaqUniverse],
     fetch_bars: Callable[[list[str]], BulkBarsResult],
+    load_sectors: Callable[[], UsSectorMap] | None = None,
     calendar: UsTradingCalendar | None = None,
 ) -> UsScanSummary:
-    """One full-universe scan pass. Returns the funnel summary; the candidate file is the artifact."""
+    """One full-universe scan pass. Returns the funnel summary; the candidate file is the artifact.
+
+    ``load_sectors`` (optional, U3c) supplies the NASDAQ-screener sector + market-cap map for the
+    cross-sectional sector RS family and the ``market_cap_usd`` stamp. It is FAIL-SOFT: if omitted
+    or if the fetch/parse raises, the scan proceeds with no sector RS (byte-identical ranking to
+    before) — sector context must never be able to block a scan (KR scan_runner discipline)."""
     calendar = calendar or UsTradingCalendar()
     summary = UsScanSummary()
     phase = us_phase(now, calendar)
@@ -138,6 +203,7 @@ def run_us_scan(
     signal_sets = []
     adv_map: dict[str, float] = {}
     meta: dict[str, dict] = {}
+    ret_by_symbol: dict[str, float] = {}   # sector-RS horizon return per liquid symbol (U3c)
     stale_symbols: list[str] = []
     for sym in universe.symbols:
         bars = list(bulk.bars.get(sym.yf_symbol, ()))
@@ -163,6 +229,9 @@ def run_us_scan(
         signal_sets.append(
             compute_signals(sym.symbol, quality.bars, gap_pct=_gap_pct_from_bars(quality.bars))
         )
+        ret_n = _return_pct_nday(quality.bars, config.sector_rs_horizon_days)
+        if ret_n is not None:
+            ret_by_symbol[sym.symbol] = ret_n
         last_bar = quality.bars[-1]
         meta[sym.symbol] = {
             "capture_price": last_bar.close,
@@ -188,7 +257,24 @@ def run_us_scan(
         )
         return summary
 
-    results = score_cross_section(signal_sets, adv_map, thresholds=config.thresholds)
+    # sector RS (U3c) — FAIL-SOFT: a screener fetch/parse failure or an injected-provider error
+    # leaves sector RS absent (ranking byte-identical to before), never aborts the scan.
+    sector_map: UsSectorMap | None = None
+    sector_rs_pctiles: dict[str, float] = {}
+    if load_sectors is not None:
+        try:
+            sector_map = load_sectors()
+            sector_rs_pctiles = _build_sector_rs_pctiles(sector_map, ret_by_symbol, summary)
+        except (UsSectorScreenerError, UsSectorParseError, OSError, ValueError) as exc:
+            summary.drop_reasons["sector_rs_unavailable"] += 1
+            logger.warning("us_scan sector RS unavailable (fail-soft): %s", exc)
+            sector_map = None
+            sector_rs_pctiles = {}
+
+    results = score_cross_section(
+        signal_sets, adv_map, thresholds=config.thresholds,
+        sector_rs_pctiles=sector_rs_pctiles,
+    )
     typed = [r for r in results if r.candidate_types]
     summary.typed = len(typed)
     summary.drop_reasons["untyped_no_setup"] += len(results) - len(typed)
@@ -201,6 +287,12 @@ def run_us_scan(
     data_quality = DataQuality(
         status=status, provider="yfinance", stale_symbols=tuple(stale_symbols)
     )
+    def _cap_usd(symbol: str) -> float | None:
+        if sector_map is None:
+            return None
+        row = sector_map.rows.get(symbol)
+        return row.market_cap_usd if row is not None else None
+
     inputs = [
         UsCandidateInput(
             result=r,
@@ -209,6 +301,7 @@ def run_us_scan(
             prior_high=meta[r.symbol]["prior_high"],
             prior_low=meta[r.symbol]["prior_low"],
             resistance_52w=meta[r.symbol]["resistance_52w"],
+            market_cap_usd=_cap_usd(r.symbol),
         )
         for r in selected
     ]

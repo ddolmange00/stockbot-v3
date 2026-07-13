@@ -145,3 +145,62 @@ class TestScoreCrossSection:
         )}
         engines = {v["engine"] for v in results["NEWB"].votes}
         assert engines == {"US_RVOL_20", "US_GAP"}
+
+
+class TestSectorRsFamily:
+    """U3c: sector_rs_pctiles fold into context/swing as an ordinal-prior family (already 0-100,
+    not re-ranked), backward-compatibly (absent = byte-identical to the pre-U3c scan)."""
+
+    def _sets(self):
+        return [
+            UsSignalSet("A", momentum_12_1=0.1, rvol_20=1.0, high_52w_prox=0.8,
+                        vol_126=0.02, gap_pct=0.0),
+            UsSignalSet("B", momentum_12_1=0.1, rvol_20=1.0, high_52w_prox=0.8,
+                        vol_126=0.02, gap_pct=0.0),
+        ]
+
+    def test_absent_provider_is_byte_identical(self):
+        base = score_cross_section(self._sets(), {}, thresholds=UsScoutThresholds())
+        none = score_cross_section(
+            self._sets(), {}, thresholds=UsScoutThresholds(), sector_rs_pctiles=None
+        )
+        empty = score_cross_section(
+            self._sets(), {}, thresholds=UsScoutThresholds(), sector_rs_pctiles={}
+        )
+        for r in (*base, *none, *empty):
+            assert "sector_rs" not in r.family_pctiles
+            assert all(v["engine"] != "US_SECTOR_RS" for v in r.votes)
+        assert [r.context_score for r in base] == [r.context_score for r in none] == \
+               [r.context_score for r in empty]
+
+    def test_strong_sector_lifts_context_and_swing(self):
+        # A and B are otherwise IDENTICAL signals — only the sector RS differs. The strong-sector
+        # member must outrank on both context and swing (the large-cap-bias-reduction axis).
+        results = {r.symbol: r for r in score_cross_section(
+            self._sets(), {}, thresholds=UsScoutThresholds(),
+            sector_rs_pctiles={"A": 100.0, "B": 0.0},
+        )}
+        assert results["A"].context_score > results["B"].context_score
+        assert results["A"].swing_score > results["B"].swing_score
+        assert results["A"].family_pctiles["sector_rs"] == 100.0
+
+    def test_pctile_folded_directly_not_reranked(self):
+        # a lone symbol with sector_rs 80 keeps 80 (NOT re-percentiled to 50 as a 1-member rank).
+        one = [UsSignalSet("A", momentum_12_1=None, rvol_20=None, high_52w_prox=None,
+                           vol_126=None, gap_pct=None)]
+        results = score_cross_section(
+            one, {}, thresholds=UsScoutThresholds(), sector_rs_pctiles={"A": 80.0}
+        )
+        assert results[0].family_pctiles["sector_rs"] == 80.0
+        assert results[0].context_score == 80.0  # only family present → weighted mean = 80
+
+    def test_provenance_vote_emitted(self):
+        results = score_cross_section(
+            self._sets(), {}, thresholds=UsScoutThresholds(),
+            sector_rs_pctiles={"A": 73.5},
+        )
+        a = next(r for r in results if r.symbol == "A")
+        srs_votes = [v for v in a.votes if v["engine"] == "US_SECTOR_RS"]
+        assert len(srs_votes) == 1 and srs_votes[0]["pctile"] == 73.5
+        b = next(r for r in results if r.symbol == "B")
+        assert all(v["engine"] != "US_SECTOR_RS" for v in b.votes)  # absent → no vote
