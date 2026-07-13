@@ -432,3 +432,15 @@ winner-timing 파라미터)로만 소비, 승자 청산엔 미사용(§11-2 비�
 **정정**: AB-0008 "allocate_portfolio 소비자 0" = **stale** — 래퍼 `allocator_cap_for_entry` 는 배선됨(총R+ADV cap·`order_loop.py:2667·3363`).
 빠진 것은 섹터/클러스터/상관 **집중** cap(P2→P5). **루프 착수순**: P1(prior-first 랭킹)·P2(pure-infra 측정) = unblocked 즉시 → P3/P4/P5 = attended+replay EV 후.
 잔여: P1 sector_rs 라이브 커버리지(평일 스캔 실측 미확인 — 배선 후 shadow 커토버로 확인·prior-first SOP).
+
+### 11-10. ★정적 manage 거동 특성화 (S0 하네스·교과서 시나리오·루프 iter5·2026-07-14)
+> KRX-불요 unblocked 진단: `resim_campaign` 으로 교과서 5시나리오 hand-build → 현 정적 decider 거동 특성화 +
+> regression fixture(`tests/unit/test_manage_resim_archetypes.py`·6 테스트). **curve-fit 아님**(특성화·파라미터 튜닝 X).
+- **4/5 sane 확인**: whipsaw=arm 이 -1R→BE 방어 · gap-down=갭 시가 정직체결(-1.5R) · slow-bleed=time_stop 컷 ·
+  v-recovery=눌림 생존 후 TP win. 정적 decider 의 안전 거동(arm/time_stop/gap)은 건전.
+- **★structural 발견(§11-3 발견 1 실증)**: 강한 상승추세서 **불타기(pyramid) 전혀 미발화** — TP1(tp1_r=1.0)·불타기
+  (pyramid_arm_r=1.0)가 **같은 1R 임계**라 브랜치 우선순위상 TP1 이 선점. ablation 실측: **TP off 시 같은 추세서
+  불타기 3발화·net-R +1.90R→+3.71R**. = **iter4 shadow 0-발화의 샘플부족 위 structural 원인**(TP 사다리가 불타기
+  원천봉쇄·승자 trim). **S2 crux 로 승격**: 1R 임계서 TP-trim vs 불타기-add 의 순효과.
+- **정직 caveat(원칙 A)**: 단일 favorable 추세선 결과 — whipsaw 서 불타기는 손실증폭 → "TP 제거" 결론 금지.
+  추세이득 vs whipsaw보호 순효과 = KRX-gated S1/S2 replay 소관(§11-8 M2/M3). 이 특성화가 그 crux 를 정조준.
