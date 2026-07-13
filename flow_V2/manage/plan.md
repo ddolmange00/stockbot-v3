@@ -250,3 +250,87 @@ KR forecast 와 동형 패턴. KR 은 7표본(과적합)이라 스윕은 shadow 
 - 분봉 부재 → wick/close·intraday 흔들기는 종가확정 기준(안전)으로 시작·분봉(P-U3-4/U4b) 후 정밀화.
 - dryup 정량임계·단일출처 prior(Test 40~50%·복귀 3~5봉·5봉 swing) = 실데이터 재보정.
 - v2 요인(수급·뉴스·매물대·섹터RS)의 저빈도 게이트 설계 = 후속 슬라이스.
+
+---
+
+## 11. 통합 재설계 — 5레버 = 하나의 conviction-exposure 규칙 (2026-07-13 세션4)
+
+> owner 지시: "불타기만이 아니라 **불타기·조기익절·조기손절·2차진입·손절끌어올리기 전부 다 완벽하게
+> 동적으로 작동해야 완벽해진다.**" → 예시(불타기)가 대표하는 문제 클래스 = **5레버 통합 동적 관리**(§3-K).
+> 이중트랙 자료조사(내부 5레버 배선 + 외부 4트랙 이론) 완료. **red line(§8) 불변** — 아래는 그 위 알파 재설계.
+
+### 11-1. 이론 종합 — 5레버는 하나의 규칙 (CONFIRMED · 2개 독립 정식화 수렴)
+외부 이론이 5레버를 "5개 기법"이 아니라 **하나의 anti-martingale 규칙의 이산 UI**로 명시:
+- **Van Tharp R-multiple**: 모든 행위(진입·2차진입·불타기 add·부분익절·트레일·조기컷)를 R 단위로 표현·제한.
+  add/trim 은 총 오픈리스크를 ≈1R 예산에 유지하는 한에서만 합법. 연결조직 = anti-martingale(강세→사이즈↑·약세→↓/OUT).
+- **Carver `position = forecast strength × risk target`**: 노출이 conviction 의 연속함수. 불타기=forecast↑→확대·
+  trim=forecast↓→축소·트레일/조기컷=forecast 0교차/리스크위반→0·2차진입=확인되며 타겟까지 구축.
+- **합의 2 불변식**: ①리스크 유계(모든 상태 ≈1R·"스탑 넓어지면 사이즈↓") ②노출이 conviction/추세강도에 단조증가.
+  **→ 구현 함의: 5레버 = `target_exposure = f(conviction, 추세강도) @ 일정 1R` 단일 곡선의 다른 지점.**
+  현 exit_forecast 4축(구조·모멘텀·거래량·레짐)이 곧 conviction 축 = 이미 깔린 substrate.
+
+### 11-2. 승자/패자 비대칭 (CONFIRMED ≥3출처 · 우리 대량표본과 정합)
+- **let winners run = 분포형태(양의 스큐) edge** — 오른쪽 꼬리를 자르는 모든 행위(조기청산·승자컷)가 EV 항 공격.
+  우리 실측(조기청산 −0.062R)의 교과서적 실증. 모멘텀 *fade* 신호 청산은 평균회귀 노이즈로 나가 counter-edge 까지 지불.
+- **조기익절이 도움되는 경우 = 평균회귀 셋업(음의 스큐)뿐** → 전략타입이 스위치(추세=태우기·MR=즉시익절).
+- ⚠️**load-bearing nuance**: 횡단면 주식 모멘텀은 **book 레벨 음의 스큐**(momentum crashes) → per-trade 는 태우되
+  좌측꼬리는 **레짐/사이징으로 book 레벨** 관리(개별승자 조기청산 아님). 롱온리 봇 = 둘 다 적용.
+
+### 11-3. 발견 2건 (하네스 실측 필요 — 선입견 배선 금지)
+1. **현 고정-R 부분익절(TP1 40%@1R·TP2 50%@2R·giveback)이 net-R 역edge 의심.** 양의 스큐 시스템에서 "임의
+   고정-R 부분익절 = 수학이 단죄하는 바로 그것"(runner 축소, CONFIRMED ≥3). 정당한 부분익절 = **진짜 구조/변동성
+   신호에서만 + 항상 트레일 runner 유지**(Minervini 2~3R/blow-off, 잔량 트레일). → TP사다리 존폐를 **하네스가 판정**.
+2. **직전 세션 승률 41.9→51% 는 표본특이 가능성.** 문헌은 불타기 net-R↑·**승률 모호/흔히↓** 기대 → shadow 검증.
+   net-R↑ 는 give-back(에쿼티 변동성)↑ 과 교환.
+
+### 11-4. 레버별 재타깃 (conviction 곡선 위 매핑)
+| 레버 | 현 상태(§2·researcher 실측) | 동적 재타깃 |
+|---|---|---|
+| **불타기** | 신고가+MFE≥arm_r 만·conviction 미소비 | forecast.ADD ∧ sector_rs 강세일 때만 add(약한 신고가 필터·"강섹터×승자") |
+| **조기손절** | exit_forecast EXIT wire-in 되돌림(−0.062R)·엔진 보존 | forecast.EXIT 를 **dead-money/패자에만**(승자 컷 금지 — 비대칭) |
+| **2차진입** | tranche 가격-only 트리거·`decide_volume_gone` reap | undercut+reclaim+거래량확인 게이트(순수 드로다운 add=martingale 금지) |
+| **손절끌어올리기** | 고정-R + Chandelier·확정 higher-low 미배선 | 어린추세=Chandelier 3×ATR 여유·구조=확정 higher-low·climax=조이기 |
+| **조기익절** | 고정-R TP사다리(발견 1) | 진짜 구조/변동성 신호에서만·항상 트레일 runner(임의 고정-R 축소) |
+
+- **sector_rs = 독립 alpha 아닌 conviction 배수**(O'Neil "선도그룹 선도주")·skip-a-period·last-close 위생 필수(하드).
+- **다요인 결합**: ≤4 직교축·hand-crafted 등가중(fit 금지·DeMiguel 1/N)·상관>0.9~0.95 축 드롭·forecast clamp·AND게이트 아님.
+
+### 11-5. ★결정적 하네스 갭 + 검증-우선 슬라이스 (researcher 실측)
+**직전 2571-trade 측정은 ad-hoc·미커밋 — 재현 하네스가 커밋 코드에 없다.** 커밋된 `quant/backtest.py` 는
+`TripleBarrier`/`Chandelier` **exit-only**(단일 BarrierOutcome)라 멀티leg(불타기·부분익절·트레일)를 재시뮬 못 함.
+→ **선입견 아닌 데이터로 스코프 판정하려면 하네스부터.** (안 지으면 또 7건 curve-fit = 이 세션이 경고한 실수.)
+
+| # | 슬라이스 | 정책급 | 상태 |
+|---|---|---|---|
+| **S0** | **manage-resim 하네스** — `PositionManager.manage` 를 forward bars(pykrx 일봉·replay 후보)로 구동·멀티leg net-R 누적. **재사용**=실 manage decider+Position 기하(`pyramid_new_stop`)+D2 비용(SSOT 이원화 금지)·**신규**=bar 구동 루프+leg 회계만(전체 ShadowBook 재구동 X). TDD·§G 측정substrate 정확성 필수 | ❌ 오프라인 툴 | [ ] |
+| S1 | baseline 대량표본 측정(현 5브랜치)+레버별 기여 분해(pyramid/trail/TP/giveback on-off) | ❌ 측정 | [ ] |
+| S2 | 통합 conviction-exposure 변형 오프라인 비교(발견1 TP존폐 포함) → **데이터가 스코프 확정** | ❌ 측정 | [ ] |
+| S3+ | 확정 설계 **전면 배선**(§7-9②·not toggle)+2렌즈 검수(quant+safety)+Grok 교차(점화 직전) | ✅ owner 게이트 | [ ] |
+
+**정직 표기**: 일봉 fidelity 한계(intrabar high/low 순서 불명·vwap≈typical·분봉 후 정밀화) — 상대비교(baseline vs 변형)는
+유효하나 절대 net-R 는 근사. sector_rs prior 가중은 shadow 실측 전까지 미검증 edge. verdict=`self-reviewed, no cross-model`.
+**남은 위험 귀속**: 발견1·2 = S1/S2 실측으로 닫힘 · 하네스 정확성 = S0 TDD+2렌즈 · 배선 거동변경 = S3 owner 점화 게이트.
+
+### 11-6. S0 빌드 스펙 (owner 2026-07-14 "replay 대량표본" 선택 — 결정론 lock·다음 단위 이어받기 지점)
+**재사용 경계(SSOT 이원화 금지·§7-8③)**: `replay_dates`(과거 N일·look-ahead-gated) → candidate cohort →
+`backtest_overfitting_runner.load_candidate_entries`+`build_signal_paths`(커밋·테스트된 entry_price+forward OHLC 추출)
+**재사용**. 신규 = 그 `SignalPath`(+ candidate scenario_stop → initial_stop)를 `PositionManager.manage` 로 bar별 구동하는
+**manage-resim driver 1개**(기존 exit-only ExitRule 대체). 실 `manage` decider·`Position` 기하(`pyramid_new_stop` replace)·
+D2 `realized_net_krw` 비용 전부 재사용 — driver 는 bar-구동 루프 + 멀티leg R 누적만.
+
+**신규 파일**: `trade/learn/measurement/manage_resim.py`(순수 `resim_campaign`) + `tests/unit/test_manage_resim.py`(TDD).
+
+**결정론 규약(§H 분기표·§G 정확성 — 테스트로 고정)**:
+1. **tick 순서 = adverse-first**: bar 당 `[open, low, high, close]`(long 보수 — 하락 먼저 stop 노출 후 상승). 중복 tick skip.
+2. **bars_held**: forward_bars[0]=진입일(bars_held=0)·bar i → bars_held=i(shadow `seen_trading_dates` len−1 미러). bar 당 1회 증가.
+3. **gap-through 체결**: FULL_EXIT stop_hit 는 manage 가 exit_price=current_stop 반환 → 실제 체결 = `min(current_stop, tick_price)`
+   (gap-down 시 stop 아닌 시가로 손실 기재 = 보수·기존 `SignalPath.opens` 로직 미러). PARTIAL/TP 는 지정가 체결(exit_price 그대로).
+4. **멀티leg net-R**: 각 청산 leg = `realized_net_krw(entry_avg, fill, qty, D2)` KRW → campaign net-R = Σleg / **initial_1R_krw**
+   (=qty_initial×(entry−initial_stop)). pyramid ADD = `Position.replace` 기하 그대로(new_avg·재앵커·total_1r_frozen). win = net_r>0.
+5. **baseline ManageContext**: rvol/rsi/regime/vwap/day_high/day_low = None(현 브랜치는 last_price/stop/entry/R/MFE/state/bars_held
+   만 소비 — forecast OFF 이라 축 불요). day_high/low 는 tick=high/low 로 이미 표현. **S2 forecast 변형에서만** 축 계산 추가.
+6. **출력** `ResimResult`: net_r·gross_r·n_legs·pyramid_adds·n_partials·exit_reason·bars_held·win·per-leg attribution.
+
+**TDD 케이스(최소)**: stop-hit(+gap-down 체결)·TP1/TP2 사다리 부분청산·pyramid add 후 총-1R·RUNNER trail raise·time_stop(bars_held
+off-by-one)·멀티leg net-R 합·전량청산 후 잔량0·데이터불량 HOLD. **S0 완료 = 이 케이스 green + replay 소량(2~3일) end-to-end 스모크.**
+그 다음 S1(대량 baseline 측정) → S2(변형 비교). **S0 자체는 거동변경 0(측정 툴)이라 owner 게이트 불요 — S3 배선만 게이트.**

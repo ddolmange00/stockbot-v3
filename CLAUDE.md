@@ -55,6 +55,26 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-14 (attended·opus) — ★KR 동적 포지션 관리 5레버 통합 *설계* 완료 + S0 하네스 스펙 lock (owner "불타기·조기익절·조기손절·2차진입·손절끌어올리기 전부 다 완벽하게 동적으로 작동해야")]**
+**§3-K 승격**: 예시(불타기) → 문제 클래스 "5레버 통합 동적 관리". 이중트랙 자료조사 완료(내부 researcher 5레버 file:line 배선 +
+외부 investigate 4트랙 이론·적대 교차). **substrate 완전 정독**: 5레버 전부 존재하나 **고정임계 기계식 브랜치**(동적 결핍이
+owner 지적 지점) — exit_forecast 4축 엔진은 순수·ADD lean 有이나 소비처 0(되돌림·보존).
+**★설계 종합(plan.md §11 신설·SSOT lock)**: ①**5레버=하나의 conviction-exposure 규칙**(`target_exposure=f(conviction,추세강도)
+@일정1R` — Van Tharp R-multiple + Carver forecast×risk 2정식화 수렴·레버충돌 원천불가) ②승자/패자 비대칭(양의스큐 edge·우리
+−0.062R과 정합·모멘텀 fade 청산=counter-edge) ③**발견1**: 현 고정-R TP사다리(TP1 40%@1R·TP2 50%@2R·giveback)가 net-R
+역edge 의심(runner 축소·CONFIRMED≥3) → **하네스가 존폐 판정** ④**발견2**: 승률↑ 표본특이(문헌=net-R↑·승률모호). sector_rs
+=독립alpha 아닌 conviction배수(skip-a-period 위생 하드).
+**★결정적 갭(researcher 실측)**: 직전 2571-trade 하네스가 **커밋 코드에 부재**(ad-hoc·미커밋). 커밋된 `quant/backtest.py`=
+exit-only(단일 BarrierOutcome)라 멀티leg(불타기·부분익절·트레일) 재시뮬 불가. → **선입견 아닌 데이터로 스코프 판정하려면
+하네스부터**(안 지으면 또 7건 curve-fit).
+**검증-우선 슬라이스 lock**: **S0**(manage-resim 하네스·비정책 오프라인)→S1(대량 baseline 측정+레버 기여분해)→S2(통합 변형
+비교·발견1 판정)→S3(전면 배선·2렌즈+Grok 점화게이트·owner). **owner 스코프 선택=replay 대량표본**(`replay_dates`→cohort→
+`build_signal_paths` 재사용→manage-resim driver). **S0 빌드 스펙 결정론 lock(plan §11-6)**: adverse-first tick·bars_held
+off-by-one·gap-through 체결·멀티leg net-R=Σleg/initial_1R·재사용경계(실 manage+Position기하+D2비용). 신규=`manage_resim.py`+TDD.
+**검증**: 코드 변경 0(설계문서만)·pytest baseline 10399 불변. verdict=`self-reviewed, no cross-model`.
+**다음 단위 = S0 하네스 TDD 빌드**(plan §11-6 스펙 그대로 — 어느 세션이든 이어받기 지점). S0=측정툴이라 owner 게이트 불요·S3 배선만 게이트.
+잔여위험 전부 plan §11-5 귀속 등록(발견1·2=S1/S2·하네스정확성=S0 TDD+2렌즈·거동변경=S3). **커밋 예정(main·설계 lock).**
+─────────────────────────────────────────
 현재: **[2026-07-13 (attended·opus) — ★U3c 섹터-RS family 배선 완료 + market_cap 관통 (owner "창의 아이디어 승인·남은 위험 처리·다음 작업 이어가")]**
 **소스 판정(앞 커서) 이어받아 구현.** 신설/변경 6: ①`us_sector_provider.py`(NASDAQ 스크리너 download fetch/same-day캐시/
 파싱·클래스주 `/`→`.` 정규화·blank 섹터 격리·marketCap[빈/0→None]·counts 가드·NASDAQ 12 taxonomy SSOT) ②`sector_rs.py`
