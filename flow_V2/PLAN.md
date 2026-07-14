@@ -74,13 +74,14 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | 권고 | SCREENER archetype 은 **라벨 전용** 유지 + G5 분열 시 entry_strategy를 underlay playbook 정합으로 재유도(C1-3축과 합류) |
 | 게이트 | matrix import 가드 + 문서 1:1 |
 
-### S3 — premarket_low 생산자 (G6)
+### S3 — premarket_low 생산자 (G6) ⏸️ PROBE-GATED (2026-07-14 실측)
 
 | 항목 | 내용 |
 |---|---|
 | 목표 | EVENT_GAP_FILL 1순위 트리거 `premarket_low` 파이프 생산 |
 | 귀속 | observe provider / key_levels stamp |
 | 게이트 | 스캔 후보 필드 실측 >0 비율 · scenario_entry 폴백 빈도 감소 |
+| **차단(2026-07-14)** | 분봉 provider `_SESSION_OPEN_HHMMSS="090000"`(kis_intraday_provider.py:39) = **프리마켓(08:xx) 미fetch**. premarket_low 생산 = ①fetch stop_at 을 08:00 확장 + ②**KIS UN 피드가 NXT 프리(08:00-08:50) 분봉을 실제 반환하는지 라이브 probe(평일)**. 미확인 데이터에 생산자 날조 금지(원칙 A). = attended/weekday probe 소관. 현재는 trigger_chain 이 support 폴백(strategy_spec.py:268 명시)이라 시스템 동작(degraded). |
 
 ### S4 — 시나리오 적재 관측 대시보드/로그 (B1) ✅ 2026-07-14
 
@@ -90,13 +91,18 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | 게이트 | 1회 실 스캔 로그 또는 EOD 집계 스크립트 · honest-skip 기회비용 수치 |
 | 완료 | `scenario_intake_summary`(구 `_skipped`) **매 스캔 항상 방출**(구 `if skipped:` 게이트 폐지). 필드 = candidates·converted·skipped_total·**intake_rate**(기회비용 수치)·skipped_by_reason·**intake_by_playbook**(playbook별 converted/skipped 적재율). trade-inert·+3 TDD. EOD 집계 스크립트는 로그 rollup 필요 시 추가(현 per-scan 로그로 게이트 충족). |
 
-### S5 — 라벨/기하 분열 해소 (G5 · C1-3축)
+### S5 — 라벨/기하 분열 해소 (G5 · C1-3축) 🔬 설계확정 2026-07-14 (구현 대기)
 
 | 항목 | 내용 |
 |---|---|
 | 목표 | primary SCREENER 일 때 entry_strategy ↔ primary playbook archetype 정합 |
 | 원 BACKLOG | C1-3축 |
 | 게이트 | 불일치 시 fail-soft 정책 문서화 + 테스트 · watcher C1a 정합 게이트와 상류 통일 |
+| **실측(2026-07-14)** | ①watcher `_scenario_evaluate:353` 에 **이미 C1a 정합 게이트**(label archetype ≠ playbook archetype → scenario-first 폴백) = **오기하 안전 차단 존재**. 분열의 실피해 = (a)표시 라벨 오도 (b)scenario-first 정밀경로 상실(legacy `_PLAYBOOK_SPEC` 폴백). ②SCREENER 행 entry_strategy = grant=() 자세 seed(matrix) → 언더레이 engine-grant playbook 기하와 분열 가능. |
+| **설계(구현 스펙)** | scan_strategy ∈ SCREENER_TAGS ∧ allowed_playbooks 비면 → entry_strategy 를 언더레이 primary playbook 기하로 재유도(`derive_entry_strategy_v0((primary,))` 재사용). **급소(§3-J)**: primary 는 반드시 watcher C1a 게이트·시나리오 record 가 쓰는 **`select_primary_playbook(allowed_playbooks, style)`** 와 동일해야(그냥 `[0]` 쓰면 SWING 후보서 재분열 — style=="SWING"이면 첫 SWING_* 선택). **∴ ranker 아님 candidate_writer 에서 배선**(ranker 시점엔 최종 style 미확정). |
+| **상호작용** | ranker(779)가 이미 `_refine_entry_strategy_trendline`(SUPPORT_WAIT→TRENDLINE_WAIT 최근접 추세선) 적용 → 재유도 시 그 정밀화를 재적용해야 손실 없음(`_refine_entry_strategy_trendline(aligned, key_levels, bar.close)`). |
+| **잔여 위험** | entry_strategy 는 표시뿐 아니라 watcher geometry 선택에 소비(trade-inert 아님) → 정렬 시 scenario-first 활성 = entry 거동변경 → 테스트 + entry-path 검수. 단 라벨/좌표/기하 archetype 이 전부 일치하게 되므로 방향은 coherence↑. |
+| **구현 위치** | candidate_writer `_to_candidate_item`(thesis.style 확정 후·line 317~429) — SCREENER_TAGS·select_primary_playbook·derive_entry_strategy_v0·_refine_entry_strategy_trendline import. +테스트(SCREENER 정렬·SWING primary·trendline 보존·non-SCREENER 무변경). |
 
 ---
 
