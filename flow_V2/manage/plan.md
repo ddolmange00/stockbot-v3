@@ -1,8 +1,10 @@
 # manage 계층 — 포지션 관리 업그레이드 설계 (다요인 exit-forecast + 2차진입)
 
-> **이 파일 = 관리층 "다음 판(upgrade)"의 설계 SSOT.** 현재 시스템(코드 미러·엔진 사전) = [README.md](README.md).
+> **이 파일 = 관리층 "다음 판(upgrade)"의 설계 SSOT(본문).** 현재 시스템(코드 미러·엔진 사전) = [README.md](README.md).
 > 이 plan 은 **뭘·왜·어떻게 바꾸나**(설계 계약)를 담고, 구현 완료 시 그 내용이 README 로 흡수되고 이 plan 의
-> 해당 항목이 `[x]` 로 닫힌다. 상위 인덱스 = [../README.md](../README.md) · 백로그 = [../BACKLOG.md](../BACKLOG.md).
+> 해당 항목이 `[x]` 로 닫힌다. 상위 인덱스 = [../README.md](../README.md).
+> **작업 순서·게이트 SSOT(2026-07-14)** = [../PLAN.md](../PLAN.md) Phase P — 시나리오 뼈대(Phase S)·진입전 판정(E)·측정(M) **이후** I6/M3–M4.
+> 흐름·시나리오 완전성 = [../FLOW_MAP.md](../FLOW_MAP.md). 열린 항목 포인터 = [../BACKLOG.md](../BACKLOG.md).
 >
 > **작성 근거 (2026-07-13, attended·opus)**: 국장 shadow 청산 **7건 실측**(2승 5손) + **4트랙 자료조사**
 > (외부 Wyckoff/거래량 · 외부 다요인 청산 프레임워크 · 내부 관리-시점 신호 가용성 전수 · 내부 코드지형).
@@ -175,8 +177,9 @@ anti-martingale(≤0.5× 직전 leg)·합산 stop ≤1R 로 clamp([stop_manager.
 | M-U3 | 거래량 축 — RVOL dryup(soft)/surge(exit_forecast `_volume_axis`)·caller 배선 | 캐시 bars 파생 | [x] |
 | M-U4 | 레짐 축 — **가산 bias**·None→0 graceful degrade·caller threading(KOSPI·board v2) | exit_forecast `_regime_bias` | [x] |
 | M-U5 | **exit-forecast 결합기** 순수모듈+17테스트+**decider wire-in**(default OFF·replay 검증·precedence 6테스트) | `trade/manage/exit_forecast.py` | [x]† |
+| **M-4-CG** | **불타기 conviction 게이트 배선(2026-07-14·prior-first #11)** — exit_forecast ADD lean 을 불타기 4번째 게이트로(신고가·MFE 후). EXIT lean 미사용(2571 prior). env PYRAMID_CONVICTION_GATED(기본 ON)·PYRAMID_CONVICTION_ADD_THR(shadow-tune). demote-only 불변식(arm_r>=time_stop_min_mfe) assertion. safety No-S0/S1. | `position_manager._maybe_pyramid`·`3ce3ca9`·`12cd79c` | **[x]** |
 | M-U6 | thesis-invalidation 채널(anticipatory·close-confirm·time 재사용을 forecast 로 통합) | 재사용 통합 | [ ] |
-| M-U7 | 2차진입 = forecast 게이트 + VOLUME_GONE reap 을 forecast-기반으로 | 기존 트리거 수정 | [ ] |
+| M-U7 | 2차진입 = forecast 게이트 + VOLUME_GONE reap 을 forecast-기반으로 ← **다음 prior-first 단위**(entry-층 사다리 consider_pending·decide_volume_gone·BUY-side 안전) | 기존 트리거 수정 | [ ] |
 | M-U8 | structure_lo 보유 중 raise-only(확정 higher-low) | raise_only 재사용 | [ ] |
 | M-U9 | arm_r prior 0.75→0.35 (env `ARM_R`·이미 오프라인 확정) | env 플립 | [ ] |
 | — | (v2 deferred) 수급·뉴스velocity·매물대·섹터RS·rich thesis = 저빈도 게이트 | 후속 | [ ] |
