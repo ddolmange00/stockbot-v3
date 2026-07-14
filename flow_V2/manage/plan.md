@@ -483,6 +483,32 @@ HELP)**·giveback_off Δ-0.0055·trail_off Δ0. **★핵심**: iter5 synthetic �
   미세차 약한 신호. 신뢰근거 = N 아니라 **전 버킷·전 horizon 방향 일관성**. 절대 net-R 은 넓은 stop 탓 근사(상대
   레버 비교만 유효). 표본확대 = forward 성숙(calendar-gated·향후 수주). verdict=`self-reviewed, no cross-model`.
 
+### 11-12. ★entry/stop 재설계 measure-first — production stop 정정 + stop-method ablation (iter8·2026-07-14·owner "바로 진입해")
+> **★iter7 오류 정정(원칙 A)**: §11-11 replay 는 `candidate.scenario_stop`(−22~43%)을 썼으나, researcher 감사
+> (file:line) 결과 **라이브/shadow 는 `RiskSizer.size_long`(ATR14×tier, atr_tier basis)로 stop 배치**하고
+> scenario_stop 은 사이징 미사용(sizer-미주입 테스트 폴백 전용). → iter7 은 **틀린 stop 으로 측정**. production
+> primitive(RiskSizer·wilder_atr·classify_market_cap_tier·resim_campaign) 재사용해 재계측(신규 로직 0·
+> confound 3정정: stop=ATR sizer·atr_at_entry 주입[trail 활성]·qty=sizer). scratchpad `i6_prodstop.py`·`i6_stopmethod.py`.
+
+- **★결론 A — iter7 전략결론 SURVIVE(정정된 stop 위에서)**: production atr_tier stop(H5 n=386·H10 n=230)에서도
+  baseline −0.37R·win ~20%·**TP off 악화(−0.041)·불타기 near-dead(발화 1.5~2%·unlock 해도 net-R↓)**. 즉 iter7
+  방향(I6 배선보류·TP 유익·불타기 죽음·entry/stop 병목)은 **옳았다** — production stop 도 ~18-19% 넓기 때문
+  (high-ATR 모멘텀 × tier 2.0~2.5×). scenario_stop artifact 아님 확정.
+- **★결론 B — stop-method ablation(같은 진입·stop 만 변수)**: **① 타이트닝 REFUTED** — atr_1.0×/1.5× 가 더 나쁨
+  (whipsaw·75% 손절·median −1.0R). **② 구조 stop(swinglo10=최근10봉 저가−0.4ATR) 최선**(H5 −0.314·H10 −0.335·
+  Δ+0.05R vs atr_tier) — 더 *넓지만* 논리적 위치라 whipsaw 회피(손절 99→78). = **owner 구조-stop 철학 검증**(단
+  기제=타이트가 아니라 "지지 하단 논리적 배치"). **③ 전부 여전히 음수(−0.31~−0.48R)** → stop 은 2차 레버(~+0.05R).
+- **★결론 C — 1차 병목 = entry 선택, not stop**: 어떤 stop 방법도 이 진입을 흑자로 못 만듦. UP regime 이 전 방법서
+  최악(−0.40~−0.64·win 13% = 상승장 extended 모멘텀 체이싱). 알파는 **어느 후보를·언제 진입하는가**에 있음.
+- **★측정 한계(load-bearing·원칙 A)**: 이 하네스는 "전 후보 enter-at-open" 가정 — 실 shadow 는 activation/watch/
+  trigger 상태머신으로 **선별 진입**(대다수 미진입·pullback trigger 가격). 즉 하네스가 **진입 선택 층을 우회**하므로
+  "후보 universe 가 나쁜가"(a) vs "naive enter-at-open 이 나쁜가"(b)를 **구분 못 함**. entry 알파 측정 = watcher/
+  activation replay 또는 실 shadow book(data/ledger/counterfactual) 실진입 분석 필요(별도 harness·다음 트랙).
+- **다음(entry-selection 트랙)**: ①실 shadow book 실진입 분석(ground-truth·12+trades) ②extension 필터 검증
+  (candidate.do_not_chase_above — entry-open>chase 면 제외 시 expectancy 개선?) ③watcher/activation replay harness.
+  stop 측면 결론=**swinglo10 구조 stop 채택 후보**(Δ+0.05R·owner 철학·단 measure-first 라 배선은 entry 트랙 후).
+  caveat: day-clustered 소표본·relative 비교만 유효·verdict=`self-reviewed, no cross-model`.
+
 ## 12. DART 공시 + 미장 섹터 → 국장 매매 전과정 정교화 (owner 2026-07-14 지시·researcher 2기 감사)
 > owner: "DART 공시 제대로 이용해 스캔/진입/관리에 싹 구체화·모든 경우의 수 구현 + 미장 섹터도 국장 매매 활용."
 > §3-K: "모든 경우의 수" = DART 이벤트타입 × (스캔/진입/관리) 분기표 전수(§H). 유효 openDART 키 확인(status 000).

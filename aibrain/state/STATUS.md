@@ -101,9 +101,18 @@ scratchpad only). **실측**(15 look-ahead-safe 파일·2026-06-03~07-09·H5/H10
 알파≈0. **③1차 병목=entry/stop, not manage** — 승률 10~21%·평균 −0.4R·레버 Δ가 bleed 에 압도([[feedback-manage-edge-is-winners-not-exit-20260713]]
 실증). **★I6 판정=배선 보류**(synthetic 근거 배선했으면 시스템 악화·−0.062R measure-first 게이트 집행). 재개조건=narrower 구조stop 승자생성
 (strategy 선결)→발화율 유의미화 후 재측정. caveat: 표본 day-clustered(약신호)·신뢰=버킷/horizon 일관성·절대R 근사. verdict=self-reviewed,no cross-model.
-**다음(잔여 대부분 gated/deferred)**: ①라이브 order_loop regime 패리티=calendar+실거래 활성화 시 safety-auditor(gated) ②I3b sector 필드=
-deferred consumer(원칙D 주의·dashboard/breadth/portfolio 미구축) ③**I6=측정 배선보류(§11-11)** — 재개는 strategy 층 stop 개선 gated ④코어 manage
-M2-M4=S1 표본 시간-gated. **재방향(iter7)**: 최고 레버리지=manage 아니라 **entry/stop 품질**(넓은 −22~43% scenario_stop→승자 부재). red line 불변·env 훅차단(owner). Grok=라이브 점화 직전.
+**★iteration8 = entry/stop 재설계 measure-first(owner "바로 진입해") + iter7 stop 오류 정정(plan §11-12)**: researcher 감사로
+**iter7 이 틀린 stop 을 썼음 발견**(scenario_stop=−22~43%=사이징 미사용; 라이브는 RiskSizer ATR14×tier). production primitive 재사용해
+재계측(신규로직0). **①iter7 결론 SURVIVE**: production atr_tier stop(H5 386·H10 230)에서도 −0.37R·TP off 악화·불타기 near-dead → 방향
+옳았음(production stop 도 ~18-19% 넓음). **②stop-method ablation**: 타이트닝 REFUTED(atr_1.0×/1.5× 더 나쁨·whipsaw·median −1.0R)·
+**구조 stop(swinglo10=최근10봉 저가−0.4ATR) 최선**(Δ+0.05R·owner 철학 검증·기제=논리적 배치)·**전부 여전히 음수**(stop=2차 레버).
+**③1차 병목=entry 선택, not stop** — 어떤 stop 도 이 진입 흑자化 실패·UP regime 최악(체이싱). **★측정한계**: 하네스가 "전 후보 enter-at-open"
+가정→실 shadow 의 activation/watch 선별진입을 우회→"universe 나쁨 vs naive entry 나쁨" 구분불가. entry 알파=watcher replay/실 shadow book
+분석 필요(별도 harness). **다음(entry-selection 트랙)**: ①실 shadow book 실진입 분석(ground-truth) ②extension 필터(do_not_chase_above) 검증
+③watcher/activation replay harness. stop 결론=swinglo10 채택후보(배선은 entry 트랙 후·measure-first).
+**다음(잔여 gated/deferred)**: ①라이브 order_loop regime 패리티=calendar+ENABLE_TRADING+safety-auditor(gated) ②I3b sector 필드=deferred
+③**I6=측정 배선보류(§11-11)** ④코어 manage M2-M4=S1 표본 시간-gated. **★재방향(iter8 확정)**: 최고 레버리지=stop 도 manage 도 아닌
+**entry 선택 품질**(어느 후보·언제) — 측정엔 watcher/activation replay harness 선결. red line 불변·env 훅차단(owner). Grok=라이브 점화 직전.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
