@@ -177,9 +177,9 @@ engine DETECTED tags
 
 | ID | 갭 | 심각도 | 증거·영향 |
 |---|---|---|---|
-| **G1** | matrix `stop_source` 가 `build_trade_plan` 미소비 | **BROKEN wiring** | 시나리오 스탑 = ATR-floor only · D0 구조 스탑과 이원화 |
-| **G2** | matrix `fallback_archetype` 미소비 | **BROKEN wiring** | SCREENER RECLAIM/BREAKOUT 시드가 기하에 안 붙음 |
-| **G3** | matrix `level_tf` 미소비 | **BROKEN wiring** | 진입 TF 스탑 정합(plan_stop_placement) 미연결 |
+| ~~G1~~ | ~~matrix `stop_source` 가 `build_trade_plan` 미소비~~ ✅ 2026-07-14 (S1) | 해소 | 실 스탑은 `spec.stop_source`→`resolve_stop_source_level`(실행 경로)·intraday_swing_low 우선(S-U2). scenario 표시 이원화(G7)는 별개 |
+| ~~G2~~ | ~~matrix `fallback_archetype` 미소비~~ ✅ 2026-07-14 (S2·S5) | 해소·정직 | provenance-only(소비자 0). SCREENER×언더레이 archetype 정합 = candidate_writer entry_strategy 재유도(S5)가 담당 — matrix 필드 배선 불요 |
+| ~~G3~~ | ~~matrix `level_tf` 미소비~~ ✅ 2026-07-14 (S2·S1) | 해소·정직 | provenance-only(소비자 0). 진입-TF 스탑 = `eod_flatten` 마커 + intraday_swing_low(S-U2)가 담당 — level_tf 배선 불요 |
 | **G4** | SCREENER 단독 진입 불가 | 설계·정직 | “검색식=전략” 착각 시 허수 시나리오 기대 |
 | ~~G5~~ | ~~SCREENER primary × underlay playbook 라벨/기하 분열~~ ✅ 2026-07-14 (S5) | 해소 | candidate_writer 가 SCREENER primary entry_strategy 를 언더레이 playbook 기하로 재유도(watcher 동일 select_primary_playbook) → C1a 정합·scenario-first 활성 |
 | **G6** | `premarket_low` 미생산 | **BROKEN producer** | EVENT_GAP_FILL 1순위 트리거 죽음 → support 폴백 |

@@ -22,6 +22,14 @@ lead 시드값(research.md §2 D3-2 판정 + 트랙B 조사 표 — 돌파류=BR
 드리프트 가드로 어휘 무결(EntryStrategyLabel·PLAYBOOKS·_ARCHETYPES·_STOP_SOURCES·SCREENER_TAGS·candidate_type
 전수 커버). trade-inert: entry_strategy 는 표시·매트릭스 키 전용(랭킹/진입 게이트 무영향, 원칙 G);
 granted_playbooks 만 랭커 진입권한 부여(어댑터 stamp 승계·reconstruction byte-identical).
+
+**S2(G2·G3 해소·2026-07-14): ``fallback_archetype``·``level_tf``·``stop_source`` = provenance/표시-only
+(런타임 소비자 0 — grep 확인).** "BROKEN wiring"이 아니라 **거동은 다른 SSOT가 소유**한다: ①진입-TF
+구조 스탑(구 level_tf 의도) = ``strategy_spec.eod_flatten``(단타 마커) + ``resolve_stop_source_level``
+(``intraday_swing_low`` 우선·S-U2) ②SCREENER-언더레이 archetype 정합(구 fallback_archetype 의도) =
+candidate_writer 의 entry_strategy 재유도(S5·select_primary_playbook) ③실 스탑 = ``spec.stop_source``
+(strategy_spec 직독·matrix 사본 아님). 이 3필드는 매트릭스 완전성/표시용 파생 메타로 **의도적 유지**하되
+거동 배선 대상이 아니다 — 향후 이 값을 읽어 거동을 바꾸려면 위 SSOT 와의 이원화를 먼저 해소할 것(§3-J).
 """
 from __future__ import annotations
 
