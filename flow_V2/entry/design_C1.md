@@ -69,3 +69,29 @@ Watcher.evaluate 우선순위:
 분기표 전수 테스트(라벨 7 × 가격 위치) + 시나리오-less 파리티 probe(동일 입력 → 현행/신규 WatchResult
 동일) + 기존 watcher/decider/order_tick 테스트 전건 + **safety-auditor 최상 강도** + **Grok 교차 실소환**
 (order-path 트리거 로직 변경 = 예약 조건 해당) + shadow 관측(재가동 후 intent 분포 diff — 평일).
+
+---
+
+## C1c — RETEST 2-phase 상태머신 (설계 · 2026-07-15 loop 세션8 iter3)
+
+> BACKLOG/PLAN C1c(설계 선행·order-path). 자료조사 = researcher 매핑. 병목 근거 = M-harness(TIME_STOP 5/7·stop-폭 confound 지배 → 진입/스탑 품질이 최대 레버)·do_not_chase(E2) 테마.
+
+### 근본 문제
+현 v1(`consider_breakout_retest_plan`·shadow_lifecycle.py:1475)은 **chase-demote fallback ladder** — 돌파가 chase-demote(R:R/상한가/VI/lunch/do_not_chase) 될 때만 **같은 틱에** breakout 레벨에 resting limit 을 놓는다(pullback 근사·§17). watcher 는 **stateless per-tick**(watcher.py:432·440): 돌파 후 다음 틱이 레벨 아래면 WATCH 복귀·**돌파 무기억**. ScenarioState(scenario_queue.py:90)에 **"돌파 관측→리테스트 대기" 래치 부재** → 밴드 내 깨끗한 돌파는 IMMEDIATE 추격(리테스트 기회 상실).
+
+### 목표 (2-phase)
+BROKE(레벨 종가 돌파+역할반전) → RETEST_ARMED(리테스트 limit 재무장·래치) → RETEST_CONFIRMED(레벨 복귀+홀드/바운스) → ENTER. 추격 대신 리테스트 = 더 타이트 진입·더 나은 R:R·do_not_chase 정합.
+
+### 빠진 조각 = phase-1 래치(신규) · 배치 mechanics = 재사용(§7-8③)
+- 재사용: `build_retest_ladder_plan`(trade_plan.py:626)·`build_tranche_plan`(1R/anti-martingale SSOT)·`consider_breakout_retest_plan`·`candidate_is_breakout`(entry_confirm.py:141)·ScenarioQueueStore 영속·전이표 mechanism.
+- 신규: (a)break-관측 predicate(종가>레벨+역할반전·순수) (b)`ScenarioState.RETEST_ARMED` + 전이표 항목 (c)retest-confirm gate(레벨 복귀+홀드·순수). 래치는 stateless watcher 아닌 **scenario_queue(영속)**에 거주.
+
+### 단계 슬라이스 (안전 우선 · measure-before-live)
+| # | 슬라이스 | order-path? | 검수 |
+|---|---|---|---|
+| **C1c-1** | 순수 predicate(break_observed·retest_confirmed) + `RETEST_ARMED` 상태 + 전이표 + shadow 큐 배선(env flag·default shadow-on/live-off·live 미진입=inert) | scenario_queue 상태기계(공유·**additive·live-inert**) | safety-auditor(additive live-inert 확인) |
+| **C1c-2** | 오프라인 replay: 추격 돌파 중 리테스트 fill 가능 비율·R:R 개선 측정(manage_resim 패턴 재사용·prior-first) | trade-inert | 자체 스택 |
+| **C1c-3** | live 배선(order_loop routing `:3163-3262` + `_submit_ladder_leg1` + 양-loop 파리티) — C1c-2 edge 확인 후 | **YES(발주 트리거)** | safety-auditor 最上 + **Grok 교차 실소환** |
+
+### 불변식 (제약)
+1R/anti-martingale(`build_tranche_plan` 무접촉)·raise-only·naked-stop/kill_switch 무접촉·**"chase-demote 돌파는 리테스트로만 진입·시장가 금지"**(order_loop.py:3256 breakout_retest_no_ladder 보존)·shadow-live conjunct 파리티(observe_loop.py:1451 ≡ order_loop.py:3170). 전이표 변경 = [S4 Grok 교차검수 대상](scenario_queue.py:119) 상속.

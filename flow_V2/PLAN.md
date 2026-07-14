@@ -154,7 +154,7 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 
 | ID | 내용 | 게이트 |
 |---|---|---|
-| **C1c** | RETEST 2-phase 상태머신 | 설계 선행 · order-path |
+| **C1c** | RETEST 2-phase 상태머신 | ✅ **설계 완료**(design_C1.md §C1c·2026-07-15) — 3 슬라이스: C1c-1(phase-1 래치: break/retest predicate + RETEST_ARMED 상태 + shadow 배선·additive live-inert·safety-auditor)·C1c-2(offline replay edge 측정)·C1c-3(live 배선·order-path·**Grok 교차**). 다음 착수 = C1c-1 |
 | **B3-집행** | 종가배팅 15:20–15:30 집행 + overnight 분해 | 평일 probe |
 | **loose_entry** | 기본 OFF · shadow 검증 후 | env |
 
