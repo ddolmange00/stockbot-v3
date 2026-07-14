@@ -39,7 +39,7 @@ from trade.infra.runtime.order_loop import (
 )
 from trade.infra.runtime.trade_journal_sink import TradeJournalSink
 from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.manage.models import Position, PositionAction, PositionState
+from trade.manage.models import ManageParams, Position, PositionAction, PositionState
 from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
@@ -98,6 +98,8 @@ def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
             "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
             "DATA_STATE_DIR": str(tmp_path / "state"),
             "DATA_LEDGER_DIR": str(tmp_path / "logs"),
+            # M-4 mechanics: conviction 게이트 OFF(불타기 집행 경로 검증 — 게이트는 test_s0d_m4 커버).
+            "PYRAMID_CONVICTION_GATED": "false",
         },
         "test",
     )
@@ -168,7 +170,7 @@ def _rt(tmp_path, *, rows=(), price=None, order_response=None, equity=None, equi
         )
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    return runtime, build_order_runtime(runtime), holdings_box, price_box
+    return runtime, build_order_runtime(runtime, manage_params=ManageParams(pyramid_conviction_gated=False)), holdings_box, price_box
 
 
 def _position(

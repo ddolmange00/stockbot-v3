@@ -112,6 +112,12 @@ class ManageParams:
     pyramid_max_adds: int = 3
     pyramid_size_ratio: float = 0.5
     pyramid_arm_r: float = 1.0
+    # M-4 conviction 게이트(2026-07-14 prior-first·owner "동적화는 이론값으로 지금 배선"): 불타기를
+    # 신고가·MFE 만으로 발화하지 않고, 다축 conviction(exit_forecast: 구조+모멘텀+거래량+레짐)이 ADD lean
+    # 일 때만 추가한다(승자 continuation 확인 — O'Neil/Livermore 피라미딩 prior). 소프트청산 EXIT lean 은
+    # 미사용(2571-trade prior 열위). True=게이트 ON(기본·prior-first "enabled=true"), False=구 거동(신고가·
+    # MFE 만·byte-identical). demote-only(더 선별적 — raise-only/1R/anti-martingale 무접촉). shadow 로 보정.
+    pyramid_conviction_gated: bool = True
     # M-9 부분 손절(리스크 축소) — flow/13 S0D §4 M-9 · research/03 E4 §1 표 "부분 손절 (리스크 축소)".
     # 근거: "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의 보유 중 버전 — 손절선 도달 前 선제 리스크 축소.
     # 미실현 손실 상태(price < entry)에서 가격이 entry→stop 거리의 risk_cut_trigger_frac 이상 침투(진입가에서
@@ -203,6 +209,16 @@ class ManageParams:
         if not (math.isfinite(self.pyramid_arm_r) and self.pyramid_arm_r > 0):
             raise ValueError(
                 f"ManageParams.pyramid_arm_r must be a finite number > 0, got {self.pyramid_arm_r!r}"
+            )
+        # M-4 conviction 게이트 demote-only 불변식(safety-audit §3-J): pyramid_arm_r >= time_stop_min_mfe_r.
+        # 위반 시 conviction 게이트가 차단한 불타기 후보(mfe >= arm_r)가 time_stop min_mfe_r 미만 창(arm_r <
+        # min_mfe_r)에 들어가 time_stop market exit 로 전환될 수 있어 "게이트=발화 축소만" 보장이 깨진다.
+        # 기본(1.0 >= 0.5) 안전하나 임의 env 조합서도 demote-only 유지하도록 boot fail-loud.
+        if self.pyramid_arm_r < self.time_stop_min_mfe_r:
+            raise ValueError(
+                f"ManageParams.pyramid_arm_r ({self.pyramid_arm_r}) must be >= time_stop_min_mfe_r "
+                f"({self.time_stop_min_mfe_r}) — conviction 게이트 demote-only 불변식(gate-blocked 불타기가 "
+                "time_stop exit 로 전환되는 창 차단)"
             )
         # M-9 부분 손절: enabled 는 bool, trigger_frac·frac 은 (0, 1) 개구간(경계 무의미 — 위 주석 참조).
         # fail-loud(P3-1 env fail-loud 동형). risk_cut_enabled=False(기본)여도 값은 검증(오설정 조기 표면화).

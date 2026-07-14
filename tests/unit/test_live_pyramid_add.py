@@ -33,7 +33,7 @@ from trade.infra.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
-from trade.manage.models import Position, PositionAction, PositionState
+from trade.manage.models import ManageParams, Position, PositionAction, PositionState
 from trade.manage.position_store import RuntimeState
 from trade.manage.stop_manager import pyramid_new_stop
 from trade.shared.kis.order_records import Holding
@@ -61,6 +61,9 @@ def _settings(tmp_path) -> Settings:
             "ENABLE_TRADING": "true",
             "DATA_STATE_DIR": str(tmp_path / "state"),
             "DATA_LEDGER_DIR": str(tmp_path / "logs"),
+            # M-4 mechanics 테스트: conviction 게이트 OFF(추가 BUY 제출/kill/grow 집행 격리 검증 — 게이트
+            # 자체는 test_s0d_m4_pyramiding.TestPyramidConvictionGate 가 축 주입으로 커버).
+            "PYRAMID_CONVICTION_GATED": "false",
         },
         "test",
     )
@@ -143,7 +146,10 @@ def _rt(tmp_path, *, rows=(), price=None, order_response=None, equity=_EQ):
         )
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    return runtime, build_order_runtime(runtime), holdings_box, price_box
+    # M-4 mechanics: conviction 게이트 OFF(추가 BUY 집행/kill/grow 격리 — 게이트는 test_s0d_m4 커버).
+    # _rt 는 편의상 build_order_runtime 에 manage_params 미전달(=기본)이라 여기서 명시 주입.
+    order_rt = build_order_runtime(runtime, manage_params=ManageParams(pyramid_conviction_gated=False))
+    return runtime, order_rt, holdings_box, price_box
 
 
 def _armed_position(qty=100, *, entry=70000.0, stop=69000.0, current_stop=None, high=70500.0):
@@ -342,7 +348,7 @@ def test_crash_window_add_persisted_and_filled_re_adopts_grown(tmp_path):
     price_box = {"price": 71500.0}
     http = httpx.Client(transport=_router(holdings_box=holdings_box, price_box=price_box, equity=_EQ))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime)
+    rt = build_order_runtime(runtime, manage_params=ManageParams(pyramid_conviction_gated=False))
     ledger = LoopLedger()
     managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
     # add tick: balance 100 (add not yet reflected) -> gate passes -> submit + in-place grow to 150.
@@ -402,7 +408,7 @@ def _fresh_rt(tmp_path, *, rows, price, nonce):
     price_box = {"price": price}
     http = httpx.Client(transport=_router(holdings_box=holdings_box, price_box=price_box, equity=_EQ))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce=nonce, http=http)
-    return runtime, build_order_runtime(runtime)
+    return runtime, build_order_runtime(runtime, manage_params=ManageParams(pyramid_conviction_gated=False))
 
 
 def test_pre_grow_crash_marker_blocks_second_add(tmp_path):

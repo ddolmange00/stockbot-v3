@@ -121,6 +121,11 @@ def resim_campaign(
         raise ValueError(f"qty must be an int >= 1, got {qty!r}")
 
     initial_1r = qty * per_share_risk  # R 정규화 분모(진입 시점 동결 — add 무관·plan §11-6-4)
+    # M-4 conviction 게이트는 resim 서 강제 OFF(fidelity 제약·adverse-first 동류): resim 은 forward bars
+    # 만 있고 conviction 축(rvol/rsi/regime)을 재현 못 하므로 게이트 ON 이면 불타기가 영구 차단돼 레버
+    # 측정이 불가. 따라서 **mechanical pyramiding 상한**을 모델한다(축 있는 라이브/shadow 는 게이트 활성).
+    if manager is None:
+        params = replace(params or ManageParams(), pyramid_conviction_gated=False)
     mgr = manager or PositionManager(params)
 
     pos: Position | None = Position(

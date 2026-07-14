@@ -6530,6 +6530,8 @@ def main(argv: list[str] | None = None) -> None:
         pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds),
         pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio),
         pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
+        pyramid_conviction_gated=settings.get_bool(
+            "PYRAMID_CONVICTION_GATED", _mp_def.pyramid_conviction_gated),  # M-4 conviction(prior-first)
         # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R.
         # alpha C2(shadow-live 파리티): live 도 진입 시점 candidate scenario_target 을 target_at_entry 로 스탬프
         # → "structure_target" 모드에서 실평가(min(entry+tp1_r*R, target)·구조 목표 더 가까우면 조기 익절). 기본

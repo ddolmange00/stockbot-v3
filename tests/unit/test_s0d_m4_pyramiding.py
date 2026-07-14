@@ -61,13 +61,21 @@ def _pos(**over) -> Position:
 
 
 def _params(**over) -> ManageParams:
-    base = {"pyramid_max_adds": 3, "pyramid_size_ratio": 0.5, "pyramid_arm_r": 1.0}
+    # M-4 mechanics 테스트는 conviction 게이트 OFF(arm/depth/ratio/총-1R stop 격리 검증). 게이트 자체는
+    # 아래 TestPyramidConvictionGate 가 별도 커버(축 주입).
+    base = {"pyramid_max_adds": 3, "pyramid_size_ratio": 0.5, "pyramid_arm_r": 1.0,
+            "pyramid_conviction_gated": False}
     base.update(over)
     return ManageParams(**base)
 
 
-def _tick(price: float, *, data_ok: bool = True) -> ManageContext:
-    return ManageContext(last_price=price, data_ok=data_ok)
+def _tick(price: float, *, data_ok: bool = True, **axes) -> ManageContext:
+    return ManageContext(last_price=price, data_ok=data_ok, **axes)
+
+
+# 100-scale conviction 축(실측: 아래=lean ADD·score 1.7 / weak=HOLD).
+_ADD_AXES = {"vwap": 105.0, "day_high": 112.0, "day_low": 100.0, "rsi": 75.0, "rvol": 2.5}
+_WEAK_AXES = {"vwap": 112.0, "day_high": 112.0, "day_low": 100.0, "rsi": 45.0, "rvol": 0.3}
 
 
 # --------------------------------------------------------------------------- #
@@ -139,6 +147,14 @@ def test_params_max_adds_zero_is_valid_off():
     ManageParams(pyramid_max_adds=0)  # 0 = 기능 off, 합법
 
 
+def test_params_arm_r_must_be_ge_time_stop_min_mfe():
+    """M-4 conviction demote-only 불변식(safety-audit §3-J): pyramid_arm_r >= time_stop_min_mfe_r."""
+    with pytest.raises(ValueError, match="demote-only 불변식"):
+        ManageParams(pyramid_arm_r=0.3, time_stop_min_mfe_r=0.5)  # arm < min → 게이트-차단 불타기 time_exit 창
+    ManageParams(pyramid_arm_r=0.5, time_stop_min_mfe_r=0.5)  # 경계(==) 합법
+    ManageParams(pyramid_arm_r=1.0, time_stop_min_mfe_r=0.5)  # 기본 안전
+
+
 # --------------------------------------------------------------------------- #
 # env 배선 경계 (PYRAMID_* — live/shadow SAME env 단일소스)
 # --------------------------------------------------------------------------- #
@@ -198,6 +214,34 @@ def _tp1_locked_pos(**over) -> Position:
             "state": PositionState.TP1_LOCKED}
     base.update(over)
     return _pos(**base)
+
+
+class TestPyramidConvictionGate:
+    """M-4 conviction 게이트(prior-first): 신고가·MFE 충족해도 다축 conviction(ADD lean) 없으면 불타기 차단."""
+
+    def test_gate_on_blocks_add_without_conviction(self):
+        # 신고가·MFE 충족(price 110>high 105·mfe 1R)이나 conviction 축 부재 → forecast HOLD → ADD 차단.
+        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
+            _tp1_locked_pos(), _tick(110.0))
+        assert res.action is not PositionAction.ADD
+
+    def test_gate_on_allows_add_with_strong_conviction(self):
+        # 신고가·MFE 충족 + 강 conviction(rvol surge·vwap 위·rsi 강 = ADD lean) → 불타기 발화.
+        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
+            _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
+        assert res.action is PositionAction.ADD and res.reason == "pyramid_add"
+
+    def test_gate_on_blocks_add_with_weak_conviction(self):
+        # 축은 있으나 약함(HOLD lean) → 차단(신고가만으로 불타기 금지).
+        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
+            _tp1_locked_pos(), _tick(110.0, **_WEAK_AXES))
+        assert res.action is not PositionAction.ADD
+
+    def test_gate_off_is_old_mechanical_behavior(self):
+        # 게이트 OFF = conviction 무관 신고가·MFE 만으로 발화(byte-identical 구거동).
+        res = PositionManager(_params(pyramid_conviction_gated=False)).manage(
+            _tp1_locked_pos(), _tick(110.0))
+        assert res.action is PositionAction.ADD
 
 
 def test_add_fires_when_all_conditions_met():
