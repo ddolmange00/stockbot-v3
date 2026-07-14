@@ -10,7 +10,9 @@
 - **S1 스탑 뼈대(S-U1 `4775db5`·S-U2/U3 `6f19150`)**: G1 이원화 실측(실행 경로가 daily-TF 스탑 -16~-37% 사용=owner -44% 근본). `compute_intraday_swing_low`(정규세션 분봉 detect_swings·look-ahead-safe) → `resolve_stop_source_level`이 단타(eod_flatten)×daily-scale 일 때 우선(S03d/S05만·§3-K). S-U3=기존 min-floor 가 방어→산식 불요(§7-6). safety-audit **No S0**·F1(shadow structure_lo 가드) 근본수정. 잔여=S-U4/U5(probe)/U6(shadow)·F2(EV 하네스 오모델·귀속 M-harness).
 - **S4 관측(`1aa6f82`)**: `scenario_intake_summary` 매 스캔 방출(intake_rate·playbook별)·B1 닫힘. **E2(`8f0f788`)**: watcher `_chase_demoted` 5번째 사유=`price>do_not_chase_above`→QUEUE 강등·G8 해소·demote-only.
 **★iteration15 = "그 다음" scoping(2 잠재버그 사전차단·`f99aceb`)**: **S3=PROBE-GATED**(분봉 provider stop_at=09:00→프리마켓 미fetch·NXT 프리 평일 probe 필요·원칙 A 날조 금지). **S5(G5) 설계확정**: watcher C1a 정합 게이트 이미 존재(오기하 안전차단)·정렬은 candidate_writer 에서 `select_primary_playbook(style)`로(ranker=style 미확정→SWING 재분열)+trendline 재적용. plan §S5 구현스펙 완비.
-**다음(iteration16) = S5 구현**(candidate_writer entry_strategy 정렬·SCREENER×언더레이·style-aware·trendline 보존·+테스트·entry-path 검수). 이어서 E1·M-harness. verdict=self-reviewed, no cross-model.
+**★S5 완료(`c1cc829`·iteration16·FLOW_MAP G5 해소)**: candidate_writer 가 SCREENER primary 후보의 entry_strategy 를 watcher·시나리오와 **동일** select_primary_playbook(thesis.style)로 언더레이 playbook 기하 재유도(§3-J SWING 재분열 방지·trendline 보존). label/좌표/기하 일치 → C1a scenario-first 활성. **safety-auditor: No S0**·안전 불변식 무접촉. ⚠️정직화(S2): 표시-only 아님 — SCREENER pullback 후보 사이징 stop 이 zone_lo→ATR-only 전환(수량 변화)·방향=shadow net-R 실측이 닫음(귀속 M-manage). +3 TDD·10523 passed.
+**★Phase S 대부분 완결**: S1(스탑 뼈대)·S4(관측)·S5(라벨-기하) done + G1/G5/G8 해소. 잔여=S3(probe-gated)·S2(matrix 필드 소비/폐기 명시)·S-U4~U6(gated).
+**다음(iteration17) = Phase E/M**: E1(YES/WATCH/DISCARD 분기표 코드+문서) 또는 M-harness(watcher/activation replay·실 shadow 진입 분석 — 알파 진단 해금·owner 고수익 목표 직결). verdict=self-reviewed, no cross-model.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션6) — ★검증된 21결정 커버리지 맵(owner task#1 완료) + S0 replay 드라이버 완성 (owner "루프로 국장 파이프라인 전과정 동적화·정교·고수익 알파·간격 최소·그록 활용")]**
 **자율 루프 iteration1.** ①**owner task#1 = 21결정 커버리지 맵 verified**(3 병렬 researcher·각 결정 file:line 실측): **국장 = 0/19 DYNAMIC**

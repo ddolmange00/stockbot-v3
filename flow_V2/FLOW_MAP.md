@@ -181,7 +181,7 @@ engine DETECTED tags
 | **G2** | matrix `fallback_archetype` 미소비 | **BROKEN wiring** | SCREENER RECLAIM/BREAKOUT 시드가 기하에 안 붙음 |
 | **G3** | matrix `level_tf` 미소비 | **BROKEN wiring** | 진입 TF 스탑 정합(plan_stop_placement) 미연결 |
 | **G4** | SCREENER 단독 진입 불가 | 설계·정직 | “검색식=전략” 착각 시 허수 시나리오 기대 |
-| **G5** | SCREENER primary × underlay playbook 라벨/기하 분열 | **PARTIAL/risk** | C1a 라벨 archetype 오버라이드와 상호작용 |
+| ~~G5~~ | ~~SCREENER primary × underlay playbook 라벨/기하 분열~~ ✅ 2026-07-14 (S5) | 해소 | candidate_writer 가 SCREENER primary entry_strategy 를 언더레이 playbook 기하로 재유도(watcher 동일 select_primary_playbook) → C1a 정합·scenario-first 활성 |
 | **G6** | `premarket_low` 미생산 | **BROKEN producer** | EVENT_GAP_FILL 1순위 트리거 죽음 → support 폴백 |
 | **G7** | 스캔 scenario_stop ≠ 라이브 sizer 구조 스탑 | **PARTIAL** | 표시 계획 vs 실 사이징 거리 불일치 가능 |
 | ~~G8~~ | ~~do_not_chase_above 진입 미소비~~ ✅ 2026-07-14 (E2) | 해소 | watcher `_chase_demoted` 5번째 사유 배선 — `price > do_not_chase_above` → IMMEDIATE 강등(QUEUE·demote-only) |
