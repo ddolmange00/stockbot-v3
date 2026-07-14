@@ -238,7 +238,9 @@ def derive_scenario(
 
     R3-S1(2026-07-03): 진입 기하 계산은 L1 ``trade.strategy.trade_plan.build_trade_plan`` 단일 소스로
     이동했다(불변식 ⑤). 이 함수는 그 TradePlan 을 tuple 반환형으로 **faithful 투영**하는 thin adapter —
-    스캐너 경로라 ``prefer_stop_source=False``(D0 구조 스톱 미적용) → scenario_* 값 byte-identical.
+    ``prefer_stop_source=False``(D0 full 구조 스톱 미적용). **F2②(2026-07-14)**: 단, build_trade_plan 이
+    단타xdaily-scale 후보의 표시 stop 을 진입 TF intraday_swing_low 로 정합(executor 파리티) → 그 코호트만
+    scenario_stop 이 종전 daily-scale 값과 다르다(의도된 표시 파리티). 그 외 후보는 byte-identical.
 
     ``price`` (S0D S3 + SL4): generic 지지-눌림 시나리오 산출용 현재가. SL4(D3-6): archetype 있으나 진입
     레벨 부재 후보도 generic 으로 강등 산출(상위 N 시나리오 보장). setup 경로(archetype+진입 레벨 정상)는

@@ -62,6 +62,50 @@ def test_build_trade_plan_scanner_path_equals_derive_scenario(playbook, kl, atr)
     assert plan.gap_reason == gap
 
 
+def test_scanner_scenario_stop_prefers_intraday_for_daytrade_daily_scale():
+    """F2②(표시 파리티): 단타(eod_flatten)xdaily-scale 후보의 표시 scenario_stop 이 executor
+    (resolve_stop_source_level)와 동일하게 진입 TF intraday_swing_low(daily 보다 타이트)를 반영."""
+    from trade.strategy.strategy_spec import resolve_stop_source_level, resolve_strategy
+
+    # S03d_pullback_day: PULLBACK · stop_source=support_zone_lo(daily-scale) · eod_flatten=True.
+    base = {"support": 30500.0, "support_zone_lo": 30000.0, "support_zone_hi": 31000.0,
+            "resistance": 34000.0}
+    kl_daily = KeyLevels(**base)                                  # intraday 부재
+    kl_intraday = KeyLevels(**base, intraday_swing_low=30600.0)   # 진입 TF 타이트 구조
+    atr = 400.0
+    plan_daily = build_trade_plan("INTRADAY_PULLBACK_RETEST", kl_daily, None, atr)
+    plan_intraday = build_trade_plan("INTRADAY_PULLBACK_RETEST", kl_intraday, None, atr)
+    assert plan_daily.plan_stop is not None and plan_intraday.plan_stop is not None
+    # intraday_swing_low(30600) > support_zone_lo(30000) → 롱 스탑 더 타이트(=더 높음).
+    assert plan_intraday.plan_stop > plan_daily.plan_stop
+    # executor 파리티: 표시 floor 소스 == resolve_stop_source_level(단타xdaily-scale=intraday).
+    spec = resolve_strategy("INTRADAY_PULLBACK_RETEST")
+    assert resolve_stop_source_level(spec, kl_intraday) == 30600.0
+    assert 0.0 < plan_intraday.plan_stop < plan_intraday.entry_anchor
+    # derive_scenario(스캐너 어댑터)도 동일 반영(단일 소스).
+    assert derive_scenario("INTRADAY_PULLBACK_RETEST", kl_intraday, None, atr)[1] == plan_intraday.plan_stop
+
+
+def test_scanner_scenario_stop_unchanged_for_swing_even_with_intraday():
+    """스윙(eod_flatten=False)은 진입 TF=일봉 → intraday override 미발동(byte-identical)."""
+    base = {"support": 30500.0, "support_zone_lo": 30000.0, "support_zone_hi": 31000.0,
+            "resistance": 34000.0}
+    plan_with = build_trade_plan(
+        "SWING_PULLBACK_BUY", KeyLevels(**base, intraday_swing_low=30600.0), None, 400.0)
+    plan_without = build_trade_plan("SWING_PULLBACK_BUY", KeyLevels(**base), None, 400.0)
+    assert plan_with.plan_stop == plan_without.plan_stop
+
+
+def test_scanner_scenario_stop_unchanged_for_daytrade_non_daily_scale_source():
+    """단타라도 stop_source 가 진입 TF-native(orb_low)면 override 미발동(각 전략 논지 보존)."""
+    base = {"orb_high": 81000.0, "orb_low": 79000.0, "support": 74000.0, "support_zone_lo": 72000.0,
+            "support_zone_hi": 75000.0, "resistance": 80000.0, "prior_high": 88000.0}
+    plan_with = build_trade_plan(
+        "INTRADAY_ORB", KeyLevels(**base, intraday_swing_low=78000.0), None, 2000.0)
+    plan_without = build_trade_plan("INTRADAY_ORB", KeyLevels(**base), None, 2000.0)
+    assert plan_with.plan_stop == plan_without.plan_stop
+
+
 def test_build_trade_plan_with_paired_levels_equals_derive_scenario():
     """paired(playbook_levels) 우선 경로도 동등 — flat 보다 paired 레벨이 진입가를 이긴다."""
     flat = KeyLevels(resistance=80000.0, prior_high=90000.0)

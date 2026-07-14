@@ -394,6 +394,33 @@ def derive_activation_by_playbook() -> dict[str, tuple[str, ...]]:
     }
 
 
+def intraday_stop_override(spec: StrategySpec | None, key_levels: object) -> float | None:
+    """S-U2/F2②: 단타(``eod_flatten``)xdaily-scale ``stop_source`` 후보에 한해 진입 TF 구조
+    ``intraday_swing_low`` 를 스탑 floor 로 우선할지 **단일 판정**한다 — executor(resolve_stop_source_level)와
+    표시 시나리오(build_trade_plan)가 **같은 조건**을 쓰도록 SSOT 로 추출(§7-8③ data-source fork 방지).
+
+    조건 미충족 → **None**(호출부는 기존 소스 유지):
+    - spec/stop_source 부재
+    - 비-단타(``eod_flatten=False`` — 진입 TF 가 일봉이라 override 불요)
+    - stop_source ∉ daily-scale(orb_low·vwap 은 이미 진입 TF-native = 각 전략 고유 논지 보존)
+    - ``intraday_swing_low`` 부재/무효(finite>0 실패)
+
+    순수·look-ahead-safe(``intraday_swing_low`` = 완료 분봉 pivot·S-U1). >0 검증까지 통과한 값만 반환."""
+    if spec is None or spec.stop_source is None:
+        return None
+    if not spec.eod_flatten or spec.stop_source not in _DAILY_SCALE_STOP_SOURCES:
+        return None
+    intraday = getattr(key_levels, "intraday_swing_low", None)
+    if (
+        isinstance(intraday, (int, float))
+        and not isinstance(intraday, bool)
+        and math.isfinite(float(intraday))
+        and float(intraday) > 0.0
+    ):
+        return float(intraday)
+    return None
+
+
 def resolve_stop_source_level(spec: StrategySpec | None, key_levels: object) -> float | None:
     """S0D-D0: ``spec.stop_source`` 필드명으로 후보 ``key_levels`` 의 구조 스톱 레벨 값을 뽑는다.
 
@@ -416,17 +443,11 @@ def resolve_stop_source_level(spec: StrategySpec | None, key_levels: object) -> 
     있음)."""
     if spec is None or spec.stop_source is None:
         return None
-    source = spec.stop_source
-    if spec.eod_flatten and spec.stop_source in _DAILY_SCALE_STOP_SOURCES:
-        intraday = getattr(key_levels, "intraday_swing_low", None)
-        if (
-            isinstance(intraday, (int, float))
-            and not isinstance(intraday, bool)
-            and math.isfinite(float(intraday))
-            and float(intraday) > 0.0
-        ):
-            source = "intraday_swing_low"
-    level = getattr(key_levels, source, None)
+    # 단타xdaily-scale 이면 진입 TF intraday_swing_low 우선(SSOT 헬퍼 — 표시 경로와 동일 판정).
+    override = intraday_stop_override(spec, key_levels)
+    if override is not None:
+        return override
+    level = getattr(key_levels, spec.stop_source, None)
     if level is None or not isinstance(level, (int, float)):
         return None
     val = float(level)

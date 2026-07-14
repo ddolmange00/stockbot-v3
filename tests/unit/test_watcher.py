@@ -40,6 +40,30 @@ def _snap(price: float, **kw: float) -> PriceSnapshot:
     return PriceSnapshot(symbol="005930", ts_iso=_TS, price=price, **kw)
 
 
+def _chase_cand(scenario_stop: float, scenario_target: float, **levels: float) -> CandidateItem:
+    """chase R:R 게이트(scenario_stop 소비)용 후보 — MOMENTUM_CHASE(prior_high 트리거)."""
+    return CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_MOMENTUM_CHASE",), key_levels=KeyLevels(**levels),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        scenario_stop=scenario_stop, scenario_target=scenario_target,
+    )
+
+
+def test_chase_demote_relaxes_with_tighter_scenario_stop():
+    """F2② 결합(§3-J): watcher chase R:R 게이트가 scenario_stop 을 행동적으로 소비한다. 표시 stop 이
+    daily(넓음)→intraday(타이트)로 정합되면 rr_now↑ → 동일 후보가 IMMEDIATE→QUEUE 강등을 면한다
+    (false 강등 제거 = 실행 R:R 하드게이트가 여전히 재검·과억제 해소). 단조: 타이트가 강등을 늘리지 않음."""
+    # price==prior_high → BREAKOUT 트리거 IMMEDIATE. target=104 → 상방 4.
+    wide = _chase_cand(scenario_stop=97.0, scenario_target=104.0, prior_high=100.0)   # daily
+    tight = _chase_cand(scenario_stop=98.5, scenario_target=104.0, prior_high=100.0)  # intraday
+    # rr_now(wide)=(104-100)/(100-97)=1.33 < chase_min_rr(2.0) → 강등, rr_now(tight)=2.67 → 유지.
+    assert _w().evaluate(wide, _snap(100.0)).intent is TriggerIntent.QUEUE
+    assert _w().evaluate(tight, _snap(100.0)).intent is TriggerIntent.IMMEDIATE
+
+
 def _w() -> Watcher:
     return Watcher()
 

@@ -117,10 +117,11 @@ reversal=반전봉 구조. 즉 stop_source 를 **진입TF 해석**으로 승격�
 
 | 위험 | 닫는 법 | 귀속 |
 |---|---|---|
-| **F2 표시/실행 이원화(safety-audit S2)** — S-U2 후 scenario_stop(표시·daily)과 실행 stop(intraday)이 S03d/S05 에서 발산. manage_resim_replay EV 하네스가 scenario_stop 을 읽어 **실행 stop 을 오모델** → 측정 루프 오염. | ①EV replay 가 executor 와 동일 `resolve_stop_source_level` 로 stop 해석하게 수정, **또는** ②build_trade_plan 을 eod_flatten×daily-scale 에 한해 intraday_swing_low 반영(표시 parity). measure-first 로 S03d/S05 EV 읽기 **전** 선결. | **M-harness**(PLAN §3) · S-U3-display |
+| ~~**F2 표시/실행 이원화(safety-audit S2)**~~ ✅ **해소(2026-07-15)** — ①EV replay = `60d34ec`(extract_stop_map→`resolve_stop_source_level` 실행 stop 재현·구파일 scenario_stop 폴백) + ②표시 parity = `intraday_stop_override` SSOT 헬퍼 추출(executor+build_trade_plan 공유)로 스캐너 표시 `scenario_stop` 도 단타×daily-scale 은 intraday 반영. **부수 교정**: watcher chase R:R 게이트(scenario_stop 소비)가 실제 실행 stop 으로 판단 → daily 넓은 stop 기반 false IMMEDIATE→QUEUE 강등 제거(단조·실행 R:R 하드게이트 재검 유지). +5 TDD·safety-auditor 검수. | ✅ 닫힘 | — |
 | **S03d/S05 shadow 코호트 population shift(safety-audit info)** — 과거 stop_too_wide 로 거부되던 진입이 이제 통과 → 코호트 구성 변화. | 재-baseline 후 net-R 읽기(과거 코호트와 직접 비교 금지). | **M-manage**(PLAN §3) |
 | 분봉 fetch 확대 rate-limit 실측(probe) · US 분봉 파이프 | probe + us_flow 배선 | S-U5 · us_flow |
 | 진입TF `detect_swings` 파라미터(reversal 1.5%·leg 5) 분봉 재보정값 | 승리 MAE/스탑 ∈ [0.5,0.85] 캘리브레이션 | **S-U6** |
+| **표시 버퍼 env-드리프트(safety-audit S3 latent·사전존재)** — 표시 stop 버퍼는 하드코딩(`_K_STOP_ATR=0.4`·`_K_STOP_MIN_ATR=1.0`·trade_plan.py:50-51), 실행은 env(`STOP_BUFFER_ATR`/`STOP_MIN_ATR`·risk_sizer). 기본값 일치라 현재 무해(F2② 파리티 성립)이나 operator 가 env override 시 표시≠실행 재발산. | 드리프트 가드 테스트(두 소스 동일 강제·기존 P0-2 드리프트 가드 동형 확장) 또는 표시도 env 소비. | **infra**(config-drift 가드) |
 | self-reviewed, no cross-model | 라이브 점화 직전 Grok 교차 | Phase L |
 
 - 이 설계와 [manage/plan.md](../manage/plan.md)(동적 관리)는 한 쌍 — 진입TF 타이트 스탑이 있어야 1R 사이징·동적 관리·2차진입이 전부 제 스케일로 작동.

@@ -21,7 +21,9 @@ from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.strategy.strategy_spec import (
     derive_scenario_geometry,
+    intraday_stop_override,
     resolve_stop_source_level,
+    resolve_strategy,
 )
 
 if TYPE_CHECKING:  # annotation 전용 — build_trade_plan 의 트레이더 경로 파라미터
@@ -235,7 +237,10 @@ def build_trade_plan(
 
     스톱 = 지지 하단 - _K_STOP_ATR x ATR(스캐너 경로 verbatim). ``prefer_stop_source=True`` (트레이더
     경로)면 D0 구조 스톱(spec.stop_source → key_levels 레벨)이 존재할 때 그 값을 floor 로 우선 사용하고,
-    없으면 스캐너와 동일 폴백. 스캐너 adapter 는 항상 ``prefer_stop_source=False`` → scenario_* byte-identical.
+    없으면 스캐너와 동일 폴백. **F2②(2026-07-14 표시 파리티)**: ``prefer_stop_source=False``(스캐너) 경로도
+    **단타(eod_flatten)xdaily-scale 후보에 한해** 진입 TF ``intraday_swing_low`` 를 floor 로 우선한다(spec 은
+    primary_playbook 으로 해석) — executor 와 표시 stop 정합(daily -37% 표시 ↔ intraday -9% 실행 발산 해소).
+    그 외 후보(비-단타·비-daily-scale·intraday 부재)는 override=None → 지지 하단 폴백 = scenario_* byte-identical.
 
     ``price`` (S0D S3 + SL4 D3-6, generic 탈종속·상위 N 시나리오 보장): 셋업-독립 generic 지지-눌림
     시나리오를 산출한다 — 멀티TF 레벨 맵(build_level_map)의 price 아래 최근접 지지 존 상단(hi)을 진입
@@ -276,6 +281,16 @@ def build_trade_plan(
     floor: float | None = None
     if prefer_stop_source:
         floor = resolve_stop_source_level(spec, kl)
+    else:
+        # F2②(2026-07-14 표시 파리티): 스캐너 표시 scenario_stop 도 executor(resolve_stop_source_level)와
+        # 동일하게 **단타(eod_flatten)xdaily-scale 후보만** 진입 TF intraday_swing_low 를 스탑 floor 로
+        # 우선한다(owner "제대로 표시" — 표시 daily -37% 가 실제 실행 intraday -9% 와 발산하던 F2 잔여 해소).
+        # spec 은 primary_playbook 으로 해석(스캐너 호출부는 spec 미전달) — 비-단타/비-daily-scale/intraday
+        # 부재는 override=None → 아래 support_floor 폴백 byte-identical(다른 모든 후보 표시값 무변경).
+        _spec = spec if spec is not None else (
+            resolve_strategy(primary_playbook) if primary_playbook else None
+        )
+        floor = intraday_stop_override(_spec, kl)
     if floor is None:
         floor = support_floor if support_floor is not None else _first_finite(
             kl.support_zone_lo, kl.support

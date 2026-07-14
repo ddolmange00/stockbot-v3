@@ -339,6 +339,28 @@ def test_resolve_stop_source_level():
     assert resolve_stop_source_level(spec, KeyLevels(orb_low=float("nan"))) is None
 
 
+def test_intraday_stop_override():
+    """F2②: 단타xdaily-scale 후보만 intraday_swing_low 우선 판정(executor·표시 시나리오 SSOT 헬퍼)."""
+    from trade.shared.contracts.candidate_schema import KeyLevels
+    from trade.strategy.strategy_spec import intraday_stop_override, resolve_strategy
+
+    day = resolve_strategy("INTRADAY_PULLBACK_RETEST")  # eod_flatten x support_zone_lo(daily-scale)
+    swing = resolve_strategy("SWING_PULLBACK_BUY")       # eod_flatten=False x support_zone_lo
+    orb = resolve_strategy("INTRADAY_ORB")               # eod_flatten x orb_low(∉ daily-scale)
+    kl = KeyLevels(support_zone_lo=30000.0, intraday_swing_low=30600.0)
+
+    assert intraday_stop_override(day, kl) == 30600.0        # 발동 → intraday 우선
+    assert intraday_stop_override(swing, kl) is None         # 비-단타(진입 TF=일봉)
+    assert intraday_stop_override(orb, kl) is None           # 비-daily-scale source(진입 TF-native)
+    assert intraday_stop_override(None, kl) is None
+    # intraday 부재/무효(finite>0 실패) → None(호출부 기존 소스 폴백)
+    assert intraday_stop_override(day, KeyLevels(support_zone_lo=30000.0)) is None
+    assert intraday_stop_override(
+        day, KeyLevels(support_zone_lo=30000.0, intraday_swing_low=0.0)) is None
+    assert intraday_stop_override(
+        day, KeyLevels(support_zone_lo=30000.0, intraday_swing_low=float("nan"))) is None
+
+
 # ------------------------------------------------------------- R2: 분산 테이블 흡수 — 동결 리터럴 pin
 # R2 검수 S3-1: 치환 후 소비 모듈의 테이블은 파생 호출이라 "파생==모듈" 비교는 자기비교(tautology).
 # 진짜 회귀 가드 = 치환 이전 HEAD 리터럴을 여기 **동결 복사**해 파생 결과를 pin(값이 바뀌면 여기서 실패).
