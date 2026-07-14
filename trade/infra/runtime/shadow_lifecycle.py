@@ -103,7 +103,7 @@ from trade.shared.quant.limit_reaper import (
     decide_volume_gone,
 )
 from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
-from trade.shared.quant.trade_attribution import compute_pnl_attribution
+from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
 from trade.shared.quant.tranche_plan import TranchePlan, TranchePlanError, TrancheStatus
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
@@ -2118,6 +2118,7 @@ class ShadowBook:
                 qty_open=qty,
                 current_stop=stop,
                 high_water_price=entry_price,
+                low_water_price=entry_price,  # M-excursions: MAE running low init(진입가 = 첫 극값)
                 state=PositionState.INITIAL_RISK,
                 strategy_id=_strat.strategy_id,  # 불변식: _strat is not None(위 게이트가 None 진입 거부)
                 structure_lo=float(_struct_lo) if isinstance(_struct_lo, (int, float)) else None,
@@ -2557,6 +2558,15 @@ class ShadowBook:
         symbol = _symbol_of(key)  # 측정 payload/로그용 bare symbol(측정 스키마 불변)
         pos = sp.position  # 적용 前 스냅샷(map_exit_reason 은 이 current/initial stop 으로 사유 분류)
         price = snapshot.price
+        # M-excursions(2026-07-14): priced tick 의 running low 를 pos 에 반영(measurement-only — manage 판정
+        # 무소비). manage 前 1회 갱신이라 청산 outcome[MAE]·계속관리[else replace 가 미지정 필드로 보존] 두
+        # 분기가 같은 low_water 를 본다. non-finite 관측은 저가 오염 방지로 스킵(bars_held finite 게이트 동형).
+        if snapshot.has_finite_price():
+            pos = replace(
+                pos,
+                low_water_price=(price if pos.low_water_price is None
+                                 else min(pos.low_water_price, price)),
+            )
         # 2.6-② stale-protection: priced 틱 = blind 카운터 리셋 + 마지막 관측가 갱신(danger-zone 판정·flatten 가격).
         sp.staleness = 0
         sp.last_seen_price = price
@@ -3243,19 +3253,48 @@ class ShadowBook:
         #   원 1R 예산 단위를 유지 → 원장 cohort 에서 gross_r 과 직접 비교 가능(단위 이원화 차단). mfe_r 는
         #   high_water 와 (add 후 blended) entry 의 차를 이 leg1 R 로 잰다(max(0,·) 로 하한). 단일-leg 는
         #   leg1_psr == pos.per_share_risk 라 값 불변. 청산 결정 로직 무변경 — 측정 필드만 채움.
-        #   (MAE/full excursions 는 low_water 미추적이라 여전히 None — 별도 후속.)
+        # M-excursions(2026-07-14): low_water 추적 배선 완료 → full Excursions(MFE/MAE) 산출. leg1_psr 을
+        # 여기서 1회 계산해 giveback·excursions 가 공유(단위 이원화 0).
+        leg1_psr = (
+            pos.total_1r_krw / pos.qty_initial
+            if pos.qty_initial > 0 and pos.total_1r_krw > 0 else None
+        )
+        mfe_r = (
+            max(0.0, (pos.high_water_price - pos.entry_price) / leg1_psr)
+            if leg1_psr else None
+        )
         giveback_r: float | None = None
         if (
-            total_qty > 0
-            and pos.qty_initial > 0
-            and pnl is not None
-            and pnl.realized_gross_pnl_krw is not None
+            total_qty > 0 and leg1_psr and mfe_r is not None
+            and pnl is not None and pnl.realized_gross_pnl_krw is not None
         ):
-            leg1_psr = pos.total_1r_krw / pos.qty_initial  # leg1 동결 per-share 1R = 대시보드 gross_r 분모
-            if leg1_psr > 0:
-                mfe_r = max(0.0, (pos.high_water_price - pos.entry_price) / leg1_psr)
-                realized_r = pnl.realized_gross_pnl_krw / (leg1_psr * total_qty)
-                giveback_r = round(mfe_r - realized_r, 4)
+            realized_r = pnl.realized_gross_pnl_krw / (leg1_psr * total_qty)
+            giveback_r = round(mfe_r - realized_r, 4)
+        # full Excursions: MFE(high_water)·MAE(low_water) — owner "승자 반납 vs 죽은 셋업" 진단축.
+        # R 필드는 정본 compute_excursions(trade_attribution.py:69-70)와 **동일 클램프** [-2, +10]R 적용
+        # (동일 타입 두 생산자 값역 통일·safety-audit L2). ⚠️ shadow 한계 2건(정직 표기):
+        #   ① bar-of-extreme 미추적 → mfe_bar/mae_bar=-1(정본 계약 "never rose/fell" 과 의미 오버로드 —
+        #      현재 bar 소비자 0이라 무해·pct/r 이 signal·M-book 은 mfe_r/mae_r 소비, safety-audit L1).
+        #   ② 재시작 시 구 포지션(low_water=None)은 첫 priced tick 에 **현재가로 재시드**(pre-restart 저가
+        #      소실)·강제청산/leg-rebuild tick 저가 미접힘 → MAE 과소평가 가능(safety-audit claim4·L3).
+        # low_water None(미추적) 또는 entry<=0 → excursions None(honest).
+        _MAE_R_FLOOR, _MFE_R_CAP = -2.0, 10.0  # = trade_attribution 정본 기본 클램프
+        excursions: Excursions | None = None
+        if pos.low_water_price is not None and pos.entry_price > 0:
+            _mae_r = (
+                max(_MAE_R_FLOOR, (pos.low_water_price - pos.entry_price) / leg1_psr)
+                if leg1_psr else None
+            )
+            excursions = Excursions(
+                mfe_pct=round(max(0.0, (pos.high_water_price - pos.entry_price)
+                                  / pos.entry_price * 100.0), 4),
+                mae_pct=round(min(0.0, (pos.low_water_price - pos.entry_price)
+                                  / pos.entry_price * 100.0), 4),
+                mfe_r=None if mfe_r is None else round(min(_MFE_R_CAP, mfe_r), 4),
+                mae_r=None if _mae_r is None else round(min(0.0, _mae_r), 4),
+                mfe_bar=-1,
+                mae_bar=-1,
+            )
 
         return ClosedOutcome(
             exit_reason=exit_reason,
@@ -3267,7 +3306,8 @@ class ShadowBook:
             final_stop_price_krw=pos.current_stop,
             holding_seconds=self._holding_seconds(sp.entry_decision_ts, now),
             max_data_age_seconds=None,
-            excursions=None,  # MAE(low_water) 미추적 → full excursions 는 여전히 None(후속). giveback 은 아래서 산출.
+            excursions=excursions,  # M-excursions: MFE/MAE full. None=미추적(신규 포지션은 진입가 init 로
+            # 항상 산출·구 포지션은 재시작 첫 tick 재시드까지만 None) — safety-audit claim4 caveat 위 주석.
             giveback_r=giveback_r,  # ① mfe_r - realized_r ("관리 누수" — 진입은 갔는데 관리로 되돌린 R)
             pnl=pnl,
         )

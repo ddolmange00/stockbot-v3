@@ -276,6 +276,12 @@ class Position:
     # target <= fill 인 degenerate 가 정상 발생(그 경우도 폴백)이라 여기선 finite>0 만 검증(과잉 fail-loud 회피).
     # add(피라미딩)/leg rebuild 후에도 replace 로 자동 보존(진입 시점 값 동결·결정론·M-2 atr_at_entry 동형).
     target_at_entry: float | None = None
+    # M-excursions(2026-07-14): 보유 중 관측 최저가(running low) — high_water_price 의 대칭 측정축.
+    # **measurement-only**(manage 판정 소비 0 — low_water 는 어떤 결정에도 안 들어감). 청산 시 MAE/full
+    # Excursions(MFE from high_water·MAE from low_water) 산출용 = owner "승자 반납 vs 죽은 셋업" 진단.
+    # None = 미추적(구 포지션·미배선 경로) → MAE None(honest·excursions None 유지). 진입 시 fill 가로 init·
+    # 매 tick min(prev, price) 갱신(caller-side·position_manager 무접촉). raise-only 등 불변식과 무관.
+    low_water_price: float | None = None
 
     def __post_init__(self) -> None:
         for name, val in (
@@ -356,6 +362,14 @@ class Position:
         ):
             raise PositionError(
                 f"target_at_entry must be a finite number > 0 or None, got {self.target_at_entry!r}"
+            )
+        # M-excursions: low_water_price(running low) — finite>0 or None. high_water 와 달리 entry 하한
+        # 검증 없음(running low 는 entry 아래로 정상 하락). measurement-only(불변식 무관).
+        if self.low_water_price is not None and not (
+            math.isfinite(self.low_water_price) and self.low_water_price > 0
+        ):
+            raise PositionError(
+                f"low_water_price must be a finite number > 0 or None, got {self.low_water_price!r}"
             )
 
     @property

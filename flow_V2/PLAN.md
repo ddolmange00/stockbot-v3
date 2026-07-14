@@ -166,7 +166,7 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 |---|---|---|---|
 | **M-harness** | watcher/activation **replay** 또는 실 shadow book 실진입 분석 | enter-at-open 하네스는 선택층 우회(§11-12) | ⬜ |
 | **M-book** | counterfactual 실진입 expectancy · 스킵 사유 분해 | ground-truth | 🟡 exit_reason_distribution(`fede0b3`)·실측 -0.041R·TIME_STOP 5/7 |
-| **M-excursions** | shadow 청산에 **MFE/MAE(full Excursions)** 기록 → "승자 반납 vs 죽은 셋업" 진단 | **doable·다음 슬라이스** | 실측(2026-07-14): Position `high_water_price`(MFE)는 추적하나 **low_water 미추적** → excursions=None(shadow_lifecycle:3246·3270 코드 flag "별도 후속"·전 trade 07-06 포함 None=현 갭). Excursions 는 mae_pct 필수라 MFE-only 불가. **슬라이스**: Position.low_water_price 추가(optional·min 추적·entry init) + 전 constructor 대칭 배선(~10 site) + position_store 영속 backward-compat + shadow close 산출 + 테스트. **order-path(Position 공유)라 safety-auditor 검수**. measurement-only(거동 무영향·low_water 소비 0). |
+| ~~M-excursions~~ | shadow 청산 **MFE/MAE(full Excursions)** ✅ 2026-07-14 | 완료·safety No-S0 | Position.low_water_price 추적(진입가 init·consider_manage 매 priced tick min·position_store 영속 backward-compat) → `_build_closed_outcome` full Excursions(정본 클램프 [-2,+10]R 통일). **safety-auditor: order-path CLEAR(S0/S1/S2=0)**·measurement-only 실증(low_water 판정 미소비·불변식/live 무접촉·크래시 벡터 없음). +3 TDD. **잔여 S3(defer·라이브 무관)**: L1=mfe_bar/mae_bar=-1 sentinel 의미 오버로드(bar 소비자 0=현재 무해·코드 문서화) · L3=강제청산/leg-rebuild tick 저가 미접힘 → MAE 과소평가 edge(alpha-excluded 사유라 영향축소·후속 배선 시 _force_full_exit 에 low_water fold). |
 | **M-stop** | production stop vs swinglo10 · S1 표본 확대 | stop은 2차(+0.05R) · entry 후 배선 | 🟡 1차 실측 |
 | **M-manage** | manage-resim 표본 확대 · 레버 ablation | I6/M3 입력 | 🟡 |
 

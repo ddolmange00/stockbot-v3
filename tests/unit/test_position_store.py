@@ -89,6 +89,32 @@ def test_pyramid_grown_position_round_trip(tmp_path):
     assert p.total_1r_frozen == pytest.approx(100000.0)
 
 
+def test_low_water_price_round_trip(tmp_path):
+    """M-excursions: low_water_price(MAE 추적축)가 save/load 를 살아남는다(재시작 후 MAE 연속)."""
+    store = RuntimeStateStore(tmp_path)
+    from dataclasses import replace
+    p0 = replace(_position("000660"), low_water_price=69000.0)  # entry 아래 running low
+    store.save(RuntimeState(positions={"000660": p0}, declared_external=frozenset()))
+    p = store.load().positions["000660"]
+    assert p.low_water_price == pytest.approx(69000.0)
+
+
+def test_legacy_position_without_low_water_defaults_none(tmp_path):
+    """구 state 파일(low_water_price 부재) → None(미추적·MAE None honest·하위호환·load 성공)."""
+    store = RuntimeStateStore(tmp_path)
+    raw = {
+        "version": 3,
+        "positions": {"000660": {
+            "run_id": "r", "symbol": "000660", "entry_price": 72600.0, "initial_stop": 70000.0,
+            "per_share_risk": 2600.0, "qty_initial": 10, "qty_open": 10, "current_stop": 70000.0,
+            "high_water_price": 72600.0, "state": "initial_risk",
+        }},
+        "declared_external": [],
+    }
+    store.path.write_text(json.dumps(raw))
+    assert store.load().positions["000660"].low_water_price is None
+
+
 def test_legacy_position_without_pyramid_fields_defaults(tmp_path):
     """구 state 파일(pyramid 필드 부재) → 0/None 폴백(비피라미딩 = byte-identical·하위호환·load 성공)."""
     store = RuntimeStateStore(tmp_path)

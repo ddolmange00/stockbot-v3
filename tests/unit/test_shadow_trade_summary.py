@@ -69,6 +69,22 @@ def test_closed_loss_trade_summarized(tmp_path):
     assert s.by_strategy[0].n == 1
 
 
+def test_mexcursions_closed_trade_has_mae(tmp_path):
+    """M-excursions E2E: 진입 후 dip→stop-out 청산 → outcome.excursions 에 MAE(low_water) 산출."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=70500.0), now=_NOW)   # HOLD·low_water=70500
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)   # <stop → stop-out(low 69000)
+    trades = load_shadow_closed_trades(_log_dir)
+    closed = [t for t in trades if t.outcome is not None]
+    assert len(closed) == 1
+    ex = closed[0].outcome.excursions
+    assert ex is not None                      # 구 None 아님 = 배선 확인
+    assert ex.mae_pct < 0                       # 진입가 아래로 하락(MAE)
+    assert ex.mae_r is not None and ex.mae_r <= -1.0   # (69000-72000)/2000 = -1.5R
+    assert ex.mfe_pct == 0.0 and ex.mfe_r == 0.0       # 진입가 위로 안 올랐음
+
+
 def test_exit_reason_distribution(tmp_path):
     """M-book: 청산 사유별 분포 — stop-out 1건이면 {STOP사유:1}·합=n_closed. OPEN 은 제외."""
     from trade.learn.measurement.shadow_trade_summary import exit_reason_distribution
