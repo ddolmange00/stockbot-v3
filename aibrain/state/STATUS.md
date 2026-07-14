@@ -6,12 +6,12 @@
 
 현재: **[2026-07-14 (loop·opus 세션7) — ★S-phase 스탑 뼈대 착수: S-U1 진입TF swing-low producer 완료 (owner 로드맵 "지금 당장 S1/S4/E2 → … → L+Grok")]**
 **자율 루프 신 로드맵(owner PLAN.md §8)**: Phase S→E→M→A→P→L. SSOT=flow_V2/PLAN.md·FLOW_MAP.md. 상세=git 이력.
-**★9 iter(iter11-19)·17 커밋·safety-audit 3회 전부 No-S0·10529 passed. 10 시스템갭 중 5 해소(G1/G2/G3/G5/G8).**
-- **owner "지금 당장" 3종 완결**: S1 스탑 뼈대(S-U1 `4775db5`·S-U2/U3 `6f19150`·진입TF swing-low→resolve_stop_source_level 단타 우선·owner -44% 근본해소·F1 근본수정)·S4 관측(`1aa6f82`·intake_summary·B1)·E2(`8f0f788`·do_not_chase→QUEUE 강등·G8·demote-only).
-- **Phase S 완결**: S5(`c1cc829`·SCREENER entry_strategy 언더레이 정합·G5·safety No-S0·⚠️SCREENER pullback 사이징 zone→ATR 전환=shadow 검증 귀속 M-manage)·S2(`e1d1a94`·matrix 필드 provenance-only·G2/G3). S3=probe-gated(프리마켓 미fetch).
-- **Phase A 첫 prior-first**: A-scout(`16e152d`·구조 근접 후보 완화 RVOL floor·pre-breakout 베이스 recall↑·하류 activation 게이트·잔여=rescued-cohort shadow 측정).
-**게이트 실측(원칙 A)**: 잔여 대부분 데이터/스키마 게이트 — F2(EV 하네스)=ATR 미영속·M-harness=역사 분봉 부재·M-book/P=shadow 표본 극소·premarket=평일 probe. owner prior-first SOP로 측정 무관 이론값 개선 지속.
-**다음(iteration20)**: Phase A 잔여 prior-first(scout 품질축·랭킹 prior) 탐색 또는 봇 재가동 시 shadow 커토버 관측. verdict=self-reviewed, no cross-model.
+**★iter11-20·18 커밋·safety-audit 3회 No-S0·10531 passed. ⚠️owner 검수(2026-07-14): iter18 정지=성급·과대표현 정정.**
+- **하드 배선(코드로 닫힘)**: S1 스탑TF(S-U1 `4775db5`·S-U2/U3 `6f19150`·단타×daily-scale intraday_swing_low 우선·F1 shadow structure_lo 가드·**범위=단타 일부·스윙/이벤트 일봉 유지**)·S4 관측(`1fb4404`[정정·구 1aa6f82=amend前 stale]·intake_summary·B1)·E2(`8f0f788`·do_not_chase→QUEUE·G8)·S5(`c1cc829`·SCREENER entry_strategy 언더레이 정합·G5·⚠️pullback 사이징 zone→ATR 전환 shadow 검증 잔여).
+- **문서/부분**: S2(`e1d1a94`·matrix 필드 provenance-only=**의도적 미소비 재라벨**·G2/G3 기능해소 아님)·G1=**부분**(단타 경로만·표시↔실행 F2 잔여). A-scout(`16e152d`·prior-first·효과 미측정). **∴ "10갭 중 5해소"=과장. 실상 하드2(G5·G8)+부분1(G1)+문서2(G2·G3).**
+- **★M-book 착수(`fede0b3`·정지 정정)**: 실 원장(n=7 closed) 산출 — mean_gross_R=**-0.041**·win 2/7·**TIME_STOP 5/7·TP히트 0·pyramid 0**·S04_breakout -0.47R → iter8 "진입/스탑 병목·승자 목표 미도달" **실데이터 확증**. exit_reason_distribution 재사용 배선.
+**게이트 정직 재분류(owner 검수)**: **지금 가능(오프라인)**=M-book✅한·F2 하네스(resim→resolve_stop_source_level·ATR 일봉 재계산)·S3 producer 뼈대·ATR stamp·PLAN 갱신. **진짜 게이트**=역사 분봉 activation 완전재현(KIS 당일only)·Phase P 발화표면 통계(표본=시간)·라이브 점화(owner)·A-scout 임계 튜닝(측정前=과적합).
+**다음(재개)**: F2 하네스 정합 → S3 premarket_low producer 뼈대 → ATR stamp. verdict=self-reviewed, no cross-model.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션6) — ★검증된 21결정 커버리지 맵(owner task#1 완료) + S0 replay 드라이버 완성 (owner "루프로 국장 파이프라인 전과정 동적화·정교·고수익 알파·간격 최소·그록 활용")]**
 **자율 루프 iteration1.** ①**owner task#1 = 21결정 커버리지 맵 verified**(3 병렬 researcher·각 결정 file:line 실측): **국장 = 0/19 DYNAMIC**
