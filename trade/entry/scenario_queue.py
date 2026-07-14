@@ -49,6 +49,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from trade.entry.retest import break_observed, retest_confirmed
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import (
     DATA_STATUSES,
@@ -93,6 +94,10 @@ class ScenarioState(StrEnum):
 
     WATCH = "WATCH"                # 감시 — zone 에서 멀다
     APPROACH = "APPROACH"          # zone 대역 근접(진입 임박)
+    # C1c(리테스트 2-phase·2026-07-15): 돌파 관측 후 리테스트 대기 래치. swing 돌파가 저항을 종가 돌파
+    # (break_observed)하면 WATCH→RETEST_ARMED, 반전 지지로 되돌아와 홀드(retest_confirmed)하면 →TRIGGERED.
+    # pre-position(fired_legs 없음·abort/expire 안전)·shadow-only(live 미생산=inert)·flag-gated.
+    RETEST_ARMED = "RETEST_ARMED"  # 돌파 관측됨 — 리테스트 대기(pre-position·미체결)
     TRIGGERED = "TRIGGERED"        # zone 도달 — 발주 후보(러너 risk.evaluate 대기; 아직 주문 0)
     ENTERED_LEG1 = "ENTERED_LEG1"  # 1차 leg 체결(포지션 有)
     ENTERED_LEG2 = "ENTERED_LEG2"  # 2차 leg 체결(평단)
@@ -105,7 +110,8 @@ _TERMINAL: frozenset[ScenarioState] = frozenset(
     {ScenarioState.MANAGED, ScenarioState.ABORTED, ScenarioState.EXPIRED}
 )
 _PRE_POSITION: frozenset[ScenarioState] = frozenset(
-    {ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.TRIGGERED}
+    {ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.RETEST_ARMED,
+     ScenarioState.TRIGGERED}
 )
 _IN_POSITION: frozenset[ScenarioState] = frozenset(
     {ScenarioState.ENTERED_LEG1, ScenarioState.ENTERED_LEG2}
@@ -125,12 +131,18 @@ _LEGAL_TRANSITIONS: dict[ScenarioState, frozenset[ScenarioState]] = {
     ScenarioState.WATCH: frozenset(
         {
             ScenarioState.APPROACH,
+            ScenarioState.RETEST_ARMED,  # C1c: swing 돌파 종가 관측 → 리테스트 대기 래치
             ScenarioState.TRIGGERED,  # D1: would_trigger 권위 구동(mark_triggered)
             ScenarioState.ABORTED,
             ScenarioState.EXPIRED,
         }
     ),
     ScenarioState.APPROACH: frozenset(
+        {ScenarioState.TRIGGERED, ScenarioState.ABORTED, ScenarioState.EXPIRED}
+    ),
+    # C1c 리테스트 래치(pre-position·미체결): 리테스트 확인 → TRIGGERED(트리거 권위), 무효화/TTL → 종결.
+    # fired_legs 없음(F6-1)이라 abort/expire 항상 안전([S4] immortal-TRIGGERED 불변식 무접촉).
+    ScenarioState.RETEST_ARMED: frozenset(
         {ScenarioState.TRIGGERED, ScenarioState.ABORTED, ScenarioState.EXPIRED}
     ),
     ScenarioState.TRIGGERED: frozenset(
@@ -671,6 +683,50 @@ class ScenarioQueueStore:
             self._write(survivors, self._prune_cooldowns(merged, now))
         return transitions
 
+    def advance_retest(
+        self,
+        bar_fn: Callable[[str], tuple[float, float] | None],
+        *,
+        buffer_pct: float,
+        tol_pct: float,
+        now: datetime,
+    ) -> list[ScenarioTransition]:
+        """C1c 리테스트 래치 1-pass. ``bar_fn(symbol)`` → ``(close, low)`` 종가확정 근사(None=전진 없음).
+
+        swing 돌파 WATCH → (종가 돌파) RETEST_ARMED → (되돌림 홀드) TRIGGERED(발주 후보·발주 0). **shadow
+        전용 sweep 만 호출**(order_loop 미호출 = live 미생산 = RETEST_ARMED 도달 불가 = live byte-불변).
+        ``advance_all`` 과 별개 경로(bar 데이터 필요·scalar mark_fn 불가). 전이 리스트 반환(저널). 전이는
+        ``with_state`` 가 ``_require_transition`` 으로 합법성 강제(WATCH→RETEST_ARMED·RETEST_ARMED→TRIGGERED)."""
+        transitions: list[ScenarioTransition] = []
+        with self._guard():
+            data = self._read()
+            changed = False
+            for i, rec in enumerate(data.records):
+                if rec.state not in (ScenarioState.WATCH, ScenarioState.RETEST_ARMED):
+                    continue
+                try:
+                    bar = bar_fn(rec.symbol)
+                except Exception:  # bar 조회 실패 = 전진 없음(가비지가 돌파/리테스트 날조 금지)
+                    bar = None
+                close, low = bar if bar is not None else (None, None)
+                new_state = _retest_advance(
+                    rec, close, low, buffer_pct=buffer_pct, tol_pct=tol_pct
+                )
+                if new_state is None or new_state == rec.state:
+                    continue
+                data.records[i] = rec.with_state(
+                    new_state, at=now.isoformat(), reason="c1c_retest"
+                )
+                transitions.append(ScenarioTransition(
+                    scenario_id=rec.scenario_id, symbol=rec.symbol,
+                    from_state=rec.state, to_state=new_state, reason="c1c_retest",
+                    at=now.isoformat(),
+                ))
+                changed = True
+            if changed:
+                self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
+        return transitions
+
     # ── record_fire (fire-after-save 멱등 — R4 게이트) ──────────────────────────
     def record_fire(
         self, scenario_id: str, leg: str, *, now: datetime
@@ -840,10 +896,11 @@ def _advance(
     veto 가 소유한다(밴드 모델 트리거 감지·auto-abort·재무장 제거 — counterfactual 진입 측정 보존).
     mark 부재 시 TTL 만 검사(라벨링 없음).
     """
-    if rec.state in (ScenarioState.WATCH, ScenarioState.APPROACH) and is_expired(
-        rec.expires_at, now=now
-    ):
-        # TTL 만료(C6) — WATCH/APPROACH 만(fired_legs 는 이 두 상태서 항상 빈 = pre-position, F6-1).
+    if rec.state in (
+        ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.RETEST_ARMED
+    ) and is_expired(rec.expires_at, now=now):
+        # TTL 만료(C6) — pre-position 미체결(fired_legs 항상 빈·F6-1). C1c: RETEST_ARMED 도 리테스트가
+        # TTL 내 안 오면 만료(래치 무한 잔존 방지).
         return ScenarioState.EXPIRED, "ttl_expired"
     if not _mark_ok(mark):
         return rec.state, None  # mark 부재 → TTL 외 전진 없음
@@ -852,6 +909,34 @@ def _advance(
         return ScenarioState.APPROACH, None  # 관측 라벨(트리거 아님)
     # APPROACH/TRIGGERED/ENTERED_* = advance 전진 없음(트리거=mark_triggered·관리=관리층 소관)
     return rec.state, None
+
+
+def _retest_advance(
+    rec: ScenarioRecord, close: float | None, low: float | None,
+    *, buffer_pct: float, tol_pct: float,
+) -> ScenarioState | None:
+    """C1c 리테스트 래치 1-pass(순수) — (close, low) 종가확정 근사로 전진할 상태 반환(없으면 None).
+
+    gate = **swing 돌파만**(``archetype==BREAKOUT ∧ style=="SWING"``) — 단타(DAY)는 EOD flatten 이라
+    익일 리테스트가 부재하고, 현 데이터가 daily-granularity 리테스트(익일 day_low)만 지원하기 때문
+    (§C1c·M-8 close-window 미러). ``entry1`` = 돌파 트리거 = **역할반전 레벨**(돌파 시 저항→리테스트 시
+    지지·두 predicate 가 동일 값 소비). WATCH ∧ 종가 돌파 → RETEST_ARMED · RETEST_ARMED ∧ 되돌림 홀드 →
+    TRIGGERED. 그 외/데이터 부재 → None(predicate 가 honest-False)."""
+    if rec.archetype is not Archetype.BREAKOUT or rec.style != "SWING":
+        return None
+    if rec.state is ScenarioState.WATCH:
+        if break_observed(
+            resistance_level=rec.entry1, reference_close=close, buffer_pct=buffer_pct
+        ):
+            return ScenarioState.RETEST_ARMED
+        return None
+    if rec.state is ScenarioState.RETEST_ARMED:
+        if retest_confirmed(
+            broken_level=rec.entry1, bar_low=low, reference_close=close, tol_pct=tol_pct
+        ):
+            return ScenarioState.TRIGGERED
+        return None
+    return None
 
 
 __all__ = [

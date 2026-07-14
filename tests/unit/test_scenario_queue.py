@@ -7,6 +7,7 @@ R4 불변식(zone 도달 전 발주 = 예외).
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -20,6 +21,7 @@ from trade.entry.scenario_queue import (
     ScenarioState,
     ScenarioStateError,
     ScenarioStoreError,
+    _retest_advance,
     is_legal_transition,
 )
 from trade.shared.contracts.candidate_schema import (
@@ -570,3 +572,79 @@ def test_reset_clears(tmp_path):
     assert store.active_records()
     store.reset()
     assert store.active_records() == []
+
+
+# ── C1c 리테스트 2-phase 래치 (RETEST_ARMED) ─────────────────────────────────────
+_BUF = 0.5
+_TOL = 0.5
+
+
+def test_retest_armed_pre_position_and_legal_transitions():
+    """RETEST_ARMED = pre-position·additive 전이(WATCH→RETEST_ARMED·RETEST_ARMED→{TRIGGERED,ABORT,EXPIRE})."""
+    assert is_legal_transition(ScenarioState.WATCH, ScenarioState.RETEST_ARMED)
+    assert is_legal_transition(ScenarioState.RETEST_ARMED, ScenarioState.TRIGGERED)
+    assert is_legal_transition(ScenarioState.RETEST_ARMED, ScenarioState.ABORTED)
+    assert is_legal_transition(ScenarioState.RETEST_ARMED, ScenarioState.EXPIRED)
+    # 불법: 리테스트는 TRIGGERED 경유 발주(직접 체결 금지)·APPROACH 는 래치 안 함.
+    assert not is_legal_transition(ScenarioState.RETEST_ARMED, ScenarioState.ENTERED_LEG1)
+    assert not is_legal_transition(ScenarioState.APPROACH, ScenarioState.RETEST_ARMED)
+
+
+def test_retest_advance_swing_breakout_latches_then_triggers():
+    # WATCH + 종가 돌파(close=202 > 200*1.005=201.0) → RETEST_ARMED
+    w = replace(_breakout_record(style="SWING"), state=ScenarioState.WATCH)
+    assert _retest_advance(w, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.RETEST_ARMED
+    # RETEST_ARMED + 되돌림 홀드(low=200.5 터치·close=201 >= 200) → TRIGGERED
+    a = replace(_breakout_record(style="SWING"), state=ScenarioState.RETEST_ARMED)
+    assert _retest_advance(a, 201.0, 200.5, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.TRIGGERED
+
+
+def test_retest_advance_no_break_no_retest_returns_none():
+    w = replace(_breakout_record(style="SWING"), state=ScenarioState.WATCH)
+    assert _retest_advance(w, 200.5, 200.0, buffer_pct=_BUF, tol_pct=_TOL) is None  # 미돌파
+    assert _retest_advance(w, None, None, buffer_pct=_BUF, tol_pct=_TOL) is None    # 데이터 부재
+    a = replace(_breakout_record(style="SWING"), state=ScenarioState.RETEST_ARMED)
+    assert _retest_advance(a, 215.0, 210.0, buffer_pct=_BUF, tol_pct=_TOL) is None  # 고공행진(리테스트 무)
+
+
+def test_retest_advance_gated_to_swing_breakout():
+    # DAY 돌파 = 게이트 아웃(단타 EOD flatten → 익일 리테스트 부재)
+    day = replace(_breakout_record(style="DAY"), state=ScenarioState.WATCH)
+    assert _retest_advance(day, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is None
+    # pullback(비돌파 archetype) = 게이트 아웃
+    pb = replace(_pullback_record(style="SWING"), state=ScenarioState.WATCH)
+    assert _retest_advance(pb, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is None
+
+
+def test_advance_retest_store_full_flow(tmp_path):
+    """store.advance_retest: WATCH →(종가돌파) RETEST_ARMED →(되돌림홀드) TRIGGERED. 전이로 검증."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    t1 = store.advance_retest(lambda s: (202.0, 201.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW)
+    assert len(t1) == 1
+    assert t1[0].from_state is ScenarioState.WATCH and t1[0].to_state is ScenarioState.RETEST_ARMED
+    t2 = store.advance_retest(lambda s: (201.0, 200.5), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW)
+    assert len(t2) == 1
+    assert t2[0].from_state is ScenarioState.RETEST_ARMED and t2[0].to_state is ScenarioState.TRIGGERED
+
+
+def test_advance_retest_leaves_non_swing_breakout_untouched(tmp_path):
+    """live-inert proxy: DAY 돌파·눌림은 래치 안 됨(전이 0) — RETEST_ARMED 는 swing 돌파만 진입."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="DAY"), data_quality="OK", now=_NOW)
+    store.enqueue(_pullback_record(style="SWING", symbol="005930"), data_quality="OK", now=_NOW)
+    t = store.advance_retest(lambda s: (300.0, 90.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW)
+    assert t == []
+
+
+def test_advance_all_expires_stale_retest_armed(tmp_path):
+    """RETEST_ARMED 도 TTL 만료(래치 무한 잔존 방지) — advance_all 이 EXPIRED 로 evict."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    store.advance_retest(lambda s: (202.0, 201.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW)
+    later = _NOW + timedelta(hours=200)  # SWING TTL=120h 경과
+    trans = store.advance_all(lambda s: 201.0, now=later)
+    assert any(
+        t.from_state is ScenarioState.RETEST_ARMED and t.to_state is ScenarioState.EXPIRED
+        for t in trans
+    )
