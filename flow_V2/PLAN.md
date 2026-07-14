@@ -165,7 +165,8 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | ID | 내용 | 왜 선결 | 상태 |
 |---|---|---|---|
 | **M-harness** | watcher/activation **replay** 또는 실 shadow book 실진입 분석 | enter-at-open 하네스는 선택층 우회(§11-12) | ⬜ |
-| **M-book** | counterfactual 실진입 expectancy · 스킵 사유 분해 | ground-truth | ⬜ |
+| **M-book** | counterfactual 실진입 expectancy · 스킵 사유 분해 | ground-truth | 🟡 exit_reason_distribution(`fede0b3`)·실측 -0.041R·TIME_STOP 5/7 |
+| **M-excursions** | shadow 청산에 **MFE/MAE(full Excursions)** 기록 → "승자 반납 vs 죽은 셋업" 진단 | **doable·다음 슬라이스** | 실측(2026-07-14): Position `high_water_price`(MFE)는 추적하나 **low_water 미추적** → excursions=None(shadow_lifecycle:3246·3270 코드 flag "별도 후속"·전 trade 07-06 포함 None=현 갭). Excursions 는 mae_pct 필수라 MFE-only 불가. **슬라이스**: Position.low_water_price 추가(optional·min 추적·entry init) + 전 constructor 대칭 배선(~10 site) + position_store 영속 backward-compat + shadow close 산출 + 테스트. **order-path(Position 공유)라 safety-auditor 검수**. measurement-only(거동 무영향·low_water 소비 0). |
 | **M-stop** | production stop vs swinglo10 · S1 표본 확대 | stop은 2차(+0.05R) · entry 후 배선 | 🟡 1차 실측 |
 | **M-manage** | manage-resim 표본 확대 · 레버 ablation | I6/M3 입력 | 🟡 |
 
