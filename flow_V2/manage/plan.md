@@ -453,6 +453,36 @@ HELP)**·giveback_off Δ-0.0055·trail_off Δ0. **★핵심**: iter5 synthetic �
 - **정직 caveat(원칙 A)**: 단일 favorable 추세선 결과 — whipsaw 서 불타기는 손실증폭 → "TP 제거" 결론 금지.
   추세이득 vs whipsaw보호 순효과 = KRX-gated S1/S2 replay 소관(§11-8 M2/M3). 이 특성화가 그 crux 를 정조준.
 
+### 11-11. ★S1/S2 실코호트 replay — I6 crux 판정 (루프 iter7·2026-07-14·measure-first 게이트 집행)
+> §11-10 synthetic crux("TP off→불타기 해방→+1.81R")를 **실데이터로 반증검증**. 15개 look-ahead-safe
+> premarket 파일(2026-06-03~07-09·09:00 KST 前 생성만) → `manage_resim_replay` attribution sweep ×
+> KOSPI regime(coarse: price vs ma20 + 20d) × horizon(H5/H10). **fetch 근본버그 수정**: 원 sequential
+> 경로가 socket timeout 無 → 한 stall 종목이 전체 5h hang(실측). per-call ThreadPool timeout 주입으로
+> 해소(build_signal_paths fail-soft continue 로 skip). scratchpad `strat_i6_v2.py`.
+
+| horizon/regime | n | base net-R | win% | **TP off Δ** | **pyr off Δ** | base 불타기 |
+|---|---|---|---|---|---|---|
+| H5 ALL | 157 | −0.399 | 15.3% | **−0.034** | −0.001 | 1 |
+| H5 UP | 41 | −0.393 | 9.8% | −0.015 | 0 | 0 |
+| H5 CHOP | 43 | −0.317 | 20.9% | −0.042 | 0 | 0 |
+| H5 DOWN | 73 | −0.450 | 15.1% | −0.039 | 0 | 0 |
+| H10(단일일) | 41 | −0.454 | 9.8% | −0.015 | 0 | 0 |
+
+- **결론 1 — synthetic 반증**: TP off 가 **전 regime·전 horizon 에서 net-R 악화**(−0.015~−0.042R). §11-10 의
+  "+1.81R"은 hand-built 상승추세 한정 artifact. 실코호트에서 **TP 사다리 = 유일하게 일관 net-positive 레버**.
+- **결론 2 — 불타기 죽은 레버**: baseline 발화 ~0. TP 를 꺼 "해방"해도 157중 4건(2.5%)만 발화·그조차 net-R↓.
+  실 candidate 경로가 chop/bleed 라 `high_water+1R MFE` 전제 미충족. **I6(exit_forecast→불타기 conviction)
+  = 작동 표면 없음 → 측정가능 알파 ≈ 0.**
+- **결론 3 — 1차 병목 = entry/stop, not manage**: 승률 10~21%·평균 −0.4R·exit=open_marked/time_stop/stop_hit
+  지배. 레버 Δ(~0.01–0.04R)가 −0.4R bleed 에 압도. = [[feedback-manage-edge-is-winners-not-exit-20260713]]
+  실증(승자 부재라 관리 대상 없음·넓은 −22~43% scenario_stop 이 strategy 층 원인).
+- **★I6 판정 = 배선 보류(measure-first 게이트 정상)**: synthetic 근거로 배선했으면 시스템 악화. **−0.062R 교훈
+  집행됨.** I6 재개 조건 = ①narrower 구조stop 으로 승자 생성(strategy 층 선결) 후 ②불타기 발화율이 유의미해질 때
+  재측정. 현 데이터로는 exit_forecast 배선 근거 없음.
+- **정직 caveat(원칙 A)**: 표본 작고 day-clustered(H5=5거래일·H10=단일일)·regime 버킷 사실상 1~2일치 → regime별
+  미세차 약한 신호. 신뢰근거 = N 아니라 **전 버킷·전 horizon 방향 일관성**. 절대 net-R 은 넓은 stop 탓 근사(상대
+  레버 비교만 유효). 표본확대 = forward 성숙(calendar-gated·향후 수주). verdict=`self-reviewed, no cross-model`.
+
 ## 12. DART 공시 + 미장 섹터 → 국장 매매 전과정 정교화 (owner 2026-07-14 지시·researcher 2기 감사)
 > owner: "DART 공시 제대로 이용해 스캔/진입/관리에 싹 구체화·모든 경우의 수 구현 + 미장 섹터도 국장 매매 활용."
 > §3-K: "모든 경우의 수" = DART 이벤트타입 × (스캔/진입/관리) 분기표 전수(§H). 유효 openDART 키 확인(status 000).
@@ -513,7 +543,7 @@ Open API 아님. **K1/I3 = KRX Open API client 불요**(기존 provider 로 sect
 | **I3**(a✅/b⬜) | KR sector(SECT_TP_NM)+강섹터×승자 | sector 필드 각인·sector breadth | **conviction 5축**(engine_votes SECTOR_LEADING∧RS_LEADER·신규producer 0) | 불타기 conviction 배수 | 🟢PFW | **I3a ✅완료(`a7f20dd`)** = engine_votes 강섹터×승자 conviction 축(즉시·owner 명시). **I3b ⬜deferred(원칙D)** = candidate sector 필드 각인 — 즉시 소비처 부재(dashboard 섹터보드=sector_rs.v1 스냅샷 소비·per-candidate sector 미소비) → 소비처(sector breadth/portfolio cap P2/P5) 구축 시 배선 |
 | **I4** | KRX 지수→regime 활성(★source 재판정 아래) | scan-level 게이트 | 사이징 배수 | exit-forecast 레짐축(inert 해소) | ✅**I4 완결(shadow)** | ⚠️scan per-candidate 금지 · **자료조사(I4 probe)**: pykrx get_index_ohlcv=KRX MDC login(KRX_ID/PW) 필요·미설정 실패 / KRX OpenAPI idx=**단일일(range param 0행)→264봉 warmup=264콜** / KIS=~100봉. **설계**: KRX OpenAPI client(I2)로 264 거래일 single-day 백필→**디스크 캐시(time-series)+증분**(첫 warmup 264콜 1회·이후 1콜/일)→compute_kospi_regime(closes)→regime state→기존 소비(context_multipliers regime_mult·exit_forecast 레짐축). 정책급(사이징)→shadow. **✅I4 완결(`c128ceb`)**: I4a core(`c2fa692`·backfill+regime·264봉 활성 실증)→I4b 런타임통합(build_krx_regime_feeds→observe main 배선·shadow-only·라이브 order_loop 무접촉). **code-review S2 수정**(오늘봉 캐시오염→완료봉만 백필). 활성 조건=owner warmup CLI 1회(`scripts/warmup_regime_index.py`)·미실행 시 fail-soft로 기존 KIS inert 거동. **라이브 order_loop regime 패리티=gated**(calendar+ENABLE_TRADING+safety-auditor). |
 | ~~**I5**~~ ✅ | RSI 과열축 → **확신도×과열도**(context_multipliers overheat_mult·RSI>70 사이징 축소·floor 0.6) | — | ✅ get_rsi 진입 배선·soft_code 기록 | (exit-forecast 모멘텀축 별개) | 🟢PFW | ✅**완료(`cc02ddb`)**·order_loop:275 stale 정정·extension(위치)vs 과열(모멘텀) §3-J 분리 |
-| **I6**(keystone) | exit-forecast 엔진 활성(4축 dark) | — | — | **불타기 add-gate**(compute_exit_forecast 1줄+ADD lean·소프트청산 금지) | 🟡MG(replay EV·M3) | 21결정 DYNAMIC=0 첫 돌파·거동변경→S0 하네스 검증선행 |
+| **I6**(keystone) | exit-forecast 엔진 활성(4축 dark) | — | — | **불타기 add-gate**(compute_exit_forecast 1줄+ADD lean·소프트청산 금지) | 🔴**보류(측정 §11-11)** | **iter7 실측 판정: 배선 근거 없음** — 불타기=실코호트 죽은 레버(발화 2.5%·net-R 무기여)·TP off 전 regime 악화(synthetic 반증). 재개 조건=narrower stop 으로 승자 생성(strategy 선결)→발화율 유의미화 후 재측정. measure-first 게이트 집행(−0.062R) |
 | P-defer | DART 조회/소송 trim·US섹터 cross·투자자flow·put/call | — | 조회=진입보류 | graded trim | 🔴MG/investigate | 측정·외부검증 게이트 |
 | ✕reject | 상품(금/유가)·채권·ESG·ETF flow | via-negativa(스캔 알파 미미) | — | — | — | §7-6 빼기 |
 

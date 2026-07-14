@@ -143,9 +143,18 @@ trade_runner=TRADE_ENV) 를 로드 → owner 가 두 키를 trade.env 에 올바
 DART docstring+probe(`8b09271`). **실검증**: ①regime warmup 실행 → KOSPI/KOSDAQ 각 **268 완료봉·regime LABEL 활성**(state=sideways·span
 2025-06-09~2026-07-10·오늘 제외 S2 정상) → **regime shadow 실활성**(다음 러너 기동부터 소비) ②DART probe status 000·corpCode 3977·
 list.json **66건 실공시**(자기주식처분·대량보유) = **DART 라이브 실작동 확인**. 두 데이터 원 모두 owner 키로 실가동 개통.
+**★iteration7 = I6 keystone 측정 판정(배선 보류) + fetch 근본버그 수정(plan §11-11)**: owner "진행하자" → I6 게이트인 S1/S2 replay
+EV 측정 실행. **fetch 근본버그 발견·수정**: `manage_resim_replay` 의 sequential 경로가 socket timeout 無 → pykrx 한 stall 종목이
+전체 5h hang(실측 CPU 0.93s/5h). per-call ThreadPool timeout 주입으로 해소(build_signal_paths fail-soft continue skip·라이브 무접촉·
+scratchpad only). **실측**(15 look-ahead-safe 파일·2026-06-03~07-09·H5/H10 × regime): **①synthetic 반증** — §11-10 "TP off→불타기
++1.81R"은 hand-built artifact, 실코호트선 **TP off 전 regime·전 horizon net-R 악화**(−0.015~−0.042R)·TP 사다리=유일 net-positive 레버.
+**②불타기 죽은 레버** — baseline 발화~0·TP 꺼 해방해도 157중 4건(2.5%)·net-R 무기여 → I6(exit_forecast→불타기 conviction)=작동표면 無·
+알파≈0. **③1차 병목=entry/stop, not manage** — 승률 10~21%·평균 −0.4R·레버 Δ가 bleed 에 압도([[feedback-manage-edge-is-winners-not-exit-20260713]]
+실증). **★I6 판정=배선 보류**(synthetic 근거 배선했으면 시스템 악화·−0.062R measure-first 게이트 집행). 재개조건=narrower 구조stop 승자생성
+(strategy 선결)→발화율 유의미화 후 재측정. caveat: 표본 day-clustered(약신호)·신뢰=버킷/horizon 일관성·절대R 근사. verdict=self-reviewed,no cross-model.
 **다음(잔여 대부분 gated/deferred)**: ①라이브 order_loop regime 패리티=calendar+실거래 활성화 시 safety-auditor(gated) ②I3b sector 필드=
-deferred consumer(원칙D 주의·dashboard/breadth/portfolio 미구축) ③I6 exit-forecast keystone=S1/S2 EV 측정 gated(시간) ④코어 manage M2-M4=
-S1 표본 시간-gated. **unblocked 저-중가치**: I3b(sector 필드·판단 필요) or 추가 lever 특성화. red line 불변·env 훅차단(owner). Grok=라이브 점화 직전.
+deferred consumer(원칙D 주의·dashboard/breadth/portfolio 미구축) ③**I6=측정 배선보류(§11-11)** — 재개는 strategy 층 stop 개선 gated ④코어 manage
+M2-M4=S1 표본 시간-gated. **재방향(iter7)**: 최고 레버리지=manage 아니라 **entry/stop 품질**(넓은 −22~43% scenario_stop→승자 부재). red line 불변·env 훅차단(owner). Grok=라이브 점화 직전.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`
