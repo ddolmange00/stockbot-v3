@@ -65,7 +65,9 @@
 **★Phase S 대부분 완결**: S1(스탑 뼈대)·S4(관측)·S5(라벨-기하) done + G1/G5/G8 해소. 잔여=S3(probe-gated)·S2(matrix 필드 소비/폐기 명시)·S-U4~U6(gated).
 **★S2 완료(`e1d1a94`·iteration17·G2/G3 해소)**: matrix fallback_archetype/level_tf/stop_source = 런타임 소비자 0(grep) → provenance-only 정직 문서화. "BROKEN wiring" 아니라 거동을 다른 SSOT 소유(진입-TF 스탑=eod_flatten+S-U2·SCREENER 정합=S5·실스탑=spec.stop_source). §3-J: 향후 이 값 소비 전 이원화 해소.
 **★갭 현황(10 G 중 5 해소)**: G1(S1)·G2/G3(S2)·G5(S5)·G8(E2) ✅. 잔여=G4(SCREENER 단독진입불가=설계·정직)·G6(premarket_low=S3 probe-gated)·**G7(scenario_stop 표시↔실행 이원화=F2)**·G9(사다리 invalidation 가격=impulse PIT gated)·G10(generic=display).
-**다음(iteration18) = G7/F2 이원화 해소(고가치)**: build_trade_plan 표시 경로도 eod_flatten×daily-scale 에 intraday_swing_low 반영 → scenario_stop==실행 stop → **F2(manage_resim EV 하네스 오모델) 해소·측정 정확도 해금**. build_trade_plan prefer_stop_source 전환 or 병렬 로직·byte-identical 주의·테스트+검수. 이후 E1·M(데이터 게이트). verdict=self-reviewed, no cross-model.
+**★iteration18 = 캠페인 마일스톤 + 게이트 실측 확정**: Phase S/E offline 고가치 캠페인 완결(7 iter·13 커밋·safety-audit 2회 No-S0·10523 passed). **잔여 전부 데이터/스키마 게이트 실측 확정**: F2(EV 하네스 오모델) = manage_resim_replay:121 이 scenario_stop 직독인데 실행 stop 재현엔 **ATR 필요·ATR 미영속**(FLOW_MAP §2-2) → 스키마 게이트 / M-harness(entry replay) = 역사 분봉 부재(KIS 당일만) → 데이터 게이트 / M-book = 실 shadow 표본 극소(~12 trade·평일 축적) / G6(premarket_low) = 평일 KIS probe / G7 = 표시 이원화(cosmetic·F2와 동근).
+**★방향(owner prior-first SOP 정합)**: 측정 게이트에 막히지 않고 **Phase A(prior-first 진입 품질 — 이론값으로 스캔/랭킹 개선, shadow 후보정)**로 계속. iter8 결론(1차 병목=entry 선택)의 prior-first 대응.
+**다음(iteration19) = Phase A 착수**: A-scout(RVOL-first 편향 완화·quality-first 숏리스트 — 문헌 prior "quality>raw volume") 자료조사→scout 스코어링 재밸런스 설계→구현. scan 랭킹 거동변경→quant-reviewer 검수. verdict=self-reviewed, no cross-model.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션6) — ★검증된 21결정 커버리지 맵(owner task#1 완료) + S0 replay 드라이버 완성 (owner "루프로 국장 파이프라인 전과정 동적화·정교·고수익 알파·간격 최소·그록 활용")]**
 **자율 루프 iteration1.** ①**owner task#1 = 21결정 커버리지 맵 verified**(3 병렬 researcher·각 결정 file:line 실측): **국장 = 0/19 DYNAMIC**
