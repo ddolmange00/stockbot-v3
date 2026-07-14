@@ -164,7 +164,8 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 
 | ID | 내용 | 왜 선결 | 상태 |
 |---|---|---|---|
-| **M-harness** | watcher/activation **replay** 또는 실 shadow book 실진입 분석 | enter-at-open 하네스는 선택층 우회(§11-12) | ⬜ |
+| **M-harness** | real-path(실 shadow book) vs enter-at-open expectancy 비교 comparator | enter-at-open 하네스는 선택층 우회(§11-12) | ✅ 도구 완료 (`entry_selection_report.py`·`174e698`). **실측(06-30~07-06·fwd5): real-path −0.041R(n7) vs enter-at-open −0.410R(n93)**. **정직 결론(quant 검수)**: lift +0.37R 은 **선별 알파 아님** — 이 기간 atr_at_scan 전무라 baseline 이 전부 wide fallback stop(13~86%)·open 처리 비대칭(baseline MTM 66% vs real drop 42%)·win% gross-vs-net → **confound 지배**. 지지 범위 = "universe 균일 −0.4R = enter-at-open-wide-stop **artifact** 반증"까지. **선별 vs 스탑 vs 승자실현 미귀속.** |
+| **M-harness-v2** | confound-통제 재run: ①atr_at_scan 역사 백필→동일 tight 실행스탑 baseline ②open 대칭 처리(양쪽 MTM/drop) ③multi-week n↑ | clean 선별-알파 귀속 = 위 3 confound 제거 후에만 | ⬜ (quant 검수 2026-07-15 도출) |
 | **M-book** | counterfactual 실진입 expectancy · 스킵 사유 분해 | ground-truth | 🟡 exit_reason_distribution(`fede0b3`)·실측 -0.041R·TIME_STOP 5/7 |
 | ~~M-excursions~~ | shadow 청산 **MFE/MAE(full Excursions)** ✅ 2026-07-14 | 완료·safety No-S0 | Position.low_water_price 추적(진입가 init·consider_manage 매 priced tick min·position_store 영속 backward-compat) → `_build_closed_outcome` full Excursions(정본 클램프 [-2,+10]R 통일). **safety-auditor: order-path CLEAR(S0/S1/S2=0)**·measurement-only 실증(low_water 판정 미소비·불변식/live 무접촉·크래시 벡터 없음). +3 TDD. **잔여 S3(defer·라이브 무관)**: L1=mfe_bar/mae_bar=-1 sentinel 의미 오버로드(bar 소비자 0=현재 무해·코드 문서화) · L3=강제청산/leg-rebuild tick 저가 미접힘 → MAE 과소평가 edge(alpha-excluded 사유라 영향축소·후속 배선 시 _force_full_exit 에 low_water fold). |
 | **M-stop** | production stop vs swinglo10 · S1 표본 확대 | stop은 2차(+0.05R) · entry 후 배선 | 🟡 1차 실측 |

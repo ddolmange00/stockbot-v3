@@ -8,9 +8,19 @@ gross-R 정규화**로 나란히 놓아 그 갭을 닫는다:
   - **real-path** = 봇이 실제로 진입한 shadow 원장(``trade_events``) = 선택층 **적용**. ``summarize_shadow_trades``.
   - **enter-at-open** = 같은 날 candidate 파일 전 후보를 open 진입 = 선택층 **無**. ``load_and_replay``.
 
-real-path 의 gross-R 이 baseline 보다 **유의하게 높으면** → 선택층(activation+watch)이 알파를 추가한다
-(universe 는 OK·진입 *타이밍/선별*이 값을 만든다) → Phase A(후보 확대)·P(관리) 방향. **≈ 이면** universe-bad
-(후보 자체가 약함) → 스캔 품질이 1차 병목. 이 lift 방향이 owner 의 "M 결과 보고 방향 결정" 입력이다.
+real-path 의 gross-R 이 baseline 보다 높으면 → naive enter-at-open 대비 실 시스템이 낫다(= "universe 가
+균일하게 나쁘다"는 반증). 이 lift 방향이 owner 의 "M 결과 보고 방향 결정" 입력이다.
+
+**⚠️ lift 를 "선택층 알파"로 읽지 말 것 (quant 검수 2026-07-15 — 3 confound 확인)**: lift 는 선별 단독이
+아니라 (a)선별 (b)**스탑 폭** (c)관리 fidelity 가 **혼재**한다. 실측 기간(06-30~07-06) 은 candidate 파일에
+``atr_at_scan`` 이 전무해 baseline 이 **전부 wide fallback ``scenario_stop``(13~86%)** 로 재현됐다(=실행
+tight intraday 스탑이 아님·`manage_resim_replay._execution_stop` 폴백) → **stop-폭 confound 가 lift 를 지배**
+할 개연. 또한 open 처리가 **비대칭**이다: baseline 은 미해결 campaign 을 마지막봉 종가 MTM 으로 **포함**
+(fwd5 서 66%), real-path 는 미해결(OPEN)을 **drop**(표본 42%) → 하락주간엔 gap 을 인위 확대. win% 도
+real=gross-부호 vs baseline=net-부호(정의 상이). ∴ 이 리포트가 지지하는 것은 **"enter-at-open-with-wide-
+stops 의 -0.4R 이 harness artifact"까지**이고, **선택층 알파 증명은 아니다**. clean 귀속 = ①baseline 을 동일
+tight 실행 스탑으로 재현(``atr_at_scan`` 역사 백필) ②open 대칭 처리(양쪽 MTM 또는 양쪽 drop) ③표본 확대
+(multi-week·n↑) — M-harness-v2 트랙(PLAN Phase M).
 
 **SSOT 재사용(이원화 금지·§7-8③)**: real-path=``shadow_trade_summary``(dashboard ``/pnl``·digest 공용 로더),
 baseline=``manage_resim_replay``. 이 모듈은 두 **기산출**을 조합·정렬만 한다 — 로더·집계·사이징·비용을 한 줄도
@@ -145,7 +155,8 @@ def _format(report: EntrySelectionReport) -> str:
         f"win%={report.baseline_win_rate:.1%} gross_R={report.baseline_mean_gross_r:+.4f} "
         f"exits={report.baseline_exit_reasons}",
         f"  gross_R lift(real-baseline) = {lift}  "
-        f"(>0 → 선택층 알파 · ≈0 → universe-bad · n 작음=방향성만·유의성 아님)",
+        f"(>0 = 실 시스템이 naive enter-at-open 우위 · ⚠️선별 알파 ≠ · 스탑폭+open비대칭 confound 지배 "
+        f"· n 작음=방향성만 — docstring 참조)",
     ]
     return "\n".join(lines)
 
