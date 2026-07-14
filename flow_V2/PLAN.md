@@ -1,0 +1,293 @@
+# flow_V2 — 통일 작업 계획 설계 (SSOT)
+
+> **작성 2026-07-14 · owner 지시**:  
+> (1) 스캔전략×시나리오 완전성 먼저 → (2) flow map 갱신 → (3) 잔여 작업 종합·계획 통일.  
+> **이 파일 = 국장 매매 엔진의 열린 작업·착수 순서·게이트 단일 SSOT.**  
+> 흐름·완전성 표 = [`FLOW_MAP.md`](FLOW_MAP.md). 계층 원리 = 각 `*/README.md`.  
+> 구 분산: `BACKLOG.md`(알파 루프 잔여) · `manage/plan.md`(관리 상세) · `strategy/plan_stop_placement.md`(스탑) · STATUS 다중 트랙 → **여기서 우선순위로 통합**. 상세 설계 본문은 원 파일 유지·이 문서는 **순서·게이트·완료정의**만.
+
+---
+
+## 0. 북극성 · 완료 정의
+
+### 0-1. owner 목표 흐름
+
+```
+스캔 후보 생성(커버) → 스캔별 진입전략 시나리오 → 진입 전 YES/NO
+  YES → 진입 → 관리
+  NO+괜찮음 → 워치리스트 / NO+별로 → 폐기
+→ (그 다음) 스캔 공급 알파 확대
+```
+
+### 0-2. “뼈대 완료” 검증 가능 상태
+
+| # | 완료 조건 (사실로 확인) | 귀속 |
+|---|---|---|
+| B1 | 11 playbook 경로에서 레벨+ATR 있으면 **entry+stop 시나리오 큐 적재율** 관측·스킵 사유 분해 | FLOW_MAP §2–3 |
+| B2 | matrix stop_source / archetype / level_tf 가 시나리오·사이징에 **소비되거나**, 문서상 폐기 명시 | G1–G3 |
+| B3 | SCREENER primary 시 라벨·기하 분열(G5) 해소 또는 정직 표시 계약 | strategy/entry |
+| B4 | 진입 전 YES / WATCH / DISCARD 분기표가 코드+문서 일치 · do_not_chase 소비 | entry |
+| B5 | 통과 트레이드(activation+watch 실경로) shadow expectancy 측정 harness 존재 | learn |
+| B6 | manage 핵심 레버 동적화는 **B5 플러스/0 근처 후** (I6 재개 조건 유지) | manage |
+
+### 0-3. 우선순위 고정 (어기지 말 것)
+
+```
+Phase S  시나리오 뼈대 (완전성 G1–G10)
+Phase E  진입 전 최종 판정 (YES/WATCH/DISCARD)
+Phase M  측정 harness (실 shadow / activation-watch replay)
+Phase A  스캔 공급 알파 (후보 질·양 — 판정기 통과용)
+Phase P  포지션 관리 동적화 (21결정 · 승자 레버)
+Phase L  라이브 점화 게이트 (Grok + safety)
+(US)     미장 = 국장 공유 프로세스 후 · 현 wipe/off
+```
+
+**금지 순서:** manage 전면 동적화 → 그다음 시나리오 / 스캔 알파만 키우기(선택기 없이 쓰레기 공급).
+
+---
+
+## 1. Phase S — 시나리오 뼈대 (지금 1순위)
+
+> 근거: [`FLOW_MAP.md`](FLOW_MAP.md) §3 감사. **0/11 playbook COMPLETE**, 전부 PARTIAL. SCREENER 15 = TRADE-INERT(설계).
+
+### S0 — 감사 박제 ✅ (2026-07-14)
+
+- [x] 스캔전략×시나리오 필드 완전성 표 → FLOW_MAP §3
+- [x] 관통 갭 G1–G10 목록화
+- [x] flow map + 본 PLAN 통일
+
+### S1 — 시나리오 스탑 = 구조 소스 정합 (G1·G7 · plan_stop_placement)
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | 시나리오 `scenario_stop` 과 라이브 사이징 구조 스탑이 **같은 원리**(진입 TF 구조 · stop_source) |
+| 상세 SSOT | [`strategy/plan_stop_placement.md`](strategy/plan_stop_placement.md) |
+| 작업 | ① `prefer_stop_source`/resolve_stop_source 를 스캔 `build_trade_plan` 경로에 정합 ② 과대 스탑(−22~43%) 재발 방지 = 진입 TF pivot + min/max 규율 ③ 드리프트 가드 테스트 |
+| 게이트 | 단위 테스트 · 기존 RiskSizer 계약 회귀 0 · shadow 스탑폭 분포 관측 |
+| 비범위 | manage 동적화 · 신규 스캔 전략 |
+
+### S2 — matrix 필드 소비 또는 폐기 명시 (G2·G3)
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | `fallback_archetype` · `level_tf` · SCREENER stop_source 시드가 **코드 소비자**를 갖거나 README/FLOW_MAP에 “표시-only”로 정직 폐기 |
+| 권고 | SCREENER archetype 은 **라벨 전용** 유지 + G5 분열 시 entry_strategy를 underlay playbook 정합으로 재유도(C1-3축과 합류) |
+| 게이트 | matrix import 가드 + 문서 1:1 |
+
+### S3 — premarket_low 생산자 (G6)
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | EVENT_GAP_FILL 1순위 트리거 `premarket_low` 파이프 생산 |
+| 귀속 | observe provider / key_levels stamp |
+| 게이트 | 스캔 후보 필드 실측 >0 비율 · scenario_entry 폴백 빈도 감소 |
+
+### S4 — 시나리오 적재 관측 대시보드/로그 (B1) ✅ 2026-07-14
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | `scenario_intake_skipped` 사유별 비율 · playbook별 entry+stop 적재율을 **상시 관측** |
+| 게이트 | 1회 실 스캔 로그 또는 EOD 집계 스크립트 · honest-skip 기회비용 수치 |
+| 완료 | `scenario_intake_summary`(구 `_skipped`) **매 스캔 항상 방출**(구 `if skipped:` 게이트 폐지). 필드 = candidates·converted·skipped_total·**intake_rate**(기회비용 수치)·skipped_by_reason·**intake_by_playbook**(playbook별 converted/skipped 적재율). trade-inert·+3 TDD. EOD 집계 스크립트는 로그 rollup 필요 시 추가(현 per-scan 로그로 게이트 충족). |
+
+### S5 — 라벨/기하 분열 해소 (G5 · C1-3축)
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | primary SCREENER 일 때 entry_strategy ↔ primary playbook archetype 정합 |
+| 원 BACKLOG | C1-3축 |
+| 게이트 | 불일치 시 fail-soft 정책 문서화 + 테스트 · watcher C1a 정합 게이트와 상류 통일 |
+
+---
+
+## 2. Phase E — 진입 전 최종 판정 (시나리오 다음)
+
+> owner 모델: 데이터 수집 → YES / (WATCH 유지) / DISCARD.
+
+### E1 — YES/WATCH/DISCARD 분기표 코드 매핑 ✅문서 / ⬜코드 보강
+
+| 결과 | 현재 코드 대응 | 갭 |
+|---|---|---|
+| YES | ACTIVATED ∧ trigger fire ∧ confirm pass ∧ ¬invalidation ∧ risk pass | 기준 분산 |
+| WATCH 유지 | WATCH_TRIGGER / QUEUE / activation PENDING · 워치리스트 seed | “괜찮음” 품질 등급 약함 |
+| DISCARD | 큐 TTL · thesis RETIRED · hard risk block | 장마감 일괄 폐기 정책 미명시 |
+
+**산출물:** `entry/` 분기표 1장(FLOW_MAP 또는 entry/README §) + 미구현 행만 슬라이스화.
+
+### E2 — do_not_chase_above 소비 (G8) ★고레버리지·저범위
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | watcher 또는 hard veto: `price > do_not_chase_above` → IMMEDIATE 금지/QUEUE/WATCH |
+| 근거 | 필드 stamp 완료 · entry 소비 0 · UP 레짐 체이스 취약 |
+| 게이트 | 단위 테스트 · shadow intent 분포 · order-path 검수(자체 스택) |
+
+### E3 — A등급 IMMEDIATE chase 규율
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | C1b가 B/C만 강등하는 구멍 보완 — extension/R:R/과열을 A에도 적용 실험 |
+| 게이트 | shadow demote 빈도 · net-R (원칙 G prior 후 조정) |
+
+### E4 — close-confirm live 파리티
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | shadow-only close_confirm → live manage/entry 경로 정합 여부 결정 |
+| 게이트 | order-path 검수 |
+
+### E5 — BACKLOG 진입 잔여 (게이트 유지)
+
+| ID | 내용 | 게이트 |
+|---|---|---|
+| **C1c** | RETEST 2-phase 상태머신 | 설계 선행 · order-path |
+| **B3-집행** | 종가배팅 15:20–15:30 집행 + overnight 분해 | 평일 probe |
+| **loose_entry** | 기본 OFF · shadow 검증 후 | env |
+
+---
+
+## 3. Phase M — 측정 (알파 진단 해금)
+
+| ID | 내용 | 왜 선결 | 상태 |
+|---|---|---|---|
+| **M-harness** | watcher/activation **replay** 또는 실 shadow book 실진입 분석 | enter-at-open 하네스는 선택층 우회(§11-12) | ⬜ |
+| **M-book** | counterfactual 실진입 expectancy · 스킵 사유 분해 | ground-truth | ⬜ |
+| **M-stop** | production stop vs swinglo10 · S1 표본 확대 | stop은 2차(+0.05R) · entry 후 배선 | 🟡 1차 실측 |
+| **M-manage** | manage-resim 표본 확대 · 레버 ablation | I6/M3 입력 | 🟡 |
+
+**완료 정의:** “실 경로 진입” mean net-R / win / n 보고 가능 · universe 나쁨 vs timing 나쁨 분리.
+
+---
+
+## 4. Phase A — 스캔 공급 알파 (판정기 통과 후보 늘리기)
+
+> **Phase E·M 이전 대규모 신규 검색식 금지.** 선택기 없으면 쓰레기 공급.
+
+| ID | 내용 | 게이트 | 원 출처 |
+|---|---|---|---|
+| **A-rank** | DART/news/theme 랭킹 prior 유지 · shadow 보정 | 커트오버 후 cohort | iter9–10 완료분 운영 |
+| **A-scout** | RVOL-first 편향 완화 실험(quality-first 숏리스트) | M-harness 후 | 감사 권고 |
+| **B2** | LIMIT_UP·DAY_SCALP 장중 완성(체결강도·OBI·분봉) | 평일 KIS probe | BACKLOG |
+| **B1-obs** | trendline prior forward 보정 | shadow | BACKLOG |
+| **A-screener** | 검색식 15 prior edge · CMH day-층화 | learn per-tag | quant latent |
+| **I3b** | 후보 sector 필드 KR plumbing | deferred | STATUS |
+
+---
+
+## 5. Phase P — 포지션 관리 동적화
+
+> 상세 설계 SSOT = [`manage/plan.md`](manage/plan.md) §11. **재개 조건 = Phase M에서 승자/발화 표면 유의미.**
+
+| ID | 내용 | 상태 |
+|---|---|---|
+| M0 resim 하네스 | manage_resim + replay | ✅ |
+| M1 leg 메타 | TradeFill tranche/pyramid | ✅ |
+| M2 S1 baseline | 1차 실측 mean −0.4R 급 | 🟡 표본 확대 |
+| **I6 보류** | exit_forecast → 불타기 conviction only | ⛔ 발화≈0·소프트청산 −0.062R 금지 |
+| M3 conviction 변형 비교 | winner-timing · TP 상호작용 | M2 후 |
+| M4 배선 | #11 게이트 우선 + 2렌즈 + **Grok 점화직전** | M3 후 |
+| #8 trail defer | 승자 쪽 only | M4 계열 |
+| #12 ladder wait/cancel | 가격-only → conviction | M4 계열 |
+| MISSING #6/#19/#20 | 역신호·이벤트·스타일승격 | 후순위 |
+
+**red line:** forecast **소프트 FULL_EXIT** 부활 금지 · raise-only · 1R · anti-martingale.
+
+---
+
+## 6. Phase L — 라이브 · 인프라 · 안전
+
+| ID | 내용 | 게이트 |
+|---|---|---|
+| **점화** | ENABLE_TRADING 전: safety-auditor + **Grok 교차 실소환** + TR_ID/rate/regime probe | owner |
+| **regime live 파리티** | order_loop KRX 264 경로 vs KIS inert | I4 shadow 완료 · live gated |
+| **C2 crash-window** | OpenBuyIntent threading | 점화 전 |
+| **risk_cut_done 영속** | position_store 1필드 | manage |
+| **C3 ADV cap** | N일 평균 turnover producer | observe |
+| **trading_arm** | unattended BUY 만료 | 운영 |
+| **봇 PID** | restart_bot.sh only · ad-hoc 금지 | 운영 |
+
+---
+
+## 7. 흡수한 구 BACKLOG · 잔여 위험 (한곳)
+
+### 7-1. 열린 슬라이스 (구 BACKLOG 표)
+
+| # | 항목 | Phase | 게이트 |
+|---|---|---|---|
+| B2 | LIMIT_UP·DAY_SCALP intraday | A | 평일 probe |
+| B3-집행 | 종가배팅 집행 | E | 평일 probe |
+| C1c | RETEST 2-phase | E | 설계·order-path |
+| C1-3축 | 라벨↔playbook 상류 정합 | S5 | 설계 |
+| C4a | 3-leg | ✅ 구현 · 잔여 점화 | L |
+
+### 7-2. 잔여 위험 (해소 메커니즘 유지)
+
+| 위험 | 닫는 법 | Phase |
+|---|---|---|
+| C1b 분포·net-R 미관측 | shadow intent 계수 | E/M |
+| C2 crash-window 앵커 | OpenBuyIntent | L |
+| risk_cut_done 미영속 | store 필드 | P/L |
+| C3 ADV·throttle 실효 | producer + shadow | A/L |
+| B1 trendline prior | forward 보정 | A |
+| theme day-cluster | CMH · probation | A |
+| 랭킹 3-rating 상관 · flow binary | shadow de-dup | A |
+| C4a weights/leg3 3건 | 관측 후 판정 | L |
+| KR AST 경계 홀 | US 가드 이식 | infra |
+| self-reviewed no cross-model | 점화 시 Grok | L |
+
+### 7-3. 상세 plan 파일 역할 (이원화 방지)
+
+| 파일 | 이후 역할 |
+|---|---|
+| **PLAN.md (이 파일)** | 순서·게이트·완료정의 **유일 작업 큐** |
+| **FLOW_MAP.md** | 흐름 + 시나리오 완전성 |
+| **BACKLOG.md** | 이 파일 §7 포인터(중복 본문 축소) |
+| manage/plan.md | 관리 21결정·I6·resim **설계 본문** |
+| strategy/plan_stop_placement.md | 스탑 TF **설계 본문** |
+| entry/design_C1.md | C1a/b **설계 본문** |
+| aibrain STATUS | 세션 커서(작업 큐 아님) |
+
+---
+
+## 8. 권장 착수 시퀀스 (다음 세션부터)
+
+```
+지금 당장 (Phase S)
+  S1  시나리오/실행 스탑 구조 정합     ← plan_stop_placement 실행
+  S4  시나리오 skip 관측 상시화        ← 짧은 인프라
+  E2  do_not_chase watcher 배선      ← 병렬 가능·고레버리지
+
+그 다음
+  S3  premarket_low
+  S5 / C1-3축  라벨-기하 정합
+  E1  YES/WATCH/DISCARD 문서+보강
+  M-harness / M-book
+
+알파·관리
+  A-*  (M 결과 보고 방향 결정)
+  P M3→M4 / I6  (발화 표면 있을 때만)
+
+점화
+  L 전부 + Grok
+```
+
+---
+
+## 9. 슬라이스 완료 보고 템플릿
+
+```
+□ 변경 파일 + 핵심 함수
+□ FLOW_MAP G# / PLAN ID 닫힘 여부
+□ pytest · ruff
+□ shared/candidates 무변경(또는 tmp_path)
+□ boot guard 영향 여부
+□ 다음 PLAN ID
+□ verdict: self-reviewed, no cross-model (점화 시 + Grok)
+```
+
+---
+
+## 10. 한 줄 상태 (2026-07-14)
+
+**파이프라인은 돌고, 시나리오 뼈대는 PARTIAL, SCREENER는 라벨-only, 진입 전 추격 캡은 미소비, manage 동적 0, 학습 환류 0.**  
+다음 가치 = **S1 스탑 정합 + E2 do_not_chase + M-harness** — 스캔 알파 확장·manage 21결정 전면은 그 뒤.

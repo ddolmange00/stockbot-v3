@@ -56,6 +56,44 @@ def _cand(
     )
 
 
+# ── S4 관측 상시화(B1): intake 요약이 매 스캔 항상 방출 ──────────────────────────
+def test_s4_summary_always_emitted_on_clean_scan(caplog):
+    """0 skip 인 clean 스캔에서도 요약 방출(적재율 100% 관측 — 구 if-skipped 게이트 폐지)."""
+    with caplog.at_level("INFO"):
+        recs = scenarios_from_candidates(
+            [_cand("A", playbooks=(_PULLBACK_PB,)), _cand("B", playbooks=(_BREAKOUT_PB,))]
+        )
+    assert len(recs) == 2
+    rec = next(r for r in caplog.records if r.msg == "scenario_intake_summary")
+    assert rec.converted == 2 and rec.skipped_total == 0
+    assert rec.intake_rate == 1.0
+    assert rec.skipped_by_reason == {}
+    assert rec.intake_by_playbook[_PULLBACK_PB] == {"converted": 1, "skipped": 0}
+    assert rec.intake_by_playbook[_BREAKOUT_PB] == {"converted": 1, "skipped": 0}
+
+
+def test_s4_intake_by_playbook_breakdown(caplog):
+    """playbook별 converted/skipped 적재율 — resolvable-primary skip 은 그 playbook 에 귀속."""
+    with caplog.at_level("INFO"):
+        scenarios_from_candidates([
+            _cand("A", playbooks=(_PULLBACK_PB,)),               # converts
+            _cand("B", playbooks=(_PULLBACK_PB,), entry=None),   # skip no_entry, primary=PULLBACK
+            _cand("C", playbooks=(_BREAKOUT_PB,)),               # converts
+        ])
+    rec = next(r for r in caplog.records if r.msg == "scenario_intake_summary")
+    assert rec.intake_rate == pytest.approx(2 / 3, abs=1e-4)
+    assert rec.skipped_by_reason == {"no_entry_or_stop_coords": 1}
+    assert rec.intake_by_playbook[_PULLBACK_PB] == {"converted": 1, "skipped": 1}
+    assert rec.intake_by_playbook[_BREAKOUT_PB] == {"converted": 1, "skipped": 0}
+
+
+def test_s4_empty_candidates_rate_none(caplog):
+    with caplog.at_level("INFO"):
+        scenarios_from_candidates([])
+    rec = next(r for r in caplog.records if r.msg == "scenario_intake_summary")
+    assert rec.candidates == 0 and rec.converted == 0 and rec.intake_rate is None
+
+
 # ── 변환: happy path ────────────────────────────────────────────────────────────
 def test_pullback_full_scenario():
     rec = candidate_to_scenario(_cand(), scan_profile="premarket_daily", trading_date="2026-07-11")

@@ -55,18 +55,21 @@ SKIP_DEGENERATE_GEOMETRY = "degenerate_geometry"        # 좌표 geometry 위반
 
 def _convert(
     item: CandidateItem, *, scan_profile: str | None, trading_date: str | None
-) -> tuple[ScenarioRecord | None, str | None]:
-    """후보 1건 변환 → (record, skip_reason). 성공 = (record, None), skip = (None, reason)."""
+) -> tuple[ScenarioRecord | None, str | None, str | None]:
+    """후보 1건 변환 → (record, skip_reason, primary_playbook).
+
+    성공 = (record, None, primary), skip = (None, reason, primary|None). primary 는 S4 관측용
+    (playbook별 적재율) — resolve 실패(no_primary)면 None, 그 외엔 resolve 된 primary(미등록 포함)."""
     primary = select_primary_playbook(item.allowed_playbooks, style=item.style)
     if primary is None:
-        return None, SKIP_NO_PRIMARY_PLAYBOOK
+        return None, SKIP_NO_PRIMARY_PLAYBOOK, None
     archetype = _PLAYBOOK_ARCHETYPE.get(primary)
     if archetype is None:
-        return None, SKIP_UNREGISTERED_PLAYBOOK  # 미등록 playbook → archetype 미상
+        return None, SKIP_UNREGISTERED_PLAYBOOK, primary  # 미등록 playbook → archetype 미상
     entry1 = item.scenario_entry
     stop = item.scenario_stop
     if not _finite_pos(entry1) or not _finite_pos(stop):
-        return None, SKIP_NO_ENTRY_OR_STOP  # 진입/손절 좌표 부재 → 시나리오 없음
+        return None, SKIP_NO_ENTRY_OR_STOP, primary  # 진입/손절 좌표 부재 → 시나리오 없음
     entry2 = (
         item.ladder_leg2
         if _finite_pos(item.ladder_leg2) and stop < item.ladder_leg2 < entry1
@@ -98,8 +101,8 @@ def _convert(
             "candidate_scenario_skip_degenerate",
             extra={"symbol": item.symbol, "reason": str(exc)[:160]},
         )
-        return None, SKIP_DEGENERATE_GEOMETRY
-    return rec, None
+        return None, SKIP_DEGENERATE_GEOMETRY, primary
+    return rec, None, primary
 
 
 def candidate_to_scenario(
@@ -115,7 +118,7 @@ def candidate_to_scenario(
     ``stop < leg2 < entry1`` 일 때만 채택(아니면 단일 leg). trading_date/scan_profile 은 provenance.
     후보 스냅샷 전체를 ``candidate_view`` 로 임베드(F1) — 트레이더 tick 이 이 뷰로 진입 평가한다.
     """
-    rec, _reason = _convert(item, scan_profile=scan_profile, trading_date=trading_date)
+    rec, _reason, _primary = _convert(item, scan_profile=scan_profile, trading_date=trading_date)
     return rec
 
 
@@ -127,26 +130,42 @@ def scenarios_from_candidates(
 ) -> list[ScenarioRecord]:
     """상위 후보 목록을 시나리오 좌표로 변환(순수·주문 0). 변환 불가 후보는 생략(honest-skip).
 
-    F2 관측 등재: skip 된 후보 수·사유별 카운트를 구조화 로그로 스탬프(scenario-less 후보 = 큐 미적재 =
-    진입 대상 제외의 빈도·기회비용 실측용). skip 은 export 파일에는 무영향(후보 표시·감시는 잔존)."""
+    S4 관측 상시화(2026-07-14·B1): 매 스캔마다 **항상** `scenario_intake_summary` 를 구조화 로그로
+    스탬프한다(구 `if skipped:` 게이트 폐지 — clean 스캔의 적재율 100% 도 관측 가능해야 상시 관측).
+    필드: candidates·converted·skipped_total·**intake_rate**(converted/candidates = honest-skip 기회비용
+    수치)·skipped_by_reason·**intake_by_playbook**(playbook별 converted/skipped 적재율). skip 은 export
+    파일에는 무영향(후보 표시·감시는 잔존)."""
     out: list[ScenarioRecord] = []
     skipped: dict[str, int] = {}
+    by_playbook: dict[str, dict[str, int]] = {}
     for item in items:
-        rec, reason = _convert(item, scan_profile=scan_profile, trading_date=trading_date)
+        rec, reason, primary = _convert(item, scan_profile=scan_profile, trading_date=trading_date)
+        if primary is not None:
+            pb = by_playbook.setdefault(primary, {"converted": 0, "skipped": 0})
+        else:
+            pb = None
         if rec is not None:
             out.append(rec)
+            if pb is not None:
+                pb["converted"] += 1
         elif reason is not None:
             skipped[reason] = skipped.get(reason, 0) + 1
-    if skipped:
-        log.info(
-            "scenario_intake_skipped",
-            extra={
-                "converted": len(out),
-                "skipped_total": sum(skipped.values()),
-                "skipped_by_reason": skipped,
-                "candidates": len(items),
-            },
-        )
+            if pb is not None:
+                pb["skipped"] += 1
+    n = len(items)
+    converted = len(out)
+    log.info(
+        "scenario_intake_summary",
+        extra={
+            "candidates": n,
+            "converted": converted,
+            "skipped_total": n - converted,
+            "intake_rate": round(converted / n, 4) if n else None,
+            "skipped_by_reason": skipped,
+            "intake_by_playbook": by_playbook,
+            "scan_profile": scan_profile,
+        },
+    )
     return out
 
 

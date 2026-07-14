@@ -192,10 +192,12 @@ def test_scenario_less_candidate_excluded_from_queue(tmp_path, caplog):
         recs = scenarios_from_candidates([holding, scenario_less])
     # 의도된 자격 정책: 시나리오-보유만 큐에 (scenario-less 는 진입 대상 제외).
     assert [r.symbol for r in recs] == ["000660"]
-    # skip 관측 등재(F2): skip 수·사유가 구조화 로그로 스탬프된다.
-    skip_recs = [r for r in caplog.records if r.msg == "scenario_intake_skipped"]
+    # skip 관측 등재(S4 상시 요약): intake 요약이 구조화 로그로 스탬프된다.
+    skip_recs = [r for r in caplog.records if r.msg == "scenario_intake_summary"]
     assert len(skip_recs) == 1
     assert skip_recs[0].skipped_total == 1
+    assert skip_recs[0].converted == 1
+    assert skip_recs[0].intake_rate == 0.5   # 2 후보 중 1 적재
     assert skip_recs[0].skipped_by_reason == {"no_primary_playbook": 1}
 
     # 큐 reload 는 홀딩 후보만 노출한다(파일 경로였다면 scenario-less 도 tick 에 흘렀을 것 — pin).
