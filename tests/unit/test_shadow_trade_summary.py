@@ -105,6 +105,24 @@ def test_exit_reason_distribution_empty():
     assert exit_reason_distribution([]) == {}
 
 
+def test_mfe_mae_summary(tmp_path):
+    """M-book MFE/MAE 집계 — excursions 있는 청산 trade 의 mean mfe_r/mae_r(승자반납 진단)."""
+    from trade.learn.measurement.shadow_trade_summary import mfe_mae_summary
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)   # stop-out·MAE
+    trades = load_shadow_closed_trades(_log_dir)
+    s = mfe_mae_summary(trades)
+    assert s["n_with_excursions"] == 1
+    assert s["mean_mae_r"] is not None and s["mean_mae_r"] <= -1.0
+
+
+def test_mfe_mae_summary_empty():
+    from trade.learn.measurement.shadow_trade_summary import mfe_mae_summary
+    s = mfe_mae_summary([])
+    assert s["n_with_excursions"] == 0 and s["mean_mfe_r"] is None
+
+
 def test_open_trade_counted_but_not_closed(tmp_path):
     """미청산 포지션 → n_open 카운트·n_closed 미포함(round-trip 오염 차단)."""
     _log_dir, book = _partition(tmp_path)

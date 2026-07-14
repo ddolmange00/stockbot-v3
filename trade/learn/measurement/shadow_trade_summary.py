@@ -158,6 +158,25 @@ def exit_reason_distribution(trades: list[ClosedTrade]) -> dict[str, int]:
     return dist
 
 
+def mfe_mae_summary(trades: list[ClosedTrade]) -> dict[str, float | int | None]:
+    """M-book: 청산 trade 의 MFE/MAE(R) 평균 — "승자 반납 vs 죽은 셋업" 진단(M-excursions 소비자).
+
+    각 CLOSED trade 의 ``outcome.excursions``(mfe_r/mae_r)를 집계. **높은 mfe_r + 낮은 realized =
+    승자 반납**(익절/트레일 미흡), **낮은 mfe_r = 죽은 셋업**(진입 품질·모멘텀 부재). excursions None
+    (구 포지션·미추적)은 제외(honest). n=0 이면 값 None(가짜 0 아님). mfe_r/mae_r 은 정본 클램프 [-2,+10]."""
+    mfes = [t.outcome.excursions.mfe_r for t in trades
+            if t.status == TradeStatus.CLOSED and t.outcome is not None
+            and t.outcome.excursions is not None and t.outcome.excursions.mfe_r is not None]
+    maes = [t.outcome.excursions.mae_r for t in trades
+            if t.status == TradeStatus.CLOSED and t.outcome is not None
+            and t.outcome.excursions is not None and t.outcome.excursions.mae_r is not None]
+    return {
+        "n_with_excursions": len(mfes),
+        "mean_mfe_r": round(math.fsum(mfes) / len(mfes), 4) if mfes else None,
+        "mean_mae_r": round(math.fsum(maes) / len(maes), 4) if maes else None,
+    }
+
+
 __all__ = [
     "ShadowTradeSummary",
     "StrategyBucket",
@@ -166,5 +185,6 @@ __all__ = [
     "gross_pnl",
     "gross_r",
     "load_shadow_closed_trades",
+    "mfe_mae_summary",
     "summarize_shadow_trades",
 ]
