@@ -14,7 +14,8 @@
 **★재개 실행(owner 검수 후·정지 성급 입증)**: **M-book**(`fede0b3`·실 원장 −0.041R·TIME_STOP 5/7 진단) + **F2+ATR stamp**(`60d34ec`·extract_stop_map 이 실행 stop[resolve_stop_source_level·intraday 우선] 재현·CandidateItem.atr_at_scan 영속·+6 TDD) 완료 = **"게이트라 못함" 2건을 코드로 반증**. 10534 passed.
 **★owner 검수 후 4 offline-doable 전부 구현(정지 성급 완전 반증)**: M-book(`fede0b3`)·F2+ATR stamp(`60d34ec`)·**S3 premarket_low producer(`b932b28`·compute_premarket_low+fail-soft stamp+4TDD·활성만 fetch 08:00 확장 게이트)**. 10538 passed·+16 TDD.
 **남은 것 정직 분류**: (offline 마진) E1 EOD-discard 뉘앙스(DISCARD=TTL 기존)·PLAN G 정직화 잔여. (**진짜 게이트**) 역사 분봉 완전 activation 재현(KIS 당일only)·Phase P 발화표면(pyramid 0·표본=시간)·라이브 점화(owner)·A-scout 임계 튜닝(n=7 과적합 위험). M-book 신호(S04_breakout -0.47R·TIME_STOP 5/7)는 소표본이라 배선 아닌 관측축으로만.
-**다음(계속)**: E1 분기표 정직화 또는 PLAN/FLOW_MAP G 상태 일괄 정합. 게이트 도달 시 정지 아닌 cadence 완화(정지 재발 방지). verdict=self-reviewed, no cross-model.
+**★후속 조사(owner 검수 정신 계속·gated 아닌 것 발굴)**: E1=measure-gated/문서(24h TTL 캐리=의도된 설계·EOD-discard 변경=measure-first). 전략 traceability=현코드 정상(UNKNOWN 5건=07-03前 레거시·07-06부터 strategy_id 스탬프 정상·원칙 A로 오탐 방지). **진짜 doable 갭 발굴 = M-excursions**: 전 shadow trade excursions=None(MFE/MAE 미기록·코드 flag "별도 후속")·Excursions mae_pct 필수라 low_water 추적 필요 → owner 진단 "승자 반납 vs 죽은 셋업" 핵심축이 빈 상태. G7 측정경로 F2 해소·표시 cosmetic 잔여로 정직화(`b5d57ba`).
+**다음(iteration) = M-excursions 구현**(Position.low_water_price optional 추적·~10 constructor 대칭 배선·store 영속·shadow close 산출·**order-path safety-auditor**·measurement-only 거동무영향). 이후 진짜 게이트(역사분봉·Phase P 표본·라이브·A-scout 튜닝)만. verdict=self-reviewed, no cross-model.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션6) — ★검증된 21결정 커버리지 맵(owner task#1 완료) + S0 replay 드라이버 완성 (owner "루프로 국장 파이프라인 전과정 동적화·정교·고수익 알파·간격 최소·그록 활용")]**
 **자율 루프 iteration1.** ①**owner task#1 = 21결정 커버리지 맵 verified**(3 병렬 researcher·각 결정 file:line 실측): **국장 = 0/19 DYNAMIC**
