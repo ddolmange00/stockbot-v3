@@ -119,6 +119,29 @@ def test_row1_plan_deactivates_single_pending_path(tmp_path):
     _ = TriggerIntent  # imported for parity with the loop wiring
 
 
+# ── F1(safety-audit 2026-07-14·S-U2 latent coupling): PULLBACK_LIMIT ARM 의 structure_lo 동결 가드
+#    (consider_entry:1072/order_loop:3471 미러). S-U2 로 intraday_swing_low(눌림 anchor 위 가능)가
+#    unguarded structure_lo 로 새면 체결 첫 폴부터 anticipatory breach 오청산(structure_lo>entry).
+def test_su2_f1_arm_structure_lo_dropped_when_not_below_anchor(tmp_path):
+    book = _book(tmp_path)
+    armed = book.consider_arm_limit(
+        _cand(), _snap(), limit_price=72000.0, now=_NOW, atr=2000.0, structure_stop=73000.0,
+    )
+    assert armed is True
+    pend = next(iter(book.pending_limits.values()))
+    assert pend.provenance["structure_lo"] is None   # 73000 >= anchor(72000) → 미운반
+
+
+def test_su2_f1_arm_structure_lo_kept_when_below_anchor(tmp_path):
+    book = _book(tmp_path)
+    armed = book.consider_arm_limit(
+        _cand(), _snap(), limit_price=72000.0, now=_NOW, atr=2000.0, structure_stop=71500.0,
+    )
+    assert armed is True
+    pend = next(iter(book.pending_limits.values()))
+    assert pend.provenance["structure_lo"] == 71500.0   # < anchor → 운반(band 기준)
+
+
 # ─────────────────────────────────────── 행 2: zone 부재/degenerate → 단일 경로 불변(핀)
 @pytest.mark.parametrize(
     "zone_lo,zone_hi",

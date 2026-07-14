@@ -93,8 +93,8 @@ reversal=반전봉 구조. 즉 stop_source 를 **진입TF 해석**으로 승격�
 | # | 슬라이스 | 재사용/신규 | 상태 |
 |---|---|---|---|
 | S-U1 | 진입TF swing-low producer — `detect_swings`에 분봉 주입(파라미터 재보정) → `intraday_swing_low` KeyLevels 필드 | detect_swings 재사용 | [x] 2026-07-14 (`compute_intraday_swing_low`·intraday_vote stamp·candidate_writer 전파·8 TDD·trade-inert) |
-| S-U2 | `_STOP_SOURCES` 화이트리스트 확장 + 전략별 stop_source 를 진입TF 해석으로 승격 | strategy_spec 확장 | [ ] |
-| S-U3 | 스탑 산식 = hybrid wider-of-two + ATR floor (`_finish_plan`·`risk_sizer` **공유 SSOT**로) | 기존 SSOT 확장 | [ ] |
+| S-U2 | `_STOP_SOURCES` 화이트리스트 확장 + 전략별 stop_source 를 진입TF 해석으로 승격 | strategy_spec 확장 | [x] 2026-07-14 (`resolve_stop_source_level` 단타×daily-scale 게이트→intraday_swing_low 우선·S03d/S05만·safety-auditor 검수 No-S0·F1 shadow structure_lo 가드 근본수정·8 TDD) |
+| S-U3 | 스탑 산식 = hybrid wider-of-two + ATR floor (`_finish_plan`·`risk_sizer` **공유 SSOT**로) | 기존 SSOT 확장 | [x] 2026-07-14 (판정: 기존 min-floor 1xATR·buffer 0.4ATR SSOT 가 "너무 타이트/스윕" 방어를 이미 수행 → 별도 wider-of-two 신설 불요·§7-6 via-negativa. 버퍼값 캘리브레이션=S-U6) |
 | S-U4 | 봉 구조 타이트 대안(반전봉/midpoint) — 해당 진입 전략만 | 신규(선택) | [ ] |
 | S-U5a | 스탑용 arm-time 분봉 fetch 경로 — 진입 후보만 fresh 분봉→진입TF swing-low (전 후보 저렴 커버) | 신규 경로 | [ ] |
 | S-U5b | `INTRADAY_FETCH_TOP_N` 캡 상향/제거 + quote-split 키 분산 — **KIS rate-limit probe로 예산 확정** | 관문·probe | [ ] |
@@ -113,7 +113,14 @@ reversal=반전봉 구조. 즉 stop_source 를 **진입TF 해석**으로 승격�
 - **look-ahead 금지** — swing/ATR 전부 완료봉·`detect_swings` causal(trailing leg 제외).
 - **표시 == 실주문 스탑 SSOT** — `_finish_plan`/`risk_sizer` 이원화 금지(드리프트 가드 유지).
 
-## 7. 잔여
+## 7. 잔여 (해소 메커니즘 + 귀속 트랙 · feedback-risk-residual-plan)
 
-- 분봉 fetch 확대 rate-limit 실측(probe) · US 분봉 파이프 · 진입TF `detect_swings` 파라미터(reversal_min_pct·min_leg_bars) 분봉 재보정값 = shadow/probe 발견.
+| 위험 | 닫는 법 | 귀속 |
+|---|---|---|
+| **F2 표시/실행 이원화(safety-audit S2)** — S-U2 후 scenario_stop(표시·daily)과 실행 stop(intraday)이 S03d/S05 에서 발산. manage_resim_replay EV 하네스가 scenario_stop 을 읽어 **실행 stop 을 오모델** → 측정 루프 오염. | ①EV replay 가 executor 와 동일 `resolve_stop_source_level` 로 stop 해석하게 수정, **또는** ②build_trade_plan 을 eod_flatten×daily-scale 에 한해 intraday_swing_low 반영(표시 parity). measure-first 로 S03d/S05 EV 읽기 **전** 선결. | **M-harness**(PLAN §3) · S-U3-display |
+| **S03d/S05 shadow 코호트 population shift(safety-audit info)** — 과거 stop_too_wide 로 거부되던 진입이 이제 통과 → 코호트 구성 변화. | 재-baseline 후 net-R 읽기(과거 코호트와 직접 비교 금지). | **M-manage**(PLAN §3) |
+| 분봉 fetch 확대 rate-limit 실측(probe) · US 분봉 파이프 | probe + us_flow 배선 | S-U5 · us_flow |
+| 진입TF `detect_swings` 파라미터(reversal 1.5%·leg 5) 분봉 재보정값 | 승리 MAE/스탑 ∈ [0.5,0.85] 캘리브레이션 | **S-U6** |
+| self-reviewed, no cross-model | 라이브 점화 직전 Grok 교차 | Phase L |
+
 - 이 설계와 [manage/plan.md](../manage/plan.md)(동적 관리)는 한 쌍 — 진입TF 타이트 스탑이 있어야 1R 사이징·동적 관리·2차진입이 전부 제 스케일로 작동.

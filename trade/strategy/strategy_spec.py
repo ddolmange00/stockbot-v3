@@ -43,8 +43,17 @@ _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 # stop_source=None → tier-ATR fallback → 손절폭 22~44% 과대). breakout 계열은 돌파레벨 재이탈(resistance)
 # 이 논지 무효화, pullback 계열은 지지 하단(support_zone_lo/support) 이탈이 무효화 → 화이트리스트에
 # ``resistance`` 추가(나머지는 기존재). 근거 = research/03 E2 §1 진입유형별 무효화 레벨 표.
+# S-U2(2026-07-14): intraday_swing_low = 진입 TF 구조 스탑(resolve_stop_source_level 이 단타 전략에
+# 우선 소비). 화이트리스트에 등재해 향후 spec 이 stop_source 로 명시 선언해도 boot 검증 통과.
 _STOP_SOURCES = frozenset(
-    {"orb_low", "support_zone_lo", "support", "vwap", "prior_high", "resistance"}
+    {"orb_low", "support_zone_lo", "support", "vwap", "prior_high", "resistance",
+     "intraday_swing_low"}
+)
+
+# S-U2: intraday_swing_low 우선 대상 = **daily-scale** 구조 스탑(진입은 장중인데 스탑이 일봉 = -16~-37%
+# 근본). orb_low·vwap 은 이미 진입 TF-native 무효화 레벨이라 제외(각 전략 고유 논지 보존·§3-K 과적용 방지).
+_DAILY_SCALE_STOP_SOURCES = frozenset(
+    {"support_zone_lo", "support", "prior_high", "resistance"}
 )
 
 
@@ -390,10 +399,34 @@ def resolve_stop_source_level(spec: StrategySpec | None, key_levels: object) -> 
 
     spec/stop_source 부재·레벨 부재·비유한·<=0 → **None**(honest — 호출부는 기존 tier ATR 경로로
     fallback). 순수 함수 — order/observe/shadow 가 같은 candidate.key_levels 로 같은 값을 얻어 parity.
-    (key_levels 는 KeyLevels dataclass; getattr 로 duck-type 접근.)"""
+    (key_levels 는 KeyLevels dataclass; getattr 로 duck-type 접근.)
+
+    S-U2(2026-07-14 plan_stop_placement): **진입 TF 스탑 정합.** 단타 전략(``eod_flatten=True`` =
+    이 코드베이스의 canonical intraday 마커·15:19 하드컷)이 **daily-scale stop_source**(support_zone_lo/
+    support/prior_high/resistance = -16~-37%)를 쓸 때만 진입 TF 구조 ``intraday_swing_low`` 를
+    **우선**한다 — owner 지적 -44% 스탑의 근본(스탑 TF ≠ 진입 TF) 해소. orb_low·vwap 은 이미 진입
+    TF-native 무효화 레벨이라 제외(각 전략 고유 논지 보존). intraday_swing_low 부재/무효(finite>0 실패)
+    시 기존 stop_source 로 폴백(byte-identical). 스윙/이벤트(``eod_flatten=False``)는 진입 TF 가 일봉이라
+    무변경. 버퍼(-0.4ATR)·min-floor(1xATR)는 하류(risk_sizer/_finish_plan)가 적용 = "너무 타이트/
+    스윕" 방어(별도 wider-of-two 불요). intraday_swing_low 는 **보통** daily 레벨보다 타이트하나
+    항상은 아니다(daily 레벨이 intraday pivot 과 현재가 사이면 intraday 가 더 넓을 수 있음 — 더 넓은
+    스탑은 qty 축소·1R 보존이라 무해). intraday_swing_low >= entry 인 드문 케이스(지정가 눌림 진입)는
+    size_long 이 ``0 < structure_stop < entry`` 검증에서 걸러 tier-ATR 폴백(= 이때는 원래 daily 구조
+    스탑이 소실되고 tier-ATR[1.0~2.5xATR]로 대체 — naked 아님·bounded, 방향은 daily 보다 타이트할 수
+    있음)."""
     if spec is None or spec.stop_source is None:
         return None
-    level = getattr(key_levels, spec.stop_source, None)
+    source = spec.stop_source
+    if spec.eod_flatten and spec.stop_source in _DAILY_SCALE_STOP_SOURCES:
+        intraday = getattr(key_levels, "intraday_swing_low", None)
+        if (
+            isinstance(intraday, (int, float))
+            and not isinstance(intraday, bool)
+            and math.isfinite(float(intraday))
+            and float(intraday) > 0.0
+        ):
+            source = "intraday_swing_low"
+    level = getattr(key_levels, source, None)
     if level is None or not isinstance(level, (int, float)):
         return None
     val = float(level)

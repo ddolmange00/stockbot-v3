@@ -67,6 +67,63 @@ def test_p0_1_stop_source_resolves_from_key_levels(strategy_id):
     assert resolve_stop_source_level(spec, KeyLevels()) is None
 
 
+# ═══════════════════════════════════ S-U2 진입 TF 스탑 정합(plan_stop_placement)
+# 단타 전략 x daily-scale stop_source 일 때만 intraday_swing_low 우선. 스탑 TF ≠ 진입 TF(-44%) 해소.
+
+@pytest.mark.parametrize("strategy_id", ["S03d_pullback_day", "S05_momentum_chase"])
+def test_su2_intraday_pref_for_daily_scale_intraday_strategy(strategy_id):
+    """단타(eod_flatten) x daily-scale stop_source → intraday_swing_low(근접·타이트) 우선."""
+    spec = _spec_by_id(strategy_id)
+    assert spec.eod_flatten is True
+    # 먼 daily 레벨(40000) + 가까운 진입TF 구조(48000) 동시 존재 → 48000 선택.
+    kl = KeyLevels(**{spec.stop_source: 40_000.0}, intraday_swing_low=48_000.0)
+    assert resolve_stop_source_level(spec, kl) == 48_000.0
+
+
+@pytest.mark.parametrize("strategy_id", ["S01_orb", "S02_vwap_reclaim"])
+def test_su2_no_pref_for_intraday_native_source(strategy_id):
+    """orb_low·vwap = 이미 진입 TF-native → 덮지 않는다(각 전략 고유 논지 보존·§3-K)."""
+    spec = _spec_by_id(strategy_id)
+    assert spec.eod_flatten is True
+    kl = KeyLevels(**{spec.stop_source: 40_000.0}, intraday_swing_low=48_000.0)
+    assert resolve_stop_source_level(spec, kl) == 40_000.0   # native source 유지
+
+
+@pytest.mark.parametrize("strategy_id", ["S03s_pullback_swing", "S06_trend_follow",
+                                         "S04_swing_breakout", "S08_event_continuation"])
+def test_su2_no_pref_for_swing_strategy(strategy_id):
+    """스윙/이벤트(eod_flatten=False) = 진입 TF 가 일봉 → daily 스탑 유지(무변경)."""
+    spec = _spec_by_id(strategy_id)
+    assert spec.eod_flatten is False
+    kl = KeyLevels(**{spec.stop_source: 40_000.0}, intraday_swing_low=48_000.0)
+    assert resolve_stop_source_level(spec, kl) == 40_000.0
+
+
+def test_su2_fallback_when_intraday_absent_or_invalid():
+    """intraday_swing_low 부재/비유한 → 기존 daily stop_source 폴백(byte-identical)."""
+    spec = _spec_by_id("S03d_pullback_day")
+    assert resolve_stop_source_level(spec, KeyLevels(support_zone_lo=40_000.0)) == 40_000.0
+    nan_kl = KeyLevels(support_zone_lo=40_000.0, intraday_swing_low=float("nan"))
+    assert resolve_stop_source_level(spec, nan_kl) == 40_000.0
+
+
+def test_su2_executed_stop_is_tight_intraday_not_wide_daily():
+    """end-to-end: 단타 후보의 실행 structure stop 이 먼 일봉(-20%)이 아니라 진입TF(-3%)로 배치.
+
+    owner 지적 -44% 스탑(스탑 TF ≠ 진입 TF)의 실 해소 증명 — S03d(support_zone_lo 8000=-20%) 대신
+    intraday_swing_low(9700=-3%) 로 사이징되어 스탑이 타이트해진다(1R 예산 고정·qty 는 커짐)."""
+    spec = _spec_by_id("S03d_pullback_day")
+    kl = KeyLevels(support_zone_lo=8_000.0, intraday_swing_low=9_700.0)
+    structure_stop = resolve_stop_source_level(spec, kl)
+    assert structure_stop == 9_700.0   # 일봉 8000 이 아니라 진입TF 9700
+    sizer = RiskSizer(SizingParams(max_position_pct=1000.0))
+    s = sizer.size_long(entry_price=10_000.0, atr=300.0, account_equity=10_000_000.0,
+                        tier="mega", structure_stop=structure_stop)
+    assert s.stop_basis == "structure"
+    # 9700 - 0.4*300 = 9580 (dist 420 > min-floor 300 → floor 미발동). 스탑폭 4.2% ≪ 일봉 -20%.
+    assert s.stop_loss == 9_580.0
+
+
 def test_p0_4_breakout_stop_below_entry():
     """P0-5 ④ breakout stop < entry (= resistance - buffer). S04 트레이더 경로."""
     spec = resolve_strategy("SWING_BREAKOUT")

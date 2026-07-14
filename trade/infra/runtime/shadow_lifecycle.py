@@ -1257,7 +1257,12 @@ class ShadowBook:
             log.info("shadow_arm_symbol_cap", extra={"symbol": sym, "reason": cap_blocked})
             return False
         _prov = {**self._provenance(candidate, setup_playbook=setup_playbook), "stop_basis": stop_basis,
-                 "structure_lo": structure_stop,  # S0D-D0 측정축 + D1 선제손절 레벨(진입 동결)
+                 # S0D-D0 측정축 + D1 선제손절 레벨(진입 동결). 동결 가드(F1·2026-07-14 safety-audit·
+                 # consider_entry:1072/order_loop:3471 미러): 레벨 >= anchor(LIMIT 진입가) 면 미운반 —
+                 # S-U2 intraday_swing_low(눌림 anchor >= structure 가능)가 체결 첫 폴부터 anticipatory
+                 # breach 오청산(structure_lo > entry → price < structure_lo 즉발)을 만드는 것 차단.
+                 "structure_lo": (structure_stop if structure_stop is not None
+                                  and structure_stop < anchor else None),
                  "daily_atr": atr,  # M-2 트레일 Chandelier 앵커(진입 동결·pending D7 왕복 보존)
                  # F1①: ARM 결정시점 관측가 = arrival(체결 anchor 와 별개 — LIMIT 은 anchor<arrival 로 유리 체결 가능
                  # → 잔차 = fill(anchor) - arrival 이 adverse selection 부호 측정). 비유한 관측 = None(honest·날조 금지).
