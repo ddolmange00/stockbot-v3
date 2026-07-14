@@ -143,10 +143,26 @@ def summarize_shadow_trades(trades: list[ClosedTrade]) -> ShadowTradeSummary:
     )
 
 
+def exit_reason_distribution(trades: list[ClosedTrade]) -> dict[str, int]:
+    """M-book: 청산 사유별 CLOSED trade 수. **승자 목표 도달 여부의 1차 진단축** —
+
+    TIME_STOP 우세 = 셋업이 스탑도 타깃도 못 치고 흘러 소액 청산(진입/스탑 품질 병목·iter8 확증),
+    TP1/TP2 우세 = 타깃 도달(승자), STOP/TRAILING = 손절·트레일 청산. exit_reason 은 outcome 의 최종
+    사유(ClosedOutcome.exit_reason·단일). outcome 부재/OPEN 은 제외(honest — 청산 후에만 아는 값)."""
+    dist: dict[str, int] = {}
+    for t in trades:
+        if t.status != TradeStatus.CLOSED or t.outcome is None:
+            continue
+        reason = str(getattr(t.outcome, "exit_reason", None))
+        dist[reason] = dist.get(reason, 0) + 1
+    return dist
+
+
 __all__ = [
     "ShadowTradeSummary",
     "StrategyBucket",
     "entry_date",
+    "exit_reason_distribution",
     "gross_pnl",
     "gross_r",
     "load_shadow_closed_trades",

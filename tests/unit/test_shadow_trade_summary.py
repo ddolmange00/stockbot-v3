@@ -69,6 +69,26 @@ def test_closed_loss_trade_summarized(tmp_path):
     assert s.by_strategy[0].n == 1
 
 
+def test_exit_reason_distribution(tmp_path):
+    """M-book: 청산 사유별 분포 — stop-out 1건이면 {STOP사유:1}·합=n_closed. OPEN 은 제외."""
+    from trade.learn.measurement.shadow_trade_summary import exit_reason_distribution
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
+                        would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)  # stop-out
+    book.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
+                        would_trigger=True, now=_NOW)  # OPEN (미청산)
+    trades = load_shadow_closed_trades(_log_dir)
+    dist = exit_reason_distribution(trades)
+    assert sum(dist.values()) == 1  # closed 1건만(OPEN 제외)
+    assert all(isinstance(k, str) and v > 0 for k, v in dist.items())
+
+
+def test_exit_reason_distribution_empty():
+    from trade.learn.measurement.shadow_trade_summary import exit_reason_distribution
+    assert exit_reason_distribution([]) == {}
+
+
 def test_open_trade_counted_but_not_closed(tmp_path):
     """미청산 포지션 → n_open 카운트·n_closed 미포함(round-trip 오염 차단)."""
     _log_dir, book = _partition(tmp_path)
