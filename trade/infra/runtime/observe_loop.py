@@ -2387,6 +2387,8 @@ def main(argv: list[str] | None = None) -> None:
         pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
         pyramid_conviction_gated=settings.get_bool(
             "PYRAMID_CONVICTION_GATED", _mp_def.pyramid_conviction_gated),  # M-4 conviction(prior-first)
+        pyramid_conviction_add_thr=settings.get_float(
+            "PYRAMID_CONVICTION_ADD_THR", _mp_def.pyramid_conviction_add_thr),  # M-4 ADD 임계(shadow-tune)
         # M-9 부분 손절(리스크 축소) — 기본 OFF(RISK_CUT_ENABLED=False → 이 분기 무발화·byte-불변). E4 합의가
         # 약해 prior-first 로 owner 가 shadow A/B 로 켜는 노브. fail-loud 는 ManageParams.__post_init__.
         risk_cut_enabled=settings.get_bool("RISK_CUT_ENABLED", _mp_def.risk_cut_enabled),

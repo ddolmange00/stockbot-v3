@@ -118,6 +118,10 @@ class ManageParams:
     # 미사용(2571-trade prior 열위). True=게이트 ON(기본·prior-first "enabled=true"), False=구 거동(신고가·
     # MFE 만·byte-identical). demote-only(더 선별적 — raise-only/1R/anti-martingale 무접촉). shadow 로 보정.
     pyramid_conviction_gated: bool = True
+    # M-4 conviction ADD 임계(prior·shadow-tune·safety-audit 후속): conviction 게이트가 요구하는 ADD lean
+    # 발화 임계(exit_forecast score >= 이 값 ∧ 축>=2). prior 1.2 = ExitForecastParams 기본. 낮추면 더 관대
+    # (약한 conviction 도 불타기 허용)·높이면 더 엄격. env PYRAMID_CONVICTION_ADD_THR 로 shadow A/B. finite.
+    pyramid_conviction_add_thr: float = 1.2
     # M-9 부분 손절(리스크 축소) — flow/13 S0D §4 M-9 · research/03 E4 §1 표 "부분 손절 (리스크 축소)".
     # 근거: "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의 보유 중 버전 — 손절선 도달 前 선제 리스크 축소.
     # 미실현 손실 상태(price < entry)에서 가격이 entry→stop 거리의 risk_cut_trigger_frac 이상 침투(진입가에서
@@ -219,6 +223,11 @@ class ManageParams:
                 f"ManageParams.pyramid_arm_r ({self.pyramid_arm_r}) must be >= time_stop_min_mfe_r "
                 f"({self.time_stop_min_mfe_r}) — conviction 게이트 demote-only 불변식(gate-blocked 불타기가 "
                 "time_stop exit 로 전환되는 창 차단)"
+            )
+        if not math.isfinite(self.pyramid_conviction_add_thr):
+            raise ValueError(
+                "ManageParams.pyramid_conviction_add_thr must be finite, got "
+                f"{self.pyramid_conviction_add_thr!r}"
             )
         # M-9 부분 손절: enabled 는 bool, trigger_frac·frac 은 (0, 1) 개구간(경계 무의미 — 위 주석 참조).
         # fail-loud(P3-1 env fail-loud 동형). risk_cut_enabled=False(기본)여도 값은 검증(오설정 조기 표면화).

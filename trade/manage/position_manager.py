@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import math
 
-from trade.manage.exit_forecast import ForecastLean, compute_exit_forecast
+from trade.manage.exit_forecast import ExitForecastParams, ForecastLean, compute_exit_forecast
 from trade.manage.models import (
     ManageContext,
     ManageParams,
@@ -325,7 +325,8 @@ class PositionManager:
         # 확인). 소프트청산 EXIT lean 은 미사용(2571-trade prior 열위 = 방향 prior). 축 부족 시 forecast 가
         # HOLD(관측 근거 없는 불타기 차단·knife-edge 방어). demote-only: 게이트 OFF(구 거동) 대비 발화만 축소.
         if p.pyramid_conviction_gated:
-            forecast = compute_exit_forecast(position, ctx)
+            forecast = compute_exit_forecast(
+                position, ctx, ExitForecastParams(add_thr=p.pyramid_conviction_add_thr))
             if forecast.lean is not ForecastLean.ADD:
                 return None
         # add_qty = max(1, floor(직전 leg x ratio)). 직전 leg = 초기 qty(첫 추가) 또는 last_add_qty(이후).

@@ -243,6 +243,17 @@ class TestPyramidConvictionGate:
             _tp1_locked_pos(), _tick(110.0))
         assert res.action is PositionAction.ADD
 
+    def test_add_thr_tunable_stricter_blocks_strong(self):
+        # add_thr 상향(2.0) = 엄격화 → 강 conviction(score 1.7)도 임계 미달로 차단(shadow-tune 노브).
+        res = PositionManager(_params(pyramid_conviction_gated=True,
+                                      pyramid_conviction_add_thr=2.0)).manage(
+            _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
+        assert res.action is not PositionAction.ADD
+        # 기본 임계(1.2)선 같은 축이 발화(대조).
+        res2 = PositionManager(_params(pyramid_conviction_gated=True)).manage(
+            _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
+        assert res2.action is PositionAction.ADD
+
 
 def test_add_fires_when_all_conditions_met():
     # price 110 > high_water 105(신고가) ∧ MFE=(110-100)/10=1.0R >= arm 1.0 ∧ count 0 < 3.
