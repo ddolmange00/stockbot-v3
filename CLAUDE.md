@@ -56,18 +56,13 @@
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
 현재: **[2026-07-14 (loop·opus 세션7) — ★S-phase 스탑 뼈대 착수: S-U1 진입TF swing-low producer 완료 (owner 로드맵 "지금 당장 S1/S4/E2 → … → L+Grok")]**
-**자율 루프 신 로드맵(owner PLAN.md §8)**: Phase S(시나리오 뼈대)→E(진입)→M(측정)→A(알파)→P(관리)→L(점화). SSOT=flow_V2/PLAN.md·FLOW_MAP.md. 상세 커밋 이력=git.
-**★owner "지금 당장" 3종(S1·S4·E2) 전부 완결(iter11-14·5 커밋·safety-audit 1회 통과)**:
-- **S1 스탑 뼈대(S-U1 `4775db5`·S-U2/U3 `6f19150`)**: G1 이원화 실측(실행 경로가 daily-TF 스탑 -16~-37% 사용=owner -44% 근본). `compute_intraday_swing_low`(정규세션 분봉 detect_swings·look-ahead-safe) → `resolve_stop_source_level`이 단타(eod_flatten)×daily-scale 일 때 우선(S03d/S05만·§3-K). S-U3=기존 min-floor 가 방어→산식 불요(§7-6). safety-audit **No S0**·F1(shadow structure_lo 가드) 근본수정. 잔여=S-U4/U5(probe)/U6(shadow)·F2(EV 하네스 오모델·귀속 M-harness).
-- **S4 관측(`1aa6f82`)**: `scenario_intake_summary` 매 스캔 방출(intake_rate·playbook별)·B1 닫힘. **E2(`8f0f788`)**: watcher `_chase_demoted` 5번째 사유=`price>do_not_chase_above`→QUEUE 강등·G8 해소·demote-only.
-**★iteration15 = "그 다음" scoping(2 잠재버그 사전차단·`f99aceb`)**: **S3=PROBE-GATED**(분봉 provider stop_at=09:00→프리마켓 미fetch·NXT 프리 평일 probe 필요·원칙 A 날조 금지). **S5(G5) 설계확정**: watcher C1a 정합 게이트 이미 존재(오기하 안전차단)·정렬은 candidate_writer 에서 `select_primary_playbook(style)`로(ranker=style 미확정→SWING 재분열)+trendline 재적용. plan §S5 구현스펙 완비.
-**★S5 완료(`c1cc829`·iteration16·FLOW_MAP G5 해소)**: candidate_writer 가 SCREENER primary 후보의 entry_strategy 를 watcher·시나리오와 **동일** select_primary_playbook(thesis.style)로 언더레이 playbook 기하 재유도(§3-J SWING 재분열 방지·trendline 보존). label/좌표/기하 일치 → C1a scenario-first 활성. **safety-auditor: No S0**·안전 불변식 무접촉. ⚠️정직화(S2): 표시-only 아님 — SCREENER pullback 후보 사이징 stop 이 zone_lo→ATR-only 전환(수량 변화)·방향=shadow net-R 실측이 닫음(귀속 M-manage). +3 TDD·10523 passed.
-**★Phase S 대부분 완결**: S1(스탑 뼈대)·S4(관측)·S5(라벨-기하) done + G1/G5/G8 해소. 잔여=S3(probe-gated)·S2(matrix 필드 소비/폐기 명시)·S-U4~U6(gated).
-**★S2 완료(`e1d1a94`·iteration17·G2/G3 해소)**: matrix fallback_archetype/level_tf/stop_source = 런타임 소비자 0(grep) → provenance-only 정직 문서화. "BROKEN wiring" 아니라 거동을 다른 SSOT 소유(진입-TF 스탑=eod_flatten+S-U2·SCREENER 정합=S5·실스탑=spec.stop_source). §3-J: 향후 이 값 소비 전 이원화 해소.
-**★갭 현황(10 G 중 5 해소)**: G1(S1)·G2/G3(S2)·G5(S5)·G8(E2) ✅. 잔여=G4(SCREENER 단독진입불가=설계·정직)·G6(premarket_low=S3 probe-gated)·**G7(scenario_stop 표시↔실행 이원화=F2)**·G9(사다리 invalidation 가격=impulse PIT gated)·G10(generic=display).
-**★iteration18 = 캠페인 마일스톤 + 게이트 실측 확정**: Phase S/E offline 고가치 캠페인 완결(7 iter·13 커밋·safety-audit 2회 No-S0·10523 passed). **잔여 전부 데이터/스키마 게이트 실측 확정**: F2(EV 하네스 오모델) = manage_resim_replay:121 이 scenario_stop 직독인데 실행 stop 재현엔 **ATR 필요·ATR 미영속**(FLOW_MAP §2-2) → 스키마 게이트 / M-harness(entry replay) = 역사 분봉 부재(KIS 당일만) → 데이터 게이트 / M-book = 실 shadow 표본 극소(~12 trade·평일 축적) / G6(premarket_low) = 평일 KIS probe / G7 = 표시 이원화(cosmetic·F2와 동근).
-**★방향(owner prior-first SOP 정합)**: 측정 게이트에 막히지 않고 **Phase A(prior-first 진입 품질 — 이론값으로 스캔/랭킹 개선, shadow 후보정)**로 계속. iter8 결론(1차 병목=entry 선택)의 prior-first 대응.
-**다음(iteration19) = Phase A 착수**: A-scout(RVOL-first 편향 완화·quality-first 숏리스트 — 문헌 prior "quality>raw volume") 자료조사→scout 스코어링 재밸런스 설계→구현. scan 랭킹 거동변경→quant-reviewer 검수. verdict=self-reviewed, no cross-model.
+**자율 루프 신 로드맵(owner PLAN.md §8)**: Phase S→E→M→A→P→L. SSOT=flow_V2/PLAN.md·FLOW_MAP.md. 상세=git 이력.
+**★9 iter(iter11-19)·17 커밋·safety-audit 3회 전부 No-S0·10529 passed. 10 시스템갭 중 5 해소(G1/G2/G3/G5/G8).**
+- **owner "지금 당장" 3종 완결**: S1 스탑 뼈대(S-U1 `4775db5`·S-U2/U3 `6f19150`·진입TF swing-low→resolve_stop_source_level 단타 우선·owner -44% 근본해소·F1 근본수정)·S4 관측(`1aa6f82`·intake_summary·B1)·E2(`8f0f788`·do_not_chase→QUEUE 강등·G8·demote-only).
+- **Phase S 완결**: S5(`c1cc829`·SCREENER entry_strategy 언더레이 정합·G5·safety No-S0·⚠️SCREENER pullback 사이징 zone→ATR 전환=shadow 검증 귀속 M-manage)·S2(`e1d1a94`·matrix 필드 provenance-only·G2/G3). S3=probe-gated(프리마켓 미fetch).
+- **Phase A 첫 prior-first**: A-scout(`16e152d`·구조 근접 후보 완화 RVOL floor·pre-breakout 베이스 recall↑·하류 activation 게이트·잔여=rescued-cohort shadow 측정).
+**게이트 실측(원칙 A)**: 잔여 대부분 데이터/스키마 게이트 — F2(EV 하네스)=ATR 미영속·M-harness=역사 분봉 부재·M-book/P=shadow 표본 극소·premarket=평일 probe. owner prior-first SOP로 측정 무관 이론값 개선 지속.
+**다음(iteration20)**: Phase A 잔여 prior-first(scout 품질축·랭킹 prior) 탐색 또는 봇 재가동 시 shadow 커토버 관측. verdict=self-reviewed, no cross-model.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션6) — ★검증된 21결정 커버리지 맵(owner task#1 완료) + S0 replay 드라이버 완성 (owner "루프로 국장 파이프라인 전과정 동적화·정교·고수익 알파·간격 최소·그록 활용")]**
 **자율 루프 iteration1.** ①**owner task#1 = 21결정 커버리지 맵 verified**(3 병렬 researcher·각 결정 file:line 실측): **국장 = 0/19 DYNAMIC**
