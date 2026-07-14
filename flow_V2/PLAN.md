@@ -177,7 +177,7 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | ID | 내용 | 게이트 | 원 출처 |
 |---|---|---|---|
 | **A-rank** | DART/news/theme 랭킹 prior 유지 · shadow 보정 | 커트오버 후 cohort | iter9–10 완료분 운영 |
-| **A-scout** | RVOL-first 편향 완화 실험(quality-first 숏리스트) | M-harness 후 | 감사 권고 |
+| ~~A-scout~~ | RVOL-first 편향 완화 — 구조 근접 structural rescue ✅ 2026-07-14 (prior-first) | shadow 보정 | `16e152d`·구조 근접(level≥70)이면 완화 RVOL floor(1.0)·recall만↑·하류 activation 게이트·+6 TDD. 잔여=rescued-cohort forward edge 측정·임계 shadow 보정 |
 | **B2** | LIMIT_UP·DAY_SCALP 장중 완성(체결강도·OBI·분봉) | 평일 KIS probe | BACKLOG |
 | **B1-obs** | trendline prior forward 보정 | shadow | BACKLOG |
 | **A-screener** | 검색식 15 prior edge · CMH day-층화 | learn per-tag | quant latent |

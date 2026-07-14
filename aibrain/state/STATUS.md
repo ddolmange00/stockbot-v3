@@ -16,7 +16,9 @@
 **★갭 현황(10 G 중 5 해소)**: G1(S1)·G2/G3(S2)·G5(S5)·G8(E2) ✅. 잔여=G4(SCREENER 단독진입불가=설계·정직)·G6(premarket_low=S3 probe-gated)·**G7(scenario_stop 표시↔실행 이원화=F2)**·G9(사다리 invalidation 가격=impulse PIT gated)·G10(generic=display).
 **★iteration18 = 캠페인 마일스톤 + 게이트 실측 확정**: Phase S/E offline 고가치 캠페인 완결(7 iter·13 커밋·safety-audit 2회 No-S0·10523 passed). **잔여 전부 데이터/스키마 게이트 실측 확정**: F2(EV 하네스 오모델) = manage_resim_replay:121 이 scenario_stop 직독인데 실행 stop 재현엔 **ATR 필요·ATR 미영속**(FLOW_MAP §2-2) → 스키마 게이트 / M-harness(entry replay) = 역사 분봉 부재(KIS 당일만) → 데이터 게이트 / M-book = 실 shadow 표본 극소(~12 trade·평일 축적) / G6(premarket_low) = 평일 KIS probe / G7 = 표시 이원화(cosmetic·F2와 동근).
 **★방향(owner prior-first SOP 정합)**: 측정 게이트에 막히지 않고 **Phase A(prior-first 진입 품질 — 이론값으로 스캔/랭킹 개선, shadow 후보정)**로 계속. iter8 결론(1차 병목=entry 선택)의 prior-first 대응.
-**다음(iteration19) = Phase A 착수**: A-scout(RVOL-first 편향 완화·quality-first 숏리스트 — 문헌 prior "quality>raw volume") 자료조사→scout 스코어링 재밸런스 설계→구현. scan 랭킹 거동변경→quant-reviewer 검수. verdict=self-reviewed, no cross-model.
+**★A-scout 완료(`16e152d`·iteration19·prior-first)**: 하드 RVOL floor(1.5)가 피벗 근처 pre-breakout 베이스(볼륨=돌파에서 터짐·O'Neil/Minervini prior)를 관측 前 drop 하던 편향 완화 — 구조 근접(level≥70)이면 완화 RVOL floor(1.0)로 스코어링 통과. **recall만↑**(하류 activation rvol_confirm이 진입 게이트=나쁜 진입 0·quiet-forever 베이스 미진입). scout_score 게이트(40) 품질 강제 유지·비구조 무변경·look-ahead-safe. +6 TDD·10529 passed. scanner-side(order-path 무접촉). 잔여=rescued-cohort forward edge 측정·임계 shadow 보정(prior-first).
+**★현황(9 iter·15 커밋·safety-audit 2 No-S0)**: Phase S 실질완결(10갭 중 5)·Phase A 첫 prior-first(A-scout). 잔여 대부분 데이터/스키마 게이트(측정·premarket·manage). owner prior-first SOP로 측정 게이트 무관 이론값 개선 지속 가능.
+**다음(iteration20) = Phase A 잔여 prior-first 또는 관측**: A-scout 외 이론값 개선 여지 탐색(예: scout 품질축 추가·랭킹 prior) 또는 봇 재가동 시 shadow 커토버 관측 대기. verdict=self-reviewed, no cross-model.
 ─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션6) — ★검증된 21결정 커버리지 맵(owner task#1 완료) + S0 replay 드라이버 완성 (owner "루프로 국장 파이프라인 전과정 동적화·정교·고수익 알파·간격 최소·그록 활용")]**
 **자율 루프 iteration1.** ①**owner task#1 = 21결정 커버리지 맵 verified**(3 병렬 researcher·각 결정 file:line 실측): **국장 = 0/19 DYNAMIC**
