@@ -283,6 +283,13 @@ class KeyLevels:
     # 원료이며 그 전까지 어떤 판정에도 안 들어간다(trade-inert). 각 방향 독립 optional(부분 방출 합법).
     trendline_support: float | None = None
     trendline_resistance: float | None = None
+    # 진입TF 구조 스탑 원료(S-U1, 2026-07-14 plan_stop_placement): 정규세션 분봉 detect_swings 로 뽑은
+    # 현재가 아래 최근접 confirmed swing-low. 일봉 swing-low(-16~-37%)가 아니라 진입 TF 구조(-2~-9%)로
+    # 스탑을 잡기 위한 입력 — owner 지적 -44% 스탑의 근본(스탑 TF ≠ 진입 TF) 해소용. weekly/fib/trendline
+    # 과 동일 **네임스페이스 격리** additive-optional(None=부재·구파일 byte-동일) — plain support 와 절대
+    # 혼합 금지(min-merge 침묵 오염 방지·검수 F1). S-U1 은 생산자만(trade-inert); 소비(stop_source 배선)는
+    # S-U2. look-ahead-safe(detect_swings causal·완료봉·trailing active leg 미방출).
+    intraday_swing_low: float | None = None
     # catalyst age(초, 2026-07-06 S08): 스캔 시점 확정 최신 뉴스 기사의 나이(now - latest_pub_date).
     # news_velocity enrich 가 stamp → 트레이더 signals_assembler 가 소싱 → activation catalyst_confirm
     # 게이트(age ≤ 세션 윈도우)가 평가. 가격 레벨이 아닌 **지속시간**(원칙 A: 의미 차이를 필드로) —

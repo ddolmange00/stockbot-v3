@@ -29,6 +29,7 @@ from datetime import datetime, time
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
+from trade.levels.producers._swings import SwingParams, detect_swings
 from trade.shared.market_session import (
     KR_CONTINUOUS_CLOSE,
     KR_CONTINUOUS_OPEN,
@@ -73,6 +74,15 @@ class IntradayParams:
     # --- RVOL intraday pace (kis_indicator_feed.session_normalize parity) ---
     session_minutes: float = 390.0       # 09:00-15:30 KST
     elapsed_frac_floor: float = 0.05     # V2 surge_monitor floor (early-session cap)
+
+    # --- entry-TF structure stop (S-U1, 2026-07-14 plan_stop_placement) ---
+    # detect_swings on regular-session minute bars → entry-TF swing low for stop placement.
+    # reversal_min_pct is LOWER than the daily default(0.04) so the 1-min ATR term governs; these
+    # are literature/self-scaling priors — calibrate against winner MAE/stop ∈ [0.5,0.85] in S-U6.
+    swing_reversal_min_pct: float = 0.015
+    swing_reversal_atr_mult: float = 2.0
+    swing_min_leg_bars: int = 5
+    swing_atr_period: int = 14
 
 
 # --------------------------------------------------------------------------- #
@@ -223,6 +233,54 @@ def compute_orb(
         is_orb=broken and vol_surge and turnover_ok,
         reasons=tuple(reasons),
     )
+
+
+# --------------------------------------------------------------------------- #
+# 1b. entry-TF swing low — structural stop input (S-U1, plan_stop_placement)
+# --------------------------------------------------------------------------- #
+
+def compute_intraday_swing_low(
+    bars: Sequence[MinuteBarLike], params: IntradayParams | None = None
+) -> float | None:
+    """Nearest CONFIRMED entry-TF swing low STRICTLY BELOW the latest regular-session close.
+
+    The structural invalidation for an intraday long: a close below the most recent minute-bar
+    swing low says the entry thesis is wrong. This is the entry-TF answer to the daily-swing-low
+    stop problem (plan_stop_placement §0 — daily swing lows sit -16~-37% away and produce the
+    -44% stops; the intraday structure sits -2~-9%). Reuses the shared causal ``detect_swings``
+    (look-ahead-safe: the trailing ACTIVE leg is never emitted, so the returned pivot is always a
+    past, confirmed low) on regular-session bars only.
+
+    Selection = the HIGHEST confirmed swing low still below the latest close = the nearest
+    structural support beneath price = the tightest valid structural stop floor. Buffer / min-ATR
+    floor / sizing are applied downstream (risk_sizer / _finish_plan), not here.
+
+    Returns None (honest, never fabricated) when: no bars, fewer than two regular-session bars, a
+    corrupt session bar, no confirmed swing, or no swing low below the latest close.
+
+    S-U1: PRODUCER ONLY — trade-inert. Nothing consumes ``intraday_swing_low`` yet; S-U2 wires it
+    into ``stop_source``. Swing thresholds are priors (calibrate in S-U6).
+    """
+    p = params or IntradayParams()
+    if not bars:
+        return None
+    session = _regular_session_bars(bars, p)
+    if len(session) < 2 or not _bars_ohlcv_finite(session):
+        return None
+    swing_params = SwingParams(
+        atr_period=p.swing_atr_period,
+        reversal_min_pct=p.swing_reversal_min_pct,
+        reversal_atr_mult=p.swing_reversal_atr_mult,
+        min_leg_bars=p.swing_min_leg_bars,
+    )
+    last_close = session[-1].close
+    lows_below = [
+        s.price for s in detect_swings(session, swing_params)
+        if s.kind == "L" and 0.0 < s.price < last_close
+    ]
+    if not lows_below:
+        return None
+    return max(lows_below)
 
 
 # --------------------------------------------------------------------------- #

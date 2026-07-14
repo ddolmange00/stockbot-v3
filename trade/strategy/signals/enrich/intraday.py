@@ -26,6 +26,7 @@ from trade.strategy.signals.specialists.intraday_signals import (
     IntradayParams,
     MinuteBarLike,
     _regular_session_bars,
+    compute_intraday_swing_low,
     compute_orb,
     compute_vwap,
 )
@@ -243,6 +244,13 @@ def intraday_vote(
                 # 방지) ∧ VWAP 근접(dev ≤ 2% V2 승계 prior). 분기표 = S03d plan §2.
                 elif not vwap.reclaimed and vwap.vwap_dev_pct <= _PULLBACK_NEAR_VWAP_PCT:
                     votes.append(TAG_INTRADAY_PULLBACK_RETEST)  # SL1b: 부여는 랭커 매트릭스 재구성
+
+    # S-U1(2026-07-14 plan_stop_placement): 진입TF 구조 스탑 원료 — 정규세션 분봉 detect_swings 로 뽑은
+    # 현재가 아래 최근접 swing-low. 같은 bars 재사용(추가 fetch 0)·trade-inert(소비=S-U2).
+    swing_low = compute_intraday_swing_low(bars, base)
+    if swing_low is not None:
+        key_levels["intraday_swing_low"] = swing_low
+
     if not votes and not key_levels:
         return None
     return SpecialistVote(

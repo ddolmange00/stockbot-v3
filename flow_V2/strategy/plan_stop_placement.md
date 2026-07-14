@@ -1,7 +1,8 @@
 # strategy 계층 — 진입 손절 배치 업그레이드 설계 (구조·진입TF 기반)
 
-> **이 파일 = 진입 시나리오의 손절선(stop) 배치를 "프로 트레이더처럼" 재설계하는 SSOT.**
+> **이 파일 = 진입 시나리오의 손절선(stop) 배치를 "프로 트레이더처럼" 재설계하는 SSOT(본문).**
 > 현재 시스템(엔진 사전) = [README.md](README.md) · 상위 = [../README.md](../README.md) · 동적 관리(짝) = [../manage/plan.md](../manage/plan.md).
+> **실행 슬라이스 ID = PLAN S1** ([../PLAN.md](../PLAN.md)) · 감사 갭 G1·G7 = [../FLOW_MAP.md](../FLOW_MAP.md) §3-E.
 >
 > **작성 근거 (2026-07-13, attended·opus)**: owner 지시 = "진입 전 시나리오 세울 때 손절선을 하드코딩 %가 아니라
 > 진짜 전저점·**TF별 전저점**·봉 구조로 제대로 설계. 그래야 −44% 같은 게 안 나온다." + **메타 규율**: "예시 하나를
@@ -91,7 +92,7 @@ reversal=반전봉 구조. 즉 stop_source 를 **진입TF 해석**으로 승격�
 
 | # | 슬라이스 | 재사용/신규 | 상태 |
 |---|---|---|---|
-| S-U1 | 진입TF swing-low producer — `detect_swings`에 분봉 주입(파라미터 재보정) → `intraday_swing_low` KeyLevels 필드 | detect_swings 재사용 | [ ] |
+| S-U1 | 진입TF swing-low producer — `detect_swings`에 분봉 주입(파라미터 재보정) → `intraday_swing_low` KeyLevels 필드 | detect_swings 재사용 | [x] 2026-07-14 (`compute_intraday_swing_low`·intraday_vote stamp·candidate_writer 전파·8 TDD·trade-inert) |
 | S-U2 | `_STOP_SOURCES` 화이트리스트 확장 + 전략별 stop_source 를 진입TF 해석으로 승격 | strategy_spec 확장 | [ ] |
 | S-U3 | 스탑 산식 = hybrid wider-of-two + ATR floor (`_finish_plan`·`risk_sizer` **공유 SSOT**로) | 기존 SSOT 확장 | [ ] |
 | S-U4 | 봉 구조 타이트 대안(반전봉/midpoint) — 해당 진입 전략만 | 신규(선택) | [ ] |
