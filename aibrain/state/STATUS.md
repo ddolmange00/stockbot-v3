@@ -113,6 +113,13 @@ scratchpad only). **실측**(15 look-ahead-safe 파일·2026-06-03~07-09·H5/H10
 **다음(잔여 gated/deferred)**: ①라이브 order_loop regime 패리티=calendar+ENABLE_TRADING+safety-auditor(gated) ②I3b sector 필드=deferred
 ③**I6=측정 배선보류(§11-11)** ④코어 manage M2-M4=S1 표본 시간-gated. **★재방향(iter8 확정)**: 최고 레버리지=stop 도 manage 도 아닌
 **entry 선택 품질**(어느 후보·언제) — 측정엔 watcher/activation replay harness 선결. red line 불변·env 훅차단(owner). Grok=라이브 점화 직전.
+**★iteration9 = 스캔 전략 강화로 전환(owner "스캔 전략 수립·prior-first·검증 12시간 그만")**: owner 지적 = 시스템 토대는 스캔전략인데
+검증에 매달림. researcher 실측 매핑: **목표 5 스캔전략 중 4 배선됨**(RS선도주·거래량돌파·눌림목·강섹터 = 랭킹 소비), **갭 1 = DART 호재
+공시촉매**(태그 생산만·랭킹 미소비). 미활용 데이터=DART호재·theme_cluster·news velocity(전부 cohort/게이트만). **★구현: DART 호재→swing
+ranking 배선(prior-first·`candidate_ranker.py` event family)**: 자사주/공급계약/무상증자 태그→event family ordinal(present=100·absent 무벌점·
+equal-weight available-mean·PEAD 문헌 prior→shadow 보정). 태그 inert 해소(owner "prior-first 미룸 그만"). code-reading 검증(look-ahead-safe·
+double-count 0·contract 보존)+2 behavior test+전체 pytest exit0·ruff clean. verdict=self-reviewed,no cross-model. **다음(prior-first 스캔 강화)**:
+theme_cluster·news velocity 도 event/momentum family 로 랭킹화(동형 패턴)·호재×거래량 검색식. shadow 로 prior 보정(백테 게이트 없이).
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`

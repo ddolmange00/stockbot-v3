@@ -56,7 +56,10 @@ from trade.strategy.signals.enrich.flow import (
 )
 from trade.strategy.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
+    TAG_DISCLOSURE_BONUS,
+    TAG_DISCLOSURE_BUYBACK,
     TAG_DISCLOSURE_CLEAR,
+    TAG_DISCLOSURE_CONTRACT,
     TAG_DISCLOSURE_WARN_RISK,
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
@@ -124,6 +127,14 @@ _BROKER_FLOW_ORD: dict[str, float] = {TAG_FOREIGN_BROKER_NET_BUY: 1.0}
 _FOREIGN_MEMBER_ORD: dict[str, float] = {
     TAG_FOREIGN_MEMBER_DISTRIB: 0.0, TAG_FOREIGN_MEMBER_ACCUM: 1.0,
 }
+# DART 호재 공시 촉매(자사주매입·공급계약·무상증자) → binary ordinal(prior-first 배선·2026-07-14).
+# 종전 태그 생산만 하고 랭킹 미소비였던 것을 event family 로 소비(owner "prior-first·측정 게이트로 미루지
+# 말 것"). 셋 다 존재=1.0(호재 있음). 근거 = 이벤트 드리프트(PEAD·buyback drift·contract 모멘텀) 문헌 prior
+# → shadow 로 보정. 부재=absent(0 벌점 아님 — flow 단방향 태그와 동형·available-mean 제외). 악재는 별도
+# hard-block(disclosure_block risk_flag)라 이 축과 무관.
+_DISCLOSURE_CATALYST_ORD: dict[str, float] = {
+    TAG_DISCLOSURE_BUYBACK: 1.0, TAG_DISCLOSURE_CONTRACT: 1.0, TAG_DISCLOSURE_BONUS: 1.0,
+}
 # (태그맵, swing raw 키) — _apply_profile_scores가 engine_votes에서 도출(중복 compute 0). family 구성은
 # 아래 SWING_FAMILIES. 같은 family(value_quality)가 다 sub-signal(fund_quality·sue)을 가질 수 있음.
 _TAG_ORDINAL_FACTORS: tuple[tuple[dict[str, float], str], ...] = (
@@ -136,6 +147,7 @@ _TAG_ORDINAL_FACTORS: tuple[tuple[dict[str, float], str], ...] = (
     (_CREDIT_FLOW_ORD, "credit_flow_ord"),
     (_BROKER_FLOW_ORD, "broker_flow_ord"),
     (_FOREIGN_MEMBER_ORD, "foreign_member_ord"),
+    (_DISCLOSURE_CATALYST_ORD, "disclosure_catalyst_ord"),
 )
 # family → {raw factor: per-candidate scorer(raw→0-100|None)}. S3b = reversion(connors·pullback)·
 # trend_quality(trend_state ordinal)·support_structure(support_state ordinal)·value_quality(piotroski·SUE
@@ -191,6 +203,11 @@ SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
         "credit_flow_ord": lambda v: ordinal_score(v, n_levels=2),
         "broker_flow_ord": lambda v: ordinal_score(v, n_levels=2),
         "foreign_member_ord": lambda v: ordinal_score(v, n_levels=2),
+    },
+    # event: DART 호재 공시 촉매(자사주·공급계약·무상증자) binary ordinal. 존재=100·부재=absent(family
+    # 제외·0 벌점 아님). "공시 촉매" 스캔전략을 랭킹에 실배선(prior-first) — 종전 태그 inert 해소.
+    "event": {
+        "disclosure_catalyst_ord": lambda v: ordinal_score(v, n_levels=2),
     },
 }
 

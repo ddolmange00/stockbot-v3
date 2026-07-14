@@ -19,6 +19,7 @@ from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
 from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY, rank
 from trade.strategy.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
+    TAG_DISCLOSURE_BUYBACK,
     TAG_DISCLOSURE_CLEAR,
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
@@ -725,6 +726,34 @@ def test_s3b_swing_reversion_band_absent_at_extremes():
     for r in ranked:
         assert r.swing_context_score == 50.0            # reversion absent → swing family 전무 → scout fallback
         assert r.context_score == 50.0                  # 質·scout 동일(zero-disp) → scout fallback
+
+
+def _disclosure_vote(tag: str) -> SpecialistVote:
+    """DART 공시 태그 1개를 votes 로 부착(engine_votes 도달 → event family 도출)."""
+    return SpecialistVote(
+        engine_name="dart_disclosure", family_scores={}, votes=[tag], key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+
+
+def test_disclosure_catalyst_boosts_swing_score():
+    """prior-first(2026-07-14): DART 호재 공시(BUYBACK) → event family=100 → swing_context_score=100
+    (scout 50 과 분리). 종전 태그 inert(랭킹 미소비) 해소. context_score(정렬)·day score는 불변
+    (disclosure_catalyst_ord ∉ DAY_PROFILE·zero-disp 質)."""
+    cands = [_scored(f"C{i:02d}", 50.0, [_disclosure_vote(TAG_DISCLOSURE_BUYBACK)]) for i in range(35)]
+    ranked = rank(cands)
+    for r in ranked:
+        assert r.swing_context_score == 100.0           # 호재 촉매 present → event family sweet
+        assert r.intraday_potential_score == 50.0       # day = scout fallback(catalyst ∉ DAY_PROFILE)
+
+
+def test_disclosure_catalyst_absent_no_penalty():
+    """호재 태그 부재 → event family absent(available-mean 제외·0 벌점 아님) → swing 다른 family도 없으면
+    swing_context_score = scout fallback. 촉매 없는 후보가 event 축으로 강등되지 않음(available-weight 규율)."""
+    cands = [_scored(f"N{i:02d}", 50.0, []) for i in range(35)]
+    ranked = rank(cands)
+    for r in ranked:
+        assert r.swing_context_score == 50.0            # event absent → swing family 전무 → scout fallback
 
 
 def test_s3b_connors_does_not_pollute_day_score():
