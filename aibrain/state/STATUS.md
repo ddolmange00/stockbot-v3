@@ -4,6 +4,12 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-14 (loop·opus 세션7) — ★S-phase 스탑 뼈대 착수: S-U1 진입TF swing-low producer 완료 (owner 로드맵 "지금 당장 S1/S4/E2 → … → L+Grok")]**
+**자율 루프 신 로드맵(owner PLAN.md §8).** owner가 flow_V2 감사 후 통일 작업 큐 확정: Phase S(시나리오 뼈대)→E(진입 판정)→M(측정)→A(알파)→P(관리)→L(점화). **iteration11 = S1 자료조사(3 병렬 researcher) + S-U1 구현.**
+**★G1 판정 = 경로 SPLIT(3 researcher 실측)**: 스탑 배치가 이원화 — **표시 경로**(build_trade_plan `prefer_stop_source=False` 기본)는 stop_source 미소비(support_floor-0.4ATR만), **실행 경로**(order_loop:3341·observe_loop:1387→`resolve_stop_source_level`→size_long structure_stop)는 stop_source 실소비. 실제 리스크 스탑이 daily-TF 레벨(support/resistance -16~-37%)을 써서 owner 지적 -44%가 발생. `resolve_stop_source_level`(strategy_spec.py:388)=두 실행경로 공유 단일 floor 해석기=S-U2/S-U3 SSOT 삽입점.
+**★S-U1 완료(`4775db5`)**: `compute_intraday_swing_low`(정규세션 분봉 detect_swings→현재가 아래 최근접 confirmed swing-low·look-ahead-safe·honest-None) + intraday_vote stamp(추가 fetch 0) + KeyLevels.intraday_swing_low(weekly/fib/trendline 동형 네임스페이스 격리 additive) + candidate_writer 전파 + 8 TDD. **trade-inert**(소비 없음). 전체 pytest exit0·ruff clean.
+**다음(iteration12) = S-U2/S-U3**: `resolve_stop_source_level`에 intraday_swing_low 우선 + hybrid wider-of-two, `_STOP_SOURCES` 화이트리스트 확장. **order-path 스탑 배치 거동변경** → §7-9② 오프라인 replay(manage_resim/production stop) 검증 + safety-auditor 선행 후 전면 교체. 병렬 가능=S4(scenario skip 관측)·E2(do_not_chase watcher·고레버리지). verdict=self-reviewed, no cross-model.
+─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션6) — ★검증된 21결정 커버리지 맵(owner task#1 완료) + S0 replay 드라이버 완성 (owner "루프로 국장 파이프라인 전과정 동적화·정교·고수익 알파·간격 최소·그록 활용")]**
 **자율 루프 iteration1.** ①**owner task#1 = 21결정 커버리지 맵 verified**(3 병렬 researcher·각 결정 file:line 실측): **국장 = 0/19 DYNAMIC**
 — 배선된 관리결정 전부 정적 임계, 나머지 미구현. **관통 발견(3 researcher 수렴·CONFIRMED)**: conviction 엔진 `exit_forecast.py:205
