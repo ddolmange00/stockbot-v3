@@ -20,6 +20,7 @@ from collections.abc import Callable
 
 from trade.learn.measurement.reject_tracker.models import resolve_turnover_krw
 from trade.levels.producers.level_confluence import compute_level_confluence
+from trade.observe.market_context.theme_cluster import THEME_LEADER_CANDIDATE
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from trade.shared.contracts.strategy_catalog import (
@@ -135,6 +136,14 @@ _FOREIGN_MEMBER_ORD: dict[str, float] = {
 _DISCLOSURE_CATALYST_ORD: dict[str, float] = {
     TAG_DISCLOSURE_BUYBACK: 1.0, TAG_DISCLOSURE_CONTRACT: 1.0, TAG_DISCLOSURE_BONUS: 1.0,
 }
+# 뉴스 velocity 급증(NEWS_VELOCITY_SURGE) → event family binary(prior-first·2026-07-14). 종전 진입권한
+# (EVENT_CONTINUATION grant)만 부여하고 랭킹 미소비였던 것을 disclosure_catalyst 와 같은 event 축으로 소비
+# (뉴스 촉매 모멘텀 prior). 존재=1.0·부재=absent. look-ahead 는 producer 가 age>=0 로 이미 가드(news.py).
+_NEWS_VELOCITY_ORD: dict[str, float] = {TAG_NEWS_VELOCITY: 1.0}
+# 테마 대장주(THEME_LEADER_CANDIDATE) → momentum family binary(prior-first). 종전 SCREENER_THEME_LEADER
+# cohort(trade-inert)만이던 것을 랭킹에 소비 — "강테마 선도주"(강섹터 선도주 동형). 리더만 가점(단순 멤버는
+# 제외 — 대장주 프리미엄). 존재=1.0·부재=absent(available-mean 제외·벌점 아님).
+_THEME_ORD: dict[str, float] = {THEME_LEADER_CANDIDATE: 1.0}
 # (태그맵, swing raw 키) — _apply_profile_scores가 engine_votes에서 도출(중복 compute 0). family 구성은
 # 아래 SWING_FAMILIES. 같은 family(value_quality)가 다 sub-signal(fund_quality·sue)을 가질 수 있음.
 _TAG_ORDINAL_FACTORS: tuple[tuple[dict[str, float], str], ...] = (
@@ -148,6 +157,8 @@ _TAG_ORDINAL_FACTORS: tuple[tuple[dict[str, float], str], ...] = (
     (_BROKER_FLOW_ORD, "broker_flow_ord"),
     (_FOREIGN_MEMBER_ORD, "foreign_member_ord"),
     (_DISCLOSURE_CATALYST_ORD, "disclosure_catalyst_ord"),
+    (_NEWS_VELOCITY_ORD, "news_velocity_ord"),
+    (_THEME_ORD, "theme_leader_ord"),
 )
 # family → {raw factor: per-candidate scorer(raw→0-100|None)}. S3b = reversion(connors·pullback)·
 # trend_quality(trend_state ordinal)·support_structure(support_state ordinal)·value_quality(piotroski·SUE
@@ -192,6 +203,8 @@ SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
         # 섹터 랭크 percentile(0-100·sector_rs_vote 산출 (n-rank)/(n-1)x100 — 섹터 universe 내 순위라
         # 이미 정규화) → pass-through(범위 밖/None = absent·재rank 금지 동일 논거).
         "sector_rs_pctile": lambda v: v if (v is not None and 0.0 <= v <= 100.0) else None,
+        # 테마 대장주(binary) — 강테마 선도주 프리미엄(available-mean 내 momentum 합성). 부재=제외.
+        "theme_leader_ord": lambda v: ordinal_score(v, n_levels=2),
     },
     "flow": {
         # 수급 6 sub-signal binary ordinal(위 _*_ORD 맵 — 태그 READ·재compute 0). 단방향 신호(supply
@@ -204,10 +217,12 @@ SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
         "broker_flow_ord": lambda v: ordinal_score(v, n_levels=2),
         "foreign_member_ord": lambda v: ordinal_score(v, n_levels=2),
     },
-    # event: DART 호재 공시 촉매(자사주·공급계약·무상증자) binary ordinal. 존재=100·부재=absent(family
-    # 제외·0 벌점 아님). "공시 촉매" 스캔전략을 랭킹에 실배선(prior-first) — 종전 태그 inert 해소.
+    # event: 촉매 축(DART 호재 공시 + 뉴스 velocity 급증) binary ordinal. family 내 available-mean
+    # (둘 중 present 만 평균). 존재=100·부재=absent(family 제외·0 벌점 아님). "공시 촉매"·"뉴스 촉매"
+    # 스캔전략을 랭킹에 실배선(prior-first) — 종전 태그 inert 해소.
     "event": {
         "disclosure_catalyst_ord": lambda v: ordinal_score(v, n_levels=2),
+        "news_velocity_ord": lambda v: ordinal_score(v, n_levels=2),
     },
 }
 

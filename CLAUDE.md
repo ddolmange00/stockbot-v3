@@ -169,8 +169,13 @@ scratchpad only). **실측**(15 look-ahead-safe 파일·2026-06-03~07-09·H5/H10
 공시촉매**(태그 생산만·랭킹 미소비). 미활용 데이터=DART호재·theme_cluster·news velocity(전부 cohort/게이트만). **★구현: DART 호재→swing
 ranking 배선(prior-first·`candidate_ranker.py` event family)**: 자사주/공급계약/무상증자 태그→event family ordinal(present=100·absent 무벌점·
 equal-weight available-mean·PEAD 문헌 prior→shadow 보정). 태그 inert 해소(owner "prior-first 미룸 그만"). code-reading 검증(look-ahead-safe·
-double-count 0·contract 보존)+2 behavior test+전체 pytest exit0·ruff clean. verdict=self-reviewed,no cross-model. **다음(prior-first 스캔 강화)**:
-theme_cluster·news velocity 도 event/momentum family 로 랭킹화(동형 패턴)·호재×거래량 검색식. shadow 로 prior 보정(백테 게이트 없이).
+double-count 0·contract 보존)+2 behavior test+전체 pytest exit0·ruff clean. verdict=self-reviewed,no cross-model.
+**★iteration10 = 미활용 데이터 2종 추가 랭킹 배선(owner "방향 맞아 그렇게 해")**: 동일 prior-first 패턴으로 —
+**①news velocity(NEWS_VELOCITY_SURGE)→event family**(disclosure 와 같은 촉매 축·종전 EVENT_CONTINUATION grant 만·랭킹 미소비 해소)
+**②theme 대장주(THEME_LEADER_CANDIDATE)→momentum family**(강테마 선도주·종전 SCREENER cohort trade-inert 만·리더만 가점·available-mean).
+`candidate_ranker.py` 3 ORD 맵+event 2factor/momentum 5factor. 4 behavior test·전체 pytest exit0·ruff clean·look-ahead(news age>=0 producer 가드)·
+double-count 0(grant≠score·cohort≠score). verdict=self-reviewed,no cross-model. **다음**: ③호재×거래량 검색식=트레이드-inert 라 선택력 이미
+event+RVOL 랭킹으로 달성(선택 목적 redundant) → 명명 스캔전략 surfacing 필요시만. 그다음 shadow 커토버로 event/theme/news prior 보정(백테 게이트 없이).
 ─────────────────────────────────────────
 현재: **[2026-07-14 (attended·opus) — ★관리 완성기준=코인봇 21결정 + S0 하네스 코어 완성 + 미장 shadow 파탄 진단·데이터 wipe (owner "5개는 §3-K 예시·큰틀은 21결정"·"미장 개판·데이터 지우고 국장부터")]**
 **긴 세션 다중 트랙. ①국장 관리 완성기준 확정**: owner가 코인봇 `CRYPTO_PROJECT/flow_V2/06_manage/POSITION_MGMT_REDESIGN.md §8`

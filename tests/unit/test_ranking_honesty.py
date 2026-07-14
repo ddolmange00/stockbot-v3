@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from trade.observe.market_context.theme_cluster import THEME_LEADER_CANDIDATE
 from trade.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
@@ -27,6 +28,7 @@ from trade.strategy.signals.enrich.fundamentals import (
     TAG_SUE_PREMIUM,
 )
 from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
+from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
 from trade.strategy.signals.route.specialist_runner import run_specialist
 from trade.strategy.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED
 from trade.strategy.signals.specialists.htf_support import (
@@ -754,6 +756,26 @@ def test_disclosure_catalyst_absent_no_penalty():
     ranked = rank(cands)
     for r in ranked:
         assert r.swing_context_score == 50.0            # event absent → swing family 전무 → scout fallback
+
+
+def test_news_velocity_boosts_swing_score():
+    """prior-first(2026-07-14): 뉴스 velocity 급증 → event family=100 → swing_context_score=100.
+    종전 진입권한(EVENT_CONTINUATION grant)만 부여하고 랭킹 미소비였던 것을 event 축으로 소비."""
+    cands = [_scored(f"V{i:02d}", 50.0, [_disclosure_vote(TAG_NEWS_VELOCITY)]) for i in range(35)]
+    ranked = rank(cands)
+    for r in ranked:
+        assert r.swing_context_score == 100.0
+        assert r.intraday_potential_score == 50.0       # day = scout fallback(∉ DAY_PROFILE)
+
+
+def test_theme_leader_boosts_swing_score():
+    """prior-first(2026-07-14): 테마 대장주 → momentum family theme_leader_ord=100 → swing 반영.
+    종전 SCREENER_THEME_LEADER cohort(trade-inert)만이던 것을 랭킹에 소비(강테마 선도주 프리미엄).
+    단순 멤버(THEME_CLUSTER_MEMBER)는 미가점 — 리더만."""
+    cands = [_scored(f"T{i:02d}", 50.0, [_disclosure_vote(THEME_LEADER_CANDIDATE)]) for i in range(35)]
+    ranked = rank(cands)
+    for r in ranked:
+        assert r.swing_context_score == 100.0           # momentum family(theme_leader 단독) = 100
 
 
 def test_s3b_connors_does_not_pollute_day_score():
