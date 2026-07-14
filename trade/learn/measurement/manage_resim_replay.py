@@ -27,6 +27,7 @@ import statistics
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from dataclasses import fields as _dc_fields
 from datetime import UTC, datetime
 
 from trade.learn.measurement.manage_resim import ResimBar, ResimResult, resim_campaign
@@ -36,12 +37,52 @@ from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
 )
 from trade.manage.models import ManageParams
 from trade.shared.contracts.candidate_schema import (
+    KeyLevels,
     parse_candidate_file,  # noqa: F401  (schema 존재 확인)
 )
 from trade.shared.paths import candidates_dir
 from trade.shared.quant.backtest import SignalPath
 from trade.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
+from trade.shared.quant.risk_sizer import DEFAULT_STOP_BUFFER_ATR, DEFAULT_STOP_MIN_ATR
 from trade.shared.utils.atomic_json import read_json_or_none
+from trade.strategy.strategy_spec import (
+    resolve_stop_source_level,
+    resolve_strategy,
+    select_primary_playbook,
+)
+
+_KL_FIELDS = frozenset(f.name for f in _dc_fields(KeyLevels))
+
+
+def _execution_stop(c: dict, scenario_stop: float) -> float:
+    """F2(2026-07-14 owner 검수): 표시 ``scenario_stop`` 대신 **실행 경로 stop 을 재현**한 initial_stop.
+
+    실행(order_loop/observe_loop)은 ``resolve_stop_source_level``(단타=intraday_swing_low 우선·S-U2) →
+    ``size_long`` structure buffer(floor - 0.4·ATR·min-floor entry-1·ATR)로 stop 을 놓는데, 하네스가
+    scenario_stop(daily-scale·-22~43%)을 직독하면 eod_flatten 코호트를 오모델(F2). atr_at_scan(ATR stamp)·
+    scenario_entry·playbook 이 있으면 structure branch 를 재현하고, 없거나 structure floor 부재(tier-ATR
+    폴백 경로)면 scenario_stop 으로 정직 폴백(구파일 하위호환·재현 범위 밖 명시)."""
+    atr = c.get("atr_at_scan")
+    entry = c.get("scenario_entry")
+    pbs = c.get("allowed_playbooks") or []
+    kl = c.get("key_levels") or {}
+    if not (isinstance(atr, (int, float)) and not isinstance(atr, bool) and atr > 0
+            and isinstance(entry, (int, float)) and not isinstance(entry, bool) and entry > 0
+            and pbs and isinstance(kl, dict)):
+        return scenario_stop
+    primary = select_primary_playbook(tuple(pbs), style=c.get("style"))
+    spec = resolve_strategy(primary) if primary else None
+    if spec is None:
+        return scenario_stop
+    floor = resolve_stop_source_level(spec, KeyLevels(**{k: v for k, v in kl.items()
+                                                         if k in _KL_FIELDS}))
+    if floor is None:
+        return scenario_stop  # tier-ATR 폴백 경로 = structure 재현 범위 밖 → 표시값 유지(정직)
+    stop = floor - DEFAULT_STOP_BUFFER_ATR * atr
+    min_floor = entry - DEFAULT_STOP_MIN_ATR * atr
+    if stop > min_floor:
+        stop = min_floor
+    return float(stop) if 0.0 < stop < entry else scenario_stop
 
 # 명목 1R 예산(원) — qty 사이징 분모. net-R 정규화라 절대값은 상대비교 무관, 정수 반올림 완화용.
 DEFAULT_RISK_BUDGET_KRW = 1_000_000.0
@@ -121,7 +162,8 @@ def extract_stop_map(candidate_path: str) -> dict[tuple[str, str], float]:
         stop = c.get("scenario_stop")
         if not sym or not isinstance(stop, (int, float)) or isinstance(stop, bool):
             continue
-        stop_f = float(stop)
+        # F2: 표시 scenario_stop 대신 실행 경로 stop 재현(atr_at_scan 있을 때·구파일은 폴백).
+        stop_f = _execution_stop(c, float(stop))
         if stop_f > 0 and stop_f == stop_f:  # finite & positive (NaN != NaN)
             out[(str(sym), trading_date)] = stop_f
     return out

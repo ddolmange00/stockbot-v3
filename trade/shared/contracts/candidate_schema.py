@@ -375,6 +375,11 @@ class CandidateItem:
     # cap-weighting의 소스이자 향후 시총-버킷 유동성/사이징 게이트 입력. Optional: KR/구파일/미제공 소스는
     # None → to_dict 생략(byte 불변). 파생 라벨 아님(tier 분류는 소비처 정책).
     market_cap_usd: float | None = None
+    # ATR stamp(2026-07-14·측정 정합·F2): 스캔 시점 진입-일 완료봉 ATR14(bar.atr_14). 라이브는 진입
+    # 시점 재산출하나 **오프라인 EV 하네스(manage_resim_replay)가 실행 stop(structure_floor - 0.4·ATR)을
+    # 재현**하려면 스캔 시점 ATR 이 필요(미영속 시 scenario_stop 직독=daily-scale 오모델·F2). measurement
+    # 전용·trade-inert(진입/사이징 무영향 — 라이브는 자체 ATR). additive-optional(None=구파일 byte-동일).
+    atr_at_scan: float | None = None
     # 만료 시각(ISO8601) — CandidateFile 루트의 expires_at을 LOADER가 per-item에 부착한다(C1).
     # 트레이더 order_tick이 per-tick 만료 후보를 진입서 제외하는 데 쓴다(부팅 스냅샷 고정 → 만료
     # 스캔으로 진입하던 갭 차단). 파일 JSON엔 per-item 없음(루트 expires_at가 SSOT) → to_dict 미포함.
@@ -463,6 +468,8 @@ class CandidateItem:
             out["market_cap_krw"] = self.market_cap_krw
         if self.market_cap_usd is not None:  # omitted when absent (KR/older-file byte stability)
             out["market_cap_usd"] = self.market_cap_usd
+        if self.atr_at_scan is not None:  # F2 measurement stamp — omitted when absent (byte stability)
+            out["atr_at_scan"] = self.atr_at_scan
         if self.capture_price is not None:  # DASH-2b: omitted when absent (older-file byte stability)
             out["capture_price"] = self.capture_price
         if self.capture_volume is not None:
@@ -852,6 +859,20 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
             )
         market_cap_usd = mcu_val
 
+    # ATR stamp(optional, F2 측정): 부재 → None(구파일 하위호환). 존재하면 유한 양수 강제(writer 가
+    # 무효값 미emit·원칙 A). measurement 전용(진입 무영향).
+    atr_raw = raw.get("atr_at_scan")
+    atr_at_scan: float | None = None
+    if atr_raw is not None:
+        if not isinstance(atr_raw, (int, float)) or isinstance(atr_raw, bool):
+            raise CandidateSchemaError(f"candidates[{idx}].atr_at_scan must be number")
+        atr_val = float(atr_raw)
+        if not math.isfinite(atr_val) or atr_val <= 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].atr_at_scan must be positive finite, got {atr_raw!r}"
+            )
+        atr_at_scan = atr_val
+
     # 포착시점 가격/거래량(optional, DASH-2b): 부재 → None(하위호환). 존재하면 유한 양수 강제(관찰
     # 메타데이터지만 무효값 silent None 강등 금지, 원칙 A). 거래량은 정수.
     capture_price: float | None = None
@@ -975,6 +996,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         playbook_levels=playbook_levels,
         market_cap_krw=market_cap_krw,
         market_cap_usd=market_cap_usd,
+        atr_at_scan=atr_at_scan,
         capture_price=capture_price,
         capture_volume=capture_volume,
         thesis_type=thesis_type,

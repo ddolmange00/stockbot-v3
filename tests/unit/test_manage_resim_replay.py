@@ -57,6 +57,52 @@ def test_extract_stop_map_bad_trading_date(tmp_path):
     assert extract_stop_map(str(f)) == {}
 
 
+# ── F2(owner 검수): scenario_stop 직독 → 실행 경로 stop 재현(atr_at_scan 있을 때) ──
+def test_extract_stop_map_reproduces_execution_stop_with_atr(tmp_path):
+    """atr_at_scan+playbook+key_levels 있으면 표시 scenario_stop(넓음) 대신 실행 stop(structure-buffer)."""
+    f = tmp_path / "KR_PREMARKET_2026-07-07.json"
+    f.write_text(json.dumps({
+        "trading_date": "2026-07-07",
+        "candidates": [{
+            "symbol": "005930", "scenario_stop": 8000.0,   # 표시(daily-scale·넓음)
+            "scenario_entry": 10000.0, "atr_at_scan": 200.0,
+            "allowed_playbooks": ["SWING_PULLBACK_BUY"], "style": "SWING",
+            "key_levels": {"support_zone_lo": 9500.0},
+        }],
+    }), encoding="utf-8")
+    m = extract_stop_map(str(f))
+    # SWING_PULLBACK_BUY stop_source=support_zone_lo(9500) - 0.4*200 = 9420 (min-floor 9800 미발동).
+    assert m[("005930", "20260707")] == 9420.0   # 실행 stop, 8000 아님
+
+
+def test_extract_stop_map_intraday_swing_low_preferred_for_eod_flatten(tmp_path):
+    """단타(eod_flatten) 후보는 intraday_swing_low(있으면) 우선 재현 = S-U2 실행경로 정합(F2 핵심)."""
+    f = tmp_path / "KR_PREMARKET_2026-07-07.json"
+    f.write_text(json.dumps({
+        "trading_date": "2026-07-07",
+        "candidates": [{
+            "symbol": "005930", "scenario_stop": 8000.0,
+            "scenario_entry": 10000.0, "atr_at_scan": 200.0,
+            "allowed_playbooks": ["INTRADAY_PULLBACK_RETEST"], "style": "DAY",
+            "key_levels": {"support_zone_lo": 8000.0, "intraday_swing_low": 9700.0},
+        }],
+    }), encoding="utf-8")
+    m = extract_stop_map(str(f))
+    # S03d(eod_flattenxdaily-scale) → intraday_swing_low(9700) 우선 - 0.4*200 = 9620.
+    assert m[("005930", "20260707")] == 9620.0
+
+
+def test_extract_stop_map_falls_back_without_atr(tmp_path):
+    """atr_at_scan 부재(구파일) → scenario_stop 폴백(하위호환)."""
+    f = tmp_path / "KR_PREMARKET_2026-07-07.json"
+    f.write_text(json.dumps({
+        "trading_date": "2026-07-07",
+        "candidates": [{"symbol": "005930", "scenario_stop": 8000.0,
+                        "allowed_playbooks": ["SWING_PULLBACK_BUY"]}],
+    }), encoding="utf-8")
+    assert extract_stop_map(str(f)) == {("005930", "20260707"): 8000.0}
+
+
 def test_extract_stop_map_missing_file(tmp_path):
     assert extract_stop_map(str(tmp_path / "nope.json")) == {}
 

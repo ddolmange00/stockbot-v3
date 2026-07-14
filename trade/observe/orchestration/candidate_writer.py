@@ -414,6 +414,13 @@ def _to_candidate_item(
             and math.isfinite(bar.market_cap_krw) and bar.market_cap_krw > 0
             else None
         ),
+        # ATR stamp(F2 측정 정합): 진입-일 완료봉 ATR14. 오프라인 EV 하네스가 실행 stop 재현용
+        # (measurement 전용·trade-inert·라이브 무영향). 무효는 None 정직 강등(스키마 양수 유한 강제).
+        atr_at_scan=(
+            float(bar.atr_14)
+            if isinstance(bar.atr_14, (int, float)) and not isinstance(bar.atr_14, bool)
+            and math.isfinite(bar.atr_14) and bar.atr_14 > 0 else None
+        ),
         # 포착시점 가격/거래량 스탬프(DASH-2b): 스캔 순간 bar의 close/volume(사실값·관찰 메타·trade-inert).
         # 무효(0/NaN/음수)는 None으로 정직 강등(스키마가 양수 유한/≥0 정수만 허용, 날조 금지).
         capture_price=(
