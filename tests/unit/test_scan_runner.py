@@ -159,7 +159,9 @@ def test_run_scan_once_reject_jsonl_preserves_gate_chain(tmp_path: Path):
     """reject jsonl이 gate chain 전체 보존(scout 미달 → 상류 PASS·미분리 NOT_EVALUATED)."""
     out = tmp_path / "c"
     rej = tmp_path / "r"
-    provider = _FakeProvider({"WEAK": _bar("WEAK", rvol=1.0)})  # scout 미달
+    # A-scout: 비구조(레벨 원거리) 저RVOL 이라야 rescue 없이 scout 미달 차단.
+    provider = _FakeProvider({"WEAK": _bar("WEAK", rvol=1.0, prior_high=11000.0,
+                                           prior_low=9000.0, vwap=11000.0)})
     run_scan_once(
         provider, market="KR", scan_mode="PREMARKET", trading_date=TDATE,
         now_iso=NOW_ISO, output_dir=out, reject_dir=rej, top_n=10,

@@ -139,7 +139,7 @@ def test_corrupt_symbol_excluded_from_scout_but_quality_stamped(tmp_path: Path):
 
 def test_low_rvol_not_scouted(tmp_path: Path):
     """rvol<1.5는 필터는 통과해도 scout 미통과 → 후보 0."""
-    weak = _bar("WEAK", rvol=1.0)
+    weak = _bar("WEAK", rvol=1.0, prior_high=11000.0, prior_low=9000.0, vwap=11000.0)  # 비구조(레벨 원거리)=rescue 없음
     rep = run_scan(FakeProvider({"WEAK": weak}), "KR", "INTRADAY", TDATE, tmp_path)
     assert rep.filtered_count == 1
     assert rep.scout_count == 0
@@ -272,7 +272,7 @@ def test_invalid_price_symbol_skipped_from_rejects(tmp_path: Path):
 def test_scout_reject_chain_marks_undivided_gates_not_evaluated(tmp_path: Path):
     """rvol 미달 → SCOUT_SCORE blocked. 상류 PASS, 미분리 LIQUIDITY/SPREAD는 NOT_EVALUATED."""
     captured, sink = _collect_sink()
-    weak = _bar("WEAK", rvol=1.0)  # filter 통과·scout 미달
+    weak = _bar("WEAK", rvol=1.0, prior_high=11000.0, prior_low=9000.0, vwap=11000.0)  # 비구조(레벨 원거리)=rescue 없음  # filter 통과·scout 미달
     run_scan(FakeProvider({"WEAK": weak}), "KR", "INTRADAY", TDATE, tmp_path,
              now_iso=NOW_ISO, reject_sink=sink)
     assert len(captured) == 1
