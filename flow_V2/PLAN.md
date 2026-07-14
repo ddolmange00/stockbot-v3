@@ -114,13 +114,14 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 
 **산출물:** `entry/` 분기표 1장(FLOW_MAP 또는 entry/README §) + 미구현 행만 슬라이스화.
 
-### E2 — do_not_chase_above 소비 (G8) ★고레버리지·저범위
+### E2 — do_not_chase_above 소비 (G8) ★고레버리지·저범위 ✅ 2026-07-14
 
 | 항목 | 내용 |
 |---|---|
 | 목표 | watcher 또는 hard veto: `price > do_not_chase_above` → IMMEDIATE 금지/QUEUE/WATCH |
 | 근거 | 필드 stamp 완료 · entry 소비 0 · UP 레짐 체이스 취약 |
 | 게이트 | 단위 테스트 · shadow intent 분포 · order-path 검수(자체 스택) |
+| 완료 | watcher `_chase_demoted` 5번째 데모션 사유 배선(R:R·상한가·VI·lunch 형제) — `price > do_not_chase_above` → IMMEDIATE→QUEUE(리테스트) 강등. **demote-only**(유일 호출부=IMMEDIATE 게이트·구조적 safety 회귀 불가·fail-open None·경계 price==cap 허용). % chase 밴드와 별개 절대 가격 축. +4 TDD·10520 passed. shadow intent 분포=평일 관측 잔여. |
 
 ### E3 — A등급 IMMEDIATE chase 규율
 

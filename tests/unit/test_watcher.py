@@ -381,6 +381,7 @@ def _breakout_cand(
     scenario_target: float | None = None,
     scenario_stop: float | None = None,
     limit_up_price: float | None = None,
+    do_not_chase_above: float | None = None,
 ) -> CandidateItem:
     """A breakout (INTRADAY_ORB) candidate with X-2 chase inputs on the item + key_levels."""
     return CandidateItem(
@@ -391,7 +392,39 @@ def _breakout_cand(
         key_levels=KeyLevels(orb_high=orb_high, limit_up_price=limit_up_price),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         scenario_target=scenario_target, scenario_stop=scenario_stop,
+        do_not_chase_above=do_not_chase_above,
     )
+
+
+class TestDoNotChaseAbove:
+    """E2/G8: 절대 추격 상한가(do_not_chase_above) → IMMEDIATE 강등(QUEUE). % 밴드와 별개 절대 축."""
+
+    def test_price_above_cap_demotes_to_queue(self):
+        # price 101 (within % band·healthy R:R) 이지만 do_not_chase_above 100.5 초과 → QUEUE 강등.
+        c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=90.0,
+                           do_not_chase_above=100.5)
+        r = _w().evaluate(c, _snap(101.0))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0  # 기존 강등 경로 상속(trigger 에 rest)
+
+    def test_price_at_cap_is_immediate(self):
+        # 한도 정타(price==cap)는 허용(초과만 강등) → IMMEDIATE.
+        c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=90.0,
+                           do_not_chase_above=100.5)
+        r = _w().evaluate(c, _snap(100.5))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_price_below_cap_is_immediate(self):
+        c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=90.0,
+                           do_not_chase_above=105.0)
+        r = _w().evaluate(c, _snap(101.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_cap_none_fail_open_immediate(self):
+        c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=90.0,
+                           do_not_chase_above=None)
+        r = _w().evaluate(c, _snap(101.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
 
 
 class TestChaseCapRR:
