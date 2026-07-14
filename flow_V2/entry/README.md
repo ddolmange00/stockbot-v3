@@ -7,8 +7,9 @@
 > 들어가나"를 결정하되 **주문은 0건 낸다**(발주 유일 지점 = execute 층). 코드에 흩어진 docstring·설계 근거를
 > 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 파일/상태/게이트를 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../06_S4_execution/research.md · ../06_S4_execution/result.md ·
-> design_C1.md(C1a 시나리오-우선·C1b intent 게이트).
+> 재설계 근거 = design_C1.md(C1a 시나리오-우선·C1b intent 게이트).
+> **흐름·시나리오 완전성** = [../FLOW_MAP.md](../FLOW_MAP.md) · **작업 순서** = [../PLAN.md](../PLAN.md) Phase E
+> (진입 전 YES/WATCH/DISCARD · do_not_chase E2).
 
 **규모(실측 2026-07-12): `trade/entry/` 하위 Python 파일 총 23개 · 그룹 4개**(루트 8 · activation 6 · assembly 3 ·
 watch 6). `__init__.py` 4개는 패키지 마커/재수출(루트·activation·assembly·watch) — 로직 파일 = 19개.

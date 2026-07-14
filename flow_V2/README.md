@@ -27,11 +27,20 @@
 2. **엔진 표** — 엔진(파일)별: 뭘 하나 · 어떤 전략/원리 · 자료조사 근거 · 구현 세부 · `file:line`.
 3. **잔여/미해결** — 열린 백로그 항목(prior 조정·평일 probe·후속 슬라이스).
 
-## 설계 이력·백로그
+## 흐름·작업 계획 SSOT (2026-07-14)
+
+| 문서 | 역할 |
+|---|---|
+| **[FLOW_MAP.md](FLOW_MAP.md)** | 끝→끝 매매 흐름 + **스캔전략×시나리오 완전성 감사**(playbook 11·SCREENER 15·갭 G1–G10) |
+| **[PLAN.md](PLAN.md)** | **통일 작업 계획** — Phase S(시나리오)→E(진입전)→M(측정)→A(스캔알파)→P(관리)→L(점화) |
+| **[BACKLOG.md](BACKLOG.md)** | 열린 항목 포인터(본문은 PLAN §7) |
+
+## 설계 이력·상세 plan
 
 - **아키텍처 결정(D1~D5)** = [00_MASTER_PLAN.md](00_MASTER_PLAN.md) (단일 프로세스·워치리스트 SSOT·전략 결정핵·
   표면 디커플·data/ 4계층). 요약은 [.claude/rules/architecture.md](../.claude/rules/architecture.md).
 - **외부 아이디어 차용** = [02_external_ideas.md](02_external_ideas.md).
-- **열린 백로그**(평일 probe·후속 슬라이스·prior 조정) = [BACKLOG.md](BACKLOG.md).
+- **관리 21결정·conviction** = [manage/plan.md](manage/plan.md) (작업 순서 귀속 = PLAN Phase P).
+- **구조 스탑 TF** = [strategy/plan_stop_placement.md](strategy/plan_stop_placement.md) (작업 순서 = PLAN S1).
 - 구 S0~S7 **과정 일지**(단계별 plan/research/result)는 재편 시 제거 — 자료조사·구현 내용은 위 계층 문서로
   흡수됐고, 과정 기록은 git 이력(`git log -- flow_V2/`)에 보존된다.

@@ -86,12 +86,16 @@ BROKE(레벨 종가 돌파+역할반전) → RETEST_ARMED(리테스트 limit 재
 - 재사용: `build_retest_ladder_plan`(trade_plan.py:626)·`build_tranche_plan`(1R/anti-martingale SSOT)·`consider_breakout_retest_plan`·`candidate_is_breakout`(entry_confirm.py:141)·ScenarioQueueStore 영속·전이표 mechanism.
 - 신규: (a)break-관측 predicate(종가>레벨+역할반전·순수) (b)`ScenarioState.RETEST_ARMED` + 전이표 항목 (c)retest-confirm gate(레벨 복귀+홀드·순수). 래치는 stateless watcher 아닌 **scenario_queue(영속)**에 거주.
 
-### 단계 슬라이스 (안전 우선 · measure-before-live)
-| # | 슬라이스 | order-path? | 검수 |
+### 단계 슬라이스 (안전 우선 · measure-before-live · 진행 2026-07-15)
+| # | 슬라이스 | order-path? | 상태 |
 |---|---|---|---|
-| **C1c-1** | 순수 predicate(break_observed·retest_confirmed) + `RETEST_ARMED` 상태 + 전이표 + shadow 큐 배선(env flag·default shadow-on/live-off·live 미진입=inert) | scenario_queue 상태기계(공유·**additive·live-inert**) | safety-auditor(additive live-inert 확인) |
-| **C1c-2** | 오프라인 replay: 추격 돌파 중 리테스트 fill 가능 비율·R:R 개선 측정(manage_resim 패턴 재사용·prior-first) | trade-inert | 자체 스택 |
-| **C1c-3** | live 배선(order_loop routing `:3163-3262` + `_submit_ladder_leg1` + 양-loop 파리티) — C1c-2 edge 확인 후 | **YES(발주 트리거)** | safety-auditor 最上 + **Grok 교차 실소환** |
+| **C1c-1a** | 순수 predicate `break_observed`·`retest_confirmed`(`trade/entry/retest.py`) | trade-inert | ✅ `c4045bc`·21 TDD |
+| **C1c-1b-i** | `RETEST_ARMED` 상태 + 전이표(WATCH→RETEST_ARMED·→TRIGGERED) + `_advance` TTL + `_retest_advance`(순수·swing 돌파 gate·entry1 역할반전) + `advance_retest` store 메서드 | scenario_queue 상태기계(**additive·live-inert**) | ✅ `aa0e053`·safety-auditor No S0/S1/S2·+7 TDD |
+| **C1c-1b-ii** | observe_loop close-window sweep 배선(bar_fn→(close,low) **완료봉**·M-8 close-window 미러)·**observe_loop 전용(order_loop 무접촉)**·env `RETEST_LATCH_ENABLED` **default OFF(inert)** | scenario_queue 상태기계 reachable화(shadow) | ⬜ **다음**·safety-auditor **live-inert 재감사** + auditor flag=**Grok 교차** |
+| **C1c-2** | 오프라인 replay: 추격 돌파 중 리테스트 fill 가능 비율·R:R 개선 측정 | trade-inert | ⬜ ⚠️리테스트=intraday 이벤트 → **역사 분봉 KIS-gated=평일** |
+| **C1c-3** | live 배선(order_loop routing `:3163-3262` + `_submit_ladder_leg1` + 양-loop 파리티) — C1c-2 edge·enable 후 | **YES(발주 트리거)** | ⬜ safety-auditor 最上 + **Grok 교차 실소환**·owner 점화 |
+
+**진행 요약(2026-07-15)**: C1c-1a(판정)·C1c-1b-i(상태기계) = **안전 무배선 foundation 완성**(양쪽 자체 검수 통과·live-inert). 다음 C1c-1b-ii(flag-off 배선)=마지막 offline 빌드. **enable(flag-on=behavior)·C1c-2 edge·C1c-3 live 는 전부 평일 shadow/Grok/owner 게이트.**
 
 ### 불변식 (제약)
 1R/anti-martingale(`build_tranche_plan` 무접촉)·raise-only·naked-stop/kill_switch 무접촉·**"chase-demote 돌파는 리테스트로만 진입·시장가 금지"**(order_loop.py:3256 breakout_retest_no_ladder 보존)·shadow-live conjunct 파리티(observe_loop.py:1451 ≡ order_loop.py:3170). 전이표 변경 = [S4 Grok 교차검수 대상](scenario_queue.py:119) 상속.
