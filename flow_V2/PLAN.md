@@ -74,7 +74,10 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | 권고 | SCREENER archetype 은 **라벨 전용** 유지 + G5 분열 시 entry_strategy를 underlay playbook 정합으로 재유도(C1-3축과 합류) |
 | 게이트 | matrix import 가드 + 문서 1:1 |
 
-### S3 — premarket_low 생산자 (G6) ⏸️ PROBE-GATED (2026-07-14 실측)
+### S3 — premarket_low 생산자 (G6) 🟡 producer 완료·활성 게이트만 (2026-07-14)
+
+**완료(오프라인)**: `compute_premarket_low`(순수 detector·프리마켓 윈도우 [08:00,09:00) 저가·honest-None) + intraday_vote fail-soft stamp + 4 TDD. ranker `_LEVEL_MIN_KEYS` premarket_low 기존 편입 → candidate_writer 전파 정합(추가 배선 0). **활성 게이트(진짜)**: intraday provider stop_at="090000" → 프리마켓 봉 미fetch → detector None(support 폴백·거동 무변). 활성 = fetch 08:00 확장(비용: top-20 각 ~2페이지↑) + 평일 KIS UN NXT 프리 반환 실측(별도 결정). owner 지적대로 **뼈대는 오프라인 완료**, 실데이터만 평일.
+
 
 | 항목 | 내용 |
 |---|---|

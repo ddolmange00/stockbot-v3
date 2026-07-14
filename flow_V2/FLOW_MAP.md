@@ -182,7 +182,7 @@ engine DETECTED tags
 | ~~G3~~ | ~~matrix `level_tf` 미소비~~ ✅ 2026-07-14 (S2·S1) | 해소·정직 | provenance-only(소비자 0). 진입-TF 스탑 = `eod_flatten` 마커 + intraday_swing_low(S-U2)가 담당 — level_tf 배선 불요 |
 | **G4** | SCREENER 단독 진입 불가 | 설계·정직 | “검색식=전략” 착각 시 허수 시나리오 기대 |
 | ~~G5~~ | ~~SCREENER primary × underlay playbook 라벨/기하 분열~~ ✅ 2026-07-14 (S5) | 해소 | candidate_writer 가 SCREENER primary entry_strategy 를 언더레이 playbook 기하로 재유도(watcher 동일 select_primary_playbook) → C1a 정합·scenario-first 활성 |
-| **G6** | `premarket_low` 미생산 | **BROKEN producer** | EVENT_GAP_FILL 1순위 트리거 죽음 → support 폴백 |
+| **G6** | `premarket_low` 미생산 → 🟡부분(S3·2026-07-14) | producer ✅·활성 게이트 | `compute_premarket_low` 순수 detector + intraday_vote fail-soft stamp 완료(+4 TDD). **활성 게이트**=intraday fetch 가 09:00~만 커버 → 프리마켓 봉 fetch(stop_at 08:00 확장·비용 tradeoff·평일 KIS UN NXT 반환 실측)해야 값 산출. 그전 support 폴백(거동 무변) |
 | **G7** | 스캔 scenario_stop ≠ 라이브 sizer 구조 스탑 | **PARTIAL** | 표시 계획 vs 실 사이징 거리 불일치 가능 |
 | ~~G8~~ | ~~do_not_chase_above 진입 미소비~~ ✅ 2026-07-14 (E2) | 해소 | watcher `_chase_demoted` 5번째 사유 배선 — `price > do_not_chase_above` → IMMEDIATE 강등(QUEUE·demote-only) |
 | **G9** | 사다리 invalidation 가격 스캔 미스탬프 | ABSENT | impulse=None 경로 |

@@ -13,6 +13,7 @@ from trade.observe.market_data.kis_minute_records import MinuteBar
 from trade.strategy.signals.specialists.intraday_signals import (
     IntradayParams,
     compute_orb,
+    compute_premarket_low,
     compute_rvol_pace,
     compute_vwap,
     session_elapsed_frac,
@@ -386,3 +387,32 @@ def test_elapsed_frac_confirmed_holiday_none():
 def test_elapsed_frac_unknown_calendar_falls_back():
     now = datetime(2026, 6, 4, 12, 15, tzinfo=_KST)
     assert session_elapsed_frac(now, calendar=_StubCalendar(None)) == session_elapsed_frac(now)
+
+
+# --------------------------------------------------------------------------- #
+# premarket_low (S3·G6) — 프리마켓 세션 저가 = EVENT_GAP_FILL 트리거
+# --------------------------------------------------------------------------- #
+
+def test_premarket_low_detected():
+    # 08:00-08:50 프리마켓 봉(최저 low 97) + 09:xx 정규봉 → premarket_low = 97.
+    bars = [_bar(8, i, 100.0, high=101.0, low=98.0 - (i == 30)) for i in (0, 15, 30, 45)]
+    # 08:30 봉 low = 97, 나머지 98
+    bars += [_bar(9, i, 100.0) for i in range(5)]
+    assert compute_premarket_low(bars) == 97.0
+
+
+def test_premarket_low_none_without_premarket_bars():
+    # 현 provider 거동(09:00~만) — 프리마켓 봉 부재 → None(fail-soft·support 폴백 유지).
+    bars = [_bar(9, i, 100.0) for i in range(10)]
+    assert compute_premarket_low(bars) is None
+
+
+def test_premarket_low_empty_none():
+    assert compute_premarket_low([]) is None
+
+
+def test_premarket_low_ignores_regular_and_after():
+    # 정규장(09:xx)·프리 없음 → None. 프리마켓 저가만 잡고 정규장 저가는 무시.
+    pre = [_bar(8, 10, 100.0, high=101.0, low=95.0)]
+    reg = [_bar(9, 30, 100.0, high=101.0, low=90.0)]  # 정규장 더 낮으나 프리마켓만
+    assert compute_premarket_low(pre + reg) == 95.0

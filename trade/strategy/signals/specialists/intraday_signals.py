@@ -60,6 +60,8 @@ class MinuteBarLike(Protocol):
 class IntradayParams:
     """All thresholds. Defaults = V2-confirmed (orb_breakout.py) or KR-session facts."""
 
+    # --- premarket window (KST, S3 2026-07-14) — NXT 프리 08:00-08:50 = EVENT_GAP_FILL 갭채움 하단 ---
+    premarket_open: time = time(8, 0)    # NXT 프리마켓 개시(UN 통합시세에 포함·정규장 前)
     # --- regular session window (KST) — UN after/pre bars are excluded by these bounds ---
     session_open: time = KR_CONTINUOUS_OPEN      # canonical SSOT(market_session.py)
     session_close: time = KR_SESSION_COMPLETE    # full-day cutoff for turnover/VWAP (closing auction included)
@@ -281,6 +283,36 @@ def compute_intraday_swing_low(
     if not lows_below:
         return None
     return max(lows_below)
+
+
+def compute_premarket_low(
+    bars: Sequence[MinuteBarLike], params: IntradayParams | None = None
+) -> float | None:
+    """프리마켓 세션(``premarket_open`` <= t < ``session_open``·최근일)의 최저가 = EVENT_GAP_FILL 트리거.
+
+    갭업 이벤트에서 가격이 프리마켓 저가로 되돌림(gap fill)하는 지점 = 1순위 진입 트리거(matrix
+    ``trigger_chain=("premarket_low", "support")``). 지금까지 필드는 있으나 **생산자 부재**(krx_bar_provider
+    premarket_low=None 하드)라 support 폴백만 살아 있었다(FLOW_MAP G6). 이 순수 detector 가 그 생산자다.
+
+    honest-None(날조 0): 프리마켓 봉 없음(fetch 가 09:00~만 커버 = 현행)·손상 봉·비유한 저가 → None.
+    ⚠️ **활성 게이트**: 현 intraday provider 는 09:00 부터 페이지백(``_SESSION_OPEN_HHMMSS="090000"``)이라
+    프리마켓 봉을 fetch 하지 않는다 → 이 detector 는 fetch 가 08:00 까지 확장돼야 값을 낸다(비용 tradeoff
+    + 평일 KIS UN NXT 프리 반환 실측 = 별도 결정). 그 전까지 fail-soft None(support 폴백 유지·거동 무변).
+    """
+    p = params or IntradayParams()
+    if not bars:
+        return None
+    pre = [
+        b for b in bars
+        if p.premarket_open <= b.timestamp.astimezone(_KST).time() < p.session_open
+    ]
+    if not pre:
+        return None
+    # 최근일 프리마켓만(다일 페이로드 혼입 방지 — _regular_session_bars 규약과 동형).
+    session_date = pre[-1].timestamp.astimezone(_KST).date()
+    pre = [b for b in pre if b.timestamp.astimezone(_KST).date() == session_date]
+    lows = [b.low for b in pre if math.isfinite(b.low) and b.low > 0.0]
+    return min(lows) if lows else None
 
 
 # --------------------------------------------------------------------------- #

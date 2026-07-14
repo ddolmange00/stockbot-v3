@@ -28,6 +28,7 @@ from trade.strategy.signals.specialists.intraday_signals import (
     _regular_session_bars,
     compute_intraday_swing_low,
     compute_orb,
+    compute_premarket_low,
     compute_vwap,
 )
 
@@ -250,6 +251,12 @@ def intraday_vote(
     swing_low = compute_intraday_swing_low(bars, base)
     if swing_low is not None:
         key_levels["intraday_swing_low"] = swing_low
+
+    # S3(2026-07-14·G6): 프리마켓 저가 = EVENT_GAP_FILL 1순위 트리거. fail-soft — 현 provider 는 09:00~만
+    # fetch 하므로 프리마켓 봉 부재=None(support 폴백 유지·거동 무변). fetch 08:00 확장 시 자동 활성.
+    premarket_low = compute_premarket_low(bars, base)
+    if premarket_low is not None:
+        key_levels["premarket_low"] = premarket_low
 
     if not votes and not key_levels:
         return None
