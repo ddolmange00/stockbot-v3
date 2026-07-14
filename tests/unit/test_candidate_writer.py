@@ -246,6 +246,42 @@ class TestWhitelistQuarantine:
         assert c["risk_flags"] == ["low_liquidity"]
 
 
+class TestS5EntryStrategyAlignment:
+    """S5(G5): SCREENER primary 는 언더레이 playbook 기하로 entry_strategy 재유도 → 라벨/기하 정합."""
+
+    def _entry_strategy(self, tmp_path, r) -> str | None:
+        write_candidate_file([r], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        return data["candidates"][0].get("entry_strategy")
+
+    def test_screener_primary_realigned_to_underlay_playbook(self, tmp_path):
+        from trade.strategy.labels import derive_entry_strategy_v0
+        from trade.strategy.ranking.screeners import SCREENER_SEPA_STAGE2
+        r = _make_ranked("005930", 1)
+        r.scan_strategy = SCREENER_SEPA_STAGE2       # seed = BREAKOUT_WAIT
+        r.entry_strategy = "BREAKOUT_WAIT"           # ranker 가 SCREENER seed 로 채운 값
+        r.allowed_playbooks = ["SWING_PULLBACK_BUY"]  # 언더레이 = PULLBACK → SUPPORT_WAIT
+        expected = derive_entry_strategy_v0(("SWING_PULLBACK_BUY",))
+        assert expected == "SUPPORT_WAIT"             # 분열 확인(seed BREAKOUT_WAIT ≠ 기하)
+        assert self._entry_strategy(tmp_path, r) == expected  # 재유도되어 기하 정합
+
+    def test_non_screener_primary_unchanged(self, tmp_path):
+        # scan_strategy 가 playbook(비 SCREENER) 이면 재유도 안 함 — ranker 라벨 그대로(고의 오값 보존).
+        r = _make_ranked("005930", 1)
+        r.scan_strategy = "SWING_PULLBACK_BUY"
+        r.entry_strategy = "BREAKOUT_WAIT"           # 고의 divergent 값
+        r.allowed_playbooks = ["SWING_PULLBACK_BUY"]
+        assert self._entry_strategy(tmp_path, r) == "BREAKOUT_WAIT"  # 무변경
+
+    def test_screener_primary_no_grant_falls_back(self, tmp_path):
+        from trade.strategy.ranking.screeners import SCREENER_SEPA_STAGE2
+        r = _make_ranked("005930", 1)
+        r.scan_strategy = SCREENER_SEPA_STAGE2
+        r.entry_strategy = "BREAKOUT_WAIT"
+        r.allowed_playbooks = []                      # 진입권한 없음 → 재유도 불가 → seed 유지
+        assert self._entry_strategy(tmp_path, r) == "BREAKOUT_WAIT"
+
+
 class TestPlaybookLevels:
     """audit 2026-06-10 M1: thesis-짝 레벨이 파일까지 흐르고, bar 백필은 안 받는다."""
 

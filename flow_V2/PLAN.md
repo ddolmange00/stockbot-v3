@@ -91,7 +91,11 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | 게이트 | 1회 실 스캔 로그 또는 EOD 집계 스크립트 · honest-skip 기회비용 수치 |
 | 완료 | `scenario_intake_summary`(구 `_skipped`) **매 스캔 항상 방출**(구 `if skipped:` 게이트 폐지). 필드 = candidates·converted·skipped_total·**intake_rate**(기회비용 수치)·skipped_by_reason·**intake_by_playbook**(playbook별 converted/skipped 적재율). trade-inert·+3 TDD. EOD 집계 스크립트는 로그 rollup 필요 시 추가(현 per-scan 로그로 게이트 충족). |
 
-### S5 — 라벨/기하 분열 해소 (G5 · C1-3축) 🔬 설계확정 2026-07-14 (구현 대기)
+### S5 — 라벨/기하 분열 해소 (G5 · C1-3축) ✅ 2026-07-14 (safety-audit No-S0)
+
+**완료(`구현`)**: candidate_writer `_to_candidate_item` 에서 scan_strategy ∈ SCREENER_TAGS ∧ allowed_playbooks 비면 entry_strategy 를 watcher·시나리오와 **동일** select_primary_playbook(thesis.style) → derive_entry_strategy_v0 → trendline 재적용으로 재유도. label/좌표/기하 archetype 일치 → C1a scenario-first 활성. +3 TDD(재유도·non-SCREENER 무변경·빈 grant 폴백). safety-auditor: **No S0**·안전 불변식 무접촉·primary 정합(writer=watcher 동일 입력)·게이트 우회 없음(legacy도 playbook archetype 라우팅이라 진입 archetype 불변).
+**⚠️ 잔여(safety-audit S2·정직화)**: 표시-only 아님 — SCREENER pullback 후보(지지 zone override)는 legacy `_pullback`(support_floor=zone_lo)→scenario-first(support_floor=None)로 라우팅되어 RiskSizer 사이징 stop 이 zone_lo→ATR-only 전환(수량 변화). 안전 위반 아니나 라이브 진입 기하/사이징 변경 → **방향(개선/악화)=shadow net-R 실측이 닫음(귀속 M-manage)**.
+
 
 | 항목 | 내용 |
 |---|---|

@@ -37,7 +37,11 @@ from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, hostname, new_run_id
 from trade.shared.utils.time_utils import candidate_expires_at, utc_now_iso
+from trade.strategy.labels import derive_entry_strategy_v0
+from trade.strategy.ranking.candidate_ranker import _refine_entry_strategy_trendline
+from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.ranking.thesis_classifier import classify_thesis
+from trade.strategy.strategy_spec import select_primary_playbook
 from trade.strategy.trade_plan import place_dynamic_ladder
 from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
@@ -328,6 +332,28 @@ def _to_candidate_item(
             if math.isfinite(bar.close) and bar.close > 0 else None
         ),
     )
+    # S5(G5·2026-07-14 PLAN): SCREENER primary 는 grant=() 자세 seed(matrix)라 언더레이 engine-grant
+    # playbook 기하와 분열 가능 → watcher C1a 정합 게이트(_scenario_evaluate:353)가 scenario-first 를
+    # 폴백시키고(정밀경로 상실) 표시 라벨도 오도. 실제 진입권한이 있으면 2차 라벨을 watcher·시나리오
+    # record 와 **동일한** select_primary_playbook(style)로 재유도 → label/좌표/기하 archetype 일치
+    # (C1a scenario-first 활성). style 이 확정된 여기서만 정확(ranker 시점 style 미확정 → SWING 후보
+    # [0] 재분열·§3-J). trendline 정밀화는 ranker(779)와 동일 재적용(SSOT 재사용). primary/aligned 부재
+    # → ranked.entry_strategy 유지(byte-identical). SCREENER 아님 = 무변경(ranker 라벨 그대로).
+    # ⚠️ 표시-only 아님(safety-audit S2·2026-07-14): entry_strategy 는 라이브 watcher.evaluate 가 소비 →
+    # SCREENER pullback 후보(지지 zone override)는 legacy `_pullback`(support_floor=zone_lo) 대신
+    # scenario-first(support_floor=None)로 라우팅되어 **RiskSizer 사이징 stop 이 zone_lo→ATR-only 로 전환**
+    # (수량 변화). 안전 불변식(1R·anti-martingale·raise-only) 무접촉이나 라이브 진입 기하/사이징 변경 =
+    # shadow net-R 로 방향 검증(귀속 = M-manage·PLAN §S5 잔여).
+    entry_strategy = ranked.entry_strategy
+    if ranked.scan_strategy in SCREENER_TAGS and ranked.allowed_playbooks:
+        primary_pb = select_primary_playbook(ranked.allowed_playbooks, style=thesis.style)
+        if primary_pb is not None:
+            aligned = derive_entry_strategy_v0((primary_pb,))
+            if aligned is not None:
+                entry_strategy = _refine_entry_strategy_trendline(
+                    aligned, ranked.key_levels, bar.close
+                )
+
     # 슬라이스 1b-2: prior thesis record(어제까지 누적)의 state/days/text 전달. 없으면 None(honest —
     # 오늘 처음 보는 종목은 아직 thesis 없음). state는 StrEnum.value(WATCHING/READY/RETIRED).
     trec = (prior_thesis or {}).get(bar.symbol)
@@ -426,5 +452,5 @@ def _to_candidate_item(
         # 2단 전략 라벨(S3 SL1a): 랭커가 도출한 provenance/진입 라벨을 그대로 전파(trade-inert 표시 메타).
         scan_strategy=ranked.scan_strategy,
         scan_strategies=ranked.scan_strategies,
-        entry_strategy=ranked.entry_strategy,
+        entry_strategy=entry_strategy,  # S5(G5): SCREENER primary = 언더레이 playbook 정합 재유도
     )
