@@ -4,6 +4,13 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-15 (loop·opus 세션8) — ★자율루프 재진입(owner PLAN.md §8 로드맵 pinned) · iter1 = S1 잔여 F2② 표시/실행 스탑 파리티 종결 (`a8230a3`)]**
+**owner /loop 로드맵 = 새 pinned 우선순위**(Phase S→E→M→A→P→L·SSOT=flow_V2/PLAN.md §8). 진행 중이던 M-U7(2차진입 conviction·Phase P)은 로드맵상 후순위라 보류(researcher 지도 확보=manage/plan.md 반영 대기: consider_pending/decide_volume_gone는 단일 pending·reap이지 ladder 아님·실 ladder=`consider_plan_key`/`consider_plan_entry`).
+**iter1 = S1 상태 실측 후 유일 offline-open 슬라이스 종결**: S-U1/U2/U3·F2①(60d34ec)은 기존 완료 확인. 실행(order_loop:3341·observe_loop:1387·EV replay)은 이미 intraday(`resolve_stop_source_level`), 표시 `scenario_stop`만 daily-scale로 발산(F2②).
+**F2② 구현(`a8230a3`)**: `intraday_stop_override` SSOT 헬퍼 추출→executor·build_trade_plan(표시) 공유. 스캐너 표시 scenario_stop 이 단타×daily-scale=intraday 반영(owner "제대로 표시"). **§3-J 부수교정**: watcher chase R:R 게이트가 scenario_stop 행동소비 → 실제 실행 stop으로 판단(daily 넓은 stop 기반 false 강등 제거·단조·실행 하드게이트 재검). **safety-auditor No S0/S1/S2 merge-safe**(byte-identical·실행경로 무변경·watcher 단조·naked 불가). 정직표기: scenario_stop은 scenario_intake ladder leg2 admission도 구동(stop 타이트→기하무효 leg2 드롭=correct·보수적). +5 TDD·10554 passed·ruff clean. verdict=self-reviewed, no cross-model.
+**S1 offline 스코프 완결** — 잔여 슬라이스는 게이트/선택: S-U4(반전봉 midpoint·선택)·S-U5a/b(분봉 fetch 확대·평일 probe)·S-U6(MAE 캘리브레이션·shadow)·표시버퍼 env-드리프트 latent(신규 등록·config-drift 가드·infra).
+**다음(iter2·로드맵 "그 다음")**: E1(YES/WATCH/DISCARD 분기표 코드 보강·offline) 또는 M-harness(watcher/activation replay·§10 top-3 가치·offline·Phase A/P 해금). S3/S5는 완료/게이트. 미커밋 4문서(BACKLOG·README×3)=이전 세션 flow_V2 재편분(별도·내 커밋 제외).
+─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션7) — ★S-phase 스탑 뼈대 착수: S-U1 진입TF swing-low producer 완료 (owner 로드맵 "지금 당장 S1/S4/E2 → … → L+Grok")]**
 **자율 루프 신 로드맵(owner PLAN.md §8)**: Phase S→E→M→A→P→L. SSOT=flow_V2/PLAN.md·FLOW_MAP.md. 상세=git 이력.
 **★iter11-20·18 커밋·safety-audit 3회 No-S0·10531 passed. ⚠️owner 검수(2026-07-14): iter18 정지=성급·과대표현 정정.**
