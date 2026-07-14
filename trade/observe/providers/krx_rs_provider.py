@@ -207,7 +207,7 @@ class KrxRsRatingProvider:
         never proceed with KOSPI-only when KOSDAQ silently came back empty.
 
         The pool is the SCANNER-TRADEABLE liquid set: rows are passed through
-        ``filter_universe_rows`` (the single-source KR predicate: market-cap/turnover/price) before
+        ``filter_universe_rows`` (the single-source KR predicate: market-cap/turnover) before
         ranking, so penny / sub-cap / illiquid names cannot enter the RS benchmark and displace the
         real cross-section the scanner actually trades.
         """

@@ -119,9 +119,8 @@ def test_activation_orb_tol_zero_allowed():
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"min_market_cap": -1.0}, {"min_price": math.nan},
-    {"max_price": 100.0, "min_price": 200.0},   # max <= min → 가격 밴드 공집합
-    {"max_price": math.inf},
+    {"min_market_cap": -1.0}, {"min_turnover": math.nan},
+    {"min_turnover": -5.0}, {"min_market_cap": math.inf},
 ])
 def test_universe_params_rejects_invalid(kwargs):
     with pytest.raises(ValueError):
@@ -226,18 +225,19 @@ def test_load_watcher_params_inverted_lunch_window_fails_loud():
 def test_load_universe_params_roundtrip():
     s = Settings({
         "KR_MIN_MARKET_CAP_KRW": "50000000000",   # 500억
-        "KR_MAX_PRICE": "1000000",                # 100만
+        "KR_MIN_TURNOVER_KRW": "2000000000",      # 20억
     }, "test")
     p = _load_universe_params(s)
     assert p.min_market_cap == 50_000_000_000.0
-    assert p.max_price == 1_000_000.0
-    assert p.min_turnover == UniverseParams().min_turnover   # 미설정=기본
+    assert p.min_turnover == 2_000_000_000.0
+    # 가격필터 폐지(owner 2026-07-14): UniverseParams 에 price 필드 없음.
+    assert not hasattr(p, "max_price")
 
 
 def test_load_universe_params_empty_is_defaults():
     p = _load_universe_params(Settings({}, "test"))
     assert p.min_market_cap == UniverseParams().min_market_cap
-    assert p.max_price == UniverseParams().max_price
+    assert p.min_turnover == UniverseParams().min_turnover
 
 
 def test_watch_universe_references_named_measurement_constants():

@@ -10,9 +10,7 @@ from __future__ import annotations
 import math
 
 from trade.observe.providers.krx_universe import (
-    KR_MAX_PRICE,
     KR_MIN_MARKET_CAP_KRW,
-    KR_MIN_PRICE,
     KR_MIN_TURNOVER_KRW,
     passes_kr_universe,
 )
@@ -36,20 +34,15 @@ def filter_universe(
     bars: dict[str, BarData],
     min_market_cap: float = KR_MIN_MARKET_CAP_KRW,
     min_turnover_krw: float = KR_MIN_TURNOVER_KRW,
-    min_price: float = KR_MIN_PRICE,
-    max_price: float = KR_MAX_PRICE,
 ) -> dict[str, BarData]:
-    """Return bars that pass all market cap, turnover, and price filters."""
+    """Return bars that pass the market cap and turnover filters (가격필터 폐지·owner 2026-07-14)."""
     return {
         sym: bar
         for sym, bar in bars.items()
         if passes_kr_universe(
             market_cap_krw=bar.market_cap_krw,
-            close=bar.close,
             turnover_krw=_effective_turnover(bar),
             min_market_cap=min_market_cap,
             min_turnover=min_turnover_krw,
-            min_price=min_price,
-            max_price=max_price,
         )
     }

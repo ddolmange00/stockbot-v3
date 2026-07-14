@@ -22,8 +22,8 @@ from typing import Any
 # KR universe 임계값 — V2 kr_universe_selector 정렬. **단일 소스**(universe_filter 도 import).
 KR_MIN_MARKET_CAP_KRW = 100_000_000_000  # 1000억 KRW
 KR_MIN_TURNOVER_KRW = 5_000_000_000  # 50억 KRW 일거래대금
-KR_MIN_PRICE = 500  # 500 KRW
-KR_MAX_PRICE = 500_000  # 50만 KRW
+# 가격필터 제거(owner 2026-07-14): 가격은 품질 신호가 아니고(거래대금·시총이 진짜 필터), max 50만 상한이
+# 삼성바이오로직스 등 고가 우량주를 조용히 배제하던 문제 → min/max 가격 밴드 폐지. 유동성/시총이 쓰레기 필터.
 
 # 측정-전용(M-INTAKE) 소형주 하한 — 거래 universe(위)와 별개·trade-inert. **단일 소스**: scan_runner의
 # WATCH_UNIVERSE가 인라인 매직 대신 이 상수를 참조(P3-4). 거래 하한은 절대 안 낮추고 측정 펀넬만 넓힌다.
@@ -60,24 +60,15 @@ class UniverseParams:
 
     min_market_cap: float = KR_MIN_MARKET_CAP_KRW
     min_turnover: float = KR_MIN_TURNOVER_KRW
-    min_price: float = KR_MIN_PRICE
-    max_price: float = KR_MAX_PRICE
 
     def __post_init__(self) -> None:
-        # P3-4: env-tunable이므로 boot에서 범위검증한다(기본값은 통과). 하한은 finite >=0, max_price는
-        # finite이고 min_price 초과여야 한다(역전이면 가격 밴드 공집합 → universe 0종목).
+        # P3-4: env-tunable이므로 boot에서 범위검증한다(기본값은 통과). 하한은 finite >=0.
         for _name, _val in (
             ("min_market_cap", self.min_market_cap),
             ("min_turnover", self.min_turnover),
-            ("min_price", self.min_price),
         ):
             if not (math.isfinite(_val) and _val >= 0):
                 raise ValueError(f"UniverseParams.{_name} must be a finite number >= 0, got {_val!r}")
-        if not (math.isfinite(self.max_price) and self.max_price > self.min_price):
-            raise ValueError(
-                f"UniverseParams.max_price must be finite and > min_price "
-                f"({self.min_price}), got {self.max_price!r}"
-            )
 
 
 def _finite(x: object) -> bool:
@@ -94,15 +85,13 @@ def _to_float(v: Any) -> float:
 def passes_kr_universe(
     *,
     market_cap_krw: float,
-    close: float,
     turnover_krw: float,
     min_market_cap: float = KR_MIN_MARKET_CAP_KRW,
     min_turnover: float = KR_MIN_TURNOVER_KRW,
-    min_price: float = KR_MIN_PRICE,
-    max_price: float = KR_MAX_PRICE,
 ) -> bool:
     """KR universe 통과 predicate(단일 소스). 비유한 값은 제외(honest, 날조 아님).
 
+    시총·거래대금만 게이트(가격필터 폐지·owner 2026-07-14 — 가격은 품질 신호 아님·고가 우량주 배제 방지).
     universe_filter.py(BarData) 와 krx_universe(UniverseRow) 가 공유 — 중복 로직 금지.
     """
     return (
@@ -110,8 +99,6 @@ def passes_kr_universe(
         and market_cap_krw >= min_market_cap
         and _finite(turnover_krw)
         and turnover_krw >= min_turnover
-        and _finite(close)
-        and min_price <= close <= max_price
     )
 
 
@@ -125,12 +112,9 @@ def filter_universe_rows(
         for r in rows
         if passes_kr_universe(
             market_cap_krw=r.market_cap_krw,
-            close=r.close,
             turnover_krw=r.turnover_krw,
             min_market_cap=p.min_market_cap,
             min_turnover=p.min_turnover,
-            min_price=p.min_price,
-            max_price=p.max_price,
         )
     ]
 
@@ -195,9 +179,7 @@ def fetch_universe(
 
 
 __all__ = [
-    "KR_MAX_PRICE",
     "KR_MIN_MARKET_CAP_KRW",
-    "KR_MIN_PRICE",
     "KR_MIN_TURNOVER_KRW",
     "KrxUniverseParseError",
     "UniverseParams",

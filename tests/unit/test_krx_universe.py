@@ -74,50 +74,40 @@ def test_parse_preserves_nan():
 
 # ── predicate / filter ──────────────────────────────────────────────────────
 def test_passes_typical_large_liquid():
-    assert passes_kr_universe(
-        market_cap_krw=_BIG_MCAP, close=10000.0, turnover_krw=_BIG_TURNOVER
-    )
+    assert passes_kr_universe(market_cap_krw=_BIG_MCAP, turnover_krw=_BIG_TURNOVER)
 
 
 def test_fails_small_market_cap():
     assert not passes_kr_universe(
-        market_cap_krw=KR_MIN_MARKET_CAP_KRW - 1, close=10000.0, turnover_krw=_BIG_TURNOVER
+        market_cap_krw=KR_MIN_MARKET_CAP_KRW - 1, turnover_krw=_BIG_TURNOVER
     )
 
 
 def test_fails_low_turnover():
     assert not passes_kr_universe(
-        market_cap_krw=_BIG_MCAP, close=10000.0, turnover_krw=KR_MIN_TURNOVER_KRW - 1
+        market_cap_krw=_BIG_MCAP, turnover_krw=KR_MIN_TURNOVER_KRW - 1
     )
 
 
-def test_fails_price_below_floor():
-    assert not passes_kr_universe(
-        market_cap_krw=_BIG_MCAP, close=499.0, turnover_krw=_BIG_TURNOVER
-    )
-
-
-def test_fails_price_above_ceiling():
-    assert not passes_kr_universe(
-        market_cap_krw=_BIG_MCAP, close=500_001.0, turnover_krw=_BIG_TURNOVER
-    )
+def test_price_no_longer_gates():
+    # 가격필터 폐지(owner 2026-07-14): 저가(499)·고가(500,001) 전부 통과 — 시총/거래대금만 게이트.
+    assert passes_kr_universe(market_cap_krw=_BIG_MCAP, turnover_krw=_BIG_TURNOVER)  # 가격 무관
+    # (predicate 는 이제 close 를 받지 않는다 — 가격은 eligibility 축이 아님)
 
 
 def test_nan_market_cap_excluded():
-    assert not passes_kr_universe(
-        market_cap_krw=float("nan"), close=10000.0, turnover_krw=_BIG_TURNOVER
-    )
+    assert not passes_kr_universe(market_cap_krw=float("nan"), turnover_krw=_BIG_TURNOVER)
 
 
 def test_filter_rows_excludes_failing():
     rows = [
         UniverseRow("BIG", 10000.0, _BIG_MCAP, _BIG_TURNOVER),  # pass
         UniverseRow("SMALL", 10000.0, 1_000.0, _BIG_TURNOVER),  # 시총 미달
-        UniverseRow("PENNY", 100.0, _BIG_MCAP, _BIG_TURNOVER),  # 가격 미달
+        UniverseRow("PENNY", 100.0, _BIG_MCAP, _BIG_TURNOVER),  # 저가지만 시총/거래대금 충족 → 통과(가격필터 폐지)
         UniverseRow("ILLIQ", 10000.0, _BIG_MCAP, 1_000.0),  # 거래대금 미달
     ]
     kept = filter_universe_rows(rows)
-    assert [r.ticker for r in kept] == ["BIG"]
+    assert [r.ticker for r in kept] == ["BIG", "PENNY"]
 
 
 def test_filter_custom_params_loosens():
@@ -148,8 +138,8 @@ def test_fetch_empty_returns_empty():
 def test_end_to_end_fetch_then_filter():
     df = _frame([
         ("BIG", 10000.0, _BIG_MCAP, 1000.0, _BIG_TURNOVER, 5_000_000.0),
-        ("PENNY", 100.0, _BIG_MCAP, 1000.0, _BIG_TURNOVER, 5_000_000.0),
+        ("PENNY", 100.0, _BIG_MCAP, 1000.0, _BIG_TURNOVER, 5_000_000.0),  # 저가·시총/거래대금 충족 → 통과
     ])
     rows = fetch_universe("x", "KOSPI", fetch_fn=lambda *_: df)
     kept = filter_universe_rows(rows)
-    assert [r.ticker for r in kept] == ["BIG"]
+    assert [r.ticker for r in kept] == ["BIG", "PENNY"]

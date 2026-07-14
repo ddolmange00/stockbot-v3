@@ -6,7 +6,7 @@
 
 체인(아키텍처 funnel 순서):
   provider.get_universe_bars
-  → filter_universe(시총·거래대금·가격)
+  → filter_universe(시총·거래대금)
   → check_quality(STALE/CORRUPT 스탬프 + 불량 심볼 scout서 제외)
   → run_scout(RVOL+레벨)
   → per scout: classify → route → run_all_specialists → ScoredCandidate
@@ -290,8 +290,6 @@ def run_scan(
             raw,
             min_market_cap=universe_params.min_market_cap,
             min_turnover_krw=universe_params.min_turnover,
-            min_price=universe_params.min_price,
-            max_price=universe_params.max_price,
         )
     quality = check_quality(
         universe, trading_date, provider=provider.name, expected_bar_date=expected_bar_date,

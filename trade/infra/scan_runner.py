@@ -669,14 +669,12 @@ def resolve_runnable_scan_profile(
 
 
 def _load_universe_params(settings: Settings) -> UniverseParams:
-    """P3-4: 거래 universe 하한 4종을 env 로드(기본=krx_universe 상수 → 동작 불변). UniverseParams
-    __post_init__가 범위검증(max_price>min_price 등) → 잘못된 env는 boot fail-loud."""
+    """P3-4: 거래 universe 하한(시총·거래대금)을 env 로드(기본=krx_universe 상수 → 동작 불변).
+    가격필터는 폐지(owner 2026-07-14) → 시총/거래대금만."""
     d = UniverseParams()
     return UniverseParams(
         min_market_cap=settings.get_float("KR_MIN_MARKET_CAP_KRW", d.min_market_cap),
         min_turnover=settings.get_float("KR_MIN_TURNOVER_KRW", d.min_turnover),
-        min_price=settings.get_float("KR_MIN_PRICE", d.min_price),
-        max_price=settings.get_float("KR_MAX_PRICE", d.max_price),
     )
 
 

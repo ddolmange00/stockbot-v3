@@ -45,12 +45,17 @@ def test_excludes_low_turnover():
     assert filter_universe(bars) == {}
 
 
-def test_excludes_penny_and_expensive():
-    bars = {
-        "PENNY": _bar("PENNY", 100.0, 10_000_000, _BIG_MCAP),
-        "EXPENSIVE": _bar("EXPENSIVE", 600_000.0, 1_000_000, _BIG_MCAP),
-    }
-    assert filter_universe(bars) == {}
+def test_price_filter_removed_keeps_expensive_liquid_largecap():
+    # 가격필터 폐지(owner 2026-07-14): 고가 우량주(60만원·유동·대형)는 이제 통과 —
+    # 종전 max 50만 상한이 삼성바이오로직스 등을 배제하던 문제 해소. 쓰레기는 시총/거래대금이 거른다.
+    expensive = _bar("EXPENSIVE", 600_000.0, 1_000_000, _BIG_MCAP)  # turnover 6000억·mcap 2000억
+    assert set(filter_universe({"EXPENSIVE": expensive})) == {"EXPENSIVE"}
+    # 저가주라도 유동·시총 충족이면 통과(가격은 더 이상 게이트 아님).
+    cheap_liquid = _bar("CHEAP", 300.0, 100_000_000, _BIG_MCAP)  # turnover 300억·mcap 2000억
+    assert set(filter_universe({"CHEAP": cheap_liquid})) == {"CHEAP"}
+    # 단 저가+저유동(penny)은 거래대금 미달로 제외(가격이 아니라 유동성 기준).
+    penny_illiq = _bar("PENNY", 100.0, 10_000_000, _BIG_MCAP)  # turnover 10억 < 50억
+    assert filter_universe({"PENNY": penny_illiq}) == {}
 
 
 def test_mixed_keeps_only_eligible():
