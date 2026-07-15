@@ -2182,6 +2182,8 @@ class ShadowBook:
             else None
         )
         try:
+            from trade.strategy.strategy_spec import entry_style_label
+
             pos = Position(
                 run_id=self._run_id,
                 symbol=sym,
@@ -2198,6 +2200,7 @@ class ShadowBook:
                 structure_lo=float(_struct_lo) if isinstance(_struct_lo, (int, float)) else None,
                 atr_at_entry=_atr_at_entry,  # M-2: Chandelier 트레일 앵커(진입 동결·None=미평가)
                 target_at_entry=_target_at_entry,  # T-2: target-앵커 TP1 구조 목표가(진입 동결·None=r_multiple 폴백)
+                style_at_entry=entry_style_label(_strat.strategy_id),  # #20
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
             log.warning("shadow_entry_build_skip", extra={"symbol": sym, "error": repr(exc)})
@@ -2273,6 +2276,7 @@ class ShadowBook:
             "atr_at_entry": pos.atr_at_entry,  # M-2: 진입 시점 ATR 동결값(D7 왕복 보존·구 파일=None 폴백)
             "risk_cut_done": pos.risk_cut_done,  # M-9: 부분 손절 1회 한정 플래그(D7 왕복 보존·구 파일=False 폴백)
             "target_at_entry": pos.target_at_entry,  # T-2: 진입 시점 구조 목표가(D7 왕복 보존·구 파일=None 폴백)
+            "style_at_entry": pos.style_at_entry,  # #20: DAY/SWING(승격 상태 보존)
         }
 
     @staticmethod
@@ -2307,6 +2311,9 @@ class ShadowBook:
             # T-2 target-앵커 TP1 구조 목표가(구 파일 = 키 부재 → None 폴백 = graceful·r_multiple 폴백).
             target_at_entry=(
                 float(d["target_at_entry"]) if d.get("target_at_entry") is not None else None
+            ),
+            style_at_entry=(
+                str(d["style_at_entry"]) if d.get("style_at_entry") is not None else None
             ),
         )
 
@@ -2677,6 +2684,28 @@ class ShadowBook:
             self._persist()
             return
 
+        # 0b) #20 스타일 승격: style_at_entry → SWING (EOD 면제). qty 무변.
+        if result.action is PositionAction.PROMOTE_TO_SWING:
+            new_style = result.new_style or "SWING"
+            sp.position = replace(
+                pos,
+                current_stop=result.new_stop_loss,
+                high_water_price=result.new_high_water,
+                state=result.new_state,
+                style_at_entry=new_style,
+            )
+            log.info(
+                "shadow_promote_to_swing",
+                extra={
+                    "symbol": symbol,
+                    "from_style": pos.style_at_entry,
+                    "to_style": new_style,
+                    "strategy_id": pos.strategy_id,
+                },
+            )
+            self._persist()
+            return
+
         # 1) STOP_MOVED: stop 이 실제로 올라간 경우(raise-only·new>prev). TRAIL/TIGHTEN_SL 이산/연속 상향 +
         #    PARTIAL_EXIT(TP1) breakeven 상향 포착. HOLD(new==prev)·stop_hit(상향 아님)은 자연 제외(sink 동형).
         if result.new_stop_loss > pos.current_stop:
@@ -2834,7 +2863,10 @@ class ShadowBook:
                 sp = self.positions.get(key)
                 if sp is None:
                     continue
-                if not eod_flatten_enabled(sp.position.strategy_id):  # R4-a-1: L1 위임(byte-identical)
+                if not eod_flatten_enabled(
+                    sp.position.strategy_id,
+                    style_at_entry=sp.position.style_at_entry,  # #20 승격 → EOD 면제
+                ):
                     continue
                 snap = snapshots.get(sym)
                 if snap is None or not snap.has_finite_price():
@@ -2926,7 +2958,10 @@ class ShadowBook:
                 if sp is None:
                     continue
                 # eod_flatten(단타)는 consider_eod 가 15:19 에 정리 — 여기선 명시 제외(스윙만·이중처리 방지).
-                if eod_flatten_enabled(sp.position.strategy_id):
+                if eod_flatten_enabled(
+                    sp.position.strategy_id,
+                    style_at_entry=sp.position.style_at_entry,  # #20
+                ):
                     continue
                 close_px = _close_price(sym, sp.last_seen_price)
                 decision = decide_support_lost(

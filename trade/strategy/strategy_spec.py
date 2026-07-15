@@ -326,13 +326,41 @@ def resolve_strategy_id(strategy_id: str) -> StrategySpec | None:
     return _BY_ID.get(strategy_id)
 
 
-def eod_flatten_enabled(strategy_id: str | None) -> bool:
-    """R4-a-1(불변식 ②): 이 전략이 장마감 강제청산(단타 EOD) 대상인가 = L1 결정 정책.
+def entry_style_label(strategy_id: str | None) -> str | None:
+    """#20: 진입 시 Position.style_at_entry 스탬프용 라벨.
+
+    strategy.eod_flatten=True → ``"DAY"`` (단타 EOD 대상).
+    eod_flatten=False → ``"SWING"``.
+    strategy_id None/미등록 → None (승격 게이트 fail-closed·eod 는 strategy 정책).
+    """
+    if strategy_id is None:
+        return None
+    spec = _BY_ID.get(strategy_id)
+    if spec is None:
+        return None
+    return "DAY" if spec.eod_flatten else "SWING"
+
+
+def eod_flatten_enabled(
+    strategy_id: str | None,
+    *,
+    style_at_entry: str | None = None,
+) -> bool:
+    """R4-a-1(불변식 ②): 이 포지션/전략이 장마감 강제청산(단타 EOD) 대상인가 = L1 결정 정책.
 
     실행 계층(order_loop·shadow)이 StrategySpec.eod_flatten 필드를 직접 해석하던 것을 이 함수 호출로
-    치환한다 — 전략 정책을 아는 곳은 L1 단 하나(전략은 주문을 모르고 실행은 전략을 모른다). semantics 는
-    기존과 완전 동일: strategy_id None(구 포지션·비전략 leg) 또는 미등록 = False(글로벌 오버나이트 기본).
+    치환한다 — 전략 정책을 아는 곳은 L1 단 하나(전략은 주문을 모르고 실행은 전략을 모른다).
+
+    #20 승격: ``style_at_entry=="SWING"`` 이면 전략이 단타여도 EOD **면제**(수익 단타→스윙 전환).
+    ``style_at_entry=="DAY"|"INTRADAY"`` 이면 단타 EOD 강제(전략 미등록이어도 DAY 스탬프 존중).
+    style 미상(None) → 기존: strategy_id 로만 판정(구 포지션 byte-compat).
+    strategy_id None 또는 미등록 + style None = False(글로벌 오버나이트 기본).
     """
+    st = (style_at_entry or "").strip().upper()
+    if st == "SWING":
+        return False
+    if st in ("DAY", "INTRADAY"):
+        return True
     if strategy_id is None:
         return False
     spec = _BY_ID.get(strategy_id)

@@ -1,0 +1,84 @@
+"""#20 caller 소비: entry style 스탬프 + PROMOTE 시 EOD 면제."""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+
+from trade.entry.assembly.position_factory import build_position
+from trade.manage.models import (
+    ManageContext,
+    ManageParams,
+    Position,
+    PositionAction,
+    PositionState,
+)
+from trade.manage.position_manager import PositionManager
+from trade.strategy.strategy_spec import entry_style_label, eod_flatten_enabled
+
+from tests.unit.test_loop_helpers import _decision, _fill
+
+_NOW = datetime(2026, 7, 15, 6, 20, 0, tzinfo=UTC)
+
+
+def test_entry_style_label_day_vs_swing():
+    assert entry_style_label("S01_orb") == "DAY"
+    assert entry_style_label("S04_swing_breakout") == "SWING"
+    assert entry_style_label(None) is None
+    assert entry_style_label("no_such") is None
+
+
+def test_eod_flatten_respects_style_override():
+    # 단타 전략이어도 SWING 승격 후 EOD 면제
+    assert eod_flatten_enabled("S01_orb") is True
+    assert eod_flatten_enabled("S01_orb", style_at_entry="SWING") is False
+    assert eod_flatten_enabled("S01_orb", style_at_entry="DAY") is True
+    # 스윙 전략
+    assert eod_flatten_enabled("S04_swing_breakout") is False
+    assert eod_flatten_enabled("S04_swing_breakout", style_at_entry="DAY") is True
+
+
+def test_build_position_stamps_style_at_entry():
+    res = build_position(_fill(), _decision(strategy_id="S01_orb"))
+    assert res.position is not None
+    assert res.position.style_at_entry == "DAY"
+    res2 = build_position(_fill(), _decision(strategy_id="S04_swing_breakout"))
+    assert res2.position is not None
+    assert res2.position.style_at_entry == "SWING"
+
+
+def test_manage_promote_then_eod_skipped():
+    pos = Position(
+        run_id="t", symbol="005930", entry_price=100.0, initial_stop=90.0,
+        per_share_risk=10.0, qty_initial=100, qty_open=100,
+        current_stop=100.0, high_water_price=115.0, state=PositionState.INITIAL_RISK,
+        strategy_id="S01_orb", style_at_entry="DAY", structure_lo=95.0,
+    )
+    pm = PositionManager(ManageParams(
+        winner_conviction_modulated=True,
+        pyramid_conviction_gated=False,
+        pyramid_max_adds=0,
+        structure_lo_raise_enabled=False,
+        reverse_signal_enabled=False,
+        dynamic_tp_enabled=False,
+        promote_to_swing_enabled=True,
+        promote_min_mfe_r=1.0,
+        giveback_frac=0.9,
+        arm_r=0.35,
+    ))
+    ctx = ManageContext(
+        last_price=105.0, data_ok=True, bars_held=2,
+        rvol=3.0, rsi=75.0, vwap=102.0, day_high=116.0, day_low=100.0,
+    )
+    res = pm.manage(pos, ctx)
+    assert res.action is PositionAction.PROMOTE_TO_SWING
+    promoted = replace(pos, style_at_entry=res.new_style or "SWING")
+    assert eod_flatten_enabled(
+        promoted.strategy_id, style_at_entry=promoted.style_at_entry,
+    ) is False
+    # 승격 전은 EOD 대상
+    assert eod_flatten_enabled(pos.strategy_id, style_at_entry=pos.style_at_entry) is True
+
+
+def test_eod_flatten_none_style_falls_back_to_strategy():
+    assert eod_flatten_enabled("S01_orb", style_at_entry=None) is True
+    assert eod_flatten_enabled("S04_swing_breakout", style_at_entry=None) is False

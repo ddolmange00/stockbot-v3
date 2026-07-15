@@ -631,6 +631,8 @@ def _recover_position_from_intent(
     if not math.isfinite(fill_price) or fill_price <= 0 or qty <= 0 or stop >= fill_price:
         return None
     try:
+        from trade.strategy.strategy_spec import entry_style_label
+
         return Position(
             run_id=intent.run_id,
             symbol=intent.symbol,
@@ -644,6 +646,7 @@ def _recover_position_from_intent(
             state=PositionState.INITIAL_RISK,
             strategy_id=intent.strategy_id,  # P4: 재입양 포지션도 전략별 manage 유지(S2-2)
             structure_lo=intent.structure_lo,  # S0D-D1: 선제 손절 레벨 보존(crash-window rebuild)
+            style_at_entry=entry_style_label(intent.strategy_id),  # #20
         )
     except PositionError:
         return None
@@ -1632,6 +1635,28 @@ def _manage_position(
             )
         return eval_row, None
 
+    # #20 스타일 승격: style_at_entry → SWING (EOD 면제). qty/stop 은 결과 필드 적용.
+    if result.action is PositionAction.PROMOTE_TO_SWING:
+        new_style = result.new_style or "SWING"
+        managed[_position_key(position)] = replace(
+            position,
+            current_stop=result.new_stop_loss,
+            qty_open=result.new_qty_open,
+            high_water_price=result.new_high_water,
+            state=result.new_state,
+            style_at_entry=new_style,
+        )
+        log.info(
+            "promote_to_swing",
+            extra={
+                "symbol": position.symbol,
+                "from_style": position.style_at_entry,
+                "to_style": new_style,
+                "strategy_id": position.strategy_id,
+            },
+        )
+        return eval_row, None
+
     # HOLD / TRAIL / TIGHTEN_SL — apply the synthetic-stop update in place (raise-only safe;
     # new_qty_open == qty_open for a non-exit so no inventory change). Construction re-validates.
     managed[_position_key(position)] = replace(
@@ -2002,6 +2027,9 @@ def _grow_position(
                 strategy_id=position.strategy_id,  # P1: grow 는 전략 라벨 보존
                 atr_at_entry=position.atr_at_entry,  # M-2: 진입 시점 ATR 동결값 보존(grow 재계산 금지)
                 target_at_entry=position.target_at_entry,  # T-2: 구조 목표가 보존(live=None → byte-불변)
+                style_at_entry=position.style_at_entry,  # #20: 승격 상태 보존
+                structure_lo=position.structure_lo,
+                low_water_price=position.low_water_price,
             )
             return grown, f"vwap_grow cum={cum} entry={avg}"
         except PositionError:
@@ -4188,7 +4216,7 @@ def _tick_protect(
         # dedup 규약(SELL 중복 금지·BUY 성장 중 SELL 금지). 조건 미달이면 정상 manage/stale 경로로.
         # R4-a-1: eod_flatten 판정은 L1 함수 위임(불변식 ②·byte-identical — spec 필드 직접 접근 제거).
         if _eod_due and priced and not has_ws and not has_wb and eod_flatten_enabled(
-            position.strategy_id
+            position.strategy_id, style_at_entry=position.style_at_entry,
         ):
             ledger.last_price[symbol] = snap.price  # priced 이므로 갱신(stale 카운터 리셋 동형)
             ledger.staleness[symbol] = 0

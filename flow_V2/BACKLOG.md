@@ -33,7 +33,7 @@
 
 | 항목 | 조건 | 상세 |
 |---|---|---|
-| I6 / M3–M4 manage 동적 | 🟡 **P-DYN-1·M-U6/7·#6·#16/17·#20 ✅** · 승격 caller 소비 잔여 | [manage/plan.md](manage/plan.md) · PLAN §5 |
+| I6 / M3–M4 manage 동적 | 🟡 **P-DYN-1·M-U6/7·#6·#16/17·#20+caller ✅** · 잔여 #8/점화 | [manage/plan.md](manage/plan.md) · PLAN §5 |
 | 라이브 점화 | safety + Grok 실소환 | PLAN §6 |
 
 ## 잔여 위험

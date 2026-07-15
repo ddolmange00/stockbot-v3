@@ -92,6 +92,9 @@ def build_position(fill: PaperFill, decision: EntryDecision) -> PositionBuildRes
     # W1: R is the distance from the ACTUAL fill to the stop, not the pre-fill decision.per_share_risk.
     per_share_risk = fill_price - stop
 
+    # #20: 진입 스타일 스탬프(eod / 승격 게이트). strategy → DAY|SWING.
+    from trade.strategy.strategy_spec import entry_style_label
+
     try:
         position = Position(
             run_id=fill.run_id,
@@ -108,6 +111,7 @@ def build_position(fill: PaperFill, decision: EntryDecision) -> PositionBuildRes
             structure_lo=decision.structure_lo,  # S0D-D1: 선제 손절 기준 레벨(진입 동결)
             atr_at_entry=decision.atr_at_entry,  # M-2(alpha C2): Chandelier 트레일 앵커(shadow-live 파리티·finite>0/None)
             target_at_entry=decision.target_at_entry,  # T-2(alpha C2): target-앵커 TP1 구조 목표가(파리티)
+            style_at_entry=entry_style_label(decision.strategy_id),
         )
     except PositionError as exc:  # R-1: never let the construction guard crash the loop
         return _reject(PositionBuildReject.CONSTRUCTION_ERROR, str(exc))
