@@ -16,7 +16,7 @@
 | **M-harness** | real-path vs enter-at-open expectancy comparator | ✅ 도구 (`174e698`) — lift +0.37R=**universe-bad 반증**(단 confound 지배·quant 정직화). 표본 유의성=평일 |
 | **C1c** | RETEST 2-phase (돌파 관측→리테스트 래치) | 🟡 설계+foundation: 설계(`a51b7a4`)·판정 C1c-1a(`c4045bc`)·상태기계 C1c-1b-i(`aa0e053`·live-inert). **다음=C1c-1b-ii observe_loop 배선(flag-off)** → [design_C1 §C1c](entry/design_C1.md) |
 | **ST** | 스캔전략→ScenarioTemplate(1·2·3/SL/TP 차등) | ✅ ST1~6 코드 배선 완료 · 설계 [`strategy/plan_scenario_templates.md`](strategy/plan_scenario_templates.md) · **다음=커밋·평일 shadow 관측** |
-| **EB** | 시나리오 우선 진입: 무효화·EntryBand·WAIT/FORCE·stop-width 하드 제거 | ✅ EB-0…6 완료 · 설계 [`strategy/plan_entry_band_invalidation.md`](strategy/plan_entry_band_invalidation.md) · 점화=owner |
+| **EB** | 시나리오 우선 진입: 무효화·EntryBand·WAIT/FORCE·stop-width 하드 제거 | ✅ EB-0…6 + ladder fire-after-risk residual · 설계 [`strategy/plan_entry_band_invalidation.md`](strategy/plan_entry_band_invalidation.md) · 점화=owner |
 | **S3·E1** | premarket_low(평일 게이트)·YES/NO 표(entry_decider 분기표 consolidated=soft) | 게이트/soft |
 
 ## 평일 게이트 잔여 (PLAN §7)

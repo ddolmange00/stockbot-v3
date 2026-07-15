@@ -2867,6 +2867,8 @@ def _submit_ladder_leg1(
     raw_rvol: float,
     alert: Callable[[str], None] | None = None,
     open_setup_keys: frozenset[str] = frozenset(),
+    fire_gate: Callable[[str, str | None, str], bool] | None = None,
+    fire_playbook: str | None = None,
 ) -> EntrySubmissionRow:
     """사다리 leg1 = 기존 resting LIMIT 진입 경로 재사용(단일 심볼 단일 working 주문). RiskEngine 게이트
     (kill/daily/DD/gross/heat/stop_width/min_rr — shadow ``_finalize_ladder_plan`` 게이트 동형)를 leg1 제안
@@ -2877,7 +2879,11 @@ def _submit_ladder_leg1(
     ⚠️ decider 재사용 불가(retest leg1 의 watcher trigger 는 QUEUE 라 decider 가 ENTER_LIMIT_PULLBACK 을
     내지 않음) → EntryDecision 을 직접 조립(action=ENTER_LIMIT_PULLBACK·limit=leg1 계획가·stop=plan_stop).
     RiskEngine 게이트는 그대로 재사용(단일 진입과 동일 hard-block 집행). 동시 복수 브로커 지정가 금지 제약
-    준수(leg1 만 broker resting·leg2 는 루프-관리 합성 트리거)."""
+    준수(leg1 만 broker resting·leg2 는 루프-관리 합성 트리거).
+
+    EB residual (Grok 2026-07-15): ``fire_gate`` 는 **risk 통과 후** 호출(단일 BUY 경로 3537 동형).
+    risk 전 fire 는 ENTERED orphan(포지션 0)을 남김 — fire-after-risk 정렬.
+    """
     symbol = candidate.symbol
     sizing = build.leg1_sizing
     risk = rt.risk_engine.evaluate(
@@ -2913,9 +2919,16 @@ def _submit_ladder_leg1(
     )
     if not risk.allowed:
         # RiskEngine hard-block(kill/daily/DD/gross/heat/stop_width/min_rr) → 사다리 미생성·arm 안 함.
+        # fire_gate 미호출 = ENTERED orphan 0 (risk 거절에 원장 마커 없음).
         return EntrySubmissionRow(
             symbol=symbol, submitted=False, action="no_submit",
             reason=f"ladder_risk_block:{risk.hard_block}" if risk.hard_block else "ladder_risk_block",
+        )
+    # S5-4 entry ledger: risk 통과 후 fire-after-save (단일 진입 경로 3537 동형).
+    if fire_gate is not None and not fire_gate(symbol, fire_playbook, LEG1):
+        return EntrySubmissionRow(
+            symbol=symbol, submitted=False, action="no_submit",
+            reason="scenario_refire_blocked",
         )
     rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
     # leg1 EntryDecision 직접 조립(decider 우회 — QUEUE trigger 라 decider 미적용). ENTER_LIMIT_PULLBACK ·
@@ -3234,15 +3247,8 @@ def _evaluate_and_submit_entry(
                 cumulative_drawdown_pct=cumulative_drawdown_pct,
             )
             if build is not None:
-                # S5-4 entry ledger (fire-after-save): commit the queue fire marker BEFORE the
-                # order. newly_fired=False → skip (re-fire block / 원장 오류). None/unmapped → True
-                # (기존 거동·결정불변). Applied here so the ladder leg1 order is gated identically to
-                # the single BUY below (both fire LEG1).
-                if fire_gate is not None and not fire_gate(symbol, _primary_route, LEG1):
-                    return eval_row, EntrySubmissionRow(
-                        symbol=symbol, submitted=False, action="no_submit",
-                        reason="scenario_refire_blocked",
-                    )
+                # S5-4 fire-after-risk: fire_gate 는 _submit_ladder_leg1 내부 risk 통과 후 호출
+                # (단일 BUY 3537 동형). risk 전 fire → ENTERED orphan 금지(Grok HIGH residual).
                 sub = _submit_ladder_leg1(
                     runtime, rt, candidate, build, snapshot,
                     open_symbols=open_symbols, ledger=ledger, account_equity=account_equity,
@@ -3252,6 +3258,8 @@ def _evaluate_and_submit_entry(
                     gross_exposure_krw=gross_exposure_krw, open_risk_krw=open_risk_krw,
                     equity_source_stale=equity_source_stale, raw_rvol=raw_rvol, alert=alert,
                     open_setup_keys=open_setup_keys,  # 공존 B: (symbol, strategy) dedup 축
+                    fire_gate=fire_gate,
+                    fire_playbook=_primary_route,
                 )
                 return eval_row, sub
             if breakout_retest_queue:

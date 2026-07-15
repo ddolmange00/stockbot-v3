@@ -453,4 +453,5 @@ shadow/live 체결 로그:
 | 뭐 추가? | EntryBand · WaitBetter · Band 상태기계 · plan_risk_from_bands · inv evaluator |
 | 외부 조사? | 1R·anti-martingale·limit miss-trade·ORB/VWAP retest·구조 무효 → §5 지표 카탈로그 |
 
-**다음 액션:** 평일 shadow 표본 + owner 라이브 점화 결정. ladder fire-before-risk residual 은 운영 가드(boot void)·후속 슬라이스.
+**다음 액션:** 평일 shadow 표본 + owner 라이브 점화 결정.  
+**잔여 해소:** ladder fire-after-risk 정렬 완료(Grok HIGH residual · risk 통과 후 fire 마커).
