@@ -1,11 +1,11 @@
-"""C1c-1b-ii: observe ScenarioQueueReloader.advance → advance_retest 배선.
+"""C1c: ScenarioQueueReloader.advance → advance_retest (매매 루프 기본 ON).
 
 계약:
-- retest_latch_enabled=False (default) → RETEST_ARMED 도달 불가(byte-compat / live-inert proxy)
-- enabled=True + swing BREAKOUT + close 돌파 → WATCH→RETEST_ARMED
+- default ON: swing BREAKOUT + close 돌파 → WATCH|APPROACH→RETEST_ARMED
 - 이어서 day_low 터치·close 홀드 → RETEST_ARMED→TRIGGERED
+- opt-out False → 래치 미도달
 - DAY/비돌파 archetype 은 게이트 아웃
-- order_loop 미배선 = 본 모듈 기본 False 만으로 live 미생산
+- observe·order 동일 기본(EntryBand 동형)
 """
 from __future__ import annotations
 
@@ -67,11 +67,8 @@ def _ledger(tmp_path: Path, rec: ScenarioRecord) -> tuple[ScenarioQueueReloader,
     return ScenarioQueueReloader(settings, store=store), store
 
 
-def test_retest_latch_off_is_inert(tmp_path: Path):
-    """default OFF = 종가 돌파해도 RETEST_ARMED 미도달(advance_retest 미호출).
-
-    advance_all 은 zone 근접 시 APPROACH 라벨만 할 수 있음 — 래치 전용 상태는 아님.
-    """
+def test_retest_latch_opt_out_is_inert(tmp_path: Path):
+    """명시 False = opt-out 시에만 래치 미도달(default ON 과 대비)."""
     ledger, store = _ledger(tmp_path, _breakout_swing())
     ledger.advance(
         lambda _s: 202.0,
@@ -84,15 +81,14 @@ def test_retest_latch_off_is_inert(tmp_path: Path):
     assert st is not ScenarioState.RETEST_ARMED
 
 
-def test_retest_latch_on_arms_then_triggers(tmp_path: Path):
-    """enable: close 돌파→RETEST_ARMED → day_low 터치·홀드→TRIGGERED."""
+def test_retest_latch_default_on_arms_then_triggers(tmp_path: Path):
+    """default ON: close 돌파→RETEST_ARMED → day_low 터치·홀드→TRIGGERED (flag 인자 불필요)."""
     ledger, store = _ledger(tmp_path, _breakout_swing())
 
-    # pass1: break (close=202 > 200*1.005)
+    # pass1: break (close=202 > 200*1.005) — retest_latch_enabled 미전달=default True
     ledger.advance(
         lambda _s: 202.0,
         now=_NOW,
-        retest_latch_enabled=True,
         retest_buffer_pct=_BUF,
         retest_tol_pct=_TOL,
         wait_ctx_fn=lambda _s: SimpleNamespace(day_low=201.0, mark=202.0),
@@ -103,7 +99,6 @@ def test_retest_latch_on_arms_then_triggers(tmp_path: Path):
     ledger.advance(
         lambda _s: 201.0,
         now=_NOW + timedelta(seconds=1),
-        retest_latch_enabled=True,
         retest_buffer_pct=_BUF,
         retest_tol_pct=_TOL,
         wait_ctx_fn=lambda _s: SimpleNamespace(day_low=200.5, mark=201.0),
@@ -117,20 +112,18 @@ def test_retest_latch_ignores_day_breakout(tmp_path: Path):
     ledger.advance(
         lambda _s: 300.0,
         now=_NOW,
-        retest_latch_enabled=True,
         wait_ctx_fn=lambda _s: SimpleNamespace(day_low=90.0, mark=300.0),
     )
     assert store.active_records()[0].state is ScenarioState.WATCH
 
 
 def test_retest_latch_independent_of_band_advance_off(tmp_path: Path):
-    """band_advance OFF 이어도 retest flag ON 이면 래치 동작(early-return 전 배선)."""
+    """band_advance OFF 이어도 기본 retest 래치 동작(early-return 전 배선)."""
     ledger, store = _ledger(tmp_path, _breakout_swing())
     ledger.advance(
         lambda _s: 202.0,
         now=_NOW,
         band_advance_enabled=False,
-        retest_latch_enabled=True,
         retest_buffer_pct=_BUF,
         retest_tol_pct=_TOL,
         wait_ctx_fn=lambda _s: SimpleNamespace(day_low=201.0, mark=202.0),

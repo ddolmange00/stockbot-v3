@@ -5633,6 +5633,10 @@ def order_tick(
     # EB-6: EntryBand advance 파리티(observe 와 동일 플래그). False=구 거동(advance_all 만).
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
+    # C1c: 리테스트 래치(observe 와 SAME·기본 ON). False=opt-out only.
+    retest_latch_enabled: bool = True,
+    retest_buffer_pct: float = 0.5,
+    retest_tol_pct: float = 0.5,
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -5760,7 +5764,11 @@ def order_tick(
             now=effective_now,
             band_advance_enabled=band_advance_enabled,
             band_wait_enabled=band_wait_enabled,
-            wait_ctx_fn=_wait_ctx if band_wait_enabled else None,
+            # wait_ctx: wait 피처 + C1c retest(day_low) + preentry 당일 구조 — 항상 주입.
+            wait_ctx_fn=_wait_ctx,
+            retest_latch_enabled=retest_latch_enabled,
+            retest_buffer_pct=retest_buffer_pct,
+            retest_tol_pct=retest_tol_pct,
         )
         for _fr in fill_rows:
             if _fr.built and not _fr.grown:  # 새 포지션 성립 → 시나리오 관리층 인계
@@ -5969,6 +5977,9 @@ def run_order_loop(
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(order_tick 로 전달·None=미배선)
     band_advance_enabled: bool = False,  # EB-6 EntryBand advance 파리티
     band_wait_enabled: bool = True,
+    retest_latch_enabled: bool = True,
+    retest_buffer_pct: float = 0.5,
+    retest_tol_pct: float = 0.5,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -6211,6 +6222,9 @@ def run_order_loop(
                 entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff·None=미배선)
                 band_advance_enabled=band_advance_enabled,
                 band_wait_enabled=band_wait_enabled,
+                retest_latch_enabled=retest_latch_enabled,
+                retest_buffer_pct=retest_buffer_pct,
+                retest_tol_pct=retest_tol_pct,
             )
         )
         # R2-a AUTO-KILL ON BREACH (F1 무인 방어 공백 폐쇄): a daily-loss OR cumulative-drawdown breach
@@ -6411,6 +6425,9 @@ def run_supervised_order_loop(
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(run_order_loop 로 전달·None=미배선)
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
+    retest_latch_enabled: bool = True,
+    retest_buffer_pct: float = 0.5,
+    retest_tol_pct: float = 0.5,
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
@@ -6501,6 +6518,9 @@ def run_supervised_order_loop(
                 entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff)
                 band_advance_enabled=band_advance_enabled,
                 band_wait_enabled=band_wait_enabled,
+                retest_latch_enabled=retest_latch_enabled,
+                retest_buffer_pct=retest_buffer_pct,
+                retest_tol_pct=retest_tol_pct,
             )
         except OrderGateError as exc:
             log.critical("order_gate_closed", extra={"reason": str(exc)})
@@ -6963,6 +6983,10 @@ def main(argv: list[str] | None = None) -> None:
         # EB-6/7: EntryBand advance 파리티(observe 와 SAME). WAIT 기본 ON(별도 env 없음·prior-first).
         band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
         band_wait_enabled=True,
+        # C1c: 리테스트 래치 = 매매 루프 기본(observe 와 SAME·default ON·opt-out only).
+        retest_latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", True),
+        retest_buffer_pct=settings.get_float("RETEST_BREAK_BUF_PCT", 0.5),
+        retest_tol_pct=settings.get_float("RETEST_TOL_PCT", 0.5),
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
         notify_transition=_notify_transition,

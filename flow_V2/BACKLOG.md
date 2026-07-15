@@ -15,7 +15,7 @@
 | **S4** | 시나리오 skip 사유 관측 | ✅ (기존) |
 | **S5** | 라벨/기하 분열 해소 | ✅ (기존) |
 | **M-harness** | real-path vs enter-at-open expectancy comparator | ✅ 도구 (`174e698`) — lift +0.37R=**universe-bad 반증**(단 confound 지배·quant 정직화). 표본 유의성=평일 |
-| **C1c** | RETEST 2-phase (돌파 관측→리테스트 래치) | 🟢 offline foundation 완: 1a·1b-i·**1b-ii observe 배선**(flag default OFF·`RETEST_LATCH_ENABLED`). **다음=flag-on shadow·C1c-2 edge·C1c-3 live(Grok)** → [design_C1 §C1c](entry/design_C1.md) |
+| **C1c** | RETEST 2-phase (돌파 관측→리테스트 래치) | ✅ **매매 루프 기본 ON**(1a·1b-i·1b-ii observe+order 파리티·opt-out only). 잔여=표본 관측(C1c-2) → [design_C1 §C1c](entry/design_C1.md) |
 | **P-RS** | 보유 중 재시나리오(재진입 0) 이중축 | ✅ P-RS-1~3: 당일/일봉 축 · ORB/분봉 · **패턴→strategy 재매핑** · **pre-entry 큐 재작성/ABORT**. SSOT [`manage/plan_rescenario_pattern.md`](manage/plan_rescenario_pattern.md) |
 | **ST** | 스캔전략→ScenarioTemplate(1·2·3/SL/TP 차등) | ✅ ST1~6 코드 배선 완료 · 설계 [`strategy/plan_scenario_templates.md`](strategy/plan_scenario_templates.md) · **다음=커밋·평일 shadow 관측** |
 | **EB** | 시나리오 우선 진입: 무효화·EntryBand·WAIT/FORCE·stop-width 하드 제거 | ✅ EB-0…7 완료 · WAIT **기본 ON**(별도 env 없음) · 설계 [`strategy/plan_entry_band_invalidation.md`](strategy/plan_entry_band_invalidation.md) |
@@ -27,7 +27,7 @@
 |---|---|---|
 | B2 | LIMIT_UP·DAY_SCALP 장중 완성 | A |
 | B3-집행 | 종가배팅 집행 배선 | E |
-| C1c-2/3 | RETEST flag-on shadow·edge 측정·live 배선 | E/L (Grok·평일) |
+| C1c-2 | RETEST 발화 표본·edge 관측(배선 완료) | 평일 가동 |
 
 > (C1-3축 = S5 로 해소·2026-07-14. C1c 진행은 위 진행표.)
 

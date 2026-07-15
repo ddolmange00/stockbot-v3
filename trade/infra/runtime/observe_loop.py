@@ -763,7 +763,7 @@ def observe_once(
     entry_ledger: ScenarioQueueReloader | None = None,
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
-    retest_latch_enabled: bool = False,
+    retest_latch_enabled: bool = True,
     retest_buffer_pct: float = 0.5,
     retest_tol_pct: float = 0.5,
 ) -> ObserveReport:
@@ -1788,7 +1788,7 @@ def run_observe_loop(
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(observe_once 로 전달·None=미배선)
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
-    retest_latch_enabled: bool = False,
+    retest_latch_enabled: bool = True,
     retest_buffer_pct: float = 0.5,
     retest_tol_pct: float = 0.5,
 ) -> list[ObserveReport]:
@@ -2222,20 +2222,20 @@ class ScenarioQueueReloader:
         band_advance_enabled: bool = False,
         band_wait_enabled: bool = True,
         wait_ctx_fn: Callable[[str], object | None] | None = None,
-        retest_latch_enabled: bool = False,
+        retest_latch_enabled: bool = True,
         retest_buffer_pct: float = 0.5,
         retest_tol_pct: float = 0.5,
         rvol_decay_k: float = 0.7,
         time_t0_sec: float = 30.0,
     ) -> None:
-        """S5-4 step1 + EB-6/7 band 파리티 + C1c 리테스트 래치(shadow-only flag).
+        """S5-4 step1 + EB-6/7 band 파리티 + C1c 리테스트 래치(시스템 기본 ON).
 
         ``advance_all``: WATCH/APPROACH TTL evict + APPROACH 라벨(발주 0·트리거 0).
         ``band_advance_enabled``: EB-2/4 ``advance_band`` — observe·order 동일 플래그.
         ``band_wait_enabled``: EB-3/7 WaitBetter 점수 경로.
         ``wait_ctx_fn(symbol)`` → ``WaitTickContext`` (rvol/atr/bid/ask/day_low). None 이면 피처 결측=0.
-        ``retest_latch_enabled``: C1c-1b-ii ``advance_retest`` (env ``RETEST_LATCH_ENABLED``, default OFF).
-          **observe 전용 의도** — order_loop 는 기본 False 유지(live-inert·발주 0). swing 돌파만.
+        ``retest_latch_enabled``: C1c ``advance_retest`` — **기본 True**(EntryBand 와 동일·매매 루프 기본 경로).
+          끄려면 env ``RETEST_LATCH_ENABLED=false`` 만(opt-out). swing 돌파만.
         corrupt/IO = fail-soft(로그·스킵).
         """
         try:
@@ -2820,9 +2820,8 @@ def main(argv: list[str] | None = None) -> None:
         # EB-6/7: EntryBand advance 파리티(order_loop 와 SAME). WAIT 는 기본 ON(별도 env 없음).
         band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
         band_wait_enabled=True,
-        # C1c-1b-ii: 리테스트 래치 — observe 전용 배선·default OFF(live order_loop 은 미전달=inert).
-        # shadow 관측 시 env RETEST_LATCH_ENABLED=true. buffer/tol prior=0.5(CLOSE_BREAK·invalidation 동축).
-        retest_latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", False),
+        # C1c: 리테스트 래치 = 매매 루프 기본 경로(EntryBand 동형·default ON). opt-out only.
+        retest_latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", True),
         retest_buffer_pct=settings.get_float("RETEST_BREAK_BUF_PCT", 0.5),
         retest_tol_pct=settings.get_float("RETEST_TOL_PCT", 0.5),
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(current 와 동일 store·side-map 단일 소스) — observe_once

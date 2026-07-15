@@ -793,10 +793,10 @@ class ScenarioQueueStore:
     ) -> list[ScenarioTransition]:
         """C1c 리테스트 래치 1-pass. ``bar_fn(symbol)`` → ``(close, low)`` 종가확정 근사(None=전진 없음).
 
-        swing 돌파 WATCH → (종가 돌파) RETEST_ARMED → (되돌림 홀드) TRIGGERED(발주 후보·발주 0). **shadow
-        전용 sweep 만 호출**(order_loop 미호출 = live 미생산 = RETEST_ARMED 도달 불가 = live byte-불변).
-        ``advance_all`` 과 별개 경로(bar 데이터 필요·scalar mark_fn 불가). 전이 리스트 반환(저널). 전이는
-        ``with_state`` 가 ``_require_transition`` 으로 합법성 강제(WATCH→RETEST_ARMED·RETEST_ARMED→TRIGGERED)."""
+        swing 돌파 (WATCH|APPROACH) → (종가 돌파) RETEST_ARMED → (되돌림 홀드) TRIGGERED(발주 후보).
+        observe·order 루프 기본 경로(``ScenarioQueueReloader.advance`` default ON). 발주 자체는
+        fire_gate/would_trigger 권위 — 이 메서드는 큐 상태만 전진. ``advance_all`` 과 별개(bar 필요).
+        전이 리스트 반환. ``with_state`` 가 합법성 강제."""
         transitions: list[ScenarioTransition] = []
         with self._guard():
             data = self._read()

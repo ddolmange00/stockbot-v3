@@ -84,7 +84,7 @@
 | do_not_chase 절대가 | **D** | E2 watcher demote | IMMEDIATE→QUEUE |
 | YES/WATCH/DISCARD 분기 | **P** | E1 soft 문서+부분 코드 | 의도적 DISCARD TTL |
 | activation (rvol/level 등) | **D** | activation_engine | unmet 사유 |
-| C1c 2-phase RETEST | **D/P** | 1a+1b-i+**1b-ii observe 배선** · default OFF · live=C1c-3 | `RETEST_LATCH_ENABLED=true` shadow |
+| C1c 2-phase RETEST | **D** | 1a+1b-i+1b-ii · **observe·order 기본 ON** · opt-out only | `scenario_retest_latch` 로그 |
 | risk hard block · sizer | **D** | RiskEngine · RiskSizer | BLOCK 사유 |
 
 **판정 요약 ③**: **동적 진입 골격 = D**. 표본으로 보정할 구간 = wait vs force 비율 · chase demote.

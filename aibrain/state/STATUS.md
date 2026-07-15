@@ -4,14 +4,11 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-15 (C1c-1b-ii + checklist PARTIAL 종결) — ★RETEST observe 배선 + ST/EB/불타기 정직 표기]**
-**owner 지시**: 점검표 D/P 잔여(matrix→Template·EntryBand/C1c enable) **지금 닫기**.
-**실측 갭**: ST1~6·EB WAIT/FORCE·chase demote·manage 불타기(pyramid) = 이미 D. 유일 offline 코드 갭 = C1c-1b-ii(observe `advance_retest` 미호출).
-**C1c-1b-ii 구현**: `ScenarioQueueReloader.advance` → flag-gated `advance_retest`(bar≈mark+day_low·M-8 근사)·env `RETEST_LATCH_ENABLED` default **OFF** · `RETEST_BREAK_BUF_PCT`/`RETEST_TOL_PCT` prior 0.5. **order_loop 미전달=live-inert**(발주 0). APPROACH→RETEST_ARMED 합법(advance_all zone 라벨 후 돌파 래치). +4 TDD·scenario_queue C1c suite green·ruff clean.
-**문서**: design_C1·BACKLOG·PLAN·SYSTEM_CHECKLIST 갱신(불타기=진입 후 manage D · C1c=D/P flag-on/C1c-2/3 잔여).
-**잔여 게이트**: flag-on shadow 관측 · C1c-2 edge · C1c-3 live = **Grok+owner**. 전역 pytest 일부 manage 테스트(arm_r 0.35 baseline 드리프트 등)는 **본 슬라이스 무관 pre-existing**.
-verdict=self-reviewed, no cross-model (order-path 발주 로직 미변경·live-inert).
-**다음**: 평일 shadow + `RETEST_LATCH_ENABLED=true` 관측 · 또는 owner 라이브/Grok 점화 결정.
+현재: **[2026-07-15 — ★C1c RETEST = 매매 루프 기본 ON (env true 강요 폐기)]**
+**owner 정정**: flag default OFF·"env에 true 넣어야 동작" 금지 — EntryBand 동형으로 **시스템 기본 경로**.
+**구현**: observe+order `advance` → `advance_retest` default **True** · `RETEST_LATCH_ENABLED` default True(opt-out only) · order_loop 파리티 배선 · wait_ctx 항상 주입(day_low). 발주 권위는 기존 fire_gate 불변(큐 상태만 전진).
+**검증**: C1c TDD default-ON · ruff. verdict=self-reviewed, no cross-model.
+**다음**: 평일 가동 표본(C1c-2) · 봇 켜면 래치 바로 동작(env 조작 불요).
 ─────────────────────────────────────────
 현재: **[2026-07-15 (loop·opus 세션8) — ★자율루프 재진입 · S1 F2②·M-harness·C1c foundation(1a/1b-i)]**
 (상세 git 이력 · 아래 세션7 블록 참고)

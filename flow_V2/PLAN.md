@@ -154,7 +154,7 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 
 | ID | 내용 | 게이트 |
 |---|---|---|
-| **C1c** | RETEST 2-phase 상태머신 | ✅ **offline foundation 완**(design_C1.md §C1c) — C1c-1a 판정·1b-i 상태기계·**1b-ii observe 배선**(env `RETEST_LATCH_ENABLED` default OFF·live-inert). 잔여: flag-on shadow·C1c-2 edge·**C1c-3 live(Grok)** |
+| **C1c** | RETEST 2-phase 상태머신 | ✅ **매매 루프 기본 경로**(design_C1.md §C1c) — 1a·1b-i·1b-ii observe+order 동일·`RETEST_LATCH_ENABLED` default **True**(opt-out only). 잔여=평일 표본 |
 | **B3-집행** | 종가배팅 15:20–15:30 집행 + overnight 분해 | 평일 probe |
 | **loose_entry** | 기본 OFF · shadow 검증 후 | env |
 
