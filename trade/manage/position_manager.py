@@ -81,6 +81,7 @@ from trade.manage.time_stop import (
     TimeStopParams,
     compute_time_stop,
 )
+from trade.manage.trail_defer import should_defer_trail_raise
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now_iso
 
@@ -345,19 +346,41 @@ class PositionManager:
                         last_price=price,
                     )
 
-        # 6. RUNNER: trail the stop up
+        # 6. RUNNER: trail the stop up (#8: ADD lean 이면 보류 가능 — danger zone 제외)
         elif position.state == PositionState.RUNNER:
             candidate = trail_stop(
                 position.current_stop, new_high, r, eff_trail_r,
                 atr_entry=position.atr_at_entry, chandelier_mult=eff_ch,
             )
             if candidate > position.current_stop:
-                return self._result(
-                    position, PositionAction.TRAIL, reason="trail_raise",
-                    exit_qty=0, exit_price=None, new_stop=candidate,
-                    new_qty=position.qty_open, new_high=new_high, new_state=PositionState.RUNNER,
+                if should_defer_trail_raise(
+                    lean=lean,
+                    candidate_stop=candidate,
+                    current_stop=position.current_stop,
                     last_price=price,
-                )
+                    per_share_risk=r,
+                    danger_r=p.trail_defer_danger_r,
+                    enabled=p.trail_defer_enabled,
+                ):
+                    # 보류: stop 유지 · TRAIL 미발화 · 하위 분기(pyramid/time_stop) 계속
+                    log.info(
+                        "trail_defer",
+                        extra={
+                            "symbol": position.symbol,
+                            "lean": lean.value,
+                            "candidate_stop": candidate,
+                            "current_stop": position.current_stop,
+                            "last_price": price,
+                        },
+                    )
+                else:
+                    return self._result(
+                        position, PositionAction.TRAIL, reason="trail_raise",
+                        exit_qty=0, exit_price=None, new_stop=candidate,
+                        new_qty=position.qty_open, new_high=new_high,
+                        new_state=PositionState.RUNNER,
+                        last_price=price,
+                    )
 
         # 6.5 M-4 피라미딩(불타기, add-to-winner) — AFTER trail(6), 최하위 HOLD/time-stop 직전. 신규 매수
         # 제안일 뿐(집행은 shadow lifecycle; live 는 no-op) — EXIT/submit 무접촉·순수 유지. 트리거 3조건

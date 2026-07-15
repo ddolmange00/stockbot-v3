@@ -105,6 +105,7 @@ def test_time_stop_dead_money_at_stall_bars():
         dynamic_tp_enabled=False,
         promote_to_swing_enabled=False,
         pyramid_conviction_gated=False,
+        rescenario_enabled=False,  # day_low 구조 재작성 격리(time_stop only)
     )
     flat = (100.0, 102.0, 99.0, 100.0)       # high 102 → MFE 0.2R < 0.5·스탑/TP 무접촉
     r = _run([flat] * 6, params=p)             # bar 0..5 → bar5 bars_held=5 == stall_bars

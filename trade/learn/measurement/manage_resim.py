@@ -215,6 +215,46 @@ def resim_campaign(
                 exit_reason, closed_by, pos = res.reason, "exit", None
                 continue
 
+            # P-RS / #20: RESCENARIO·PROMOTE 는 무체결이지만 structure/target/style/strategy 갱신.
+            # 미반영 시 매 틱 동일 RESCENARIO 재발화 → time_stop 등 하위 분기 가로챔.
+            if action is PositionAction.RESCENARIO:
+                pos = replace(
+                    pos,
+                    current_stop=res.new_stop_loss,
+                    high_water_price=res.new_high_water,
+                    state=res.new_state,
+                    target_at_entry=(
+                        res.new_target_at_entry
+                        if res.new_target_at_entry is not None
+                        else pos.target_at_entry
+                    ),
+                    structure_lo=(
+                        res.new_structure_lo
+                        if res.new_structure_lo is not None
+                        else pos.structure_lo
+                    ),
+                    strategy_id=(
+                        res.new_strategy_id
+                        if res.new_strategy_id is not None
+                        else pos.strategy_id
+                    ),
+                )
+                continue
+            if action is PositionAction.PROMOTE_TO_SWING:
+                pos = replace(
+                    pos,
+                    current_stop=res.new_stop_loss,
+                    high_water_price=res.new_high_water,
+                    state=res.new_state,
+                    style_at_entry=res.new_style or "SWING",
+                    strategy_id=(
+                        res.new_strategy_id
+                        if res.new_strategy_id is not None
+                        else pos.strategy_id
+                    ),
+                )
+                continue
+
             # HOLD / TRAIL: 무체결. high_water 래칫 + stop 상향(raise-only) + state 전이만 반영.
             pos = replace(
                 pos, current_stop=res.new_stop_loss, high_water_price=res.new_high_water,

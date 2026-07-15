@@ -383,7 +383,7 @@ CLI·10 TDD green·ruff clean). SSOT 재사용(이원화 0): look-ahead 게이�
 | 5 | thesis 무효화 | `close_confirm_break.py:62,79`(0.5%·15:20 고정) / `news_invalidation.py:41-51,89`(악재 화이트리스트) | STATIC | ✗ · close_confirm ⚠️**shadow-only(live 미배선)** / news ✅live+shadow |
 | 6 | 역신호 청산 | **MISSING**(grep reverse/counter/flip/mss 0건, scope=manage+runtime) | MISSING | 신설 필요 · ❌부재 |
 | 7 | 손절끌어올리기(트레일) | `stop_manager.py:31`·`position_manager.py:234`·`models.py:75,82`(trail_r=1.0·chandelier=3.0 max결합) | STATIC | ✗ · ✅live |
-| 8 | 트레일 조임/보류 | **MISSING**(`stop_manager.py:58-71` 항상 max=타이트만·defer 로직 0) | MISSING | 신설 필요 · ❌부재 |
+| 8 | 트레일 조임/보류 | `trail_defer.py` + RUNNER 배선(ADD lean 보류·danger 제외) | **DYNAMIC** | ✅#8 (2026-07-15) |
 | 9 | BE 이동 타이밍 | `position_manager.py:185-212`·`stop_manager.py:75`·`models.py:87`(arm_r=0.75 고정) | STATIC | ✗ · ✅live |
 | 10 | no-retreat(넓힘거부) | `stop_manager.py:21 raise_only`(max clamp — 전 스탑갱신 경유) | 🔒불변식(정적이 옳음) | red line · ✅상시강제 |
 | **11**★ | **불타기(pyramid add)** | `position_manager.py:298-340 _maybe_pyramid`(gate 310/314/319·`models.py:112-114`) | STATIC | ✗ **conviction 게이트無** — 순수 `price>high_water ∧ mfe_r≥1.0 ∧ count<3`(exit_forecast/sector_rs 참조 0) · ✅live shadow `_apply_pyramid_add:1953` |
@@ -413,7 +413,10 @@ CLI·10 TDD green·ruff clean). SSOT 재사용(이원화 0): look-ahead 게이�
 설계 [`plan_rescenario_pattern.md`](plan_rescenario_pattern.md). RESCENARIO apply shadow/live.
 **P-RS-day-b ✅**: ORB 영속 · 분봉 swing TTL 주입.
 **P-RS-3 ✅**: 패턴→strategy 재매핑 · pre-entry 큐 rewrite/ABORT(observe 배선).
-**다음 = #8 trail defer · 점화 게이트 · 평일 shadow 관측**.
+**#8 trail defer ✅**(2026-07-15): RUNNER 에서 ADD lean 이면 trail 상향 보류
+(`should_defer_trail_raise`) — danger zone(price≤stop+0.35R) 이면 강제 조임.
+EXIT/HOLD=기존 trail_raise. raise-only 불변(보류=미적용≠인하).
+**다음 = 점화 게이트 · 평일 shadow 관측**.
 
 ### 11-8. 슬라이스 재정렬 (커버리지 맵 → 착수 순서·KR-gate 반영)
 **핵심 통찰: conviction 훅은 이미 배관됨**(축 live+shadow 주입 완료) — `manage()` 에 `compute_exit_forecast` **호출 1줄 + 소비 분기**만
