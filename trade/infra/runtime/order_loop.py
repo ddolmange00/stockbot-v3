@@ -2892,9 +2892,10 @@ def _submit_ladder_leg1(
             rsi_14=rt.indicators.get_rsi(candidate.symbol),  # I5: 진입 RSI 배선(soft_code 기록)
             is_mtf_aligned=None,
             sector_score=None,
-            style=candidate.style,  # P0-4: 손절폭 상한(_chk_stop_width) — 사다리 leg1 기준(가장 넓은 stop)
+            style=candidate.style,  # P0-4: sleeve 축 — 비시나리오 stop-width 진단용(EB-0 hard 면제)
             proposed_target=candidate.scenario_target,  # T-3: _chk_min_rr(leg1 = 가장 보수 R:R)
             strategy_id=build.strategy_id,  # 공존 B: dedup 복합키 축(leg1 = 이 setup 의 전략)
+            scenario_backed=True,  # EB-0: 사다리 = 시나리오 백드 → STOP_TOO_WIDE hard 면제(1R qty)
         ),
         PortfolioState(
             kill_switch_active=kill_switch_active,
@@ -3419,11 +3420,12 @@ def _evaluate_and_submit_entry(
                 rsi_14=_entry_rsi,     # I5: 진입 RSI 배선 — RSI_OVERBOUGHT soft_code 기록(측정·관측)
                 is_mtf_aligned=None,   # MTF 신호 미배선 — 부재는 페널티 아님(honest-absent)
                 sector_score=None,     # sector feed 미배선 — 동일 취지
-                style=candidate.style,  # P0-4: sleeve 축(DAY/SWING) → 손절폭 상한(_chk_stop_width)
+                style=candidate.style,  # P0-4: sleeve 축 — 비시나리오 stop-width 진단용(EB-0 hard 면제)
                 # T-3: candidate persisted scenario_target(재계산 금지·결정론) → _chk_min_rr sleeve R:R.
                 # target 부재(트레일 모드)면 게이트 면제(rr_too_low fail-open).
                 proposed_target=candidate.scenario_target,
                 strategy_id=_entry_strategy_id,  # 공존 B: dedup 복합키 축(이 setup 의 전략)
+                scenario_backed=True,  # EB-0: order-path 진입 = 시나리오 권위 → STOP_TOO_WIDE hard 면제
             ),
             PortfolioState(
                 kill_switch_active=kill_switch_active,

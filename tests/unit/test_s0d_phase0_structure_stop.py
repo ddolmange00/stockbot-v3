@@ -204,11 +204,12 @@ def test_p0_3_min_floor_only_structure_path_not_tier():
 
 
 # ═══════════════════════════════════════════════════ P0-4 손절폭 상한 skip 게이트
-def _ctx(*, price=10_000.0, stop, style=None, qty=10):
+def _ctx(*, price=10_000.0, stop, style=None, qty=10, scenario_backed=False):
     return RiskContext(
         symbol="005930", proposed_price=price, proposed_stop_loss=stop, proposed_qty=qty,
         current_spread_pct=0.1, volume_ratio=1.5, candidate_risk_flags=(),
         rsi_14=None, is_mtf_aligned=True, sector_score=70.0, style=style,
+        scenario_backed=scenario_backed,
     )
 
 
@@ -289,10 +290,51 @@ def test_p0_3_stop_min_atr_validation_fail_loud(bad):
         SizingParams(stop_min_atr=bad)
 
 
-# ═══════════════════════════════════ P0-4 shadow 미러(F3: shadow/live 공통 판정식)
-def test_p0_4_shadow_mirror_rejects_wide_stop(tmp_path):
-    """shadow 진입도 RiskEngine._chk_stop_width 와 동일 판정식으로 손절폭 상한 초과를 REJECT
-    (micro tier 2.5xATR·atr 1000·entry 72000 → stop 3.47% > DAY 3%). live/shadow 이원화 없음."""
+# ═══════════════════════════════════ EB-0: 시나리오 백드 stop-width hard 제거
+def test_eb0_scenario_backed_wide_stop_allowed():
+    """EB-0: scenario_backed=True 이면 넓은 stop 도 STOP_TOO_WIDE hard 아님(qty>0 전제).
+    1R/heat/naked 는 별 게이트. 비시나리오(default)는 P0-4 유지."""
+    engine = RiskEngine()
+    wide = _ctx(price=10_000.0, stop=9_000.0, style="SWING")  # 10% > SWING 8%
+    assert engine.evaluate(wide, _portfolio()).hard_block == HardBlockCode.STOP_TOO_WIDE
+    backed = _ctx(price=10_000.0, stop=9_000.0, style="SWING", scenario_backed=True, qty=5)
+    r = engine.evaluate(backed, _portfolio())
+    assert r.hard_block != HardBlockCode.STOP_TOO_WIDE
+    assert r.allowed is True
+
+
+def test_eb0_scenario_backed_still_blocks_missing_stop_and_heat():
+    """EB-0 면제 범위 = stop-width only. missing stop · heat 불변."""
+    engine = RiskEngine()
+    missing = _ctx(price=10_000.0, stop=None, style="DAY", scenario_backed=True)
+    assert engine.evaluate(missing, _portfolio()).hard_block == HardBlockCode.MISSING_STOP_LOSS
+    # heat: open_risk 이미 cap, 추가 제안 risk 가 한도 이상 → PORTFOLIO_HEAT
+    # entry 10000 stop 9000 qty 100 → proposal risk = 1000*100 = 100_000
+    # equity 10M · heat 6% = 600_000; open_risk 550_000 + 100_000 = 650_000 ≥ 600k → block
+    heat_ctx = _ctx(price=10_000.0, stop=9_000.0, style="SWING", scenario_backed=True, qty=100)
+    heat_pf = PortfolioState(
+        kill_switch_active=False, daily_pnl_pct=0.0, open_symbols=frozenset(),
+        account_equity=10_000_000.0, data_quality_status="OK", open_risk_krw=550_000.0,
+    )
+    assert engine.evaluate(heat_ctx, heat_pf).hard_block == HardBlockCode.PORTFOLIO_HEAT
+
+
+def test_eb0_qty_zero_invalid_proposal_even_when_scenario_backed():
+    """넓은 stop 으로 sizer 가 qty=0 이면 진입 경로가 proposal 단계에서 막힘(hard ≠ STOP_TOO_WIDE)."""
+    engine = RiskEngine()
+    r = engine.evaluate(
+        _ctx(price=10_000.0, stop=7_000.0, style="SWING", scenario_backed=True, qty=0),
+        _portfolio(),
+    )
+    assert r.allowed is False
+    assert r.hard_block == HardBlockCode.INVALID_PROPOSAL
+    assert r.hard_block != HardBlockCode.STOP_TOO_WIDE
+
+
+# ═══════════════════════════════════ P0-4 shadow 미러 → EB-0 시나리오 백드 허용
+def test_eb0_shadow_wide_stop_enters_when_qty_positive(tmp_path):
+    """EB-0: shadow 시나리오 백드 — DAY 기본 상한(3%) 초과 stop 이어도 qty>0 이면 진입.
+    (구 P0-4 shadow mirror 는 hard REJECT 였음 → demote.)"""
     from datetime import UTC, datetime
 
     from trade.infra.runtime.shadow_lifecycle import ShadowBook
@@ -316,15 +358,48 @@ def test_p0_4_shadow_mirror_rejects_wide_stop(tmp_path):
     )
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-29T01:00:00+00:00", price=72_000.0)
 
-    # 기본 DAY 상한(3%)이면 micro 2.5xATR(3.47%) 진입 REJECT.
-    tight = ShadowBook(tmp_path / "tight", run_id="counterfactual-tight",
-                       sizing_params=SizingParams(), session_date=market_trading_date("KR", now))
-    assert tight.consider_entry(cand, snap, would_trigger=True, now=now, atr=1000.0) is False
-    assert not _has_pos(tight, "005930")
+    # 기본 DAY 상한(3%) — micro 2.5xATR(~3.47%) 이어도 EB-0 이후 진입(1R qty).
+    book = ShadowBook(
+        tmp_path / "eb0",
+        run_id="counterfactual-eb0",
+        sizing_params=SizingParams(),
+        session_date=market_trading_date("KR", now),
+    )
+    assert book.consider_entry(cand, snap, would_trigger=True, now=now, atr=1000.0) is True
+    assert _has_pos(book, "005930")
 
-    # 상한을 넓히면(0.49) 같은 후보가 진입 → cap 이 유일한 차이(판정식 실작동 확증).
-    wide = ShadowBook(tmp_path / "wide", run_id="counterfactual-wide",
-                      sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
-                      max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
-    assert wide.consider_entry(cand, snap, would_trigger=True, now=now, atr=1000.0) is True
-    assert _has_pos(wide, "005930")
+
+def test_eb0_shadow_qty_zero_skips(tmp_path):
+    """EB-0: 1R 예산으로 1주도 못 사면 stop-width 가 아니라 사이징 skip (포지션 0)."""
+    from datetime import UTC, datetime
+
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from trade.shared.contracts.candidate_schema import (
+        CandidateItem,
+        EngineFamilyScores,
+    )
+    from trade.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.utils.time_utils import market_trading_date
+
+    now = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)
+    # 매우 넓은 구조 stop + 극소 risk budget → raw_qty < 1
+    cand = CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=72_000.0, support=10_000.0, resistance=80_000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=72_000.0, scenario_stop=10_000.0, scenario_target=80_000.0,
+    )
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-29T01:00:00+00:00", price=72_000.0)
+    book = ShadowBook(
+        tmp_path / "eb0_zero",
+        run_id="counterfactual-eb0-zero",
+        risk_budget_krw=100.0,  # 1주도 못 사는 예산
+        sizing_params=SizingParams(),
+        session_date=market_trading_date("KR", now),
+    )
+    assert book.consider_entry(cand, snap, would_trigger=True, now=now, atr=1000.0) is False
+    assert not _has_pos(book, "005930")

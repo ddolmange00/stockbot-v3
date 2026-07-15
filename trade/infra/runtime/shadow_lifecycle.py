@@ -634,20 +634,21 @@ class ShadowBook:
             for sp in self.positions.values()
         )
 
-    def _stop_width_blocked(
+    def _stop_width_note(
         self, entry_price: float, stop_price: float | None, style: str | None
     ) -> str | None:
-        """S0D Phase0 P0-4 미러(RiskEngine._chk_stop_width): 손절폭 상한 초과 시 진입 REJECT 사유.
+        """EB-0 측정 전용: 손절폭 상한 초과 여부 진단 문자열(거절 사유 아님).
 
-        판정식은 order_loop RiskEngine 과 공통(``portfolio_gates.stop_width_breached``·단일 소스). sleeve
-        축 = candidate.style(DAY/SWING·None=DAY 보수). 미초과·판정불가면 None(진입 허용)."""
+        판정식은 ``portfolio_gates.stop_width_breached``(RiskEngine 과 공통). shadow 는 시나리오 백드
+        경로이므로 hard REJECT 하지 않는다 — 호출부는 로그만. 넓은 stop → sizer 1R qty↓.
+        미초과·판정불가 → None."""
         if stop_width_breached(
             entry_price, stop_price, style=style,
             day_cap_frac=self._max_stop_pct_day, swing_cap_frac=self._max_stop_pct_swing,
         ):
             cap = self._max_stop_pct_swing if style == "SWING" else self._max_stop_pct_day
             stop_pct = (entry_price - stop_price) / entry_price
-            return f"stop_too_wide {stop_pct * 100:.2f}% > {cap * 100:.2f}% (style={style or 'DAY-default'})"
+            return f"stop_wide {stop_pct * 100:.2f}% > {cap * 100:.2f}% (style={style or 'DAY-default'})"
         return None
 
     def _min_rr_blocked(
@@ -1034,13 +1035,12 @@ class ShadowBook:
         if resolved is None:
             return False
         stop, qty, stop_basis = resolved
-        # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러·_entry_risk_gate 前 순서 = RiskEngine 체인
-        # 순서). 결정가(arrival) 기준 stop_pct 가 sleeve 상한 초과면 진입 REJECT.
-        sw_blocked = self._stop_width_blocked(arrival, stop, candidate.style)
-        if sw_blocked is not None:
-            log.info("shadow_entry_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
-            return False
-        # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러·체인 순서 = _chk_stop_width 직후). 결정가(arrival)
+        # EB-0: stop-width hard REJECT 제거(시나리오 백드). 넓은 stop 은 위 1R 사이징으로 qty↓;
+        # qty=0 은 _resolve_stop_qty 가 이미 None. 측정 로그만 잔존.
+        sw_note = self._stop_width_note(arrival, stop, candidate.style)
+        if sw_note is not None:
+            log.info("shadow_entry_stop_wide_sized", extra={"symbol": sym, "note": sw_note})
+        # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러·체인 순서 = stop-width 직후). 결정가(arrival)
         # 기준 R:R 이 sleeve 최소 미달이면 REJECT. target=None(트레일)면 면제.
         rr_blocked = self._min_rr_blocked(
             arrival, stop, candidate.scenario_target, candidate.style, candidate=candidate,
@@ -1242,11 +1242,10 @@ class ShadowBook:
         if resolved is None:
             return False
         stop, qty, stop_basis = resolved
-        # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러). 앵커(anchor·정렬 LIMIT = 사이징 기준) stop_pct.
-        sw_blocked = self._stop_width_blocked(anchor, stop, candidate.style)
-        if sw_blocked is not None:
-            log.info("shadow_arm_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
-            return False
+        # EB-0: stop-width hard REJECT 제거(시나리오 백드). 측정 로그만.
+        sw_note = self._stop_width_note(anchor, stop, candidate.style)
+        if sw_note is not None:
+            log.info("shadow_arm_stop_wide_sized", extra={"symbol": sym, "note": sw_note})
         # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러). 앵커(anchor·정렬 LIMIT = 사이징 기준) 기준 R:R.
         rr_blocked = self._min_rr_blocked(
             anchor, stop, candidate.scenario_target, candidate.style, candidate=candidate,
@@ -1589,14 +1588,13 @@ class ShadowBook:
         SPLIT 50/50 전역 적용), 제공되면 아래 provenance
         스탬프로 '동적 배치 vs 구거동' cohort 사후 분리 측정을 가능케 한다(측정축·판정 무기여·additive)."""
         sym = candidate.symbol
-        # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러). 사다리는 leg1(최고가·가장 넓은 stop_pct) vs
-        # plan_stop 으로 판정(가장 보수 = 첫 체결 가격 기준). 초과면 사다리 계획 자체 REJECT.
-        sw_blocked = self._stop_width_blocked(
+        # EB-0: stop-width hard REJECT 제거(시나리오 백드 사다리). 1R 는 tranche 조립 시점 사이징.
+        # 측정 로그만.
+        sw_note = self._stop_width_note(
             tranche.legs[0].trigger_price, tranche.plan_stop, candidate.style
         )
-        if sw_blocked is not None:
-            log.info("shadow_plan_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
-            return False
+        if sw_note is not None:
+            log.info("shadow_plan_stop_wide_sized", extra={"symbol": sym, "note": sw_note})
         # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러). stop_width 와 동일 basis = leg1(가장 높은 진입 =
         # 가장 보수 R:R) vs plan_stop. target=None(트레일)면 면제.
         rr_blocked = self._min_rr_blocked(

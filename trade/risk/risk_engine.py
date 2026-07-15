@@ -307,6 +307,11 @@ class RiskEngine:
         # P0-4: 최종 손절폭(entry 대비)이 sleeve 상한을 넘으면 진입 REJECT. 판정식은 shadow 와 공통
         # (portfolio_gates.stop_width_breached). _chk_stop_loss 가 이미 None/>=entry 를 차단하므로 여기
         # 도달 시 stop 은 유효(<entry). 상한은 candidate.style(DAY/SWING)이 고른다(None=DAY=보수).
+        # EB-0: 시나리오 백드 경로는 hard REJECT 면제 — 시나리오 우선 vs 전역 % 충돌 해소.
+        # 넓은 stop → sizer 1R 로 qty 축소; qty<1 은 INVALID_PROPOSAL/사이징 skip. heat·naked·kill 유지.
+        # stop_width_breached 판정식 자체는 측정/표시용으로 잔존(거절 사유 아님).
+        if c.scenario_backed:
+            return None
         if stop_width_breached(
             c.proposed_price,
             c.proposed_stop_loss,

@@ -38,6 +38,7 @@ class HardBlockCode(StrEnum):
     PORTFOLIO_HEAT = "PORTFOLIO_HEAT"
     # S0D Phase0 P0-4: 최종 손절폭(entry 대비)이 sleeve 상한(DAY 3%/SWING 8%)을 초과 — 진입 REJECT.
     # 구조 레벨 부재 시 tier-ATR 폴백이 22~44% 과대 stop 을 내던 것을 차단(R 임계 미도달 셋업은 버림).
+    # EB-0: 시나리오 백드(RiskContext.scenario_backed=True) 경로에서는 hard 미사용 — 1R 사이징으로 흡수.
     STOP_TOO_WIDE = "STOP_TOO_WIDE"
     # S0D Phase2 T-3: 시나리오 목표(scenario_target) 기반 R:R 이 sleeve 최소(DAY 2.0/SWING 3.0) 미달 —
     # 진입 REJECT. RR_BELOW_ABSOLUTE_MIN(caller 공급 rr_ratio·절대 floor 1.5)과 별개 축 = candidate 의
@@ -128,6 +129,10 @@ class RiskContext:
     # 짓는 축. None = 미배선/레거시 호출(하위호환) 또는 미등록 전략(entry_reject_no_strategy 선행) → dedup 이
     # symbol 축(open_symbols) 폴백(byte-identical). 복합키 = f"{symbol}|{strategy_id}"(engine.position.keys).
     strategy_id: str | None = None
+    # EB-0 (plan_entry_band_invalidation): 시나리오 큐·사다리 등 **시나리오 백드** 진입이면 True.
+    # True → _chk_stop_width hard REJECT 면제(넓은 구조 stop 은 1R 사이징으로 qty↓; qty=0 이면 sizer skip).
+    # False(default·레거시/비시나리오) → P0-4 STOP_TOO_WIDE 유지. heat/naked/kill/missing-stop 불변.
+    scenario_backed: bool = False
 
 
 @dataclass(frozen=True)
