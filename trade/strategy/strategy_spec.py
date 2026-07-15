@@ -341,6 +341,35 @@ def entry_style_label(strategy_id: str | None) -> str | None:
     return "DAY" if spec.eod_flatten else "SWING"
 
 
+# #20 승격: 단타 strategy → 동족 스윙 strategy (manage TP/trail/time_stop 프로파일 전환).
+# thesis/archetype 가족 맵(prior). 보유 중 패턴 재판정·시나리오 재작성 =
+# ``trade/manage/pattern_reeval.py`` + ``rescenario.py`` (P-RS·plan_rescenario_pattern.md).
+# 이미 스윙(eod_flatten=False) 또는 미등록 = None (호출부 style-only 승격).
+_PROMOTE_SWING_STRATEGY: dict[str, str] = {
+    "S01_orb": "S04_swing_breakout",            # breakout_momentum → swing breakout runner
+    "S02_vwap_reclaim": "S06_trend_follow",      # reclaim 승자 오버나이트 → 추세 보유
+    "S03d_pullback_day": "S03s_pullback_swing",  # 동일 thesis 단타→스윙 눌림
+    "S05_momentum_chase": "S04_swing_breakout",  # chase breakout → swing breakout
+}
+
+
+def resolve_promote_swing_strategy(strategy_id: str | None) -> str | None:
+    """#20: 단타→스윙 승격 시 주입할 스윙 ``strategy_id``.
+
+    맵에 있고 대상이 레지스트리에 있으며 대상이 스윙(eod_flatten=False)일 때만 반환.
+    소스 없음·이미 스윙·대상 미등록·대상이 단타 = None (style 승격만 가능, manage 유지).
+    """
+    if strategy_id is None:
+        return None
+    target = _PROMOTE_SWING_STRATEGY.get(strategy_id)
+    if target is None:
+        return None
+    spec = _BY_ID.get(target)
+    if spec is None or spec.eod_flatten:
+        return None
+    return target
+
+
 def eod_flatten_enabled(
     strategy_id: str | None,
     *,

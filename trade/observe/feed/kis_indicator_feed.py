@@ -105,6 +105,8 @@ class _Baseline:
     # ②모멘텀 축(exit-forecast) piggyback: 같은 완료봉에서 Wilder RSI 를 계산해 retain — 추가 fetch 0.
     # 바 부족(period+1 미만)/stale/empty → None(honest·기존 _Baseline(...) 3-arg 생성자는 default None 유지).
     rsi: float | None = None
+    # P-RS: 패턴 재판정용 완료 일봉(같은 fetch piggyback·추가 API 0). stale/empty → None.
+    completed_bars: tuple[DailyBar, ...] | None = None
 
 
 class KisIndicatorFeed:
@@ -148,6 +150,9 @@ class KisIndicatorFeed:
         self._fail_alerted: set[tuple[str, str]] = set()   # one-shot per (symbol, date)
         self._fail_count: dict[tuple[str, str], int] = {}
         self._fail_retry_at: dict[tuple[str, str], datetime] = {}
+        # P-RS-day-b: 분봉 swing_low 캐시 — symbol → (fetched_at, value). TTL 로 rate 절약.
+        self._swing_cache: dict[str, tuple[datetime, float | None]] = {}
+        self._swing_ttl_s: float = 90.0
 
     # -- public IndicatorFeed seam -------------------------------------------------
 
@@ -158,6 +163,45 @@ class KisIndicatorFeed:
         """②모멘텀 축(exit-forecast): 완료봉 Wilder RSI([0,100]). 바 부족/stale → None. 추가 fetch 0
         (get_atr 와 동일 캐시 baseline piggyback)."""
         return self._baseline(symbol).rsi
+
+    def get_completed_bars(self, symbol: str) -> tuple[DailyBar, ...] | None:
+        """P-RS 패턴 재판정용 완료 일봉. get_atr/rsi 와 동일 캐시·추가 fetch 0. stale/empty → None."""
+        return self._baseline(symbol).completed_bars
+
+    def get_intraday_swing_low(self, symbol: str) -> float | None:
+        """P-RS 단타축: 당일 분봉 확인 스윙 저(``compute_intraday_swing_low``).
+
+        보유 종목 manage 틱용. **TTL 캐시**(기본 90s)로 분봉 페이지네이션 비용 절약.
+        fail-soft: KIS/빈봉/스윙 부재 → None(당일 축은 day/vwap/ORB 로 degrade).
+        """
+        now = self._now_fn()
+        hit = self._swing_cache.get(symbol)
+        if hit is not None:
+            ts, val = hit
+            if (now - ts).total_seconds() < self._swing_ttl_s:
+                return val
+        try:
+            from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_bars
+            from trade.strategy.signals.specialists.intraday_signals import (
+                compute_intraday_swing_low,
+            )
+
+            now_kst = now.astimezone(_KST)
+            anchor = now_kst.strftime("%H%M%S")
+            bars = fetch_intraday_minute_bars(
+                self._client,
+                symbol,
+                anchor_hhmmss=anchor,
+                stop_at_hhmmss="090000",
+            )
+            lo = compute_intraday_swing_low(bars) if bars else None
+            if lo is not None and not (math.isfinite(lo) and lo > 0):
+                lo = None
+        except Exception as exc:  # fail-soft: manage 경로 분봉 실패가 청산/관리 전체를 죽이지 않음
+            logger.warning("intraday_swing_low_fetch_failed for %s: %s", symbol, exc)
+            lo = None
+        self._swing_cache[symbol] = (now, lo)
+        return lo
 
     def get_rvol(self, symbol: str, today_volume: float | None = None) -> float | None:
         baseline = self._baseline(symbol)
@@ -283,6 +327,7 @@ class KisIndicatorFeed:
             rsi=wilder_rsi([b.close for b in completed], self._rsi_period),
             last_completed_date=last_date,
             stale=False,
+            completed_bars=tuple(completed),
         )
 
     def _is_stale(self, last_completed_date: str, trading_date_yyyymmdd: str) -> bool:

@@ -62,6 +62,11 @@ from trade.manage.models import (
     PositionAction,
     PositionState,
 )
+from trade.manage.rescenario import (
+    ReScenarioAction,
+    decide_rescenario,
+    select_rescenario_snapshot,
+)
 from trade.manage.stop_manager import (
     arm_breakeven_stop,
     breakeven_stop,
@@ -374,7 +379,9 @@ class PositionManager:
         if add_result is not None:
             return add_result
 
-        # 6.6 #20 스타일 승격 — ADD/pyramid 후·time_stop 전. qty/stop 무변 제안.
+        # 6.6 #20 스타일+전략 승격 — ADD/pyramid 후·time_stop 전. qty/stop 무변 제안.
+        # style→SWING(EOD 면제) + 동족 스윙 strategy_id 주입 → 다음 틱 _params_for 가
+        # 스윙 ManageParams(넓은 trail/TP·time_stop) 를 씀.
         if should_promote_to_swing(
             style_at_entry=position.style_at_entry,
             mfe_r=mfe_r_now,
@@ -384,12 +391,56 @@ class PositionManager:
             min_bars_held=p.promote_min_bars_held,
             enabled=p.promote_to_swing_enabled,
         ):
+            swing_sid = _strategy_spec.resolve_promote_swing_strategy(position.strategy_id)
             return self._result(
                 position, PositionAction.PROMOTE_TO_SWING, reason="promote_to_swing",
                 exit_qty=0, exit_price=None, new_stop=position.current_stop,
                 new_qty=position.qty_open, new_high=new_high, new_state=position.state,
-                last_price=price, new_style="SWING",
+                last_price=price, new_style="SWING", new_strategy_id=swing_sid,
             )
+
+        # 6.7 P-RS 재시나리오 — #20 승격과 무관. 재진입 0·stop 무변.
+        # 단타/당일 → 당일 구조(day/vwap/ORB/분봉 스윙) · 스윙 → 완료 일봉 패턴.
+        # target/structure 상향만 제안. 스냅샷 None=inert.
+        if p.rescenario_enabled:
+            _rs_snap = select_rescenario_snapshot(
+                style_at_entry=position.style_at_entry,
+                last_price=price,
+                entry=entry,
+                day_low=ctx.day_low,
+                day_high=ctx.day_high,
+                vwap=ctx.vwap,
+                orb_low=ctx.orb_low,
+                orb_high=ctx.orb_high,
+                live_swing_low=ctx.live_swing_low,
+                daily_pattern=ctx.pattern_snapshot,
+            )
+            if _rs_snap is not None:
+                rs = decide_rescenario(
+                    entry=entry,
+                    last_price=price,
+                    target_at_entry=position.target_at_entry,
+                    structure_lo=position.structure_lo,
+                    mfe_r=mfe_r_now,
+                    snapshot=_rs_snap,
+                    min_mfe_for_target_raise=p.rescenario_min_mfe_r,
+                    enabled=True,
+                )
+                if rs.action is ReScenarioAction.RAISE_TARGET and rs.new_target is not None:
+                    return self._result(
+                        position, PositionAction.RESCENARIO, reason=rs.reason,
+                        exit_qty=0, exit_price=None, new_stop=position.current_stop,
+                        new_qty=position.qty_open, new_high=new_high, new_state=position.state,
+                        last_price=price, new_target_at_entry=rs.new_target,
+                    )
+                if rs.action is ReScenarioAction.RAISE_STRUCTURE and rs.new_structure_lo is not None:
+                    return self._result(
+                        position, PositionAction.RESCENARIO, reason=rs.reason,
+                        exit_qty=0, exit_price=None, new_stop=position.current_stop,
+                        new_qty=position.qty_open, new_high=new_high, new_state=position.state,
+                        last_price=price, new_structure_lo=rs.new_structure_lo,
+                    )
+                # PATTERN_FAILED: v1 강제청산 안 함(관측·후속 역신호 결합). fall-through.
 
         # 7. nothing fired. LOWEST precedence: M-7 time-stop (dead money).
         if ctx.bars_held is not None:
@@ -487,6 +538,9 @@ class PositionManager:
         add_qty: int = 0,
         last_price: float | None = None,
         new_style: str | None = None,
+        new_strategy_id: str | None = None,
+        new_target_at_entry: float | None = None,
+        new_structure_lo: float | None = None,
     ) -> ManageResult:
         result = ManageResult(
             run_id=position.run_id,
@@ -502,6 +556,9 @@ class PositionManager:
             new_state=new_state,
             add_qty=add_qty,
             new_style=new_style,
+            new_strategy_id=new_strategy_id,
+            new_target_at_entry=new_target_at_entry,
+            new_structure_lo=new_structure_lo,
         )
         # 관측성(감사 S3): position_action 로그에 이 틱의 관측가를 병기 → "미상승(high_water 정체) vs
         # stale(피드 결손)" 사후 구분. ManageResult 스키마는 확장하지 않는다(순수 decider 계약 불변) —

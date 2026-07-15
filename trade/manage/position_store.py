@@ -116,6 +116,9 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         "low_water_price": p.low_water_price,
         # #20: 진입 스타일(DAY/SWING) — 승격 게이트. 구 파일 부재 = None(승격 fail-closed).
         "style_at_entry": p.style_at_entry,
+        # P-RS-day-b: 진입 ORB 동결. 구 파일 부재 = None.
+        "orb_low": p.orb_low,
+        "orb_high": p.orb_high,
     }
 
 
@@ -156,6 +159,8 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             style_at_entry=(
                 str(d["style_at_entry"]) if d.get("style_at_entry") is not None else None
             ),
+            orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
+            orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
         )
     except (KeyError, TypeError, ValueError, PositionError) as exc:
         # A persisted position that cannot be reconstructed into a VALID Position is
@@ -196,6 +201,9 @@ class OpenBuyIntent:
     strategy_id: str | None = None
     # S0D-D1: 선제 손절 기준 구조 레벨 — crash-window rebuild 시 Position 으로 운반(진입 동결 보존).
     structure_lo: float | None = None
+    # P-RS-day-b: 진입 ORB 동결(crash rebuild 보존). 구 intent 부재 = None.
+    orb_low: float | None = None
+    orb_high: float | None = None
 
     def __post_init__(self) -> None:
         if not self.order_id.strip():
@@ -227,6 +235,8 @@ class OpenBuyIntent:
             "commit_price": self.commit_price,
             "strategy_id": self.strategy_id,
             "structure_lo": self.structure_lo,
+            "orb_low": self.orb_low,
+            "orb_high": self.orb_high,
         }
 
 
@@ -245,6 +255,8 @@ def _open_buy_from_dict(d: Mapping[str, object]) -> OpenBuyIntent:
             commit_price=None if commit is None else float(commit),  # type: ignore[arg-type]
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
             structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
+            orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
+            orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise StateStoreError(f"corrupt persisted open-buy intent: {exc}") from exc

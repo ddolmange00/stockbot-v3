@@ -107,6 +107,9 @@ class EntryDecision:
     # (fixed-R/r_multiple = 변경 전 baseline·안전 방향[스톱 하락 없음]). OpenBuyIntent threading = 후속 판정.
     atr_at_entry: float | None = None
     target_at_entry: float | None = None
+    # P-RS-day-b: 진입 ORB 동결 → Position 운반(단타 당일 구조 축). to_dict 미포함(in-memory carrier).
+    orb_low: float | None = None
+    orb_high: float | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != SCHEMA_VERSION:

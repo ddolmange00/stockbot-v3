@@ -112,6 +112,8 @@ def build_position(fill: PaperFill, decision: EntryDecision) -> PositionBuildRes
             atr_at_entry=decision.atr_at_entry,  # M-2(alpha C2): Chandelier 트레일 앵커(shadow-live 파리티·finite>0/None)
             target_at_entry=decision.target_at_entry,  # T-2(alpha C2): target-앵커 TP1 구조 목표가(파리티)
             style_at_entry=entry_style_label(decision.strategy_id),
+            orb_low=decision.orb_low,  # P-RS-day-b: 진입 ORB 동결
+            orb_high=decision.orb_high,
         )
     except PositionError as exc:  # R-1: never let the construction guard crash the loop
         return _reject(PositionBuildReject.CONSTRUCTION_ERROR, str(exc))

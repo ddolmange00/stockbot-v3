@@ -647,6 +647,8 @@ def _recover_position_from_intent(
             strategy_id=intent.strategy_id,  # P4: 재입양 포지션도 전략별 manage 유지(S2-2)
             structure_lo=intent.structure_lo,  # S0D-D1: 선제 손절 레벨 보존(crash-window rebuild)
             style_at_entry=entry_style_label(intent.strategy_id),  # #20
+            orb_low=intent.orb_low,  # P-RS-day-b
+            orb_high=intent.orb_high,
         )
     except PositionError:
         return None
@@ -1523,6 +1525,14 @@ def _manage_position(
         _rg = rt.kospi_regime_feed.get_regime()
         if _rg is not None and _rg.state is not None:
             _fc_regime = _rg.state.value
+    # P-RS: 완료 일봉 piggyback → 패턴 재판정(추가 fetch 0). NullIndicatorFeed 는 속성 없으면 inert.
+    _pat_snap = None
+    _get_bars = getattr(rt.indicators, "get_completed_bars", None)
+    if callable(_get_bars):
+        _bars = _get_bars(position.symbol)
+        if _bars:
+            from trade.manage.pattern_reeval import reeval_patterns
+            _pat_snap = reeval_patterns(_bars)
     result = rt.position_manager.manage(
         position,
         ManageContext(
@@ -1532,6 +1542,15 @@ def _manage_position(
             # M-U6: 직전 틱 anticipatory streak → forecast 급감(하드 청산 경로와 병행).
             anticipatory_below_streak=anticipatory_below_streak,
             anticipatory_confirm_polls=anticipatory_confirm_polls,
+            # P-RS: 스윙=일봉 패턴 · 단타=day/vwap/ORB/분봉 스윙 당일 축.
+            pattern_snapshot=_pat_snap,
+            orb_low=position.orb_low,
+            orb_high=position.orb_high,
+            live_swing_low=(
+                rt.indicators.get_intraday_swing_low(position.symbol)
+                if hasattr(rt.indicators, "get_intraday_swing_low")
+                else None
+            ),
         ),
     )
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
@@ -1635,24 +1654,72 @@ def _manage_position(
             )
         return eval_row, None
 
-    # #20 스타일 승격: style_at_entry → SWING (EOD 면제). qty/stop 은 결과 필드 적용.
+    # #20 스타일+전략 승격: style→SWING(EOD 면제) + 동족 스윙 strategy_id(manage 프로파일).
+    # strategy_id 변경 시 복합키 rekey(구 키 제거·충돌 시 strategy 유지·style-only).
     if result.action is PositionAction.PROMOTE_TO_SWING:
         new_style = result.new_style or "SWING"
-        managed[_position_key(position)] = replace(
+        old_key = _position_key(position)
+        new_sid = result.new_strategy_id
+        if (
+            new_sid is not None
+            and new_sid != position.strategy_id
+        ):
+            candidate_key = make_position_key(position.symbol, new_sid)
+            if candidate_key in managed and candidate_key != old_key:
+                new_sid = None  # identity collision → style-only
+        promoted = replace(
             position,
             current_stop=result.new_stop_loss,
             qty_open=result.new_qty_open,
             high_water_price=result.new_high_water,
             state=result.new_state,
             style_at_entry=new_style,
+            strategy_id=(new_sid if new_sid is not None else position.strategy_id),
         )
+        new_key = _position_key(promoted)
+        if new_key != old_key:
+            managed.pop(old_key, None)
+        managed[new_key] = promoted
         log.info(
             "promote_to_swing",
             extra={
                 "symbol": position.symbol,
                 "from_style": position.style_at_entry,
                 "to_style": new_style,
-                "strategy_id": position.strategy_id,
+                "from_strategy_id": position.strategy_id,
+                "to_strategy_id": promoted.strategy_id,
+            },
+        )
+        return eval_row, None
+
+    # P-RS 재시나리오: target/structure 상향만(재진입 0·stop 무변·qty 무변).
+    if result.action is PositionAction.RESCENARIO:
+        new_tgt = result.new_target_at_entry
+        new_slo = result.new_structure_lo
+        if new_tgt is not None and position.target_at_entry is not None and new_tgt <= position.target_at_entry:
+            new_tgt = None
+        if new_slo is not None and position.structure_lo is not None and new_slo <= position.structure_lo:
+            new_slo = None
+        managed[_position_key(position)] = replace(
+            position,
+            current_stop=result.new_stop_loss,
+            qty_open=result.new_qty_open,
+            high_water_price=result.new_high_water,
+            state=result.new_state,
+            target_at_entry=(
+                new_tgt if new_tgt is not None else position.target_at_entry
+            ),
+            structure_lo=(
+                new_slo if new_slo is not None else position.structure_lo
+            ),
+        )
+        log.info(
+            "live_rescenario",
+            extra={
+                "symbol": position.symbol,
+                "reason": result.reason,
+                "new_target_at_entry": new_tgt,
+                "new_structure_lo": new_slo,
             },
         )
         return eval_row, None
@@ -2030,6 +2097,8 @@ def _grow_position(
                 style_at_entry=position.style_at_entry,  # #20: 승격 상태 보존
                 structure_lo=position.structure_lo,
                 low_water_price=position.low_water_price,
+                orb_low=position.orb_low,
+                orb_high=position.orb_high,
             )
             return grown, f"vwap_grow cum={cum} entry={avg}"
         except PositionError:
@@ -2992,6 +3061,8 @@ def _submit_ladder_leg1(
         # shadow leg1 ``_open`` 이 prov["daily_atr"]/scenario_target 로 스탬프하던 값과 동형 소스·가드(finite>0/None).
         atr_at_entry=_finite_pos_or_none(build.daily_atr),
         target_at_entry=_finite_pos_or_none(candidate.scenario_target),
+        orb_low=_finite_pos_or_none(candidate.key_levels.orb_low),
+        orb_high=_finite_pos_or_none(candidate.key_levels.orb_high),
     )
     sub = _submit_entry_buy(runtime, rt, leg1_decision, ledger, alert=alert)
     # open_buys·ladder_triggers 는 (symbol, strategy_id) 복합키. leg1 intent 는 leg1_decision.strategy_id
@@ -3549,6 +3620,8 @@ def _evaluate_and_submit_entry(
         # ``_open`` 동형 소스·가드: atr = 사이저와 SAME _daily_atr·target = candidate persisted·finite>0 만).
         atr_at_entry=_finite_pos_or_none(_daily_atr),
         target_at_entry=_finite_pos_or_none(candidate.scenario_target),
+        orb_low=_finite_pos_or_none(candidate.key_levels.orb_low),
+        orb_high=_finite_pos_or_none(candidate.key_levels.orb_high),
     )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
@@ -3679,6 +3752,8 @@ def _submit_entry_buy(
         commit_price=commit_price,
         strategy_id=decision.strategy_id,  # P4: crash-window rebuild 전략 라벨 보존(S2-2)
         structure_lo=decision.structure_lo,  # S0D-D1: 선제 손절 레벨 운반(fill 시 Position 으로)
+        orb_low=decision.orb_low,
+        orb_high=decision.orb_high,
     )
 
     try:

@@ -113,14 +113,17 @@ def should_promote_to_swing(
     lean: ForecastLean,
     bars_held: int | None,
     min_mfe_r: float = 1.0,
-    min_bars_held: int = 1,
+    min_bars_held: int = 0,
     require_add_lean: bool = True,
     enabled: bool = True,
 ) -> bool:
     """#20 단타→스윙 승격 게이트.
 
     style DAY(or intraday) ∧ MFE >= thr ∧ (ADD lean if required) ∧ bars_held >= min.
-    손실(mfe < thr)·SWING 이미·style 미상 → False.
+    손실(mfe < thr)·SWING 이미·style 미상·bars_held None(미배선) → False.
+
+    ``min_bars_held`` 기본 0: 진입일(``bars_held=0``) 당일 승격 허용 — 단타는 EOD 컷이라
+    min>=1 이면 승격이 EOD에 가로채져 불발한다. bars_held 자체는 여전히 필수(None 거부).
     """
     if not enabled:
         return False

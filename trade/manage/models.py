@@ -53,6 +53,8 @@ class PositionAction(StrEnum):
     ADD = "add"                    # M-4 pyramiding: add to a winner (BUY add_qty), raise whole stop
     # #20: 수익 단타 → 스윙 승격 제안(qty/stop 무변·caller 가 style/eod 정책 적용)
     PROMOTE_TO_SWING = "promote_to_swing"
+    # P-RS: 보유 중 패턴 재판정 → 시나리오 재작성(재진입 0·target/structure 상향만)
+    RESCENARIO = "rescenario"
 
 
 class PositionError(ValueError):
@@ -139,7 +141,13 @@ class ManageParams:
     # #20 스타일 승격: 수익 단타 + ADD lean → PROMOTE_TO_SWING 제안. True=기본 ON.
     promote_to_swing_enabled: bool = True
     promote_min_mfe_r: float = 1.0
-    promote_min_bars_held: int = 1
+    # 진입일 bars_held=0 (seen_dates-1). 기본 0 = **당일 승격 허용**(단타 EOD 前 밤넘김).
+    # 구 기본 1 은 진입일 종일 실패 → EOD 컷에 가로채져 단타 승격 사실상 불발.
+    promote_min_bars_held: int = 0
+    # P-RS 재시나리오(패턴 재판정): ManageContext.pattern_snapshot 주입 시에만 발화.
+    # snapshot None = inert(byte-identical). 기본 ON(prior-first·shadow 보정).
+    rescenario_enabled: bool = True
+    rescenario_min_mfe_r: float = 0.5  # 목표 상향은 승자만
     # M-9 부분 손절(리스크 축소) — flow/13 S0D §4 M-9 · research/03 E4 §1 표 "부분 손절 (리스크 축소)".
     # 근거: "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의 보유 중 버전 — 손절선 도달 前 선제 리스크 축소.
     # 미실현 손실 상태(price < entry)에서 가격이 entry→stop 거리의 risk_cut_trigger_frac 이상 침투(진입가에서
@@ -327,6 +335,10 @@ class Position:
     low_water_price: float | None = None
     # #20: 진입 시점 스타일("DAY"/"INTRADAY"/"SWING"). None=미상(승격 게이트 fail-closed).
     style_at_entry: str | None = None
+    # P-RS-day-b: 진입 시점 ORB 동결(후보 key_levels). 단타 당일 구조 재판정 입력.
+    # None = 미스탬프(구 포지션·ORB 미생산). finite>0 만 스탬프(소비 측 _pos 가드).
+    orb_low: float | None = None
+    orb_high: float | None = None
 
     def __post_init__(self) -> None:
         for name, val in (
@@ -458,6 +470,16 @@ class ManageContext:
     anticipatory_confirm_polls: int = 3
     # close_confirm_break: 종가확정 지지 이탈(호출부가 윈도우+decide_support_lost 로 판정). True=강 slam.
     close_confirm_break: bool = False
+    # P-RS 이중축:
+    # · pattern_snapshot = 스윙 홀딩용 **완료 일봉** 차트패턴(reeval_patterns). None=일봉 축 inert.
+    # · 단타/당일 축 = day_low/high·vwap + 아래 ORB/분봉 스윙(decider 가 reeval_intraday_structure).
+    # 승격(#20)과 무관. decider fetch 0.
+    pattern_snapshot: Any = None  # PatternReevalSnapshot | None
+    # 진입 동결 ORB(provenance) 또는 라이브 재산출. None=ORB 후보 제외.
+    orb_low: float | None = None
+    orb_high: float | None = None
+    # 분봉 완료 스윙 저(compute_intraday_swing_low). None=미배선(추가 fetch 없이 day/vwap/ORB 만).
+    live_swing_low: float | None = None
 
 
 @dataclass(frozen=True)
@@ -481,6 +503,11 @@ class ManageResult:
     add_qty: int = 0
     # #20: PROMOTE_TO_SWING 일 때 "SWING". 그 외 None.
     new_style: str | None = None
+    # #20: PROMOTE 시 동족 스윙 strategy_id 주입(manage 프로파일 전환). None = style-only.
+    new_strategy_id: str | None = None
+    # P-RS: RESCENARIO 시 target/structure 상향(None=해당 필드 무변경).
+    new_target_at_entry: float | None = None
+    new_structure_lo: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -497,4 +524,7 @@ class ManageResult:
             "new_state": self.new_state.value,
             "add_qty": self.add_qty,
             "new_style": self.new_style,
+            "new_strategy_id": self.new_strategy_id,
+            "new_target_at_entry": self.new_target_at_entry,
+            "new_structure_lo": self.new_structure_lo,
         }

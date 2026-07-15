@@ -71,11 +71,14 @@ class EntryDecider:
         structure_lo: float | None = None,
         atr_at_entry: float | None = None,
         target_at_entry: float | None = None,
+        orb_low: float | None = None,
+        orb_high: float | None = None,
     ) -> EntryDecision:
         """Produce the EntryDecision. `limit_price` is required for PULLBACK_LIMIT/QUEUE.
 
         ``atr_at_entry``/``target_at_entry`` (alpha C2 · shadow-live 파리티): 진입 동결 값 — 진입하는
         결정에만 스탬프(비진입 = None). 호출부가 finite>0 만 전달(그 외 None)하므로 Position 계약과 정합.
+        ``orb_low``/``orb_high`` (P-RS-day-b): ORB 동결 → Position 단타 구조 축.
         """
         decided_at = utc_now_iso()
         soft_codes = tuple(p.code.value for p in risk.soft_penalties)
@@ -172,6 +175,7 @@ class EntryDecider:
             risk=risk, soft_codes=soft_codes, activation=activation, hard_block=None,
             conviction=conviction, strategy_id=strategy_id, structure_lo=structure_lo,
             atr_at_entry=atr_at_entry, target_at_entry=target_at_entry,
+            orb_low=orb_low, orb_high=orb_high,
         )
 
     def _build(
@@ -198,6 +202,8 @@ class EntryDecider:
         structure_lo: float | None = None,
         atr_at_entry: float | None = None,
         target_at_entry: float | None = None,
+        orb_low: float | None = None,
+        orb_high: float | None = None,
     ) -> EntryDecision:
         decision = EntryDecision(
             schema_version=SCHEMA_VERSION,
@@ -224,6 +230,8 @@ class EntryDecider:
             structure_lo=structure_lo,
             atr_at_entry=atr_at_entry,
             target_at_entry=target_at_entry,
+            orb_low=orb_low,
+            orb_high=orb_high,
         )
         log.info("entry_decision", extra=decision.to_dict())
         return decision

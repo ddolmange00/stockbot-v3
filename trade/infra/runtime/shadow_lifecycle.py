@@ -2181,6 +2181,15 @@ class ShadowBook:
             and math.isfinite(_tgt_raw) and _tgt_raw > 0
             else None
         )
+
+        def _prov_level(key: str) -> float | None:
+            raw = prov.get(key)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and raw > 0:
+                return float(raw)
+            return None
+
+        _orb_lo_f = _prov_level("orb_low")
+        _orb_hi_f = _prov_level("orb_high")
         try:
             from trade.strategy.strategy_spec import entry_style_label
 
@@ -2201,6 +2210,8 @@ class ShadowBook:
                 atr_at_entry=_atr_at_entry,  # M-2: Chandelier 트레일 앵커(진입 동결·None=미평가)
                 target_at_entry=_target_at_entry,  # T-2: target-앵커 TP1 구조 목표가(진입 동결·None=r_multiple 폴백)
                 style_at_entry=entry_style_label(_strat.strategy_id),  # #20
+                orb_low=_orb_lo_f,  # P-RS-day-b: provenance ORB 동결
+                orb_high=_orb_hi_f,
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
             log.warning("shadow_entry_build_skip", extra={"symbol": sym, "error": repr(exc)})
@@ -2277,6 +2288,8 @@ class ShadowBook:
             "risk_cut_done": pos.risk_cut_done,  # M-9: 부분 손절 1회 한정 플래그(D7 왕복 보존·구 파일=False 폴백)
             "target_at_entry": pos.target_at_entry,  # T-2: 진입 시점 구조 목표가(D7 왕복 보존·구 파일=None 폴백)
             "style_at_entry": pos.style_at_entry,  # #20: DAY/SWING(승격 상태 보존)
+            "orb_low": pos.orb_low,  # P-RS-day-b
+            "orb_high": pos.orb_high,
         }
 
     @staticmethod
@@ -2315,6 +2328,8 @@ class ShadowBook:
             style_at_entry=(
                 str(d["style_at_entry"]) if d.get("style_at_entry") is not None else None
             ),
+            orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
+            orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
         )
 
     def _persist(self) -> None:
@@ -2618,6 +2633,8 @@ class ShadowBook:
     def consider_manage_key(
         self, key: str, snapshot: PriceSnapshot, *, now: datetime,
         rvol: float | None = None, rsi: float | None = None, regime_state: str | None = None,
+        pattern_snapshot: object | None = None,
+        live_swing_low: float | None = None,
     ) -> None:
         """한 반사실 포지션(복합키)을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage
         사용. ``key`` = positions 복합키(③-b 순회 축 — 공존 setup 각각 독립 관리·스톱 발화).
@@ -2671,6 +2688,11 @@ class ShadowBook:
                 vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
                 anticipatory_below_streak=_ant_streak,
                 anticipatory_confirm_polls=self._anticipatory_params.confirm_polls,
+                pattern_snapshot=pattern_snapshot,
+                # P-RS-day-b: Position 동결 ORB + 분봉 swing(caller 주입)
+                orb_low=pos.orb_low,
+                orb_high=pos.orb_high,
+                live_swing_low=live_swing_low,
             ),
         )
         ts = now.isoformat()
@@ -2684,27 +2706,87 @@ class ShadowBook:
             self._persist()
             return
 
-        # 0b) #20 스타일 승격: style_at_entry → SWING (EOD 면제). qty 무변.
+        # 0b) #20 스타일+전략 승격: style→SWING + 동족 스윙 strategy_id. qty 무변.
+        # strategy_id 변경 시 positions/plans 복합키 rekey(충돌 시 style-only).
         if result.action is PositionAction.PROMOTE_TO_SWING:
             new_style = result.new_style or "SWING"
-            sp.position = replace(
+            new_sid = result.new_strategy_id
+            if new_sid is not None and new_sid != pos.strategy_id:
+                candidate_key = make_position_key(pos.symbol, new_sid)
+                if candidate_key in self.positions and candidate_key != key:
+                    new_sid = None
+            promoted = replace(
                 pos,
                 current_stop=result.new_stop_loss,
                 high_water_price=result.new_high_water,
                 state=result.new_state,
                 style_at_entry=new_style,
+                strategy_id=(new_sid if new_sid is not None else pos.strategy_id),
             )
+            sp.position = promoted
+            new_key = (
+                make_position_key(promoted.symbol, promoted.strategy_id)
+                if promoted.strategy_id is not None
+                else key
+            )
+            if new_key != key:
+                self.positions.pop(key, None)
+                self.positions[new_key] = sp
+                if key in self.plans:
+                    self.plans[new_key] = self.plans.pop(key)
+                if key in self.pending_limits:
+                    self.pending_limits[new_key] = self.pending_limits.pop(key)
             log.info(
                 "shadow_promote_to_swing",
                 extra={
                     "symbol": symbol,
                     "from_style": pos.style_at_entry,
                     "to_style": new_style,
-                    "strategy_id": pos.strategy_id,
+                    "from_strategy_id": pos.strategy_id,
+                    "to_strategy_id": promoted.strategy_id,
                 },
             )
             self._persist()
             return
+
+        # 0c) P-RS 재시나리오: target/structure 상향만(재진입 0·stop 무변·qty 무변).
+        if result.action is PositionAction.RESCENARIO:
+            new_tgt = result.new_target_at_entry
+            new_slo = result.new_structure_lo
+            # raise-only 방어: 하향 제안은 무시(decider 가 이미 상향만 내지만 defense-in-depth).
+            if new_tgt is not None and pos.target_at_entry is not None and new_tgt <= pos.target_at_entry:
+                new_tgt = None
+            if new_slo is not None and pos.structure_lo is not None and new_slo <= pos.structure_lo:
+                new_slo = None
+            if new_tgt is None and new_slo is None:
+                # 유효 변경 없음 → high_water 만 반영하고 계속(다른 경로와 동일 재구성로 진행)
+                pass
+            else:
+                sp.position = replace(
+                    pos,
+                    current_stop=result.new_stop_loss,
+                    high_water_price=result.new_high_water,
+                    state=result.new_state,
+                    target_at_entry=(
+                        new_tgt if new_tgt is not None else pos.target_at_entry
+                    ),
+                    structure_lo=(
+                        new_slo if new_slo is not None else pos.structure_lo
+                    ),
+                )
+                log.info(
+                    "shadow_rescenario",
+                    extra={
+                        "symbol": symbol,
+                        "reason": result.reason,
+                        "new_target_at_entry": new_tgt,
+                        "new_structure_lo": new_slo,
+                        "prev_target": pos.target_at_entry,
+                        "prev_structure_lo": pos.structure_lo,
+                    },
+                )
+                self._persist()
+                return
 
         # 1) STOP_MOVED: stop 이 실제로 올라간 경우(raise-only·new>prev). TRAIL/TIGHTEN_SL 이산/연속 상향 +
         #    PARTIAL_EXIT(TP1) breakeven 상향 포착. HOLD(new==prev)·stop_hit(상향 아님)은 자연 제외(sink 동형).

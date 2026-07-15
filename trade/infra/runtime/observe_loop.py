@@ -1152,8 +1152,21 @@ def _run_shadow_step(
         # 무의미하고, rvol 은 아래 anticipatory 가 어차피 매틱 계산하며 rsi 는 그 baseline free piggyback.
         rvol = indicators.get_rvol(sym, today_volume=snap.volume) if indicators is not None else None
         rsi = indicators.get_rsi(sym) if indicators is not None else None
+        # P-RS: 완료 일봉 piggyback → 패턴 재판정 스냅샷(추가 KIS 0). bars 없거나 feed 무면 None=inert.
+        _pat_snap = None
+        if indicators is not None and hasattr(indicators, "get_completed_bars"):
+            _bars = indicators.get_completed_bars(sym)
+            if _bars:
+                from trade.manage.pattern_reeval import reeval_patterns
+                _pat_snap = reeval_patterns(_bars)
+        # P-RS-day-b: 분봉 스윙 저(TTL 캐시·fail-soft). 미구현 feed → None.
+        _swing_lo = None
+        if indicators is not None and hasattr(indicators, "get_intraday_swing_low"):
+            _swing_lo = indicators.get_intraday_swing_low(sym)
         shadow_book.consider_manage_key(
             key, snap, now=now, rvol=rvol, rsi=rsi, regime_state=regime_state,
+            pattern_snapshot=_pat_snap,
+            live_swing_low=_swing_lo,
         )
         # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
         # key not in positions 면 청산됨 → no-op.
