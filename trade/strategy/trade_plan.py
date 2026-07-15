@@ -21,7 +21,6 @@ from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.strategy.strategy_spec import (
     derive_scenario_geometry,
-    intraday_stop_override,
     resolve_stop_source_level,
     resolve_strategy,
 )
@@ -275,22 +274,17 @@ def build_trade_plan(
         return TradePlan(None, None, None, None, None, gap_reason="degenerate_entry")
     basis = _ARCHETYPE_BASIS[archetype]
 
-    # 손절 = 지지 하단 - K x ATR(매수 손절은 보수적으로 내림). watcher zone override의 support_floor
-    # (=zone_lo)를 우선, 없으면 nearest 구조 지지. 레벨/ATR 부재·entry 이상이면 None.
-    # 트레이더 경로(prefer_stop_source=True)면 D0 구조 스톱(spec.stop_source)을 floor 로 최우선.
+    # 손절 = 전략별 무효화 레벨(stop_source) - K x ATR. 전략마다 시나리오가 달라야 한다(owner 2026-07-15
+    # "고정 SL 통일 금지"): 돌파=resistance 재이탈·눌림=support_zone_lo·단타=intraday_swing_low(진입 TF)
+    # 를 spec 이 선언하고 resolve_stop_source_level 이 candidate.key_levels 에서 뽑는다 — **스캐너 표시
+    # 시나리오 stop 도 실행(order_loop/observe_loop resolve_stop_source_level)과 동일 소스**로 정렬
+    # (구 F2② 는 단타xdaily 만 정렬 → 스윙 돌파는 먼 주요지지로 폴백해 R:R 왜곡·watcher chase 게이트 오판.
+    # 이제 전 archetype 정렬 = 표시-실행 §3-J 이원화 해소). spec 부재/stop_source 부재만 support 폴백.
     floor: float | None = None
-    if prefer_stop_source:
-        floor = resolve_stop_source_level(spec, kl)
-    else:
-        # F2②(2026-07-14 표시 파리티): 스캐너 표시 scenario_stop 도 executor(resolve_stop_source_level)와
-        # 동일하게 **단타(eod_flatten)xdaily-scale 후보만** 진입 TF intraday_swing_low 를 스탑 floor 로
-        # 우선한다(owner "제대로 표시" — 표시 daily -37% 가 실제 실행 intraday -9% 와 발산하던 F2 잔여 해소).
-        # spec 은 primary_playbook 으로 해석(스캐너 호출부는 spec 미전달) — 비-단타/비-daily-scale/intraday
-        # 부재는 override=None → 아래 support_floor 폴백 byte-identical(다른 모든 후보 표시값 무변경).
-        _spec = spec if spec is not None else (
-            resolve_strategy(primary_playbook) if primary_playbook else None
-        )
-        floor = intraday_stop_override(_spec, kl)
+    _spec = spec if spec is not None else (
+        resolve_strategy(primary_playbook) if primary_playbook else None
+    )
+    floor = resolve_stop_source_level(_spec, kl)
     if floor is None:
         floor = support_floor if support_floor is not None else _first_finite(
             kl.support_zone_lo, kl.support

@@ -207,9 +207,12 @@ def test_scenario_breakout_entry_is_resistance():
     kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
     e, s, t, rr, b, _g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
     assert e == 80000.0           # 진입 = 저항(돌파 기준가)
-    assert s == 73200.0           # 손절 = support(74000) - 0.4*ATR(2000) = 73200 (P0-2 버퍼 0.5→0.4)
+    # 손절 = 전략별 stop_source(SWING_BREAKOUT=resistance=돌파 무효화) - 0.4*ATR(2000) = 79200.
+    # (owner 2026-07-15: 시나리오 stop 을 실행 resolve_stop_source_level 과 정렬 — 구 support 폴백[73200·
+    # R:R 왜곡] 폐지. 돌파는 되돌아 저항 밑이면 논지 사망 = 타이트·정합.)
+    assert s == 79200.0
     assert t == 88000.0           # 목표 = 전고
-    assert rr == round((88000 - 80000) / (80000 - 73200), 2)
+    assert rr == round((88000 - 80000) / (80000 - 79200), 2)   # = 10.0 (구 support 손절 대비 정상 R:R)
     assert b == "breakout_level"
 
 
@@ -252,11 +255,13 @@ def test_scenario_target_clamped_to_limit_up():
     assert t == 90000.0           # prior_high 200000 → 상한가 90000으로 클램프
 
 
-def test_scenario_stop_none_when_above_entry():
-    # 지지가 진입보다 높으면(degenerate) 손절 None(naked 방지)
+def test_breakout_stop_from_resistance_survives_high_support():
+    # owner 2026-07-15: 손절 소스 = resistance(돌파 무효화)라, support 가 진입보다 높은(구 degenerate)
+    # 케이스에도 유효 손절을 산출한다(전략별 stop_source 정렬 — 종전엔 support 폴백 → None 이었음).
+    # naked 방지 `0<stop<entry` 가드는 여전히 _finish_plan 에 존재(degenerate_entry 등 다른 테스트가 커버).
     kl = KeyLevels(resistance=80000.0, support=85000.0, prior_high=88000.0)
     _e, s, _t, rr, _b, _g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=100.0)
-    assert s is None and rr is None
+    assert s == 79900.0 and rr is not None   # resistance(80000) - 0.4*ATR(100)
 
 
 def test_scenario_geometry_matches_watcher_playbook_spec():

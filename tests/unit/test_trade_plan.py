@@ -136,25 +136,24 @@ def test_unmapped_playbook_returns_all_none_plan():
 
 
 # ── 트레이더 경로: D0 구조 스톱 우선(prefer_stop_source=True) — 스캐너 값은 불변 ──────────────
-def test_prefer_stop_source_uses_d0_structure_stop_for_s01():
-    """S01_orb(stop_source=orb_low): 트레이더 경로면 스톱 floor = orb_low(구조), 스캐너 경로면 support."""
+def test_scanner_and_trader_stop_both_use_strategy_stop_source():
+    """owner 2026-07-15: 시나리오 stop 표시-실행 이원화 해소. 스캐너·트레이더 경로 **둘 다** 전략별
+    stop_source(S01_orb=orb_low)로 손절을 산출 → 동일(구: 스캐너만 support 폴백 → 이원화·R:R 왜곡).
+    naked 방지는 실행 stop 이 아니라 order_loop resolve_stop_source_level 이 별도 담당(scenario_stop 은
+    watcher R:R chase 게이트 + 표시 소비 — safety-audit 확정)."""
     spec = resolve_strategy("INTRADAY_ORB")
     assert spec is not None and spec.stop_source == "orb_low"
-    # orb_low(79000) 를 support(74000)보다 높게 둬 두 경로 stop 이 달라지게 구성.
     kl = KeyLevels(orb_high=81000.0, orb_low=79000.0, support=74000.0, prior_high=90000.0)
     atr = 2000.0
 
     scanner = build_trade_plan("INTRADAY_ORB", kl, None, atr, prefer_stop_source=False)
     trader = build_trade_plan("INTRADAY_ORB", kl, None, atr, spec=spec, prefer_stop_source=True)
 
-    # 진입 앵커·목표·basis 는 두 경로 동일(진입 기하는 stop 과 무관).
     assert trader.entry_anchor == scanner.entry_anchor
     assert trader.target == scanner.target
     assert trader.basis == scanner.basis
-    # 스톱만 다르다: 스캐너 = support(74000)-0.4*2000, 트레이더 = orb_low(79000)-0.4*2000
-    # (P0-2: 버퍼 0.5→0.4 SSOT 통일. min-floor(entry-1.0*ATR=79000) 는 둘 다 미발동 = 이미 더 깊음).
-    assert scanner.plan_stop == 73200.0   # 74000 - 800
-    assert trader.plan_stop == 78200.0    # 79000 - 800
+    # 두 경로 동일: orb_low(79000) - 0.4*2000 = 78200 (구 스캐너 support 폴백 73200 폐지).
+    assert scanner.plan_stop == trader.plan_stop == 78200.0
 
 
 def test_prefer_stop_source_falls_back_when_stop_source_level_absent():
