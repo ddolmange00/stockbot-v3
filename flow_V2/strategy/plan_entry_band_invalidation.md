@@ -1,6 +1,7 @@
 # 시나리오 우선 진입 — 무효화 · 진입 구간 · 대기/강매수 설계
 
-> **상태**: 설계 잠금 (2026-07-15 owner D1–D5) · **EB-0 완료** · 다음 = EB-1  
+> **상태**: 설계 잠금 (2026-07-15 owner D1–D5) · **EB-0·EB-1 완료** · 다음 = EB-2  
+
 
 > **문제**: 시나리오(1·2·3차 + 손절)를 세워 가격이 왔는데, 집행 직전 **전역 stop-width %** 로 매수 거절 → 시나리오 우선 설계와 충돌.  
 > **방향**: 무효화(필수) + 진입 **구간** + 구간 안 “조금만 더” 대기 + 마지노선 강매수/폐기 + 전체 leg **1R** 배분. 전략별 차등.  
@@ -376,7 +377,7 @@ fill_price better than band_worst →
 | ID | 내용 | 위험 | 완료 조건 |
 |---|---|---|---|
 | **EB-0** | ✅ 시나리오 백드 경로 stop-width **하드 제거**; 1R/heat/naked 유지; 테스트 | 중 (사이징 회귀) | 넓은 stop도 qty>0이면 진입 가능·qty=0이면 skip |
-| **EB-1** | EntryBand 스키마 + intake worst-case 1R + surface 표시 | 중 | 큐/export 필드·구파일 호환 |
+| **EB-1** | ✅ EntryBand 스키마 + intake worst-case 1R + surface 표시 | 중 | 큐/export 필드·구파일 호환 |
 | **EB-2** | Band 상태기계 (IN_BAND / FORCE / ABORT) · FORCE at edge | 고 (order-path) | 분기표 TDD · shadow first |
 | **EB-3** | WaitBetter **가중 합** 순수 함수 + family별 신호 세트·유 thr | 중 | AND 0 · 결측=0 기여 · 지표 전무 시 score=0→loose fill |
 | **EB-4** | 전략별 EntryGateProfile 확장 · invalidation evaluator 배선 | 중 | family 표 §2-5 최소 3 family |
@@ -447,4 +448,4 @@ shadow/live 체결 로그:
 | 뭐 추가? | EntryBand · WaitBetter · Band 상태기계 · plan_risk_from_bands · inv evaluator |
 | 외부 조사? | 1R·anti-martingale·limit miss-trade·ORB/VWAP retest·구조 무효 → §5 지표 카탈로그 |
 
-**다음 액션:** **EB-1** EntryBand 스키마 + intake worst-case 1R + surface 표시.
+**다음 액션:** **EB-2** Band 상태기계 (IN_BAND / FORCE / ABORT) · FORCE at edge · shadow first.

@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from trade.entry.entry_band import point_band, size_bands_worst_case_1r
 from trade.entry.scenario_queue import ScenarioRecord, ScenarioRecordError
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import STYLES, CandidateItem
@@ -86,15 +87,25 @@ SKIP_NO_PRIMARY_PLAYBOOK = "no_primary_playbook"        # allowed_playbooks 부�
 SKIP_UNREGISTERED_PLAYBOOK = "unregistered_playbook"    # primary 가 watcher 등록 전략에 없음(archetype 미상)
 SKIP_NO_ENTRY_OR_STOP = "no_entry_or_stop_coords"       # scenario_entry/stop 부재·비유한·≤0
 SKIP_DEGENERATE_GEOMETRY = "degenerate_geometry"        # 좌표 geometry 위반(stop>=entry1 등)
+SKIP_RISK_BUDGET_INFEASIBLE = "risk_budget_infeasible"  # EB-1: worst-case 1R 로 qty 전 leg 0
 
 
 def _convert(
-    item: CandidateItem, *, scan_profile: str | None, trading_date: str | None
+    item: CandidateItem,
+    *,
+    scan_profile: str | None,
+    trading_date: str | None,
+    risk_budget_krw: float | None = None,
+    account_equity: float | None = None,
 ) -> tuple[ScenarioRecord | None, str | None, str | None]:
     """후보 1건 변환 → (record, skip_reason, primary_playbook).
 
     성공 = (record, None, primary), skip = (None, reason, primary|None). primary 는 S4 관측용
-    (playbook별 적재율) — resolve 실패(no_primary)면 None, 그 외엔 resolve 된 primary(미등록 포함)."""
+    (playbook별 적재율) — resolve 실패(no_primary)면 None, 그 외엔 resolve 된 primary(미등록 포함).
+
+    EB-1: ``risk_budget_krw`` + ``account_equity`` 가 둘 다 주어지면 worst-case 1R 사이징을
+    스탬프하고 전 leg qty=0 이면 skip. 미주입(기본 스캔) = band 점 구간만 스탬프·사이징은 집행 시.
+    """
     primary = select_primary_playbook(item.allowed_playbooks, style=item.style)
     if primary is None:
         return None, SKIP_NO_PRIMARY_PLAYBOOK, None
@@ -107,7 +118,6 @@ def _convert(
         return None, SKIP_NO_ENTRY_OR_STOP, primary  # 진입/손절 좌표 부재 → 시나리오 없음
     # ST3: ScenarioTemplate.leg2_policy — IMMEDIATE(scalp/close-bet) 등은 2차 off.
     # 그 외 = 유효 range (stop, entry1) 안 배치(구조 leg2 우선·밖이면 템플릿 range_frac 동적).
-    # 사이징 1R·anti-martingale 은 sizer 소관.
     tmpl = resolve_scenario_template(
         scan_strategy=item.scan_strategy, primary_playbook=primary,
     )
@@ -120,16 +130,45 @@ def _convert(
         )
     target = item.scenario_target if _finite_pos(item.scenario_target) else None
     style = item.style if item.style in STYLES else None
+    # EB-1 v1: 점 구간(best=worst). 넓은 band = EB-2 템플릿 band_atr_frac 후속.
+    e1 = float(entry1)
+    e2 = None if entry2 is None else float(entry2)
+    plan_qty_leg1: int | None = None
+    plan_qty_leg2: int | None = None
+    plan_risk_krw: float | None = None
+    if risk_budget_krw is not None and account_equity is not None:
+        bands = [point_band(1, e1)]
+        if e2 is not None:
+            bands.append(point_band(2, e2))
+        sized = size_bands_worst_case_1r(
+            bands,
+            plan_stop=float(stop),
+            risk_budget_krw=float(risk_budget_krw),
+            account_equity=float(account_equity),
+            plan_id=f"intake-{item.symbol}",
+            symbol=item.symbol,
+        )
+        if sized is None:
+            return None, SKIP_RISK_BUDGET_INFEASIBLE, primary
+        plan_qty_leg1 = sized.legs[0].qty
+        if len(sized.legs) > 1:
+            plan_qty_leg2 = sized.legs[1].qty
+        plan_risk_krw = sized.total_risk_krw()
     try:
         rec = ScenarioRecord(
             symbol=item.symbol,
             playbook=primary,
             archetype=archetype,
-            entry1=float(entry1),
+            entry1=e1,
             stop=float(stop),
             candidate_view=item,  # F1: opaque 임베드(재파생 0·게이트 충실도 100%)
-            entry2=None if entry2 is None else float(entry2),
+            entry2=e2,
             target=None if target is None else float(target),
+            entry1_best=e1,  # 점 구간 명시(구파일 None 과 구분 가능·표시 안정)
+            entry2_best=e2,
+            plan_qty_leg1=plan_qty_leg1,
+            plan_qty_leg2=plan_qty_leg2,
+            plan_risk_krw=plan_risk_krw,
             scan_strategy=item.scan_strategy,
             entry_strategy=item.entry_strategy,
             style=style,
@@ -153,15 +192,23 @@ def candidate_to_scenario(
     *,
     scan_profile: str | None = None,
     trading_date: str | None = None,
+    risk_budget_krw: float | None = None,
+    account_equity: float | None = None,
 ) -> ScenarioRecord | None:
     """상위 후보 1건을 시나리오 큐 좌표로 변환(주문 0·R4). 좌표 불충분/손상 = ``None``(honest-skip).
 
     수명 필드(scenario_id/created_at/expires_at/state)는 부여하지 않는다 — ``enqueue`` 가 채운다.
-    entry1 = ``scenario_entry``(스캐너 단일 앵커), entry2 = ``ladder_leg2``(깊은 사다리 leg)를
-    ``stop < leg2 < entry1`` 일 때만 채택(아니면 단일 leg). trading_date/scan_profile 은 provenance.
+    entry1 = ``scenario_entry``(스캐너 단일 앵커·worst), entry2 = 깊은 사다리 leg.
+    EB-1: 점 EntryBand 스탬프 + optional worst-case 1R(``risk_budget_krw``∧``account_equity``).
     후보 스냅샷 전체를 ``candidate_view`` 로 임베드(F1) — 트레이더 tick 이 이 뷰로 진입 평가한다.
     """
-    rec, _reason, _primary = _convert(item, scan_profile=scan_profile, trading_date=trading_date)
+    rec, _reason, _primary = _convert(
+        item,
+        scan_profile=scan_profile,
+        trading_date=trading_date,
+        risk_budget_krw=risk_budget_krw,
+        account_equity=account_equity,
+    )
     return rec
 
 
@@ -170,6 +217,8 @@ def scenarios_from_candidates(
     *,
     scan_profile: str | None = None,
     trading_date: str | None = None,
+    risk_budget_krw: float | None = None,
+    account_equity: float | None = None,
 ) -> list[ScenarioRecord]:
     """상위 후보 목록을 시나리오 좌표로 변환(순수·주문 0). 변환 불가 후보는 생략(honest-skip).
 
@@ -182,7 +231,13 @@ def scenarios_from_candidates(
     skipped: dict[str, int] = {}
     by_playbook: dict[str, dict[str, int]] = {}
     for item in items:
-        rec, reason, primary = _convert(item, scan_profile=scan_profile, trading_date=trading_date)
+        rec, reason, primary = _convert(
+            item,
+            scan_profile=scan_profile,
+            trading_date=trading_date,
+            risk_budget_krw=risk_budget_krw,
+            account_equity=account_equity,
+        )
         if primary is not None:
             pb = by_playbook.setdefault(primary, {"converted": 0, "skipped": 0})
         else:
@@ -212,4 +267,8 @@ def scenarios_from_candidates(
     return out
 
 
-__all__ = ["candidate_to_scenario", "scenarios_from_candidates"]
+__all__ = [
+    "SKIP_RISK_BUDGET_INFEASIBLE",
+    "candidate_to_scenario",
+    "scenarios_from_candidates",
+]

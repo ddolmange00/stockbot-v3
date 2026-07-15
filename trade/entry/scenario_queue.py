@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import threading
 import uuid
@@ -153,10 +154,12 @@ _LEGAL_TRANSITIONS: dict[ScenarioState, frozenset[ScenarioState]] = {
             ScenarioState.EXPIRED,
         }
     ),
+    # ENTERED → ABORTED: fire-after-save residual only (void_orphan_entry).
+    # 정상 경로(advance/abort)는 fired_legs 가 있으면 abort 금지 — 포지션 없는 고아 마커 정리 전용.
     ScenarioState.ENTERED_LEG1: frozenset(
-        {ScenarioState.ENTERED_LEG2, ScenarioState.MANAGED}
+        {ScenarioState.ENTERED_LEG2, ScenarioState.MANAGED, ScenarioState.ABORTED}
     ),
-    ScenarioState.ENTERED_LEG2: frozenset({ScenarioState.MANAGED}),
+    ScenarioState.ENTERED_LEG2: frozenset({ScenarioState.MANAGED, ScenarioState.ABORTED}),
     ScenarioState.MANAGED: frozenset(),
     ScenarioState.ABORTED: frozenset(),
     ScenarioState.EXPIRED: frozenset(),
@@ -198,7 +201,7 @@ class ScenarioRecord:
     playbook: str                        # 대표 playbook(dedup·쿨다운 키의 일부)
     archetype: Archetype                 # 진입 방향(pullback=아래로 터치 / breakout·reclaim=위로 돌파)
     # ── 시나리오 좌표(S3 산출 승계) ────────────────────────────────────────────
-    entry1: float                        # 1차 계획 진입가(필수·>0)
+    entry1: float                        # 1차 마지노선(worst·필수·>0) — 구 entry1 앵커 호환
     stop: float                          # 계획 손절가(필수·>0·< entry1)
     # ── 과도기 운반체 (F1·S4-6c1) ──────────────────────────────────────────────
     # 이 시나리오를 낳은 상위 후보의 **opaque 스냅샷**. reloader 가 이 뷰를 order/observe tick 에 그대로
@@ -206,10 +209,16 @@ class ScenarioRecord:
     # stop/…)는 이 뷰에서 파생됐으므로 중복이나, 그것이 과도기 운반체의 성격이다. ⚠️ S5 에서 watcher 가
     # 시나리오 좌표를 직접 소비하며 이 필드는 축소/제거 예정(그때까지 진입 평가 입력의 단일 소스).
     candidate_view: CandidateItem
-    entry2: float | None = None          # 2차(깊은) 진입가(pullback 사다리; stop < entry2 < entry1)
+    entry2: float | None = None          # 2차 마지노선(worst; stop < entry2 < entry1)
     target: float | None = None          # 1차 목표가(>0)
     zone_lo: float | None = None         # APPROACH 감시 대역 하단(zone 좌표)
     zone_hi: float | None = None         # APPROACH 감시 대역 상단
+    # ── EB-1 EntryBand (additive · 구파일 None = 점 구간 best=worst=entryN) ─────
+    entry1_best: float | None = None     # 1차 유리가(롱·낮음). None → entry1 (점)
+    entry2_best: float | None = None     # 2차 유리가. None → entry2 (점·entry2 있을 때)
+    plan_qty_leg1: int | None = None     # intake worst-case 1R 수량(미사이징=None)
+    plan_qty_leg2: int | None = None
+    plan_risk_krw: float | None = None   # worst-case 총 리스크(KRW)
     # ── 2단 라벨·provenance ────────────────────────────────────────────────────
     scan_strategy: str | None = None     # 1차 라벨(어떤 검색식/엔진이 뽑았나)
     entry_strategy: str | None = None    # 2차 라벨(진입 대기 상태)
@@ -252,6 +261,35 @@ class ScenarioRecord:
             raise ScenarioRecordError(
                 f"entry2 must satisfy stop < entry2 < entry1, got {self.entry2!r}"
             )
+        # EB-1: long band best ≤ worst(=entryN) and above stop. None = 점 구간(구파일 호환).
+        if self.entry1_best is not None and not (
+            _finite_pos(self.entry1_best)
+            and self.stop < self.entry1_best <= self.entry1
+        ):
+            raise ScenarioRecordError(
+                f"entry1_best must satisfy stop < best <= entry1, got {self.entry1_best!r}"
+            )
+        if self.entry2_best is not None:
+            if self.entry2 is None:
+                raise ScenarioRecordError("entry2_best requires entry2")
+            if not (
+                _finite_pos(self.entry2_best)
+                and self.stop < self.entry2_best <= self.entry2
+            ):
+                raise ScenarioRecordError(
+                    f"entry2_best must satisfy stop < best <= entry2, got {self.entry2_best!r}"
+                )
+        for name, qty in (("plan_qty_leg1", self.plan_qty_leg1), ("plan_qty_leg2", self.plan_qty_leg2)):
+            if qty is not None and not (
+                isinstance(qty, int) and not isinstance(qty, bool) and qty >= 1
+            ):
+                raise ScenarioRecordError(f"{name} must be int >= 1 or None, got {qty!r}")
+        if self.plan_risk_krw is not None and not (
+            math.isfinite(self.plan_risk_krw) and self.plan_risk_krw > 0.0
+        ):
+            raise ScenarioRecordError(
+                f"plan_risk_krw must be finite > 0 or None, got {self.plan_risk_krw!r}"
+            )
         if self.target is not None and not _finite_pos(self.target):
             raise ScenarioRecordError(f"target must be finite > 0, got {self.target!r}")
         if (self.zone_lo is None) != (self.zone_hi is None):
@@ -288,6 +326,24 @@ class ScenarioRecord:
         으로 그대로 먹인다 — 파일경계(candidate_loader) 대체(F1)."""
         return self.candidate_view
 
+    def leg1_band(self):
+        """EB-1: 1차 EntryBand (구파일 entry1_best 부재 → 점 구간)."""
+        from trade.entry.entry_band import resolve_leg_band
+
+        return resolve_leg_band(
+            leg_id=1, worst=self.entry1, best=self.entry1_best, weight=1.0,
+        )
+
+    def leg2_band(self):
+        """EB-1: 2차 EntryBand 또는 None(단일 leg)."""
+        if self.entry2 is None:
+            return None
+        from trade.entry.entry_band import resolve_leg_band
+
+        return resolve_leg_band(
+            leg_id=2, worst=self.entry2, best=self.entry2_best, weight=1.0,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "symbol": self.symbol,
@@ -300,6 +356,12 @@ class ScenarioRecord:
             "target": self.target,
             "zone_lo": self.zone_lo,
             "zone_hi": self.zone_hi,
+            # EB-1: band + plan 1R (구파일 부재 = from_dict None → 점 구간)
+            "entry1_best": self.entry1_best,
+            "entry2_best": self.entry2_best,
+            "plan_qty_leg1": self.plan_qty_leg1,
+            "plan_qty_leg2": self.plan_qty_leg2,
+            "plan_risk_krw": self.plan_risk_krw,
             "scan_strategy": self.scan_strategy,
             "entry_strategy": self.entry_strategy,
             "style": self.style,
@@ -330,6 +392,11 @@ class ScenarioRecord:
                 target=None if d.get("target") is None else float(d["target"]),
                 zone_lo=None if d.get("zone_lo") is None else float(d["zone_lo"]),
                 zone_hi=None if d.get("zone_hi") is None else float(d["zone_hi"]),
+                entry1_best=None if d.get("entry1_best") is None else float(d["entry1_best"]),
+                entry2_best=None if d.get("entry2_best") is None else float(d["entry2_best"]),
+                plan_qty_leg1=_opt_pos_int(d.get("plan_qty_leg1")),
+                plan_qty_leg2=_opt_pos_int(d.get("plan_qty_leg2")),
+                plan_risk_krw=None if d.get("plan_risk_krw") is None else float(d["plan_risk_krw"]),
                 scan_strategy=_opt_str(d.get("scan_strategy")),
                 entry_strategy=_opt_str(d.get("entry_strategy")),
                 style=_opt_str(d.get("style")),
@@ -383,6 +450,20 @@ def _finite_pos(v: Any) -> bool:
 
 def _opt_str(v: Any) -> str | None:
     return None if v is None else str(v)
+
+
+def _opt_pos_int(v: Any) -> int | None:
+    """Optional positive int for plan_qty (구파일 부재·null → None). bool 거부."""
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ScenarioRecordError(f"plan_qty must be int >= 1 or None, got {v!r}")
+    if isinstance(v, float) and not v.is_integer():
+        raise ScenarioRecordError(f"plan_qty must be int >= 1 or None, got {v!r}")
+    i = int(v)
+    if i < 1:
+        raise ScenarioRecordError(f"plan_qty must be int >= 1 or None, got {v!r}")
+    return i
 
 
 def _candidate_view_to_dict(item: CandidateItem) -> dict[str, Any]:
@@ -826,6 +907,46 @@ class ScenarioQueueStore:
                 scenario_id=rec.scenario_id, symbol=rec.symbol,
                 from_state=rec.state, to_state=ScenarioState.MANAGED,
                 reason="handoff", at=now.isoformat(),
+            )
+
+    def void_orphan_entry(
+        self,
+        scenario_id: str,
+        *,
+        now: datetime,
+        reason: str = "orphan_no_position",
+    ) -> ScenarioTransition:
+        """fire-after-save residual: ENTERED_* 인데 실포지션이 없을 때 큐 고아 마커를 ABORTED 로 정리.
+
+        호출자(reconcile_pending / shadow fire-after-fill 실패 복구)가 **포지션 부재를 이미 확인**한
+        뒤에만 쓴다. advance_all 의 abort 경로와 달리 fired_legs 가 있어도 허용(고아는 마커만 있고
+        포지션이 없는 상태). terminal evict + 쿨다운(churn 방지) — MANAGED 인계와 대칭·성공 아님.
+        """
+        with self._guard():
+            data = self._read()
+            idx = _find_index(data.records, scenario_id)
+            if idx is None:
+                raise KeyError(f"scenario_id not found: {scenario_id}")
+            rec = data.records[idx]
+            if rec.state not in _IN_POSITION:
+                raise ScenarioStateError(
+                    f"void_orphan_entry requires an ENTERED_* state, got {rec.state}"
+                )
+            _require_transition(rec.state, ScenarioState.ABORTED)
+            survivors = [r for j, r in enumerate(data.records) if j != idx]
+            cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            if self._cooldown_hours > 0:
+                cooldowns = {
+                    **cooldowns,
+                    _cooldown_key(rec.symbol, rec.playbook): (
+                        now + timedelta(hours=self._cooldown_hours)
+                    ).isoformat(),
+                }
+            self._write(survivors, cooldowns)
+            return ScenarioTransition(
+                scenario_id=rec.scenario_id, symbol=rec.symbol,
+                from_state=rec.state, to_state=ScenarioState.ABORTED,
+                reason=reason, at=now.isoformat(),
             )
 
     # ── crash 재로드 파티션 ─────────────────────────────────────────────────────

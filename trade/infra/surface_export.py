@@ -305,6 +305,24 @@ def _scenario_view(rec: Any) -> dict[str, Any]:
         "target": rec.target,
         "zone_lo": rec.zone_lo,
         "zone_hi": rec.zone_hi,
+        # EB-1 EntryBand 표시(구 레코드 best 부재 → worst 로 점 구간 표시).
+        "entry1_best": (
+            rec.entry1_best if getattr(rec, "entry1_best", None) is not None else rec.entry1
+        ),
+        "entry1_worst": rec.entry1,
+        "entry2_best": (
+            None
+            if rec.entry2 is None
+            else (
+                rec.entry2_best
+                if getattr(rec, "entry2_best", None) is not None
+                else rec.entry2
+            )
+        ),
+        "entry2_worst": rec.entry2,
+        "plan_qty_leg1": getattr(rec, "plan_qty_leg1", None),
+        "plan_qty_leg2": getattr(rec, "plan_qty_leg2", None),
+        "plan_risk_krw": getattr(rec, "plan_risk_krw", None),
         "scenario_gap_reason": rec.scenario_gap_reason,
         "expires_at": rec.expires_at,
     }
@@ -394,14 +412,6 @@ def build_candidates_section(
         cs = _finite(c.get("context_score"))
         if cs is not None:
             scores.append(cs)
-        if len(top) < _CANDIDATE_TOP_N:
-            top.append(
-                {
-                    "rank": c.get("rank"),
-                    "symbol": str(c.get("symbol") or ""),
-                    "context_score": c.get("context_score"),
-                }
-            )
         # 전략 카드 뷰(전 후보·화이트리스트 투영): 2단 라벨 + 타입 + 섹터 RS 태그.
         # scan_strategy 는 S3 SL1a(2026-07-11) 이후 파일만 실림 — 구파일 None = "미라벨" 카드로
         # 정직 표시(대시보드 소관). sector_rs_flag 는 engine_votes 문자열 태그에서 추출만(재계산 0).
@@ -414,6 +424,23 @@ def build_candidates_section(
         )
         strategies = c.get("scan_strategies")
         types = c.get("candidate_types")
+        tmpl_id = c.get("scenario_template_id")
+        if tmpl_id is not None and not isinstance(tmpl_id, str):
+            tmpl_id = None
+        if len(top) < _CANDIDATE_TOP_N:
+            # D3: top 표에 2단 라벨·template·섹터 직투영(대시보드 items 조인 불필요).
+            top.append(
+                {
+                    "rank": c.get("rank"),
+                    "symbol": str(c.get("symbol") or ""),
+                    "context_score": c.get("context_score"),
+                    "scan_strategy": c.get("scan_strategy"),
+                    "entry_strategy": c.get("entry_strategy"),
+                    "style": c.get("style"),
+                    "sector_rs_flag": sector_flag,
+                    "scenario_template_id": tmpl_id,
+                }
+            )
         items.append(
             {
                 "rank": c.get("rank"),
@@ -427,6 +454,7 @@ def build_candidates_section(
                 if isinstance(types, list) else [],
                 "style": c.get("style"),
                 "sector_rs_flag": sector_flag,
+                "scenario_template_id": tmpl_id,
             }
         )
     dq = doc.get("data_quality") if isinstance(doc.get("data_quality"), dict) else {}
