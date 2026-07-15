@@ -762,7 +762,7 @@ def observe_once(
     notify_transition: Callable[[str], None] | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,
     band_advance_enabled: bool = False,
-    band_wait_enabled: bool = False,
+    band_wait_enabled: bool = True,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
 
@@ -1767,7 +1767,7 @@ def run_observe_loop(
     notify_transition: Callable[[str], None] | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(observe_once 로 전달·None=미배선)
     band_advance_enabled: bool = False,
-    band_wait_enabled: bool = False,
+    band_wait_enabled: bool = True,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -2194,7 +2194,7 @@ class ScenarioQueueReloader:
         *,
         now: datetime,
         band_advance_enabled: bool = False,
-        band_wait_enabled: bool = False,
+        band_wait_enabled: bool = True,
         wait_ctx_fn: Callable[[str], object | None] | None = None,
         rvol_decay_k: float = 0.7,
         time_t0_sec: float = 30.0,
@@ -2697,9 +2697,9 @@ def main(argv: list[str] | None = None) -> None:
         max_runtime_sec=args.max_runtime_sec,
         candidate_reloader=candidate_reloader.current,
         reloader_failed=candidate_reloader.last_load_failed,  # P1-5: sustained-failure health alert
-        # EB-6: EntryBand advance 파리티(order_loop 와 SAME env).
+        # EB-6/7: EntryBand advance 파리티(order_loop 와 SAME). WAIT 는 기본 ON(별도 env 없음).
         band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
-        band_wait_enabled=settings.get_bool("ENTRY_BAND_WAIT_ENABLED", False),
+        band_wait_enabled=True,
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(current 와 동일 store·side-map 단일 소스) — observe_once
         # 가 fire-after-save·advance·handoff 에 사용(shadow, live order_loop 과 대칭).
         entry_ledger=candidate_reloader,

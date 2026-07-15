@@ -5469,7 +5469,7 @@ def order_tick(
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(fire-after-save·None=미배선)
     # EB-6: EntryBand advance 파리티(observe 와 동일 플래그). False=구 거동(advance_all 만).
     band_advance_enabled: bool = False,
-    band_wait_enabled: bool = False,
+    band_wait_enabled: bool = True,
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -5805,7 +5805,7 @@ def run_order_loop(
     scheduler: ObserveScheduler | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(order_tick 로 전달·None=미배선)
     band_advance_enabled: bool = False,  # EB-6 EntryBand advance 파리티
-    band_wait_enabled: bool = False,
+    band_wait_enabled: bool = True,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -6247,7 +6247,7 @@ def run_supervised_order_loop(
     scheduler: ObserveScheduler | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(run_order_loop 로 전달·None=미배선)
     band_advance_enabled: bool = False,
-    band_wait_enabled: bool = False,
+    band_wait_enabled: bool = True,
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
@@ -6797,9 +6797,9 @@ def main(argv: list[str] | None = None) -> None:
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(candidate_reloader 와 동일 store·side-map) — order_tick
         # 이 fire-after-save·advance·handoff 에 사용. current() 와 원장 상태 단일 소스(이원화 0).
         entry_ledger=candidate_reloader,
-        # EB-6: EntryBand advance 파리티(observe 와 SAME env). default ON(prior-first)·WAIT 지표 OFF.
+        # EB-6/7: EntryBand advance 파리티(observe 와 SAME). WAIT 기본 ON(별도 env 없음·prior-first).
         band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
-        band_wait_enabled=settings.get_bool("ENTRY_BAND_WAIT_ENABLED", False),
+        band_wait_enabled=True,
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
         notify_transition=_notify_transition,

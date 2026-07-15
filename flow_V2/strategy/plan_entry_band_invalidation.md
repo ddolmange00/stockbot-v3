@@ -1,6 +1,6 @@
 # 시나리오 우선 진입 — 무효화 · 진입 구간 · 대기/강매수 설계
 
-> **상태**: 설계 잠금 (2026-07-15 owner D1–D5) · **EB-0…EB-7 완료** (WAIT 기본 OFF · shadow 측정 시 `ENTRY_BAND_WAIT_ENABLED=true`)  
+> **상태**: 설계 잠금 (2026-07-15 owner D1–D5) · **EB-0…EB-7 완료** (WAIT **기본 ON** · 별도 env 없음)  
 
 
 
@@ -397,7 +397,7 @@ fill_price better than band_worst →
 ### 7-1. EB-7 WaitBetter 틱 피처 배선 (2026-07-15)
 
 **문제:** EB-3 순수 함수·family 표는 있으나, 틱마다 `wait_features` 를 채우는 producer 가 없어
-`ENTRY_BAND_WAIT_ENABLED=true` 시 score=0→loose 만 발화(WAIT 의미 없음).
+WAIT 경로가 score=0→loose 만 발화(의미 없음).
 
 **목표:** observe·order 의 `ScenarioQueueReloader.advance` 가 동일 함수로 피처를 조립해
 `advance_band(wait_features_fn=…)` 에 주입. shadow/live 이원화 0.
@@ -422,14 +422,14 @@ fill_price better than band_worst →
 **상태 저장:** `ScenarioQueueReloader` 인메모리 `dict[scenario_id → WaitFeatureState]`  
 (rvol_peak, band_entered_at). 재시작 시 peak/entered_at 리셋 = 정직 fail-open(WAIT 약화·loose 쪽).
 
-**env:**
+**env / 기본 동작:**
 
 | 키 | 기본 | 의미 |
 |---|---|---|
-| `ENTRY_BAND_ADVANCE_ENABLED` | true | band SM |
-| `ENTRY_BAND_WAIT_ENABLED` | **false** → 배선 후 shadow 측정 시 true 권장 | WaitBetter 점수 경로 |
-| (선택) `WAIT_RVOL_DECAY_K` | 0.7 | score_rvol_decay k |
-| (선택) `WAIT_TIME_T0_SEC` | 30 | score_time_min t0 |
+| `ENTRY_BAND_ADVANCE_ENABLED` | true | band SM (OFF 시에만 전체 band/WAIT 정지) |
+| ~~`ENTRY_BAND_WAIT_ENABLED`~~ | **삭제** | WaitBetter 는 band SM ON 이면 **항상 ON**(별도 env 없음) |
+| (선택·미배선) `WAIT_RVOL_DECAY_K` | 0.7 | score_rvol_decay k (코드 default) |
+| (선택·미배선) `WAIT_TIME_T0_SEC` | 30 | score_time_min t0 (코드 default) |
 
 **불변식:** edge FORCE · invalidation ABORT 는 WAIT 점수 무관. 결측 축=0. 주문 0(advance 만).
 
@@ -440,7 +440,7 @@ fill_price better than band_worst →
 - `ScenarioQueueReloader.advance(wait_ctx_fn=…)` — 피처 조립 + `_wait_feature_state` 인메모리
 - `observe_loop` / `order_loop` — 동일 `_wait_ctx` (스냅샷+indicators, 추가 KIS 콜 0)
 - 테스트: `tests/unit/test_wait_features.py`
-- 기본 `ENTRY_BAND_WAIT_ENABLED=false` 유지 (배선 후 thr 측정 전 loose-only 회귀 방지)
+- WAIT **기본 ON**(env 키 없음). family thr·결측=0·edge FORCE 불변. thr 보정은 shadow 실측으로.
 
 ---
 
@@ -503,5 +503,5 @@ shadow/live 체결 로그:
 | 뭐 추가? | EntryBand · WaitBetter · Band 상태기계 · plan_risk_from_bands · inv evaluator |
 | 외부 조사? | 1R·anti-martingale·limit miss-trade·ORB/VWAP retest·구조 무효 → §5 지표 카탈로그 |
 
-**다음 액션:** shadow 에서 `ENTRY_BAND_WAIT_ENABLED=true` 측정 → thr 보정 → owner 점화.  
+**다음 액션:** shadow 실측으로 thr/family 보정 → owner 점화.  
 **잔여 해소:** ladder fire-after-risk 정렬 완료(Grok HIGH residual · risk 통과 후 fire 마커).
