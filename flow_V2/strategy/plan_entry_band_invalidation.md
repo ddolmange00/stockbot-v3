@@ -1,6 +1,7 @@
 # 시나리오 우선 진입 — 무효화 · 진입 구간 · 대기/강매수 설계
 
-> **상태**: 설계 잠금 (2026-07-15 owner D1–D5) · **EB-0…EB-4 완료** · 다음 = EB-5  
+> **상태**: 설계 잠금 (2026-07-15 owner D1–D5) · **EB-0…EB-5 완료** · 다음 = EB-6  
+
 
 
 
@@ -384,7 +385,7 @@ fill_price better than band_worst →
 | **EB-2** | ✅ Band 상태기계 (IN_BAND / FORCE / ABORT) · FORCE at edge | 고 (order-path) | 분기표 TDD · shadow first |
 | **EB-3** | ✅ WaitBetter **가중 합** 순수 함수 + family별 신호 세트·유 thr | 중 | AND 0 · 결측=0 기여 · 지표 전무 시 score=0→loose fill |
 | **EB-4** | ✅ 전략별 EntryGateProfile 확장 · invalidation evaluator 배선 | 중 | family 표 §2-5 최소 3 family |
-| **EB-5** | 유리 체결 qty **리스케일** (owner 승인·제대로) | 중 | 1R 상한·anti-martingale·캡 테스트 전수 |
+| **EB-5** | ✅ 유리 체결 qty **리스케일** (owner 승인·제대로) | 중 | 1R 상한·anti-martingale·캡 테스트 전수 |
 | **EB-6** | live order-path parity · Grok 교차 (점화 전) | 고 | safety-auditor + cross-model |
 
 **EB-0을 먼저** — 설계 충돌을 즉시 제거하고, band 없이도 시나리오 집행이 1R 철학과 맞음.  
@@ -451,4 +452,4 @@ shadow/live 체결 로그:
 | 뭐 추가? | EntryBand · WaitBetter · Band 상태기계 · plan_risk_from_bands · inv evaluator |
 | 외부 조사? | 1R·anti-martingale·limit miss-trade·ORB/VWAP retest·구조 무효 → §5 지표 카탈로그 |
 
-**다음 액션:** **EB-5** 유리 체결 qty 리스케일 (1R 상한·anti-martingale·캡 테스트).
+**다음 액션:** **EB-6** live order-path parity · Grok 교차 (점화 전).

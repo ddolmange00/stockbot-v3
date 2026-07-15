@@ -24,7 +24,10 @@ from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 __all__ = [
     "EntryBand",
     "EntryBandError",
+    "RescaleResult",
     "point_band",
+    "rescale_qty_favorable_fill",
+    "rescale_qty_for_scenario_leg",
     "resolve_leg_band",
     "size_bands_worst_case_1r",
 ]
@@ -136,4 +139,174 @@ def size_bands_worst_case_1r(
         max_position_pct=max_position_pct,
         weights=weights,
         first_is_immediate=True,
+    )
+
+
+@dataclass(frozen=True)
+class RescaleResult:
+    """EB-5 유리 체결 qty 리스케일 결과(순수·감사 가능)."""
+
+    qty: int
+    fill_price: float
+    plan_stop: float
+    residual_risk_krw: float
+    risk_used_krw: float
+    favorable: bool  # fill < band_worst (롱)
+    capped_by: str | None  # None | "planned_qty" | "anti_martingale" | "notional" | "risk_budget"
+
+    def __post_init__(self) -> None:
+        if not (isinstance(self.qty, int) and not isinstance(self.qty, bool) and self.qty >= 0):
+            raise EntryBandError(f"RescaleResult.qty must be int >= 0, got {self.qty!r}")
+
+
+def rescale_qty_favorable_fill(
+    *,
+    fill_price: float,
+    plan_stop: float,
+    band_worst: float,
+    risk_budget_krw: float,
+    already_committed_risk_krw: float = 0.0,
+    planned_qty: int | None = None,
+    planned_qty_cap: int | None = None,
+    max_notional_krw: float | None = None,
+) -> RescaleResult | None:
+    """EB-5: 롱 유리 체결 시 qty 상향 리스케일(1R 상한·anti-martingale·캡).
+
+    설계 §4-3:
+      residual_risk = budget - already_committed
+      qty' = floor(residual_risk / (fill_price - plan_stop))
+      qty' = min(qty', planned_qty_cap, notional_cap)
+      **1R 상한 절대 초과 금지**
+
+    규약:
+      - 롱 유리 = ``fill_price < band_worst`` (마지노선보다 낮은 체결).
+      - 비유리(fill ≥ worst) = 상향 금지; ``planned_qty`` 있으면 그 값(1R 재검증 후 축소만),
+        없으면 residual 로 fill 기준 사이징(상향 아님·계획 없는 경로).
+      - ``planned_qty_cap`` = anti-martingale·노출 상한(예: leg1 계획 qty · 상위 leg 비증가).
+      - 기하 불능/예산 0 → None(honest no-size).
+      - 반환 qty 에 대해 항상 ``qty*(fill-stop) ≤ residual_risk + 1e-9``.
+    """
+    if not all(
+        math.isfinite(x) and x > 0.0
+        for x in (fill_price, plan_stop, band_worst, risk_budget_krw)
+    ):
+        return None
+    if not math.isfinite(already_committed_risk_krw) or already_committed_risk_krw < 0.0:
+        return None
+    if not (plan_stop < fill_price):
+        return None  # long stop 계약
+    residual = risk_budget_krw - already_committed_risk_krw
+    if residual <= 0.0:
+        return None
+    per_share = fill_price - plan_stop
+    if per_share <= 0.0:
+        return None
+
+    favorable = fill_price < band_worst
+    # risk-budget raw qty
+    qty_risk = math.floor(residual / per_share)
+    if qty_risk < 1:
+        return None
+
+    qty = qty_risk
+    capped_by: str | None = "risk_budget"
+
+    if not favorable and planned_qty is not None:
+        # 상향 금지: planned 을 상한(및 기본)으로 — 더 큰 risk-qty 로 올리지 않음
+        if not (isinstance(planned_qty, int) and not isinstance(planned_qty, bool) and planned_qty >= 1):
+            return None
+        qty = min(qty_risk, planned_qty)
+        capped_by = "planned_qty" if qty < qty_risk else "risk_budget"
+        # planned 없으면 fill 기준 1R 만 (상향 개념 없음)
+
+    # anti-martingale / planned cap (상·하한 공통)
+    if planned_qty_cap is not None:
+        if not (
+            isinstance(planned_qty_cap, int)
+            and not isinstance(planned_qty_cap, bool)
+            and planned_qty_cap >= 1
+        ):
+            return None
+        if qty > planned_qty_cap:
+            qty = planned_qty_cap
+            capped_by = "anti_martingale"
+
+    # notional cap
+    if max_notional_krw is not None:
+        if not (math.isfinite(max_notional_krw) and max_notional_krw > 0.0):
+            return None
+        qty_notional = math.floor(max_notional_krw / fill_price)
+        if qty_notional < 1:
+            return None
+        if qty > qty_notional:
+            qty = qty_notional
+            capped_by = "notional"
+
+    if qty < 1:
+        return None
+
+    risk_used = qty * per_share
+    # 1R 불변식(부동소수 여유)
+    if risk_used > residual + 1e-6:
+        # 이론상 floor 로 불가 — 방어적 1주 축소
+        while qty >= 1 and qty * per_share > residual + 1e-6:
+            qty -= 1
+            capped_by = "risk_budget"
+        if qty < 1:
+            return None
+        risk_used = qty * per_share
+
+    return RescaleResult(
+        qty=qty,
+        fill_price=float(fill_price),
+        plan_stop=float(plan_stop),
+        residual_risk_krw=float(residual),
+        risk_used_krw=float(risk_used),
+        favorable=favorable,
+        capped_by=capped_by,
+    )
+
+
+def rescale_qty_for_scenario_leg(
+    rec: object,
+    *,
+    fill_price: float,
+    risk_budget_krw: float,
+    leg: int = 1,
+    already_committed_risk_krw: float = 0.0,
+    max_notional_krw: float | None = None,
+    anti_martingale_cap: int | None = None,
+) -> RescaleResult | None:
+    """EB-5: ScenarioRecord leg1/2 계획 필드 + band 로 유리 체결 리스케일.
+
+    leg=1 → entry1/plan_qty_leg1 · leg=2 → entry2/plan_qty_leg2.
+    ``anti_martingale_cap`` 미지정 시 leg2 는 plan_qty_leg1 을 캡으로(비증가 prior).
+    plan_qty 부재 = planned 없이 residual 사이징만.
+    """
+    if leg not in (1, 2):
+        raise EntryBandError(f"leg must be 1 or 2, got {leg!r}")
+    stop = getattr(rec, "stop", None)
+    if leg == 1:
+        band = rec.leg1_band() if hasattr(rec, "leg1_band") else None
+        planned = getattr(rec, "plan_qty_leg1", None)
+        worst = band.worst if band is not None else getattr(rec, "entry1", None)
+    else:
+        band = rec.leg2_band() if hasattr(rec, "leg2_band") else None
+        if band is None:
+            return None
+        planned = getattr(rec, "plan_qty_leg2", None)
+        worst = band.worst
+        if anti_martingale_cap is None:
+            anti_martingale_cap = getattr(rec, "plan_qty_leg1", None)
+    if stop is None or worst is None:
+        return None
+    return rescale_qty_favorable_fill(
+        fill_price=fill_price,
+        plan_stop=float(stop),
+        band_worst=float(worst),
+        risk_budget_krw=risk_budget_krw,
+        already_committed_risk_krw=already_committed_risk_krw,
+        planned_qty=planned if isinstance(planned, int) else None,
+        planned_qty_cap=anti_martingale_cap,
+        max_notional_krw=max_notional_krw,
     )
