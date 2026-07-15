@@ -44,6 +44,11 @@ from trade.manage.conviction_modulate import (
     modulate_levers,
     structure_lo_raise_candidate,
 )
+from trade.manage.dynamic_manage import (
+    modulate_tp_ladder,
+    should_promote_to_swing,
+    should_reverse_signal_exit,
+)
 from trade.manage.exit_forecast import (
     ExitForecastParams,
     ForecastLean,
@@ -99,27 +104,33 @@ class PositionManager:
         r = position.per_share_risk
         entry = position.entry_price
         price = ctx.last_price
-        # T-2 (flow/13 S0D §3 T-2): effective TP1 fire price. anchor="r_multiple"(기본) → entry+tp1_r*R
-        # (byte-불변). anchor="structure_target" → min(R 목표, target_at_entry) = 구조 목표가 더 가까우면
-        # 거기서 익절. 브랜치 3.5(arm 은 price<TP1 에서만)와 4(TP1 발동)가 SAME 값을 써야 상태머신 불변식
-        # (arm 이 TP1 을 선점 안 함·TP1 클리어 틱은 branch 4 로 통과)이 보존된다 — 한 번 계산해 공유.
-        tp1_price = tp1_target_price(
-            entry, r, p.tp1_r, anchor=p.tp1_anchor, target_at_entry=position.target_at_entry,
-        )
-
-        # P-DYN-1: conviction lean 1회 계산 → 승자측 레버 변조(소프트 청산 금지).
-        # 축 부재 → HOLD lean → 변조 no-op(정적 prior 유지).
+        # P-DYN / #6/#16/#17/#20: conviction 1회 계산.
         lean = ForecastLean.HOLD
-        if p.winner_conviction_modulated or p.pyramid_conviction_gated:
-            lean = compute_exit_forecast(
+        n_axes = 0
+        need_fc = (
+            p.winner_conviction_modulated
+            or p.pyramid_conviction_gated
+            or p.reverse_signal_enabled
+            or p.dynamic_tp_enabled
+            or p.promote_to_swing_enabled
+        )
+        if need_fc:
+            _fc = compute_exit_forecast(
                 position, ctx,
                 ExitForecastParams(add_thr=p.pyramid_conviction_add_thr),
-            ).lean
+            )
+            lean = _fc.lean
+            n_axes = _fc.n_axes_present
+
         eff_trail_r = p.trail_r
         eff_ch = p.chandelier_mult
         eff_arm_r = p.arm_r
         eff_gb_frac = p.giveback_frac
         eff_stall = p.time_stop_stall_bars
+        eff_tp1_r = p.tp1_r
+        eff_tp1_frac = p.tp1_fraction
+        eff_tp2_r = p.tp2_r
+        eff_tp2_frac = p.tp2_fraction
         if p.winner_conviction_modulated:
             mod = modulate_levers(
                 lean=lean,
@@ -135,6 +146,24 @@ class PositionManager:
             eff_arm_r = mod.arm_r
             eff_gb_frac = mod.giveback_frac
             eff_stall = mod.time_stop_stall_bars
+        if p.dynamic_tp_enabled:
+            tp_mod = modulate_tp_ladder(
+                lean=lean,
+                tp1_r=p.tp1_r,
+                tp1_fraction=p.tp1_fraction,
+                tp2_r=p.tp2_r,
+                tp2_fraction=p.tp2_fraction,
+                arm_r=eff_arm_r,
+            )
+            eff_tp1_r = tp_mod.tp1_r
+            eff_tp1_frac = tp_mod.tp1_fraction
+            eff_tp2_r = tp_mod.tp2_r
+            eff_tp2_frac = tp_mod.tp2_fraction
+
+        # T-2: effective TP1 fire price — dynamic_tp 적용 후 공유(arm 선점 금지 불변식).
+        tp1_price = tp1_target_price(
+            entry, r, eff_tp1_r, anchor=p.tp1_anchor, target_at_entry=position.target_at_entry,
+        )
 
         # 1. already flat -> nothing to do
         if position.state == PositionState.EXITED:
@@ -205,6 +234,29 @@ class PositionManager:
                     new_state=PositionState.EXITED, last_price=price,
                 )
 
+        # 3.42 #6 역신호 청산 — giveback 후·arm 전. EXIT lean ∧ structure 붕괴 ∧ 패자만.
+        # 승자 soft-exit 금지(mfe >= thr 차단).
+        mfe_r_now = (new_high - entry) / r if new_high > entry else 0.0
+        structure_broken = (
+            position.structure_lo is not None
+            and math.isfinite(position.structure_lo)
+            and price < position.structure_lo
+        )
+        if should_reverse_signal_exit(
+            lean=lean,
+            mfe_r=mfe_r_now,
+            structure_broken=structure_broken,
+            n_axes=n_axes,
+            min_mfe_r=p.reverse_signal_min_mfe_r,
+            enabled=p.reverse_signal_enabled,
+        ):
+            return self._result(
+                position, PositionAction.FULL_EXIT, reason="reverse_signal",
+                exit_qty=position.qty_open, exit_price=price,
+                new_stop=position.current_stop, new_qty=0, new_high=new_high,
+                new_state=PositionState.EXITED, last_price=price,
+            )
+
         # 3.45 M-9 부분 손절(리스크 축소) — giveback(3.4)와 arm(3.5) 사이. 미실현 손실 상태(price < entry)에서
         # 가격이 entry→stop 거리(=R)의 risk_cut_trigger_frac 이상 침투했으면 잔량의 risk_cut_frac 을 1회 부분
         # 청산(stop 불변·raise-only 무접촉). research/03 E4 §1 "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의
@@ -253,11 +305,10 @@ class PositionManager:
                     new_state=PositionState.INITIAL_RISK, last_price=price,
                 )
 
-        # 4. TP1: partial out + raise stop to breakeven. exit_price = tp1_price (T-2: structure-anchor
-        # 시 구조 목표가·기본 시 R 목표가 — 발동 임계와 체결가가 SAME 값이어야 realized R 이 정합).
+        # 4. TP1: partial out + raise stop to breakeven (#16/#17 eff_tp* 사용).
         if position.state == PositionState.INITIAL_RISK:
             if price >= tp1_price:
-                q = scale_out_qty(position.qty_open, p.tp1_fraction)
+                q = scale_out_qty(position.qty_open, eff_tp1_frac)
                 if q >= 1:
                     new_qty = position.qty_open - q
                     new_stop = breakeven_stop(position.current_stop, entry)
@@ -271,8 +322,9 @@ class PositionManager:
 
         # 5. TP2: partial out + begin trailing -> RUNNER
         elif position.state == PositionState.TP1_LOCKED:
-            if price >= tp_target(entry, r, p.tp2_r):
-                q = scale_out_qty(position.qty_open, p.tp2_fraction)
+            tp2_price = tp_target(entry, r, eff_tp2_r)
+            if price >= tp2_price:
+                q = scale_out_qty(position.qty_open, eff_tp2_frac)
                 if q >= 1:
                     new_qty = position.qty_open - q
                     new_stop = trail_stop(
@@ -282,7 +334,7 @@ class PositionManager:
                     state = PositionState.EXITED if new_qty == 0 else PositionState.RUNNER
                     return self._result(
                         position, PositionAction.PARTIAL_EXIT, reason="tp2_partial_start_trail",
-                        exit_qty=q, exit_price=tp_target(entry, r, p.tp2_r),
+                        exit_qty=q, exit_price=tp2_price,
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
                         last_price=price,
                     )
@@ -322,13 +374,24 @@ class PositionManager:
         if add_result is not None:
             return add_result
 
-        # 7. nothing fired. LOWEST precedence: M-7 time-stop (dead money). Evaluated only here so a
-        # stop/giveback/TP/trail always preempts it. compute_time_stop is the pure SSOT decider and
-        # applies its OWN gates (INITIAL_RISK only, MFE-gated, None-contract on unwired bars_held) so
-        # BOTH callers (shadow ShadowPosition + live LoopLedger.seen_trading_dates) share ONE judgment;
-        # a caller that passes bars_held=None (metadata unavailable this tick) legitimately HOLDs. mfe_r
-        # = current-tick-inclusive high-water excursion in R (matches time_stop.py:32 caller contract);
-        # gated on new_high > entry so a never-moved position feeds mfe_r=0 (dead money), never negative.
+        # 6.6 #20 스타일 승격 — ADD/pyramid 후·time_stop 전. qty/stop 무변 제안.
+        if should_promote_to_swing(
+            style_at_entry=position.style_at_entry,
+            mfe_r=mfe_r_now,
+            lean=lean,
+            bars_held=ctx.bars_held,
+            min_mfe_r=p.promote_min_mfe_r,
+            min_bars_held=p.promote_min_bars_held,
+            enabled=p.promote_to_swing_enabled,
+        ):
+            return self._result(
+                position, PositionAction.PROMOTE_TO_SWING, reason="promote_to_swing",
+                exit_qty=0, exit_price=None, new_stop=position.current_stop,
+                new_qty=position.qty_open, new_high=new_high, new_state=position.state,
+                last_price=price, new_style="SWING",
+            )
+
+        # 7. nothing fired. LOWEST precedence: M-7 time-stop (dead money).
         if ctx.bars_held is not None:
             ts_mfe_r = (new_high - entry) / r if new_high > entry else 0.0
             ts_decision = compute_time_stop(
@@ -423,6 +486,7 @@ class PositionManager:
         new_state: PositionState,
         add_qty: int = 0,
         last_price: float | None = None,
+        new_style: str | None = None,
     ) -> ManageResult:
         result = ManageResult(
             run_id=position.run_id,
@@ -437,6 +501,7 @@ class PositionManager:
             new_high_water=new_high,
             new_state=new_state,
             add_qty=add_qty,
+            new_style=new_style,
         )
         # 관측성(감사 S3): position_action 로그에 이 틱의 관측가를 병기 → "미상승(high_water 정체) vs
         # stale(피드 결손)" 사후 구분. ManageResult 스키마는 확장하지 않는다(순수 decider 계약 불변) —

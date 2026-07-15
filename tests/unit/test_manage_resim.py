@@ -95,14 +95,24 @@ def test_pyramid_disabled_no_add():
 
 # ── 시간손절(조기손절·dead money) + bars_held off-by-one ────────────────────────
 def test_time_stop_dead_money_at_stall_bars():
-    """5봉 정체·MFE<0.5R(dead money) → bar_index 5 에서 time_stop(bars_held off-by-one 고정)."""
+    """5봉 정체·MFE<0.5R(dead money) → bar_index 5 에서 time_stop(bars_held off-by-one 고정).
+
+    conviction 변조 OFF 로 stall 임계를 정적 격리(P-DYN-1 EXIT lean 이 stall 단축 가능).
+    """
+    p = ManageParams(
+        winner_conviction_modulated=False,
+        reverse_signal_enabled=False,
+        dynamic_tp_enabled=False,
+        promote_to_swing_enabled=False,
+        pyramid_conviction_gated=False,
+    )
     flat = (100.0, 102.0, 99.0, 100.0)       # high 102 → MFE 0.2R < 0.5·스탑/TP 무접촉
-    r = _run([flat] * 6)                       # bar 0..5 → bar5 bars_held=5 == stall_bars
+    r = _run([flat] * 6, params=p)             # bar 0..5 → bar5 bars_held=5 == stall_bars
     assert r.exit_reason == "time_stop"
     assert r.bars_held == 5
     assert r.closed_by == "exit"
 
-    r4 = _run([flat] * 5)                       # bar 0..4 → bars_held 최대 4 < 5 → 미발화·mark
+    r4 = _run([flat] * 5, params=p)            # bar 0..4 → bars_held 최대 4 < 5 → 미발화·mark
     assert r4.exit_reason == "open_marked"
 
 

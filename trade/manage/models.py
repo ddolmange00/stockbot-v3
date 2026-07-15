@@ -51,6 +51,8 @@ class PositionAction(StrEnum):
     TIGHTEN_SL = "tighten_sl"      # discrete stop raise (breakeven at TP1)
     TRAIL = "trail"                # continuous stop raise while running
     ADD = "add"                    # M-4 pyramiding: add to a winner (BUY add_qty), raise whole stop
+    # #20: 수익 단타 → 스윙 승격 제안(qty/stop 무변·caller 가 style/eod 정책 적용)
+    PROMOTE_TO_SWING = "promote_to_swing"
 
 
 class PositionError(ValueError):
@@ -128,6 +130,16 @@ class ManageParams:
     winner_conviction_modulated: bool = True
     # M-U8: structure_lo 위 홀드 시 stop 을 structure_lo 까지 raise-only. True=기본 ON.
     structure_lo_raise_enabled: bool = True
+    # #6 역신호 청산(prior-first): EXIT lean ∧ structure 붕괴 ∧ 패자(MFE < thr) 만 FULL_EXIT.
+    # 승자 soft-exit 금지. True=기본 ON.
+    reverse_signal_enabled: bool = True
+    reverse_signal_min_mfe_r: float = 0.5  # time_stop_min_mfe 와 동형 prior
+    # #16/#17 동적 TP: lean 으로 tp1/tp2 거리·부분비율 변조. True=기본 ON.
+    dynamic_tp_enabled: bool = True
+    # #20 스타일 승격: 수익 단타 + ADD lean → PROMOTE_TO_SWING 제안. True=기본 ON.
+    promote_to_swing_enabled: bool = True
+    promote_min_mfe_r: float = 1.0
+    promote_min_bars_held: int = 1
     # M-9 부분 손절(리스크 축소) — flow/13 S0D §4 M-9 · research/03 E4 §1 표 "부분 손절 (리스크 축소)".
     # 근거: "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의 보유 중 버전 — 손절선 도달 前 선제 리스크 축소.
     # 미실현 손실 상태(price < entry)에서 가격이 entry→stop 거리의 risk_cut_trigger_frac 이상 침투(진입가에서
@@ -313,6 +325,8 @@ class Position:
     # None = 미추적(구 포지션·미배선 경로) → MAE None(honest·excursions None 유지). 진입 시 fill 가로 init·
     # 매 tick min(prev, price) 갱신(caller-side·position_manager 무접촉). raise-only 등 불변식과 무관.
     low_water_price: float | None = None
+    # #20: 진입 시점 스타일("DAY"/"INTRADAY"/"SWING"). None=미상(승격 게이트 fail-closed).
+    style_at_entry: str | None = None
 
     def __post_init__(self) -> None:
         for name, val in (
@@ -465,6 +479,8 @@ class ManageResult:
     # M-4 피라미딩: ADD 액션일 때만 > 0 (추가 매수 수량). 다른 액션은 0 (add 없음). new_qty_open 은 ADD
     # 여도 이 틱에 즉시 갱신하지 않는다(집행이 별도 leg 체결로 qty 를 늘림·PARTIAL_EXIT 의 deferred 와 대칭).
     add_qty: int = 0
+    # #20: PROMOTE_TO_SWING 일 때 "SWING". 그 외 None.
+    new_style: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -480,4 +496,5 @@ class ManageResult:
             "new_high_water": self.new_high_water,
             "new_state": self.new_state.value,
             "add_qty": self.add_qty,
+            "new_style": self.new_style,
         }

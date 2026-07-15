@@ -401,8 +401,8 @@ CLI·10 TDD green·ruff clean). SSOT 재사용(이원화 0): look-ahead 게이�
 
 **요약(2026-07-14 원감사)**: STATIC 다수 · DYNAMIC 0 · #11/#12t 갭.
 **★P-DYN-1 후(2026-07-15)**: DYNAMIC = **#3 giveback_frac 변조 · #4 time_stop stall 변조 · #7/#8 trail±chandelier 변조 · #9 arm_r 변조 · #11 pyramid conviction · structure_lo raise**.
-#12t ✅M1 · **M-U7 ✅** · **M-U6 ✅**(anticipatory streak·close_confirm·time → thesis_bias 급감·하드 청산 병행).
-**다음 = #6/#16/#17/#20 또는 점화 게이트**.
+#12t ✅M1 · M-U7 ✅ · M-U6 ✅ · **#6 역신호 · #16/#17 동적 TP · #20 승격 ✅** (2026-07-15).
+**다음 = caller 승격 소비(eod 정책)·#8 trail defer 정교화 또는 점화 게이트**.
 
 ### 11-8. 슬라이스 재정렬 (커버리지 맵 → 착수 순서·KR-gate 반영)
 **핵심 통찰: conviction 훅은 이미 배관됨**(축 live+shadow 주입 완료) — `manage()` 에 `compute_exit_forecast` **호출 1줄 + 소비 분기**만
