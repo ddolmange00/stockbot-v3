@@ -189,21 +189,59 @@ def test_build_scenarios_section_labels_and_coords():
     assert w["entry1"] == 100.0 and w["entry2"] == 95.0 and w["stop"] == 90.0
     assert w["scenario_gap_reason"] == "no_pullback_geometry"
     assert "candidate_view" not in w                        # opaque snapshot excluded
+    # ST6: template_id는 candidate_view.scenario_template_id 투영(없으면 None 정직)
+    assert "scenario_template_id" in w
+    assert w["scenario_template_id"] is None
     assert sec["error"] is None and sec["blank_reason"] is None
+
+
+def test_build_scenarios_section_template_id_from_candidate_view():
+    view = CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
+        key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
+        scenario_template_id="T07",
+    )
+    sec = surface_export.build_scenarios_section([_scenario(candidate_view=view)], [])
+    assert sec["watching"][0]["scenario_template_id"] == "T07"
 
 
 def test_build_candidates_section_projects_whitelist_only():
     doc = {
         "created_at_utc": "2026-06-15T00:00:00+00:00",
         "candidates": [
-            {"rank": 1, "symbol": "005930", "context_score": 82.0, "opaque_extra": "DROP-ME"},
+            {
+                "rank": 1,
+                "symbol": "005930",
+                "context_score": 82.0,
+                "opaque_extra": "DROP-ME",
+                "scan_strategy": "SWING_BREAKOUT",
+                "entry_strategy": "BREAKOUT_WAIT",
+                "style": "SWING",
+                "engine_votes": ["SECTOR_LEADING"],
+                "scenario_template_id": "T01",
+            },
         ],
     }
     sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json", now=_NOW)
     assert sec["count"] == 1
     (row,) = sec["top"]
-    assert row == {"rank": 1, "symbol": "005930", "context_score": 82.0}
+    # D3: top 화이트리스트 = 점수 + 2단 라벨 + template + 섹터 플래그 (opaque 제외)
+    assert row == {
+        "rank": 1,
+        "symbol": "005930",
+        "context_score": 82.0,
+        "scan_strategy": "SWING_BREAKOUT",
+        "entry_strategy": "BREAKOUT_WAIT",
+        "style": "SWING",
+        "sector_rs_flag": "LEADING",
+        "scenario_template_id": "T01",
+    }
     assert "opaque_extra" not in json.dumps(sec)           # non-whitelisted field dropped
+    (item,) = sec["items"]
+    assert item["scenario_template_id"] == "T01"
+    assert item["sector_rs_flag"] == "LEADING"
 
 
 # ── 통합 조립: 모든 소스 present ─────────────────────────────────────────────────────

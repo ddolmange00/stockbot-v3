@@ -165,10 +165,11 @@ def test_illegal_transitions():
     # skip forward
     assert not is_legal_transition(S.WATCH, S.ENTERED_LEG1)
     assert not is_legal_transition(S.APPROACH, S.ENTERED_LEG1)
-    # in-position may NOT abort/expire (무보호 고아 차단)
-    assert not is_legal_transition(S.ENTERED_LEG1, S.ABORTED)
+    # in-position: EXPIRED 금지. ABORTED 는 void_orphan_entry(포지션 없는 fire residual) 전용으로 합법.
+    assert is_legal_transition(S.ENTERED_LEG1, S.ABORTED)
+    assert is_legal_transition(S.ENTERED_LEG2, S.ABORTED)
     assert not is_legal_transition(S.ENTERED_LEG1, S.EXPIRED)
-    assert not is_legal_transition(S.ENTERED_LEG2, S.ABORTED)
+    assert not is_legal_transition(S.ENTERED_LEG2, S.EXPIRED)
     # terminal is a sink
     for term in (S.MANAGED, S.ABORTED, S.EXPIRED):
         for nxt in S:

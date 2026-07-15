@@ -311,16 +311,28 @@ def test_handoff_managed_evicts_entered(tmp_path):
     assert reloader.handoff_managed("000660", pb, now=_NOW) is False   # already gone (no-op)
 
 
-def test_reconcile_pending_handoff_matches_and_flags_orphan(tmp_path):
+def test_reconcile_pending_handoff_matches_and_voids_orphan(tmp_path):
     store, reloader, recs = _ledger(
         tmp_path, _holding_candidate("000660"), _holding_candidate("005930"),
     )
     reloader.fire_entry("000660", recs["000660"].playbook, "leg1", now=_NOW)
     reloader.fire_entry("005930", recs["005930"].playbook, "leg1", now=_NOW)
     alerts: list[str] = []
-    # only 000660 has a real position → handoff; 005930 fired-but-no-position → orphan alert.
+    # only 000660 has a real position → handoff; 005930 fired-but-no-position → alert + void ABORTED.
     handed, orphaned = reloader.reconcile_pending({"000660"}, now=_NOW, alert=alerts.append)
     assert (handed, orphaned) == (1, 1)
     assert len(alerts) == 1 and "005930" in alerts[0]
-    # handed-off (000660) evicted; orphan (005930) retained for manual review (재발주 금지).
-    assert {r.symbol for r in store.records_pending_reconcile()} == {"005930"}
+    # handed-off (000660) evicted; orphan (005930) voided (no permanent ENTERED residue).
+    assert store.records_pending_reconcile() == []
+
+
+def test_void_orphan_entry_aborts_entered_without_position(tmp_path):
+    store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
+    pb = recs["000660"].playbook
+    reloader.fire_entry("000660", pb, "leg1", now=_NOW)
+    assert len(store.records_pending_reconcile()) == 1
+    assert reloader.void_orphan_entry("000660", pb, now=_NOW, reason="orphan_no_position") is True
+    assert store.records_pending_reconcile() == []
+    # void sets cooldown -> same symbol x playbook re-enqueue blocked
+    fresh = scenarios_from_candidates([_holding_candidate("000660")])[0]
+    assert store.enqueue(fresh, now=_NOW) is None

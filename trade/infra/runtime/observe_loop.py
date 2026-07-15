@@ -1234,18 +1234,17 @@ def _shadow_enter_or_plan(
     쓴다. None(primary·구 caller)이면 shadow book 이 sleeve-aware primary 로 해석(byte-identical). 2차 setup
     은 그 특정 playbook 을 전달(공존 등록).
 
-    ``fire_gate`` (S5-4 entry ledger, live order_loop 과 대칭): 반사실 진입 **직전**에 큐 fire 마커를
-    커밋(fire-after-save)하고 진행 여부를 돌려준다. None(기본·모든 기존 테스트) = 게이트 없음 →
-    진입 결정 byte-identical. 매핑 없음(secondary/비큐)=True(기존 거동). False=재발주 차단/원장 오류로
-    이 setup 의 반사실 진입 스킵. ⚠️ 잔여: 게이트 통과 후 consider_* 가 내부 사유(dedup/사이징)로 진입을
-    거부하면 마커만 ENTERED 로 남는 저확률 엣지(primary 는 큐 dedup+reloader 배제로 대부분 차단)."""
+    ``fire_gate`` (S5-4 entry ledger): **shadow 는 fire-after-fill**. 반사실 진입/사다리/리테스트 계획
+    *성공 후*에만 큐 fire 마커를 커밋한다. live order_loop 은 발주 전 fire-after-save 를 유지(브로커
+    이중발주 방지). None=게이트 없음(기존 테스트 byte-identical). False=원장 커밋 실패(경고만 —
+    포지션/플랜은 이미 book 에 있음·재시작 생존).
+
+    이전(fire-before) residual: STOP_TOO_WIDE/min_rr/사이징 거절 후에도 ENTERED 마커만 남아 매 부팅
+    orphan CRITICAL 이 났다(2026-07-15 실측 6건·전부 swing stop 11~30% > max_stop 8%)."""
     _route_pb = (
         setup_playbook if setup_playbook is not None
         else (select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or "")
     )
-    # S5-4 entry ledger (fire-after-save·live 대칭): 반사실 진입 前 큐 마커 커밋. None/unmapped→True(기존 거동).
-    if fire_gate is not None and not fire_gate(candidate.symbol, _route_pb, LEG1):
-        return  # 재발주 차단 / 원장 오류 → 이 setup 진입 스킵
     conviction = (
         {
             "grade": ev.conviction_grade, "score": ev.conviction_score,
@@ -1254,19 +1253,33 @@ def _shadow_enter_or_plan(
         }
         if ev.conviction_grade is not None else None
     )
+
+    def _commit_fire_after_fill() -> None:
+        """포지션/플랜 성립 후 큐 마커 커밋. 실패해도 book 은 유지(고아 마커 반대 방향)."""
+        if fire_gate is None:
+            return
+        if not fire_gate(candidate.symbol, _route_pb, LEG1):
+            log.warning(
+                "shadow_fire_after_fill_not_committed",
+                extra={"symbol": candidate.symbol, "playbook": _route_pb},
+            )
+
     if str(_route_pb) in _LADDER_PLAYBOOKS and shadow_book.consider_plan_entry(
         candidate, snap, now=now, atr=ev.atr, conviction=conviction, setup_playbook=setup_playbook,
     ):
+        _commit_fire_after_fill()
         return  # 사다리 생성 → 이 setup 의 단일 경로 비활성
     if ev.breakout_retest_queue and ev.breakout_trigger is not None:
         # M-5: chase-강등 breakout 은 리테스트 사다리로만(생성 성패 무관 단일 진입 금지 — 위 docstring ②).
-        shadow_book.consider_breakout_retest_plan(
+        planned = shadow_book.consider_breakout_retest_plan(
             candidate, snap, now=now, atr=ev.atr,
             breakout_trigger=ev.breakout_trigger, conviction=conviction,
             setup_playbook=setup_playbook,
         )
+        if planned:
+            _commit_fire_after_fill()
         return
-    shadow_book.consider_entry(
+    entered = shadow_book.consider_entry(
         candidate, snap, would_trigger=True, now=now,
         intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
         atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
@@ -1276,6 +1289,8 @@ def _shadow_enter_or_plan(
         conviction=conviction,
         setup_playbook=setup_playbook,  # ③-b: 복합키 축(None=primary·byte-identical)
     )
+    if entered:
+        _commit_fire_after_fill()
 
 
 def _dry_run_entry(
@@ -2081,6 +2096,24 @@ class ScenarioQueueReloader:
         """S5-4 step4 boot: 진입 後(ENTERED_*) 레코드 — 실포지션 대조 대기(무보호 고아 방지)."""
         return self._store.records_pending_reconcile()
 
+    def void_orphan_entry(
+        self, symbol: str, playbook: str | None, *, now: datetime,
+        reason: str = "orphan_no_position",
+    ) -> bool:
+        """ENTERED_* 고아 마커를 ABORTED 로 정리. 매핑 없음/실패 = False."""
+        sid = self._entered_scenario_id_for(symbol, playbook)
+        if sid is None:
+            return False
+        try:
+            self._store.void_orphan_entry(sid, now=now, reason=reason)
+        except (ScenarioStateError, ScenarioStoreError, KeyError, OSError) as exc:
+            log.warning(
+                "scenario_void_orphan_error",
+                extra={"symbol": symbol, "scenario_id": sid, "error": str(exc)[:200]},
+            )
+            return False
+        return True
+
     def reconcile_pending(
         self,
         real_symbols: frozenset[str] | set[str],
@@ -2090,8 +2123,9 @@ class ScenarioQueueReloader:
     ) -> tuple[int, int]:
         """S5-4 step4 boot: ENTERED_* 큐 레코드를 실보유 심볼과 대조.
           · 일치(실포지션 존재) → ``handoff_to_manage`` (MANAGED terminal evict) — 정상 인계.
-          · 불일치(체결 마커는 있으나 포지션 없음) → 경보 + 수동검토(재발주 금지 — reloader 가 ENTERED 를
-            애초에 재주입하지 않으므로 double-fire 는 구조적으로 불가·이건 고아 *관측/정리* 층).
+          · 불일치(체결 마커는 있으나 포지션 없음) → 경보 1회 + ``void_orphan_entry``(ABORTED 정리).
+            fire-after-save 후 consider_* 거절(STOP_TOO_WIDE 등) residual — 영구 잔류·매 부팅 경보 금지.
+            reloader 는 ENTERED 를 재주입하지 않으므로 double-fire 는 구조적으로 불가.
         실포지션 안전(무보호/naked)은 order boot 의 ``boot_rehydrate_or_halt`` 가 이미 담당한다. 이 메서드는
         **큐 원장** 정리·고아 표면화 전용. ``(handed_off, orphaned)`` 반환."""
         handed = orphaned = 0
@@ -2109,8 +2143,12 @@ class ScenarioQueueReloader:
                 if alert is not None:
                     alert(
                         f"큐 시나리오 {rec.scenario_id}({rec.symbol}) 체결 마커 존재하나 대응 포지션 "
-                        f"없음 — 수동 검토 필요(재발주 금지·reloader 가 재주입 안 함)."
+                        f"없음 — fire-after-save residual 로 ABORTED 정리(재발주 쿨다운)."
                     )
+                # 포지션 부재 확인된 고아만 void — 영구 ENTERED 잔류·매 재시작 CRITICAL 스팸 차단.
+                self.void_orphan_entry(
+                    rec.symbol, rec.playbook, now=now, reason="orphan_no_position",
+                )
         return handed, orphaned
 
     def advance(
@@ -2510,8 +2548,14 @@ def main(argv: list[str] | None = None) -> None:
     # S5-4 step4 boot reconcile: ShadowBook._restore() 로 복원된 반사실 포지션과 ENTERED_* 큐 레코드를 대조
     # — 일치=handoff(evict), 불일치(fired인데 포지션 없음)=경보+수동검토(재발주 금지). shadow_book 이 이미
     # 포지션을 복원한 뒤 실행(그렇지 않으면 false-orphan). live order boot 의 reconcile 과 대칭.
+    # 실보유 = 포지션 + pending limit + plan(사다리 미체결). plan/pending 도 fire-after-fill 마커가
+    # 붙을 수 있어 포지션-only 대조면 false-orphan void 가 난다.
     candidate_reloader.reconcile_pending(
-        {sp.position.symbol for sp in shadow_book.positions.values()},
+        frozenset(
+            shadow_book.open_symbols()
+            + shadow_book.pending_symbols()
+            + shadow_book.plan_symbols()
+        ),
         now=utc_now(), alert=alert,
     )
 
