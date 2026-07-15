@@ -25,6 +25,7 @@ __all__ = [
     "EntryBand",
     "EntryBandError",
     "RescaleResult",
+    "apply_favorable_fill_to_sizing",
     "point_band",
     "rescale_qty_favorable_fill",
     "rescale_qty_for_scenario_leg",
@@ -265,6 +266,59 @@ def rescale_qty_favorable_fill(
         favorable=favorable,
         capped_by=capped_by,
     )
+
+
+def apply_favorable_fill_to_sizing(
+    *,
+    qty: int,
+    entry_price: float,
+    stop_loss: float,
+    band_worst: float | None,
+    account_equity: float,
+    risk_per_trade_pct: float,
+    risk_multiplier: float = 1.0,
+    max_position_pct: float = 20.0,
+    already_committed_risk_krw: float = 0.0,
+    planned_qty_cap: int | None = None,
+) -> tuple[int, str | None]:
+    """EB-6 live/shadow 사이징 파리티: sizer 결과 qty 를 유리 체결 리스케일로 재검증.
+
+    Returns ``(new_qty, capped_by|None)``. band_worst 부재·비유리·리스케일 불능이면
+    입력 qty 유지(단 1R 상한 재클램프는 rescale 내부). new_qty 가 0이면 호출부가 no-entry 처리.
+    """
+    if band_worst is None or not (math.isfinite(band_worst) and band_worst > 0):
+        return qty, None
+    if not (isinstance(qty, int) and not isinstance(qty, bool) and qty >= 1):
+        return qty, None
+    if not (
+        math.isfinite(account_equity)
+        and account_equity > 0
+        and math.isfinite(risk_per_trade_pct)
+        and risk_per_trade_pct > 0
+        and math.isfinite(risk_multiplier)
+        and risk_multiplier > 0
+    ):
+        return qty, None
+    budget = account_equity * risk_per_trade_pct / 100.0 * risk_multiplier
+    notional_cap = account_equity * max_position_pct / 100.0
+    res = rescale_qty_favorable_fill(
+        fill_price=entry_price,
+        plan_stop=stop_loss,
+        band_worst=float(band_worst),
+        risk_budget_krw=budget,
+        already_committed_risk_krw=already_committed_risk_krw,
+        planned_qty=qty if entry_price >= float(band_worst) else None,
+        planned_qty_cap=planned_qty_cap,
+        max_notional_krw=notional_cap,
+    )
+    if res is None:
+        return qty, None
+    # 1R/notional 절대 상한: rescale 결과가 항상 권위. 유리면 상향·축소 모두 허용,
+    # 비유리도 축소 허용(상향 금지 계약은 rescale_qty_favorable_fill 이 planned_qty 로 이미 집행).
+    # 구 구현 버그(Grok HIGH): 유리일 때 입력 qty 유지 → 과대 qty 의 1R 초과 가능.
+    if res.qty != qty:
+        return res.qty, res.capped_by or "favorable_fill_rescale"
+    return qty, None
 
 
 def rescale_qty_for_scenario_leg(

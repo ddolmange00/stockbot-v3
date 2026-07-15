@@ -761,6 +761,8 @@ def observe_once(
     now: datetime | None = None,
     notify_transition: Callable[[str], None] | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,
+    band_advance_enabled: bool = False,
+    band_wait_enabled: bool = False,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
 
@@ -949,7 +951,12 @@ def observe_once(
                 snap = snapshots.get(sym)
                 return snap.price if snap is not None and snap.has_finite_price() else None
 
-            entry_ledger.advance(_queue_mark, now=_now_s)
+            entry_ledger.advance(
+                _queue_mark,
+                now=_now_s,
+                band_advance_enabled=band_advance_enabled,
+                band_wait_enabled=band_wait_enabled,
+            )
             _pre_shadow_syms = frozenset(
                 sp.position.symbol for sp in shadow_book.positions.values()
             )
@@ -1735,6 +1742,8 @@ def run_observe_loop(
     shadow_book: ShadowBook | None = None,
     notify_transition: Callable[[str], None] | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(observe_once 로 전달·None=미배선)
+    band_advance_enabled: bool = False,
+    band_wait_enabled: bool = False,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -1845,6 +1854,8 @@ def run_observe_loop(
                 now=wall_now,
                 notify_transition=notify_transition,  # R7-D1: shadow FILL/exit/전이 → [SHADOW] Telegram push
                 entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff·None=미배선)
+                band_advance_enabled=band_advance_enabled,
+                band_wait_enabled=band_wait_enabled,
             )
         except (KisApiError, KisAuthError, BalanceParseError) as exc:
             consecutive_pass_failures += 1
@@ -2152,13 +2163,31 @@ class ScenarioQueueReloader:
         return handed, orphaned
 
     def advance(
-        self, mark_fn: Callable[[str], float | None], *, now: datetime
+        self,
+        mark_fn: Callable[[str], float | None],
+        *,
+        now: datetime,
+        band_advance_enabled: bool = False,
+        band_wait_enabled: bool = False,
     ) -> None:
-        """S5-4 step1: 큐 레코드 관측 전진(WATCH/APPROACH TTL evict + 쿨다운·APPROACH 라벨링). **발주 0·
-        트리거 판정 0**(트리거=would_trigger 권위/fire_entry·무효화=invalidation veto 소관). corrupt/IO
-        오류 = fail-soft(로그·스킵) — 진입 경로는 ``current()`` → ``[]`` 로 이미 PAUSE(이중 크래시 방지)."""
+        """S5-4 step1 + EB-6 band 파리티: TTL/APPROACH + optional EntryBand 상태기계.
+
+        ``advance_all``: WATCH/APPROACH TTL evict + APPROACH 라벨(발주 0·트리거 0).
+        ``band_advance_enabled``: EB-2/4 ``advance_band``(IN_BAND·FORCE·ABORT·scenario invalidation
+        · EntryGateProfile force_at_edge) — **observe·order 동일 플래그**(shadow/live 이원화 0).
+        ``band_wait_enabled``: EB-3 WaitBetter(지표 없으면 loose→TRIGGERED — 기본 OFF 보수).
+        corrupt/IO = fail-soft(로그·스킵).
+        """
         try:
             self._store.advance_all(mark_fn, now=now)
+            if band_advance_enabled:
+                self._store.advance_band(
+                    mark_fn,
+                    now=now,
+                    use_scenario_invalidation=True,
+                    use_entry_gate_profile=True,
+                    wait_enabled=band_wait_enabled,
+                )
         except (ScenarioStoreError, OSError) as exc:
             log.warning("scenario_advance_failed", extra={"error": str(exc)[:200]})
 
@@ -2582,6 +2611,9 @@ def main(argv: list[str] | None = None) -> None:
         max_runtime_sec=args.max_runtime_sec,
         candidate_reloader=candidate_reloader.current,
         reloader_failed=candidate_reloader.last_load_failed,  # P1-5: sustained-failure health alert
+        # EB-6: EntryBand advance 파리티(order_loop 와 SAME env).
+        band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
+        band_wait_enabled=settings.get_bool("ENTRY_BAND_WAIT_ENABLED", False),
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(current 와 동일 store·side-map 단일 소스) — observe_once
         # 가 fire-after-save·advance·handoff 에 사용(shadow, live order_loop 과 대칭).
         entry_ledger=candidate_reloader,

@@ -856,8 +856,11 @@ class ScenarioQueueStore:
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
             survivors: list[ScenarioRecord] = []
             for rec in data.records:
+                # EB-6: TRIGGERED 도 invalidation/price_stop ABORT 대상(immortal-TRIGGERED 차단).
+                # FORCE/enter/wait 는 pre-band 상태만; TRIGGERED 는 abort-only 경로.
                 if rec.state not in (
                     ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.IN_BAND,
+                    ScenarioState.TRIGGERED,
                 ):
                     survivors.append(rec)
                     continue
@@ -878,6 +881,34 @@ class ScenarioQueueStore:
                         inv = scenario_invalidation_hit(rec, price=mark)
                     except Exception:
                         inv = False
+                # TRIGGERED: abort/price_stop only (FORCE 재발화·IN_BAND 재진입 금지)
+                if rec.state is ScenarioState.TRIGGERED:
+                    if inv or (
+                        mark is not None
+                        and math.isfinite(mark)
+                        and mark <= rec.stop
+                    ):
+                        new_state, reason = ScenarioState.ABORTED, (
+                            "invalidation" if inv else "price_stop"
+                        )
+                    else:
+                        survivors.append(rec)
+                        continue
+                    at = now.isoformat()
+                    if self._cooldown_hours > 0:
+                        cooldowns = {
+                            **cooldowns,
+                            _cooldown_key(rec.symbol, rec.playbook): (
+                                now + timedelta(hours=self._cooldown_hours)
+                            ).isoformat(),
+                        }
+                    transitions.append(ScenarioTransition(
+                        scenario_id=rec.scenario_id, symbol=rec.symbol,
+                        from_state=rec.state, to_state=new_state, reason=reason,
+                        at=at,
+                    ))
+                    changed = True
+                    continue  # terminal evict
                 wait_features = None
                 wait_policy = None
                 edge = force_at_edge
@@ -1008,15 +1039,15 @@ class ScenarioQueueStore:
             return rec2, True
 
     def mark_triggered(self, scenario_id: str, *, at: str) -> ScenarioRecord:
-        """would_trigger 권위(watcher/entry eval)가 진입을 확정했을 때 WATCH/APPROACH → TRIGGERED 를
-        커밋한다(D1 — 트리거 판정의 유일 권위는 진입 평가이지 advance_all 밴드 모델이 아니다).
+        """would_trigger 권위(watcher/entry eval)가 진입을 확정했을 때 pre-position → TRIGGERED 를
+        커밋한다(D1). EB-2: IN_BAND 도 합법 출발(edge FORCE 후 재확인 경로).
 
         발주는 하지 않는다 — 소비자는 이 전이 후 ``record_fire`` 로 체결 마커를 커밋(fire-after-save)한
         뒤에만 발주한다(R4: record_fire 가 TRIGGERED 를 요구하는 것으로 "zone 도달 전 발주 금지" 유지).
 
         반환 계약:
-          - WATCH/APPROACH → TRIGGERED 전이 커밋 후 새 레코드.
-          - 이미 TRIGGERED(재진입/크래시-재평가) → idempotent no-op(디스크 불변), 기존 레코드 그대로.
+          - WATCH/APPROACH/IN_BAND → TRIGGERED 전이 커밋 후 새 레코드.
+          - 이미 TRIGGERED(재진입/크래시-재평가·band FORCE) → idempotent no-op(디스크 불변).
         ENTERED_*/terminal 에서 호출 = :class:`ScenarioStateError`(불법 전이). 없는 id → :class:`KeyError`.
         """
         with self._guard():
@@ -1027,7 +1058,7 @@ class ScenarioQueueStore:
             rec = data.records[idx]
             if rec.state is ScenarioState.TRIGGERED:
                 return rec  # idempotent — 이미 발주 후보(디스크 미변경)
-            # WATCH/APPROACH → TRIGGERED 만 합법(with_state 가 _require_transition 으로 그 외 raise).
+            # WATCH/APPROACH/IN_BAND → TRIGGERED (with_state 가 전이표로 강제).
             rec2 = rec.with_state(ScenarioState.TRIGGERED, at=at)
             data.records[idx] = rec2
             _now = _parse_iso(at)

@@ -3356,6 +3356,35 @@ def _evaluate_and_submit_entry(
         support_floor=None if _structure_stop is not None else watch.support_floor,
         structure_stop=_structure_stop,
     )
+    # EB-5/6: 시나리오 band_worst(scenario_entry) 대비 유리 체결 1R 리스케일 파리티(shadow 동일 함수).
+    # 상향=유리 fill only · 1R/notional 캡 · heat/naked 경로 무변경(사이징 후 risk_engine 동일).
+    if sizing.sizable and candidate.scenario_entry is not None:
+        from trade.entry.entry_band import apply_favorable_fill_to_sizing
+
+        _new_q, _cap = apply_favorable_fill_to_sizing(
+            qty=sizing.qty,
+            entry_price=entry_px,
+            stop_loss=sizing.stop_loss,
+            band_worst=candidate.scenario_entry,
+            account_equity=account_equity,
+            risk_per_trade_pct=rt.sizer.params.risk_per_trade_pct,
+            risk_multiplier=ctx_mults.final_multiplier,
+            max_position_pct=rt.sizer.params.max_position_pct,
+        )
+        if _new_q != sizing.qty and _new_q >= 1:
+            sizing = replace(
+                sizing,
+                qty=_new_q,
+                risk_amount_krw=sizing.per_share_risk * _new_q,
+                notional_krw=entry_px * _new_q,
+                capped_by=_cap or sizing.capped_by,
+            )
+        elif _new_q < 1:
+            sizing = replace(
+                sizing, qty=0, risk_amount_krw=0.0, notional_krw=0.0,
+                capped_by=_cap or "favorable_fill_rescale",
+                reason="risk_budget_below_one_share",
+            )
     # C3(owner 승인 2026-07-12·AB-0008): Allocator 배분층 — ranking→Allocator→Risk→Execution(flow/07).
     # 총-R 예산(RiskEngine portfolio_heat_limit_pct 와 같은 6% 단일 소스) x drawdown throttle 의 남은
     # 예산으로 qty 를 **축소**(resize) — RiskEngine heat 는 hard 차단 backstop 으로 존치(Allocator=배분·
@@ -5430,6 +5459,9 @@ def order_tick(
     dynamic_placement_enabled: bool = True,
     reap_params: ReapParams | None = None,  # 사다리 leg2 VOLUME_GONE reap 임계(shadow X-4 와 단일 소스)
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(fire-after-save·None=미배선)
+    # EB-6: EntryBand advance 파리티(observe 와 동일 플래그). False=구 거동(advance_all 만).
+    band_advance_enabled: bool = False,
+    band_wait_enabled: bool = False,
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -5527,7 +5559,12 @@ def order_tick(
         def _queue_mark(sym: str) -> float | None:
             snap = snapshots.get(sym)
             return snap.price if snap is not None and snap.has_finite_price() else None
-        entry_ledger.advance(_queue_mark, now=effective_now)
+        entry_ledger.advance(
+            _queue_mark,
+            now=effective_now,
+            band_advance_enabled=band_advance_enabled,
+            band_wait_enabled=band_wait_enabled,
+        )
         for _fr in fill_rows:
             if _fr.built and not _fr.grown:  # 새 포지션 성립 → 시나리오 관리층 인계
                 entry_ledger.handoff_managed(_fr.symbol, None, now=effective_now)
@@ -5733,6 +5770,8 @@ def run_order_loop(
     notify_transition: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(order_tick 로 전달·None=미배선)
+    band_advance_enabled: bool = False,  # EB-6 EntryBand advance 파리티
+    band_wait_enabled: bool = False,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -5973,6 +6012,8 @@ def run_order_loop(
                 journal=journal,           # flow/10: 가산 TradeEvent sink(주문 경로 무변경·fail-soft)
                 persist_state=_persist_state,  # M-4 S2: ADD 마커 broker 콜 前 durable persist(단일 소스)
                 entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff·None=미배선)
+                band_advance_enabled=band_advance_enabled,
+                band_wait_enabled=band_wait_enabled,
             )
         )
         # R2-a AUTO-KILL ON BREACH (F1 무인 방어 공백 폐쇄): a daily-loss OR cumulative-drawdown breach
@@ -6171,6 +6212,8 @@ def run_supervised_order_loop(
     notify_transition: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(run_order_loop 로 전달·None=미배선)
+    band_advance_enabled: bool = False,
+    band_wait_enabled: bool = False,
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
@@ -6259,6 +6302,8 @@ def run_supervised_order_loop(
                 notify_transition=notify_transition,
                 scheduler=scheduler,  # P2-2: persistent across supervised restarts (monotonic clock continuous)
                 entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff)
+                band_advance_enabled=band_advance_enabled,
+                band_wait_enabled=band_wait_enabled,
             )
         except OrderGateError as exc:
             log.critical("order_gate_closed", extra={"reason": str(exc)})
@@ -6718,6 +6763,9 @@ def main(argv: list[str] | None = None) -> None:
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(candidate_reloader 와 동일 store·side-map) — order_tick
         # 이 fire-after-save·advance·handoff 에 사용. current() 와 원장 상태 단일 소스(이원화 0).
         entry_ledger=candidate_reloader,
+        # EB-6: EntryBand advance 파리티(observe 와 SAME env). default ON(prior-first)·WAIT 지표 OFF.
+        band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
+        band_wait_enabled=settings.get_bool("ENTRY_BAND_WAIT_ENABLED", False),
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
         notify_transition=_notify_transition,
