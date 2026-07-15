@@ -177,7 +177,7 @@ def test_tp1_partial_exit_and_breakeven_stop():
 
 
 def test_tp1_below_target_holds():
-    # 70999 = +0.999R (< tp1 target 71000): TP1 파셜은 미발화. 단 MFE 0.999R >= arm_r(0.75) 라 R2-c
+    # 70999 = +0.999R (< tp1 target 71000): TP1 파셜은 미발화. 단 MFE 0.999R >= arm_r(0.35 M-U9) 라 R2-c
     # arm breakeven 이 스톱을 entry(breakeven·lock_r=0)로 상향 → TRAIL/breakeven_armed(매도 없음).
     # TP1 은 여전히 미발화(exit_qty 0·INITIAL_RISK 유지) — arm 은 TP1 을 선점하지 않는다.
     r = PositionManager().manage(_pos(), _tick(70_999.0))
@@ -190,12 +190,12 @@ def test_tp1_below_target_holds():
 
 
 def test_below_arm_threshold_holds():
-    # +0.5R (< arm_r 0.75, < tp1): arm 미발화 → 순수 HOLD(스톱 불변·high-water 만 추적).
-    r = PositionManager().manage(_pos(), _tick(70_500.0))
+    # +0.2R (< arm_r 0.35 M-U9, < tp1): arm 미발화 → 순수 HOLD(스톱 불변·high-water 만 추적).
+    r = PositionManager().manage(_pos(), _tick(70_200.0))
     assert r.action == PositionAction.HOLD
     assert r.new_stop_loss == _STOP0
     assert r.new_state == PositionState.INITIAL_RISK
-    assert r.new_high_water == 70_500.0
+    assert r.new_high_water == 70_200.0
 
 
 # --------------------------------------------------------------------------- #
@@ -203,7 +203,7 @@ def test_below_arm_threshold_holds():
 # --------------------------------------------------------------------------- #
 
 def test_arm_breakeven_at_threshold_raises_stop_to_breakeven():
-    # +0.9R (>= arm_r 0.75, < tp1 target 71000): arm → 스톱 entry(breakeven·lock_r 0)·매도 없음.
+    # +0.9R (>= arm_r 0.35 M-U9, < tp1 target 71000): arm → 스톱 entry(breakeven·lock_r 0)·매도 없음.
     r = PositionManager().manage(_pos(), _tick(70_900.0))
     assert r.action == PositionAction.TRAIL
     assert r.reason == "breakeven_armed"
@@ -317,7 +317,8 @@ def test_runner_no_new_high_holds():
 # --------------------------------------------------------------------------- #
 
 def test_result_carries_run_id_and_serializes():
-    r = PositionManager().manage(_pos(), _tick(70_500.0))
+    # +0.2R < arm_r 0.35 → HOLD (provenance only)
+    r = PositionManager().manage(_pos(), _tick(70_200.0))
     out = r.to_dict()
     assert out["run_id"] == _RUN
     assert out["symbol"] == _SYM

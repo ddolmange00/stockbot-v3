@@ -84,7 +84,8 @@ class ManageParams:
     # 도달하면 INITIAL_RISK 스톱을 entry+lock_r*R 로 상향(lock_r=0 → breakeven). +0.9R 까지 갔다 되돌려
     # -1R 전손실 나던 pre-TP1 구멍(architecture "SL 올릴-수만"의 미방어)을 닫는다. lock_r=0.0 = 손실
     # 고정 없이 breakeven 만. arm_r < tp1_r 이 불변식(armed 스톱이 TP1 아래·TP1 을 선점하지 않음).
-    arm_r: float = 0.75
+    # M-U9(prior-first): 0.75→0.35 — pre-TP1 BE 더 이르게(replay 구제 prior·plan §7). arm_r < tp1_r 불변.
+    arm_r: float = 0.35
     lock_r: float = 0.0
     # M-3 giveback 청산(flow/13 S0D §4 M-3·research/03 E4 §4). 실현이익을 지키는 이익보호 청산: 최대유리
     # 이탈(MFE)이 giveback_arm_r R 이상 도달한 뒤(=진짜로 움직인 포지션에만 arming, capture ratio 근거로
@@ -122,6 +123,11 @@ class ManageParams:
     # 발화 임계(exit_forecast score >= 이 값 ∧ 축>=2). prior 1.2 = ExitForecastParams 기본. 낮추면 더 관대
     # (약한 conviction 도 불타기 허용)·높이면 더 엄격. env PYRAMID_CONVICTION_ADD_THR 로 shadow A/B. finite.
     pyramid_conviction_add_thr: float = 1.2
+    # P-DYN-1(2026-07-15 prior-first): exit_forecast lean 으로 **승자측 임계 변조**(trail/arm/giveback/
+    # time-stop). 소프트 청산 금지(-0.062R prior). True=기본 ON. False=구 정적 임계(byte-identical).
+    winner_conviction_modulated: bool = True
+    # M-U8: structure_lo 위 홀드 시 stop 을 structure_lo 까지 raise-only. True=기본 ON.
+    structure_lo_raise_enabled: bool = True
     # M-9 부분 손절(리스크 축소) — flow/13 S0D §4 M-9 · research/03 E4 §1 표 "부분 손절 (리스크 축소)".
     # 근거: "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의 보유 중 버전 — 손절선 도달 前 선제 리스크 축소.
     # 미실현 손실 상태(price < entry)에서 가격이 entry→stop 거리의 risk_cut_trigger_frac 이상 침투(진입가에서

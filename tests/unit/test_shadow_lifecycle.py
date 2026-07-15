@@ -335,10 +335,11 @@ def test_manage_noop_when_symbol_not_held(tmp_path):
 def test_hold_updates_high_water_no_emit(tmp_path):
     book = _entered(tmp_path)
     before = len(_events(tmp_path))
-    book.consider_manage("005930", _snap(price=73000.0), now=_NOW)  # stop<price<tp1 → HOLD
+    # +0.25R (72500) < arm_r 0.35 M-U9 → pure HOLD (73000=+0.5R 는 arm 발화)
+    book.consider_manage("005930", _snap(price=72500.0), now=_NOW)
     assert len(_events(tmp_path)) == before  # 신규 emit 0
     pos = _pos(book, "005930").position
-    assert pos.high_water_price == 73000.0  # high_water 만 상향
+    assert pos.high_water_price == 72500.0  # high_water 만 상향
     assert pos.current_stop == 70000.0 and pos.qty_open == 50
 
 

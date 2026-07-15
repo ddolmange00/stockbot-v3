@@ -40,7 +40,15 @@ from __future__ import annotations
 
 import math
 
-from trade.manage.exit_forecast import ExitForecastParams, ForecastLean, compute_exit_forecast
+from trade.manage.conviction_modulate import (
+    modulate_levers,
+    structure_lo_raise_candidate,
+)
+from trade.manage.exit_forecast import (
+    ExitForecastParams,
+    ForecastLean,
+    compute_exit_forecast,
+)
 from trade.manage.models import (
     ManageContext,
     ManageParams,
@@ -99,6 +107,35 @@ class PositionManager:
             entry, r, p.tp1_r, anchor=p.tp1_anchor, target_at_entry=position.target_at_entry,
         )
 
+        # P-DYN-1: conviction lean 1회 계산 → 승자측 레버 변조(소프트 청산 금지).
+        # 축 부재 → HOLD lean → 변조 no-op(정적 prior 유지).
+        lean = ForecastLean.HOLD
+        if p.winner_conviction_modulated or p.pyramid_conviction_gated:
+            lean = compute_exit_forecast(
+                position, ctx,
+                ExitForecastParams(add_thr=p.pyramid_conviction_add_thr),
+            ).lean
+        eff_trail_r = p.trail_r
+        eff_ch = p.chandelier_mult
+        eff_arm_r = p.arm_r
+        eff_gb_frac = p.giveback_frac
+        eff_stall = p.time_stop_stall_bars
+        if p.winner_conviction_modulated:
+            mod = modulate_levers(
+                lean=lean,
+                trail_r=p.trail_r,
+                chandelier_mult=p.chandelier_mult,
+                arm_r=p.arm_r,
+                tp1_r=p.tp1_r,
+                giveback_frac=p.giveback_frac,
+                time_stop_stall_bars=p.time_stop_stall_bars,
+            )
+            eff_trail_r = mod.trail_r
+            eff_ch = mod.chandelier_mult
+            eff_arm_r = mod.arm_r
+            eff_gb_frac = mod.giveback_frac
+            eff_stall = mod.time_stop_stall_bars
+
         # 1. already flat -> nothing to do
         if position.state == PositionState.EXITED:
             return self._result(
@@ -130,6 +167,22 @@ class PositionManager:
                 new_state=PositionState.EXITED, last_price=price,
             )
 
+        # 3.2 M-U8 structure_lo raise-only — 지지 위 홀드 시 stop 을 structure_lo 까지 상향
+        # (하드 SL·giveback 사이). 소프트 청산 아님·raise-only 만.
+        if p.structure_lo_raise_enabled and position.state != PositionState.EXITED:
+            slo_cand = structure_lo_raise_candidate(
+                current_stop=position.current_stop,
+                structure_lo=position.structure_lo,
+                price=price,
+            )
+            if slo_cand is not None and slo_cand > position.current_stop:
+                return self._result(
+                    position, PositionAction.TRAIL, reason="structure_lo_raise",
+                    exit_qty=0, exit_price=None, new_stop=slo_cand,
+                    new_qty=position.qty_open, new_high=new_high,
+                    new_state=position.state, last_price=price,
+                )
+
         # 3.4 M-3 giveback (이익보호 청산) — BETWEEN the protective stop (3) and the arm/TP ladder.
         # State-agnostic (INITIAL_RISK 포함): 최대유리이탈(MFE)이 giveback_arm_r R 이상 도달했고(=진짜로
         # 움직인 winner·arm 이 노이즈 청산을 거름) 고점 대비 반납률이 giveback_frac 을 넘으면 잔량 전량
@@ -140,7 +193,7 @@ class PositionManager:
         if gb_denom > 0:
             gb_mfe_r = gb_denom / r
             gb_frac = (new_high - price) / gb_denom
-            if gb_mfe_r >= p.giveback_arm_r and gb_frac >= p.giveback_frac:
+            if gb_mfe_r >= p.giveback_arm_r and gb_frac >= eff_gb_frac:
                 return self._result(
                     position, PositionAction.FULL_EXIT, reason="giveback",
                     exit_qty=position.qty_open, exit_price=price,
@@ -186,7 +239,7 @@ class PositionManager:
         if position.state == PositionState.INITIAL_RISK and price < tp1_price:
             mfe_r = (new_high - entry) / r
             armed = arm_breakeven_stop(
-                position.current_stop, entry, r, mfe_r, p.arm_r, p.lock_r,
+                position.current_stop, entry, r, mfe_r, eff_arm_r, p.lock_r,
             )
             if armed > position.current_stop:
                 return self._result(
@@ -219,8 +272,8 @@ class PositionManager:
                 if q >= 1:
                     new_qty = position.qty_open - q
                     new_stop = trail_stop(
-                        position.current_stop, new_high, r, p.trail_r,
-                        atr_entry=position.atr_at_entry, chandelier_mult=p.chandelier_mult,
+                        position.current_stop, new_high, r, eff_trail_r,
+                        atr_entry=position.atr_at_entry, chandelier_mult=eff_ch,
                     )
                     state = PositionState.EXITED if new_qty == 0 else PositionState.RUNNER
                     return self._result(
@@ -233,8 +286,8 @@ class PositionManager:
         # 6. RUNNER: trail the stop up
         elif position.state == PositionState.RUNNER:
             candidate = trail_stop(
-                position.current_stop, new_high, r, p.trail_r,
-                atr_entry=position.atr_at_entry, chandelier_mult=p.chandelier_mult,
+                position.current_stop, new_high, r, eff_trail_r,
+                atr_entry=position.atr_at_entry, chandelier_mult=eff_ch,
             )
             if candidate > position.current_stop:
                 return self._result(
@@ -277,7 +330,7 @@ class PositionManager:
             ts_decision = compute_time_stop(
                 TimeStopContext(state=position.state, bars_held=ctx.bars_held, mfe_r=ts_mfe_r),
                 TimeStopParams(
-                    stall_bars=p.time_stop_stall_bars, min_mfe_r=p.time_stop_min_mfe_r,
+                    stall_bars=eff_stall, min_mfe_r=p.time_stop_min_mfe_r,
                 ),
             )
             if ts_decision.action is TimeStopAction.TIME_EXIT:
@@ -324,7 +377,9 @@ class PositionManager:
         # conviction(exit_forecast: 구조+모멘텀+거래량+레짐)이 ADD lean 일 때만 추가한다(승자 continuation
         # 확인). 소프트청산 EXIT lean 은 미사용(2571-trade prior 열위 = 방향 prior). 축 부족 시 forecast 가
         # HOLD(관측 근거 없는 불타기 차단·knife-edge 방어). demote-only: 게이트 OFF(구 거동) 대비 발화만 축소.
+        # conviction 게이트: manage() 가 이미 계산한 lean 재사용(이중 호출 0) — ADD 만 통과.
         if p.pyramid_conviction_gated:
+            # lean 은 manage() 스코프 밖 → 여기서 재계산(순수·결정론·동일 입력).
             forecast = compute_exit_forecast(
                 position, ctx, ExitForecastParams(add_thr=p.pyramid_conviction_add_thr))
             if forecast.lean is not ForecastLean.ADD:

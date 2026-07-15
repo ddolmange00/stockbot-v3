@@ -623,14 +623,14 @@ def test_s05_prior_registered_and_ladder_split():
 
 
 def test_s04_override_arms_breakeven_with_default_arm_r():
-    # R2-c: S04 오버라이드(tp1_r=1.0·arm 필드 미지정 → default arm_r=0.75)도 arm 이 자동 파급.
-    # +0.9R(>=0.75R·<tp1 1.0R) 에서 스톱 breakeven 상향(전략별 관리에도 arm 이 걸린다).
+    # R2-c: S04 오버라이드(tp1_r=1.0·arm 필드 미지정 → default arm_r=0.35 M-U9)도 arm 이 자동 파급.
+    # +0.9R(>=0.35R·<tp1 1.0R) 에서 스톱 breakeven 상향(전략별 관리에도 arm 이 걸린다).
     from trade.manage.models import ManageContext, Position, PositionState
     from trade.manage.position_manager import PositionManager
 
     spec = resolve_strategy("SWING_BREAKOUT")
     assert spec.strategy_id == "S04_swing_breakout"
-    assert spec.manage.arm_r == 0.75  # 오버라이드가 default arm 값을 물려받음
+    assert spec.manage.arm_r == 0.35  # 오버라이드가 default arm(M-U9) 값을 물려받음
     pos = Position(
         run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
         per_share_risk=1_000.0, qty_initial=100, qty_open=100, current_stop=9_000.0,

@@ -33,7 +33,7 @@
 
 | 항목 | 조건 | 상세 |
 |---|---|---|
-| I6 / M3–M4 manage 동적 | 승자·발화 표면 + M-harness | [manage/plan.md](manage/plan.md) · PLAN §5 |
+| I6 / M3–M4 manage 동적 | 🟡 **P-DYN-1 ✅**(trail/arm/giveback/time/structure_lo + #11) · 다음 M-U7 ladder | [manage/plan.md](manage/plan.md) · PLAN §5 |
 | 라이브 점화 | safety + Grok 실소환 | PLAN §6 |
 
 ## 잔여 위험

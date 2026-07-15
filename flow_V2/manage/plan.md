@@ -180,8 +180,9 @@ anti-martingale(≤0.5× 직전 leg)·합산 stop ≤1R 로 clamp([stop_manager.
 | **M-4-CG** | **불타기 conviction 게이트 배선(2026-07-14·prior-first #11)** — exit_forecast ADD lean 을 불타기 4번째 게이트로(신고가·MFE 후). EXIT lean 미사용(2571 prior). env PYRAMID_CONVICTION_GATED(기본 ON)·PYRAMID_CONVICTION_ADD_THR(shadow-tune). demote-only 불변식(arm_r>=time_stop_min_mfe) assertion. safety No-S0/S1. | `position_manager._maybe_pyramid`·`3ce3ca9`·`12cd79c` | **[x]** |
 | M-U6 | thesis-invalidation 채널(anticipatory·close-confirm·time 재사용을 forecast 로 통합) | 재사용 통합 | [ ] |
 | M-U7 | 2차진입 = forecast 게이트 + VOLUME_GONE reap 을 forecast-기반으로 ← **다음 prior-first 단위**(entry-층 사다리 consider_pending·decide_volume_gone·BUY-side 안전) | 기존 트리거 수정 | [ ] |
-| M-U8 | structure_lo 보유 중 raise-only(확정 higher-low) | raise_only 재사용 | [ ] |
-| M-U9 | arm_r prior 0.75→0.35 (env `ARM_R`·이미 오프라인 확정) | env 플립 | [ ] |
+| M-U8 | structure_lo 보유 중 raise-only | `structure_lo_raise_candidate`·manage 3.2 | **[x]** P-DYN-1 |
+| M-U9 | arm_r prior 0.75→0.35 | ManageParams default | **[x]** P-DYN-1 |
+| **P-DYN-1** | **승자측 conviction 변조** trail/arm/giveback/time-stop + structure_lo raise · 소프트청산 금지 | `conviction_modulate.py` | **[x]** 2026-07-15 |
 | — | (v2 deferred) 수급·뉴스velocity·매물대·섹터RS·rich thesis = 저빈도 게이트 | 후속 | [ ] |
 
 > M-U9(arm_r=0.35)는 이 세션 replay sim 으로 이미 확정(5손 중 구제가능 2건 breakeven·2승 불변) — env 플립만.
@@ -368,13 +369,10 @@ CLI·10 TDD green·ruff clean). SSOT 재사용(이원화 0): look-ahead 게이�
     **해소**: attended 재가동 시 forward_days=10 + scenario_stop 보유 코호트(06-30~)로 S1 실행(또는 며칠 더 경과 후 =20).
 
 ### 11-7. ★검증된 21결정 커버리지 맵 (owner task#1 — 3-researcher file:line 감사·2026-07-14 세션6)
-> **판정 = 실코드 Read/grep 대조**(3 병렬 researcher, 각 결정별 file:line). **국장 현황 = 0/19 DYNAMIC** — 배선된 관리결정은
-> 전부 정적 임계, 나머지는 미구현. 코인봇(4/21)보다 뒤(코인봇은 4·7·8·11 동적). **관통 발견(3 researcher 수렴·CONFIRMED)**:
-> **conviction 엔진 `exit_forecast.py:205 compute_exit_forecast` 는 완성·safety-audit 됐으나 완전 dead code**(trade/ 전역 호출 0).
-> 입력축(rvol/rsi/vwap/day_high/day_low/regime)은 **live(`order_loop.py:1519-1523`)·shadow(`shadow_lifecycle.py:2569-2573`)
-> 양 caller 가 이미 `ManageContext` 에 채워 전달**하나 `PositionManager.manage`(`position_manager.py:88-296`)가 last_price/
-> data_ok/bars_held 만 읽고 축을 무시 → **엔진 진입점 1줄만 없어 dark**. 폐기 사유 주석(`position_manager.py:259-262`) =
-> 2026-07-13 대량표본(2571 trades)서 forecast **소프트청산** −0.062R 열위 → **불타기 conviction 게이트로 재타깃 예정(미구현)**.
+> **판정 갱신(2026-07-15 P-DYN-1)**: 국장 DYNAMIC 축 확장 — **#11 불타기 conviction 게이트** + **#3/#4/#7/#8/#9 승자측 임계 변조**
+> + **#M-U8 structure_lo raise**. 소프트 청산(EXIT lean→FULL_EXIT) **금지 유지**(−0.062R prior).
+> 잔여 STATIC/MISSING = #2 anticipatory 고정 · #5 close_confirm live · #6 역신호 · #12 ladder forecast · #13–14 · #16–17 동적 TP · #19–21.
+> (아래 표 원문 2026-07-14 감사 보존 · 행별 최신 = §11-7b)
 
 | # | 결정 | 검증 file:line | 판정 | conviction 소비? / 실발화 |
 |---|---|---|---|---|
@@ -401,8 +399,9 @@ CLI·10 TDD green·ruff clean). SSOT 재사용(이원화 0): look-ahead 게이�
 | 20 | 스타일 승격(단타→스윙) | **MISSING**(PositionAction enum `models.py:47-52` 에 EXTEND/PROMOTE 액션 자체 없음) | MISSING | 신설(액션+게이트) · ❌부재 |
 | 21 | 재진입(stop후 재확증) | **MISSING**(`order_loop.py:2189…` re-entry = stale-ledger 청소 배관뿐·전략 판정 0) | MISSING | 신설(재확증 게이트) · ❌기계배관만 |
 
-**요약: STATIC 11(#2·3·4·5·7·9·11·12·13·14heat·16·17 — 배선되나 정적) · MISSING 6(#6·8·19·20·21 + #14corr) · 🔒불변식 2(#1·10) · N/A 2(#15·18).
-DYNAMIC = 0.** owner 지목 2갭 코드확정: **#11 conviction 게이트無**(순수 가격 발화) · **#12t leg 메타 저널 소실**(traceability 결함).
+**요약(2026-07-14 원감사)**: STATIC 다수 · DYNAMIC 0 · #11/#12t 갭.
+**★P-DYN-1 후(2026-07-15)**: DYNAMIC = **#3 giveback_frac 변조 · #4 time_stop stall 변조 · #7/#8 trail±chandelier 변조 · #9 arm_r 변조 · #11 pyramid conviction · structure_lo raise**.
+#12t ✅M1. **다음 = M-U7(#12 ladder forecast) · M-U6 thesis 통합 · #6/#16/#17/#20**.
 
 ### 11-8. 슬라이스 재정렬 (커버리지 맵 → 착수 순서·KR-gate 반영)
 **핵심 통찰: conviction 훅은 이미 배관됨**(축 live+shadow 주입 완료) — `manage()` 에 `compute_exit_forecast` **호출 1줄 + 소비 분기**만
