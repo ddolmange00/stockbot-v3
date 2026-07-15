@@ -24,9 +24,10 @@ from enum import StrEnum
 class BandAction(StrEnum):
     """1-tick band 판정 결과(상태 전이는 소비자가 맵)."""
 
-    NONE = "none"              # 유지
+    NONE = "none"              # 유지 (WAIT_BETTER 포함)
     ENTER_BAND = "enter_band"  # → IN_BAND
     FORCE = "force"            # → TRIGGERED (FORCE_FILL 경로 · 발주 후보는 러너)
+    LOOSE_FILL = "loose_fill"  # → TRIGGERED (EB-3: score < thr · 지표 전무 포함)
     ABORT = "abort"            # → ABORTED
 
 
@@ -83,17 +84,22 @@ def decide_band_advance(
     plan_stop: float,
     invalidation_hit: bool = False,
     force_at_edge: bool = True,
+    wait_features: dict | None = None,
+    wait_policy: object | None = None,
 ) -> tuple[BandAction, str | None]:
     """Band 1-tick 순수 판정 → (action, reason).
 
     우선순위(원칙 H):
       1. invalidation_hit 또는 mark ≤ plan_stop → ABORT (FORCE보다 앞)
-      2. mark ≥ worst ∧ force_at_edge → FORCE (WATCH/APPROACH/IN_BAND 공통)
+      2. mark ≥ worst ∧ force_at_edge → FORCE (WAIT 점수 무관 · D1)
       3. WATCH/APPROACH ∧ 구간 안(미 edge) → ENTER_BAND
-      4. IN_BAND ∧ 구간 안 → NONE (EB-3 WAIT 자리)
+      4. IN_BAND ∧ 구간 안 ∧ wait_policy:
+           wait_better → NONE · loose_fill → LOOSE_FILL (EB-3)
+         wait_policy None → NONE (하위호환·대기)
       5. 그 외 → NONE
 
     ``current_state`` 는 문자열(ScenarioState.value) — 이 모듈은 queue import 0.
+    ``wait_policy`` = WaitBetterPolicy | None (타입 object 로 순환 import 회피).
     """
     st = str(current_state)
     # 1) HARD invalidation
@@ -127,8 +133,15 @@ def decide_band_advance(
     if in_zone and st in ("WATCH", "APPROACH"):
         return BandAction.ENTER_BAND, "enter_band"
 
-    # 4) stay in band (WAIT_BETTER = EB-3)
+    # 4) IN_BAND: EB-3 WaitBetter 가중합 (policy 없으면 하위호환 stay)
     if st == "IN_BAND" and in_zone:
+        if wait_policy is not None:
+            from trade.entry.wait_better import evaluate_wait_better
+
+            res = evaluate_wait_better(wait_features, wait_policy)  # type: ignore[arg-type]
+            if res.wait_better:
+                return BandAction.NONE, "wait_better"
+            return BandAction.LOOSE_FILL, "loose_fill"
         return BandAction.NONE, None
 
     return BandAction.NONE, None

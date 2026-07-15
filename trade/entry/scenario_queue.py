@@ -833,13 +833,19 @@ class ScenarioQueueStore:
         now: datetime,
         invalidation_fn: Callable[[ScenarioRecord], bool] | None = None,
         force_at_edge: bool = True,
+        wait_features_fn: Callable[[ScenarioRecord], dict | None] | None = None,
+        wait_family_fn: Callable[[ScenarioRecord], str | None] | None = None,
+        wait_enabled: bool = False,
     ) -> list[ScenarioTransition]:
-        """EB-2 Band 상태기계 1-pass. ``mark_fn(symbol)`` → 관측가(None=전진 없음).
+        """EB-2/EB-3 Band 상태기계 1-pass. ``mark_fn(symbol)`` → 관측가(None=전진 없음).
 
-        WATCH/APPROACH → IN_BAND(구간 진입) · WATCH/APPROACH/IN_BAND → TRIGGERED(edge FORCE) ·
-        ABORTED(invalidation/price_stop). **shadow 전용 호출 권장**(order_loop 미호출 = live-inert 가능).
-        발주 0 — TRIGGERED 는 발주 후보 마커일 뿐. invalidation_fn 기본 None = 가격 stop 만 사용.
-        ABORTED/EXPIRED 는 쿨다운(churn 방지)."""
+        WATCH/APPROACH → IN_BAND · edge FORCE / loose_fill → TRIGGERED · ABORT.
+        **shadow 전용 호출 권장**(order_loop 미호출 = live-inert). 발주 0.
+
+        EB-3: ``wait_enabled=True`` 이면 IN_BAND 에서 WaitBetter 가중합 적용
+        (``wait_family_fn`` → policy · ``wait_features_fn`` → 신호; 기본 전부 결측=score0=loose).
+        wait_enabled=False(기본) = 하위호환(IN_BAND stay until edge).
+        """
         transitions: list[ScenarioTransition] = []
         with self._guard():
             data = self._read()
@@ -862,8 +868,29 @@ class ScenarioQueueStore:
                         inv = bool(invalidation_fn(rec))
                     except Exception:
                         inv = False
+                wait_features = None
+                wait_policy = None
+                if wait_enabled and rec.state is ScenarioState.IN_BAND:
+                    from trade.entry.wait_better import policy_for_family
+
+                    fam = None
+                    if wait_family_fn is not None:
+                        try:
+                            fam = wait_family_fn(rec)
+                        except Exception:
+                            fam = None
+                    wait_policy = policy_for_family(fam)
+                    if wait_features_fn is not None:
+                        try:
+                            wait_features = wait_features_fn(rec)
+                        except Exception:
+                            wait_features = None
                 new_state, reason = _band_advance(
-                    rec, mark, invalidation_hit=inv, force_at_edge=force_at_edge,
+                    rec, mark,
+                    invalidation_hit=inv,
+                    force_at_edge=force_at_edge,
+                    wait_features=wait_features,
+                    wait_policy=wait_policy,
                 )
                 if new_state is None or new_state == rec.state:
                     survivors.append(rec)
@@ -1126,11 +1153,13 @@ def _band_advance(
     *,
     invalidation_hit: bool = False,
     force_at_edge: bool = True,
+    wait_features: dict | None = None,
+    wait_policy: object | None = None,
 ) -> tuple[ScenarioState | None, str | None]:
-    """EB-2 Band 1-pass(순수 래퍼) — decide_band_advance → 큐 상태.
+    """EB-2/EB-3 Band 1-pass(순수 래퍼) — decide_band_advance → 큐 상태.
 
     entry1/entry1_best = leg1 band(worst/best). 반환 (new_state|None, reason).
-    FORCE → TRIGGERED(발주 후보·발주 0) · ENTER_BAND → IN_BAND · ABORT → ABORTED.
+    FORCE/LOOSE_FILL → TRIGGERED · ENTER_BAND → IN_BAND · ABORT → ABORTED.
     """
     band = rec.leg1_band()
     action, reason = decide_band_advance(
@@ -1141,9 +1170,13 @@ def _band_advance(
         plan_stop=rec.stop,
         invalidation_hit=invalidation_hit,
         force_at_edge=force_at_edge,
+        wait_features=wait_features,
+        wait_policy=wait_policy,
     )
     if action is BandAction.FORCE:
         return ScenarioState.TRIGGERED, reason or "force_at_edge"
+    if action is BandAction.LOOSE_FILL:
+        return ScenarioState.TRIGGERED, reason or "loose_fill"
     if action is BandAction.ENTER_BAND:
         return ScenarioState.IN_BAND, reason or "enter_band"
     if action is BandAction.ABORT:
