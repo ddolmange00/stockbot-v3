@@ -104,7 +104,7 @@ def test_pullback_full_scenario():
     assert rec.entry1 == 100.0
     assert rec.stop == 90.0
     assert rec.target == 130.0
-    assert rec.entry2 is None            # 사다리 미주입 → 단일 leg
+    assert rec.entry2 == 95.0            # 구조 leg2 부재 → range (90,100) 중앙 동적 배치(휩쏘 방지)
     assert rec.style == "DAY"
     assert rec.scan_strategy == "SCREENER_X"
     assert rec.entry_strategy == "PULLBACK_WAIT"
@@ -119,17 +119,21 @@ def test_breakout_archetype():
     assert rec.archetype is Archetype.BREAKOUT
 
 
-def test_ladder_leg2_accepted_when_between_stop_and_entry1():
-    rec = candidate_to_scenario(_cand(entry=100.0, stop=90.0, ladder_leg2=95.0))
+def test_structural_leg2_within_band_preferred():
+    # 구조 leg2 가 (stop, entry1) 안이면 그대로 채택(동적 프랙션 95 아닌 구조값 93). 돌파 등 정상 경로 유지.
+    rec = candidate_to_scenario(_cand(entry=100.0, stop=90.0, ladder_leg2=93.0))
     assert rec is not None
-    assert rec.entry2 == 95.0            # stop(90) < 95 < entry1(100)
+    assert rec.entry2 == 93.0            # stop(90) < 93 < entry1(100) → 구조 우선(중앙 95 아님)
 
 
-def test_ladder_leg2_rejected_when_outside_band():
-    # leg2 >= entry1 → 채택 안 함
-    assert candidate_to_scenario(_cand(ladder_leg2=105.0)).entry2 is None
-    # leg2 <= stop → 채택 안 함
-    assert candidate_to_scenario(_cand(ladder_leg2=88.0)).entry2 is None
+def test_leg2_outside_band_falls_back_to_dynamic_within_range():
+    # 대표님 2026-07-15: 구조 leg2 가 range 밖이어도 2차는 유효구간 안에 동적 배치(드롭 아님).
+    # leg2 >= entry1(얕음) → range 중앙(95)로
+    assert candidate_to_scenario(_cand(ladder_leg2=105.0)).entry2 == 95.0
+    # leg2 <= stop(너무 깊음 — 눌림/리버설 구조가 손절 아래로 밀린 케이스) → range 중앙(95)로
+    assert candidate_to_scenario(_cand(ladder_leg2=88.0)).entry2 == 95.0
+    # 구조 leg2 부재도 동일
+    assert candidate_to_scenario(_cand(ladder_leg2=None)).entry2 == 95.0
 
 
 def test_invalidation_labels_carried():

@@ -25,6 +25,7 @@ from typing import Any
 from trade.entry.scenario_queue import ScenarioRecord, ScenarioRecordError
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import STYLES, CandidateItem
+from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.logging import get_logger
 from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 
@@ -43,6 +44,31 @@ def _finite_pos(v: Any) -> bool:
         return False
     f = float(v)
     return f == f and f not in (float("inf"), float("-inf")) and f > 0.0
+
+
+# 2차 진입 배치 프랙션(휩쏘 방지·동적): 구조적 leg2 가 유효 range (stop, entry1) 밖일 때, 그 range 를
+# 이 비율만큼 아래로 내려 2차를 놓는다 — 전략별 [entry1, stop] 폭에 **비례**(정적 ATR 박기 아님).
+# 상단(1차)↔손절(전략 무효화) 사이 안쪽 = 얕은 되돌림엔 안 걸리고(휩쏘 방지) 손절 위(구조 안).
+# 이론 prior — shadow 로 보정(§G, 하드코딩 단정 아님).
+_LEG2_RANGE_FRAC = 0.5
+
+
+def _resolve_entry2(entry1: float, stop: float, ladder_leg2: Any) -> float | None:
+    """2차 진입가를 유효 range (stop, entry1) **안에서** 결정(항상 range 내·honest-None).
+
+    ① 구조적 ``ladder_leg2`` 가 (stop, entry1) 안 → 그대로 채택(구조 기반 우선 — 돌파 등 종전 정상 경로
+       byte-identical).
+    ② 밖(너무 깊어 stop 아래 / 얕아 entry1 위)이거나 부재 → range 를 ``_LEG2_RANGE_FRAC`` 로 동적 분할해
+       상단↔손절 **사이**에 배치. 눌림/리버설처럼 구조 2차가 손절 아래로 밀려 종전 드롭되던 셋업도 유효
+       구간 내 2차를 갖는다(대표님 2026-07-15: 1차=상단·손절=전략 무효화·2차=그 사이 휩쏘 방지 깊이·동적).
+    range 퇴화(entry1<=stop) 또는 라운딩 후 range 이탈 → None(honest)."""
+    span = entry1 - stop
+    if span <= 0.0:
+        return None
+    if _finite_pos(ladder_leg2) and stop < float(ladder_leg2) < entry1:
+        return float(ladder_leg2)
+    leg2 = float(round_to_kr_tick(entry1 - _LEG2_RANGE_FRAC * span, "down"))
+    return leg2 if stop < leg2 < entry1 else None
 
 
 # honest-skip 사유 라벨(F2 관측 등재 — 큐 미적재 후보의 빈도·기회비용 측정용). 각 사유 = 진입 자격
@@ -70,11 +96,10 @@ def _convert(
     stop = item.scenario_stop
     if not _finite_pos(entry1) or not _finite_pos(stop):
         return None, SKIP_NO_ENTRY_OR_STOP, primary  # 진입/손절 좌표 부재 → 시나리오 없음
-    entry2 = (
-        item.ladder_leg2
-        if _finite_pos(item.ladder_leg2) and stop < item.ladder_leg2 < entry1
-        else None
-    )
+    # 2차 진입 = 유효 range (stop, entry1) 안에서 항상 배치(구조 leg2 우선·밖이면 동적 프랙션). 종전엔
+    # 구조 leg2 가 range 밖이면 드롭 → 눌림/리버설이 2차 부재(대표님 지적 2026-07-15). 이제 전 셋업이
+    # 상단↔전략무효 사이 2차를 갖는다(휩쏘 방지·전략별 동적). 사이징 1R·anti-martingale 은 sizer 소관.
+    entry2 = _resolve_entry2(float(entry1), float(stop), item.ladder_leg2)
     target = item.scenario_target if _finite_pos(item.scenario_target) else None
     style = item.style if item.style in STYLES else None
     try:
