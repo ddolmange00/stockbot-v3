@@ -48,9 +48,13 @@ def _project(rec: dict[str, Any]) -> dict[str, Any]:
 class ObservationReader:
     """Reads the accumulated daily observation history (read-only, offline-tolerant)."""
 
-    def __init__(self, state_dir: str | Path, market: str = "KR") -> None:
+    def __init__(
+        self, state_dir: str | Path, market: str = "KR", name_resolver: Any = None
+    ) -> None:
         self._dir = Path(state_dir) / _DIRNAME
         self._market = market
+        # name_resolver: 코드→한글명(TickerNameResolver). None 이면 코드 그대로(fail-soft·테스트=네트워크 회피).
+        self._names = name_resolver
 
     def _available_dates(self) -> list[str]:
         if not self._dir.exists():
@@ -70,6 +74,11 @@ class ObservationReader:
         if isinstance(data, dict) and isinstance(data.get("records"), dict):
             records = data["records"]
         rows = [_project(r) for r in records.values() if isinstance(r, dict)]
+        # 코드→한글명(surface 패널과 동일 규율): resolver 있으면 name 부착(미해결·부재 → 코드 그대로 fail-soft).
+        if self._names is not None and rows:
+            nm = self._names.name_map(sorted({r["symbol"] for r in rows if r["symbol"]}))
+            for r in rows:
+                r["name"] = nm.get(r["symbol"], r["symbol"])
         # Sort: not-yet-ready first (the ones still blocked = what to look at), then most-observed.
         rows.sort(key=lambda r: (r["ever_ready"], -r["passes"], r["symbol"]))
         return {

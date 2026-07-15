@@ -106,7 +106,7 @@ def create_app(
     # surface_snapshot.json 에서 읽는다(구 loop dashboard.json·candidate glob 대체). 봇 off 에도 마지막 스냅샷 렌더.
     surface = SurfaceReader(surface_snapshot_path, name_resolver=name_resolver)
     # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
-    observation = ObservationReader(state_dir)
+    observation = ObservationReader(state_dir, name_resolver=name_resolver)
     # 미장(US) 후보 직독(U3 수동 스캔 산출 — US 표면 export 는 U4+): read-only·offline-honest.
     us_observe = UsObserveReader(us_candidates_dir)
     # 미장(US) shadow 실매매 성과 — US counterfactual trade_events(net_usd) + us_shadow_book(오픈·running

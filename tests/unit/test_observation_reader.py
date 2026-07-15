@@ -63,6 +63,25 @@ def test_not_ready_sorted_first(tmp_path):
     assert rows[0]["symbol"] == "A" and rows[-1]["symbol"] == "B"
 
 
+def test_name_resolver_attaches_korean_name(tmp_path):
+    # surface 패널과 동일하게 코드→한글명 부착. 미해결/부재는 코드 그대로(fail-soft).
+    _seed(tmp_path)
+
+    class _Names:
+        def name_map(self, symbols):
+            return {"A": "에이종목"}  # B intentionally unresolved -> falls back to code
+
+    rows = {r["symbol"]: r for r in ObservationReader(tmp_path, name_resolver=_Names()).state(_DATE)["rows"]}
+    assert rows["A"]["name"] == "에이종목"
+    assert rows["B"]["name"] == "B"  # unresolved -> code fallback
+
+
+def test_no_name_resolver_omits_name_field(tmp_path):
+    _seed(tmp_path)
+    rows = ObservationReader(tmp_path).state(_DATE)["rows"]
+    assert all("name" not in r for r in rows)  # 부재 시 name 미부착(테스트=네트워크 회피)
+
+
 def test_corrupt_file_yields_empty(tmp_path):
     store = ObservationHistoryStore(tmp_path)
     p = store.path_for(_DATE)

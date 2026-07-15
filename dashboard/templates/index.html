@@ -1450,7 +1450,7 @@
       const days = (obs.available_dates||[]).length;
       $("obsMeta").textContent = `${obs.trading_date} · ${obs.count}종목 · 누적 ${days}일`;
       $("obsHistory").innerHTML = table(obs.rows, [
-        { key:"symbol",label:"symbol" },
+        { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
         { key:"ever_ready",label:"준비도달",render:v=>v?'<b class="ok">✓</b>':'<span class="muted">—</span>' },
         { key:"reason",label:"미진입 사유" },
         { key:"last_decision",label:"최근 판단" },
