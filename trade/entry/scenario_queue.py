@@ -50,6 +50,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from trade.entry.band_advance import BandAction, decide_band_advance
 from trade.entry.retest import break_observed, retest_confirmed
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import (
@@ -99,6 +100,9 @@ class ScenarioState(StrEnum):
     # (break_observed)하면 WATCH→RETEST_ARMED, 반전 지지로 되돌아와 홀드(retest_confirmed)하면 →TRIGGERED.
     # pre-position(fired_legs 없음·abort/expire 안전)·shadow-only(live 미생산=inert)·flag-gated.
     RETEST_ARMED = "RETEST_ARMED"  # 돌파 관측됨 — 리테스트 대기(pre-position·미체결)
+    # EB-2: leg EntryBand 안 대기(pre-position·미체결). edge(band_worst)→TRIGGERED(FORCE)·무효→ABORTED.
+    # shadow first(``advance_band``)·WAIT_BETTER 가중합은 EB-3.
+    IN_BAND = "IN_BAND"
     TRIGGERED = "TRIGGERED"        # zone 도달 — 발주 후보(러너 risk.evaluate 대기; 아직 주문 0)
     ENTERED_LEG1 = "ENTERED_LEG1"  # 1차 leg 체결(포지션 有)
     ENTERED_LEG2 = "ENTERED_LEG2"  # 2차 leg 체결(평단)
@@ -112,7 +116,7 @@ _TERMINAL: frozenset[ScenarioState] = frozenset(
 )
 _PRE_POSITION: frozenset[ScenarioState] = frozenset(
     {ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.RETEST_ARMED,
-     ScenarioState.TRIGGERED}
+     ScenarioState.IN_BAND, ScenarioState.TRIGGERED}
 )
 _IN_POSITION: frozenset[ScenarioState] = frozenset(
     {ScenarioState.ENTERED_LEG1, ScenarioState.ENTERED_LEG2}
@@ -133,18 +137,32 @@ _LEGAL_TRANSITIONS: dict[ScenarioState, frozenset[ScenarioState]] = {
         {
             ScenarioState.APPROACH,
             ScenarioState.RETEST_ARMED,  # C1c: swing 돌파 종가 관측 → 리테스트 대기 래치
-            ScenarioState.TRIGGERED,  # D1: would_trigger 권위 구동(mark_triggered)
+            ScenarioState.IN_BAND,  # EB-2: price enters EntryBand
+            ScenarioState.TRIGGERED,  # D1 would_trigger · EB-2 FORCE at edge (점 구간 즉시)
             ScenarioState.ABORTED,
             ScenarioState.EXPIRED,
         }
     ),
     ScenarioState.APPROACH: frozenset(
-        {ScenarioState.TRIGGERED, ScenarioState.ABORTED, ScenarioState.EXPIRED}
+        {
+            ScenarioState.IN_BAND,  # EB-2
+            ScenarioState.TRIGGERED,
+            ScenarioState.ABORTED,
+            ScenarioState.EXPIRED,
+        }
     ),
     # C1c 리테스트 래치(pre-position·미체결): 리테스트 확인 → TRIGGERED(트리거 권위), 무효화/TTL → 종결.
     # fired_legs 없음(F6-1)이라 abort/expire 항상 안전([S4] immortal-TRIGGERED 불변식 무접촉).
     ScenarioState.RETEST_ARMED: frozenset(
         {ScenarioState.TRIGGERED, ScenarioState.ABORTED, ScenarioState.EXPIRED}
+    ),
+    # EB-2: band 안 대기. edge FORCE → TRIGGERED · invalidation/TTL → terminal.
+    ScenarioState.IN_BAND: frozenset(
+        {
+            ScenarioState.TRIGGERED,  # FORCE_FILL at band_worst (D1)
+            ScenarioState.ABORTED,
+            ScenarioState.EXPIRED,
+        }
     ),
     ScenarioState.TRIGGERED: frozenset(
         {
@@ -808,6 +826,75 @@ class ScenarioQueueStore:
                 self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
         return transitions
 
+    def advance_band(
+        self,
+        mark_fn: Callable[[str], float | None],
+        *,
+        now: datetime,
+        invalidation_fn: Callable[[ScenarioRecord], bool] | None = None,
+        force_at_edge: bool = True,
+    ) -> list[ScenarioTransition]:
+        """EB-2 Band 상태기계 1-pass. ``mark_fn(symbol)`` → 관측가(None=전진 없음).
+
+        WATCH/APPROACH → IN_BAND(구간 진입) · WATCH/APPROACH/IN_BAND → TRIGGERED(edge FORCE) ·
+        ABORTED(invalidation/price_stop). **shadow 전용 호출 권장**(order_loop 미호출 = live-inert 가능).
+        발주 0 — TRIGGERED 는 발주 후보 마커일 뿐. invalidation_fn 기본 None = 가격 stop 만 사용.
+        ABORTED/EXPIRED 는 쿨다운(churn 방지)."""
+        transitions: list[ScenarioTransition] = []
+        with self._guard():
+            data = self._read()
+            changed = False
+            cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            survivors: list[ScenarioRecord] = []
+            for rec in data.records:
+                if rec.state not in (
+                    ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.IN_BAND,
+                ):
+                    survivors.append(rec)
+                    continue
+                try:
+                    mark = mark_fn(rec.symbol)
+                except Exception:
+                    mark = None
+                inv = False
+                if invalidation_fn is not None:
+                    try:
+                        inv = bool(invalidation_fn(rec))
+                    except Exception:
+                        inv = False
+                new_state, reason = _band_advance(
+                    rec, mark, invalidation_hit=inv, force_at_edge=force_at_edge,
+                )
+                if new_state is None or new_state == rec.state:
+                    survivors.append(rec)
+                    continue
+                at = now.isoformat()
+                if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED):
+                    if self._cooldown_hours > 0:
+                        cooldowns = {
+                            **cooldowns,
+                            _cooldown_key(rec.symbol, rec.playbook): (
+                                now + timedelta(hours=self._cooldown_hours)
+                            ).isoformat(),
+                        }
+                    transitions.append(ScenarioTransition(
+                        scenario_id=rec.scenario_id, symbol=rec.symbol,
+                        from_state=rec.state, to_state=new_state, reason=reason,
+                        at=at,
+                    ))
+                    changed = True
+                    continue  # terminal evict
+                survivors.append(rec.with_state(new_state, at=at, reason=reason))
+                transitions.append(ScenarioTransition(
+                    scenario_id=rec.scenario_id, symbol=rec.symbol,
+                    from_state=rec.state, to_state=new_state, reason=reason,
+                    at=at,
+                ))
+                changed = True
+            if changed:
+                self._write(survivors, cooldowns)
+        return transitions
+
     # ── record_fire (fire-after-save 멱등 — R4 게이트) ──────────────────────────
     def record_fire(
         self, scenario_id: str, leg: str, *, now: datetime
@@ -1018,10 +1105,11 @@ def _advance(
     mark 부재 시 TTL 만 검사(라벨링 없음).
     """
     if rec.state in (
-        ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.RETEST_ARMED
+        ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.RETEST_ARMED,
+        ScenarioState.IN_BAND,
     ) and is_expired(rec.expires_at, now=now):
         # TTL 만료(C6) — pre-position 미체결(fired_legs 항상 빈·F6-1). C1c: RETEST_ARMED 도 리테스트가
-        # TTL 내 안 오면 만료(래치 무한 잔존 방지).
+        # TTL 내 안 오면 만료. EB-2: IN_BAND 도 band 안 무한 대기 금지.
         return ScenarioState.EXPIRED, "ttl_expired"
     if not _mark_ok(mark):
         return rec.state, None  # mark 부재 → TTL 외 전진 없음
@@ -1030,6 +1118,37 @@ def _advance(
         return ScenarioState.APPROACH, None  # 관측 라벨(트리거 아님)
     # APPROACH/TRIGGERED/ENTERED_* = advance 전진 없음(트리거=mark_triggered·관리=관리층 소관)
     return rec.state, None
+
+
+def _band_advance(
+    rec: ScenarioRecord,
+    mark: float | None,
+    *,
+    invalidation_hit: bool = False,
+    force_at_edge: bool = True,
+) -> tuple[ScenarioState | None, str | None]:
+    """EB-2 Band 1-pass(순수 래퍼) — decide_band_advance → 큐 상태.
+
+    entry1/entry1_best = leg1 band(worst/best). 반환 (new_state|None, reason).
+    FORCE → TRIGGERED(발주 후보·발주 0) · ENTER_BAND → IN_BAND · ABORT → ABORTED.
+    """
+    band = rec.leg1_band()
+    action, reason = decide_band_advance(
+        current_state=rec.state.value,
+        mark=mark,
+        band_best=band.best,
+        band_worst=band.worst,
+        plan_stop=rec.stop,
+        invalidation_hit=invalidation_hit,
+        force_at_edge=force_at_edge,
+    )
+    if action is BandAction.FORCE:
+        return ScenarioState.TRIGGERED, reason or "force_at_edge"
+    if action is BandAction.ENTER_BAND:
+        return ScenarioState.IN_BAND, reason or "enter_band"
+    if action is BandAction.ABORT:
+        return ScenarioState.ABORTED, reason or "invalidation"
+    return None, None
 
 
 def _retest_advance(
