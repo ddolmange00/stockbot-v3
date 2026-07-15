@@ -368,6 +368,27 @@ def test_broken_candidate_file_yields_error(tmp_path):
     assert snap["candidates"]["error"] is not None
 
 
+def test_latest_candidate_picks_newest_by_mtime_not_filename(tmp_path):
+    # 같은 날 PREMARKET(먼저) + INTRADAY(나중) 스캔이 있으면 대시보드는 **더 최근**(intraday)을 잡아야.
+    # 파일명 정렬은 P>I 라 항상 stale PREMARKET 을 골랐다(회귀 가드). mtime 을 명시 설정해 결정론.
+    import os
+
+    cdir = candidates_dir(tmp_path / "observe")
+    cdir.mkdir(parents=True, exist_ok=True)
+    pre = cdir / "KR_PREMARKET_20260715.json"
+    intr = cdir / "KR_INTRADAY_20260715.json"
+    write_json(pre, {"created_at_utc": "2026-07-15T04:47:00+00:00",
+                     "candidates": [{"rank": 1, "symbol": "005930", "context_score": 80.0}]})
+    write_json(intr, {"created_at_utc": "2026-07-15T04:50:00+00:00",
+                      "candidates": [{"rank": 1, "symbol": "000660", "context_score": 81.0}]})
+    os.utime(pre, (1_000_000, 1_000_000))    # older
+    os.utime(intr, (1_000_180, 1_000_180))   # newer (3 min later, like the live 13:47 vs 13:50)
+
+    sec = surface_export._read_latest_candidate(cdir, "KR", _NOW)
+    assert sec["latest_file"] == "KR_INTRADAY_20260715.json"
+    assert sec["items"][0]["symbol"] == "000660"
+
+
 # ── redaction: 계좌·키 문자열이 스냅샷에 절대 미포함 ──────────────────────────────────
 def test_snapshot_carries_no_credential_dummies(tmp_path):
     st = _settings(

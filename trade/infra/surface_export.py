@@ -589,21 +589,20 @@ def _read_watchlist(state_dir: Path) -> dict[str, Any]:
 
 
 def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> dict[str, Any]:
+    # "latest" = 가장 최근 스캔(mtime 내림차순). ⚠️ 파일명(``KR_<MODE>_<DATE>``) 정렬 금지: MODE 가
+    # DATE 앞이라 알파벳 정렬이 항상 PREMARKET(P) > INTRADAY(I) 를 골라, 같은 날 더 늦게 완료된
+    # intraday 스캔을 두고도 stale premarket 을 "마지막 스캔"으로 표시했다(날짜를 넘어서도 오선택).
     try:
-        files = sorted(
-            (
-                p
-                for p in candidates_dir.glob(f"{market}_*.json")
-                if p.is_file() and not p.name.startswith("sample_")
-            ),
-            key=lambda p: p.name,
-            reverse=True,
-        )
+        candidates = [
+            (p.stat().st_mtime, p)
+            for p in candidates_dir.glob(f"{market}_*.json")
+            if p.is_file() and not p.name.startswith("sample_")
+        ]
     except OSError as exc:
         return _broken_candidates_section(f"후보 디렉토리 접근 실패: {exc}")
-    if not files:
+    if not candidates:
         return build_candidates_section(None, None, now=now)
-    latest = files[0]
+    latest = max(candidates, key=lambda mp: mp[0])[1]
     try:
         doc = read_json_or_none(latest)
     except (OSError, ValueError) as exc:
