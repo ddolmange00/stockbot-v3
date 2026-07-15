@@ -244,6 +244,71 @@ def evaluate_candidate_invalidation(
         return InvalidationReport(verdicts=())
 
 
+def evaluate_scenario_invalidation(
+    rec: object,
+    *,
+    price: float | None,
+    vwap: float | None = None,
+    raw_rvol: float | None = None,
+    trigger_ref: float | None = None,
+    params: InvalidationParams = _DEFAULT_PARAMS,
+) -> InvalidationReport:
+    """EB-4: ScenarioRecord → InvalidationReport (band ABORT 입력).
+
+    ``rec.invalidation`` 토큰 + ``rec.candidate_view.key_levels`` 를
+    :func:`evaluate_invalidation` 단일 소스로 평가(candidate 경로와 이원화 0).
+    fail-soft: 예외 → 빈 report(무효화 0). price_stop 기하(mark≤stop)는 band_advance 가
+    별도 HARD 로 처리(여기 토큰 OR 와 보완).
+    """
+    try:
+        inv = tuple(getattr(rec, "invalidation", ()) or ())
+        cv = getattr(rec, "candidate_view", None)
+        if cv is None:
+            return InvalidationReport(verdicts=())
+        kl = getattr(cv, "key_levels", None)
+        if kl is None:
+            kl = KeyLevels()
+        tr = trigger_ref
+        if tr is None:
+            tr = getattr(rec, "entry1", None)
+        return evaluate_invalidation(
+            inv,
+            price=price,
+            key_levels=kl,
+            vwap=vwap,
+            raw_rvol=raw_rvol,
+            trigger_ref=tr,
+            params=params,
+        )
+    except Exception:
+        _log.warning(
+            "scenario invalidation eval failed for %s; treating as no-invalidation",
+            getattr(rec, "symbol", "?"),
+            exc_info=True,
+        )
+        return InvalidationReport(verdicts=())
+
+
+def scenario_invalidation_hit(
+    rec: object,
+    *,
+    price: float | None,
+    vwap: float | None = None,
+    raw_rvol: float | None = None,
+    trigger_ref: float | None = None,
+    params: InvalidationParams = _DEFAULT_PARAMS,
+) -> bool:
+    """EB-4: advance_band ``invalidation_fn`` 용 bool 래퍼(OR fired)."""
+    return evaluate_scenario_invalidation(
+        rec,
+        price=price,
+        vwap=vwap,
+        raw_rvol=raw_rvol,
+        trigger_ref=trigger_ref,
+        params=params,
+    ).invalidated
+
+
 def _evaluate_one(
     cond: str,
     p: float | None,

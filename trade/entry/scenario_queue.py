@@ -836,15 +836,18 @@ class ScenarioQueueStore:
         wait_features_fn: Callable[[ScenarioRecord], dict | None] | None = None,
         wait_family_fn: Callable[[ScenarioRecord], str | None] | None = None,
         wait_enabled: bool = False,
+        use_scenario_invalidation: bool = False,
+        use_entry_gate_profile: bool = False,
     ) -> list[ScenarioTransition]:
-        """EB-2/EB-3 Band 상태기계 1-pass. ``mark_fn(symbol)`` → 관측가(None=전진 없음).
+        """EB-2/EB-3/EB-4 Band 상태기계 1-pass. ``mark_fn(symbol)`` → 관측가(None=전진 없음).
 
         WATCH/APPROACH → IN_BAND · edge FORCE / loose_fill → TRIGGERED · ABORT.
         **shadow 전용 호출 권장**(order_loop 미호출 = live-inert). 발주 0.
 
-        EB-3: ``wait_enabled=True`` 이면 IN_BAND 에서 WaitBetter 가중합 적용
-        (``wait_family_fn`` → policy · ``wait_features_fn`` → 신호; 기본 전부 결측=score0=loose).
-        wait_enabled=False(기본) = 하위호환(IN_BAND stay until edge).
+        EB-3: ``wait_enabled=True`` → WaitBetter 가중합.
+        EB-4: ``use_scenario_invalidation=True`` → ``evaluate_scenario_invalidation`` 배선
+        (invalidation_fn 우선). ``use_entry_gate_profile=True`` → playbook EntryGateProfile 로
+        force_at_edge·wait_policy 해석(wait_family_fn 오버라이드 가능).
         """
         transitions: list[ScenarioTransition] = []
         with self._guard():
@@ -868,9 +871,42 @@ class ScenarioQueueStore:
                         inv = bool(invalidation_fn(rec))
                     except Exception:
                         inv = False
+                elif use_scenario_invalidation:
+                    from trade.entry.watch.invalidation import scenario_invalidation_hit
+
+                    try:
+                        inv = scenario_invalidation_hit(rec, price=mark)
+                    except Exception:
+                        inv = False
                 wait_features = None
                 wait_policy = None
-                if wait_enabled and rec.state is ScenarioState.IN_BAND:
+                edge = force_at_edge
+                if use_entry_gate_profile:
+                    from trade.strategy.entry_gate import resolve_entry_gate
+
+                    gate = resolve_entry_gate(playbook=rec.playbook, style=rec.style)
+                    edge = gate.force_at_edge
+                    if wait_enabled and rec.state is ScenarioState.IN_BAND:
+                        wait_policy = gate.wait_policy()
+                        if wait_family_fn is not None:
+                            from trade.entry.wait_better import policy_for_family
+
+                            try:
+                                fam = wait_family_fn(rec)
+                            except Exception:
+                                fam = None
+                            if fam is not None:
+                                wait_policy = policy_for_family(fam)
+                                if not gate.wait_better_enabled:
+                                    from dataclasses import replace as _rep
+
+                                    wait_policy = _rep(wait_policy, enabled=False)
+                        if wait_features_fn is not None:
+                            try:
+                                wait_features = wait_features_fn(rec)
+                            except Exception:
+                                wait_features = None
+                elif wait_enabled and rec.state is ScenarioState.IN_BAND:
                     from trade.entry.wait_better import policy_for_family
 
                     fam = None
@@ -888,7 +924,7 @@ class ScenarioQueueStore:
                 new_state, reason = _band_advance(
                     rec, mark,
                     invalidation_hit=inv,
-                    force_at_edge=force_at_edge,
+                    force_at_edge=edge,
                     wait_features=wait_features,
                     wait_policy=wait_policy,
                 )

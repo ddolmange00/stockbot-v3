@@ -37,11 +37,10 @@ def test_breakout_specs_open_upside():
         assert g.policy_id == POLICY_OPEN_UPSIDE
 
 
-def test_pullback_reclaim_fixed_target():
+def test_pullback_fixed_target_reclaim_separate():
     for pb in (
         "SWING_PULLBACK_BUY",
         "INTRADAY_PULLBACK_RETEST",
-        "INTRADAY_VWAP_RECLAIM",
         "VALUE_PULLBACK_BUY",
         "WYCKOFF_SPRING",
     ):
@@ -50,6 +49,14 @@ def test_pullback_reclaim_fixed_target():
         assert g.enforce_min_rr is True
         assert g.chase_rr_gate is True
         assert g.policy_id == POLICY_FIXED_TARGET
+    # EB-4: RECLAIM archetype → GATE_RECLAIM (wait_family 차등)
+    from trade.strategy.entry_gate import GATE_RECLAIM
+
+    g_rc = resolve_entry_gate(playbook="INTRADAY_VWAP_RECLAIM")
+    assert g_rc == GATE_RECLAIM
+    assert g_rc.enforce_min_rr is True
+    assert g_rc.chase_rr_gate is True
+    assert g_rc.policy_id == POLICY_FIXED_TARGET
 
 
 def test_unknown_defaults_conservative():
