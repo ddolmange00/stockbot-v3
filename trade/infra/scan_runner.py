@@ -53,6 +53,7 @@ from trade.observe.orchestration.live_providers import (
     build_live_intraday_provider,
     build_live_provider,
     build_market_breadth_provider,
+    build_market_ohlcv_cache,
     build_news_provider,
     build_order_book_provider,
     build_rs_rating_provider,
@@ -908,13 +909,22 @@ def execute_live_scan(
             observe_root=settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR),
         )
 
-    # IBD RS Rating(per-stock 1-99, T4/AB-0002): **PREMARKET_DAILY 전용**. top-N 유동 종목의 수정주가
-    # 252+봉을 per-symbol fetch(by_date)하므로 비싸 — 08:30 premarket 배치만 적합(CLOSE_REVIEW/
-    # INTRADAY는 부적합·과도). 종목→자기 RS soft 태그(family 비움 = 가중 배선은 prior-first로 예정). legacy
-    # profile=None은 보수적 omit(per-symbol fetch를 명시 daily 배치 밖에서 돌리지 않음).
+    # per-date 전시장 OHLCV 캐시(RS+factor 공유): 두 provider 의 per-symbol by_date fetch(top_n=500
+    # 콜, 180초 예산 초과·KRX reset 사고 2026-07-15)를 벌크 캐시 조립으로 대체한다. 한 번 조립해 RS·factor
+    # 에 함께 주입(중복 fetch·메모리 방지). PREMARKET_DAILY 전용(RS/factor 와 동일 게이트). 콜드 캐시는
+    # honest empty(빠름) — full backfill 은 warmup CLI 가 out-of-band.
+    ohlcv_cache = (
+        build_market_ohlcv_cache(settings, latest_completed_date=latest_yyyymmdd, market=market)
+        if profile == ScanProfile.PREMARKET_DAILY and latest_yyyymmdd is not None
+        else None
+    )
+
+    # IBD RS Rating(per-stock 1-99, T4/AB-0002): **PREMARKET_DAILY 전용**. top-N 유동 종목의 완료봉
+    # 종가를 ohlcv_cache(벌크 per-date)에서 조립 — per-symbol fetch 대체. 종목→자기 RS soft 태그(family
+    # 비움 = 가중 배선은 prior-first로 예정). legacy profile=None은 보수적 omit.
     rs_rating_provider = (
         build_rs_rating_provider(
-            settings, latest_completed_date=latest_yyyymmdd, market=market
+            settings, latest_completed_date=latest_yyyymmdd, market=market, ohlcv_cache=ohlcv_cache
         )
         if profile == ScanProfile.PREMARKET_DAILY and latest_yyyymmdd is not None
         else None
@@ -925,7 +935,7 @@ def execute_live_scan(
     # 종목→자기 factor RS soft 태그(family 비움 = 가중 배선은 prior-first로 예정). legacy profile=None은 보수적 omit.
     factor_momentum_provider = (
         build_factor_momentum_provider(
-            settings, latest_completed_date=latest_yyyymmdd, market=market
+            settings, latest_completed_date=latest_yyyymmdd, market=market, ohlcv_cache=ohlcv_cache
         )
         if profile == ScanProfile.PREMARKET_DAILY and latest_yyyymmdd is not None
         else None

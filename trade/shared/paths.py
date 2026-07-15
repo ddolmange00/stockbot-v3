@@ -46,6 +46,7 @@ __all__ = [
     "first5m_volume_dir",
     "improvement_dir",
     "index_history_cache_path",
+    "market_ohlcv_cache_dir",
     "measurement_candidates_dir",
     "measurement_factor_snapshots_dir",
     "measurement_reject_records_dir",
@@ -102,6 +103,7 @@ REJECT_RECORDS_DIRNAME = "reject_records"        # 거래 코호트 reject jsonl
 FACTOR_SNAPSHOTS_DIRNAME = "factor_snapshots"    # 거래 코호트 per-factor 스냅샷 jsonl
 FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL warm-up)
 DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시(ticker 한글명 등)
+MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 캐시(RS/factor 백엔드)
 
 # ── data/learning/ 서브디렉토리 (thesis·측정·forward 학습) ─────────────────────
 WATCHLIST_THESIS_DIRNAME = "watchlist_thesis"                        # durable 워치리스트 thesis 층(스캐너-private)
@@ -205,6 +207,17 @@ def index_history_cache_path(market: str = "KOSPI", state_dir: str | Path | None
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / f"{market.lower()}_index_history.json"
+
+
+def market_ohlcv_cache_dir(state_dir: str | Path | None = None) -> Path:
+    """per-date 전시장 OHLCV 스냅샷 캐시 디렉터리(RS/factor per-symbol history 백엔드).
+
+    날짜별 파일(``{market}_{YYYYMMDD}.json`` = {ticker: [o,h,l,c,v]}) — 완료 거래일당 1 벌크
+    fetch 를 1회화(증분·재기동 복구). index_history_cache_path 동형(지수→전시장 확장). warmup 은
+    별도 CLI(bulk backfill), 런타임 스캔은 신규 날짜만 증분. ``state_dir`` 미지정 시 기본.
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / MARKET_OHLCV_CACHE_DIRNAME
 
 
 def watchlist_path(state_dir: str | Path | None = None) -> Path:

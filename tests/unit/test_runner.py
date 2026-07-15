@@ -115,7 +115,30 @@ def test_catch_up_fires_when_late_but_still_in_window(tmp_path):
     assert calls == ["PREMARKET"]
 
 
-def test_three_failures_gives_up_for_day(tmp_path):
+def test_three_failures_gives_up_this_run_no_marker(tmp_path):
+    sched, _ = _scheduler(tmp_path)
+    n_calls = [0]
+
+    def boom(mode):
+        n_calls[0] += 1
+        raise RuntimeError("scan blew up")
+
+    sched._run_scan = boom  # type: ignore[method-assign]
+    for _ in range(3):
+        # each failing attempt returns True (triggered); no done-marker is written on give-up
+        assert sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 0)) is True
+    assert n_calls[0] == 3
+    # gave up: NO done-marker (a restart must be able to re-try once the cause is fixed) ...
+    assert not sched._done_marker("premarket", "20260601").exists()
+    # ... and this process stops re-triggering (in-memory try gate) — never spins every minute.
+    assert sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 10)) is False
+    assert n_calls[0] == 3
+
+
+def test_restart_retries_after_giveup(tmp_path):
+    # give-up leaves no marker, so a fresh scheduler (= process restart) re-tries the slot and,
+    # once the cause is fixed (creds set), succeeds. This is the recovery path that a .done-on-
+    # give-up marker used to block (missing KRX creds skipped the whole day even after a fix).
     sched, _ = _scheduler(tmp_path)
 
     def boom(mode):
@@ -123,9 +146,33 @@ def test_three_failures_gives_up_for_day(tmp_path):
 
     sched._run_scan = boom  # type: ignore[method-assign]
     for _ in range(3):
-        # each failing attempt returns True (triggered) but no done marker until the 3rd
-        assert sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 0)) is True
-    assert sched._done_marker("premarket", "20260601").exists()  # gave up -> marked done
+        sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 0))
+    assert not sched._done_marker("premarket", "20260601").exists()
+
+    sched2, calls2 = _scheduler(tmp_path)  # restart: fresh _tries, working scan
+    assert sched2._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 15)) is True
+    assert calls2 == ["PREMARKET"]
+    assert sched2._done_marker("premarket", "20260601").exists()  # success -> marker
+
+
+def test_run_scan_installs_net_timeout(tmp_path, monkeypatch):
+    # The in-process scan path must install the same per-request net timeout as the CLI main(),
+    # else pykrx KRX calls (timeout=None) can hang the scan thread (2026-06-08 73-min RS hang).
+    import socket
+
+    from trade.infra import scan_runner
+
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    sched = runner._ScanScheduler(settings, stop=threading.Event())
+    monkeypatch.setattr(scan_runner, "execute_live_scan", lambda *a, **k: None)
+    monkeypatch.setattr(scan_runner, "resolve_runnable_scan_profile", lambda mode: mode)
+    orig = socket.getdefaulttimeout()
+    try:
+        socket.setdefaulttimeout(None)
+        sched._run_scan("PREMARKET")
+        assert socket.getdefaulttimeout() == scan_runner._SCAN_NET_TIMEOUT_S
+    finally:
+        socket.setdefaulttimeout(orig)
 
 
 def test_measurement_slot_routes_measurement_mode(tmp_path):

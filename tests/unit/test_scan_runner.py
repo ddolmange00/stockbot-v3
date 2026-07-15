@@ -795,13 +795,13 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
 
     seen = {}
 
-    def _capture_rs(s, *, latest_completed_date, market="KR"):
+    def _capture_rs(s, *, latest_completed_date, market="KR", ohlcv_cache=None):
         seen["anchor"] = latest_completed_date
         return None  # provider None → enrich omits; we only assert the anchor passed
 
     factor_seen = {}
 
-    def _capture_factor(s, *, latest_completed_date, market="KR"):
+    def _capture_factor(s, *, latest_completed_date, market="KR", ohlcv_cache=None):
         factor_seen["anchor"] = latest_completed_date
         return None  # provider None → enrich omits; only assert the anchor passed
 
@@ -813,6 +813,9 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
 
     monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _Krx())
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
+    monkeypatch.setattr(
+        sr, "build_market_ohlcv_cache", lambda s, *, latest_completed_date, market="KR": None
+    )
     monkeypatch.setattr(sr, "build_rs_rating_provider", _capture_rs)
     monkeypatch.setattr(sr, "build_factor_momentum_provider", _capture_factor)
     monkeypatch.setattr(sr, "build_market_breadth_provider", _capture_breadth)

@@ -170,6 +170,12 @@ class _ScanScheduler:
         done = self._done_marker(key, today)
         if done.exists():
             return False
+        # Gave up this run after _MAX_SCAN_TRIES transient failures: block re-triggering for THIS
+        # process only (in-memory), but note NO done-marker was written — a restart re-tries once the
+        # cause is fixed. A recoverable failure (missing KRX creds, KRX connection reset) must never
+        # permanently lock the slot for the day.
+        if self._tries.get(key, 0) >= _MAX_SCAN_TRIES:
+            return False
         if now_hm < start:
             return False
         if now_hm > expiry:  # window elapsed -> mark done, never burst a backlog scan
@@ -184,8 +190,12 @@ class _ScanScheduler:
             self._tries[key] = n
             log.error("scan_slot_failed", extra={"slot": key, "try": n, "error": repr(exc)})
             if n >= _MAX_SCAN_TRIES:
-                done.touch()
-                log.critical("scan_slot_gave_up", extra={"slot": key, "tries": n})
+                # NO done-marker on give-up: it is in-memory only so a process restart re-tries.
+                # A recoverable cause (missing KRX creds, KRX reset) must not skip the slot all day.
+                log.critical(
+                    "scan_slot_gave_up",
+                    extra={"slot": key, "tries": n, "detail": "no done-marker; restart re-tries"},
+                )
             return True
         done.touch()
         self._tries.pop(key, None)
@@ -196,10 +206,17 @@ class _ScanScheduler:
         # Lazy import: keep the heavy scanner graph out of the runner's default import path
         # (and out of the trade-tick thread). Same trade settings -> same DATA_STATE_DIR.
         from trade.infra.scan_runner import (
+            _install_scan_net_timeout,
             execute_live_scan,
             execute_measurement_scan,
             resolve_runnable_scan_profile,
         )
+
+        # The in-process scan path (single trade daemon) needs the same per-request net timeout the
+        # standalone CLI main() installs — otherwise pykrx KRX calls (issued with timeout=None) can
+        # hang the scan thread indefinitely (2026-06-08: 73-min RS provider hang). Idempotent; safe
+        # in the headless runner (no requests-based long-poll in the trade core — only pykrx here).
+        _install_scan_net_timeout()
 
         if mode == "MEASUREMENT":
             execute_measurement_scan(self._settings, market="KR", top_n=30)
@@ -220,8 +237,13 @@ class _ScanScheduler:
         consume_requests(self._scan_request_dir, self._handle_scan_request)
 
     def _handle_scan_request(self, payload: dict) -> None:
-        from trade.infra.scan_runner import execute_live_scan, resolve_runnable_scan_profile
+        from trade.infra.scan_runner import (
+            _install_scan_net_timeout,
+            execute_live_scan,
+            resolve_runnable_scan_profile,
+        )
 
+        _install_scan_net_timeout()  # same net-timeout guard as the scheduled path (in-process)
         mode = (str(payload.get("mode") or "") or "PREMARKET").strip().upper()
         market = (str(payload.get("market") or "") or "KR").strip().upper()
         profile = resolve_runnable_scan_profile(mode)

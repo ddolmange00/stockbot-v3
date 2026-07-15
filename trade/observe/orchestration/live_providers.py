@@ -27,7 +27,8 @@ from trade.observe.providers.krx_bar_provider import KrxBarProvider
 from trade.observe.providers.krx_board_context import KrxBoardContextProvider
 from trade.observe.providers.krx_breadth_provider import KrxMarketBreadthProvider
 from trade.observe.providers.krx_factor_provider import KrxFactorMomentumProvider
-from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider
+from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache, calendar_dates
+from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider, _submarkets
 from trade.observe.providers.krx_sector import (
     build_sector_members,
     fetch_sector_classifications,
@@ -168,8 +169,53 @@ def build_sector_rs_provider(
     return SectorRsLookup(members)
 
 
-def build_rs_rating_provider(
+def build_market_ohlcv_cache(
     settings: Settings, *, latest_completed_date: str, market: str = "KR"
+) -> MarketOhlcvCache | None:
+    """per-date 전시장 OHLCV 캐시를 조립·증분 warm 해 RS/factor 가 공유(per-symbol fetch 대체).
+
+    ``MARKET_OHLCV_CACHE_ENABLED``(기본 true)로 킬. lookback = factor 620봉을 덮는
+    ``MARKET_OHLCV_LOOKBACK_DAYS``(기본 620 cal). 런타임은 ``MARKET_OHLCV_RUNTIME_MAX_FETCH``(기본
+    5)로 **최신 결측만** 증분 fetch(non-blocking) — 콜드 캐시의 full backfill 은 별도 warmup CLI
+    (``python -m trade.observe.providers.krx_ohlcv_cache``)가 out-of-band 로 채운다(§14 런타임/warmup 분리).
+
+    authed KRX 선행(build_live_provider 가 스캔당 1회 인증). 반환 캐시를 RS·factor 빌더에 함께 주입해
+    한 벌크 스냅샷 세트를 공유(중복 fetch·메모리 방지).
+    """
+    if not settings.get_bool("MARKET_OHLCV_CACHE_ENABLED", True):
+        return None
+    from trade.shared.paths import DATA_STATE_DIR, market_ohlcv_cache_dir
+
+    state_dir = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    try:
+        submarkets = _submarkets(market)
+    except ValueError:
+        log.warning("market_ohlcv_cache: unsupported market %r — cache disabled", market)
+        return None
+    cache = MarketOhlcvCache(market_ohlcv_cache_dir(state_dir), submarkets, prefix=market)
+    lookback = settings.get_int("MARKET_OHLCV_LOOKBACK_DAYS", 620)
+    max_fetch = settings.get_int("MARKET_OHLCV_RUNTIME_MAX_FETCH", 5)
+    dates = calendar_dates(latest_completed_date, lookback)
+    fetched = cache.warm(dates, max_fetch=max_fetch)
+    log.info(
+        "market_ohlcv_cache_warm",
+        extra={
+            "market": market,
+            "lookback_days": lookback,
+            "window_dates": len(dates),
+            "fetched_this_scan": fetched,
+            "runtime_max_fetch": max_fetch,
+        },
+    )
+    return cache
+
+
+def build_rs_rating_provider(
+    settings: Settings,
+    *,
+    latest_completed_date: str,
+    market: str = "KR",
+    ohlcv_cache: MarketOhlcvCache | None = None,
 ) -> RsRatingProvider | None:
     """라이브 KRX IBD RS Rating provider(T4/AB-0002, **PREMARKET_DAILY 전용**).
 
@@ -188,11 +234,21 @@ def build_rs_rating_provider(
     except ValueError:
         log.warning("rs_rating: RS_RATING_TOP_N=%r invalid — defaulting to 500", top_n_raw)
         top_n = 500
-    return KrxRsRatingProvider(latest_completed_date, top_n=top_n, market=market)
+    # cache-backed history (per-date bulk cache) replaces the per-symbol by_date fetch — the same
+    # completed closes without top_n network calls. Cold cache → short series → honest empty (as
+    # before, but fast — no 180s budget burn / KRX reset). None cache → legacy per-symbol fallback.
+    history_fetch = ohlcv_cache.history_fetch if ohlcv_cache is not None else None
+    return KrxRsRatingProvider(
+        latest_completed_date, top_n=top_n, market=market, history_fetch=history_fetch
+    )
 
 
 def build_factor_momentum_provider(
-    settings: Settings, *, latest_completed_date: str, market: str = "KR"
+    settings: Settings,
+    *,
+    latest_completed_date: str,
+    market: str = "KR",
+    ohlcv_cache: MarketOhlcvCache | None = None,
 ) -> KrxFactorMomentumProvider:
     """라이브 KRX residual/dynamic 모멘텀 provider(V2 factor port, **PREMARKET_DAILY 전용**).
 
@@ -211,7 +267,12 @@ def build_factor_momentum_provider(
     except ValueError:
         log.warning("factor_momentum: RS_RATING_TOP_N=%r invalid — defaulting to 500", top_n_raw)
         top_n = 500
-    return KrxFactorMomentumProvider(latest_completed_date, top_n=top_n, market=market)
+    # Same per-date OHLCV cache as RS (shared instance) replaces the per-symbol by_date fetch. The
+    # KOSPI index history (beta hedge) stays a single direct fetch. Cold cache → honest empty.
+    history_fetch = ohlcv_cache.history_fetch if ohlcv_cache is not None else None
+    return KrxFactorMomentumProvider(
+        latest_completed_date, top_n=top_n, market=market, history_fetch=history_fetch
+    )
 
 
 def build_market_breadth_provider(
