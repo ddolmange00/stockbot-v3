@@ -32,6 +32,7 @@ from trade.risk.portfolio_gates import (
     stop_width_breached,
 )
 from trade.shared.utils.logging import get_logger
+from trade.strategy.entry_gate import resolve_entry_gate
 
 log = get_logger(__name__)
 
@@ -329,8 +330,9 @@ class RiskEngine:
     ) -> tuple | None:
         # T-3: scenario_target 기반 sleeve 최소 R:R 미달 시 진입 REJECT. 판정식은 shadow 와 공통
         # (portfolio_gates.rr_too_low). target=None(트레일 모드)·무효 stop/target 은 면제(fail-open).
-        # _chk_stop_loss·_chk_stop_width 가 이미 stop 유효성을 선행 검증. target 은 candidate 가 확정한
-        # proposed_target 그대로(재계산 금지·결정론).
+        # EntryGateProfile.enforce_min_rr=False(돌파 open upside)도 면제 — strategy_id 로 해석
+        # (미등록/None = 보수 기본 enforce=True). target 은 candidate 가 확정한 proposed_target 그대로.
+        gate = resolve_entry_gate(strategy_id=c.strategy_id)
         if rr_too_low(
             c.proposed_price,
             c.proposed_stop_loss,
@@ -338,6 +340,7 @@ class RiskEngine:
             style=c.style,
             min_rr_day=self._p.min_rr_day,
             min_rr_swing=self._p.min_rr_swing,
+            enforce=gate.enforce_min_rr,
         ):
             cap = self._p.min_rr_swing if c.style == "SWING" else self._p.min_rr_day
             rr = (c.proposed_target - c.proposed_price) / (

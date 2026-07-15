@@ -99,6 +99,14 @@ observe candidate(§observe) + PriceSnapshot/IndicatorFeed(feed seam)
 
 ---
 
+## 2-3. EntryGateProfile — 전략별 진입 게이트 정책 (2026-07-15)
+
+> SSOT = [`trade/strategy/entry_gate.py`](../../trade/strategy/entry_gate.py). archetype 파생:
+> **BREAKOUT=`open_upside`** (고정 nearest-TP **R:R hard 면제** · chase RR demote OFF — 돌파 후 상방은 열림) ·
+> **RECLAIM/PULLBACK=`fixed_target`** (sleeve min RR hard ON). 품질 게이트 본체는
+> `StrategySpec.activation_required`(rvol/hold/…) + watcher % chase · dnc · VI · 상한가 NEAR.
+> 소비: RiskEngine._chk_min_rr · shadow `_min_rr_blocked` · watcher `_chase_demoted`. 미등록=보수 기본.
+
 ## 3. 진입 결정 — entry_decider · conviction · loose_entry (3파일) — [../../trade/entry/](../../trade/entry/)
 
 > RISK_CHECK → action 노드. watcher 의 TriggerIntent + activation + risk + sizing 을 받아 EntryDecision 으로

@@ -187,6 +187,7 @@ engine DETECTED tags
 | ~~G8~~ | ~~do_not_chase_above 진입 미소비~~ ✅ 2026-07-14 (E2) | 해소 | watcher `_chase_demoted` 5번째 사유 배선 — `price > do_not_chase_above` → IMMEDIATE 강등(QUEUE·demote-only) |
 | **G9** | 사다리 invalidation 가격 스캔 미스탬프 | ABSENT | impulse=None 경로 |
 | **G10** | generic 시나리오(playbook 無) | display only | 큐 skip · “시나리오 보장” 표시와 혼동 주의 |
+| ~~**G11**~~ | ~~돌파 고정-TP R:R hard gate / chase RR 이 열린 상방 돌파를 구조 몰살~~ ✅ 2026-07-15 | 해소 | **EntryGateProfile**(`trade/strategy/entry_gate.py`): BREAKOUT=`open_upside`(enforce_min_rr=OFF·chase_rr_gate=OFF) · RECLAIM/PULLBACK=`fixed_target`(ON). 소비=RiskEngine._chk_min_rr·shadow `_min_rr_blocked`·watcher `_chase_demoted`. 품질 게이트(activation_required·% chase·dnc·VI·상한가 NEAR) 유지. 미등록=보수 기본. |
 
 ---
 

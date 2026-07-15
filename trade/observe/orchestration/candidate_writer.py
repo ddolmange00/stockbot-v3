@@ -41,6 +41,7 @@ from trade.strategy.labels import derive_entry_strategy_v0
 from trade.strategy.ranking.candidate_ranker import _refine_entry_strategy_trendline
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.ranking.thesis_classifier import classify_thesis
+from trade.strategy.scenario_template import resolve_scenario_template
 from trade.strategy.strategy_spec import select_primary_playbook
 from trade.strategy.trade_plan import place_dynamic_ladder
 from trade.strategy.watchlist import WATCHLIST_SEED_TAG
@@ -331,6 +332,8 @@ def _to_candidate_item(
             float(bar.close)
             if math.isfinite(bar.close) and bar.close > 0 else None
         ),
+        # ST5: SCREENER 템플릿 오버라이드(stale/chase 가족) + ST6 template_id 해석 입력.
+        scan_strategy=ranked.scan_strategy,
     )
     # S5(G5·2026-07-14 PLAN): SCREENER primary 는 grant=() 자세 seed(matrix)라 언더레이 engine-grant
     # playbook 기하와 분열 가능 → watcher C1a 정합 게이트(_scenario_evaluate:353)가 scenario-first 를
@@ -448,6 +451,13 @@ def _to_candidate_item(
         scenario_rr=thesis.scenario_rr,
         scenario_basis=thesis.scenario_basis,
         scenario_gap_reason=thesis.scenario_gap_reason,
+        # ST6: ScenarioTemplate id 스탬프(표시·관측). 해석=scan+primary playbook(ST1 동형).
+        scenario_template_id=resolve_scenario_template(
+            scan_strategy=ranked.scan_strategy,
+            primary_playbook=select_primary_playbook(
+                ranked.allowed_playbooks, style=thesis.style,
+            ),
+        ).template_id,
         # 동적 사다리 좌표(S0D S2, trade-inert 참고). place_dynamic_ladder(트레이더 동일 함수) 산출.
         ladder_leg1=ladder_leg1,
         ladder_leg2=ladder_leg2,

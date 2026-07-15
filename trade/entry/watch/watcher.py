@@ -35,7 +35,9 @@ from trade.shared.market_session import (
     KR_LUNCH_SUPPRESS_START,
     is_in_kr_window,
 )
+from trade.strategy.entry_gate import resolve_entry_gate
 from trade.strategy.labels import ENTRY_STRATEGY_LABELS, EntryStrategyLabel
+from trade.strategy.scenario_template import chase_cap_pct_for, resolve_scenario_template
 from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 
 _RECLAIM = Archetype.RECLAIM
@@ -317,10 +319,15 @@ class Watcher:
         if archetype is _PULLBACK:
             zone_lo, zone_hi = _support_zone_override(candidate.key_levels, ref_source, trigger)
             return self._pullback(price, trigger, ref_source, zone_lo, zone_hi)
-        cap = (
-            self._p.reclaim_chase_cap_pct
-            if archetype is _RECLAIM
-            else self._p.chase_cap_pct
+        # ST5: SCREENER/playbook 템플릿 chase_cap 오버라이드(MEGA_NEAR·LIMIT_UP 등).
+        tmpl = resolve_scenario_template(
+            scan_strategy=candidate.scan_strategy, primary_playbook=primary,
+        )
+        cap = chase_cap_pct_for(
+            tmpl,
+            default_chase=self._p.chase_cap_pct,
+            default_reclaim=self._p.reclaim_chase_cap_pct,
+            is_reclaim=archetype is _RECLAIM,
         )
         return self._breakout(
             price, trigger, cap, archetype, ref_source, candidate, vi_recent, now
@@ -359,9 +366,21 @@ class Watcher:
         if archetype is _PULLBACK:
             # 시나리오 진입가를 단일선 target 으로(zone override 미적용 — 좌표가 이미 계획 진입가).
             return self._pullback(price, trigger, "scenario_entry")
-        # BREAKOUT 계열(BREAKOUT_WAIT/IMMEDIATE): 좌표=피벗, 기존 _breakout(chase 캡·chase-demote).
+        # BREAKOUT 계열: 좌표=피벗, _breakout + ST5 템플릿 chase 캡.
+        primary = select_primary_playbook(
+            candidate.allowed_playbooks, style=candidate.style,
+        )
+        tmpl = resolve_scenario_template(
+            scan_strategy=candidate.scan_strategy, primary_playbook=primary,
+        )
+        cap = chase_cap_pct_for(
+            tmpl,
+            default_chase=self._p.chase_cap_pct,
+            default_reclaim=self._p.reclaim_chase_cap_pct,
+            is_reclaim=False,
+        )
         return self._breakout(
-            price, trigger, self._p.chase_cap_pct, archetype,
+            price, trigger, cap, archetype,
             "scenario_entry", candidate, vi_recent, now,
         )
 
@@ -392,8 +411,9 @@ class Watcher:
         """S0D X-2/X-3/X-5: would an IMMEDIATE breakout be demoted to QUEUE/retest?
 
         Independent, more-conservative-wins checks (any True → demote):
-          1. R:R 정규화: entering at ``price`` gives rr = (target-price)/(price-stop); if that is
-             below ``chase_min_rr`` the reward/risk is dead at the current extension. target/stop
+          1. R:R 정규화 (**EntryGateProfile.chase_rr_gate=True 일 때만**): entering at ``price``
+             gives rr = (target-price)/(price-stop); if below ``chase_min_rr`` demote. 돌파
+             open_upside 정책은 이 축 OFF(고정 nearest-TP RR 과소 = 가짜 강등). target/stop
              None or non-finite/degenerate → check SKIPPED (fail-open, trail-mode candidate).
           2. 상한가 NEAR: price within ``limit_up_near_pct`` of today's limit_up_price → no upside
              room left. limit_up_price None → SKIPPED (fail-open).
@@ -413,17 +433,33 @@ class Watcher:
             return True
         if self._lunch_suppressed(now, candidate):
             return True
-        target = _finite_pos(candidate.scenario_target)
-        stop = _finite_pos(candidate.scenario_stop)
-        if target is not None and stop is not None and price > stop and target > price:
-            rr_now = (target - price) / (price - stop)
-            if rr_now < self._p.chase_min_rr:
-                return True
+        # EntryGateProfile.chase_rr_gate: 돌파 open upside 는 고정-TP R:R 로 IMMEDIATE 강등 안 함
+        # (nearest target RR 과소 산출 = 가짜 강등). % chase · dnc · 상한가 · VI · 점심은 유지.
+        gate = resolve_entry_gate(candidate=candidate, style=candidate.style)
+        if gate.chase_rr_gate:
+            target = _finite_pos(candidate.scenario_target)
+            stop = _finite_pos(candidate.scenario_stop)
+            if target is not None and stop is not None and price > stop and target > price:
+                rr_now = (target - price) / (price - stop)
+                if rr_now < self._p.chase_min_rr:
+                    return True
         limit_up = _finite_pos(candidate.key_levels.limit_up_price)
         if limit_up is not None and limit_up >= price:
             # ``>=``: 상한가 정타(price==limit_up, 남은 상방 0)도 chase 강등 (검수 NIT-2).
+            # ST5: 템플릿 limit_up_near_pct 오버라이드(LIMIT_UP_IMMINENT 등).
+            primary = select_primary_playbook(
+                candidate.allowed_playbooks, style=candidate.style,
+            )
+            tmpl = resolve_scenario_template(
+                scan_strategy=candidate.scan_strategy, primary_playbook=primary,
+            )
+            near_pct = (
+                float(tmpl.limit_up_near_pct)
+                if tmpl.limit_up_near_pct is not None
+                else self._p.limit_up_near_pct
+            )
             dist_pct = (limit_up - price) / price * 100.0
-            if dist_pct <= self._p.limit_up_near_pct:
+            if dist_pct <= near_pct:
                 return True
         # 절대 추격 상한 초과(price==dnc = 한도 정타는 허용·초과만 강등) → QUEUE(리테스트).
         dnc = _finite_pos(candidate.do_not_chase_above)

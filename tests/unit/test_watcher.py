@@ -53,14 +53,14 @@ def _chase_cand(scenario_stop: float, scenario_target: float, **levels: float) -
 
 
 def test_chase_demote_relaxes_with_tighter_scenario_stop():
-    """F2② 결합(§3-J): watcher chase R:R 게이트가 scenario_stop 을 행동적으로 소비한다. 표시 stop 이
-    daily(넓음)→intraday(타이트)로 정합되면 rr_now↑ → 동일 후보가 IMMEDIATE→QUEUE 강등을 면한다
-    (false 강등 제거 = 실행 R:R 하드게이트가 여전히 재검·과억제 해소). 단조: 타이트가 강등을 늘리지 않음."""
-    # price==prior_high → BREAKOUT 트리거 IMMEDIATE. target=104 → 상방 4.
-    wide = _chase_cand(scenario_stop=97.0, scenario_target=104.0, prior_high=100.0)   # daily
-    tight = _chase_cand(scenario_stop=98.5, scenario_target=104.0, prior_high=100.0)  # intraday
-    # rr_now(wide)=(104-100)/(100-97)=1.33 < chase_min_rr(2.0) → 강등, rr_now(tight)=2.67 → 유지.
-    assert _w().evaluate(wide, _snap(100.0)).intent is TriggerIntent.QUEUE
+    """EntryGateProfile open_upside(돌파): 고정-TP chase R:R 강등 OFF.
+
+    MOMENTUM_CHASE 는 BREAKOUT 이라 wide/tight scenario_stop 모두 IMMEDIATE(밴드 안).
+    돌파 품질 게이트(% cap·dnc·VI·상한가)는 유지 — 이 테스트는 RR 축 면제만 고정.
+    (구 F2② RR 소비 테스트는 돌파 RR 정책 폐기 후 이 계약으로 대체.)"""
+    wide = _chase_cand(scenario_stop=97.0, scenario_target=104.0, prior_high=100.0)
+    tight = _chase_cand(scenario_stop=98.5, scenario_target=104.0, prior_high=100.0)
+    assert _w().evaluate(wide, _snap(100.0)).intent is TriggerIntent.IMMEDIATE
     assert _w().evaluate(tight, _snap(100.0)).intent is TriggerIntent.IMMEDIATE
 
 
@@ -452,27 +452,25 @@ class TestDoNotChaseAbove:
 
 
 class TestChaseCapRR:
+    """돌파 EntryGateProfile.open_upside: 고정-TP chase R:R 강등 OFF. % cap 등 품질 게이트 유지."""
+
     def test_healthy_rr_still_immediate(self):
-        # price 100 (=trigger), stop 98, target 110 -> rr = 10/2 = 5.0 >= 2.0 -> IMMEDIATE
         c = _breakout_cand(orb_high=100.0, scenario_target=110.0, scenario_stop=98.0)
         r = _w().evaluate(c, _snap(100.0))
         assert r.intent is TriggerIntent.IMMEDIATE
 
-    def test_low_rr_demotes_to_queue(self):
-        # price 103 (within % band), stop 98, target 105 -> rr = 2/5 = 0.4 < 2.0 -> demote to QUEUE
+    def test_low_rr_no_longer_demotes_breakout(self):
+        # price 103 (within % band), stop 98, target 105 -> rr 0.4 — 구계약 QUEUE, 신계약 IMMEDIATE
         c = _breakout_cand(orb_high=100.0, scenario_target=105.0, scenario_stop=98.0)
         r = _w().evaluate(c, _snap(103.0))
-        assert r.intent is TriggerIntent.QUEUE
-        assert r.limit_price == 100.0  # reuses the existing % cap demotion (rest at trigger)
+        assert r.intent is TriggerIntent.IMMEDIATE
 
     def test_rr_exactly_at_min_is_immediate(self):
-        # rr = (104-100)/(100-98) = 4/2 = 2.0 == chase_min_rr (not below) -> IMMEDIATE
         c = _breakout_cand(orb_high=100.0, scenario_target=104.0, scenario_stop=98.0)
         r = _w().evaluate(c, _snap(100.0))
         assert r.intent is TriggerIntent.IMMEDIATE
 
     def test_target_none_exempts_rr_check(self):
-        # trail-mode candidate (no target) -> R:R check skipped, only % cap applies -> IMMEDIATE
         c = _breakout_cand(orb_high=100.0, scenario_target=None, scenario_stop=98.0)
         r = _w().evaluate(c, _snap(100.0))
         assert r.intent is TriggerIntent.IMMEDIATE
@@ -483,7 +481,7 @@ class TestChaseCapRR:
         assert r.intent is TriggerIntent.IMMEDIATE
 
     def test_pct_cap_still_applies_with_healthy_rr(self):
-        # healthy R:R but price above the % chase band -> still QUEUE (% cap independent, dual safety)
+        # % chase 밴드 초과 → QUEUE (open upside 와 무관 dual safety)
         c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=98.0)
         r = _w().evaluate(c, _snap(103.6))  # above wait_trip 103.515
         assert r.intent is TriggerIntent.QUEUE
@@ -764,17 +762,17 @@ class TestScenarioFirstPullback:
 
 
 class TestScenarioFirstChaseDemote:
-    """불변식 1: chase-demote(R:R·상한가·VI·lunch)가 시나리오 breakout 경로에서도 발동."""
+    """불변식 1: chase-demote(상한가·VI·lunch·%cap)가 시나리오 breakout 경로에서도 발동.
+    고정-TP R:R 강등은 돌파 open_upside 정책으로 OFF(EntryGateProfile)."""
 
-    def test_low_rr_demotes_to_queue(self):
-        # price 103(band 내), stop 98, target 105 -> rr 0.4 < 2.0 -> QUEUE(리테스트 = scenario_entry).
+    def test_low_rr_no_longer_demotes_scenario_breakout(self):
+        # price 103(band 내), stop 98, target 105 -> rr 0.4 — open upside → IMMEDIATE 유지.
         r = _w().evaluate(
             _scen_cand("BREAKOUT_WAIT", scenario_entry=100.0,
                        scenario_target=105.0, scenario_stop=98.0),
             _snap(103.0),
         )
-        assert r.intent is TriggerIntent.QUEUE
-        assert r.limit_price == 100.0
+        assert r.intent is TriggerIntent.IMMEDIATE
 
     def test_limit_up_near_demotes(self):
         r = _w().evaluate(

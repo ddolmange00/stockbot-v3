@@ -28,6 +28,7 @@
 - **2차 라벨(진입 전략)** = "장중에 **어떻게** 들어가나"(지지 대기·돌파 대기·리클레임·즉시 등).
 - 두 라벨은 대시보드·discord 표시 계약. **표시는 전부, 진입은 게이트**(시나리오 산출 ≠ 매수 신호).
 - **★시나리오 완전성 감사(2026-07-14)** = [../FLOW_MAP.md](../FLOW_MAP.md) §2–3 — playbook 11=PARTIAL · SCREENER 15=TRADE-INERT(단독 큐 불가) · 갭 G1–G10. 작업 순서 = [../PLAN.md](../PLAN.md) Phase S.
+- **★스캔→시나리오 템플릿 설계(2026-07-15)** = [plan_scenario_templates.md](plan_scenario_templates.md) — 팩트(검색식15·playbook11·엔진58) · 장중 신호 경로 · 가족 템플릿 12 · ST1~ST6 슬라이스.
 
 ---
 

@@ -151,12 +151,21 @@ def test_chk_min_rr_ordered_after_stop_width():
 _SNOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
 
 
-def _shadow_cand(scenario_target: float | None) -> CandidateItem:
+def _shadow_cand(
+    scenario_target: float | None,
+    *,
+    playbook: str = "INTRADAY_PULLBACK_RETEST",
+) -> CandidateItem:
+    """min-RR 미러 픽스처. 기본 = 눌림(fixed_target·RR enforce ON).
+
+    돌파(INTRADAY_ORB 등)는 EntryGateProfile.open_upside 로 min RR hard 면제 —
+    RR 차단 검증은 눌림 playbook 으로 격리(돌파 면제는 별도 테스트).
+    """
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=(playbook,),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         market_cap_krw=5.0e11, style="DAY",
@@ -179,14 +188,14 @@ def _shadow_enter(book: ShadowBook, cand: CandidateItem) -> bool:
 
 
 def test_shadow_min_rr_blocks_low_rr(tmp_path):
-    # target 75000 → rr (75000-72000)/2500 = 1.2 < DAY 2.0 → 진입 REJECT.
+    # 눌림 fixed_target: target 75000 → rr 1.2 < DAY 2.0 → 진입 REJECT.
     book = _shadow_book(tmp_path)
     assert _shadow_enter(book, _shadow_cand(75_000.0)) is False
     assert not _has_pos(book, "005930")
 
 
 def test_shadow_min_rr_allows_sufficient_rr(tmp_path):
-    # target 80000 → rr (80000-72000)/2500 = 3.2 > DAY 2.0 → 진입 허용.
+    # 눌림: target 80000 → rr 3.2 > DAY 2.0 → 진입 허용.
     book = _shadow_book(tmp_path)
     assert _shadow_enter(book, _shadow_cand(80_000.0)) is True
 
@@ -195,3 +204,11 @@ def test_shadow_min_rr_trail_mode_exempt(tmp_path):
     # scenario_target None(트레일 모드) → 면제(진입 허용·다른 게이트 통과).
     book = _shadow_book(tmp_path)
     assert _shadow_enter(book, _shadow_cand(None)) is True
+
+
+def test_shadow_min_rr_breakout_open_upside_exempt(tmp_path):
+    # 돌파 ORB: 낮은 RR 이어도 EntryGateProfile.open_upside → min RR hard 면제 → 진입 허용.
+    book = _shadow_book(tmp_path)
+    assert _shadow_enter(
+        book, _shadow_cand(75_000.0, playbook="INTRADAY_ORB")
+    ) is True

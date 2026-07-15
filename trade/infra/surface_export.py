@@ -283,7 +283,9 @@ def build_shadow_performance_section(book: dict[str, Any], open_position_count: 
 
 
 def _scenario_view(rec: Any) -> dict[str, Any]:
-    """ScenarioRecord → 표면 투영(2단 라벨·좌표·gap_reason·상태). candidate_view(opaque)는 제외."""
+    """ScenarioRecord → 표면 투영(2단 라벨·좌표·gap_reason·template·상태). candidate_view 본체는 제외."""
+    cv = getattr(rec, "candidate_view", None)
+    template_id = getattr(cv, "scenario_template_id", None) if cv is not None else None
     return {
         "scenario_id": rec.scenario_id,
         "symbol": rec.symbol,
@@ -294,6 +296,8 @@ def _scenario_view(rec: Any) -> dict[str, Any]:
         # 2단 라벨(D3): 1차=어떤 스캔 전략이 뽑았나, 2차=어떤 진입 대기.
         "scan_strategy": rec.scan_strategy,
         "entry_strategy": rec.entry_strategy,
+        # ST6: ScenarioTemplate id (T01~T12) — 전투 양식 provenance.
+        "scenario_template_id": template_id,
         # 시나리오 좌표(롱-온리: stop < entry2 <= entry1 < target).
         "entry1": rec.entry1,
         "entry2": rec.entry2,

@@ -205,14 +205,14 @@ from trade.strategy.ranking.thesis_classifier import (  # noqa: E402
 
 def test_scenario_breakout_entry_is_resistance():
     kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
-    e, s, t, rr, b, _g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
+    e, s, t, rr, b, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
     assert e == 80000.0           # 진입 = 저항(돌파 기준가)
     # 손절 = 전략별 stop_source(SWING_BREAKOUT=resistance) 기반. entry==resistance 라 floor==entry →
     # min-floor(1.0*ATR) 적용(safety-audit S2·2026-07-15): stop = entry - 1.0*ATR(2000) = 78000
     # (스캐너가 실행기 risk_sizer >=1.0ATR 보다 타이트해지지 않게 — 파리티). 구 support 폴백[73200] 폐지.
     assert s == 78000.0
-    assert t == 88000.0           # 목표 = 전고
-    assert rr == round((88000 - 80000) / (80000 - 78000), 2)   # = 4.0 (정상 R:R·과타이트 아님)
+    # ST2 ScenarioTemplate T01 open upside: 고정 nearest-TP 금지 → trail (target/rr None).
+    assert t is None and rr is None and g == "trail_mode"
     assert b == "breakout_level"
 
 
@@ -237,9 +237,11 @@ def test_scenario_pullback_entry_is_support():
 
 def test_scenario_honest_none_without_atr():
     kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
-    e, s, t, rr, _b, _g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=None)
-    assert e == 80000.0 and t == 88000.0   # entry/target는 ATR 무관
-    assert s is None and rr is None        # 손절/RR은 ATR 부재 → honest-None(날조 금지)
+    e, s, t, rr, _b, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=None)
+    assert e == 80000.0
+    assert t is None and s is None and rr is None  # trail + ATR 부재 손절 불가
+    # gap 우선순위: stop 부재 > trail → no_stop_level (trail 은 stop 있을 때)
+    assert g == "no_stop_level"
 
 
 def test_scenario_none_for_unmapped_playbook():
@@ -249,10 +251,14 @@ def test_scenario_none_for_unmapped_playbook():
 
 
 def test_scenario_target_clamped_to_limit_up():
-    # 목표가 상한가 위면 상한가로 클램프(KR ±30% 하드 천장)
-    kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=200000.0, limit_up_price=90000.0)
-    _e, _s, t, _rr, _b, _g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
-    assert t == 90000.0           # prior_high 200000 → 상한가 90000으로 클램프
+    # 목표가 상한가 위면 상한가로 클램프(KR ±30% 하드 천장). 눌림(nearest) 경로에서 검증 —
+    # 돌파(T01 trail)는 고정 TP 미산출이라 클램프 대상 없음.
+    kl = KeyLevels(
+        support=74000.0, support_zone_lo=73000.0, support_zone_hi=75000.0,
+        resistance=200000.0, prior_high=200000.0, limit_up_price=90000.0,
+    )
+    _e, _s, t, _rr, _b, _g = derive_scenario("SWING_PULLBACK_BUY", kl, daily_atr=2000.0)
+    assert t == 90000.0           # 저항 맵 목표가 상한가 90000으로 클램프
 
 
 def test_breakout_stop_from_resistance_survives_high_support():
@@ -260,8 +266,9 @@ def test_breakout_stop_from_resistance_survives_high_support():
     # 케이스에도 유효 손절을 산출한다(전략별 stop_source 정렬 — 종전엔 support 폴백 → None 이었음).
     # naked 방지 `0<stop<entry` 가드는 여전히 _finish_plan 에 존재(degenerate_entry 등 다른 테스트가 커버).
     kl = KeyLevels(resistance=80000.0, support=85000.0, prior_high=88000.0)
-    _e, s, _t, rr, _b, _g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=100.0)
-    assert s == 79900.0 and rr is not None   # resistance(80000) - 0.4*ATR(100)
+    _e, s, _t, rr, _b, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=100.0)
+    assert s == 79900.0                      # resistance(80000) - 0.4*ATR(100)
+    assert rr is None and g == "trail_mode"  # ST2 open upside trail
 
 
 def test_scenario_geometry_matches_watcher_playbook_spec():
@@ -283,8 +290,8 @@ def test_classify_thesis_stamps_scenario():
     m = classify_thesis(("SWING_BREAKOUT",), ("SWING_BREAKOUT",), (), kl, daily_atr=2000.0)
     assert m.scenario_entry == 80000.0
     assert m.scenario_basis == "breakout_level"
-    assert m.scenario_rr is not None
-    assert m.scenario_gap_reason is None  # 전 좌표 산출 → 사유 없음
+    assert m.scenario_target is None and m.scenario_rr is None
+    assert m.scenario_gap_reason == "trail_mode"  # ST2 돌파 open upside
 
 
 def test_classify_thesis_stamps_gap_reason_when_scenario_absent():

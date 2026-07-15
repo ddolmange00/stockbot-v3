@@ -184,14 +184,16 @@ SCENARIO_BASES = frozenset({
 })
 # 시나리오 좌표 미산출 사유 라벨(S3 SL4·D3-6, 2026-07-11). scenario_entry/stop/target 이 None 일 때
 # **왜 None 인지**를 정직하게 스탬프한다 — "빈칸 무설명"을 제거하되 좌표를 날조하지 않는다(honest-None
-# 정신 유지·원칙 A). 불변식: scenario_entry None ⟺ gap_reason ∈ 진입 미산출 4종
-# {no_setup_no_price·no_support_zone·no_entry_level·degenerate_entry}. entry 산출됐으나 stop/target 만
-# 부재면 no_stop_level / trail_mode(신고가·저항 부재). 전부 산출되면 None. scanner-side·trade-inert.
+# 정신 유지·원칙 A). 불변식: scenario_entry None ⟺ gap_reason ∈ 진입 미산출 5종
+# {no_setup_no_price·no_support_zone·no_entry_level·degenerate_entry·stale_breakout}. entry 산출됐으나
+# stop/target 만 부재면 no_stop_level / trail_mode(신고가·저항 부재). 전부 산출되면 None.
+# scanner-side·trade-inert.
 SCENARIO_GAP_REASONS = frozenset({
     "no_setup_no_price",   # playbook(archetype) 없음 ∧ 현재가 미제공 → generic 미산출
     "no_support_zone",     # generic 경로에서 현재가 아래 지지 존 부재(멀티TF 레벨 맵)
     "no_entry_level",      # archetype 있으나 진입 레벨 부재 ∧ generic 지지 존도 부재
     "degenerate_entry",    # 진입가 라운딩 결과 ≤0(저가주·비유한 레벨) → 도달 불가
+    "stale_breakout",      # ST4: 돌파 진입 레벨이 이미 한참 아래(가짜 깊은 대기) → 좌표 폐기
     "no_stop_level",       # 진입가 산출됐으나 구조 스톱 좌표/ATR 부재
     "trail_mode",          # 진입·스톱 산출됐으나 위 저항 부재(신고가 트레일 — 목표 honest-None)
 })
@@ -421,6 +423,9 @@ class CandidateItem:
     # entry/stop/target 이 None 일 때 그 사유를 정직 스탬프(∈ SCENARIO_GAP_REASONS·"빈칸 무설명" 제거).
     # 전부 산출되면 None. additive-optional·하위호환(구파일 → None·to_dict 부재 시 키 생략)·trade-inert.
     scenario_gap_reason: str | None = None    # SCENARIO_GAP_REASONS — 좌표 미산출 사유(honest-None)
+    # ST6(2026-07-15): ScenarioTemplate.template_id (T01~T12·T00). 스캔/playbook → 전투 양식 provenance.
+    # opaque string·additive-optional(구파일 → None)·trade-inert(표시·관측; 거동은 resolve 재해석).
+    scenario_template_id: str | None = None
     # 동적 2-leg 사다리 좌표(S0D S2, 2026-07-08): 후보 시점에 place_dynamic_ladder(트레이더/shadow 와
     # **동일 순수함수**)로 산출한 1차/2차 계획 진입가 = "구조·변동성 조건부 계획된 물타기 좌표"의 가시성.
     # scenario_entry(단일 앵커)와 별 축 — 사다리는 2점 배치. leg1 > leg2(strict 내림차순·place_dynamic_
@@ -506,6 +511,8 @@ class CandidateItem:
             out["scenario_basis"] = self.scenario_basis
         if self.scenario_gap_reason is not None:
             out["scenario_gap_reason"] = self.scenario_gap_reason
+        if self.scenario_template_id is not None:
+            out["scenario_template_id"] = self.scenario_template_id
         # 사다리 좌표(S0D S2): 부재 시 키 생략(구파일 byte-동일).
         if self.ladder_leg1 is not None:
             out["ladder_leg1"] = self.ladder_leg1
@@ -954,6 +961,11 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     scenario_gap_reason = _opt_enum(
         raw.get("scenario_gap_reason"), SCENARIO_GAP_REASONS, "scenario_gap_reason", idx
     )
+    scenario_template_id = raw.get("scenario_template_id")
+    if scenario_template_id is not None and not isinstance(scenario_template_id, str):
+        raise CandidateSchemaError(
+            f"candidates[{idx}].scenario_template_id must be a string when present"
+        )
     # 사다리 좌표(S0D S2): 가격 2종 양수 유한 optional, source 는 화이트리스트.
     ladder_leg1 = _opt_pos_number(raw.get("ladder_leg1"), "ladder_leg1", idx)
     ladder_leg2 = _opt_pos_number(raw.get("ladder_leg2"), "ladder_leg2", idx)
@@ -1014,6 +1026,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         scenario_rr=scenario_rr,
         scenario_basis=scenario_basis,
         scenario_gap_reason=scenario_gap_reason,
+        scenario_template_id=scenario_template_id,
         ladder_leg1=ladder_leg1,
         ladder_leg2=ladder_leg2,
         ladder_leg_source=ladder_leg_source,

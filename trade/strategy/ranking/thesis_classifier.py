@@ -231,6 +231,7 @@ def derive_scenario(
     paired_kl: KeyLevels | None = None,
     daily_atr: float | None = None,
     price: float | None = None,
+    scan_strategy: str | None = None,
 ) -> tuple[
     float | None, float | None, float | None, float | None, str | None, str | None
 ]:
@@ -245,10 +246,14 @@ def derive_scenario(
     ``price`` (S0D S3 + SL4): generic 지지-눌림 시나리오 산출용 현재가. SL4(D3-6): archetype 있으나 진입
     레벨 부재 후보도 generic 으로 강등 산출(상위 N 시나리오 보장). setup 경로(archetype+진입 레벨 정상)는
     값 byte-identical(override 규칙 S2 불변).
+    ``scan_strategy`` (ST5): SCREENER 템플릿 오버라이드(stale 임계·target_policy 가족 선택).
 
     반환=(entry, stop, target, rr, basis, gap_reason). gap_reason(SL4·D3-6): 좌표 미산출 시 사유
     (SCENARIO_GAP_REASONS·honest-None — 값은 불변, 6번째 필드만 additive)."""
-    plan = build_trade_plan(primary_playbook, kl, paired_kl, daily_atr, price=price)
+    plan = build_trade_plan(
+        primary_playbook, kl, paired_kl, daily_atr,
+        price=price, scan_strategy=scan_strategy,
+    )
     return plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason
 
 
@@ -260,11 +265,13 @@ def classify_thesis(
     daily_atr: float | None = None,
     playbook_levels: dict[str, KeyLevels] | None = None,
     price: float | None = None,
+    scan_strategy: str | None = None,
 ) -> ThesisMeta:
     """후보 신호/레벨 → ThesisMeta(결정론·trade-inert·honest-None). 랭킹 무영향(원칙 G).
 
     ``price`` (S0D S3): playbook 없는(archetype None) 후보의 generic 지지-눌림 시나리오 산출용 현재가.
-    playbook 있는 후보는 무시(scenario_* byte-identical·override 규칙 S2)."""
+    playbook 있는 후보는 무시(scenario_* byte-identical·override 규칙 S2).
+    ``scan_strategy`` (ST5/ST6): ScenarioTemplate 해석·stale 오버라이드 입력."""
     votes = frozenset(engine_votes)
     # F2(§9.2) + S05 검수 MAJOR(2026-07-05): style·sleeves 는 **union 파생**(types+playbooks 전체·
     # 위치 무관 — emit 집합이 확장돼도 스윙 성향이 플립되지 않음) → 그 style 로 sleeve-aware primary 선택.
@@ -281,7 +288,8 @@ def classify_thesis(
     # 아님 — Codex MAJOR-1: thesis 의미축 ≠ 진입 실행축). honest-None(레벨/ATR 부재).
     paired_kl = (playbook_levels or {}).get(primary or "")
     sc_entry, sc_stop, sc_target, sc_rr, sc_basis, sc_gap = derive_scenario(
-        primary, key_levels, paired_kl, daily_atr, price=price
+        primary, key_levels, paired_kl, daily_atr,
+        price=price, scan_strategy=scan_strategy,
     )
 
     # SSOT 정합 가드(원칙 A): 매핑 테이블이 계약 화이트리스트를 벗어나면 fail-loud(드리프트 차단).

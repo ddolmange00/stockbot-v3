@@ -376,7 +376,10 @@ def test_s3_generic_shares_finish_plan_stop_formula():
 
 # ── SL4 (D3-6): 상위 N 시나리오 보장 + gap_reason 6-케이스 분기표 ────────────────────────────────
 _GAP_ENTRY_ABSENT = frozenset(
-    {"no_setup_no_price", "no_support_zone", "no_entry_level", "degenerate_entry"}
+    {
+        "no_setup_no_price", "no_support_zone", "no_entry_level",
+        "degenerate_entry", "stale_breakout",
+    }
 )
 
 
@@ -410,6 +413,13 @@ def test_sl4_gap_reason_branch_table():
     p6 = build_trade_plan("SWING_BREAKOUT", KeyLevels(resistance=80000.0, support=74000.0), None, 2000.0)
     assert p6.entry_anchor is not None and p6.plan_stop is not None
     assert p6.target is None and p6.gap_reason == "trail_mode"
+    # 케이스⑦ ST4: 돌파 레벨 이미 한참 아래(price≫entry) → 전 None + stale_breakout
+    p7 = build_trade_plan(
+        "SWING_BREAKOUT",
+        KeyLevels(resistance=80000.0, support=74000.0, prior_high=120000.0),
+        None, 2000.0, price=120_000.0,  # (120k-80k)/120k = 33% > 스윙 10%
+    )
+    assert p7.entry_anchor is None and p7.gap_reason == "stale_breakout"
 
 
 @pytest.mark.parametrize("playbook", (*_PLAYBOOKS, None))

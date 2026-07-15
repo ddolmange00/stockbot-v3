@@ -108,6 +108,7 @@ from trade.shared.quant.tranche_plan import TranchePlan, TranchePlanError, Tranc
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.time_utils import market_trading_date, utc_now
+from trade.strategy.entry_gate import resolve_entry_gate
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.strategy.strategy_spec import (
     eod_flatten_enabled,
@@ -652,15 +653,19 @@ class ShadowBook:
     def _min_rr_blocked(
         self, entry_price: float, stop_price: float | None,
         target_price: float | None, style: str | None,
+        candidate: CandidateItem | None = None,
     ) -> str | None:
         """S0D Phase2 T-3 미러(RiskEngine._chk_min_rr): sleeve 최소 R:R 미달 시 진입 REJECT 사유.
 
         판정식은 order_loop RiskEngine 과 공통(``portfolio_gates.rr_too_low``·단일 소스). target=None
-        (트레일 모드)·무효 stop/target 은 면제(fail-open). target 은 candidate persisted scenario_target
-        그대로(재계산 금지·결정론). 미달·판정불가면 None(진입 허용)."""
+        (트레일 모드)·무효 stop/target · EntryGateProfile.enforce_min_rr=False(돌파 open upside) 는
+        면제(fail-open). candidate 로 전략 게이트 해석(미전달/미등록 = 보수 enforce). target 은
+        candidate persisted scenario_target 그대로. 미달·판정불가면 None(진입 허용)."""
+        gate = resolve_entry_gate(candidate=candidate, style=style)
         if rr_too_low(
             entry_price, stop_price, target_price, style=style,
             min_rr_day=self._min_rr_day, min_rr_swing=self._min_rr_swing,
+            enforce=gate.enforce_min_rr,
         ):
             cap = self._min_rr_swing if style == "SWING" else self._min_rr_day
             rr = (target_price - entry_price) / (entry_price - stop_price)
@@ -1037,7 +1042,9 @@ class ShadowBook:
             return False
         # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러·체인 순서 = _chk_stop_width 직후). 결정가(arrival)
         # 기준 R:R 이 sleeve 최소 미달이면 REJECT. target=None(트레일)면 면제.
-        rr_blocked = self._min_rr_blocked(arrival, stop, candidate.scenario_target, candidate.style)
+        rr_blocked = self._min_rr_blocked(
+            arrival, stop, candidate.scenario_target, candidate.style, candidate=candidate,
+        )
         if rr_blocked is not None:
             log.info("shadow_entry_rr_too_low", extra={"symbol": sym, "reason": rr_blocked})
             return False
@@ -1241,7 +1248,9 @@ class ShadowBook:
             log.info("shadow_arm_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
             return False
         # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러). 앵커(anchor·정렬 LIMIT = 사이징 기준) 기준 R:R.
-        rr_blocked = self._min_rr_blocked(anchor, stop, candidate.scenario_target, candidate.style)
+        rr_blocked = self._min_rr_blocked(
+            anchor, stop, candidate.scenario_target, candidate.style, candidate=candidate,
+        )
         if rr_blocked is not None:
             log.info("shadow_arm_rr_too_low", extra={"symbol": sym, "reason": rr_blocked})
             return False
@@ -1592,7 +1601,7 @@ class ShadowBook:
         # 가장 보수 R:R) vs plan_stop. target=None(트레일)면 면제.
         rr_blocked = self._min_rr_blocked(
             tranche.legs[0].trigger_price, tranche.plan_stop,
-            candidate.scenario_target, candidate.style,
+            candidate.scenario_target, candidate.style, candidate=candidate,
         )
         if rr_blocked is not None:
             log.info("shadow_plan_rr_too_low", extra={"symbol": sym, "reason": rr_blocked})

@@ -19,6 +19,13 @@ from trade.levels.level_map import build_level_map, nearest_support_zone_below
 from trade.shared.contracts.candidate_schema import KeyLevels
 from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
+from trade.strategy.scenario_template import (
+    GAP_STALE_BREAKOUT,
+    TARGET_NEAREST,
+    TARGET_TRAIL,
+    is_stale_breakout,
+    resolve_scenario_template,
+)
 from trade.strategy.strategy_spec import (
     derive_scenario_geometry,
     resolve_stop_source_level,
@@ -178,14 +185,26 @@ def _scenario_target(kl: KeyLevels, entry: float, daily_atr: float | None) -> fl
 
 
 def _finish_plan(
-    kl: KeyLevels, entry: float, floor: float | None, daily_atr: float | None, basis: str
+    kl: KeyLevels,
+    entry: float,
+    floor: float | None,
+    daily_atr: float | None,
+    basis: str,
+    *,
+    target_policy: str = TARGET_NEAREST,
 ) -> TradePlan:
     """진입 앵커·스톱 floor 가 확정된 뒤 stop/target/rr 을 계산해 TradePlan 을 완성(순수·honest-None).
 
-    setup 경로(build_trade_plan)와 generic 경로(structure_generic)가 **동일** stop/target/rr 산식을
-    공유한다(이원화 방지·원칙 D). 스톱 = floor - _K_STOP_ATR x ATR(P0-3 min-floor·round-down·저가주
-    degenerate 가드). target = _scenario_target(멀티TF 레벨 맵). rr = (target-entry)/(entry-stop),
-    round-to-0.0 은 honest None."""
+    setup 경로(build_trade_plan)와 generic 경로(structure_generic)가 **동일** stop 산식을 공유한다
+    (이원화 방지·원칙 D). 스톱 = floor - _K_STOP_ATR x ATR(P0-3 min-floor·round-down·저가주
+    degenerate 가드).
+
+    **ST2 target_policy** (ScenarioTemplate):
+    - ``nearest_resistance`` / ``session_close``: 멀티TF 최근접 저항(기존 _scenario_target).
+      session_close 도 스캔 시점엔 구조 맵으로 근사(별도 시가 청산은 manage 층).
+    - ``trail``: 고정 목표가 없음(open upside 돌파 — nearest-TP RR 왜곡 제거). target=None·
+      gap trail_mode. EntryGateProfile.open_upside 와 정합.
+    rr = (target-entry)/(entry-stop), round-to-0.0 은 honest None."""
     stop: float | None = None
     if floor is not None and daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0:
         raw_stop = floor - _K_STOP_ATR * daily_atr
@@ -207,7 +226,11 @@ def _finish_plan(
             if 0.0 < stop_candidate < entry:
                 stop = stop_candidate
 
-    target = _scenario_target(kl, entry, daily_atr)
+    # ST2: trail = 고정 TP 미산출(돌파 open upside). 그 외 = 기존 nearest resistance.
+    if target_policy == TARGET_TRAIL:
+        target = None
+    else:
+        target = _scenario_target(kl, entry, daily_atr)
 
     rr: float | None = None
     if stop is not None and target is not None and entry > stop and target > entry:
@@ -230,6 +253,7 @@ def build_trade_plan(
     price: float | None = None,
     spec: StrategySpec | None = None,
     prefer_stop_source: bool = False,
+    scan_strategy: str | None = None,
 ) -> TradePlan:
     """진입 전 매매 계획(진입 앵커·구조 스톱·목표·R:R·근거)을 후보 레벨 + daily ATR로 결정론 도출.
 
@@ -277,6 +301,30 @@ def build_trade_plan(
         return TradePlan(None, None, None, None, None, gap_reason="degenerate_entry")
     basis = _ARCHETYPE_BASIS[archetype]
 
+    _spec = spec if spec is not None else (
+        resolve_strategy(primary_playbook) if primary_playbook else None
+    )
+    # ST1/ST5: scan_strategy(SCREENER 우선) + playbook → 템플릿(목표·stale 임계 오버라이드).
+    tmpl = resolve_scenario_template(
+        scan_strategy=scan_strategy, primary_playbook=primary_playbook,
+    )
+    # ST4: 돌파 계열만 — 현재가가 진입 레벨보다 임계 초과로 위면 "이미 달린 뒤 깊은 대기" 가짜 시나리오
+    # → 좌표 전 None + stale_breakout(큐 미적재·표시 honest). 눌림/리클레임은 price>entry 가 정상 대기.
+    # 임계 = eod_flatten(단타 5% / 스윙 10% prior) · ST5 template stale_pct_* 오버라이드.
+    # price 부재 → 판정 skip(fail-open).
+    if (
+        archetype == "breakout"
+        and price is not None
+        and is_stale_breakout(
+            price, entry,
+            eod_flatten=bool(_spec is not None and _spec.eod_flatten),
+            template=tmpl,
+        )
+    ):
+        return TradePlan(
+            None, None, None, None, None, gap_reason=GAP_STALE_BREAKOUT,
+        )
+
     # 손절 = 전략별 무효화 레벨(stop_source) - K x ATR. 전략마다 시나리오가 달라야 한다(owner 2026-07-15
     # "고정 SL 통일 금지"): 돌파=resistance 재이탈·눌림=support_zone_lo·단타=intraday_swing_low(진입 TF)
     # 를 spec 이 선언하고 resolve_stop_source_level 이 candidate.key_levels 에서 뽑는다 — **스캐너 표시
@@ -284,15 +332,15 @@ def build_trade_plan(
     # (구 F2② 는 단타xdaily 만 정렬 → 스윙 돌파는 먼 주요지지로 폴백해 R:R 왜곡·watcher chase 게이트 오판.
     # 이제 전 archetype 정렬 = 표시-실행 §3-J 이원화 해소). spec 부재/stop_source 부재만 support 폴백.
     floor: float | None = None
-    _spec = spec if spec is not None else (
-        resolve_strategy(primary_playbook) if primary_playbook else None
-    )
     floor = resolve_stop_source_level(_spec, kl)
     if floor is None:
         floor = support_floor if support_floor is not None else _first_finite(
             kl.support_zone_lo, kl.support
         )
-    return _finish_plan(kl, entry, floor, daily_atr, basis)
+    # ST2: template.target_policy (돌파 trail · 눌림 nearest).
+    return _finish_plan(
+        kl, entry, floor, daily_atr, basis, target_policy=tmpl.target_policy,
+    )
 
 
 def _build_generic_plan(
