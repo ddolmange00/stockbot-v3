@@ -2654,12 +2654,16 @@ class ShadowBook:
         # exit-forecast 축(caller-computed·decider 는 소비만·feed/IO 무접촉 red-line). vwap/day_high/day_low
         # 는 이 snapshot 에서 직접, rvol/rsi/regime_state 는 caller(observe_loop)가 주입. 전부 None 가능
         # (축 부재 → forecast 중립·byte-inert 폴백).
+        # M-U6: thesis 채널 — anticipatory 직전 틱 streak 을 forecast 급감 입력으로(하드 청산 대체 아님).
+        _ant_streak = sp.anticipatory.below_streak
         result = self._manager.manage(
             pos,
             ManageContext(
                 last_price=price, data_ok=snapshot.has_finite_price(), bars_held=bars_held,
                 rvol=rvol, rsi=rsi, regime_state=regime_state,
                 vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
+                anticipatory_below_streak=_ant_streak,
+                anticipatory_confirm_polls=self._anticipatory_params.confirm_polls,
             ),
         )
         ts = now.isoformat()

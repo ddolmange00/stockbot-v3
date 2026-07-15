@@ -1471,6 +1471,8 @@ def _manage_position(
     has_working_sell: bool,
     has_working_buy: bool = False,
     bars_held: int | None = None,
+    anticipatory_below_streak: int | None = None,
+    anticipatory_confirm_polls: int = 3,
     pyramid_adds: dict[str, PyramidAddIntent] | None = None,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
@@ -1524,6 +1526,9 @@ def _manage_position(
             last_price=snapshot.price, data_ok=True, bars_held=bars_held,
             rvol=_fc_rvol, rsi=_fc_rsi, regime_state=_fc_regime,
             vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
+            # M-U6: 직전 틱 anticipatory streak → forecast 급감(하드 청산 경로와 병행).
+            anticipatory_below_streak=anticipatory_below_streak,
+            anticipatory_confirm_polls=anticipatory_confirm_polls,
         ),
     )
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
@@ -4214,10 +4219,15 @@ def _tick_protect(
                 seen = ledger.seen_trading_dates.setdefault(key, set())
                 seen.add(market_trading_date("KR", now))
                 bars_held = len(seen) - 1
+            # M-U6: manage 前 anticipatory 상태(직전 틱 streak) 를 forecast 입력으로 넘김.
+            _ant_prev = ledger.anticipatory.get(key, AnticipatoryState())
+            _ant_params = anticipatory_params or AnticipatoryParams()
             eval_row, exit_sub = _manage_position(
                 runtime, rt, managed, position, snap,
                 sell_qty_at_submit=attributable, has_working_sell=has_ws,
                 has_working_buy=has_wb, bars_held=bars_held,
+                anticipatory_below_streak=_ant_prev.below_streak,
+                anticipatory_confirm_polls=_ant_params.confirm_polls,
                 pyramid_adds=pyramid_adds, alert=alert,
             )
             # S0D-D1: 선제 손절 — manage 가 청산 안 함(exit_sub None=HOLD/TRAIL) ∧ working SELL/BUY 없음
@@ -4232,7 +4242,7 @@ def _tick_protect(
                 _raw_rvol = rt.indicators.get_rvol(symbol, today_volume=snap.volume)
                 _should_exit, _new_ant, _ = evaluate_anticipatory_exit(
                     _ant_state, price=snap.price, structure_lo=position.structure_lo,
-                    raw_rvol=_raw_rvol, params=anticipatory_params or AnticipatoryParams(),
+                    raw_rvol=_raw_rvol, params=_ant_params,
                 )
                 ledger.anticipatory[key] = _new_ant
                 if _should_exit:

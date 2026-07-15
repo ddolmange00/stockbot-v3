@@ -437,6 +437,13 @@ class ManageContext:
     # regime 가산 bias 0(중립) 로 graceful degrade(레짐 warmup 을 기다리지 않고 forecast 작동). 레짐은
     # **가산 bias**(승수 아님) — 부호 forecast 에 곱은 비대칭 오류라 교정(exit_forecast.py `_regime_bias`).
     regime_state: str | None = None
+    # M-U6 thesis-invalidation 채널(forecast 급감 입력 — 자동 soft-exit 아님).
+    # anticipatory_below_streak: 직전 틱까지 누적 이탈 연속수(caller 영속 상태). None=미배선.
+    anticipatory_below_streak: int | None = None
+    # anticipatory_confirm_polls: 선제손절 확정 문턱(progress = streak/confirm). prior 3.
+    anticipatory_confirm_polls: int = 3
+    # close_confirm_break: 종가확정 지지 이탈(호출부가 윈도우+decide_support_lost 로 판정). True=강 slam.
+    close_confirm_break: bool = False
 
 
 @dataclass(frozen=True)

@@ -178,6 +178,47 @@ def test_params_reject_negative_weight():
         ExitForecastParams(w_structure=-0.1)
 
 
+# ── M-U6 thesis-invalidation → forecast 급감 ─────────────────────────────────────────
+def test_anticipatory_streak_pulls_toward_exit():
+    # 구조 중립 축 부재 → 평소 HOLD. streak=confirm 이면 thesis slam → EXIT.
+    ctx = _ctx(
+        70_000.0, anticipatory_below_streak=3, anticipatory_confirm_polls=3,
+    )
+    fc = compute_exit_forecast(_pos(structure_lo=None), ctx)
+    assert fc.thesis_bias < 0.0
+    assert fc.lean is ForecastLean.EXIT  # thesis unlocks action despite 0 axes
+
+
+def test_anticipatory_partial_streak_is_progressive():
+    ctx_half = _ctx(70_500.0, vwap=70_200.0, rsi=55.0, rvol=1.0,
+                    anticipatory_below_streak=1, anticipatory_confirm_polls=3)
+    ctx_full = _ctx(70_500.0, vwap=70_200.0, rsi=55.0, rvol=1.0,
+                    anticipatory_below_streak=3, anticipatory_confirm_polls=3)
+    fc_h = compute_exit_forecast(_pos(), ctx_half)
+    fc_f = compute_exit_forecast(_pos(), ctx_full)
+    assert fc_f.thesis_bias < fc_h.thesis_bias <= 0.0
+
+
+def test_close_confirm_break_slams_exit():
+    ctx = _ctx(70_500.0, close_confirm_break=True)
+    fc = compute_exit_forecast(_pos(structure_lo=None), ctx)
+    assert fc.thesis_bias <= -2.0
+    assert fc.lean is ForecastLean.EXIT
+
+
+def test_time_dead_money_bias_without_forcing_exit_alone():
+    # bars_held near stall + mfe 0 → thesis time bias 음수. 축 약하면 EXIT 가능.
+    ctx = _ctx(70_100.0, bars_held=5, vwap=70_500.0, rsi=40.0, rvol=0.4)
+    fc = compute_exit_forecast(_pos(high_water_price=_ENTRY), ctx)
+    assert fc.thesis_bias < 0.0
+
+
+def test_no_thesis_inputs_zero_bias_byte_compat():
+    ctx = _ctx(70_500.0, vwap=70_200.0, day_high=70_800.0, day_low=70_000.0, rsi=55.0, rvol=1.0)
+    fc = compute_exit_forecast(_pos(), ctx)
+    assert fc.thesis_bias == 0.0
+
+
 def test_params_reject_bool_min_axes():
     with pytest.raises(ValueError, match="min_axes_for_action"):
         ExitForecastParams(min_axes_for_action=True)

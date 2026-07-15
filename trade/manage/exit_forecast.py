@@ -89,6 +89,15 @@ class ExitForecastParams:
     score_clip: float = 3.0
     # 관측 confidence 게이트 — 데이터 있는 축 수가 이 미만이면 EXIT/ADD 금지(HOLD). 단일-축 청산 차단.
     min_axes_for_action: int = 2
+    # M-U6 thesis-invalidation → forecast 급감 채널(가산 bias ≤ 0 only).
+    # anticipatory: streak/confirm 진행률 x weight (풀 확정 시 ~-1.5 → exit 영역).
+    thesis_anticipatory_weight: float = 1.5
+    # close_confirm 지지 이탈 slam (하드 청산 경로와 병행 — lean/레버 변조용).
+    thesis_close_confirm_slam: float = 2.5
+    # time dead-money: bars_held/stall 진행률 x weight when mfe < min (time_stop 하드 청산과 병행).
+    thesis_time_weight: float = 0.8
+    thesis_time_stall_bars: int = 5
+    thesis_time_min_mfe_r: float = 0.5
 
     def __post_init__(self) -> None:
         for _n, _v in (
@@ -117,6 +126,25 @@ class ExitForecastParams:
                 f"ExitForecastParams.min_axes_for_action must be an int >= 1, "
                 f"got {self.min_axes_for_action!r}"
             )
+        for _n, _v in (
+            ("thesis_anticipatory_weight", self.thesis_anticipatory_weight),
+            ("thesis_close_confirm_slam", self.thesis_close_confirm_slam),
+            ("thesis_time_weight", self.thesis_time_weight),
+        ):
+            if not (math.isfinite(_v) and _v >= 0):
+                raise ValueError(f"ExitForecastParams.{_n} must be finite >= 0, got {_v!r}")
+        if type(self.thesis_time_stall_bars) is bool or not isinstance(
+            self.thesis_time_stall_bars, int
+        ) or self.thesis_time_stall_bars < 1:
+            raise ValueError(
+                f"ExitForecastParams.thesis_time_stall_bars must be int >= 1, "
+                f"got {self.thesis_time_stall_bars!r}"
+            )
+        if not (math.isfinite(self.thesis_time_min_mfe_r) and self.thesis_time_min_mfe_r >= 0):
+            raise ValueError(
+                f"ExitForecastParams.thesis_time_min_mfe_r must be finite >= 0, "
+                f"got {self.thesis_time_min_mfe_r!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -124,13 +152,14 @@ class ExitForecast:
     """한 틱의 다요인 exit-forecast 판정(순수·attribution 포함). position_manager 가 lean 을 소비한다."""
 
     lean: ForecastLean
-    score: float           # regime-bias 적용·clamp 후 유효 점수(행동 매핑 기준)
-    raw_score: float       # regime 前 가중합(축 기여의 순수 합)
+    score: float           # regime+thesis bias 적용·clamp 후 유효 점수(행동 매핑 기준)
+    raw_score: float       # bias 前 가중합(축 기여의 순수 합)
     structure: float       # ①구조 축 기여(가중 前 [-1,1])
     momentum: float        # ②모멘텀 축 기여(가중 前 [-1,1])
     volume: float          # ③거래량 축 기여(가중 前 [-1,1])
     regime_bias: float     # ④레짐 가산 bias
     n_axes_present: int    # 데이터가 있던 축 수(구조/모멘텀/거래량 중·honest confidence)
+    thesis_bias: float = 0.0  # M-U6: thesis-invalidation 급감(≤0)
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -202,14 +231,50 @@ def _regime_bias(ctx: ManageContext, p: ExitForecastParams) -> float:
     return 0.0  # sideways · None(미분류/미배선) · 미상값 → 중립
 
 
+def _thesis_invalidation_bias(
+    position: Position, ctx: ManageContext, p: ExitForecastParams,
+) -> float:
+    """M-U6: thesis 붕괴 증거 → forecast 급감(≤0 only). 하드 청산 대체 아님.
+
+    ① anticipatory 이탈 진행률(streak/confirm)
+    ② close_confirm 지지 이탈 slam
+    ③ time dead-money 진행(bars_held/stall ∧ mfe < min)
+    """
+    parts: list[float] = []
+    streak = ctx.anticipatory_below_streak
+    if streak is not None and streak > 0:
+        conf = ctx.anticipatory_confirm_polls
+        if type(conf) is bool or not isinstance(conf, int) or conf < 1:
+            conf = 3
+        progress = min(1.0, float(streak) / float(conf))
+        parts.append(-p.thesis_anticipatory_weight * progress)
+    if ctx.close_confirm_break:
+        parts.append(-p.thesis_close_confirm_slam)
+    if ctx.bars_held is not None and ctx.bars_held > 0:
+        r = position.per_share_risk
+        if r > 0 and math.isfinite(ctx.last_price):
+            hw = max(position.high_water_price, ctx.last_price)
+            mfe_r = (hw - position.entry_price) / r if hw > position.entry_price else 0.0
+            if mfe_r < p.thesis_time_min_mfe_r:
+                tprog = min(
+                    1.0,
+                    float(ctx.bars_held) / float(p.thesis_time_stall_bars),
+                )
+                parts.append(-p.thesis_time_weight * tprog)
+    if not parts:
+        return 0.0
+    return _clamp(sum(parts), -p.score_clip, 0.0)
+
+
 def compute_exit_forecast(
     position: Position, ctx: ManageContext, params: ExitForecastParams | None = None,
 ) -> ExitForecast:
     """(Position 스냅샷 + 축-투입 ManageContext) → ExitForecast. 순수·결정론.
 
-    raw = w_s·구조 + w_m·모멘텀 + w_v·거래량. eff = clamp(raw + regime_bias, ±score_clip).
-    lean = EXIT(eff ≤ exit_thr) / ADD(eff ≥ add_thr) / HOLD, 단 데이터 있는 축 < min_axes_for_action
-    이면 무조건 HOLD(관측 confidence 없는 청산/불타기 차단·단일-축 knife-edge 방어).
+    raw = w_s·구조 + w_m·모멘텀 + w_v·거래량.
+    eff = clamp(raw + regime_bias + thesis_bias, ±score_clip).
+    lean = EXIT/ADD/HOLD. 축 < min_axes 이면 HOLD — **단 thesis_bias < 0 이면
+    액션 허용**(thesis 자체가 관측 근거·M-U6). 소프트 청산 경로 아님(소비자는 레버/게이트).
     """
     p = params or ExitForecastParams()
     s_val, s_have = _structure_axis(position, ctx, p)
@@ -219,10 +284,13 @@ def compute_exit_forecast(
 
     raw = p.w_structure * s_val + p.w_momentum * m_val + p.w_volume * v_val
     bias = _regime_bias(ctx, p)
-    eff = _clamp(raw + bias, -p.score_clip, p.score_clip)
+    thesis_b = _thesis_invalidation_bias(position, ctx, p)
+    eff = _clamp(raw + bias + thesis_b, -p.score_clip, p.score_clip)
 
-    if n_present < p.min_axes_for_action:
-        lean = ForecastLean.HOLD  # 관측 근거 부족 → 청산/add 금지(honest)
+    # thesis 증거 있으면 축 부족 HOLD 우회(단일 축 knife-edge 가 아니라 thesis 채널)
+    action_ok = n_present >= p.min_axes_for_action or thesis_b < 0.0
+    if not action_ok:
+        lean = ForecastLean.HOLD
     elif eff <= p.exit_thr:
         lean = ForecastLean.EXIT
     elif eff >= p.add_thr:
@@ -233,5 +301,5 @@ def compute_exit_forecast(
     return ExitForecast(
         lean=lean, score=eff, raw_score=raw,
         structure=s_val, momentum=m_val, volume=v_val,
-        regime_bias=bias, n_axes_present=n_present,
+        regime_bias=bias, n_axes_present=n_present, thesis_bias=thesis_b,
     )
