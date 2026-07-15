@@ -114,6 +114,8 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         "target_at_entry": p.target_at_entry,
         # M-excursions: 보유 중 최저가(MAE 산출축). 구 파일(부재) = None 폴백(미추적·하위호환).
         "low_water_price": p.low_water_price,
+        # #20: 진입 스타일(DAY/SWING) — 승격 게이트. 구 파일 부재 = None(승격 fail-closed).
+        "style_at_entry": p.style_at_entry,
     }
 
 
@@ -150,6 +152,9 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             # M-excursions: 구 파일 부재 = None(미추적 = MAE None honest·하위호환).
             low_water_price=(
                 float(d["low_water_price"]) if d.get("low_water_price") is not None else None
+            ),
+            style_at_entry=(
+                str(d["style_at_entry"]) if d.get("style_at_entry") is not None else None
             ),
         )
     except (KeyError, TypeError, ValueError, PositionError) as exc:
