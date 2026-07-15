@@ -125,11 +125,15 @@ def structure_lo_raise_candidate(
     structure_lo: float | None,
     price: float,
     hold_buffer_frac: float = 0.0,
+    stop_below_frac: float = 0.001,
 ) -> float | None:
-    """M-U8: 가격이 structure_lo 위 홀드 중이면 stop 을 structure_lo 까지 raise-only 후보.
+    """M-U8: 가격이 structure_lo 위 홀드 중이면 stop 을 structure **아래**로 raise-only.
 
     반환 = 후보 stop(current 보다 높을 때만) · 아니면 None.
     ``hold_buffer_frac``: price >= structure_lo * (1+buf) 요구(0=터치 허용).
+    ``stop_below_frac``: 후보 = structure_lo * (1 - frac) — **structure_lo 자체까지
+    올리면 사다리 leg2(=structure_lo) 와 stop 이 충돌**해 stop_ratchet 로 leg2 가
+    즉시 해체된다(P-DYN-1 x ladder 상호작용). prior 0.1% 아래 고정.
     """
     slo = _finite_pos(structure_lo)
     px = _finite_pos(price)
@@ -138,9 +142,14 @@ def structure_lo_raise_candidate(
         return None
     if hold_buffer_frac < 0 or not math.isfinite(hold_buffer_frac):
         raise ValueError(f"hold_buffer_frac must be finite >= 0, got {hold_buffer_frac!r}")
+    if not (math.isfinite(stop_below_frac) and 0.0 < stop_below_frac < 1.0):
+        raise ValueError(
+            f"stop_below_frac must be in (0, 1), got {stop_below_frac!r}"
+        )
     thr = slo * (1.0 + hold_buffer_frac)
     if px < thr:
         return None
-    if slo <= cur:
+    target = slo * (1.0 - stop_below_frac)
+    if target <= cur:
         return None
-    return slo
+    return target

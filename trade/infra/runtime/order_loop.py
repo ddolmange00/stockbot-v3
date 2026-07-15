@@ -169,6 +169,11 @@ from trade.manage.eod_flatten import (
     parse_eod_flatten_params,
 )
 from trade.manage.keys import make_position_key, symbol_of_key
+from trade.manage.ladder_forecast_gate import (
+    evaluate_ladder_forecast,
+    should_allow_ladder_leg_add,
+    should_reap_volume_gone_forecast,
+)
 from trade.manage.models import (
     ManageContext,
     ManageParams,
@@ -233,10 +238,7 @@ from trade.shared.kis.order_records import AccountCash, Holding
 from trade.shared.kis.transport import KisApiError
 from trade.shared.paths import DATA_STATE_DIR
 from trade.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
-from trade.shared.quant.limit_reaper import (
-    ReapParams,
-    decide_volume_gone,
-)
+from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.risk_sizer import (
     RiskSizer,
     SizingParams,
@@ -5208,9 +5210,31 @@ def _tick_ladder(
             continue
         price = snap.price
         raw_rvol = rt.indicators.get_rvol(symbol, today_volume=snap.volume)
-        # 4) VOLUME_GONE reap(rvol < floor). SUPPORT_LOST 는 leg2 pending 에 비적용(fill-before-stop 편향·
-        #    shadow consider_plan_key 규약). raw_rvol None(생산자 없음) → no-reap(fail-open).
-        if decide_volume_gone(rvol=raw_rvol, rvol_floor=reap_params.rvol_floor).should_reap:
+        raw_rsi = None
+        try:
+            raw_rsi = rt.indicators.get_rsi(symbol)
+        except Exception:
+            raw_rsi = None
+        # M-U7: forecast lean (structure from position · axes from snap/indicators).
+        _fc = evaluate_ladder_forecast(
+            price=price,
+            rvol=raw_rvol,
+            rsi=raw_rsi,
+            vwap=snap.vwap,
+            day_high=snap.day_high,
+            day_low=snap.day_low,
+            position=position,
+        )
+        _lean = _fc.lean if _fc is not None else None
+        _n_ax = _fc.n_axes_present if _fc is not None else 0
+        # 4) VOLUME_GONE + forecast 게이트 (shadow consider_plan_key 미러).
+        if should_reap_volume_gone_forecast(
+            rvol=raw_rvol,
+            rvol_floor=reap_params.rvol_floor,
+            lean=_lean,
+            n_axes=_n_ax,
+            forecast_gated=reap_params.forecast_gated,
+        ).should_reap:
             del ledger.ladder_triggers[trig_key]
             log.info("ladder_leg2_reaped", extra={"symbol": symbol, "trigger": "volume_gone"})
             submissions[symbol] = LadderLegSubmissionRow(
@@ -5218,8 +5242,17 @@ def _tick_ladder(
                 reason="volume_gone", qty=trig.leg2_qty,
             )
             continue
-        # 5) leg2 체결(price <= leg2_price·터치·gap-through 포함). 게이트 → 마커 durable → MARKET BUY → grow.
+        _allow_add = should_allow_ladder_leg_add(
+            lean=_lean, forecast_gated=reap_params.forecast_gated,
+        )
+        # 5) leg2 체결(price <= leg2_price·터치·gap-through 포함). M-U7: EXIT lean → hold(보류·취소 아님).
         if price <= trig.leg2_price:
+            if not _allow_add:
+                submissions[symbol] = LadderLegSubmissionRow(
+                    symbol=symbol, submitted=False, action="hold",
+                    reason="forecast_exit_block_leg2", qty=trig.leg2_qty,
+                )
+                continue
             row = _submit_ladder_leg2(
                 runtime, rt, symbol=symbol, trig=trig, price=price, add_qty=trig.leg2_qty,
                 action="leg2_fill", managed=managed, base_gross=base_gross, ledger=ledger,
@@ -5249,7 +5282,8 @@ def _tick_ladder(
         new_min = price if (trig.early_min_price is None or price < trig.early_min_price) else trig.early_min_price
         penetration_ok = new_min <= trig.zone_hi - _EARLY_PENETRATION_FRAC * (trig.zone_hi - trig.zone_lo)
         if (
-            trig.leg1_price > price > trig.leg2_price
+            _allow_add
+            and trig.leg1_price > price > trig.leg2_price
             and penetration_ok and two_up
             and raw_rvol is not None and math.isfinite(raw_rvol)
             and raw_rvol >= ladder_params.early_rvol_min

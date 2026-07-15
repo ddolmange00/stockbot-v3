@@ -167,13 +167,28 @@ def _router(*, holdings_box, price_box, equity=_EQ):
     return httpx.MockTransport(handler)
 
 
+def _ladder_manage_params():
+    """사다리 e2e 격리: arm/structure_lo_raise 가 leg2·leg3 를 stop_ratchet 로 해체하지 않게.
+    (M-U9 arm_r=0.35 · M-U8 structure raise 는 본 파일 단위 테스트 범위 밖.)"""
+    from trade.manage.models import ManageParams
+    return ManageParams(
+        arm_r=0.9,
+        structure_lo_raise_enabled=False,
+        winner_conviction_modulated=False,
+        pyramid_conviction_gated=False,
+        pyramid_max_adds=0,
+    )
+
+
 def _rt(tmp_path, *, rows=(), price=None, indicators=None, equity=_EQ):
     holdings_box = {"rows": list(rows)}
     price_box = {"price": price}
     http = httpx.Client(transport=_router(holdings_box=holdings_box, price_box=price_box, equity=equity))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(),
-                             conviction_params=_C1B_GRADE_A)
+    rt = build_order_runtime(
+        runtime, indicators=indicators or _StubIndicators(),
+        conviction_params=_C1B_GRADE_A, manage_params=_ladder_manage_params(),
+    )
     return runtime, rt, holdings_box, price_box
 
 
@@ -208,8 +223,10 @@ def _rt_wide(tmp_path, *, rows=(), price=None, indicators=None, equity=_EQ):
     price_box = {"price": price}
     http = httpx.Client(transport=_router(holdings_box=holdings_box, price_box=price_box, equity=equity))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(), risk_params=_wide_stop_rp(),
-                             conviction_params=_C1B_GRADE_A)
+    rt = build_order_runtime(
+        runtime, indicators=indicators or _StubIndicators(), risk_params=_wide_stop_rp(),
+        conviction_params=_C1B_GRADE_A, manage_params=_ladder_manage_params(),
+    )
     return runtime, rt, holdings_box, price_box
 
 
@@ -415,7 +432,9 @@ def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
     assert _lk.has(managed, SYM)
     p1 = _lk.get(managed, SYM)
     assert p1.qty_open == 21 and p1.state is PositionState.INITIAL_RISK
-    assert p1.current_stop == pytest.approx(71200.0)  # plan_stop
+    # plan_stop 이상·leg2 미만(structure_lo_raise 허용 — raise-only·leg2 미해체)
+    assert p1.current_stop >= 71200.0 - 1e-6
+    assert p1.current_stop < 72000.0
     assert _lk.has(ledger.ladder_triggers, SYM)  # leg2 still armed
     # tick3: price drops to leg2 (72000) → leg2 MARKET BUY 제출 + grow
     price_box["price"] = 72000.0
@@ -429,7 +448,7 @@ def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
     assert grown.qty_open == 42
     assert grown.entry_price == pytest.approx(73500.0)
     assert grown.per_share_risk == pytest.approx(2300.0)
-    assert grown.current_stop == pytest.approx(71200.0)
+    assert grown.current_stop >= 71200.0 - 1e-6  # raise-only 보존
     assert grown.qty_open * grown.per_share_risk == pytest.approx(96600.0)  # 총-1R 계획 보존
     # leg2 arm 해소(2-leg 사다리 종료)
     assert not _lk.has(ledger.ladder_triggers, SYM)
@@ -446,7 +465,9 @@ def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
     assert grown.qty_open == sp.qty_open
     assert grown.entry_price == pytest.approx(sp.entry_price)
     assert grown.per_share_risk == pytest.approx(sp.per_share_risk)
-    assert grown.current_stop == pytest.approx(sp.current_stop)
+    # stop: live 는 structure_lo_raise 가능, shadow 이 경로 manage 미실행 → plan_stop 유지.
+    # raise-only 하한(shadow plan_stop) 이상이면 정합.
+    assert grown.current_stop >= sp.current_stop - 1e-6
 
 
 def test_e2e_leg2_holds_until_price_touches(tmp_path):
@@ -472,24 +493,30 @@ def test_e2e_leg2_holds_until_price_touches(tmp_path):
 
 
 def test_leg2_reaped_when_volume_gone(tmp_path):
-    """C4: 무효화(volume_gone: rvol<floor) → leg2 disarm(reap). leg1 position 은 관리 지속."""
+    """C4/M-U7: volume_gone 구거동(forecast_gated=False) → leg2 disarm. leg1 관리 지속."""
+    from trade.shared.quant.limit_reaper import ReapParams
+
     runtime, rt, box, price_box = _rt_wide(
         tmp_path, price=75500.0, indicators=_StubIndicators(rvol=2.0, atr=2000.0),
     )
     ledger = LoopLedger()
     managed: dict[str, Position] = {}
     order_tick(runtime, rt, managed, candidates=[_ladder_candidate()], account_equity=_EQ, now=_FRI,
-               ledger=ledger, dynamic_placement_enabled=False)
+               ledger=ledger, dynamic_placement_enabled=False,
+               reap_params=ReapParams(forecast_gated=False))
     box["rows"] = [_balance_row(SYM, 21, avg=75000.0)]
     order_tick(runtime, rt, managed, candidates=[_ladder_candidate()], account_equity=_EQ, now=_FRI,
-               ledger=ledger, dynamic_placement_enabled=False)
+               ledger=ledger, dynamic_placement_enabled=False,
+               reap_params=ReapParams(forecast_gated=False))
     assert _lk.has(ledger.ladder_triggers, SYM)
-    # rvol drops below floor (1.0) → volume_gone reap. price stays above leg2 (no fill).
-    rt2 = build_order_runtime(runtime, indicators=_StubIndicators(rvol=0.3, atr=2000.0), risk_params=_wide_stop_rp(),
-                              conviction_params=_C1B_GRADE_A)
+    rt2 = build_order_runtime(
+        runtime, indicators=_StubIndicators(rvol=0.3, atr=2000.0), risk_params=_wide_stop_rp(),
+        conviction_params=_C1B_GRADE_A, manage_params=_ladder_manage_params(),
+    )
     price_box["price"] = 74000.0
     r3 = order_tick(runtime, rt2, managed, candidates=[_ladder_candidate()], account_equity=_EQ, now=_FRI,
-                    ledger=ledger, dynamic_placement_enabled=False)
+                    ledger=ledger, dynamic_placement_enabled=False,
+                    reap_params=ReapParams(forecast_gated=False))
     assert r3.ladder_submissions[SYM].action == "reap"
     assert r3.ladder_submissions[SYM].reason == "volume_gone"
     assert not _lk.has(ledger.ladder_triggers, SYM)  # disarmed

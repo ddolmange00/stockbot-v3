@@ -51,12 +51,14 @@ def test_modulate_hold_is_identity():
 
 
 def test_structure_lo_raise_candidate():
-    assert structure_lo_raise_candidate(
+    cand = structure_lo_raise_candidate(
         current_stop=90.0, structure_lo=95.0, price=100.0,
-    ) == 95.0
+    )
+    assert cand is not None
+    assert 90.0 < cand < 95.0  # below structure (ladder leg2 충돌 방지)
     assert structure_lo_raise_candidate(
         current_stop=96.0, structure_lo=95.0, price=100.0,
-    ) is None  # already above structure_lo
+    ) is None  # already above target
     assert structure_lo_raise_candidate(
         current_stop=90.0, structure_lo=95.0, price=94.0,
     ) is None  # price below structure
@@ -84,7 +86,7 @@ def test_manage_structure_lo_raise():
     )).manage(pos, _tick(100.0))
     assert res.action is PositionAction.TRAIL
     assert res.reason == "structure_lo_raise"
-    assert res.new_stop_loss == 95.0
+    assert 90.0 < res.new_stop_loss < 95.0
 
 
 def test_manage_exit_lean_arms_earlier_than_add():

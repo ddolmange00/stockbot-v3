@@ -47,6 +47,11 @@ from trade.manage.keys import (
     make_position_key,
     symbol_of_key,
 )
+from trade.manage.ladder_forecast_gate import (
+    evaluate_ladder_forecast,
+    should_allow_ladder_leg_add,
+    should_reap_volume_gone_forecast,
+)
 from trade.manage.models import (
     ManageContext,
     ManageParams,
@@ -100,7 +105,6 @@ from trade.shared.quant.limit_reaper import (
     ReapTrigger,
     decide_stale_timeout,
     decide_support_lost,
-    decide_volume_gone,
 )
 from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
 from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
@@ -1346,9 +1350,35 @@ class ShadowBook:
         except (ValueError, TypeError) as exc:  # 손상 submitted_at / clock-skew(미래 submitted_at)
             stale_reap = True
             trig = f"corrupt_submitted_at:{exc!r}"
-        # 1b) VOLUME_GONE reap (S0D X-4·rvol=priced 틱만 산출, blind 틱=None→no-reap fail-open·미체결 취소·편향 없음).
+        # 1b) VOLUME_GONE reap (S0D X-4·M-U7 forecast 게이트).
+        # rvol 건조 단독 취소 금지: EXIT lean(또는 축 부족)일 때만 reap — 흔들기 회복 유지.
         if not stale_reap:
-            vol = decide_volume_gone(rvol=raw_rvol, rvol_floor=self._reap_params.rvol_floor)
+            _fc_lean = None
+            _fc_n = 0
+            if (
+                snapshot is not None
+                and snapshot.has_finite_price()
+                and self._reap_params.forecast_gated
+            ):
+                _fc = evaluate_ladder_forecast(
+                    price=snapshot.price,
+                    rvol=raw_rvol,
+                    vwap=snapshot.vwap,
+                    day_high=snapshot.day_high,
+                    day_low=snapshot.day_low,
+                    entry_price=pl.limit_price,
+                    stop=pl.stop,
+                    structure_lo=pl.stop,
+                )
+                if _fc is not None:
+                    _fc_lean, _fc_n = _fc.lean, _fc.n_axes_present
+            vol = should_reap_volume_gone_forecast(
+                rvol=raw_rvol,
+                rvol_floor=self._reap_params.rvol_floor,
+                lean=_fc_lean,
+                n_axes=_fc_n,
+                forecast_gated=self._reap_params.forecast_gated,
+            )
             if vol.should_reap:
                 stale_reap, trig = True, vol.trigger or ReapTrigger.VOLUME_GONE
         if stale_reap:
@@ -1747,11 +1777,44 @@ class ShadowBook:
         if stale_reap:
             self._cancel_pending_legs(key)
             return
-        # 4b) VOLUME_GONE reap (S0D X-4·rvol=priced 틱만 산출, blind 틱=None→no-reap fail-open·미체결 leg 취소·편향 없음). 셋업 rvol 이 floor 미만으로
-        #    건조(돌파 동력 소실) → 미체결 leg 소멸(leg1 체결분 position 은 positions 에서 관리 지속).
-        #    raw_rvol None(생산자 없음) → no-reap(fail-open). SUPPORT_LOST(가격 기반)는 fill-before-stop
-        #    편향으로 여기 비적용(consider_pending 동일 규약·종가 확정판 M-8 귀속).
-        if decide_volume_gone(rvol=raw_rvol, rvol_floor=self._reap_params.rvol_floor).should_reap:
+        # 4b) VOLUME_GONE (S0D X-4·M-U7 forecast). rvol 건조 단독 취소 금지 — EXIT/축부족 시만.
+        #    leg1 포지션 structure_lo 축 사용. raw_rvol None → no-reap. SUPPORT_LOST 비적용.
+        _plan_fc = None
+        if self._reap_params.forecast_gated and pos_sp is not None:
+            # 가격 없어도 rvol-only 축 평가 가능하나 structure 는 price 필요 — priced 일 때만 full.
+            _px = (
+                snapshot.price
+                if snapshot is not None and snapshot.has_finite_price()
+                else pos_sp.position.entry_price
+            )
+            _plan_fc = evaluate_ladder_forecast(
+                price=_px,
+                rvol=raw_rvol,
+                vwap=snapshot.vwap if snapshot is not None else None,
+                day_high=snapshot.day_high if snapshot is not None else None,
+                day_low=snapshot.day_low if snapshot is not None else None,
+                position=pos_sp.position,
+            )
+        elif self._reap_params.forecast_gated and snapshot is not None and snapshot.has_finite_price():
+            _plan_fc = evaluate_ladder_forecast(
+                price=snapshot.price,
+                rvol=raw_rvol,
+                vwap=snapshot.vwap,
+                day_high=snapshot.day_high,
+                day_low=snapshot.day_low,
+                entry_price=plan.legs[0].trigger_price,
+                stop=plan.plan_stop,
+                structure_lo=plan.plan_stop,
+            )
+        _lean = _plan_fc.lean if _plan_fc is not None else None
+        _n_ax = _plan_fc.n_axes_present if _plan_fc is not None else 0
+        if should_reap_volume_gone_forecast(
+            rvol=raw_rvol,
+            rvol_floor=self._reap_params.rvol_floor,
+            lean=_lean,
+            n_axes=_n_ax,
+            forecast_gated=self._reap_params.forecast_gated,
+        ).should_reap:
             log.info("shadow_plan_reaped", extra={"symbol": symbol, "trigger": str(ReapTrigger.VOLUME_GONE)})
             self._cancel_pending_legs(key)
             return
@@ -1763,6 +1826,11 @@ class ShadowBook:
         #    닫혀 있으면 체결도 invalidation reap 도 하지 않고 보류(휴장/마감 auction 체결·취소 날조 차단).
         if not session_open:
             return
+        # M-U7: EXIT lean 이면 하위 leg(2차+) 체결 보류(가격 터치여도 미체결 유지·취소 아님).
+        # leg1 은 시나리오 1차 — 가격-only 유지(계획 첫 진입 차단 금지).
+        _allow_add = should_allow_ladder_leg_add(
+            lean=_lean, forecast_gated=self._reap_params.forecast_gated,
+        )
         leg1 = plan.legs[0]
         # leg1(zone_hi) resting 체결: 관측가가 leg1 로 풀백(price<=leg1) → leg1 가에 체결(_fill_leg → _open ·
         # position 생성). gap-through(price<=하위 leg<=leg1)면 이 패스에서 하위 leg 도 이어서 체결(fill-through 아래).
@@ -1786,17 +1854,15 @@ class ShadowBook:
         two_up = up and sp_plan.prev_up
         if sp_plan.min_price_since_leg1 is None or price < sp_plan.min_price_since_leg1:
             sp_plan.min_price_since_leg1 = price
-        # 하위 leg 체결(fill-through 일반화 — C4a 3-leg): pending leg(가격 내림차순 = tranche_id 오름차순)
-        # 를 순회하며 price<=trigger 인 leg 를 전부 이 패스에서 체결(canonical resting·slippage 0). 내림차순
-        # 이라 첫 미달 leg 에서 중단. gap-through(price<=최심 leg)면 전 pending 이 한 패스에 체결 — 2-leg
-        # 에선 구 leg2 단일 분기와 byte-동형. gap-through 로 진입한 포지션의 stop-out 은 다음
-        # consider_manage 패스가 기록(손실 삭제 아님·아래 invalidation reap 은 체결 후 잔여에만).
+        # 하위 leg 체결(fill-through 일반화 — C4a 3-leg). M-U7: EXIT lean 이면 2차+ 보류.
+        # gap-through 도 약세 시 물타기 금지(손실 확대 경로 차단) — 잔여 leg 는 PLAN_INVALIDATED 가 닫음.
         filled_any = False
-        for leg in plan.pending_legs():
-            if price > leg.trigger_price:
-                break  # 내림차순 — 이후 leg 는 더 낮아 도달 불가
-            self._fill_leg(key, leg.tranche_id, snapshot=snapshot, now=now)
-            filled_any = True
+        if _allow_add:
+            for leg in plan.pending_legs():
+                if price > leg.trigger_price:
+                    break  # 내림차순 — 이후 leg 는 더 낮아 도달 불가
+                self._fill_leg(key, leg.tranche_id, snapshot=snapshot, now=now)
+                filled_any = True
         if filled_any:
             self._maybe_close_plan(key)
             sp_plan.prev_price, sp_plan.prev_up = price, up
@@ -1820,7 +1886,8 @@ class ShadowBook:
                 x.trigger_price for x in plan.legs if x.status is TrancheStatus.FILLED
             )
             if (
-                band_hi > price > next_leg.trigger_price
+                _allow_add
+                and band_hi > price > next_leg.trigger_price
                 and sp_plan.min_price_since_leg1 is not None
                 and sp_plan.min_price_since_leg1 <= sp_plan.zone_hi
                 - _EARLY_PENETRATION_FRAC * (sp_plan.zone_hi - sp_plan.zone_lo)

@@ -167,9 +167,13 @@ class PositionManager:
                 new_state=PositionState.EXITED, last_price=price,
             )
 
-        # 3.2 M-U8 structure_lo raise-only — 지지 위 홀드 시 stop 을 structure_lo 까지 상향
-        # (하드 SL·giveback 사이). 소프트 청산 아님·raise-only 만.
-        if p.structure_lo_raise_enabled and position.state != PositionState.EXITED:
+        # 3.2 M-U8 structure_lo raise-only — 지지 위 홀드 시 stop 을 structure **아래**로 상향.
+        # INITIAL_RISK ∧ price < tp1 만(TP1/부분익절 선점 금지·사다리 관리 구간).
+        if (
+            p.structure_lo_raise_enabled
+            and position.state == PositionState.INITIAL_RISK
+            and price < tp1_price
+        ):
             slo_cand = structure_lo_raise_candidate(
                 current_stop=position.current_stop,
                 structure_lo=position.structure_lo,

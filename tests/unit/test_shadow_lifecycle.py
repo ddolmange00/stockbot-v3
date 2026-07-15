@@ -893,14 +893,16 @@ def test_pending_no_price_holds_when_not_stale(tmp_path):
 
 
 def test_pending_volume_gone_reaps_before_fill(tmp_path):
-    # S0D X-4: 셋업 rvol 이 floor(1.0) 미만으로 건조 → 미체결 pending 취소(가격 무관·앵커 위라 fill 없음).
-    book = ShadowBook(tmp_path, run_id=_RUN_ID, reap_params=ReapParams(rvol_floor=1.0))
+    # M-U7: forecast_gated=False 구거동 — rvol 건조 단독 → pending 취소.
+    book = ShadowBook(
+        tmp_path, run_id=_RUN_ID,
+        reap_params=ReapParams(rvol_floor=1.0, forecast_gated=False),
+    )
     book.consider_entry(
         _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     assert _has_pend(book, "005930")
-    # 관측가는 앵커(72000) 위 = 풀백 안 옴(fill 없음)이지만 rvol 0.5 < 1.0 → VOLUME_GONE reap.
     book.consider_pending("005930", _snap(price=72500.0), 0.5, now=_NOW)
     assert not _has_pend(book, "005930")
     assert book.positions == {}  # 취소만·진입 0(fill-before-stop 편향 없음)

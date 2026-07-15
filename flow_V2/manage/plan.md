@@ -179,7 +179,7 @@ anti-martingale(≤0.5× 직전 leg)·합산 stop ≤1R 로 clamp([stop_manager.
 | M-U5 | **exit-forecast 결합기** 순수모듈+17테스트+**decider wire-in**(default OFF·replay 검증·precedence 6테스트) | `trade/manage/exit_forecast.py` | [x]† |
 | **M-4-CG** | **불타기 conviction 게이트 배선(2026-07-14·prior-first #11)** — exit_forecast ADD lean 을 불타기 4번째 게이트로(신고가·MFE 후). EXIT lean 미사용(2571 prior). env PYRAMID_CONVICTION_GATED(기본 ON)·PYRAMID_CONVICTION_ADD_THR(shadow-tune). demote-only 불변식(arm_r>=time_stop_min_mfe) assertion. safety No-S0/S1. | `position_manager._maybe_pyramid`·`3ce3ca9`·`12cd79c` | **[x]** |
 | M-U6 | thesis-invalidation 채널(anticipatory·close-confirm·time 재사용을 forecast 로 통합) | 재사용 통합 | [ ] |
-| M-U7 | 2차진입 = forecast 게이트 + VOLUME_GONE reap 을 forecast-기반으로 ← **다음 prior-first 단위**(entry-층 사다리 consider_pending·decide_volume_gone·BUY-side 안전) | 기존 트리거 수정 | [ ] |
+| M-U7 | 2차진입 = forecast 게이트 + VOLUME_GONE reap 을 forecast-기반으로 | `ladder_forecast_gate.py`·shadow/live 배선 | **[x]** 2026-07-15 |
 | M-U8 | structure_lo 보유 중 raise-only | `structure_lo_raise_candidate`·manage 3.2 | **[x]** P-DYN-1 |
 | M-U9 | arm_r prior 0.75→0.35 | ManageParams default | **[x]** P-DYN-1 |
 | **P-DYN-1** | **승자측 conviction 변조** trail/arm/giveback/time-stop + structure_lo raise · 소프트청산 금지 | `conviction_modulate.py` | **[x]** 2026-07-15 |
@@ -401,7 +401,8 @@ CLI·10 TDD green·ruff clean). SSOT 재사용(이원화 0): look-ahead 게이�
 
 **요약(2026-07-14 원감사)**: STATIC 다수 · DYNAMIC 0 · #11/#12t 갭.
 **★P-DYN-1 후(2026-07-15)**: DYNAMIC = **#3 giveback_frac 변조 · #4 time_stop stall 변조 · #7/#8 trail±chandelier 변조 · #9 arm_r 변조 · #11 pyramid conviction · structure_lo raise**.
-#12t ✅M1. **다음 = M-U7(#12 ladder forecast) · M-U6 thesis 통합 · #6/#16/#17/#20**.
+#12t ✅M1 · **M-U7 ✅**(VOLUME_GONE forecast override · leg2 EXIT-block · structure_lo 아래 raise 보정).
+**다음 = M-U6 thesis 통합 · #6/#16/#17/#20**.
 
 ### 11-8. 슬라이스 재정렬 (커버리지 맵 → 착수 순서·KR-gate 반영)
 **핵심 통찰: conviction 훅은 이미 배관됨**(축 live+shadow 주입 완료) — `manage()` 에 `compute_exit_forecast` **호출 1줄 + 소비 분기**만

@@ -201,16 +201,27 @@ def test_row3_tp1_after_leg1_reaps_leg2(tmp_path):
 
 
 def test_volume_gone_after_leg1_reaps_leg2(tmp_path):
-    # S0D X-4: leg1 체결 후 셋업 rvol 건조(< floor) → 미체결 leg2 취소(가격 무관·position 관리 지속).
-    book = _book(tmp_path, reap_params=ReapParams(rvol_floor=1.0))
+    # M-U7: rvol 건조 단독으로는 structure 살아있으면 유지. gate OFF 또는 EXIT lean 일 때 reap.
+    # 여기선 forecast_gated=False → 구거동(rvol 단독 reap) 회귀 고정.
+    book = _book(tmp_path, reap_params=ReapParams(rvol_floor=1.0, forecast_gated=False))
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill @75000
     assert _pos(book, "005930").position.state.value == "initial_risk"
-    # leg2(zone_lo) 위·plan_stop 위 가격(fill/invalidation 무관)이지만 rvol 0.5 < 1.0 → VOLUME_GONE reap.
     mid_price = _plan(book, "005930").plan.legs[-1].trigger_price + 500.0
     book.consider_plan("005930", _snap(price=mid_price), 0.5, now=_NOW)
     assert not _has_plan(book, "005930")          # 미체결 leg2 취소
     assert _has_pos(book, "005930")          # leg1 포지션은 계속 관리
+
+
+def test_volume_dry_but_structure_alive_keeps_leg2(tmp_path):
+    # M-U7: rvol 건조 + structure 위 홀드 → HOLD multi-axis → leg2 유지(흔들기 생존).
+    book = _book(tmp_path, reap_params=ReapParams(rvol_floor=1.0, forecast_gated=True))
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)
+    mid_price = _plan(book, "005930").plan.legs[-1].trigger_price + 500.0
+    book.consider_plan("005930", _snap(price=mid_price), 0.5, now=_NOW)
+    assert _has_plan(book, "005930")
+    assert _has_pos(book, "005930")
 
 
 def test_volume_present_after_leg1_no_reap(tmp_path):

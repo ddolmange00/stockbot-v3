@@ -88,6 +88,10 @@ class ReapParams:
 
     support_lost_buffer_pct: float = 0.5
     rvol_floor: float = 1.0
+    # M-U7(prior-first): VOLUME_GONE·leg2 fill 에 exit-forecast 게이트.
+    # True=기본 ON — 저거래 단독 reap 완화·EXIT lean 시 leg2 보류.
+    # False=구거동(rvol 단독 reap·가격-only leg2).
+    forecast_gated: bool = True
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.support_lost_buffer_pct)
@@ -97,6 +101,10 @@ class ReapParams:
             )
         if not (math.isfinite(self.rvol_floor) and self.rvol_floor > 0.0):
             raise ValueError(f"rvol_floor must be finite > 0, got {self.rvol_floor!r}")
+        if not isinstance(self.forecast_gated, bool):
+            raise ValueError(
+                f"forecast_gated must be bool, got {type(self.forecast_gated).__name__}"
+            )
 
 
 def _require_aware(name: str, dt: datetime) -> None:
