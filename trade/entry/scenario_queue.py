@@ -912,12 +912,18 @@ class ScenarioQueueStore:
                 wait_features = None
                 wait_policy = None
                 edge = force_at_edge
+                gate = None
                 if use_entry_gate_profile:
                     from trade.strategy.entry_gate import resolve_entry_gate
 
                     gate = resolve_entry_gate(playbook=rec.playbook, style=rec.style)
                     edge = gate.force_at_edge
-                    if wait_enabled and rec.state is ScenarioState.IN_BAND:
+                # EB-7: WaitBetter 피처/정책
+                # - policy: IN_BAND 에서만 (WAIT vs LOOSE 판정)
+                # - features_fn: WATCH/APPROACH 도 호출 → rvol_peak·entered_at 세션 추적
+                #   (반환 dict 는 IN_BAND 에서만 소비; 그 전은 reloader 상태 사이드이펙트)
+                if wait_enabled and rec.state is ScenarioState.IN_BAND:
+                    if use_entry_gate_profile and gate is not None:
                         wait_policy = gate.wait_policy()
                         if wait_family_fn is not None:
                             from trade.entry.wait_better import policy_for_family
@@ -932,26 +938,26 @@ class ScenarioQueueStore:
                                     from dataclasses import replace as _rep
 
                                     wait_policy = _rep(wait_policy, enabled=False)
-                        if wait_features_fn is not None:
-                            try:
-                                wait_features = wait_features_fn(rec)
-                            except Exception:
-                                wait_features = None
-                elif wait_enabled and rec.state is ScenarioState.IN_BAND:
-                    from trade.entry.wait_better import policy_for_family
+                    else:
+                        from trade.entry.wait_better import policy_for_family
 
-                    fam = None
-                    if wait_family_fn is not None:
-                        try:
-                            fam = wait_family_fn(rec)
-                        except Exception:
-                            fam = None
-                    wait_policy = policy_for_family(fam)
+                        fam = None
+                        if wait_family_fn is not None:
+                            try:
+                                fam = wait_family_fn(rec)
+                            except Exception:
+                                fam = None
+                        wait_policy = policy_for_family(fam)
                     if wait_features_fn is not None:
                         try:
                             wait_features = wait_features_fn(rec)
                         except Exception:
                             wait_features = None
+                elif wait_enabled and wait_features_fn is not None and rec.state in (
+                    ScenarioState.WATCH, ScenarioState.APPROACH,
+                ):
+                    with contextlib.suppress(Exception):
+                        wait_features_fn(rec)  # peak/entered_at only
                 new_state, reason = _band_advance(
                     rec, mark,
                     invalidation_hit=inv,

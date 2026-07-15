@@ -29,6 +29,7 @@
 - 두 라벨은 대시보드·discord 표시 계약. **표시는 전부, 진입은 게이트**(시나리오 산출 ≠ 매수 신호).
 - **★시나리오 완전성 감사(2026-07-14)** = [../FLOW_MAP.md](../FLOW_MAP.md) §2–3 — playbook 11=PARTIAL · SCREENER 15=TRADE-INERT(단독 큐 불가) · 갭 G1–G10. 작업 순서 = [../PLAN.md](../PLAN.md) Phase S.
 - **★스캔→시나리오 템플릿 설계(2026-07-15)** = [plan_scenario_templates.md](plan_scenario_templates.md) — 팩트(검색식15·playbook11·엔진58) · 장중 신호 경로 · 가족 템플릿 12 · ST1~ST6 슬라이스.
+- **★무효화·진입 구간·대기/강매수 설계(2026-07-15)** = [plan_entry_band_invalidation.md](plan_entry_band_invalidation.md) — 시나리오 우선 vs 전역 stop-width 충돌 해소 · EntryBand · WAIT_BETTER · 1R · 유지/삭제/추가 · 외부 prior · EB-0…6.
 
 ---
 

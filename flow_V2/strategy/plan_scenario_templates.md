@@ -4,7 +4,8 @@
 > **배경**: 스캔 후 좌표가 단일 `_finish_plan`으로 평탄화 → 전략별 1·2·(3)차 / SL / TP / 게이트 차등  
 > **선행**: EntryGateProfile · Claude stop_source 정렬(`e3a2e5a`) · leg2 range 동적(`6889568`)  
 > **SSOT 코드**: `trade/strategy/scenario_template.py` + `build_trade_plan`(target_policy) + `scenario_intake`(leg2_policy)  
-> **흐름**: [FLOW_MAP.md](../FLOW_MAP.md) · 엔진 사전 [README.md](README.md)
+> **흐름**: [FLOW_MAP.md](../FLOW_MAP.md) · 엔진 사전 [README.md](README.md)  
+> **후속(진입 구간·무효·대기)**: [plan_entry_band_invalidation.md](plan_entry_band_invalidation.md) — 점 entry → band · stop-width 하드 제거 · WAIT/FORCE
 
 ---
 

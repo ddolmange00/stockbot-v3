@@ -951,11 +951,35 @@ def observe_once(
                 snap = snapshots.get(sym)
                 return snap.price if snap is not None and snap.has_finite_price() else None
 
+            def _wait_ctx(sym: str):
+                from trade.entry.wait_features import WaitTickContext
+
+                snap = snapshots.get(sym)
+                mark = snap.price if snap is not None and snap.has_finite_price() else None
+                vol = snap.volume if snap is not None else None
+                rvol = atr = None
+                try:
+                    rvol = obs.indicators.get_rvol(sym, vol)
+                except Exception:
+                    rvol = None
+                try:
+                    atr = obs.indicators.get_atr(sym)
+                except Exception:
+                    atr = None
+                if snap is None:
+                    return WaitTickContext(mark=mark, rvol=rvol, atr=atr)
+                return WaitTickContext(
+                    mark=mark, rvol=rvol, atr=atr,
+                    bid=snap.bid, ask=snap.ask, vwap=snap.vwap,
+                    day_high=snap.day_high, day_low=snap.day_low,
+                )
+
             entry_ledger.advance(
                 _queue_mark,
                 now=_now_s,
                 band_advance_enabled=band_advance_enabled,
                 band_wait_enabled=band_wait_enabled,
+                wait_ctx_fn=_wait_ctx if band_wait_enabled else None,
             )
             _pre_shadow_syms = frozenset(
                 sp.position.symbol for sp in shadow_book.positions.values()
@@ -1969,6 +1993,8 @@ class ScenarioQueueReloader:
         # so the consumer's ``select_primary_playbook(candidate…)`` key hits the primary record; a
         # SECONDARY setup (a different playbook) misses → unmapped → 기존 거동 유지 + debug 로그 (D3).
         self._side_map: dict[tuple[str, str], str] = {}
+        # EB-7: WaitBetter 세션 상태(rvol_peak·band_entered_at). 재시작 리셋 = 정직 fail-open.
+        self._wait_feature_state: dict[str, object] = {}
 
     def _current_signature(self) -> tuple[int, int] | None:
         try:
@@ -2169,25 +2195,85 @@ class ScenarioQueueReloader:
         now: datetime,
         band_advance_enabled: bool = False,
         band_wait_enabled: bool = False,
+        wait_ctx_fn: Callable[[str], object | None] | None = None,
+        rvol_decay_k: float = 0.7,
+        time_t0_sec: float = 30.0,
     ) -> None:
-        """S5-4 step1 + EB-6 band 파리티: TTL/APPROACH + optional EntryBand 상태기계.
+        """S5-4 step1 + EB-6/7 band 파리티: TTL/APPROACH + EntryBand + optional WaitBetter 피처.
 
         ``advance_all``: WATCH/APPROACH TTL evict + APPROACH 라벨(발주 0·트리거 0).
-        ``band_advance_enabled``: EB-2/4 ``advance_band``(IN_BAND·FORCE·ABORT·scenario invalidation
-        · EntryGateProfile force_at_edge) — **observe·order 동일 플래그**(shadow/live 이원화 0).
-        ``band_wait_enabled``: EB-3 WaitBetter(지표 없으면 loose→TRIGGERED — 기본 OFF 보수).
+        ``band_advance_enabled``: EB-2/4 ``advance_band`` — observe·order 동일 플래그.
+        ``band_wait_enabled``: EB-3/7 WaitBetter 점수 경로.
+        ``wait_ctx_fn(symbol)`` → ``WaitTickContext`` (rvol/atr/bid/ask). None 이면 피처 결측=0.
         corrupt/IO = fail-soft(로그·스킵).
         """
         try:
             self._store.advance_all(mark_fn, now=now)
-            if band_advance_enabled:
-                self._store.advance_band(
-                    mark_fn,
-                    now=now,
-                    use_scenario_invalidation=True,
-                    use_entry_gate_profile=True,
-                    wait_enabled=band_wait_enabled,
+            if not band_advance_enabled:
+                return
+            wait_features_fn = None
+            if band_wait_enabled:
+                from trade.entry.band_advance import mark_in_entry_zone
+                from trade.entry.wait_features import (
+                    WaitFeatureState,
+                    WaitTickContext,
+                    build_wait_features,
                 )
+
+                def wait_features_fn(rec: ScenarioRecord) -> dict | None:
+                    ctx_raw = None
+                    if wait_ctx_fn is not None:
+                        try:
+                            ctx_raw = wait_ctx_fn(rec.symbol)
+                        except Exception:
+                            ctx_raw = None
+                    mark = None
+                    try:
+                        mark = mark_fn(rec.symbol)
+                    except Exception:
+                        mark = None
+                    if isinstance(ctx_raw, WaitTickContext):
+                        ctx = ctx_raw
+                        if ctx.mark is None and mark is not None:
+                            ctx = WaitTickContext(
+                                mark=mark, rvol=ctx.rvol, atr=ctx.atr,
+                                bid=ctx.bid, ask=ctx.ask, vwap=ctx.vwap,
+                                day_high=ctx.day_high, day_low=ctx.day_low,
+                            )
+                    else:
+                        ctx = WaitTickContext(mark=mark)
+                    band = rec.leg1_band()
+                    in_zone = mark_in_entry_zone(
+                        ctx.mark,
+                        band_best=band.best,
+                        band_worst=band.worst,
+                        plan_stop=rec.stop,
+                    )
+                    prev = self._wait_feature_state.get(rec.scenario_id)
+                    if prev is not None and not isinstance(prev, WaitFeatureState):
+                        prev = None
+                    feats, new_st = build_wait_features(
+                        rec, ctx, now=now, state=prev,
+                        rvol_decay_k=rvol_decay_k, time_t0_sec=time_t0_sec,
+                        in_entry_zone=in_zone,
+                    )
+                    self._wait_feature_state[rec.scenario_id] = new_st
+                    return feats
+
+            self._store.advance_band(
+                mark_fn,
+                now=now,
+                use_scenario_invalidation=True,
+                use_entry_gate_profile=True,
+                wait_enabled=band_wait_enabled,
+                wait_features_fn=wait_features_fn,
+            )
+            # 종료된 시나리오 상태 청소(메모리 누수 방지)
+            if band_wait_enabled and self._wait_feature_state:
+                live_ids = {r.scenario_id for r in self._store.active_records()}
+                stale = [k for k in self._wait_feature_state if k not in live_ids]
+                for k in stale:
+                    del self._wait_feature_state[k]
         except (ScenarioStoreError, OSError) as exc:
             log.warning("scenario_advance_failed", extra={"error": str(exc)[:200]})
 

@@ -5567,11 +5567,37 @@ def order_tick(
         def _queue_mark(sym: str) -> float | None:
             snap = snapshots.get(sym)
             return snap.price if snap is not None and snap.has_finite_price() else None
+
+        def _wait_ctx(sym: str):
+            # EB-7: 이미 모은 스냅샷·indicators 만 사용(추가 KIS 콜 0).
+            from trade.entry.wait_features import WaitTickContext
+
+            snap = snapshots.get(sym)
+            mark = snap.price if snap is not None and snap.has_finite_price() else None
+            vol = snap.volume if snap is not None else None
+            rvol = atr = None
+            try:
+                rvol = rt.indicators.get_rvol(sym, vol)
+            except Exception:
+                rvol = None
+            try:
+                atr = rt.indicators.get_atr(sym)
+            except Exception:
+                atr = None
+            if snap is None:
+                return WaitTickContext(mark=mark, rvol=rvol, atr=atr)
+            return WaitTickContext(
+                mark=mark, rvol=rvol, atr=atr,
+                bid=snap.bid, ask=snap.ask, vwap=snap.vwap,
+                day_high=snap.day_high, day_low=snap.day_low,
+            )
+
         entry_ledger.advance(
             _queue_mark,
             now=effective_now,
             band_advance_enabled=band_advance_enabled,
             band_wait_enabled=band_wait_enabled,
+            wait_ctx_fn=_wait_ctx if band_wait_enabled else None,
         )
         for _fr in fill_rows:
             if _fr.built and not _fr.grown:  # 새 포지션 성립 → 시나리오 관리층 인계
