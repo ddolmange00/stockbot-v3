@@ -189,11 +189,14 @@ def _finish_plan(
     stop: float | None = None
     if floor is not None and daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0:
         raw_stop = floor - _K_STOP_ATR * daily_atr
-        # P0-3 min-floor(risk_sizer structure 경로 미러): 구조 하단이 **진입가 아래**(정상)일 때만
-        # 최소거리 = _K_STOP_MIN_ATR*ATR 보장(과타이트 whipsaw 방지). floor >= entry(degenerate 지지-
-        # 위)면 floor 미적용 — 아래 `0<stop<entry` 가드가 None 을 내 naked 방지(risk_sizer 는 이 경우
-        # structure 경로 자체를 안 타고 tier-ATR 폴백이라 동형). raw_stop 이 min_floor 위면 내림.
-        if floor < entry:
+        # P0-3 min-floor(risk_sizer structure 경로 미러): 최소거리 = _K_STOP_MIN_ATR*ATR 보장(과타이트
+        # whipsaw 방지). **floor <= entry 전부 적용**(safety-audit S2·2026-07-15): 돌파류는 진입앵커==
+        # stop_source(둘 다 resistance)라 floor==entry → 종전 `floor < entry` 가 이를 스킵해 스캐너가
+        # 0.4ATR 초타이트 stop 을 표시(실행기는 risk_sizer min-floor 로 항상 >=1.0ATR → 파리티 파괴·
+        # watcher R:R chase 게이트 과팽창). floor==entry 도 min-floor 적용해 스캐너 stop 이 실행보다
+        # 타이트해지지 않게 한다. floor > entry(degenerate 지지-위)는 clamp 후에도 `0<stop<entry` 가드가
+        # naked 방지(risk_sizer 는 tier-ATR 폴백 동형). raw_stop 이 min_floor 위면 내림.
+        if floor <= entry:
             min_floor_stop = entry - _K_STOP_MIN_ATR * daily_atr
             if raw_stop > min_floor_stop:
                 raw_stop = min_floor_stop

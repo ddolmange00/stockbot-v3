@@ -207,12 +207,12 @@ def test_scenario_breakout_entry_is_resistance():
     kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
     e, s, t, rr, b, _g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
     assert e == 80000.0           # 진입 = 저항(돌파 기준가)
-    # 손절 = 전략별 stop_source(SWING_BREAKOUT=resistance=돌파 무효화) - 0.4*ATR(2000) = 79200.
-    # (owner 2026-07-15: 시나리오 stop 을 실행 resolve_stop_source_level 과 정렬 — 구 support 폴백[73200·
-    # R:R 왜곡] 폐지. 돌파는 되돌아 저항 밑이면 논지 사망 = 타이트·정합.)
-    assert s == 79200.0
+    # 손절 = 전략별 stop_source(SWING_BREAKOUT=resistance) 기반. entry==resistance 라 floor==entry →
+    # min-floor(1.0*ATR) 적용(safety-audit S2·2026-07-15): stop = entry - 1.0*ATR(2000) = 78000
+    # (스캐너가 실행기 risk_sizer >=1.0ATR 보다 타이트해지지 않게 — 파리티). 구 support 폴백[73200] 폐지.
+    assert s == 78000.0
     assert t == 88000.0           # 목표 = 전고
-    assert rr == round((88000 - 80000) / (80000 - 79200), 2)   # = 10.0 (구 support 손절 대비 정상 R:R)
+    assert rr == round((88000 - 80000) / (80000 - 78000), 2)   # = 4.0 (정상 R:R·과타이트 아님)
     assert b == "breakout_level"
 
 

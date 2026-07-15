@@ -132,8 +132,10 @@ def test_p0_4_breakout_stop_below_entry():
     plan = build_trade_plan("SWING_BREAKOUT", kl, None, 2_000.0, spec=spec, prefer_stop_source=True)
     assert plan.entry_anchor == 80_000.0
     assert plan.plan_stop is not None and plan.plan_stop < plan.entry_anchor
-    # resistance(80000) - 0.4*2000 = 79200 (min-floor 미발동: entry-1.0*ATR=78000 < 79200)
-    assert plan.plan_stop == 79_200.0
+    # breakout 은 entry==resistance(stop_source) → floor==entry → min-floor(1.0*ATR) 적용
+    # (safety-audit S2·2026-07-15: 실행기 risk_sizer 가 항상 >=1.0ATR 이므로 build_trade_plan 도 정합).
+    # stop = entry - 1.0*ATR(2000) = 78000 (구 0.4ATR[79200] = 스캐너-실행 파리티 파괴 → 수정).
+    assert plan.plan_stop == 78_000.0
 
 
 # ═══════════════════════════════════════════════ P0-2 buffer SSOT 통일 + byte-identity
