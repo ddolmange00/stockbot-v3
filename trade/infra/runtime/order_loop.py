@@ -1692,15 +1692,23 @@ def _manage_position(
         )
         return eval_row, None
 
-    # P-RS 재시나리오: target/structure 상향만(재진입 0·stop 무변·qty 무변).
+    # P-RS 재시나리오: target/structure 상향 + 선택적 strategy 재매핑(재진입 0).
     if result.action is PositionAction.RESCENARIO:
         new_tgt = result.new_target_at_entry
         new_slo = result.new_structure_lo
+        new_sid = result.new_strategy_id
         if new_tgt is not None and position.target_at_entry is not None and new_tgt <= position.target_at_entry:
             new_tgt = None
         if new_slo is not None and position.structure_lo is not None and new_slo <= position.structure_lo:
             new_slo = None
-        managed[_position_key(position)] = replace(
+        old_key = _position_key(position)
+        if new_sid is not None and new_sid != position.strategy_id:
+            cand = make_position_key(position.symbol, new_sid)
+            if cand in managed and cand != old_key:
+                new_sid = None
+        elif new_sid == position.strategy_id:
+            new_sid = None
+        updated = replace(
             position,
             current_stop=result.new_stop_loss,
             qty_open=result.new_qty_open,
@@ -1712,7 +1720,14 @@ def _manage_position(
             structure_lo=(
                 new_slo if new_slo is not None else position.structure_lo
             ),
+            strategy_id=(
+                new_sid if new_sid is not None else position.strategy_id
+            ),
         )
+        new_key = _position_key(updated)
+        if new_key != old_key:
+            managed.pop(old_key, None)
+        managed[new_key] = updated
         log.info(
             "live_rescenario",
             extra={
@@ -1720,6 +1735,7 @@ def _manage_position(
                 "reason": result.reason,
                 "new_target_at_entry": new_tgt,
                 "new_structure_lo": new_slo,
+                "new_strategy_id": new_sid,
             },
         )
         return eval_row, None

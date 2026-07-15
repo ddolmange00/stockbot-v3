@@ -2222,6 +2222,37 @@ class ScenarioQueueReloader:
         """
         try:
             self._store.advance_all(mark_fn, now=now)
+            # P-RS-3 pre-entry: 당일 구조(day/vwap)로 WATCH 좌표 재작성/ABORT(발주 0).
+            # 스윙 일봉 패턴은 scan re-enqueue 가 주 경로 — 여기선 wait_ctx 가용 스칼라만.
+            try:
+                from trade.manage.intraday_reeval import reeval_intraday_structure
+
+                def _preentry_snap(rec, mark: float):
+                    # pre-entry 틱 재작성 = 당일 구조만(일봉 패턴 갱신은 스캔 re-enqueue 주 경로).
+                    ctx_raw = None
+                    if wait_ctx_fn is not None:
+                        try:
+                            ctx_raw = wait_ctx_fn(rec.symbol)
+                        except Exception:
+                            ctx_raw = None
+                    day_lo = day_hi = vwap = None
+                    if ctx_raw is not None:
+                        day_lo = getattr(ctx_raw, "day_low", None)
+                        day_hi = getattr(ctx_raw, "day_high", None)
+                        vwap = getattr(ctx_raw, "vwap", None)
+                    return reeval_intraday_structure(
+                        last_price=mark,
+                        entry=rec.entry1,
+                        day_low=day_lo,
+                        day_high=day_hi,
+                        vwap=vwap,
+                    )
+
+                self._store.rewrite_preentry_pass(
+                    mark_fn, _preentry_snap, now=now, enabled=True,
+                )
+            except Exception:
+                log.warning("scenario_preentry_rewrite_pass_failed", exc_info=True)
             if not band_advance_enabled:
                 return
             wait_features_fn = None

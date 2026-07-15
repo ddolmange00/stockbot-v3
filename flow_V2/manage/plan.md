@@ -411,9 +411,9 @@ CLI·10 TDD green·ruff clean). SSOT 재사용(이원화 0): look-ahead 게이�
 **P-RS 재시나리오(2026-07-15)**: **#20 승격과 분리**. 이중축 —
 단타/당일=`intraday_reeval`(day/vwap/ORB/분봉 스윙) · 스윙=`pattern_reeval`(완료 일봉).
 설계 [`plan_rescenario_pattern.md`](plan_rescenario_pattern.md). RESCENARIO apply shadow/live.
-**P-RS-day-b ✅**: Position/OpenBuyIntent ORB 영속 · `get_intraday_swing_low`(TTL90s) manage 주입.
-**잔여=P-RS-3** strategy 재매핑·pre-entry 큐.
-**다음 = P-RS-3 또는 #8 trail defer · 점화 게이트**.
+**P-RS-day-b ✅**: ORB 영속 · 분봉 swing TTL 주입.
+**P-RS-3 ✅**: 패턴→strategy 재매핑 · pre-entry 큐 rewrite/ABORT(observe 배선).
+**다음 = #8 trail defer · 점화 게이트 · 평일 shadow 관측**.
 
 ### 11-8. 슬라이스 재정렬 (커버리지 맵 → 착수 순서·KR-gate 반영)
 **핵심 통찰: conviction 훅은 이미 배관됨**(축 live+shadow 주입 완료) — `manage()` 에 `compute_exit_forecast` **호출 1줄 + 소비 분기**만

@@ -1136,6 +1136,188 @@ class ScenarioQueueStore:
                 reason=reason, at=now.isoformat(),
             )
 
+    def rewrite_preentry(
+        self,
+        scenario_id: str,
+        *,
+        stop: float | None = None,
+        target: float | None = None,
+        now: datetime,
+        reason: str = "preentry_structure_rewrite",
+    ) -> ScenarioRecord | None:
+        """P-RS-3: pre-position 좌표 재작성(stop/target 상향만 · entry1 불변 · 발주 0).
+
+        fired_legs 있으면 None(포지션 有 = 관리층 소유). 기하 위반 시 None.
+        """
+        with self._guard():
+            data = self._read()
+            idx = _find_index(data.records, scenario_id)
+            if idx is None:
+                return None
+            rec = data.records[idx]
+            if rec.fired_legs or rec.state in _TERMINAL or rec.state in _IN_POSITION:
+                return None
+            new_stop = rec.stop if stop is None else float(stop)
+            new_tgt = rec.target if target is None else target
+            if not (_finite_pos(new_stop) and new_stop < rec.entry1):
+                return None
+            if new_tgt is not None and not (_finite_pos(new_tgt) and new_tgt > rec.entry1):
+                return None
+            # raise-only 방어
+            if new_stop < rec.stop - 1e-12:
+                return None
+            if (
+                rec.target is not None
+                and new_tgt is not None
+                and new_tgt < rec.target - 1e-12
+            ):
+                return None
+            if abs(new_stop - rec.stop) < 1e-12 and (
+                (new_tgt is None and rec.target is None)
+                or (
+                    new_tgt is not None
+                    and rec.target is not None
+                    and abs(new_tgt - rec.target) < 1e-12
+                )
+            ):
+                return rec  # no-op
+            updated = replace(
+                rec,
+                stop=new_stop,
+                target=new_tgt,
+                last_transition_at=now.isoformat(),
+                abort_reason=None,
+            )
+            # candidate_view 좌표는 opaque 스냅샷 — 시나리오 좌표만 갱신(뷰 불변·S5 축소 예정).
+            data.records[idx] = updated
+            self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
+            log.info(
+                "scenario_preentry_rewrite",
+                extra={
+                    "scenario_id": scenario_id,
+                    "symbol": rec.symbol,
+                    "reason": reason,
+                    "stop": new_stop,
+                    "prev_stop": rec.stop,
+                    "target": new_tgt,
+                    "prev_target": rec.target,
+                },
+            )
+            return updated
+
+    def abort_preentry(
+        self,
+        scenario_id: str,
+        *,
+        now: datetime,
+        reason: str = "preentry_pattern_failed",
+    ) -> ScenarioTransition | None:
+        """P-RS-3: pre-position 패턴/구조 붕괴 → ABORTED terminal + 쿨다운. fired_legs 있으면 None."""
+        with self._guard():
+            data = self._read()
+            idx = _find_index(data.records, scenario_id)
+            if idx is None:
+                return None
+            rec = data.records[idx]
+            # pre-position only(WATCH/APPROACH/RETEST/IN_BAND/TRIGGERED) · fired_legs 없음
+            if rec.fired_legs or rec.state not in _PRE_POSITION:
+                return None
+            try:
+                _require_transition(rec.state, ScenarioState.ABORTED)
+            except ScenarioStateError:
+                return None
+            survivors = [r for j, r in enumerate(data.records) if j != idx]
+            cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            if self._cooldown_hours > 0:
+                cooldowns = {
+                    **cooldowns,
+                    _cooldown_key(rec.symbol, rec.playbook): (
+                        now + timedelta(hours=self._cooldown_hours)
+                    ).isoformat(),
+                }
+            self._write(survivors, cooldowns)
+            log.info(
+                "scenario_preentry_abort",
+                extra={
+                    "scenario_id": scenario_id,
+                    "symbol": rec.symbol,
+                    "reason": reason,
+                    "from_state": rec.state.value,
+                },
+            )
+            return ScenarioTransition(
+                scenario_id=rec.scenario_id,
+                symbol=rec.symbol,
+                from_state=rec.state,
+                to_state=ScenarioState.ABORTED,
+                reason=reason,
+                at=now.isoformat(),
+            )
+
+    def rewrite_preentry_pass(
+        self,
+        mark_fn: Callable[[str], float | None],
+        snapshot_fn: Callable[[ScenarioRecord, float], object | None],
+        *,
+        now: datetime,
+        enabled: bool = True,
+    ) -> list[ScenarioTransition]:
+        """P-RS-3: pre-position 전수 1-pass 재작성/ABORT. ``snapshot_fn(rec, mark)`` → PatternReevalSnapshot|None.
+
+        발주 0. fail-soft per record. transitions 는 ABORT 만(REWRITE 는 좌표 갱신·전이 아님).
+        """
+        if not enabled:
+            return []
+        from trade.entry.preentry_rescenario import (
+            PreEntryAction,
+            decide_preentry_rescenario,
+        )
+
+        transitions: list[ScenarioTransition] = []
+        # snapshot of ids first — rewrite/abort mutates store
+        try:
+            watching = [
+                r for r in self.records_watching()
+                if not r.fired_legs
+            ]
+        except Exception:
+            return []
+        for rec in watching:
+            try:
+                mark = mark_fn(rec.symbol)
+            except Exception:
+                mark = None
+            if mark is None or not math.isfinite(mark) or mark <= 0:
+                continue
+            try:
+                snap = snapshot_fn(rec, float(mark))
+            except Exception:
+                snap = None
+            try:
+                d = decide_preentry_rescenario(
+                    entry1=rec.entry1,
+                    stop=rec.stop,
+                    target=rec.target,
+                    last_price=float(mark),
+                    snapshot=snap,  # type: ignore[arg-type]
+                    enabled=True,
+                )
+            except Exception:
+                continue
+            if d.action is PreEntryAction.ABORT:
+                tr = self.abort_preentry(rec.scenario_id, now=now, reason=d.reason)
+                if tr is not None:
+                    transitions.append(tr)
+            elif d.action is PreEntryAction.REWRITE:
+                self.rewrite_preentry(
+                    rec.scenario_id,
+                    stop=d.stop,
+                    target=d.target,
+                    now=now,
+                    reason=d.reason,
+                )
+        return transitions
+
     # ── crash 재로드 파티션 ─────────────────────────────────────────────────────
     def active_records(self) -> list[ScenarioRecord]:
         """비-terminal 레코드 전체(디스크에서 로드·per-record 격리)."""

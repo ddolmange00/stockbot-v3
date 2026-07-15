@@ -2749,20 +2749,26 @@ class ShadowBook:
             self._persist()
             return
 
-        # 0c) P-RS 재시나리오: target/structure 상향만(재진입 0·stop 무변·qty 무변).
+        # 0c) P-RS 재시나리오: target/structure 상향 + 선택적 strategy 재매핑(재진입 0).
         if result.action is PositionAction.RESCENARIO:
             new_tgt = result.new_target_at_entry
             new_slo = result.new_structure_lo
+            new_sid = result.new_strategy_id
             # raise-only 방어: 하향 제안은 무시(decider 가 이미 상향만 내지만 defense-in-depth).
             if new_tgt is not None and pos.target_at_entry is not None and new_tgt <= pos.target_at_entry:
                 new_tgt = None
             if new_slo is not None and pos.structure_lo is not None and new_slo <= pos.structure_lo:
                 new_slo = None
-            if new_tgt is None and new_slo is None:
-                # 유효 변경 없음 → high_water 만 반영하고 계속(다른 경로와 동일 재구성로 진행)
-                pass
+            if new_sid is not None and new_sid != pos.strategy_id:
+                candidate_key = make_position_key(pos.symbol, new_sid)
+                if candidate_key in self.positions and candidate_key != key:
+                    new_sid = None  # identity collision → strategy 유지
+            elif new_sid == pos.strategy_id:
+                new_sid = None
+            if new_tgt is None and new_slo is None and new_sid is None:
+                pass  # fall through high_water path
             else:
-                sp.position = replace(
+                updated = replace(
                     pos,
                     current_stop=result.new_stop_loss,
                     high_water_price=result.new_high_water,
@@ -2773,7 +2779,23 @@ class ShadowBook:
                     structure_lo=(
                         new_slo if new_slo is not None else pos.structure_lo
                     ),
+                    strategy_id=(
+                        new_sid if new_sid is not None else pos.strategy_id
+                    ),
                 )
+                sp.position = updated
+                new_key = (
+                    make_position_key(updated.symbol, updated.strategy_id)
+                    if updated.strategy_id is not None
+                    else key
+                )
+                if new_key != key:
+                    self.positions.pop(key, None)
+                    self.positions[new_key] = sp
+                    if key in self.plans:
+                        self.plans[new_key] = self.plans.pop(key)
+                    if key in self.pending_limits:
+                        self.pending_limits[new_key] = self.pending_limits.pop(key)
                 log.info(
                     "shadow_rescenario",
                     extra={
@@ -2781,8 +2803,10 @@ class ShadowBook:
                         "reason": result.reason,
                         "new_target_at_entry": new_tgt,
                         "new_structure_lo": new_slo,
+                        "new_strategy_id": new_sid,
                         "prev_target": pos.target_at_entry,
                         "prev_structure_lo": pos.structure_lo,
+                        "prev_strategy_id": pos.strategy_id,
                     },
                 )
                 self._persist()

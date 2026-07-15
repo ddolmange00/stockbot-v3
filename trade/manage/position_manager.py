@@ -73,6 +73,7 @@ from trade.manage.stop_manager import (
     pyramid_new_stop,
     trail_stop,
 )
+from trade.manage.strategy_remap import decide_pattern_strategy_remap
 from trade.manage.take_profit_manager import scale_out_qty, tp1_target_price, tp_target
 from trade.manage.time_stop import (
     TimeStopAction,
@@ -426,12 +427,25 @@ class PositionManager:
                     min_mfe_for_target_raise=p.rescenario_min_mfe_r,
                     enabled=True,
                 )
+                # P-RS-3: 스윙 패턴 태그 → strategy 재매핑(승자만·동족 스윙).
+                _pat_tag = (
+                    _rs_snap.primary.tag if _rs_snap.primary is not None else None
+                )
+                _remap_sid = decide_pattern_strategy_remap(
+                    current_strategy_id=position.strategy_id,
+                    style_at_entry=position.style_at_entry,
+                    pattern_tag=_pat_tag,
+                    mfe_r=mfe_r_now,
+                    min_mfe_r=p.strategy_remap_min_mfe_r,
+                    enabled=p.strategy_remap_enabled,
+                )
                 if rs.action is ReScenarioAction.RAISE_TARGET and rs.new_target is not None:
                     return self._result(
                         position, PositionAction.RESCENARIO, reason=rs.reason,
                         exit_qty=0, exit_price=None, new_stop=position.current_stop,
                         new_qty=position.qty_open, new_high=new_high, new_state=position.state,
                         last_price=price, new_target_at_entry=rs.new_target,
+                        new_strategy_id=_remap_sid,
                     )
                 if rs.action is ReScenarioAction.RAISE_STRUCTURE and rs.new_structure_lo is not None:
                     return self._result(
@@ -439,6 +453,14 @@ class PositionManager:
                         exit_qty=0, exit_price=None, new_stop=position.current_stop,
                         new_qty=position.qty_open, new_high=new_high, new_state=position.state,
                         last_price=price, new_structure_lo=rs.new_structure_lo,
+                        new_strategy_id=_remap_sid,
+                    )
+                if _remap_sid is not None:
+                    return self._result(
+                        position, PositionAction.RESCENARIO, reason="pattern_strategy_remap",
+                        exit_qty=0, exit_price=None, new_stop=position.current_stop,
+                        new_qty=position.qty_open, new_high=new_high, new_state=position.state,
+                        last_price=price, new_strategy_id=_remap_sid,
                     )
                 # PATTERN_FAILED: v1 강제청산 안 함(관측·후속 역신호 결합). fall-through.
 

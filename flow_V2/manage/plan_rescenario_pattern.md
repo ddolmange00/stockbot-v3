@@ -98,7 +98,7 @@ P-RS 이중축
 | P-RS-2 | 일봉 piggyback + shadow/live apply | ✅ |
 | **P-RS-day** | 당일 구조 축 + 스타일 라우팅 + 문서 분리 | ✅ |
 | **P-RS-day-b** | ORB Position/intent 영속 · `get_intraday_swing_low` TTL 주입 | ✅ |
-| P-RS-3 | 패턴→strategy 재매핑 · pre-entry 큐 | 후속 |
+| **P-RS-3** | 패턴→strategy 재매핑 · pre-entry 큐 재작성/ABORT | ✅ |
 
 ---
 
@@ -129,3 +129,26 @@ P-RS 이중축
 | OpenBuyIntent | decision.orb_* (crash rebuild 보존) |
 | shadow `_open` | provenance `orb_low/high` (후보 동결) |
 | manage ctx | `position.orb_*` + `indicators.get_intraday_swing_low` |
+
+## 7. P-RS-3 상세
+
+### 7-1. 패턴 → strategy 재매핑 (보유 중)
+
+| | |
+|---|---|
+| 모듈 | `trade/manage/strategy_remap.py` |
+| 조건 | style=SWING ∧ MFE≥thr ∧ 태그 맵 히트 ∧ 현재 strategy 와 다름 |
+| 출력 | `PositionAction.RESCENARIO` + `new_strategy_id` (target/structure 와 병행 가능) |
+| 적용 | shadow/live 복합키 rekey (PROMOTE 동형 · 충돌 시 strategy 유지) |
+| 단타 | 거부 (#20 승격 전담) |
+
+### 7-2. pre-entry 시나리오 큐 재작성
+
+| | |
+|---|---|
+| pure | `trade/entry/preentry_rescenario.py` |
+| store | `rewrite_preentry` · `abort_preentry` · `rewrite_preentry_pass` |
+| 규칙 | stop/target **상향만** · entry1 불변(추격 금지) · fired_legs 있으면 거부 |
+| ABORT | bearish_risk · price&lt;stop → terminal + 쿨다운 |
+| observe | `ScenarioReloader.advance` 후 당일 구조 스냅샷으로 1-pass |
+| 일봉 패턴 pre-entry | 스캔 re-enqueue 가 주 경로(틱 패스는 day/vwap) |

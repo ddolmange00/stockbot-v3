@@ -148,6 +148,9 @@ class ManageParams:
     # snapshot None = inert(byte-identical). 기본 ON(prior-first·shadow 보정).
     rescenario_enabled: bool = True
     rescenario_min_mfe_r: float = 0.5  # 목표 상향은 승자만
+    # P-RS-3: 스윙 홀딩 패턴 태그 → strategy_id 재매핑. True=기본 ON.
+    strategy_remap_enabled: bool = True
+    strategy_remap_min_mfe_r: float = 0.5
     # M-9 부분 손절(리스크 축소) — flow/13 S0D §4 M-9 · research/03 E4 §1 표 "부분 손절 (리스크 축소)".
     # 근거: "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의 보유 중 버전 — 손절선 도달 前 선제 리스크 축소.
     # 미실현 손실 상태(price < entry)에서 가격이 entry→stop 거리의 risk_cut_trigger_frac 이상 침투(진입가에서
