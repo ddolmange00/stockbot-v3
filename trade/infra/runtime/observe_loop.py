@@ -763,6 +763,9 @@ def observe_once(
     entry_ledger: ScenarioQueueReloader | None = None,
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
+    retest_latch_enabled: bool = False,
+    retest_buffer_pct: float = 0.5,
+    retest_tol_pct: float = 0.5,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
 
@@ -979,7 +982,11 @@ def observe_once(
                 now=_now_s,
                 band_advance_enabled=band_advance_enabled,
                 band_wait_enabled=band_wait_enabled,
-                wait_ctx_fn=_wait_ctx if band_wait_enabled else None,
+                # wait_ctx 는 wait 피처뿐 아니라 preentry day 구조·C1c retest(day_low) 도 소비.
+                wait_ctx_fn=_wait_ctx,
+                retest_latch_enabled=retest_latch_enabled,
+                retest_buffer_pct=retest_buffer_pct,
+                retest_tol_pct=retest_tol_pct,
             )
             _pre_shadow_syms = frozenset(
                 sp.position.symbol for sp in shadow_book.positions.values()
@@ -1781,6 +1788,9 @@ def run_observe_loop(
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(observe_once 로 전달·None=미배선)
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
+    retest_latch_enabled: bool = False,
+    retest_buffer_pct: float = 0.5,
+    retest_tol_pct: float = 0.5,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -1893,6 +1903,9 @@ def run_observe_loop(
                 entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff·None=미배선)
                 band_advance_enabled=band_advance_enabled,
                 band_wait_enabled=band_wait_enabled,
+                retest_latch_enabled=retest_latch_enabled,
+                retest_buffer_pct=retest_buffer_pct,
+                retest_tol_pct=retest_tol_pct,
             )
         except (KisApiError, KisAuthError, BalanceParseError) as exc:
             consecutive_pass_failures += 1
@@ -2209,15 +2222,20 @@ class ScenarioQueueReloader:
         band_advance_enabled: bool = False,
         band_wait_enabled: bool = True,
         wait_ctx_fn: Callable[[str], object | None] | None = None,
+        retest_latch_enabled: bool = False,
+        retest_buffer_pct: float = 0.5,
+        retest_tol_pct: float = 0.5,
         rvol_decay_k: float = 0.7,
         time_t0_sec: float = 30.0,
     ) -> None:
-        """S5-4 step1 + EB-6/7 band 파리티: TTL/APPROACH + EntryBand + optional WaitBetter 피처.
+        """S5-4 step1 + EB-6/7 band 파리티 + C1c 리테스트 래치(shadow-only flag).
 
         ``advance_all``: WATCH/APPROACH TTL evict + APPROACH 라벨(발주 0·트리거 0).
         ``band_advance_enabled``: EB-2/4 ``advance_band`` — observe·order 동일 플래그.
         ``band_wait_enabled``: EB-3/7 WaitBetter 점수 경로.
-        ``wait_ctx_fn(symbol)`` → ``WaitTickContext`` (rvol/atr/bid/ask). None 이면 피처 결측=0.
+        ``wait_ctx_fn(symbol)`` → ``WaitTickContext`` (rvol/atr/bid/ask/day_low). None 이면 피처 결측=0.
+        ``retest_latch_enabled``: C1c-1b-ii ``advance_retest`` (env ``RETEST_LATCH_ENABLED``, default OFF).
+          **observe 전용 의도** — order_loop 는 기본 False 유지(live-inert·발주 0). swing 돌파만.
         corrupt/IO = fail-soft(로그·스킵).
         """
         try:
@@ -2253,6 +2271,64 @@ class ScenarioQueueReloader:
                 )
             except Exception:
                 log.warning("scenario_preentry_rewrite_pass_failed", exc_info=True)
+            # C1c-1b-ii: 리테스트 래치(flag-off=byte-compat). band_advance 와 독립(early-return 전).
+            if retest_latch_enabled:
+                def _retest_bar(sym: str) -> tuple[float, float] | None:
+                    # M-8 close-window 미러 근사: close≈mark, low≈day_low(세션 저).
+                    # low 결측 = 0.0 → retest_confirmed 가 honest-False(날조 금지·_finite_pos 거부).
+                    close: float | None = None
+                    try:
+                        close = mark_fn(sym)
+                    except Exception:
+                        close = None
+                    low: float | None = None
+                    if wait_ctx_fn is not None:
+                        try:
+                            ctx_raw = wait_ctx_fn(sym)
+                        except Exception:
+                            ctx_raw = None
+                        if ctx_raw is not None:
+                            raw_lo = getattr(ctx_raw, "day_low", None)
+                            if raw_lo is not None:
+                                try:
+                                    low = float(raw_lo)
+                                except (TypeError, ValueError):
+                                    low = None
+                            if close is None:
+                                raw_mk = getattr(ctx_raw, "mark", None)
+                                if raw_mk is not None:
+                                    try:
+                                        close = float(raw_mk)
+                                    except (TypeError, ValueError):
+                                        close = None
+                    if close is None:
+                        return None
+                    return (float(close), float(low) if low is not None else 0.0)
+
+                try:
+                    trans = self._store.advance_retest(
+                        _retest_bar,
+                        buffer_pct=retest_buffer_pct,
+                        tol_pct=retest_tol_pct,
+                        now=now,
+                    )
+                    if trans:
+                        log.info(
+                            "scenario_retest_latch",
+                            extra={
+                                "n": len(trans),
+                                "transitions": [
+                                    {
+                                        "symbol": t.symbol,
+                                        "from": t.from_state.value,
+                                        "to": t.to_state.value,
+                                    }
+                                    for t in trans[:8]
+                                ],
+                            },
+                        )
+                except Exception:
+                    log.warning("scenario_retest_latch_failed", exc_info=True)
             if not band_advance_enabled:
                 return
             wait_features_fn = None
@@ -2744,6 +2820,11 @@ def main(argv: list[str] | None = None) -> None:
         # EB-6/7: EntryBand advance 파리티(order_loop 와 SAME). WAIT 는 기본 ON(별도 env 없음).
         band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
         band_wait_enabled=True,
+        # C1c-1b-ii: 리테스트 래치 — observe 전용 배선·default OFF(live order_loop 은 미전달=inert).
+        # shadow 관측 시 env RETEST_LATCH_ENABLED=true. buffer/tol prior=0.5(CLOSE_BREAK·invalidation 동축).
+        retest_latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", False),
+        retest_buffer_pct=settings.get_float("RETEST_BREAK_BUF_PCT", 0.5),
+        retest_tol_pct=settings.get_float("RETEST_TOL_PCT", 0.5),
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(current 와 동일 store·side-map 단일 소스) — observe_once
         # 가 fire-after-save·advance·handoff 에 사용(shadow, live order_loop 과 대칭).
         entry_ledger=candidate_reloader,

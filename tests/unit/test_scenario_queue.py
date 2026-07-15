@@ -581,20 +581,24 @@ _TOL = 0.5
 
 
 def test_retest_armed_pre_position_and_legal_transitions():
-    """RETEST_ARMED = pre-position·additive 전이(WATCH→RETEST_ARMED·RETEST_ARMED→{TRIGGERED,ABORT,EXPIRE})."""
+    """RETEST_ARMED = pre-position·additive 전이(WATCH|APPROACH→RETEST_ARMED·→{TRIGGERED,ABORT,EXPIRE})."""
     assert is_legal_transition(ScenarioState.WATCH, ScenarioState.RETEST_ARMED)
+    assert is_legal_transition(ScenarioState.APPROACH, ScenarioState.RETEST_ARMED)
     assert is_legal_transition(ScenarioState.RETEST_ARMED, ScenarioState.TRIGGERED)
     assert is_legal_transition(ScenarioState.RETEST_ARMED, ScenarioState.ABORTED)
     assert is_legal_transition(ScenarioState.RETEST_ARMED, ScenarioState.EXPIRED)
-    # 불법: 리테스트는 TRIGGERED 경유 발주(직접 체결 금지)·APPROACH 는 래치 안 함.
+    # 불법: 리테스트는 TRIGGERED 경유 발주(직접 체결 금지)·IN_BAND 는 밴드 경로(래치 아님).
     assert not is_legal_transition(ScenarioState.RETEST_ARMED, ScenarioState.ENTERED_LEG1)
-    assert not is_legal_transition(ScenarioState.APPROACH, ScenarioState.RETEST_ARMED)
+    assert not is_legal_transition(ScenarioState.IN_BAND, ScenarioState.RETEST_ARMED)
 
 
 def test_retest_advance_swing_breakout_latches_then_triggers():
     # WATCH + 종가 돌파(close=202 > 200*1.005=201.0) → RETEST_ARMED
     w = replace(_breakout_record(style="SWING"), state=ScenarioState.WATCH)
     assert _retest_advance(w, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.RETEST_ARMED
+    # APPROACH(zone 근접 라벨 후) + 종가 돌파도 동일 래치
+    ap = replace(_breakout_record(style="SWING"), state=ScenarioState.APPROACH)
+    assert _retest_advance(ap, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.RETEST_ARMED
     # RETEST_ARMED + 되돌림 홀드(low=200.5 터치·close=201 >= 200) → TRIGGERED
     a = replace(_breakout_record(style="SWING"), state=ScenarioState.RETEST_ARMED)
     assert _retest_advance(a, 201.0, 200.5, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.TRIGGERED

@@ -55,17 +55,17 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-15 (loop·opus 세션8) — ★자율루프 재진입(owner PLAN.md §8 로드맵 pinned) · iter1 = S1 잔여 F2② 표시/실행 스탑 파리티 종결 (`a8230a3`)]**
-**owner /loop 로드맵 = 새 pinned 우선순위**(Phase S→E→M→A→P→L·SSOT=flow_V2/PLAN.md §8). 진행 중이던 M-U7(2차진입 conviction·Phase P)은 로드맵상 후순위라 보류(researcher 지도 확보=manage/plan.md 반영 대기: consider_pending/decide_volume_gone는 단일 pending·reap이지 ladder 아님·실 ladder=`consider_plan_key`/`consider_plan_entry`).
-**iter1 = S1 상태 실측 후 유일 offline-open 슬라이스 종결**: S-U1/U2/U3·F2①(60d34ec)은 기존 완료 확인. 실행(order_loop:3341·observe_loop:1387·EV replay)은 이미 intraday(`resolve_stop_source_level`), 표시 `scenario_stop`만 daily-scale로 발산(F2②).
-**F2② 구현(`a8230a3`)**: `intraday_stop_override` SSOT 헬퍼 추출→executor·build_trade_plan(표시) 공유. 스캐너 표시 scenario_stop 이 단타×daily-scale=intraday 반영(owner "제대로 표시"). **§3-J 부수교정**: watcher chase R:R 게이트가 scenario_stop 행동소비 → 실제 실행 stop으로 판단(daily 넓은 stop 기반 false 강등 제거·단조·실행 하드게이트 재검). **safety-auditor No S0/S1/S2 merge-safe**(byte-identical·실행경로 무변경·watcher 단조·naked 불가). 정직표기: scenario_stop은 scenario_intake ladder leg2 admission도 구동(stop 타이트→기하무효 leg2 드롭=correct·보수적). +5 TDD·10554 passed·ruff clean. verdict=self-reviewed, no cross-model.
-**S1 offline 스코프 완결** — 잔여 슬라이스는 게이트/선택: S-U4(반전봉 midpoint·선택)·S-U5a/b(분봉 fetch 확대·평일 probe)·S-U6(MAE 캘리브레이션·shadow)·표시버퍼 env-드리프트 latent(신규 등록·config-drift 가드·infra).
-**iter2 = M-harness offline comparator (`entry_selection_report.py`·`174e698`+`4152fa4`)**: real-path(실 shadow 진입·선택층 적용) vs enter-at-open(전 후보·무선택) expectancy 를 같은 날짜·gross-R 로 병치(reuse-first·재구현0·3 TDD). **실측(06-30~07-06·fwd5): real-path -0.041R(n7) vs enter-at-open -0.410R(n93)**. **★quant-reviewer 정직화(§7-2)**: lift +0.37R 을 "선별 알파"로 읽으면 **과대주장** — 이 기간 atr_at_scan 전무라 baseline 이 전부 wide fallback stop(13~86%)·open 비대칭(baseline MTM 66% vs real drop 42%)·win% gross-vs-net = **confound 지배**. 지지 범위 = **"universe 균일 -0.4R = enter-at-open-wide-stop artifact 반증"까지**(iter7/8 "전부 나쁨" 반증). **선별 vs 스탑 vs 승자실현 미귀속.** clean 귀속 = **M-harness-v2**(atr 역사 백필·open 대칭·n↑·PLAN §3 등록). 10557 passed.
-**iter3 = C1c RETEST 2-phase 설계(`a51b7a4`·설계-선행·order-path) + offline 로드맵 수렴 관측**: 실측으로 **E1=soft**(YES는 entry_decider 분기표 consolidated·DISCARD=의도적 style-TTL·WATCH=기존 score 커버)·**KR sector plumbing=이미 구축**(krx_sector·SECTOR_LEADING·sector_rs)·S-U4=marginal 확인 → **offline Phase S/E 로드맵 대체로 완료**. 진짜 substantive 잔여 = **C1c**(현 v1=chase-demote fallback ladder·watcher stateless·RETEST_ARMED 래치 부재). researcher 매핑→design_C1.md §C1c 3 슬라이스(C1c-1 phase-1 래치[predicate+상태+shadow·additive live-inert]·C1c-2 offline replay edge·C1c-3 live[order-path·Grok]).
-**★로드맵 수렴 관측(owner 판단용)**: offline 고가치 작업이 **거의 소진** — 잔여는 (a)C1c-1(shadow 래치·offline·safety-auditor 가능) (b)측정 유의성/Phase A·P 동적화 = **평일 봇 가동 표본** gated (c)C1c-3 live·L 점화 = **order-path Grok + owner** gated. 즉 무한 offline 진행보다 **평일 shadow 가동**(표본)·**owner 라이브 결정**이 다음 대형 레버.
-**iter4 = C1c-1a phase-1 순수 판정(`c4045bc`)**: `trade/entry/retest.py` — `break_observed`(저항 종가 돌파=decide_support_lost 이탈의 UP 미러·같은 버퍼 계약)·`retest_confirmed`(반전 지지 되돌림 터치∧종가 홀드). 순수 함수·order-path 무접촉·trade-inert·prior=A3(종가돌파 역할반전). 21 분기표 TDD(버퍼경계·honest fail-open/loud). 10578 passed. **자료조사 재사용점**: M-8 close_confirm(decide_support_lost)·A3 prior.
-**iter5 = C1c-1b-i 래치 상태기계(`aa0e053`)**: scenario_queue `RETEST_ARMED`(pre-position) + 전이표(WATCH→RETEST_ARMED·RETEST_ARMED→{TRIGGERED,ABORT,EXPIRE}) + `_advance` TTL + `_retest_advance`(순수·swing 돌파 gate·entry1 역할반전) + `advance_retest` store. C1c-1a predicate 소비. **safety-auditor No S0/S1/S2 merge-safe**: additive-only·**live-inert(advance_retest 무배선=shadow/live 양쪽 unreachable)**·S4 immortal-TRIGGERED 무접촉·naked 없음. +7 TDD·10585 passed.
-**다음(iter6) = C1c-1b-ii observe_loop close-window sweep 배선**: bar_fn→(close,low) 완료봉(M-8 close-window 미러)·**observe_loop 전용(order_loop 무접촉=live-inert)**·env `RETEST_LATCH_ENABLED` default OFF. safety-auditor **live-inert 재감사** + auditor flag=**배선 시 Grok 교차(§8)**. **★수렴 재확인(owner)**: C1c-1a·1b-i=안전 무배선 foundation 완성. C1c-1b-ii(flag-off 배선)=마지막 offline 빌드·**enable(behavior)·C1c-2 edge·C1c-3 live 전부 평일 shadow/Grok/owner 게이트**. offline 자율 소진 임박. 미커밋 4문서=이전 세션 flow_V2 재편(별도).
+현재: **[2026-07-15 (C1c-1b-ii + checklist PARTIAL 종결) — ★RETEST observe 배선 + ST/EB/불타기 정직 표기]**
+**owner 지시**: 점검표 D/P 잔여(matrix→Template·EntryBand/C1c enable) **지금 닫기**.
+**실측 갭**: ST1~6·EB WAIT/FORCE·chase demote·manage 불타기(pyramid) = 이미 D. 유일 offline 코드 갭 = C1c-1b-ii(observe `advance_retest` 미호출).
+**C1c-1b-ii 구현**: `ScenarioQueueReloader.advance` → flag-gated `advance_retest`(bar≈mark+day_low·M-8 근사)·env `RETEST_LATCH_ENABLED` default **OFF** · `RETEST_BREAK_BUF_PCT`/`RETEST_TOL_PCT` prior 0.5. **order_loop 미전달=live-inert**(발주 0). APPROACH→RETEST_ARMED 합법(advance_all zone 라벨 후 돌파 래치). +4 TDD·scenario_queue C1c suite green·ruff clean.
+**문서**: design_C1·BACKLOG·PLAN·SYSTEM_CHECKLIST 갱신(불타기=진입 후 manage D · C1c=D/P flag-on/C1c-2/3 잔여).
+**잔여 게이트**: flag-on shadow 관측 · C1c-2 edge · C1c-3 live = **Grok+owner**. 전역 pytest 일부 manage 테스트(arm_r 0.35 baseline 드리프트 등)는 **본 슬라이스 무관 pre-existing**.
+verdict=self-reviewed, no cross-model (order-path 발주 로직 미변경·live-inert).
+**다음**: 평일 shadow + `RETEST_LATCH_ENABLED=true` 관측 · 또는 owner 라이브/Grok 점화 결정.
+─────────────────────────────────────────
+현재: **[2026-07-15 (loop·opus 세션8) — ★자율루프 재진입 · S1 F2②·M-harness·C1c foundation(1a/1b-i)]**
+(상세 git 이력 · 아래 세션7 블록 참고)
 ─────────────────────────────────────────
 현재: **[2026-07-14 (loop·opus 세션7) — ★S-phase 스탑 뼈대 착수: S-U1 진입TF swing-low producer 완료 (owner 로드맵 "지금 당장 S1/S4/E2 → … → L+Grok")]**
 **자율 루프 신 로드맵(owner PLAN.md §8)**: Phase S→E→M→A→P→L. SSOT=flow_V2/PLAN.md·FLOW_MAP.md. 상세=git 이력.

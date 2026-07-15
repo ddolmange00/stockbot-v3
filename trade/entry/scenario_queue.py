@@ -146,6 +146,7 @@ _LEGAL_TRANSITIONS: dict[ScenarioState, frozenset[ScenarioState]] = {
     ScenarioState.APPROACH: frozenset(
         {
             ScenarioState.IN_BAND,  # EB-2
+            ScenarioState.RETEST_ARMED,  # C1c: zone 근접(APPROACH) 중 종가 돌파 → 리테스트 래치
             ScenarioState.TRIGGERED,
             ScenarioState.ABORTED,
             ScenarioState.EXPIRED,
@@ -801,7 +802,13 @@ class ScenarioQueueStore:
             data = self._read()
             changed = False
             for i, rec in enumerate(data.records):
-                if rec.state not in (ScenarioState.WATCH, ScenarioState.RETEST_ARMED):
+                # WATCH/APPROACH = 돌파 래치 후보 · RETEST_ARMED = 리테스트 확인 후보.
+                # APPROACH 포함: advance_all 이 zone 근접을 APPROACH 로 라벨한 뒤에도 종가 돌파 래치 가능.
+                if rec.state not in (
+                    ScenarioState.WATCH,
+                    ScenarioState.APPROACH,
+                    ScenarioState.RETEST_ARMED,
+                ):
                     continue
                 try:
                     bar = bar_fn(rec.symbol)
@@ -1448,11 +1455,12 @@ def _retest_advance(
     gate = **swing 돌파만**(``archetype==BREAKOUT ∧ style=="SWING"``) — 단타(DAY)는 EOD flatten 이라
     익일 리테스트가 부재하고, 현 데이터가 daily-granularity 리테스트(익일 day_low)만 지원하기 때문
     (§C1c·M-8 close-window 미러). ``entry1`` = 돌파 트리거 = **역할반전 레벨**(돌파 시 저항→리테스트 시
-    지지·두 predicate 가 동일 값 소비). WATCH ∧ 종가 돌파 → RETEST_ARMED · RETEST_ARMED ∧ 되돌림 홀드 →
-    TRIGGERED. 그 외/데이터 부재 → None(predicate 가 honest-False)."""
+    지지·두 predicate 가 동일 값 소비). (WATCH|APPROACH) ∧ 종가 돌파 → RETEST_ARMED · RETEST_ARMED ∧
+    되돌림 홀드 → TRIGGERED. APPROACH 포함 이유 = advance_all 이 zone 근접을 APPROACH 로 라벨한 뒤에도
+    돌파 래치가 가능해야 함. 그 외/데이터 부재 → None(predicate 가 honest-False)."""
     if rec.archetype is not Archetype.BREAKOUT or rec.style != "SWING":
         return None
-    if rec.state is ScenarioState.WATCH:
+    if rec.state in (ScenarioState.WATCH, ScenarioState.APPROACH):
         if break_observed(
             resistance_level=rec.entry1, reference_close=close, buffer_pct=buffer_pct
         ):
