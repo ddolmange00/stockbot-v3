@@ -30,6 +30,7 @@ from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.logging import get_logger
 from trade.strategy.scenario_template import LEG2_OFF, resolve_scenario_template
 from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
+from trade.strategy.trade_plan import resolve_leg2
 
 log = get_logger(__name__)
 
@@ -61,24 +62,33 @@ def _resolve_entry2(
     ladder_leg2: Any,
     *,
     range_frac: float = _LEG2_RANGE_FRAC,
-) -> float | None:
-    """2차 진입가를 유효 range (stop, entry1) **안에서** 결정(항상 range 내·honest-None).
+) -> tuple[float, str] | None:
+    """2차 진입가 + 채택 소스를 유효 range (stop, entry1) **안에서** 결정(항상 range 내·honest-None).
 
-    ① 구조적 ``ladder_leg2`` 가 (stop, entry1) 안 → 그대로 채택(구조 기반 우선 — 돌파 등 종전 정상 경로
-       byte-identical).
+    W2-S3(A-1): 산출 로직을 :func:`trade.strategy.trade_plan.resolve_leg2` 단일 resolver 로 통합한다
+    (place_dynamic_ladder 와 동일 precedence·§7-8③ data-source fork 해소). intake 경로는 ``structure``
+    (구조적 ``ladder_leg2``)와 ``range_frac`` 두 소스만 공급(atr_floor/retrace_band 부재) — 따라서
+    실효 precedence 는 **구조-in-range > range_frac-in-range** 로 종전과 byte-identical:
+
+    ① 구조적 ``ladder_leg2`` 가 (stop, entry1) 안 → 그대로 채택(source=``structure``; 돌파 등 종전 정상
+       경로 byte-identical).
     ② 밖(너무 깊어 stop 아래 / 얕아 entry1 위)이거나 부재 → range 를 ``range_frac`` 으로 동적 분할해
-       상단↔손절 **사이**에 배치. 눌림/리버설처럼 구조 2차가 손절 아래로 밀려 종전 드롭되던 셋업도 유효
-       구간 내 2차를 갖는다(대표님 2026-07-15: 1차=상단·손절=전략 무효화·2차=그 사이 휩쏘 방지 깊이·동적).
+       상단↔손절 **사이**에 배치(source=``range_frac``). 눌림/리버설처럼 구조 2차가 손절 아래로 밀려
+       종전 드롭되던 셋업도 유효 구간 내 2차를 갖는다(대표님 2026-07-15: 1차=상단·손절=전략 무효화·
+       2차=그 사이 휩쏘 방지 깊이·동적).
     range 퇴화(entry1<=stop) 또는 라운딩 후 range 이탈 → None(honest).
-    ``range_frac`` = ScenarioTemplate.leg2_range_frac (ST3 — 템플릿별 깊이 prior)."""
+    반환 = (entry2, source) 또는 None. ``range_frac`` = ScenarioTemplate.leg2_range_frac(ST3·깊이 prior)."""
     span = entry1 - stop
     if span <= 0.0:
         return None
-    if _finite_pos(ladder_leg2) and stop < float(ladder_leg2) < entry1:
-        return float(ladder_leg2)
     frac = range_frac if 0.0 < range_frac < 1.0 else _LEG2_RANGE_FRAC
-    leg2 = float(round_to_kr_tick(entry1 - frac * span, "down"))
-    return leg2 if stop < leg2 < entry1 else None
+    range_frac_px = float(round_to_kr_tick(entry1 - frac * span, "down"))
+    return resolve_leg2(
+        structure=ladder_leg2,
+        range_frac_px=range_frac_px,
+        lower=stop,
+        upper=entry1,
+    )
 
 
 # honest-skip 사유 라벨(F2 관측 등재 — 큐 미적재 후보의 빈도·기회비용 측정용). 각 사유 = 진입 자격
@@ -101,41 +111,48 @@ def _convert(
     trading_date: str | None,
     risk_budget_krw: float | None = None,
     account_equity: float | None = None,
-) -> tuple[ScenarioRecord | None, str | None, str | None]:
-    """후보 1건 변환 → (record, skip_reason, primary_playbook).
+) -> tuple[ScenarioRecord | None, str | None, str | None, str | None]:
+    """후보 1건 변환 → (record, skip_reason, primary_playbook, entry2_source).
 
-    성공 = (record, None, primary), skip = (None, reason, primary|None). primary 는 S4 관측용
-    (playbook별 적재율) — resolve 실패(no_primary)면 None, 그 외엔 resolve 된 primary(미등록 포함).
+    성공 = (record, None, primary, entry2_source), skip = (None, reason, primary|None, None). primary 는
+    S4 관측용(playbook별 적재율) — resolve 실패(no_primary)면 None, 그 외엔 resolve 된 primary(미등록 포함).
+    ``entry2_source`` (W2-S3·A-1 provenance) = entry2 를 채택한 소스(structure/range_frac) — entry2 부재
+    (LEG2_OFF·resolver None)면 None. 채택 비율은 scenarios_from_candidates 가 summary 로 집계한다.
 
     EB-1: ``risk_budget_krw`` + ``account_equity`` 가 둘 다 주어지면 worst-case 1R 사이징을
     스탬프하고 전 leg qty=0 이면 skip. 미주입(기본 스캔) = band 점 구간만 스탬프·사이징은 집행 시.
     """
     primary = select_primary_playbook(item.allowed_playbooks, style=item.style)
     if primary is None:
-        return None, SKIP_NO_PRIMARY_PLAYBOOK, None
+        return None, SKIP_NO_PRIMARY_PLAYBOOK, None, None
     archetype = _PLAYBOOK_ARCHETYPE.get(primary)
     if archetype is None:
-        return None, SKIP_UNREGISTERED_PLAYBOOK, primary  # 미등록 playbook → archetype 미상
+        return None, SKIP_UNREGISTERED_PLAYBOOK, primary, None  # 미등록 playbook → archetype 미상
     entry1 = item.scenario_entry
     stop = item.scenario_stop
     if not _finite_pos(entry1) or not _finite_pos(stop):
-        return None, SKIP_NO_ENTRY_OR_STOP, primary  # 진입/손절 좌표 부재 → 시나리오 없음
+        return None, SKIP_NO_ENTRY_OR_STOP, primary, None  # 진입/손절 좌표 부재 → 시나리오 없음
     # W2-S2: gross RR<1 기하 결격(trade_plan._finish_plan 스탬프). 좌표는 유효하나 손익비가 뒤집혀 큐
     # 미적재(honest-skip·export 파일엔 잔존). 관측 집계로 검열 방지(deny 기록·skipped_by_reason).
     if item.scenario_gap_reason == SKIP_RR_BELOW_FLOOR:
-        return None, SKIP_RR_BELOW_FLOOR, primary
+        return None, SKIP_RR_BELOW_FLOOR, primary, None
     # ST3: ScenarioTemplate.leg2_policy — IMMEDIATE(scalp/close-bet) 등은 2차 off.
     # 그 외 = 유효 range (stop, entry1) 안 배치(구조 leg2 우선·밖이면 템플릿 range_frac 동적).
     tmpl = resolve_scenario_template(
         scan_strategy=item.scan_strategy, primary_playbook=primary,
     )
+    entry2_source: str | None = None
     if tmpl.leg2_policy == LEG2_OFF:
         entry2 = None
     else:
-        entry2 = _resolve_entry2(
+        resolved2 = _resolve_entry2(
             float(entry1), float(stop), item.ladder_leg2,
             range_frac=tmpl.leg2_range_frac,
         )
+        if resolved2 is not None:
+            entry2, entry2_source = resolved2
+        else:
+            entry2 = None
     target = item.scenario_target if _finite_pos(item.scenario_target) else None
     style = item.style if item.style in STYLES else None
     # EB-1 v1: 점 구간(best=worst). 넓은 band = EB-2 템플릿 band_atr_frac 후속.
@@ -157,7 +174,7 @@ def _convert(
             symbol=item.symbol,
         )
         if sized is None:
-            return None, SKIP_RISK_BUDGET_INFEASIBLE, primary
+            return None, SKIP_RISK_BUDGET_INFEASIBLE, primary, None
         plan_qty_leg1 = sized.legs[0].qty
         if len(sized.legs) > 1:
             plan_qty_leg2 = sized.legs[1].qty
@@ -191,8 +208,8 @@ def _convert(
             "candidate_scenario_skip_degenerate",
             extra={"symbol": item.symbol, "reason": str(exc)[:160]},
         )
-        return None, SKIP_DEGENERATE_GEOMETRY, primary
-    return rec, None, primary
+        return None, SKIP_DEGENERATE_GEOMETRY, primary, None
+    return rec, None, primary, entry2_source
 
 
 def candidate_to_scenario(
@@ -210,7 +227,7 @@ def candidate_to_scenario(
     EB-1: 점 EntryBand 스탬프 + optional worst-case 1R(``risk_budget_krw``∧``account_equity``).
     후보 스냅샷 전체를 ``candidate_view`` 로 임베드(F1) — 트레이더 tick 이 이 뷰로 진입 평가한다.
     """
-    rec, _reason, _primary = _convert(
+    rec, _reason, _primary, _entry2_source = _convert(
         item,
         scan_profile=scan_profile,
         trading_date=trading_date,
@@ -233,13 +250,15 @@ def scenarios_from_candidates(
     S4 관측 상시화(2026-07-14·B1): 매 스캔마다 **항상** `scenario_intake_summary` 를 구조화 로그로
     스탬프한다(구 `if skipped:` 게이트 폐지 — clean 스캔의 적재율 100% 도 관측 가능해야 상시 관측).
     필드: candidates·converted·skipped_total·**intake_rate**(converted/candidates = honest-skip 기회비용
-    수치)·skipped_by_reason·**intake_by_playbook**(playbook별 converted/skipped 적재율). skip 은 export
-    파일에는 무영향(후보 표시·감시는 잔존)."""
+    수치)·skipped_by_reason·**intake_by_playbook**(playbook별 converted/skipped 적재율)·**entry2_by_source**
+    (W2-S3·A-1: 적재된 entry2 를 채택한 소스[structure/range_frac] 분포 — enter2 resolver 채택 비율 상시
+    계측·shadow 가동 시 자동 축적). skip 은 export 파일에는 무영향(후보 표시·감시는 잔존)."""
     out: list[ScenarioRecord] = []
     skipped: dict[str, int] = {}
     by_playbook: dict[str, dict[str, int]] = {}
+    entry2_by_source: dict[str, int] = {}  # W2-S3(A-1): enter2 소스 채택 분포(측정 훅)
     for item in items:
-        rec, reason, primary = _convert(
+        rec, reason, primary, entry2_source = _convert(
             item,
             scan_profile=scan_profile,
             trading_date=trading_date,
@@ -254,6 +273,8 @@ def scenarios_from_candidates(
             out.append(rec)
             if pb is not None:
                 pb["converted"] += 1
+            if entry2_source is not None:
+                entry2_by_source[entry2_source] = entry2_by_source.get(entry2_source, 0) + 1
         elif reason is not None:
             skipped[reason] = skipped.get(reason, 0) + 1
             if pb is not None:
@@ -269,6 +290,7 @@ def scenarios_from_candidates(
             "intake_rate": round(converted / n, 4) if n else None,
             "skipped_by_reason": skipped,
             "intake_by_playbook": by_playbook,
+            "entry2_by_source": entry2_by_source,
             "scan_profile": scan_profile,
         },
     )

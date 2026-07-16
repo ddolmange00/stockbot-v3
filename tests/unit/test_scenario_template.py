@@ -122,10 +122,10 @@ def test_build_trade_plan_pullback_keeps_nearest_target():
 
 
 def test_resolve_entry2_respects_frac():
-    # entry1=100 stop=90 span=10 → frac 0.5 → 95, frac 0.3 → 97
-    assert _resolve_entry2(100.0, 90.0, None, range_frac=0.5) == 95.0
+    # entry1=100 stop=90 span=10 → frac 0.5 → 95, frac 0.3 → 97. W2-S3: (entry2, source) 반환.
+    assert _resolve_entry2(100.0, 90.0, None, range_frac=0.5) == (95.0, "range_frac")
     shallow = _resolve_entry2(100.0, 90.0, None, range_frac=0.3)
-    assert shallow is not None and shallow > 95.0
+    assert shallow is not None and shallow[0] > 95.0 and shallow[1] == "range_frac"
 
 
 def test_intake_leg2_off_for_day_scalp_screener():

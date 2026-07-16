@@ -425,3 +425,112 @@ def test_three_leg_weights_extension() -> None:
     q1, q2, q3 = (leg.qty for leg in plan.legs)
     assert q1 >= q2 >= q3 >= 1
     assert q2 == q3  # 확장 = 마지막 weight 복제(40,40) → 동일 qty(같은 base 스칼라)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# W2-S3 (finding A-1): enter2/leg2 단일 resolver 통합 — resolve_leg2 분기표 + 파리티 골든
+# precedence = 구조 > retrace_band > range_frac > ATR (§7-8③ data-source fork 해소).
+# ═══════════════════════════════════════════════════════════════════════════════
+from trade.strategy.trade_plan import resolve_leg2  # noqa: E402
+
+
+# ── 골든: intake-shaped 호출과 place-shaped 호출이 같은 구조 입력에 같은 leg2+source ──────────
+def test_resolve_leg2_golden_shared_structure_parity() -> None:
+    """구조 leg2 가 유효한 동일 입력 → intake 경로(bounds 게이트)와 place 경로(atr_floor shallow)가
+    같은 (leg2, source) 를 낸다 = 단일 resolver 공유 증명(두 호출부 이원화 0)."""
+    structure = 95.0
+    # intake-shaped: 유효 range (stop=90, entry1=100) 안 구조 → structure 채택.
+    intake_out = resolve_leg2(structure=structure, range_frac_px=93.0, lower=90.0, upper=100.0)
+    # place-shaped: atr_floor 아래(구조가 더 얕음) → structure 채택.
+    place_out = resolve_leg2(structure=structure, atr_floor=90.0, retrace_band=None)
+    assert intake_out == place_out == (95.0, "structure")
+
+
+# ── 분기표: {구조 유효/range밖/부재} x {retrace 유효/무} x {ATR 유/무} x {range 퇴화} ──────────
+def test_resolve_leg2_structure_in_bounds_wins() -> None:
+    """구조 유효(range 안) → structure. atr_floor 부재(intake)."""
+    assert resolve_leg2(structure=93.0, range_frac_px=95.0, lower=90.0, upper=100.0) == (
+        93.0, "structure",
+    )
+
+
+def test_resolve_leg2_structure_out_of_range_demotes_to_range_frac() -> None:
+    """구조가 range 밖(위=105·아래=88) → range_frac 폴백(intake byte-identical)."""
+    assert resolve_leg2(structure=105.0, range_frac_px=95.0, lower=90.0, upper=100.0) == (
+        95.0, "range_frac",
+    )
+    assert resolve_leg2(structure=88.0, range_frac_px=95.0, lower=90.0, upper=100.0) == (
+        95.0, "range_frac",
+    )
+
+
+def test_resolve_leg2_structure_absent_uses_range_frac() -> None:
+    """구조 부재(None) + range_frac 유효 → range_frac."""
+    assert resolve_leg2(structure=None, range_frac_px=95.0, lower=90.0, upper=100.0) == (
+        95.0, "range_frac",
+    )
+
+
+def test_resolve_leg2_shallow_structure_over_atr() -> None:
+    """구조가 atr_floor 보다 얕음(>=) → structure(place 얕은 쪽 선호)."""
+    assert resolve_leg2(structure=9800.0, atr_floor=9000.0) == (9800.0, "structure")
+
+
+def test_resolve_leg2_atr_floor_when_structure_deeper() -> None:
+    """구조가 atr_floor 보다 깊음(<) → atr 폴백."""
+    assert resolve_leg2(structure=8000.0, atr_floor=9000.0) == (9000.0, "atr")
+
+
+def test_resolve_leg2_atr_floor_when_structure_absent() -> None:
+    """구조 부재 + atr_floor 만 → atr."""
+    assert resolve_leg2(structure=None, atr_floor=9000.0) == (9000.0, "atr")
+
+
+def test_resolve_leg2_retrace_band_deepens_over_atr() -> None:
+    """retrace_band 가 base(atr) 보다 깊으면 하향 클램프 → retrace_band."""
+    assert resolve_leg2(structure=None, atr_floor=9850.0, retrace_band=9410.0) == (
+        9410.0, "retrace_band",
+    )
+
+
+def test_resolve_leg2_retrace_band_deepens_over_structure() -> None:
+    """retrace_band 가 base(structure) 보다 깊으면 structure 도 하향 클램프(place deepening cap)."""
+    assert resolve_leg2(structure=9800.0, atr_floor=9000.0, retrace_band=9410.0) == (
+        9410.0, "retrace_band",
+    )
+
+
+def test_resolve_leg2_retrace_band_ignored_when_shallower() -> None:
+    """retrace_band 가 base 보다 얕으면(위) 무적용 — 위로 끌어올리지 않는다."""
+    assert resolve_leg2(structure=None, atr_floor=8000.0, retrace_band=8112.0) == (
+        8000.0, "atr",
+    )
+
+
+def test_resolve_leg2_retrace_band_none_no_cap() -> None:
+    """retrace_band None → 캡 없음(base 그대로)."""
+    assert resolve_leg2(structure=9800.0, atr_floor=9000.0, retrace_band=None) == (
+        9800.0, "structure",
+    )
+
+
+def test_resolve_leg2_no_candidates_returns_none() -> None:
+    """구조·atr_floor·range_frac 전부 부재 → None(후보 전무·honest)."""
+    assert resolve_leg2(structure=None) is None
+
+
+def test_resolve_leg2_degenerate_range_returns_none() -> None:
+    """range 퇴화(lower>=upper) → 모든 후보 bounds 실패 → None."""
+    assert resolve_leg2(structure=95.0, range_frac_px=95.0, lower=100.0, upper=90.0) is None
+    assert resolve_leg2(structure=95.0, range_frac_px=95.0, lower=95.0, upper=95.0) is None
+
+
+def test_resolve_leg2_atr_floor_nonpositive_returned_raw() -> None:
+    """atr_floor<=0(부호 무관 유한) 은 raw 반환 — place 의 leg1>leg2>0 최종 게이트가 걸러 현행 거동 유지."""
+    assert resolve_leg2(structure=None, atr_floor=-50.0) == (-50.0, "atr")
+
+
+def test_resolve_leg2_nonfinite_structure_ignored() -> None:
+    """NaN/inf/None/<=0 구조는 무효(honest) — atr 폴백으로."""
+    for bad in (float("nan"), float("inf"), float("-inf"), 0.0, -1.0, None):
+        assert resolve_leg2(structure=bad, atr_floor=9000.0) == (9000.0, "atr")

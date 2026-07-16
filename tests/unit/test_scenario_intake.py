@@ -94,6 +94,20 @@ def test_s4_empty_candidates_rate_none(caplog):
     assert rec.candidates == 0 and rec.converted == 0 and rec.intake_rate is None
 
 
+# ── W2-S3(A-1): entry2 채택 소스 provenance 집계(structure vs range_frac 채택 비율 측정 훅) ──────
+def test_s4_entry2_by_source_distribution(caplog):
+    """적재된 entry2 소스를 summary 가 집계 — 구조 leg2 채택(structure) vs 동적 range 분할(range_frac).
+    A-1 '채택 비율 미측정' 해소(shadow 가동 시 자동 축적)."""
+    with caplog.at_level("INFO"):
+        scenarios_from_candidates([
+            _cand("A", ladder_leg2=93.0),   # 구조 leg2 in-range → structure
+            _cand("B", ladder_leg2=105.0),  # range 밖 → range_frac 동적 분할
+            _cand("C", ladder_leg2=None),   # 구조 부재 → range_frac
+        ])
+    rec = next(r for r in caplog.records if r.msg == "scenario_intake_summary")
+    assert rec.entry2_by_source == {"structure": 1, "range_frac": 2}
+
+
 # ── 변환: happy path ────────────────────────────────────────────────────────────
 def test_pullback_full_scenario():
     rec = candidate_to_scenario(_cand(), scan_profile="premarket_daily", trading_date="2026-07-11")

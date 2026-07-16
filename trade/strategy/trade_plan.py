@@ -556,6 +556,70 @@ class LadderPlacement:
     leg3_source: str | None = None
 
 
+# ── enter2 / leg2 단일 resolver (W2-S3 · finding A-1: intake·ladder 이원 산출 통합, §7-8③) ──────────
+# leg2(2차 진입 / 사다리 깊은 leg) 소스 provenance 라벨. 두 산출 경로 — scenario_intake._resolve_entry2
+# (시나리오 큐 leg2 실권위)·place_dynamic_ladder(shadow/trader 사다리) — 가 이 단일 순수 resolver 를
+# 공유해 데이터-소스 이원화(§7-8③ data-source fork)를 제거한다: precedence 를 한 곳에서 명문화한다.
+# 라벨 어휘는 LadderPlacement.leg{1,2}_source 와 동일(드리프트 0).
+LEG2_SRC_STRUCTURE = "structure"        # anchor 아래 구조 레벨(우선)
+LEG2_SRC_RETRACE_BAND = "retrace_band"  # 임펄스 중앙 되돌림(0.59)으로 base 를 더 깊게(deepening cap)
+LEG2_SRC_RANGE_FRAC = "range_frac"      # (stop, entry1) 유효 range 동적 분할(intake 폴백)
+LEG2_SRC_ATR = "atr"                    # anchor - k2*ATR 폴백(place 폴백)
+
+
+def resolve_leg2(
+    *,
+    structure: float | None,
+    atr_floor: float | None = None,
+    retrace_band: float | None = None,
+    range_frac_px: float | None = None,
+    lower: float | None = None,
+    upper: float | None = None,
+) -> tuple[float, str] | None:
+    """leg2 좌표 + 채택 소스를 단일 precedence 로 결정(순수·honest-None·§7-8③ data-source fork 해소).
+
+    precedence(**구조 > retrace_band > range_frac > ATR**):
+      base = 구조 레벨(유효·shallow) > ATR 폴백(``atr_floor``) > range_frac 폴백(``range_frac_px``).
+      그 위에 ``retrace_band``(임펄스 중앙 되돌림)가 base 보다 **깊으면**(strict-below) base 를 하향
+      클램프한다(deepening cap — place_dynamic_ladder 의 기존 '중앙 되돌림으로 더 깊게' 거동 보존).
+      구조는 ``atr_floor`` 가 주어졌을 때만 shallow-gate 한다(구조가 ATR floor 보다 깊으면 ATR 폴백 채택
+      = 얕은 쪽 선호). ``atr_floor`` 부재(intake 경로)면 구조가 유효하면 무조건 base.
+
+    ``lower``/``upper`` (intake 유효 range 가드): 주어지면 구조·range_frac 후보를 ``lower < v < upper``
+    로 per-candidate 게이트한다(구조가 range 밖이면 range_frac 로 강등·honest-None). place 는 bounds
+    미주입 — leg1>leg2>0·invalidation 최종 게이트를 호출부가 소유한다(byte-identical). ``atr_floor`` 는
+    raw 유한값(부호 무관)으로 취급해 <=0 도 그대로 반환한다(place 의 ``leg1>leg2>0`` 최종 게이트가 걸러
+    현행 거동 유지).
+
+    두 호출부의 소스 집합이 겹치지 않아(intake = structure + range_frac · place = structure + atr +
+    retrace_band) precedence 의 비-공존 항 순서는 결과에 영향이 없다 — **어느 경로도 값이 바뀌지 않는다
+    (파리티 유지)**. 반환 = (leg2, source) 또는 None(후보 전무)."""
+    def _bounded(v: float) -> bool:
+        return (lower is None or lower < v) and (upper is None or v < upper)
+
+    s = _first_finite(structure)          # 구조 후보(유한>0)
+    if s is not None and not _bounded(s):
+        s = None
+    rf = _first_finite(range_frac_px)     # range_frac 후보(유한>0)
+    if rf is not None and not _bounded(rf):
+        rf = None
+    # atr_floor = raw 유한값(부호 무관) — place 는 leg1>leg2>0 로 <=0 을 최종 게이트(byte-identical).
+    af = atr_floor if (atr_floor is not None and math.isfinite(atr_floor)) else None
+
+    if s is not None and (af is None or s >= af):
+        base, src = s, LEG2_SRC_STRUCTURE
+    elif af is not None:
+        base, src = af, LEG2_SRC_ATR
+    elif rf is not None:
+        base, src = rf, LEG2_SRC_RANGE_FRAC
+    else:
+        return None
+    # retrace_band deepening cap: base 보다 깊을 때만 하향(위로 끌어올리지 않음).
+    if retrace_band is not None and math.isfinite(retrace_band) and retrace_band < base:
+        base, src = retrace_band, LEG2_SRC_RETRACE_BAND
+    return base, src
+
+
 def place_dynamic_ladder(
     *,
     anchor: float | None,
@@ -609,14 +673,8 @@ def place_dynamic_ladder(
     else:
         leg1, leg1_source = atr_floor1, "atr"
 
-    # ── leg2: 2번째 구조 vs ATR 폴백(max), 임펄스 있으면 중앙 되돌림가로 하향 클램프 ──────────────
-    atr_floor2 = a - k2 * atr
-    struct2 = below[1] if len(below) >= 2 else None
-    if struct2 is not None and struct2 >= atr_floor2:
-        leg2, leg2_source = struct2, "structure"
-    else:
-        leg2, leg2_source = atr_floor2, "atr"
-
+    # ── 임펄스 되돌림 밴드·대기 취소가 선(先)계산 — leg2 deepening cap 입력(resolve_leg2). ──────────
+    retrace_band: float | None = None
     invalidation: float | None = None
     if impulse is not None:
         swing_hi, swing_lo = impulse
@@ -626,11 +684,21 @@ def place_dynamic_ladder(
             and swing_hi > swing_lo
         ):
             span = swing_hi - swing_lo
-            # 중앙 되돌림가(median) 지향 = leg2 를 더 깊게 하향(위로 끌어올리지 않음).
-            retrace_mid_px = swing_hi - retrace_mid * span
-            if retrace_mid_px < leg2:
-                leg2, leg2_source = retrace_mid_px, "retrace_band"
+            # 중앙 되돌림가(median) — leg2 를 더 깊게 하향(위로 끌어올리지 않음·deepening cap).
+            retrace_band = swing_hi - retrace_mid * span
             invalidation = swing_hi - retrace_invalid_frac * span
+
+    # ── leg2: 단일 resolver(구조 > retrace_band > ATR·§7-8③ A-1). range_frac 은 intake 전용(place 부재).
+    # bounds 미주입 — base=max(struct,atr)+retrace deepening 을 resolve_leg2 가 재현(byte-identical);
+    # <=0·순서는 아래 leg1>leg2>0·invalidation 최종 게이트가 소유(현행 거동 보존).
+    atr_floor2 = a - k2 * atr
+    struct2 = below[1] if len(below) >= 2 else None
+    resolved2 = resolve_leg2(
+        structure=struct2, atr_floor=atr_floor2, retrace_band=retrace_band,
+    )
+    if resolved2 is None:  # atr_floor2 는 항상 유한이라 실무상 미도달(방어적 honest-None).
+        return None
+    leg2, leg2_source = resolved2
 
     # ── 순서 기계 보장: leg1 > leg2 > invalidation > 0 아니면 None(사다리 불성립·honest) ─────────
     if not (leg1 > leg2 > 0.0):
