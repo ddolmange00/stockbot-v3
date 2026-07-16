@@ -629,3 +629,97 @@ class TestStructuralScenarioAndLadder:
         raw = json.loads(path.read_text())["candidates"][0]
         assert "ladder_leg1" not in raw
         assert "ladder_leg2" not in raw and "ladder_leg_source" not in raw
+
+
+# ---------------------------------------------------------------------------
+# ApproachFacts 조립 (W3-4): 각 재료 유/무 분기표 + omit-when-empty byte-parity
+# ---------------------------------------------------------------------------
+from trade.observe.orchestration.candidate_writer import (  # noqa: E402
+    _build_approach_facts,
+    _to_candidate_item,
+)
+from trade.shared.contracts.candidate_schema import KeyLevels  # noqa: E402
+
+
+def _ranked_for_af(
+    *, rvol=2.0, atr=1000.0, close=75500.0, buy_strength=None
+) -> RankedCandidate:
+    r = _make_ranked("005930", 1)
+    r.scored.classified.scout.bar.rvol = rvol
+    r.scored.classified.scout.bar.atr_14 = atr
+    r.scored.classified.scout.bar.close = close
+    if buy_strength is not None:
+        r.scored.specialist_votes.append(
+            SpecialistVote(
+                engine_name="intraday_measurement",
+                family_scores={},
+                votes=[],
+                key_levels={},
+                activation_conditions=[],
+                risk_flags=[],
+                allowed_playbooks=[],
+                raw_factors={"buy_strength_pct": buy_strength},
+            )
+        )
+    return r
+
+
+class TestApproachFactsAssembly:
+    """_build_approach_facts 순수 분기표 — 각 재료 유/무 → honest-None."""
+
+    def test_all_materials_present(self):
+        r = _ranked_for_af(buy_strength=63.4)
+        kl = KeyLevels(support=74500.0, resistance=77000.0)
+        af = _build_approach_facts(r, kl)
+        assert af.rvol == 2.0
+        assert af.buy_strength_pct == 63.4
+        # nearest = min(|75500-74500|, |75500-77000|)/1000 = min(1.0, 1.5) = 1.0
+        assert af.nearest_level_dist_atr == 1.0
+
+    def test_rvol_invalid_is_none(self):
+        af = _build_approach_facts(_ranked_for_af(rvol=float("nan")), KeyLevels())
+        assert af.rvol is None
+
+    def test_rvol_zero_kept(self):
+        af = _build_approach_facts(_ranked_for_af(rvol=0.0), KeyLevels())
+        assert af.rvol == 0.0
+
+    def test_buy_strength_absent_is_none(self):
+        af = _build_approach_facts(_ranked_for_af(buy_strength=None), KeyLevels())
+        assert af.buy_strength_pct is None
+
+    def test_buy_strength_out_of_range_ignored(self):
+        # raw_factors 오염값(>100)은 채택 안 함(honest-None).
+        af = _build_approach_facts(_ranked_for_af(buy_strength=150.0), KeyLevels())
+        assert af.buy_strength_pct is None
+
+    def test_no_levels_nearest_none(self):
+        af = _build_approach_facts(_ranked_for_af(), KeyLevels())
+        assert af.nearest_level_dist_atr is None
+
+    def test_atr_invalid_nearest_none(self):
+        r = _ranked_for_af(atr=0.0)
+        af = _build_approach_facts(r, KeyLevels(support=74500.0))
+        assert af.nearest_level_dist_atr is None
+
+    def test_only_resistance_present(self):
+        r = _ranked_for_af(close=76000.0)
+        af = _build_approach_facts(r, KeyLevels(resistance=77000.0))
+        assert af.nearest_level_dist_atr == 1.0  # |76000-77000|/1000
+
+    def test_written_candidate_carries_rvol_fact(self):
+        # 통합: 실제 후보 조립 경로에 approach_facts 가 실린다(bar.rvol 항상 가용).
+        item = _to_candidate_item(_ranked_for_af())
+        assert item is not None
+        assert item.approach_facts.rvol == 2.0
+        assert "approach_facts" in item.to_dict()
+
+    def test_all_materials_absent_omits_block(self):
+        # 재료 전무(rvol NaN·레벨 없음·체결강도 없음) → 블록 생략 = fact 외 byte-parity.
+        r = _ranked_for_af(rvol=float("nan"))
+        # ranker key_levels 에서 support 제거(플레인 레벨 부재).
+        r.key_levels = {}
+        item = _to_candidate_item(r)
+        assert item is not None
+        assert item.approach_facts.to_dict() == {}
+        assert "approach_facts" not in item.to_dict()

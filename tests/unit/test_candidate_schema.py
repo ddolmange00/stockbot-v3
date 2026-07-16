@@ -1026,3 +1026,77 @@ class TestBoardTag:
         cf = parse_candidate_file(self._with_board(None))
         assert cf.candidates[0].board is None
         assert "board" not in cf.to_dict()["candidates"][0]
+
+
+# ---------------------------------------------------------------------------
+# ApproachFacts (W3-4: 레벨 접근 성격 raw facts — rvol·buy_strength_pct·
+# nearest_level_dist_atr) — additive·back-compat·판정 라벨 없음·무효값 fail-loud
+# ---------------------------------------------------------------------------
+
+class TestApproachFacts:
+    """접근 성격 fact 블록: 부재 byte-동일·round-trip·부분 방출·검증 fail-loud."""
+
+    def _with_af(self, **facts) -> dict:
+        raw = _sample()
+        raw["candidates"][0]["approach_facts"] = facts
+        return raw
+
+    def test_absent_is_empty_and_byte_identical(self):
+        # 구파일(approach_facts 키 없음) → 빈 ApproachFacts(전부 None)·to_dict 에 키 미출현(byte-동일).
+        cf = parse_candidate_file(_sample())
+        af = cf.candidates[0].approach_facts
+        assert af.rvol is None and af.buy_strength_pct is None
+        assert af.nearest_level_dist_atr is None
+        assert "approach_facts" not in cf.to_dict()["candidates"][0]
+
+    def test_roundtrip(self):
+        cf = parse_candidate_file(
+            self._with_af(rvol=2.5, buy_strength_pct=63.4, nearest_level_dist_atr=1.2)
+        )
+        af = cf.candidates[0].approach_facts
+        assert af.rvol == 2.5 and af.buy_strength_pct == 63.4
+        assert af.nearest_level_dist_atr == 1.2
+        out = cf.to_dict()["candidates"][0]["approach_facts"]
+        assert out == {"rvol": 2.5, "buy_strength_pct": 63.4, "nearest_level_dist_atr": 1.2}
+        reparsed = parse_candidate_file(cf.to_dict()).candidates[0].approach_facts
+        assert reparsed.nearest_level_dist_atr == 1.2
+
+    def test_partial_emission_omits_none_facts(self):
+        # honest 부분 방출: buy_strength_pct 만 부재(게이팅) → 나머지만 직렬화(None 키 생략).
+        cf = parse_candidate_file(self._with_af(rvol=1.8, nearest_level_dist_atr=0.4))
+        out = cf.to_dict()["candidates"][0]["approach_facts"]
+        assert out == {"rvol": 1.8, "nearest_level_dist_atr": 0.4}
+        assert "buy_strength_pct" not in out
+
+    def test_all_none_block_omitted(self):
+        # 명시적 빈 dict → 블록 전체 생략(byte-동일).
+        out = parse_candidate_file(self._with_af()).to_dict()["candidates"][0]
+        assert "approach_facts" not in out
+
+    def test_zero_rvol_allowed(self):
+        # 거래 없는 종목의 rvol=0 은 정직값(≥0 허용, >0 강제 아님).
+        cf = parse_candidate_file(self._with_af(rvol=0.0))
+        assert cf.candidates[0].approach_facts.rvol == 0.0
+        assert cf.to_dict()["candidates"][0]["approach_facts"]["rvol"] == 0.0
+
+    def test_negative_rvol_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match=r"approach_facts\.rvol"):
+            parse_candidate_file(self._with_af(rvol=-1.0))
+
+    def test_negative_dist_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="nearest_level_dist_atr"):
+            parse_candidate_file(self._with_af(nearest_level_dist_atr=-0.1))
+
+    def test_buy_strength_out_of_range_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="buy_strength_pct"):
+            parse_candidate_file(self._with_af(buy_strength_pct=140.0))
+
+    def test_buy_strength_bool_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="buy_strength_pct"):
+            parse_candidate_file(self._with_af(buy_strength_pct=True))
+
+    def test_non_object_block_fails_loud(self):
+        raw = _sample()
+        raw["candidates"][0]["approach_facts"] = [1, 2, 3]
+        with pytest.raises(CandidateSchemaError, match="approach_facts"):
+            parse_candidate_file(raw)

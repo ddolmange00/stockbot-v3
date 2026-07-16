@@ -23,6 +23,7 @@ from trade.shared.contracts.candidate_schema import (
     PLAYBOOKS,
     RISK_FLAGS,
     SCHEMA_VERSION,
+    ApproachFacts,
     CandidateFile,
     CandidateItem,
     CandidateSchemaError,
@@ -213,6 +214,68 @@ def write_candidate_file(
         written_symbols=tuple(item.symbol for item in items),
         items=tuple(items),  # S4-6b ④-1: 시나리오 큐 enqueue 재사용(파일 재파싱 없이)
         expires_at=file_expires_at,  # S4-6c1: candidate_view per-tick 만료 stamp 소스
+    )
+
+
+def _build_approach_facts(ranked: RankedCandidate, key_levels: KeyLevels) -> ApproachFacts:
+    """접근 성격 raw facts(W3-4) 조립 — 이미 있는 primitive 재사용(재fetch/재compute 0)·판정 라벨 없음.
+
+    obi 방향(OBI_*)·overhead_supply bucket(OVERHEAD_SUPPLY_*)은 engine_votes 로 이미 운반 → 여기 재스탬프
+    안 함(이원화 금지). 후보에 부재하던 numeric 만:
+      - ``rvol``: BarData.rvol 사실값(무효 0/NaN/음수는 None 정직 강등).
+      - ``buy_strength_pct``: intraday_measurement 의 raw_factors["buy_strength_pct"] 재사용(INTRADAY
+        프로파일 + intraday_top_n 게이팅 → 대개 부재 → None honest). 첫 non-None vote 값 채택.
+      - ``nearest_level_dist_atr``: capture price(bar.close)에서 최근접 plain support/resistance 까지 거리를
+        완료봉 ATR14 로 나눈 값(atr_at_scan 과 동일 소스). 최근접 선택은 pre-derive 편의(scenario_rr 선례).
+        atr 무효 또는 두 레벨 모두 부재 → None. plain support/resistance 만 사용(네임스페이스 격리 레벨은
+        L-6 병합 전 원료라 배제 — 검수 F1 과 정합).
+    """
+    bar = ranked.scored.classified.scout.bar
+
+    rvol: float | None = None
+    if (
+        isinstance(bar.rvol, (int, float))
+        and not isinstance(bar.rvol, bool)
+        and math.isfinite(bar.rvol)
+        and bar.rvol >= 0
+    ):
+        rvol = float(bar.rvol)
+
+    # 분봉 체결강도(측정 raw_factors 재사용): 첫 유효(finite 0-100) 값. 게이팅으로 대개 부재 → None.
+    buy_strength_pct: float | None = None
+    for vote in ranked.scored.specialist_votes:
+        raw = vote.raw_factors.get("buy_strength_pct")
+        if (
+            isinstance(raw, (int, float))
+            and not isinstance(raw, bool)
+            and math.isfinite(raw)
+            and 0.0 <= raw <= 100.0
+        ):
+            buy_strength_pct = float(raw)
+            break
+
+    # 최근접 구조 레벨(plain support/resistance)까지 ATR 거리. atr/레벨 무효 → None(honest).
+    nearest_level_dist_atr: float | None = None
+    atr = bar.atr_14
+    price = bar.close
+    if (
+        isinstance(atr, (int, float)) and not isinstance(atr, bool)
+        and math.isfinite(atr) and atr > 0
+        and isinstance(price, (int, float)) and not isinstance(price, bool)
+        and math.isfinite(price)
+    ):
+        dists = [
+            abs(price - lvl) / atr
+            for lvl in (key_levels.support, key_levels.resistance)
+            if lvl is not None and math.isfinite(lvl)
+        ]
+        if dists:
+            nearest_level_dist_atr = min(dists)
+
+    return ApproachFacts(
+        rvol=rvol,
+        buy_strength_pct=buy_strength_pct,
+        nearest_level_dist_atr=nearest_level_dist_atr,
     )
 
 
@@ -470,4 +533,7 @@ def _to_candidate_item(
         scan_strategy=ranked.scan_strategy,
         scan_strategies=ranked.scan_strategies,
         entry_strategy=entry_strategy,  # S5(G5): SCREENER primary = 언더레이 playbook 정합 재유도
+        # 접근 성격 raw facts(W3-4·A-6 재료 절반): 이미 있는 primitive(rvol·체결강도·레벨) 재사용·판정 없음.
+        # engine_votes 의 obi/overhead 는 재스탬프 안 함(이원화 금지). trade-inert(랭킹/사이징 무영향).
+        approach_facts=_build_approach_facts(ranked, key_levels),
     )

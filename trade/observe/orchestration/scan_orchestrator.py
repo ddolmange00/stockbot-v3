@@ -744,9 +744,28 @@ def run_scan(
             "candidates": report.candidate_count,
             "rejects": report.reject_count,
             "breadth_health": breadth_health,  # scan-level regime context (not a per-candidate tag)
+            # W3-4: 접근 성격 fact 별 라이브 발화율(non-None 비율) — W3 검수의 "그룹A 조건부 필드
+            # 라이브 발화율 미확인" 잔여를 평일 shadow 에서 자동 계측(파일 기록 후보 기준).
+            "approach_facts_coverage": _approach_facts_coverage(write_result.items),
         },
     )
     return report
+
+
+def _approach_facts_coverage(items: Sequence[CandidateItem]) -> dict[str, float | int]:
+    """W3-4 커버리지 카운터: 파일에 기록된 후보 중 각 접근 성격 fact 의 non-None 비율(관측 전용).
+
+    분모 ``n`` = 기록 후보 수(0 이면 비율 0.0). buy_strength_pct 는 INTRADAY 프로파일 + top-N 게이팅이라
+    낮은 발화율이 정상(honest) — 이 카운터가 평일 shadow 에서 실제 발화율을 드러낸다."""
+    n = len(items)
+    if n == 0:
+        return {"n": 0, "rvol": 0.0, "buy_strength_pct": 0.0, "nearest_level_dist_atr": 0.0}
+    keys = ("rvol", "buy_strength_pct", "nearest_level_dist_atr")
+    cov: dict[str, float | int] = {"n": n}
+    for k in keys:
+        hits = sum(1 for it in items if getattr(it.approach_facts, k) is not None)
+        cov[k] = round(hits / n, 3)
+    return cov
 
 
 def _enqueue_written_scenarios(

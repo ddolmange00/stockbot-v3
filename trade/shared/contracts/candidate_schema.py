@@ -348,6 +348,34 @@ class EngineFamilyScores:
 
 
 @dataclass(frozen=True)
+class ApproachFacts:
+    """레벨 접근 성격 raw facts(W3-4 · A-6 재료의 절반) — 매물대=전장 라우팅(돌파 vs 유지, W3-5 strategy
+    소유)의 입력이 될 **사실만** observe 가 산출한다. 판정 라벨 금지("돌파 우세" 같은 결론은 strategy 가
+    소비 — 이원화 경계). 이미 engine_votes 에 실린 성격 태그는 여기 재스탬프하지 않는다(중복=이원화):
+    obi 방향(OBI_BID_HEAVY/OBI_ASK_HEAVY)·overhead_supply bucket(OVERHEAD_SUPPLY_HEAVY/LIGHT/CLEAR)은
+    engine_votes 로 이미 운반되므로 이 블록엔 후보에 부재하던 **numeric raw fact 만** 담는다.
+
+    - ``rvol``: 일봉 상대거래량(volume / avg_volume_20). BarData.rvol 사실값 — 조립 시점 항상 가용(무효는
+      None). engine_votes 의 rvol_confirm/rvol_collapse 는 *질적 태그*라 이 numeric 은 별개(중복 아님).
+    - ``buy_strength_pct``: 분봉 체결강도(up_volume / total_volume x 100, 0-100). intraday_measurement 의
+      raw_factors 를 재사용(재fetch 0) — **INTRADAY 프로파일 + intraday_top_n 게이팅**이라 상위 소수만
+      non-None(honest-None·프로파일 게이팅 그대로). execution_strength_vote 의 질적 태그와 별개 numeric.
+    - ``nearest_level_dist_atr``: capture price 에서 최근접 구조 레벨(plain support/resistance)까지 거리를
+      atr(진입-일 완료봉 ATR14)로 나눈 값 ≥ 0. 최근접 선택은 pre-derive 편의(scenario_rr 선례) — 방향(위/
+      아래)은 소비자가 key_levels.support/resistance 로 판독. atr 무효 또는 두 레벨 모두 부재 → None.
+
+    전부 additive-optional(셋 다 None = ``to_dict`` 부재 = 구파일 byte-동일)·trade-inert(family_scores·
+    랭킹·사이징·진입 게이트 무영향 — 원칙 G: 사실 스탬프이지 가중 아님).
+    """
+    rvol: float | None = None
+    buy_strength_pct: float | None = None
+    nearest_level_dist_atr: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in self.__dict__.items() if v is not None}
+
+
+@dataclass(frozen=True)
 class CandidateItem:
     symbol: str
     rank: int
@@ -451,6 +479,10 @@ class CandidateItem:
     scan_strategy: str | None = None         # 1차 primary 스캔 전략 라벨(provenance)
     scan_strategies: tuple = ()              # 전체 스캔 전략(SCREENER_* + playbook 또는 coarse type)
     entry_strategy: str | None = None        # 2차 진입 대기 상태(EntryStrategyLabel — v0 은 SL1b 매트릭스가 교체)
+    # 접근 성격 raw facts(W3-4 · A-6 재료 절반): 매물대 전장 라우팅(돌파 vs 유지·W3-5 strategy 소유)의 입력.
+    # observe = 사실만(판정 라벨 없음)·이미 engine_votes 에 실린 obi 방향/overhead bucket 은 재스탬프 안 함.
+    # 전부 None(=to_dict 부재)이면 구파일 byte-동일. trade-inert(랭킹/사이징/진입 무영향). 상세=ApproachFacts.
+    approach_facts: ApproachFacts = field(default_factory=ApproachFacts)
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -532,6 +564,10 @@ class CandidateItem:
             out["scan_strategies"] = list(self.scan_strategies)
         if self.entry_strategy is not None:
             out["entry_strategy"] = self.entry_strategy
+        # 접근 성격 raw facts(W3-4): 셋 다 None 이면 블록 생략(구파일 byte-동일).
+        af = self.approach_facts.to_dict()
+        if af:
+            out["approach_facts"] = af
         return out
 
 
@@ -994,6 +1030,9 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     if entry_strategy is not None and not isinstance(entry_strategy, str):
         raise CandidateSchemaError(f"candidates[{idx}].entry_strategy must be a string when present")
 
+    # 접근 성격 raw facts(W3-4): 부재 → 빈 ApproachFacts(구파일 byte-동일). 무효값은 fail-loud(원칙 A·D).
+    approach_facts = _parse_approach_facts(raw.get("approach_facts"), idx)
+
     return CandidateItem(
         symbol=symbol,
         rank=rank,
@@ -1036,7 +1075,54 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         scan_strategy=scan_strategy,
         scan_strategies=scan_strategies,
         entry_strategy=entry_strategy,
+        approach_facts=approach_facts,
     )
+
+
+def _parse_approach_facts(raw: object, idx: int) -> ApproachFacts:
+    """접근 성격 raw facts(W3-4): 부재/빈 dict → 빈 ApproachFacts(구파일 byte-동일).
+
+    존재 시 각 numeric 을 fail-loud 검증(조용한 None 강등 금지·원칙 A/D): rvol·nearest_level_dist_atr 는
+    유한 ≥ 0(rvol=0 은 거래 없는 종목의 정직값), buy_strength_pct 는 유한 0-100(백분율). 알 수 없는 키는
+    무시(additive 관측 블록 — 인접 스키마와 동형 lenient)."""
+    if raw is None:
+        return ApproachFacts()
+    if not isinstance(raw, dict):
+        raise CandidateSchemaError(f"candidates[{idx}].approach_facts must be an object")
+    rvol = _opt_nonneg_number(raw.get("rvol"), "approach_facts.rvol", idx)
+    nearest = _opt_nonneg_number(
+        raw.get("nearest_level_dist_atr"), "approach_facts.nearest_level_dist_atr", idx
+    )
+    bsp_raw = raw.get("buy_strength_pct")
+    buy_strength_pct: float | None = None
+    if bsp_raw is not None:
+        if not isinstance(bsp_raw, (int, float)) or isinstance(bsp_raw, bool):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].approach_facts.buy_strength_pct must be number"
+            )
+        bsp_val = float(bsp_raw)
+        if not math.isfinite(bsp_val) or not (0.0 <= bsp_val <= 100.0):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].approach_facts.buy_strength_pct must be 0-100, got {bsp_raw!r}"
+            )
+        buy_strength_pct = bsp_val
+    return ApproachFacts(
+        rvol=rvol, buy_strength_pct=buy_strength_pct, nearest_level_dist_atr=nearest
+    )
+
+
+def _opt_nonneg_number(val: object, name: str, idx: int) -> float | None:
+    """Optional 유한 ≥ 0 float: None→None, 그 외는 number 이고 finite≥0 이어야 함(fail-loud, 원칙 A/D)."""
+    if val is None:
+        return None
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        raise CandidateSchemaError(f"candidates[{idx}].{name} must be number")
+    fv = float(val)
+    if not math.isfinite(fv) or fv < 0:
+        raise CandidateSchemaError(
+            f"candidates[{idx}].{name} must be finite and >= 0, got {val!r}"
+        )
+    return fv
 
 
 def _opt_enum(val: object, allowed: frozenset[str], name: str, idx: int) -> str | None:

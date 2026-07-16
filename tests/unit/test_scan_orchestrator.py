@@ -1621,3 +1621,45 @@ def test_theme_tags_do_not_change_rank_score(tmp_path: Path):
     score0 = {c["symbol"]: c["context_score"] for c in read_json(rep0.path)["candidates"]}
     score1 = {c["symbol"]: c["context_score"] for c in read_json(rep1.path)["candidates"]}
     assert score0 == score1  # 테마 태그는 랭킹 점수/정렬에 무영향
+
+
+# ---------------------------------------------------------------------------
+# W3-4 접근 성격 fact 커버리지 카운터 (관측 채널 1줄)
+# ---------------------------------------------------------------------------
+
+def test_approach_facts_coverage_counter():
+    from trade.observe.orchestration.scan_orchestrator import _approach_facts_coverage
+    from trade.shared.contracts.candidate_schema import (
+        ApproachFacts,
+        CandidateItem,
+        EngineFamilyScores,
+        KeyLevels,
+    )
+
+    def _item(af: ApproachFacts) -> CandidateItem:
+        return CandidateItem(
+            symbol="X", rank=1, context_score=50.0, intraday_potential_score=50.0,
+            swing_context_score=50.0, candidate_types=("INTRADAY_ORB",),
+            engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
+            key_levels=KeyLevels(), activation_required=(), risk_flags=(),
+            engine_votes=(), approach_facts=af,
+        )
+
+    items = [
+        _item(ApproachFacts(rvol=2.0, buy_strength_pct=60.0, nearest_level_dist_atr=1.0)),
+        _item(ApproachFacts(rvol=1.5)),  # buy_strength·nearest 부재(게이팅)
+        _item(ApproachFacts()),          # 재료 전무
+        _item(ApproachFacts(rvol=3.0, nearest_level_dist_atr=0.5)),
+    ]
+    cov = _approach_facts_coverage(items)
+    assert cov["n"] == 4
+    assert cov["rvol"] == 0.75              # 3/4
+    assert cov["buy_strength_pct"] == 0.25  # 1/4
+    assert cov["nearest_level_dist_atr"] == 0.5  # 2/4
+
+
+def test_approach_facts_coverage_empty():
+    from trade.observe.orchestration.scan_orchestrator import _approach_facts_coverage
+
+    cov = _approach_facts_coverage([])
+    assert cov == {"n": 0, "rvol": 0.0, "buy_strength_pct": 0.0, "nearest_level_dist_atr": 0.0}
