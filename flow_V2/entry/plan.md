@@ -19,7 +19,7 @@ updated: 2026-07-17
 
 | 슬라이스 | 내용 | 상태 |
 |---|---|---|
-| W1-C1 | state_for reader(scenario_queue) + scenario_state_fn 브리지(observe/order 파리티) + demote_immediate_for_retest 순수 helper(목적지 QUEUE·강등-only 단조·미매핑 permissive 폴백) + 강등 provenance 스탬프 | [~] 구현 중 (커밋 전 3채널 검수 의무) |
+| W1-C1 | state_for reader(scenario_queue) + scenario_state_fn 브리지(observe/order 파리티) + demote_immediate_for_retest 순수 helper(목적지 QUEUE·강등-only 단조·미매핑 permissive 폴백) + 강등 provenance 스탬프 | [x] `84bd227` (보완 F1 순서 파리티·SA-1 is_breakout_family 집합 정렬·SA-2 state_for 틱 memoize 포함; 11115 passed) |
 | W1-C2 | S-2: leg2 체결 전 ValidityGate — evaluate_candidate_invalidation SSOT 재사용, forecast-lean 재판정과 통합(이원화 금지), invalidated→leg2 reap | [ ] |
 | W1-C3 | A-4: 종가확정 하방 무효화 — RETEST_ARMED에서 close<level×(1−buf) → ABORTED (decide_support_lost 미러) | [ ] |
 | W1-C4 | B-5: rvol 생산자 확보(KisIndicatorFeed baseline probe→배선) — X-1 fail-open 봉합 | [ ] |
