@@ -1176,6 +1176,73 @@ def test_sizer_not_injected_uses_scenario_stop(tmp_path):
     assert _pos(book, "005930").position.initial_stop == 70000.0   # scenario_stop
 
 
+# ---- W2-S5b: min-floor style wiring (eod_flatten → size_long) ----
+# 단타(eod_flatten) 구조 스톱 min-floor 하한 0.5ATR(DAY) vs 1.0ATR(SWING) 이 consider_entry →
+# _resolve_stop_qty → size_long 으로 흘러 실제 stop 을 바꾸는지(order_loop parity 배선).
+
+def _eod_flatten_stop(tmp_path, *, eod_flatten: bool) -> float:
+    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    sp = SizingParams()
+    sub = tmp_path / ("day" if eod_flatten else "swing")
+    book = ShadowBook(sub, run_id=_RUN_ID, sizing_params=sp)
+    book.consider_entry(
+        _cand(scenario_stop=70000.0, market_cap_krw=5.0e11), _snap(price=72000.0),
+        would_trigger=True, now=_NOW, atr=500.0,
+        structure_stop=71990.0,  # 진입가 초근접 → min-floor 발동
+        eod_flatten=eod_flatten,
+    )
+    stop = _pos(book, "005930").position.initial_stop
+    expect = RiskSizer(sp).size_long(
+        entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
+        tier=classify_market_cap_tier(5.0e11), structure_stop=71990.0, eod_flatten=eod_flatten,
+    )
+    assert stop == expect.stop_loss  # size_long(eod_flatten) 과 동일 stop(배선 확인)
+    return stop
+
+
+def test_immediate_eod_flatten_tightens_min_floor_stop(tmp_path):
+    """DAY(eod_flatten=True) 0.5ATR 하한 → SWING(1.0ATR)보다 타이트한 stop(진입가에 근접)."""
+    day_stop = _eod_flatten_stop(tmp_path, eod_flatten=True)
+    swing_stop = _eod_flatten_stop(tmp_path, eod_flatten=False)
+    assert day_stop == 71750.0   # 72000 - 0.5*500 (DAY min-floor)
+    assert swing_stop == 71500.0  # 72000 - 1.0*500 (SWING min-floor)
+    assert day_stop > swing_stop  # eod_flatten 이 실제 거동을 바꿈(파리티 no-op 아님)
+
+
+def test_immediate_eod_flatten_default_false_is_swing(tmp_path):
+    """eod_flatten 미지정(default False) = SWING 하한 = byte-identical(하위호환)."""
+    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    sp = SizingParams()
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
+    book.consider_entry(
+        _cand(scenario_stop=70000.0, market_cap_krw=5.0e11), _snap(price=72000.0),
+        would_trigger=True, now=_NOW, atr=500.0, structure_stop=71990.0,
+    )
+    expect = RiskSizer(sp).size_long(
+        entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
+        tier=classify_market_cap_tier(5.0e11), structure_stop=71990.0,
+    )
+    assert _pos(book, "005930").position.initial_stop == expect.stop_loss
+
+
+def test_pullback_arm_eod_flatten_flows_to_sizer(tmp_path):
+    """PULLBACK_LIMIT(consider_arm_limit) 경로도 eod_flatten → size_long 배선(DAY 하한 타이트)."""
+    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    sp = SizingParams()
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=500.0,
+        structure_stop=71990.0, eod_flatten=True,
+    )
+    pl = _pend(book, "005930")
+    expect = RiskSizer(sp).size_long(
+        entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
+        tier=classify_market_cap_tier(5.0e11), structure_stop=71990.0, eod_flatten=True,
+    )
+    assert pl.stop == expect.stop_loss  # DAY 0.5ATR 하한이 ARM stop 에 반영
+
+
 def test_pullback_arm_uses_atr_sizer_stop(tmp_path):
     from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()

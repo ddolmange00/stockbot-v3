@@ -1337,6 +1337,11 @@ def _shadow_enter_or_plan(
         setup_playbook if setup_playbook is not None
         else (select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or "")
     )
+    # W2-S5b(min-floor style wiring): 이 setup 의 전략 spec → 단타(eod_flatten) 여부. structure_stop 을 뽑은
+    # spec(_dry_run_entry 의 _primary_pb·같은 _route_pb 축)과 동일 SSOT → 사이저 min-floor 하한(DAY 0.5/SWING
+    # 1.0ATR)을 order_loop 과 파리티로 배선. 미등록 playbook = None = False = SWING 하한(byte-identical).
+    _route_spec = resolve_strategy(_route_pb) if _route_pb else None
+    _route_eod_flatten = bool(_route_spec is not None and _route_spec.eod_flatten)
     conviction = (
         {
             "grade": ev.conviction_grade, "score": ev.conviction_score,
@@ -1380,6 +1385,7 @@ def _shadow_enter_or_plan(
         risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
         conviction=conviction,
         setup_playbook=setup_playbook,  # ③-b: 복합키 축(None=primary·byte-identical)
+        eod_flatten=_route_eod_flatten,  # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
     )
     if entered:
         _commit_fire_after_fill()
@@ -2812,6 +2818,8 @@ def main(argv: list[str] | None = None) -> None:
         structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", _sz_def.structure_buffer_atr),
         # S0D Phase0 P0-3: 구조 스톱 최소거리 floor (order_loop/observe SAME env·env STOP_MIN_ATR).
         stop_min_atr=settings.get_float("STOP_MIN_ATR", _sz_def.stop_min_atr),
+        # W2-S5b: 단타(eod_flatten) 구조 스톱 min-floor 하한(order_loop/observe SAME env·env STOP_MIN_ATR_DAY).
+        stop_min_atr_day=settings.get_float("STOP_MIN_ATR_DAY", _sz_def.stop_min_atr_day),
     )
     shadow_book = ShadowBook(
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)

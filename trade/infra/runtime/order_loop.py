@@ -3526,6 +3526,10 @@ def _evaluate_and_submit_entry(
         # 운반(없으면 None → 순수 ATR stop, byte-동일). PULLBACK_LIMIT만 zone을 운반·IMMEDIATE는 None.
         support_floor=None if _structure_stop is not None else watch.support_floor,
         structure_stop=_structure_stop,
+        # W2-S5b(min-floor style wiring): 단타(eod_flatten) 전략은 구조 스톱 min-floor 하한을 0.5ATR
+        # (DAY)로, 스윙은 1.0ATR 로 적용 — 스캐너 표시(trade_plan._finish_plan) 와 실행(사이저) 파리티.
+        # spec 부재(미등록 playbook)=False=SWING 하한(byte-identical). structure 경로에만 영향.
+        eod_flatten=bool(_entry_spec is not None and _entry_spec.eod_flatten),
     )
     # EB-5/6: 시나리오 band_worst(scenario_entry) 대비 유리 체결 1R 리스케일 파리티(shadow 동일 함수).
     # 상향=유리 fill only · 1R/notional 캡 · heat/naked 경로 무변경(사이징 후 risk_engine 동일).
@@ -6934,6 +6938,8 @@ def main(argv: list[str] | None = None) -> None:
         structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", _sz_def.structure_buffer_atr),
         # S0D Phase0 P0-3: 구조 스톱 최소거리 floor (order_loop/observe SAME env·env STOP_MIN_ATR).
         stop_min_atr=settings.get_float("STOP_MIN_ATR", _sz_def.stop_min_atr),
+        # W2-S5b: 단타(eod_flatten) 구조 스톱 min-floor 하한(order_loop/observe SAME env·env STOP_MIN_ATR_DAY).
+        stop_min_atr_day=settings.get_float("STOP_MIN_ATR_DAY", _sz_def.stop_min_atr_day),
     )
     # 사다리 배분·앞당김·버퍼(observe/shadow 와 SAME env·단일소스 — 이원화 0). structure_buffer_atr 는
     # sizing_params 와 동일 env STOP_BUFFER_ATR(shadow LadderParams 와 동형). weights = TRANCHE_SPLIT.

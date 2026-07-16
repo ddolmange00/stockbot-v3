@@ -1005,6 +1005,7 @@ class ShadowBook:
         conviction: dict | None = None,
         structure_stop: float | None = None,
         setup_playbook: str | None = None,
+        eod_flatten: bool = False,
     ) -> bool:
         """would_trigger 한 후보를 반사실 진입. 진입(또는 resting-limit ARM) 성공 시 True.
 
@@ -1029,7 +1030,7 @@ class ShadowBook:
             return self.consider_arm_limit(
                 candidate, snapshot, limit_price=limit_price, now=now, atr=atr, support_floor=support_floor,
                 risk_multiplier=risk_multiplier, conviction=conviction, structure_stop=structure_stop,
-                setup_playbook=setup_playbook,
+                setup_playbook=setup_playbook, eod_flatten=eod_flatten,
             )
         sym = candidate.symbol
         if not would_trigger:
@@ -1067,6 +1068,7 @@ class ShadowBook:
             support_floor=None, fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,  # P2: graded conviction 배수(order_loop parity)
             structure_stop=structure_stop,    # S0D-D0: 전략 구조 스톱(order_loop parity)
+            eod_flatten=eod_flatten,          # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
         )
         if resolved is None:
             return False
@@ -1132,6 +1134,7 @@ class ShadowBook:
         fallback_stop: float | None,
         risk_multiplier: float = 1.0,
         structure_stop: float | None = None,
+        eod_flatten: bool = False,
     ) -> tuple[float, int, str] | None:
         """진입 (stop, qty, stop_basis) 산출. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``:
         atr_mult x ATR·구조/support_floor·notional cap) → cohort R 분모(per_share_risk=decision-stop)가
@@ -1149,6 +1152,7 @@ class ShadowBook:
                 support_floor=None if structure_stop is not None else support_floor,
                 risk_multiplier=risk_multiplier,
                 structure_stop=structure_stop,
+                eod_flatten=eod_flatten,  # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
             )
             if not sizing.sizable:
                 return None
@@ -1223,6 +1227,7 @@ class ShadowBook:
         conviction: dict | None = None,
         structure_stop: float | None = None,
         setup_playbook: str | None = None,
+        eod_flatten: bool = False,
     ) -> bool:
         """PULLBACK_LIMIT would_trigger → 앵커(``limit_price``)에 반사실 resting limit ARM(즉시 진입 아님). True=무장.
 
@@ -1274,6 +1279,7 @@ class ShadowBook:
             support_floor=support_floor, fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,  # P2: ARM 시점 등급 배수(체결 시 그대로 사용)
             structure_stop=structure_stop,    # S0D-D0: 전략 구조 스톱(order_loop parity)
+            eod_flatten=eod_flatten,          # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
         )
         if resolved is None:
             return False
