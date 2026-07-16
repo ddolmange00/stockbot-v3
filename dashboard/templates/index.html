@@ -70,6 +70,17 @@
     .badge.sec-lag { color:var(--red); border-color:var(--red); }
     .badge.sit { color:var(--purple); border-color:rgba(196,161,255,.35); background:rgba(196,161,255,.06); font-size:10px; }
     .badge.stale { color:var(--amber); border-color:rgba(224,180,76,.45); background:rgba(224,180,76,.10); font-size:10px; }
+    /* W6-S3: 시나리오 상태 의미 뱃지 — 트레이더 어휘 한글 라벨(감시→접근→발화 단계 색 진화) */
+    .badge.st-watch { color:var(--muted); border-color:var(--line); }
+    .badge.st-approach { color:var(--blue); border-color:rgba(108,182,255,.45); background:rgba(108,182,255,.08); }
+    .badge.st-retest { color:var(--purple); border-color:rgba(196,161,255,.45); background:rgba(196,161,255,.08); }
+    .badge.st-inband { color:var(--gold); border-color:rgba(224,180,76,.45); background:rgba(224,180,76,.10); }
+    .badge.st-trig { color:#000; background:var(--green); border-color:var(--green); font-weight:700; }
+    .badge.st-entered { color:#000; background:var(--blue); border-color:var(--blue); font-weight:700; }
+    .badge.st-term { color:var(--red); border-color:rgba(248,81,73,.40); background:rgba(248,81,73,.06); }
+    /* W6-S3: ApproachFacts 접근 성격 raw fact(관측 사실·판정 아님) */
+    .approach { font-size:10.5px; color:var(--muted); white-space:nowrap; }
+    .approach b { color:var(--txt); font-weight:600; }
     section h2 { font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted);
                  margin:0; padding:10px 14px; border-bottom:1px solid var(--line);
                  display:flex; align-items:center; gap:8px; justify-content:space-between; }
@@ -1205,6 +1216,65 @@
       const label = age != null ? `${num(age, 0)}m전` : "stale";
       return ` <span class="badge stale" title="관측가 오래됨(라이브 아님)">⚠${esc(label)}</span>`;
     }
+    // W6-S3: 시나리오 계획 R:R = (목표-진입)/(진입-손절). 좌표 부재/위험≤0/trail(목표 None) → null.
+    function scenarioRR(entry, stop, target) {
+      if (entry == null || stop == null || target == null) return null;
+      const risk = entry - stop, reward = target - entry;
+      if (!(risk > 0) || !Number.isFinite(reward)) return null;
+      return reward / risk;
+    }
+    // W6-S3: 시나리오 상태 → 트레이더 어휘 한글 뱃지(색은 감시→발화 단계 진화). ScenarioState SSOT =
+    // trade/entry/scenario_queue.py. 미상 state 는 raw 그대로(honest — 신규 상태 도입 시 오도 금지).
+    const SCEN_STATE_LABELS = {
+      WATCH:        ["관찰", "st-watch",    "감시 — 존에서 멀다"],
+      APPROACH:     ["접근", "st-approach", "존 대역 근접(진입 임박)"],
+      RETEST_ARMED: ["돌파 관측", "st-retest", "종가 돌파 관측 — 리테스트 대기(pre-position)"],
+      IN_BAND:      ["존 진입", "st-inband", "진입 밴드 안 대기"],
+      TRIGGERED:    ["발화", "st-trig",    "발화 확증 — 발주 후보(리스크 평가 대기)"],
+      ENTERED_LEG1: ["진입 1차", "st-entered", "1차 leg 체결"],
+      ENTERED_LEG2: ["진입 2차", "st-entered", "2차 leg 체결(평단)"],
+      MANAGED:      ["관리 인계", "st-term", "포지션 관리층 인계(terminal)"],
+      ABORTED:      ["무효", "st-term",  "무효화(terminal·쿨다운)"],
+      EXPIRED:      ["만료", "st-term",  "TTL 만료(terminal·쿨다운)"],
+    };
+    function scenStateBadge(state) {
+      if (!state) return "";
+      const m = SCEN_STATE_LABELS[state];
+      if (!m) return `<span class="badge">${esc(state)}</span>`;
+      return `<span class="badge ${m[1]}" title="${esc(state)} · ${esc(m[2])}">${esc(m[0])}</span>`;
+    }
+    // W6-S3: gap_reason 전종 한글 사유(candidate_schema.SCENARIO_GAP_REASONS SSOT). 좌표 미산출 사유를
+    // 트레이더 어휘로. 미상 코드는 raw 그대로(신규 사유 도입 시 침묵 금지).
+    const GAP_REASON_LABELS = {
+      no_setup_no_price: "셋업·현재가 없음",
+      no_support_zone:   "지지 존 부재",
+      no_entry_level:    "진입 레벨 부재",
+      degenerate_entry:  "진입가 무효(도달 불가)",
+      stale_breakout:    "돌파 지점 이미 이탈",
+      no_stop_level:     "구조 손절 부재",
+      trail_mode:        "신고가 트레일(목표 없음)",
+      rr_below_floor:    "RR 미달 결격",
+    };
+    function gapReasonLabel(reason) {
+      if (!reason) return "";
+      return GAP_REASON_LABELS[reason] || reason;
+    }
+    // W6-S3: 진입 밴드 셀 — best~worst 대역(EntryBand). best/worst 동일하면 점 구간(단일가).
+    function bandCell(best, worst) {
+      if (best == null && worst == null) return "—";
+      if (best == null) return num(worst, 0);
+      if (worst == null || best === worst) return num(best, 0);
+      return `${num(best,0)}<span class="muted">~</span>${num(worst,0)}`;
+    }
+    // W6-S3: ApproachFacts 접근 성격 raw fact 셀(RVOL·체결강도·최근접 레벨거리). 전부 None → "—".
+    function approachCell(af) {
+      af = af || {};
+      const parts = [];
+      if (af.rvol != null) parts.push(`RVOL <b>${num(af.rvol,1)}</b>`);
+      if (af.buy_strength_pct != null) parts.push(`체결 <b>${num(af.buy_strength_pct,0)}%</b>`);
+      if (af.nearest_level_dist_atr != null) parts.push(`레벨 <b>${num(af.nearest_level_dist_atr,1)}ATR</b>`);
+      return parts.length ? `<span class="approach">${parts.join(" · ")}</span>` : '<span class="muted">—</span>';
+    }
 
     // ④ 오늘의 관찰 후보 — surface 스냅샷 candidates(상위 요약) + scenarios(2단 라벨·좌표·gap_reason·owner 계약).
     function paintCandidates(surface) {
@@ -1229,6 +1299,7 @@
           scenario_template_id: r.scenario_template_id || it.scenario_template_id || null,
           situation: r.situation != null ? r.situation : it.situation,
           target_policy: r.target_policy != null ? r.target_policy : it.target_policy,
+          approach_facts: r.approach_facts || it.approach_facts || null,
         };
       });
       $("scCandidates").innerHTML = top.length ? table(top, [
@@ -1237,10 +1308,11 @@
         { key:"scan_strategy",label:"2단 라벨",cls:"tdwrap",render:(_v,row)=>tierLabels(row) },
         { key:"style",label:"스타일",render:(v,row)=>`${styleBadge(v||row.style) || "—"} ${situationBadge(row.situation, row.target_policy)}` },
         { key:"sector_rs_flag",label:"섹터",render:v=>sectorBadge(v) || '<span class="muted">—</span>' },
+        { key:"approach_facts",label:"접근",cls:"tdwrap",render:v=>approachCell(v) },
         { key:"context_score",label:"점수",num:true,render:v=>v==null?"—":`<b>${num(v,1)}</b>` },
       ], true) : sectionBlank(cand);
 
-      // 진입 前/後 시나리오 — template_id + 2단 라벨·좌표·gap_reason.
+      // 진입 前/後 시나리오 도면(W6-S3) — 상태 뱃지·진입 밴드(best~worst)·2차·손절·목표/trail·R:R·계획 리스크·gap 사유.
       const scenCols = [
         { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
         { key:"scenario_template_id",label:"Tmpl",render:(v,row)=>{
@@ -1248,19 +1320,38 @@
             return tid ? `<span class="badge tmpl">${esc(tid)}</span>` : '<span class="muted" title="재스캔 후 stamp">—</span>';
           } },
         { key:"scan_strategy",label:"2단 라벨",cls:"tdwrap",render:(_v,row)=>tierLabels(row) },
-        { key:"state",label:"상태",render:(v,row)=>`${esc(v||"")} ${styleBadge(row.style)} ${situationBadge(row.situation, row.target_policy)}` },
+        { key:"state",label:"상태",render:(v,row)=>`${scenStateBadge(v)} ${styleBadge(row.style)} ${situationBadge(row.situation, row.target_policy)}` },
         { key:"current_price",label:"현재가",num:true,render:(v,row)=>{
             if(v==null) return '<span class="muted" title="스캔 탈락/봇 off = 실시간가 없음">—</span>';
             const cls = (row.entry1!=null) ? (v>=row.entry1?"up":"down") : "";
             return `<span class="${cls}">${num(v,0)}</span>${staleBadge(row)}`;
           } },
-        { key:"entry1",label:"진입1/2",num:true,render:(v,row)=>v==null?"—":`${num(v,0)}${row.entry2!=null?` / <span class="muted">${num(row.entry2,0)}</span>`:""}` },
+        { key:"entry1_worst",label:"진입 밴드(1/2)",cls:"tdwrap num",render:(_v,row)=>{
+            const e1 = bandCell(row.entry1_best, row.entry1_worst);
+            if (e1 === "—") return "—";
+            const has2 = row.entry2_best != null || row.entry2_worst != null;
+            const e2 = has2 ? ` / <span class="muted">${bandCell(row.entry2_best, row.entry2_worst)}</span>` : "";
+            return `${e1}${e2}`;
+          } },
         { key:"stop",label:"손절",num:true,render:v=>v==null?"—":`<span class="down">${num(v,0)}</span>` },
-        { key:"target",label:"목표",num:true,render:v=>v==null?"—":`<span class="up">${num(v,0)}</span>` },
-        { key:"scenario_gap_reason",label:"gap 사유",cls:"tdwrap",render:v=>v?`<span class="muted">${esc(v)}</span>`:"—" },
+        { key:"target",label:"목표",num:true,render:(v,row)=>{
+            if (v != null) return `<span class="up">${num(v,0)}</span>`;
+            return row.scenario_gap_reason === "trail_mode"
+              ? '<span class="purple" title="위 저항 부재 — 신고가 트레일(고정 목표 없음)">트레일</span>' : "—";
+          } },
+        { key:"scenario_rr",label:"R:R",num:true,render:(_v,row)=>{
+            const rr = scenarioRR(row.entry1, row.stop, row.target);
+            return rr == null ? '<span class="muted">—</span>' : `<b>${num(rr,2)}</b>`;
+          } },
+        { key:"plan_risk_krw",label:"계획 리스크",cls:"tdwrap num",render:(v,row)=>{
+            const q = (row.plan_qty_leg1 != null)
+              ? `<span class="muted" style="font-size:10px"> ${fmt(row.plan_qty_leg1)}${row.plan_qty_leg2!=null?`+${fmt(row.plan_qty_leg2)}`:""}주</span>` : "";
+            return v == null ? (q || '<span class="muted">—</span>') : `${fmt(Math.round(v))}${q}`;
+          } },
+        { key:"scenario_gap_reason",label:"gap 사유",cls:"tdwrap",render:v=>v?`<span class="muted" title="${esc(v)}">${esc(gapReasonLabel(v))}</span>`:"—" },
       ];
       const watching = scen.watching || [], entered = scen.entered || [];
-      let html = '<div class="subhead">🎬 시나리오 — template · 스캔→진입 2단 · 좌표 · gap</div>';
+      let html = '<div class="subhead">🎬 시나리오 도면 — 상태 · 진입 밴드 · 손절/목표 · R:R · 계획 리스크 · gap</div>';
       if (scen.error) {
         html += sectionBlank(scen);
       } else if (!watching.length && !entered.length) {

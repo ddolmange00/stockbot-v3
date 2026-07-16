@@ -551,6 +551,7 @@ def build_candidates_section(
                     "scenario_template_id": tmpl_id,
                     "situation": situation,
                     "target_policy": target_policy,
+                    "approach_facts": _approach_facts_view(c),
                 }
             )
         items.append(
@@ -569,6 +570,7 @@ def build_candidates_section(
                 "scenario_template_id": tmpl_id,
                 "situation": situation,
                 "target_policy": target_policy,
+                "approach_facts": _approach_facts_view(c),
             }
         )
     dq = doc.get("data_quality") if isinstance(doc.get("data_quality"), dict) else {}
@@ -746,6 +748,20 @@ def _read_marks(state_dir: Path, now: datetime) -> dict[str, dict[str, Any]]:
 def _mark_price(mark: dict[str, Any] | None) -> float | None:
     """마크 레코드 → 라이브가(부재/None=blank). marks 소비부의 단일 접근점(구 float 맵과 대체)."""
     return mark.get("price") if isinstance(mark, dict) else None
+
+
+def _approach_facts_view(c: dict[str, Any]) -> dict[str, Any]:
+    """후보의 접근 성격 raw facts(ApproachFacts) 화이트리스트 투영 — rvol·분봉 체결강도·최근접 구조레벨
+    거리(ATR). 소스 = candidate.v1 의 ``approach_facts`` dict(ApproachFacts.to_dict 는 non-None 키만
+    실으므로 빠진 키 = 정상 대기). 각 값은 _finite 로 sanitize → 부재/무효는 None honest-blank(날조 0).
+    trade-inert(사실 스탬프이지 랭킹/사이징/진입 가중 무영향 — 원칙 G)."""
+    raw = c.get("approach_facts")
+    af = raw if isinstance(raw, dict) else {}
+    return {
+        "rvol": _finite(af.get("rvol")),
+        "buy_strength_pct": _finite(af.get("buy_strength_pct")),
+        "nearest_level_dist_atr": _finite(af.get("nearest_level_dist_atr")),
+    }
 
 
 def _read_scenarios(state_dir: Path, marks: dict[str, dict[str, Any]]) -> dict[str, Any]:

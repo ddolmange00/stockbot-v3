@@ -313,7 +313,7 @@ def test_build_candidates_section_projects_whitelist_only():
     sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json", now=_NOW)
     assert sec["count"] == 1
     (row,) = sec["top"]
-    # D3: top 화이트리스트 = 점수 + 2단 라벨 + template + 섹터 플래그 (opaque 제외)
+    # D3: top 화이트리스트 = 점수 + 2단 라벨 + template + 섹터 플래그 (+ W6-S3 approach_facts) (opaque 제외)
     assert row == {
         "rank": 1,
         "symbol": "005930",
@@ -325,6 +325,12 @@ def test_build_candidates_section_projects_whitelist_only():
         "scenario_template_id": "T01",
         "situation": None,       # allowed_playbooks 부재 → primary None → situation 미상(honest)
         "target_policy": None,
+        # W6-S3: approach_facts 부재 → 3필드 전부 honest-None(ApproachFacts 미스탬프 후보)
+        "approach_facts": {
+            "rvol": None,
+            "buy_strength_pct": None,
+            "nearest_level_dist_atr": None,
+        },
     }
     assert "opaque_extra" not in json.dumps(sec)           # non-whitelisted field dropped
     (item,) = sec["items"]
@@ -349,6 +355,25 @@ def test_build_candidates_section_situation_from_primary_playbook():
     expected = spec.situation if spec is not None else None
     assert sec["top"][0]["situation"] == expected
     assert sec["items"][0]["situation"] == expected
+
+
+def test_build_candidates_section_projects_approach_facts():
+    # W6-S3: candidate.v1 approach_facts(rvol·buy_strength_pct·nearest_level_dist_atr) 화이트리스트 투영.
+    # 존재값은 sanitize 후 그대로, 비유한/부재는 honest-None(날조 0). trade-inert 사실 스탬프.
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [{
+            "rank": 1, "symbol": "005930", "context_score": 82.0,
+            "approach_facts": {
+                "rvol": 3.2, "buy_strength_pct": 61.0,
+                "nearest_level_dist_atr": float("inf"),  # 비유한 → None sanitize
+            },
+        }],
+    }
+    sec = surface_export.build_candidates_section(doc, "KR_INTRADAY_20260615.json", now=_NOW)
+    for row in (sec["top"][0], sec["items"][0]):
+        af = row["approach_facts"]
+        assert af == {"rvol": 3.2, "buy_strength_pct": 61.0, "nearest_level_dist_atr": None}
 
 
 # ── 통합 조립: 모든 소스 present ─────────────────────────────────────────────────────

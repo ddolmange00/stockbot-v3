@@ -20,8 +20,9 @@ updated: 2026-07-17
 |---|---|---|
 | W6-S1 | 포지션 R/MFE/MAE/high_water 배선(shadow_book 직독·**shadow_perf와 R 산출 SSOT 단일화**=risk_metrics.unrealized_r_multiple) + marks asof/age(stale 정직 표시). ⚠️MAE=honest-None(low_water_price 미직렬화·shadow_lifecycle 무접촉) | [x] |
 | W6-S2 | situation·target_policy 재파생 주입(positions=strategy_id·scenarios=playbook·candidates=primary playbook 재파생 — 전부 strategy_spec 레지스트리 SSOT·신규 저장 0) | [x] |
-| W6-S3 | ApproachFacts 화이트리스트 + 시나리오 도면 완성(band/zone/R:R/plan_risk/state 의미 뱃지) | [ ] |
+| W6-S3 | ApproachFacts 화이트리스트 + 시나리오 도면 완성(band/zone/R:R/plan_risk/state 의미 뱃지) | [x] approach_facts(rvol·체결·레벨ATR) top/items 투영·후보 "접근" 열 · 시나리오 진입밴드(best~worst)·2차·손절·목표/trail·R:R·계획리스크(+qty)·state 한글 뱃지(관찰→접근→돌파관측→존진입→발화)·gap 사유 전종 한글 매핑. row-additive(offline 미러 parity 무변). `-k surface/dashboard` 156 PASS·전체 11262·ruff 0·JS 3블록 OK |
 | W6-S4 | intake_summary durable화 → 전환 퍼널+skip/강등 사유 패널(+entry2_by_source) | [ ] W2-S4·W5-I2 후 |
 | W6-S5 | situation cohort EOD 리더(측정 탭) + plan-stop vs resolved-stop 대조(R2) | [ ] |
 
 위험 lock: offline 미러(_offline_snapshot·_SECTION_KEYS) 동시 갱신 의무(§6 일괄)·R 산출 단일 소스·전 슬라이스 GET-only.
+- W6-S1b [ ]: low_water_price를 shadow_lifecycle._serialize_position에 additive 영속 → surface MAE 실소싱(프론트 컬럼 대기 중). W1 묶음 착지 후 소형.
