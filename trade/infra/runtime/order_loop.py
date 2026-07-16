@@ -93,15 +93,20 @@ from trade.entry.conviction import (
     load_conviction_params,
 )
 from trade.entry.entry_decider import EntryDecider, TriggerIntent
-from trade.entry.scenario_queue import LEG1
+from trade.entry.scenario_queue import LEG1, ScenarioState
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
+    breakout_strength_ok,
     candidate_is_breakout,
     evaluate_entry_confirm,
 )
 from trade.entry.watch.invalidation import evaluate_candidate_invalidation
 from trade.entry.watch.models import Archetype
-from trade.entry.watch.watcher import WatcherParams, demote_immediate_for_conviction
+from trade.entry.watch.watcher import (
+    WatcherParams,
+    demote_immediate_for_conviction,
+    demote_immediate_for_retest,
+)
 from trade.execute.broker_order_client import BrokerOrderClient
 from trade.execute.entry_gate import (
     GateAction,
@@ -3130,6 +3135,7 @@ def _evaluate_and_submit_entry(
     record_side_effects: bool = True,
     open_setup_keys: frozenset[str] = frozenset(),
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
+    scenario_state_fn: Callable[[str, str | None], ScenarioState | None] | None = None,
 ) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
     """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
 
@@ -3243,6 +3249,42 @@ def _evaluate_and_submit_entry(
                 "demoted_to": watch.intent.value, "queue_limit": watch.limit_price,
             },
         )
+    # W1-C1(flow_V2/entry/plan.md §W1-C1): C1c 리테스트 래치 상태를 emission 강등 게이트로 승격
+    # (observe _dry_run_entry parity — 같은 순수 helper·같은 순서). conviction 강등 후(IMMEDIATE 잔존분만
+    # 대상): SWINGxBREAKOUT ∧ breakout-family(SA-1) 이 큐에 매핑됐고 리테스트 확증(TRIGGERED) 전이며 강한
+    # 돌파(breakout_strength_ok)도 아니면 IMMEDIATE→QUEUE 강등 → 아래 breakout_retest_queue 가 리테스트
+    # 사다리(당일 resting-limit)로 라우팅해 **사다리 성립 시 조건부 보존**(geometry 불가·비정렬 클래스
+    # [EVENT_DRIVEN 등]는 candidate_is_breakout 정렬로 강등 제외 — 보상 없는 발화 순손실 차단). ``_primary_
+    # route`` 는 시나리오 side_map (symbol, primary_playbook) 키와 일치해야 하며(state_for 조회), 아래 사다리
+    # 라우팅도 재사용(중복 select 제거·단일 소스). scenario_state_fn None(미배선·기존 테스트) = 무접촉
+    # (byte-identical). strength 임계 = entry_confirm_params(observe 단일 소스). trigger/triggering/
+    # breakout_retest_queue 전부 강등 **후** 값을 소비한다.
+    _primary_route = (
+        primary_override if primary_override is not None
+        else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+    )
+    _scn_state = (
+        scenario_state_fn(symbol, _primary_route) if scenario_state_fn is not None else None
+    )
+    _strength_ok = breakout_strength_ok(
+        raw_rvol_opt, snapshot,
+        rvol_strong=rt.observe.entry_confirm_params.retest_bypass_rvol,
+        turnover_strong=rt.observe.entry_confirm_params.retest_bypass_turnover_krw,
+    )
+    _pre_retest_watch = watch
+    watch = demote_immediate_for_retest(
+        watch, _scn_state, _strength_ok, style=candidate.style,
+        is_breakout_family=candidate_is_breakout(candidate),  # SA-1: 사다리 라우팅 집합과 정렬
+    )
+    if watch is not _pre_retest_watch:
+        _intent_demoted_by = "retest_pending"  # C1c 리테스트 대기 강등 provenance(측정 무결)
+        log.info(
+            "c1c_retest_intent_demote",
+            extra={
+                "symbol": symbol, "scenario_state": _scn_state.value if _scn_state else None,
+                "demoted_to": watch.intent.value, "queue_limit": watch.limit_price,
+            },
+        )
     trigger = watch.intent
     # P2-2 adaptive cadence: derive the poll proximity[0,1] + tier from the SAME watcher verdict the
     # entry decision uses (so the recorded tier can never diverge from the levels the watcher fired on),
@@ -3346,11 +3388,8 @@ def _evaluate_and_submit_entry(
     # shadow docstring ② 동형)이라 no_submit 로 조기 반환. sizing 도 사다리 leg1 qty 로(단일 사이징 대체).
     if not skip_submit and not inval.invalidated:
         # 공존 B: primary_override 지정 시 그 setup 의 playbook 으로 사다리 라우팅(2차 setup 이 눌림/리테스트면
-        # 자기 setup 사다리). None = sleeve-aware primary(byte-identical).
-        _primary_route = (
-            primary_override if primary_override is not None
-            else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
-        )
+        # 자기 setup 사다리). None = sleeve-aware primary(byte-identical). ``_primary_route`` 는 위 W1-C1
+        # 강등에서 이미 산출(단일 소스·중복 select 제거).
         _is_pullback_ladder = (
             would_trigger and _primary_route is not None and _primary_route in _LADDER_PLAYBOOKS
         )
@@ -4782,6 +4821,7 @@ def _tick_entry(
     dynamic_placement_enabled: bool = True,
     ordered_symbols: set[str] | None = None,
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
+    scenario_state_fn: Callable[[str, str | None], ScenarioState | None] | None = None,
 ) -> EntryPhaseResult:
     """ENTRY phase (order_tick G/H) — verbatim 추출(flow/08 분해 step1·byte-identity).
 
@@ -4969,6 +5009,7 @@ def _tick_entry(
                 record_side_effects=_record_se,  # primary 패스만 VI/scheduler 기록
                 open_setup_keys=frozenset(committed_setup_keys),  # (symbol, strategy) dedup 축
                 fire_gate=fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
+                scenario_state_fn=scenario_state_fn,  # W1-C1: 리테스트 emission 강등 리더(None=미배선)
             )
             # entry_evals 는 심볼 키(관측 축 불변) — primary(첫 setup)의 eval_row 만 기록(대시보드 하위호환).
             if _record_se:
@@ -5859,6 +5900,11 @@ def order_tick(
         (lambda sym, pb, leg: entry_ledger.fire_entry(sym, pb, leg, now=effective_now))
         if entry_ledger is not None else None
     )
+    # W1-C1: C1c 리테스트 래치 상태 리더(디스크-fresh — 위 advance_all/advance_retest 반영). None ledger →
+    # None fn → demote 무접촉(byte-identical). 읽기 전용·발주 미게이트(강등만).
+    _scenario_state_fn: Callable[[str, str | None], ScenarioState | None] | None = (
+        entry_ledger.state_for if entry_ledger is not None else None
+    )
     entry_phase = _tick_entry(
         runtime, rt,
         candidate_symbols=candidate_symbols, candidates=candidates,
@@ -5878,6 +5924,7 @@ def order_tick(
         dynamic_placement_enabled=dynamic_placement_enabled,
         ordered_symbols=ordered_symbols,  # F-2: 크로스-페이즈 직렬화(앞 페이즈 제출분 확인+자기 기록)
         fire_gate=_fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
+        scenario_state_fn=_scenario_state_fn,  # W1-C1: 리테스트 emission 강등 리더(None=미배선)
     )
     gate_decisions = entry_phase.gate_decisions
     entry_evals = entry_phase.entry_evals

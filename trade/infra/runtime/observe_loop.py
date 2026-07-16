@@ -66,6 +66,7 @@ from trade.entry.scenario_queue import (
     LEG1,
     ScenarioQueueStore,
     ScenarioRecord,
+    ScenarioState,
     ScenarioStateError,
     ScenarioStoreError,
 )
@@ -73,12 +74,18 @@ from trade.entry.watch.engine_lens import lens_labels
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
     ViResumeTracker,
+    breakout_strength_ok,
     candidate_is_breakout,
     evaluate_entry_confirm,
 )
 from trade.entry.watch.invalidation import evaluate_candidate_invalidation
 from trade.entry.watch.models import Archetype
-from trade.entry.watch.watcher import Watcher, WatcherParams, demote_immediate_for_conviction
+from trade.entry.watch.watcher import (
+    Watcher,
+    WatcherParams,
+    demote_immediate_for_conviction,
+    demote_immediate_for_retest,
+)
 from trade.execute.entry_gate import (
     GateAction,
     GateDecision,
@@ -625,6 +632,11 @@ def load_entry_confirm_params(settings: Settings) -> EntryConfirmParams:
         vi_resume_hold_sec=settings.get_float(
             "ENTRY_CONFIRM_VI_RESUME_HOLD_SEC", d.vi_resume_hold_sec
         ),
+        # W1-C1: 리테스트 강등 bypass 강도 임계(prior-first — shadow forward 조정).
+        retest_bypass_rvol=settings.get_float("RETEST_BYPASS_RVOL", d.retest_bypass_rvol),
+        retest_bypass_turnover_krw=settings.get_float(
+            "RETEST_BYPASS_TURNOVER_KRW", d.retest_bypass_turnover_krw
+        ),
     )
 
 
@@ -866,6 +878,56 @@ def observe_once(
         _kosdaq_regime.state.value
         if (_kosdaq_regime is not None and _kosdaq_regime.state is not None) else None
     )
+    # W1-C1 파리티(#5 불변식): 시나리오 큐 advance 를 진입 dry-run **앞**에서 돌린다(order_loop 과 동일 순서
+    # = advance→평가). 확증 틱에 advance_retest 가 WATCH→RETEST_ARMED→TRIGGERED 를 먼저 전진시켜야 아래
+    # state_for 리더가 order_loop 과 같은 상태를 읽는다. 구판(평가→advance)에선 observe 가 RETEST_ARMED 를
+    # 읽어 QUEUE 강등하는데 order 는 advance 후 TRIGGERED 를 읽어 IMMEDIATE 유지 → 같은 틱 shadow≠live 판정
+    # 이 갈렸다(충실도 파괴). 큐는 기록·정리 층(발주 결정 무관·신규 API 콜 0 = 이 패스 스냅샷 재사용).
+    # entry_ledger None(테스트/one-shot) = 무접촉. ``_now_s`` 는 advance·shadow fire_gate·handoff 가 공유하는
+    # 단일 타임스탬프(order_loop ``effective_now`` 동형).
+    _now_s = now or utc_now()
+    # W1-C1: C1c 리테스트 래치 상태 리더(order_loop parity) — entry_ledger 미배선이면 None(무접촉).
+    _scn_state_fn = entry_ledger.state_for if entry_ledger is not None else None
+    if entry_ledger is not None:
+
+        def _queue_mark(sym: str) -> float | None:
+            snap = snapshots.get(sym)
+            return snap.price if snap is not None and snap.has_finite_price() else None
+
+        def _wait_ctx(sym: str):
+            from trade.entry.wait_features import WaitTickContext
+
+            snap = snapshots.get(sym)
+            mark = snap.price if snap is not None and snap.has_finite_price() else None
+            vol = snap.volume if snap is not None else None
+            rvol = atr = None
+            try:
+                rvol = obs.indicators.get_rvol(sym, vol)
+            except Exception:
+                rvol = None
+            try:
+                atr = obs.indicators.get_atr(sym)
+            except Exception:
+                atr = None
+            if snap is None:
+                return WaitTickContext(mark=mark, rvol=rvol, atr=atr)
+            return WaitTickContext(
+                mark=mark, rvol=rvol, atr=atr,
+                bid=snap.bid, ask=snap.ask, vwap=snap.vwap,
+                day_high=snap.day_high, day_low=snap.day_low,
+            )
+
+        entry_ledger.advance(
+            _queue_mark,
+            now=_now_s,
+            band_advance_enabled=band_advance_enabled,
+            band_wait_enabled=band_wait_enabled,
+            # wait_ctx 는 wait 피처뿐 아니라 preentry day 구조·C1c retest(day_low) 도 소비.
+            wait_ctx_fn=_wait_ctx,
+            retest_latch_enabled=retest_latch_enabled,
+            retest_buffer_pct=retest_buffer_pct,
+            retest_tol_pct=retest_tol_pct,
+        )
     for candidate in candidates:
         sym = candidate.symbol
         if sym not in snapshots:
@@ -886,6 +948,7 @@ def observe_once(
             kosdaq_regime_state=kosdaq_state,  # 안 B: board=KOSDAQ 후보 라우팅용(pass-level 1회 산출)
             kospi_realized_vol_pct=_kos_vol,
             now=now or utc_now(),  # S0D X-A: VI 재개-hold 타이밍(wall-clock)
+            scenario_state_fn=_scn_state_fn,  # W1-C1: 리테스트 emission 강등 리더
         )
         # ③-b: 이 후보의 **2차 setup**(primary 외 eligible)들을 primary_override 로 재평가 → 공존 진입 축.
         # side-effect(VI observe·scheduler.record) 재기록 안 함(record_side_effects=False·이중 기록 방지).
@@ -904,6 +967,7 @@ def observe_once(
                         kospi_realized_vol_pct=_kos_vol,
                         now=now or utc_now(),
                         primary_override=pb, record_side_effects=False,
+                        scenario_state_fn=_scn_state_fn,  # W1-C1: 2차 setup 도 same 리더(미매핑→None)
                     ),
                 )
                 for pb in _secondary
@@ -937,12 +1001,12 @@ def observe_once(
     # observed prices). Fail-soft — a shadow error must never degrade the read-only observation (which
     # is the actual product of this loop). ZERO orders. Additive: report above is already final.
     if shadow_book is not None:
-        _now_s = now or utc_now()
         # S5-4 entry ledger (shadow, live order_tick 과 대칭·발주 결정 무관 — 큐는 기록·정리 층):
-        #  · advance: 이번 패스 스냅샷 재사용(신규 API 콜 0)으로 WATCH/APPROACH TTL evict + 쿨다운·라벨링.
+        #  · advance: 진입 dry-run **앞**에서 이미 실행(W1-C1 파리티 — 위 참조·이 패스 스냅샷 재사용).
         #  · fire_gate: 반사실 진입 前 큐 fire 마커 커밋(fire-after-save)·재발주 차단(_run_shadow_step 로 전달).
         #  · handoff: 이번 패스 새로 성립한 반사실 포지션의 시나리오를 MANAGED 로 인계(evict).
-        # entry_ledger None(테스트/one-shot) = 완전 무접촉(반사실 진입 byte-identical).
+        # entry_ledger None(테스트/one-shot) = 완전 무접촉(반사실 진입 byte-identical). ``_now_s`` = advance 와
+        # 공유하는 단일 타임스탬프(위에서 산출).
         _fire_gate: Callable[[str, str | None, str], bool] | None = None
         _pre_shadow_syms: frozenset[str] = frozenset()
         if entry_ledger is not None:
@@ -950,44 +1014,6 @@ def observe_once(
             def _fire_gate(sym: str, pb: str | None, leg: str) -> bool:
                 return entry_ledger.fire_entry(sym, pb, leg, now=_now_s)
 
-            def _queue_mark(sym: str) -> float | None:
-                snap = snapshots.get(sym)
-                return snap.price if snap is not None and snap.has_finite_price() else None
-
-            def _wait_ctx(sym: str):
-                from trade.entry.wait_features import WaitTickContext
-
-                snap = snapshots.get(sym)
-                mark = snap.price if snap is not None and snap.has_finite_price() else None
-                vol = snap.volume if snap is not None else None
-                rvol = atr = None
-                try:
-                    rvol = obs.indicators.get_rvol(sym, vol)
-                except Exception:
-                    rvol = None
-                try:
-                    atr = obs.indicators.get_atr(sym)
-                except Exception:
-                    atr = None
-                if snap is None:
-                    return WaitTickContext(mark=mark, rvol=rvol, atr=atr)
-                return WaitTickContext(
-                    mark=mark, rvol=rvol, atr=atr,
-                    bid=snap.bid, ask=snap.ask, vwap=snap.vwap,
-                    day_high=snap.day_high, day_low=snap.day_low,
-                )
-
-            entry_ledger.advance(
-                _queue_mark,
-                now=_now_s,
-                band_advance_enabled=band_advance_enabled,
-                band_wait_enabled=band_wait_enabled,
-                # wait_ctx 는 wait 피처뿐 아니라 preentry day 구조·C1c retest(day_low) 도 소비.
-                wait_ctx_fn=_wait_ctx,
-                retest_latch_enabled=retest_latch_enabled,
-                retest_buffer_pct=retest_buffer_pct,
-                retest_tol_pct=retest_tol_pct,
-            )
             _pre_shadow_syms = frozenset(
                 sp.position.symbol for sp in shadow_book.positions.values()
             )
@@ -1358,6 +1384,7 @@ def _dry_run_entry(
     now: datetime | None = None,
     primary_override: str | None = None,
     record_side_effects: bool = True,
+    scenario_state_fn: Callable[[str, str | None], ScenarioState | None] | None = None,
 ) -> EntryEvalRow:
     """Evaluate the activation + watcher precursors for one candidate on a live snapshot.
 
@@ -1443,13 +1470,39 @@ def _dry_run_entry(
     _pre_gate_watch = watch
     watch = demote_immediate_for_conviction(watch, conviction.grade)
     _intent_demoted_by = "conviction" if watch is not _pre_gate_watch else None
-    triggering = watch.intent in _TRIGGERING_INTENTS
-    # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
-    # ③-b: primary_override 지정 시 그 setup 의 전략으로 stop_source 해석(2차 setup 은 자기 전략 stop).
+    # C1c(리테스트 좌표·stop_source)·W1-C1(emission 강등)이 공유하는 primary playbook 키. 시나리오 큐
+    # side_map 이 (symbol, primary_playbook) 로 키잉되므로 state_for 조회 키와 일치해야 한다(hoist =
+    # 아래 _structure_stop 재사용·중복 select 제거). ③-b: primary_override 지정 시 그 setup 축.
     _primary_pb = (
         primary_override if primary_override is not None
         else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
     )
+    # W1-C1(flow_V2/entry/plan.md §W1-C1): C1c 리테스트 래치 상태를 emission 강등 게이트로 승격
+    # (order_loop parity — 같은 순수 helper·같은 순서). conviction 강등 후(IMMEDIATE 잔존분만 대상):
+    # SWINGxBREAKOUT ∧ breakout-family(SA-1) 후보가 큐에 매핑됐고 리테스트 확증(TRIGGERED) 전이며 강한
+    # 돌파(breakout_strength_ok)도 아니면 IMMEDIATE→QUEUE 강등 → 아래 _breakout_retest_queue 가 리테스트
+    # 사다리로 라우팅해 **사다리 성립 시 조건부 보존**(geometry 불가·비정렬 클래스[EVENT_DRIVEN 등]는
+    # candidate_is_breakout 정렬로 강등 제외 — 보상 없는 발화 순손실 차단). scenario_state_fn None(미배선)
+    # = 무접촉(byte-identical). strength 임계 = entry_confirm_params(order_loop 과 단일 소스). triggering 은
+    # 강등 **후** 산출(QUEUE ∉ triggering).
+    _scn_state = (
+        scenario_state_fn(candidate.symbol, _primary_pb) if scenario_state_fn is not None else None
+    )
+    _strength_ok = breakout_strength_ok(
+        raw_rvol_opt, snapshot,
+        rvol_strong=obs.entry_confirm_params.retest_bypass_rvol,
+        turnover_strong=obs.entry_confirm_params.retest_bypass_turnover_krw,
+    )
+    _pre_retest_watch = watch
+    watch = demote_immediate_for_retest(
+        watch, _scn_state, _strength_ok, style=candidate.style,
+        is_breakout_family=candidate_is_breakout(candidate),  # SA-1: 사다리 라우팅 집합과 정렬
+    )
+    if watch is not _pre_retest_watch:
+        _intent_demoted_by = "retest_pending"  # C1c 리테스트 대기 강등 provenance(측정 무결)
+    triggering = watch.intent in _TRIGGERING_INTENTS
+    # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
+    # ③-b: primary_override 지정 시 그 setup 의 전략으로 stop_source 해석(2차 setup 은 자기 전략 stop).
     _structure_stop = resolve_stop_source_level(
         resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
     )
@@ -2021,6 +2074,12 @@ class ScenarioQueueReloader:
         self._side_map: dict[tuple[str, str], str] = {}
         # EB-7: WaitBetter 세션 상태(rvol_peak·band_entered_at). 재시작 리셋 = 정직 fail-open.
         self._wait_feature_state: dict[str, object] = {}
+        # W1-C1 SA-2: state_for 틱-스코프 memoize — (symbol, playbook)→state 전체 스냅샷을 틱당 1회
+        # store.state_map() read 로 상환한다(후보·setup 마다 전체 큐 JSON 재read+parse 제거). freshness
+        # 계약(advance 후 스냅샷) 유지 = 큐를 **쓰는** 모든 리더 메서드(advance/fire_entry/handoff_managed/
+        # void_orphan_entry)가 이 캐시를 무효화(None)한다 → 다음 state_for 가 최신 store 를 1회 재로드.
+        # None = 미로드(첫 state_for 가 lazy 로드). read 오류 시 state_for 가 fail-open(None) 유지.
+        self._state_map_cache: dict[tuple[str, str], ScenarioState] | None = None
 
     def _current_signature(self) -> tuple[int, int] | None:
         try:
@@ -2093,6 +2152,35 @@ class ScenarioQueueReloader:
             return None
         return self._side_map.get((symbol, playbook))
 
+    def state_for(self, symbol: str, playbook: str | None) -> ScenarioState | None:
+        """W1-C1: C1c 리테스트 래치 상태 리더 — ``(symbol, primary_playbook)`` 활성 레코드의 현재 상태.
+
+        ``demote_immediate_for_retest`` 가 소비 — RETEST 확증(TRIGGERED) 전 IMMEDIATE chase 를 QUEUE 로
+        강등한다(발주 미게이트·부수효과 0). SA-2: **틱-스코프 memoize** — 틱당 1회 ``store.state_map()``
+        (한 번의 디스크 read+parse)로 전체 (symbol, playbook)→state 스냅샷을 캐시하고 이후 조회는 캐시에서
+        답한다(후보·setup 반복 read 제거). freshness 는 store 를 쓰는 리더 메서드가 캐시를 무효화해 보존 =
+        같은 틱에 먼저 돈 ``advance``(advance_retest WATCH→RETEST_ARMED→TRIGGERED 전진)·handoff·fire 가 캐시를
+        비워, 첫 state_for 가 **post-advance** 스냅샷을 재로드한다. playbook None / 미매핑 / read 오류 →
+        None(permissive 폴백 = 현행 IMMEDIATE 보존). read 오류를 fail-CLOSED 하지 않는 이유 = 이 게이트는
+        발주가 아니라 emission **강도** 강등이고, 전면 corrupt 면 ``current()`` 가 이미 진입을 PAUSE([]) 함."""
+        if playbook is None:
+            return None
+        try:
+            if self._state_map_cache is None:
+                self._state_map_cache = self._store.state_map()
+            return self._state_map_cache.get((symbol, playbook))
+        except (ScenarioStoreError, OSError):
+            log.debug(
+                "scenario_state_for_failed",
+                extra={"symbol": symbol, "playbook": playbook}, exc_info=True,
+            )
+            return None
+
+    def _invalidate_state_cache(self) -> None:
+        """SA-2: 큐 write 후 틱-스코프 ``state_for`` 캐시 무효화 — 다음 조회가 최신 store 를 1회 재로드해
+        freshness(advance/handoff/fire 후 스냅샷) 계약을 보존한다(write 하는 모든 리더 메서드가 호출)."""
+        self._state_map_cache = None
+
     def fire_entry(
         self, symbol: str, playbook: str | None, leg: str, *, now: datetime
     ) -> bool:
@@ -2112,6 +2200,7 @@ class ScenarioQueueReloader:
         try:
             self._store.mark_triggered(sid, at=now.isoformat())
             _, newly = self._store.record_fire(sid, leg, now=now)
+            self._invalidate_state_cache()  # SA-2: fire 로 상태 전이 → 캐시 무효화(freshness)
         except (ScenarioStateError, ScenarioStoreError, KeyError, OSError) as exc:
             log.error(
                 "scenario_fire_gate_error",
@@ -2139,6 +2228,7 @@ class ScenarioQueueReloader:
             return False  # 매핑 없음(큐 무관 진입 / 이미 handoff)
         try:
             self._store.handoff_to_manage(sid, now=now)
+            self._invalidate_state_cache()  # SA-2: evict 로 상태 변경 → 캐시 무효화(freshness)
         except (ScenarioStateError, ScenarioStoreError, KeyError, OSError) as exc:
             log.warning(
                 "scenario_handoff_error",
@@ -2169,6 +2259,7 @@ class ScenarioQueueReloader:
             return False
         try:
             self._store.void_orphan_entry(sid, now=now, reason=reason)
+            self._invalidate_state_cache()  # SA-2: ABORTED 정리로 상태 변경 → 캐시 무효화(freshness)
         except (ScenarioStateError, ScenarioStoreError, KeyError, OSError) as exc:
             log.warning(
                 "scenario_void_orphan_error",
@@ -2238,6 +2329,10 @@ class ScenarioQueueReloader:
           끄려면 env ``RETEST_LATCH_ENABLED=false`` 만(opt-out). swing 돌파만.
         corrupt/IO = fail-soft(로그·스킵).
         """
+        # SA-2: 틱 freshness 앵커 — advance 가 상태를 전진시키므로 이전 틱의 state_for 캐시를 무효화한다
+        # (진입 dry-run 이 소비하는 첫 state_for 가 이 advance **후** 스냅샷을 재로드). 큐 write 전 무효화라
+        # 예외(fail-soft skip)로 부분 write 돼도 다음 조회가 최신 store 를 읽는다.
+        self._invalidate_state_cache()
         try:
             self._store.advance_all(mark_fn, now=now)
             # P-RS-3 pre-entry: 당일 구조(day/vwap)로 WATCH 좌표 재작성/ABORT(발주 0).

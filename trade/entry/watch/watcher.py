@@ -24,6 +24,7 @@ import math
 from dataclasses import dataclass, replace
 from datetime import datetime
 from datetime import time as dtime
+from typing import TYPE_CHECKING
 
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.watch.entry_confirm import candidate_is_breakout
@@ -39,6 +40,10 @@ from trade.strategy.entry_gate import resolve_entry_gate
 from trade.strategy.labels import ENTRY_STRATEGY_LABELS, EntryStrategyLabel
 from trade.strategy.scenario_template import chase_cap_pct_for, resolve_scenario_template
 from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
+
+if TYPE_CHECKING:  # ScenarioState 런타임 참조는 함수-로컬 lazy import(순환 차단 — scenario_queue →
+    # watch.models → watch.__init__ → watcher 역참조가 module-top 임포트에서 partial-init 로 깨짐).
+    from trade.entry.scenario_queue import ScenarioState
 
 _RECLAIM = Archetype.RECLAIM
 _PULLBACK = Archetype.PULLBACK
@@ -115,6 +120,63 @@ def demote_immediate_for_conviction(watch: WatchResult, grade: str) -> WatchResu
         return replace(watch, intent=TriggerIntent.WATCH, limit_price=None)
     # chase-demote 와 동일 형상: QUEUE limit = trigger 레벨 raw(호가 정렬은 이후 PULLBACK_LIMIT
     # 발화 틱 또는 사다리 leg 배치가 수행 — watcher QUEUE 방출과 동일 계약).
+    return replace(watch, intent=TriggerIntent.QUEUE, limit_price=float(ref))
+
+
+def demote_immediate_for_retest(
+    watch: WatchResult,
+    scenario_state: ScenarioState | None,
+    strength_ok: bool,
+    *,
+    style: str | None,
+    is_breakout_family: bool = True,
+) -> WatchResult:
+    """W1-C1 (flow_V2/entry/plan.md §W1-C1): C1c 리테스트 래치 상태를 emission 강등 게이트로 승격.
+
+    **강등-only**(격상 금지·새 진입 경로 0 — demote_immediate_for_conviction 동형). SWINGxBREAKOUT
+    후보가 시나리오 큐에 매핑됐고(``scenario_state is not None``) 아직 리테스트 확증 전
+    (``!= TRIGGERED``)이며 강한 돌파도 아니면(``not strength_ok``), IMMEDIATE(시장가 추격)를
+    QUEUE(limit=trigger_ref)로 강등한다 → 하류 breakout_retest_queue 가 리테스트 사다리(당일
+    resting-limit)로 라우팅해 **발화를 조건부 보존**한다(설계 C·B안 기각). 조건부인 이유(SA-1):
+    사다리 라우팅(``breakout_retest_queue``)은 ``candidate_is_breakout`` (스캔 breakout-family·X-A
+    SSOT)일 때만 성립한다 — 그래서 이 게이트도 ``is_breakout_family`` 로 정렬한다. 비정렬 클래스
+    (예: EVENT_DRIVEN·EVENT_CONTINUATION — watcher archetype 은 BREAKOUT 이나 candidate_types 는
+    breakout-family 밖)는 강등해도 보상 사다리가 없어 발화가 순손실 → **강등 제외(IMMEDIATE 유지)**.
+    유지(무변경) 조건:
+
+      - ``not is_breakout_family``       = 스캔 breakout-family 아님 → 사다리 불성립 → 강등 제외(SA-1).
+      - ``scenario_state is TRIGGERED``  = 리테스트 확증됨 → IMMEDIATE 허용(당연 발화).
+      - ``strength_ok``                  = 강한 돌파(RVOL·거래대금 상위) → bypass, IMMEDIATE 허용.
+      - ``scenario_state is None``       = 큐 미매핑(secondary setup / 비큐 소스) → permissive 폴백
+                                           (현행 IMMEDIATE 보존·점진 도입).
+      - ``style != "SWING"`` / archetype ≠ BREAKOUT / intent ≠ IMMEDIATE → 무접촉(byte-parity).
+
+    앵커(trigger_ref) 부재/비유한/≤0 = QUEUE(limit 필수 계약) 불가 → WATCH(관망·다음 틱 재평가).
+    어느 폴백도 진입을 만들지 않는다(강등-only 불변식). caller 는 identity(``is not``)로 강등 여부를
+    판정한다(측정 provenance). ``is_breakout_family`` = 호출부가 ``candidate_is_breakout(candidate)``
+    (entry_confirm SSOT·재구현 0)로 산출해 주입한다 — style 과 동형의 candidate 축. 두 production 호출부
+    (order_loop·observe _dry_run_entry)는 **반드시 실값을 전달**한다(같은 순수 함수·같은 순서·단일 소스
+    parity). default True 는 pure-fn 단위테스트 back-compat(breakout-family 후보 가정)일 뿐 — 새 호출부는
+    반드시 실 family flag 를 넘겨야 한다(안 넘기면 비-family 를 잘못 강등해 발화 순손실 = SA-1 회귀).
+    ``scenario_state`` 는 발주 권위가 아니라 emission **강도** 신호일 뿐 — 발주 자체는
+    would_trigger/fire_gate 권위 불변(이 helper 는 intent 만 강등)."""
+    from trade.entry.scenario_queue import ScenarioState  # lazy: 순환 차단(module-top 주석 참조)
+
+    if watch.intent is not TriggerIntent.IMMEDIATE:
+        return watch
+    if style != "SWING" or watch.archetype is not Archetype.BREAKOUT:
+        return watch
+    if not is_breakout_family:  # SA-1: 사다리 성립 조건(candidate_is_breakout)과 정렬 — 비정렬 클래스 제외
+        return watch
+    if scenario_state is None or scenario_state is ScenarioState.TRIGGERED:
+        return watch
+    if strength_ok:
+        return watch
+    ref = watch.trigger_ref
+    if ref is None or not math.isfinite(ref) or ref <= 0:
+        # 앵커 부재(방어적): QUEUE 는 limit 필수라 불가 → WATCH. 진입을 만들지 않는다.
+        return replace(watch, intent=TriggerIntent.WATCH, limit_price=None)
+    # chase/conviction-demote 와 동일 형상: QUEUE limit = trigger 레벨 raw(호가 정렬은 이후 사다리 leg).
     return replace(watch, intent=TriggerIntent.QUEUE, limit_price=float(ref))
 
 

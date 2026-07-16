@@ -86,9 +86,20 @@ class EntryConfirmParams:
     turnover_min: float = 5_000_000_000.0
     # X-3: VI 재개 후 진입 보류 창(초). prior 60s ≈ 1분봉 1개(재개 직후 급변 재확인).
     vi_resume_hold_sec: float = 60.0
+    # W1-C1 (리테스트 강등 bypass 강도 임계, prior-first): SWINGxBREAKOUT IMMEDIATE 가 C1c 리테스트
+    # 확증 전이라도 **강한 돌파**면 강등 없이 추격을 허용한다(강도 게이트 bypass). rvol_min·turnover_min
+    # (발화 확인 floor)과 별개 상위 임계 — bypass 는 floor 보다 강한 돌파만 통과시켜야 하므로 더 높다.
+    # prior: rvol 3.0(E3 강돌파 배수)·거래대금 100억(turnover_min 50억의 2배 = 저유동 단일체결 배제).
+    # env RETEST_BYPASS_RVOL·RETEST_BYPASS_TURNOVER_KRW 로 노출·shadow forward 조정. rvol 생산자 부재
+    # (raw None)면 bypass 불가(fail-CLOSED → 강등 적용) — QUEUE 는 체결 경로가 있어 안전(무근거 추격 금지).
+    retest_bypass_rvol: float = 3.0
+    retest_bypass_turnover_krw: float = 10_000_000_000.0
 
     def __post_init__(self) -> None:
-        for name in ("rvol_min", "turnover_min", "vi_resume_hold_sec"):
+        for name in (
+            "rvol_min", "turnover_min", "vi_resume_hold_sec",
+            "retest_bypass_rvol", "retest_bypass_turnover_krw",
+        ):
             v = getattr(self, name)
             if not (math.isfinite(v) and v > 0.0):
                 raise ValueError(f"{name} must be finite > 0, got {v!r}")
@@ -193,3 +204,25 @@ def _intraday_turnover(snapshot: PriceSnapshot) -> float | None:
         return None
     turnover = price * vol
     return turnover if math.isfinite(turnover) else None
+
+
+def breakout_strength_ok(
+    rvol: float | None,
+    snapshot: PriceSnapshot,
+    *,
+    rvol_strong: float,
+    turnover_strong: float,
+) -> bool:
+    """W1-C1: 강한 돌파 판정 — RVOL·장중 거래대금이 **둘 다** 강할 때만 True(리테스트 강등 bypass).
+
+    ``demote_immediate_for_retest`` 가 소비: True 면 IMMEDIATE 유지(강한 돌파는 리테스트 대기 없이
+    추격 허용), False 면 QUEUE 강등(리테스트 대기). **fail-CLOSED**: rvol None(생산자 부재)/비유한/
+    미달 → False(bypass 불가·강등 적용) — QUEUE 는 체결 경로(리테스트 사다리)가 있어 안전하고, 근거
+    없는 시장가 추격을 금지하는 쪽이 보수적이다(evaluate_entry_confirm 의 rvol None fail-OPEN 과
+    방향이 반대인 이유 = 저기는 발화 floor, 여기는 상위 bypass — bypass 는 강도 *증명* 을 요구).
+    거래대금은 X-1 과 동일 근사(``_intraday_turnover`` — 단일 소스, 새 신호 발명 0); None 도 False.
+    """
+    if rvol is None or not math.isfinite(rvol) or rvol < rvol_strong:
+        return False
+    turnover = _intraday_turnover(snapshot)
+    return turnover is not None and turnover >= turnover_strong

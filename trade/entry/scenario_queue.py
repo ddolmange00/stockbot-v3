@@ -1338,6 +1338,33 @@ class ScenarioQueueStore:
         """crash 재로드: 진입 후(ENTERED_*) — 실포지션 대조 대기(무보호 고아 방지)."""
         return [r for r in self._read().records if r.state in _IN_POSITION]
 
+    def state_for(self, symbol: str, playbook: str) -> ScenarioState | None:
+        """W1-C1 리테스트 emission 리더 — ``(symbol, playbook)`` 활성 레코드의 현재 상태(없으면 None).
+
+        **읽기 전용·부수효과 0·발주 미게이트**(``demote_immediate_for_retest`` 가 소비 — RETEST 확증
+        [TRIGGERED] 전 IMMEDIATE chase 를 QUEUE 로 강등). ``records_watching`` 은 리스트를 주고 특정
+        키의 상태를 주지 않아 전용 getter 가 필요하다. terminal 레코드는 write 시 evict 되므로 디스크엔
+        비-terminal 만 남고(enqueue dedup 계약상 (symbol, playbook) 활성 1건) → 매핑 없음/이미 종결 =
+        None. flock 미획득(``_read`` 는 쓰기 아님)이라 lock-free."""
+        for rec in self._read().records:
+            if rec.symbol == symbol and rec.playbook == playbook:
+                return rec.state
+        return None
+
+    def state_map(self) -> dict[tuple[str, str], ScenarioState]:
+        """W1-C1 SA-2: ``(symbol, playbook) → state`` 전체 스냅샷 — ``state_for`` 를 **틱-1회 read** 로
+        상환하는 리더(reloader 가 틱-메모이즈해 후보·setup 마다의 반복 디스크 read+parse 를 제거).
+
+        ``state_for`` 와 **동일 시맨틱**(단일 소스·이원화 0): 같은 ``_read()`` 를 소비하고, 키 충돌 시
+        first-win(``state_for`` 가 첫 매칭 레코드를 반환하는 것과 동일 — enqueue 가 (symbol, playbook)
+        활성 1건으로 dedup 하므로 방어적). 부수효과 0·lock-free(``_read`` 는 쓰기 아님)."""
+        out: dict[tuple[str, str], ScenarioState] = {}
+        for rec in self._read().records:
+            key = (rec.symbol, rec.playbook)
+            if key not in out:  # first-win = state_for 의 첫 매칭 반환과 동형
+                out[key] = rec.state
+        return out
+
     def last_read_evicted(self) -> int:
         """F6-3: per-record corrupt evictions during the MOST RECENT read (health signal).
 
