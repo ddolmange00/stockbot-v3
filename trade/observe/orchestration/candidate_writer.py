@@ -380,6 +380,11 @@ def _to_candidate_item(
             orb_low_15m=levels.get("orb_low_15m"),
         )
 
+    # 접근 성격 raw facts(W3-4·A-6 재료 절반): 이미 있는 primitive(rvol·체결강도·레벨) 재사용·판정 없음.
+    # engine_votes 의 obi/overhead 는 재스탬프 안 함(이원화 금지). W3-5 라우팅 입력으로 classify_thesis 에
+    # 주입(단일 생산·strategy 는 로컬 재계산 없이 소비). trade-inert(랭킹/사이징 무영향).
+    approach_facts = _build_approach_facts(ranked, key_levels)
+
     # 슬라이스 1b: 매매 논리 메타를 결정론적으로 도출해 stamp(trade-inert 분류·랭킹 무영향, 원칙 G).
     # 입력은 이미 만든 candidate_types/playbooks/votes/key_levels — 새 데이터 fetch 없음.
     thesis = classify_thesis(
@@ -397,7 +402,14 @@ def _to_candidate_item(
         ),
         # ST5: SCREENER 템플릿 오버라이드(stale/chase 가족) + ST6 template_id 해석 입력.
         scan_strategy=ranked.scan_strategy,
+        # W3-5: 매물대 접근 라우팅 입력. NEUTRAL/미판정 → allowed_playbooks 원 순서(byte-identical).
+        approach_facts=approach_facts,
     )
+    # W3-5 soft 라우팅 결과: 재정렬된 진입권한(BREAK/HOLD_LEAN 은 family 우선·NEUTRAL/CONFLICT 원 순서).
+    # 이후 written allowed_playbooks·primary 재유도(SCREENER 정합·scenario_template)를 이 값으로 일관 사용
+    # (grant 확대 0 = ranked.allowed_playbooks 와 동일 집합·순서만 변경). scenario_gap_reason(CONFLICT →
+    # evidence_conflict)도 thesis 가 이미 스탬프 → scenario_intake 가 큐 미적재.
+    routed_playbooks = list(thesis.allowed_playbooks)
     # S5(G5·2026-07-14 PLAN): SCREENER primary 는 grant=() 자세 seed(matrix)라 언더레이 engine-grant
     # playbook 기하와 분열 가능 → watcher C1a 정합 게이트(_scenario_evaluate:353)가 scenario-first 를
     # 폴백시키고(정밀경로 상실) 표시 라벨도 오도. 실제 진입권한이 있으면 2차 라벨을 watcher·시나리오
@@ -411,8 +423,8 @@ def _to_candidate_item(
     # (수량 변화). 안전 불변식(1R·anti-martingale·raise-only) 무접촉이나 라이브 진입 기하/사이징 변경 =
     # shadow net-R 로 방향 검증(귀속 = M-manage·PLAN §S5 잔여).
     entry_strategy = ranked.entry_strategy
-    if ranked.scan_strategy in SCREENER_TAGS and ranked.allowed_playbooks:
-        primary_pb = select_primary_playbook(ranked.allowed_playbooks, style=thesis.style)
+    if ranked.scan_strategy in SCREENER_TAGS and routed_playbooks:
+        primary_pb = select_primary_playbook(routed_playbooks, style=thesis.style)
         if primary_pb is not None:
             aligned = derive_entry_strategy_v0((primary_pb,))
             if aligned is not None:
@@ -465,7 +477,8 @@ def _to_candidate_item(
         swing_context_score=ranked.swing_context_score,
         candidate_types=tuple(ranked.scored.classified.candidate_types),
         engine_family_scores=engine_family_scores,
-        allowed_playbooks=tuple(ranked.allowed_playbooks),
+        # W3-5: 접근 라우팅 재정렬된 진입권한(grant 확대 0·집합 불변·NEUTRAL/CONFLICT = 원 순서 byte-동일).
+        allowed_playbooks=tuple(routed_playbooks),
         key_levels=key_levels,
         activation_required=tuple(ranked.activation_conditions),
         risk_flags=tuple(ranked.risk_flags),
@@ -518,7 +531,7 @@ def _to_candidate_item(
         scenario_template_id=resolve_scenario_template(
             scan_strategy=ranked.scan_strategy,
             primary_playbook=select_primary_playbook(
-                ranked.allowed_playbooks, style=thesis.style,
+                routed_playbooks, style=thesis.style,  # W3-5: 재정렬된 primary 와 정합
             ),
         ).template_id,
         # 동적 사다리 좌표(S0D S2, trade-inert 참고). place_dynamic_ladder(트레이더 동일 함수) 산출.
@@ -533,7 +546,9 @@ def _to_candidate_item(
         scan_strategy=ranked.scan_strategy,
         scan_strategies=ranked.scan_strategies,
         entry_strategy=entry_strategy,  # S5(G5): SCREENER primary = 언더레이 playbook 정합 재유도
-        # 접근 성격 raw facts(W3-4·A-6 재료 절반): 이미 있는 primitive(rvol·체결강도·레벨) 재사용·판정 없음.
-        # engine_votes 의 obi/overhead 는 재스탬프 안 함(이원화 금지). trade-inert(랭킹/사이징 무영향).
-        approach_facts=_build_approach_facts(ranked, key_levels),
+        # 접근 성격 raw facts(W3-4·A-6 재료 절반): 위에서 조립한 값 재사용(재fetch/재compute 0).
+        approach_facts=approach_facts,
+        # 접근 라우팅 4분류(W3-5): classify_thesis 가 도출한 provenance(대시보드/측정 소비·additive).
+        # None=미판정(재료 부재/NEUTRAL). CONFLICT 는 scenario_gap_reason=evidence_conflict 로 큐 미적재.
+        approach_route=thesis.approach_route,
     )

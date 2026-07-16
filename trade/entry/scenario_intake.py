@@ -102,6 +102,11 @@ SKIP_RISK_BUDGET_INFEASIBLE = "risk_budget_infeasible"  # EB-1: worst-case 1R �
 # 소비. 좌표는 유효(entry/stop finite)하나 손익비가 뒤집힌 기하 결격이라 진입 대상에서 제외한다. skip
 # 라벨 = gap_reason 라벨과 동일 문자열(candidate_schema.SCENARIO_GAP_REASONS 등재분).
 SKIP_RR_BELOW_FLOOR = "rr_below_floor"                  # gross RR<1 기하 결격(좌표 유효·큐 미적재)
+# W3-5(2026-07-17): approach_router 가 매물대 접근을 돌파·유지 양쪽 강한 증거(coinflip)로 판정하면
+# thesis_classifier 가 scenario_gap_reason 을 evidence_conflict 로 스탬프 → 여기서 큐 미적재로 소비한다.
+# 좌표는 유효(entry/stop finite)하나 접근 성격이 애매해 선별 deny(불나방 방지·§4.4). skip 라벨 = gap_reason
+# 라벨과 동일 문자열(candidate_schema.SCENARIO_GAP_REASONS 등재분·rr_below_floor 선례 동형).
+SKIP_EVIDENCE_CONFLICT = "evidence_conflict"            # W3-5: 접근 성격 coinflip 결격(좌표 유효·큐 미적재)
 
 
 def _convert(
@@ -136,6 +141,10 @@ def _convert(
     # 미적재(honest-skip·export 파일엔 잔존). 관측 집계로 검열 방지(deny 기록·skipped_by_reason).
     if item.scenario_gap_reason == SKIP_RR_BELOW_FLOOR:
         return None, SKIP_RR_BELOW_FLOOR, primary, None
+    # W3-5: 접근 성격 coinflip(evidence_conflict) — 좌표 유효하나 돌파·유지 애매 → 큐 미적재(선별 deny·
+    # honest-skip). 관측 집계(skipped_by_reason)로 검열 방지(deny 기록). rr_below_floor 선례 동형.
+    if item.scenario_gap_reason == SKIP_EVIDENCE_CONFLICT:
+        return None, SKIP_EVIDENCE_CONFLICT, primary, None
     # ST3: ScenarioTemplate.leg2_policy — IMMEDIATE(scalp/close-bet) 등은 2차 off.
     # 그 외 = 유효 range (stop, entry1) 안 배치(구조 leg2 우선·밖이면 템플릿 range_frac 동적).
     tmpl = resolve_scenario_template(

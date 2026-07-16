@@ -17,14 +17,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from trade.shared.contracts.candidate_schema import (
+    APPROACH_ROUTE_CONFLICT,
+    APPROACH_ROUTES,
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
     SCENARIO_BASES,
     SCENARIO_GAP_REASONS,
     SLEEVES,
     THESIS_TYPES,
+    ApproachFacts,
     KeyLevels,
 )
+from trade.strategy.ranking.approach_router import classify_approach, route_allowed_playbooks
 from trade.strategy.strategy_spec import derive_playbook_thesis, select_primary_playbook
 from trade.strategy.trade_plan import (
     _SCENARIO_GEOMETRY,  # noqa: F401 — 드리프트 가드 테스트가 이 모듈 경로로 import(re-export)
@@ -140,6 +144,10 @@ class ThesisMeta:
     scenario_rr: float | None = None
     scenario_basis: str | None = None
     scenario_gap_reason: str | None = None  # SL4·D3-6: 좌표 미산출 사유(SCENARIO_GAP_REASONS·honest-None)
+    # W3-5 접근 라우팅 provenance + 재정렬 결과. approach_route ∈ APPROACH_ROUTES(BREAK/HOLD/NEUTRAL/
+    # CONFLICT·None=미판정) · allowed_playbooks = 라우팅 재정렬된 진입권한(NEUTRAL/CONFLICT=원 순서·byte-동일).
+    approach_route: str | None = None
+    allowed_playbooks: tuple[str, ...] = ()
 
 
 def _derive_thesis_type(primary: str | None, votes: frozenset[str]) -> str | None:
@@ -266,21 +274,31 @@ def classify_thesis(
     playbook_levels: dict[str, KeyLevels] | None = None,
     price: float | None = None,
     scan_strategy: str | None = None,
+    approach_facts: ApproachFacts | None = None,
 ) -> ThesisMeta:
     """후보 신호/레벨 → ThesisMeta(결정론·trade-inert·honest-None). 랭킹 무영향(원칙 G).
 
     ``price`` (S0D S3): playbook 없는(archetype None) 후보의 generic 지지-눌림 시나리오 산출용 현재가.
     playbook 있는 후보는 무시(scenario_* byte-identical·override 규칙 S2).
-    ``scan_strategy`` (ST5/ST6): ScenarioTemplate 해석·stale 오버라이드 입력."""
+    ``scan_strategy`` (ST5/ST6): ScenarioTemplate 해석·stale 오버라이드 입력.
+    ``approach_facts`` (W3-5): 매물대 접근 성격 라우팅 입력(observe 단일 생산). 미주입/NEUTRAL →
+    allowed_playbooks 원 순서(byte-identical)·approach_route 미판정. BREAK/HOLD_LEAN → 진입 family
+    재정렬(grant 확대 0)·CONFLICT → evidence_conflict deny(scenario_gap_reason 로 큐 미적재)."""
     votes = frozenset(engine_votes)
+    # W3-5 매물대 라우팅: 접근 성격 4분류 → allowed_playbooks 재정렬(선별). observe 가 단일 생산한
+    # ApproachFacts + engine_votes(OBI·overhead bucket) 조합 등급만 소비(로컬 재계산 0·이원화 경계).
+    # NEUTRAL/CONFLICT = 원 순서 유지(재정렬 무), BREAK/HOLD_LEAN = 돌파/유지 family 우선(그 안에서만).
+    approach = classify_approach(approach_facts, votes)
+    routed_playbooks = route_allowed_playbooks(tuple(allowed_playbooks), approach.route)
     # F2(§9.2) + S05 검수 MAJOR(2026-07-05): style·sleeves 는 **union 파생**(types+playbooks 전체·
     # 위치 무관 — emit 집합이 확장돼도 스윙 성향이 플립되지 않음) → 그 style 로 sleeve-aware primary 선택.
     # style=SWING 후보는 첫 SWING_* 가 primary → thesis_type·scenario_*·setup_archetype 원천 정합.
-    style = _derive_style(candidate_types, allowed_playbooks)
-    primary = select_primary_playbook(allowed_playbooks, style=style)
+    # 재정렬된 routed_playbooks 로 primary/시나리오 도출 → 접근 성격이 primary family 를 이끈다(soft 라우팅).
+    style = _derive_style(candidate_types, routed_playbooks)
+    primary = select_primary_playbook(routed_playbooks, style=style)
 
     thesis_type = _derive_thesis_type(primary, votes)
-    eligible_sleeves = _derive_eligible_sleeves(candidate_types, allowed_playbooks)
+    eligible_sleeves = _derive_eligible_sleeves(candidate_types, routed_playbooks)
     expected_path = _THESIS_PATH.get(thesis_type or "")
     invalidation = _THESIS_INVALIDATION.get(thesis_type or "", ())
     do_not_chase_above = _derive_do_not_chase(thesis_type, key_levels)
@@ -291,6 +309,12 @@ def classify_thesis(
         primary, key_levels, paired_kl, daily_atr,
         price=price, scan_strategy=scan_strategy,
     )
+    # W3-5 CONFLICT deny: 돌파·유지 양쪽 강한 증거(coinflip) = 선별 결격. 좌표는 유효(표시 잔존)하나
+    # scenario_gap_reason 을 evidence_conflict 로 스탬프 → scenario_intake 가 큐 미적재(진입 대상 제외) +
+    # skipped_by_reason 원장 기록(deny 관측·검열 방지). 기존 기하 gap 은 CONFLICT deny 가 우선(강한 결격).
+    approach_route = approach.route if approach.route in APPROACH_ROUTES else None
+    if approach.route == APPROACH_ROUTE_CONFLICT:
+        sc_gap = "evidence_conflict"
 
     # SSOT 정합 가드(원칙 A): 매핑 테이블이 계약 화이트리스트를 벗어나면 fail-loud(드리프트 차단).
     if thesis_type is not None and thesis_type not in THESIS_TYPES:
@@ -321,4 +345,6 @@ def classify_thesis(
         scenario_rr=sc_rr,
         scenario_basis=sc_basis,
         scenario_gap_reason=sc_gap,
+        approach_route=approach_route,
+        allowed_playbooks=routed_playbooks,
     )

@@ -198,6 +198,23 @@ SCENARIO_GAP_REASONS = frozenset({
     "no_stop_level",       # 진입가 산출됐으나 구조 스톱 좌표/ATR 부재
     "trail_mode",          # 진입·스톱 산출됐으나 위 저항 부재(신고가 트레일 — 목표 honest-None)
     "rr_below_floor",      # W2-S2: 좌표 전부 산출됐으나 gross RR<1(손익비 뒤집힘 = 기하 결격·큐 미적재)
+    "evidence_conflict",   # W3-5: 매물대 접근이 돌파·유지 양쪽 모두 강한 binary 증거(coinflip) → 선별 deny
+                           #       (좌표 유효·큐 미적재·관측 원장 기록 — 검열 방지). 라우팅=approach_router.
+})
+
+# 접근 성격 라우팅 4분류(W3-5·매물대=전장). approach_router 가 ApproachFacts + engine_votes(OBI·overhead
+# supply bucket) 조합 등급으로 도출하는 라벨 — CandidateItem.approach_route 의 화이트리스트. BREAK_LEAN/
+# HOLD_LEAN = 진입 family 재정렬(돌파 우세/유지 우세)·CONFLICT = evidence_conflict deny·NEUTRAL = 무변경.
+# ⚠️ LABEL/provenance 이지 SCORE 아님(원칙 G·trade-inert 표시·측정 소비). 어휘 SSOT = 여기(strategy 소비).
+APPROACH_ROUTE_BREAK_LEAN = "BREAK_LEAN"
+APPROACH_ROUTE_HOLD_LEAN = "HOLD_LEAN"
+APPROACH_ROUTE_NEUTRAL = "NEUTRAL"
+APPROACH_ROUTE_CONFLICT = "CONFLICT"
+APPROACH_ROUTES = frozenset({
+    APPROACH_ROUTE_BREAK_LEAN,
+    APPROACH_ROUTE_HOLD_LEAN,
+    APPROACH_ROUTE_NEUTRAL,
+    APPROACH_ROUTE_CONFLICT,
 })
 # 사다리 leg 소스 라벨(S0D S2, 2026-07-08): place_dynamic_ladder.LadderPlacement.leg2_source 와 동일
 # 어휘(각 leg 가 구조 레벨/ATR 폴백/되돌림 밴드 중 무엇으로 확정됐는지). scanner-side·trade-inert.
@@ -483,6 +500,11 @@ class CandidateItem:
     # observe = 사실만(판정 라벨 없음)·이미 engine_votes 에 실린 obi 방향/overhead bucket 은 재스탬프 안 함.
     # 전부 None(=to_dict 부재)이면 구파일 byte-동일. trade-inert(랭킹/사이징/진입 무영향). 상세=ApproachFacts.
     approach_facts: ApproachFacts = field(default_factory=ApproachFacts)
+    # 매물대 접근 라우팅 4분류(W3-5·∈ APPROACH_ROUTES): approach_router 가 ApproachFacts + engine_votes 조합
+    # 등급으로 도출한 라벨(BREAK_LEAN/HOLD_LEAN/NEUTRAL/CONFLICT). 근거 조합은 approach_facts+engine_votes 로
+    # 결정론 재구성 가능(이원화 회피 — 여기엔 4분류만 스탬프). 소비: 대시보드/측정 provenance + CONFLICT 는
+    # scenario_gap_reason=evidence_conflict 로 큐 미적재(선별 deny). additive-optional(None=구파일 byte-동일).
+    approach_route: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -568,6 +590,9 @@ class CandidateItem:
         af = self.approach_facts.to_dict()
         if af:
             out["approach_facts"] = af
+        # 접근 라우팅 4분류(W3-5): None(NEUTRAL 미판정 포함) 이면 키 생략(구파일 byte-동일).
+        if self.approach_route is not None:
+            out["approach_route"] = self.approach_route
         return out
 
 
@@ -1032,6 +1057,8 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
 
     # 접근 성격 raw facts(W3-4): 부재 → 빈 ApproachFacts(구파일 byte-동일). 무효값은 fail-loud(원칙 A·D).
     approach_facts = _parse_approach_facts(raw.get("approach_facts"), idx)
+    # 접근 라우팅 4분류(W3-5): 부재 → None(구파일 byte-동일). 화이트리스트 밖은 fail-loud(드리프트 차단).
+    approach_route = _opt_enum(raw.get("approach_route"), APPROACH_ROUTES, "approach_route", idx)
 
     return CandidateItem(
         symbol=symbol,
@@ -1076,6 +1103,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         scan_strategies=scan_strategies,
         entry_strategy=entry_strategy,
         approach_facts=approach_facts,
+        approach_route=approach_route,
     )
 
 
