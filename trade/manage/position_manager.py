@@ -399,7 +399,7 @@ class PositionManager:
         # baseline 대비 -0.062R 열위(승자 잘림·평균회귀 역edge, 2571 trades·persist/mfe/thr 스윕 전패)라
         # **폐기**. 다요인 엔진(exit_forecast.py)은 청산이 아니라 **불타기(피라미드) conviction 게이트**로
         # 재타깃한다(승자 트레일 +0.027R·불타기 +0.087R = 실측 우위). 관리 청산은 하드 브랜치 + time-stop 유지.
-        add_result = self._maybe_pyramid(position, price, new_high, r, p, ctx)
+        add_result = self._maybe_pyramid(position, price, new_high, r, p, lean)
         if add_result is not None:
             return add_result
 
@@ -514,7 +514,7 @@ class PositionManager:
 
     def _maybe_pyramid(
         self, position: Position, price: float, new_high: float, r: float, p: ManageParams,
-        ctx: ManageContext,
+        lean: ForecastLean,
     ) -> ManageResult | None:
         """M-4 피라미딩 제안(순수). 트리거 3조건 미충족 → None(다른 액션에 양보). 충족 시 ADD ManageResult
         (add_qty>0·new_stop = 총-1R 고정 상향·new_high 갱신). 실 qty 증가는 집행층이 leg 체결로(deferred).
@@ -541,12 +541,10 @@ class PositionManager:
         # 확인). 소프트청산 EXIT lean 은 미사용(2571-trade prior 열위 = 방향 prior). 축 부족 시 forecast 가
         # HOLD(관측 근거 없는 불타기 차단·knife-edge 방어). demote-only: 게이트 OFF(구 거동) 대비 발화만 축소.
         # conviction 게이트: manage() 가 이미 계산한 lean 재사용(이중 호출 0) — ADD 만 통과.
-        if p.pyramid_conviction_gated:
-            # lean 은 manage() 스코프 밖 → 여기서 재계산(순수·결정론·동일 입력).
-            forecast = compute_exit_forecast(
-                position, ctx, ExitForecastParams(add_thr=p.pyramid_conviction_add_thr))
-            if forecast.lean is not ForecastLean.ADD:
-                return None
+        # lean 은 manage() 가 need_fc(pyramid_conviction_gated 포함)로 계산해 전달 — 재호출 시와
+        # 동일 입력(position/ctx 무변이)이라 byte-identical.
+        if p.pyramid_conviction_gated and lean is not ForecastLean.ADD:
+            return None
         # add_qty = max(1, floor(직전 leg x ratio)). 직전 leg = 초기 qty(첫 추가) 또는 last_add_qty(이후).
         prev_leg_qty = position.qty_initial if position.pyramid_count == 0 else position.last_add_qty
         add_qty = max(1, math.floor(prev_leg_qty * p.pyramid_size_ratio))

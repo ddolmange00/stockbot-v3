@@ -254,6 +254,24 @@ class TestPyramidConvictionGate:
             _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
         assert res2.action is PositionAction.ADD
 
+    def test_forecast_computed_once_per_manage_tick(self, monkeypatch):
+        # M-F1: conviction 게이트 ON + pyramid 도달 시에도 compute_exit_forecast 는 manage() 당 1회만
+        # (구 이중 호출 제거·pyramid 가 재계산하지 않고 manage 가 넘긴 lean 재사용).
+        import trade.manage.position_manager as pm
+
+        real = pm.compute_exit_forecast
+        calls = {"n": 0}
+
+        def _counting(*a, **k):
+            calls["n"] += 1
+            return real(*a, **k)
+
+        monkeypatch.setattr(pm, "compute_exit_forecast", _counting)
+        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
+            _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
+        assert res.action is PositionAction.ADD  # pyramid 경로에 실제 도달
+        assert calls["n"] == 1  # 재호출 0 (구 코드였다면 2)
+
 
 def test_add_fires_when_all_conditions_met():
     # price 110 > high_water 105(신고가) ∧ MFE=(110-100)/10=1.0R >= arm 1.0 ∧ count 0 < 3.
