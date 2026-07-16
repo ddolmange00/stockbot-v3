@@ -71,6 +71,38 @@ def test_profile_for_spec_matches_registry_archetype():
     assert profile_for_spec(None) == GATE_DEFAULT_CONSERVATIVE
 
 
+def test_w2s1_s06_trend_continuation_is_open_upside_not_fixed():
+    """W2-S1(§3-J 최우선 fix): S06_trend_follow 는 archetype=PULLBACK 이지만 situation=
+    trend_continuation 이라 게이트가 open_upside 여야 한다 — 구 archetype 분기의 GATE_FIXED_TARGET
+    (enforce_min_rr=True·nearest RR hard)가 추세추종 러너를 죽이던 자기충돌 해소."""
+    s06 = resolve_strategy_id("S06_trend_follow")
+    assert s06.situation == "trend_continuation"
+    g = profile_for_spec(s06)
+    assert g == GATE_OPEN_UPSIDE
+    assert g.enforce_min_rr is False   # 러너: 고정 목표 RR hard-block 면제
+    assert g.chase_rr_gate is False
+    assert g.policy_id == POLICY_OPEN_UPSIDE
+
+
+def test_w2s1_gate_byte_identical_except_s06():
+    """S06 외 전 전략: situation→gate 가 구 archetype→gate 와 byte-identical(이중 소유 해소 회귀 가드)."""
+    from trade.strategy.entry_gate import GATE_RECLAIM
+    from trade.strategy.strategy_spec import STRATEGY_REGISTRY
+
+    def old_archetype_gate(spec):
+        if spec.archetype == "BREAKOUT":
+            return GATE_OPEN_UPSIDE
+        if spec.archetype == "RECLAIM":
+            return GATE_RECLAIM
+        return GATE_FIXED_TARGET  # PULLBACK
+
+    changed = [
+        s.strategy_id for s in STRATEGY_REGISTRY
+        if profile_for_spec(s) is not old_archetype_gate(s)
+    ]
+    assert changed == ["S06_trend_follow"], changed
+
+
 def test_rr_too_low_enforce_false_exempt():
     # 동일 기하: DAY rr 1.6 < 2.0 → enforce True 차단, False 면제.
     assert rr_too_low(

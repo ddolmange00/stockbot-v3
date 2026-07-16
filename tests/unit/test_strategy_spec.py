@@ -62,9 +62,17 @@ def test_all_strategies_enabled_by_default():
 
 def test_spec_rejects_unknown_playbook_and_archetype():
     with pytest.raises(ValueError):
-        StrategySpec("SX_bad", ("NOT_A_PLAYBOOK",), "BREAKOUT", "breakout_momentum_long")
+        StrategySpec("SX_bad", ("NOT_A_PLAYBOOK",), "BREAKOUT", "breakout_momentum_long",
+                     situation="breakout_retest")
     with pytest.raises(ValueError):
-        StrategySpec("SX_bad", ("INTRADAY_ORB",), "SIDEWAYS", "breakout_momentum_long")
+        StrategySpec("SX_bad", ("INTRADAY_ORB",), "SIDEWAYS", "breakout_momentum_long",
+                     situation="breakout_retest")
+
+
+def test_spec_rejects_unknown_situation():
+    with pytest.raises(ValueError):
+        StrategySpec("SX_bad", ("INTRADAY_ORB",), "BREAKOUT", "breakout_momentum_long",
+                     situation="NOT_A_SITUATION")
 
 
 def test_resolve_strategy():
@@ -260,7 +268,7 @@ def test_manage_params_resolve_per_strategy(monkeypatch):
     monkeypatch.setitem(
         ss._BY_ID, "S99_test",
         StrategySpec("S99_test", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
-                     manage=swing),
+                     situation="breakout_retest", manage=swing),
     )
 
     def _pos(strategy_id):
@@ -319,7 +327,7 @@ def test_stop_source_validation_and_registry():
     # 미등록 필드명 = boot fail-loud
     with pytest.raises(ValueError, match="stop_source"):
         StrategySpec("SX", ("INTRADAY_ORB",), "BREAKOUT", "breakout_momentum_long",
-                     stop_source="not_a_field")
+                     situation="breakout_retest", stop_source="not_a_field")
 
 
 def test_resolve_stop_source_level():
@@ -532,16 +540,16 @@ def test_spec_grade_risk_mult_validation_fail_loud():
 
     with pytest.raises(ValueError, match="monotonic"):
         StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
-                     grade_risk_mult={"A": 0.5, "B": 1.0})
+                     situation="breakout_retest", grade_risk_mult={"A": 0.5, "B": 1.0})
     with pytest.raises(ValueError, match="keys"):
         StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
-                     grade_risk_mult={"D": 1.0})
+                     situation="breakout_retest", grade_risk_mult={"D": 1.0})
     with pytest.raises(ValueError, match="finite"):
         StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
-                     grade_risk_mult={"A": 0.0})
+                     situation="breakout_retest", grade_risk_mult={"A": 0.0})
     # 부분 dict(명시 키끼리 단조 충족)는 합법 — 나머지 등급은 공통 폴백(conviction 계약)
     ok = StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
-                      grade_risk_mult={"A": 2.0, "C": 0.4})
+                      situation="breakout_retest", grade_risk_mult={"A": 2.0, "C": 0.4})
     assert ok.grade_risk_mult == {"A": 2.0, "C": 0.4}
 
 
@@ -552,6 +560,7 @@ def test_spec_manage_tp_ladder_cross_validation():
     with pytest.raises(ValueError, match="tp2_r"):
         StrategySpec(
             "S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
+            situation="breakout_retest",
             manage=ManageParams(tp1_r=2.0, tp1_fraction=0.4, tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
         )
 

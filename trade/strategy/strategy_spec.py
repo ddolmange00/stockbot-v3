@@ -36,6 +36,26 @@ _PLAYBOOK_ORDER_IDX = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
 
 _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 
+# W2-S1(2026-07-17): situation = archetype 와 **직교**한 전략 성격 축(findings S-3·A-7). archetype 은
+# 진입 기하(진입 앵커 소스 체인·watcher trigger)를 결정하는 어휘로 계속 쓰이고(불변), situation 은
+# 목표(TP)·진입 게이트 성격을 지배한다 — 같은 archetype(PULLBACK) 안에서도 눌림(pullback_ladder)·
+# 평균회귀(mean_revert)·스윕리클레임(sweep_reclaim)·추세지속(trend_continuation)이 서로 다른 TP·게이트를
+# 가져야 하는데(크립토 04_scenario Goal §4.2/§16.2), archetype 하나로는 그 다양성이 소실됐다(TP 단일공장).
+# 어휘는 8종 고정 — 전략 성격에 맞게 전수 배정(근거 불명확은 보수적 현행 성격 유지·날조 금지).
+SITUATION_BREAKOUT_RETEST = "breakout_retest"        # 돌파 후 되돌림 재확인 = 러너(open upside)
+SITUATION_PULLBACK_LADDER = "pullback_ladder"        # 추세 눌림 = 다음 저항 목표·사다리 진입
+SITUATION_BOUNCE_RETEST = "bounce_retest"            # 레벨(VWAP 등) 반등 리클레임
+SITUATION_SWEEP_RECLAIM = "sweep_reclaim"            # 지지 거짓이탈+리클레임(shakeout 트랩)
+SITUATION_IMPULSE = "impulse"                        # 모멘텀 임펄스 추격 = measured-move 목표
+SITUATION_MEAN_REVERT = "mean_revert"               # 평균회귀 = 반대 밴드(레인지 상단) 목표
+SITUATION_TREND_CONTINUATION = "trend_continuation"  # 추세 지속 러너 = open upside 트레일
+SITUATION_GAP_FILL = "gap_fill"                      # 갭 채움/지속
+SITUATIONS = frozenset({
+    SITUATION_BREAKOUT_RETEST, SITUATION_PULLBACK_LADDER, SITUATION_BOUNCE_RETEST,
+    SITUATION_SWEEP_RECLAIM, SITUATION_IMPULSE, SITUATION_MEAN_REVERT,
+    SITUATION_TREND_CONTINUATION, SITUATION_GAP_FILL,
+})
+
 # S0D-D0(flow/13, 2026-07-03): 손절을 구조 레벨 기반으로 배치할 때 참조할 KeyLevels 필드 화이트리스트
 # (대표님 지시 [[feedback-dynamic-entry-exit-20260703]] — 하드코딩 ATR 단독 금지·구조가 1차 기준).
 # 어휘 강제로 오타/미배선 필드를 boot fail-loud 로 차단.
@@ -70,6 +90,9 @@ class StrategySpec:
     # **base 의미** — votes-override(thesis_classifier._derive_thesis_type)가 최종 thesis 를 바꿀
     # 수 있음(의도된 설계 §10.4). archetype 검증과 동형(THESIS_TYPES ∈ 강제·default 없음).
     thesis_type: str                     # THESIS_TYPES ∈ (base — votes override 가 최종을 바꿀 수 있음)
+    # W2-S1: situation ∈ SITUATIONS (archetype 직교 성격 축 — TP·게이트 지배). 필수(default 없음) =
+    # 전 전략 전수 배정 강제(boot fail-loud — 신규 전략이 situation 누락 시 TypeError).
+    situation: str
     enabled: bool = True                 # 기본 true — false = 격리·수리 중
     manage: ManageParams | None = None   # 전략별 관리 오버라이드 (P4 훅·None=글로벌)
     grade_risk_mult: dict[str, float] | None = None  # 전략별 등급 배수 오버라이드 (P2·None=공통)
@@ -108,6 +131,11 @@ class StrategySpec:
             raise ValueError(
                 f"StrategySpec {self.strategy_id}: thesis_type {self.thesis_type!r} "
                 f"not in {sorted(THESIS_TYPES)}"
+            )
+        if self.situation not in SITUATIONS:
+            raise ValueError(
+                f"StrategySpec {self.strategy_id}: situation {self.situation!r} "
+                f"not in {sorted(SITUATIONS)}"
             )
         if self.stop_source is not None and self.stop_source not in _STOP_SOURCES:
             raise ValueError(
@@ -154,6 +182,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 단타(intraday) 전략 = eod_flatten=True(15:19 하드컷). S03 은 단타/스윙 눌림을 분리(S01-Q2 결정):
     # 한 전략에 묶으면 단타 전용 규칙(EOD)을 못 실어서 → 의미상으로도 별개 전략.
     StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", thesis_type="breakout_momentum_long",
+                 situation=SITUATION_BREAKOUT_RETEST,  # ORB 돌파 = 러너(open upside)
                  stop_source="orb_low", eod_flatten=True,
                  trigger_chain=("orb_high",), activation_required=("orb_hold", "rvol_confirm")),
     # S02 prior(2026-07-05·근거 = S02_vwap_reclaim/research/01_manage_priors.md): 관리 = 지속형
@@ -162,7 +191,9 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # anticipatory(3연속 이탈+rvol)가 "종가 재이탈 청산"(3출처 수렴)의 근사 구현으로 활성.
     # 값 자체는 미검증 prior — shadow cohort 조정(원칙 G). kl.vwap 생산자 = intraday_vote stamp(동커밋).
     StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM",
-                 thesis_type="oversold_reversion_long", eod_flatten=True,
+                 thesis_type="oversold_reversion_long",
+                 situation=SITUATION_BOUNCE_RETEST,  # VWAP 위 재확보·리테스트 반등
+                 eod_flatten=True,
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="vwap",
@@ -171,7 +202,9 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # fallback(22~44% 과대)이던 것을 구조 스톱으로 배선. 레벨 부재 시 resolve_stop_source_level→None→
     # 기존 tier-ATR 폴백(byte-identical·stop_basis='atr_tier' 정직 각인 유지).
     StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK",
-                 thesis_type="pullback_to_support_long", eod_flatten=True,
+                 thesis_type="pullback_to_support_long",
+                 situation=SITUATION_PULLBACK_LADDER,  # 추세 눌림 = 다음 저항 목표
+                 eod_flatten=True,
                  stop_source="support_zone_lo",
                  trigger_chain=("support",), activation_required=("level_respect",)),
     # S03s prior(2026-07-05·근거 = S03_pullback/research/01_manage_priors.md): 눌림 = 고승률·저RR
@@ -184,6 +217,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # S0D Phase0 P0-1: stop_source="support_zone_lo"(지지존 하단·S03d 동형 눌림 무효화 레벨).
     StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
                  thesis_type="pullback_to_support_long",
+                 situation=SITUATION_PULLBACK_LADDER,  # 스윙 눌림 = 다음 저항 목표
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="support_zone_lo",
@@ -198,6 +232,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 반전 무효화 레벨·S03s/S03d 동형 눌림 무효화). trigger_chain=("support",)(리클레임 support 재접근 진입).
     StrategySpec("S09_crr_dip_buy", ("VALUE_PULLBACK_BUY",), "PULLBACK",
                  thesis_type="oversold_reversion_long",
+                 situation=SITUATION_MEAN_REVERT,  # CRR 하락추세 저점매수 = 반대 밴드 반등 목표
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0,
                                      time_stop_stall_bars=4),
@@ -211,6 +246,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # trigger_chain=("support",) = 리클레임 지지 재접근 진입(S09 동형). eod_flatten=False(스윙·다일 지평).
     StrategySpec("S10_wyckoff_spring", ("WYCKOFF_SPRING",), "PULLBACK",
                  thesis_type="oversold_reversion_long",
+                 situation=SITUATION_SWEEP_RECLAIM,  # spring = 지지 거짓이탈+리클레임 트랩
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0,
                                      time_stop_stall_bars=4),
@@ -225,6 +261,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # prior_high 돌파)가 곧 무효화 벽 — 그 아래 buffer 로 구조 스톱 배치(tier-ATR fallback 제거).
     StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT",
                  thesis_type="breakout_momentum_long",
+                 situation=SITUATION_BREAKOUT_RETEST,  # 스윙 돌파 = 러너(우측꼬리 보존)
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=3.0, tp2_fraction=0.33, trail_r=2.0),
                  stop_source="resistance",
@@ -235,7 +272,9 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # → 구조 스톱 = prior_high-0.4ATR buffer(사이저가 최소거리 보장)·S02 동결 가드(>=entry 미운반) 기커버.
     # 값 자체는 미검증 prior — shadow S05 cohort 조정(원칙 G). prior_high 채움율 100%(candidate_writer).
     StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT",
-                 thesis_type="breakout_momentum_long", eod_flatten=True,
+                 thesis_type="breakout_momentum_long",
+                 situation=SITUATION_IMPULSE,  # 모멘텀 추격 = measured-move 목표(recent-legx3 캡)
+                 eod_flatten=True,
                  manage=ManageParams(tp1_r=1.5, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="prior_high",
@@ -255,6 +294,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 보장한다(자가반증의 '~0.4ATR 초근접' 우려를 floor 가 해소) → support 배선 채택.
     StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK",
                  thesis_type="trend_follow_long",
+                 situation=SITUATION_TREND_CONTINUATION,  # 추세 지속 러너 = open upside 트레일
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=2.5, tp2_fraction=0.4, trail_r=1.5),
                  stop_source="support",
@@ -275,6 +315,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # (provider fetch 를 08:00 까지 확장·평일 UN NXT 프리 반환 실측) → 그때 chain 선두로 복원.
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
                  thesis_type="gap_continuation_long",
+                 situation=SITUATION_GAP_FILL,  # 갭 채움/지속
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="support",
@@ -288,6 +329,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # S0D Phase0 P0-1: stop_source="resistance"(돌파레벨 재이탈 = 이벤트 지속 논지 무효화·S04 동형).
     StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT",
                  thesis_type="event_catalyst_long",
+                 situation=SITUATION_BREAKOUT_RETEST,  # 이벤트 지속 = 돌파 러너(현행 성격 유지·보수)
                  stop_source="resistance",
                  trigger_chain=("resistance", "prior_high"), activation_required=("catalyst_confirm", "rvol_confirm")),
 )

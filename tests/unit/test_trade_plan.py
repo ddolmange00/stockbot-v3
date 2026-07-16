@@ -11,8 +11,25 @@ import itertools
 import pytest
 from trade.shared.contracts.candidate_schema import KeyLevels
 from trade.strategy.ranking.thesis_classifier import derive_scenario
+from trade.strategy.scenario_template import (
+    TARGET_MEASURED_MOVE_CAPPED,
+    TARGET_NEAREST,
+    TARGET_OPPOSITE_BAND,
+    TARGET_SESSION,
+    TARGET_TRAIL,
+    resolve_scenario_template,
+)
 from trade.strategy.strategy_spec import resolve_strategy
-from trade.strategy.trade_plan import TradePlan, build_trade_plan
+from trade.strategy.trade_plan import (
+    TradePlan,
+    _measured_move_capped_target,
+    _opposite_band_target,
+    _recent_leg_height,
+    _resolve_scenario_target,
+    _scenario_target,
+    build_trade_plan,
+    resolve_target_policy,
+)
 
 # 9 playbook (StrategySpec 레지스트리 전량 · _SCENARIO_GEOMETRY 키와 동일).
 _PLAYBOOKS = (
@@ -440,3 +457,104 @@ def test_sl4_entry_none_implies_gap_reason_invariant(playbook, kl, atr, price):
         assert plan.gap_reason in (None, "no_stop_level", "trail_mode"), (
             playbook, kl, atr, price, plan.gap_reason
         )
+
+
+# ─────────────────────────── W2-S1: situation 축 TP 분기 (measured-move·opposite_band) ──────────────
+# findings S-3(TP 단일공장)·A-7 해소. situation → target_policy override → _resolve_scenario_target 분기.
+# 계약 §5: situationx(위 저항 有/無/신고가)x(recent-leg 유효/퇴화) 분기표 전수 + trail/nearest 파리티.
+def test_resolve_target_policy_branch_table():
+    """원칙 H 단일표: session 은 템플릿 우선(scan-context) · impulse/mean_revert/trend_continuation 은
+    situation 지배 · 그 외 상황·미상은 template.target_policy 유지(byte-identical)."""
+    t_nearest = resolve_scenario_template(primary_playbook="SWING_PULLBACK_BUY")   # TARGET_NEAREST
+    t_trail = resolve_scenario_template(primary_playbook="SWING_BREAKOUT")          # TARGET_TRAIL
+    t_session = resolve_scenario_template(scan_strategy="SCREENER_DAY_SCALP_VOLATILITY")  # SESSION
+    # session 우선(situation override 무시) — scalp 청산 정책 보존
+    assert resolve_target_policy(t_session, "impulse") == TARGET_SESSION
+    assert resolve_target_policy(t_session, "mean_revert") == TARGET_SESSION
+    # situation 지배(신규 정책 2종 + 러너 trail)
+    assert resolve_target_policy(t_nearest, "impulse") == TARGET_MEASURED_MOVE_CAPPED
+    assert resolve_target_policy(t_nearest, "mean_revert") == TARGET_OPPOSITE_BAND
+    assert resolve_target_policy(t_nearest, "trend_continuation") == TARGET_TRAIL
+    # 그 외 상황 → 템플릿 유지(byte-identical)
+    assert resolve_target_policy(t_nearest, "pullback_ladder") == TARGET_NEAREST
+    assert resolve_target_policy(t_nearest, "sweep_reclaim") == TARGET_NEAREST
+    assert resolve_target_policy(t_trail, "breakout_retest") == TARGET_TRAIL
+    assert resolve_target_policy(t_nearest, "gap_fill") == TARGET_NEAREST
+    # situation 미상(None) → 템플릿 유지
+    assert resolve_target_policy(t_nearest, None) == TARGET_NEAREST
+
+
+def test_measured_move_capped_branch_table():
+    """impulse measured-move: (recent-leg 유효/퇴화) x (위 구조존 有/無[신고가]) 전수."""
+    # ① recent-leg 유효 + 위 저항 無(신고가) → recent-legx3 캡 목표(순수 트레일 아님)
+    kl_new_high = KeyLevels(prior_low=9000.0, prior_high=10000.0)   # leg=1000·cap=13000·위 존 無
+    assert _recent_leg_height(kl_new_high) == 1000.0
+    t = _measured_move_capped_target(kl_new_high, 10000.0, 100.0)
+    assert t is not None and 12900.0 < t <= 13000.0  # 캡(13000) 근처·open air 목표
+    # ② recent-leg 유효 + 위 저항 有(nearest 가 캡보다 가까움) → 보수(nearest) 선택
+    kl_near = KeyLevels(prior_low=9000.0, prior_high=10000.0, resistance=11000.0)
+    t2 = _measured_move_capped_target(kl_near, 10000.0, 100.0)
+    assert t2 == _scenario_target(kl_near, 10000.0, 100.0)  # 가까운 쪽 = nearest 구조존
+    assert t2 is not None and t2 < 13000.0
+    # ③ recent-leg 퇴화(lo 부재) + 위 저항 有 → nearest-only(honest)
+    kl_deg = KeyLevels(prior_high=10000.0, resistance=11000.0)
+    assert _recent_leg_height(kl_deg) is None
+    assert _measured_move_capped_target(kl_deg, 10000.0, 100.0) == _scenario_target(kl_deg, 10000.0, 100.0)
+    # ④ recent-leg 퇴화 + 위 저항 無 → None(트레일 모드 동형·좌표 날조 0)
+    assert _measured_move_capped_target(KeyLevels(prior_high=10000.0), 10000.0, 100.0) is None
+    # ⑤ recent-leg cap 이 nearest 보다 가까우면 캡이 이긴다(먼 저항으로 RR 부풀림 차단)
+    kl_far = KeyLevels(prior_low=9950.0, prior_high=10000.0, resistance=12000.0)  # leg=50·cap=10150
+    t5 = _measured_move_capped_target(kl_far, 10000.0, 100.0)
+    assert t5 is not None and t5 <= 10150.0  # 캡(10150)이 먼 저항(12000)보다 보수
+
+
+def test_opposite_band_branch_table():
+    """mean_revert opposite band: 저항 계열 존 有/저항 계열 부재 폴백/위 존 전무 전수."""
+    # ① 저항 계열 존 有 → 그 존 하단(레인지 상단)
+    kl_r = KeyLevels(support=9500.0, resistance=11000.0)
+    t = _opposite_band_target(kl_r, 10000.0, 100.0)
+    assert t is not None and 10000.0 < t <= 11000.0
+    # ② 저항 계열 존 부재(위 존은 prior_high intraday 전고뿐) → nearest 폴백(honest)
+    kl_nr = KeyLevels(support=9500.0, prior_high=11000.0)
+    assert _opposite_band_target(kl_nr, 10000.0, 100.0) == _scenario_target(kl_nr, 10000.0, 100.0)
+    # ③ 위 존 전무(신고가) → None(반대 밴드 부재·honest)
+    assert _opposite_band_target(KeyLevels(support=9500.0), 10000.0, 100.0) is None
+
+
+@pytest.mark.parametrize("policy,func", [
+    (TARGET_MEASURED_MOVE_CAPPED, _measured_move_capped_target),
+    (TARGET_OPPOSITE_BAND, _opposite_band_target),
+])
+def test_new_policies_reachable_via_finish_plan(policy, func):
+    """_resolve_scenario_target dispatcher 가 신규 정책을 대응 함수로 라우팅(dead 아님)."""
+    kl = KeyLevels(prior_low=9000.0, prior_high=10000.0, support=9500.0, resistance=11000.0)
+    assert _resolve_scenario_target(kl, 10000.0, 100.0, policy) == func(kl, 10000.0, 100.0)
+
+
+def test_situation_target_wiring_end_to_end():
+    """build_trade_plan 이 situation 을 target_policy 로 배선: S05 impulse=measured · S06 trend=trail ·
+    S09 mean_revert=opposite_band. 나머지 전략은 종전(trail/nearest) 유지."""
+    # S05 (INTRADAY_MOMENTUM_CHASE·impulse): entry=prior_high·위 저항 無 → measured-move cap 목표(≠None)
+    kl5 = KeyLevels(prior_high=10000.0, prior_low=9000.0, support=9500.0)
+    p5 = build_trade_plan("INTRADAY_MOMENTUM_CHASE", kl5, None, 100.0)
+    assert p5.entry_anchor == 10000.0
+    assert p5.target is not None and p5.target > p5.entry_anchor  # 순수 트레일 아님(measured-move)
+    # S06 (SWING_TREND_FOLLOW·trend_continuation): 러너 → trail(target None) = 자기충돌 해소
+    kl6 = KeyLevels(support=9800.0, support_zone_lo=9600.0, support_zone_hi=10000.0, resistance=10500.0)
+    p6 = build_trade_plan("SWING_TREND_FOLLOW", kl6, None, 100.0)
+    assert p6.entry_anchor is not None and p6.target is None and p6.gap_reason == "trail_mode"
+    # S09 (VALUE_PULLBACK_BUY·mean_revert): opposite band = 저항존 목표(≠None)
+    kl9 = KeyLevels(support=9800.0, support_zone_lo=9600.0, support_zone_hi=10000.0, resistance=10500.0)
+    p9 = build_trade_plan("VALUE_PULLBACK_BUY", kl9, None, 100.0)
+    assert p9.entry_anchor is not None and p9.target is not None and p9.target > p9.entry_anchor
+
+
+@pytest.mark.parametrize("playbook", [
+    "SWING_BREAKOUT", "INTRADAY_ORB", "EVENT_CONTINUATION",  # breakout_retest → trail 유지
+    "SWING_PULLBACK_BUY", "INTRADAY_PULLBACK_RETEST", "EVENT_GAP_FILL", "WYCKOFF_SPRING",  # nearest 유지
+])
+def test_unchanged_strategies_target_policy_byte_identical(playbook):
+    """S05/S06/S09 외 전략은 target_policy 가 종전 템플릿과 동일(byte-identical) — situation override 무적용."""
+    spec = resolve_strategy(playbook)
+    tmpl = resolve_scenario_template(primary_playbook=playbook)
+    assert resolve_target_policy(tmpl, spec.situation) == tmpl.target_policy

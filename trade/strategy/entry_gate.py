@@ -41,6 +41,10 @@ from trade.entry.wait_better import (
     policy_for_family,
 )
 from trade.strategy.strategy_spec import (
+    SITUATION_BOUNCE_RETEST,
+    SITUATION_BREAKOUT_RETEST,
+    SITUATION_IMPULSE,
+    SITUATION_TREND_CONTINUATION,
     StrategySpec,
     resolve_strategy,
     resolve_strategy_id,
@@ -159,20 +163,36 @@ GATE_DEFAULT_CONSERVATIVE = EntryGateProfile(
 )
 
 
+# W2-S1(2026-07-17): 진입 게이트 성격은 archetype 이 아니라 **situation** 이 지배(단일 결정 테이블 —
+# archetype 분기와 이중 소유 금지). 배경(§3-J 최우선): S06_trend_follow 는 archetype=PULLBACK 이라
+# 구 archetype 분기가 GATE_FIXED_TARGET(enforce_min_rr=True·nearest RR hard)로 강등해 **추세추종 러너를
+# 죽였다**(돌파·추세지속의 상방은 열린 자리라 nearest-RR 이 구조적 과소 → 자기충돌). situation 축이
+# 러너(breakout_retest·impulse·trend_continuation)=open upside, reclaim(bounce_retest)=reclaim wait,
+# 나머지(pullback_ladder·mean_revert·sweep_reclaim·gap_fill)=fixed target 으로 일원화한다. archetype 은
+# 진입 기하(진입 앵커 소스)에만 계속 쓰이고 게이트엔 무관여(직교). S06 만 거동 변경, 나머지 전략은
+# situation→gate 가 구 archetype→gate 와 byte-identical(전수 대조 = test_entry_gate_profile).
+_SITUATION_GATE_PROFILE: dict[str, EntryGateProfile] = {
+    SITUATION_BREAKOUT_RETEST: GATE_OPEN_UPSIDE,
+    SITUATION_IMPULSE: GATE_OPEN_UPSIDE,
+    SITUATION_TREND_CONTINUATION: GATE_OPEN_UPSIDE,  # S06 fix: PULLBACK 강등 → open upside 러너
+    SITUATION_BOUNCE_RETEST: GATE_RECLAIM,
+    # pullback_ladder·mean_revert·sweep_reclaim·gap_fill → fixed target (미등재 = 폴백)
+}
+
+
 def profile_for_spec(spec: StrategySpec | None) -> EntryGateProfile:
     """StrategySpec → EntryGateProfile. None = 보수 기본.
 
-    BREAKOUT=open upside · RECLAIM=reclaim wait · PULLBACK=fixed support · 그 외 보수.
+    situation 지배(§3-J S06 러너 fix): breakout_retest/impulse/trend_continuation=open upside ·
+    bounce_retest=reclaim wait · 그 외(pullback/mean_revert/sweep/gap)=fixed target.
     """
     if spec is None:
         return GATE_DEFAULT_CONSERVATIVE
-    if spec.archetype == "BREAKOUT":
-        return GATE_OPEN_UPSIDE
-    if spec.archetype == "RECLAIM":
-        return GATE_RECLAIM
-    if spec.archetype == "PULLBACK":
-        return GATE_FIXED_TARGET
-    return GATE_DEFAULT_CONSERVATIVE
+    profile = _SITUATION_GATE_PROFILE.get(spec.situation)
+    if profile is not None:
+        return profile
+    # pullback_ladder·mean_revert·sweep_reclaim·gap_fill = 구조 목표 RR 유효(fixed target).
+    return GATE_FIXED_TARGET
 
 
 def profile_for_wait_family(family: str | None) -> EntryGateProfile:

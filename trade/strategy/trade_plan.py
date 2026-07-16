@@ -21,12 +21,19 @@ from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.strategy.scenario_template import (
     GAP_STALE_BREAKOUT,
+    TARGET_MEASURED_MOVE_CAPPED,
     TARGET_NEAREST,
+    TARGET_OPPOSITE_BAND,
+    TARGET_SESSION,
     TARGET_TRAIL,
+    ScenarioTemplate,
     is_stale_breakout,
     resolve_scenario_template,
 )
 from trade.strategy.strategy_spec import (
+    SITUATION_IMPULSE,
+    SITUATION_MEAN_REVERT,
+    SITUATION_TREND_CONTINUATION,
     derive_scenario_geometry,
     resolve_stop_source_level,
     resolve_strategy,
@@ -63,6 +70,40 @@ _K_STOP_MIN_ATR = 1.0   # P0-3 min-floor = risk_sizer.DEFAULT_STOP_MIN_ATR(드�
 # env 로더는 dead config 라 미배선(원칙 D·LevelMapParams 동일 판정). default = SSOT·드리프트 가드
 # 테스트 핀(test_level_map). 트레이더 경로 소비자 발생 시 load_watcher_params 동형으로 배선.
 _K_TARGET_MIN_DIST_ATR = 0.25
+
+# W2-S1(2026-07-17): situation 별 TP 분기 상수.
+# measured-move 투영 상한 = recent-leg 높이 x 3(전체 swing height 금지 — RR 착시 방지·크립토 04 §16.2).
+_MEASURED_MOVE_LEG_MULT = 3.0
+# opposite_band(mean_revert) = 진입 지지존 반대편 **저항 계열** 존(레인지 상단). level_map zones.sources
+# 가 이 KeyLevels 저항 계열 필드명(build_level_map._collect 수집분)을 포함하면 그 존을 반대 밴드로 선별.
+# prior_high/orb_high(intraday 전고)·pattern_target(패턴 투영)은 구조적 레인지 상단이 아니라 제외.
+_RESISTANCE_SOURCES = frozenset({
+    "resistance", "resistance_zone_lo", "resistance_zone_hi",
+    "weekly_resistance", "ma_resistance", "fib_resistance",
+    "trendline_resistance", "supply_zone_lo", "supply_zone_hi", "vp_vah",
+})
+
+# situation → target_policy override. 나머지 상황은 template.target_policy 유지(byte-identical). 이 셋만
+# situation 이 지배(신규 정책 2종 + S06 러너 trail fix) — resolve_target_policy 가 공급.
+_SITUATION_TARGET_OVERRIDE: dict[str, str] = {
+    SITUATION_IMPULSE: TARGET_MEASURED_MOVE_CAPPED,
+    SITUATION_MEAN_REVERT: TARGET_OPPOSITE_BAND,
+    SITUATION_TREND_CONTINUATION: TARGET_TRAIL,
+}
+
+
+def resolve_target_policy(template: ScenarioTemplate, situation: str | None) -> str:
+    """effective target_policy = situation override(있으면) 아니면 template.target_policy (원칙 H 단일표).
+
+    - session_close 는 스캔-컨텍스트 청산 정책(scalp/close-bet)이라 **템플릿 우선**(situation 무시) —
+      상황보다 구체적인 세션 청산 의도 보존.
+    - impulse/mean_revert/trend_continuation 은 situation 이 지배(measured-move·opposite_band·trail 러너).
+    - 그 외 상황(breakout_retest·pullback_ladder·bounce_retest·sweep_reclaim·gap_fill)·situation 미상 →
+      template.target_policy 유지(기존 거동 byte-identical)."""
+    if template.target_policy == TARGET_SESSION:
+        return TARGET_SESSION
+    override = _SITUATION_TARGET_OVERRIDE.get(situation or "")
+    return override if override is not None else template.target_policy
 
 
 @dataclass(frozen=True)
@@ -152,6 +193,25 @@ def resolve_scenario_trigger(
     return trigger, archetype, None
 
 
+def _target_eps(daily_atr: float | None) -> float:
+    """진입앵커 자기참조 배제 마진 = _K_TARGET_MIN_DIST_ATR x ATR(ATR 부재/비유한 → 0·strict-above)."""
+    return (
+        _K_TARGET_MIN_DIST_ATR * daily_atr
+        if daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0
+        else 0.0
+    )
+
+
+def _finalize_target(
+    target: float, entry: float, hard_ceiling: float | None
+) -> float | None:
+    """목표 후보 → hard_ceiling(KR ±30%) 클램프 + 호가 정렬(보수 down). entry 이하면 honest None."""
+    if hard_ceiling is not None and target > hard_ceiling:
+        target = hard_ceiling  # 상한가 위 목표는 도달 불가(날조 차단)
+    target = float(round_to_kr_tick(target, "down"))  # 호가 정렬(보수적 — 도달 가능 목표)
+    return target if target > entry else None
+
+
 def _scenario_target(kl: KeyLevels, entry: float, daily_atr: float | None) -> float | None:
     """1차 목표가 = 멀티TF 레벨 맵(L-6)에서 entry x (1+eps) **위** 최근접 존의 하단(보수).
 
@@ -166,22 +226,79 @@ def _scenario_target(kl: KeyLevels, entry: float, daily_atr: float | None) -> fl
     hard_ceiling(limit_up_price·KR ±30%) 위 목표는 도달 불가 → 클램프. 호가 정렬(보수적 down).
     ATR 부재/비유한 → eps 0(자기참조만 strict-above 로 배제)."""
     lmap = build_level_map(kl, price=entry, daily_atr=daily_atr if daily_atr is not None else 0.0)
-    eps = (
-        _K_TARGET_MIN_DIST_ATR * daily_atr
-        if daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0
-        else 0.0
-    )
-    floor = entry + eps
+    floor = entry + _target_eps(daily_atr)
     # entry+eps 위 존들의 lo(보수 — 존 하단 도달로 목표 성립). zones 는 strength 정렬이라 lo 로 재선별.
     above = [z.lo for z in lmap.zones if z.lo > floor]
     if not above:
         return None  # 트레일 모드(위에 저항 없음 = 신고가 — honest None)
-    target = min(above)  # entry 위 가장 가까운 존 하단(과대 R:R 차단)
-    cap = lmap.hard_ceiling  # 상한가 위 목표는 날조(KR ±30% 하드 천장)
-    if cap is not None and target > cap:
-        target = cap
-    target = float(round_to_kr_tick(target, "down"))  # 호가 정렬(보수적 — 도달 가능 목표)
-    return target if target > entry else None
+    return _finalize_target(min(above), entry, lmap.hard_ceiling)
+
+
+def _recent_leg_height(kl: KeyLevels) -> float | None:
+    """measured-move 캡용 recent-leg(최근 스윙 lo→hi 1-leg) 높이. **전용 measured-move-leg primitive 는
+    스키마에 없어**(pattern_target 은 이미 투영된 목표), 계약 승인대로 최근 스윙 lo→hi 로 정의한다:
+    lo = intraday_swing_low(진입 TF 최근 confirmed swing-low) 우선·부재 시 prior_low, hi = prior_high.
+    finite>0·hi>lo 만 유효(honest None). 완료봉 유래(look-ahead-safe)."""
+    lo = _first_finite(
+        getattr(kl, "intraday_swing_low", None), getattr(kl, "prior_low", None)
+    )
+    hi = _first_finite(getattr(kl, "prior_high", None))
+    if lo is None or hi is None or hi <= lo:
+        return None
+    return hi - lo
+
+
+def _measured_move_capped_target(
+    kl: KeyLevels, entry: float, daily_atr: float | None
+) -> float | None:
+    """impulse 목표 = measured-move 투영(recent-leg 높이x3)과 nearest 구조존 중 **보수(가까운 쪽)**.
+
+    투영 = entry + recent-legx3(전체 swing height 금지 = RR 착시 차단·크립토 04 §16.2). 이 투영이 있으면
+    ①위 구조 존이 없을 때(신고가·open air)는 순수 트레일(None) 대신 이 measured-move 목표를 주고 ②위
+    구조 존이 있으면 그 nearest 존과 min(가까운 쪽) = 먼 저항으로 RR 부풀리지 않게 캡한다. recent-leg 부재
+    (측정 불능) → nearest-only(honest·기존 최근접 저항). 둘 다 부재 → None(트레일 모드 동형).
+    ※ pattern_target 은 이미 build_level_map 존에 수집돼 nearest 에 반영되므로 여기서 별도 소비하지 않는다
+    (이중 계상 = dead 분기 회피). hard_ceiling 클램프·호가 정렬은 공통(_finalize_target)."""
+    lmap = build_level_map(kl, price=entry, daily_atr=daily_atr if daily_atr is not None else 0.0)
+    floor = entry + _target_eps(daily_atr)
+    above = [z.lo for z in lmap.zones if z.lo > floor]
+    nearest = min(above) if above else None
+    leg = _recent_leg_height(kl)
+    proj = entry + _MEASURED_MOVE_LEG_MULT * leg if leg is not None else None  # recent-legx3 투영
+    cands = [c for c in (proj, nearest) if c is not None and c > entry]
+    if not cands:
+        return None
+    return _finalize_target(min(cands), entry, lmap.hard_ceiling)  # 보수 = 가까운 쪽
+
+
+def _opposite_band_target(
+    kl: KeyLevels, entry: float, daily_atr: float | None
+) -> float | None:
+    """mean_revert 목표 = 진입 지지존 반대편 **저항 계열** 존(레인지 상단)의 하단(보수). level_map zones
+    중 entry 위 저항 계열(_RESISTANCE_SOURCES) 존 최근접 lo. 저항 계열 존 부재 시 nearest 임의 존으로
+    폴백(honest — 반대 밴드가 구조적으로 잡히지 않으면 최근접 저항 근사). entry 위 존 전무 → None(트레일)."""
+    lmap = build_level_map(kl, price=entry, daily_atr=daily_atr if daily_atr is not None else 0.0)
+    floor = entry + _target_eps(daily_atr)
+    above = [z for z in lmap.zones if z.lo > floor]
+    if not above:
+        return None  # 위에 존 전무 = 반대 밴드 부재(honest None)
+    resist = [z.lo for z in above if any(s in _RESISTANCE_SOURCES for s in z.sources)]
+    raw = min(resist) if resist else min(z.lo for z in above)  # 저항 계열 우선·부재 시 nearest 폴백
+    return _finalize_target(raw, entry, lmap.hard_ceiling)
+
+
+def _resolve_scenario_target(
+    kl: KeyLevels, entry: float, daily_atr: float | None, target_policy: str
+) -> float | None:
+    """target_policy 별 1차 목표가 분기(원칙 H 단일표). trail=None·measured_move_capped·opposite_band=
+    situation 신규 정책·그 외(nearest_resistance/session_close)=기존 최근접 저항 존(byte-identical)."""
+    if target_policy == TARGET_TRAIL:
+        return None  # 고정 TP 미산출(돌파 open upside·트레일)
+    if target_policy == TARGET_MEASURED_MOVE_CAPPED:
+        return _measured_move_capped_target(kl, entry, daily_atr)
+    if target_policy == TARGET_OPPOSITE_BAND:
+        return _opposite_band_target(kl, entry, daily_atr)
+    return _scenario_target(kl, entry, daily_atr)  # nearest_resistance / session_close
 
 
 def _finish_plan(
@@ -199,11 +316,13 @@ def _finish_plan(
     (이원화 방지·원칙 D). 스톱 = floor - _K_STOP_ATR x ATR(P0-3 min-floor·round-down·저가주
     degenerate 가드).
 
-    **ST2 target_policy** (ScenarioTemplate):
+    **ST2/W2-S1 target_policy** (_resolve_scenario_target 단일표):
     - ``nearest_resistance`` / ``session_close``: 멀티TF 최근접 저항(기존 _scenario_target).
       session_close 도 스캔 시점엔 구조 맵으로 근사(별도 시가 청산은 manage 층).
     - ``trail``: 고정 목표가 없음(open upside 돌파 — nearest-TP RR 왜곡 제거). target=None·
       gap trail_mode. EntryGateProfile.open_upside 와 정합.
+    - ``measured_move_capped`` (impulse): measured-move 투영(recent-legx3 캡)·nearest 보수.
+    - ``opposite_band`` (mean_revert): 반대 밴드(레인지 상단 저항존).
     rr = (target-entry)/(entry-stop), round-to-0.0 은 honest None."""
     stop: float | None = None
     if floor is not None and daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0:
@@ -226,11 +345,8 @@ def _finish_plan(
             if 0.0 < stop_candidate < entry:
                 stop = stop_candidate
 
-    # ST2: trail = 고정 TP 미산출(돌파 open upside). 그 외 = 기존 nearest resistance.
-    if target_policy == TARGET_TRAIL:
-        target = None
-    else:
-        target = _scenario_target(kl, entry, daily_atr)
+    # ST2/W2-S1: target_policy 별 분기(trail=None·measured_move·opposite_band·nearest).
+    target = _resolve_scenario_target(kl, entry, daily_atr, target_policy)
 
     rr: float | None = None
     if stop is not None and target is not None and entry > stop and target > entry:
@@ -337,9 +453,13 @@ def build_trade_plan(
         floor = support_floor if support_floor is not None else _first_finite(
             kl.support_zone_lo, kl.support
         )
-    # ST2: template.target_policy (돌파 trail · 눌림 nearest).
+    # ST2/W2-S1: effective target_policy = situation override(impulse/mean_revert/trend_continuation)
+    # 아니면 template.target_policy(session 은 스캔-컨텍스트 우선). situation 은 _spec 에서 해석
+    # (미등록/부재 → None → 템플릿 유지 byte-identical).
+    situation = _spec.situation if _spec is not None else None
     return _finish_plan(
-        kl, entry, floor, daily_atr, basis, target_policy=tmpl.target_policy,
+        kl, entry, floor, daily_atr, basis,
+        target_policy=resolve_target_policy(tmpl, situation),
     )
 
 

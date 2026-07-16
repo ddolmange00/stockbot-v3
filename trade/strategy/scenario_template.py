@@ -45,6 +45,10 @@ LEG3_STRUCTURE_ONLY = "structure_only"
 TARGET_TRAIL = "trail"
 TARGET_NEAREST = "nearest_resistance"
 TARGET_SESSION = "session_close"
+# W2-S1(2026-07-17): situation 이 지배하는 신규 목표 정책. 템플릿엔 직접 등장하지 않고(어휘만 확장)
+# situation override(trade_plan.resolve_target_policy)가 공급 — _finish_plan 이 이 값으로 분기.
+TARGET_MEASURED_MOVE_CAPPED = "measured_move_capped"  # impulse: measured-move 투영(recent-legx3 캡)
+TARGET_OPPOSITE_BAND = "opposite_band"               # mean_revert: 반대 밴드(레인지 상단 저항존)
 
 GATE_OPEN = "open_upside"
 GATE_FIXED = "fixed_target"
@@ -65,7 +69,10 @@ FAMILY_DEFAULT = "DEFAULT_CONSERVATIVE"
 
 _LEG2_POLICIES = frozenset({LEG2_OFF, LEG2_RANGE_MID, LEG2_STRUCTURE})
 _LEG3_POLICIES = frozenset({LEG3_OFF, LEG3_STRUCTURE_ONLY})
-_TARGET_POLICIES = frozenset({TARGET_TRAIL, TARGET_NEAREST, TARGET_SESSION})
+_TARGET_POLICIES = frozenset({
+    TARGET_TRAIL, TARGET_NEAREST, TARGET_SESSION,
+    TARGET_MEASURED_MOVE_CAPPED, TARGET_OPPOSITE_BAND,
+})
 _GATE_POLICIES = frozenset({GATE_OPEN, GATE_FIXED})
 
 
