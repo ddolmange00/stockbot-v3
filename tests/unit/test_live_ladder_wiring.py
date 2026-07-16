@@ -1005,6 +1005,8 @@ def test_ladder_build_three_leg_parity_with_shadow(tmp_path):
 def test_e2e_leg3_rearm_after_leg2_grow_then_final_fill(tmp_path):
     """rearm e2e: leg3 보유 트리거 → leg2 터치·grow 후 트리거가 **rearm**(leg3 승격·disarm 아님) →
     다음 틱 leg3 터치 → grow → 트리거 해소(사다리 종료). 앞당김 추적 상태 승계 확인."""
+    from trade.shared.quant.limit_reaper import ReapParams
+
     runtime, rt, box, price_box = _rt_wide(
         tmp_path, rows=[_balance_row(SYM, 21, avg=75000.0)], price=72000.0,
     )
@@ -1012,8 +1014,14 @@ def test_e2e_leg3_rearm_after_leg2_grow_then_final_fill(tmp_path):
     trig = replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=10)
     ledger.ladder_triggers[SYM] = trig
     managed = {SYM: _armed_position()}
+    # M-U7 leg2 forecast 게이트 우회: 이 e2e 는 leg3 rearm 사다리 역학(승격·마커 해소·grow 수학)을
+    # 격리 검증한다. 언더워터 rung 터치 시 forecast 가 EXIT lean → 게이트가 leg2 add 를 정당하게 보류
+    # (forecast_exit_block_leg2)하나, 그 게이트 자체는 test_leg2_forecast_* 소관이다. 기존 reap 테스트
+    # (test_leg2_reaped_when_volume_gone)와 동형으로 forecast_gated=False 로 통과시킨다.
+    _reap = ReapParams(forecast_gated=False)
     # tick1: price 72000 = leg2 터치 → MARKET BUY·grow(21→42) → rearm(leg3 승격)
-    r1 = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger)
+    r1 = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger,
+                    reap_params=_reap)
     assert r1.ladder_submissions[SYM].submitted is True
     assert r1.ladder_submissions[SYM].action == "leg2_fill"
     assert _lk.get(managed, SYM).qty_open == 42
@@ -1027,7 +1035,8 @@ def test_e2e_leg3_rearm_after_leg2_grow_then_final_fill(tmp_path):
     # tick2: 잔고 42 동기 + price 71500 = 승격 rung 터치 → grow(42→52) → 트리거 해소
     box["rows"] = [_balance_row(SYM, 42, avg=73500.0)]
     price_box["price"] = 71500.0
-    r2 = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger)
+    r2 = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger,
+                    reap_params=_reap)
     assert r2.ladder_submissions[SYM].submitted is True
     grown = _lk.get(managed, SYM)
     assert grown.qty_open == 52

@@ -994,10 +994,13 @@ def test_daily_loss_anchor_survives_restart_same_day(tmp_path):
 
 def test_hold_updates_high_water_in_place(tmp_path):
     """A HOLD with a new high carries the high-water UP in place (so a later trail has the mark)."""
-    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
-    managed = {SYM: _position()}  # entry 70000, high 70000; price 70500 (above stop, below tp1)
+    # M-U9(bd0a596): arm_r 0.75→0.35 → BE arming 임계 = entry+0.35*R = 70350. 원 의도(순수 HOLD 가
+    # high-water 만 in-place 상향·stop 불변)를 보존하려 arm 미만 70300(+0.3R)으로 조정(70500 은 이제
+    # breakeven_armed 로 stop 을 70000 으로 올려 "unchanged" 계약을 깬다).
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70300.0)
+    managed = {SYM: _position()}  # entry 70000, high 70000; price 70300 (above stop, below tp1·BE arm)
     order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
-    assert _lk.get(managed, SYM).high_water_price == 70500.0
+    assert _lk.get(managed, SYM).high_water_price == 70300.0
     assert _lk.get(managed, SYM).current_stop == 69000.0  # unchanged
 
 
@@ -1750,7 +1753,19 @@ class _StubRvolFeed:
 
 def _rt_rvol(tmp_path, *, rvol, price):
     import dataclasses as _d
-    runtime, rt, _hb, pb = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=price)
+    runtime, _base_rt, _hb, pb = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=price)
+    # anticipatory_stop(order_loop fallback)는 manage 가 청산 안 함(exit_sub is None)일 때만 도달한다
+    # (order_loop.py:4389 `exit_sub is None` 가드). 헌데 #6 역신호 청산(reverse_signal, M-U6)이
+    # 구조이탈 포지션(price<structure_lo)에 대해 forecast EXIT lean(structure 축 + volume 축 = n_axes>=2)
+    # 이면 tick 1 에 manage 층에서 선청산한다 → anticipatory fallback 을 선점. reverse_signal 은 다축 forecast
+    # 가 확신을 가질 때(n_axes>=2 ∧ EXIT)만 발동하고, anticipatory 는 forecast 가 저확신(예: rvol 피드 부재로
+    # volume 축 결손 → n_axes<2, NullIndicatorFeed live)일 때의 구조이탈 확정 fallback 이다. 이 wiring 테스트는
+    # 그 fallback 분기(streak 영속·confirm 게이트·제출)를 격리 검증하므로 reverse_signal 을 끈다(Group 3 동형
+    # "forecast 비차단 조건 주입"). ⚠️ prod 기본은 reverse_signal_enabled=True — 아래 latent 결합 참조.
+    rt = build_order_runtime(
+        runtime,
+        manage_params=ManageParams(pyramid_conviction_gated=False, reverse_signal_enabled=False),
+    )
     return runtime, _d.replace(rt, indicators=_StubRvolFeed(rvol)), pb
 
 

@@ -153,7 +153,9 @@ def test_surface_export_shows_band_fields():
         plan_qty_leg1=5, plan_risk_krw=500.0,
         scenario_id="s1",
     )
-    view = _scenario_view(rec)
+    # f20578d: _scenario_view 가 심볼→라이브가 marks 를 필수 인자로 받음(current_price 원천).
+    # 이 테스트는 밴드 필드만 검증 → 빈 marks(current_price=None)로 호출.
+    view = _scenario_view(rec, {})
     assert view["entry1_best"] == 98.0
     assert view["entry1_worst"] == 100.0
     assert view["entry2_best"] == 93.0
@@ -169,7 +171,8 @@ def test_surface_export_legacy_point_band():
         archetype=Archetype.PULLBACK,
         entry1=100.0, stop=90.0, candidate_view=_view(),
     )
-    view = _scenario_view(rec)
+    # f20578d: marks 필수 인자(위 참조) — 밴드 필드만 검증하므로 빈 marks.
+    view = _scenario_view(rec, {})
     assert view["entry1_best"] == 100.0
     assert view["entry1_worst"] == 100.0
     assert view["entry2_best"] is None

@@ -27,7 +27,7 @@ from trade.infra.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
 )
-from trade.manage.models import Position, PositionState
+from trade.manage.models import ManageParams, Position, PositionState
 from trade.manage.position_store import RuntimeState, RuntimeStateStore
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -57,19 +57,32 @@ _SIXTH_SESSION = (2026, 7, 3)
 _FIVE_DATES = {"2026-06-27", "2026-06-29", "2026-06-30", "2026-07-01", "2026-07-02"}
 
 
+# time_stop wiring(bars_held→stall→exit)을 격리하는 params. 신규 동적 관리 feature 2종이 이 wiring 을
+# 간섭하기 때문(둘 다 의도된 소스 거동):
+#   ① winner_conviction_modulated(P-DYN-1·bd0a596): forecast EXIT lean 시 eff stall_bars 를 5→4 로 동적
+#      축소 → dead-money 가 6번째가 아닌 5번째 세션(bars_held=4)에 발화(조기).
+#   ② rescenario_enabled(P-RS·d89e773): 첫 관리 틱에서 intraday_structure_raise(RESCENARIO)가 time_stop
+#      을 선점(exit 아닌 RESCENARIO 반환) → 단일-틱 round-trip 테스트에서 time_stop 미발화.
+# 이 두 테스트는 STATIC time_stop wiring(stall=5·정적 발화)을 검증하므로 두 feature 를 끈다(각 feature 의
+# 동적 거동은 별도 테스트 소관). ⚠️ prod 기본은 둘 다 True.
+_STATIC_TIMESTOP_PARAMS = ManageParams(
+    winner_conviction_modulated=False, rescenario_enabled=False
+)
+
+
 def _kst_10am(y: int, m: int, d: int) -> datetime:
     """KST 10:00 = UTC 01:00 (mid continuous-session on a trading day)."""
     return datetime(y, m, d, 1, 0, 0, tzinfo=UTC)
 
 
-def _rt(tmp_path, *, price: float):
+def _rt(tmp_path, *, price: float, manage_params: ManageParams | None = None):
     holdings_box = {"rows": [_balance_row(SYM, 10)]}
     price_box = {"price": price}
     http = httpx.Client(
         transport=_router(holdings_box=holdings_box, price_box=price_box)
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    return runtime, build_order_runtime(runtime)
+    return runtime, build_order_runtime(runtime, manage_params=manage_params)
 
 
 def _position() -> Position:
@@ -144,7 +157,7 @@ def test_live_intraday_ticks_same_session_do_not_advance(tmp_path):
 def test_live_time_stop_fires_full_exit_on_sixth_session(tmp_path):
     """bars_held reaches stall (5) on the 6th distinct session -> M-7 decider returns time_stop
     FULL_EXIT -> the EXISTING exit path submits ONE market SELL (no new order code)."""
-    runtime, rt = _rt(tmp_path, price=_DEAD)
+    runtime, rt = _rt(tmp_path, price=_DEAD, manage_params=_STATIC_TIMESTOP_PARAMS)
     ledger = LoopLedger()
     managed = {SYM: _position()}
     for y, m, d in _FIVE_SESSIONS:
@@ -194,7 +207,7 @@ def test_seen_dates_durable_round_trip(tmp_path):
 
     # a fresh ledger seeded from the restored state (as run_order_loop does at boot) carries the seen
     # dates forward -> the 6th session pushes bars_held to the stall horizon and fires the time-stop.
-    runtime, rt = _rt(tmp_path, price=_DEAD)
+    runtime, rt = _rt(tmp_path, price=_DEAD, manage_params=_STATIC_TIMESTOP_PARAMS)
     ledger = LoopLedger(
         seen_trading_dates={s: set(d) for s, d in reloaded.seen_trading_dates.items()}
     )

@@ -57,17 +57,30 @@ def test_archetype_gap_down_fills_at_gap_open_honest_loss():
 
 
 def test_archetype_slow_bleed_cut_by_time_stop():
-    """dead money(횡보~약간하락·MFE<0.5R): time_stop(stall 5봉)이 컷 → 큰 손실 前 탈출."""
+    """dead money(횡보~약간하락·MFE<0.5R): time_stop(stall 5봉)이 컷 → 큰 손실 前 탈출.
+
+    ⚠️ rescenario_enabled=False 로 이 아키타입의 target 거동(time_stop)을 격리한다. 커밋 4cc7731
+    (#8 trail defer)이 resim_campaign 에 RESCENARIO 반영을 추가한 뒤, intraday_structure_raise 가
+    bar low 를 structure_lo 로 승격→structure_lo_raise 가 스톱을 그 바로 아래로 트레일해 하락 드리프트
+    아키타입에서 time_stop 前 stop_hit 을 유발한다(구조 트레일은 별도 cross-cutting feature·자체
+    테스트 소관). 이 archetype 은 time_stop 컷을 특성화하므로 구조 트레일을 끈다."""
     r = _run([(100, 101, 98, 99), (99, 101, 97, 98), (98, 100, 97, 99), (99, 100, 96, 97),
-              (97, 99, 95, 96), (96, 98, 94, 95), (95, 97, 93, 94)])
+              (97, 99, 95, 96), (96, 98, 94, 95), (95, 97, 93, 94)],
+             params=ManageParams(rescenario_enabled=False))
     assert r.exit_reason == "time_stop"
     assert -1.0 < r.net_r < 0.0     # 스탑(-1R)까지 안 가고 컷
 
 
 def test_archetype_v_recovery_survives_dip_then_wins():
-    """스탑 근처(low 92>90)까지 눌렸다 강한 회복: 조기 스탑아웃 없이 생존 → TP 사다리 win."""
+    """스탑 근처(low 92>90)까지 눌렸다 강한 회복: 조기 스탑아웃 없이 생존 → TP 사다리 win.
+
+    ⚠️ rescenario_enabled=False 로 이 아키타입의 target 거동(눌림 생존)을 격리한다(위 slow_bleed 와
+    동일 근거·4cc7731). 구조 트레일 ON 이면 bar0 low 92 가 structure_lo 로 승격→스톱이 91.908 로
+    올라가 bar1 low 91(더 깊은 눌림)에 stop_hit → "생존" 특성화가 깨진다. 구조 인식 스톱 자체는 별도
+    feature 로 정당하나(더 깊은 저점=구조 붕괴), 이 archetype 은 고정-스톱(90) 생존을 특성화한다."""
     r = _run([(100, 101, 92, 93), (93, 95, 91, 94), (94, 103, 93, 102),
-              (102, 112, 101, 111), (111, 120, 110, 119)])
+              (102, 112, 101, 111), (111, 120, 110, 119)],
+             params=ManageParams(rescenario_enabled=False))
     assert r.win and r.net_r > 1.0
     assert r.exit_reason != "stop_hit"   # 눌림에서 스탑아웃 안 됨
     assert r.n_partials == 2

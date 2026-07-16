@@ -179,7 +179,9 @@ def test_existing_branches_intact_with_new_fields():
     pm = PositionManager(ManageParams())
     assert pm.manage(_pos(), _tick(110.0)).reason == "tp1_partial_breakeven_stop"  # TP1
     assert pm.manage(_pos(), _tick(90.0)).reason == "stop_hit"                     # 보호스톱
-    assert pm.manage(_pos(), _tick(105.0)).reason == "hold"                        # 이익 중 hold
+    # 이익 중 hold: arm_r=0.35(M-U9) 로 BE arming 임계 = entry+0.35*R = 103.5. 원 의도(BE 미도달
+    # 소폭이익 → 순수 hold)를 보존하려 임계 미만 103.0(+0.3R)로 조정(105 는 이제 breakeven_armed).
+    assert pm.manage(_pos(), _tick(103.0)).reason == "hold"                        # 이익 중 hold(BE 미도달)
 
 
 # --------------------------------------------------------------------------- shadow 배선(1회 한정·영속)

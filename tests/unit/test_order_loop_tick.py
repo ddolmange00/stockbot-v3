@@ -36,7 +36,7 @@ from trade.infra.runtime.order_loop import (
 )
 from trade.infra.runtime.supervisor import supervise
 from trade.manage.keys import make_position_key
-from trade.manage.models import Position, PositionAction, PositionState
+from trade.manage.models import ManageParams, Position, PositionAction, PositionState
 from trade.manage.position_store import OpenBuyIntent, RuntimeState
 from trade.risk.trading_arm import arm_for_minutes
 from trade.shared.contracts.candidate_schema import (
@@ -152,7 +152,8 @@ def _router(*, balance_rows=(), price: float | None = None,
     return httpx.MockTransport(handler)
 
 
-def _rt(tmp_path, *, balance_rows=(), price=None, enable_trading="true", live_equity=None):
+def _rt(tmp_path, *, balance_rows=(), price=None, enable_trading="true", live_equity=None,
+        manage_params=None):
     http = httpx.Client(
         transport=_router(balance_rows=balance_rows, price=price, live_equity=live_equity)
     )
@@ -160,7 +161,9 @@ def _rt(tmp_path, *, balance_rows=(), price=None, enable_trading="true", live_eq
         _settings(tmp_path, enable_trading=enable_trading),
         now_iso=NOW, nonce="ab12", http=http,
     )
-    return runtime, build_order_runtime(runtime, conviction_params=_C1B_GRADE_A)
+    return runtime, build_order_runtime(
+        runtime, conviction_params=_C1B_GRADE_A, manage_params=manage_params
+    )
 
 
 def _h(symbol: str, qty: int, avg: float = 70000.0) -> Holding:
@@ -238,9 +241,17 @@ def test_tick_quarantined_arg_blocks_entry(tmp_path):
 
 
 def test_manage_dry_run_hold_does_not_exit(tmp_path):
-    # entry 70000, stop 69000 (R=1000), tp1 = 71000; price 70500 is above stop, below tp1 -> HOLD
+    # entry 70000, stop 69000 (R=1000), tp1 = 71000; 이 테스트의 intent = 중립 관리 틱이 exit 를 제출
+    # 하지 않음(would_exit False·orders_submitted 0). 신규 동적 관리 feature 들이 중립 포지션에도 발화해
+    # 순수 HOLD 를 깬다: ①arm_r=0.35(M-U9·bd0a596) → +0.5R 에서 BE arm=trail ②intraday_structure_raise
+    # (P-RS·rescenario) → day_low 기반 structure 승격(indicator 캐시 의존 → 순서 의존적 rescenario).
+    # 이 wiring 테스트는 그 feature 들 밖이라 끄고(각 feature 자체 테스트 소관) 결정적 HOLD 를 얻는다.
     runtime, rt = _rt(
-        tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0
+        tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0,
+        manage_params=ManageParams(
+            arm_r=0.9, rescenario_enabled=False, structure_lo_raise_enabled=False,
+            winner_conviction_modulated=False,
+        ),
     )
     managed = {"005930": _position("005930", 10)}
     report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)

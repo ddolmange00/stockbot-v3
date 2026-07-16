@@ -183,10 +183,13 @@ def test_env_arm_lock_roundtrip():
 
 
 def test_env_unset_defaults_preserve_baseline_behavior():
-    """env 미설정 → ManageParams 기본값(arm 0.75/lock 0.0/mult 3.0) — 기본 거동 불변 증명."""
+    """env 미설정 → ManageParams 기본값(arm 0.35/lock 0.0/mult 3.0) — 기본 거동 불변 증명.
+
+    M-U9(bd0a596): arm_r 기본 0.75→0.35(prior-first, pre-TP1 BE 더 이르게). env fallback 이
+    ManageParams 현행 기본값을 그대로 반사함을 검증(테스트 의도 = env 미설정 시 기본값 반사)."""
     s = Settings({}, "test")
     _def = ManageParams()
-    assert s.get_float("ARM_R", _def.arm_r) == 0.75
+    assert s.get_float("ARM_R", _def.arm_r) == 0.35
     assert s.get_float("LOCK_R", _def.lock_r) == 0.0
     assert s.get_float("TRAIL_CHANDELIER_MULT", _def.chandelier_mult or 3.0) == 3.0
 
