@@ -68,6 +68,12 @@ _V2_KR_TIER_FLOORS_KRW: tuple[tuple[str, float], ...] = (
 #                          거리 = 1.0*ATR14 보장(과타이트 whipsaw 방지·research/03 E2 §1 이견 채택).
 DEFAULT_STOP_BUFFER_ATR = 0.4
 DEFAULT_STOP_MIN_ATR = 1.0
+# W2-S5(2026-07-17) min-floor style split(A-5). style-blind 1.0ATR 하한은 타이트 구조를 논지로 하는
+# 단타(eod_flatten)에서 스톱 과확대→qty 축소→RR 악화(빈도 억제 주범·크립토 04 §16.2 "style-blind 게이트").
+# W4 검수 판정 = 제거가 아니라 **style split 존치**(스윙 whipsaw 방어는 인정). DAY 하한을 0.5ATR 로 낮춰
+# 스톱 타이트닝을 허용하되 SWING 1.0 은 불변(whipsaw 방어 보존). 이론 prior — shadow forward 로 보정
+# (원칙 G·하드코딩 단정 아님). env STOP_MIN_ATR_DAY 로 조정(STOP_MIN_ATR = SWING 하한, 2키).
+DEFAULT_STOP_MIN_ATR_DAY = 0.5
 
 
 @dataclass(frozen=True)
@@ -135,6 +141,10 @@ class SizingParams:
     # 이 값*ATR14 보다 작으면 stop 을 entry - stop_min_atr*ATR 로 내린다(과타이트 whipsaw 방지). 구조
     # 경로에만 적용(tier ATR 은 이미 배수 1.0~2.5 라 floor 불요). env STOP_MIN_ATR·기본=DEFAULT_STOP_MIN_ATR.
     stop_min_atr: float = DEFAULT_STOP_MIN_ATR
+    # W2-S5(2026-07-17): 단타(eod_flatten) min-floor. size_long(eod_flatten=True) 경로에서 stop_min_atr
+    # 대신 이 값을 쓴다(SWING 1.0 불변·타이트 구조 단타는 0.5ATR 하한). env STOP_MIN_ATR_DAY·기본=
+    # DEFAULT_STOP_MIN_ATR_DAY. shadow forward 로 보정(원칙 G).
+    stop_min_atr_day: float = DEFAULT_STOP_MIN_ATR_DAY
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이므로 risk%/notional%는 boot에서 범위검증(<=0이면 무포지션/음수 사이징,
@@ -170,6 +180,12 @@ class SizingParams:
                 and math.isfinite(self.stop_min_atr) and self.stop_min_atr > 0):
             raise ValueError(
                 f"stop_min_atr must be a finite number > 0, got {self.stop_min_atr!r}"
+            )
+        # W2-S5: stop_min_atr_day > 0 (stop_min_atr 동형 가드).
+        if not (isinstance(self.stop_min_atr_day, (int, float))
+                and math.isfinite(self.stop_min_atr_day) and self.stop_min_atr_day > 0):
+            raise ValueError(
+                f"stop_min_atr_day must be a finite number > 0, got {self.stop_min_atr_day!r}"
             )
 
 
@@ -228,6 +244,7 @@ class RiskSizer:
         support_floor: float | None = None,
         risk_multiplier: float = 1.0,
         structure_stop: float | None = None,
+        eod_flatten: bool = False,
     ) -> SizingResult:
         """Compute (stop_loss, qty) for a long entry under a fixed krw risk budget.
 
@@ -239,7 +256,12 @@ class RiskSizer:
         ``structure_stop`` (S0D-D0, flow/13·2026-07-03): 전략별 구조 스톱 기준 레벨(예: ORB 레인지
         하단 orb_low). 주어지면 stop = 구조 - structure_buffer_atr*ATR (버퍼 0.4가 최소거리 보장자 —
         별도 ATR floor 는 FINDING-1 로 제거됨·2026-07-05 검수 docstring 정정). ``support_floor`` 와
-        **상호배타**(둘 다 non-None = ValueError·설계 충돌: 호출부가 전략 stop_source 유무로 택일)."""
+        **상호배타**(둘 다 non-None = ValueError·설계 충돌: 호출부가 전략 stop_source 유무로 택일).
+
+        ``eod_flatten`` (W2-S5·min-floor style split): 단타(EOD 청산 전략·``StrategySpec.eod_flatten``)이면
+        구조 경로 min-floor 하한을 ``stop_min_atr_day``(0.5ATR)로, 아니면 ``stop_min_atr``(SWING 1.0ATR)로
+        적용한다. structure 경로에만 영향(support_floor·tier-ATR 경로 무영향). 기본 False(=SWING 하한)이라
+        미지정 호출부는 byte-identical. trade_plan._finish_plan(스캐너 표시) 미러 — 드리프트 가드 강제."""
         if structure_stop is not None and support_floor is not None:
             raise ValueError(
                 "size_long: structure_stop and support_floor are mutually exclusive "
@@ -280,8 +302,10 @@ class RiskSizer:
             stop_loss = structure_stop - self._p.structure_buffer_atr * atr
             stop_basis = "structure"
             # P0-3 min-floor: 구조 스톱이 진입가에 초근접(눌림 앵커≈support 등)하면 (entry-stop) 이
-            # 과도하게 타이트(whipsaw) → 최소거리 = stop_min_atr*ATR 보장(구조 경로에만·tier 는 불요).
-            min_floor_stop = entry_price - self._p.stop_min_atr * atr
+            # 과도하게 타이트(whipsaw) → 최소거리 보장(구조 경로에만·tier 는 불요). W2-S5: 하한을 style
+            # 로 분기 — 단타(eod_flatten) 0.5ATR / 스윙 1.0ATR(타이트 단타 빈도억제 완화·SWING whipsaw 방어).
+            min_stop_atr = self._p.stop_min_atr_day if eod_flatten else self._p.stop_min_atr
+            min_floor_stop = entry_price - min_stop_atr * atr
             if stop_loss > min_floor_stop:
                 stop_loss = min_floor_stop
                 stop_basis = "structure+floor"

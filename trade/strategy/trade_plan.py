@@ -68,7 +68,12 @@ _ARCHETYPE_BASIS: dict[str, str] = {
 # 기계 강제(engine.strategy → engine.risk import 회피). 시나리오 stop == 실행 structure stop(라운딩만
 # downstream 차이)이 성립하도록 P0-3 min-floor 도 여기 미러한다.
 _K_STOP_ATR = 0.4
-_K_STOP_MIN_ATR = 1.0   # P0-3 min-floor = risk_sizer.DEFAULT_STOP_MIN_ATR(드리프트 가드 강제)
+_K_STOP_MIN_ATR = 1.0   # P0-3 min-floor(SWING) = risk_sizer.DEFAULT_STOP_MIN_ATR(드리프트 가드 강제)
+# W2-S5(2026-07-17) min-floor style split(A-5): 단타(eod_flatten)는 타이트 구조 논지라 하한을 0.5ATR 로
+# 완화(스톱 과확대→qty 축소→RR 악화 = 빈도억제 완화). SWING 1.0 불변(whipsaw 방어 존치). risk_sizer.
+# DEFAULT_STOP_MIN_ATR_DAY 미러 — test_p0_2_buffer_ssot_drift_guard 가 두 곳 동일을 기계 강제(SSOT).
+# 이론 prior·shadow forward 보정(원칙 G). env STOP_MIN_ATR_DAY(risk_sizer 소비·2키).
+_K_STOP_MIN_ATR_DAY = 0.5
 # S0D Phase2 T-1(2026-07-07): 1차 목표가는 entry x (1+eps) **위** 최근접 레벨 존에서 찾는다. eps =
 # _K_TARGET_MIN_DIST_ATR x ATR = 진입앵커 자기참조 배제(진입 저항 == 목표 저항 소스 충돌로 target 이
 # entry 바로 위에서 잡혀 rr<1 인 감사 축3 결함 차단). prior 0.25 x ATR — 문헌 확정값 없음(§7 근접도
@@ -324,12 +329,15 @@ def _finish_plan(
     basis: str,
     *,
     target_policy: str = TARGET_NEAREST,
+    min_stop_atr: float = _K_STOP_MIN_ATR,
 ) -> TradePlan:
     """진입 앵커·스톱 floor 가 확정된 뒤 stop/target/rr 을 계산해 TradePlan 을 완성(순수·honest-None).
 
     setup 경로(build_trade_plan)와 generic 경로(structure_generic)가 **동일** stop 산식을 공유한다
     (이원화 방지·원칙 D). 스톱 = floor - _K_STOP_ATR x ATR(P0-3 min-floor·round-down·저가주
-    degenerate 가드).
+    degenerate 가드). ``min_stop_atr`` (W2-S5 style split) = min-floor 하한 배수 — setup 경로가 단타
+    (eod_flatten)면 _K_STOP_MIN_ATR_DAY(0.5)·스윙/generic 이면 기본 _K_STOP_MIN_ATR(1.0)을 넘긴다
+    (risk_sizer.size_long eod_flatten 미러). 값은 SWING·generic byte-identical.
 
     **ST2/W2-S1 target_policy** (_resolve_scenario_target 단일표):
     - ``nearest_resistance`` / ``session_close``: 멀티TF 최근접 저항(기존 _scenario_target).
@@ -350,7 +358,8 @@ def _finish_plan(
         # 타이트해지지 않게 한다. floor > entry(degenerate 지지-위)는 clamp 후에도 `0<stop<entry` 가드가
         # naked 방지(risk_sizer 는 tier-ATR 폴백 동형). raw_stop 이 min_floor 위면 내림.
         if floor <= entry:
-            min_floor_stop = entry - _K_STOP_MIN_ATR * daily_atr
+            # W2-S5: 하한 배수 = min_stop_atr(단타 0.5 / 스윙·generic 1.0 — 호출부가 style 로 결정).
+            min_floor_stop = entry - min_stop_atr * daily_atr
             if raw_stop > min_floor_stop:
                 raw_stop = min_floor_stop
         # 저가주+큰 ATR 이면 후보가 <=0 — round_to_kr_tick 는 양수만 받으므로 사전 가드(honest None,
@@ -480,9 +489,15 @@ def build_trade_plan(
     # 아니면 template.target_policy(session 은 스캔-컨텍스트 우선). situation 은 _spec 에서 해석
     # (미등록/부재 → None → 템플릿 유지 byte-identical).
     situation = _spec.situation if _spec is not None else None
+    # W2-S5: min-floor style split — 단타(eod_flatten) 셋업은 0.5ATR 하한(타이트 구조), 스윙은 1.0(불변).
+    # spec 부재(playbook 미해석)면 SWING 하한(보수·byte-identical). risk_sizer.size_long(eod_flatten) 미러.
+    min_stop_atr = (
+        _K_STOP_MIN_ATR_DAY if (_spec is not None and _spec.eod_flatten) else _K_STOP_MIN_ATR
+    )
     return _finish_plan(
         kl, entry, floor, daily_atr, basis,
         target_policy=resolve_target_policy(tmpl, situation),
+        min_stop_atr=min_stop_atr,
     )
 
 

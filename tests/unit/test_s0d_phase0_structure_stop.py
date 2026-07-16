@@ -15,6 +15,7 @@ from trade.shared.contracts.candidate_schema import KeyLevels
 from trade.shared.quant.risk_sizer import (
     DEFAULT_STOP_BUFFER_ATR,
     DEFAULT_STOP_MIN_ATR,
+    DEFAULT_STOP_MIN_ATR_DAY,
     RiskSizer,
     SizingParams,
 )
@@ -23,7 +24,12 @@ from trade.strategy.strategy_spec import (
     resolve_stop_source_level,
     resolve_strategy,
 )
-from trade.strategy.trade_plan import _K_STOP_ATR, _K_STOP_MIN_ATR, build_trade_plan
+from trade.strategy.trade_plan import (
+    _K_STOP_ATR,
+    _K_STOP_MIN_ATR,
+    _K_STOP_MIN_ATR_DAY,
+    build_trade_plan,
+)
 
 from ._shadow_keys import _has_pos
 
@@ -141,11 +147,19 @@ def test_p0_4_breakout_stop_below_entry():
 # ═══════════════════════════════════════════════ P0-2 buffer SSOT 통일 + byte-identity
 def test_p0_2_buffer_ssot_drift_guard():
     """trade_plan._K_STOP_ATR == risk_sizer.DEFAULT_STOP_BUFFER_ATR (프로세스/의존 경계로 리터럴
-    복제하되 여기서 두 곳 동일을 기계 강제 — 하나만 바뀌면 실패)."""
+    복제하되 여기서 두 곳 동일을 기계 강제 — 하나만 바뀌면 실패).
+
+    W2-S5(2026-07-17): min-floor 를 style split(DAY 0.5 / SWING 1.0)로 파라미터화 — 드리프트 가드도
+    style-aware. trade_plan(_K_STOP_MIN_ATR{,_DAY})와 risk_sizer(DEFAULT_STOP_MIN_ATR{,_DAY})가 두
+    style 하한을 동일 선언해야 스캐너 표시 stop == 실행 structure stop 파리티가 유지된다."""
     assert _K_STOP_ATR == DEFAULT_STOP_BUFFER_ATR == 0.4
+    # SWING 하한 = 1.0 불변(byte-identical parity)
     assert _K_STOP_MIN_ATR == DEFAULT_STOP_MIN_ATR == 1.0
+    # DAY 하한 = 0.5(W2-S5 style split — 타이트 구조 단타 whipsaw 방어 유지하되 하한 완화)
+    assert _K_STOP_MIN_ATR_DAY == DEFAULT_STOP_MIN_ATR_DAY == 0.5
     assert SizingParams().structure_buffer_atr == DEFAULT_STOP_BUFFER_ATR
     assert SizingParams().stop_min_atr == DEFAULT_STOP_MIN_ATR
+    assert SizingParams().stop_min_atr_day == DEFAULT_STOP_MIN_ATR_DAY
 
 
 def test_p0_2_scenario_stop_equals_executed_structure_stop():
@@ -201,6 +215,55 @@ def test_p0_3_min_floor_only_structure_path_not_tier():
     sizer = RiskSizer(SizingParams(max_position_pct=1000.0))
     s = sizer.size_long(entry_price=10_000.0, atr=300.0, account_equity=10_000_000.0, tier="mega")
     assert s.stop_basis == "atr_tier"  # 1.0*300 = 9700, floor 로직 미개입
+
+
+# ═══════════════════════════════════════════════ W2-S5 min-floor style split (A-5)
+def test_w2s5_day_min_floor_tighter_than_swing():
+    """단타(eod_flatten=True)는 min-floor 0.5ATR·스윙은 1.0ATR. 구조 스톱 초근접 → 양 style 모두
+    floor 발동하되 DAY 하한이 더 얕아(=타이트 스탑·더 높음) qty 는 커진다(1R 예산 고정·스톱 타이트닝)."""
+    sizer = RiskSizer(SizingParams(max_position_pct=1000.0))
+    # structure_stop=9990 → buffer stop 9870(dist 130 < 두 floor 모두) → 양쪽 floor 발동.
+    day = sizer.size_long(entry_price=10_000.0, atr=300.0, account_equity=10_000_000.0,
+                          tier="mega", structure_stop=9_990.0, eod_flatten=True)
+    swing = sizer.size_long(entry_price=10_000.0, atr=300.0, account_equity=10_000_000.0,
+                            tier="mega", structure_stop=9_990.0, eod_flatten=False)
+    assert day.stop_basis == swing.stop_basis == "structure+floor"
+    # DAY = entry - 0.5*ATR = 9850 · SWING = entry - 1.0*ATR = 9700
+    assert (10_000.0 - day.stop_loss) == DEFAULT_STOP_MIN_ATR_DAY * 300.0 == 150.0
+    assert (10_000.0 - swing.stop_loss) == DEFAULT_STOP_MIN_ATR * 300.0 == 300.0
+    assert day.stop_loss > swing.stop_loss           # DAY 스탑 타이트(더 높음)
+    assert day.qty > swing.qty                       # 타이트 스탑 → per_share_risk 작음 → qty 큼
+
+
+def test_w2s5_size_long_default_is_swing_byte_identical():
+    """eod_flatten 미지정(기본 False) = SWING 1.0 floor = 종전 거동 byte-identical(무접촉 호출부 안전)."""
+    sizer = RiskSizer(SizingParams(max_position_pct=1000.0))
+    explicit_swing = sizer.size_long(entry_price=10_000.0, atr=300.0, account_equity=10_000_000.0,
+                                     tier="mega", structure_stop=9_990.0, eod_flatten=False)
+    default = sizer.size_long(entry_price=10_000.0, atr=300.0, account_equity=10_000_000.0,
+                              tier="mega", structure_stop=9_990.0)
+    assert default.stop_loss == explicit_swing.stop_loss == 9_700.0
+
+
+def test_w2s5_stop_min_atr_day_validation_fail_loud():
+    """STOP_MIN_ATR_DAY > 0 — 0/음수/비유한 = boot fail-loud(stop_min_atr 동형 가드)."""
+    for bad in (-0.1, 0.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="stop_min_atr_day"):
+            SizingParams(stop_min_atr_day=bad)
+
+
+def test_w2s5_trade_plan_day_scenario_stop_uses_half_atr_floor():
+    """W2-S5: build_trade_plan(단타)의 시나리오 표시 stop 도 0.5ATR floor — 실행 size_long(eod_flatten)
+    파리티(§3-J 이원화 방지). SWING 셋업은 1.0 불변(byte-identical)."""
+    atr = 300.0
+    # INTRADAY_ORB(S01_orb·eod_flatten=True): entry=orb_high, floor=orb_low 초근접 → 0.5ATR floor 발동.
+    kl_day = KeyLevels(orb_high=10_000.0, orb_low=9_990.0, support=9_000.0)
+    day_plan = build_trade_plan("INTRADAY_ORB", kl_day, None, atr)
+    assert day_plan.plan_stop == 10_000.0 - _K_STOP_MIN_ATR_DAY * atr == 9_850.0
+    # SWING_BREAKOUT(eod_flatten=False): entry==resistance==stop_source → floor==entry → 1.0ATR floor.
+    kl_swing = KeyLevels(resistance=10_000.0, prior_high=11_000.0)
+    swing_plan = build_trade_plan("SWING_BREAKOUT", kl_swing, None, atr)
+    assert swing_plan.plan_stop == 10_000.0 - _K_STOP_MIN_ATR * atr == 9_700.0
 
 
 # ═══════════════════════════════════════════════════ P0-4 손절폭 상한 skip 게이트
