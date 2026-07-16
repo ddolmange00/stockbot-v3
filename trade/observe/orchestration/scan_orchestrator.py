@@ -63,6 +63,7 @@ from trade.observe.market_context.theme_cluster import (
 from trade.observe.orchestration.candidate_writer import write_candidate_file
 from trade.observe.providers.krx_universe import UniverseParams
 from trade.shared.contracts.candidate_schema import (
+    SCENARIO_BASES,
     CandidateItem,
     DataQuality,
     parse_candidate_file,
@@ -747,9 +748,39 @@ def run_scan(
             # W3-4: 접근 성격 fact 별 라이브 발화율(non-None 비율) — W3 검수의 "그룹A 조건부 필드
             # 라이브 발화율 미확인" 잔여를 평일 shadow 에서 자동 계측(파일 기록 후보 기준).
             "approach_facts_coverage": _approach_facts_coverage(write_result.items),
+            # A-2(2026-07-17): 상위 N 시나리오의 basis 분포(setup별/generic 점유율). _build_generic_plan
+            # basis="structure_generic" 정직 표기는 있으나 "대부분 generic" 주석은 미검증 자인이었다 —
+            # 이 카운터가 평일 shadow 에서 generic 실점유율을 계측(축소는 미실행·측정 후 판단·plan A-2 후속).
+            "scenario_basis_distribution": _scenario_basis_distribution(write_result.items),
         },
     )
     return report
+
+
+# A-2 계측: 상위 N 후보의 시나리오 basis(진입 산식 근거) 점유율. structure_generic vs setup(3 archetype)
+# vs none(좌표 미산출). generic 점유율이 headline — "대부분 generic" 자인을 실측으로 확정/반증한다.
+_SETUP_BASES: frozenset[str] = SCENARIO_BASES - {"structure_generic"}
+
+
+def _scenario_basis_distribution(items: Sequence[CandidateItem]) -> dict[str, float | int]:
+    """A-2 카운터: 파일에 기록된 후보의 scenario_basis 점유율(관측 전용·trade-inert).
+
+    분모 ``n`` = 기록 후보 수(0 이면 비율 0.0). ``generic`` = structure_generic(셋업-독립 지지-눌림) 비율,
+    ``setup`` = 3 archetype(breakout_level/pullback_zone/vwap_reclaim) 합산 비율, ``none`` = basis 미산출
+    (좌표 부재) 비율. ``generic_count`` = 절대 수(점유율 축소 판단 입력). SCENARIO_BASES SSOT 파생(드리프트 0)."""
+    n = len(items)
+    if n == 0:
+        return {"n": 0, "generic": 0.0, "setup": 0.0, "none": 0.0, "generic_count": 0}
+    generic = sum(1 for it in items if it.scenario_basis == "structure_generic")
+    setup = sum(1 for it in items if it.scenario_basis in _SETUP_BASES)
+    none_ = sum(1 for it in items if it.scenario_basis is None)
+    return {
+        "n": n,
+        "generic": round(generic / n, 3),
+        "setup": round(setup / n, 3),
+        "none": round(none_ / n, 3),
+        "generic_count": generic,
+    }
 
 
 def _approach_facts_coverage(items: Sequence[CandidateItem]) -> dict[str, float | int]:

@@ -1663,3 +1663,44 @@ def test_approach_facts_coverage_empty():
 
     cov = _approach_facts_coverage([])
     assert cov == {"n": 0, "rvol": 0.0, "buy_strength_pct": 0.0, "nearest_level_dist_atr": 0.0}
+
+
+def _basis_item(basis):
+    from trade.shared.contracts.candidate_schema import (
+        CandidateItem,
+        EngineFamilyScores,
+        KeyLevels,
+    )
+    return CandidateItem(
+        symbol="X", rank=1, context_score=50.0, intraday_potential_score=50.0,
+        swing_context_score=50.0, candidate_types=("INTRADAY_ORB",),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
+        key_levels=KeyLevels(), activation_required=(), risk_flags=(),
+        engine_votes=(), scenario_basis=basis,
+    )
+
+
+def test_scenario_basis_distribution_counter():
+    """A-2 계측: 상위 N 후보의 basis 점유율(generic vs setup vs none)."""
+    from trade.observe.orchestration.scan_orchestrator import _scenario_basis_distribution
+
+    items = [
+        _basis_item("structure_generic"),
+        _basis_item("structure_generic"),
+        _basis_item("breakout_level"),
+        _basis_item(None),
+    ]
+    dist = _scenario_basis_distribution(items)
+    assert dist["n"] == 4
+    assert dist["generic"] == 0.5           # 2/4
+    assert dist["generic_count"] == 2
+    assert dist["setup"] == 0.25            # 1/4 (breakout_level ∈ 3 archetype)
+    assert dist["none"] == 0.25             # 1/4
+
+
+def test_scenario_basis_distribution_empty():
+    from trade.observe.orchestration.scan_orchestrator import _scenario_basis_distribution
+
+    assert _scenario_basis_distribution([]) == {
+        "n": 0, "generic": 0.0, "setup": 0.0, "none": 0.0, "generic_count": 0,
+    }
