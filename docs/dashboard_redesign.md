@@ -92,3 +92,27 @@ in-memory persist)·swing 청산일 정밀화(D7)·net 비용(D2).
   (종합/스윙/단타·신호 percentile). US 표면 export 생기면(U4+) 국장 동형 스냅샷 직독으로 전환(라우트 계약 유지).
 - 검증: 신규 테스트(surface_export 4·routes 4·scan_runner 2) + 실데이터 렌더 스모크(KR items 38·vocab 15·
   US 후보 25) · 전체 pytest 10247 passed · ruff clean. read-only 불변 유지(POST 무라우트).
+
+## D2 — 탭 활성 로드 분리 · 상단 상태 바 (2026-07-15)
+
+- **페이지별 fetch**: 10s 폴링이 전 API(8개)를 돌리지 않음. `TAB_APIS` 맵으로 **활성 탭 + surface** 만
+  `Promise.allSettled`. 탭 전환 시 해당 탭 경로만 즉시 갱신. 비활성 탭 데이터는 캐시 유지.
+  - brief/watch/cands → `/api/surface`
+  - returns → surface + `/api/shadow_perf`
+  - live → surface + `/api/alerts`
+  - review → surface + shadow_perf + `/api/observation_history`
+  - diag → surface + `/api/shadow` + `/api/improvement`
+  - usStock → surface + `/api/us/scan` + `/api/us/shadow_perf`
+- **상단 상태 바**: 별도 sticky `risk-banner` + `stockPill` 제거 → header 내 `#statusStrip` 한 줄
+  (SHADOW/LIVE · env · 러너 · kill · 스캔 age · fetch 노트). sticky 층 2단(header+nav)으로 정리.
+
+## D3 — 카드/표 polish · template_id · 2단 라벨 (2026-07-15)
+
+- **후보 top 표**: rank/점수만이 아니라 `scan→entry` 2단 뱃지 · style · sector LEAD/LAG ·
+  `scenario_template_id`(T01~T12). surface_export `top`/`items` 화이트리스트 확장(구 스냅샷은 items 조인
+  폴백).
+- **시나리오 큐 표**: `scenario_template_id` 컬럼 + 2단 라벨 뱃지(scan blue / entry green / tmpl purple).
+  재스캔 전 큐는 template `—` 정직 표시(ST6 stamp 후 채워짐).
+- **전략 카드 칩**: entry_strategy·style·sector 뱃지 노출.
+- **차트/다크**: Chart.js `defaults` 다크 토큰 동기 + CSS `:root` 팔레트 정비(전면 라이브러리 교체는
+  후속 슬라이스 — 캔들은 이미 Lightweight Charts).

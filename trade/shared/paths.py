@@ -26,6 +26,7 @@ __all__ = [
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
     "IMPROVEMENT_DIRNAME",
+    "MARKS_FILENAME",
     "MEASUREMENT_CANDIDATES_DIRNAME",
     "MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME",
     "MEASUREMENT_REJECT_RECORDS_DIRNAME",
@@ -47,6 +48,7 @@ __all__ = [
     "improvement_dir",
     "index_history_cache_path",
     "market_ohlcv_cache_dir",
+    "marks_path",
     "measurement_candidates_dir",
     "measurement_factor_snapshots_dir",
     "measurement_reject_records_dir",
@@ -75,6 +77,9 @@ WATCHLIST_STATE_FILENAME = "watchlist.json"
 # in-process 큐의 백킹 스토어 — S4 시나리오 큐(trade/entry/scenario_queue.py)가 SSOT. 프로세스 경계가
 # 아니라 러너 재기동 복구용 내부 상태이므로 data/state/ 아래.
 SCENARIO_QUEUE_FILENAME = "scenario_queue.json"
+# 라이브 시세 마크맵(symbol→{price,at}). observe 루프가 매 패스 영속(fail-soft), surface_export 가 읽어
+# 시나리오/워치리스트 행에 current_price 조인 → 대시보드 표시. 봇 off 시 stale/부재 = 정직한 blank(원칙 A·D).
+MARKS_FILENAME = "marks.json"
 
 # S6-A(D4) 운영표면 export 스냅샷. 러너가 durable 소스(워치리스트·시나리오 큐·포지션/성과·후보)에서
 # 주기적으로 1개 JSON 을 export 하고, 운영표면(대시보드/discord/telegram)이 이 파일만 직독한다 — 코어
@@ -234,6 +239,15 @@ def watchlist_requests_dir(state_dir: str | Path | None = None) -> Path:
     """수동 워치리스트 등록/제거 요청 마커 디렉토리(표면 write → 러너 consume). state_dir 미지정 시 기본."""
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / WATCHLIST_REQUESTS_DIRNAME
+
+
+def marks_path(state_dir: str | Path | None = None) -> Path:
+    """라이브 시세 마크맵(symbol→{price,at}) 영속 경로. observe 루프 write → surface_export read.
+
+    ``state_dir`` 미지정 시 :data:`DATA_STATE_DIR` 기본(watchlist_path 동형·테스트 tmp 격리).
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / MARKS_FILENAME
 
 
 def scan_requests_dir(state_dir: str | Path | None = None) -> Path:

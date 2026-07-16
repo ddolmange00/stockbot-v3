@@ -32,6 +32,7 @@ read-only — 주문/리스크/정책 변경 0. export 전용.
 """
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ from trade.shared.paths import (
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     candidates_dir,
+    marks_path,
     scenario_queue_path,
     sector_rs_snapshot_path,
     surface_snapshot_path,
@@ -282,11 +284,16 @@ def build_shadow_performance_section(book: dict[str, Any], open_position_count: 
     }
 
 
-def _scenario_view(rec: Any) -> dict[str, Any]:
-    """ScenarioRecord → 표면 투영(2단 라벨·좌표·gap_reason·template·상태). candidate_view 본체는 제외."""
+def _scenario_view(rec: Any, marks: dict[str, float]) -> dict[str, Any]:
+    """ScenarioRecord → 표면 투영(2단 라벨·좌표·gap_reason·template·상태). candidate_view 본체는 제외.
+
+    ``marks`` = observe 루프가 영속한 심볼→라이브가 맵. current_price 는 이 맵에서만 온다(표면 무키·
+    직접 조회 금지) — 부재(스캔 탈락·봇 off)면 None(정직한 blank·원칙 A/D).
+    """
     cv = getattr(rec, "candidate_view", None)
     template_id = getattr(cv, "scenario_template_id", None) if cv is not None else None
     return {
+        "current_price": marks.get(rec.symbol),
         "scenario_id": rec.scenario_id,
         "symbol": rec.symbol,
         "playbook": rec.playbook,
@@ -328,10 +335,16 @@ def _scenario_view(rec: Any) -> dict[str, Any]:
     }
 
 
-def build_scenarios_section(watching: list[Any], entered: list[Any]) -> dict[str, Any]:
-    """진입 前(WATCH/APPROACH/TRIGGERED) + 진입 後(ENTERED_*) 시나리오 섹션."""
-    w = [_scenario_view(r) for r in watching]
-    e = [_scenario_view(r) for r in entered]
+def build_scenarios_section(
+    watching: list[Any], entered: list[Any], marks: dict[str, float] | None = None
+) -> dict[str, Any]:
+    """진입 前(WATCH/APPROACH/TRIGGERED) + 진입 後(ENTERED_*) 시나리오 섹션.
+
+    ``marks`` = 심볼→라이브가 맵(observe 루프 영속). 각 행에 current_price 주입. None → 빈 맵(현재가 blank).
+    """
+    marks = marks or {}
+    w = [_scenario_view(r, marks) for r in watching]
+    e = [_scenario_view(r, marks) for r in entered]
     return {
         "watching": w,
         "entered": e,
@@ -342,9 +355,37 @@ def build_scenarios_section(watching: list[Any], entered: list[Any]) -> dict[str
     }
 
 
-def build_watchlist_section(records: dict[str, Any]) -> dict[str, Any]:
-    """워치리스트 큐레이션 섹션. active 레코드만 표면(제거된 것은 소비자 관심 밖). 등록순 안정."""
-    rows = [rec.to_dict() for rec in records.values() if getattr(rec, "active", False)]
+def _change_pct(current: float | None, observed: float | None) -> float | None:
+    """등락율(%) = (현재-관측)/관측·100. 둘 중 하나라도 부재/비유한/관측≤0 → None(정직한 blank)."""
+    if (
+        current is None or observed is None
+        or not math.isfinite(current) or not math.isfinite(observed)
+        or observed <= 0
+    ):
+        return None
+    return (current - observed) / observed * 100.0
+
+
+def build_watchlist_section(
+    records: dict[str, Any], marks: dict[str, float] | None = None
+) -> dict[str, Any]:
+    """워치리스트 큐레이션 섹션. active 레코드만 표면(제거된 것은 소비자 관심 밖). 등록순 안정.
+
+    각 행에 시세 맥락 주입: ``observed_price``(등록시점 캡처가·레코드 영속) · ``current_price``(marks 라이브가·
+    부재=blank) · ``change_pct``((현재-관측)/관측). 소급 불가 레코드(구 스키마 capture_price 부재)는 정직한 blank.
+    """
+    marks = marks or {}
+    rows = []
+    for rec in records.values():
+        if not getattr(rec, "active", False):
+            continue
+        row = rec.to_dict()
+        observed = getattr(rec, "capture_price", None)
+        current = marks.get(rec.symbol)
+        row["observed_price"] = observed
+        row["current_price"] = current
+        row["change_pct"] = _change_pct(current, observed)
+        rows.append(row)
     return {
         "rows": rows,
         "blank_reason": (
@@ -597,7 +638,26 @@ def _read_shadow_book(book_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     return positions_section, perf
 
 
-def _read_scenarios(state_dir: Path) -> dict[str, Any]:
+def _read_marks(state_dir: Path) -> dict[str, float]:
+    """observe 루프 영속 marks.json → {symbol: 라이브가}. 부재/손상 → {}(현재가 blank·fail-soft)."""
+    try:
+        raw = read_json_or_none(marks_path(state_dir))
+    except (ValueError, OSError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    marks = raw.get("marks")
+    if not isinstance(marks, dict):
+        return {}
+    out: dict[str, float] = {}
+    for sym, entry in marks.items():
+        price = entry.get("price") if isinstance(entry, dict) else None
+        if isinstance(price, (int, float)) and math.isfinite(price) and price > 0:
+            out[str(sym)] = float(price)
+    return out
+
+
+def _read_scenarios(state_dir: Path, marks: dict[str, float]) -> dict[str, Any]:
     try:
         store = ScenarioQueueStore(scenario_queue_path(state_dir))
         watching = store.records_watching()
@@ -609,15 +669,15 @@ def _read_scenarios(state_dir: Path) -> dict[str, Any]:
             "blank_reason": None,
             "error": f"시나리오 큐 손상: {exc}"[:300],
         }
-    return build_scenarios_section(watching, entered)
+    return build_scenarios_section(watching, entered, marks)
 
 
-def _read_watchlist(state_dir: Path) -> dict[str, Any]:
+def _read_watchlist(state_dir: Path, marks: dict[str, float]) -> dict[str, Any]:
     try:
         records = WatchlistCurationStore(watchlist_path(state_dir)).load()
     except WatchlistStoreError as exc:
         return {"rows": [], "blank_reason": None, "error": f"워치리스트 손상: {exc}"[:300]}
-    return build_watchlist_section(records)
+    return build_watchlist_section(records, marks)
 
 
 def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> dict[str, Any]:
@@ -707,6 +767,7 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     log_root = settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR
     state_dir = Path(state_root)
+    marks = _read_marks(state_dir)  # 라이브가 맵(시나리오/워치리스트 current_price 조인·부재=blank)
     candidates_path = candidates_dir(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR))
     market = settings.get("SCAN_MARKET", "KR") or "KR"
 
@@ -729,8 +790,8 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "system": build_system_section(state_root, mode=trade_mode, env=env, now=now),
         "performance": performance_section,
         "positions": positions_section,
-        "scenarios": _read_scenarios(state_dir),
-        "watchlist": _read_watchlist(state_dir),
+        "scenarios": _read_scenarios(state_dir, marks),
+        "watchlist": _read_watchlist(state_dir, marks),
         "candidates": _read_latest_candidate(candidates_path, market, now),
         "sector_rs": _read_sector_rs(
             settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR), now, market=market

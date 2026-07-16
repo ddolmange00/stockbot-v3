@@ -126,6 +126,30 @@ def test_add_active_is_idempotent_but_refreshes_last_seen():
     assert recs2["A"].last_seen == "2026-06-05"        # liveness touch
 
 
+def test_add_stamps_capture_price_and_preserves_first():
+    # 신규 등록 = 관측시점 캡처가 각인.
+    recs = add_registration({}, "A", "auto", "x", on_date="2026-06-01", capture_price=100.0)
+    assert recs["A"].capture_price == 100.0
+    # active touch = 첫 등록가 보존(이후 캡처가로 덮지 않음).
+    recs2 = add_registration(recs, "A", "auto", "x", on_date="2026-06-05", capture_price=130.0)
+    assert recs2["A"].capture_price == 100.0
+    # 구 레코드(capture None)에 touch 시 backfill 허용.
+    recs3 = add_registration({}, "A", "auto", "x", on_date="2026-06-01")
+    assert recs3["A"].capture_price is None
+    recs3 = add_registration(recs3, "A", "auto", "x", on_date="2026-06-05", capture_price=55.0)
+    assert recs3["A"].capture_price == 55.0
+
+
+def test_capture_price_roundtrip():
+    rec = add_registration({}, "A", "auto", "x", on_date="2026-06-01", capture_price=100.0)["A"]
+    from trade.strategy.watchlist import WatchlistRecord
+    assert WatchlistRecord.from_dict(rec.to_dict()).capture_price == 100.0
+    # 구 스키마(capture_price 키 없음) 로드 → None(소급 불가·비크래시).
+    d = rec.to_dict()
+    d.pop("capture_price")
+    assert WatchlistRecord.from_dict(d).capture_price is None
+
+
 def test_add_reactivates_removed_record():
     recs = add_registration({}, "A", "auto", "x", on_date="2026-06-01")
     recs = remove_registration(recs, "A", "stale:6d", on_date="2026-06-08")

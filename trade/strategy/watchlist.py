@@ -21,6 +21,7 @@ Pure: stdlib + atomic_json + (규칙 함수에서만) 태그 상수. 상위 레�
 """
 from __future__ import annotations
 
+import math
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -117,6 +118,7 @@ class WatchlistRecord:
     last_seen: str                          # ISO date — 마지막 자격 재확인 거래일(stale 기준)
     active: bool = True
     scan_strategy: str | None = None        # S3 예약 자리(2단 라벨 1차 = 스캔 전략 provenance)
+    capture_price: float | None = None      # 등록시점 캡처가(관측시점가) — 대시보드 등락율 기준. 소급 불가=None
     removed_at: str | None = None
     removal_reason: str | None = None
 
@@ -145,6 +147,7 @@ class WatchlistRecord:
             "last_seen": self.last_seen,
             "active": self.active,
             "scan_strategy": self.scan_strategy,
+            "capture_price": self.capture_price,
             "removed_at": self.removed_at,
             "removal_reason": self.removal_reason,
         }
@@ -162,6 +165,9 @@ class WatchlistRecord:
                 last_seen=str(d["last_seen"]),
                 active=bool(d["active"]),
                 scan_strategy=(None if d.get("scan_strategy") is None else str(d["scan_strategy"])),
+                capture_price=(
+                    None if d.get("capture_price") is None else float(d["capture_price"])
+                ),
                 removed_at=(None if d.get("removed_at") is None else str(d["removed_at"])),
                 removal_reason=(
                     None if d.get("removal_reason") is None else str(d["removal_reason"])
@@ -351,20 +357,28 @@ def add_registration(
     reason: str,
     *,
     on_date: str,
+    capture_price: float | None = None,
 ) -> dict[str, WatchlistRecord]:
     """등록(idempotent). 반환은 새 맵(원본 불변).
 
-    - active 존재 → last_seen 을 on_date 로 갱신(자격 재확인 touch·중복 레코드 미생성).
-    - removed 존재 → 재활성(등록일·출처·사유 재설정, removed_* clear).
-    - 부재 → 신규 레코드.
+    - active 존재 → last_seen 을 on_date 로 갱신(자격 재확인 touch·중복 레코드 미생성). ``capture_price`` 는
+      **첫 등록가 보존**(관측시점가 = 최초 등록 순간 — touch 로 덮어쓰지 않음. 단 기존이 None 이면 채움).
+    - removed 존재 → 재활성(등록일·출처·사유·캡처가 재설정, removed_* clear).
+    - 부재 → 신규 레코드(capture_price 각인).
     """
     if source not in REGISTRATION_SOURCES:
         raise WatchlistStoreError(f"source must be one of {REGISTRATION_SOURCES}, got {source!r}")
     _require_date(on_date, "on_date")
+    cap = capture_price if (capture_price is not None and math.isfinite(capture_price)) else None
     out = dict(records)
     existing = out.get(symbol)
     if existing is not None and existing.active:
-        out[symbol] = replace(existing, last_seen=on_date)
+        # 첫 등록가 보존 — 기존 캡처가 있으면 유지, None 일 때만(구 레코드 소급 backfill) 채운다.
+        out[symbol] = replace(
+            existing,
+            last_seen=on_date,
+            capture_price=existing.capture_price if existing.capture_price is not None else cap,
+        )
         return out
     out[symbol] = WatchlistRecord(
         symbol=symbol,
@@ -373,6 +387,7 @@ def add_registration(
         registration_reason=reason,
         last_seen=on_date,
         active=True,
+        capture_price=cap,
         removed_at=None,
         removal_reason=None,
     )

@@ -877,7 +877,8 @@ def _update_watchlist_curation(
                 reason = evaluate_auto_registration(cand, pol)
                 if reason is not None:
                     records = add_registration(
-                        records, cand.symbol, "auto", reason, on_date=trading_date
+                        records, cand.symbol, "auto", reason, on_date=trading_date,
+                        capture_price=getattr(cand, "capture_price", None),
                     )
 
             # 2) 제거: block-risk(source 무관 즉시) / stale(자동만). stale_days = 오늘 - last_seen.

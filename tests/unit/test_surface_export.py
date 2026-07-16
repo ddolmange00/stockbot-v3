@@ -195,6 +195,63 @@ def test_build_scenarios_section_labels_and_coords():
     assert sec["error"] is None and sec["blank_reason"] is None
 
 
+def test_build_scenarios_section_current_price_from_marks():
+    # marks 맵에 있는 심볼 → current_price 주입, 없으면 None(정직한 blank).
+    sec = surface_export.build_scenarios_section(
+        [_scenario(symbol="005930", candidate_view=_view("005930"))], [],
+        {"005930": 101.5},
+    )
+    assert sec["watching"][0]["current_price"] == 101.5
+    # marks 부재 심볼
+    sec2 = surface_export.build_scenarios_section([_scenario()], [], {})
+    assert sec2["watching"][0]["current_price"] is None
+
+
+def test_build_watchlist_section_price_context(tmp_path):
+    from trade.strategy.watchlist import WatchlistRecord
+    records = {
+        "005930": WatchlistRecord(
+            symbol="005930", registered_at="2026-07-16", registration_source="auto",
+            registration_reason="screener", last_seen="2026-07-16", active=True,
+            capture_price=100.0,
+        ),
+        "000660": WatchlistRecord(  # capture 없음(구 레코드 소급 불가) → observed/change blank
+            symbol="000660", registered_at="2026-07-16", registration_source="auto",
+            registration_reason="screener", last_seen="2026-07-16", active=True,
+        ),
+    }
+    sec = surface_export.build_watchlist_section(records, {"005930": 110.0})
+    by = {r["symbol"]: r for r in sec["rows"]}
+    assert by["005930"]["observed_price"] == 100.0
+    assert by["005930"]["current_price"] == 110.0
+    assert by["005930"]["change_pct"] == 10.0            # (110-100)/100*100
+    assert by["000660"]["observed_price"] is None        # 소급 불가
+    assert by["000660"]["current_price"] is None         # marks 부재
+    assert by["000660"]["change_pct"] is None            # 둘 중 하나라도 None → blank
+
+
+def test_change_pct_guards():
+    assert surface_export._change_pct(110.0, 100.0) == 10.0
+    assert surface_export._change_pct(90.0, 100.0) == -10.0
+    assert surface_export._change_pct(None, 100.0) is None
+    assert surface_export._change_pct(100.0, None) is None
+    assert surface_export._change_pct(100.0, 0.0) is None       # div-by-zero 가드
+    assert surface_export._change_pct(float("nan"), 100.0) is None
+
+
+def test_read_marks_parses_and_filters(tmp_path):
+    from trade.shared.paths import marks_path
+    write_json(marks_path(tmp_path), {"version": 1, "marks": {
+        "005930": {"price": 101.5, "at": "x"},
+        "000660": {"price": -5.0},        # 비양수 → 제외
+        "035720": {"price": "bad"},       # 비수치 → 제외
+    }})
+    out = surface_export._read_marks(tmp_path)
+    assert out == {"005930": 101.5}
+    # 부재 → {}
+    assert surface_export._read_marks(tmp_path / "nope") == {}
+
+
 def test_build_scenarios_section_template_id_from_candidate_view():
     view = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,

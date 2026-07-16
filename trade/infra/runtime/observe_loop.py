@@ -162,7 +162,7 @@ from trade.shared.kis.client import KisApiError, KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.kis.order_records import BalanceParseError, Holding
 from trade.shared.kis.rate_limiter import KisRateLimiter
-from trade.shared.paths import DATA_STATE_DIR, scenario_queue_path
+from trade.shared.paths import DATA_STATE_DIR, marks_path, scenario_queue_path
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.risk_sizer import SizingParams, classify_market_cap_tier
 from trade.shared.utils.atomic_json import write_json
@@ -2613,6 +2613,19 @@ def main(argv: list[str] | None = None) -> None:
             load_failed=view.load_failed,  # P1-5: empty + load_failed → '고장 의심' note (not '정상 0건')
         )
         write_json(dashboard_path, merged_state.to_dict())
+        # 라이브 시세 마크맵 영속(symbol→{price,at}) — surface_export 가 읽어 시나리오/워치리스트 행에
+        # current_price 조인(대시보드 무키라 표면이 라이브 시세를 직접 못 조회 → 생산자가 스냅샷에 실어줌).
+        # merged_state.watchlist 의 유한 current_price 만 기록(부재=정직한 blank). fail-soft: 마크맵 write
+        # 실패가 매매 틱을 죽이지 않게 격리(dashboard/heartbeat 와 동일 원칙).
+        try:
+            marks = {
+                wv.symbol: {"price": float(wv.current_price), "at": now}
+                for wv in merged_state.watchlist
+                if wv.current_price is not None and math.isfinite(wv.current_price)
+            }
+            write_json(marks_path(state_root), {"version": 1, "generated_at_utc": now, "marks": marks})
+        except Exception as exc:
+            log.debug("marks_write_failed", extra={"error": repr(exc)})
         # observation_history: accumulate ONLY the FRESH candidates this pass — the priced + dry-run-
         # evaluated polls (a price-less fetch gap has no decision to record, so it is honestly not
         # counted). Never cached repaints, so 'passes' / reason counts never inflate for symbols not
