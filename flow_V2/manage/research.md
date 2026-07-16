@@ -23,7 +23,7 @@ updated: 2026-07-17
 | 슬라이스 | 내용 | 게이트 | 상태 |
 |---|---|---|---|
 | M-F1 | pyramid 이중 compute_exit_forecast 수정(manage() lean 전달 — position_manager.py:546·주석:543 모순) | 무(거동보존) | [x] ea23ecd |
-| M-F2 | _chk_rr_ratio(abs 1.5) live 휴면+돌파 미면제 latent 이중게이트 — (b) enforce_min_rr 면제 정합 채택(rr_ratio 파라미터가 rr_checked 계약+테스트 소비 → (a) 삭제 STOP·risk_engine.py:512) | 무 | [x] fd7bde9 |
+| M-F2 | _chk_rr_ratio(abs 1.5) live 휴면+돌파 미면제 latent 이중게이트 — (b) enforce_min_rr 면제 정합 채택(rr_ratio 파라미터가 rr_checked 계약+테스트 소비 → (a) 삭제 STOP·risk_engine.py:512) | 무 | [x] 1af8575 |
 | M-L1 | 우선순위 lattice 명시화 + inversion 수정(3.2 structure_lo TIGHTEN이 3.4 giveback/3.42 reverse EXIT 선점 — tie-break EXIT>PARTIAL>TIGHTEN>HOLD>ADD) | W2 스탑 수정 후 replay | [ ] |
 | M-L3 | RUNNER 구간 확정 higher-low 구조 트레일(max 결합 유지=raise-only 불변) | W2 후 | [ ] |
 | M-L2 | EOD 승자 EXIT_OR_REDUCE(promote 불발 winner 15:19 전량컷 → 부분+잔량 오버나이트) | 🔴 **owner 정책 게이트**(갭리스크·잔량 1R 상한 설계 동반) | [ ] 승인 대기 |
