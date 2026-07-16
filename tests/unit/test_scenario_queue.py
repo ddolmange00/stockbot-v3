@@ -633,6 +633,36 @@ def test_advance_retest_store_full_flow(tmp_path):
     assert t2[0].from_state is ScenarioState.RETEST_ARMED and t2[0].to_state is ScenarioState.TRIGGERED
 
 
+def test_retest_advance_armed_close_below_level_aborts():
+    # A-4: RETEST_ARMED + 종가확정 하방 무효화(close=198 < 200*(1-0.005)=199.0) → ABORTED
+    a = replace(_breakout_record(style="SWING"), state=ScenarioState.RETEST_ARMED)
+    assert _retest_advance(a, 198.0, 197.0, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.ABORTED
+    # 경계: close 가 버퍼 안(199.5 >= 199.0)이면 아직 홀드 → 무효화 아님(None)
+    assert _retest_advance(a, 199.5, 199.0, buffer_pct=_BUF, tol_pct=_TOL) is None
+    # 홀드가 무효화보다 우선(상호배타지만 확인): 되돌림 홀드면 TRIGGERED
+    assert _retest_advance(a, 201.0, 200.5, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.TRIGGERED
+    # WATCH/APPROACH 는 하방 무효화 판정 대상 아님(래치 전 = 돌파만 관측) → None
+    w = replace(_breakout_record(style="SWING"), state=ScenarioState.WATCH)
+    assert _retest_advance(w, 198.0, 197.0, buffer_pct=_BUF, tol_pct=_TOL) is None
+
+
+def test_advance_retest_store_armed_abort_evicts_and_cooldowns(tmp_path):
+    """store.advance_retest: RETEST_ARMED →(종가 하방 무효화) ABORTED — evict + 쿨다운 + 재적재 차단(A-4)."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    store.advance_retest(lambda s: (202.0, 201.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW)
+    assert store.active_records()[0].state is ScenarioState.RETEST_ARMED
+    t = store.advance_retest(lambda s: (198.0, 197.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW)
+    assert len(t) == 1
+    assert t[0].from_state is ScenarioState.RETEST_ARMED and t[0].to_state is ScenarioState.ABORTED
+    # terminal → evict(큐에서 사라짐) + 쿨다운 기록
+    assert store.active_records() == []
+    assert "000660|momentum_breakout" in store.cooldowns(now=_NOW + timedelta(minutes=1))
+    # 쿨다운 창 안 재적재 차단(churn 방지)
+    assert store.enqueue(_breakout_record(style="SWING"), data_quality="OK",
+                         now=_NOW + timedelta(hours=1)) is None
+
+
 def test_advance_retest_leaves_non_swing_breakout_untouched(tmp_path):
     """live-inert proxy: DAY 돌파·눌림은 래치 안 됨(전이 0) — RETEST_ARMED 는 swing 돌파만 진입."""
     store = _store(tmp_path)

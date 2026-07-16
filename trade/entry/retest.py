@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import math
 
+from trade.shared.quant.limit_reaper import decide_support_lost
+
 
 def _finite_pos(x: float | None) -> float | None:
     """유한·양수면 float, 아니면 None(honest — 가비지 피드가 돌파/리테스트를 날조하지 않게)."""
@@ -70,3 +72,22 @@ def retest_confirmed(
     touched = low <= level * (1.0 + tol_pct / 100.0)
     held = close >= level
     return touched and held
+
+
+def break_failed(
+    *, broken_level: float | None, reference_close: float | None, buffer_pct: float,
+) -> bool:
+    """돌파 무효화(phase-1 RETEST_ARMED→ABORTED) — 종가가 반전 지지를 **버퍼 이상 아래로** 마감(A-4).
+
+    ``close < broken_level*(1-buffer_pct/100)`` = ``break_observed``(UP)의 DOWN 미러. 임계 산식을 새로
+    쓰지 않고 :func:`limit_reaper.decide_support_lost`(M-8 이탈 판정 SSOT)를 **직접 재사용**한다 — 두 곳이
+    같은 [0,100) 버퍼 계약을 공유해 이원화를 원천 차단(§7-8③). ``broken_level`` = ``break_observed`` 가
+    반전시킨 저항(=지지). RETEST_ARMED 래치에서 이 판정이 참이면 돌파가 확증적으로 무효화된 것이라 래치를
+    ABORTED terminal 로 강등한다(억제-단조: 래치 죽음 = 발화 감소만·상향 경로 0). 레벨/종가 None·비유한·
+    <=0 → **False**(fail-open — 무효화 날조 금지). buffer_pct ∈ [0,100)(fail-loud·decide_support_lost 위임).
+    """
+    return decide_support_lost(
+        support_level=broken_level,
+        reference_price=reference_close,
+        buffer_pct=buffer_pct,
+    ).should_reap

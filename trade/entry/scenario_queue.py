@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from trade.entry.band_advance import BandAction, decide_band_advance
-from trade.entry.retest import break_observed, retest_confirmed
+from trade.entry.retest import break_failed, break_observed, retest_confirmed
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import (
     DATA_STATUSES,
@@ -800,8 +800,10 @@ class ScenarioQueueStore:
         transitions: list[ScenarioTransition] = []
         with self._guard():
             data = self._read()
+            survivors: list[ScenarioRecord] = []
+            new_cooldowns: dict[str, str] = {}
             changed = False
-            for i, rec in enumerate(data.records):
+            for rec in data.records:
                 # WATCH/APPROACH = 돌파 래치 후보 · RETEST_ARMED = 리테스트 확인 후보.
                 # APPROACH 포함: advance_all 이 zone 근접을 APPROACH 로 라벨한 뒤에도 종가 돌파 래치 가능.
                 if rec.state not in (
@@ -809,6 +811,7 @@ class ScenarioQueueStore:
                     ScenarioState.APPROACH,
                     ScenarioState.RETEST_ARMED,
                 ):
+                    survivors.append(rec)
                     continue
                 try:
                     bar = bar_fn(rec.symbol)
@@ -819,18 +822,28 @@ class ScenarioQueueStore:
                     rec, close, low, buffer_pct=buffer_pct, tol_pct=tol_pct
                 )
                 if new_state is None or new_state == rec.state:
+                    survivors.append(rec)
                     continue
-                data.records[i] = rec.with_state(
-                    new_state, at=now.isoformat(), reason="c1c_retest"
-                )
                 transitions.append(ScenarioTransition(
                     scenario_id=rec.scenario_id, symbol=rec.symbol,
                     from_state=rec.state, to_state=new_state, reason="c1c_retest",
                     at=now.isoformat(),
                 ))
                 changed = True
+                if new_state in _TERMINAL:
+                    # A-4: RETEST_ARMED → ABORTED(종가확정 하방 무효화). terminal 은 write-back 안 함
+                    # (_read 가 terminal 을 evict 하지 않으므로 미기록 = evict) + 쿨다운(재적재 churn 방지).
+                    if self._cooldown_hours > 0:
+                        new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
+                            now + timedelta(hours=self._cooldown_hours)
+                        ).isoformat()
+                    continue
+                survivors.append(rec.with_state(
+                    new_state, at=now.isoformat(), reason="c1c_retest"
+                ))
             if changed:
-                self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
+                merged = {**self._prune_cooldowns(data.cooldowns, now), **new_cooldowns}
+                self._write(survivors, self._prune_cooldowns(merged, now))
         return transitions
 
     def advance_band(
@@ -1483,8 +1496,9 @@ def _retest_advance(
     익일 리테스트가 부재하고, 현 데이터가 daily-granularity 리테스트(익일 day_low)만 지원하기 때문
     (§C1c·M-8 close-window 미러). ``entry1`` = 돌파 트리거 = **역할반전 레벨**(돌파 시 저항→리테스트 시
     지지·두 predicate 가 동일 값 소비). (WATCH|APPROACH) ∧ 종가 돌파 → RETEST_ARMED · RETEST_ARMED ∧
-    되돌림 홀드 → TRIGGERED. APPROACH 포함 이유 = advance_all 이 zone 근접을 APPROACH 로 라벨한 뒤에도
-    돌파 래치가 가능해야 함. 그 외/데이터 부재 → None(predicate 가 honest-False)."""
+    되돌림 홀드 → TRIGGERED · RETEST_ARMED ∧ **종가확정 하방 무효화 → ABORTED**(A-4). APPROACH 포함 이유
+    = advance_all 이 zone 근접을 APPROACH 로 라벨한 뒤에도 돌파 래치가 가능해야 함. 그 외/데이터 부재 →
+    None(predicate 가 honest-False)."""
     if rec.archetype is not Archetype.BREAKOUT or rec.style != "SWING":
         return None
     if rec.state in (ScenarioState.WATCH, ScenarioState.APPROACH):
@@ -1494,10 +1508,16 @@ def _retest_advance(
             return ScenarioState.RETEST_ARMED
         return None
     if rec.state is ScenarioState.RETEST_ARMED:
+        # 되돌림 홀드(상방 확인) 우선, 아니면 종가확정 하방 무효화(A-4) → ABORTED(래치 죽음·억제-단조).
+        # 두 조건은 상호배타(held: close>=level · failed: close<level*(1-buf) <= level)라 순서 무관.
         if retest_confirmed(
             broken_level=rec.entry1, bar_low=low, reference_close=close, tol_pct=tol_pct
         ):
             return ScenarioState.TRIGGERED
+        if break_failed(
+            broken_level=rec.entry1, reference_close=close, buffer_pct=buffer_pct
+        ):
+            return ScenarioState.ABORTED
         return None
     return None
 
