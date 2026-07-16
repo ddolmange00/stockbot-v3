@@ -27,15 +27,19 @@ _DISCORD_SURFACE_ROOT = _REPO_ROOT / "surface" / "discord"
 
 # order-path package prefixes the keyless surface must never import (execution + risk, incl.
 # ``trade.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
-# The runtime loops / runner / scan CLI are included too: they transitively pull the whole order graph
-# (and the runner holds the KIS-keyed env), so a surface import of any of them would smuggle order
-# capability past the two direct prefixes (§3-J latent-coupling guard).
+# The runtime loops / runner / scan entry-point + orchestration are included too: they transitively pull
+# the whole order graph (and the runner holds the KIS-keyed env), so a surface import of any of them would
+# smuggle order/KIS-scan capability past the two direct prefixes (§3-J latent-coupling guard). W5-I2 split
+# scan_runner into a thin CLI (scan_runner) + the live/measurement scan assembly (scan_orchestration): the
+# KIS-scan capability now lives in scan_orchestration, so it must be forbidden here too (scan_profile_resolver
+# is pure enum mapping — no KIS/order capability — so it is deliberately NOT listed).
 _ORDER_PATH_PREFIXES = (
     "trade.execute",
     "trade.risk",
     "trade.infra.runtime",
     "trade.infra.runner",
     "trade.infra.scan_runner",
+    "trade.infra.scan_orchestration",
 )
 
 

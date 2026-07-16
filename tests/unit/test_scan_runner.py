@@ -490,7 +490,7 @@ def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
 ):
     """최상위 회귀(Codex MINOR): INTRADAY_HOT에서 KIS 인증 전면 실패 시 candidate 파일이
     쓰이지 않는다 — '신호 없음' 오인 파일 대신 KisAuthError가 파일 쓰기 전에 전파된다."""
-    import trade.infra.scan_runner as sr
+    import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
     from trade.shared.kis.auth import KisAuthError
     from trade.shared.market_session import ScanProfile
 
@@ -524,7 +524,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     import logging
     from types import SimpleNamespace
 
-    import trade.infra.scan_runner as sr
+    import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
     from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
     from trade.observe.scan_profile import CAP_DAILY_BARS
     from trade.shared.kis.client import KisApiError
@@ -575,7 +575,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
     monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
 
-    caplog.set_level(logging.ERROR, logger="trade.infra.scan_runner")
+    caplog.set_level(logging.ERROR, logger="trade.infra.scan_orchestration")
     report = sr.execute_live_scan(
         settings, profile=ScanProfile.INTRADAY_HOT, capture_rejects=False
     )
@@ -724,7 +724,7 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 ):
     """완료 세션 0(latest_completed_date=None) → sector_rs/rs_rating/disclosure를 omit하고
     크래시하지 않는다(Codex MAJOR: 과거 무가드 .replace()가 AttributeError 유발). 근본수정 검증."""
-    import trade.infra.scan_runner as sr
+    import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
     from trade.observe.scan_profile import CAP_DAILY_BARS
     from trade.shared.market_session import ScanProfile
 
@@ -773,7 +773,7 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 
 def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, monkeypatch):
     """PREMARKET_DAILY + 완료 세션 존재 → build_rs_rating_provider가 anchor와 함께 호출된다."""
-    import trade.infra.scan_runner as sr
+    import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
     from trade.observe.scan_profile import CAP_DAILY_BARS
     from trade.shared.market_session import ScanProfile
 
@@ -830,7 +830,7 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
 def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path, monkeypatch):
     """라이브 --measurement glue: 측정 dir로만 출력(거래 candidates 미접촉), seam의 신호 provider
     4종(daily_history/status/fundamentals/disclosure) 조립, scan_profile=measurement_close 스탬프."""
-    import trade.infra.scan_runner as sr
+    import trade.infra.scan_orchestration as sr  # W5-I2: execute_measurement_scan + build_* now here
 
     class _MeasKrx:
         name = "fake_krx"
