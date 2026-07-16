@@ -124,6 +124,7 @@ from trade.infra.runtime.shadow_lifecycle import (
     LadderParams,
     ShadowBook,
     parse_tranche_split,
+    setup_candidate_map,
 )
 from trade.infra.runtime.transitions import detect_transitions, state_label
 from trade.learn.measurement.observation_history import (
@@ -1145,6 +1146,12 @@ def _run_shadow_step(
     # ③-b resolver 다중화: 관리/청산/reap 루프는 bare symbol resolver(첫 매치)가 아니라 **복합키 전부**를
     # 돈다(공존 setup 각각 독립 관리·V-3 숙제 해소 — 첫 매치만 잡으면 나머지 setup 관리 누락 = 스톱 불발).
     # 스냅샷/rvol 은 bare symbol(_symbol_of)로 조회(feed 는 종목 단위·같은 종목 setup 은 같은 가격 공유).
+    # W1-C2 F2: 사다리 pre-touch 셋업 무효화 게이트 입력 — 이번 패스 candidates 의 (symbol,
+    # strategy_id) **복합키**→후보 뷰(setup_candidate_map — order_tick 과 파생 SSOT 공유). plan key 가
+    # 곧 복합키라 공존 setup 이 각자 자기 후보로만 판정된다(symbol first-wins 오주입 차단·grok/codex
+    # S2). 키 미존재(스캔 드랍/전략 불일치) → candidate None = 게이트 skip(fail-open·기존 거동).
+    _plan_cand_by_key = setup_candidate_map(candidates)
+
     def _tick_plan(key: str, snap: PriceSnapshot | None) -> None:
         sym = _symbol_of_key(key)
         rvol = (
@@ -1152,7 +1159,10 @@ def _run_shadow_step(
             if (indicators is not None and snap is not None and snap.has_finite_price())
             else None
         )
-        shadow_book.consider_plan_key(key, snap, rvol, now=now, session_open=session_open)
+        shadow_book.consider_plan_key(
+            key, snap, rvol, now=now, session_open=session_open,
+            candidate=_plan_cand_by_key.get(key),
+        )
 
     for key in shadow_book.plan_keys():
         _guard(key, lambda key=key: _tick_plan(key, snapshots.get(_symbol_of_key(key))))

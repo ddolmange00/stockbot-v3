@@ -157,6 +157,7 @@ from trade.infra.runtime.shadow_lifecycle import (
     _EARLY_PENETRATION_FRAC,
     LadderParams,
     parse_tranche_split,
+    setup_candidate_map,
 )
 from trade.infra.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
 from trade.infra.runtime.trade_journal_sink import TradeJournalSink
@@ -5271,12 +5272,20 @@ def _tick_ladder(
     persist_state: Callable[[], None] | None = None,
     alert: Callable[[str], None] | None = None,
     ordered_symbols: set[str] | None = None,
+    candidates_by_key: dict[str, CandidateItem] | None = None,
 ) -> dict[str, LadderLegSubmissionRow]:
     """사다리 leg2 합성 트리거 페이즈 — armed leg2 를 관측가 대조로 체결/앞당김/reap 한다(shadow
     ``consider_plan_key`` 의 leg1-filled 이후 부분과 **판정 동형**·같은 순수 primitive 재사용).
 
     ``ordered_symbols`` (F-2 공존 직렬화): 틱-공유 주문 심볼 집합 — same-tick 제출분(protect SELL·pyramid
     ADD)의 심볼 leg2 를 보류(확인)하고 이 페이즈의 leg2 BUY 를 기록(entry 페이즈가 보류). None=로컬.
+
+    ``candidates_by_key`` (W1-C2·F2): 이번 틱 frozen candidates 의 **(symbol, strategy_id) 복합키**
+    →후보 뷰(``setup_candidate_map`` — 공존 setup 이 각자 자기 후보로만 판정되도록 트리거 복합키로
+    키잉·symbol first-wins 오주입 차단[grok/codex S2]). 6b) pre-touch 셋업 무효화 게이트의 입력
+    (``evaluate_candidate_invalidation`` 함수 SSOT 공유 — trigger_ref 입력은 entry veto 와 상이).
+    None(구 호출부/단독 테스트)·키 미존재(스캔 드랍/전략 불일치) = 게이트 skip(fail-open·기존 거동
+    byte-identical).
 
     ASSESS(daily-loss/DD/session) **뒤**·ENTRY 페이즈 前에 실행 — leg2 = 신규 노출 증가라 진입-리스크
     게이트를 받는다(EXIT-always-allowed 와 반대·피라미딩 ADD 동형). 각 armed 심볼(``ledger.ladder_triggers``)
@@ -5295,7 +5304,15 @@ def _tick_ladder(
          (price<=plan_stop)도 leg2 를 먼저 체결(shadow fill-through 규약 — invalidation reap 을 체결보다
          선행하면 gap-through 손실 trade 를 cohort 에서 삭제해 상방 편향).
       6) PLAN_INVALIDATED(price <= plan_stop): 체결 평가 후에도 남은 미체결 leg 에만(leg2>plan_stop 이므로
-         정상 도달 안 함 — 5)가 이미 체결·defense-in-depth) → disarm.
+         정상 도달 안 함 — 5)가 이미 체결·defense-in-depth) → disarm. W1-C2(B안): reap 로그에 그 틱의
+         무효화 fired 토큰을 스탬프(기록만·fill 억제 0·reason 어휘 불변).
+      6b) SETUP_INVALIDATED(W1-C2 A안·**pre-touch 한정**): 여기 도달 = price > leg2_price(5 가 touch 를
+         전부 continue) — 대기 중 셋업 thesis 가 확정 INVALIDATED(entry veto 와 같은 SSOT
+         evaluate_candidate_invalidation·같은 틱 snap/raw_rvol)면 armed leg2 를 걷는다(reap·트레이더의
+         "2차 지정가 걷기" 동형). SKIPPED/uncertain·candidate 부재 = 통과(fail-open). leg1 position·
+         스탑 무접촉(non-destructive). 체결(5)·gap-through semantics 무변경 = fill-before-stop 불변식
+         보존 — 6)의 "체결 평가 후에도 남은 미체결 leg" 문구와 정합: 이 게이트는 체결 평가가 시작되지
+         않은 **터치 전 대기 상태**의 철회다(체결 삭제 아님). 7) early 보다 앞 = 죽은 셋업 조기체결 차단.
       7) 2차 앞당김(전부 AND): p∈(leg2,leg1) ∧ 50% 침투 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → 관측가 조기
          체결(qty_early 재계산·<1주 skip). 추적 상태(min/prev)는 매 priced 틱 갱신(durable).
 
@@ -5397,6 +5414,29 @@ def _tick_ladder(
         )
         _lean = _fc.lean if _fc is not None else None
         _n_ax = _fc.n_axes_present if _fc is not None else 0
+        # W1-C2: 셋업 무효화 재판정 — entry veto 와 **함수 SSOT(evaluate_candidate_invalidation)를
+        # 공유**하되 trigger_ref 입력은 상이(S3-1 정직화): entry veto=watcher trigger_ref, 여기=leg1
+        # 계획가(동적 placement 시 leg1 이 구조 레벨이라 원 돌파 트리거보다 낮을 수 있음 →
+        # trigger_level_break 는 under-fire 방향 = fail-open). 같은 틱 스냅샷(snap·raw_rvol 단일 소스)
+        # 으로 평가. **소비는 6b(pre-touch reap)·6(B안 로그 스탬프)만** — 터치 체결(5)은 무개입
+        # (fill-before-stop 불변식: 체결을 invalidation 으로 막으면 crash-fill 손실 trade 를 cohort
+        # 에서 삭제해 상방 편향). F2(grok/codex S2): 후보 lookup = 이 트리거의 (symbol, strategy_id)
+        # 복합키 — 같은 심볼 공존 setup 의 타 후보(무효화 토큰·기하) 오주입 차단. 키 미존재(스캔 드랍/
+        # 전략 불일치/미배선 None) = 게이트 skip = fail-open(tri-state honest-skip 정합). trigger_ref:
+        # breakout-family 리테스트 사다리는 leg1 == 돌파 트리거(build_retest_ladder_plan
+        # leg1=round_to_kr_tick(trigger)·placement 시 구조 레벨) → leg1_price. 그 외(눌림)는 트리거
+        # 미영속 → None(honest-skip — 눌림 thesis 는 support/zone/vwap 토큰이 커버).
+        _cand = (
+            candidates_by_key.get(make_position_key(symbol, trig.strategy_id))
+            if candidates_by_key else None
+        )
+        _inval = (
+            evaluate_candidate_invalidation(
+                _cand, snap, raw_rvol=raw_rvol,
+                trigger_ref=trig.leg1_price if candidate_is_breakout(_cand) else None,
+            )
+            if _cand is not None else None
+        )
         # 4) VOLUME_GONE + forecast 게이트 (shadow consider_plan_key 미러).
         if should_reap_volume_gone_forecast(
             rvol=raw_rvol,
@@ -5437,13 +5477,40 @@ def _tick_ladder(
             submissions[symbol] = row
             continue
         # 6) PLAN_INVALIDATED(price <= plan_stop): leg2>plan_stop 이라 5)가 이미 체결(정상 도달 안 함) —
-        #    defense-in-depth(불변식 붕괴 시에만 닿음). disarm.
+        #    defense-in-depth(불변식 붕괴 시에만 닿음). disarm. W1-C2(B안): 어느 무효화 토큰이 함께
+        #    죽었나를 로그에 스탬프(기록만·reason 어휘 불변·fill 억제 0). F4 정직화: live 는 정상
+        #    불변식상 이 분기가 dead(5 가 touch 전량 continue)라 스탬프도 방어심층에서만 유효 —
+        #    실효 소비처는 shadow consider_plan_key step 7(EXIT-lean 보류 시 실도달).
         if price <= trig.plan_stop:
             del ledger.ladder_triggers[trig_key]
-            log.info("ladder_leg2_reaped", extra={"symbol": symbol, "trigger": "plan_invalidated"})
+            log.info(
+                "ladder_leg2_reaped",
+                extra={"symbol": symbol, "trigger": "plan_invalidated",
+                       "invalidation_fired": list(_inval.fired) if _inval is not None else []},
+            )
             submissions[symbol] = LadderLegSubmissionRow(
                 symbol=symbol, submitted=False, action="reap",
                 reason="plan_invalidated", qty=trig.leg2_qty,
+            )
+            continue
+        # 6b) SETUP_INVALIDATED(W1-C2 A안·pre-touch 한정 — 여기 도달 = price > leg2_price > plan_stop):
+        #    대기 중 셋업 thesis 확정 사망 → armed leg2 철회(reap). 확정 INVALIDATED 만 발동 —
+        #    SKIPPED(데이터 부재/uncertain)·NOT_INVALIDATED·candidate 부재 = 통과(fail-open·현행 유지).
+        #    leg1 position·스탑 무접촉(non-destructive). invalidation(구조 사망·영구 reap) > forecast
+        #    EXIT lean(soft hold·5 에서 다음 틱 재평가) — 두 판정 입력은 같은 틱 snap/raw_rvol 단일 소스.
+        #    F1: EXIT-lean hold 로 터치를 보류한 뒤 가격이 pre-touch 밴드로 **반등**해 여기서 reap 되는
+        #    것은 의도된 거동 — hold 시점엔 브로커 주문이 없고(leg2 = 합성 터치-제출·resting 아님) 죽은
+        #    셋업의 arm 취소는 트레이더-충실("2차 지정가 걷기").
+        if _inval is not None and _inval.invalidated:
+            del ledger.ladder_triggers[trig_key]
+            log.info(
+                "ladder_leg2_reaped",
+                extra={"symbol": symbol, "trigger": "setup_invalidated",
+                       "invalidation_fired": list(_inval.fired)},
+            )
+            submissions[symbol] = LadderLegSubmissionRow(
+                symbol=symbol, submitted=False, action="reap",
+                reason="setup_invalidated", qty=trig.leg2_qty,
             )
             continue
         # 7) 2차 앞당김(전부 AND): p∈(leg2,leg1) ∧ 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=min. 추적 상태 갱신 후 판정.
@@ -5876,6 +5943,9 @@ def order_tick(
         working_order_symbols=working_order_symbols, ladder_params=ladder_p, reap_params=reap_p,
         trading_date=trading_date, persist_state=persist_state, alert=alert,
         ordered_symbols=ordered_symbols,  # F-2: 크로스-페이즈 직렬화(게이트+기록)
+        # W1-C2 F2: pre-touch 셋업 무효화 게이트 입력 — (symbol, strategy_id) 복합키 맵(공존 setup 이
+        # 각자 자기 후보로만 판정·타 후보 오주입 차단). 파생 SSOT = shadow 와 공유 setup_candidate_map.
+        candidates_by_key=setup_candidate_map(candidates),
     )
 
     # P5-1 regime label을 ENTRY 前 산출(P2 conviction 등급 입력·day-cached read-only) — REPORT 도 재사용.

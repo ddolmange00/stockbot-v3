@@ -30,6 +30,7 @@ from pathlib import Path
 
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.watch.entry_confirm import candidate_is_breakout
+from trade.entry.watch.invalidation import evaluate_candidate_invalidation
 from trade.execute.paper_broker import PaperBroker, PaperBrokerParams, Side
 from trade.learn.exit_attribution import TradeJournalWriter, map_exit_reason
 from trade.levels.level_map import build_structures_below
@@ -45,6 +46,7 @@ from trade.manage.close_confirm_break import (
 from trade.manage.eod_flatten import EodFlattenParams, eod_flatten_due
 from trade.manage.keys import (
     make_position_key,
+    split_position_key,
     symbol_of_key,
 )
 from trade.manage.ladder_forecast_gate import (
@@ -140,6 +142,36 @@ _BOOK_FILENAME = "shadow_book.json"
 # 호출부 호환용 로컬 alias(로직 무변). 구분자 '|' 는 KR 6자리 종목코드(숫자)·US 종목(영숫자)·strategy_id
 # (``S\d+_\w+``) 어디에도 없어 무충돌.
 _symbol_of = symbol_of_key
+
+
+def setup_candidate_map(candidates) -> dict[str, CandidateItem]:
+    """W1-C2 F2(grok/codex S2): 사다리 무효화 게이트 입력 후보를 **(symbol, strategy_id) 복합키**로
+    키잉한다(first-wins). symbol 단일키 first-wins 는 같은 심볼 공존 setup 에 타 setup 후보(무효화
+    토큰·기하)를 오주입해 건강한 arm 오철회/죽은 arm 생존을 만든다. 후보의 setup 축 =
+    ``allowed_playbooks``(각 playbook 의 등록 strategy_id) — 트리거/plan 의 ``strategy_id`` 스탬프와
+    같은 ``resolve_strategy`` SSOT 이므로 매핑이 구조적으로 일치한다. 미등록 playbook 은 skip(그
+    strategy 의 트리거가 애초 존재 불가 — 좀비 차단 게이트와 동형). 소비 = order_tick(live 6b)·
+    observe ``_tick_plan``(shadow 7b) — 미스(스캔 드랍/전략 불일치) = 게이트 fail-open."""
+    out: dict[str, CandidateItem] = {}
+    for c in candidates:
+        for pb in c.allowed_playbooks:
+            spec = resolve_strategy(pb)
+            if spec is not None:
+                out.setdefault(make_position_key(c.symbol, spec.strategy_id), c)
+    return out
+
+
+def _candidate_matches_setup(candidate: CandidateItem | None, strategy_id: str) -> bool:
+    """W1-C2 F2 방어심층: candidate 가 이 setup(strategy_id)의 후보인가 — allowed_playbooks 의 등록
+    strategy_id 중 일치가 있어야 True(setup_candidate_map 과 같은 resolve_strategy SSOT). observe
+    배선은 복합키로 이미 선별하지만, 직접 호출부(consider_plan/테스트)의 오주입도 fail-open 으로 막는다."""
+    if candidate is None or not strategy_id:
+        return False
+    for pb in candidate.allowed_playbooks:
+        spec = resolve_strategy(pb)
+        if spec is not None and spec.strategy_id == strategy_id:
+            return True
+    return False
 
 
 def _restore_composite_key(symbol: str, provenance: dict[str, object]) -> str | None:
@@ -1684,7 +1716,9 @@ class ShadowBook:
         # leg1·leg2 모두 resting PULLBACK_LIMIT — 이 패스에서도 즉시 pullback 체결 여부를 평가(order_loop
         # 이 제출 즉시 reconcile 하는 것과 동형). ③-b: **방금 등록한 복합키로 직접** 평가(공존 시 symbol
         # resolver 첫 매치가 다른 setup 의 사다리를 잡는 것 차단). 앞당김 추적은 leg1 체결 후부터 의미.
-        self.consider_plan_key(plan_key, snapshot, None, now=now, session_open=True)
+        self.consider_plan_key(
+            plan_key, snapshot, None, now=now, session_open=True, candidate=candidate,
+        )
         return True
 
     def _plan_seq_next(self) -> None:
@@ -1692,18 +1726,20 @@ class ShadowBook:
 
     def consider_plan(
         self, symbol: str, snapshot: PriceSnapshot | None, raw_rvol: float | None, *, now: datetime,
-        session_open: bool = True,
+        session_open: bool = True, candidate: CandidateItem | None = None,
     ) -> None:
         """③-b symbol 어댑터: 이 symbol 의 유일 진행 사다리를 1틱 평가(단일 조회·테스트/단일 setup·
         _finalize_ladder_plan 자기 호출). 공존 순회는 observe_loop 이 ``consider_plan_key`` 로 순회."""
         key = self._plan_key_for_symbol(symbol)
         if key is None:
             return
-        self.consider_plan_key(key, snapshot, raw_rvol, now=now, session_open=session_open)
+        self.consider_plan_key(
+            key, snapshot, raw_rvol, now=now, session_open=session_open, candidate=candidate,
+        )
 
     def consider_plan_key(
         self, key: str, snapshot: PriceSnapshot | None, raw_rvol: float | None, *, now: datetime,
-        session_open: bool = True,
+        session_open: bool = True, candidate: CandidateItem | None = None,
     ) -> None:
         """진행 중 사다리 1건(복합키)을 1틱 평가. 모든 leg = resting PULLBACK_LIMIT(관측가 풀백 시 계획가
         체결·C4a: 2~3 leg — leg 처리 는 pending 순회로 일반화). ``key`` = plans 복합키(③-b 순회 축 —
@@ -1722,7 +1758,16 @@ class ShadowBook:
              손실 trade 를 cohort 에서 삭제해 expectancy 상방 편향·[[feedback-shadow-faithful-to-live-20260629]]).
           7) reap ③PLAN_INVALIDATED(관측가<=plan_stop) — **체결 평가 후에도 남은 미체결 leg 에만** 적용.
              gap-through 로 체결된/재구축된 포지션의 stop-out 은 다음 consider_manage 패스가 기록(손실
-             삭제 아님).
+             삭제 아님). W1-C2(B안): reap 로그에 그 틱의 무효화 fired 토큰 스탬프(기록만·거동 불변).
+          7b) reap ⑤SETUP_INVALIDATED(W1-C2 A안·**pre-touch 한정** — live ``_tick_ladder`` 6b 와 공동
+             게이트): 미체결 leg 가 아직 **미터치**(price > 최고가 pending trigger — EXIT-lean 보류로
+             터치했으나 미체결인 틱은 제외 = live 5 hold 와 파리티)이고 ``candidate`` thesis 가 확정
+             INVALIDATED(entry veto 와 같은 SSOT evaluate_candidate_invalidation)면 미체결 leg 를
+             걷는다(leg1 포지션 무접촉). 체결/gap-through(6) 무변경 = fill-before-stop 불변식 보존 —
+             이 reap 은 체결 평가가 시작되지 않은 터치 전 대기 상태의 철회다(체결 삭제 아님).
+             candidate None(구 호출부/스캔 드랍)·SKIPPED/uncertain = 통과(fail-open·기존 거동).
+             F2(grok/codex S2): 이 plan setup(strategy) 불일치 후보도 fail-open(오주입 차단 —
+             ``_candidate_matches_setup``·배선 선별은 ``setup_candidate_map`` 복합키).
 
         앞당김(전부 AND·C4a 일반화): leg1 filled ∧ 다음 pending leg 존재 ∧ INITIAL_RISK ∧ p∈(다음 pending,
         최저 FILLED 계획가) ∧ zone 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → p 체결(qty 재계산·
@@ -1870,10 +1915,65 @@ class ShadowBook:
             return
         # 7) PLAN_INVALIDATED(reap ③): 체결 평가 후에도 남은 미체결 leg 에만 적용. 모든 leg trigger>plan_stop
         #    (build_tranche_plan 불변식)이므로 price<=plan_stop 이면 위 fill-through 가 모든 pending leg 을
-        #    이미 체결(→return)했다 = 이 가드는 불변식 붕괴 시에만 닿는 defense-in-depth(잔여 미체결 소멸).
+        #    이미 체결(→return)했다 = 이 가드는 EXIT-lean(_allow_add False·체결 보류) 또는 불변식 붕괴
+        #    시에만 닿는 defense-in-depth(잔여 미체결 소멸). W1-C2(B안): 어느 무효화 토큰이 함께 죽었나를
+        #    로그에 스탬프(기록만·reap 거동/트리거 어휘 불변·fill 억제 0).
+        # W1-C2 F2(grok/codex S2): candidate 는 **이 plan setup(strategy)의 후보**일 때만 게이트/스탬프
+        # 입력으로 인정 — 같은 심볼 공존 setup 의 타 후보(무효화 토큰·기하) 오주입 차단. observe 배선은
+        # setup_candidate_map 복합키로 이미 선별하나, 직접 호출부도 여기서 방어(불일치 = None = fail-open).
+        _setup_cand = (
+            candidate
+            if _candidate_matches_setup(candidate, split_position_key(key)[1]) else None
+        )
         if price <= plan.plan_stop:
+            _fired: list[str] = []
+            if _setup_cand is not None:
+                _fired = list(evaluate_candidate_invalidation(
+                    _setup_cand, snapshot, raw_rvol=raw_rvol,
+                    trigger_ref=(
+                        plan.legs[0].trigger_price
+                        if candidate_is_breakout(_setup_cand) else None
+                    ),
+                ).fired)
+            log.info(
+                "shadow_plan_reaped",
+                extra={"symbol": symbol, "trigger": "plan_invalidated",
+                       "invalidation_fired": _fired},
+            )
             self._cancel_pending_legs(key)
             return
+        # 7b) SETUP_INVALIDATED(reap ⑤·W1-C2 A안·pre-touch 한정): live _tick_ladder 6b 와 공동 게이트 —
+        #    entry veto 와 **함수 SSOT(evaluate_candidate_invalidation)를 공유**하되 trigger_ref 입력은
+        #    상이(S3-1 정직화): entry veto=watcher trigger_ref, 사다리=leg1 계획가(동적 placement 시
+        #    leg1 이 구조 레벨이라 원 돌파 트리거보다 낮을 수 있음 → trigger_level_break 는 under-fire
+        #    방향 = fail-open). 같은 틱 스냅샷으로 재평가해, 대기 중(미터치) 셋업 thesis 확정 사망 시
+        #    미체결 leg 를 걷는다(leg1 포지션 무접촉 — _cancel_pending_legs 는 plans dict 만 제거).
+        #    미터치 가드(price > 최고가 pending trigger): EXIT-lean 보류로 터치했으나 미체결인 틱은
+        #    제외(live 5 hold 파리티·체결 삭제 편향 0). F1: touched-but-held 후 가격이 pre-touch 밴드로
+        #    반등한 뒤 무효화 reap 되는 것은 **의도된 거동** — hold 시점엔 브로커 주문이 없고(합성
+        #    터치-제출 대칭) 죽은 셋업의 arm 취소는 트레이더-충실. trigger_ref = breakout-family
+        #    리테스트 사다리의 leg1 — 그 외는 None(honest-skip). early(아래)보다 앞 = 죽은 셋업
+        #    조기체결 차단(live 6b→7 순서 파리티).
+        _pending_now = plan.pending_legs()
+        if (
+            _setup_cand is not None
+            and _pending_now
+            and price > _pending_now[0].trigger_price
+        ):
+            _inval = evaluate_candidate_invalidation(
+                _setup_cand, snapshot, raw_rvol=raw_rvol,
+                trigger_ref=(
+                    plan.legs[0].trigger_price if candidate_is_breakout(_setup_cand) else None
+                ),
+            )
+            if _inval.invalidated:
+                log.info(
+                    "shadow_plan_reaped",
+                    extra={"symbol": symbol, "trigger": "setup_invalidated",
+                           "invalidation_fired": list(_inval.fired)},
+                )
+                self._cancel_pending_legs(key)
+                return
         # 앞당김(전부 AND·C4a 일반화): 다음 pending(최고가 pending) leg 를 직전 체결 rung 아래 band 에서
         # 조기 체결 — p∈(다음 pending, 최저 FILLED 계획가) ∧ zone 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=min.
         # 2-leg 에선 (leg2, leg1) = 구거동 byte-동형. FILLED 계획가 기준(조기체결 관측가 아님)이라 band 는
