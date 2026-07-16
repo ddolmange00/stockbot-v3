@@ -33,9 +33,7 @@ from trade.strategy.labels import (
     derive_entry_strategy_v0,
 )
 from trade.strategy.matrix import (
-    LEVEL_TFS,
     SCAN_ENTRY_MATRIX,
-    LevelTF,
     granted_playbooks,
     resolve_entry_strategy,
     resolve_row,
@@ -50,7 +48,6 @@ from trade.strategy.ranking.screeners import (
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
 )
-from trade.strategy.strategy_spec import _ARCHETYPES, _STOP_SOURCES
 
 _GRANT_TRIGGER_MAP = derive_grant_trigger_map()
 # 각 engine-producer playbook 의 대표 grant-trigger 태그(어댑터가 DETECTED 시 emit).
@@ -112,9 +109,6 @@ def test_all_row_fields_in_vocabulary() -> None:
     """전 행 필드가 어휘 무결(import 가드 이중 확인·미래 결합 J)."""
     for key, row in SCAN_ENTRY_MATRIX.items():
         assert row.entry_strategy in ENTRY_STRATEGY_LABELS, key
-        assert row.level_tf in LEVEL_TFS, key
-        assert row.fallback_archetype in _ARCHETYPES, key
-        assert row.stop_source is None or row.stop_source in _STOP_SOURCES, key
         assert set(row.granted_playbooks) <= PLAYBOOKS, key
         assert isinstance(row.trigger_intent, str) and row.trigger_intent, key
 
@@ -127,47 +121,30 @@ def test_grant_ssot_matches_catalog_producers() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 시드값 (research §2 D3-2 — 돌파류=BREAKOUT_WAIT·resistance / SWING_QUALITY=SUPPORT_WAIT·support)
+# 시드값 (research §2 D3-2 — 돌파류=BREAKOUT_WAIT / SWING_QUALITY=SUPPORT_WAIT)
 # --------------------------------------------------------------------------- #
 _SCREENER_PULLBACK_ROWS = {
     SCREENER_SWING_QUALITY, SCREENER_PULLBACK_MOMENTUM_LEADER,
-    # 배치2: 수급 매집·PEAD = 완만 지속 축 → 눌림 대기(SUPPORT_WAIT·PULLBACK·support).
+    # 배치2: 수급 매집·PEAD = 완만 지속 축 → 눌림 대기(SUPPORT_WAIT).
     SCREENER_SUPPLY_LEADER, SCREENER_EARNINGS_SURPRISE_DRIFT,
 }
-# DAY_SCALP(단타 변동성) = 즉시 진입 성격 → entry_strategy=IMMEDIATE(archetype/stop 은 돌파류와 동형 BREAKOUT·resistance).
-_SCREENER_IMMEDIATE_ROWS = {SCREENER_DAY_SCALP_VOLATILITY}
-# CLOSE_BET_WHIPLASH(종가배팅) = 즉시 진입(IMMEDIATE)이되 기하는 저점 리클레임 → RECLAIM·support(별도 검증).
-_SCREENER_RECLAIM_ROWS = {SCREENER_CLOSE_BET_WHIPLASH}
+# DAY_SCALP(단타 변동성)·CLOSE_BET_WHIPLASH(종가배팅) = 즉시 진입 성격 → entry_strategy=IMMEDIATE.
+_SCREENER_IMMEDIATE_ROWS = {SCREENER_DAY_SCALP_VOLATILITY, SCREENER_CLOSE_BET_WHIPLASH}
 
 
 def test_screener_breakout_rows_are_breakout_wait() -> None:
     for tag in SCREENER_TAGS:
-        if (tag in _SCREENER_PULLBACK_ROWS or tag in _SCREENER_IMMEDIATE_ROWS
-                or tag in _SCREENER_RECLAIM_ROWS):
-            continue  # 눌림류(SUPPORT_WAIT)·즉시돌파류(IMMEDIATE·BREAKOUT)·리클레임류(RECLAIM) — 별도 검증
+        if tag in _SCREENER_PULLBACK_ROWS or tag in _SCREENER_IMMEDIATE_ROWS:
+            continue  # 눌림류(SUPPORT_WAIT)·즉시류(IMMEDIATE) — 별도 검증
         row = SCAN_ENTRY_MATRIX[tag]
         assert row.entry_strategy == EntryStrategyLabel.BREAKOUT_WAIT.value
-        assert row.fallback_archetype == "BREAKOUT"
-        assert row.stop_source == "resistance"
 
 
 def test_screener_immediate_rows_are_immediate() -> None:
-    # DAY_SCALP_VOLATILITY(단타) = IMMEDIATE(실재 라벨·B-1 LOOSE 트랙)·BREAKOUT·resistance(모멘텀 정합).
+    # DAY_SCALP_VOLATILITY(단타·B-1 LOOSE 트랙)·CLOSE_BET_WHIPLASH(종가 단일가 매수) = IMMEDIATE.
     for tag in _SCREENER_IMMEDIATE_ROWS:
         row = SCAN_ENTRY_MATRIX[tag]
         assert row.entry_strategy == EntryStrategyLabel.IMMEDIATE.value
-        assert row.fallback_archetype == "BREAKOUT"
-        assert row.stop_source == "resistance"
-
-
-def test_screener_reclaim_rows_are_immediate_reclaim() -> None:
-    # CLOSE_BET_WHIPLASH(종가배팅) = IMMEDIATE(종가 단일가 매수, 대기 없음)이되 기하는 저점 리클레임 →
-    # RECLAIM(S02 vwap 리클레임 동형)·support(되돌린 당일 저점 재이탈 = 논지 무효화).
-    for tag in _SCREENER_RECLAIM_ROWS:
-        row = SCAN_ENTRY_MATRIX[tag]
-        assert row.entry_strategy == EntryStrategyLabel.IMMEDIATE.value
-        assert row.fallback_archetype == "RECLAIM"
-        assert row.stop_source == "support"
 
 
 def test_screener_pullback_rows_are_support_wait() -> None:
@@ -175,8 +152,6 @@ def test_screener_pullback_rows_are_support_wait() -> None:
     for tag in _SCREENER_PULLBACK_ROWS:
         row = SCAN_ENTRY_MATRIX[tag]
         assert row.entry_strategy == EntryStrategyLabel.SUPPORT_WAIT.value
-        assert row.fallback_archetype == "PULLBACK"
-        assert row.stop_source == "support"
 
 
 def test_playbook_rows_match_derive_entry_strategy_v0() -> None:
@@ -200,11 +175,6 @@ def test_resolve_is_deterministic() -> None:
         assert resolve_entry_strategy("SWING_BREAKOUT") == EntryStrategyLabel.BREAKOUT_WAIT.value
         assert granted_playbooks("SWING_BREAKOUT") == ("SWING_BREAKOUT",)
         assert granted_playbooks(SCREENER_SWING_QUALITY) == ()
-
-
-def test_level_tf_intraday_vs_daily() -> None:
-    assert SCAN_ENTRY_MATRIX["INTRADAY_ORB"].level_tf == LevelTF.INTRADAY.value
-    assert SCAN_ENTRY_MATRIX["SWING_BREAKOUT"].level_tf == LevelTF.DAILY.value
 
 
 # --------------------------------------------------------------------------- #

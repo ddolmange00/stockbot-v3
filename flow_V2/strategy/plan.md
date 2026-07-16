@@ -1,0 +1,36 @@
+---
+component: strategy
+updated: 2026-07-17
+---
+
+# strategy — Plan
+
+> 포인터(2026-07-17 신설) — 세부 구현계획은 아래 개별 plan_*.md(기존 파일 보존·미변경) 참조.
+
+## 기존 계획 문서
+
+| 파일 | 요약 |
+|---|---|
+| [plan_entry_band_invalidation.md](plan_entry_band_invalidation.md) | 시나리오 우선 진입 — 무효화·진입 구간·대기/강매수 설계 |
+| [plan_scenario_templates.md](plan_scenario_templates.md) | 스캔 전략 → 진입 시나리오 템플릿 설계(ScenarioTemplate) |
+| [plan_stop_placement.md](plan_stop_placement.md) | 진입 손절 배치 업그레이드 설계(구조·진입TF 기반) |
+
+## 참고
+
+- [goal.md](goal.md)
+- [README.md](README.md)
+
+## UPGRADE_CAMPAIGN W2 슬라이스 (lead 승인 2026-07-17 — opus 3-part 검수 기반)
+
+> findings: S-3(TP 단일공장)·A-1(enter2 보간 2중)·A-2(generic 흡수)·A-5(min-floor style-blind)·A-7(카탈로그 협소)·B-1(matrix 이원화). 상세 근거 = 검수 에이전트 산출(캠페인 iter-2), 크립토 04_scenario Goal §4.2/§5.4/§6.2/§16 대조 완료.
+
+| 슬라이스 | 내용 | 상태 |
+|---|---|---|
+| W2-S6 | matrix.py 죽은 provenance 사본 삭제(stop_source·fallback_archetype·level_tf — 소비자 0 재확인 게이트) | [x] 완료 — MatrixRow 2필드(entry_strategy·granted_playbooks)로 축소, LevelTF/LEVEL_TFS/_ARCHETYPES/_STOP_SOURCES/resolve_strategy import 제거. 소비자 0 재확인 게이트: candidate_ranker 만 matrix 소비(granted_playbooks·resolve_entry_strategy=load-bearing, 3필드 무접근)·나머지 stop_source 매치는 전부 StrategySpec/resolve_stop_source_level(별개 SSOT). test_matrix 갱신·pytest 54 passed(matrix/strategy_spec/candidate_ranker)·ruff clean. SSOT=strategy_spec. |
+| W2-S1 | StrategySpec `situation` 직교 축 도입(sweep_reclaim·impulse·mean_revert 신설) + `_scenario_target` situation 분기(trail/nearest/measured-move×3캡/반대밴드) + **S06_trend_follow gate 충돌 해소**(PULLBACK→GATE_FIXED가 러너 죽임) + EMA20/50 동적 앵커(no_target_zone 예방) + entry_gate situation 일원화 | [ ] |
+| W2-S2 | 시나리오 생성 시점 RR floor 강등(gap_reason rr_below_floor·돌파 open_upside 면제) + measured-move recent-leg×3 캡 | [ ] |
+| W2-S3 | enter2 단일 resolver 통합(구조>retrace_band>range_frac>atr precedence) + entry2_source provenance + shadow 관측 배선 동반 | [ ] |
+| W2-S4 | 자본 2층: LadderPlacement leg_frac/split_reason + situation별 배분 prior(1R·anti-martingale 최종게이트 불변) | [ ] |
+| W2-S5 | min-floor style split(DAY 0.5ATR/SWING 1.0ATR prior — trade_plan↔risk_sizer 파리티 미러 유지·드리프트 가드 선갱신) | [ ] |
+
+lead 확정: level_tf 삭제(승격 기각)·min-floor 존치+style split·EMA 동적앵커 S1 포함·TP 단독 최적화 금지(holistic 한 세트·§16.2). 위험 등록: 발화 0 재발(W1·W4 연동 필요)·파리티 파괴(가드 선행)·측정 없는 stamp 금지.
