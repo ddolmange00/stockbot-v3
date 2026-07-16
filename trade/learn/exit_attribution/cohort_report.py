@@ -21,13 +21,22 @@ from pathlib import Path
 from trade.learn.exit_attribution.closed_trade_builder import build_closed_trades
 from trade.learn.exit_attribution.journal_writer import TRADE_EVENTS_STEM
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
-from trade.shared.quant.trade_journal_cohort import build_cohort_stats
+from trade.shared.quant.trade_journal_cohort import CohortStats, build_cohort_stats
 from trade.shared.utils.atomic_json import read_jsonl
 from trade.shared.utils.log_partition import dated_log_partition_paths
+from trade.strategy.strategy_spec import resolve_strategy_id
 
 logger = logging.getLogger(__name__)
 
-COHORT_REPORT_VERSION = 1
+# W5-L1(2026-07-17): situation·regimexside 축을 additive 로 얹어 v1 → v2. 스키마가 3 코호트 축을
+# 획득했음을 다운스트림 diff 에 신호(기존 cohorts/grade/strategy 배열은 byte-parity·version scalar 만 상승).
+COHORT_REPORT_VERSION = 2
+
+# W5-L1: situation·regimexside 층화 귀속 리포트의 sparse-cell 하한(prior 10). n < 하한 = 판정 보류.
+# ``trade_journal_cohort`` 는 의도적으로 SAMPLE_MIN 을 소유하지 않으므로(CohortStats.to_dict 주석 —
+# "모듈이 SAMPLE_MIN 을 소유하지 않음") 소비 레이어인 이 리포트가 표본 충분성을 판정한다. 판정 문구가
+# 아니라 표본 부족 플래그/노트만 각인(no-promote·오판 날조 금지).
+SITUATION_COHORT_MIN_N = 10
 
 
 def summarize_leg_firing(trades: Sequence[ClosedTrade]) -> dict:
@@ -118,6 +127,73 @@ def read_trade_events(path: str | Path) -> tuple[list[TradeEvent], int]:
     return events, malformed
 
 
+def _situation_of(t: ClosedTrade) -> str | None:
+    """진입 stamped ``strategy_id`` → 레지스트리 situation (W2-S1 8종). 미상/미등록 = None(honest-skip).
+
+    situation 은 strategy_id 의 정적 성격 축(레지스트리 SSOT)이라 진입 시점 별도 스탬프 없이 여기서 파생한다
+    — 생산자(order_loop/shadow_lifecycle sink)는 W1-C2 스코프(무접촉)이고, strategy_id 는 이미 EntrySnapshot
+    1급 필드로 스탬프되므로 중복 저장 없이 귀속 축을 얻는다(구 레코드도 strategy_id 만 있으면 자동 소급).
+    """
+    sid = t.entry.strategy_id
+    if not sid:
+        return None
+    spec = resolve_strategy_id(sid)
+    return spec.situation if spec is not None else None
+
+
+def _regime_of(t: ClosedTrade) -> str | None:
+    """진입 동결 feature_snapshot 의 ``market_regime`` (scan-time·look-ahead-safe). 부재/비문자열 = None.
+
+    생산자가 아직 market_regime 을 feature_snapshot 에 스탬프하지 않으면 전 레코드 None → regime 축 코호트는
+    빈손(honest-skip). strategy_cohorts 가 구 레코드 strategy_id=None 에서 빈손이던 것과 동형의 additive 패턴 —
+    생산자가 배선되면 자동 채워진다(prior-first).
+    """
+    v = t.entry.feature_snapshot.get("market_regime")
+    return v if isinstance(v, str) and v else None
+
+
+def _side_of(t: ClosedTrade) -> str:
+    """진입 side (현 long-only → 항상 "LONG"·non-None). SHORT 예약 시 축이 자동 분화된다."""
+    return t.entry.side.value
+
+
+def _regime_side_key(t: ClosedTrade) -> str | None:
+    """regime x side 복합 코호트 키. regime 미상이면 None(honest-skip — side 는 항상 존재)."""
+    regime = _regime_of(t)
+    if regime is None:
+        return None
+    return f"regime={regime}|side={_side_of(t)}"
+
+
+def _situation_regime_key(t: ClosedTrade) -> str | None:
+    """situation x regime 복합 코호트 키. 둘 중 하나라도 미상이면 None(honest-skip)."""
+    situation = _situation_of(t)
+    regime = _regime_of(t)
+    if situation is None or regime is None:
+        return None
+    return f"situation={situation}|regime={regime}"
+
+
+def _annotate_sparse(cohorts: Sequence[CohortStats]) -> list[dict]:
+    """CohortStats[] → to_dict[] + sparse-cell 표본 부족 플래그/노트(W5-L1·no-promote).
+
+    각 셀에 ``sample_insufficient``(n < :data:`SITUATION_COHORT_MIN_N`) + ``sample_note``(부족 시 표본
+    부족 문구, 충분 시 None)를 additive 로 각인한다. 판정("좋다/나쁘다") 문구는 넣지 않는다 — 소표본 셀이
+    prior 로 승격되지 않게 표본 크기만 정직 표면화(오판 날조 금지). 기존 cohorts/grade/strategy 리포트는
+    이 wrapper 를 거치지 않아 byte-parity 유지.
+    """
+    out: list[dict] = []
+    for c in cohorts:
+        d = c.to_dict()
+        insufficient = c.n < SITUATION_COHORT_MIN_N
+        d["sample_insufficient"] = insufficient
+        d["sample_note"] = (
+            f"표본 부족(n={c.n} < {SITUATION_COHORT_MIN_N}) — 판정 보류" if insufficient else None
+        )
+        out.append(d)
+    return out
+
+
 def build_cohort_report(
     events: Iterable[TradeEvent],
     *,
@@ -142,6 +218,17 @@ def build_cohort_report(
     #   구 레코드는 strategy_id=None → _eligible_pairs 가 자동 skip(빈 리스트 허용).
     strategy_cohorts = build_cohort_stats(
         trades, shrinkage_k=shrinkage_k, key_fn=lambda t: t.entry.strategy_id
+    )
+    # W5-L1(flow_V2/learn §W5-L1): 성과 귀속 situation·regimexside 층화 축(additive — 기존 setup 축
+    #   대체 금지). situation=strategy_id 레지스트리 파생, regime=feature_snapshot(생산자 배선 시 채워짐).
+    #   구 레코드/미상 축은 key_fn None → honest-skip(빈 리스트 허용). 각 셀은 _annotate_sparse 로 표본
+    #   부족(n<10) 노트를 각인(no-promote). 크립토 P9(engine-keyed 귀속 = 측정 오염) 예방 축.
+    situation_cohorts = build_cohort_stats(trades, shrinkage_k=shrinkage_k, key_fn=_situation_of)
+    regime_side_cohorts = build_cohort_stats(
+        trades, shrinkage_k=shrinkage_k, key_fn=_regime_side_key
+    )
+    situation_regime_cohorts = build_cohort_stats(
+        trades, shrinkage_k=shrinkage_k, key_fn=_situation_regime_key
     )
 
     closed = sum(1 for t in trades if t.status is TradeStatus.CLOSED)
@@ -171,11 +258,16 @@ def build_cohort_report(
         "cohorts": [c.to_dict() for c in cohorts],
         "grade_cohorts": [c.to_dict() for c in grade_cohorts],
         "strategy_cohorts": [c.to_dict() for c in strategy_cohorts],
+        # W5-L1: 층화 귀속 축(additive·sparse no-promote·honest-skip).
+        "situation_cohorts": _annotate_sparse(situation_cohorts),
+        "regime_side_cohorts": _annotate_sparse(regime_side_cohorts),
+        "situation_regime_cohorts": _annotate_sparse(situation_regime_cohorts),
     }
 
 
 __all__ = [
     "COHORT_REPORT_VERSION",
+    "SITUATION_COHORT_MIN_N",
     "build_cohort_report",
     "read_trade_events",
     "read_trade_events_span",

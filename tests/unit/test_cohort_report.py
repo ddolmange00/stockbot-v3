@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from trade.learn.exit_attribution.cohort_report import (
     COHORT_REPORT_VERSION,
+    SITUATION_COHORT_MIN_N,
     build_cohort_report,
     read_trade_events,
     summarize_leg_firing,
@@ -261,6 +262,155 @@ def test_report_shrinkage_k_passthrough():
 def test_report_malformed_passthrough():
     rep = build_cohort_report([], malformed_events=3, **_META)
     assert rep["summary"]["malformed_events_skipped"] == 3
+
+
+# --------------------------------------------------- W5-L1 situation·regimexside 층화 귀속 코호트
+
+
+def _entry_ev_strat(
+    trade_id: str,
+    *,
+    strategy_id: str | None,
+    market_regime: str | None = None,
+    setup: str | None = "INTRADAY_ORB",
+    ts: str = "2026-06-29T00:00:00Z",
+) -> TradeEvent:
+    """strategy_id + (선택) market_regime feature 를 실은 ENTRY_SNAPSHOT (W5-L1 축 데이터)."""
+    fs: dict[str, object] = {}
+    if market_regime is not None:
+        fs["market_regime"] = market_regime
+    if strategy_id is not None:
+        fs["strategy_id"] = strategy_id  # 생산자 병존 스탬프 (1급 필드도 병행)
+    snap = EntrySnapshot(
+        trade_id=trade_id,
+        symbol="005930",
+        market=Market.KOSPI,
+        side=TradeSide.LONG,
+        entry_decision_ts=ts,
+        target_qty=10,
+        entry_avg_fill_price_krw=10000.0,
+        initial_stop_price_krw=9000.0,
+        initial_risk_per_share_krw=1000.0,
+        setup_archetype=setup,
+        strategy_id=strategy_id,
+        feature_snapshot=fs,
+    )
+    return TradeEvent(
+        event_id=make_event_id("entry", trade_id, None, 10, 10000.0, ts),
+        event_type=TradeEventType.ENTRY_SNAPSHOT,
+        trade_id=trade_id,
+        ts=ts,
+        payload=snap.to_dict(),
+    )
+
+
+def _strat_trade(
+    trade_id: str, r: float, *, strategy_id: str | None, market_regime: str | None = None
+) -> list[TradeEvent]:
+    return [
+        _entry_ev_strat(trade_id, strategy_id=strategy_id, market_regime=market_regime),
+        _closed_ev(trade_id, r),
+    ]
+
+
+def test_situation_cohort_derived_from_strategy_id():
+    # situation 은 진입 stamped strategy_id → 레지스트리 파생(S01_orb=breakout_retest·S05=impulse).
+    events = (
+        _strat_trade("a1", 2.0, strategy_id="S01_orb")
+        + _strat_trade("a2", -1.0, strategy_id="S01_orb")
+        + _strat_trade("b1", 1.0, strategy_id="S05_momentum_chase")
+    )
+    rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
+    by = {c["setup_archetype"]: c for c in rep["situation_cohorts"]}
+    assert set(by) == {"breakout_retest", "impulse"}
+    assert by["breakout_retest"]["n"] == 2
+    assert by["breakout_retest"]["expectancy_r"] == pytest.approx(0.5)
+    assert by["breakout_retest"]["win_rate"] == pytest.approx(0.5)
+    assert by["impulse"]["n"] == 1
+
+
+def test_situation_honest_skip_when_no_strategy_id():
+    # 구 레코드: strategy_id 부재 → situation 축 제외(빈손·honest-skip). setup 축은 정상(무영향).
+    events = _closed_trade_events("n1", "INTRADAY_ORB", 2.0)
+    rep = build_cohort_report(events, **_META)
+    assert rep["situation_cohorts"] == []
+    assert rep["situation_regime_cohorts"] == []
+    assert rep["cohorts"][0]["setup_archetype"] == "INTRADAY_ORB"
+
+
+def test_situation_unregistered_strategy_id_skipped():
+    # 미등록 strategy_id → resolve None → situation 미상 → skip(부재 날조 금지).
+    events = _strat_trade("u1", 1.0, strategy_id="BOGUS_STRAT")
+    rep = build_cohort_report(events, **_META)
+    assert rep["situation_cohorts"] == []
+
+
+def test_regime_side_cohort_populated():
+    events = (
+        _strat_trade("a1", 2.0, strategy_id="S01_orb", market_regime="risk_on")
+        + _strat_trade("a2", -1.0, strategy_id="S01_orb", market_regime="risk_on")
+    )
+    rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
+    by = {c["setup_archetype"]: c for c in rep["regime_side_cohorts"]}
+    assert list(by) == ["regime=risk_on|side=LONG"]
+    assert by["regime=risk_on|side=LONG"]["n"] == 2
+
+
+def test_regime_axes_honest_skip_without_market_regime():
+    # market_regime 미스탬프(현 생산자 실태) → regime 축 코호트 전부 빈손. situation 축은 채워짐.
+    events = _strat_trade("a1", 2.0, strategy_id="S01_orb")
+    rep = build_cohort_report(events, **_META)
+    assert rep["regime_side_cohorts"] == []
+    assert rep["situation_regime_cohorts"] == []
+    assert rep["situation_cohorts"][0]["setup_archetype"] == "breakout_retest"
+
+
+def test_situation_regime_combined_key():
+    events = _strat_trade("a1", 1.5, strategy_id="S05_momentum_chase", market_regime="risk_off")
+    rep = build_cohort_report(events, **_META)
+    keys = [c["setup_archetype"] for c in rep["situation_regime_cohorts"]]
+    assert keys == ["situation=impulse|regime=risk_off"]
+
+
+def test_sparse_cell_annotation_below_and_at_min():
+    # 한 situation 에 하한(10)건 → sufficient; 다른 situation 1건 → insufficient + 노트.
+    events: list[TradeEvent] = []
+    for i in range(SITUATION_COHORT_MIN_N):
+        events += _strat_trade(f"big{i}", 0.5, strategy_id="S01_orb")  # breakout_retest x10
+    events += _strat_trade("small1", -0.3, strategy_id="S05_momentum_chase")  # impulse x1
+    rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
+    by = {c["setup_archetype"]: c for c in rep["situation_cohorts"]}
+    assert by["breakout_retest"]["n"] == SITUATION_COHORT_MIN_N
+    assert by["breakout_retest"]["sample_insufficient"] is False
+    assert by["breakout_retest"]["sample_note"] is None
+    assert by["impulse"]["n"] == 1
+    assert by["impulse"]["sample_insufficient"] is True
+    assert "표본 부족" in by["impulse"]["sample_note"]
+
+
+def test_situation_axes_do_not_mutate_existing_cohorts():
+    # additive: 층화 축 추가가 setup/grade/strategy 배열을 변경하지 않는다(byte-parity) + wrapper 미적용.
+    events = (
+        _strat_trade("a1", 2.0, strategy_id="S01_orb", market_regime="risk_on")
+        + _strat_trade("b1", -1.0, strategy_id="S04_swing_breakout", market_regime="risk_on")
+    )
+    rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
+    assert {c["setup_archetype"] for c in rep["cohorts"]} == {"INTRADAY_ORB"}
+    assert {c["setup_archetype"] for c in rep["strategy_cohorts"]} == {
+        "S01_orb",
+        "S04_swing_breakout",
+    }
+    # 기존 배열 dict 엔 신규 sparse 필드가 새지 않는다(wrapper 는 층화 축에만).
+    assert "sample_insufficient" not in rep["cohorts"][0]
+    assert "sample_insufficient" not in rep["strategy_cohorts"][0]
+
+
+def test_report_empty_events_has_situation_axes_empty():
+    rep = build_cohort_report([], **_META)
+    assert rep["version"] == 2
+    assert rep["situation_cohorts"] == []
+    assert rep["regime_side_cohorts"] == []
+    assert rep["situation_regime_cohorts"] == []
 
 
 # ----------------------------------------------------------------------------- launchd 래퍼 (script)
