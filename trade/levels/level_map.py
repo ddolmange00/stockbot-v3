@@ -24,10 +24,16 @@ honest(수집 레벨 0개 → 빈 zone 리스트). ``limit_up_price`` 는 zone �
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from trade.levels.cluster import cluster_levels
+from trade.levels.producers._swings import Swing, detect_swings
 from trade.shared.contracts.candidate_schema import KeyLevels
+
+if TYPE_CHECKING:  # 타입 전용 — 완료 일봉(.high/.low/.close) 구조 타입(런타임 결합 회피)
+    from trade.strategy.signals.specialists._util import DailyBarLike
 
 # ── 소스 → TF 가중 prior (research/03 §7 Step3 권장 초기값) ────────────────────────────────────
 # 문헌 tf_weight{W:3.0, D:2.0, 60m:1.3, 30m:1.0, 5m:0.7} + source_weight 를 V3 KeyLevels 필드로 사상.
@@ -124,6 +130,15 @@ class LevelZone:
     # **미사용**(default 고정) — level_map 은 매 스캔 stateless rebuild 라 아직 정적 side 만 산출한다.
     role: str = "auto"
     zone_id: str | None = None
+    # W3-3(2026-07-17): 완료 일봉 history 기반 터치 evidence(생산+스키마 — **소비는 W3-5 라우팅·W3-6
+    # spent-level 감쇠가 후속**). base strength 산식은 **불변**(크립토 방식: 02=base 불변·해석은 소비층).
+    # ``build_level_map`` 에 ``bars`` 가 주입될 때만 stamp(role/zone_id staged-schema 선례 동형) — bars 미제공
+    # (스캐너 scenario 경로: 스칼라 KeyLevels 만·일봉 history 부재)이면 default None(="미측정"·직렬화
+    # byte-identical). look-ahead-safe(완료봉만·detect_swings causal). W3-6 역U 피로도(peak~3)는 소비층 몫 —
+    # 여기선 카운트 사실만(§3).
+    touch_count: int | None = None      # 존 [lo,hi] 를 터치한 완료봉 **이벤트** 수(연속 터치봉 run=1 이벤트)
+    age_bars: int | None = None         # 레벨 형성(존 내 최초 확정 스윙, 없으면 최초 터치봉) 후 경과 완료봉 수
+    is_first_touch: bool | None = None  # 완료 history 상 미터치(touch_count==0) → 현재가 접근이 최초
 
 
 @dataclass(frozen=True)
@@ -268,12 +283,65 @@ def _side(lo: float, hi: float, price: float) -> str:
     return "at"
 
 
+def _bar_touches_zone(bar: DailyBarLike, lo: float, hi: float) -> bool:
+    """봉 [low,high] 가 존 [lo,hi] 와 교차하면 터치(원칙 H 분기표의 카운트 축약).
+
+    분기표 {봉 기하} x {접근 방향} — 카운트에는 모두 터치, 품질(관통/종가/윅)은 **W3-6 소비층 몫**(§3):
+      | 봉 기하                         | 접근  | 터치 | 품질(W3-6) |
+      | low<lo & high>hi (존 관통)      | 무관  |  Y  | through   |
+      | lo<=close<=hi (존 내 종가)      | 무관  |  Y  | close-in  |
+      | high>=lo, close<lo (아래서 윅)  | below |  Y  | wick      |
+      | low<=hi, close>hi (위서 윅)     | above |  Y  | wick      |
+      | high<lo (전량 아래)             | below |  N  | —         |
+      | low>hi  (전량 위)               | above |  N  | —         |
+    ∴ 터치 ⟺ [low,high]∩[lo,hi] != ∅ ⟺ high>=lo and low<=hi (품질 무관·카운트 사실만). 비유한 봉은
+    honest 비터치(원칙 A·날조 0)."""
+    hi_b, lo_b = bar.high, bar.low
+    if not (math.isfinite(hi_b) and math.isfinite(lo_b)):
+        return False
+    return hi_b >= lo and lo_b <= hi
+
+
+def _touch_evidence(
+    lo: float, hi: float, bars: Sequence[DailyBarLike], swings: Sequence[Swing], n: int
+) -> tuple[int, int | None, bool]:
+    """완료봉 history 대비 존 [lo,hi] 의 (touch_count, age_bars, is_first_touch)(순수·look-ahead-safe).
+
+    - touch_count = 존을 터치한 완료봉 **이벤트** 수. 연속 터치봉 run 은 1 이벤트(가격이 존을 떠났다
+      다시 오는 것이 새 터치) — §4 "3터치" vs "다회 터치" 구분이 이벤트 단위임을 반영.
+    - age_bars = 레벨 형성 후 경과 완료봉. 형성 앵커 = 존 내 **최초 확정 스윙**(detect_swings 재사용·causal),
+      없으면 최초 터치봉 폴백. 앵커/터치 모두 없으면 None(미형성의 정직 표현).
+    - is_first_touch = 완료 history 상 미터치(touch_count==0) → 현재가 접근이 최초(§1 "현재가 접근이 최초인지").
+      1회 이상 터치된 존은 재접근이 최초가 아님 → False. base strength 무영향(카운트 사실만)."""
+    count = 0
+    first_touch_idx: int | None = None
+    prev = False
+    for i in range(n):
+        touched = _bar_touches_zone(bars[i], lo, hi)
+        if touched and not prev:
+            count += 1
+            if first_touch_idx is None:
+                first_touch_idx = i
+        prev = touched
+    # 형성 앵커 = 존 내 최초 확정 스윙(swings 는 detect_swings 시간순 → idx 오름차순). 클러스터 후 존 폭
+    # [lo,hi] 안에 극점이 든 스윙만 이 레벨을 형성/시험한 것으로 계상(재발명 금지·_swings 재사용).
+    formation_idx: int | None = None
+    for s in swings:
+        if lo <= s.price <= hi:
+            formation_idx = s.idx
+            break
+    anchor = formation_idx if formation_idx is not None else first_touch_idx
+    age = (n - 1 - anchor) if anchor is not None else None
+    return count, age, count == 0
+
+
 def build_level_map(
     kl: KeyLevels,
     *,
     price: float,
     daily_atr: float,
     params: LevelMapParams | None = None,
+    bars: Sequence[DailyBarLike] | None = None,
 ) -> LevelMap:
     """확정 레벨 스칼라들 → 멀티TF confluence 존 맵(순수·결정론·honest).
 
@@ -285,6 +353,11 @@ def build_level_map(
     ``daily_atr`` 비유한/<=0 → tol 0(정확히 같은 값만 병합·과병합 회피·level_confluence 동형).
     수집 0개 → zones=()(honest 빈 맵). ``limit_up_price`` 는 zone 아닌 hard_ceiling 으로, ``prior_close``
     는 정적 VI 상방 트리거가(x1.10)로 zone 아닌 ``vi_static_up`` 으로 분리 반환(둘 다 병합/판정 무영향).
+
+    ``bars`` (W3-3·optional·완료 일봉 history): 주어지면 각 존에 터치 evidence(touch_count·age_bars·
+    is_first_touch)를 stamp(_touch_evidence·detect_swings 재사용·look-ahead-safe). 미제공(default)이면
+    evidence 는 None(="미측정") — 기존 스캐너 scenario 경로(스칼라 KeyLevels 만)는 byte-identical. base
+    strength/center/side/병합은 bars 유무와 **무관**(evidence 는 부착 메타·소비는 W3-5/6).
     """
     p = params or LevelMapParams()
     raws = _collect(kl, p)
@@ -297,7 +370,7 @@ def build_level_map(
     if not raws:
         return LevelMap(zones=(), hard_ceiling=hard_ceiling, vi_static_up=vi_static_up)
 
-    zones = _zones_from_raws(raws, price=price, daily_atr=daily_atr, params=p)
+    zones = _zones_from_raws(raws, price=price, daily_atr=daily_atr, params=p, bars=bars)
     return LevelMap(zones=zones, hard_ceiling=hard_ceiling, vi_static_up=vi_static_up)
 
 
@@ -307,6 +380,7 @@ def _zones_from_raws(
     price: float,
     daily_atr: float,
     params: LevelMapParams,
+    bars: Sequence[DailyBarLike] | None = None,
 ) -> tuple[LevelZone, ...]:
     """수집된 RawLevel 리스트 → strength 내림차순 존 튜플(순수·입력 순서 무관·결정론).
 
@@ -325,6 +399,11 @@ def _zones_from_raws(
     # 존폭 하한(W3-2): 병합(cluster_levels) **후** 단계라 확장이 재클러스터를 유발하지 않는다(과병합 무).
     # ATR 부재/<=0 → 하한 0(미적용·honest 점 존 보존 = 기존 거동).
     min_width = daily_atr * params.zone_min_width_atr if _finite_pos(daily_atr) else 0.0
+    # W3-3 터치 evidence: bars 제공 시 존별 stamp. detect_swings 는 history 1패스로 **한 번만** 계산해
+    # 존 루프 밖에서 재사용(성능 §5 — O(n)+존당 O(n)·존 수 소수). 미제공/빈 history → 미측정(None).
+    stamp = bars is not None and len(bars) > 0
+    swings: Sequence[Swing] = detect_swings(bars) if stamp else ()
+    n_bars = len(bars) if stamp else 0
     for c in clusters:
         prices = [m.price for m in c]
         lo, hi = prices[0], prices[-1]  # 정렬됨(첫=최저·끝=최고)
@@ -344,10 +423,19 @@ def _zones_from_raws(
         sources = tuple(m.source for m in c)  # 정렬 순서(price·source) 유지 = 결정론
         # 존 TF = 멤버 중 가장 긴 TF(W>D>1m). 결정론(랭크 맵 고정)·strength/side 무영향(라벨만).
         tf = max((m.tf for m in c), key=lambda t: _TF_RANK.get(t, 0))
+        # W3-3: 최종 존 폭[lo,hi](클러스터+W3-2 확장 후)을 기준으로 터치 evidence 계산("클러스터 후 존
+        # 기준"·§1). bars 미제공 → (None,None,None). base strength/center/side 무영향(부착 메타).
+        if bars is not None and n_bars > 0:
+            touch_count, age_bars, is_first_touch = _touch_evidence(
+                lo, hi, bars, swings, n_bars
+            )
+        else:
+            touch_count, age_bars, is_first_touch = None, None, None
         zones.append(
             LevelZone(
                 lo=lo, hi=hi, center=center, strength=strength,
                 sources=sources, side=_side(lo, hi, price), tf=tf,
+                touch_count=touch_count, age_bars=age_bars, is_first_touch=is_first_touch,
             )
         )
 
