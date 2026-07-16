@@ -19,7 +19,7 @@ import argparse
 import gzip
 import shutil
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -59,6 +59,43 @@ _KST = ZoneInfo("Asia/Seoul")
 
 def _mtime_date(path: Path) -> date:
     return datetime.fromtimestamp(path.stat().st_mtime, tz=_KST).date()
+
+
+# ── 런타임 로그 프루닝 (logs/ — 디스크풀→러너크래시 재발 방지) ────────────────────────
+# restart_bot.sh 는 기동 시 10MB 초과분만 .prev 로 1회 로테이션한다. 실행 중 누적·구조 변경으로
+# 버려진 로그(.out/.err/구 .log/.prev)는 아무도 안 치워 디스크를 채운다 — 2026-07-16 실사고:
+# logs/ 280M 잔류(구 launchd_*.out·재설계前 trader_observe.log) → No space left → 러너 04:52 크래시
+# → 08:30 장전스캔 미가동. 이 프루너가 keep_days 초과 로그 파일을 매일(launchd retention) 삭제한다.
+# 활성 로그는 mtime 이 최신이라 age 컷오프에서 자동 보존(별도 화이트리스트 불요). 하위 dir·.gitkeep 미접촉.
+def _prune_runtime_logs(
+    logs_dir: Path, *, today: date, keep_days: int, apply: bool
+) -> tuple[int, int]:
+    """logs_dir 최상위의 keep_days 초과 파일 삭제. 반환=(삭제수, 해제바이트). dry-run 은 출력만."""
+    if not logs_dir.is_dir():
+        return (0, 0)
+    cutoff = today - timedelta(days=keep_days)
+    label = "APPLY" if apply else "DRY-RUN"
+    deleted = freed = 0
+    for path in sorted(logs_dir.iterdir()):
+        if not path.is_file() or path.name == ".gitkeep":
+            continue  # 하위 dir(.retention 마커 등)·gitkeep 보존
+        try:
+            mdate = _mtime_date(path)
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if mdate > cutoff:
+            continue  # 활성/최근 로그 보존
+        print(f"[{label}] DELETE-LOG {path}  (mtime {mdate} <= {cutoff}, keep_days={keep_days})")
+        if apply:
+            try:
+                path.unlink()
+            except OSError as exc:
+                print(f"  prune skip {path}: {exc}")
+                continue
+        deleted += 1
+        freed += size
+    return (deleted, freed)
 
 
 def _collect(partition_dir: Path, policy: RetentionPolicy) -> list:
@@ -105,6 +142,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--parquet-rollup", action="store_true",
         help="reject jsonl→parquet 누적 롤업(pyarrow 필요·미설치 시 graceful skip). 압축/삭제 前 실행",
+    )
+    p.add_argument(
+        "--runtime-logs-dir", default=str(_REPO / "logs"),
+        help="런타임 로그 디렉토리(logs/). keep-days 초과 최상위 로그파일 삭제(.gitkeep·하위dir 보존)",
+    )
+    p.add_argument(
+        "--runtime-logs-keep-days", type=int, default=14,
+        help="런타임 로그 보존일(기본 14). 초과분 삭제 — 활성 로그는 mtime 최신이라 자동 보존",
     )
     args = p.parse_args(argv)
 
@@ -178,6 +223,16 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"retention {mode_label} done (today={today.isoformat()} modes={[m.value for m in modes]}): "
         f"compress={compressed} delete={deleted} keep={kept} skip={skipped}"
+    )
+
+    # 런타임 logs/ 프루닝 — 파티션 원장과 별개(최상위 로그파일 age 컷·2026-07-16 디스크풀 사고 재발 방지).
+    log_deleted, log_freed = _prune_runtime_logs(
+        Path(args.runtime_logs_dir),
+        today=today, keep_days=args.runtime_logs_keep_days, apply=args.apply,
+    )
+    print(
+        f"runtime-logs prune {mode_label}: deleted={log_deleted} "
+        f"freed_mb={log_freed / 1_048_576:.1f} keep_days={args.runtime_logs_keep_days}"
     )
     # .done 마커는 실제 적용(--apply) 성공 시에만 기록(dry-run 은 미기록 — 다음에 실제 실행 가능).
     if args.apply:

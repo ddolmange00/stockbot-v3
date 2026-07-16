@@ -329,3 +329,57 @@ def test_script_compresses_and_deletes_reject_partitions(tmp_path: Path):
     assert not (reject_dir / "KR_2025-01-01.jsonl").exists()       # 삭제(cutoff 180d)
     assert not (reject_dir / "KR_2025-01-01.jsonl.gz").exists()
     assert (reject_dir / "KR_2026-09-29.jsonl").exists()           # 최근 유지
+
+
+# --------------------------------------------------------------------- runtime logs prune (logs/)
+# 2026-07-16 디스크풀 사고 재발 방지: keep_days 초과 최상위 로그파일 삭제·활성/.gitkeep/하위dir 보존.
+
+
+def _make_log(logs_dir: Path, name: str, *, days_old_mtime: int) -> Path:
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    p = logs_dir / name
+    p.write_text("x" * 32, encoding="utf-8")
+    ts = time.time() - days_old_mtime * 86400
+    os.utime(p, (ts, ts))
+    return p
+
+
+def _prune_args(tmp_path: Path, logs_dir: Path, *extra: str) -> list[str]:
+    # --today 미지정 = 스크립트가 실제 오늘(KST) 사용 → days_old_mtime(실제 now 기준)과 정합.
+    return [
+        "--mode", "counterfactual",
+        "--log-root", str(tmp_path / "logs"), "--state-root", str(tmp_path / "state"),
+        "--runtime-logs-dir", str(logs_dir), *extra,
+    ]
+
+
+def test_runtime_logs_prune_deletes_old_keeps_active(tmp_path: Path):
+    mod = _load_script()
+    logs_dir = tmp_path / "rtlogs"
+    old_out = _make_log(logs_dir, "launchd_observe.out", days_old_mtime=30)     # >14d 삭제
+    old_prev = _make_log(logs_dir, "trade_runner.log.prev", days_old_mtime=20)  # >14d 삭제
+    active = _make_log(logs_dir, "trade_runner.log", days_old_mtime=0)          # 활성 보존
+    recent = _make_log(logs_dir, "scheduler.log", days_old_mtime=3)             # <14d 보존
+    gitkeep = _make_log(logs_dir, ".gitkeep", days_old_mtime=100)               # 항상 보존
+    marker_dir = logs_dir / ".retention"
+    marker_dir.mkdir()
+    (marker_dir / "done.txt").write_text("x")                                  # 하위dir 보존
+
+    rc = mod.main(_prune_args(tmp_path, logs_dir, "--runtime-logs-keep-days", "14", "--apply"))
+    assert rc == 0
+    assert not old_out.exists()
+    assert not old_prev.exists()
+    assert active.exists()      # 활성 로그 미접촉(mtime 최신)
+    assert recent.exists()      # <14d 미접촉
+    assert gitkeep.exists()     # .gitkeep 항상 보존
+    assert (marker_dir / "done.txt").exists()  # 하위dir(.retention) 미접촉
+
+
+def test_runtime_logs_prune_dry_run_no_delete(tmp_path: Path):
+    mod = _load_script()
+    logs_dir = tmp_path / "rtlogs"
+    old_out = _make_log(logs_dir, "launchd_old.out", days_old_mtime=30)
+    # --apply 없음 = dry-run
+    rc = mod.main(_prune_args(tmp_path, logs_dir, "--runtime-logs-keep-days", "14"))
+    assert rc == 0
+    assert old_out.exists()  # dry-run 은 삭제 안 함
