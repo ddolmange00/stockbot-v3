@@ -27,6 +27,7 @@ from trade.learn.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from trade.learn.measurement.shadow_trade_summary import gross_r as _gross_r
 from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
+from trade.shared.quant.risk_metrics import unrealized_r_multiple
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
 # ShadowBook D7 영속 파일(= trade.infra.runtime.shadow_lifecycle._BOOK_FILENAME 의 파일 계약).
@@ -278,8 +279,8 @@ class ShadowPerfReader:
             delta = float(current) - entry_px
             if isinstance(qty_open, int) and qty_open > 0:
                 upnl = delta * qty_open
-            if isinstance(risk, (int, float)) and risk > 0:
-                ur = delta / risk
+            # R 산출 SSOT = risk_metrics.unrealized_r_multiple (surface_export 반사실 book 과 동일 공식).
+            ur = unrealized_r_multiple(current, entry_px, risk)
             if entry_px > 0:
                 upct = delta / entry_px * 100.0
         return {

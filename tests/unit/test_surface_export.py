@@ -130,6 +130,11 @@ def _write_shadow_book(tmp_path, *, positions=None, equity=None):
     return path
 
 
+def _mark(price, *, at=None, age_minutes=None, stale=False):
+    """W6-S1 마크 레코드({price,asof,age_minutes,stale}) — _read_marks 산출 형상 미러(테스트 주입용)."""
+    return {"price": price, "asof": at, "age_minutes": age_minutes, "stale": stale}
+
+
 def _shadow_pos_record(symbol="005930", *, state="tp1_locked", last_seen=105.0):
     return {
         "position": {
@@ -196,15 +201,23 @@ def test_build_scenarios_section_labels_and_coords():
 
 
 def test_build_scenarios_section_current_price_from_marks():
-    # marks 맵에 있는 심볼 → current_price 주입, 없으면 None(정직한 blank).
+    # marks 맵에 있는 심볼 → current_price 주입 + 마크 시각(asof/age/stale) 동반, 없으면 None(정직한 blank).
     sec = surface_export.build_scenarios_section(
         [_scenario(symbol="005930", candidate_view=_view("005930"))], [],
-        {"005930": 101.5},
+        {"005930": _mark(101.5, at="2026-06-15T02:58:00+00:00", age_minutes=2.0, stale=False)},
     )
-    assert sec["watching"][0]["current_price"] == 101.5
-    # marks 부재 심볼
+    w = sec["watching"][0]
+    assert w["current_price"] == 101.5
+    assert w["current_price_asof"] == "2026-06-15T02:58:00+00:00"
+    assert w["current_price_age_min"] == 2.0
+    assert w["current_price_stale"] is False
+    # marks 부재 심볼 → current_price/시각 전부 None(라이브 위장 없음)
     sec2 = surface_export.build_scenarios_section([_scenario()], [], {})
-    assert sec2["watching"][0]["current_price"] is None
+    w2 = sec2["watching"][0]
+    assert w2["current_price"] is None
+    assert w2["current_price_asof"] is None
+    assert w2["current_price_age_min"] is None
+    assert w2["current_price_stale"] is None
 
 
 def test_build_watchlist_section_price_context(tmp_path):
@@ -220,14 +233,20 @@ def test_build_watchlist_section_price_context(tmp_path):
             registration_reason="screener", last_seen="2026-07-16", active=True,
         ),
     }
-    sec = surface_export.build_watchlist_section(records, {"005930": 110.0})
+    sec = surface_export.build_watchlist_section(
+        records, {"005930": _mark(110.0, at="2026-07-16T05:00:00+00:00", age_minutes=1.0, stale=False)}
+    )
     by = {r["symbol"]: r for r in sec["rows"]}
     assert by["005930"]["observed_price"] == 100.0
     assert by["005930"]["current_price"] == 110.0
     assert by["005930"]["change_pct"] == 10.0            # (110-100)/100*100
+    assert by["005930"]["current_price_asof"] == "2026-07-16T05:00:00+00:00"
+    assert by["005930"]["current_price_stale"] is False
     assert by["000660"]["observed_price"] is None        # 소급 불가
     assert by["000660"]["current_price"] is None         # marks 부재
     assert by["000660"]["change_pct"] is None            # 둘 중 하나라도 None → blank
+    assert by["000660"]["current_price_asof"] is None    # 마크 부재 → 시각도 blank
+    assert by["000660"]["current_price_stale"] is None
 
 
 def test_change_pct_guards():
@@ -241,15 +260,25 @@ def test_change_pct_guards():
 
 def test_read_marks_parses_and_filters(tmp_path):
     from trade.shared.paths import marks_path
+    now = datetime(2026, 6, 15, 3, 0, 0, tzinfo=UTC)
     write_json(marks_path(tmp_path), {"version": 1, "marks": {
-        "005930": {"price": 101.5, "at": "x"},
+        "005930": {"price": 101.5, "at": "2026-06-15T02:58:00+00:00"},  # 2분 전 → fresh
         "000660": {"price": -5.0},        # 비양수 → 제외
         "035720": {"price": "bad"},       # 비수치 → 제외
+        "051910": {"price": 200.0, "at": "2026-06-15T02:40:00+00:00"},  # 20분 전 → stale
+        "068270": {"price": 300.0},       # at 부재 → asof/age None·stale False(위장 없음)
     }})
-    out = surface_export._read_marks(tmp_path)
-    assert out == {"005930": 101.5}
+    out = surface_export._read_marks(tmp_path, now)
+    assert set(out) == {"005930", "051910", "068270"}
+    assert out["005930"]["price"] == 101.5
+    assert out["005930"]["asof"] == "2026-06-15T02:58:00+00:00"
+    assert out["005930"]["age_minutes"] == 2.0
+    assert out["005930"]["stale"] is False
+    assert out["051910"]["age_minutes"] == 20.0 and out["051910"]["stale"] is True   # >5분
+    assert out["068270"]["asof"] is None and out["068270"]["age_minutes"] is None
+    assert out["068270"]["stale"] is False   # 시각 미상 → stale 단언 안 함(honest)
     # 부재 → {}
-    assert surface_export._read_marks(tmp_path / "nope") == {}
+    assert surface_export._read_marks(tmp_path / "nope", now) == {}
 
 
 def test_build_scenarios_section_template_id_from_candidate_view():
@@ -294,11 +323,32 @@ def test_build_candidates_section_projects_whitelist_only():
         "style": "SWING",
         "sector_rs_flag": "LEADING",
         "scenario_template_id": "T01",
+        "situation": None,       # allowed_playbooks 부재 → primary None → situation 미상(honest)
+        "target_policy": None,
     }
     assert "opaque_extra" not in json.dumps(sec)           # non-whitelisted field dropped
     (item,) = sec["items"]
     assert item["scenario_template_id"] == "T01"
     assert item["sector_rs_flag"] == "LEADING"
+
+
+def test_build_candidates_section_situation_from_primary_playbook():
+    # allowed_playbooks 있으면 primary 재파생(select_primary_playbook → resolve_strategy → situation).
+    from trade.strategy.strategy_spec import resolve_strategy, select_primary_playbook
+    allowed = ["value_pullback_buy"]
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [{
+            "rank": 1, "symbol": "005930", "context_score": 82.0,
+            "allowed_playbooks": allowed, "style": "DAY", "scenario_template_id": "T01",
+        }],
+    }
+    sec = surface_export.build_candidates_section(doc, "KR_INTRADAY_20260615.json", now=_NOW)
+    primary = select_primary_playbook(allowed, style="DAY")
+    spec = resolve_strategy(primary) if primary else None
+    expected = spec.situation if spec is not None else None
+    assert sec["top"][0]["situation"] == expected
+    assert sec["items"][0]["situation"] == expected
 
 
 # ── 통합 조립: 모든 소스 present ─────────────────────────────────────────────────────
@@ -430,6 +480,13 @@ def test_shadow_book_positions_and_net_performance(tmp_path):
     (row,) = snap["positions"]["rows"]
     assert row["symbol"] == "005930" and row["current_price"] == 104.0
     assert row["strategy_id"] == "S01_orb" and row["tp1_done"] is True
+    # W6-S1: R 지표 = shadow_book 존재 필드 산출(entry 100·psr 10·last_seen 104·high_water 115).
+    assert row["r_now"] == 0.4                    # (104-100)/10
+    assert row["mfe_r"] == 1.5                    # max(0, (115-100)/10)
+    assert row["mae_r"] is None                   # low_water 미직렬화 → honest-blank
+    # W6-S2: situation = strategy_id 재파생(S01_orb → 레지스트리 situation·template 부재 → target_policy None).
+    assert row["situation"] == surface_export.resolve_strategy_id("S01_orb").situation
+    assert row["target_policy"] is None
     assert snap["positions"]["book_source"] == "shadow_book"
     assert snap["performance"]["daily_realized_pnl_krw"] == -500.0
     assert snap["performance"]["pnl_basis"] == "net"
@@ -445,6 +502,56 @@ def test_broken_shadow_book_yields_error(tmp_path):
     assert snap["positions"]["error"] is not None
     assert snap["positions"]["book_source"] == "shadow_book"
     assert snap["performance"]["error"] is not None
+
+
+# ── W6-S1/S2: shadow position R 지표 + situation 재파생 ─────────────────────────────
+def test_shadow_position_r_metrics_parity_and_honest_mae():
+    from trade.shared.quant.risk_metrics import unrealized_r_multiple
+    rec = _shadow_pos_record("005930", last_seen=106.0)  # entry 100·psr 10·high_water 115
+    view = surface_export._shadow_position_view(rec)
+    # r_now·mfe_r = 공용 SSOT(unrealized_r_multiple) 산출 — shadow_perf_reader._open_row 와 동일 공식.
+    assert view["r_now"] == unrealized_r_multiple(106.0, 100.0, 10.0) == 0.6
+    assert view["mfe_r"] == max(0.0, unrealized_r_multiple(115.0, 100.0, 10.0)) == 1.5
+    assert view["mae_r"] is None   # low_water_price 미직렬화(shadow_lifecycle 무접촉) → honest
+
+
+def test_shadow_position_mfe_floored_at_zero():
+    # high_water == entry(여정 없음) → mfe_r=0.0(음수 유리여정 없음·floor).
+    rec = _shadow_pos_record("005930", last_seen=98.0)
+    rec["position"]["high_water_price"] = 100.0
+    view = surface_export._shadow_position_view(rec)
+    assert view["mfe_r"] == 0.0
+    assert view["r_now"] == -0.2   # (98-100)/10
+
+
+def test_shadow_position_missing_psr_yields_none_r():
+    # per_share_risk 부재/0 → R 산출 불가 → r_now/mfe_r None(뷰는 정상 생성·current_price 는 보존).
+    rec = _shadow_pos_record("005930", last_seen=106.0)
+    del rec["position"]["per_share_risk"]
+    view = surface_export._shadow_position_view(rec)
+    assert view is not None
+    assert view["current_price"] == 106.0
+    assert view["r_now"] is None and view["mfe_r"] is None
+
+
+def test_position_situation_unregistered_strategy_is_honest_none():
+    # 미등록 strategy_id → resolve_strategy_id None → situation/target_policy None(honest-skip).
+    rec = _shadow_pos_record("005930")
+    rec["position"]["strategy_id"] = "ZZ_not_a_real_strategy"
+    view = surface_export._shadow_position_view(rec)
+    assert view["situation"] is None and view["target_policy"] is None
+
+
+def test_scenario_situation_rederived_from_playbook():
+    # 시나리오 situation = playbook 재파생(resolve_strategy 레지스트리 SSOT). 미등록 playbook → None.
+    from trade.strategy.strategy_spec import resolve_strategy
+    spec = resolve_strategy("value_pullback_buy")
+    sec = surface_export.build_scenarios_section([_scenario()], [])
+    w = sec["watching"][0]
+    if spec is not None:
+        assert w["situation"] == spec.situation
+    else:
+        assert w["situation"] is None
 
 
 def test_shadow_book_filename_matches_producer(tmp_path):

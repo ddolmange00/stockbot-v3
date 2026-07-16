@@ -55,10 +55,18 @@ from trade.shared.paths import (
     surface_snapshot_path,
     watchlist_path,
 )
+from trade.shared.quant.risk_metrics import unrealized_r_multiple
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now, utc_now_iso
 from trade.strategy.ranking.screeners import SCREENER_TAGS
+from trade.strategy.scenario_template import TEMPLATE_BY_ID
+from trade.strategy.strategy_spec import (
+    resolve_strategy,
+    resolve_strategy_id,
+    select_primary_playbook,
+)
+from trade.strategy.trade_plan import resolve_target_policy
 from trade.strategy.watchlist import WatchlistCurationStore, WatchlistStoreError
 
 log = get_logger(__name__)
@@ -82,6 +90,24 @@ _SCAN_RECENT_MAX_MIN = 90 * 60  # recent = 주말 갭(금→월 ~72h) 허용, �
 
 # TP1 이 이미 실행된 것으로 볼 수 있는 durable 포지션 상태(RUNNER 는 TP2 후). display-only 파생.
 _TP1_DONE_STATES = frozenset({PositionState.TP1_LOCKED, PositionState.RUNNER})
+
+# 라이브가 마크(marks.json) 신선도 임계(분): 이보다 오래된 관측가 = "stale"(라이브 위장 방지·정직 표시).
+# observe 루프는 활성 후보를 매 패스(수십초~1분) 재관측하므로, 마크가 이 임계를 넘으면 루프 정지/해당
+# 심볼 폴링 이탈로 본다(관측 전용·색 힌트만 — 진입 게이트와 무관).
+_MARK_STALE_MAX_MIN = 5.0
+
+
+def _situation_target(spec: Any, template_id: Any) -> tuple[str | None, str | None]:
+    """StrategySpec + scenario_template_id → (situation, effective target_policy). 정적 레지스트리
+    파생(cohort_report._situation_of 와 동일 조회 SSOT — resolve_strategy_id/resolve_strategy 레지스트리·
+    신규 저장 0). spec None(미등록 전략) → (None, None) honest-skip; template 미상 → target_policy None.
+    """
+    if spec is None:
+        return None, None
+    situation = spec.situation
+    tmpl = TEMPLATE_BY_ID.get(template_id) if isinstance(template_id, str) and template_id else None
+    target_policy = resolve_target_policy(tmpl, situation) if tmpl is not None else None
+    return situation, target_policy
 
 
 def _resolve_trade_mode(settings: Any) -> str:
@@ -145,9 +171,13 @@ def scan_freshness(age_minutes: float | None) -> str:
 
 
 def _position_view_dict(p: Position) -> dict[str, Any]:
-    """durable Position → PositionView.to_dict()(DashboardState 정합). 라이브 MTM(current_price/r_now/
-    mfe_r/mae_r)은 durable state 에 없으므로 None honest-blank(날조 0). tp1_done 은 상태에서 파생."""
-    return PositionView(
+    """durable Position → PositionView.to_dict()(DashboardState 정합·+situation/target_policy). 라이브
+    MTM(current_price/r_now/mfe_r/mae_r)은 durable runtime_state 에 없으므로 None honest-blank(날조 0). situation 은
+    strategy_id 재파생(레지스트리 SSOT)·template 부재라 target_policy None. tp1_done 은 상태에서 파생."""
+    situation, target_policy = _situation_target(
+        resolve_strategy_id(p.strategy_id) if p.strategy_id else None, None
+    )
+    view = PositionView(
         trade_id=p.run_id,
         symbol=p.symbol,
         entry_price=p.entry_price,
@@ -162,6 +192,9 @@ def _position_view_dict(p: Position) -> dict[str, Any]:
         strategy_id=p.strategy_id,
         playbook=None,           # Position carries no playbook label (honest blank)
     ).to_dict()
+    view["situation"] = situation
+    view["target_policy"] = target_policy
+    return view
 
 
 def build_positions_section(positions: list[Position]) -> dict[str, Any]:
@@ -207,10 +240,13 @@ def build_performance_section(
 
 
 def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
-    """shadow_book.json 의 한 position 레코드 → PositionView dict. 파손 레코드 = None(skip).
+    """shadow_book.json 의 한 position 레코드 → PositionView dict(+situation/target_policy). 파손=None(skip).
 
     last_seen_price 는 ShadowBook 이 매 priced 틱 갱신하는 **실관측가** 이므로 current_price 로 노출한다
-    (runtime_state 경로와 달리 반사실 book 은 마크가 있어 honest — 날조 아님)."""
+    (runtime_state 경로와 달리 반사실 book 은 마크가 있어 honest — 날조 아님). R 지표는 book 의 존재 필드로
+    산출한다: r_now = unrealized_r_multiple(last_seen, entry, per_share_risk)(SSOT = shadow_perf_reader 와 동일
+    공식), mfe_r = max(0, R(high_water)). ⚠️ mae_r 은 None — low_water_price 는 shadow_book 직렬화에 없고
+    (shadow_lifecycle._serialize_position, W1-C2 무접촉) 여기서 날조하지 않는다(honest-blank)."""
     if not isinstance(rec, dict):
         return None
     pos = rec.get("position")
@@ -226,21 +262,31 @@ def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
     entry = _finite(pos.get("entry_price"))
     if entry is None:
         return None
-    return PositionView(
+    per_share_risk = _finite(pos.get("per_share_risk"))
+    last_seen = _finite(rec.get("last_seen_price"))
+    mfe_raw = unrealized_r_multiple(_finite(pos.get("high_water_price")), entry, per_share_risk)
+    sid = str(pos.get("strategy_id")) if pos.get("strategy_id") is not None else None
+    situation, target_policy = _situation_target(
+        resolve_strategy_id(sid) if sid else None, None  # 포지션엔 template_id 부재 → target_policy None
+    )
+    view = PositionView(
         trade_id=str(rec.get("trade_id") or pos.get("run_id") or ""),
         symbol=symbol,
         entry_price=entry,
-        current_price=_finite(rec.get("last_seen_price")),  # 반사실 book 의 마지막 관측가(honest)
-        r_now=None,
-        mfe_r=None,
-        mae_r=None,
+        current_price=last_seen,  # 반사실 book 의 마지막 관측가(honest)
+        r_now=unrealized_r_multiple(last_seen, entry, per_share_risk),
+        mfe_r=max(0.0, mfe_raw) if mfe_raw is not None else None,
+        mae_r=None,  # low_water_price 미직렬화(shadow_lifecycle 무접촉) → honest-blank
         active_sl=_finite(pos.get("current_stop")),
         tp1_done=state in _TP1_DONE_STATES,
         position_state=state.value,
         next_action="",
-        strategy_id=(str(pos.get("strategy_id")) if pos.get("strategy_id") is not None else None),
+        strategy_id=sid,
         playbook=None,
     ).to_dict()
+    view["situation"] = situation
+    view["target_policy"] = target_policy
+    return view
 
 
 def build_shadow_positions_section(book: dict[str, Any]) -> dict[str, Any]:
@@ -284,16 +330,26 @@ def build_shadow_performance_section(book: dict[str, Any], open_position_count: 
     }
 
 
-def _scenario_view(rec: Any, marks: dict[str, float]) -> dict[str, Any]:
-    """ScenarioRecord → 표면 투영(2단 라벨·좌표·gap_reason·template·상태). candidate_view 본체는 제외.
+def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """ScenarioRecord → 표면 투영(2단 라벨·좌표·gap_reason·template·상태·situation). candidate_view 본체 제외.
 
-    ``marks`` = observe 루프가 영속한 심볼→라이브가 맵. current_price 는 이 맵에서만 온다(표면 무키·
-    직접 조회 금지) — 부재(스캔 탈락·봇 off)면 None(정직한 blank·원칙 A/D).
+    ``marks`` = observe 루프가 영속한 심볼→마크 레코드({price,asof,age,stale}) 맵. current_price 는 이 맵에서만
+    온다(표면 무키·직접 조회 금지) — 부재(스캔 탈락·봇 off)면 None(정직한 blank). 마크 시각(asof/age/stale)을
+    동반해 오래된 관측가를 '라이브'로 위장하지 않는다. situation/target_policy 는 playbook 재파생(레지스트리 SSOT).
     """
     cv = getattr(rec, "candidate_view", None)
     template_id = getattr(cv, "scenario_template_id", None) if cv is not None else None
+    mark = marks.get(rec.symbol)
+    situation, target_policy = _situation_target(
+        resolve_strategy(rec.playbook) if rec.playbook else None, template_id
+    )
     return {
-        "current_price": marks.get(rec.symbol),
+        "current_price": _mark_price(mark),
+        "current_price_asof": mark.get("asof") if isinstance(mark, dict) else None,
+        "current_price_age_min": mark.get("age_minutes") if isinstance(mark, dict) else None,
+        "current_price_stale": mark.get("stale") if isinstance(mark, dict) else None,
+        "situation": situation,
+        "target_policy": target_policy,
         "scenario_id": rec.scenario_id,
         "symbol": rec.symbol,
         "playbook": rec.playbook,
@@ -336,11 +392,11 @@ def _scenario_view(rec: Any, marks: dict[str, float]) -> dict[str, Any]:
 
 
 def build_scenarios_section(
-    watching: list[Any], entered: list[Any], marks: dict[str, float] | None = None
+    watching: list[Any], entered: list[Any], marks: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, Any]:
     """진입 前(WATCH/APPROACH/TRIGGERED) + 진입 後(ENTERED_*) 시나리오 섹션.
 
-    ``marks`` = 심볼→라이브가 맵(observe 루프 영속). 각 행에 current_price 주입. None → 빈 맵(현재가 blank).
+    ``marks`` = 심볼→마크 레코드 맵(observe 루프 영속). 각 행에 current_price(+asof/age/stale) 주입. None → 빈 맵.
     """
     marks = marks or {}
     w = [_scenario_view(r, marks) for r in watching]
@@ -367,12 +423,13 @@ def _change_pct(current: float | None, observed: float | None) -> float | None:
 
 
 def build_watchlist_section(
-    records: dict[str, Any], marks: dict[str, float] | None = None
+    records: dict[str, Any], marks: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, Any]:
     """워치리스트 큐레이션 섹션. active 레코드만 표면(제거된 것은 소비자 관심 밖). 등록순 안정.
 
     각 행에 시세 맥락 주입: ``observed_price``(등록시점 캡처가·레코드 영속) · ``current_price``(marks 라이브가·
-    부재=blank) · ``change_pct``((현재-관측)/관측). 소급 불가 레코드(구 스키마 capture_price 부재)는 정직한 blank.
+    부재=blank) · ``change_pct``((현재-관측)/관측) · 마크 시각(``current_price_asof``/``_age_min``/``_stale``·오래된
+    관측가 위장 방지). 소급 불가 레코드(구 스키마 capture_price 부재)는 정직한 blank.
     """
     marks = marks or {}
     rows = []
@@ -381,10 +438,14 @@ def build_watchlist_section(
             continue
         row = rec.to_dict()
         observed = getattr(rec, "capture_price", None)
-        current = marks.get(rec.symbol)
+        mark = marks.get(rec.symbol)
+        current = _mark_price(mark)
         row["observed_price"] = observed
         row["current_price"] = current
         row["change_pct"] = _change_pct(current, observed)
+        row["current_price_asof"] = mark.get("asof") if isinstance(mark, dict) else None
+        row["current_price_age_min"] = mark.get("age_minutes") if isinstance(mark, dict) else None
+        row["current_price_stale"] = mark.get("stale") if isinstance(mark, dict) else None
         rows.append(row)
     return {
         "rows": rows,
@@ -468,6 +529,14 @@ def build_candidates_section(
         tmpl_id = c.get("scenario_template_id")
         if tmpl_id is not None and not isinstance(tmpl_id, str):
             tmpl_id = None
+        # situation/target_policy = primary playbook 재파생(select_primary_playbook → resolve_strategy →
+        # 레지스트리 SSOT·신규 저장 0·producer 의 primary 선택과 동일 함수). allowed_playbooks 부재/미등록=None.
+        raw_pbs = c.get("allowed_playbooks")
+        allowed_pbs = [p for p in raw_pbs if isinstance(p, str)] if isinstance(raw_pbs, list) else []
+        primary_pb = select_primary_playbook(allowed_pbs, style=c.get("style"))
+        situation, target_policy = _situation_target(
+            resolve_strategy(primary_pb) if primary_pb else None, tmpl_id
+        )
         if len(top) < _CANDIDATE_TOP_N:
             # D3: top 표에 2단 라벨·template·섹터 직투영(대시보드 items 조인 불필요).
             top.append(
@@ -480,6 +549,8 @@ def build_candidates_section(
                     "style": c.get("style"),
                     "sector_rs_flag": sector_flag,
                     "scenario_template_id": tmpl_id,
+                    "situation": situation,
+                    "target_policy": target_policy,
                 }
             )
         items.append(
@@ -496,6 +567,8 @@ def build_candidates_section(
                 "style": c.get("style"),
                 "sector_rs_flag": sector_flag,
                 "scenario_template_id": tmpl_id,
+                "situation": situation,
+                "target_policy": target_policy,
             }
         )
     dq = doc.get("data_quality") if isinstance(doc.get("data_quality"), dict) else {}
@@ -638,8 +711,10 @@ def _read_shadow_book(book_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     return positions_section, perf
 
 
-def _read_marks(state_dir: Path) -> dict[str, float]:
-    """observe 루프 영속 marks.json → {symbol: 라이브가}. 부재/손상 → {}(현재가 blank·fail-soft)."""
+def _read_marks(state_dir: Path, now: datetime) -> dict[str, dict[str, Any]]:
+    """observe 루프 영속 marks.json → {symbol: {price, asof, age_minutes, stale}}. 부재/손상 → {}(현재가
+    blank·fail-soft). ``asof`` = 그 심볼 마크가 쓰인 시각(marks entry ``at`` — observe 패스 시각), ``age_minutes``
+    = now 대비 경과, ``stale`` = age > _MARK_STALE_MAX_MIN(오래된 마크를 '라이브'로 위장하지 않게 정직 표시)."""
     try:
         raw = read_json_or_none(marks_path(state_dir))
     except (ValueError, OSError):
@@ -649,15 +724,31 @@ def _read_marks(state_dir: Path) -> dict[str, float]:
     marks = raw.get("marks")
     if not isinstance(marks, dict):
         return {}
-    out: dict[str, float] = {}
+    out: dict[str, dict[str, Any]] = {}
     for sym, entry in marks.items():
-        price = entry.get("price") if isinstance(entry, dict) else None
-        if isinstance(price, (int, float)) and math.isfinite(price) and price > 0:
-            out[str(sym)] = float(price)
+        if not isinstance(entry, dict):
+            continue
+        price = entry.get("price")
+        if not (isinstance(price, (int, float)) and math.isfinite(price) and price > 0):
+            continue
+        at = entry.get("at")
+        asof = at if isinstance(at, str) and at else None
+        age = _age_minutes(asof, now)
+        out[str(sym)] = {
+            "price": float(price),
+            "asof": asof,
+            "age_minutes": age,
+            "stale": age is not None and age > _MARK_STALE_MAX_MIN,
+        }
     return out
 
 
-def _read_scenarios(state_dir: Path, marks: dict[str, float]) -> dict[str, Any]:
+def _mark_price(mark: dict[str, Any] | None) -> float | None:
+    """마크 레코드 → 라이브가(부재/None=blank). marks 소비부의 단일 접근점(구 float 맵과 대체)."""
+    return mark.get("price") if isinstance(mark, dict) else None
+
+
+def _read_scenarios(state_dir: Path, marks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     try:
         store = ScenarioQueueStore(scenario_queue_path(state_dir))
         watching = store.records_watching()
@@ -672,7 +763,7 @@ def _read_scenarios(state_dir: Path, marks: dict[str, float]) -> dict[str, Any]:
     return build_scenarios_section(watching, entered, marks)
 
 
-def _read_watchlist(state_dir: Path, marks: dict[str, float]) -> dict[str, Any]:
+def _read_watchlist(state_dir: Path, marks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     try:
         records = WatchlistCurationStore(watchlist_path(state_dir)).load()
     except WatchlistStoreError as exc:
@@ -767,7 +858,7 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     log_root = settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR
     state_dir = Path(state_root)
-    marks = _read_marks(state_dir)  # 라이브가 맵(시나리오/워치리스트 current_price 조인·부재=blank)
+    marks = _read_marks(state_dir, now)  # 심볼→마크 레코드(시나리오/워치리스트 current_price·asof/stale 조인)
     candidates_path = candidates_dir(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR))
     market = settings.get("SCAN_MARKET", "KR") or "KR"
 

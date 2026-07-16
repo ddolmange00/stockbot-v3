@@ -68,6 +68,8 @@
     .badge.style { color:var(--amber); border-color:rgba(224,180,76,.35); background:rgba(224,180,76,.08); }
     .badge.sec-lead { color:var(--green); border-color:var(--green); }
     .badge.sec-lag { color:var(--red); border-color:var(--red); }
+    .badge.sit { color:var(--purple); border-color:rgba(196,161,255,.35); background:rgba(196,161,255,.06); font-size:10px; }
+    .badge.stale { color:var(--amber); border-color:rgba(224,180,76,.45); background:rgba(224,180,76,.10); font-size:10px; }
     section h2 { font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted);
                  margin:0; padding:10px 14px; border-bottom:1px solid var(--line);
                  display:flex; align-items:center; gap:8px; justify-content:space-between; }
@@ -1190,6 +1192,19 @@
       if (flag === "LAGGING") return '<span class="badge sec-lag">LAG</span>';
       return "";
     }
+    // W6-S2: situation(전략 성격 축) 뱃지 + target_policy 힌트(있을 때 title). 미상=빈 문자열.
+    function situationBadge(sit, tp) {
+      if (!sit) return "";
+      const t = tp ? ` · ${tp}` : "";
+      return `<span class="badge sit" title="situation${t}">${esc(sit)}</span>`;
+    }
+    // W6-S1: 마크 신선도 뱃지 — stale(오래된 관측가)면 ⚠ + 경과분. 라이브면 표시 없음.
+    function staleBadge(row) {
+      if (!row || !row.current_price_stale) return "";
+      const age = row.current_price_age_min;
+      const label = age != null ? `${num(age, 0)}m전` : "stale";
+      return ` <span class="badge stale" title="관측가 오래됨(라이브 아님)">⚠${esc(label)}</span>`;
+    }
 
     // ④ 오늘의 관찰 후보 — surface 스냅샷 candidates(상위 요약) + scenarios(2단 라벨·좌표·gap_reason·owner 계약).
     function paintCandidates(surface) {
@@ -1212,13 +1227,15 @@
           style: r.style != null ? r.style : it.style,
           sector_rs_flag: r.sector_rs_flag != null ? r.sector_rs_flag : it.sector_rs_flag,
           scenario_template_id: r.scenario_template_id || it.scenario_template_id || null,
+          situation: r.situation != null ? r.situation : it.situation,
+          target_policy: r.target_policy != null ? r.target_policy : it.target_policy,
         };
       });
       $("scCandidates").innerHTML = top.length ? table(top, [
         { key:"rank",label:"#",num:true },
         { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
         { key:"scan_strategy",label:"2단 라벨",cls:"tdwrap",render:(_v,row)=>tierLabels(row) },
-        { key:"style",label:"스타일",render:(v,row)=>styleBadge(v||row.style) || "—" },
+        { key:"style",label:"스타일",render:(v,row)=>`${styleBadge(v||row.style) || "—"} ${situationBadge(row.situation, row.target_policy)}` },
         { key:"sector_rs_flag",label:"섹터",render:v=>sectorBadge(v) || '<span class="muted">—</span>' },
         { key:"context_score",label:"점수",num:true,render:v=>v==null?"—":`<b>${num(v,1)}</b>` },
       ], true) : sectionBlank(cand);
@@ -1231,11 +1248,11 @@
             return tid ? `<span class="badge tmpl">${esc(tid)}</span>` : '<span class="muted" title="재스캔 후 stamp">—</span>';
           } },
         { key:"scan_strategy",label:"2단 라벨",cls:"tdwrap",render:(_v,row)=>tierLabels(row) },
-        { key:"state",label:"상태",render:(v,row)=>`${esc(v||"")} ${styleBadge(row.style)}` },
+        { key:"state",label:"상태",render:(v,row)=>`${esc(v||"")} ${styleBadge(row.style)} ${situationBadge(row.situation, row.target_policy)}` },
         { key:"current_price",label:"현재가",num:true,render:(v,row)=>{
             if(v==null) return '<span class="muted" title="스캔 탈락/봇 off = 실시간가 없음">—</span>';
             const cls = (row.entry1!=null) ? (v>=row.entry1?"up":"down") : "";
-            return `<span class="${cls}">${num(v,0)}</span>`;
+            return `<span class="${cls}">${num(v,0)}</span>${staleBadge(row)}`;
           } },
         { key:"entry1",label:"진입1/2",num:true,render:(v,row)=>v==null?"—":`${num(v,0)}${row.entry2!=null?` / <span class="muted">${num(row.entry2,0)}</span>`:""}` },
         { key:"stop",label:"손절",num:true,render:v=>v==null?"—":`<span class="down">${num(v,0)}</span>` },
@@ -1667,9 +1684,12 @@
       $("stPositions").innerHTML = prows.length ? table(prows, [
         { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
         { key:"position_state",label:"state" },
-        { key:"strategy_id",label:"전략",render:v=>v?esc(v):"—" },
-        { key:"entry_price",label:"entry",num:true },{ key:"current_price",label:"current",num:true,render:v=>v!=null?num(v,0):"—" },
-        { key:"r_now",label:"R",num:true,render:v=>v!=null?num(v,2):"—" },
+        { key:"strategy_id",label:"전략",render:(v,row)=>`${v?esc(v):"—"} ${situationBadge(row.situation, row.target_policy)}` },
+        { key:"entry_price",label:"entry",num:true },
+        { key:"current_price",label:"current",num:true,render:(v,row)=>v!=null?num(v,0):'<span class="muted">—</span>' },
+        { key:"r_now",label:"R",num:true,render:v=>v!=null?`<b class="${cls(v)}">${num(v,2)}</b>`:"—" },
+        { key:"mfe_r",label:"MFE",num:true,title:"최대 유리 여정(R)",render:v=>v!=null?`<span class="up">${num(v,2)}</span>`:"—" },
+        { key:"mae_r",label:"MAE",num:true,title:"최대 불리 여정(R) — shadow_book 미직렬화 시 —",render:v=>v!=null?`<span class="down">${num(v,2)}</span>`:'<span class="muted">—</span>' },
         { key:"active_sl",label:"SL",num:true },{ key:"tp1_done",label:"tp1",render:bool },
       ]) : sectionBlank(pos);
 
@@ -1682,7 +1702,7 @@
         { key:"scan_strategy",label:"스캔 전략",render:v=>v?esc(v):"—" },
         { key:"registration_reason",label:"사유",cls:"tdwrap",render:v=>v?`<span class="muted">${esc(v)}</span>`:"—" },
         { key:"observed_price",label:"관측가",num:true,title:"등록시점 캡처가",render:v=>v!=null?num(v,0):'<span class="muted" title="구 레코드=소급 불가">—</span>' },
-        { key:"current_price",label:"현재가",num:true,render:v=>v!=null?num(v,0):'<span class="muted" title="스캔 탈락/봇 off">—</span>' },
+        { key:"current_price",label:"현재가",num:true,render:(v,row)=>v!=null?num(v,0)+staleBadge(row):'<span class="muted" title="스캔 탈락/봇 off">—</span>' },
         { key:"change_pct",label:"등락율",num:true,render:v=>{
             if(v==null) return '<span class="muted">—</span>';
             const cls = v>0?"up":(v<0?"down":"muted"), sign = v>0?"+":"";

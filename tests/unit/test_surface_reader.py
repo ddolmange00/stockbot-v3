@@ -33,6 +33,29 @@ def test_offline_when_absent(tmp_path):
     assert snap["system"]["loop_running"] is False
 
 
+def test_offline_mirror_section_keys_match_producer(tmp_path):
+    """W6 §6 락: offline 미러(_offline_snapshot·_SECTION_KEYS)가 producer 스냅샷과 동일한 최상위 섹션을
+    갖는다 — 봇-off 렌더가 producer 형상에서 발산하지 않도록(누락 섹션=빈 패널 위장 방지)."""
+    from trade.infra import surface_export
+    from trade.shared.utils.env_loader import Settings
+
+    settings = Settings(
+        {
+            "TRADE_MODE": "shadow",
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_LEDGER_DIR": str(tmp_path / "logs"),
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "SCAN_MARKET": "KR",
+        },
+        source="test",
+    )
+    produced = surface_export.build_surface_snapshot(settings)
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    # producer 의 모든 섹션이 offline 미러에 존재(data_status 는 reader 전용 키라 제외).
+    for key in produced:
+        assert key in offline, f"offline 미러에 producer 섹션 '{key}' 누락(§6 mirror drift)"
+
+
 def test_broken_when_corrupt(tmp_path):
     p = tmp_path / "s.json"
     p.write_text("{ not json", encoding="utf-8")

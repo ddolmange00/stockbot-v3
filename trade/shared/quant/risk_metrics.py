@@ -73,6 +73,29 @@ def _norm_pdf(x: float) -> float:
     return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
 
 
+# ── Per-position unrealized R multiple (판독층 단일 산출 SSOT) ─────────────────────────
+
+
+def unrealized_r_multiple(
+    price: float | None, entry_price: float | None, per_share_risk: float | None
+) -> float | None:
+    """미실현 손익을 R 배수로 환산(롱): R = (price - entry_price) / per_share_risk.
+
+    ``per_share_risk`` = 진입 시점 1주당 리스크(entry - initial_stop). price/entry/risk 중 하나라도
+    비유한이거나 ``per_share_risk <= 0`` 이면 None(honest blank — 날조 0 금지). 유리/불리 여정(MFE/MAE)은
+    price 에 high_water / low_water 를 넣고 호출부가 부호 floor 를 적용한다(mfe=max(0,·), mae=min(0,·)).
+
+    이 함수가 반사실 book 표면(surface_export)과 shadow_perf_reader 오픈 포지션 미실현 R 의 **단일 산출
+    SSOT** — 두 판독 경로가 같은 공식을 쓰도록 여기로 추출(리더 이원화 방지). 측정 primitive(§G — 리포트
+    전용, 봇 파라미터를 자동으로 바꾸지 않음).
+    """
+    if not (_finite(price) and _finite(entry_price) and _finite(per_share_risk)):
+        return None
+    if per_share_risk <= 0.0:
+        return None
+    return (float(price) - float(entry_price)) / float(per_share_risk)
+
+
 # ── VaR / CVaR ───────────────────────────────────────────────────────────────────────
 
 
@@ -259,5 +282,6 @@ __all__ = [
     "drawdown_throttle",
     "max_drawdown",
     "returns_to_equity",
+    "unrealized_r_multiple",
     "value_at_risk",
 ]

@@ -8,8 +8,28 @@ from trade.shared.quant.risk_metrics import (
     drawdown_throttle,
     max_drawdown,
     returns_to_equity,
+    unrealized_r_multiple,
     value_at_risk,
 )
+
+
+# ── unrealized_r_multiple (판독층 R 산출 SSOT) 분기표 ──────────────────────────────────
+def test_unrealized_r_multiple_branch_table():
+    # 유리(price>entry)·불리(price<entry)·평(=entry)
+    assert unrealized_r_multiple(110.0, 100.0, 5.0) == 2.0
+    assert unrealized_r_multiple(95.0, 100.0, 5.0) == -1.0
+    assert unrealized_r_multiple(100.0, 100.0, 5.0) == 0.0
+    # per_share_risk <= 0 → None(div-by-zero·음수 리스크 가드)
+    assert unrealized_r_multiple(110.0, 100.0, 0.0) is None
+    assert unrealized_r_multiple(110.0, 100.0, -5.0) is None
+    # 비유한/None 입력 → None(honest-blank·날조 0)
+    assert unrealized_r_multiple(None, 100.0, 5.0) is None
+    assert unrealized_r_multiple(110.0, None, 5.0) is None
+    assert unrealized_r_multiple(110.0, 100.0, None) is None
+    assert unrealized_r_multiple(float("nan"), 100.0, 5.0) is None
+    assert unrealized_r_multiple(float("inf"), 100.0, 5.0) is None
+    # bool 은 수치로 취급하지 않음(_finite 규율)
+    assert unrealized_r_multiple(True, 100.0, 5.0) is None
 
 # ── VaR / CVaR known values ──────────────────────────────────────────────────────────
 
