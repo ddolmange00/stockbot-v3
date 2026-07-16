@@ -2376,6 +2376,9 @@ class ShadowBook:
             "qty_open": pos.qty_open,
             "current_stop": pos.current_stop,
             "high_water_price": pos.high_water_price,
+            # W6-S1b(M-excursions): 보유 중 최저가(MAE 산출축) — 대시보드 MAE 실소싱. 구 파일(부재) =
+            # deserialize None 폴백(미추적·하위호환·position_store 동형). live position_store 와 파리티.
+            "low_water_price": pos.low_water_price,
             "state": pos.state.value,
             "strategy_id": pos.strategy_id,  # P1: 전략별 관리 조인 키(D7 왕복 보존)
             "structure_lo": pos.structure_lo,  # S0D-D1: 선제 손절 기준 레벨(진입 동결 보존)
@@ -2405,6 +2408,10 @@ class ShadowBook:
             qty_open=int(d["qty_open"]),  # type: ignore[arg-type]
             current_stop=float(d["current_stop"]),  # type: ignore[arg-type]
             high_water_price=float(d["high_water_price"]),  # type: ignore[arg-type]
+            # W6-S1b(M-excursions): 구 파일 부재 = None(미추적 = MAE None honest·position_store 동형·하위호환).
+            low_water_price=(
+                float(d["low_water_price"]) if d.get("low_water_price") is not None else None
+            ),
             state=PositionState(str(d["state"])),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
             structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),

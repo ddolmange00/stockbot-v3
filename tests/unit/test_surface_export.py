@@ -508,7 +508,7 @@ def test_shadow_book_positions_and_net_performance(tmp_path):
     # W6-S1: R 지표 = shadow_book 존재 필드 산출(entry 100·psr 10·last_seen 104·high_water 115).
     assert row["r_now"] == 0.4                    # (104-100)/10
     assert row["mfe_r"] == 1.5                    # max(0, (115-100)/10)
-    assert row["mae_r"] is None                   # low_water 미직렬화 → honest-blank
+    assert row["mae_r"] is None                   # 이 레코드는 low_water_price 부재 → honest-blank
     # W6-S2: situation = strategy_id 재파생(S01_orb → 레지스트리 situation·template 부재 → target_policy None).
     assert row["situation"] == surface_export.resolve_strategy_id("S01_orb").situation
     assert row["target_policy"] is None
@@ -537,7 +537,24 @@ def test_shadow_position_r_metrics_parity_and_honest_mae():
     # r_now·mfe_r = 공용 SSOT(unrealized_r_multiple) 산출 — shadow_perf_reader._open_row 와 동일 공식.
     assert view["r_now"] == unrealized_r_multiple(106.0, 100.0, 10.0) == 0.6
     assert view["mfe_r"] == max(0.0, unrealized_r_multiple(115.0, 100.0, 10.0)) == 1.5
-    assert view["mae_r"] is None   # low_water_price 미직렬화(shadow_lifecycle 무접촉) → honest
+    assert view["mae_r"] is None   # low_water_price 부재(구 레코드) → honest-blank
+
+
+def test_shadow_position_mae_sourced_from_low_water():
+    """W6-S1b: low_water_price 직렬화 → mae_r = min(0, R(low_water)) 실소싱(mfe 동형·SSOT 공식)."""
+    from trade.shared.quant.risk_metrics import unrealized_r_multiple
+    rec = _shadow_pos_record("005930", last_seen=106.0)  # entry 100·psr 10
+    rec["position"]["low_water_price"] = 94.0             # 진입가 아래 running low
+    view = surface_export._shadow_position_view(rec)
+    assert view["mae_r"] == min(0.0, unrealized_r_multiple(94.0, 100.0, 10.0)) == -0.6
+
+
+def test_shadow_position_mae_floored_at_zero():
+    """low_water == entry(불리 여정 없음) → mae_r=0.0(min(0,·) floor·양수 불가)."""
+    rec = _shadow_pos_record("005930", last_seen=106.0)
+    rec["position"]["low_water_price"] = 100.0
+    view = surface_export._shadow_position_view(rec)
+    assert view["mae_r"] == 0.0
 
 
 def test_shadow_position_mfe_floored_at_zero():

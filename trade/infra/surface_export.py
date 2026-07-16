@@ -245,8 +245,8 @@ def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
     last_seen_price 는 ShadowBook 이 매 priced 틱 갱신하는 **실관측가** 이므로 current_price 로 노출한다
     (runtime_state 경로와 달리 반사실 book 은 마크가 있어 honest — 날조 아님). R 지표는 book 의 존재 필드로
     산출한다: r_now = unrealized_r_multiple(last_seen, entry, per_share_risk)(SSOT = shadow_perf_reader 와 동일
-    공식), mfe_r = max(0, R(high_water)). ⚠️ mae_r 은 None — low_water_price 는 shadow_book 직렬화에 없고
-    (shadow_lifecycle._serialize_position, W1-C2 무접촉) 여기서 날조하지 않는다(honest-blank)."""
+    공식), mfe_r = max(0, R(high_water)), mae_r = min(0, R(low_water)). W6-S1b: low_water_price 가 shadow_book
+    직렬화에 배선(shadow_lifecycle._serialize_position) → MAE 실소싱(구 레코드 부재 = honest-None 폴백)."""
     if not isinstance(rec, dict):
         return None
     pos = rec.get("position")
@@ -265,6 +265,8 @@ def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
     per_share_risk = _finite(pos.get("per_share_risk"))
     last_seen = _finite(rec.get("last_seen_price"))
     mfe_raw = unrealized_r_multiple(_finite(pos.get("high_water_price")), entry, per_share_risk)
+    # W6-S1b: low_water_price 직렬화 배선 → MAE 실소싱(mfe 동형·min(0,·) floor·부재 시 None honest-blank).
+    mae_raw = unrealized_r_multiple(_finite(pos.get("low_water_price")), entry, per_share_risk)
     sid = str(pos.get("strategy_id")) if pos.get("strategy_id") is not None else None
     situation, target_policy = _situation_target(
         resolve_strategy_id(sid) if sid else None, None  # 포지션엔 template_id 부재 → target_policy None
@@ -276,7 +278,7 @@ def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
         current_price=last_seen,  # 반사실 book 의 마지막 관측가(honest)
         r_now=unrealized_r_multiple(last_seen, entry, per_share_risk),
         mfe_r=max(0.0, mfe_raw) if mfe_raw is not None else None,
-        mae_r=None,  # low_water_price 미직렬화(shadow_lifecycle 무접촉) → honest-blank
+        mae_r=min(0.0, mae_raw) if mae_raw is not None else None,  # W6-S1b: 실소싱(부재=None honest-blank)
         active_sl=_finite(pos.get("current_stop")),
         tp1_done=state in _TP1_DONE_STATES,
         position_state=state.value,

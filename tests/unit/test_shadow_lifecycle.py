@@ -585,6 +585,36 @@ def test_d7_restore_preserves_high_water(tmp_path):
     assert _pos(book2, "005930").position.high_water_price == hw  # entry 로 리셋 아님
 
 
+def test_d7_persist_includes_low_water(tmp_path):
+    """W6-S1b: 직렬화에 low_water_price 포함(진입 직후 = 진입가 초기 극값)."""
+    _entered(tmp_path)
+    rec = json.loads((tmp_path / _BOOK_FILE).read_text())["positions"][_jk("005930")]
+    assert "low_water_price" in rec["position"]
+    assert rec["position"]["low_water_price"] == 72000.0  # M-excursions init = entry_price
+
+
+def test_d7_restore_preserves_low_water(tmp_path):
+    """W6-S1b: 복원이 low_water_price(MAE 축)도 보존 — MAE 소싱 충실도(entry 리셋 아님)."""
+    book1 = _entered(tmp_path)
+    book1.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # 하락(스톱 70000 미도달)·low_water↓
+    lw = _pos(book1, "005930").position.low_water_price
+    assert lw == 70500.0  # 진입가 아래 running low 추적
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert _pos(book2, "005930").position.low_water_price == lw  # 복원 보존
+
+
+def test_d7_restore_low_water_absent_is_none(tmp_path):
+    """W6-S1b 하위호환: 구 레코드(low_water_price 키 부재) 복원 → None(미추적·crash 금지)."""
+    _entered(tmp_path)
+    path = tmp_path / _BOOK_FILE
+    data = json.loads(path.read_text())
+    del data["positions"][_jk("005930")]["position"]["low_water_price"]  # 구 파일 시뮬
+    path.write_text(json.dumps(data), encoding="utf-8")
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert _has_pos(book2, "005930")
+    assert _pos(book2, "005930").position.low_water_price is None
+
+
 def test_d7_no_reentry_for_restored_symbol(tmp_path):
     _entered(tmp_path)  # run A 진입(영속)
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 복원

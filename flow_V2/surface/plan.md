@@ -25,4 +25,4 @@ updated: 2026-07-17
 | W6-S5 | situation cohort EOD 리더(측정 탭) + plan-stop vs resolved-stop 대조(R2) | [ ] |
 
 위험 lock: offline 미러(_offline_snapshot·_SECTION_KEYS) 동시 갱신 의무(§6 일괄)·R 산출 단일 소스·전 슬라이스 GET-only.
-- W6-S1b [ ]: low_water_price를 shadow_lifecycle._serialize_position에 additive 영속 → surface MAE 실소싱(프론트 컬럼 대기 중). W1 묶음 착지 후 소형.
+- W6-S1b [x]: low_water_price를 shadow_lifecycle._serialize_position에 additive 영속(+역직렬화 하위호환 None 폴백·live position_store 동형) → `_shadow_position_view` mae_r = min(0, R(low_water)) 실소싱(mfe 동형·unrealized_r_multiple SSOT·부재=honest-None). crash-only 라운드트립(persist/restore/구레코드 부재) + MAE 실소싱/floor TDD +5. `-k shadow_lifecycle or surface` PASS·전체 11295 passed·ruff clean. verdict=self-reviewed, no cross-model.
