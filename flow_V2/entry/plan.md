@@ -21,12 +21,12 @@ updated: 2026-07-17
 |---|---|---|
 | W1-C1 | state_for reader(scenario_queue) + scenario_state_fn 브리지(observe/order 파리티) + demote_immediate_for_retest 순수 helper(목적지 QUEUE·강등-only 단조·미매핑 permissive 폴백) + 강등 provenance 스탬프 | [x] `84bd227` (보완 F1 순서 파리티·SA-1 is_breakout_family 집합 정렬·SA-2 state_for 틱 memoize 포함; 11115 passed) |
 | W1-C2 | S-2: leg2 SetupValidityGate — **A(pre-touch 셋업 사망 arm 철회·setup_invalidated) + B(post-fill plan_invalidated 사유 재라벨)**, C(pre-fill) 기각·fill-before-stop/gap-through 불변. evaluate_candidate_invalidation 함수 SSOT 공유(trigger_ref=사다리 leg1·under-fire fail-open), live 6b·shadow 7b·observe 3곳 동형, F2 복합키 후보 매핑(setup_candidate_map — 공존 setup 오주입 차단). live leg2 실체 = synthetic touch-submit MARKET(브로커-resting 아님·position_store.py:348-357) → at-touch 게이트 재론 = 별도 정책 항목(기록만) | [x] `41492f2` (3채널: safety-auditor S0~S2 없음 + grok-4.5/codex S2 1건=F2 수정 반영; 분기표 24 테스트·11226 passed·타깃 417) |
-| W1-C3 | A-4: 종가확정 하방 무효화 — RETEST_ARMED에서 close<level×(1−buf) → ABORTED (decide_support_lost 미러) | [ ] |
-| W1-C4 | B-5: rvol 생산자 확보(KisIndicatorFeed baseline probe→배선) — X-1 fail-open 봉합 | [ ] |
+| W1-C3 | A-4: 종가확정 하방 무효화 — RETEST_ARMED에서 close<level×(1−buf) → ABORTED (decide_support_lost 미러·break_failed). advance_retest survivors 전환(terminal evict+쿨다운)·observe/order 파리티 자동 | [x] `d56f1c1` (break_failed TDD·전이표+store abort/evict 테스트; 억제-단조 강등-only) |
+| W1-C4 | B-5: X-1 RVOL transient-None **계측 배선 + fail-open 존치 lock**(W3 검수 정정 — rvol 생산자는 shadow 실재[KisIndicatorFeed 자동 조립]·갭=transient None). rvol_unavailable 스탬프(EntryConfirmResult→EntryEvalRow 양 루프)·docstring X-1 lock(trade-0 방지·강도 bypass fail-closed 층위 분리). **hold 승격은 평일 transient-None 빈도 실측 후 재론**(정책 무변경·측정만) | [x] 계측+lock 완료(B-5 커밋). ⛔게이트: 평일 None 빈도 실측 전 hold 승격 금지 |
 | W1-C5 | 강도 bypass 활성(RVOL_strong/turnover_strong prior 조사→env 노출·shadow 보정) — C4 후 | [ ] |
 | W1-C6 | A-3: 사건 어휘 확장 — rejection_wick predicate(retest.py). hold_N_bars = ScenarioRecord bar buffer durable 확장 별도 | [ ] |
 
-잔여 위험 귀속: 큐 매핑 커버리지 계측=C1c-2(BACKLOG)·일봉 granularity 확증 지연=W1-C6 hold_N_bars·rvol 부재 bypass 무력=W1-C4·TRIGGERED writer 2중 합법성=W1-C1 테스트. order-path 전 슬라이스 = safety-auditor+grok+codex 교차 후 커밋.
+잔여 위험 귀속: 큐 매핑 커버리지 계측=C1c-2(BACKLOG)·일봉 granularity 확증 지연=W1-C6 hold_N_bars·rvol 부재 bypass 무력=W1-C4(강도 bypass 는 W1-C5·rvol raw None fail-CLOSED)·X-1 transient-None fail-open 빈도=W1-C4 계측(평일 실측 후 hold 승격 재론)·TRIGGERED writer 2중 합법성=W1-C1 테스트. order-path 전 슬라이스 = safety-auditor+grok+codex 교차 후 커밋.
 
 ### W1-C1 교차검수 판정 (lead 2026-07-17 iter-12 — grok-4.5 + gpt-5.6-sol 실소환)
 

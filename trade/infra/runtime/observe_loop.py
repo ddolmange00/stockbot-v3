@@ -376,6 +376,10 @@ class EntryEvalRow:
     # 값; PASS=None=발화 허용). would_trigger 가 True 여도 이 값이 non-None 이면 이번 틱 진입은 소프트
     # 보류됨(셋업은 WATCH 유지). None = 미평가/PASS. OBSERVE 텔레메트리 + shadow 진입 게이팅 근거.
     entry_confirm_hold: str | None = None
+    # B-5(계측만, 2026-07-17): 이번 틱 breakout-family 후보의 X-1 RVOL 게이트가 rvol 미가용(None=transient
+    # fetch 실패/생산자 부재·비유한)으로 fail-open 통과됐는가. 진입 결정 무영향(fail-open 존치) — 평일
+    # transient None 빈도를 관측해 hold 승격 여부 재론(entry_confirm.py X-1 lock·B-5 게이트). False=가용/비 breakout.
+    rvol_unavailable: bool = False
     # S0D M-5(breakout retest ladder): breakout-family 후보가 X-2 chase-강등으로 QUEUE(리테스트 대기)에
     # 들어간 틱인가. would_trigger=False 여도(QUEUE ∉ triggering) shadow 는 이 후보를 리테스트 하방
     # 사다리 경로로 라우팅한다(_shadow_enter_or_plan). breakout_trigger = 돌파선(= leg1 리테스트가).
@@ -411,6 +415,7 @@ class EntryEvalRow:
             "invalidation_skipped": list(self.invalidation_skipped),
             "structure_stop": self.structure_stop,  # S0D-D0 telemetry(FINDING-2)
             "entry_confirm_hold": self.entry_confirm_hold,  # S0D X-A: 발화 틱 보류 사유
+            "rvol_unavailable": self.rvol_unavailable,  # B-5: X-1 RVOL transient-None fail-open 계측
             "breakout_retest_queue": self.breakout_retest_queue,  # S0D M-5
             "breakout_trigger": self.breakout_trigger,  # S0D M-5: 돌파선(leg1)
             "regime_state_used": self.regime_state_used,  # 안 B: board-routed 레짐 측정축
@@ -1599,6 +1604,7 @@ def _dry_run_entry(
         breakout_retest_queue=_breakout_retest_queue,
         breakout_trigger=_bo_trigger if _breakout_retest_queue else None,
         entry_confirm_hold=_confirm.outcome.value if _confirm.held else None,
+        rvol_unavailable=_confirm.rvol_unavailable,  # B-5: X-1 RVOL transient-None fail-open 계측
         proximity=proximity,
         tier=tier.value,
         soft_unmet=activation.soft_unmet,

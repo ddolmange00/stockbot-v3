@@ -15,6 +15,18 @@ would_trigger 산출 후, 실제 제출 前에 "이 틱에 진입을 발화해�
   ``rvol`` None(생산자 없음)은 fail-open(진입 차단으로 새지 않게 — activation이 이미 0.0을
   unmet 으로 처리해 여기 도달 자체가 rvol 존재를 함의하나, None 방어).
 
+  **X-1 RVOL fail-open 존치 근거 (B-5 lock, 2026-07-17)**: rvol 은 shadow 에 실재 생산자가 있다
+  (KisIndicatorFeed 가 자동 조립). 여기서 None 은 "생산자 없음"이 아니라 **transient None**(그 틱의
+  baseline fetch 실패 등 일시적 미가용)이다. 이 fail-open 을 **존치**하는 이유 둘: ①**trade-0 방지** —
+  일시적 rvol 미가용을 hold 로 승격하면 정상 돌파가 데이터 딸꾹질에 발화를 놓친다(soft-gate 원칙:
+  셋업 보존·틱만 억제인데, rvol 미가용은 "돌파 실패" 증거가 아님). ②**강도 bypass 와 층위 분리** —
+  C1c 리테스트 강등 bypass(``retest_bypass_*``·W1-C5)는 rvol raw None 이면 **fail-CLOSED**(강등 적용·
+  무근거 추격 금지)로, "강한 돌파만 추격 허용"이라는 상위 관문을 fail-safe 방향으로 닫는다. 반면 이
+  X-1 floor 는 "정상 발화 허용/보류"라는 하위 관문이라 fail-open 이 안전방향(과보류 회피)이다 — 두
+  관문의 fail 방향이 서로 반대인 것은 각 관문의 안전방향이 반대이기 때문이지 모순이 아니다.
+  transient None 발생 빈도는 :attr:`EntryConfirmResult.rvol_unavailable` 스탬프로 관측(집계 후
+  hold 승격 여부 재론 = B-5 게이트). 지금은 정책 무변경(계측만).
+
 - **X-3 (VI/변동성완화장치, 전 후보)**: ``snapshot.vi_active`` True(단일가 정지 중)면 이번 틱
   진입 발화 보류(신규 시장가 체결 불가). VI **재개 후**에는 ``vi_resume_hold_sec``(prior 60s ≈
   1분봉 1개) 동안 추가 보류(급변 직후 재확인). ``vi_active`` None(필드 부재/비 KR)은 미평가 =
@@ -110,6 +122,11 @@ class EntryConfirmResult:
     """판정 결과. ``held``면 이번 틱 진입 발화 보류(soft)."""
 
     outcome: EntryConfirmOutcome
+    # B-5(계측만): breakout-family 후보의 X-1 RVOL 게이트가 이번 틱 rvol 미가용(None=transient
+    # fetch 실패/생산자 부재·비유한)으로 fail-open 통과됐는가. ``held``/발화 판정에는 무영향(fail-open
+    # 정책 존치 — 모듈 docstring X-1 lock) — 호출부가 EntryEvalRow.rvol_unavailable 로 스탬프해 평일
+    # None 빈도를 기존 관측 채널로 집계한다(빈도 실측 후 hold 승격 여부는 B-5 게이트에서 재론).
+    rvol_unavailable: bool = False
 
     @property
     def held(self) -> bool:
@@ -173,22 +190,29 @@ def evaluate_entry_confirm(
     (필드 부재/비 KR) = X-3 미평가 fail-open. ``vi_cleared_recently``는 :class:`ViResumeTracker`가
     산출한 재개-hold 여부(호출부가 tracker 를 매 틱 observe 한 뒤 조회해 넘긴다)."""
     p = params
+    # B-5 계측(정책 무변경): breakout-family 후보인데 이번 틱 rvol 이 사용 불가(None=transient fetch
+    # 실패/생산자 부재, 또는 비유한)면 아래 X-1 RVOL 게이트가 fail-open 으로 통과된다. 그 사실을 결과에
+    # 스탬프해 기존 관측 채널(EntryEvalRow)로 집계한다 — 이 플래그는 held 판정에 무영향(fail-open 존치·
+    # 모듈 docstring X-1 lock). rvol_unavailable=True 는 HOLD_RVOL 과 상호배타(rvol None → 그 분기 미발동).
+    rvol_unavailable = candidate_is_breakout(candidate) and not (
+        rvol is not None and math.isfinite(rvol)
+    )
 
     # X-3 (전 후보): VI 발동 중이면 이번 틱 보류. None(미상)은 fail-open.
     if snapshot.vi_active is True:
-        return EntryConfirmResult(EntryConfirmOutcome.HOLD_VI_ACTIVE)
+        return EntryConfirmResult(EntryConfirmOutcome.HOLD_VI_ACTIVE, rvol_unavailable=rvol_unavailable)
     if vi_cleared_recently:  # VI 재개 후 hold 창 내(급변 재확인)
-        return EntryConfirmResult(EntryConfirmOutcome.HOLD_VI_RESUME)
+        return EntryConfirmResult(EntryConfirmOutcome.HOLD_VI_RESUME, rvol_unavailable=rvol_unavailable)
 
     # X-1 (breakout-family 한정): RVOL·거래대금 확인.
     if candidate_is_breakout(candidate):
         if rvol is not None and math.isfinite(rvol) and rvol < p.rvol_min:
-            return EntryConfirmResult(EntryConfirmOutcome.HOLD_RVOL)
+            return EntryConfirmResult(EntryConfirmOutcome.HOLD_RVOL, rvol_unavailable=rvol_unavailable)
         turnover = _intraday_turnover(snapshot)
         if turnover is not None and turnover < p.turnover_min:
-            return EntryConfirmResult(EntryConfirmOutcome.HOLD_TURNOVER)
+            return EntryConfirmResult(EntryConfirmOutcome.HOLD_TURNOVER, rvol_unavailable=rvol_unavailable)
 
-    return EntryConfirmResult(EntryConfirmOutcome.PASS)
+    return EntryConfirmResult(EntryConfirmOutcome.PASS, rvol_unavailable=rvol_unavailable)
 
 
 def _intraday_turnover(snapshot: PriceSnapshot) -> float | None:

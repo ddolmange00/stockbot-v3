@@ -158,6 +158,62 @@ def test_turnover_none_fail_open():
     assert r.held is False
 
 
+# --------------------------------------------------------------------------- #
+# B-5: X-1 RVOL transient-None fail-open 계측 (rvol_unavailable 스탬프 — 정책 무변경)
+# --------------------------------------------------------------------------- #
+def test_rvol_unavailable_stamped_on_breakout_none():
+    # breakout-family + rvol None → fail-open PASS 이되 rvol_unavailable=True 로 계측(빈도 관측용).
+    r = evaluate_entry_confirm(
+        _cand(), _snap(price=72000.0, volume=1_000_000.0),
+        rvol=None, vi_cleared_recently=False, params=_P,
+    )
+    assert r.held is False and r.rvol_unavailable is True
+
+
+def test_rvol_unavailable_stamped_on_non_finite():
+    # 비유한 rvol(nan) 도 X-1 fail-open 대상 → rvol_unavailable=True.
+    r = evaluate_entry_confirm(
+        _cand(), _snap(price=72000.0, volume=1_000_000.0),
+        rvol=float("nan"), vi_cleared_recently=False, params=_P,
+    )
+    assert r.rvol_unavailable is True
+
+
+def test_rvol_available_not_stamped():
+    # 정상 rvol → rvol_unavailable=False(가용).
+    r = evaluate_entry_confirm(
+        _cand(), _snap(price=72000.0, volume=1_000_000.0),
+        rvol=3.0, vi_cleared_recently=False, params=_P,
+    )
+    assert r.rvol_unavailable is False
+
+
+def test_rvol_unavailable_not_stamped_for_non_breakout():
+    # 비 breakout 은 X-1 미적용 → rvol None 이어도 rvol_unavailable=False(계측 대상 아님).
+    cand = _cand(types=("SWING_PULLBACK",))
+    r = evaluate_entry_confirm(
+        cand, _snap(), rvol=None, vi_cleared_recently=False, params=_P,
+    )
+    assert r.rvol_unavailable is False
+
+
+def test_rvol_unavailable_independent_of_vi_hold():
+    # rvol None 이 VI 보류 틱에도 계측된다(outcome 과 독립 — "이 틱 rvol 미가용" 사실 자체 기록).
+    r = evaluate_entry_confirm(
+        _cand(), _snap(vi_active=True), rvol=None, vi_cleared_recently=False, params=_P,
+    )
+    assert r.outcome is EntryConfirmOutcome.HOLD_VI_ACTIVE and r.rvol_unavailable is True
+
+
+def test_rvol_none_never_yields_hold_rvol():
+    # 상호배타 확인: rvol None(unavailable)은 HOLD_RVOL 을 만들지 않는다(fail-open).
+    r = evaluate_entry_confirm(
+        _cand(), _snap(price=72000.0, volume=1_000_000.0),
+        rvol=None, vi_cleared_recently=False, params=_P,
+    )
+    assert r.outcome is not EntryConfirmOutcome.HOLD_RVOL
+
+
 def test_all_conditions_met_passes():
     r = evaluate_entry_confirm(
         _cand(), _snap(price=72000.0, volume=1_000_000.0, vi_active=False),

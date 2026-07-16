@@ -3368,6 +3368,7 @@ def _evaluate_and_submit_entry(
         gate_allowed=gate_open,
         would_trigger=would_trigger,
         entry_confirm_hold=_confirm.outcome.value if _confirm.held else None,  # S0D X-A
+        rvol_unavailable=_confirm.rvol_unavailable,  # B-5: X-1 RVOL transient-None fail-open 계측
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
