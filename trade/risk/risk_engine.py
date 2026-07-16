@@ -510,9 +510,16 @@ class RiskEngine:
         return None
 
     def _chk_rr_ratio(
-        self, _c: RiskContext, _p: PortfolioState, rr_ratio: float | None
+        self, c: RiskContext, _p: PortfolioState, rr_ratio: float | None
     ) -> tuple | None:
-        if rr_ratio is not None and rr_ratio < self._p.min_rr_ratio:
+        # M-F2(§3-J latent 봉인): caller rr_ratio 기반 절대 R:R floor. live 호출부는 전부 rr_ratio=None
+        # 이라 현재 휴면이나, 후일 배선 시 돌파(open upside) 진입이 _chk_min_rr 은 enforce_min_rr=False 로
+        # 면제되는데 여기서 조용히 이중차단되는 것을 방지 — _chk_min_rr 과 동일 면제 정합(미상/None
+        # strategy_id = 보수 기본 enforce=True 라 배선 전 거동 불변).
+        if rr_ratio is None:
+            return None
+        gate = resolve_entry_gate(strategy_id=c.strategy_id)
+        if gate.enforce_min_rr and rr_ratio < self._p.min_rr_ratio:
             return (
                 HardBlockCode.RR_BELOW_ABSOLUTE_MIN,
                 f"R:R {rr_ratio:.2f} < minimum {self._p.min_rr_ratio:.2f}",

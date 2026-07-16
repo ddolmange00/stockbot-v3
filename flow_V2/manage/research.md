@@ -1,0 +1,32 @@
+---
+component: manage
+updated: 2026-07-17
+---
+
+# manage — Research
+
+## 조사 기록
+
+(캠페인 웨이브가 채움 — 현재 비어있음)
+
+## 참고
+
+- [goal.md](goal.md)
+- [plan.md](plan.md)
+- [plan_rescenario_pattern.md](plan_rescenario_pattern.md)
+- [README.md](README.md)
+
+## UPGRADE_CAMPAIGN W4 검수 결과 (lead 판정 2026-07-17 — iter-6)
+
+핵심: manage/risk = 크립토 lattice 대비 상당 정합(time_stop 승자보호·soft-band conviction·style-aware RR/stop+시나리오/돌파 면제 기구현·과차단 없음). M-book(−0.041R·TIME_STOP 5/7·TP 0/7) 인과 = strategy층 wide stop→MFE<0.5R→dead-money 정상컷 — **manage 무죄, 바인딩 제약 = 스탑배치+진입선별**(§11-12 결론B swinglo10 Δ+0.05R·결론C 진입선별). 크립토 구조 결함 4건만 신규:
+
+| 슬라이스 | 내용 | 게이트 | 상태 |
+|---|---|---|---|
+| M-F1 | pyramid 이중 compute_exit_forecast 수정(manage() lean 전달 — position_manager.py:546·주석:543 모순) | 무(거동보존) | [x] ea23ecd |
+| M-F2 | _chk_rr_ratio(abs 1.5) live 휴면+돌파 미면제 latent 이중게이트 — (b) enforce_min_rr 면제 정합 채택(rr_ratio 파라미터가 rr_checked 계약+테스트 소비 → (a) 삭제 STOP·risk_engine.py:512) | 무 | [x] fd7bde9 |
+| M-L1 | 우선순위 lattice 명시화 + inversion 수정(3.2 structure_lo TIGHTEN이 3.4 giveback/3.42 reverse EXIT 선점 — tie-break EXIT>PARTIAL>TIGHTEN>HOLD>ADD) | W2 스탑 수정 후 replay | [ ] |
+| M-L3 | RUNNER 구간 확정 higher-low 구조 트레일(max 결합 유지=raise-only 불변) | W2 후 | [ ] |
+| M-L2 | EOD 승자 EXIT_OR_REDUCE(promote 불발 winner 15:19 전량컷 → 부분+잔량 오버나이트) | 🔴 **owner 정책 게이트**(갭리스크·잔량 1R 상한 설계 동반) | [ ] 승인 대기 |
+| M-L4 | AddSpec 계획-기반 불타기 | 승자 생성 후 defer(§11-11 실증) | [ ] |
+
+risk 잔여 = sleeve-heat 분리·상관캡(기존 P2/P5 추적 유지). verdict: 검수=self-reviewed, no cross-model.
