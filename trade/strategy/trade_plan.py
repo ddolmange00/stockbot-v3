@@ -71,6 +71,14 @@ _K_STOP_MIN_ATR = 1.0   # P0-3 min-floor = risk_sizer.DEFAULT_STOP_MIN_ATR(드�
 # 테스트 핀(test_level_map). 트레이더 경로 소비자 발생 시 load_watcher_params 동형으로 배선.
 _K_TARGET_MIN_DIST_ATR = 0.25
 
+# W2-S2(2026-07-17): gross RR geometry 결격 floor. stop·target 이 전부 산출됐는데 gross RR < 이 값이면
+# 좌표는 유지하되 gap_reason=rr_below_floor 로 결격 강등(scenario_intake 가 큐 미적재 = honest-skip).
+# **1.0 고정 = gross geometry 결격만**(RR<1 = 손익비 뒤집힌 binary 구조 결격·크립토 04_scenario §5.4).
+# ⚠️ 경계 lock: DAY 2.0/SWING 3.0 등 style 최소 RR 임계는 **하류 risk_engine._chk_min_rr 소관(기존)**
+# 이며 시나리오 층에서 중복 구현하지 않는다(이중게이트 = §3-J latent coupling). 여기선 gross geometry
+# 결격 1.0 만 판정한다.
+_RR_FLOOR = 1.0
+
 # W2-S1(2026-07-17): situation 별 TP 분기 상수.
 # measured-move 투영 상한 = recent-leg 높이 x 3(전체 swing height 금지 — RR 착시 방지·크립토 04 §16.2).
 _MEASURED_MOVE_LEG_MULT = 3.0
@@ -357,7 +365,15 @@ def _finish_plan(
         if rr <= 0.0:
             rr = None
 
-    return TradePlan(entry, stop, target, rr, basis, gap_reason=_coord_gap_reason(entry, stop, target))
+    # W2-S2(2026-07-17): gross RR geometry 결격 강등. stop·target 이 전부 산출돼 rr 이 나왔는데 gross
+    # RR < _RR_FLOOR(=1.0)이면 좌표는 그대로 두되 gap_reason=rr_below_floor 로 결격 스탬프한다 —
+    # scenario_intake 가 이 사유를 큐 미적재(honest-skip)로 소비한다. trail(target None → rr None)은
+    # rr is None 이라 자연 면제(판정 자체 불성립). measured_move_capped/opposite_band/nearest 는 판정
+    # 대상. style 임계는 하류 risk 소관(위 _RR_FLOOR 경계 lock 주석 참조).
+    gap_reason = _coord_gap_reason(entry, stop, target)
+    if gap_reason is None and rr is not None and rr < _RR_FLOOR:
+        gap_reason = "rr_below_floor"
+    return TradePlan(entry, stop, target, rr, basis, gap_reason=gap_reason)
 
 
 def build_trade_plan(

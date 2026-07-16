@@ -168,6 +168,33 @@ def test_degenerate_geometry_stop_above_entry_skips():
     assert candidate_to_scenario(_cand(entry=100.0, stop=110.0)) is None
 
 
+def test_rr_below_floor_skips_despite_valid_coords():
+    # W2-S2: gross RR<1 기하 결격 후보(좌표는 유효)는 큐 미적재(honest-skip). 좌표 부재 스킵과 다름.
+    assert candidate_to_scenario(
+        _cand(entry=100.0, stop=90.0, target=105.0, gap_reason="rr_below_floor")) is None
+
+
+def test_rr_below_floor_aggregated_in_summary(caplog):
+    # W2-S2: rr_below_floor 결격이 skipped_by_reason 로 집계(관측 커버·검열 방지). primary 에도 귀속.
+    with caplog.at_level("INFO"):
+        scenarios_from_candidates([
+            _cand("A", playbooks=(_PULLBACK_PB,)),                                   # converts
+            _cand("B", playbooks=(_PULLBACK_PB,), gap_reason="rr_below_floor"),      # skip rr floor
+        ])
+    rec = next(r for r in caplog.records if r.msg == "scenario_intake_summary")
+    assert rec.converted == 1 and rec.skipped_total == 1
+    assert rec.skipped_by_reason == {"rr_below_floor": 1}
+    assert rec.intake_by_playbook[_PULLBACK_PB] == {"converted": 1, "skipped": 1}
+
+
+def test_other_gap_reasons_do_not_skip():
+    # W2-S2 경계: trail_mode 등 타 gap_reason(진입/스톱 좌표 유효)는 skip 아님 — rr_below_floor 만
+    # 결격 강등. trail_mode 는 target None(신고가 트레일)이라 target=None 으로 realistic 하게.
+    rec = candidate_to_scenario(_cand(target=None, gap_reason="trail_mode"))
+    assert rec is not None
+    assert rec.scenario_gap_reason == "trail_mode"
+
+
 def test_invalid_style_dropped_to_none():
     rec = candidate_to_scenario(_cand(style="WEEKLY"))  # STYLES 밖
     assert rec is not None

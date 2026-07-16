@@ -22,6 +22,7 @@ from trade.strategy.scenario_template import (
 from trade.strategy.strategy_spec import resolve_strategy
 from trade.strategy.trade_plan import (
     TradePlan,
+    _finish_plan,
     _measured_move_capped_target,
     _opposite_band_target,
     _recent_leg_height,
@@ -288,6 +289,77 @@ def test_t1_rr_never_exactly_zero_across_sweep():
             assert plan.rr != 0.0  # 0.0 절대 불가(None 이거나 >0)
 
 
+# ─────────────────────────── W2-S2: gross RR<1 기하 결격 강등 (rr_below_floor) ──────────────────
+# 분기표(원칙 H): {RR<1 / =1(경계) / >1} x {trail 면제 / nearest / mm_capped / opposite_band} x
+# {target None / stop None}. 좌표는 유지하되 gross RR<1 이면 gap_reason=rr_below_floor 스탬프.
+def test_w2s2_rr_below_floor_stamps_gap_reason_keeps_coords():
+    """gross RR<1 → 좌표 전부 유지(entry/stop/target/rr) + gap_reason=rr_below_floor(큐 미적재 유도)."""
+    # entry 10000·floor 9600·ATR 100 → stop 9560(risk 440). resistance 10200 → target 10180·RR 0.41.
+    plan = _finish_plan(
+        KeyLevels(resistance=10200.0), 10000.0, 9600.0, 100.0, "structure_generic")
+    assert (plan.entry_anchor, plan.plan_stop, plan.target) == (10000.0, 9560.0, 10180.0)
+    assert plan.rr == 0.41                       # 좌표·rr 날조 없이 유지(결격은 gap_reason 로만)
+    assert plan.gap_reason == "rr_below_floor"
+
+
+def test_w2s2_rr_exactly_one_not_disqualified():
+    """RR 정확히 1.0(경계) = floor 이상 → 결격 아님(gap_reason None). floor 는 strict-below(< 1.0)만 결격."""
+    # resistance 10460 → target 10440·RR (440/440)=1.0.
+    plan = _finish_plan(
+        KeyLevels(resistance=10460.0), 10000.0, 9600.0, 100.0, "structure_generic")
+    assert plan.rr == 1.0
+    assert plan.gap_reason is None
+
+
+def test_w2s2_rr_above_floor_not_disqualified():
+    """gross RR>1 → 결격 아님(gap_reason None). RR>=1 후보는 종전 거동 byte-identical."""
+    plan = _finish_plan(
+        KeyLevels(resistance=11000.0), 10000.0, 9600.0, 100.0, "structure_generic")
+    assert plan.rr is not None and plan.rr > 1.0
+    assert plan.gap_reason is None
+
+
+def test_w2s2_trail_mode_exempt_from_rr_floor():
+    """trail(target None → rr None) = 판정 불성립 = 면제. gap_reason=trail_mode(rr_below_floor 아님)."""
+    plan = _finish_plan(
+        KeyLevels(resistance=10460.0), 10000.0, 9600.0, 100.0, "b",
+        target_policy=TARGET_TRAIL)
+    assert plan.target is None and plan.rr is None
+    assert plan.gap_reason == "trail_mode"        # 면제 — rr_below_floor 로 오분류 금지
+
+
+def test_w2s2_no_stop_not_stamped_rr_floor():
+    """stop None(ATR 부재) → rr None → rr_below_floor 판정 불성립. gap_reason=no_stop_level 유지."""
+    plan = _finish_plan(
+        KeyLevels(resistance=10200.0), 10000.0, 9600.0, None, "b")
+    assert plan.plan_stop is None and plan.rr is None
+    assert plan.gap_reason == "no_stop_level"
+
+
+def test_w2s2_measured_move_capped_rr_below_floor():
+    """mm_capped(impulse) 도 gross RR<1 이면 결격 강등(situation 신규 정책 판정 대상)."""
+    plan = _finish_plan(
+        KeyLevels(resistance=10200.0, prior_low=9900.0, prior_high=10050.0),
+        10000.0, 9600.0, 100.0, "b", target_policy=TARGET_MEASURED_MOVE_CAPPED)
+    assert plan.target is not None and plan.rr is not None and plan.rr < 1.0
+    assert plan.gap_reason == "rr_below_floor"
+
+
+def test_w2s2_opposite_band_rr_below_floor():
+    """opposite_band(mean_revert) 도 gross RR<1 이면 결격 강등(판정 대상)."""
+    plan = _finish_plan(
+        KeyLevels(resistance=10200.0), 10000.0, 9600.0, 100.0, "b",
+        target_policy=TARGET_OPPOSITE_BAND)
+    assert plan.target is not None and plan.rr is not None and plan.rr < 1.0
+    assert plan.gap_reason == "rr_below_floor"
+
+
+def test_w2s2_rr_below_floor_in_schema_whitelist():
+    """계약 정합(원칙 A): rr_below_floor 가 SCENARIO_GAP_REASONS 등재분(classify_thesis fail-loud 통과)."""
+    from trade.shared.contracts.candidate_schema import SCENARIO_GAP_REASONS
+    assert "rr_below_floor" in SCENARIO_GAP_REASONS
+
+
 # ─────────────────────────── S0D S2/S3: generic 구조 시나리오 탈종속 + override 규칙 ──────────────
 # 레벨 풍부 후보(멀티TF 전 소스). price 는 지지 존들 위에 두어 generic 지지-눌림이 산출되게.
 _KL_RICH = KeyLevels(
@@ -449,12 +521,13 @@ def test_sl4_gap_reason_branch_table():
 @pytest.mark.parametrize("price", [None, 10000.0], ids=["no_price", "price"])
 def test_sl4_entry_none_implies_gap_reason_invariant(playbook, kl, atr, price):
     """SL4 핵심 불변식(전수): scenario_entry None ⟺ gap_reason ∈ 진입 미산출 4종. entry 산출되면
-    gap_reason ∈ {None·no_stop_level·trail_mode}(부분-None 사유). "빈칸 무설명" 이 구조적으로 불가능."""
+    gap_reason ∈ {None·no_stop_level·trail_mode·rr_below_floor}(부분-None 사유 + W2-S2 gross RR<1 결격).
+    "빈칸 무설명" 이 구조적으로 불가능."""
     plan = build_trade_plan(playbook, kl, None, atr, price=price)
     if plan.entry_anchor is None:
         assert plan.gap_reason in _GAP_ENTRY_ABSENT, (playbook, kl, atr, price, plan.gap_reason)
     else:
-        assert plan.gap_reason in (None, "no_stop_level", "trail_mode"), (
+        assert plan.gap_reason in (None, "no_stop_level", "trail_mode", "rr_below_floor"), (
             playbook, kl, atr, price, plan.gap_reason
         )
 

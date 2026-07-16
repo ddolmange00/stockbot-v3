@@ -186,8 +186,9 @@ SCENARIO_BASES = frozenset({
 # **왜 None 인지**를 정직하게 스탬프한다 — "빈칸 무설명"을 제거하되 좌표를 날조하지 않는다(honest-None
 # 정신 유지·원칙 A). 불변식: scenario_entry None ⟺ gap_reason ∈ 진입 미산출 5종
 # {no_setup_no_price·no_support_zone·no_entry_level·degenerate_entry·stale_breakout}. entry 산출됐으나
-# stop/target 만 부재면 no_stop_level / trail_mode(신고가·저항 부재). 전부 산출되면 None.
-# scanner-side·trade-inert.
+# stop/target 만 부재면 no_stop_level / trail_mode(신고가·저항 부재). W2-S2(2026-07-17): 좌표 전부
+# 산출됐어도 gross RR<1 이면 rr_below_floor(기하 결격 — 좌표는 유효하나 큐 미적재). 결격 없이 전부
+# 산출되면 None. scanner-side·trade-inert.
 SCENARIO_GAP_REASONS = frozenset({
     "no_setup_no_price",   # playbook(archetype) 없음 ∧ 현재가 미제공 → generic 미산출
     "no_support_zone",     # generic 경로에서 현재가 아래 지지 존 부재(멀티TF 레벨 맵)
@@ -196,6 +197,7 @@ SCENARIO_GAP_REASONS = frozenset({
     "stale_breakout",      # ST4: 돌파 진입 레벨이 이미 한참 아래(가짜 깊은 대기) → 좌표 폐기
     "no_stop_level",       # 진입가 산출됐으나 구조 스톱 좌표/ATR 부재
     "trail_mode",          # 진입·스톱 산출됐으나 위 저항 부재(신고가 트레일 — 목표 honest-None)
+    "rr_below_floor",      # W2-S2: 좌표 전부 산출됐으나 gross RR<1(손익비 뒤집힘 = 기하 결격·큐 미적재)
 })
 # 사다리 leg 소스 라벨(S0D S2, 2026-07-08): place_dynamic_ladder.LadderPlacement.leg2_source 와 동일
 # 어휘(각 leg 가 구조 레벨/ATR 폴백/되돌림 밴드 중 무엇으로 확정됐는지). scanner-side·trade-inert.

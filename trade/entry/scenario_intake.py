@@ -88,6 +88,10 @@ SKIP_UNREGISTERED_PLAYBOOK = "unregistered_playbook"    # primary 가 watcher �
 SKIP_NO_ENTRY_OR_STOP = "no_entry_or_stop_coords"       # scenario_entry/stop 부재·비유한·≤0
 SKIP_DEGENERATE_GEOMETRY = "degenerate_geometry"        # 좌표 geometry 위반(stop>=entry1 등)
 SKIP_RISK_BUDGET_INFEASIBLE = "risk_budget_infeasible"  # EB-1: worst-case 1R 로 qty 전 leg 0
+# W2-S2(2026-07-17): trade_plan._finish_plan 이 gross RR<1 후보에 스탬프한 rr_below_floor 를 큐 미적재로
+# 소비. 좌표는 유효(entry/stop finite)하나 손익비가 뒤집힌 기하 결격이라 진입 대상에서 제외한다. skip
+# 라벨 = gap_reason 라벨과 동일 문자열(candidate_schema.SCENARIO_GAP_REASONS 등재분).
+SKIP_RR_BELOW_FLOOR = "rr_below_floor"                  # gross RR<1 기하 결격(좌표 유효·큐 미적재)
 
 
 def _convert(
@@ -116,6 +120,10 @@ def _convert(
     stop = item.scenario_stop
     if not _finite_pos(entry1) or not _finite_pos(stop):
         return None, SKIP_NO_ENTRY_OR_STOP, primary  # 진입/손절 좌표 부재 → 시나리오 없음
+    # W2-S2: gross RR<1 기하 결격(trade_plan._finish_plan 스탬프). 좌표는 유효하나 손익비가 뒤집혀 큐
+    # 미적재(honest-skip·export 파일엔 잔존). 관측 집계로 검열 방지(deny 기록·skipped_by_reason).
+    if item.scenario_gap_reason == SKIP_RR_BELOW_FLOOR:
+        return None, SKIP_RR_BELOW_FLOOR, primary
     # ST3: ScenarioTemplate.leg2_policy — IMMEDIATE(scalp/close-bet) 등은 2차 off.
     # 그 외 = 유효 range (stop, entry1) 안 배치(구조 leg2 우선·밖이면 템플릿 range_frac 동적).
     tmpl = resolve_scenario_template(
