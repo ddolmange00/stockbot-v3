@@ -221,7 +221,9 @@ def test_scenario_vwap_reclaim_entry_is_vwap_not_support():
     kl = KeyLevels(vwap=50000.0, support=47000.0, resistance=55000.0)
     e, _s, t, _rr, b, _g = derive_scenario("INTRADAY_VWAP_RECLAIM", kl, daily_atr=1000.0)
     assert e == 50000.0           # VWAP — support(47000) 아님
-    assert t == 55000.0
+    # W3-2: 저항 55000 점 레벨이 존폭 하한(0.25x1000=250)으로 밴드화 → lo=55000-125=54875, 목표는
+    # 존 하단(보수)이라 tick-down 54800. target 하향 = R:R 과대표시 차단 방향(안전). entry/basis 불변.
+    assert t == 54800.0
     assert b == "vwap_reclaim"
 
 
@@ -231,7 +233,9 @@ def test_scenario_pullback_entry_is_support():
     assert e == 30000.0
     # support_zone_lo(29000) - 0.4*800 = 28680 → KR 호가 내림(50틱) = 28650 (P0-2 버퍼 0.5→0.4)
     assert s == 28650.0
-    assert t == 34000.0
+    # W3-2: 저항 34000 점 레벨이 존폭 하한(0.25x800=200)으로 밴드화 → lo=34000-100=33900(50틱 정렬 그대로).
+    # 목표는 존 하단(보수)이라 34000→33900 하향 = R:R 과대표시 차단(안전). entry/stop/basis 불변.
+    assert t == 33900.0
     assert b == "pullback_zone"
 
 
@@ -328,10 +332,13 @@ def test_scenario_pullback_no_override_when_support_outside_zone():
 
 def test_scenario_target_picks_nearest_above_entry():
     """Codex MAJOR-2: 순서가 아니라 entry 위 최솟값(가까운 저항) — R:R 과대표시 차단."""
-    # reclaim: entry=vwap=50000, target candidates=(resistance 55000, resistance_zone_lo 52000) → min=52000
+    # reclaim: entry=vwap=50000, target candidates=(resistance 55000, resistance_zone_lo 52000) → nearest=52000
     kl = KeyLevels(vwap=50000.0, support=47000.0, resistance=55000.0, resistance_zone_lo=52000.0)
     _e, _s, t, _rr, _b, _g = derive_scenario("INTRADAY_VWAP_RECLAIM", kl, None, daily_atr=1000.0)
-    assert t == 52000.0   # 가까운 저항(55000 아님)
+    # W3-2: 최근접 저항 52000(resistance_zone_lo) 점 레벨이 존폭 하한(0.25x1000=250)으로 밴드화 →
+    # lo=52000-125=51875 → tick-down 51800. 여전히 55000(더 먼 저항)보다 가까운 존이 target = 과대 R:R 차단
+    # 계약 유지(보수 방향). de-generate 점을 밴드 하단으로 잡아 목표를 하향(안전)한 것이 W3-2 의도.
+    assert t == 51800.0   # 가까운 저항(55000 아님)·존 하단 밴드화로 52000→51800 보수
 
 
 def test_thesis_tables_cover_thesis_types_fail_loud():

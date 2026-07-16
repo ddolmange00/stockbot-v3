@@ -295,7 +295,10 @@ def test_scenario_entry_anchored_to_trendline_zone():
     plan = build_trade_plan(None, kl, price=10000.0, daily_atr=100.0)
     # generic 지지-눌림 경로가 build_level_map 병합 존에서 trendline 지지를 진입 앵커로 소비.
     assert plan.entry_anchor is not None
-    assert plan.entry_anchor == float(round_to_kr_tick(9500.0, "nearest"))
+    # W3-2: 단일 trendline 점 레벨(9500)이 존폭 하한(0.25x100=25)으로 밴드화 → 존 hi=9500+12.5=9512.5.
+    # 진입 앵커 = 존 hi(nearest_support_zone_below) 이므로 tick-nearest 9510 으로 상승(lead 사전 고지한
+    # "진입 앵커 위로 올림" 효과 — 점 레벨을 밴드 상단에서 리테스트하는 현실적 모델).
+    assert plan.entry_anchor == float(round_to_kr_tick(9512.5, "nearest"))
     assert plan.basis == "structure_generic"
 
 

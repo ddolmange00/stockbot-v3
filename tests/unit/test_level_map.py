@@ -82,8 +82,57 @@ def test_single_source_zone_strength_equals_weight() -> None:
     assert len(m.zones) == 1
     z = m.zones[0]
     assert z.strength == p.weight_weekly
-    assert z.lo == z.hi == z.center == 9500.0
+    # W3-2: 단일 소스 점 레벨(lo==hi)은 존폭 하한(kxATR=0.25x100=25)으로 center 기준 대칭 밴드화.
+    # new lo=9500-12.5, hi=9500+12.5. center(가중 confluence 앵커)는 폭과 독립이라 9500 불변.
+    assert z.center == 9500.0
+    assert z.lo == 9500.0 - 12.5
+    assert z.hi == 9500.0 + 12.5
     assert z.sources == ("weekly_support",)
+
+
+# ── W3-2 존폭 하한 분기표 (순수 TDD·point degenerate 밴드화) ────────────────────────────────────
+def test_zone_width_floor_point_level_expands_to_band() -> None:
+    # 분기①: 단일 소스 점 레벨(lo==hi) → kxATR(=0.25x200=50) 밴드로 대칭 확장(center 기준 ±25).
+    # center=9500 불변(폭과 독립). geometric midpoint == center(점이라 동일).
+    m = build_level_map(KeyLevels(weekly_support=9500.0), price=10000.0, daily_atr=200.0)
+    z = m.zones[0]
+    assert z.center == 9500.0
+    assert z.lo == 9500.0 - 25.0
+    assert z.hi == 9500.0 + 25.0
+
+
+def test_zone_width_floor_already_wide_zone_unchanged() -> None:
+    # 분기②: 이미 하한 이상(width=40 >= kxATR=0.25x100=25)인 confluence 존 → lo/hi 불변(단조·과타이트 방지).
+    # 9500·9520·9540(tol 50 안) → 한 존 lo=9500,hi=9540(width 40). 확장 미발동.
+    m = build_level_map(
+        KeyLevels(weekly_support=9500.0, support=9520.0, ma_support=9540.0),
+        price=10000.0, daily_atr=100.0,
+    )
+    z = m.zones[0]
+    assert z.lo == 9500.0
+    assert z.hi == 9540.0
+
+
+def test_zone_width_floor_not_applied_when_atr_absent() -> None:
+    # 분기③: ATR 부재/<=0 → 하한 0(미적용·honest 점 존 보존 = 기존 거동). lo==hi 유지.
+    m = build_level_map(KeyLevels(weekly_support=9500.0), price=10000.0, daily_atr=0.0)
+    z = m.zones[0]
+    assert z.lo == z.hi == 9500.0
+
+
+def test_zone_width_floor_after_merge_no_over_merge() -> None:
+    # 분기④(병합 상호작용): 하한 확장은 cluster_levels **후** 단계라 재클러스터를 유발하지 않는다.
+    # 9500·9600 은 tol(0.5x100=50) 밖(간격 100) → 별도 2존(각 점). 하한(25) 확장 후에도(각 ±12.5 →
+    # [9487.5,9512.5]·[9587.5,9612.5]) 겹치지 않고 2존 유지 = 과병합 무. new lo<=old lo·new hi>=old hi(outward).
+    m = build_level_map(
+        KeyLevels(weekly_support=9500.0, weekly_resistance=9600.0),
+        price=10000.0, daily_atr=100.0,
+    )
+    assert len(m.zones) == 2
+    los = sorted(z.lo for z in m.zones)
+    his = sorted(z.hi for z in m.zones)
+    assert los == [9487.5, 9587.5]
+    assert his == [9512.5, 9612.5]
 
 
 def test_confluence_merge_and_diversity_bonus() -> None:
@@ -292,4 +341,5 @@ def test_default_params_drift_guard() -> None:
     assert p.weight_intraday == 1.0
     assert p.merge_atr_mult == 0.5         # §7 Step2 "half an ATR"
     assert p.diversity_bonus == 0.5        # §7 Step3
+    assert p.zone_min_width_atr == 0.25    # W3-2 존폭 하한 kxATR(점 레벨 밴드화)
     assert _K_TARGET_MIN_DIST_ATR == 0.25  # T-1 진입앵커 자기참조 배제 eps

@@ -605,14 +605,22 @@ class TestStructuralScenarioAndLadder:
     def test_ladder_keys_omitted_when_no_structure_below_anchor(self, tmp_path):
         """anchor(=generic 진입 앵커) 아래 구조 레벨 전무 + impulse None → place_dynamic_ladder None →
         ladder_* 키 미출현(구파일 byte-동일·honest). vwap 백필/prior_low 를 제거해 anchor 아래 존이 0이
-        되도록 구성."""
+        되도록 구성.
+
+        W3-2 주의(§3-J 이중 좌표계·W3-5 스코프): ATR 이 있으면 존폭 하한이 단일 지지(75000)를 밴드화해
+        anchor(=존 hi)가 지지 위로 올라가고, 그 지지가 anchor 아래 raw 구조로 재등장해 ladder leg 가
+        생긴다(존=widened / structures_below=raw 좌표 불일치). 이 omission 경로를 정직하게 격리하려면
+        widening 이 발동하지 않는 **ATR 부재**(atr_14=None — atr 없는 종목의 실제 프로덕션 케이스)로 둔다:
+        anchor 가 지지 점(75000)에 일치 → structures_below(75000)=[](strict <) → 무-ladder honest 보존."""
         import dataclasses
         base = _make_ranked("005930", 1)
         # 단일 지지(75000)만 price(75500) 아래에 두고, bar 백필 레벨(prior_low/vwap/prior_high)은 전부
-        # price 위로 밀어 below 존이 안 되게 한다 → anchor = 75000(유일 below 존) → structures_below(75000)
-        # = [] → place_dynamic_ladder(impulse None·below 0) None → ladder_* 키 미출현.
+        # price 위로 밀어 below 존이 안 되게 한다. atr_14=None → W3-2 존폭 하한 미발동(honest 점 존) →
+        # anchor = 75000(유일 below 존·점) → structures_below(75000) = [] → place_dynamic_ladder(impulse
+        # None·below 0) None → ladder_* 키 미출현.
         bar = dataclasses.replace(base.scored.classified.scout.bar,
-                                  prior_low=75600.0, vwap=75700.0, prior_high=76500.0)
+                                  prior_low=75600.0, vwap=75700.0, prior_high=76500.0,
+                                  atr_14=None)
         scout = dataclasses.replace(base.scored.classified.scout, bar=bar)
         classified = dataclasses.replace(base.scored.classified, scout=scout)
         scored = dataclasses.replace(base.scored, classified=classified)

@@ -221,7 +221,10 @@ def test_t1_entry_at_resistance_now_gets_target_audit_axis3_reversal():
                    resistance=10500.0)  # zone override: entry=zone_hi 10000·stop floor=zone_lo 9600
     plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 100.0)
     assert plan.entry_anchor == 10000.0
-    assert plan.target == 10500.0        # 분리 상위 저항이 target(자기참조 배제 후 생존)
+    # W3-2: 상위 저항 10500 점 레벨이 존폭 하한(0.25x100=25)으로 밴드화 → lo=10500-12.5=10487.5 →
+    # tick-down 10480. 목표는 존 하단(보수)이라 10500→10480 하향 = R:R 과대표시 차단(안전). rr 여전히 >1
+    # (480/440≈1.09) 이라 T-1 재설계 계약(분리 상위 저항이 target·rr>1)은 보존.
+    assert plan.target == 10480.0        # 분리 상위 저항 존 하단(자기참조 배제 후 생존·밴드화 보수)
     assert plan.rr is not None and plan.rr > 1.0  # 이전 결함(target None/rr<1) 역전
 
 

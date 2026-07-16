@@ -46,6 +46,13 @@ _DEFAULT_WEIGHT_INTRADAY = 1.0     # LEVELMAP_W_INTRADAY — 전고저/ORB/VWAP(
 _DEFAULT_MERGE_ATR = 0.5           # LEVELMAP_MERGE_ATR — 존 병합 톨러런스(§7 Step2 "half an ATR" 합의)
 _DEFAULT_DIVERSITY_BONUS = 0.5      # LEVELMAP_DIVERSITY_BONUS — 소스계열 다양성 보너스 계수(§7 Step3 본질)
 
+# W3-2(2026-07-17): 존폭 하한 배수. 단일 소스 레벨은 lo==hi(점 degenerate) — 폭 0 이면 리테스트/스톱
+# 앵커가 한 tick 에 걸려 실무상 존이 아니다. 크립토 정수(zone_width=max(hi-lo, kxATR)) 동형으로 최소
+# 폭을 ATR 배수로 부여한다. prior 0.25(merge tol 0.5xATR 의 절반 — 확장된 존이 여전히 병합 톨러런스보다
+# 좁아 이웃 재병합을 유발하지 않는 값) · shadow forward 로 리테스트 적중률 대비 보정(원칙 G). ATR 부재/
+# <=0 → 하한 0(미적용·honest 점 존 보존).
+_DEFAULT_ZONE_MIN_WIDTH_ATR = 0.25  # LEVELMAP_ZONE_MIN_WIDTH_ATR — 존폭 하한 = kxATR(점 레벨 밴드화)
+
 # 정적 VI(변동성완화장치) 상방 트리거 배수(L-7·research/03 E1 §8·E3 §4-3). KR 정적 VI = 직전 단일가
 # (전일 종가 포함) 대비 ±10% 이탈 시 2분 단일가 → **±10% 지점 = 사실상 하드 S/R 유사 벽**(도달 시 매매
 # 정지). E1 = "레벨 맵에 VI 트리거 가격 표시 권장". 상방(+10%)만 산출 — 롱온리 상승 진입/청산 계획의
@@ -79,6 +86,8 @@ class LevelMapParams:
     # strength += diversity_bonus x (고유 소스계열 수 - 1). 계수 0.5·2계열이면 +0.5, 3계열 +1.0 …
     # (§7 "3소스=strong, 5+=exceptional" 급증 방향. 선형 근사 — 정확한 비선형 곡선은 forward 보정).
     diversity_bonus: float = _DEFAULT_DIVERSITY_BONUS
+    # W3-2 존폭 하한 배수(kxATR). 병합 **후** 폭이 이 하한 미만인 존만 대칭 확장(점 degenerate 밴드화).
+    zone_min_width_atr: float = _DEFAULT_ZONE_MIN_WIDTH_ATR
 
 
 @dataclass(frozen=True)
@@ -313,11 +322,22 @@ def _zones_from_raws(
     clusters = cluster_levels(ordered, tol, key=lambda r: r.price)
 
     zones: list[LevelZone] = []
+    # 존폭 하한(W3-2): 병합(cluster_levels) **후** 단계라 확장이 재클러스터를 유발하지 않는다(과병합 무).
+    # ATR 부재/<=0 → 하한 0(미적용·honest 점 존 보존 = 기존 거동).
+    min_width = daily_atr * params.zone_min_width_atr if _finite_pos(daily_atr) else 0.0
     for c in clusters:
         prices = [m.price for m in c]
         lo, hi = prices[0], prices[-1]  # 정렬됨(첫=최저·끝=최고)
         wsum = math.fsum(m.weight for m in c)
         center = math.fsum(m.price * m.weight for m in c) / wsum if wsum > 0 else lo
+        # 폭이 하한 미만이면 geometric midpoint 대칭 **outward** 확장(new lo<=lo·new hi>=hi — 스톱 floor 를
+        # 올리거나 저항 ceiling 을 내리지 않음). 이미 하한 이상인 존은 불변(단조 확장·과타이트 방지). center
+        # (가중 confluence 앵커)는 폭과 독립이라 불변. 하한(kxATR=0.25xATR) < merge tol(0.5xATR)이라
+        # 확장된 존이 여전히 병합 톨러런스보다 좁아 이웃 재병합을 유발하지 않는다.
+        if min_width > hi - lo:
+            mid = (lo + hi) / 2.0
+            half = min_width / 2.0
+            lo, hi = mid - half, mid + half
         families = {m.family for m in c}
         diversity = params.diversity_bonus * (len(families) - 1)
         strength = wsum + diversity
