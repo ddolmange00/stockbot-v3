@@ -20,7 +20,7 @@ updated: 2026-07-17
 | 슬라이스 | 내용 | 상태 |
 |---|---|---|
 | W1-C1 | state_for reader(scenario_queue) + scenario_state_fn 브리지(observe/order 파리티) + demote_immediate_for_retest 순수 helper(목적지 QUEUE·강등-only 단조·미매핑 permissive 폴백) + 강등 provenance 스탬프 | [x] `84bd227` (보완 F1 순서 파리티·SA-1 is_breakout_family 집합 정렬·SA-2 state_for 틱 memoize 포함; 11115 passed) |
-| W1-C2 | S-2: leg2 체결 전 ValidityGate — evaluate_candidate_invalidation SSOT 재사용, forecast-lean 재판정과 통합(이원화 금지), invalidated→leg2 reap | [ ] |
+| W1-C2 | S-2: leg2 SetupValidityGate — **A(pre-touch 셋업 사망 arm 철회·setup_invalidated) + B(post-fill plan_invalidated 사유 재라벨)**, C(pre-fill) 기각·fill-before-stop/gap-through 불변. evaluate_candidate_invalidation 함수 SSOT 공유(trigger_ref=사다리 leg1·under-fire fail-open), live 6b·shadow 7b·observe 3곳 동형, F2 복합키 후보 매핑(setup_candidate_map — 공존 setup 오주입 차단). live leg2 실체 = synthetic touch-submit MARKET(브로커-resting 아님·position_store.py:348-357) → at-touch 게이트 재론 = 별도 정책 항목(기록만) | [x] `41492f2` (3채널: safety-auditor S0~S2 없음 + grok-4.5/codex S2 1건=F2 수정 반영; 분기표 24 테스트·11226 passed·타깃 417) |
 | W1-C3 | A-4: 종가확정 하방 무효화 — RETEST_ARMED에서 close<level×(1−buf) → ABORTED (decide_support_lost 미러) | [ ] |
 | W1-C4 | B-5: rvol 생산자 확보(KisIndicatorFeed baseline probe→배선) — X-1 fail-open 봉합 | [ ] |
 | W1-C5 | 강도 bypass 활성(RVOL_strong/turnover_strong prior 조사→env 노출·shadow 보정) — C4 후 | [ ] |
@@ -34,3 +34,8 @@ updated: 2026-07-17
 - **F1 채택·수정 필수**: observe(평가→advance) vs order(advance→평가) 순서 역전 — 확증 틱에 shadow/live 강등 판정 갈림 = 충실도 파괴. 보완 = observe advance를 dry-run 평가 앞으로 + 순서 파리티 실테스트(stub state_fn으로는 미검출) 추가. safety-auditor 결과 합류 후 단일 보완 슬라이스.
 - **F2 채택·거동 유지**: 강등 QUEUE의 사다리 불성립 → 발화 0은 "geometry 불가=binary 결격"(크립토 구조확정 5)으로 정당 — 발화 보존 계약을 "사다리 성립 시 조건부 보존"으로 정정. breakout_retest_no_ladder 스탬프가 관측 커버(빈도는 C1c-2 측정).
 - F3 TOCTOU=단일 러너 순차 틱에서 UNPROVEN(문서 lock)·F4=의도된 env fail-loud 검증·F5=문서화된 permissive 폴백(발주 게이트 별도 실재) — 무조치.
+
+### W1-C2 정책 판정 (lead 2026-07-17 iter-19 — coder STOP 접수 후)
+- 충돌 실체: S-2(존 도달≠자동 체결) vs fill-before-stop 측정 불변식(crash-fill 삭제=상방편향·[[feedback-shadow-faithful-to-live]]). **resting-limit 물리에서 "터치 후 거절"은 실거래 불가** → pre-fill 게이트(C안) 기각.
+- **채택 = A(pre-touch 상시 재판정→arm 철회·reap 사유 기록) + B(post-fill reap 사유를 invalidation 어휘로 재라벨)**. A의 실효 축 = trigger_level_break(돌파 실패·leg2 도달 전 발동)·vwap_loss·rvol_collapse·TTL — 트레이더의 "2차 지정가 걷기"와 동형. 단일봉 crash-through 체결 잔존 = resting order의 정직한 물리(손실 cohort 보존 = 측정 무결성).
+- S-2 완료 정의 정정: "붕괴 매수 완전 차단"이 아니라 "**대기 중 셋업 사망 시 leg2 철회**(pre-touch) + 체결분 사유 정직 기록". live leg2가 브로커-resting인지 synthetic touch-submit인지 실체 확인을 구현 보고에 포함(synthetic이면 at-touch 게이트 재론 여지 — 별도 정책 항목).
