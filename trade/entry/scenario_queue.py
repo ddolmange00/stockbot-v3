@@ -28,7 +28,8 @@ R4 — 매수 신호 아님 (MASTER §2-B·plan.md §3 red line)
   소비자(러너)가 ``newly_fired is False`` 일 때 발주를 건너뛰는 것으로 완성된다(안전방향 = 중복발주 없음,
   누락은 관측). 소비자 배선은 S4-6.
 - **style-aware TTL (C6 승계)** — 진입 트리거를 기다리는 시간은 보유 horizon 에 비례(DAY 짧게 / SWING 길게).
-- **쿨다운 (churn 방지)** — ABORTED/EXPIRED 된 symbol x playbook 은 재적재 창 동안 차단(신규 종목 획득 우선).
+- **style-aware 쿨다운 (churn 방지, B-3)** — ABORTED/EXPIRED 된 symbol x playbook 은 재적재 창 동안 차단
+  (신규 종목 획득 우선). 창 = 보유 horizon 비례(DAY 짧게 6h / SWING 24h) — TTL 과 동일 축.
 - **per-record 격리 (C2/C9 승계)** — 파일 전체 corrupt = fail-loud, 개별 레코드 deser 실패 = 그 레코드만
   evict + 로그(나머지 보존).
 
@@ -84,7 +85,11 @@ _VALID_LEGS = (LEG1, LEG2)
 # prior 값(env 튜너블·shadow 실측 조정 대상 — 하드코딩 아님, 원칙 G). 미상 style → DAY 기본.
 _TTL_HOURS_BY_STYLE: dict[str, float] = {"DAY": 24.0, "SWING": 120.0}
 _DEFAULT_TTL_HOURS = 24.0
-# 쿨다운 창(시간) = 재적재 차단. 기본 1 거래일. env 로 조정.
+# style-aware 쿨다운 창(시간) = ABORTED/EXPIRED 후 재적재 차단. TTL 과 같은 축(보유 horizon 비례) —
+# DAY 셋업은 당일 재셋업 재무장이 가능해야 하므로 짧게(6h), SWING 은 현행(24h) 유지. prior 값(문헌·트레이딩
+# 상식 기반·env 튜너블·shadow 실측 보정 대상 — 하드코딩 아님, 원칙 G). 미상/None style → _DEFAULT 폴백.
+# 구 env 키 SCENARIO_COOLDOWN_HOURS(=_DEFAULT) 는 SWING 신 키 미설정 시 SWING 폴백(하위호환).
+_COOLDOWN_HOURS_BY_STYLE: dict[str, float] = {"DAY": 6.0, "SWING": 24.0}
 _DEFAULT_COOLDOWN_HOURS = 24.0
 # APPROACH 대역 폴백(zone 좌표 부재 시 entry1 상대 대역). env 로 조정.
 _DEFAULT_APPROACH_PCT = 0.01
@@ -551,6 +556,7 @@ class ScenarioQueueStore:
         ttl_hours_by_style: dict[str, float] | None = None,
         default_ttl_hours: float | None = None,
         cooldown_hours: float | None = None,
+        cooldown_hours_by_style: dict[str, float] | None = None,
         approach_pct: float | None = None,
     ) -> None:
         self.path = Path(path) if path is not None else scenario_queue_path()
@@ -562,9 +568,18 @@ class ScenarioQueueStore:
             default_ttl_hours if default_ttl_hours is not None
             else _env_float("SCENARIO_TTL_HOURS", _DEFAULT_TTL_HOURS)
         )
-        self._cooldown_hours = (
+        # B-3: style-aware 쿨다운. 미상/None style 폴백 = _default_cooldown_hours(구 SCENARIO_COOLDOWN_HOURS
+        # /주입 cooldown_hours). SWING 신 키 미설정 시 이 구 키로 폴백(하위호환) → 기존 SCENARIO_COOLDOWN_HOURS
+        # 설정자는 SWING·기본 창이 종전대로 유지되고, DAY 만 짧은 창(6h)으로 분리된다.
+        self._default_cooldown_hours = (
             cooldown_hours if cooldown_hours is not None
             else _env_float("SCENARIO_COOLDOWN_HOURS", _DEFAULT_COOLDOWN_HOURS)
+        )
+        self._cooldown_by_style = (
+            dict(cooldown_hours_by_style) if cooldown_hours_by_style else {
+                "DAY": _env_float("SCENARIO_COOLDOWN_HOURS_DAY", _COOLDOWN_HOURS_BY_STYLE["DAY"]),
+                "SWING": _env_float("SCENARIO_COOLDOWN_HOURS_SWING", self._default_cooldown_hours),
+            }
         )
         self._approach_pct = (
             approach_pct if approach_pct is not None
@@ -661,6 +676,10 @@ class ScenarioQueueStore:
     def _compute_expires(self, created: datetime, style: str | None) -> str:
         hours = self._ttl_by_style.get((style or "").upper(), self._default_ttl_hours)
         return (created + timedelta(hours=hours)).isoformat()
+
+    def _cooldown_hours_for(self, style: str | None) -> float:
+        """B-3: style 별 쿨다운 창(시간). 미상/None style → _default(구 SCENARIO_COOLDOWN_HOURS 폴백)."""
+        return self._cooldown_by_style.get((style or "").upper(), self._default_cooldown_hours)
 
     # ── enqueue (C게이트 승계 — 주문 0) ─────────────────────────────────────────
     def enqueue(
@@ -773,9 +792,10 @@ class ScenarioQueueStore:
                 if new_state in _TERMINAL:
                     # 쿨다운 기록: advance 는 D1/D2 후 EXPIRED 만 생성한다(ABORTED=invalidation veto·
                     # MANAGED=handoff_to_manage 소유). ABORTED 조건은 방어적으로 유지(직접 호출 대비).
-                    if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED) and self._cooldown_hours > 0:
+                    _cd = self._cooldown_hours_for(rec.style)
+                    if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED) and _cd > 0:
                         new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
-                            now + timedelta(hours=self._cooldown_hours)
+                            now + timedelta(hours=_cd)
                         ).isoformat()
                     continue  # terminal evict
                 survivors.append(rec2)
@@ -833,9 +853,10 @@ class ScenarioQueueStore:
                 if new_state in _TERMINAL:
                     # A-4: RETEST_ARMED → ABORTED(종가확정 하방 무효화). terminal 은 write-back 안 함
                     # (_read 가 terminal 을 evict 하지 않으므로 미기록 = evict) + 쿨다운(재적재 churn 방지).
-                    if self._cooldown_hours > 0:
+                    _cd = self._cooldown_hours_for(rec.style)
+                    if _cd > 0:
                         new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
-                            now + timedelta(hours=self._cooldown_hours)
+                            now + timedelta(hours=_cd)
                         ).isoformat()
                     continue
                 survivors.append(rec.with_state(
@@ -915,11 +936,12 @@ class ScenarioQueueStore:
                         survivors.append(rec)
                         continue
                     at = now.isoformat()
-                    if self._cooldown_hours > 0:
+                    _cd = self._cooldown_hours_for(rec.style)
+                    if _cd > 0:
                         cooldowns = {
                             **cooldowns,
                             _cooldown_key(rec.symbol, rec.playbook): (
-                                now + timedelta(hours=self._cooldown_hours)
+                                now + timedelta(hours=_cd)
                             ).isoformat(),
                         }
                     transitions.append(ScenarioTransition(
@@ -990,11 +1012,12 @@ class ScenarioQueueStore:
                     continue
                 at = now.isoformat()
                 if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED):
-                    if self._cooldown_hours > 0:
+                    _cd = self._cooldown_hours_for(rec.style)
+                    if _cd > 0:
                         cooldowns = {
                             **cooldowns,
                             _cooldown_key(rec.symbol, rec.playbook): (
-                                now + timedelta(hours=self._cooldown_hours)
+                                now + timedelta(hours=_cd)
                             ).isoformat(),
                         }
                     transitions.append(ScenarioTransition(
@@ -1142,11 +1165,12 @@ class ScenarioQueueStore:
             _require_transition(rec.state, ScenarioState.ABORTED)
             survivors = [r for j, r in enumerate(data.records) if j != idx]
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
-            if self._cooldown_hours > 0:
+            _cd = self._cooldown_hours_for(rec.style)
+            if _cd > 0:
                 cooldowns = {
                     **cooldowns,
                     _cooldown_key(rec.symbol, rec.playbook): (
-                        now + timedelta(hours=self._cooldown_hours)
+                        now + timedelta(hours=_cd)
                     ).isoformat(),
                 }
             self._write(survivors, cooldowns)
@@ -1248,11 +1272,12 @@ class ScenarioQueueStore:
                 return None
             survivors = [r for j, r in enumerate(data.records) if j != idx]
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
-            if self._cooldown_hours > 0:
+            _cd = self._cooldown_hours_for(rec.style)
+            if _cd > 0:
                 cooldowns = {
                     **cooldowns,
                     _cooldown_key(rec.symbol, rec.playbook): (
-                        now + timedelta(hours=self._cooldown_hours)
+                        now + timedelta(hours=_cd)
                     ).isoformat(),
                 }
             self._write(survivors, cooldowns)

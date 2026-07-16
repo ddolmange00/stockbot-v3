@@ -456,7 +456,7 @@ def test_cooldown_blocks_reenqueue(tmp_path):
     store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
     # D2: cooldown source is TTL expiry (advance no longer auto-aborts). Expire past the 24h TTL.
     store.advance_all(_mark(130.0), now=_NOW + timedelta(hours=25))   # EXPIRED → cooldown
-    # re-enqueue same symbol x playbook within cooldown window → blocked
+    # re-enqueue same symbol x playbook within cooldown window → blocked (DAY 창 6h, +26h < +31h).
     blocked = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW + timedelta(hours=26))
     assert blocked is None
     assert store.active_records() == []
@@ -465,11 +465,50 @@ def test_cooldown_blocks_reenqueue(tmp_path):
 def test_cooldown_expires_allows_reenqueue(tmp_path):
     store = _store(tmp_path)
     store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(130.0), now=_NOW + timedelta(hours=25))   # EXPIRED → 24h cooldown
-    # after the cooldown window (expiry at +25h, cooldown +24h → +49h) → allowed again
+    store.advance_all(_mark(130.0), now=_NOW + timedelta(hours=25))   # EXPIRED → DAY 쿨다운(B-3: 6h)
+    # after the cooldown window (expiry +25h, DAY 6h → +31h) → allowed again well past it (+50h).
     allowed = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW + timedelta(hours=50))
     assert allowed is not None
     assert len(store.active_records()) == 1
+
+
+# ── B-3: style-aware 쿨다운 (DAY 6h / SWING 24h — prior·shadow 보정) ──────────────────
+def test_cooldown_window_day_shorter_than_swing(tmp_path):
+    # 주입 style map: DAY 눌림은 TTL 만료 후 짧은 창(6h)만 차단 → 당일 재셋업 재무장 가능.
+    store = _store(tmp_path, cooldown_hours_by_style={"DAY": 6.0, "SWING": 24.0})
+    store.enqueue(_pullback_record(style="DAY"), data_quality="OK", now=_NOW)
+    later = _NOW + timedelta(hours=25)  # DAY TTL 24h 경과 → EXPIRED + 쿨다운(later 기준)
+    store.advance_all(_mark(130.0), now=later)
+    assert store.active_records() == []
+    # 창 안(+5h < 6h) 차단 · 창 밖(+7h > 6h) 허용
+    assert store.enqueue(_pullback_record(style="DAY"), data_quality="OK",
+                         now=later + timedelta(hours=5)) is None
+    assert store.enqueue(_pullback_record(style="DAY"), data_quality="OK",
+                         now=later + timedelta(hours=7)) is not None
+
+
+def test_cooldown_window_swing_longer(tmp_path):
+    # SWING 돌파는 긴 창(24h) — DAY 였다면 풀렸을 +7h 에도 여전히 차단.
+    store = _store(tmp_path, cooldown_hours_by_style={"DAY": 6.0, "SWING": 24.0})
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    later = _NOW + timedelta(hours=121)  # SWING TTL 120h 경과 → EXPIRED
+    store.advance_all(_mark(100.0), now=later)  # zone(190~205) 밖 → TTL 만 발화
+    assert store.active_records() == []
+    assert store.enqueue(_breakout_record(style="SWING"), data_quality="OK",
+                         now=later + timedelta(hours=7)) is None      # 6h 창이면 풀렸을 시각
+    assert store.enqueue(_breakout_record(style="SWING"), data_quality="OK",
+                         now=later + timedelta(hours=25)) is not None
+
+
+def test_cooldown_style_resolver_fallback(tmp_path):
+    # 미상/None style → _default(구 SCENARIO_COOLDOWN_HOURS/주입 cooldown_hours) 폴백. SWING 신 키
+    # 미설정 시 그 구 키로 폴백(하위호환) — DAY 만 짧은 창으로 분리.
+    store = ScenarioQueueStore(  # 구 키 상당(주입 cooldown_hours) = default·SWING 폴백
+        tmp_path / "scenario_queue.json", cooldown_hours=48.0)
+    assert store._cooldown_hours_for("DAY") == 6.0      # 신 DAY 기본
+    assert store._cooldown_hours_for("SWING") == 48.0   # 구 키 폴백(하위호환)
+    assert store._cooldown_hours_for(None) == 48.0      # 미상 → default
+    assert store._cooldown_hours_for("PORTFOLIO") == 48.0  # 미상 style → default
 
 
 # ── crash 재로드 파티션 ─────────────────────────────────────────────────────────
