@@ -534,3 +534,236 @@ def test_resolve_leg2_nonfinite_structure_ignored() -> None:
     """NaN/inf/None/<=0 구조는 무효(honest) — atr 폴백으로."""
     for bad in (float("nan"), float("inf"), float("-inf"), 0.0, -1.0, None):
         assert resolve_leg2(structure=bad, atr_floor=9000.0) == (9000.0, "atr")
+
+
+# ═══════════════════════════════════ W2-S4 자본 2층: situation 별 leg 분배 prior + split_reason ═════════
+# 분기표(원칙 H): {situation 8종·부재} x {frac 적용 후 qty 라운딩 퇴화(qty0)} x {예산 부족}.
+from trade.strategy.strategy_spec import (  # noqa: E402
+    SITUATION_BOUNCE_RETEST,
+    SITUATION_BREAKOUT_RETEST,
+    SITUATION_GAP_FILL,
+    SITUATION_IMPULSE,
+    SITUATION_MEAN_REVERT,
+    SITUATION_PULLBACK_LADDER,
+    SITUATION_SWEEP_RECLAIM,
+    SITUATION_TREND_CONTINUATION,
+)
+from trade.strategy.trade_plan import (  # noqa: E402
+    SPLIT_DEFAULT_EVEN,
+    build_ladder_plan,
+    build_retest_ladder_plan,
+    parse_situation_leg_split,
+    resolve_leg_split,
+)
+
+
+@pytest.mark.parametrize(
+    ("situation", "l1", "l2"),
+    [
+        (SITUATION_BREAKOUT_RETEST, 55.0, 45.0),
+        (SITUATION_IMPULSE, 90.0, 10.0),
+        (SITUATION_TREND_CONTINUATION, 60.0, 40.0),
+        (SITUATION_MEAN_REVERT, 50.0, 50.0),
+        (SITUATION_SWEEP_RECLAIM, 50.0, 50.0),
+        (SITUATION_BOUNCE_RETEST, 50.0, 50.0),
+        (SITUATION_GAP_FILL, 50.0, 50.0),
+    ],
+)
+def test_resolve_leg_split_prior_table(situation, l1, l2) -> None:
+    """비-martingale prior(7종)는 표 값 그대로 + split_reason 에 situation·비율 기록(비증가 보존)."""
+    r1, r2, reason = resolve_leg_split(situation)
+    assert (r1, r2) == (l1, l2)
+    assert r1 >= r2  # anti-martingale 비증가
+    assert situation in reason and "anti_martingale_clamped" not in reason
+
+
+def test_resolve_leg_split_pullback_martingale_clamped() -> None:
+    """pullback_ladder 45:55(깊은 leg 를 더 실음=물타기) → leg2 를 leg1 로 clamp(45:45=균등)·사유 기록.
+    anti-martingale red-line 이 prior 를 이긴다 — build_tranche_plan 은 절대 martingale weights 를 안 받는다."""
+    r1, r2, reason = resolve_leg_split(SITUATION_PULLBACK_LADDER)
+    assert r1 == 45.0 and r2 == 45.0  # leg2 clamp → leg1
+    assert r1 >= r2
+    assert "prior 45:55" in reason and "anti_martingale_clamped" in reason
+
+
+def test_resolve_leg_split_absent_and_unknown_default_even() -> None:
+    """situation 부재/None/미등록 → 균등 (0.5,0.5,default_even) = 현행 파리티."""
+    for sit in (None, "", "nonexistent_situation"):
+        assert resolve_leg_split(sit) == (0.5, 0.5, SPLIT_DEFAULT_EVEN)
+
+
+def test_resolve_leg_split_override_corrupt_falls_back_even() -> None:
+    """손상 prior(비유한·≤0)는 균등 폴백(honest·날조 0)."""
+    bad = {SITUATION_IMPULSE: (float("nan"), 10.0)}
+    assert resolve_leg_split(SITUATION_IMPULSE, overrides=bad) == (0.5, 0.5, SPLIT_DEFAULT_EVEN)
+    bad2 = {SITUATION_IMPULSE: (0.0, 10.0)}
+    assert resolve_leg_split(SITUATION_IMPULSE, overrides=bad2) == (0.5, 0.5, SPLIT_DEFAULT_EVEN)
+
+
+def test_place_dynamic_ladder_stamps_situation_split() -> None:
+    """place_dynamic_ladder(situation=impulse) → placement 에 leg{1,2}_frac·split_reason stamp(좌표 무변경)."""
+    base = place_dynamic_ladder(anchor=10000.0, structures_below=[9800.0, 9200.0], atr=1000.0)
+    sit = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9200.0], atr=1000.0, situation=SITUATION_IMPULSE
+    )
+    assert base is not None and sit is not None
+    # 좌표는 동일(분배는 stamp 만·qty 는 조립 함수 소비).
+    assert (sit.leg1, sit.leg2) == (base.leg1, base.leg2)
+    assert (sit.leg1_frac, sit.leg2_frac) == (90.0, 10.0)
+    assert SITUATION_IMPULSE in sit.split_reason
+    # 기본(situation None) = default_even 파리티.
+    assert (base.leg1_frac, base.leg2_frac, base.split_reason) == (0.5, 0.5, SPLIT_DEFAULT_EVEN)
+
+
+def test_place_dynamic_ladder_env_override_applied() -> None:
+    """leg_split 오버라이드(env)가 resolve 로 관통 — 표 대신 override 비율 stamp."""
+    override = {SITUATION_IMPULSE: (70.0, 30.0)}
+    p = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9200.0], atr=1000.0,
+        situation=SITUATION_IMPULSE, leg_split=override,
+    )
+    assert p is not None
+    assert (p.leg1_frac, p.leg2_frac) == (70.0, 30.0)
+
+
+_LADDER_COMMON = {
+    "plan_id": "p", "symbol": "005930", "zone_hi": 10000.0, "zone_lo": 9000.0,
+    "daily_atr": 1000.0, "structure_buffer_atr": 0.4, "total_risk_budget_krw": 1_000_000.0,
+    "account_equity": 100_000_000.0, "created_at_utc": "2026-07-17T01:00:00+00:00",
+}
+
+
+def _place(situation=None, *, leg1=9800.0, leg2=9200.0):
+    return place_dynamic_ladder(
+        anchor=10000.0, structures_below=[leg1, leg2], atr=1000.0, situation=situation,
+    )
+
+
+def test_build_ladder_plan_situation_split_differentiates_qty() -> None:
+    """situation prior(impulse 90:10)가 균등 대신 build_tranche_plan weights 로 소비 → leg1 qty >> leg2.
+    안티마팅게일 비증가 유지·총 1R cap 보존(최종 게이트 불변)."""
+    plan = build_ladder_plan(**_LADDER_COMMON, weights=(1.0, 1.0), placement=_place(SITUATION_IMPULSE))
+    assert plan is not None
+    q1, q2 = (leg.qty for leg in plan.legs)
+    assert q1 > q2 >= 1               # 90:10 → 1차 집중(균등 아님)
+    assert q1 >= q2                   # anti-martingale 비증가
+    assert plan.total_risk_krw() <= 1_000_000.0 + 1e-6
+
+
+def test_build_ladder_plan_default_even_byte_identical_to_caller_weights() -> None:
+    """situation 부재(default_even) → caller 전달 weights 그대로(파리티). placement=None 과도 동일 qty."""
+    even_place = _place(None)  # split_reason=default_even
+    plan_sit = build_ladder_plan(**_LADDER_COMMON, weights=(60.0, 40.0), placement=even_place)
+    # placement=None + 동일 weights = caller weights 소비 경로. qty 비율 동일(60:40)해야.
+    assert plan_sit is not None
+    q1, q2 = (leg.qty for leg in plan_sit.legs)
+    # 60:40 caller weights 관통(default_even placement 이 override 안 함).
+    assert q1 > q2 >= 1
+    assert q1 / q2 == pytest.approx(60.0 / 40.0, abs=0.5)
+
+
+def test_build_ladder_plan_mean_revert_even_qty() -> None:
+    """mean_revert 50:50 → 두 leg qty 동일(균등·비증가)."""
+    plan = build_ladder_plan(**_LADDER_COMMON, weights=(1.0, 1.0), placement=_place(SITUATION_MEAN_REVERT))
+    assert plan is not None
+    q1, q2 = (leg.qty for leg in plan.legs)
+    assert q1 == q2 >= 1
+
+
+def test_build_ladder_plan_pullback_clamped_is_even_qty() -> None:
+    """pullback_ladder 45:55(물타기 prior)는 clamp 후 균등 → leg1 qty == leg2 qty(anti-martingale 성립)."""
+    plan = build_ladder_plan(
+        **_LADDER_COMMON, weights=(1.0, 1.0), placement=_place(SITUATION_PULLBACK_LADDER)
+    )
+    assert plan is not None
+    q1, q2 = (leg.qty for leg in plan.legs)
+    assert q1 == q2 >= 1  # 45:45 clamp = 균등
+
+
+def test_build_ladder_plan_situation_qty_zero_leg_dropped_honest() -> None:
+    """예산이 얇아 90:10 의 2차 leg 이 1주 미만이면 tail drop(honest 축소 사다리·EB-1 정합) — 단일 leg 만.
+    placement 좌표 leg1=9800·leg2=9200·plan_stop=8800·psr(1000,400)·w(90,10):
+    risk_per_base=90*1000+10*400=94000·budget 9000 → base 0.0957 → q=(floor(8.6)=8, floor(0.957)=0)
+    → 2차 leg qty0 tail drop → 단일 leg."""
+    tiny = dict(_LADDER_COMMON)
+    tiny["total_risk_budget_krw"] = 9_000.0  # base<0.1 → floor(base*10)=0 → leg2 drop
+    plan = build_ladder_plan(**tiny, weights=(1.0, 1.0), placement=_place(SITUATION_IMPULSE))
+    assert plan is not None
+    assert len(plan.legs) == 1           # 2차 leg qty0 → drop(honest)
+    assert plan.legs[0].qty >= 1
+
+
+def test_build_ladder_plan_situation_budget_infeasible_none() -> None:
+    """1주도 못 사면 None(honest·placement 강제 통과 없음·최종 게이트)."""
+    broke = dict(_LADDER_COMMON)
+    broke["total_risk_budget_krw"] = 1.0
+    broke["account_equity"] = 1.0
+    plan = build_ladder_plan(**broke, weights=(1.0, 1.0), placement=_place(SITUATION_IMPULSE))
+    assert plan is None
+
+
+def test_build_retest_ladder_plan_situation_split_applied() -> None:
+    """retest 조립도 situation split 소비(눌림 사다리와 동일 헬퍼·이원화 0)."""
+    placement = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9200.0], atr=1000.0, situation=SITUATION_IMPULSE
+    )
+    plan = build_retest_ladder_plan(
+        plan_id="p", symbol="005930", breakout_trigger=10000.0, support_zone_hi=9500.0,
+        support_zone_lo=9000.0, daily_atr=1000.0, structure_buffer_atr=0.4,
+        total_risk_budget_krw=1_000_000.0, account_equity=100_000_000.0,
+        created_at_utc="2026-07-17T01:00:00+00:00", weights=(1.0, 1.0), placement=placement,
+    )
+    assert plan is not None
+    q1, q2 = (leg.qty for leg in plan.legs)
+    assert q1 > q2 >= 1  # 90:10 관통
+
+
+def test_build_ladder_plan_situation_split_three_leg_non_increasing() -> None:
+    """situation split(impulse 90:10) + leg3 → 3-leg 로 확장(90,10,10) 비증가·1R cap 보존."""
+    placement = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9200.0, 8700.0], atr=1000.0,
+        situation=SITUATION_IMPULSE,
+    )
+    assert placement is not None and placement.leg3 == 8700.0
+    plan = build_ladder_plan(
+        plan_id="p", symbol="005930", zone_hi=10000.0, zone_lo=9000.0, daily_atr=1000.0,
+        structure_buffer_atr=0.4, total_risk_budget_krw=10_000_000.0,
+        account_equity=1_000_000_000.0, created_at_utc="2026-07-17T01:00:00+00:00",
+        weights=(1.0, 1.0), placement=placement,
+    )
+    assert plan is not None
+    qtys = [leg.qty for leg in plan.legs]
+    assert len(qtys) == 3
+    assert qtys[0] >= qtys[1] >= qtys[2] >= 1  # (90,10,10) 비증가
+    assert qtys[0] > qtys[1]                    # 90:10 차등
+    assert plan.total_risk_krw() <= 10_000_000.0 + 1e-6
+
+
+# ─────────────────────────────── parse_situation_leg_split (env 노출·fail-loud)
+def test_parse_situation_leg_split_valid() -> None:
+    r = parse_situation_leg_split('{"impulse": [70, 30], "mean_revert": [50, 50]}')
+    assert r == {SITUATION_IMPULSE: (70.0, 30.0), SITUATION_MEAN_REVERT: (50.0, 50.0)}
+
+
+def test_parse_situation_leg_split_empty_none() -> None:
+    assert parse_situation_leg_split(None) is None
+    assert parse_situation_leg_split("") is None
+    assert parse_situation_leg_split("   ") is None
+    assert parse_situation_leg_split("{}") is None  # 빈 객체 → None(모듈 기본표)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "not json",
+        "[1, 2]",                       # 객체 아님
+        '{"unknown_sit": [50, 50]}',    # SITUATIONS 밖 키
+        '{"impulse": [50]}',            # 2개 아님
+        '{"impulse": [50, "x"]}',       # 숫자 아님
+        '{"impulse": [0, 50]}',         # ≤0
+        '{"impulse": [50, -1]}',        # 음수
+    ],
+)
+def test_parse_situation_leg_split_fail_loud(raw) -> None:
+    with pytest.raises(ValueError):
+        parse_situation_leg_split(raw)

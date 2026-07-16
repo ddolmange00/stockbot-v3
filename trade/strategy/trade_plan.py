@@ -10,8 +10,9 @@ D3 사다리가 착수되면 세 번째 계산 지점이 생긴다 — 계산을
 """
 from __future__ import annotations
 
+import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -31,9 +32,15 @@ from trade.strategy.scenario_template import (
     resolve_scenario_template,
 )
 from trade.strategy.strategy_spec import (
+    SITUATION_BOUNCE_RETEST,
+    SITUATION_BREAKOUT_RETEST,
+    SITUATION_GAP_FILL,
     SITUATION_IMPULSE,
     SITUATION_MEAN_REVERT,
+    SITUATION_PULLBACK_LADDER,
+    SITUATION_SWEEP_RECLAIM,
     SITUATION_TREND_CONTINUATION,
+    SITUATIONS,
     derive_scenario_geometry,
     resolve_stop_source_level,
     resolve_strategy,
@@ -534,6 +541,90 @@ _LADDER_RETRACE_MID = 0.59  # 중앙 되돌림 비율 【실증 — Bulkowski n=
 # 대기 취소가(invalidation) = swing_hi - frac x (swing_hi - swing_lo). 임펄스 67% 초과 되돌림 = 셋업 무효.
 _LADDER_RETRACE_INVALID = 0.67  # 【실증 — Bulkowski 67% 스톱 = 2/3 생존·62% 피보를 이 용도로 명시 기각】
 
+# ── W2-S4(2026-07-17) 자본 2층: situation 별 사다리 leg 분배 prior + split_reason ──────────────────────
+# 크립토 04_scenario Goal §6.2 정수 — 상황유형이 leg1:leg2 분배를 정하고 왜 그 비율인지 split_reason 을
+# 기록한다. 이 표는 **상대 frac 만** 공급하고, 최종 qty·1R 총예산·notional cap·레버는 risk 층 단독
+# (build_tranche_plan 최종 게이트가 불변 재검증) — frac 은 예산 내 분배로만 소비된다. 값 = 전부 이론
+# prior(shadow forward 로 보정·원칙 G, 하드코딩 단정 아님·env SITUATION_LEG_SPLIT 로 오버라이드 튜닝).
+#
+# ⚠️ anti-martingale red-line(비증가 qty·architecture.md 포지션 규칙 4 "손실 중 물타기 금지")이 최종
+# 게이트다: leg2_frac > leg1_frac 인 prior(pullback_ladder 45:55 = 깊은 leg 를 더 실음 = 물타기)는
+# resolve_leg_split 이 leg2 를 leg1 로 clamp 하고 split_reason 에 원 prior + clamp 를 기록한다(제약이
+# prior 를 이긴다 — 리스크 정책은 결정하지 않고 red-line 제약만 집행). 따라서 반환 frac 은 항상
+# leg2<=leg1(비증가)이고 build_tranche_plan 게이트는 절대 martingale weights 를 받지 않는다.
+_SITUATION_LEG_SPLIT: dict[str, tuple[float, float]] = {
+    SITUATION_BREAKOUT_RETEST: (55.0, 45.0),      # 돌파 리테스트 = 1차(얕은 리테스트) 우선
+    SITUATION_PULLBACK_LADDER: (45.0, 55.0),      # 눌림 사다리 prior(깊은 leg 선호) — anti-martingale clamp 대상
+    SITUATION_IMPULSE: (90.0, 10.0),              # 임펄스 추격 = 1차 집중(추격 진입은 즉발 위주)
+    SITUATION_TREND_CONTINUATION: (60.0, 40.0),   # 추세 지속 러너 = 1차 우선
+    SITUATION_MEAN_REVERT: (50.0, 50.0),          # 평균회귀 = 균등
+    SITUATION_SWEEP_RECLAIM: (50.0, 50.0),        # sweep 리클레임 = 균등
+    SITUATION_BOUNCE_RETEST: (50.0, 50.0),        # 레벨 반등 리테스트 = 균등
+    SITUATION_GAP_FILL: (50.0, 50.0),             # 갭 채움/지속 = 균등
+}
+# situation 부재/prior 미정의 → 균등 분배(현행 파리티 유지). 조립 함수는 이 사유일 때 caller 전달
+# weights(TRANCHE_SPLIT)를 그대로 쓴다 = byte-identical.
+SPLIT_DEFAULT_EVEN = "default_even"
+
+
+def resolve_leg_split(
+    situation: str | None,
+    *,
+    overrides: Mapping[str, tuple[float, float]] | None = None,
+) -> tuple[float, float, str]:
+    """situation → (leg1_frac, leg2_frac, split_reason) 를 단일 precedence 로 결정(순수·honest).
+
+    prior 표(``_SITUATION_LEG_SPLIT`` 또는 ``overrides``=env)에서 situation 별 leg1:leg2 상대 비율을
+    뽑는다. situation 부재/미등록/prior 손상(비유한·≤0) → 균등 (0.5, 0.5, ``SPLIT_DEFAULT_EVEN``) =
+    현행 파리티. anti-martingale red-line(위 표 주석): leg2_frac > leg1_frac(물타기) prior 는 leg2 를
+    leg1 로 하향 clamp 하고 split_reason 에 원 prior + ``anti_martingale_clamped`` 를 기록한다. 반환
+    frac 은 항상 leg2<=leg1(비증가) — build_tranche_plan 게이트가 절대 martingale weights 를 받지 않는다."""
+    table = overrides if overrides is not None else _SITUATION_LEG_SPLIT
+    prior = table.get(situation or "")
+    if prior is None:
+        return 0.5, 0.5, SPLIT_DEFAULT_EVEN
+    l1, l2 = float(prior[0]), float(prior[1])
+    if not (math.isfinite(l1) and math.isfinite(l2) and l1 > 0.0 and l2 > 0.0):
+        return 0.5, 0.5, SPLIT_DEFAULT_EVEN  # 손상 prior → 균등 폴백(honest·날조 0)
+    raw = f"situation={situation} prior {l1:g}:{l2:g}"
+    if l2 > l1:  # martingale prior → anti-martingale clamp(leg2<=leg1)
+        return l1, l1, f"{raw} anti_martingale_clamped"
+    return l1, l2, raw
+
+
+def parse_situation_leg_split(
+    raw: str | None,
+) -> dict[str, tuple[float, float]] | None:
+    """env ``SITUATION_LEG_SPLIT`` (JSON ``{"impulse":[90,10],...}``) → situation 오버라이드 표. None/빈값
+    → None(모듈 기본표 ``_SITUATION_LEG_SPLIT`` 사용). ``parse_tranche_split`` 동형 fail-loud: JSON 파싱
+    실패·키가 SITUATIONS 밖·값이 (w1,w2) 2개 양수 아님 → ValueError(env 오타가 조용히 삼켜지지 않게).
+    비증가 여부는 검증하지 않는다 — resolve_leg_split 이 martingale prior 를 clamp 처리하기 때문(정책층 튜닝
+    자유·red-line 은 하류 집행). 상대 frac 만 유효하므로 합=1 강제 없음(build_tranche_plan 이 base 로 정규화)."""
+    if raw is None or not str(raw).strip():
+        return None
+    try:
+        parsed = json.loads(str(raw))
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"SITUATION_LEG_SPLIT must be JSON object, got {raw!r}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"SITUATION_LEG_SPLIT must be a JSON object, got {raw!r}")
+    out: dict[str, tuple[float, float]] = {}
+    for key, val in parsed.items():
+        if key not in SITUATIONS:
+            raise ValueError(f"SITUATION_LEG_SPLIT unknown situation {key!r}")
+        if not (isinstance(val, (list, tuple)) and len(val) == 2):
+            raise ValueError(f"SITUATION_LEG_SPLIT[{key!r}] must be [w1, w2], got {val!r}")
+        try:
+            w1, w2 = float(val[0]), float(val[1])
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"SITUATION_LEG_SPLIT[{key!r}] weights must be numbers, got {val!r}"
+            ) from exc
+        if not (math.isfinite(w1) and math.isfinite(w2) and w1 > 0.0 and w2 > 0.0):
+            raise ValueError(f"SITUATION_LEG_SPLIT[{key!r}] weights must be finite > 0, got {val!r}")
+        out[key] = (w1, w2)
+    return out or None
+
 
 @dataclass(frozen=True)
 class LadderPlacement:
@@ -554,6 +645,15 @@ class LadderPlacement:
     # 정합일 때만·아니면 None=2-leg). additive 기본값 = 기존 생성자·소비자 무변경(하위호환).
     leg3: float | None = None
     leg3_source: str | None = None
+    # W2-S4(2026-07-17) 자본 2층: situation 별 leg 분배 prior(leg1:leg2 상대 frac·비증가 clamp 완료) +
+    # 기록 사유. 조립 함수(build_ladder_plan 계열)가 split_reason != default_even 일 때 균등 대신 이 frac 을
+    # build_tranche_plan weights 로 소비한다(단 1R 예산·anti-martingale·notional cap 최종 게이트는
+    # build_tranche_plan 이 불변 재검증 — frac 은 예산 내 분배만). default(situation 부재)=균등 0.5/0.5 +
+    # "default_even" → 조립 함수가 caller 전달 weights 그대로(현행 파리티·byte-identical). additive 기본값 =
+    # 기존 생성자(테스트 팩토리 등)·소비자 무변경(하위호환).
+    leg1_frac: float = 0.5
+    leg2_frac: float = 0.5
+    split_reason: str = SPLIT_DEFAULT_EVEN
 
 
 # ── enter2 / leg2 단일 resolver (W2-S3 · finding A-1: intake·ladder 이원 산출 통합, §7-8③) ──────────
@@ -632,6 +732,8 @@ def place_dynamic_ladder(
     k3: float = _LADDER_K3_ATR,
     retrace_mid: float = _LADDER_RETRACE_MID,
     retrace_invalid_frac: float = _LADDER_RETRACE_INVALID,
+    situation: str | None = None,
+    leg_split: Mapping[str, tuple[float, float]] | None = None,
 ) -> LadderPlacement | None:
     """anchor 아래 2-leg 사다리 좌표를 종목별 구조·변동성 조건부로 배치(순수·honest-None).
 
@@ -646,7 +748,14 @@ def place_dynamic_ladder(
 
     rvol 은 시그니처에서 제외한다(2026-07-07 결정): 이번 순수 기하 슬라이스에서 rvol→leg 좌표 조정의
     이론적 근거(어떤 rvol 이면 leg 를 얼마나)가 조사에서 확정되지 않았다 — dead 파라미터를 남기지 않는다
-    (원칙 D). rvol 조건부 배치는 이론 확정 후 후속 슬라이스에서 파라미터로 추가한다."""
+    (원칙 D). rvol 조건부 배치는 이론 확정 후 후속 슬라이스에서 파라미터로 추가한다.
+
+    ``situation`` / ``leg_split`` (W2-S4 자본 2층·opt-in): situation 별 leg 분배 prior(resolve_leg_split)
+    를 leg{1,2}_frac·split_reason 으로 stamp 한다(좌표는 무변경 — 분배는 조립 함수가 qty 로 소비). None
+    (기본)이면 균등 0.5/0.5 + ``default_even`` = 현행 파리티(byte-identical). ``leg_split`` = env 오버라이드
+    표(parse_situation_leg_split). anti-martingale clamp·1R 최종 게이트는 resolve_leg_split·build_tranche_plan
+    소관(여기선 stamp 만)."""
+    leg1_frac, leg2_frac, split_reason = resolve_leg_split(situation, overrides=leg_split)
     a = _first_finite(anchor)
     if a is None:
         return None
@@ -729,6 +838,9 @@ def place_dynamic_ladder(
         leg2_source=leg2_source,
         leg3=leg3,
         leg3_source=leg3_source,
+        leg1_frac=leg1_frac,
+        leg2_frac=leg2_frac,
+        split_reason=split_reason,
     )
 
 
@@ -794,6 +906,20 @@ def _try_three_leg_plan(
     return plan
 
 
+def _weights_from_split(
+    placement: LadderPlacement | None, fallback: tuple[float, ...] | None,
+) -> tuple[float, ...] | None:
+    """W2-S4 자본 2층: placement 이 situation 분배 prior 를 실으면(split_reason != default_even)
+    (leg1_frac, leg2_frac) 를 build_tranche_plan weights 로 채택, 아니면 ``fallback``(caller 전달
+    TRANCHE_SPLIT) 유지(현행 파리티·byte-identical). frac 은 resolve_leg_split 이 이미 비증가 clamp 했으므로
+    anti-martingale 게이트 위반 불가. 3-leg 는 호출부(_try_three_leg_plan)의 _three_leg_weights 가 이
+    2-tuple 의 leg2 frac 을 leg3 로 승계(비증가 보존). ``fallback`` 이 None(caller 균등 의도)이어도 situation
+    prior 가 있으면 prior 우선(2층 배분이 발동)."""
+    if placement is None or placement.split_reason == SPLIT_DEFAULT_EVEN:
+        return fallback
+    return (placement.leg1_frac, placement.leg2_frac)
+
+
 def build_ladder_plan(
     *,
     plan_id: str,
@@ -845,6 +971,9 @@ def build_ladder_plan(
     # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
         return None
+    # W2-S4 자본 2층: placement 이 situation 분배 prior 를 실으면 그 frac 을 weights 로, 아니면 caller 전달
+    # weights 유지(파리티). anti-martingale·1R 최종 게이트는 build_tranche_plan 이 불변 재검증.
+    eff_weights = _weights_from_split(placement, weights)
     # C4a: placement.leg3(구조-only) 존재 시 3-leg 시도 — 성립하면 채택, 불성립(tick 붕괴·미자금 tail)이면
     # 아래 2-leg 로 폴백(leg3 None 경로는 이 분기 자체를 안 타 byte-동형).
     if placement is not None and placement.leg3 is not None:
@@ -852,7 +981,7 @@ def build_ladder_plan(
             plan_id=plan_id, symbol=symbol, leg1=leg1, leg2=leg2, placement=placement,
             daily_atr=daily_atr, structure_buffer_atr=structure_buffer_atr,
             total_risk_budget_krw=total_risk_budget_krw, account_equity=account_equity,
-            created_at_utc=created_at_utc, weights=weights, max_position_pct=max_position_pct,
+            created_at_utc=created_at_utc, weights=eff_weights, max_position_pct=max_position_pct,
         )
         if plan3 is not None:
             return plan3
@@ -865,7 +994,7 @@ def build_ladder_plan(
         account_equity=account_equity,
         created_at_utc=created_at_utc,
         max_position_pct=max_position_pct,
-        weights=weights,
+        weights=eff_weights,
         # 눌림 사다리: leg1(zone_hi)도 resting PULLBACK_LIMIT — 관측가가 zone_hi 로 풀백해야 체결
         # (IMMEDIATE 아님). 단일 PULLBACK 경로가 anchor(=zone_hi)에 resting 하던 것을 그대로 대체.
         first_is_immediate=False,
@@ -932,13 +1061,15 @@ def build_retest_ladder_plan(
     # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
         return None
+    # W2-S4 자본 2층: placement situation 분배 prior 를 weights 로(없으면 caller 전달 유지·파리티).
+    eff_weights = _weights_from_split(placement, weights)
     # C4a: placement.leg3 존재 시 3-leg 시도(눌림 사다리와 동일 공유 헬퍼 — 불성립이면 2-leg 폴백).
     if placement is not None and placement.leg3 is not None:
         plan3 = _try_three_leg_plan(
             plan_id=plan_id, symbol=symbol, leg1=leg1, leg2=leg2, placement=placement,
             daily_atr=daily_atr, structure_buffer_atr=structure_buffer_atr,
             total_risk_budget_krw=total_risk_budget_krw, account_equity=account_equity,
-            created_at_utc=created_at_utc, weights=weights, max_position_pct=max_position_pct,
+            created_at_utc=created_at_utc, weights=eff_weights, max_position_pct=max_position_pct,
         )
         if plan3 is not None:
             return plan3
@@ -951,6 +1082,6 @@ def build_retest_ladder_plan(
         account_equity=account_equity,
         created_at_utc=created_at_utc,
         max_position_pct=max_position_pct,
-        weights=weights,
+        weights=eff_weights,
         first_is_immediate=False,  # 리테스트: leg1(돌파선)도 관측가 풀백 시 체결(즉시진입 아님).
     )
