@@ -262,16 +262,23 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # S07 prior(2026-07-05·근거 = S07_gap_fill/research/01_manage_priors.md): 코드 현행 = 지속형
     # (gap_continuation_long·chase 분류·vwap_loss invalidation — 이름과 달리 평균회귀 아님). 표본
     # 사실상 0(최근 후보 0·primary 탈취) → 과설계 금지: 차등 = tp1_fraction 0.5 뿐("갭 상단 도달 시
-    # 절반 익절+트레일" 실무 수렴). stop_source None(표본 0에서 stop 거동 변경 금지·premarket_low 는
-    # 전 파이프라인 미생산 = trigger 폴백 support 가 실질 축 — 백로그). 미검증 prior — shadow 조정.
-    # S0D Phase0 P0-1: stop_source="support"(premarket_low 는 전 파이프라인 미생산 → trigger 실질 폴백이
-    # support 이므로 stop 도 support = 갭 채움 무효화 하단). premarket_low 생산자 배선은 백로그.
+    # 절반 익절+트레일" 실무 수렴). stop_source="support"(S0D Phase0 P0-1 — 갭 채움 무효화 하단).
+    # 미검증 prior — shadow 조정.
+    # W3-1(2026-07-17 honest de-declare): trigger_chain 에서 "premarket_low" **제거 → support-only**.
+    # 사유: premarket_low 는 라이브 파이프라인에서 **구조적으로 항상 None** — 분봉 provider 가
+    # session-open(``_SESSION_OPEN_HHMMSS="090000"``·kis_intraday_provider.py)부터만 페이지백해 프리마켓
+    # 봉을 fetch 하지 않는다 → compute_premarket_low(생산자는 실재·enrich/intraday.py 배선)가 항상 None
+    # 반환 → 체인이 support 로 폴백. 즉 이전 ("premarket_low","support") 는 라이브에서 support-only 와
+    # byte-identical 이었고(수집 None 은 first-finite 스킵), 이제 그 사실을 명시적으로 정직 표기한다
+    # (실질 없는 1순위 소스가 계약을 오도하지 않게 — 원칙 A/D honest). candidate_schema.premarket_low
+    # 필드 자체는 **유지**(스키마 파괴 금지·값 None 정직). 재도입 조건 = KIS 프리마켓 probe 통과
+    # (provider fetch 를 08:00 까지 확장·평일 UN NXT 프리 반환 실측) → 그때 chain 선두로 복원.
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
                  thesis_type="gap_continuation_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="support",
-                 trigger_chain=("premarket_low", "support"), activation_required=("vwap_control",)),
+                 trigger_chain=("support",), activation_required=("vwap_control",)),
     # S08 emit 개방 완료(2026-07-06 — catalyst 인프라 배선): catalyst_age_sec 생산자(news_velocity
     # enrich) + EVENT_CONTINUATION cross-vote 복합 자격 게이트(candidate_ranker._tag_event_continuation:
     # 형상 gap_up_continuation ∧ NEWS_VELOCITY_SURGE ∧ age≤세션 ∧ 돌파레벨 ∧ ¬disclosure_block) →

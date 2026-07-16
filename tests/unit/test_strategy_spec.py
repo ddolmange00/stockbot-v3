@@ -375,7 +375,9 @@ _FROZEN_WATCHER_SPEC = {
     "VALUE_PULLBACK_BUY": ("PULLBACK", ("support",)),  # S09 CRR 하락추세 저점매수
     "WYCKOFF_SPRING": ("PULLBACK", ("support",)),  # S10 배치2 레인지 거짓이탈+리클레임
     "SWING_TREND_FOLLOW": ("PULLBACK", ("support",)),
-    "EVENT_GAP_FILL": ("PULLBACK", ("premarket_low", "support")),
+    # W3-1(2026-07-17): premarket_low de-declared → support-only(라이브 provider 09:00~ 페이지백이라
+    # 프리마켓 봉 미fetch = premarket_low 구조적 None·이전 체인은 support 로 폴백해 이미 byte-identical).
+    "EVENT_GAP_FILL": ("PULLBACK", ("support",)),
 }
 _FROZEN_SCENARIO_GEOMETRY = {
     "INTRADAY_ORB": ("breakout", ("orb_high",)),
@@ -388,7 +390,8 @@ _FROZEN_SCENARIO_GEOMETRY = {
     "VALUE_PULLBACK_BUY": ("pullback", ("support",)),  # S09 CRR
     "WYCKOFF_SPRING": ("pullback", ("support",)),  # S10 배치2
     "SWING_TREND_FOLLOW": ("pullback", ("support",)),
-    "EVENT_GAP_FILL": ("pullback", ("premarket_low", "support")),
+    # W3-1(2026-07-17): premarket_low de-declared → support-only(위 _FROZEN_WATCHER_SPEC 사유 동일).
+    "EVENT_GAP_FILL": ("pullback", ("support",)),
 }
 _FROZEN_ACTIVATION_BY_PLAYBOOK = {
     "INTRADAY_ORB": ("orb_hold", "rvol_confirm"),

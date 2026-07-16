@@ -194,11 +194,16 @@ class TestPullback:
         r = _w().evaluate(_cand("INTRADAY_PULLBACK_RETEST", support=100.0), _snap(99.0))
         assert r.intent is TriggerIntent.WATCH
 
-    def test_gap_fill_uses_premarket_low_first(self):
+    def test_gap_fill_ignores_premarket_low_dedeclared(self):
+        # W3-1(2026-07-17): premarket_low 는 EVENT_GAP_FILL trigger_chain 에서 de-declare(support-only).
+        # 라이브 분봉 provider 는 09:00~ 페이지백이라 프리마켓 봉을 fetch 하지 않아 premarket_low 가
+        # 구조적으로 항상 None → 이전 ("premarket_low","support") 체인도 support 로 폴백해 라이브 거동은
+        # support-only 와 byte-identical 이었다. 이 테스트는 premarket_low=80.0 이 **제공돼도** 무시되고
+        # support(70.0)로 앵커함을 pin — 실질 없는 1순위 소스가 제거됐음을 직접 확인(honest de-declare).
         r = _w().evaluate(
-            _cand("EVENT_GAP_FILL", premarket_low=80.0, support=70.0), _snap(80.5)
+            _cand("EVENT_GAP_FILL", premarket_low=80.0, support=70.0), _snap(70.3)
         )
-        assert r.ref_source == "premarket_low"
+        assert r.ref_source == "support"
         assert r.intent is TriggerIntent.PULLBACK_LIMIT
 
     def test_gap_fill_falls_back_to_support(self):
