@@ -55,6 +55,11 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-17 저녁 — ★W7 polish까지 전부 마감: MINOR/latent 16건 해소·활성로그 프루닝 S2 근본수정 (커밋 5종·tree clean)]**
+**polish 커밋**: `9078294`(enqueue 병합 재설계=coord_source 정직+raise-only 단일로직·plan_risk 전-leg 재계산·resolve_state_dir 12사이트)·`1ef2674`(2-lane 표시 보완)·`81aed64`(retention 활성 데몬 로그 구조 제외 — 'mtime 최신=활성' 가정 오류 근본수정)·원장 정산 2종. 발주 경로 diff 0(git 실측)·전체 **11482 passed/0 failed**·code-reviewer 합산 MERGE-OK. 봇 = 실전 조회 전용 건강 가동(18:54 로그 활성).
+**owner 결정 대기**: 모의서버 복구 시 롤백 여부·월요일 신규 실전 앱키 주/시세 키 분리 + UPGRADE_CAMPAIGN §7 P-1~P-5.
+**월요일 개장 = re-intake·rescue·워치 강등·2-lane·사건확증 발화의 첫 실전 관측 → prior 보정 사이클 시작.**
+─────────────────────────────────────────
 현재: **[2026-07-17 오후 — ★W7 운영 정상화 + 2-lane/re-intake 완주 (owner 주도·커밋 6종·tree clean)]**
 **배경**: 캠페인 완주 직후 운영 조사에서 발견 — 시나리오 생성이 스캔 슬롯에만 묶임(re-intake 부재)·무효화→워치 강등 미배선·KIS 모의서버 종일 장애(09:04~ 서버측).
 **해소(커밋)**: W7-1a re-intake(부팅+5분 주기·origin lane 축·`9f72d48`)·W7-2 무효화→워치 강등(`6658b55`)·W7-3 대시보드 2-lane(`c6c3d98`)·W7-1b 장중 stop 재산출 rescue+지표피드 prod 허용+rewrite_preentry 기하 버그픽스(`0b88666`). code-reviewer 4회 MERGE-OK·전체 pytest green·발주/risk/kill 무접촉.
