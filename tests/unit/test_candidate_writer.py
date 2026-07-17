@@ -709,7 +709,7 @@ class TestApproachFactsAssembly:
 
     def test_written_candidate_carries_rvol_fact(self):
         # 통합: 실제 후보 조립 경로에 approach_facts 가 실린다(bar.rvol 항상 가용).
-        item = _to_candidate_item(_ranked_for_af())
+        item, _split = _to_candidate_item(_ranked_for_af())
         assert item is not None
         assert item.approach_facts.rvol == 2.0
         assert "approach_facts" in item.to_dict()
@@ -719,7 +719,7 @@ class TestApproachFactsAssembly:
         r = _ranked_for_af(rvol=float("nan"))
         # ranker key_levels 에서 support 제거(플레인 레벨 부재).
         r.key_levels = {}
-        item = _to_candidate_item(r)
+        item, _split = _to_candidate_item(r)
         assert item is not None
         assert item.approach_facts.to_dict() == {}
         assert "approach_facts" not in item.to_dict()

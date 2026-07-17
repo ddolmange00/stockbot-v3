@@ -1458,7 +1458,7 @@ class ShadowBook:
 
     # ------------------------------------------------------------------ D3: 사다리(TranchePlan)
     def _dynamic_placement(
-        self, kl: KeyLevels, *, anchor: float, atr: float | None
+        self, kl: KeyLevels, *, anchor: float, atr: float | None, situation: str | None = None
     ) -> LadderPlacement | None:
         """S0D 동적 배치: anchor 아래 구조 레벨 + ATR 로 leg 좌표를 종목별 산출(두 사다리 공유 SSOT).
 
@@ -1468,12 +1468,17 @@ class ShadowBook:
         임펄스 swing hi/lo 필드가 없고 분봉 OHLC 는 PIT 상 접근 불가(shadow book 은 스캔-시점 데이터만)
         → 날조 금지·honest None(원칙 A). 임펄스 부재 시 place_dynamic_ladder 는 되돌림 밴드/invalidation
         을 건너뛰고 구조+ATR 폴백만으로 배치한다(구조 0개면 근거 전무 → None → 구좌표 폴백). 반환 None 은
-        조립 함수가 자동 구좌표 폴백(진입 기회 상실 0)."""
+        조립 함수가 자동 구좌표 폴백(진입 기회 상실 0).
+
+        ``situation`` (W2-S4b): 두 사다리 caller 가 이 setup 의 전략 성격축(resolve_strategy(primary).situation)
+        을 전달 → place_dynamic_ladder 가 leg 분배 prior 를 stamp(order_loop parity). None(부재/미등록) =
+        default_even byte-identical(좌표 무변경 — 분배는 조립 함수 qty 소관)."""
         if not self._dynamic_placement_enabled:
             return None
         structures_below = build_structures_below(kl, anchor=anchor)
         return place_dynamic_ladder(
-            anchor=anchor, structures_below=structures_below, atr=atr, impulse=None
+            anchor=anchor, structures_below=structures_below, atr=atr, impulse=None,
+            situation=situation,
         )
 
     def consider_plan_entry(
@@ -1528,7 +1533,9 @@ class ShadowBook:
         plan_id = f"{self._run_id}:{sym}:plan{self._plan_seq}"
         # S0D 동적 배치: anchor = zone_hi(눌림 사다리 leg1 앵커). placement None(env off·구조 부족·
         # degenerate) 이면 build_ladder_plan 이 고정 zone_hi/zone_lo 좌표로 자동 폴백(구거동).
-        placement = self._dynamic_placement(kl, anchor=float(zone_hi), atr=atr)
+        placement = self._dynamic_placement(
+            kl, anchor=float(zone_hi), atr=atr, situation=_spec.situation,  # W2-S4b: 눌림 사다리 situation prior
+        )
         # C3: allocator 예산 cap(미러) — 소진이면 사다리 미생성(호출부 기존 False 폴백).
         _ladder_budget = self._allocator_capped_ladder_budget(sym)
         if _ladder_budget is None:
@@ -1615,7 +1622,9 @@ class ShadowBook:
         plan_id = f"{self._run_id}:{sym}:plan{self._plan_seq}"
         # S0D 동적 배치: anchor = breakout_trigger(리테스트 사다리 leg1 앵커). placement None(env off·구조
         # 부족·degenerate) 이면 build_retest_ladder_plan 이 고정 trigger/zone_hi 좌표로 자동 폴백(구거동).
-        placement = self._dynamic_placement(kl, anchor=float(breakout_trigger), atr=atr)
+        placement = self._dynamic_placement(
+            kl, anchor=float(breakout_trigger), atr=atr, situation=_spec.situation,  # W2-S4b: 리테스트 situation prior
+        )
         # C3: allocator 예산 cap(미러) — 소진이면 사다리 미생성(호출부 기존 False 폴백).
         _ladder_budget = self._allocator_capped_ladder_budget(sym)
         if _ladder_budget is None:

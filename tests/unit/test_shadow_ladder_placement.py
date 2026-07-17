@@ -238,15 +238,18 @@ def test_default_split_is_5050_qty_non_increasing(tmp_path):
     assert legs[0].qty >= legs[1].qty  # 비증가(anti-martingale)
 
 
-def test_env_override_split_6040(tmp_path):
-    """env TRANCHE_SPLIT 오버라이드로 60/40 복원 → leg1 qty > leg2 qty(1차 무거움)."""
+def test_situation_prior_governs_over_tranche_split(tmp_path):
+    """W2-S4b: situation 배선 후 pullback_ladder prior(45:55→anti-martingale clamp 균등)가 caller
+    TRANCHE_SPLIT(60/40)을 **override** → leg qty 균등(1차≯2차). situation prior 는 generic 분할보다
+    구체적이므로 지배(default_even 케이스에서만 TRANCHE_SPLIT 유효). P-5 clamp(pullback 균등) 보존 확인."""
     from trade.infra.runtime.shadow_lifecycle import LadderParams, parse_tranche_split
     book = _book(
         tmp_path, ladder_params=LadderParams(weights=parse_tranche_split("60,40")),
     )
     book.consider_plan_entry(_pb_cand(), _snap(price=76000.0), now=_NOW, atr=_PB_ATR)
     legs = _plan(book, "005930").plan.legs
-    assert legs[0].qty > legs[1].qty  # 60/40 = 1차 무거움
+    # pullback_ladder situation → clamp 균등: TRANCHE_SPLIT 60/40 이 무시되고 1차≯2차(균등 또는 tick 반올림).
+    assert legs[0].qty == legs[1].qty
 
 
 # ═══════════════════════════════════════════ (E) 폴백: degenerate placement → 진입 기회 보존

@@ -43,7 +43,7 @@ from trade.strategy.ranking.candidate_ranker import _refine_entry_strategy_trend
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.ranking.thesis_classifier import classify_thesis
 from trade.strategy.scenario_template import resolve_scenario_template
-from trade.strategy.strategy_spec import select_primary_playbook
+from trade.strategy.strategy_spec import resolve_strategy, select_primary_playbook
 from trade.strategy.trade_plan import place_dynamic_ladder
 from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
@@ -144,14 +144,17 @@ def write_candidate_file(
     # 있으므로 universe 선택은 seed 유무와 무관하게 동일(byte-identical, seed 없으면 종전과 완전 동일).
     items: list[CandidateItem] = []
     universe_written = 0
+    ladder_split_dist: dict[str, int] = {}  # W2-S4b: situation 별 leg 분배 사유 분포(관측·1줄 집계)
     for r in ranked:
         is_seed = WATCHLIST_SEED_TAG in r.engine_votes
         if not is_seed and universe_written >= top_n:
             continue  # universe 초과분만 절단(뒤따르는 seed는 계속 스캔해 가산 포함)
-        item = _to_candidate_item(r, prior_thesis)
+        item, split_reason = _to_candidate_item(r, prior_thesis)
         if item is None:
             continue
         items.append(item)
+        if split_reason is not None:  # 사다리 좌표 산출된 후보만 집계(placement None=미포함·honest)
+            ladder_split_dist[split_reason] = ladder_split_dist.get(split_reason, 0) + 1
         if not is_seed:
             universe_written += 1
 
@@ -206,6 +209,9 @@ def write_candidate_file(
             "scan_profile": scan_profile,
             "data_quality": data_quality.status,
             "git_sha": provenance.git_sha,
+            # W2-S4b: situation 별 사다리 leg 분배 사유 분포(관측·trade-inert). default_even=situation
+            # 부재/미등록/prior clamp 폴백. situation prior 발화가 배선됐는지 스캔마다 1줄로 계측.
+            "ladder_split_by_reason": ladder_split_dist,
         },
     )
     return CandidateWriteResult(
@@ -281,7 +287,9 @@ def _build_approach_facts(ranked: RankedCandidate, key_levels: KeyLevels) -> App
 
 def _to_candidate_item(
     ranked: RankedCandidate, prior_thesis: dict[str, ThesisRecord] | None = None
-) -> CandidateItem | None:
+) -> tuple[CandidateItem | None, str | None]:
+    """(CandidateItem | None, ladder_split_reason | None) 반환. split_reason(W2-S4b) 은 write 배치가
+    situation 별 leg 분배 분포를 1줄 집계하도록 surface — 후보 quarantine/사다리 미생성 = (item|None, None)."""
     bar = ranked.scored.classified.scout.bar
 
     # 화이트리스트 위반 검출 → 그 후보 quarantine(None 반환, 호출자가 skip+다음으로 채움).
@@ -299,7 +307,7 @@ def _to_candidate_item(
                 "invalid_risk_flags": invalid_risk_flags,
             },
         )
-        return None
+        return None, None
 
     key_levels = KeyLevels(
         prior_high=ranked.key_levels.get("prior_high") or bar.prior_high,
@@ -444,17 +452,24 @@ def _to_candidate_item(
     ladder_leg1: float | None = None
     ladder_leg2: float | None = None
     ladder_leg_source: str | None = None
+    ladder_split_reason: str | None = None  # W2-S4b: 관측 집계용(write 배치 로그가 분포화)
     if thesis.scenario_entry is not None:
+        # W2-S4b: situation 별 leg 분배 prior 배선(트레이더 order_loop/shadow 와 동일 resolve_strategy SSOT·
+        # 이원화 0). primary 미등록/부재 → situation None → default_even(placement 좌표·필드 byte-identical).
+        _ladder_pb = select_primary_playbook(routed_playbooks, style=thesis.style)
+        _ladder_spec = resolve_strategy(_ladder_pb) if _ladder_pb else None
         placement = place_dynamic_ladder(
             anchor=thesis.scenario_entry,
             structures_below=build_structures_below(key_levels, anchor=thesis.scenario_entry),
             atr=bar.atr_14,
             impulse=None,  # 스캔 시점 당일 임펄스 부재(분봉 OHLC PIT 접근 불가) → 되돌림 밴드/invalidation 생략
+            situation=(_ladder_spec.situation if _ladder_spec is not None else None),
         )
         if placement is not None:
             ladder_leg1 = placement.leg1
             ladder_leg2 = placement.leg2
             ladder_leg_source = placement.leg2_source
+            ladder_split_reason = placement.split_reason
 
     efs = ranked.engine_family_scores
     engine_family_scores = EngineFamilyScores(
@@ -469,7 +484,7 @@ def _to_candidate_item(
     )
 
     # 위 quarantine 가드를 통과 = 전부 화이트리스트 값(조용한 필터링 아님, 원본 그대로 기록).
-    return CandidateItem(
+    item = CandidateItem(
         symbol=bar.symbol,
         rank=ranked.rank,
         context_score=ranked.context_score,
@@ -552,3 +567,4 @@ def _to_candidate_item(
         # None=미판정(재료 부재/NEUTRAL). CONFLICT 는 scenario_gap_reason=evidence_conflict 로 큐 미적재.
         approach_route=thesis.approach_route,
     )
+    return item, ladder_split_reason

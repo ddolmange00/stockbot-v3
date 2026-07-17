@@ -2839,6 +2839,9 @@ def _build_ladder_for_candidate(
                 anchor=float(zone_hi),
                 structures_below=build_structures_below(kl, anchor=float(zone_hi)),
                 atr=atr, impulse=None,
+                # W2-S4b: situation 별 leg 분배 prior 배선(resolve_strategy SSOT). 미등록/부재 =
+                # default_even byte-identical(resolve_leg_split 폴백). 좌표 무변경(분배는 build_ladder_plan qty).
+                situation=spec.situation,
             )
             if dynamic_placement_enabled else None
         )
@@ -2878,6 +2881,8 @@ def _build_ladder_for_candidate(
                 anchor=float(breakout_trigger),
                 structures_below=build_structures_below(kl, anchor=float(breakout_trigger)),
                 atr=atr, impulse=None,
+                # W2-S4b: situation prior 배선(리테스트 사다리·resolve_strategy SSOT — spec 비-None 검증됨).
+                situation=spec.situation,
             )
             if dynamic_placement_enabled else None
         )
