@@ -86,7 +86,12 @@ no_stop_level 등 21 스킵+쿨다운 34 차단·시나리오 무효화→워치
   도입 시 함께(귀속: W7 후속). W7-2 검수의 락 경합·on_date tz 2건은 보완으로 즉시 수정(잔여 아님). ⑤**S2 운영결함
   (07-17 15:40 실측)**: retention 로그 프루닝(18098c7)이 **가동 중 프로세스가 열어둔 logs/trade_runner.log 를 삭제**
   (14:42 스윕·lsof 실증 — 프로세스는 고아 inode 에 계속 write) → 장애 진단 관측 완전 유실. 해소 = 프루닝이 활성 로그
-  (당일/열린 파일)를 제외하도록 수정(귀속: W7 polish 슬라이스). NIT 는 W7 마감 polish 슬라이스에서 일괄 처리 또는
+  (당일/열린 파일)를 제외하도록 수정(귀속: W7 polish 슬라이스). ⑥**MINOR 4(W7-1b 검수 `0b88666`)**: (a)coord_source
+  contract-lie — rescue 적재 후 scan re-enqueue 시 좌표는 scan-fresh 인데 라벨은 intraday_rescue 잔존(측정 코호트 오염
+  소지·발주 무영향) — 해소 = 병합 시 incoming coord_source 채택 재설계 or 측정 소비 전 계약 정리(귀속: W7 polish·측정
+  소비 배선 전 필수) (b)entry2 무효화 후 plan_risk_krw/plan_qty_leg1 과대 잔존(보수 방향·EB-5 skip 실코드 확인) — 워치
+  per-setup 축과 함께 (c)quote 미구성 prod 가동 시 지표 fetch 가 main 키 rate 소비(현 env 는 quote 구성됨 — 문서화만)
+  (d)픽스처 피드-빌드 부작용 = 전체 pytest exit=0 실측으로 폐쇄. NIT 는 W7 마감 polish 슬라이스에서 일괄 처리 또는
   정당 사유와 함께 기각 기록.
 **각 스테이지 공통 3-part**: ①기존 구현 검토(file:line) ②보완 발굴(조사·크립토 정수 대조) ③설계 완성 → 구현 → 검수(opus/grok/codex) → 보완 → 커밋.
 
