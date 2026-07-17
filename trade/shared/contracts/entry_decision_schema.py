@@ -110,6 +110,11 @@ class EntryDecision:
     # P-RS-day-b: 진입 ORB 동결 → Position 운반(단타 당일 구조 축). to_dict 미포함(in-memory carrier).
     orb_low: float | None = None
     orb_high: float | None = None
+    # W5-L1b: 진입 tick board-routed 레짐(regime_state_used·bull/sideways/bear) — trade_journal_sink 가
+    # ENTRY_SNAPSHOT feature_snapshot["market_regime"] 로 스탬프하는 측정 carrier(cohort regime 축·
+    # look-ahead-safe: 결정 시점 산출값). to_dict 미포함(carrier-only·structure_lo 동형 — 저널 스키마
+    # 무확장). None = 레짐 피드 부재/비진입 결정(honest — sink 가 키 자체를 생략).
+    regime_state: str | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != SCHEMA_VERSION:

@@ -1006,8 +1006,12 @@ class ShadowBook:
         structure_stop: float | None = None,
         setup_playbook: str | None = None,
         eod_flatten: bool = False,
+        regime_state: str | None = None,
     ) -> bool:
         """would_trigger 한 후보를 반사실 진입. 진입(또는 resting-limit ARM) 성공 시 True.
+
+        ``regime_state`` (W5-L1b): 진입 tick board-routed 레짐(ev.regime_state_used) — provenance 로
+        동결돼 ENTRY_SNAPSHOT feature_snapshot["market_regime"] 가 된다(cohort regime 축). None=미기입(honest).
 
         ``intent``=PULLBACK_LIMIT → 즉시 진입이 아니라 앵커(``limit_price``)에 반사실 resting limit ARM
         (``consider_arm_limit`` 위임·order_loop 미러: 풀백 체결은 ``consider_pending``). 그 외/None=IMMEDIATE
@@ -1030,7 +1034,7 @@ class ShadowBook:
             return self.consider_arm_limit(
                 candidate, snapshot, limit_price=limit_price, now=now, atr=atr, support_floor=support_floor,
                 risk_multiplier=risk_multiplier, conviction=conviction, structure_stop=structure_stop,
-                setup_playbook=setup_playbook, eod_flatten=eod_flatten,
+                setup_playbook=setup_playbook, eod_flatten=eod_flatten, regime_state=regime_state,
             )
         sym = candidate.symbol
         if not would_trigger:
@@ -1121,6 +1125,9 @@ class ShadowBook:
         prov["daily_atr"] = atr
         if conviction is not None:
             prov["conviction"] = dict(conviction)  # P2: 등급 provenance(ENTRY_SNAPSHOT feature 스탬프)
+        if isinstance(regime_state, str) and regime_state:
+            # W5-L1b: 진입 tick 레짐 동결(look-ahead-safe) → feature_snapshot["market_regime"](cohort 축)
+            prov["regime_state_used"] = regime_state
         return self._open(prov, entry_price=entry_fill, stop=stop, qty=qty, now=now)
 
     def _resolve_stop_qty(
@@ -1228,8 +1235,12 @@ class ShadowBook:
         structure_stop: float | None = None,
         setup_playbook: str | None = None,
         eod_flatten: bool = False,
+        regime_state: str | None = None,
     ) -> bool:
         """PULLBACK_LIMIT would_trigger → 앵커(``limit_price``)에 반사실 resting limit ARM(즉시 진입 아님). True=무장.
+
+        ``regime_state`` (W5-L1b): ARM(결정) 시점 board-routed 레짐 — provenance 동결(D7 왕복 보존) →
+        체결 시 ENTRY_SNAPSHOT feature_snapshot["market_regime"](look-ahead-safe·체결 tick 아닌 결정 tick 값).
 
         order_loop 충실 미러(order_loop.py:1899-2024): PULLBACK_LIMIT 은 관측가 진입이 아니라 앵커에 buy LIMIT 을
         rest 하고, **KR 호가단위로 내림(round_to_kr_tick down)한 LIMIT 으로 사이징**(order_loop.py:2004 — 송신가=체결
@@ -1319,6 +1330,8 @@ class ShadowBook:
                  "arrival_price": (snapshot.price if snapshot.has_finite_price() else None)}
         if conviction is not None:
             _prov["conviction"] = dict(conviction)
+        if isinstance(regime_state, str) and regime_state:
+            _prov["regime_state_used"] = regime_state  # W5-L1b: ARM 시점 레짐 동결(cohort regime 축)
         # ③-b: (symbol, strategy_id) 복합키. 체결(consider_pending)·reap 은 pending_keys 순회로 해석.
         # 체결 시 _open 이 같은 (sym, strategy) 로 position 을 열어 committed 불변.
         self.pending_limits[make_position_key(sym, strat_id)] = PendingLimit(
@@ -1472,6 +1485,7 @@ class ShadowBook:
         atr: float | None = None,
         conviction: dict | None = None,
         setup_playbook: str | None = None,
+        regime_state: str | None = None,
     ) -> bool:
         """눌림(S03d/S03s) 후보에 2-leg 사다리 계획을 생성(leg1=zone_hi·leg2=zone_lo — 둘 다 resting
         PULLBACK_LIMIT·first_is_immediate=False). True=계획 생성(∧ 이 패스 즉시 풀백 체결 평가). 대상
@@ -1545,7 +1559,7 @@ class ShadowBook:
         return self._finalize_ladder_plan(
             candidate, snapshot, tranche, primary=primary, now=now, atr=atr,
             structure_lo=structure_lo, track_hi=track_hi, track_lo=track_lo,
-            conviction=conviction, placement=placement,
+            conviction=conviction, placement=placement, regime_state=regime_state,
         )
 
     def consider_breakout_retest_plan(
@@ -1558,6 +1572,7 @@ class ShadowBook:
         atr: float | None = None,
         conviction: dict | None = None,
         setup_playbook: str | None = None,
+        regime_state: str | None = None,
     ) -> bool:
         """M-5: breakout-family 후보가 X-2 chase-강등으로 QUEUE 됐을 때 2-leg 리테스트 하방 사다리 생성.
         leg1=breakout_trigger(돌파선 리테스트가)·leg2=support_zone_hi(지지 존 상단)·plan_stop=support_zone_lo
@@ -1630,7 +1645,7 @@ class ShadowBook:
         return self._finalize_ladder_plan(
             candidate, snapshot, tranche, primary=primary, now=now, atr=atr,
             structure_lo=structure_lo, track_hi=track_hi, track_lo=track_lo,
-            conviction=conviction, placement=placement,
+            conviction=conviction, placement=placement, regime_state=regime_state,
         )
 
     def _finalize_ladder_plan(
@@ -1647,6 +1662,7 @@ class ShadowBook:
         track_lo: float,
         conviction: dict | None,
         placement: LadderPlacement | None = None,
+        regime_state: str | None = None,
     ) -> bool:
         """사다리 계획 공통 마감(눌림·리테스트 공유): stop-width·min-RR·entry-risk 게이트 → provenance →
         ShadowPlan 등록 → 즉시 1틱 평가. 두 사다리는 legs/plan_stop/추적좌표만 다르고 게이트·등록은 동일
@@ -1698,6 +1714,9 @@ class ShadowBook:
         prov["arrival_price"] = (snapshot.price if snapshot.has_finite_price() else None)
         if conviction is not None:
             prov["conviction"] = dict(conviction)
+        if isinstance(regime_state, str) and regime_state:
+            # W5-L1b: 계획(결정) 시점 레짐 동결(plan prov D7 왕복 보존 — leg1 체결 tick 아닌 결정 tick 값)
+            prov["regime_state_used"] = regime_state
         # S0D 동적 배치 provenance(measurement-only·판정 무기여): cohort 가 '동적 배치 vs 구거동' 을 사후
         # 분리 측정. ladder_placement_applied = placement 실적용 여부(None=구좌표 폴백). leg{1,2}_source =
         # 각 leg 가 구조/ATR 폴백/되돌림 밴드 중 무엇으로 확정됐나. ladder_invalidation_price = 대기 취소가
@@ -3511,6 +3530,11 @@ class ShadowBook:
             # F1③: LIMIT 체결 여부(True=resting anchor 체결·slip 0 가정 명시 → adverse selection 측정 축). MARKET=False.
             "limit_fill": bool(prov.get("limit_fill")),
         }
+        # W5-L1b: 진입 tick board-routed 레짐(regime_state_used·결정/ARM/계획 시점 동결·look-ahead-safe)
+        # → cohort regime 축 키(_regime_of 소비). 값 있을 때만 기입(honest — 부재 = 키 생략·구 레코드 동형).
+        _regime = prov.get("regime_state_used")
+        if isinstance(_regime, str) and _regime:
+            feature_snapshot["market_regime"] = _regime
         return EntrySnapshot(
             trade_id=trade_id,
             symbol=pos.symbol,

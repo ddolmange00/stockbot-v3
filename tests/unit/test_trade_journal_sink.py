@@ -45,7 +45,7 @@ T_EXIT = datetime(2026, 5, 29, 6, 0, tzinfo=UTC)  # 1h after entry → holding_s
 
 def _decision(
     *, qty: int = 10, entry: float = 70000.0, stop: float = 69000.0,
-    strategy_id: str | None = None,
+    strategy_id: str | None = None, regime_state: str | None = None,
 ) -> EntryDecision:
     return EntryDecision(
         schema_version=SCHEMA_VERSION, run_id="run1",
@@ -54,7 +54,7 @@ def _decision(
         qty=qty, entry_price=entry, stop_loss=stop, limit_price=None,
         per_share_risk=entry - stop, risk_amount_krw=(entry - stop) * qty,
         risk_score=12.0, rr_checked=False, hard_block=None, rvol_band="HIGH",
-        strategy_id=strategy_id,
+        strategy_id=strategy_id, regime_state=regime_state,
     )
 
 
@@ -475,3 +475,31 @@ def test_entry_snapshot_strategy_id_none_when_decision_lacks_it(tmp_path):
     payload = snaps[0].payload
     assert payload["strategy_id"] is None
     assert "strategy_id" not in payload["feature_snapshot"]  # 기존: None 이면 미기입
+
+
+def test_entry_snapshot_stamps_market_regime_from_decision(tmp_path):
+    """W5-L1b: EntryDecision.regime_state carrier → live ENTRY_SNAPSHOT
+    feature_snapshot["market_regime"](cohort regime 축 — shadow prov 스탬프와 동형 키)."""
+    sink = TradeJournalSink(tmp_path)
+    dec = _decision(regime_state="bull")
+    entry_rec = _order(ENTRY_OID, Side.BUY, OrderState.FILLED, cum=10, avg=70000.0)
+    rt = _fake_rt([entry_rec], {ENTRY_OID: SimpleNamespace(decision=dec)})
+    fill_rows = (FillBuildRow(symbol=SYM, osm_order_id=ENTRY_OID, built=True, qty=10, fill_price=70000.0),)
+    sink.observe_sync(rt, {SYM: _position()}, fill_rows, (), {}, T_ENTRY)
+
+    snaps = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.ENTRY_SNAPSHOT]
+    assert snaps[0].payload["feature_snapshot"]["market_regime"] == "bull"
+
+
+def test_entry_snapshot_market_regime_omitted_when_decision_lacks_it(tmp_path):
+    """W5-L1b honest 하위호환: regime_state 부재(None·레짐 피드 없음) → 키 미기입(구 레코드 동형 —
+    cohort _regime_of 는 honest-skip)."""
+    sink = TradeJournalSink(tmp_path)
+    dec = _decision()  # regime_state=None
+    entry_rec = _order(ENTRY_OID, Side.BUY, OrderState.FILLED, cum=10, avg=70000.0)
+    rt = _fake_rt([entry_rec], {ENTRY_OID: SimpleNamespace(decision=dec)})
+    fill_rows = (FillBuildRow(symbol=SYM, osm_order_id=ENTRY_OID, built=True, qty=10, fill_price=70000.0),)
+    sink.observe_sync(rt, {SYM: _position()}, fill_rows, (), {}, T_ENTRY)
+
+    snaps = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.ENTRY_SNAPSHOT]
+    assert "market_regime" not in snaps[0].payload["feature_snapshot"]

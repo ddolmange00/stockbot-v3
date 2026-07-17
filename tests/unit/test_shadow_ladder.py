@@ -106,6 +106,21 @@ def test_row1_zone_valid_pullback_creates_two_leg_plan(tmp_path):
     assert plan.plan_stop == pytest.approx(72000.0 - 0.4 * 2000.0)
 
 
+def test_ladder_leg1_entry_snapshot_stamps_market_regime(tmp_path):
+    """W5-L1b: 사다리 계획 시점 regime_state 동결(prov) → leg1 체결 ENTRY_SNAPSHOT 의
+    feature_snapshot["market_regime"](cohort regime 축 — 체결 tick 아닌 계획/결정 tick 값)."""
+    book = _book(tmp_path)
+    created = book.consider_plan_entry(
+        _cand(), _snap(price=76000.0), now=_NOW, atr=2000.0, regime_state="sideways"
+    )
+    assert created is True
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert fs["market_regime"] == "sideways"
+
+
 def test_row1_plan_deactivates_single_pending_path(tmp_path):
     """plan 있는 심볼은 consider_entry/consider_arm_limit 가 거부(종목당 1 경로)."""
     book = _book(tmp_path)

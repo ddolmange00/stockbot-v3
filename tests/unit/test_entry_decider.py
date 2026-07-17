@@ -157,6 +157,20 @@ def test_atr_target_stamped_on_enter_decision():
     assert d.target_at_entry == 80_000.0
 
 
+def test_regime_state_stamped_on_enter_decision():
+    # W5-L1b: 진입 결정에 결정 시점 board-routed 레짐 carrier 스탬프(→ sink market_regime).
+    d = _decide(EntryDecider(), regime_state="bull")
+    assert d.action == EntryAction.ENTER_NOW
+    assert d.regime_state == "bull"
+
+
+def test_regime_state_none_on_non_entering_decision():
+    # 비진입(WATCH) 결정은 conviction/strategy_id 동형으로 regime 미스탬프(None) — sink 미소비 경로.
+    d = _decide(EntryDecider(), trigger=TriggerIntent.WATCH, regime_state="bull")
+    assert d.action == EntryAction.WATCH_TRIGGER
+    assert d.regime_state is None
+
+
 def test_atr_target_stamped_on_limit_pullback_decision():
     d = _decide(EntryDecider(), trigger=TriggerIntent.PULLBACK_LIMIT, limit_price=69_500.0,
                 atr_at_entry=1_200.0, target_at_entry=90_000.0)

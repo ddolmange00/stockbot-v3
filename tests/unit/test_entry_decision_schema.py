@@ -166,3 +166,17 @@ def test_atr_target_are_position_carriers_not_journaled():
     assert "atr_at_entry" not in out
     assert "target_at_entry" not in out
     assert "structure_lo" not in out
+
+
+# --------------------------------------------------------------------------- #
+# W5-L1b: regime_state measurement carrier (→ sink feature_snapshot["market_regime"])
+# --------------------------------------------------------------------------- #
+
+def test_regime_state_default_none_and_carried():
+    assert _decision().regime_state is None  # 부재 = None(honest·구 caller 하위호환)
+    assert _decision(regime_state="bull").regime_state == "bull"
+
+
+def test_regime_state_is_carrier_not_journaled():
+    # structure_lo/atr_at_entry 동형: carrier-only — entry_decision_log 저널 스키마 무확장.
+    assert "regime_state" not in _decision(regime_state="bull").to_dict()

@@ -1363,6 +1363,7 @@ def _shadow_enter_or_plan(
 
     if str(_route_pb) in _LADDER_PLAYBOOKS and shadow_book.consider_plan_entry(
         candidate, snap, now=now, atr=ev.atr, conviction=conviction, setup_playbook=setup_playbook,
+        regime_state=ev.regime_state_used,  # W5-L1b: 결정 tick 레짐 동결(cohort regime 축)
     ):
         _commit_fire_after_fill()
         return  # 사다리 생성 → 이 setup 의 단일 경로 비활성
@@ -1372,6 +1373,7 @@ def _shadow_enter_or_plan(
             candidate, snap, now=now, atr=ev.atr,
             breakout_trigger=ev.breakout_trigger, conviction=conviction,
             setup_playbook=setup_playbook,
+            regime_state=ev.regime_state_used,  # W5-L1b: 결정 tick 레짐 동결(cohort regime 축)
         )
         if planned:
             _commit_fire_after_fill()
@@ -1386,6 +1388,7 @@ def _shadow_enter_or_plan(
         conviction=conviction,
         setup_playbook=setup_playbook,  # ③-b: 복합키 축(None=primary·byte-identical)
         eod_flatten=_route_eod_flatten,  # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
+        regime_state=ev.regime_state_used,  # W5-L1b: 결정 tick 레짐 동결(cohort regime 축)
     )
     if entered:
         _commit_fire_after_fill()

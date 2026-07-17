@@ -328,6 +328,11 @@ class TradeJournalSink:
             _strat = getattr(dec, "strategy_id", None)
             if _strat is not None:
                 feature_snapshot["strategy_id"] = _strat
+            # W5-L1b: 결정 시점 board-routed 레짐(EntryDecision.regime_state carrier) → cohort regime
+            # 축 키(shadow prov 동형). 값 있을 때만 기입(honest — 부재 = 키 생략 = _regime_of None).
+            _regime = getattr(dec, "regime_state", None)
+            if isinstance(_regime, str) and _regime:
+                feature_snapshot["market_regime"] = _regime
             return EntrySnapshot(
                 trade_id=trade_id,
                 symbol=pos.symbol,

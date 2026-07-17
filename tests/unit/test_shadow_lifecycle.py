@@ -199,6 +199,52 @@ def test_entry_snapshot_stamps_strategy_id_first_class(tmp_path):
     assert p["feature_snapshot"]["strategy_id"] == "S01_orb"  # 기존 병존
 
 
+def test_entry_snapshot_stamps_market_regime(tmp_path):
+    """W5-L1b: consider_entry(regime_state=...) → feature_snapshot["market_regime"] 동결(cohort regime 축)."""
+    book = _book(tmp_path)
+    book.consider_entry(
+        _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW, regime_state="bull"
+    )
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert fs["market_regime"] == "bull"
+
+
+def test_entry_snapshot_market_regime_absent_key_omitted(tmp_path):
+    """W5-L1b honest: regime_state 미주입(레짐 피드 부재) → 키 자체 생략(None 날조 금지·구 레코드 동형)."""
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert "market_regime" not in fs
+
+
+def test_regime_round_trips_into_cohort_regime_side_axis(tmp_path):
+    """W5-L1b 통합: 신규 journal 레코드(진입 regime 동결 → 청산)로 cohort regime_side 축이 실제로 채워진다
+    (emit → trade_events.jsonl → build_closed_trades → build_cohort_report 리포트 라운드트립)."""
+    from trade.learn.exit_attribution import build_closed_trades
+    from trade.learn.exit_attribution.cohort_report import build_cohort_report
+    from trade.shared.contracts.trade_journal import TradeEvent
+
+    book = _book(tmp_path)
+    book.consider_entry(
+        _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW, regime_state="bull"
+    )
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop hit → full exit
+    raw = [TradeEvent.from_dict(e) for e in _events(tmp_path)]
+    trades = build_closed_trades(raw)
+    assert len(trades) == 1
+    assert trades[0].entry.feature_snapshot["market_regime"] == "bull"
+    rep = build_cohort_report(
+        raw, mode="shadow", asof_session="2026-06-27", created_at=_TS, shrinkage_k=0.0,
+    )
+    by = {c["setup_archetype"]: c for c in rep["regime_side_cohorts"]}
+    assert list(by) == ["regime=bull|side=LONG"]
+    assert by["regime=bull|side=LONG"]["n"] == 1
+
+
 # ----------------------------------------------------------------- 진입 음성
 def test_no_entry_when_not_would_trigger(tmp_path):
     book = _book(tmp_path)
@@ -842,6 +888,21 @@ def test_pullback_fills_at_anchor_on_pullback(tmp_path):
     assert pos.entry_price == 72000.0          # 앵커 체결
     fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
     assert len(fills) == 1 and fills[0]["payload"]["price_krw"] == 72000.0
+
+
+def test_pullback_arm_freezes_market_regime_into_fill_snapshot(tmp_path):
+    """W5-L1b: PULLBACK_LIMIT ARM 시점 regime_state 가 prov 로 동결(D7 왕복 대상)돼 나중 체결 tick 의
+    ENTRY_SNAPSHOT feature_snapshot["market_regime"] 가 된다(결정 tick 값·look-ahead-safe)."""
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, regime_state="bear",
+    )
+    book.consider_pending("005930", _snap(price=72000.0), now=_NOW)  # 앵커 풀백 체결
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert fs["market_regime"] == "bear"
 
 
 def test_pullback_fills_at_anchor_not_lower_observed_tick(tmp_path):

@@ -2995,6 +2995,7 @@ def _submit_ladder_leg1(
     open_setup_keys: frozenset[str] = frozenset(),
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
     fire_playbook: str | None = None,
+    regime_state: str | None = None,
 ) -> EntrySubmissionRow:
     """사다리 leg1 = 기존 resting LIMIT 진입 경로 재사용(단일 심볼 단일 working 주문). RiskEngine 게이트
     (kill/daily/DD/gross/heat/stop_width/min_rr — shadow ``_finalize_ladder_plan`` 게이트 동형)를 leg1 제안
@@ -3085,6 +3086,9 @@ def _submit_ladder_leg1(
         target_at_entry=_finite_pos_or_none(candidate.scenario_target),
         orb_low=_finite_pos_or_none(candidate.key_levels.orb_low),
         orb_high=_finite_pos_or_none(candidate.key_levels.orb_high),
+        # W5-L1b: 결정 시점 board-routed 레짐 carrier(단일 진입 decide 경로와 동형 — leg1 도 저널
+        # ENTRY_SNAPSHOT 의 유일 dec 원천이라 여기 스탬프해야 사다리 trade 의 regime 축이 채워진다).
+        regime_state=regime_state,
     )
     sub = _submit_entry_buy(runtime, rt, leg1_decision, ledger, alert=alert)
     # open_buys·ladder_triggers 는 (symbol, strategy_id) 복합키. leg1 intent 는 leg1_decision.strategy_id
@@ -3423,6 +3427,7 @@ def _evaluate_and_submit_entry(
                     open_setup_keys=open_setup_keys,  # 공존 B: (symbol, strategy) dedup 축
                     fire_gate=fire_gate,
                     fire_playbook=_primary_route,
+                    regime_state=_regime_used,  # W5-L1b: leg1 dec regime carrier(단일 경로 동형)
                 )
                 return eval_row, sub
             if breakout_retest_queue:
@@ -3683,6 +3688,9 @@ def _evaluate_and_submit_entry(
         target_at_entry=_finite_pos_or_none(candidate.scenario_target),
         orb_low=_finite_pos_or_none(candidate.key_levels.orb_low),
         orb_high=_finite_pos_or_none(candidate.key_levels.orb_high),
+        # W5-L1b: 결정 시점 board-routed 레짐(위 eval_row regime_state_used 와 동일 값·단일 산출) —
+        # 저널 sink 가 feature_snapshot["market_regime"] 로 스탬프(cohort regime 축·shadow prov 동형).
+        regime_state=_regime_used,
     )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
