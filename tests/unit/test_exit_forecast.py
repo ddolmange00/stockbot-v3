@@ -227,3 +227,78 @@ def test_params_reject_bool_min_axes():
 def test_params_reject_zero_rsi_scale():
     with pytest.raises(ValueError, match="rsi_scale"):
         ExitForecastParams(rsi_scale=0.0)
+
+
+# ── A2 DART 호재 catalyst → conviction(ADD 쪽) 가산 bias ──────────────────────────────
+def test_catalyst_none_is_byte_inert():
+    # positive_catalyst_severity 미배선(None) → catalyst_bias 0·eff/lean 무영향(전 회귀 계약).
+    base = _ctx(70_500.0, vwap=70_200.0, day_high=70_800.0, day_low=70_000.0, rsi=55.0, rvol=1.0)
+    fc_none = compute_exit_forecast(_pos(), base)
+    fc_zero = compute_exit_forecast(_pos(), dataclasses.replace(base, positive_catalyst_severity=0.0))
+    assert fc_none.catalyst_bias == 0.0
+    assert fc_zero.catalyst_bias == 0.0  # ≤0 severity = 무기여
+    assert fc_none.score == fc_zero.score
+
+
+def test_catalyst_raises_eff_toward_add_only():
+    # 호재 severity>0 → catalyst_bias>0 → eff 상승(같은 축 상태에서 catalyst 있는 쪽이 더 ADD 방향).
+    base = _ctx(70_800.0, vwap=70_200.0, day_high=71_000.0, day_low=70_000.0, rsi=60.0, rvol=1.5)
+    fc_plain = compute_exit_forecast(_pos(), base)
+    fc_cat = compute_exit_forecast(_pos(), dataclasses.replace(base, positive_catalyst_severity=30.0))
+    assert fc_cat.catalyst_bias > 0.0
+    assert fc_cat.score > fc_plain.score  # 호재가 eff 를 올림(ADD 쪽으로만)
+
+
+def test_catalyst_cannot_bypass_min_axes():
+    # 축 1개(구조만)뿐인데 강한 호재 → 여전히 HOLD(호재 단독 ADD 불가·min_axes 우회 금지 red line).
+    p = ExitForecastParams()
+    ctx = _ctx(71_500.0, vwap=70_000.0, positive_catalyst_severity=30.0)  # 구조 축만
+    fc = compute_exit_forecast(_pos(), ctx, p)
+    assert fc.n_axes_present == 1
+    assert fc.catalyst_bias > 0.0
+    assert fc.lean is ForecastLean.HOLD  # 2축 미만 → 호재로도 ADD 안 열림
+
+
+def test_catalyst_never_creates_exit():
+    # 전 축 강한 약세라 EXIT 인 상태에 호재를 얹어도 EXIT→HOLD 로 완화될 수는 있으나(eff↑) 절대
+    # 새 EXIT 를 만들지 않는다(≥0 클램프라 eff 를 내리지 못함). 여기선 호재가 EXIT 를 만들지 않음을 핀.
+    base = _ctx(69_100.0, vwap=69_800.0, day_high=70_000.0, day_low=69_000.0, rsi=30.0, rvol=0.3)
+    fc_plain = compute_exit_forecast(_pos(), base)
+    fc_cat = compute_exit_forecast(_pos(), dataclasses.replace(base, positive_catalyst_severity=30.0))
+    assert fc_cat.catalyst_bias > 0.0
+    assert fc_cat.score >= fc_plain.score  # catalyst 는 eff 를 올리기만(청산 방향 기여 0)
+
+
+def test_catalyst_bias_capped():
+    # 큰 severity 라도 catalyst_bias 는 cap(기본 0.4) 이하로 클램프.
+    p = ExitForecastParams()
+    ctx = _ctx(70_800.0, vwap=70_200.0, day_high=71_000.0, day_low=70_000.0, rsi=60.0, rvol=1.5,
+               positive_catalyst_severity=1_000.0)  # 정규화 상한 초과
+    fc = compute_exit_forecast(_pos(), ctx, p)
+    assert fc.catalyst_bias == pytest.approx(p.catalyst_cap)
+
+
+def test_catalyst_bias_normalized_scales_with_severity():
+    # severity 클수록 catalyst_bias 크다(정규화 단조성). 자사주+30 > 무상증자+10.
+    base = _ctx(70_800.0, vwap=70_200.0, day_high=71_000.0, day_low=70_000.0, rsi=60.0, rvol=1.5)
+    fc_small = compute_exit_forecast(_pos(), dataclasses.replace(base, positive_catalyst_severity=10.0))
+    fc_big = compute_exit_forecast(_pos(), dataclasses.replace(base, positive_catalyst_severity=30.0))
+    assert 0.0 < fc_small.catalyst_bias < fc_big.catalyst_bias
+
+
+def test_catalyst_non_finite_treated_absent():
+    base = _ctx(70_800.0, vwap=70_200.0, day_high=71_000.0, day_low=70_000.0, rsi=60.0, rvol=1.5)
+    fc = compute_exit_forecast(
+        _pos(), dataclasses.replace(base, positive_catalyst_severity=float("nan"))
+    )
+    assert fc.catalyst_bias == 0.0
+
+
+def test_params_reject_negative_w_catalyst():
+    with pytest.raises(ValueError, match="w_catalyst"):
+        ExitForecastParams(w_catalyst=-0.1)
+
+
+def test_params_reject_zero_catalyst_scale():
+    with pytest.raises(ValueError, match="catalyst_severity_scale"):
+        ExitForecastParams(catalyst_severity_scale=0.0)

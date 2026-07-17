@@ -98,6 +98,15 @@ class ExitForecastParams:
     thesis_time_weight: float = 0.8
     thesis_time_stall_bars: int = 5
     thesis_time_min_mfe_r: float = 0.5
+    # A2 DART 호재 catalyst → conviction(ADD lean) 가산 bias(≥0 only). thesis_invalidation_bias(≤0)의
+    # 양성 거울 — 당일 호재 공시(자사주+30/공급계약+20/무상증자+10·negation 가드 기적용)가 forecast 를
+    # ADD 쪽으로만 밀 수 있다. **절대 EXIT 방향 기여 불가**(≥0 클램프)·**min_axes 우회 불가**(호재 단독
+    # ADD 금지 — action_ok 에 미반영, n_axes>=2 유지). severity[0,+30]→[0,1] 정규화 x w_catalyst → cap.
+    # prior: scale 30(treasury_acquire max severity)·w 0.4(거래량 축 0.5 이하·confirmation nudge 위상)·
+    # cap 0.4. 이론 prior — shadow 보정(원칙 G). 당일 공시만(폴 윈도우 기보장).
+    catalyst_severity_scale: float = 30.0
+    w_catalyst: float = 0.4
+    catalyst_cap: float = 0.4
 
     def __post_init__(self) -> None:
         for _n, _v in (
@@ -145,6 +154,15 @@ class ExitForecastParams:
                 f"ExitForecastParams.thesis_time_min_mfe_r must be finite >= 0, "
                 f"got {self.thesis_time_min_mfe_r!r}"
             )
+        # A2 catalyst: scale 는 finite > 0(정규화 분모), w/cap 은 finite >= 0(≥0 only bias — 음수 불가).
+        if not (math.isfinite(self.catalyst_severity_scale) and self.catalyst_severity_scale > 0):
+            raise ValueError(
+                f"ExitForecastParams.catalyst_severity_scale must be finite > 0, "
+                f"got {self.catalyst_severity_scale!r}"
+            )
+        for _n, _v in (("w_catalyst", self.w_catalyst), ("catalyst_cap", self.catalyst_cap)):
+            if not (math.isfinite(_v) and _v >= 0):
+                raise ValueError(f"ExitForecastParams.{_n} must be finite >= 0, got {_v!r}")
 
 
 @dataclass(frozen=True)
@@ -160,6 +178,7 @@ class ExitForecast:
     regime_bias: float     # ④레짐 가산 bias
     n_axes_present: int    # 데이터가 있던 축 수(구조/모멘텀/거래량 중·honest confidence)
     thesis_bias: float = 0.0  # M-U6: thesis-invalidation 급감(≤0)
+    catalyst_bias: float = 0.0  # A2: DART 호재 catalyst 가산(≥0·ADD 쪽으로만)
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -266,15 +285,31 @@ def _thesis_invalidation_bias(
     return _clamp(sum(parts), -p.score_clip, 0.0)
 
 
+def _catalyst_bias(ctx: ManageContext, p: ExitForecastParams) -> float:
+    """A2: DART 호재 공시 → forecast 가산 bias(≥0 only). None/비유한/≤0 severity = 0(무기여).
+
+    당일 호재(best_positive.severity∈[0,+30]) → [0,1] 정규화 x w_catalyst → cap. **EXIT 방향 절대
+    기여 불가**(≥0 클램프 — eff 를 올리기만) · ADD 쪽으로만. **min_axes 우회 불가**(action_ok 에 미반영
+    = 호재 단독으로 ADD 를 열지 못함, n_axes>=2 필수 유지 — thesis EXIT 채널과 대칭 반대). thesis_bias
+    (≤0)의 양성 거울."""
+    sev = ctx.positive_catalyst_severity
+    if sev is None or not math.isfinite(sev) or sev <= 0.0:
+        return 0.0
+    norm = _clamp(sev / p.catalyst_severity_scale, 0.0, 1.0)
+    return _clamp(norm * p.w_catalyst, 0.0, p.catalyst_cap)
+
+
 def compute_exit_forecast(
     position: Position, ctx: ManageContext, params: ExitForecastParams | None = None,
 ) -> ExitForecast:
     """(Position 스냅샷 + 축-투입 ManageContext) → ExitForecast. 순수·결정론.
 
     raw = w_s·구조 + w_m·모멘텀 + w_v·거래량.
-    eff = clamp(raw + regime_bias + thesis_bias, ±score_clip).
+    eff = clamp(raw + regime_bias + thesis_bias + catalyst_bias, ±score_clip).
     lean = EXIT/ADD/HOLD. 축 < min_axes 이면 HOLD — **단 thesis_bias < 0 이면
-    액션 허용**(thesis 자체가 관측 근거·M-U6). 소프트 청산 경로 아님(소비자는 레버/게이트).
+    액션 허용**(thesis 자체가 관측 근거·M-U6). **catalyst_bias(≥0·A2)는 eff 만 올리고 action_ok 는
+    바꾸지 않는다** — 호재 단독으로 ADD 를 열지 못함(min_axes 우회 금지·EXIT 절대 불생성). 소프트 청산
+    경로 아님(소비자는 레버/게이트).
     """
     p = params or ExitForecastParams()
     s_val, s_have = _structure_axis(position, ctx, p)
@@ -285,9 +320,11 @@ def compute_exit_forecast(
     raw = p.w_structure * s_val + p.w_momentum * m_val + p.w_volume * v_val
     bias = _regime_bias(ctx, p)
     thesis_b = _thesis_invalidation_bias(position, ctx, p)
-    eff = _clamp(raw + bias + thesis_b, -p.score_clip, p.score_clip)
+    catalyst_b = _catalyst_bias(ctx, p)
+    eff = _clamp(raw + bias + thesis_b + catalyst_b, -p.score_clip, p.score_clip)
 
-    # thesis 증거 있으면 축 부족 HOLD 우회(단일 축 knife-edge 가 아니라 thesis 채널)
+    # thesis 증거 있으면 축 부족 HOLD 우회(단일 축 knife-edge 가 아니라 thesis 채널). catalyst_b 는
+    # 여기 미포함 — 호재만으로는 축 게이트를 열지 못한다(A2 red line: 호재 단독 ADD 불가).
     action_ok = n_present >= p.min_axes_for_action or thesis_b < 0.0
     if not action_ok:
         lean = ForecastLean.HOLD
@@ -302,4 +339,5 @@ def compute_exit_forecast(
         lean=lean, score=eff, raw_score=raw,
         structure=s_val, momentum=m_val, volume=v_val,
         regime_bias=bias, n_axes_present=n_present, thesis_bias=thesis_b,
+        catalyst_bias=catalyst_b,
     )
