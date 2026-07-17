@@ -143,6 +143,11 @@ _IN_POSITION: frozenset[ScenarioState] = frozenset(
 # 산출 = "scan". enqueue 경로 provenance(어느 코드가 적재했나)가 아니라 후보 origin(대시보드 2-lane 축).
 _ORIGIN_DOMAIN: frozenset[str] = frozenset({"scan", "watchlist"})
 
+# W7-1b: 좌표 산출 provenance(어느 시점 좌표인가) 도메인. "scan" = 스캔 시점 산출 · "intraday_rescue" =
+# 장중 분봉 구조로 재산출(scenario_rescue). origin(심볼 출처)과 직교 — 측정 코호트가 재산출분을 분리
+# 식별하는 축. 구 레코드 부재 → "scan"(하위호환).
+_COORD_SOURCE_DOMAIN: frozenset[str] = frozenset({"scan", "intraday_rescue"})
+
 # 합법 전이 표(원칙 H — 분기표 SSOT). key 상태에서 갈 수 있는 상태 집합. 미열거 = 불법(예외).
 # ⚠️ 안전 근거: abort/expire 는 pre-position(TRIGGERED 포함 — fired_legs 가 비어 포지션이 아직 없음)에서만.
 # 크립토 원문은 WATCH/APPROACH 만 명시했으나 V3 는 발주-후보 상태 TRIGGERED 를 추가했다. abort-evict 가
@@ -267,6 +272,7 @@ class ScenarioRecord:
     scan_profile: str | None = None      # provenance(스캔 프로파일)
     trading_date: str | None = None      # provenance(거래일)
     origin: str = "scan"                 # W7-1a lane 축(심볼 출처): scan | watchlist (∈ _ORIGIN_DOMAIN)
+    coord_source: str = "scan"           # W7-1b 좌표 provenance: scan | intraday_rescue (∈ _COORD_SOURCE_DOMAIN)
     invalidation: tuple[str, ...] = ()   # 무효화 조건 라벨(러너가 시장맥락으로 평가)
     # ── 수명 상태(enqueue/전이가 채움) ─────────────────────────────────────────
     state: ScenarioState = ScenarioState.WATCH
@@ -348,6 +354,10 @@ class ScenarioRecord:
             raise ScenarioRecordError(
                 f"origin must be one of {sorted(_ORIGIN_DOMAIN)}, got {self.origin!r}"
             )
+        if self.coord_source not in _COORD_SOURCE_DOMAIN:
+            raise ScenarioRecordError(
+                f"coord_source must be one of {sorted(_COORD_SOURCE_DOMAIN)}, got {self.coord_source!r}"
+            )
         for leg in self.fired_legs:
             if leg not in _VALID_LEGS:
                 raise ScenarioRecordError(f"fired_legs must be a subset of {_VALID_LEGS}, got {leg!r}")
@@ -414,6 +424,7 @@ class ScenarioRecord:
             "scan_profile": self.scan_profile,
             "trading_date": self.trading_date,
             "origin": self.origin,
+            "coord_source": self.coord_source,
             "invalidation": list(self.invalidation),
             "state": self.state.value,
             "scenario_id": self.scenario_id,
@@ -451,6 +462,8 @@ class ScenarioRecord:
                 trading_date=_opt_str(d.get("trading_date")),
                 # W7-1a 하위호환: origin 없는 구 레코드(pre-W7 scenario_queue.json)는 "scan" 기본.
                 origin=str(d.get("origin", "scan")),
+                # W7-1b 하위호환: coord_source 없는 구 레코드 → "scan"(스캔 시점 좌표).
+                coord_source=str(d.get("coord_source", "scan")),
                 invalidation=tuple(str(x) for x in d.get("invalidation", ())),
                 state=ScenarioState(str(d.get("state", ScenarioState.WATCH.value))),
                 scenario_id=str(d.get("scenario_id", "")),
@@ -749,6 +762,14 @@ class ScenarioQueueStore:
                         return r
                     # pre-position 활성 중복 → 좌표 최신화(idempotent), 식별/상태/체결/수명 보존.
                     # W7-1a: origin(lane 축)도 기존 레코드 값 보존(scenario_id/created_at/state 동일 취급).
+                    # W7-1b: coord_source 는 "scan→intraday_rescue" 승격만 채택(재산출 좌표가 들어오면
+                    # provenance 를 재산출본으로 갱신), 그 외(이미 rescue·둘 다 scan)는 기존 보존.
+                    coord_source = (
+                        record.coord_source
+                        if (r.coord_source == "scan"
+                            and record.coord_source == "intraday_rescue")
+                        else r.coord_source
+                    )
                     updated = replace(
                         record,
                         scenario_id=r.scenario_id,
@@ -759,6 +780,7 @@ class ScenarioQueueStore:
                         fired_legs=r.fired_legs,
                         abort_reason=r.abort_reason,
                         origin=r.origin,
+                        coord_source=coord_source,
                     )
                     records[i] = updated
                     self._write(records, cooldowns)
@@ -1276,13 +1298,51 @@ class ScenarioQueueStore:
                 )
             ):
                 return rec  # no-op
+            # 라이브 결함(2026-07-17 17:02 실로그): raise-only 스탑 상향이 사다리 좌표 위로 올라서면
+            # __post_init__ 불변식(stop < entry2 < entry1 · stop < best <= entryN)과 충돌해
+            # ScenarioRecordError 로 터졌다 — 기하 정합 처리(사다리 축소·정직):
+            # ① new_stop >= entry2: 2차 leg 무효화(entry2/entry2_best/plan_qty_leg2 = None) — 구조
+            #    floor 가 2차 대기가격 위로 올라섰다 = 눌림 2차는 스탑 아래 체결이라 더 이상 유효하지
+            #    않음. stop 상향은 유지. plan_qty_leg1/plan_risk_krw 는 intake 시점 worst-case
+            #    provenance 로 보존(재사이징은 집행층 소관 — EB-5 rescale 이 leg2_band None 으로 skip).
+            # ② new_stop >= entryN_best(단 entryN 은 유효): band 의 유리(하단) 변만 무효 → best=None
+            #    으로 점 구간 강등(leg{1,2}_band 가 worst 점 밴드로 폴백 — 동일 클래스 잠재 충돌 폐쇄).
+            new_entry2 = rec.entry2
+            new_entry2_best = rec.entry2_best
+            new_qty2 = rec.plan_qty_leg2
+            entry2_invalidated = False
+            if rec.entry2 is not None and new_stop >= rec.entry2:
+                new_entry2 = None
+                new_entry2_best = None
+                new_qty2 = None
+                entry2_invalidated = True
+            elif rec.entry2_best is not None and new_stop >= rec.entry2_best:
+                new_entry2_best = None  # 점 구간 강등(worst=entry2 유지)
+            new_entry1_best = rec.entry1_best
+            if rec.entry1_best is not None and new_stop >= rec.entry1_best:
+                new_entry1_best = None  # 점 구간 강등(worst=entry1 유지)
             updated = replace(
                 rec,
                 stop=new_stop,
                 target=new_tgt,
+                entry2=new_entry2,
+                entry2_best=new_entry2_best,
+                plan_qty_leg2=new_qty2,
+                entry1_best=new_entry1_best,
                 last_transition_at=now.isoformat(),
                 abort_reason=None,
             )
+            if entry2_invalidated:
+                log.info(
+                    "scenario_preentry_leg2_invalidated",
+                    extra={
+                        "scenario_id": scenario_id,
+                        "symbol": rec.symbol,
+                        "reason": "entry2_invalidated_by_stop_raise",
+                        "new_stop": new_stop,
+                        "prev_entry2": rec.entry2,
+                    },
+                )
             # candidate_view 좌표는 opaque 스냅샷 — 시나리오 좌표만 갱신(뷰 불변·S5 축소 예정).
             data.records[idx] = updated
             self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
@@ -1400,18 +1460,30 @@ class ScenarioQueueStore:
                 )
             except Exception:
                 continue
-            if d.action is PreEntryAction.ABORT:
-                tr = self.abort_preentry(rec.scenario_id, now=now, reason=d.reason)
-                if tr is not None:
-                    transitions.append(tr)
-            elif d.action is PreEntryAction.REWRITE:
-                self.rewrite_preentry(
-                    rec.scenario_id,
-                    stop=d.stop,
-                    target=d.target,
-                    now=now,
-                    reason=d.reason,
+            # per-record 격리(2026-07-17 실로그): 한 레코드의 rewrite/abort 예외(불변식 충돌 등)가
+            # 패스 전체를 abort 해 나머지 심볼 rewrite 를 유실하던 결함 — warning+continue 로 격리
+            # (_read 의 per-record corrupt evict 와 동일 계급·fail-soft 계약 유지).
+            try:
+                if d.action is PreEntryAction.ABORT:
+                    tr = self.abort_preentry(rec.scenario_id, now=now, reason=d.reason)
+                    if tr is not None:
+                        transitions.append(tr)
+                elif d.action is PreEntryAction.REWRITE:
+                    self.rewrite_preentry(
+                        rec.scenario_id,
+                        stop=d.stop,
+                        target=d.target,
+                        now=now,
+                        reason=d.reason,
+                    )
+            except Exception:
+                log.warning(
+                    "scenario_preentry_record_failed",
+                    extra={"scenario_id": rec.scenario_id, "symbol": rec.symbol,
+                           "action": d.action.value},
+                    exc_info=True,
                 )
+                continue
         return transitions
 
     # ── crash 재로드 파티션 ─────────────────────────────────────────────────────

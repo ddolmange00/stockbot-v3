@@ -19,7 +19,7 @@ archetype 매핑은 watcher 와 **단일 SSOT**(``derive_watcher_spec`` — stra
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -31,7 +31,12 @@ from trade.entry.scenario_queue import (
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioRecordError,
+    _cooldown_key,
     _data_quality_status,
+)
+from trade.entry.scenario_rescue import (
+    RESCUE_FIXABLE_GAP_REASONS,
+    rescue_scenarioless_candidate,
 )
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import (
@@ -478,11 +483,147 @@ def reintake_latest_candidate_file(
     return summary
 
 
+# ── W7-1b: 장중 stop 재산출 rescue 패스 (scenario-less 후보를 fresh 분봉 구조로 재산출 → 멱등 enqueue) ──
+# re-intake(W7-1a)는 좌표가 이미 있는 후보의 파일 좌표 재시도만 커버한다 — 스캔 시점에 좌표를 못 산출한
+# scenario-less 후보(no_stop_level 등)는 다음 스캔까지 재시도 0이다. 이 패스는 장중 분봉 구조가 형성되면
+# 그 시점에 build_trade_plan 재호출로 좌표를 재산출한다(신규 primitive 발명 0 — rescue_scenarioless_candidate
+# + candidate_to_scenario + enqueue 재사용). 쿨다운·중복·data_quality 게이트는 enqueue 가 소유.
+
+_RESCUE_TOP_N_DEFAULT = 15
+
+
+def _empty_rescue_summary(reason: str) -> dict[str, Any]:
+    """no-op(파일 부재/손상/후보 없음) rescue 요약 — 정직(honest). 관측용·주문 0."""
+    return {
+        "attempted": 0,
+        "rescued": 0,
+        "enqueued_new": 0,
+        "updated": 0,
+        "skipped_by_reason": {},
+        "candidates": 0,
+        "trading_date": None,
+        "file": None,
+        "noop_reason": reason,
+    }
+
+
+def rescue_scenarioless_candidates(
+    store: ScenarioQueueStore,
+    *,
+    swing_low_fn: Callable[[str], float | None],
+    confirmed_price_fn: Callable[[str], float | None],
+    now: datetime,
+    trading_date: str,
+    observe_dir: str | Path | None = None,
+    scan_profile: str | None = None,
+    top_n: int = _RESCUE_TOP_N_DEFAULT,
+) -> dict[str, Any]:
+    """당일 최신 candidate 파일의 scenario-less 후보(fixable gap)를 장중 구조로 재산출→멱등 enqueue.
+
+    파일 부재/읽기 실패/스키마 위반 = no-op(fail-soft·주문 0). feed fetch 예산: **큐 비활성 ∧ 비쿨다운 ∧
+    fixable** 후보 상위 ``top_n`` 만 feed 조회(``swing_low_fn``/``confirmed_price_fn`` = KisIndicatorFeed
+    TTL 캐시 공유). rescue 성공분만 :func:`candidate_to_scenario`(coord_source=intraday_rescue 스탬프) →
+    ``store.enqueue``(쿨다운·활성중복·data_quality 게이트는 enqueue 소유 — 여기서 재구현 안 함).
+
+    반환(관측 요약): ``attempted``(feed 조회한 eligible 수)·``rescued``(좌표 재산출 성공)·``enqueued_new``
+    (신규 적재)·``updated``(활성 중복 멱등 갱신)·``skipped_by_reason``(rescue_failed|intake_denied|cooldown|
+    data_quality)·``candidates``·``trading_date``·``file``.
+    """
+    path = _latest_candidate_file(observe_dir, trading_date=trading_date)
+    if path is None:
+        return _empty_rescue_summary("no_candidate_file")
+    try:
+        raw = read_json_or_none(path)
+    except (OSError, ValueError):  # 손상 JSON(JSONDecodeError=ValueError) → no-op
+        return _empty_rescue_summary("unreadable_file")
+    if not isinstance(raw, dict):  # 부재(None) 또는 비-object 루트
+        return _empty_rescue_summary("empty_or_bad_root")
+    try:
+        cf = parse_candidate_file(raw)
+    except CandidateSchemaError:
+        return _empty_rescue_summary("schema_violation")
+
+    # 큐 비활성 ∧ 비쿨다운 fixable 후보만 선별(feed fetch 예산 절약 — enqueue 가 최종 게이트지만 이미
+    # 적재/쿨다운된 심볼에 KIS 분봉 fetch 를 낭비하지 않는다). 파일 순서(rank) 상위부터 top_n cap.
+    active_keys = set(store.state_map().keys())
+    cooldowns = store.cooldowns(now=now)
+    eligible: list[tuple[CandidateItem, str]] = []
+    cap = max(0, top_n)
+    for it in cf.candidates:
+        if len(eligible) >= cap:
+            break
+        if it.scenario_gap_reason not in RESCUE_FIXABLE_GAP_REASONS:
+            continue
+        primary = select_primary_playbook(it.allowed_playbooks, style=it.style)
+        if primary is None:
+            continue
+        if (it.symbol, primary) in active_keys:
+            continue
+        if _cooldown_key(it.symbol, primary) in cooldowns:
+            continue
+        eligible.append((it, primary))
+
+    # 파일 루트 expires_at 을 per-item stamp(candidate_view 가 트레이더 tick 의 per-tick 만료 좌표를 실어
+    # 나른다 — reintake_from_candidate_file 과 동형·게이트 충실도 100%).
+    data_reject = _data_quality_status(cf.data_quality) in _DATA_REJECT_STATUSES
+    profile = scan_profile if scan_profile is not None else cf.scan_profile
+    pre_keys = set(active_keys)
+    rescued = 0
+    enqueued_new = 0
+    updated = 0
+    skipped: dict[str, int] = {}
+    for it, primary in eligible:
+        try:
+            swing = swing_low_fn(it.symbol)
+        except Exception:  # feed 실패 = 전진 없음(가비지 재산출 금지·fail-soft)
+            swing = None
+        try:
+            price = confirmed_price_fn(it.symbol)
+        except Exception:
+            price = None
+        fixed = rescue_scenarioless_candidate(
+            it, intraday_swing_low=swing, last_confirmed_price=price,
+        )
+        if fixed is None:
+            skipped["rescue_failed"] = skipped.get("rescue_failed", 0) + 1
+            continue
+        stamped = replace(fixed, expires_at=cf.expires_at)
+        rec = candidate_to_scenario(
+            stamped, scan_profile=profile, trading_date=cf.trading_date,
+        )
+        if rec is None:  # 재산출됐으나 intake deny(rr_below_floor 등) — 정직 귀속
+            skipped["intake_denied"] = skipped.get("intake_denied", 0) + 1
+            continue
+        rec = replace(rec, coord_source="intraday_rescue")  # 재산출 provenance(단일 스탬프 지점)
+        rescued += 1
+        res = store.enqueue(rec, data_quality=cf.data_quality, now=now)
+        key = (it.symbol, primary)
+        if res is None:
+            reason = "data_quality" if data_reject else "cooldown"
+            skipped[reason] = skipped.get(reason, 0) + 1
+        elif key in pre_keys:
+            updated += 1
+        else:
+            enqueued_new += 1
+            pre_keys.add(key)
+    return {
+        "attempted": len(eligible),
+        "rescued": rescued,
+        "enqueued_new": enqueued_new,
+        "updated": updated,
+        "skipped_by_reason": skipped,
+        "candidates": len(cf.candidates),
+        "trading_date": cf.trading_date,
+        "file": path.name,
+    }
+
+
 __all__ = [
     "SCENARIO_INTAKE_SUMMARY_SCHEMA",
     "SKIP_RISK_BUDGET_INFEASIBLE",
     "candidate_to_scenario",
     "reintake_from_candidate_file",
     "reintake_latest_candidate_file",
+    "rescue_scenarioless_candidates",
     "scenarios_from_candidates",
 ]

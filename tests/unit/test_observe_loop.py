@@ -42,6 +42,7 @@ from trade.shared.kis.order_records import BalanceParseError
 from trade.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-05-29T06:00:00+00:00"
 ACCT = "12345678"
 BINGGRAE = "005180"
@@ -148,6 +149,42 @@ def test_observe_enable_kospi_regime_creates_feed(tmp_path):
     with http:
         obs = build_observe_runtime(rt, enable_kospi_regime=True)
     assert obs.kospi_regime_feed is not None
+
+
+# ------------------- live indicator feed 빌드 게이트 (env-agnostic) -------------------
+
+
+def test_observe_live_indicators_built_in_prod(tmp_path):
+    """2026-07-17 owner prod 조회전용 전환(KIS_ENV=prod·ENABLE_TRADING=false): 지표 피드는 quote
+    클라이언트(rate 격리) 트래픽이라 main env 와 무관 — 구 `env == "paper"` 게이트(f986348 잔재)가
+    prod 에서 피드를 NullIndicatorFeed 로 떨어뜨려 rvol·intraday_swing_low·W7-1b rescue 를 무력화하던
+    결함의 회귀 핀."""
+    from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
+
+    rt, http = _runtime(tmp_path, _router(), KIS_ENV="prod", KIS_BASE_URL=PROD_URL)
+    with http:
+        obs = build_observe_runtime(rt, enable_live_indicators=True)
+    assert isinstance(obs.indicators, KisIndicatorFeed)
+
+
+def test_observe_live_indicators_built_in_paper(tmp_path):
+    """paper(shadow) 도 종전대로 라이브 피드 빌드(env-agnostic — paper 회귀 없음)."""
+    from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
+
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt, enable_live_indicators=True)
+    assert isinstance(obs.indicators, KisIndicatorFeed)
+
+
+def test_observe_indicators_null_without_optin(tmp_path):
+    """enable_live_indicators=False(기본) = NullIndicatorFeed(pre-S4 byte-identical) — opt-in 유지."""
+    from trade.observe.feed.replay_feed import NullIndicatorFeed
+
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+    assert isinstance(obs.indicators, NullIndicatorFeed)
 
 
 # --------------------------- 안 B board별 레짐 라우팅 ---------------------------

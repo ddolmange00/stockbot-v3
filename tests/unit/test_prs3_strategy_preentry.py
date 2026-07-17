@@ -216,3 +216,123 @@ def test_rewrite_preentry_pass_integration(tmp_path: Path):
     assert len(active) == 1
     assert active[0].stop == 94.0
     assert active[0].target == 120.0
+
+
+# ── 2026-07-17 라이브 결함: raise-only 스탑 상향 vs 사다리/밴드 불변식 충돌 ─────────────────
+def _ladder_rec(symbol: str = "005930", **over) -> ScenarioRecord:
+    base = {
+        "symbol": symbol,
+        "playbook": "SWING_BREAKOUT",
+        "archetype": Archetype.BREAKOUT,
+        "entry1": 100.0,
+        "stop": 90.0,
+        "candidate_view": _candidate(symbol),
+        "entry2": 95.0,
+        "target": 110.0,
+        "entry1_best": 98.0,
+        "entry2_best": 93.0,
+        "plan_qty_leg1": 10,
+        "plan_qty_leg2": 10,
+        "plan_risk_krw": 100000.0,
+        "style": "DAY",
+    }
+    base.update(over)
+    return ScenarioRecord(**base)
+
+
+def test_rewrite_stop_raise_above_entry2_invalidates_leg2(tmp_path: Path):
+    """① 새 stop >= entry2 → 2차 leg 무효화(entry2/entry2_best/plan_qty_leg2=None)·stop 상향 유지.
+    구 코드는 __post_init__(stop < entry2 < entry1) 충돌로 ScenarioRecordError(실로그 17:02)."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(_ladder_rec(), data_quality="OK", now=now)
+    updated = store.rewrite_preentry(enq.scenario_id, stop=96.0, now=now)
+    assert updated is not None
+    assert updated.stop == 96.0            # 상향 유지
+    assert updated.entry2 is None          # 2차 leg 무효화
+    assert updated.entry2_best is None
+    assert updated.plan_qty_leg2 is None
+    assert updated.entry1 == 100.0         # entry1 불변
+    assert updated.plan_qty_leg1 == 10     # 1차 사이징 보존
+    assert updated.entry1_best == 98.0     # stop 96 < 98 → leg1 band 보존
+
+
+def test_rewrite_stop_raise_boundary_equal_entry2_invalidates(tmp_path: Path):
+    """② 경계 stop == entry2 → 불변식이 strict(stop < entry2)라 동일하게 무효화."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(_ladder_rec(), data_quality="OK", now=now)
+    updated = store.rewrite_preentry(enq.scenario_id, stop=95.0, now=now)
+    assert updated is not None
+    assert updated.stop == 95.0
+    assert updated.entry2 is None
+
+
+def test_rewrite_stop_raise_above_entry2_best_only_demotes_band(tmp_path: Path):
+    """동일 클래스: stop 이 entry2_best 위·entry2 아래 → band 유리변만 무효(점 구간)·entry2 보존."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(_ladder_rec(), data_quality="OK", now=now)
+    updated = store.rewrite_preentry(enq.scenario_id, stop=94.0, now=now)  # 93 <= 94 < 95
+    assert updated is not None
+    assert updated.stop == 94.0
+    assert updated.entry2 == 95.0          # 2차 leg 유지(94 < 95)
+    assert updated.entry2_best is None     # band 하단만 점 구간 강등
+    assert updated.plan_qty_leg2 == 10
+
+
+def test_rewrite_stop_raise_above_entry1_best_demotes_leg1_band(tmp_path: Path):
+    """동일 클래스: stop 이 entry1_best(98) 위로 → leg1 band 점 구간 강등(entry1 불변·불변식 통과)."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(_ladder_rec(), data_quality="OK", now=now)
+    updated = store.rewrite_preentry(enq.scenario_id, stop=98.5, now=now)  # 98 <= 98.5 < 100
+    assert updated is not None
+    assert updated.stop == 98.5
+    assert updated.entry1_best is None     # leg1 band 점 구간 강등
+    assert updated.entry2 is None          # 98.5 >= 95 → 2차 leg 도 무효화
+
+
+def test_rewrite_pass_per_record_isolation(tmp_path: Path):
+    """③ pass 격리: 한 레코드 rewrite raise → warning+continue, 나머지 레코드 rewrite 진행."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    bad = store.enqueue(_ladder_rec("000001"), data_quality="OK", now=now)
+    store.enqueue(_ladder_rec("000002"), data_quality="OK", now=now)
+
+    orig = store.rewrite_preentry
+
+    def _flaky(scenario_id, **kw):
+        if scenario_id == bad.scenario_id:
+            raise RuntimeError("injected record failure")
+        return orig(scenario_id, **kw)
+
+    store.rewrite_preentry = _flaky  # 인스턴스 패치(격리 seam 검증)
+    try:
+        store.rewrite_preentry_pass(  # 예외 전파 없음
+            lambda s: 102.0,
+            lambda r, m: _snap_primary(support=94.0, target=120.0),
+            now=now, enabled=True,
+        )
+    finally:
+        store.rewrite_preentry = orig
+    by_sym = {r.symbol: r for r in store.active_records()}
+    assert by_sym["000001"].stop == 90.0   # 실패 레코드 = 원본 유지(유실 아님)
+    assert by_sym["000002"].stop == 94.0   # 나머지 레코드 rewrite 진행(구 코드는 pass 전체 abort)
+
+
+def test_rewrite_pass_live_repro_stop_above_entry2(tmp_path: Path):
+    """실로그 재현(pass 경유): REWRITE stop 이 entry2 위 → 종전 ScenarioRecordError 로 pass abort,
+    수정 후 = leg2 무효화된 갱신 레코드·pass 완주."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    store.enqueue(_ladder_rec(), data_quality="OK", now=now)
+    store.rewrite_preentry_pass(
+        lambda s: 102.0,
+        lambda r, m: _snap_primary(support=96.0, target=120.0),  # stop 96 > entry2 95
+        now=now, enabled=True,
+    )
+    active = store.active_records()
+    assert len(active) == 1
+    assert active[0].stop == 96.0
+    assert active[0].entry2 is None

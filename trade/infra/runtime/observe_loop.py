@@ -68,6 +68,7 @@ from trade.entry.retest import (
 from trade.entry.retest import (
     _WICK_BODY_RATIO_DEFAULT as _RETEST_WICK_BODY_RATIO_DEFAULT,
 )
+from trade.entry.scenario_intake import rescue_scenarioless_candidates
 from trade.entry.scenario_queue import (
     LEG1,
     ScenarioQueueStore,
@@ -178,6 +179,7 @@ from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.kis.order_records import BalanceParseError, Holding
 from trade.shared.kis.rate_limiter import KisRateLimiter
 from trade.shared.paths import (
+    DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     marks_path,
     scenario_queue_path,
@@ -754,13 +756,17 @@ def build_observe_runtime(
             if (enable_kospi_regime and kosdaq_index_iscd) else None
         )
     )
-    # D0-S4: live rvol producer for the dry-run so observe's would_trigger matches the order loop
-    # (order_loop defaults to KisIndicatorFeed in paper). Injected feed (tests) wins; else opt-in
-    # builds a live feed on the quote client (rvol = live volume / day-cached KIS daily-bar baseline,
-    # 1 daily fetch / symbol / day — the snapshot's volume is passed in so no extra price call). Default
-    # = NullIndicatorFeed (no producer → rvol None → activation unmet → byte-identical to pre-S4).
+    # D0-S4: live rvol producer for the dry-run so observe's would_trigger matches the order loop.
+    # Injected feed (tests) wins; else opt-in builds a live feed on the quote client (rvol = live
+    # volume / day-cached KIS daily-bar baseline, 1 daily fetch / symbol / day — the snapshot's volume
+    # is passed in so no extra price call). Default = NullIndicatorFeed (no producer → rvol None →
+    # activation unmet → byte-identical to pre-S4).
+    # 2026-07-17 owner prod 조회전용 전환(KIS_ENV=prod·ENABLE_TRADING=false) — 지표 피드는 quote
+    # 클라이언트(rate 격리) 사용이라 main env 와 무관. 구 `env == "paper"` 게이트는 shadow=paper 세계
+    # 가정의 잔재(f986348)로, prod 전환 시 피드가 NullIndicatorFeed 로 떨어져 rvol·intraday_swing_low·
+    # W7-1b rescue 패스가 전부 무력화되던 결함 → env 체크 제거(order_loop 은 3f4c02b 에서 prod 빌드 기배선).
     if indicators is None:
-        if enable_live_indicators and runtime.config.env == "paper":
+        if enable_live_indicators:
             # Lazy import keeps the live feed out of the module's default import graph (order_loop seam).
             from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
             indicators = KisIndicatorFeed(quote_client or client)
@@ -972,6 +978,39 @@ def observe_once(
             retest_hold_n=retest_hold_n,
             retest_wick_body_ratio=retest_wick_body_ratio,
         )
+
+        # W7-1b: 장중 stop 재산출 rescue 패스(cadence-gated). scenario-less 후보(no_stop_level 등)를
+        # fresh 진입 TF 구조(get_intraday_swing_low)+확정가(get_intraday_confirmed_bars 최신 close)로
+        # 재산출→멱등 enqueue. feed(obs.indicators) 부재/미지원 = 패스 전체 no-op(불필요 파일 read 회피).
+        _rescue_ind = obs.indicators
+        if _rescue_ind is not None and hasattr(_rescue_ind, "get_intraday_confirmed_bars"):
+            def _rescue_swing(sym: str) -> float | None:
+                if not hasattr(_rescue_ind, "get_intraday_swing_low"):
+                    return None
+                try:
+                    return _rescue_ind.get_intraday_swing_low(sym)
+                except Exception:
+                    return None
+
+            def _rescue_price(sym: str) -> float | None:
+                # 확정 분봉 버퍼의 최신 close = look-ahead-safe fresh 현재가(forming 봉 제외·swing_low 와
+                # fetch/TTL 캐시 공유 = 추가 KIS 콜 0). swing_low 와 별개 fetch 경로 신설 금지.
+                try:
+                    bars = _rescue_ind.get_intraday_confirmed_bars(sym)
+                except Exception:
+                    return None
+                if not bars:
+                    return None
+                close = getattr(bars[-1], "close", None)
+                if not isinstance(close, (int, float)) or isinstance(close, bool):
+                    return None
+                c = float(close)
+                return c if (math.isfinite(c) and c > 0.0) else None
+
+            entry_ledger.rescue_scenarioless(
+                _rescue_swing, _rescue_price,
+                now=_now_s, trading_date=market_trading_date("KR", _now_s),
+            )
     for candidate in candidates:
         sym = candidate.symbol
         if sym not in snapshots:
@@ -2117,6 +2156,18 @@ class ScenarioQueueReloader:
         self._store = store or ScenarioQueueStore(
             scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
         )
+        # W7-1b: 장중 stop 재산출 rescue 패스 설정(prior-first opt-out — 기본 ON). cadence(interval)로
+        # feed fetch 예산 제한, TOP_N cap 으로 심볼 수 bound. observe_dir = candidate 파일 위치(스캔 산출).
+        # 프로덕션·대다수 테스트는 Settings(typed env API) 주입 — raw dict 를 넘기는 일부 테스트(.get-only
+        # duck-type)는 rescue env 를 기본값으로 폴백(dict 호환 보존).
+        if hasattr(settings, "get_bool"):
+            self._rescue_enabled = settings.get_bool("RESCUE_ENABLED", True)
+            self._rescue_interval_sec = settings.get_float("RESCUE_INTERVAL_SEC", 180.0)
+            self._rescue_top_n = settings.get_int("RESCUE_TOP_N", 15)
+        else:
+            self._rescue_enabled, self._rescue_interval_sec, self._rescue_top_n = True, 180.0, 15
+        self._rescue_observe_dir = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR)
+        self._last_rescue_at: datetime | None = None  # cadence 앵커(None = 부팅 1회 즉시)
         # W7-2: 시나리오 무효화(ABORTED) 시 해당 심볼을 워치리스트에서 자동 강등하는 큐레이션 스토어.
         # 기본 경로 = scenario_queue 와 같은 state dir(scan_orchestrator 가 쓰는 watchlist.json SSOT).
         # advance() 가 ABORTED 전이를 만들면 무효화 계열만 remove — fail-soft(스토어 손상이 틱을 안 죽임).
@@ -2378,6 +2429,45 @@ class ScenarioQueueReloader:
                     rec.symbol, rec.playbook, now=now, reason="orphan_no_position",
                 )
         return handed, orphaned
+
+    def rescue_scenarioless(
+        self,
+        swing_low_fn: Callable[[str], float | None],
+        confirmed_price_fn: Callable[[str], float | None],
+        *,
+        now: datetime,
+        trading_date: str,
+    ) -> None:
+        """W7-1b: 장중 stop 재산출 rescue 패스(cadence-gated·fail-soft·주문 0·R4).
+
+        scenario-less 후보(no_stop_level·stale_breakout·no_support_zone)를 fresh 분봉 구조로 재산출해
+        멱등 enqueue 한다(``rescue_scenarioless_candidates`` 위임). ``RESCUE_ENABLED=false`` opt-out ·
+        ``RESCUE_INTERVAL_SEC`` cadence(기본 180s·feed TTL 90s 정렬) 미도달이면 skip(feed fetch 예산 절약).
+        예외는 삼키고 로그만(스캔·observe 틱 절대 무차단). 큐 write 발생 시 ``state_for`` 캐시 무효화."""
+        if not self._rescue_enabled:
+            return
+        if (
+            self._last_rescue_at is not None
+            and (now - self._last_rescue_at).total_seconds() < self._rescue_interval_sec
+        ):
+            return
+        self._last_rescue_at = now
+        try:
+            summary = rescue_scenarioless_candidates(
+                self._store,
+                swing_low_fn=swing_low_fn,
+                confirmed_price_fn=confirmed_price_fn,
+                now=now,
+                trading_date=trading_date,
+                observe_dir=self._rescue_observe_dir,
+                top_n=self._rescue_top_n,
+            )
+        except Exception:
+            log.warning("scenario_rescue_pass_failed", exc_info=True)
+            return
+        if summary.get("enqueued_new") or summary.get("updated"):
+            self._invalidate_state_cache()  # 큐 write → 다음 state_for 가 최신 스냅샷 재로드
+            log.info("scenario_rescue_pass", extra=summary)
 
     def advance(
         self,
