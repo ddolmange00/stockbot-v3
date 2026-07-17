@@ -1,0 +1,153 @@
+"""W5-L2 entry-deny 원장 — 스키마 round-trip·fail-soft·shadow 루프 배선(armed-but-denied 영속).
+
+order 루프 동형 배선(_evaluate_and_submit_entry 의 BLOCK/REJECT 기록)은 test_order_loop_entry.py 가
+그 하네스(order_tick)에서 검증한다(양 루프 동형)."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
+from trade.learn.deny_ledger import (
+    DENY_ACTIONS,
+    DenyLedger,
+    EntryDenyRecord,
+    build_deny_record,
+    parse_deny_record,
+)
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.quant.risk_sizer import SizingParams
+from trade.shared.utils.atomic_json import read_jsonl
+from trade.shared.utils.time_utils import market_trading_date
+
+_TS = "2026-06-27T01:00:00+00:00"
+_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260627010000-deny"
+_EQUITY = 20_000_000.0
+
+
+def _read_deny(log_dir: Path) -> list[dict]:
+    """log_dir 아래 일자 파티션 entry_deny-*.jsonl 을 모두 읽어 합친다(테스트 판독)."""
+    out: list[dict] = []
+    for p in sorted(Path(log_dir).glob("entry_deny-*.jsonl")):
+        out.extend(read_jsonl(p))
+    return out
+
+
+# ═══════════════════════════════════════════ (A) 모듈: 스키마 round-trip + fail-soft
+def test_record_roundtrip() -> None:
+    rec = EntryDenyRecord(
+        at_utc="2026-06-27T01:00:00+00:00", trading_date="2026-06-27", symbol="005930",
+        source="order", action="BLOCK", reason="daily_loss_limit", hard_block="daily_loss_limit",
+        playbook="INTRADAY_ORB", situation="breakout_retest", would_trigger=True,
+        features={"risk_score": 0.4, "regime_state": "bull"},
+    )
+    assert parse_deny_record(rec.to_dict()) == rec
+
+
+def test_build_deny_record_strips_none_features() -> None:
+    rec = build_deny_record(
+        symbol="005930", trading_date="2026-06-27", source="order", action="REJECT",
+        reason="not_sizable",
+        features={"risk_score": 0.5, "activation_state": None, "regime_state": None},
+    )
+    assert rec.features == {"risk_score": 0.5}  # None 값 제거(honest blank)
+    assert rec.would_trigger is True  # 기본 = armed-but-denied
+    assert rec.hard_block is None
+
+
+def test_deny_ledger_writes_dated_jsonl(tmp_path) -> None:
+    ledger = DenyLedger(tmp_path)
+    ledger.record(build_deny_record(
+        symbol="005930", trading_date="2026-06-27", source="shadow", action="REJECT",
+        reason="rr_too_low", at_utc="2026-06-27T01:00:00+00:00",
+    ))
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "005930" and rows[0]["action"] == "REJECT"
+    assert rows[0]["schema_version"] == "entry_deny.v1"
+
+
+def test_deny_ledger_failsoft_on_unwritable_base(tmp_path) -> None:
+    """base_dir 가 파일(디렉토리 생성 불가)이면 record 는 예외를 삼키고 진입 평가를 막지 않는다."""
+    bad = tmp_path / "not_a_dir"
+    bad.write_text("x")  # 파일 → 하위 파티션 생성 실패
+    ledger = DenyLedger(bad / "sub")
+    # 예외가 새어나오지 않아야 함(fail-soft) — 호출 성공 = 통과.
+    ledger.record(build_deny_record(
+        symbol="005930", trading_date="2026-06-27", source="order", action="BLOCK",
+        reason="x", hard_block="x",
+    ))
+
+
+def test_deny_actions_are_block_reject() -> None:
+    assert DENY_ACTIONS == ("BLOCK", "REJECT")
+
+
+# ═══════════════════════════════════════════ (B) shadow 루프 배선: armed-but-denied 영속
+def _cand(symbol="005930", *, risk_flags=(), playbooks=("INTRADAY_ORB",)) -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=playbooks,
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=risk_flags, engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
+    )
+
+
+def _snap(symbol="005930", *, price=72000.0) -> PriceSnapshot:
+    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
+
+
+def _book(tmp_path, **kw) -> ShadowBook:
+    kw.setdefault("session_date", market_trading_date("KR", _NOW))
+    kw.setdefault("max_stop_pct_day", 0.49)
+    kw.setdefault("max_stop_pct_swing", 0.49)
+    return ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), **kw)
+
+
+def test_shadow_disclosure_block_records_deny(tmp_path) -> None:
+    book = _book(tmp_path)
+    ok = book.consider_entry(
+        _cand(risk_flags=("disclosure_block",)), _snap(), would_trigger=True, now=_NOW, atr=1000.0,
+    )
+    assert ok is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["source"] == "shadow" and r["action"] == "BLOCK"
+    assert r["hard_block"] == "disclosure_block"
+    assert r["symbol"] == "005930" and r["would_trigger"] is True
+    assert r["playbook"] == "INTRADAY_ORB" and r["situation"] == "breakout_retest"
+
+
+def test_shadow_daily_loss_records_block_deny(tmp_path) -> None:
+    book = _book(tmp_path)
+    book._realized_net_today_krw = -0.03 * _EQUITY  # daily-loss 게이트 발화
+    assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0) is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["action"] == "BLOCK" and rows[0]["source"] == "shadow"
+
+
+def test_shadow_successful_entry_records_no_deny(tmp_path) -> None:
+    book = _book(tmp_path)
+    assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0) is True
+    assert _read_deny(tmp_path) == []  # 진입 성공 = deny 원장 미기입
+
+
+def test_shadow_dedup_is_not_a_deny(tmp_path) -> None:
+    """이미 보유(같은 symbol/strategy) 재진입 시도 = dedup(중복) → deny 아님(원장 미기입)."""
+    book = _book(tmp_path)
+    assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0) is True
+    # 같은 setup 재시도 → has_setup dedup → False, but not a deny.
+    assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0) is False
+    assert _read_deny(tmp_path) == []

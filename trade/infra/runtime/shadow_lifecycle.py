@@ -32,6 +32,7 @@ from trade.entry.entry_decider import TriggerIntent
 from trade.entry.watch.entry_confirm import candidate_is_breakout
 from trade.entry.watch.invalidation import evaluate_candidate_invalidation
 from trade.execute.paper_broker import PaperBroker, PaperBrokerParams, Side
+from trade.learn.deny_ledger import DenyLedger, build_deny_record
 from trade.learn.exit_attribution import TradeJournalWriter, map_exit_reason
 from trade.levels.level_map import build_structures_below
 from trade.manage.anticipatory_exit import (
@@ -589,6 +590,9 @@ class ShadowBook:
         self._plan_seq = 0   # 결정론 plan_id 카운터
         # D7: 진행 중 book 영속 경로(counterfactual 파티션). boot 시 복원(swing/재시작 cross-run 페어링).
         self._book_path = Path(log_dir) / _BOOK_FILENAME
+        # W5-L2: armed-but-denied 반사실 진입 원장 — counterfactual 파티션 log_dir(order 파티션과 firewall
+        # 분리·source="shadow" 로 구분). 기록 fail-soft(진입 평가 무차단·원칙 D).
+        self._deny_ledger = DenyLedger(log_dir)
         self._restore()
 
     # ------------------------------------------------------------------ F2 ③-b: 복합키 dedup·순회·해석
@@ -990,6 +994,38 @@ class ShadowBook:
         spec = resolve_strategy(primary) if primary else None
         return spec.strategy_id if spec is not None else None
 
+    def _emit_deny(
+        self,
+        candidate: CandidateItem,
+        setup_playbook: str | None,
+        *,
+        action: str,
+        reason: str,
+        hard_block: str | None = None,
+    ) -> None:
+        """W5-L2: armed-but-denied 반사실 진입(would_trigger 후보의 거절)을 원장에 영속(order path 동형).
+
+        playbook/situation = 이 setup 의 primary + 전략 성격축(resolve_strategy SSOT — _setup_strategy_id 와
+        같은 축·이원화 0). fail-soft(DenyLedger.record 가 예외 삼킴). trade-inert(측정 substrate)."""
+        primary = (
+            setup_playbook if setup_playbook is not None
+            else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        )
+        spec = resolve_strategy(primary) if primary else None
+        self._deny_ledger.record(
+            build_deny_record(
+                symbol=candidate.symbol,
+                trading_date=self._realized_today_date or "",
+                source="shadow",
+                action=action,
+                reason=reason,
+                hard_block=hard_block,
+                playbook=primary,
+                situation=(spec.situation if spec is not None else None),
+                would_trigger=True,
+            )
+        )
+
     def consider_entry(
         self,
         candidate: CandidateItem,
@@ -1047,21 +1083,29 @@ class ShadowBook:
                 "shadow_entry_reject_no_strategy",
                 extra={"symbol": sym, "setup_playbook": setup_playbook},
             )
+            # W5-L2: armed-but-denied 원장(order path entry_reject_no_strategy 동형).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="no_registered_strategy")
             return False
         # ③-b dedup: 같은 (symbol, strategy) 중복만 차단(공존 개방 — 다른 setup 은 허용·종목 cap 이 유계).
+        # dedup 은 deny 가 아니다(이미 book 보유·중복) → 원장 미기입.
         if self.has_setup(sym, strat_id):
             return False
         # RiskEngine disclosure hard block: 상폐/횡령급 공시 플래그 후보는 live 가 차단하므로
         # shadow 도 진입하지 않는다(충실도 — live 가 안 사는 trade 를 cohort 에 넣지 않음).
         if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="disclosure_block",
+                            hard_block="disclosure_block")
             return False
         # RiskEngine._chk_liquidity: 저유동 플래그 후보는 live 가 LIQUIDITY_TOO_LOW hard-block →
         # shadow 도 진입 거부(live 가 안 사는 trade 의 cohort 오염 차단).
         if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
             log.info("shadow_entry_reject_low_liquidity", extra={"symbol": sym})
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="liquidity_too_low",
+                            hard_block="liquidity_too_low")
             return False
         arrival = snapshot.price
         if not math.isfinite(arrival) or arrival <= 0:
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="price_not_finite")
             return False
         # IMMEDIATE: support_floor=None(순수 ATR stop·order_loop.py:2024). 사이징/stop 은 ARRIVAL(결정가) 기준
         # (order_loop: 결정가에 사이징, 체결은 deferred). MARKET 매수라 관측가↑ 체결 → Position 은 slipped fill 로
@@ -1075,6 +1119,8 @@ class ShadowBook:
             eod_flatten=eod_flatten,          # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
         )
         if resolved is None:
+            # W5-L2: 사이징 실패(qty<1·stop 산출 불가·allocator 예산 소진) = 진입 거부(order path not_sizable 동형).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="not_sizable")
             return False
         stop, qty, stop_basis = resolved
         # EB-0: stop-width hard REJECT 제거(시나리오 백드). 넓은 stop 은 위 1R 사이징으로 qty↓;
@@ -1089,18 +1135,22 @@ class ShadowBook:
         )
         if rr_blocked is not None:
             log.info("shadow_entry_rr_too_low", extra={"symbol": sym, "reason": rr_blocked})
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=f"rr_too_low:{rr_blocked}")
             return False
         # P0-1: order_loop RiskEngine 진입 게이트 미러(daily-loss/DD/gross/heat). qty 확정 후(gross 는
         # notional·heat 는 R 필요). R2-b: 이번 제안의 리스크 = (arrival-stop)*qty(결정가 기준·live 미러).
         blocked = self._entry_risk_gate_blocked(arrival * qty, (arrival - stop) * qty)
         if blocked is not None:
             log.info("shadow_entry_risk_blocked", extra={"symbol": sym, "reason": blocked})
+            # 이 게이트는 live RiskEngine hard-block(daily-loss/DD/gross/heat) 미러 → BLOCK.
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason=blocked, hard_block=blocked)
             return False
         # ③-b 종목 합산 노출 cap(§7): 이 종목의 기존 setup notional + 신규 leg notional 이 종목 cap 초과면
         # REJECT(공존이 한 이름에 과집중하지 않게). sizer 미주입이면 inert(단일 진입 byte-identical).
         cap_blocked = self._symbol_notional_cap_blocked(sym, arrival * qty)
         if cap_blocked is not None:
             log.info("shadow_entry_symbol_cap", extra={"symbol": sym, "reason": cap_blocked})
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=f"symbol_cap:{cap_blocked}")
             return False
         # F1②+F2: MARKET BUY 합성 체결가 = arrival↑(불리 slippage·size 항 시도) + KR 호가 정렬. sigma 는 진입
         # 시점 일봉 ATR 로 근사(atr/arrival·bps). ADV 는 candidate 계약 미보유 → adv=None(size 항 폴백·정직 로그).

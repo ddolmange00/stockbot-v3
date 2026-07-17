@@ -169,6 +169,7 @@ from trade.infra.runtime.supervisor import SupervisorParams, SupervisorReport, s
 from trade.infra.runtime.trade_journal_sink import TradeJournalSink
 from trade.infra.runtime.transitions import detect_transitions as _detect_transitions
 from trade.infra.runtime.transitions import state_label as _state_label
+from trade.learn.deny_ledger import DenyLedger, build_deny_record
 from trade.levels.level_map import build_structures_below
 from trade.manage.anticipatory_exit import (
     AnticipatoryParams,
@@ -437,6 +438,9 @@ class OrderRuntime:
     # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R, prod quote 키에서만 작동). 휴장일 session_open 차단
     # (진입만; 청산은 session 무게이트) + KospiRegimeFeed 거래일-인지 stale 판정. None/모름 = 기존 동작.
     trading_calendar: KrTradingCalendar | None = None
+    # W5-L2: armed-but-denied 진입 원장(EntryAction.BLOCK/REJECT durable 영속). None=미배선(테스트 hand-build
+    # rt·record 무접촉·byte-identical). build_order_runtime 이 파티션 log_dir 홈으로 구성. 기록 fail-soft.
+    deny_ledger: DenyLedger | None = None
 
 
 @dataclass(frozen=True)
@@ -619,6 +623,9 @@ def build_order_runtime(
         kospi_regime_feed=kospi_regime_feed,
         kosdaq_regime_feed=kosdaq_regime_feed,
         trading_calendar=trading_calendar,
+        # W5-L2: armed-but-denied 진입 원장 — risk_score.jsonl/reconcile 형제 위치(파티션 log_dir)에
+        # 일단위 영속(파티션 firewall 승계·mode 별 분리). 기록 fail-soft(진입 평가 무차단).
+        deny_ledger=DenyLedger(runtime.partition.log_dir),
     )
 
 
@@ -3705,6 +3712,26 @@ def _evaluate_and_submit_entry(
     )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
+
+    # W5-L2: armed-but-denied 진입 원장 — would_trigger(=여기 도달=arm) 후보의 BLOCK/REJECT 를 durable
+    # 영속(검열 사각 해소). WATCH_TRIGGER/QUEUE_PULLBACK 은 deny 아님(대기 상태) → 기록 제외. situation 은
+    # 위 _entry_spec(resolve_strategy SSOT) 재사용. fail-soft(DenyLedger.record 가 예외 삼킴·진입 무차단).
+    if rt.deny_ledger is not None and decision.action in (EntryAction.BLOCK, EntryAction.REJECT):
+        rt.deny_ledger.record(
+            build_deny_record(
+                symbol=symbol, trading_date=trading_date, source="order",
+                action=decision.action.value, reason=decision.reason,
+                hard_block=decision.hard_block, playbook=_primary_pb,
+                situation=(_entry_spec.situation if _entry_spec is not None else None),
+                would_trigger=True,
+                features={
+                    "risk_score": decision.risk_score,
+                    "activation_state": decision.activation_state,
+                    "conviction_grade": decision.conviction_grade,
+                    "regime_state": _regime_used,
+                },
+            )
+        )
 
     if not decision.is_entering:
         return eval_row, EntrySubmissionRow(

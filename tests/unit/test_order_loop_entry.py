@@ -38,6 +38,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.transport import KisApiError
+from trade.shared.utils.atomic_json import read_jsonl
 from trade.shared.utils.env_loader import Settings
 
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
@@ -363,6 +364,45 @@ def test_stub_indicator_submits_one_market_buy(tmp_path):
     assert sidecar is not None
     assert sidecar.broker_order_no == "0000117057"
     assert sidecar.decision is not None and sidecar.decision.is_entering
+
+
+def _read_order_deny(runtime) -> list[dict]:
+    """W5-L2: 파티션 log_dir 아래 order 루프 entry-deny 원장(일자 파티션)을 판독."""
+    from pathlib import Path
+    out: list[dict] = []
+    for p in sorted(Path(runtime.partition.log_dir).glob("entry_deny-*.jsonl")):
+        out.extend(read_jsonl(p))
+    return out
+
+
+def test_order_reject_records_deny_ledger(tmp_path):
+    """W5-L2 (양 루프 동형): would_trigger 후보가 사이징 불가(tiny equity)로 REJECT → armed-but-denied
+    원장에 source=order 레코드 1건(shadow 동형). 정상 진입 경로는 무기입(별도 submit 테스트가 확인)."""
+    # tiny live equity → 1R 예산 < per-share-risk → qty 0 → not_sizable REJECT(사이저는 balance equity 소비).
+    runtime, rt, _ = _rt(tmp_path, live_equity=100_000.0)
+    assert rt.deny_ledger is not None  # build_order_runtime 이 파티션 홈으로 배선
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=100_000.0, now=_FRI_MIDDAY,
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
+    assert sub.action == "REJECT"  # would_trigger ∧ not sizable
+    rows = _read_order_deny(runtime)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["source"] == "order" and r["action"] == "REJECT"
+    assert r["symbol"] == TARGET and r["would_trigger"] is True
+    assert r["playbook"] == "INTRADAY_ORB" and r["situation"] == "breakout_retest"
+
+
+def test_order_successful_entry_records_no_deny(tmp_path):
+    """정상 진입(would_trigger ∧ sizable) = deny 원장 미기입(REJECT/BLOCK 만 영속)."""
+    runtime, rt, _ = _rt(tmp_path)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY,
+    )
+    assert report.submissions[TARGET].submitted is True
+    assert _read_order_deny(runtime) == []
 
 
 def test_live_entry_decision_stamps_atr_and_target(tmp_path):

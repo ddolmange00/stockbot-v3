@@ -23,6 +23,7 @@ __all__ = [
     "DATA_OBSERVE_DIR",
     "DATA_ROOT",
     "DATA_STATE_DIR",
+    "ENTRY_DENY_LOG_FILENAME",
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
     "IMPROVEMENT_DIRNAME",
@@ -44,6 +45,7 @@ __all__ = [
     "WATCHLIST_THESIS_DIRNAME",
     "candidates_dir",
     "dashboard_cache_dir",
+    "entry_deny_log_path",
     "factor_snapshots_dir",
     "first5m_volume_dir",
     "improvement_dir",
@@ -99,6 +101,12 @@ SECTOR_RS_SNAPSHOT_FILENAME_TMPL = "sector_rs_snapshot_{market}.json"
 # 영속 — surface_export 가 읽어 대시보드 전환 퍼널에 투영(관측 전용·trade-inert). surface_snapshot 동거.
 INTAKE_SUMMARY_FILENAME = "scenario_intake_summary.json"
 
+# W5-L2 armed-but-denied 진입 원장(entry_deny.jsonl). EntryAction.BLOCK/REJECT(진입 게이트가 would_trigger
+# 후보를 거절)를 mode 파티션 log_dir(order=data/ledger/<mode>·shadow=counterfactual — risk_score.jsonl·
+# reconcile 형제)에 append_dated_jsonl 로 일단위 영속한다. 파일명만 SSOT(base_dir 는 이미 해소된 파티션을
+# 호출자가 전달 — risk_score/reconcile 형제 관례). trade/learn/deny_ledger 가 소비.
+ENTRY_DENY_LOG_FILENAME = "entry_deny.jsonl"
+
 # S6-B2 표면→코어 요청 마커 디렉토리(파일 경계). keyless 운영표면(discord)은 KIS 키가 없어 스캔/워치
 # 큐레이션을 직접 실행할 수 없다 → 요청을 이 디렉토리에 JSON 마커로 write 하고, 트레이드 러너가
 # fail-soft 로 drain 해 집행한다("러너/스캔 실행은 trade 소관"). data/state/ 아래(러너 소유 내부 상태).
@@ -150,6 +158,15 @@ def candidates_dir(observe_dir: str | Path | None = None) -> Path:
 def reject_records_dir(observe_dir: str | Path | None = None) -> Path:
     """거래 코호트 reject jsonl 디렉토리(``data/observe/reject_records``). observe_dir 미지정 시 기본."""
     return _under(observe_dir, DATA_OBSERVE_DIR, REJECT_RECORDS_DIRNAME)
+
+
+def entry_deny_log_path(base_dir: str | Path) -> Path:
+    """W5-L2 armed-but-denied 진입 원장 base 경로(``<base_dir>/entry_deny.jsonl``).
+
+    ``base_dir`` = 이미 해소된 mode 파티션 log_dir(order 러너=data/ledger/<mode>·shadow=counterfactual) —
+    risk_score.jsonl·reconcile 형제 위치라 파티션 firewall 을 그대로 승계한다(계층 루트를 이 함수가 다시
+    풀지 않음). ``append_dated_jsonl`` 이 이 base 를 일자 파티션(entry_deny-<date>.jsonl)으로 라우팅한다."""
+    return Path(base_dir) / ENTRY_DENY_LOG_FILENAME
 
 
 def factor_snapshots_dir(observe_dir: str | Path | None = None) -> Path:
