@@ -339,12 +339,24 @@ def build_shadow_performance_section(book: dict[str, Any], open_position_count: 
     }
 
 
+# W7-3: 시나리오 2-lane 축 도메인(대시보드 표시 분리). 심볼 출처(rec.origin)를 lane 으로 정규화한다.
+# 방어 규칙(원칙 A·forward-compatible): origin 필드 부재(구 레코드)·미지 값 = "scan" lane 으로 접힌다 —
+# 새 origin 도메인 값이 추가돼도 표면이 깨지지 않고 안전한 기본(스캔) lane 으로 fallback 한다.
+_SCENARIO_LANES = ("scan", "watchlist")
+
+
+def _scenario_lane(rec: Any) -> str:
+    """rec.origin → 2-lane 축("watchlist" | "scan"). 부재/미지 값 = scan(하위·상위 호환)."""
+    return "watchlist" if getattr(rec, "origin", "scan") == "watchlist" else "scan"
+
+
 def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """ScenarioRecord → 표면 투영(2단 라벨·좌표·gap_reason·template·상태·situation). candidate_view 본체 제외.
+    """ScenarioRecord → 표면 투영(2단 라벨·좌표·gap_reason·template·상태·situation·lane). candidate_view 본체 제외.
 
     ``marks`` = observe 루프가 영속한 심볼→마크 레코드({price,asof,age,stale}) 맵. current_price 는 이 맵에서만
     온다(표면 무키·직접 조회 금지) — 부재(스캔 탈락·봇 off)면 None(정직한 blank). 마크 시각(asof/age/stale)을
     동반해 오래된 관측가를 '라이브'로 위장하지 않는다. situation/target_policy 는 playbook 재파생(레지스트리 SSOT).
+    ``origin``(심볼 출처 raw) + ``lane``(정규화 축)을 각 행에 실어 소비자가 스캔/워치리스트 lane 으로 분리한다.
     """
     cv = getattr(rec, "candidate_view", None)
     template_id = getattr(cv, "scenario_template_id", None) if cv is not None else None
@@ -353,6 +365,10 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
         resolve_strategy(rec.playbook) if rec.playbook else None, template_id
     )
     return {
+        # W7-3 2-lane 축(스캔 후보 vs 워치리스트 매매). origin = raw 출처(도메인 밖 값 정직 노출),
+        # lane = 정규화(미지/부재 = scan). 기존 watching/entered 리스트는 보존(state 축과 직교).
+        "origin": getattr(rec, "origin", "scan"),
+        "lane": _scenario_lane(rec),
         "current_price": _mark_price(mark),
         "current_price_asof": mark.get("asof") if isinstance(mark, dict) else None,
         "current_price_age_min": mark.get("age_minutes") if isinstance(mark, dict) else None,
@@ -410,9 +426,22 @@ def build_scenarios_section(
     marks = marks or {}
     w = [_scenario_view(r, marks) for r in watching]
     e = [_scenario_view(r, marks) for r in entered]
+    # W7-3: lane 별(스캔/워치리스트) honest-blank 사유. lane 은 watching+entered 를 통틀어 집계
+    # (state 축과 직교) — 한 lane 이 두 리스트 어디에도 없으면 그 lane 은 0건(정상 대기). 기존
+    # 통합 blank_reason(전체 0건)은 하위호환으로 보존한다.
+    lane_counts = dict.fromkeys(_SCENARIO_LANES, 0)
+    for row in (*w, *e):
+        lane_counts[row["lane"]] = lane_counts.get(row["lane"], 0) + 1
     return {
         "watching": w,
         "entered": e,
+        "lane_blank_reasons": {
+            "scan": None if lane_counts["scan"] else "스캔 후보 시나리오 0건(정상).",
+            "watchlist": (
+                None if lane_counts["watchlist"]
+                else "워치리스트 시나리오 0건(정상 — 셋업 미성숙)."
+            ),
+        },
         "blank_reason": (
             None if (w or e) else "시나리오 큐 0건(정상 — 스캔 후보 미적재/전부 만료)."
         ),

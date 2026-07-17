@@ -390,7 +390,7 @@
         </div>
       </section>
       <section>
-        <h2>📋 시나리오 큐 <span class="hint muted">watching / entered · 길어질 수 있음 · template_id는 재스캔 후</span></h2>
+        <h2>📋 시나리오 큐 <span class="hint muted">스캔 후보 / 워치리스트 2-lane · 진입 前·後 · template_id는 재스캔 후</span></h2>
         <div class="body"><div id="scScenarios"></div></div>
       </section>
     </div>
@@ -1457,15 +1457,45 @@
           } },
         { key:"scenario_gap_reason",label:"gap 사유",cls:"tdwrap",render:v=>v?`<span class="muted" title="${esc(v)}">${esc(gapReasonLabel(v))}</span>`:"—" },
       ];
+      // W7-3: 2-lane 분리 — 스캔 후보 실시간 시나리오 / 워치리스트 매매 시나리오(origin=row.lane).
+      // 미지/부재 lane = "scan"(export 정규화). 한 lane 이 길어지는 문제를 분리 + 워치 감시 가시화.
       const watching = scen.watching || [], entered = scen.entered || [];
-      let html = '<div class="subhead">🎬 시나리오 도면 — 상태 · 진입 밴드 · 손절/목표 · R:R · 계획 리스크 · gap</div>';
+      const laneBlank = scen.lane_blank_reasons || {};
+      // 워치 lane 메타 조인(read-only 표시): 워치리스트 섹션에서 심볼→등록사유/등록일 조인(날조 0·부재=blank).
+      const wlMeta = new Map(((surface.watchlist || {}).rows || [])
+        .filter(r => r && typeof r.symbol === "string")
+        .map(r => [r.symbol, r]));
+      const laneOf = row => ((row && row.lane) === "watchlist") ? "watchlist" : "scan";
+      const enrichWatch = row => {
+        const m = wlMeta.get(row.symbol) || {};
+        return { ...row, registration_reason: m.registration_reason, registered_at: m.registered_at };
+      };
+      // 워치 lane 전용 컬럼 = 시나리오 컬럼 + 등록사유·등록일(가용 메타만).
+      const watchCols = scenCols.concat([
+        { key:"registration_reason",label:"워치 사유",cls:"tdwrap",render:v=>v?`<span class="muted">${esc(v)}</span>`:'<span class="muted">—</span>' },
+        { key:"registered_at",label:"추적 시작",render:v=>v?`<span class="muted">${esc(v)}</span>`:"—" },
+      ]);
+      const renderLane = (title, hint, laneKey, cols, blankReason, enrich) => {
+        const lw = watching.filter(r => laneOf(r) === laneKey).map(enrich || (r => r));
+        const le = entered.filter(r => laneOf(r) === laneKey).map(enrich || (r => r));
+        let h = `<div class="subhead">${title}${hint ? ` <span class="hint muted">${esc(hint)}</span>` : ""}</div>`;
+        if (!lw.length && !le.length) {
+          h += `<div class="empty">${esc(blankReason || "시나리오 0건")}</div>`;
+        } else {
+          if (lw.length) h += '<div class="muted" style="margin:6px 0 2px">감시 중(진입 前) · ' + lw.length + '건</div>' + table(lw, cols, true);
+          if (le.length) h += '<div class="muted" style="margin:10px 0 2px">진입 後 · ' + le.length + '건</div>' + table(le, cols, true);
+        }
+        return h;
+      };
+      let html;
       if (scen.error) {
-        html += sectionBlank(scen);
-      } else if (!watching.length && !entered.length) {
-        html += sectionBlank(scen);
+        html = '<div class="subhead">🎬 시나리오 도면 — 상태 · 진입 밴드 · 손절/목표 · R:R · 계획 리스크 · gap</div>' + sectionBlank(scen);
       } else {
-        if (watching.length) html += '<div class="muted" style="margin:6px 0 2px">감시 중(진입 前) · ' + watching.length + '건</div>' + table(watching, scenCols, true);
-        if (entered.length) html += '<div class="muted" style="margin:10px 0 2px">진입 後 · ' + entered.length + '건</div>' + table(entered, scenCols, true);
+        html = renderLane("🎬 오늘 스캔 후보 실시간 시나리오", "상태 · 진입 밴드 · 손절/목표 · R:R · 계획 리스크 · gap",
+                          "scan", scenCols, laneBlank.scan, null)
+             + '<div style="height:14px"></div>'
+             + renderLane("👁 워치리스트 매매 시나리오", "감시 종목의 진입 시나리오 · 등록 사유",
+                          "watchlist", watchCols, laneBlank.watchlist, enrichWatch);
       }
       $("scScenarios").innerHTML = html;
       // 활성화 게이트 빈도는 구 candidate-glob 집계였음 — 재소싱 후 은퇴(measurement 탭 컨테이너 honest note).
