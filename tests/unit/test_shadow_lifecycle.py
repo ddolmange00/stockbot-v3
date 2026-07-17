@@ -1347,14 +1347,15 @@ def test_immediate_entry_sizer_and_slippage_combined(tmp_path):
 # 선제 flatten(DATA_STALE_FORCED_EXIT) — 가격결손 중 stop 근처 손실이 cohort 에서 누락되지 않게. 멀면 held.
 
 def test_stale_protection_flattens_near_stop_after_blind(tmp_path):
-    book = _book(tmp_path)  # stale_ticks=3, proximity_r=0.5; entry 72000 stop 70000 R=2000 → danger (70000,71000]
+    # F-7(F-6 미러): 판정 축 = 경과 초(grace 60s 기본). blind_since = 첫 blind 관측 시각.
+    book = _book(tmp_path)  # grace=60s, proximity_r=0.5; entry 72000 stop 70000 R=2000 → danger (70000,71000]
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # danger-zone last_seen, HOLD(>stop)
     assert _has_pos(book, "005930")
-    book.consider_stale("005930", now=_NOW)  # staleness 1
-    book.consider_stale("005930", now=_NOW)  # 2
-    assert _has_pos(book, "005930")          # 아직 ticks 미달
-    book.consider_stale("005930", now=_NOW)  # 3 → danger → flatten
+    book.consider_stale("005930", now=_NOW + timedelta(seconds=10))  # 에피소드 시작(elapsed 0)
+    book.consider_stale("005930", now=_NOW + timedelta(seconds=40))  # elapsed 30s < 60
+    assert _has_pos(book, "005930")          # 아직 grace 미달
+    book.consider_stale("005930", now=_NOW + timedelta(seconds=75))  # elapsed 65s >= 60 → danger → flatten
     assert not _has_pos(book, "005930")
     sigs = [e for e in _events(tmp_path) if e["event_type"] == "EXIT_SIGNAL"]
     assert sigs[-1]["payload"]["exit_reason"] == "DATA_STALE_FORCED_EXIT"
@@ -1368,8 +1369,8 @@ def test_stale_protection_holds_far_from_stop(tmp_path):
     book = _book(tmp_path)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=72000.0), now=_NOW)  # far above stop (>71000) = not danger
-    for _ in range(6):
-        book.consider_stale("005930", now=_NOW)
+    for i in range(6):
+        book.consider_stale("005930", now=_NOW + timedelta(seconds=30 * i))  # 150s+ 지속
     assert _has_pos(book, "005930")          # held(order_loop alert-only 동형·강제청산 X)
 
 
@@ -1377,8 +1378,8 @@ def test_stale_holds_when_never_priced(tmp_path):
     # last_seen_price 부재(진입 후 한 번도 managed 안 됨) → danger 평가 불가 → held(order_loop "no last price").
     book = _book(tmp_path)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
-    for _ in range(6):
-        book.consider_stale("005930", now=_NOW)
+    for i in range(6):
+        book.consider_stale("005930", now=_NOW + timedelta(seconds=30 * i))
     assert _has_pos(book, "005930")
 
 
@@ -1386,23 +1387,24 @@ def test_stale_counter_resets_on_priced_tick(tmp_path):
     book = _book(tmp_path)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=70500.0), now=_NOW)
-    book.consider_stale("005930", now=_NOW)
-    book.consider_stale("005930", now=_NOW)     # staleness 2
-    book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # priced → reset
-    book.consider_stale("005930", now=_NOW)     # staleness 1 again
-    assert _has_pos(book, "005930")           # 카운터 리셋 → flatten 안 됨
+    book.consider_stale("005930", now=_NOW + timedelta(seconds=10))   # 에피소드 시작
+    book.consider_stale("005930", now=_NOW + timedelta(seconds=50))   # elapsed 40s < 60
+    book.consider_manage("005930", _snap(price=70500.0), now=_NOW + timedelta(seconds=55))  # priced → 에피소드 종료
+    book.consider_stale("005930", now=_NOW + timedelta(seconds=80))   # 새 에피소드(elapsed 0 — 이어붙지 않음)
+    assert _has_pos(book, "005930")           # 리셋 → flatten 안 됨
 
 
 def test_stale_staleness_persists_across_restart(tmp_path):
     book = _book(tmp_path)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=70500.0), now=_NOW)
-    book.consider_stale("005930", now=_NOW)
-    book.consider_stale("005930", now=_NOW)     # staleness 2 (영속)
+    book.consider_stale("005930", now=_NOW + timedelta(seconds=10))  # 에피소드 시작(영속)
+    book.consider_stale("005930", now=_NOW + timedelta(seconds=40))  # elapsed 30s (영속)
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 복원
     sp = _pos(book2, "005930")
     assert sp.staleness == 2 and sp.last_seen_price == 70500.0
-    book2.consider_stale("005930", now=_NOW)     # 3 → danger → flatten(복원된 카운터 이어서)
+    assert sp.blind_since is not None  # F-7: 에피소드 시각이 재시작을 생존(경과가 이어짐)
+    book2.consider_stale("005930", now=_NOW + timedelta(seconds=75))  # elapsed 65s >= 60 → flatten
     assert not _has_pos(book2, "005930")
 
 
@@ -1448,8 +1450,8 @@ def test_stale_forced_exit_applies_slippage(tmp_path):
     book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # danger-zone last_seen
-    for _ in range(3):
-        book.consider_stale("005930", now=_NOW)
+    for sec in (10, 40, 75):  # 에피소드 65s 지속 >= grace 60s
+        book.consider_stale("005930", now=_NOW + timedelta(seconds=sec))
     assert not _has_pos(book, "005930")
     fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
     exit_fill = next(e for e in fills if e["payload"]["price_krw"] < 71000.0)

@@ -2924,8 +2924,12 @@ def main(argv: list[str] | None = None) -> None:
     # ORDER_CANDIDATE_SNAPSHOTS_PER_TICK. OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK is the honest name;
     # OBSERVE_CALLS_PER_TICK is read as a deprecated fallback (was accurate when depth was off and 1
     # snapshot == 1 call).
+    # F-7: 후보 폴 예산 = order_loop 과 SAME env(CANDIDATE_SNAPSHOTS_PER_TICK 공통 키 우선·기본 8
+    # 통일) — 예산이 갈리면(구 observe 8 vs order 12) live 틱이 구조적으로 더 길어 shadow 관측이
+    # live 대비 신선 = prior 낙관 편향. 구 모드별 키는 deprecated fallback(설정 시 파리티 깨짐 주의).
     snapshots_per_tick = (
-        settings.get("OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK")
+        settings.get("CANDIDATE_SNAPSHOTS_PER_TICK")
+        or settings.get("OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK")
         or settings.get("OBSERVE_CALLS_PER_TICK")
         or "8"
     )
@@ -3120,6 +3124,8 @@ def main(argv: list[str] | None = None) -> None:
                 "STALE_PROTECTION_MAX_AGE_SEC", DEFAULT_MAX_SNAPSHOT_AGE_SEC,
             )) <= 0 else _age  # off = 명시적 <=0 만. nan/inf 통과 → ShadowBook 검증 fail-loud(live 동형)
         ),
+        # F-7: unpriced flatten 유예 — order_loop 과 SAME env(STALE_PROTECTION_GRACE_SEC·F-6 초 축).
+        unpriced_grace_sec=settings.get_float("STALE_PROTECTION_GRACE_SEC", 60.0),
         # S0D Phase0 P0-4: 손절폭 상한 미러 — order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING).
         max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", RiskParams().max_stop_pct_day),
         max_stop_pct_swing=settings.get_float("MAX_STOP_PCT_SWING", RiskParams().max_stop_pct_swing),

@@ -351,6 +351,9 @@ class ShadowPosition:
     # priced 틱마다 staleness=0·last_seen_price 갱신. 지속 blind ∧ last 가 stop 근처(danger zone)면 선제 flatten
     # (영구 OPEN·슬롯 누수 해소·청산 trade 기록; 단 DATA_STALE 는 alpha-excluded=order_loop 동형). far-from-stop=held.
     staleness: int = 0
+    # F-7(F-6 미러): unpriced 에피소드 **시작 시각**(ISO) — 판정 축 = 경과 초(live blind_since 동형).
+    # staleness 틱 카운터는 로깅·관측용 유지. priced 틱이 None 리셋. persist 라운드트립(구 파일 = None).
+    blind_since: str | None = None
     last_seen_price: float | None = None
     # 2.6-⑤ 결정론 exit leg 시퀀스: exit event_id 를 (trade_id, leg) 로 keying(가격-독립) → ①동일 (qty,price) 두
     # leg 충돌 방지 ②emit-before-persist 크래시 후 재시작 replay 가 같은 leg→같은 id→build_closed_trades dedup
@@ -410,7 +413,7 @@ class ShadowBook:
         limit_timeout_sec: float = DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
         apply_slippage: bool = False,
         sizing_params: SizingParams | None = None,
-        stale_ticks: int = 3,
+        unpriced_grace_sec: float = 60.0,
         stale_proximity_r: float = 0.5,
         daily_loss_limit_pct: float | None = None,
         cumulative_drawdown_limit_pct: float | None = None,
@@ -486,14 +489,17 @@ class ShadowBook:
             self._risk_budget_krw * 100.0 / sizing_params.risk_per_trade_pct
             if sizing_params is not None else None
         )
-        # 2.6-② stale-protection(order_loop StaleProtectionParams 기본 ticks3·proximity_r0.5 미러): 연속 blind
-        # 가격결손이 stale_ticks 이상 ∧ 마지막 관측가가 stop 근처(danger zone: stop<last<=stop+proximity_r*R)면
-        # 선제 flatten(DATA_STALE_FORCED_EXIT)·아니면 held(order_loop 동형). stale_ticks<1 또는 proximity_r<=0 fail-loud.
-        if stale_ticks < 1:
-            raise ValueError(f"stale_ticks must be >= 1, got {stale_ticks!r}")
+        # 2.6-②/F-7 stale-protection(order_loop StaleProtectionParams 미러·F-6 초 축): 가격결손이
+        # unpriced_grace_sec **초** 이상 ∧ 마지막 관측가가 stop 근처(danger zone: stop<last<=stop+
+        # proximity_r*R)면 선제 flatten(DATA_STALE_FORCED_EXIT)·아니면 held(order_loop 동형).
+        # observe main 이 SAME env(STALE_PROTECTION_GRACE_SEC) 주입 = live 와 단일 소스. fail-loud.
+        if not (math.isfinite(unpriced_grace_sec) and unpriced_grace_sec > 0):
+            raise ValueError(
+                f"unpriced_grace_sec must be a finite number > 0, got {unpriced_grace_sec!r}"
+            )
         if not (math.isfinite(stale_proximity_r) and stale_proximity_r > 0.0):
             raise ValueError(f"stale_proximity_r must be finite > 0, got {stale_proximity_r!r}")
-        self._stale_ticks = int(stale_ticks)
+        self._unpriced_grace_sec = float(unpriced_grace_sec)
         self._stale_proximity_r = float(stale_proximity_r)
         # S01-Q2: 단타 전략 장마감 강제청산 컷오프(15:19). None=기본. observe main 이 env EOD_FLATTEN_HHMM 주입.
         self._eod_params = eod_flatten_params or EodFlattenParams()
@@ -2615,6 +2621,7 @@ class ShadowBook:
                         "exit_notional_sum": sp.exit_notional_sum,
                         "exit_arrival_notional_sum": sp.exit_arrival_notional_sum,  # F1① exit arrival 누적(재시작 생존)
                         "staleness": sp.staleness,  # 2.6-② blind 카운터(재시작 생존)
+                        "blind_since": sp.blind_since,  # F-7: 에피소드 시각(초 판정 축·재시작 생존)
                         "last_seen_price": sp.last_seen_price,
                         "exit_leg_seq": sp.exit_leg_seq,  # 2.6-⑤ 결정론 leg id 시퀀스
                         "anticipatory": sp.anticipatory.to_dict(),  # S0D-D1 선제손절 상태
@@ -2714,6 +2721,7 @@ class ShadowBook:
                             # F1① 구 파일(키 부재) → 0.0 → 이후 leg 부터 재축적(부분 누락 vwap 게이트=_build_closed_outcome).
                             exit_arrival_notional_sum=float(rec.get("exit_arrival_notional_sum", 0.0)),
                             staleness=int(rec.get("staleness", 0)),
+                            blind_since=rec.get("blind_since"),
                             last_seen_price=_evict_lsp,
                             exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
                             anticipatory=AnticipatoryState.from_dict(rec.get("anticipatory")),
@@ -2749,6 +2757,7 @@ class ShadowBook:
                         # F1① 구 파일(키 부재) → 0.0 → 이후 leg 부터 재축적(부분 누락 vwap 게이트=_build_closed_outcome).
                         exit_arrival_notional_sum=float(rec.get("exit_arrival_notional_sum", 0.0)),
                         staleness=int(rec.get("staleness", 0)),
+                        blind_since=rec.get("blind_since"),
                         last_seen_price=float(_lsp) if _lsp is not None else None,
                         exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
                         anticipatory=AnticipatoryState.from_dict(rec.get("anticipatory")),  # D1
@@ -2935,6 +2944,7 @@ class ShadowBook:
             )
         # 2.6-② stale-protection: priced 틱 = blind 카운터 리셋 + 마지막 관측가 갱신(danger-zone 판정·flatten 가격).
         sp.staleness = 0
+        sp.blind_since = None  # F-7: unpriced 에피소드 종료(경과가 이어붙지 않음)
         sp.last_seen_price = price
         # M-7 time-stop: 이 priced 관측의 KR trading_date 를 세션 집합에 add → bars_held = 완료 세션 수(진입일
         # =bar 0). finite 관측(실제 세션)만 카운트 — non-finite 는 manage 가 어차피 HOLD 라 bars_held=None 전달
@@ -3226,10 +3236,18 @@ class ShadowBook:
         if sp is None:
             return  # 이번 패스 중 다른 경로가 이미 청산 — no-op
         sp.staleness += 1
+        if sp.blind_since is None:
+            sp.blind_since = now.isoformat()  # F-7: 에피소드 시작(최초 blind 관측·live 동형)
+        try:
+            _since = datetime.fromisoformat(sp.blind_since)
+        except (ValueError, TypeError):
+            _since = now  # 손상 시각 = 지금부터 재계측(fail-open — 유령 flatten 금지)
+            sp.blind_since = now.isoformat()
+        blind_sec = (now - _since).total_seconds()
         last = sp.last_seen_price
         # danger zone 판정(stop < last <= stop + proximity_r*R) = order_loop 과 공통
-        # (engine.risk.portfolio_gates.stale_danger_zone). staleness>=ticks 래퍼만 측 어댑터 잔류.
-        in_danger = sp.staleness >= self._stale_ticks and stale_danger_zone(
+        # (engine.risk.portfolio_gates.stale_danger_zone). 경과 초 래퍼만 측 어댑터 잔류(F-6 미러).
+        in_danger = blind_sec >= self._unpriced_grace_sec and stale_danger_zone(
             last,
             sp.position.current_stop,
             sp.position.per_share_risk,

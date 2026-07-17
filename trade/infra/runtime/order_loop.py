@@ -6959,7 +6959,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "ENABLE_TRADING AND CONFIRM_LIVE_TRADING)"
     )
     parser.add_argument("--env-file", required=True, help="Path to trader env file")
-    parser.add_argument("--interval", type=float, default=5.0, help="Seconds between ticks")
+    # F-7: observe(2.0)와 동일 기본 — 실측 틱은 작업량 지배라 sleep 델타는 미미하나, cadence 파라미터가
+    # 모드별로 갈리면 파리티 감사가 매번 "잔여 델타"를 달고 다닌다. 단일 기본으로 소거.
+    parser.add_argument("--interval", type=float, default=2.0, help="Seconds between ticks")
     parser.add_argument(
         "--max-ticks", type=int, default=None,
         help="Stop after N ticks (default: run until stopped / crash)",
@@ -7302,14 +7304,20 @@ def main(argv: list[str] | None = None) -> None:
     # proactive cap stays OFF until this lands). The scheduler caps CANDIDATE snapshots per tick to a
     # tier-prioritised budget; managed / held / open-BUY symbols are force-polled ON TOP, NEVER charged
     # to the budget (order_tick mandatory_watch). Budget unit = SNAPSHOTS (each = 2 calls), so the
-    # default 12 ≈ 24 calls/tick (the "~25" target); ORDER_CANDIDATE_SNAPSHOTS_PER_TICK tunes it once
+    # default 8 ≈ 16 calls/tick (F-7: observe 와 통일·구 12≈24); CANDIDATE_SNAPSHOTS_PER_TICK tunes it once
     # the owner sees live KIS latency. base_tick_sec = --interval (loop cadence granularity; per-symbol
     # cadence emerges from tier + latency). Built ONCE and threaded through the supervised wrapper so it
     # PERSISTS across crash-restarts (the monotonic clock is process-continuous). default_jitter spreads
     # poll timing (thundering-herd avoidance). Full depth per poll = spread safety never degraded.
     scheduler = ObserveScheduler(
         SchedulerParams(
-            calls_per_tick=int(settings.get("ORDER_CANDIDATE_SNAPSHOTS_PER_TICK", "12") or "12"),
+            # F-7: observe 와 SAME env·기본 8 통일(구 12 — 예산이 갈리면 shadow prior 낙관 편향.
+            # 신선도 트랙 방향과도 정합: 후보 폴 4개 감축 = 틱 ~8콜 절약. 커버리지는 tier 가 조절).
+            calls_per_tick=int(
+                settings.get("CANDIDATE_SNAPSHOTS_PER_TICK")
+                or settings.get("ORDER_CANDIDATE_SNAPSHOTS_PER_TICK")
+                or "8"
+            ),
             base_tick_sec=args.interval,
         ),
         jitter=default_jitter,

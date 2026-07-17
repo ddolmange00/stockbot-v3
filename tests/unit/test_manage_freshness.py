@@ -609,3 +609,62 @@ def test_f6_prune_backstop_covers_episode_timestamps(tmp_path):
     src = inspect.getsource(ol._tick_protect)
     assert "ledger.blind_since if s not in managed_symbols_post" in src
     assert "ledger.age_stale_since if s not in managed_symbols_post" in src
+
+
+# ════════════ F-7: shadow-live 파리티 — cadence·신선도 규칙 단일 소스 ════════════
+#
+# 규칙이 두 모드에서 갈리면 shadow 성과가 live 를 예측하지 못한다(prior 보정 입력 오염 = 진행형
+# 손해로 판정된 항목). 이 테스트들은 "같은 env 키·같은 기본값"을 소스 레벨에서 잠근다.
+# (잔여·스코프 아웃: shadow 즉시체결 vs live deferred-fill 1틱 — 체결 모델링 재설계 = 별도 슬라이스.)
+
+
+def test_f7_candidate_budget_shares_one_env_and_default():
+    """후보 폴 예산: 공통 키(CANDIDATE_SNAPSHOTS_PER_TICK) 우선 + 기본 8 통일(구 order 12)."""
+    import inspect
+
+    from trade.infra.runtime import observe_loop as obs
+    from trade.infra.runtime import order_loop as ol
+
+    obs_src = inspect.getsource(obs)
+    ol_src = inspect.getsource(ol)
+    assert obs_src.count('settings.get("CANDIDATE_SNAPSHOTS_PER_TICK")') == 1
+    assert ol_src.count('settings.get("CANDIDATE_SNAPSHOTS_PER_TICK")') == 1
+    assert '"12"' not in ol_src.split('CANDIDATE_SNAPSHOTS_PER_TICK')[2][:200], (
+        "order 기본이 12 로 남아 있으면 shadow(8) 대비 live 틱이 구조적으로 길다"
+    )
+
+
+def test_f7_loop_interval_defaults_match():
+    """--interval 기본값 동일(2.0) — cadence 파라미터의 모드별 델타 소거."""
+    import inspect
+
+    from trade.infra.runtime import observe_loop as obs
+    from trade.infra.runtime import order_loop as ol
+
+    assert '"--interval", type=float, default=2.0' in inspect.getsource(obs)
+    assert '"--interval", type=float, default=2.0' in inspect.getsource(ol)
+
+
+def test_f7_shadow_grace_wired_from_same_env():
+    """shadow unpriced flatten 유예 = live 와 SAME env(STALE_PROTECTION_GRACE_SEC)·기본 60s."""
+    import inspect
+
+    from trade.infra.runtime import observe_loop as obs
+    from trade.infra.runtime.order_loop import StaleProtectionParams
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+
+    assert 'unpriced_grace_sec=settings.get_float("STALE_PROTECTION_GRACE_SEC", 60.0)' in (
+        inspect.getsource(obs)
+    )
+    # 기본값 자체도 양쪽 동일(단일 상수는 아님 — env 가 단일 소스, 기본은 미러)
+    sig = inspect.signature(ShadowBook.__init__)
+    assert sig.parameters["unpriced_grace_sec"].default == 60.0
+    assert StaleProtectionParams().unpriced_grace_sec == 60.0
+
+
+def test_f7_shadow_book_rejects_bad_grace(tmp_path):
+    import pytest as _pytest
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+
+    with _pytest.raises(ValueError):
+        ShadowBook(tmp_path, run_id="counterfactual-20260627010000-ab12", unpriced_grace_sec=0.0)
