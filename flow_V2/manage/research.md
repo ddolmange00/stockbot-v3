@@ -33,3 +33,7 @@ risk 잔여 = sleeve-heat 분리·상관캡(기존 P2/P5 추적 유지). verdict
 
 ### W5-I1 파생 확인 항목 (lead 등재 2026-07-17 iter-18)
 - anticipatory_stop fallback(order_loop.py:4389 `exit_sub is None` 가드)이 reverse_signal(#6·forecast EXIT+n_axes≥2)에 상시 선점됨 — anticipatory는 저확신(n_axes<2·NullFeed) 경로에서만 도달. 현재 무해(의도 precedence)이나 **prod 도달성 재확인** 필요. 귀속: W4 M-L1(우선순위 lattice 명시화) 슬라이스에서 분기표로 함께 검증.
+
+### A-트랙 착수 (owner 지시 2026-07-17 저녁 — "게이트 없는 것부터 싹 배선")
+- [~] A3=M-L3 러너 구조 트레일 + A4=M-L1 lattice/inversion — coder 진행 중(커밋 금지→auditor 1기→커밋)
+- [~] A2 뉴스/이벤트 conviction 축 — 자료조사+설계 병렬(구현은 A3/A4 착지 후·exit_forecast 충돌 방지)
