@@ -98,6 +98,11 @@ _TP1_DONE_STATES = frozenset({PositionState.TP1_LOCKED, PositionState.RUNNER})
 # 심볼 폴링 이탈로 본다(관측 전용·색 힌트만 — 진입 게이트와 무관).
 _MARK_STALE_MAX_MIN = 5.0
 
+# 계획 stop(시나리오 rec.stop) vs 실행 stop(active_sl=resolve_stop_source_level+트레일) 괴리율(%) 강조 임계.
+# 롱 raise-only 불변식 하에 트레일이 오르면 실행 stop >= 계획 stop 이라 양의 괴리는 정상(정보), 음의 괴리
+# (실행 stop < 계획 stop)는 표시↔실행 발산 이상 신호(F2② 재발 감시). 이보다 큰 |괴리|를 시각 강조(색 힌트만).
+_PLAN_STOP_DIVERGENCE_WARN_PCT = 1.0
+
 
 def _situation_target(spec: Any, template_id: Any) -> tuple[str | None, str | None]:
     """StrategySpec + scenario_template_id → (situation, effective target_policy). 정적 레지스트리
@@ -413,6 +418,52 @@ def build_scenarios_section(
         ),
         "error": None,
     }
+
+
+def _plan_stop_by_symbol(scenarios_section: dict[str, Any]) -> dict[str, float]:
+    """시나리오 섹션 → {symbol: 계획 stop}. entered(진입 후 원장 시나리오) 우선, watching 폴백 — 보유
+    포지션의 소속 시나리오는 진입 후 entered 큐에 산다. 심볼당 첫 유한 stop 채택(부재/무효 skip)."""
+    out: dict[str, float] = {}
+    for key in ("entered", "watching"):
+        for row in scenarios_section.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            sym = row.get("symbol")
+            if not (isinstance(sym, str) and sym) or sym in out:
+                continue
+            stop = _finite(row.get("stop"))
+            if stop is not None:
+                out[sym] = stop
+    return out
+
+
+def annotate_position_plan_stops(
+    positions_section: dict[str, Any], scenarios_section: dict[str, Any]
+) -> None:
+    """포지션 행에 소속 시나리오의 계획 stop + 실행 stop 대비 괴리율(%)을 각인(R2 발산 감시·in-place).
+
+    계획 stop = 시나리오 rec.stop(plan-time), 실행 stop = 행의 ``active_sl``(resolve_stop_source_level+트레일).
+    두 값을 기존 스냅샷 필드 조합으로 조인(신규 durable 저장 0) — 표시↔실행 발산(과거 F2② 사고)을 화면에서
+    가시화한다. 조인은 export 에서 1회 파생(프론트 크로스-패널 의존 회피 = 리더 이원화 없음). 미조인/무효 →
+    ``plan_stop``=None honest-blank. 괴리율 = (active_sl - plan_stop)/plan_stop·100(양=트레일 상향 정상,
+    음=실행 stop 이 계획보다 느슨 = 이상). ``plan_stop_divergent`` = |괴리| > 임계(시각 강조 색 힌트)."""
+    rows = positions_section.get("rows")
+    if not isinstance(rows, list):
+        return
+    plan_stops = _plan_stop_by_symbol(scenarios_section)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        plan_stop = plan_stops.get(row.get("symbol")) if isinstance(row.get("symbol"), str) else None
+        active_sl = _finite(row.get("active_sl"))
+        div_pct: float | None = None
+        if plan_stop is not None and plan_stop > 0 and active_sl is not None:
+            div_pct = (active_sl - plan_stop) / plan_stop * 100.0
+        row["plan_stop"] = plan_stop
+        row["plan_stop_divergence_pct"] = div_pct
+        row["plan_stop_divergent"] = (
+            div_pct is not None and abs(div_pct) > _PLAN_STOP_DIVERGENCE_WARN_PCT
+        )
 
 
 def _change_pct(current: float | None, observed: float | None) -> float | None:
@@ -983,13 +1034,16 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     else:
         partition = resolve_partition(run_mode, state_root=state_root, log_root=state_root)
         positions_section, performance_section = _read_positions_and_performance(partition.state_dir)
+    scenarios_section = _read_scenarios(state_dir, marks)
+    # R2: 포지션 행에 소속 시나리오 계획 stop + 실행 stop 괴리율 각인(표시↔실행 발산 감시·in-place·신규 저장 0).
+    annotate_position_plan_stops(positions_section, scenarios_section)
     return {
         "schema_version": SURFACE_SNAPSHOT_SCHEMA,
         "generated_at_utc": utc_now_iso(),
         "system": build_system_section(state_root, mode=trade_mode, env=env, now=now),
         "performance": performance_section,
         "positions": positions_section,
-        "scenarios": _read_scenarios(state_dir, marks),
+        "scenarios": scenarios_section,
         "watchlist": _read_watchlist(state_dir, marks),
         "candidates": _read_latest_candidate(candidates_path, market, now),
         "sector_rs": _read_sector_rs(
@@ -1022,6 +1076,7 @@ def export_surface_snapshot(
 __all__ = [
     "SHADOW_BOOK_FILENAME",
     "SURFACE_SNAPSHOT_SCHEMA",
+    "annotate_position_plan_stops",
     "build_candidates_section",
     "build_intake_funnel_section",
     "build_performance_section",

@@ -277,6 +277,38 @@ class TestImprovement:
         assert self._client(tmp_path, improvement_dir).post("/api/improvement").status_code == 405
 
 
+class TestCohort:
+    """W6-S5: /api/cohort — EOD cohort 리포트 축별 net-R(offline 기본, v2=live·구버전=broken)."""
+
+    def test_offline_when_no_report(self, client):
+        body = client.get("/api/cohort").json()
+        assert body["data_status"] == "offline"
+        assert body["available"] is False
+
+    def test_live_v2_report(self, dirs, client):
+        from trade.learn.exit_attribution.cohort_report import COHORT_REPORT_VERSION
+
+        _, log_dir = dirs
+        part = log_dir / "counterfactual"
+        part.mkdir(parents=True, exist_ok=True)
+        write_json(part / "cohort_report_2026-07-17.json", {
+            "generator": "cohort_report", "version": COHORT_REPORT_VERSION,
+            "mode": "counterfactual", "asof_session": "2026-07-17",
+            "created_at": "2026-07-17T09:00:00+00:00",
+            "summary": {"total_trades": 3, "closed_trades": 3, "eligible_trades": 3, "cohort_count": 1},
+            "cohorts": [{"setup_archetype": "ORB", "n": 3, "win_rate": 0.33, "expectancy_r": 0.1,
+                         "net_r_total": 0.3, "ranking_key_basis": "raw(보정무효)"}],
+            "grade_cohorts": [], "situation_cohorts": [], "regime_side_cohorts": [],
+            "situation_regime_cohorts": [],
+        })
+        body = client.get("/api/cohort").json()
+        assert body["data_status"] == "live"
+        assert body["axes"]["setup"][0]["label"] == "ORB"
+
+    def test_post_rejected(self, client):
+        assert client.post("/api/cohort").status_code == 405
+
+
 # ── 전략카드/섹터/미장 슬라이스 라우트 (/api/sector_rs · /api/us/scan) ──────────────────
 
 

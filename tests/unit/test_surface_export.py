@@ -9,10 +9,12 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 from datetime import UTC, datetime
 
+import pytest
 from trade.entry.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
@@ -218,6 +220,56 @@ def test_build_scenarios_section_current_price_from_marks():
     assert w2["current_price_asof"] is None
     assert w2["current_price_age_min"] is None
     assert w2["current_price_stale"] is None
+
+
+# ── R2: 계획 stop(시나리오) vs 실행 stop(active_sl) 대조 조인 ─────────────────────────
+def test_annotate_position_plan_stops_join_and_divergence():
+    # 포지션 active_sl=99, 소속 시나리오(entered) 계획 stop=90 → 괴리 = (99-90)/90*100 = +10% (>임계 → divergent).
+    pos_sec = surface_export.build_positions_section([_position()])
+    scen_sec = surface_export.build_scenarios_section([], [_scenario(stop=90.0)])
+    surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
+    (row,) = pos_sec["rows"]
+    assert row["plan_stop"] == 90.0
+    assert row["plan_stop_divergence_pct"] == pytest.approx(10.0)
+    assert row["plan_stop_divergent"] is True
+
+
+def test_annotate_position_plan_stops_prefers_entered_over_watching():
+    pos_sec = surface_export.build_positions_section([_position()])
+    scen_sec = surface_export.build_scenarios_section(
+        [_scenario(stop=80.0)], [_scenario(stop=90.0)]  # watching stop=80, entered stop=90
+    )
+    surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
+    assert pos_sec["rows"][0]["plan_stop"] == 90.0  # entered 우선
+
+
+def test_annotate_position_plan_stops_within_threshold_not_divergent():
+    # active_sl=90.5, plan_stop=90 → +0.56% (< 임계 1.0%) → 강조 안 함(정상 트레일).
+    pos = dataclasses.replace(_position(), current_stop=90.5)
+    pos_sec = surface_export.build_positions_section([pos])
+    scen_sec = surface_export.build_scenarios_section([], [_scenario(stop=90.0)])
+    surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
+    row = pos_sec["rows"][0]
+    assert row["plan_stop_divergence_pct"] == pytest.approx((90.5 - 90.0) / 90.0 * 100.0)
+    assert row["plan_stop_divergent"] is False
+
+
+def test_annotate_position_plan_stops_no_match_is_honest_blank():
+    pos_sec = surface_export.build_positions_section([_position(symbol="005930")])
+    scen_sec = surface_export.build_scenarios_section([], [_scenario(symbol="000660", stop=90.0)])
+    surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
+    row = pos_sec["rows"][0]
+    assert row["plan_stop"] is None
+    assert row["plan_stop_divergence_pct"] is None
+    assert row["plan_stop_divergent"] is False
+
+
+def test_annotate_position_plan_stops_empty_rows_noop():
+    pos_sec = surface_export.build_positions_section([])  # honest-blank rows=[]
+    scen_sec = surface_export.build_scenarios_section([], [_scenario(stop=90.0)])
+    # broken/blank 섹션에도 raise 없이 no-op.
+    surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
+    assert pos_sec["rows"] == []
 
 
 def test_build_watchlist_section_price_context(tmp_path):

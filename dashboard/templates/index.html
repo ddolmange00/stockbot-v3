@@ -466,6 +466,11 @@
         <h2>🔭 활성화 게이트 빈도 <span class="hint muted">candidate ≠ 매수신호 — 이 게이트들이 확인돼야 감시·진입</span></h2>
         <div class="body"><div id="scActivation"></div></div>
       </section>
+      <!-- W6-S5: EOD cohort 리더 — 축별(setup·grade·situation·regime×side) net-R 표(run_eod_cohort 최신) -->
+      <section>
+        <h2>🧮 EOD cohort — 축별 net-R <span class="hint muted" id="cohortMeta">청산 원장 집계(setup·grade·situation·regime×side) · EOD 배치 산출 · sparse=표본부족(판정 보류)</span></h2>
+        <div class="body"><div id="cohortPanel"></div></div>
+      </section>
       <!-- P1-4b: 봇 발전 — improvement_loop promotion 기록(측정 통과한 가중 후보 증거) -->
       <section>
         <h2>🧪 봇 발전 — 측정 promotion 기록 <span class="hint muted">DSR/purged-PBO·≥2 cohort probation을 통과한 시그널 후보(=가중 *후보 증거*, 자동 가중 아님 · V3 ⑤)</span></h2>
@@ -537,6 +542,7 @@
     let spgCumRChart = null, spgRollRChart = null, spgUwRChart = null;  // 성장 추세(R) 차트 핸들
     let latestScan = null, latestShadow = null, latestShadowPerf = null;  // 탭 전환 재렌더용 전역 데이터 상태
     let latestAlerts = null, latestObsHistory = null, latestImprovement = null;
+    let latestCohort = null;
     let latestUsScan = null, latestUsShadowPerf = null;
     const CH_GRID = "rgba(139,150,165,0.10)", CH_TICK = "#8b96a5";
     const CH_GREEN = "rgba(61,214,140,0.85)", CH_RED = "rgba(240,113,120,0.85)";
@@ -678,6 +684,7 @@
       alerts: "/api/alerts",
       observation_history: "/api/observation_history",
       improvement: "/api/improvement",
+      cohort: "/api/cohort",
       us_scan: "/api/us/scan",
       us_shadow_perf: "/api/us/shadow_perf",
     };
@@ -688,7 +695,7 @@
       cands:   [API.surface],
       live:    [API.surface, API.alerts],
       review:  [API.surface, API.shadow_perf, API.observation_history],
-      diag:    [API.surface, API.shadow, API.improvement],
+      diag:    [API.surface, API.shadow, API.improvement, API.cohort],
       usStock: [API.surface, API.us_scan, API.us_shadow_perf],
     };
     const activeTabId = () => {
@@ -1100,6 +1107,48 @@
           { key: "selection_mode", label: "mode" },
         ]);
       }
+      el.innerHTML = html;
+    }
+
+    // W6-S5: EOD cohort 리더 — 축별(setup·grade·situation·regime×side) net-R 표. offline/broken 정직 표기.
+    const _COHORT_AXES = [
+      ["setup", "셋업(setup)"], ["grade", "확신등급(grade)"],
+      ["situation", "국면(situation)"], ["regime_side", "레짐×방향"],
+    ];
+    function renderCohort(d) {
+      const el = $("cohortPanel"); if (!el) return;
+      d = d || {};
+      if (d.data_status === "broken") {
+        $("cohortMeta").textContent = d.source_file ? `${d.source_file} · 구버전/손상` : "구버전/손상";
+        el.innerHTML = `<div class="offline-note">cohort 리포트 판독 불가 — ${esc(d.error || "손상")}. run_eod_cohort.py 재실행 시 현행 스키마로 갱신됩니다.</div>`;
+        return;
+      }
+      if (d.data_status !== "live") {
+        $("cohortMeta").textContent = "EOD 미실행";
+        el.innerHTML = '<div class="empty">cohort 리포트 없음 — 장 마감 후 run_eod_cohort.py(EOD 배치)가 청산 원장을 집계해 산출합니다. 청산 표본 누적 전엔 비어 있는 게 정상.</div>';
+        return;
+      }
+      const s = d.summary || {};
+      $("cohortMeta").textContent =
+        `${esc(d.asof_session || "—")} · 청산 ${fmt(s.closed_trades)}건 · eligible ${fmt(s.eligible_trades)} · v${fmt(d.version)}`;
+      const axes = d.axes || {};
+      const rMul = (v) => v == null ? "—" : `<span class="${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : ""}${v.toFixed(3)}R</span>`;
+      const cols = [
+        { key: "label", label: "cohort", render: (v, row) => row.sparse
+            ? `${esc(v)} <span class="badge" title="${esc(row.sample_note || "표본 부족")}">표본부족</span>` : esc(v) },
+        { key: "n", label: "n", num: true },
+        { key: "win_rate", label: "승률", num: true, render: v => v != null ? `${Math.round(v * 100)}%` : "—" },
+        { key: "expectancy_r", label: "net-R 평균", num: true, render: rMul },
+        { key: "net_r_total", label: "누적 net-R", num: true, render: rMul },
+      ];
+      let html = "";
+      for (const [key, label] of _COHORT_AXES) {
+        const rows = axes[key] || [];
+        html += `<div class="subhead">${esc(label)}</div>`;
+        html += rows.length ? table(rows, cols)
+          : '<div class="muted" style="margin:2px 0 8px">셀 0건(해당 축 귀속 표본 없음 — 정상)</div>';
+      }
+      if (d.blank_reason) html += `<div class="rq-hint muted" style="margin-top:8px">${esc(d.blank_reason)}</div>`;
       el.innerHTML = html;
     }
 
@@ -1839,7 +1888,15 @@
         { key:"r_now",label:"R",num:true,render:v=>v!=null?`<b class="${cls(v)}">${num(v,2)}</b>`:"—" },
         { key:"mfe_r",label:"MFE",num:true,title:"최대 유리 여정(R)",render:v=>v!=null?`<span class="up">${num(v,2)}</span>`:"—" },
         { key:"mae_r",label:"MAE",num:true,title:"최대 불리 여정(R) — shadow_book 미직렬화 시 —",render:v=>v!=null?`<span class="down">${num(v,2)}</span>`:'<span class="muted">—</span>' },
-        { key:"active_sl",label:"SL",num:true },{ key:"tp1_done",label:"tp1",render:bool },
+        { key:"active_sl",label:"실행SL",num:true,title:"실행 stop(resolve_stop_source_level+트레일)",render:v=>v!=null?num(v,0):"—" },
+        { key:"plan_stop",label:"계획SL",num:true,title:"소속 시나리오 계획 stop(plan-time)",render:v=>v!=null?num(v,0):'<span class="muted" title="소속 시나리오 미조인">—</span>' },
+        { key:"plan_stop_divergence_pct",label:"괴리",num:true,title:"(실행-계획)/계획 · 표시↔실행 발산 감시(음=실행 stop 이 계획보다 느슨=이상)",render:(v,row)=>{
+            if(v==null) return '<span class="muted">—</span>';
+            const sign=v>0?"+":"", strong=row.plan_stop_divergent;
+            const c=v<0?"down":(strong?"warn":"muted");
+            return `<span class="${c}"${strong?' style="font-weight:700"':''}>${sign}${num(v,2)}%</span>`;
+          } },
+        { key:"tp1_done",label:"tp1",render:bool },
       ]) : sectionBlank(pos);
 
       // 워치리스트 — surface watchlist 섹션(큐레이션 SSOT: 등록 소스·사유·스캔 전략). honest/broken blank 구분.
@@ -1904,6 +1961,7 @@
       if (byPath[API.alerts] != null) latestAlerts = byPath[API.alerts];
       if (byPath[API.observation_history] != null) latestObsHistory = byPath[API.observation_history];
       if (byPath[API.improvement] != null) latestImprovement = byPath[API.improvement];
+      if (byPath[API.cohort] != null) latestCohort = byPath[API.cohort];
       if (byPath[API.us_scan] != null) latestUsScan = byPath[API.us_scan];
       if (byPath[API.us_shadow_perf] != null) latestUsShadowPerf = byPath[API.us_shadow_perf];
 
@@ -1946,6 +2004,7 @@
         if (surface !== null || latestShadow !== null) paintSafety(surface, latestShadow);
         if (latestShadow !== null) paintShadow(latestShadow);
         renderImprovement(latestImprovement);
+        renderCohort(latestCohort);
         paintSignalInventory();
       }
       if (tab === "usStock") {

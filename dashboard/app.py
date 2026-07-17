@@ -32,6 +32,7 @@ from trade.shared.paths import (
     verdict_reports_dir,
 )
 
+from dashboard.cohort_reader import CohortReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
@@ -99,6 +100,9 @@ def create_app(
     # S1 (dashboard_redesign): Gen2 실매매(반사실) 성과 — shadow가 counterfactual 파티션에 쓴 trade_events
     # → ClosedTrade 집계(P&L 시계열·KPI·오픈/청산·archetype). 옛 Gen1 paper_order_log(死) 대체. gross 전용(net=D2).
     shadow_perf = ShadowPerfReader(log_dir, mode="counterfactual", name_resolver=name_resolver)
+    # W6-S5(측정 탭): EOD situation/regimexside/setup/grade cohort 리포트 직독 — run_eod_cohort.py 가
+    # counterfactual 파티션에 쓴 cohort_report_<date>.json 최신본을 축별 net-R 표로 투영(재계산 0·offline-honest).
+    cohort = CohortReader(log_dir, mode="counterfactual")
     # S6b (dashboard_redesign): 진입 위치 차트용 일봉 OHLCV — pykrx(무인증 공개 소스·시크릿 0·ticker_names 동형).
     # 대시보드는 비밀값을 읽지 않으므로 KIS 앱키 대신 pykrx 일봉을 캔들 소스로 쓴다. 백그라운드 캐시·offline-honest.
     stock_chart = StockChartReader()
@@ -210,6 +214,12 @@ def create_app(
     def improvement_state() -> JSONResponse:
         """봇 발전(P1-4): improvement_loop promotion 기록 — 측정 통과한 가중 후보 증거(read-only)."""
         return JSONResponse(improvement.state())
+
+    @app.get("/api/cohort")
+    def cohort_state() -> JSONResponse:
+        """측정 탭(W6-S5): EOD cohort 리포트 — 축별(setup·grade·situation·regimexside) net-R·승률·표본.
+        run_eod_cohort.py 최신 리포트 직독(재계산 0). 미실행=offline·구버전 스키마=broken(정직)."""
+        return JSONResponse(cohort.state())
 
     return app
 
