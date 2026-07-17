@@ -107,6 +107,14 @@ no_stop_level 등 21 스킵+쿨다운 34 차단·시나리오 무효화→워치
 
 ## 6. 진행 커서 (매 회차 갱신 — 최신이 맨 위)
 
+- **[W7-iter-2 2026-07-17 저녁 — W7 코드 완주]** 슬라이스 5종 전부 커밋: W7-1a(`9f72d48` re-intake+origin)·W7-3(`c6c3d98`
+  2-lane)·W7-2(`6658b55` 무효화→워치 강등)·W7-1b+게이트+버그픽스(`0b88666` rescue·지표 피드 prod 허용·rewrite_preentry
+  기하 정합). 검수 = code-reviewer 4회 전부 MERGE-OK(S0/S1 0)·needs-run lead 실측 폐쇄. 최종 게이트 = 전체 pytest
+  exit=0(100%·FAILED 0)·ruff 전 스코프 0·tree clean. **운영**: owner 가 주 키 실전(prod) 조회 전용 전환(계좌끝 58·
+  ENABLE_TRADING=false — KIS 모의서버 장애 회피)·재기동 후 관찰 패스 정상(observe_pass_failed 0)·re-intake 실동작
+  (41 attempted/9 updated)·라이브 표면화 버그(rewrite entry2 불변식) 당일 발견→수정→커밋. 잔여 = §4 W7 잔여위험
+  ①~⑥(polish 슬라이스)·W7-1b rescue 실효율 평일 실측·P-0 모의서버 복구 시 롤백 여부(owner). verdict =
+  self-reviewed, no cross-model(발주 무접촉 — Grok/codex 는 라이브 점화 게이트 예약).
 - **[W7-iter-1 2026-07-17 오후] 캠페인 재개(owner "루프로 현문제점 싹 해결")**: W7 실가동 정합 웨이브 등재(§4) — 07-17 장중
   실관측 6갭(boot/장중 re-intake 부재·무효화→워치 삭제 부재·2-lane 미분리·no_stop_level 재산출 부재·잔고폴 장애 전파)을
   슬라이스화. 가동: W7-1a coder(opus·origin+re-intake 패스) + W7-1b researcher(설계) 병렬 → 착지 후 W7-2∥W7-3.
