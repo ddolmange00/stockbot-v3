@@ -24,9 +24,9 @@ updated: 2026-07-17
 | W1-C3 | A-4: 종가확정 하방 무효화 — RETEST_ARMED에서 close<level×(1−buf) → ABORTED (decide_support_lost 미러·break_failed). advance_retest survivors 전환(terminal evict+쿨다운)·observe/order 파리티 자동 | [x] `d56f1c1` (break_failed TDD·전이표+store abort/evict 테스트; 억제-단조 강등-only) |
 | W1-C4 | B-5: X-1 RVOL transient-None **계측 배선 + fail-open 존치 lock**(W3 검수 정정 — rvol 생산자는 shadow 실재[KisIndicatorFeed 자동 조립]·갭=transient None). rvol_unavailable 스탬프(EntryConfirmResult→EntryEvalRow 양 루프)·docstring X-1 lock(trade-0 방지·강도 bypass fail-closed 층위 분리). **hold 승격은 평일 transient-None 빈도 실측 후 재론**(정책 무변경·측정만) | [x] 계측+lock 완료(B-5 커밋). ⛔게이트: 평일 None 빈도 실측 전 hold 승격 금지 |
 | W1-C5 | 강도 bypass 활성(RVOL_strong/turnover_strong prior 조사→env 노출·shadow 보정) — C4 후 | [ ] |
-| W1-C6 | A-3: 사건 어휘 확장 — rejection_wick predicate(retest.py). hold_N_bars = ScenarioRecord bar buffer durable 확장 별도 | [ ] |
+| W1-C6 | A-3: 사건 어휘 확장 — rejection_wick·hold_above_n_bars·touched_level predicate(retest.py 확정 분봉·honest-None) + _retest_hold_verdict 분봉 우선 확증(touched AND hold, wick 가점 OR·폴백=세션 스칼라 byte-identical) + KisIndicatorFeed 확정 분봉 버퍼(swing_low fetch 공유·forming drop fetch-시점 고정·cap 30) + observe/order 동형 배선(RETEST_ARMED 만 fetch = rate-limit 예산)·reason `c1c_retest_minute` provenance | [x] `57eae92` (safety-auditor 보완 S2 anti-chase touch 필수 + S3 분경계 forming 승격 차단 반영; TDD 분기표+lock 테스트·11370 passed·ruff clean) |
 
-잔여 위험 귀속: 큐 매핑 커버리지 계측=C1c-2(BACKLOG)·일봉 granularity 확증 지연=W1-C6 hold_N_bars·rvol 부재 bypass 무력=W1-C4(강도 bypass 는 W1-C5·rvol raw None fail-CLOSED)·X-1 transient-None fail-open 빈도=W1-C4 계측(평일 실측 후 hold 승격 재론)·TRIGGERED writer 2중 합법성=W1-C1 테스트. order-path 전 슬라이스 = safety-auditor+grok+codex 교차 후 커밋.
+잔여 위험 귀속: 큐 매핑 커버리지 계측 + **W1-C6 minute-confirmed 발화 빈도·prior 보정(hold_n=2·wick ratio=1.0 — env RETEST_HOLD_BARS/RETEST_WICK_BODY_RATIO)** = C1c-2(BACKLOG·평일 shadow 실측·`c1c_retest_minute` reason 으로 관측)·분봉 버퍼 부재 시(장전·fetch 실패) 확증 = 세션 스칼라 근사 잔존(정직 폴백·provenance 로 구분)·rvol 부재 bypass 무력=W1-C4(강도 bypass 는 W1-C5·rvol raw None fail-CLOSED)·X-1 transient-None fail-open 빈도=W1-C4 계측(평일 실측 후 hold 승격 재론)·TRIGGERED writer 2중 합법성=W1-C1 테스트. order-path 전 슬라이스 = safety-auditor+grok+codex 교차 후 커밋.
 
 ### W1-C1 교차검수 판정 (lead 2026-07-17 iter-12 — grok-4.5 + gpt-5.6-sol 실소환)
 
