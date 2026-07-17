@@ -154,6 +154,9 @@ class KisIndicatorFeed:
         # P-RS-day-b / W1-C6: 당일 분봉 원시 버퍼 캐시 — symbol → (fetched_at, bars). TTL 로 rate 절약.
         # swing_low(manage) 와 confirmed-bars(C1c 리테스트 확증)가 **동일 fetch 공유**(추가 KIS 콜 0).
         self._bars_cache: dict[str, tuple[datetime, tuple[MinuteBar, ...] | None]] = {}
+        # F-4: TTL 만료 = 풀 재페이지가 아니라 **증분 fetch**(마지막 캐시 봉 이후만·_intraday_bars).
+        # 따라서 이 값은 "몇 초마다 13콜을 다시 내나"가 아니라 "분봉 신선도 갱신 주기"이며, 틱 길이가
+        # 이를 초과해도 비용은 틱당 ~1콜/포지션에 머문다(자기무력화 루프 해소·PLAN §6-1 F-4).
         self._swing_ttl_s: float = 90.0
         # W1-C6: 확정 분봉 버퍼 상한(메모리 bound). 리테스트 홀드(N봉)·pin-bar 판정에 최근 몇 봉이면 충분.
         self._bars_buffer_cap: int = 30
@@ -187,24 +190,59 @@ class KisIndicatorFeed:
             ts, val = hit
             if (now - ts).total_seconds() < self._swing_ttl_s:
                 return ts, val
+        now_kst = now.astimezone(_KST)
+        # F-4(PLAN §6-1): TTL 만료여도 **당일 캐시가 있으면 증분 fetch** — 마지막 캐시 봉 시각을
+        # stop_at 으로 주면 그 이후 페이지만 받는다(대개 1콜=30봉). 구 코드는 만료마다 09:00 소급
+        # 풀 페이지백(~13콜)이라, 틱 길이 > TTL 이면 매 틱 13N 콜을 상각 0 으로 지불 → 틱이 더
+        # 길어지는 자기무력화 루프였다(N>=2 상시 미스). 증분이면 콜 수가 틱 길이와 무관해진다.
+        # 풀 페이지백 = 첫 fetch·직전 실패(캐시 None)·날짜 넘김(어제 봉을 오늘 시리즈에 병합 금지)만.
+        cached: tuple[MinuteBar, ...] | None = hit[1] if hit is not None else None
+        incremental_from: tuple[MinuteBar, ...] | None = (
+            cached
+            if cached and cached[-1].timestamp.astimezone(_KST).date() == now_kst.date()
+            else None
+        )
         bars: tuple[MinuteBar, ...] | None
         try:
             from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_bars
 
-            now_kst = now.astimezone(_KST)
             anchor = now_kst.strftime("%H%M%S")
+            stop_at = (
+                incremental_from[-1].timestamp.astimezone(_KST).strftime("%H%M%S")
+                if incremental_from is not None
+                else "090000"
+            )
             fetched = fetch_intraday_minute_bars(
                 self._client,
                 symbol,
                 anchor_hhmmss=anchor,
-                stop_at_hhmmss="090000",
+                stop_at_hhmmss=stop_at,
             )
-            bars = tuple(fetched) if fetched else None
+            if incremental_from is not None:
+                # 병합: timestamp 키 dedup — **신규 우선**(마지막 캐시 봉이 fetch 당시 forming 이었으면
+                # 새 fetch 가 완성본·구 stale-partial close 정정).
+                merged = {b.timestamp: b for b in incremental_from}
+                merged.update({b.timestamp: b for b in fetched})
+                bars = tuple(sorted(merged.values(), key=lambda b: b.timestamp)) or None
+                # 확정 기준 시각(fetched_at)은 **마지막 캐시 봉이 재전송·정정됐을 때만** now 로 전진
+                # (검수 MAJOR #4). 정상 증분은 stop_at floor 규칙상 그 봉을 반드시 재전송하지만,
+                # transient 빈 응답(예외 아닌 `[]`)은 재전송이 없다 — 그때 fetched_at 을 전진시키면
+                # fetch 당시 forming 이던 마지막 캐시 봉이 새 시각 기준으로 확정 "승격"돼 stale-partial
+                # close 가 confirmed 로 샌다(C1c 리테스트 확증 오염). 구 시각 유지 = TTL 관점 계속
+                # 만료 → 다음 호출이 재시도(증분 1콜·저렴) — 성공할 때까지 확정 기준이 안 움직인다.
+                _last_ts = incremental_from[-1].timestamp
+                fetched_at = (
+                    now if any(b.timestamp == _last_ts for b in fetched) else hit[0]  # type: ignore[index]
+                )
+            else:
+                bars = tuple(fetched) if fetched else None
+                fetched_at = now
         except Exception as exc:  # fail-soft: manage/entry 분봉 실패가 청산/관리/진입 전체를 죽이지 않음
             logger.warning("intraday_bars_fetch_failed for %s: %s", symbol, exc)
             bars = None
-        self._bars_cache[symbol] = (now, bars)
-        return now, bars
+            fetched_at = now
+        self._bars_cache[symbol] = (fetched_at, bars)
+        return fetched_at, bars
 
     def get_intraday_swing_low(self, symbol: str) -> float | None:
         """P-RS 단타축: 당일 분봉 확인 스윙 저(``compute_intraday_swing_low``).

@@ -566,3 +566,182 @@ def test_confirmed_bars_fail_soft_none(monkeypatch):
         assert feed.get_intraday_swing_low("005930") is None
     finally:
         http.close()
+
+
+# ════════════ F-4(PLAN §6-1): TTL 만료 = 풀 재페이지네이션 → 증분 fetch (자기무력화 루프 해소) ════════════
+#
+# 자기무력화: 틱 길이 > TTL(90s) 이면 매 틱 전 포지션이 TTL 미스 → 09:00 소급 ~13콜을 매 틱 지불
+# (상각 0) → 틱이 더 길어짐(양성 피드백·N>=2 에서 상시 미스). 근본 수정 = TTL 미스여도 **당일 캐시가
+# 있으면 마지막 캐시 봉 시각을 stop_at 으로 증분 fetch**(대개 1콜=30봉) 후 병합 — 풀 페이지백은
+# 첫 fetch·날짜 넘김에만. 콜 수가 틱 길이와 무관해져 루프가 끊긴다.
+
+
+def test_f4_ttl_expiry_fetches_incrementally_from_last_cached_bar(monkeypatch):
+    """TTL 만료 + 당일 캐시 → stop_at = 마지막 캐시 봉 시각(풀 090000 아님) + 병합(신규 우선)."""
+    from datetime import timedelta
+
+    from trade.shared.market_session import KST
+
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    clock = {"now": datetime(2026, 5, 29, 14, 59, 30, tzinfo=KST)}
+    feed, http = _feed(transport, now=None)
+    feed._now_fn = lambda: clock["now"]  # type: ignore[assignment]
+    stops: list = []
+
+    def _fake_fetch(_client, _symbol, **kw):
+        stops.append(kw.get("stop_at_hhmmss"))
+        if len(stops) == 1:  # 첫 fetch = 풀
+            return [_mbar("1457", 100, 101, 99.5, 100.2), _mbar("1458", 100.2, 101, 100, 100.5)]
+        # 증분 — stop_at 이전 봉(1458 재전송·확정 close 로 갱신) + 신규 봉
+        return [_mbar("1458", 100.2, 101, 100, 100.7), _mbar("1459", 100.7, 102, 100.5, 101.0)]
+
+    monkeypatch.setattr(
+        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_bars", _fake_fetch
+    )
+    try:
+        _ts, bars1 = feed._intraday_bars("005930")
+        assert stops == ["090000"], "첫 fetch 는 풀 페이지백"
+        assert bars1 is not None and len(bars1) == 2
+
+        clock["now"] = clock["now"] + timedelta(seconds=120)  # TTL(90s) 만료
+        _ts2, bars2 = feed._intraday_bars("005930")
+        assert stops[1] == "145800", f"증분 anchor 가 마지막 캐시 봉 시각이어야: {stops}"
+        assert bars2 is not None
+        assert [b.timestamp.strftime("%H%M") for b in bars2] == ["1457", "1458", "1459"]
+        assert bars2[1].close == 100.7, "겹친 봉은 신규 fetch 우선(fetch 당시 forming 정정)"
+    finally:
+        http.close()
+
+
+def test_f4_incremental_empty_keeps_cache(monkeypatch):
+    """증분 결과 빈 리스트(새 확정봉 없음) → 캐시 봉 유지(None 으로 지우지 않는다)."""
+    from datetime import timedelta
+
+    from trade.shared.market_session import KST
+
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    clock = {"now": datetime(2026, 5, 29, 14, 59, 30, tzinfo=KST)}
+    feed, http = _feed(transport, now=None)
+    feed._now_fn = lambda: clock["now"]  # type: ignore[assignment]
+    calls = {"n": 0}
+
+    def _fake_fetch(_client, _symbol, **_kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_mbar("1458", 100, 101, 99.5, 100.5)]
+        return []  # 증분: 새 봉 없음
+
+    monkeypatch.setattr(
+        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_bars", _fake_fetch
+    )
+    try:
+        feed._intraday_bars("005930")
+        clock["now"] = clock["now"] + timedelta(seconds=120)
+        _ts, bars = feed._intraday_bars("005930")
+        assert bars is not None and len(bars) == 1, "빈 증분이 캐시를 지우면 안 된다"
+        assert calls["n"] == 2
+    finally:
+        http.close()
+
+
+def test_f4_cross_date_cache_full_refetch(monkeypatch):
+    """캐시 마지막 봉이 다른 거래일 → 증분 금지·풀 페이지백(어제 봉을 오늘 시리즈에 병합 금지)."""
+    from datetime import timedelta
+
+    from trade.shared.market_session import KST
+
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    clock = {"now": datetime(2026, 5, 29, 15, 20, 0, tzinfo=KST)}
+    feed, http = _feed(transport, now=None)
+    feed._now_fn = lambda: clock["now"]  # type: ignore[assignment]
+    stops: list = []
+
+    def _fake_fetch(_client, _symbol, **kw):
+        stops.append(kw.get("stop_at_hhmmss"))
+        return [_mbar("1519", 100, 101, 99.5, 100.5)]
+
+    monkeypatch.setattr(
+        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_bars", _fake_fetch
+    )
+    try:
+        feed._intraday_bars("005930")
+        clock["now"] = clock["now"] + timedelta(days=1)  # 다음 날
+        feed._intraday_bars("005930")
+        assert stops == ["090000", "090000"], f"날짜 넘김은 풀 재fetch 여야: {stops}"
+    finally:
+        http.close()
+
+
+def test_f4_empty_incremental_does_not_promote_forming_bar(monkeypatch):
+    """검수 MAJOR #4 잠금: 빈 증분이 fetched_at 을 전진시켜 forming 봉을 승격하면 안 된다.
+
+    T1=14:58:30 풀 fetch — 14:58 봉 = forming(partial close 100.1) → confirmed 제외.
+    T2=15:00:10 TTL 만료·증분이 transient 로 **빈 리스트** 반환. 마지막 캐시 봉(14:58)이
+    재전송·정정되지 않았으므로 확정 기준 시각은 전진하면 안 되고, 14:58@100.1(stale partial)이
+    confirmed 로 새어 들어가면 C1c 리테스트 확증이 거짓 트리거를 소비한다.
+    """
+    from datetime import timedelta
+
+    from trade.shared.market_session import KST
+
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    clock = {"now": datetime(2026, 5, 29, 14, 58, 30, tzinfo=KST)}
+    feed, http = _feed(transport, now=None)
+    feed._now_fn = lambda: clock["now"]  # type: ignore[assignment]
+    calls = {"n": 0}
+
+    def _fake_fetch(_client, _symbol, **_kw):
+        calls["n"] += 1
+        if calls["n"] == 1:  # 14:58 봉 = fetch 당시 forming(partial close)
+            return [_mbar("1457", 100, 101, 99.5, 100.4), _mbar("1458", 100.4, 101, 100, 100.1)]
+        return []  # 증분 transient: 빈 output2
+
+    monkeypatch.setattr(
+        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_bars", _fake_fetch
+    )
+    try:
+        bars1 = feed.get_intraday_confirmed_bars("005930")
+        assert [b.timestamp.strftime("%H%M") for b in (bars1 or ())] == ["1457"]
+
+        clock["now"] = clock["now"] + timedelta(seconds=100)  # 15:00:10 — TTL 만료·분 경계 넘음
+        bars2 = feed.get_intraday_confirmed_bars("005930")
+        assert calls["n"] == 2
+        assert [b.timestamp.strftime("%H%M") for b in (bars2 or ())] == ["1457"], (
+            "빈 증분 후 14:58 stale-partial(100.1) 이 confirmed 로 승격됐다 — fetched_at 전진 결함"
+        )
+    finally:
+        http.close()
+
+
+def test_f4_empty_incremental_retries_next_call(monkeypatch):
+    """빈 증분 = 확정 기준 미전진 → TTL 관점에서 여전히 만료 → 다음 호출이 재시도(1콜·저렴)."""
+    from datetime import timedelta
+
+    from trade.shared.market_session import KST
+
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    clock = {"now": datetime(2026, 5, 29, 14, 58, 30, tzinfo=KST)}
+    feed, http = _feed(transport, now=None)
+    feed._now_fn = lambda: clock["now"]  # type: ignore[assignment]
+    calls = {"n": 0}
+
+    def _fake_fetch(_client, _symbol, **_kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [_mbar("1458", 100.4, 101, 100, 100.1)]
+        if calls["n"] == 2:
+            return []  # transient
+        return [_mbar("1458", 100.4, 101, 100, 100.9), _mbar("1459", 100.9, 102, 100.5, 101.0)]
+
+    monkeypatch.setattr(
+        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_bars", _fake_fetch
+    )
+    try:
+        feed._intraday_bars("005930")
+        clock["now"] = clock["now"] + timedelta(seconds=100)
+        feed._intraday_bars("005930")            # 빈 증분(2콜째)
+        _ts, bars = feed._intraday_bars("005930")  # 즉시 재호출 — TTL 미전진이라 재시도돼야
+        assert calls["n"] == 3, "빈 증분이 TTL 을 전진시켜 재시도가 억제됐다"
+        assert bars is not None and bars[-1].close == 101.0
+    finally:
+        http.close()
