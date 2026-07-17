@@ -129,6 +129,65 @@ class _WatchlistIntakeScheduler:
             self._stop.wait(self._period)
 
 
+# W7-1a: 시나리오 re-intake 패스 주기 기본(분). env ``REINTAKE_INTERVAL_MIN`` 로 조정.
+_DEFAULT_REINTAKE_INTERVAL_MIN = 5.0
+
+
+class _ReintakeThread:
+    """당일 최신 후보 파일을 주기 재읽기해 큐 밖 후보를 멱등 재적재하는 데몬(W7-1a).
+
+    시나리오 생성이 스캔 슬롯에만 묶여 ①재부팅 ②쿨다운 해제 ③큐 퇴출 후 재적재 기회가 다음 스캔까지
+    0인 갭을 닫는다. 파일 좌표 재읽기만(네트워크 fetch 0·KIS/KRX 호출 0·주문 0·trade-inert). 큐 파일
+    락(``scenario_queue.lock``) 기반이라 스캔 슬롯의 enqueue 와 동시성 안전.
+
+    Fail-soft by construction: :func:`reintake_latest_candidate_file` 은 파일 부재/손상을 no-op 로 삼키고,
+    그 밖의 어떤 예외도 여기서 잡아(trade-tick 스레드로 절대 전파 안 함) 로그만 남긴다. 기동 직후 1회 즉시
+    실행(부팅 복구) 후 주기 반복 — 반복 실패는 로그 폭주 방지로 최초 1회만 warning, 이후 debug.
+    """
+
+    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        from trade.shared.paths import DATA_OBSERVE_DIR, DATA_STATE_DIR
+
+        self._settings = settings
+        self._stop = stop
+        self._state_dir = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+        self._observe_dir = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR
+        self._period = max(
+            60.0,
+            settings.get_float("REINTAKE_INTERVAL_MIN", _DEFAULT_REINTAKE_INTERVAL_MIN) * 60.0,
+        )
+        self._failed_warned = False
+
+    def _run_once(self) -> None:
+        from trade.entry.scenario_intake import reintake_latest_candidate_file
+        from trade.entry.scenario_queue import ScenarioQueueStore
+        from trade.shared.paths import scenario_queue_path
+
+        try:
+            now = datetime.now(_KST)
+            store = ScenarioQueueStore(path=scenario_queue_path(self._state_dir))
+            summary = reintake_latest_candidate_file(
+                store,
+                now=now,
+                trading_date=now.strftime("%Y-%m-%d"),
+                observe_dir=self._observe_dir,
+            )
+            log.info("reintake_pass", extra=summary)
+            self._failed_warned = False
+        except Exception as exc:  # re-intake must NEVER crash the trade tick (fail-soft)
+            if not self._failed_warned:
+                log.warning("reintake_failed", extra={"error": repr(exc)})
+                self._failed_warned = True
+            else:
+                log.debug("reintake_failed_again", extra={"error": repr(exc)})
+
+    def run(self) -> None:
+        # 기동 직후 1회 즉시 실행(부팅 복구) → 이후 주기 반복(surface-export 스케줄러 동형).
+        while not self._stop.is_set():
+            self._run_once()
+            self._stop.wait(self._period)
+
+
 class _ScanScheduler:
     """In-process port of the restart_bot.sh scan scheduler (1-min tick, done markers).
 
@@ -348,6 +407,13 @@ def main(argv: list[str] | None = None) -> None:
         target=watch_intake.run, name="watchlist-intake", daemon=True
     )
     watch_intake_thread.start()
+
+    # W7-1a: 시나리오 re-intake 데몬(prior-first 기본 ON·opt-out only). 당일 최신 후보 파일을 주기 재읽기해
+    # 큐 밖 후보를 멱등 재적재 — 재부팅/쿨다운해제/큐퇴출 후 재적재 기회 갭을 닫는다(네트워크 0·주문 0).
+    if settings.get_bool("REINTAKE_ENABLED", True):
+        reintake = _ReintakeThread(settings, stop=stop)
+        reintake_thread = threading.Thread(target=reintake.run, name="reintake", daemon=True)
+        reintake_thread.start()
 
     if args.dry_dispatch:
         log.info("runner_dry_dispatch", extra={"mode": mode})

@@ -849,3 +849,43 @@ def test_advance_all_expires_stale_retest_armed(tmp_path):
         t.from_state is ScenarioState.RETEST_ARMED and t.to_state is ScenarioState.EXPIRED
         for t in trans
     )
+
+
+# ── W7-1a: ScenarioRecord.origin (lane 축) ───────────────────────────────────────
+def test_origin_defaults_to_scan():
+    """origin 미지정 = "scan" 기본(스캔 산출 후보의 lane 축)."""
+    assert _pullback_record().origin == "scan"
+
+
+def test_origin_roundtrip_to_from_dict():
+    """origin 이 to_dict/from_dict 왕복에서 보존."""
+    rec = _pullback_record(origin="watchlist")
+    back = ScenarioRecord.from_dict(rec.to_dict())
+    assert back.origin == "watchlist"
+
+
+def test_origin_absent_in_legacy_record_defaults_scan():
+    """W7-1a 하위호환: origin 키가 없는 구 레코드(pre-W7 scenario_queue.json) 로드 시 "scan" 기본."""
+    d = _pullback_record().to_dict()
+    del d["origin"]  # pre-W7 영속 레코드 모사
+    back = ScenarioRecord.from_dict(d)
+    assert back.origin == "scan"
+
+
+def test_origin_invalid_value_rejected():
+    """도메인 밖 origin = ScenarioRecordError(fail-loud·corrupt evict)."""
+    with pytest.raises(ScenarioRecordError):
+        _pullback_record(origin="bogus")
+
+
+def test_enqueue_idempotent_update_preserves_origin(tmp_path):
+    """활성 중복 idempotent 갱신 시 기존 레코드의 origin 보존(scenario_id/state 동일 취급)."""
+    store = _store(tmp_path)
+    first = store.enqueue(_pullback_record(origin="watchlist"), data_quality="OK", now=_NOW)
+    assert first.origin == "watchlist"
+    # 같은 (symbol, playbook) 를 origin="scan" 으로 재적재 → 좌표는 갱신되나 origin 은 보존.
+    second = store.enqueue(
+        _pullback_record(origin="scan", entry1=101.0), data_quality="OK", now=_NOW
+    )
+    assert second.scenario_id == first.scenario_id
+    assert second.origin == "watchlist"  # 기존 origin 보존

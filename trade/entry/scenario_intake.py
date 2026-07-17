@@ -20,21 +20,36 @@ archetype 매핑은 watcher 와 **단일 SSOT**(``derive_watcher_spec`` — stra
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from trade.entry.entry_band import point_band, size_bands_worst_case_1r
-from trade.entry.scenario_queue import ScenarioRecord, ScenarioRecordError
+from trade.entry.scenario_queue import (
+    _DATA_REJECT_STATUSES,
+    ScenarioQueueStore,
+    ScenarioRecord,
+    ScenarioRecordError,
+    _data_quality_status,
+)
 from trade.entry.watch.models import Archetype
-from trade.shared.contracts.candidate_schema import STYLES, CandidateItem
-from trade.shared.paths import intake_summary_path
-from trade.shared.utils.atomic_json import write_json
+from trade.shared.contracts.candidate_schema import (
+    STYLES,
+    CandidateFile,
+    CandidateItem,
+    CandidateSchemaError,
+    parse_candidate_file,
+)
+from trade.shared.paths import DATA_OBSERVE_DIR, candidates_dir, intake_summary_path
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now_iso
 from trade.strategy.scenario_template import LEG2_OFF, resolve_scenario_template
 from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 from trade.strategy.trade_plan import resolve_leg2
+from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
 log = get_logger(__name__)
 
@@ -46,6 +61,15 @@ SCENARIO_INTAKE_SUMMARY_SCHEMA = "scenario_intake_summary.v1"
 _PLAYBOOK_ARCHETYPE: dict[str, Archetype] = {
     pb: Archetype[arch] for pb, (arch, _chain) in derive_watcher_spec().items()
 }
+
+
+def _origin_for(item: CandidateItem) -> str:
+    """W7-1a lane 축(심볼 출처) 판정 — 레코드 생성 지점 1곳에서만 스탬프(산재 금지).
+
+    워치리스트 seed 태그(``WATCHLIST_SEED_TAG``, trade/strategy/watchlist.py 가 후보의 ``engine_votes``
+    채널에 부착)가 있으면 "watchlist", 아니면 "scan". enqueue 경로 provenance 가 아니라 심볼 출처(대시보드
+    2-lane 축)다."""
+    return "watchlist" if WATCHLIST_SEED_TAG in item.engine_votes else "scan"
 
 
 def _finite_pos(v: Any) -> bool:
@@ -216,6 +240,7 @@ def _convert(
             scenario_gap_reason=item.scenario_gap_reason,
             scan_profile=scan_profile,
             trading_date=trading_date,
+            origin=_origin_for(item),  # W7-1a lane 축(scan|watchlist) — 레코드 생성 단일 지점 스탬프
             invalidation=tuple(str(x) for x in item.invalidation),
         )
     except ScenarioRecordError as exc:
@@ -337,9 +362,127 @@ def scenarios_from_candidates(
     return out
 
 
+# ── W7-1a: re-intake 패스 (당일 최신 후보 파일 재읽기 → 큐 밖 후보 멱등 재적재) ──────────────────
+# 시나리오 생성이 스캔 슬롯에만 묶여 ①재부팅 ②쿨다운 해제 ③큐 퇴출 후 재적재 기회가 다음 스캔까지 0인
+# 갭을 닫는다. 파일 좌표 재읽기만(네트워크 fetch 0·KIS/KRX 호출 0·주문 0·trade-inert). 신규 primitive
+# 발명 금지 — parse_candidate_file/scenarios_from_candidates/enqueue 재사용(쿨다운·중복·data_quality
+# 게이트는 enqueue 가 이미 소유).
+
+
+def _empty_reintake_summary(reason: str) -> dict[str, Any]:
+    """no-op(파일 부재/손상) 요약 — 정직(honest). 관측용·주문 0."""
+    return {
+        "attempted": 0,
+        "enqueued_new": 0,
+        "updated": 0,
+        "skipped_by_reason": {},
+        "candidates": 0,
+        "trading_date": None,
+        "file": None,
+        "noop_reason": reason,
+    }
+
+
+def reintake_from_candidate_file(
+    raw_file_dict: dict[str, Any],
+    store: ScenarioQueueStore,
+    *,
+    now: datetime,
+    scan_profile: str | None = None,
+) -> dict[str, Any]:
+    """파싱된 candidate 파일(dict) 1개를 시나리오 큐에 멱등 재적재(re-intake·주문 0·R4).
+
+    스캔 producer 의 ``_enqueue_written_scenarios`` 와 동일 파이프라인(파일 루트 ``expires_at`` per-item
+    stamp → ``scenarios_from_candidates`` 재변환 → ``store.enqueue`` 멱등 적재)을 파일 좌표만으로 재실행
+    한다. 쿨다운·활성중복·data_quality 게이트는 ``enqueue`` 가 소유하므로 여기서 재구현하지 않는다.
+
+    반환(관측 요약): ``attempted``(변환 성공 시나리오 수)·``enqueued_new``(신규 적재)·``updated``(활성
+    중복 멱등 갱신·포지션 보존)·``skipped_by_reason``(enqueue 거부: cooldown|data_quality)·``candidates``·
+    ``trading_date``. ``raw_file_dict`` 이 스키마 위반이면 :class:`CandidateSchemaError` (상위 fail-soft)."""
+    cf: CandidateFile = parse_candidate_file(raw_file_dict)
+    # 파일 루트 expires_at 을 per-item stamp — candidate_view 가 트레이더 tick 의 per-tick 만료 좌표를
+    # 실어 나른다(_enqueue_written_scenarios 와 동형·게이트 충실도 100%).
+    stamped = [replace(it, expires_at=cf.expires_at) for it in cf.candidates]
+    scenarios = scenarios_from_candidates(
+        stamped,
+        scan_profile=scan_profile if scan_profile is not None else cf.scan_profile,
+        trading_date=cf.trading_date,
+    )
+    # data_quality 가 파일 전체 CORRUPT/STALE 면 enqueue 는 전 레코드를 거부(None) — 사유 정직 귀속용.
+    data_reject = _data_quality_status(cf.data_quality) in _DATA_REJECT_STATUSES
+    # enqueue 前 활성(비-terminal) (symbol, playbook) 키 스냅샷 — 신규 vs 멱등갱신 판별용(state_map=
+    # 포지션 보유 레코드 포함 전체 활성).
+    pre_keys = set(store.state_map().keys())
+    enqueued_new = 0
+    updated = 0
+    skipped: dict[str, int] = {}
+    for rec in scenarios:
+        key = (rec.symbol, rec.playbook)
+        res = store.enqueue(rec, data_quality=cf.data_quality, now=now)
+        if res is None:
+            reason = "data_quality" if data_reject else "cooldown"
+            skipped[reason] = skipped.get(reason, 0) + 1
+        elif key in pre_keys:
+            updated += 1  # 활성 중복(멱등 갱신) 또는 포지션 보유(좌표 보존)
+        else:
+            enqueued_new += 1
+            pre_keys.add(key)  # 같은 파일 내 동일 키 후속은 갱신으로 계수
+    return {
+        "attempted": len(scenarios),
+        "enqueued_new": enqueued_new,
+        "updated": updated,
+        "skipped_by_reason": skipped,
+        "candidates": len(cf.candidates),
+        "trading_date": cf.trading_date,
+    }
+
+
+def _latest_candidate_file(observe_dir: str | Path | None, *, trading_date: str) -> Path | None:
+    """당일(trading_date) ``candidates_dir`` 하의 ``KR_*_<date>.json`` 중 mtime 최신 1개(없으면 None)."""
+    cdir = candidates_dir(observe_dir if observe_dir is not None else DATA_OBSERVE_DIR)
+    try:
+        files = [p for p in cdir.glob(f"KR_*_{trading_date}.json") if p.is_file()]
+    except OSError:
+        return None
+    if not files:
+        return None
+    return max(files, key=lambda p: p.stat().st_mtime)
+
+
+def reintake_latest_candidate_file(
+    store: ScenarioQueueStore,
+    *,
+    now: datetime,
+    trading_date: str,
+    observe_dir: str | Path | None = None,
+    scan_profile: str | None = None,
+) -> dict[str, Any]:
+    """당일 최신 candidate 파일을 골라 re-intake(파일 부재/손상 = no-op·fail-soft·네트워크 0).
+
+    파일 선택(당일 KR_*_<date>.json mtime 최신) → 읽기 → 파싱 → :func:`reintake_from_candidate_file`.
+    부재/읽기 실패/스키마 위반은 삼키고 no-op 요약을 반환한다(스캔·트레이드 tick 절대 무차단)."""
+    path = _latest_candidate_file(observe_dir, trading_date=trading_date)
+    if path is None:
+        return _empty_reintake_summary("no_candidate_file")
+    try:
+        raw = read_json_or_none(path)
+    except (OSError, ValueError):  # 손상 JSON(JSONDecodeError=ValueError) 등 → no-op
+        return _empty_reintake_summary("unreadable_file")
+    if not isinstance(raw, dict):  # 부재(None) 또는 비-object 루트
+        return _empty_reintake_summary("empty_or_bad_root")
+    try:
+        summary = reintake_from_candidate_file(raw, store, now=now, scan_profile=scan_profile)
+    except CandidateSchemaError:
+        return _empty_reintake_summary("schema_violation")
+    summary["file"] = path.name
+    return summary
+
+
 __all__ = [
     "SCENARIO_INTAKE_SUMMARY_SCHEMA",
     "SKIP_RISK_BUDGET_INFEASIBLE",
     "candidate_to_scenario",
+    "reintake_from_candidate_file",
+    "reintake_latest_candidate_file",
     "scenarios_from_candidates",
 ]

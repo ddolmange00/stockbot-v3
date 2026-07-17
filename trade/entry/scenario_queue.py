@@ -139,6 +139,10 @@ _IN_POSITION: frozenset[ScenarioState] = frozenset(
     {ScenarioState.ENTERED_LEG1, ScenarioState.ENTERED_LEG2}
 )
 
+# W7-1a: lane 축(심볼의 출처) 도메인. 워치리스트 seed 로 유니버스에 든 심볼 = "watchlist", 그 외 스캔
+# 산출 = "scan". enqueue 경로 provenance(어느 코드가 적재했나)가 아니라 후보 origin(대시보드 2-lane 축).
+_ORIGIN_DOMAIN: frozenset[str] = frozenset({"scan", "watchlist"})
+
 # 합법 전이 표(원칙 H — 분기표 SSOT). key 상태에서 갈 수 있는 상태 집합. 미열거 = 불법(예외).
 # ⚠️ 안전 근거: abort/expire 는 pre-position(TRIGGERED 포함 — fired_legs 가 비어 포지션이 아직 없음)에서만.
 # 크립토 원문은 WATCH/APPROACH 만 명시했으나 V3 는 발주-후보 상태 TRIGGERED 를 추가했다. abort-evict 가
@@ -262,6 +266,7 @@ class ScenarioRecord:
     scenario_gap_reason: str | None = None
     scan_profile: str | None = None      # provenance(스캔 프로파일)
     trading_date: str | None = None      # provenance(거래일)
+    origin: str = "scan"                 # W7-1a lane 축(심볼 출처): scan | watchlist (∈ _ORIGIN_DOMAIN)
     invalidation: tuple[str, ...] = ()   # 무효화 조건 라벨(러너가 시장맥락으로 평가)
     # ── 수명 상태(enqueue/전이가 채움) ─────────────────────────────────────────
     state: ScenarioState = ScenarioState.WATCH
@@ -339,6 +344,10 @@ class ScenarioRecord:
             )
         if self.style is not None and self.style not in STYLES:
             raise ScenarioRecordError(f"style must be one of {sorted(STYLES)}, got {self.style!r}")
+        if self.origin not in _ORIGIN_DOMAIN:
+            raise ScenarioRecordError(
+                f"origin must be one of {sorted(_ORIGIN_DOMAIN)}, got {self.origin!r}"
+            )
         for leg in self.fired_legs:
             if leg not in _VALID_LEGS:
                 raise ScenarioRecordError(f"fired_legs must be a subset of {_VALID_LEGS}, got {leg!r}")
@@ -404,6 +413,7 @@ class ScenarioRecord:
             "scenario_gap_reason": self.scenario_gap_reason,
             "scan_profile": self.scan_profile,
             "trading_date": self.trading_date,
+            "origin": self.origin,
             "invalidation": list(self.invalidation),
             "state": self.state.value,
             "scenario_id": self.scenario_id,
@@ -439,6 +449,8 @@ class ScenarioRecord:
                 scenario_gap_reason=_opt_str(d.get("scenario_gap_reason")),
                 scan_profile=_opt_str(d.get("scan_profile")),
                 trading_date=_opt_str(d.get("trading_date")),
+                # W7-1a 하위호환: origin 없는 구 레코드(pre-W7 scenario_queue.json)는 "scan" 기본.
+                origin=str(d.get("origin", "scan")),
                 invalidation=tuple(str(x) for x in d.get("invalidation", ())),
                 state=ScenarioState(str(d.get("state", ScenarioState.WATCH.value))),
                 scenario_id=str(d.get("scenario_id", "")),
@@ -736,6 +748,7 @@ class ScenarioQueueStore:
                         # 포지션 有 — 좌표 갱신 금지(라이브 stop 은 관리층 소유). 기존 보존.
                         return r
                     # pre-position 활성 중복 → 좌표 최신화(idempotent), 식별/상태/체결/수명 보존.
+                    # W7-1a: origin(lane 축)도 기존 레코드 값 보존(scenario_id/created_at/state 동일 취급).
                     updated = replace(
                         record,
                         scenario_id=r.scenario_id,
@@ -745,6 +758,7 @@ class ScenarioQueueStore:
                         last_transition_at=r.last_transition_at,
                         fired_legs=r.fired_legs,
                         abort_reason=r.abort_reason,
+                        origin=r.origin,
                     )
                     records[i] = updated
                     self._write(records, cooldowns)

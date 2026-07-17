@@ -30,6 +30,7 @@ def _cand(
     entry_strategy="PULLBACK_WAIT",
     gap_reason=None,
     invalidation=(),
+    engine_votes=(),
 ):
     return CandidateItem(
         symbol=symbol,
@@ -43,7 +44,7 @@ def _cand(
         key_levels=KeyLevels(support=90.0),
         activation_required=(),
         risk_flags=(),
-        engine_votes=(),
+        engine_votes=tuple(engine_votes),
         style=style,
         scenario_entry=entry,
         scenario_stop=stop,
@@ -360,3 +361,166 @@ def test_orchestrator_enqueue_bad_now_iso_is_noop(tmp_path):
         market="KR", scan_mode="CLOSE", file_expires_at="2999-01-01T00:00:00+00:00",
     )
     assert store.records_watching() == []  # 파싱 실패 → 적재 생략(fail-soft)
+
+
+# ── W7-1a: origin (lane 축) 스탬프 ────────────────────────────────────────────────
+def test_origin_scan_by_default():
+    """워치리스트 seed 태그 없는 후보 = origin "scan"."""
+    rec = candidate_to_scenario(_cand("A"))
+    assert rec.origin == "scan"
+
+
+def test_origin_watchlist_when_seed_tagged():
+    """engine_votes 에 WATCHLIST_SEED_TAG 가 실린 후보 = origin "watchlist"."""
+    from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+
+    rec = candidate_to_scenario(_cand("A", engine_votes=(WATCHLIST_SEED_TAG,)))
+    assert rec.origin == "watchlist"
+
+
+# ── W7-1a: re-intake 패스 ─────────────────────────────────────────────────────────
+def _file_dict(items, *, status="OK", expires_at="2999-01-01T00:00:00+00:00",
+               trading_date="2026-07-17", scan_profile="premarket_daily"):
+    """parse_candidate_file 로 되읽히는 raw candidate 파일 dict(round-trip)."""
+    from trade.shared.contracts.candidate_schema import (
+        SCHEMA_VERSION,
+        CandidateFile,
+        DataQuality,
+    )
+
+    cf = CandidateFile(
+        schema_version=SCHEMA_VERSION,
+        trading_date=trading_date,
+        market="KR",
+        scan_mode="PREMARKET",
+        created_at_utc="2026-07-17T00:00:00+00:00",
+        expires_at=expires_at,
+        data_quality=DataQuality(status=status, provider="fake"),
+        candidates=tuple(items),
+        scan_profile=scan_profile,
+    )
+    return cf.to_dict()
+
+
+def test_reintake_from_file_enqueues_new(tmp_path):
+    from trade.entry.scenario_intake import reintake_from_candidate_file
+
+    store = ScenarioQueueStore(path=tmp_path / "q.json")
+    raw = _file_dict([_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,)), _cand("C", playbooks=())])
+    summary = reintake_from_candidate_file(raw, store, now=_NOW)
+    assert summary["attempted"] == 2  # C skipped (no playbook)
+    assert summary["enqueued_new"] == 2
+    assert summary["updated"] == 0
+    assert sorted(r.symbol for r in store.records_watching()) == ["A", "B"]
+
+
+def test_reintake_is_idempotent_second_pass_zero_new(tmp_path):
+    """③ 같은 파일 2회 → 2회차 신규 0(멱등)·전부 updated."""
+    from trade.entry.scenario_intake import reintake_from_candidate_file
+
+    store = ScenarioQueueStore(path=tmp_path / "q.json")
+    raw = _file_dict([_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,))])
+    first = reintake_from_candidate_file(raw, store, now=_NOW)
+    assert first["enqueued_new"] == 2
+    second = reintake_from_candidate_file(raw, store, now=_NOW)
+    assert second["enqueued_new"] == 0
+    assert second["updated"] == 2
+    assert len(store.records_watching()) == 2  # 중복 적재 없음
+
+
+def test_reintake_cooldown_symbol_refused_then_readmitted(tmp_path):
+    """④ 쿨다운 심볼 재적재 거부 → 쿨다운 만료 후 재적재 성공."""
+    from datetime import timedelta
+
+    from trade.entry.scenario_intake import reintake_from_candidate_file
+
+    store = ScenarioQueueStore(
+        path=tmp_path / "q.json", cooldown_hours=24.0, default_ttl_hours=24.0,
+    )
+    # A 를 적재 → abort_preentry 로 쿨다운 등록(ABORTED = terminal + 쿨다운).
+    enq = store.enqueue(candidate_to_scenario(_cand("A")), data_quality="OK", now=_NOW)
+    assert store.abort_preentry(enq.scenario_id, now=_NOW) is not None
+    assert store.cooldowns(now=_NOW)  # 쿨다운 활성
+
+    raw = _file_dict([_cand("A")])
+    blocked = reintake_from_candidate_file(raw, store, now=_NOW)
+    assert blocked["enqueued_new"] == 0
+    assert blocked["skipped_by_reason"].get("cooldown") == 1
+    assert store.records_watching() == []
+
+    later = _NOW + timedelta(hours=25)  # 쿨다운(24h) 만료
+    readmit = reintake_from_candidate_file(raw, store, now=later)
+    assert readmit["enqueued_new"] == 1
+    assert [r.symbol for r in store.records_watching()] == ["A"]
+
+
+def test_reintake_data_gate_reject_attributed(tmp_path):
+    """data_quality STALE 파일 = 전 후보 enqueue 거부, skipped_by_reason=data_quality."""
+    from trade.entry.scenario_intake import reintake_from_candidate_file
+
+    store = ScenarioQueueStore(path=tmp_path / "q.json")
+    raw = _file_dict([_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,))], status="STALE")
+    summary = reintake_from_candidate_file(raw, store, now=_NOW)
+    assert summary["enqueued_new"] == 0
+    assert summary["skipped_by_reason"].get("data_quality") == 2
+    assert store.records_watching() == []
+
+
+# ── W7-1a: reintake_latest_candidate_file (파일 선택 + fail-soft) ─────────────────
+def test_reintake_latest_selects_newest_by_mtime(tmp_path):
+    """⑤ 당일 KR_*_<date>.json 중 mtime 최신 1개 선택 → re-intake."""
+    import os
+
+    from trade.entry.scenario_intake import reintake_latest_candidate_file
+    from trade.shared.paths import candidates_dir
+    from trade.shared.utils.atomic_json import write_json
+
+    cdir = candidates_dir(tmp_path)
+    cdir.mkdir(parents=True, exist_ok=True)
+    # 오래된 파일(심볼 OLD) + 최신 파일(심볼 A/B). 최신만 재적재되어야.
+    write_json(cdir / "KR_PREMARKET_2026-07-17.json", _file_dict([_cand("OLD")]))
+    write_json(cdir / "KR_CLOSE_2026-07-17.json",
+               _file_dict([_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,))]))
+    # mtime 순서 강제(CLOSE 를 더 최신으로).
+    old_t = _NOW.timestamp()
+    os.utime(cdir / "KR_PREMARKET_2026-07-17.json", (old_t, old_t))
+    os.utime(cdir / "KR_CLOSE_2026-07-17.json", (old_t + 100, old_t + 100))
+
+    store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
+    summary = reintake_latest_candidate_file(
+        store, now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
+    )
+    assert summary["file"] == "KR_CLOSE_2026-07-17.json"
+    assert sorted(r.symbol for r in store.records_watching()) == ["A", "B"]
+
+
+def test_reintake_latest_no_file_is_noop(tmp_path):
+    """⑤ 당일 후보 파일 부재 = no-op(fail-soft·주문 0)."""
+    from trade.entry.scenario_intake import reintake_latest_candidate_file
+
+    store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
+    summary = reintake_latest_candidate_file(
+        store, now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
+    )
+    assert summary["file"] is None
+    assert summary["attempted"] == 0
+    assert summary["noop_reason"] == "no_candidate_file"
+    assert store.records_watching() == []
+
+
+def test_reintake_latest_corrupt_file_is_noop(tmp_path):
+    """⑤ 손상 후보 파일(비-JSON/스키마 위반) = no-op(fail-soft — 예외 삼킴)."""
+    from trade.entry.scenario_intake import reintake_latest_candidate_file
+    from trade.shared.paths import candidates_dir
+
+    cdir = candidates_dir(tmp_path)
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "KR_CLOSE_2026-07-17.json").write_text("{ this is not valid json ")
+
+    store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
+    summary = reintake_latest_candidate_file(
+        store, now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
+    )
+    assert summary["attempted"] == 0
+    assert summary["noop_reason"] in ("unreadable_file", "schema_violation")
+    assert store.records_watching() == []
