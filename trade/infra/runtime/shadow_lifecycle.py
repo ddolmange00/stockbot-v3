@@ -1315,22 +1315,31 @@ class ShadowBook:
                 "shadow_arm_reject_no_strategy",
                 extra={"symbol": sym, "setup_playbook": setup_playbook},
             )
+            # W5-L2b: armed-but-denied 원장(consider_entry no_registered_strategy 동형).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="no_registered_strategy")
             return False
         if self.has_setup(sym, strat_id):  # ③-b: (symbol, strategy) 중복만 차단(공존 개방)
-            return False
+            return False  # dedup 은 deny 아님(이미 보유·중복) → 원장 미기입(consider_entry 동형)
         if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):  # consider_entry 와 동일
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="disclosure_block",
+                            hard_block="disclosure_block")
             return False
         # RiskEngine._chk_liquidity: 저유동 플래그 후보는 ARM(약정) 시점에도 거부 — live 가
         # PULLBACK_LIMIT 제출 前 LIQUIDITY_TOO_LOW hard-block 하는 것과 동형(consider_entry 와 동일).
         if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
             log.info("shadow_arm_reject_low_liquidity", extra={"symbol": sym})
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="liquidity_too_low",
+                            hard_block="liquidity_too_low")
             return False
         if limit_price is None or not math.isfinite(limit_price) or limit_price <= 0.0:
+            # W5-L2b: 무장 앵커가 비유한/음수 = 진입가 부재(consider_entry price_not_finite 동형).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="limit_not_finite")
             return False
         # KR 호가단위 내림(order_loop.py:2004 동형) — 송신가/체결상한/사이징가 단일 정렬가. raw limit 로 사이징하면
         # order_loop 과 entry/per_share_risk 가 미세 발산(이 슬라이스가 없애려는 바로 그 divergence).
         anchor = float(round_to_kr_tick(limit_price, "down"))
         if anchor <= 0.0:  # sub-tick 입력 방어
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="limit_subtick")
             return False
         # stop/qty 산출(2.6-④): sizer 주입 시 ATR stop(support_floor lowering), 미주입이면 scenario_stop. decision
         # =anchor(order_loop: 정렬 LIMIT 기준 사이징). anchor<=stop 또는 sizer no_entry 면 None → 무장 거부.
@@ -1343,6 +1352,8 @@ class ShadowBook:
             eod_flatten=eod_flatten,          # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
         )
         if resolved is None:
+            # W5-L2b: 사이징 실패(qty<1·stop 산출 불가·예산 소진) = 무장 거부(consider_entry not_sizable 동형).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="not_sizable")
             return False
         stop, qty, stop_basis = resolved
         # EB-0: stop-width hard REJECT 제거(시나리오 백드). 측정 로그만.
@@ -1355,17 +1366,21 @@ class ShadowBook:
         )
         if rr_blocked is not None:
             log.info("shadow_arm_rr_too_low", extra={"symbol": sym, "reason": rr_blocked})
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=f"rr_too_low:{rr_blocked}")
             return False
         # P0-1: 진입 게이트는 ARM(약정) 시점에도 적용 — order_loop 이 PULLBACK_LIMIT 제출 전 RiskEngine 을
         # 평가하는 것과 동형(체결(consider_pending)은 이미 낸 주문의 체결이라 재게이트하지 않음·live 동형).
         blocked = self._entry_risk_gate_blocked(anchor * qty, (anchor - stop) * qty)  # R2-b: heat risk
         if blocked is not None:
             log.info("shadow_arm_risk_blocked", extra={"symbol": sym, "reason": blocked})
+            # live RiskEngine hard-block(daily-loss/DD/gross/heat) 미러 → BLOCK(consider_entry 동형).
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason=blocked, hard_block=blocked)
             return False
         # ③-b 종목 합산 노출 cap(consider_entry 동형): 기존 setup notional + 신규 leg > 종목 cap 이면 REJECT.
         cap_blocked = self._symbol_notional_cap_blocked(sym, anchor * qty)
         if cap_blocked is not None:
             log.info("shadow_arm_symbol_cap", extra={"symbol": sym, "reason": cap_blocked})
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=f"symbol_cap:{cap_blocked}")
             return False
         _prov = {**self._provenance(candidate, setup_playbook=setup_playbook), "stop_basis": stop_basis,
                  # S0D-D0 측정축 + D1 선제손절 레벨(진입 동결). 동결 가드(F1·2026-07-14 safety-audit·
@@ -1561,16 +1576,22 @@ class ShadowBook:
         # 등록 playbook 없는 후보는 거부(R1·strategy_id 부재 좀비 차단 — _open 게이트와 동형).
         _spec = resolve_strategy(primary)
         if _spec is None:
+            # W5-L2b: armed-but-denied 원장(consider_entry no_registered_strategy 동형).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="no_registered_strategy")
             return False
         # ③-b dedup: 같은 (symbol, strategy) 사다리/포지션 중복만 차단(공존 개방·consider_entry 동형).
         if self.has_setup(sym, _spec.strategy_id):
-            return False
+            return False  # dedup 은 deny 아님 → 원장 미기입(consider_entry 동형)
         if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):  # 진입 게이트와 동일
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="disclosure_block",
+                            hard_block="disclosure_block")
             return False
         # RiskEngine._chk_liquidity: 저유동 플래그 후보는 사다리 계획 생성 前 거부 — live 가
         # 어떤 leg 도 제출하지 않는 것과 동형(consider_entry/consider_arm_limit 와 동일).
         if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
             log.info("shadow_plan_reject_low_liquidity", extra={"symbol": sym})
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="liquidity_too_low",
+                            hard_block="liquidity_too_low")
             return False
         equity = self._nominal_equity  # 사다리 notional cap 용. sizer 미주입(legacy)이면 None → inert.
         if equity is None or not (math.isfinite(equity) and equity > 0):
@@ -1652,14 +1673,20 @@ class ShadowBook:
         ) or ""
         _spec = resolve_strategy(primary)
         if _spec is None:  # 등록 playbook 없는 후보 거부(_open 게이트 동형)
+            # W5-L2b: armed-but-denied 원장(consider_entry no_registered_strategy 동형).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="no_registered_strategy")
             return False
         # ③-b dedup: 같은 (symbol, strategy) 사다리/포지션 중복만 차단(공존 개방·consider_entry 동형).
         if self.has_setup(sym, _spec.strategy_id):
-            return False
+            return False  # dedup 은 deny 아님 → 원장 미기입(consider_entry 동형)
         if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="disclosure_block",
+                            hard_block="disclosure_block")
             return False
         if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
             log.info("shadow_retest_plan_reject_low_liquidity", extra={"symbol": sym})
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="liquidity_too_low",
+                            hard_block="liquidity_too_low")
             return False
         equity = self._nominal_equity
         if equity is None or not (math.isfinite(equity) and equity > 0):

@@ -151,3 +151,68 @@ def test_shadow_dedup_is_not_a_deny(tmp_path) -> None:
     # 같은 setup 재시도 → has_setup dedup → False, but not a deny.
     assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0) is False
     assert _read_deny(tmp_path) == []
+
+
+# ═══════════════════════════════════════ (C) W5-L2b: 나머지 shadow 진입 경로 deny 배선(동형)
+def test_shadow_arm_disclosure_block_records_deny(tmp_path) -> None:
+    """consider_arm_limit(PULLBACK_LIMIT ARM) 의 disclosure 게이트도 deny 원장에 기입(consider_entry 동형)."""
+    book = _book(tmp_path)
+    ok = book.consider_arm_limit(
+        _cand(risk_flags=("disclosure_block",)), _snap(), limit_price=71000.0, now=_NOW, atr=1000.0,
+    )
+    assert ok is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["source"] == "shadow" and r["action"] == "BLOCK"
+    assert r["hard_block"] == "disclosure_block" and r["would_trigger"] is True
+    assert r["situation"] == "breakout_retest"  # S01_orb(INTRADAY_ORB) primary
+
+
+def test_shadow_arm_limit_not_finite_records_deny(tmp_path) -> None:
+    """arm 고유 게이트: 무장 앵커(limit_price) 부재 = REJECT limit_not_finite(consider_entry price_not_finite 동형)."""
+    book = _book(tmp_path)
+    assert book.consider_arm_limit(_cand(), _snap(), limit_price=None, now=_NOW, atr=1000.0) is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["action"] == "REJECT" and rows[0]["reason"] == "limit_not_finite"
+
+
+def test_shadow_plan_disclosure_block_records_deny(tmp_path) -> None:
+    """consider_plan_entry(2-leg 눌림 사다리) 의 disclosure 게이트도 deny 원장에 기입(동형)."""
+    book = _book(tmp_path)
+    ok = book.consider_plan_entry(
+        _cand(risk_flags=("disclosure_block",), playbooks=("INTRADAY_PULLBACK_RETEST",)),
+        _snap(), now=_NOW, atr=1000.0,
+    )
+    assert ok is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["source"] == "shadow" and r["action"] == "BLOCK"
+    assert r["hard_block"] == "disclosure_block" and r["situation"] == "pullback_ladder"
+
+
+def test_shadow_retest_disclosure_block_records_deny(tmp_path) -> None:
+    """consider_breakout_retest_plan(리테스트 사다리) 의 disclosure 게이트도 deny 원장에 기입(동형)."""
+    book = _book(tmp_path)
+    ok = book.consider_breakout_retest_plan(
+        _cand(risk_flags=("disclosure_block",)),  # INTRADAY_MOMENTUM type = breakout family
+        _snap(), now=_NOW, breakout_trigger=72500.0, atr=1000.0,
+    )
+    assert ok is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["action"] == "BLOCK" and rows[0]["hard_block"] == "disclosure_block"
+
+
+def test_shadow_ladder_dedup_is_not_a_deny(tmp_path) -> None:
+    """사다리 경로도 dedup(같은 symbol/strategy 보유)은 deny 아님(원장 미기입·consider_entry 동형)."""
+    book = _book(tmp_path)
+    # INTRADAY_ORB 로 먼저 진입 성공(같은 strategy S01_orb 보유).
+    assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0) is True
+    # 같은 (symbol, strategy) 로 리테스트 사다리 시도 → has_setup dedup → False, not a deny.
+    assert book.consider_breakout_retest_plan(
+        _cand(), _snap(), now=_NOW, breakout_trigger=72500.0, atr=1000.0,
+    ) is False
+    assert _read_deny(tmp_path) == []
