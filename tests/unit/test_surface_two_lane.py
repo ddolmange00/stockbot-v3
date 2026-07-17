@@ -61,7 +61,8 @@ def test_scan_origin_maps_to_scan_lane():
     assert w["origin"] == "scan"
     assert w["lane"] == "scan"
     assert sec["lane_blank_reasons"]["scan"] is None
-    assert sec["lane_blank_reasons"]["watchlist"] == "워치리스트 시나리오 0건(정상 — 셋업 미성숙)."
+    # watchlist_count 미지(빌더 인자 부재) → 중립 문구로 하향(등록/미성숙 단정 회피).
+    assert sec["lane_blank_reasons"]["watchlist"] == "워치리스트 시나리오 0건(정상)."
 
 
 # ② origin 부재/미지 값 → scan lane(하위·상위 호환) ──────────────────────────────────
@@ -90,10 +91,28 @@ def test_unknown_origin_value_folds_to_scan_lane():
 def test_empty_lanes_honest_blank_reasons():
     sec = surface_export.build_scenarios_section([], [])
     assert sec["lane_blank_reasons"]["scan"] == "스캔 후보 시나리오 0건(정상)."
-    assert sec["lane_blank_reasons"]["watchlist"] == "워치리스트 시나리오 0건(정상 — 셋업 미성숙)."
+    # watchlist_count 미지 → 중립 문구(과단정 회피).
+    assert sec["lane_blank_reasons"]["watchlist"] == "워치리스트 시나리오 0건(정상)."
     # section-level blank_reason(전체 0건) 도 하위호환 보존, error 없음.
     assert sec["blank_reason"] is not None
     assert sec["error"] is None
+
+
+# ③b 워치 lane blank 문구 = 등록 수 기반 분기(과단정 회피) ─────────────────────────────
+def test_watchlist_lane_blank_varies_by_registration_count():
+    # 등록 0건 = 감시 종목 자체 부재(셋업이 없는 게 아님) → "등록 0건".
+    sec0 = surface_export.build_scenarios_section([], [], watchlist_count=0)
+    assert sec0["lane_blank_reasons"]["watchlist"] == "워치리스트 등록 0건(정상)."
+    # 등록 有·시나리오 0 = 셋업 미성숙(시나리오 미형성).
+    sec1 = surface_export.build_scenarios_section([], [], watchlist_count=3)
+    assert sec1["lane_blank_reasons"]["watchlist"] == "워치 종목 셋업 미성숙(정상 — 시나리오 미형성)."
+    # 미지(None) = 중립 하향.
+    secn = surface_export.build_scenarios_section([], [], watchlist_count=None)
+    assert secn["lane_blank_reasons"]["watchlist"] == "워치리스트 시나리오 0건(정상)."
+    # 워치 lane 이 채워지면 count 무관하게 blank 없음.
+    watch_rec = _scenario(symbol="000660", candidate_view=_view("000660"), origin="watchlist")
+    secp = surface_export.build_scenarios_section([watch_rec], [], watchlist_count=0)
+    assert secp["lane_blank_reasons"]["watchlist"] is None
 
 
 def test_both_lanes_populated_no_blank():

@@ -1480,7 +1480,9 @@
         const le = entered.filter(r => laneOf(r) === laneKey).map(enrich || (r => r));
         let h = `<div class="subhead">${title}${hint ? ` <span class="hint muted">${esc(hint)}</span>` : ""}</div>`;
         if (!lw.length && !le.length) {
-          h += `<div class="empty">${esc(blankReason || "시나리오 0건")}</div>`;
+          // lane_blank_reasons 부재(offline 스냅샷 등) → 섹션 blank_reason(예: "봇 export 전")으로 폴백해
+          // honest-blank 정직성을 lane 패널에서 보존(generic "시나리오 0건" 로 뭉개지 않음).
+          h += `<div class="empty">${esc(blankReason || scen.blank_reason || "시나리오 0건")}</div>`;
         } else {
           if (lw.length) h += '<div class="muted" style="margin:6px 0 2px">감시 중(진입 前) · ' + lw.length + '건</div>' + table(lw, cols, true);
           if (le.length) h += '<div class="muted" style="margin:10px 0 2px">진입 後 · ' + le.length + '건</div>' + table(le, cols, true);

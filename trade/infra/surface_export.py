@@ -416,12 +416,29 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
     }
 
 
+def _watchlist_lane_blank(watchlist_count: int | None) -> str:
+    """워치 lane 0건 사유. 워치리스트 등록 수를 알면 "등록 0" vs "셋업 미성숙" 을 구분해 과단정을
+    피한다(등록 0 = 셋업이 없는 게 아니라 감시 종목 자체가 없음). 등록 수 미지(None) = 중립 문구로
+    하향(날조 금지)."""
+    if watchlist_count is None:
+        return "워치리스트 시나리오 0건(정상)."
+    if watchlist_count <= 0:
+        return "워치리스트 등록 0건(정상)."
+    return "워치 종목 셋업 미성숙(정상 — 시나리오 미형성)."
+
+
 def build_scenarios_section(
-    watching: list[Any], entered: list[Any], marks: dict[str, dict[str, Any]] | None = None
+    watching: list[Any],
+    entered: list[Any],
+    marks: dict[str, dict[str, Any]] | None = None,
+    *,
+    watchlist_count: int | None = None,
 ) -> dict[str, Any]:
     """진입 前(WATCH/APPROACH/TRIGGERED) + 진입 後(ENTERED_*) 시나리오 섹션.
 
     ``marks`` = 심볼→마크 레코드 맵(observe 루프 영속). 각 행에 current_price(+asof/age/stale) 주입. None → 빈 맵.
+    ``watchlist_count`` = 워치리스트 등록 종목 수(가용 시). 워치 lane 0건 사유의 과단정을 피하는 데만 쓴다
+    (None = 미지 → 중립 문구). 스키마·랭킹·진입 무영향.
     """
     marks = marks or {}
     w = [_scenario_view(r, marks) for r in watching]
@@ -439,7 +456,7 @@ def build_scenarios_section(
             "scan": None if lane_counts["scan"] else "스캔 후보 시나리오 0건(정상).",
             "watchlist": (
                 None if lane_counts["watchlist"]
-                else "워치리스트 시나리오 0건(정상 — 셋업 미성숙)."
+                else _watchlist_lane_blank(watchlist_count)
             ),
         },
         "blank_reason": (
@@ -912,7 +929,12 @@ def _approach_facts_view(c: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _read_scenarios(state_dir: Path, marks: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _read_scenarios(
+    state_dir: Path,
+    marks: dict[str, dict[str, Any]],
+    *,
+    watchlist_count: int | None = None,
+) -> dict[str, Any]:
     try:
         store = ScenarioQueueStore(scenario_queue_path(state_dir))
         watching = store.records_watching()
@@ -924,7 +946,7 @@ def _read_scenarios(state_dir: Path, marks: dict[str, dict[str, Any]]) -> dict[s
             "blank_reason": None,
             "error": f"시나리오 큐 손상: {exc}"[:300],
         }
-    return build_scenarios_section(watching, entered, marks)
+    return build_scenarios_section(watching, entered, marks, watchlist_count=watchlist_count)
 
 
 def _read_watchlist(state_dir: Path, marks: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -1063,7 +1085,13 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     else:
         partition = resolve_partition(run_mode, state_root=state_root, log_root=state_root)
         positions_section, performance_section = _read_positions_and_performance(partition.state_dir)
-    scenarios_section = _read_scenarios(state_dir, marks)
+    watchlist_section = _read_watchlist(state_dir, marks)
+    # 워치 lane 0건 사유의 과단정 회피용 등록 수(가용 시). 워치리스트 손상 시엔 등록 수 미지 → None
+    # (rows=[] 를 "등록 0" 으로 오단정하지 않는다).
+    watchlist_count = (
+        None if watchlist_section.get("error") else len(watchlist_section.get("rows") or [])
+    )
+    scenarios_section = _read_scenarios(state_dir, marks, watchlist_count=watchlist_count)
     # R2: 포지션 행에 소속 시나리오 계획 stop + 실행 stop 괴리율 각인(표시↔실행 발산 감시·in-place·신규 저장 0).
     annotate_position_plan_stops(positions_section, scenarios_section)
     return {
@@ -1073,7 +1101,7 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "performance": performance_section,
         "positions": positions_section,
         "scenarios": scenarios_section,
-        "watchlist": _read_watchlist(state_dir, marks),
+        "watchlist": watchlist_section,
         "candidates": _read_latest_candidate(candidates_path, market, now),
         "sector_rs": _read_sector_rs(
             settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR), now, market=market
