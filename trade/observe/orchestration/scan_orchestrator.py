@@ -660,6 +660,9 @@ def run_scan(
             market=market,
             scan_mode=scan_mode,
             file_expires_at=write_result.expires_at,
+            # W6-S4: candidate 파일 dir(observe/candidates) 의 부모 = env-오버라이드된 observe 루트.
+            # 전환 요약 durable write 대상(fail-soft·enqueue 경로에서만 = 실 트레이드 스캔).
+            observe_dir=output_dir.parent,
         )
 
     # §5b-C2 (F 등록부 항목 '5'): reject_tracker 캡처 — write 후 실제 written set 기준(now_iso 주입 시에만,
@@ -810,6 +813,7 @@ def _enqueue_written_scenarios(
     market: str,
     scan_mode: str,
     file_expires_at: str,
+    observe_dir: Path | None = None,
 ) -> None:
     """S4-6b (④-1): 파일에 기록된 후보를 시나리오 큐에 적재(주문 0·R4). fail-soft·trade-inert.
 
@@ -826,7 +830,8 @@ def _enqueue_written_scenarios(
         return
     stamped = [replace(it, expires_at=file_expires_at) for it in items]
     scenarios = scenarios_from_candidates(
-        stamped, scan_profile=scan_profile, trading_date=trading_date
+        stamped, scan_profile=scan_profile, trading_date=trading_date,
+        observe_dir=observe_dir,  # W6-S4: 주입 시 전환 요약 durable write(fail-soft·surface 퍼널)
     )
     enqueued = 0
     for rec in scenarios:

@@ -788,3 +788,82 @@ def test_build_surface_snapshot_includes_sector_rs_section(tmp_path):
     snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
     assert "sector_rs" in snap
     assert snap["sector_rs"]["sectors"] == []  # 스냅샷 파일 없음 = honest-blank
+
+
+# ── W6-S4: 후보→시나리오 전환 퍼널 섹션 ─────────────────────────────────────────────
+def test_build_intake_funnel_section_blank_when_none():
+    section = surface_export.build_intake_funnel_section(None, now=_NOW)
+    assert section["candidates"] is None
+    assert section["skipped_by_reason"] == {} and section["entry2_by_source"] == {}
+    assert section["blank_reason"] is not None and section["error"] is None
+    assert section["freshness"] == "unknown"
+
+
+def test_build_intake_funnel_section_projects_and_sanitizes():
+    doc = {
+        "schema_version": surface_export.SCENARIO_INTAKE_SUMMARY_SCHEMA,
+        "generated_at_utc": "2026-07-11T04:00:00+00:00",
+        "trading_date": "2026-07-11",
+        "scan_profile": "premarket_daily",
+        "candidates": 5,
+        "converted": 3,
+        "skipped_total": 2,
+        "intake_rate": 0.6,
+        "skipped_by_reason": {"rr_below_floor": 1, "evidence_conflict": 1, "bad": "x"},
+        "entry2_by_source": {"structure": 2, "range_frac": 1},
+        "intake_by_playbook": {"INTRADAY_ORB": {"converted": 3, "skipped": 0, "junk": None}},
+    }
+    section = surface_export.build_intake_funnel_section(doc, now=_NOW)
+    assert section["candidates"] == 5 and section["converted"] == 3
+    assert section["intake_rate"] == 0.6
+    # 비-정수 카운트("bad": "x")는 sanitize 로 드롭(JSON 오염 차단).
+    assert section["skipped_by_reason"] == {"rr_below_floor": 1, "evidence_conflict": 1}
+    assert section["entry2_by_source"] == {"structure": 2, "range_frac": 1}
+    assert section["intake_by_playbook"]["INTRADAY_ORB"] == {"converted": 3, "skipped": 0}
+    assert section["error"] is None
+
+
+def test_read_intake_summary_broken_on_wrong_schema(tmp_path):
+    from trade.shared.paths import intake_summary_path
+
+    observe_dir = tmp_path / "observe"
+    write_json(intake_summary_path(observe_dir), {"schema_version": "old.v0", "candidates": 1})
+    section = surface_export._read_intake_summary(observe_dir, _NOW)
+    assert section["error"] is not None and section["candidates"] is None
+
+
+def test_build_surface_snapshot_includes_intake_funnel_absent_blank(tmp_path):
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    assert "intake_funnel" in snap
+    assert snap["intake_funnel"]["candidates"] is None
+    assert snap["intake_funnel"]["error"] is None
+    assert snap["intake_funnel"]["blank_reason"] is not None
+
+
+def test_build_surface_snapshot_reads_durable_intake_summary(tmp_path):
+    from trade.entry.scenario_intake import scenarios_from_candidates
+    from trade.shared.contracts.candidate_schema import (
+        CandidateItem,
+        EngineFamilyScores,
+        KeyLevels,
+    )
+
+    def _cand(symbol):
+        return CandidateItem(
+            symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+            swing_context_score=80.0, candidate_types=("INTRADAY_MOMENTUM",),
+            engine_family_scores=EngineFamilyScores(),
+            allowed_playbooks=("INTRADAY_ORB",), key_levels=KeyLevels(support=90.0),
+            activation_required=(), risk_flags=(), engine_votes=(), style="DAY",
+            scenario_entry=100.0, scenario_stop=90.0, scenario_target=130.0,
+            scan_strategy="SCREENER_X", entry_strategy="BREAK_WAIT", invalidation=(),
+        )
+
+    observe_dir = tmp_path / "observe"
+    scenarios_from_candidates(
+        [_cand("A"), _cand("B")], trading_date="2026-07-11", observe_dir=observe_dir
+    )
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    assert snap["intake_funnel"]["candidates"] == 2
+    assert snap["intake_funnel"]["converted"] == 2
+    assert snap["intake_funnel"]["error"] is None

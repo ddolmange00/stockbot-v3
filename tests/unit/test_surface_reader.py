@@ -54,6 +54,10 @@ def test_offline_mirror_section_keys_match_producer(tmp_path):
     # producer 의 모든 섹션이 offline 미러에 존재(data_status 는 reader 전용 키라 제외).
     for key in produced:
         assert key in offline, f"offline 미러에 producer 섹션 '{key}' 누락(§6 mirror drift)"
+    # W6-S4: 신규 intake_funnel 섹션이 offline 미러에서도 honest-blank(빈 패널 위장 방지).
+    assert offline["intake_funnel"]["candidates"] is None
+    assert offline["intake_funnel"]["skipped_by_reason"] == {}
+    assert offline["intake_funnel"]["blank_reason"]
 
 
 def test_broken_when_corrupt(tmp_path):

@@ -21,7 +21,7 @@ updated: 2026-07-17
 | W6-S1 | 포지션 R/MFE/MAE/high_water 배선(shadow_book 직독·**shadow_perf와 R 산출 SSOT 단일화**=risk_metrics.unrealized_r_multiple) + marks asof/age(stale 정직 표시). ⚠️MAE=honest-None(low_water_price 미직렬화·shadow_lifecycle 무접촉) | [x] |
 | W6-S2 | situation·target_policy 재파생 주입(positions=strategy_id·scenarios=playbook·candidates=primary playbook 재파생 — 전부 strategy_spec 레지스트리 SSOT·신규 저장 0) | [x] |
 | W6-S3 | ApproachFacts 화이트리스트 + 시나리오 도면 완성(band/zone/R:R/plan_risk/state 의미 뱃지) | [x] approach_facts(rvol·체결·레벨ATR) top/items 투영·후보 "접근" 열 · 시나리오 진입밴드(best~worst)·2차·손절·목표/trail·R:R·계획리스크(+qty)·state 한글 뱃지(관찰→접근→돌파관측→존진입→발화)·gap 사유 전종 한글 매핑. row-additive(offline 미러 parity 무변). `-k surface/dashboard` 156 PASS·전체 11262·ruff 0·JS 3블록 OK |
-| W6-S4 | intake_summary durable화 → 전환 퍼널+skip/강등 사유 패널(+entry2_by_source) | [ ] W2-S4·W5-I2 후 |
+| W6-S4 | intake_summary durable화 → 전환 퍼널+skip/강등 사유 패널(+entry2_by_source) | [x] scenario_intake `scenarios_from_candidates(observe_dir=)` 주입 시 전환요약(scenario_intake_summary.v1)을 durable JSON 으로도 fail-soft write(디스크오류 삼킴·스캔/큐 무영향)·paths.py `intake_summary_path` additive·scan_orchestrator 가 `output_dir.parent`(env-오버라이드 observe 루트) 배선. surface_export 신규 `intake_funnel` 섹션(build/reader·구스키마=broken·카운트맵 sanitize) + offline 미러(_offline_snapshot·_SECTION_KEYS) 동시 갱신. 프론트 🔻전환 퍼널 패널(후보 N→적재 M→전환율→사유별 skip 한글 라벨[SKIP_REASON_LABELS]→entry2 소스 1줄). `-k scenario_intake/surface/dashboard` 195 PASS·전체 11314 passed·ruff 0·JS 3블록 OK·dashboard.app import OK. verdict=self-reviewed, no cross-model |
 | W6-S5 | situation cohort EOD 리더(측정 탭) + plan-stop vs resolved-stop 대조(R2) | [ ] |
 
 위험 lock: offline 미러(_offline_snapshot·_SECTION_KEYS) 동시 갱신 의무(§6 일괄)·R 산출 단일 소스·전 슬라이스 GET-only.

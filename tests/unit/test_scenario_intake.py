@@ -108,6 +108,60 @@ def test_s4_entry2_by_source_distribution(caplog):
     assert rec.entry2_by_source == {"structure": 1, "range_frac": 2}
 
 
+# ── W6-S4: 전환 요약 durable JSON write(surface_export → 대시보드 전환 퍼널) ─────────────────
+def test_w6s4_durable_summary_written_roundtrip(tmp_path):
+    """observe_dir 주입 시 전환 요약이 durable JSON 으로 영속되고, surface_export 리더가 되읽는다."""
+    from trade.entry.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
+    from trade.infra.surface_export import build_intake_funnel_section
+    from trade.shared.paths import intake_summary_path
+    from trade.shared.utils.atomic_json import read_json_or_none
+
+    scenarios_from_candidates(
+        [
+            _cand("A", playbooks=(_PULLBACK_PB,)),               # converts
+            _cand("B", playbooks=(_PULLBACK_PB,), entry=None),   # skip no_entry
+            _cand("C", playbooks=(_BREAKOUT_PB,)),               # converts
+        ],
+        trading_date="2026-07-11",
+        observe_dir=tmp_path,
+    )
+    doc = read_json_or_none(intake_summary_path(tmp_path))
+    assert doc is not None
+    assert doc["schema_version"] == SCENARIO_INTAKE_SUMMARY_SCHEMA
+    assert doc["candidates"] == 3 and doc["converted"] == 2
+    assert doc["skipped_by_reason"] == {"no_entry_or_stop_coords": 1}
+    assert doc["trading_date"] == "2026-07-11"
+    # surface 리더가 이 durable 요약을 그대로 되읽어 섹션 투영(재계산 0).
+    section = build_intake_funnel_section(doc, now=_NOW)
+    assert section["candidates"] == 3 and section["converted"] == 2
+    assert section["skipped_by_reason"] == {"no_entry_or_stop_coords": 1}
+    assert section["error"] is None
+
+
+def test_w6s4_no_durable_write_without_observe_dir(tmp_path):
+    """observe_dir 미주입(기존 호출부·테스트) = 로그만·durable 파일 미생성(byte-identical)."""
+    from trade.shared.paths import intake_summary_path
+
+    scenarios_from_candidates([_cand("A")], trading_date="2026-07-11")
+    assert not intake_summary_path(tmp_path).exists()
+
+
+def test_w6s4_durable_write_failsoft(tmp_path, caplog):
+    """durable write 실패(디스크 오류)가 스캔/큐 적재를 절대 차단하지 않는다 — 삼키고 로그만."""
+    # observe_dir 를 파일로 만들어 그 하위 write 를 강제 실패(디렉토리 대신 파일 → OSError).
+    bad = tmp_path / "not_a_dir"
+    bad.write_text("x")
+    with caplog.at_level("WARNING"):
+        recs = scenarios_from_candidates(
+            [_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,))],
+            trading_date="2026-07-11",
+            observe_dir=bad,
+        )
+    # 변환 결과는 정상 반환(write 실패와 무관 — fail-soft).
+    assert sorted(r.symbol for r in recs) == ["A", "B"]
+    assert any(r.msg == "scenario_intake_summary_write_failed" for r in caplog.records)
+
+
 # ── 변환: happy path ────────────────────────────────────────────────────────────
 def test_pullback_full_scenario():
     rec = candidate_to_scenario(_cand(), scan_profile="premarket_daily", trading_date="2026-07-11")

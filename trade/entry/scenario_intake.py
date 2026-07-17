@@ -20,19 +20,26 @@ archetype 매핑은 watcher 와 **단일 SSOT**(``derive_watcher_spec`` — stra
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from trade.entry.entry_band import point_band, size_bands_worst_case_1r
 from trade.entry.scenario_queue import ScenarioRecord, ScenarioRecordError
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import STYLES, CandidateItem
+from trade.shared.paths import intake_summary_path
+from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import utc_now_iso
 from trade.strategy.scenario_template import LEG2_OFF, resolve_scenario_template
 from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 from trade.strategy.trade_plan import resolve_leg2
 
 log = get_logger(__name__)
+
+# W6-S4: 전환 요약 durable JSON 스키마 마커(surface_export._read_intake_summary 가 검증). 형상 변경 시 bump.
+SCENARIO_INTAKE_SUMMARY_SCHEMA = "scenario_intake_summary.v1"
 
 # playbook → Archetype. watcher._PLAYBOOK_SPEC 와 동일 파생 소스(derive_watcher_spec) — 드리프트 0.
 # archetype 은 uppercase 라벨(BREAKOUT/RECLAIM/PULLBACK) → enum name 인덱싱(watcher 와 동형).
@@ -246,6 +253,17 @@ def candidate_to_scenario(
     return rec
 
 
+def _write_intake_summary(payload: dict[str, Any], observe_dir: str | Path) -> None:
+    """전환 요약을 durable JSON 으로 영속(fail-soft — 쓰기 실패가 스캔/큐 적재를 절대 차단하지 않게).
+
+    surface_export 가 이 파일을 읽어 대시보드 전환 퍼널에 투영한다(관측 전용·trade-inert·주문 0). 디스크
+    오류/직렬화 실패는 삼키고 로그만 남긴다(candidate 산출·큐 적재는 이미 끝난 뒤 호출되므로 무영향)."""
+    try:
+        write_json(intake_summary_path(observe_dir), payload)
+    except (OSError, ValueError, TypeError):
+        log.warning("scenario_intake_summary_write_failed", exc_info=True)
+
+
 def scenarios_from_candidates(
     items: Sequence[CandidateItem],
     *,
@@ -253,6 +271,7 @@ def scenarios_from_candidates(
     trading_date: str | None = None,
     risk_budget_krw: float | None = None,
     account_equity: float | None = None,
+    observe_dir: str | Path | None = None,
 ) -> list[ScenarioRecord]:
     """상위 후보 목록을 시나리오 좌표로 변환(순수·주문 0). 변환 불가 후보는 생략(honest-skip).
 
@@ -261,7 +280,10 @@ def scenarios_from_candidates(
     필드: candidates·converted·skipped_total·**intake_rate**(converted/candidates = honest-skip 기회비용
     수치)·skipped_by_reason·**intake_by_playbook**(playbook별 converted/skipped 적재율)·**entry2_by_source**
     (W2-S3·A-1: 적재된 entry2 를 채택한 소스[structure/range_frac] 분포 — enter2 resolver 채택 비율 상시
-    계측·shadow 가동 시 자동 축적). skip 은 export 파일에는 무영향(후보 표시·감시는 잔존)."""
+    계측·shadow 가동 시 자동 축적). skip 은 export 파일에는 무영향(후보 표시·감시는 잔존).
+
+    W6-S4: ``observe_dir`` 주입 시 이 요약을 durable JSON(``scenario_intake_summary.json``)으로도 fail-soft
+    write 한다(surface_export → 대시보드 전환 퍼널). 미주입(테스트/기존 호출부) = 로그만·byte-identical."""
     out: list[ScenarioRecord] = []
     skipped: dict[str, int] = {}
     by_playbook: dict[str, dict[str, int]] = {}
@@ -290,23 +312,33 @@ def scenarios_from_candidates(
                 pb["skipped"] += 1
     n = len(items)
     converted = len(out)
-    log.info(
-        "scenario_intake_summary",
-        extra={
-            "candidates": n,
-            "converted": converted,
-            "skipped_total": n - converted,
-            "intake_rate": round(converted / n, 4) if n else None,
-            "skipped_by_reason": skipped,
-            "intake_by_playbook": by_playbook,
-            "entry2_by_source": entry2_by_source,
-            "scan_profile": scan_profile,
-        },
-    )
+    summary = {
+        "candidates": n,
+        "converted": converted,
+        "skipped_total": n - converted,
+        "intake_rate": round(converted / n, 4) if n else None,
+        "skipped_by_reason": skipped,
+        "intake_by_playbook": by_playbook,
+        "entry2_by_source": entry2_by_source,
+        "scan_profile": scan_profile,
+    }
+    log.info("scenario_intake_summary", extra=summary)
+    if observe_dir is not None:
+        # W6-S4: 로그와 동일 요약 + provenance(schema/asof/trading_date)를 durable 로도 영속(fail-soft).
+        _write_intake_summary(
+            {
+                "schema_version": SCENARIO_INTAKE_SUMMARY_SCHEMA,
+                "generated_at_utc": utc_now_iso(),
+                "trading_date": trading_date,
+                **summary,
+            },
+            observe_dir,
+        )
     return out
 
 
 __all__ = [
+    "SCENARIO_INTAKE_SUMMARY_SCHEMA",
     "SKIP_RISK_BUDGET_INFEASIBLE",
     "candidate_to_scenario",
     "scenarios_from_candidates",

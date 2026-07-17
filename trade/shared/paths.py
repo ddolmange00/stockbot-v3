@@ -26,6 +26,7 @@ __all__ = [
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
     "IMPROVEMENT_DIRNAME",
+    "INTAKE_SUMMARY_FILENAME",
     "MARKS_FILENAME",
     "MEASUREMENT_CANDIDATES_DIRNAME",
     "MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME",
@@ -47,6 +48,7 @@ __all__ = [
     "first5m_volume_dir",
     "improvement_dir",
     "index_history_cache_path",
+    "intake_summary_path",
     "market_ohlcv_cache_dir",
     "marks_path",
     "measurement_candidates_dir",
@@ -91,6 +93,11 @@ SURFACE_SNAPSHOT_FILENAME = "surface_snapshot.json"
 # (trade/shared/quant/sector_rs.py)을 producer-측에서 영속 — 표면은 읽기만(재계산 0). surface_snapshot 동거.
 # 파일명은 market 네임스페이스(검수 L1 — KR/US 스캔이 같은 observe 루트를 쓸 때 last-writer-wins 차단).
 SECTOR_RS_SNAPSHOT_FILENAME_TMPL = "sector_rs_snapshot_{market}.json"
+
+# W6-S4 후보→시나리오 전환 요약(scenario_intake_summary.v1). scenario_intake 가 매 스캔 산출하던 전환
+# 퍼널(후보 수·시나리오 적재 수·skip 사유 분포·entry2 소스 분포)을 로그로만 emit 하던 것을 durable 로도
+# 영속 — surface_export 가 읽어 대시보드 전환 퍼널에 투영(관측 전용·trade-inert). surface_snapshot 동거.
+INTAKE_SUMMARY_FILENAME = "scenario_intake_summary.json"
 
 # S6-B2 표면→코어 요청 마커 디렉토리(파일 경계). keyless 운영표면(discord)은 KIS 키가 없어 스캔/워치
 # 큐레이션을 직접 실행할 수 없다 → 요청을 이 디렉토리에 JSON 마커로 write 하고, 트레이드 러너가
@@ -264,6 +271,16 @@ def surface_snapshot_path(observe_dir: str | Path | None = None) -> Path:
     """
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     return root / SURFACE_SNAPSHOT_FILENAME
+
+
+def intake_summary_path(observe_dir: str | Path | None = None) -> Path:
+    """후보→시나리오 전환 요약 durable 파일 경로(W6-S4·:func:`surface_snapshot_path` 동형 규약).
+
+    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본. 러너는 env 오버라이드된 observe dir을
+    넘기고, 테스트는 tmp_path 를 넘겨 격리한다(전역 파일 미접촉).
+    """
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / INTAKE_SUMMARY_FILENAME
 
 
 def sector_rs_snapshot_path(

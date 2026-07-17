@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from trade.entry.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
 from trade.infra.runtime.heartbeat import heartbeat_age_seconds, read_heartbeat
 from trade.infra.runtime.run_mode import RunMode, resolve_partition
@@ -49,6 +50,7 @@ from trade.shared.paths import (
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     candidates_dir,
+    intake_summary_path,
     marks_path,
     scenario_queue_path,
     sector_rs_snapshot_path,
@@ -609,6 +611,70 @@ def build_candidates_section(
     }
 
 
+def _count_map(raw: Any) -> dict[str, int]:
+    """{str: int} 카운트 맵 sanitize(비-정수/비문자 키 드롭·JSON 오염 차단). 부재/비-dict → {}."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in raw.items():
+        if isinstance(v, bool) or not isinstance(v, int):
+            continue
+        out[str(k)] = v
+    return out
+
+
+def build_intake_funnel_section(doc: dict[str, Any] | None, *, now: datetime) -> dict[str, Any]:
+    """scenario_intake_summary.v1 durable 요약 → 표면 전환 퍼널 섹션(화이트리스트 투영·재계산 0·W6-S4).
+
+    후보 수(candidates) → 시나리오 적재 수(converted) → skip 사유 분포(skipped_by_reason) → entry2 소스
+    분포(entry2_by_source). ``generated_at_utc`` age 로 신선도 색 힌트(candidates freshness 승계 — 스캔
+    주기 밖 '정지' 단언 금지). doc None = honest-blank(스캔 전·정상). 카운트 맵은 _count_map 으로 sanitize.
+    """
+    if doc is None:
+        return {
+            "candidates": None,
+            "converted": None,
+            "skipped_total": None,
+            "intake_rate": None,
+            "skipped_by_reason": {},
+            "entry2_by_source": {},
+            "intake_by_playbook": {},
+            "trading_date": None,
+            "scan_profile": None,
+            "asof": None,
+            "age_minutes": None,
+            "freshness": "unknown",
+            "blank_reason": "전환 요약 없음(정상 — 스캔/큐 적재 전).",
+            "error": None,
+        }
+    asof = doc.get("generated_at_utc")
+    age = _age_minutes(asof, now)
+    intake_rate = _finite(doc.get("intake_rate"))
+    by_pb_raw = doc.get("intake_by_playbook")
+    by_pb: dict[str, dict[str, int]] = {}
+    if isinstance(by_pb_raw, dict):
+        for pb, counts in by_pb_raw.items():
+            by_pb[str(pb)] = _count_map(counts)
+    return {
+        "candidates": doc.get("candidates") if isinstance(doc.get("candidates"), int) else None,
+        "converted": doc.get("converted") if isinstance(doc.get("converted"), int) else None,
+        "skipped_total": (
+            doc.get("skipped_total") if isinstance(doc.get("skipped_total"), int) else None
+        ),
+        "intake_rate": intake_rate,
+        "skipped_by_reason": _count_map(doc.get("skipped_by_reason")),
+        "entry2_by_source": _count_map(doc.get("entry2_by_source")),
+        "intake_by_playbook": by_pb,
+        "trading_date": doc.get("trading_date"),
+        "scan_profile": doc.get("scan_profile"),
+        "asof": asof if isinstance(asof, str) and asof else None,
+        "age_minutes": age,
+        "freshness": scan_freshness(age),
+        "blank_reason": None,
+        "error": None,
+    }
+
+
 def build_system_section(
     state_root: str | Path,
     *,
@@ -862,6 +928,30 @@ def _read_sector_rs(
     }
 
 
+def _read_intake_summary(observe_dir: str | Path | None, now: datetime) -> dict[str, Any]:
+    """전환 요약(scenario_intake_summary.v1 — scenario_intake 가 영속) 섹션. 화이트리스트 투영·재계산 0.
+
+    honest-blank: 파일 없음 = 스캔/큐 적재 전(정상). broken: 손상/형식 오류(사문 유실 방지). 구스키마
+    (schema_version 불일치)도 broken 처리 — 형상 드리프트를 라이브 위장하지 않게(sector_rs 리더 동형).
+    """
+    path = intake_summary_path(observe_dir)
+    try:
+        doc = read_json_or_none(path)
+    except (OSError, ValueError) as exc:
+        base = build_intake_funnel_section(None, now=now)
+        base["blank_reason"] = None
+        base["error"] = f"전환 요약 손상: {exc}"[:300]
+        return base
+    if doc is None:
+        return build_intake_funnel_section(None, now=now)
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCENARIO_INTAKE_SUMMARY_SCHEMA:
+        base = build_intake_funnel_section(None, now=now)
+        base["blank_reason"] = None
+        base["error"] = "전환 요약 스키마 불일치(구/미지원 버전)."
+        return base
+    return build_intake_funnel_section(doc, now=now)
+
+
 # ── 오케스트레이터(durable 소스 → 스냅샷 1개 atomic export) ──────────────────────────
 
 
@@ -905,6 +995,10 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "sector_rs": _read_sector_rs(
             settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR), now, market=market
         ),
+        # W6-S4: 후보→시나리오 전환 퍼널(scenario_intake 가 매 스캔 durable 로 영속한 요약 직독·재계산 0).
+        "intake_funnel": _read_intake_summary(
+            settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR), now
+        ),
     }
 
 
@@ -929,6 +1023,7 @@ __all__ = [
     "SHADOW_BOOK_FILENAME",
     "SURFACE_SNAPSHOT_SCHEMA",
     "build_candidates_section",
+    "build_intake_funnel_section",
     "build_performance_section",
     "build_positions_section",
     "build_scenarios_section",

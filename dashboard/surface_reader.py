@@ -27,6 +27,7 @@ _EXPECTED_SCHEMA = "surface_snapshot.v1"
 
 _SECTION_KEYS = (
     "system", "performance", "positions", "scenarios", "watchlist", "candidates", "sector_rs",
+    "intake_funnel",
 )
 
 
@@ -87,6 +88,21 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "sectors": [],
             "market": None,
             "ref_date": None,
+            "asof": None,
+            "age_minutes": None,
+            "freshness": "unknown",
+            **section,
+        },
+        "intake_funnel": {
+            "candidates": None,
+            "converted": None,
+            "skipped_total": None,
+            "intake_rate": None,
+            "skipped_by_reason": {},
+            "entry2_by_source": {},
+            "intake_by_playbook": {},
+            "trading_date": None,
+            "scan_profile": None,
             "asof": None,
             "age_minutes": None,
             "freshness": "unknown",

@@ -365,6 +365,11 @@
           <div id="scCandidates"></div>
         </div>
       </section>
+      <!-- W6-S4: 후보→시나리오 전환 퍼널 (스캔이 뽑은 후보 중 몇이 시나리오 큐로 적재됐나·나머지는 왜 skip 됐나) -->
+      <section>
+        <h2>🔻 후보→시나리오 전환 퍼널 <span class="hint muted" id="scFunnelMeta">스캔 후보 → 큐 적재 → 사유별 skip · entry2 소스 분포</span></h2>
+        <div class="body"><div id="scFunnel"></div></div>
+      </section>
       <!-- 전략별 후보 카드 (검색식 발화율 관측 — 발화 0 전략도 빈 카드로 표시) -->
       <section>
         <h2>🗂️ 전략별 후보 카드 <span class="hint muted">검색식별 박스 — primary 전략 기준 배치·나머지 전략은 뱃지·빈 카드 = 오늘 발화 0(관측 가치)</span></h2>
@@ -1276,6 +1281,59 @@
       return parts.length ? `<span class="approach">${parts.join(" · ")}</span>` : '<span class="muted">—</span>';
     }
 
+    // W6-S4: 전환 skip 사유 한글 라벨(scenario_intake.SKIP_* SSOT). 후보가 시나리오 큐에 적재되지 못한 이유.
+    // 미상 코드는 raw 그대로(신규 사유 도입 시 침묵 금지 — GAP_REASON_LABELS 동형).
+    const SKIP_REASON_LABELS = {
+      no_primary_playbook:     "주 전략 없음",
+      unregistered_playbook:   "미등록 전략(archetype 미상)",
+      no_entry_or_stop_coords: "진입·손절 좌표 없음",
+      degenerate_geometry:     "좌표 기하 결격(손절≥진입)",
+      risk_budget_infeasible:  "리스크 예산 미달(수량 0)",
+      rr_below_floor:          "RR 미달 결격",
+      evidence_conflict:       "접근 성격 애매(돌파·유지 충돌)",
+    };
+    function skipReasonLabel(reason) {
+      if (!reason) return "";
+      return SKIP_REASON_LABELS[reason] || reason;
+    }
+    const ENTRY2_SOURCE_LABELS = { structure: "구조 leg2", range_frac: "동적 range 분할" };
+
+    // W6-S4: 후보→시나리오 전환 퍼널 — scenario_intake 가 durable 로 영속한 요약(surface.intake_funnel) 투영.
+    // 후보 N → 큐 적재 M(전환율) → 사유별 skip 카운트 → entry2 소스 분포 1줄. 봇-off/스캔 전 = honest-blank.
+    function paintIntakeFunnel(surface) {
+      const f = (surface || {}).intake_funnel || {};
+      const meta = f.asof
+        ? `<span class="${freshClass(f.freshness)}">${relAge(f.age_minutes)} 전</span> · ${esc(f.trading_date || "")} · ${esc(f.scan_profile || "")}`
+        : "스캔 후보 → 큐 적재 → 사유별 skip · entry2 소스 분포";
+      if ($("scFunnelMeta")) $("scFunnelMeta").innerHTML = meta;
+      const blank = sectionBlank(f);
+      if (f.candidates == null || blank) {
+        $("scFunnel").innerHTML = blank || '<div class="empty">전환 요약 없음 — 스캔/큐 적재 후 채워집니다.</div>';
+        return;
+      }
+      const rate = f.intake_rate == null ? "—" : num(f.intake_rate * 100, 1) + "%";
+      let html = '<div class="kpis">' + [
+        kpi("스캔 후보", fmt(f.candidates)),
+        kpi("시나리오 적재", fmt(f.converted), "ok"),
+        kpi("전환율", rate, cls(f.intake_rate != null ? f.intake_rate - 0.5 : null)),
+        kpi("skip 합계", fmt(f.skipped_total), f.skipped_total ? "warn" : "muted"),
+      ].join("") + '</div>';
+      // 사유별 skip 카운트(내림차순) — 어떤 결격이 큐 적재를 막았나.
+      const skips = Object.entries(f.skipped_by_reason || {}).sort((a, b) => b[1] - a[1]);
+      html += skips.length
+        ? '<div class="subhead" style="margin-top:10px">🚫 skip 사유 분포</div>'
+          + '<div class="chiprow">' + skips.map(([r, n]) =>
+              `<span class="chip"><b>${esc(skipReasonLabel(r))}</b> <span class="sc">${fmt(n)}</span></span>`).join("") + '</div>'
+        : '<div class="muted" style="margin-top:8px">skip 0건 — 전 후보가 시나리오로 적재됨.</div>';
+      // entry2 소스 분포 1줄(structure=구조 leg2 vs range_frac=동적 range 분할).
+      const src = Object.entries(f.entry2_by_source || {}).sort((a, b) => b[1] - a[1]);
+      if (src.length) {
+        html += '<div class="muted" style="margin-top:8px">2차 진입 소스 · '
+          + src.map(([s, n]) => `${esc(ENTRY2_SOURCE_LABELS[s] || s)} <b>${fmt(n)}</b>`).join(" · ") + '</div>';
+      }
+      $("scFunnel").innerHTML = html;
+    }
+
     // ④ 오늘의 관찰 후보 — surface 스냅샷 candidates(상위 요약) + scenarios(2단 라벨·좌표·gap_reason·owner 계약).
     function paintCandidates(surface) {
       surface = surface || {};
@@ -1867,6 +1925,7 @@
       }
       if (tab === "cands" && surface) {
         paintCandidates(surface);
+        paintIntakeFunnel(surface);  // W6-S4: 후보→시나리오 전환 퍼널
         paintStrategyCards(surface.candidates || {});
       }
       if (tab === "live" && surface) {
