@@ -889,3 +889,126 @@ def test_enqueue_idempotent_update_preserves_origin(tmp_path):
     )
     assert second.scenario_id == first.scenario_id
     assert second.origin == "watchlist"  # 기존 origin 보존
+
+
+# ── W7 병합 규칙 ⓐ coord_source 라벨 정합 + ⓑ raise-only stop max ─────────────────
+def test_enqueue_merge_takes_incoming_coord_source(tmp_path):
+    """W7 ⓐ: pre-position 활성 중복 갱신 시 coord_source = incoming 값 채택(라벨 정합).
+
+    rescue 적재 후 scan re-enqueue 는 좌표가 scan-fresh 이므로 라벨도 scan 이어야 정직(구 승격-only
+    규칙은 좌표는 scan 인데 라벨만 rescue 로 남는 contract-lie 를 만들었다)."""
+    store = _store(tmp_path)
+    first = store.enqueue(
+        _pullback_record(coord_source="intraday_rescue"), data_quality="OK", now=_NOW
+    )
+    assert first.coord_source == "intraday_rescue"
+    second = store.enqueue(
+        _pullback_record(coord_source="scan", entry1=101.0), data_quality="OK",
+        now=_NOW + timedelta(minutes=5),
+    )
+    assert second.scenario_id == first.scenario_id
+    assert second.coord_source == "scan"   # incoming 라벨 채택(contract-lie 해소)
+    assert second.entry1 == 101.0
+
+
+def test_enqueue_merge_preserves_raised_stop(tmp_path):
+    """W7 ⓑ: 관리층(rewrite_preentry)이 올린 stop 을 enqueue 좌표-refresh 가 파일 원본으로 되돌리지
+    않는다 — stop = max(기존, incoming)."""
+    store = _store(tmp_path)
+    enq = store.enqueue(_pullback_record(stop=90.0), data_quality="OK", now=_NOW)
+    store.rewrite_preentry(enq.scenario_id, stop=92.0, now=_NOW + timedelta(minutes=1))
+    # re-intake 파일 원본(stop=90) 재적재 → max 로 92 보존
+    merged = store.enqueue(
+        _pullback_record(stop=90.0), data_quality="OK", now=_NOW + timedelta(minutes=5)
+    )
+    assert merged.stop == 92.0
+
+
+def test_enqueue_merge_accepts_higher_incoming_stop(tmp_path):
+    """incoming stop 이 더 높으면 그 값 채택(raise-only max — 상향은 언제나 이긴다)."""
+    store = _store(tmp_path)
+    store.enqueue(_pullback_record(stop=90.0), data_quality="OK", now=_NOW)
+    merged = store.enqueue(
+        _pullback_record(stop=93.0), data_quality="OK", now=_NOW + timedelta(minutes=5)
+    )
+    assert merged.stop == 93.0
+
+
+def test_enqueue_merge_stop_max_invalidates_leg2(tmp_path):
+    """max 병합 stop 이 incoming entry2 위로 올라서면 rewrite 와 동일 규칙(leg2 무효화 + plan_risk 재계산)."""
+    store = _store(tmp_path)
+    enq = store.enqueue(_pullback_record(stop=90.0), data_quality="OK", now=_NOW)
+    # 관리층 raise → stop 96(>= entry2 95) → 기존 레코드 leg2 무효화됨
+    store.rewrite_preentry(enq.scenario_id, stop=96.0, now=_NOW + timedelta(minutes=1))
+    # incoming = fresh 파일 좌표(entry2=95·사이징 有) → max(96,90)=96 → 병합 후 leg2 무효화
+    merged = store.enqueue(
+        _pullback_record(stop=90.0, entry1=100.0, entry2=95.0,
+                         plan_qty_leg1=10, plan_qty_leg2=10, plan_risk_krw=100000.0),
+        data_quality="OK", now=_NOW + timedelta(minutes=5),
+    )
+    assert merged.stop == 96.0
+    assert merged.entry2 is None
+    assert merged.plan_qty_leg2 is None
+    assert merged.plan_risk_krw == 10 * (100.0 - 96.0)   # leg1-only 재계산
+
+
+def test_enqueue_merge_stop_not_raised_above_incoming_entry1(tmp_path):
+    """max 가 incoming entry1 위/같음(다른 좌표계·fresh entry1 이 낮음)이면 raise 적용 불가 →
+    incoming stop 유지(base 불변식 stop < entry1 보존)."""
+    store = _store(tmp_path)
+    enq = store.enqueue(_pullback_record(stop=90.0, entry1=100.0), data_quality="OK", now=_NOW)
+    store.rewrite_preentry(enq.scenario_id, stop=98.0, now=_NOW + timedelta(minutes=1))  # 기존 stop 98
+    # incoming: 완전히 낮은 좌표계(entry1=95) → max(98,88)=98 >= 95 → clamp to 88
+    merged = store.enqueue(
+        _pullback_record(stop=88.0, entry1=95.0, entry2=92.0, target=110.0, zone_lo=93.0, zone_hi=96.0),
+        data_quality="OK", now=_NOW + timedelta(minutes=5),
+    )
+    assert merged.stop == 88.0     # raise 미적용(98 >= 95)
+    assert merged.entry1 == 95.0
+    assert merged.entry2 == 92.0   # 88 < 92 → 보존
+
+
+def test_enqueue_merge_with_position_unchanged(tmp_path):
+    """포지션 有(fired_legs) 분기는 현행 그대로 — 좌표/stop/coord_source 전부 불변(라이브 stop 보호)."""
+    store = _store(tmp_path)
+    enq = store.enqueue(_breakout_record(coord_source="intraday_rescue"), data_quality="OK", now=_NOW)
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=1)).isoformat())
+    store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=2))
+    dup = store.enqueue(
+        _breakout_record(coord_source="scan", stop=195.0, entry1=210.0),
+        data_quality="OK", now=_NOW + timedelta(minutes=3),
+    )
+    assert dup.fired_legs == (LEG1,)
+    assert dup.stop == 180.0                    # 좌표 불변(라이브 소유)
+    assert dup.entry1 == 200.0
+    assert dup.coord_source == "intraday_rescue"  # 기존 보존
+
+
+def test_two_store_instances_flock_serialize_concurrent_enqueue(tmp_path):
+    """flock 불변식: 두 스토어 인스턴스(재-intake 스레드 vs 루프)가 같은 큐 파일에 동시 enqueue 해도
+    read-modify-write 가 cross-process fcntl 락으로 직렬화돼 lost-update 0(전 심볼 보존)."""
+    import threading
+
+    path = tmp_path / "scenario_queue.json"
+    store_a = ScenarioQueueStore(path)
+    store_b = ScenarioQueueStore(path)
+    barrier = threading.Barrier(2)
+
+    def worker(store, prefix):
+        barrier.wait()  # 최대 경합
+        for i in range(20):
+            sym = f"{prefix}{i:04d}"
+            store.enqueue(
+                _breakout_record(symbol=sym, candidate_view=_view(sym)),
+                data_quality="OK", now=_NOW,
+            )
+
+    ta = threading.Thread(target=worker, args=(store_a, "A"))
+    tb = threading.Thread(target=worker, args=(store_b, "B"))
+    ta.start()
+    tb.start()
+    ta.join()
+    tb.join()
+    final = ScenarioQueueStore(path)
+    symbols = {r.symbol for r in final.active_records()}
+    assert len(symbols) == 40   # lost-update 없음(직렬화 안 되면 클로버로 40 미만)

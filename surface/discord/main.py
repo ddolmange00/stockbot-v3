@@ -23,8 +23,8 @@ from trade.shared.paths import (
     DATA_LEARNING_DIR,
     DATA_LEDGER_DIR,
     DATA_OBSERVE_DIR,
-    DATA_STATE_DIR,
     candidates_dir,
+    resolve_state_dir,
     scan_requests_dir,
     watchlist_requests_dir,
     watchlist_thesis_dir,
@@ -68,7 +68,9 @@ async def _main(env_file: str, log_json: bool) -> None:
     # different CWDs the marker dirs silently diverge (requests become no-ops). The resolved absolute
     # state root is logged below so an operator can cross-check both processes; set an absolute
     # DATA_STATE_DIR in the env files to pin it.
-    state_dir = Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+    # resolve_state_dir(W7 item5): 빈문자 env 도 기본으로 수렴 — 러너와 같은 키를 같은 규칙으로 해석
+    # (marker producer/consumer split-brain 마지막 갭 폐쇄).
+    state_dir = resolve_state_dir(settings)
     candidates_path = candidates_dir(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR))
     log_dir = Path(settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR))
     thesis_dir = watchlist_thesis_dir(settings.get("DATA_LEARNING_DIR", DATA_LEARNING_DIR))

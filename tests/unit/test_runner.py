@@ -190,3 +190,43 @@ def test_old_markers_cleaned_today_kept(tmp_path):
     sched._cleanup_old_markers("20260601")
     assert not old.exists()
     assert today.exists()
+
+
+# --------------------- W7 item4: re-intake 실패 관측성 ---------------------
+def test_reintake_failure_rewarns_every_n(tmp_path, monkeypatch, caplog):
+    """지속 실패가 최초 1회 warning 후 영영 소실되지 않는다 — 최초 + 매 _FAILURE_REWARN_EVERY 회마다
+    warning(연속 카운트 포함), 그 사이는 debug. 성공 시 카운트 리셋."""
+    import logging
+
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    sched = runner._ReintakeThread(settings, stop=threading.Event())
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(
+        "trade.entry.scenario_intake.reintake_latest_candidate_file", _boom
+    )
+    n = runner._FAILURE_REWARN_EVERY
+    levels: list[str] = []
+    with caplog.at_level(logging.DEBUG, logger="trade.infra.runner"):
+        for _ in range(n + 1):  # n+1 회 연속 실패
+            caplog.clear()
+            sched._run_once()
+            rec = [
+                r for r in caplog.records
+                if r.msg in ("reintake_failed", "reintake_failed_again")
+            ][-1]
+            levels.append(rec.levelname)
+            assert rec.consecutive_failures == len(levels)
+    assert levels[0] == "WARNING"        # 1회차 = warning
+    assert levels[1] == "DEBUG"          # 2회차 = debug
+    assert levels[n - 1] == "WARNING"    # n회차(= _FAILURE_REWARN_EVERY 배수) = 재승격 warning
+    assert levels[n] == "DEBUG"          # n+1회차 = 다시 debug
+    # 성공 시 카운트 리셋 → 다음 실패는 다시 warning(최초 취급).
+    monkeypatch.setattr(
+        "trade.entry.scenario_intake.reintake_latest_candidate_file",
+        lambda *_a, **_k: {"attempted": 0, "enqueued_new": 0},
+    )
+    sched._run_once()
+    assert sched._fail_count == 0

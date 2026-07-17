@@ -32,7 +32,7 @@ from trade.infra.runtime.heartbeat import (
     heartbeat_age_seconds,
     read_heartbeat,
 )
-from trade.shared.paths import DATA_STATE_DIR
+from trade.shared.paths import resolve_state_dir
 from trade.shared.utils.atomic_json import AtomicWriteError, read_json_or_none, write_json
 from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> None:
         level=settings.get("LOG_LEVEL", "INFO") or "INFO",
         json_output=args.log_json or settings.get_bool("LOG_JSON", True),
     )
-    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    state_root = resolve_state_dir(settings)
     notifier = TelegramNotifier.from_settings(settings, timeout=8.0)
     now = utc_now()
     loops = [s.strip() for s in args.loops.split(",") if s.strip()]

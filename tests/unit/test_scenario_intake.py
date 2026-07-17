@@ -95,6 +95,37 @@ def test_s4_empty_candidates_rate_none(caplog):
     assert rec.candidates == 0 and rec.converted == 0 and rec.intake_rate is None
 
 
+# ── W7 item3: re-intake 컨텍스트 로그 분리(durable 퍼널 미오염) ──────────────────
+def test_reintake_source_emits_debug_summary_not_info(caplog):
+    """source='reintake' → scenario_reintake_summary(debug), scenario_intake_summary(info) 미방출 —
+    5분 cadence 재집계 재방출이 durable 퍼널 소비자(scan info)를 오염시키지 않는다."""
+    with caplog.at_level("DEBUG"):
+        scenarios_from_candidates([_cand("A")], trading_date="2026-07-11", source="reintake")
+    msgs = {r.msg for r in caplog.records}
+    assert "scenario_reintake_summary" in msgs
+    assert "scenario_intake_summary" not in msgs
+
+
+def test_scan_source_default_emits_info_summary(caplog):
+    """기본 source='scan' 은 종전대로 scenario_intake_summary(info) 방출(byte-identical 하위호환)."""
+    with caplog.at_level("DEBUG"):
+        scenarios_from_candidates([_cand("A")], trading_date="2026-07-11")
+    msgs = {r.msg for r in caplog.records}
+    assert "scenario_intake_summary" in msgs
+    assert "scenario_reintake_summary" not in msgs
+
+
+def test_reintake_source_never_writes_durable_summary(tmp_path):
+    """검수 fix3(구조 가드): source='reintake' + observe_dir 동시 주입이어도 durable 스캔 퍼널 JSON 은
+    미기록 — 미래 호출자가 재집계로 scan 퍼널을 덮지 못한다(docstring 계약을 구조로 강제)."""
+    from trade.shared.paths import intake_summary_path
+
+    scenarios_from_candidates(
+        [_cand("A")], trading_date="2026-07-11", observe_dir=tmp_path, source="reintake"
+    )
+    assert not intake_summary_path(tmp_path).exists()
+
+
 # ── W2-S3(A-1): entry2 채택 소스 provenance 집계(structure vs range_frac 채택 비율 측정 훅) ──────
 def test_s4_entry2_by_source_distribution(caplog):
     """적재된 entry2 소스를 summary 가 집계 — 구조 leg2 채택(structure) vs 동적 range 분할(range_frac).

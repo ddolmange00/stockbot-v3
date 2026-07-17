@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from trade.entry.band_advance import BandAction, decide_band_advance
+from trade.entry.entry_band import leg_worst_case_risk_krw
 from trade.entry.retest import (
     _HOLD_N_DEFAULT,
     _WICK_BODY_RATIO_DEFAULT,
@@ -143,9 +144,12 @@ _IN_POSITION: frozenset[ScenarioState] = frozenset(
 # 산출 = "scan". enqueue 경로 provenance(어느 코드가 적재했나)가 아니라 후보 origin(대시보드 2-lane 축).
 _ORIGIN_DOMAIN: frozenset[str] = frozenset({"scan", "watchlist"})
 
-# W7-1b: 좌표 산출 provenance(어느 시점 좌표인가) 도메인. "scan" = 스캔 시점 산출 · "intraday_rescue" =
-# 장중 분봉 구조로 재산출(scenario_rescue). origin(심볼 출처)과 직교 — 측정 코호트가 재산출분을 분리
-# 식별하는 축. 구 레코드 부재 → "scan"(하위호환).
+# W7-1b: 좌표 산출 provenance 도메인 — **entry/zone 좌표의 산출 주체**. "scan" = 스캔 시점 산출 ·
+# "intraday_rescue" = 장중 분봉 구조로 재산출(scenario_rescue). origin(심볼 출처)과 직교 — 측정 코호트가
+# 재산출분을 분리 식별하는 축. 구 레코드 부재 → "scan"(하위호환).
+# ⚠️ 계약 정밀화(W7 검수 fix2): 이 라벨은 entry/zone 좌표만 추적한다. ``stop`` 은 레코드 수명 내
+# raise-only 필드라 enqueue 병합(max) 후 rescue/rewrite 가 올린 stop 이 coord_source="scan" 레코드에
+# 잔존할 수 있다 — stop 의 출처는 이 라벨의 추적 대상이 아니다.
 _COORD_SOURCE_DOMAIN: frozenset[str] = frozenset({"scan", "intraday_rescue"})
 
 # 합법 전이 표(원칙 H — 분기표 SSOT). key 상태에서 갈 수 있는 상태 집합. 미열거 = 불법(예외).
@@ -571,6 +575,74 @@ def _parse_iso(ts: str) -> datetime | None:
         return None
 
 
+def _merged_raise_stop(record: ScenarioRecord, existing_stop: float) -> float:
+    """레코드 수명 내 raise-only 스탑 보존: ``max(existing_stop, record.stop)``.
+
+    W7 병합 규칙 ⓑ — enqueue 좌표-refresh 가 관리층(``rewrite_preentry``)이 올린 stop 을 파일 원본
+    으로 되돌리는 결함을 닫는다. 단 max 가 ``record.entry1`` 위/같음(≥)이면 그 좌표계(fresh entry1
+    아래)에는 raise 를 적용할 수 없으므로 ``record.stop`` 유지(base 불변식 ``stop < entry1`` 보존).
+    """
+    candidate = existing_stop if existing_stop > record.stop else record.stop
+    if candidate >= record.entry1:
+        return record.stop
+    return candidate
+
+
+def _reconcile_stop_raise(rec: ScenarioRecord, new_stop: float) -> tuple[dict[str, Any], bool]:
+    """``new_stop``(raise) 이 사다리/밴드 좌표 위로 올라설 때 기하 정합 축소(순수).
+
+    ``rewrite_preentry`` 와 enqueue 병합(W7 ⓑ)이 공유하는 단일 규칙(이원화 0):
+      ① ``new_stop >= entry2``: 2차 leg 무효화(entry2/entry2_best/plan_qty_leg2 = None) — 구조 floor 가
+         2차 대기가 위로 올라섬 = 눌림 2차는 스탑 아래 체결이라 무효.
+      ② ``new_stop >= entryN_best``(단 entryN 유효): band 유리(하단)변만 무효 → best=None 점 강등.
+      ③ ``plan_risk_krw`` = stop 변경 시 **항상** 살아남은 leg 전체 합산으로 재계산(intake 산식
+         ``leg_worst_case_risk_krw`` 재사용 — W7 item2 + 검수 fix1: leg 구성이 안 변해도 stop 이 오르면
+         worst-case 리스크는 줄어든다). 살아남은 leg 의 qty 가 미사이징(None)이면 재계산 불가 —
+         전 leg 무효화 케이스는 None(honest), 부분상향 케이스는 기존 값 유지(날조 금지).
+
+    반환 = (``replace`` 에 먹일 필드 dict, entry2_invalidated 여부). caller 는 ``new_stop < entry1`` 을
+    보장한다(base 불변식은 caller 소관 — rewrite=명시 게이트·병합=``_merged_raise_stop`` clamp).
+    """
+    new_entry2 = rec.entry2
+    new_entry2_best = rec.entry2_best
+    new_qty2 = rec.plan_qty_leg2
+    entry2_invalidated = False
+    if rec.entry2 is not None and new_stop >= rec.entry2:
+        new_entry2 = None
+        new_entry2_best = None
+        new_qty2 = None
+        entry2_invalidated = True
+    elif rec.entry2_best is not None and new_stop >= rec.entry2_best:
+        new_entry2_best = None  # 점 구간 강등(worst=entry2 유지)
+    new_entry1_best = rec.entry1_best
+    if rec.entry1_best is not None and new_stop >= rec.entry1_best:
+        new_entry1_best = None  # 점 구간 강등(worst=entry1 유지)
+    # ③ plan_risk_krw 재계산 — 살아남은 leg 구성(leg1 + leg2 if 생존) 기준.
+    new_plan_risk = rec.plan_risk_krw
+    if entry2_invalidated and rec.plan_qty_leg1 is None:
+        new_plan_risk = None  # leg2 제거됐는데 leg1 미사이징 → 2-leg 계획값 잔존 불가(honest-None)
+    elif (
+        new_stop != rec.stop
+        and rec.plan_qty_leg1 is not None
+        and (new_entry2 is None or new_qty2 is not None)
+    ):
+        risk = leg_worst_case_risk_krw(rec.plan_qty_leg1, rec.entry1, new_stop)
+        if new_entry2 is not None and new_qty2 is not None:
+            risk += leg_worst_case_risk_krw(new_qty2, new_entry2, new_stop)
+        new_plan_risk = risk
+    # else: stop 무변경 또는 살아남은 leg 미사이징 → 재계산 불가·기존 유지(추정 날조 금지 — 원칙 A)
+    return (
+        {
+            "entry2": new_entry2,
+            "entry2_best": new_entry2_best,
+            "plan_qty_leg2": new_qty2,
+            "entry1_best": new_entry1_best,
+            "plan_risk_krw": new_plan_risk,
+        },
+        entry2_invalidated,
+    )
+
+
 @dataclass(frozen=True)
 class _StoreData:
     records: list[ScenarioRecord]
@@ -762,16 +834,20 @@ class ScenarioQueueStore:
                         return r
                     # pre-position 활성 중복 → 좌표 최신화(idempotent), 식별/상태/체결/수명 보존.
                     # W7-1a: origin(lane 축)도 기존 레코드 값 보존(scenario_id/created_at/state 동일 취급).
-                    # W7-1b: coord_source 는 "scan→intraday_rescue" 승격만 채택(재산출 좌표가 들어오면
-                    # provenance 를 재산출본으로 갱신), 그 외(이미 rescue·둘 다 scan)는 기존 보존.
-                    coord_source = (
-                        record.coord_source
-                        if (r.coord_source == "scan"
-                            and record.coord_source == "intraday_rescue")
-                        else r.coord_source
-                    )
+                    # W7 ⓐ(라벨 정합): coord_source = incoming(record) 값 채택 — 좌표 대부분이 incoming
+                    #   출처이므로 라벨과 일치해야 정직(구 "scan→intraday_rescue 승격-only" 규칙은 좌표는
+                    #   scan-fresh 인데 라벨만 rescue 로 남는 contract-lie 를 만들어 폐기). rescue 가 필요했던
+                    #   후보는 파일 좌표가 무효라 re-intake 가 재적재 자체를 못 하므로, scan 이 갱신해오는
+                    #   경우 = 실제 유효한 새 스캔 좌표 = 라벨 scan 이 정직.
+                    # W7 ⓑ(raise-only 보존): stop = max(기존, incoming) — enqueue 좌표-refresh 가
+                    #   rewrite_preentry raise-only 상향을 파일 원본으로 되돌리던 결함을 닫는다. max 가
+                    #   incoming 좌표 위로 올라서면 rewrite 와 동일 규칙(_reconcile_stop_raise)으로 leg
+                    #   무효화·plan_risk_krw 재계산(이원화 0).
+                    new_stop = _merged_raise_stop(record, r.stop)
+                    geo, leg2_invalidated = _reconcile_stop_raise(record, new_stop)
                     updated = replace(
                         record,
+                        stop=new_stop,
                         scenario_id=r.scenario_id,
                         created_at=r.created_at,
                         expires_at=r.expires_at,
@@ -780,8 +856,20 @@ class ScenarioQueueStore:
                         fired_legs=r.fired_legs,
                         abort_reason=r.abort_reason,
                         origin=r.origin,
-                        coord_source=coord_source,
+                        coord_source=record.coord_source,
+                        **geo,
                     )
+                    if leg2_invalidated:
+                        log.info(
+                            "scenario_preentry_leg2_invalidated",
+                            extra={
+                                "scenario_id": r.scenario_id,
+                                "symbol": record.symbol,
+                                "reason": "entry2_invalidated_by_enqueue_stop_merge",
+                                "new_stop": new_stop,
+                                "prev_stop": record.stop,
+                            },
+                        )
                     records[i] = updated
                     self._write(records, cooldowns)
                     return updated
@@ -1300,37 +1388,19 @@ class ScenarioQueueStore:
                 return rec  # no-op
             # 라이브 결함(2026-07-17 17:02 실로그): raise-only 스탑 상향이 사다리 좌표 위로 올라서면
             # __post_init__ 불변식(stop < entry2 < entry1 · stop < best <= entryN)과 충돌해
-            # ScenarioRecordError 로 터졌다 — 기하 정합 처리(사다리 축소·정직):
-            # ① new_stop >= entry2: 2차 leg 무효화(entry2/entry2_best/plan_qty_leg2 = None) — 구조
-            #    floor 가 2차 대기가격 위로 올라섰다 = 눌림 2차는 스탑 아래 체결이라 더 이상 유효하지
-            #    않음. stop 상향은 유지. plan_qty_leg1/plan_risk_krw 는 intake 시점 worst-case
-            #    provenance 로 보존(재사이징은 집행층 소관 — EB-5 rescale 이 leg2_band None 으로 skip).
-            # ② new_stop >= entryN_best(단 entryN 은 유효): band 의 유리(하단) 변만 무효 → best=None
-            #    으로 점 구간 강등(leg{1,2}_band 가 worst 점 밴드로 폴백 — 동일 클래스 잠재 충돌 폐쇄).
-            new_entry2 = rec.entry2
-            new_entry2_best = rec.entry2_best
-            new_qty2 = rec.plan_qty_leg2
-            entry2_invalidated = False
-            if rec.entry2 is not None and new_stop >= rec.entry2:
-                new_entry2 = None
-                new_entry2_best = None
-                new_qty2 = None
-                entry2_invalidated = True
-            elif rec.entry2_best is not None and new_stop >= rec.entry2_best:
-                new_entry2_best = None  # 점 구간 강등(worst=entry2 유지)
-            new_entry1_best = rec.entry1_best
-            if rec.entry1_best is not None and new_stop >= rec.entry1_best:
-                new_entry1_best = None  # 점 구간 강등(worst=entry1 유지)
+            # ScenarioRecordError 로 터졌다 — 기하 정합 처리(사다리 축소·정직)는 enqueue 병합(W7 ⓑ)과
+            # 공유하는 _reconcile_stop_raise 단일 규칙(이원화 0): ① new_stop >= entry2 면 2차 leg
+            # 무효화 + plan_risk_krw 를 살아남은 leg1 기준 재계산(W7 item2 — 2-leg worst-case 과대
+            # 잔존 해소) ② new_stop >= entryN_best 면 band 유리변만 None(점 강등). new_stop < entry1 은
+            # 위 게이트(1358·1279)가 보장.
+            geo, entry2_invalidated = _reconcile_stop_raise(rec, new_stop)
             updated = replace(
                 rec,
                 stop=new_stop,
                 target=new_tgt,
-                entry2=new_entry2,
-                entry2_best=new_entry2_best,
-                plan_qty_leg2=new_qty2,
-                entry1_best=new_entry1_best,
                 last_transition_at=now.isoformat(),
                 abort_reason=None,
+                **geo,
             )
             if entry2_invalidated:
                 log.info(

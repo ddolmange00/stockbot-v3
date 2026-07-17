@@ -69,7 +69,6 @@ from trade.shared.market_session import ScanProfile
 from trade.shared.paths import (
     DATA_LEARNING_DIR,
     DATA_OBSERVE_DIR,
-    DATA_STATE_DIR,
     candidates_dir,
     factor_snapshots_dir,
     first5m_volume_dir,
@@ -78,6 +77,7 @@ from trade.shared.paths import (
     measurement_reject_records_dir,
     measurement_watchlist_thesis_dir,
     reject_records_dir,
+    resolve_state_dir,
     scenario_queue_path,
     sector_rs_snapshot_path,
     watchlist_path,
@@ -558,7 +558,7 @@ def _build_watchlist(
     같은 store 인스턴스가 seed 로드(run_scan)와 큐레이션 갱신(_update_watchlist_curation) 양쪽에 쓰인다.
     """
     store = WatchlistCurationStore(
-        watchlist_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+        watchlist_path(resolve_state_dir(settings))
     )
     score_cut = (
         settings.get_float("WATCHLIST_SCORE_CUT", 0.0)
@@ -894,7 +894,7 @@ def execute_live_scan(
     # 한다. 파일은 계속 export(E5). 측정 스캔은 미주입(코호트/큐 오염 방지·Q6 동형). 파일 = 두 프로세스
     # 공유이므로 DATA_STATE_DIR 은 스캐너·트레이더 env 가 동일 절대경로로 해석돼야 한다(watchlist store 동형).
     scenario_queue = ScenarioQueueStore(
-        scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+        scenario_queue_path(resolve_state_dir(settings))
     )
 
     if capture_rejects:

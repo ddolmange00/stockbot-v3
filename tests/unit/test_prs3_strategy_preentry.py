@@ -293,6 +293,75 @@ def test_rewrite_stop_raise_above_entry1_best_demotes_leg1_band(tmp_path: Path):
     assert updated.entry2 is None          # 98.5 >= 95 → 2차 leg 도 무효화
 
 
+def test_rewrite_leg2_invalidation_recomputes_plan_risk_krw(tmp_path: Path):
+    """W7 item2: leg2 무효화 시 plan_risk_krw 를 살아남은 leg1 기준으로 재계산(2-leg worst-case 과대
+    잔존 해소). intake 산식(TrancheLeg.risk_krw = qty*(entry-stop))과 동일 SSOT."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(_ladder_rec(), data_quality="OK", now=now)
+    assert enq.plan_risk_krw == 100000.0        # intake 2-leg worst-case
+    updated = store.rewrite_preentry(enq.scenario_id, stop=96.0, now=now)  # 96 >= entry2(95)
+    assert updated is not None
+    assert updated.entry2 is None               # leg2 무효화
+    # leg1-only worst-case = plan_qty_leg1 * (entry1 - new_stop) = 10 * (100 - 96) = 40
+    assert updated.plan_risk_krw == 40.0
+    assert updated.plan_qty_leg1 == 10          # qty 재사이징은 집행층 소관 — 불변
+
+
+def test_rewrite_leg2_invalidation_honest_none_when_unsized(tmp_path: Path):
+    """plan_qty_leg1 미사이징(None)이면 plan_risk_krw 재계산 불가 → None(honest-None)."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(
+        _ladder_rec(plan_qty_leg1=None, plan_qty_leg2=None, plan_risk_krw=None),
+        data_quality="OK", now=now,
+    )
+    updated = store.rewrite_preentry(enq.scenario_id, stop=96.0, now=now)
+    assert updated is not None
+    assert updated.entry2 is None
+    assert updated.plan_risk_krw is None
+
+
+def test_rewrite_partial_raise_recomputes_plan_risk_both_legs(tmp_path: Path):
+    """검수 fix1: stop 부분상향(leg 구성 불변·entry2 미달)도 plan_risk_krw 재계산 — stop 이 오르면
+    worst-case 리스크는 줄어든다(2-leg 생존 합산·intake 산식 재사용)."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(_ladder_rec(), data_quality="OK", now=now)
+    assert enq.plan_risk_krw == 100000.0        # intake 시점 값(픽스처)
+    updated = store.rewrite_preentry(enq.scenario_id, stop=92.0, now=now)  # 92 < entry2_best(93) — 구성 불변
+    assert updated is not None
+    assert updated.entry2 == 95.0               # 2차 leg 유지
+    assert updated.entry2_best == 93.0          # band 도 유지(92 < 93)
+    # 재계산 = 10*(100-92) + 10*(95-92) = 110 — stale 2-leg 100000 대비 정직 감소.
+    assert updated.plan_risk_krw == 110.0
+
+
+def test_rewrite_band_demotion_also_recomputes_plan_risk(tmp_path: Path):
+    """band 하단만 강등(entry2 보존)이어도 stop 이 올랐으면 plan_risk_krw 재계산(fix1 동일 클래스)."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(_ladder_rec(), data_quality="OK", now=now)
+    updated = store.rewrite_preentry(enq.scenario_id, stop=94.0, now=now)  # 93 <= 94 < 95
+    assert updated is not None
+    assert updated.entry2 == 95.0               # 2차 leg 유지
+    # 재계산 = 10*(100-94) + 10*(95-94) = 70.
+    assert updated.plan_risk_krw == 70.0
+
+
+def test_rewrite_partial_raise_unsized_keeps_existing_plan_risk(tmp_path: Path):
+    """부분상향인데 살아남은 leg 가 미사이징(qty None)이면 재계산 불가 — 기존 값 유지(날조 금지)."""
+    store = ScenarioQueueStore(tmp_path / "q.json")
+    now = datetime(2026, 7, 17, 8, 0, 0, tzinfo=UTC)
+    enq = store.enqueue(
+        _ladder_rec(plan_qty_leg1=None, plan_qty_leg2=None, plan_risk_krw=100000.0),
+        data_quality="OK", now=now,
+    )
+    updated = store.rewrite_preentry(enq.scenario_id, stop=92.0, now=now)
+    assert updated is not None
+    assert updated.plan_risk_krw == 100000.0    # 재계산 불가 → 기존 유지(honest)
+
+
 def test_rewrite_pass_per_record_isolation(tmp_path: Path):
     """③ pass 격리: 한 레코드 rewrite raise → warning+continue, 나머지 레코드 rewrite 진행."""
     store = ScenarioQueueStore(tmp_path / "q.json")

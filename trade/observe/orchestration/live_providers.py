@@ -184,9 +184,9 @@ def build_market_ohlcv_cache(
     """
     if not settings.get_bool("MARKET_OHLCV_CACHE_ENABLED", True):
         return None
-    from trade.shared.paths import DATA_STATE_DIR, market_ohlcv_cache_dir
+    from trade.shared.paths import market_ohlcv_cache_dir, resolve_state_dir
 
-    state_dir = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    state_dir = resolve_state_dir(settings)
     try:
         submarkets = _submarkets(market)
     except ValueError:

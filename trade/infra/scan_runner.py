@@ -63,7 +63,7 @@ from trade.infra.scan_profile_resolver import (
     resolve_runnable_scan_profile,
 )
 from trade.shared.market_session import ScanProfile
-from trade.shared.paths import DATA_STATE_DIR
+from trade.shared.paths import resolve_state_dir
 from trade.shared.utils.env_loader import (
     Settings,
     TraderEnvGuard,
@@ -151,7 +151,7 @@ def _runner_is_live(settings: Settings) -> str | None:
     같은 시나리오 큐/후보/reject 원장에 동시 기록하면 cross-process 큐레이션 레이스가 난다(S6 잔여 2).
     clean stop(status=='stopped') 이나 stale(크래시로 running 인 채 나이 초과) heartbeat 는 '가동 중' 이
     아니다(오탐 차단 — heartbeat 모듈의 실제 status·나이 판정을 그대로 재사용, mtime 추측 아님)."""
-    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    state_root = resolve_state_dir(settings)
     for loop in HEARTBEAT_LOOPS:
         hb = read_heartbeat(state_root, loop)
         if hb is None or hb.get("status") != RUNNING:

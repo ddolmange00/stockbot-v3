@@ -48,6 +48,22 @@ log = get_logger(__name__)
 
 _KST = ZoneInfo("Asia/Seoul")
 
+# fail-soft 데몬 반복 실패 로깅: 최초 + 이후 N회마다 warning 재승격(무한 스팸도, 최초 1회 후 영영
+# 침묵도 아닌 중간). 지속 실패가 첫 warning 뒤 debug 로만 강등돼 소실되던 결함을 닫는다(W7 item4).
+_FAILURE_REWARN_EVERY = 5
+
+
+def _log_failsoft_failure(
+    fail_count: int, *, warn_key: str, debug_key: str, error: BaseException
+) -> None:
+    """연속 실패 ``fail_count`` 회차의 fail-soft 로깅. 1회차와 매 ``_FAILURE_REWARN_EVERY`` 배수는
+    warning(연속 카운트 포함), 그 사이는 debug — 지속 실패가 관측에서 소실되지 않게(무한 스팸 아님)."""
+    extra = {"error": repr(error), "consecutive_failures": fail_count}
+    if fail_count == 1 or fail_count % _FAILURE_REWARN_EVERY == 0:
+        log.warning(warn_key, extra=extra)
+    else:
+        log.debug(debug_key, extra=extra)
+
 # KST auto-scan slots (byte-parity with restart_bot.sh SCAN_SLOTS): (key, mode, start_HHMM, expiry_HHMM).
 # Window = [start, expiry]. premarket stays valid all session (catch-up); intraday windows are short
 # (skip if late); measurement is EOD (trade-irrelevant). mode is the legacy scan-mode label consumed
@@ -76,6 +92,11 @@ class _SurfaceExportScheduler:
     Fail-soft by construction: export 가 raise 해도 여기서 잡아(trade-tick 스레드로 절대 전파 안 함)
     로그만 남기고 다음 주기에 재시도한다 — export 실패가 tick/스캔을 절대 차단하지 않는다. 반복 실패는
     로그 폭주를 막기 위해 최초 1회만 warning, 이후는 debug.
+
+    NOTE(W7 item4·§3-K): 이 스케줄러는 re-intake 와 **동일 클래스**(warn-once-then-silent) — 지속 실패가
+    최초 1회 후 소실되는 잠재 결함을 공유한다. `_log_failsoft_failure` 헬퍼로 동일하게 스윕 가능하나,
+    이 클래스의 테스트(``test_surface_export.py``)가 병렬 coder 소유 영역이라 이번 슬라이스에서는 미접촉
+    (후속 슬라이스 귀속 — 헬퍼는 이미 배치됨).
     """
 
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
@@ -115,10 +136,10 @@ class _WatchlistIntakeScheduler:
     """
 
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
-        from trade.shared.paths import DATA_STATE_DIR
+        from trade.shared.paths import resolve_state_dir
 
         self._stop = stop
-        self._state_dir = Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+        self._state_dir = resolve_state_dir(settings)
         self._period = max(1.0, settings.get_float("WATCHLIST_INTAKE_SEC", _DEFAULT_WATCHLIST_INTAKE_SEC))
 
     def run(self) -> None:
@@ -142,21 +163,22 @@ class _ReintakeThread:
 
     Fail-soft by construction: :func:`reintake_latest_candidate_file` 은 파일 부재/손상을 no-op 로 삼키고,
     그 밖의 어떤 예외도 여기서 잡아(trade-tick 스레드로 절대 전파 안 함) 로그만 남긴다. 기동 직후 1회 즉시
-    실행(부팅 복구) 후 주기 반복 — 반복 실패는 로그 폭주 방지로 최초 1회만 warning, 이후 debug.
+    실행(부팅 복구) 후 주기 반복 — 반복 실패는 최초 + 매 ``_FAILURE_REWARN_EVERY`` 회마다 warning(연속
+    카운트 포함), 그 사이는 debug(지속 실패가 최초 1회 후 소실되지 않게).
     """
 
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
-        from trade.shared.paths import DATA_OBSERVE_DIR, DATA_STATE_DIR
+        from trade.shared.paths import DATA_OBSERVE_DIR, resolve_state_dir
 
         self._settings = settings
         self._stop = stop
-        self._state_dir = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+        self._state_dir = resolve_state_dir(settings)
         self._observe_dir = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR
         self._period = max(
             60.0,
             settings.get_float("REINTAKE_INTERVAL_MIN", _DEFAULT_REINTAKE_INTERVAL_MIN) * 60.0,
         )
-        self._failed_warned = False
+        self._fail_count = 0
 
     def _run_once(self) -> None:
         from trade.entry.scenario_intake import reintake_latest_candidate_file
@@ -173,13 +195,15 @@ class _ReintakeThread:
                 observe_dir=self._observe_dir,
             )
             log.info("reintake_pass", extra=summary)
-            self._failed_warned = False
+            self._fail_count = 0
         except Exception as exc:  # re-intake must NEVER crash the trade tick (fail-soft)
-            if not self._failed_warned:
-                log.warning("reintake_failed", extra={"error": repr(exc)})
-                self._failed_warned = True
-            else:
-                log.debug("reintake_failed_again", extra={"error": repr(exc)})
+            self._fail_count += 1
+            _log_failsoft_failure(
+                self._fail_count,
+                warn_key="reintake_failed",
+                debug_key="reintake_failed_again",
+                error=exc,
+            )
 
     def run(self) -> None:
         # 기동 직후 1회 즉시 실행(부팅 복구) → 이후 주기 반복(surface-export 스케줄러 동형).
@@ -200,9 +224,9 @@ class _ScanScheduler:
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
         self._settings = settings
         self._stop = stop
-        from trade.shared.paths import DATA_STATE_DIR, scan_markers_dir, scan_requests_dir
+        from trade.shared.paths import resolve_state_dir, scan_markers_dir, scan_requests_dir
 
-        state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+        state_root = resolve_state_dir(settings)
         self._marker_dir = scan_markers_dir(state_root)
         self._marker_dir.mkdir(parents=True, exist_ok=True)
         self._tries: dict[str, int] = {}

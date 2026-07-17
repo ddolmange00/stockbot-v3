@@ -14,6 +14,7 @@ env 오버라이드 관례: 이 모듈은 **기본 상대경로 상수 + 조립 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Protocol
 
 __all__ = [
     "CANDIDATES_DIRNAME",
@@ -58,6 +59,7 @@ __all__ = [
     "measurement_reject_records_dir",
     "measurement_watchlist_thesis_dir",
     "reject_records_dir",
+    "resolve_state_dir",
     "scan_markers_dir",
     "scan_requests_dir",
     "scenario_queue_path",
@@ -133,6 +135,23 @@ MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME = "measurement_factor_snapshots"  # 측정 
 MEASUREMENT_WATCHLIST_THESIS_DIRNAME = "measurement_watchlist_thesis"  # 측정 코호트 thesis 층
 VERDICT_REPORTS_DIRNAME = "verdict_reports"                        # EOD forward-measurement 리포트(over-filter/tag-lift)
 IMPROVEMENT_DIRNAME = "improvement"                                # improvement_loop promotion 기록(DSR/PBO 캘리브 증거)
+
+
+class _SettingsGet(Protocol):
+    """duck-type: ``settings.get(key, default)`` — Settings 구체 타입에 layer 의존하지 않기 위한 최소 계약."""
+
+    def get(self, key: str, default: str | None = ...) -> str | None: ...
+
+
+def resolve_state_dir(settings: _SettingsGet) -> Path:
+    """env ``DATA_STATE_DIR`` 오버라이드를 계층 루트 :data:`DATA_STATE_DIR` 로 해석(SSOT 헬퍼).
+
+    ``settings.get("DATA_STATE_DIR", DATA_STATE_DIR)`` 이 **빈문자열**(env 에 ``DATA_STATE_DIR=`` 설정)을
+    돌려주면 일부 호출부는 ``or DATA_STATE_DIR`` 폴백으로 기본 복원, 일부는 그대로 ``Path("")``(=cwd) 로
+    해석해 split-brain(서로 다른 state 루트)이 났다. 이 헬퍼가 그 해석을 한 곳에 모은다 — 빈문자/None →
+    기본 :data:`DATA_STATE_DIR`. 반환은 :class:`Path`(경로 조립 함수들이 ``str | Path`` 를 받으므로 호환).
+    """
+    return Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR)
 
 
 def _under(root: str | Path | None, default_const: str, subdir: str) -> Path:

@@ -302,6 +302,7 @@ def scenarios_from_candidates(
     risk_budget_krw: float | None = None,
     account_equity: float | None = None,
     observe_dir: str | Path | None = None,
+    source: str = "scan",
 ) -> list[ScenarioRecord]:
     """상위 후보 목록을 시나리오 좌표로 변환(순수·주문 0). 변환 불가 후보는 생략(honest-skip).
 
@@ -313,7 +314,12 @@ def scenarios_from_candidates(
     계측·shadow 가동 시 자동 축적). skip 은 export 파일에는 무영향(후보 표시·감시는 잔존).
 
     W6-S4: ``observe_dir`` 주입 시 이 요약을 durable JSON(``scenario_intake_summary.json``)으로도 fail-soft
-    write 한다(surface_export → 대시보드 전환 퍼널). 미주입(테스트/기존 호출부) = 로그만·byte-identical."""
+    write 한다(surface_export → 대시보드 전환 퍼널). 미주입(테스트/기존 호출부) = 로그만·byte-identical.
+
+    ``source``(W7 item3): 호출 컨텍스트 provenance. ``"scan"``(기본·스캔 슬롯) = ``scenario_intake_summary``
+    를 info 로 방출(대시보드 durable 퍼널 소스). ``"reintake"``(re-intake 주기 패스·5분 cadence) = 동일
+    파일 재집계라 ``scenario_reintake_summary`` 를 debug 로 분리 방출(durable JSON 은 scan 경로만 —
+    reintake 는 observe_dir 미주입이라 원래 write 0). 로그 노이즈만 분리·집계 로직 byte-identical."""
     out: list[ScenarioRecord] = []
     skipped: dict[str, int] = {}
     by_playbook: dict[str, dict[str, int]] = {}
@@ -352,8 +358,15 @@ def scenarios_from_candidates(
         "entry2_by_source": entry2_by_source,
         "scan_profile": scan_profile,
     }
-    log.info("scenario_intake_summary", extra=summary)
-    if observe_dir is not None:
+    if source == "reintake":
+        # re-intake(5분 cadence)는 동일 파일 재집계 재방출 — durable 퍼널 소비자(scan info)를 오염
+        # 시키지 않도록 debug + 별도 msg 로 분리(관측 신호는 유지·집계 로직 동일).
+        log.debug("scenario_reintake_summary", extra=summary)
+    else:
+        log.info("scenario_intake_summary", extra=summary)
+    # 구조 가드(W7 검수 fix3): durable JSON 은 scan 경로 전용 — 미래 호출자가 reintake+observe_dir 를
+    # 같이 넘겨도 스캔 퍼널 JSON 을 재집계로 덮지 못하게 source 게이트를 구조로 강제(docstring 계약 일치).
+    if observe_dir is not None and source == "scan":
         # W6-S4: 로그와 동일 요약 + provenance(schema/asof/trading_date)를 durable 로도 영속(fail-soft).
         _write_intake_summary(
             {
@@ -412,6 +425,7 @@ def reintake_from_candidate_file(
         stamped,
         scan_profile=scan_profile if scan_profile is not None else cf.scan_profile,
         trading_date=cf.trading_date,
+        source="reintake",  # W7 item3: 재집계 재방출 로그 분리(durable 퍼널 미오염)
     )
     # data_quality 가 파일 전체 CORRUPT/STALE 면 enqueue 는 전 레코드를 거부(None) — 사유 정직 귀속용.
     data_reject = _data_quality_status(cf.data_quality) in _DATA_REJECT_STATUSES

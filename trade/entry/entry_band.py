@@ -19,19 +19,40 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
+from trade.shared.quant.tranche_plan import (
+    TrancheLeg,
+    TranchePlan,
+    TrancheTrigger,
+    build_tranche_plan,
+)
 
 __all__ = [
     "EntryBand",
     "EntryBandError",
     "RescaleResult",
     "apply_favorable_fill_to_sizing",
+    "leg_worst_case_risk_krw",
     "point_band",
     "rescale_qty_favorable_fill",
     "rescale_qty_for_scenario_leg",
     "resolve_leg_band",
     "size_bands_worst_case_1r",
 ]
+
+
+def leg_worst_case_risk_krw(qty: int, worst_entry: float, plan_stop: float) -> float:
+    """단일 leg worst-case 1R 리스크(KRW) = ``qty*(worst_entry - plan_stop)``.
+
+    ``size_bands_worst_case_1r`` 가 합산하는 per-leg 리스크(``TrancheLeg.risk_krw``)와 **동일 SSOT
+    산식**을 재사용한다(이원화 0). 사다리 leg 무효화 후 살아남은 leg 기준으로 ``plan_risk_krw`` 를
+    재계산할 때 쓴다. ``qty>=1``·``worst_entry>0``·``plan_stop < worst_entry`` 전제(위반 시 fail-loud).
+    """
+    return float(
+        TrancheLeg(
+            tranche_id=1, trigger_price=worst_entry, qty=qty,
+            trigger=TrancheTrigger.IMMEDIATE,
+        ).risk_krw(plan_stop)
+    )
 
 
 class EntryBandError(ValueError):

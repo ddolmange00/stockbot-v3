@@ -182,6 +182,7 @@ from trade.shared.paths import (
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     marks_path,
+    resolve_state_dir,
     scenario_queue_path,
     watchlist_path,
 )
@@ -769,6 +770,9 @@ def build_observe_runtime(
         if enable_live_indicators:
             # Lazy import keeps the live feed out of the module's default import graph (order_loop seam).
             from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
+            # quote 미구성(quote_client=None) 시 피드가 main 키(client)로 폴백 — read-only 시세 호출이나
+            # main 키의 rate 예산을 공유한다(quote-split 격리 없음). 현 prod env 는 KIS_QUOTE_* 구성됨(격리
+            # 정상); 미구성 prod 가동 시 지표 fetch 가 main rate 를 소비한다는 점만 명시(W7 item7·코드 무변경).
             indicators = KisIndicatorFeed(quote_client or client)
         else:
             indicators = NullIndicatorFeed()
@@ -2154,7 +2158,7 @@ class ScenarioQueueReloader:
         watchlist_store: WatchlistCurationStore | None = None,
     ) -> None:
         self._store = store or ScenarioQueueStore(
-            scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+            scenario_queue_path(resolve_state_dir(settings))
         )
         # W7-1b: 장중 stop 재산출 rescue 패스 설정(prior-first opt-out — 기본 ON). cadence(interval)로
         # feed fetch 예산 제한, TOP_N cap 으로 심볼 수 bound. observe_dir = candidate 파일 위치(스캔 산출).
@@ -2172,7 +2176,7 @@ class ScenarioQueueReloader:
         # 기본 경로 = scenario_queue 와 같은 state dir(scan_orchestrator 가 쓰는 watchlist.json SSOT).
         # advance() 가 ABORTED 전이를 만들면 무효화 계열만 remove — fail-soft(스토어 손상이 틱을 안 죽임).
         self._watchlist_store = watchlist_store or WatchlistCurationStore(
-            watchlist_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+            watchlist_path(resolve_state_dir(settings))
         )
         # F1 (S4 Grok MAJOR-2): source ONLY pre-position records (records_watching =
         # WATCH/APPROACH/TRIGGERED — fired_legs empty). A crash-recovered ENTERED_* record must

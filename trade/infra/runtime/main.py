@@ -29,7 +29,7 @@ from surface.telegram.notifier import TelegramNotifier
 
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.shared.contracts.candidate_schema import MARKETS
-from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR, scenario_queue_path
+from trade.shared.paths import DATA_LEDGER_DIR, resolve_state_dir, scenario_queue_path
 from trade.shared.utils.atomic_json import append_jsonl
 from trade.shared.utils.env_loader import (
     BootGuardError,
@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     settings = _boot(args.env_file, args.log_json)
 
     store = ScenarioQueueStore(
-        scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+        scenario_queue_path(resolve_state_dir(settings))
     )
     log_dir = Path(settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR))
     notifier = TelegramNotifier.from_settings(settings)

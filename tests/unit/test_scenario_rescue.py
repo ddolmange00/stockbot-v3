@@ -189,22 +189,24 @@ def test_enqueue_idempotent_scan_upgraded_to_rescue(tmp_path):
     scan_rec = candidate_to_scenario(_plain_cand("A"))
     e0 = store.enqueue(scan_rec, data_quality="OK", now=_NOW)
     assert e0.coord_source == "scan"
-    # 재산출 좌표(entry1 refresh) + coord_source 승격.
+    # 재산출 좌표(entry1 refresh) — incoming(rescue) 라벨 채택(W7 ⓐ: 좌표 출처와 라벨 일치).
     rescue_rec = replace(scan_rec, coord_source="intraday_rescue", entry1=101.0)
     e1 = store.enqueue(rescue_rec, data_quality="OK", now=_NOW)
     assert e1.scenario_id == e0.scenario_id     # 동일 레코드(멱등)
     assert e1.entry1 == 101.0                   # 좌표 refresh
-    assert e1.coord_source == "intraday_rescue"  # scan→rescue 승격
+    assert e1.coord_source == "intraday_rescue"  # incoming 라벨(rescue) 채택
     assert len(store.active_records()) == 1     # 중복 적재 0
 
 
-def test_enqueue_scan_over_rescue_keeps_rescue_provenance(tmp_path):
-    """역방향: 이미 intraday_rescue 인 레코드에 scan re-enqueue → provenance 보존(다운그레이드 없음)."""
+def test_enqueue_scan_over_rescue_takes_incoming_label(tmp_path):
+    """W7 ⓐ(라벨 정합): 이미 intraday_rescue 인 레코드에 scan re-enqueue → 좌표가 scan-fresh 이므로
+    coord_source 도 incoming(scan) 채택(구 승격-only 규칙은 좌표 scan·라벨 rescue = contract-lie·폐기).
+    rescue 후보는 파일 좌표가 무효라 re-intake 재적재 자체가 불가 → scan 갱신 = 유효한 새 좌표 = scan 정직."""
     store = ScenarioQueueStore(path=tmp_path / "q.json")
     base = candidate_to_scenario(_plain_cand("A"))
     store.enqueue(replace(base, coord_source="intraday_rescue"), data_quality="OK", now=_NOW)
     e1 = store.enqueue(replace(base, coord_source="scan"), data_quality="OK", now=_NOW)
-    assert e1.coord_source == "intraday_rescue"
+    assert e1.coord_source == "scan"
 
 
 # ── ⑥ coord_source 왕복 + 구 레코드 기본 scan ──────────────────────────────────────
