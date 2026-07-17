@@ -1471,6 +1471,10 @@ class OrderTickReport:
     gross_exposure_pct: float = 0.0       # RG-M2: gross / equity * 100 (0 when equity unsourced / inert)
     gross_exposure_priced_fully: bool = True  # RG-M2: False = some component priced off a fallback
     kis_calls_in_window: int = 0          # P2-7: THIS process's KIS calls in the last 60s (rate-limit obs.)
+    # F-5: 이 틱이 실제로 지출한 KIS 콜(틱 전후 total_calls 차·양 앱키 합산). 구 예산 회계는 후보
+    # 스냅샷만 계상해 실 콜의 ~12%만 봤다 — cap 활성/벌크 전환 판단의 실측 축. 스캔 데몬 스레드가
+    # 같은 앱키를 공유하므로 동시 스캔 콜이 섞일 수 있음(앱키 총량 관점에선 정직·per-tick 귀속은 근사).
+    kis_calls_this_tick: int = 0
     # B-1-4: REQUIRE_TRADING_ARM on + no fresh arm → new entries PAUSED this tick (exits unaffected).
     # Observability so an unattended launchd run that correctly placed no BUYs is visible in the tick log.
     trading_disarmed: bool = False
@@ -1491,6 +1495,7 @@ class OrderTickReport:
             "kospi_regime_state": self.kospi_regime_state,
             "trading_disarmed": self.trading_disarmed,
             "kis_calls_in_window": self.kis_calls_in_window,
+            "kis_calls_this_tick": self.kis_calls_this_tick,
             "orders_submitted": self.orders_submitted,
             "exits_submitted": self.exits_submitted,
             "holdings": [{"symbol": h.symbol, "qty": h.qty} for h in self.holdings],
@@ -6036,6 +6041,12 @@ def order_tick(
     ladder_p = ladder_params if ladder_params is not None else LadderParams()
     reap_p = reap_params if reap_params is not None else ReapParams()
     effective_now = now if now is not None else utc_now()
+    # F-5: 틱 시작 total_calls 스냅샷(양 앱키) — 틱 끝의 차 = 이 틱의 실 KIS 콜.
+    _calls_at_start = (
+        (runtime.rate_limiter.total_calls if runtime.rate_limiter is not None else 0)
+        + (rt.observe.quote_rate_limiter.total_calls
+           if rt.observe.quote_rate_limiter is not None else 0)
+    )
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     # C1 expiry, computed ONCE up front (was only inline in the entry loop): an expired scan cannot
     # produce a new entry, so its symbols must not consume a poll-budget slot either (P2-2 invariant
@@ -6280,6 +6291,11 @@ def order_tick(
         # P2-6 quote-split: the process's true KIS load spans two app keys — sum for observation
         # (throttling stays per-key; only the counter is combined).
         kis_calls += rt.observe.quote_rate_limiter.calls_in_window()
+    _calls_at_end = (
+        (runtime.rate_limiter.total_calls if runtime.rate_limiter is not None else 0)
+        + (rt.observe.quote_rate_limiter.total_calls
+           if rt.observe.quote_rate_limiter is not None else 0)
+    )
     report = OrderTickReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -6288,6 +6304,7 @@ def order_tick(
         kospi_regime_state=_tick_regime_state,  # P5-1 label (ENTRY 前 산출 재사용·no gate)
         trading_disarmed=trading_disarmed,  # B-1-4: arm gate state (observability)
         kis_calls_in_window=kis_calls,
+        kis_calls_this_tick=_calls_at_end - _calls_at_start,
         holdings=holdings,
         ownership=ownership,
         reconcile_findings=findings,

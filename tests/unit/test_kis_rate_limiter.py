@@ -371,3 +371,52 @@ def test_f8_build_quote_client_uses_shared_limiter(monkeypatch):
         )
     finally:
         http.close()
+
+
+# ════════════ F-5(PLAN §6-1): 틱 총 콜 계측 — 예산 회계의 관측 축 정직화 ════════════
+#
+# 구 예산 회계는 후보 스냅샷만 세서 실 콜량의 ~12%만 통제했다(감사: N=12 에서 목표 ~25 vs 실제
+# 205콜). F-4(분봉 13N→~N)·F-7(C 12→8)로 분자가 줄었고 F-8(limiter 앱키 공유)로 정확한 합산이
+# 가능해졌다 — total_calls 누적 카운터로 틱 전후 차 = **틱당 실 KIS 콜**을 리포트에 노출한다.
+# (예산 집행 재정의 본체는 W1 벌크가 2(N+C) 항을 붕괴시킨 뒤 — 월요일 probe 게이트.)
+
+
+def test_f5_total_calls_accumulates():
+    clock = _Clock()
+    lim = _limiter(clock)
+    assert lim.total_calls == 0
+    for _ in range(5):
+        lim.acquire()
+    assert lim.total_calls == 5
+
+
+def test_f5_total_calls_not_trimmed_by_retention():
+    """rolling counter(calls_in_window)와 달리 total 은 리텐션에 잘리지 않는다(틱 전후 차의 기반)."""
+    clock = _Clock()
+    lim = _limiter(clock)
+    lim.acquire()
+    clock.t += 500.0  # 리텐션(120s) 훨씬 밖
+    lim.acquire()
+    assert lim.calls_in_window(60.0) == 1  # rolling 은 잘림
+    assert lim.total_calls == 2            # total 은 보존
+
+
+def test_f5_order_tick_reports_calls_this_tick():
+    """배선: order_tick 리포트에 틱당 실 콜 필드가 있고 틱 전후 total 차로 계산된다."""
+    import inspect
+
+    from trade.infra.runtime import order_loop as ol
+
+    assert "kis_calls_this_tick" in [f.name for f in __import__("dataclasses").fields(ol.OrderTickReport)]
+    src = inspect.getsource(ol.order_tick)
+    assert "total_calls" in src, "틱 전후 total 스냅샷 차가 아니면 롤링 창과 혼동된다"
+
+
+def test_f5_observe_reports_calls_this_pass():
+    import dataclasses
+    import inspect
+
+    from trade.infra.runtime import observe_loop as obs
+
+    assert "kis_calls_this_pass" in [f.name for f in dataclasses.fields(obs.ObserveReport)]
+    assert "total_calls" in inspect.getsource(obs.observe_once)

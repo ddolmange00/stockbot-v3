@@ -465,6 +465,8 @@ class ObserveReport:
     entry_evals: dict[str, EntryEvalRow]
     orders_submitted: int = 0  # structural: this module has no order client
     kis_calls_in_window: int = 0  # P2-7: THIS process's KIS calls in the last 60s (rate-limit obs.)
+    # F-5: 이 pass 가 실제 지출한 KIS 콜(전후 total_calls 차·양 앱키 합산·order kis_calls_this_tick 미러).
+    kis_calls_this_pass: int = 0
     # P5-1 (RG-M3): market-wide KOSPI 3-state regime label (bull/sideways/bear) this pass. None =
     # regime unavailable/unclassified. Observability only — NOT a gate.
     kospi_regime_state: str | None = None
@@ -479,6 +481,7 @@ class ObserveReport:
             "auth_ok": self.auth_ok,
             "orders_submitted": self.orders_submitted,
             "kis_calls_in_window": self.kis_calls_in_window,
+            "kis_calls_this_pass": self.kis_calls_this_pass,
             "kospi_regime_state": self.kospi_regime_state,
             "holdings": [{"symbol": h.symbol, "qty": h.qty} for h in self.holdings],
             "ownership": self.ownership.to_dict(),
@@ -845,6 +848,11 @@ def observe_once(
     """
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     poll_set = None if poll_symbols is None else set(poll_symbols)
+    # F-5: pass 시작 total_calls 스냅샷(양 앱키) — pass 끝의 차 = 이 pass 의 실 KIS 콜.
+    _calls_at_start = (
+        (runtime.rate_limiter.total_calls if runtime.rate_limiter is not None else 0)
+        + (obs.quote_rate_limiter.total_calls if obs.quote_rate_limiter is not None else 0)
+    )
 
     # 1. AUTH PROBE — fail-fast before any balance/quote logic. Shares the token manager
     #    the client's transport uses, so this is the single real issuance for the pass.
@@ -1075,6 +1083,10 @@ def observe_once(
     kis_calls = runtime.rate_limiter.calls_in_window() if runtime.rate_limiter is not None else 0
     if obs.quote_rate_limiter is not None:
         kis_calls += obs.quote_rate_limiter.calls_in_window()
+    _calls_at_end = (
+        (runtime.rate_limiter.total_calls if runtime.rate_limiter is not None else 0)
+        + (obs.quote_rate_limiter.total_calls if obs.quote_rate_limiter is not None else 0)
+    )
     report = ObserveReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -1086,6 +1098,7 @@ def observe_once(
         gate_decisions=gate_decisions,
         entry_evals=entry_evals,
         kis_calls_in_window=kis_calls,
+        kis_calls_this_pass=_calls_at_end - _calls_at_start,
         kospi_regime_state=kospi_state,
         kill_switch_active=kill_switch_active,  # 2.6-⑥: 권위값 저장(대시보드 0-후보 거짓표시 차단)
     )

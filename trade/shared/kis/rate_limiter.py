@@ -24,11 +24,12 @@ Two INDEPENDENT behaviours:
      pre-existing transport property, not introduced here.)
 
   2. PROACTIVE cap (opt-in via ``max_calls_per_sec``; default ``None`` = disabled):
-     a min-interval spacer that caps outgoing calls at N/sec. Default OFF on purpose
-     — the order loop currently fans ~121 calls/tick (P2-1/P2-2 reduce that); a low
-     cap before that reduction would serialise the loop (121 / 4 ≈ 30 s on a 5 s
-     tick). The operator enables it (env ``KIS_CALLS_PER_SEC``, per-process share)
-     AFTER call-count reduction lands. Until then the reactive cooldown is the brake.
+     a min-interval spacer that caps outgoing calls at N/sec. Default OFF on purpose.
+     현행 틱 콜 산식(F-4/F-7 이후) ≈ 1(잔고) + 2(N보유+C후보=8) + ~N(증분 분봉) — N=5 에서
+     ~28콜/틱. 구 "~121 calls/tick" 서술은 F-4(분봉 13N→~N)·F-7(C 12→8) 이전 값(F-5 드리프트
+     정정). cap 을 켤지의 판단 근거 = 틱 리포트의 ``kis_calls_this_tick``(실측·F-5) — W1 벌크
+     시세(FHKST11300006)가 2(N+C) 항을 붕괴시킨 뒤 실측으로 재평가한다. Until then the
+     reactive cooldown is the brake (env ``KIS_CALLS_PER_SEC``, per-app-key).
 
 The rolling counter (:meth:`calls_in_window`) is the measurement substrate (P2-7):
 the denominator for "calls/min vs limit". It counts transport calls; token
@@ -137,8 +138,17 @@ class KisRateLimiter:
         # by a rate-limit cooldown). -inf = nothing pending.
         self._next_allowed: float = float("-inf")
         self._calls: deque[float] = deque()  # mono timestamps of recent calls (counter)
+        # F-5: 프로세스 수명 누적 총 콜 — 리텐션에 잘리지 않는 단조 카운터. 틱 전후 스냅샷 차 =
+        # **틱당 실 KIS 콜**(예산 회계의 관측 축 — 구 회계는 후보 스냅샷만 세서 실 콜의 ~12%만 봤다).
+        self._total_calls: int = 0
         # F-8: 데몬(스캔) + 메인(tick) 스레드가 한 인스턴스를 공유한다 — 상태 전이 전부 락 아래.
         self._lock = threading.Lock()
+
+    @property
+    def total_calls(self) -> int:
+        """F-5: 누적 총 콜(단조·리텐션 무관). 틱 전후 차 = 틱당 실 콜."""
+        with self._lock:
+            return self._total_calls
 
     @property
     def proactive_cap_enabled(self) -> bool:
@@ -164,6 +174,7 @@ class KisRateLimiter:
                 now = self._mono()
                 if now >= self._next_allowed:
                     self._calls.append(now)
+                    self._total_calls += 1
                     self._trim(now)
                     if self._min_interval > 0.0:
                         # Space the NEXT call. max(now, _next_allowed) so a just-served
