@@ -44,7 +44,7 @@ from trade.shared.contracts.trade_journal import (
 from trade.shared.kis.auth import KisTokenManager, token_cache_path
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.config import from_settings
-from trade.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+from trade.shared.kis.rate_limiter import parse_calls_per_sec, shared_limiter
 from trade.shared.paths import DATA_STATE_DIR
 from trade.shared.quant.us_cost_model import (
     UsCostModel,
@@ -241,8 +241,9 @@ def build_us_order_clients(settings: Settings, *, http: httpx.Client | None = No
     state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     token_cache = token_cache_path(state_root, config.env, config.app_key, config.app_secret)
     token_manager = KisTokenManager(config, client, cache_path=token_cache)
-    rate_limiter = KisRateLimiter(
-        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC"))
+    rate_limiter = shared_limiter(
+        config.app_key,
+        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC")),
     )
     read = KisReadOnlyClient(config, token_manager, client, rate_limiter=rate_limiter)
     order = UsKisOrderClient(config, token_manager, client, rate_limiter=rate_limiter)  # 게이트 강제

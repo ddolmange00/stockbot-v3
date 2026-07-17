@@ -31,7 +31,7 @@ from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.kis.auth import KisTokenManager, token_cache_path
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.config import from_quote_settings, from_trader_quote_settings
-from trade.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+from trade.shared.kis.rate_limiter import parse_calls_per_sec, shared_limiter
 from trade.shared.kis.transport import KisApiError
 from trade.shared.paths import DATA_STATE_DIR
 from trade.shared.utils.env_loader import Settings
@@ -73,8 +73,9 @@ def build_us_quote_client(
     token_manager = KisTokenManager(config, client, cache_path=token_cache)
     if probe_auth:
         token_manager.token()  # raises KisAuthError on total auth failure
-    rate_limiter = KisRateLimiter(
-        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC"))
+    rate_limiter = shared_limiter(
+        config.app_key,
+        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC")),
     )
     return KisReadOnlyClient(config, token_manager, client, rate_limiter=rate_limiter)
 

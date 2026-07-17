@@ -36,12 +36,29 @@ issuance (auth.py) is rare (≈once/24 h with the disk cache) and has its own
 issuance cooldown, so it is out of scope here (honest scope, principle A).
 
 Pure of hidden clocks: the caller injects a monotonic clock + sleep so tests drive
-timing deterministically. NOT thread-safe — one process makes its KIS calls
-sequentially (single-threaded tick loops); add a lock here if that ever changes.
+timing deterministically.
+
+Thread-safety (F-8, PLAN §6-1): the original "NOT thread-safe — single-threaded tick
+loops" note predates D1 — the scan now runs as an in-process daemon THREAD of the trade
+runner and shares the SAME ``KIS_QUOTE_*`` app key with the tick loop, so the limiter
+state is mutated from two threads. All state transitions now hold an internal lock;
+``acquire`` sleeps OUTSIDE the lock and re-checks the gate afterwards (another holder
+may have pushed it further while we slept). The uncontended-lock cost on the no-cap
+hot path is negligible (~100 ns).
+
+App-key sharing (F-8): KIS rate-limits per APP KEY process-wide (EGW00201), so two
+limiter instances on one key are a split brain — one side's ``note_rate_limited``
+brake is invisible to the other, and ``calls_in_window`` under-counts. The old world
+had the scanner in its own process ("the scanner builds its own"); D1 moved it
+in-process but each ``build_quote_client`` call still constructed a fresh limiter.
+:func:`shared_limiter` is the fix: ONE limiter per app key per process, keyed by a
+SHA-256 fingerprint (never the secret itself).
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -120,6 +137,8 @@ class KisRateLimiter:
         # by a rate-limit cooldown). -inf = nothing pending.
         self._next_allowed: float = float("-inf")
         self._calls: deque[float] = deque()  # mono timestamps of recent calls (counter)
+        # F-8: 데몬(스캔) + 메인(tick) 스레드가 한 인스턴스를 공유한다 — 상태 전이 전부 락 아래.
+        self._lock = threading.Lock()
 
     @property
     def proactive_cap_enabled(self) -> bool:
@@ -132,19 +151,27 @@ class KisRateLimiter:
         Called by the transport immediately before each HTTP attempt. With no cap
         and no pending cooldown this is O(1) and never sleeps — just records the
         call for the counter, so the no-op cost on the hot path is negligible.
+
+        F-8: sleeps happen OUTSIDE the lock (a sleeping holder must not block the
+        other thread's protective-read acquire), and the gate is RE-CHECKED after
+        every sleep — while we slept, the other holder may have hit a rate-limit
+        and pushed ``_next_allowed`` further (the old single-thread code slept once
+        and proceeded unconditionally, which under sharing would drive through an
+        extended brake).
         """
-        now = self._mono()
-        if now < self._next_allowed:
-            wait = self._next_allowed - now
-            if wait > 0.0:
-                self._sleep(wait)
-            now = self._mono()
-        self._calls.append(now)
-        self._trim(now)
-        if self._min_interval > 0.0:
-            # Space the NEXT call. max(now, _next_allowed) so a just-served cooldown
-            # is not shortened by the spacer (the later of the two always wins).
-            self._next_allowed = max(now, self._next_allowed) + self._min_interval
+        while True:
+            with self._lock:
+                now = self._mono()
+                if now >= self._next_allowed:
+                    self._calls.append(now)
+                    self._trim(now)
+                    if self._min_interval > 0.0:
+                        # Space the NEXT call. max(now, _next_allowed) so a just-served
+                        # cooldown is not shortened by the spacer.
+                        self._next_allowed = max(now, self._next_allowed) + self._min_interval
+                    return
+                wait = self._next_allowed - now
+            self._sleep(wait)
 
     def note_rate_limited(self) -> None:
         """KIS returned a rate-limit code: brake the whole process for a bounded cooldown.
@@ -155,8 +182,9 @@ class KisRateLimiter:
         """
         if self._cooldown <= 0.0:
             return
-        now = self._mono()
-        self._next_allowed = max(self._next_allowed, now + self._cooldown)
+        with self._lock:
+            now = self._mono()
+            self._next_allowed = max(self._next_allowed, now + self._cooldown)
 
     def calls_in_window(self, window_sec: float = 60.0) -> int:
         """Number of calls recorded in the last ``window_sec`` seconds (P2-7 counter).
@@ -166,15 +194,65 @@ class KisRateLimiter:
         silently UNDER-count. Callers wanting calls/min use the 60 s default, well
         within retention.
         """
-        now = self._mono()
-        self._trim(now)
-        if window_sec <= 0.0:
-            return 0
-        window_sec = min(window_sec, _COUNTER_WINDOW_SEC)
-        cutoff = now - window_sec
-        return sum(1 for t in self._calls if t >= cutoff)
+        with self._lock:
+            now = self._mono()
+            self._trim(now)
+            if window_sec <= 0.0:
+                return 0
+            window_sec = min(window_sec, _COUNTER_WINDOW_SEC)
+            cutoff = now - window_sec
+            return sum(1 for t in self._calls if t >= cutoff)
 
     def _trim(self, now: float) -> None:
+        # caller holds self._lock
         cutoff = now - _COUNTER_WINDOW_SEC
         while self._calls and self._calls[0] < cutoff:
             self._calls.popleft()
+
+
+# ── F-8: 앱키 단위 공유 레지스트리 ──────────────────────────────────────────────────────────
+# KIS 스로틀은 앱키 단위 → limiter 도 앱키당 1개(프로세스 내). 키 = SHA-256 지문(시크릿 평문을
+# dict 키로 보관하면 덤프/디버깅에서 샌다 — auth.py 의 fingerprint-keyed 토큰 캐시와 동일 규율).
+# 프로세스 로컬(module-level)이라 별도 프로세스(us_order_runner 등)는 자연히 독립 = KIS 의
+# 프로세스-무관 앱키 스로틀과는 여전히 다르지만, 그건 키 분리(주/시세 키)가 담당하는 축이다.
+_SHARED_LIMITERS: dict[str, KisRateLimiter] = {}
+_SHARED_LOCK = threading.Lock()
+
+
+def shared_limiter(
+    app_key: str,
+    *,
+    max_calls_per_sec: float | None = None,
+    mono_fn: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> KisRateLimiter:
+    """이 프로세스에서 ``app_key`` 를 쓰는 모든 KIS 클라이언트가 공유할 단일 limiter.
+
+    최초 호출이 인스턴스를 만들고(cap 포함) 이후 호출은 그대로 반환한다. 같은 앱키에 **다른
+    cap** 을 요청하면(예: 스캔은 ``KIS_CALLS_PER_SEC``, 매매 quote 스택은
+    ``KIS_QUOTE_CALLS_PER_SEC`` 를 읽는 env 불일치) 최초 생성이 이기고 warning 으로 표면화한다
+    — 스로틀은 앱키당 하나의 정책이어야 하며, 조용한 재구성은 이미 공유 중인 보유자의 거동을
+    바꾼다(fail-soft: 콜 경로라 raise 대신 기존 유지).
+    """
+    key = hashlib.sha256(app_key.encode("utf-8")).hexdigest()[:16]
+    with _SHARED_LOCK:
+        existing = _SHARED_LIMITERS.get(key)
+        if existing is not None:
+            requested = (
+                1.0 / max_calls_per_sec
+                if max_calls_per_sec is not None and max_calls_per_sec > 0.0
+                else 0.0
+            )
+            if requested != existing._min_interval:
+                logger.warning(
+                    "shared_limiter: app key %s already has a limiter with a different "
+                    "proactive cap (existing interval %.3fs, requested %.3fs) — keeping the "
+                    "existing one. Align KIS_CALLS_PER_SEC / KIS_QUOTE_CALLS_PER_SEC.",
+                    key, existing._min_interval, requested,
+                )
+            return existing
+        limiter = KisRateLimiter(
+            max_calls_per_sec=max_calls_per_sec, mono_fn=mono_fn, sleep_fn=sleep_fn,
+        )
+        _SHARED_LIMITERS[key] = limiter
+        return limiter

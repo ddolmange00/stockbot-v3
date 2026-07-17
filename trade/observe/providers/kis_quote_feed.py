@@ -29,7 +29,7 @@ from trade.observe.market_data.kis_minute_records import (
 from trade.shared.kis.auth import KisTokenManager, token_cache_path
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.config import from_quote_settings, from_trader_quote_settings
-from trade.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+from trade.shared.kis.rate_limiter import parse_calls_per_sec, shared_limiter
 from trade.shared.paths import DATA_STATE_DIR
 from trade.shared.utils.env_loader import Settings
 
@@ -69,16 +69,24 @@ def build_quote_client(
     keeps the client lazy (no network at assembly) for callers that don't need the gate.
     """
     config = from_trader_quote_settings(settings)  # KIS_QUOTE_* split first (account-less)
+    # F-8: cap env 는 키 네임스페이스를 따른다 — quote-split 키면 KIS_QUOTE_CALLS_PER_SEC(매매
+    # quote 스택과 SAME), 주 키 폴백이면 KIS_CALLS_PER_SEC. (구 코드는 무조건 후자를 읽어 같은
+    # quote 앱키에 두 env 가 갈렸다 — shared_limiter 의 cap-충돌 warning 이 그 드리프트를 표면화.)
+    cap_env = "KIS_QUOTE_CALLS_PER_SEC"
     if config is None:
         config = from_quote_settings(settings)  # fallback: paper-only main key, no account
+        cap_env = "KIS_CALLS_PER_SEC"
     client = http if http is not None else httpx.Client(timeout=_HTTP_TIMEOUT_SEC)
     state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     token_cache = token_cache_path(state_root, config.env, config.app_key, config.app_secret)
     token_manager = KisTokenManager(config, client, cache_path=token_cache)
     if probe_auth:
         token_manager.token()  # raises KisAuthError on total auth failure (캡처 금지)
-    rate_limiter = KisRateLimiter(
-        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC"))
+    # F-8: 앱키당 limiter 1개(프로세스 공유) — 스캔 데몬 스레드와 매매 tick 이 같은 quote 앱키를
+    # 쓰므로, 여기서 새 limiter 를 만들면 rate-limit 브레이크가 갈리고 콜 카운터가 과소보고된다.
+    rate_limiter = shared_limiter(
+        config.app_key,
+        max_calls_per_sec=parse_calls_per_sec(settings.get(cap_env)),
     )
     return KisReadOnlyClient(config, token_manager, client, rate_limiter=rate_limiter)
 

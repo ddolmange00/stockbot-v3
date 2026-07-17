@@ -251,3 +251,123 @@ def test_real_limiter_counts_and_brakes_through_client():
     # the rate-limit code engaged the cooldown; the RETRY's acquire waited it out
     # (the transport backoff sleep is a separate no-op injected on the client).
     assert 2.0 in clock.slept
+
+
+# ════════════ F-8(PLAN §6-1): 앱키 단위 공유 limiter — 브레이크·카운터 프로세스 전역화 ════════════
+#
+# KIS 스로틀(EGW00201)은 앱키 단위인데, 스캔 데몬 스레드가 스캔마다 `KisRateLimiter()` 를 새로
+# 만들어 같은 KIS_QUOTE_* 앱키에 limiter 가 2+개였다 — 한쪽의 note_rate_limited 브레이크를
+# 다른 쪽이 못 보고, kis_calls_in_window 는 자기 limiter 콜만 세서 과소보고. 원인 = 구
+# 2-프로세스 세계관("the scanner builds its own")의 가정이 D1 재설계(스캔 in-process)에서
+# 미승계(F-3 과 같은 클래스). 수정 = 앱키 키 공유 레지스트리 + 락(데몬/메인 스레드 공유).
+
+
+def _fresh_registry(monkeypatch):
+    from trade.shared.kis import rate_limiter as rl
+
+    monkeypatch.setattr(rl, "_SHARED_LIMITERS", {})
+    return rl
+
+
+def test_f8_same_app_key_shares_one_limiter(monkeypatch):
+    rl = _fresh_registry(monkeypatch)
+    a = rl.shared_limiter("appkey-A" * 4)
+    b = rl.shared_limiter("appkey-A" * 4)
+    assert a is b, "같은 앱키 = 같은 limiter (앱키당 1개 불변식)"
+
+
+def test_f8_different_app_keys_are_isolated(monkeypatch):
+    rl = _fresh_registry(monkeypatch)
+    assert rl.shared_limiter("appkey-A" * 4) is not rl.shared_limiter("appkey-B" * 4)
+
+
+def test_f8_brake_is_visible_across_holders(monkeypatch):
+    """스캔 스레드가 받은 rate-limit 브레이크를 매매 루프도 본다(공유의 존재 이유)."""
+    rl = _fresh_registry(monkeypatch)
+    clock = _Clock()
+    lim = rl.shared_limiter(
+        "appkey-A" * 4, mono_fn=clock.mono, sleep_fn=clock.sleep,
+    )
+    lim2 = rl.shared_limiter("appkey-A" * 4)
+    lim.note_rate_limited()       # "스캔 스레드"가 EGW00201 수신
+    lim2.acquire()                # "매매 루프"의 다음 콜
+    assert clock.slept, "공유 limiter 면 브레이크가 다른 보유자의 acquire 를 지연시켜야"
+
+
+def test_f8_counter_aggregates_across_holders(monkeypatch):
+    rl = _fresh_registry(monkeypatch)
+    clock = _Clock()
+    lim = rl.shared_limiter("appkey-A" * 4, mono_fn=clock.mono, sleep_fn=clock.sleep)
+    lim2 = rl.shared_limiter("appkey-A" * 4)
+    lim.acquire()
+    lim2.acquire()
+    lim.acquire()
+    assert lim.calls_in_window(60.0) == 3, "카운터가 보유자 합산이어야(과소보고 해소)"
+
+
+def test_f8_cap_conflict_first_wins_with_warning(monkeypatch, caplog):
+    """같은 앱키에 다른 cap 요청(env 불일치 표면화) — 최초 생성이 이기고 warning."""
+    import logging
+
+    rl = _fresh_registry(monkeypatch)
+    a = rl.shared_limiter("appkey-A" * 4, max_calls_per_sec=4.0)
+    with caplog.at_level(logging.WARNING):
+        b = rl.shared_limiter("appkey-A" * 4, max_calls_per_sec=8.0)
+    assert a is b and a.proactive_cap_enabled
+    assert any("cap" in r.message.lower() for r in caplog.records), "cap 충돌은 표면화돼야"
+
+
+def test_f8_secret_not_stored_as_registry_key(monkeypatch):
+    """레지스트리 키 = 앱키 해시(시크릿 평문을 dict 키로 보관 금지 — 덤프/디버깅 누출 차단)."""
+    rl = _fresh_registry(monkeypatch)
+    secret = "very-secret-app-key-material-123456"
+    rl.shared_limiter(secret)
+    assert secret not in rl._SHARED_LIMITERS, "앱키 평문이 레지스트리 키로 저장됨"
+
+
+def test_f8_acquire_rechecks_gate_after_sleep():
+    """멀티스레드 정합: sleep 중 다른 보유자가 게이트를 더 밀면 깨어나서 재검사해야 한다.
+
+    (구 단일스레드 구현은 1회 sleep 후 무조건 진행 — 공유 후엔 브레이크를 뚫는 구멍.)
+    """
+    clock = _Clock()
+    lim = KisRateLimiter(mono_fn=clock.mono, sleep_fn=clock.sleep)
+    lim.note_rate_limited()  # gate = t+2.0
+
+    orig_sleep = clock.sleep
+
+    def sleep_and_extend(secs: float) -> None:
+        orig_sleep(secs)
+        # 첫 sleep 에서 깨어나는 순간 다른 스레드가 브레이크를 또 밟았다고 모델
+        if len(clock.slept) == 1:
+            lim.note_rate_limited()
+
+    lim._sleep = sleep_and_extend  # type: ignore[assignment]
+    lim.acquire()
+    assert len(clock.slept) >= 2, "연장된 게이트를 재검사 없이 통과했다"
+
+
+def test_f8_build_quote_client_uses_shared_limiter(monkeypatch):
+    """배선 검증(프로덕션 배치): build_quote_client 2회 = 같은 앱키 = 같은 limiter 인스턴스."""
+    import httpx
+    from trade.observe.providers.kis_quote_feed import build_quote_client
+    from trade.shared.utils.env_loader import Settings
+
+    _fresh_registry(monkeypatch)
+    settings = Settings(
+        {
+            "KIS_QUOTE_APP_KEY": "q" * 36, "KIS_QUOTE_APP_SECRET": "s" * 180,
+            "KIS_QUOTE_ENV": "prod", "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
+            "DATA_STATE_DIR": "/tmp/f8-test-state",
+        },
+        "test",
+    )
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    try:
+        c1 = build_quote_client(settings, http=http)
+        c2 = build_quote_client(settings, http=http)
+        assert c1._transport._rate_limiter is c2._transport._rate_limiter, (
+            "스캔이 매번 새 limiter 를 만들면 매매 루프와 브레이크가 갈린다(F-8 원 결함)"
+        )
+    finally:
+        http.close()

@@ -46,7 +46,7 @@ from trade.shared.kis.config import (
     from_settings,
     from_trader_quote_settings,
 )
-from trade.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+from trade.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec, shared_limiter
 from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR
 from trade.shared.utils.env_loader import Settings
 
@@ -162,8 +162,10 @@ def build_quote_stack(
     token_manager = KisTokenManager(config, http, cache_path=token_cache)
     if probe_auth:
         token_manager.token()  # raises KisAuthError on total auth failure (값 캡처 금지)
-    rate_limiter = KisRateLimiter(
-        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_QUOTE_CALLS_PER_SEC"))
+    # F-8: 앱키당 limiter 1개 — 스캔 스레드(build_quote_client)와 같은 quote 앱키 공유.
+    rate_limiter = shared_limiter(
+        config.app_key,
+        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_QUOTE_CALLS_PER_SEC")),
     )
     return QuoteStack(config=config, token_manager=token_manager, rate_limiter=rate_limiter)
 
@@ -224,8 +226,9 @@ def build_live_runtime(
     token_manager = KisTokenManager(config, client, cache_path=token_cache)
     # P2-4: proactive cap is opt-in (env KIS_CALLS_PER_SEC, per-process share);
     # unset = cap disabled, leaving the reactive cooldown + call counter active.
-    rate_limiter = KisRateLimiter(
-        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC"))
+    rate_limiter = shared_limiter(
+        config.app_key,
+        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC")),
     )
 
     return LiveRuntime(

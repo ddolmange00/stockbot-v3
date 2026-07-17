@@ -190,3 +190,19 @@ def isolated_shared_dir(tmp_path: Path) -> Path:
     for subdir in ("candidates", "state", "logs", "events"):
         (tmp_path / subdir).mkdir(parents=True, exist_ok=True)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _isolate_shared_kis_limiters():
+    """F-8 테스트 격리: 앱키 단위 공유 limiter 레지스트리를 테스트마다 비운다.
+
+    레지스트리는 프로세스 전역(module-level)이라, 고정 앱키 문자열("k"*36 등)을 쓰는 테스트들이
+    limiter 를 **테스트 경계 너머로 공유**하게 된다 — 한 테스트가 밟은 rate-limit 쿨다운(2s 실
+    sleep)이 무관한 다음 테스트의 acquire 를 지연시키는 누출. 프로덕션 의미론(프로세스 수명 공유)은
+    테스트에선 "테스트 = 프로세스" 로 매핑하는 것이 격리 계약이다.
+    """
+    from trade.shared.kis import rate_limiter as _rl
+
+    _rl._SHARED_LIMITERS.clear()
+    yield
+    _rl._SHARED_LIMITERS.clear()
