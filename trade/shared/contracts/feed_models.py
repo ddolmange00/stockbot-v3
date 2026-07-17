@@ -14,6 +14,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
+# S2-1/F-2(PLAN §6-1): PRICED 스냅샷 나이 상한(초)의 기본값 — **나이 게이트 단일 소스**.
+# 소비자 = order_loop(StaleProtectionParams.max_snapshot_age_sec 기본값) + observe_loop(shadow
+# ShadowBook env 폴백). 두 루프는 순환 import 관계(order→observe)라 서로의 파라미터 클래스를 참조할
+# 수 없어, 공통 기저이자 나이의 출처(``PriceSnapshot.ts_iso``/``age_sec``)인 여기가 SSOT 다.
+# 실제 적용값은 SAME env(STALE_PROTECTION_MAX_AGE_SEC)가 양쪽에 주입(F-7 파리티). prior 120.0 =
+# 실측 pass 4.5~16s(장중)·p90 43s 대비 ~3x 여유 — shadow 나이 분포(ManageEvalRow.snapshot_age_sec)로
+# 보정(prior-first·원칙 G).
+DEFAULT_MAX_SNAPSHOT_AGE_SEC: float = 120.0
+
 
 @dataclass(frozen=True)
 class PriceSnapshot:

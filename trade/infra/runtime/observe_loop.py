@@ -170,6 +170,7 @@ from trade.shared.contracts.dashboard_state import (
     WatchlistView,
 )
 from trade.shared.contracts.feed_models import (
+    DEFAULT_MAX_SNAPSHOT_AGE_SEC,
     DataFeedProtocol,
     IndicatorFeed,
     PriceSnapshot,
@@ -1303,10 +1304,6 @@ def _run_shadow_step(
             pattern_snapshot=_pat_snap,
             live_swing_low=_swing_lo,
             positive_catalyst_severity=_cat_sev,
-            # F-2(PLAN §6-1): live(StaleProtectionParams.max_snapshot_age_sec)와 **같은 기본값** —
-            # 신선도 규칙이 두 모드에서 갈리면 shadow prior 가 live 를 예측하지 못한다(F-7).
-            # 현재 양쪽 None = 차단 off·계측만(S2-1 에스컬레이션 선결 — order_loop 해당 필드 주석 참조).
-            max_snapshot_age_sec=None,
         )
         # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
         # key not in positions 면 청산됨 → no-op.
@@ -3105,6 +3102,15 @@ def main(argv: list[str] | None = None) -> None:
         max_positions=(
             settings.get_int("MAX_POSITIONS", 0)
             if settings.get("MAX_POSITIONS") is not None else None
+        ),
+        # S2-1/F-2 미러 — order_loop 과 SAME env(STALE_PROTECTION_MAX_AGE_SEC) = 나이 게이트 단일
+        # 소스(F-7 파리티·재검수 item5 드리프트 해소). <=0 = off(None) — live 와 동일 매핑.
+        # 기본 = DEFAULT_MAX_SNAPSHOT_AGE_SEC(120.0·차단 on — order_loop 과 같은 상수. 순환 import
+        # 로 StaleProtectionParams 를 직접 참조할 수 없어 공통 기저 상수가 SSOT).
+        max_snapshot_age_sec=(
+            None if (_age := settings.get_float(
+                "STALE_PROTECTION_MAX_AGE_SEC", DEFAULT_MAX_SNAPSHOT_AGE_SEC,
+            )) <= 0 else _age  # off = 명시적 <=0 만. nan/inf 통과 → ShadowBook 검증 fail-loud(live 동형)
         ),
         # S0D Phase0 P0-4: 손절폭 상한 미러 — order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING).
         max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", RiskParams().max_stop_pct_day),

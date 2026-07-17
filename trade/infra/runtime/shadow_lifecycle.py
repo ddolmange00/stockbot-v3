@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -416,6 +417,8 @@ class ShadowBook:
         max_gross_exposure_pct: float | None = None,
         portfolio_heat_limit_pct: float | None = None,
         max_positions: int | None = None,
+        max_snapshot_age_sec: float | None = None,
+        age_now_fn: Callable[[], datetime] | None = None,
         max_stop_pct_day: float | None = None,
         max_stop_pct_swing: float | None = None,
         min_rr_day: float | None = None,
@@ -551,6 +554,20 @@ class ShadowBook:
             raise ValueError(
                 f"max_positions must be an int >= 1 or None, got {self._max_positions!r}"
             )
+        # S2-1/F-2 미러(StaleProtectionParams.max_snapshot_age_sec): 스냅샷 나이 상한. observe main()
+        # 이 order_loop 과 SAME env(STALE_PROTECTION_MAX_AGE_SEC) 주입 = 단일 소스(F-7 파리티 — 한쪽만
+        # 켜지면 shadow prior 가 live 를 예측 못 한다). None = off. ``age_now_fn`` = 나이 클럭 주입점
+        # (기본 utc_now = **manage 시점 벽시계**. 틱 클럭 ``now`` 로 재면 ts_iso[fetch 시각]가 항상
+        # 미래라 age 음수 = 게이트 영원 inert — live S1-2 와 동일 함정·테스트 주입용).
+        if max_snapshot_age_sec is not None and not (
+            math.isfinite(max_snapshot_age_sec) and max_snapshot_age_sec > 0
+        ):
+            raise ValueError(
+                f"max_snapshot_age_sec must be a finite number > 0 or None, "
+                f"got {max_snapshot_age_sec!r}"
+            )
+        self._max_snapshot_age_sec = max_snapshot_age_sec
+        self._age_now_fn: Callable[[], datetime] = age_now_fn if age_now_fn is not None else utc_now
         # S0D Phase0 P0-4 미러(RiskEngine._chk_stop_width): 손절폭 상한(sleeve 별 fraction). None=RiskParams
         # default(단일 소스). observe main() 이 order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING) 주입.
         self._max_stop_pct_day = (
@@ -2886,7 +2903,6 @@ class ShadowBook:
         pattern_snapshot: object | None = None,
         live_swing_low: float | None = None,
         positive_catalyst_severity: float | None = None,
-        max_snapshot_age_sec: float | None = None,
     ) -> None:
         """한 반사실 포지션(복합키)을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage
         사용. ``key`` = positions 복합키(③-b 순회 축 — 공존 setup 각각 독립 관리·스톱 발화).
@@ -2940,12 +2956,13 @@ class ShadowBook:
         #   · stale + 스톱 아래 -> 청산(fail-safe). manage 분기 2(data_ok)가 3(stop)보다 앞이라 그냥
         #     data_ok=False 로 두면 stale 일 때 스톱이 **안 나가는** 더 나쁜 상태가 된다.
         #   · stale + 스톱 위   -> data_unreliable_hold(묵은 가격으로 트레일 상향/불타기/TP 금지).
-        # max_snapshot_age_sec None(구 호출부) 또는 나이 미상(ts_iso 파싱 불가) -> 게이트 미발동(fail-open).
-        _age_sec = snapshot.age_sec(now)
+        # 상한 None(미배선) 또는 나이 미상(ts_iso 파싱 불가) -> 게이트 미발동(fail-open).
+        # 클럭 = self._age_now_fn(기본 벽시계) — 틱 클럭 ``now`` 는 bars_held 전용(live 와 동일 규칙).
+        _age_sec = snapshot.age_sec(self._age_now_fn())
         _stale = (
-            max_snapshot_age_sec is not None
+            self._max_snapshot_age_sec is not None
             and _age_sec is not None
-            and _age_sec > max_snapshot_age_sec
+            and _age_sec > self._max_snapshot_age_sec
         )
         _stop_hit_now = (
             pos.state is not PositionState.EXITED

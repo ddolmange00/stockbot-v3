@@ -244,7 +244,11 @@ from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION as ENTRY_DECISION_SCHEMA_VERSION,
 )
 from trade.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
-from trade.shared.contracts.feed_models import IndicatorFeed, PriceSnapshot
+from trade.shared.contracts.feed_models import (
+    DEFAULT_MAX_SNAPSHOT_AGE_SEC,
+    IndicatorFeed,
+    PriceSnapshot,
+)
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
@@ -389,16 +393,15 @@ class StaleProtectionParams:
     # 틱 수"라서 *조회는 성공했지만 오래된* 가격을 잡지 못한다(staleness=0 = 신선으로 스톱 통과).
     # 이 상한을 넘긴 스냅샷은 manage 에서 data_ok=False → data_unreliable_hold(트레일/불타기/TP 금지).
     # **보호 스톱은 이 게이트를 받지 않는다**(F-1 선평가가 앞에 있음 — stale 이어도 스톱 아래면 청산이
-    # fail-safe 방향). None = 나이 게이트 off(구 거동).
-    # **기본 None = 차단 off·계측만**(2026-07-17 safety-audit S2-1). 켜기 前 선결 = 나이-stale 을
-    # unpriced 와 같은 DATA_STALE 에스컬레이션으로 라우팅하는 것: 지금 priced 틱은 매번
-    # ``ledger.staleness[symbol]=0`` 으로 리셋하는데(`_stale_protection` 은 unpriced 전용), 나이 차단만
-    # 켜면 지속 stale 포지션이 트레일도 못 하고 경보도 못 받는 **무음 동결**에 빠진다 — 바로 위
-    # ``data_stale_ticks`` 주석이 금지한 "never SILENTLY held forever" 위반. 그 라우팅이 서기 전까지
-    # 차단은 off, **나이 기록(ManageEvalRow.snapshot_age_sec)은 항상 on**(F-2 의 핵심 결함이 "나이를
-    # 아무도 모른다"였다). 켤 때의 값 = DEFAULT_MAX_SNAPSHOT_AGE_SEC(prior) 가 아니라 shadow 가 기록한
-    # 실 분포에서 정한다(원칙 G). 귀속 = PLAN §6-1 F-2/S2-1.
-    max_snapshot_age_sec: float | None = None
+    # fail-safe 방향). None = 나이 게이트 off.
+    # **기본 120.0 = 차단 on**(2026-07-17 S2-1 완료로 활성 — 선결이었던 나이-stale DATA_STALE
+    # 에스컬레이션이 `_note_snapshot_age` 로 섰다: priced-but-stale 이 지속되면 unpriced 와 같은
+    # 경보로 표면화되므로 무음 동결이 아니다). prior 120.0 = 실측 pass 4.5~16s(장중)·p90 43s 대비
+    # ~3x 여유 — 정상 틱을 stale 로 오인해 트레일을 멈추지 않으면서, 2분 넘게 묵은 가격으로
+    # 트레일 상향·불타기·TP 를 하는 "가짜 낙관"은 끊는다. 오탐이어도 해는 HOLD(스톱은 F-1 선평가로
+    # 항상 발동)라 비대칭적으로 안전. shadow 관측(ManageEvalRow.snapshot_age_sec 분포)으로 보정
+    # (prior-first·원칙 G). env STALE_PROTECTION_MAX_AGE_SEC(<=0 = off). 귀속 = PLAN §6-1 F-2/S2-1.
+    max_snapshot_age_sec: float | None = DEFAULT_MAX_SNAPSHOT_AGE_SEC
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable. ticks<1이면 매 틱 즉시 강제청산(폭주), proximity_r<=0이면 danger
@@ -1096,6 +1099,11 @@ class LoopLedger:
     # unpriced ticks, and the last PRICED price seen. A managed position blind for too long
     # while its last sighting was near its stop is preemptively flattened (_stale_protection).
     staleness: dict[str, int] = field(default_factory=dict)
+    # S2-1(PLAN §6-1): **priced-but-stale** 연속 틱 카운터 — ``staleness``(unpriced 틱 수)의 나이 축
+    # 형제. 조회는 성공했지만 snapshot_age_sec > max_snapshot_age_sec 인 틱이 연속되면 증가, fresh
+    # 관측이 0 리셋. data_stale_ticks 도달 시 unpriced 와 같은 DATA_STALE 에스컬레이션(1회/에피소드·
+    # ``alerted_stale`` dedup 공유 — 둘 다 "이 심볼의 데이터를 신뢰할 수 없다"는 같은 사실).
+    age_staleness: dict[str, int] = field(default_factory=dict)
     last_price: dict[str, float] = field(default_factory=dict)
     alerted_stale: set[str] = field(default_factory=set)  # dedup the DATA_STALE prolonged-blindness alert
     # M-4 피라미딩(S2 폐쇄): in-flight add BUY 멱등 마커(symbol -> marker). ``_submit_pyramid_add`` 가
@@ -1987,6 +1995,54 @@ def _submit_market_sell(
     )
 
 
+def _note_snapshot_age(
+    ledger: LoopLedger,
+    symbol: str,
+    age_sec: float | None,
+    params: StaleProtectionParams,
+    alert: Callable[[str], None] | None = None,
+) -> None:
+    """S2-1(PLAN §6-1): priced-but-stale 지속을 DATA_STALE 로 에스컬레이션 — 무음 동결 방지.
+
+    F-2 나이 게이트는 stale 틱에 ``data_unreliable_hold``(트레일·TP·불타기 정지)를 내리는데, priced
+    틱은 ``ledger.staleness=0`` 을 리셋하고 기존 DATA_STALE 경보(``_stale_protection``)는 unpriced
+    전용이라, 게이트만 켜면 지속 stale 포지션이 **관리도 못 받고 경보도 못 받는** 상태가 된다 —
+    ``StaleProtectionParams`` 가 명시한 "never SILENTLY held forever" 위반. 이 헬퍼가 그 구멍을 닫는다:
+    나이-stale 연속 틱을 세고(``age_staleness``), ``data_stale_ticks`` 도달 시 1회/에피소드 CRITICAL.
+
+    ``_stale_protection`` 으로 라우팅하지 **않는** 이유(safety-audit 노트): 그쪽은 "last ≤ stop 이면
+    직전 priced 틱에 이미 청산됐을 것"을 가정해 danger-zone 밖을 건너뛰는데, 나이-stale 은 그 가정이
+    성립하지 않는다(가격은 계속 오지만 늙었을 뿐). 자동 청산도 하지 않는다 — 스톱 히트는 F-1 선평가가
+    stale 여부와 무관하게 이미 처리하므로, 여기 남는 건 "스톱 위에서 관리 정지 중" 상태의 표면화뿐.
+
+    fresh 관측(나이 미상 포함 — 게이트 fail-open 과 정합) → 카운터·경보 재무장. ``alerted_stale``
+    dedup 은 unpriced 에피소드와 공유한다(같은 "데이터 신뢰 불가" 사실·심볼당 1회 loud).
+    """
+    stale = (
+        params.max_snapshot_age_sec is not None
+        and age_sec is not None
+        and age_sec > params.max_snapshot_age_sec
+    )
+    if not stale:
+        ledger.age_staleness.pop(symbol, None)
+        ledger.alerted_stale.discard(symbol)  # fresh -> re-arm (구 priced-무조건-discard 를 승계)
+        return
+    cnt = ledger.age_staleness.get(symbol, 0) + 1
+    ledger.age_staleness[symbol] = cnt
+    if cnt >= params.data_stale_ticks and symbol not in ledger.alerted_stale:
+        ledger.alerted_stale.add(symbol)
+        log.critical(
+            "data_stale_age",
+            extra={"symbol": symbol, "age_sec": age_sec, "stale_ticks": cnt},
+        )
+        if alert is not None:
+            alert(
+                f"DATA STALE {symbol}: priced but {age_sec:.0f}s old for {cnt} ticks — "
+                f"management (trail/TP/pyramid) is HELD on this position while the protective "
+                f"stop stays armed (operator: check feed latency / tick duration)."
+            )
+
+
 def _stale_protection(
     runtime: LiveRuntime,
     rt: OrderRuntime,
@@ -2616,6 +2672,7 @@ def _apply_exit_fills(
                 # once the symbol is fully gone — which is also exactly when a re-entry first becomes
                 # possible (residual held shares NAKED-block new entries), so no stale price leaks in.
                 ledger.staleness.pop(record.symbol, None)
+                ledger.age_staleness.pop(record.symbol, None)  # S2-1: 나이-stale 에피소드도 종료
                 ledger.alerted_stale.discard(record.symbol)
                 log.info(
                     "exit_fill_closed",
@@ -4500,7 +4557,8 @@ def _tick_protect(
         elif priced:
             ledger.last_price[symbol] = snap.price
             ledger.staleness[symbol] = 0
-            ledger.alerted_stale.discard(symbol)  # feed recovered -> re-arm the DATA_STALE alert
+            # (구) 여기서 alerted_stale 을 무조건 discard 했다 — S2-1 이후 재무장은 fresh 관측에서만
+            # (`_note_snapshot_age`): priced 여도 나이-stale 이면 에피소드가 끝난 게 아니다(경보 dedup 유지).
             # M-7 time-stop(live 배선 s1): 이 priced 관측의 KR trading_date 를 세션 집합에 add → bars_held
             # = 완료 세션 수(진입일=bar 0). shadow_lifecycle 의 finite 브랜치와 동형(같은 market_trading_date
             # SSOT·look-ahead-free: 과거·현재 관측만). now 미주입(구 호출부/단일틱 테스트)이면 bars_held=None
@@ -4536,6 +4594,11 @@ def _tick_protect(
                 # F-1/F-2(PLAN §6-1): 틱 클럭 + 나이 상한 주입. now 는 이 phase 가 이미 받는 값이고
                 # 상한은 stale_params 소관(unpriced backstop 과 같은 "데이터 신선도" 정책 묶음).
                 now=now, max_snapshot_age_sec=stale_params.max_snapshot_age_sec,
+            )
+            # S2-1: 나이-stale 지속 → DATA_STALE 에스컬레이션(무음 동결 방지). manage 가 방금 잰
+            # 나이를 그대로 소비(재측정 0) — fresh 면 카운터·경보 재무장(위 discard 이동분).
+            _note_snapshot_age(
+                ledger, symbol, eval_row.snapshot_age_sec, stale_params, alert=alert,
             )
             # S0D-D1: 선제 손절 — manage 가 청산 안 함(exit_sub None=HOLD/TRAIL) ∧ working SELL/BUY 없음
             # ∧ 구조 레벨 있음. band(stop < price < structure_lo)에서 구조 붕괴 확정 시 스톱 前 청산.
@@ -7148,6 +7211,14 @@ def main(argv: list[str] | None = None) -> None:
         proximity_r=settings.get_float("STALE_PROTECTION_PROXIMITY_R", _stale_def.proximity_r),
         data_stale_ticks=settings.get_int(
             "STALE_PROTECTION_DATA_STALE_TICKS", _stale_def.data_stale_ticks
+        ),
+        # S2-1/F-2: 스냅샷 나이 상한. <=0 = off(None) — 게이트 자체를 끄는 명시 노브(0 을 "즉시 stale"
+        # 로 해석하면 무음 매매동결이라 fail-loud 대신 off 매핑). observe(shadow)가 SAME env 를 읽어
+        # ShadowBook 에 주입 = 단일 소스(F-7 파리티·재검수 item5 드리프트 해소).
+        max_snapshot_age_sec=(
+            None if (_age := settings.get_float(
+                "STALE_PROTECTION_MAX_AGE_SEC", _stale_def.max_snapshot_age_sec or 0.0
+            )) <= 0 else _age  # off = 명시적 <=0 만. nan/inf 는 통과 → __post_init__ fail-loud(무음 무력화 차단)
         ),
     )
     # P3-1/P3-2: activation 게이트 임계(kospi_trend_min_20d_return_pct 포함)를 observe와 동일 헬퍼로

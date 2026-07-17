@@ -273,19 +273,19 @@ def test_f2_age_threshold_is_tunable(tmp_path):
     assert row.reason != "data_unreliable_hold"
 
 
-def test_f2_gate_defaults_off_pending_escalation():
-    """차단 기본 off(S2-1 선결) — **계측은 항상 on**.
+def test_f2_gate_defaults_on_with_ssot_prior():
+    """차단 기본 on(120.0 prior) — S2-1 에스컬레이션(`_note_snapshot_age`)이 서면서 활성.
 
-    나이 차단만 켜고 나이-stale 을 DATA_STALE 에스컬레이션에 태우지 않으면, priced 틱이 매번
-    ``ledger.staleness=0`` 으로 리셋하므로(`_stale_protection` 은 unpriced 전용) 지속 stale 포지션이
-    트레일도 못 하고 경보도 못 받는 **무음 동결**에 빠진다 = StaleProtectionParams 자신이 금지한
-    "never SILENTLY held forever" 위반. 그 라우팅이 서면 이 테스트를 뒤집는다(PLAN §6-1 F-2/S2-1).
+    (구 테스트는 "라우팅이 서면 뒤집는다"고 예고했고 이것이 그 뒤집기다.) 값의 SSOT =
+    feed_models.DEFAULT_MAX_SNAPSHOT_AGE_SEC — order/observe 가 순환 import 라 공통 기저가 소유.
     """
-    assert StaleProtectionParams().max_snapshot_age_sec is None
+    from trade.shared.contracts.feed_models import DEFAULT_MAX_SNAPSHOT_AGE_SEC
+
+    assert StaleProtectionParams().max_snapshot_age_sec == DEFAULT_MAX_SNAPSHOT_AGE_SEC == 120.0
 
 
-def test_f2_production_default_records_age_but_does_not_gate(tmp_path):
-    """기본 배선(상한 None)에서도 나이는 기록된다 — F-2 의 핵심 결함은 "나이를 아무도 모른다"였다."""
+def test_f2_production_default_gates_and_records_age(tmp_path):
+    """기본 배선(120.0)에서 300s 스냅샷은 게이트되고 나이도 기록된다."""
     runtime, rt, _ = _rt(tmp_path)
     pos = _position()
     row, _ = _call(
@@ -293,7 +293,7 @@ def test_f2_production_default_records_age_but_does_not_gate(tmp_path):
         max_snapshot_age_sec=StaleProtectionParams().max_snapshot_age_sec,
     )
     assert row.snapshot_age_sec == pytest.approx(300.0, abs=1.0)
-    assert row.reason != "data_unreliable_hold"
+    assert row.reason == "data_unreliable_hold"
 
 
 def test_f2_age_clock_is_read_after_fetch_not_at_tick_start(tmp_path):
@@ -383,8 +383,12 @@ def _sh_snap(price: float, ts_iso: str) -> PriceSnapshot:
     return PriceSnapshot(symbol=_SH_SYM, ts_iso=ts_iso, price=price)
 
 
-def _sh_book(tmp_path):
-    """진입가 72000 · scenario_stop 70000 인 반사실 포지션 1건."""
+def _sh_book(tmp_path, *, max_snapshot_age_sec: float | None = 120.0):
+    """진입가 72000 · scenario_stop 70000 인 반사실 포지션 1건.
+
+    나이 정책은 이제 **book 생성자**가 소유(consider_manage_key per-call 파라미터 제거 = 켜는 지점
+    단일화·재검수 item5). age_now_fn 주입 = 벽시계 결정론(_SH_NOW 로 고정).
+    """
     from trade.infra.runtime.shadow_lifecycle import ShadowBook, make_position_key
     from trade.shared.contracts.candidate_schema import (
         CandidateItem,
@@ -392,7 +396,10 @@ def _sh_book(tmp_path):
         KeyLevels,
     )
 
-    book = ShadowBook(tmp_path, run_id="counterfactual-20260627010000-ab12")
+    book = ShadowBook(
+        tmp_path, run_id="counterfactual-20260627010000-ab12",
+        max_snapshot_age_sec=max_snapshot_age_sec, age_now_fn=lambda: _SH_NOW,
+    )
     cand = CandidateItem(
         symbol=_SH_SYM, rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
@@ -413,9 +420,7 @@ def _sh_book(tmp_path):
 def test_shadow_stale_below_stop_still_exits(tmp_path):
     """shadow 도 live 와 동일: stale + 스톱 아래 -> 청산(fail-safe)."""
     book, key = _sh_book(tmp_path)
-    book.consider_manage_key(
-        key, _sh_snap(69000.0, _SH_STALE), now=_SH_NOW, max_snapshot_age_sec=120.0,
-    )
+    book.consider_manage_key(key, _sh_snap(69000.0, _SH_STALE), now=_SH_NOW)
     assert key not in book.positions, "stale 이라는 이유로 손절이 보류됐다(가장 나쁜 실패모드)"
 
 
@@ -425,34 +430,119 @@ def test_shadow_stale_above_stop_does_not_trail(tmp_path):
     분기 2 는 new_high 를 갱신하지 않으므로(분기 3+ 는 max(high, price)) high_water 가 관측축이다.
     """
     book, key = _sh_book(tmp_path)
-    book.consider_manage_key(
-        key, _sh_snap(78000.0, _SH_STALE), now=_SH_NOW, max_snapshot_age_sec=120.0,
-    )
+    book.consider_manage_key(key, _sh_snap(78000.0, _SH_STALE), now=_SH_NOW)
     assert book.positions[key].position.high_water_price < 78000.0
 
 
 def test_shadow_fresh_above_stop_still_trails(tmp_path):
     """회귀 가드: 신선하면 기존대로 high_water 갱신(게이트가 정상 관리를 죽이지 않는다)."""
     book, key = _sh_book(tmp_path)
-    book.consider_manage_key(
-        key, _sh_snap(78000.0, _SH_FRESH), now=_SH_NOW, max_snapshot_age_sec=120.0,
-    )
+    book.consider_manage_key(key, _sh_snap(78000.0, _SH_FRESH), now=_SH_NOW)
     assert book.positions[key].position.high_water_price >= 78000.0
 
 
-def test_shadow_legacy_caller_without_threshold_is_inert(tmp_path):
-    """구 호출부(상한 미주입) -> 게이트 off = 구 거동 보존."""
-    book, key = _sh_book(tmp_path)
+def test_shadow_unwired_book_gate_off(tmp_path):
+    """미배선 book(상한 None) -> 게이트 off = 구 거동 보존."""
+    book, key = _sh_book(tmp_path, max_snapshot_age_sec=None)
     book.consider_manage_key(key, _sh_snap(78000.0, _SH_STALE), now=_SH_NOW)
     assert book.positions[key].position.high_water_price >= 78000.0
 
 
 def test_shadow_and_live_share_one_threshold_ssot():
-    """F-7: 두 모드가 **같은 상수**를 쓴다. 갈리면 shadow 성과가 live 를 예측하지 못한다."""
+    """F-7: 두 모드의 나이 게이트가 **같은 SSOT** 에서 나온다.
+
+    live 기본값 = DEFAULT_MAX_SNAPSHOT_AGE_SEC(공통 기저 상수·순환 import 회피), shadow 는 observe
+    main 이 SAME env(STALE_PROTECTION_MAX_AGE_SEC)를 같은 상수 폴백으로 로드해 ShadowBook 에 주입.
+    한쪽만 켜지거나 값이 갈리면 shadow prior 가 live 를 예측하지 못한다(재검수 item5 드리프트).
+    """
     import inspect
 
     from trade.infra.runtime import observe_loop as obs
+    from trade.infra.runtime import order_loop as ol
+    from trade.shared.contracts.feed_models import DEFAULT_MAX_SNAPSHOT_AGE_SEC
 
-    assert StaleProtectionParams().max_snapshot_age_sec is None
-    assert "max_snapshot_age_sec=None" in inspect.getsource(obs)
-    # 켤 때도 반드시 같이 켠다 — 한쪽만 켜면 shadow prior 가 live 를 예측하지 못한다.
+    assert StaleProtectionParams().max_snapshot_age_sec == DEFAULT_MAX_SNAPSHOT_AGE_SEC
+    # 양 루프가 같은 env 키 + 같은 폴백 상수를 읽는다(SAME-env 패턴 = MAX_POSITIONS 동형).
+    obs_src = inspect.getsource(obs)
+    ol_src = inspect.getsource(ol)
+    assert obs_src.count('"STALE_PROTECTION_MAX_AGE_SEC"') == 1
+    assert ol_src.count('"STALE_PROTECTION_MAX_AGE_SEC"') == 1
+    assert "DEFAULT_MAX_SNAPSHOT_AGE_SEC" in obs_src
+
+
+# ════════════════════ S2-1 나이-stale DATA_STALE 에스컬레이션 (무음 동결 방지) ════════════════════
+
+
+def _ledger():
+    from trade.infra.runtime.order_loop import LoopLedger
+
+    return LoopLedger()
+
+
+def _note(ledger, age, alerts, *, max_age=120.0, stale_ticks=3):
+    from trade.infra.runtime.order_loop import StaleProtectionParams, _note_snapshot_age
+
+    _note_snapshot_age(
+        ledger, SYM, age,
+        StaleProtectionParams(data_stale_ticks=stale_ticks, max_snapshot_age_sec=max_age),
+        alert=alerts.append,
+    )
+
+
+def test_s21_sustained_age_stale_escalates_once():
+    """연속 나이-stale 이 data_stale_ticks 도달 -> CRITICAL 1회(에피소드당) — 무음 동결 금지."""
+    led, alerts = _ledger(), []
+    for _ in range(5):
+        _note(led, 300.0, alerts, stale_ticks=3)
+    assert len(alerts) == 1, "1회/에피소드 dedup 이 깨졌다(스팸) 또는 0회(무음)"
+    assert "DATA STALE" in alerts[0]
+    assert led.age_staleness[SYM] == 5
+
+
+def test_s21_transient_stale_below_threshold_is_silent():
+    """임계 미만의 일시 stale 은 경보 없음(오탐 소음 방지)."""
+    led, alerts = _ledger(), []
+    _note(led, 300.0, alerts, stale_ticks=3)
+    _note(led, 300.0, alerts, stale_ticks=3)
+    assert alerts == []
+
+
+def test_s21_fresh_observation_rearms():
+    """fresh 관측 -> 카운터 0 + 경보 재무장(다음 에피소드에서 다시 1회 발화)."""
+    led, alerts = _ledger(), []
+    for _ in range(3):
+        _note(led, 300.0, alerts)          # 에피소드 1 -> 경보 1
+    _note(led, 5.0, alerts)                # fresh -> 재무장
+    assert SYM not in led.age_staleness
+    assert SYM not in led.alerted_stale
+    for _ in range(3):
+        _note(led, 300.0, alerts)          # 에피소드 2 -> 경보 1 더
+    assert len(alerts) == 2
+
+
+def test_s21_unknown_age_is_fresh():
+    """나이 미상(None) = 게이트 fail-open 과 정합 — stale 로 세지 않는다."""
+    led, alerts = _ledger(), []
+    for _ in range(5):
+        _note(led, None, alerts)
+    assert alerts == [] and SYM not in led.age_staleness
+
+
+def test_s21_gate_off_never_escalates():
+    """상한 None(게이트 off) -> 카운터·경보 전무(구 거동 byte-보존)."""
+    led, alerts = _ledger(), []
+    for _ in range(5):
+        _note(led, 9999.0, alerts, max_age=None)
+    assert alerts == [] and SYM not in led.age_staleness
+
+
+def test_s21_wired_after_manage_in_tick_protect():
+    """프로덕션 배선: _tick_protect priced 분기가 manage 직후 헬퍼를 호출하고, 구 무조건-discard 는 제거."""
+    import inspect
+
+    from trade.infra.runtime import order_loop as ol
+
+    src = inspect.getsource(ol._tick_protect)
+    assert "_note_snapshot_age(" in src
+    # 구 코드의 무조건 재무장(priced 즉시 discard)이 남아 있으면 에피소드 dedup 이 매틱 풀린다.
+    assert 'ledger.alerted_stale.discard(symbol)  # feed recovered' not in src
