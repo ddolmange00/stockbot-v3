@@ -81,10 +81,12 @@ no_stop_level 등 21 스킵+쿨다운 34 차단·시나리오 무효화→워치
   구조 가드·실패 5회 warning 재승격) ✅③NIT 2(W7-3) → **해소**(`1ef2674` — offline blank passthrough·등록수 3분기)
   ✅⑥(a)coord_source → **해소**(`9078294` — 라벨=incoming+계약 정밀화[stop=lifecycle 필드 명시]) ✅⑥(b)plan_risk 과대
   → **해소**(`9078294` — stop 변경 시 전-leg 재계산) ✅⑥(c) → 문서화 완료 ✅⑥(d) → 실측 폐쇄.
-  **잔존 open**: ④워치 강등 심볼 단위(per-setup 축 도입 시 — trade-inert·귀속: W7 후속) · ⑤S2 로그 프루닝 활성 파일
-  삭제(**마감 슬라이스 진행 중** — 근본원인 확정+활성 로그 구조 제외) · (신규·polish A 보고) surface_export 스케줄러
-  warn-once 동일클래스(마감 슬라이스 포함) · kill_switch/auth/order-path 의 DATA_STATE_DIR inline 해석은 의도적 미전환
-  (거동 정합 확인·전환은 deep-review 게이트 — 문서 lock) · W7-1b rescue 실효율/interval prior = 평일 shadow 실측.
+  ✅⑤S2 로그 프루닝 → **해소**(`81aed64` — 근본원인 = mtime-only 컷의 '활성=mtime 최신' 가정 오류[crash/hang mtime
+  동결·수동 인자]·활성 데몬 로그 구조 제외·오답['무날짜 전부 제외'=07-16 디스크풀 방어 무력화] 배제 근거 명시)
+  ✅surface_export 스케줄러 warn-once 동일클래스 → **해소**(`81aed64`).
+  **잔존 open**: ④워치 강등 심볼 단위(per-setup 축 도입 시 — trade-inert·귀속: W7 후속) · kill_switch/auth/order-path
+  의 DATA_STATE_DIR inline 해석은 의도적 미전환(거동 정합·전환은 deep-review 게이트 — 문서 lock) · W7-1b rescue
+  실효율/interval prior = 평일 shadow 실측 · 활성 로그 화이트리스트 ↔ restart_bot.sh ALL_NAMES 수동 동기(주석 lock).
 **각 스테이지 공통 3-part**: ①기존 구현 검토(file:line) ②보완 발굴(조사·크립토 정수 대조) ③설계 완성 → 구현 → 검수(opus/grok/codex) → 보완 → 커밋.
 
 ## 5. 모델 라우팅 (fable 토큰 절약 — owner 지시)
