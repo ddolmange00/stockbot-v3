@@ -7,13 +7,13 @@ the fail-loud invariants.
 from __future__ import annotations
 
 import pytest
-from trade.execute.kis_paper_broker_view import ExitContext
+from trade.execute.kis_holding_view import ExitContext
 from trade.execute.order_sidecar import (
     OrderSidecar,
     OrderSidecarError,
     OrderSidecarRegistry,
 )
-from trade.execute.paper_broker import Side
+from trade.execute.shadow_broker import Side
 from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
@@ -298,7 +298,7 @@ def test_all_sidecars_snapshot_and_to_dict():
 
 def test_registry_exit_context_drives_exit_view():
     from trade.execute.broker_order_view import BrokerOrderStatus
-    from trade.execute.kis_paper_broker_view import build_paper_broker_views
+    from trade.execute.kis_holding_view import build_paper_broker_views
     from trade.execute.order_state_machine import OrderStateMachine, OrderType
 
     osm = OrderStateMachine()

@@ -34,8 +34,8 @@ import threading
 from dataclasses import dataclass, replace
 from typing import Any
 
-from trade.execute.kis_paper_broker_view import ExitContext
-from trade.execute.paper_broker import Side
+from trade.execute.kis_holding_view import ExitContext
+from trade.execute.shadow_broker import Side
 from trade.shared.contracts.entry_decision_schema import EntryDecision
 
 

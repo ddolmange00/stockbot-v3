@@ -19,7 +19,7 @@ from trade.execute.order_state_machine import (
     OrderStateError,
     OrderStateMachine,
 )
-from trade.execute.paper_broker import OrderType, Side
+from trade.execute.shadow_broker import OrderType, Side
 
 _RUN = "run-5b-test"
 _SYM = "005930"

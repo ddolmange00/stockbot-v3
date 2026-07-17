@@ -92,13 +92,13 @@ from trade.entry.watch.watcher import (
     demote_immediate_for_conviction,
     demote_immediate_for_retest,
 )
-from trade.execute.entry_gate import (
+from trade.execute.entry_freeze_gate import (
     GateAction,
     GateDecision,
     evaluate_gate,
     union_blocked_symbols,
 )
-from trade.execute.kis_paper_broker_view import build_paper_broker_views
+from trade.execute.kis_holding_view import build_paper_broker_views
 from trade.execute.order_reconciler import ReconcileFinding, Reconciler
 from trade.execute.order_state_machine import OrderStateMachine
 from trade.execute.position_ownership import OwnershipReport, classify_holdings

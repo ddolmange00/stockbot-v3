@@ -31,7 +31,7 @@ from pathlib import Path
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.watch.entry_confirm import candidate_is_breakout
 from trade.entry.watch.invalidation import evaluate_candidate_invalidation
-from trade.execute.paper_broker import PaperBroker, PaperBrokerParams, Side
+from trade.execute.shadow_broker import PaperBroker, PaperBrokerParams, Side
 from trade.learn.deny_ledger import DenyLedger, build_deny_record
 from trade.learn.exit_attribution import TradeJournalWriter, map_exit_reason
 from trade.levels.level_map import build_structures_below

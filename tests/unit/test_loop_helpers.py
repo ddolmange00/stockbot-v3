@@ -18,7 +18,7 @@ from trade.entry.assembly.position_factory import (
     build_position,
 )
 from trade.entry.assembly.signals_assembler import assemble_signals
-from trade.execute.paper_broker import (
+from trade.execute.shadow_broker import (
     OrderType,
     PaperBroker,
     PaperBrokerParams,

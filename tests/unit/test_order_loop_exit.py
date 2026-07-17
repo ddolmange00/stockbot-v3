@@ -24,7 +24,7 @@ import httpx
 import pytest
 from trade.execute.order_reconciler import MismatchCause, ReconcileOutcome
 from trade.execute.order_state_machine import OrderState
-from trade.execute.paper_broker import OrderType, Side
+from trade.execute.shadow_broker import OrderType, Side
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.order_loop import (
     _NAKED_REALERT_TICKS,

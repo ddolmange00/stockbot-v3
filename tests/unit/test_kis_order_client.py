@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 from trade.execute.kis_order_client import KisOrderClient, OrderGateError
-from trade.execute.paper_broker import OrderType
+from trade.execute.shadow_broker import OrderType
 from trade.shared.kis.auth import KisTokenManager
 from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
 from trade.shared.kis.rate_limiter import KisRateLimiter

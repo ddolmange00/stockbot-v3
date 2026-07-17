@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 from trade.execute.broker_order_view import BrokerOrderStatus
-from trade.execute.kis_paper_broker_view import (
+from trade.execute.kis_holding_view import (
     ExitContext,
     PaperBrokerViewError,
     build_paper_broker_views,
@@ -20,7 +20,7 @@ from trade.execute.order_reconciler import (
     classify,
 )
 from trade.execute.order_state_machine import OrderStateMachine
-from trade.execute.paper_broker import OrderType, Side
+from trade.execute.shadow_broker import OrderType, Side
 from trade.shared.kis.order_records import Holding
 
 RID = "paper-20260529T0600Z-ab12"

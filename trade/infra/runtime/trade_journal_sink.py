@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from trade.execute.paper_broker import Side
+from trade.execute.shadow_broker import Side
 from trade.learn.exit_attribution import TradeJournalWriter, map_exit_reason
 from trade.shared.contracts.trade_journal import (
     ClosedOutcome,

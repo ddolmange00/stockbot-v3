@@ -51,7 +51,7 @@ from trade.execute.order_state_machine import (
     OrderRecord,
     OrderState,
 )
-from trade.execute.paper_broker import Side
+from trade.execute.shadow_broker import Side
 from trade.shared.kis.order_records import Holding
 
 

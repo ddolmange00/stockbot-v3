@@ -23,7 +23,7 @@ from trade.execute.order_reconciler import (
     classify,
 )
 from trade.execute.order_state_machine import OrderState, OrderStateMachine
-from trade.execute.paper_broker import OrderType, Side
+from trade.execute.shadow_broker import OrderType, Side
 
 _SYM = "005930"
 _RUN = "run-recon"

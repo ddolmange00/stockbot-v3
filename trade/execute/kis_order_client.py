@@ -35,7 +35,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from trade.execute.paper_broker import OrderType, Side
+from trade.execute.shadow_broker import OrderType, Side
 from trade.shared.kis.auth import KisTokenManager
 from trade.shared.kis.config import KisConfig
 from trade.shared.kis.rate_limiter import KisRateLimiter

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from trade.execute.order_state_machine import OrderRecord, OrderState
-from trade.execute.paper_broker import OrderType, Side
+from trade.execute.shadow_broker import OrderType, Side
 from trade.infra.runtime.order_loop import (
     ExitFillRow,
     ExitSubmissionRow,

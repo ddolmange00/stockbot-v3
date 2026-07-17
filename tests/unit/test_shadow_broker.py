@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.execute.paper_broker import (
+from trade.execute.shadow_broker import (
     OrderType,
     PaperBroker,
     PaperBrokerError,

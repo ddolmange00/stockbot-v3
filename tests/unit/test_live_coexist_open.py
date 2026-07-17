@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 
 import httpx
 from trade.entry.conviction import ConvictionParams
-from trade.execute.paper_broker import OrderType, Side
+from trade.execute.shadow_broker import OrderType, Side
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.order_loop import (
     LoopLedger,

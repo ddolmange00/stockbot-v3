@@ -6,7 +6,7 @@ DashboardState contract so the live panel shows decision/state/unmet/blocks per 
 """
 from __future__ import annotations
 
-from trade.execute.entry_gate import GateDecision
+from trade.execute.entry_freeze_gate import GateDecision
 from trade.execute.position_ownership import classify_holdings
 from trade.infra.runtime.observe_loop import (
     EntryEvalRow,

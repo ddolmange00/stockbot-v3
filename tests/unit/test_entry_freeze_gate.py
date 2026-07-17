@@ -5,7 +5,7 @@ The headline invariant: EXIT is NEVER blocked, under any condition.
 from __future__ import annotations
 
 import pytest
-from trade.execute.entry_gate import (
+from trade.execute.entry_freeze_gate import (
     GateAction,
     evaluate_gate,
     union_blocked_symbols,

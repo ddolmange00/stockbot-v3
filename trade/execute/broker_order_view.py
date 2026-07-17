@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from trade.execute.paper_broker import Side
+from trade.execute.shadow_broker import Side
 
 
 class BrokerOrderStatus(StrEnum):

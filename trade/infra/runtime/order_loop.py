@@ -114,19 +114,19 @@ from trade.entry.watch.watcher import (
     demote_immediate_for_retest,
 )
 from trade.execute.broker_order_client import BrokerOrderClient
-from trade.execute.entry_gate import (
+from trade.execute.entry_freeze_gate import (
     GateAction,
     GateDecision,
     evaluate_gate,
     union_blocked_symbols,
 )
+from trade.execute.kis_holding_view import ExitContext, build_paper_broker_views
 from trade.execute.kis_order_client import KisOrderClient, OrderGateError
-from trade.execute.kis_paper_broker_view import ExitContext, build_paper_broker_views
 from trade.execute.order_reconciler import ReconcileFinding
 from trade.execute.order_sidecar import OrderSidecarRegistry
 from trade.execute.order_state_machine import OrderRecord, OrderState
-from trade.execute.paper_broker import OrderType, PaperFill, Side
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
+from trade.execute.shadow_broker import OrderType, PaperFill, Side
 from trade.infra.notify import make_alert_sink
 from trade.infra.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from trade.infra.runtime.live_boot import (
@@ -869,7 +869,7 @@ def boot_rehydrate_or_halt(
     # C3 S6b PAPER LIMITATION (documented, not a regression): a partial-entry Position is re-adopted
     # here and its intent pruned (sym in managed). If the broker BUY REMAINDER is still live after the
     # restart, the fresh OSM has no order, so the working-BUY exit gate cannot see it: a stop firing
-    # could submit a SELL while the remainder fills, which kis_paper_broker_view rejects (fail-LOUD,
+    # could submit a SELL while the remainder fills, which kis_holding_view rejects (fail-LOUD,
     # never silent). Any remainder that fills surfaces as a managed-surplus naked finding (loud). This
     # edge is identical pre-C3 (recover_buy_fill rebuilt a position with the same exposure) and is
     # inherent to paper having NO working-order inquiry; prod's order inquiry closes it. For an
@@ -1522,7 +1522,7 @@ def _manage_position(
     WORKING-BUY EXIT GATE (C3 S6b): a protective SELL is NOT submitted while the entry BUY is still
     working (``has_working_buy``). Paper balance truth cannot separate the BUY's later fills from a
     manual buy, so a SELL coexisting with a growing BUY breaks the exit-view fill accounting
-    (kis_paper_broker_view raises when the holding grows under a working SELL) AND would let the
+    (kis_holding_view raises when the holding grows under a working SELL) AND would let the
     position be popped while still being grown. The synthetic stop is still EVALUATED every tick; the
     SELL is DEFERRED ("defer_working_buy") and fires the instant the BUY goes terminal. For a
     PARTIAL_EXIT the stop-raise / state-advance are deferred too, so the position stays INITIAL_RISK

@@ -96,31 +96,31 @@ EntryDecision            │                                                    
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
 | **broker_order_view** | `BrokerOrderView`/`BrokerOrderStatus` — 정규화된 브로커측 주문 상태 seam(LIVE/PARTIALLY_FILLED/FILLED/CANCELLED/REJECTED/EXPIRED/UNKNOWN). `avg_fill_price=None` 허용(가격 조작 금지 — reconciler가 PRICE_UNAVAILABLE로 처리) | 5D 정규화 계약 | [broker_order_view.py:46](../../trade/execute/broker_order_view.py) |
-| **kis_paper_broker_view** | KIS 모의투자는 주문별 상태를 안 주므로(라이브 probe: daily-ccld output1 빈 행) **잔고(POSITION-LEVEL) 진실**에서 주문별 뷰를 역추론 — BUY=`holding−external`, SELL=`qty_at_submit−현재잔고`(가격은 반드시 caller 소싱, 잔고 행에서 절대 유추 금지 — CRITICAL#2). over-attribution/가격불가는 클램프 없이 RAW 통과시켜 `classify()`가 QTY_OVER_ORDER/PRICE_UNAVAILABLE로 적발 | 2026-05-29 paper probe(daily-ccld output1 empty·정정취소가능주문조회 미제공) | [kis_paper_broker_view.py:191](../../trade/execute/kis_paper_broker_view.py) (`build_paper_broker_views`) |
+| **kis_paper_broker_view** | KIS 모의투자는 주문별 상태를 안 주므로(라이브 probe: daily-ccld output1 빈 행) **잔고(POSITION-LEVEL) 진실**에서 주문별 뷰를 역추론 — BUY=`holding−external`, SELL=`qty_at_submit−현재잔고`(가격은 반드시 caller 소싱, 잔고 행에서 절대 유추 금지 — CRITICAL#2). over-attribution/가격불가는 클램프 없이 RAW 통과시켜 `classify()`가 QTY_OVER_ORDER/PRICE_UNAVAILABLE로 적발 | 2026-05-29 paper probe(daily-ccld output1 empty·정정취소가능주문조회 미제공) | [kis_holding_view.py:191](../../trade/execute/kis_holding_view.py) (`build_paper_broker_views`) |
 | **order_reconciler** | `classify(local,broker)` — 로컬 OSM 레코드 × 브로커뷰 pair 를 판정(orphan/missing/양쪽존재 각 분기). 종결(terminal) 로컬은 OSM이 봉인되어 MARK_UNKNOWN 불가 → reconciler 자체 `_blocked` 집합이 대신 심볼을 동결(`symbols_blocked()` = OSM UNKNOWN∪FAILED_SAFE **합집합** reconciler 자체 divergence) | V2 post-mortem(원인 미기록 → triage 불가) | [order_reconciler.py:175](../../trade/execute/order_reconciler.py) (`classify`) · [order_reconciler.py:380](../../trade/execute/order_reconciler.py) (class `Reconciler`) |
 
 **실측 배선(grep, `trade/infra/runtime/` 대상)**: `OrderStateMachine()`·`Reconciler()` 구성 = `observe_loop.py:682-683`(런타임 공유 빌더 — order_loop 도 `rt.observe.reconciler` 로 동일 인스턴스 재사용). reconcile 호출부(`order_loop.py:3877`)는 **shadow/live 무관하게 `build_paper_broker_views`(잔고추론)만 사용**. 구 per-order 뷰 `kis_order_view.py`(`derive_broker_status`/`build_broker_view`)는 프로덕션 import 0으로 확인되어 **2026-07-12 청산**(테스트 동반 `git rm`) — prod daily-ccld per-order 뷰가 실제 필요해지면 재도입.
 
 ---
 
-## 4. 부가 안전장치 (2파일) — [entry_gate.py](../../trade/execute/entry_gate.py) 외
+## 4. 부가 안전장치 (2파일) — [entry_freeze_gate.py](../../trade/execute/entry_freeze_gate.py) 외
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
-| **entry_gate** | `evaluate_gate` — ENTRY(진입)∧EXIT(청산) 비대칭 순수 게이트. **EXIT는 무조건 허용**(kill switch 가 청산까지 막으면 kill switch 자체보다 더 위험 — 손 못 떼는 포지션 고착), ENTRY만 kill_switch_active∨blocked_symbols∨external_symbols 로 차단 | Phase 5D-2b-4 설계 원칙 | [entry_gate.py:52](../../trade/execute/entry_gate.py) |
+| **entry_gate** | `evaluate_gate` — ENTRY(진입)∧EXIT(청산) 비대칭 순수 게이트. **EXIT는 무조건 허용**(kill switch 가 청산까지 막으면 kill switch 자체보다 더 위험 — 손 못 떼는 포지션 고착), ENTRY만 kill_switch_active∨blocked_symbols∨external_symbols 로 차단 | Phase 5D-2b-4 설계 원칙 | [entry_freeze_gate.py:52](../../trade/execute/entry_freeze_gate.py) |
 | **position_ownership** | `classify_holdings` — 브로커 보유종목을 bot_owned/external 로 순수 분류. bot-owned 집합에 없으면 무조건 external(귀속 불가는 안전방향 = 외부 취급, 자동청산 금지) — 빙그레 사고 케이스 방어 | PHASES 안전불변식 | [position_ownership.py:60](../../trade/execute/position_ownership.py) |
 
 **실측 배선(grep)**: `classify_holdings`는 양 루프(`order_loop.py:3814`·`observe_loop.py:790`)에서 실사용. 라이브 루프의 실제 나체(naked) 재고 감시는 `order_loop.py`의 내장 `_detect_naked`("synthetic stop" 모델: 브로커측 리모트 스탑 주문을 두지 않고, 루프가 매 틱 재평가하는 관리 Position 자체가 스탑 역할)로 수행된다(`order_loop.py:2396` 근처). 구 워치독 `protective_order_manager.py`(`ProtectiveOrderManager`/`classify_protection`)는 프로덕션 import 0(`protective_blocked` 매개변수는 기본 빈 tuple 로만 통과)으로 확인되어 **2026-07-12 청산**(테스트 동반 `git rm`) — 실 나체감시는 위 `_detect_naked`가 전담(의도된 대체).
 
 ---
 
-## 5. shadow 체결 시뮬레이션 (1파일) — [paper_broker.py](../../trade/execute/paper_broker.py)
+## 5. shadow 체결 시뮬레이션 (1파일) — [shadow_broker.py](../../trade/execute/shadow_broker.py)
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
-| **paper_broker** | `PaperBroker` — MARKET 체결가 합성의 **단일 소스**(`market_fill_price`: 기준가+역방향 슬리피지[스프레드/사이즈 인지 가능]±KR 호가단위 정렬). KR 현금시장 비용모델(수수료 양측·증권거래세 매도측·`DEFAULT_KR_COST` 단일 소스로 forward-verdict net-of-cost 경로와 동일 파라미터 공유) | KR cash-market cost model(v3_discord 경로와 drift 방지 명시) | [paper_broker.py:149](../../trade/execute/paper_broker.py) (class) · [paper_broker.py:163](../../trade/execute/paper_broker.py) (`market_fill_price`) |
+| **paper_broker** | `PaperBroker` — MARKET 체결가 합성의 **단일 소스**(`market_fill_price`: 기준가+역방향 슬리피지[스프레드/사이즈 인지 가능]±KR 호가단위 정렬). KR 현금시장 비용모델(수수료 양측·증권거래세 매도측·`DEFAULT_KR_COST` 단일 소스로 forward-verdict net-of-cost 경로와 동일 파라미터 공유) | KR cash-market cost model(v3_discord 경로와 drift 방지 명시) | [shadow_broker.py:149](../../trade/execute/shadow_broker.py) (class) · [shadow_broker.py:163](../../trade/execute/shadow_broker.py) (`market_fill_price`) |
 
-**실측 배선(grep)**: `PaperBroker(` 인스턴스화는 `trade/infra/runtime/shadow_lifecycle.py:424` **1곳뿐**(반사실 진입/관리 라이프사이클) — `market_fill_price`만 호출(`shadow_lifecycle.py:1063,2582,3016`), `fill_entry`/`fill_exit`(주문객체 기반 완전 체결 시뮬레이션 메서드)는 `tests/unit/test_paper_broker.py`·`test_loop_helpers.py` 외 프로덕션 호출처 미발견(inspected scope — 구 "paper 루프"용으로 설계된 완전체결 API가 현 shadow 아키텍처[observe_loop+shadow_lifecycle, 반사실 관측만·주문 0]에서는 `market_fill_price` 프리미티브만 재사용되는 것으로 보임).
+**실측 배선(grep)**: `PaperBroker(` 인스턴스화는 `trade/infra/runtime/shadow_lifecycle.py:424` **1곳뿐**(반사실 진입/관리 라이프사이클) — `market_fill_price`만 호출(`shadow_lifecycle.py:1063,2582,3016`), `fill_entry`/`fill_exit`(주문객체 기반 완전 체결 시뮬레이션 메서드)는 `tests/unit/test_shadow_broker.py`·`test_loop_helpers.py` 외 프로덕션 호출처 미발견(inspected scope — 구 "paper 루프"용으로 설계된 완전체결 API가 현 shadow 아키텍처[observe_loop+shadow_lifecycle, 반사실 관측만·주문 0]에서는 `market_fill_price` 프리미티브만 재사용되는 것으로 보임).
 
 ---
 
@@ -141,11 +141,11 @@ EntryDecision            │                                                    
 | 발주 유일 지점 | [kis_order_client.py](../../trade/execute/kis_order_client.py) | KIS 주문 제출/취소/정정 — 3중 게이트 |
 | 발주 타입 seam | [broker_order_client.py](../../trade/execute/broker_order_client.py) | Protocol(안전계약 6항 명문화) |
 | 주문 생애주기 | [order_state_machine.py](../../trade/execute/order_state_machine.py) | OSM 13-state·per-symbol lock |
-| 브로커뷰 정규화 | [broker_order_view.py](../../trade/execute/broker_order_view.py) · [kis_paper_broker_view.py](../../trade/execute/kis_paper_broker_view.py) | 정규화 상태·잔고추론 뷰 파생 |
+| 브로커뷰 정규화 | [broker_order_view.py](../../trade/execute/broker_order_view.py) · [kis_holding_view.py](../../trade/execute/kis_holding_view.py) | 정규화 상태·잔고추론 뷰 파생 |
 | 정합 | [order_reconciler.py](../../trade/execute/order_reconciler.py) | classify·Reconciler(symbols_blocked) |
-| 진입 게이트 | [entry_gate.py](../../trade/execute/entry_gate.py) | ENTRY 차단·EXIT 무조건 허용 |
+| 진입 게이트 | [entry_freeze_gate.py](../../trade/execute/entry_freeze_gate.py) | ENTRY 차단·EXIT 무조건 허용 |
 | 소유권 분류 | [position_ownership.py](../../trade/execute/position_ownership.py) | bot_owned/external 격리 |
-| shadow 체결 | [paper_broker.py](../../trade/execute/paper_broker.py) | market_fill_price 단일 소스 |
+| shadow 체결 | [shadow_broker.py](../../trade/execute/shadow_broker.py) | market_fill_price 단일 소스 |
 | 주문 사이드카 | [order_sidecar.py](../../trade/execute/order_sidecar.py) | ODNO맵·qty_at_submit·EntryDecision |
 | **소비(infra)** | [../../trade/infra/runtime/order_loop.py](../../trade/infra/runtime/order_loop.py) · [../../trade/infra/runtime/observe_loop.py](../../trade/infra/runtime/observe_loop.py) · [../../trade/infra/runner.py](../../trade/infra/runner.py) | TRADE_MODE 분기(live→order_loop·shadow→observe_loop)·틱 오케스트레이션(execute 밖·infra README 소관) |
 
@@ -157,7 +157,7 @@ EntryDecision            │                                                    
 |---|---|---|---|
 | 1 | ~~`protective_order_manager.py` 프로덕션 import 0~~ **→ 해소(2026-07-12)**: 프로덕션 import 0 확인 후 테스트 동반 `git rm`. 실 나체감시는 `order_loop._detect_naked`(synthetic-stop)가 전담(의도된 대체) | `grep -rn "ProtectiveOrderManager\|classify_protection" trade/ surface/ dashboard/ scripts/` → 0 | 청산 완료 |
 | 2 | ~~`kis_order_view.py` 프로덕션 import 0~~ **→ 해소(2026-07-12)**: 프로덕션 import 0 확인 후 테스트 동반 `git rm`. reconcile 은 shadow·live 공통 `build_paper_broker_views`(잔고추론)만 사용 | `grep -rn "derive_broker_status\|build_broker_view" trade/ surface/ dashboard/ scripts/` → 0 | 청산 완료(prod per-order daily-ccld 뷰가 실제 필요해지면 재도입) |
-| 3 | `paper_broker.py`의 `fill_entry`/`fill_exit`(완전 체결 시뮬레이션 API) 프로덕션 호출처 미발견 — 실사용은 `market_fill_price` 프리미티브뿐(`shadow_lifecycle.py`) | `grep -rn "\.fill_entry(\|\.fill_exit(" trade/` → 테스트만 | 구 "paper 루프" 잔재 여부 확인(two-trading-modes 재설계 이후 API 축소 대상인지) |
+| 3 | `shadow_broker.py`의 `fill_entry`/`fill_exit`(완전 체결 시뮬레이션 API) 프로덕션 호출처 미발견 — 실사용은 `market_fill_price` 프리미티브뿐(`shadow_lifecycle.py`) | `grep -rn "\.fill_entry(\|\.fill_exit(" trade/` → 테스트만 | 구 "paper 루프" 잔재 여부 확인(two-trading-modes 재설계 이후 API 축소 대상인지) |
 | 4 | KR 호가단위(tick) 표 — 문서 검증분(2023-01-25 개편 기준), 라이브 점화 전 KIS probe 미확정 | `kis_order_client.py:87` 주석 | 점화 게이트(owner 입회) |
 | 5 | order-cash/order-rvsecncl 요청·응답 필드명 — KIS 문서+V2 매핑 기반, 실주문 미체결(라이브 컨펌 전) | `kis_order_client.py:24-28` VERIFICATION STATUS | 점화 게이트(5D-2b 실제 1주문 확인) |
 
