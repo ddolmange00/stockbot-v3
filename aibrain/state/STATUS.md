@@ -4,6 +4,11 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-17 밤 — ★A-트랙(게이트 없는 미배선) 완주: 러너 구조 트레일·lattice inversion·DART 호재 conviction 축 (커밋 5종·11541/0)]**
+**A3+A4(`d63dcf2`)**: RUNNER 구조 트레일(live_swing_low 3항 max — 구 structure_lo는 entry-캡이라 러너 inert 실측·raise-only grok 교차 TRUE·버퍼 0.3ATR prior) + 관리 우선순위 inversion 수정(이익보호 EXIT가 스탑상향 TIGHTEN 선점·위험 감소 방향·P0~P5 선언 lattice). safety-auditor 통과.
+**A2(`6e1e256`·`729acec`·`dd2d203`)**: DART 호재(자사주+30·공급계약+20·무상증자+10 — 기생산·기폴링인데 미소비였던 "최대 알파 갭")→catalyst_bias 배선. 양성 전용·min_axes≥2 우회 불가(호재 단독 불타기 불가)·EXIT 불생성·추가 API 콜 0·prior env 3노브. owner 비전 "추세 좋고 뉴스 좋고 눌릴 때 불타기" = 축≥2+문턱+catalyst 문턱 넘김으로 구현.
+**잔여**: ladder_forecast_gate catalyst 미관통(설계 판단)·stop-fill 캡(라이브 attended)·buffer/prior 보정(평일 shadow)·눌림-재개 AddSpec(승자 표본 게이트)·P-1~P-5 owner.
+─────────────────────────────────────────
 현재: **[2026-07-17 저녁 — ★W7 polish까지 전부 마감: MINOR/latent 16건 해소·활성로그 프루닝 S2 근본수정 (커밋 5종·tree clean)]**
 **polish 커밋**: `9078294`(enqueue 병합 재설계=coord_source 정직+raise-only 단일로직·plan_risk 전-leg 재계산·resolve_state_dir 12사이트)·`1ef2674`(2-lane 표시 보완)·`81aed64`(retention 활성 데몬 로그 구조 제외 — 'mtime 최신=활성' 가정 오류 근본수정)·원장 정산 2종. 발주 경로 diff 0(git 실측)·전체 **11482 passed/0 failed**·code-reviewer 합산 MERGE-OK. 봇 = 실전 조회 전용 건강 가동(18:54 로그 활성).
 **owner 결정 대기**: 모의서버 복구 시 롤백 여부·월요일 신규 실전 앱키 주/시세 키 분리 + UPGRADE_CAMPAIGN §7 P-1~P-5.

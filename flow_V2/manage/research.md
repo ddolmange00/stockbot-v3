@@ -36,4 +36,4 @@ risk 잔여 = sleeve-heat 분리·상관캡(기존 P2/P5 추적 유지). verdict
 
 ### A-트랙 착수 (owner 지시 2026-07-17 저녁 — "게이트 없는 것부터 싹 배선")
 - [x] A3=M-L3 + A4=M-L1 완료(`d63dcf2` — auditor 통과·grok raise-only 교차). **파생 잔여(비차단·auditor S3)**: ①stop-above-price 최적fill 클래스(기존 트레일 공유·M-L3가 빈도 확대) → 라이브 attended 소액 실측 시 stop-fill 캡 보정 트랙 ②buffer 0.3ATR prior → shadow 발화 표본 보정 ③resim live_swing_low 미재현 갭 주석 = A2 코더 위임
-- [~] A2 뉴스/이벤트 conviction 축 — 자료조사+설계 병렬(구현은 A3/A4 착지 후·exit_forecast 충돌 방지)
+- [x] A2 catalyst 축 완료(`6e1e256`+`729acec`+`dd2d203`) — DART best_positive(기생산·기폴링·추가 콜 0)→catalyst_bias(양성 전용·min_axes 우회 불가·EXIT 불생성)·양 루프+resim 갭 주석·PYRAMID_ADD 관측·prior 3노브 env(w 0.4/cap 0.4/scale 30 — 이론 prior·shadow 보정). Ollama 감성안은 기각(코드베이스 자체 기각 경로). **잔여(비차단)**: ladder_forecast_gate ctx에 catalyst 미관통(inert — 사다리 reap에 호재 반영 여부는 별도 설계 판단)
