@@ -36,6 +36,8 @@ def trail_stop(
     *,
     atr_entry: float | None = None,
     chandelier_mult: float | None = None,
+    structure_lo: float | None = None,
+    structure_buffer_atr_mult: float | None = None,
 ) -> float:
     """Runner trailing stop: ``trail_r`` R below the high-water mark, raise-only clamped.
 
@@ -54,21 +56,45 @@ def trail_stop(
     (no-op) rather than raising: the caller may pass a corrupt-feed value, and a runner trail must
     never fail loud on a bad ATR — the fixed-R trail still protects.
 
+    M-L3 (flow_V2/manage/research.md §W4): an optional confirmed-higher-low STRUCTURE term is
+    max-combined too. ``structure_lo`` = a confirmed swing low (the caller passes
+    ``ManageContext.live_swing_low``, the completed intraday swing low — uncapped, so it can sit
+    ABOVE entry in a runner, unlike ``Position.structure_lo``/rescenario output which are
+    architecturally clamped below entry and therefore inert here). The structure candidate is
+    ``structure_lo - structure_buffer_atr_mult * atr_entry`` (a small ATR-scaled buffer below the
+    swing low). Because it is max-combined and raise-only clamped, it can only ever move the stop
+    the SAME or TIGHTER — a lower swing low on a pullback yields a candidate below current_stop
+    and is discarded, so "confirmed HIGHER-low" is enforced structurally by ``raise_only``. When
+    ``structure_lo`` is None (source unwired) OR ``atr_entry`` is None (no ATR → the ATR-scaled
+    buffer is undefined) OR ``structure_buffer_atr_mult`` is None, the term is not evaluated and
+    this is byte-identical to the fixed-R (+chandelier) trail. Non-finite/<=0 structure_lo or a
+    non-finite/<0 buffer mult are treated as absent (no-op) — a runner trail never fails loud.
+
     [백테스트 이견 정직 표기 — research E2 §5-2]: 한 출처는 Chandelier/MA 트레일의 return-to-risk 가
     낮다고, 다른 출처는 ATR 트레일이 고정 트레일 대비 profit factor 26-48% 우수라 보고 → 단일 트레일
-    맹신 금지·prior 값으로 두고 shadow 로 측정(prior-first).
+    맹신 금지·prior 값으로 두고 shadow 로 측정(prior-first). structure_buffer_atr_mult 0.3 도 동일 prior.
     """
     candidate = high_water - trail_r * per_share_risk
+    _atr_ok = atr_entry is not None and math.isfinite(atr_entry) and atr_entry > 0
     if (
         chandelier_mult is not None
-        and atr_entry is not None
-        and math.isfinite(atr_entry)
-        and atr_entry > 0
+        and _atr_ok
         and math.isfinite(chandelier_mult)
         and chandelier_mult > 0
     ):
         chandelier = high_water - chandelier_mult * atr_entry
         candidate = max(candidate, chandelier)
+    if (
+        structure_lo is not None
+        and math.isfinite(structure_lo)
+        and structure_lo > 0
+        and _atr_ok
+        and structure_buffer_atr_mult is not None
+        and math.isfinite(structure_buffer_atr_mult)
+        and structure_buffer_atr_mult >= 0
+    ):
+        structure_candidate = structure_lo - structure_buffer_atr_mult * atr_entry
+        candidate = max(candidate, structure_candidate)
     return raise_only(current_stop, candidate)
 
 

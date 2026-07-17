@@ -313,6 +313,42 @@ def test_runner_no_new_high_holds():
 
 
 # --------------------------------------------------------------------------- #
+# M-L1 우선순위 lattice inversion 정정 (§W4): EXIT(P1) > TIGHTEN(P3)
+# structure_lo_raise(TIGHTEN·SELL 없음)가 giveback/reverse_signal(EXIT) 을 선점하던 inversion 수정.
+# --------------------------------------------------------------------------- #
+
+def test_giveback_preempts_structure_lo_raise_same_tick():
+    """★M-L1: giveback(이익보호 FULL_EXIT)과 structure_lo_raise(TIGHTEN)가 동일 틱에 둘 다 참이면
+    청산(EXIT)이 선점한다(정정 前에는 structure_lo_raise TRAIL 이 청산을 가로챘음).
+
+    setup: INITIAL_RISK·high_water 72,000(MFE +2R≥arm 1.0R)·price 70,800(고점 대비 60% 반납≥frac
+    0.4)·structure_lo 70,500(slo_cand 70,429.5>current 69,000·price≥slo)·price<tp1 71,000.
+    giveback(3.4)·structure_lo_raise(3.43) 트리거 조건이 동시 충족되는 유일 틱."""
+    pos = _pos(structure_lo=70_500.0, current_stop=69_000.0, high_water_price=72_000.0,
+               state=PositionState.INITIAL_RISK)
+    # winner_conviction_modulated=False → eff_giveback_frac=giveback_frac(0.4) 고정(변조 격리).
+    r = PositionManager(ManageParams(winner_conviction_modulated=False)).manage(
+        pos, _tick(70_800.0)
+    )
+    assert r.action == PositionAction.FULL_EXIT
+    assert r.reason == "giveback"
+    assert r.exit_qty == 100
+
+
+def test_structure_lo_raise_still_fires_when_no_exit_due():
+    """정정이 정상 structure_lo_raise 를 깨지 않음: 청산 미발동(MFE<arm) 틱은 여전히 TRAIL 상향."""
+    # high_water 70,300(MFE +0.3R < giveback_arm 1.0R → giveback 미발동), price 70,300<tp1,
+    # structure_lo 70,000 → slo_cand 69,930>current 69,000, price≥slo.
+    pos = _pos(structure_lo=70_000.0, current_stop=69_000.0, high_water_price=70_300.0,
+               state=PositionState.INITIAL_RISK)
+    r = PositionManager(ManageParams(
+        winner_conviction_modulated=False, pyramid_conviction_gated=False,
+    )).manage(pos, _tick(70_300.0))
+    assert r.action == PositionAction.TRAIL
+    assert r.reason == "structure_lo_raise"
+
+
+# --------------------------------------------------------------------------- #
 # provenance
 # --------------------------------------------------------------------------- #
 

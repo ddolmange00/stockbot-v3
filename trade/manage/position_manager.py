@@ -4,19 +4,47 @@ Pure, deterministic decider (same contract as EntryDecider): no mutation, no bro
 feed. The loop applies the result -- sells exit_qty via PaperBroker.fill_exit, then rebuilds
 the next Position from the new_* fields -- so every transition is unit-testable in isolation.
 
+Declarative priority lattice (M-L1 · flow_V2/manage/research.md §W4 — the if-chain below is an
+ORDERED realization of this table; a first-return chain implements strict class precedence, with
+mutually-exclusive guards keeping same-class branches non-competing). Tie-break within a tick =
+the higher class wins:
+
+  P0 청산안전 (protective stop hit)          — always first on a live tick
+  P1 무효화/이익보호 EXIT (giveback · reverse_signal · time-stop) — a due exit preempts any tighten
+  P2 PARTIAL   (TP1 · TP2 · risk-cut)
+  P3 TIGHTEN   (structure_lo raise · arm breakeven · RUNNER trail — stop-raise only, no SELL)
+  P4 HOLD
+  P5 ADD       (pyramiding — lowest; a stop/giveback/TP/trail always preempts it)
+
+★M-L1 (2026-07-17): structure_lo raise (a P3 TIGHTEN) was inverted ABOVE giveback/reverse_signal
+(P1 EXIT) — on a tick where both a profit-protect exit and a stop-tighten were due, the tighten
+selfishly preempted the exit (§3-J latent inversion). Fixed by moving it below the two EXIT
+branches (only intended behavior change; every other branch stays byte-identical because same-class
+neighbors are separated by mutually-exclusive guards — e.g. arm/structure both require price<tp1 so
+neither competes with TP1's price>=tp1).
+
 Branch precedence (architecture rule H -- enumerate before computing). R = per_share_risk:
 
   1. state == EXITED                         -> HOLD (idempotent no-op)
   2. not data_ok OR non-finite price         -> HOLD, state unchanged (never act on a bad price)
-  3. last_price <= current_stop              -> FULL_EXIT (protective; highest live priority)
-  3.4 MFE>=giveback_arm_r & 반납률>=giveback_frac -> FULL_EXIT giveback (M-3, 이익보호; 상태 무관)
-  3.45 risk_cut_enabled & INITIAL_RISK & !done & price<entry & 침투>=trigger_frac -> PARTIAL_EXIT risk-cut (M-9; 기본 off)
-  3.5 INITIAL_RISK & price < tp1 & MFE>=arm_r-> TRAIL (arm breakeven, pre-TP1 giveback guard, R2-c)
-  4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven
-  5. TP1_LOCKED  & price >= entry+tp2_r*R    -> PARTIAL_EXIT tp2 + begin trailing -> RUNNER
-  6. RUNNER & trail raises the stop          -> TRAIL (M-2: fixed-R trail max-결합 Chandelier-근사)
-  6.5 new-high tick & MFE>=pyramid_arm_r & count<max -> ADD (M-4 pyramiding, total-1R fixed stop)
-  7. otherwise                               -> HOLD, or (bars_held wired & dead money) FULL_EXIT time_stop (M-7)
+  3. last_price <= current_stop              -> FULL_EXIT (P0 protective; highest live priority)
+  3.4 MFE>=giveback_arm_r & 반납률>=giveback_frac -> FULL_EXIT giveback (P1 M-3 이익보호; 상태 무관)
+  3.42 EXIT lean & structure_broken & 패자 & 다축 -> FULL_EXIT reverse_signal (P1 #6)
+  3.43 INITIAL_RISK & price<tp1 & structure_lo raises -> TRAIL structure_lo_raise (P3 M-U8; ★M-L1 이동)
+  3.45 risk_cut_enabled & INITIAL_RISK & !done & price<entry & 침투>=trigger_frac -> PARTIAL_EXIT risk-cut (P2 M-9; 기본 off)
+  3.5 INITIAL_RISK & price < tp1 & MFE>=arm_r-> TRAIL (P3 arm breakeven, pre-TP1 giveback guard, R2-c)
+  4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven (P2)
+  5. TP1_LOCKED  & price >= entry+tp2_r*R    -> PARTIAL_EXIT tp2 + begin trailing -> RUNNER (P2)
+  6. RUNNER & trail raises the stop          -> TRAIL (P3 M-2 fixed-R max-결합 Chandelier + M-L3 구조 higher-low)
+  6.5 new-high tick & MFE>=pyramid_arm_r & count<max -> ADD (P5 M-4 pyramiding, total-1R fixed stop)
+  7. otherwise                               -> HOLD (P4), or (bars_held wired & dead money) FULL_EXIT time_stop (P1 M-7)
+
+W5-I1 (caller-side anticipatory precedence): the live loop (order_loop `_manage_position` +
+anticipatory fallback) runs the anticipatory structure-break exit ONLY when this decider returned
+a non-exit (`exit_sub is None`). So any manage() EXIT here — giveback, reverse_signal, time_stop —
+preempts the anticipatory stop; the anticipatory path is reachable only on the low-conviction
+(n_axes<2 / NullFeed) route where reverse_signal cannot fire. This is intended precedence
+(documented, not code-changed).
 
 Pyramiding (6.5, add-to-WINNER) sits AFTER the trail and BEFORE the lowest-precedence HOLD/time-stop:
 a stop/giveback/TP/trail always preempts it (never add while an exit is due). It PROPOSES a BUY add
@@ -203,26 +231,6 @@ class PositionManager:
                 new_state=PositionState.EXITED, last_price=price,
             )
 
-        # 3.2 M-U8 structure_lo raise-only — 지지 위 홀드 시 stop 을 structure **아래**로 상향.
-        # INITIAL_RISK ∧ price < tp1 만(TP1/부분익절 선점 금지·사다리 관리 구간).
-        if (
-            p.structure_lo_raise_enabled
-            and position.state == PositionState.INITIAL_RISK
-            and price < tp1_price
-        ):
-            slo_cand = structure_lo_raise_candidate(
-                current_stop=position.current_stop,
-                structure_lo=position.structure_lo,
-                price=price,
-            )
-            if slo_cand is not None and slo_cand > position.current_stop:
-                return self._result(
-                    position, PositionAction.TRAIL, reason="structure_lo_raise",
-                    exit_qty=0, exit_price=None, new_stop=slo_cand,
-                    new_qty=position.qty_open, new_high=new_high,
-                    new_state=position.state, last_price=price,
-                )
-
         # 3.4 M-3 giveback (이익보호 청산) — BETWEEN the protective stop (3) and the arm/TP ladder.
         # State-agnostic (INITIAL_RISK 포함): 최대유리이탈(MFE)이 giveback_arm_r R 이상 도달했고(=진짜로
         # 움직인 winner·arm 이 노이즈 청산을 거름) 고점 대비 반납률이 giveback_frac 을 넘으면 잔량 전량
@@ -263,6 +271,30 @@ class PositionManager:
                 new_stop=position.current_stop, new_qty=0, new_high=new_high,
                 new_state=PositionState.EXITED, last_price=price,
             )
+
+        # 3.43 M-U8 structure_lo raise-only — 지지 위 홀드 시 stop 을 structure **아래**로 상향.
+        # INITIAL_RISK ∧ price < tp1 만(TP1/부분익절 선점 금지·사다리 관리 구간).
+        # ★M-L1 우선순위 정정(2026-07-17 §W4): 이 TIGHTEN(SELL 없음·P3)을 giveback(3.4)·reverse_signal(3.42)
+        # EXIT(P1) **뒤**로 이동. 동일 틱에 이익보호/무효화 청산과 stop 상향이 둘 다 참이면, 청산(EXIT)이
+        # 선점해야 한다(우선순위 lattice P0 청산안전 > P1 EXIT > P2 PARTIAL > P3 TIGHTEN). risk_cut(3.45)·
+        # arm(3.5) 과의 상대순서는 불변(전 위치도 그 앞) = 그 분기들은 byte-identical.
+        if (
+            p.structure_lo_raise_enabled
+            and position.state == PositionState.INITIAL_RISK
+            and price < tp1_price
+        ):
+            slo_cand = structure_lo_raise_candidate(
+                current_stop=position.current_stop,
+                structure_lo=position.structure_lo,
+                price=price,
+            )
+            if slo_cand is not None and slo_cand > position.current_stop:
+                return self._result(
+                    position, PositionAction.TRAIL, reason="structure_lo_raise",
+                    exit_qty=0, exit_price=None, new_stop=slo_cand,
+                    new_qty=position.qty_open, new_high=new_high,
+                    new_state=position.state, last_price=price,
+                )
 
         # 3.45 M-9 부분 손절(리스크 축소) — giveback(3.4)와 arm(3.5) 사이. 미실현 손실 상태(price < entry)에서
         # 가격이 entry→stop 거리(=R)의 risk_cut_trigger_frac 이상 침투했으면 잔량의 risk_cut_frac 을 1회 부분
@@ -347,10 +379,16 @@ class PositionManager:
                     )
 
         # 6. RUNNER: trail the stop up (#8: ADD lean 이면 보류 가능 — danger zone 제외)
+        # M-L3: 확정 higher-low(ctx.live_swing_low) 구조항을 fixed-R·chandelier 와 max-결합(raise-only
+        # 보존). 소스 None/atr 미스탬프면 trail_stop 이 미평가 = 기존 트레일 byte-identical.
         elif position.state == PositionState.RUNNER:
             candidate = trail_stop(
                 position.current_stop, new_high, r, eff_trail_r,
                 atr_entry=position.atr_at_entry, chandelier_mult=eff_ch,
+                structure_lo=(
+                    ctx.live_swing_low if p.runner_structure_trail_enabled else None
+                ),
+                structure_buffer_atr_mult=p.runner_structure_buffer_atr_mult,
             )
             if candidate > position.current_stop:
                 if should_defer_trail_raise(

@@ -127,6 +127,12 @@ class ManageParams:
     # 발화 임계(exit_forecast score >= 이 값 ∧ 축>=2). prior 1.2 = ExitForecastParams 기본. 낮추면 더 관대
     # (약한 conviction 도 불타기 허용)·높이면 더 엄격. env PYRAMID_CONVICTION_ADD_THR 로 shadow A/B. finite.
     pyramid_conviction_add_thr: float = 1.2
+    # A2 DART 호재 catalyst → conviction(ADD lean) 채널 opt-out(env CATALYST_CONVICTION_ENABLED). True=기본
+    # ON(prior-first — 호재 severity 가 exit_forecast catalyst_bias 로 ADD 쪽 가산). False=격리(caller 가
+    # ctx.positive_catalyst_severity 를 None 으로 = catalyst_bias 0·byte-inert). 소비는 **caller-side 게이트**
+    # (order_loop OrderRuntime·shadow ShadowBook 이 이 값을 읽어 ctx 주입 여부 결정) — decider/position_manager
+    # 무접촉(호재 단독 ADD 불가·min_axes red line 은 exit_forecast 가 자체 보존).
+    catalyst_conviction_enabled: bool = True
     # P-DYN-1(2026-07-15 prior-first): exit_forecast lean 으로 **승자측 임계 변조**(trail/arm/giveback/
     # time-stop). 소프트 청산 금지(-0.062R prior). True=기본 ON. False=구 정적 임계(byte-identical).
     winner_conviction_modulated: bool = True
@@ -155,6 +161,14 @@ class ManageParams:
     # True=기본 ON. EXIT/HOLD 는 보류 없음(기존 trail_raise 유지).
     trail_defer_enabled: bool = True
     trail_defer_danger_r: float = 0.35  # price <= stop + this*R 이면 보류 금지
+    # M-L3 RUNNER 구조 트레일(flow_V2/manage/research.md §W4) — RUNNER 구간에서 확정 higher-low(분봉
+    # 완료 스윙 저 = ManageContext.live_swing_low)를 fixed-R·chandelier 트레일과 max-결합해 스탑을
+    # 스윙 저 아래 소버퍼로 올린다. max-결합 + raise_only 라 절대 스탑을 낮추지 못함(raise-only 불변 보존).
+    # source(live_swing_low) None 또는 atr_at_entry None 이면 미평가 = 기존 트레일과 byte-identical.
+    # True=기본 ON(prior-first — 발화해도 조이기만·완화 불가). buffer_atr_mult prior 0.3 = 스윙 저 아래
+    # 0.3xATR(진입 동결) 노이즈 여유(shadow 보정·원칙 G). >= 0(0 = 스윙 저 정확히).
+    runner_structure_trail_enabled: bool = True
+    runner_structure_buffer_atr_mult: float = 0.3
     # M-9 부분 손절(리스크 축소) — flow/13 S0D §4 M-9 · research/03 E4 §1 표 "부분 손절 (리스크 축소)".
     # 근거: "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의 보유 중 버전 — 손절선 도달 前 선제 리스크 축소.
     # 미실현 손실 상태(price < entry)에서 가격이 entry→stop 거리의 risk_cut_trigger_frac 이상 침투(진입가에서
@@ -262,6 +276,12 @@ class ManageParams:
                 "ManageParams.pyramid_conviction_add_thr must be finite, got "
                 f"{self.pyramid_conviction_add_thr!r}"
             )
+        # A2 catalyst opt-out: bool(env fail-loud 동형·bool footgun 배제).
+        if type(self.catalyst_conviction_enabled) is not bool:
+            raise ValueError(
+                "ManageParams.catalyst_conviction_enabled must be a bool, got "
+                f"{self.catalyst_conviction_enabled!r}"
+            )
         # M-9 부분 손절: enabled 는 bool, trigger_frac·frac 은 (0, 1) 개구간(경계 무의미 — 위 주석 참조).
         # fail-loud(P3-1 env fail-loud 동형). risk_cut_enabled=False(기본)여도 값은 검증(오설정 조기 표면화).
         if type(self.risk_cut_enabled) is not bool:
@@ -275,6 +295,19 @@ class ManageParams:
         if not (math.isfinite(self.risk_cut_frac) and 0.0 < self.risk_cut_frac < 1.0):
             raise ValueError(
                 f"ManageParams.risk_cut_frac must be in (0, 1), got {self.risk_cut_frac!r}"
+            )
+        # M-L3 RUNNER 구조 트레일 buffer: finite >= 0(0 = 스윙 저 정확히·음수 = 스윙 저 위로 버퍼 = 무의미).
+        # enabled=True(기본)여도 값 검증(오설정 조기 표면화). fail-loud(P3-1 env fail-loud 동형).
+        if type(self.runner_structure_trail_enabled) is not bool:
+            raise ValueError(
+                "ManageParams.runner_structure_trail_enabled must be a bool, got "
+                f"{self.runner_structure_trail_enabled!r}"
+            )
+        if not (math.isfinite(self.runner_structure_buffer_atr_mult)
+                and self.runner_structure_buffer_atr_mult >= 0):
+            raise ValueError(
+                "ManageParams.runner_structure_buffer_atr_mult must be a finite number >= 0, got "
+                f"{self.runner_structure_buffer_atr_mult!r}"
             )
         # T-2 tp1_anchor: 허용값 {"r_multiple","structure_target"} 만(P3-1 env fail-loud 동형). 오타 env 를
         # 조용히 기본으로 흡수하면 owner 의도(구조-앵커 켜기)가 무음 무효화되므로 fail-closed.
@@ -487,6 +520,12 @@ class ManageContext:
     orb_high: float | None = None
     # 분봉 완료 스윙 저(compute_intraday_swing_low). None=미배선(추가 fetch 없이 day/vwap/ORB 만).
     live_swing_low: float | None = None
+    # A2(2026-07-17): DART 호재 공시 severity(assessment.best_positive.severity∈[0,+30]·자사주+30/
+    # 공급계약+20/무상증자+10). exit_forecast 가 catalyst_bias(≥0 only·ADD 쪽으로만)로 소비 —
+    # thesis_invalidation(≤0)의 양성 거울. **decider fetch 0**: caller(shadow/order/observe 관리 패스)가
+    # 이미 폴링한 NewsDisclosureMonitor.check() 결과를 넘긴다(추가 콜 0). None=미배선/호재 없음 → 무기여
+    # (byte-identical). 음성 공시(worst)는 별경로 news_invalidation 이 소비 — 여긴 호재만.
+    positive_catalyst_severity: float | None = None
 
 
 @dataclass(frozen=True)

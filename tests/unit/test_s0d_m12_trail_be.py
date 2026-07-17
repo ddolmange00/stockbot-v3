@@ -243,3 +243,144 @@ def test_atr_finite_positive_only_semantics():
     assert math.isfinite(2.0) and 2.0 > 0
     for bad in (0.0, -0.001, float("nan"), float("inf")):
         assert not (math.isfinite(bad) and bad > 0)
+
+
+# ================================================================== M-L3 RUNNER 구조 트레일
+# 확정 higher-low(분봉 완료 스윙 저 = ManageContext.live_swing_low)를 fixed-R·chandelier 와 max-결합.
+# 불변식: max-결합 + raise_only → 절대 완화 불가(더 낮은 스윙 저는 후보<current → 폐기 = higher-low 강제).
+
+def test_structure_trail_tighter_applied():
+    """structure 후보(swing_lo - buffer*atr)가 fixed-R 보다 타이트하면 채택된다."""
+    # fixed-R = 130 - 10 = 120. structure = 126 - 0.3*2 = 125.4 (더 타이트/높음) → 125.4.
+    got = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
+                     structure_lo=126.0, structure_buffer_atr_mult=0.3)
+    assert got == 125.4
+
+
+def test_structure_trail_looser_never_loosens():
+    """structure 후보가 fixed-R 보다 느슨하면(더 낮으면) fixed-R 이 이긴다 — 완화 절대 불가."""
+    # fixed-R = 120. structure = 118 - 0.6 = 117.4 (더 낮음) → max = 120.
+    got = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
+                     structure_lo=118.0, structure_buffer_atr_mult=0.3)
+    assert got == 120.0
+
+
+def test_structure_trail_none_is_pure_fixed_r():
+    """structure_lo None → structure 항 미평가 = fixed-R 트레일 byte-identical."""
+    base = trail_stop(90.0, 130.0, 10.0, 1.0)
+    assert trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
+                      structure_lo=None, structure_buffer_atr_mult=0.3) == base
+
+
+def test_structure_trail_atr_none_not_evaluated():
+    """atr_entry None → ATR-스케일 버퍼 미정의 → structure 항 미평가(byte-identical)."""
+    base = trail_stop(90.0, 130.0, 10.0, 1.0)
+    assert trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=None,
+                      structure_lo=126.0, structure_buffer_atr_mult=0.3) == base
+
+
+def test_structure_trail_zero_buffer_is_exact_swing_low():
+    """buffer_mult 0 → structure 후보 = swing_lo 정확히(버퍼 없음)."""
+    got = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
+                     structure_lo=125.0, structure_buffer_atr_mult=0.0)
+    assert got == 125.0
+
+
+@pytest.mark.parametrize("bad_slo", [0.0, -1.0, float("nan"), float("inf")])
+def test_structure_trail_bad_slo_fail_open(bad_slo):
+    """비유한/<=0 structure_lo = 미평가(fail-open) — 러너 트레일이 bad 값으로 죽지 않는다."""
+    base = trail_stop(90.0, 130.0, 10.0, 1.0)
+    assert trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
+                      structure_lo=bad_slo, structure_buffer_atr_mult=0.3) == base
+
+
+def test_structure_trail_raise_only_clamp_lower_swing_low_discarded():
+    """★higher-low 강제: 더 낮은 스윙 저(눌림)는 후보<current_stop → 폐기(스탑 유지·완화 불가)."""
+    # current_stop 125.4(직전 higher-low), 새 swing_lo 122 → 후보 121.4 < 125.4 → 유지.
+    assert trail_stop(125.4, 130.0, 10.0, 1.0, atr_entry=2.0,
+                      structure_lo=122.0, structure_buffer_atr_mult=0.3) == 125.4
+
+
+@pytest.mark.parametrize("atr_entry", [2.0, 3.5, 8.0])
+@pytest.mark.parametrize("mult", [0.0, 0.3, 1.0])
+def test_structure_trail_never_below_fixed_r(atr_entry, mult):
+    """전 (atr, buffer_mult) 그리드: structure-결합 stop >= 순수 fixed-R (raise-only 방향 보장)."""
+    fixed = trail_stop(90.0, 130.0, 10.0, 1.0)
+    combined = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=atr_entry,
+                          structure_lo=127.0, structure_buffer_atr_mult=mult)
+    assert combined >= fixed
+
+
+def test_structure_and_chandelier_max_combined():
+    """3항 max-결합: fixed-R·chandelier·structure 중 가장 타이트(높은) 값 채택."""
+    # fixed-R 120 · chandelier 130-3*2=124 · structure 128-0.6=127.4 → 127.4.
+    got = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0,
+                     structure_lo=128.0, structure_buffer_atr_mult=0.3)
+    assert got == 127.4
+
+
+# ------------------------------------------------------------------ manage() RUNNER 구조 배선
+
+def _runner_params(**over):
+    base = {
+        "chandelier_mult": None, "winner_conviction_modulated": False,
+        "trail_defer_enabled": False, "pyramid_max_adds": 0, "rescenario_enabled": False,
+    }
+    base.update(over)
+    return ManageParams(**base)
+
+
+def test_runner_trail_uses_structure_when_swing_low_present():
+    """RUNNER 틱: live_swing_low 존재·구조 후보가 fixed-R 보다 타이트하면 그 stop 으로 TRAIL."""
+    pos = _pos(state=PositionState.RUNNER, current_stop=118.0,
+               high_water_price=130.0, atr_at_entry=2.0)
+    r = PositionManager(_runner_params()).manage(
+        pos, ManageContext(last_price=130.0, live_swing_low=126.0)
+    )
+    assert r.action is PositionAction.TRAIL
+    assert r.new_stop_loss == 125.4  # 126 - 0.3*2, fixed-R(120) 보다 타이트
+
+
+def test_runner_trail_byte_identical_when_swing_low_none():
+    """live_swing_low None → 구조 항 미평가 → 순수 fixed-R 트레일(기존 거동 불변)."""
+    pos = _pos(state=PositionState.RUNNER, current_stop=118.0,
+               high_water_price=130.0, atr_at_entry=2.0)
+    r = PositionManager(_runner_params()).manage(
+        pos, ManageContext(last_price=130.0, live_swing_low=None)
+    )
+    assert r.action is PositionAction.TRAIL
+    assert r.new_stop_loss == 120.0  # 130 - 1R, 구조 미개입
+
+
+def test_runner_trail_byte_identical_when_structure_trail_disabled():
+    """runner_structure_trail_enabled=False → live_swing_low 있어도 구조 항 미배선(fixed-R)."""
+    pos = _pos(state=PositionState.RUNNER, current_stop=118.0,
+               high_water_price=130.0, atr_at_entry=2.0)
+    r = PositionManager(_runner_params(runner_structure_trail_enabled=False)).manage(
+        pos, ManageContext(last_price=130.0, live_swing_low=126.0)
+    )
+    assert r.action is PositionAction.TRAIL
+    assert r.new_stop_loss == 120.0
+
+
+# ------------------------------------------------------------------ ManageParams M-L3 계약
+
+def test_manage_params_structure_trail_defaults():
+    mp = ManageParams()
+    assert mp.runner_structure_trail_enabled is True
+    assert mp.runner_structure_buffer_atr_mult == 0.3
+
+
+def test_manage_params_structure_buffer_zero_ok():
+    assert ManageParams(runner_structure_buffer_atr_mult=0.0).runner_structure_buffer_atr_mult == 0.0
+
+
+@pytest.mark.parametrize("bad", [-0.1, float("nan"), float("inf")])
+def test_manage_params_structure_buffer_invalid_fails_loud(bad):
+    with pytest.raises(ValueError):
+        ManageParams(runner_structure_buffer_atr_mult=bad)
+
+
+def test_manage_params_structure_trail_enabled_non_bool_fails_loud():
+    with pytest.raises(ValueError):
+        ManageParams(runner_structure_trail_enabled=1)
