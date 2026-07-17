@@ -80,6 +80,40 @@
     .badge.st-term { color:var(--red); border-color:rgba(248,81,73,.40); background:rgba(248,81,73,.06); }
     /* W6-S3: ApproachFacts 접근 성격 raw fact(관측 사실·판정 아님) */
     .approach { font-size:10.5px; color:var(--muted); white-space:nowrap; }
+    /* W0 오늘의 판 — 목업(brief_redesign) 이식 */
+    .ts-badge { font-size:10px; padding:2px 7px; border-radius:9px; border:1px solid var(--line);
+                color:var(--muted); white-space:nowrap; text-transform:none; letter-spacing:0;
+                font-weight:400; font-family:ui-monospace,Menlo,monospace; }
+    .verdict { padding:12px 14px; border-radius:0 8px 8px 0; background:var(--panel2);
+               border:1px solid var(--line); border-left:3px solid var(--amber); }
+    .verdict .vline { font-size:14.5px; line-height:1.6; font-weight:600; }
+    .verdict .vwhy { margin-top:6px; font-size:11.5px; color:var(--muted); line-height:1.65; }
+    .boards { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+    @media(max-width:760px){ .boards { grid-template-columns:1fr; } }
+    .bcard { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+    .bcard .bh { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-bottom:8px; }
+    .bcard .bn { font-size:13px; font-weight:600; }
+    .regime { font-size:11px; padding:3px 9px; border-radius:10px; font-weight:600; letter-spacing:.3px; }
+    .regime.warn { color:#0b0f14; background:var(--amber); }
+    .regime.bad { color:#0b0f14; background:var(--red); }
+    .regime.ok { color:#0b0f14; background:var(--green); }
+    .regime.neu { color:var(--txt); background:var(--panel); border:1px solid var(--line); }
+    .mrow { display:flex; align-items:center; gap:8px; padding:3.5px 0; font-size:11.5px;
+            border-top:1px solid rgba(42,52,65,.55); }
+    .mrow:first-of-type { border-top:0; }
+    .mrow .mk { width:48px; color:var(--muted); flex:none; }
+    .mrow .mv { font-weight:600; width:74px; flex:none; }
+    .mrow .md { color:var(--muted); font-size:10.5px; min-width:0;
+                font-family:ui-monospace,Menlo,monospace; }
+    .flowline { display:flex; gap:12px; flex-wrap:wrap; margin-top:11px; padding-top:10px;
+                border-top:1px solid var(--line); font-size:11.5px; }
+    .flowline .fk { color:var(--muted); font-size:10px; display:block; }
+    .flowline .fv { font-size:14px; font-weight:600; font-family:ui-monospace,Menlo,monospace; }
+    /* 섹터 압축 2열 */
+    .secgrid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+    @media(max-width:900px){ .secgrid { grid-template-columns:1fr; } }
+    .seclbl { font-size:10px; text-transform:uppercase; letter-spacing:.7px; color:var(--muted);
+              margin-bottom:6px; }
     .approach b { color:var(--txt); font-weight:600; }
     section h2 { font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted);
                  margin:0; padding:10px 14px; border-bottom:1px solid var(--line);
@@ -236,6 +270,14 @@
     <!-- ============== 시장 브리핑 ============== -->
     <div id="brief" class="tab active">
       <section>
+        <h2>🧭 오늘의 판 <span class="hint muted" id="mcMeta">스캔 시점 산출(market_context) · 레짐은 전일 완료세션 기준</span></h2>
+        <div class="body">
+          <div id="mcVerdict"></div>
+          <div id="mcBoards" class="boards"></div>
+          <div id="mcFlow" class="flowline"></div>
+        </div>
+      </section>
+      <section>
         <h2>🗞 오늘 장중 참고 데이터 <span class="hint muted">surface 스냅샷에 있는 것만 · 헤드라인 뉴스 본문은 export 없으면 정직 공란</span></h2>
         <div class="body">
           <div id="briefSys" class="kpis"></div>
@@ -247,7 +289,10 @@
         <h2>🧭 섹터 우세 <span class="hint muted" id="scSectorMeta">전일 완료세션 일봉 RS(장중 실시간 아님) · 스캔 시 영속</span></h2>
         <div class="body">
           <div id="scSectorAlign" style="margin-bottom:10px"></div>
-          <div id="scSectorRs"></div>
+          <div id="scSectorTop" class="secgrid"></div>
+          <div id="scSectorNote" class="muted" style="margin-top:9px;font-size:10.5px;line-height:1.6"></div>
+          <div style="margin-top:8px"><button id="scSectorToggle" style="background:none;border:1px solid var(--line);color:var(--muted);border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">28개 전체 보기</button></div>
+          <div id="scSectorRs" style="display:none;margin-top:10px"></div>
         </div>
       </section>
       <section>
@@ -438,10 +483,6 @@
         <h2>💵 비용모델 — net-of-cost 정직성</h2>
         <div class="body"><div id="spCostModel"></div></div>
       </section>
-      <section>
-        <h2>🧬 시그널 인벤토리 — 측정 후 가중 상태 <span class="hint muted">family score=0인 이유: 발화는 하되 forward 측정 전까지 미가중</span></h2>
-        <div class="body"><div id="spSignalInv"></div></div>
-      </section>
       <!-- STOCK · 측정 (시기상조 forward 측정 — 데이터 수주 후 의미).
            반드시 #diag .tab 안에 둔다. 탭 밖 section은 CSS .tab{display:none} 대상이 아니라
            시장 브리핑 등 모든 탭에 항상 노출된다(2026-07-15 구조 누수 수정). -->
@@ -461,10 +502,6 @@
       <section>
         <h2>🎯 시그널 forward 성과 (lift) <span class="hint muted" id="shTagMeta"></span></h2>
         <div class="body"><div class="chart-wrap" style="height:300px"><canvas id="shTagChart"></canvas></div><div id="shTags" style="margin-top:12px"></div></div>
-      </section>
-      <section>
-        <h2>🔭 활성화 게이트 빈도 <span class="hint muted">candidate ≠ 매수신호 — 이 게이트들이 확인돼야 감시·진입</span></h2>
-        <div class="body"><div id="scActivation"></div></div>
       </section>
       <!-- W6-S5: EOD cohort 리더 — 축별(setup·grade·situation·regime×side) net-R 표(run_eod_cohort 최신) -->
       <section>
@@ -1213,10 +1250,6 @@
     // ⑤b 시그널 인벤토리 — engine_votes 3버킷. family score=0인 이유를 운영자에게 설명.
     // 시그널 인벤토리(engine_votes 3버킷)는 구 candidate-glob 리더에서 왔으나 운영표면 재소싱(S6-B1)으로
     // 은퇴 — surface 스냅샷 candidates 섹션은 상위 후보 요약만 싣는다. 재배선 전까지 honest note.
-    function paintSignalInventory() {
-      $("spSignalInv").innerHTML =
-        '<div class="empty">시그널 인벤토리 재소싱 대기 — 운영표면 스냅샷 후보 섹션은 상위 요약만 노출(engine_votes 3버킷은 추후 생산자 측 재배선).</div>';
-    }
 
     // 빈 섹션 사유 렌더 — honest-blank(정상 대기·사유 문구) vs broken-blank(소스 손상·error). 통점 e 구분.
     function sectionBlank(sec) {
@@ -1500,8 +1533,6 @@
                           "watchlist", watchCols, laneBlank.watchlist, enrichWatch);
       }
       $("scScenarios").innerHTML = html;
-      // 활성화 게이트 빈도는 구 candidate-glob 집계였음 — 재소싱 후 은퇴(measurement 탭 컨테이너 honest note).
-      $("scActivation").innerHTML = '<div class="empty">활성화 게이트 빈도 재소싱 대기 — 운영표면 스냅샷은 상위 후보 요약만 노출.</div>';
     }
 
     // 🗂️ 전략별 후보 카드 — 검색식(SCREENER_*)별 박스. primary(scan_strategy) 기준 1곳 배치·
@@ -1566,8 +1597,10 @@
       }
       const sectors = sec.sectors || [];
       if (sec.error || !sectors.length) {
-        $("scSectorRs").innerHTML = sectionBlank(sec)
+        if ($("scSectorTop")) $("scSectorTop").innerHTML = sectionBlank(sec)
           || '<div class="empty">섹터 RS 스냅샷 없음 — 스캔 1회 후 생성(sector_rs_snapshot.json).</div>';
+        if ($("scSectorNote")) $("scSectorNote").innerHTML = "";
+        $("scSectorRs").innerHTML = "";
         return;
       }
       // ref_date(YYYYMMDD) vs 후보 trading_date(YYYY-MM-DD) — 다르면 전일 완료세션 명시
@@ -1581,15 +1614,55 @@
         `일봉 완료세션 ${refLabel}` + (notToday ? " (오늘 장중 실시간 아님·전일 종가 RS)" : "") + agePart
         + " · 스캔 시 1회 영속(대시보드 재계산 0)";
       const maxAbs = Math.max(0.01, ...sectors.map(s => Math.abs(s.rs_pct || 0)));
-      $("scSectorRs").innerHTML = sectors.map(s => {
-        const rs = s.rs_pct || 0, pos = rs >= 0, w = Math.abs(rs) / maxAbs * 50;
-        const flag = s.is_leading ? '<span class="secflag lead">LEAD</span>'
-                   : s.is_lagging ? '<span class="secflag lag">LAG</span>' : '';
-        return `<div class="secrow"><span class="nm" title="${esc(s.sector)}">${s.rank!=null?esc(String(s.rank))+". ":""}${esc(s.sector)}${flag}</span>`
+      // W0 압축: 랜딩 기본 = 상위 5 / 하위 5 (절대 수익 병기 — RS 만 보면 시장 급락일에 28개 중
+      // 27개가 "플러스"로 읽히는 오독[감사 실측]). 전체 28행은 토글.
+      const byRank = sectors.slice().sort((a, b) => (a.rank || 999) - (b.rank || 999));
+      const mkRow = (sq) => {
+        const rs = sq.rs_pct || 0, abs = sq.cap_weighted_return_pct;
+        const pos = rs >= 0, w = Math.abs(rs) / maxAbs * 100;
+        return `<div class="secrow"><span class="nm" title="${esc(sq.sector)}">${sq.rank!=null?esc(String(sq.rank))+". ":""}${esc(sq.sector)}</span>`
+          + `<span class="rsbar"><i style="left:0;width:${num(w,1)}%;background:var(--${pos?"green":"red"})"></i></span>`
+          + `<span class="rsval ${abs!=null&&abs>=0?"up":"down"}" style="flex:0 0 56px">${abs==null?"—":(abs>=0?"+":"")+num(abs,2)}%</span>`
+          + `<span class="rsval ${pos?"up":"down"}">${pos?"+":""}${num(rs,2)}%</span>`
+          + `<span class="muted" style="font-size:10px;flex:0 0 44px;text-align:right">${sq.member_count==null?"—":num(sq.member_count,0)}</span></div>`;
+      };
+      const header = `<div class="secrow muted" style="font-size:10px"><span class="nm"></span><span class="rsbar" style="background:none;border:none"></span><span style="flex:0 0 56px;text-align:right">절대</span><span style="flex:0 0 56px;text-align:right">RS</span><span style="flex:0 0 44px;text-align:right">종목</span></div>`;
+      if ($("scSectorTop")) {
+        // 10개 미만이면 top5/bottom5 가 겹치므로 하위는 상위와 배타인 나머지만(중복 표시 방지).
+        const topN = byRank.slice(0, 5);
+        const botN = byRank.length > 10 ? byRank.slice(-5) : byRank.slice(5);
+        $("scSectorTop").innerHTML =
+          `<div><div class="seclbl">주도 ${topN.length}</div>${header}${topN.map(mkRow).join("")}</div>`
+          + `<div><div class="seclbl">소외 ${botN.length}</div>${header}${botN.map(mkRow).join("")}</div>`;
+      }
+      if ($("scSectorNote")) {
+        const upCnt = sectors.filter(sq => (sq.cap_weighted_return_pct || 0) > 0).length;
+        const rsPos = sectors.filter(sq => (sq.rs_pct || 0) > 0).length;
+        const mkt = sectors.length && sectors[0].market_return_pct != null ? sectors[0].market_return_pct : null;
+        $("scSectorNote").innerHTML =
+          `절대 = 섹터 시총가중 수익 · RS = 절대 − 시장(${mkt==null?"—":(mkt>=0?"+":"")+num(mkt,2)+"%"})`
+          + ((mkt != null && mkt < -1 && rsPos > sectors.length * 0.7)
+             ? ` · <span class="warn">주의: 시장 급락일이라 RS 플러스 ${rsPos}/${sectors.length} — 실제 상승 섹터는 ${upCnt}개뿐(절대 열 확인)</span>` : "");
+      }
+      const tg = $("scSectorToggle"), full = $("scSectorRs");
+      if (tg && full && !tg.dataset.wired) {
+        tg.dataset.wired = "1";
+        tg.onclick = () => {
+          const open = full.style.display !== "none";
+          full.style.display = open ? "none" : "block";
+          tg.textContent = open ? `${sectors.length}개 전체 보기` : "접기";
+        };
+      }
+      if (tg) tg.textContent = full && full.style.display !== "none" ? "접기" : `${sectors.length}개 전체 보기`;
+      $("scSectorRs").innerHTML = byRank.map(sq => {
+        const rs = sq.rs_pct || 0, pos = rs >= 0, w = Math.abs(rs) / maxAbs * 50;
+        const flag = sq.is_leading ? '<span class="secflag lead">LEAD</span>'
+                   : sq.is_lagging ? '<span class="secflag lag">LAG</span>' : '';
+        return `<div class="secrow"><span class="nm" title="${esc(sq.sector)}">${sq.rank!=null?esc(String(sq.rank))+". ":""}${esc(sq.sector)}${flag}</span>`
           + `<span class="rsbar"><i style="left:50%;width:1px;background:var(--line)"></i>`
           + `<i style="${pos?"left:50%":"right:50%"};width:${num(w,2)}%;background:var(--${pos?"green":"red"})"></i></span>`
           + `<span class="rsval ${pos?"up":"down"}">${pos?"+":""}${num(rs,2)}%</span>`
-          + `<span class="muted" style="font-size:10px;flex:0 0 52px;text-align:right">${s.member_count==null?"—":num(s.member_count,0)}종목</span></div>`;
+          + `<span class="muted" style="font-size:10px;flex:0 0 52px;text-align:right">${sq.member_count==null?"—":num(sq.member_count,0)}종목</span></div>`;
       }).join("");
     }
 
@@ -1792,8 +1865,70 @@
       ], false);
     }
     // ── 시장 브리핑: surface에 실재하는 장중 참고 데이터만 (뉴스 본문 없으면 정직 공란) ──
+    // W0 오늘의 판 — surface.candidates.market_context(스캔 시점 산출·구 화이트리스트가 드롭하던 것) 소비.
+    // 서사 조립은 결정적 규칙(수치 나열이 아니라 "그래서 뭘 하나"에 답) — LLM 서사는 후속(Ollama Advisor).
+    function paintMarketVerdict(surface) {
+      const cand = (surface || {}).candidates || {};
+      const mc = cand.market_context || {};
+      const kospi = mc.kospi, kosdaq = mc.kosdaq;
+      const el = $("mcVerdict"), bx = $("mcBoards"), fl = $("mcFlow");
+      if (!el) return;
+      if (!kospi && !kosdaq) {
+        el.innerHTML = `<div class="empty">${esc(mc.blank_reason || "market_context 없음 — 다음 스캔 후 표시.")}</div>`;
+        if (bx) bx.innerHTML = ""; if (fl) fl.innerHTML = "";
+        return;
+      }
+      if ($("mcMeta")) {
+        const at = cand.created_at_utc ? `스캔 ${relAge(cand.age_minutes)} 전 산출` : "";
+        $("mcMeta").textContent = `${at} · 레짐 축 = 전일 완료세션(look-ahead 차단) · asof ${mc.asof_session || "—"}`;
+      }
+      const trendKo = t => t === "bull" ? '<span class="ok">강세</span>' : t === "bear" ? '<span class="bad">약세</span>' : `<span class="muted">${esc(t || "—")}</span>`;
+      const volKo = v => v === "panic" ? '<span class="warn">패닉</span>' : v === "elevated" ? '<span class="warn">높음</span>' : `<span class="muted">${esc(v || "—")}</span>`;
+      const flowKo = f => f === "foreign_accum" ? '<span class="ok">외국인 매집</span>' : f === "foreign_distrib" ? '<span class="bad">외국인 분산</span>' : `<span class="muted">${esc(f || "중립")}</span>`;
+      const regimeCls = r => !r ? "neu" : /panic|elevated/.test(r) && /bull/.test(r) ? "warn" : /bear/.test(r) ? "bad" : /bull/.test(r) ? "ok" : "neu";
+      const trillion = v => v == null ? "—" : (v / 1e12).toFixed(1) + "조";
+      const bcard = (name, b) => {
+        if (!b) return `<div class="bcard"><div class="bh"><span class="bn">${name}</span><span class="regime neu">미산출</span></div></div>`;
+        const t = b.trend || {}, v = b.vol || {}, f = b.flow || {};
+        return `<div class="bcard">
+          <div class="bh"><span class="bn">${name}</span><span class="regime ${regimeCls(b.composite_regime)}">${esc(b.composite_regime || "—")}</span></div>
+          <div class="mrow"><span class="mk">추세</span><span class="mv">${trendKo(b.trend_state)}</span>
+            <span class="md">MA200 ${t.ma200_dist_pct==null?"—":num(t.ma200_dist_pct,1)+"%"} · 63일 ${t.ret_63d_pct==null?"—":num(t.ret_63d_pct,1)+"%"} · ADX ${t.adx_14==null?"—":num(t.adx_14,1)}</span></div>
+          <div class="mrow"><span class="mk">변동성</span><span class="mv">${volKo(b.volatility_state)}</span>
+            <span class="md">RV20 ${v.rv20_annual_pct==null?"—":num(v.rv20_annual_pct,1)+"%"} (${v.rv20_percentile==null?"—":num(v.rv20_percentile,1)}분위) · ATR ${v.atr_pct==null?"—":num(v.atr_pct,2)+"%"}</span></div>
+          <div class="mrow"><span class="mk">수급</span><span class="mv">${flowKo(b.kr_flow_state)}</span>
+            <span class="md">외인 z ${f.foreign_net_z20==null?"—":num(f.foreign_net_z20,2)} · 5일 ${trillion(f.foreign_cum5_krw)} · 20일 ${trillion(f.foreign_cum20_krw)}</span></div>
+        </div>`;
+      };
+      if (bx) bx.innerHTML = bcard("코스피", kospi) + bcard("코스닥", kosdaq);
+      // 결정적 한 줄 서사 — "그래서 오늘 뭘 하나"
+      const lines = [];
+      if (kospi && kosdaq) {
+        const kv = (kospi.volatility_state === "panic" || kospi.volatility_state === "elevated");
+        const kdBear = kosdaq.trend_state === "bear";
+        const kBull = kospi.trend_state === "bull";
+        if (kBull && kv && kdBear) {
+          lines.push(`코스피 <b class="ok">추세 생존</b> × <b class="warn">변동성 극단</b> · 코스닥 <b class="bad">약세${kosdaq.kr_flow_state==="foreign_distrib"?"+외국인 이탈":""}</b> → 코스피 주도 섹터 위주, 코스닥 신규는 보수적으로. 스탑은 평소 폭을 못 버티는 국면.`);
+        } else if (kBull && !kv) {
+          lines.push(`양호한 추세 국면 — 계획대로 진행.`);
+        } else if (kospi.trend_state === "bear" && kdBear) {
+          lines.push(`양 시장 <b class="bad">약세</b> — 신규 진입 보수·현금 우위 국면.`);
+        } else {
+          lines.push(`혼조 — 보드별 카드로 판단(코스피 ${esc(kospi.composite_regime||"—")} · 코스닥 ${esc(kosdaq.composite_regime||"—")}).`);
+        }
+      }
+      const regime = mc.market_regime;
+      el.innerHTML = `<div class="verdict"><div class="vline">${lines.join(" ") || "—"}</div>
+        <div class="vwhy">종합 레짐 <b class="${regime==="DETERIORATING"?"bad":regime==="IMPROVING"?"ok":"muted"}">${esc(regime || "—")}</b>
+        · 등락비율 ${kospi && kospi.advance_decline_ratio != null ? num(kospi.advance_decline_ratio,3) : "—"}
+        · breadth ${esc((kospi||{}).breadth_state || "—")}
+        · 서사 = 규칙 기반(수치는 카드) — 뉴스·헤드라인은 미배선(W2).</div></div>`;
+      if (fl) fl.innerHTML = "";
+    }
+
     function paintBriefing(surface) {
       surface = surface || {};
+      paintMarketVerdict(surface);
       const sys = surface.system || {}, cand = surface.candidates || {};
       const perf = surface.performance || {};
       const sc = surface.scenarios || {};
@@ -2037,7 +2172,6 @@
         if (latestShadow !== null) paintShadow(latestShadow);
         renderImprovement(latestImprovement);
         renderCohort(latestCohort);
-        paintSignalInventory();
       }
       if (tab === "usStock") {
         paintUsScan(latestUsScan);

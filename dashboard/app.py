@@ -139,42 +139,13 @@ def create_app(
         """운영표면 단일 스냅샷 전체(시스템/성과/포지션/시나리오/워치리스트/후보). 봇 off=마지막 스냅샷."""
         return JSONResponse(surface.state())
 
-    @app.get("/api/status")
-    def status() -> JSONResponse:
-        """시스템 패널 — surface 스냅샷 system 섹션(heartbeat·kill·mode). data_status 로 offline/broken 구분."""
-        snap = surface.state()
-        out = dict(snap.get("system", {}))
-        out["data_status"] = snap.get("data_status")
-        return JSONResponse(out)
-
-    @app.get("/api/watchlist")
-    def watchlist() -> JSONResponse:
-        """워치리스트 패널 — surface 스냅샷 watchlist 섹션(등록 큐레이션 SSOT)."""
-        return JSONResponse(surface.section("watchlist"))
-
-    @app.get("/api/positions")
-    def positions() -> JSONResponse:
-        """관리 중 포지션 패널 — surface 스냅샷 positions 섹션(shadow=shadow_book·live=runtime_state)."""
-        return JSONResponse(surface.section("positions"))
-
-    @app.get("/api/scenarios")
-    def scenarios() -> JSONResponse:
-        """진입 前/後 시나리오 패널 — 2단 라벨(scan_strategy·entry_strategy)·좌표·gap_reason(owner 표시 계약)."""
-        return JSONResponse(surface.section("scenarios"))
+    # W0(2026-07-18): 구 섹션별 라우트 6종(/api/status·watchlist·positions·scenarios·scan·sector_rs)
+    # 제거 — 프론트 호출 전무(감사 실측: index.html API 맵에 부재·grep 0건)였고, 전부 /api/surface
+    # 한 방의 부분집합이라 죽은 표면이었다(원칙 D dead 금지·표면적 축소).
 
     @app.get("/api/alerts")
     def alerts() -> JSONResponse:
         return JSONResponse(derive_alerts(surface.state().get("system", {})))
-
-    @app.get("/api/scan")
-    def scan_state() -> JSONResponse:
-        """후보 패널 — surface 스냅샷 candidates 섹션(status/provenance + top 요약 + 전략 카드용 items)."""
-        return JSONResponse(surface.section("candidates"))
-
-    @app.get("/api/sector_rs")
-    def sector_rs_state() -> JSONResponse:
-        """섹터 우세 보드 — 스캐너가 영속한 sector_rs.v1 스냅샷의 표면 투영(재계산 0)."""
-        return JSONResponse(surface.section("sector_rs"))
 
     @app.get("/api/us/scan")
     def us_scan_state() -> JSONResponse:

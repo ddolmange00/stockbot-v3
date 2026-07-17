@@ -104,18 +104,20 @@ def _surface_doc(**over: Any) -> dict[str, Any]:
 # --- offline fallback: no producer has exported the snapshot ------------------
 class TestOffline:
     def test_status_offline_when_no_snapshot(self, client):
-        body = client.get("/api/status").json()
-        assert body["loop_running"] is False
-        assert body["data_status"] == "offline"
+        # W0: 구 섹션별 라우트 6종 제거(프론트 호출 0) — 검증은 /api/surface 경유로 동일 유지.
+        snap = client.get("/api/surface").json()
+        assert snap["system"]["loop_running"] is False
+        assert snap["data_status"] == "offline"
 
     def test_sections_honest_blank_when_offline(self, client):
-        pos = client.get("/api/positions").json()
+        snap = client.get("/api/surface").json()
+        pos = snap["positions"]
         assert pos["rows"] == [] and pos["error"] is None and pos["blank_reason"]
-        wl = client.get("/api/watchlist").json()
+        wl = snap["watchlist"]
         assert wl["rows"] == [] and wl["error"] is None and wl["blank_reason"]
-        scen = client.get("/api/scenarios").json()
+        scen = snap["scenarios"]
         assert scen["watching"] == [] and scen["error"] is None
-        cand = client.get("/api/scan").json()
+        cand = snap["candidates"]
         assert cand["count"] == 0 and cand["error"] is None and cand["blank_reason"]
 
     def test_index_renders_offline(self, client):
@@ -134,25 +136,26 @@ class TestOffline:
 class TestPopulated:
     def test_status_reflects_snapshot(self, client, snapshot_path):
         write_json(snapshot_path, _surface_doc())
-        body = client.get("/api/status").json()
-        assert body["data_status"] == "live"
-        assert body["mode"] == "shadow"
-        assert body["kill_switch_active"] is False
+        snap = client.get("/api/surface").json()
+        assert snap["data_status"] == "live"
+        assert snap["system"]["mode"] == "shadow"
+        assert snap["system"]["kill_switch_active"] is False
 
     def test_positions_render_bot_off(self, client, snapshot_path):
         # loop_running=False (봇 off) 여도 마지막 스냅샷 포지션이 렌더된다.
         write_json(snapshot_path, _surface_doc())
-        pos = client.get("/api/positions").json()
+        pos = client.get("/api/surface").json()["positions"]
         assert pos["book_source"] == "shadow_book"
         assert len(pos["rows"]) == 1 and pos["rows"][0]["symbol"] == "005930"
         assert pos["rows"][0]["current_price"] == 71000.0  # shadow last_seen surfaced
 
     def test_watchlist_and_scenarios_render(self, client, snapshot_path):
         write_json(snapshot_path, _surface_doc())
-        wl = client.get("/api/watchlist").json()
+        snap = client.get("/api/surface").json()
+        wl = snap["watchlist"]
         assert wl["rows"][0]["symbol"] == "005930"
         assert wl["rows"][0]["registration_source"] == "manual"
-        scen = client.get("/api/scenarios").json()
+        scen = snap["scenarios"]
         w = scen["watching"][0]
         assert w["scan_strategy"] == "SCREENER_SWING_QUALITY"   # 2단 라벨 1차
         assert w["entry_strategy"] == "SUPPORT_WAIT"            # 2단 라벨 2차
@@ -161,7 +164,7 @@ class TestPopulated:
 
     def test_candidates_carry_scanner_status(self, client, snapshot_path):
         write_json(snapshot_path, _surface_doc())
-        cand = client.get("/api/scan").json()
+        cand = client.get("/api/surface").json()["candidates"]
         assert cand["count"] == 1 and cand["top"][0]["symbol"] == "005930"
         assert cand["freshness"] == "fresh"
         assert cand["provenance"]["git_sha"] == "abc123"
@@ -179,14 +182,14 @@ class TestBlankDistinction:
     def test_honest_blank_section_has_reason_not_error(self, client, snapshot_path):
         doc = _surface_doc(watchlist={"rows": [], "blank_reason": "등록 0건(정상).", "error": None})
         write_json(snapshot_path, doc)
-        wl = client.get("/api/watchlist").json()
+        wl = client.get("/api/surface").json()["watchlist"]
         assert wl["rows"] == [] and wl["error"] is None and wl["blank_reason"] == "등록 0건(정상)."
 
     def test_broken_blank_section_has_error(self, client, snapshot_path):
         doc = _surface_doc(positions={"rows": [], "book_source": "shadow_book",
                                       "blank_reason": None, "error": "shadow_book 손상: boom"})
         write_json(snapshot_path, doc)
-        pos = client.get("/api/positions").json()
+        pos = client.get("/api/surface").json()["positions"]
         assert pos["error"] == "shadow_book 손상: boom" and pos["blank_reason"] is None
 
 
@@ -195,13 +198,13 @@ class TestCorruptResilience:
     def test_corrupt_json_is_broken_not_500(self, client, snapshot_path):
         snapshot_path.parent.mkdir(parents=True, exist_ok=True)
         snapshot_path.write_text("{ not json", encoding="utf-8")
-        body = client.get("/api/status").json()
+        body = client.get("/api/surface").json()
         assert body["data_status"] == "broken"
-        assert body["error"] is not None  # broken -> error, not fabricated
+        assert body["system"]["error"] is not None  # broken -> 섹션 error, not fabricated
 
     def test_wrong_schema_is_broken(self, client, snapshot_path):
         write_json(snapshot_path, {"schema_version": "surface_snapshot.v9"})
-        body = client.get("/api/status").json()
+        body = client.get("/api/surface").json()
         assert body["data_status"] == "broken"
 
 
@@ -223,7 +226,7 @@ class TestAlerts:
 
 # --- read-only guarantee -----------------------------------------------------
 class TestReadOnly:
-    @pytest.mark.parametrize("path", ["/api/status", "/api/positions", "/api/surface", "/"])
+    @pytest.mark.parametrize("path", ["/api/surface", "/api/alerts", "/api/shadow_perf", "/"])
     def test_post_is_rejected(self, client, path):
         assert client.post(path).status_code == 405
 
@@ -313,8 +316,9 @@ class TestCohort:
 
 
 class TestSectorRsRoute:
+    # W0: /api/sector_rs 라우트 제거(프론트 호출 0) — 섹션 검증은 /api/surface 경유 유지.
     def test_offline_honest_blank(self, client):
-        sec = client.get("/api/sector_rs").json()
+        sec = client.get("/api/surface").json()["sector_rs"]
         assert sec["sectors"] == [] and sec.get("error") is None
 
     def test_reflects_snapshot_section(self, client, snapshot_path):
@@ -326,7 +330,7 @@ class TestSectorRsRoute:
             "age_minutes": 10.0, "freshness": "fresh", "blank_reason": None, "error": None,
         }
         write_json(snapshot_path, doc)
-        sec = client.get("/api/sector_rs").json()
+        sec = client.get("/api/surface").json()["sector_rs"]
         assert sec["sectors"][0]["sector"] == "반도체" and sec["sectors"][0]["is_leading"]
 
 

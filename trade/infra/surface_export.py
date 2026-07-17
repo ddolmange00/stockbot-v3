@@ -87,7 +87,11 @@ _CANDIDATE_TOP_N = 20
 
 # 스캐너 신선도 임계(분) — 스캐너(v3_discord)는 이 스냅샷에 heartbeat 를 싣지 않으므로 candidate 파일의
 # created_at age 로 "가동/정지"를 단언하지 않고 색 힌트만 낸다(관측 가능한 사실만). scan_reader 에서 승계.
-_SCAN_FRESH_MAX_MIN = 26 * 60   # fresh = 당일~익일 세션 범위
+# ⚠️ 이 라벨의 의미 = **스캔 파이프라인 건강**(슬롯 스케줄상 최대 갭 11:30→익일 08:30 ≈ 21h 라
+# 26h 내 = 파이프라인 정상)이지 "데이터가 신선하다"가 아니다 — 8h 전 스캔도 fresh 로 표기된다
+# (감사 2026-07-17 지적). 데이터 신선도는 age_minutes/created_at 이 권위이며 대시보드는 그걸
+# 1급으로 표기한다(W0 — freshness 색만으로 "방금" 오독 금지).
+_SCAN_FRESH_MAX_MIN = 26 * 60   # pipeline-fresh = 당일~익일 세션 범위
 _SCAN_RECENT_MAX_MIN = 90 * 60  # recent = 주말 갭(금→월 ~72h) 허용, 그 이상 = stale
 
 # TP1 이 이미 실행된 것으로 볼 수 있는 durable 포지션 상태(RUNNER 는 TP2 후). display-only 파생.
@@ -574,6 +578,7 @@ def _broken_candidates_section(error: str, *, latest_file: str | None = None) ->
         "top_score": None,
         "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
         "provenance": {"git_sha": None, "generator": None, "run_id": None},
+        "market_context": _blank_market_context("후보 파일 손상."),
         "blank_reason": None,
         "error": error[:300],
     }
@@ -601,6 +606,7 @@ def build_candidates_section(
             "top_score": None,
             "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
             "provenance": {"git_sha": None, "generator": None, "run_id": None},
+            "market_context": _blank_market_context("스캔 파일 없음."),
             "blank_reason": "최신 스캔 후보 파일 없음(정상 — 스캔 전/장전).",
             "error": None,
         }
@@ -648,6 +654,7 @@ def build_candidates_section(
                     "scan_strategy": c.get("scan_strategy"),
                     "entry_strategy": c.get("entry_strategy"),
                     "style": c.get("style"),
+                    "board": c.get("board") if isinstance(c.get("board"), str) else None,
                     "sector_rs_flag": sector_flag,
                     "scenario_template_id": tmpl_id,
                     "situation": situation,
@@ -667,6 +674,9 @@ def build_candidates_section(
                 "candidate_types": [t for t in types if isinstance(t, str)]
                 if isinstance(types, list) else [],
                 "style": c.get("style"),
+                # W0(대시보드): 후보 파일에 있던 board(KOSPI/KOSDAQ)가 여기서 드롭되고 있었다 —
+                # 코스닥 bear_elevated 레짐에 후보를 귀속시키는 표시 축(오늘의 판 보드 분리).
+                "board": c.get("board") if isinstance(c.get("board"), str) else None,
                 "sector_rs_flag": sector_flag,
                 "scenario_template_id": tmpl_id,
                 "situation": situation,
@@ -703,8 +713,87 @@ def build_candidates_section(
             "generator": prov.get("generator"),
             "run_id": prov.get("run_id"),
         },
+        # W0(대시보드): 스캔 시점 시장 판 — 구 화이트리스트가 드롭하던 market_regime/market_context
+        # 를 명시 투영(_read_market_context). 후보 파일이 원천이라 candidates 섹션 하위가 정직.
+        "market_context": _read_market_context(doc),
         "blank_reason": None if cands else "최신 스캔 결과 후보 0건.",
         "error": None,
+    }
+
+
+def _blank_market_context(reason: str) -> dict[str, Any]:
+    """market_context 3경로(정상·doc None·손상)의 blank shape 를 단일화(§3-J — 소비자가 어느 경로든
+    같은 키를 본다). 정상 경로와 동일 최상위 키 집합(asof_session/computed_at_utc 포함·값만 None)."""
+    return {
+        "market_regime": None,
+        "asof_session": None,
+        "computed_at_utc": None,
+        "kospi": None,
+        "kosdaq": None,
+        "blank_reason": reason,
+    }
+
+
+def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
+    """W0(대시보드): 후보 파일 provenance 의 market_regime/market_context 를 표면 섹션으로 투영.
+
+    감사(2026-07-17)의 최대 발견 — 봇은 board 별 레짐(composite_regime·trend/vol/flow metrics)과
+    breadth 를 매일 완전하게 산출해 후보 파일에 싣는데, 표면 provenance 화이트리스트(3키)가 전부
+    드롭해 대시보드가 "오늘의 판"을 그릴 수 없었다. 화이트리스트 **명시 투영**(원문 dict 통짜
+    전달 금지 — 스키마 오염·비밀 누수 방지 규율 유지). 부재/비-dict → honest blank.
+    cum 단위는 외부 교차 검증 완료(2026-07-18: 언론 "11거래일 연속 ~22조" = 일평균 ~2조 ↔
+    cum20 -40.6조/20일 = -2.03조/일 부합 — 파서 버그 아닌 실제 시장).
+    """
+    prov = doc.get("provenance") if isinstance(doc.get("provenance"), dict) else {}
+    mc = prov.get("market_context") if isinstance(prov.get("market_context"), dict) else {}
+
+    def _board(name: str) -> dict[str, Any] | None:
+        b = mc.get(name)
+        if not isinstance(b, dict):
+            return None
+        tm = b.get("trend_metrics") if isinstance(b.get("trend_metrics"), dict) else {}
+        vm = b.get("vol_metrics") if isinstance(b.get("vol_metrics"), dict) else {}
+        fm = b.get("flow_metrics") if isinstance(b.get("flow_metrics"), dict) else {}
+        # 모든 수치는 _finite 경유 — 손상 파일의 리터럴 NaN 토큰은 read_json_or_none 을 통과하고
+        # (JSONDecodeError 아님) _broken 게이트를 우회하는데, Starlette JSONResponse(allow_nan=False)가
+        # 그 NaN 에서 500 → /api/surface 전 패널 동시 blank. 모듈 never-crash-JSON 불변식(다른 섹션
+        # builder 와 동일 규율)을 여기서도 지킨다(검수 2026-07-18).
+        return {
+            "trend_state": b.get("trend_state"),
+            "volatility_state": b.get("volatility_state"),
+            "composite_regime": b.get("composite_regime"),
+            "kr_flow_state": b.get("kr_flow_state"),
+            "breadth_state": b.get("breadth_state"),
+            "advance_decline_ratio": _finite(b.get("advance_decline_ratio")),
+            "confidence": _finite(b.get("confidence")),
+            "trend": {
+                "ma200_dist_pct": _finite(tm.get("ma200_dist_pct")),
+                "ret_63d_pct": _finite(tm.get("ret_63d_pct")),
+                "adx_14": _finite(tm.get("adx_14")),
+                "vote": _finite(tm.get("vote")),
+            },
+            "vol": {
+                "rv20_annual_pct": _finite(vm.get("rv20_annual_pct")),
+                "rv20_percentile": _finite(vm.get("rv20_percentile")),
+                "atr_pct": _finite(vm.get("atr_pct")),
+                "atr_percentile": _finite(vm.get("atr_percentile")),
+            },
+            "flow": {
+                "foreign_net_z20": _finite(fm.get("foreign_net_z20")),
+                "inst_net_z20": _finite(fm.get("inst_net_z20")),
+                "foreign_cum5_krw": _finite(fm.get("foreign_cum5_krw")),
+                "foreign_cum20_krw": _finite(fm.get("foreign_cum20_krw")),
+            },
+        }
+
+    return {
+        "market_regime": prov.get("market_regime")
+        if isinstance(prov.get("market_regime"), str) else None,
+        "asof_session": mc.get("asof_session"),
+        "computed_at_utc": mc.get("computed_at_utc"),
+        "kospi": _board("kospi"),
+        "kosdaq": _board("kosdaq"),
+        "blank_reason": None if mc else "후보 파일에 market_context 없음(구 스캔/부재).",
     }
 
 

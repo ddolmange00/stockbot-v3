@@ -373,6 +373,7 @@ def test_build_candidates_section_projects_whitelist_only():
         "scan_strategy": "SWING_BREAKOUT",
         "entry_strategy": "BREAKOUT_WAIT",
         "style": "SWING",
+        "board": None,           # W0: 후보에 board 미기재(구 파일) → honest None
         "sector_rs_flag": "LEADING",
         "scenario_template_id": "T01",
         "situation": None,       # allowed_playbooks 부재 → primary None → situation 미상(honest)
@@ -953,3 +954,105 @@ def test_build_surface_snapshot_reads_durable_intake_summary(tmp_path):
     assert snap["intake_funnel"]["candidates"] == 2
     assert snap["intake_funnel"]["converted"] == 2
     assert snap["intake_funnel"]["error"] is None
+
+
+# ════════════ W0(대시보드): market_context 관통 — "오늘의 판"의 데이터 축 ════════════
+
+
+def test_candidates_section_projects_market_context():
+    """후보 파일 provenance 의 market_regime/market_context 가 표면에 도달한다(구 3키 화이트리스트가
+    전부 드롭 — 감사 2026-07-17 최대 발견). 화이트리스트 명시 투영·원문 dict 통짜 전달 금지."""
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [],
+        "provenance": {
+            "git_sha": "abc", "generator": "g", "run_id": "r",
+            "market_regime": "DETERIORATING",
+            "market_context": {
+                "asof_session": "2026-07-17",
+                "computed_at_utc": "2026-07-16T23:30:31+00:00",
+                "kospi": {
+                    "trend_state": "bull", "volatility_state": "panic",
+                    "composite_regime": "bull_panic", "kr_flow_state": "neutral",
+                    "breadth_state": "narrow_strength", "advance_decline_ratio": 0.573,
+                    "confidence": 0.571,
+                    "secret_looking_extra": "DROP-ME",
+                    "trend_metrics": {"ma200_dist_pct": 22.1, "ret_63d_pct": 14.3,
+                                      "adx_14": 23.1, "vote": 3, "extra": "DROP"},
+                    "vol_metrics": {"rv20_annual_pct": 79.8, "rv20_percentile": 98.3,
+                                    "atr_pct": 7.82, "atr_percentile": 99.8},
+                    "flow_metrics": {"foreign_net_z20": 0.28, "inst_net_z20": -1.01,
+                                     "foreign_cum5_krw": -1.0e11, "foreign_cum20_krw": -4.06e13},
+                },
+                "kosdaq": None,
+            },
+        },
+    }
+    sec = surface_export.build_candidates_section(doc, "KR_CLOSE_20260717.json", now=_NOW)
+    mc = sec["market_context"]
+    assert mc["market_regime"] == "DETERIORATING"
+    k = mc["kospi"]
+    assert k["composite_regime"] == "bull_panic"
+    assert k["trend"]["ma200_dist_pct"] == 22.1 and k["trend"]["vote"] == 3
+    assert k["vol"]["rv20_percentile"] == 98.3
+    assert k["flow"]["foreign_cum20_krw"] == -4.06e13
+    assert mc["kosdaq"] is None  # 비-dict → honest None
+    dumped = json.dumps(sec)
+    assert "DROP-ME" not in dumped and '"extra"' not in dumped  # 화이트리스트 외 드롭
+
+
+def test_candidates_section_market_context_absent_is_honest_blank():
+    doc = {"created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": []}
+    sec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)
+    assert sec["market_context"]["kospi"] is None
+    assert sec["market_context"]["blank_reason"]
+
+
+def test_candidates_items_carry_board():
+    """후보의 board(KOSPI/KOSDAQ)가 드롭되지 않는다 — 보드별 레짐 귀속 표시 축."""
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [
+            {"rank": 1, "symbol": "005930", "context_score": 80.0, "board": "KOSPI",
+             "engine_votes": []},
+            {"rank": 2, "symbol": "247540", "context_score": 70.0, "board": "KOSDAQ",
+             "engine_votes": []},
+        ],
+    }
+    sec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)
+    assert [i["board"] for i in sec["items"]] == ["KOSPI", "KOSDAQ"]
+    assert [t["board"] for t in sec["top"]] == ["KOSPI", "KOSDAQ"]
+
+
+def test_market_context_nan_does_not_crash_json():
+    """검수 MINOR: 손상 파일의 리터럴 NaN 이 _broken 게이트를 우회해도 _finite 가 봉합한다 —
+    Starlette JSONResponse(allow_nan=False)가 500 을 내던 경로 차단(never-crash-JSON 불변식)."""
+    import json as _json
+
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": [],
+        "provenance": {"market_context": {"kospi": {
+            "composite_regime": "bull_panic",
+            "advance_decline_ratio": float("nan"), "confidence": float("inf"),
+            "trend_metrics": {"adx_14": float("nan"), "vote": 3},
+            "vol_metrics": {"rv20_annual_pct": float("nan")},
+            "flow_metrics": {"foreign_cum20_krw": float("-inf")},
+        }, "kosdaq": None}},
+    }
+    sec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)
+    # allow_nan=False 로 직렬화 가능해야(= NaN/inf 가 None 으로 봉합됨)
+    _json.dumps(sec, allow_nan=False)
+    k = sec["market_context"]["kospi"]
+    assert k["advance_decline_ratio"] is None and k["confidence"] is None
+    assert k["trend"]["adx_14"] is None and k["trend"]["vote"] == 3.0  # 유한값은 보존
+    assert k["flow"]["foreign_cum20_krw"] is None
+
+
+def test_market_context_blank_shapes_match():
+    """검수 NIT: 3 blank 경로가 정상 경로와 같은 최상위 키(asof_session/computed_at_utc 포함)."""
+    normal_keys = {"market_regime", "asof_session", "computed_at_utc", "kospi", "kosdaq",
+                   "blank_reason"}
+    none_doc = surface_export.build_candidates_section(None, None, now=_NOW)
+    assert set(none_doc["market_context"]) == normal_keys
+    broken = surface_export._broken_candidates_section("boom")
+    assert set(broken["market_context"]) == normal_keys
