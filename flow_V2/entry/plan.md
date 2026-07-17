@@ -42,15 +42,15 @@ updated: 2026-07-17
 
 ## 캠페인 후속 — 시나리오 re-intake 루프 (등재 2026-07-17 13:4x — W5 에이전트 운영 조사 발굴·lead 승인)
 > 실재 갭 3건: ①부팅 re-intake 부재(재시작 시 직전 후보 파일 재변환 없음) ②장중 re-intake 부재(no_stop_level 등 스킵 후보(당일 21건)가 다음 스캔 슬롯까지 재시도 0 — 장중 스탑 형성돼도 시나리오 미생성) ③워치리스트 88종 장중 시나리오 생성 주체 부재(시세 감시만).
-- [ ] RE-INTAKE-1: 경량 re-intake 루프 — N분 주기(prior 10분·env), 대상 = 직전 후보(스킵 포함)+워치리스트, 분봉으로 stop 좌표 재산출 → 기존 `scenarios_from_candidates` 재호출(신규 primitive 0·rate 예산 내). 발견(스캔)/감시(틱) 2단 구조 유지 — "좌표 생성이 발견에만 묶인" 갭만 해소. 쿨다운·dedup(기존 enqueue 규칙) 그대로 통과.
-- [ ] RE-INTAKE-2: 부팅 시 직전 후보 파일 1회 re-intake(큐 재수화 보완).
+- [x] (W7-1a `9f72d48` 구현 — 부팅+5분 주기·origin lane) RE-INTAKE-1: 경량 re-intake 루프 — N분 주기(prior 10분·env), 대상 = 직전 후보(스킵 포함)+워치리스트, 분봉으로 stop 좌표 재산출 → 기존 `scenarios_from_candidates` 재호출(신규 primitive 0·rate 예산 내). 발견(스캔)/감시(틱) 2단 구조 유지 — "좌표 생성이 발견에만 묶인" 갭만 해소. 쿨다운·dedup(기존 enqueue 규칙) 그대로 통과.
+- [x] (W7-1a에 포함) RE-INTAKE-2: 부팅 시 직전 후보 파일 1회 re-intake(큐 재수화 보완).
 - 검증: 오프라인 replay(스킵 21건 케이스) + 평일 shadow. 착수 = owner 확인 후(캠페인 밖 신규 기능).
 
 ### 확장 — 2-lane 시나리오 체계 (owner 방향 2026-07-17 오후·에이전트 진단 합의)
 > 진단: 워치 86종 중 시나리오 보유 24종뿐(나머지 62종 = 표시용·실감시 0) · 삭제 판정 스캔 슬롯만 · 시나리오 무효화→워치 삭제 배선 없음. 워치리스트 존재 이유("셋업 익으면 승격·논리 깨지면 강등")의 파이프가 반만 연결.
-- [ ] LANE-1: 시나리오 원천 축 source_lane(scan|watchlist) — 큐 레코드 additive(기존 style/playbook 축과 직교).
-- [ ] LANE-2: 워치리스트 전 종목 상시 시나리오 re-intake(위 RE-INTAKE-1과 동일 루프·watchlist lane으로 산출) — "시나리오 없는 감시 = 구경" 해소.
-- [ ] LANE-3: 시나리오 ABORT/무효화 → evaluate_removal 신규 사유(scenario_invalidated) 배선 — 강등 파이프 완성. 삭제 판정도 re-intake 주기에 편승(스캔 슬롯 한정 해제).
-- [ ] LANE-4: 대시보드 2-lane 분리 표시(W6 후속).
+- [x] (W7-1a origin 축) LANE-1: 시나리오 원천 축 source_lane(scan|watchlist) — 큐 레코드 additive(기존 style/playbook 축과 직교).
+- [~] (W7-1a — 워치 seed 경유 커버. '전 종목' 커버리지는 월요일 실측 확인) LANE-2: 워치리스트 전 종목 상시 시나리오 re-intake(위 RE-INTAKE-1과 동일 루프·watchlist lane으로 산출) — "시나리오 없는 감시 = 구경" 해소.
+- [x] (W7-2 `6658b55`) LANE-3: 시나리오 ABORT/무효화 → evaluate_removal 신규 사유(scenario_invalidated) 배선 — 강등 파이프 완성. 삭제 판정도 re-intake 주기에 편승(스캔 슬롯 한정 해제).
+- [x] (W7-3 `c6c3d98`) LANE-4: 대시보드 2-lane 분리 표시(W6 후속).
 - 전제: P-0 해소(러너 정상화) + 잔고 경로 안정(주 키 prod 전환 = owner 트레이드 env 설정 작업). 착수 순서 = RE-INTAKE-1 → LANE-1~3 → LANE-4.
 
