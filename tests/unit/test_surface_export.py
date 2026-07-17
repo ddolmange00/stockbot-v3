@@ -20,7 +20,7 @@ from trade.entry.scenario_queue import (
     ScenarioQueueStore,
     ScenarioRecord,
 )
-from trade.infra import surface_export
+from trade.infra import runner, surface_export
 from trade.infra.runner import _SurfaceExportScheduler
 from trade.infra.runtime.heartbeat import make_heartbeat_writer
 from trade.infra.runtime.run_mode import RunMode, resolve_partition
@@ -732,7 +732,41 @@ def test_scheduler_export_failure_is_swallowed(tmp_path, monkeypatch):
     monkeypatch.setattr(surface_export, "export_surface_snapshot", _boom)
     # must NOT raise — a broken export can never crash the trade tick
     scheduler._export_once()
-    assert scheduler._failed_warned is True
+    assert scheduler._fail_count == 1
+
+
+def test_scheduler_export_failure_rewarns_every_n(tmp_path, monkeypatch, caplog):
+    """지속 export 실패가 최초 1회 warning 후 영영 소실되지 않는다 — re-intake 와 동일 클래스
+    (`_log_failsoft_failure`): 최초 + 매 _FAILURE_REWARN_EVERY 회마다 warning, 사이는 debug, 성공 시 리셋."""
+    import logging
+
+    st = _settings(tmp_path)
+    scheduler = _SurfaceExportScheduler(st, stop=threading.Event())
+
+    def _boom(_settings):
+        raise ValueError("disk gone")
+
+    monkeypatch.setattr(surface_export, "export_surface_snapshot", _boom)
+    n = runner._FAILURE_REWARN_EVERY
+    levels: list[str] = []
+    with caplog.at_level(logging.DEBUG, logger="trade.infra.runner"):
+        for _ in range(n + 1):  # n+1 회 연속 실패
+            caplog.clear()
+            scheduler._export_once()
+            rec = [
+                r for r in caplog.records
+                if r.msg in ("surface_export_failed", "surface_export_failed_again")
+            ][-1]
+            levels.append(rec.levelname)
+            assert rec.consecutive_failures == len(levels)
+    assert levels[0] == "WARNING"        # 1회차 = warning
+    assert levels[1] == "DEBUG"          # 2회차 = debug
+    assert levels[n - 1] == "WARNING"    # n회차(= _FAILURE_REWARN_EVERY 배수) = 재승격 warning
+    assert levels[n] == "DEBUG"          # n+1회차 = 다시 debug
+    # 성공 시 카운트 리셋 → 다음 실패는 다시 warning(최초 취급).
+    monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda _s: None)
+    scheduler._export_once()
+    assert scheduler._fail_count == 0
 
 
 def test_scheduler_run_stops_and_exports(tmp_path, monkeypatch):

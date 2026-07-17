@@ -66,11 +66,30 @@ def _mtime_date(path: Path) -> date:
 # 버려진 로그(.out/.err/구 .log/.prev)는 아무도 안 치워 디스크를 채운다 — 2026-07-16 실사고:
 # logs/ 280M 잔류(구 launchd_*.out·재설계前 trader_observe.log) → No space left → 러너 04:52 크래시
 # → 08:30 장전스캔 미가동. 이 프루너가 keep_days 초과 로그 파일을 매일(launchd retention) 삭제한다.
-# 활성 로그는 mtime 이 최신이라 age 컷오프에서 자동 보존(별도 화이트리스트 불요). 하위 dir·.gitkeep 미접촉.
+#
+# ⚠️ 2026-07-17 실사고(2회): 실행 중 러너가 열어둔 ``trade_runner.log`` 를 이 스윕이 삭제 → 프로세스는
+# 고아 inode 에 계속 write(lsof 실증) → 장애 진단 관측 완전 유실. 근본원인 = mtime-only age 컷의 안전
+# 가정("활성 로그는 mtime 최신이라 자동 보존")이 틀린 실패모드가 존재한다: ①러너가 crash/hang(당일 KIS
+# 장애) 하면 held-open 로그의 mtime 이 **동결** → 컷오프 아래로 내려감 ②``--today`` 를 미래로 주거나
+# ``--runtime-logs-keep-days`` 를 공격적으로 주면(디스크 firefighting) 활성 로그가 컷을 넘음. 열려 있는
+# 파일을 unlink 하면 POSIX 상 inode 가 고아가 돼 관측이 조용히 소실된다. mtime 은 "비활성"의 신뢰 가능한
+# 프록시가 아니므로, 현행 무날짜 활성 데몬 로그는 mtime/keep-days 와 **무관하게 구조적으로 제외**한다.
+#
+# 제외 집합 = restart_bot.sh 데몬(``ALL_NAMES="discord_bot trade_runner"`` → ``$name.log``) 이 계속 열어
+# 두는 이름-고정 현행 로그뿐. ⚠️ "무날짜 파일 전부 제외" 는 오답 — 07-16 사고의 stale ``trader_observe.log``
+# (재설계前 무날짜) 도 무날짜라 그러면 디스크풀 방어가 무력화된다. 정확히 현행 데몬 로그만 화이트리스트한다
+# (defunct/rotated/.out/.err/.prev 는 mtime 컷으로 계속 프루닝). 하위 dir·.gitkeep 미접촉.
+_ACTIVE_RUNTIME_LOGS = frozenset({"trade_runner.log", "discord_bot.log"})
+
+
 def _prune_runtime_logs(
     logs_dir: Path, *, today: date, keep_days: int, apply: bool
 ) -> tuple[int, int]:
-    """logs_dir 최상위의 keep_days 초과 파일 삭제. 반환=(삭제수, 해제바이트). dry-run 은 출력만."""
+    """logs_dir 최상위의 keep_days 초과 파일 삭제. 반환=(삭제수, 해제바이트). dry-run 은 출력만.
+
+    현행 데몬 활성 로그(``_ACTIVE_RUNTIME_LOGS``)는 mtime/keep-days 무관 구조적 제외 — 열린 파일
+    unlink → 고아 inode → 관측 소실 재발 방지(2026-07-17 사고).
+    """
     if not logs_dir.is_dir():
         return (0, 0)
     cutoff = today - timedelta(days=keep_days)
@@ -79,6 +98,8 @@ def _prune_runtime_logs(
     for path in sorted(logs_dir.iterdir()):
         if not path.is_file() or path.name == ".gitkeep":
             continue  # 하위 dir(.retention 마커 등)·gitkeep 보존
+        if path.name in _ACTIVE_RUNTIME_LOGS:
+            continue  # 현행 데몬 활성 로그 — mtime/keep-days 무관 구조적 보존(열린 파일 unlink 방지)
         try:
             mdate = _mtime_date(path)
             size = path.stat().st_size

@@ -91,32 +91,30 @@ class _SurfaceExportScheduler:
 
     Fail-soft by construction: export 가 raise 해도 여기서 잡아(trade-tick 스레드로 절대 전파 안 함)
     로그만 남기고 다음 주기에 재시도한다 — export 실패가 tick/스캔을 절대 차단하지 않는다. 반복 실패는
-    로그 폭주를 막기 위해 최초 1회만 warning, 이후는 debug.
-
-    NOTE(W7 item4·§3-K): 이 스케줄러는 re-intake 와 **동일 클래스**(warn-once-then-silent) — 지속 실패가
-    최초 1회 후 소실되는 잠재 결함을 공유한다. `_log_failsoft_failure` 헬퍼로 동일하게 스윕 가능하나,
-    이 클래스의 테스트(``test_surface_export.py``)가 병렬 coder 소유 영역이라 이번 슬라이스에서는 미접촉
-    (후속 슬라이스 귀속 — 헬퍼는 이미 배치됨).
+    ``_log_failsoft_failure`` 로 최초 + 매 ``_FAILURE_REWARN_EVERY`` 회마다 warning(연속 카운트 포함), 그
+    사이는 debug — 지속 실패가 최초 1회 후 관측에서 소실되지 않게(무한 스팸도 아님).
     """
 
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
         self._settings = settings
         self._stop = stop
         self._period = max(1.0, settings.get_float("SURFACE_EXPORT_SEC", _DEFAULT_SURFACE_EXPORT_SEC))
-        self._failed_warned = False
+        self._fail_count = 0
 
     def _export_once(self) -> None:
         from trade.infra.surface_export import export_surface_snapshot
 
         try:
             export_surface_snapshot(self._settings)
-            self._failed_warned = False
+            self._fail_count = 0
         except Exception as exc:  # export must NEVER crash the trade tick (fail-soft)
-            if not self._failed_warned:
-                log.warning("surface_export_failed", extra={"error": repr(exc)})
-                self._failed_warned = True
-            else:
-                log.debug("surface_export_failed_again", extra={"error": repr(exc)})
+            self._fail_count += 1
+            _log_failsoft_failure(
+                self._fail_count,
+                warn_key="surface_export_failed",
+                debug_key="surface_export_failed_again",
+                error=exc,
+            )
 
     def run(self) -> None:
         while not self._stop.is_set():

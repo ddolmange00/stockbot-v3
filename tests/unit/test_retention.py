@@ -375,6 +375,27 @@ def test_runtime_logs_prune_deletes_old_keeps_active(tmp_path: Path):
     assert (marker_dir / "done.txt").exists()  # 하위dir(.retention) 미접촉
 
 
+def test_runtime_logs_prune_structurally_excludes_active_named_logs(tmp_path: Path):
+    """2026-07-17 사고 회귀: 실행 중 러너가 열어둔 trade_runner.log 를 스윕이 삭제 → 고아 inode.
+    현행 데몬 활성 로그(trade_runner.log·discord_bot.log)는 mtime 이 stale(crash/hang 로 동결)이거나
+    keep_days=0 이어도 mtime/keep-days 무관 구조적으로 보존된다 — 열린 파일 unlink 재발 방지.
+    동시에 defunct 무날짜 로그(재설계前 trader_observe.log 류)는 여전히 프루닝돼 디스크풀 방어 유지."""
+    mod = _load_script()
+    logs_dir = tmp_path / "rtlogs"
+    # 활성 로그를 stale mtime(30일 전)으로 — crash/hang 로 mtime 동결 실패모드 재현.
+    active_run = _make_log(logs_dir, "trade_runner.log", days_old_mtime=30)
+    active_bot = _make_log(logs_dir, "discord_bot.log", days_old_mtime=30)
+    # defunct 무날짜 로그(재설계前) — 무날짜여도 화이트리스트가 아니므로 age 컷으로 삭제돼야.
+    defunct = _make_log(logs_dir, "trader_observe.log", days_old_mtime=30)
+
+    # keep_days=0(공격적 firefighting)이어도 활성 로그 보존, defunct 는 삭제.
+    rc = mod.main(_prune_args(tmp_path, logs_dir, "--runtime-logs-keep-days", "0", "--apply"))
+    assert rc == 0
+    assert active_run.exists()   # 열린 활성 로그 구조적 보존(mtime stale·keep_days=0 무관)
+    assert active_bot.exists()
+    assert not defunct.exists()  # defunct 무날짜 로그는 여전히 프루닝(디스크풀 방어 유지)
+
+
 def test_runtime_logs_prune_dry_run_no_delete(tmp_path: Path):
     mod = _load_script()
     logs_dir = tmp_path / "rtlogs"
