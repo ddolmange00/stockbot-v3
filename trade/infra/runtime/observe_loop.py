@@ -3027,6 +3027,11 @@ def main(argv: list[str] | None = None) -> None:
         # A2 DART 호재 catalyst → conviction 채널 opt-out(order_loop 과 SAME env·단일소스). 기본 ON(prior-first).
         catalyst_conviction_enabled=settings.get_bool(
             "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled),
+        # A2 catalyst prior 3노브(order_loop 과 SAME env·단일소스 — 이론 prior·shadow 보정, 원칙 G).
+        w_catalyst=settings.get_float("CATALYST_W", _mp_def.w_catalyst),
+        catalyst_cap=settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap),
+        catalyst_severity_scale=settings.get_float(
+            "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),
         # M-9 부분 손절(리스크 축소) — 기본 OFF(RISK_CUT_ENABLED=False → 이 분기 무발화·byte-불변). E4 합의가
         # 약해 prior-first 로 owner 가 shadow A/B 로 켜는 노브. fail-loud 는 ManageParams.__post_init__.
         risk_cut_enabled=settings.get_bool("RISK_CUT_ENABLED", _mp_def.risk_cut_enabled),

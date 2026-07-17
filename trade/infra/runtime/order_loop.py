@@ -7015,6 +7015,11 @@ def main(argv: list[str] | None = None) -> None:
         # A2 DART 호재 catalyst → conviction 채널 opt-out(observe/shadow 와 SAME env·단일소스). 기본 ON(prior-first).
         catalyst_conviction_enabled=settings.get_bool(
             "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled),
+        # A2 catalyst prior 3노브(observe/shadow 와 SAME env·단일소스 — 이론 prior·shadow 보정, 원칙 G).
+        w_catalyst=settings.get_float("CATALYST_W", _mp_def.w_catalyst),
+        catalyst_cap=settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap),
+        catalyst_severity_scale=settings.get_float(
+            "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),
         # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R.
         # alpha C2(shadow-live 파리티): live 도 진입 시점 candidate scenario_target 을 target_at_entry 로 스탬프
         # → "structure_target" 모드에서 실평가(min(entry+tp1_r*R, target)·구조 목표 더 가까우면 조기 익절). 기본

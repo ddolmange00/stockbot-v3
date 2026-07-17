@@ -133,6 +133,14 @@ class ManageParams:
     # (order_loop OrderRuntime·shadow ShadowBook 이 이 값을 읽어 ctx 주입 여부 결정) — decider/position_manager
     # 무접촉(호재 단독 ADD 불가·min_axes red line 은 exit_forecast 가 자체 보존).
     catalyst_conviction_enabled: bool = True
+    # A2 catalyst prior 3노브(env CATALYST_W/CATALYST_CAP/CATALYST_SEVERITY_SCALE) — position_manager 가
+    # ExitForecastParams 로 1:1 전달(pyramid_conviction_add_thr 동형 통로). 기본 = ExitForecastParams 기본과
+    # 동일(0.4/0.4/30.0·이론 prior — shadow 보정, 원칙 G). catalyst_bias = clamp(sev/scale,0,1) x w → cap.
+    # w/cap 은 finite >= 0(≥0 only bias — 음수 불가·0 = 채널 무게 0), scale 은 finite > 0(정규화 분모 =
+    # treasury_acquire max severity +30). ExitForecastParams 도 동일 검증(이중 fail-loud) — 여기(boot)서 먼저 잡음.
+    w_catalyst: float = 0.4
+    catalyst_cap: float = 0.4
+    catalyst_severity_scale: float = 30.0
     # P-DYN-1(2026-07-15 prior-first): exit_forecast lean 으로 **승자측 임계 변조**(trail/arm/giveback/
     # time-stop). 소프트 청산 금지(-0.062R prior). True=기본 ON. False=구 정적 임계(byte-identical).
     winner_conviction_modulated: bool = True
@@ -281,6 +289,16 @@ class ManageParams:
             raise ValueError(
                 "ManageParams.catalyst_conviction_enabled must be a bool, got "
                 f"{self.catalyst_conviction_enabled!r}"
+            )
+        # A2 catalyst prior 3노브: ExitForecastParams 검증 미러(boot fail-loud 우선 — env 오설정을 매
+        # manage() 틱이 아니라 부팅에서 잡는다). w/cap >= 0(≥0 only bias), scale > 0(정규화 분모).
+        for _cn, _cv in (("w_catalyst", self.w_catalyst), ("catalyst_cap", self.catalyst_cap)):
+            if not (math.isfinite(_cv) and _cv >= 0):
+                raise ValueError(f"ManageParams.{_cn} must be finite >= 0, got {_cv!r}")
+        if not (math.isfinite(self.catalyst_severity_scale) and self.catalyst_severity_scale > 0):
+            raise ValueError(
+                "ManageParams.catalyst_severity_scale must be finite > 0, got "
+                f"{self.catalyst_severity_scale!r}"
             )
         # M-9 부분 손절: enabled 는 bool, trigger_frac·frac 은 (0, 1) 개구간(경계 무의미 — 위 주석 참조).
         # fail-loud(P3-1 env fail-loud 동형). risk_cut_enabled=False(기본)여도 값은 검증(오설정 조기 표면화).

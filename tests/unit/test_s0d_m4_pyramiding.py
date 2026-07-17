@@ -166,6 +166,31 @@ def test_params_catalyst_conviction_enabled_must_be_bool(bad):
     ManageParams(catalyst_conviction_enabled=False)  # opt-out 합법
 
 
+@pytest.mark.parametrize("bad", [-0.1, float("nan"), float("inf")])
+def test_params_catalyst_w_and_cap_fail_loud(bad):
+    # A2 prior 노브: w/cap 은 finite >= 0(≥0 only bias — 음수 불가). 0 = 채널 무게 0(합법).
+    with pytest.raises(ValueError, match="w_catalyst"):
+        ManageParams(w_catalyst=bad)
+    with pytest.raises(ValueError, match="catalyst_cap"):
+        ManageParams(catalyst_cap=bad)
+    ManageParams(w_catalyst=0.0, catalyst_cap=0.0)  # 0 합법(채널 무게 0)
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan")])
+def test_params_catalyst_severity_scale_fail_loud(bad):
+    # A2 prior 노브: scale 은 finite > 0(정규화 분모).
+    with pytest.raises(ValueError, match="catalyst_severity_scale"):
+        ManageParams(catalyst_severity_scale=bad)
+
+
+def test_params_catalyst_prior_defaults_match_forecast_params():
+    # ManageParams 기본 = ExitForecastParams 기본(1:1 통로 — 미설정 env 시 decider 기본과 byte-동일).
+    from trade.manage.exit_forecast import ExitForecastParams
+    mp, fp = ManageParams(), ExitForecastParams()
+    assert (mp.w_catalyst, mp.catalyst_cap, mp.catalyst_severity_scale) == (
+        fp.w_catalyst, fp.catalyst_cap, fp.catalyst_severity_scale)
+
+
 # --------------------------------------------------------------------------- #
 # env 배선 경계 (PYRAMID_* — live/shadow SAME env 단일소스)
 # --------------------------------------------------------------------------- #
@@ -183,6 +208,10 @@ def test_pyramid_env_keys_wired_in_both_loops():
         'settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r)',
         # A2: 호재 catalyst 채널 opt-out — live/shadow SAME env(단일소스·드리프트 가드).
         'settings.get_bool(\n            "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled)',
+        # A2: catalyst prior 3노브 — live/shadow SAME env(단일소스·드리프트 가드).
+        'settings.get_float("CATALYST_W", _mp_def.w_catalyst)',
+        'settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap)',
+        'settings.get_float(\n            "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale)',
     )
     for mod in (_rl, _ol):
         src = Path(mod.__file__).read_text()
@@ -265,6 +294,14 @@ class TestPyramidConvictionGate:
         with_cat = PositionManager(gated).manage(
             _tp1_locked_pos(), _tick(110.0, positive_catalyst_severity=30.0, **_BORDERLINE_AXES))
         assert with_cat.action is PositionAction.ADD and with_cat.reason == "pyramid_add"
+
+    def test_catalyst_prior_knobs_pass_through_to_decider(self):
+        # A2 env 노출: w_catalyst=0(ManageParams 경유)이면 기본 0.4 가 만들던 borderline HOLD→ADD 플립이
+        # 사라진다 = 3노브가 position_manager 의 ExitForecastParams 구성을 실제로 관통(파라미터 passthrough 핀).
+        muted = _params(pyramid_conviction_gated=True, w_catalyst=0.0)
+        res = PositionManager(muted).manage(
+            _tp1_locked_pos(), _tick(110.0, positive_catalyst_severity=30.0, **_BORDERLINE_AXES))
+        assert res.action is not PositionAction.ADD  # 기본(0.4)이면 ADD(위 flip 테스트) — 0 이면 불발
 
     def test_catalyst_cannot_add_without_two_axes(self):
         # 호재만 강해도 축<2 이면 ADD 불가(min_axes red line — 호재 단독 불타기 금지).

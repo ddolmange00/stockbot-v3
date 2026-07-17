@@ -152,7 +152,14 @@ class PositionManager:
         if need_fc:
             _fc = compute_exit_forecast(
                 position, ctx,
-                ExitForecastParams(add_thr=p.pyramid_conviction_add_thr),
+                ExitForecastParams(
+                    add_thr=p.pyramid_conviction_add_thr,
+                    # A2 catalyst prior 3노브(ManageParams 1:1 — env CATALYST_W/CAP/SEVERITY_SCALE).
+                    # 이론 prior — shadow 보정(원칙 G). 기본값 = ExitForecastParams 기본과 동일(byte-불변).
+                    w_catalyst=p.w_catalyst,
+                    catalyst_cap=p.catalyst_cap,
+                    catalyst_severity_scale=p.catalyst_severity_scale,
+                ),
             )
             lean = _fc.lean
             n_axes = _fc.n_axes_present
