@@ -30,3 +30,6 @@ updated: 2026-07-17
 | M-L4 | AddSpec 계획-기반 불타기 | 승자 생성 후 defer(§11-11 실증) | [ ] |
 
 risk 잔여 = sleeve-heat 분리·상관캡(기존 P2/P5 추적 유지). verdict: 검수=self-reviewed, no cross-model.
+
+### W5-I1 파생 확인 항목 (lead 등재 2026-07-17 iter-18)
+- anticipatory_stop fallback(order_loop.py:4389 `exit_sub is None` 가드)이 reverse_signal(#6·forecast EXIT+n_axes≥2)에 상시 선점됨 — anticipatory는 저확신(n_axes<2·NullFeed) 경로에서만 도달. 현재 무해(의도 precedence)이나 **prod 도달성 재확인** 필요. 귀속: W4 M-L1(우선순위 lattice 명시화) 슬라이스에서 분기표로 함께 검증.

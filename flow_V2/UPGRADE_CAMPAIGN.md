@@ -20,36 +20,39 @@
 - ENABLE_TRADING/KIS 방화벽 · kill_switch · 발주 4중 방어 · SL raise-only · 1R 예산 · anti-martingale(계획 사다리만) · 손실 단타→스윙 전환 금지.
 - shadow 모드 유지 — 실자본 점화는 owner 게이트(캠페인 밖).
 - pytest 전 PASS + ruff 0 유지, 슬라이스 단위 커밋(미커밋 누적 금지).
+- 병렬 커밋 규율(iter-18 사고 후 강제): `git add` 후 별도 commit 금지 — **`git commit -o <명시 pathspec>` 단일 원자 커밋만**(공유 stage 경쟁으로 타 에이전트 파일 혼입 방지).
 - prior-first(measure-first 금지) · honest-None · 점수 하드차단 금지(무효화/결격만 차단).
 - 크립토 anti-idea 원장(PLAN §8·04 Goal §16.7) 되살리기 금지: 무조건 돌파추격·제네릭 k×ATR SL·enter2 보간 기본화·K-of-N 합의·점수 검열·born_pct 라우팅·단일 confirm_mode.
 
 ## 2. 완료 게이트 (전부 ✅ = 캠페인 종료 → 크론 삭제 + PushNotification)
 
-- [ ] G-A: 검수 findings S-1~3·A-1~7·B급 전부 해소(각 file:line 검증 + 테스트).
-- [ ] G-B: trade/ 10계층(observe·levels·strategy·entry·risk·execute·manage·learn·infra·shared) 전수 3-part 검수(기존구현 검토→보완 발굴→설계 완성) + 구현·검수·보완 완료.
-- [ ] G-C: flow_V2 스테이지 폴더 = goal/plan/research 체계 완비, 진행 기록 최신.
-- [ ] G-D: 대시보드 = 트레이더 화면(시나리오 도면·포지션 R·레벨·발화 사유·deny 사유 표시 + 데이터 판독 정확성 검증).
-- [ ] G-E: 전체 pytest PASS·ruff 0·커밋 clean·STATUS.md 커서 갱신.
+- [x] G-A: findings 15건 전부 처리 — 14 해소 + A-2(축소 실행만 평일 실측 게이트·계측 배선 완료). §3 등록부.
+- [x] G-B: 10계층 3-part 검수 + 구현·검수·보완 완료(W1~W5 전 웨이브·합치기/분리 포함 — scan_runner 분리·rename 3건·enter2/leg2 SSOT 통합).
+- [x] G-C: 스테이지 goal/plan/research 체계 + 진행 기록 최신(iter-1~52).
+- [x] G-D: W6-S1~S5 전부(도면·R/MFE/MAE·stale·situation·퍼널·deny 사유·cohort·SL 발산 감시 + 판독 정직화).
+- [x] G-E: qa 종합 검증 PASS(iter-52) — 11386 passed/0 failed·ruff 0·import 10/10·boot guard 60/60·안전 불변식 diff 0(리네임 제외)·커밋 clean.
+
+**캠페인 완료 선언(2026-07-17)**: 오프라인 범위 완주. 잔여 = ①평일 shadow 실측 게이트 항목(각 plan.md 등재 — prior 보정·A-2 축소·매핑 커버리지 C1c-2 등) ②owner 승인 대기 P-1~P-5(§7) ③라이브 점화 전 Grok 교차(internal_review §8·attended 체크리스트). 어떤 위험도 소유 트랙 없이 떠 있지 않음.
 
 ## 3. Findings 등록부 (2026-07-17 검수 브리핑 — 해소 시 ✅+커밋)
 
 | ID | 내용 | 근거 | 귀속 |
 |---|---|---|---|
-| S-1 | 발화 실권위=정적 터치(`price>=trigger`→IMMEDIATE 시장가). C1c 사건확증이 큐 상태만 전진, would_trigger 미연결(발주 권위 이원) | watcher.py:476-481·order_loop.py:3287·sq.py:796-799 | entry |
-| S-2 | leg2 resting-limit = 가격 도달 무조건 체결 — SetupValidityGate(셋업 생존 재판정) 부재 = 붕괴 매수 | order_loop 사다리 경로 | entry |
-| S-3 | TP 단일공장 — `_scenario_target` archetype 무분기(trail on/off 2택). M-book TP히트 0/7과 정합 | trade_plan.py:155-184 | strategy |
-| A-1 | enter2 보간 2중 fallback(range_frac + ladder ATR) — 채택 비율 미측정 | scenario_intake.py:79-81·trade_plan.py:477-482 | strategy·entry |
-| A-2 | generic 빌더 광범위 흡수("상위 N 대부분 generic" 주석 자인) — 1:1 매핑 위장 가능 | trade_plan.py:282-295 | strategy |
-| A-3 | trigger 어휘 협소(touch/근접뿐) — rejection_wick·hold_N_bars·진짜 closed-bar 미구현 | grep 0건 | entry·observe |
-| A-4 | 무효화 전부 장중가 근사 — 종가확정 무효화 부재 | invalidation.py:365-380 | entry |
-| A-5 | min-floor 1.0×ATR 강제 — 크립토 기각 "min_sl floor 상향=순손실"과 충돌 소지 | trade_plan.py:218-221 | strategy·risk |
-| A-6 | 돌파 vs 유지 라우팅 부재(레벨 접근 성격 판별 없음) | matrix 정적 테이블 | strategy·observe |
-| A-7 | archetype 3종+generic — 크립토 S1~S9 대비 스윕·패턴·임펄스 기하 부재. 자본 2층(분배+split_reason) 부재 | strategy_spec.py | strategy |
+| ✅ S-1 | 발화 강등 브리지(`84bd227`) — C1c 래치=emission 권위 승격·미확증 SWING 정렬돌파 IMMEDIATE→QUEUE(사다리)·강도 bypass fail-closed·3채널 검수(grok-4.5/gpt-5.6-sol/safety-auditor)+보완 3건(파리티 순서·EVENT_DRIVEN 정렬·틱 memoize). 전체 스위트 11115 passed/0 failed | watcher.py·order_loop.py | entry |
+| ✅ S-2 | leg2 SetupValidityGate(`41492f2`) — pre-touch 셋업 사망 arm 철회(A안)+사유 재라벨(B안)·fill-before-stop 불변식 보존·F2 복합키 수정·3채널(safety-auditor+grok-4.5+codex). 완료 정의 = 대기 중 철회+체결분 정직 기록(붕괴 crash-fill 잔존 = resting 물리·측정 무결성) | order_loop·shadow_lifecycle | entry |
+| ✅ S-3 | situation 축(8종·11전략)+TP 분기(measured_move×3캡·opposite_band)+S06 gate 자기충돌 해소(`ab74a49`) — 변경 3전략만·8전략 byte-identical 기계강제 | trade_plan.py | strategy |
+| ✅ A-1 | enter2 단일 resolver 통합(`608bb1a`) — resolve_leg2 공유·retrace=deepening cap 보존·byte-identical 증명·entry2_by_source 상시 계측(채택 비율 shadow 자동 축적) | trade_plan.py·scenario_intake.py | strategy·entry |
+| 🔶 A-2 | 점유율 계측 배선(`d70bc39` — scenario basis 분포 scan_complete 집계). 축소 실행 = 평일 실측 게이트(점유율 확인 후 playbook 커버리지 확대) | scan_orchestrator.py | strategy |
+| ✅ A-3 | 확정 분봉 사건 어휘(`57eae92` — touched AND hold_above_n_bars·rejection_wick·forming 승격 차단·armed 한정 fetch 공유·auditor 보완 2건 반영·폴백 byte-identical) | retest.py·kis_indicator_feed.py | entry·observe |
+| ✅ A-4 | RETEST_ARMED 종가확정 하방 무효화→ABORTED(`d56f1c1` — decide_support_lost DOWN 미러·terminal evict 결함 동반 수정) | retest.py·scenario_queue.py | entry |
+| ✅ A-5 | min-floor style split 완결(`2319a6b`+`3140eb0` — DAY 0.5/SWING 1.0·표시↔실행 파리티 폐쇄·1R 불변·발주 게이트 무접촉 확인·prior=shadow 보정) | trade_plan.py·risk_sizer.py·runtime | strategy·risk |
+| ✅ A-6 | 접근성격 soft 라우팅(`dc60621` — 4축 binary 분기표·BREAK/HOLD 재정렬(grant 확대 0)·CONFLICT=좁은 결격+deny 원장·NEUTRAL byte-parity·임계 prior env). 임계 보정 = 평일 shadow | approach_router.py | strategy·observe |
+| ✅ A-7 | situation 8종(`ab74a49`)+자본 2층(`6f99a17`)+콜러 wiring 실발화(`ffc0e91`)+사건 어휘(A-3 병합분 `57eae92`) 완결. pullback clamp=P-5 owner 대기·prior 보정=평일 shadow | strategy_spec.py·trade_plan.py | strategy |
 | ✅ B-1 | matrix 죽은 사본 3필드 삭제 — 소비자 0 게이트 통과·grants byte-identical (`a1d61c5`) | matrix.py | strategy |
 | ✅ B-2 | premarket_low honest de-declare — S07 trigger support-only(`0c9cc72`). 분봉 08:00 확장은 평일 KIS probe 게이트 | strategy_spec.py | observe |
-| B-3 | 쿨다운 전역 고정 24h(style 무차별) | sq.py:88 | entry |
-| B-4 | ~~라이브 OFF~~ **전제 stale 정정(W5)**: ENTRY_BAND_ADVANCE_ENABLED settings 기본 True(order_loop.py:7026)·wait_policy 실소비(sq.py:934) — verify-close 처분(라이브 shadow에서 3중 플래그 True 확인 후 종결) | order_loop.py:7026 | entry |
-| B-5 | X-1 거래량 확증 fail-open(rvol 생산자 부재 시 통과) | entry_confirm.py:174 | entry·observe |
+| ✅ B-3 | 쿨다운 style-aware(`c8b7a7e` — DAY 6h/SWING 24h prior·구키 폴백·shadow 보정 lock) | scenario_queue.py | entry |
+| ✅ B-4 | verify-close 완료(iter-34 lead 정적 검증) — ENTRY_BAND_ADVANCE_ENABLED 기본 True(order:7102·observe:2945) → use_entry_gate_profile=True(:2498)·wait_enabled=True(:2946→2499) 라이브 전파 확인. wait_policy 실소비 확정(finding 전제 자체가 stale이었음) | observe_loop.py:2498 | entry |
+| ✅ B-5 | rvol_unavailable 계측 배선+fail-open 존치 근거 lock(`81969cc`) — hold 승격은 평일 None 빈도 실측 후 재론(게이트 명시) | entry_confirm.py | entry·observe |
 
 ## 4. 웨이브 로드맵 (스테이지 = 검수·설계·구현 순서)
 
@@ -73,6 +76,43 @@
 
 ## 6. 진행 커서 (매 회차 갱신 — 최신이 맨 위)
 
+- **[iter-52 — 종료] G-E PASS·캠페인 완주**: qa 종합 검증 PASS(커밋 상태 11386/0·ruff 0·boot guard green·안전 불변식 무접촉 확인). qa 발견이슈 2건 = lead 기확인(codex=owner 재승인 채널·M-F2=dormant 확인). 완료 게이트 5종 전부 ✅ — 크론 삭제·owner 푸시. 총 40커밋·order-path 2건 3채널 교차(grok-4.5+codex)·검수발 실결함 수정 다수(F2 심볼붕괴·S2 터치 소실·파리티 역전 등).
+- **[iter-51] 구현 전 슬라이스 완료 → G-E 종합 검증 가동**: W5-E1 rename(`946b1a2` — 24파일 import 갱신·이력 보존·manifest 무결)·W5-L2b deny 확장(`ce82eb3` — arm/plan/retest 15게이트)·11386 passed/0 failed. 잔여 owner 판단 = _finalize_ladder_plan deny 계측 확대(plan.md 등재). qa 에이전트로 커밋 상태 종합 검증(pytest·ruff·import·boot guard·안전 불변식 diff 대조) 가동 — 통과 시 캠페인 종료 절차(문서 커밋·STATUS·크론 삭제·push).
+- **[iter-48b] W2-S4b·W5-L2 완료(A-7 완결)**: `ffc0e91`(situation 분배 실발화·3콜러 wiring)·`df3a2b3`(entry-deny 원장 — order BLOCK/REJECT+shadow consider_entry 7게이트·fail-soft). 11381 passed/0 failed. W5-L2b(shadow arm/ladder deny 확장) 등재. 최종 구현 묶음(W5-E1 rename+W5-L2b) 가동 → 이후 G-E 종합.
+- **[iter-44] W1-C6 완료(A-3 해소 — 전 findings 처리)**: `57eae92`+`667069b` — S2(터치 정합)·S3(forming 차단) 보완 반영·11370 passed/0 failed. 잔여 구현 = W2-S4b(situation 콜러 wiring)+W5-L2(deny 원장) 묶음 가동·W5-E1(rename)은 그 뒤 → G-E 종합.
+- **[iter-43] W1-C6 검수 → 보완 2건 지시**: auditor 실결함 2건 적발(S2=분봉 경로가 폴백보다 느슨·터치 요구 소실=추격 재도입 → 터치 AND 유지로 정정[정책 아닌 구현 정정 판정]·S3=TTL 캐시 forming 승격 → fetch 시점 고정). 동일 에이전트 재개·보완 후 커밋. 안전 불변식 위반 0.
+- **[iter-42] W1-C6 구현 완료 → auditor 검수**: 분봉 확정봉 버퍼(TTL 90s·armed 한정·fetch 공유)·hold_above_n_bars+rejection_wick·세션 스칼라 폴백 byte-identical·provenance 스탬프·11362 passed. 커밋 보류·safety-auditor 1기 가동(품질 방향이라 1채널 기본). 통과 시 커밋 → A-3 해소.
+- **[iter-41b] W6-S5 완료 — W6 대시보드 전 슬라이스 착지(G-D 충족)**: `27e1353` — cohort 측정탭 리더(v2/v1/부재 정직 3분류)·계획/실행 SL 대조+괴리 감시(R2 폐쇄)·11362 passed/0 failed. W6-S1~S5 전부 ✅(도면·R/MFE/MAE·stale·situation·퍼널·deny 사유·cohort). 잔여: W1-C6(진행)·W5-L2·W5-E1·G-E 종합.
+- **[iter-40] W6-S4 완료 + W6-S5 착수**: 퍼널 패널(`0823ef3` — durable화·fail-soft·7 사유 한글·11314 passed). 스코프 확장 1건(scan_orchestrator 최소 배선) lead 승인(dead feature 방지·원칙 D). STATUS.md 커서+CLAUDE 미러 동기화 완료. W6-S5(cohort 리더+계획/실행 stop 대조 R2 — 마지막 대시보드 슬라이스) 가동. 2기: W1-C6·W6-S5.
+- **[iter-39b] W5-L1b-v2 완료 + W1-C6 착수**: regime 축 활성(`a9583c6` — shadow=regime_state_used 동결·live=EntryDecision carrier·cohort 라운드트립 테스트·11306 passed/0 failed). W1-C6(A-3 — 분봉 확정봉 버퍼·rejection_wick·hold_N_bars·C1c 확증 품질 강화·커밋 금지→auditor 1기) 가동. 2기 병렬: W6-S4·W1-C6.
+- **[iter-39] W6-S4 가동**(전환 퍼널 durable화+패널 — 파일 스코프 W5-L1b와 무겹침 확인). 2기 병렬: W5-L1b-v2·W6-S4. W1-C6는 L1b 착지 후(loop 파일 충돌 방지).
+- **[iter-38] 세션 한도 공백 복구**: 세션 사용량 한도(~9:10 KST)로 W5-L1b-v2 중단·크론 대기열 적체 → 리셋 후 일괄 1회차 처리·에이전트 재개. 다음: L1b-v2 착지 → W1-C6(A-3·마지막 미해소) → W5-L2·W5-E1·W6-S4/S5 → 종합 검증(G-E).
+- **[iter-37] wiring 묶음 착지(A-5 완결·MAE 소싱)**: `3140eb0`(W2-S5b 실행 파리티)·`ee1b06e`(W6-S1b low_water→MAE)·11295 passed/0 failed. W5-L1b = 정직 BLOCKED(CandidateItem에 market_regime 부재 — 전제 오류) → lead 채택: regime 소스=ev.regime_state_used(shadow)+EntryDecision carrier(live)로 재계약. 가동: W5-L1b-v2·W1-C6(A-3 사건 어휘 — 마지막 미해소).
+- **[iter-36b] W3-5 완료(A-6 해소)**: `dc60621` — approach_router 신규(순수 4축)·thesis_classifier 주입·evidence_conflict deny 배선·25 신규 테스트·11295 passed/0 failed. 잔여 미해소 = A-3(사건 어휘)뿐 + 🔶 3건 잔여분. 가동 1기: wiring 묶음.
+- **[iter-34] B-4 verify-close(해소)**: lead 정적 검증 — 3중 플래그 라이브 경로 전부 True 전파 확인(코드 인용 커서 위). 미해소 잔여 = A-3(사건 어휘·wiring 착지 후 W1-C6)·A-6(W3-5 진행 중)·🔶 3건(A-2/A-5/A-7 — 잔여분 진행·평일 게이트). 가동 2기: wiring 묶음·W3-5.
+- **[iter-33] W1 묶음 완료(A-4·B-3·B-5 해소)**: 3커밋(`d56f1c1`·`c8b7a7e`·`81969cc`)·11262 passed/0 failed. runtime 해방 → 소형 wiring 3건 묶음 가동(W2-S5b 실행 min-floor·W6-S1b low_water 영속·W5-L1b regime 스레딩). 가동 2기: wiring 묶음·W3-5.
+- **[iter-32b] W6-S3 완료**: `0852332` — 시나리오 도면 표(진입 밴드·2차·R:R·계획 리스크·state 한글 뱃지 7종·gap 사유 8종 한글)·ApproachFacts 표시·11262 passed. 잔여 표시 = W6-S4(퍼널·W1/스캔 안정 후)·S5(cohort 리더·R2 대조)·S1b(MAE). 가동 2기: W1 묶음(B-5)·W3-5.
+- **[iter-32] W1-C3·B-3 착지 + W3-5 가동**: A-4 종가확정 하방 무효화(`d56f1c1`)·쿨다운 style-aware(`c8b7a7e`) 커밋 확인(B-5 계측 진행 중). W3-5(접근성격 soft 라우팅 — 재정렬만·CONFLICT=binary 결격+사유 기록·NEUTRAL byte-parity) 가동. 3기: W1 묶음 마무리·W6-S3·W3-5.
+- **[iter-31] W6-S1/S2 완료 → S3 가동**: `8bc821c` — R/MFE 실배선(R 산출 SSOT=risk_metrics.unrealized_r_multiple 단일화)·stale age·situation 뱃지·11240 passed. 정직 정정: low_water 미영속 → MAE=honest-None(W6-S1b 등재·W1 묶음 후). W6-S3(도면 완성+facts 표시) 가동. 가동 2기: W1 묶음·W6-S3.
+- **[iter-30b] W2-S5+A-2계측 완료**: `2319a6b`(min-floor DAY 0.5 표시측·SWING byte-identical·11240 passed)·`d70bc39`(generic 점유율 카운터). ⚠️ 잔여 = W2-S5b 실행 wiring(order_loop:3518·shadow_lifecycle:1146 eod_flatten 전달+env read — W1 묶음 착지 직후 최우선·transient 이원화 폐쇄). 가동 2기: W6-S1/S2·W1 묶음(C3+B3+B5).
+- **[iter-29] W1-C2 완료(S-2 해소)**: `41492f2`+`bf453bc` — F2 복합키 수정(setup_candidate_map SSOT)·주석 정직화 3건·24 테스트·타깃 417 passed·신규 실패 0(4건 = W6 편집 중간상태). W1 잔여 묶음 가동(아래).
+- **[iter-28] W2-S5+A-2계측 가동**: min-floor style split(DAY 0.5/SWING 1.0 prior·파리티 가드 선갱신) + generic 점유율 카운터(축소 자체는 평일 실측 게이트). 3기 병렬: W1-C2 F2·W6-S1/S2·W2-S5.
+- **[iter-27b] W5-I2 완료**: scan_runner 3분리(`396596c` — AST byte-identical 증명·공개 API 29 심볼 re-export 호환·전체 11223 passed/0 failed). 로거명 델타는 lead 확인 결과 소비자 0(restart_bot.sh CLI 불변). 잔여 2기: W1-C2 F2 수정·W6-S1/S2.
+- **[iter-27] W2-S4 완료(A-7 자본 2층)**: `6f99a17` — situation 분배 prior 8종+split_reason·전체 11220 passed·live inert(콜러 미배선 = 후속 wiring). **P-5 등재**: pullback leg2-우위 prior가 qty 단조 게이트에 clamp — owner 결정 대기(권장=계획 사다리 한정 완화·1R 고정 유지). 콜러 wiring+split 분포 집계 = 후속 슬라이스(W1-C2 착지 후).
+- **[iter-26] W6 설계 확정 + S1/S2 착수**: 대시보드 3-part 완료 — R1(R/MFE/MAE None 하드코딩·리더 이원화)·R3(stale mark)·R4(facts 드롭)·신규 사유축 로그 체류 확정. 슬라이스 W6-S1~S5 승인(surface/plan.md). W6-S1+S2(판독 정직화·신규 저장 0) 구현 가동. 병렬: W1-C2 F2 수정·W2-S4·W5-I2.
+- **[iter-25] W1-C2 3채널 합류 → F2 수정 지시**: safety-auditor(S0~S2 없음·apply now) + grok-4.5/codex(S0/S1 없음·**F2=S2 first-wins 심볼붕괴 교차 확증** — auditor가 놓친 걸 교차가 잡음). lead 판정: F2 복합키 수정 후 커밋·F1(touched-held reap)=정당 거동 유지·S3-1/F4 주석 정직화 동봉·F3/F5/F6=기존 패턴 비차단. 동일 에이전트 재개. 병렬: W2-S4·W5-I2·W6 조사.
+- **[iter-24] W1-C2 구현 완료→3채널 검수 가동 + W5-I2·W6조사 착수**: W1-C2(A+B) 구현 보고 — 전체 11194 passed·pre-touch reap(breakout=trigger_level_break 실효)·gap-through 체결 보존·live leg2=synthetic 확정(P-4 등재). 커밋 보류·safety-auditor+grok/codex 검수 중. 병렬: W2-S4(자본 2층)·W5-I2(scan_runner 분리)·W6 대시보드 3-part 조사.
+- **[iter-23] W5-L1 완료**: `d587f42` — situation cohort 3축 additive(리포트 시점 파생 = producer 무접촉·구 레코드 소급·sparse 하한 10)·크립토 P9 예방. regime 축은 honest-skip(생산자 스레딩 = W5-L1b 등재·W1-C2 후). 잔여 2기: W1-C2·W2-S4.
+- **[iter-22b] W2-S3 완료(A-1 해소)**: `608bb1a` — 단일 resolver·파리티 값변경 0 증명·provenance 집계(entry2_by_source). 전체 11175 passed/0 failed. 리터럴 precedence 대신 retrace=deepening cap 보존(trader 기하 §3-J — strict 전환은 별도 슬라이스로 lock). 잔여 2기: W1-C2·W5-L1.
+- **[iter-21b] W3-4 완료**: 접근성격 raw-fact(`099fc24` — ApproachFacts 3종 additive·기존 engine_votes 운반분 재스탬프 금지로 이원화 회피·커버리지 카운터·378 passed). A-6 재료 절반 완료 — 판정 라우팅=W3-5(strategy) 대기. 잔여 3기: W1-C2·W2-S3·W5-L1.
+- **[iter-21] W5-L1 추가 가동**(situation·regime×side 층화 귀속 — additive·sparse no-promote·journal situation 스탬프 포함). 4기 병렬: W1-C2(529 복구 재개)·W2-S3·W3-4·W5-L1.
+- **[iter-20] W2-S3·W3-4 가동**: enter2 단일 resolver 통합(A-1·precedence 구조>retrace>frac>ATR+provenance)·접근성격 raw-fact 스탬프(A-6 재료 절반·판정 없음·커버리지 카운터). 3기 병렬: W1-C2(재개)·W2-S3·W3-4.
+- **[iter-19] W2-S2 완료 + W1-C2 정책 판정·재착수**: W2-S2 `832a711`(RR<1 기하 결격 강등·floor 1.0 strict·style 임계=risk 소관 경계 lock·전체 11126 passed/0 failed). W1-C2 coder의 정당한 STOP(S-2 vs fill-before-stop 불변식 충돌) 접수 → lead 판정 = **A(pre-touch 무효화 reap)+B(post-fill 사유 재라벨) 채택·C(pre-fill 게이트) 기각**(resting-limit 물리에서 터치 후 거절 불가 — 불변식 보존). S-2 완료 정의 정정(entry/plan.md). 동일 에이전트 재개(커밋 금지·검수 체인 유지).
+- **[iter-18] W5-I1 완료 — 전체 스위트 green 회복**: `8f68fec` — 실측 정정(실패 12건·arm_r 단일원인 아님 = P-DYN/M-U6/RESCENARIO 동적 feature 간섭·Group4는 W3-2가 기해소). **커밋 HEAD 기준 11117 passed/0 failed/EXIT 0**. 커밋 경쟁 사고 1건 정직 보고됨(fe9cc3a 혼입→soft reset 복구·W1-C1 손실 0·lead 스택 검증 완료). anticipatory prod 도달성 확인=W4 M-L1 귀속. 가동 중: W1-C2·W2-S2.
+- **[iter-17] S-1 해소 확정 + W1-C2·W2-S2 가동**: W1-C1 착지(`84bd227`·**전체 스위트 11115 passed/0 failed** — W5-I1 수복분 포함 working tree 기준·W5-I1 커밋은 대기). 보완 3건 반영·F2 잔여=breakout_retest_no_ladder 관측(C1c-2). 신규 가동: W1-C2 leg2 ValidityGate(order-path·커밋 금지→검수 선행·advance 단일호출 계약 테스트 추가 지시)·W2-S2 RR<1 기하 결격 강등(floor 1.0 고정·style 임계는 risk 소관 경계 lock).
+- **[iter-16b] W2-S1 완료(S-3 해소)**: `ab74a49` — situation 직교 축 8종·11전략 전수 배정·TP situation 분기·S06 러너 자기충돌 해소(FIXED→OPEN_UPSIDE·nearest→trail)·789 passed·의도 변경 {S05,S06,S09}만 기계강제. 부수: 라이브 스탑 = 구조(resolve_stop_source_level) 1차·tier-ATR 폴백 확정(order_loop.py:3511·risk_sizer.py:264) → W4 M-L1/L3 게이트 입력. 잔여 위험: measured-move leg 정의·opposite_band 발화 빈도 = 평일 shadow prior 보정(주석 lock). ⚠️ W1-C1 보완 WIP가 _wait_feature_state 참조 잔존 중간상태 노출(11건) — 착지 보고에서 수렴 확인 필수.
+- **[iter-15b] W3-3 완료**: 터치 evidence(`ea21577`·231 passed·격리 증명 신규실패 0·base strength 불변). evidence 소비 seam만 제공(candidate 경로에 일봉 history 부재 = 하드 블로커) — 실소비는 W3-5/6 귀속, lead 사전 판단 = **별도 levels-snapshot export 채널 선호**(시나리오 경로 오염 회피·에이전트 추천 동의). 잔여 3기: W1-C1 보완·W5-I1·W2-S1(현재 전체 스위트 13건 실패는 이들 미커밋 과도 상태 — 착지 시 수렴 확인 필요).
+- **[iter-14] 기록 스냅샷 커밋 + W3-3 착수**: flow_V2 캠페인 문서 전체 git 커밋(유실 방지·명시 pathspec)·W3-3(레벨 터치 evidence·opus) 가동. 4기 병렬: W1-C1 보완+커밋·W5-I1·W2-S1·W3-3.
 - **[iter-13] W2-S1 착수**: situation 직교 축(12전략 배정)+TP situation 분기(measured_move×3캡·opposite_band 신설·trail/nearest byte-parity)+S06 gate 충돌 해소(opus 가동). 병렬: W1-C1 보완+커밋·W5-I1 수복. 부수 과제=라이브 스탑 경로 실체 확인(W4 입력).
 - **[iter-12] W1-C1 3채널 검수 합류 → 보완 가동**: grok-4.5+gpt-5.6-sol(교차)·safety-auditor 전부 완료 — S0/커밋차단급 0. 확정 보완 3건(F1 observe advance 순서 파리티=필수·SA-1 EVENT_DRIVEN 강등-라우팅 정렬=candidate_is_breakout 가드·SA-2 state_for 틱 memoize) 구현+커밋 위임(opus). F2=조건부 보존으로 계약 정정(geometry 결격 발화0=정당)·F3 TOCTOU=UNPROVEN 문서·F4/F5=무조치. W5-I1(14건 수복) 병렬 진행 중. 판정 상세=flow_V2/entry/plan.md.
 - **[iter-11] W5 검수 완료 + ★baseline 정정**: "KIS 404 네트워크 플래키" = **오진**(mock transport 결정적 404) — 실체는 결정적 실패 14건(9=arm_r 0.75→0.35 stale 기대·2=marks arity·1=forecast-gate·2=격리 누수). iter-5의 "신규 실패 0" 게이트를 **W5-I1(전체 green 수복)**으로 대체. W5-I1 구현 가동(opus). B-4=전제 stale(라이브-ON)·verify-close. W5-L1/L2/L3·I2·E1 승인(plan.md 기록·E1은 runtime 안정 후). learn 전략 델타(AcceptanceSpec/DSR 부재)=owner 로드맵 후보. 합치기/분리: scan_runner 분리·rename 3건 승인·M-harness 처분=owner(§7 P-3).
@@ -94,4 +134,6 @@
 |---|---|---|---|
 | P-2 | **arm_r 0.75→0.35(M-U9·세션8 커밋) 거동 확인** — pre-TP1 BE arming이 크게 이르러짐(stop_hit↑·time_stop↓). 테스트는 새 거동으로 갱신하나(W5-I1), 전략적 타당성 + M-book 진단(TIME_STOP 5/7)이 stale baseline일 가능성 확인 요청 | 이미 커밋된 prior-first 변경의 사후 확인 | trade/manage/models.py:92·flow_V2/manage/plan.md §7 |
 | P-3 | **M-harness 고아 체인 처분**(entry_selection_report+manage_resim ~898줄·소비자 0) — CLI 배선 vs 삭제 | 코드 자산 처분 판단 | flow_V2/learn/plan.md W5-L3 |
+| P-4 | **leg2 at-touch 게이트 재론(정보)** — live leg2 실체 = synthetic touch-submit MARKET(브로커 미리걸기 아님·position_store.py:348) → at-touch 거절이 live에선 물리적으로 가능. 단 shadow=resting-limit 모델이라 파리티 트레이드오프. 현행 = A(pre-touch reap)+B 채택으로 충분하나, 향후 정책 선택지로 보존 | 정책 선택지 기록(액션 불요) | flow_V2/entry/plan.md §W1-C2 |
+| P-5 | **계획 사다리 leg2-우위 분배 허용 여부** — pullback 45:55 prior가 tranche qty 비증가 게이트에 clamp됨(45:45 균등화·`6f99a17`). 크립토 SSOT(04 Goal §6.2 40:60)·"계획된 물타기 허용" 철학은 leg2-우위 허용 방향 — **권장 = 계획 사다리 한정 qty 단조 완화(1R 총예산 고정 유지)**. 결정 전까지 clamp 유지(안전측) | 리스크 불변식 완화 = 정책급 | trade_plan.py resolve_leg_split·flow_V2/strategy/plan.md W2-S4 |
 | P-1 | **M-L2: EOD 승자 EXIT_OR_REDUCE** — promote 불발 DAY winner의 15:19 전량컷을 부분청산+수익 잔량 오버나이트(1R 상한)로 완화 | 오버나이트 갭리스크 정책급 — 자율 범위 밖 판단. red line(손실 단타→스윙 금지)은 유지(수익 잔량만) | flow_V2/manage/research.md §W4 (크립토 #7/#13 EXIT_OR_REDUCE 정합·현행 eod_flatten.py:44 무조건 FULL_EXIT) |
