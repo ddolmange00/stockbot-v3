@@ -200,6 +200,7 @@ from trade.manage.news_invalidation import (
     NewsDisclosureMonitor,
     NewsInvalidationParams,
     evaluate_news_invalidation,
+    positive_catalyst_severity,
 )
 from trade.manage.position_manager import PositionManager
 from trade.manage.position_store import (
@@ -441,6 +442,10 @@ class OrderRuntime:
     # W5-L2: armed-but-denied 진입 원장(EntryAction.BLOCK/REJECT durable 영속). None=미배선(테스트 hand-build
     # rt·record 무접촉·byte-identical). build_order_runtime 이 파티션 log_dir 홈으로 구성. 기록 fail-soft.
     deny_ledger: DenyLedger | None = None
+    # A2 DART 호재 catalyst → conviction 채널 opt-out(env CATALYST_CONVICTION_ENABLED, ManageParams 경유).
+    # _tick_protect 이 이 값을 읽어 ManageContext.positive_catalyst_severity 주입 여부 결정(caller-side 게이트).
+    # True=기본 ON. False → catalyst None(byte-inert). decider/position_manager 무접촉.
+    catalyst_conviction_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -626,6 +631,9 @@ def build_order_runtime(
         # W5-L2: armed-but-denied 진입 원장 — risk_score.jsonl/reconcile 형제 위치(파티션 log_dir)에
         # 일단위 영속(파티션 firewall 승계·mode 별 분리). 기록 fail-soft(진입 평가 무차단).
         deny_ledger=DenyLedger(runtime.partition.log_dir),
+        # A2: catalyst 채널 opt-out 을 ManageParams(env CATALYST_CONVICTION_ENABLED)에서 승계 → _tick_protect
+        # 이 ctx 주입 여부 게이트. manage_params None(테스트/기본)이면 ManageParams() 기본(True).
+        catalyst_conviction_enabled=(manage_params or ManageParams()).catalyst_conviction_enabled,
     )
 
 
@@ -1499,6 +1507,7 @@ def _manage_position(
     anticipatory_confirm_polls: int = 3,
     pyramid_adds: dict[str, PyramidAddIntent] | None = None,
     alert: Callable[[str], None] | None = None,
+    catalyst_severity: float | None = None,
 ) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
     """Run the synthetic stop for ONE managed position on a PRICED tick and ACT on the verdict.
 
@@ -1570,6 +1579,8 @@ def _manage_position(
                 if hasattr(rt.indicators, "get_intraday_swing_low")
                 else None
             ),
+            # A2: 이미 폴링된 DART 호재 severity(caller 재사용·decider fetch 0). None=무기여·byte-inert.
+            positive_catalyst_severity=catalyst_severity,
         ),
     )
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
@@ -4432,6 +4443,16 @@ def _tick_protect(
             # M-U6: manage 前 anticipatory 상태(직전 틱 streak) 를 forecast 입력으로 넘김.
             _ant_prev = ledger.anticipatory.get(key, AnticipatoryState())
             _ant_params = anticipatory_params or AnticipatoryParams()
+            # A2: DART 호재 severity 를 forecast catalyst 로 주입. _check_news_once 패스-캐시라 아래 M-6
+            # news_invalidation(4483)과 **동일 assessment**·추가 DART 콜 0(monitor 는 심볼당 interval-gate
+            # =≤1콜/300s → 폴 순서 앞당겨도 폴 횟수 불변). working SELL/BUY 심볼은 스킵(4483 게이트 정합·
+            # 진입/청산 진행 중이라 불타기 무관) → catalyst None. news_monitor/now None → None(무기여).
+            _cat_sev = (
+                positive_catalyst_severity(_check_news_once(symbol))
+                if (rt.catalyst_conviction_enabled and news_monitor is not None
+                    and now is not None and not has_ws and not has_wb)
+                else None
+            )
             eval_row, exit_sub = _manage_position(
                 runtime, rt, managed, position, snap,
                 sell_qty_at_submit=attributable, has_working_sell=has_ws,
@@ -4439,6 +4460,7 @@ def _tick_protect(
                 anticipatory_below_streak=_ant_prev.below_streak,
                 anticipatory_confirm_polls=_ant_params.confirm_polls,
                 pyramid_adds=pyramid_adds, alert=alert,
+                catalyst_severity=_cat_sev,
             )
             # S0D-D1: 선제 손절 — manage 가 청산 안 함(exit_sub None=HOLD/TRAIL) ∧ working SELL/BUY 없음
             # ∧ 구조 레벨 있음. band(stop < price < structure_lo)에서 구조 붕괴 확정 시 스톱 前 청산.
@@ -6990,6 +7012,9 @@ def main(argv: list[str] | None = None) -> None:
             "PYRAMID_CONVICTION_GATED", _mp_def.pyramid_conviction_gated),  # M-4 conviction(prior-first)
         pyramid_conviction_add_thr=settings.get_float(
             "PYRAMID_CONVICTION_ADD_THR", _mp_def.pyramid_conviction_add_thr),  # M-4 ADD 임계(shadow-tune)
+        # A2 DART 호재 catalyst → conviction 채널 opt-out(observe/shadow 와 SAME env·단일소스). 기본 ON(prior-first).
+        catalyst_conviction_enabled=settings.get_bool(
+            "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled),
         # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R.
         # alpha C2(shadow-live 파리티): live 도 진입 시점 candidate scenario_target 을 target_at_entry 로 스탬프
         # → "structure_target" 모드에서 실평가(min(entry+tp1_r*R, target)·구조 목표 더 가까우면 조기 익절). 기본

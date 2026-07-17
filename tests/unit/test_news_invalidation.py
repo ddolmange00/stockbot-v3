@@ -18,6 +18,7 @@ from trade.manage.news_invalidation import (
     NewsDisclosureMonitor,
     NewsInvalidationParams,
     evaluate_news_invalidation,
+    positive_catalyst_severity,
 )
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -44,6 +45,35 @@ def _assessment(*report_names: str):
     """실 분류기(assess_recent_disclosures)를 통과시킨 fixture — 분류 계약과 드리프트 없는 입력."""
     recs = [DisclosureRecord(report_nm=nm, rcept_dt=_TODAY) for nm in report_names]
     return assess_recent_disclosures(recs, as_of=_TODAY)
+
+
+# ==================== 순수 평가기 (tri-state honest) ====================
+
+
+# ==================== A2 positive_catalyst_severity 추출 ====================
+
+
+def test_catalyst_severity_none_when_no_assessment():
+    assert positive_catalyst_severity(None) is None
+
+
+def test_catalyst_severity_none_when_no_positive():
+    # 악재만(상폐) → best_positive None → None(호재 추출은 worst 무시).
+    assert positive_catalyst_severity(_assessment("상장폐지 결정")) is None
+
+
+def test_catalyst_severity_extracts_treasury():
+    # 자사주취득결정 = +30(best_positive). float 로 추출.
+    sev = positive_catalyst_severity(_assessment("주요사항보고서(자기주식취득결정)"))
+    assert sev == 30.0
+
+
+def test_catalyst_severity_picks_best_positive():
+    # 공급계약(+20) + 자사주(+30) 공존 → 가장 긍정(+30).
+    sev = positive_catalyst_severity(
+        _assessment("단일판매ㆍ공급계약체결", "주요사항보고서(자기주식취득결정)")
+    )
+    assert sev == 30.0
 
 
 # ==================== 순수 평가기 (tri-state honest) ====================

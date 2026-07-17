@@ -92,6 +92,18 @@ class NewsInvalidationVerdict:
     categories: tuple[str, ...]
 
 
+def positive_catalyst_severity(assessment: DisclosureAssessment | None) -> float | None:
+    """A2: assessment 의 호재(best_positive) severity 추출 → exit_forecast catalyst 입력(ADD 촉매).
+
+    이미 폴링된 DisclosureAssessment(news_invalidation 이 소비하는 것과 동일 객체)에서 **양성** 공시
+    severity 만 뽑아 ManageContext.positive_catalyst_severity 로 넘긴다. 음성 공시(worst)는 여기서
+    무시 — evaluate_news_invalidation 이 별경로로 소비. 데이터 부재/호재 없음 → None(무기여·byte-inert).
+    추가 DART 콜 0(caller 가 이미 손에 쥔 assessment 재사용)."""
+    if assessment is None or assessment.best_positive is None:
+        return None
+    return float(assessment.best_positive.severity)
+
+
 def evaluate_news_invalidation(
     assessment: DisclosureAssessment | None,
     params: NewsInvalidationParams,

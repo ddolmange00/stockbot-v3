@@ -158,6 +158,11 @@ def resim_campaign(
                 # baseline: 축 None(현 브랜치 미소비·forecast OFF). day_high/low 는 무해(구조축=OFF).
                 rvol=None, rsi=None, regime_state=None,
                 vwap=None, day_high=bar.high, day_low=bar.low,
+                # A2: replay 는 forward 일봉만 재현 — 보유 중 DART 호재 폴을 재현할 소스가 없다.
+                # ∴ positive_catalyst_severity=None(기본·byte-inert). 라이브/shadow 는 매 패스 폴하나
+                # resim 은 catalyst 축 미재현 = 정직한 fidelity 갭(§3-J lock·conviction 게이트 OFF 와 동류).
+                # 동류 갭(S3-2·§3-J): live_swing_low 도 미설정(None) → M-L3 러너 구조 트레일 미재현(일봉
+                # forward 로 분봉 스윙 저 재구성 불가 = 내재 한계) — 이 두 축의 효과 측정은 shadow 경로 의존.
             )
             res = mgr.manage(pos, ctx)
             action = res.action

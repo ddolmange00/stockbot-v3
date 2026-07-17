@@ -447,6 +447,10 @@ class ShadowBook:
         # 미지정 = ManageParams() default(order_loop env 미설정 시와 동일) — observe 배선(S3)이 order_loop 과
         # 같은 env-tuned params 를 주입해 완전 일치시킨다(현 default = 충실한 baseline).
         self._manager = PositionManager(manage_params)
+        # A2 DART 호재 catalyst → conviction 채널 opt-out(env CATALYST_CONVICTION_ENABLED·ManageParams 경유).
+        # consider_manage_key 가 이 값을 읽어 ctx.positive_catalyst_severity 주입 여부 게이트(caller-side·decider
+        # 무접촉). True=기본 ON(prior-first)·False → catalyst None(byte-inert).
+        self._catalyst_conviction_enabled = (manage_params or ManageParams()).catalyst_conviction_enabled
         self._limit_timeout_sec = float(limit_timeout_sec)  # PULLBACK_LIMIT 만료 horizon(모델 파라미터)
         # 실거래 충실 slippage(2.6-③·[[feedback-shadow-faithful-to-live-20260629]]): MARKET 체결(IMMEDIATE 진입·
         # 모든 청산 SELL)은 관측가보다 불리하게 체결(매수↑·매도↓). LIMIT 체결(PULLBACK 앵커)은 slippage 0(내가
@@ -2243,9 +2247,13 @@ class ShadowBook:
 
     def _apply_pyramid_add(
         self, key: str, add_qty: int, *, price: float, now: datetime,
+        catalyst_severity: float | None = None,
     ) -> None:
         """M-4 피라미딩 추가 leg 을 관측가로 체결 모델링 + Position replace(총-1R 고정 수학·raise-only stop).
         ``key`` = position 복합키(F2·consider_manage 가 해석해 전달).
+
+        A2 관측: ``catalyst_severity`` = 이 add 발화 시점의 DART 호재 severity(있으면 >0·없으면 None) —
+        FILL payload 에 기록해 "불타기 with/without 호재" cohort net-R 측정을 가능하게 한다(판정 무영향·관측만).
 
         진입 리스크 게이트(gross/heat/DD)를 add notional 에도 적용 — 캡 초과면 no-ADD(로그·포지션 무변).
         entry_risk_krw=0 을 전달: 피라미딩은 전체 스탑을 올려 총리스크 ≤ 최초 1R 을 유지하므로 add 가 포트
@@ -2296,6 +2304,9 @@ class ShadowBook:
                         fill_id=sp.trade_id, is_pyramid=True, pyramid_count=pos.pyramid_count + 1,
                     ).to_dict(),
                     "new_stop": new_stop,
+                    # A2 관측: 이 불타기 발화 시점의 DART 호재 severity(없으면 None). "with/without 호재"
+                    # 불타기 cohort net-R 측정용(판정 무영향·순수 관측 스탬프).
+                    "catalyst_severity": catalyst_severity,
                 },
             )
         )
@@ -2853,6 +2864,7 @@ class ShadowBook:
         rvol: float | None = None, rsi: float | None = None, regime_state: str | None = None,
         pattern_snapshot: object | None = None,
         live_swing_low: float | None = None,
+        positive_catalyst_severity: float | None = None,
     ) -> None:
         """한 반사실 포지션(복합키)을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage
         사용. ``key`` = positions 복합키(③-b 순회 축 — 공존 setup 각각 독립 관리·스톱 발화).
@@ -2898,6 +2910,8 @@ class ShadowBook:
         # (축 부재 → forecast 중립·byte-inert 폴백).
         # M-U6: thesis 채널 — anticipatory 직전 틱 streak 을 forecast 급감 입력으로(하드 청산 대체 아님).
         _ant_streak = sp.anticipatory.below_streak
+        # A2: catalyst 채널 opt-out 게이트(caller-side) — 비활성 시 호재 severity 를 무시(None·byte-inert).
+        _cat_sev = positive_catalyst_severity if self._catalyst_conviction_enabled else None
         result = self._manager.manage(
             pos,
             ManageContext(
@@ -2911,6 +2925,8 @@ class ShadowBook:
                 orb_low=pos.orb_low,
                 orb_high=pos.orb_high,
                 live_swing_low=live_swing_low,
+                # A2: 이미 폴링된 DART 호재 severity(caller 재사용·decider fetch 0·opt-out 게이트 적용). None=무기여.
+                positive_catalyst_severity=_cat_sev,
             ),
         )
         ts = now.isoformat()
@@ -2920,7 +2936,9 @@ class ShadowBook:
         #    적용(_entry_risk_gate_blocked·기존 진입 사이트와 동일 소스) — 캡 초과면 no-ADD(로그). ADD 는 EXIT/
         #    청산 경로와 배타(decider 가 stop/giveback/TP/trail 미발화 시에만 제안) → 여기서 처리 후 return.
         if result.action is PositionAction.ADD and result.add_qty >= 1:
-            self._apply_pyramid_add(key, result.add_qty, price=price, now=now)
+            self._apply_pyramid_add(
+                key, result.add_qty, price=price, now=now, catalyst_severity=_cat_sev,
+            )
             self._persist()
             return
 

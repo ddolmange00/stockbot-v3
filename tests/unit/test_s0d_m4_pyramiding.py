@@ -76,6 +76,8 @@ def _tick(price: float, *, data_ok: bool = True, **axes) -> ManageContext:
 # 100-scale conviction 축(실측: 아래=lean ADD·score 1.7 / weak=HOLD).
 _ADD_AXES = {"vwap": 105.0, "day_high": 112.0, "day_low": 100.0, "rsi": 75.0, "rvol": 2.5}
 _WEAK_AXES = {"vwap": 112.0, "day_high": 112.0, "day_low": 100.0, "rsi": 45.0, "rvol": 0.3}
+# A2 borderline(실측: 3축 present·plain score 1.08=HOLD < add_thr 1.2·catalyst +0.4 → 1.48=ADD).
+_BORDERLINE_AXES = {"vwap": 105.0, "day_high": 112.0, "day_low": 100.0, "rsi": 60.0, "rvol": 1.0}
 
 
 # --------------------------------------------------------------------------- #
@@ -155,6 +157,15 @@ def test_params_arm_r_must_be_ge_time_stop_min_mfe():
     ManageParams(pyramid_arm_r=1.0, time_stop_min_mfe_r=0.5)  # 기본 안전
 
 
+@pytest.mark.parametrize("bad", [1, 0, "true", None])
+def test_params_catalyst_conviction_enabled_must_be_bool(bad):
+    # A2: bool footgun 배제(int/None/str = fail-loud). True/False 만 합법.
+    with pytest.raises(ValueError, match="catalyst_conviction_enabled"):
+        ManageParams(catalyst_conviction_enabled=bad)
+    ManageParams(catalyst_conviction_enabled=True)   # 기본 ON
+    ManageParams(catalyst_conviction_enabled=False)  # opt-out 합법
+
+
 # --------------------------------------------------------------------------- #
 # env 배선 경계 (PYRAMID_* — live/shadow SAME env 단일소스)
 # --------------------------------------------------------------------------- #
@@ -170,6 +181,8 @@ def test_pyramid_env_keys_wired_in_both_loops():
         'settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds)',
         'settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio)',
         'settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r)',
+        # A2: 호재 catalyst 채널 opt-out — live/shadow SAME env(단일소스·드리프트 가드).
+        'settings.get_bool(\n            "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled)',
     )
     for mod in (_rl, _ol):
         src = Path(mod.__file__).read_text()
@@ -242,6 +255,30 @@ class TestPyramidConvictionGate:
         res = PositionManager(_params(pyramid_conviction_gated=False)).manage(
             _tp1_locked_pos(), _tick(110.0))
         assert res.action is PositionAction.ADD
+
+    # ── A2 DART 호재 catalyst → conviction ────────────────────────────────────
+    def test_catalyst_flips_borderline_conviction_to_add(self):
+        # 3축 present·borderline(plain HOLD·score<add_thr)에 호재 severity → catalyst_bias 가 ADD 문턱을 넘김.
+        gated = _params(pyramid_conviction_gated=True)
+        plain = PositionManager(gated).manage(_tp1_locked_pos(), _tick(110.0, **_BORDERLINE_AXES))
+        assert plain.action is not PositionAction.ADD  # 호재 없으면 HOLD(불타기 안 함)
+        with_cat = PositionManager(gated).manage(
+            _tp1_locked_pos(), _tick(110.0, positive_catalyst_severity=30.0, **_BORDERLINE_AXES))
+        assert with_cat.action is PositionAction.ADD and with_cat.reason == "pyramid_add"
+
+    def test_catalyst_cannot_add_without_two_axes(self):
+        # 호재만 강해도 축<2 이면 ADD 불가(min_axes red line — 호재 단독 불타기 금지).
+        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
+            _tp1_locked_pos(), _tick(110.0, vwap=105.0, positive_catalyst_severity=30.0))  # 구조 축만(n=1)
+        assert res.action is not PositionAction.ADD
+
+    def test_catalyst_never_forces_exit(self):
+        # 호재는 EXIT 를 만들지 않는다(≥0 클램프). 강 conviction+호재 = ADD, 절대 EXIT 아님.
+        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
+            _tp1_locked_pos(), _tick(110.0, positive_catalyst_severity=30.0, **_ADD_AXES))
+        assert res.action in (PositionAction.ADD, PositionAction.HOLD, PositionAction.TRAIL,
+                              PositionAction.TIGHTEN_SL)
+        assert res.action is not PositionAction.FULL_EXIT
 
     def test_add_thr_tunable_stricter_blocks_strong(self):
         # add_thr 상향(2.0) = 엄격화 → 강 conviction(score 1.7)도 임계 미달로 차단(shadow-tune 노브).

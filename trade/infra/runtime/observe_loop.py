@@ -151,6 +151,7 @@ from trade.manage.news_invalidation import (
     DEFAULT_NEWS_CHECK_INTERVAL_SEC,
     NewsDisclosureMonitor,
     NewsInvalidationParams,
+    positive_catalyst_severity,
 )
 
 # kis_feed / replay_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
@@ -1292,10 +1293,16 @@ def _run_shadow_step(
         _swing_lo = None
         if indicators is not None and hasattr(indicators, "get_intraday_swing_low"):
             _swing_lo = indicators.get_intraday_swing_low(sym)
+        # A2: DART 호재 severity 를 forecast catalyst 로 주입. _check_news_once 패스-캐시라 아래 M-6
+        # news_invalidation(1309)과 **동일 assessment**·추가 DART 콜 0(monitor 는 심볼당 interval-gate).
+        # 폴 순서상 manage 前 캐시를 채워도 폴 횟수 불변(캐시 hit) — 이 심볼은 지금 관리 중인 보유분이라
+        # 폴 자격 이미 충족. news_monitor None(분석키 부재) → None(무기여·byte-inert).
+        _cat_sev = positive_catalyst_severity(_check_news_once(sym)) if news_monitor is not None else None
         shadow_book.consider_manage_key(
             key, snap, now=now, rvol=rvol, rsi=rsi, regime_state=regime_state,
             pattern_snapshot=_pat_snap,
             live_swing_low=_swing_lo,
+            positive_catalyst_severity=_cat_sev,
         )
         # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
         # key not in positions 면 청산됨 → no-op.
@@ -3017,6 +3024,9 @@ def main(argv: list[str] | None = None) -> None:
             "PYRAMID_CONVICTION_GATED", _mp_def.pyramid_conviction_gated),  # M-4 conviction(prior-first)
         pyramid_conviction_add_thr=settings.get_float(
             "PYRAMID_CONVICTION_ADD_THR", _mp_def.pyramid_conviction_add_thr),  # M-4 ADD 임계(shadow-tune)
+        # A2 DART 호재 catalyst → conviction 채널 opt-out(order_loop 과 SAME env·단일소스). 기본 ON(prior-first).
+        catalyst_conviction_enabled=settings.get_bool(
+            "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled),
         # M-9 부분 손절(리스크 축소) — 기본 OFF(RISK_CUT_ENABLED=False → 이 분기 무발화·byte-불변). E4 합의가
         # 약해 prior-first 로 owner 가 shadow A/B 로 켜는 노브. fail-loud 는 ManageParams.__post_init__.
         risk_cut_enabled=settings.get_bool("RISK_CUT_ENABLED", _mp_def.risk_cut_enabled),
