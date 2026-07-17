@@ -75,24 +75,16 @@ no_stop_level 등 21 스킵+쿨다운 34 차단·시나리오 무효화→워치
 - **W7-3 2-lane 표시**: origin 축으로 surface_export·dashboard 시나리오 섹션 분리("오늘 스캔 후보 실시간 시나리오" /
   "워치리스트 매매 시나리오") — owner 지시 형식.
 - (owner-only, 코드 밖) **P-0**: 고장 러너 재기동 + 주 키 prod 전환+ENABLE_TRADING=false 결정(§7).
-- **W7 잔여위험 등재(§B — 검수발·해소 귀속 명시)**: ①**S3 latent(W7-1a 검수 MERGE-OK 부속)**: enqueue pre-position
-  좌표-refresh 가 `rewrite_preentry` raise-only 상향을 되돌림(scan re-enqueue 선재 패턴·re-intake 5분 cadence 증폭·
-  다음 observe 틱 재상향 = 노출창 수초·1R/anti-martingale 무위반) — 해소 = S5 candidate_view 좌표 소유권 정리 시
-  "enqueue 좌표-refresh vs rewrite_preentry raise-only" 충돌을 함께 닫는다(귀속: 본 W7 후속 슬라이스). ②NIT 4(W7-1a):
-  DATA_STATE_DIR 해석 헬퍼 통일·flock degraded 2-writer 테스트·intake_summary 로그 재방출 노이즈(durable 미오염 확인)·
-  재-intake 영속 실패 관측성. ③NIT 2(W7-3): offline lane blank_reason passthrough·워치 lane blank 문구. ④**S3(W7-2 검수)**:
-  워치 강등이 심볼 단위(WatchlistRecord 에 playbook 축 없음) — 한 셋업 abort 가 같은 심볼의 다른 살아있는 셋업까지 워치에서
-  제거(trade-inert: 진입 후보는 큐 소싱이라 잔존 시나리오 평가 지속·다음 스캔 재등록 가능) — 해소 = 워치리스트 per-setup 축
-  도입 시 함께(귀속: W7 후속). W7-2 검수의 락 경합·on_date tz 2건은 보완으로 즉시 수정(잔여 아님). ⑤**S2 운영결함
-  (07-17 15:40 실측)**: retention 로그 프루닝(18098c7)이 **가동 중 프로세스가 열어둔 logs/trade_runner.log 를 삭제**
-  (14:42 스윕·lsof 실증 — 프로세스는 고아 inode 에 계속 write) → 장애 진단 관측 완전 유실. 해소 = 프루닝이 활성 로그
-  (당일/열린 파일)를 제외하도록 수정(귀속: W7 polish 슬라이스). ⑥**MINOR 4(W7-1b 검수 `0b88666`)**: (a)coord_source
-  contract-lie — rescue 적재 후 scan re-enqueue 시 좌표는 scan-fresh 인데 라벨은 intraday_rescue 잔존(측정 코호트 오염
-  소지·발주 무영향) — 해소 = 병합 시 incoming coord_source 채택 재설계 or 측정 소비 전 계약 정리(귀속: W7 polish·측정
-  소비 배선 전 필수) (b)entry2 무효화 후 plan_risk_krw/plan_qty_leg1 과대 잔존(보수 방향·EB-5 skip 실코드 확인) — 워치
-  per-setup 축과 함께 (c)quote 미구성 prod 가동 시 지표 fetch 가 main 키 rate 소비(현 env 는 quote 구성됨 — 문서화만)
-  (d)픽스처 피드-빌드 부작용 = 전체 pytest exit=0 실측으로 폐쇄. NIT 는 W7 마감 polish 슬라이스에서 일괄 처리 또는
-  정당 사유와 함께 기각 기록.
+- **W7 잔여위험 등재(§B — polish 정산 2026-07-17 저녁·해소=✅ 커밋 명시)**:
+  ✅①enqueue 좌표-refresh vs raise-only → **해소**(`9078294` — stop=max 병합+공유 `_reconcile_stop_raise`·S5 대기 불요)
+  ✅②NIT 4(W7-1a) → **전부 해소**(`9078294` — resolve_state_dir 12사이트·2-writer flock 테스트·로그 소스 분리+durable
+  구조 가드·실패 5회 warning 재승격) ✅③NIT 2(W7-3) → **해소**(`1ef2674` — offline blank passthrough·등록수 3분기)
+  ✅⑥(a)coord_source → **해소**(`9078294` — 라벨=incoming+계약 정밀화[stop=lifecycle 필드 명시]) ✅⑥(b)plan_risk 과대
+  → **해소**(`9078294` — stop 변경 시 전-leg 재계산) ✅⑥(c) → 문서화 완료 ✅⑥(d) → 실측 폐쇄.
+  **잔존 open**: ④워치 강등 심볼 단위(per-setup 축 도입 시 — trade-inert·귀속: W7 후속) · ⑤S2 로그 프루닝 활성 파일
+  삭제(**마감 슬라이스 진행 중** — 근본원인 확정+활성 로그 구조 제외) · (신규·polish A 보고) surface_export 스케줄러
+  warn-once 동일클래스(마감 슬라이스 포함) · kill_switch/auth/order-path 의 DATA_STATE_DIR inline 해석은 의도적 미전환
+  (거동 정합 확인·전환은 deep-review 게이트 — 문서 lock) · W7-1b rescue 실효율/interval prior = 평일 shadow 실측.
 **각 스테이지 공통 3-part**: ①기존 구현 검토(file:line) ②보완 발굴(조사·크립토 정수 대조) ③설계 완성 → 구현 → 검수(opus/grok/codex) → 보완 → 커밋.
 
 ## 5. 모델 라우팅 (fable 토큰 절약 — owner 지시)
