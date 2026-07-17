@@ -39,3 +39,9 @@ updated: 2026-07-17
 - 충돌 실체: S-2(존 도달≠자동 체결) vs fill-before-stop 측정 불변식(crash-fill 삭제=상방편향·[[feedback-shadow-faithful-to-live]]). **resting-limit 물리에서 "터치 후 거절"은 실거래 불가** → pre-fill 게이트(C안) 기각.
 - **채택 = A(pre-touch 상시 재판정→arm 철회·reap 사유 기록) + B(post-fill reap 사유를 invalidation 어휘로 재라벨)**. A의 실효 축 = trigger_level_break(돌파 실패·leg2 도달 전 발동)·vwap_loss·rvol_collapse·TTL — 트레이더의 "2차 지정가 걷기"와 동형. 단일봉 crash-through 체결 잔존 = resting order의 정직한 물리(손실 cohort 보존 = 측정 무결성).
 - S-2 완료 정의 정정: "붕괴 매수 완전 차단"이 아니라 "**대기 중 셋업 사망 시 leg2 철회**(pre-touch) + 체결분 사유 정직 기록". live leg2가 브로커-resting인지 synthetic touch-submit인지 실체 확인을 구현 보고에 포함(synthetic이면 at-touch 게이트 재론 여지 — 별도 정책 항목).
+
+## 캠페인 후속 — 시나리오 re-intake 루프 (등재 2026-07-17 13:4x — W5 에이전트 운영 조사 발굴·lead 승인)
+> 실재 갭 3건: ①부팅 re-intake 부재(재시작 시 직전 후보 파일 재변환 없음) ②장중 re-intake 부재(no_stop_level 등 스킵 후보(당일 21건)가 다음 스캔 슬롯까지 재시도 0 — 장중 스탑 형성돼도 시나리오 미생성) ③워치리스트 88종 장중 시나리오 생성 주체 부재(시세 감시만).
+- [ ] RE-INTAKE-1: 경량 re-intake 루프 — N분 주기(prior 10분·env), 대상 = 직전 후보(스킵 포함)+워치리스트, 분봉으로 stop 좌표 재산출 → 기존 `scenarios_from_candidates` 재호출(신규 primitive 0·rate 예산 내). 발견(스캔)/감시(틱) 2단 구조 유지 — "좌표 생성이 발견에만 묶인" 갭만 해소. 쿨다운·dedup(기존 enqueue 규칙) 그대로 통과.
+- [ ] RE-INTAKE-2: 부팅 시 직전 후보 파일 1회 re-intake(큐 재수화 보완).
+- 검증: 오프라인 replay(스킵 21건 케이스) + 평일 shadow. 착수 = owner 확인 후(캠페인 밖 신규 기능).
