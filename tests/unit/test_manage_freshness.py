@@ -479,61 +479,63 @@ def _ledger():
     return LoopLedger()
 
 
-def _note(ledger, age, alerts, *, max_age=120.0, stale_ticks=3):
+def _note(ledger, age, alerts, *, at, max_age=120.0, alert_sec=180.0):
+    from datetime import timedelta
+
     from trade.infra.runtime.order_loop import StaleProtectionParams, _note_snapshot_age
 
     _note_snapshot_age(
         ledger, SYM, age,
-        StaleProtectionParams(data_stale_ticks=stale_ticks, max_snapshot_age_sec=max_age),
+        StaleProtectionParams(stale_alert_sec=alert_sec, max_snapshot_age_sec=max_age),
+        now=NOW_DT + timedelta(seconds=at),
         alert=alerts.append,
     )
 
 
 def test_s21_sustained_age_stale_escalates_once():
-    """연속 나이-stale 이 data_stale_ticks 도달 -> CRITICAL 1회(에피소드당) — 무음 동결 금지."""
+    """나이-stale 이 stale_alert_sec 지속 -> CRITICAL 1회(에피소드당) — 무음 동결 금지. F-6: 초 축."""
     led, alerts = _ledger(), []
-    for _ in range(5):
-        _note(led, 300.0, alerts, stale_ticks=3)
+    for at in (0, 60, 120, 185, 250):  # 185s 시점에 임계(180s) 돌파·이후 dedup
+        _note(led, 300.0, alerts, at=at)
     assert len(alerts) == 1, "1회/에피소드 dedup 이 깨졌다(스팸) 또는 0회(무음)"
     assert "DATA STALE" in alerts[0]
-    assert led.age_staleness[SYM] == 5
 
 
 def test_s21_transient_stale_below_threshold_is_silent():
-    """임계 미만의 일시 stale 은 경보 없음(오탐 소음 방지)."""
+    """임계 미만의 일시 stale 은 경보 없음(오탐 소음 방지) — 관측 횟수 무관·경과 초 기준."""
     led, alerts = _ledger(), []
-    _note(led, 300.0, alerts, stale_ticks=3)
-    _note(led, 300.0, alerts, stale_ticks=3)
+    for at in (0, 50, 100, 170):  # 4회 관측이지만 170s < 180s
+        _note(led, 300.0, alerts, at=at)
     assert alerts == []
 
 
 def test_s21_fresh_observation_rearms():
-    """fresh 관측 -> 카운터 0 + 경보 재무장(다음 에피소드에서 다시 1회 발화)."""
+    """fresh 관측 -> 에피소드 종료 + 경보 재무장(다음 에피소드에서 다시 1회 발화)."""
     led, alerts = _ledger(), []
-    for _ in range(3):
-        _note(led, 300.0, alerts)          # 에피소드 1 -> 경보 1
-    _note(led, 5.0, alerts)                # fresh -> 재무장
-    assert SYM not in led.age_staleness
+    for at in (0, 100, 185):
+        _note(led, 300.0, alerts, at=at)          # 에피소드 1 -> 경보 1
+    _note(led, 5.0, alerts, at=200)               # fresh -> 재무장
+    assert SYM not in led.age_stale_since
     assert SYM not in led.alerted_stale
-    for _ in range(3):
-        _note(led, 300.0, alerts)          # 에피소드 2 -> 경보 1 더
+    for at in (210, 300, 395):
+        _note(led, 300.0, alerts, at=at)          # 에피소드 2 -> 경보 1 더
     assert len(alerts) == 2
 
 
 def test_s21_unknown_age_is_fresh():
     """나이 미상(None) = 게이트 fail-open 과 정합 — stale 로 세지 않는다."""
     led, alerts = _ledger(), []
-    for _ in range(5):
-        _note(led, None, alerts)
-    assert alerts == [] and SYM not in led.age_staleness
+    for at in (0, 100, 200, 300):
+        _note(led, None, alerts, at=at)
+    assert alerts == [] and SYM not in led.age_stale_since
 
 
 def test_s21_gate_off_never_escalates():
-    """상한 None(게이트 off) -> 카운터·경보 전무(구 거동 byte-보존)."""
+    """상한 None(게이트 off) -> 에피소드·경보 전무(구 거동 byte-보존)."""
     led, alerts = _ledger(), []
-    for _ in range(5):
-        _note(led, 9999.0, alerts, max_age=None)
-    assert alerts == [] and SYM not in led.age_staleness
+    for at in (0, 100, 200, 300):
+        _note(led, 9999.0, alerts, at=at, max_age=None)
+    assert alerts == [] and SYM not in led.age_stale_since
 
 
 def test_s21_wired_after_manage_in_tick_protect():
@@ -546,3 +548,64 @@ def test_s21_wired_after_manage_in_tick_protect():
     assert "_note_snapshot_age(" in src
     # 구 코드의 무조건 재무장(priced 즉시 discard)이 남아 있으면 에피소드 dedup 이 매틱 풀린다.
     assert 'ledger.alerted_stale.discard(symbol)  # feed recovered' not in src
+
+
+# ════════════ F-6(PLAN §6-1): stale 임계 = 틱 카운트 → 경과 초 (위험 노출을 벽시계로 bound) ════════════
+#
+# 구 StaleProtectionParams(ticks=3, data_stale_ticks=12)는 "2~5s 틱" 전제 — 실측 틱은 16s~수 분이라
+# 선제 flatten 이 ~50s~수 분, 알림이 ~3.3분+ 으로 출렁였다. 무가격 위험 노출(가격이 스톱을 뚫는데
+# 못 보는 시간)은 벽시계에 비례하므로 판정 축을 초로 교체한다:
+#   unpriced_grace_sec(60.0 prior = 구 의도 "연속 3회 관측 기회 상실" x 장중 실측 pass p50 16s ≈ 48s
+#   → margin 라운드) · stale_alert_sec(180.0 = heartbeat 임계 정렬 — 3분 데이터 신뢰불가 = 운영자 개입급).
+
+
+def test_f6_params_are_seconds_based():
+    """구 틱 파라미터는 제거되고(전면 교체·dead 금지) 초 파라미터가 선다."""
+    p = StaleProtectionParams()
+    assert p.unpriced_grace_sec == 60.0
+    assert p.stale_alert_sec == 180.0
+    assert not hasattr(p, "ticks")
+    assert not hasattr(p, "data_stale_ticks")
+
+
+@pytest.mark.parametrize("bad", [{"unpriced_grace_sec": 0.0}, {"unpriced_grace_sec": -1.0},
+                                 {"stale_alert_sec": float("nan")}])
+def test_f6_params_fail_loud(bad):
+    with pytest.raises(ValueError):
+        StaleProtectionParams(**bad)
+
+
+def test_f6_age_stale_escalation_is_time_based():
+    """S2-1 알림도 초 축: stale 지속 stale_alert_sec 도달 -> 1회 경보 (관측 횟수 무관)."""
+    from datetime import timedelta
+
+    from trade.infra.runtime.order_loop import LoopLedger, _note_snapshot_age
+
+    led, alerts = LoopLedger(), []
+    t0 = NOW_DT
+    p = StaleProtectionParams(stale_alert_sec=180.0, max_snapshot_age_sec=120.0)
+    # 2회 관측·170초 경과 — 미도달(구 축이면 12틱을 세느라 시간과 무관했다)
+    _note_snapshot_age(led, SYM, 300.0, p, now=t0, alert=alerts.append)
+    _note_snapshot_age(led, SYM, 300.0, p, now=t0 + timedelta(seconds=170), alert=alerts.append)
+    assert alerts == []
+    # 3회째·185초 경과 — 도달
+    _note_snapshot_age(led, SYM, 300.0, p, now=t0 + timedelta(seconds=185), alert=alerts.append)
+    assert len(alerts) == 1
+    # fresh -> 재무장
+    _note_snapshot_age(led, SYM, 5.0, p, now=t0 + timedelta(seconds=200), alert=alerts.append)
+    assert SYM not in led.age_stale_since and SYM not in led.alerted_stale
+
+
+def test_f6_prune_backstop_covers_episode_timestamps(tmp_path):
+    """검수 latent 잠금: 구조적 prune 백스톱이 blind_since/age_stale_since 도 커버한다.
+
+    blind_since 는 flatten 을 게이팅하므로, 어떤 removal 경로가 pop 정리를 잊어도 재진입 심볼이
+    stale 에피소드 시각을 상속해 60s 유예 없이 보호 SELL 이 오발하면 안 된다.
+    """
+    import inspect
+
+    from trade.infra.runtime import order_loop as ol
+
+    src = inspect.getsource(ol._tick_protect)
+    assert "ledger.blind_since if s not in managed_symbols_post" in src
+    assert "ledger.age_stale_since if s not in managed_symbols_post" in src

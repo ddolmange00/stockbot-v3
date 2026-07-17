@@ -188,3 +188,53 @@ def test_safe_fire_calls_then_swallows_and_handles_none():
 
     hb.safe_fire(_boom, 1, "x")  # must NOT raise
     hb.safe_fire(None, 1, "x")   # None callback is a no-op
+
+
+# ════════════ F-6(PLAN §6-1): 진행 심장(progress pulse) — 긴 틱 오탐 제거 ════════════
+#
+# heartbeat 는 틱 **완료 후**에만 발화했다 — 실측 틱이 수십 초~수 분(N·C 에 선형)이라 정상 틱이
+# checker 임계(180s)를 넘겨 "봇 응답 없음" 오탐 + 진짜 hang 이 오탐에 묻혔다. 임계 상향은 진짜
+# hang 감지를 늦추는 나쁜 트레이드(미탐 증가) → **루프 진행 자체에서 심장이 뛰게** 한다: 틱 내부의
+# KIS 폴/manage 루프가 스로틀된 pulse 를 호출(기본 30s 간격) → hang granularity ≈ 1 KIS 콜 최악
+# 48.5s + 30s < 180s = 임계 유지·오탐 0·미탐 없음. (데몬 스레드 심장은 메인 루프 hang 을 못 잡아 기각.)
+
+
+def test_progress_pulse_throttles(tmp_path):
+    from trade.infra.runtime.heartbeat import make_progress_pulse
+
+    fired: list[tuple[int, str]] = []
+    clock = {"t": 0.0}
+    pulse = make_progress_pulse(
+        lambda n, status: fired.append((n, status)),
+        min_interval_sec=30.0, mono_fn=lambda: clock["t"],
+    )
+    pulse(1)                    # 첫 호출 = 즉시 발화
+    pulse(1)                    # 0s 경과 — 스로틀
+    clock["t"] = 10.0
+    pulse(1)                    # 10s — 스로틀
+    clock["t"] = 31.0
+    pulse(1)                    # 31s — 발화
+    clock["t"] = 45.0
+    pulse(2)                    # 14s — 스로틀 (틱 번호 바뀌어도 시간 기준)
+    clock["t"] = 62.0
+    pulse(2)                    # 발화
+    assert fired == [(1, "running"), (1, "running"), (2, "running")]
+
+
+def test_progress_pulse_none_heartbeat_is_noop():
+    from trade.infra.runtime.heartbeat import make_progress_pulse
+
+    pulse = make_progress_pulse(None)
+    pulse(1)  # no-op — 크래시 없음(heartbeat 미배선 경로)
+
+
+def test_order_tick_pulses_inside_snapshot_poll(tmp_path):
+    """배선(프로덕션 배치): 스냅샷 폴 루프가 심볼마다 progress 를 호출한다 — 틱이 길어도 심장이 뛴다."""
+    import inspect
+
+    from trade.infra.runtime import order_loop as ol
+
+    sync_src = inspect.getsource(ol._tick_sync)
+    assert "progress" in sync_src, "_tick_sync 폴 루프에 진행 심장 미배선"
+    protect_src = inspect.getsource(ol._tick_protect)
+    assert "progress" in protect_src, "_tick_protect manage 루프에 진행 심장 미배선"

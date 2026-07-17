@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import dataclasses as _dc
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -807,11 +807,13 @@ def test_stale_protection_defers_and_surfaces_for_working_buy(tmp_path):
     pos = _position(entry=70000.0, stop=60000.0)  # R = 10000
     ledger = LoopLedger()
     ledger.last_price[SYM] = 63000.0  # danger: 60000 < 63000 <= 60000 + 0.5*10000
-    ledger.staleness[SYM] = 5  # >= ticks (default 3)
+    ledger.staleness[SYM] = 5
+    ledger.blind_since[SYM] = _FRI_MIDDAY  # F-6: 에피소드 시작 시각(경과 초 판정 축)
 
     _eval, sub = _stale_protection(
         runtime, rt, pos, ledger, StaleProtectionParams(),
         sell_qty_at_submit=10, has_working_sell=False, has_working_buy=True,
+        now=_t(90),  # elapsed 90s >= grace 60s
     )
     assert sub is not None and sub.action == "defer_working_buy"  # surfaced, not silent
     assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]  # no SELL placed
@@ -820,6 +822,7 @@ def test_stale_protection_defers_and_surfaces_for_working_buy(tmp_path):
     _eval2, sub2 = _stale_protection(
         runtime, rt, pos, ledger, StaleProtectionParams(),
         sell_qty_at_submit=10, has_working_sell=False, has_working_buy=False,
+        now=_t(90),
     )
     assert sub2 is not None and sub2.action == "stale_protective_exit"
 
@@ -1068,7 +1071,13 @@ def test_mtm_falls_back_to_injected_pnl_without_equity(tmp_path):
 
 # A wide-stop position: entry 70000, stop 60000 -> R 10000, tp1 80000 (far, so a mid price HOLDs).
 # Danger zone = 60000 < last <= 60000 + 0.5*10000 = 65000.
-_TICKS2 = StaleProtectionParams(ticks=2)
+# F-6: 판정 축 = 경과 초. grace 30s — 테스트는 now 를 timedelta 로 전진시켜 에피소드 시간을 굴린다
+# (blind_since 는 **첫 unpriced 관측 시각**에 찍히므로 경과는 그 시각 기준).
+_TICKS2 = StaleProtectionParams(unpriced_grace_sec=30.0)
+
+
+def _t(sec: float) -> datetime:
+    return _FRI_MIDDAY + timedelta(seconds=sec)
 
 
 def _stale_pos():
@@ -1090,9 +1099,9 @@ def test_stale_near_stop_triggers_protective_exit(tmp_path):
 
     pbox["price"] = None  # feed goes dark
     r2 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
-                    alert=alerts.append, now=_FRI_MIDDAY)  # stale 1 < 2 -> no exit
+                    alert=alerts.append, now=_t(10))  # blind_since=t+10 · elapsed 0 < 30 -> no exit
     r3 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
-                    alert=alerts.append, now=_FRI_MIDDAY)  # stale 2 >= 2 -> ESCALATE
+                    alert=alerts.append, now=_t(45))  # elapsed 35s >= 30 -> ESCALATE
 
     assert r2.exits_submitted == 0
     assert r3.exits_submitted == 1
@@ -1108,8 +1117,9 @@ def test_stale_far_from_stop_no_exit(tmp_path):
 
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
     pbox["price"] = None
-    for _ in range(4):  # sustained blindness, but the last price was far from the stop
-        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    for i in range(4):  # sustained blindness (총 90s+), but the last price was far from the stop
+        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+                       now=_t(10 + 30 * i))
     assert r.exits_submitted == 0
     assert _lk.has(managed, SYM)
 
@@ -1119,12 +1129,13 @@ def test_stale_disabled_is_alert_only(tmp_path):
     runtime, rt, _, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=63000.0)
     ledger = LoopLedger()
     managed = {SYM: _stale_pos()}
-    off = StaleProtectionParams(enabled=False, ticks=2)
+    off = StaleProtectionParams(enabled=False, unpriced_grace_sec=30.0)
 
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=off, now=_FRI_MIDDAY)
     pbox["price"] = None
-    for _ in range(4):
-        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=off, now=_FRI_MIDDAY)
+    for i in range(4):
+        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=off,
+                       now=_t(10 + 30 * i))
     assert r.exits_submitted == 0
     assert r.manage_evals[SYM].priced is False  # gap still surfaced
 
@@ -1135,8 +1146,9 @@ def test_stale_no_last_price_no_exit(tmp_path):
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=None)  # blind from t0
     ledger = LoopLedger()
     managed = {SYM: _stale_pos()}
-    for _ in range(5):
-        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    for i in range(5):
+        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+                       now=_t(30 * i))
     assert r.exits_submitted == 0
     assert SYM not in ledger.last_price
 
@@ -1151,11 +1163,12 @@ def test_priced_tick_resets_staleness(tmp_path):
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
     assert ledger.staleness[SYM] == 0
     pbox["price"] = None
-    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
-    assert ledger.staleness[SYM] == 1
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_t(10))
+    assert ledger.staleness[SYM] == 1 and SYM in ledger.blind_since
     pbox["price"] = 63000.0  # feed recovers
-    r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_t(20))
     assert ledger.staleness[SYM] == 0  # reset
+    assert SYM not in ledger.blind_since  # F-6: 에피소드 종료(경과가 이어붙지 않음)
     assert r.exits_submitted == 0
 
 
@@ -1167,9 +1180,9 @@ def test_stale_exit_not_duplicated_while_working(tmp_path):
 
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
     pbox["price"] = None
-    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)  # stale 1
-    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)  # stale 2 -> exit
-    r4 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_t(10))   # 에피소드 시작
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_t(45))   # 35s >= 30 -> exit
+    r4 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_t(80))
 
     assert r4.exits_submitted == 0  # working-SELL guard
     sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
@@ -1183,23 +1196,23 @@ def test_prolonged_blindness_emits_data_stale_alert(tmp_path):
     runtime, rt, _, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
     managed = {SYM: _position(entry=70000.0, stop=40000.0)}  # 68000 far above danger zone (<=55000)
     ledger = LoopLedger()
-    params = StaleProtectionParams(ticks=2, data_stale_ticks=3)
+    params = StaleProtectionParams(unpriced_grace_sec=30.0, stale_alert_sec=60.0)
     alerts: list[str] = []
 
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=params,
                alert=alerts.append, now=_FRI_MIDDAY)  # priced -> HOLD, last_price recorded
     pbox["price"] = None
     last = None
-    for _ in range(4):  # sustained blindness
+    for i in range(4):  # sustained blindness — 에피소드 t+10 시작 · 마지막 틱 elapsed 90s >= 60
         last = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=params,
-                          alert=alerts.append, now=_FRI_MIDDAY)
+                          alert=alerts.append, now=_t(10 + 30 * i))
 
     assert last.exits_submitted == 0  # far from the stop -> NOT auto-exited
     assert len([a for a in alerts if "DATA STALE" in a]) == 1  # one-shot (deduped)
 
     pbox["price"] = 68000.0  # feed recovers -> the DATA_STALE alert re-arms
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=params,
-               alert=alerts.append, now=_FRI_MIDDAY)
+               alert=alerts.append, now=_t(130))
     assert SYM not in ledger.alerted_stale
 
 
@@ -1258,9 +1271,9 @@ def test_reentry_after_stale_pop_fires_no_spurious_sell(tmp_path):
     assert ledger.last_price[SYM] == 63000.0
     pbox["price"] = None
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
-               alert=alerts.append, now=_FRI_MIDDAY)  # staleness 1 < 2
+               alert=alerts.append, now=_t(10))  # 에피소드 시작 · elapsed 0 < 30
     r3 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
-                    alert=alerts.append, now=_FRI_MIDDAY)  # staleness 2 >= 2 -> stale protective SELL
+                    alert=alerts.append, now=_t(45))  # elapsed 35s >= 30 -> stale protective SELL
     assert r3.exits_submitted == 1
 
     # tick 4: the feed recovers and the SELL fills (balance flat) -> the position POPS while its
@@ -1268,9 +1281,10 @@ def test_reentry_after_stale_pop_fires_no_spurious_sell(tmp_path):
     pbox["price"] = 63000.0
     hbox["rows"] = []
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
-               alert=alerts.append, now=_FRI_MIDDAY)
+               alert=alerts.append, now=_t(60))
     assert not _lk.has(managed, SYM)  # closed
     assert SYM not in ledger.staleness and SYM not in ledger.last_price  # cleared on the pop
+    assert SYM not in ledger.blind_since  # F-6: 에피소드도 pop 에서 종료
 
     # tick 5: the SAME symbol RE-ENTERS (a fresh BUY fills) and the tick is unpriced. The fresh
     # position's danger zone again contains the OLD last_price (63000); the leaked staleness would be

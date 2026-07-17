@@ -19,6 +19,7 @@ Design:
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +34,39 @@ _PREFIX = "heartbeat_"
 HEARTBEAT_LOOPS = ("order", "observe")
 RUNNING = "running"
 STOPPED = "stopped"
+
+
+def make_progress_pulse(
+    heartbeat: Callable[[int, str], None] | None,
+    *,
+    min_interval_sec: float = 30.0,
+    mono_fn: Callable[[], float] = time.monotonic,
+) -> Callable[[int], None]:
+    """F-6(PLAN §6-1): 틱 **진행 중**에도 심장이 뛰게 하는 스로틀 pulse.
+
+    heartbeat 는 원래 틱 완료 후에만 스탬프됐다 — 실측 틱이 수십 초~수 분(순차 KIS 폴이 N·C 에
+    선형)이라 정상 틱이 checker 임계(180s)를 넘겨 "봇 응답 없음" **오탐**을 냈고, 진짜 hang 이
+    그 오탐에 묻혔다. 임계 상향은 진짜 hang 감지를 늦추는 미탐 트레이드라 기각; 별도 데몬 스레드
+    심장은 메인 루프가 hang 이어도 뛰므로(hang 감지 목적 자체 훼손) 기각. 정답 = **루프 진행
+    자체가 심장** — 틱 내부의 폴/manage 루프가 pulse(n) 을 호출하면, 마지막 스탬프 후
+    ``min_interval_sec`` 지났을 때만 실제 heartbeat 를 발화한다(파일 write 비용 bound).
+    hang granularity ≈ 1 KIS 콜 최악(~48.5s) + 30s < 180s → 임계 유지·오탐 0.
+
+    ``heartbeat`` None(미배선 경로) → no-op. 발화는 heartbeat 콜백 자체가 fail-soft(safe_fire
+    로 감싸 호출하는 것은 caller 몫이 아니라 여기서 직접 — 진행 심장이 루프를 죽이면 본말전도).
+    """
+    last = {"t": float("-inf")}
+
+    def pulse(n: int) -> None:
+        if heartbeat is None:
+            return
+        now = mono_fn()
+        if now - last["t"] < min_interval_sec:
+            return
+        last["t"] = now
+        safe_fire(heartbeat, n, RUNNING, logger=log)
+
+    return pulse
 
 
 def safe_fire(cb: Callable[..., object] | None, *args: object, logger: object = None) -> None:

@@ -40,7 +40,10 @@ from trade.shared.utils.time_utils import utc_now
 
 log = get_logger(__name__)
 
-_DEFAULT_THRESHOLD_SEC = 180.0  # a healthy loop ticks every 2-5s; 3 min stale = clearly hung/dead
+# F-6: 틱은 순차 KIS 폴 때문에 수십 초~수 분까지 늘어날 수 있으나, 진행 심장(make_progress_pulse·
+# 30s 스로틀)이 틱 **안에서도** 스탬프하므로 건강한 루프의 스탬프 간격 상한 ≈ 30s + 1 KIS 콜
+# 최악(~48.5s) < 이 임계. 3 min stale = 진짜 hung/dead (구 "ticks every 2-5s" 전제는 폐기).
+_DEFAULT_THRESHOLD_SEC = 180.0
 _MARKER_PREFIX = "heartbeat_alert_"
 
 

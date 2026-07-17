@@ -109,7 +109,7 @@ from trade.infra.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,
 )
-from trade.infra.runtime.heartbeat import make_heartbeat_writer, safe_fire
+from trade.infra.runtime.heartbeat import make_heartbeat_writer, make_progress_pulse, safe_fire
 from trade.infra.runtime.live_boot import (
     LiveRuntime,
     QuoteStack,
@@ -820,6 +820,7 @@ def observe_once(
     retest_tol_pct: float = 0.5,
     retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
     retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
+    progress: Callable[[], None] | None = None,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
 
@@ -884,7 +885,11 @@ def observe_once(
     else:
         watch = held_symbols + shadow_symbols + [s for s in candidate_symbols if s in poll_set]
     watch = list(dict.fromkeys(watch))
-    snapshots: dict[str, PriceSnapshot | None] = {s: obs.feed.get_snapshot(s) for s in watch}
+    snapshots: dict[str, PriceSnapshot | None] = {}
+    for s in watch:
+        snapshots[s] = obs.feed.get_snapshot(s)
+        if progress is not None:  # F-6: 순차 폴이 pass 의 지배 구간 — 진행 심장(스로틀·fail-soft)
+            progress()
 
     # 6. GATE — observe only. The decision is recorded, never acted on (no order client).
     gate_decisions = {
@@ -2009,6 +2014,8 @@ def run_observe_loop(
     # P1-6 (Codex LOW): 루프 ENTRY에서 liveness heartbeat 1회 — 첫 패스에서(per-pass stamp 전) 크래시해도
     # "running" stamp가 남아 stale→체커 경보로 검출(first-pass 사각 폐쇄). None heartbeat는 safe_fire no-op.
     safe_fire(heartbeat, 0, "running", logger=log)
+    # F-6: pass-내 진행 심장 — 순차 KIS 폴이 pass 를 수십 초~수 분으로 늘려도 30s 간격 스탬프.
+    _pulse = make_progress_pulse(heartbeat)
     while max_passes is None or n < max_passes:
         tick_mono = mono_fn()
         if max_runtime_sec is not None and (tick_mono - start_mono) >= max_runtime_sec:
@@ -2077,6 +2084,7 @@ def run_observe_loop(
                 retest_tol_pct=retest_tol_pct,
                 retest_hold_n=retest_hold_n,
                 retest_wick_body_ratio=retest_wick_body_ratio,
+                progress=lambda n=n: _pulse(n),  # F-6: 진행 심장(틱번호 조기 바인딩)
             )
         except (KisApiError, KisAuthError, BalanceParseError) as exc:
             consecutive_pass_failures += 1

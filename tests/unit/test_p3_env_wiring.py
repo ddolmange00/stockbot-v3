@@ -45,7 +45,7 @@ from trade.shared.utils.env_loader import Settings
 def test_defaults_construct_unchanged():
     assert ManageParams().tp1_fraction == 0.4
     assert SizingParams().max_position_pct == 20.0
-    assert StaleProtectionParams().ticks == 3
+    assert StaleProtectionParams().unpriced_grace_sec == 60.0  # F-6: 초 축
     rp = RiskParams()
     assert rp.daily_loss_limit_pct == 2.0
     assert rp.cumulative_drawdown_limit_pct == 8.0
@@ -75,10 +75,10 @@ def test_sizing_params_rejects_invalid(kwargs):
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"ticks": 0}, {"data_stale_ticks": 0}, {"proximity_r": 0.0}, {"proximity_r": -0.5},
-    {"proximity_r": math.inf},
-    # Codex MAJOR: int 필드도 nan/inf를 거부해야 backstop이 침묵 무력화되지 않는다.
-    {"ticks": math.nan}, {"data_stale_ticks": math.inf},
+    {"unpriced_grace_sec": 0.0}, {"stale_alert_sec": 0.0}, {"proximity_r": 0.0},
+    {"proximity_r": -0.5}, {"proximity_r": math.inf},
+    # nan/inf 거부 = backstop 침묵 무력화 차단(구 Codex MAJOR 규율 승계·F-6 초 축).
+    {"unpriced_grace_sec": math.nan}, {"stale_alert_sec": math.inf},
 ])
 def test_stale_protection_rejects_invalid(kwargs):
     with pytest.raises(ValueError):

@@ -128,7 +128,7 @@ from trade.execute.order_state_machine import OrderRecord, OrderState
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
 from trade.execute.shadow_broker import OrderType, PaperFill, Side
 from trade.infra.notify import make_alert_sink
-from trade.infra.runtime.heartbeat import make_heartbeat_writer, safe_fire
+from trade.infra.runtime.heartbeat import make_heartbeat_writer, make_progress_pulse, safe_fire
 from trade.infra.runtime.live_boot import (
     LiveRuntime,
     QuoteStack,
@@ -375,22 +375,27 @@ class StaleProtectionParams:
     failure is a data gap (feed dies / get_snapshot -> None) while price craters through the stop
     UNOBSERVED — the stop never fires and the position bleeds far past its intended exit. This
     backstop treats sustained blindness NEAR the stop as a stop trigger: a managed position
-    unpriced for ``ticks`` consecutive ticks whose LAST seen price was within ``proximity_r`` * R
+    unpriced for ``unpriced_grace_sec`` seconds whose LAST seen price was within ``proximity_r`` * R
     ABOVE the stop (the danger zone — a gap-down would breach the stop unseen) is preemptively
     flattened with a market SELL. Conservative by construction: a position far above its stop is
-    never touched on a gap (it was not in danger), and a single transient gap (< ``ticks``) never
+    never touched on a gap (it was not in danger), and a short transient gap (< grace) never
     fires. Set ``enabled=False`` to fall back to alert-only (surfaced as a priced=False gap).
     """
 
     enabled: bool = True
-    ticks: int = 3            # consecutive unpriced ticks before escalating to a protective exit
+    # F-6(PLAN §6-1): 판정 축 = **경과 초**(구 ticks=3/data_stale_ticks=12 틱 카운트는 "2~5s 틱"
+    # 전제 — 실측 틱 16s~수 분에서 flatten ~50s~수 분·알림 ~3.3분+ 으로 출렁였다). 무가격 위험
+    # 노출(가격이 스톱을 뚫는데 못 보는 시간)은 벽시계에 비례하므로 초가 옳은 축이다.
+    # unpriced_grace_sec prior 60.0 = 구 의도(연속 ~3회 관측 기회 상실) x 장중 실측 pass p50 16s
+    # ≈ 48s → margin 라운드(thinking-margin-of-safety). shadow 관측으로 보정(원칙 G).
+    unpriced_grace_sec: float = 60.0   # blind this many SECONDS (+ danger zone) -> protective exit
     proximity_r: float = 0.5  # last seen price within this many R ABOVE the stop = danger zone
-    data_stale_ticks: int = 12  # blind this long (ANY managed position) -> a DATA_STALE alert,
-    #                             so a persistently-blind position is never SILENTLY held forever
-    #                             (b3: "지속 None은 DATA_STALE 에스컬레이션 필수"). A far-from-stop
-    #                             position is alerted (operator: the feed is down), not auto-exited.
-    # F-2(PLAN §6-1): PRICED 스냅샷의 **나이 상한**(초). 위 ticks/data_stale_ticks 는 "가격을 못 받은
-    # 틱 수"라서 *조회는 성공했지만 오래된* 가격을 잡지 못한다(staleness=0 = 신선으로 스톱 통과).
+    # 알림 임계도 초 — 180.0 = heartbeat 임계와 정렬(3분 데이터 신뢰불가 = 운영자 개입급). unpriced
+    # (blind)·priced-but-stale(S2-1 나이) 두 에피소드가 같은 임계를 공유한다("지속 None은 DATA_STALE
+    # 에스컬레이션 필수" — far-from-stop 은 알림만, auto-exit 아님).
+    stale_alert_sec: float = 180.0
+    # F-2(PLAN §6-1): PRICED 스냅샷의 **나이 상한**(초). unpriced 축(blind_since)은 "가격을 못 받은"
+    # 상태만 잡아서 *조회는 성공했지만 오래된* 가격을 잡지 못한다(신선으로 스톱 통과).
     # 이 상한을 넘긴 스냅샷은 manage 에서 data_ok=False → data_unreliable_hold(트레일/불타기/TP 금지).
     # **보호 스톱은 이 게이트를 받지 않는다**(F-1 선평가가 앞에 있음 — stale 이어도 스톱 아래면 청산이
     # fail-safe 방향). None = 나이 게이트 off.
@@ -404,15 +409,15 @@ class StaleProtectionParams:
     max_snapshot_age_sec: float | None = DEFAULT_MAX_SNAPSHOT_AGE_SEC
 
     def __post_init__(self) -> None:
-        # P3-1: env-tunable. ticks<1이면 매 틱 즉시 강제청산(폭주), proximity_r<=0이면 danger
-        # zone이 공집합(backstop 무력), 비유한이면 비교 무력. 기본 3/0.5/12는 통과.
-        # isfinite 포함(Codex MAJOR): ticks/data_stale_ticks는 int이나 public seam에서 float('nan')/inf가
-        # 들어오면 `nan < 1`이 False라 통과 → `stale >= nan`도 항상 False → 데이터갭 backstop·DATA_STALE
-        # alert가 침묵 무력화된다(합성스톱 실패모드 가드가 꺼짐).
-        for _name, _val in (("ticks", self.ticks), ("data_stale_ticks", self.data_stale_ticks)):
-            if not (math.isfinite(_val) and _val >= 1):
+        # P3-1: env-tunable. grace/alert <=0 이면 즉시 강제청산·경보 폭주, 비유한(nan/inf)이면 비교
+        # 침묵 무력화(데이터갭 backstop 이 꺼짐 — 합성스톱 실패모드 가드) → boot fail-loud.
+        for _name, _val in (
+            ("unpriced_grace_sec", self.unpriced_grace_sec),
+            ("stale_alert_sec", self.stale_alert_sec),
+        ):
+            if not (math.isfinite(_val) and _val > 0):
                 raise ValueError(
-                    f"StaleProtectionParams.{_name} must be a finite number >= 1, got {_val!r}"
+                    f"StaleProtectionParams.{_name} must be a finite number > 0, got {_val!r}"
                 )
         if not (math.isfinite(self.proximity_r) and self.proximity_r > 0):
             raise ValueError(
@@ -1099,11 +1104,12 @@ class LoopLedger:
     # unpriced ticks, and the last PRICED price seen. A managed position blind for too long
     # while its last sighting was near its stop is preemptively flattened (_stale_protection).
     staleness: dict[str, int] = field(default_factory=dict)
-    # S2-1(PLAN §6-1): **priced-but-stale** 연속 틱 카운터 — ``staleness``(unpriced 틱 수)의 나이 축
-    # 형제. 조회는 성공했지만 snapshot_age_sec > max_snapshot_age_sec 인 틱이 연속되면 증가, fresh
-    # 관측이 0 리셋. data_stale_ticks 도달 시 unpriced 와 같은 DATA_STALE 에스컬레이션(1회/에피소드·
-    # ``alerted_stale`` dedup 공유 — 둘 다 "이 심볼의 데이터를 신뢰할 수 없다"는 같은 사실).
-    age_staleness: dict[str, int] = field(default_factory=dict)
+    # F-6: unpriced 에피소드 **시작 시각** — 판정 축이 초이므로 카운터가 아니라 시각을 영속한다.
+    # unpriced 관측 시 setdefault(최초만), priced 관측 시 pop. (staleness 틱 카운터는 로깅/계측용 유지.)
+    blind_since: dict[str, datetime] = field(default_factory=dict)
+    # S2-1/F-6: **priced-but-stale** 에피소드 시작 시각 — 나이 축 형제(같은 초 판정·같은
+    # stale_alert_sec·``alerted_stale`` dedup 공유 — 둘 다 "이 심볼의 데이터를 신뢰할 수 없다").
+    age_stale_since: dict[str, datetime] = field(default_factory=dict)
     last_price: dict[str, float] = field(default_factory=dict)
     alerted_stale: set[str] = field(default_factory=set)  # dedup the DATA_STALE prolonged-blindness alert
     # M-4 피라미딩(S2 폐쇄): in-flight add BUY 멱등 마커(symbol -> marker). ``_submit_pyramid_add`` 가
@@ -2000,6 +2006,7 @@ def _note_snapshot_age(
     symbol: str,
     age_sec: float | None,
     params: StaleProtectionParams,
+    now: datetime | None = None,
     alert: Callable[[str], None] | None = None,
 ) -> None:
     """S2-1(PLAN §6-1): priced-but-stale 지속을 DATA_STALE 로 에스컬레이션 — 무음 동결 방지.
@@ -2008,7 +2015,8 @@ def _note_snapshot_age(
     틱은 ``ledger.staleness=0`` 을 리셋하고 기존 DATA_STALE 경보(``_stale_protection``)는 unpriced
     전용이라, 게이트만 켜면 지속 stale 포지션이 **관리도 못 받고 경보도 못 받는** 상태가 된다 —
     ``StaleProtectionParams`` 가 명시한 "never SILENTLY held forever" 위반. 이 헬퍼가 그 구멍을 닫는다:
-    나이-stale 연속 틱을 세고(``age_staleness``), ``data_stale_ticks`` 도달 시 1회/에피소드 CRITICAL.
+    나이-stale 에피소드 시작 시각을 기록하고(``age_stale_since``), ``stale_alert_sec`` 경과 시
+    1회/에피소드 CRITICAL(F-6: 판정 축 = 경과 초 — 틱 길이 출렁임과 무관).
 
     ``_stale_protection`` 으로 라우팅하지 **않는** 이유(safety-audit 노트): 그쪽은 "last ≤ stop 이면
     직전 priced 틱에 이미 청산됐을 것"을 가정해 danger-zone 밖을 건너뛰는데, 나이-stale 은 그 가정이
@@ -2024,20 +2032,22 @@ def _note_snapshot_age(
         and age_sec > params.max_snapshot_age_sec
     )
     if not stale:
-        ledger.age_staleness.pop(symbol, None)
+        ledger.age_stale_since.pop(symbol, None)
         ledger.alerted_stale.discard(symbol)  # fresh -> re-arm (구 priced-무조건-discard 를 승계)
         return
-    cnt = ledger.age_staleness.get(symbol, 0) + 1
-    ledger.age_staleness[symbol] = cnt
-    if cnt >= params.data_stale_ticks and symbol not in ledger.alerted_stale:
+    if now is None:
+        return  # 에피소드 시각 추적 불가(구 호출부/단일틱 테스트) — fail-open(경보 없음·게이트는 이미 반영)
+    since = ledger.age_stale_since.setdefault(symbol, now)
+    elapsed = (now - since).total_seconds()
+    if elapsed >= params.stale_alert_sec and symbol not in ledger.alerted_stale:
         ledger.alerted_stale.add(symbol)
         log.critical(
             "data_stale_age",
-            extra={"symbol": symbol, "age_sec": age_sec, "stale_ticks": cnt},
+            extra={"symbol": symbol, "age_sec": age_sec, "stale_for_sec": elapsed},
         )
         if alert is not None:
             alert(
-                f"DATA STALE {symbol}: priced but {age_sec:.0f}s old for {cnt} ticks — "
+                f"DATA STALE {symbol}: priced but {age_sec:.0f}s old (stale for {elapsed:.0f}s) — "
                 f"management (trail/TP/pyramid) is HELD on this position while the protective "
                 f"stop stays armed (operator: check feed latency / tick duration)."
             )
@@ -2054,6 +2064,7 @@ def _stale_protection(
     has_working_sell: bool,
     has_working_buy: bool = False,
     alert: Callable[[str], None] | None = None,
+    now: datetime | None = None,
 ) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
     """The synthetic stop's DATA-GAP backstop for ONE unpriced managed position (S6+).
 
@@ -2061,7 +2072,7 @@ def _stale_protection(
     protection gap. Normally that is surfaced (priced=False) and we wait for the next good tick.
     But a SUSTAINED gap while the position's last sighting was NEAR its stop is dangerous: a
     gap-down could be breaching the stop right now, unobserved. So when the gap has lasted
-    ``params.ticks`` consecutive ticks AND the last seen price was within ``proximity_r`` * R
+    ``params.unpriced_grace_sec`` SECONDS AND the last seen price was within ``proximity_r`` * R
     ABOVE the stop (the danger zone), treat the blindness as a stop trigger and preemptively
     flatten with a market SELL (the order endpoint is independent of the quote feed).
 
@@ -2081,12 +2092,17 @@ def _stale_protection(
     SHARES are protected immediately regardless. Always CRITICAL-alerted (never silent).
 
     A position that does NOT escalate to an exit (far from its stop, or with auto-exit disabled)
-    must still not be SILENTLY held blind forever: once the gap reaches ``params.data_stale_ticks``
+    must still not be SILENTLY held blind forever: once the gap reaches ``params.stale_alert_sec``
     a one-shot DATA_STALE alert surfaces it (the feed is down for this symbol) — the operator's cue,
     deduped per symbol and reset by the next priced tick.
     """
     symbol = position.symbol
     stale = ledger.staleness.get(symbol, 0)
+    # F-6: 판정 축 = 경과 초. blind_since 는 caller(unpriced 분기)가 setdefault — now 미주입(구
+    # 호출부)이나 에피소드 시각 부재면 판정 불가 → alert-only 로 fail-open(프로덕션 order_tick 은
+    # now 를 항상 주입). 틱 카운터(stale)는 로깅·reason 표기용으로 유지.
+    _since = ledger.blind_since.get(symbol)
+    blind_sec = (now - _since).total_seconds() if (now is not None and _since is not None) else None
     last = ledger.last_price.get(symbol)
     # Danger zone: stop < last <= stop + proximity_r*R (trade.risk.portfolio_gates.stale_danger_zone).
     # If last <= stop the synthetic stop already fired on that priced tick; if last is far above, a
@@ -2103,11 +2119,13 @@ def _stale_protection(
     # danger-zone deferral is SURFACED on the deferred-exit cadence (Codex safety MAJOR), not lost in
     # the generic DATA_STALE alert.
     would_stale_exit = (
-        params.enabled and stale >= params.ticks and danger and not has_working_sell
+        params.enabled and blind_sec is not None
+        and blind_sec >= params.unpriced_grace_sec and danger and not has_working_sell
     )
     if would_stale_exit and has_working_buy:
         detail = (
-            f"blind {stale} ticks near stop (last={last}, stop={position.current_stop}) but entry "
+            f"blind {blind_sec:.0f}s ({stale} ticks) near stop (last={last}, "
+            f"stop={position.current_stop}) but entry "
             f"BUY still working — stale protective exit DEFERRED (no SELL while a BUY can still fill)"
         )
         log.critical("stale_protective_exit_deferred", extra={"symbol": symbol, "detail": detail})
@@ -2117,20 +2135,24 @@ def _stale_protection(
     if not would_stale_exit:
         # Not exiting — but a PERSISTENTLY blind position (near OR far) is surfaced, never silently
         # held: one DATA_STALE alert per blind episode once the gap is long enough.
-        if stale >= params.data_stale_ticks and symbol not in ledger.alerted_stale:
+        if (blind_sec is not None and blind_sec >= params.stale_alert_sec
+                and symbol not in ledger.alerted_stale):
             ledger.alerted_stale.add(symbol)
-            log.critical("data_stale", extra={"symbol": symbol, "stale_ticks": stale})
+            log.critical(
+                "data_stale",
+                extra={"symbol": symbol, "blind_sec": blind_sec, "stale_ticks": stale},
+            )
             if alert is not None:
                 alert(
-                    f"DATA STALE {symbol}: no usable price for {stale} ticks — the synthetic stop "
+                    f"DATA STALE {symbol}: no usable price for {blind_sec:.0f}s — the synthetic stop "
                     f"is blind on this held position (operator: check the feed). Not auto-exited "
                     f"(last price {last} not in the danger zone)."
                 )
         return gap_row, None
 
     detail = (
-        f"blind {stale} ticks near stop (last={last}, stop={position.current_stop}, "
-        f"R={position.per_share_risk})"
+        f"blind {blind_sec:.0f}s ({stale} ticks) near stop (last={last}, "
+        f"stop={position.current_stop}, R={position.per_share_risk})"
     )
     log.critical("stale_protective_exit", extra={"symbol": symbol, "detail": detail})
     if alert is not None:
@@ -2672,7 +2694,8 @@ def _apply_exit_fills(
                 # once the symbol is fully gone — which is also exactly when a re-entry first becomes
                 # possible (residual held shares NAKED-block new entries), so no stale price leaks in.
                 ledger.staleness.pop(record.symbol, None)
-                ledger.age_staleness.pop(record.symbol, None)  # S2-1: 나이-stale 에피소드도 종료
+                ledger.blind_since.pop(record.symbol, None)      # F-6: blind 에피소드 종료
+                ledger.age_stale_since.pop(record.symbol, None)  # S2-1: 나이-stale 에피소드 종료
                 ledger.alerted_stale.discard(record.symbol)
                 log.info(
                     "exit_fill_closed",
@@ -4163,6 +4186,7 @@ def _tick_sync(
     runtime: LiveRuntime,
     rt: OrderRuntime,
     *,
+    progress: Callable[[], None] | None = None,
     managed: dict[str, Position],
     ledger: LoopLedger,
     boot_blocked: Iterable[str],
@@ -4301,9 +4325,11 @@ def _tick_sync(
         else [s for s in candidate_symbols if s in poll_set]
     )
     watch = list(dict.fromkeys(mandatory_watch + candidate_watch))
-    snapshots: dict[str, PriceSnapshot | None] = {
-        s: rt.observe.feed.get_snapshot(s) for s in watch
-    }
+    snapshots: dict[str, PriceSnapshot | None] = {}
+    for s in watch:
+        snapshots[s] = rt.observe.feed.get_snapshot(s)
+        if progress is not None:  # F-6: 순차 폴이 틱의 지배 구간 — 진행 심장(스로틀·fail-soft)
+            progress()
 
     # D. RECONCILE — exit_context now SOURCED (S6): for each working SELL, the sidecar's
     #    qty_at_submit + a fill_price taken from THIS tick's snapshot (output2 sourcing deferred).
@@ -4470,6 +4496,7 @@ def _tick_protect(
     anticipatory_params: AnticipatoryParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     news_invalidation_params: NewsInvalidationParams | None = None,
+    progress: Callable[[], None] | None = None,
     ordered_symbols: set[str] | None = None,
 ) -> ProtectPhaseResult:
     """PROTECT phase (order_tick F manage+execute·deferred/unknown escalation·last_price/staleness
@@ -4521,6 +4548,8 @@ def _tick_protect(
     # key = (symbol, strategy_id) 복합키(순회·per-position 관리상태 anticipatory/seen_trading_dates).
     # symbol = broker/피드 축(snapshots·held_qty·working·external·last_price·staleness·manage_evals 출력).
     for _iter_key, position in list(managed.items()):
+        if progress is not None:  # F-6: manage 도 포지션당 분봉 fetch 로 길어질 수 있다 — 진행 심장
+            progress()
         symbol = position.symbol
         # 정체성 키 = ``_position_key`` 단일 SSOT(managed 삽입·per-position 상태 키). 프로덕션에선 dict 키가
         # 이미 canonical 이라 no-op; 비정합(구 파일 복원 skew·테스트 픽스처 symbol-키)은 여기서 canonical
@@ -4557,6 +4586,7 @@ def _tick_protect(
         elif priced:
             ledger.last_price[symbol] = snap.price
             ledger.staleness[symbol] = 0
+            ledger.blind_since.pop(symbol, None)  # F-6: unpriced 에피소드 종료
             # (구) 여기서 alerted_stale 을 무조건 discard 했다 — S2-1 이후 재무장은 fresh 관측에서만
             # (`_note_snapshot_age`): priced 여도 나이-stale 이면 에피소드가 끝난 게 아니다(경보 dedup 유지).
             # M-7 time-stop(live 배선 s1): 이 priced 관측의 KR trading_date 를 세션 집합에 add → bars_held
@@ -4598,7 +4628,7 @@ def _tick_protect(
             # S2-1: 나이-stale 지속 → DATA_STALE 에스컬레이션(무음 동결 방지). manage 가 방금 잰
             # 나이를 그대로 소비(재측정 0) — fresh 면 카운터·경보 재무장(위 discard 이동분).
             _note_snapshot_age(
-                ledger, symbol, eval_row.snapshot_age_sec, stale_params, alert=alert,
+                ledger, symbol, eval_row.snapshot_age_sec, stale_params, now=now, alert=alert,
             )
             # S0D-D1: 선제 손절 — manage 가 청산 안 함(exit_sub None=HOLD/TRAIL) ∧ working SELL/BUY 없음
             # ∧ 구조 레벨 있음. band(stop < price < structure_lo)에서 구조 붕괴 확정 시 스톱 前 청산.
@@ -4655,10 +4685,12 @@ def _tick_protect(
                     )
         else:
             ledger.staleness[symbol] = ledger.staleness.get(symbol, 0) + 1
+            if now is not None:
+                ledger.blind_since.setdefault(symbol, now)  # F-6: 에피소드 시작 시각(최초만)
             eval_row, exit_sub = _stale_protection(
                 runtime, rt, position, ledger, stale_params,
                 sell_qty_at_submit=attributable, has_working_sell=has_ws,
-                has_working_buy=has_wb, alert=alert,
+                has_working_buy=has_wb, alert=alert, now=now,
             )
         # M-4 피라미딩 방어(defense-in-depth): 이 심볼에 청산 SELL 이 이번 틱 발화했으면(anticipatory/news/
         # EOD/stale — manage() ADD 후 후속 블록이 exit 제출) 캡처된 ADD intent 를 취소한다. 청산과 add(성장)
@@ -4769,6 +4801,13 @@ def _tick_protect(
     # is safe and idempotent — and structurally prevents the spurious-protective-SELL-on-re-entry leak.
     for symbol in [s for s in ledger.staleness if s not in managed_symbols_post]:
         del ledger.staleness[symbol]
+    # F-6(검수 latent): blind_since 는 이제 **flatten 을 게이팅**하는 상태라 이 구조적 백스톱에서
+    # 빠지면 안 된다 — 향후 어떤 managed-removal 경로가 pop 정리를 잊어도, 재진입 심볼의 첫 unpriced
+    # 틱에서 stale 에피소드 시각이 상속돼 60s 유예 없이 보호 SELL 이 오발하는 leak 을 여기서 봉합.
+    for symbol in [s for s in ledger.blind_since if s not in managed_symbols_post]:
+        del ledger.blind_since[symbol]
+    for symbol in [s for s in ledger.age_stale_since if s not in managed_symbols_post]:
+        del ledger.age_stale_since[symbol]
     ledger.alerted_stale &= set(managed_symbols_post)
     # S0D-D1: 선제 손절 상태(복합키)도 managed 아닌 키는 prune(청산/재진입 시 stale streak 상속 방지·
     # staleness 동형). anticipatory 는 복합키라 managed(복합키) 직접 대조.
@@ -5947,6 +5986,7 @@ def order_tick(
     # 발화하므로 그 외 후보는 거동 byte-불변(단일 진입 경로 그대로).
     ladder_params: LadderParams | None = None,
     dynamic_placement_enabled: bool = True,
+    progress: Callable[[], None] | None = None,  # F-6: 틱-내 진행 심장(스로틀 pulse·미배선 None)
     reap_params: ReapParams | None = None,  # 사다리 leg2 VOLUME_GONE reap 임계(shadow X-4 와 단일 소스)
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(fire-after-save·None=미배선)
     # EB-6: EntryBand advance 파리티(observe 와 동일 플래그). False=구 거동(advance_all 만).
@@ -6022,7 +6062,7 @@ def order_tick(
         journal.bind_session_date(trading_date)
 
     sync_phase = _tick_sync(
-        runtime, rt,
+        runtime, rt, progress=progress,
         managed=managed, ledger=ledger, boot_blocked=boot_blocked,
         quarantined=quarantined, protective_blocked=protective_blocked,
         candidate_symbols=candidate_symbols, expired_symbols=expired_symbols,
@@ -6117,7 +6157,7 @@ def order_tick(
     # (EXIT-always-allowed·동일-틱 공존 복수 청산[F-1 뉴스]은 승인된 설계 — 기록만).
     ordered_symbols: set[str] = set()
     protect_phase = _tick_protect(
-        runtime, rt,
+        runtime, rt, progress=progress,
         managed=managed, external=external, held_qty=held_qty,
         working_sell_symbols=working_sell_symbols, working_buy_symbols=working_buy_symbols,
         snapshots=snapshots, ledger=ledger, stale_params=stale_params, alert=alert,
@@ -6514,6 +6554,9 @@ def run_order_loop(
             extra={"arm_path": str(arm_path) if arm_path else None},
         )
     n = 0
+    # F-6: 틱-내 진행 심장 — 순차 KIS 폴/manage 가 틱을 수십 초~수 분으로 늘려도 heartbeat 가
+    # 30s 간격으로 뛰어 checker(180s) 오탐을 없앤다(스탬프 = 루프 진행 자체·데몬 스레드 아님).
+    _pulse = make_progress_pulse(heartbeat)
     start_mono = mono_fn()  # wall-clock anchor for the optional --max-runtime-sec session stop
     while max_ticks is None or n < max_ticks:
         tick_mono = mono_fn()  # P2-2: monotonic clock for the adaptive poll scheduler (one read/tick)
@@ -6573,6 +6616,7 @@ def run_order_loop(
                 retest_tol_pct=retest_tol_pct,
                 retest_hold_n=retest_hold_n,
                 retest_wick_body_ratio=retest_wick_body_ratio,
+                progress=lambda n=n: _pulse(n),  # F-6: 진행 심장(틱번호 조기 바인딩·스로틀은 pulse 내부)
             )
         )
         # R2-a AUTO-KILL ON BREACH (F1 무인 방어 공백 폐쇄): a daily-loss OR cumulative-drawdown breach
@@ -7207,10 +7251,14 @@ def main(argv: list[str] | None = None) -> None:
     _stale_def = StaleProtectionParams()
     stale_protection = StaleProtectionParams(
         enabled=settings.get_bool("STALE_PROTECTION_ENABLED", _stale_def.enabled),
-        ticks=settings.get_int("STALE_PROTECTION_TICKS", _stale_def.ticks),
+        # F-6: 판정 축 = 초 (구 STALE_PROTECTION_TICKS/DATA_STALE_TICKS 틱 축은 폐기 — 틱 길이가
+        # 수십 초~수 분으로 출렁여 위험 노출이 부정확했다).
+        unpriced_grace_sec=settings.get_float(
+            "STALE_PROTECTION_GRACE_SEC", _stale_def.unpriced_grace_sec
+        ),
         proximity_r=settings.get_float("STALE_PROTECTION_PROXIMITY_R", _stale_def.proximity_r),
-        data_stale_ticks=settings.get_int(
-            "STALE_PROTECTION_DATA_STALE_TICKS", _stale_def.data_stale_ticks
+        stale_alert_sec=settings.get_float(
+            "STALE_PROTECTION_ALERT_SEC", _stale_def.stale_alert_sec
         ),
         # S2-1/F-2: 스냅샷 나이 상한. <=0 = off(None) — 게이트 자체를 끄는 명시 노브(0 을 "즉시 stale"
         # 로 해석하면 무음 매매동결이라 fail-loud 대신 off 매핑). observe(shadow)가 SAME env 를 읽어
