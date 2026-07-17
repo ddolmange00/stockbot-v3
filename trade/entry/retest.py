@@ -19,8 +19,29 @@ shadow 큐 배선은 **C1c-1b**(entry-evaluation 권위 dual-loop·order-path �
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
+from typing import Protocol
 
 from trade.shared.quant.limit_reaper import decide_support_lost
+
+# semantics 라벨(provenance) — 리테스트 홀드 확증이 '진짜 확정봉'인지 세션 스칼라 근사인지 정직 표기.
+# invalidation.SEM_INTRADAY_APPROX 와 같은 어휘(값 동일)를 공유하되 cross-layer import 없이 로컬 상수로 둔다.
+SEM_MINUTE_CONFIRMED = "minute_confirmed"  # 확정 분봉(hold_above_n_bars/rejection_wick) 기반 판정
+SEM_INTRADAY_APPROX = "intraday_approx"    # close≈mark·low≈day_low 세션 스칼라 근사(분봉 버퍼 부재 폴백)
+
+# A-3 prior(문헌/이론·env 조정 대상, prior-first): 확정 N봉 종가 유지 = 리테스트 홀드 확증(n=2).
+# lower-wick pin-bar rejection = 하단 윅이 몸통 이상(ratio 1.0) 이면 지지 거부(강한 반전). shadow 로 보정.
+_HOLD_N_DEFAULT = 2
+_WICK_BODY_RATIO_DEFAULT = 1.0
+
+
+class RetestBar(Protocol):
+    """확정 분봉 1개(OHLC) 구조 타입 — kis_minute_records.MinuteBar 가 만족(duck-typing)."""
+
+    open: float
+    high: float
+    low: float
+    close: float
 
 
 def _finite_pos(x: float | None) -> float | None:
@@ -91,3 +112,97 @@ def break_failed(
         reference_price=reference_close,
         buffer_pct=buffer_pct,
     ).should_reap
+
+
+# ── W1-C6 (A-3): 확정 분봉 기반 사건 어휘 ─────────────────────────────────────────
+# 세션 스칼라 근사(close≈mark·low≈day_low)를 넘어 **진짜 종가확정 분봉**으로 리테스트 홀드/거부를 판정한다.
+# 확정봉만 소비한다(forming/partial 봉은 상류 feed 가 drop — lookahead 방지). honest-None: 버퍼 부재/부족·
+# 손상봉·레벨 비유한 → None(= 판정 불가 → 세션 스칼라 근사 폴백 신호, 날조 0).
+
+def _bar_ohlc(bar: RetestBar) -> tuple[float, float, float, float] | None:
+    """봉의 (open, high, low, close) 를 유한·양수로 검증해 반환(하나라도 결측/비유한/<=0 → None·honest)."""
+    o = _finite_pos(getattr(bar, "open", None))
+    h = _finite_pos(getattr(bar, "high", None))
+    lo = _finite_pos(getattr(bar, "low", None))
+    c = _finite_pos(getattr(bar, "close", None))
+    if o is None or h is None or lo is None or c is None or h < lo:
+        return None
+    return o, h, lo, c
+
+
+def touched_level(
+    bars: Sequence[RetestBar] | None, level: float | None, *, tol_pct: float,
+) -> bool:
+    """분봉 구간 내 **되돌림 터치** — 어느 봉이든 ``low <= level*(1+tol_pct/100)`` 인가.
+
+    W1-C6 S2(safety-auditor): ``hold_above_n_bars`` 단독 확증은 "돌파 후 고공 유지"만으로 TRIGGERED 를
+    만들어 추격을 재도입한다(anti-chase 역행) — 분봉 확증도 폴백 ``retest_confirmed``(touched AND held)와
+    동일하게 **터치가 선행**해야 한다. 유한·양수 저가만 판정(손상봉이 터치를 날조하지 않게 — 유효 저가
+    0개면 False = 억제 방향·fail-open). ``tol_pct`` ∈ [0,100)(fail-loud·retest_confirmed 동일 계약)."""
+    _check_pct("touched_level tol_pct", tol_pct)
+    lvl = _finite_pos(level)
+    if lvl is None or not bars:
+        return False
+    threshold = lvl * (1.0 + tol_pct / 100.0)
+    for bar in bars:
+        lo = _finite_pos(getattr(bar, "low", None))
+        if lo is not None and lo <= threshold:
+            return True
+    return False
+
+
+def hold_above_n_bars(
+    bars: Sequence[RetestBar] | None, level: float | None, n: int,
+) -> bool | None:
+    """확정 N봉 연속 종가 유지 — 최근 ``n`` 개 확정봉의 종가가 **전부 ``level`` 이상**인가(리테스트 홀드).
+
+    ``bars`` 는 시간오름차순(가장 최근이 마지막)·**확정봉만**(forming 봉은 feed 가 drop). 최근 ``n`` 봉의
+    close 가 모두 level 이상이면 True, 하나라도 아래면 False. **honest-None**: bars None/부족(len<n)·
+    level None·비유한·<=0·구간 내 손상봉(비유한 close) → None(판정 불가 = 세션 스칼라 근사로 폴백하라는 신호).
+    A-3 prior n=2(env ``RETEST_HOLD_BARS``). ⚠️ 홀드 단독은 확증이 아니다 — 소비자(_retest_hold_verdict)가
+    ``touched_level`` 과 AND 로 결합해야 함(S2: 터치 없는 확증 = 추격 재도입)."""
+    lvl = _finite_pos(level)
+    if lvl is None or n < 1 or not bars or len(bars) < n:
+        return None
+    closes: list[float] = []
+    for bar in list(bars)[-n:]:
+        c = _finite_pos(getattr(bar, "close", None))
+        if c is None:
+            return None  # 손상봉 = 판정 불가(날조 금지)
+        closes.append(c)
+    return all(c >= lvl for c in closes)
+
+
+def rejection_wick(
+    bars: Sequence[RetestBar] | None, level: float | None,
+    *, touch_tol_pct: float, min_wick_body_ratio: float,
+) -> bool | None:
+    """지지 거부 윅(bullish pin-bar) — **최근 확정봉**이 ``level`` 로 되돌아와(하단 윅 터치) 위로 마감했는가.
+
+    조건 셋 다: ①레벨 존 터치(``low <= level*(1+tol)`` = 위에서 되돌아와 접근) ②종가가 레벨 위 유지
+    (``close >= level`` = 지지 홀드) ③하단 윅이 몸통 대비 충분히 긺(``lower_wick >= ratio*body``; 몸통≈0
+    doji 는 range 대비 절반 이상). lower_wick = ``min(open, close) - low``. A3 역할반전 지지에서 강한 반전 확증
+    = ``retest_confirmed`` 의 **보조 확증**(있으면 가점 — 필수 AND 아님). **honest-None**: bars None/빈손·손상봉·
+    level 비유한 → None. ``touch_tol_pct`` ∈ [0,100)(fail-loud)·``min_wick_body_ratio`` >= 0(fail-loud)·prior·env."""
+    _check_pct("rejection_wick touch_tol_pct", touch_tol_pct)
+    if not (math.isfinite(min_wick_body_ratio) and min_wick_body_ratio >= 0.0):
+        raise ValueError(f"min_wick_body_ratio must be finite >= 0, got {min_wick_body_ratio!r}")
+    lvl = _finite_pos(level)
+    if lvl is None or not bars:
+        return None
+    ohlc = _bar_ohlc(bars[-1])  # 최근 확정봉만
+    if ohlc is None:
+        return None
+    o, h, lo, c = ohlc
+    rng = h - lo
+    if rng <= 0.0:
+        return False  # 무-range 봉 = 윅 판정 불가(거부 아님)
+    touched = lo <= lvl * (1.0 + touch_tol_pct / 100.0)
+    held = c >= lvl
+    lower_wick = min(o, c) - lo
+    body = abs(c - o)
+    if body > 0.0:
+        strong = lower_wick >= min_wick_body_ratio * body
+    else:  # doji: 몸통≈0 → range 대비 하단 윅 비중(div-by-zero 회피·긴 아래꼬리=강한 거부)
+        strong = lower_wick >= 0.5 * rng
+    return touched and held and strong

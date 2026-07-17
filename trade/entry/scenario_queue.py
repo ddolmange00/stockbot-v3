@@ -43,7 +43,7 @@ import math
 import os
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -52,7 +52,19 @@ from pathlib import Path
 from typing import Any
 
 from trade.entry.band_advance import BandAction, decide_band_advance
-from trade.entry.retest import break_failed, break_observed, retest_confirmed
+from trade.entry.retest import (
+    _HOLD_N_DEFAULT,
+    _WICK_BODY_RATIO_DEFAULT,
+    SEM_INTRADAY_APPROX,
+    SEM_MINUTE_CONFIRMED,
+    RetestBar,
+    break_failed,
+    break_observed,
+    hold_above_n_bars,
+    rejection_wick,
+    retest_confirmed,
+    touched_level,
+)
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import (
     DATA_STATUSES,
@@ -810,13 +822,21 @@ class ScenarioQueueStore:
         buffer_pct: float,
         tol_pct: float,
         now: datetime,
+        bars_fn: Callable[[str], Sequence[RetestBar] | None] | None = None,
+        hold_n: int = _HOLD_N_DEFAULT,
+        wick_body_ratio: float = _WICK_BODY_RATIO_DEFAULT,
     ) -> list[ScenarioTransition]:
         """C1c 리테스트 래치 1-pass. ``bar_fn(symbol)`` → ``(close, low)`` 종가확정 근사(None=전진 없음).
 
         swing 돌파 (WATCH|APPROACH) → (종가 돌파) RETEST_ARMED → (되돌림 홀드) TRIGGERED(발주 후보).
         observe·order 루프 기본 경로(``ScenarioQueueReloader.advance`` default ON). 발주 자체는
         fire_gate/would_trigger 권위 — 이 메서드는 큐 상태만 전진. ``advance_all`` 과 별개(bar 필요).
-        전이 리스트 반환. ``with_state`` 가 합법성 강제."""
+        전이 리스트 반환. ``with_state`` 가 합법성 강제.
+
+        W1-C6(A-3): ``bars_fn(symbol)`` → 확정 분봉 버퍼(forming 봉 drop·feed 소싱)를 주면 RETEST_ARMED→
+        TRIGGERED 홀드 판정을 **확정봉 기반**(``hold_above_n_bars``/``rejection_wick``)으로 강화하고 전이
+        reason 을 ``c1c_retest_minute`` 로 스탬프(측정). 버퍼 부재/부족 = 세션 스칼라 폴백 = reason
+        ``c1c_retest``(byte-identical). ``bars_fn`` None(기존 호출부·테스트) = 완전 폴백."""
         transitions: list[ScenarioTransition] = []
         with self._guard():
             data = self._read()
@@ -838,15 +858,32 @@ class ScenarioQueueStore:
                 except Exception:  # bar 조회 실패 = 전진 없음(가비지가 돌파/리테스트 날조 금지)
                     bar = None
                 close, low = bar if bar is not None else (None, None)
-                new_state = _retest_advance(
-                    rec, close, low, buffer_pct=buffer_pct, tol_pct=tol_pct
+                bars: Sequence[RetestBar] | None = None
+                # rate-limit 예산: 확정 분봉 fetch 는 RETEST_ARMED(리테스트 홀드 판정 실사용) 만 — WATCH/
+                # APPROACH 돌파 관측은 종가 스칼라로 충분(분봉 불필요). armed 심볼 = 소집합.
+                if bars_fn is not None and rec.state is ScenarioState.RETEST_ARMED:
+                    try:
+                        bars = bars_fn(rec.symbol)
+                    except Exception:  # 분봉 조회 실패 = 세션 스칼라 폴백(fail-soft·날조 금지)
+                        bars = None
+                new_state, provenance = _retest_advance(
+                    rec, close, low, bars,
+                    buffer_pct=buffer_pct, tol_pct=tol_pct,
+                    hold_n=hold_n, wick_body_ratio=wick_body_ratio,
                 )
                 if new_state is None or new_state == rec.state:
                     survivors.append(rec)
                     continue
+                # provenance 스탬프: 분봉 확정만 reason 을 분기(intraday_approx/break = 기존 reason 유지 =
+                # bars_fn None 폴백 시 byte-identical).
+                reason = (
+                    "c1c_retest_minute"
+                    if provenance == SEM_MINUTE_CONFIRMED
+                    else "c1c_retest"
+                )
                 transitions.append(ScenarioTransition(
                     scenario_id=rec.scenario_id, symbol=rec.symbol,
-                    from_state=rec.state, to_state=new_state, reason="c1c_retest",
+                    from_state=rec.state, to_state=new_state, reason=reason,
                     at=now.isoformat(),
                 ))
                 changed = True
@@ -860,7 +897,7 @@ class ScenarioQueueStore:
                         ).isoformat()
                     continue
                 survivors.append(rec.with_state(
-                    new_state, at=now.isoformat(), reason="c1c_retest"
+                    new_state, at=now.isoformat(), reason=reason
                 ))
             if changed:
                 merged = {**self._prune_cooldowns(data.cooldowns, now), **new_cooldowns}
@@ -1511,40 +1548,75 @@ def _band_advance(
     return None, None
 
 
+def _retest_hold_verdict(
+    level: float | None, close: float | None, low: float | None,
+    bars: Sequence[RetestBar] | None,
+    *, tol_pct: float, hold_n: int, wick_body_ratio: float,
+) -> tuple[bool, str]:
+    """리테스트 홀드 확증 + provenance. **분봉 버퍼 우선**(W1-C6/A-3), 부재/부족 시 세션 스칼라 폴백.
+
+    확정 분봉 버퍼(``bars``)가 있으면 확증 = **(구간 내 되돌림 터치 ``touched_level``) AND (N봉 종가 유지
+    ``hold_above_n_bars``)** — 폴백 ``retest_confirmed``(touched AND held)와 semantics 정합(S2: 터치 없는
+    "돌파 후 고공 유지"만으로 확증 = 추격 재도입 금지). ``rejection_wick``(지지 거부 pin-bar·자체가 터치
+    조건 내장)은 **가점 OR**(필수 AND 아님 — AND 스택 = 발화 0 함정). 두 predicate 가 모두 None(버퍼 빈손/
+    부족)이면 세션 스칼라 근사(``retest_confirmed``·기존 거동)로 폴백한다 → provenance 로 ``minute_confirmed``
+    vs ``intraday_approx`` 를 정직 표기(측정). touch 톨러런스는 retest ``tol_pct`` 재사용(같은 '레벨 근처'
+    의미·새 매직넘버 회피). ``bars`` None(배선 미주입) = 폴백만 = byte-identical."""
+    if bars:
+        mc_hold = hold_above_n_bars(bars, level, hold_n)
+        mc_wick = rejection_wick(
+            bars, level, touch_tol_pct=tol_pct, min_wick_body_ratio=wick_body_ratio
+        )
+        if mc_hold is not None or mc_wick is not None:
+            # 확정봉 증거 존재 → 확정봉 기반 판정. None(부족) 은 False 취급 안 하고 위 조건에서 걸러졌으므로
+            # 여기 도달 = 최소 한 축이 확정. S2: hold 는 터치 선행 필수(touched AND hold) — 터치 없는 홀드
+            # = 추격(anti-chase 역행). wick 은 자체 터치 내장이라 그대로 가점 OR.
+            touched = touched_level(bars, level, tol_pct=tol_pct)
+            confirmed = (touched and bool(mc_hold)) or bool(mc_wick)
+            return confirmed, SEM_MINUTE_CONFIRMED
+    # 폴백: 세션 스칼라 근사(bar_low≈day_low·close≈mark). bars None/빈손 시 기존 거동 그대로(byte-identical).
+    confirmed = retest_confirmed(
+        broken_level=level, bar_low=low, reference_close=close, tol_pct=tol_pct
+    )
+    return confirmed, SEM_INTRADAY_APPROX
+
+
 def _retest_advance(
     rec: ScenarioRecord, close: float | None, low: float | None,
+    bars: Sequence[RetestBar] | None = None,
     *, buffer_pct: float, tol_pct: float,
-) -> ScenarioState | None:
-    """C1c 리테스트 래치 1-pass(순수) — (close, low) 종가확정 근사로 전진할 상태 반환(없으면 None).
+    hold_n: int = _HOLD_N_DEFAULT, wick_body_ratio: float = _WICK_BODY_RATIO_DEFAULT,
+) -> tuple[ScenarioState | None, str | None]:
+    """C1c 리테스트 래치 1-pass(순수) — 전진할 (상태, provenance) 반환(전진 없으면 (None, None)).
 
     gate = **swing 돌파만**(``archetype==BREAKOUT ∧ style=="SWING"``) — 단타(DAY)는 EOD flatten 이라
-    익일 리테스트가 부재하고, 현 데이터가 daily-granularity 리테스트(익일 day_low)만 지원하기 때문
-    (§C1c·M-8 close-window 미러). ``entry1`` = 돌파 트리거 = **역할반전 레벨**(돌파 시 저항→리테스트 시
-    지지·두 predicate 가 동일 값 소비). (WATCH|APPROACH) ∧ 종가 돌파 → RETEST_ARMED · RETEST_ARMED ∧
-    되돌림 홀드 → TRIGGERED · RETEST_ARMED ∧ **종가확정 하방 무효화 → ABORTED**(A-4). APPROACH 포함 이유
-    = advance_all 이 zone 근접을 APPROACH 로 라벨한 뒤에도 돌파 래치가 가능해야 함. 그 외/데이터 부재 →
-    None(predicate 가 honest-False)."""
+    익일 리테스트가 부재. ``entry1`` = 돌파 트리거 = **역할반전 레벨**(돌파 시 저항→리테스트 시 지지). (WATCH|
+    APPROACH) ∧ 종가 돌파 → RETEST_ARMED · RETEST_ARMED ∧ 되돌림 홀드 → TRIGGERED · RETEST_ARMED ∧ **종가확정
+    하방 무효화 → ABORTED**(A-4). TRIGGERED provenance = 분봉 확정(``minute_confirmed``) vs 세션 근사
+    (``intraday_approx``·W1-C6). ``bars`` None(배선 미주입) = 세션 스칼라만 = 기존 거동 byte-identical.
+    그 외/데이터 부재 → (None, None)."""
     if rec.archetype is not Archetype.BREAKOUT or rec.style != "SWING":
-        return None
+        return None, None
     if rec.state in (ScenarioState.WATCH, ScenarioState.APPROACH):
         if break_observed(
             resistance_level=rec.entry1, reference_close=close, buffer_pct=buffer_pct
         ):
-            return ScenarioState.RETEST_ARMED
-        return None
+            return ScenarioState.RETEST_ARMED, None
+        return None, None
     if rec.state is ScenarioState.RETEST_ARMED:
-        # 되돌림 홀드(상방 확인) 우선, 아니면 종가확정 하방 무효화(A-4) → ABORTED(래치 죽음·억제-단조).
-        # 두 조건은 상호배타(held: close>=level · failed: close<level*(1-buf) <= level)라 순서 무관.
-        if retest_confirmed(
-            broken_level=rec.entry1, bar_low=low, reference_close=close, tol_pct=tol_pct
-        ):
-            return ScenarioState.TRIGGERED
+        # 되돌림 홀드(상방 확인·분봉 우선) 우선, 아니면 종가확정 하방 무효화(A-4) → ABORTED(억제-단조).
+        confirmed, provenance = _retest_hold_verdict(
+            rec.entry1, close, low, bars,
+            tol_pct=tol_pct, hold_n=hold_n, wick_body_ratio=wick_body_ratio,
+        )
+        if confirmed:
+            return ScenarioState.TRIGGERED, provenance
         if break_failed(
             broken_level=rec.entry1, reference_close=close, buffer_pct=buffer_pct
         ):
-            return ScenarioState.ABORTED
-        return None
-    return None
+            return ScenarioState.ABORTED, None
+        return None, None
+    return None, None
 
 
 __all__ = [

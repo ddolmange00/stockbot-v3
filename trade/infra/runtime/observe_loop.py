@@ -62,6 +62,12 @@ from trade.entry.conviction import (
     load_conviction_params,
 )
 from trade.entry.entry_decider import TriggerIntent
+from trade.entry.retest import (
+    _HOLD_N_DEFAULT as _RETEST_HOLD_N_DEFAULT,
+)
+from trade.entry.retest import (
+    _WICK_BODY_RATIO_DEFAULT as _RETEST_WICK_BODY_RATIO_DEFAULT,
+)
 from trade.entry.scenario_queue import (
     LEG1,
     ScenarioQueueStore,
@@ -784,6 +790,8 @@ def observe_once(
     retest_latch_enabled: bool = True,
     retest_buffer_pct: float = 0.5,
     retest_tol_pct: float = 0.5,
+    retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
+    retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
 
@@ -923,6 +931,17 @@ def observe_once(
                 day_high=snap.day_high, day_low=snap.day_low,
             )
 
+        def _retest_bars(sym: str):
+            # W1-C6(A-3): 확정 분봉 버퍼(swing_low 와 fetch 공유·TTL 캐시). 지원 안 하는 feed/실패 = None
+            # (세션 스칼라 근사 폴백). advance_retest 가 RETEST_ARMED 심볼만 호출(rate-limit 예산).
+            ind = obs.indicators
+            if ind is None or not hasattr(ind, "get_intraday_confirmed_bars"):
+                return None
+            try:
+                return ind.get_intraday_confirmed_bars(sym)
+            except Exception:
+                return None
+
         entry_ledger.advance(
             _queue_mark,
             now=_now_s,
@@ -933,6 +952,9 @@ def observe_once(
             retest_latch_enabled=retest_latch_enabled,
             retest_buffer_pct=retest_buffer_pct,
             retest_tol_pct=retest_tol_pct,
+            retest_bars_fn=_retest_bars,
+            retest_hold_n=retest_hold_n,
+            retest_wick_body_ratio=retest_wick_body_ratio,
         )
     for candidate in candidates:
         sym = candidate.symbol
@@ -1869,6 +1891,8 @@ def run_observe_loop(
     retest_latch_enabled: bool = True,
     retest_buffer_pct: float = 0.5,
     retest_tol_pct: float = 0.5,
+    retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
+    retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -1984,6 +2008,8 @@ def run_observe_loop(
                 retest_latch_enabled=retest_latch_enabled,
                 retest_buffer_pct=retest_buffer_pct,
                 retest_tol_pct=retest_tol_pct,
+                retest_hold_n=retest_hold_n,
+                retest_wick_body_ratio=retest_wick_body_ratio,
             )
         except (KisApiError, KisAuthError, BalanceParseError) as exc:
             consecutive_pass_failures += 1
@@ -2341,6 +2367,9 @@ class ScenarioQueueReloader:
         retest_latch_enabled: bool = True,
         retest_buffer_pct: float = 0.5,
         retest_tol_pct: float = 0.5,
+        retest_bars_fn: Callable[[str], object | None] | None = None,
+        retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
+        retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
         rvol_decay_k: float = 0.7,
         time_t0_sec: float = 30.0,
     ) -> None:
@@ -2352,6 +2381,8 @@ class ScenarioQueueReloader:
         ``wait_ctx_fn(symbol)`` → ``WaitTickContext`` (rvol/atr/bid/ask/day_low). None 이면 피처 결측=0.
         ``retest_latch_enabled``: C1c ``advance_retest`` — **기본 True**(EntryBand 와 동일·매매 루프 기본 경로).
           끄려면 env ``RETEST_LATCH_ENABLED=false`` 만(opt-out). swing 돌파만.
+        ``retest_bars_fn(symbol)`` → 확정 분봉 버퍼(W1-C6/A-3): 주면 RETEST_ARMED 홀드 판정을 확정봉 기반으로
+          강화(``minute_confirmed``), None(배선 미주입)이면 세션 스칼라 근사 폴백 = byte-identical.
         corrupt/IO = fail-soft(로그·스킵).
         """
         # SA-2: 틱 freshness 앵커 — advance 가 상태를 전진시키므로 이전 틱의 state_for 캐시를 무효화한다
@@ -2431,6 +2462,9 @@ class ScenarioQueueReloader:
                         buffer_pct=retest_buffer_pct,
                         tol_pct=retest_tol_pct,
                         now=now,
+                        bars_fn=retest_bars_fn,
+                        hold_n=retest_hold_n,
+                        wick_body_ratio=retest_wick_body_ratio,
                     )
                     if trans:
                         log.info(
@@ -2959,6 +2993,12 @@ def main(argv: list[str] | None = None) -> None:
         retest_latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", True),
         retest_buffer_pct=settings.get_float("RETEST_BREAK_BUF_PCT", 0.5),
         retest_tol_pct=settings.get_float("RETEST_TOL_PCT", 0.5),
+        # W1-C6(A-3): 확정 분봉 리테스트 확증 prior(env) — n봉 홀드·pin-bar 윅/몸통 비율. shadow 로 보정.
+        # 병적 env 값(hold_n<1·ratio<0)은 load 시점 clamp(per-tick fail-loud 소음 방지·safety-audit minor).
+        retest_hold_n=max(1, settings.get_int("RETEST_HOLD_BARS", _RETEST_HOLD_N_DEFAULT)),
+        retest_wick_body_ratio=max(0.0, settings.get_float(
+            "RETEST_WICK_BODY_RATIO", _RETEST_WICK_BODY_RATIO_DEFAULT
+        )),
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(current 와 동일 store·side-map 단일 소스) — observe_once
         # 가 fire-after-save·advance·handoff 에 사용(shadow, live order_loop 과 대칭).
         entry_ledger=candidate_reloader,

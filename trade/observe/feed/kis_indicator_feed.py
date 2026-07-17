@@ -47,6 +47,7 @@ from zoneinfo import ZoneInfo
 # kis_daily_records / kis_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.kis_daily_records import parse_daily_bars
 from trade.observe.feed.kis_feed import _PRICE_PATH
+from trade.observe.market_data.kis_minute_records import MinuteBar
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.indicators import avg_volume, wilder_atr, wilder_rsi
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
@@ -150,9 +151,12 @@ class KisIndicatorFeed:
         self._fail_alerted: set[tuple[str, str]] = set()   # one-shot per (symbol, date)
         self._fail_count: dict[tuple[str, str], int] = {}
         self._fail_retry_at: dict[tuple[str, str], datetime] = {}
-        # P-RS-day-b: 분봉 swing_low 캐시 — symbol → (fetched_at, value). TTL 로 rate 절약.
-        self._swing_cache: dict[str, tuple[datetime, float | None]] = {}
+        # P-RS-day-b / W1-C6: 당일 분봉 원시 버퍼 캐시 — symbol → (fetched_at, bars). TTL 로 rate 절약.
+        # swing_low(manage) 와 confirmed-bars(C1c 리테스트 확증)가 **동일 fetch 공유**(추가 KIS 콜 0).
+        self._bars_cache: dict[str, tuple[datetime, tuple[MinuteBar, ...] | None]] = {}
         self._swing_ttl_s: float = 90.0
+        # W1-C6: 확정 분봉 버퍼 상한(메모리 bound). 리테스트 홀드(N봉)·pin-bar 판정에 최근 몇 봉이면 충분.
+        self._bars_buffer_cap: int = 30
 
     # -- public IndicatorFeed seam -------------------------------------------------
 
@@ -168,40 +172,81 @@ class KisIndicatorFeed:
         """P-RS 패턴 재판정용 완료 일봉. get_atr/rsi 와 동일 캐시·추가 fetch 0. stale/empty → None."""
         return self._baseline(symbol).completed_bars
 
-    def get_intraday_swing_low(self, symbol: str) -> float | None:
-        """P-RS 단타축: 당일 분봉 확인 스윙 저(``compute_intraday_swing_low``).
+    def _intraday_bars(self, symbol: str) -> tuple[datetime, tuple[MinuteBar, ...] | None]:
+        """당일 분봉(원시·09:00 페이지백) TTL 캐시 fetch — swing_low·confirmed-bars 공유 소스(fetch 1콜).
 
-        보유 종목 manage 틱용. **TTL 캐시**(기본 90s)로 분봉 페이지네이션 비용 절약.
-        fail-soft: KIS/빈봉/스윙 부재 → None(당일 축은 day/vwap/ORB 로 degrade).
+        반환 = ``(fetched_at, bars)``. **fetched_at = 확정 판정의 시간 기준**(W1-C6 S3): TTL 캐시 재사용 시
+        호출-시점(now) 기준으로 확정을 판정하면 fetch 시점에 forming(미완성)이던 봉이 분 경계를 넘으며
+        확정으로 "승격"돼 stale-partial close 를 확정봉으로 소비한다 — 확정 필터는 fetch 시점에 고정.
+        fail-soft: KIS/빈봉 → ``(fetched_at, None)``(캐시에도 None 기록해 TTL 창 내 재fetch 억제). 원시
+        버퍼는 forming 봉을 포함할 수 있다 — 확정봉 필터는 소비자(``get_intraday_confirmed_bars``)가 적용.
         """
         now = self._now_fn()
-        hit = self._swing_cache.get(symbol)
+        hit = self._bars_cache.get(symbol)
         if hit is not None:
             ts, val = hit
             if (now - ts).total_seconds() < self._swing_ttl_s:
-                return val
+                return ts, val
+        bars: tuple[MinuteBar, ...] | None
         try:
             from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_bars
-            from trade.strategy.signals.specialists.intraday_signals import (
-                compute_intraday_swing_low,
-            )
 
             now_kst = now.astimezone(_KST)
             anchor = now_kst.strftime("%H%M%S")
-            bars = fetch_intraday_minute_bars(
+            fetched = fetch_intraday_minute_bars(
                 self._client,
                 symbol,
                 anchor_hhmmss=anchor,
                 stop_at_hhmmss="090000",
             )
-            lo = compute_intraday_swing_low(bars) if bars else None
+            bars = tuple(fetched) if fetched else None
+        except Exception as exc:  # fail-soft: manage/entry 분봉 실패가 청산/관리/진입 전체를 죽이지 않음
+            logger.warning("intraday_bars_fetch_failed for %s: %s", symbol, exc)
+            bars = None
+        self._bars_cache[symbol] = (now, bars)
+        return now, bars
+
+    def get_intraday_swing_low(self, symbol: str) -> float | None:
+        """P-RS 단타축: 당일 분봉 확인 스윙 저(``compute_intraday_swing_low``).
+
+        보유 종목 manage 틱용. **TTL 캐시**(기본 90s)로 분봉 페이지네이션 비용 절약(``_intraday_bars`` 공유).
+        fail-soft: KIS/빈봉/스윙 부재 → None(당일 축은 day/vwap/ORB 로 degrade).
+        """
+        _fetched_at, bars = self._intraday_bars(symbol)
+        if not bars:
+            return None
+        try:
+            from trade.strategy.signals.specialists.intraday_signals import (
+                compute_intraday_swing_low,
+            )
+
+            lo = compute_intraday_swing_low(bars)
             if lo is not None and not (math.isfinite(lo) and lo > 0):
                 lo = None
-        except Exception as exc:  # fail-soft: manage 경로 분봉 실패가 청산/관리 전체를 죽이지 않음
-            logger.warning("intraday_swing_low_fetch_failed for %s: %s", symbol, exc)
+        except Exception as exc:  # fail-soft: swing 계산 실패가 manage 전체를 죽이지 않음
+            logger.warning("intraday_swing_low_compute_failed for %s: %s", symbol, exc)
             lo = None
-        self._swing_cache[symbol] = (now, lo)
         return lo
+
+    def get_intraday_confirmed_bars(self, symbol: str) -> tuple[MinuteBar, ...] | None:
+        """W1-C6(A-3): 당일 **확정** 분봉 버퍼(forming/partial 봉 drop) — C1c 리테스트 확증 소비용.
+
+        ``get_intraday_swing_low`` 와 **동일 fetch/TTL 캐시 공유**(``_intraday_bars`` — 추가 KIS 콜 0·
+        rate-limit 예산 존중). 미완성(forming) 분봉은 lookahead 방지로 제거 — 확정 판정 기준은 **fetch 시점**
+        (``bar_minute < fetch_시점_분``·S3): 호출 시점(now) 기준이면 TTL 캐시 재사용 중 forming 봉이 분 경계를
+        넘어 확정으로 승격돼 stale-partial close 를 소비한다. 상한(``_bars_buffer_cap``)으로 메모리 bound.
+        fail-soft: KIS/빈봉/확정봉 부재 → None(C1c 는 세션 스칼라 근사로 degrade)."""
+        fetched_at, bars = self._intraday_bars(symbol)
+        if not bars:
+            return None
+        cur_min = fetched_at.astimezone(_KST).replace(second=0, microsecond=0)
+        confirmed = tuple(
+            b for b in bars
+            if b.timestamp.astimezone(_KST).replace(second=0, microsecond=0) < cur_min
+        )
+        if not confirmed:
+            return None
+        return confirmed[-self._bars_buffer_cap:]
 
     def get_rvol(self, symbol: str, today_volume: float | None = None) -> float | None:
         baseline = self._baseline(symbol)

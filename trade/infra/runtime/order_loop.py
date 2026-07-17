@@ -93,6 +93,12 @@ from trade.entry.conviction import (
     load_conviction_params,
 )
 from trade.entry.entry_decider import EntryDecider, TriggerIntent
+from trade.entry.retest import (
+    _HOLD_N_DEFAULT as _RETEST_HOLD_N_DEFAULT,
+)
+from trade.entry.retest import (
+    _WICK_BODY_RATIO_DEFAULT as _RETEST_WICK_BODY_RATIO_DEFAULT,
+)
 from trade.entry.scenario_queue import LEG1, ScenarioState
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
@@ -5758,6 +5764,8 @@ def order_tick(
     retest_latch_enabled: bool = True,
     retest_buffer_pct: float = 0.5,
     retest_tol_pct: float = 0.5,
+    retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
+    retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -5880,6 +5888,17 @@ def order_tick(
                 day_high=snap.day_high, day_low=snap.day_low,
             )
 
+        def _retest_bars(sym: str):
+            # W1-C6(A-3): 확정 분봉 버퍼(swing_low 와 fetch 공유·TTL 캐시). 미지원 feed/실패 = None(세션
+            # 스칼라 근사 폴백). advance_retest 가 RETEST_ARMED 심볼만 호출(rate-limit 예산). observe 파리티.
+            ind = rt.indicators
+            if ind is None or not hasattr(ind, "get_intraday_confirmed_bars"):
+                return None
+            try:
+                return ind.get_intraday_confirmed_bars(sym)
+            except Exception:
+                return None
+
         entry_ledger.advance(
             _queue_mark,
             now=effective_now,
@@ -5890,6 +5909,9 @@ def order_tick(
             retest_latch_enabled=retest_latch_enabled,
             retest_buffer_pct=retest_buffer_pct,
             retest_tol_pct=retest_tol_pct,
+            retest_bars_fn=_retest_bars,
+            retest_hold_n=retest_hold_n,
+            retest_wick_body_ratio=retest_wick_body_ratio,
         )
         for _fr in fill_rows:
             if _fr.built and not _fr.grown:  # 새 포지션 성립 → 시나리오 관리층 인계
@@ -6110,6 +6132,8 @@ def run_order_loop(
     retest_latch_enabled: bool = True,
     retest_buffer_pct: float = 0.5,
     retest_tol_pct: float = 0.5,
+    retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
+    retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -6355,6 +6379,8 @@ def run_order_loop(
                 retest_latch_enabled=retest_latch_enabled,
                 retest_buffer_pct=retest_buffer_pct,
                 retest_tol_pct=retest_tol_pct,
+                retest_hold_n=retest_hold_n,
+                retest_wick_body_ratio=retest_wick_body_ratio,
             )
         )
         # R2-a AUTO-KILL ON BREACH (F1 무인 방어 공백 폐쇄): a daily-loss OR cumulative-drawdown breach
@@ -6558,6 +6584,8 @@ def run_supervised_order_loop(
     retest_latch_enabled: bool = True,
     retest_buffer_pct: float = 0.5,
     retest_tol_pct: float = 0.5,
+    retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
+    retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
@@ -6651,6 +6679,8 @@ def run_supervised_order_loop(
                 retest_latch_enabled=retest_latch_enabled,
                 retest_buffer_pct=retest_buffer_pct,
                 retest_tol_pct=retest_tol_pct,
+                retest_hold_n=retest_hold_n,
+                retest_wick_body_ratio=retest_wick_body_ratio,
             )
         except OrderGateError as exc:
             log.critical("order_gate_closed", extra={"reason": str(exc)})
@@ -7119,6 +7149,12 @@ def main(argv: list[str] | None = None) -> None:
         retest_latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", True),
         retest_buffer_pct=settings.get_float("RETEST_BREAK_BUF_PCT", 0.5),
         retest_tol_pct=settings.get_float("RETEST_TOL_PCT", 0.5),
+        # W1-C6(A-3): 확정 분봉 리테스트 확증 prior(env·observe 파리티). shadow 로 보정.
+        # 병적 env 값(hold_n<1·ratio<0)은 load 시점 clamp(per-tick fail-loud 소음 방지·safety-audit minor).
+        retest_hold_n=max(1, settings.get_int("RETEST_HOLD_BARS", _RETEST_HOLD_N_DEFAULT)),
+        retest_wick_body_ratio=max(0.0, settings.get_float(
+            "RETEST_WICK_BODY_RATIO", _RETEST_WICK_BODY_RATIO_DEFAULT
+        )),
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
         notify_transition=_notify_transition,

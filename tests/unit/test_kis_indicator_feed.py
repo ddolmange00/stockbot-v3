@@ -421,3 +421,148 @@ def test_feed_wide_failure_gate_bounds_blocking_attempts():
         assert feed._fail_gate_until is None
     finally:
         http.close()
+
+
+# ── W1-C6: 확정 분봉 버퍼 (get_intraday_confirmed_bars) ─────────────────────────────
+def _mbar(hhmm: str, o: float, h: float, low: float, c: float):
+    """KST 2026-05-29 분봉 stub (MinuteBar)."""
+    from trade.observe.market_data.kis_minute_records import MinuteBar
+    from trade.shared.market_session import KST
+
+    hh, mm = int(hhmm[:2]), int(hhmm[2:])
+    return MinuteBar(
+        timestamp=datetime(2026, 5, 29, hh, mm, tzinfo=KST),
+        open=o, high=h, low=low, close=c, volume=1000.0,
+    )
+
+
+def test_confirmed_bars_drops_forming_current_minute():
+    # fetch 시점 = KST 15:00(_NOW) → 15:00 봉은 forming(미완성) = drop, 14:58/14:59 는 확정.
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport)
+    try:
+        feed._intraday_bars = lambda _sym: (_NOW, (  # type: ignore[assignment]
+            _mbar("1458", 100, 101, 99.5, 100.5),
+            _mbar("1459", 100.5, 101, 100, 100.8),
+            _mbar("1500", 100.8, 200, 100, 199.0),  # 현재 분(미완성) — lookahead 방지 drop
+        ))
+        bars = feed.get_intraday_confirmed_bars("005930")
+        assert bars is not None
+        assert [b.timestamp.strftime("%H%M") for b in bars] == ["1458", "1459"]
+    finally:
+        http.close()
+
+
+def test_confirmed_bars_none_when_all_forming():
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport)
+    try:
+        feed._intraday_bars = (  # type: ignore[assignment]
+            lambda _sym: (_NOW, (_mbar("1500", 100, 101, 99, 100.5),))
+        )
+        assert feed.get_intraday_confirmed_bars("005930") is None  # 확정봉 0 → None
+    finally:
+        http.close()
+
+
+def test_confirmed_bars_capped_to_buffer_bound():
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport)
+    try:
+        many = tuple(_mbar(f"09{m:02d}", 100, 101, 99, 100.5) for m in range(0, 50))  # 50 확정봉
+        feed._intraday_bars = lambda _sym: (_NOW, many)  # type: ignore[assignment]
+        bars = feed.get_intraday_confirmed_bars("005930")
+        assert bars is not None and len(bars) == feed._bars_buffer_cap  # 상한(메모리 bound)
+    finally:
+        http.close()
+
+
+def test_confirmed_bars_no_forming_promotion_across_minute_boundary(monkeypatch):
+    """S3 lock: TTL 캐시 재사용 중 분 경계를 넘어도 fetch 시점 forming 봉이 확정으로 승격되지 않는다.
+
+    14:59:30 fetch → 14:59 봉 = forming(drop). 15:00:10(TTL 창 내·분 경계 이후) 재호출 시에도 14:59 봉은
+    여전히 제외(fetch-시점 기준 고정) — stale-partial close 소비 차단. TTL 만료 후 재fetch 하면 그때의
+    fresh 확정 close 로 포함."""
+    from datetime import timedelta
+
+    from trade.shared.kis.auth import KisTokenManager as _TM
+    from trade.shared.kis.client import KisReadOnlyClient as _RC
+    from trade.shared.market_session import KST
+
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    clock = {"now": datetime(2026, 5, 29, 14, 59, 30, tzinfo=KST)}
+    cfg = _config()
+    http = httpx.Client(transport=transport)
+    client = _RC(cfg, _TM(cfg, http), http, sleep_fn=lambda _s: None)
+    feed = KisIndicatorFeed(
+        client, now_fn=lambda: clock["now"], atr_period=2, vol_window=3
+    )
+    calls = {"n": 0}
+
+    def _fake_fetch(_client, _symbol, **_kw):
+        calls["n"] += 1
+        if calls["n"] == 1:  # 14:59:30 시점 — 14:59 봉 = partial close(100.1)
+            return [_mbar("1458", 100, 101, 99.5, 100.5), _mbar("1459", 100.5, 101, 100, 100.1)]
+        # TTL 후 재fetch — 14:59 봉 확정 close(100.9)
+        return [_mbar("1458", 100, 101, 99.5, 100.5), _mbar("1459", 100.5, 101, 100, 100.9)]
+
+    monkeypatch.setattr(
+        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_bars", _fake_fetch
+    )
+    try:
+        bars1 = feed.get_intraday_confirmed_bars("005930")
+        assert bars1 is not None
+        assert [b.timestamp.strftime("%H%M") for b in bars1] == ["1458"]  # 14:59 = forming
+        # 분 경계 넘어 TTL 창 내 재사용: 14:59 승격 금지(fetch-시점 고정)
+        clock["now"] = clock["now"] + timedelta(seconds=40)  # 15:00:10, TTL(90s) 내
+        bars2 = feed.get_intraday_confirmed_bars("005930")
+        assert bars2 is not None
+        assert [b.timestamp.strftime("%H%M") for b in bars2] == ["1458"]  # 승격 없음
+        assert calls["n"] == 1  # 캐시 재사용(추가 fetch 0)
+        # TTL 만료 → 재fetch → fresh 확정 close 로 14:59 포함
+        clock["now"] = clock["now"] + timedelta(seconds=120)  # 15:02:10, TTL 밖
+        bars3 = feed.get_intraday_confirmed_bars("005930")
+        assert bars3 is not None
+        assert [b.timestamp.strftime("%H%M") for b in bars3] == ["1458", "1459"]
+        assert bars3[-1].close == 100.9  # stale-partial(100.1) 아닌 fresh 확정 close
+        assert calls["n"] == 2
+    finally:
+        http.close()
+
+
+def test_confirmed_bars_and_swing_low_share_one_fetch(monkeypatch):
+    # rate-limit: swing_low + confirmed_bars 가 동일 TTL 캐시(_intraday_bars) 공유 = fetch 1콜.
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport)
+    calls = {"n": 0}
+
+    def _fake_fetch(_client, _symbol, **_kw):
+        calls["n"] += 1
+        return [_mbar("1455", 100, 101, 99.5, 100.5), _mbar("1456", 100.5, 101, 100, 100.8)]
+
+    monkeypatch.setattr(
+        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_bars", _fake_fetch
+    )
+    try:
+        feed.get_intraday_swing_low("005930")
+        feed.get_intraday_confirmed_bars("005930")
+        assert calls["n"] == 1  # 두 소비자·단일 fetch(TTL 창 내)
+    finally:
+        http.close()
+
+
+def test_confirmed_bars_fail_soft_none(monkeypatch):
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport)
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("kis down")
+
+    monkeypatch.setattr(
+        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_bars", _boom
+    )
+    try:
+        assert feed.get_intraday_confirmed_bars("005930") is None  # fail-soft(세션 스칼라 degrade)
+        assert feed.get_intraday_swing_low("005930") is None
+    finally:
+        http.close()

@@ -7,7 +7,7 @@ R4 불변식(zone 도달 전 발주 = 예외).
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -634,30 +634,30 @@ def test_retest_armed_pre_position_and_legal_transitions():
 def test_retest_advance_swing_breakout_latches_then_triggers():
     # WATCH + 종가 돌파(close=202 > 200*1.005=201.0) → RETEST_ARMED
     w = replace(_breakout_record(style="SWING"), state=ScenarioState.WATCH)
-    assert _retest_advance(w, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.RETEST_ARMED
+    assert _retest_advance(w, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is ScenarioState.RETEST_ARMED
     # APPROACH(zone 근접 라벨 후) + 종가 돌파도 동일 래치
     ap = replace(_breakout_record(style="SWING"), state=ScenarioState.APPROACH)
-    assert _retest_advance(ap, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.RETEST_ARMED
+    assert _retest_advance(ap, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is ScenarioState.RETEST_ARMED
     # RETEST_ARMED + 되돌림 홀드(low=200.5 터치·close=201 >= 200) → TRIGGERED
     a = replace(_breakout_record(style="SWING"), state=ScenarioState.RETEST_ARMED)
-    assert _retest_advance(a, 201.0, 200.5, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.TRIGGERED
+    assert _retest_advance(a, 201.0, 200.5, buffer_pct=_BUF, tol_pct=_TOL)[0] is ScenarioState.TRIGGERED
 
 
 def test_retest_advance_no_break_no_retest_returns_none():
     w = replace(_breakout_record(style="SWING"), state=ScenarioState.WATCH)
-    assert _retest_advance(w, 200.5, 200.0, buffer_pct=_BUF, tol_pct=_TOL) is None  # 미돌파
-    assert _retest_advance(w, None, None, buffer_pct=_BUF, tol_pct=_TOL) is None    # 데이터 부재
+    assert _retest_advance(w, 200.5, 200.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is None  # 미돌파
+    assert _retest_advance(w, None, None, buffer_pct=_BUF, tol_pct=_TOL)[0] is None    # 데이터 부재
     a = replace(_breakout_record(style="SWING"), state=ScenarioState.RETEST_ARMED)
-    assert _retest_advance(a, 215.0, 210.0, buffer_pct=_BUF, tol_pct=_TOL) is None  # 고공행진(리테스트 무)
+    assert _retest_advance(a, 215.0, 210.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is None  # 고공행진(리테스트 무)
 
 
 def test_retest_advance_gated_to_swing_breakout():
     # DAY 돌파 = 게이트 아웃(단타 EOD flatten → 익일 리테스트 부재)
     day = replace(_breakout_record(style="DAY"), state=ScenarioState.WATCH)
-    assert _retest_advance(day, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is None
+    assert _retest_advance(day, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is None
     # pullback(비돌파 archetype) = 게이트 아웃
     pb = replace(_pullback_record(style="SWING"), state=ScenarioState.WATCH)
-    assert _retest_advance(pb, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL) is None
+    assert _retest_advance(pb, 202.0, 201.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is None
 
 
 def test_advance_retest_store_full_flow(tmp_path):
@@ -675,14 +675,14 @@ def test_advance_retest_store_full_flow(tmp_path):
 def test_retest_advance_armed_close_below_level_aborts():
     # A-4: RETEST_ARMED + 종가확정 하방 무효화(close=198 < 200*(1-0.005)=199.0) → ABORTED
     a = replace(_breakout_record(style="SWING"), state=ScenarioState.RETEST_ARMED)
-    assert _retest_advance(a, 198.0, 197.0, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.ABORTED
+    assert _retest_advance(a, 198.0, 197.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is ScenarioState.ABORTED
     # 경계: close 가 버퍼 안(199.5 >= 199.0)이면 아직 홀드 → 무효화 아님(None)
-    assert _retest_advance(a, 199.5, 199.0, buffer_pct=_BUF, tol_pct=_TOL) is None
+    assert _retest_advance(a, 199.5, 199.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is None
     # 홀드가 무효화보다 우선(상호배타지만 확인): 되돌림 홀드면 TRIGGERED
-    assert _retest_advance(a, 201.0, 200.5, buffer_pct=_BUF, tol_pct=_TOL) is ScenarioState.TRIGGERED
+    assert _retest_advance(a, 201.0, 200.5, buffer_pct=_BUF, tol_pct=_TOL)[0] is ScenarioState.TRIGGERED
     # WATCH/APPROACH 는 하방 무효화 판정 대상 아님(래치 전 = 돌파만 관측) → None
     w = replace(_breakout_record(style="SWING"), state=ScenarioState.WATCH)
-    assert _retest_advance(w, 198.0, 197.0, buffer_pct=_BUF, tol_pct=_TOL) is None
+    assert _retest_advance(w, 198.0, 197.0, buffer_pct=_BUF, tol_pct=_TOL)[0] is None
 
 
 def test_advance_retest_store_armed_abort_evicts_and_cooldowns(tmp_path):
@@ -700,6 +700,133 @@ def test_advance_retest_store_armed_abort_evicts_and_cooldowns(tmp_path):
     # 쿨다운 창 안 재적재 차단(churn 방지)
     assert store.enqueue(_breakout_record(style="SWING"), data_quality="OK",
                          now=_NOW + timedelta(hours=1)) is None
+
+
+@dataclass(frozen=True)
+class _MBar:
+    """확정 분봉 stub (RetestBar 프로토콜 — advance_retest bars_fn 용)."""
+
+    open: float
+    high: float
+    low: float
+    close: float
+
+
+def _arm(store):
+    """WATCH → RETEST_ARMED 로 래치(종가 돌파). 이후 홀드 판정 테스트의 공통 준비."""
+    store.advance_retest(lambda s: (202.0, 201.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW)
+    assert store.active_records()[0].state is ScenarioState.RETEST_ARMED
+
+
+def test_advance_retest_bars_fn_none_reason_byte_identical(tmp_path):
+    """bars_fn None(기존 배선) = 세션 스칼라 폴백 = reason 'c1c_retest'(byte-identical)."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    _arm(store)
+    t = store.advance_retest(lambda s: (201.0, 200.5), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW)
+    assert len(t) == 1 and t[0].to_state is ScenarioState.TRIGGERED
+    assert t[0].reason == "c1c_retest"  # 분봉 미배선 → 근사 provenance = 기존 reason
+
+
+def test_advance_retest_minute_confirmed_hold_triggers(tmp_path):
+    """분봉 버퍼가 되돌림 터치(min low 199.6 ≤ 201.0) + N봉 종가 유지(level=200) → TRIGGERED,
+    reason 'c1c_retest_minute'(측정 스탬프)."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    _arm(store)
+    bars = [_MBar(201, 203, 199.6, 201.5), _MBar(201.5, 202, 200.1, 200.4)]  # 터치 + 2봉 close>=200
+    # 세션 스칼라는 되돌림 미형성(low=205)이라 근사로는 미확인 — 분봉 터치+홀드가 확증.
+    t = store.advance_retest(
+        lambda s: (201.0, 205.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: bars, hold_n=2, wick_body_ratio=1.0,
+    )
+    assert len(t) == 1 and t[0].to_state is ScenarioState.TRIGGERED
+    assert t[0].reason == "c1c_retest_minute"
+
+
+def test_advance_retest_minute_hold_without_touch_is_not_confirmed(tmp_path):
+    """S2 lock(anti-chase): 되돌림 터치 없이 "돌파 후 고공 유지"만으로는 분봉 확증 금지.
+
+    전 봉 low > level*(1+tol)=201.0 (되돌림 없음) ∧ 2봉 종가 유지 → hold True 이나 touched False
+    → 미확증(래치 유지). wick 도 터치 부재라 가점 없음 — 폴백 근사(touched AND held)와 semantics 정합."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    _arm(store)
+    bars = [_MBar(205, 206, 203.5, 205.5), _MBar(205.5, 206.5, 204.5, 206.0)]  # 고공행진(터치 0)
+    t = store.advance_retest(
+        lambda s: (206.0, 210.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: bars, hold_n=2, wick_body_ratio=1.0,
+    )
+    assert t == []  # 터치 없는 홀드 = 추격 → 확증 금지(억제 방향)
+    assert store.active_records()[0].state is ScenarioState.RETEST_ARMED
+
+
+def test_advance_retest_minute_rejection_wick_additive(tmp_path):
+    """홀드는 실패해도(1봉만) rejection_wick pin-bar 참이면 가점 OR 로 확증(minute)."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    _arm(store)
+    # 단일 pin-bar: low=199.6 터치(level 200·tol 0.5%→201.0), close=201 홀드, 하단윅=200.5-199.6=0.9 >= 몸통 0.5.
+    bars = [_MBar(200.5, 201.5, 199.6, 201.0)]  # hold_n=2 → hold None, wick True
+    t = store.advance_retest(
+        lambda s: (201.0, 205.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: bars, hold_n=2, wick_body_ratio=1.0,
+    )
+    assert len(t) == 1 and t[0].to_state is ScenarioState.TRIGGERED
+    assert t[0].reason == "c1c_retest_minute"
+
+
+def test_advance_retest_minute_suppresses_when_no_confirmed_evidence(tmp_path):
+    """품질 방향: 분봉 홀드·윅 모두 실패면 근사가 확증하려던 것도 TRIGGERED 안 됨(확정봉 우선)."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    _arm(store)
+    # 분봉 2봉 종가 199.x < 200 (홀드 False)·pin 아님(윅 짧음) → minute 판정 미확인.
+    bars = [_MBar(200, 200.5, 199.0, 199.5), _MBar(199.5, 199.8, 199.0, 199.2)]
+    # 세션 스칼라만 보면 (close=201, low=200.5) 확증 조건이나, 분봉 버퍼가 있으면 확정봉 우선 → 미확증.
+    t = store.advance_retest(
+        lambda s: (201.0, 200.5), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: bars, hold_n=2, wick_body_ratio=1.0,
+    )
+    assert t == []  # 확정봉 증거 부족 → 전이 없음(래치 유지)
+    assert store.active_records()[0].state is ScenarioState.RETEST_ARMED
+
+
+def test_advance_retest_empty_buffer_falls_back_to_approx(tmp_path):
+    """분봉 버퍼 빈손(fetch 실패/미개장) → 세션 스칼라 근사 폴백 = reason 'c1c_retest'."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    _arm(store)
+    t = store.advance_retest(
+        lambda s: (201.0, 200.5), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: [], hold_n=2, wick_body_ratio=1.0,
+    )
+    assert len(t) == 1 and t[0].to_state is ScenarioState.TRIGGERED
+    assert t[0].reason == "c1c_retest"  # 빈 버퍼 = 폴백 provenance
+
+
+def test_advance_retest_bars_fn_only_called_for_armed(tmp_path):
+    """rate-limit 예산: bars_fn(분봉 fetch)은 RETEST_ARMED 심볼만 호출 — WATCH/APPROACH 돌파 관측은 스칼라만."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)  # WATCH
+    called: list[str] = []
+
+    def _bars(sym: str):
+        called.append(sym)
+        return None
+
+    # WATCH → 돌파 관측만(bars_fn 미호출)
+    store.advance_retest(
+        lambda s: (202.0, 201.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=_bars, hold_n=2, wick_body_ratio=1.0,
+    )
+    assert called == []  # WATCH/APPROACH 에서 분봉 fetch 0
+    # 이제 RETEST_ARMED → 홀드 판정에서만 bars_fn 호출
+    store.advance_retest(
+        lambda s: (201.0, 200.5), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=_bars, hold_n=2, wick_body_ratio=1.0,
+    )
+    assert called == ["000660"]  # armed 심볼 1회만
 
 
 def test_advance_retest_leaves_non_swing_breakout_untouched(tmp_path):
