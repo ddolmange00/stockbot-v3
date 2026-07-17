@@ -62,6 +62,32 @@
 **W4 관리·리스크**: manage(불타기 사건 기반·구조 트레일·21상황 충돌 매트릭스)·risk(하드블록 17종 정합 재검).
 **W5 학습·인프라·잔여**: learn(귀속 키·deny 원장)·infra·execute·shared 전수 + B-3·B-4.
 **W6 대시보드**: 트레이더 화면 재설계 + 데이터 판독 정확성 검증.
+**W7 실가동 정합 (owner 2026-07-17 오후 "루프로 현문제점 싹 해결" — 07-17 장중 실관측 발견)**: 시나리오 생성·워치 큐레이션이
+스캔 슬롯에만 묶인 반쪽 배선을 사건 기반으로 완결. 실측 근거 = 07-17 실가동: 워치 활성 86 중 시나리오 24뿐·CLOSE 70후보 중
+no_stop_level 등 21 스킵+쿨다운 34 차단·시나리오 무효화→워치 삭제 배선 0(remove 호출자 전수 = 스캔시점+discord 수동뿐).
+- **W7-1a re-intake 패스**: runner 주기 스레드(REINTAKE_INTERVAL_MIN, 기본 5분)+부팅 1회 — 당일 최신 후보 파일을 재읽어
+  큐 밖(비활성·비쿨다운) 후보를 `scenarios_from_candidates` 재변환→멱등 enqueue. ScenarioRecord `origin`(scan|watchlist —
+  구현 확정 도메인·재산출 provenance 는 W7-1b 에서 별도 마커) 필드 신설(from_dict 기본 scan·영속 하위호환). 신규 데이터 fetch 0(파일 좌표 재시도만 — 쿨다운 해제·퇴출 재적재·부팅 복구 커버).
+- **W7-1b 장중 stop 재산출(설계 선행)**: no_stop_level 후보의 scenario_stop 을 intraday_swing_low 프로듀서(S-U1)+분봉으로
+  장중 재산출 — researcher 설계 후 슬라이스 확정(rate 예산·look-ahead-safe 검증 동반).
+- **W7-2 무효화→워치 강등**: 시나리오 ABORTED(무효화 사유) 전이를 `evaluate_removal` 신규 사유(`scenario_invalidated:<detail>`)로
+  배선 — 워치리스트 파이프 "승격↔강등" 완결(현행은 block_risk/stale 만).
+- **W7-3 2-lane 표시**: origin 축으로 surface_export·dashboard 시나리오 섹션 분리("오늘 스캔 후보 실시간 시나리오" /
+  "워치리스트 매매 시나리오") — owner 지시 형식.
+- (owner-only, 코드 밖) **P-0**: 고장 러너 재기동 + 주 키 prod 전환+ENABLE_TRADING=false 결정(§7).
+- **W7 잔여위험 등재(§B — 검수발·해소 귀속 명시)**: ①**S3 latent(W7-1a 검수 MERGE-OK 부속)**: enqueue pre-position
+  좌표-refresh 가 `rewrite_preentry` raise-only 상향을 되돌림(scan re-enqueue 선재 패턴·re-intake 5분 cadence 증폭·
+  다음 observe 틱 재상향 = 노출창 수초·1R/anti-martingale 무위반) — 해소 = S5 candidate_view 좌표 소유권 정리 시
+  "enqueue 좌표-refresh vs rewrite_preentry raise-only" 충돌을 함께 닫는다(귀속: 본 W7 후속 슬라이스). ②NIT 4(W7-1a):
+  DATA_STATE_DIR 해석 헬퍼 통일·flock degraded 2-writer 테스트·intake_summary 로그 재방출 노이즈(durable 미오염 확인)·
+  재-intake 영속 실패 관측성. ③NIT 2(W7-3): offline lane blank_reason passthrough·워치 lane blank 문구. ④**S3(W7-2 검수)**:
+  워치 강등이 심볼 단위(WatchlistRecord 에 playbook 축 없음) — 한 셋업 abort 가 같은 심볼의 다른 살아있는 셋업까지 워치에서
+  제거(trade-inert: 진입 후보는 큐 소싱이라 잔존 시나리오 평가 지속·다음 스캔 재등록 가능) — 해소 = 워치리스트 per-setup 축
+  도입 시 함께(귀속: W7 후속). W7-2 검수의 락 경합·on_date tz 2건은 보완으로 즉시 수정(잔여 아님). ⑤**S2 운영결함
+  (07-17 15:40 실측)**: retention 로그 프루닝(18098c7)이 **가동 중 프로세스가 열어둔 logs/trade_runner.log 를 삭제**
+  (14:42 스윕·lsof 실증 — 프로세스는 고아 inode 에 계속 write) → 장애 진단 관측 완전 유실. 해소 = 프루닝이 활성 로그
+  (당일/열린 파일)를 제외하도록 수정(귀속: W7 polish 슬라이스). NIT 는 W7 마감 polish 슬라이스에서 일괄 처리 또는
+  정당 사유와 함께 기각 기록.
 **각 스테이지 공통 3-part**: ①기존 구현 검토(file:line) ②보완 발굴(조사·크립토 정수 대조) ③설계 완성 → 구현 → 검수(opus/grok/codex) → 보완 → 커밋.
 
 ## 5. 모델 라우팅 (fable 토큰 절약 — owner 지시)
@@ -76,6 +102,10 @@
 
 ## 6. 진행 커서 (매 회차 갱신 — 최신이 맨 위)
 
+- **[W7-iter-1 2026-07-17 오후] 캠페인 재개(owner "루프로 현문제점 싹 해결")**: W7 실가동 정합 웨이브 등재(§4) — 07-17 장중
+  실관측 6갭(boot/장중 re-intake 부재·무효화→워치 삭제 부재·2-lane 미분리·no_stop_level 재산출 부재·잔고폴 장애 전파)을
+  슬라이스화. 가동: W7-1a coder(opus·origin+re-intake 패스) + W7-1b researcher(설계) 병렬 → 착지 후 W7-2∥W7-3.
+  P-0(러너 재기동·prod 키 전환)=owner 실행 대기 유지. baseline = iter-52 커밋 상태 11386/0.
 - **[iter-52 — 종료] G-E PASS·캠페인 완주**: qa 종합 검증 PASS(커밋 상태 11386/0·ruff 0·boot guard green·안전 불변식 무접촉 확인). qa 발견이슈 2건 = lead 기확인(codex=owner 재승인 채널·M-F2=dormant 확인). 완료 게이트 5종 전부 ✅ — 크론 삭제·owner 푸시. 총 40커밋·order-path 2건 3채널 교차(grok-4.5+codex)·검수발 실결함 수정 다수(F2 심볼붕괴·S2 터치 소실·파리티 역전 등).
 - **[iter-51] 구현 전 슬라이스 완료 → G-E 종합 검증 가동**: W5-E1 rename(`946b1a2` — 24파일 import 갱신·이력 보존·manifest 무결)·W5-L2b deny 확장(`ce82eb3` — arm/plan/retest 15게이트)·11386 passed/0 failed. 잔여 owner 판단 = _finalize_ladder_plan deny 계측 확대(plan.md 등재). qa 에이전트로 커밋 상태 종합 검증(pytest·ruff·import·boot guard·안전 불변식 diff 대조) 가동 — 통과 시 캠페인 종료 절차(문서 커밋·STATUS·크론 삭제·push).
 - **[iter-48b] W2-S4b·W5-L2 완료(A-7 완결)**: `ffc0e91`(situation 분배 실발화·3콜러 wiring)·`df3a2b3`(entry-deny 원장 — order BLOCK/REJECT+shadow consider_entry 7게이트·fail-soft). 11381 passed/0 failed. W5-L2b(shadow arm/ladder deny 확장) 등재. 최종 구현 묶음(W5-E1 rename+W5-L2b) 가동 → 이후 G-E 종합.
