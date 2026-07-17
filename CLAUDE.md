@@ -67,6 +67,13 @@
 **F-8(`266a350`·07-18)**: limiter 앱키 단위 공유 완료 — `shared_limiter` 레지스트리(SHA-256 지문·cap 충돌 warning 으로 env 불일치 표면화)+스레드 안전(락·sleep 락 밖·재검사)·생성 5곳 전수 배선. safety-auditor PASS 6/6 refuted. latent: quote-split 미구성 시 주 키 쿨다운 공유(≤2s) — 주/시세 키 분리가 원천 제거.
 **잔여(PLAN §6-1)**: F-5 집행 재정의(월요일 벌크 실측 후)·F-P prod 콜지연 probe(**월요일 개장**)·체결 모델링(deferred-fill)·prior 보정(shadow).
 ─────────────────────────────────────────
+현재: **[2026-07-18 — ★대시보드 W0 완료: market_context 관통·"오늘의 판"·섹터 압축 (커밋 f219bc1·11616/0·브라우저 실렌더 확인)]**
+**감사 최대 발견 해소**: 봇이 매일 산출하는 시장 서사(레짐·수급·breadth)를 표면 provenance 화이트리스트(3키)가 전부 드롭 → 대시보드가 "오늘의 판"을 못 그렸다. `_read_market_context` 화이트리스트 투영 + board(KOSPI/KOSDAQ) 관통.
+**화면**: "오늘의 판"(보드별 레짐 카드 bull_panic/bear_elevated·결정적 한 줄 서사 "코스피 주도 위주·코스닥 보수·스탑 못 버티는 국면"·종합 DETERIORATING) + 섹터 압축(상위5/하위5·절대+RS 병기·"시장 −6.04% 급락일 RS 플러스 27/28 오독" 경고·28개 토글) + 미사용 라우트 6·죽은 패널 2 제거 + freshness 26h 정직화. 브라우저 실데이터 렌더 확인(콘솔 에러 0).
+**검수**: code-reviewer MERGE-OK·MINOR 3 즉시 봉합(market_context _finite=손상 NaN 이 Starlette 500→전 패널 blank 차단·blank shape 통일·섹터 중복). cum 단위 외부 교차검증(언론 "11일 ~22조"=일평균 2조 ↔ cum20 -40.6조/20일·파서 버그 아님).
+**⚠️ 러너 재시작 필요**: 실가동 봇(PID)의 surface_export 는 구버전 데몬이라 스냅샷을 구스키마로 덮음 — W0 프로덕션 반영은 봇 재기동 후.
+**다음**: 대시보드 W1(KIS 실시간 섹터 FHPUP02140000·미장 FHKST03030100·후보 sector 스탬프·뉴스) = 월요일 probe 게이트. 신선도 F-5 집행 재정의·F-P probe 도 월요일.
+─────────────────────────────────────────
 현재: **[2026-07-17 밤 — ★A-트랙(게이트 없는 미배선) 완주: 러너 구조 트레일·lattice inversion·DART 호재 conviction 축 (커밋 5종·11541/0)]**
 **A3+A4(`d63dcf2`)**: RUNNER 구조 트레일(live_swing_low 3항 max — 구 structure_lo는 entry-캡이라 러너 inert 실측·raise-only grok 교차 TRUE·버퍼 0.3ATR prior) + 관리 우선순위 inversion 수정(이익보호 EXIT가 스탑상향 TIGHTEN 선점·위험 감소 방향·P0~P5 선언 lattice). safety-auditor 통과.
 **A2(`6e1e256`·`729acec`·`dd2d203`)**: DART 호재(자사주+30·공급계약+20·무상증자+10 — 기생산·기폴링인데 미소비였던 "최대 알파 갭")→catalyst_bias 배선. 양성 전용·min_axes≥2 우회 불가(호재 단독 불타기 불가)·EXIT 불생성·추가 API 콜 0·prior env 3노브. owner 비전 "추세 좋고 뉴스 좋고 눌릴 때 불타기" = 축≥2+문턱+catalyst 문턱 넘김으로 구현.
