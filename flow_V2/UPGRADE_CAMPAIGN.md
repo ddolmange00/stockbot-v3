@@ -132,6 +132,11 @@
 
 | # | 항목 | 사유 | 근거 |
 |---|---|---|---|
+| **P-0 🔴 즉시** | **고장 러너 재기동** — 13:01 ad-hoc detached 기동된 러너(PID 98212)가 KIS 포트(9443)만 접속 불가(토큰 발급 실패 14연속)·시세/export 09:04 동결. 조치 = 터미널에서 `! kill 98212` 후 `! scripts/restart_bot.sh restart` (표준 PID 관리 복귀 — 재기동 시 오늘 커밋된 신코드[쿨다운 style·퍼널 durable 등] 활성) | 프로세스 kill은 lead 권한 게이트 차단(정당) — owner 실행 필요 | W5 에이전트 조사(13:14)·[[feedback-shared-trading-process]] ad-hoc 금지 |
+
+
+| # | 항목 | 사유 | 근거 |
+|---|---|---|---|
 | P-2 | **arm_r 0.75→0.35(M-U9·세션8 커밋) 거동 확인** — pre-TP1 BE arming이 크게 이르러짐(stop_hit↑·time_stop↓). 테스트는 새 거동으로 갱신하나(W5-I1), 전략적 타당성 + M-book 진단(TIME_STOP 5/7)이 stale baseline일 가능성 확인 요청 | 이미 커밋된 prior-first 변경의 사후 확인 | trade/manage/models.py:92·flow_V2/manage/plan.md §7 |
 | P-3 | **M-harness 고아 체인 처분**(entry_selection_report+manage_resim ~898줄·소비자 0) — CLI 배선 vs 삭제 | 코드 자산 처분 판단 | flow_V2/learn/plan.md W5-L3 |
 | P-4 | **leg2 at-touch 게이트 재론(정보)** — live leg2 실체 = synthetic touch-submit MARKET(브로커 미리걸기 아님·position_store.py:348) → at-touch 거절이 live에선 물리적으로 가능. 단 shadow=resting-limit 모델이라 파리티 트레이드오프. 현행 = A(pre-touch reap)+B 채택으로 충분하나, 향후 정책 선택지로 보존 | 정책 선택지 기록(액션 불요) | flow_V2/entry/plan.md §W1-C2 |
