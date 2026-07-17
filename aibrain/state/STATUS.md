@@ -4,6 +4,14 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-17 심야 — ★신선도 감사→W0+S2-1+F-4: "봇이 과거 데이터로 매매하나" owner 가설 CONFIRMED·근본 3축 수정 (커밋 3종 f28401f·40f79a7·df37801·tree clean·11586/0)]**
+**감사(2렌즈+lead 대조)**: 공칭 5s 틱 = N≥2 에서 허구(실측 종목 재폴 28~76s vs HOT 목표 2s = 14~38배). 틱 콜 산식 `1+2(N+C)+13N`. 정당 판정(기각): 일봉 ATR/레벨/레짐 전일 기준 = look-ahead 의도·확정봉 필터 = 모범. 전 결함 = PLAN §6-1 F-표 등재.
+**W0(`f28401f`)**: F-1 스톱 선평가(manage 前 blocking 분봉 fetch 제거 — 보호스톱은 price 만 소비·결과 동등성 테스트 고정) + F-2 스냅샷 나이 계측(ts_iso 첫 소비·ManageEvalRow.snapshot_age_sec) + **F-3 MAX_POSITIONS 회귀 복원**(2026-06-02 must-fix 가 flow_V2 재설계서 **테스트째 소실** — HardBlockCode+_chk+양 루프 env+shadow 미러). ⚠️적대검수가 초판 S1 2건 적발·수정: ①ShadowBook 오배선 크래시 ②**나이 클럭 역전**(ts_iso=fetch 시각 > 틱클럭 → age 항상 음수 = 게이트 영원 inert·테스트는 프로덕션 불가능 배치로 거짓 초록) → manage 시점 벽시계로 정정·재검수 4/4 FIXED.
+**S2-1(`40f79a7`)**: priced-but-stale 무음 동결 해소 — `_note_snapshot_age`(age_staleness 연속 카운터→DATA_STALE CRITICAL 1회/에피소드·fresh 재무장) + **F-2 차단 활성**(기본 120s prior·SSOT=feed_models.DEFAULT_MAX_SNAPSHOT_AGE_SEC·env STALE_PROTECTION_MAX_AGE_SEC 양 루프 SAME·shadow 는 ShadowBook 생성자 소유+age_now_fn 벽시계).
+**F-4(`df37801`)**: 분봉 TTL 자기무력화 절단 — 만료 시 증분 fetch(마지막 캐시 봉 stop_at·13콜→1콜·병합 신규우선). 검수 MAJOR 적발·수정: 빈 증분 transient 의 fetched_at 전진 = forming 봉 stale-partial 승격(C1c 오염) → 재전송 시에만 전진.
+**KIS 조사(문서·probe 0회)**: 334 API 중 V3 27 사용. ①실시간 섹터 자금이동 = FHPUP02140000 1콜 ✅ ②섹터별 강한종목 = volume-rank+마스터 조인 ✅ ③실시간 수급 = 반만(정확치 EOD·장중 4회 수동추정·진짜 실시간은 프로그램매매 웹소켓뿐) ④전일 미장 = FHKST03030100 ✅. **대시보드 5핵심 API 모의투자 미지원 확증 → 모의 롤백 금지·실전 조회 전용이 구조적 정답**. 신규 앱키 3일 3건/초 유예 → 발급 앞당기기 권고. ⚠️발주 TR_ID 구세대 의심(TTTC0802U vs 공식 현행 TTTC0012U+EXCG_ID_DVSN_CD 미전송) = 라이브 점화 前 필수 확인.
+**잔여(PLAN §6-1)**: F-5 예산회계(W1 벌크 FHKST11300006 205→15콜과 함께)·F-6 heartbeat 임계(owner 정책)·F-8 limiter 미공유(무락이라 스레드안전 선행)·F-P prod 콜지연 probe(**월요일 개장**)·F-2 임계 shadow 보정. 대시보드 재설계안 = 브리핑 목업 artifact + market_context export 관통(surface_export.py:701 화이트리스트 3키가 regime/수급/breadth 전부 드롭) 대기.
+─────────────────────────────────────────
 현재: **[2026-07-17 밤 — ★A-트랙(게이트 없는 미배선) 완주: 러너 구조 트레일·lattice inversion·DART 호재 conviction 축 (커밋 5종·11541/0)]**
 **A3+A4(`d63dcf2`)**: RUNNER 구조 트레일(live_swing_low 3항 max — 구 structure_lo는 entry-캡이라 러너 inert 실측·raise-only grok 교차 TRUE·버퍼 0.3ATR prior) + 관리 우선순위 inversion 수정(이익보호 EXIT가 스탑상향 TIGHTEN 선점·위험 감소 방향·P0~P5 선언 lattice). safety-auditor 통과.
 **A2(`6e1e256`·`729acec`·`dd2d203`)**: DART 호재(자사주+30·공급계약+20·무상증자+10 — 기생산·기폴링인데 미소비였던 "최대 알파 갭")→catalyst_bias 배선. 양성 전용·min_axes≥2 우회 불가(호재 단독 불타기 불가)·EXIT 불생성·추가 API 콜 0·prior env 3노브. owner 비전 "추세 좋고 뉴스 좋고 눌릴 때 불타기" = 축≥2+문턱+catalyst 문턱 넘김으로 구현.
