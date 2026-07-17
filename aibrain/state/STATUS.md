@@ -4,6 +4,18 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-17 (loop·fable 캠페인) — ★★UPGRADE_CAMPAIGN 완주: 완료 게이트 5종 ✅ (iter-52·총 40+커밋)]**
+**SSOT = flow_V2/UPGRADE_CAMPAIGN.md §2 완료 선언.** findings 15건 = 14 해소 + A-2 축소만 평일 실측 게이트(계측 배선 완료). qa 최종 검증 PASS: **11386 passed/0 failed·ruff 0·import 10/10·boot guard 60/60·안전 불변식 diff 0**.
+**핵심 변화**: 발화=사건확증 기반(S-1 강등 브리지·리테스트 래치 승격), leg2 SetupValidityGate(S-2), TP situation 분기 8종(S-3), enter2/leg2 단일 SSOT, 접근성격 돌파/유지 라우팅, deny 원장(검열 방지), 분봉 확정봉 사건 어휘, 대시보드 트레이더 화면(W6-S1~5: R/MFE/MAE·도면·퍼널·cohort·SL 발산 감시). order-path 2건 = grok-4.5+codex 교차(owner 캠페인 한정 재승인).
+**다음(owner)**: ①§7 승인 대기 P-1~P-5(EOD 승자·arm_r 확인·M-harness 처분·at-touch·leg2-우위 분배) ②평일 shadow 가동 → prior 보정 항목 일괄(각 plan.md 등재) ③라이브 점화 전 Grok 교차(attended 체크리스트).
+─────────────────────────────────────────
+현재: **[2026-07-17 (loop·fable 캠페인) — ★UPGRADE_CAMPAIGN: 완성 캠페인 iter-39 — findings 15중 14 해소·전 스위트 green]**
+**SSOT = flow_V2/UPGRADE_CAMPAIGN.md** (10분 크론·fable=지휘만·opus/sonnet 구현·grok+codex 교차[owner 재승인 캠페인 한정]).
+**해소(커밋)**: S-1 발화 사건확증 재배선(84bd227·3채널)·S-2 leg2 ValidityGate(41492f2·3채널)·S-3 TP situation 분기(ab74a49)·A-1 enter2 단일 resolver(608bb1a)·A-4 종가 하방 무효화(d56f1c1)·A-5 min-floor style 완결(2319a6b+3140eb0)·A-6 접근성격 라우팅(dc60621)·B-1~B-5 전부·W5-I1 baseline 14건 수복(8f68fec·"KIS 404 플래키"=오진 정정)·W5-I2 scan_runner 분리(396596c)·W5-L1/L1b situation·regime 귀속(d587f42·a9583c6)·W6-S1~S3 대시보드 판독 정직화+도면(8bc821c·0852332).
+**진행 중**: W1-C6(A-3 분봉 사건 어휘·auditor 검수 예정)·W6-S4(퍼널 패널). **잔여**: W5-L2(deny 원장)·W5-E1(rename)·W6-S5·종합 검증(G-E).
+**owner 확인 대기(§7)**: P-1 EOD 승자 EXIT_OR_REDUCE·P-2 arm_r 0.35 사후 확인·P-3 M-harness 처분·P-4 at-touch 게이트(정보)·P-5 계획 사다리 leg2-우위 분배.
+**검증**: 매 슬라이스 전체 pytest green(현재 11306 passed/0 failed)·ruff clean·원자 커밋. verdict = 슬라이스별 표기(order-path 2건 = cross-model grok-4.5/codex).
+─────────────────────────────────────────
 현재: **[2026-07-15 — ★C1c RETEST = 매매 루프 기본 ON (env true 강요 폐기)]**
 **owner 정정**: flag default OFF·"env에 true 넣어야 동작" 금지 — EntryBand 동형으로 **시스템 기본 경로**.
 **구현**: observe+order `advance` → `advance_retest` default **True** · `RETEST_LATCH_ENABLED` default True(opt-out only) · order_loop 파리티 배선 · wait_ctx 항상 주입(day_low). 발주 권위는 기존 fire_gate 불변(큐 상태만 전진).
