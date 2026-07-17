@@ -75,6 +75,7 @@ from trade.entry.scenario_queue import (
     ScenarioState,
     ScenarioStateError,
     ScenarioStoreError,
+    ScenarioTransition,
 )
 from trade.entry.watch.engine_lens import lens_labels
 from trade.entry.watch.entry_confirm import (
@@ -176,7 +177,12 @@ from trade.shared.kis.client import KisApiError, KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.kis.order_records import BalanceParseError, Holding
 from trade.shared.kis.rate_limiter import KisRateLimiter
-from trade.shared.paths import DATA_STATE_DIR, marks_path, scenario_queue_path
+from trade.shared.paths import (
+    DATA_STATE_DIR,
+    marks_path,
+    scenario_queue_path,
+    watchlist_path,
+)
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.risk_sizer import SizingParams, classify_market_cap_tier
 from trade.shared.utils.atomic_json import write_json
@@ -200,6 +206,12 @@ from trade.strategy.strategy_spec import (
     select_primary_playbook,
     strategy_disabled,
 )
+from trade.strategy.watchlist import (
+    CURATION_WRITE_LOCK,
+    WatchlistCurationStore,
+    removal_reason_for_scenario_abort,
+    remove_registration,
+)
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
 # producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's
@@ -209,6 +221,10 @@ from trade.strategy.strategy_spec import (
 # stamped market cap) so the dry-run predicts the same activation gates the loop would apply.
 _TRIGGERING_INTENTS = frozenset({TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT})
 _RVOL_BAND_LOG_NAME = "rvol_band_log.jsonl"
+# W7-2: 워치리스트 강등의 CURATION_WRITE_LOCK 대기 상한(초). 강등은 best-effort — order 틱(공유
+# reloader.advance)이 스캔 스레드의 full-curation(load→loop→save) 락에 하드 블록되면 안 된다.
+# timeout 실패 = skip + warning(심볼 명시 — 누락은 영구 소실이라 관측 필수).
+_WATCHLIST_DEMOTE_LOCK_TIMEOUT_S = 1.0
 # Single source of watcher params: the SAME instance configures the observe Watcher AND the adaptive
 # proximity calc, so the tier the scheduler records can never silently diverge from the levels the
 # watcher actually fired on (AC-4). compute_proximity is pure/read-only — it only decides HOW OFTEN to
@@ -2096,9 +2112,16 @@ class ScenarioQueueReloader:
         *,
         store: ScenarioQueueStore | None = None,
         records_fn: Callable[[], list[ScenarioRecord]] | None = None,
+        watchlist_store: WatchlistCurationStore | None = None,
     ) -> None:
         self._store = store or ScenarioQueueStore(
             scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+        )
+        # W7-2: 시나리오 무효화(ABORTED) 시 해당 심볼을 워치리스트에서 자동 강등하는 큐레이션 스토어.
+        # 기본 경로 = scenario_queue 와 같은 state dir(scan_orchestrator 가 쓰는 watchlist.json SSOT).
+        # advance() 가 ABORTED 전이를 만들면 무효화 계열만 remove — fail-soft(스토어 손상이 틱을 안 죽임).
+        self._watchlist_store = watchlist_store or WatchlistCurationStore(
+            watchlist_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
         )
         # F1 (S4 Grok MAJOR-2): source ONLY pre-position records (records_watching =
         # WATCH/APPROACH/TRIGGERED — fired_legs empty). A crash-recovered ENTERED_* record must
@@ -2389,6 +2412,10 @@ class ScenarioQueueReloader:
         # (진입 dry-run 이 소비하는 첫 state_for 가 이 advance **후** 스냅샷을 재로드). 큐 write 전 무효화라
         # 예외(fail-soft skip)로 부분 write 돼도 다음 조회가 최신 store 를 읽는다.
         self._invalidate_state_cache()
+        # W7-2: 이 pass 가 만든 전이 전체를 수집해 워치리스트 강등에 소비(ABORTED 필터는 demote 안에서 —
+        # finally 처리라 band_advance off early-return 에도 retest/preentry abort 반영). advance_all 은
+        # ABORTED 를 생산하지 않음(EXPIRED 만·D1/D2)이라 수집 대상 아님.
+        _transitions: list[ScenarioTransition] = []
         try:
             self._store.advance_all(mark_fn, now=now)
             # P-RS-3 pre-entry: 당일 구조(day/vwap)로 WATCH 좌표 재작성/ABORT(발주 0).
@@ -2417,9 +2444,9 @@ class ScenarioQueueReloader:
                         vwap=vwap,
                     )
 
-                self._store.rewrite_preentry_pass(
+                _transitions.extend(self._store.rewrite_preentry_pass(
                     mark_fn, _preentry_snap, now=now, enabled=True,
-                )
+                ))
             except Exception:
                 log.warning("scenario_preentry_rewrite_pass_failed", exc_info=True)
             # C1c-1b-ii: 리테스트 래치(flag-off=byte-compat). band_advance 와 독립(early-return 전).
@@ -2467,6 +2494,7 @@ class ScenarioQueueReloader:
                         wick_body_ratio=retest_wick_body_ratio,
                     )
                     if trans:
+                        _transitions.extend(trans)
                         log.info(
                             "scenario_retest_latch",
                             extra={
@@ -2534,14 +2562,14 @@ class ScenarioQueueReloader:
                     self._wait_feature_state[rec.scenario_id] = new_st
                     return feats
 
-            self._store.advance_band(
+            _transitions.extend(self._store.advance_band(
                 mark_fn,
                 now=now,
                 use_scenario_invalidation=True,
                 use_entry_gate_profile=True,
                 wait_enabled=band_wait_enabled,
                 wait_features_fn=wait_features_fn,
-            )
+            ))
             # 종료된 시나리오 상태 청소(메모리 누수 방지)
             if band_wait_enabled and self._wait_feature_state:
                 live_ids = {r.scenario_id for r in self._store.active_records()}
@@ -2550,6 +2578,72 @@ class ScenarioQueueReloader:
                     del self._wait_feature_state[k]
         except (ScenarioStoreError, OSError) as exc:
             log.warning("scenario_advance_failed", extra={"error": str(exc)[:200]})
+        finally:
+            # W7-2: 무효화된 셋업의 심볼을 워치리스트에서 강등(fail-soft). early-return(band off)·
+            # 예외 경로에서도 이번 pass 의 retest/preentry abort 를 반영하도록 finally 에서 처리한다.
+            self._demote_watchlist_on_abort(_transitions, now=now)
+
+    def _demote_watchlist_on_abort(
+        self, transitions: Sequence[ScenarioTransition], *, now: datetime
+    ) -> None:
+        """W7-2: ABORTED(무효화·구조 붕괴) 전이 → 해당 심볼을 워치리스트에서 자동 강등(제거).
+
+        ``removal_reason_for_scenario_abort`` 가 제거로 판정한 reason(무효화/구조 하방)만 제거하고
+        수명 관리(TTL/orphan/handoff)·미지 reason 은 무시한다(존치). ``registration_source`` 무관 제거
+        (수동 등록도 시나리오 붕괴면 제거 — block_risk 선례; removal_reason 에 사유가 남아 owner 재등록
+        가능). 제거 대상 0 이면 스토어를 아예 열지 않는다(정상 pass 는 워치 파일 read/write 0).
+
+        ``on_date`` 는 KST 시장일(``market_trading_date("KR")``) — 스캔 큐레이션의 ``on_date=trading_date``
+        관례와 정합(UTC date 는 00:00~09:00 KST 대역에서 하루 어긋남).
+
+        fail-soft(원칙 D·scan_orchestrator 큐레이션 훅 동형): 워치 스토어 손상/락 실패가 advance 틱을
+        절대 죽이지 않게 삼킨다. load→변형→save 전체를 CURATION_WRITE_LOCK 으로 직렬화(intake·스캔
+        스레드와의 lost-update 방지)하되, 강등은 best-effort 라 **timeout acquire** — order 틱(공유
+        reloader.advance)이 스캔 스레드의 full-curation 락에 하드 블록되지 않게 실패 시 skip+warning
+        (강등 누락은 다음 abort 틱이 없어 영구 소실 → warning 에 심볼 명시로 관측 가능).
+        """
+        demotions: list[tuple[str, str]] = []
+        for tr in transitions:
+            if tr.to_state is not ScenarioState.ABORTED:
+                continue
+            reason = removal_reason_for_scenario_abort(tr.reason)
+            if reason is not None:
+                demotions.append((tr.symbol, reason))
+        if not demotions:
+            return
+        # KST 시장일 스탬프 — 스캔 큐레이션(on_date=trading_date)과 동일 축(time_utils SSOT 재사용).
+        on_date = market_trading_date("KR", now)
+        if not CURATION_WRITE_LOCK.acquire(timeout=_WATCHLIST_DEMOTE_LOCK_TIMEOUT_S):
+            log.warning(
+                "watchlist_scenario_demote_lock_timeout",
+                extra={
+                    "timeout_s": _WATCHLIST_DEMOTE_LOCK_TIMEOUT_S,
+                    "symbols": [s for s, _ in demotions][:8],
+                },
+            )
+            return
+        try:
+            records = self._watchlist_store.load()
+            changed = False
+            for symbol, reason in demotions:
+                rec = records.get(symbol)
+                if rec is None or not rec.active:
+                    continue  # 미등록/이미 제거 — remove 는 no-op, 불필요한 save 회피
+                records = remove_registration(records, symbol, reason, on_date=on_date)
+                changed = True
+            if changed:
+                self._watchlist_store.save(records)
+        except Exception as exc:  # 워치 강등은 파생 층 — advance 틱을 절대 중단시키지 않음
+            log.warning(
+                "watchlist_scenario_demote_failed",
+                extra={
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:200],
+                    "symbols": [s for s, _ in demotions][:8],
+                },
+            )
+        finally:
+            CURATION_WRITE_LOCK.release()
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:

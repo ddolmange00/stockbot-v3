@@ -45,6 +45,7 @@ __all__ = [
     "WatchlistStoreError",
     "evaluate_auto_registration",
     "evaluate_removal",
+    "removal_reason_for_scenario_abort",
 ]
 
 # 큐레이션 read-modify-write 사이클 직렬화 락(프로세스 내). 러너는 스캔 스레드(스캔 후 자동 큐레이션)와
@@ -274,6 +275,60 @@ def evaluate_removal(
         return f"block_risk:{tag}"
     if record.registration_source == "auto" and calendar_stale_days >= pol.stale_days:
         return f"stale:{calendar_stale_days}d"
+    return None
+
+
+# W7-2: ABORTED 시나리오 전이 → 워치리스트 자동 강등(무효화된 셋업만 제거).
+#
+# removal_reason_for_scenario_abort 분기표 (원칙 H — to_state==ABORTED 전이에서만 호출):
+#   ┌───────────────────────────────────────────────┬─────────────────────────────────┐
+#   │ ABORTED 전이 reason (head 토큰)                 │ 결과                             │
+#   ├───────────────────────────────────────────────┼─────────────────────────────────┤
+#   │ 무효화/구조 붕괴 계열 (_ABORT_REMOVE_REASONS)   │ "scenario_invalidated:<reason>"  │
+#   │                                                 │   (워치 제거)                    │
+#   │ 수명 관리 계열 (ttl_expired/orphan_no_position/ │ None (워치 유지)                 │
+#   │   handoff)                                      │                                  │
+#   │ 그 외/애매                                      │ None (보수·fail-safe 유지)       │
+#   └───────────────────────────────────────────────┴─────────────────────────────────┘
+# 원리: 셋업이 "틀린"(무효화·구조 하방) 것만 강등한다. "시간이 지난"(ttl_expired) · 포지션 잔재
+# 정리(orphan_no_position) · 관리 인계(handoff) 는 셋업 실패가 아니므로 워치 유지(다음 스캔 재평가).
+# 애매하면 유지 — 잘못 지우는 것보다 남기는 게 안전(원칙 A/보수 default None).
+#
+# reason 리터럴의 SSOT 는 trade.entry.* 다. watchlist 순수성(상위 레이어 미의존 — 모듈 docstring
+# 계약)을 지키려 import 대신 리터럴을 복제하고 provenance 를 명시한다(drift 시 이 표 갱신). 출처:
+#   - "invalidation" / "price_stop"    : trade/entry/band_advance.py decide_band_advance ABORT
+#                                        (+ scenario_queue.py advance_band TRIGGERED abort 인라인)
+#   - "c1c_retest" / "c1c_retest_minute": trade/entry/scenario_queue.py advance_retest
+#                                        (RETEST_ARMED→ABORTED 종가확정 하방 무효화·A-4)
+#   - "preentry_pattern_failed"        : trade/entry/scenario_queue.py abort_preentry 기본 reason
+#   - "pattern_or_structure_failed"    : trade/entry/preentry_rescenario.py decide_preentry_rescenario
+#   - "price_below_scenario_stop"      : trade/entry/preentry_rescenario.py decide_preentry_rescenario
+_ABORT_REMOVE_REASONS: frozenset[str] = frozenset(
+    {
+        "invalidation",
+        "price_stop",
+        "c1c_retest",
+        "c1c_retest_minute",
+        "preentry_pattern_failed",
+        "pattern_or_structure_failed",
+        "price_below_scenario_stop",
+    }
+)
+
+
+def removal_reason_for_scenario_abort(transition_reason: str | None) -> str | None:
+    """ABORTED 시나리오 전이의 reason → 워치 제거 사유 ``"scenario_invalidated:<reason>"`` 또는 None (순수).
+
+    호출자는 ``to_state == ABORTED`` 전이에 대해서만 이 함수를 부른다(TTL 만료는 EXPIRED = 별도
+    상태). 무효화·구조 붕괴 계열만 제거로 매핑하고, 수명 관리(ttl/orphan/handoff)·미지 reason 은
+    None(유지)으로 보수 처리한다. ``head = reason.split(':')[0]`` 로 매칭 → 미래 ``invalidation:vwap_loss``
+    류 접미 붙은 reason 도 head 로 흡수(현행 리터럴은 접미 없음).
+    """
+    if not transition_reason:
+        return None
+    head = transition_reason.split(":", 1)[0].strip()
+    if head in _ABORT_REMOVE_REASONS:
+        return f"scenario_invalidated:{transition_reason}"
     return None
 
 
