@@ -1303,6 +1303,10 @@ def _run_shadow_step(
             pattern_snapshot=_pat_snap,
             live_swing_low=_swing_lo,
             positive_catalyst_severity=_cat_sev,
+            # F-2(PLAN §6-1): live(StaleProtectionParams.max_snapshot_age_sec)와 **같은 기본값** —
+            # 신선도 규칙이 두 모드에서 갈리면 shadow prior 가 live 를 예측하지 못한다(F-7).
+            # 현재 양쪽 None = 차단 off·계측만(S2-1 에스컬레이션 선결 — order_loop 해당 필드 주석 참조).
+            max_snapshot_age_sec=None,
         )
         # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
         # key not in positions 면 청산됨 → no-op.
@@ -3095,6 +3099,12 @@ def main(argv: list[str] | None = None) -> None:
         # R2-b: 포트폴리오 총-R heat cap 미러 — order_loop 과 SAME env(RISK_PORTFOLIO_HEAT_LIMIT_PCT).
         portfolio_heat_limit_pct=settings.get_float(
             "RISK_PORTFOLIO_HEAT_LIMIT_PCT", RiskParams().portfolio_heat_limit_pct
+        ),
+        # F-3(PLAN §6-1) 동시 보유 수 캡 미러 — order_loop 과 SAME env(MAX_POSITIONS·F-7 파리티).
+        # 미설정 -> None(off·구 거동). 설정 -> RiskParams 가 int>=1 을 boot fail-loud 검증.
+        max_positions=(
+            settings.get_int("MAX_POSITIONS", 0)
+            if settings.get("MAX_POSITIONS") is not None else None
         ),
         # S0D Phase0 P0-4: 손절폭 상한 미러 — order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING).
         max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", RiskParams().max_stop_pct_day),

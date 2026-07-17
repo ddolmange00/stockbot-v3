@@ -222,6 +222,42 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | **trading_arm** | unattended BUY 만료 | 운영 |
 | **봇 PID** | restart_bot.sh only · ad-hoc 금지 | 운영 |
 
+### 6-1. F — 신선도(staleness) 감사 결과 (2026-07-17 · owner 지시 "실시간 감시 못 하고 있지 않나")
+
+> 감사 = researcher 신선도 매트릭스 + safety-auditor 적대감사(2렌즈) + lead 직접 대조(원칙 A).
+> **owner 가설 CONFIRMED**: 공칭 5s 틱은 N≥2 에서 허구. 실측 종목 재폴 28s(후보50)~76s(후보38) vs
+> 설계 목표 HOT 단타 2.0s(`observe_scheduler.py:39`) = **14~38배**. 근거 = `observation_history/2026-07-{10,15}.json`.
+> 정당 판정(기각): 일봉 ATR·레벨·레짐의 전일 기준 = look-ahead 차단 의도(`_drop_todays_bar`) · 확정봉
+> 필터 fetch-시점 고정(`kis_indicator_feed.py:231-249`) = 모범 · kill_switch/equity 매틱 재독 = 정당.
+> **틱 콜 산식 = `1 + 2(N+C) + 13N`** — N 이 무감시 구간의 유일한 선형 증폭 인자.
+
+> **W0 진행 (2026-07-17 저녁 · owner "W0 진행해")** — F-1 ✅ / F-3 ✅ / F-2 🟡(계측만·차단 보류) / S2-1 신설.
+> 검증: **11575 passed / 0 failed · ruff clean** · 신규 테스트 32(`test_manage_freshness.py`·`test_risk_max_positions.py`).
+> safety-auditor 적대검수가 **초판에서 S1 2건을 잡아냈고 전부 수정**(실행 재현으로 반증 확인):
+> ①`ShadowBook(max_positions=)` 오배선 크래시(테스트 5건 red) → 올바른 생성자 + shadow 캡 미러로 해소(S3-2 동시 해결)
+> ②**F-2 가 프로덕션에서 완전 inert 였음** — `ts_iso` 는 fetch 시각인데 틱 클럭 `now` 는 그 前 캡처 →
+> `age = now - ts_iso` 항상 **음수** → 상한 비교 영원히 False. 게다가 초판 테스트가 프로덕션이 만들 수
+> 없는 배치(ts_iso 를 now 보다 과거로 손수 구성)로 초록불을 냈다 = **거짓 통과**. → 나이 클럭을
+> **manage 시점 벽시계**로 이전(이 함수는 구조상 fetch 뒤에만 실행 = 순서 보장), 부호 회귀 테스트 고정.
+> ③캡 카운트 축이 제안의 `strategy_id` 를 따라가 과소집계 → 축을 **포트폴리오 상태만으로** 고정.
+> 교훈(§5 fold 대상): "소스 문자열 assert"(`test_*_wires_env`)는 *부르긴 부르는데 기준점이 no-op* 인
+> 한 단계 깊은 거짓 통과를 못 잡는다 — 배선 테스트는 **프로덕션 배치를 재현**해야 한다.
+
+| ID | 결함 | 근거 | 닫는 법 | 게이트 |
+|---|---|---|---|---|
+| **S2-1** 🔴 신설 | **priced-but-stale = 무음 관리동결** — priced 틱은 매번 `ledger.staleness=0` 리셋하고 `_stale_protection`(DATA_STALE 경보)은 **unpriced 전용** → 나이 차단만 켜면 지속 stale 포지션이 트레일·TP 정지 + 경보 0 = `StaleProtectionParams` 자신이 명시한 *"never SILENTLY held forever"* 위반. **이것 때문에 F-2 차단을 기본 off 로 두었다**(계측은 on) | `order_loop.py:4494-4500`(리셋) vs `:2058-2069`(경보=unpriced 전용) · 주석 `:388-390` | 나이-stale 을 unpriced 와 **같은 카운터·같은 DATA_STALE 에스컬레이션**으로 라우팅(단 `_stale_protection` 으로 라우팅하면 안 됨 — 그쪽은 "last≤stop 이면 이미 청산됐을 것"이라 가정해 stale+스톱아래를 건너뛴다). 그 뒤 F-2 차단 on | **F-2 차단의 선결** |
+| **F-1** ✅ | **하드스톱 평가 前 blocking 분봉 fetch** — `live_swing_low=` 가 `ManageContext(...)` 생성자 인자라 `manage()` 前 평가. TTL 90s 미스 시 ~13콜 페이지네이션이 스톱 판정 앞에 동기 블로킹. 정작 보호스톱은 `price` 만 소비 | `order_loop.py:1577` · `position_manager.py:233` · `kis_indicator_feed.py:157` · 자기인지 주석 `order_loop.py:1546-1548`(baseline 케이스만 등재 = 클래스 미승격 §3-K) | 분기 3(`price <= current_stop`) 을 지표 fetch **前** 선평가, 또는 `live_swing_low` lazy(callable) | **S1 · 점화 차단** |
+| **F-2** 🟡 | **스냅샷 나이 상한 부재** — `PriceSnapshot.ts_iso` 생산하나 **프로덕션 소비자 0건**(grep 확정). 유일 staleness 축 `ledger.staleness` 는 "None 스냅샷 틱 수"라 *조회 성공했지만 3분 묵은* 가격이 `staleness=0`=신선 판정 | `feed_models.py:20` · `kis_feed.py:91` · `order_loop.py:4519` | `manage` 진입 시 `now - ts_iso > max_age` → `data_ok=False` → 기존 `data_unreliable_hold`(`position_manager.py:222`) 라우팅. **신규 상태 불요** | 🟡 **계측 on·차단 off**(S2-1 선결) |
+| **F-3** ✅ | **MAX_POSITIONS 게이트 소실 = 회귀** — `HardBlockCode.MAX_POSITIONS_REACHED` 부재 · `max_positions` 코드 0건·**테스트 0건** · `env/trade.env:55 MAX_POSITIONS=100` = reader 없는 죽은 env. 2026-06-02 적대감사 **must-fix 로 구현됐던 것**을 flow_V2 재설계(2026-07-12)가 미승계(§6 반쪽 이행) | `risk/models.py:13-45` · `risk_engine.py:216-239`(17체크) · 과거 구현 기록 `docs/phases_archive.md:37` | `_chk_max_positions` + `HardBlockCode` 복원 + env 로드 + within-tick `committed_open` 성장 + **회귀 테스트**(테스트가 같이 사라져 아무도 못 잡음). env 값 100 은 신선도 관점 무의미 → 재산정 | ✅ 복원(env `MAX_POSITIONS`·shadow 미러·회귀 테스트 13) |
+| **F-4** | **TTL 90s 자기무력화 루프** — 틱 길이 > 90s 면 매 틱 전 포지션 TTL 미스 → 13N 콜 상각 0 → 틱이 더 길어짐(양성 피드백). N≥2 에서 상시 미스 | `kis_indicator_feed.py:157` | TTL 을 틱 주기와 무관하게(마지막 확정봉 분 경계 기준), 또는 분봉 fetch 를 manage 경로에서 분리(저빈도 스레드) | S2 |
+| **F-5** | **예산 회계에 manage-path 누락** — `ObserveScheduler` 예산은 후보 스냅샷만 셈(주석 목표 "~25콜/틱"). `mandatory_watch`(2N)+manage 분봉(13N) 미계상 → N=12 실제 205콜 = 목표의 **8배**. `KIS_CALLS_PER_SEC` proactive cap 이 "감축 후 켠다" 전제로 기본 OFF 인데 감축은커녕 증가 | `order_loop.py:7097-7114` · `rate_limiter.py:26-31` | 예산 단위를 "틱 총 KIS 콜"로 재정의 + manage-path 포함. **KIS 벌크 시세(FHKST11300006·30종목/콜)로 2(N+C) 항 붕괴** | S2 |
+| **F-6** | **heartbeat 임계 모순** — `_DEFAULT_THRESHOLD_SEC=180.0  # a healthy loop ticks every 2-5s`. 구조 실측은 N≥5 에서 150~220s → 정상 틱이 오탐 발화 + 진짜 hang 이 오탐에 묻힘. `StaleProtectionParams(ticks=3, data_stale_ticks=12)` 도 틱 단위라 실측 pass 16.4s 기준 선제 flatten ~50s·알림 ~3.3분 | `heartbeat_check.py:43` · `order_loop.py:382-387` | 신선도 SLA 확정 후 틱 단위 → **경과 초** 기준 전환(= 정책 판정·owner) | S2 |
+| **F-7** | **shadow-live 신선도 파리티 갭** — 소스·구조는 파리티(동일 `get_snapshot`·둘 다 보유분 예산 밖 강제 폴). 잔여 델타 = 후보 예산 shadow 8 vs live 12 → live 틱이 구조적으로 더 김 + shadow 청산 즉시체결 vs live deferred-fill 1틱 → **shadow 성과가 live 대비 낙관 편향**(= prior 보정 입력 오염, **지금 진행 중인 손해**) | `observe_loop.py:2756,2918-2922` vs `order_loop.py:6780,7110` · `shadow_lifecycle.py:2872-2876` | 예산·interval 을 단일 env 소스로 통합([[feedback-two-trading-modes]] 거동 파리티 전수 등재분) | S3 |
+| **F-8** | **rate limiter 미공유** — 스캔 스레드가 호출마다 `KisRateLimiter()` 신규 생성하나 **같은 `KIS_QUOTE_*` 앱키** 사용. KIS 스로틀은 앱키 단위 → 두 limiter 가 서로의 브레이크를 못 봄 + `kis_calls_in_window` 과소보고 | `kis_quote_feed.py:71,80` vs `rate_limiter.py:3-8` | 앱키당 limiter 단일 인스턴스 공유 | S3 |
+| **F-P** | **prod 콜 지연 미실측** — 위 초 단위 환산의 유일한 미확정 인자. paper 실측 1.5~2.2s/콜([[reference-kis-paper-probe-20260601]] §D)만 존재. **prod ≤0.3s/콜이면 S2 3건 강등** | — | 장중 prod quote 키로 `inquire-price` ×20 순차 probe → p50/p95 | **월요일 개장** |
+
+> **verdict**: self-reviewed, no cross-model. F-1·F-2 는 order-path S1 → **점화 직전 Grok(`grok-4.5`) 교차 예약**(internal_review.md §8). 미소환 상태이므로 `+ cross-model` 표기 금지.
+
 ---
 
 ## 7. 흡수한 구 BACKLOG · 잔여 위험 (한곳)
@@ -250,6 +286,7 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | C4a weights/leg3 3건 | 관측 후 판정 | L |
 | KR AST 경계 홀 | US 가드 이식 | infra |
 | self-reviewed no cross-model | 점화 시 Grok | L |
+| **신선도 F-1~F-8 · F-P** (스톱 지연·나이 미검사·N캡 회귀) | **§6-1 F 표** — F-1/F-2/F-3 = 점화 차단 | **L** |
 
 ### 7-3. 상세 plan 파일 역할 (이원화 방지)
 

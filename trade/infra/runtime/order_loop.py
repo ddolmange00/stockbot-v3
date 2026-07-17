@@ -385,6 +385,20 @@ class StaleProtectionParams:
     #                             so a persistently-blind position is never SILENTLY held forever
     #                             (b3: "지속 None은 DATA_STALE 에스컬레이션 필수"). A far-from-stop
     #                             position is alerted (operator: the feed is down), not auto-exited.
+    # F-2(PLAN §6-1): PRICED 스냅샷의 **나이 상한**(초). 위 ticks/data_stale_ticks 는 "가격을 못 받은
+    # 틱 수"라서 *조회는 성공했지만 오래된* 가격을 잡지 못한다(staleness=0 = 신선으로 스톱 통과).
+    # 이 상한을 넘긴 스냅샷은 manage 에서 data_ok=False → data_unreliable_hold(트레일/불타기/TP 금지).
+    # **보호 스톱은 이 게이트를 받지 않는다**(F-1 선평가가 앞에 있음 — stale 이어도 스톱 아래면 청산이
+    # fail-safe 방향). None = 나이 게이트 off(구 거동).
+    # **기본 None = 차단 off·계측만**(2026-07-17 safety-audit S2-1). 켜기 前 선결 = 나이-stale 을
+    # unpriced 와 같은 DATA_STALE 에스컬레이션으로 라우팅하는 것: 지금 priced 틱은 매번
+    # ``ledger.staleness[symbol]=0`` 으로 리셋하는데(`_stale_protection` 은 unpriced 전용), 나이 차단만
+    # 켜면 지속 stale 포지션이 트레일도 못 하고 경보도 못 받는 **무음 동결**에 빠진다 — 바로 위
+    # ``data_stale_ticks`` 주석이 금지한 "never SILENTLY held forever" 위반. 그 라우팅이 서기 전까지
+    # 차단은 off, **나이 기록(ManageEvalRow.snapshot_age_sec)은 항상 on**(F-2 의 핵심 결함이 "나이를
+    # 아무도 모른다"였다). 켤 때의 값 = DEFAULT_MAX_SNAPSHOT_AGE_SEC(prior) 가 아니라 shadow 가 기록한
+    # 실 분포에서 정한다(원칙 G). 귀속 = PLAN §6-1 F-2/S2-1.
+    max_snapshot_age_sec: float | None = None
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable. ticks<1이면 매 틱 즉시 강제청산(폭주), proximity_r<=0이면 danger
@@ -400,6 +414,15 @@ class StaleProtectionParams:
         if not (math.isfinite(self.proximity_r) and self.proximity_r > 0):
             raise ValueError(
                 f"StaleProtectionParams.proximity_r must be a finite number > 0, got {self.proximity_r!r}"
+            )
+        # F-2: 나이 상한은 finite > 0(off 는 None). 0/음수 = 모든 스냅샷이 stale → 트레일/TP 상시
+        # 정지(무음 무력화), 비유한 = 비교 무력. env-tunable 이라 boot fail-loud(위 3종 동형).
+        if self.max_snapshot_age_sec is not None and not (
+            math.isfinite(self.max_snapshot_age_sec) and self.max_snapshot_age_sec > 0
+        ):
+            raise ValueError(
+                "StaleProtectionParams.max_snapshot_age_sec must be a finite number > 0 or None, "
+                f"got {self.max_snapshot_age_sec!r}"
             )
 
 
@@ -1125,6 +1148,11 @@ class ManageEvalRow:
     exit_qty: int
     new_stop_loss: float
     priced: bool
+    # F-2(PLAN §6-1): 이 판정이 소비한 가격의 **나이**(초) = now - snapshot.ts_iso. ``priced`` 는
+    # "가격을 받았나"만 말할 뿐 "얼마나 묵었나"를 말하지 않아, 3분 된 가격이 신선과 구분되지 않았다.
+    # None = 나이 미상(ts_iso 파싱 불가) · now 미주입(구 호출부/단일틱 테스트) · unpriced.
+    # **관측 전용** — 판정 반영은 data_ok(나이 게이트)가 이미 했다. shadow 표본으로 상한을 조인다.
+    snapshot_age_sec: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -1135,6 +1163,7 @@ class ManageEvalRow:
             "exit_qty": self.exit_qty,
             "new_stop_loss": self.new_stop_loss,
             "priced": self.priced,
+            "snapshot_age_sec": self.snapshot_age_sec,
         }
 
 
@@ -1508,6 +1537,9 @@ def _manage_position(
     pyramid_adds: dict[str, PyramidAddIntent] | None = None,
     alert: Callable[[str], None] | None = None,
     catalyst_severity: float | None = None,
+    now: datetime | None = None,
+    max_snapshot_age_sec: float | None = None,
+    age_now_fn: Callable[[], datetime] | None = None,
 ) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
     """Run the synthetic stop for ONE managed position on a PRICED tick and ACT on the verdict.
 
@@ -1543,28 +1575,67 @@ def _manage_position(
     # exit-forecast 축(caller-computed·decider 는 소비만·feed/IO 무접촉 red-line). rvol/rsi = 캐시
     # baseline piggyback(today_volume 주입으로 fetch 없음·get_rsi 는 completed-bar RSI). regime = day-cached
     # KOSPI state(board 라우팅은 v2·None=미분류 graceful degrade). vwap/day_high/day_low 는 snapshot 직접.
-    # forecast 는 매매 관리의 상시 로직(토글 없음)이라 축을 항상 산출한다. ⚠️라이브 점화 숙제: 미캐시
-    # boot-rehydrate 심볼의 첫 틱은 baseline fetch(~1.5s·timeout ~46s)가 보호 stop 평가 前에 실행 —
-    # 라이브 점화 체크리스트에서 baseline pre-warm 또는 hard-stop 선평가로 최적화(shadow 는 latency 무의미).
-    _fc_rvol = rt.indicators.get_rvol(position.symbol, today_volume=snapshot.volume)
-    _fc_rsi = rt.indicators.get_rsi(position.symbol)
-    _fc_regime: str | None = None
-    if rt.kospi_regime_feed is not None:
-        _rg = rt.kospi_regime_feed.get_regime()
-        if _rg is not None and _rg.state is not None:
-            _fc_regime = _rg.state.value
-    # P-RS: 완료 일봉 piggyback → 패턴 재판정(추가 fetch 0). NullIndicatorFeed 는 속성 없으면 inert.
-    _pat_snap = None
-    _get_bars = getattr(rt.indicators, "get_completed_bars", None)
-    if callable(_get_bars):
-        _bars = _get_bars(position.symbol)
-        if _bars:
-            from trade.manage.pattern_reeval import reeval_patterns
-            _pat_snap = reeval_patterns(_bars)
-    result = rt.position_manager.manage(
-        position,
-        ManageContext(
-            last_price=snapshot.price, data_ok=True, bars_held=bars_held,
+    # forecast 는 매매 관리의 상시 로직(토글 없음)이라 축을 항상 산출한다 — **단 스톱 히트 틱은 제외**
+    # (F-1 선평가, 아래).
+    #
+    # ── F-2: 스냅샷 나이 ─────────────────────────────────────────────────────────────────────
+    # ts_iso 를 처음으로 소비한다(이전엔 생산만 되고 프로덕션 소비자 0 → 3분 묵은 가격이 신선과
+    # 구분되지 않았다).
+    #
+    # ⚠️ 클럭 기준점이 이 게이트의 급소다(safety-audit S1-2 — 첫 구현이 여기서 무력화됐다).
+    # ``ts_iso`` 는 **fetch 시각**에 찍히는데(kis_feed: ``ts_iso=utc_now_iso()``) 틱 클럭 ``now`` 는
+    # 그 **前**에 캡처된다(order_tick: ``tick_now = now_fn()`` → phase E 에서 fetch). 따라서
+    # ``now - ts_iso`` 는 **항상 음수**이고, pass 가 느릴수록(=데이터가 진짜 늙을수록) 더 음수가 되어
+    # 더 "신선"해 보인다 — 게이트가 영원히 안 걸린다. 재려는 값은 **fetch → manage 지연**이므로
+    # 나이는 반드시 **manage 시점 벽시계**로 잰다. 이 함수는 구조상 fetch 뒤에만 실행되므로
+    # 여기서 클럭을 읽는 것 자체가 순서를 보장한다(``now`` 는 bars_held 용 틱 클럭으로만 남는다).
+    # ``age_now_fn`` = 테스트 주입점(기본 = 실 벽시계).
+    _age_sec = snapshot.age_sec((age_now_fn or utc_now)())
+    _stale = (
+        max_snapshot_age_sec is not None
+        and _age_sec is not None
+        and _age_sec > max_snapshot_age_sec
+    )
+    #
+    # ── F-1: 보호 스톱 선평가 ─────────────────────────────────────────────────────────────────
+    # manage() 분기 3(``price <= current_stop``)은 price 하나만 읽는다 — 그 앞의 분기 1(state)·
+    # 2(data_ok/finite)도 다른 ctx 축을 읽지 않는다. 따라서 스톱 히트가 확정된 틱에서는 축을 채운
+    # ctx 와 빈 ctx 의 verdict 가 **동일**하다(결과 동등성 = 선평가의 정당성 근거·테스트로 고정).
+    # 그런데 축 산출은 분봉 TTL(90s) 미스 시 ~13콜 페이지네이션(콜당 최악 46.5s)을 손절 판정 **앞에**
+    # 동기 블로킹으로 깐다 — 손절이 급한데 트레일 계산용 데이터를 먼저 받아오는 구조였다.
+    # → 스톱 히트면 축을 아예 산출하지 않는다(fetch 0).
+    #
+    # data_ok: 스톱 히트 경로는 True 고정 = **stale 이어도 스톱은 나간다**(fail-safe 방향). 묵은 가격이
+    # 스톱 아래면 지금은 더 낮을 가능성이 크므로, 데이터가 늙었다는 이유로 손절을 보류하는 것이
+    # strictly 더 나쁘다. 묵은 가격이 체결가를 오염시키지도 않는다(exit_price 는 기록용, 제출은 시장가).
+    # 반대로 스톱 위에서는 stale → data_ok=False → data_unreliable_hold: 묵은 가격으로 트레일 상향·
+    # 불타기·TP 를 하는 것이 "가짜 낙관"으로 실손실을 만드는 방향이다. **F-1 이 F-2 를 안전하게 만든다**
+    # (분기 2 가 3 보다 앞이라, 선평가 없이 data_ok 만 껐으면 stale 일 때 스톱이 안 나갔다).
+    _stop_hit_now = (
+        position.state is not PositionState.EXITED
+        and math.isfinite(snapshot.price)
+        and snapshot.price <= position.current_stop
+    )
+    if _stop_hit_now:
+        _ctx = ManageContext(last_price=snapshot.price, data_ok=True)
+    else:
+        _fc_rvol = rt.indicators.get_rvol(position.symbol, today_volume=snapshot.volume)
+        _fc_rsi = rt.indicators.get_rsi(position.symbol)
+        _fc_regime: str | None = None
+        if rt.kospi_regime_feed is not None:
+            _rg = rt.kospi_regime_feed.get_regime()
+            if _rg is not None and _rg.state is not None:
+                _fc_regime = _rg.state.value
+        # P-RS: 완료 일봉 piggyback → 패턴 재판정(추가 fetch 0). NullIndicatorFeed 는 속성 없으면 inert.
+        _pat_snap = None
+        _get_bars = getattr(rt.indicators, "get_completed_bars", None)
+        if callable(_get_bars):
+            _bars = _get_bars(position.symbol)
+            if _bars:
+                from trade.manage.pattern_reeval import reeval_patterns
+                _pat_snap = reeval_patterns(_bars)
+        _ctx = ManageContext(
+            last_price=snapshot.price, data_ok=not _stale, bars_held=bars_held,
             rvol=_fc_rvol, rsi=_fc_rsi, regime_state=_fc_regime,
             vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
             # M-U6: 직전 틱 anticipatory streak → forecast 급감(하드 청산 경로와 병행).
@@ -1581,8 +1652,8 @@ def _manage_position(
             ),
             # A2: 이미 폴링된 DART 호재 severity(caller 재사용·decider fetch 0). None=무기여·byte-inert.
             positive_catalyst_severity=catalyst_severity,
-        ),
-    )
+        )
+    result = rt.position_manager.manage(position, _ctx)
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
     eval_row = ManageEvalRow(
         symbol=position.symbol,
@@ -1592,6 +1663,7 @@ def _manage_position(
         exit_qty=result.exit_qty,
         new_stop_loss=result.new_stop_loss,
         priced=True,
+        snapshot_age_sec=_age_sec,
     )
 
     if would_exit and has_working_buy:
@@ -4461,6 +4533,9 @@ def _tick_protect(
                 anticipatory_confirm_polls=_ant_params.confirm_polls,
                 pyramid_adds=pyramid_adds, alert=alert,
                 catalyst_severity=_cat_sev,
+                # F-1/F-2(PLAN §6-1): 틱 클럭 + 나이 상한 주입. now 는 이 phase 가 이미 받는 값이고
+                # 상한은 stale_params 소관(unpriced backstop 과 같은 "데이터 신선도" 정책 묶음).
+                now=now, max_snapshot_age_sec=stale_params.max_snapshot_age_sec,
             )
             # S0D-D1: 선제 손절 — manage 가 청산 안 함(exit_sub None=HOLD/TRAIL) ∧ working SELL/BUY 없음
             # ∧ 구조 레벨 있음. band(stop < price < structure_lo)에서 구조 붕괴 확정 시 스톱 前 청산.
@@ -6949,6 +7024,14 @@ def main(argv: list[str] | None = None) -> None:
         # R2-b: 포트폴리오 총-R heat cap(%). observe/shadow 와 SAME env(RISK_PORTFOLIO_HEAT_LIMIT_PCT).
         portfolio_heat_limit_pct=settings.get_float(
             "RISK_PORTFOLIO_HEAT_LIMIT_PCT", _rp_def.portfolio_heat_limit_pct
+        ),
+        # F-3(PLAN §6-1) 동시 보유 수 캡 — **회귀 복원**. 2026-06-02 must-fix 로 구현했던 env 로드가
+        # flow_V2 재설계서 소실돼 MAX_POSITIONS 가 **reader 없는 죽은 env** 였다(grep 실측 0건).
+        # 미설정 -> None(off·구 거동). 설정 -> RiskParams 가 int>=1 을 boot fail-loud 검증.
+        # observe/shadow 와 SAME env(F-7 파리티).
+        max_positions=(
+            settings.get_int("MAX_POSITIONS", 0)
+            if settings.get("MAX_POSITIONS") is not None else None
         ),
         # S0D Phase0 P0-4: 손절폭 상한(sleeve 별 fraction). observe/shadow 와 SAME env.
         max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", _rp_def.max_stop_pct_day),

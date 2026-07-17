@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
 
@@ -33,6 +34,35 @@ class PriceSnapshot:
 
     def has_finite_price(self) -> bool:
         return math.isfinite(self.price) and self.price > 0.0
+
+    def age_sec(self, now: datetime) -> float | None:
+        """이 관측이 몇 초나 묵었나 = ``now`` - ``ts_iso``. None = 나이 미상(파싱 불가).
+
+        F-2(PLAN §6-1). ``ts_iso`` 는 오래 생산만 되고 **프로덕션 소비자가 0** 이었다 — 그래서 관리
+        루프의 유일한 staleness 축이 "가격을 못 받은 틱 수"(``ledger.staleness``)였고, *조회는
+        성공했지만 3분 묵은* 가격은 staleness=0(신선)으로 보호 스톱을 통과했다. 이 메서드가 그
+        나이를 처음으로 관측 가능하게 만든다.
+
+        ``now`` 는 **필수**(caller 의 틱 클럭 주입 = 결정론·테스트 가능). 순수 함수라 이 모듈은
+        시계 유틸에 의존하지 않는다(trade.shared 기저 = 상위 레이어 비의존).
+
+        Fail-safe(time_utils.is_expired 동형): 파싱 불가/타입 이상 → **None**(나이 미상)이지
+        예외가 아니다 — 나이를 모른다는 이유로 관리 틱을 죽이면 보호 스톱까지 멈춘다. naive ISO 는
+        UTC 로 해석해 aware-vs-naive 비교 TypeError 를 원천 차단한다(양쪽 모두 coerce).
+        음수(미래 스탬프·클럭 스큐)도 그대로 반환한다 — 상한 비교(``age > max``)에서 자연히
+        "신선" 쪽이라 안전하고, 값을 숨기면 스큐 진단이 불가능해진다.
+        """
+        try:
+            ts = datetime.fromisoformat(self.ts_iso.replace("Z", "+00:00"))
+        except (ValueError, TypeError, AttributeError):
+            return None
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        ref = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+        try:
+            return (ref - ts).total_seconds()
+        except (TypeError, OverflowError):
+            return None
 
 
 @runtime_checkable

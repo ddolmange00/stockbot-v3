@@ -16,6 +16,12 @@ class HardBlockCode(StrEnum):
     INVALID_PROPOSAL = "INVALID_PROPOSAL"        # qty <= 0 or price <= 0
     MISSING_STOP_LOSS = "MISSING_STOP_LOSS"
     DUPLICATE_POSITION = "DUPLICATE_POSITION"
+    # F-3(PLAN §6-1) 동시 보유 수 캡. **회귀 복원**: 2026-06-02 적대 안전감사가 must-fix 로 지적해
+    # 구현했던 것을(docs/phases_archive.md:37) flow_V2 재설계(2026-07-12)가 미승계 — 테스트까지 함께
+    # 사라져 아무도 못 잡았다. 카운트 축 = _chk_duplicate 와 동일(공존 배선 시 (symbol,strategy) 복합키).
+    # 두 가지를 동시에 집행한다: ①리스크(heat/gross 가 못 잡는 소형 사이징 연속 발화 = N 폭주)
+    # ②**신선도 SLA** — 틱 콜 = 1 + 2(N+C) + 13N 이라 N 이 무감시 구간의 유일한 선형 증폭 인자다.
+    MAX_POSITIONS_REACHED = "MAX_POSITIONS_REACHED"
     GROSS_EXPOSURE_EXCEEDED = "GROSS_EXPOSURE_EXCEEDED"  # 포트폴리오 gross 노출 합계 상한(RG-M2)
     DAILY_LOSS_LIMIT_REACHED = "DAILY_LOSS_LIMIT_REACHED"
     CUMULATIVE_DRAWDOWN_LIMIT_REACHED = "CUMULATIVE_DRAWDOWN_LIMIT_REACHED"  # 누적 DD(peak 대비) 한계

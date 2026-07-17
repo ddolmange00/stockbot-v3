@@ -415,6 +415,7 @@ class ShadowBook:
         cumulative_drawdown_limit_pct: float | None = None,
         max_gross_exposure_pct: float | None = None,
         portfolio_heat_limit_pct: float | None = None,
+        max_positions: int | None = None,
         max_stop_pct_day: float | None = None,
         max_stop_pct_swing: float | None = None,
         min_rr_day: float | None = None,
@@ -538,6 +539,18 @@ class ShadowBook:
             _rp.portfolio_heat_limit_pct
             if portfolio_heat_limit_pct is None else float(portfolio_heat_limit_pct)
         )
+        # F-3 미러(RiskEngine._chk_max_positions): 동시 보유 수 캡. observe main() 이 order_loop 과
+        # SAME env(MAX_POSITIONS) 주입 — 캡이 live 에만 있으면 shadow 가 달성 불가능한 N 으로 진입해
+        # prior 가 낙관 편향된다(F-7). None = off(구 거동·RiskParams 기본과 동일).
+        self._max_positions = max_positions
+        if self._max_positions is not None and (
+            type(self._max_positions) is bool
+            or not isinstance(self._max_positions, int)
+            or self._max_positions < 1
+        ):
+            raise ValueError(
+                f"max_positions must be an int >= 1 or None, got {self._max_positions!r}"
+            )
         # S0D Phase0 P0-4 미러(RiskEngine._chk_stop_width): 손절폭 상한(sleeve 별 fraction). None=RiskParams
         # default(단일 소스). observe main() 이 order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING) 주입.
         self._max_stop_pct_day = (
@@ -863,6 +876,14 @@ class ShadowBook:
                     f"projected portfolio heat {heat_pct:.2f}% >= max "
                     f"{self._portfolio_heat_limit_pct:.2f}%"
                 )
+        # F-3 미러(RiskEngine._chk_max_positions): 동시 보유 수 캡. 카운트 축 = book 의 복합키
+        # (symbol, strategy) = live 의 open_setup_keys 와 동일 축(공존 setup 각각 1개로 계수 —
+        # 관리·스톱이 독립이라 신선도 비용도 개별이다). 여기 도달한 제안은 dedup 을 이미 통과한
+        # 미보유 setup 이므로 len >= cap 이면 차단(= 최대 cap 개까지 보유). None = off.
+        if self._max_positions is not None and len(self.positions) >= self._max_positions:
+            return (
+                f"open positions {len(self.positions)} >= max {self._max_positions}"
+            )
         return None
 
     def _symbol_committed_notional_krw(self, symbol: str) -> float:
@@ -2865,6 +2886,7 @@ class ShadowBook:
         pattern_snapshot: object | None = None,
         live_swing_low: float | None = None,
         positive_catalyst_severity: float | None = None,
+        max_snapshot_age_sec: float | None = None,
     ) -> None:
         """한 반사실 포지션(복합키)을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage
         사용. ``key`` = positions 복합키(③-b 순회 축 — 공존 setup 각각 독립 관리·스톱 발화).
@@ -2912,10 +2934,30 @@ class ShadowBook:
         _ant_streak = sp.anticipatory.below_streak
         # A2: catalyst 채널 opt-out 게이트(caller-side) — 비활성 시 호재 severity 를 무시(None·byte-inert).
         _cat_sev = positive_catalyst_severity if self._catalyst_conviction_enabled else None
+        # F-1/F-2(PLAN §6-1) — live(_manage_position)와 **동일 규칙**(F-7 파리티: 규칙이 갈리면 shadow
+        # prior 가 live 를 예측 못 한다). shadow 는 축을 caller 가 이미 산출해 넘기므로 여기서 건너뛸
+        # fetch 가 없다 → live 의 "선평가" 대신 data_ok 비대칭만 그대로 이식한다:
+        #   · stale + 스톱 아래 -> 청산(fail-safe). manage 분기 2(data_ok)가 3(stop)보다 앞이라 그냥
+        #     data_ok=False 로 두면 stale 일 때 스톱이 **안 나가는** 더 나쁜 상태가 된다.
+        #   · stale + 스톱 위   -> data_unreliable_hold(묵은 가격으로 트레일 상향/불타기/TP 금지).
+        # max_snapshot_age_sec None(구 호출부) 또는 나이 미상(ts_iso 파싱 불가) -> 게이트 미발동(fail-open).
+        _age_sec = snapshot.age_sec(now)
+        _stale = (
+            max_snapshot_age_sec is not None
+            and _age_sec is not None
+            and _age_sec > max_snapshot_age_sec
+        )
+        _stop_hit_now = (
+            pos.state is not PositionState.EXITED
+            and math.isfinite(price)
+            and price <= pos.current_stop
+        )
         result = self._manager.manage(
             pos,
             ManageContext(
-                last_price=price, data_ok=snapshot.has_finite_price(), bars_held=bars_held,
+                last_price=price,
+                data_ok=snapshot.has_finite_price() and (_stop_hit_now or not _stale),
+                bars_held=bars_held,
                 rvol=rvol, rsi=rsi, regime_state=regime_state,
                 vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
                 anticipatory_below_streak=_ant_streak,

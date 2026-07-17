@@ -74,6 +74,13 @@ class RiskParams:
     # env MIN_RR_DAY/MIN_RR_SWING(양수 (0, 20) — 0/음수=모든 진입 차단이거나 무력, >=20=사실상 무제한).
     min_rr_day: float = 2.0
     min_rr_swing: float = 3.0
+    # F-3(PLAN §6-1) 동시 보유 수 캡 — **회귀 복원**(2026-06-02 must-fix → flow_V2 재설계서 소실).
+    # None = off(구 거동 byte-보존·미배선 호출부). env MAX_POSITIONS 가 SSOT(두 루프가 같은 키를 읽음).
+    # 기본을 None 으로 두는 이유: 캡 값은 **정책**(owner 소관)이지 코드가 조용히 고를 값이 아니다.
+    # heat 6% / trade당 0.5% 가 주는 실질 N≈12 는 "리스크" 축의 부산물일 뿐 신선도를 겨냥한 값이 아니며,
+    # 등급 C 0.5x 사이징이 연속 발화하면 heat 를 0.25%씩 소모해 N=24 까지 열린다(감사 재현) — 그때
+    # 틱이 ~10분이 되어 스톱 감시가 사실상 정지한다. 값 산정 근거 = 위 콜 산식 + prod 콜 지연 실측(F-P).
+    max_positions: int | None = None
 
     def __post_init__(self) -> None:
         # FAIL-CLOSED on a misconfigured gross cap. ``get_float`` accepts ``float('nan')`` /
@@ -94,6 +101,17 @@ class RiskParams:
             raise ValueError(
                 f"portfolio_heat_limit_pct must be a finite number > 0, "
                 f"got {self.portfolio_heat_limit_pct!r}"
+            )
+        # F-3: 보유 수 캡 — 설정 시 int >= 1(off 는 None). 0/음수 = 모든 진입 차단(= kill 스위치이지
+        # 캡이 아님·무음 매매정지) → 오타로 간주해 거부. bool 은 int subclass footgun 이라 배제
+        # (True 가 조용히 "캡 1"이 되면 계좌가 1 포지션에 묶인다). gross/heat cap 과 동형 fail-CLOSED.
+        if self.max_positions is not None and (
+            type(self.max_positions) is bool
+            or not isinstance(self.max_positions, int)
+            or self.max_positions < 1
+        ):
+            raise ValueError(
+                f"max_positions must be an int >= 1 or None, got {self.max_positions!r}"
             )
         # P3-1: 잔여 임계/가중도 env-tunable이므로 boot에서 범위검증한다(기본값은 전부 통과). hard/soft
         # threshold는 >0(0이면 항상 트리거=무력), penalty 가중은 >=0(0=penalty off 유효).
@@ -223,6 +241,7 @@ class RiskEngine:
             self._chk_stop_width,
             self._chk_min_rr,
             self._chk_duplicate,
+            self._chk_max_positions,
             self._chk_gross_exposure,
             self._chk_portfolio_heat,
             self._chk_daily_loss_limit,
@@ -380,6 +399,36 @@ class RiskEngine:
         cur, occupied = self._dedup_axis(c, p)
         if cur in occupied:
             return HardBlockCode.DUPLICATE_POSITION, f"{c.symbol} already has an open position"
+        return None
+
+    def _chk_max_positions(
+        self, c: RiskContext, p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # F-3 동시 보유 수 캡(회귀 복원 — 2026-06-02 must-fix 가 flow_V2 재설계서 소실).
+        #
+        # ⚠️ 카운트 축은 **_dedup_axis 를 재사용하지 않는다**(safety-audit S3-1). dedup 은 *멤버십*
+        # 질문("이 키가 이미 있나")이라 축이 제안의 strategy_id 를 따라가도 무해하지만, 캡은
+        # *cardinality* 질문("몇 개나 열려 있나")이다 — 축이 제안마다 흔들리면 같은 포트폴리오가
+        # 제안에 따라 다른 크기로 세어진다. 실측 재현(cap=3, 심볼 2개에 setup 3개):
+        #   strategy_id='S03' → open_setup_keys(3) → 차단 ✓
+        #   strategy_id=None  → open_symbols(2)    → 통과 ✗ = 4번째 setup 진입 = 캡 돌파
+        # (`_entry_strategy_id` 는 미해결 playbook 에서 None 이 될 수 있다.)
+        # → **포트폴리오 상태만으로** 축을 정한다: open_setup_keys 가 있으면 그것(공존 = setup 각각
+        # 1개 = 관리·스톱·신선도 비용이 개별), 없으면 symbol 축(미배선·레거시 폴백).
+        #
+        # 체인 순서: _chk_duplicate **뒤**. 이미 보유한 setup 의 재진입은 "캡 초과"가 아니라 "중복"이라
+        # 사유가 정확해야 한다(캡이 앞서면 오분류).
+        # None = off(inert). 여기 도달한 제안은 dedup 을 통과한 미보유 setup 이므로 진입 시 N+1 →
+        # len >= cap 이면 차단(= 최대 cap 개까지만 보유). within-tick 다수 후보는 caller 가 매 BUY 마다
+        # open_setup_keys/open_symbols 를 GROW 시켜 같은 틱 초과도 bound(2026-06-02 committed_open 패턴).
+        if self._p.max_positions is None:
+            return None
+        occupied = p.open_setup_keys or p.open_symbols
+        if len(occupied) >= self._p.max_positions:
+            return (
+                HardBlockCode.MAX_POSITIONS_REACHED,
+                f"open positions {len(occupied)} >= cap {self._p.max_positions}",
+            )
         return None
 
     def _chk_gross_exposure(
