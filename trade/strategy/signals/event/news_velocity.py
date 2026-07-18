@@ -21,6 +21,11 @@ class NewsArticleRow:
     """API 파싱 결과 단일 기사. pub_date는 반드시 tz-aware. title = 표제(유형 조분류·측정 채널, 기본 빈값)."""
     pub_date: datetime
     title: str = ""
+    # 원문 URL(originallink) — 섹션 판별용(2026-07-18). NAVER 검색 API 는 섹션/카테고리 메타를
+    # 주지 않으므로(items 키 = title/originallink/link/description/pubDate·probe 실측) 원문
+    # 도메인/경로가 유일한 섹션 신호다. 스포츠(sports.*·/sports/)·연예 기사 판별의 실측 축.
+    # 기본 "" = 구 경로/미보존(하위호환).
+    url: str = ""
 
 
 @dataclass(frozen=True)

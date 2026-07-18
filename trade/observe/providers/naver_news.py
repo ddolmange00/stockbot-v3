@@ -72,7 +72,10 @@ def parse_news_articles(items: list[dict[str, Any]]) -> list[NewsArticleRow]:
         # 이 영숫자/한글 런만 추출해 무해(별도 strip 불요).
         raw_title = item.get("title", "")
         title = raw_title if isinstance(raw_title, str) else ""
-        result.append(NewsArticleRow(pub_date=dt, title=title))
+        # 원문 URL(originallink 우선·link 폴백) — 섹션 판별 실측 축(2026-07-18).
+        raw_url = item.get("originallink") or item.get("link") or ""
+        url = raw_url if isinstance(raw_url, str) else ""
+        result.append(NewsArticleRow(pub_date=dt, title=title, url=url))
     return result
 
 
@@ -147,7 +150,8 @@ def fetch_naver_news(
             if branch == RELEVANCE_DESC_FINANCIAL and kw:
                 desc_kw_hits[kw] = desc_kw_hits.get(kw, 0) + 1
                 if len(desc_samples) < 3:
-                    desc_samples.append(f"{kw}|{title[:40]}")
+                    _u = (it.get("originallink") or it.get("link") or "")[:60]
+                    desc_samples.append(f"{kw}|{title[:36]}|{_u}")
     if len(kept) != len(items):
         log.info(
             "naver_news relevance filter: %s kept %d/%d enum_dropped=%d desc_kw=%s samples=%s",
