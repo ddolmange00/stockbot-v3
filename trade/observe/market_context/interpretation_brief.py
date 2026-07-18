@@ -47,7 +47,9 @@ _SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스�
    해석의 한계·확인 필요한 것 1~2문장", "add_caution": false}. severity = 그 기사의 **호재성 강도**
    0.0~1.0(0=무관/악재/불확실 · 1=강한 확정 호재 — 확신 없으면 0). add_caution = 오늘 해석상 보유
    종목 **추가매수(불타기)를 보류**할 만한 명확한 시장 위험(패닉·급락·중대 악재)이 있으면 true —
-   불확실하면 false. 한국어로 써라."""
+   불확실하면 false. "kr_sector_hints": [{"sector": "입력의 국장_섹터명단 에 있는 이름 그대로",
+   "direction": "약세" 또는 "강세"}] — 전일 미장·뉴스가 **오늘 국장 특정 섹터**에 주는 방향 힌트
+   (명단에 없는 섹터명 금지·확신 있는 것만 0~4개·없으면 빈 배열). 한국어로 써라."""
 
 
 def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
@@ -77,6 +79,10 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
             {"symbol": r.get("symbol"), "title": r.get("title"), "tags": r.get("tags")}
             for r in (cand.get("news_digest") or [])[:_MAX_NOTES]
         ],
+        "국장_섹터명단": [
+            str(r.get("sector")) for r in (snap.get("sector_rs") or {}).get("sectors") or []
+            if isinstance(r, dict) and r.get("sector")
+        ][:30],
         "관찰_상위후보": [
             {"symbol": r.get("symbol"), "전략": r.get("scan_strategy"),
              "섹터RS": r.get("sector_rs_flag")}
@@ -151,6 +157,14 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
         # D-2: 불타기 보류 권고(bool 만 채택 — 그 외 = False 보수측 아님! veto 는 위험 감소라 False
         # 가 "veto 없음" = 기존 거동. LLM 이 명확히 true 라고 한 경우만 발동).
         "add_caution": raw.get("add_caution") is True,
+        # D-3: 섹터 방향 힌트 — **입력 명단 멤버십 필수**(환각 섹터명 드롭·헤드라인 관문 동형)·방향 2값만.
+        "kr_sector_hints": [
+            {"sector": str(h.get("sector")), "direction": str(h.get("direction"))}
+            for h in (raw.get("kr_sector_hints") or [])[:4]
+            if isinstance(h, dict)
+            and str(h.get("sector")) in (facts.get("국장_섹터명단") or [])
+            and str(h.get("direction")) in ("약세", "강세")
+        ],
     }
 
 
@@ -256,9 +270,41 @@ def load_severity_map(path: str | Path | None) -> dict[str, float]:
     return out
 
 
+def load_caution_sectors(path: str | Path | None) -> frozenset[str]:
+    """D-3: **약세** 방향 섹터 힌트만(강등 only — 강세 힌트는 의도적 미소비 = 추격 격상 금지).
+    부재/파손 = frozenset()(byte-inert)."""
+    raw = _load_brief_cached(path)
+    return frozenset(
+        h["sector"] for h in raw.get("kr_sector_hints") or []
+        if isinstance(h, dict) and h.get("direction") == "약세" and isinstance(h.get("sector"), str)
+    )
+
+
+def compute_morning_sector_caution(
+    symbol: str, *, now, enabled: bool,
+    caution_sectors: frozenset[str], sector_rs_lookup,
+) -> bool:
+    """D-3 순수 판정(양 루프 단일 소스): 개장 첫 창(KR_MORNING_PRIME_*) ∧ 약세 힌트 섹터 소속 ∧
+    게이트 ON → True(watcher 7축 강등 입력). 어느 입력이든 결측 = False(fail-open·byte-identical)."""
+    if not enabled or not caution_sectors or now is None or sector_rs_lookup is None:
+        return False
+    from trade.shared.market_session import (
+        KR_MORNING_PRIME_END,
+        KR_MORNING_PRIME_START,
+        is_in_kr_window,
+    )
+    if not is_in_kr_window(now, KR_MORNING_PRIME_START, KR_MORNING_PRIME_END):
+        return False
+    try:
+        sig = sector_rs_lookup.get_sector_rs(symbol)
+    except Exception:
+        return False
+    return sig is not None and getattr(sig, "sector", None) in caution_sectors
+
+
 def load_add_caution(path: str | Path | None) -> bool:
     """D-2: 불타기 보류 권고(bool). 부재/파손/비-True = False(veto 없음 = 기존 거동)."""
     return _load_brief_cached(path).get("add_caution") is True
 
 
-__all__ = ["INTERPRETATION_FILENAME", "load_add_caution", "load_severity_map", "refresh_interpretation_brief"]
+__all__ = ["INTERPRETATION_FILENAME", "compute_morning_sector_caution", "load_add_caution", "load_caution_sectors", "load_severity_map", "refresh_interpretation_brief"]

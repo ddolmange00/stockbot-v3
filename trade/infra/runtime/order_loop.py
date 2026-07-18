@@ -217,7 +217,12 @@ from trade.manage.stop_manager import pyramid_new_stop
 
 # replay_feed is NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.replay_feed import NullIndicatorFeed
-from trade.observe.market_context.interpretation_brief import load_add_caution, load_severity_map
+from trade.observe.market_context.interpretation_brief import (
+    compute_morning_sector_caution,
+    load_add_caution,
+    load_caution_sectors,
+    load_severity_map,
+)
 from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.providers.dart_client import DartDisclosureProvider
@@ -3452,9 +3457,16 @@ def _evaluate_and_submit_entry(
     # S0D X-5: ``now`` = 위 VI tracker 와 같은 틱 시각(_confirm_now) — watcher 점심 소프트 억제
     # (breakout-family IMMEDIATE→QUEUE)가 observe _dry_run_entry 와 동일 시각 소스(parity).
     # 공존 B: primary_override 지정 시 그 setup 의 archetype/trigger 로 해석(2차 setup verdict).
+    # D-3: 아침 섹터 프라이밍 — observe 와 같은 순수 헬퍼(단일 소스 parity).
+    _sector_caution = compute_morning_sector_caution(
+        candidate.symbol, now=_confirm_now,
+        enabled=rt.observe.watcher_params.morning_sector_caution_enabled,
+        caution_sectors=load_caution_sectors(rt.interpretation_path),
+        sector_rs_lookup=rt.sector_rs_lookup,
+    )
     watch = rt.observe.watcher.evaluate(
         candidate, snapshot, vi_recent=_vi_recent, now=_confirm_now,
-        primary_override=primary_override,
+        primary_override=primary_override, sector_caution=_sector_caution,
     )
     # P2(flow/13 S00): graded conviction — observe _dry_run_entry 와 같은 순수 함수·같은 입력·같은 진입가
     # 유도(PULLBACK_LIMIT=tick-내림 앵커·그 외=관측가 — 아래 entry_px 결정과 동형이라 값 byte-identical).

@@ -135,3 +135,53 @@ def test_load_severity_map(tmp_path):
     assert m == {"005930": 0.7}
     assert load_severity_map(None) == {}
     assert load_severity_map(tmp_path / "nope.json") == {}
+
+
+def test_sector_hints_membership_and_caution_loader(tmp_path):
+    snap = _snapshot()
+    snap["sector_rs"] = {"sectors": [{"sector": "에너지"}, {"sector": "은행"}]}
+    obs = _write_snap(tmp_path, snap)
+
+    def gen(model, facts):
+        assert "국장_섹터명단" in facts and "에너지" in facts["국장_섹터명단"]
+        return {"market_thesis": "t.",
+                "kr_sector_hints": [
+                    {"sector": "에너지", "direction": "약세"},
+                    {"sector": "은행", "direction": "강세"},
+                    {"sector": "존재하지않는섹터", "direction": "약세"},  # 명단 밖 = 드롭
+                    {"sector": "에너지", "direction": "옆세"},           # 방향 불량 = 드롭
+                ]}
+
+    b = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    assert b["kr_sector_hints"] == [
+        {"sector": "에너지", "direction": "약세"}, {"sector": "은행", "direction": "강세"}]
+    from trade.observe.market_context.interpretation_brief import load_caution_sectors
+    # 약세만(강등 only — 강세 힌트 미소비 = 격상 금지)
+    assert load_caution_sectors(tmp_path / INTERPRETATION_FILENAME) == frozenset({"에너지"})
+
+
+def test_compute_morning_sector_caution_branches():
+    from datetime import UTC, datetime
+
+    from trade.observe.market_context.interpretation_brief import compute_morning_sector_caution
+
+    class _Sig:
+        sector = "에너지"
+
+    class _Lk:
+        def get_sector_rs(self, s):
+            return _Sig()
+
+    morning = datetime(2026, 7, 20, 0, 10, tzinfo=UTC)   # KST 09:10 (창 안)
+    late = datetime(2026, 7, 20, 2, 0, tzinfo=UTC)       # KST 11:00 (창 밖)
+    cs = frozenset({"에너지"})
+    assert compute_morning_sector_caution("A", now=morning, enabled=True,
+                                          caution_sectors=cs, sector_rs_lookup=_Lk()) is True
+    assert compute_morning_sector_caution("A", now=late, enabled=True,
+                                          caution_sectors=cs, sector_rs_lookup=_Lk()) is False
+    assert compute_morning_sector_caution("A", now=morning, enabled=False,
+                                          caution_sectors=cs, sector_rs_lookup=_Lk()) is False
+    assert compute_morning_sector_caution("A", now=morning, enabled=True,
+                                          caution_sectors=frozenset(), sector_rs_lookup=_Lk()) is False
+    assert compute_morning_sector_caution("A", now=morning, enabled=True,
+                                          caution_sectors=cs, sector_rs_lookup=None) is False

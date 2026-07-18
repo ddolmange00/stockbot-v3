@@ -923,3 +923,15 @@ class TestSectorChaseDemote:
         from trade.entry.watch.watcher import _TAG_SECTOR_LAGGING
         from trade.strategy.signals.enrich.momentum import TAG_SECTOR_LAGGING
         assert _TAG_SECTOR_LAGGING == TAG_SECTOR_LAGGING
+
+    def test_d3_sector_caution_demotes_immediate(self):
+        # D-3: caller 계산 sector_caution=True → IMMEDIATE→QUEUE(리테스트) 강등·False = byte-identical.
+        c = self._vcand((), orb_high=100.0)
+        base = _w().evaluate(c, _snap(100.0))
+        assert base.intent is TriggerIntent.IMMEDIATE
+        r = _w().evaluate(c, _snap(100.0), sector_caution=True)
+        assert r.intent is TriggerIntent.QUEUE and r.limit_price == 100.0
+        # per-call 리셋(인스턴스 상태 누출 불가): 같은 인스턴스 후속 호출 False = IMMEDIATE 복원.
+        w = _w()
+        w.evaluate(c, _snap(100.0), sector_caution=True)
+        assert w.evaluate(c, _snap(100.0)).intent is TriggerIntent.IMMEDIATE

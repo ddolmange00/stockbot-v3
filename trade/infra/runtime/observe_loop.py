@@ -159,7 +159,9 @@ from trade.observe.feed.kis_feed import KisDataFeed
 from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.observe.market_context.interpretation_brief import (
     INTERPRETATION_FILENAME,
+    compute_morning_sector_caution,
     load_add_caution,
+    load_caution_sectors,
     load_severity_map,
 )
 from trade.observe.market_context.kospi_regime import select_board_regime_state
@@ -671,6 +673,10 @@ def load_watcher_params(settings: Settings) -> WatcherParams:
         # 슬라이스 B: 후행섹터 chase 강등(soft·강등 only·prior true — shadow 관측 판정).
         sector_chase_demote_enabled=settings.get_bool(
             "SECTOR_CHASE_DEMOTE_ENABLED", d.sector_chase_demote_enabled
+        ),
+        # D-3: 아침 섹터 프라이밍 게이트(양 루프 SAME env — caller 가 창·힌트·섹터 계산).
+        morning_sector_caution_enabled=settings.get_bool(
+            "MORNING_SECTOR_CAUTION_ENABLED", d.morning_sector_caution_enabled
         ),
     )
 
@@ -1629,8 +1635,16 @@ def _dry_run_entry(
     # S0D X-5: ``now`` = 위 VI tracker 와 같은 틱 시각(_now) — watcher 점심 소프트 억제
     # (breakout-family IMMEDIATE→QUEUE)가 order_loop 과 동일 시각 소스(parity).
     # ③-b: primary_override 지정 시 이 특정 setup 으로 archetype/trigger 해석(2차 setup verdict).
+    # D-3: 아침 섹터 프라이밍(약세 힌트 섹터 ∧ 개장 첫 창) — 순수 헬퍼(양 루프 단일 소스).
+    _sector_caution = compute_morning_sector_caution(
+        candidate.symbol, now=_now,
+        enabled=obs.watcher_params.morning_sector_caution_enabled,
+        caution_sectors=load_caution_sectors(obs.interpretation_path),
+        sector_rs_lookup=obs.sector_rs_lookup,
+    )
     watch = obs.watcher.evaluate(
         candidate, snapshot, vi_recent=_vi_recent, now=_now, primary_override=primary_override,
+        sector_caution=_sector_caution,
     )
     # 슬라이스 2-d 무효화: order_loop과 동일 코드(evaluate_candidate_invalidation)로 후보 thesis 무효 여부를
     # tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다. raw_rvol_opt

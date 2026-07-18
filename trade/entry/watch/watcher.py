@@ -222,6 +222,9 @@ class WatcherParams:
     # 가 이미 운반하는 vote 직독(신규 배선·추가 콜 0·전일 RS day-anchor). env SECTOR_CHASE_DEMOTE_
     # ENABLED·prior true(prior-first)·shadow 관측으로 유지/폐기 판정.
     sector_chase_demote_enabled: bool = True
+    # D-3(owner 승인): LLM 아침 섹터 프라이밍 — 약세 힌트 섹터의 breakout 추격을 개장 첫 창
+    # (KR_MORNING_PRIME_*)에서만 억제(강등 only·caller 계산·env MORNING_SECTOR_CAUTION_ENABLED).
+    morning_sector_caution_enabled: bool = True
 
     def __post_init__(self) -> None:
         # deep-review 2026-06-10 NIT(실행 실증): _pullback이 band를 chase보다 먼저 검사하므로
@@ -333,6 +336,7 @@ class Watcher:
         vi_recent: bool = False,
         now: datetime | None = None,
         primary_override: str | None = None,
+        sector_caution: bool = False,
     ) -> WatchResult:
         """Map (candidate, live snapshot) → WatchResult.
 
@@ -358,6 +362,10 @@ class Watcher:
         지시하는 archetype + 좌표로 트리거를 해석한다(라벨=집행 SSOT). 시나리오-less(라벨 None/미매핑/좌표 무효)는
         아래 현행 _PLAYBOOK_SPEC 경로로 byte-보존(파리티). secondary setup(primary_override 지정)은 그 setup 의
         playbook 축이라 primary 의 라벨을 쓰지 않고 기존 경로 유지."""
+        # D-3(아침 섹터 프라이밍·owner 승인): caller 계산 boolean 을 per-call 인스턴스 상태로 보관 —
+        # _chase_demoted(5개 위치 전달 사이트 무수정·position_manager._fc_trace 선례)가 7번째 축으로
+        # 소비. per-call 리셋이라 이전 호출 누출 불가(동기 단일 스레드 루프).
+        self._sector_caution = sector_caution
         if not snapshot.has_finite_price():
             return _WATCH_NONE
         if not candidate.allowed_playbooks:
@@ -513,6 +521,10 @@ class Watcher:
             return True
         if (self._p.sector_chase_demote_enabled
                 and _TAG_SECTOR_LAGGING in candidate.engine_votes):
+            return True
+        # 7. D-3 아침 섹터 프라이밍(caller 계산: LLM 약세 힌트 섹터 ∧ 개장 첫 창 ∧ env 게이트) —
+        # 강등 only(슬라이스 B 동형·강세 힌트는 미소비 = 격상 금지). False = byte-identical.
+        if getattr(self, "_sector_caution", False):
             return True
         # EntryGateProfile.chase_rr_gate: 돌파 open upside 는 고정-TP R:R 로 IMMEDIATE 강등 안 함
         # (nearest target RR 과소 산출 = 가짜 강등). % chase · dnc · 상한가 · VI · 점심은 유지.

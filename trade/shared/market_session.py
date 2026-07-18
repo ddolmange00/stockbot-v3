@@ -62,6 +62,9 @@ KR_SESSION_COMPLETE = _KRX_SESSION_COMPLETE  # 15:30 마감 동시호가 완료 
 # S0D X-5 점심 모멘텀 소진 윈도우(research/03 E3 §4-2 강 합의: 11:30-13:00 모멘텀 페이드·저유동).
 # 신규 진입 소프트 억제의 시각 경계 SSOT — 소비처(watcher lunch 강등)가 이 상수를 import 한다
 # (tz 코드 재선언 금지·위 세션시각 SSOT 동형). prior 11:30/13:00, env 로 조정(LUNCH_SUPPRESS_*).
+# D-3 아침 섹터 프라이밍 창(개장 첫 30분 = 갭 소화·최고 변동 구간 — 문헌 prior·shadow-tune 대상).
+KR_MORNING_PRIME_START = dtime(9, 0)
+KR_MORNING_PRIME_END = dtime(9, 30)
 KR_LUNCH_SUPPRESS_START = dtime(11, 30)
 KR_LUNCH_SUPPRESS_END = dtime(13, 0)
 
