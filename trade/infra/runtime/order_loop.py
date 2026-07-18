@@ -263,6 +263,7 @@ from trade.shared.quant.risk_sizer import (
     SizingResult,
     classify_market_cap_tier,
 )
+from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_strength
 from trade.shared.quant.tranche_plan import TranchePlan
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.kr_tick import round_to_kr_tick
@@ -467,6 +468,10 @@ class OrderRuntime:
     # conviction 소프트 배수를 자기 보드 레짐으로 라우팅. None = 미구성(env 미주입/미확정) → KOSPI 폴백
     # (byte-identical). 추가 API 콜 = 지수 1개/거래일(종목별 아님·day-cached·kospi feed 와 동형).
     kosdaq_regime_feed: KospiRegimeFeed | None = None
+    # 슬라이스 A(상황인지 컨텍스트): 종목→섹터 상대 RS 조회. exit_forecast sector_bias 입력.
+    # None = 미배선(sector fetch 실패/미가동) → ManageContext.sector_strength None → bias 0(byte-inert).
+    # 추가 API 콜 0(스캔이 이미 build 한 SectorRsLookup 재사용·순수 조회). day-cached(전일 RS·W1 후 장중).
+    sector_rs_lookup: SectorRsLookup | None = None
     # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R, prod quote 키에서만 작동). 휴장일 session_open 차단
     # (진입만; 청산은 session 무게이트) + KospiRegimeFeed 거래일-인지 stale 판정. None/모름 = 기존 동작.
     trading_calendar: KrTradingCalendar | None = None
@@ -566,6 +571,7 @@ def build_order_runtime(
     context_mult_params: ContextMultParams | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
+    sector_rs_lookup: SectorRsLookup | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -641,6 +647,15 @@ def build_order_runtime(
         )
         if (live_feed_built and kosdaq_index_iscd) else None
     )
+    # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS lookup — kospi_regime_feed 와 동형 조건
+    # (live feed 존재·미주입 시)에서 최신 완료 세션 anchor 로 boot 1회 build(전일 RS·day-cached). manage
+    # 시점 _tick_protect 가 심볼별 정규화해 exit_forecast sector_bias 축으로 주입(shadow observe 와 단일
+    # 소스 규칙). order 루프는 KR 전용(us_flow 는 별도 us_trade). fail-soft(None=sector_bias 0·byte-inert).
+    if sector_rs_lookup is None and live_feed_built:
+        from trade.observe.orchestration.live_providers import (
+            build_sector_rs_lookup_for_session,
+        )
+        sector_rs_lookup = build_sector_rs_lookup_for_session(utc_now(), "KR")
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
         rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)
@@ -658,6 +673,7 @@ def build_order_runtime(
         risk_tracker=RiskScoreTracker(runtime.partition.log_dir / _RISK_SCORE_LOG_NAME),
         kospi_regime_feed=kospi_regime_feed,
         kosdaq_regime_feed=kosdaq_regime_feed,
+        sector_rs_lookup=sector_rs_lookup,
         trading_calendar=trading_calendar,
         # W5-L2: armed-but-denied 진입 원장 — risk_score.jsonl/reconcile 형제 위치(파티션 log_dir)에
         # 일단위 영속(파티션 firewall 승계·mode 별 분리). 기록 fail-soft(진입 평가 무차단).
@@ -1556,6 +1572,7 @@ def _manage_position(
     pyramid_adds: dict[str, PyramidAddIntent] | None = None,
     alert: Callable[[str], None] | None = None,
     catalyst_severity: float | None = None,
+    sector_strength: float | None = None,
     now: datetime | None = None,
     max_snapshot_age_sec: float | None = None,
     age_now_fn: Callable[[], datetime] | None = None,
@@ -1671,6 +1688,8 @@ def _manage_position(
             ),
             # A2: 이미 폴링된 DART 호재 severity(caller 재사용·decider fetch 0). None=무기여·byte-inert.
             positive_catalyst_severity=catalyst_severity,
+            # 슬라이스 A: 섹터 상대 RS 강도(caller 재사용·조회 0콜). None=무기여·byte-inert.
+            sector_strength=sector_strength,
         )
     result = rt.position_manager.manage(position, _ctx)
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
@@ -4623,6 +4642,15 @@ def _tick_protect(
                     and now is not None and not has_ws and not has_wb)
                 else None
             )
+            # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 강도(±·eff 만·action_ok 불변).
+            # catalyst 동형 caller-side 게이트 — working SELL/BUY 심볼은 스킵(진입/청산 진행 중이라
+            # margin-tiebreaker 무의미) → None. lookup None/미분류 종목 → None(bias 0·byte-inert). 순수
+            # 조회(추가 콜 0·polling 없음·day-cached SectorRsLookup 재사용).
+            _sec_str = (
+                normalize_sector_strength(rt.sector_rs_lookup.get_sector_rs(symbol))
+                if (rt.sector_rs_lookup is not None and not has_ws and not has_wb)
+                else None
+            )
             eval_row, exit_sub = _manage_position(
                 runtime, rt, managed, position, snap,
                 sell_qty_at_submit=attributable, has_working_sell=has_ws,
@@ -4630,7 +4658,7 @@ def _tick_protect(
                 anticipatory_below_streak=_ant_prev.below_streak,
                 anticipatory_confirm_polls=_ant_params.confirm_polls,
                 pyramid_adds=pyramid_adds, alert=alert,
-                catalyst_severity=_cat_sev,
+                catalyst_severity=_cat_sev, sector_strength=_sec_str,
                 # F-1/F-2(PLAN §6-1): 틱 클럭 + 나이 상한 주입. now 는 이 phase 가 이미 받는 값이고
                 # 상한은 stale_params 소관(unpriced backstop 과 같은 "데이터 신선도" 정책 묶음).
                 now=now, max_snapshot_age_sec=stale_params.max_snapshot_age_sec,
@@ -7234,6 +7262,8 @@ def main(argv: list[str] | None = None) -> None:
         # A2 catalyst prior 3노브(observe/shadow 와 SAME env·단일소스 — 이론 prior·shadow 보정, 원칙 G).
         w_catalyst=settings.get_float("CATALYST_W", _mp_def.w_catalyst),
         catalyst_cap=settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap),
+        w_sector=settings.get_float("SECTOR_BIAS_W", _mp_def.w_sector),
+        sector_cap=settings.get_float("SECTOR_BIAS_CAP", _mp_def.sector_cap),
         catalyst_severity_scale=settings.get_float(
             "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),
         # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R.

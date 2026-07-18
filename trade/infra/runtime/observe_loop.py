@@ -190,6 +190,7 @@ from trade.shared.paths import (
 )
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.risk_sizer import SizingParams, classify_market_cap_tier
+from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_strength
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.kr_tick import round_to_kr_tick
@@ -314,6 +315,11 @@ class ObserveRuntime:
     # 미구성(KOSDAQ_INDEX_ISCD env 미주입/미확정) → board 라우팅이 KOSPI 로 폴백 = 현 거동 byte-identical.
     # 추가 API 콜 = 지수 1개/거래일(종목별 아님·day-cached, kospi feed 와 동형).
     kosdaq_regime_feed: KospiRegimeFeed | None = None
+    # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 조회(전일 RS day-cached·스캔이 build 한 것
+    # 재사용). manage 시점 caller(_run_shadow_step)가 심볼별 정규화해 ctx.sector_strength 주입 —
+    # order_loop 의 OrderRuntime.sector_rs_lookup 와 단일 소스 규칙(shadow==live 파리티). None = 미배선
+    # (섹터 분류 부재/비분류 종목) → sector_bias 0·byte-inert.
+    sector_rs_lookup: SectorRsLookup | None = None
     # 2.6-① shadow session/holiday gate: order_loop 은 entry 를 session_open(KR 연속세션 ∧ 거래일 캘린더)으로
     # hard-block(order_loop.py:835,2847-2854). shadow 도 동일하게 게이트해야 마감auction/공휴일에 order_loop 이
     # 하지 않을 진입을 cohort 에 날조하지 않는다. None=time-only(휴장 캘린더 미적용·fail-soft); main() 이 주입.
@@ -697,6 +703,7 @@ def build_observe_runtime(
     watcher_params: WatcherParams | None = None,
     kospi_regime_feed: KospiRegimeFeed | None = None,
     kosdaq_regime_feed: KospiRegimeFeed | None = None,
+    sector_rs_lookup: SectorRsLookup | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -789,6 +796,7 @@ def build_observe_runtime(
         activation=activation, watcher=watcher, indicators=indicators,
         kospi_regime_feed=kospi_regime_feed,
         kosdaq_regime_feed=kosdaq_regime_feed,
+        sector_rs_lookup=sector_rs_lookup,
         quote_client=quote_client,
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
         disabled_strategies=disabled_strategies,
@@ -1143,6 +1151,7 @@ def observe_once(
                 session_open=_shadow_session_open(obs, _now_s),
                 indicators=obs.indicators,  # S0D-D1: 보유 심볼 rvol 산출(선제 손절 거래량 게이트)
                 news_monitor=obs.news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·fail-soft)
+                sector_rs_lookup=obs.sector_rs_lookup,  # 슬라이스 A: 섹터 RS margin-tiebreaker(day-cached·None=inert)
                 setup_evals=setup_evals,  # ③-b: 후보당 2차 setup(공존 진입 축·shadow-only)
                 fire_gate=_fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
                 regime_state=kospi_state,  # exit-forecast ④레짐 축(pass-level KOSPI·None=미분류 graceful)
@@ -1205,6 +1214,7 @@ def _run_shadow_step(
     session_open: bool = True,
     indicators: IndicatorFeed | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
+    sector_rs_lookup: SectorRsLookup | None = None,
     setup_evals: dict[str, list[tuple[str, EntryEvalRow]]] | None = None,
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
     regime_state: str | None = None,
@@ -1317,11 +1327,19 @@ def _run_shadow_step(
         # 폴 순서상 manage 前 캐시를 채워도 폴 횟수 불변(캐시 hit) — 이 심볼은 지금 관리 중인 보유분이라
         # 폴 자격 이미 충족. news_monitor None(분석키 부재) → None(무기여·byte-inert).
         _cat_sev = positive_catalyst_severity(_check_news_once(sym)) if news_monitor is not None else None
+        # 슬라이스 A: 섹터 상대 RS margin-tiebreaker(day-cached lookup·추가 콜 0). shadow 는 broker/OSM
+        # 가 없어 working SELL/BUY 개념이 없다(즉시 관측가 체결) → order_loop 의 has_ws/has_wb 스킵과
+        # 무관하게 항상 주입 = live 파리티(둘 다 "관리 중 심볼에 섹터 bias 주입"). lookup None → None(inert).
+        _sec_str = (
+            normalize_sector_strength(sector_rs_lookup.get_sector_rs(sym))
+            if sector_rs_lookup is not None else None
+        )
         shadow_book.consider_manage_key(
             key, snap, now=now, rvol=rvol, rsi=rsi, regime_state=regime_state,
             pattern_snapshot=_pat_snap,
             live_swing_low=_swing_lo,
             positive_catalyst_severity=_cat_sev,
+            sector_strength=_sec_str,
         )
         # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
         # key not in positions 면 청산됨 → no-op.
@@ -2882,16 +2900,24 @@ def main(argv: list[str] | None = None) -> None:
     # I4b-2c(§14): regime 소스를 KRX OpenAPI 264봉 백필로 승격(KIS ~100봉 → LABEL inert 해소). 키
     # (KRX_OPENAPI_KEY) 부재/warmup 미실행 → (None, None) → build_observe_runtime 이 기존 KIS 소스로
     # 폴백(fail-soft·회귀0). max_fetch 소값이라 콜드 캐시서도 tick 무블록(regime None=inert). 정책급→shadow.
-    from trade.observe.orchestration.live_providers import build_krx_regime_feeds
+    from trade.observe.orchestration.live_providers import (
+        build_krx_regime_feeds,
+        build_sector_rs_lookup_for_session,
+    )
     _krx_kospi_regime, _krx_kosdaq_regime = build_krx_regime_feeds(
         settings, kosdaq_index_iscd=(settings.get("KOSDAQ_INDEX_ISCD") or None),
     )
+    # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS lookup 을 최신 완료 세션 anchor 로 boot
+    # 1회 build(전일 RS·day-cached). manage 시점 caller 가 심볼별 정규화해 exit_forecast sector_bias
+    # 축으로 주입 → 애매한 결정 경계(손절 애매·불타기 여유)에서만 tiebuffer. fail-soft(None=inert).
+    _sector_rs_lookup = build_sector_rs_lookup_for_session(utc_now(), settings.get("MARKET", "KR") or "KR")
     obs = build_observe_runtime(
         runtime,
         finding_sink=lambda rec: append_dated_jsonl(reconcile_log, rec),  # D4 날짜파티션(at_utc 자기-라우팅)
         enable_kospi_regime=True,  # surfaces the BULL/SIDEWAYS/BEAR cohort LABEL (observability, not a gate)
         kospi_regime_feed=_krx_kospi_regime,    # I4b-2c: KRX 백필 소스(None=KIS 폴백)
         kosdaq_regime_feed=_krx_kosdaq_regime,
+        sector_rs_lookup=_sector_rs_lookup,     # 슬라이스 A: 섹터 RS margin-tiebuffer(None=inert)
         # 안 B(board별 레짐): KOSDAQ 지수코드(env) — 미주입/공백이면 None → KOSDAQ feed 미구성 → board
         # 라우팅이 KOSPI 폴백(현 거동 byte-identical). ⚠️ KIS KOSDAQ index_iscd 는 probe 미확정(코드 주석
         # _KOSDAQ_ISCD_PRIOR) — 확정 후 env KOSDAQ_INDEX_ISCD 로 주입해야 KOSDAQ 레짐이 실제 라우팅된다.
@@ -3056,6 +3082,8 @@ def main(argv: list[str] | None = None) -> None:
         # A2 catalyst prior 3노브(order_loop 과 SAME env·단일소스 — 이론 prior·shadow 보정, 원칙 G).
         w_catalyst=settings.get_float("CATALYST_W", _mp_def.w_catalyst),
         catalyst_cap=settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap),
+        w_sector=settings.get_float("SECTOR_BIAS_W", _mp_def.w_sector),
+        sector_cap=settings.get_float("SECTOR_BIAS_CAP", _mp_def.sector_cap),
         catalyst_severity_scale=settings.get_float(
             "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),
         # M-9 부분 손절(리스크 축소) — 기본 OFF(RISK_CUT_ENABLED=False → 이 분기 무발화·byte-불변). E4 합의가

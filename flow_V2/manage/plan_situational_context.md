@@ -115,14 +115,26 @@ sector_bias 가 동일한 전일 RS 값을 소비**(장중 불변 = 문자 그�
 
 ## §5. 구현 슬라이스 (prior-first·각 오프라인 검증 선행)
 
-**A. 섹터 강도 manage 배선 (1순위·최대 레버리지)**
-- `SectorStrengthFeed`(OrderRuntime) — `build_sector_rs_provider` 산출을 종목→**상대 RS pctile** 룩업
-  (시장 전체 flow 배제 §2). 관리 시점 조회 아키텍처(pre-W1 = 진입 동결값과 동일·W1 후 실시간 승격 §7).
-- `ManageContext.sector_strength: float|None`(±정규화·RS pctile 중앙 0) + `_sector_bias`(exit_forecast)
-  — `_regime_bias`(±) 템플릿 동형: **eff 에만·action_ok 불변·양방향 min_axes 게이트**. prior: `w_sector`
-  env(grade ⑤ 복리 고려 보수적 cap §3)·regime_bias 스케일 참조. None = 0(graceful).
-- `_tick_protect` 가 catalyst 와 동일 caller-side 게이트로 주입. working SELL/BUY 심볼 스킵 동형.
-- 검증: exit_forecast 단위 테스트(축 추가·비대칭·byte-inert None) + shadow 관측.
+**A. 섹터 강도 manage 배선 (1순위·최대 레버리지) ✅ 구현 완료(2026-07-18)**
+- `SectorRsLookup`(OrderRuntime.sector_rs_lookup·ObserveRuntime.sector_rs_lookup) — `build_sector_rs_provider`
+  산출을 종목→**상대 RS 랭크 정규화**(`normalize_sector_strength`: rank 1→+1·rank n→−1·중앙 0·시장중립)
+  룩업. boot 1회 build(전일 RS·day-cached·`build_sector_rs_lookup_for_session` = 단일 진입점,
+  `KrxBarProvider._cutoff` 미러 look-ahead-safe anchor). 관리 시점 조회(W1 후 실시간 승격 §7).
+- `ManageContext.sector_strength: float|None`(±정규화·중앙 0) + `_sector_bias`(exit_forecast)
+  — `_regime_bias`(±) 템플릿 동형: **eff 에만·action_ok 불변·양방향 min_axes 게이트**. prior: `w_sector`/
+  `sector_cap` env(SECTOR_BIAS_W/CAP·기본 0.3/0.3·ManageParams 1:1→ExitForecastParams). None = 0(graceful).
+- order `_tick_protect` = catalyst 동일 caller-side 게이트(working SELL/BUY 심볼 스킵·lookup None 가드).
+  shadow `_run_shadow_step`→`consider_manage_key` = 파리티(broker 부재라 working-order 스킵 없음 = 의도).
+- 검증: exit_forecast 단위 테스트 7종(TestSectorBias — 축 추가·±비대칭·cap clamp·byte-inert None·단독
+  flip 불가·margin-tiebreaker·normalize) + 전체 11667 passed·ruff clean. production 활성화 = 스캔의 동일
+  pykrx 섹터 스택(시장일 가동 실증)·주말 KRX 빈응답 = fail-soft None(inert) 실측 확인.
+- safety-auditor 감사(self-reviewed, no cross-model): S0/S1/S2 = 0. 6초점(action_ok 우회·caller 파리티·
+  look-ahead·fail-soft·env fail-loud·red-line 도달성) 전부 코드 증거로 SAFE. finding A(S3 latent:
+  n_sectors=2 에서 정규화 ±1 풀강도 vs is_leading rankable n≥3 자격 불일치) = **즉시 봉합**
+  (`normalize_sector_strength` 하한을 `min_sectors_for_rank(3)` SSOT 로 정합·demote-only·경계 테스트 잠금).
+- **잔여위험 귀속**: ①모델-독립 교차 부재 → 라이브 점화 attended 체크리스트의 Grok(`grok-4.5`) 교차에
+  귀속(internal_review.md §8 — order_loop 실경로 포함 변경). ②w_sector/cap prior 0.3 = 이론값 → 평일
+  shadow 관측으로 보정(§7 W1 실시간 승격과 함께).
 
 **B. 진입 chase-demote 섹터 항 (2순위)**
 - `_chase_demoted` OR-체인에 `sector_lagging → demote` 1항(candidate engine_vote 직독). soft·강등 only.

@@ -107,6 +107,15 @@ class ExitForecastParams:
     catalyst_severity_scale: float = 30.0
     w_catalyst: float = 0.4
     catalyst_cap: float = 0.4
+    # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md): 종목이 속한 섹터의
+    # **상대 RS 강도**(시장중립 = 섹터수익-시장수익 → regime 직교. 시장 전체 flow 는 공선성으로 배제)를
+    # forecast 에 ± 가산 bias 로 — `_regime_bias`(±both) 템플릿 동형: **eff 에만·action_ok 불변·양방향
+    # min_axes 게이트**(약섹터가 min_axes 우회 = knife-edge 재도입 금지). 강섹터 = +가산(ADD 여유·단독
+    # 불가), 약섹터 = -가산(EXIT 문턱 가까이). 입력 = ManageContext.sector_strength ∈ [-1,1](RS pctile
+    # 중앙 0 정규화·None = 무기여). w_sector prior = **grade ⑤ 섹터축 복리 고려 보수적**(regime 0.4~0.5
+    # 대비 낮게 — 진입 사이징에 이미 섹터 반영됨). cap = 대칭(±). shadow 보정(원칙 G).
+    w_sector: float = 0.3
+    sector_cap: float = 0.3
 
     def __post_init__(self) -> None:
         for _n, _v in (
@@ -163,6 +172,10 @@ class ExitForecastParams:
         for _n, _v in (("w_catalyst", self.w_catalyst), ("catalyst_cap", self.catalyst_cap)):
             if not (math.isfinite(_v) and _v >= 0):
                 raise ValueError(f"ExitForecastParams.{_n} must be finite >= 0, got {_v!r}")
+        # 슬라이스 A: w_sector/sector_cap 은 finite >= 0(±양방향이라 값은 비음·부호는 sector_strength 가).
+        for _n, _v in (("w_sector", self.w_sector), ("sector_cap", self.sector_cap)):
+            if not (math.isfinite(_v) and _v >= 0):
+                raise ValueError(f"ExitForecastParams.{_n} must be finite >= 0, got {_v!r}")
 
 
 @dataclass(frozen=True)
@@ -179,6 +192,7 @@ class ExitForecast:
     n_axes_present: int    # 데이터가 있던 축 수(구조/모멘텀/거래량 중·honest confidence)
     thesis_bias: float = 0.0  # M-U6: thesis-invalidation 급감(≤0)
     catalyst_bias: float = 0.0  # A2: DART 호재 catalyst 가산(≥0·ADD 쪽으로만)
+    sector_bias: float = 0.0  # 슬라이스 A: 섹터 RS 가산(±·attribution·대시보드 reasoning trace)
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -299,6 +313,20 @@ def _catalyst_bias(ctx: ManageContext, p: ExitForecastParams) -> float:
     return _clamp(norm * p.w_catalyst, 0.0, p.catalyst_cap)
 
 
+def _sector_bias(ctx: ManageContext, p: ExitForecastParams) -> float:
+    """슬라이스 A: 종목 섹터의 상대 RS 강도 → forecast 가산 bias(± 양방향·`_regime_bias` 동형).
+
+    입력 = ctx.sector_strength ∈ [-1,1](RS pctile 중앙 0 정규화·강섹터 +1·약섹터 -1). None/비유한 =
+    0(무기여·regime None 동형·graceful). **eff 에만 진입·action_ok 미반영**(catalyst 동일 — 섹터 단독
+    으로 min_axes 우회 금지·knife-edge 차단). 강섹터 = +가산(ADD 여유), 약섹터 = -가산(EXIT 문턱 가까이).
+    시장중립 RS 라 regime_bias 와 직교(시장 전체 flow 배제 — 설계 §2). |bias| ≤ sector_cap.
+    """
+    ss = ctx.sector_strength
+    if ss is None or not math.isfinite(ss):
+        return 0.0
+    return _clamp(_clamp(ss, -1.0, 1.0) * p.w_sector, -p.sector_cap, p.sector_cap)
+
+
 def compute_exit_forecast(
     position: Position, ctx: ManageContext, params: ExitForecastParams | None = None,
 ) -> ExitForecast:
@@ -321,10 +349,11 @@ def compute_exit_forecast(
     bias = _regime_bias(ctx, p)
     thesis_b = _thesis_invalidation_bias(position, ctx, p)
     catalyst_b = _catalyst_bias(ctx, p)
-    eff = _clamp(raw + bias + thesis_b + catalyst_b, -p.score_clip, p.score_clip)
+    sector_b = _sector_bias(ctx, p)  # 슬라이스 A: ± 섹터 RS bias(eff 만·action_ok 불변)
+    eff = _clamp(raw + bias + thesis_b + catalyst_b + sector_b, -p.score_clip, p.score_clip)
 
-    # thesis 증거 있으면 축 부족 HOLD 우회(단일 축 knife-edge 가 아니라 thesis 채널). catalyst_b 는
-    # 여기 미포함 — 호재만으로는 축 게이트를 열지 못한다(A2 red line: 호재 단독 ADD 불가).
+    # thesis 증거 있으면 축 부족 HOLD 우회(단일 축 knife-edge 가 아니라 thesis 채널). catalyst_b·
+    # sector_b 는 여기 미포함 — 촉매/섹터만으로는 축 게이트를 열지 못한다(단독 lean-flip 금지·설계 §2).
     action_ok = n_present >= p.min_axes_for_action or thesis_b < 0.0
     if not action_ok:
         lean = ForecastLean.HOLD
@@ -339,5 +368,5 @@ def compute_exit_forecast(
         lean=lean, score=eff, raw_score=raw,
         structure=s_val, momentum=m_val, volume=v_val,
         regime_bias=bias, n_axes_present=n_present, thesis_bias=thesis_b,
-        catalyst_bias=catalyst_b,
+        catalyst_bias=catalyst_b, sector_bias=sector_b,
     )

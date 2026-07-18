@@ -179,3 +179,24 @@ class SectorRsLookup:
         scanner already measured, without the surface recomputing anything.
         """
         return sorted(self._map.values(), key=lambda s: s.rank)
+
+
+def normalize_sector_strength(signal: SectorRsSignal | None) -> float | None:
+    """SectorRsSignal → 섹터 강도 정규화값 ∈ [-1, 1](슬라이스 A·상황인지 컨텍스트).
+
+    rank 기반 선형 정규화: rank 1(최강) → +1 · rank n(최약) → -1 · 중앙 0. exit_forecast 의
+    sector_bias 입력(강섹터 +·약섹터 -). rank 기반(rs_pct 절대값 아님)이라 시장중립·스케일
+    무관·결정론. n_sectors < min_sectors_for_rank(3·SectorRsParams SSOT) 또는 None/비유한
+    → None(무기여·graceful) — is_leading/is_lagging 의 rankable 자격과 동일 하한(safety-audit
+    finding A: n=2 에서 "비-leading" 섹터가 풀 ±1 강도를 받는 자격-강도 불일치 봉합·demote-only).
+
+    ``strength = 1 - 2*(rank-1)/(n-1)`` — rank ∈ [1, n] 을 [+1, -1] 로 선형 매핑.
+    """
+    if signal is None:
+        return None
+    n = signal.n_sectors
+    r = signal.rank
+    if (not isinstance(n, int) or not isinstance(r, int)
+            or n < SectorRsParams().min_sectors_for_rank or r < 1 or r > n):
+        return None
+    return 1.0 - 2.0 * (r - 1) / (n - 1)

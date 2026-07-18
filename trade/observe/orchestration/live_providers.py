@@ -40,6 +40,7 @@ from trade.shared.kis.config import KisConfigError
 from trade.shared.quant.sector_rs import SectorRsLookup
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import market_trading_date
 from trade.strategy.signals.enrich import (
     CreditBalanceProvider,
     DisclosureProvider,
@@ -172,6 +173,47 @@ def build_sector_rs_provider(
         log.warning("sector_rs: no members for %s — sector tags omitted", ref_date_yyyymmdd)
         return None
     return SectorRsLookup(members)
+
+
+def build_sector_rs_lookup_for_session(
+    now: datetime, market: str = "KR", *,
+    calendar_lookback_days: int = 30,
+    listed_names_out: set[str] | None = None,
+) -> SectorRsLookup | None:
+    """최신 완료 KR 세션 anchor 로 sector RS lookup 을 1회 build(observe/order 조립 boot 용·슬라이스 A).
+
+    스캔은 ``KrxBarProvider.latest_completed_date`` 로 anchor 를 얻지만, observe/order 조립은 그 provider
+    를 갖지 않는다 → 같은 look-ahead-safe 로직(KOSPI 지수 캘린더 + ``latest_completed_session``,
+    ``KrxBarProvider._cutoff`` 미러)으로 anchor 를 재현한다: anchor = 15:30 KST 마감 후엔 오늘, 그 전엔
+    직전 거래일 — 미완료 세션 혼입(look-ahead) 구조적 차단. exit_forecast 의 sector_bias 는 **전일 RS**
+    (day-cached·프로세스 일일 재기동)라 boot 1회 build 로 충분.
+
+    fail-soft: 캘린더/분류 fetch 실패 = None(sector_bias 0·byte-inert). 추가 API = KOSPI 캘린더 1콜 +
+    분류 2콜(전 세션 1회·day-anchored). 두 조립 경로(observe main·build_order_runtime)의 단일 진입점.
+    """
+    try:
+        from trade.observe.providers.krx_bar_provider import _default_calendar_fn
+        from trade.shared.market_session import latest_completed_session
+
+        today = market_trading_date("KR").replace("-", "")
+        start = (
+            datetime.strptime(today, "%Y%m%d") - timedelta(days=calendar_lookback_days)
+        ).strftime("%Y%m%d")
+        dates = []
+        for d in _default_calendar_fn(start, today):
+            try:
+                dates.append(datetime.strptime(d, "%Y%m%d").date())
+            except (ValueError, TypeError):
+                continue
+        cutoff = latest_completed_session(now, dates)
+        if cutoff is None:
+            return None
+        return build_sector_rs_provider(
+            cutoff.strftime("%Y%m%d"), market, listed_names_out=listed_names_out,
+        )
+    except Exception as exc:  # fail-soft: anchor/분류 실패가 조립을 죽이지 않음(sector_bias 0)
+        log.warning("sector_rs lookup for session skipped (fail-soft): %s", exc)
+        return None
 
 
 def build_market_ohlcv_cache(

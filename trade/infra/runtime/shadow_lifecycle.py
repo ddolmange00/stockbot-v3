@@ -2912,6 +2912,7 @@ class ShadowBook:
         pattern_snapshot: object | None = None,
         live_swing_low: float | None = None,
         positive_catalyst_severity: float | None = None,
+        sector_strength: float | None = None,
     ) -> None:
         """한 반사실 포지션(복합키)을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage
         사용. ``key`` = positions 복합키(③-b 순회 축 — 공존 setup 각각 독립 관리·스톱 발화).
@@ -2996,6 +2997,9 @@ class ShadowBook:
                 live_swing_low=live_swing_low,
                 # A2: 이미 폴링된 DART 호재 severity(caller 재사용·decider fetch 0·opt-out 게이트 적용). None=무기여.
                 positive_catalyst_severity=_cat_sev,
+                # 슬라이스 A: 섹터 상대 RS 강도(caller 정규화·decider fetch 0). None=무기여·byte-inert.
+                # catalyst 와 달리 enable 게이트 없음 — 크기 게이트는 w_sector(env), None=0 graceful(§2).
+                sector_strength=sector_strength,
             ),
         )
         ts = now.isoformat()

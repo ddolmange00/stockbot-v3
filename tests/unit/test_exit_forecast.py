@@ -302,3 +302,102 @@ def test_params_reject_negative_w_catalyst():
 def test_params_reject_zero_catalyst_scale():
     with pytest.raises(ValueError, match="catalyst_severity_scale"):
         ExitForecastParams(catalyst_severity_scale=0.0)
+
+
+# ════════════ 슬라이스 A: sector_bias 축 (상황인지 컨텍스트) ════════════
+
+
+class TestSectorBias:
+    def _pos(self):
+        from trade.manage.models import Position, PositionState
+        return Position(
+            run_id="r", symbol="005930", entry_price=100.0, initial_stop=90.0,
+            per_share_risk=10.0, qty_initial=10, qty_open=10, current_stop=90.0,
+            high_water_price=110.0, state=PositionState.RUNNER)
+
+    def _ctx(self, **kw):
+        from trade.manage.models import ManageContext
+        base = {"last_price": 105.0, "data_ok": True, "rvol": 1.5, "rsi": 55.0,
+                "vwap": 104.0, "day_high": 106.0, "day_low": 103.0}
+        base.update(kw)
+        return ManageContext(**base)
+
+    def test_strong_sector_adds_positive_bias(self):
+        from trade.manage.exit_forecast import ExitForecastParams, compute_exit_forecast
+        p = ExitForecastParams(w_sector=0.3, sector_cap=0.3)
+        neutral = compute_exit_forecast(self._pos(), self._ctx(sector_strength=None), p)
+        strong = compute_exit_forecast(self._pos(), self._ctx(sector_strength=1.0), p)
+        assert strong.sector_bias == 0.3 and neutral.sector_bias == 0.0
+        assert strong.score == pytest.approx(neutral.score + 0.3, abs=1e-9)
+
+    def test_weak_sector_adds_negative_bias(self):
+        from trade.manage.exit_forecast import ExitForecastParams, compute_exit_forecast
+        p = ExitForecastParams(w_sector=0.3, sector_cap=0.3)
+        weak = compute_exit_forecast(self._pos(), self._ctx(sector_strength=-1.0), p)
+        assert weak.sector_bias == -0.3
+
+    def test_sector_cap_clamps(self):
+        from trade.manage.exit_forecast import ExitForecastParams, compute_exit_forecast
+        p = ExitForecastParams(w_sector=1.0, sector_cap=0.3)  # w>cap
+        assert compute_exit_forecast(self._pos(), self._ctx(sector_strength=1.0), p).sector_bias == 0.3
+
+    def test_none_is_byte_inert(self):
+        """sector_strength None = regime None 동형(무기여·byte-identical)."""
+        from trade.manage.exit_forecast import compute_exit_forecast
+        a = compute_exit_forecast(self._pos(), self._ctx())  # 필드 미주입 = None
+        b = compute_exit_forecast(self._pos(), self._ctx(sector_strength=None))
+        assert a.sector_bias == 0.0 and a.lean == b.lean and a.score == b.score
+
+    def test_sector_alone_cannot_flip_lean_below_min_axes(self):
+        """단일 축 + 강섹터 = action_ok 미충족이면 HOLD(min_axes 우회 금지·knife-edge 차단)."""
+        from trade.manage.exit_forecast import (
+            ExitForecastParams,
+            ForecastLean,
+            compute_exit_forecast,
+        )
+        p = ExitForecastParams(w_sector=0.3, sector_cap=0.3, add_thr=0.2)  # 낮은 문턱
+        # 축 1개만(momentum·rsi) — structure/volume 결측 유도: vwap/day 제거
+        from trade.manage.models import ManageContext
+        ctx = ManageContext(last_price=105.0, data_ok=True, rsi=55.0, sector_strength=1.0)
+        fc = compute_exit_forecast(self._pos(), ctx, p)
+        # 강섹터 bias 가 eff 를 add_thr 위로 올려도 n_axes<2 면 HOLD
+        assert fc.n_axes_present < 2 and fc.lean == ForecastLean.HOLD
+
+    def test_sector_is_margin_tiebreaker_when_axes_present(self):
+        """owner 요구(feedback-context-situational): 애매한 경계에서만 tiebreaker. 다축(n>=2)이
+        이미 충족된 상태에서 eff 가 add_thr 바로 아래일 때 강섹터가 ADD 로 tip / 중립섹터는 HOLD.
+        min_axes 우회가 아님(축은 이미 존재) — 순수 margin 이동."""
+        from trade.manage.exit_forecast import (
+            ExitForecastParams,
+            ForecastLean,
+            compute_exit_forecast,
+        )
+        base = compute_exit_forecast(
+            self._pos(), self._ctx(sector_strength=None),
+            ExitForecastParams(w_sector=0.3, sector_cap=0.3),
+        )
+        assert base.n_axes_present >= 2  # 경계 조건: 축은 이미 충족(우회 아님)
+        # add_thr 를 중립 score 바로 위(+0.15)로 → 중립(=base.score)=미달, 강섹터(+0.3)=초과
+        p = ExitForecastParams(w_sector=0.3, sector_cap=0.3, add_thr=base.score + 0.15)
+        neutral = compute_exit_forecast(self._pos(), self._ctx(sector_strength=None), p)
+        strong = compute_exit_forecast(self._pos(), self._ctx(sector_strength=1.0), p)
+        assert neutral.lean is not ForecastLean.ADD
+        assert strong.lean is ForecastLean.ADD
+
+    def test_normalize_sector_strength(self):
+        from trade.shared.quant.sector_rs import SectorRsSignal, normalize_sector_strength
+
+        def sig(rank, n):
+            return SectorRsSignal(sector="s", cap_weighted_return_pct=0.0,
+                                  market_return_pct=0.0, rs_pct=0.0, rank=rank, n_sectors=n,
+                                  member_count=5, is_leading=False, is_lagging=False)
+        assert normalize_sector_strength(sig(1, 28)) == 1.0       # 최강
+        assert normalize_sector_strength(sig(28, 28)) == -1.0     # 최약
+        assert normalize_sector_strength(sig(14, 27)) == pytest.approx(0.0, abs=0.05)  # 중앙 근방
+        assert normalize_sector_strength(None) is None
+        assert normalize_sector_strength(sig(1, 1)) is None       # 비교 불가
+        # safety-audit finding A 봉합: n < min_sectors_for_rank(3) = None — is_leading rankable
+        # 자격과 동일 하한(2섹터 유니버스에서 "비-leading" 이 풀 ±1 강도 받는 불일치 차단).
+        assert normalize_sector_strength(sig(1, 2)) is None
+        assert normalize_sector_strength(sig(2, 2)) is None
+        assert normalize_sector_strength(sig(1, 3)) == 1.0        # 하한 경계(n=3)는 유효

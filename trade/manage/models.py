@@ -141,6 +141,13 @@ class ManageParams:
     w_catalyst: float = 0.4
     catalyst_cap: float = 0.4
     catalyst_severity_scale: float = 30.0
+    # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md §2): 섹터 상대 RS 강도 축.
+    # env SECTOR_BIAS_W/SECTOR_BIAS_CAP — position_manager 가 ExitForecastParams 로 1:1 전달(catalyst 동형
+    # 통로). sector_bias = clamp(sector_strength[-1,1], ±1) x w → ±cap (catalyst 와 달리 ±양방향 — 강섹터
+    # +가산·약섹터 -가산). eff 에만 진입·action_ok(min_axes) 불변(강/약섹터 단독으로 lean flip 불가). 기본
+    # = ExitForecastParams 기본과 동일(0.3/0.3·이론 prior — shadow 보정, 원칙 G·grade 복리 고려 보수적 cap §3).
+    w_sector: float = 0.3
+    sector_cap: float = 0.3
     # P-DYN-1(2026-07-15 prior-first): exit_forecast lean 으로 **승자측 임계 변조**(trail/arm/giveback/
     # time-stop). 소프트 청산 금지(-0.062R prior). True=기본 ON. False=구 정적 임계(byte-identical).
     winner_conviction_modulated: bool = True
@@ -295,6 +302,11 @@ class ManageParams:
         for _cn, _cv in (("w_catalyst", self.w_catalyst), ("catalyst_cap", self.catalyst_cap)):
             if not (math.isfinite(_cv) and _cv >= 0):
                 raise ValueError(f"ManageParams.{_cn} must be finite >= 0, got {_cv!r}")
+        # 슬라이스 A sector prior 2노브: ExitForecastParams 검증 미러(boot fail-loud). w/cap >= 0(음수 =
+        # 채널 무게 0·bias 부호는 sector_strength 가 소유, w 는 크기만). ±양방향은 _sector_bias 내부.
+        for _sn, _sv in (("w_sector", self.w_sector), ("sector_cap", self.sector_cap)):
+            if not (math.isfinite(_sv) and _sv >= 0):
+                raise ValueError(f"ManageParams.{_sn} must be finite >= 0, got {_sv!r}")
         if not (math.isfinite(self.catalyst_severity_scale) and self.catalyst_severity_scale > 0):
             raise ValueError(
                 "ManageParams.catalyst_severity_scale must be finite > 0, got "
@@ -544,6 +556,12 @@ class ManageContext:
     # 이미 폴링한 NewsDisclosureMonitor.check() 결과를 넘긴다(추가 콜 0). None=미배선/호재 없음 → 무기여
     # (byte-identical). 음성 공시(worst)는 별경로 news_invalidation 이 소비 — 여긴 호재만.
     positive_catalyst_severity: float | None = None
+    # 슬라이스 A(2026-07-18·상황인지 컨텍스트): 종목 섹터의 **상대 RS 강도** 정규화값 ∈ [-1,1]
+    # (강섹터 +1·약섹터 -1·중앙 0). exit_forecast 가 sector_bias(±·eff 만·action_ok 불변)로 소비 —
+    # regime_state 와 직교(시장중립 RS·시장 전체 flow 배제). **decider fetch 0**: caller 가 이미 손에
+    # 쥔 SectorRsLookup 결과를 정규화해 넘긴다(추가 콜 0·catalyst 동형). None=미배선/비분류 종목 →
+    # sector_bias 0(byte-identical·regime None 동형 graceful).
+    sector_strength: float | None = None
 
 
 @dataclass(frozen=True)
