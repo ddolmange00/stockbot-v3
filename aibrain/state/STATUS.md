@@ -4,6 +4,11 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-19 — ★슬라이스 B 구현 완료: 후행섹터 chase 강등 — watcher 6번째 축 (커밋 dcf5bdb·tree clean·11673/0)]**
+**구현(SSOT §5-B ✅)**: `_chase_demoted` OR-체인에 `SECTOR_LAGGING` engine_vote 축 추가 — breakout-family IMMEDIATE→QUEUE(리테스트 resting 허용·soft) 강등만. `SECTOR_LEADING` 미소비 = 격상(QUEUE→IMMEDIATE) **구조적 불가**(owner 비대칭: 추격 열기 = 위험 증가 금지). candidate 기운반 vote 직독(신규 배선·추가 콜 0). env `SECTOR_CHASE_DEMOTE_ENABLED`(prior true·opt-out·load_watcher_params 양 루프 단일 인스턴스 = shadow==live 자동). 로컬 리터럴 + producer SSOT 드리프트 가드 잠금.
+**검수(safety-auditor 좁은 감사·self-reviewed, no cross-model)**: 6계약(격상 불가 S1 red-line·soft 유지·fail-open·이중 강등 무해·플립플롭 latent·manage 무접촉) 전부 반증 실패 = **S0/S1/S2 = 0·apply now**. 검증 = TestSectorChaseDemote 6분기 + env roundtrip·전체 11673/0·ruff clean. 잔여 = QUEUE↔IMMEDIATE 플립플롭 latent S3(**inherited** — 기존 5축[VI·점심·dnc·상한가·rr] 공통 클래스) → 평일 shadow flip 빈도 관측 귀속(plan §5-B).
+**다음**: 슬라이스 C(뉴스 velocity → catalyst 합류·owner 착수 지시 시) · 월요일 = sector_bias+sector 강등 첫 실가동 관측·F-P probe·FHPUP02140000·F-5 집행 재정의.
+─────────────────────────────────────────
 현재: **[2026-07-18 밤 — ★슬라이스 A 구현 완료: 섹터 상대 RS → exit_forecast sector_bias 축 (커밋 340b940·tree clean·11667/0)]**
 **구현(설계 SSOT = flow_V2/manage/plan_situational_context.md §5-A ✅)**: 섹터 강도를 manage() 애매 경계(불타기/트레일/손절)의 margin tiebreaker 로만 배선 — `_sector_bias`(±·eff 만·**action_ok 불변** = 강/약섹터 단독 lean flip 불가·knife-edge 차단) + `normalize_sector_strength`(rank 정규화·시장중립·min_sectors_for_rank(3) 하한) + env prior 2노브(SECTOR_BIAS_W/CAP 기본 0.3/0.3·boot fail-loud·양 루프 SAME env). 3경로 관통: shadow(`_run_shadow_step`→`consider_manage_key`)·live(`_tick_protect` catalyst 동형 working SELL/BUY 스킵)·producer(`build_sector_rs_lookup_for_session` = 두 조립 단일 진입점·`KrxBarProvider._cutoff` 미러 look-ahead-safe·전체 fail-soft None=inert).
 **검수(safety-auditor·self-reviewed, no cross-model)**: S0/S1/S2 = 0 — 6초점(action_ok 우회·caller 파리티·look-ahead·fail-soft·env fail-loud·red-line 도달성) 전부 코드 증거 SAFE. finding A(S3 latent: n_sectors=2 정규화 ±1 풀강도 vs is_leading rankable n≥3 자격 불일치) = **즉시 봉합**(하한 SSOT 정합·demote-only·경계 테스트 잠금). 검증 = TestSectorBias 8케이스(margin-tiebreaker·단독 flip 불가 포함)·전체 11667/0·ruff clean·주말 KRX 빈응답 fail-soft 실측(월요일 개장 = 첫 live build).
