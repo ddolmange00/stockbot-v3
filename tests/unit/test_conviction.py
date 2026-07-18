@@ -105,7 +105,8 @@ def test_extension_axis():
 
 def test_context_multipliers_regime_and_vol():
     # P3: 레짐은 grade 축이 아니라 컨텍스트 연속 배수 한 곳(이중계상 금지). BREAKOUT: bear 0.6 /
-    # sideways 0.8 / bull 1.0. PULLBACK/RECLAIM = 1.0(레짐 배수 중립 — 감쇠 근거는 돌파/추세 계열만).
+    # sideways 0.8 / bull 1.0. R4(2026-07-19): PULLBACK/RECLAIM 도 완만 감쇠(bear 0.8·sideways 0.9
+    # — 구 1.0 폐기·감쇠만 = 순수 위험 감소). playbook 미상 = 1.0 유지.
     from trade.entry.conviction import ContextMultParams, context_multipliers
 
     b = _grade(rvol_band="rvol_confirmed")  # B급(1.0x)
@@ -118,8 +119,15 @@ def test_context_multipliers_regime_and_vol():
     assert context_multipliers(
         b, playbook="INTRADAY_ORB", kospi_regime_state="sideways", realized_vol_annual_pct=None,
     ).regime_mult == 0.8
+    # R4: 비-BREAKOUT 완만 감쇠(bear 0.8·sideways 0.9)·미상 playbook = 1.0(정직 중립).
     assert context_multipliers(
         b, playbook="SWING_PULLBACK_BUY", kospi_regime_state="bear", realized_vol_annual_pct=None,
+    ).regime_mult == 0.8
+    assert context_multipliers(
+        b, playbook="SWING_PULLBACK_BUY", kospi_regime_state="sideways", realized_vol_annual_pct=None,
+    ).regime_mult == 0.9
+    assert context_multipliers(
+        b, playbook=None, kospi_regime_state="bear", realized_vol_annual_pct=None,
     ).regime_mult == 1.0
     # vol-targeting: target 12% / realized 24% = 0.5(하한 클램프) · 6% = 2.0→상한 1.5
     assert context_multipliers(

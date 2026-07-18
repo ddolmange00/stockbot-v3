@@ -83,7 +83,11 @@ ATR 스탑·conviction 5축·구조 트레일·winner lean 변조·sector/cataly
   (load_board_flow_state·mtime 캐시·일 EOD 데이터라 스냅샷 투영이 정직). + **live 파리티 봉합**:
   supervised 팩토리가 interpretation_path 미전달 → live 에서 D-1~D-3 전부 inert 였던 갭을 build
   자가 유도(state 루트)로 봉합.
-- R4 레짐 배수 전 playbook → R5 이벤트일 시간표.
+- **R4 ✅ 레짐 배수 전 playbook 확대(2026-07-19)**: 비-BREAKOUT(RECLAIM/PULLBACK) = 완만 감쇠
+  (bear 0.8·sideways 0.9 — breakout 0.6/0.8 의 절반 감쇠·지지 기반 = 레짐 민감도 하위 구조 근거).
+  구 1.0(문헌 부재) 폐기. 감쇠만·상향 없음 = 순수 위험 감소. playbook 미상 = 1.0(정직 중립).
+  env REGIME_MULT_BEAR_OTHER/SIDEWAYS_OTHER·shadow 보정.
+- R5 이벤트일 시간표(§3 캘린더 결합 — Finnhub earnings 기배선·FRED 슬라이스 선행 필요).
   각 = 설계→조사→구현→검수 풀 사이클(/loop 자율·간격 최소).
 
 ## §5. 인과 서사 (A→C→B) — 대시보드 투영

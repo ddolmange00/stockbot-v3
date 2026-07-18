@@ -194,6 +194,12 @@ class ContextMultParams:
     vol_mult_hi: float = 1.5
     regime_mult_bear_breakout: float = 0.6
     regime_mult_sideways_breakout: float = 0.8
+    # R4(owner /loop 2026-07-19): 레짐 감쇠를 비-BREAKOUT(RECLAIM/PULLBACK)에도 확대 — 기존 1.0
+    # (문헌 부재)은 "하락장 지지 매수 실패율 상승"을 무시했다(갭 분석 §4-3). prior = breakout 의
+    # 절반 감쇠(지지 기반 진입 = 모멘텀 추격보다 레짐 민감도 낮다는 구조 근거·bear 0.8·sideways
+    # 0.9). 감쇠만·상향 없음 = 순수 위험 감소(비대칭 원칙). env REGIME_MULT_*_OTHER·shadow 보정.
+    regime_mult_bear_other: float = 0.8
+    regime_mult_sideways_other: float = 0.9
     # I5(2026-07-14) 과열도(RSI) 사이징 배수 — 확신도x과열도(AB-0009·비대칭공격 "추격 작게"). RSI<=start
     # =1.0(중립)·>=full=floor(최대 축소)·사이 선형. extension grade 축(위치적 추격)과 별개 축 = RSI 모멘텀
     # 과열(§3-J: 둘 다 과열이나 다른 측정 — 위치 vs 모멘텀·과확장 진입 이중 감쇠는 의도적 보수). prior.
@@ -209,6 +215,10 @@ class ContextMultParams:
             ("vol_mult_lo", self.vol_mult_lo), ("vol_mult_hi", self.vol_mult_hi),
             ("regime_mult_bear_breakout", self.regime_mult_bear_breakout),
             ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
+            ("regime_mult_bear_other", self.regime_mult_bear_other),
+            ("regime_mult_sideways_other", self.regime_mult_sideways_other),
+            ("regime_mult_bear_other", self.regime_mult_bear_other),
+            ("regime_mult_sideways_other", self.regime_mult_sideways_other),
             ("chain_clamp_lo", self.chain_clamp_lo), ("chain_clamp_hi", self.chain_clamp_hi),
             ("rsi_overheat_start", self.rsi_overheat_start),
             ("rsi_overheat_full", self.rsi_overheat_full),
@@ -262,7 +272,7 @@ def context_multipliers(
 ) -> ContextMultipliers:
     """grade 배수 x vol-targeting x 레짐x전략 x 과열(RSI) → 최종 사이징 배수(클램프). 신호 부재=1.0(중립·honest).
 
-    레짐 축은 여기 **한 곳만**(grade 축과 이중계상 금지). RECLAIM x 레짐 = 1.0(문헌 근거 부재·정직).
+    레짐 축은 여기 **한 곳만**(grade 축과 이중계상 금지). R4(2026-07-19): 비-BREAKOUT 도 완만 감쇠(bear 0.8·sideways 0.9 — 구 1.0 폐기).
     I5 과열: RSI 과매수 진입은 사이징 축소(확신도x과열도·"추격 작게"). extension grade 축(위치 추격)과 별
     측정(모멘텀 과열)이라 이중계상 아님 — 과확장 진입 이중 감쇠는 의도적 보수(§3-J docstring).
     """
@@ -281,6 +291,13 @@ def context_multipliers(
             regime_mult = p.regime_mult_bear_breakout
         elif kospi_regime_state == "sideways":
             regime_mult = p.regime_mult_sideways_breakout
+    elif spec is not None:
+        # R4: 비-BREAKOUT(RECLAIM/PULLBACK)도 감쇠(완만 prior — 지지 기반 = 레짐 민감도 하위).
+        # playbook 미상(spec None) = 1.0 유지(정직 중립·감쇠 날조 금지).
+        if kospi_regime_state == "bear":
+            regime_mult = p.regime_mult_bear_other
+        elif kospi_regime_state == "sideways":
+            regime_mult = p.regime_mult_sideways_other
     # I5 과열도: RSI<=start=1.0(중립)·>=full=floor(최대 축소)·사이 선형 감쇠. 부재(None)=1.0(honest).
     overheat_mult = 1.0
     if rsi_14 is not None and math.isfinite(rsi_14) and rsi_14 > p.rsi_overheat_start:
@@ -307,6 +324,12 @@ def load_context_mult_params(settings) -> ContextMultParams:
         ),
         regime_mult_sideways_breakout=settings.get_float(
             "REGIME_MULT_SIDEWAYS_BREAKOUT", d.regime_mult_sideways_breakout
+        ),
+        regime_mult_bear_other=settings.get_float(
+            "REGIME_MULT_BEAR_OTHER", d.regime_mult_bear_other
+        ),
+        regime_mult_sideways_other=settings.get_float(
+            "REGIME_MULT_SIDEWAYS_OTHER", d.regime_mult_sideways_other
         ),
         chain_clamp_lo=settings.get_float("SIZING_MULT_CLAMP_LO", d.chain_clamp_lo),
         chain_clamp_hi=settings.get_float("SIZING_MULT_CLAMP_HI", d.chain_clamp_hi),
