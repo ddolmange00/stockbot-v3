@@ -72,10 +72,18 @@ _CATALYST_KEYWORDS: tuple[tuple[str, frozenset[str]], ...] = (
 #   ③ 둘 다 없음 → 제외(검색 아티팩트)
 # 한계(정직): 부분 문자열 포함이라 "카카오"가 "카카오뱅크" 기사에 매칭되는 계열사 혼동은 남는다
 # (동일 그룹 뉴스 = 약한 관련이라 수용). 규칙은 prior — 필터 전/후 카운트 로그로 shadow 관측·보정.
+# 튜닝(2026-07-18 실측 — 스캔 1회 desc-only 발화 히스토그램+표본, 로그 desc_kw= 관측축):
+#   제거 5어 = 시황/나열 기사 상투어로 지배 실증 — "증권"(118건·언론사명/증권가 매칭: "인공위성
+#   스타트업"·"해진공 공급망" 무관 표본), "상장"(158건·상장사/상장기업 상투어), "매수"/"매도"
+#   (121/111건·"매수세 확산"·"외국인 매수" 시황 상투어), "인수"(55건·"월가의 야만인" 무관 실증).
+#   "계약"(44건) → "공급계약" 으로 좁힘(전속/광고/선수 계약 오염 차단 — 수주 계열은 "수주" 48건이
+#   별도 커버). 진성 신호어(급등 157·급락 165 등)는 나열 기사에도 많지만 "대한광통신 주가 급등"
+#   같은 진성 desc-only 와 같은 단어라 제거 = 위음성 — high-recall 원칙으로 유지. 잔여 지배 모드
+#   (여러 종목 나열 시황 기사)는 단어 제거로 못 잡는다(정직) — desc_kw 로그 상시 관측으로 재평가.
 _FINANCIAL_CONTEXT_KEYWORDS: frozenset[str] = frozenset({
     "주가", "급등", "급락", "상한가", "하한가", "신고가", "거래량", "공시", "실적", "영업이익",
-    "순이익", "매출", "수주", "계약", "유상증자", "무상증자", "자사주", "배당", "지분", "인수",
-    "합병", "상장", "목표가", "증권", "투자의견", "매수", "매도",
+    "순이익", "매출", "수주", "공급계약", "유상증자", "무상증자", "자사주", "배당", "지분",
+    "합병", "목표가", "투자의견",
 })
 
 _MARKUP_RE = None  # lazy compile (아래 _clean_text)
@@ -92,21 +100,45 @@ def _clean_text(raw: str) -> str:
     return _html.unescape(_MARKUP_RE.sub("", raw))
 
 
+# explain_relevance 의 branch 라벨(관측 로그·튜닝 증거 축 — 판정과 1:1).
+RELEVANCE_TITLE = "title"                  # 제목에 종목명 → 유지
+RELEVANCE_DESC_FINANCIAL = "desc_financial"  # desc 에만 + 금융 문맥 → 유지(튜닝 대상 브랜치)
+RELEVANCE_DROP_DESC = "drop_desc"          # desc 에만 + 금융 문맥 무 → 제외
+RELEVANCE_DROP_NO_MENTION = "drop_no_mention"  # 어디에도 없음 → 제외
+RELEVANCE_FAIL_OPEN = "fail_open"          # name 빈값 → 판정 불가·유지
+
+
+def explain_relevance(
+    name: str, title: str, description: str = ""
+) -> tuple[bool, str, str | None]:
+    """관련성 판정 + 근거(branch·발화 키워드) — 순수·결정론. 판정 로직의 단일 소스.
+
+    반환 = (관련 여부, branch 라벨, desc_financial 일 때 첫 발화 키워드). 키워드는 desc-only
+    게이트의 **튜닝 증거 축**(2026-07-18 quant MINOR: 광의어 과대 — 어떤 단어가 실제로 무엇을
+    통과시키는지 실측해야 자를 수 있다). is_relevant_article 는 이 함수의 bool 투영.
+    """
+    name = (name or "").strip()
+    if not name:
+        return True, RELEVANCE_FAIL_OPEN, None
+    title_c = _clean_text(title or "")
+    if name in title_c:
+        return True, RELEVANCE_TITLE, None
+    desc_c = _clean_text(description or "")
+    if name in desc_c:
+        for k in sorted(_FINANCIAL_CONTEXT_KEYWORDS):  # 결정론(첫 발화 키워드 안정)
+            if k in title_c or k in desc_c:
+                return True, RELEVANCE_DESC_FINANCIAL, k
+        return False, RELEVANCE_DROP_DESC, None
+    return False, RELEVANCE_DROP_NO_MENTION, None
+
+
 def is_relevant_article(name: str, title: str, description: str = "") -> bool:
     """종목명 검색 결과 1건의 관련성 판정(순수·결정론). True = velocity/촉매/digest 에 산입.
 
     name 공백/빈 → True(판정 불가 = fail-open — 필터 장애가 뉴스 신호 전체를 죽이면 안 됨).
+    상세 근거가 필요하면 explain_relevance(단일 소스).
     """
-    name = (name or "").strip()
-    if not name:
-        return True
-    title_c = _clean_text(title or "")
-    if name in title_c:
-        return True
-    desc_c = _clean_text(description or "")
-    if name in desc_c:
-        return any(k in title_c or k in desc_c for k in _FINANCIAL_CONTEXT_KEYWORDS)
-    return False
+    return explain_relevance(name, title, description)[0]
 
 
 def classify_catalyst_type(title: str | None) -> str | None:

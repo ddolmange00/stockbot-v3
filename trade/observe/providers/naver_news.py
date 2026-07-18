@@ -18,7 +18,11 @@ from collections.abc import Callable, Sequence
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from trade.strategy.signals.event.news_velocity import NewsArticleRow, is_relevant_article
+from trade.strategy.signals.event.news_velocity import (
+    RELEVANCE_DESC_FINANCIAL,
+    NewsArticleRow,
+    explain_relevance,
+)
 
 log = logging.getLogger(__name__)
 
@@ -119,17 +123,28 @@ def fetch_naver_news(
     # 비-dict item 은 필터를 통과시킨다(여기선 크래시만 방지) — parse_news_articles 가 .get() 에서
     # raise 하고 get_articles fail-soft 가 배치째 삼키는 기존 거동 유지(검수 정정: "skip" 아님·
     # 실 NAVER 는 dict 리스트라 실무 무의미·회귀 아님).
-    kept = [
-        it for it in items
-        if not isinstance(it, dict) or is_relevant_article(
-            query,
-            it.get("title") if isinstance(it.get("title"), str) else "",
-            it.get("description") if isinstance(it.get("description"), str) else "",
-        )
-    ]
+    kept: list[dict[str, Any]] = []
+    desc_kw_hits: dict[str, int] = {}
+    desc_samples: list[str] = []
+    for it in items:
+        if not isinstance(it, dict):
+            kept.append(it)  # parse 가 기존 계약대로 처리(위 주석)
+            continue
+        title = it.get("title") if isinstance(it.get("title"), str) else ""
+        desc = it.get("description") if isinstance(it.get("description"), str) else ""
+        ok, branch, kw = explain_relevance(query, title, desc)
+        if ok:
+            kept.append(it)
+            # desc-only 통과 = 튜닝 대상 브랜치(quant MINOR 광의어 과대) — 발화 키워드 히스토그램
+            # + 표본 제목(≤3)을 남겨 "어떤 단어가 실제로 무엇을 통과시키나"를 실측한다.
+            if branch == RELEVANCE_DESC_FINANCIAL and kw:
+                desc_kw_hits[kw] = desc_kw_hits.get(kw, 0) + 1
+                if len(desc_samples) < 3:
+                    desc_samples.append(f"{kw}|{title[:40]}")
     if len(kept) != len(items):
         log.info(
-            "naver_news relevance filter: %s kept %d/%d", query, len(kept), len(items)
+            "naver_news relevance filter: %s kept %d/%d desc_kw=%s samples=%s",
+            query, len(kept), len(items), desc_kw_hits or None, desc_samples or None,
         )
     return parse_news_articles(kept)
 

@@ -569,3 +569,47 @@ class TestRelevanceFilter:
 
         rows = fetch_naver_news("삼성전자", client_id="i", client_secret="s", fetch_fn=fake_fetch)
         assert len(rows) == 1 and "실적" in rows[0].title
+
+
+class TestDescKeywordTuning:
+    """desc-only 게이트 튜닝(2026-07-18 실측) — 제거어는 통과 못 하고 진성 신호어는 통과."""
+
+    def test_removed_listicle_words_no_longer_pass(self):
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        # 실측 무관 표본 계열: 시황/나열 상투어만으로는 desc-only 통과 불가
+        assert is_relevant_article("카카오", "10만 인공위성 시대…스타트업에 250억",
+                                   "카카오 등 증권가 관심") is False          # "증권" 제거
+        assert is_relevant_article("카카오", "돌아온 외국인…코스피 7200 회복",
+                                   "카카오 등 대형주 매수세 확산") is False    # "매수" 제거
+        assert is_relevant_article("카카오", "'월가의 야만인'은 왜 길을 잃었나",
+                                   "카카오 인수 소문도 있었다") is False       # "인수" 제거
+        assert is_relevant_article("두산", "이번주 상장 종목 정리",
+                                   "두산 계열 상장사 포함") is False           # "상장" 제거
+        assert is_relevant_article("하이브", "연예계 소식",
+                                   "하이브 전속계약 논란") is False            # 나쁜 "계약" 차단
+
+    def test_kept_strong_signals_still_pass(self):
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article("대한광통신", "통신장비 업종 들썩",
+                                   "대한광통신 주가 급등") is True             # 진성 desc-only 보전
+        assert is_relevant_article("한화", "방산 수출 확대",
+                                   "한화 3조원 공급계약 체결") is True         # 좁힌 "공급계약" 통과
+        assert is_relevant_article("삼성전자", "반도체 업황",
+                                   "삼성전자 실적 서프라이즈 전망") is True
+
+    def test_explain_relevance_reports_branch_and_keyword(self):
+        from trade.strategy.signals.event.news_velocity import (
+            RELEVANCE_DESC_FINANCIAL,
+            RELEVANCE_DROP_DESC,
+            RELEVANCE_TITLE,
+            explain_relevance,
+        )
+
+        ok, br, kw = explain_relevance("에넥스", "에넥스 급등", "")
+        assert (ok, br, kw) == (True, RELEVANCE_TITLE, None)
+        ok, br, kw = explain_relevance("한화", "방산 소식", "한화 공급계약 체결")
+        assert ok and br == RELEVANCE_DESC_FINANCIAL and kw == "공급계약"
+        ok, br, kw = explain_relevance("카카오", "IT 동향", "카카오 화면 캡처")
+        assert (ok, br) == (False, RELEVANCE_DROP_DESC)
