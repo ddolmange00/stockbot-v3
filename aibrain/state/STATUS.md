@@ -4,6 +4,12 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-19 — ★★상황인지 컨텍스트 트랙 완주: 슬라이스 D 사고과정 투영 (커밋 9341e41·tree clean·11688/0) — A·B·C·D 전부 ✅]**
+**슬라이스 D(§5-D·표시 전용)**: manage 실소비 forecast attribution 을 대시보드로 단방향 투영 — `ManageResult.forecast_trace`(lean·score·n_axes·4 bias·`_result` 전 17분기 부착·per-call 리셋) → `ShadowPosition.last_forecast` 스탬프+D7 영속 → export/reader 화이트리스트 passthrough(재계산 0) → `forecastChips` 렌더(lean 배지+|bias|>0 칩·부재 "—"). **표시가 매매를 만들지 않음** = 결정 로직 trace 미소비(감사 grep 전수 확증). 검증 = 신규 8테스트+브라우저 실렌더(콘솔 0)·safety-auditor 5초점 **S0/S1/S2 = 0**. 실데이터 채움 = 봇 재기동 후 첫 manage 틱.
+**트랙 총결(플랜 = flow_V2/manage/plan_situational_context.md)**: A sector_bias(340b940)·B chase-demote(dcf5bdb)·C velocity→catalyst max-join(e2269ca)·D trace 투영(9341e41) — 4슬라이스 전부 safety-audit S0/S1/S2 0·11688/0·tree clean. owner 원칙 집행 = 고정 가중치 0(margin only)·방향 비대칭(위험 감소 자유)·red line 무접촉·기존 primitive 재사용·대시보드 = 실소비 투영만.
+**잔여(귀속)**: shadow prior 보정(w_sector/velocity_severity — 평일 관측)·flip 빈도·촉매 cohort(월요일 첫 실장중)·W1 후 장중 실시간 섹터 승격(§7)·write_json allow_nan latent = 별도 태스크 분리.
+**다음**: **봇 재기동**(슬라이스 A~D 프로덕션 반영 — 현 가동 데몬은 구코드) · 월요일 = 4슬라이스 첫 실가동 관측+F-P probe+FHPUP02140000+F-5 집행 재정의.
+─────────────────────────────────────────
 현재: **[2026-07-19 — ★슬라이스 C 구현 완료: 뉴스 velocity → catalyst 채널 합류 (커밋 e2269ca·tree clean·11682/0)]**
 **구현(SSOT §5-C ✅)**: NEWS_VELOCITY_SURGE(6층 관련성 필터 정화)를 관리 시점 catalyst_bias 에 합류 — **DART severity 와 OR(=max·같은 [0,scale] 축·이중계상 없음·catalyst 천장 불변 = velocity 는 발화 시점만 바꿈)**. 아키텍처 = caller(order `_tick_protect`/shadow `consider_manage_key`)는 candidate 기운반 raw 사실 2종만 추출(vote 유무+`catalyst_age_sec` 스캔시점 나이·추가 콜 0) → `ManageContext.news_velocity_surge/news_catalyst_age_sec` → 매핑·신선도·join = `exit_forecast._catalyst_bias` 단일 수행. prior: severity 10.0 = DART 최약 tier(무상증자)·신선도 상한 23400s = ActivationParams.catalyst_max_age_sec **동일 prior**(드리프트 가드)·age 미상 = 무기여(보수측). env VELOCITY_CATALYST_SEVERITY/MAX_AGE_SEC(0=off·양 루프 SAME env 가드 — 슬라이스 A SECTOR_BIAS_* 도 합류). catalyst 계약 전승(≥0 only·EXIT 불생성·min_axes 우회 불가).
 **검수(safety-auditor 좁은 감사·self-reviewed, no cross-model + ollama narrow 보조 일치)**: 6초점(계약 승계·신선도·caller 파리티·stop-hit fast path 무접촉·red-line 도달성·latent flip) 전부 ✓ = **S0/S1/S2 = 0·apply now**. cosmetic S3(주석 setdefault↔reversed 불일치) 즉시 정정. 검증 = TestVelocityCatalyst 9케이스(max-join 증명 포함)·전체 11682/0·ruff clean. 잔여(귀속) = 스캔시점 나이 낙관 편향(후보만료+cap+재스캔 재계산 방어·조치불요)·surge flip(기존 DART 폴 변동 동류) → 촉매 cohort 첫 실장중 관측(월요일).
