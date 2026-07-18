@@ -3057,3 +3057,17 @@ traceability 결함). 코인봇 방법론(slice별 replay +EV→2-lens→배선,
 ─────────────────────────────────────────
 현재: **[2026-07-15 (loop·opus 세션8) — ★자율루프 재진입 · S1 F2②·M-harness·C1c foundation(1a/1b-i)]**
 (상세 git 이력 · 아래 세션7 블록 참고)
+
+
+## STATUS 커서 이관 (2026-07-19 3차 cursor-cap·verbatim)
+
+현재: **[2026-07-17 오후 — ★W7 운영 정상화 + 2-lane/re-intake 완주 (owner 주도·커밋 6종·tree clean)]**
+**배경**: 캠페인 완주 직후 운영 조사에서 발견 — 시나리오 생성이 스캔 슬롯에만 묶임(re-intake 부재)·무효화→워치 강등 미배선·KIS 모의서버 종일 장애(09:04~ 서버측).
+**해소(커밋)**: W7-1a re-intake(부팅+5분 주기·origin lane 축·`9f72d48`)·W7-2 무효화→워치 강등(`6658b55`)·W7-3 대시보드 2-lane(`c6c3d98`)·W7-1b 장중 stop 재산출 rescue+지표피드 prod 허용+rewrite_preentry 기하 버그픽스(`0b88666`). code-reviewer 4회 MERGE-OK·전체 pytest green·발주/risk/kill 무접촉.
+**운영 전환(owner)**: 주 키 = **실전 조회 전용**(ENABLE_TRADING=false·주문 4중 방어 잠김) — 모의서버 의존 제거. 봇 실가동 검증(관찰 패스 0실패·re-intake 41/9·prod 잔고 정상).
+**다음**: 월요일 장 = rescue/re-intake/워치 강등 첫 실데이터 관측 → prior 보정 · W7 polish 슬라이스(MINOR 10·로그 프루닝 S2) · 신규 실전 앱키로 주/시세 키 분리(owner) · UPGRADE_CAMPAIGN §7 P-1~P-5 owner 확인.
+─────────────────────────────────────────
+현재: **[2026-07-17 (loop·fable 캠페인) — ★★UPGRADE_CAMPAIGN 완주: 완료 게이트 5종 ✅ (iter-52·총 40+커밋)]**
+**SSOT = flow_V2/UPGRADE_CAMPAIGN.md §2 완료 선언.** findings 15건 = 14 해소 + A-2 축소만 평일 실측 게이트(계측 배선 완료). qa 최종 검증 PASS: **11386 passed/0 failed·ruff 0·import 10/10·boot guard 60/60·안전 불변식 diff 0**.
+**핵심 변화**: 발화=사건확증 기반(S-1 강등 브리지·리테스트 래치 승격), leg2 SetupValidityGate(S-2), TP situation 분기 8종(S-3), enter2/leg2 단일 SSOT, 접근성격 돌파/유지 라우팅, deny 원장(검열 방지), 분봉 확정봉 사건 어휘, 대시보드 트레이더 화면(W6-S1~5: R/MFE/MAE·도면·퍼널·cohort·SL 발산 감시). order-path 2건 = grok-4.5+codex 교차(owner 캠페인 한정 재승인).
+**다음(owner)**: ①§7 승인 대기 P-1~P-5(EOD 승자·arm_r 확인·M-harness 처분·at-touch·leg2-우위 분배) ②평일 shadow 가동 → prior 보정 항목 일괄(각 plan.md 등재) ③라이브 점화 전 Grok 교차(attended 체크리스트).
