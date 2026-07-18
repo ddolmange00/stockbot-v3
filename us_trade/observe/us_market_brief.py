@@ -1,0 +1,88 @@
+"""전일 미국장 브리핑 캐시 — Finnhub 스냅샷(ETF 3종)+시장 뉴스를 KST 일 1회 fetch·영속(표시 전용).
+
+owner 2026-07-19: "미장 소식이 브리핑에 안 들어온다" — FinnhubClient(us_trade/observe/providers/
+finnhub_client.py)는 있었으나 소비처 0. 이 모듈이 그 첫 소비처다: KR trade 러너의 export 데몬이
+매 사이클 :func:`refresh_us_market_brief` 를 호출하고, 함수는 **KST 날짜 일 캐시**(같은 날 = 파일
+읽기만·fetch 0)로 하루 1회만 Finnhub 를 친다. surface_export 가 캐시를 화이트리스트 투영 →
+대시보드 "전일 미국장" 카드. 매매 무접촉(표시 전용 — 컨텍스트 소비 배선은 별도 결정).
+
+fail-soft 전 계층: 키 부재(FINNHUB_API_KEY) = None(honest·경고 1회 로그) · fetch 실패 = 구 캐시
+유지(있으면) 또는 None · 캐시 파손 = 재fetch. 절대 raise 하지 않는다(export 데몬 무중단 계약).
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from trade.shared.utils.atomic_json import write_json
+from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+# 캐시 파일명(SSOT — surface_export 가 같은 이름을 읽는다).
+US_MARKET_BRIEF_FILENAME = "us_market_brief.json"
+_NEWS_LIMIT = 8  # 브리핑 헤드라인 수(표시용 — 과다 나열 방지)
+
+
+def _read_cache(path: Path) -> dict[str, Any] | None:
+    try:
+        import json
+
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def refresh_us_market_brief(
+    api_key: str | None, state_dir: str | Path, *, now=None,
+) -> dict[str, Any] | None:
+    """일 캐시 갱신 + 현재 브리핑 dict 반환(부재/불가 = None·절대 raise 없음).
+
+    같은 KST 날짜 캐시가 있으면 fetch 0(파일 읽기만). 날짜가 바뀌면 Finnhub 1회
+    (quote 3콜 + news 1콜) 후 atomic 재작성. fetch 전량 실패 시 구 캐시를 지우지
+    않고 그대로 반환(어제 브리핑 > 빈 화면 — 화면엔 asof 로 정직 표기).
+    """
+    try:
+        path = Path(state_dir) / US_MARKET_BRIEF_FILENAME
+        today_kst = market_trading_date("KR", now)
+        cached = _read_cache(path)
+        if cached is not None and cached.get("kst_date") == today_kst:
+            return cached  # 오늘 이미 fetch — no-op(fetch 0)
+        if not api_key or not api_key.strip():
+            # 키 부재 = honest None. 캐시가 남아 있으면 구 브리핑이라도 반환(asof 정직).
+            return cached
+        from us_trade.observe.providers.finnhub_client import FinnhubClient
+
+        client = FinnhubClient(api_key)
+        quotes = client.fetch_us_market_snapshot()  # fail-soft: 실패 심볼 결측
+        news = client.fetch_market_news(limit=_NEWS_LIMIT)  # fail-soft: 실패 = []
+        if not quotes and not news:
+            # 전량 실패 — 구 캐시 유지(있으면). 오늘자 빈 캐시로 덮어 어제 데이터를 지우지 않는다.
+            logger.warning("us_market_brief: finnhub 전량 실패 — 구 캐시 유지")
+            return cached
+        brief = {
+            "kst_date": today_kst,
+            "fetched_at_utc": utc_now_iso(),
+            "quotes": [
+                {
+                    "symbol": q.symbol, "label": q.label,
+                    "current": q.current, "prev_close": q.prev_close,
+                    "change_pct": q.change_pct, "ts_epoch": q.ts_epoch,
+                }
+                for q in quotes
+            ],
+            "news": [
+                {"headline": n.headline, "source": n.source, "ts_epoch": n.ts_epoch}
+                for n in news
+            ],
+        }
+        write_json(path, brief)
+        return brief
+    except Exception as exc:  # 데몬 무중단 계약 — 어떤 실패도 export 를 죽이지 않는다
+        logger.warning("us_market_brief refresh skipped (fail-soft): %s", exc)
+        return None
+
+
+__all__ = ["US_MARKET_BRIEF_FILENAME", "refresh_us_market_brief"]

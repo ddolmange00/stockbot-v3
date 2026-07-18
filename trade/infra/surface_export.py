@@ -1200,6 +1200,46 @@ def _read_intake_summary(observe_dir: str | Path | None, now: datetime) -> dict[
 # ── 오케스트레이터(durable 소스 → 스냅샷 1개 atomic export) ──────────────────────────
 
 
+def _read_us_market(state_dir: Path) -> dict[str, Any]:
+    """전일 미국장 브리핑(us_market_brief.json — us_trade.observe.us_market_brief 일 캐시) 화이트리스트
+    투영(owner 2026-07-19 "미장 소식"). 부재/파손 = honest blank(키 미배선·러너 미가동). 재계산·추가
+    fetch 0(캐시 직독) — 표시 전용."""
+    path = state_dir / "us_market_brief.json"
+    blank = {"quotes": [], "news": [], "kst_date": None, "fetched_at_utc": None,
+             "blank_reason": "us_market_brief 캐시 없음 — FINNHUB_API_KEY 미배선 또는 러너 미가동"}
+    raw = read_json_or_none(path)
+    if not isinstance(raw, dict):
+        return blank
+    quotes = []
+    for q in raw.get("quotes") or []:
+        if not isinstance(q, dict):
+            continue
+        quotes.append({
+            "symbol": str(q.get("symbol") or ""),
+            "label": str(q.get("label") or ""),
+            "current": _finite(q.get("current")),
+            "prev_close": _finite(q.get("prev_close")),
+            "change_pct": _finite(q.get("change_pct")),
+        })
+    news = []
+    for n in raw.get("news") or []:
+        if not isinstance(n, dict) or not n.get("headline"):
+            continue
+        news.append({
+            "headline": str(n.get("headline")),
+            "source": str(n.get("source") or ""),
+            "ts_epoch": _finite(n.get("ts_epoch")),
+        })
+    return {
+        "quotes": quotes, "news": news,
+        "kst_date": raw.get("kst_date") if isinstance(raw.get("kst_date"), str) else None,
+        "fetched_at_utc": (
+            raw.get("fetched_at_utc") if isinstance(raw.get("fetched_at_utc"), str) else None
+        ),
+        "blank_reason": None if (quotes or news) else "캐시에 데이터 0(fetch 실패 지속)",
+    }
+
+
 def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dict[str, Any]:
     """durable 소스를 읽어 표면 스냅샷 dict 를 조립(파일 쓰기 없음·단위테스트 진입점).
 
@@ -1253,6 +1293,8 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "intake_funnel": _read_intake_summary(
             settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR), now
         ),
+        # 전일 미국장 브리핑(owner 2026-07-19) — us_market_brief 일 캐시 직독(표시 전용·추가 fetch 0).
+        "us_market": _read_us_market(state_dir),
     }
 
 

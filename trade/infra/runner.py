@@ -105,6 +105,16 @@ class _SurfaceExportScheduler:
         from trade.infra.surface_export import export_surface_snapshot
 
         try:
+            # 전일 미국장 브리핑(owner 2026-07-19): KST 일 캐시 갱신 — 같은 날 = 파일 읽기만(fetch 0),
+            # 날짜 변경 시에만 Finnhub 4콜. refresh 는 절대 raise 하지 않으나(자체 fail-soft) export
+            # 무중단 계약을 이중으로 지키기 위해 이 try 안에 둔다. 키 부재 = no-op(honest blank 유지).
+            from trade.shared.paths import resolve_state_dir
+            from us_trade.observe.us_market_brief import refresh_us_market_brief
+
+            refresh_us_market_brief(
+                self._settings.get("FINNHUB_API_KEY", "") or None,
+                resolve_state_dir(self._settings),
+            )
             export_surface_snapshot(self._settings)
             self._fail_count = 0
         except Exception as exc:  # export must NEVER crash the trade tick (fail-soft)

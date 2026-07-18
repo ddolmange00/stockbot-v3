@@ -60,6 +60,7 @@ DEFAULT_IMPROVEMENT_DIR = str(improvement_dir())
 # directly (no loop dashboard.json, no candidate glob) so panels render even when the bot is OFF.
 DEFAULT_SURFACE_SNAPSHOT = "data/observe/surface_snapshot.json"
 _TEMPLATE = Path(__file__).parent / "templates" / "index.html"
+_DEV_TEMPLATE = Path(__file__).parent / "templates" / "dev.html"
 
 
 def derive_alerts(system: dict) -> list[dict[str, str]]:
@@ -119,6 +120,10 @@ def create_app(
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
+    # 운영/개발 페이지(owner 2026-07-19): PID 생사 + 로그 테일(read-only·제어 0). root = 프로젝트 루트
+    # (dashboard/ 상위 — restart_bot.sh 의 .run/·logs/ 실물과 동일 기준).
+    from dashboard.dev_reader import DevStatusReader
+    dev = DevStatusReader(Path(__file__).parent.parent)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -133,6 +138,19 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         return HTMLResponse(_TEMPLATE.read_text(encoding="utf-8"))
+
+    @app.get("/dev", response_class=HTMLResponse)
+    def dev_page() -> HTMLResponse:
+        """운영/개발 페이지 — 데몬 PID 생사 + 실시간 로그 테일(표시 전용·프로세스 제어 없음)."""
+        return HTMLResponse(_DEV_TEMPLATE.read_text(encoding="utf-8"))
+
+    @app.get("/api/dev/status")
+    def dev_status() -> JSONResponse:
+        return JSONResponse(dev.status())
+
+    @app.get("/api/dev/logs")
+    def dev_logs(name: str = "trade_runner", lines: int = 200) -> JSONResponse:
+        return JSONResponse(dev.log_tail(name, lines))
 
     @app.get("/api/surface")
     def surface_state() -> JSONResponse:
