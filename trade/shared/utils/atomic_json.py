@@ -8,12 +8,32 @@ Append-only JSONL logging is also provided for audit trails.
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+
+def _drop_non_finite(obj: Any) -> Any:
+    """비유한 float(NaN/±Infinity) → None 치환(재귀 정규화·O-2 2026-07-19).
+
+    JSON 표준엔 이 리터럴이 없어 ``json.dump`` 기본(``allow_nan=True``)은 무효 JSON(``NaN``)을 쓰고,
+    JS ``JSON.parse``(대시보드가 스냅샷을 직독)가 그 파일 전체를 throw 로 거부한다. 쓰기 경계 이
+    한 곳에서 정규화하므로 소비처 상류 수정이 불요하며, ``null`` 은 모든 reader 의 기존 fail-soft
+    (Optional) 경로다. tuple 은 ``json.dump`` 와 동일하게 list 로 직렬화되므로 산출 바이트 동일.
+    컨테이너만 복사하고 리프는 공유 — 비용은 직렬화와 같은 O(n). 걸러지지 않는 경로가 남았다면
+    ``allow_nan=False`` 백스톱이 무효 JSON 을 쓰는 대신 fail-loud 로 막는다.
+    """
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _drop_non_finite(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_drop_non_finite(v) for v in obj]
+    return obj
 
 
 class AtomicWriteError(OSError):
@@ -77,7 +97,9 @@ def write_json(path: str | Path, data: dict[str, Any], *, indent: int = 2) -> No
         fd, tmp_path = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False, indent=indent)
+                # O-2: NaN/Inf → null 정규화 + allow_nan=False 백스톱(무효 JSON 쓰기 원천 차단).
+                json.dump(_drop_non_finite(data), fh, ensure_ascii=False, indent=indent,
+                          allow_nan=False)
                 fh.write("\n")
         except Exception:
             os.unlink(tmp_path)
@@ -119,7 +141,8 @@ def append_jsonl(path: str | Path, record: dict[str, Any]) -> None:
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with dest.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False))
+        # O-2: write_json 과 동일 정규화·백스톱(JSONL 도 JS/strict 파서 소비 가능).
+        fh.write(json.dumps(_drop_non_finite(record), ensure_ascii=False, allow_nan=False))
         fh.write("\n")
 
 

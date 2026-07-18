@@ -98,6 +98,53 @@ class TestConcurrentWrites:
 
 
 # ---------------------------------------------------------------------------
+# O-2(2026-07-19): 비유한 float 정규화 — NaN/Inf 가 무효 JSON 리터럴로 새어
+# JS JSON.parse(대시보드 스냅샷 직독)를 통째로 깨뜨리던 latent 봉합.
+# ---------------------------------------------------------------------------
+
+class TestNonFiniteSanitize:
+    @staticmethod
+    def _payload() -> dict:
+        return {
+            "nan": float("nan"), "inf": float("inf"),
+            "nested": {"neg_inf": float("-inf"), "keep": 1.5},
+            "arr": [1.0, float("nan"), "s"], "tup": (float("inf"), 2),
+            "ok": "text",
+        }
+
+    def _assert_strict_clean(self, text: str):
+        """JS JSON.parse 동등 검증 — 파서가 NaN/Infinity 상수를 만나면 즉시 fail."""
+        def _no_const(s):
+            raise AssertionError(f"non-finite constant leaked into JSON: {s}")
+        parsed = json.loads(text, parse_constant=_no_const)
+        return parsed
+
+    def test_write_json_replaces_non_finite_with_null(self, tmp_path):
+        dest = tmp_path / "s.json"
+        write_json(dest, self._payload())
+        parsed = self._assert_strict_clean(dest.read_text(encoding="utf-8"))
+        assert parsed["nan"] is None and parsed["inf"] is None
+        assert parsed["nested"]["neg_inf"] is None and parsed["nested"]["keep"] == 1.5
+        assert parsed["arr"] == [1.0, None, "s"] and parsed["tup"] == [None, 2]
+        assert parsed["ok"] == "text"
+
+    def test_append_jsonl_replaces_non_finite_with_null(self, tmp_path):
+        dest = tmp_path / "log.jsonl"
+        append_jsonl(dest, self._payload())
+        line = dest.read_text(encoding="utf-8").splitlines()[0]
+        parsed = self._assert_strict_clean(line)
+        assert parsed["nan"] is None and parsed["arr"] == [1.0, None, "s"]
+
+    def test_finite_payload_bytes_unchanged(self, tmp_path):
+        """정규화가 유한 payload 의 산출 바이트를 바꾸지 않는다(기존 소비처 byte-identical)."""
+        data = {"a": 1.5, "b": [1, "x", {"c": -0.25}], "t": (1, 2)}
+        before = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        dest = tmp_path / "same.json"
+        write_json(dest, data)
+        assert dest.read_text(encoding="utf-8") == before
+
+
+# ---------------------------------------------------------------------------
 # append_jsonl / read_jsonl
 # ---------------------------------------------------------------------------
 
