@@ -278,7 +278,11 @@
         </div>
       </section>
       <section>
-        <h2>🗞 오늘 장중 참고 데이터 <span class="hint muted">surface 스냅샷에 있는 것만 · 헤드라인 뉴스 본문은 export 없으면 정직 공란</span></h2>
+        <h2>🗞 주요 뉴스 — 봇이 후보에서 참조한 기사 <span class="hint muted">스캔이 실소비한 뉴스만(표면 자체 수집 0) · 태그 = 봇의 촉매 판정 · ⚠️종목명 문자열 검색이라 무관 기사 혼입 가능(신호 품질 트랙)</span></h2>
+        <div class="body"><div id="newsDigest"></div></div>
+      </section>
+      <section>
+        <h2>📎 오늘 장중 참고 데이터 <span class="hint muted">surface 스냅샷에 있는 것만</span></h2>
         <div class="body">
           <div id="briefSys" class="kpis"></div>
           <div id="briefNote" class="rq-hint muted" style="margin-top:8px"></div>
@@ -1922,13 +1926,45 @@
         <div class="vwhy">종합 레짐 <b class="${regime==="DETERIORATING"?"bad":regime==="IMPROVING"?"ok":"muted"}">${esc(regime || "—")}</b>
         · 등락비율 ${kospi && kospi.advance_decline_ratio != null ? num(kospi.advance_decline_ratio,3) : "—"}
         · breadth ${esc((kospi||{}).breadth_state || "—")}
-        · 서사 = 규칙 기반(수치는 카드) — 뉴스·헤드라인은 미배선(W2).</div></div>`;
+        · 서사 = 규칙 기반(수치는 카드) — 뉴스는 아래 "주요 뉴스"(봇 실참조분).</div></div>`;
       if (fl) fl.innerHTML = "";
+    }
+
+    // W2 주요 뉴스 — candidates.news_digest(봇이 스캔에서 실참조·표면 생성 0) 투영.
+    function paintNewsDigest(surface) {
+      const el = $("newsDigest");
+      if (!el) return;
+      const cand = (surface || {}).candidates || {};
+      const rows = cand.news_digest || [];
+      if (!rows.length) {
+        el.innerHTML = '<div class="empty">이번 스캔에서 봇이 참조한 뉴스 없음 — 뉴스 provider 미배선이거나 촉매 태그 0건(정직 공란).</div>';
+        return;
+      }
+      const tagChip = (t) => {
+        const cls = t.startsWith("CATALYST_") ? "entry" : t.startsWith("NEWS_") ? "tmpl" : "scan";
+        return `<span class="badge ${cls}" style="font-size:9.5px">${esc(t.replace(/^(CATALYST_|NEWS_|THEME_)/, ""))}</span>`;
+      };
+      const rel = (iso) => {
+        if (!iso) return "—";
+        const ms = Date.now() - Date.parse(iso);
+        if (!isFinite(ms)) return "—";
+        const h = ms / 3600000;
+        return h < 1 ? `${Math.max(1, Math.round(h * 60))}분 전` : h < 48 ? `${Math.round(h)}시간 전` : `${Math.round(h / 24)}일 전`;
+      };
+      el.innerHTML = rows.map(r =>
+        `<div style="display:flex;align-items:baseline;gap:8px;padding:5px 0;border-bottom:1px solid rgba(42,52,65,.4);font-size:12px">
+           <span class="mono muted" style="flex:0 0 52px">${esc(r.symbol)}</span>
+           <span style="flex:1;min-width:0">${esc(r.title)}</span>
+           <span style="flex:0 0 auto;display:flex;gap:3px">${(r.tags || []).slice(0, 3).map(tagChip).join("")}</span>
+           <span class="muted" style="flex:0 0 62px;text-align:right;font-size:10.5px">${rel(r.published_at)}</span>
+         </div>`
+      ).join("");
     }
 
     function paintBriefing(surface) {
       surface = surface || {};
       paintMarketVerdict(surface);
+      paintNewsDigest(surface);
       const sys = surface.system || {}, cand = surface.candidates || {};
       const perf = surface.performance || {};
       const sc = surface.scenarios || {};
@@ -1949,7 +1985,7 @@
         perf.pnl_basis || "");
       if ($("briefSys")) $("briefSys").innerHTML = kpis.join("");
       const notes = [];
-      notes.push("브리핑 소스 = surface export(시스템·섹터RS·후보 라벨). 개별 뉴스 헤드라인 문자열은 현재 스냅샷 스키마에 없음 — 후보 JSON의 engine_votes(NEWS_*/THEME 등)는 스캔 파일에만 있고 surface items는 요약 필드만 실음.");
+      notes.push("브리핑 소스 = surface export(시스템·섹터RS·후보 라벨·뉴스 digest). 뉴스 = 봇이 스캔에서 실참조한 기사만(W2).");
       if (cand.blank_reason) notes.push("후보: " + cand.blank_reason);
       if ((surface.sector_rs || {}).blank_reason) notes.push("섹터: " + surface.sector_rs.blank_reason);
       if ($("briefNote")) $("briefNote").textContent = notes.join(" · ");

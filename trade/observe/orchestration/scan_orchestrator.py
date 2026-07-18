@@ -26,7 +26,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from trade.entry.scenario_intake import scenarios_from_candidates
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
@@ -641,6 +641,7 @@ def run_scan(
         scan_profile=scan_profile,
         market_regime=breadth_health,  # RG-M1: scan-time regime → file-level provenance cohort axis
         market_context=market_context_dict,  # flow/03: breadth superset (market_regime 병행 유지)
+        news_digest=build_news_digest(theme_news, ranked_for_write),  # W2: 봇이 실참조한 뉴스 기록
         thesis_store=thesis_store,     # 1b-2: prior thesis(state/days/text)를 후보에 stamp(쓰기 후 W3 갱신)
     )
     path = write_result.path  # §5b-C: written_count는 ScanReport.candidate_count(파일 기록 수)에 사용
@@ -978,6 +979,75 @@ class _ScanNewsCache:
         if symbol not in self._cache:
             self._cache[symbol] = self._provider.get_articles(symbol)
         return self._cache[symbol]
+
+    def cached_articles(self, symbol: str) -> Sequence[NewsArticleRow]:
+        """W2: 이 스캔이 **이미 fetch 한** 기사만(없으면 [] — 추가 API 콜 0). news_digest 전용:
+        digest 는 "봇이 실제 참조한 것"의 기록이라 새로 가져오면 그 자체가 red line 위반이다."""
+        return self._cache.get(symbol, ())
+
+
+_NEWS_DIGEST_TOP_N = 20
+_NEWS_DIGEST_TAG_PREFIXES = ("NEWS_", "CATALYST_", "THEME_")
+
+
+def _clean_news_title(raw: str) -> str:
+    """NAVER 검색 응답의 하이라이트 마크업(<b></b>)·HTML 엔티티(&quot; 등) 제거 — 실데이터 실측
+    (2026-07-18 첫 digest 에 태그가 그대로 실림). 표시·영속 양쪽에서 깨끗한 평문 제목만."""
+    import html as _html
+    import re as _re
+
+    return _html.unescape(_re.sub(r"</?b>", "", raw)).strip()
+
+
+def build_news_digest(
+    news_cache: _ScanNewsCache | None,
+    ranked: Sequence[Any],
+    *,
+    top_n: int = _NEWS_DIGEST_TOP_N,
+) -> list[dict[str, Any]] | None:
+    """W2: 이 스캔이 **실제 참조한** 뉴스의 기록 — 대시보드 "주요 뉴스"의 유일 원천.
+
+    후보 votes 에 뉴스/촉매/테마 태그가 붙은 심볼 한정, 캐시된(=이미 fetch 한) 기사 중 **최신 1건**
+    의 제목·시각을 후보 rank 순으로 상위 N 까지. 추가 API 콜 0(``cached_articles`` — fetch 금지).
+    provider 미배선(None)·참조 0건 → None(honest 부재 — 구파일/무키 스캔과 byte-identity).
+    제목은 표시용 200자 클램프(스냅샷 비대 방지). 판정 태그를 동봉해 "왜 이 기사가 여기 있나"
+    (봇의 분류 결과)를 표면이 그대로 보여줄 수 있게 한다 — 표면 재해석 금지.
+    """
+    if news_cache is None:
+        return None
+    out: list[dict[str, Any]] = []
+    for c in ranked:
+        votes = tuple(getattr(c, "engine_votes", ()) or ())
+        tags = [v for v in votes if isinstance(v, str) and v.startswith(_NEWS_DIGEST_TAG_PREFIXES)]
+        if not tags:
+            continue
+        # 심볼 = RankedCandidate 체인(writer 관례: ranked.scored.classified.scout.bar.symbol).
+        # 직접 .symbol 속성(테스트 스텁/향후 평탄화) 폴백 — 어느 쪽도 없으면 행 skip(fail-soft).
+        symbol = getattr(c, "symbol", None)
+        if symbol is None:
+            try:
+                symbol = c.scored.classified.scout.bar.symbol
+            except AttributeError:
+                continue
+        articles = news_cache.cached_articles(symbol)
+        if not articles:
+            continue
+        latest = max(articles, key=lambda a: a.pub_date)
+        title = _clean_news_title(latest.title or "")
+        if not title:
+            continue
+        out.append(
+            {
+                "symbol": symbol,
+                "rank": getattr(c, "rank", None),
+                "title": title[:200],
+                "published_at": latest.pub_date.isoformat(),
+                "tags": tags[:6],
+            }
+        )
+        if len(out) >= top_n:
+            break
+    return out or None
 
 
 def _theme_vote(tags: list[str]) -> SpecialistVote:

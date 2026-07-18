@@ -631,6 +631,11 @@ class Provenance:
     # 그 옆에 병존하는 신규 optional dict. 결손/구파일 → None (to_dict 가 None 을 생략하므로
     # market_context 미설정 시 provenance dict 가 종전과 byte 동일 = byte-identity 보존).
     market_context: dict[str, Any] | None = None
+    # W2(2026-07-18): 봇이 이 스캔에서 **실제 참조한** 뉴스 기사 요약(후보별 최신 1건·촉매/뉴스/테마
+    # 태그 붙은 후보 한정·상위 N). 대시보드 "주요 뉴스"의 유일한 원천 — 표면이 따로 뉴스를 만들지
+    # 않는다(surface=코어 투영 red line). 항목 = {symbol, rank, title, published_at, tags}.
+    # None/부재 = 뉴스 provider 미배선/무참조(구파일 byte-identity 보존 — to_dict 가 None 생략).
+    news_digest: list[dict[str, Any]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -780,6 +785,7 @@ def _parse_provenance(raw: Any) -> Provenance | None:
     host = raw.get("host")
     market_regime = raw.get("market_regime")
     market_context = raw.get("market_context")
+    news_digest = raw.get("news_digest")
     return Provenance(
         run_id=run_id,
         generator=generator,
@@ -787,6 +793,7 @@ def _parse_provenance(raw: Any) -> Provenance | None:
         host=host if isinstance(host, str) else None,
         market_regime=market_regime if isinstance(market_regime, str) else None,
         market_context=market_context if isinstance(market_context, dict) else None,
+        news_digest=news_digest if isinstance(news_digest, list) else None,
     )
 
 

@@ -1056,3 +1056,42 @@ def test_market_context_blank_shapes_match():
     assert set(none_doc["market_context"]) == normal_keys
     broken = surface_export._broken_candidates_section("boom")
     assert set(broken["market_context"]) == normal_keys
+
+
+# ════════════ W2: news_digest 투영 — 봇이 실참조한 뉴스만 ════════════
+
+
+def test_candidates_section_projects_news_digest():
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": [],
+        "provenance": {"news_digest": [
+            {"symbol": "005930", "rank": 1, "title": "삼성전자 대규모 수주",
+             "published_at": "2026-07-18T01:00:00+00:00",
+             "tags": ["CATALYST_ORDER_WIN", "NEWS_VELOCITY_SURGE"]},
+            {"symbol": "", "title": "심볼 없음 drop"},
+            {"symbol": "000660", "title": ""},          # 제목 없음 drop
+            "garbage",
+            {"symbol": "247540", "rank": "x", "title": "T" * 300, "tags": "notalist"},
+        ]},
+    }
+    sec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)
+    rows = sec["news_digest"]
+    assert [r["symbol"] for r in rows] == ["005930", "247540"]
+    assert rows[0]["tags"] == ["CATALYST_ORDER_WIN", "NEWS_VELOCITY_SURGE"]
+    assert len(rows[1]["title"]) == 200 and rows[1]["rank"] is None and rows[1]["tags"] == []
+
+
+def test_news_digest_absent_is_empty_list():
+    sec = surface_export.build_candidates_section(
+        {"created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": []}, "f.json", now=_NOW)
+    assert sec["news_digest"] == []
+    assert surface_export.build_candidates_section(None, None, now=_NOW)["news_digest"] == []
+
+
+def test_news_digest_title_cleaning_defends_old_files():
+    """구파일(producer 정리 전)의 <b> 마크업·HTML 엔티티도 표시 전 제거."""
+    doc = {"created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": [],
+           "provenance": {"news_digest": [
+               {"symbol": "024110", "title": "<b>은행</b>권 &quot;하투&quot; 불붙나"}]}}
+    sec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)
+    assert sec["news_digest"][0]["title"] == '은행권 "하투" 불붙나'

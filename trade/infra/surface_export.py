@@ -579,6 +579,7 @@ def _broken_candidates_section(error: str, *, latest_file: str | None = None) ->
         "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
         "provenance": {"git_sha": None, "generator": None, "run_id": None},
         "market_context": _blank_market_context("후보 파일 손상."),
+        "news_digest": [],
         "blank_reason": None,
         "error": error[:300],
     }
@@ -607,6 +608,7 @@ def build_candidates_section(
             "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
             "provenance": {"git_sha": None, "generator": None, "run_id": None},
             "market_context": _blank_market_context("스캔 파일 없음."),
+            "news_digest": [],
             "blank_reason": "최신 스캔 후보 파일 없음(정상 — 스캔 전/장전).",
             "error": None,
         }
@@ -716,9 +718,47 @@ def build_candidates_section(
         # W0(대시보드): 스캔 시점 시장 판 — 구 화이트리스트가 드롭하던 market_regime/market_context
         # 를 명시 투영(_read_market_context). 후보 파일이 원천이라 candidates 섹션 하위가 정직.
         "market_context": _read_market_context(doc),
+        # W2: 봇이 이 스캔에서 실참조한 뉴스(provenance.news_digest) — 표면은 재해석 없이 투영만.
+        "news_digest": _read_news_digest(doc),
         "blank_reason": None if cands else "최신 스캔 결과 후보 0건.",
         "error": None,
     }
+
+
+def _read_news_digest(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """W2: provenance.news_digest 화이트리스트 투영 — 봇이 실참조한 기사만(표면 생성 0).
+
+    행 단위 방어(손상 행 drop·부분 성공 허용)·제목 200자 클램프·tags 는 str 만. 부재/비-list →
+    [](honest blank — 뉴스 provider 미배선/무참조 스캔·구파일).
+    """
+    prov = doc.get("provenance") if isinstance(doc.get("provenance"), dict) else {}
+    raw = prov.get("news_digest")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        # 구파일 방어: producer 정리 이전 스캔 파일의 하이라이트 마크업/엔티티도 표시 전 제거.
+        import html as _html
+        import re as _re
+        title = _html.unescape(_re.sub(r"</?b>", "", str(row.get("title") or ""))).strip()
+        symbol = str(row.get("symbol") or "").strip()
+        if not title or not symbol:
+            continue
+        tags = row.get("tags")
+        out.append(
+            {
+                "symbol": symbol,
+                "rank": row.get("rank") if isinstance(row.get("rank"), int) else None,
+                "title": title[:200],
+                "published_at": row.get("published_at")
+                if isinstance(row.get("published_at"), str) else None,
+                "tags": [t for t in tags if isinstance(t, str)][:6]
+                if isinstance(tags, list) else [],
+            }
+        )
+    return out
 
 
 def _blank_market_context(reason: str) -> dict[str, Any]:

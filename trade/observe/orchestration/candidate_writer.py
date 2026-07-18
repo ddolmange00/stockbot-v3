@@ -98,6 +98,7 @@ def write_candidate_file(
     scan_profile: str | None = None,
     market_regime: str | None = None,
     market_context: dict | None = None,
+    news_digest: list[dict] | None = None,
     thesis_store: WatchlistStore | None = None,
 ) -> CandidateWriteResult:
     """Build CandidateFile and atomic-write to output_dir.
@@ -167,6 +168,7 @@ def write_candidate_file(
         host=hostname(),
         market_regime=market_regime,
         market_context=market_context,
+        news_digest=news_digest,
     )
 
     file_expires_at = candidate_expires_at(trading_date, expires_hours_from_open)

@@ -1704,3 +1704,48 @@ def test_scenario_basis_distribution_empty():
     assert _scenario_basis_distribution([]) == {
         "n": 0, "generic": 0.0, "setup": 0.0, "none": 0.0, "generic_count": 0,
     }
+
+
+# ════════════ W2: build_news_digest — 실참조 기사만·추가 콜 0 ════════════
+
+
+def test_build_news_digest_cached_only_and_tag_filtered():
+    from dataclasses import dataclass, field
+    from datetime import UTC, datetime
+
+    from trade.observe.orchestration.scan_orchestrator import _ScanNewsCache, build_news_digest
+    from trade.strategy.signals.event.news_velocity import NewsArticleRow
+
+    calls: list[str] = []
+
+    class _Prov:
+        def get_articles(self, symbol):
+            calls.append(symbol)
+            return [NewsArticleRow(pub_date=datetime(2026, 7, 18, 1, 0, tzinfo=UTC), title=f"old {symbol}"),
+                    NewsArticleRow(pub_date=datetime(2026, 7, 18, 2, 0, tzinfo=UTC), title=f"latest {symbol}")]
+
+    cache = _ScanNewsCache(_Prov())
+    cache.get_articles("005930")  # 스캔이 참조한 심볼(캐시 적재)
+
+    @dataclass
+    class _C:
+        symbol: str
+        rank: int
+        engine_votes: tuple = field(default_factory=tuple)
+
+    ranked = [
+        _C("005930", 1, ("CATALYST_ORDER_WIN", "SECTOR_LEADING")),
+        _C("000660", 2, ("NEWS_VELOCITY_SURGE",)),   # 태그 있으나 캐시 미적재(참조 안 함) → 제외
+        _C("035420", 3, ("SECTOR_LEADING",)),        # 뉴스 태그 없음 → 제외
+    ]
+    digest = build_news_digest(cache, ranked)
+    assert digest is not None and len(digest) == 1
+    assert digest[0]["symbol"] == "005930" and digest[0]["title"] == "latest 005930"
+    assert digest[0]["tags"] == ["CATALYST_ORDER_WIN"]  # 뉴스/촉매/테마 prefix 만
+    assert calls == ["005930"], "digest 조립이 추가 API 콜을 만들면 red line 위반"
+
+
+def test_build_news_digest_none_when_unwired():
+    from trade.observe.orchestration.scan_orchestrator import build_news_digest
+
+    assert build_news_digest(None, []) is None
