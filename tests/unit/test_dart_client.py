@@ -203,3 +203,58 @@ def test_provider_corp_map_permanent_failure_caps_attempts():
     for _ in range(5):
         assert prov.get_assessment("005930", bgn_de="20260501", end_de="20260605") is None
     assert calls["n"] == DartDisclosureProvider._MAX_MAP_ATTEMPTS
+
+
+# ════════════ 비상장 자회사 사전(2026-07-18) — corp_name 파서·일 캐시 ════════════
+
+
+def _corp_names_zip_fixture(entries):
+    import io
+    import zipfile
+
+    xml = "<result>" + "".join(
+        f"<list><corp_code>{c}</corp_code><corp_name>{n}</corp_name>"
+        f"<stock_code>{s}</stock_code></list>" for c, n, s in entries
+    ) + "</result>"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("CORPCODE.xml", xml)
+    return buf.getvalue()
+
+
+def test_parse_corp_names_includes_unlisted_and_normalizes():
+    from trade.observe.providers.dart_client import parse_corp_names_zip
+
+    z = _corp_names_zip_fixture([
+        ("00000001", "카카오", "035720"),
+        ("00000002", "주식회사 카카오모빌리티", " "),   # 비상장·법인 접두
+        ("00000003", "카카오엔터테인먼트(주)", ""),      # 비상장·접미
+        ("00000004", "㈜티", ""),                        # 정규화 후 1자 = 노이즈 제외
+    ])
+    names = parse_corp_names_zip(z)
+    assert "카카오" in names and "카카오모빌리티" in names and "카카오엔터테인먼트" in names
+    assert "티" not in names
+
+
+def test_parse_corp_names_bad_zip_fail_soft():
+    from trade.observe.providers.dart_client import parse_corp_names_zip
+
+    assert parse_corp_names_zip(b"not a zip") == frozenset()
+
+
+def test_load_dart_corp_names_daily_cache(tmp_path):
+    from trade.observe.providers.dart_client import load_dart_corp_names
+
+    calls = {"n": 0}
+
+    def get_bytes(url, params):
+        calls["n"] += 1
+        return _corp_names_zip_fixture([("00000001", "카카오모빌리티", "")])
+
+    cache = tmp_path / "names.json"
+    n1 = load_dart_corp_names(get_bytes, "k", cache, "20260718")
+    n2 = load_dart_corp_names(get_bytes, "k", cache, "20260718")  # 당일 캐시 히트 = 0콜
+    assert n1 == n2 == frozenset({"카카오모빌리티"})
+    assert calls["n"] == 1
+    n3 = load_dart_corp_names(get_bytes, "k", cache, "20260719")  # 날짜 변경 = 재다운로드
+    assert calls["n"] == 2 and n3

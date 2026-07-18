@@ -747,6 +747,26 @@ def execute_live_scan(
     # 사전으로 주입 — 확장 토큰이 실존 타 상장사명일 때만 기각(서비스명/희귀 조사 위음성 소멸).
     # sector fetch 실패 = 빈 셋 = 조사 폴백(fail-soft). news_provider 가 setter 미보유(테스트
     # 스텁)면 skip.
+    # 비상장 자회사 확장(2026-07-18): DART corpCode 전 법인명(일 캐시·미스 시 1콜)을 합류 —
+    # "카카오모빌리티" 류 비상장 확장 토큰도 기각. 실패/키 부재 = 상장사명만(fail-soft).
+    _dart_key_for_names = settings.get("DART_API_KEY", "") or ""
+    if _dart_key_for_names and latest_yyyymmdd is not None:
+        try:
+            import httpx as _httpx
+
+            from trade.observe.providers.dart_client import load_dart_corp_names
+            from trade.shared.paths import DATA_STATE_DIR as _DSD
+
+            _state_root = settings.get("DATA_STATE_DIR", _DSD) or _DSD
+            _corp_names = load_dart_corp_names(
+                lambda url, params: _httpx.get(url, params=params, timeout=30.0).content,
+                _dart_key_for_names,
+                Path(_state_root) / "dart_corp_names.json",
+                latest_yyyymmdd,
+            )
+            _listed_names.update(_corp_names)
+        except Exception as _exc:  # fail-soft: 사전 확장 실패가 스캔을 죽이지 않음
+            log.warning("dart corp-name dictionary skipped: %s", _exc)
     if _listed_names and news_provider is not None and hasattr(
         news_provider, "set_known_listed_names"
     ):

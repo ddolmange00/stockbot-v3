@@ -743,3 +743,25 @@ class TestListedNameDictionary:
         titles = [r.title for r in rows]
         assert any("카카오톡" in t for t in titles)      # 서비스명 = 본체 기사 인정
         assert not any("카카오페이" in t for t in titles)  # 상장 계열사 = 기각
+
+
+class TestUnlistedSubsidiaries:
+    """비상장 자회사 처리(2026-07-18) — DART 전 법인명 사전 합류."""
+
+    def test_unlisted_subsidiary_rejected_with_dart_names(self):
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        longer = ("카카오페이", "카카오모빌리티", "카카오엔터테인먼트")  # DART 합류 후 형상
+        assert is_relevant_article("카카오", "카카오모빌리티 파업 예고", "",
+                                   longer_names=longer) is False
+        # 자회사발 중대 재료 = 기사가 모회사를 명시 언급 → 본체 토큰 별도 생존
+        assert is_relevant_article("카카오", "카카오, 자회사 모빌리티 매각 추진", "",
+                                   longer_names=longer) is True
+
+    def test_service_names_still_recognized(self):
+        """서비스명(법인 아님 — 사전에 없음)은 여전히 본체 언급."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        longer = ("카카오페이", "카카오모빌리티")
+        assert is_relevant_article("카카오", "카카오톡 업데이트", "",
+                                   longer_names=longer) is True

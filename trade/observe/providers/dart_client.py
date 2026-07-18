@@ -11,9 +11,11 @@ DART는 단일 public API(https://opendart.fss.or.kr/api, crtfc_key 인증). V2 
 from __future__ import annotations
 
 import io
+import json
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
+from pathlib import Path
 
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.fundamentals.dart_disclosure import (
@@ -75,6 +77,83 @@ def parse_corp_code_zip(zip_bytes: bytes) -> dict[str, str]:
         if stock and corp:   # stock_code 있는 상장사만(DART stock_code=6자리 ticker, leading-zero 보존)
             out[stock] = corp
     return out
+
+
+_CORP_NAME_NOISE = ("주식회사", "(주)", "㈜")
+
+
+def _normalize_corp_name(raw: str) -> str:
+    """DART corp_name 정규화 — 법인 접두/접미("주식회사"·"(주)"·"㈜") 제거 + strip.
+
+    뉴스 관련성 사전은 기사 표기(간명)와 대조되므로 법인 수식이 남으면 startswith 매칭이 깨진다.
+    """
+    name = raw.strip()
+    for tok in _CORP_NAME_NOISE:
+        name = name.replace(tok, "")
+    return name.strip()
+
+
+def parse_corp_names_zip(zip_bytes: bytes) -> frozenset[str]:
+    """corpCode.xml ZIP → 전 법인명 집합(**비상장 포함**·정규화) — 뉴스 관련성 사전(2026-07-18).
+
+    비상장 자회사 처리의 사전 원천: 확장 토큰이 실존 **법인명**(상장/비상장 무관 — "카카오
+    모빌리티")의 시작이면 본체 언급이 아니다. 자회사발 중대 재료(매각·IPO)는 기사가 모회사를
+    명시 언급하므로 본체 토큰이 별도 생존(기각의 위음성 노출 좁음). 손상 ZIP → frozenset()
+    (fail-soft — parse_corp_code_zip 동형). 2자 미만 이름은 노이즈로 제외.
+    """
+    names: set[str] = set()
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            target = next(
+                (n for n in zf.namelist() if n.rsplit("/", 1)[-1].lower() == "corpcode.xml"),
+                None,
+            ) or next((n for n in zf.namelist() if n.lower().endswith(".xml")), None)
+            if target is None:
+                return frozenset()
+            root = ET.fromstring(zf.read(target))
+    except (zipfile.BadZipFile, ET.ParseError, OSError, KeyError, ValueError):
+        return frozenset()
+    for item in root.findall("list"):
+        name = _normalize_corp_name(item.findtext("corp_name") or "")
+        if len(name) >= 2:
+            names.add(name)
+    return frozenset(names)
+
+
+def load_dart_corp_names(
+    get_bytes: Callable[[str, dict[str, str]], bytes],
+    api_key: str,
+    cache_path: Path,
+    today_yyyymmdd: str,
+) -> frozenset[str]:
+    """DART 전 법인명 사전 — 일 캐시(당일 히트 = 0콜·미스 = corpCode 1콜 다운로드 후 캐시).
+
+    실패는 전부 fail-soft(frozenset() — 뉴스 필터는 상장사 사전만으로 폴백). 캐시 파일 =
+    {"date": YYYYMMDD, "names": [...]} JSON.
+    """
+    try:
+        if cache_path.exists():
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if cached.get("date") == today_yyyymmdd and isinstance(cached.get("names"), list):
+                return frozenset(n for n in cached["names"] if isinstance(n, str))
+    except (OSError, ValueError):
+        pass  # 손상 캐시 → 재다운로드
+    try:
+        names = parse_corp_names_zip(get_bytes(_CORPCODE_URL, {"crtfc_key": api_key}))
+    except Exception as exc:  # fail-soft: 사전 결손이 스캔을 죽이지 않음
+        log.warning("dart corp-name dictionary download failed: %s", exc)
+        return frozenset()
+    if names:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(
+                json.dumps({"date": today_yyyymmdd, "names": sorted(names)},
+                           ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            log.warning("dart corp-name cache write failed: %s", exc)
+    return names
 
 
 def parse_disclosure_list(payload: dict) -> list[DisclosureRecord]:

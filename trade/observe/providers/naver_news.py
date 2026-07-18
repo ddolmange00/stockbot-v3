@@ -194,10 +194,16 @@ class NaverNewsProvider:
         # 상장사명 사전(2026-07-18 계열사 보정) — 스캔 조립이 KRX 섹터 분류 부산물로 주입(추가 콜 0).
         # 빈 셋 = 사전 모드 미가동 → 필터는 조사 폴백(fail-soft).
         self._known_listed_names: frozenset[str] = frozenset()
+        self._longer_cache: dict[str, tuple[str, ...]] = {}  # name→접두 확장(사전 10만 대비 캐시)
 
     def set_known_listed_names(self, names: frozenset[str] | set[str]) -> None:
-        """상장사명 사전 주입(스캔 조립 1회). 관련성 필터의 계열사 판정 — 사전 모드 활성."""
+        """실존 법인명 사전 주입(스캔 조립 1회) — 관련성 필터의 계열/자회사 판정(사전 모드).
+
+        2026-07-18 확장: 상장사명(KRX 섹터 부산물)에 더해 **DART 전 법인명(비상장 자회사 포함)**
+        합집합이 들어온다 — 확장 토큰이 어떤 실존 법인이든 그 회사 기사지 본체 기사가 아니다.
+        """
         self._known_listed_names = frozenset(n for n in names if isinstance(n, str) and n)
+        self._longer_cache.clear()
 
     def _resolve_name(self, symbol: str) -> str | None:
         """티커 → 종목명(캐시). 조회 실패/빈 결과 → None(캐시).
@@ -238,12 +244,16 @@ class NaverNewsProvider:
         if not name:
             return []
         try:
-            # 사전 모드: name 으로 시작하는 **타 상장사명**(name 자신 제외)만 추려 전달 —
-            # "카카오" → (카카오페이, 카카오뱅크, …). 빈 튜플 = 조사 폴백.
-            longer = tuple(
-                n for n in self._known_listed_names
-                if n != name and n.startswith(name)
-            )
+            # 사전 모드: name 으로 시작하는 **타 법인명**(name 자신 제외)만 추려 전달 —
+            # "카카오" → (카카오페이, 카카오모빌리티, …). 빈 튜플 = 조사 폴백.
+            # 사전이 DART 합집합(10만+)이라 심볼당 결과를 캐시(스캔 65심볼 x 전수 순회 방지).
+            longer = self._longer_cache.get(name)
+            if longer is None:
+                longer = tuple(
+                    n for n in self._known_listed_names
+                    if n != name and n.startswith(name)
+                )
+                self._longer_cache[name] = longer
             return fetch_naver_news(
                 name,
                 longer_listed_names=longer,
