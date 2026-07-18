@@ -38,6 +38,12 @@
 | I6 / M3–M4 manage 동적 | 🟡 **P-DYN-1·M-U6/7·#6·#16/17·#20+caller ✅** · 잔여 #8/점화 | [manage/plan.md](manage/plan.md) · PLAN §5 |
 | 라이브 점화 | safety + Grok 실소환 | PLAN §6 |
 
+## 최적화 감사 O-트랙 (2026-07-19)
+
+전면 감사(researcher 4축 병렬 + lead 전건 대조) findings **O-1~O-13** — 순서·게이트·완료정의 =
+**[PLAN §6-2](PLAN.md)** (권장 시퀀스 = PLAN §8). 최우선 = **O-1**(R3 live 파리티 S2)·**O-2**(NaN
+직렬화 S2)·**O-3**(유효 레짐 거울 투영). 여기 중복 서술 금지.
+
 ## 잔여 위험
 
 전수 목록·해소 메커니즘 = **[PLAN.md §7-2](PLAN.md)**. 여기 중복 서술 금지(드리프트 방지).

@@ -258,6 +258,39 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 
 > **verdict**: self-reviewed, no cross-model. F-1·F-2 는 order-path S1 → **점화 직전 Grok(`grok-4.5`) 교차 예약**(internal_review.md §8). 미소환 상태이므로 `+ cross-model` 표기 금지.
 
+### 6-2. O — 전면 최적화 감사 결과 (2026-07-19 · owner 지시 "최적화할 것 싹 찾아봐" · 스냅샷 = `f56f30a`)
+
+> 감사 = researcher ×4 병렬(dead-code / 계획↔코드 갭 / 데스크 프로세스 매핑 / 꼬임·파리티·위생) +
+> **lead 전건 ground-truth 대조**(원칙 A — 아래 근거 file:line 은 전부 lead 직접 재확인).
+> **총평**: 뼈대(진입·관리·집행·측정) = 데스크급 두께. 얇은 곳 3 = ①매크로 오버레이(부재) ②자가발전
+> 폐회로(측정 산출은 풍부하나 EOD 배선·prior 환류 미연결 = 반자동) ③live 한도 캘리브레이션(고정%).
+> 결함 = R3 커밋이 품은 live 파리티 드리프트 S2 + NaN 직렬화 S2. 죽은 코드는 소수(재설계가 잘 청소됨).
+> **승인 4건(2026-07-12 C1b·C3 Allocator·C4 3-leg·validate_state)은 전부 구현 완료 확인** — 승인 대기열 실질 공백.
+> ⚠️ **착수 규율**: 본 트랙은 /loop 자율 트랙(R-슬라이스)과 같은 working tree 를 쓴다 — **한 번에 한
+> writer**(진행 중 슬라이스 커밋 후 삽입)·커밋은 명시 pathspec. 완료 정의(§3-K) = O 전 항목 닫힘 +
+> 포인터 항목은 소유 트랙에서 진행 확인(어떤 finding 도 소유 트랙 없이 떠 있지 않음).
+
+| ID | 작업(결함) | 근거 | 닫는 법 | 게이트 |
+|---|---|---|---|---|
+| **O-1** | **R3 파리티 드리프트 — live 만 `DATA_OBSERVE_DIR` env 무시** (S2·latent). env 오버라이드 시 writer/shadow 는 env 경로·live 는 상수 경로의 **다른 스냅샷**을 읽어 kr_flow 위험감소 강등이 live 에서만 누락(= live 가 shadow 보다 공격적). env 미설정 시 inert 라 테스트 11745 가 못 잡음 | `order_loop.py:678-679`(상수 `Path(_DOD)`) vs writer `surface_export.py:1383`·shadow `observe_loop.py:2994`(`settings.get`) | order 도 `settings.get("DATA_OBSERVE_DIR", ...)` 동형 정합 + **프로덕션 배치 재현 파리티 테스트**(env 오버라이드 실배치 — 소스 문자열 assert 금지·§6-1 교훈) + 동형 잔여 `interpretation_path`(order = `partition.state_dir.parent`[:675] vs observe = `resolve_state_dir(settings)`[:2989]) **등치 가드 테스트** 동반. safety-auditor 좁은 감사(order-path) | **최우선**(착수 가능 — R-트랙 완주. `6b5ee6d` 는 경계 주석 문서화만, 봉합 = 본 항목) |
+| **O-2** | **`write_json`/`append_jsonl` NaN 누출** (S2·latent). `allow_nan` 미지정(기본 True) → NaN/Inf 가 무효 JSON 리터럴로 직렬화 → 대시보드 `JSON.parse` throw(write_json 소비처 29파일). 기존 "write_json allow_nan latent 별도 태스크"의 실행체 | `atomic_json.py:80`(write_json)·`:122`(append_jsonl) | 순서 고정: ①공용 sanitize(NaN/Inf→None) 를 write 경계에 → ②`allow_nan=False` 활성(fail-loud). ②를 먼저 켜면 러너 export 크래시 경로. NaN 주입 회귀 테스트 + 대시보드 로드 스모크 | 없음 |
+| **O-3** | **유효 레짐 표면 미투영 = 거울 red line 저촉**. 표면은 `composite_regime`(cohort 라벨)·`market_regime` 만 투영 — 봇이 manage 에 실소비하는 `effective_manage_regime` 투영 0건 → 패닉 강등 시 화면 "bull_panic" vs 봇 사고 "sideways" ([[feedback-dashboard-mirror-only-20260719]]) | `surface_export.py:814,848` vs 소비 `order_loop.py:1701`·`observe_loop.py:971` | export 에 effective 값 + 강등 사유(vol/수급 어느 축이 강등했나) 투영 → 대시보드 렌더(표시 전용·재계산 0 = 코어 값 passthrough). export 테스트 + 브라우저 실렌더·콘솔 0 | 없음 |
+| **O-4** | **Gen1 잔재 reader**: `ShadowReader` 가 never-written `PAPER_ORDER_LOG`(Gen1 死 로그) 를 소비·인스턴스화 잔존(Gen2 = ShadowPerfReader 가 대체) + `RunMode.PAPER` vestigial(order_loop:7181 실질 미도달 분기) | `dashboard/shadow_reader.py:533`·`app.py:96`·`event_logs.py:29`·`run_mode.py:80` | ShadowReader 의 산 소스 소비 여부 전수 확인 후 죽은 분기·상수 제거. RunMode.PAPER = 제거 또는 데이터파티션 라벨 계약 docstring lock(판정을 본 표에 기록). pytest + 대시보드 스모크 | 없음 |
+| **O-5** | **사장 모듈 삭제**: ①`kis_minute_feed.py` — 프로덕션 호출 0 + 삭제된 2-프로세스 세계관 docstring 잔재(live 분봉 = kis_minute_records) ②`us_trade/observe/providers/kis_us_screener.py` — us_sector_provider(NASDAQ download API SSOT)가 대체·미참조 ③orphan `__pycache__` 화석(삭제된 paper_broker·external_review 등)·`flow/.DS_Store` | dead-code 전수 스캔(427py × importer 대조) + lead 재확인 | producer→consumer 최종 재확인(원칙 E) 후 **테스트째 삭제** + pyc/.DS_Store 정리(로컬 cruft). pytest 전체 + import smoke 회귀 0. ⚠️ **prior-first 스테이징 자산은 삭제 금지**: loose_entry(AB-0009 슬라이스2)·resample(S3 매트릭스)·cross_validation(오프라인 lib)·frgnmem/short provider(→O-11)·us_trade 러너 3종(U6)·reject_tracker 분석층(→O-9) | 없음 |
+| **O-6** | **중복·위생 봉합**: `_parse_iso` 3중 재구현 · `ZoneInfo("Asia/Seoul")` 리터럴 재선언 3곳(SSOT = `market_session.KST:85`) · `except Exception: pass` 1건 · 후보예산 legacy env 키 3변종(`ORDER_`/`OBSERVE_` 접두·`OBSERVE_CALLS_PER_TICK`) | `surface_export.py:150`·`scenario_queue.py:571`·`scan_orchestrator.py:857` / `scan_profile_resolver.py:16`·`runner.py:49`·`krx_ohlcv_cache.py:40` / `wait_features.py:90` | 공용 헬퍼 통일 + KST import + catch 좁히기. **legacy 키 제거는 owner env 1회 확인 후**(F-7ⓑ 동일 — env 실파일에 구 키 단독 설정 여부는 코드측 판독 금지). pytest + ruff | legacy 키만 owner 확인 |
+| **O-7** | **SAME-env 이중 파싱 = 드리프트 공장 폐쇄** (구조·O-1 의 클래스 해결). shadow/live 정책이 order_loop(7,621줄)·observe_loop(3,384줄)에 2벌 — SAME-env 노브를 양 루프가 각자 파싱. `load_watcher_params` 공유 로더만 구조 면역(observe:653·양 루프 호출) | O-1 실사고 + SAME-env 노브 파리티 grep 전수 | SAME 계약 노브(STALE_*·SECTOR_BIAS_*·VELOCITY_*·CANDIDATE_SNAPSHOTS·경로 유도) **전수 열거** → 공유 로더/단일 dataclass 이관(기존 load_watcher_params 확장 우선·신규 최소) → **완료 정의 = 이중 파싱 잔존 0** + 파리티 메타 테스트(전 노브 열거·양 루프 동일성 기계 검증). 파일 분할 대리팩터는 비채택(무지성 리팩토링 금지 — 로더 이관이 최소변경 해독제). safety-auditor | O-1 후 |
+| **O-8** | **경계 테스트 사각 2곳**: 스캔 루트 = trade/+surface/discord 만 — `dashboard/`(실위반 0 확인·가드만 부재)·`surface/telegram`(`notifier.py:34` TYPE_CHECKING 하 infra.runtime import = 런타임 무해·문자적 굴절) | `test_process_boundary.py` 실측 + 수동 grep 전수 | 스캔 루트에 dashboard/·surface/telegram 추가 + AST 가 `TYPE_CHECKING` 블록 제외 처리(오탐 방지). red→green 확인 | 없음 |
+| **O-9** | **측정 분석층 EOD 미배선** (자가발전 얇음의 실체 절반). reject_tracker cohort 3종(breadth/flow/sector)+`tag_edge_report`+`improvement_loop`+`learn/measurement/thesis_cohort` = 전부 test-only — 어느 EOD 러너도 미import(run_eod_cohort 는 별개 exit_attribution 사용) | dead-code 스캔 + 러너 import 대조 | 기존 EOD 러너(run_eod_cohort 우선) **확장 배선**(신규 파일 최후) → 오프라인 실데이터 1회 산출 확인 + launchd 경로 확인 + pytest | 없음(오프라인) |
+| **O-10** | **shadow→prior 환류 정식화** (자가발전 얇음의 나머지 절반). 자동 반영 = `dynamic_threshold`→rvol_band 1곳뿐 — 나머지 prior(w_sector·velocity·grace/alert·chase ATR 등)는 전부 "평일 관측 후 수동" | `dynamic_threshold` 소비처 grep(rvol_band.py:34 유일) | O-9 산출(cohort/edge/calibration)을 /loop 사이클이 주기 소비해 prior 조정을 표준 절차화 — shadow prior 조정 = 자유(원칙 G)·**정책급(사이징·리스크)은 §7-8⑤ 오프라인 검증 선행**. 결정·범위는 본 표에 기록(별도 설계 문서 신설 금지) | O-9 + 산출 1주 축적 |
+| **O-11** | **수급 provider 미배선**: foreign_member_trend·short_interest **신호는 랭킹 실소비 중**인데 데이터 공급원(`kis_frgnmem_provider`·`krx_short_interest`)이 live_providers 미배선 = 신호 로직만 라이브·실데이터 0 | provider "NOT WIRED" grep + enrich/flow→ranker 소비 확인 | live_providers 배선(fail-soft·None=inert) + **추가 콜 예산 확인(F-5 결부)**. 평일 실응답 확인 후 완료 | 평일 |
+| **O-12** | **매크로 오버레이 1차** — 데스크 12단계 중 유일 전면 부재 축. BOK/환율/금리 = probe 스크립트만(신호·게이트·브리핑 소비 0) | `scripts/probe_bok.py` 외 소비 0 grep | §7-8① 이중트랙 자료조사 → prior-first 설계(소비처 = 데스크 브리핑 우선·레짐 결합 여부는 owner 판단) → 슬라이스. FRED 캘린더는 별도(아래 포인터) | 설계 후 owner 1회 |
+| **O-13** | **문서 stale 정정** (코드가 문서보다 앞서감): AB-0008/0009 status "backlog"(실제 배선 완료)·touched_paths 사장 경로(v3_trader/·engine/)·memory "Allocator 호출 0"·STATUS "승인됨 4건 구현 대기"(실제 전부 완료)·CLAUDE §1 미러 지연 | 판정표(C1b·C3·C4·validate_state 전부 DONE + `allocator_cap_for_entry` 4곳 실호출) | AB status/경로 현행화(validate_state·manifest 절차 준수) + memory 정정 + STATUS 승인란 완료 표기 + `sync_claude_cursor.py`(`--check` 통과) + module_map 삭제 반영 | 없음(수시) |
+
+**포인터(기존 귀속 유지 — §7-3 이원화 금지)**: 발주 TR_ID(`TTTC0802U` 잔존 lead 확정·`TTTC0012U`/`EXCG_ID_DVSN_CD` 0건 — §6 점화 probe 행) · E1 인과 서사/E2 deny 표면 투영(plan_desk_report §5) · ~~R4·R5~~ ✅ 완주(`f09c5dc`·`d4fd6e0` — /loop 종료) · ~~FRED 캘린더~~ ✅ 배선(R5·키 존재 owner 확인·기능 검증 = 월요일 자연 fetch) · KR 실적 캘린더 = **스크래핑 채택**(owner 2026-07-19) → plan_desk_report §3-1 KR-EC 슬라이스 · FHPUP02140000 섹터 자금이동(월요일 장중 probe) · shadow deferred-fill(§6-1 F-7ⓐ) · live 한도 등급화(R1 shadow 분포 축적 후) · US 실적 캘린더 신호화(us_flow 트랙) · 실시간 미시구조·청산 거버너(AB-0002/0003).
+**조치불요 판정(감사서 기각)**: posture 표시 전용(설계 의도·정직 라벨) · ATR(`wilder_atr` 단일 SSOT)·KIS 파싱 중복 의혹(엔드포인트별 상이 = 중복 아님) · 레짐 3함수(cohort 라벨/표시/실결정 용도 분리 정당 — 단 표시-실결정 불일치는 O-3 이 봉합) · print 15건(CLI 리포트 도구 한정) · TODO/FIXME 실질 0건 · exit_forecast(폐기 잔재 아님 — 좁게 gated 된 reverse_signal + 불타기 conviction 으로 재타깃 완료·LIVE).
+
+> **verdict**: self-reviewed, no cross-model — findings 전건 lead 직접 재확인(grep/Read). O-1 은 order-path → 수정 시 safety-auditor 필수 + 점화 전 Grok 교차 대상에 가산.
+
 ---
 
 ## 7. 흡수한 구 BACKLOG · 잔여 위험 (한곳)
@@ -287,6 +320,7 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 | KR AST 경계 홀 | US 가드 이식 | infra |
 | self-reviewed no cross-model | 점화 시 Grok | L |
 | **신선도 F-1~F-8 · F-P** (스톱 지연·나이 미검사·N캡 회귀) | **§6-1 F 표** — F-1/F-2/F-3 = 점화 차단 | **L** |
+| **최적화 감사 O-1~O-13** (live 파리티 S2·NaN S2·거울·측정 폐회로·수급 provider) | **§6-2 O 표** — O-1/O-2 = 최우선·O-1 은 점화 전 Grok 가산 | 횡단 |
 
 ### 7-3. 상세 plan 파일 역할 (이원화 방지)
 
@@ -302,26 +336,33 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 
 ---
 
-## 8. 권장 착수 시퀀스 (다음 세션부터)
+## 8. 권장 착수 시퀀스 (2026-07-19 갱신 — O-트랙 통합 · 구 S/E 선두 항목은 ✅ 완료로 BACKLOG 진행표 이관)
 
 ```
-지금 당장 (Phase S)
-  S1  시나리오/실행 스탑 구조 정합     ← plan_stop_placement 실행
-  S4  시나리오 skip 관측 상시화        ← 짧은 인프라
-  E2  do_not_chase watcher 배선      ← 병렬 가능·고레버리지
+즉시 (진행 중 R-슬라이스 커밋 직후 — 같은 tree·한 번에 한 writer)
+  O-1  DATA_OBSERVE_DIR live 정합 + interpretation_path 등치 가드   ← S2·급소 1줄
+  O-2  write_json allow_nan 봉합 (sanitize → fail-loud 순서 고정)   ← S2
+  O-3  effective_manage_regime 표면 투영                            ← 거울 red line
+  (R2~R5 = ✅ 완주·/loop 종료(7c92c2e) — O-1 즉시 착수 가능. +KR-EC 실적 캘린더 슬라이스 채택 = plan_desk_report §3-1)
 
-그 다음
-  S3  premarket_low
-  S5 / C1-3축  라벨-기하 정합
-  E1  YES/WATCH/DISCARD 문서+보강
-  M-harness / M-book
+그 다음 (청소·문서 — 짧은 슬라이스들)
+  O-4  Gen1 reader(PAPER_ORDER_LOG)·RunMode.PAPER 정리
+  O-5  사장 모듈 삭제 (kis_minute_feed·kis_us_screener·pyc 화석)
+  O-6  중복 봉합 (_parse_iso·KST·except-pass; legacy 예산 키 = owner env 확인 후)
+  O-13 문서 stale 정정 (AB-0008/0009·memory·STATUS 승인란·미러 sync)
 
-알파·관리
-  A-*  (M 결과 보고 방향 결정)
-  P M3→M4 / I6  (발화 표면 있을 때만)
+구조·폐회로
+  O-7  SAME-env 공유 로더 이관 (드리프트 공장 폐쇄 — 완료 = 이중 파싱 0)
+  O-8  경계 테스트 확장 (dashboard·telegram)
+  O-9  측정 분석층 EOD 배선  →  O-10 prior 환류 정식화 (산출 1주 축적 게이트)
+
+평일·owner 게이트
+  O-11 수급 provider 배선 (F-5 콜 예산 결부)
+  O-12 매크로 오버레이 1차 (설계 후 owner 1회)
+  F-P·F-5 집행 재정의·B2·FHPUP probe (월요일 개장 — §6-1·§7-1)
 
 점화
-  L 전부 + Grok
+  L 전부 + TR_ID 현행화 확인(TTTC0012U·EXCG_ID_DVSN_CD) + Grok (O-1 가산)
 ```
 
 ---

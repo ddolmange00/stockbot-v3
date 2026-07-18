@@ -33,15 +33,34 @@
 | 소스 | 대상 | 판정 | 핵심 근거 |
 |---|---|---|---|
 | Finnhub /calendar/earnings | 미장 실적 | **가용(무료)** — ✅ 배선(2026-07-19) | OpenAPI spec freeTier 명시·amc/bmo(장전/장후) 필드 = "오늘 밤 발표→내일 국장 갭" 직결·기존 클라이언트 재사용 |
-| FRED releases/dates | 미 경제지표 일정 | **가용(무료)** — 다음 슬라이스(FRED 클라이언트 신규) | include_release_dates_with_no_data=true = 미래 발표일 반환. **기존 data_apis.md §0 "무료 부재" 판정 정정**(당시 조사 스코프가 보유 키 5종뿐이라 FRED 누락). 핵심 release_id 화이트리스트 필요 |
+| FRED releases/dates | 미 경제지표 일정 | **가용(무료)** — ✅ 배선(2026-07-19 R5 `d4fd6e0`·키 존재 owner 확인) | include_release_dates_with_no_data=true = 미래 발표일 반환. **기존 data_apis.md §0 "무료 부재" 판정 정정**(당시 조사 스코프가 보유 키 5종뿐이라 FRED 누락). release_name 부분매칭 화이트리스트로 배선. 기능 검증 = 월요일 자연 fetch(주말 캐시 = R5 이전 것이라 econ 0 정상) |
 | Finnhub /calendar/economic | 미 경제지표 | 불가(Premium 명시) | spec premium 필드 |
 | AV EARNINGS_CALENDAR | 미장 실적(장기) | 가용(무료·폴백) | CSV·25req/일 공유 한도라 주소비 부적합 |
 | DART | 국장 실적 예정 | **불가(예정일 API 부재 — 사후 공시만)** | 개발가이드 6그룹 전수 확인. 정직한 대안 = 법정기한 역산 윈도우(분기말+45일 등) |
-| KIND IR일정 | 국장 실적 예정 | 조건부(스크래핑·자율등록 커버리지) | probe 후 판단 |
+| KIND IR일정 | 국장 실적 예정 | **채택 — 스크래핑 진행(owner 2026-07-19 "스크래핑하면 좋겠다")** | 아래 KR-EC 슬라이스 |
 | BOK ECOS | 한국 지표 일정 | 불가(캘린더 API 부재) | 금통위 = 연간 고정 공표 → 연 1회 수동 갱신으로 충분 |
 
-권장 조합 = Finnhub earnings(일 1콜·✅) + FRED releases(일 1콜·다음). 잔여 probe 4건(CSV 실헤더·
-free horizon·release_id 매핑·KIND 구조)은 각 배선 시점에.
+권장 조합 = Finnhub earnings(일 1콜·✅) + FRED releases(일 1콜·✅ R5). 잔여 probe(CSV 실헤더·
+free horizon·KIND 구조)는 각 배선 시점에.
+
+### §3-1. KR-EC — 국장 실적 캘린더 슬라이스 (owner 채택 2026-07-19 · 구현 대기)
+
+> owner 질문 "토스증권 같은 곳은 실적발표를 어떻게 미리 수집하나" — 업계 표준 경로는 단일 소스가
+> 아니라 **합성**: ①데이터 벤더 컨센서스 DB(에프앤가이드 등 — 유료·수작업+공시 수집) ②KIND IR일정·
+> DART 기업설명회(IR) 개최 공시 ③**과거 발표일 패턴 역산**(직전 4~8분기 실제 발표일의 분기내 오프셋
+> 중앙값 — 상장사 발표일은 관성이 강함) ④법정기한 폴백. 벤더 구독 없이 ②③④로 실용 커버리지 도달이
+> 목표(무료 스택 정합).
+
+- **층위(신뢰 우선순위)**: L1 KIND IR일정 스크래핑(명시 예정일·자율등록이라 부분 커버리지) →
+  L2 DART "기업설명회(IR) 개최" 공시(기존 DART 클라이언트 재사용·추가 키 0) → L3 과거 발표일
+  패턴 역산(DART 사후 공시 이력 → 분기내 오프셋 중앙값·"추정" 라벨 정직 표기) → L4 법정기한
+  역산(분기말+45/90일 윈도우·최후 폴백). 상위 층이 있으면 하위 층 미표시(이원화 금지 — 산출은
+  단일 calendar dict).
+- **소비**: us brief 캘린더와 동형 — export "kr_earnings" → 대시보드 칩 + 보유/후보 종목 D-day
+  근접 시 이벤트일 인지 채널(R5 `load_us_event_soon` 동형·demote-only) 합류. 스캔 시간표 변경 = defer.
+- **가드**: 스크래핑 = KIND robots/약관 확인 선행·실패 = fail-soft 구캐시·일 1회 배치(장외 시간).
+  L3 추정치는 `estimated: true` 필드로 확정일과 구분(날조 금지 — 원칙 A).
+- **검증**: 층위 폴백 분기표 테스트 + 실스크랩 1회 표본 대조(KIND 게시 vs 산출) + export 왕복.
 
 ## §4. 증권사 데스크 vs 현 봇 — 갭 분석 (researcher 전수 매핑 2026-07-19 기반)
 
