@@ -935,3 +935,52 @@ class TestSectorChaseDemote:
         w = _w()
         w.evaluate(c, _snap(100.0), sector_caution=True)
         assert w.evaluate(c, _snap(100.0)).intent is TriggerIntent.IMMEDIATE
+
+
+# --- R2: chase 밴드 ATR 정규화 (plan_desk_report §4) ----------------------------------------
+
+class TestAtrChaseNormalization:
+    def _cand_atr(self, atr, **levels):
+        return CandidateItem(
+            symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+            swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+            engine_family_scores=EngineFamilyScores(liquidity=90.0),
+            allowed_playbooks=("INTRADAY_ORB",), key_levels=KeyLevels(**levels),
+            activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+            atr_at_scan=atr,
+        )
+
+    def test_high_atr_widens_band_capped_2x(self):
+        # ATR 7.8%(패닉) → scale 2.6 → 상한 2.0 클램프: entry_high 100→106(기존 103).
+        c = self._cand_atr(7.8, orb_high=100.0)
+        r = _w().evaluate(c, _snap(105.9))  # 기존 밴드(103) 밖·정규화 밴드(106) 안
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_low_atr_narrows_band_floored_half(self):
+        # ATR 0.9% → scale 0.3 → 하한 0.5: entry_high 100→101.5. 102 = 기존 IMMEDIATE·정규화 QUEUE.
+        c = self._cand_atr(0.9, orb_high=100.0)
+        r = _w().evaluate(c, _snap(102.2))  # wait_trip(101.5*1.005=102.0) 초과 → QUEUE
+        assert r.intent is TriggerIntent.QUEUE
+
+    def test_normal_atr_is_identity(self):
+        # ATR 3.0% = ref → scale 1.0 = 기존 밴드 그대로(103 IMMEDIATE·103.6 QUEUE).
+        c = self._cand_atr(3.0, orb_high=100.0)
+        assert _w().evaluate(c, _snap(103.0)).intent is TriggerIntent.IMMEDIATE
+        assert _w().evaluate(c, _snap(103.6)).intent is TriggerIntent.QUEUE
+
+    def test_atr_absent_byte_identical(self):
+        c = self._cand_atr(None, orb_high=100.0)
+        assert _w().evaluate(c, _snap(103.0)).intent is TriggerIntent.IMMEDIATE
+        assert _w().evaluate(c, _snap(103.6)).intent is TriggerIntent.QUEUE
+
+    def test_disabled_byte_identical(self):
+        w = Watcher(WatcherParams(atr_chase_norm_enabled=False))
+        c = self._cand_atr(7.8, orb_high=100.0)
+        assert w.evaluate(c, _snap(103.6)).intent is TriggerIntent.QUEUE  # 확장 없음
+
+    def test_params_fail_loud(self):
+        import pytest as _pt
+        with _pt.raises(ValueError, match="atr_chase_ref_pct"):
+            WatcherParams(atr_chase_ref_pct=0.0)
+        with _pt.raises(ValueError, match="scale bounds"):
+            WatcherParams(atr_chase_scale_min=1.2)  # min > 1

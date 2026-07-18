@@ -678,6 +678,13 @@ def load_watcher_params(settings: Settings) -> WatcherParams:
         morning_sector_caution_enabled=settings.get_bool(
             "MORNING_SECTOR_CAUTION_ENABLED", d.morning_sector_caution_enabled
         ),
+        # R2: chase 밴드 ATR 정규화(양 루프 SAME env — base prior x clamp(atr/ref, min, max)).
+        atr_chase_norm_enabled=settings.get_bool(
+            "ATR_CHASE_NORM_ENABLED", d.atr_chase_norm_enabled
+        ),
+        atr_chase_ref_pct=settings.get_float("ATR_CHASE_REF_PCT", d.atr_chase_ref_pct),
+        atr_chase_scale_min=settings.get_float("ATR_CHASE_SCALE_MIN", d.atr_chase_scale_min),
+        atr_chase_scale_max=settings.get_float("ATR_CHASE_SCALE_MAX", d.atr_chase_scale_max),
     )
 
 

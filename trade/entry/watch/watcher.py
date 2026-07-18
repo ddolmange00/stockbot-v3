@@ -225,6 +225,17 @@ class WatcherParams:
     # D-3(owner 승인): LLM 아침 섹터 프라이밍 — 약세 힌트 섹터의 breakout 추격을 개장 첫 창
     # (KR_MORNING_PRIME_*)에서만 억제(강등 only·caller 계산·env MORNING_SECTOR_CAUTION_ENABLED).
     morning_sector_caution_enabled: bool = True
+    # R2(owner /loop 승인·plan_desk_report §4): chase 밴드 ATR 정규화 — 고정 % prior 를 종목 변동성
+    # 비례로 스케일: eff_cap = cap x clamp(atr_pct/ref, min, max). 근거 = 패닉 ATR 7.8% 장에서 3% 밴드
+    # = 0.38 ATR(정상 돌파도 강등) vs 저변동 1.5% 장에서 3% = 2 ATR(과확장 추격 허용) — 밴드를 변동성
+    # 단위로 고정해야 레짐 무관 동일한 "추격 정도". 스케일 상한 2.0 = 위험 증가 bound(base 의 최대
+    # 2배·R:R/dnc/상한가 강등 축은 그 위에 그대로), 하한 0.5 = 퇴화 방지. ref 3.0% = KR 정상 변동성
+    # prior(shadow-tune). ATR 소스 = candidate.atr_at_scan(스캔일 완료봉 ATR14·look-ahead-safe) —
+    # 부재/무효 = 기존 고정 % byte-identical(fail-open). env ATR_CHASE_*.
+    atr_chase_norm_enabled: bool = True
+    atr_chase_ref_pct: float = 3.0
+    atr_chase_scale_min: float = 0.5
+    atr_chase_scale_max: float = 2.0
 
     def __post_init__(self) -> None:
         # deep-review 2026-06-10 NIT(실행 실증): _pullback이 band를 chase보다 먼저 검사하므로
@@ -245,6 +256,18 @@ class WatcherParams:
             )
         # S0D X-5: 점심 창은 반개구간 [start, end) — start >= end 오설정이면 억제가 조용히
         # 무력화된다(빈 구간 = 항상 False). 억제가 켜져 있는데 창이 비면 fail-loud(footgun 차단).
+        # R2: ATR 정규화 노브 검증(ref>0·0<min<=1<=max — 스케일 1.0 이 항상 표현 가능해야
+        # base prior 가 "정상 변동성에서 그대로"라는 계약이 성립).
+        if not (isinstance(self.atr_chase_ref_pct, (int, float))
+                and math.isfinite(self.atr_chase_ref_pct) and self.atr_chase_ref_pct > 0):
+            raise ValueError(
+                f"WatcherParams.atr_chase_ref_pct must be positive finite, got {self.atr_chase_ref_pct!r}"
+            )
+        if not (0 < self.atr_chase_scale_min <= 1.0 <= self.atr_chase_scale_max):
+            raise ValueError(
+                "WatcherParams atr_chase scale bounds must satisfy 0 < min <= 1 <= max, got "
+                f"min={self.atr_chase_scale_min!r} max={self.atr_chase_scale_max!r}"
+            )
         if self.lunch_suppress_enabled and self.lunch_start >= self.lunch_end:
             raise ValueError(
                 f"WatcherParams.lunch_start ({self.lunch_start}) must be earlier than "
@@ -411,6 +434,7 @@ class Watcher:
             default_reclaim=self._p.reclaim_chase_cap_pct,
             is_reclaim=archetype is _RECLAIM,
         )
+        cap = self._atr_normalized_cap(cap, candidate, trigger)  # R2: 변동성 비례 스케일
         return self._breakout(
             price, trigger, cap, archetype, ref_source, candidate, vi_recent, now
         )
@@ -461,6 +485,7 @@ class Watcher:
             default_reclaim=self._p.reclaim_chase_cap_pct,
             is_reclaim=False,
         )
+        cap = self._atr_normalized_cap(cap, candidate, trigger)  # R2: 변동성 비례 스케일
         return self._breakout(
             price, trigger, cap, archetype,
             "scenario_entry", candidate, vi_recent, now,
@@ -485,6 +510,26 @@ class Watcher:
         if not candidate_is_breakout(candidate):
             return False
         return is_in_kr_window(now, self._p.lunch_start, self._p.lunch_end)
+
+    def _atr_normalized_cap(
+        self, cap_pct: float, candidate: CandidateItem, trigger: float,
+    ) -> float:
+        """R2: chase 밴드 % 를 종목 ATR 비례로 스케일(base x clamp(atr_pct/ref, min, max)).
+
+        disabled/ATR 부재·무효/trigger 무효 = cap 그대로(fail-open·byte-identical). atr_pct =
+        atr_at_scan/trigger x 100(밴드 앵커 = 트리거라 trigger 상대). 스케일 [min,max] 클램프 =
+        위험 증가 상한(base 2배)·퇴화 방지. 눌림 resting band(_pullback)는 별개 시맨틱이라 무접촉.
+        """
+        if not self._p.atr_chase_norm_enabled:
+            return cap_pct
+        atr = candidate.atr_at_scan
+        if (atr is None or not math.isfinite(atr) or atr <= 0
+                or not math.isfinite(trigger) or trigger <= 0):
+            return cap_pct
+        atr_pct = atr / trigger * 100.0
+        scale = min(max(atr_pct / self._p.atr_chase_ref_pct, self._p.atr_chase_scale_min),
+                    self._p.atr_chase_scale_max)
+        return cap_pct * scale
 
     def _chase_demoted(
         self, price: float, candidate: CandidateItem, vi_recent: bool,

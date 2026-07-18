@@ -427,7 +427,8 @@ class CandidateItem:
     # ATR stamp(2026-07-14·측정 정합·F2): 스캔 시점 진입-일 완료봉 ATR14(bar.atr_14). 라이브는 진입
     # 시점 재산출하나 **오프라인 EV 하네스(manage_resim_replay)가 실행 stop(structure_floor - 0.4·ATR)을
     # 재현**하려면 스캔 시점 ATR 이 필요(미영속 시 scenario_stop 직독=daily-scale 오모델·F2). measurement
-    # 전용·trade-inert(진입/사이징 무영향 — 라이브는 자체 ATR). additive-optional(None=구파일 byte-동일).
+    # + R2(2026-07-19) chase 밴드 ATR 정규화 소비(watcher._atr_normalized_cap — 스캔일 완료봉이라
+    # look-ahead-safe·부재=고정 % 폴백). 사이징은 여전히 라이브 자체 ATR. additive-optional(None=구파일 byte-동일).
     atr_at_scan: float | None = None
     # 만료 시각(ISO8601) — CandidateFile 루트의 expires_at을 LOADER가 per-item에 부착한다(C1).
     # 트레이더 order_tick이 per-tick 만료 후보를 진입서 제외하는 데 쓴다(부팅 스냅샷 고정 → 만료

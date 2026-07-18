@@ -73,7 +73,11 @@ ATR 스탑·conviction 5축·구조 트레일·winner lean 변조·sector/cataly
   ①shadow = 발동 없이 측정(would-have-halted 마커·일손실 분포 수집) ②live = 타이트 고정%(-2%) 폐기
   → shadow 실측 분포의 통계적 극단(예: 예상 최악일 x3·3σ)에서만 발동 + 등급화(1차 = 신규 진입만
   중단+알람 · 극단 = 전체 중단). 포지션 단위 1R/스탑/anti-martingale 불변.
-- R2 chase ATR 정규화 → R3 kr_flow 소비 배선 → R4 레짐 배수 전 playbook → R5 이벤트일 시간표.
+- **R2 ✅ chase ATR 정규화(2026-07-19)**: watcher._atr_normalized_cap — eff_cap = 전략별 base %
+  x clamp(atr_pct/ref 3.0, 0.5, 2.0). ATR 소스 = candidate.atr_at_scan(스캔일 완료봉·look-ahead-safe·
+  부재 = 고정 % byte-identical). 스케일 상한 2.0 = 위험 증가 bound(강등 축은 그 위 그대로). 눌림
+  resting band 는 별개 시맨틱(무접촉). env ATR_CHASE_*(NORM_ENABLED/REF_PCT/SCALE_MIN/MAX).
+- R3 kr_flow 소비 배선 → R4 레짐 배수 전 playbook → R5 이벤트일 시간표.
   각 = 설계→조사→구현→검수 풀 사이클(/loop 자율·간격 최소).
 
 ## §5. 인과 서사 (A→C→B) — 대시보드 투영
