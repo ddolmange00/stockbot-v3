@@ -55,6 +55,12 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-18 밤 — ★슬라이스 A 구현 완료: 섹터 상대 RS → exit_forecast sector_bias 축 (커밋 340b940·tree clean·11667/0)]**
+**구현(설계 SSOT = flow_V2/manage/plan_situational_context.md §5-A ✅)**: 섹터 강도를 manage() 애매 경계(불타기/트레일/손절)의 margin tiebreaker 로만 배선 — `_sector_bias`(±·eff 만·**action_ok 불변** = 강/약섹터 단독 lean flip 불가·knife-edge 차단) + `normalize_sector_strength`(rank 정규화·시장중립·min_sectors_for_rank(3) 하한) + env prior 2노브(SECTOR_BIAS_W/CAP 기본 0.3/0.3·boot fail-loud·양 루프 SAME env). 3경로 관통: shadow(`_run_shadow_step`→`consider_manage_key`)·live(`_tick_protect` catalyst 동형 working SELL/BUY 스킵)·producer(`build_sector_rs_lookup_for_session` = 두 조립 단일 진입점·`KrxBarProvider._cutoff` 미러 look-ahead-safe·전체 fail-soft None=inert).
+**검수(safety-auditor·self-reviewed, no cross-model)**: S0/S1/S2 = 0 — 6초점(action_ok 우회·caller 파리티·look-ahead·fail-soft·env fail-loud·red-line 도달성) 전부 코드 증거 SAFE. finding A(S3 latent: n_sectors=2 정규화 ±1 풀강도 vs is_leading rankable n≥3 자격 불일치) = **즉시 봉합**(하한 SSOT 정합·demote-only·경계 테스트 잠금). 검증 = TestSectorBias 8케이스(margin-tiebreaker·단독 flip 불가 포함)·전체 11667/0·ruff clean·주말 KRX 빈응답 fail-soft 실측(월요일 개장 = 첫 live build).
+**잔여(귀속)**: w_sector/cap prior 0.3 = 이론값 → 평일 shadow 보정 · 모델-독립 교차 = 라이브 점화 attended Grok 체크리스트 귀속 · W1 후 장중 실시간 섹터 승격(§7).
+**다음**: 슬라이스 B(진입 chase-demote 약섹터 강등·owner 착수 지시 시) · 월요일 = F-P probe·FHPUP02140000·F-5 집행 재정의·sector_bias 첫 실가동 관측.
+─────────────────────────────────────────
 현재: **[2026-07-17 심야 — ★신선도 감사→W0+S2-1+F-4: "봇이 과거 데이터로 매매하나" owner 가설 CONFIRMED·근본 3축 수정 (커밋 3종 f28401f·40f79a7·df37801·tree clean·11586/0)]**
 **감사(2렌즈+lead 대조)**: 공칭 5s 틱 = N≥2 에서 허구(실측 종목 재폴 28~76s vs HOT 목표 2s = 14~38배). 틱 콜 산식 `1+2(N+C)+13N`. 정당 판정(기각): 일봉 ATR/레벨/레짐 전일 기준 = look-ahead 의도·확정봉 필터 = 모범. 전 결함 = PLAN §6-1 F-표 등재.
 **W0(`f28401f`)**: F-1 스톱 선평가(manage 前 blocking 분봉 fetch 제거 — 보호스톱은 price 만 소비·결과 동등성 테스트 고정) + F-2 스냅샷 나이 계측(ts_iso 첫 소비·ManageEvalRow.snapshot_age_sec) + **F-3 MAX_POSITIONS 회귀 복원**(2026-06-02 must-fix 가 flow_V2 재설계서 **테스트째 소실** — HardBlockCode+_chk+양 루프 env+shadow 미러). ⚠️적대검수가 초판 S1 2건 적발·수정: ①ShadowBook 오배선 크래시 ②**나이 클럭 역전**(ts_iso=fetch 시각 > 틱클럭 → age 항상 음수 = 게이트 영원 inert·테스트는 프로덕션 불가능 배치로 거짓 초록) → manage 시점 벽시계로 정정·재검수 4/4 FIXED.
