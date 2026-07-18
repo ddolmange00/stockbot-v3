@@ -27,7 +27,7 @@ _EXPECTED_SCHEMA = "surface_snapshot.v1"
 
 _SECTION_KEYS = (
     "system", "performance", "positions", "scenarios", "watchlist", "candidates", "sector_rs",
-    "intake_funnel", "us_market",
+    "intake_funnel", "us_market", "interpretation",
 )
 
 
@@ -84,11 +84,19 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "provenance": {"git_sha": None, "generator": None, "run_id": None},
             **section,
         },
+        # 해석 브리핑(owner 2026-07-19): producer _read_interpretation blank 형상 미러.
+        "interpretation": {
+            "market_thesis": None, "us_impact_on_kr": None, "news_notes": [],
+            "kr_news_notes": [], "caveats": None, "model": None,
+            "generated_at_utc": None, "kst_date": None,
+            **section,
+        },
         # 전일 미국장(owner 2026-07-19): producer _read_us_market blank 형상 미러(§6 drift 가드).
         "us_market": {
             "quotes": [],
             "news": [],
             "sectors": [],
+            "earnings": [],
             "kst_date": None,
             "fetched_at_utc": None,
             **section,

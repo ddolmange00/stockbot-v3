@@ -51,7 +51,7 @@ def refresh_us_market_brief(
         # 스키마 업그레이드 재fetch: 오늘자라도 "sectors" 키가 없으면(구 스키마 캐시) stale 취급 —
         # 새 필드가 다음 날까지 빈 채 남는 것 방지. 정상 운영에선 하루 1회 그대로.
         if (cached is not None and cached.get("kst_date") == today_kst
-                and "sectors" in cached):
+                and "sectors" in cached and "earnings" in cached):
             return cached  # 오늘 이미 fetch — no-op(fetch 0)
         if not api_key or not api_key.strip():
             # 키 부재 = honest None. 캐시가 남아 있으면 구 브리핑이라도 반환(asof 정직).
@@ -62,6 +62,13 @@ def refresh_us_market_brief(
         quotes = client.fetch_us_market_snapshot()  # fail-soft: 실패 심볼 결측
         sectors = client.fetch_us_sector_snapshot()  # 섹터 로테이션 11종(owner — 어느 섹터가 핫했나)
         news = client.fetch_market_news(limit=_NEWS_LIMIT)  # fail-soft: 실패 = []
+        # 미장 실적 캘린더(향후 14일·일 1콜 — plan_desk_report §3). amc/bmo = 내일 국장 갭 축.
+        from datetime import date, timedelta
+        _d0 = date.fromisoformat(f"{today_kst[:4]}-{today_kst[4:6]}-{today_kst[6:]}") \
+            if len(today_kst) == 8 else date.fromisoformat(today_kst)
+        earnings = client.fetch_earnings_calendar(
+            from_date=_d0.isoformat(), to_date=(_d0 + timedelta(days=14)).isoformat(),
+        )
         if not quotes and not news:
             # 전량 실패 — 구 캐시 유지(있으면). 오늘자 빈 캐시로 덮어 어제 데이터를 지우지 않는다.
             logger.warning("us_market_brief: finnhub 전량 실패 — 구 캐시 유지")
@@ -85,6 +92,8 @@ def refresh_us_market_brief(
                 ),
                 key=lambda r: r["change_pct"], reverse=True,
             ),
+            # 미장 실적 캘린더(향후 14일·date 오름차순 — 표시가 곧 일정표).
+            "earnings": sorted(earnings, key=lambda r: (r["date"], r["symbol"])),
             # url = 클릭 이동(owner "제목만 띡 = 알 수 없다") · summary = Finnhub 제공 요약(해석 재료).
             "news": [
                 {"headline": n.headline, "source": n.source, "ts_epoch": n.ts_epoch,

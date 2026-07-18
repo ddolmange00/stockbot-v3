@@ -132,6 +132,38 @@ class _SurfaceExportScheduler:
             self._stop.wait(self._period)
 
 
+class _InterpretationScheduler:
+    """해석 브리핑 데몬(owner 2026-07-19) — 스냅샷 fingerprint 가 바뀌면 로컬 LLM(Ollama) 해석 1회.
+
+    Fail-soft by construction: refresh_interpretation_brief 는 절대 raise 하지 않는다(자체 방어) +
+    daemon 스레드라 trade tick 무접촉. LLM = Advisor(표시 전용·매매 결정 무접촉). 주기 60s 폴이지만
+    fingerprint 캐시라 실제 생성은 스캔/미장 데이터 갱신 시에만(로컬 LLM — API 비용 0).
+    env: INTERPRETATION_BRIEF_ENABLED(기본 true)·INTERPRETATION_MODEL(기본 qwen2.5:7b).
+    """
+
+    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        self._settings = settings
+        self._stop = stop
+        self._period = 60.0
+
+    def _once(self) -> None:
+        from trade.observe.market_context.interpretation_brief import (
+            refresh_interpretation_brief,
+        )
+        from trade.shared.paths import DATA_OBSERVE_DIR, resolve_state_dir
+
+        refresh_interpretation_brief(
+            resolve_state_dir(self._settings),
+            self._settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR,
+            model=self._settings.get("INTERPRETATION_MODEL", "qwen2.5:7b") or "qwen2.5:7b",
+        )
+
+    def run(self) -> None:
+        while not self._stop.is_set():
+            self._once()
+            self._stop.wait(self._period)
+
+
 # S6-B2: 수동 워치리스트 요청 소비 주기 기본(초). env ``WATCHLIST_INTAKE_SEC`` 로 조정.
 _DEFAULT_WATCHLIST_INTAKE_SEC = 15.0
 
@@ -432,6 +464,11 @@ def main(argv: list[str] | None = None) -> None:
         target=surface_exporter.run, name="surface-export", daemon=True
     )
     surface_thread.start()
+
+    # 해석 브리핑 데몬(owner 2026-07-19) — 로컬 LLM Advisor(표시 전용·fingerprint 캐시·fail-soft).
+    if settings.get_bool("INTERPRETATION_BRIEF_ENABLED", True):
+        interpreter = _InterpretationScheduler(settings, stop=stop)
+        threading.Thread(target=interpreter.run, name="interpretation", daemon=True).start()
 
     # S6-B2: keyless 표면의 수동 워치리스트 등록/제거 요청 마커 소비 데몬(fail-soft·큐레이션만·매매 무접촉).
     watch_intake = _WatchlistIntakeScheduler(settings, stop=stop)

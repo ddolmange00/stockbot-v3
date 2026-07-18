@@ -202,6 +202,40 @@ class FinnhubClient:
                 out.append(q)
         return out
 
+    def fetch_earnings_calendar(
+        self, *, from_date: str, to_date: str, limit: int = 40,
+    ) -> list[dict]:
+        """미장 실적 캘린더(무료 티어 — OpenAPI spec freeTier 명시·조사 2026-07-19). 실패 = [](fail-soft).
+
+        반환 행 = {date, symbol, hour(amc/bmo/dmh), eps_estimate, revenue_estimate}(화이트리스트).
+        hour 가 "오늘 밤 발표 → 내일 국장 갭" 컨텍스트의 핵심 축. 날짜 = YYYY-MM-DD.
+        """
+        try:
+            payload = self._fetch("/calendar/earnings", {"from": from_date, "to": to_date})
+        except Exception as exc:
+            logger.warning("finnhub earnings calendar fetch failed: %s", exc)
+            return []
+        rows = payload.get("earningsCalendar") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            return []
+        out: list[dict] = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            date = str(r.get("date") or "").strip()
+            symbol = str(r.get("symbol") or "").strip()
+            if not date or not symbol:
+                continue
+            out.append({
+                "date": date, "symbol": symbol,
+                "hour": str(r.get("hour") or "").strip() or None,
+                "eps_estimate": _finite(r.get("epsEstimate")),
+                "revenue_estimate": _finite(r.get("revenueEstimate")),
+            })
+            if len(out) >= limit:
+                break
+        return out
+
     def fetch_market_news(self, *, category: str = "general", limit: int = 20) -> list[UsNewsItem]:
         """시장 전체 뉴스 헤드라인(무료·매크로 촉매 원천). 실패 → [](fail-soft)."""
         try:

@@ -1247,13 +1247,65 @@ def _read_us_market(state_dir: Path) -> dict[str, Any]:
             "label": str(s.get("label") or ""),
             "change_pct": _finite(s.get("change_pct")),
         })
+    earnings = []
+    for e in raw.get("earnings") or []:
+        if not isinstance(e, dict) or not e.get("date") or not e.get("symbol"):
+            continue
+        earnings.append({
+            "date": str(e.get("date")), "symbol": str(e.get("symbol")),
+            "hour": e.get("hour") if isinstance(e.get("hour"), str) else None,
+            "eps_estimate": _finite(e.get("eps_estimate")),
+        })
     return {
-        "quotes": quotes, "news": news, "sectors": sectors,
+        "quotes": quotes, "news": news, "sectors": sectors, "earnings": earnings,
         "kst_date": raw.get("kst_date") if isinstance(raw.get("kst_date"), str) else None,
         "fetched_at_utc": (
             raw.get("fetched_at_utc") if isinstance(raw.get("fetched_at_utc"), str) else None
         ),
         "blank_reason": None if (quotes or news) else "캐시에 데이터 0(fetch 실패 지속)",
+    }
+
+
+def _read_interpretation(state_dir: Path) -> dict[str, Any]:
+    """해석 브리핑(interpretation_brief.json — 로컬 LLM Advisor 산출) 화이트리스트 투영.
+
+    거울 원칙: 해석의 입력 = 이 스냅샷 자신(봇 산출 사실만)·producer 가 스키마 검증+환각 뉴스 차단.
+    표시층은 model/generated_at 을 함께 노출("AI 해석" 정직 라벨). 부재 = honest blank(LLM 미가동 등).
+    """
+    raw = read_json_or_none(state_dir / "interpretation_brief.json")
+    blank = {"market_thesis": None, "us_impact_on_kr": None, "news_notes": [],
+             "kr_news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
+             "kst_date": None,
+             "blank_reason": "해석 브리핑 없음 — Ollama 미가동/스캔 전(Advisor 표시 전용)"}
+    if not isinstance(raw, dict):
+        return blank
+
+    def _s(k: str) -> str | None:
+        v = raw.get(k)
+        return v if isinstance(v, str) and v.strip() else None
+
+    def _note_list(key: str, fields: tuple) -> list:
+        out = []
+        for n in raw.get(key) or []:
+            if not isinstance(n, dict):
+                continue
+            row = {f: (n.get(f) if isinstance(n.get(f), str) else None) for f in fields}
+            if any(row.values()):
+                out.append(row)
+        return out
+
+    thesis = _s("market_thesis")
+    us_imp = _s("us_impact_on_kr")
+    return {
+        "market_thesis": thesis,
+        "us_impact_on_kr": us_imp,
+        "news_notes": _note_list("news_notes", ("headline", "why_matters", "kr_impact")),
+        "kr_news_notes": _note_list("kr_news_notes", ("title", "implication")),
+        "caveats": _s("caveats"),
+        "model": _s("model"),
+        "generated_at_utc": _s("generated_at_utc"),
+        "kst_date": _s("kst_date"),
+        "blank_reason": None if (thesis or us_imp) else "해석 생성 실패 지속(구 캐시도 무효)",
     }
 
 
@@ -1312,6 +1364,8 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         ),
         # 전일 미국장 브리핑(owner 2026-07-19) — us_market_brief 일 캐시 직독(표시 전용·추가 fetch 0).
         "us_market": _read_us_market(state_dir),
+        # 해석 브리핑(로컬 LLM Advisor — 입력 = 이 스냅샷 자신·표시 전용·집행 게이트 아님).
+        "interpretation": _read_interpretation(state_dir),
     }
 
 

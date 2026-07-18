@@ -35,7 +35,7 @@ def test_refresh_fetches_once_per_kst_day(tmp_path, monkeypatch):
     assert b1["news"][0]["url"] == "https://reuters.com/x"
     assert b1["news"][0]["summary"].startswith("FOMC")
     n_first = len(calls)
-    assert n_first == 15  # quote 3 + sector 11 + news 1
+    assert n_first == 16  # quote 3 + sector 11 + earnings 1 + news 1
     # 같은 날 재호출 = fetch 0(캐시 직독)
     b2 = refresh_us_market_brief("k", tmp_path, now=_NOW)
     assert len(calls) == n_first and b2["kst_date"] == "2026-07-19"
@@ -118,7 +118,7 @@ def test_old_schema_cache_refetches_same_day(tmp_path, monkeypatch):
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
         "kst_date": "2026-07-19", "fetched_at_utc": "x", "quotes": [], "news": []}))
     got = refresh_us_market_brief("k", tmp_path, now=_NOW)
-    assert got is not None and len(got["sectors"]) == 11 and len(calls) == 15
+    assert got is not None and len(got["sectors"]) == 11 and len(calls) == 16
 
 
 def test_surface_export_projects_sectors_and_news_links(tmp_path):

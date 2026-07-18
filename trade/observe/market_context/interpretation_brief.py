@@ -1,0 +1,209 @@
+"""해석 브리핑 producer — 봇 산출 사실을 로컬 LLM(Ollama)이 증권사 리포트체로 해석(Advisor·표시 전용).
+
+owner 2026-07-19: "지수·뉴스 띡띡 나열이 아니라 왜/어디에/무슨 영향인지 해석이 있어야 한다. 단
+대시보드 따로 구현 금지 — 봇이 해석하고 화면은 투영만"(거울 원칙). 이 모듈이 그 해석의 producer 다:
+
+- **입력 = surface_snapshot.json 그대로**(러너 자신이 export 한 사실 — 대시보드가 보는 것과 동일
+  원천 = 거울 정합·해석이 화면에 없는 사실을 참조할 수 없음): market_context(레짐·posture)·
+  us_market(지수·섹터·뉴스)·news_digest(봇 실참조 국장 뉴스)·candidates 상위.
+- **LLM = Advisor only**(architecture.md): 해석·설명문 생성만. 매매 결정 무접촉(집행 게이트 아님).
+  출력은 JSON 스키마 검증 + **입력에 없는 헤드라인 발명 차단**(news_note 는 입력 헤드라인과 매칭될
+  때만 채택 — 환각 뉴스 드롭). illegal 출력 = 전체 드롭 + 로그(부분 신뢰 금지).
+- **fingerprint 캐시**: (kst_date, 스캔 created_at, us kst_date) 가 같으면 재생성 0 — 스캔이 돌 때만
+  1회 생성(로컬 LLM 이라 비용 0·시간만). 러너의 전용 데몬 스레드가 주기 폴.
+- fail-soft 전 계층: ollama 미가동/타임아웃/스키마 불일치 = 구 브리핑 유지 또는 honest blank.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+INTERPRETATION_FILENAME = "interpretation_brief.json"
+_DEFAULT_MODEL = "qwen2.5:7b"   # 로컬 한국어+JSON 균형(7B — 표시에 모델명 정직 표기)
+_OLLAMA_URL = "http://localhost:11434/api/chat"
+_TIMEOUT_SEC = 420.0            # 로컬 LLM 생성 여유(데몬 스레드 전용 — 매매 틱 무접촉·실측 7B 3분+)
+_MAX_FIELD = 700                # 필드당 클램프(폭주 방지)
+_MAX_NOTES = 5                  # 입력·출력 다이어트(로컬 LLM 생성 시간 실측 보정 — 뉴스 상위 5)
+
+_SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스트다. 아래 JSON 의 '사실'만 사용해
+한국 주식 데이트레이딩 데스크용 해석을 쓴다. 규칙(위반 시 출력 폐기):
+1. 입력에 없는 사실·수치·뉴스를 절대 만들지 마라. 모르는 것은 "입력에 없음"으로 비워라.
+2. 각 해석은 '왜'(원인)와 '그래서'(함의)를 담아라 — 나열 금지.
+3. 출력은 반드시 아래 스키마의 JSON 만: {"market_thesis": "국장 국면 해석(왜 이 국면인가·오늘 데스크가
+   유의할 것·2~4문장)", "us_impact_on_kr": "전일 미장(지수·섹터 로테이션·뉴스)이 오늘 국장에 갖는
+   함의(어느 국장 섹터/성격에 파급인지·2~4문장)", "news_notes": [{"headline": "입력 미장 뉴스 제목
+   그대로", "why_matters": "이 뉴스가 왜 시장에 중요한가 1~2문장", "kr_impact": "국장 어느
+   섹터/종목군에 어떤 방향 영향 1~2문장"}], "kr_news_notes": [{"title": "입력 국장 뉴스 제목 그대로",
+   "implication": "이 기사가 해당 종목 관측에 갖는 함의 1~2문장"}], "caveats": "이 해석의 한계·확인
+   필요한 것 1~2문장"}. 한국어로 써라."""
+
+
+def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
+    """스냅샷 → LLM 입력 사실 축약(화이트리스트·토큰 절약). 핵심 결측 = None(해석 생략)."""
+    cand = snap.get("candidates") or {}
+    mc = cand.get("market_context") or {}
+    us = snap.get("us_market") or {}
+    if not mc.get("kospi") and not us.get("quotes"):
+        return None  # 해석할 사실 자체가 없음(봇 export 전) — honest 생략
+    return {
+        "국장_시장국면": {
+            "종합": mc.get("market_regime"),
+            "코스피": {k: (mc.get("kospi") or {}).get(k) for k in
+                       ("trend_state", "volatility_state", "composite_regime", "posture",
+                        "kr_flow_state", "breadth_state")},
+            "코스피_단기": (mc.get("kospi") or {}).get("short"),
+            "코스닥": {k: (mc.get("kosdaq") or {}).get(k) for k in
+                       ("trend_state", "volatility_state", "composite_regime", "posture")},
+        },
+        "전일_미장": {
+            "지수": us.get("quotes"),
+            "섹터_로테이션_등락순": us.get("sectors"),
+            "뉴스": [{"headline": n.get("headline"), "summary": n.get("summary")}
+                     for n in (us.get("news") or [])[:_MAX_NOTES]],
+        },
+        "국장_봇_실참조_뉴스": [
+            {"symbol": r.get("symbol"), "title": r.get("title"), "tags": r.get("tags")}
+            for r in (cand.get("news_digest") or [])[:_MAX_NOTES]
+        ],
+        "관찰_상위후보": [
+            {"symbol": r.get("symbol"), "전략": r.get("scan_strategy"),
+             "섹터RS": r.get("sector_rs_flag")}
+            for r in (cand.get("top") or [])[:5]
+        ],
+    }
+
+
+def _fingerprint(snap: dict[str, Any], kst_date: str) -> str:
+    cand = snap.get("candidates") or {}
+    us = snap.get("us_market") or {}
+    return f"{kst_date}|{cand.get('created_at_utc')}|{us.get('kst_date')}"
+
+
+def _clip(v: Any, n: int = _MAX_FIELD) -> str | None:
+    return str(v)[:n] if isinstance(v, str) and v.strip() else None
+
+
+def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
+    """LLM 출력 스키마 검증 + 환각 뉴스 차단. 불일치 = None(전체 드롭 — 부분 신뢰 금지)."""
+    if not isinstance(raw, dict):
+        return None
+    thesis = _clip(raw.get("market_thesis"))
+    us_impact = _clip(raw.get("us_impact_on_kr"))
+    if thesis is None and us_impact is None:
+        return None  # 핵심 해석 전무 = 폐기
+    in_us_heads = [
+        str(n.get("headline") or "") for n in
+        (facts.get("전일_미장") or {}).get("뉴스") or []
+    ]
+    in_kr_titles = [
+        str(r.get("title") or "") for r in facts.get("국장_봇_실참조_뉴스") or []
+    ]
+
+    def _match(txt: str | None, pool: list[str]) -> str | None:
+        """LLM 이 쓴 제목을 입력 풀과 대조 — 부분 포함이면 입력 원문으로 정규화, 아니면 None(발명 드롭)."""
+        if not txt:
+            return None
+        for orig in pool:
+            if txt[:40] in orig or orig[:40] in txt:
+                return orig
+        return None
+
+    notes = []
+    for n in (raw.get("news_notes") or [])[:_MAX_NOTES]:
+        if not isinstance(n, dict):
+            continue
+        head = _match(_clip(n.get("headline"), 300), in_us_heads)
+        if head is None:
+            continue  # 입력에 없는 뉴스 해석 = 환각 → 드롭
+        notes.append({"headline": head, "why_matters": _clip(n.get("why_matters")),
+                      "kr_impact": _clip(n.get("kr_impact"))})
+    kr_notes = []
+    for n in (raw.get("kr_news_notes") or [])[:_MAX_NOTES]:
+        if not isinstance(n, dict):
+            continue
+        title = _match(_clip(n.get("title"), 300), in_kr_titles)
+        if title is None:
+            continue
+        kr_notes.append({"title": title, "implication": _clip(n.get("implication"))})
+    return {
+        "market_thesis": thesis,
+        "us_impact_on_kr": us_impact,
+        "news_notes": notes,
+        "kr_news_notes": kr_notes,
+        "caveats": _clip(raw.get("caveats")),
+    }
+
+
+def _default_generate(model: str, facts: dict[str, Any]) -> Any:
+    """Ollama /api/chat (format=json·저온). 실패는 caller 가 잡는다."""
+    resp = httpx.post(_OLLAMA_URL, json={
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
+        ],
+        "format": "json",
+        "stream": False,
+        "options": {"temperature": 0.2},
+    }, timeout=_TIMEOUT_SEC)
+    resp.raise_for_status()
+    return json.loads(resp.json()["message"]["content"])
+
+
+def refresh_interpretation_brief(
+    state_dir: str | Path, observe_dir: str | Path, *,
+    model: str = _DEFAULT_MODEL, now=None, generate_fn=None,
+) -> dict[str, Any] | None:
+    """해석 브리핑 갱신(fingerprint 캐시 — 스캔/미장 데이터가 바뀐 경우에만 LLM 1회). 절대 raise 없음.
+
+    반환 = 현재 브리핑 dict(생성 실패 = 구 브리핑 유지·전무 = None). 화면 정직성: model·
+    source_fingerprint·generated_at 을 함께 영속(표시층이 "AI 해석(모델·시점)" 라벨).
+    """
+    try:
+        out_path = Path(state_dir) / INTERPRETATION_FILENAME
+        snap = read_json_or_none(Path(observe_dir) / "surface_snapshot.json")
+        if not isinstance(snap, dict):
+            return read_json_or_none(out_path) if out_path.exists() else None
+        kst_date = market_trading_date("KR", now)
+        fp = _fingerprint(snap, kst_date)
+        cached = read_json_or_none(out_path)
+        if isinstance(cached, dict) and cached.get("source_fingerprint") == fp:
+            return cached  # 같은 사실 = 재생성 0
+        facts = _facts_from_snapshot(snap)
+        if facts is None:
+            return cached if isinstance(cached, dict) else None
+        gen = generate_fn if generate_fn is not None else _default_generate
+        raw = gen(model, facts)
+        brief = _validate(raw, facts)
+        if brief is None:
+            logger.warning("interpretation_brief: LLM 출력 스키마 불일치 — 이번 사이클 폐기(구 브리핑 유지)")
+            return cached if isinstance(cached, dict) else None
+        brief.update({
+            "kst_date": kst_date,
+            "generated_at_utc": utc_now_iso(),
+            "model": model,
+            "source_fingerprint": fp,
+        })
+        write_json(out_path, brief)
+        logger.info("interpretation_brief: 재생성(model=%s notes=%d/%d)",
+                    model, len(brief["news_notes"]), len(brief["kr_news_notes"]))
+        return brief
+    except Exception as exc:  # 데몬 무중단 계약
+        logger.warning("interpretation_brief refresh skipped (fail-soft): %s", exc)
+        try:
+            cached = read_json_or_none(Path(state_dir) / INTERPRETATION_FILENAME)
+            return cached if isinstance(cached, dict) else None
+        except Exception:
+            return None
+
+
+__all__ = ["INTERPRETATION_FILENAME", "refresh_interpretation_brief"]

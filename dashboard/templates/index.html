@@ -278,6 +278,10 @@
         </div>
       </section>
       <section>
+        <h2>🧠 데스크 해석 리포트 <span class="hint muted" id="interpMeta">AI 해석(로컬 LLM·Advisor) — 입력 = 봇 산출 사실만·집행 게이트 아님</span></h2>
+        <div class="body"><div id="interpretation"></div></div>
+      </section>
+      <section>
         <h2>🌎 전일 미국장 <span class="hint muted" id="usMktMeta">Finnhub 일 1회(KST) 캐시 — ETF 프록시(지수 직접 무료 부재)·시장 뉴스</span></h2>
         <div class="body"><div id="usMarket"></div></div>
       </section>
@@ -2040,11 +2044,36 @@
       ).join("");
     }
 
+    // 데스크 해석 리포트(owner 2026-07-19) — surface.interpretation(로컬 LLM Advisor 산출 투영).
+    // 거울 원칙: 해석의 입력 = 봇 산출 사실만(producer 가 환각 뉴스 차단)·화면은 투영+정직 라벨.
+    function paintInterpretation(surface) {
+      const el = $("interpretation");
+      if (!el) return;
+      const it = (surface || {}).interpretation || {};
+      if (!it.market_thesis && !it.us_impact_on_kr) {
+        el.innerHTML = `<div class="empty">${esc(it.blank_reason || "해석 브리핑 없음")}</div>`;
+        return;
+      }
+      if ($("interpMeta")) $("interpMeta").textContent =
+        `AI 해석(${it.model || "로컬 LLM"} · ${it.kst_date || ""}) — 입력 = 봇 산출 사실만 · 집행 게이트 아님(Advisor)`;
+      const block = (title, body) => body ? `<div style="margin-bottom:8px"><div class="muted" style="font-size:11px;margin-bottom:2px">${title}</div><div style="font-size:12.5px;line-height:1.55">${esc(body)}</div></div>` : "";
+      const krNotes = (it.kr_news_notes || []).map(n =>
+        `<div style="padding:3px 0;font-size:12px"><span class="muted">▸</span> <b>${esc((n.title||"").slice(0,60))}${(n.title||"").length>60?"…":""}</b> — ${esc(n.implication || "")}</div>`).join("");
+      el.innerHTML =
+        block("국장 국면 해석", it.market_thesis)
+        + block("전일 미장 → 오늘 국장 함의", it.us_impact_on_kr)
+        + (krNotes ? `<div style="margin-bottom:8px"><div class="muted" style="font-size:11px;margin-bottom:2px">봇 참조 국장 뉴스 해석</div>${krNotes}</div>` : "")
+        + (it.caveats ? `<div class="muted" style="font-size:11px">⚠ 한계: ${esc(it.caveats)}</div>` : "");
+    }
+
     // 전일 미국장(owner 2026-07-19) — surface.us_market(us_market_brief 일 캐시 투영·표면 fetch 0).
     function paintUsMarket(surface) {
       const el = $("usMarket");
       if (!el) return;
       const us = (surface || {}).us_market || {};
+      // 해석 조인(봇 producer 가 검증한 headline 매칭만 — 표면 발명 0): 헤드라인별 why/국장 함의.
+      const interpByHead = new Map(((surface || {}).interpretation || {}).news_notes
+        ? (surface.interpretation.news_notes || []).map(n => [n.headline, n]) : []);
       const quotes = us.quotes || [], news = us.news || [];
       if (!quotes.length && !news.length) {
         el.innerHTML = `<div class="empty">${esc(us.blank_reason || "미장 브리핑 없음")}</div>`;
@@ -2078,16 +2107,27 @@
         const head = n.url
           ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer" style="color:inherit">${esc(n.headline)} ↗</a>`
           : esc(n.headline);
-        const body = n.summary
-          ? `<details style="margin-top:2px"><summary class="muted" style="cursor:pointer;font-size:10.5px">요약</summary><div class="muted" style="font-size:11px;padding:3px 0 0 8px">${esc(n.summary)}</div></details>`
+        const it = interpByHead.get(n.headline);
+        const interpLine = it && (it.why_matters || it.kr_impact)
+          ? `<div style="font-size:11px;padding:2px 0 0 8px;border-left:2px solid rgba(122,162,247,.4);margin-top:3px;padding-left:8px">${it.why_matters?`<span class="muted">왜:</span> ${esc(it.why_matters)} `:""}${it.kr_impact?`<span class="muted">국장:</span> ${esc(it.kr_impact)}`:""}</div>`
           : "";
+        const body = (n.summary
+          ? `<details style="margin-top:2px"><summary class="muted" style="cursor:pointer;font-size:10.5px">요약</summary><div class="muted" style="font-size:11px;padding:3px 0 0 8px">${esc(n.summary)}</div></details>`
+          : "") + interpLine;
         return `<div style="padding:4px 0;border-bottom:1px solid rgba(42,52,65,.4);font-size:12px">
            <div style="display:flex;align-items:baseline;gap:8px">
              <span style="flex:1;min-width:0">${head}</span>
              <span class="muted" style="flex:0 0 auto;font-size:10.5px">${esc(n.source || "")} · ${relEpoch(n.ts_epoch)}</span>
            </div>${body}</div>`;
       }).join("");
-      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${newsRows}`;
+      // 미장 실적 캘린더(향후 14일·Finnhub 무료 티어): amc=장후·bmo=장전 — "오늘 밤 발표 → 내일 국장 갭" 축.
+      const earn = us.earnings || [];
+      const hourKo = h => h === "amc" ? "장후" : h === "bmo" ? "장전" : h || "";
+      const earnLine = earn.length ? `
+        <details style="margin-bottom:8px"><summary class="muted" style="cursor:pointer;font-size:11px">📅 미장 실적 캘린더(향후 14일 · ${earn.length}건)</summary>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;padding:5px 0">${earn.slice(0,30).map(e =>
+          `<span style="font-size:10.5px;padding:2px 7px;border:1px solid rgba(42,52,65,.5);border-radius:5px"><b>${esc(e.symbol)}</b> <span class="muted">${esc(e.date.slice(5))} ${hourKo(e.hour)}</span></span>`).join("")}</div></details>` : "";
+      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${earnLine}${newsRows}`;
     }
 
     function paintBriefing(surface) {
@@ -2095,6 +2135,7 @@
       paintMarketVerdict(surface);
       paintNewsDigest(surface);
       paintUsMarket(surface);
+      paintInterpretation(surface);
       const sys = surface.system || {}, cand = surface.candidates || {};
       const perf = surface.performance || {};
       const sc = surface.scenarios || {};
