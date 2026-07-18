@@ -55,6 +55,13 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-19 — ★레짐 trend x vol 결합(manage 실반영)+미장 해석축+★거울 원칙(신뢰-임계 red line) (커밋 6c73df4·11706/0·봇 PID 44274)]**
+**① manage 레짐 결합(owner 승인)**: `effective_manage_regime` — bull ∧ elevated/panic → sideways(+여유 중립화·demote-only)·bear 유지·vol None fail-open. 피드가 같은 완료봉으로 vol 분류(KOSDAQ board 프로파일). live/shadow 동일 규칙·**cohort 스탬프 순수 trend 유지**(감사 확증). safety-auditor 5초점 apply-safe·latent L1(_REGIME_SIDEWAYS) = 상수 제거+demote-only 계약 docstring lock. **이제 패닉 급락장에서 bull +0.4 여유가 0(중립)으로** — 실전 첫 관측 = 월요일.
+**② 미장 해석축(owner "누가 저렇게 간단하게")**: SPDR 섹터 ETF 11종 크로스섹션 → "에너지 주도·커뮤니케이션 최약" 서사+칩(가격 퍼포먼스 = 정직 프록시·수급 달러플로 무료 부재) · 뉴스 클릭 이동+summary 접이 · NAVER digest 원문 url 관통(다음 스캔부터). 프로덕션 실확인(섹터 11종 실데이터).
+**③ ★거울 원칙(owner 신뢰-임계 red line — memory feedback-dashboard-mirror-only-20260719)**: 대시보드 = 봇 실사고의 실시간 검증 창(결함 발견 장치) — **봇이 사고하지 않는 방식을 화면이 보여주는 순간 신뢰 끝**. 새 화면 요소 = 소비 계보 질문 강제(실소비 없으면 배선/브리핑 라벨/제거). 자가 감사 적발 1건(행동 컬럼 posture 어미 = 봇 미소비) 즉시 제거 + 오늘의 판 소비 경계 정직 표기.
+**잔여(귀속)**: 해석 리포트(뉴스가 왜/실적·경제 캘린더 — Ollama Advisor 아키텍처 제안 owner 판단 대기)·P3 배수 trend x vol 적용 여부(별도 정책)·경제지표 캘린더 무료 소스 조사·flip/prior shadow 보정.
+**다음**: 월요일 = 주말 전체(A~D·posture·레짐 결합·미장 해석) 첫 실장중 관측 + F-P probe·FHPUP02140000·F-5.
+─────────────────────────────────────────
 현재: **[2026-07-19 — ★미장 브리핑 배선+운영 페이지+봇 재기동: A~D·posture 전부 프로덕션 관통 (커밋 adf507a·11703/0)]**
 **미장 브리핑(owner "미장 소식 안 들어옴" 해소)**: `us_market_brief.py`(Finnhub **첫 소비처** — KST 일 캐시·같은 날 fetch 0·키부재/전량실패 = 구 캐시 유지) → runner export 데몬 refresh → surface "us_market" 섹션 → 대시보드 "전일 미국장" 카드. **프로덕션 실확인**: FINNHUB 키 trade.env 존재 → 재기동 즉시 실데이터 적재(SPY -0.99%·DIA -0.77%·QQQ -1.50% + 실뉴스 헤드라인). SurfaceReader offline 미러 drift 가드가 누락 적발 → 등재.
 **운영/개발 페이지(/dev·owner "PID·실시간 터미널 로그")**: `dev_reader.py`(.run PID 생사 = os.kill+ps 모듈 토큰 stale-PID 방어[restart_bot 미러]·로그 테일 = 화이트리스트·역방향 seek·시크릿 표시층 마스킹) + 터미널 스타일 페이지(데몬 테이블·로그 뷰어 자동새로고침 2s·자동스크롤·WARN/ERROR 색상). read-only·프로세스 제어 0(start/stop = 스크립트 소관 안전 경계).
@@ -127,11 +134,6 @@
 **검수**: code-reviewer MERGE-OK·MINOR 3 즉시 봉합(market_context _finite=손상 NaN 이 Starlette 500→전 패널 blank 차단·blank shape 통일·섹터 중복). cum 단위 외부 교차검증(언론 "11일 ~22조"=일평균 2조 ↔ cum20 -40.6조/20일·파서 버그 아님).
 **⚠️ 러너 재시작 필요**: 실가동 봇(PID)의 surface_export 는 구버전 데몬이라 스냅샷을 구스키마로 덮음 — W0 프로덕션 반영은 봇 재기동 후.
 **다음**: 대시보드 W1(KIS 실시간 섹터 FHPUP02140000·미장 FHKST03030100·후보 sector 스탬프·뉴스) = 월요일 probe 게이트. 신선도 F-5 집행 재정의·F-P probe 도 월요일.
-─────────────────────────────────────────
-현재: **[2026-07-17 밤 — ★A-트랙(게이트 없는 미배선) 완주: 러너 구조 트레일·lattice inversion·DART 호재 conviction 축 (커밋 5종·11541/0)]**
-**A3+A4(`d63dcf2`)**: RUNNER 구조 트레일(live_swing_low 3항 max — 구 structure_lo는 entry-캡이라 러너 inert 실측·raise-only grok 교차 TRUE·버퍼 0.3ATR prior) + 관리 우선순위 inversion 수정(이익보호 EXIT가 스탑상향 TIGHTEN 선점·위험 감소 방향·P0~P5 선언 lattice). safety-auditor 통과.
-**A2(`6e1e256`·`729acec`·`dd2d203`)**: DART 호재(자사주+30·공급계약+20·무상증자+10 — 기생산·기폴링인데 미소비였던 "최대 알파 갭")→catalyst_bias 배선. 양성 전용·min_axes≥2 우회 불가(호재 단독 불타기 불가)·EXIT 불생성·추가 API 콜 0·prior env 3노브. owner 비전 "추세 좋고 뉴스 좋고 눌릴 때 불타기" = 축≥2+문턱+catalyst 문턱 넘김으로 구현.
-**잔여**: ladder_forecast_gate catalyst 미관통(설계 판단)·stop-fill 캡(라이브 attended)·buffer/prior 보정(평일 shadow)·눌림-재개 AddSpec(승자 표본 게이트)·P-1~P-5 owner.
 ─────────────────────────────────────────
 현재: **[2026-07-17 저녁 — ★W7 polish까지 전부 마감: MINOR/latent 16건 해소·활성로그 프루닝 S2 근본수정 (커밋 5종·tree clean)]**
 **polish 커밋**: `9078294`(enqueue 병합 재설계=coord_source 정직+raise-only 단일로직·plan_risk 전-leg 재계산·resolve_state_dir 12사이트)·`1ef2674`(2-lane 표시 보완)·`81aed64`(retention 활성 데몬 로그 구조 제외 — 'mtime 최신=활성' 가정 오류 근본수정)·원장 정산 2종. 발주 경로 diff 0(git 실측)·전체 **11482 passed/0 failed**·code-reviewer 합산 MERGE-OK. 봇 = 실전 조회 전용 건강 가동(18:54 로그 활성).

@@ -3071,3 +3071,11 @@ traceability 결함). 코인봇 방법론(slice별 replay +EV→2-lens→배선,
 **SSOT = flow_V2/UPGRADE_CAMPAIGN.md §2 완료 선언.** findings 15건 = 14 해소 + A-2 축소만 평일 실측 게이트(계측 배선 완료). qa 최종 검증 PASS: **11386 passed/0 failed·ruff 0·import 10/10·boot guard 60/60·안전 불변식 diff 0**.
 **핵심 변화**: 발화=사건확증 기반(S-1 강등 브리지·리테스트 래치 승격), leg2 SetupValidityGate(S-2), TP situation 분기 8종(S-3), enter2/leg2 단일 SSOT, 접근성격 돌파/유지 라우팅, deny 원장(검열 방지), 분봉 확정봉 사건 어휘, 대시보드 트레이더 화면(W6-S1~5: R/MFE/MAE·도면·퍼널·cohort·SL 발산 감시). order-path 2건 = grok-4.5+codex 교차(owner 캠페인 한정 재승인).
 **다음(owner)**: ①§7 승인 대기 P-1~P-5(EOD 승자·arm_r 확인·M-harness 처분·at-touch·leg2-우위 분배) ②평일 shadow 가동 → prior 보정 항목 일괄(각 plan.md 등재) ③라이브 점화 전 Grok 교차(attended 체크리스트).
+
+
+## STATUS 커서 이관 (2026-07-19 4차·verbatim)
+
+현재: **[2026-07-17 밤 — ★A-트랙(게이트 없는 미배선) 완주: 러너 구조 트레일·lattice inversion·DART 호재 conviction 축 (커밋 5종·11541/0)]**
+**A3+A4(`d63dcf2`)**: RUNNER 구조 트레일(live_swing_low 3항 max — 구 structure_lo는 entry-캡이라 러너 inert 실측·raise-only grok 교차 TRUE·버퍼 0.3ATR prior) + 관리 우선순위 inversion 수정(이익보호 EXIT가 스탑상향 TIGHTEN 선점·위험 감소 방향·P0~P5 선언 lattice). safety-auditor 통과.
+**A2(`6e1e256`·`729acec`·`dd2d203`)**: DART 호재(자사주+30·공급계약+20·무상증자+10 — 기생산·기폴링인데 미소비였던 "최대 알파 갭")→catalyst_bias 배선. 양성 전용·min_axes≥2 우회 불가(호재 단독 불타기 불가)·EXIT 불생성·추가 API 콜 0·prior env 3노브. owner 비전 "추세 좋고 뉴스 좋고 눌릴 때 불타기" = 축≥2+문턱+catalyst 문턱 넘김으로 구현.
+**잔여**: ladder_forecast_gate catalyst 미관통(설계 판단)·stop-fill 캡(라이브 attended)·buffer/prior 보정(평일 shadow)·눌림-재개 AddSpec(승자 표본 게이트)·P-1~P-5 owner.
