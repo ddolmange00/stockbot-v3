@@ -3079,3 +3079,18 @@ traceability 결함). 코인봇 방법론(slice별 replay +EV→2-lens→배선,
 **A3+A4(`d63dcf2`)**: RUNNER 구조 트레일(live_swing_low 3항 max — 구 structure_lo는 entry-캡이라 러너 inert 실측·raise-only grok 교차 TRUE·버퍼 0.3ATR prior) + 관리 우선순위 inversion 수정(이익보호 EXIT가 스탑상향 TIGHTEN 선점·위험 감소 방향·P0~P5 선언 lattice). safety-auditor 통과.
 **A2(`6e1e256`·`729acec`·`dd2d203`)**: DART 호재(자사주+30·공급계약+20·무상증자+10 — 기생산·기폴링인데 미소비였던 "최대 알파 갭")→catalyst_bias 배선. 양성 전용·min_axes≥2 우회 불가(호재 단독 불타기 불가)·EXIT 불생성·추가 API 콜 0·prior env 3노브. owner 비전 "추세 좋고 뉴스 좋고 눌릴 때 불타기" = 축≥2+문턱+catalyst 문턱 넘김으로 구현.
 **잔여**: ladder_forecast_gate catalyst 미관통(설계 판단)·stop-fill 캡(라이브 attended)·buffer/prior 보정(평일 shadow)·눌림-재개 AddSpec(승자 표본 게이트)·P-1~P-5 owner.
+
+
+## STATUS 커서 이관 (2026-07-19 5차·verbatim)
+
+현재: **[2026-07-18 — ★대시보드 W0 완료: market_context 관통·"오늘의 판"·섹터 압축 (커밋 f219bc1·11616/0·브라우저 실렌더 확인)]**
+**감사 최대 발견 해소**: 봇이 매일 산출하는 시장 서사(레짐·수급·breadth)를 표면 provenance 화이트리스트(3키)가 전부 드롭 → 대시보드가 "오늘의 판"을 못 그렸다. `_read_market_context` 화이트리스트 투영 + board(KOSPI/KOSDAQ) 관통.
+**화면**: "오늘의 판"(보드별 레짐 카드 bull_panic/bear_elevated·결정적 한 줄 서사 "코스피 주도 위주·코스닥 보수·스탑 못 버티는 국면"·종합 DETERIORATING) + 섹터 압축(상위5/하위5·절대+RS 병기·"시장 −6.04% 급락일 RS 플러스 27/28 오독" 경고·28개 토글) + 미사용 라우트 6·죽은 패널 2 제거 + freshness 26h 정직화. 브라우저 실데이터 렌더 확인(콘솔 에러 0).
+**검수**: code-reviewer MERGE-OK·MINOR 3 즉시 봉합(market_context _finite=손상 NaN 이 Starlette 500→전 패널 blank 차단·blank shape 통일·섹터 중복). cum 단위 외부 교차검증(언론 "11일 ~22조"=일평균 2조 ↔ cum20 -40.6조/20일·파서 버그 아님).
+**⚠️ 러너 재시작 필요**: 실가동 봇(PID)의 surface_export 는 구버전 데몬이라 스냅샷을 구스키마로 덮음 — W0 프로덕션 반영은 봇 재기동 후.
+**다음**: 대시보드 W1(KIS 실시간 섹터 FHPUP02140000·미장 FHKST03030100·후보 sector 스탬프·뉴스) = 월요일 probe 게이트. 신선도 F-5 집행 재정의·F-P probe 도 월요일.
+─────────────────────────────────────────
+현재: **[2026-07-17 저녁 — ★W7 polish까지 전부 마감: MINOR/latent 16건 해소·활성로그 프루닝 S2 근본수정 (커밋 5종·tree clean)]**
+**polish 커밋**: `9078294`(enqueue 병합 재설계=coord_source 정직+raise-only 단일로직·plan_risk 전-leg 재계산·resolve_state_dir 12사이트)·`1ef2674`(2-lane 표시 보완)·`81aed64`(retention 활성 데몬 로그 구조 제외 — 'mtime 최신=활성' 가정 오류 근본수정)·원장 정산 2종. 발주 경로 diff 0(git 실측)·전체 **11482 passed/0 failed**·code-reviewer 합산 MERGE-OK. 봇 = 실전 조회 전용 건강 가동(18:54 로그 활성).
+**owner 결정 대기**: 모의서버 복구 시 롤백 여부·월요일 신규 실전 앱키 주/시세 키 분리 + UPGRADE_CAMPAIGN §7 P-1~P-5.
+**월요일 개장 = re-intake·rescue·워치 강등·2-lane·사건확증 발화의 첫 실전 관측 → prior 보정 사이클 시작.**
