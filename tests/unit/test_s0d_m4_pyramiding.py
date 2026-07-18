@@ -218,6 +218,8 @@ def test_pyramid_env_keys_wired_in_both_loops():
         # 슬라이스 C: velocity catalyst prior 2노브 — live/shadow SAME env(단일소스·드리프트 가드).
         '"VELOCITY_CATALYST_SEVERITY", _mp_def.velocity_catalyst_severity',
         '"VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec',
+        # D-1: LLM 해석 catalyst 노브 — live/shadow SAME env(단일소스·드리프트 가드).
+        '"INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max',
     )
     for mod in (_rl, _ol):
         src = Path(mod.__file__).read_text()

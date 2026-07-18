@@ -217,6 +217,7 @@ from trade.manage.stop_manager import pyramid_new_stop
 
 # replay_feed is NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.replay_feed import NullIndicatorFeed
+from trade.observe.market_context.interpretation_brief import load_severity_map
 from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.providers.dart_client import DartDisclosureProvider
@@ -473,6 +474,8 @@ class OrderRuntime:
     # 슬라이스 A(상황인지 컨텍스트): 종목→섹터 상대 RS 조회. exit_forecast sector_bias 입력.
     # None = 미배선(sector fetch 실패/미가동) → ManageContext.sector_strength None → bias 0(byte-inert).
     # 추가 API 콜 0(스캔이 이미 build 한 SectorRsLookup 재사용·순수 조회). day-cached(전일 RS·W1 후 장중).
+    # D-1: 해석 브리핑 파일 경로(LLM severity 소비 — load_severity_map mtime 캐시·None=미배선 inert).
+    interpretation_path: Path | None = None
     sector_rs_lookup: SectorRsLookup | None = None
     # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R, prod quote 키에서만 작동). 휴장일 session_open 차단
     # (진입만; 청산은 session 무게이트) + KospiRegimeFeed 거래일-인지 stale 판정. None/모름 = 기존 동작.
@@ -574,6 +577,7 @@ def build_order_runtime(
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
     sector_rs_lookup: SectorRsLookup | None = None,
+    interpretation_path: Path | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -676,6 +680,7 @@ def build_order_runtime(
         kospi_regime_feed=kospi_regime_feed,
         kosdaq_regime_feed=kosdaq_regime_feed,
         sector_rs_lookup=sector_rs_lookup,
+        interpretation_path=interpretation_path,
         trading_calendar=trading_calendar,
         # W5-L2: armed-but-denied 진입 원장 — risk_score.jsonl/reconcile 형제 위치(파티션 log_dir)에
         # 일단위 영속(파티션 firewall 승계·mode 별 분리). 기록 fail-soft(진입 평가 무차단).
@@ -1577,6 +1582,7 @@ def _manage_position(
     sector_strength: float | None = None,
     news_velocity_surge: bool = False,
     news_catalyst_age_sec: float | None = None,
+    interpretation_catalyst_severity: float | None = None,
     now: datetime | None = None,
     max_snapshot_age_sec: float | None = None,
     age_now_fn: Callable[[], datetime] | None = None,
@@ -1702,6 +1708,8 @@ def _manage_position(
             # 슬라이스 C: 뉴스 velocity raw 사실(candidate 기운반·추가 콜 0). 매핑·join 은 decider.
             news_velocity_surge=news_velocity_surge,
             news_catalyst_age_sec=news_catalyst_age_sec,
+            # D-1: LLM 해석 severity(caller 조회·decider 매핑 x max·OR=max). None=무기여.
+            interpretation_catalyst_severity=interpretation_catalyst_severity,
         )
     result = rt.position_manager.manage(position, _ctx)
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
@@ -4670,6 +4678,13 @@ def _tick_protect(
             _vel_age = (
                 _vel_cand.key_levels.catalyst_age_sec if _vel_cand is not None else None
             )
+            # D-1: LLM 해석 severity — 같은 catalyst caller-side 게이트(enabled·working 스킵).
+            _interp_sev = (
+                load_severity_map(rt.interpretation_path).get(symbol)
+                if (rt.interpretation_path is not None and rt.catalyst_conviction_enabled
+                    and not has_ws and not has_wb)
+                else None
+            )
             # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 강도(±·eff 만·action_ok 불변).
             # catalyst 동형 caller-side 게이트 — working SELL/BUY 심볼은 스킵(진입/청산 진행 중이라
             # margin-tiebreaker 무의미) → None. lookup None/미분류 종목 → None(bias 0·byte-inert). 순수
@@ -4688,6 +4703,7 @@ def _tick_protect(
                 pyramid_adds=pyramid_adds, alert=alert,
                 catalyst_severity=_cat_sev, sector_strength=_sec_str,
                 news_velocity_surge=_vel_surge, news_catalyst_age_sec=_vel_age,
+                interpretation_catalyst_severity=_interp_sev,
                 # F-1/F-2(PLAN §6-1): 틱 클럭 + 나이 상한 주입. now 는 이 phase 가 이미 받는 값이고
                 # 상한은 stale_params 소관(unpriced backstop 과 같은 "데이터 신선도" 정책 묶음).
                 now=now, max_snapshot_age_sec=stale_params.max_snapshot_age_sec,
@@ -7304,6 +7320,9 @@ def main(argv: list[str] | None = None) -> None:
         ),
         velocity_catalyst_max_age_sec=settings.get_float(
             "VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec
+        ),
+        interpretation_catalyst_max=settings.get_float(
+            "INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max
         ),
         catalyst_severity_scale=settings.get_float(
             "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),

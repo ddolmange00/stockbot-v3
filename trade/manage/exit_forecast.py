@@ -118,6 +118,8 @@ class ExitForecastParams:
     # age_sec 동일 prior·드리프트 가드 테스트). 0 = 채널 off. ≥0 only·min_axes 불변(catalyst 동일).
     velocity_catalyst_severity: float = 10.0
     velocity_catalyst_max_age_sec: float = 23400.0
+    # D-1: LLM 해석 severity[0,1] x max = catalyst 축 합류(OR=max·prior 5 = velocity 열위). 0 = off.
+    interpretation_catalyst_max: float = 5.0
     # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md): 종목이 속한 섹터의
     # **상대 RS 강도**(시장중립 = 섹터수익-시장수익 → regime 직교. 시장 전체 flow 는 공선성으로 배제)를
     # forecast 에 ± 가산 bias 로 — `_regime_bias`(±both) 템플릿 동형: **eff 에만·action_ok 불변·양방향
@@ -195,6 +197,12 @@ class ExitForecastParams:
             raise ValueError(
                 f"ExitForecastParams.velocity_catalyst_max_age_sec must be finite > 0, "
                 f"got {self.velocity_catalyst_max_age_sec!r}"
+            )
+        if not (math.isfinite(self.interpretation_catalyst_max)
+                and self.interpretation_catalyst_max >= 0):
+            raise ValueError(
+                f"ExitForecastParams.interpretation_catalyst_max must be finite >= 0, "
+                f"got {self.interpretation_catalyst_max!r}"
             )
         # 슬라이스 A: w_sector/sector_cap 은 finite >= 0(±양방향이라 값은 비음·부호는 sector_strength 가).
         for _n, _v in (("w_sector", self.w_sector), ("sector_cap", self.sector_cap)):
@@ -348,6 +356,12 @@ def _catalyst_bias(ctx: ManageContext, p: ExitForecastParams) -> float:
                 and 0.0 <= age <= p.velocity_catalyst_max_age_sec):
             vel = p.velocity_catalyst_severity
             sev = vel if sev is None else max(sev, vel)
+    # D-1: LLM 해석 severity(0..1 x max·prior 5 — LLM 신뢰 하위) 도 같은 축 OR=max(천장 불변).
+    if p.interpretation_catalyst_max > 0.0:
+        iv = ctx.interpretation_catalyst_severity
+        if iv is not None and math.isfinite(iv) and 0.0 < iv <= 1.0:
+            unit = iv * p.interpretation_catalyst_max
+            sev = unit if sev is None else max(sev, unit)
     if sev is None:
         return 0.0
     norm = _clamp(sev / p.catalyst_severity_scale, 0.0, 1.0)

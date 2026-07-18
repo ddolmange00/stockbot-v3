@@ -149,6 +149,9 @@ class ManageParams:
     # 이라 이중계상 없음·≥0 only·min_axes 불변(catalyst 채널 계약 그대로). shadow 보정(원칙 G).
     velocity_catalyst_severity: float = 10.0
     velocity_catalyst_max_age_sec: float = 23400.0
+    # D-1: LLM 해석 severity[0,1] x 이 값 = catalyst 축 severity(OR=max 합류). prior 5.0 = DART 최약
+    # tier(10)의 절반 — LLM(7B·Advisor) 신뢰 하위 반영. 0 = 채널 off. env INTERPRETATION_CATALYST_MAX.
+    interpretation_catalyst_max: float = 5.0
     # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md §2): 섹터 상대 RS 강도 축.
     # env SECTOR_BIAS_W/SECTOR_BIAS_CAP — position_manager 가 ExitForecastParams 로 1:1 전달(catalyst 동형
     # 통로). sector_bias = clamp(sector_strength[-1,1], ±1) x w → ±cap (catalyst 와 달리 ±양방향 — 강섹터
@@ -332,6 +335,12 @@ class ManageParams:
             raise ValueError(
                 "ManageParams.velocity_catalyst_max_age_sec must be finite > 0, got "
                 f"{self.velocity_catalyst_max_age_sec!r}"
+            )
+        if not (math.isfinite(self.interpretation_catalyst_max)
+                and self.interpretation_catalyst_max >= 0):
+            raise ValueError(
+                "ManageParams.interpretation_catalyst_max must be finite >= 0, got "
+                f"{self.interpretation_catalyst_max!r}"
             )
         # M-9 부분 손절: enabled 는 bool, trigger_frac·frac 은 (0, 1) 개구간(경계 무의미 — 위 주석 참조).
         # fail-loud(P3-1 env fail-loud 동형). risk_cut_enabled=False(기본)여도 값은 검증(오설정 조기 표면화).
@@ -591,6 +600,11 @@ class ManageContext:
     # 신선도(age ≤ 상한)는 decider 가 판정 — age 미상 = 검증 불가 = 무기여(보수측).
     news_velocity_surge: bool = False
     news_catalyst_age_sec: float | None = None
+    # D-1(2026-07-19·owner 승인): LLM 해석의 종목별 호재성 severity ∈ [0,1](caller 가
+    # interpretation_brief.load_severity_map 에서 보유 심볼 조회·추가 콜 0). decider 가
+    # x interpretation_catalyst_max(prior 5 = velocity 10 열위 — LLM 신뢰 하위) 후 catalyst OR=max
+    # 합류(≥0 only·EXIT 불생성·min_axes 불변·천장 불변). None = 무기여(byte-inert).
+    interpretation_catalyst_severity: float | None = None
 
 
 @dataclass(frozen=True)

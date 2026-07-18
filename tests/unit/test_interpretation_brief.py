@@ -104,3 +104,34 @@ def test_surface_export_projects_interpretation(tmp_path):
     # 부재 = honest blank
     blank = surface_export._read_interpretation(tmp_path / "none")
     assert blank["market_thesis"] is None and blank["blank_reason"]
+
+
+def test_kr_notes_bind_symbol_and_severity(tmp_path):
+    obs = _write_snap(tmp_path, _snapshot())
+
+    def gen(model, facts):
+        return {"market_thesis": "t.",
+                "kr_news_notes": [{"title": "삼성전자 신규 수주", "implication": "i",
+                                    "severity": 0.7},
+                                   {"title": "삼성전자 신규 수주", "implication": "bad",
+                                    "severity": 7.0}]}  # 범위 밖 = None
+
+    b = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    n0 = b["kr_news_notes"][0]
+    assert n0["symbol"] == "005930" and n0["severity"] == 0.7
+    assert b["kr_news_notes"][1]["severity"] is None
+
+
+def test_load_severity_map(tmp_path):
+    from trade.observe.market_context.interpretation_brief import load_severity_map
+    p = tmp_path / "interpretation_brief.json"
+    p.write_text(json.dumps({"kr_news_notes": [
+        {"symbol": "005930", "severity": 0.7},
+        {"symbol": "005930", "severity": 0.3},   # max 승
+        {"symbol": "000660", "severity": 1.5},   # 범위 밖 드롭
+        {"symbol": "", "severity": 0.5},
+    ]}))
+    m = load_severity_map(p)
+    assert m == {"005930": 0.7}
+    assert load_severity_map(None) == {}
+    assert load_severity_map(tmp_path / "nope.json") == {}

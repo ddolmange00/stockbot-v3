@@ -157,6 +157,10 @@ from trade.manage.news_invalidation import (
 # kis_feed / replay_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.kis_feed import KisDataFeed
 from trade.observe.feed.replay_feed import NullIndicatorFeed
+from trade.observe.market_context.interpretation_brief import (
+    INTERPRETATION_FILENAME,
+    load_severity_map,
+)
 from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.providers.dart_client import DartDisclosureProvider
@@ -322,6 +326,8 @@ class ObserveRuntime:
     # order_loop 의 OrderRuntime.sector_rs_lookup 와 단일 소스 규칙(shadow==live 파리티). None = 미배선
     # (섹터 분류 부재/비분류 종목) → sector_bias 0·byte-inert.
     sector_rs_lookup: SectorRsLookup | None = None
+    # D-1: 해석 브리핑 경로(LLM severity — load_severity_map mtime 캐시·None=미배선 inert).
+    interpretation_path: Path | None = None
     # 2.6-① shadow session/holiday gate: order_loop 은 entry 를 session_open(KR 연속세션 ∧ 거래일 캘린더)으로
     # hard-block(order_loop.py:835,2847-2854). shadow 도 동일하게 게이트해야 마감auction/공휴일에 order_loop 이
     # 하지 않을 진입을 cohort 에 날조하지 않는다. None=time-only(휴장 캘린더 미적용·fail-soft); main() 이 주입.
@@ -710,6 +716,7 @@ def build_observe_runtime(
     kospi_regime_feed: KospiRegimeFeed | None = None,
     kosdaq_regime_feed: KospiRegimeFeed | None = None,
     sector_rs_lookup: SectorRsLookup | None = None,
+    interpretation_path: Path | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -803,6 +810,7 @@ def build_observe_runtime(
         kospi_regime_feed=kospi_regime_feed,
         kosdaq_regime_feed=kosdaq_regime_feed,
         sector_rs_lookup=sector_rs_lookup,
+        interpretation_path=interpretation_path,
         quote_client=quote_client,
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
         disabled_strategies=disabled_strategies,
@@ -1164,6 +1172,7 @@ def observe_once(
                 indicators=obs.indicators,  # S0D-D1: 보유 심볼 rvol 산출(선제 손절 거래량 게이트)
                 news_monitor=obs.news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·fail-soft)
                 sector_rs_lookup=obs.sector_rs_lookup,  # 슬라이스 A: 섹터 RS margin-tiebreaker(day-cached·None=inert)
+                interpretation_path=obs.interpretation_path,  # D-1: LLM 해석 severity(mtime 캐시·None=inert)
                 setup_evals=setup_evals,  # ③-b: 후보당 2차 setup(공존 진입 축·shadow-only)
                 fire_gate=_fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
                 regime_state=kospi_manage_state,  # exit-forecast ④레짐 축(trend x vol 유효 레짐·None=미분류 graceful)
@@ -1227,6 +1236,7 @@ def _run_shadow_step(
     indicators: IndicatorFeed | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     sector_rs_lookup: SectorRsLookup | None = None,
+    interpretation_path: Path | None = None,
     setup_evals: dict[str, list[tuple[str, EntryEvalRow]]] | None = None,
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
     regime_state: str | None = None,
@@ -1356,6 +1366,8 @@ def _run_shadow_step(
         _vel_cand = _cand_by_symbol.get(sym)
         _vel_surge = _vel_cand is not None and TAG_NEWS_VELOCITY in _vel_cand.engine_votes
         _vel_age = _vel_cand.key_levels.catalyst_age_sec if _vel_cand is not None else None
+        # D-1: LLM 해석 severity(보유 심볼·mtime 캐시 파일 조회 — decider 매핑 x max·OR=max).
+        _interp_sev = load_severity_map(interpretation_path).get(sym) if interpretation_path is not None else None
         shadow_book.consider_manage_key(
             key, snap, now=now, rvol=rvol, rsi=rsi, regime_state=regime_state,
             pattern_snapshot=_pat_snap,
@@ -1364,6 +1376,7 @@ def _run_shadow_step(
             sector_strength=_sec_str,
             news_velocity_surge=_vel_surge,
             news_catalyst_age_sec=_vel_age,
+            interpretation_catalyst_severity=_interp_sev,
         )
         # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
         # key not in positions 면 청산됨 → no-op.
@@ -2942,6 +2955,10 @@ def main(argv: list[str] | None = None) -> None:
         kospi_regime_feed=_krx_kospi_regime,    # I4b-2c: KRX 백필 소스(None=KIS 폴백)
         kosdaq_regime_feed=_krx_kosdaq_regime,
         sector_rs_lookup=_sector_rs_lookup,     # 슬라이스 A: 섹터 RS margin-tiebuffer(None=inert)
+        # D-1: 해석 브리핑 경로(state root — 러너 _InterpretationScheduler 가 쓰는 파일).
+        interpretation_path=(
+            resolve_state_dir(settings) / INTERPRETATION_FILENAME
+        ),
         # 안 B(board별 레짐): KOSDAQ 지수코드(env) — 미주입/공백이면 None → KOSDAQ feed 미구성 → board
         # 라우팅이 KOSPI 폴백(현 거동 byte-identical). ⚠️ KIS KOSDAQ index_iscd 는 probe 미확정(코드 주석
         # _KOSDAQ_ISCD_PRIOR) — 확정 후 env KOSDAQ_INDEX_ISCD 로 주입해야 KOSDAQ 레짐이 실제 라우팅된다.
@@ -3113,6 +3130,9 @@ def main(argv: list[str] | None = None) -> None:
         ),
         velocity_catalyst_max_age_sec=settings.get_float(
             "VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec
+        ),
+        interpretation_catalyst_max=settings.get_float(
+            "INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max
         ),
         catalyst_severity_scale=settings.get_float(
             "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),

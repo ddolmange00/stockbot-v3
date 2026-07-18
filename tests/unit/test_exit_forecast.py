@@ -480,3 +480,40 @@ class TestVelocityCatalyst:
             ExitForecastParams(velocity_catalyst_severity=-1.0)
         with pytest.raises(ValueError, match="velocity_catalyst_max_age_sec"):
             ExitForecastParams(velocity_catalyst_max_age_sec=0.0)
+
+
+# ── D-1: LLM 해석 severity → catalyst 채널 합류(OR=max·prior 5 열위·plan_desk_report §2) ──
+class TestInterpretationCatalyst:
+    def _base(self, **kw):
+        b = _ctx(70_800.0, vwap=70_200.0, day_high=71_000.0, day_low=70_000.0,
+                 rsi=60.0, rvol=1.5)
+        return dataclasses.replace(b, **kw)
+
+    def test_full_severity_equals_max_units(self):
+        # severity 1.0 x max 5 = DART severity 5 와 동일 bias(같은 축·정규화 공유).
+        fc = compute_exit_forecast(_pos(), self._base(interpretation_catalyst_severity=1.0))
+        fc_dart5 = compute_exit_forecast(_pos(), self._base(positive_catalyst_severity=5.0))
+        assert fc.catalyst_bias > 0.0
+        assert fc.catalyst_bias == pytest.approx(fc_dart5.catalyst_bias)
+
+    def test_join_is_max_dart_wins(self):
+        # DART 30 + 해석 1.0(=5) → max=30(가산 아님·천장 불변).
+        both = compute_exit_forecast(_pos(), self._base(
+            positive_catalyst_severity=30.0, interpretation_catalyst_severity=1.0))
+        dart = compute_exit_forecast(_pos(), self._base(positive_catalyst_severity=30.0))
+        assert both.catalyst_bias == pytest.approx(dart.catalyst_bias)
+
+    def test_out_of_range_and_zero_inert(self):
+        for v in (0.0, -0.5, 1.5, float("nan")):
+            fc = compute_exit_forecast(_pos(), self._base(interpretation_catalyst_severity=v))
+            assert fc.catalyst_bias == 0.0
+
+    def test_channel_off(self):
+        p = ExitForecastParams(interpretation_catalyst_max=0.0)
+        fc = compute_exit_forecast(_pos(), self._base(interpretation_catalyst_severity=1.0), p)
+        assert fc.catalyst_bias == 0.0
+
+    def test_cannot_bypass_min_axes(self):
+        ctx = _ctx(71_500.0, vwap=70_000.0, interpretation_catalyst_severity=1.0)
+        fc = compute_exit_forecast(_pos(), ctx)
+        assert fc.n_axes_present == 1 and fc.lean is ForecastLean.HOLD

@@ -43,8 +43,9 @@ _SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스�
    함의(어느 국장 섹터/성격에 파급인지·2~4문장)", "news_notes": [{"headline": "입력 미장 뉴스 제목
    그대로", "why_matters": "이 뉴스가 왜 시장에 중요한가 1~2문장", "kr_impact": "국장 어느
    섹터/종목군에 어떤 방향 영향 1~2문장"}], "kr_news_notes": [{"title": "입력 국장 뉴스 제목 그대로",
-   "implication": "이 기사가 해당 종목 관측에 갖는 함의 1~2문장"}], "caveats": "이 해석의 한계·확인
-   필요한 것 1~2문장"}. 한국어로 써라."""
+   "implication": "이 기사가 해당 종목 관측에 갖는 함의 1~2문장", "severity": 0.0}], "caveats": "이
+   해석의 한계·확인 필요한 것 1~2문장"}. severity = 그 기사의 **호재성 강도** 0.0~1.0(0=무관/악재/
+   불확실 · 1=강한 확정 호재 — 확신 없으면 0). 한국어로 써라."""
 
 
 def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
@@ -104,9 +105,10 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
         str(n.get("headline") or "") for n in
         (facts.get("전일_미장") or {}).get("뉴스") or []
     ]
-    in_kr_titles = [
-        str(r.get("title") or "") for r in facts.get("국장_봇_실참조_뉴스") or []
-    ]
+    # title → (원문, symbol) — 검증 매칭이 곧 심볼 바인딩(D-1: 봇 소비는 심볼 키·title 발명 차단과 동일 관문).
+    kr_rows = [(str(r.get("title") or ""), str(r.get("symbol") or ""))
+               for r in facts.get("국장_봇_실참조_뉴스") or []]
+    in_kr_titles = [title for title, _s in kr_rows]
 
     def _match(txt: str | None, pool: list[str]) -> str | None:
         """LLM 이 쓴 제목을 입력 풀과 대조 — 부분 포함이면 입력 원문으로 정규화, 아니면 None(발명 드롭)."""
@@ -133,7 +135,11 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
         title = _match(_clip(n.get("title"), 300), in_kr_titles)
         if title is None:
             continue
-        kr_notes.append({"title": title, "implication": _clip(n.get("implication"))})
+        symbol = next((s for t2, s in kr_rows if t2 == title), None)
+        sev = n.get("severity")
+        sev = float(sev) if isinstance(sev, (int, float)) and 0.0 <= float(sev) <= 1.0 else None
+        kr_notes.append({"title": title, "symbol": symbol,
+                         "implication": _clip(n.get("implication")), "severity": sev})
     return {
         "market_thesis": thesis,
         "us_impact_on_kr": us_impact,
@@ -206,4 +212,37 @@ def refresh_interpretation_brief(
             return None
 
 
-__all__ = ["INTERPRETATION_FILENAME", "refresh_interpretation_brief"]
+# D-1 소비 로더: interpretation_brief.json → {symbol: severity[0,1]} (mtime 캐시·fail-soft {}).
+# 봇(양 루프) caller 가 보유 심볼 조회 → ManageContext.interpretation_catalyst_severity 주입.
+_SEV_CACHE: dict[str, tuple[float, dict[str, float]]] = {}
+
+
+def load_severity_map(path: str | Path | None) -> dict[str, float]:
+    """kr_news_notes 의 (symbol, severity) 맵. 부재/파손/미상 = {}(byte-inert). mtime 캐시(틱당 stat 1회)."""
+    if path is None:
+        return {}
+    try:
+        pth = Path(path)
+        mtime = pth.stat().st_mtime
+        key = str(pth)
+        hit = _SEV_CACHE.get(key)
+        if hit is not None and hit[0] == mtime:
+            return hit[1]
+        raw = read_json_or_none(pth)
+        out: dict[str, float] = {}
+        if isinstance(raw, dict):
+            for n in raw.get("kr_news_notes") or []:
+                if not isinstance(n, dict):
+                    continue
+                sym = n.get("symbol")
+                sev = n.get("severity")
+                if (isinstance(sym, str) and sym
+                        and isinstance(sev, (int, float)) and 0.0 <= float(sev) <= 1.0):
+                    out[sym] = max(out.get(sym, 0.0), float(sev))
+        _SEV_CACHE[key] = (mtime, out)
+        return out
+    except OSError:
+        return {}
+
+
+__all__ = ["INTERPRETATION_FILENAME", "load_severity_map", "refresh_interpretation_brief"]
