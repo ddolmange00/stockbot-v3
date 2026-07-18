@@ -28,9 +28,12 @@ from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 logger = logging.getLogger(__name__)
 
 INTERPRETATION_FILENAME = "interpretation_brief.json"
-_DEFAULT_MODEL = "qwen2.5:7b"   # 로컬 한국어+JSON 균형(7B — 표시에 모델명 정직 표기)
+_DEFAULT_MODEL = "qwen2.5:14b"  # owner 승격(2026-07-19) — 한국어 품질↑·실측 단독 47s(짧은 JSON·로드 포함).
+                                # 폴백 = env INTERPRETATION_MODEL=qwen2.5:7b(구 기본·설치 유지). ⚠️ 14b 는
+                                # 타 모델과 동시 상주 시 16GB 스왑(실측 7분+) — ollama 에 이 모델만 상주 전제.
 _OLLAMA_URL = "http://localhost:11434/api/chat"
-_TIMEOUT_SEC = 420.0            # 로컬 LLM 생성 여유(데몬 스레드 전용 — 매매 틱 무접촉·실측 7B 3분+)
+_TIMEOUT_SEC = 900.0            # 로컬 LLM 생성 여유(데몬 스레드 전용 — 매매 틱 무접촉·실측 7B 3분+ →
+                                # 14b 승격에 맞춰 margin 확장. 표시 전용이라 늦음 = 구 브리핑 유지일 뿐)
 _MAX_FIELD = 700                # 필드당 클램프(폭주 방지)
 _MAX_NOTES = 5                  # 입력·출력 다이어트(로컬 LLM 생성 시간 실측 보정 — 뉴스 상위 5)
 

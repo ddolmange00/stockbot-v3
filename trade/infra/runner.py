@@ -139,7 +139,8 @@ class _InterpretationScheduler:
     Fail-soft by construction: refresh_interpretation_brief 는 절대 raise 하지 않는다(자체 방어) +
     daemon 스레드라 trade tick 무접촉. LLM = Advisor(표시 전용·매매 결정 무접촉). 주기 60s 폴이지만
     fingerprint 캐시라 실제 생성은 스캔/미장 데이터 갱신 시에만(로컬 LLM — API 비용 0).
-    env: INTERPRETATION_BRIEF_ENABLED(기본 true)·INTERPRETATION_MODEL(기본 qwen2.5:7b).
+    env: INTERPRETATION_BRIEF_ENABLED(기본 true)·INTERPRETATION_MODEL(기본 =
+    interpretation_brief._DEFAULT_MODEL SSOT — owner 승격 2026-07-19 후 qwen2.5:14b).
     """
 
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
@@ -149,14 +150,16 @@ class _InterpretationScheduler:
 
     def _once(self) -> None:
         from trade.observe.market_context.interpretation_brief import (
+            _DEFAULT_MODEL,
             refresh_interpretation_brief,
         )
-        from trade.shared.paths import DATA_OBSERVE_DIR, resolve_state_dir
+        from trade.shared.paths import resolve_observe_dir, resolve_state_dir
 
         refresh_interpretation_brief(
             resolve_state_dir(self._settings),
-            self._settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR,
-            model=self._settings.get("INTERPRETATION_MODEL", "qwen2.5:7b") or "qwen2.5:7b",
+            resolve_observe_dir(self._settings),  # O-1: env 해석 SSOT(리터럴 재해석 금지)
+            # O-트랙: 모델 기본값 = interpretation_brief._DEFAULT_MODEL 단일 소스(리터럴 드리프트 방지).
+            model=self._settings.get("INTERPRETATION_MODEL", _DEFAULT_MODEL) or _DEFAULT_MODEL,
         )
 
     def run(self) -> None:
