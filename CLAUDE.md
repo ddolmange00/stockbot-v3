@@ -55,6 +55,12 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-19 — ★/loop 자율 트랙 완주: R2~R5(갭 로드맵 전체) + 묶음 safety-audit 봉합 (커밋 6b5ee6d·11741/0·봇 PID 38974)]**
+**R2~R5(owner /loop "간격 최소" 지시·전부 ✅)**: R2(7db21fe) = chase 밴드 ATR 정규화 — eff_cap = base% x clamp(atr_pct/3.0, 0.5, 2.0)·atr 부재 = byte-identical·강등 7축 독립(유일한 위험 증가 슬라이스 = bounded 2x·shadow 관측 귀속) · R3(f56f30a) = kr_flow_state(수급 최대 괴리 해소) → effective_manage_regime 3축(bull ∧ foreign_distrib → sideways·demote-only) + live 파리티 봉합(interpretation_path 자가 유도) · R4(f09c5dc) = 레짐 감쇠 비-BREAKOUT 확대(bear 0.8/sideways 0.9·상향 경로 0·미상 1.0) · R5(d4fd6e0) = FRED 경제 캘린더(releases/dates·이름 화이트리스트) + load_us_event_soon → 이벤트일 불타기 보류 OR 합류(결정론·demote-only).
+**묶음 safety-audit(self-reviewed, no cross-model)**: S0/S1 = 0 · 권고 4건 전부 봉합(6b5ee6d) — S2 load_board_flow_state except 확대(중첩 wrong-type fail-open·probe 실측) · S3 conviction 검증 튜플 dedupe·atr_at_scan stale 주석 정정(R2로 trade-affecting)·snapshot 경로 상수 폴백 경계 문서화. 재기동 완료 = R2~R5+봉합 프로덕션 반영(PID 38974·시나리오 46·주말 fail-soft 정상).
+**잔여(귀속·plan_desk_report §6)**: live 한도 등급화(R1 에피소드 분포 축적 후)·E1 인과 서사·E2 deny 투영·FRED 첫 라이브 응답 이름 세트 보정·7B 해석 품질 관측→모델 승격·건의사항.md owner 응답 대기(FRED_API_KEY·14b 승인·KIND). ⚠️ working tree 에 별도 세션 O-트랙 감사 산출(flow_V2/PLAN §6-2·BACKLOG) 미커밋 잔존 — 그 세션 소관(한 번에 한 writer·본 세션 커밋은 전부 명시 pathspec).
+**다음**: 월요일 = 주말 전체(D-1~D-3·R1~R5 포함) 첫 실장중 관측 + LLM 채널 적중률 + F-P probe · O-트랙(O-1 파리티 fix 최우선)은 해당 세션에서.
+─────────────────────────────────────────
 현재: **[2026-07-19 — ★/loop 자율 트랙: D-1~D-3(LLM Advisor 소비 3채널)+R1(shadow 한도 측정 전환) 완주 (커밋 ac5642d·11730/0)]**
 **D-1~D-3(owner /loop 승인·전부 ✅·묶음 safety-audit S0/S1 0)**: D-1 = 해석 severity[0,1]→catalyst OR=max 합류(prior 5 열위·천장/min_axes 불변) · D-2 = add_caution→불타기 veto-only(청산/스탑 무접촉) · D-3 = 섹터 방향 힌트(명단 멤버십 강제 = 환각 차단)→개장 첫 30분 약세섹터 chase 강등 7축(격상 불가). 전 채널 = 파일 부재/Ollama 미가동 시 byte-identical·양 루프 파리티·env 3종. 감사 latent(제목 접두 오매칭) = 유일-매칭 봉합(41a66d4).
 **R1(철학: 일손실 한도 = 봇에겐 이상감지 서킷브레이커)**: ShadowBook capital_halt_mode="record" 기본 — daily/DD breach = 차단 대신 would-have-halted 에피소드 D7 영속(관측 무절단·분포 = live 한도 캘리브레이션 원천). gross/heat/max_positions 구조 제약 유지·1R 무접촉. env SHADOW_CAPITAL_HALT_MODE=enforce 복귀 노브. +D-3 게이트 회귀 10건(스텁 kwarg) 적발·수리.
