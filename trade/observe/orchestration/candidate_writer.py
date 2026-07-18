@@ -510,8 +510,9 @@ def _to_candidate_item(
             and math.isfinite(bar.market_cap_krw) and bar.market_cap_krw > 0
             else None
         ),
-        # ATR stamp(F2 측정 정합): 진입-일 완료봉 ATR14. 오프라인 EV 하네스가 실행 stop 재현용
-        # (measurement 전용·trade-inert·라이브 무영향). 무효는 None 정직 강등(스키마 양수 유한 강제).
+        # ATR stamp(F2 측정 정합): 진입-일 완료봉 ATR14. 오프라인 EV 하네스의 실행 stop 재현 +
+        # R2(7db21fe)부터 watcher chase 밴드 ATR 정규화가 라이브 소비(trade-affecting).
+        # 무효는 None 정직 강등(스키마 양수 유한 강제·소비측은 부재 = base cap byte-identical).
         atr_at_scan=(
             float(bar.atr_14)
             if isinstance(bar.atr_14, (int, float)) and not isinstance(bar.atr_14, bool)

@@ -217,8 +217,6 @@ class ContextMultParams:
             ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
             ("regime_mult_bear_other", self.regime_mult_bear_other),
             ("regime_mult_sideways_other", self.regime_mult_sideways_other),
-            ("regime_mult_bear_other", self.regime_mult_bear_other),
-            ("regime_mult_sideways_other", self.regime_mult_sideways_other),
             ("chain_clamp_lo", self.chain_clamp_lo), ("chain_clamp_hi", self.chain_clamp_hi),
             ("rsi_overheat_start", self.rsi_overheat_start),
             ("rsi_overheat_full", self.rsi_overheat_full),

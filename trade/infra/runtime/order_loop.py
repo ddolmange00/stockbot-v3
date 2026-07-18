@@ -676,6 +676,10 @@ def build_order_runtime(
         interpretation_path = runtime.partition.state_dir.parent / _IFN
     surface_snapshot_path = None
     if live_feed_built:
+        # 감사 R2~R5 S3(파리티 경계 정직 표기): 이 유도는 DATA_OBSERVE_DIR 모듈 상수를 쓴다 —
+        # shadow(observe main)는 settings.get("DATA_OBSERVE_DIR") env-resolved. env 로 오버라이드하면
+        # live 만 상수 경로를 읽어 부재 → None fail-open(flow demote 상실 = fail-safe 방향, unsafe 아님).
+        # 이 팩토리엔 settings 핸들이 없어 상수 폴백이 현 계약이며, 프로덕션은 미오버라이드로 동일 실파일.
         from trade.shared.paths import DATA_OBSERVE_DIR as _DOD
         surface_snapshot_path = Path(_DOD) / "surface_snapshot.json"
     if sector_rs_lookup is None and live_feed_built:
