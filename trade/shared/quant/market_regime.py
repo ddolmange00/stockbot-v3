@@ -304,6 +304,27 @@ def compute_market_posture(
     return _POSTURE_MATRIX[(trend_state, short)], metrics
 
 
+def effective_manage_regime(
+    trend_state: str | None, volatility_state: str | None,
+) -> str | None:
+    """manage/decider 주입용 유효 레짐 — 장기 trend x 변동성 결합 (owner 2026-07-19 승인).
+
+    배경: manage 의 regime 축(exit_forecast._regime_bias)은 trend 라벨만 소비해 왔다 — 수직 랠리 후
+    -25% 급락(패닉 변동성)에서도 "bull" 이 +bias(보유 여유)를 줬다. 이 함수가 그 주입 직전에 vol 을
+    결합한다: **bull ∧ elevated/panic → "sideways"**(+여유 중립화 = 위험 감소 방향·demote-only).
+    bear 는 vol 무관 bear 유지(EXIT 민감 - 방향 보존 — 위험 감소를 깎지 않음). vol None(미산출) =
+    trend 그대로(fail-open — vol 축은 관측될 때만 추가 브레이크·미관측을 페널티로 쓰지 않음).
+
+    ⚠️ 소비 경계: **manage/decider 주입 전용.** cohort 측정 스탬프(regime_state 라벨)는 순수 trend 를
+    유지한다 — 측정축 의미가 바뀌면 과거 cohort 와 비교 불능(측정 오염 금지).
+    """
+    if trend_state not in ("bull", "sideways", "bear"):
+        return None
+    if trend_state == "bull" and volatility_state in ("elevated", "panic"):
+        return "sideways"
+    return trend_state
+
+
 # ── volatility_state (slice ②) ──────────────────────────────────────────────
 
 _ANNUALIZE = math.sqrt(252.0)
@@ -592,4 +613,5 @@ __all__ = [
     "compute_market_posture",
     "compute_trend_state",
     "compute_volatility_state",
+    "effective_manage_regime",
 ]

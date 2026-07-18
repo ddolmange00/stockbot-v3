@@ -54,7 +54,9 @@ class ForecastLean(StrEnum):
 # observe 를 import 하지 않는다(의존 방향·기저 계층 규칙) → value 문자열로만 받는다(ctx.regime_state).
 _REGIME_BULL = "bull"
 _REGIME_BEAR = "bear"
-_REGIME_SIDEWAYS = "sideways"
+# (미사용 _REGIME_SIDEWAYS 상수 제거 — safety-audit 2026-07-19 L1: effective_manage_regime 의
+# bull→"sideways" 강등은 sideways=0.0(중립)이 bull(+)보다 항상 덜 공격적이라는 전제 위에 서 있다.
+# 미래에 sideways 전용 bias 분기를 추가하려면 그 demote-only 계약부터 재검토할 것.)
 
 
 @dataclass(frozen=True)
@@ -278,7 +280,13 @@ def _volume_axis(ctx: ManageContext, p: ExitForecastParams) -> tuple[float, bool
 
 
 def _regime_bias(ctx: ManageContext, p: ExitForecastParams) -> float:
-    """④레짐 가산 bias(승수 아님). None/sideways = 0(중립·graceful degrade)."""
+    """④레짐 가산 bias(승수 아님). None/sideways = 0(중립·graceful degrade).
+
+    ⚠️ demote-only 계약(trend x vol 결합의 전제): effective_manage_regime 이 bull ∧ 고변동을
+    "sideways" 로 강등해 이 함수에 주입한다 — sideways(0.0)는 bull(regime_bias_bull>0)보다 항상
+    덜 공격적이어야 한다. sideways 에 양의 bias 를 주는 분기를 추가하면 그 강등이 위험 *증가*
+    방향으로 뒤집힌다(금지 — 추가 전 effective_manage_regime 계약 재검토).
+    """
     if ctx.regime_state == _REGIME_BULL:
         return p.regime_bias_bull
     if ctx.regime_state == _REGIME_BEAR:

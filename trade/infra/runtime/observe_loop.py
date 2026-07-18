@@ -189,6 +189,7 @@ from trade.shared.paths import (
     watchlist_path,
 )
 from trade.shared.quant.limit_reaper import ReapParams
+from trade.shared.quant.market_regime import effective_manage_regime
 from trade.shared.quant.risk_sizer import SizingParams, classify_market_cap_tier
 from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_strength
 from trade.shared.utils.atomic_json import write_json
@@ -770,7 +771,7 @@ def build_observe_runtime(
     kosdaq_regime_feed = (
         kosdaq_regime_feed if kosdaq_regime_feed is not None
         else (
-            KospiRegimeFeed(quote_client or client, index_iscd=kosdaq_index_iscd)
+            KospiRegimeFeed(quote_client or client, index_iscd=kosdaq_index_iscd, board="KOSDAQ")
             if (enable_kospi_regime and kosdaq_index_iscd) else None
         )
     )
@@ -937,6 +938,12 @@ def observe_once(
     # 산출(P2 conviction 레짐 축 입력) — report 도 재사용. read-only label, no gate effect.
     _regime = obs.kospi_regime_feed.get_regime() if obs.kospi_regime_feed is not None else None
     kospi_state = _regime.state.value if (_regime is not None and _regime.state is not None) else None
+    # trend x vol 결합(owner 2026-07-19): shadow manage(decider regime 축) 주입 전용 유효 레짐 —
+    # bull ∧ elevated/panic = "sideways". cohort 스탬프·P3 배수는 순수 trend(kospi_state) 유지
+    # (측정축 오염 금지·P3 적용은 별도 정책 판단). live _manage_position 과 동일 규칙(파리티).
+    kospi_manage_state = effective_manage_regime(
+        kospi_state, _regime.volatility_state if _regime is not None else None
+    )
     # 안 B(board별 레짐): KOSDAQ 지수 레짐도 pass-level 1회 산출(day-cached·추가 콜 지수 1개/거래일). 후보의
     # board 로 kospi/kosdaq 중 선택(select_board_regime_state). feed=None 이면 None → KOSPI 폴백(byte-identical).
     _kosdaq_regime = (
@@ -1159,7 +1166,7 @@ def observe_once(
                 sector_rs_lookup=obs.sector_rs_lookup,  # 슬라이스 A: 섹터 RS margin-tiebreaker(day-cached·None=inert)
                 setup_evals=setup_evals,  # ③-b: 후보당 2차 setup(공존 진입 축·shadow-only)
                 fire_gate=_fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
-                regime_state=kospi_state,  # exit-forecast ④레짐 축(pass-level KOSPI·None=미분류 graceful)
+                regime_state=kospi_manage_state,  # exit-forecast ④레짐 축(trend x vol 유효 레짐·None=미분류 graceful)
             )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
             log.warning("shadow_step_failed", extra={"error": repr(exc)})

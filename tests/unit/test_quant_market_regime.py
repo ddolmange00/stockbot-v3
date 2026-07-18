@@ -335,3 +335,23 @@ class TestMarketPosture:
     def test_insufficient_bars_none(self):
         from trade.shared.quant.market_regime import compute_market_posture
         assert compute_market_posture(_bars(100.0, 0.5, 60), "bull") is None
+
+
+# ── effective_manage_regime (trend x vol 결합 — owner 2026-07-19 승인) ─────────────────────
+class TestEffectiveManageRegime:
+    def test_branch_table(self):
+        from trade.shared.quant.market_regime import effective_manage_regime as f
+        # bull + 고변동 = sideways(+여유 중립화·demote-only)
+        assert f("bull", "elevated") == "sideways"
+        assert f("bull", "panic") == "sideways"
+        # bull + 저변동/미산출 = bull 유지(fail-open — 미관측을 페널티로 안 씀)
+        assert f("bull", "calm") == "bull"
+        assert f("bull", "normal") == "bull"
+        assert f("bull", None) == "bull"
+        # bear 는 vol 무관 유지(EXIT 민감 - 방향 = 위험 감소 보존)
+        for v in ("calm", "normal", "elevated", "panic", None):
+            assert f("bear", v) == "bear"
+        assert f("sideways", "panic") == "sideways"
+        # trend 미분류 = None(반쪽 라벨 금지)
+        assert f(None, "panic") is None
+        assert f("junk", "panic") is None

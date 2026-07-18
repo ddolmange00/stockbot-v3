@@ -74,6 +74,10 @@ class KospiRegime:
     # P3(flow/13 S00): 같은 완료-종가 윈도우의 실현변동성(연율화 %·std(일수익률) x sqrt(252) x 100).
     # vol-targeting 소프트 배수 입력(Barroso-Santa-Clara prior — research 04 F2-1). None = 미산출(back-compat).
     realized_vol_annual_pct: float | None = None
+    # trend x vol 결합(owner 2026-07-19): 같은 완료봉의 변동성 분류(calm|normal|elevated|panic —
+    # compute_volatility_state). manage 주입 직전 effective_manage_regime(state, 이 값)이 소비 —
+    # bull ∧ elevated/panic = +여유 중립화. None = 미산출(fail-open·trend 그대로). cohort 스탬프 무접촉.
+    volatility_state: str | None = None
 
     @property
     def above_ma20(self) -> bool:

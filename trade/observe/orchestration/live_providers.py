@@ -544,7 +544,7 @@ def build_krx_regime_feeds(
         market="KOSDAQ", idx_name="코스닥", max_fetch_per_call=runtime_max_fetch,
     )
     kosdaq = (
-        KospiRegimeFeed(bar_source=kosdaq_src, alert=alert, calendar=calendar)
+        KospiRegimeFeed(bar_source=kosdaq_src, alert=alert, calendar=calendar, board="KOSDAQ")
         if kosdaq_src is not None else None
     )
     return kospi, kosdaq

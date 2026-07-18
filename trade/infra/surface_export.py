@@ -761,6 +761,10 @@ def _read_news_digest(doc: dict[str, Any]) -> list[dict[str, Any]]:
                 if isinstance(row.get("published_at"), str) else None,
                 "tags": [t for t in tags if isinstance(t, str)][:6]
                 if isinstance(tags, list) else [],
+                # 클릭 이동(owner) — http(s) 만 통과(표시층 주입 방어). 구파일(키 부재) = None.
+                "url": row.get("url")
+                if isinstance(row.get("url"), str)
+                and row.get("url").startswith(("http://", "https://")) else None,
             }
         )
     return out
@@ -1225,13 +1229,26 @@ def _read_us_market(state_dir: Path) -> dict[str, Any]:
     for n in raw.get("news") or []:
         if not isinstance(n, dict) or not n.get("headline"):
             continue
+        _url = n.get("url")
         news.append({
             "headline": str(n.get("headline")),
             "source": str(n.get("source") or ""),
             "ts_epoch": _finite(n.get("ts_epoch")),
+            # 클릭 이동(owner) — http(s) 만 통과(표시층 주입 방어).
+            "url": _url if isinstance(_url, str) and _url.startswith(("http://", "https://")) else None,
+            "summary": str(n.get("summary") or "") or None,
+        })
+    sectors = []
+    for s in raw.get("sectors") or []:
+        if not isinstance(s, dict):
+            continue
+        sectors.append({
+            "symbol": str(s.get("symbol") or ""),
+            "label": str(s.get("label") or ""),
+            "change_pct": _finite(s.get("change_pct")),
         })
     return {
-        "quotes": quotes, "news": news,
+        "quotes": quotes, "news": news, "sectors": sectors,
         "kst_date": raw.get("kst_date") if isinstance(raw.get("kst_date"), str) else None,
         "fetched_at_utc": (
             raw.get("fetched_at_utc") if isinstance(raw.get("fetched_at_utc"), str) else None

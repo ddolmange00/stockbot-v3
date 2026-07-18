@@ -257,6 +257,7 @@ from trade.shared.kis.transport import KisApiError
 from trade.shared.paths import DATA_STATE_DIR
 from trade.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
 from trade.shared.quant.limit_reaper import ReapParams
+from trade.shared.quant.market_regime import effective_manage_regime
 from trade.shared.quant.risk_sizer import (
     RiskSizer,
     SizingParams,
@@ -644,7 +645,7 @@ def build_order_runtime(
     kosdaq_regime_feed = (
         KospiRegimeFeed(
             quote_or_main_client, index_iscd=kosdaq_index_iscd,
-            alert=alert, calendar=trading_calendar,
+            alert=alert, calendar=trading_calendar, board="KOSDAQ",
         )
         if (live_feed_built and kosdaq_index_iscd) else None
     )
@@ -1664,7 +1665,12 @@ def _manage_position(
         if rt.kospi_regime_feed is not None:
             _rg = rt.kospi_regime_feed.get_regime()
             if _rg is not None and _rg.state is not None:
-                _fc_regime = _rg.state.value
+                # trend x vol 결합(owner 2026-07-19): manage 주입 직전 유효 레짐 — bull ∧
+                # elevated/panic = "sideways"(+여유 중립화·demote-only). cohort 스탬프 무접촉
+                # (이 값은 exit_forecast regime 축 전용). vol None = trend 그대로(fail-open).
+                _fc_regime = effective_manage_regime(
+                    _rg.state.value, _rg.volatility_state
+                )
         # P-RS: 완료 일봉 piggyback → 패턴 재판정(추가 fetch 0). NullIndicatorFeed 는 속성 없으면 inert.
         _pat_snap = None
         _get_bars = getattr(rt.indicators, "get_completed_bars", None)

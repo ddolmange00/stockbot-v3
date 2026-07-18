@@ -1043,6 +1043,8 @@ def build_news_digest(
                 "title": title[:200],
                 "published_at": latest.pub_date.isoformat(),
                 "tags": tags[:6],
+                # 클릭 이동(owner 2026-07-19 "제목만 띡 = 알 수 없다") — 봇이 참조한 원문 URL 그대로.
+                "url": latest.url or None,
             }
         )
         if len(out) >= top_n:

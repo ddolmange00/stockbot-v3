@@ -48,7 +48,10 @@ def refresh_us_market_brief(
         path = Path(state_dir) / US_MARKET_BRIEF_FILENAME
         today_kst = market_trading_date("KR", now)
         cached = _read_cache(path)
-        if cached is not None and cached.get("kst_date") == today_kst:
+        # 스키마 업그레이드 재fetch: 오늘자라도 "sectors" 키가 없으면(구 스키마 캐시) stale 취급 —
+        # 새 필드가 다음 날까지 빈 채 남는 것 방지. 정상 운영에선 하루 1회 그대로.
+        if (cached is not None and cached.get("kst_date") == today_kst
+                and "sectors" in cached):
             return cached  # 오늘 이미 fetch — no-op(fetch 0)
         if not api_key or not api_key.strip():
             # 키 부재 = honest None. 캐시가 남아 있으면 구 브리핑이라도 반환(asof 정직).
@@ -57,6 +60,7 @@ def refresh_us_market_brief(
 
         client = FinnhubClient(api_key)
         quotes = client.fetch_us_market_snapshot()  # fail-soft: 실패 심볼 결측
+        sectors = client.fetch_us_sector_snapshot()  # 섹터 로테이션 11종(owner — 어느 섹터가 핫했나)
         news = client.fetch_market_news(limit=_NEWS_LIMIT)  # fail-soft: 실패 = []
         if not quotes and not news:
             # 전량 실패 — 구 캐시 유지(있으면). 오늘자 빈 캐시로 덮어 어제 데이터를 지우지 않는다.
@@ -73,8 +77,18 @@ def refresh_us_market_brief(
                 }
                 for q in quotes
             ],
+            # 섹터 로테이션(등락률 내림차순 정렬 — 크로스섹션 랭킹이 곧 해석 축).
+            "sectors": sorted(
+                (
+                    {"symbol": q.symbol, "label": q.label, "change_pct": q.change_pct}
+                    for q in sectors
+                ),
+                key=lambda r: r["change_pct"], reverse=True,
+            ),
+            # url = 클릭 이동(owner "제목만 띡 = 알 수 없다") · summary = Finnhub 제공 요약(해석 재료).
             "news": [
-                {"headline": n.headline, "source": n.source, "ts_epoch": n.ts_epoch}
+                {"headline": n.headline, "source": n.source, "ts_epoch": n.ts_epoch,
+                 "url": n.url, "summary": n.summary}
                 for n in news
             ],
         }

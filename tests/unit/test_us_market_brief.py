@@ -14,7 +14,8 @@ def _fetch_stub(calls: list):
         calls.append(path)
         if path == "/quote":
             return {"c": 560.0, "pc": 550.0, "dp": 1.82, "o": 552.0, "h": 561.0, "l": 551.0, "t": 1789000000}
-        return [{"headline": "Fed holds rates", "source": "Reuters", "datetime": 1789000000, "id": 1}]
+        return [{"headline": "Fed holds rates", "source": "Reuters", "datetime": 1789000000, "id": 1,
+                 "url": "https://reuters.com/x", "summary": "FOMC kept rates unchanged."}]
     return fetch
 
 
@@ -29,8 +30,12 @@ def test_refresh_fetches_once_per_kst_day(tmp_path, monkeypatch):
     b1 = refresh_us_market_brief("k", tmp_path, now=_NOW)
     assert b1 is not None and b1["kst_date"] == "2026-07-19"
     assert len(b1["quotes"]) == 3 and b1["news"][0]["headline"] == "Fed holds rates"
+    # 섹터 로테이션 11종(SPDR ETF) + 뉴스 url/summary(클릭 이동·해석 재료).
+    assert len(b1["sectors"]) == 11
+    assert b1["news"][0]["url"] == "https://reuters.com/x"
+    assert b1["news"][0]["summary"].startswith("FOMC")
     n_first = len(calls)
-    assert n_first == 4  # quote 3 + news 1
+    assert n_first == 15  # quote 3 + sector 11 + news 1
     # 같은 날 재호출 = fetch 0(캐시 직독)
     b2 = refresh_us_market_brief("k", tmp_path, now=_NOW)
     assert len(calls) == n_first and b2["kst_date"] == "2026-07-19"
@@ -104,3 +109,29 @@ def test_dev_reader_status_and_tail(tmp_path):
     assert tail["error"] is None and len(tail["lines"]) == 100
     assert tail["lines"][-1].startswith("appkey=") and "SECRETVALUE123" not in tail["lines"][-1]  # 마스킹
     assert r.log_tail("../etc/passwd", 10)["error"]  # 화이트리스트 외 거부
+
+
+def test_old_schema_cache_refetches_same_day(tmp_path, monkeypatch):
+    # 구 스키마(sectors 키 부재) 오늘자 캐시 = stale 취급 → 재fetch 로 신 필드 채움.
+    calls: list = []
+    _patched_client(monkeypatch, calls)
+    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
+        "kst_date": "2026-07-19", "fetched_at_utc": "x", "quotes": [], "news": []}))
+    got = refresh_us_market_brief("k", tmp_path, now=_NOW)
+    assert got is not None and len(got["sectors"]) == 11 and len(calls) == 15
+
+
+def test_surface_export_projects_sectors_and_news_links(tmp_path):
+    from trade.infra import surface_export
+    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
+        "kst_date": "2026-07-19", "fetched_at_utc": "x", "quotes": [],
+        "sectors": [{"symbol": "XLK", "label": "기술", "change_pct": -2.1}],
+        "news": [{"headline": "h", "source": "s", "ts_epoch": 1,
+                  "url": "https://ok.com/a", "summary": "why it matters"},
+                 {"headline": "bad", "source": "s", "ts_epoch": 1,
+                  "url": "javascript:alert(1)"}],
+    }))
+    sec = surface_export._read_us_market(tmp_path)
+    assert sec["sectors"][0]["label"] == "기술"
+    assert sec["news"][0]["url"] == "https://ok.com/a" and sec["news"][0]["summary"]
+    assert sec["news"][1]["url"] is None  # 비-http 스킴 차단(표시층 주입 방어)

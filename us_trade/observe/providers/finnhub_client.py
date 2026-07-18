@@ -48,6 +48,15 @@ US_INDEX_PROXIES: tuple[tuple[str, str], ...] = (
     ("QQQ", "나스닥100(QQQ)"),
 )
 
+# 미장 섹터 로테이션 프록시(owner 2026-07-19 "어느 섹터가 핫했나") — SPDR 섹터 ETF 11종 전수.
+# 등락률 크로스섹션 = 섹터 상대 강도(수급 달러플로 데이터는 무료 부재 — 가격 퍼포먼스가 정직 프록시,
+# 부재 데이터 날조 금지). KR sector_rs 와 동형 사상(랭킹 크로스섹션·표시/컨텍스트 soft).
+US_SECTOR_ETFS: tuple[tuple[str, str], ...] = (
+    ("XLK", "기술"), ("XLF", "금융"), ("XLE", "에너지"), ("XLV", "헬스케어"),
+    ("XLY", "경기소비"), ("XLP", "필수소비"), ("XLI", "산업재"), ("XLU", "유틸리티"),
+    ("XLB", "소재"), ("XLRE", "리츠"), ("XLC", "커뮤니케이션"),
+)
+
 
 @dataclass(frozen=True)
 class UsQuote:
@@ -184,6 +193,15 @@ class FinnhubClient:
                 out.append(q)
         return out
 
+    def fetch_us_sector_snapshot(self) -> list[UsQuote]:
+        """섹터 ETF 11종 등락(owner 2026-07-19 섹터 로테이션) — 부분 성공 허용(실패 심볼 결측)."""
+        out: list[UsQuote] = []
+        for symbol, label in US_SECTOR_ETFS:
+            q = self.fetch_quote(symbol, label)
+            if q is not None:
+                out.append(q)
+        return out
+
     def fetch_market_news(self, *, category: str = "general", limit: int = 20) -> list[UsNewsItem]:
         """시장 전체 뉴스 헤드라인(무료·매크로 촉매 원천). 실패 → [](fail-soft)."""
         try:
@@ -196,6 +214,7 @@ class FinnhubClient:
 
 __all__ = [
     "US_INDEX_PROXIES",
+    "US_SECTOR_ETFS",
     "FinnhubClient",
     "UsNewsItem",
     "UsQuote",

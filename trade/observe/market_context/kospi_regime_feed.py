@@ -90,6 +90,7 @@ class KospiRegimeFeed:
         alert: Callable[[str], None] | None = None,
         calendar: object | None = None,  # KrTradingCalendar duck-type (B-1-6①); None = 11일 근사만
         max_missed_open_days: int = 1,
+        board: str = "KOSPI",  # trend x vol: compute_volatility_state 절대값 fallback 프로파일(KOSDAQ 인스턴스는 "KOSDAQ")
     ) -> None:
         # I4b-2 bar-source seam: 정확히 하나 — client(KIS 지수차트·기존 기본) XOR bar_source(주입·KRX
         # 백필 등). bar_source(td_yyyymmdd)→완료봉 Sequence(.date/.open/.high/.low/.close 구조). 나머지
@@ -97,6 +98,7 @@ class KospiRegimeFeed:
         if (client is None) == (bar_source is None):
             raise ValueError("KospiRegimeFeed requires exactly one of client / bar_source")
         self._client = client
+        self._board = board
         self._bar_source = bar_source
         self._iscd = index_iscd
         self._window = ma_window
@@ -218,6 +220,17 @@ class KospiRegimeFeed:
         except Exception:  # label is best-effort; must never crash the regime/gate path
             logger.warning("kospi regime state classify failed — label omitted this tick")
             state = None
+        # trend x vol 결합(owner 2026-07-19): 같은 완료봉으로 변동성 분류(best-effort — label 동형
+        # 방어). manage 주입 직전 effective_manage_regime 이 소비(bull ∧ elevated/panic = +여유 중립화).
+        vol_state: str | None = None
+        try:
+            from trade.shared.quant.market_regime import compute_volatility_state
+
+            _vr = compute_volatility_state(completed, board=self._board)
+            if _vr is not None:
+                vol_state = _vr[0]
+        except Exception:
+            logger.warning("kospi regime volatility classify failed — vol omitted this tick")
         if state is None and len(completed) < 264 and not self._warned_insufficient_bars:
             # S3-SL2 검수 S2-1: row-cap/불충분 이력으로 canonical label 이 영구 None(감쇠 inert)이면
             # 침묵하지 않는다 — 1회성 경보(재기동 probe 게이트와 짝).
@@ -226,7 +239,7 @@ class KospiRegimeFeed:
                 len(completed),
             )
             self._warned_insufficient_bars = True
-        return replace(regime, state=state)
+        return replace(regime, state=state, volatility_state=vol_state)
 
     def _is_stale(self, last_completed_date: str, trading_date_yyyymmdd: str) -> bool:
         # B-1-6① 거래일-인지 stale 판정(우선): KR 거래일 캘린더(KIS CTCA0903R, prod quote 키)가

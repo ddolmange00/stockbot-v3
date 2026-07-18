@@ -1480,26 +1480,24 @@
         { key:"context_score",label:"점수",num:true,render:v=>v==null?"—":`<b>${num(v,1)}</b>` },
       ], true) : sectionBlank(cand);
 
-      // 행동지침(owner 2026-07-19 "증권사 데스크 브리핑"): entry_strategy 라벨 + 시나리오 좌표의
-      // 결정론 번역(날조 0 — 봇이 산출한 라벨·좌표를 문장으로). 시장 posture(급락 국면)면 확인 어미 결합.
-      const mcPosture = (((cand.market_context || {}).kospi) || {}).posture || null;
-      const riskyMkt = ["correction_in_uptrend", "downtrend", "bear_rally", "range_break_down_watch"].includes(mcPosture);
+      // 행동지침: entry_strategy 라벨 + 시나리오 좌표의 결정론 번역 — **봇이 실소비하는 사실만**
+      // (owner red line 2026-07-19: 봇이 사고하지 않는 방식을 화면이 암시하면 신뢰 끝). 구판의
+      // market posture 파생 "급락 국면 확인 필수" 어미는 제거 — 봇 진입 게이트는 posture 를 소비하지
+      // 않는다(실게이트 = ENTRY_CONFIRM rvol/거래대금·VI·chase 축). 시장 해석은 "오늘의 판"(브리핑) 소관.
       const actionCell = row => {
         if (row.state === "ENTERED" || row.state === "MANAGED") return '<span class="muted">보유 관리 중</span>';
         const e1 = row.entry1, e2 = row.entry2, st = row.stop;
         const w = v => v == null ? "—" : num(v, 0);
         const es = String(row.entry_strategy || "");
         let txt = null, tone = "neu";
-        if (es === "BREAKOUT_WAIT") { txt = `돌파 ${w(e1)} 확인 대기`; tone = riskyMkt ? "warn" : "neu"; }
+        if (es === "BREAKOUT_WAIT") { txt = `돌파 ${w(e1)} 확인 대기`; }
         else if (["SUPPORT_WAIT","TRENDLINE_WAIT","REVERSAL_CONFIRM_WAIT","RETEST_WAIT"].includes(es)) {
           txt = `지지 ${w(e1)} 분할매수 대기${e2 != null ? ` · 2차 ${w(e2)}` : ""}`; tone = "ok";
         }
         else if (es === "VWAP_RECLAIM_WAIT") { txt = `VWAP 회복 확인 대기`; }
-        else if (es === "IMMEDIATE") { txt = `발화 시 즉시 진입 · 손절 ${w(st)}`; tone = riskyMkt ? "warn" : "neu"; }
+        else if (es === "IMMEDIATE") { txt = `발화 시 즉시 진입 · 손절 ${w(st)}`; }
         if (!txt) return '<span class="muted">—</span>';
-        const suffix = riskyMkt && (es === "BREAKOUT_WAIT" || es === "IMMEDIATE")
-          ? ' <span class="warn" style="font-size:10px">(급락 국면 — 발화 확인 필수)</span>' : "";
-        return `<span class="${tone}">${txt}</span>${suffix}`;
+        return `<span class="${tone}">${txt}</span>`;
       };
       // 진입 前/後 시나리오 도면(W6-S3) — 상태 뱃지·진입 밴드(best~worst)·2차·손절·목표/trail·R:R·계획 리스크·gap 사유.
       const scenCols = [
@@ -2007,7 +2005,7 @@
         <div class="vwhy">종합 레짐 <b class="${regime==="DETERIORATING"?"bad":regime==="IMPROVING"?"ok":"muted"}">${esc(regime || "—")}</b>
         · 등락비율 ${kospi && kospi.advance_decline_ratio != null ? num(kospi.advance_decline_ratio,3) : "—"}
         · breadth ${esc((kospi||{}).breadth_state || "—")}
-        · 서사 = 규칙 기반(수치는 카드) — 뉴스는 아래 "주요 뉴스"(봇 실참조분).</div></div>`;
+        · 서사 = 규칙 기반 시장 브리핑(운영자용 해석 — 수치는 카드) · <b>봇 소비 경계</b>: 레짐(추세x변동성)은 manage 판정에 실반영, posture 행동 문구는 집행 게이트 아님 — 뉴스는 아래 "주요 뉴스"(봇 실참조분).</div></div>`;
       if (fl) fl.innerHTML = "";
     }
 
@@ -2035,7 +2033,7 @@
       el.innerHTML = rows.map(r =>
         `<div style="display:flex;align-items:baseline;gap:8px;padding:5px 0;border-bottom:1px solid rgba(42,52,65,.4);font-size:12px">
            <span class="mono muted" style="flex:0 0 52px">${esc(r.symbol)}</span>
-           <span style="flex:1;min-width:0">${esc(r.title)}</span>
+           <span style="flex:1;min-width:0">${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" style="color:inherit">${esc(r.title)} ↗</a>` : esc(r.title)}</span>
            <span style="flex:0 0 auto;display:flex;gap:3px">${(r.tags || []).slice(0, 3).map(tagChip).join("")}</span>
            <span class="muted" style="flex:0 0 62px;text-align:right;font-size:10.5px">${rel(r.published_at)}</span>
          </div>`
@@ -2066,12 +2064,30 @@
         const h = (Date.now()/1000 - ts) / 3600;
         return !isFinite(h) ? "—" : h < 1 ? `${Math.max(1,Math.round(h*60))}분 전` : h < 48 ? `${Math.round(h)}시간 전` : `${Math.round(h/24)}일 전`;
       };
-      const newsRows = news.map(n =>
-        `<div style="display:flex;align-items:baseline;gap:8px;padding:4px 0;border-bottom:1px solid rgba(42,52,65,.4);font-size:12px">
-           <span style="flex:1;min-width:0">${esc(n.headline)}</span>
-           <span class="muted" style="flex:0 0 auto;font-size:10.5px">${esc(n.source || "")} · ${relEpoch(n.ts_epoch)}</span>
-         </div>`).join("");
-      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">${quotes.map(qchip).join("")}</div>${newsRows}`;
+      // 섹터 로테이션(등락 내림차순 — producer 정렬): 어느 섹터가 핫했고 어디서 빠졌나.
+      const sectors = us.sectors || [];
+      const schip = s => {
+        const c = s.change_pct, cc = c == null ? "neu" : c >= 0 ? "pos" : "neg";
+        return `<span style="display:inline-flex;gap:4px;padding:2px 8px;border:1px solid rgba(42,52,65,.5);border-radius:5px;font-size:11px">${esc(s.label)} <span class="${cc}">${c==null?"—":(c>=0?"+":"")+num(c,1)+"%"}</span></span>`;
+      };
+      const sectorLine = sectors.length ? `
+        <div class="muted" style="font-size:11px;margin:6px 0 3px">섹터 로테이션(SPDR ETF·등락순) — <b class="pos">${esc((sectors[0]||{}).label||"")}</b> 주도 · <b class="neg">${esc((sectors[sectors.length-1]||{}).label||"")}</b> 최약</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px">${sectors.map(schip).join("")}</div>` : "";
+      // 뉴스: 클릭 = 원문 새 탭 + summary 접이(있으면) — "제목만 띡" 해소.
+      const newsRows = news.map(n => {
+        const head = n.url
+          ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer" style="color:inherit">${esc(n.headline)} ↗</a>`
+          : esc(n.headline);
+        const body = n.summary
+          ? `<details style="margin-top:2px"><summary class="muted" style="cursor:pointer;font-size:10.5px">요약</summary><div class="muted" style="font-size:11px;padding:3px 0 0 8px">${esc(n.summary)}</div></details>`
+          : "";
+        return `<div style="padding:4px 0;border-bottom:1px solid rgba(42,52,65,.4);font-size:12px">
+           <div style="display:flex;align-items:baseline;gap:8px">
+             <span style="flex:1;min-width:0">${head}</span>
+             <span class="muted" style="flex:0 0 auto;font-size:10.5px">${esc(n.source || "")} · ${relEpoch(n.ts_epoch)}</span>
+           </div>${body}</div>`;
+      }).join("");
+      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${newsRows}`;
     }
 
     function paintBriefing(surface) {
