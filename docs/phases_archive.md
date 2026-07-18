@@ -3094,3 +3094,12 @@ traceability 결함). 코인봇 방법론(slice별 replay +EV→2-lens→배선,
 **polish 커밋**: `9078294`(enqueue 병합 재설계=coord_source 정직+raise-only 단일로직·plan_risk 전-leg 재계산·resolve_state_dir 12사이트)·`1ef2674`(2-lane 표시 보완)·`81aed64`(retention 활성 데몬 로그 구조 제외 — 'mtime 최신=활성' 가정 오류 근본수정)·원장 정산 2종. 발주 경로 diff 0(git 실측)·전체 **11482 passed/0 failed**·code-reviewer 합산 MERGE-OK. 봇 = 실전 조회 전용 건강 가동(18:54 로그 활성).
 **owner 결정 대기**: 모의서버 복구 시 롤백 여부·월요일 신규 실전 앱키 주/시세 키 분리 + UPGRADE_CAMPAIGN §7 P-1~P-5.
 **월요일 개장 = re-intake·rescue·워치 강등·2-lane·사건확증 발화의 첫 실전 관측 → prior 보정 사이클 시작.**
+
+
+## STATUS 커서 이관 (2026-07-19 6차·verbatim)
+
+현재: **[2026-07-18 낮 — ★키 실사 정정→미장 API 5종 분석·Finnhub 클라이언트 + entry 제2벽시계 버그픽스 (커밋 2종 c660c2a·fcc6391·11630/0)]**
+**키 실사 정정(owner 지적)**: "키 없어 신규 수집기 필요" = 오판 — 실상 **키 10종 전부 발급 완료·코드(클라이언트)만 부재**(원칙 E 위반 — 3개 env 파일만 보고 확대 단정. us_flow/research.md §9 에 2026-07-12 실측 기록이 이미 있었음). NAVER 는 코드+키 둘 다 있는데 **러너가 trade.env 단독 로드라 naver.env 를 못 읽던 배선 단절**. owner 결정 = 키를 trade.env 로 직접 이동(변수명 안내 완료: NAVER_CLIENT_ID/SECRET·DART_API_KEY·KRX_ID/PW). ⚠️ owner 스크린샷에 KRX_PW 등 노출 — 재발급 권고함.
+**미장 API(`fcc6391`)**: 5종(POLYGON·FINNHUB·TIINGO·AV·TWELVE_DATA) investigate 3라운드 → `us_flow/data_apis.md`(무료 티어 지수 직접 = 사실상 전멸·ETF 우회 표준 / 뉴스 = Finnhub 압승 / 지표 시계열 = AV / 발표 캘린더 = 무료 부재 / 나중 실시간 = Massive$29~). **Finnhub 클라이언트 = us_trade 구축**(ETF 3종 1콜 pc+dp + market news·fail-soft·테스트 12종). 전일 지수 1순위 = KIS FHKST03030100(지수 직접). 국장 소비 배선 = 상황인지 컨텍스트 설계와 합류.
+**entry 버그픽스(`c660c2a`)**: `_confirm_now = utc_now()` 가 주입 틱 now 무시(observe 는 `now or utc_now()` 인데 order 만) — 실행 시각이 점심 창에 들자 X-5 가 테스트 40건 breakout 을 QUEUE 강등하며 발견. now 를 order_tick→_tick_entry→_evaluate_and_submit_entry 관통 + 회귀 잠금 2종. safety PASS 4/4(VI hold 근사 불변·보수측만).
+**컨텍스트 소비 원칙(owner)**: 섹터·자금·뉴스 = 고정 가중치 금지 — 애매한 결정 경계(손절 애매·스윙 전환·단타 연장)에서 상황 의존 참조. 대시보드 = 봇 사고과정 투영만(없는 사실 생성 절대 금지).
