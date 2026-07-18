@@ -163,3 +163,20 @@ def test_posture_populated_with_index_bars():
 def test_posture_none_without_index_bars():
     mc = build_market_context(_snap("STRONG", 2.5), "2026-07-19", "t")
     assert mc.kospi.posture is None and mc.kospi.posture_metrics is None
+
+
+# ── R3: load_board_flow_state(스냅샷 kr_flow_state 직독·mtime 캐시) ─────────────────────────
+def test_load_board_flow_state(tmp_path):
+    import json
+
+    from trade.observe.market_context.market_context_builder import load_board_flow_state
+    p = tmp_path / "surface_snapshot.json"
+    assert load_board_flow_state(None) is None
+    assert load_board_flow_state(p) is None  # 부재 = None(inert)
+    p.write_text(json.dumps({"candidates": {"market_context": {
+        "kospi": {"kr_flow_state": "foreign_distrib"},
+        "kosdaq": {"kr_flow_state": "neutral"}}}}))
+    assert load_board_flow_state(p, "kospi") == "foreign_distrib"
+    assert load_board_flow_state(p, "kosdaq") == "neutral"
+    p.write_text("corrupt{{{")
+    assert load_board_flow_state(p) is None  # 파손 = None

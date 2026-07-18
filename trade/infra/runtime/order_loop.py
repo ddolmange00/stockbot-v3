@@ -225,6 +225,7 @@ from trade.observe.market_context.interpretation_brief import (
 )
 from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
+from trade.observe.market_context.market_context_builder import load_board_flow_state
 from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.risk.capital_accounting import GrossExposure, compute_gross_exposure
 from trade.risk.kill_switch import KillSwitch, read_active
@@ -481,6 +482,8 @@ class OrderRuntime:
     # 추가 API 콜 0(스캔이 이미 build 한 SectorRsLookup 재사용·순수 조회). day-cached(전일 RS·W1 후 장중).
     # D-1: 해석 브리핑 파일 경로(LLM severity 소비 — load_severity_map mtime 캐시·None=미배선 inert).
     interpretation_path: Path | None = None
+    # R3: 표면 스냅샷 경로(kr_flow_state 직독 — 유효 레짐 3번째 입력·None=미배선 inert).
+    surface_snapshot_path: Path | None = None
     sector_rs_lookup: SectorRsLookup | None = None
     # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R, prod quote 키에서만 작동). 휴장일 session_open 차단
     # (진입만; 청산은 session 무게이트) + KospiRegimeFeed 거래일-인지 stale 판정. None/모름 = 기존 동작.
@@ -662,6 +665,18 @@ def build_order_runtime(
     # (live feed 존재·미주입 시)에서 최신 완료 세션 anchor 로 boot 1회 build(전일 RS·day-cached). manage
     # 시점 _tick_protect 가 심볼별 정규화해 exit_forecast sector_bias 축으로 주입(shadow observe 와 단일
     # 소스 규칙). order 루프는 KR 전용(us_flow 는 별도 us_trade). fail-soft(None=sector_bias 0·byte-inert).
+    # D-1~D-3 파리티 봉합(R3 중 적발): supervised 팩토리가 interpretation_path 를 안 넘겨 live 에서
+    # LLM 채널 3종이 전부 inert 였다 — 미주입 시 state 루트(partition.state_dir.parent)로 자가 유도
+    # (shadow observe main 과 동일 실파일). 스냅샷 경로(R3 flow 축)도 동형 자가 유도.
+    if interpretation_path is None and live_feed_built:
+        from trade.observe.market_context.interpretation_brief import (
+            INTERPRETATION_FILENAME as _IFN,
+        )
+        interpretation_path = runtime.partition.state_dir.parent / _IFN
+    surface_snapshot_path = None
+    if live_feed_built:
+        from trade.shared.paths import DATA_OBSERVE_DIR as _DOD
+        surface_snapshot_path = Path(_DOD) / "surface_snapshot.json"
     if sector_rs_lookup is None and live_feed_built:
         from trade.observe.orchestration.live_providers import (
             build_sector_rs_lookup_for_session,
@@ -686,6 +701,7 @@ def build_order_runtime(
         kosdaq_regime_feed=kosdaq_regime_feed,
         sector_rs_lookup=sector_rs_lookup,
         interpretation_path=interpretation_path,
+        surface_snapshot_path=surface_snapshot_path,
         trading_calendar=trading_calendar,
         # W5-L2: armed-but-denied 진입 원장 — risk_score.jsonl/reconcile 형제 위치(파티션 log_dir)에
         # 일단위 영속(파티션 firewall 승계·mode 별 분리). 기록 fail-soft(진입 평가 무차단).
@@ -1680,8 +1696,11 @@ def _manage_position(
                 # trend x vol 결합(owner 2026-07-19): manage 주입 직전 유효 레짐 — bull ∧
                 # elevated/panic = "sideways"(+여유 중립화·demote-only). cohort 스탬프 무접촉
                 # (이 값은 exit_forecast regime 축 전용). vol None = trend 그대로(fail-open).
+                # R3: 외인 수급(kr_flow_state) 3번째 입력 — bull ∧ foreign_distrib = sideways
+                # (+여유 중립화·단일 레짐 축 정제 = 공선성 이중계상 없음). None = fail-open.
                 _fc_regime = effective_manage_regime(
-                    _rg.state.value, _rg.volatility_state
+                    _rg.state.value, _rg.volatility_state,
+                    load_board_flow_state(rt.surface_snapshot_path, "kospi"),
                 )
         # P-RS: 완료 일봉 piggyback → 패턴 재판정(추가 fetch 0). NullIndicatorFeed 는 속성 없으면 inert.
         _pat_snap = None

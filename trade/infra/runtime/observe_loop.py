@@ -166,6 +166,7 @@ from trade.observe.market_context.interpretation_brief import (
 )
 from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
+from trade.observe.market_context.market_context_builder import load_board_flow_state
 from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.risk.kill_switch import read_active
 from trade.risk.risk_engine import RiskParams
@@ -331,6 +332,8 @@ class ObserveRuntime:
     sector_rs_lookup: SectorRsLookup | None = None
     # D-1: 해석 브리핑 경로(LLM severity — load_severity_map mtime 캐시·None=미배선 inert).
     interpretation_path: Path | None = None
+    # R3: 표면 스냅샷 경로(kr_flow_state 직독 — 유효 레짐 3번째 입력·None=미배선 inert).
+    surface_snapshot_path: Path | None = None
     # 2.6-① shadow session/holiday gate: order_loop 은 entry 를 session_open(KR 연속세션 ∧ 거래일 캘린더)으로
     # hard-block(order_loop.py:835,2847-2854). shadow 도 동일하게 게이트해야 마감auction/공휴일에 order_loop 이
     # 하지 않을 진입을 cohort 에 날조하지 않는다. None=time-only(휴장 캘린더 미적용·fail-soft); main() 이 주입.
@@ -731,6 +734,7 @@ def build_observe_runtime(
     kosdaq_regime_feed: KospiRegimeFeed | None = None,
     sector_rs_lookup: SectorRsLookup | None = None,
     interpretation_path: Path | None = None,
+    surface_snapshot_path: Path | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -825,6 +829,7 @@ def build_observe_runtime(
         kosdaq_regime_feed=kosdaq_regime_feed,
         sector_rs_lookup=sector_rs_lookup,
         interpretation_path=interpretation_path,
+        surface_snapshot_path=surface_snapshot_path,
         quote_client=quote_client,
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
         disabled_strategies=disabled_strategies,
@@ -964,7 +969,8 @@ def observe_once(
     # bull ∧ elevated/panic = "sideways". cohort 스탬프·P3 배수는 순수 trend(kospi_state) 유지
     # (측정축 오염 금지·P3 적용은 별도 정책 판단). live _manage_position 과 동일 규칙(파리티).
     kospi_manage_state = effective_manage_regime(
-        kospi_state, _regime.volatility_state if _regime is not None else None
+        kospi_state, _regime.volatility_state if _regime is not None else None,
+        load_board_flow_state(obs.surface_snapshot_path, "kospi"),  # R3: 외인 수급(fail-open)
     )
     # 안 B(board별 레짐): KOSDAQ 지수 레짐도 pass-level 1회 산출(day-cached·추가 콜 지수 1개/거래일). 후보의
     # board 로 kospi/kosdaq 중 선택(select_board_regime_state). feed=None 이면 None → KOSPI 폴백(byte-identical).
@@ -2982,6 +2988,11 @@ def main(argv: list[str] | None = None) -> None:
         # D-1: 해석 브리핑 경로(state root — 러너 _InterpretationScheduler 가 쓰는 파일).
         interpretation_path=(
             resolve_state_dir(settings) / INTERPRETATION_FILENAME
+        ),
+        # R3: 표면 스냅샷(kr_flow_state 직독) — export 데몬이 쓰는 실파일.
+        surface_snapshot_path=(
+            Path(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR)
+            / "surface_snapshot.json"
         ),
         # 안 B(board별 레짐): KOSDAQ 지수코드(env) — 미주입/공백이면 None → KOSDAQ feed 미구성 → board
         # 라우팅이 KOSPI 폴백(현 거동 byte-identical). ⚠️ KIS KOSDAQ index_iscd 는 probe 미확정(코드 주석

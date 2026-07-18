@@ -41,6 +41,37 @@ _BREADTH_STATE = {
 _N_SUB_STATES = 7
 
 
+_FLOW_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def load_board_flow_state(snapshot_path, board: str = "kospi") -> str | None:
+    """R3: surface_snapshot 의 board kr_flow_state 직독(mtime 캐시·부재/파손 = None inert).
+
+    manage 유효 레짐(effective_manage_regime 3번째 입력) 소비 전용 — flow 는 일 단위 EOD 데이터라
+    스캔이 갱신한 스냅샷 투영을 읽는 것이 정직(거울 정합·재계산 0). fail-open: None = trend 그대로.
+    """
+    if snapshot_path is None:
+        return None
+    try:
+        from pathlib import Path as _P
+
+        from trade.shared.utils.atomic_json import read_json_or_none
+
+        pth = _P(snapshot_path)
+        mtime = pth.stat().st_mtime
+        key = str(pth)
+        hit = _FLOW_CACHE.get(key)
+        if hit is None or hit[0] != mtime:
+            raw = read_json_or_none(pth)
+            _FLOW_CACHE[key] = (mtime, raw if isinstance(raw, dict) else {})
+        snap = _FLOW_CACHE[key][1]
+        mc = (snap.get("candidates") or {}).get("market_context") or {}
+        fs = (mc.get(board) or {}).get("kr_flow_state")
+        return fs if isinstance(fs, str) and fs else None
+    except (OSError, ValueError):
+        return None
+
+
 def build_market_context(
     breadth: MarketBreadthSnapshot | None,
     asof_session: str,

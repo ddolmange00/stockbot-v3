@@ -306,6 +306,7 @@ def compute_market_posture(
 
 def effective_manage_regime(
     trend_state: str | None, volatility_state: str | None,
+    flow_state: str | None = None,
 ) -> str | None:
     """manage/decider 주입용 유효 레짐 — 장기 trend x 변동성 결합 (owner 2026-07-19 승인).
 
@@ -320,7 +321,14 @@ def effective_manage_regime(
     """
     if trend_state not in ("bull", "sideways", "bear"):
         return None
-    if trend_state == "bull" and volatility_state in ("elevated", "panic"):
+    if trend_state == "bull" and (
+        volatility_state in ("elevated", "panic")
+        # R3(owner /loop): 외인 분산(foreign_distrib) 국면 = bull +여유 중립화 — 별도 bias 축이
+        # 아니라 이 결합 안에서만 소비(quant must-fix #4: 시장 전체 flow 를 가산 축으로 두면 regime
+        # 공선성 이중계상 — 같은 단일 레짐 축의 정제로 흡수). 외인 = KR marginal price setter prior.
+        # accum/neutral/None = 무영향(fail-open)·bear 불변(위험 감소 보존).
+        or flow_state == "foreign_distrib"
+    ):
         return "sideways"
     return trend_state
 

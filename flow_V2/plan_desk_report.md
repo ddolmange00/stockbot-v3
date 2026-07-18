@@ -77,7 +77,13 @@ ATR 스탑·conviction 5축·구조 트레일·winner lean 변조·sector/cataly
   x clamp(atr_pct/ref 3.0, 0.5, 2.0). ATR 소스 = candidate.atr_at_scan(스캔일 완료봉·look-ahead-safe·
   부재 = 고정 % byte-identical). 스케일 상한 2.0 = 위험 증가 bound(강등 축은 그 위 그대로). 눌림
   resting band 는 별개 시맨틱(무접촉). env ATR_CHASE_*(NORM_ENABLED/REF_PCT/SCALE_MIN/MAX).
-- R3 kr_flow 소비 배선 → R4 레짐 배수 전 playbook → R5 이벤트일 시간표.
+- **R3 ✅ kr_flow 수급 배선(2026-07-19)**: 별도 bias 축이 아니라 **effective_manage_regime 3번째
+  입력**(quant must-fix #4 공선성 회피 — 단일 레짐 축의 정제): bull ∧ foreign_distrib → sideways
+  (+여유 중립화·demote-only·bear 불변·None fail-open). 소스 = surface_snapshot kr_flow_state 직독
+  (load_board_flow_state·mtime 캐시·일 EOD 데이터라 스냅샷 투영이 정직). + **live 파리티 봉합**:
+  supervised 팩토리가 interpretation_path 미전달 → live 에서 D-1~D-3 전부 inert 였던 갭을 build
+  자가 유도(state 루트)로 봉합.
+- R4 레짐 배수 전 playbook → R5 이벤트일 시간표.
   각 = 설계→조사→구현→검수 풀 사이클(/loop 자율·간격 최소).
 
 ## §5. 인과 서사 (A→C→B) — 대시보드 투영

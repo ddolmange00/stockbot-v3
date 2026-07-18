@@ -355,3 +355,16 @@ class TestEffectiveManageRegime:
         # trend 미분류 = None(반쪽 라벨 금지)
         assert f(None, "panic") is None
         assert f("junk", "panic") is None
+
+    def test_flow_axis_r3(self):
+        # R3: bull ∧ foreign_distrib = sideways(+여유 중립화) · accum/neutral/None = 무영향 ·
+        # bear/sideways 불변 · vol 과 OR 결합.
+        from trade.shared.quant.market_regime import effective_manage_regime as f
+        assert f("bull", "calm", "foreign_distrib") == "sideways"
+        assert f("bull", None, "foreign_distrib") == "sideways"
+        assert f("bull", "calm", "foreign_accum") == "bull"
+        assert f("bull", "calm", "neutral") == "bull"
+        assert f("bull", "calm", None) == "bull"
+        assert f("bear", "calm", "foreign_distrib") == "bear"
+        assert f("sideways", "calm", "foreign_distrib") == "sideways"
+        assert f("bull", "panic", "foreign_accum") == "sideways"  # vol 축은 여전히 독립 발동
