@@ -67,6 +67,12 @@
 **F-8(`266a350`·07-18)**: limiter 앱키 단위 공유 완료 — `shared_limiter` 레지스트리(SHA-256 지문·cap 충돌 warning 으로 env 불일치 표면화)+스레드 안전(락·sleep 락 밖·재검사)·생성 5곳 전수 배선. safety-auditor PASS 6/6 refuted. latent: quote-split 미구성 시 주 키 쿨다운 공유(≤2s) — 주/시세 키 분리가 원천 제거.
 **잔여(PLAN §6-1)**: F-5 집행 재정의(월요일 벌크 실측 후)·F-P prod 콜지연 probe(**월요일 개장**)·체결 모델링(deferred-fill)·prior 보정(shadow).
 ─────────────────────────────────────────
+현재: **[2026-07-18 낮 — ★키 실사 정정→미장 API 5종 분석·Finnhub 클라이언트 + entry 제2벽시계 버그픽스 (커밋 2종 c660c2a·fcc6391·11630/0)]**
+**키 실사 정정(owner 지적)**: "키 없어 신규 수집기 필요" = 오판 — 실상 **키 10종 전부 발급 완료·코드(클라이언트)만 부재**(원칙 E 위반 — 3개 env 파일만 보고 확대 단정. us_flow/research.md §9 에 2026-07-12 실측 기록이 이미 있었음). NAVER 는 코드+키 둘 다 있는데 **러너가 trade.env 단독 로드라 naver.env 를 못 읽던 배선 단절**. owner 결정 = 키를 trade.env 로 직접 이동(변수명 안내 완료: NAVER_CLIENT_ID/SECRET·DART_API_KEY·KRX_ID/PW). ⚠️ owner 스크린샷에 KRX_PW 등 노출 — 재발급 권고함.
+**미장 API(`fcc6391`)**: 5종(POLYGON·FINNHUB·TIINGO·AV·TWELVE_DATA) investigate 3라운드 → `us_flow/data_apis.md`(무료 티어 지수 직접 = 사실상 전멸·ETF 우회 표준 / 뉴스 = Finnhub 압승 / 지표 시계열 = AV / 발표 캘린더 = 무료 부재 / 나중 실시간 = Massive$29~). **Finnhub 클라이언트 = us_trade 구축**(ETF 3종 1콜 pc+dp + market news·fail-soft·테스트 12종). 전일 지수 1순위 = KIS FHKST03030100(지수 직접). 국장 소비 배선 = 상황인지 컨텍스트 설계와 합류.
+**entry 버그픽스(`c660c2a`)**: `_confirm_now = utc_now()` 가 주입 틱 now 무시(observe 는 `now or utc_now()` 인데 order 만) — 실행 시각이 점심 창에 들자 X-5 가 테스트 40건 breakout 을 QUEUE 강등하며 발견. now 를 order_tick→_tick_entry→_evaluate_and_submit_entry 관통 + 회귀 잠금 2종. safety PASS 4/4(VI hold 근사 불변·보수측만).
+**컨텍스트 소비 원칙(owner)**: 섹터·자금·뉴스 = 고정 가중치 금지 — 애매한 결정 경계(손절 애매·스윙 전환·단타 연장)에서 상황 의존 참조. 대시보드 = 봇 사고과정 투영만(없는 사실 생성 절대 금지).
+─────────────────────────────────────────
 현재: **[2026-07-18 — ★대시보드 W0 완료: market_context 관통·"오늘의 판"·섹터 압축 (커밋 f219bc1·11616/0·브라우저 실렌더 확인)]**
 **감사 최대 발견 해소**: 봇이 매일 산출하는 시장 서사(레짐·수급·breadth)를 표면 provenance 화이트리스트(3키)가 전부 드롭 → 대시보드가 "오늘의 판"을 못 그렸다. `_read_market_context` 화이트리스트 투영 + board(KOSPI/KOSDAQ) 관통.
 **화면**: "오늘의 판"(보드별 레짐 카드 bull_panic/bear_elevated·결정적 한 줄 서사 "코스피 주도 위주·코스닥 보수·스탑 못 버티는 국면"·종합 DETERIORATING) + 섹터 압축(상위5/하위5·절대+RS 병기·"시장 −6.04% 급락일 RS 플러스 27/28 오독" 경고·28개 토글) + 미사용 라우트 6·죽은 패널 2 제거 + freshness 26h 정직화. 브라우저 실데이터 렌더 확인(콘솔 에러 0).
