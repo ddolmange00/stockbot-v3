@@ -70,7 +70,8 @@
 현재: **[2026-07-18 오후 — ★키 배선 완료·재기동 검증: 뉴스 태그 봇 역사상 첫 산출 (owner 키 이동→검증 전판 성공)]**
 **재기동(restart_bot.sh)** 후 /scan refresh 마커로 CLOSE 스캔 1회(66후보·품질 OK·시나리오 36 전환): ①**NAVER 첫 작동** — NEWS_VELOCITY_SURGE 2·CATALYST_ORDER_WIN 2·CATALYST_EARNINGS 1·THEME_CLUSTER 23·THEME_LEADER 8("키 부재" warning 0) ②KRX authed — SECTOR_LEADING 16/LAGGING 20 ③DART 정상 ④**W0 프로덕션 관통** — 신버전 export 데몬이 market_context(bull_panic/bear_elevated)·board 를 스냅샷에 적재 = 대시보드 "오늘의 판"이 실봇 데이터로 가동. 러너 재시작 필요 항목 해소.
 **W2 뉴스 표시(같은 날 오후)**: Provenance.news_digest(봇 실참조 기사만·캐시-only·추가 콜 0) → export 투영 → 브리핑 "주요 뉴스" 패널(태그 칩·상대시각). 실스캔 20건 영속·브라우저 실렌더 확인. NAVER 하이라이트 마크업 정리(양쪽 방어). ⚠️실데이터가 드러낸 한계 = 종목명 문자열 검색이라 무관 기사 혼입(카카오←축구 뉴스) — 화면 정직 표기·**뉴스 관련성 필터 = 신호 품질 트랙 후보**.
-**다음**: 상황인지 컨텍스트 설계(workflow) 완료 시 소비 배선 · 월요일 = F-P probe·FHPUP02140000 장중 실시간·F-5 집행 재정의·촉매 태그 첫 실장중 관측.
+**뉴스 관련성 필터(같은 날 오후·owner 지시)**: is_relevant_article 위치 기반(제목 종목명=유지·desc-only=금융문맥 필요·무포함=제외 — 블랙리스트 아님: 엔터 종목 연예뉴스 역오탐 방지). fetch 1곳 관통(velocity·catalyst·theme·digest). 실스캔 = **위양성 첫 정량화(한국석유 11/100·한화갤러리아 16/100 kept)**·digest 축구/007 소멸. quant APPLY NOW·MINOR 3 인지(velocity 하방 편향 prior 수용·07-18 분포 regime break cohort 경계 주의·desc-only 광의어 shadow 튜닝).
+**다음**: 상황인지 컨텍스트 설계(workflow) 완료 시 소비 배선 · 월요일 = F-P probe·FHPUP02140000 장중 실시간·F-5 집행 재정의·촉매 태그 첫 실장중 관측(**필터 후 분포 기준**).
 ─────────────────────────────────────────
 현재: **[2026-07-18 낮 — ★키 실사 정정→미장 API 5종 분석·Finnhub 클라이언트 + entry 제2벽시계 버그픽스 (커밋 2종 c660c2a·fcc6391·11630/0)]**
 **키 실사 정정(owner 지적)**: "키 없어 신규 수집기 필요" = 오판 — 실상 **키 10종 전부 발급 완료·코드(클라이언트)만 부재**(원칙 E 위반 — 3개 env 파일만 보고 확대 단정. us_flow/research.md §9 에 2026-07-12 실측 기록이 이미 있었음). NAVER 는 코드+키 둘 다 있는데 **러너가 trade.env 단독 로드라 naver.env 를 못 읽던 배선 단절**. owner 결정 = 키를 trade.env 로 직접 이동(변수명 안내 완료: NAVER_CLIENT_ID/SECRET·DART_API_KEY·KRX_ID/PW). ⚠️ owner 스크린샷에 KRX_PW 등 노출 — 재발급 권고함.
