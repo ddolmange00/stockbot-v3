@@ -3038,3 +3038,12 @@ traceability 결함). 코인봇 방법론(slice별 replay +EV→2-lens→배선,
 **★★owner 검수2(핵심 정정): measure-first 재발 금지.** 내가 "표본 후 배선"·"발화 표면 있을 때만"(=대표님 지시 아님·내 오귀속)로 관리/알파 동적화를 measure-first 게이트로 묶은 게 [[feedback-kill-measure-first]] 위반. **정답=이론/논문/상식 prior 로 지금 배선→shadow 돌리며 보정.** 표본은 검증용이지 배선용 아님. 확인: 내 전 변경은 shadow(observe_loop)에 이미 적용(라이브 점화=실자본만 별개). pykrx 일봉만이나 역사재현(M-harness) 자체가 measure-first 목발=불요.
 **★관리 동적화 착수(prior-first) — #1 불타기 conviction 게이트(`3ce3ca9`)**: 완성된 conviction 엔진(exit_forecast·dead code)을 승자 레버로 배선 — 신고가·MFE 후 다축 conviction(ADD lean)일 때만 추가(EXIT lean=2571 prior 존중 미사용). env PYRAMID_CONVICTION_GATED 기본 ON·shadow 보정. safety-auditor No-S0/S1 demote-only·불변식 assertion 추가. 24 테스트 마이그레이션·10548 passed.
 **다음(계속·prior-first)**: 관리 21결정 나머지 동적화를 prior 로 배선(동적 트레일 conviction·2차진입 계획 물타기·동적 TP 등)·add_thr env 노출. red line(raise-only/1R/anti-martingale) 제약 유지. 봇 평일 가동 시 shadow 가 발화 데이터 산출→보정. verdict=self-reviewed, no cross-model.
+현재: **[2026-07-15 — ★C1c RETEST = 매매 루프 기본 ON (env true 강요 폐기)]**
+**owner 정정**: flag default OFF·"env에 true 넣어야 동작" 금지 — EntryBand 동형으로 **시스템 기본 경로**.
+**구현**: observe+order `advance` → `advance_retest` default **True** · `RETEST_LATCH_ENABLED` default True(opt-out only) · order_loop 파리티 배선 · wait_ctx 항상 주입(day_low). 발주 권위는 기존 fire_gate 불변(큐 상태만 전진).
+**검증**: C1c TDD default-ON · ruff. verdict=self-reviewed, no cross-model.
+**다음**: 평일 가동 표본(C1c-2) · 봇 켜면 래치 바로 동작(env 조작 불요).
+─────────────────────────────────────────
+현재: **[2026-07-15 (loop·opus 세션8) — ★자율루프 재진입 · S1 F2②·M-harness·C1c foundation(1a/1b-i)]**
+(상세 git 이력 · 아래 세션7 블록 참고)
+
