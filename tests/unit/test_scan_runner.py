@@ -572,7 +572,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
         sr, "build_order_book_provider",
         lambda s, m="KR", *, client=None: KisOrderBookProvider(_OkBookClient()),
     )
-    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
+    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR", **_kw: None)
     monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
 
     caplog.set_level(logging.ERROR, logger="trade.infra.scan_orchestration")
@@ -812,7 +812,7 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
         return None
 
     monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _Krx())
-    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
+    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR", **_kw: None)
     monkeypatch.setattr(
         sr, "build_market_ohlcv_cache", lambda s, *, latest_completed_date, market="KR": None
     )

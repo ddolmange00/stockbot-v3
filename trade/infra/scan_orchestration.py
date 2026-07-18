@@ -737,11 +737,20 @@ def execute_live_scan(
 
     # sector RS(SCAN-9): 최신 완료 세션의 업종 분류로 cross-section 1일 RS 맵 1회 구성.
     # 종목→자기섹터 RS soft 태그(family 비움). 데이터 부재/완료세션 없음→None→omit.
+    _listed_names: set[str] = set()
     sector_rs_provider = (
-        build_sector_rs_provider(latest_yyyymmdd, market)
+        build_sector_rs_provider(latest_yyyymmdd, market, listed_names_out=_listed_names)
         if latest_yyyymmdd is not None
         else None
     )
+    # 계열사 보정(2026-07-18): 섹터 분류 부산물(전 상장사명·추가 콜 0)을 뉴스 관련성 필터의
+    # 사전으로 주입 — 확장 토큰이 실존 타 상장사명일 때만 기각(서비스명/희귀 조사 위음성 소멸).
+    # sector fetch 실패 = 빈 셋 = 조사 폴백(fail-soft). news_provider 가 setter 미보유(테스트
+    # 스텁)면 skip.
+    if _listed_names and news_provider is not None and hasattr(
+        news_provider, "set_known_listed_names"
+    ):
+        news_provider.set_known_listed_names(_listed_names)
     # 섹터 RS 스냅샷 영속(대시보드 섹터 우세 보드): 위 맵은 종전엔 스캔 종료와 함께 버려졌다 —
     # 이미 계산된 테이블을 atomic 1파일로 export(표면은 읽기만·재계산 0). fail-soft: 스냅샷
     # 실패가 스캔을 죽이지 않는다(관측물이지 퍼널 입력이 아님).

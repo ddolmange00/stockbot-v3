@@ -131,7 +131,8 @@ def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
 
 
 def build_sector_rs_provider(
-    ref_date_yyyymmdd: str, market: str = "KR"
+    ref_date_yyyymmdd: str, market: str = "KR",
+    *, listed_names_out: set[str] | None = None,
 ) -> SectorRsLookup | None:
     """라이브 KRX 섹터 RS provider(1일 sector RS, SCAN-9). ref_date 세션의 업종 분류(등락률)로
     cross-section RS 맵을 1회 구성 → 종목→자기섹터 RS 룩업. authed KRX 선행(build_live_provider).
@@ -162,6 +163,10 @@ def build_sector_rs_provider(
             )
             return None
         rows.update(mkt_rows)
+    # 상장사명 사전 부산물(2026-07-18·추가 콜 0): 뉴스 관련성 필터의 계열사 판정 — 확장 토큰이
+    # 실존 타 상장사명일 때만 기각(서비스명/희귀 조사 위음성 클래스 해소). 전달 시에만 채움.
+    if listed_names_out is not None:
+        listed_names_out.update(r.name for r in rows.values() if r.name)
     members = build_sector_members(rows)
     if not members:
         log.warning("sector_rs: no members for %s — sector tags omitted", ref_date_yyyymmdd)

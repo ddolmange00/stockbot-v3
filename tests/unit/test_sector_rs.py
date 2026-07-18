@@ -142,7 +142,8 @@ def _class_df(rows: dict[str, tuple[str, float, float]]):
 def test_parse_sector_classifications():
     df = _class_df({"005930": ("전기전자", 1.5, 4e14), "005380": ("운송장비·부품", -0.8, 5e13)})
     parsed = parse_sector_classifications(df)
-    assert parsed["005930"] == SectorClassRow(sector="전기전자", return_pct=1.5, market_cap_krw=4e14)
+    assert parsed["005930"] == SectorClassRow(
+        sector="전기전자", return_pct=1.5, market_cap_krw=4e14, name="name_005930")
 
 
 def test_parse_missing_column_raises():

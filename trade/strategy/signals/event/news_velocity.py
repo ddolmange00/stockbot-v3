@@ -128,11 +128,21 @@ def _is_token_char(ch: str) -> bool:
     return ("가" <= ch <= "힣") or ch.isalnum()
 
 
-def _mention_indices(text: str, name: str) -> list[int]:
+def _mention_indices(
+    text: str, name: str, *, longer_names: tuple[str, ...] = ()
+) -> list[int]:
     """``text`` 안 ``name`` 의 **토큰-일치** 등장 인덱스들(계열사 접두 확장 배제).
 
     등장 위치에서 좌우로 토큰 문자(한글/영숫자)를 확장 — 왼쪽 확장이 있으면 다른 단어의 꼬리
-    ("신카카오"류·희귀), 오른쪽 확장(suffix)은 조사 집합에 있을 때만 언급 인정.
+    ("신카카오"류·희귀) = 기각. 오른쪽 확장(suffix) 판정은 2모드:
+
+    · **사전 모드**(``longer_names`` 주입 = name 으로 시작하는 타 상장사명들): 그 위치가 실존
+      타 상장사명("카카오페이")의 시작이면 기각, 아니면 **인정** — 서비스명("카카오톡 먹통" =
+      본체 관련 기사)과 희귀 조사가 위음성 클래스째 소멸(2026-07-18 보정의 본체). 사전 소스 =
+      KRX 섹터 분류 부산물(추가 콜 0)·상장사명만 담으므로 비상장 자회사(카카오모빌리티)는
+      인정 = 모회사 재료로 수용.
+    · **폴백 모드**(사전 미주입 — sector fetch 실패/테스트): 종전 조사-완전-일치 규칙 유지
+      (fail-soft — 사전 결손이 필터 무력화로 새지 않음).
     """
     out: list[int] = []
     start = 0
@@ -148,12 +158,18 @@ def _mention_indices(text: str, name: str) -> list[int]:
         while j < len(text) and _is_token_char(text[j]):
             j += 1
         suffix = text[end:j]
-        if suffix and suffix not in _PARTICLE_SUFFIXES:
-            continue  # "카카오페이"·"한화에어로스페이스" — 확장 이름(계열사/합성) = 비언급
+        if suffix:
+            if longer_names:
+                if any(text.startswith(ln, idx) for ln in longer_names):
+                    continue  # 실존 타 상장사명(카카오페이 등)의 시작 = 비언급
+            elif suffix not in _PARTICLE_SUFFIXES:
+                continue  # 폴백: 조사 아니면 확장 이름으로 간주(종전 규칙)
         out.append(idx)
 
 
-def _is_enumeration_mention(text: str, name: str) -> bool:
+def _is_enumeration_mention(
+    text: str, name: str, *, longer_names: tuple[str, ...] = ()
+) -> bool:
     """``text`` 안 ``name`` 의 **모든 토큰-일치 등장**이 나열 문맥인가(주체 문맥 1회면 False).
 
     나열 시황 기사 판별(2026-07-18 잔여 지배 모드): "삼성전자·카카오 등 대형주 일제 급락" 류
@@ -161,7 +177,7 @@ def _is_enumeration_mention(text: str, name: str) -> bool:
     등장 집합 = _mention_indices(계열사 접두 확장은 애초에 등장이 아님). 등장 0회 → False
     (판별 대상 아님 — caller 가 언급 유무를 먼저 확인).
     """
-    indices = _mention_indices(text, name)
+    indices = _mention_indices(text, name, longer_names=longer_names)
     if not indices:
         return False
     for idx in indices:
@@ -175,7 +191,8 @@ def _is_enumeration_mention(text: str, name: str) -> bool:
 
 
 def explain_relevance(
-    name: str, title: str, description: str = ""
+    name: str, title: str, description: str = "",
+    *, longer_names: tuple[str, ...] = (),
 ) -> tuple[bool, str, str | None]:
     """관련성 판정 + 근거(branch·발화 키워드) — 순수·결정론. 판정 로직의 단일 소스.
 
@@ -187,13 +204,13 @@ def explain_relevance(
     if not name:
         return True, RELEVANCE_FAIL_OPEN, None
     title_c = _clean_text(title or "")
-    if _mention_indices(title_c, name):
+    if _mention_indices(title_c, name, longer_names=longer_names):
         return True, RELEVANCE_TITLE, None
     desc_c = _clean_text(description or "")
-    if _mention_indices(desc_c, name):
+    if _mention_indices(desc_c, name, longer_names=longer_names):
         # 나열 시황 판별(잔여 지배 모드): 전 등장이 리스트 구분자/" 등" 문맥이면 부수 언급 —
         # 금융 문맥(진성어 포함)이 있어도 제외. 주체 문맥 등장이 하나라도 있으면 아래로.
-        if _is_enumeration_mention(desc_c, name):
+        if _is_enumeration_mention(desc_c, name, longer_names=longer_names):
             return False, RELEVANCE_DROP_ENUMERATION, None
         for k in sorted(_FINANCIAL_CONTEXT_KEYWORDS):  # 결정론(첫 발화 키워드 안정)
             if k in title_c or k in desc_c:
@@ -202,13 +219,16 @@ def explain_relevance(
     return False, RELEVANCE_DROP_NO_MENTION, None
 
 
-def is_relevant_article(name: str, title: str, description: str = "") -> bool:
+def is_relevant_article(
+    name: str, title: str, description: str = "",
+    *, longer_names: tuple[str, ...] = (),
+) -> bool:
     """종목명 검색 결과 1건의 관련성 판정(순수·결정론). True = velocity/촉매/digest 에 산입.
 
     name 공백/빈 → True(판정 불가 = fail-open — 필터 장애가 뉴스 신호 전체를 죽이면 안 됨).
     상세 근거가 필요하면 explain_relevance(단일 소스).
     """
-    return explain_relevance(name, title, description)[0]
+    return explain_relevance(name, title, description, longer_names=longer_names)[0]
 
 
 def classify_catalyst_type(title: str | None) -> str | None:

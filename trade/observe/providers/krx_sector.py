@@ -24,6 +24,7 @@ from trade.shared.quant.sector_rs import SectorMemberReturn
 _COL_SECTOR = "업종명"
 _COL_PCT = "등락률"
 _COL_MCAP = "시가총액"
+_COL_NAME = "종목명"  # 상장사명(뉴스 관련성 토큰 판정의 사전 — 부산물·optional)
 
 
 class KrxSectorParseError(RuntimeError):
@@ -35,6 +36,9 @@ class SectorClassRow:
     sector: str
     return_pct: float          # 등락률 = the day's % change (e.g. -0.80)
     market_cap_krw: float
+    # 상장사명(종목명 컬럼) — 뉴스 관련성 필터의 상장사 사전 부산물(2026-07-18). 컬럼 부재/비문자열
+    # → ""(optional·기존 소비자 무영향).
+    name: str = ""
 
 
 _NULL_SECTOR_TOKENS = frozenset({"<NA>", "nan", "NaN", "None", "NaT", ""})
@@ -79,13 +83,16 @@ def parse_sector_classifications(df: Any) -> dict[str, SectorClassRow]:
             f"KRX sector-classification frame missing column(s) {missing}; got {columns}"
         )
     sec, pct, cap = df[_COL_SECTOR], df[_COL_PCT], df[_COL_MCAP]
+    names = df[_COL_NAME] if _COL_NAME in columns else None
     out: dict[str, SectorClassRow] = {}
     for ticker in df.index:
         key = str(ticker).strip()
+        raw_name = names[ticker] if names is not None else ""
         out[key] = SectorClassRow(
             sector=_clean_sector(sec[ticker]),
             return_pct=_to_float(pct[ticker]),
             market_cap_krw=_to_float(cap[ticker]),
+            name=raw_name.strip() if isinstance(raw_name, str) else "",
         )
     return out
 

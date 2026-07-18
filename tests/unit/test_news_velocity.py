@@ -692,3 +692,54 @@ class TestAffiliatePartialMatch:
         from trade.strategy.signals.event.news_velocity import _mention_indices
 
         assert _mention_indices("신한화학 소식", "한화") == []  # "신한화학" 안의 "한화" ≠ 언급
+
+
+class TestListedNameDictionary:
+    """사전 모드(2026-07-18 희귀 조사 보정의 본체) — 위음성 클래스 소멸 검증."""
+
+    _LONGER = ("카카오페이", "카카오뱅크", "카카오게임즈")
+
+    def test_service_names_and_rare_particles_now_match(self):
+        """사전 모드: 서비스명 확장("카카오톡")·희귀 조사("카카오마저")가 언급으로 인정 —
+        조사 리스트 방식의 위음성 클래스가 통째로 사라진다."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article("카카오", "카카오톡 먹통 사태", "",
+                                   longer_names=self._LONGER) is True
+        assert is_relevant_article("카카오", "카카오마저 하락 전환", "",
+                                   longer_names=self._LONGER) is True
+
+    def test_listed_affiliates_still_rejected(self):
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article("카카오", "카카오페이 결제액 최대", "",
+                                   longer_names=self._LONGER) is False
+        assert is_relevant_article("카카오", "금융 소식", "카카오뱅크 주가 급등",
+                                   longer_names=self._LONGER) is False
+
+    def test_fallback_without_dictionary_keeps_particle_rule(self):
+        """사전 미주입(sector fetch 실패/테스트) = 종전 조사 규칙 그대로(fail-soft)."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article("카카오", "카카오페이 결제액 최대", "") is False  # 조사 아님
+        assert is_relevant_article("카카오", "카카오는 신사업 발표", "") is True     # 조사
+
+    def test_provider_computes_longer_names(self):
+        """provider 가 사전에서 name 접두 확장만 추려 fetch 에 전달."""
+        from trade.observe.providers.naver_news import NaverNewsProvider
+
+        def fetch(url, params, headers):
+            return {"items": [
+                {"title": "카카오톡 업데이트 소식", "description": "",
+                 "pubDate": "Fri, 18 Jul 2026 10:00:00 +0900"},
+                {"title": "카카오페이 실적 발표", "description": "",
+                 "pubDate": "Fri, 18 Jul 2026 11:00:00 +0900"},
+            ]}
+
+        provider = NaverNewsProvider(
+            "id", "sec", ticker_name_fn=lambda t: "카카오", fetch_fn=fetch)
+        provider.set_known_listed_names({"카카오", "카카오페이", "삼성전자"})
+        rows = provider.get_articles("035720")
+        titles = [r.title for r in rows]
+        assert any("카카오톡" in t for t in titles)      # 서비스명 = 본체 기사 인정
+        assert not any("카카오페이" in t for t in titles)  # 상장 계열사 = 기각

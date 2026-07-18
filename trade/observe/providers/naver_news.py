@@ -79,6 +79,7 @@ def parse_news_articles(items: list[dict[str, Any]]) -> list[NewsArticleRow]:
 def fetch_naver_news(
     query: str,
     *,
+    longer_listed_names: tuple[str, ...] = (),
     client_id: str,
     client_secret: str,
     display: int = 100,
@@ -134,7 +135,9 @@ def fetch_naver_news(
             continue
         title = it.get("title") if isinstance(it.get("title"), str) else ""
         desc = it.get("description") if isinstance(it.get("description"), str) else ""
-        ok, branch, kw = explain_relevance(query, title, desc)
+        ok, branch, kw = explain_relevance(
+            query, title, desc, longer_names=longer_listed_names,
+        )
         if branch == RELEVANCE_DROP_ENUMERATION:
             enum_dropped += 1  # 나열 시황 드롭 관측(튜닝 재평가 축)
         if ok:
@@ -188,6 +191,13 @@ class NaverNewsProvider:
         self._ticker_name_fn = ticker_name_fn
         self._fetch_fn = fetch_fn
         self._name_cache: dict[str, str | None] = {}
+        # 상장사명 사전(2026-07-18 계열사 보정) — 스캔 조립이 KRX 섹터 분류 부산물로 주입(추가 콜 0).
+        # 빈 셋 = 사전 모드 미가동 → 필터는 조사 폴백(fail-soft).
+        self._known_listed_names: frozenset[str] = frozenset()
+
+    def set_known_listed_names(self, names: frozenset[str] | set[str]) -> None:
+        """상장사명 사전 주입(스캔 조립 1회). 관련성 필터의 계열사 판정 — 사전 모드 활성."""
+        self._known_listed_names = frozenset(n for n in names if isinstance(n, str) and n)
 
     def _resolve_name(self, symbol: str) -> str | None:
         """티커 → 종목명(캐시). 조회 실패/빈 결과 → None(캐시).
@@ -228,8 +238,15 @@ class NaverNewsProvider:
         if not name:
             return []
         try:
+            # 사전 모드: name 으로 시작하는 **타 상장사명**(name 자신 제외)만 추려 전달 —
+            # "카카오" → (카카오페이, 카카오뱅크, …). 빈 튜플 = 조사 폴백.
+            longer = tuple(
+                n for n in self._known_listed_names
+                if n != name and n.startswith(name)
+            )
             return fetch_naver_news(
                 name,
+                longer_listed_names=longer,
                 client_id=self._client_id,
                 client_secret=self._client_secret,
                 display=self._display,
