@@ -1256,8 +1256,14 @@ def _read_us_market(state_dir: Path) -> dict[str, Any]:
             "hour": e.get("hour") if isinstance(e.get("hour"), str) else None,
             "eps_estimate": _finite(e.get("eps_estimate")),
         })
+    econ = []
+    for e in raw.get("econ_calendar") or []:
+        if not isinstance(e, dict) or not e.get("date") or not e.get("name"):
+            continue
+        econ.append({"date": str(e.get("date")), "name": str(e.get("name"))})
     return {
         "quotes": quotes, "news": news, "sectors": sectors, "earnings": earnings,
+        "econ_calendar": econ,
         "kst_date": raw.get("kst_date") if isinstance(raw.get("kst_date"), str) else None,
         "fetched_at_utc": (
             raw.get("fetched_at_utc") if isinstance(raw.get("fetched_at_utc"), str) else None

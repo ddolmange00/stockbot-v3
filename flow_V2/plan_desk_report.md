@@ -87,7 +87,12 @@ ATR 스탑·conviction 5축·구조 트레일·winner lean 변조·sector/cataly
   (bear 0.8·sideways 0.9 — breakout 0.6/0.8 의 절반 감쇠·지지 기반 = 레짐 민감도 하위 구조 근거).
   구 1.0(문헌 부재) 폐기. 감쇠만·상향 없음 = 순수 위험 감소. playbook 미상 = 1.0(정직 중립).
   env REGIME_MULT_BEAR_OTHER/SIDEWAYS_OTHER·shadow 보정.
-- R5 이벤트일 시간표(§3 캘린더 결합 — Finnhub earnings 기배선·FRED 슬라이스 선행 필요).
+- **R5 ✅ 이벤트일 인지 v1(2026-07-19)**: FRED releases/dates 클라이언트(release_name 화이트리스트
+  — ID 매핑 날조 회피·future dates = include_release_dates_with_no_data) → us brief 합류(일 1콜·
+  FRED_API_KEY·키 부재 = [] fail-soft) → 카드 표시 + `load_us_event_soon`(오늘/내일 KST 주요 지표)
+  → **불타기 보류 채널 OR 합류**(결정론 신호·demote-only·게이트 = interpretation_add_veto_enabled
+  공유). **defer**: 스캔 슬롯/시간표 자체 변경(무거움·별도 정책)·FRED 이름 세트 probe 보정(첫 라이브
+  응답)·KR 지표(금통위 연간 일정 수동).
   각 = 설계→조사→구현→검수 풀 사이클(/loop 자율·간격 최소).
 
 ## §5. 인과 서사 (A→C→B) — 대시보드 투영

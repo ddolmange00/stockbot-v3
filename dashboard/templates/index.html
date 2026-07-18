@@ -2127,7 +2127,13 @@
         <details style="margin-bottom:8px"><summary class="muted" style="cursor:pointer;font-size:11px">📅 미장 실적 캘린더(향후 14일 · ${earn.length}건)</summary>
         <div style="display:flex;gap:5px;flex-wrap:wrap;padding:5px 0">${earn.slice(0,30).map(e =>
           `<span style="font-size:10.5px;padding:2px 7px;border:1px solid rgba(42,52,65,.5);border-radius:5px"><b>${esc(e.symbol)}</b> <span class="muted">${esc(e.date.slice(5))} ${hourKo(e.hour)}</span></span>`).join("")}</div></details>` : "";
-      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${earnLine}${newsRows}`;
+      // R5: 미 경제지표 일정(FRED·핵심 지표) — 오늘/내일 발표는 강조(이벤트일 = 봇 불타기 보류 입력).
+      const econ = us.econ_calendar || [];
+      const econLine = econ.length ? `
+        <div class="muted" style="font-size:11px;margin:4px 0 3px">📊 미 경제지표 일정(FRED)</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px">${econ.slice(0,12).map(e =>
+          `<span style="font-size:10.5px;padding:2px 7px;border:1px solid rgba(42,52,65,.5);border-radius:5px"><span class="muted">${esc(e.date.slice(5))}</span> ${esc(e.name.slice(0,28))}</span>`).join("")}</div>` : "";
+      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${earnLine}${econLine}${newsRows}`;
     }
 
     function paintBriefing(surface) {

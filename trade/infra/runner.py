@@ -114,6 +114,7 @@ class _SurfaceExportScheduler:
             refresh_us_market_brief(
                 self._settings.get("FINNHUB_API_KEY", "") or None,
                 resolve_state_dir(self._settings),
+                fred_api_key=self._settings.get("FRED_API_KEY", "") or None,
             )
             export_surface_snapshot(self._settings)
             self._fail_count = 0

@@ -37,6 +37,7 @@ def _read_cache(path: Path) -> dict[str, Any] | None:
 
 def refresh_us_market_brief(
     api_key: str | None, state_dir: str | Path, *, now=None,
+    fred_api_key: str | None = None,
 ) -> dict[str, Any] | None:
     """일 캐시 갱신 + 현재 브리핑 dict 반환(부재/불가 = None·절대 raise 없음).
 
@@ -51,7 +52,8 @@ def refresh_us_market_brief(
         # 스키마 업그레이드 재fetch: 오늘자라도 "sectors" 키가 없으면(구 스키마 캐시) stale 취급 —
         # 새 필드가 다음 날까지 빈 채 남는 것 방지. 정상 운영에선 하루 1회 그대로.
         if (cached is not None and cached.get("kst_date") == today_kst
-                and "sectors" in cached and "earnings" in cached):
+                and "sectors" in cached and "earnings" in cached
+                and "econ_calendar" in cached):
             return cached  # 오늘 이미 fetch — no-op(fetch 0)
         if not api_key or not api_key.strip():
             # 키 부재 = honest None. 캐시가 남아 있으면 구 브리핑이라도 반환(asof 정직).
@@ -68,6 +70,12 @@ def refresh_us_market_brief(
             if len(today_kst) == 8 else date.fromisoformat(today_kst)
         earnings = client.fetch_earnings_calendar(
             from_date=_d0.isoformat(), to_date=(_d0 + timedelta(days=14)).isoformat(),
+        )
+        # R5: 미 경제지표 발표 일정(FRED·일 1콜·키 부재 = [] fail-soft — plan_desk_report §3).
+        from us_trade.observe.providers.fred_client import fetch_us_econ_calendar
+        econ = fetch_us_econ_calendar(
+            fred_api_key or "", from_date=_d0.isoformat(),
+            to_date=(_d0 + timedelta(days=14)).isoformat(),
         )
         if not quotes and not news:
             # 전량 실패 — 구 캐시 유지(있으면). 오늘자 빈 캐시로 덮어 어제 데이터를 지우지 않는다.
@@ -94,6 +102,8 @@ def refresh_us_market_brief(
             ),
             # 미장 실적 캘린더(향후 14일·date 오름차순 — 표시가 곧 일정표).
             "earnings": sorted(earnings, key=lambda r: (r["date"], r["symbol"])),
+            # R5: 미 경제지표 일정(핵심 지표만·이름 화이트리스트).
+            "econ_calendar": econ,
             # url = 클릭 이동(owner "제목만 띡 = 알 수 없다") · summary = Finnhub 제공 요약(해석 재료).
             "news": [
                 {"headline": n.headline, "source": n.source, "ts_epoch": n.ts_epoch,
@@ -108,4 +118,26 @@ def refresh_us_market_brief(
         return None
 
 
-__all__ = ["US_MARKET_BRIEF_FILENAME", "refresh_us_market_brief"]
+def load_us_event_soon(state_dir: str | Path, *, now=None) -> bool:
+    """R5: 오늘/내일(KST) 주요 미 경제지표 발표 존재 여부(캐시 직독·부재 = False inert).
+
+    미 지표는 KR 관점 "오늘 밤" 발표 = 내일 국장 갭 재료 → 이벤트일 = 불타기 보류(veto 채널 합류)
+    등 보수화 입력. 결정론 신호(LLM 아님)·fail-soft.
+    """
+    try:
+        cached = _read_cache(Path(state_dir) / US_MARKET_BRIEF_FILENAME)
+        if not cached:
+            return False
+        from datetime import date, timedelta
+        kst = market_trading_date("KR", now)
+        d0 = date.fromisoformat(f"{kst[:4]}-{kst[4:6]}-{kst[6:]}") if len(kst) == 8             else date.fromisoformat(kst)
+        window = {d0.isoformat(), (d0 + timedelta(days=1)).isoformat()}
+        return any(
+            isinstance(e, dict) and e.get("date") in window
+            for e in cached.get("econ_calendar") or []
+        )
+    except Exception:
+        return False
+
+
+__all__ = ["US_MARKET_BRIEF_FILENAME", "load_us_event_soon", "refresh_us_market_brief"]

@@ -135,3 +135,45 @@ def test_surface_export_projects_sectors_and_news_links(tmp_path):
     assert sec["sectors"][0]["label"] == "기술"
     assert sec["news"][0]["url"] == "https://ok.com/a" and sec["news"][0]["summary"]
     assert sec["news"][1]["url"] is None  # 비-http 스킴 차단(표시층 주입 방어)
+
+
+# ── R5: FRED 경제지표 캘린더 + 이벤트일 로더 ─────────────────────────────────────────────
+def test_fred_client_filters_and_window():
+    from us_trade.observe.providers.fred_client import fetch_us_econ_calendar
+    payload = {"release_dates": [
+        {"date": "2026-07-20", "release_name": "Consumer Price Index"},
+        {"date": "2026-07-21", "release_name": "Some Obscure Release"},   # 화이트리스트 밖
+        {"date": "2026-08-30", "release_name": "Employment Situation"},   # 윈도우 밖
+        {"date": "2026-07-22", "release_name": "FOMC Press Conference"},
+    ]}
+    rows = fetch_us_econ_calendar("k", from_date="2026-07-19", to_date="2026-08-02",
+                                  fetch_fn=lambda a, b: payload)
+    assert [r["name"] for r in rows] == ["Consumer Price Index", "FOMC Press Conference"]
+    assert fetch_us_econ_calendar("", from_date="a", to_date="b") == []  # 키 부재 = []
+
+
+def test_brief_includes_econ_and_event_soon(tmp_path, monkeypatch):
+    calls: list = []
+    _patched_client(monkeypatch, calls)
+    from us_trade.observe.providers import fred_client as fc
+    monkeypatch.setattr(fc, "fetch_us_econ_calendar",
+                        lambda key, *, from_date, to_date, limit=30, fetch_fn=None: [
+                            {"date": "2026-07-20", "name": "Consumer Price Index"}])
+    b = refresh_us_market_brief("k", tmp_path, now=_NOW, fred_api_key="fk")
+    assert b["econ_calendar"] == [{"date": "2026-07-20", "name": "Consumer Price Index"}]
+    from us_trade.observe.us_market_brief import load_us_event_soon
+    # _NOW = KST 2026-07-19 → 내일(07-20) CPI = 이벤트 임박 True
+    assert load_us_event_soon(tmp_path, now=_NOW) is True
+    # 이틀 뒤 기준이면 False
+    from datetime import UTC, datetime
+    assert load_us_event_soon(tmp_path, now=datetime(2026, 7, 22, 1, 0, tzinfo=UTC)) is False
+    assert load_us_event_soon(tmp_path / "none", now=_NOW) is False  # 캐시 부재 = False
+
+
+def test_export_projects_econ_calendar(tmp_path):
+    from trade.infra import surface_export
+    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
+        "kst_date": "2026-07-19", "quotes": [], "news": [], "sectors": [], "earnings": [],
+        "econ_calendar": [{"date": "2026-07-20", "name": "CPI", "extra": "DROP"}]}))
+    sec = surface_export._read_us_market(tmp_path)
+    assert sec["econ_calendar"] == [{"date": "2026-07-20", "name": "CPI"}]

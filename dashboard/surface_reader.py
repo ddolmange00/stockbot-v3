@@ -97,6 +97,7 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "news": [],
             "sectors": [],
             "earnings": [],
+            "econ_calendar": [],
             "kst_date": None,
             "fetched_at_utc": None,
             **section,

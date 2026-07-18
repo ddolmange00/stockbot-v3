@@ -228,6 +228,7 @@ from trade.strategy.watchlist import (
     removal_reason_for_scenario_abort,
     remove_registration,
 )
+from us_trade.observe.us_market_brief import load_us_event_soon
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
 # producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's
@@ -1388,7 +1389,12 @@ def _run_shadow_step(
         _vel_age = _vel_cand.key_levels.catalyst_age_sec if _vel_cand is not None else None
         # D-1: LLM 해석 severity(보유 심볼·mtime 캐시 파일 조회 — decider 매핑 x max·OR=max).
         _interp_sev = load_severity_map(interpretation_path).get(sym) if interpretation_path is not None else None
-        _interp_caution = load_add_caution(interpretation_path) if interpretation_path is not None else False
+        # R5: 이벤트일(주요 미 지표 발표 임박) OR 합류 — order caller 동형(demote-only).
+        _interp_caution = (
+            (load_add_caution(interpretation_path)
+             or load_us_event_soon(interpretation_path.parent))
+            if interpretation_path is not None else False
+        )
         shadow_book.consider_manage_key(
             key, snap, now=now, rvol=rvol, rsi=rsi, regime_state=regime_state,
             pattern_snapshot=_pat_snap,

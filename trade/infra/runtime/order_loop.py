@@ -299,6 +299,7 @@ from trade.strategy.trade_plan import (
     build_retest_ladder_plan,
     place_dynamic_ladder,
 )
+from us_trade.observe.us_market_brief import load_us_event_soon
 
 log = get_logger(__name__)
 
@@ -4719,8 +4720,11 @@ def _tick_protect(
                     and not has_ws and not has_wb)
                 else None
             )
+            # R5: 이벤트일(오늘/내일 주요 미 지표 발표 — 결정론 신호)도 같은 불타기 보류 채널에
+            # OR 합류(demote-only·게이트 = interpretation_add_veto_enabled 공유·캐시 부재 = False).
             _interp_caution = (
-                load_add_caution(rt.interpretation_path)
+                (load_add_caution(rt.interpretation_path)
+                 or load_us_event_soon(rt.interpretation_path.parent))
                 if rt.interpretation_path is not None else False
             )
             # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 강도(±·eff 만·action_ok 불변).
