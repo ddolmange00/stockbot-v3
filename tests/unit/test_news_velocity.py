@@ -657,3 +657,38 @@ class TestEnumerationFilter:
         assert _is_enumeration_mention("카카오 등 대형주", "카카오") is True
         assert _is_enumeration_mention("카카오는 오늘", "카카오") is False
         assert _is_enumeration_mention("삼성·카카오", "카카오") is True
+
+
+class TestAffiliatePartialMatch:
+    """계열사 부분매칭 차단(2026-07-18) — 접두 확장 이름은 언급이 아니다."""
+
+    def test_affiliate_articles_no_longer_attributed(self):
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        # "카카오" 검색에 카카오페이/뱅크/게임즈 기사 — 오귀속 차단
+        assert is_relevant_article("카카오", "카카오페이, 결제액 사상 최대", "") is False
+        assert is_relevant_article("카카오", "IT 소식", "카카오뱅크 주가 급등") is False
+        assert is_relevant_article("한화", "방산 소식", "한화에어로스페이스 수주 잭팟") is False
+        assert is_relevant_article("SK", "반도체", "SK하이닉스 실적 서프라이즈") is False
+
+    def test_particle_suffixed_mentions_still_match(self):
+        """조사 붙은 진짜 언급은 유지 — 형태소 함정 케이스 정면 검증."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article("카카오", "카카오는 신사업 발표", "") is True
+        assert is_relevant_article("한화", "그룹 소식", "한화에서 밝힌 실적 전망") is True   # '에서' 조사
+        assert is_relevant_article("카카오", "플랫폼 동향", "카카오의 주가 반등") is True
+        assert is_relevant_article("카카오", "카카오 급등", "") is True                      # 공백 경계
+
+    def test_parent_and_affiliate_coexist(self):
+        """본체·계열사가 한 텍스트에 있으면 본체 토큰만 언급으로 집계."""
+        from trade.strategy.signals.event.news_velocity import _mention_indices
+
+        text = "카카오페이 급등에도 카카오는 약세"
+        idx = _mention_indices(text, "카카오")
+        assert (len(idx) == 1 and text[idx[0]:idx[0]+7] == "카카오는 약세"[:7]) or len(idx) == 1
+
+    def test_left_extension_rejected(self):
+        from trade.strategy.signals.event.news_velocity import _mention_indices
+
+        assert _mention_indices("신한화학 소식", "한화") == []  # "신한화학" 안의 "한화" ≠ 언급

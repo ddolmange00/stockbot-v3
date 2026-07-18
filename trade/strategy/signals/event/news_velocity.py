@@ -113,33 +113,65 @@ RELEVANCE_FAIL_OPEN = "fail_open"          # name 빈값 → 판정 불가·유�
 # '와/과'는 조사 겸용("카카오와 협력" = 주체 문맥 가능)이라 제외 — 보수적 최소 집합(§7-6).
 _ENUM_SEPARATORS = ("·", ",", "、")
 
+# 계열사 부분매칭 차단(2026-07-18): "카카오" ⊂ "카카오페이" 오귀속의 클래스 = 종목명이 다른
+# 실존 종목명의 **접두사**(KR 그룹명 체계 만연 — 카카오/한화/SK/LG 지주사류). 사전 없이 토큰
+# 일치로 해결: name 등장 위치의 한글/영숫자 연속을 토큰으로 확장해, 토큰 == name 이거나
+# name + 조사(아래 유한 집합·명사 후행 조사만)일 때만 진짜 언급으로 인정.
+# "카카오페이는" → suffix "페이는" ∉ 조사 → 비매칭 · "한화에서" → "에서" ∈ 조사 → 매칭 ·
+# "한화에어로스페이스" → "에어로스페이스" ∉ → 비매칭. 희귀 조사 누락 = 그 기사 1건 위음성(수용·
+# 형태소 분석 없는 결정론의 정직한 한계 — 리스트는 desc_kw 류 관측으로 보정 가능).
+_PARTICLE_SUFFIXES: frozenset[str] = frozenset({
+    "는", "은", "이", "가", "을", "를", "의", "와", "과", "도", "만", "로", "에", "랑",
+    "에서", "에게", "으로", "부터", "까지", "마저", "조차", "라며", "라는", "이라", "처럼",
+})
+def _is_token_char(ch: str) -> bool:
+    return ("가" <= ch <= "힣") or ch.isalnum()
 
-def _is_enumeration_mention(text: str, name: str) -> bool:
-    """``text`` 안 ``name`` 의 **모든 등장**이 나열 문맥인가(하나라도 주체 문맥이면 False).
 
-    나열 시황 기사 판별(2026-07-18 잔여 지배 모드): "삼성전자·카카오 등 대형주 일제 급락" 류
-    기사가 진성어(급락) 경유로 desc-only 를 통과해 velocity 를 시장 전체 뉴스량으로 오염시켰다.
-    desc-only 에 오는 기사는 정의상 제목이 타 종목/일반 주제 — 그 안의 나열 등장(직전/직후가
-    리스트 구분자·직후 " 등")은 부수 언급이다. 동반-급등처럼 우리 종목이 주체인 기사는 제목에
-    종목명이 있어 title 브랜치로 이미 통과하므로 이 판별의 위음성 노출은 좁다(정직: "특징주
-    정리" 제목 + desc 주체 서술 "카카오는 급등" 은 '는' = 비나열이라 유지된다). 순수·결정론·
-    종목명 사전 불요. 등장 0회 → False(판별 대상 아님 — caller 가 name-in-desc 확인 후 호출).
+def _mention_indices(text: str, name: str) -> list[int]:
+    """``text`` 안 ``name`` 의 **토큰-일치** 등장 인덱스들(계열사 접두 확장 배제).
+
+    등장 위치에서 좌우로 토큰 문자(한글/영숫자)를 확장 — 왼쪽 확장이 있으면 다른 단어의 꼬리
+    ("신카카오"류·희귀), 오른쪽 확장(suffix)은 조사 집합에 있을 때만 언급 인정.
     """
-    found_any = False
+    out: list[int] = []
     start = 0
     while True:
         idx = text.find(name, start)
         if idx < 0:
-            break
-        found_any = True
+            return out
+        start = idx + 1
+        if idx > 0 and _is_token_char(text[idx - 1]):
+            continue  # 왼쪽으로 이어짐 = 다른 토큰의 일부
+        end = idx + len(name)
+        j = end
+        while j < len(text) and _is_token_char(text[j]):
+            j += 1
+        suffix = text[end:j]
+        if suffix and suffix not in _PARTICLE_SUFFIXES:
+            continue  # "카카오페이"·"한화에어로스페이스" — 확장 이름(계열사/합성) = 비언급
+        out.append(idx)
+
+
+def _is_enumeration_mention(text: str, name: str) -> bool:
+    """``text`` 안 ``name`` 의 **모든 토큰-일치 등장**이 나열 문맥인가(주체 문맥 1회면 False).
+
+    나열 시황 기사 판별(2026-07-18 잔여 지배 모드): "삼성전자·카카오 등 대형주 일제 급락" 류
+    기사가 진성어(급락) 경유로 desc-only 를 통과해 velocity 를 시장 전체 뉴스량으로 오염시켰다.
+    등장 집합 = _mention_indices(계열사 접두 확장은 애초에 등장이 아님). 등장 0회 → False
+    (판별 대상 아님 — caller 가 언급 유무를 먼저 확인).
+    """
+    indices = _mention_indices(text, name)
+    if not indices:
+        return False
+    for idx in indices:
         before = text[idx - 1] if idx > 0 else ""
         after = text[idx + len(name):]
         enum_before = before in _ENUM_SEPARATORS
         enum_after = after.startswith(_ENUM_SEPARATORS) or after.startswith(" 등")
         if not (enum_before or enum_after):
-            return False  # 주체 문맥 등장 1회 이상 → 나열 기사 아님
-        start = idx + len(name)
-    return found_any
+            return False  # 주체 문맥 등장 → 나열 기사 아님
+    return True
 
 
 def explain_relevance(
@@ -155,10 +187,10 @@ def explain_relevance(
     if not name:
         return True, RELEVANCE_FAIL_OPEN, None
     title_c = _clean_text(title or "")
-    if name in title_c:
+    if _mention_indices(title_c, name):
         return True, RELEVANCE_TITLE, None
     desc_c = _clean_text(description or "")
-    if name in desc_c:
+    if _mention_indices(desc_c, name):
         # 나열 시황 판별(잔여 지배 모드): 전 등장이 리스트 구분자/" 등" 문맥이면 부수 언급 —
         # 금융 문맥(진성어 포함)이 있어도 제외. 주체 문맥 등장이 하나라도 있으면 아래로.
         if _is_enumeration_mention(desc_c, name):
