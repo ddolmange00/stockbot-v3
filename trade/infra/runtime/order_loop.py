@@ -276,6 +276,7 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
 from trade.strategy.strategy_spec import (
     eligible_setup_playbooks,
     eod_flatten_enabled,
@@ -1573,6 +1574,8 @@ def _manage_position(
     alert: Callable[[str], None] | None = None,
     catalyst_severity: float | None = None,
     sector_strength: float | None = None,
+    news_velocity_surge: bool = False,
+    news_catalyst_age_sec: float | None = None,
     now: datetime | None = None,
     max_snapshot_age_sec: float | None = None,
     age_now_fn: Callable[[], datetime] | None = None,
@@ -1690,6 +1693,9 @@ def _manage_position(
             positive_catalyst_severity=catalyst_severity,
             # 슬라이스 A: 섹터 상대 RS 강도(caller 재사용·조회 0콜). None=무기여·byte-inert.
             sector_strength=sector_strength,
+            # 슬라이스 C: 뉴스 velocity raw 사실(candidate 기운반·추가 콜 0). 매핑·join 은 decider.
+            news_velocity_surge=news_velocity_surge,
+            news_catalyst_age_sec=news_catalyst_age_sec,
         )
     result = rt.position_manager.manage(position, _ctx)
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
@@ -4527,6 +4533,7 @@ def _tick_protect(
     news_invalidation_params: NewsInvalidationParams | None = None,
     progress: Callable[[], None] | None = None,
     ordered_symbols: set[str] | None = None,
+    candidates_by_symbol: dict[str, CandidateItem] | None = None,
 ) -> ProtectPhaseResult:
     """PROTECT phase (order_tick F manage+execute·deferred/unknown escalation·last_price/staleness
     prune) — verbatim 추출(flow/08 분해 step3·byte-identity). managed는 _manage_position이 in-place 변형
@@ -4642,6 +4649,21 @@ def _tick_protect(
                     and now is not None and not has_ws and not has_wb)
                 else None
             )
+            # 슬라이스 C: 뉴스 velocity raw 사실 — 같은 catalyst 채널이므로 **동일 caller-side 게이트**
+            # (enabled·working SELL/BUY 스킵). candidate 기운반 vote/age 직독(추가 콜 0). 후보 부재
+            # (만료 드롭/비스캔 보유) = False/None = 무기여 — 신선도 판정·severity 매핑은 decider 소관.
+            _vel_cand = (
+                candidates_by_symbol.get(symbol)
+                if (candidates_by_symbol is not None and rt.catalyst_conviction_enabled
+                    and not has_ws and not has_wb)
+                else None
+            )
+            _vel_surge = (
+                _vel_cand is not None and TAG_NEWS_VELOCITY in _vel_cand.engine_votes
+            )
+            _vel_age = (
+                _vel_cand.key_levels.catalyst_age_sec if _vel_cand is not None else None
+            )
             # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 강도(±·eff 만·action_ok 불변).
             # catalyst 동형 caller-side 게이트 — working SELL/BUY 심볼은 스킵(진입/청산 진행 중이라
             # margin-tiebreaker 무의미) → None. lookup None/미분류 종목 → None(bias 0·byte-inert). 순수
@@ -4659,6 +4681,7 @@ def _tick_protect(
                 anticipatory_confirm_polls=_ant_params.confirm_polls,
                 pyramid_adds=pyramid_adds, alert=alert,
                 catalyst_severity=_cat_sev, sector_strength=_sec_str,
+                news_velocity_surge=_vel_surge, news_catalyst_age_sec=_vel_age,
                 # F-1/F-2(PLAN §6-1): 틱 클럭 + 나이 상한 주입. now 는 이 phase 가 이미 받는 값이고
                 # 상한은 stale_params 소관(unpriced backstop 과 같은 "데이터 신선도" 정책 묶음).
                 now=now, max_snapshot_age_sec=stale_params.max_snapshot_age_sec,
@@ -6210,6 +6233,12 @@ def order_tick(
         journal=journal, now=effective_now, eod_params=eod_p, anticipatory_params=ant_p,
         news_monitor=news_monitor, news_invalidation_params=news_invalidation_params,
         ordered_symbols=ordered_symbols,  # F-2: SELL 제출 기록(게이트 아님)
+        # 슬라이스 C: 보유 심볼의 스캔 candidate(뉴스 velocity vote/age 직독용). rank 순 첫 후보
+        # (reversed 딕컴프 = 뒤에서부터 덮어써 첫[상위 rank] 후보 승·심볼당 1). 만료 후보는
+        # 이미 위에서 드롭돼 미포함.
+        candidates_by_symbol={
+            _c.symbol: _c for _c in reversed(list(candidates))
+        },
     )
     manage_evals = protect_phase.manage_evals
     exit_submissions = protect_phase.exit_submissions
@@ -7264,6 +7293,12 @@ def main(argv: list[str] | None = None) -> None:
         catalyst_cap=settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap),
         w_sector=settings.get_float("SECTOR_BIAS_W", _mp_def.w_sector),
         sector_cap=settings.get_float("SECTOR_BIAS_CAP", _mp_def.sector_cap),
+        velocity_catalyst_severity=settings.get_float(
+            "VELOCITY_CATALYST_SEVERITY", _mp_def.velocity_catalyst_severity
+        ),
+        velocity_catalyst_max_age_sec=settings.get_float(
+            "VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec
+        ),
         catalyst_severity_scale=settings.get_float(
             "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),
         # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R.

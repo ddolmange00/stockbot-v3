@@ -159,6 +159,9 @@ class PositionManager:
                     w_catalyst=p.w_catalyst,
                     catalyst_cap=p.catalyst_cap,
                     catalyst_severity_scale=p.catalyst_severity_scale,
+                    # 슬라이스 C velocity catalyst 2노브(ManageParams 1:1 — env VELOCITY_CATALYST_*).
+                    velocity_catalyst_severity=p.velocity_catalyst_severity,
+                    velocity_catalyst_max_age_sec=p.velocity_catalyst_max_age_sec,
                     # 슬라이스 A sector prior 2노브(ManageParams 1:1 — env SECTOR_BIAS_W/CAP).
                     w_sector=p.w_sector,
                     sector_cap=p.sector_cap,

@@ -212,6 +212,12 @@ def test_pyramid_env_keys_wired_in_both_loops():
         'settings.get_float("CATALYST_W", _mp_def.w_catalyst)',
         'settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap)',
         'settings.get_float(\n            "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale)',
+        # 슬라이스 A: sector bias prior 2노브 — live/shadow SAME env(단일소스·드리프트 가드).
+        '"SECTOR_BIAS_W", _mp_def.w_sector',
+        '"SECTOR_BIAS_CAP", _mp_def.sector_cap',
+        # 슬라이스 C: velocity catalyst prior 2노브 — live/shadow SAME env(단일소스·드리프트 가드).
+        '"VELOCITY_CATALYST_SEVERITY", _mp_def.velocity_catalyst_severity',
+        '"VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec',
     )
     for mod in (_rl, _ol):
         src = Path(mod.__file__).read_text()

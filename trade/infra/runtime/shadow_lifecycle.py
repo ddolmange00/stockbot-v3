@@ -2913,6 +2913,8 @@ class ShadowBook:
         live_swing_low: float | None = None,
         positive_catalyst_severity: float | None = None,
         sector_strength: float | None = None,
+        news_velocity_surge: bool = False,
+        news_catalyst_age_sec: float | None = None,
     ) -> None:
         """한 반사실 포지션(복합키)을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage
         사용. ``key`` = positions 복합키(③-b 순회 축 — 공존 setup 각각 독립 관리·스톱 발화).
@@ -2961,6 +2963,9 @@ class ShadowBook:
         _ant_streak = sp.anticipatory.below_streak
         # A2: catalyst 채널 opt-out 게이트(caller-side) — 비활성 시 호재 severity 를 무시(None·byte-inert).
         _cat_sev = positive_catalyst_severity if self._catalyst_conviction_enabled else None
+        # 슬라이스 C: velocity raw 사실도 같은 catalyst 채널 게이트(opt-out 시 무기여·byte-inert).
+        _vel_surge = news_velocity_surge if self._catalyst_conviction_enabled else False
+        _vel_age = news_catalyst_age_sec if self._catalyst_conviction_enabled else None
         # F-1/F-2(PLAN §6-1) — live(_manage_position)와 **동일 규칙**(F-7 파리티: 규칙이 갈리면 shadow
         # prior 가 live 를 예측 못 한다). shadow 는 축을 caller 가 이미 산출해 넘기므로 여기서 건너뛸
         # fetch 가 없다 → live 의 "선평가" 대신 data_ok 비대칭만 그대로 이식한다:
@@ -3000,6 +3005,9 @@ class ShadowBook:
                 # 슬라이스 A: 섹터 상대 RS 강도(caller 정규화·decider fetch 0). None=무기여·byte-inert.
                 # catalyst 와 달리 enable 게이트 없음 — 크기 게이트는 w_sector(env), None=0 graceful(§2).
                 sector_strength=sector_strength,
+                # 슬라이스 C: 뉴스 velocity raw 사실(candidate 기운반·caller 추출). 매핑·join 은 decider.
+                news_velocity_surge=_vel_surge,
+                news_catalyst_age_sec=_vel_age,
             ),
         )
         ts = now.isoformat()

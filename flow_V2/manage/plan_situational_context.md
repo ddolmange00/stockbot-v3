@@ -149,10 +149,23 @@ sector_bias 가 동일한 전일 RS 값을 소비**(장중 불변 = 문자 그�
   [VI·점심·dnc·상한가·rr] 공통 클래스·이 변경 신규 도입 아님) — 평일 shadow 에서 sector vote 지속성
   (day-anchor RS 라 봉당 안정 추정)·flip 빈도 1회 관측.
 
-**C. 뉴스 velocity → catalyst 채널 합류 (3순위)**
-- NEWS_VELOCITY_SURGE + catalyst_age 를 관리 시점 catalyst_bias 에 합류(DART severity 와 OR·≥0 only).
-  키 배선·6층 필터 정화 완료라 입력 품질 확보. prior: velocity severity 매핑.
-- 검증: 촉매 cohort(07-18 필터 경계 주의).
+**C. 뉴스 velocity → catalyst 채널 합류 (3순위) ✅ 구현 완료(2026-07-19)**
+- NEWS_VELOCITY_SURGE + catalyst_age 를 관리 시점 catalyst_bias 에 합류 — **DART severity 와 OR(=max·
+  같은 [0,scale] 축·이중계상 없음·catalyst 천장 불변)**. caller(order `_tick_protect`/shadow
+  `consider_manage_key`)는 candidate 기운반 raw 사실 2종만 추출(vote 유무 + `catalyst_age_sec` 스캔시점
+  나이·추가 콜 0) → `ManageContext.news_velocity_surge/news_catalyst_age_sec` → 매핑·신선도·join =
+  `exit_forecast._catalyst_bias` 단일 수행. catalyst 채널 계약 전승(≥0 only·EXIT 불생성·min_axes 우회
+  불가·enabled/working-skip caller 게이트 동형).
+- prior: severity 10.0 = DART 최약 tier(무상증자 +10) — 관심 급증 < 확정 기업행위. 신선도 상한 23400s
+  = ActivationParams.catalyst_max_age_sec **동일 prior**(드리프트 가드 테스트). age 미상 = 검증 불가 =
+  무기여(CatalystConfirm NA 동형 보수측). env VELOCITY_CATALYST_SEVERITY/MAX_AGE_SEC(0=off·양 루프
+  SAME env 드리프트 가드).
+- 검증: TestVelocityCatalyst 9케이스(max-join 증명·stale/미상 inert·min_axes 불가·SSOT 가드) + 전체
+  11682/0·ruff clean. safety-auditor 좁은 감사(self-reviewed, no cross-model + ollama narrow 보조 일치)
+  6초점 전부 ✓ = **S0/S1/S2 0·apply now**(catalyst 천장 불변 = velocity 는 발화 *시점*만 바꿈).
+- **잔여위험 귀속**: ①스캔시점 나이의 관리시점 낙관 편향 = 후보만료 드롭+23400s cap+재스캔 재계산이
+  방어(정직 표기·조치 불요 판정) ②surge vote 재스캔 flip = 기존 DART 폴 변동과 동류(신규 클래스 아님)
+  → 촉매 cohort 첫 실장중 관측(월요일·07-18 필터 후 분포 기준)에 합류.
 
 **D. 대시보드 투영 (부산물·표시 only)**
 - 위 bias 가 실제로 발화한 결정을 reasoning trace 로 표면 투영(surface=코어 투영·없는 사실 생성 금지).

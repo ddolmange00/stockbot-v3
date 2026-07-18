@@ -401,3 +401,82 @@ class TestSectorBias:
         assert normalize_sector_strength(sig(1, 2)) is None
         assert normalize_sector_strength(sig(2, 2)) is None
         assert normalize_sector_strength(sig(1, 3)) == 1.0        # 하한 경계(n=3)는 유효
+
+
+# ── 슬라이스 C: 뉴스 velocity → catalyst 채널 합류(OR=max·≥0 only·plan §5-C) ────────────
+class TestVelocityCatalyst:
+    def _base(self, **kw):
+        b = _ctx(70_800.0, vwap=70_200.0, day_high=71_000.0, day_low=70_000.0,
+                 rsi=60.0, rvol=1.5)
+        return dataclasses.replace(b, **kw)
+
+    def test_fresh_surge_contributes_as_weakest_dart_tier(self):
+        # surge + fresh age = severity 10 prior — DART 무상증자(+10)와 동일 bias.
+        fc_vel = compute_exit_forecast(
+            _pos(), self._base(news_velocity_surge=True, news_catalyst_age_sec=600.0))
+        fc_dart10 = compute_exit_forecast(
+            _pos(), self._base(positive_catalyst_severity=10.0))
+        assert fc_vel.catalyst_bias > 0.0
+        assert fc_vel.catalyst_bias == pytest.approx(fc_dart10.catalyst_bias)
+
+    def test_stale_age_is_inert(self):
+        p = ExitForecastParams()
+        fc = compute_exit_forecast(
+            _pos(), self._base(news_velocity_surge=True,
+                               news_catalyst_age_sec=p.velocity_catalyst_max_age_sec + 1.0))
+        assert fc.catalyst_bias == 0.0
+
+    def test_age_none_unverifiable_is_inert(self):
+        # 나이 미상 = 신선도 검증 불가 = 무기여(CatalystConfirm NA 동형 보수측).
+        fc = compute_exit_forecast(
+            _pos(), self._base(news_velocity_surge=True, news_catalyst_age_sec=None))
+        assert fc.catalyst_bias == 0.0
+
+    def test_no_surge_age_alone_is_inert(self):
+        fc = compute_exit_forecast(
+            _pos(), self._base(news_velocity_surge=False, news_catalyst_age_sec=600.0))
+        assert fc.catalyst_bias == 0.0
+
+    def test_join_is_max_not_sum(self):
+        # DART 30 + velocity 10 → max=30(가산 아님·이중계상 방지): DART 단독과 bias 동일.
+        both = compute_exit_forecast(
+            _pos(), self._base(positive_catalyst_severity=30.0,
+                               news_velocity_surge=True, news_catalyst_age_sec=600.0))
+        dart_only = compute_exit_forecast(
+            _pos(), self._base(positive_catalyst_severity=30.0))
+        assert both.catalyst_bias == pytest.approx(dart_only.catalyst_bias)
+        # 약한 DART(5) + velocity(10) → velocity 가 이김(max).
+        weak_dart = compute_exit_forecast(
+            _pos(), self._base(positive_catalyst_severity=5.0,
+                               news_velocity_surge=True, news_catalyst_age_sec=600.0))
+        vel_only = compute_exit_forecast(
+            _pos(), self._base(news_velocity_surge=True, news_catalyst_age_sec=600.0))
+        assert weak_dart.catalyst_bias == pytest.approx(vel_only.catalyst_bias)
+
+    def test_severity_zero_disables_channel(self):
+        p = ExitForecastParams(velocity_catalyst_severity=0.0)
+        fc = compute_exit_forecast(
+            _pos(), self._base(news_velocity_surge=True, news_catalyst_age_sec=600.0), p)
+        assert fc.catalyst_bias == 0.0
+
+    def test_velocity_cannot_bypass_min_axes(self):
+        # 축 1개 + fresh surge → 여전히 HOLD(catalyst 채널 계약 승계 — min_axes 우회 금지).
+        ctx = _ctx(71_500.0, vwap=70_000.0,
+                   news_velocity_surge=True, news_catalyst_age_sec=600.0)
+        fc = compute_exit_forecast(_pos(), ctx)
+        assert fc.n_axes_present == 1 and fc.catalyst_bias > 0.0
+        assert fc.lean is ForecastLean.HOLD
+
+    def test_max_age_prior_matches_activation_ssot(self):
+        # 드리프트 가드: 관리측 신선도 상한 prior == activation CatalystConfirm 상한 prior(이원화 방지).
+        from trade.entry.activation.conditions import ActivationParams
+        from trade.manage.models import ManageParams
+        assert (ExitForecastParams().velocity_catalyst_max_age_sec
+                == ManageParams().velocity_catalyst_max_age_sec
+                == ActivationParams().catalyst_max_age_sec)
+
+    def test_params_reject_bad_velocity_knobs(self):
+        with pytest.raises(ValueError, match="velocity_catalyst_severity"):
+            ExitForecastParams(velocity_catalyst_severity=-1.0)
+        with pytest.raises(ValueError, match="velocity_catalyst_max_age_sec"):
+            ExitForecastParams(velocity_catalyst_max_age_sec=0.0)

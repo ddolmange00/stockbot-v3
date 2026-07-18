@@ -107,6 +107,15 @@ class ExitForecastParams:
     catalyst_severity_scale: float = 30.0
     w_catalyst: float = 0.4
     catalyst_cap: float = 0.4
+    # 슬라이스 C(상황인지 컨텍스트 §5-C): 뉴스 velocity surge(NEWS_VELOCITY_SURGE·6층 관련성 필터
+    # 정화)를 **같은 catalyst 채널**에 합류 — DART severity 와 OR(=max·동일 [0,scale] 축·이중계상
+    # 방지). 입력 = ManageContext.news_velocity_surge(스캔 vote)+news_catalyst_age_sec(스캔시점 기사
+    # 나이·초). 신선도 = age ≤ velocity_catalyst_max_age_sec **필수**(age 미상 = 검증 불가 = 무기여 —
+    # CatalystConfirm NA 동형 보수측). severity prior 10.0 = DART 최약 tier(무상증자 +10) — 관심 급증은
+    # 확정 기업행위보다 약한 촉매. max_age prior 23400 = KR 세션 6.5h(ActivationParams.catalyst_max_
+    # age_sec 동일 prior·드리프트 가드 테스트). 0 = 채널 off. ≥0 only·min_axes 불변(catalyst 동일).
+    velocity_catalyst_severity: float = 10.0
+    velocity_catalyst_max_age_sec: float = 23400.0
     # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md): 종목이 속한 섹터의
     # **상대 RS 강도**(시장중립 = 섹터수익-시장수익 → regime 직교. 시장 전체 flow 는 공선성으로 배제)를
     # forecast 에 ± 가산 bias 로 — `_regime_bias`(±both) 템플릿 동형: **eff 에만·action_ok 불변·양방향
@@ -172,6 +181,19 @@ class ExitForecastParams:
         for _n, _v in (("w_catalyst", self.w_catalyst), ("catalyst_cap", self.catalyst_cap)):
             if not (math.isfinite(_v) and _v >= 0):
                 raise ValueError(f"ExitForecastParams.{_n} must be finite >= 0, got {_v!r}")
+        # 슬라이스 C velocity catalyst: severity 는 finite >= 0(0 = 채널 off), max_age 는 finite > 0.
+        if not (math.isfinite(self.velocity_catalyst_severity)
+                and self.velocity_catalyst_severity >= 0):
+            raise ValueError(
+                f"ExitForecastParams.velocity_catalyst_severity must be finite >= 0, "
+                f"got {self.velocity_catalyst_severity!r}"
+            )
+        if not (math.isfinite(self.velocity_catalyst_max_age_sec)
+                and self.velocity_catalyst_max_age_sec > 0):
+            raise ValueError(
+                f"ExitForecastParams.velocity_catalyst_max_age_sec must be finite > 0, "
+                f"got {self.velocity_catalyst_max_age_sec!r}"
+            )
         # 슬라이스 A: w_sector/sector_cap 은 finite >= 0(±양방향이라 값은 비음·부호는 sector_strength 가).
         for _n, _v in (("w_sector", self.w_sector), ("sector_cap", self.sector_cap)):
             if not (math.isfinite(_v) and _v >= 0):
@@ -308,6 +330,17 @@ def _catalyst_bias(ctx: ManageContext, p: ExitForecastParams) -> float:
     (≤0)의 양성 거울."""
     sev = ctx.positive_catalyst_severity
     if sev is None or not math.isfinite(sev) or sev <= 0.0:
+        sev = None
+    # 슬라이스 C: 뉴스 velocity surge 를 같은 축([0,scale])의 severity 로 매핑해 OR(=max) 합류 —
+    # 이중계상 방지(가산 아님). 신선도 필수: 스캔시점 기사 나이(age)가 있고 상한 이내일 때만
+    # (age 미상 = 검증 불가 = 무기여·CatalystConfirm NA 동형). severity 0 = 채널 off.
+    if p.velocity_catalyst_severity > 0.0 and ctx.news_velocity_surge:
+        age = ctx.news_catalyst_age_sec
+        if (age is not None and math.isfinite(age)
+                and 0.0 <= age <= p.velocity_catalyst_max_age_sec):
+            vel = p.velocity_catalyst_severity
+            sev = vel if sev is None else max(sev, vel)
+    if sev is None:
         return 0.0
     norm = _clamp(sev / p.catalyst_severity_scale, 0.0, 1.0)
     return _clamp(norm * p.w_catalyst, 0.0, p.catalyst_cap)

@@ -203,6 +203,7 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.strategy.strategy_spec import (
     eligible_setup_playbooks,
@@ -1297,6 +1298,11 @@ def _run_shadow_step(
     # 동일 assessment 를 소비한다. interval-gate 의미론(심볼 단위 폴 간격)은 monitor 가 그대로 보존 —
     # 폴 횟수 = 심볼당 패스당 최대 1회(③-b 이전 종목당-1-포지션과 동일·추가 API 콜 0).
     _news_cache: dict[str, DisclosureAssessment | None] = {}
+    # 슬라이스 C: 보유 심볼 → 이번 패스 candidate(뉴스 velocity vote/age 직독용). reversed = 첫
+    # (상위 rank) 후보 승(심볼당 1·order_tick 동형). 만료 후보는 observe_once 가 이미 드롭.
+    _cand_by_symbol: dict[str, CandidateItem] = {
+        _c.symbol: _c for _c in reversed(list(candidates))
+    }
 
     def _check_news_once(sym: str) -> DisclosureAssessment | None:
         """이 관측 패스에서 sym 의 DART assessment 를 1회만 폴(이후 캐시 반환 — None 결과도 캐시)."""
@@ -1338,12 +1344,19 @@ def _run_shadow_step(
             normalize_sector_strength(sector_rs_lookup.get_sector_rs(sym))
             if sector_rs_lookup is not None else None
         )
+        # 슬라이스 C: 뉴스 velocity raw 사실 — 보유 심볼의 candidate(이번 패스 기운반) 직독(추가 콜 0).
+        # 후보 부재(만료 드롭·비스캔 보유) = False/None = 무기여. 신선도·매핑·DART join 은 decider.
+        _vel_cand = _cand_by_symbol.get(sym)
+        _vel_surge = _vel_cand is not None and TAG_NEWS_VELOCITY in _vel_cand.engine_votes
+        _vel_age = _vel_cand.key_levels.catalyst_age_sec if _vel_cand is not None else None
         shadow_book.consider_manage_key(
             key, snap, now=now, rvol=rvol, rsi=rsi, regime_state=regime_state,
             pattern_snapshot=_pat_snap,
             live_swing_low=_swing_lo,
             positive_catalyst_severity=_cat_sev,
             sector_strength=_sec_str,
+            news_velocity_surge=_vel_surge,
+            news_catalyst_age_sec=_vel_age,
         )
         # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
         # key not in positions 면 청산됨 → no-op.
@@ -3088,6 +3101,12 @@ def main(argv: list[str] | None = None) -> None:
         catalyst_cap=settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap),
         w_sector=settings.get_float("SECTOR_BIAS_W", _mp_def.w_sector),
         sector_cap=settings.get_float("SECTOR_BIAS_CAP", _mp_def.sector_cap),
+        velocity_catalyst_severity=settings.get_float(
+            "VELOCITY_CATALYST_SEVERITY", _mp_def.velocity_catalyst_severity
+        ),
+        velocity_catalyst_max_age_sec=settings.get_float(
+            "VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec
+        ),
         catalyst_severity_scale=settings.get_float(
             "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),
         # M-9 부분 손절(리스크 축소) — 기본 OFF(RISK_CUT_ENABLED=False → 이 분기 무발화·byte-불변). E4 합의가

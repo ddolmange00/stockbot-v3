@@ -141,6 +141,14 @@ class ManageParams:
     w_catalyst: float = 0.4
     catalyst_cap: float = 0.4
     catalyst_severity_scale: float = 30.0
+    # 슬라이스 C(상황인지 컨텍스트 §5-C): 뉴스 velocity surge → catalyst 채널 합류 prior 2노브
+    # (env VELOCITY_CATALYST_SEVERITY/VELOCITY_CATALYST_MAX_AGE_SEC — position_manager 가
+    # ExitForecastParams 1:1 전달). severity 10.0 = DART 최약 tier(무상증자 +10) prior — 관심 급증은
+    # 확정 기업행위보다 약한 촉매·6층 관련성 필터 정화 전제. 0 = 채널 off. max_age 23400 = KR 세션
+    # 6.5h(ActivationParams.catalyst_max_age_sec 동일 prior·드리프트 가드). DART 와 OR(=max) join
+    # 이라 이중계상 없음·≥0 only·min_axes 불변(catalyst 채널 계약 그대로). shadow 보정(원칙 G).
+    velocity_catalyst_severity: float = 10.0
+    velocity_catalyst_max_age_sec: float = 23400.0
     # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md §2): 섹터 상대 RS 강도 축.
     # env SECTOR_BIAS_W/SECTOR_BIAS_CAP — position_manager 가 ExitForecastParams 로 1:1 전달(catalyst 동형
     # 통로). sector_bias = clamp(sector_strength[-1,1], ±1) x w → ±cap (catalyst 와 달리 ±양방향 — 강섹터
@@ -311,6 +319,19 @@ class ManageParams:
             raise ValueError(
                 "ManageParams.catalyst_severity_scale must be finite > 0, got "
                 f"{self.catalyst_severity_scale!r}"
+            )
+        # 슬라이스 C velocity catalyst 2노브: ExitForecastParams 검증 미러(boot fail-loud).
+        if not (math.isfinite(self.velocity_catalyst_severity)
+                and self.velocity_catalyst_severity >= 0):
+            raise ValueError(
+                "ManageParams.velocity_catalyst_severity must be finite >= 0, got "
+                f"{self.velocity_catalyst_severity!r}"
+            )
+        if not (math.isfinite(self.velocity_catalyst_max_age_sec)
+                and self.velocity_catalyst_max_age_sec > 0):
+            raise ValueError(
+                "ManageParams.velocity_catalyst_max_age_sec must be finite > 0, got "
+                f"{self.velocity_catalyst_max_age_sec!r}"
             )
         # M-9 부분 손절: enabled 는 bool, trigger_frac·frac 은 (0, 1) 개구간(경계 무의미 — 위 주석 참조).
         # fail-loud(P3-1 env fail-loud 동형). risk_cut_enabled=False(기본)여도 값은 검증(오설정 조기 표면화).
@@ -562,6 +583,14 @@ class ManageContext:
     # 쥔 SectorRsLookup 결과를 정규화해 넘긴다(추가 콜 0·catalyst 동형). None=미배선/비분류 종목 →
     # sector_bias 0(byte-identical·regime None 동형 graceful).
     sector_strength: float | None = None
+    # 슬라이스 C(2026-07-19·상황인지 컨텍스트 §5-C): 뉴스 velocity surge raw 사실 2종 — caller 가
+    # 보유 심볼의 candidate 에서 추출해 넘긴다(NEWS_VELOCITY_SURGE engine_vote 유무 + key_levels.
+    # catalyst_age_sec 스캔시점 기사 나이·초). severity 매핑·DART 와의 OR(=max) join 은 exit_forecast
+    # _catalyst_bias 가 단일 수행(knob = ExitForecastParams.velocity_catalyst_*·caller 는 사실만).
+    # **decider fetch 0**(candidate 기운반·추가 콜 0). surge False/age None = 무기여(byte-identical).
+    # 신선도(age ≤ 상한)는 decider 가 판정 — age 미상 = 검증 불가 = 무기여(보수측).
+    news_velocity_surge: bool = False
+    news_catalyst_age_sec: float | None = None
 
 
 @dataclass(frozen=True)
