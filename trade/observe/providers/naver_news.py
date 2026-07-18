@@ -18,7 +18,7 @@ from collections.abc import Callable, Sequence
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from trade.strategy.signals.event.news_velocity import NewsArticleRow
+from trade.strategy.signals.event.news_velocity import NewsArticleRow, is_relevant_article
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +113,25 @@ def fetch_naver_news(
     items = raw.get("items", [])
     if not isinstance(items, list):
         raise NaverNewsParseError(f"items must be list, got {type(items).__name__}")
-    return parse_news_articles(items)
+    # W2 후속(관련성 필터): 종목명(query)이 제목에 없고 description 부수 언급뿐인 기사(공유문구·
+    # 시황 나열·검색 아티팩트)를 velocity/촉매 산입 전에 제외 — 실측 위양성(카카오←축구) 차단.
+    # 판정 = is_relevant_article(위치 기반·순수). 필터 전/후 카운트 로그 = shadow 보정 관측축.
+    # 비-dict item 은 필터를 통과시킨다(여기선 크래시만 방지) — parse_news_articles 가 .get() 에서
+    # raise 하고 get_articles fail-soft 가 배치째 삼키는 기존 거동 유지(검수 정정: "skip" 아님·
+    # 실 NAVER 는 dict 리스트라 실무 무의미·회귀 아님).
+    kept = [
+        it for it in items
+        if not isinstance(it, dict) or is_relevant_article(
+            query,
+            it.get("title") if isinstance(it.get("title"), str) else "",
+            it.get("description") if isinstance(it.get("description"), str) else "",
+        )
+    ]
+    if len(kept) != len(items):
+        log.info(
+            "naver_news relevance filter: %s kept %d/%d", query, len(kept), len(items)
+        )
+    return parse_news_articles(kept)
 
 
 class NaverNewsProvider:

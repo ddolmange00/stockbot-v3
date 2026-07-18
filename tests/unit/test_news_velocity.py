@@ -234,10 +234,12 @@ def test_parse_missing_title_becomes_empty():
 # ---------------------------------------------------------------------------
 
 def _mock_fetch(url, params, headers):
+    # 제목에 query(종목명) 포함 = 실사용 형상(W2 후속 관련성 필터가 위치 기반이라 무명 제목은 제외됨).
+    q = params.get("query", "")
     return {
         "items": [
-            {"title": "기사1", "pubDate": "Tue, 02 Jun 2026 22:00:00 +0900"},
-            {"title": "기사2", "pubDate": "Tue, 02 Jun 2026 21:00:00 +0900"},
+            {"title": f"{q} 기사1", "pubDate": "Tue, 02 Jun 2026 22:00:00 +0900"},
+            {"title": f"{q} 기사2", "pubDate": "Tue, 02 Jun 2026 21:00:00 +0900"},
         ]
     }
 
@@ -419,7 +421,7 @@ def test_provider_resolves_name_and_searches():
 
     def fetch(url, params, headers):
         captured["query"] = params["query"]
-        return {"items": [{"title": "t", "pubDate": "Tue, 02 Jun 2026 22:00:00 +0900"}]}
+        return {"items": [{"title": params["query"] + " 소식", "pubDate": "Tue, 02 Jun 2026 22:00:00 +0900"}]}
 
     provider = NaverNewsProvider(
         "id", "sec",
@@ -513,3 +515,57 @@ def test_provider_unexpected_fetch_exception_returns_empty():
         "id", "sec", ticker_name_fn=lambda t: "삼성전자", fetch_fn=boom_fetch
     )
     assert provider.get_articles("005930") == []
+
+
+# ════════════ W2 후속: 관련성 필터 — 실측 위양성(2026-07-18 첫 digest) 잠금 ════════════
+
+
+class TestRelevanceFilter:
+    def test_real_false_positives_dropped(self):
+        """실측 사례 그대로: 종목명이 제목에 없고 desc 부수 언급뿐인 기사 = 제외."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        # 카카오 ← 축구 뉴스(쿠쿠레야) — desc 에 "카카오톡 공유" 류 부수 언급·금융 문맥 0
+        assert is_relevant_article(
+            "카카오", "스페인 쿠쿠레야의 파격 우승 공약", "카카오톡으로 기사를 공유하세요") is False
+        # 파라다이스 ← 007 영화 — 제목·desc 어디에도 종목명 없음(검색 아티팩트)
+        assert is_relevant_article(
+            "파라다이스", "영화 '007 카지노 로얄' 다니엘 크레이그", "제임스 본드 시리즈") is False
+
+    def test_title_mention_kept_including_entertainment_stocks(self):
+        """제목에 종목명 = 유지 — 엔터 종목의 연예 뉴스가 관련인 이유(블랙리스트 방식의 역오탐 방지)."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article("에넥스", "이번주 급등주는 에넥스…185% 상승률 1위", "") is True
+        assert is_relevant_article("하이브", "하이브, 월드투어 콘서트 전석 매진", "") is True
+        # NAVER 하이라이트 마크업 낀 제목도 평문 기준 매칭
+        assert is_relevant_article("현대해상", "강연하는 정경선 <b>현대해상</b> 부사장", "") is True
+
+    def test_description_mention_requires_financial_context(self):
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article(
+            "카카오", "IT 업계 동향", "카카오 주가 급등에 투자자 관심") is True   # 금융 문맥 → 유지
+        assert is_relevant_article(
+            "카카오", "IT 업계 동향", "카카오 서비스 화면 캡처") is False        # 부수 언급 → 제외
+
+    def test_blank_name_fails_open(self):
+        """종목명 미상 = 판정 불가 → 유지(필터 장애가 뉴스 신호 전체를 죽이면 안 됨)."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article("", "아무 기사", "") is True
+
+    def test_fetch_applies_filter_and_keeps_parse_contract(self):
+        """fetch_naver_news 가 query(종목명) 기준으로 필터 적용 — velocity/촉매/digest 단일 지점."""
+        from trade.observe.providers.naver_news import fetch_naver_news
+
+        def fake_fetch(url, params, headers):
+            return {"items": [
+                {"title": "<b>삼성전자</b> 실적 서프라이즈", "description": "",
+                 "pubDate": "Fri, 18 Jul 2026 10:00:00 +0900"},
+                {"title": "스페인 축구 소식", "description": "삼성전자 TV 로 시청",
+                 "pubDate": "Fri, 18 Jul 2026 11:00:00 +0900"},
+            ]}
+
+        rows = fetch_naver_news("삼성전자", client_id="i", client_secret="s", fetch_fn=fake_fetch)
+        assert len(rows) == 1 and "실적" in rows[0].title

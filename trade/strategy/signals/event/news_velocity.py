@@ -61,6 +61,54 @@ _CATALYST_KEYWORDS: tuple[tuple[str, frozenset[str]], ...] = (
 )
 
 
+# ── 관련성 필터 (W2 후속 — 신호 품질·2026-07-18 owner) ──────────────────────────────────────
+# 실측(첫 news_digest): NAVER 종목명 검색이 문자열 매칭이라 무관 기사가 velocity/촉매에 혼입 —
+# 카카오←축구(쿠쿠레야), 파라다이스←007 영화. 클래스 = "검색 매칭 **위치**를 안 보는 것":
+# 종목명이 제목에 없는 기사는 description 부수 언급(공유문구·시황 나열)일 확률이 높다.
+# 판정 = 위치 기반(키워드 블랙리스트 아님 — 엔터 종목의 연예 뉴스는 관련이라 스포츠/연예 블랙리스트는
+# 역오탐. 하이브 콘서트 기사는 제목에 "하이브"가 있어 위치 기준으로 자연 통과):
+#   ① 제목에 종목명 → 관련(유지)
+#   ② description 에만 → 금융 문맥 키워드 있어야 유지(시황/공유문구 부수 언급 차단)
+#   ③ 둘 다 없음 → 제외(검색 아티팩트)
+# 한계(정직): 부분 문자열 포함이라 "카카오"가 "카카오뱅크" 기사에 매칭되는 계열사 혼동은 남는다
+# (동일 그룹 뉴스 = 약한 관련이라 수용). 규칙은 prior — 필터 전/후 카운트 로그로 shadow 관측·보정.
+_FINANCIAL_CONTEXT_KEYWORDS: frozenset[str] = frozenset({
+    "주가", "급등", "급락", "상한가", "하한가", "신고가", "거래량", "공시", "실적", "영업이익",
+    "순이익", "매출", "수주", "계약", "유상증자", "무상증자", "자사주", "배당", "지분", "인수",
+    "합병", "상장", "목표가", "증권", "투자의견", "매수", "매도",
+})
+
+_MARKUP_RE = None  # lazy compile (아래 _clean_text)
+
+
+def _clean_text(raw: str) -> str:
+    """NAVER 하이라이트(<b></b>)·HTML 엔티티 제거 — 관련성 매칭은 평문 기준."""
+    global _MARKUP_RE
+    import html as _html
+    import re as _re
+
+    if _MARKUP_RE is None:
+        _MARKUP_RE = _re.compile(r"</?b>")
+    return _html.unescape(_MARKUP_RE.sub("", raw))
+
+
+def is_relevant_article(name: str, title: str, description: str = "") -> bool:
+    """종목명 검색 결과 1건의 관련성 판정(순수·결정론). True = velocity/촉매/digest 에 산입.
+
+    name 공백/빈 → True(판정 불가 = fail-open — 필터 장애가 뉴스 신호 전체를 죽이면 안 됨).
+    """
+    name = (name or "").strip()
+    if not name:
+        return True
+    title_c = _clean_text(title or "")
+    if name in title_c:
+        return True
+    desc_c = _clean_text(description or "")
+    if name in desc_c:
+        return any(k in title_c or k in desc_c for k in _FINANCIAL_CONTEXT_KEYWORDS)
+    return False
+
+
 def classify_catalyst_type(title: str | None) -> str | None:
     """뉴스 표제 → 촉매 유형 조분류(측정 전용). 표제 부재/토큰 0 → None(honest); 매칭 없음 → other.
 
