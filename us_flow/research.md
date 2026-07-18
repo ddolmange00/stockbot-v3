@@ -272,6 +272,10 @@ oversold는 net-negative) ③가격제약(US=LULD/서킷) 거리를 진입·타�
 
 ## §9. 필요한 API key 정리
 
+> **★ 5종 데이터 API 완전 분석(2026-07-18) = [data_apis.md](data_apis.md)** — 무료 한도·지수·뉴스·펀더멘털·
+> 경제지표·유료·한국 접근·Python 라이브러리 전수 + 용도별 판정(전일 지수 = KIS 1순위·Finnhub ETF 폴백,
+> 뉴스 = Finnhub, 지표 시계열 = Alpha Vantage, 나중 실시간 = Massive/Polygon). 클라이언트 = us_trade 구축·국장 소비.
+
 | key | 용도 | 프로세스 | 현황 |
 |---|---|---|---|
 | **KIS 해외 앱키**(주문+시세) | 주력 브로커·시세·주문 | trader(US)·`US_KIS_*` 네임스페이스 | 현 read-only discord 앱키로 시세 도달성 3/3 실측 ✅. 주문용 계좌키는 실거래 전환 시 |
