@@ -68,7 +68,14 @@ def write_json(path: str | Path, data: dict[str, Any], *, indent: int = 2) -> No
     destination. This guarantees that readers always see either the old file
     or the complete new file — never a partial write.
 
-    Raises AtomicWriteError if the write or rename fails.
+    Non-finite floats (NaN/Infinity) are REJECTED (``allow_nan=False``): they would
+    serialize as non-standard tokens that break strict parsers — the dashboard's
+    browser ``JSON.parse`` foremost. Rejection surfaces the corrupt payload at write
+    time while the previous good file stays in place (the rename never happens).
+
+    Raises AtomicWriteError (⊂ OSError) if the write or rename fails — including a
+    non-finite float in *data* — so every caller's existing OSError degradation path
+    (log + alert + continue) covers payload corruption too.
     """
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -77,13 +84,13 @@ def write_json(path: str | Path, data: dict[str, Any], *, indent: int = 2) -> No
         fd, tmp_path = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False, indent=indent)
+                json.dump(data, fh, ensure_ascii=False, indent=indent, allow_nan=False)
                 fh.write("\n")
         except Exception:
             os.unlink(tmp_path)
             raise
         os.replace(tmp_path, dest)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise AtomicWriteError(f"atomic write failed for {dest}: {exc}") from exc
 
 

@@ -4,6 +4,7 @@ import threading
 
 import pytest
 from trade.shared.utils.atomic_json import (
+    AtomicWriteError,
     JsonStateRead,
     append_jsonl,
     read_json,
@@ -68,6 +69,26 @@ class TestWriteReadJson:
         write_json(dest, {"a": 1})
         content = dest.read_text()
         assert "\n" in content  # pretty-printed
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_nonfinite_float_rejected_as_atomic_write_error(self, tmp_path, bad):
+        # allow_nan=False: a non-finite float must fail the write LOUDLY as
+        # AtomicWriteError (⊂ OSError — every caller's existing degradation path),
+        # never serialize a non-standard NaN/Infinity token that breaks the
+        # dashboard's browser JSON.parse.
+        dest = tmp_path / "out.json"
+        write_json(dest, {"ok": 1.0})
+        with pytest.raises(AtomicWriteError):
+            write_json(dest, {"v": bad})
+        # The previous good file is untouched and no tmp litter remains.
+        assert read_json(dest) == {"ok": 1.0}
+        assert list(tmp_path.glob("*.tmp")) == []
+
+    def test_nonfinite_nested_rejected(self, tmp_path):
+        dest = tmp_path / "nested.json"
+        with pytest.raises(AtomicWriteError):
+            write_json(dest, {"a": {"b": [1.0, float("nan")]}})
+        assert not dest.exists()
 
 
 # ---------------------------------------------------------------------------
