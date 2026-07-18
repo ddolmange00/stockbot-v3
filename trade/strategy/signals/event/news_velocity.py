@@ -104,8 +104,42 @@ def _clean_text(raw: str) -> str:
 RELEVANCE_TITLE = "title"                  # 제목에 종목명 → 유지
 RELEVANCE_DESC_FINANCIAL = "desc_financial"  # desc 에만 + 금융 문맥 → 유지(튜닝 대상 브랜치)
 RELEVANCE_DROP_DESC = "drop_desc"          # desc 에만 + 금융 문맥 무 → 제외
+RELEVANCE_DROP_ENUMERATION = "drop_enumeration"  # desc 에만 + 전 등장이 나열 문맥 → 제외
 RELEVANCE_DROP_NO_MENTION = "drop_no_mention"  # 어디에도 없음 → 제외
 RELEVANCE_FAIL_OPEN = "fail_open"          # name 빈값 → 판정 불가·유지
+
+
+# 나열 표지: 종목명 직전/직후의 가운뎃점·콤마(리스트 구분자) 또는 직후 " 등"(집합 축약).
+# '와/과'는 조사 겸용("카카오와 협력" = 주체 문맥 가능)이라 제외 — 보수적 최소 집합(§7-6).
+_ENUM_SEPARATORS = ("·", ",", "、")
+
+
+def _is_enumeration_mention(text: str, name: str) -> bool:
+    """``text`` 안 ``name`` 의 **모든 등장**이 나열 문맥인가(하나라도 주체 문맥이면 False).
+
+    나열 시황 기사 판별(2026-07-18 잔여 지배 모드): "삼성전자·카카오 등 대형주 일제 급락" 류
+    기사가 진성어(급락) 경유로 desc-only 를 통과해 velocity 를 시장 전체 뉴스량으로 오염시켰다.
+    desc-only 에 오는 기사는 정의상 제목이 타 종목/일반 주제 — 그 안의 나열 등장(직전/직후가
+    리스트 구분자·직후 " 등")은 부수 언급이다. 동반-급등처럼 우리 종목이 주체인 기사는 제목에
+    종목명이 있어 title 브랜치로 이미 통과하므로 이 판별의 위음성 노출은 좁다(정직: "특징주
+    정리" 제목 + desc 주체 서술 "카카오는 급등" 은 '는' = 비나열이라 유지된다). 순수·결정론·
+    종목명 사전 불요. 등장 0회 → False(판별 대상 아님 — caller 가 name-in-desc 확인 후 호출).
+    """
+    found_any = False
+    start = 0
+    while True:
+        idx = text.find(name, start)
+        if idx < 0:
+            break
+        found_any = True
+        before = text[idx - 1] if idx > 0 else ""
+        after = text[idx + len(name):]
+        enum_before = before in _ENUM_SEPARATORS
+        enum_after = after.startswith(_ENUM_SEPARATORS) or after.startswith(" 등")
+        if not (enum_before or enum_after):
+            return False  # 주체 문맥 등장 1회 이상 → 나열 기사 아님
+        start = idx + len(name)
+    return found_any
 
 
 def explain_relevance(
@@ -125,6 +159,10 @@ def explain_relevance(
         return True, RELEVANCE_TITLE, None
     desc_c = _clean_text(description or "")
     if name in desc_c:
+        # 나열 시황 판별(잔여 지배 모드): 전 등장이 리스트 구분자/" 등" 문맥이면 부수 언급 —
+        # 금융 문맥(진성어 포함)이 있어도 제외. 주체 문맥 등장이 하나라도 있으면 아래로.
+        if _is_enumeration_mention(desc_c, name):
+            return False, RELEVANCE_DROP_ENUMERATION, None
         for k in sorted(_FINANCIAL_CONTEXT_KEYWORDS):  # 결정론(첫 발화 키워드 안정)
             if k in title_c or k in desc_c:
                 return True, RELEVANCE_DESC_FINANCIAL, k

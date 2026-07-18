@@ -20,6 +20,7 @@ from typing import Any
 
 from trade.strategy.signals.event.news_velocity import (
     RELEVANCE_DESC_FINANCIAL,
+    RELEVANCE_DROP_ENUMERATION,
     NewsArticleRow,
     explain_relevance,
 )
@@ -126,6 +127,7 @@ def fetch_naver_news(
     kept: list[dict[str, Any]] = []
     desc_kw_hits: dict[str, int] = {}
     desc_samples: list[str] = []
+    enum_dropped = 0
     for it in items:
         if not isinstance(it, dict):
             kept.append(it)  # parse 가 기존 계약대로 처리(위 주석)
@@ -133,6 +135,8 @@ def fetch_naver_news(
         title = it.get("title") if isinstance(it.get("title"), str) else ""
         desc = it.get("description") if isinstance(it.get("description"), str) else ""
         ok, branch, kw = explain_relevance(query, title, desc)
+        if branch == RELEVANCE_DROP_ENUMERATION:
+            enum_dropped += 1  # 나열 시황 드롭 관측(튜닝 재평가 축)
         if ok:
             kept.append(it)
             # desc-only 통과 = 튜닝 대상 브랜치(quant MINOR 광의어 과대) — 발화 키워드 히스토그램
@@ -143,8 +147,9 @@ def fetch_naver_news(
                     desc_samples.append(f"{kw}|{title[:40]}")
     if len(kept) != len(items):
         log.info(
-            "naver_news relevance filter: %s kept %d/%d desc_kw=%s samples=%s",
-            query, len(kept), len(items), desc_kw_hits or None, desc_samples or None,
+            "naver_news relevance filter: %s kept %d/%d enum_dropped=%d desc_kw=%s samples=%s",
+            query, len(kept), len(items), enum_dropped, desc_kw_hits or None,
+            desc_samples or None,
         )
     return parse_news_articles(kept)
 

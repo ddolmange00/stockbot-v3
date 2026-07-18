@@ -613,3 +613,47 @@ class TestDescKeywordTuning:
         assert ok and br == RELEVANCE_DESC_FINANCIAL and kw == "공급계약"
         ok, br, kw = explain_relevance("카카오", "IT 동향", "카카오 화면 캡처")
         assert (ok, br) == (False, RELEVANCE_DROP_DESC)
+
+
+class TestEnumerationFilter:
+    """나열 시황 기사 판별(2026-07-18) — desc-only 잔여 지배 모드 차단."""
+
+    def test_listicle_via_genuine_keyword_now_dropped(self):
+        """진성어(급락) 경유로 통과하던 나열 기사 — 실측 지배 모드 그대로."""
+        from trade.strategy.signals.event.news_velocity import (
+            RELEVANCE_DROP_ENUMERATION,
+            explain_relevance,
+            is_relevant_article,
+        )
+
+        # "…삼성전자·카카오 등 대형주 일제 급락" — 카카오 전 등장이 나열 문맥
+        ok, br, _ = explain_relevance(
+            "카카오", "코스피 급락 마감", "삼성전자·카카오 등 대형주 일제 급락")
+        assert (ok, br) == (False, RELEVANCE_DROP_ENUMERATION)
+        # 콤마 나열도 동일
+        assert is_relevant_article(
+            "카카오", "특징주 정리", "네이버, 카카오, 크래프톤 주가 흐름") is False
+
+    def test_subject_mention_survives(self):
+        """주체 문맥 등장이 하나라도 있으면 유지 — '특징주 정리' 제목 + 주체 서술."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article(
+            "카카오", "특징주 정리", "카카오는 신사업 발표에 주가 급등") is True
+        # 나열 + 주체 혼합(뒤에서 주체 재서술) → 유지
+        assert is_relevant_article(
+            "카카오", "IT 대형주 동향", "네이버·카카오 동반 상승. 카카오의 실적 개선 기대") is True
+
+    def test_title_mention_unaffected(self):
+        """제목 언급 기사는 나열 판별 무접촉(동반 급등 기사 보전)."""
+        from trade.strategy.signals.event.news_velocity import is_relevant_article
+
+        assert is_relevant_article("대한광통신", "대한광통신·빛과전자 주가 급등", "") is True
+
+    def test_eun_suffix_only_when_separated(self):
+        """' 등' 축약 — '카카오 등' 은 나열, '카카오등급'(합성어 유사)은 오탐하지 않음."""
+        from trade.strategy.signals.event.news_velocity import _is_enumeration_mention
+
+        assert _is_enumeration_mention("카카오 등 대형주", "카카오") is True
+        assert _is_enumeration_mention("카카오는 오늘", "카카오") is False
+        assert _is_enumeration_mention("삼성·카카오", "카카오") is True
