@@ -218,6 +218,7 @@ from trade.manage.stop_manager import pyramid_new_stop
 # replay_feed is NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.observe.market_context.interpretation_brief import (
+    INTERPRETATION_FILENAME,
     compute_morning_sector_caution,
     load_add_caution,
     load_caution_sectors,
@@ -261,7 +262,14 @@ from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.kis.order_records import AccountCash, Holding
 from trade.shared.kis.transport import KisApiError
-from trade.shared.paths import DATA_STATE_DIR
+from trade.shared.paths import (
+    DATA_STATE_DIR,
+    resolve_observe_dir,
+    resolve_state_dir,
+)
+from trade.shared.paths import (
+    surface_snapshot_path as _surface_snapshot_file,
+)
 from trade.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.market_regime import effective_manage_regime
@@ -587,6 +595,7 @@ def build_order_runtime(
     watcher_params: WatcherParams | None = None,
     sector_rs_lookup: SectorRsLookup | None = None,
     interpretation_path: Path | None = None,
+    surface_snapshot_path: Path | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -666,20 +675,13 @@ def build_order_runtime(
     # (live feed 존재·미주입 시)에서 최신 완료 세션 anchor 로 boot 1회 build(전일 RS·day-cached). manage
     # 시점 _tick_protect 가 심볼별 정규화해 exit_forecast sector_bias 축으로 주입(shadow observe 와 단일
     # 소스 규칙). order 루프는 KR 전용(us_flow 는 별도 us_trade). fail-soft(None=sector_bias 0·byte-inert).
-    # D-1~D-3 파리티 봉합(R3 중 적발): supervised 팩토리가 interpretation_path 를 안 넘겨 live 에서
-    # LLM 채널 3종이 전부 inert 였다 — 미주입 시 state 루트(partition.state_dir.parent)로 자가 유도
-    # (shadow observe main 과 동일 실파일). 스냅샷 경로(R3 flow 축)도 동형 자가 유도.
+    # O-1(2026-07-19): 프로덕션(main)은 env-resolved 경로 2종(interpretation·surface_snapshot)을
+    # run_supervised_order_loop 로 명시 주입한다 — env 해석은 resolve_state_dir/resolve_observe_dir
+    # 단일 지점(writer·shadow observe main 과 SAME·구 "live 만 상수" 파리티 드리프트의 구조적 봉합).
+    # 아래 자가 유도는 경로 미주입 직호출(테스트/디버그) 폴백이며 env 오버라이드를 모른다.
     if interpretation_path is None and live_feed_built:
-        from trade.observe.market_context.interpretation_brief import (
-            INTERPRETATION_FILENAME as _IFN,
-        )
-        interpretation_path = runtime.partition.state_dir.parent / _IFN
-    surface_snapshot_path = None
-    if live_feed_built:
-        # 감사 R2~R5 S3(파리티 경계 정직 표기): 이 유도는 DATA_OBSERVE_DIR 모듈 상수를 쓴다 —
-        # shadow(observe main)는 settings.get("DATA_OBSERVE_DIR") env-resolved. env 로 오버라이드하면
-        # live 만 상수 경로를 읽어 부재 → None fail-open(flow demote 상실 = fail-safe 방향, unsafe 아님).
-        # 이 팩토리엔 settings 핸들이 없어 상수 폴백이 현 계약이며, 프로덕션은 미오버라이드로 동일 실파일.
+        interpretation_path = runtime.partition.state_dir.parent / INTERPRETATION_FILENAME
+    if surface_snapshot_path is None and live_feed_built:
         from trade.shared.paths import DATA_OBSERVE_DIR as _DOD
         surface_snapshot_path = Path(_DOD) / "surface_snapshot.json"
     if sector_rs_lookup is None and live_feed_built:
@@ -6979,6 +6981,8 @@ def run_supervised_order_loop(
     kosdaq_index_iscd: str | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
+    interpretation_path: Path | None = None,   # O-1: main 이 env-resolved 경로 주입(미주입 = 팩토리 자가 유도)
+    surface_snapshot_path: Path | None = None,  # O-1: SAME env(DATA_OBSERVE_DIR) — writer/shadow 와 단일 해석
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -7022,6 +7026,8 @@ def run_supervised_order_loop(
             kosdaq_index_iscd=kosdaq_index_iscd,  # 안 B: KOSDAQ 레짐 지수코드(재기동에도 유지)
             entry_confirm_params=entry_confirm_params,  # S0D X-A(재기동에도 유지)
             watcher_params=watcher_params,  # S0D X-2(재기동에도 유지)
+            interpretation_path=interpretation_path,  # O-1: env-resolved(재기동에도 유지)
+            surface_snapshot_path=surface_snapshot_path,  # O-1: env-resolved(재기동에도 유지)
         )
 
     def _target() -> None:
@@ -7610,6 +7616,10 @@ def main(argv: list[str] | None = None) -> None:
         entry_confirm_params=load_entry_confirm_params(settings),
         # S0D X-2: watcher chase R:R·상한가 NEAR env(observe 와 SAME env·단일 소스).
         watcher_params=load_watcher_params(settings),
+        # O-1: LLM 해석·표면 스냅샷 경로 = env-resolved 명시 주입(writer·shadow observe main 과
+        # resolve_* 단일 해석 지점 공유 — 구 "live 만 상수 경로" 파리티 드리프트 봉합).
+        interpretation_path=resolve_state_dir(settings) / INTERPRETATION_FILENAME,
+        surface_snapshot_path=_surface_snapshot_file(resolve_observe_dir(settings)),
     )
     log.info(
         "order_loop_supervisor_exit",

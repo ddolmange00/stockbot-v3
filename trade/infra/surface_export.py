@@ -47,11 +47,11 @@ from trade.risk.kill_switch import read_active as read_kill_active
 from trade.shared.contracts.dashboard_state import PositionView
 from trade.shared.paths import (
     DATA_LEDGER_DIR,
-    DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     candidates_dir,
     intake_summary_path,
     marks_path,
+    resolve_observe_dir,
     scenario_queue_path,
     sector_rs_snapshot_path,
     surface_snapshot_path,
@@ -1327,7 +1327,7 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     log_root = settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR
     state_dir = Path(state_root)
     marks = _read_marks(state_dir, now)  # 심볼→마크 레코드(시나리오/워치리스트 current_price·asof/stale 조인)
-    candidates_path = candidates_dir(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR))
+    candidates_path = candidates_dir(resolve_observe_dir(settings))  # O-1: 빈문자 split-brain 봉합(SSOT 해석)
     market = settings.get("SCAN_MARKET", "KR") or "KR"
 
     run_mode = _resolve_run_mode(settings, trade_mode)
@@ -1361,13 +1361,9 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "scenarios": scenarios_section,
         "watchlist": watchlist_section,
         "candidates": _read_latest_candidate(candidates_path, market, now),
-        "sector_rs": _read_sector_rs(
-            settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR), now, market=market
-        ),
+        "sector_rs": _read_sector_rs(resolve_observe_dir(settings), now, market=market),
         # W6-S4: 후보→시나리오 전환 퍼널(scenario_intake 가 매 스캔 durable 로 영속한 요약 직독·재계산 0).
-        "intake_funnel": _read_intake_summary(
-            settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR), now
-        ),
+        "intake_funnel": _read_intake_summary(resolve_observe_dir(settings), now),
         # 전일 미국장 브리핑(owner 2026-07-19) — us_market_brief 일 캐시 직독(표시 전용·추가 fetch 0).
         "us_market": _read_us_market(state_dir),
         # 해석 브리핑(로컬 LLM Advisor — 입력 = 이 스냅샷 자신·표시 전용·집행 게이트 아님).
@@ -1386,8 +1382,8 @@ def export_surface_snapshot(
     if dest is not None:
         out = Path(dest)
     else:
-        observe_dir = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR)
-        out = surface_snapshot_path(observe_dir)
+        # O-1: env 해석 = resolve_observe_dir 단일 지점(빈문자 split-brain 방지·reader 들과 SAME 해석).
+        out = surface_snapshot_path(resolve_observe_dir(settings))
     write_json(out, snapshot)
     return out
 

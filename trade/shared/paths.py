@@ -154,6 +154,17 @@ def resolve_state_dir(settings: _SettingsGet) -> Path:
     return Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR)
 
 
+def resolve_observe_dir(settings: _SettingsGet) -> Path:
+    """env ``DATA_OBSERVE_DIR`` 오버라이드를 계층 루트 :data:`DATA_OBSERVE_DIR` 로 해석(SSOT 헬퍼).
+
+    :func:`resolve_state_dir` 와 동일 계약 — 빈문자/None → 기본 상수(cwd-상대 ``Path("")`` split-brain
+    차단). O-1(2026-07-19): 표면 스냅샷의 writer(surface_export)·shadow reader(observe main)·live
+    reader(order main) 세 소비처가 각자 env 를 재해석하다 live 만 모듈 상수를 읽는 파리티 드리프트가
+    났다 — env 해석은 이 함수가 유일 지점이며 소비처는 리터럴 재해석하지 않는다.
+    """
+    return Path(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR)
+
+
 def _under(root: str | Path | None, default_const: str, subdir: str) -> Path:
     """계층 루트(env 오버라이드된 값 또는 기본 상수) 아래 고정 서브디렉토리 경로를 조립.
 

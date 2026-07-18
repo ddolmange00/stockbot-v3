@@ -183,7 +183,8 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None,
 
 def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None,
         vwap=None, live_equity: float | None = _EQUITY, risk_params=None,
-        vi_code: str = "N", acml_vol: str = "1000000", conviction_params=None):
+        vi_code: str = "N", acml_vol: str = "1000000", conviction_params=None,
+        interpretation_path=None, surface_snapshot_path=None):
     box = holdings_box if holdings_box is not None else {"rows": []}
     http = httpx.Client(
         transport=_router(holdings_box=box, price=price, order_response=order_response, vwap=vwap,
@@ -198,8 +199,21 @@ def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_re
     rt = build_order_runtime(
         runtime, indicators=indicators or _StubIndicators(), risk_params=risk_params,
         conviction_params=conviction_params or ConvictionParams(grade_a_min=1, grade_b_min=0),
+        interpretation_path=interpretation_path, surface_snapshot_path=surface_snapshot_path,
     )
     return runtime, rt, box
+
+
+def test_order_runtime_threads_env_resolved_paths(tmp_path):
+    """O-1(2026-07-19): main 이 env-resolved 로 만든 해석/표면스냅샷 경로가 build_order_runtime 파라미터
+    → OrderRuntime 필드로 **그대로** 실리는지(스레딩 가드 — 파라미터 드롭/이름변경/자가유도 덮어쓰기 회귀
+    시 red). main 자체가 리터럴 재해석으로 회귀하는 시나리오는 test_paths 의 심볼 is-가드 + PLAN §6-2
+    O-1 잔여(supervised 관통 테스트)로 커버 — 여기서는 팩토리 스레딩 계약만 잠근다."""
+    interp = tmp_path / "state" / "interpretation_brief.json"
+    snap = tmp_path / "observe_override" / "surface_snapshot.json"
+    _, rt, _ = _rt(tmp_path, interpretation_path=interp, surface_snapshot_path=snap)
+    assert rt.interpretation_path == interp
+    assert rt.surface_snapshot_path == snap
 
 
 def _candidate(symbol: str = TARGET, *, orb_high: float = 72000.0) -> CandidateItem:

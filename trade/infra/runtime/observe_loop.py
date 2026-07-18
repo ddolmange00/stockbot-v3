@@ -189,12 +189,15 @@ from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.kis.order_records import BalanceParseError, Holding
 from trade.shared.kis.rate_limiter import KisRateLimiter
 from trade.shared.paths import (
-    DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     marks_path,
+    resolve_observe_dir,
     resolve_state_dir,
     scenario_queue_path,
     watchlist_path,
+)
+from trade.shared.paths import (
+    surface_snapshot_path as _surface_snapshot_file,
 )
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.market_regime import effective_manage_regime
@@ -2290,7 +2293,7 @@ class ScenarioQueueReloader:
             self._rescue_top_n = settings.get_int("RESCUE_TOP_N", 15)
         else:
             self._rescue_enabled, self._rescue_interval_sec, self._rescue_top_n = True, 180.0, 15
-        self._rescue_observe_dir = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR)
+        self._rescue_observe_dir = resolve_observe_dir(settings)  # O-1: 빈문자 split-brain 봉합(SSOT 해석)
         self._last_rescue_at: datetime | None = None  # cadence 앵커(None = 부팅 1회 즉시)
         # W7-2: 시나리오 무효화(ABORTED) 시 해당 심볼을 워치리스트에서 자동 강등하는 큐레이션 스토어.
         # 기본 경로 = scenario_queue 와 같은 state dir(scan_orchestrator 가 쓰는 watchlist.json SSOT).
@@ -2995,11 +2998,9 @@ def main(argv: list[str] | None = None) -> None:
         interpretation_path=(
             resolve_state_dir(settings) / INTERPRETATION_FILENAME
         ),
-        # R3: 표면 스냅샷(kr_flow_state 직독) — export 데몬이 쓰는 실파일.
-        surface_snapshot_path=(
-            Path(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR)
-            / "surface_snapshot.json"
-        ),
+        # R3: 표면 스냅샷(kr_flow_state 직독) — export 데몬이 쓰는 실파일. O-1: env 해석 =
+        # resolve_observe_dir 단일 지점(writer·live order main 과 SAME — 리터럴 재해석 금지).
+        surface_snapshot_path=_surface_snapshot_file(resolve_observe_dir(settings)),
         # 안 B(board별 레짐): KOSDAQ 지수코드(env) — 미주입/공백이면 None → KOSDAQ feed 미구성 → board
         # 라우팅이 KOSPI 폴백(현 거동 byte-identical). ⚠️ KIS KOSDAQ index_iscd 는 probe 미확정(코드 주석
         # _KOSDAQ_ISCD_PRIOR) — 확정 후 env KOSDAQ_INDEX_ISCD 로 주입해야 KOSDAQ 레짐이 실제 라우팅된다.
