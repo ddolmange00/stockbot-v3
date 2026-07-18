@@ -44,8 +44,10 @@ _SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스�
    그대로", "why_matters": "이 뉴스가 왜 시장에 중요한가 1~2문장", "kr_impact": "국장 어느
    섹터/종목군에 어떤 방향 영향 1~2문장"}], "kr_news_notes": [{"title": "입력 국장 뉴스 제목 그대로",
    "implication": "이 기사가 해당 종목 관측에 갖는 함의 1~2문장", "severity": 0.0}], "caveats": "이
-   해석의 한계·확인 필요한 것 1~2문장"}. severity = 그 기사의 **호재성 강도** 0.0~1.0(0=무관/악재/
-   불확실 · 1=강한 확정 호재 — 확신 없으면 0). 한국어로 써라."""
+   해석의 한계·확인 필요한 것 1~2문장", "add_caution": false}. severity = 그 기사의 **호재성 강도**
+   0.0~1.0(0=무관/악재/불확실 · 1=강한 확정 호재 — 확신 없으면 0). add_caution = 오늘 해석상 보유
+   종목 **추가매수(불타기)를 보류**할 만한 명확한 시장 위험(패닉·급락·중대 악재)이 있으면 true —
+   불확실하면 false. 한국어로 써라."""
 
 
 def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
@@ -146,6 +148,9 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
         "news_notes": notes,
         "kr_news_notes": kr_notes,
         "caveats": _clip(raw.get("caveats")),
+        # D-2: 불타기 보류 권고(bool 만 채택 — 그 외 = False 보수측 아님! veto 는 위험 감소라 False
+        # 가 "veto 없음" = 기존 거동. LLM 이 명확히 true 라고 한 경우만 발동).
+        "add_caution": raw.get("add_caution") is True,
     }
 
 
@@ -214,35 +219,46 @@ def refresh_interpretation_brief(
 
 # D-1 소비 로더: interpretation_brief.json → {symbol: severity[0,1]} (mtime 캐시·fail-soft {}).
 # 봇(양 루프) caller 가 보유 심볼 조회 → ManageContext.interpretation_catalyst_severity 주입.
-_SEV_CACHE: dict[str, tuple[float, dict[str, float]]] = {}
+_BRIEF_CACHE: dict[str, tuple[float, dict]] = {}
 
 
-def load_severity_map(path: str | Path | None) -> dict[str, float]:
-    """kr_news_notes 의 (symbol, severity) 맵. 부재/파손/미상 = {}(byte-inert). mtime 캐시(틱당 stat 1회)."""
+def _load_brief_cached(path: str | Path | None) -> dict:
+    """브리핑 파일 mtime 캐시 직독(틱당 stat 1회). 부재/파손 = {}(byte-inert)."""
     if path is None:
         return {}
     try:
         pth = Path(path)
         mtime = pth.stat().st_mtime
         key = str(pth)
-        hit = _SEV_CACHE.get(key)
+        hit = _BRIEF_CACHE.get(key)
         if hit is not None and hit[0] == mtime:
             return hit[1]
         raw = read_json_or_none(pth)
-        out: dict[str, float] = {}
-        if isinstance(raw, dict):
-            for n in raw.get("kr_news_notes") or []:
-                if not isinstance(n, dict):
-                    continue
-                sym = n.get("symbol")
-                sev = n.get("severity")
-                if (isinstance(sym, str) and sym
-                        and isinstance(sev, (int, float)) and 0.0 <= float(sev) <= 1.0):
-                    out[sym] = max(out.get(sym, 0.0), float(sev))
-        _SEV_CACHE[key] = (mtime, out)
-        return out
+        raw = raw if isinstance(raw, dict) else {}
+        _BRIEF_CACHE[key] = (mtime, raw)
+        return raw
     except OSError:
         return {}
 
 
-__all__ = ["INTERPRETATION_FILENAME", "load_severity_map", "refresh_interpretation_brief"]
+def load_severity_map(path: str | Path | None) -> dict[str, float]:
+    """kr_news_notes 의 (symbol, severity) 맵. 부재/파손/미상 = {}(byte-inert)."""
+    raw = _load_brief_cached(path)
+    out: dict[str, float] = {}
+    for n in raw.get("kr_news_notes") or []:
+        if not isinstance(n, dict):
+            continue
+        sym = n.get("symbol")
+        sev = n.get("severity")
+        if (isinstance(sym, str) and sym
+                and isinstance(sev, (int, float)) and 0.0 <= float(sev) <= 1.0):
+            out[sym] = max(out.get(sym, 0.0), float(sev))
+    return out
+
+
+def load_add_caution(path: str | Path | None) -> bool:
+    """D-2: 불타기 보류 권고(bool). 부재/파손/비-True = False(veto 없음 = 기존 거동)."""
+    return _load_brief_cached(path).get("add_caution") is True
+
+
+__all__ = ["INTERPRETATION_FILENAME", "load_add_caution", "load_severity_map", "refresh_interpretation_brief"]

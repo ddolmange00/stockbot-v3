@@ -159,6 +159,7 @@ from trade.observe.feed.kis_feed import KisDataFeed
 from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.observe.market_context.interpretation_brief import (
     INTERPRETATION_FILENAME,
+    load_add_caution,
     load_severity_map,
 )
 from trade.observe.market_context.kospi_regime import select_board_regime_state
@@ -1368,6 +1369,7 @@ def _run_shadow_step(
         _vel_age = _vel_cand.key_levels.catalyst_age_sec if _vel_cand is not None else None
         # D-1: LLM 해석 severity(보유 심볼·mtime 캐시 파일 조회 — decider 매핑 x max·OR=max).
         _interp_sev = load_severity_map(interpretation_path).get(sym) if interpretation_path is not None else None
+        _interp_caution = load_add_caution(interpretation_path) if interpretation_path is not None else False
         shadow_book.consider_manage_key(
             key, snap, now=now, rvol=rvol, rsi=rsi, regime_state=regime_state,
             pattern_snapshot=_pat_snap,
@@ -1377,6 +1379,7 @@ def _run_shadow_step(
             news_velocity_surge=_vel_surge,
             news_catalyst_age_sec=_vel_age,
             interpretation_catalyst_severity=_interp_sev,
+            interpretation_add_caution=_interp_caution,
         )
         # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
         # key not in positions 면 청산됨 → no-op.
@@ -3133,6 +3136,9 @@ def main(argv: list[str] | None = None) -> None:
         ),
         interpretation_catalyst_max=settings.get_float(
             "INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max
+        ),
+        interpretation_add_veto_enabled=settings.get_bool(
+            "INTERPRETATION_ADD_VETO_ENABLED", _mp_def.interpretation_add_veto_enabled
         ),
         catalyst_severity_scale=settings.get_float(
             "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),

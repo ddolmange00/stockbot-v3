@@ -152,6 +152,9 @@ class ManageParams:
     # D-1: LLM 해석 severity[0,1] x 이 값 = catalyst 축 severity(OR=max 합류). prior 5.0 = DART 최약
     # tier(10)의 절반 — LLM(7B·Advisor) 신뢰 하위 반영. 0 = 채널 off. env INTERPRETATION_CATALYST_MAX.
     interpretation_catalyst_max: float = 5.0
+    # D-2: LLM 해석 불타기 veto 게이트(env INTERPRETATION_ADD_VETO_ENABLED·기본 ON — prior-first·
+    # demote-only 라 위험 증가 없음). False = 해석 무시(기존 거동).
+    interpretation_add_veto_enabled: bool = True
     # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md §2): 섹터 상대 RS 강도 축.
     # env SECTOR_BIAS_W/SECTOR_BIAS_CAP — position_manager 가 ExitForecastParams 로 1:1 전달(catalyst 동형
     # 통로). sector_bias = clamp(sector_strength[-1,1], ±1) x w → ±cap (catalyst 와 달리 ±양방향 — 강섹터
@@ -341,6 +344,11 @@ class ManageParams:
             raise ValueError(
                 "ManageParams.interpretation_catalyst_max must be finite >= 0, got "
                 f"{self.interpretation_catalyst_max!r}"
+            )
+        if type(self.interpretation_add_veto_enabled) is not bool:
+            raise ValueError(
+                "ManageParams.interpretation_add_veto_enabled must be a bool, got "
+                f"{self.interpretation_add_veto_enabled!r}"
             )
         # M-9 부분 손절: enabled 는 bool, trigger_frac·frac 은 (0, 1) 개구간(경계 무의미 — 위 주석 참조).
         # fail-loud(P3-1 env fail-loud 동형). risk_cut_enabled=False(기본)여도 값은 검증(오설정 조기 표면화).
@@ -605,6 +613,10 @@ class ManageContext:
     # x interpretation_catalyst_max(prior 5 = velocity 10 열위 — LLM 신뢰 하위) 후 catalyst OR=max
     # 합류(≥0 only·EXIT 불생성·min_axes 불변·천장 불변). None = 무기여(byte-inert).
     interpretation_catalyst_severity: float | None = None
+    # D-2(owner 승인): LLM 해석의 불타기 보류 권고(시장 수준 bool·caller 가 load_add_caution 조회).
+    # _maybe_pyramid 가 veto-only 소비(ADD 제안만 보류 — 청산/스탑/TP 무접촉 = 위험 감소 단방향).
+    # False = 기존 거동 byte-identical. 게이트 = ManageParams.interpretation_add_veto_enabled.
+    interpretation_add_caution: bool = False
 
 
 @dataclass(frozen=True)

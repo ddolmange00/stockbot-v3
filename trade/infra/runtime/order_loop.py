@@ -217,7 +217,7 @@ from trade.manage.stop_manager import pyramid_new_stop
 
 # replay_feed is NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.replay_feed import NullIndicatorFeed
-from trade.observe.market_context.interpretation_brief import load_severity_map
+from trade.observe.market_context.interpretation_brief import load_add_caution, load_severity_map
 from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.providers.dart_client import DartDisclosureProvider
@@ -1583,6 +1583,7 @@ def _manage_position(
     news_velocity_surge: bool = False,
     news_catalyst_age_sec: float | None = None,
     interpretation_catalyst_severity: float | None = None,
+    interpretation_add_caution: bool = False,
     now: datetime | None = None,
     max_snapshot_age_sec: float | None = None,
     age_now_fn: Callable[[], datetime] | None = None,
@@ -1710,6 +1711,8 @@ def _manage_position(
             news_catalyst_age_sec=news_catalyst_age_sec,
             # D-1: LLM 해석 severity(caller 조회·decider 매핑 x max·OR=max). None=무기여.
             interpretation_catalyst_severity=interpretation_catalyst_severity,
+            # D-2: 불타기 veto 권고(decider _maybe_pyramid 만 소비). False=byte-identical.
+            interpretation_add_caution=interpretation_add_caution,
         )
     result = rt.position_manager.manage(position, _ctx)
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
@@ -4685,6 +4688,10 @@ def _tick_protect(
                     and not has_ws and not has_wb)
                 else None
             )
+            _interp_caution = (
+                load_add_caution(rt.interpretation_path)
+                if rt.interpretation_path is not None else False
+            )
             # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 강도(±·eff 만·action_ok 불변).
             # catalyst 동형 caller-side 게이트 — working SELL/BUY 심볼은 스킵(진입/청산 진행 중이라
             # margin-tiebreaker 무의미) → None. lookup None/미분류 종목 → None(bias 0·byte-inert). 순수
@@ -4704,6 +4711,7 @@ def _tick_protect(
                 catalyst_severity=_cat_sev, sector_strength=_sec_str,
                 news_velocity_surge=_vel_surge, news_catalyst_age_sec=_vel_age,
                 interpretation_catalyst_severity=_interp_sev,
+                interpretation_add_caution=_interp_caution,
                 # F-1/F-2(PLAN §6-1): 틱 클럭 + 나이 상한 주입. now 는 이 phase 가 이미 받는 값이고
                 # 상한은 stale_params 소관(unpriced backstop 과 같은 "데이터 신선도" 정책 묶음).
                 now=now, max_snapshot_age_sec=stale_params.max_snapshot_age_sec,
@@ -7323,6 +7331,9 @@ def main(argv: list[str] | None = None) -> None:
         ),
         interpretation_catalyst_max=settings.get_float(
             "INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max
+        ),
+        interpretation_add_veto_enabled=settings.get_bool(
+            "INTERPRETATION_ADD_VETO_ENABLED", _mp_def.interpretation_add_veto_enabled
         ),
         catalyst_severity_scale=settings.get_float(
             "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),

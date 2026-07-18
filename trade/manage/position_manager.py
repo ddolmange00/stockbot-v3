@@ -465,7 +465,7 @@ class PositionManager:
         # baseline 대비 -0.062R 열위(승자 잘림·평균회귀 역edge, 2571 trades·persist/mfe/thr 스윕 전패)라
         # **폐기**. 다요인 엔진(exit_forecast.py)은 청산이 아니라 **불타기(피라미드) conviction 게이트**로
         # 재타깃한다(승자 트레일 +0.027R·불타기 +0.087R = 실측 우위). 관리 청산은 하드 브랜치 + time-stop 유지.
-        add_result = self._maybe_pyramid(position, price, new_high, r, p, lean)
+        add_result = self._maybe_pyramid(position, price, new_high, r, p, lean, ctx)
         if add_result is not None:
             return add_result
 
@@ -580,7 +580,7 @@ class PositionManager:
 
     def _maybe_pyramid(
         self, position: Position, price: float, new_high: float, r: float, p: ManageParams,
-        lean: ForecastLean,
+        lean: ForecastLean, ctx: ManageContext,
     ) -> ManageResult | None:
         """M-4 피라미딩 제안(순수). 트리거 3조건 미충족 → None(다른 액션에 양보). 충족 시 ADD ManageResult
         (add_qty>0·new_stop = 총-1R 고정 상향·new_high 갱신). 실 qty 증가는 집행층이 leg 체결로(deferred).
@@ -592,6 +592,12 @@ class PositionManager:
         """
         # 조건 ③ 깊이 상한(max_adds==0 이면 항상 False = 기능 off). 먼저 평가(cheap·조기 탈출).
         if position.pyramid_count >= p.pyramid_max_adds:
+            return None
+        # D-2(owner 승인·Advisor veto — architecture 명시 허용 역할): LLM 해석이 명확한 시장 위험을
+        # 판정한 날(add_caution)엔 불타기 제안만 보류(veto-only — 청산/스탑/TP 무접촉·위험 감소 단방향).
+        # False/미배선 = 기존 byte-identical. 로그로 관측(shadow 에서 veto 적중률 측정 → 유지/폐기).
+        if p.interpretation_add_veto_enabled and ctx.interpretation_add_caution:
+            log.info("pyramid_add_vetoed_by_interpretation", extra={"symbol": position.symbol})
             return None
         # 조건 ① 신고가 갱신(이번 틱이 직전 고점 초과 = 확인된 강세). new_high = max(high_water, price)
         # 이므로 price > high_water 와 동치(new_high > high_water). ==(동일 고점 재터치)는 강세 아님 → skip.

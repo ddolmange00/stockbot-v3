@@ -24,7 +24,7 @@
 | 단계 | 소비 지점 | 배선 | 안전 계약 |
 |---|---|---|---|
 | D-1 ✅(2026-07-19) | **뉴스 severity 보조 신호**: news_notes.kr_impact 방향/강도(스키마에 `severity: -1~+1` 필드 추가) → 기존 velocity catalyst 채널의 **보조 입력**(OR=max 합류·≥0 only 유지) | interpretation_brief 스키마 확장 + `_catalyst_bias` 입력 1개 | catalyst 계약 전승(EXIT 불생성·min_axes 불가·cap 불변) — LLM 이 천장을 못 올림 |
-| D-2 | **ADD_PARTIAL veto**(architecture 명시 허용 역할): 불타기 제안 시 당일 해석의 caveats/위험 신호가 강하면 ADD 1회 보류(veto-only·진입 불생성) | pyramid 게이트에 advisor veto 훅 | demote-only(위험 감소)·veto 무시 가능 로그 |
+| D-2 ✅(2026-07-19) | **ADD_PARTIAL veto**(architecture 명시 허용 역할): 불타기 제안 시 당일 해석의 caveats/위험 신호가 강하면 ADD 1회 보류(veto-only·진입 불생성) | pyramid 게이트에 advisor veto 훅 | demote-only(위험 감소)·veto 무시 가능 로그 |
 | D-3 | **아침 세션 성격 프라이밍**: us_impact_on_kr 의 섹터 방향(스키마에 `kr_sector_hints: [{sector, direction}]`)을 개장 첫 N분 chase-demote 보조축으로(약방향 섹터 = 추격 억제 1항 추가) | watcher OR-체인 7번째 축(soft·강등 only) | 슬라이스 B 동형(격상 불가·opt-out env) |
 | 게이트 | 각 단계 = 오프라인 검증(스키마·분기표) + safety-audit + **shadow 관측 후 유지/폐기** — LLM 신호는 결정론 신호보다 신뢰 낮음(7B) → severity cap 을 velocity(10)보다 낮게 시작(prior 5) | | owner 승인 후 착수 |
 

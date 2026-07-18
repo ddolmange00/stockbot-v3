@@ -2927,6 +2927,7 @@ class ShadowBook:
         news_velocity_surge: bool = False,
         news_catalyst_age_sec: float | None = None,
         interpretation_catalyst_severity: float | None = None,
+        interpretation_add_caution: bool = False,
     ) -> None:
         """한 반사실 포지션(복합키)을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage
         사용. ``key`` = positions 복합키(③-b 순회 축 — 공존 setup 각각 독립 관리·스톱 발화).
@@ -3023,6 +3024,8 @@ class ShadowBook:
                 news_catalyst_age_sec=_vel_age,
                 # D-1: LLM 해석 severity(caller 조회·같은 catalyst 게이트). None=무기여.
                 interpretation_catalyst_severity=_interp_sev,
+                # D-2: 불타기 veto 권고(decider _maybe_pyramid 소비·게이트 = ManageParams).
+                interpretation_add_caution=interpretation_add_caution,
             ),
         )
         ts = now.isoformat()

@@ -220,6 +220,7 @@ def test_pyramid_env_keys_wired_in_both_loops():
         '"VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec',
         # D-1: LLM 해석 catalyst 노브 — live/shadow SAME env(단일소스·드리프트 가드).
         '"INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max',
+        '"INTERPRETATION_ADD_VETO_ENABLED", _mp_def.interpretation_add_veto_enabled',
     )
     for mod in (_rl, _ol):
         src = Path(mod.__file__).read_text()
@@ -608,3 +609,43 @@ def test_deserialize_old_book_without_pyramid_fields_graceful(tmp_path):
     pos = ShadowBook._deserialize_position(d)
     assert pos.qty_added_total == 0 and pos.pyramid_count == 0 and pos.last_add_qty == 0
     assert pos.total_1r_frozen is None
+
+
+# --------------------------------------------------------------------------- #
+# D-2: LLM 해석 불타기 veto (owner /loop 승인·plan_desk_report §2)
+# --------------------------------------------------------------------------- #
+
+class TestInterpretationAddVeto:
+    def _add_ready(self):
+        # 기존 통과 픽스처 재사용(_tp1_locked_pos + 110 신고가 + 강 conviction 축) = ADD 나와야 정상.
+        return _tp1_locked_pos(), _tick(110.0, **_ADD_AXES)
+
+    def test_caution_vetoes_add_only(self):
+        pos, ctx = self._add_ready()
+        import dataclasses
+        ctx_veto = dataclasses.replace(ctx, interpretation_add_caution=True)
+        pm = PositionManager(_params())
+        base = pm.manage(pos, ctx)
+        assert base.action is PositionAction.ADD  # 전제: veto 없으면 ADD
+        vetoed = pm.manage(pos, ctx_veto)
+        assert vetoed.action is not PositionAction.ADD  # veto = ADD 만 보류
+        # 청산/스탑 경로 무접촉: 스탑 히트는 veto 무관 FULL_EXIT.
+        stop_hit = pm.manage(pos, dataclasses.replace(
+            _tick(89.0), interpretation_add_caution=True))
+        assert stop_hit.action is PositionAction.FULL_EXIT
+
+    def test_veto_disabled_restores_add(self):
+        pos, ctx = self._add_ready()
+        import dataclasses
+        ctx_veto = dataclasses.replace(ctx, interpretation_add_caution=True)
+        pm = PositionManager(_params(interpretation_add_veto_enabled=False))
+        assert pm.manage(pos, ctx_veto).action is PositionAction.ADD
+
+    def test_default_false_byte_identical(self):
+        pos, ctx = self._add_ready()
+        assert ctx.interpretation_add_caution is False  # 기본 = veto 없음
+        assert PositionManager(_params()).manage(pos, ctx).action is PositionAction.ADD
+
+    def test_params_bool_fail_loud(self):
+        with pytest.raises(ValueError, match="interpretation_add_veto_enabled"):
+            ManageParams(interpretation_add_veto_enabled=1)
