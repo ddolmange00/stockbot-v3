@@ -48,6 +48,12 @@ if TYPE_CHECKING:  # ScenarioState 런타임 참조는 함수-로컬 lazy import
 _RECLAIM = Archetype.RECLAIM
 _PULLBACK = Archetype.PULLBACK
 
+# 슬라이스 B(상황인지 컨텍스트·plan_situational_context.md §4): sector_rs_vote 가 각인하는 후행섹터
+# 태그(momentum.py TAG_SECTOR_LAGGING)를 로컬 리터럴로(conviction.py _TAG_SECTOR_* 패턴 동일·import
+# 결합 회피). 약섹터 = 추격 억제(IMMEDIATE→QUEUE 강등)만 — SECTOR_LEADING 은 여기서 안 읽는다
+# (강섹터 완화 = 추격을 여는 위험 증가 = §0 비대칭 위반·설계 금지).
+_TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
+
 # C1a(2026-07-12): 시나리오-우선 트리거 해석 (라벨+좌표 = 집행 SSOT · flow_V2/entry/design_C1.md).
 # 후보의 2차 라벨(entry_strategy)이 아래 매핑에 있고 시나리오 진입 좌표(scenario_entry)가 유효하면, playbook
 # 파생 _PLAYBOOK_SPEC 대신 **라벨이 지시하는 archetype + 시나리오 진입가**로 기존 _breakout/_pullback 핸들러를
@@ -210,6 +216,12 @@ class WatcherParams:
     lunch_suppress_enabled: bool = True
     lunch_start: dtime = KR_LUNCH_SUPPRESS_START
     lunch_end: dtime = KR_LUNCH_SUPPRESS_END
+    # 슬라이스 B(상황인지 컨텍스트 §4): 후행섹터(SECTOR_LAGGING engine_vote) breakout-family IMMEDIATE
+    # → QUEUE(리테스트) 강등. **soft·강등 only**(진입 생성 불가·리테스트 resting 허용) — 위험 감소
+    # 방향이라 owner 비대칭 원칙 안(강섹터 격상은 구조적으로 불가 — 이 축은 demote 만 반환). candidate
+    # 가 이미 운반하는 vote 직독(신규 배선·추가 콜 0·전일 RS day-anchor). env SECTOR_CHASE_DEMOTE_
+    # ENABLED·prior true(prior-first)·shadow 관측으로 유지/폐기 판정.
+    sector_chase_demote_enabled: bool = True
 
     def __post_init__(self) -> None:
         # deep-review 2026-06-10 NIT(실행 실증): _pullback이 band를 chase보다 먼저 검사하므로
@@ -489,11 +501,18 @@ class Watcher:
              파생 = 돌파레벨/저항 위 버퍼). ``price > do_not_chase_above`` 면 이미 그 논지의 추격
              한도를 넘었다 → IMMEDIATE 금지 → QUEUE(리테스트) 강등. % chase 밴드(_breakout)와 별개
              **절대 가격 축**(UP 레짐 과확장 체이스 취약 보완). None/비유한 → SKIPPED(fail-open).
+          6. 후행섹터 (슬라이스 B·plan_situational_context.md §4): candidate 의 ``SECTOR_LAGGING``
+             engine_vote(sector_rs_vote 각인·전일 RS day-anchor) → 약섹터 돌파는 추격 억제. **강등
+             only** — SECTOR_LEADING 은 이 체인에서 안 읽어 완화/격상(QUEUE→IMMEDIATE) 구조적 불가
+             (위험 증가 = 비대칭 위반). vote 부재/disabled → SKIPPED (fail-open).
         The existing % chase cap in ``_breakout`` still applies independently (dual safety).
         """
         if vi_recent:
             return True
         if self._lunch_suppressed(now, candidate):
+            return True
+        if (self._p.sector_chase_demote_enabled
+                and _TAG_SECTOR_LAGGING in candidate.engine_votes):
             return True
         # EntryGateProfile.chase_rr_gate: 돌파 open upside 는 고정-TP R:R 로 IMMEDIATE 강등 안 함
         # (nearest target RR 과소 산출 = 가짜 강등). % chase · dnc · 상한가 · VI · 점심은 유지.

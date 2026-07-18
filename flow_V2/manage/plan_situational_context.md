@@ -136,9 +136,18 @@ sector_bias 가 동일한 전일 RS 값을 소비**(장중 불변 = 문자 그�
   귀속(internal_review.md §8 — order_loop 실경로 포함 변경). ②w_sector/cap prior 0.3 = 이론값 → 평일
   shadow 관측으로 보정(§7 W1 실시간 승격과 함께).
 
-**B. 진입 chase-demote 섹터 항 (2순위)**
-- `_chase_demoted` OR-체인에 `sector_lagging → demote` 1항(candidate engine_vote 직독). soft·강등 only.
-- 검증: watcher 분기표 테스트(약섹터 강등·강섹터 무완화·red line 진입생성 0).
+**B. 진입 chase-demote 섹터 항 (2순위) ✅ 구현 완료(2026-07-19)**
+- `_chase_demoted` OR-체인 6번째 축: `SECTOR_LAGGING` engine_vote(candidate 직독·신규 배선/추가 콜 0)
+  → breakout-family IMMEDIATE→QUEUE(리테스트 resting 허용·soft). `SECTOR_LEADING` 미소비 = 격상
+  (QUEUE→IMMEDIATE) 구조적 불가(§0 비대칭). env `SECTOR_CHASE_DEMOTE_ENABLED`(prior true·opt-out)
+  — load_watcher_params 양 루프 단일 인스턴스 = shadow==live 자동. 로컬 리터럴 + producer SSOT
+  (momentum.TAG_SECTOR_LAGGING) 드리프트 가드 테스트 잠금.
+- 검증: TestSectorChaseDemote 6분기(강등+리테스트 지정가·leading 무완화/무격상·disabled 복원·WATCH
+  불변·눌림 무접촉·드리프트 가드) + env roundtrip. 전체 11673 passed/0·ruff clean. safety-auditor
+  좁은 감사(self-reviewed, no cross-model) 6계약 전부 반증 실패 = S0/S1/S2 0·apply now.
+- **잔여위험 귀속(shadow 관측 항목)**: QUEUE↔IMMEDIATE 플립플롭 latent S3 = **inherited**(기존 5축
+  [VI·점심·dnc·상한가·rr] 공통 클래스·이 변경 신규 도입 아님) — 평일 shadow 에서 sector vote 지속성
+  (day-anchor RS 라 봉당 안정 추정)·flip 빈도 1회 관측.
 
 **C. 뉴스 velocity → catalyst 채널 합류 (3순위)**
 - NEWS_VELOCITY_SURGE + catalyst_age 를 관리 시점 catalyst_bias 에 합류(DART severity 와 OR·≥0 only).

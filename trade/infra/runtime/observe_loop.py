@@ -659,6 +659,10 @@ def load_watcher_params(settings: Settings) -> WatcherParams:
         ),
         lunch_start=_get_env_time(settings, "LUNCH_SUPPRESS_START", d.lunch_start),
         lunch_end=_get_env_time(settings, "LUNCH_SUPPRESS_END", d.lunch_end),
+        # 슬라이스 B: 후행섹터 chase 강등(soft·강등 only·prior true — shadow 관측 판정).
+        sector_chase_demote_enabled=settings.get_bool(
+            "SECTOR_CHASE_DEMOTE_ENABLED", d.sector_chase_demote_enabled
+        ),
     )
 
 

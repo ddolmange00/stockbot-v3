@@ -178,6 +178,10 @@ def test_load_watcher_params_roundtrip():
     assert p.limit_up_near_pct == 4.0
     # 기존 4필드는 env 미설정 = V2 prior 기본값(verbatim).
     assert p.chase_cap_pct == WatcherParams().chase_cap_pct
+    # 슬라이스 B: 후행섹터 chase 강등 opt-out env 라운드트립(미설정 = prior true).
+    assert p.sector_chase_demote_enabled is True
+    off = load_watcher_params(Settings({"SECTOR_CHASE_DEMOTE_ENABLED": "false"}, "test"))
+    assert off.sector_chase_demote_enabled is False
 
 
 def test_load_watcher_params_empty_is_defaults():

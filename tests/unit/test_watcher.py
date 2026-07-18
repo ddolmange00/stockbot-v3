@@ -867,3 +867,59 @@ class TestScenarioFirstParity:
         r = _w().evaluate(c, _snap(150.0), primary_override="INTRADAY_ORB")
         assert r.archetype is Archetype.BREAKOUT
         assert r.ref_source == "orb_high"
+
+
+# --- 슬라이스 B: 후행섹터 chase 강등 (plan_situational_context.md §4) ------------------------
+
+class TestSectorChaseDemote:
+    """분기표: SECTOR_LAGGING vote = IMMEDIATE→QUEUE 강등(soft·리테스트 resting 유지) ·
+    SECTOR_LEADING = 미소비(완화/격상 구조적 불가) · disabled = byte-identical · 눌림 무접촉."""
+
+    def _vcand(self, votes: tuple, playbook: str = "INTRADAY_ORB", **levels: float) -> CandidateItem:
+        return CandidateItem(
+            symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+            swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+            engine_family_scores=EngineFamilyScores(liquidity=90.0),
+            allowed_playbooks=(playbook,), key_levels=KeyLevels(**levels),
+            activation_required=("rvol_confirm",), risk_flags=(), engine_votes=votes,
+        )
+
+    def test_lagging_demotes_immediate_to_queue_with_retest_limit(self):
+        # 무vote 면 IMMEDIATE 인 지점(트리거 정타) — lagging 이면 QUEUE + 리테스트 지정가(트리거).
+        base = _w().evaluate(self._vcand((), orb_high=100.0), _snap(100.0))
+        assert base.intent is TriggerIntent.IMMEDIATE
+        r = _w().evaluate(self._vcand(("SECTOR_LAGGING",), orb_high=100.0), _snap(100.0))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0  # soft: 리테스트 resting 은 허용(하드 차단 아님)
+
+    def test_leading_is_not_consumed_no_relaxation(self):
+        # 강섹터 vote 는 이 체인 미소비: IMMEDIATE 존은 그대로 IMMEDIATE(가산 없음)…
+        r = _w().evaluate(self._vcand(("SECTOR_LEADING",), orb_high=100.0), _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+        # …그리고 밴드 밖 QUEUE 를 IMMEDIATE 로 격상하지도 않는다(§0 비대칭: 추격 열기 금지).
+        r2 = _w().evaluate(self._vcand(("SECTOR_LEADING",), orb_high=100.0), _snap(103.6))
+        assert r2.intent is TriggerIntent.QUEUE
+
+    def test_disabled_param_restores_immediate(self):
+        w = Watcher(WatcherParams(sector_chase_demote_enabled=False))
+        r = w.evaluate(self._vcand(("SECTOR_LAGGING",), orb_high=100.0), _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_lagging_below_trigger_still_watches(self):
+        # 강등 축은 IMMEDIATE 존에서만 의미 — WATCH(트리거 미도달)는 불변.
+        r = _w().evaluate(self._vcand(("SECTOR_LAGGING",), orb_high=100.0), _snap(99.0))
+        assert r.intent is TriggerIntent.WATCH
+
+    def test_lagging_does_not_touch_pullback_path(self):
+        # 눌림(PULLBACK) 경로는 _chase_demoted 무접촉 — lagging 이어도 resting-limit 존 동작 불변.
+        c = self._vcand(("SECTOR_LAGGING",), playbook="INTRADAY_PULLBACK_RETEST", support=100.0)
+        r = _w().evaluate(c, _snap(100.5))
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT  # band 내 resting-limit(기존 pullback 거동)
+        assert r.archetype is Archetype.PULLBACK
+
+    def test_lagging_tag_literal_matches_producer_ssot(self):
+        # 드리프트 가드(원칙 A·conviction _TAG_TREND_* 선례): 로컬 리터럴이 producer SSOT
+        # (momentum.TAG_SECTOR_LAGGING)와 어긋나면 강등 축이 조용히 무력화된다.
+        from trade.entry.watch.watcher import _TAG_SECTOR_LAGGING
+        from trade.strategy.signals.enrich.momentum import TAG_SECTOR_LAGGING
+        assert _TAG_SECTOR_LAGGING == TAG_SECTOR_LAGGING
