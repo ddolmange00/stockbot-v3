@@ -55,6 +55,12 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-19 — ★슬라이스 C 구현 완료: 뉴스 velocity → catalyst 채널 합류 (커밋 e2269ca·tree clean·11682/0)]**
+**구현(SSOT §5-C ✅)**: NEWS_VELOCITY_SURGE(6층 관련성 필터 정화)를 관리 시점 catalyst_bias 에 합류 — **DART severity 와 OR(=max·같은 [0,scale] 축·이중계상 없음·catalyst 천장 불변 = velocity 는 발화 시점만 바꿈)**. 아키텍처 = caller(order `_tick_protect`/shadow `consider_manage_key`)는 candidate 기운반 raw 사실 2종만 추출(vote 유무+`catalyst_age_sec` 스캔시점 나이·추가 콜 0) → `ManageContext.news_velocity_surge/news_catalyst_age_sec` → 매핑·신선도·join = `exit_forecast._catalyst_bias` 단일 수행. prior: severity 10.0 = DART 최약 tier(무상증자)·신선도 상한 23400s = ActivationParams.catalyst_max_age_sec **동일 prior**(드리프트 가드)·age 미상 = 무기여(보수측). env VELOCITY_CATALYST_SEVERITY/MAX_AGE_SEC(0=off·양 루프 SAME env 가드 — 슬라이스 A SECTOR_BIAS_* 도 합류). catalyst 계약 전승(≥0 only·EXIT 불생성·min_axes 우회 불가).
+**검수(safety-auditor 좁은 감사·self-reviewed, no cross-model + ollama narrow 보조 일치)**: 6초점(계약 승계·신선도·caller 파리티·stop-hit fast path 무접촉·red-line 도달성·latent flip) 전부 ✓ = **S0/S1/S2 = 0·apply now**. cosmetic S3(주석 setdefault↔reversed 불일치) 즉시 정정. 검증 = TestVelocityCatalyst 9케이스(max-join 증명 포함)·전체 11682/0·ruff clean. 잔여(귀속) = 스캔시점 나이 낙관 편향(후보만료+cap+재스캔 재계산 방어·조치불요)·surge flip(기존 DART 폴 변동 동류) → 촉매 cohort 첫 실장중 관측(월요일).
+**상황인지 컨텍스트 트랙 = A·B·C 3슬라이스 완주**(340b940·dcf5bdb·e2269ca — 전부 S0/S1/S2 0). 잔여 = D(대시보드 투영·부산물)·shadow prior 보정.
+**다음**: 슬라이스 D(owner 지시 시) · 월요일 = sector_bias+chase 강등+velocity catalyst 첫 실가동 관측·F-P probe·FHPUP02140000·F-5 집행 재정의.
+─────────────────────────────────────────
 현재: **[2026-07-19 — ★슬라이스 B 구현 완료: 후행섹터 chase 강등 — watcher 6번째 축 (커밋 dcf5bdb·tree clean·11673/0)]**
 **구현(SSOT §5-B ✅)**: `_chase_demoted` OR-체인에 `SECTOR_LAGGING` engine_vote 축 추가 — breakout-family IMMEDIATE→QUEUE(리테스트 resting 허용·soft) 강등만. `SECTOR_LEADING` 미소비 = 격상(QUEUE→IMMEDIATE) **구조적 불가**(owner 비대칭: 추격 열기 = 위험 증가 금지). candidate 기운반 vote 직독(신규 배선·추가 콜 0). env `SECTOR_CHASE_DEMOTE_ENABLED`(prior true·opt-out·load_watcher_params 양 루프 단일 인스턴스 = shadow==live 자동). 로컬 리터럴 + producer SSOT 드리프트 가드 잠금.
 **검수(safety-auditor 좁은 감사·self-reviewed, no cross-model)**: 6계약(격상 불가 S1 red-line·soft 유지·fail-open·이중 강등 무해·플립플롭 latent·manage 무접촉) 전부 반증 실패 = **S0/S1/S2 = 0·apply now**. 검증 = TestSectorChaseDemote 6분기 + env roundtrip·전체 11673/0·ruff clean. 잔여 = QUEUE↔IMMEDIATE 플립플롭 latent S3(**inherited** — 기존 5축[VI·점심·dnc·상한가·rr] 공통 클래스) → 평일 shadow flip 빈도 관측 귀속(plan §5-B).
@@ -140,19 +146,6 @@
 ─────────────────────────────────────────
 현재: **[2026-07-15 (loop·opus 세션8) — ★자율루프 재진입 · S1 F2②·M-harness·C1c foundation(1a/1b-i)]**
 (상세 git 이력 · 아래 세션7 블록 참고)
-─────────────────────────────────────────
-현재: **[2026-07-14 (loop·opus 세션7) — ★S-phase 스탑 뼈대 착수: S-U1 진입TF swing-low producer 완료 (owner 로드맵 "지금 당장 S1/S4/E2 → … → L+Grok")]**
-**자율 루프 신 로드맵(owner PLAN.md §8)**: Phase S→E→M→A→P→L. SSOT=flow_V2/PLAN.md·FLOW_MAP.md. 상세=git 이력.
-**★iter11-20·18 커밋·safety-audit 3회 No-S0·10531 passed. ⚠️owner 검수(2026-07-14): iter18 정지=성급·과대표현 정정.**
-- **하드 배선(코드로 닫힘)**: S1 스탑TF(S-U1 `4775db5`·S-U2/U3 `6f19150`·단타×daily-scale intraday_swing_low 우선·F1 shadow structure_lo 가드·**범위=단타 일부·스윙/이벤트 일봉 유지**)·S4 관측(`1fb4404`[정정·구 1aa6f82=amend前 stale]·intake_summary·B1)·E2(`8f0f788`·do_not_chase→QUEUE·G8)·S5(`c1cc829`·SCREENER entry_strategy 언더레이 정합·G5·⚠️pullback 사이징 zone→ATR 전환 shadow 검증 잔여).
-- **문서/부분**: S2(`e1d1a94`·matrix 필드 provenance-only=**의도적 미소비 재라벨**·G2/G3 기능해소 아님)·G1=**부분**(단타 경로만·표시↔실행 F2 잔여). A-scout(`16e152d`·prior-first·효과 미측정). **∴ "10갭 중 5해소"=과장. 실상 하드2(G5·G8)+부분1(G1)+문서2(G2·G3).**
-- **★M-book 착수(`fede0b3`·정지 정정)**: 실 원장(n=7 closed) 산출 — mean_gross_R=**-0.041**·win 2/7·**TIME_STOP 5/7·TP히트 0·pyramid 0**·S04_breakout -0.47R → iter8 "진입/스탑 병목·승자 목표 미도달" **실데이터 확증**. exit_reason_distribution 재사용 배선.
-**게이트 정직 재분류(owner 검수)**: **지금 가능(오프라인)**=M-book✅한·F2 하네스(resim→resolve_stop_source_level·ATR 일봉 재계산)·S3 producer 뼈대·ATR stamp·PLAN 갱신. **진짜 게이트**=역사 분봉 activation 완전재현(KIS 당일only)·Phase P 발화표면 통계(표본=시간)·라이브 점화(owner)·A-scout 임계 튜닝(측정前=과적합).
-**★재개 실행(owner 검수 후·정지 성급 입증)**: **M-book**(`fede0b3`·실 원장 −0.041R·TIME_STOP 5/7 진단) + **F2+ATR stamp**(`60d34ec`·extract_stop_map 이 실행 stop[resolve_stop_source_level·intraday 우선] 재현·CandidateItem.atr_at_scan 영속·+6 TDD) 완료 = **"게이트라 못함" 2건을 코드로 반증**. 10534 passed.
-**★owner 검수1(정지 성급·과대표현) 반증 — 5 offline-doable 실구현**: M-book(`fede0b3`)·F2+ATR stamp(`60d34ec`)·S3 producer(`b932b28`)·M-excursions(`56e3f22`·`003bcbd`·Position low_water→shadow MFE/MAE=M-book 3축 완결). safety-audit No-S0.
-**★★owner 검수2(핵심 정정): measure-first 재발 금지.** 내가 "표본 후 배선"·"발화 표면 있을 때만"(=대표님 지시 아님·내 오귀속)로 관리/알파 동적화를 measure-first 게이트로 묶은 게 [[feedback-kill-measure-first]] 위반. **정답=이론/논문/상식 prior 로 지금 배선→shadow 돌리며 보정.** 표본은 검증용이지 배선용 아님. 확인: 내 전 변경은 shadow(observe_loop)에 이미 적용(라이브 점화=실자본만 별개). pykrx 일봉만이나 역사재현(M-harness) 자체가 measure-first 목발=불요.
-**★관리 동적화 착수(prior-first) — #1 불타기 conviction 게이트(`3ce3ca9`)**: 완성된 conviction 엔진(exit_forecast·dead code)을 승자 레버로 배선 — 신고가·MFE 후 다축 conviction(ADD lean)일 때만 추가(EXIT lean=2571 prior 존중 미사용). env PYRAMID_CONVICTION_GATED 기본 ON·shadow 보정. safety-auditor No-S0/S1 demote-only·불변식 assertion 추가. 24 테스트 마이그레이션·10548 passed.
-**다음(계속·prior-first)**: 관리 21결정 나머지 동적화를 prior 로 배선(동적 트레일 conviction·2차진입 계획 물타기·동적 TP 등)·add_thr env 노출. red line(raise-only/1R/anti-martingale) 제약 유지. 봇 평일 가동 시 shadow 가 발화 데이터 산출→보정. verdict=self-reviewed, no cross-model.
 ## backlog 요약
 > generated by `aibrain_validate_state.py --fix-status`
 | id | title | status | pri |
