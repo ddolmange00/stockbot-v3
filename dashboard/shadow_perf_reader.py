@@ -81,11 +81,15 @@ class ShadowPerfReader:
             tid = entry.get("trade_id")
             if not isinstance(pos, dict) or not isinstance(tid, str):
                 continue
+            _tr = entry.get("last_forecast")
             out[tid] = {
                 "last_seen_price": entry.get("last_seen_price"),
                 "qty_open": pos.get("qty_open"),
                 "current_stop": pos.get("current_stop"),
                 "high_water_price": pos.get("high_water_price"),
+                # 슬라이스 D: 마지막 manage 판정의 실소비 forecast attribution(봇 사고과정 —
+                # shadow_lifecycle 스탬프 그대로·reader 재계산 0). 부재/비dict = None(honest 미표시).
+                "forecast_trace": _tr if isinstance(_tr, dict) else None,
             }
         return out, True
 
@@ -298,6 +302,8 @@ class ShadowPerfReader:
             "qty_open": qty_open if isinstance(qty_open, int) else e.target_qty,
             "setup_archetype": e.setup_archetype,
             "entry_ts": e.entry_decision_ts,
+            # 슬라이스 D: 봇 사고과정(마지막 manage 실소비 forecast). 부재=None(정직 미표시).
+            "forecast_trace": lv.get("forecast_trace"),
         }  # 현재가·미실현손익 = shadow_book.json last_seen_price 결합(observe 실시간 관측가). 진입 직후/봇off=None(정직)
 
     def _closed_row(self, t: ClosedTrade) -> dict[str, Any]:

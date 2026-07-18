@@ -67,6 +67,7 @@ fixed-stop math, executed by the shadow lifecycle (live is a no-op).
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from trade.manage.conviction_modulate import (
     modulate_levers,
@@ -142,6 +143,10 @@ class PositionManager:
         # P-DYN / #6/#16/#17/#20: conviction 1회 계산.
         lean = ForecastLean.HOLD
         n_axes = 0
+        # 슬라이스 D: 이 manage 호출이 실소비한 forecast attribution(표시 전용) — _result 가 전 분기
+        # 반환에 부착한다(17개 exit 사이트 무수정). per-call 리셋이라 이전 호출 trace 누출 불가.
+        # 결정 로직은 이 필드를 절대 읽지 않는다(관측 부산물 — decider 순수성은 결정 입력 기준 유지).
+        self._fc_trace: dict[str, Any] | None = None
         need_fc = (
             p.winner_conviction_modulated
             or p.pyramid_conviction_gated
@@ -169,6 +174,15 @@ class PositionManager:
             )
             lean = _fc.lean
             n_axes = _fc.n_axes_present
+            self._fc_trace = {
+                "lean": _fc.lean.value,
+                "score": round(_fc.score, 4),
+                "n_axes": _fc.n_axes_present,
+                "regime_bias": round(_fc.regime_bias, 4),
+                "thesis_bias": round(_fc.thesis_bias, 4),
+                "catalyst_bias": round(_fc.catalyst_bias, 4),
+                "sector_bias": round(_fc.sector_bias, 4),
+            }
 
         eff_trail_r = p.trail_r
         eff_ch = p.chandelier_mult
@@ -653,6 +667,8 @@ class PositionManager:
             new_strategy_id=new_strategy_id,
             new_target_at_entry=new_target_at_entry,
             new_structure_lo=new_structure_lo,
+            # 슬라이스 D: 실소비 forecast attribution 부착(표시 전용·전 분기 공통 — per-call 리셋).
+            forecast_trace=self._fc_trace,
         )
         # 관측성(감사 S3): position_action 로그에 이 틱의 관측가를 병기 → "미상승(high_water 정체) vs
         # stale(피드 결손)" 사후 구분. ManageResult 스키마는 확장하지 않는다(순수 decider 계약 불변) —

@@ -299,6 +299,11 @@ def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
     ).to_dict()
     view["situation"] = situation
     view["target_policy"] = target_policy
+    # 슬라이스 D(§5-D): 마지막 manage 판정이 **실소비한** forecast attribution 화이트리스트 투영
+    # (shadow_lifecycle 이 ManageResult.forecast_trace 를 스탬프 — 표면 재계산 0·없는 사실 생성 금지).
+    # dict 아님/부재 = None(honest 미표시 — 구 book·conviction off).
+    _tr = rec.get("last_forecast")
+    view["forecast_trace"] = _tr if isinstance(_tr, dict) else None
     return view
 
 

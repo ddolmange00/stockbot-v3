@@ -1095,3 +1095,18 @@ def test_news_digest_title_cleaning_defends_old_files():
                {"symbol": "024110", "title": "<b>은행</b>권 &quot;하투&quot; 불붙나"}]}}
     sec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)
     assert sec["news_digest"][0]["title"] == '은행권 "하투" 불붙나'
+
+
+# ── 슬라이스 D: forecast_trace 화이트리스트 투영(표면 재계산 0) ───────────────────────────
+def test_shadow_position_forecast_trace_passthrough_and_honest_none():
+    rec = _shadow_pos_record("005930", last_seen=106.0)
+    # 부재(구 book) = None(honest 미표시).
+    assert surface_export._shadow_position_view(rec)["forecast_trace"] is None
+    # 스탬프 존재 = 그대로 투영(재계산·필드 발명 0).
+    tr = {"lean": "add", "score": 1.34, "n_axes": 3, "regime_bias": 0.4,
+          "thesis_bias": 0.0, "catalyst_bias": 0.13, "sector_bias": -0.2, "at": "2026-07-19T01:00:00+00:00"}
+    rec["last_forecast"] = tr
+    assert surface_export._shadow_position_view(rec)["forecast_trace"] == tr
+    # 파손(비dict) = None.
+    rec["last_forecast"] = "corrupt"
+    assert surface_export._shadow_position_view(rec)["forecast_trace"] is None

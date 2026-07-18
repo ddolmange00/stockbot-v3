@@ -365,3 +365,43 @@ def test_result_carries_run_id_and_serializes():
 # NB(2026-07-13): exit-forecast 소프트 청산 wire-in 은 대량표본 백테스트서 KR 롱 열위(-0.062R)로
 # 폐기·되돌림. 다요인 엔진(exit_forecast.py·test_exit_forecast.py)은 보존하되 불타기 conviction 게이트로
 # 재타깃 예정. 이 절의 soft-exit 브랜치 테스트는 브랜치 제거와 함께 삭제(엔진 단위테스트는 test_exit_forecast).
+
+
+# ── 슬라이스 D: forecast_trace(표시 전용·실소비 attribution) ──────────────────────────────
+class TestForecastTrace:
+    def test_trace_attached_with_consumed_biases(self):
+        # conviction 기본 ON → trace 존재, sector_strength 실소비값이 sector_bias 로 반영.
+        ctx = ManageContext(
+            last_price=70_500.0, data_ok=True, vwap=70_200.0, day_high=70_800.0,
+            day_low=70_000.0, rsi=55.0, rvol=1.0, sector_strength=1.0,
+        )
+        res = PositionManager().manage(_pos(), ctx)
+        tr = res.forecast_trace
+        assert isinstance(tr, dict)
+        assert tr["lean"] in ("add", "exit", "hold")
+        assert tr["sector_bias"] > 0.0        # 실소비 확인(강섹터 +)
+        assert set(tr) == {"lean", "score", "n_axes", "regime_bias", "thesis_bias",
+                           "catalyst_bias", "sector_bias"}
+        assert "forecast_trace" in res.to_dict()
+
+    def test_trace_none_when_all_conviction_features_off(self):
+        from trade.manage.models import ManageParams
+        p = ManageParams(
+            winner_conviction_modulated=False, pyramid_conviction_gated=False,
+            reverse_signal_enabled=False, dynamic_tp_enabled=False,
+            promote_to_swing_enabled=False,
+        )
+        res = PositionManager(p).manage(_pos(), _tick(70_500.0))
+        assert res.forecast_trace is None
+
+    def test_trace_reset_per_call_no_leak(self):
+        # 첫 호출(trace 有) 후 conviction-off 매니저처럼 두 번째 호출에서 stale 누출이 없는지 —
+        # 같은 인스턴스로 두 번 호출해도 각 호출의 ctx 를 반영(1차 강섹터 → 2차 무섹터 = 0).
+        pm = PositionManager()
+        ctx_a = ManageContext(last_price=70_500.0, data_ok=True, vwap=70_200.0,
+                              rsi=55.0, sector_strength=1.0)
+        ctx_b = ManageContext(last_price=70_500.0, data_ok=True, vwap=70_200.0, rsi=55.0)
+        tr_a = pm.manage(_pos(), ctx_a).forecast_trace
+        tr_b = pm.manage(_pos(), ctx_b).forecast_trace
+        assert tr_a["sector_bias"] > 0.0
+        assert tr_b["sector_bias"] == 0.0

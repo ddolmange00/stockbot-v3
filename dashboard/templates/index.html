@@ -695,6 +695,23 @@
       const h = Math.floor(n / 60), mm = n % 60;
       return `<span class="muted">${mm ? `${h}시간 ${mm}분` : `${h}시간`}</span>`;
     };
+    // 슬라이스 D: 봇 사고과정 칩 — 마지막 manage 판정이 실소비한 forecast attribution 그대로 표시
+    // (표면 재계산·날조 0). lean 배지(ADD=초록/EXIT=빨강/HOLD=회색) + |bias|>0 인 축만 칩. trace 부재=—.
+    const forecastChips = (t) => {
+      if (!t || typeof t !== "object") return '<span class="neu">—</span>';
+      const leanCls = t.lean === "add" ? "pos" : t.lean === "exit" ? "neg" : "neu";
+      const leanLbl = t.lean === "add" ? "ADD" : t.lean === "exit" ? "EXIT" : "HOLD";
+      const parts = [`<span class="${leanCls}" style="font-weight:600">${leanLbl}</span>`];
+      const sc = Number(t.score);
+      if (Number.isFinite(sc)) parts.push(`<span class="muted" style="font-size:10px">${(sc>=0?"+":"")+sc.toFixed(2)}·${Number(t.n_axes)||0}축</span>`);
+      const axes = [["레짐", t.regime_bias], ["논지", t.thesis_bias], ["촉매", t.catalyst_bias], ["섹터", t.sector_bias]];
+      for (const [lbl, v] of axes) {
+        const b = Number(v);
+        if (!Number.isFinite(b) || b === 0) continue;
+        parts.push(`<span class="${cls(b)}" style="font-size:10px">${lbl}${b>0?"+":""}${b.toFixed(2)}</span>`);
+      }
+      return parts.join(" ");
+    };
     const reasonBadge = (reason) => {
       const r = String(reason || "").trim();
       if (!r) return '<span class="neu">—</span>';
@@ -1080,6 +1097,9 @@
         { key:"initial_stop_krw",label:"손절",num:true,render:v=>v!=null?`<span class="neg">${num(v,0)}</span>`:"—" },
         { key:"qty_open",label:"수량",num:true },
         { key:"entry_ts",label:"진입시각",render:v=>fmtTs(v) },
+        // 슬라이스 D: 봇 사고과정 — 마지막 manage 판정이 실소비한 forecast attribution(재계산 0).
+        // lean 배지 + 0 이 아닌 bias 만 칩(레짐/논지/촉매/섹터). trace 부재 = —(정직 미표시).
+        { key:"forecast_trace",label:"사고과정",render:v=>forecastChips(v) },
       ], true);
       $("spClosedFeed").innerHTML = table((p.closed_feed||[]).slice().reverse(), [
         { key:"symbol",label:"종목",render:symLbl },

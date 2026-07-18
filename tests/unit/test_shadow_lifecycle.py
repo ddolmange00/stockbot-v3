@@ -1532,3 +1532,23 @@ def test_exit_arrival_separated_from_fill(tmp_path):
     assert closed["exit_arrival_price_krw"] == 69000.0       # 결정 관측가(exit arrival)
     assert closed["exit_avg_fill_price_krw"] == 68900.0      # slipped(68965.5)+tick 내림
     assert closed["exit_arrival_price_krw"] != closed["exit_avg_fill_price_krw"]
+
+
+# ── 슬라이스 D: last_forecast 스탬프 + D7 영속 라운드트립(표시 전용) ─────────────────────
+def test_manage_stamps_last_forecast_and_persists(tmp_path):
+    book = _entered(tmp_path)
+    # HOLD 틱(+0.25R < arm) — manage 가 돌았으므로 실소비 trace 가 스탬프돼야 한다.
+    book.consider_manage("005930", _snap(price=72500.0), now=_NOW)
+    sp = _pos(book, "005930")
+    tr = sp.last_forecast
+    assert isinstance(tr, dict) and tr["lean"] in ("add", "exit", "hold") and "at" in tr
+    # D7 재시작 복원(다른 run_id 부팅) = 마지막 사고과정 생존.
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    sp2 = _pos(book2, "005930")
+    assert sp2.last_forecast == tr
+
+def test_last_forecast_absent_on_old_book_is_none(tmp_path):
+    # 구 book(필드 부재) 복원 = None(honest 미표시) — 진입만 하고 manage 틱 전.
+    _entered(tmp_path)
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert _pos(book2, "005930").last_forecast is None

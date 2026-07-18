@@ -370,6 +370,10 @@ class ShadowPosition:
     # 못 한 경우의 pending 마커(악재 categories). 다음 priced 패스가 flush(FULL_EXIT). D7 영속(재시작
     # 생존 — 악재는 사라지지 않음). None = pending 없음. 구 book(필드 부재) 복원 = None.
     news_exit_pending: tuple[str, ...] | None = None
+    # 슬라이스 D(표시 전용): 마지막 manage 판정이 실소비한 forecast attribution(ManageResult.
+    # forecast_trace + 판정 시각). 대시보드 reasoning trace 소스 — 결정 로직 절대 미소비(관측 부산물).
+    # D7 영속(재시작 후에도 마지막 사고과정 표시). 구 book(필드 부재) 복원 = None(honest 미표시).
+    last_forecast: dict | None = None
 
 
 @dataclass
@@ -2631,6 +2635,8 @@ class ShadowBook:
                         "news_exit_pending": (
                             list(sp.news_exit_pending) if sp.news_exit_pending is not None else None
                         ),
+                        # 슬라이스 D: 마지막 사고과정(표시 전용·재시작 생존).
+                        "last_forecast": sp.last_forecast,
                     }
                     for key, sp in self.positions.items()
                 },
@@ -2770,6 +2776,11 @@ class ShadowBook:
                             tuple(str(_c) for _c in rec["news_exit_pending"])
                             if isinstance(rec.get("news_exit_pending"), list)
                             else None
+                        ),
+                        # 슬라이스 D: 마지막 사고과정 복원(표시 전용·dict 아니면 None honest).
+                        last_forecast=(
+                            rec["last_forecast"]
+                            if isinstance(rec.get("last_forecast"), dict) else None
                         ),
                     )
                 except (KeyError, ValueError, TypeError, PositionError) as exc:
@@ -3011,6 +3022,12 @@ class ShadowBook:
             ),
         )
         ts = now.isoformat()
+        # 슬라이스 D(표시 전용): 이 판정이 실소비한 forecast attribution 을 포지션에 스탬프(대시보드
+        # reasoning trace 소스·재계산 0). trace 미산출(전 conviction off) = 기존 값 유지 안 함 — None
+        # 으로 정직 갱신(stale 사고과정 표시 방지). 아래 분기들이 포지션을 청산해도 무해(레코드 소멸).
+        sp.last_forecast = (
+            {**result.forecast_trace, "at": ts} if result.forecast_trace is not None else None
+        )
 
         # 0) M-4 피라미딩(add-to-winner). decider 가 ADD 를 제안하면 add leg 을 관측가로 체결 모델링 + Position
         #    replace(총-1R 고정 수학) + PYRAMID_ADD 이벤트. 진입 리스크 게이트(gross/heat/DD)를 add notional 에도

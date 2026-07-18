@@ -167,9 +167,18 @@ sector_bias 가 동일한 전일 RS 값을 소비**(장중 불변 = 문자 그�
   방어(정직 표기·조치 불요 판정) ②surge vote 재스캔 flip = 기존 DART 폴 변동과 동류(신규 클래스 아님)
   → 촉매 cohort 첫 실장중 관측(월요일·07-18 필터 후 분포 기준)에 합류.
 
-**D. 대시보드 투영 (부산물·표시 only)**
-- 위 bias 가 실제로 발화한 결정을 reasoning trace 로 표면 투영(surface=코어 투영·없는 사실 생성 금지).
-  "이 포지션 약섹터라 칼손절함" 같은 봇 사고과정 표시. **표시가 매매를 만들지 않는다**(A~C 가 producer).
+**D. 대시보드 투영 (부산물·표시 only) ✅ 구현 완료(2026-07-19)**
+- 체인(producer→투영 단방향): `ManageResult.forecast_trace`(manage 가 **실소비한** attribution — lean·
+  score·n_axes·regime/thesis/catalyst/sector bias·`_result` 가 전 17분기 부착·per-call 리셋) →
+  `ShadowPosition.last_forecast` 스탬프+D7 영속(재시작 생존·구 book=None honest) → surface_export·
+  shadow_perf_reader 화이트리스트 passthrough(재계산 0) → index.html `forecastChips`(lean 배지 +
+  |bias|>0 축만 칩·부재="—"). **표시가 매매를 만들지 않는다** = 결정 로직 어디서도 trace 미소비
+  (감사 grep 전수 확증).
+- 검증: manage trace 3케이스 + shadow 영속 라운드트립 2 + export 투영 3분기 + 브라우저 실렌더
+  (`ADD +1.34·3축 레짐+0.40 촉매+0.13 섹터-0.20`·콘솔 에러 0). 전체 11688/0·ruff clean.
+  safety-auditor 5초점(결정 무소비·인스턴스 상태·persist 하위호환/NaN·fail-soft·성능) 전부 반증 실패
+  = **S0/S1/S2 0**(self-reviewed, no cross-model). 실데이터 채움 = 봇 재기동 후 첫 manage 틱부터.
+- 잔여(트랙 밖·정보): write_json allow_nan=True 전역 latent = 별도 태스크 분리(파라미터 검증 소관).
 
 ---
 

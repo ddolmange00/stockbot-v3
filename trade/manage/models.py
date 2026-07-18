@@ -619,6 +619,11 @@ class ManageResult:
     # P-RS: RESCENARIO 시 target/structure 상향(None=해당 필드 무변경).
     new_target_at_entry: float | None = None
     new_structure_lo: float | None = None
+    # 슬라이스 D(상황인지 컨텍스트 §5-D·표시 전용): 이 판정이 **실소비한** exit_forecast attribution
+    # (lean·score·n_axes·regime/thesis/catalyst/sector bias). 대시보드 reasoning trace 의 유일 소스 —
+    # 표면에서 재계산 금지(surface = 코어의 투영·없는 사실 생성 금지 red line 집행). forecast 미계산
+    # (전 conviction 기능 off) = None. 결정 로직은 이 필드를 절대 소비하지 않는다(관측 부산물).
+    forecast_trace: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -638,4 +643,5 @@ class ManageResult:
             "new_strategy_id": self.new_strategy_id,
             "new_target_at_entry": self.new_target_at_entry,
             "new_structure_lo": self.new_structure_lo,
+            "forecast_trace": self.forecast_trace,
         }
