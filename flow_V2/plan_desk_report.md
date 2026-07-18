@@ -63,6 +63,10 @@ ATR 스탑·conviction 5축·구조 트레일·winner lean 변조·sector/cataly
 7. **틱 주기 명목 2s vs 실효 28~76s**(신선도 감사) — 코드 정적/실측 동적 열화. F-5 트랙 소관.
 
 **로드맵(owner 2026-07-19 /loop: R1부터 순차 진행 승인)**:
+- **R1 ✅ shadow 측정 전환(2026-07-19 구현)**: ShadowBook capital_halt_mode="record"(기본·env
+  SHADOW_CAPITAL_HALT_MODE) — daily/DD breach = 차단 대신 would-have-halted 에피소드(kind·value·
+  limit·at) D7 영속 + 로그. gross/heat/max_positions = 구조 제약이라 모드 무관 enforce 유지. live
+  등급화(통계적 극단 한도·1차 신규진입만 중단)는 **shadow 분포 축적 후 캘리브레이션**(후속 등재).
 - **R1 재프레임(owner 의견 + 철학 합의 2026-07-19)**: 일손실 한도의 의미 = (사람) 틸트 규율 →
   (봇) **이상 감지 서킷브레이커**. 감정 근거는 소멸하나 봇 고유 틸트(버그 기계 반복 — 실사례
   us_shadow 재진입 10회 -$4,837 · 모델 전제 붕괴일 감지 · 동일일 상관 붕괴)가 남는다. 구현:

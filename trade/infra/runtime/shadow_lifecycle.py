@@ -421,6 +421,7 @@ class ShadowBook:
         stale_proximity_r: float = 0.5,
         daily_loss_limit_pct: float | None = None,
         cumulative_drawdown_limit_pct: float | None = None,
+        capital_halt_mode: str = "record",
         max_gross_exposure_pct: float | None = None,
         portfolio_heat_limit_pct: float | None = None,
         max_positions: int | None = None,
@@ -535,6 +536,18 @@ class ShadowBook:
         # order_loop 과 같은 env(DAILY_LOSS_LIMIT_PCT 등)를 주입 → 게이트 없인 shadow net-R 이 실계좌 대비
         # 낙관 편향(연손실 날에도 무제한 진입). equity(nominal) 미주입(legacy sizer-less)이면 inert.
         _rp = RiskParams()
+        # R1(owner 2026-07-19·plan_desk_report §4): 자본-보존 한도(daily/DD)의 shadow 의미 재정의 —
+        # "record"(기본) = 발동 없이 **would-have-halted 에피소드만 측정**(관측 무절단·일손실 분포
+        # 수집 → live 한도 캘리브레이션 원천), "enforce" = 구 거동(차단). gross/heat/max_positions 는
+        # 자본 보존이 아니라 **구조 제약**(북 물리 한계)이라 모드 무관 항상 enforce. 포지션 단위
+        # 1R/스탑/anti-martingale 무접촉. env SHADOW_CAPITAL_HALT_MODE.
+        if capital_halt_mode not in ("record", "enforce"):
+            raise ValueError(
+                f"capital_halt_mode must be 'record' or 'enforce', got {capital_halt_mode!r}"
+            )
+        self._capital_halt_mode = capital_halt_mode
+        self._capital_halt_active: set[str] = set()  # 현재 breach 중인 kind(에피소드 dedup·비영속)
+        self.capital_halt_episodes: list[dict] = []  # would-have-halted 마커(D7 영속·측정 소비)
         self._daily_loss_limit_pct = (
             _rp.daily_loss_limit_pct if daily_loss_limit_pct is None else float(daily_loss_limit_pct)
         )
@@ -821,6 +834,34 @@ class ShadowBook:
             )
         return min(budget, cap.cap_risk_krw)
 
+    def _capital_halt_note(self, kind: str, value_pct: float, limit_pct: float) -> str | None:
+        """R1: 자본-보존 한도(daily/DD) breach 처리 — enforce = 차단 사유 반환·record = would-have-halted
+        에피소드 1회 기록(같은 breach 연속 평가는 dedup) 후 None(차단 없음·관측 계속).
+
+        에피소드 = {kind, value_pct, limit_pct, at}(벽시계 마커 — 측정 타임스탬프이지 결정 클럭 아님).
+        상한 200개(폭주 방지·오래된 것부터 drop). 해소는 게이트 본문이 kind discard(재발 = 새 에피소드).
+        재시작 시 active set 은 비영속 → breach 지속 중 재시작이면 에피소드 1개 중복 가능(측정 소비자는
+        at 간격으로 dedup 가능·보수측 무해).
+        """
+        if self._capital_halt_mode == "enforce":
+            return (
+                f"{kind} {value_pct:.2f}% breached limit {limit_pct:.2f}%"
+            )
+        if kind not in self._capital_halt_active:
+            self._capital_halt_active.add(kind)
+            self.capital_halt_episodes.append({
+                "kind": kind,
+                "value_pct": round(value_pct, 4),
+                "limit_pct": round(limit_pct, 4),
+                "at": utc_now().isoformat(),
+            })
+            del self.capital_halt_episodes[:-200]
+            log.warning(
+                "capital_halt_would_fire",
+                extra={"kind": kind, "value_pct": value_pct, "limit_pct": limit_pct},
+            )
+        return None
+
     def _entry_risk_gate_blocked(
         self, entry_notional_krw: float, entry_risk_krw: float = 0.0
     ) -> str | None:
@@ -850,10 +891,14 @@ class ShadowBook:
         if anchor is not None and math.isfinite(anchor) and anchor > 0:
             daily_pnl_pct = (self._realized_net_today_krw + unrealized) / anchor * 100.0
             if daily_loss_breached(daily_pnl_pct, self._daily_loss_limit_pct):
-                return (
-                    f"daily P&L {daily_pnl_pct:.2f}% breached limit "
-                    f"-{self._daily_loss_limit_pct:.2f}%"
+                # R1: record 모드 = 에피소드 기록 후 통과(None)·enforce = 차단(구 거동).
+                _blocked = self._capital_halt_note(
+                    "daily_loss", daily_pnl_pct, -self._daily_loss_limit_pct
                 )
+                if _blocked is not None:
+                    return _blocked
+            else:
+                self._capital_halt_active.discard("daily_loss")  # 해소 → 재발 시 새 에피소드
         # R4-b 검수 ④(peak-lag 비대칭 해소): live durable peak 은 MTM equity HWM(order_loop.py:895) —
         # peak 이 realized-only 로 lag 하면 미실현 고점 후 give-back 경로에서 DD 과소(live 보다 느슨).
         # → 게이트 평가 시 peak 도 MTM HWM 으로 상승(HWM=단조 상승만·D7 영속은 다음 mutation persist).
@@ -865,10 +910,13 @@ class ShadowBook:
         if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak:
             dd_pct = (peak - eq_now) / peak * 100.0
             if cumulative_drawdown_breached(dd_pct, self._cumulative_drawdown_limit_pct):
-                return (
-                    f"cumulative drawdown {dd_pct:.2f}% breached limit "
-                    f"{self._cumulative_drawdown_limit_pct:.2f}%"
+                _blocked = self._capital_halt_note(
+                    "cumulative_dd", dd_pct, self._cumulative_drawdown_limit_pct
                 )
+                if _blocked is not None:
+                    return _blocked
+            else:
+                self._capital_halt_active.discard("cumulative_dd")
         if eq_now > 0 and math.isfinite(entry_notional_krw):
             committed = sum(
                 (sp.last_seen_price
@@ -2676,6 +2724,8 @@ class ShadowBook:
                     "peak_equity_krw": self._peak_equity_krw,
                     # R3-s2 L1: 같은 날 재시작 시 일손실 분모 유지(다음날은 _rotate_partition 이 None 리셋).
                     "session_anchor_equity_krw": self._session_anchor_equity_krw,
+                    # R1: would-have-halted 에피소드(측정·D7 영속 — 분포가 live 한도 캘리브레이션 원천).
+                    "capital_halt_episodes": self.capital_halt_episodes,
                 },
             }
             write_json(self._book_path, payload)
@@ -2886,6 +2936,10 @@ class ShadowBook:
                 if _pk is not None:
                     self._peak_equity_krw = _pk
                 self._session_anchor_equity_krw = _anchor
+                # R1: would-have-halted 에피소드 복원(구 book 부재 = 빈 리스트·행 단위 방어).
+                _eps = equity.get("capital_halt_episodes")
+                if isinstance(_eps, list):
+                    self.capital_halt_episodes = [e for e in _eps if isinstance(e, dict)][-200:]
             except (ValueError, TypeError) as exc:
                 log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
         # R4-a 검수 S2: evict 일괄 실행 — 전체 복원(positions·pending·plans·equity) 완료 후라

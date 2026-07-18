@@ -3189,6 +3189,9 @@ def main(argv: list[str] | None = None) -> None:
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)
         run_id=runtime.run_id,
         risk_budget_krw=settings.get_float("SHADOW_RISK_BUDGET_KRW", DEFAULT_SHADOW_RISK_BUDGET_KRW),
+        # R1(owner 2026-07-19): 자본-보존 한도(daily/DD) = record 기본(would-have-halted 측정만·관측
+        # 무절단). enforce 로 되돌리려면 env SHADOW_CAPITAL_HALT_MODE=enforce.
+        capital_halt_mode=(settings.get("SHADOW_CAPITAL_HALT_MODE", "record") or "record").strip().lower(),
         manage_params=shadow_manage_params,
         # D4 날짜파티션: counterfactual trade_events 를 trade_events-<date>.jsonl 로(닫힌 날짜 immutable).
         # session_date = run 의 KR trading_date(_write_dashboard 의 market_trading_date("KR") 와 동일 소스).

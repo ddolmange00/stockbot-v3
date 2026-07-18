@@ -111,6 +111,8 @@ def _book(tmp_path, **kw) -> ShadowBook:
     kw.setdefault("session_date", market_trading_date("KR", _NOW))
     kw.setdefault("max_stop_pct_day", 0.49)
     kw.setdefault("max_stop_pct_swing", 0.49)
+    # R1: daily-loss BLOCK deny 기록은 enforce 모드 거동(record 기본에선 차단 자체가 없음).
+    kw.setdefault("capital_halt_mode", "enforce")
     return ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), **kw)
 
 

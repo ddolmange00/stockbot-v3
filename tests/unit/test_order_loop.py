@@ -305,7 +305,7 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
 
     class _StubWatcher:
         def evaluate(self, candidate, snapshot, *, vi_recent=False, now=None,
-                     primary_override=None):  # X-3/X-5 seam · 공존 B primary_override mirror
+                     primary_override=None, sector_caution=False):  # X-3/X-5·D-3 seam · 공존 B mirror
             return WatchResult(
                 intent=TriggerIntent.IMMEDIATE, limit_price=None, archetype=None,
                 trigger_ref=100.0, ref_source="test",

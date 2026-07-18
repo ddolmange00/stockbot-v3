@@ -355,7 +355,7 @@ class _StubWatcher:
     """항상 IMMEDIATE breakout 방출(강등 前 상태) — 실 watcher 기하 의존 제거."""
 
     def evaluate(self, candidate, snapshot, *, vi_recent=False, now=None,
-                 primary_override=None):
+                 primary_override=None, sector_caution=False):  # D-3 seam
         return WatchResult(
             intent=TriggerIntent.IMMEDIATE, limit_price=None, archetype=Archetype.BREAKOUT,
             trigger_ref=100.0, ref_source="test",

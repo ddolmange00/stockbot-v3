@@ -1552,3 +1552,58 @@ def test_last_forecast_absent_on_old_book_is_none(tmp_path):
     _entered(tmp_path)
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
     assert _pos(book2, "005930").last_forecast is None
+
+
+# ── R1: 자본-보존 한도(daily/DD) record 모드 — would-have-halted 측정(owner 2026-07-19) ─────
+class TestCapitalHaltRecordMode:
+    def _book(self, tmp_path, **kw):
+        from trade.shared.quant.risk_sizer import SizingParams
+        return ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), **kw)
+
+    def _breach_daily(self, book):
+        # nominal 20M(기본 budget 100k / rpt 0.5%) 기준 -5% 실현손실 = 일손실 한도(-2%) 관통.
+        book._realized_net_today_krw = -1_000_000.0
+
+    def test_record_mode_passes_and_records_once(self, tmp_path):
+        book = self._book(tmp_path)  # 기본 = record
+        self._breach_daily(book)
+        assert book._entry_risk_gate_blocked(1_000.0) is None  # 차단 없음(관측 계속)
+        assert len(book.capital_halt_episodes) == 1
+        ep = book.capital_halt_episodes[0]
+        assert ep["kind"] == "daily_loss" and ep["value_pct"] < -2.0 and "at" in ep
+        # 같은 breach 연속 평가 = dedup(에피소드 1개 유지)
+        assert book._entry_risk_gate_blocked(1_000.0) is None
+        assert len(book.capital_halt_episodes) == 1
+        # 해소 → 재발 = 새 에피소드
+        book._realized_net_today_krw = 0.0
+        assert book._entry_risk_gate_blocked(1_000.0) is None
+        self._breach_daily(book)
+        book._entry_risk_gate_blocked(1_000.0)
+        assert len(book.capital_halt_episodes) == 2
+
+    def test_enforce_mode_blocks(self, tmp_path):
+        book = self._book(tmp_path, capital_halt_mode="enforce")
+        self._breach_daily(book)
+        blocked = book._entry_risk_gate_blocked(1_000.0)
+        assert blocked is not None and "daily_loss" in blocked
+        assert book.capital_halt_episodes == []  # enforce 는 측정 아님(구 거동)
+
+    def test_record_mode_still_enforces_gross(self, tmp_path):
+        # 구조 제약(gross)은 모드 무관 차단 — nominal 20M 의 200% notional 진입 시도.
+        book = self._book(tmp_path)
+        blocked = book._entry_risk_gate_blocked(40_000_000.0)
+        assert blocked is not None and "gross" in blocked
+
+    def test_episodes_persist_roundtrip(self, tmp_path):
+        book = self._book(tmp_path)
+        self._breach_daily(book)
+        book._entry_risk_gate_blocked(1_000.0)
+        book._persist()
+        book2 = self._book(tmp_path)
+        assert len(book2.capital_halt_episodes) == 1
+        assert book2.capital_halt_episodes[0]["kind"] == "daily_loss"
+
+    def test_invalid_mode_fail_loud(self, tmp_path):
+        import pytest
+        with pytest.raises(ValueError, match="capital_halt_mode"):
+            self._book(tmp_path, capital_halt_mode="off")

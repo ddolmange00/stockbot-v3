@@ -64,6 +64,9 @@ def _gated_book(tmp_path, **kw) -> ShadowBook:
     kw.setdefault("session_date", market_trading_date("KR", _NOW))
     kw.setdefault("max_stop_pct_day", 0.49)
     kw.setdefault("max_stop_pct_swing", 0.49)
+    # R1(2026-07-19): 이 파일은 자본-보존 한도의 **enforce 수학**을 검증(차단식·앵커·peak) — 기본
+    # 모드는 record(측정 전환·TestCapitalHaltRecordMode 커버)라 여기선 enforce 를 명시 주입.
+    kw.setdefault("capital_halt_mode", "enforce")
     return ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), **kw)
 
 
