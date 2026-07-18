@@ -4,6 +4,12 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-19 — ★다층 국면(posture) 브리핑: "강세" 오독 근본 차단 + 시나리오 행동지침 (커밋 46a1ff4·tree clean·11697/0)]**
+**owner 지적**: trend "bull" 단독 노출 = 급락장(-25%)에서 "강세 추격" 오독 + 미장 소식 미표시. 조사 = ①미장 = Finnhub 클라이언트만 있고 소비처 0(배선 대기·별도 슬라이스 제안) ②코스피 = 장기 앵커 기준 bull(MA200 +22%·vote 3/5 경계)이나 실데이터 고점比 -24.8%·20일 -19.8%·RV20 98분위 패닉 = 트레이더의 "강세" 아님. **manage/conviction 레짐 축이 추세만 소비(vol 미포함) = panic 국면에도 bull +room** 갭 발견(owner 판단 대기).
+**구현**: `compute_market_posture`(장기 trend x 단기[20일·고점比60·MA20/50] 분기표 9셀·문헌 앵커) → BoardContext 계약(from_dict 왕복) → builder → export "short" 블록 → 오늘의 판 "국면" 행+데스크 서사("장기추세 생존·단기 급락 → 추격 금지·지지 분할매수 대기") + 시나리오 "행동" 컬럼(entry_strategy 결정론 번역 — "돌파 ₩X 확인 대기(급락 국면 = 발화 확인 필수)"/"지지 ₩X 분할매수 대기·2차 ₩Y"/"보유 관리 중"). 날조 0 = 봇 산출 라벨·좌표의 번역만.
+**검증**: 실코스피 캐시 = trend bull + posture correction_in_uptrend(owner 직관 그대로)·분기표 6+builder 2+export 1 테스트·11697/0·ruff clean·브라우저 DOM 실구동(서사·행동 렌더 확인·콘솔 0). 실표시 = 다음 스캔부터(구 스냅샷 = 정직 폴백).
+**잔여(귀속)**: ①미장 브리핑 배선(Finnhub+FHKST03030100 — owner 지시 시 슬라이스) ②manage 레짐 축 trend x vol 결합 승격(위험 감소 방향·owner 판단) ③posture 임계 = 문헌 prior → shadow 관측.
+─────────────────────────────────────────
 현재: **[2026-07-19 — ★★상황인지 컨텍스트 트랙 완주: 슬라이스 D 사고과정 투영 (커밋 9341e41·tree clean·11688/0) — A·B·C·D 전부 ✅]**
 **슬라이스 D(§5-D·표시 전용)**: manage 실소비 forecast attribution 을 대시보드로 단방향 투영 — `ManageResult.forecast_trace`(lean·score·n_axes·4 bias·`_result` 전 17분기 부착·per-call 리셋) → `ShadowPosition.last_forecast` 스탬프+D7 영속 → export/reader 화이트리스트 passthrough(재계산 0) → `forecastChips` 렌더(lean 배지+|bias|>0 칩·부재 "—"). **표시가 매매를 만들지 않음** = 결정 로직 trace 미소비(감사 grep 전수 확증). 검증 = 신규 8테스트+브라우저 실렌더(콘솔 0)·safety-auditor 5초점 **S0/S1/S2 = 0**. 실데이터 채움 = 봇 재기동 후 첫 manage 틱.
 **트랙 총결(플랜 = flow_V2/manage/plan_situational_context.md)**: A sector_bias(340b940)·B chase-demote(dcf5bdb)·C velocity→catalyst max-join(e2269ca)·D trace 투영(9341e41) — 4슬라이스 전부 safety-audit S0/S1/S2 0·11688/0·tree clean. owner 원칙 집행 = 고정 가중치 0(margin only)·방향 비대칭(위험 감소 자유)·red line 무접촉·기존 primitive 재사용·대시보드 = 실소비 투영만.
