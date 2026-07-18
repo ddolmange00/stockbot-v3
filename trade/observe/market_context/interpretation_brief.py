@@ -119,13 +119,15 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
     in_kr_titles = [title for title, _s in kr_rows]
 
     def _match(txt: str | None, pool: list[str]) -> str | None:
-        """LLM 이 쓴 제목을 입력 풀과 대조 — 부분 포함이면 입력 원문으로 정규화, 아니면 None(발명 드롭)."""
+        """LLM 제목 → 입력 풀 정규화. 정확 일치 우선 · 접두 매칭은 **유일할 때만**(safety-audit R1:
+        40자 접두를 공유하는 두 제목이 있으면 severity 가 다른 실보유 종목에 오바인딩될 수 있어
+        모호 = 드롭 — 트레이딩 신호 바인딩 관문이므로 보수측). 미매칭 = None(발명 드롭)."""
         if not txt:
             return None
-        for orig in pool:
-            if txt[:40] in orig or orig[:40] in txt:
-                return orig
-        return None
+        if txt in pool:
+            return txt
+        hits = [orig for orig in pool if txt[:40] in orig or orig[:40] in txt]
+        return hits[0] if len(hits) == 1 else None
 
     notes = []
     for n in (raw.get("news_notes") or [])[:_MAX_NOTES]:

@@ -185,3 +185,25 @@ def test_compute_morning_sector_caution_branches():
                                           caution_sectors=frozenset(), sector_rs_lookup=_Lk()) is False
     assert compute_morning_sector_caution("A", now=morning, enabled=True,
                                           caution_sectors=cs, sector_rs_lookup=None) is False
+
+
+def test_ambiguous_title_prefix_dropped(tmp_path):
+    # safety-audit R1 봉합: 40자 접두 공유 제목 2개 → 모호 = 드롭(오바인딩 차단)·정확 일치는 통과.
+    shared = "[특징주] 반도체 관련주 일제히 강세 지속되며 상승 흐름 이어가" # 40자+ 공유 접두
+    snap = _snapshot()
+    snap["candidates"]["news_digest"] = [
+        {"symbol": "005930", "title": shared + " 삼성전자", "tags": []},
+        {"symbol": "000660", "title": shared + " SK하이닉스", "tags": []},
+    ]
+    obs = _write_snap(tmp_path, snap)
+
+    def gen(model, facts):
+        return {"market_thesis": "t.",
+                "kr_news_notes": [
+                    {"title": shared + " 다른꼬리", "implication": "i", "severity": 0.9},  # 모호 → 드롭
+                    {"title": shared + " 삼성전자", "implication": "i", "severity": 0.5},  # 정확 → 통과
+                ]}
+
+    b = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    assert len(b["kr_news_notes"]) == 1
+    assert b["kr_news_notes"][0]["symbol"] == "005930" and b["kr_news_notes"][0]["severity"] == 0.5
