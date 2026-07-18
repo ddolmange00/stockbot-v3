@@ -208,6 +208,102 @@ def compute_trend_state(bars: Sequence[DailyBar]) -> tuple[str, TrendMetrics] | 
     return state, metrics
 
 
+# ── market_posture (다층 국면 — 장기 추세 x 단기 방향, owner 2026-07-19) ──────────────────
+# 배경: trend_state("bull")는 장기 앵커(SMA200·63d) 기준이라 수직 랠리 후 -25% 급락에서도 "강세"로
+# 남는다 — 화면이 이 라벨만 노출하면 급락장 추격 매수 오독을 만든다(owner 지적). posture 는 장기
+# (trend_state 그대로)와 **단기 방향**(20일 수익률·60일 고점 대비 낙폭·MA20)을 분리 분류해 "장기
+# 추세 생존 · 단기 급락 — 지지 분할매수 대기" 류의 행동 자세 라벨을 산출한다. 표시/브리핑 소비
+# (soft cohort — 랭킹·게이트 무영향). 임계 = 문헌 관례 앵커(조정 = 고점比 -10%·심층 -15~-20% bear
+# 경계 보수측·월간 +5% = 유의미 모멘텀) — compute_trend_state 의 literature-standard 고정 앵커와
+# 동일 스타일(env 아님·분류 라벨은 게이트가 아니라 서사 축).
+
+_MIN_POSTURE_BARS = 61           # 60일 고점 + ma20 + 20일 수익률
+_POSTURE_RET20_DOWN = -10.0      # 20일 수익률 <= -10% = 단기 급락(조정 표준)
+_POSTURE_DD60_DOWN = -15.0       # 60일 고점 대비 <= -15% = 심층 조정(bear 경계 -20% 의 보수측)
+_POSTURE_RET20_UP = 5.0          # 20일 수익률 >= +5% ∧ MA20 위 = 단기 상승
+
+
+@dataclass(frozen=True)
+class PostureMetrics:
+    """단기 방향 raw 사실(provenance 동결·forward 측정 축)."""
+
+    ret_20d_pct: float | None
+    dd_from_high_60d_pct: float | None
+    ma20_dist_pct: float | None
+    ma50_dist_pct: float | None
+    short_state: str  # up | down | flat
+
+    def to_dict(self) -> dict:
+        return {
+            "ret_20d_pct": self.ret_20d_pct,
+            "dd_from_high_60d_pct": self.dd_from_high_60d_pct,
+            "ma20_dist_pct": self.ma20_dist_pct,
+            "ma50_dist_pct": self.ma50_dist_pct,
+            "short_state": self.short_state,
+        }
+
+
+# (장기 trend_state x 단기 short_state) → posture 라벨(분기표 — 원칙 H 전수).
+_POSTURE_MATRIX: dict[tuple[str, str], str] = {
+    ("bull", "down"): "correction_in_uptrend",   # 장기 생존·단기 급락 = 추격 금지·지지 대기
+    ("bull", "up"): "uptrend_run",               # 추세 순항
+    ("bull", "flat"): "uptrend_pause",           # 추세 내 숨고르기
+    ("bear", "down"): "downtrend",               # 하락추세 진행
+    ("bear", "up"): "bear_rally",                # 하락추세 내 반등(추격 경계)
+    ("bear", "flat"): "basing_watch",            # 바닥 탐색
+    ("sideways", "down"): "range_break_down_watch",
+    ("sideways", "up"): "range_break_up_watch",
+    ("sideways", "flat"): "range",
+}
+
+
+def compute_market_posture(
+    bars: Sequence[DailyBar], trend_state: str | None,
+) -> tuple[str, PostureMetrics] | None:
+    """index 완료봉 + 장기 trend_state → (posture, PostureMetrics). 부족/손상/미분류 → None(honest).
+
+    단기 방향 분기(원칙 H): down = ret20 <= -10% OR dd60 <= -15% · up = ret20 >= +5% ∧ MA20 위 ·
+    그 외 flat. posture = _POSTURE_MATRIX[(trend_state, short)]. trend_state None(장기 미분류) =
+    posture None — 반쪽 라벨 날조 금지. look-ahead-safe(완료봉 trailing 윈도우만).
+    """
+    if trend_state not in ("bull", "sideways", "bear"):
+        return None
+    if len(bars) < _MIN_POSTURE_BARS:
+        return None
+    if not all(_bar_ok(b) for b in bars):
+        return None
+    closes = [b.close for b in bars]
+    close = closes[-1]
+    prev20 = closes[-21]
+    ret20 = (close / prev20 - 1.0) * 100.0 if prev20 > 0 else None
+    hi60 = max(b.high for b in bars[-60:])
+    dd60 = (close / hi60 - 1.0) * 100.0 if hi60 > 0 else None
+    ma20 = _sma(closes, 20)
+    ma50 = _sma(closes, 50)
+    ma20_dist = (close / ma20 - 1.0) * 100.0 if ma20 else None
+    ma50_dist = (close / ma50 - 1.0) * 100.0 if ma50 else None
+
+    if (ret20 is not None and ret20 <= _POSTURE_RET20_DOWN) or (
+        dd60 is not None and dd60 <= _POSTURE_DD60_DOWN
+    ):
+        short = "down"
+    elif ret20 is not None and ret20 >= _POSTURE_RET20_UP and (
+        ma20_dist is not None and ma20_dist > 0
+    ):
+        short = "up"
+    else:
+        short = "flat"
+
+    metrics = PostureMetrics(
+        ret_20d_pct=ret20,
+        dd_from_high_60d_pct=dd60,
+        ma20_dist_pct=ma20_dist,
+        ma50_dist_pct=ma50_dist,
+        short_state=short,
+    )
+    return _POSTURE_MATRIX[(trend_state, short)], metrics
+
+
 # ── volatility_state (slice ②) ──────────────────────────────────────────────
 
 _ANNUALIZE = math.sqrt(252.0)
@@ -488,10 +584,12 @@ def compute_kr_flow_state(
 
 __all__ = [
     "KrFlowMetrics",
+    "PostureMetrics",
     "TrendMetrics",
     "VolMetrics",
     "compute_composite_regime",
     "compute_kr_flow_state",
+    "compute_market_posture",
     "compute_trend_state",
     "compute_volatility_state",
 ]

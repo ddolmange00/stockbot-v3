@@ -1110,3 +1110,29 @@ def test_shadow_position_forecast_trace_passthrough_and_honest_none():
     # 파손(비dict) = None.
     rec["last_forecast"] = "corrupt"
     assert surface_export._shadow_position_view(rec)["forecast_trace"] is None
+
+
+def test_market_context_projects_posture_layer():
+    """다층 국면(owner 2026-07-19): posture 라벨 + 단기 메트릭이 표면에 도달·부재는 honest None."""
+    board = {
+        "trend_state": "bull", "volatility_state": "panic", "composite_regime": "bull_panic",
+        "posture": "correction_in_uptrend",
+        "posture_metrics": {"ret_20d_pct": -19.8, "dd_from_high_60d_pct": -26.9,
+                            "ma20_dist_pct": -16.5, "ma50_dist_pct": -14.0,
+                            "short_state": "down", "extra": "DROP"},
+    }
+    doc = {
+        "created_at_utc": "2026-07-19T00:00:00+00:00", "candidates": [],
+        "provenance": {"git_sha": "a", "generator": "g", "run_id": "r",
+                       "market_context": {"kospi": board, "kosdaq": {"trend_state": "bear"}}},
+    }
+    sec = surface_export.build_candidates_section(doc, "KR_CLOSE_20260719.json", now=_NOW)
+    k = sec["market_context"]["kospi"]
+    assert k["posture"] == "correction_in_uptrend"
+    assert k["short"]["ret_20d_pct"] == -19.8
+    assert k["short"]["dd_from_high_60d_pct"] == -26.9
+    assert '"extra"' not in json.dumps(sec)  # 화이트리스트 외 드롭
+    # posture 미산출(구 스냅샷/미분류) = None + short 전부 None(honest).
+    kd = sec["market_context"]["kosdaq"]
+    assert kd["posture"] is None
+    assert kd["short"]["ret_20d_pct"] is None

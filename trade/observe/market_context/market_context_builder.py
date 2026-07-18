@@ -16,6 +16,7 @@ from trade.shared.contracts.market_context import BoardContext, MarketContext
 from trade.shared.quant.market_regime import (
     compute_composite_regime,
     compute_kr_flow_state,
+    compute_market_posture,
     compute_trend_state,
     compute_volatility_state,
 )
@@ -86,6 +87,8 @@ def _board_context(
     composite: str | None = None
     trend_metrics: dict | None = None
     vol_metrics: dict | None = None
+    posture: str | None = None
+    posture_metrics: dict | None = None
     n_index = 0
     if index_bars is not None:
         tr = compute_trend_state(index_bars)
@@ -99,6 +102,11 @@ def _board_context(
             vol_metrics = vm.to_dict()
             n_index += 1
         composite = compute_composite_regime(trend_state, volatility_state)
+        # 다층 국면(owner 2026-07-19): 장기 trend x 단기 방향 → 행동 자세. trend 미분류 = None(honest).
+        pr = compute_market_posture(index_bars, trend_state)
+        if pr is not None:
+            posture, pm = pr
+            posture_metrics = pm.to_dict()
 
     kr_flow_state: str | None = None
     flow_metrics: dict | None = None
@@ -133,6 +141,8 @@ def _board_context(
         composite_regime=composite,
         trend_metrics=trend_metrics,
         vol_metrics=vol_metrics,
+        posture=posture,
+        posture_metrics=posture_metrics,
         kr_flow_state=kr_flow_state,
         foreign_net_z20=foreign_net_z20,
         flow_metrics=flow_metrics,

@@ -799,6 +799,7 @@ def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
         tm = b.get("trend_metrics") if isinstance(b.get("trend_metrics"), dict) else {}
         vm = b.get("vol_metrics") if isinstance(b.get("vol_metrics"), dict) else {}
         fm = b.get("flow_metrics") if isinstance(b.get("flow_metrics"), dict) else {}
+        pm = b.get("posture_metrics") if isinstance(b.get("posture_metrics"), dict) else {}
         # 모든 수치는 _finite 경유 — 손상 파일의 리터럴 NaN 토큰은 read_json_or_none 을 통과하고
         # (JSONDecodeError 아님) _broken 게이트를 우회하는데, Starlette JSONResponse(allow_nan=False)가
         # 그 NaN 에서 500 → /api/surface 전 패널 동시 blank. 모듈 never-crash-JSON 불변식(다른 섹션
@@ -807,6 +808,8 @@ def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
             "trend_state": b.get("trend_state"),
             "volatility_state": b.get("volatility_state"),
             "composite_regime": b.get("composite_regime"),
+            # 다층 국면(owner 2026-07-19): 장기 trend x 단기 방향 → 행동 자세(급락장 "강세" 오독 차단).
+            "posture": b.get("posture") if isinstance(b.get("posture"), str) else None,
             "kr_flow_state": b.get("kr_flow_state"),
             "breadth_state": b.get("breadth_state"),
             "advance_decline_ratio": _finite(b.get("advance_decline_ratio")),
@@ -816,6 +819,12 @@ def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
                 "ret_63d_pct": _finite(tm.get("ret_63d_pct")),
                 "adx_14": _finite(tm.get("adx_14")),
                 "vote": _finite(tm.get("vote")),
+            },
+            "short": {
+                "ret_20d_pct": _finite(pm.get("ret_20d_pct")),
+                "dd_from_high_60d_pct": _finite(pm.get("dd_from_high_60d_pct")),
+                "ma20_dist_pct": _finite(pm.get("ma20_dist_pct")),
+                "ma50_dist_pct": _finite(pm.get("ma50_dist_pct")),
             },
             "vol": {
                 "rv20_annual_pct": _finite(vm.get("rv20_annual_pct")),

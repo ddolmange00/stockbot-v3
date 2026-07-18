@@ -146,3 +146,20 @@ def test_flow_days_fill_kr_flow_state():
     assert mc.kosdaq.kr_flow_state is None  # kosdaq flow 미제공 → None
     # round-trip (raw provenance 보존)
     assert MarketContext.from_dict(mc.to_dict()) == mc
+
+
+# ── 다층 국면(posture) 배선 — index_bars 제공 시 board 에 posture 채움 ─────────────────────
+def test_posture_populated_with_index_bars():
+    mc = build_market_context(
+        _snap("STRONG", 2.5), "2026-07-19", "t", kospi_index_bars=_index_bars(),
+    )
+    b = mc.kospi
+    assert b.trend_state is not None            # 전제: 장기 분류 성립
+    assert b.posture is not None                # 다층 국면 채움
+    assert isinstance(b.posture_metrics, dict)
+    assert set(b.posture_metrics) >= {"ret_20d_pct", "dd_from_high_60d_pct", "short_state"}
+
+
+def test_posture_none_without_index_bars():
+    mc = build_market_context(_snap("STRONG", 2.5), "2026-07-19", "t")
+    assert mc.kospi.posture is None and mc.kospi.posture_metrics is None

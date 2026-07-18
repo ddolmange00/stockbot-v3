@@ -283,3 +283,55 @@ def test_kr_flow_param_guards():
         compute_kr_flow_state([0.0] * 20, [0.0] * 20, window=1)
     with pytest.raises(ValueError):
         compute_kr_flow_state([0.0] * 20, [0.0] * 20, z_threshold=float("nan"))
+
+
+# ── market_posture (다층 국면 — 장기 x 단기, owner 2026-07-19) ─────────────────────────────
+class TestMarketPosture:
+    def _rally_then_crash(self, crash_pct: float) -> list[DailyBar]:
+        """장기 상승 랠리(60→고점) 후 최근 20봉 급락 — trend 앵커는 bull 유지·단기는 down."""
+        up = _bars(100.0, 0.8, 280)          # 꾸준한 상승(SMA200 위·vote 강세)
+        peak = up[-1].close
+        # 최근 20봉: peak → peak*(1+crash_pct/100) 로 선형 급락
+        crash = _bars(peak, peak * (crash_pct / 100.0) / 20.0, 20)
+        return up + crash
+
+    def test_bull_with_crash_is_correction_in_uptrend(self):
+        # posture 는 trend_state 를 입력으로 받는 순수 함수 — 여기선 "bull" 직접 주입(단위 경계).
+        # "실제 급락에서 trend 분류기가 bull 을 유지하는" 결합 사례는 실코스피 캐시로 실증
+        # (2026-07-19 스모크: trend=bull·posture=correction_in_uptrend·ret20 -19.8%).
+        from trade.shared.quant.market_regime import compute_market_posture
+        bars = self._rally_then_crash(-18.0)
+        pr = compute_market_posture(bars, "bull")
+        assert pr is not None
+        posture, m = pr
+        assert m.short_state == "down" and posture == "correction_in_uptrend"
+        assert m.ret_20d_pct is not None and m.ret_20d_pct < -10.0
+        assert m.dd_from_high_60d_pct is not None and m.dd_from_high_60d_pct < 0.0
+
+    def test_bull_with_momentum_is_uptrend_run(self):
+        from trade.shared.quant.market_regime import compute_market_posture
+        bars = _bars(100.0, 1.5, 300)  # 지속 상승 = ret20 > +5%·MA20 위
+        pr = compute_market_posture(bars, "bull")
+        assert pr is not None and pr[0] == "uptrend_run" and pr[1].short_state == "up"
+
+    def test_bull_flat_is_uptrend_pause(self):
+        from trade.shared.quant.market_regime import compute_market_posture
+        up = _bars(100.0, 0.8, 280)
+        flat = _bars(up[-1].close, 0.0, 20)  # 최근 20봉 횡보
+        pr = compute_market_posture(up + flat, "bull")
+        assert pr is not None and pr[0] == "uptrend_pause" and pr[1].short_state == "flat"
+
+    def test_bear_down_is_downtrend(self):
+        from trade.shared.quant.market_regime import compute_market_posture
+        bars = _bars(300.0, -0.8, 300)  # 지속 하락
+        pr = compute_market_posture(bars, "bear")
+        assert pr is not None and pr[0] == "downtrend"
+
+    def test_trend_none_yields_none(self):
+        from trade.shared.quant.market_regime import compute_market_posture
+        bars = _bars(100.0, 0.5, 300)
+        assert compute_market_posture(bars, None) is None  # 장기 미분류 = 반쪽 라벨 날조 금지
+
+    def test_insufficient_bars_none(self):
+        from trade.shared.quant.market_regime import compute_market_posture
+        assert compute_market_posture(_bars(100.0, 0.5, 60), "bull") is None

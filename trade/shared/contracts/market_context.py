@@ -71,6 +71,11 @@ class BoardContext:
     trend_metrics: dict | None = None
     vol_metrics: dict | None = None
     flow_metrics: dict | None = None
+    # 다층 국면(owner 2026-07-19): 장기 trend_state x 단기 방향 → 행동 자세 라벨. trend "bull" 단독
+    # 노출이 급락장에서 "강세 추격" 오독을 만드는 것을 분리 서사로 차단(표시/브리핑 soft 축 —
+    # 랭킹·게이트 무영향). posture ∈ market_regime._POSTURE_MATRIX 값 | None(미산출 honest).
+    posture: str | None = None
+    posture_metrics: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +141,7 @@ _BOARD_SCALAR_FIELDS = (
     "kr_flow_state",
     "rotation_regime",
     "composite_regime",
+    "posture",
     "above_ma200_pct",
     "advance_decline_ratio",
     "concentration_hhi",
@@ -176,12 +182,14 @@ def _board_from_dict(bd: object) -> BoardContext:
     tm = src.get("trend_metrics")
     vm = src.get("vol_metrics")
     fm = src.get("flow_metrics")
+    pm = src.get("posture_metrics")
     return BoardContext(
         sector_leaders=leaders,
         theme_hot=themes,
         trend_metrics=tm if isinstance(tm, dict) else None,
         vol_metrics=vm if isinstance(vm, dict) else None,
         flow_metrics=fm if isinstance(fm, dict) else None,
+        posture_metrics=pm if isinstance(pm, dict) else None,
         **kwargs,
     )
 
