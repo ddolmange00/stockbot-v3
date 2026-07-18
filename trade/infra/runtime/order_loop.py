@@ -3317,6 +3317,7 @@ def _evaluate_and_submit_entry(
     alert: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
+    now: datetime | None = None,
     kospi_regime_state: str | None = None,
     kosdaq_regime_state: str | None = None,
     kospi_realized_vol_pct: float | None = None,
@@ -3393,7 +3394,11 @@ def _evaluate_and_submit_entry(
     # ``_vi_cleared_recently`` = tracker raw(entry_confirm 이 vi_active 를 먼저 보고 판정). watcher 의
     # ``vi_recent`` = **재개 창 한정**(vi_active True 제외 — VI 발동 中엔 entry_confirm 이 이미 보류하므로
     # 기록 intent 를 QUEUE 로 덮지 않음). observe _dry_run_entry 와 동일 계산(parity).
-    _confirm_now = utc_now()
+    # 틱 논리 시각 = 주입 now 우선(observe _dry_run_entry 의 `now or utc_now()` 미러 — X-5 점심
+    # 억제·VI hold 가 틱 시각과 딴 시계를 보면 안 된다). 구 `utc_now()` 무조건 읽기는 ①run 루프의
+    # "틱당 벽시계 1회" 계약 위반 ②주입 now 결정론 훼손(실시각이 점심 창일 때 테스트 40건이
+    # 통째로 QUEUE 강등되는 것으로 발견 — 2026-07-18). None 폴백 = 구 직접 호출부 거동 보존.
+    _confirm_now = now if now is not None else utc_now()
     # 공존 B: VI 관측 기록은 tick 당 1회(primary 패스만·record_side_effects) — 2차 setup 재평가가 같은 tick 을
     # 이중 기록하면 tracker 상태 오염(observe _dry_run_entry 미러). 2차 패스는 기록된 상태를 읽기만.
     if record_side_effects:
@@ -5048,6 +5053,7 @@ def _tick_entry(
     runtime: LiveRuntime,
     rt: OrderRuntime,
     *,
+    now: datetime | None = None,
     candidate_symbols: list[str],
     candidates: Sequence[CandidateItem],
     kill_switch_active: bool,
@@ -5239,6 +5245,7 @@ def _tick_entry(
             ).gross_krw
             eval_row, submission = _evaluate_and_submit_entry(
                 runtime, rt, candidate, snap, gate_open,
+                now=now,
                 open_symbols=frozenset(committed_open),
                 ledger=ledger,
                 skip_submit=skip_submit,
@@ -6254,7 +6261,7 @@ def order_tick(
         entry_ledger.state_for if entry_ledger is not None else None
     )
     entry_phase = _tick_entry(
-        runtime, rt,
+        runtime, rt, now=effective_now,
         candidate_symbols=candidate_symbols, candidates=candidates,
         kill_switch_active=kill_switch_active, blocked=blocked, external=external,
         expired_symbols=expired_symbols, snapshots=snapshots, scheduler=scheduler,

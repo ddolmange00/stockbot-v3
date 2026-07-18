@@ -424,7 +424,8 @@ def test_observe_once_no_shadow_book_writes_nothing(tmp_path):
     rt, http = _runtime(tmp_path, price)
     with http:
         obs = build_observe_runtime(rt)
-        report = observe_once(rt, obs, candidates=[_cand()])  # shadow_book 미지정
+        report = observe_once(rt, obs, candidates=[_cand()],
+                              now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # shadow_book 미지정·결정론
     assert report.entry_evals["000660"].would_trigger is True  # would_trigger여도
     assert trade_event_partition_paths(rt.partition.log_dir) == []  # 반사실 0(어떤 파티션도 미생성)
 

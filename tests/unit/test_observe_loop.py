@@ -362,7 +362,8 @@ def test_entry_dry_run_evaluates_activation_and_watcher(tmp_path):
     with http:
         obs = build_observe_runtime(rt)
         # orb_high below the live price -> the watcher fires IMMEDIATE on real data
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)])
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)],
+                              now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     row = report.entry_evals["000660"]
     assert row.trigger_intent == "immediate"            # watcher fired on live price
     assert row.activated is False                       # no live rvol producer -> not activated
@@ -398,7 +399,8 @@ def test_entry_dry_run_vi_active_holds(tmp_path):
     rt, http = _runtime(tmp_path, _router(price=price_vi))
     with http:
         obs = build_observe_runtime(rt, indicators=_StubIndicators())
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)])
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)],
+                              now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     row = report.entry_evals["000660"]
     assert row.activated is True                         # rvol producer → rvol_confirm PASS
     assert row.trigger_intent == "immediate"
@@ -411,7 +413,8 @@ def test_entry_dry_run_confirm_pass_when_all_met(tmp_path):
     rt, http = _runtime(tmp_path, _router())  # _PRICE: vi absent (None→fail-open), acml_vol big
     with http:
         obs = build_observe_runtime(rt, indicators=_StubIndicators(rvol=3.0))
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)])
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)],
+                              now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     row = report.entry_evals["000660"]
     assert row.activated is True
     assert row.would_trigger is True
@@ -423,7 +426,8 @@ def test_entry_dry_run_watch_when_price_below_trigger(tmp_path):
     with http:
         obs = build_observe_runtime(rt)
         # orb_high above the live price (72600) -> watcher stays in WATCH
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=73000.0)])
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=73000.0)],
+                              now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     assert report.entry_evals["000660"].trigger_intent == "watch"
 
 

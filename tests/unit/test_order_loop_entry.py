@@ -1334,3 +1334,46 @@ def test_same_tick_multi_candidate_cannot_stack_past_heat_cap(tmp_path):
         max(0.0, i.commit_price - i.stop_loss) * i.qty for i in ledger.open_buys.values()
     )
     assert total_risk <= per_risk * 1.5 + 1e-6  # 합산이 캡을 넘지 않는다(스택 초과 회귀 가드)
+
+
+def test_entry_tick_clock_wins_over_wall_clock(tmp_path, monkeypatch):
+    """회귀 잠금(2026-07-18): entry 경로 X-5 점심 억제가 **주입 틱 now**로 판정돼야 한다.
+
+    구 결함: `_evaluate_and_submit_entry` 가 `_confirm_now = utc_now()` 로 실벽시계를 읽어,
+    실행 시각이 KST 점심 창(11:30~13:00)이면 주입 now 와 무관하게 breakout IMMEDIATE 가
+    QUEUE 로 강등 — 테스트 40건이 실행 시각에 따라 통째로 뒤집혔고(관측), 라이브에선 run 루프의
+    "틱당 벽시계 1회" 계약을 깨는 제2의 시계였다. 이 테스트는 실벽시계를 점심으로 고정해도
+    주입 now(오후)가 이김을 잠근다 — 어느 실행 시각에서도 결정론.
+    """
+    from datetime import datetime as _dt
+
+    from trade.infra.runtime import order_loop as ol
+
+    # 실벽시계 = KST 12:00(점심 창 정중앙·UTC 03:00) 로 고정
+    lunch_utc = _dt(2026, 5, 29, 3, 0, tzinfo=UTC)
+    monkeypatch.setattr(ol, "utc_now", lambda: lunch_utc)
+
+    runtime, rt, _ = _rt(tmp_path)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        now=_FRI_MIDDAY,  # KST 14:00 — 점심 아님 → 강등 없어야
+    )
+    assert report.entry_evals[TARGET].would_trigger is True, (
+        "주입 now(KST 14:00)가 아니라 실벽시계(점심)로 X-5 가 판정됐다 — 제2의 시계 회귀"
+    )
+
+
+def test_entry_lunch_suppress_fires_on_injected_lunch_now(tmp_path):
+    """대칭 검증: 주입 now 가 점심 창이면 breakout IMMEDIATE → QUEUE 강등이 실제로 발화한다
+    (X-5 자체가 죽은 게 아니라 시계 소스만 정정됐음을 증명)."""
+    from datetime import datetime as _dt
+
+    lunch_kst = _dt(2026, 5, 29, 3, 0, tzinfo=UTC)  # = KST 12:00 금요일
+    runtime, rt, _ = _rt(tmp_path)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=lunch_kst,
+    )
+    ev = report.entry_evals[TARGET]
+    assert ev.would_trigger is False and ev.breakout_retest_queue is True, (
+        "점심 창 주입 now 에서 X-5 강등이 발화해야 한다(QUEUE·리테스트 대기)"
+    )
