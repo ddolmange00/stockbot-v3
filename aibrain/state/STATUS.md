@@ -37,6 +37,17 @@
 - 각 작업은 해당 계층 `plan.md → 구현/검증 → README.md` 순서로 사실을 갱신한다.
 - 실자본은 Phase 1–4 완료, 사전 고정 성과 기준 통과, 대표님 승인 전까지 잠근다.
 
+## 봇 가동 상태 (2026-07-20 재가동)
+
+- **shadow 러너 가동 중**(PID 90732·최신 코드·prod 시세키·주문 0). Codex 6차 검수 **가동 승인** 후 재가동.
+- 재가동으로 켜진 것: 외국인 수급 알파 배선 · 원장/저장 실패 계측 · supervisor HALT 텔레그램 ·
+  대시보드 관측 필드(`loops.expected`·`journal_health`).
+- launchd: `com.stockbot.v3.heartbeat`(60s·observe 한정) 가동 — 봇 사망 시 폰 알림. digest `--env-file` 배선.
+- 첫 관측 확인 항목(Codex): ①persist degraded 발생 시 30초 내 복구 ②persist_failed 가 후보 수에
+  비례 폭증하지 않음 ③주문 제출 계속 0.
+- `journal_health.tracking_status=UNKNOWN` 은 **정상** — 구 book 에 계측 이력이 없어 "실패 0"으로
+  세탁하지 않고 정직 보고하는 것. 새 청산이 쌓이면 TRACKED 로 전환된다.
+
 ## 승인 대기
 
 - ~~SH-1.4 범위 잠금~~ **owner 결정 없음(2026-07-20)**: 배선 인벤토리 완료(`flow_V2/strategy/plan.md`).
