@@ -1964,6 +1964,44 @@ class TestPersistRecoveryFailSafe:
             "전면 쓰기 장애에서 재시작하자 신규진입 차단이 풀렸다(유령 포지션 위험)"
         )
 
+    def test_transient_boot_write_failure_self_recovers(self, tmp_path, monkeypatch):
+        """4차 검수 BLOCKER: 부팅 probe 의 **일시적 1회 실패**가 무기한 차단으로 고착되면 안 된다.
+
+        빈 장부에는 관리·청산발 자연 `_persist()` 가 없어, 구현 초판은 저장이 곧바로 복구돼도
+        재시작 전까지 정상 봇을 오차단했다(Codex 인메모리 재현). 차단 판정 시점에 저장을 재시도해
+        복구를 감지해야 한다.
+        """
+        sl = self._sl()
+        real_write = sl.write_json
+        boot_done = {"v": False}
+
+        def _fail_first_book_write(path, payload):
+            if path.name == "shadow_book.json" and not boot_done["v"]:
+                boot_done["v"] = True          # 부팅 probe 1회만 실패
+                raise OSError("transient fs blip")
+            return real_write(path, payload)
+
+        monkeypatch.setattr(sl, "write_json", _fail_first_book_write)
+        book = _book(tmp_path)
+        assert book.book_persist_consecutive_failures >= sl._PERSIST_DEGRADED_THRESHOLD
+
+        # 저장은 이미 정상 — 차단 판정이 이를 재확인해 스스로 풀려야 한다.
+        assert book._entry_risk_gate_blocked(1_000.0) is None, "일시 실패가 무기한 차단으로 고착됐다"
+        assert book.book_persist_consecutive_failures == 0
+
+    def test_persistent_write_outage_stays_blocked_on_recheck(self, tmp_path, monkeypatch):
+        """반대 방향: 저장 장애가 **지속**되면 재확인해도 계속 차단돼야 한다(자기복구가 게이트를
+        무력화하면 안 된다)."""
+        sl = self._sl()
+
+        def _always_fail(path, payload):
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr(sl, "write_json", _always_fail)
+        book = _book(tmp_path)
+        blocked = book._entry_risk_gate_blocked(1_000.0)
+        assert blocked is not None and "persist_degraded" in blocked
+
     def test_sidecar_clear_failure_does_not_falsely_block_next_boot(self, tmp_path, monkeypatch):
         """3차 검수 HIGH: 정상 복구 후 sidecar 정리가 실패해도 **다음 부팅이 오차단되면 안 된다**.
         unlink 기반이던 구현은 삭제 실패 시 낡은 streak 가 남아 정상 상태를 차단했다."""

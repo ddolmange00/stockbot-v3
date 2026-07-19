@@ -929,7 +929,7 @@ class ShadowBook:
         ``compute_gross_exposure`` snap→last→avg 폴백 사다리의 **근사 미러** — shadow 는 broker prpr 부재라
         last_seen→entry 2단) + 무장 resting limit notional(주문 약정).
         """
-        if self.book_persist_consecutive_failures >= _PERSIST_DEGRADED_THRESHOLD:
+        if self._still_persist_degraded():
             return (
                 "shadow_book_persist_degraded: "
                 f"consecutive_failures={self.book_persist_consecutive_failures}"
@@ -2143,7 +2143,7 @@ class ShadowBook:
         if (
             not session_open
             or self._entry_paused
-            or self.book_persist_consecutive_failures >= _PERSIST_DEGRADED_THRESHOLD
+            or self._still_persist_degraded()
         ):
             return
         # M-U7: EXIT lean 이면 하위 leg(2차+) 체결 보류(가격 터치여도 미체결 유지·취소 아님).
@@ -2830,6 +2830,20 @@ class ShadowBook:
     # 생존 중에만 유효**했다(2026-07-20 Codex 재검수 BLOCKER-1). 별도 sidecar 에 best-effort 로 남겨
     # 재시작이 degraded 를 승계하게 한다. sidecar write 마저 실패하면(디스크 전면 장애) 로그만 —
     # 그 경우는 어차피 book 도 못 쓰므로 다음 몇 tick 안에 streak 가 다시 임계를 넘는다.
+    def _still_persist_degraded(self) -> bool:
+        """degraded 면 **저장을 재시도해 복구를 감지**한 뒤 최종 상태를 답한다(True = 여전히 차단).
+
+        4차 검수 BLOCKER: 부팅 probe 1회 실패를 즉시 임계로 올리면서 **해소 경로가 없었다** —
+        빈 장부에는 관리·청산발 자연 `_persist()` 가 없어, 일시적 write 실패(네트워크 FS 순간 오류)
+        하나로 정상 봇이 재시작 전까지 무기한 오차단됐다. 차단을 판정하는 그 순간 실제로 저장을
+        해 보면, 복구됐으면 `_persist()` 내부에서 streak=0 이 되어 차단이 자동 해제된다.
+        degraded 일 때만 쓰기 때문에 정상 경로에는 추가 I/O 가 없다.
+        """
+        if self.book_persist_consecutive_failures < _PERSIST_DEGRADED_THRESHOLD:
+            return False
+        self._persist()  # 복구 실측 — 성공하면 streak 0, 실패하면 streak 증가(계속 차단)
+        return self.book_persist_consecutive_failures >= _PERSIST_DEGRADED_THRESHOLD
+
     def _degraded_sidecar_path(self) -> Path:
         return self._book_path.with_name("shadow_book.persist_degraded.json")
 
