@@ -291,6 +291,46 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 
 > **verdict**: self-reviewed, no cross-model — findings 전건 lead 직접 재확인(grep/Read). O-1 은 order-path → 수정 시 safety-auditor 필수 + 점화 전 Grok 교차 대상에 가산.
 
+### 6-3. 월요일(2026-07-21) 개장 체크리스트 (owner 지시 2026-07-19 "월요일 할 사항 정확히 명시")
+
+> **완료분 명시**: O-트랙 즉시 실행분 O-1~O-9·O-13 + KR-EC = 전부 ✅(§6-2 표 각 행에 커밋 해시와
+> 함께 박제·최종 `9a04772`·11721/0·봇 PID 37144 재기동 반영). 승인 4건(C1b·C3·C4·validate_state)도
+> ✅ 구현 완료(§6-2 감사 확인·AB-0008/0009 JOURNAL 종결). **아래 = 열린 것만**(중복 등재 없음 —
+> 각 항목의 상세는 귀속 § 링크가 SSOT).
+
+**A. 관측 — 주말 배포분 첫 실장중 검증 (코드 0·확인만)**
+| # | 항목 | 확인 방법 | 귀속 |
+|---|---|---|---|
+| A1 | LLM 소비 3채널(D-1 severity→catalyst·D-2 ADD veto·D-3 아침 섹터 chase 강등) 첫 실발화 | 러너 로그 + shadow 기록(발화 카운트·byte-identical 폴백 아님 확인) | plan_desk_report §2 |
+| A2 | R-트랙 실장중: R2 chase ATR 밴드·R3 kr_flow 유효레짐 강등·R4 비-BREAKOUT 감쇠·R5 이벤트일 보류 | manage/entry 로그의 유효레짐·eff_cap 실값 | §4 R표 |
+| A3 | situational A~D: sector_bias·chase 강등 flip 빈도·velocity catalyst cohort(07-18 필터 후 분포 기준)·forecast trace 칩 실데이터 | shadow 기록 + 대시보드 | plan_situational_context §5·§7 |
+| A4 | **유효 레짐(O-3)+국면(posture) 행 양성 실렌더** — 첫 스캔 provenance 부터 | 대시보드 "오늘의 판" 두 행 표시 | §6-2 O-3 |
+| A5 | **14b 해석**: 실생성 지연(900s 예산 내)·메모리 압력·틱 지연 영향 | 해석 리포트 model 라벨+생성 시각 · `kis_calls_this_tick`·heartbeat 오탐 0 | 건의사항 2 |
+| A6 | **FRED econ_calendar 실적재**(월요일 아침 자연 fetch가 진짜 키 검증) | 대시보드 미 지표 칩 ≥1 — 미적재 시 건의사항 재등재 | §3 |
+| A7 | **kr_earnings 첫 장중**: soon 채널 발화 여부·추정일 관측 시작 | 불타기 보류 로그 + 캘린더 칩 | §3-1 |
+| A8 | 신선도 계측 분포(snapshot_age·grace/alert 오탐) — F-2/F-6 임계 prior 보정 원천 | shadow `snapshot_age_sec` 분포 | §6-1 |
+
+**B. probe·작업 — 장중에만 가능한 측정/구현**
+| # | 항목 | 내용 | 귀속 |
+|---|---|---|---|
+| B-P | **F-P prod 콜지연 probe** | 장중 prod quote 키 `inquire-price` ×20 순차 → p50/p95 (**≤0.3s/콜이면 §6-1 S2 3건 강등** — 유일 미확정 인자) | §6-1 F-P |
+| B-W1 | **W1 KIS 벌크 시세 probe→도입**(FHKST11300006·30종목/콜) → **F-5 집행 재정의**(벌크로 2(N+C) 항 붕괴 후 `kis_calls_this_tick` 실측 분포로 예산 단위·cap 활성 재평가 — 벌크 前 스케줄러 정교화는 기각) | §6-1 F-5 |
+| B-F | FHPUP02140000 섹터 자금이동 장중 1콜 probe (실시간 섹터 승격 W1 의 전제) | plan_situational_context §7 |
+| B-B2 | B2 LIMIT_UP·DAY_SCALP 장중 완성(체결강도·OBI·분봉 — 평일 KIS probe 게이트) | §7-1 B2 |
+| B-O11 | O-11 수급 provider 배선(frgnmem·short — 신호는 랭킹 실소비 중·공급원만 미연결. KIS/KRX 실응답 확인 후·콜 예산 = F-5 결부) | §6-2 O-11 |
+
+**C. owner 액션 (봇이 대신 못 하는 것)**
+| # | 항목 | 이유 |
+|---|---|---|
+| C1 | **주/시세 앱키 분리**(신규 실전 앱키 발급·trade.env 배선) | F-8 latent(주 키 쿨다운 공유) 원천 제거·신규 앱키 3일 유예 있으니 조기 발급 유리 |
+| C2 | **legacy 예산 키 단독 설정 여부 env 1회 확인**(`ORDER_/OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK`·`OBSERVE_CALLS_PER_TICK` 이 공통 키 없이 단독 설정돼 있으면 파리티 무효) — 확인해 주시면 코드에서 legacy 키 제거(O-6 잔여 닫힘) | env 비밀 파일 = 봇 판독 금지 |
+
+**D. EOD(월요일 장 마감 후)**
+| # | 항목 | 확인 |
+|---|---|---|
+| D1 | O-9 스케줄 첫 실가동: `KR_eod/tag_verdict/edge_2026-07-21.json` 3종 자동 산출 | verdict_reports 파일 + 대시보드 태그 패널 |
+| D2 | O-10 첫 prior 환류는 **내주 월요일**(edge 산출 1주 축적 게이트) — 이번 주는 산출 확인만 | §6-2 O-10 |
+
 ---
 
 ## 7. 흡수한 구 BACKLOG · 잔여 위험 (한곳)
@@ -336,30 +376,23 @@ Phase L  라이브 점화 게이트 (Grok + safety)
 
 ---
 
-## 8. 권장 착수 시퀀스 (2026-07-19 갱신 — O-트랙 통합 · 구 S/E 선두 항목은 ✅ 완료로 BACKLOG 진행표 이관)
+## 8. 권장 착수 시퀀스 (2026-07-19 밤 — O-트랙 완주 반영·현행)
 
 ```
-즉시 (진행 중 R-슬라이스 커밋 직후 — 같은 tree·한 번에 한 writer)
-  O-1  DATA_OBSERVE_DIR live 정합 + interpretation_path 등치 가드   ← S2·급소 1줄
-  O-2  write_json allow_nan 봉합 (sanitize → fail-loud 순서 고정)   ← S2
-  O-3  effective_manage_regime 표면 투영                            ← 거울 red line
-  (R2~R5 = ✅ 완주·/loop 종료(7c92c2e) — O-1 즉시 착수 가능. +KR-EC 실적 캘린더 슬라이스 채택 = plan_desk_report §3-1)
+✅ 완주(2026-07-19 /loop — §6-2 표에 커밋 해시 박제)
+  O-1~O-6·O-13  결함 봉합·청소·문서 (파리티 S2·NaN·거울·Gen1/사장 절제·중복·AB 종결)
+  O-7 1~2단계   SAME-env 공유 로더 48키 이관 + 파리티 래칫(잔존 25키 = 식 동일성 잠금)
+  O-8·O-9      경계 가드 4불변식 · 측정 분석층 EOD 일일 자동화
+  KR-EC L3+L4  국장 실적 캘린더(패턴 역산·첫 실배치 58행) — L1/L2 = §3-1 잔여
+  (R2~R5·D-1~D-3·승인 4건 C1b/C3/C4/validate_state 도 전부 ✅ — 봇 PID 37144 반영)
 
-그 다음 (청소·문서 — 짧은 슬라이스들)
-  O-4  Gen1 reader(PAPER_ORDER_LOG)·RunMode.PAPER 정리
-  O-5  사장 모듈 삭제 (kis_minute_feed·kis_us_screener·pyc 화석)
-  O-6  중복 봉합 (_parse_iso·KST·except-pass; legacy 예산 키 = owner env 확인 후)
-  O-13 문서 stale 정정 (AB-0008/0009·memory·STATUS 승인란·미러 sync)
+월요일(2026-07-21) = **§6-3 체크리스트가 SSOT** (관측 A1~A8 · probe B-P/B-W1/B-F/B-B2/B-O11 ·
+  owner C1~C2 · EOD D1~D2)
 
-구조·폐회로
-  O-7  SAME-env 공유 로더 이관 (드리프트 공장 폐쇄 — 완료 = 이중 파싱 0)
-  O-8  경계 테스트 확장 (dashboard·telegram)
-  O-9  측정 분석층 EOD 배선  →  O-10 prior 환류 정식화 (산출 1주 축적 게이트)
-
-평일·owner 게이트
-  O-11 수급 provider 배선 (F-5 콜 예산 결부)
-  O-12 매크로 오버레이 1차 (설계 후 owner 1회)
-  F-P·F-5 집행 재정의·B2·FHPUP probe (월요일 개장 — §6-1·§7-1)
+그 뒤 게이트 순
+  O-10 첫 prior 환류 (내주 월 EOD — edge 1주 축적)
+  O-12 매크로 오버레이 1차 (설계 후 owner 1회) · KR-EC L1 KIND probe·L2 본문 파싱
+  O-7 3단계(저우선) · thesis_cohort 소슬라이스 · E1 인과 서사·E2 deny 투영(plan_desk_report §5)
 
 점화
   L 전부 + TR_ID 현행화 확인(TTTC0012U·EXCG_ID_DVSN_CD) + Grok (O-1 가산)
