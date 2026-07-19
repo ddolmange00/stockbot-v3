@@ -27,6 +27,9 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from trade.learn.measurement.reject_tracker.tag_verdict import (  # noqa: E402
+    main as tag_verdict_main,
+)
 from trade.learn.measurement.reject_tracker.verdict_runner import (  # noqa: E402
     main as verdict_main,
 )
@@ -37,6 +40,9 @@ from trade.shared.paths import (  # noqa: E402
 )
 
 _MARKET = "KR"
+# O-9: tag/edge 룩백 후보 파일 수(이름순 최근 — 모드x일 조합 ≈ 5~7 거래일 커버·look-ahead 게이트와
+# forward-complete 필터는 tag_verdict.load_candidate_tags/partition 이 강제하므로 넉넉해도 안전).
+_TAG_LOOKBACK_FILES = 30
 from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
 
 
@@ -73,7 +79,33 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"note: no candidates file {cands_file} — accepted_hit_rate=null")
 
-    return verdict_main(verdict_argv)
+    rc = verdict_main(verdict_argv)
+
+    # O-9(2026-07-19): 분석층 일일 자동화 — tag_verdict(per-tag lift) + edge 스위트(tag/flow/sector/
+    # breadth cohort + 가설 그리드)를 같은 EOD 슬롯에서 산출. 구 상태 = 수동 /verdict 커맨드로만
+    # ("측정은 풍부·되먹임은 수동"의 절반). 산출물 = 대시보드 tag_verdict 패널(기존 파일명 규약) +
+    # KR_edge_<date>.json(O-10 prior 환류의 입력). 실패 = verdict rc 무오염(fail-soft·정직 로그 —
+    # 분석층은 측정/표시 전용이라 trade-inert).
+    try:
+        cand_files = sorted((_REPO / candidates_dir()).glob(f"{_MARKET}_*.json"))
+        cand_files = cand_files[-_TAG_LOOKBACK_FILES:]
+        if cand_files:
+            tag_rc = tag_verdict_main([
+                "--candidates-file", *[str(f) for f in cand_files],
+                "--env-file", args.env_file,
+                "--market", _MARKET,
+                "--out", str(out_dir / f"{_MARKET}_tag_verdict_{date_str}.json"),
+                "--edge-out", str(out_dir / f"{_MARKET}_edge_{date_str}.json"),
+                "--log-json",
+            ])
+            if tag_rc != 0:
+                print(f"note: tag/edge layer rc={tag_rc} (fail-soft — verdict rc 유지)")
+        else:
+            print("note: no candidate files for tag/edge layer — skip")
+    except Exception as exc:  # 분석층 실패가 verdict 슬롯을 죽이지 않는다(fail-soft·무음 아님)
+        print(f"note: tag/edge layer failed (fail-soft): {exc!r}")
+
+    return rc
 
 
 if __name__ == "__main__":

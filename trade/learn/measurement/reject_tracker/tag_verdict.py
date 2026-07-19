@@ -364,6 +364,74 @@ def build_tag_report(
     )
 
 
+def load_day_breadth(paths: Sequence[str], market: str = "KR") -> dict[str, str | None]:
+    """후보 파일들의 provenance.market_regime(스캔 시점 breadth 라벨)을 forward_date 별로 수집.
+
+    O-9(2026-07-19): measure_breadth_edge 의 day_breadth 입력 — 라벨은 **caller-sourced**(재계산 금지·
+    breadth_cohort docstring 계약). 같은 forward_date 에 복수 파일이면 첫 라벨 유지(동일 스캔일 =
+    동일 레짐 스탬프가 정상·충돌은 혼합 코호트 표면화 대상이라 덮어쓰지 않음). 파일 부재/무라벨 = 미등재.
+    """
+    out: dict[str, str | None] = {}
+    for path in paths:
+        data = read_json_or_none(path)
+        if not data:
+            continue
+        prov = data.get("provenance") if isinstance(data.get("provenance"), dict) else {}
+        label = prov.get("market_regime")
+        label = label if isinstance(label, str) and label else None
+        for rec in load_candidate_tags(path, market):
+            out.setdefault(rec.forward_date, label)
+    return out
+
+
+def build_edge_analysis(
+    pairs: list[tuple[CandidateTagRecord, bool | None]],
+    tag_report: TagReport,
+    day_breadth: dict[str, str | None],
+) -> dict:
+    """pairs 하나로 분석층 4종 + 가설 그리드를 일괄 산출(O-9 — 일일 EOD 자동화의 조립점).
+
+    구 상태 = 각 measure_* 가 test-only(어느 러너도 미호출) → "측정은 풍부·되먹임은 수동"의 절반.
+    섹션별 fail-soft: 한 분석의 예외가 나머지 산출을 죽이지 않는다(error 필드로 정직 표면화 —
+    무음 pass 금지·원칙 D). import 는 함수-로컬(분석 모듈들이 본 모듈의 레코드 타입을 import 하는
+    역방향 의존이라 top-level 이면 순환).
+    """
+    from trade.learn.measurement.reject_tracker.breadth_cohort import measure_breadth_edge
+    from trade.learn.measurement.reject_tracker.flow_cohort import measure_flow_edge
+    from trade.learn.measurement.reject_tracker.improvement_loop import propose_hypotheses
+    from trade.learn.measurement.reject_tracker.sector_cohort import measure_sector_edge
+    from trade.learn.measurement.reject_tracker.tag_edge_report import measure_tag_edges
+
+    sections: dict[str, object] = {}
+
+    def _run(name: str, fn):
+        try:
+            sections[name] = fn()
+        except Exception as exc:  # 섹션 독립 fail-soft — error 필드로 정직 표면화(무음 금지)
+            log.warning("edge_analysis_section_failed", extra={"section": name, "error": repr(exc)})
+            sections[name] = {"error": repr(exc)}
+
+    _run("tag_edges", lambda: measure_tag_edges(pairs).to_dict())
+    _run("flow_edges", lambda: [r.to_dict() for r in measure_flow_edge(pairs)])
+    _run("sector_edge", lambda: measure_sector_edge(pairs).to_dict())
+    _run("breadth_edge", lambda: measure_breadth_edge(pairs, day_breadth).to_dict())
+    def _hypotheses() -> dict:
+        grid = propose_hypotheses(tag_report)
+        return {
+            "configs": list(grid.config_names()),
+            "significant_tags": list(grid.significant_tags),
+            "tag_lift": dict(grid.tag_lift),
+            "rationale": grid.rationale,
+        }
+
+    _run("hypotheses", _hypotheses)
+    return {
+        "label": f"{tag_report.label}_edge_suite",
+        "generated_from": {"pairs": len(pairs), "days": len(day_breadth)},
+        **sections,
+    }
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Track2 per-tag forward verdict")
     p.add_argument("--candidates-file", required=True, nargs="+", help="accepted candidate JSON(s)")
@@ -375,6 +443,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "코드버전별로 다를 수 있어 정밀 측정은 코호트 격리 권장",
     )
     p.add_argument("--out", default=None, help="리포트 JSON 출력(atomic). 미지정=stdout")
+    p.add_argument(
+        "--edge-out", default=None,
+        help="O-9 분석층 edge 스위트(JSON) 출력 — tag/flow/sector/breadth cohort + 가설 그리드"
+             "(같은 pairs 재사용·추가 KRX 콜 0). 미지정 = 미산출(구 거동)",
+    )
     p.add_argument("--log-json", action="store_true")
     return p.parse_args(argv)
 
@@ -419,6 +492,13 @@ def main(argv: list[str] | None = None) -> int:
         log.info("tag_report_written", extra={"path": args.out, "known": report.known})
     else:
         print(json.dumps(out, ensure_ascii=False, indent=2))
+    if args.edge_out:
+        # O-9: 같은 pairs 로 분석층 4종+가설 일괄(추가 KRX 콜 0·섹션별 fail-soft).
+        edge = build_edge_analysis(
+            pairs, report, load_day_breadth(args.candidates_file, args.market)
+        )
+        write_json(args.edge_out, edge)
+        log.info("edge_suite_written", extra={"path": args.edge_out})
     return 0
 
 

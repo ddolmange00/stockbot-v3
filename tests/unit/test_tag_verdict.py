@@ -246,3 +246,74 @@ def test_build_tag_report_measures_quality_swing_cohort_tags():
     measured = {t.tag for t in rep.per_tag}
     for tag in cohort_tags:
         assert tag in measured, f"cohort 태그 {tag}가 tag_verdict 측정에서 누락"
+
+
+# --------------------------------------------------------------------------- #
+# O-9(2026-07-19): edge 스위트 조립 — 분석층 4종+가설의 일일 EOD 배선 단위 검증
+# --------------------------------------------------------------------------- #
+
+def _edge_pairs():
+    # 2일 x (treatment/control) 최소 코호트 — 각 measure_* 가 최소한 "표본부족 정직 산출"을 내는 크기.
+    mk = CandidateTagRecord
+    return [
+        (mk("A1", ("SECTOR_LEADING",), "20260604", "sha"), True),
+        (mk("B1", ("VCP_DETECTED",), "20260604", "sha"), False),
+        (mk("A2", ("SECTOR_LEADING",), "20260605", "sha"), False),
+        (mk("B2", ("VCP_DETECTED",), "20260605", "sha"), True),
+    ]
+
+
+def test_build_edge_analysis_sections_and_failsoft():
+    from trade.learn.measurement.reject_tracker.tag_verdict import (
+        build_edge_analysis,
+        build_tag_report,
+    )
+
+    pairs = _edge_pairs()
+    report = build_tag_report("KR_tag_verdict", pairs)
+    day_breadth = {"20260604": "HEALTHY", "20260605": "DETERIORATING"}
+    out = build_edge_analysis(pairs, report, day_breadth)
+    # 5섹션 전부 존재 + 조립 메타. 소표본에서도 각 섹션은 dict/list(정직 산출) — error 필드 없어야 함.
+    for key in ("tag_edges", "flow_edges", "sector_edge", "breadth_edge", "hypotheses"):
+        assert key in out, key
+        assert not (isinstance(out[key], dict) and "error" in out[key]), (key, out[key])
+    assert out["generated_from"] == {"pairs": 4, "days": 2}
+    assert out["label"].endswith("_edge_suite")
+    # 가설 그리드 = 구조 config(all/topk) 기본 포함 + tag_verdict 증거 전달 형상.
+    hyp = out["hypotheses"]
+    assert "all" in hyp["configs"] and isinstance(hyp["significant_tags"], list)
+
+
+def test_build_edge_analysis_section_error_is_surfaced_not_fatal(monkeypatch):
+    # 한 섹션이 죽어도 나머지는 산출 + error 필드로 정직 표면화(무음 pass 금지·원칙 D).
+    import trade.learn.measurement.reject_tracker.sector_cohort as sc
+    from trade.learn.measurement.reject_tracker.tag_verdict import (
+        build_edge_analysis,
+        build_tag_report,
+    )
+
+    def _boom(*a, **k):
+        raise RuntimeError("sector broke")
+
+    monkeypatch.setattr(sc, "measure_sector_edge", _boom)
+    pairs = _edge_pairs()
+    out = build_edge_analysis(pairs, build_tag_report("KR_tag_verdict", pairs), {})
+    assert out["sector_edge"] == {"error": "RuntimeError('sector broke')"}
+    assert "error" not in out["tag_edges"]  # 나머지 섹션 생존
+
+
+def test_load_day_breadth_maps_forward_date_to_scan_regime(tmp_path):
+    from trade.learn.measurement.reject_tracker.tag_verdict import load_day_breadth
+
+    f1 = tmp_path / "KR_PREMARKET_2026-06-04.json"
+    _write_candidates(f1, trading_date="2026-06-04",
+                      candidates=[{"symbol": "A", "engine_votes": []}])
+    # provenance 에 market_regime 주입(라벨 = caller-sourced 계약).
+    doc = json.loads(f1.read_text())
+    doc["provenance"]["market_regime"] = "HEALTHY"
+    f1.write_text(json.dumps(doc))
+    f2 = tmp_path / "KR_PREMARKET_2026-06-05.json"
+    _write_candidates(f2, created_at_utc="2026-06-04T23:00:00+00:00", trading_date="2026-06-05",
+                      candidates=[{"symbol": "B", "engine_votes": []}])  # 라벨 없음 = None
+    out = load_day_breadth([str(f1), str(f2)])
+    assert out == {"20260604": "HEALTHY", "20260605": None}
