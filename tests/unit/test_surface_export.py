@@ -731,6 +731,11 @@ def test_book_persist_failure_history_is_projected_after_storage_recovers(tmp_pa
 
     def _fail_three_then_write(path, payload):
         nonlocal attempts
+        # book 저장만 실패시킨다 — degraded sidecar(별도 파일)까지 세면 book 실패 횟수가 줄어
+        # 테스트 의도(book write 3회 실패)가 깨진다(2026-07-20 sidecar 도입 후 정정).
+        if path.name != "shadow_book.json":
+            real_write(path, payload)
+            return
         attempts += 1
         if attempts <= 3:
             raise OSError("disk full")

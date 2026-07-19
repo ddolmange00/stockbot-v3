@@ -6,6 +6,7 @@ shared/ 미접촉(tmp_path만). 네트워크 미접촉(FakeNotifier).
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 from trade.infra.runtime import heartbeat as hb
@@ -163,8 +164,8 @@ def test_check_no_notifier_still_marks_episode(tmp_path):
 
 
 def test_check_send_failure_still_writes_marker(tmp_path):
-    # P1-2 (Codex MAJOR): a notifier whose send raises must NOT prevent the dedup marker (else the
-    # checker re-alerts the same frozen heartbeat every run). check_loop must not crash either.
+    # P1-2 (Codex MAJOR): a notifier whose send raises must NOT crash the checker, and the attempt
+    # must be recorded (sent=False) so the next run can RETRY.
     class _BoomNotifier:
         def send(self, text):
             raise RuntimeError("telegram down")
@@ -172,7 +173,44 @@ def test_check_send_failure_still_writes_marker(tmp_path):
     _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
     res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=_BoomNotifier())
     assert res.alerted is True                       # did not crash
-    assert hc._marker_path(tmp_path, "order").exists()  # marker written despite send failure
+    marker = hc._marker_path(tmp_path, "order")
+    assert marker.exists()                           # 시도 사실은 기록
+    assert json.loads(marker.read_text())["sent"] is False
+
+
+def test_failed_send_is_retried_next_run(tmp_path):
+    """Codex 재검수 BLOCKER-4: 전송 실패는 dedup 되면 안 된다 — 죽은 봇은 heartbeat 가 갱신되지
+    않아 frozen 이 그대로라, 실패분을 dedup 하면 **운영자 알림이 영구 0건**이 된다.
+
+    구 계약("send 실패해도 dedup")은 스팸을 막으려던 것이나, 막아야 할 스팸은 *성공 후 반복*이지
+    *미전송 재시도*가 아니다. 첫 run 이 실패하면 다음 run 이 반드시 다시 시도해야 한다.
+    """
+    sends: list[str] = []
+
+    class _FlakyNotifier:
+        """첫 호출 실패(False) → 두 번째 성공(True)."""
+
+        def send(self, text):
+            sends.append(text)
+            return len(sends) > 1
+
+    stale_at = (_NOW - timedelta(seconds=400)).isoformat()
+    _write_hb(tmp_path, "order", status="running", at_utc=stale_at)
+    n = _FlakyNotifier()
+
+    r1 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert r1.alerted is True and len(sends) == 1
+    assert json.loads(hc._marker_path(tmp_path, "order").read_text())["sent"] is False
+
+    # 봇이 여전히 죽어 있어 heartbeat(frozen)는 그대로 — 재시도되어야 한다.
+    r2 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert len(sends) == 2, "전송 실패분이 dedup 돼 재시도되지 않았다(봇 사망 알림 영구 누락)"
+    assert r2.alerted is True
+    assert json.loads(hc._marker_path(tmp_path, "order").read_text())["sent"] is True
+
+    # 성공한 뒤에는 같은 에피소드를 반복 전송하지 않는다(스팸 방지는 유지).
+    r3 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert len(sends) == 2 and r3.alerted is False
 
 
 # --------------------------------------------------------------------------- #

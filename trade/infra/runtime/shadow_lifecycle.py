@@ -114,7 +114,11 @@ from trade.shared.quant.limit_reaper import (
 from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
 from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
 from trade.shared.quant.tranche_plan import TranchePlan, TranchePlanError, TrancheStatus
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.atomic_json import (
+    JSON_STATE_READ_ERRORS,
+    read_json_or_none,
+    write_json,
+)
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.time_utils import market_trading_date, utc_now
 from trade.strategy.entry_gate import resolve_entry_gate
@@ -679,6 +683,9 @@ class ShadowBook:
         # 분리·source="shadow" 로 구분). 기록 fail-soft(진입 평가 무차단·원칙 D).
         self._deny_ledger = DenyLedger(log_dir)
         self._restore()
+        # BLOCKER-1: 저장장애 degraded 는 book 이 아니라 sidecar 로 승계한다(_restore 뒤에 읽어야
+        # book 복원이 덮어쓰지 않는다 — book 의 streak 필드는 마지막 *성공* 시점 값이라 항상 0).
+        self._restore_degraded_sidecar()
 
     # ------------------------------------------------------------------ F2 ③-b: 복합키 dedup·순회·해석
     def has_setup(self, symbol: str, strategy_id: str) -> bool:
@@ -2780,6 +2787,8 @@ class ShadowBook:
                 },
             }
             write_json(self._book_path, payload)
+            if self.book_persist_consecutive_failures:
+                self._clear_degraded_sidecar()  # 정상 복구 → 다음 부팅이 degraded 를 승계하지 않게
             self.book_persist_consecutive_failures = 0
         except Exception as exc:  # 영속 실패는 반사실 흐름으로 새지 않게(다음 변형에서 재시도)
             self.book_persist_failure_total += 1
@@ -2796,6 +2805,49 @@ class ShadowBook:
                     "consecutive_failures": self.book_persist_consecutive_failures,
                 },
             )
+            self._write_degraded_sidecar()
+
+    # ---------------------------------------------------------------- degraded sidecar (BLOCKER-1)
+    # book 저장이 실패하면 book 자체에 streak 를 남길 수 없다(그 write 가 실패한 것). 그래서 구 코드는
+    # 재시작 시 **마지막 정상 book 의 streak=0** 을 복원해 **"연속 3회 → 신규 진입 차단"이 프로세스
+    # 생존 중에만 유효**했다(2026-07-20 Codex 재검수 BLOCKER-1). 별도 sidecar 에 best-effort 로 남겨
+    # 재시작이 degraded 를 승계하게 한다. sidecar write 마저 실패하면(디스크 전면 장애) 로그만 —
+    # 그 경우는 어차피 book 도 못 쓰므로 다음 몇 tick 안에 streak 가 다시 임계를 넘는다.
+    def _degraded_sidecar_path(self) -> Path:
+        return self._book_path.with_name("shadow_book.persist_degraded.json")
+
+    def _write_degraded_sidecar(self) -> None:
+        try:
+            write_json(self._degraded_sidecar_path(), {
+                "consecutive_failures": self.book_persist_consecutive_failures,
+                "failure_total": self.book_persist_failure_total,
+                "at": utc_now().isoformat(),
+            })
+        except Exception as exc:  # sidecar 실패는 관찰을 죽이지 않는다(로그만)
+            log.warning("shadow_book_degraded_sidecar_failed", extra={"error": repr(exc)[:200]})
+
+    def _clear_degraded_sidecar(self) -> None:
+        """저장이 정상 복구되면 sidecar 를 제거해 다음 부팅이 degraded 를 승계하지 않게 한다."""
+        try:
+            self._degraded_sidecar_path().unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("shadow_book_degraded_sidecar_clear_failed", extra={"error": repr(exc)[:200]})
+
+    def _restore_degraded_sidecar(self) -> None:
+        """부팅 시 sidecar 를 읽어 저장장애 streak 를 승계(없으면 무동작·손상이면 보수적으로 무시)."""
+        try:
+            raw = read_json_or_none(self._degraded_sidecar_path())
+        except JSON_STATE_READ_ERRORS:
+            return
+        if not isinstance(raw, dict):
+            return
+        streak = raw.get("consecutive_failures")
+        if isinstance(streak, int) and not isinstance(streak, bool) and streak > 0:
+            self.book_persist_consecutive_failures = streak
+            log.critical(
+                "shadow_book_persist_degraded_restored",
+                extra={"consecutive_failures": streak, "at": raw.get("at")},
+            )
 
     def _preserve_corrupt_book(self, *, error: str) -> None:
         """손상 원본을 timestamp sibling으로 보존한 뒤 빈 BROKEN book을 표면용으로 기록한다."""
@@ -2804,6 +2856,12 @@ class ShadowBook:
         try:
             shutil.copy2(self._book_path, backup)
         except OSError as exc:
+            # 백업 실패해도 **손상 사실은 사라지지 않는다** — BROKEN 을 먼저 확정하고 나간다
+            # (2026-07-20 Codex 재검수 BLOCKER-3). 구 코드는 여기서 조기 return 해 아래 BROKEN 지정에
+            # 도달하지 못했고, 객체 기본값이 TRACKED 라 **손상 원본 백업까지 실패하면 빈 장부가
+            # "정상 추적 중"으로 남았다**(fail-safe 방향이 반대). 백업 실패는 권한/디스크 문제라
+            # 오히려 더 나쁜 상황이므로 상태는 반드시 BROKEN 이어야 한다.
+            self.measurement_tracking_status = "BROKEN"
             log.critical(
                 "shadow_book_restore_corrupt_backup_failed",
                 extra={"error": error, "backup_error": repr(exc)},
@@ -2826,7 +2884,12 @@ class ShadowBook:
         """
         try:
             raw = read_json_or_none(self._book_path)  # 부재→None
-        except (ValueError, OSError) as exc:
+        except JSON_STATE_READ_ERRORS as exc:
+            # 손상 JSON 이 던질 수 있는 **전체 집합**(atomic_json SSOT: OSError·ValueError·TypeError·
+            # RecursionError). 구 코드는 (ValueError, OSError) 만 잡아 깊게 중첩된 JSON 의
+            # RecursionError 가 **escape → ShadowBook 생성 자체가 실패 → observe 부팅 붕괴**했다
+            # (2026-07-20 Codex 재검수 BLOCKER-2, 메모리 재현 확인). kill_switch 가 과거 같은 좁은
+            # catch 로 낸 사고와 동형이라 그때 만든 SSOT 를 그대로 재사용한다(리터럴 재선언 금지).
             self._preserve_corrupt_book(error=repr(exc))
             return
         if raw is None:

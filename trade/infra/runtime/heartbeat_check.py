@@ -104,7 +104,15 @@ def check_loop(
     # STALE while still "running" → hung/crashed. Episode-dedup on the frozen at_utc.
     frozen = hb.get("at_utc")
     prior = _read_marker(marker)
-    if prior is not None and prior.get("alerted_at_utc") == frozen:
+    # dedup 은 **전송에 성공한** 에피소드에만 건다(2026-07-20 Codex 재검수 BLOCKER-4). 구 코드는
+    # sent 를 무시해 첫 전송이 텔레그램 일시장애로 실패해도 마커가 남았고, 죽은 봇은 heartbeat 가
+    # 갱신되지 않아 frozen 이 그대로라 **영원히 재알림이 안 갔다**(= 봇 사망 알림 영구 0건).
+    # 전송 실패분은 다음 run 에서 재시도한다 — 스팸(성공 후 반복)은 여전히 막히고, 미전송만 뚫린다.
+    if (
+        prior is not None
+        and prior.get("alerted_at_utc") == frozen
+        and prior.get("sent") is True
+    ):
         return CheckResult(loop, "stale", age, False, "already alerted this episode")
     msg = (
         f"⚠️ 봇 응답 없음: {loop} 루프가 {age:.0f}s 무응답 (마지막 틱 #{hb.get('tick')} @ {frozen}, "
@@ -116,7 +124,8 @@ def check_loop(
             sent = bool(notify.send(msg))
         except Exception as exc:  # the checker must finish (write the dedup marker) even if send fails
             log.error("heartbeat_alert_send_failed", extra={"loop": loop, "error": type(exc).__name__})
-    # Write the episode-dedup marker even if the send failed (so a transient send error still dedups).
+    # 마커는 전송 실패 시에도 쓴다(시도 사실·sent=False 를 남겨 다음 run 이 **재시도**하게 한다 —
+    # dedup 은 위에서 sent is True 일 때만 걸리므로 실패분이 억제되지 않는다).
     # Guarded: a marker-write failure is logged, never raised (the checker is read-only ops, must not
     # crash the launchd run / abort the other loops). RESIDUAL (Codex, accepted as fail-safe): if the
     # marker write KEEPS failing — only possible when DATA_STATE_DIR itself is unwritable, the same

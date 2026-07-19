@@ -1807,6 +1807,11 @@ class TestShadowBookPersistenceSafety:
 
         def _fail_three_then_write(path, payload):
             nonlocal attempts
+            # book 저장만 실패시킨다 — degraded sidecar(별도 파일)까지 세면 book 실패 횟수가 줄어
+            # 테스트 의도(book write 3회 실패)가 깨진다(2026-07-20 sidecar 도입 후 정정).
+            if path.name != "shadow_book.json":
+                real_write(path, payload)
+                return
             attempts += 1
             if attempts <= 3:
                 raise OSError("disk full")
@@ -1898,3 +1903,56 @@ def test_operator_exit_no_position_is_noop(tmp_path):
     book = _book(tmp_path)
     assert book.consider_operator_exit("999999", now=_NOW) == 0
     assert _events(tmp_path) == []               # 이벤트 날조 없음
+
+
+# --------------------------------------- Codex 재검수 BLOCKER 1·2·3: 복구 fail-safe 방향 회귀 락
+class TestPersistRecoveryFailSafe:
+    """저장/복구 실패에서 **안전한 방향**으로 넘어지는지 — 세 결함의 회귀 락."""
+
+    @staticmethod
+    def _sl():
+        from trade.infra.runtime import shadow_lifecycle as sl
+        return sl
+
+    def test_persist_degraded_survives_restart(self, tmp_path, monkeypatch):
+        """BLOCKER-1: 연속 저장 실패로 걸린 신규진입 차단이 **재시작으로 풀리면 안 된다**.
+
+        실패 시에는 book 자체를 못 쓰므로(그 write 가 실패한 것) 재시작은 마지막 정상 book 의
+        streak=0 을 복원했고, 차단이 프로세스 생존 중에만 유효했다. sidecar 로 승계한다.
+        """
+        sl = self._sl()
+        book = _book(tmp_path)
+        boom = {"n": 0}
+        real_write = sl.write_json
+
+        def _fail_book_write(path, data):
+            if path.name == "shadow_book.json":
+                boom["n"] += 1
+                raise OSError("disk full")
+            return real_write(path, data)
+
+        monkeypatch.setattr(sl, "write_json", _fail_book_write)
+        for _ in range(3):
+            book._persist()
+        assert book.book_persist_consecutive_failures >= 3 and boom["n"] >= 3
+
+        monkeypatch.undo()
+        restored = _book(tmp_path)
+        assert restored.book_persist_consecutive_failures >= 3, "재시작이 degraded 를 잃었다"
+
+    def test_deeply_nested_json_is_corrupt_not_boot_crash(self, tmp_path):
+        """BLOCKER-2: 깊게 중첩된 유효 JSON 은 RecursionError 를 던진다 — 구 코드는 (ValueError,
+        OSError) 만 잡아 **ShadowBook 생성 자체가 실패**(observe 부팅 붕괴)했다. 손상으로 처리해야."""
+        (tmp_path / "shadow_book.json").write_text("[" * 4000 + "]" * 4000, encoding="utf-8")
+        book = _book(tmp_path)  # 여기서 raise 되면 실패
+        assert book.positions == {}
+        assert book.measurement_tracking_status == "BROKEN"
+
+    def test_backup_failure_still_marks_broken(self, tmp_path, monkeypatch):
+        """BLOCKER-3: 손상 원본 백업까지 실패해도 **BROKEN 은 확정**돼야 한다. 구 코드는 조기 return
+        해 기본값 TRACKED 가 남았다 — 빈 장부가 '정상 추적 중'으로 보이는 반대 방향 실패."""
+        (tmp_path / "shadow_book.json").write_text("{not json", encoding="utf-8")
+        sl = self._sl()
+        monkeypatch.setattr(sl.shutil, "copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
+        book = _book(tmp_path)
+        assert book.measurement_tracking_status == "BROKEN", "백업 실패가 손상 사실을 지웠다"
