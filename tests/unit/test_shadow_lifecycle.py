@@ -1698,6 +1698,44 @@ class TestJournalEmitFailureAccounting:
         assert restored.positions == {}
         assert any("shadow_book_restore_not_a_dict" in r.message for r in caplog.records)
 
+    def test_json_null_book_is_warned_not_treated_as_cold_start(self, tmp_path, caplog):
+        """적대검수 T4 repro 박제: 디스크에 `null` 이면 read_json_or_none 이 **파일 부재와 같은 None**
+        을 준다 → 콜드스타트로 오인해 경고 없이 포지션이 증발했다. 파일 존재로 갈라야 한다.
+        """
+        (tmp_path / "shadow_book.json").write_text("null", encoding="utf-8")
+        with caplog.at_level("WARNING"):
+            restored = _book(tmp_path)
+        assert restored.positions == {}
+        assert any("shadow_book_restore_not_a_dict" in r.message for r in caplog.records), \
+            "json null 이 무경고 콜드스타트로 새어나갔다"
+
+    def test_absent_book_stays_silent(self, tmp_path, caplog):
+        """반대 방향: 진짜 부재(콜드스타트)는 경고하지 않는다 — 매 기동 거짓 경보 금지."""
+        with caplog.at_level("WARNING"):
+            _book(tmp_path)
+        assert not any("shadow_book_restore_not_a_dict" in r.message for r in caplog.records)
+
+    def test_corrupt_small_total_is_floored_to_sample_count(self, tmp_path):
+        """적대검수 T3: 타입은 유효하나 표본 수보다 작은 total 은 손상 — restore 도 표면과 같은
+        하한을 적용해야 runtime(5)↔surface(200) 비대칭이 안 생긴다.
+        """
+        book = _book(tmp_path)
+        book.journal_emit_failures.extend(
+            {"event_type": "FILL", "trade_id": f"T{i}", "error": "x", "at": f"2026-07-20T{i:02d}:00:00+00:00"}
+            for i in range(1, 5)
+        )
+        book.journal_emit_failure_total = 4
+        book._persist()
+        raw = json.loads((tmp_path / "shadow_book.json").read_text(encoding="utf-8"))
+        raw["equity"]["journal_emit_failure_total"] = 1   # 손상(생산 불변식 total>=len 위반)
+        (tmp_path / "shadow_book.json").write_text(json.dumps(raw), encoding="utf-8")
+
+        restored = _book(tmp_path)
+        assert restored.journal_emit_failure_total == 4, "손상 total 을 그대로 믿어 과소계상"
+        from trade.infra.surface_export import journal_health_summary
+        raw2 = json.loads((tmp_path / "shadow_book.json").read_text(encoding="utf-8"))
+        assert journal_health_summary(raw2)["emit_failure_total"] == 4  # 표면과 동일치
+
 
 # ----------------------------------------------- 조작 레이어 B-4: 운영자 수동 청산(MANUAL_OVERRIDE)
 def test_operator_exit_closes_position_with_manual_override(tmp_path):

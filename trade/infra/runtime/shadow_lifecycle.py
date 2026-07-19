@@ -2769,7 +2769,13 @@ class ShadowBook:
             log.warning("shadow_book_restore_corrupt", extra={"error": repr(exc)})
             return
         if raw is None:
-            return  # book 부재 = 콜드 스타트(정상 — 경고 대상 아님)
+            # ⚠️ read_json_or_none 은 **파일 부재**와 **파일 존재 + 내용이 json `null`** 을 둘 다 None
+            # 으로 뭉갠다(FileNotFoundError 만 걸러냄) → None 을 곧장 콜드스타트로 보면 디스크의 `null`
+            # 이 경고 없이 포지션을 증발시킨다(적대검수 T4 실증 repro). 공유 primitive 의 계약은
+            # 건드리지 않고(다른 소비자 파급) 여기서 **파일 존재로** 두 경우를 가른다.
+            if self._book_path.exists():
+                log.warning("shadow_book_restore_not_a_dict", extra={"raw_type": "null"})
+            return  # 파일 부재 = 콜드 스타트(정상 — 경고 대상 아님)
         if not isinstance(raw, dict):
             # 무로그 return 금지: 파일은 있는데 dict 가 아니면(부분 write·잘못된 writer·타입 뒤바뀜)
             # 포지션 전체가 조용히 빈 상태로 부팅된다 = 장중 재시작 시 보유 포지션 통째 증발인데
@@ -2977,12 +2983,16 @@ class ShadowBook:
                 if isinstance(_jef, list):
                     self.journal_emit_failures = [e for e in _jef if isinstance(e, dict)][-200:]
                 _jt = equity.get("journal_emit_failure_total")
+                _floor = len(self.journal_emit_failures)  # 눈앞의 실패 기록 수 = 반박 불가한 하한
                 if isinstance(_jt, int) and not isinstance(_jt, bool) and _jt >= 0:
-                    self.journal_emit_failure_total = _jt
+                    # 타입은 유효해도 표본 수보다 작으면 손상이다(생산 불변식 total>=len — 실패마다
+                    # 둘을 함께 갱신). 그대로 믿으면 runtime 은 5, 표면은 200 을 보고해 어긋난다
+                    # (적대검수 T3 비대칭). 양쪽 다 하한을 적용해 정합화.
+                    self.journal_emit_failure_total = max(_jt, _floor)
                 else:
                     # 총계가 없거나 손상 = 과거 실패 수 미상. 표본 길이로 하한을 잡는다(0 으로
                     # 강등하면 "실패 없었음"을 날조하는 것 — 원칙 D).
-                    self.journal_emit_failure_total = len(self.journal_emit_failures)
+                    self.journal_emit_failure_total = _floor
             except (ValueError, TypeError) as exc:
                 log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
         # R4-a 검수 S2: evict 일괄 실행 — 전체 복원(positions·pending·plans·equity) 완료 후라

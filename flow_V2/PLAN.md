@@ -147,9 +147,17 @@ Tier1 net expectancy≥0 · Sharpe 0.4·편중 50/40·cushion 절대값 유지 �
       단절 오염) ②"reconcile 정상" 양성 이벤트 정의(현재 무기록=정상↔미실행 구분 불가) ③shadow HALT
       alert 채널(`runner.py:514`).
     - [ ] **상태손상 카운트 = SH-4.5** · **heartbeat 스케줄+누적 = SH-6.2** · **supervisor HALT 영속·
-      alert = SH-6.2**(`runner.py:514` 반환값 소비). builder ENTRY-없는-EXIT drop(`closed_trade_builder.py:96`)
-      typed diagnostics = SH-5.2. 전부 사후 창 판정 가능(관측일 유실 위험 0)이라 개장 후 배선. 부재
-      데이터로 지표 날조 금지.
+      alert = SH-6.2**(`runner.py:514` 반환값 소비). builder ENTRY-없는-EXIT(`closed_trade_builder.py:96`)
+      typed diagnostics = SH-5.2 — **경고는 남기되 미집계**가 정확한 서술이다(적대검수 정정: "조용히
+      drop"은 부정확). 전부 사후 창 판정 가능(관측일 유실 위험 0)이라 개장 후 배선. 부재 데이터로
+      지표 날조 금지.
+    - [ ] **같은 클래스 잔여 인스턴스(적대검수 T6 발견)**: `DenyLedger.record` 가 예외를 삼키고 세지
+      않는다 — "생산자는 있는데 누적기가 없다"의 또 다른 미해소 인스턴스(deny 기록 유실 = 반사실
+      코호트 SH-5.3 의 표본 손실인데 무인지). 소유 = SH-4.5(상태손상 카운트와 같은 원장에 합류).
+    - **집계 경계(오독 방지)**: `journal_emit_failure_total` 은 **emit 호출 실패**만 센다. ENTRY-없는-EXIT
+      가 emit 실패가 **아닌** 원인(파티션 reader span 경계·retention eviction)으로 생기면 두 표면 어느
+      쪽도 집계하지 않는 **공유 사각**이다. 또 이 수치는 "손실 거래 수"가 아니라 0/비0 방향성 경보다
+      (ENTRY_SNAPSHOT 실패만 실제 거래 소멸 · TRADE_CLOSED=OPEN 고착 · FILL=체결 회계 열화).
   - [x] **리포트 생성기 + 대시보드(2026-07-20):** `promotion_report.py`(a0e6b4a) — gross% adapter·
     정렬 소유(생성기)·Tier 임계 config(owner 값)·None≠PASS·표본부족=INSUFFICIENT·net SSOT·테스트 7.
     대시보드 "Tier-1 승격 판정" 패널(74defe3) — 종합+기준별 verdict·측정만·날조 0. owner 결정 반영

@@ -367,9 +367,13 @@ def _empty_journal_health() -> dict[str, Any]:
 def journal_health_summary(book: dict[str, Any]) -> dict[str, Any]:
     """원장(trade event) 기록 실패 요약 — SH-7.3 안정성 "누락 event" 축의 미러.
 
-    emit 실패 = 그 이벤트가 원장에 **영원히 없다** → ``build_closed_trades`` 페어링에서 해당 trade 가
-    조용히 사라진다(표본이 비었는데 아무도 모름). 그래서 0 이 아닌 값은 "측정 기반이 손상됐다"는
-    신호이지 단순 경고가 아니다.
+    emit 실패 = 그 이벤트가 원장에 **영원히 없다** → 측정 기반이 손상된다. 0 이 아닌 값은 "net-R·
+    승격 판정의 기반을 그대로 믿으면 안 된다"는 신호다.
+
+    **정밀도 주의(적대검수 T6)**: 이 수치는 "손실 거래 수"가 아니라 **방향성 경보**(0/비0)다. 결과가
+    이벤트 타입마다 다르기 때문이다 — ENTRY_SNAPSHOT 실패만 ``build_closed_trades`` 페어링에서 그
+    trade 가 실제로 빠지고(`closed_trade_builder.py` ENTRY 부재 skip), TRADE_CLOSED 실패는 OPEN
+    고착, FILL 실패는 체결 회계 열화다. 소비자가 lost-trade count 로 읽으면 오독.
 
     ``emit_failure_total`` 은 단조 총계(표본 리스트의 200개 캡과 무관 — 캡이 누락률 분자를
     과소계상하면 안 된다). ``sample_count`` 는 진단 표본 수라 총계보다 작을 수 있다.
