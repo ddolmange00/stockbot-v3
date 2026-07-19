@@ -11,17 +11,14 @@ from __future__ import annotations
 
 import math
 import statistics
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
-from trade.shared.quant.risk_metrics import max_drawdown
 
 _EULER_MASCHERONI = 0.5772156649
 _EXPECTED_MDD_COEFFICIENT = 1.2533
 _MIN_HHI_OBSERVATIONS = 3
-_LOG_MIN_NORMAL = math.log(sys.float_info.min)
 
 
 def _finite_values(values: Sequence[float], *, name: str) -> list[float]:
@@ -91,6 +88,11 @@ def losing_streak_expectation(
         - 0.5
     )
     x95 = math.log(n * q / math.log(1.0 / 0.95)) / denominator
+    # quant-review S2: 작은 n·q(=기대 손실-run 시작 수)에서는 GSW 극단값 asymptotic 이 붕괴해
+    # 음수 "최장 연속손실"을 낸다 — count 는 음수일 수 없으므로 honest-None(승격 범위 n=155-619 는
+    # 무영향). 정직-None 계약(:6-8) 준수·downstream 이 음수를 PASS 로 오해할 여지 제거.
+    if expected < 0.0 or x95 < 0.0:
+        return None
     return LosingStreakExpectation(expected_streak=expected, x95=x95)
 
 
@@ -203,35 +205,24 @@ class NetRDrawdown:
 
 
 def _observed_max_drawdown_r(net_rs: Sequence[float]) -> float | None:
-    """Absolute additive R drawdown, using the existing ratio-MDD primitive.
+    """Deepest additive peak-to-trough drawdown (R units) on the cumulative net-R curve.
 
-    If C_t is cumulative R, exp(C_t) converts an additive R drawdown D into
-    ratio drawdown 1-exp(-D). Therefore -log(1-dd) recovers D exactly.
+    Direct additive scan — exact and unbounded. The curve starts at the origin (0R) so a
+    strategy that only loses draws down from 0. (An earlier version routed this additive
+    quantity through the *ratio* ``max_drawdown`` primitive via exp/log; that saturated to
+    None for drawdowns ≳37R and lost precision from ~20R — the deepest drawdowns, exactly
+    what an MDD gate must catch. The additive scan has neither blind spot — quant-review S1.)
     """
     if not net_rs:
         return None
-
-    cumulative = [0.0]
-    total = 0.0
+    cumulative = 0.0
+    peak = 0.0  # 곡선은 원점(0R)에서 시작 — 전량 손실이면 0에서 낙폭
+    max_dd = 0.0
     for value in net_rs:
-        total += value
-        cumulative.append(total)
-
-    shift = max(cumulative)
-    levels: list[float] = []
-    for value in cumulative:
-        exponent = value - shift
-        if exponent < _LOG_MIN_NORMAL:
-            return None
-        level = math.exp(exponent)
-        if not math.isfinite(level) or level <= 0.0:
-            return None
-        levels.append(level)
-
-    ratio_drawdown = max_drawdown(levels)
-    if not 0.0 <= ratio_drawdown < 1.0:
-        return None
-    return -math.log1p(-ratio_drawdown)
+        cumulative += value
+        peak = max(peak, cumulative)
+        max_dd = max(max_dd, peak - cumulative)
+    return max_dd
 
 
 def net_r_drawdown_metrics(net_rs: Sequence[float]) -> NetRDrawdown:
@@ -273,10 +264,18 @@ def promotion_metrics(
         )
 
     n = len(values)
-    win_rate = sum(1 for value in values if value > 0.0) / n if n else None
+    wins = sum(1 for value in values if value > 0.0)
+    losses = sum(1 for value in values if value < 0.0)
+    decisive = wins + losses
+    # 보고 승률 = breakeven(0R) 제외 wins/(wins+losses) — reader/summary(F5) 관습 일치.
+    win_rate = wins / decisive if decisive else None
+    # quant-review S3: GSW 손실확률 p 는 P(v<0)=losses/n 이어야 max_losing_streak(0=非손실·run
+    # 끊음)와 정합. losing_streak_expectation 의 q 인자에 non-loss rate=(n-losses)/n 을 넘긴다
+    # (breakeven 을 손실로 세던 불일치 제거 — 연속 R 에선 무영향, scratch-heavy 코호트서 정직).
+    non_loss_rate = (n - losses) / n if n else None
     streak = (
-        losing_streak_expectation(win_rate, n)
-        if win_rate is not None
+        losing_streak_expectation(non_loss_rate, n)
+        if non_loss_rate is not None
         else None
     )
     concentration = pnl_concentration(values)
