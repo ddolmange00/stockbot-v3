@@ -415,6 +415,11 @@ class ShadowPlan:
     prev_up: bool = False                       # 직전 전이가 상승이었나(2연속 판정 누적)
 
 
+# 저장장애 degraded 임계: book 영속이 연속 이 횟수만큼 실패하면 **신규 노출만** 차단한다(관리·청산은
+# 계속 — 포지션 방치가 더 위험). 부팅 probe 실패는 즉시 이 값으로 올린다(아래 __init__ 주석 참조).
+_PERSIST_DEGRADED_THRESHOLD = 3
+
+
 class ShadowBook:
     """would_trigger 후보 → 반사실 포지션 진입 + TradeEvent emit. in-memory 페어링 보유·전 emit fail-soft.
 
@@ -683,9 +688,21 @@ class ShadowBook:
         # 분리·source="shadow" 로 구분). 기록 fail-soft(진입 평가 무차단·원칙 D).
         self._deny_ledger = DenyLedger(log_dir)
         self._restore()
-        # BLOCKER-1: 저장장애 degraded 는 book 이 아니라 sidecar 로 승계한다(_restore 뒤에 읽어야
-        # book 복원이 덮어쓰지 않는다 — book 의 streak 필드는 마지막 *성공* 시점 값이라 항상 0).
+        # BLOCKER-1: 저장장애 degraded 승계. sidecar 로 streak 를 잇되(_restore 뒤 — book 의 streak
+        # 필드는 마지막 *성공* 시점 값이라 항상 0), **sidecar 도 book 과 같은 디렉터리라 디스크/권한
+        # 전면 장애에서는 함께 실패**한다(3차 검수 B1). 그래서 승계에만 의존하지 않고 부팅 시
+        # **저장 가능성을 직접 확인**한다 — 저장이 안 되는 상태에서 신규 진입을 하면 그 포지션이
+        # 영속되지 않아 유령이 되므로, probe 실패는 즉시(3회 대기 없이) degraded 로 본다.
         self._restore_degraded_sidecar()
+        self._persist()  # 저장 가능성 probe — 성공하면 streak=0, 실패하면 except 에서 1
+        if self.book_persist_consecutive_failures:
+            self.book_persist_consecutive_failures = max(
+                self.book_persist_consecutive_failures, _PERSIST_DEGRADED_THRESHOLD
+            )
+            log.critical(
+                "shadow_book_persist_unavailable_at_boot",
+                extra={"consecutive_failures": self.book_persist_consecutive_failures},
+            )
 
     # ------------------------------------------------------------------ F2 ③-b: 복합키 dedup·순회·해석
     def has_setup(self, symbol: str, strategy_id: str) -> bool:
@@ -912,7 +929,7 @@ class ShadowBook:
         ``compute_gross_exposure`` snap→last→avg 폴백 사다리의 **근사 미러** — shadow 는 broker prpr 부재라
         last_seen→entry 2단) + 무장 resting limit notional(주문 약정).
         """
-        if self.book_persist_consecutive_failures >= 3:
+        if self.book_persist_consecutive_failures >= _PERSIST_DEGRADED_THRESHOLD:
             return (
                 "shadow_book_persist_degraded: "
                 f"consecutive_failures={self.book_persist_consecutive_failures}"
@@ -2126,7 +2143,7 @@ class ShadowBook:
         if (
             not session_open
             or self._entry_paused
-            or self.book_persist_consecutive_failures >= 3
+            or self.book_persist_consecutive_failures >= _PERSIST_DEGRADED_THRESHOLD
         ):
             return
         # M-U7: EXIT lean 이면 하위 leg(2차+) 체결 보류(가격 터치여도 미체결 유지·취소 아님).
@@ -2827,10 +2844,18 @@ class ShadowBook:
             log.warning("shadow_book_degraded_sidecar_failed", extra={"error": repr(exc)[:200]})
 
     def _clear_degraded_sidecar(self) -> None:
-        """저장이 정상 복구되면 sidecar 를 제거해 다음 부팅이 degraded 를 승계하지 않게 한다."""
+        """저장 정상 복구 → sidecar 를 streak=0 으로 **덮어쓴다**(삭제 아님).
+
+        unlink 는 실패하면 낡은 streak 가 남아 **정상 부팅을 오차단**한다(3차 검수 HIGH). write 는
+        book 저장이 방금 성공한 직후라 같은 디렉터리에서 성공할 개연이 높고, 실패해도 다음 성공에서
+        다시 시도된다(streak>0 일 때만 승계하므로 0 갱신이 곧 해소)."""
         try:
-            self._degraded_sidecar_path().unlink(missing_ok=True)
-        except OSError as exc:
+            write_json(self._degraded_sidecar_path(), {
+                "consecutive_failures": 0,
+                "failure_total": self.book_persist_failure_total,
+                "at": utc_now().isoformat(),
+            })
+        except Exception as exc:
             log.warning("shadow_book_degraded_sidecar_clear_failed", extra={"error": repr(exc)[:200]})
 
     def _restore_degraded_sidecar(self) -> None:

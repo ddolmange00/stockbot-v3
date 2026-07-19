@@ -1936,9 +1936,57 @@ class TestPersistRecoveryFailSafe:
             book._persist()
         assert book.book_persist_consecutive_failures >= 3 and boom["n"] >= 3
 
-        monkeypatch.undo()
+        # **장애가 지속되는 중** 재시작 — sidecar 승계 + 부팅 probe 양쪽으로 degraded 가 유지돼야
+        # 한다(저장이 *복구*된 뒤라면 해소되는 것이 맞고, 그건 sidecar-clear 테스트가 검증한다).
         restored = _book(tmp_path)
         assert restored.book_persist_consecutive_failures >= 3, "재시작이 degraded 를 잃었다"
+
+    def test_total_write_outage_keeps_gate_across_restart(self, tmp_path, monkeypatch):
+        """3차 검수 B1: **디렉터리 전체 쓰기 불가**(디스크 full·권한)면 book 도 sidecar 도 못 쓴다 →
+        streak 승계가 불가능하다. 그때도 재시작 후 신규진입이 열리면 안 된다 — 저장이 안 되는 상태의
+        진입은 영속되지 않아 **유령 포지션**이 된다. 부팅 저장가능성 probe 가 이를 즉시 degraded 로
+        판정해야 한다(기존 테스트는 book 만 실패시켜 이 경로를 못 잡았다).
+        """
+        sl = self._sl()
+        book = _book(tmp_path)
+
+        def _fail_all(path, payload):
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr(sl, "write_json", _fail_all)
+        for _ in range(3):
+            book._persist()
+        assert book.book_persist_consecutive_failures >= sl._PERSIST_DEGRADED_THRESHOLD
+
+        # 재시작: book·sidecar 모두 여전히 쓰기 불가 → 부팅 probe 가 즉시 degraded 로 잡아야 한다.
+        restarted = _book(tmp_path)
+        assert restarted.book_persist_consecutive_failures >= sl._PERSIST_DEGRADED_THRESHOLD, (
+            "전면 쓰기 장애에서 재시작하자 신규진입 차단이 풀렸다(유령 포지션 위험)"
+        )
+
+    def test_sidecar_clear_failure_does_not_falsely_block_next_boot(self, tmp_path, monkeypatch):
+        """3차 검수 HIGH: 정상 복구 후 sidecar 정리가 실패해도 **다음 부팅이 오차단되면 안 된다**.
+        unlink 기반이던 구현은 삭제 실패 시 낡은 streak 가 남아 정상 상태를 차단했다."""
+        sl = self._sl()
+        book = _book(tmp_path)
+        real_write = sl.write_json
+
+        def _fail_book_only(path, payload):
+            if path.name == "shadow_book.json":
+                raise OSError("transient")
+            return real_write(path, payload)
+
+        monkeypatch.setattr(sl, "write_json", _fail_book_only)
+        for _ in range(3):
+            book._persist()
+        assert book.book_persist_consecutive_failures >= sl._PERSIST_DEGRADED_THRESHOLD
+
+        monkeypatch.undo()          # 저장 정상 복구
+        book._persist()             # 성공 → sidecar 가 streak=0 으로 갱신돼야
+        assert book.book_persist_consecutive_failures == 0
+
+        restarted = _book(tmp_path)
+        assert restarted.book_persist_consecutive_failures == 0, "해소된 degraded 가 다음 부팅을 오차단"
 
     def test_deeply_nested_json_is_corrupt_not_boot_crash(self, tmp_path):
         """BLOCKER-2: 깊게 중첩된 유효 JSON 은 RecursionError 를 던진다 — 구 코드는 (ValueError,
