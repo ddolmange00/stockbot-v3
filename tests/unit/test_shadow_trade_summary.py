@@ -5,6 +5,7 @@ summarize_shadow_trades. /pnl 커맨드·일일 digest 가 이 요약을 공유(
 """
 from __future__ import annotations
 
+import dataclasses as _dc
 from datetime import UTC, datetime
 
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
@@ -79,6 +80,31 @@ def test_closed_loss_trade_summarized(tmp_path):
     assert s.avg_net_r is not None and s.avg_net_r < s.avg_gross_r < 0
     b = s.by_strategy[0]
     assert b.net_win_rate == 0.0 and b.total_net_krw is not None and b.avg_net_r is not None
+
+
+def _strip_net(t):
+    """실 ClosedTrade 에서 net 만 제거(legacy pre-cost 원장 재현) — frozen dc.replace."""
+    lp = _dc.replace(t.outcome.pnl, realized_net_pnl_krw=None, realized_r_multiple=None)
+    return _dc.replace(t, outcome=_dc.replace(t.outcome, pnl=lp))
+
+
+def test_mixed_net_population_suppresses_net(tmp_path):
+    """mixed(net 일부 결측) → net_available False + 집계·버킷 net 전부 None(partial net 오표시 금지).
+
+    quant-review F4: 기존 테스트는 empty→False·all-net→True 만 덮어 핵심 honesty 분기
+    (legacy/mixed→False)가 미고정이었다. 이 락이 부분 net 누출 회귀를 잡는다."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    real = load_shadow_closed_trades(_log_dir)[0]
+    legacy = _strip_net(real)  # net 없는 legacy 1건 합성
+    s = summarize_shadow_trades([real, legacy])
+    assert s.n_closed == 2
+    assert s.net_available is False          # 하나라도 net 결측 → 전역 False
+    assert s.total_net_krw is None and s.avg_net_r is None
+    assert s.net_wins is None and s.net_losses is None and s.net_win_rate is None
+    assert all(b.total_net_krw is None and b.avg_net_r is None for b in s.by_strategy)
+    assert s.total_gross_krw is not None      # gross 는 정상(2건 집계)
 
 
 def test_net_reads_persisted_attribution_without_recompute(tmp_path):

@@ -123,21 +123,20 @@ class ShadowPerfReader:
         reasoning_rows = self._reasoning_feed(open_trades, closed)
         self._attach_names(open_rows, closed_rows, reasoning_rows)
         # net 은 청산 시 영속된 attribution 직독 — 집계 대상 closed 가 전부 net 을 가질 때만 완전.
-        net_available = bool(closed) and all(
-            _net_pnl(t) is not None and _net_r(t) is not None for t in closed
-        )
+        # 이 단일 게이트를 모든 net-표시 메서드에 주입한다(스코프별 재계산 금지 → 부분 net 누출 차단).
+        net_available = self._net_available(closed)
         return {
             "mode": self._mode,
             "available": self._available(),
             "net_available": net_available,
-            "kpis": self._kpis(closed),
-            "pnl_series": self._pnl_series(closed),
+            "kpis": self._kpis(closed, net_available),
+            "pnl_series": self._pnl_series(closed, net_available),
             "growth": self._growth(closed),
             "entries": self._entries(open_trades, closed),
             "open_positions": open_rows,
             "closed_feed": closed_rows,
-            "by_archetype": self._by_archetype(closed),
-            "by_strategy": self._by_strategy(closed),  # D4: 정책축 병기(측정축 by_archetype 와 별개)
+            "by_archetype": self._by_archetype(closed, net_available),
+            "by_strategy": self._by_strategy(closed, net_available),  # D4: 정책축 병기
             "r_distribution": self._r_distribution(closed),
             "monthly_returns": self._monthly_returns(closed),
             "by_setup": self._by_setup(closed),
@@ -155,7 +154,17 @@ class ShadowPerfReader:
                     r["name"] = nm.get(r["symbol"], r["symbol"])
 
     # ------------------------------------------------------------------ aggregations
-    def _kpis(self, closed: list[ClosedTrade]) -> dict[str, Any]:
+    @staticmethod
+    def _net_available(closed: list[ClosedTrade]) -> bool:
+        """집계 대상 closed 가 전부 net(P&L·R)을 가질 때만 True — 부분/legacy 는 False.
+
+        전 net-표시 스코프(kpis·pnl_series·grouped)가 이 하나의 판정을 공유한다(shadow_trade_summary
+        SSOT 와 동일 규약). 하나라도 net 결측이면 어느 표면도 net 을 보이지 않는다(부분 net 오표시 금지)."""
+        return bool(closed) and all(
+            _net_pnl(t) is not None and _net_r(t) is not None for t in closed
+        )
+
+    def _kpis(self, closed: list[ClosedTrade], net_available: bool) -> dict[str, Any]:
         n = len(closed)
         if n == 0:
             return {"n_closed": 0, "win_rate": None, "net_win_rate": None,
@@ -165,12 +174,14 @@ class ShadowPerfReader:
                     "total_gross_krw": 0.0, "total_net_krw": None, "avg_holding_min": None}
         gross = [g for g in (_gross_pnl(t) for t in closed) if g is not None]
         rs = [r for r in (_gross_r(t) for t in closed) if r is not None]
-        # net = 청산 시 영속값 직독. 전부 net 을 가질 때만 net 지표 산출(부분은 None·정직).
+        # net = 청산 시 영속값 직독. 전역 게이트(net_available)가 True 일 때만 net 지표 산출 —
+        # 스코프별 재판정 금지(부분 net 누출 차단·state 와 동일 판정).
         net = [v for v in (_net_pnl(t) for t in closed) if v is not None]
         net_rs = [v for v in (_net_r(t) for t in closed) if v is not None]
-        net_complete = len(net) == n and len(net_rs) == n
+        net_complete = net_available
         net_wins = [v for v in net if v > 0]
         net_losses = [v for v in net if v < 0]
+        net_win_loss = len(net_wins) + len(net_losses)
         wins = [g for g in gross if g > 0]
         losses = [g for g in gross if g < 0]
         win_loss = len(wins) + len(losses)
@@ -189,7 +200,10 @@ class ShadowPerfReader:
         return {
             "n_closed": n,
             "win_rate": round(win_rate, 4) if win_rate is not None else None,
-            "net_win_rate": round(len(net_wins) / len(net), 4) if net_complete and net else None,
+            # net_win_rate 분모 = net_wins+net_losses(breakeven 제외) — 인접 gross win_rate 와 동일 관습.
+            "net_win_rate": (
+                round(len(net_wins) / net_win_loss, 4) if net_complete and net_win_loss else None
+            ),
             "avg_gross_r": round(expectancy_r, 4) if expectancy_r is not None else None,
             "avg_net_r": round(sum(net_rs) / len(net_rs), 4) if net_complete and net_rs else None,
             "profit_factor": round(profit_factor, 3) if profit_factor is not None else None,
@@ -205,13 +219,16 @@ class ShadowPerfReader:
             "avg_holding_min": round(avg_holding_min, 1) if avg_holding_min is not None else None,
         }
 
-    def _pnl_series(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+    def _pnl_series(
+        self, closed: list[ClosedTrade], net_available: bool = False
+    ) -> list[dict[str, Any]]:
         """일별 실현 gross+net + 누적(PnL 그래프: 막대=일별·선=누적). 청산일(entry date 근사) 오름차순.
 
-        net 은 청산 시 영속값 직독. 어느 하루라도 net 결측이면 net 계열 전체를 None(부분 net 누적 금지)."""
+        net 계열은 전역 게이트(net_available)가 True 일 때만 채운다 — 스코프별 재판정 대신 state 의
+        단일 판정을 받는다(net 없는 trade 가 date 필터로 먼저 빠져 net_missing 을 못 마킹하는 누출 차단).
+        _max_drawdown 은 gross 만 쓰므로 기본 False 로 호출(net 계열 무시)."""
         by_day_gross: dict[str, float] = defaultdict(float)
         by_day_net: dict[str, float] = defaultdict(float)
-        net_missing: set[str] = set()
         for t in closed:
             d = _exit_date(t)
             g = _gross_pnl(t)
@@ -219,11 +236,9 @@ class ShadowPerfReader:
                 continue
             by_day_gross[d] += g
             nv = _net_pnl(t)
-            if nv is None:
-                net_missing.add(d)
-            else:
+            if nv is not None:
                 by_day_net[d] += nv
-        net_complete = not net_missing
+        net_complete = net_available
         cumulative_gross = 0.0
         cumulative_net = 0.0
         out: list[dict[str, Any]] = []
@@ -401,12 +416,14 @@ class ShadowPerfReader:
         return rows[:_FEED_LIMIT]
 
     def _grouped_gross(
-        self, closed: list[ClosedTrade], key_fn: Callable[[ClosedTrade], str], key_name: str
+        self, closed: list[ClosedTrade], key_fn: Callable[[ClosedTrade], str], key_name: str,
+        net_available: bool,
     ) -> list[dict[str, Any]]:
-        """gross 성과를 임의 축(key_fn)으로 그룹핑 — by_archetype·by_strategy 공통 로직(SSOT·이원화 금지).
+        """gross+net 성과를 임의 축(key_fn)으로 그룹핑 — by_archetype·by_strategy 공통 로직(SSOT).
 
-        ``key_name`` = 결과 행의 축 필드명(setup_archetype / strategy_id). win_rate = wins / 집계가능 gross
-        건수(gross 부재는 분모 제외·정직)."""
+        ``key_name`` = 결과 행의 축 필드명(setup_archetype / strategy_id). win_rate = wins / 집계가능
+        gross 건수(gross 부재는 분모 제외·정직). net 은 **전역 게이트**(net_available)가 True 일 때만
+        버킷별 산출 — 버킷별 재판정 대신 state 의 단일 판정을 받는다(부분 net 오표시 차단·F2)."""
         groups: dict[str, list[ClosedTrade]] = defaultdict(list)
         for t in closed:
             groups[key_fn(t)].append(t)
@@ -416,30 +433,38 @@ class ShadowPerfReader:
             rs = [r for r in (_gross_r(t) for t in ts) if r is not None]
             net = [v for v in (_net_pnl(t) for t in ts) if v is not None]
             net_rs = [v for v in (_net_r(t) for t in ts) if v is not None]
-            net_complete = len(net) == len(ts) and len(net_rs) == len(ts)
             wins = sum(1 for g in gross if g > 0)
             net_wins = sum(1 for v in net if v > 0)
+            net_losses = sum(1 for v in net if v < 0)
+            net_win_loss = net_wins + net_losses
             out.append({
                 key_name: key,
                 "n": len(ts),
                 "win_rate": round(wins / len(gross), 4) if gross else None,
                 "avg_gross_r": round(sum(rs) / len(rs), 4) if rs else None,
                 "total_gross_krw": round(sum(gross), 2) if gross else 0.0,
-                "net_win_rate": round(net_wins / len(net), 4) if net_complete else None,
-                "avg_net_r": round(sum(net_rs) / len(net_rs), 4) if net_complete else None,
-                "total_net_krw": round(sum(net), 2) if net_complete else None,
+                # net_win_rate 분모 = net_wins+net_losses(breakeven 제외) — gross win_rate 관습 일치.
+                "net_win_rate": (
+                    round(net_wins / net_win_loss, 4) if net_available and net_win_loss else None
+                ),
+                "avg_net_r": round(sum(net_rs) / len(net_rs), 4) if net_available and net_rs else None,
+                "total_net_krw": round(sum(net), 2) if net_available else None,
             })
         return out
 
-    def _by_archetype(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+    def _by_archetype(
+        self, closed: list[ClosedTrade], net_available: bool
+    ) -> list[dict[str, Any]]:
         return self._grouped_gross(
-            closed, lambda t: t.entry.setup_archetype or "UNKNOWN", "setup_archetype"
+            closed, lambda t: t.entry.setup_archetype or "UNKNOWN", "setup_archetype", net_available
         )
 
-    def _by_strategy(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+    def _by_strategy(
+        self, closed: list[ClosedTrade], net_available: bool
+    ) -> list[dict[str, Any]]:
         # D4: 정책축(strategy_id) 병기 — 측정축(setup_archetype)과 별개(둘은 의도적으로 다른 축, R-트랙).
         return self._grouped_gross(
-            closed, lambda t: t.entry.strategy_id or "UNKNOWN", "strategy_id"
+            closed, lambda t: t.entry.strategy_id or "UNKNOWN", "strategy_id", net_available
         )
 
     # ---- 분석 블록(대시보드 표시 전용·측정/order-path 무접촉) --------------------

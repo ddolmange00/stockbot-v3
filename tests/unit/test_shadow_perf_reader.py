@@ -5,12 +5,14 @@ build_closed_trades로 집계(KPI·P&L 시계열·오픈/청산·archetype). 봇
 """
 from __future__ import annotations
 
+import dataclasses as _dc
 import json
 from datetime import UTC, datetime
 
 import pytest
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -101,6 +103,34 @@ def test_closed_loss_trade_aggregated(tmp_path):
     assert by_strat[0]["n"] == 1 and by_strat[0]["win_rate"] == 0.0
     assert by_strat[0]["avg_gross_r"] == pytest.approx(-1.5)
     assert by_strat[0]["avg_net_r"] == pytest.approx(-1.5796)
+
+
+def test_mixed_net_gate_suppresses_all_net_surfaces(tmp_path):
+    """quant-review F2 락: net 일부 결측이면 전역 게이트 False → 모든 net 스코프(kpis·series·버킷) 억제.
+
+    기존 결함(수정됨): _pnl_series·_grouped_gross 가 스코프별로 net-완전성을 재판정해, net 없는 trade 가
+    date 필터로 먼저 빠지면 top-level 은 net_available False 인데 series 는 net 을 실어 부분 net 이 샜다.
+    이제 state 의 단일 게이트를 주입받아 어느 표면도 부분 net 을 보이지 않는다."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    real = load_shadow_closed_trades(_log_dir)[0]
+    lp = _dc.replace(real.outcome.pnl, realized_net_pnl_krw=None, realized_r_multiple=None)
+    legacy = _dc.replace(real, outcome=_dc.replace(real.outcome, pnl=lp))
+    closed = [real, legacy]
+    reader = _reader(tmp_path)
+    assert reader._net_available(closed) is False
+    k = reader._kpis(closed, False)
+    assert k["total_net_krw"] is None and k["avg_net_r"] is None and k["net_win_rate"] is None
+    assert k["net_profit_factor"] is None
+    assert k["total_gross_krw"] is not None                       # gross 정상
+    series = reader._pnl_series(closed, False)
+    assert series and all(
+        r["realized_net_krw"] is None and r["cumulative_net_krw"] is None for r in series
+    )
+    assert all(r["realized_gross_krw"] is not None for r in series)  # gross 계열은 정상
+    for buckets in (reader._by_strategy(closed, False), reader._by_archetype(closed, False)):
+        assert all(b["total_net_krw"] is None and b["avg_net_r"] is None for b in buckets)
 
 
 def test_win_trade_and_pnl_series(tmp_path):

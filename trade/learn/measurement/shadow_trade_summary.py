@@ -68,15 +68,26 @@ def gross_r(t: ClosedTrade) -> float | None:
 
 
 def net_pnl(t: ClosedTrade) -> float | None:
-    """청산 시 영속된 realized net P&L(KRW). 비용 재계산 금지 — 원장값 직독(부재 시 None)."""
+    """청산 시 영속된 realized net P&L(KRW). 비용 재계산 금지 — 원장값 직독(부재·비유한 시 None).
+
+    isfinite 가드(gross_r·cohort 와 대칭): 라이브 경로는 항상 유한하고 reload 는 정규화하지만,
+    다른 경로가 NaN/Inf 필드를 직접 넣어도 sum→total_net 오염을 원천 차단(§3-J latent)."""
     pnl = t.outcome.pnl if t.outcome is not None else None
-    return pnl.realized_net_pnl_krw if pnl is not None else None
+    if pnl is None:
+        return None
+    v = pnl.realized_net_pnl_krw
+    return v if isinstance(v, (int, float)) and math.isfinite(v) else None
 
 
 def net_r(t: ClosedTrade) -> float | None:
-    """청산 시 영속된 net R(``PnlAttribution.realized_r_multiple`` — cohort_report 와 동일 필드)."""
+    """청산 시 영속된 net R(``PnlAttribution.realized_r_multiple`` — cohort_report 와 동일 필드).
+
+    isfinite 가드로 gross_r·cohort(비유한 r skip)와 대칭 — 비유한 net R 이 집계에 새지 않는다."""
     pnl = t.outcome.pnl if t.outcome is not None else None
-    return pnl.realized_r_multiple if pnl is not None else None
+    if pnl is None:
+        return None
+    v = pnl.realized_r_multiple
+    return v if isinstance(v, (int, float)) and math.isfinite(v) else None
 
 
 def entry_date(t: ClosedTrade) -> str | None:
