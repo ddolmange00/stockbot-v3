@@ -197,6 +197,34 @@ def test_realized_exit_order_drives_drawdown(tmp_path):
     assert rep.measures["net_r_drawdown"]["observed_max_drawdown_r"] == 2.0
 
 
+def test_entry_days_counts_only_the_judged_cohort(tmp_path):
+    """Codex 검수 HIGH-4 불변식: **진입 발생일은 판정 모집단(net 있는 alpha 코호트)에서만** 센다.
+
+    entry_days 는 표본 게이트의 두 축 중 하나다(n_closed 와 함께). 판정에서 제외된 거래(net 부재
+    legacy·운영 청산)가 다른 날짜를 갖고 있다는 이유로 entry_days 를 부풀리면, **판정에 쓰이지도
+    않는 거래가 표본 문턱을 대신 넘겨준다**. 현재 구현은 closed(=net 있는 alpha)에서만 세지만,
+    향후 필터 순서가 바뀌면 조용히 깨지는 자리라 불변식을 못 박는다.
+    """
+    from trade.shared.contracts.trade_journal import ExitReason
+
+    base = _base_trade(tmp_path)
+    # 판정 대상 3건이 전부 같은 날 → entry_days = 1
+    trades = [_mk(base, r=0.5, gross_pct=1.0, tid=f"T{i}", date="2026-06-01") for i in range(3)]
+    r0 = build_promotion_report(trades)
+    assert r0.n_closed == 3 and r0.n_entry_days == 1
+
+    # 판정 밖 거래를 서로 다른 날짜로 추가: net 부재(legacy) + 운영 청산(거버너 flatten)
+    trades.append(_mk(base, r=0.0, gross_pct=0.0, tid="Tlegacy", date="2026-06-05", strip_net=True))
+    ops = _mk(base, r=1.0, gross_pct=2.0, tid="OPS", date="2026-06-09")
+    trades.append(dc.replace(
+        ops, outcome=dc.replace(ops.outcome, exit_reason=ExitReason.RISK_GOVERNOR_FLATTEN)))
+
+    r1 = build_promotion_report(trades)
+    assert r1.n_entry_days == 1, "판정 밖 거래가 진입 발생일을 부풀렸다(표본 게이트 누수)"
+    assert r1.n_closed == 3
+    assert r1.excluded_incomplete == 1 and r1.excluded_operational == 1
+
+
 def test_default_config_is_owner_values():
     """config 기본값 = owner 2026-07-20 결정(회귀 락)."""
     c = DEFAULT_TIER1
