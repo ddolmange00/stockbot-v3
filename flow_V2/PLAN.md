@@ -83,6 +83,7 @@
 - [ ] **SH-4.2b 표본 수집기 분리:** daily/dd 완화+would-halt 마킹은 **R1(owner 2026-07-19)으로 이미 구현**(`_capital_halt_note`·`capital_halt_episodes`·`capital_halt_mode=record`). 잔여=①episodes 대시보드 노출 ②heat/max_positions 거절의 deny_ledger 흐름 검증. heat/max_positions는 **구조제약이라 shadow도 enforce 유지가 옳음**(완화 시 반사실-무효 표본) — 상세 [`risk/plan.md`](risk/plan.md) §표본 수집기 계약
 - [ ] **SH-4.2c 누적 DD 서킷 재검증:** `cumulative_drawdown_limit_pct=8.0`(`risk_engine.py:51`)은 E[MDD]=1.2533·σ·√T 기준 σ연20% 가정 시 3개월이면 12.5%로, 참 엣지가 있는 전략도 조기 차단한다. **owner 결정(2026-07-19) = 실측 σ̂ 재측정 후 상향**. 표본 부족(현 CLOSED 7건) 동안은 문헌 prior + 소표본 shrinkage 잠정값
 - [ ] **SH-4.3 계획 추가매수:** 사전 계획된 사다리와 수익 중 증량만 허용하고 `pyramid_add_unwired` 제거
+  - [ ] **SH-4.3-net-denom(quant-review F7):** net_r(영속 denom=`pos.per_share_risk`)과 gross_r(재계산 denom=`entry.initial_risk_per_share_krw` leg1)이 대시보드/`/pnl`에 나란히 표시된다. 생산자(`shadow_lifecycle.py`)는 피라미딩 시 `pos.per_share_risk`가 leg1에 고정된다고 주장 — 이 불변식이 사다리/불타기에서 실제 성립하는지 검증(깨지면 net_r>gross_r로 net이 gross보다 좋아 보이는 표시 사고). 피라미딩 배선 시 denominator parity 테스트 동반
 - [ ] **SH-4.4 동적 관리:** stop 단조상승·부분익절·time-stop·뉴스/패턴 무효화·EOD 정책 관통
 - [ ] **SH-4.5 상태 복구:** persist 전후 크래시·중복 event·손상 store에서 phantom position/trade가 생기지 않음
 

@@ -858,7 +858,7 @@
         tickRefresh({ reason: "tab:" + t });
         // 숨김 탭 0-size 차트 → 보일 때 resize (캐시 데이터가 있으면 즉시 재렌더)
         if (t === "returns" && latestShadowPerf) {
-          renderStockPnl(latestShadowPerf.pnl_series || []);
+          renderStockPnl(latestShadowPerf.pnl_series || [], Boolean(latestShadowPerf.net_available));
           renderStockGrowth(latestShadowPerf.growth || {});
         }
         if (t === "review" && latestShadowPerf) {
@@ -1250,7 +1250,7 @@
     document.querySelectorAll("#spPnlToggle button").forEach(b => b.addEventListener("click", () => {
       stockPnlGrain = b.dataset.grain; localStorage.setItem("sp_pnl_grain", stockPnlGrain);
       document.querySelectorAll("#spPnlToggle button").forEach(x => x.classList.toggle("active", x === b));
-      if (latestShadowPerf) renderStockPnl(latestShadowPerf.pnl_series || []);
+      if (latestShadowPerf) renderStockPnl(latestShadowPerf.pnl_series || [], Boolean(latestShadowPerf.net_available));
     }));
     (function initStockToggle(){ document.querySelectorAll("#spPnlToggle button").forEach(x => x.classList.toggle("active", x.dataset.grain === stockPnlGrain)); })();
 
@@ -1270,8 +1270,8 @@
             grid:{ color:x=>Number(x.tick?.value||0)===0 ? "rgba(139,148,158,0.34)" : "rgba(139,148,158,0.08)" } } },
       } });
     }
-    // 봇-off / 청산 0이면 빈 곡선(정직 offline).
-    function renderStockPnl(curve) {
+    // 봇-off / 청산 0이면 빈 곡선(정직 offline). useNet=true 면 net 계열, 아니면 gross.
+    function renderStockPnl(curve, useNet) {
       const el = $("spPnlChart"); if (!el) return;
       if (!chartOk()) { $("spPnlEmpty").innerHTML = '<div class="offline-note">Chart.js 로드 실패 (오프라인/CDN 차단)</div>'; return; }
       const raw = curve || [];
@@ -1281,16 +1281,19 @@
         return;
       }
       $("spPnlEmpty").innerHTML = "";
-      // 일/주/월 집계(aggregatePnl 재사용 — gross 필드 정규화).
-      const norm = raw.map(r => ({ date: r.date, pnl: Number(r.realized_gross_krw || 0), cumulative: Number(r.cumulative_gross_krw || 0), count: 0 }));
+      // 일/주/월 집계(aggregatePnl 재사용). net 완전 시 net 계열, 아니면 gross(전역 게이트).
+      const basis = useNet ? "net" : "gross";
+      const norm = raw.map(r => ({ date: r.date,
+        pnl: Number((useNet ? r.realized_net_krw : r.realized_gross_krw) || 0),
+        cumulative: Number((useNet ? r.cumulative_net_krw : r.cumulative_gross_krw) || 0), count: 0 }));
       const rows = aggregatePnl(norm, stockPnlGrain);
       const barColors = rows.map(r => Number(r.pnl || 0) >= 0 ? CH_UP : CH_DOWN);  // KR 손익 = 방향 색
       stPnlChart = upsertChart(stPnlChart, el, {
         type: "bar",
         data: { labels: rows.map(r => r.label), datasets: [
-          { type: "bar", label: "기간 실현 gross(KRW)", data: rows.map(r => r.pnl), backgroundColor: barColors,
+          { type: "bar", label: `기간 실현 ${basis}(KRW)`, data: rows.map(r => r.pnl), backgroundColor: barColors,
             borderWidth: 0, borderRadius: 5, maxBarThickness: 18, yAxisID: "yBar", order: 2 },
-          { type: "line", label: "누적 실현 gross(KRW)", data: rows.map(r => r.cumulative), borderColor: "#f2cc60",
+          { type: "line", label: `누적 실현 ${basis}(KRW)`, data: rows.map(r => r.cumulative), borderColor: "#f2cc60",
             backgroundColor: "rgba(242,204,96,0.08)", borderWidth: 2.5, fill: false, tension: 0.3,
             pointRadius: 2, pointHoverRadius: 6, yAxisID: "yCum", order: 1 },
         ] },
@@ -1427,13 +1430,26 @@
       latestShadowPerf = p;
       const k = p.kpis || {};
       const n = k.n_closed || 0;
-      // 상태 노트 — 모드(파티션)·청산 건수·gross-only·offline 명시.
+      // net(청산 시 영속 attribution) 완전할 때만 net 주 기준. 불완전(legacy/mixed)=gross fallback.
+      const useNet = Boolean(p.net_available);
+      // 상태 노트 — 모드(파티션)·청산 건수·주 기준(net|gross fallback)·offline 명시.
       if (!p.available) {
         $("spfStatus").innerHTML = '<div class="empty">섀도우 trade_events 없음 — 봇(shadow) 가동 후 반사실 청산이 쌓이면 채워집니다.</div>';
       } else {
-        $("spfStatus").innerHTML = `<div class="muted">파티션 <b>${esc(p.mode||"counterfactual")}</b> · 청산 ${fmt(n)}건 · <b>gross</b>(비용/net은 D2 후) · 오픈 ${fmt((p.open_positions||[]).length)}</div>`;
+        $("spfStatus").innerHTML = `<div class="muted">파티션 <b>${esc(p.mode||"counterfactual")}</b> · 청산 ${fmt(n)}건 · 주 기준 <b>${useNet?"net":"gross fallback(net 불완전)"}</b> · 오픈 ${fmt((p.open_positions||[]).length)}</div>`;
       }
-      $("spfKpis").innerHTML = [
+      // net 완전 = net KPI 를 주로(승률·총액·기대값·PF), gross 는 진단 병기. 불완전 = gross 주.
+      $("spfKpis").innerHTML = (useNet ? [
+        kpi("청산 트레이드", fmt(n)),
+        kpi("승률(net)", k.net_win_rate==null?"—":pct(k.net_win_rate*100,1), cls(k.net_win_rate!=null?k.net_win_rate-0.5:null)),
+        kpi("총 net(KRW)", fmt(k.total_net_krw), cls(k.total_net_krw)),
+        kpi("기대값 R(net)", k.avg_net_r==null?"—":num(k.avg_net_r,2)+"R", cls(k.avg_net_r), "평균 net R/건(비용 차감)"),
+        kpi("Net Profit Factor", k.net_profit_factor==null?"—":num(k.net_profit_factor,2)),
+        kpi("총 gross(KRW)", fmt(k.total_gross_krw), cls(k.total_gross_krw), "진단(비용 전)"),
+        kpi("MaxDD gross(KRW)", k.max_drawdown_krw==null?"—":fmt(k.max_drawdown_krw), cls(k.max_drawdown_krw)),
+        kpi("SQN gross", k.sqn==null?"—":num(k.sqn,2)),
+        kpi("평균 보유(분)", k.avg_holding_min==null?"—":num(k.avg_holding_min,1)),
+      ] : [
         kpi("청산 트레이드", fmt(n)),
         kpi("승률", k.win_rate==null?"—":pct(k.win_rate*100,1), cls(k.win_rate!=null?k.win_rate-0.5:null)),
         kpi("총 gross(KRW)", fmt(k.total_gross_krw), cls(k.total_gross_krw)),
@@ -1442,8 +1458,8 @@
         kpi("MaxDD(KRW)", k.max_drawdown_krw==null?"—":fmt(k.max_drawdown_krw), cls(k.max_drawdown_krw)),
         kpi("SQN", k.sqn==null?"—":num(k.sqn,2)),
         kpi("평균 보유(분)", k.avg_holding_min==null?"—":num(k.avg_holding_min,1)),
-      ].join("");
-      renderStockPnl(p.pnl_series || []);  // 일/주/월 막대 + 누적 선 (gross)
+      ]).join("");
+      renderStockPnl(p.pnl_series || [], useNet);  // 일/주/월 막대 + 누적 선 (net|gross)
       renderStockGrowth(p.growth || {});   // 성장 추세 3그래프 (R-multiple)
       renderRDist(p.r_distribution);       // 📊 R-멀티플 분포 (엣지 모양·skew)
       renderMonthly(p.monthly_returns);    // 월별 실현 R 히트맵
@@ -1472,17 +1488,19 @@
         { key:"exit_price_krw",label:"청산가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"exit_reason",label:"사유",render:v=>reasonBadge(v) },
         { key:"closed_qty",label:"수량",num:true },
+        { key:"net_pnl_krw",label:"net손익",num:true,render:v=>v==null?'<span class="muted">—</span>':`<span class="${cls(v)}">${fmt(v)}</span>` },
+        { key:"net_r",label:"net R",num:true,render:v=>rBadge(v) },
         { key:"gross_pnl_krw",label:"gross손익",num:true,render:v=>v==null?"—":`<span class="${cls(v)}">${fmt(v)}</span>` },
         { key:"gross_r",label:"gross R",num:true,render:v=>rBadge(v) },
         { key:"holding_min",label:"보유",render:v=>holdBadge(v) },
       ], true);
-      // S5: 셋업별 성과 + 일별 수익률 히트맵
+      // S5: 셋업별 성과 + 일별 수익률 히트맵 (net 완전 시 net 주·gross 병기)
       $("spByArchetype").innerHTML = table(p.by_archetype, [
         { key:"setup_archetype",label:"셋업(playbook)" },
         { key:"n",label:"표본",num:true },
-        { key:"win_rate",label:"승률",num:true,render:v=>v==null?"—":pct(v*100,1) },
-        { key:"avg_gross_r",label:"평균 gross R",num:true,render:v=>rBadge(v) },
-        { key:"total_gross_krw",label:"총 gross(KRW)",num:true,render:v=>v==null?"—":`<span class="${cls(v)}">${fmt(v)}</span>` },
+        { key:(useNet?"net_win_rate":"win_rate"),label:"승률",num:true,render:v=>v==null?"—":pct(v*100,1) },
+        { key:(useNet?"avg_net_r":"avg_gross_r"),label:useNet?"평균 net R":"평균 gross R",num:true,render:v=>rBadge(v) },
+        { key:(useNet?"total_net_krw":"total_gross_krw"),label:useNet?"총 net(KRW)":"총 gross(KRW)",num:true,render:v=>v==null?"—":`<span class="${cls(v)}">${fmt(v)}</span>` },
       ]);
       renderHeatmap(p.pnl_series || []);
       renderReasoningFeed(p.reasoning_feed || []);  // S6: AI Reasoning 진입 근거
