@@ -33,7 +33,7 @@ read-only — 주문/리스크/정책 변경 0. export 전용.
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +61,7 @@ from trade.shared.quant.market_regime import effective_demote_axes, effective_ma
 from trade.shared.quant.risk_metrics import unrealized_r_multiple
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
 from trade.shared.utils.time_utils import utc_now, utc_now_iso
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.scenario_template import TEMPLATE_BY_ID
@@ -146,19 +147,6 @@ def _finite(v: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return f if f == f and f not in (float("inf"), float("-inf")) else None
-
-
-def _parse_iso(ts: Any) -> datetime | None:
-    if not isinstance(ts, str) or not ts:
-        return None
-    raw = ts.strip()
-    if raw.endswith("Z"):
-        raw = raw[:-1] + "+00:00"
-    try:
-        dt = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
 def _age_minutes(created_iso: Any, now: datetime) -> float | None:

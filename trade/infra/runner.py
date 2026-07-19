@@ -34,8 +34,8 @@ import sys
 import threading
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
+from trade.shared.market_session import KST as _KST  # O-6: 리터럴 재선언 금지(SSOT)
 from trade.shared.utils.env_loader import (
     Settings,
     TraderEnvGuard,
@@ -46,7 +46,6 @@ from trade.shared.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
 
-_KST = ZoneInfo("Asia/Seoul")
 
 # fail-soft 데몬 반복 실패 로깅: 최초 + 이후 N회마다 warning 재승격(무한 스팸도, 최초 1회 후 영영
 # 침묵도 아닌 중간). 지속 실패가 첫 warning 뒤 debug 로만 강등돼 소실되던 결함을 닫는다(W7 item4).

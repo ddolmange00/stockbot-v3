@@ -123,3 +123,23 @@ def candidate_expires_at(trading_date: str, hours_from_open: float = 7.0) -> str
     base = datetime.strptime(trading_date, "%Y-%m-%d").replace(tzinfo=UTC)
     exp = base + timedelta(hours=hours_from_open)
     return exp.isoformat()
+
+
+def parse_iso_or_none(ts: object) -> datetime | None:
+    """ISO8601 문자열 → aware datetime (관대 파서 — O-6: 3중 재구현 통일 SSOT).
+
+    'Z' suffix 허용 · naive = UTC 간주(영속 타임스탬프는 전부 utc_now_iso()=aware 라 실무 no-op —
+    corrupt naive 입력이 aware 비교에서 TypeError 로 터지던 latent 만 봉합). 비문자/빈/파싱 실패 =
+    None(정직 degrade — 호출부가 스킵/폐기 판단). 소비처: surface_export(_parse_iso alias)·
+    scenario_queue 쿨다운 prune·scan_orchestrator now 파싱.
+    """
+    if not isinstance(ts, str) or not ts:
+        return None
+    raw = ts.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)

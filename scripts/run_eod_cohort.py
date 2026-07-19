@@ -20,7 +20,6 @@ import argparse
 import sys
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 _REPO = Path(__file__).resolve().parent.parent
 # 파일 경로 실행(launchd 가 `python scripts/run_eod_cohort.py`)은 repo root 가 sys.path 에 없어
@@ -38,11 +37,10 @@ from trade.learn.exit_attribution.cohort_report import (  # noqa: E402
     read_trade_events_span,
     trade_event_partition_paths,
 )
+from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
 from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR  # noqa: E402
 from trade.shared.utils.atomic_json import utc_now_iso, write_json  # noqa: E402
 from trade.shared.utils.provenance import current_git_sha, new_run_id  # noqa: E402
-
-_KST = ZoneInfo("Asia/Seoul")
 
 
 def main(argv: list[str] | None = None) -> int:

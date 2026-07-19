@@ -27,17 +27,16 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow, fetch_ohlcv_by_ticker
 from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.market_session import KST as _KST  # O-6: 리터럴 재선언 금지(SSOT)
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 
 _CACHE_VERSION = 1
-_KST = ZoneInfo("Asia/Seoul")
 
 # (date, submarket) -> {ticker: OhlcvSnapshotRow}. 기본 = 라이브 pykrx, 테스트는 주입으로 우회.
 ByTickerFetch = Callable[[str, str], dict[str, OhlcvSnapshotRow]]

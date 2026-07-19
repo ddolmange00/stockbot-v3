@@ -87,7 +87,7 @@ def ideal_entry_level(rec: object) -> float | None:
         try:
             band = rec.leg1_band()
             return _finite_pos(band.best)
-        except Exception:
+        except (TypeError, ValueError):  # O-6: EntryBandError(ValueError) + 산술/타입 결손만 — 광역 pass 금지
             pass
     e1b = _finite_pos(getattr(rec, "entry1_best", None))
     if e1b is not None:

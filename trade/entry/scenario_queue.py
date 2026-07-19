@@ -77,6 +77,7 @@ from trade.shared.paths import scenario_queue_path
 from trade.shared.utils.atomic_json import read_json, write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import is_expired
+from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
 
 try:
     import fcntl  # POSIX cross-process file lock (crypto scenario_queue / pullback_queue 패턴)
@@ -566,13 +567,6 @@ def _in_approach_band(rec: ScenarioRecord, mark: float, approach_pct: float) -> 
 
 def _cooldown_key(symbol: str, playbook: str) -> str:
     return f"{symbol.upper().strip()}|{playbook.strip()}"
-
-
-def _parse_iso(ts: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(ts)
-    except (TypeError, ValueError):
-        return None
 
 
 def _merged_raise_stop(record: ScenarioRecord, existing_stop: float) -> float:

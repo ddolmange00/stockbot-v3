@@ -25,7 +25,6 @@ import argparse
 import sys
 from datetime import date, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 _REPO = Path(__file__).resolve().parent.parent
 # 파일 경로 실행(launchd)은 repo root 가 sys.path 에 없어 engine import 실패 → 선삽입(run_calibration_report 선례).
@@ -44,10 +43,9 @@ from trade.learn.measurement.shadow_trade_summary import (  # noqa: E402
     summarize_shadow_trades,
 )
 from trade.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
+from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
 from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR  # noqa: E402
 from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
-
-_KST = ZoneInfo("Asia/Seoul")
 
 
 def _pct(x: float | None) -> str:

@@ -21,7 +21,6 @@ import shutil
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
@@ -47,14 +46,13 @@ from trade.learn.measurement.reject_rollup import (  # noqa: E402
     pyarrow_available,
     rollup_reject_to_parquet,
 )
+from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
 from trade.shared.paths import (  # noqa: E402
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
     first5m_volume_dir,
     measurement_reject_records_dir,
 )
-
-_KST = ZoneInfo("Asia/Seoul")
 
 
 def _mtime_date(path: Path) -> date:

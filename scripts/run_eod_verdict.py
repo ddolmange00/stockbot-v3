@@ -20,7 +20,6 @@ import argparse
 import sys
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 _REPO = Path(__file__).resolve().parent.parent
 # 스크립트 경로 실행(`python scripts/run_eod_verdict.py`)은 repo root가 sys.path에 없어
@@ -38,7 +37,7 @@ from trade.shared.paths import (  # noqa: E402
 )
 
 _MARKET = "KR"
-_KST = ZoneInfo("Asia/Seoul")
+from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
 
 
 def main(argv: list[str] | None = None) -> int:

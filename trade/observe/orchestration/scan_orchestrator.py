@@ -79,6 +79,7 @@ from trade.shared.contracts.scanner_models import (
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, new_run_id
+from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
 from trade.shared.utils.time_utils import utc_now_iso
 from trade.strategy.engine_registry import EngineToggleConfig
 from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY, rank
@@ -825,7 +826,7 @@ def _enqueue_written_scenarios(
     S4-6c1: 각 후보에 파일 루트 ``file_expires_at`` 를 per-item stamp 한 뒤 변환한다 — candidate_view
     (opaque 임베드)가 트레이더 루프의 per-tick 만료 드롭 좌표를 실어 나른다(구 loader C1 승계·게이트
     충실도 100%)."""
-    now = _parse_iso_now(now_iso)
+    now = _parse_iso(now_iso)
     if now is None:
         log.warning("scenario_enqueue_bad_now_iso", extra={"now_iso": now_iso})
         return
@@ -852,13 +853,6 @@ def _enqueue_written_scenarios(
             "scan_mode": scan_mode,
         },
     )
-
-
-def _parse_iso_now(now_iso: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(now_iso)
-    except (TypeError, ValueError):
-        return None
 
 
 def _update_thesis_tracking(store: WatchlistStore, candidate_path: Path, *, run_id: str) -> None:

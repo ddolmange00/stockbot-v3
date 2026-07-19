@@ -8,12 +8,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from trade.shared.market_session import KR_CONTINUOUS_OPEN, ScanProfile
+from trade.shared.market_session import KST as _KST  # O-6: 리터럴 재선언 금지(SSOT)
 from trade.shared.utils.time_utils import is_kr_continuous_session, utc_now
-
-_KST = ZoneInfo("Asia/Seoul")
 
 
 def _holiday_downgraded_profile(
