@@ -507,16 +507,46 @@ def main(argv: list[str] | None = None) -> None:
 
     # supervise() re-raises KeyboardInterrupt/SystemExit (operator stop / boot guard) so a
     # Ctrl-C or a guard sys.exit propagates cleanly; only genuine crashes restart.
+    from surface.telegram.notifier import BackgroundNotifier, TelegramNotifier
+
+    from trade.infra.notify import make_alert_sink
+    from trade.infra.runtime.observe_loop import _ALERT_LOG_NAME
+    from trade.infra.runtime.run_mode import RunMode, resolve_partition
     from trade.infra.runtime.supervisor import supervise
+    from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR
+
+    run_mode = RunMode.COUNTERFACTUAL if mode == "shadow" else RunMode.LIVE
+    partition = resolve_partition(
+        run_mode,
+        state_root=settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR,
+        log_root=settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR,
+    )
+    notifier = BackgroundNotifier(TelegramNotifier.from_settings(settings, timeout=4.0))
+    alert = make_alert_sink(
+        durable_log=partition.log_dir / _ALERT_LOG_NAME,
+        notify=notifier.send,
+        logger=log,
+    )
 
     try:
         if mode == "shadow":
-            supervise(lambda: _run_shadow(args.env_file))
+            report = supervise(lambda: _run_shadow(args.env_file), alert=alert)
         else:
             # order_loop.main is already supervised internally; the outer supervise only adds a
             # top-level restart if main() itself (boot) crashes with a non-guard exception.
-            supervise(lambda: _run_live(args.env_file))
+            report = supervise(lambda: _run_live(args.env_file), alert=alert)
+        log.info(
+            "runner_supervisor_exit",
+            extra={
+                "mode": mode,
+                "runs": report.runs,
+                "crashes": report.crashes,
+                "halted": report.halted,
+                "halt_reason": report.halt_reason,
+            },
+        )
     finally:
+        notifier.flush(10.0)
         stop.set()  # signal the scan thread to wind down (daemon; process exit also reaps it)
 
 

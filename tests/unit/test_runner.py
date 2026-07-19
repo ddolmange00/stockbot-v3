@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from trade.infra import runner
+from trade.infra.runtime.supervisor import SupervisorReport
 from trade.shared.utils.env_loader import Settings
 
 _KST = ZoneInfo("Asia/Seoul")
@@ -68,6 +69,81 @@ def test_boot_guard_failure_exits_nonzero(tmp_path):
     with pytest.raises(SystemExit) as exc:
         runner.main(["--env-file", str(p), "--no-scan", "--dry-dispatch"])
     assert exc.value.code == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "kis_env", "base", "partition_name"),
+    [
+        ("shadow", "paper", PAPER_URL, "counterfactual"),
+        ("live", "prod", PROD_URL, "live"),
+    ],
+)
+def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
+    tmp_path, monkeypatch, caplog, mode, kis_env, base, partition_name
+):
+    alerts: list[str] = []
+    captured: dict[str, object] = {}
+
+    class FakeTelegramNotifier:
+        @classmethod
+        def from_settings(cls, settings, *, timeout):
+            captured["telegram_timeout"] = timeout
+            return cls()
+
+    class FakeBackgroundNotifier:
+        def __init__(self, notifier):
+            captured["telegram_notifier"] = notifier
+
+        def send(self, message):
+            captured["notified"] = message
+            return True
+
+        def flush(self, timeout):
+            captured["flush_timeout"] = timeout
+
+    def fake_make_alert_sink(*, durable_log, notify, logger):
+        captured["durable_log"] = durable_log
+        captured["notify"] = notify
+        captured["logger"] = logger
+        return alerts.append
+
+    def fake_supervise(target, *, alert):
+        alert("SUPERVISOR HALTED: test crash storm")
+        return SupervisorReport(
+            runs=5,
+            crashes=5,
+            halted=True,
+            halt_reason="test crash storm",
+        )
+
+    monkeypatch.setattr(runner.threading.Thread, "start", lambda self: None)
+    monkeypatch.setattr(
+        "surface.telegram.notifier.TelegramNotifier", FakeTelegramNotifier
+    )
+    monkeypatch.setattr(
+        "surface.telegram.notifier.BackgroundNotifier", FakeBackgroundNotifier
+    )
+    monkeypatch.setattr("trade.infra.notify.make_alert_sink", fake_make_alert_sink)
+    monkeypatch.setattr("trade.infra.runtime.supervisor.supervise", fake_supervise)
+
+    runner.main([
+        "--env-file",
+        _env_file(tmp_path, mode=mode, kis_env=kis_env, base=base),
+        "--no-scan",
+    ])
+
+    assert alerts == ["SUPERVISOR HALTED: test crash storm"]
+    assert captured["durable_log"] == tmp_path / "logs" / partition_name / "alerts.jsonl"
+    assert captured["telegram_timeout"] == 4.0
+    assert captured["flush_timeout"] == 10.0
+    exit_record = next(record for record in caplog.records if record.msg == "runner_supervisor_exit")
+    assert (
+        exit_record.mode,
+        exit_record.runs,
+        exit_record.crashes,
+        exit_record.halted,
+        exit_record.halt_reason,
+    ) == (mode, 5, 5, True, "test crash storm")
 
 
 # --------------------------- scan scheduler ---------------------------
