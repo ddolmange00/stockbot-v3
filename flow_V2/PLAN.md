@@ -80,7 +80,7 @@
     - [ ] **SH-4.1a 체결 defer 상태머신:** SH-4.1b 데이터 후. lock 시 no-fill/defer, 첫 tradable에서 `min(반등가,최초block가)` fill(개선 금지), D7 영속·재시작 복원. 구현가능 코어(bid/ask 10단 잔량 파싱 `None≠0.0` = lock 신호 재료)는 Codex diff 확보(`feed_models.py`·`kis_feed.py`) — 소비자(밴드) 착지 시 함께 적용
     - [ ] **SH-4.1c KONEX ±15%:** 현재 universe(KOSPI/KOSDAQ) 밖 — KONEX 편입 시 board 계약 + 밴드 소스 동반
 - [ ] **SH-4.2 리스크 불변식:** 1R·gross·heat·동시 포지션·daily/DD would-halt를 모든 진입/추가매수에 적용
-- [ ] **SH-4.2b 표본 수집기 분리:** daily/dd 완화+would-halt 마킹은 **R1(owner 2026-07-19)으로 이미 구현**(`_capital_halt_note`·`capital_halt_episodes`·`capital_halt_mode=record`). 잔여=①episodes 대시보드 노출 ②heat/max_positions 거절의 deny_ledger 흐름 검증. heat/max_positions는 **구조제약이라 shadow도 enforce 유지가 옳음**(완화 시 반사실-무효 표본) — 상세 [`risk/plan.md`](risk/plan.md) §표본 수집기 계약
+- [ ] **SH-4.2b 표본 수집기 분리:** daily/dd 완화+would-halt 마킹은 **R1(owner 2026-07-19)으로 이미 구현**(`_capital_halt_note`·`capital_halt_episodes`·`capital_halt_mode=record`). 잔여=①episodes 대시보드 노출 ②heat/max_positions 거절의 deny_ledger 흐름 검증. heat/max_positions는 **구조제약이라 shadow도 enforce 유지가 옳음**(완화 시 반사실-무효 표본) — 상세 [`risk/plan.md`](risk/plan.md) §표본 수집기 계약. **정정(2026-07-20)**: ①"episodes 노출"은 배선돼 있었으나 `capital_halt_summary`가 book 최상위를 읽고 persist는 equity 하위에 써서 **실런타임 항상 count 0**이었음(658fed2에서 `_equity_block()` 통일 + 실 _persist 배치 락). 손수 픽스처가 프로덕션 중첩 미재현으로 거짓통과 → [[feedback-redesign-mustfix-inheritance-20260717]] 재확인
 - [ ] **SH-4.2c 누적 DD 서킷 재검증:** `cumulative_drawdown_limit_pct=8.0`(`risk_engine.py:51`)은 E[MDD]=1.2533·σ·√T 기준 σ연20% 가정 시 3개월이면 12.5%로, 참 엣지가 있는 전략도 조기 차단한다. **owner 결정(2026-07-19) = 실측 σ̂ 재측정 후 상향**. 표본 부족(현 CLOSED 7건) 동안은 문헌 prior + 소표본 shrinkage 잠정값
 - [ ] **SH-4.3 계획 추가매수:** 사전 계획된 사다리와 수익 중 증량만 허용하고 `pyramid_add_unwired` 제거
   - [ ] **SH-4.3-net-denom(quant-review F7):** net_r(영속 denom=`pos.per_share_risk`)과 gross_r(재계산 denom=`entry.initial_risk_per_share_krw` leg1)이 대시보드/`/pnl`에 나란히 표시된다. 생산자(`shadow_lifecycle.py`)는 피라미딩 시 `pos.per_share_risk`가 leg1에 고정된다고 주장 — 이 불변식이 사다리/불타기에서 실제 성립하는지 검증(깨지면 net_r>gross_r로 net이 gross보다 좋아 보이는 표시 사고). 피라미딩 배선 시 denominator parity 테스트 동반
@@ -129,10 +129,27 @@ Tier1 net expectancy≥0 · Sharpe 0.4·편중 50/40·cushion 절대값 유지 �
   - [x] **지표 1-5(순수 측정):** `promotion_metrics.py`(2026-07-20) — 연속손실(GSW E·x95+관측)·
     P&L집중도(HHI h⁺/h⁻·effN)·최대편중·회전 cushion·net-R MDD(E[MDD]=1.2533σ√T). hand-computed
     13테스트·독립검증. net 기준 MDD 포함(재작성 완료). `shadow_trade_summary` net 승격도 완료(00c5d98).
-  - [ ] **지표 6(안정성) = 계측 부재로 MISSING**(Codex 조사): 가용성비율·stale-block율·상태손상률·
-    누락event율·heartbeat 단절수·supervisor HALTED수 전부 신규 계측 필요 — 각 owner: heartbeat 단절/
-    supervisor=SH-6.2, stale-block=SH-2.4(`max_data_age_seconds` 현재 하드코딩 None), 상태손상=SH-4.5,
-    누락event=SH-5.2(builder typed diagnostics). 부재 데이터로 지표 날조 금지.
+  - [~] **지표 6(안정성) = 6축 중 "누락 event" 착수(2026-07-20)**: 결함 클래스 = "생산자는 있는데
+    누적기가 없다"(조사 2트랙 독립 수렴). 6축 판정: 가용성비율=MISSING · heartbeat 단절수=PARTIAL
+    (writer·180s 임계 있음·**스케줄러 plist 부재**·회복 시 마커 삭제로 누적 불가) · supervisor HALTED=
+    PARTIAL(supervise 실코드·`runner.py:514`가 shadow 경로서 반환값 폐기+alert 미전달 = live 대비 관측
+    비대칭) · 상태손상=MISSING(감지 8곳 전부 log만·카운터 0) · 누락event=MISSING → **일부 착수**.
+    - [x] **누락event 비가역분(658fed2)**: `_emit` 원장 기록 실패를 `journal_emit_failure_total`(단조)
+      +표본 200캡으로 세어 D7 영속·`performance.journal_health` 미러. 비-dict book 복원 무로그 return
+      정직화. **부수 실사고**: `capital_halt_summary`가 최상위 읽어 would-halt 패널 항상 count 0
+      (persist는 equity 하위) — `_equity_block()` 통일 + 배치 락 테스트(실 _persist 산출물).
+    - [ ] **가용성 비율(설계 확보·hot-path 배선은 개장 후)**: 분모=확정 KRX 세션표(관측파일 아님 —
+      죽은 시간이 100%로 계산되는 함정 차단) · 분자=같은 boot_id·seq+1·Δ≤120s 연속 체크포인트가
+      증명한 GOOD 구간만. tri-state(stale/reconcile/order-rtt): UNKNOWN은 분자 0(GOOD 승격 금지). shadow
+      무주문 order-rtt는 검증된 attempt=0∧outstanding=0일 때만 N/A-중립. 30s 주기 체크포인트를
+      `availability-YYYY-MM-DD.jsonl`(append_dated_jsonl)로. 상세 = [`infra/plan.md`](infra/plan.md).
+      **선결 3건**(추측 금지): ①shadow 계측 대상 루프 확정(order heartbeat가 6월 유령 stamp라 즉시
+      단절 오염) ②"reconcile 정상" 양성 이벤트 정의(현재 무기록=정상↔미실행 구분 불가) ③shadow HALT
+      alert 채널(`runner.py:514`).
+    - [ ] **상태손상 카운트 = SH-4.5** · **heartbeat 스케줄+누적 = SH-6.2** · **supervisor HALT 영속·
+      alert = SH-6.2**(`runner.py:514` 반환값 소비). builder ENTRY-없는-EXIT drop(`closed_trade_builder.py:96`)
+      typed diagnostics = SH-5.2. 전부 사후 창 판정 가능(관측일 유실 위험 0)이라 개장 후 배선. 부재
+      데이터로 지표 날조 금지.
   - [x] **리포트 생성기 + 대시보드(2026-07-20):** `promotion_report.py`(a0e6b4a) — gross% adapter·
     정렬 소유(생성기)·Tier 임계 config(owner 값)·None≠PASS·표본부족=INSUFFICIENT·net SSOT·테스트 7.
     대시보드 "Tier-1 승격 판정" 패널(74defe3) — 종합+기준별 verdict·측정만·날조 0. owner 결정 반영
