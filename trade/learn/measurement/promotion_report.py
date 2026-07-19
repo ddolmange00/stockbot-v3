@@ -1,0 +1,217 @@
+"""SH-7.4 Tier-1 승격 판정 REPORT — 순수 지표(promotion_metrics)를 PASS/FAIL/INSUFFICIENT 로 조립.
+
+측정·판정 근거 제공만 한다(auto-promotion·부작용 없음 — 학습층 규율: risk/주문 정책 자동변경 금지).
+계약 = flow_V2/risk/plan.md §승격 판정 계약 · flow_V2/learn/plan.md §표본 계약(owner 값 2026-07-20).
+
+불변식(실자본 게이트라 load-bearing):
+  · **None ≠ PASS**: 측정 불가(insufficient/undefined)한 기준은 INSUFFICIENT 이지 절대 PASS 아니다.
+    종합 verdict = 전 기준 PASS 여야 PASS · 표본 하한 미달 또는 INSUFFICIENT 존재(그리고 FAIL 없음)면
+    INSUFFICIENT · 하나라도 FAIL 이면 FAIL. None 이 통과로 읽히면 실자본 사고.
+  · **정렬 소유**: MDD·연속손실은 순서 의존이라 이 리포트가 시간순(청산일 근사 entry_date + trade_id)
+    정렬을 소유한다(순수 지표 모듈은 정렬 안 함·look-ahead-free).
+  · **net SSOT**: net-R 은 persisted `realized_r_multiple` 직독(shadow_trade_summary.net_r) — 재계산·이원화 0.
+  · net_expectancy = **정렬된 net_rs 의 raw 평균**(전 기준이 쓰는 동일 시퀀스·리포트 내부 일관). cohort_report
+    의 shrunk expectancy_r(prior 보정·별 목적)과는 다른 축 — 승격 게이트는 이 raw 평균을 본다.
+
+Tier-2(실자본·cohortxregime·검정력 표본)는 Phase-6 먼 얘기 → 확장점만 두고 여기서 짓지 않는다(하단 주석).
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from trade.learn.measurement.promotion_metrics import promotion_metrics
+from trade.learn.measurement.shadow_trade_summary import (
+    entry_date,
+    gross_pnl,
+    load_shadow_closed_trades,
+    net_r,
+)
+from trade.shared.contracts.trade_journal import ClosedTrade
+
+PASS = "PASS"
+FAIL = "FAIL"
+INSUFFICIENT = "INSUFFICIENT"
+
+# HHI 비교 허용오차: 완전 균등(h≈0)일 때 표본 수 차이로 h⁻·h⁺ 가 1e-17 규모로 갈리는 부동소수 노이즈를
+# 실제 집중도 차이로 오판(FAIL)하지 않게. HHI 의미 정밀도는 ~4자리라 1e-9 tol 은 진짜 차이를 안 가린다.
+_HHI_TOL = 1e-9
+
+
+@dataclass(frozen=True)
+class PromotionThresholds:
+    """Tier-1 승격 임계 — 버전된 단일 config(owner 결정 2026-07-20). Tier-1 은 shadow 조정 가능."""
+
+    version: str = "tier1-2026-07-20"
+    min_closed_n: int = 30              # 표본 하한(정상작동 확인 — MIN_CLOSED_N=50 prior신뢰와 별개 축)
+    min_entry_days: int = 15            # 서로 다른 진입 발생일
+    min_net_expectancy_r: float = 0.0   # net expectancy ≥ 0(Tier1 — 손해만 안 보면)
+    max_mdd_ratio: float = 1.5          # 관측 MDD / E[MDD] ≤ k(잠정·조임 안 함)
+    max_positive_dominance: float = 0.50  # 단일 최대수익 / 총 양수익
+    min_cost_cushion: float = 2.0       # 거래당 gross 규모(절대값) / 왕복비용
+    effn_win_divisor: float = 3.0       # effective_positive_n ≥ win_count / 이 값
+
+
+DEFAULT_TIER1 = PromotionThresholds()
+
+
+@dataclass(frozen=True)
+class CriterionResult:
+    name: str
+    observed: float | int | None
+    threshold: str
+    verdict: str
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name, "observed": self.observed, "threshold": self.threshold,
+            "verdict": self.verdict, "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
+class PromotionReport:
+    tier: str
+    config_version: str
+    overall: str
+    n_closed: int
+    n_entry_days: int
+    win_count: int
+    excluded_incomplete: int   # net 없는(legacy) 청산 제외 수 — 판정에서 정직 제외
+    criteria: tuple[CriterionResult, ...]
+    measures: dict[str, Any]   # raw promotion_metrics 출력(감사·표시)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tier": self.tier, "config_version": self.config_version, "overall": self.overall,
+            "n_closed": self.n_closed, "n_entry_days": self.n_entry_days,
+            "win_count": self.win_count, "excluded_incomplete": self.excluded_incomplete,
+            "criteria": [c.to_dict() for c in self.criteria], "measures": self.measures,
+        }
+
+
+def _gross_return_pct(t: ClosedTrade) -> float | None:
+    """거래당 gross 수익률 % = realized_gross_pnl / (entry_avg_fill x closed_qty) x 100. 산출 불가=None."""
+    g = gross_pnl(t)
+    if g is None or t.outcome is None:
+        return None
+    denom = t.entry.entry_avg_fill_price_krw * t.outcome.closed_qty
+    if not (isinstance(denom, (int, float)) and math.isfinite(denom) and denom > 0.0):
+        return None
+    r = g / denom * 100.0
+    return r if math.isfinite(r) else None
+
+
+def _judge(observed: float | int | None, ok: Callable[[float], bool]) -> str:
+    """None ≠ PASS: 측정 불가 = INSUFFICIENT(절대 PASS 아님)·아니면 임계 비교."""
+    if observed is None:
+        return INSUFFICIENT
+    return PASS if ok(observed) else FAIL
+
+
+def build_promotion_report(
+    source: str | Path | Iterable[ClosedTrade],
+    config: PromotionThresholds = DEFAULT_TIER1,
+) -> PromotionReport:
+    """Tier-1 승격 리포트. ``source`` = 파티션 dir 또는 이미 로드된 ClosedTrade[]. 측정·판정만."""
+    trades = load_shadow_closed_trades(source) if isinstance(source, (str, Path)) else list(source)
+
+    # net(persisted) 가진 청산만 판정(legacy net-없음은 정직 제외·카운트). 시간순 정렬 소유.
+    closed = [t for t in trades if t.outcome is not None and net_r(t) is not None]
+    excluded = sum(1 for t in trades if t.outcome is not None and net_r(t) is None)
+    closed.sort(key=lambda t: (entry_date(t) or "", t.entry.trade_id))
+
+    net_rs: list[float] = [v for v in (net_r(t) for t in closed) if v is not None]
+    # gross%: 전 청산이 산출 가능해야 net_rs 와 1:1 정렬. 하나라도 불가면 None(cost_cushion INSUFFICIENT).
+    gross_each = [_gross_return_pct(t) for t in closed]
+    gross_pcts = gross_each if gross_each and all(g is not None for g in gross_each) else None
+
+    m = promotion_metrics(net_rs, gross_return_pcts=gross_pcts)
+
+    n = len(net_rs)
+    entry_days = len({d for d in (entry_date(t) for t in closed) if d})
+    win_count = sum(1 for r in net_rs if r > 0.0)
+    net_expectancy = round(math.fsum(net_rs) / n, 4) if n else None
+
+    dd_ratio = m["net_r_drawdown"]["observed_to_expected"]
+    ls = m["losing_streak"]
+    streak_obs, x95 = ls["observed_max_losing_streak"], ls["x95"]
+    dom = m["max_positive_trade_dominance"]
+    conc = m["pnl_concentration"]
+    effn, hp, hn = conc["effective_positive_n"], conc["positive_hhi"], conc["negative_hhi"]
+    effn_floor = (win_count / config.effn_win_divisor) if win_count else None
+    cushion = m["cost_cushion"]
+
+    # 표본/진입일 미달 = INSUFFICIENT(표본부족 ≠ FAIL — 계약). 이게 아래 sample_ok 게이트로 종합을 좌우.
+    sample_ok = n >= config.min_closed_n and entry_days >= config.min_entry_days
+    criteria: list[CriterionResult] = [
+        CriterionResult("표본(청산 수)", n, f"≥ {config.min_closed_n}",
+                        PASS if n >= config.min_closed_n else INSUFFICIENT,
+                        "표본부족은 FAIL 아님"),
+        CriterionResult("진입 발생일", entry_days, f"≥ {config.min_entry_days}",
+                        PASS if entry_days >= config.min_entry_days else INSUFFICIENT),
+        CriterionResult("net expectancy(R)", net_expectancy, f"≥ {config.min_net_expectancy_r}",
+                        _judge(net_expectancy, lambda x: x >= config.min_net_expectancy_r),
+                        "정렬된 net_rs raw 평균"),
+        CriterionResult("MDD 배수(관측/E[MDD])",
+                        None if dd_ratio is None else round(dd_ratio, 4),
+                        f"≤ {config.max_mdd_ratio}",
+                        _judge(dd_ratio, lambda x: x <= config.max_mdd_ratio),
+                        "k 잠정·Tier1 shadow 조정 가능"),
+        CriterionResult("연속손실(관측 ≤ x95)", streak_obs,
+                        "≤ x95" if x95 is None else f"≤ {round(x95, 2)}",
+                        INSUFFICIENT if (streak_obs is None or x95 is None)
+                        else (PASS if streak_obs <= x95 else FAIL),
+                        f"x95={None if x95 is None else round(x95, 2)}"),
+        CriterionResult("최대 거래 편중", None if dom is None else round(dom, 4),
+                        f"≤ {config.max_positive_dominance}",
+                        _judge(dom, lambda x: x <= config.max_positive_dominance)),
+        CriterionResult("수익 집중(effN ≥ 승/3)", None if effn is None else round(effn, 4),
+                        "≥ 승거래수/3" if effn_floor is None else f"≥ {round(effn_floor, 4)}",
+                        INSUFFICIENT if (effn is None or effn_floor is None)
+                        else (PASS if effn >= effn_floor else FAIL)),
+        CriterionResult("손실 집중(h⁻ ≤ h⁺)", None if hn is None else round(hn, 4),
+                        "h⁻ ≤ h⁺" if hp is None else f"≤ h⁺={round(hp, 4)}",
+                        INSUFFICIENT if (hp is None or hn is None)
+                        else (PASS if hn <= hp + _HHI_TOL else FAIL),
+                        "1R 고정·anti-martingale 작동 직접 증거"),
+        CriterionResult("회전 cushion", None if cushion is None else round(cushion, 3),
+                        f"≥ {config.min_cost_cushion}",
+                        _judge(cushion, lambda x: x >= config.min_cost_cushion),
+                        "gross% 미완전이면 INSUFFICIENT"),
+    ]
+
+    # 종합: 표본 미달이면 판정 불가(INSUFFICIENT) — 작은 표본의 다른 verdict 는 신뢰 불가라 FAIL 로
+    # 승격시키지 않는다(계약 "표본부족 ≠ FAIL"). 표본 충분하면 FAIL > INSUFFICIENT > PASS.
+    if not sample_ok:
+        overall = INSUFFICIENT
+    else:
+        verdicts = {c.verdict for c in criteria}
+        overall = FAIL if FAIL in verdicts else (INSUFFICIENT if INSUFFICIENT in verdicts else PASS)
+
+    return PromotionReport(
+        tier="tier1", config_version=config.version, overall=overall,
+        n_closed=n, n_entry_days=entry_days, win_count=win_count,
+        excluded_incomplete=excluded, criteria=tuple(criteria), measures=m,
+    )
+
+
+# ── Tier-2 확장점(짓지 않음·설계 노트) ────────────────────────────────────────────────────
+# Tier-2(실자본 승격)는 Phase-6 게이트라 여기서 미구현. 착수 시 필요(learn/plan §표본 계약):
+#   · 검정력 표본: n >= max(((z_a+z_b)sigma_R/mu_R)^2, 25gamma3^2, 30) — sigma/gamma 실측 후.
+#   · cohortxregime 층화(archetype 3 x trend_state 3, 셀별 판정) + net expectancy CI 하한 > 0.
+#   · Sharpe ≥ 0.4 · MDD k ≤ 1.2 · 편중 ≤ 0.40(Tier-2 값) · DSR/PBO 다중검정.
+#   · Tier-2 임계는 관측 데이터 보기 前 고정(원칙 E — 커브핏 방지·Tier-1 과 달리 조정 불가).
+# build_promotion_report 에 config 만 갈아끼우는 게 아니라 별도 층화·검정력 로직이 필요하므로 별 함수.
+
+__all__ = [
+    "DEFAULT_TIER1",
+    "CriterionResult",
+    "PromotionReport",
+    "PromotionThresholds",
+    "build_promotion_report",
+]
