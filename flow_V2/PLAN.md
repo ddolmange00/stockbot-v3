@@ -54,6 +54,8 @@
 
 - [x] **SH-2.1 KIS limiter 단일화:** 완료(2026-07-19) — TraderEnvGuard 에 cap 일치 부트 검증 추가. main key == quote key 인데 `KIS_CALLS_PER_SEC`≠`KIS_QUOTE_CALLS_PER_SEC`(parse 정규화 후)면 fail-closed. quote-split 별도 키는 무충돌. 콜 경로 `shared_limiter` fail-soft warn 은 runtime backstop 으로 유지(무회귀). 테스트 5건 신설(`test_env_loader.py`)
 - [~] **SH-2.2 장중 provider:** foreign-member/short/sector/microstructure 생산자 실배선과 평일 응답 검증
+  - [x] **foreign_member(외국인 거래원 수급) 실배선 완료(2026-07-20)**: provider(`KisForeignMemberProvider`·probe-verified FHKST644400C0)는 이미 완성돼 있었고 `run_scan_once` 배선만 빠져 스케줄 스캔에서 구조적으로 안 켜졌다 → build 함수+bundle+param 배선(broker 동형·INTRADAY_HOT 전용·additive). **실데이터 검증 = 월요일 장중**(외국계 순매수 태그 실발화 확인)
+  - [ ] **supply(기관 매집)·short(공매도) provider 구현**: 파싱 함수는 실측 완료(`krx_investor_flow.fetch_investor_flow`·`krx_short_interest.fetch_short_balance` — 2026-05-31 authed probe)이나 **provider 클래스+build 함수가 없어** foreign 보다 미완성. KRX 데이터(KIS 아님)라 인증·캐시 설계 동반. 켜지면 `SCREENER_SUPPLY_LEADER`·`SCREENER_SHORT_SQUEEZE_SETUP` 도 함께 발화. **삭제 아닌 구현 대상**(KR 수급은 정밀 트레이더 필수 축 — owner 2026-07-20)
 - [x] **SH-2.3 NXT 범위 판정:** **보류 확정**(owner 위임 판단 2026-07-19). Phase 1은 정규장 shadow 완성이 목표이고 NXT 프리/애프터는 미시구조가 더 얇아 리스크가 크다. 제외가 아니라 보류이며 Phase 1 완료 후 재판단한다. dangling 경고는 실재하지 않았다 — `scan_profile.py`가 `runnable=False` + `not_runnable_reason`으로 이미 정직하게 fail-fast 한다(경고 스팸 아님·코드 무변경)
 - [ ] **SH-2.4 데이터 품질:** 완료봉·watermark·stale·provider provenance를 후보와 판단 기록에 유지
 - [ ] **SH-2.5 호출 예산:** 벌크 시세 probe 후 실제 앱키 단위 calls/sec·tick 예산을 고정
@@ -107,7 +109,24 @@
 - [ ] **SH-6.1 active runtime manifest:** 현재 mode·boot ID·PID·expected loop를 단일 상태로 영속
 - [ ] **SH-6.2 외부 watchdog:** hard-death·hang을 탐지하고 잘못된 과거 heartbeat는 무시
 - [ ] **SH-6.3 자동복구:** Python 예외뿐 아니라 프로세스 종료 후 bounded restart와 crash-loop breaker
-- [ ] **SH-6.4 알림 신뢰성:** durable 기록 후 전송, 실패 재시도, 성공 후 dedup
+- [~] **SH-6.4 알림 신뢰성:** durable 기록 후 전송, 실패 재시도, 성공 후 dedup
+  - **코어 배선은 완성**(2026-07-20 실사): notifier 실전송(httpx POST·비차단 큐·flush·httpx 로거 음소거)·
+    `make_alert_sink` durable-before-notify(log.critical → alerts.jsonl → fan-out)·두 루프 producer
+    (live ~40 sites·shadow 전이/로드실패/워치승격)·컴포넌트 테스트 39+. chat_id 실값 설정됨.
+  - [ ] **① 토큰 gate(owner 확인 필요)**: `TELEGRAM_BOT_TOKEN` 이 placeholder("your-")거나 비면
+    notifier 가 **자동 disabled → 폰 푸시 0**(`notifier.py:78,96-98`). 배선이 완벽해도 이게 gate.
+    확인 = `TelegramNotifier.from_settings(load_env(...)).enabled` (bool만 출력·비밀 미노출). 보안
+    가드가 env 접근을 차단하므로 **owner 만 실행 가능**.
+  - [ ] **② heartbeat_check 미배포**: hung/dead 루프의 **유일한** 텔레그램 소스(`heartbeat_check.py:109`)가
+    어디에도 스케줄 안 됨(restart_bot.sh DAEMONS·launchd plist 6종·launch.json 전부 0건) → 봇이 완전히
+    뻗으면 알림 0. launchd 잡 신설 필요(threshold 180s·`--env-file env/trade.env`). ⚠️ shadow 는
+    order 루프를 안 돌리므로 `--loops observe` 로 한정해야 6월 유령 order stamp 로 오탐 안 남.
+  - [ ] **③ digest.plist `--env-file` 누락**: EOD 요약이 stdout-only(`run_daily_digest.py:150` 조건) →
+    텔레그램 미전송. plist ProgramArguments 에 인자 추가.
+  - [~] **④ runner supervise alert 배선**: shadow crash-storm HALT 가 텔레그램 미발화(observe_loop 은
+    내부 supervise 가 없어 `runner.py:514` 외부 supervise 가 유일 방어인데 alert 인자 부재). 배선 진행 중.
+  - [ ] **⑤ (owner 정책) shadow would-halt 알림**: 현재 `capital_halt_episodes` 는 record+표면 노출만이고
+    텔레그램 fan-out 없음. 폰에서 would-halt 를 받고 싶은지 owner 판단 후 배선.
 - [x] **SH-6.5 환경 위생:** 완료(2026-07-19). 토큰 캐시(access_token=비밀 at-rest)는 mkstemp 로 이미 0600 이었으나 회귀 락이 부재 → atomic_json primitive + KIS 토큰 캐시 E2E 양쪽에 0600 락 신설(chmod 0644·비-mkstemp 리팩터 시 world-readable 회귀 차단). 비밀 redaction 은 기존 다층 커버(`test_kis_config` repr/redacted·`test_live_boot`·`test_order_loop` boot_redacted·`test_logging`), httpx 라이브러리 로거 음소거는 [[feedback-http-client-secret-leak]]로 기배선. env/*.env 는 사용자 소유(앱 미기록)
 - [~] **SH-6.7 kill 경로가 취소에 의존하지 않을 것:** KRX CB 3단계(−20%)는 취소호가 포함 전 호가 접수 불가. **현재 shadow 시스템은 코어 만족(2026-07-20 직접 조사)** — `kill_switch.py` 에 cancel/flatten 로직 전무(상태 플래그일 뿐), kill=**신규 진입 동결**(거래소 수락 무의존 → CB-3 에서도 작동), resting BUY 는 phantom-flat 주장 없이 CRITICAL 수동취소 알림(`order_loop.py:5139-5152`). 테스트 락 = `test_kill_switch_blocks_entry`·`test_kill_switch_alerts_on_resting_buy`(자동취소 L3 deferred 명시)·`test_risk_engine` KILL_SWITCH_ON. **잔여=L3 자동취소 slice(라이브 점화)**: 그때 CB-3/하한가 lock 거부를 phantom-flat 로 처리 금지(거부=여전히 위험·재개 시 재시도·operator 알림·브로커 truth reconcile) — 요구사항 [`execute/plan.md`](execute/plan.md) 등재
 - [ ] **SH-6.6 품질 게이트:** pytest·ruff·mypy·coverage·문서 링크 검사가 실제 현행 source에서 통과
