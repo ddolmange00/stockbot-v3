@@ -15,6 +15,8 @@
   <array>
     <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
     <string>/Users/ljm/STOCKBOT_V3/scripts/run_daily_digest.py</string>
+    <string>--env-file</string>
+    <string>/Users/ljm/STOCKBOT_V3/env/trade.env</string>
   </array>
   <key>StartCalendarInterval</key>
   <array>

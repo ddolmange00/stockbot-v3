@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  STOCKBOT_V3 Shadow 외부 heartbeat watchdog.
+  observe heartbeat가 180초 넘게 running 상태로 멈추면 Telegram으로 에피소드당 1회 알린다.
+  Shadow는 order loop를 구동하지 않으므로 observe만 검사한다.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.stockbot.v3.heartbeat</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
+    <string>-m</string>
+    <string>trade.infra.runtime.heartbeat_check</string>
+    <string>--env-file</string>
+    <string>/Users/ljm/STOCKBOT_V3/env/trade.env</string>
+    <string>--threshold-sec</string>
+    <string>180</string>
+    <string>--loops</string>
+    <string>observe</string>
+    <string>--log-json</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>WorkingDirectory</key>
+  <string>/Users/ljm/STOCKBOT_V3</string>
+  <key>StandardOutPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_heartbeat.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_heartbeat.err</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>/Users/ljm</string>
+  </dict>
+</dict>
+</plist>
