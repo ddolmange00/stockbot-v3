@@ -182,12 +182,13 @@ def format_engines_embed(toggle: EngineToggleConfig) -> dict:
 
 
 def format_pnl_embed(summary: ShadowTradeSummary) -> dict:
-    """Summarize Gen2 shadow(counterfactual) 매매 성과 — 청산 건수·gross P&L·gross-R·전략별.
+    """Summarize Gen2 shadow(counterfactual) 매매 성과 — 청산 건수·net/gross P&L·R·전략별.
 
     소스 = ``shared/logs/counterfactual/trade_events*.jsonl``(D0 shadow) → ``build_closed_trades``
     멱등 페어링(FIFO 는 이미 수행) → :func:`summarize_shadow_trades`. 옛 Gen1 페이퍼 로그(死·부재
-    파일 → 영구 빈값)를 대체(R7-D2). **gross 전용**: 비용(commission/STT)은 미배선이라 net/R = None
-    (``net_available=False`` — 정직). 정밀 시계열/KPI 는 대시보드(ShadowPerfReader)가 제공한다.
+    파일 → 영구 빈값)를 대체(R7-D2). net(commission/STT 차감)은 청산 시 영속된 attribution 에서
+    직독 — ``net_available`` True 면 net 을 주 기준으로, gross 는 병기. net 불완전(legacy/mixed)이면
+    gross fallback(라벨 명시). 정밀 시계열/KPI 는 대시보드(ShadowPerfReader)가 제공한다.
     """
     if summary.n_closed == 0 and summary.n_open == 0:
         return {
@@ -196,28 +197,42 @@ def format_pnl_embed(summary: ShadowTradeSummary) -> dict:
             "color": 0x9E9E9E,
             "fields": [],
         }
-    win_rate = f"{summary.win_rate * 100:.0f}%" if summary.win_rate is not None else "—"
-    avg_r = f"{summary.avg_gross_r:+.2f}R" if summary.avg_gross_r is not None else "—"
+    use_net = summary.net_available
+    wr_value = summary.net_win_rate if use_net else summary.win_rate
+    r_value = summary.avg_net_r if use_net else summary.avg_gross_r
+    wins = summary.net_wins if use_net else summary.wins
+    losses = summary.net_losses if use_net else summary.losses
+    basis = "net" if use_net else "gross fallback(net 불완전)"
+    win_rate = f"{wr_value * 100:.0f}%" if wr_value is not None else "—"
+    avg_r = f"{r_value:+.2f}R" if r_value is not None else "—"
     fields: list[dict[str, Any]] = [
         {
             "name": "청산 trade",
-            "value": f"{summary.n_closed} (승 {summary.wins} · 패 {summary.losses}) · 오픈 {summary.n_open}",
+            "value": f"{summary.n_closed} (승 {wins} · 패 {losses}) · 오픈 {summary.n_open}",
         },
-        {"name": "승률 · 평균 gross R", "value": f"{win_rate} · {avg_r}"},
-        {"name": "누적 gross P&L", "value": f"{_won(summary.total_gross_krw)} 원 (gross 전용·비용 미배선)"},
+        {"name": f"승률 · 평균 {basis} R", "value": f"{win_rate} · {avg_r}"},
     ]
+    if use_net:
+        fields.append({"name": "누적 net P&L", "value": f"{_won(summary.total_net_krw)} 원"})
+    fields.append({"name": "누적 gross P&L", "value": f"{_won(summary.total_gross_krw)} 원"})
     if summary.by_strategy:
         lines = []
         for b in summary.by_strategy[: _MAX_FIELDS]:
-            r = f"{b.avg_gross_r:+.2f}R" if b.avg_gross_r is not None else "—"
-            wr = f"{b.win_rate * 100:.0f}%" if b.win_rate is not None else "—"
-            lines.append(f"`{b.strategy_id}` n={b.n} · {wr} · {r} · {_won(b.total_gross_krw)}원")
+            rv = b.avg_net_r if use_net else b.avg_gross_r
+            wrv = b.net_win_rate if use_net else b.win_rate
+            pnl = b.total_net_krw if use_net else b.total_gross_krw
+            r = f"{rv:+.2f}R" if rv is not None else "—"
+            wr = f"{wrv * 100:.0f}%" if wrv is not None else "—"
+            pnl_text = f"{_won(pnl)}원" if pnl is not None else "—"
+            lines.append(
+                f"`{b.strategy_id}` n={b.n} · {wr} · {r} · {pnl_text} · gross {_won(b.total_gross_krw)}원"
+            )
         fields.append(
-            {"name": "전략별 (gross R)", "value": "\n".join(lines)[:_FIELD_VALUE_MAX]}
+            {"name": f"전략별 ({basis} R)", "value": "\n".join(lines)[:_FIELD_VALUE_MAX]}
         )
     return {
         "title": "💰 반사실(shadow) 매매 요약",
-        "description": "Gen2 counterfactual trade_events 집계 — gross 손익(비용 미배선·net=None 정직).",
+        "description": f"Gen2 counterfactual TRADE_CLOSED 영속 P&L 집계 — {basis} 주 기준·gross 병기.",
         "color": 0xFF9800,
         "fields": fields,
     }

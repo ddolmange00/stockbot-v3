@@ -9,7 +9,10 @@ from datetime import UTC, datetime
 
 from scripts.run_daily_digest import build_digest, main
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.measurement.shadow_trade_summary import summarize_shadow_trades
+from trade.learn.measurement.shadow_trade_summary import (
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -47,11 +50,20 @@ def _partition(tmp_path):
 def test_build_digest_empty_is_honest():
     text = build_digest(summarize_shadow_trades([]), "2026-06-27", "거버너: 상태 파일 없음")
     assert "청산 0" in text
-    assert "비용 미배선" in text
+    # 빈 집합 = net 미완전 → gross fallback 라벨(구 "비용 미배선" 거짓 라벨 제거). net 을 사칭 안 함.
+    assert "gross fallback(net 불완전)" in text
+    assert "누적 net" not in text
     assert "거버너:" in text
 
 
-def test_build_digest_has_strategy_lines():
+def test_build_digest_net_present_shows_net_primary(tmp_path):
+    """청산 1건(net 보유) → digest 가 net 주 기준·gross 병기, 거짓 "비용 미배선" 라벨 없음(F1)."""
+    log_dir = _partition(tmp_path)
+    summary = summarize_shadow_trades(load_shadow_closed_trades(log_dir))
+    text = build_digest(summary, "2026-06-27", "거버너: kill=off")
+    assert "평균 net R" in text
+    assert "누적 net" in text and "gross" in text  # net 주 기준 + gross 병기
+    assert "비용 미배선" not in text and "gross fallback" not in text
     text = build_digest(
         summarize_shadow_trades([]), "2026-06-27", "거버너: kill=off · auto-kill —"
     )

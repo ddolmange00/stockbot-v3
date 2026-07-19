@@ -2,12 +2,13 @@
 """R7-D5 — 일일 반사실(shadow) 매매 다이제스트 (launchd/수동 래퍼·봇-off·읽기 전용).
 
 장 마감 후 RunMode 파티션(기본 counterfactual=shadow)의 ``trade_events`` 원장에서 **당일 진입분**을
-집계해 건수·전략별 gross-R·거버너 상태 스냅샷을 한 줄 요약으로 만든다. 텔레그램이 설정돼 있으면
-(BackgroundNotifier·기존 알림 경로 재사용) 발송하고, 미설정(--env-file 미지정 또는 토큰/chat 부재)이면
-stdout 으로만 출력한다(env 미설정 시 stdout).
+집계해 건수·전략별 net-R(+gross 병기)·거버너 상태 스냅샷을 한 줄 요약으로 만든다. 텔레그램이 설정돼
+있으면 (BackgroundNotifier·기존 알림 경로 재사용) 발송하고, 미설정(--env-file 미지정 또는 토큰/chat
+부재)이면 stdout 으로만 출력한다(env 미설정 시 stdout).
 
-정직(날조 금지): 비용(commission/STT) 미배선 → net/R = None, 여기서는 **gross R** 로만 집계
-(``net_available=False``). 거버너 스냅샷은 dashboard.json(SystemStatus)에서 읽되 생산자가 안 실은 값은
+정직(날조 금지): net(commission/STT 차감)은 청산 시 영속된 attribution 에서 직독한다(재계산 금지).
+net 완전(``net_available`` True)이면 net 주 기준·gross 병기, 불완전(legacy/mixed)이면 gross
+fallback(라벨 명시). 거버너 스냅샷은 dashboard.json(SystemStatus)에서 읽되 생산자가 안 실은 값은
 '—'(honest blank). 진입일 귀속(entry_date) = day-sleeve 는 진입=청산 같은 날이라 당일 청산분을 담고,
 전일 진입 swing 의 당일 청산은 별도 트랙(D5 는 당일 진입 활동 요약).
 
@@ -71,20 +72,38 @@ def _governor_line(state_root: str) -> str:
 
 
 def build_digest(summary: ShadowTradeSummary, date_str: str, governor: str) -> str:
-    """요약 + 거버너 → 텔레그램/stdout 다이제스트 텍스트(순수·테스트 가능)."""
-    wr = f"{summary.win_rate * 100:.0f}%" if summary.win_rate is not None else "—"
-    avg_r = f"{summary.avg_gross_r:+.2f}R" if summary.avg_gross_r is not None else "—"
+    """요약 + 거버너 → 텔레그램/stdout 다이제스트 텍스트(순수·테스트 가능).
+
+    net(청산 시 영속) 완전하면 net 주 기준·gross 병기, 불완전(legacy/mixed)이면 gross fallback(라벨)."""
+    use_net = summary.net_available
+    wr_value = summary.net_win_rate if use_net else summary.win_rate
+    r_value = summary.avg_net_r if use_net else summary.avg_gross_r
+    wins = summary.net_wins if use_net else summary.wins
+    losses = summary.net_losses if use_net else summary.losses
+    basis = "net" if use_net else "gross fallback(net 불완전)"
+    wr = f"{wr_value * 100:.0f}%" if wr_value is not None else "—"
+    avg_r = f"{r_value:+.2f}R" if r_value is not None else "—"
     lines = [
         f"📊 [SHADOW] 일일 요약 {date_str}",
-        f"청산 {summary.n_closed} (승 {summary.wins} · 패 {summary.losses}) · 오픈 {summary.n_open}",
-        f"승률 {wr} · 평균 gross R {avg_r} · 누적 gross {summary.total_gross_krw:,.0f}원 (비용 미배선)",
+        f"청산 {summary.n_closed} (승 {wins} · 패 {losses}) · 오픈 {summary.n_open}",
+        f"승률 {wr} · 평균 {basis} R {avg_r}",
     ]
+    if use_net:
+        lines.append(f"누적 net {summary.total_net_krw:,.0f}원 · gross {summary.total_gross_krw:,.0f}원")
+    else:
+        lines.append(f"누적 gross {summary.total_gross_krw:,.0f}원")
     if summary.by_strategy:
-        lines.append("전략별(gross R):")
+        lines.append(f"전략별({basis} R · gross 병기):")
         for b in summary.by_strategy:
-            r = f"{b.avg_gross_r:+.2f}R" if b.avg_gross_r is not None else "—"
-            bwr = f"{b.win_rate * 100:.0f}%" if b.win_rate is not None else "—"
-            lines.append(f"  {b.strategy_id} n={b.n} · {bwr} · {r} · {b.total_gross_krw:,.0f}원")
+            rv = b.avg_net_r if use_net else b.avg_gross_r
+            wrv = b.net_win_rate if use_net else b.win_rate
+            pnl = b.total_net_krw if use_net else b.total_gross_krw
+            r = f"{rv:+.2f}R" if rv is not None else "—"
+            bwr = f"{wrv * 100:.0f}%" if wrv is not None else "—"
+            pnl_text = f"{pnl:,.0f}원" if pnl is not None else "—"
+            lines.append(
+                f"  {b.strategy_id} n={b.n} · {bwr} · {r} · {pnl_text} · gross {b.total_gross_krw:,.0f}원"
+            )
     lines.append(governor)
     return "\n".join(lines)
 

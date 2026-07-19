@@ -148,7 +148,10 @@ def test_pnl_summary(tmp_path: Path) -> None:
     vals = {f["name"]: f["value"] for f in emb["fields"]}
     assert "청산 trade" in vals
     assert "1" in vals["청산 trade"]
-    assert "전략별 (gross R)" in vals
+    # net 완전(청산 1건 net 보유) → net 주 기준·gross 병기(구 "gross 전용·비용 미배선" 라벨 제거)
+    assert "누적 net P&L" in vals and "누적 gross P&L" in vals
+    assert "전략별 (net R)" in vals
+    assert "gross" in vals["전략별 (net R)"]  # 전략 라인에 gross 병기
 
 
 # --------------------------------------------------------------------------- #
