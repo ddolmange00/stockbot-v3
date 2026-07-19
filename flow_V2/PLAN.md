@@ -116,9 +116,11 @@
 
 ### SH-7 — Shadow 성과 승격 기준
 
-**2단 구조 (owner 승인 2026-07-19):** Tier 1 = Phase 1 졸업(정확히 작동하고 파산하지 않는가) ·
-Tier 2 = 실자본(엣지가 우연이 아닌가). Phase 1 완료는 **엣지의 통계적 증명이 아니다** — 검정력
-기준 필요 표본이 155~619거래라 Phase 1 완료 조건이 될 수 없다.
+**2단 구조 (owner 승인):** Tier 1 = Phase 1 졸업(정확히 작동하고 파산하지 않는가) · Tier 2 =
+실자본(엣지가 우연이 아닌가). Phase 1 완료는 **엣지의 통계적 증명이 아니다** — 검정력 기준 필요
+표본이 155~619거래라 Phase 1 완료 조건이 될 수 없다. **owner 결정(2026-07-20)**: Tier1 표본 30 ·
+Tier1 net expectancy≥0 · Sharpe 0.4·편중 50/40·cushion 절대값 유지 · MDD k 보수적 조임 안 함
+(잠정·Tier1 shadow 조정 가능·Tier2 관측 前 고정). 승인 상세 = [`learn/plan.md`](learn/plan.md) 조정 정책.
 
 - [x] **SH-7.1 표본 계약:** 고정 완료 — [`learn/plan.md`](learn/plan.md) §표본 계약
 - [x] **SH-7.2 성과 계약:** 고정 완료 — [`risk/plan.md`](risk/plan.md) §승격 판정 계약
@@ -131,13 +133,11 @@ Tier 2 = 실자본(엣지가 우연이 아닌가). Phase 1 완료는 **엣지의
     누락event율·heartbeat 단절수·supervisor HALTED수 전부 신규 계측 필요 — 각 owner: heartbeat 단절/
     supervisor=SH-6.2, stale-block=SH-2.4(`max_data_age_seconds` 현재 하드코딩 None), 상태손상=SH-4.5,
     누락event=SH-5.2(builder typed diagnostics). 부재 데이터로 지표 날조 금지.
-  - [ ] **잔여(리포트 생성기·owner 게이트 시 집행):** ①gross return % adapter(ClosedTrade→
-    cost_cushion 입력·net-R÷비용 단위혼선 금지) ②net_rs 결정론 정렬 계약을 **호출자가 집행**
-    (MDD/streak 순서 의존 — 리포트 생성기가 as-of/provenance 순으로 전달·look-ahead 재검) ③리포트
-    생성기 + Tier 임계 게이트 ④**None≠PASS 계약 고정**(verdict 는 None="판정 불가·승격 금지", 절대
-    PASS 아님 — 순수 모듈이 강제 못 함, 호출자+계약서 lock) ⑤**owner 결정 2건**: cost_cushion 의
-    "gross edge" 의미(현재 절대값 평균=회전 적정성 체크·signed-edge 는 net expectancy 게이트 소관) ·
-    driftless E[MDD] 는 양(+)drift 코호트서 ratio 게이트를 관대하게 함 → k(1.5/1.2) 보정 시 반영
+  - [ ] **잔여(리포트 생성기 = 다음 착수):** ①gross return % adapter(ClosedTrade→cost_cushion
+    입력·net-R÷비용 단위혼선 금지) ②net_rs 결정론 정렬을 **생성기가 집행**(MDD/streak 순서 의존 —
+    as-of/provenance 순 전달·look-ahead 재검) ③리포트 생성기 + Tier 임계 게이트(값 = owner 확정분) ④
+    **None≠PASS 고정**(verdict None="판정 불가·승격 금지"·절대 PASS 아님). owner 결정 완료(2026-07-20):
+    cost_cushion=절대값(회전 적정성)·MDD k 잠정 유지(조임 안 함, Tier1 조정 가능).
 - [ ] **SH-7.5 대표님 승인:** Phase 1 완료와 Phase 2 착수 승인
 
 수치 임계는 데이터가 나온 뒤 유리하게 바꾸지 않는다. 먼저 기준과 변경 규칙을 고정하고 측정한다.

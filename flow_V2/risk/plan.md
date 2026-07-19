@@ -11,7 +11,9 @@ Risk는 허용량과 차단 이유를 결정하며 브로커 주문을 제출하
 
 - risk engine·sizer·portfolio allocator·kill/trading arm 관련 계약이 존재한다.
 - allocator cap이 live·shadow 런타임에서 소비되는 것은 2026-07-19 감사로 종결 기록됐다.
-- 승격 임계는 2026-07-19 owner 승인으로 아래 §승격 판정 계약에 고정됐다(2단 구조).
+- 승격 계약은 아래 §승격 판정 계약에 있다(2단 구조). **승인 범위(2026-07-20 정직화)**: owner 명시
+  승인 = 2단 구조·Tier1 표본 30·Tier1 net expectancy≥0·나머지 수치 "추천대로". MDD 배수 k 는
+  owner 지시로 보수적 조임 없이 잠정 유지(Tier1 shadow 조정 가능·Tier2 관측 前 고정 — [learn/plan.md](../learn/plan.md) 조정 정책).
 - risk 한도에 shadow/live 분기가 없다(`risk_engine.py` `TRADE_MODE` 분기 0건). Shadow에서도
   동일 한도가 걸려 표본 수집이 끊긴다. would-halt는 미배선(grep 0건)이다.
 
@@ -62,7 +64,10 @@ deny_ledger(`shadow_lifecycle.py:1246·1115`) 확인. heat 는 정상시 allocat
 backstop 블록만 deny. must-fix 락(`test_max_positions_block_emits_shadow_deny`). daily/dd
 would-halt(R1)+구조제약 enforce+반사실 포착(deny)+미러 노출 = 표본 수집기 계약 완결.
 
-## 승격 판정 계약 (SH-7.2·7.3 · owner 승인 2026-07-19)
+## 승격 판정 계약 (SH-7.2·7.3)
+
+> 승인 범위 = 위 §검증된 기준선 참조(2단 구조·Tier1 표본 30·net expectancy≥0 = owner 명시 승인 ·
+> 나머지 수치 = 문헌 근거 잠정값 "추천대로", Tier1 shadow 조정 가능·Tier2 관측 前 고정).
 
 절대 퍼센트 임계를 쓰지 않는다. MDD·연속손실은 표본 길이·승률의 함수이므로 고정 %는
 관측기간을 숨긴 채 짧은 표본을 통과시킨다.
@@ -78,7 +83,7 @@ would-halt(R1)+구조제약 enforce+반사실 포착(deny)+미러 노출 = 표�
 | 최대 거래 편중 | 단일 최대수익 거래 / 총 양수익 | ≤ 50% | ≤ 40% |
 | 수익 집중 | HHI effective N = `1/Σ(w⁺)²` | ≥ 승거래수/3 | 동일 |
 | 손실 집중 | HHI `h⁻` — 1R 고정·anti-martingale 작동의 직접 증거 | h⁻ ≤ h⁺ | 동일 |
-| 회전 | 거래당 gross edge / `DEFAULT_ROUND_TRIP_PCT`(0.33%) | ≥ 2.0 | ≥ 2.0 |
+| 회전 cushion | **거래당 gross 규모(절대값 평균)** / `DEFAULT_ROUND_TRIP_PCT`(0.33%) — "거래가 비용 대비 충분히 큰가"(회전 적정성). 엣지-비용 질문은 net expectancy 게이트 소관(owner 2026-07-20 (a)) | ≥ 2.0 | ≥ 2.0 |
 | 다중검정 | `dsr_promote`(0.95)·`pbo_promote`(0.20) 기존 상수 재사용 | — | 적용 |
 
 새 리터럴을 만들지 않는다. `MIN_CLOSED_N`(`trade_journal_cohort.py:31`)과
