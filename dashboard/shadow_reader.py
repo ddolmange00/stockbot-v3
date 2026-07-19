@@ -61,11 +61,17 @@ def cost_model_block() -> dict[str, Any]:
     기본 요율을 *파생*한다(import로 묶임, Codex 검수 2026-06-08 통합) — 두 경로의 기본 비용 가정이 조용히
     어긋날 수 없다. 그래서 화면이 보여주는 이 요율 = 페이퍼 체결의 기본 비용. (잔여: PaperBroker에 튜닝된
     PaperBrokerParams를 *주입*하면 분기 가능하나 현재 주입 배선 없음 — 켜질 때 이 패널이 주입값을 반영해야.)
-    tax_rate_pct=0.18은 placeholder이며 요율을 묻어두지 않고 드러낸다(비용모델 노후화 은폐 금지)."""
+
+    요율 성격이 서로 다르므로 화면도 구분해 노출한다(비용모델 노후화 은폐 금지):
+    ``tax_rate_pct`` = **법정 확정치**(2026-01-01 시행 증권거래세 환원) · ``commission_rate_pct``·
+    ``slippage_bps`` = **미튜닝 prior**(브로커 실요율·실측 슬리피지로 교정 대상). 수치는 전부
+    ``DEFAULT_KR_COST``에서 읽어 렌더한다 — 화면 문구에 요율을 재기입하면 SSOT 와 어긋난다
+    (2026-07-20 실사고: 힌트가 0.18% placeholder 라 단언하는데 바로 위 KPI 는 SSOT 0.20% 를
+    렌더해 한 화면이 자기를 부정했다)."""
     cm = DEFAULT_KR_COST
     return {
         "commission_rate_pct": cm.commission_rate_pct,  # 양방향(매수+매도) 각 부과, % of notional
-        "tax_rate_pct": cm.tax_rate_pct,                # 증권거래세, 매도만, % of notional (placeholder)
+        "tax_rate_pct": cm.tax_rate_pct,                # 증권거래세, 매도만, % of notional (법정 확정치)
         "slippage_bps": cm.slippage_bps,               # MARKET 체결 1면당, bps of price
         "round_trip_market_pct": round(cm.round_trip_pct(market_entry=True, market_exit=True), 4),
         "round_trip_limit_pct": round(cm.round_trip_pct(market_entry=False, market_exit=False), 4),

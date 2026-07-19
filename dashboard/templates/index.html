@@ -2258,7 +2258,8 @@
           `<div><div class="label">왕복(MARKET)</div><div class="v neg">${cm.round_trip_market_pct==null?"—":num(cm.round_trip_market_pct,3)+"%"}</div></div>`,
           `<div><div class="label">왕복(LIMIT)</div><div class="v">${cm.round_trip_limit_pct==null?"—":num(cm.round_trip_limit_pct,3)+"%"}</div></div>`,
         ].join("") + '</div>'
-        + '<div class="rq-hint muted">증권거래세 0.18%는 placeholder — 발효세율로 갱신 필요. gross 수익률에서 왕복비용을 빼야 net.</div>';
+        + '<div class="rq-hint muted">증권거래세 = <b>법정 확정치</b>(2026-01-01 시행 환원 · 코스피 0.05%+농특세 0.15%, 코스닥 0.20% → 양 시장 매도부담 동일). '
+        + '수수료·슬리피지는 <b>미튜닝 prior</b>라 실브로커 요율·실측 슬리피지로 교정 대상. gross 수익률에서 왕복비용을 빼야 net.</div>';
       // 과필터 측정
       const of = s.over_filter;
       if (!of) {

@@ -16,7 +16,11 @@ share one default rate source — Codex parity reviewed 2026-06-08):
   - slippage: bps of price, adverse to the trade, per MARKET fill side. LIMIT fills take none.
 
 ``tax_rate_pct`` is the VERIFIED 2026 statutory 증권거래세 rate (see field comment) — no longer a
-placeholder. ``commission_rate_pct`` (a KIS broker-schedule rate) and the FLAT ``slippage_bps``
+placeholder. Verification (2026-07-20, 다출처 CONFIRMED): 기재부 2025년 세제개편안 후속
+증권거래세법 시행령 개정 → 금투세 폐지에 따른 2023년 수준 환원, 2026-01-01 이후 양도분부터
+코스피 탄력세율 0%→0.05%(농특세 0.15% 유지), 코스닥·K-OTC 0.15%→0.20%, 코넥스 0.10% 유지
+(연합뉴스·조선·경향·머니투데이 2025-12-01 동시 보도 + 시행령 본문).
+``commission_rate_pct`` (a KIS broker-schedule rate) and the FLAT ``slippage_bps``
 remain to-be-tuned: the flat slippage is the conservative fallback only — the measurement path
 should prefer the size-aware model (engine/shared/quant/slippage.py) when ADV/sigma are known.
 
@@ -36,6 +40,16 @@ class KrCostModel:
 
     All three rates are non-negative finite. ``commission_rate_pct`` / ``tax_rate_pct`` are in
     PERCENT of notional; ``slippage_bps`` is in BASIS POINTS of price (1 bp = 0.01%).
+
+    ``tax_rate_pct`` is a SINGLE scalar for the whole universe, and that is only correct because
+    KOSPI and KOSDAQ happen to land on the SAME 0.20% seller burden in 2026 by different routes
+    (KOSPI 0.05% 거래세 + 0.15% 농특세 · KOSDAQ 0.20% 거래세, 농특세 없음). This is a coincidence
+    of the current rate schedule, NOT a structural identity -- they diverged as recently as the
+    pre-2023 schedule and KONEX sits at 0.10% today. So: if a future rate change moves one board
+    and not the other, or KONEX enters the universe (SH-4.1c), this scalar silently misprices a
+    board and MUST become per-board before that happens. Splitting it today would be unused
+    abstraction (both boards are 0.20%), so the guard is the statutory lock test instead
+    (``test_quant_cost_model.py`` -- it fails loudly when the rate moves, forcing this re-read).
     """
 
     commission_rate_pct: float = 0.015  # both sides, % of notional

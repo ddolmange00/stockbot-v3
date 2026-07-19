@@ -24,6 +24,24 @@ def test_module_default_constant_consistent():
     assert DEFAULT_KR_COST.round_trip_pct() == DEFAULT_ROUND_TRIP_PCT
 
 
+def test_statutory_tax_rate_is_locked_to_2026_schedule():
+    """법정 증권거래세율 자체를 잠근다 — 합계 0.33 락만으로는 세율 드리프트가 안 잡힌다.
+
+    합계 테스트는 tax 0.18 + slippage 6bps 로 바꿔도 0.33 이라 통과한다(상쇄). 세율은 법으로
+    정해진 값이라 튜닝 대상이 아니므로 별도로 못 박는다.
+
+    근거(2026-07-20 다출처 CONFIRMED): 금투세 폐지 후속 증권거래세법 시행령 개정으로 2026-01-01
+    이후 양도분부터 2023년 수준 환원 — 코스피 0.05%+농특세 0.15%, 코스닥 0.20%(농특세 없음) =
+    양 시장 매도부담 0.20%. 세율이 또 바뀌면 이 테스트가 먼저 깨져야 하고, 그때 KrCostModel
+    docstring 의 "단일 스칼라가 유효한 이유(두 시장 우연히 동률)"를 재검토한다 — 한쪽만 바뀌면
+    시장별 분리가 필요하다(코넥스 0.10% 도 같은 이유로 이 스칼라 밖).
+    """
+    assert DEFAULT_KR_COST.tax_rate_pct == pytest.approx(0.20)
+    # 매도측에만 부과 — 매수 왕복에 2회 실리면 net 이 과소계상된다.
+    buy_only = KrCostModel(commission_rate_pct=0.0, slippage_bps=0.0).round_trip_pct()
+    assert buy_only == pytest.approx(0.20)  # 왕복 1회분만
+
+
 def test_limit_legs_drop_slippage():
     m = KrCostModel()
     # both LIMIT → no slippage: 0.03 + 0.20 = 0.23
