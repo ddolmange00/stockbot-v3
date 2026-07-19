@@ -88,7 +88,7 @@ def main() -> None:
         for prefix in _protected_prefixes():
             if rel.startswith(prefix):
                 _deny(
-                    f"protected_path '{prefix}' 쓰기 = 주인님 승인(APPROVAL) 경계"
+                    f"protected_path '{prefix}' 쓰기 = 대표님 승인(APPROVAL) 경계"
                     f"(aibrain/PROFILE.yaml). 우회 말고 승인 절차로."
                 )
     except Exception:

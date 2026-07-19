@@ -677,7 +677,7 @@ def build_order_runtime(
         )
         if (live_feed_built and kosdaq_index_iscd) else None
     )
-    # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS lookup — kospi_regime_feed 와 동형 조건
+    # 상황인지 컨텍스트(flow_V2/manage/plan.md): 섹터 상대 RS lookup — kospi_regime_feed 와 동형 조건
     # (live feed 존재·미주입 시)에서 최신 완료 세션 anchor 로 boot 1회 build(전일 RS·day-cached). manage
     # 시점 _tick_protect 가 심볼별 정규화해 exit_forecast sector_bias 축으로 주입(shadow observe 와 단일
     # 소스 규칙). order 루프는 KR 전용(us_flow 는 별도 us_trade). fail-soft(None=sector_bias 0·byte-inert).
@@ -3515,7 +3515,7 @@ def _evaluate_and_submit_entry(
         rvol_band=activation.rvol_band,
         params=rt.observe.conviction_params,
     )
-    # C1b(owner 승인 2026-07-12·design_C1.md §C1b): conviction intent 게이트 — 강등-only(격상 금지·새
+    # C1b(owner 승인 2026-07-12·flow_V2/entry/plan.md): conviction intent 게이트 — 강등-only(격상 금지·새
     # 진입 경로 0). B/C 의 IMMEDIATE(시장가 추격)를 QUEUE(리테스트 대기)로 강등 → 아래 breakout_retest_
     # queue 가 기존 리테스트 사다리(계획 지정가 leg) 경로로 라우팅(지정가/사다리 진입은 등급 무관 허용 —
     # C 사이징 0.5x는 grade risk_multiplier 체인이 기존 담당). observe _dry_run_entry 와 같은 순수 함수
@@ -4741,7 +4741,7 @@ def _tick_protect(
                  or load_kr_earnings_soon(rt.interpretation_path.parent, symbol))
                 if rt.interpretation_path is not None else False
             )
-            # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 강도(±·eff 만·action_ok 불변).
+            # 상황인지 컨텍스트(flow_V2/manage/plan.md): 섹터 상대 RS 강도(±·eff 만·action_ok 불변).
             # catalyst 동형 caller-side 게이트 — working SELL/BUY 심볼은 스킵(진입/청산 진행 중이라
             # margin-tiebreaker 무의미) → None. lookup None/미분류 종목 → None(bias 0·byte-inert). 순수
             # 조회(추가 콜 0·polling 없음·day-cached SectorRsLookup 재사용).

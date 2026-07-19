@@ -3,7 +3,7 @@
 스윙 홀딩 중 완료 일봉 패턴 재판정 태그로 manage 프로파일(strategy_id)을 동족 스윙 전략으로
 갱신한다. 단타 승격(#20 ``_PROMOTE_SWING_STRATEGY``)과 별개 — 이미 SWING 인 자리의 패턴 정합.
 
-설계 = ``flow_V2/manage/plan_rescenario_pattern.md`` P-RS-3.
+현재 설계 계약 = ``flow_V2/manage/plan.md``의 Rescenario 절.
 """
 from __future__ import annotations
 

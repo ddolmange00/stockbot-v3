@@ -1,7 +1,7 @@
 # APPROVAL — 인간 승인 경계 (엔진 불변)
 
 > 자율 루프가 아래 영역에 **닿으면**: 자동 진행 금지 →
-> backlog item `status: awaiting-approval`로 기록 → 주인님께 통보 → 다음 안전한 작업으로.
+> backlog item `status: awaiting-approval`로 기록 → 대표님께 통보 → 다음 안전한 작업으로.
 > 승인은 "이 변경, 이 범위, 이 만료조건"으로 명시적으로 받는다.
 
 ---
@@ -45,8 +45,9 @@
 - 옵션 플래그 추가(default 값은 CHARTER 정책 따름)
 
 조건: required checks 통과 + rollback plan 기록.
-- `owner_approval_paths`(.env/시크릿) 접촉 → 자율 불가(주인님 승인).
-- `high_risk_review_paths`(broker/risk/settings/data) 접촉 → 자율 가능하되 **codex risk/safety review 필수**(derived-impact 강제). owner 승인 아님.
+- `owner_approval_paths`(.env/시크릿) 접촉 → 자율 불가(대표님 승인).
+- `high_risk_review_paths`(broker/risk/settings/data) 접촉 → 자율 가능하되 **독립 safety-auditor 검토 필수**
+  (derived-impact 강제). 이 검토는 대표님 승인과 별개다.
 
 ---
 

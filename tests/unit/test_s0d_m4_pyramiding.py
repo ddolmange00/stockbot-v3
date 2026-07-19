@@ -608,7 +608,7 @@ def test_deserialize_old_book_without_pyramid_fields_graceful(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# D-2: LLM 해석 불타기 veto (owner /loop 승인·plan_desk_report §2)
+# D-2: LLM 해석 불타기 veto (현행 manage 계약)
 # --------------------------------------------------------------------------- #
 
 class TestInterpretationAddVeto:

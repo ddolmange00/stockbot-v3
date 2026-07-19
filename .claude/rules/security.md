@@ -17,7 +17,7 @@
 > 계좌 변수가 절반-설정되면 config 빌더가 fail-closed. 이 예외는 **시세 read 전용 분리**에만
 > 적용되며, 두 개의 "거래 가능" 키 동시 주입은 여전히 절대 금지.
 
-## Discord 표면 Boot Guard (S6-B 무키 강제 — 구 v3_discord Phase 1-B 완화 폐기)
+## Discord 표면 Boot Guard
 
 **S6-B(2026-07-12): 표면 = 완전 무키.** 재설계 후 discord 봇은 trade 코어의 export 스냅샷·요청 마커만 소비한다 — 스캔·KIS 호출·주문 능력 전무. 라이브 스캔은 trade 러너 프로세스(env/trade.env)가 in-process로 수행하고, `/scan refresh`·`/watch_add`·`/watch_remove`는 요청 마커 파일만 남긴다.
 
@@ -28,11 +28,12 @@
 허용:
 - DISCORD_*·OLLAMA_*·DART / BOK / Naver 등 비-KIS 분석 키
 
-구 Phase 1-B "읽기전용 KIS 앱키 허용"(스캐너 in-process 시절)과 그 경로의 가드 `DiscordEnvGuard`는 **폐기(S7-W3)**. KIS 를 실사용하는 수동 도구(`trade/infra/scan_runner.py` CLI·`scripts/probe_kis_*`)는 `env/trade.env` + `TraderEnvGuard.check` 를 쓰고(D1: 스캐너-키 방화벽 폐지 — 주문 능력은 발주 게이트 4중 방어가 전담), 로컬/KRX 전용 도구(측정 러너·`scripts/run_eod_verdict.py`)는 무가드(로컬/KRX read-only).
+KIS 를 실사용하는 수동 도구(`trade/infra/scan_runner.py` CLI·`scripts/probe_kis_*`)는
+`env/trade.env` + `TraderEnvGuard.check`를 쓴다. 로컬/KRX 전용 측정 도구는 주문 능력을 갖지 않는다.
 
 구현 위치: `surface/discord/main.py` 부트 시퀀스. 강제: `tests/unit/test_env_loader.py::TestSurfaceEnvGuard`.
 
-## trade 러너 Boot Guard (TraderEnvGuard — 구 v3_trader 명칭 승계)
+## trade 러너 Boot Guard (TraderEnvGuard)
 
 - KIS_ENV는 반드시 "paper" 또는 "prod"
 - KIS_ENV=prod + ENABLE_TRADING=true → CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND 필수

@@ -1,5 +1,9 @@
 # STOCKBOT V3 뼈대 설계 — 외부 딥리서치 근거 (1차 웨이브)
 
+> **역사 참고자료.** 2026-06 뼈대 설계의 외부 근거이며 현재 코드 구현 사실이나 작업 큐가 아니다.
+> 현재 제품 계획은 [`PHASES.md`](../PHASES.md)와 [`flow_V2/PLAN.md`](../flow_V2/PLAN.md), 현행
+> 아키텍처 규칙은 [`.claude/rules/architecture.md`](../.claude/rules/architecture.md)를 따른다.
+>
 > 작성: 2026-06-17
 > 방법: 6-에이전트 병렬 웹리서치(WebSearch/WebFetch 1차출처 + GPT Pro xhigh 종합) + 메인 종합. 출처 URL 인용·원칙 A(날조 금지).
 > 목적: 척추·통합 설계(2026-06-16 초안, 현재 `trading_system_skeleton.md`로 흡수)를 외부 전문지식으로 검증·보강.

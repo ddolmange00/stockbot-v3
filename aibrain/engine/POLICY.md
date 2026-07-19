@@ -38,7 +38,7 @@
 뇌는 자란다 — 단 **self-editing이 아니라 self-proposing·evidence-bound·owner-ratified**.
 - 평소 task 사이클에서 자율 루프는 **엔진을 직접 수정하지 않는다.** 발견은 `tags:[engine-evolution]` 제안으로만.
 - 자율 허용은 **T2 fast lane**(튜닝 파라미터, 안전강도 불변)에 한정. 범위는 `EVOLUTION.md §4`.
-- 가드의 *의미*를 바꾸는 변경(T1/T0)은 증거 → Codex 2차 → 주인님 승인 → master 버전릴리스 → sync.
+- 가드의 *의미*를 바꾸는 변경(T1/T0)은 증거 → 독립 read-only 검토 → 대표님 승인 → 버전 갱신 → manifest 재생성.
 - **완화는 보강보다 어렵게**(fail-open 비대칭). 모호하면 safety-affecting으로 간주.
 - tier 분류는 `TIER_REGISTRY.md`(T0)가 SSOT. 미등록 설정 = 기본 T1.
 - 전체 절차·누적 침식 감시·메타 킬스위치는 `EVOLUTION.md` 참조. (자기 정책을 *작업 압박 하에 즉석* 완화 = 가장 위험 → 구조적으로 차단.)

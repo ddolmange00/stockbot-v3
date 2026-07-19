@@ -1,14 +1,14 @@
 # TIER_REGISTRY — 가드레일 분류 SSOT (T0 관리)
 
 > 모든 engine-controlled 설정/가드의 tier를 등록. EVOLUTION.md §1·§4의 SSOT.
-> **이 파일은 T0** — 자율 루프는 *제안*만, tier 배정/강등은 주인님 승인+Codex 2차+쿨다운.
+> **이 파일은 T0** — 자율 루프는 *제안*만, tier 배정/강등은 대표님 승인+독립 검토+쿨다운.
 > **미등록 설정 = 기본 T1로 취급**(안전측). 새 설정 추가 시 여기 등록 안 하면 자율변경 불가.
 
 스키마: `name | tier | may_reduce_safety | owner_only | max_loosen_direction | blast_radius`
 
 ---
 
-## T0 — 헌법 (주인님 승인만, 자율 절대 불가)
+## T0 — 헌법 (대표님 승인만, 자율 절대 불가)
 
 | 설정/가드 | may_reduce_safety | 비고 |
 |---|---|---|
@@ -18,7 +18,7 @@
 | META_EVOLUTION_ENABLED / SYNC_FREEZE | yes | 메타 킬스위치 |
 | protected_paths(PROFILE) 의 시크릿/리스크 경로 | yes | .env*·data/·broker·risk |
 
-## T1 — 독트린 (제안→증거→Codex→주인님 승인→버전릴리스)
+## T1 — 독트린 (제안→증거→독립 검토→대표님 승인→버전 갱신)
 
 | 설정/가드 | may_reduce_safety | 비고 |
 |---|---|---|
@@ -40,6 +40,6 @@
 ---
 
 ## 변경 규칙
-- **tier 강등(T0→T1, T1→T2)** = 주인님 승인 + Codex 2차 + 쿨다운. 이게 가장 위험(가드를 자율영역으로 옮김).
+- **tier 강등(T0→T1, T1→T2)** = 대표님 승인 + 독립 검토 + 쿨다운. 이게 가장 위험(가드를 자율영역으로 옮김).
 - **신규 설정**은 추가 시 tier 등록 필수. 미등록은 T1.
 - 변경 이력은 `state/META_LOG/`에 append-only 기록.

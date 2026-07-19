@@ -7,11 +7,11 @@
 > **읽기만** 하고, 사용자 조작(재스캔·워치 등록/제거)은 **요청 마커 파일**로만 코어(트레이드 러너)에 되돌린다.
 > 코드에 흩어진 docstring을 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 파일을 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../08_S6_surfaces/result.md · 도메인 red line = [../../.claude/rules/security.md](../../.claude/rules/security.md) §Discord 표면 Boot Guard · [../../.claude/rules/architecture.md](../../.claude/rules/architecture.md) §프로세스 토폴로지.
+> 현행 계획과 완료 조건 = [plan.md](plan.md). 도메인 red line은
+> [security.md](../../.claude/rules/security.md)와 [architecture.md](../../.claude/rules/architecture.md)를 따른다.
 
-**규모(실측 2026-07-12): `surface/` 하위 Python 파일 총 18개** — discord 15(실 모듈 9·`__init__` 마커 6) ·
-telegram 2(실 모듈 1·마커 1). `dashboard/`(웹 표시, 별도 top-level)는 §4에서 간단히 언급만 — 여기 카운트에는
-불포함.
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find surface -type f -name '*.py'` 결과로 확인한다. dashboard는 별도 최상위 모듈이다.
 
 ## 0. 표면 경계 다이어그램 (무키 · 무주문 · 편도)
 
@@ -127,13 +127,13 @@ honest-blank 렌더한다(부재=봇 export 전, 손상=구스키마/깨짐 — 
 
 ---
 
-## 5. 잔여 (실 env KIS 키 정리 · 평일 게이트 귀속 — 08_S6_surfaces/result.md §잔여 승계)
+## 5. 잔여 — 제품 단계 귀속
 
-| # | 잔여 | 해소 메커니즘 | 귀속 |
-|---|---|---|---|
-| 1 | **실 `discord.env` KIS 키 잔존 가능성** — 재설계 전 discord.env가 구 Phase 1-B 읽기전용 앱키를 담고 있었을 수 있음(비밀값이라 세션이 직접 확인 불가) | 봇 재기동 시 `SurfaceEnvGuard`가 즉시 fail-loud로 표면화 → owner 1회 정리 | 봇 재기동 절차(평일) |
-| 2 | **provenance 리터럴 `v3_discord.scanner`** — candidate_writer 생성자 문자열이 소멸한 구 네임스페이스를 그대로 유지(데이터 연속성상 의도적 보존) | 리네임 여부는 측정 파티션 join 영향 검토 동반 별도 판정 | S7 후속(별도 owner 판정 대기) |
-| 3 | **cross-process 큐레이션 레이스** — `CURATION_WRITE_LOCK`은 in-process 락이라, 러너 가동 중 별도 프로세스로 수동 `scan_runner` CLI를 실행하는 비권장 조합에서는 레이스가 잔존 | CLI 거취(폐기 여부) 판정에 흡수 — CLI 폐기 시 조합 자체가 소멸 | S7 CLI 거취 판정 |
+현재 열린 계약은 [plan.md](plan.md)와 제품 순서를 정한 [PHASES.md](../../PHASES.md)가 기준이다.
+
+- Phase 1에는 shadow 운영에 필요한 최소 health/감사 표면만 유지한다.
+- 증권사 패널 수준 대시보드는 Phase 2, Telegram 이동 알림은 Phase 3에서 완성한다.
+- Discord 종목 분석·브리핑·포지션·스캔 알림은 외부 사용자용 Phase 5 전까지 확장하지 않는다.
 
 ---
 

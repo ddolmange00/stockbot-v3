@@ -7,12 +7,10 @@
 > (infra 층) 소관이며, 여기서는 execute 층 부품 **각각의 순수 원리**만 다룬다.
 > 코드에 흩어진 docstring·라이브 probe·검수 근거를 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 파일을 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../06_S4_execution/research.md · ../06_S4_execution/result.md.
+> 현행 계획과 완료 조건 = [plan.md](plan.md).
 
-**규모(실측 2026-07-12: 죽은 모듈 청산 후): `trade/execute/` 하위 Python 파일 총 11개**(발주 클라이언트/타입seam 2 · 주문
-상태머신 1 · 브로커뷰/정합 3 · 부가 안전장치(entry_gate·소유권) 2 · shadow 체결 1 · sidecar 1 ·
-`__init__.py` 1 마커). 2026-07-12 프로덕션 import 0인 죽은 모듈 2개(`protective_order_manager.py`·`kis_order_view.py`)를
-테스트와 함께 `git rm` — 대체 경로는 각각 `order_loop._detect_naked`(synthetic-stop)·`build_paper_broker_views`(잔고추론).
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/execute -type f -name '*.py'` 결과로 확인한다. 과거 제거 모듈의 이력은 Git에 보존한다.
 
 ## 0. 발주 경로 다이어그램 (EntryDecision → 제출 → 정합)
 
@@ -153,12 +151,8 @@ EntryDecision            │                                                    
 
 ## 잔여 — 후속 확인 필요(inspected scope 한정 — 결함 판정 아님)
 
-| # | 잔여 | 근거(grep) | 귀속 |
-|---|---|---|---|
-| 1 | ~~`protective_order_manager.py` 프로덕션 import 0~~ **→ 해소(2026-07-12)**: 프로덕션 import 0 확인 후 테스트 동반 `git rm`. 실 나체감시는 `order_loop._detect_naked`(synthetic-stop)가 전담(의도된 대체) | `grep -rn "ProtectiveOrderManager\|classify_protection" trade/ surface/ dashboard/ scripts/` → 0 | 청산 완료 |
-| 2 | ~~`kis_order_view.py` 프로덕션 import 0~~ **→ 해소(2026-07-12)**: 프로덕션 import 0 확인 후 테스트 동반 `git rm`. reconcile 은 shadow·live 공통 `build_paper_broker_views`(잔고추론)만 사용 | `grep -rn "derive_broker_status\|build_broker_view" trade/ surface/ dashboard/ scripts/` → 0 | 청산 완료(prod per-order daily-ccld 뷰가 실제 필요해지면 재도입) |
-| 3 | `shadow_broker.py`의 `fill_entry`/`fill_exit`(완전 체결 시뮬레이션 API) 프로덕션 호출처 미발견 — 실사용은 `market_fill_price` 프리미티브뿐(`shadow_lifecycle.py`) | `grep -rn "\.fill_entry(\|\.fill_exit(" trade/` → 테스트만 | 구 "paper 루프" 잔재 여부 확인(two-trading-modes 재설계 이후 API 축소 대상인지) |
-| 4 | KR 호가단위(tick) 표 — 문서 검증분(2023-01-25 개편 기준), 라이브 점화 전 KIS probe 미확정 | `kis_order_client.py:87` 주석 | 점화 게이트(owner 입회) |
-| 5 | order-cash/order-rvsecncl 요청·응답 필드명 — KIS 문서+V2 매핑 기반, 실주문 미체결(라이브 컨펌 전) | `kis_order_client.py:24-28` VERIFICATION STATUS | 점화 게이트(5D-2b 실제 1주문 확인) |
+현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
 
-> 상위 트랙 잔여(점화 게이트 4항·shadow_lifecycle↔order_tick 관리 이원화 등)는 ../06_S4_execution/result.md §잔여 SSOT — 본 표는 execute 층 파일 단위로 이번 조사에서 추가 확인한 항목만 등재.
+- Phase 1에서는 부분체결·슬리피지·수수료 모델과 재시작 멱등성을 shadow에서 검증한다.
+- 실주문 API, 호가단위 및 취소·정정 probe는 Phase 4의 no-submit 환경 검증 전까지 닫힌 상태로 둔다.
+- 사용처 없는 shadow 체결 API는 호출 그래프와 테스트를 함께 확인한 뒤에만 제거한다.

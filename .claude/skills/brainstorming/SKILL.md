@@ -1,36 +1,28 @@
 ---
 name: brainstorming
-description: Structured ideation BEFORE non-trivial design/feature/refactor/architecture work — explore context, propose 2-3 approaches with a recommendation, converge on a spec. Use when starting something whose shape isn't obvious and a wrong guess wastes work. V3-native (respects /loop autonomy + flow/plan SSOT). For scanner/signal/quant logic specifics, defer to v3-quant-design.
+description: 비자명한 STOCKBOT V3 기능·아키텍처·전략 설계 전에 현재 코드와 계획을 확인하고 선택지를 비교해 현행 plan에 설계를 기록한다.
 ---
 
-# Brainstorming → Design (V3-native)
+# STOCKBOT V3 Brainstorming
 
-Turn a rough idea into a validated design before touching code. Adapted from superpowers/brainstorming, stripped of gates that collide with this repo's SSOT.
+## 권위
 
-## V3 SSOT bindings (non-negotiable)
-- **No foreign approval gate.** The upstream skill HARD-blocks coding until a human approves. That breaks **`/loop` 완전 자율권한** ([[feedback-autonomous-loop-20260621]]). Here: in **attended** mode present the design and get 대표님 approval before implementing; in **autonomous `/loop`** mode the design step still runs (write it down, self-review), but you proceed without waiting — autonomy is authorized.
-- **Specs live in `flow/NN_*/plan/`** — the project's design SSOT. NEVER create `docs/superpowers/specs/` or any scattered plan file (`workflow.md`: "별도 계획 파일 생성 금지 — 분산=누락").
-- **Chain into the existing stack**, not foreign skills: ideation → `thinking-models` (lenses) → `v3-quant-design` (if scanner/signal/quant) → implement → Codex `/codex-*` + `deep-review` (internal_review.md). Do NOT invoke a "writing-plans" skill — use flow/plan.
-- **원칙 F** every session ≥1 idea; **원칙 G** measure-then-weight (no new factor weight without forward edge); **원칙 A** no invented identifiers.
+- 전체 Phase 결정: `PHASES.md`
+- 현재 Phase 1 작업: `flow_V2/PLAN.md`
+- 세부 설계: 해당 `flow_V2/<layer>/plan.md`
+- 근거: 해당 계층의 현행 `plan.md`와 코드·테스트 증거
+- 구현 사실: 해당 `README.md`
 
-## When to use / skip
-- **Use**: a new flow stage, a refactor whose boundaries aren't obvious, an architecture/migration decision, a new data source or tooling change.
-- **Skip** (just act): trivial edits, byte-identity relocations, mechanical fixes, anything already specced in `flow/NN/plan`.
-- **Defer**: scanner engine / signal / scoring / family-weight / activation-gate design → invoke **v3-quant-design** first (it carries the anti-overfit + KR data-map constraints); use this skill only for the surrounding process.
+별도 `docs/superpowers`나 임의 계획 파일을 만들지 않는다. 역사 문서와 삭제된 구 경로를 현행 설계
+근거로 사용하지 않는다.
 
-## Process
-1. **Explore context** — read the relevant `flow/NN_*/`, `aibrain/state/STATUS.md` cursor, recent commits, and the actual code (원칙 A: real code, not memory). Decompose if the request spans multiple independent subsystems.
-2. **Clarify** — in attended mode ask one question at a time (multiple-choice preferred), focused on purpose / constraints / success criteria / safety surface. In autonomous mode, state the assumptions you're locking and why.
-3. **Propose 2-3 approaches** — with trade-offs and **your recommendation first** (원칙 F format: "저는 A 추천, 이유는~", never "A와 B가 있습니다"). Apply `thinking-models` lenses here (reversibility, opportunity-cost, second-order; for order-path add pre-mortem + red-team).
-4. **Present design** — scaled to complexity. Cover: boundaries (one clear purpose per unit), data flow, error handling (fail-loud vs fail-soft per 원칙 C), test/measurement plan, **safety surface** (does it touch order-path / risk / kill_switch? → highest review bar). Get approval (attended) or self-review (autonomous).
-5. **Write the spec to `flow/NN_*/plan/<topic>.md`** — no TBD/placeholder; internal consistency; explicit on any ambiguity. Commit per session-end discipline.
-6. **Spec self-review** — placeholder scan · contradictions · scope (single implementable unit?) · ambiguity (pick one, make explicit). Fix inline.
-7. **Transition** — implement on a branch; then mandatory review per `internal_review.md` (Codex + deep-review; order-path = `/codex-safety`+`/codex-redteam` 최상).
+## 절차
 
-## Principles
-- **YAGNI ruthlessly** — strip features that don't serve the stated goal.
-- **Boundaries first** — if a unit can't answer "what does it do / how is it used / what does it depend on", rework it. Large file = doing too much.
-- **Existing codebase** — follow existing patterns; include only targeted improvements that serve the goal, no unrelated refactor.
-- **Trade-inert by default** — substrate before order-path; new logic measured before weighted (원칙 G).
+1. 관련 SH-ID, 계층 plan, 실제 producer/consumer/runtime을 읽는다.
+2. 문제·제약·성공조건·금지범위를 사실로 고정한다.
+3. 2~3개 선택지를 장단점·안전·운영비용·되돌림 기준으로 비교한다.
+4. 추천안을 객관적으로 제시하고 대표님 결정이 필요한 정책만 분리한다.
+5. 확정 설계를 기존 계층 plan에 기록하고 `flow_V2/PLAN.md` SH-ID에 연결한다.
+6. 구현 후 `aibrain/CHECKS.md`에 맞게 검증하고 계층 README를 갱신한다.
 
-> Source: superpowers/brainstorming (obra), V3-adapted — foreign approval-gate + docs/superpowers spec-path removed, bound to flow/plan + /loop autonomy + thinking-models/v3-quant-design/Codex stack.
+단순 문서 교정·기계적 변경·이미 plan에 잠긴 작업에는 이 절차를 강제하지 않는다.

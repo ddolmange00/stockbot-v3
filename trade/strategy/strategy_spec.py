@@ -392,7 +392,7 @@ def entry_style_label(strategy_id: str | None) -> str | None:
 
 # #20 승격: 단타 strategy → 동족 스윙 strategy (manage TP/trail/time_stop 프로파일 전환).
 # thesis/archetype 가족 맵(prior). 보유 중 패턴 재판정·시나리오 재작성 =
-# ``trade/manage/pattern_reeval.py`` + ``rescenario.py`` (P-RS·plan_rescenario_pattern.md).
+# ``trade/manage/pattern_reeval.py`` + ``rescenario.py`` (현재 계약: flow_V2/manage/plan.md).
 # 이미 스윙(eod_flatten=False) 또는 미등록 = None (호출부 style-only 승격).
 _PROMOTE_SWING_STRATEGY: dict[str, str] = {
     "S01_orb": "S04_swing_breakout",            # breakout_momentum → swing breakout runner

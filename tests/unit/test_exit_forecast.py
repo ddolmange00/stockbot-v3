@@ -482,7 +482,7 @@ class TestVelocityCatalyst:
             ExitForecastParams(velocity_catalyst_max_age_sec=0.0)
 
 
-# ── D-1: LLM 해석 severity → catalyst 채널 합류(OR=max·prior 5 열위·plan_desk_report §2) ──
+# ── D-1: LLM 해석 severity → catalyst 채널 합류(OR=max·prior 5 열위·현행 manage 계약) ──
 class TestInterpretationCatalyst:
     def _base(self, **kw):
         b = _ctx(70_800.0, vwap=70_200.0, day_high=71_000.0, day_low=70_000.0,

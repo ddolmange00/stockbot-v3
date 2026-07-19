@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""aibrain validate_state — 상태 불변식 강제 검증기 (엔진 S-grade keystone, V3 재배선).
+"""aibrain validate_state — 현재 상태 불변식 강제 검증기.
 
-origin: CRYPTO_PROJECT/scripts/aibrain_validate_state.py (engine v0.7.0). 로직 verbatim,
-**경로/임팩트만 STOCKBOT_V3로 재배선**(엔진 수정 아님 — 프로젝트별 설치 config). §6.3 자가강제
-강화(pytest attestation·forward-evidence·30일 freeze·trial contract)는 별도 backlog AB-0006으로
-제안(엔진 T1 자율수정 금지).
+현재 `aibrain/` 상태·거버넌스 계약을 검증한다. 과거 프로젝트 경로나 이관 상태를 전제로 하지 않는다.
 
 선언이 아니라 기계가 강제한다. LOOP boot pre-flight + commit 전 실행. 위반 시 exit≠0.
 

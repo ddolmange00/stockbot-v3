@@ -1,6 +1,12 @@
-# STOCKBOT V3 — Phase 디테일 (살아있는 미완 작업 상세)
+# STOCKBOT V3 — 구 Phase 상세계약 보존본
 
-> 이 파일 = **디테일 항목**(P별 목표/작업/게이트/검증 체크리스트). `P3 진행해` 시 읽는 작업 계약서.
+> **SUPERSEDED — 현행 계획으로 사용 금지.** 2026-06~07 구 Phase 체계의 결정·작업 근거를 보존한다.
+> 현재 제품 전체 순서와 승격 조건은 [`PHASES.md`](../PHASES.md), 현재 Phase 1 실행 큐는
+> [`flow_V2/PLAN.md`](../flow_V2/PLAN.md), 계층 세부계약은 `flow_V2/<layer>/plan.md`가 권위다.
+>
+> 아래의 "살아있는 미완", 즉시 추가, 집계 규칙은 역사적 원문이며 더 이상 적용하지 않는다.
+>
+> 이 파일 = **구 디테일 항목**(P별 목표/작업/게이트/검증 체크리스트).
 > 전체 진행도 한눈에 = [`PHASES.md`](../PHASES.md) / 완료 근거 = [`docs/phases_archive.md`](phases_archive.md) /
 > 진행 커서·baseline = `aibrain/state/STATUS.md`.
 > SSOT 경계: **완료 근거의 단일 SSOT = archive**. 여기의 `[x]`는 진행도 집계용 마커일 뿐 상세는 archive로 이관.
@@ -59,7 +65,7 @@ L3 실행 계층 (HOW) — 단일 발주 경로(impure)
 - [x] **R3 — TradePlan 단일화 ✅ 2026-07-03** (S1 기하 L1 이동+36케이스 parity·S2 D3 사다리+앞당김[IMPL_SPEC 단계3·분기표 8/8·property 3종]·S3 검수 FAIL→수정 4건→재검 PASS·pytest 4864): v3-safety 적발·반영 = 만석 게이트(S1 실행재현)·**fill-through 의미론**(PLAN_INVALIDATED가 체결 선점=gap-through 손실 삭제 낙관편향 → 체결 선행으로 정정+IMPL_SPEC reap ③ note)·plan force-poll·docstring. 스펙 `flow/13_strategies/plan/03_r3_tradeplan.md`.
   - [x] **R3-f1 — plans↔manage 배선 순서 잔여 ✅ 2026-07-03 (R4-a에서 권장안(a) 집행·배선 테스트 3종)**(재검 잔여 S2·bounded): leg1 체결 후 한 틱 full gap-through(leg2→plan_stop 밴드 0.4ATR 한 폴 관통) 시 `_run_shadow_step`이 manage 먼저 → 포지션 stop-out·plan reap → leg2 fill-through 미도달(leg2 몫 ~12% 손실 과소). 권장안=(a) plans 틱을 manage 앞으로(live 순서: resting limit 체결→스톱) — 단 manage-before-entry 규약과의 상호작용 검토 필수 + 배선 순서 기준 통합 테스트(현 행4 테스트는 consider_plan→manage 순 직접 호출이라 실배선 역순 미커버). R4에서 처리.
 - [x] **R4 — 실행 얇게 ✅ 2026-07-03** (R4-a + R4-b·검수 PASS·pytest 4876 — R4-b = MTM 회계 정합[daily/DD/gross/eq_now 시가평가+peak MTM HWM]·low_liquidity 3경로 미러·anticipatory 차이는 점화 체크리스트 문서화): order_loop 인라인 전략 분기(eod 등)를 L1 함수 위임으로 치환 + shadow 충실도 비대칭 5건(daily-loss realized-only·nominal equity·gross cost-basis·anticipatory streak·low_liquidity)과 정합. 게이트: order-path 최상 검수·기본값 byte-identical. **R4-a ✅** = eod_flatten_enabled L1 위임(byte-identical·EOD 26테스트 무수정)+R4-orphan evict 이벤트화(EVICTED_NO_STRATEGY·alpha-excluded — 검수 S2[복원 도중 accrue 소실·부분 persist] 적발→수집-후처리 이연 수정→재현 실증 PASS)+R3-f1 plans-before-manage 재배선(배선 순서 통합 테스트 3종). 스펙+R4-b 확정 계약 = `flow/13_strategies/plan/04_r4_thin_execution.md`.
-  - [x] **R4-orphan — evict = 강제 청산 이벤트화 ✅ 2026-07-03 (R4-a에 포함)** (대시보드 빈칸 진단에서 등재): `_restore` evict 경로([shadow_lifecycle.py:827-855](../engine/orchestration/runtime/shadow_lifecycle.py)·`shadow_book_restore_evict_no_strategy`)가 좀비 leg 을 book 에서만 제거하고 **TRADE_CLOSED 를 emit 하지 않아**, trade_events 에 ENTRY 만 남은 orphan 이 `build_closed_trades` 에서 영구 `status=OPEN` 으로 집계된다. 증상=대시보드 "반사실 오픈 포지션" 5행(041830·214450·121440·032580·037710)이 현재가·미실현손익·미실현R·수익률% 전부 `—`(목록=trade_events OPEN, 현재가=shadow_book.json `last_seen_price` 조인인데 evict 로 book 부재 → [shadow_perf_reader.py:283-303](../dashboard/shadow_perf_reader.py) `priced=False`). 결정: evict 도 L3 실행 계층의 **강제 청산 한 종류**로 보고 `flatten` 계열처럼 `EXIT_SIGNAL+exit FILL+TRADE_CLOSED`([shadow_lifecycle.py:1143-1179](../engine/orchestration/runtime/shadow_lifecycle.py) 패턴) 를 typed 사유(예: `EVICTED_NO_STRATEGY`)로 emit → orphan 이 오픈 목록에서 빠지고 감사 추적도 이벤트로 남는다. **주의**: 이 사유는 cohort net-R 통계에서 **alpha-excluded** 로 분류(전략 부재 leg 의 손익이 성과 지표를 오염시키지 않게 — R1 sink governor 매핑과 정합). 게이트: shadow 전용·order_loop 무접촉·evict 로그 1:1 대응 테스트.
+  - [x] **R4-orphan — evict = 강제 청산 이벤트화 ✅ 2026-07-03 (R4-a에 포함)** (대시보드 빈칸 진단에서 등재): `_restore` evict 경로([shadow_lifecycle.py](../trade/infra/runtime/shadow_lifecycle.py)·`shadow_book_restore_evict_no_strategy`)가 좀비 leg 을 book 에서만 제거하고 **TRADE_CLOSED 를 emit 하지 않아**, trade_events 에 ENTRY 만 남은 orphan 이 `build_closed_trades` 에서 영구 `status=OPEN` 으로 집계된다. 증상=대시보드 "반사실 오픈 포지션" 5행(041830·214450·121440·032580·037710)이 현재가·미실현손익·미실현R·수익률% 전부 `—`(목록=trade_events OPEN, 현재가=shadow_book.json `last_seen_price` 조인인데 evict 로 book 부재 → [shadow_perf_reader.py](../dashboard/shadow_perf_reader.py) `priced=False`). 결정: evict 도 L3 실행 계층의 **강제 청산 한 종류**로 보고 `flatten` 계열처럼 `EXIT_SIGNAL+exit FILL+TRADE_CLOSED`([shadow_lifecycle.py](../trade/infra/runtime/shadow_lifecycle.py) 패턴) 를 typed 사유(예: `EVICTED_NO_STRATEGY`)로 emit → orphan 이 오픈 목록에서 빠지고 감사 추적도 이벤트로 남는다. **주의**: 이 사유는 cohort net-R 통계에서 **alpha-excluded** 로 분류(전략 부재 leg 의 손익이 성과 지표를 오염시키지 않게 — R1 sink governor 매핑과 정합). 게이트: shadow 전용·order_loop 무접촉·evict 로그 1:1 대응 테스트.
     - [x] **R4-orphan-legacy — 표시측 방어 + backfill 생략 결정 ✅ 2026-07-03**: R4-orphan 수정 *이전*(07.03 01:12 옛 코드)에 이미 evict 된 5건은 book 에서 사라져 전방 수정이 소급 못 함(재시작해도 evict 대상 아님·재현 실증). 대시보드가 여전히 5 빈칸 → **읽기측 defense-in-depth**: [shadow_perf_reader.py](../dashboard/shadow_perf_reader.py) `state()` 가 `_live_positions()` 의 book_loaded 를 받아 **book(live)에 없는 open_trade 를 오픈 목록·entries 에서 제외**(book 로드됐을 때만·부재/손상 시 fail-soft 미적용). 모든 orphan 클래스(evict·crash-before-persist) 커버. 테스트 2(orphan 제외/book 부재 fail-soft)·pytest 4878·라이브 `/api/shadow_perf` 실검증(open 8→3). **backfill(5건 소급 TRADE_CLOSED emit) 생략 결정(대표님 승인)**: ①EVICTED_NO_STRATEGY=alpha-excluded → cohort net-R 영향 0 ②evict 시 Position 전체 상태 폐기(ENTRY_SNAPSHOT+FILL 만 잔존) → 충실 재구성 불가(날조 위험·원칙 A) ③evict WARNING 로그로 감사추적 존재. 표시 필터가 목표(깔끔한 대시보드)를 충족하고 미래 orphan 도 항구 차단(R1 None-거부 게이트로 신규 None-좀비 진입 0 + 표시 필터). order_loop·shadow_book·저널 무접촉.
 - [x] **R5 — flow 폴더 재편(마감) ✅ 2026-07-03**: flow/00_OVERVIEW 현행화 — 지도에 13 전략축(L1)+3계층 배너·stage 표 13행 추가·검수단 §4.2 자체 스택 현행화(구 Codex 절 정정·deep-review 규모 정책 반영)·§6 규약(13 3단 구조·05 단일화·11/12 포인터·크로스컷 4문서 지위·충돌 시 R-트랙 우선). 검증: 폴더 실체(00~13·05 단일) == 지도 ✓·사문 참조 grep clean ✓. 신규 모듈 module_map 등재(strategy_spec·trade_plan).
 
@@ -253,6 +259,6 @@ L3 실행 계층 (HOW) — 단일 발주 경로(impure)
 
 ---
 
-> 📦 **완료 작업 전체 기록** = [`docs/phases_archive.md`](docs/phases_archive.md)
+> 📦 **완료 작업 압축 인덱스** = [`phases_archive.md`](phases_archive.md)
 > (Phase 0–5 · SCAN-1~9 · 게이트 0/트랙 A·B 완료분 · DASH-1/2/2b/4/1b · AC-1~6 · RG-M2 · V2 포팅 매트릭스).
 > 2026-06-12 재편에서 P 구조로 흡수된 구 절: §게이트 0→P4 · §대시보드 관찰 가시성(잔여 DASH-3)→P8-6 · §적응형 관찰(잔여 AC-7)→P1-5 · §Regime 로드맵→P5/P7 · §트랙 A→P8 · §트랙 B→P1/P4 · §Phase 6→P9.

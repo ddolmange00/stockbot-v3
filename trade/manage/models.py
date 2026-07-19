@@ -155,7 +155,7 @@ class ManageParams:
     # D-2: LLM 해석 불타기 veto 게이트(env INTERPRETATION_ADD_VETO_ENABLED·기본 ON — prior-first·
     # demote-only 라 위험 증가 없음). False = 해석 무시(기존 거동).
     interpretation_add_veto_enabled: bool = True
-    # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md §2): 섹터 상대 RS 강도 축.
+    # 상황인지 컨텍스트(flow_V2/manage/plan.md): 섹터 상대 RS 강도 축.
     # env SECTOR_BIAS_W/SECTOR_BIAS_CAP — position_manager 가 ExitForecastParams 로 1:1 전달(catalyst 동형
     # 통로). sector_bias = clamp(sector_strength[-1,1], ±1) x w → ±cap (catalyst 와 달리 ±양방향 — 강섹터
     # +가산·약섹터 -가산). eff 에만 진입·action_ok(min_axes) 불변(강/약섹터 단독으로 lean flip 불가). 기본
@@ -190,7 +190,7 @@ class ManageParams:
     # True=기본 ON. EXIT/HOLD 는 보류 없음(기존 trail_raise 유지).
     trail_defer_enabled: bool = True
     trail_defer_danger_r: float = 0.35  # price <= stop + this*R 이면 보류 금지
-    # M-L3 RUNNER 구조 트레일(flow_V2/manage/research.md §W4) — RUNNER 구간에서 확정 higher-low(분봉
+    # M-L3 RUNNER 구조 트레일(flow_V2/manage/plan.md) — RUNNER 구간에서 확정 higher-low(분봉
     # 완료 스윙 저 = ManageContext.live_swing_low)를 fixed-R·chandelier 트레일과 max-결합해 스탑을
     # 스윙 저 아래 소버퍼로 올린다. max-결합 + raise_only 라 절대 스탑을 낮추지 못함(raise-only 불변 보존).
     # source(live_swing_low) None 또는 atr_at_entry None 이면 미평가 = 기존 트레일과 byte-identical.

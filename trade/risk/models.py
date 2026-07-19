@@ -135,7 +135,7 @@ class RiskContext:
     # 짓는 축. None = 미배선/레거시 호출(하위호환) 또는 미등록 전략(entry_reject_no_strategy 선행) → dedup 이
     # symbol 축(open_symbols) 폴백(byte-identical). 복합키 = f"{symbol}|{strategy_id}"(engine.position.keys).
     strategy_id: str | None = None
-    # EB-0 (plan_entry_band_invalidation): 시나리오 큐·사다리 등 **시나리오 백드** 진입이면 True.
+    # SH-3/4(flow_V2 strategy/entry plan): 시나리오 큐·사다리 등 **시나리오 백드** 진입이면 True.
     # True → _chk_stop_width hard REJECT 면제(넓은 구조 stop 은 1R 사이징으로 qty↓; qty=0 이면 sizer skip).
     # False(default·레거시/비시나리오) → P0-4 STOP_TOO_WIDE 유지. heat/naked/kill/missing-stop 불변.
     scenario_backed: bool = False

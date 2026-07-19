@@ -6,11 +6,10 @@
 > strategy 계층(`trade/strategy/signals`) 소관이며 여기서는 그 엔진에 **먹일 데이터를 만들고 펀넬을 흐르게** 한다.
 > 코드에 흩어진 docstring·라이브 probe 근거를 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 파일/provider 를 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../03_S1_kernel_observe/research.md · ../03_S1_kernel_observe/result.md.
+> 현행 계획과 완료 조건 = [plan.md](plan.md).
 
-**규모(실측 2026-07-12: 역의존 해소 이동 후): `trade/observe/` 하위 Python 파일 총 55개 · 그룹 8개**(루트 2 · gates 5 · classify 2 ·
-market_data 3 · feed 6 · providers 22 · market_context 10 · orchestration 5). `__init__.py` 8개는 패키지 마커/서브모듈
-docstring(gates·providers 는 그룹 설명 보유).
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/observe -type f -name '*.py'` 결과로 확인한다.
 
 ## 0. 전체 관측 파이프라인 (외부 데이터 → candidate 후보)
 
@@ -146,7 +145,7 @@ docstring(gates·providers 는 그룹 설명 보유).
 | **kis_feed** | KIS quote → PriceSnapshot(가격·VWAP·고저·누적거래량·최우선 호가) DataFeedProtocol | inquire-price/orderbook 필드 라이브 확인(stck_prpr·wghn_avrg_stck_prc 등) | [kis_feed.py:58](../../trade/observe/feed/kis_feed.py) |
 | **kis_indicator_feed** | 완료 일봉에서 ATR(14)=초기 스톱 거리 · RVOL=activation 밴드 산출(당일 partial 봉 drop) | inquire-daily FHKST03010100·NEWEST-FIRST·당일 partial 제외 | [kis_indicator_feed.py:107](../../trade/observe/feed/kis_indicator_feed.py) |
 | **kis_daily_records** | 일봉 output2 → 시간순 DailyBar(지표 feed 의 ATR/RVOL baseline) | V2 확정 KIS 키(stck_bsop_date/oprc/hgpr…) | [kis_daily_records.py:39](../../trade/observe/feed/kis_daily_records.py) |
-| **kis_minute_feed** | read-only 클라이언트를 공용 paginator 에 바인딩 → 라이브 분봉 fetch | 공용 paginator seam(양 프로세스 공유·layering 동일) | [kis_minute_feed.py:32](../../trade/observe/feed/kis_minute_feed.py) |
+| **kis_minute_records** | KIS 분봉 응답을 시간순 bar로 정규화하는 공용 파서 | provider·feed가 공유하는 분봉 payload 계약 | [kis_minute_records.py](../../trade/observe/market_data/kis_minute_records.py) |
 | **replay_feed** | 스크립트 결정론 ReplayFeed + NullIndicatorFeed(테스트·오프라인 replay 루프 구동) | 라이브 어댑터 부재 시 stand-in(두 seam 대체) | [replay_feed.py:44](../../trade/observe/feed/replay_feed.py) |
 
 *(+ feed/__init__ 마커)*
@@ -167,7 +166,7 @@ docstring(gates·providers 는 그룹 설명 보유).
 | **kospi_regime** | regime NUMBERS(ma20/20일수익률/realized-vol) + canonical BULL/SIDEWAYS/BEAR LABEL(2 출력) | V2-parity·D3-4 regime canonical single-source | [kospi_regime.py:83](../../trade/observe/market_context/kospi_regime.py) |
 | **kospi_regime_feed** | KIS 인덱스 일봉 1회/거래일 → KospiRegime numbers + state label(당일 partial drop) | inquire-daily-indexchartprice FHKUP03500100·kospi_trend_ok 게이트 2026-06-15 영구제거(라벨화) | [kospi_regime_feed.py:68](../../trade/observe/market_context/kospi_regime_feed.py) |
 | **kis_index_records** | 인덱스 일봉(output2) → 시간순 IndexBar(regime feed 입력) | FHKUP03500100·2026-06-03 paper probe(KOSPI 0001) | [kis_index_records.py:54](../../trade/observe/market_context/kis_index_records.py) |
-| **sector_rs** | 섹터별 cap-weighted N일 수익률 − 시장 수익률 = 섹터 RS → LEADING/LAGGING | SCAN-9·V2 sector_macro F1·cross-sectional | [sector_rs.py:86](../../trade/observe/market_context/sector_rs.py) |
+| **sector_rs provider** | 섹터 구성·수익률을 `trade.shared.quant.sector_rs`로 계산해 스캔 enrichment에 주입 | scan-level cross-sectional context | [live_providers.py](../../trade/observe/orchestration/live_providers.py) |
 | **theme_cluster** | 같은 스캔에서 ≥min_symbols 후보가 공유한 뉴스 키워드 → 테마 클러스터·멤버십(대장주 태그) | P8-2·"전쟁→석유/건설" 비전·⚠️Codex 경고(테마 신호는 per-stock 태그보다 위험) | [theme_cluster.py:137](../../trade/observe/market_context/theme_cluster.py) |
 
 *(+ market_context/__init__ 마커. breadth.py=seam Protocol·market_breadth.py=순수 수식 — 별개 파일.)*
@@ -191,22 +190,13 @@ docstring(gates·providers 는 그룹 설명 보유).
 
 ---
 
-## 8. 잔여·미해결 (평일 게이트·후속 트랙 귀속 — S1 result.md §남은위험 승계)
+## 8. 잔여·미해결
 
-| # | 잔여 | 해소 메커니즘 | 귀속 |
-|---|---|---|---|
-| 1 | **regime canonical 미판정** — kospi_regime(ma20) vs quant/market_regime(5-factor trend) 이원 | S3 결정핵 설계서 canonical 단일화(order-path·소유권 걸침) | S3 |
-| 2 | **theme prior 미검증** — theme_cluster 는 A1~A3 로 뉴스-키워드 기반 배선됨(구 "미배선" 해소), 그러나 대장주 게이트 weight·전용 theme provider 는 prior | THEME_LEADER cohort forward shadow 로 조정 + 전용 provider 설계 | S3·알파 루프 |
-| 3 | **MinuteBar 분 라벨 관례 미확정**(시작분/종료분) → 60m/240m 경계 ±1분 | 실봉 probe 로 확정(look-ahead 는 어느 관례든 불가 — 검수 확인) | S3(소비 배선 전) |
-| 4 | **scout·classifier 임계 미검증** — "Quant Researcher review pending" prior(min_rvol 1.5·scout 40·classify 임계) | forward 측정 후 조정(원칙 G·auto-tune 금지) | S2/S3 |
-| 5 | **universe 하드컷** — 시총 1000억·거래대금 50억(소형 성장주 원천 배제) | 워치리스트 seed union 으로 완화 배선됨(scan_orchestrator seed) + research prior 재정초 | S2/S3 |
-| 6 | **DataQuality.stale_symbols 필드명 legacy byte-compat** codify | candidate 스키마 차기 rev 에서 필드 분리 | S4(스키마 승계) |
-| 7 | **KIS_QUOTE_* rate 실한도 미측정** — quote 2번째 앱키 실한도·캐시 무간섭·order 예산 비잠식·장중 게이트 4항 미측정 | probe 스크립트 신설·**평일 09:00~15:20 KST 장중에만 실행** | 독립 probe(다음 평일) |
-| 8 | **주말 네트워크 의존 테스트** — KIS/pykrx 라이브 의존 테스트는 장외 404(HEAD 실패집합과 IDENTICAL = 신규 회귀 0) | 평일 재가동 시 라이브 검증 | 평일 게이트 |
+현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
 
-> 라이브 probe 근거(memory): NEWEST-FIRST 정렬·당일 partial 봉 index0 포함·rate-limit 5순차 OK ~1.5-2.2s/콜 =
-> `reference-kis-paper-probe-20260601` / KRX MDC 익명차단(HTTP 400 LOGOUT) = krx_session probe. 264봉 등 정확한
-> 페이지백 한도는 **미측정**(잔여 #7 rate probe 로 확정).
+- 호출 예산과 rate limiter를 측정하고 provider별 평일 장중 probe를 완료한다.
+- NXT 지원 여부를 명시적으로 결정하고 데이터 provenance와 품질 상태를 보존한다.
+- 임계값은 forward shadow 분포가 확보되기 전까지 prior로 표시하며 자동 승격하지 않는다.
 
 ---
 

@@ -57,7 +57,9 @@ trade.infra.runner  (단일 프로세스 · env/trade.env)
 | 관리 | manage | `PositionManager` | EXIT/TRAIL/ADD(정적) |
 | 학습 | learn | journal · cohort · resim | **오프라인 only** |
 
-표면(discord/dashboard) = export 직독 · KIS 키 0. 상세 아키텍처 = [`00_MASTER_PLAN.md`](00_MASTER_PLAN.md).
+표면(discord/dashboard) = export 직독 · KIS 키 0. 현행 아키텍처 규칙 =
+[`.claude/rules/architecture.md`](../.claude/rules/architecture.md). 현재 열린 재설계는
+[`PLAN.md`](PLAN.md), 완료 이력은 [archive](../docs/phases_archive.md)가 소유한다.
 
 ---
 
@@ -209,13 +211,12 @@ engine DETECTED tags
 | 문서 | 역할 |
 |---|---|
 | **이 파일** | 흐름 지도 + 시나리오 완전성 감사 |
-| [`PLAN.md`](PLAN.md) | 통일 작업 계획·슬라이스 순서 |
-| [`BACKLOG.md`](BACKLOG.md) | 열린 항목 포인터(PLAN § 열린 슬라이스와 동기) |
+| [`PLAN.md`](PLAN.md) | Phase 1 Shadow의 열린 작업·우선순위·검증 게이트 |
 | [`strategy/README.md`](strategy/README.md) | 엔진·검색식 원리 사전 |
-| [`strategy/plan_stop_placement.md`](strategy/plan_stop_placement.md) | 구조 스탑 TF 재설계 |
+| [`strategy/plan.md`](strategy/plan.md) | 전략·시나리오·구조 스탑의 현재 세부계약 |
 | [`entry/README.md`](entry/README.md) | 진입 파이프라인 사전 |
-| [`manage/plan.md`](manage/plan.md) | 관리 21결정·conviction 상세 |
-| [`00_MASTER_PLAN.md`](00_MASTER_PLAN.md) | 아키텍처 D1~ 결정 이력 |
+| [`manage/plan.md`](manage/plan.md) | 포지션 관리의 현재 세부계약 |
+| [archive](../docs/phases_archive.md) | 완료·폐기 기록 압축 인덱스 |
 
 ---
 

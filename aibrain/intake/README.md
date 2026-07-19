@@ -40,6 +40,9 @@
 5. **라이선스**: 유료/제한 자료(예 mlfinlab All-Rights-Reserved)는 `license_note` 필수 — 코드 차용 전 LICENSE 직접 확인(research/00_index 경고 계승).
 6. **engine 무접촉**: intake는 데이터 평면. `aibrain/engine/*` 강제기 무수정. `intake_index.py`는 manifest
    핀 대상 아님(boot 게이트 무손상). 검증은 별도 경량 `--check`.
+7. **구 구조 제안 실행 금지**: 2026-07-19 이전 IN 항목은 삭제된 패키지 구조를 전제로 작성되어
+   `superseded` 처리했다. 본문은 연구 이력일 뿐 실행 지침이 아니다. 다시 채택하려면 현재 코드를 재검증하고,
+   현재 경로와 `flow_V2/PLAN.md`의 SH-ID를 가진 새 IN/AB 계약으로 재등록한다.
 
 ## 자료 던지는 법 (대표님)
 

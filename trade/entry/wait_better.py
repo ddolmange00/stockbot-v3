@@ -1,6 +1,6 @@
 """EB-3 WaitBetter — 가중 합 순수 함수 + family 신호 세트 (trade-inert).
 
-설계 SSOT = ``flow_V2/strategy/plan_entry_band_invalidation.md`` §2-4·§2-5·§5-5·D5.
+현재 설계 계약 = ``flow_V2/strategy/plan.md``과 ``flow_V2/entry/plan.md``.
 - 합성 = **가중 합** (AND 다단 금지)
 - 결측 신호 = **0 기여** (축 skip, 전체 fail 아님)
 - 지표 전무 → score=0 → **loose fill** (WAIT 아님)

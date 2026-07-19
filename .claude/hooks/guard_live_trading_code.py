@@ -8,7 +8,7 @@ STOCKBOT 실거래는 'env 키 교체 + ENABLE_TRADING 플립'으로만(구조 �
 guard_protected_paths(env/ *편집*)와 다른 레이어 = 시크릿/플립의 *코드 도입*.
 
 DENY(positive-match only):
-  * ENABLE_TRADING 에 truthy 리터럴 하드코딩 대입 (실행코드 engine/·scripts/ .py) — 현재 코드는
+  * ENABLE_TRADING 에 truthy 리터럴 하드코딩 대입 (현행 실행코드 trade/·us_trade/·scripts/ .py) — 현재 코드는
     전부 os.environ/get_bool env read 이므로 false-positive 0.
   * KIS/DISCORD/TELEGRAM 등 시크릿 변수에 실값 리터럴 대입 (any file·placeholder 제외).
 
@@ -23,7 +23,7 @@ import os
 import re
 import sys
 
-_CODE_SCOPE = ("engine/", "scripts/")
+_CODE_SCOPE = ("trade/", "us_trade/", "scripts/")
 
 # ENABLE_TRADING 에 truthy 리터럴 직접 대입(env read 아님). 대문자 env키명을 변수로 박는 경우.
 _ENABLE_TRADING_HARDCODE = re.compile(

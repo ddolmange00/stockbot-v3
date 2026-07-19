@@ -1,6 +1,6 @@
 """EB-7 WaitBetter 틱 피처 producer (순수 조립 · trade-inert).
 
-설계 SSOT = ``flow_V2/strategy/plan_entry_band_invalidation.md`` §7-1.
+현재 설계 계약 = ``flow_V2/strategy/plan.md``과 ``flow_V2/entry/plan.md``.
 v1 활성: LEVEL-GAP · ATR-EXT · RVOL-DECAY · SPREAD · TIME-MIN.
 v1 보류(결측=0): HOLD-N · RETEST-TOUCH (완료봉 버스 부재).
 

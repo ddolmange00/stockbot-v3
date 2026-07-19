@@ -643,7 +643,7 @@ class TestLunchParamsValidation:
 
 # --- C1a: 시나리오-우선 트리거 해석 (entry_strategy 2차 라벨 + scenario_entry 좌표 = 집행 SSOT) ---
 #
-# flow_V2/entry/design_C1.md §C1a 분기표 전수 + 시나리오-less 파리티 + chase-demote/lunch 시나리오 경로 발동.
+# flow_V2/entry/plan.md C1a 계약 + 시나리오-less 파리티 + chase-demote/lunch 시나리오 경로 발동.
 
 
 def _scen_cand(
@@ -869,7 +869,7 @@ class TestScenarioFirstParity:
         assert r.ref_source == "orb_high"
 
 
-# --- 슬라이스 B: 후행섹터 chase 강등 (plan_situational_context.md §4) ------------------------
+# --- 후행섹터 chase 강등 (flow_V2/manage/plan.md) -------------------------------------------
 
 class TestSectorChaseDemote:
     """분기표: SECTOR_LAGGING vote = IMMEDIATE→QUEUE 강등(soft·리테스트 resting 유지) ·
@@ -937,7 +937,7 @@ class TestSectorChaseDemote:
         assert w.evaluate(c, _snap(100.0)).intent is TriggerIntent.IMMEDIATE
 
 
-# --- R2: chase 밴드 ATR 정규화 (plan_desk_report §4) ----------------------------------------
+# --- R2: chase 밴드 ATR 정규화 (현행 entry 계약) -------------------------------------------
 
 class TestAtrChaseNormalization:
     def _cand_atr(self, atr, **levels):

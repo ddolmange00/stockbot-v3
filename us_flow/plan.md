@@ -1,7 +1,13 @@
 # us_flow — 미장 독립 시스템 구축 plan (2026-07-12 신 세계관 재기준)
 
+> **2026-07-19 상태 정정:** 이 문서는 `PHASES.md` 현재 Phase 1과 별개인 보류 트랙이다.
+> U1~U5 관련 코드는 `us_trade/`에 존재하지만, 코드 존재를 완료나 실자본 준비로 판정하지 않는다.
+> 현재 저장소에는 US launchd 운영 배선이 없고 U5의 owner-gated 실계좌 probe·재시작 복원 검증이
+> 닫히지 않았으므로 **US live는 잠금**이다.
+>
 > 근거 = `us_flow/research.md`(§1 북극성·§7 KIS 해외 API 사실·§11 V2 postmortem·§13 probe).
-> 이 문서 = 구축 순서·계약의 SSOT. 상태: **U2 ✅ 완료(2026-07-12 — us_flow/observe/README.md) → U3 착수 가능**(선결 probe = observe/research.md §4 P-U2-1·P-U2-2, U3 착수 시 실측).
+> 이 문서 = US 별도 트랙의 구축 순서·계약. 아래 U2→U3 문구와 미완 표기는 당시 계획 원문이며,
+> 현 구현 상태는 [`README.md`](README.md)와 각 계층 README를 우선한다.
 > 구판(2026-07-05·engine/·shared/·R5/R6 게이트 전제)은 git 이력 — 2026-07-12 S0~S7 재설계 완주로
 > 전면 재기준: 커널 실사(researcher) 결과 **구 게이트는 사실상 충족**됐다(아래 §1).
 
@@ -55,10 +61,10 @@ launchd com.stockbot.us.*                 ← KR과 분리 스케줄
 |---|---|---|---|
 | **U1 ✅** | 커널 확장 3종 + US 골격 | ①`trade/shared/us_session.py`(ET 앵커·DST·프리/정규/애프터 phase·단축장 — TradingDayCalendar Protocol 재사용) ②`time_utils.MARKET_TIMEZONES += US` ③`trade/shared/utils/us_tick.py`($ 소수·서브페니 — tick 을 market seam 으로) ④`trade/shared/quant/us_cost_model.py`(SEC fee·FINRA TAF — 요율 1차출처 조사 동반) ⑤`paths.py` data/us 루트 ⑥`us_trade/` 패키지 골격 + 경계 테스트 | **없음(착수 가능)** |
 | **U2 ✅** | 데이터/캘린더 | ①`trade/shared/us_calendar.py`(NYSE 규칙 캘린더 — Rule 7.2 관측·computus·단축장 3조건·ad-hoc override) ②`us_trade/observe/providers/kis_us_quote_feed.py`(현재가/일봉/분봉 3TR — 공식 verbatim·EXCD 시세계 NAS/NYS/AMS) ③`us_trade/observe/us_market_clock.py`(phase·완료 거래일 배선). 완료 설명 = `us_flow/observe/README.md` | U1 |
-| U3 | 스캐너 v1 | US 유니버스(KIS 해외 조건/순위 축)→gate→scout→후보 쓰기(`market="US"` 스탬프 — 스키마 기지원) | U2 |
-| U4 | shadow 매매 | ShadowBook 재사용(tick_fn·UsCostModel·market="US" 주입 — 실사 C)·US 진입전략 시드(§4) | U3 |
-| U5 | 주문경로 | `us_trade/execute/us_kis_order_client.py`(BrokerOrderClient 준수·해외 TR/거래소코드 body)·OSM **PENDING 합법 상태**(postmortem §11)·fill poller 이중화·reconciliation fail-closed·churn 가드 | U4 + probe ①② 실측 |
-| U6 | 실자본 검토 | shadow 성과 + 점화 체크리스트 US판(Grok 교차 포함) | owner 게이트 |
+| **U3 코드 존재** | 스캐너 v1 | `us_scan_runner`→유니버스→gate→scout→후보 쓰기 | 운영 스케줄·실측 잔여 |
+| **U4 코드 존재** | shadow 매매 | 독립 `UsShadowBook`·US 시나리오/전략·shadow runner | 성과 폐회로·무인 운영 잔여 |
+| **U5 substrate 존재** | 주문경로 | US KIS client·OSM·fill reconcile·churn·cash ledger·kill·order runner | probe·재시작 복원·운영 검증 잔여 |
+| **U6 잠금** | 실자본 검토 | shadow 성과 + 점화 체크리스트 US판 | owner 게이트 |
 
 ## §3-b. U1 잔여 (검수 latent 귀속 — 2026-07-12 quant-reviewer MERGE-OK·S0~S2 0)
 
@@ -67,7 +73,7 @@ launchd com.stockbot.us.*                 ← KR과 분리 스케줄
 | ① | UsCostModel round_trip_pct = price 필수(KrCostModel drop-in 아님 — slippage_pct만 duck-호환) | 다형 소비 시점에 공통 `CostModel` Protocol 추출 + shadow_lifecycle annotation 갱신 | **U4**(ShadowBook 주입) |
 | ② | ~~`TradingDayCalendar.is_open_day`만으론 early_close 정보 소스 없음~~ | ✅ **U2에서 해소** — `UsTradingCalendar.is_early_close_day(date)` 가산 메서드(Protocol 무변경·us_market_clock이 duck-소비) | **U2 ✅** |
 | ③ | UsSessionPhase에 개장/마감 경매 구분 부재(KR PRE_OPEN/CLOSING 동형 phase 없음) | MOC/LOC 종가배팅·opening cross 타이밍 배선 시 phase 세분(필요 실증 후 — 선제 추가 금지) | **U5**(주문경로·LOC) |
-| ④ | 경계 가드 AST 홀은 U1에서 폐쇄(from-parent import도 수집) — 단 KR `test_layer_boundary.py`는 동일 홀 잔존(parity·실사용 evasion 0) | KR 가드 하드닝은 KR 커밋에서 별도(US 커밋에 혼입 금지) | flow_V2/BACKLOG(국장) |
+| ④ | 경계 가드 AST 홀은 U1에서 폐쇄(from-parent import도 수집) — 단 KR `test_layer_boundary.py`는 동일 홀 잔존(parity·실사용 evasion 0) | KR 잔여가 현재도 유효하면 코드 재검증 후 해당 `flow_V2/<layer>/plan.md`와 `flow_V2/PLAN.md` SH 작업에 등록 | Phase 1 |
 
 ## §4. 전략 카탈로그 시드 (prior-first 재검증 — V2 직이식 금지)
 

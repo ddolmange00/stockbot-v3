@@ -36,6 +36,8 @@ def test_audit_is_not_vacuous():
     paths = {p for _, p in refs}
     assert ".claude/agents/_SHARED_DOCTRINE.md" in paths
     assert ".claude/workflows/deep-review.js" in paths
+    sources = {src for src, _ in refs}
+    assert {"AGENTS.md", "CLAUDE.md"} <= sources
 
 
 def test_audit_catches_a_broken_reference(tmp_path):
@@ -46,6 +48,34 @@ def test_audit_catches_a_broken_reference(tmp_path):
     (agents / "bogus.md").write_text("see `engine/shared/does_not_exist_xyz.py` for details", encoding="utf-8")
     misses = mod.audit(tmp_path)
     assert (".claude/agents/bogus.md", "engine/shared/does_not_exist_xyz.py") in misses
+
+
+def test_us_trade_path_is_not_truncated_to_trade_suffix(tmp_path):
+    """A real us_trade path must be checked from its own root, not mid-token as trade/... ."""
+    mod = _load()
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    target = tmp_path / "us_trade" / "infra" / "us_order_runner.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("", encoding="utf-8")
+    (agents / "us.md").write_text("see `us_trade/infra/us_order_runner.py`", encoding="utf-8")
+
+    refs = mod.referenced_paths(tmp_path)
+    assert (".claude/agents/us.md", "us_trade/infra/us_order_runner.py") in refs
+    assert (".claude/agents/us.md", "trade/infra/us_order_runner.py") not in refs
+    assert mod.audit(tmp_path) == []
+
+
+def test_paths_may_resolve_relative_to_prompt_file(tmp_path):
+    mod = _load()
+    flow = tmp_path / "flow_V2"
+    flow.mkdir()
+    (flow / "PLAN.md").write_text("see `surface/plan.md`", encoding="utf-8")
+    target = flow / "surface" / "plan.md"
+    target.parent.mkdir()
+    target.write_text("", encoding="utf-8")
+
+    assert mod.audit(tmp_path) == []
 
 
 def test_dotted_module_refs_resolve():
@@ -60,10 +90,10 @@ def test_dotted_module_refs_resolve():
 
 
 def test_dotted_module_check_is_not_vacuous():
-    # /verdict 의 실제 dotted 참조가 추출되는지 핀 — regex 가 깨져 0건이면 위 테스트가 공허 통과
+    # 현재 prompt의 실제 dotted 참조가 추출되는지 핀 — regex가 깨져 0건이면 위 테스트가 공허 통과
     mod = _load()
     refs = {d for _, d in mod.referenced_modules(_REPO_ROOT)}
-    assert "trade.learn.measurement.reject_tracker.verdict_runner" in refs
+    assert "trade.infra.runner" in refs
 
 
 def test_dotted_module_check_catches_dead_module(tmp_path):

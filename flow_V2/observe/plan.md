@@ -1,24 +1,36 @@
----
-component: observe
-updated: 2026-07-17
----
+# Observe — Phase 1 계획
 
-# observe — Plan
+> **소유 SH:** SH-2, SH-5 일부. 현재 구현 사실은 [README.md](README.md), 전체 순서는
+> [../PLAN.md](../PLAN.md)를 따른다.
 
-> 뼈대 문서(2026-07-17 신설) — 슬라이스별 구현계획은 검수 웨이브가 채운다. 이 폴더에 기존 plan_*.md 없음.
+## 목표와 경계
 
-## 참고
+완료봉·시점·출처가 검증된 시장 데이터를 제한된 호출 예산 안에서 생산한다. Observe는 후보와
+시장 컨텍스트를 만들지만 주문·포지션 결정을 소유하지 않는다.
 
-- [goal.md](goal.md)
-- [README.md](README.md)
+## ✅ 검증된 기준선
 
-## UPGRADE_CAMPAIGN W3 — observe 소유분 (lead 승인 2026-07-17)
+- 일봉·분봉·호가·시장 컨텍스트용 provider와 scan orchestration의 기본 구조가 `trade/observe/`에 있다.
+- 완료봉·watermark·stale·provenance 계약 일부가 구현돼 있다.
+- 존재하는 provider가 모두 프로덕션 런타임에서 조립·발화된 것은 아니다.
 
-> 3-part 검수 완료(iter-4·opus). 핵심: key_levels 생산자 전수표 확보 — premarket_low=구조적 MISSING(분봉 fetch 09:00~라 항상 None)·premarket_high=생산자 전무·분봉 필드(orb/vwap/intraday_swing_low)는 INTRADAY 프로파일+top20 게이팅. B-5 정정: rvol 생산자는 shadow 실재(KisIndicatorFeed 자동 조립) — 진짜 갭=transient None fail-open 정책(원인 계측+hold 승격 판단=W1 연계).
+## 열린 작업
 
-| 슬라이스 | 내용 | 상태 |
+| SH-ID | 작업 | 완료 증거 |
 |---|---|---|
-| W3-4 | 접근성격 raw-fact 스탬프 — 기존 primitive 조합(get_rvol·obi_vote·execution_strength_vote·overhead_supply bucket)을 후보 fact로. 판정 라벨 금지(라우팅은 strategy 소유 — 이원화 경계) | [x] `ApproachFacts`(candidate_schema, additive-optional·byte-동일)={rvol(일봉 numeric)·buy_strength_pct(intraday_measurement raw_factors 재사용·게이팅→대개 None)·nearest_level_dist_atr(plain support/resistance·atr_at_scan 소스)}. **obi 방향·overhead bucket 은 engine_votes 에 이미 실려 재스탬프 안 함(이원화 금지 준수)**. candidate_writer `_build_approach_facts`(재fetch 0)·scan_complete 로그에 fact별 non-None 커버리지 카운터(평일 shadow 자동 계측). +30 TDD(분기표·round-trip·byte-parity). trade-inert |
-| W3-1(공동) | premarket_low honest de-declare(strategy_spec trigger_chain·matrix 주석 정합) + 분봉 08:00 확장은 평일 KIS probe 게이트 | [x] S07 trigger_chain=("support",)·라이브 byte-identical(premarket_low 구조적 None)·재도입=KIS 프리 probe·matrix.py 는 premarket_low 주석 부재라 무변경 |
+| SH-2.1 | 동일 KIS 앱키 limiter의 단일 cap 계약과 충돌 시 boot failure | 설정 분기 테스트 + 실제 조립 경로 대조 |
+| SH-2.2 | foreign-member·short·sector·microstructure provider 생산자/소비자 배선과 평일 응답 검증 | fixture + 평일 probe + candidate provenance |
+| SH-2.3 | NXT pre/after-hours 기능을 필수/보류/제외로 확정 | 대표님 범위 결정 + dangling 경고 0 |
+| SH-2.4 | 완료봉·watermark·stale·provider provenance를 후보와 판단까지 유지 | round-trip·재시작 테스트 |
+| SH-2.5 | 실제 앱키 단위 호출 예산과 tick budget 고정 | 호출 카운터·rate-limit 실측 |
+| SH-5.3 | reject/accepted 코호트에 같은 시점 계약 제공 | look-ahead 회귀 테스트 |
 
-W3-7(분봉 closed-bar 버퍼)은 W1-C6로 이관 병합(entry 소유·swing_low fetch 패턴 재사용·rate-limit 1콜 공유). 미확인 잔여: 그룹A 조건부 필드 라이브 발화율 = 평일 shadow 커버리지 카운터(W3-4 동반).
+## 보류 후보
+
+- KIND/DART 기반 실적 예정일 보강은 현재 provider·캐시·소비 경로를 먼저 재검증한 뒤 SH-2.2로만 연다.
+- 거래량 피벗·NXT 신호·추가 외부 API는 SH-1 범위 승인 전 선제 구현하지 않는다.
+
+## 완료 조건
+
+`provider → orchestration → candidate/context → scenario/measurement consumer`가 실제 런타임에서
+관통하고, 결측·지연·휴장·호출 실패가 문서화된 정책대로 처리돼야 한다.

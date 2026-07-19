@@ -48,13 +48,13 @@ if TYPE_CHECKING:  # ScenarioState 런타임 참조는 함수-로컬 lazy import
 _RECLAIM = Archetype.RECLAIM
 _PULLBACK = Archetype.PULLBACK
 
-# 슬라이스 B(상황인지 컨텍스트·plan_situational_context.md §4): sector_rs_vote 가 각인하는 후행섹터
+# 상황인지 컨텍스트(flow_V2/manage/plan.md): sector_rs_vote 가 각인하는 후행섹터
 # 태그(momentum.py TAG_SECTOR_LAGGING)를 로컬 리터럴로(conviction.py _TAG_SECTOR_* 패턴 동일·import
 # 결합 회피). 약섹터 = 추격 억제(IMMEDIATE→QUEUE 강등)만 — SECTOR_LEADING 은 여기서 안 읽는다
 # (강섹터 완화 = 추격을 여는 위험 증가 = §0 비대칭 위반·설계 금지).
 _TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
 
-# C1a(2026-07-12): 시나리오-우선 트리거 해석 (라벨+좌표 = 집행 SSOT · flow_V2/entry/design_C1.md).
+# C1a(2026-07-12): 시나리오-우선 트리거 해석 (현재 계약: flow_V2/entry/plan.md).
 # 후보의 2차 라벨(entry_strategy)이 아래 매핑에 있고 시나리오 진입 좌표(scenario_entry)가 유효하면, playbook
 # 파생 _PLAYBOOK_SPEC 대신 **라벨이 지시하는 archetype + 시나리오 진입가**로 기존 _breakout/_pullback 핸들러를
 # 구동한다(신규 시맨틱 발명 0 — trigger_ref 소스만 좌표로 주입). VWAP_RECLAIM_WAIT 는 의도적으로 부재:
@@ -103,7 +103,7 @@ _WATCH_NONE = WatchResult(
 
 
 def demote_immediate_for_conviction(watch: WatchResult, grade: str) -> WatchResult:
-    """C1b(owner 승인 2026-07-12 · flow_V2/entry/design_C1.md §C1b): conviction intent 게이트.
+    """C1b(owner 승인 2026-07-12 · 현재 계약: flow_V2/entry/plan.md): conviction intent 게이트.
 
     강등-only(격상 금지·새 진입 경로 0): A = 무변경(IMMEDIATE 허용) · B/C = IMMEDIATE(시장가 추격)만
     금지 → QUEUE(리테스트 대기·limit=trigger_ref) 강등. 강등 목적지가 watcher 내부 chase-demote(X-2)와
@@ -554,7 +554,7 @@ class Watcher:
              파생 = 돌파레벨/저항 위 버퍼). ``price > do_not_chase_above`` 면 이미 그 논지의 추격
              한도를 넘었다 → IMMEDIATE 금지 → QUEUE(리테스트) 강등. % chase 밴드(_breakout)와 별개
              **절대 가격 축**(UP 레짐 과확장 체이스 취약 보완). None/비유한 → SKIPPED(fail-open).
-          6. 후행섹터 (슬라이스 B·plan_situational_context.md §4): candidate 의 ``SECTOR_LAGGING``
+          6. 후행섹터 (flow_V2/manage/plan.md): candidate 의 ``SECTOR_LAGGING``
              engine_vote(sector_rs_vote 각인·전일 RS day-anchor) → 약섹터 돌파는 추격 억제. **강등
              only** — SECTOR_LEADING 은 이 체인에서 안 읽어 완화/격상(QUEUE→IMMEDIATE) 구조적 불가
              (위험 증가 = 비대칭 위반). vote 부재/disabled → SKIPPED (fail-open).

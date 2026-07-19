@@ -6,12 +6,10 @@
 > 어떤 파일도 order_loop 를 실시간으로 흔들지 않는다(전부 offline/batch·trade-inert·byte-identity). 코드에 흩어진
 > docstring·연구 근거를 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 측정 모듈/코호트를 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../07_S5_manage_learn/result.md(센서·fill SSOT·큐 원장·prior-write hard gate).
+> 현행 계획과 완료 조건 = [plan.md](plan.md). 과거 재설계 이력은 Git에 보존한다.
 
-**규모(실측 2026-07-12): `trade/learn/` 하위 Python 파일 총 38개 · 패키지 4개**(root 3 · exit_attribution 6 ·
-measurement 11 · reject_tracker 18). `__init__.py` 4개는 패키지 마커(exit_attribution·reject_tracker 는 그룹 설명
-docstring 보유). 측정 규율 SSOT(shrinkage·CMH·prior-write gate)는 상위 레이어 비의존 `trade/shared/quant/` 에 있고
-learn 이 **위임 소비**한다(정의 이원화 금지 — §5).
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/learn -type f -name '*.py'` 결과로 확인한다.
 
 ## 0. 학습 폐회로 (진입/청산 → 측정 → 귀인 → forward edge → prior 조정 → 랭킹 환류)
 
@@ -93,7 +91,7 @@ cohort/verdict 는 "그 관측이 돈을 벌었나"의 forward 검정. thesis �
 | **factor_snapshot** | full ranked(accepted + quota-cut) 후보의 per-factor 측정값 캡처 — candidate.v1 과 별개 scanner-private 채널. reject snapshot 은 quota-cut 만 담아 accepted per-factor IC 측정 불가였던 것 해소. S1부터 `SpecialistVote.raw_factors` 병합 | flow/04 day/swing S0·설계 §2·Codex 검수(full-ranked IC 갭) | [factor_snapshot.py:20](../../trade/learn/measurement/factor_snapshot.py) |
 | **first5m_volume** | 09:06 인트라데이 스캔이 intraday-eligible 심볼당 1줄을 `first5m_volume-<date>.jsonl` 로 append(writer-only) — 미래 v2 RVOL(첫5분 14일 warm-up)의 substrate. sink 패턴=factor_snapshot 동형·fail-soft | S01-Q3·trade-inert(원칙 G) | [first5m_volume.py:24](../../trade/learn/measurement/first5m_volume.py) |
 | **observation_history** | per (trading_date, symbol) "그날 왜 진입 못했나" 누적(최종 decision·차단 사유+running count·READY_ENTER 도달 여부·관측 가격범위). 순수 update + atomic per-day JSON store(재시작=disk resume) | DASH-4·owner "왜 못했는지 데이터가 쌓이고"·`WatchlistView` 재사용(단일 소스) | [observation_history.py:111](../../trade/learn/measurement/observation_history.py) |
-| **event_logs** | MissedWinner 계약(진입 안 된 후보 = 결정거절/armed·queued 후 미트리거) + Gen1 audit-log 파일명 상수. Gen1 EventLogWriter 는 D6 제거(live-dead), 상수는 dashboard reader 가 legacy 파일 정규명으로 참조 유지 | Phase 4 over-blocking 피드백 루프·D6 retire | [event_logs.py:49](../../trade/learn/measurement/event_logs.py) |
+| **deny_ledger** | armed-but-denied 진입의 action·reason·playbook·situation·feature 최소 스냅샷을 mode 파티션 JSONL로 기록. 기록 실패가 진입 판단을 막지 않는 fail-soft 측정 sink | SH-3.4·SH-5.2 미진입 정직성 | [deny_ledger.py](../../trade/learn/deny_ledger.py) |
 | **shadow_trade_summary** | shadow(counterfactual) 실매매 성과 요약 SSOT — `/pnl`(D2)·일일 digest(D5)가 같은 로더·집계 소비. gross 전용(비용 D2 미배선→net/R=None·`net_available=False` 명시)·관용 로드(honest-skip·표시 전용) | R7-D2/D5·dashboard `ShadowPerfReader` 재사용(단일 소스·날조 금지) | [shadow_trade_summary.py:101](../../trade/learn/measurement/shadow_trade_summary.py) |
 | **thesis_cohort** | 멀티데이 워치리스트 thesis(§1 W1/W2)가 forward edge 를 예측하는가 측정(순수 코어) — ThesisRecords + 주입 forward session → per-thesis outcome + feature-bucket lift. family 비움(PromotionRecord=calibration evidence only) | 설계 §4(중심 원칙-G 가설)·MAJOR-6 look-ahead(measure_from 이후 세션만)·net-of-cost/FDR 재사용 | [thesis_cohort.py:211](../../trade/learn/measurement/thesis_cohort.py) |
 | **calibration_report** | 주간 전략 net-R + §9.7 shape 진단(순수·trade-inert) — **evidence-only**: HOLD/REVIEW 판정 라벨만, 자동 조정값 미생성(prior 갱신=owner 가 레지스트리 직접 수정). 재라벨 필터(2026-07-05 이전 복수-playbook 오라벨 표본 분리·혼합 집계 금지) | flow/11 ④·R4 학습 폐회로(system_flow_map §4-A4)·D3 동형 구조·F2 파생 | [calibration_report.py:193](../../trade/learn/measurement/calibration_report.py) |
@@ -176,21 +174,13 @@ cohort/verdict 는 "그 관측이 돈을 벌었나"의 forward 검정. thesis �
 
 ---
 
-## 6. 잔여·미해결 (표본 축적·승격 게이트·배선 후속 — result.md §잔여 승계)
+## 6. 잔여·미해결
 
-| # | 잔여 | 해소 메커니즘 | 귀속 |
-|---|---|---|---|
-| 1 | **forward 표본 축적 미완** — CMH/FDR 검정은 거래일이 많이 쌓여야 유의(n-per-tag 조기엔 작음). shadow 매매 중단 시 폐회로 정지 | shadow 재가동 + launchd forward runner 배선으로 일별 누적 | 평일 재가동·shadow |
-| 2 | **family 승격은 owner-attended** — `prior_write_gate`(n≥50∧disjoint≥2) 통과분도 랭킹 가중 flip 은 owner 가 레지스트리 직접 수정(calibration_report=evidence-only) | forward edge 통과 후 owner 검토 절차(flow/11 ④) | owner 게이트 |
-| 3 | **계층 shrinkage 미분리** — 현 flat 1단(global→cohort). global→style→playbook 계층은 D1 taxonomy + 표본 누적 선결 | D1 taxonomy 확정 + 표본 누적 후 분리(D3-flat 승계) | D1/D3 |
-| 4 | **비-_DETECTED specialist 태그 registry 미등록** — ANCHORED_VWAP_RECLAIM/CONNORS_RSI_OVERSOLD/MTF_ALIGNED 등 heterogeneous(level/state/confirmation) deferred | 단위 정의 후 signal_unit_registry 확장 | 알파 루프 |
-| 5 | **IS(implementation shortfall)·ADV 배선 미완** — 잔차 캘리브·√항 상시 활성은 shadow 데이터·소액 실주문 필요 | shadow 배선 후속 + owner 승인 게이트(live 잔차) | S6+/shadow/owner |
-| 6 | **분봉 2차 forward source 미배선** — verdict_runner MINUTE source(intraday reject 판정)는 KIS 분봉 라이브 probe 후 | 거래일 분봉 어댑터 probe·배선(A-1-3) | 평일 probe |
-| 7 | **theme edge 미검증** — thesis/theme cohort 는 prior, 전용 theme edge 측정은 표본·owner-attended | THEME_LEADER cohort forward + EV/EQS owner 검토 | 알파 루프·owner |
+현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
 
-> 근거(memory): stratified/CMH·edge table·MH risk difference·priority ①~④(Sector/Breadth/수급/거래대금) 완성 =
-> `project-measure-first-sector-edge-20260614` / prior-first SOP·measure-first 폐기 = `feedback-kill-measure-first-20260702`.
-> 이 잔여는 order-path 안전 불변식(실자본 게이트·kill/risk)을 건드리지 않는다 — learn 은 전부 trade-inert.
+- forward shadow 표본, 순비용 귀속, 거절 사유 커버리지와 prior-cycle 재현성을 확보한다.
+- 통계 승격은 최소 표본·분리 표본·과적합 방지 게이트를 통과한 뒤 대표님 승인으로만 수행한다.
+- Phase 1 완료 판단에 필요한 SH7 성과·안정성 기준을 `PHASES.md`와 일치시킨다.
 
 ---
 

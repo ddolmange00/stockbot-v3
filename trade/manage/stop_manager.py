@@ -56,7 +56,7 @@ def trail_stop(
     (no-op) rather than raising: the caller may pass a corrupt-feed value, and a runner trail must
     never fail loud on a bad ATR — the fixed-R trail still protects.
 
-    M-L3 (flow_V2/manage/research.md §W4): an optional confirmed-higher-low STRUCTURE term is
+    M-L3 (current contract: flow_V2/manage/plan.md): an optional confirmed-higher-low STRUCTURE term is
     max-combined too. ``structure_lo`` = a confirmed swing low (the caller passes
     ``ManageContext.live_swing_low``, the completed intraday swing low — uncapped, so it can sit
     ABOVE entry in a runner, unlike ``Position.structure_lo``/rescenario output which are

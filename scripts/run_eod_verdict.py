@@ -82,8 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = verdict_main(verdict_argv)
 
     # O-9(2026-07-19): 분석층 일일 자동화 — tag_verdict(per-tag lift) + edge 스위트(tag/flow/sector/
-    # breadth cohort + 가설 그리드)를 같은 EOD 슬롯에서 산출. 구 상태 = 수동 /verdict 커맨드로만
-    # ("측정은 풍부·되먹임은 수동"의 절반). 산출물 = 대시보드 tag_verdict 패널(기존 파일명 규약) +
+    # breadth cohort + 가설 그리드)를 같은 EOD 슬롯에서 산출. 산출물 = 대시보드 tag_verdict 패널 +
     # KR_edge_<date>.json(O-10 prior 환류의 입력). 실패 = verdict rc 무오염(fail-soft·정직 로그 —
     # 분석층은 측정/표시 전용이라 trade-inert).
     try:

@@ -1,5 +1,10 @@
 # STOCKBOT V3 모듈 결합 지도 (as-is, 실측 file:line)
 
+> **SUPERSEDED / 역사 참고자료.** 2026-06 당시 삭제된 `engine/`, `v3_trader/`, `v3_discord/` 구조의
+> 결합 실측이다. 현재 결합관계로 해석하지 않는다. 현행 규칙은
+> [`.claude/rules/architecture.md`](../.claude/rules/architecture.md), 현재 코드는
+> `trade/`, `dashboard/`, `telegram/`, `discord/`를 직접 대조한다.
+>
 > 작성: 2026-06-17
 > 목적: "누가 누구를 import/호출하고, 데이터가 어디로 흐르고, 어디가 엉켜 있나"를 **실제 코드 기준**으로 그린다.
 > 위치: `docs/module_map.md`는 **파일별 역할 카탈로그**, 이 문서는 **참조·결합 관계 + 엉킴 핫스팟**(리팩토링 대상 식별).

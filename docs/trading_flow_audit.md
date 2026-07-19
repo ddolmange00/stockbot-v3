@@ -1,5 +1,10 @@
 # STOCKBOT V3 매매 과정 흐름 뼈대 구분 감사
 
+> **SUPERSEDED / 역사 참고자료.** 이 감사는 2026-06 당시 삭제된 `engine/`·`v3_trader/` 구조를
+> 대상으로 하며 현재 런타임 판정이 아니다. 현행 끝→끝 지도는
+> [`flow_V2/FLOW_MAP.md`](../flow_V2/FLOW_MAP.md), 현재 계획은 [`PHASES.md`](../PHASES.md)와
+> [`flow_V2/PLAN.md`](../flow_V2/PLAN.md)를 따른다.
+>
 > 작성: 2026-06-19 · 종합 입력 = 5 구간 병렬 감사(구간1 intake/funnel · 구간2 enrich/market · 구간3 출력 · 구간4 진입경로 · 구간5 포지션/청산+시간대)
 > 근거: 전건 감사관 file:line 실측(원칙 A). 본 감사관이 5 구간의 load-bearing 주장을 교차 grep으로 일관성 검토(맹신 금지) — 전건 일치 확인.
 > **범위**: 흐름 단계 간 분리(separation of concerns)와 각 단계의 개념 완성도(A→A')만. **측정-우선 weighting 정합(family={})은 범위 밖**(원칙 G).

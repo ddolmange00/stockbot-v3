@@ -9,7 +9,7 @@
 - `id` — `IN-NNNN` (4자리 순번, AB-*와 독립 네임스페이스)
 - `source_ref` — 1차 출처 경로(+섹션). 예: `aibrain/research/github_2026-06-14/05_entry_exit_scenario.md#2-1`
 - `summary` — 1줄 요약(무슨 자료·무엇에 쓸까)
-- `target_modules` — 적용 대상 코드 경로 리스트. 예: `[v3_trader/entry, v3_trader/position]`
+- `target_modules` — 적용 대상 코드 경로 리스트. 예: `[trade/entry, trade/manage]`
 - `status` — 라이프사이클(아래 vocab)
 
 **선택**(triage/승격 시 채움):
@@ -20,7 +20,7 @@
 - `measurement_gate` — 측정 게이트 종류(vocab). ⚠️ intake는 데이터 평면이라 강제력 없음 — 승격 시
   backlog(AB-*)의 `verification_required`/trial로 **이관**되어야 실효(README 승격 규칙)
 - `linked_backlog` — 승격된 AB-* 리스트. 예: `[AB-0003]`
-- `linked_slices` — 연결 PHASES/슬라이스. 예: `[PHASES §P5, docs/refactor_plan.md slice 4]`
+- `linked_slices` — 연결 현재 슬라이스. 예: `[flow_V2/PLAN.md SH-4]`
 - `license_note` — 라이선스 경고(코드 차용 전 LICENSE 확인. 예: mlfinlab 유료 All-Rights-Reserved)
 - `tags` — 자유 태그 리스트
 
@@ -44,12 +44,13 @@ source: research
 source_ref: aibrain/research/github_2026-06-14/05_entry_exit_scenario.md#2-1
 date: 2026-06-14
 summary: time-stop / peak-giveback / same-level-block 청산 4종 (V3 미구현)
-target_modules: [v3_trader/entry, v3_trader/position]
+target_modules: [trade/entry, trade/manage]
 applies_to_systems: [trader.entry, trader.position]
 status: new
 priority: P2
 measurement_gate: tag-lift
 linked_backlog: [AB-0003]
+linked_slices: [flow_V2/PLAN.md SH-4]
 license_note: IlJuniorlI/TradingBot — MIT 확인 필요
 tags: [exit-logic, position-management]
 ---

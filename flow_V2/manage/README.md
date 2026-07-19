@@ -7,11 +7,10 @@
 > 회피용 확대 절대 금지)이며 이 불변식은 코드에서 정확히 한 지점([stop_manager.py:21](../../trade/manage/stop_manager.py))을
 > 통과한다. 코드에 흩어진 docstring 을 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 관리 규칙/파라미터를 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../07_S5_manage_learn/result.md · ../10_alpha_loop/plan.md (C2 chandelier live 파리티) · memory `feedback-pro-trader-dynamic-20260707`.
-> **▶ 다음 판(업그레이드 설계) = [plan.md](plan.md)** — 거래량-인지 동적 관리 + 2차진입(휩쏘 판별). 국장 shadow 7건 실측 + 3트랙 자료조사 종합(2026-07-13). 구현 완료분은 이 README 로 흡수·plan 항목 `[x]` 마감.
+> 현행 계획과 완료 조건 = [plan.md](plan.md). 과거 재설계 이력은 Git에 보존한다.
 
-**규모(실측 2026-07-12): `trade/manage/` 하위 Python 파일 총 12개**(순수 스톱/익절/time 판정 3 · 조율·모델 2 ·
-동적 청산 판정 4 · 영속·정체성 2 · 패키지 마커 1). `__init__.py` 는 `PositionManager`·모델·`RiskSizer` re-export 마커.
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/manage -type f -name '*.py'` 결과로 확인한다.
 
 ## 0. 전체 관리 흐름 (진입 후 → 청산)
 
@@ -113,21 +112,13 @@
 
 ---
 
-## 3. 잔여·미해결 (평일 게이트·후속 트랙 귀속 — alpha_loop plan.md §잔여 승계)
+## 3. 잔여·미해결
 
-| # | 잔여 | 해소 메커니즘 | 귀속 |
-|---|---|---|---|
-| 1 | **관리 파라미터 대부분 미검증 prior** — ManageParams 전 노브(tp1_r·chandelier_mult 3.0·giveback·arm·pyramid·time-stop 임계)는 문헌 근거 있으나 KR 실측 전 | shadow cohort net-R forward 로 조정(원칙 G prior-first·auto-tune 금지) | shadow 루프 |
-| 2 | **crash-window 앵커 폴백** — C2 atr_at_entry/target_at_entry 는 Position·position_store 에 영속되나 `OpenBuyIntent`(체결 관측 前 크래시)에는 미탑재 → 재무장 시 안전 방향 폴백(chandelier 미평가) | OpenBuyIntent 형제 필드 추가(C2 동일 패턴 1줄) | 후속 슬라이스 |
-| 3 | **risk_cut_done 미영속** — M-9 1회-한정 플래그가 position_store 직렬화에 부재(pre-existing 형제)·재시작 시 축소 leg 반복 가능(risk_cut 기본 OFF 라 라이브 무해) | position_store 형제 필드 추가(C2 동일 패턴) | 후속 슬라이스 |
-| 4 | **종가확정 관측가 근사** — 스윙 보유 "일봉 종가" 를 다음 거래일 prior-close 로 얻는 소비자 부재 → 마감 윈도우(15:20~) 마지막 관측가로 근사 | 웹소켓/일봉 소급 producer 배선 후 정밀화 | 후속 트랙 |
-| 5 | **트레일 tier 분기 부재** — chandelier_mult 를 코스닥 소형주 상향(5x)하려면 market_cap tier 축 필요하나 Position 에 부재 → 일괄 3.0 시작 | shadow 데이터 후 tier 축 추가 조정(새 축 발명 금지) | shadow 루프 |
-| 6 | **shadow↔live 관리 tick 오케스트레이션 이원** — 결정핵(PositionManager)은 공유 확인·오케스트레이션은 이원 | 드리프트 가드 pin 테스트 + 완전 수렴 별도 트랙 | S6+/별도 |
-| 7 | **live 잔차 캘리브 미실측** — 관리 파라미터의 실주문 IS 잔차 | 소액 실주문 = **owner 승인 게이트**(그 전 환류 닫기 금지) | owner |
+현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
 
-> C2 Grok 교차(모델-독립)는 **점화 직전 예약**(raise-only 가 구조 자명·비용 규율·safety-auditor 의견 채택) —
-> alpha_loop plan.md §잔여 등재. 관리층 수정은 verdict = `self-reviewed, no cross-model` 유지, order-path 인접
-> (사이징·집행) 변경만 점화 체크리스트에서 Grok 일괄 교차.
+- `pyramid_add_unwired`를 명시적으로 닫힌 경로로 유지하고 활성화 전 별도 계약을 검증한다.
+- 모든 상황 분기와 재시작 필수 상태 필드를 내구 원장에 고정한다.
+- shadow/live 관리 결정의 파리티와 청산 귀속을 회귀 테스트와 forward 표본으로 검증한다.
 
 ---
 

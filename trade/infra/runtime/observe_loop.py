@@ -333,7 +333,7 @@ class ObserveRuntime:
     # 미구성(KOSDAQ_INDEX_ISCD env 미주입/미확정) → board 라우팅이 KOSPI 로 폴백 = 현 거동 byte-identical.
     # 추가 API 콜 = 지수 1개/거래일(종목별 아님·day-cached, kospi feed 와 동형).
     kosdaq_regime_feed: KospiRegimeFeed | None = None
-    # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 조회(전일 RS day-cached·스캔이 build 한 것
+    # 상황인지 컨텍스트(flow_V2/manage/plan.md): 섹터 상대 RS 조회(전일 RS day-cached·스캔이 build 한 것
     # 재사용). manage 시점 caller(_run_shadow_step)가 심볼별 정규화해 ctx.sector_strength 주입 —
     # order_loop 의 OrderRuntime.sector_rs_lookup 와 단일 소스 규칙(shadow==live 파리티). None = 미배선
     # (섹터 분류 부재/비분류 종목) → sector_bias 0·byte-inert.
@@ -1694,7 +1694,7 @@ def _dry_run_entry(
         rvol_band=activation.rvol_band,
         params=obs.conviction_params,
     )
-    # C1b(owner 승인 2026-07-12·design_C1.md §C1b): conviction intent 게이트 — 강등-only. B/C 의
+    # C1b(owner 승인 2026-07-12·flow_V2/entry/plan.md): conviction intent 게이트 — 강등-only. B/C 의
     # IMMEDIATE(시장가 추격)를 QUEUE(리테스트 대기)로 강등 → 아래 _breakout_retest_queue 가 기존 리테스트
     # 사다리(계획 지정가 leg) 경로로 라우팅(지정가/사다리 진입은 등급 무관 허용). order_loop 과 같은 순수
     # 함수(단일 소스 parity). triggering 은 게이트 **후** 산출(강등 반영 — QUEUE ∉ triggering).
@@ -2989,7 +2989,7 @@ def main(argv: list[str] | None = None) -> None:
     _krx_kospi_regime, _krx_kosdaq_regime = build_krx_regime_feeds(
         settings, kosdaq_index_iscd=(settings.get("KOSDAQ_INDEX_ISCD") or None),
     )
-    # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS lookup 을 최신 완료 세션 anchor 로 boot
+    # 상황인지 컨텍스트(flow_V2/manage/plan.md): 섹터 상대 RS lookup 을 최신 완료 세션 anchor 로 boot
     # 1회 build(전일 RS·day-cached). manage 시점 caller 가 심볼별 정규화해 exit_forecast sector_bias
     # 축으로 주입 → 애매한 결정 경계(손절 애매·불타기 여유)에서만 tiebuffer. fail-soft(None=inert).
     _sector_rs_lookup = build_sector_rs_lookup_for_session(utc_now(), settings.get("MARKET", "KR") or "KR")

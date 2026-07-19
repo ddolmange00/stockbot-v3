@@ -3,7 +3,7 @@
 스캔 슬롯 전용 어댑터(``chart_patterns.py``)를 보유 경로에서 재사용하기 위한 순수 레이어.
 완료 일봉만 입력(오늘 partial 제외 = caller 책임 · look-ahead 금지). IO/발주 0.
 
-설계 SSOT = ``flow_V2/manage/plan_rescenario_pattern.md`` P-RS-1a.
+현재 설계 계약 = ``flow_V2/manage/plan.md``의 Rescenario 절.
 measured-move 공식 = 어댑터 ``_measured_move_target`` 과 동일 SSOT.
 """
 from __future__ import annotations

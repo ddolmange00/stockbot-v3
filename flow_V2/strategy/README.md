@@ -3,6 +3,7 @@
 > **이 파일 = "각 엔진이 어떤 원리로 작동하나"의 단일 SSOT.** 아키텍처·역할은 [DESIGN.md](../../trade/strategy/DESIGN.md),
 > 여기는 **개별 엔진/전략의 원리**. 코드에 흩어진 docstring을 한 장으로 통합했다(원리 원문 = 각 행의 `file:line`).
 > 갱신 규칙: 엔진/전략을 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
+> 현행 계획과 완료 조건 = [plan.md](plan.md).
 
 ## 0. 전체 파이프라인 (후보가 전략을 얻기까지)
 
@@ -28,8 +29,8 @@
 - **2차 라벨(진입 전략)** = "장중에 **어떻게** 들어가나"(지지 대기·돌파 대기·리클레임·즉시 등).
 - 두 라벨은 대시보드·discord 표시 계약. **표시는 전부, 진입은 게이트**(시나리오 산출 ≠ 매수 신호).
 - **★시나리오 완전성 감사(2026-07-14)** = [../FLOW_MAP.md](../FLOW_MAP.md) §2–3 — playbook 11=PARTIAL · SCREENER 15=TRADE-INERT(단독 큐 불가) · 갭 G1–G10. 작업 순서 = [../PLAN.md](../PLAN.md) Phase S.
-- **★스캔→시나리오 템플릿 설계(2026-07-15)** = [plan_scenario_templates.md](plan_scenario_templates.md) — 팩트(검색식15·playbook11·엔진58) · 장중 신호 경로 · 가족 템플릿 12 · ST1~ST6 슬라이스.
-- **★무효화·진입 구간·대기/강매수 설계(2026-07-15)** = [plan_entry_band_invalidation.md](plan_entry_band_invalidation.md) — 시나리오 우선 vs 전역 stop-width 충돌 해소 · EntryBand · WAIT_BETTER · 1R · 유지/삭제/추가 · 외부 prior · EB-0…6.
+- 스캔→시나리오 템플릿, 무효화, 진입 구간, 구조 스탑의 현재 열린 계약은
+  [plan.md](plan.md)로 통합했다. 완료 구현 사실은 이 README와 Git 이력을 따른다.
 
 ---
 
@@ -161,7 +162,7 @@ overnight 문헌·배치2 5종(2026-07-12) = 기존 emit 태그 AND-조합(수�
 
 ## 4. 진입 대기 라벨 (2차 라벨 7종) + 스캔→진입 매트릭스
 
-### 4-1. 진입 대기 라벨 — [labels.py:26](labels.py:26)
+### 4-1. 진입 대기 라벨 — [labels.py](../../trade/strategy/labels.py)
 장중 진입의 **현재 대기 상태**를 표시. watcher가 이 라벨+시나리오 좌표로 시장가/지정가/대기를 가른다(C1a).
 
 | 라벨 | 대기 방식 | 아키타입 |
@@ -174,7 +175,7 @@ overnight 문헌·배치2 5종(2026-07-12) = 기존 emit 태그 AND-조합(수�
 | REVERSAL_CONFIRM_WAIT | 반등 확인 대기(CRR·reversal 게이트) | 눌림 |
 | IMMEDIATE | 즉시 진입(대기 없음 — 단타/종가배팅) | 돌파/리클레임 |
 
-### 4-2. 스캔→진입 매트릭스 — [matrix.py:131](matrix.py:131)
+### 4-2. 스캔→진입 매트릭스 — [matrix.py](../../trade/strategy/matrix.py)
 스캔 전략(1차)이 **조건부로** 진입 방식을 결정한다(일률 적용 금지 — owner D3). 검색식 cohort → 진입 라벨 매핑:
 
 | 스캔 전략 | → 진입 라벨 | 아키타입·손절 |

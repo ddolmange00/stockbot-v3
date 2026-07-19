@@ -120,7 +120,7 @@ class ExitForecastParams:
     velocity_catalyst_max_age_sec: float = 23400.0
     # D-1: LLM 해석 severity[0,1] x max = catalyst 축 합류(OR=max·prior 5 = velocity 열위). 0 = off.
     interpretation_catalyst_max: float = 5.0
-    # 슬라이스 A(상황인지 컨텍스트·flow_V2/manage/plan_situational_context.md): 종목이 속한 섹터의
+    # 상황인지 컨텍스트(flow_V2/manage/plan.md): 종목이 속한 섹터의
     # **상대 RS 강도**(시장중립 = 섹터수익-시장수익 → regime 직교. 시장 전체 flow 는 공선성으로 배제)를
     # forecast 에 ± 가산 bias 로 — `_regime_bias`(±both) 템플릿 동형: **eff 에만·action_ok 불변·양방향
     # min_axes 게이트**(약섹터가 min_axes 우회 = knife-edge 재도입 금지). 강섹터 = +가산(ADD 여유·단독

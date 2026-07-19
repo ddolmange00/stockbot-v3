@@ -1,7 +1,12 @@
 # STOCKBOT V3 매매 시스템 통합 뼈대 설계 (skeleton)
 
+> **SUPERSEDED / 역사 참고자료.** 본문은 2026-06 당시 삭제된 `engine/`, `v3_trader/` 구조를
+> 전제로 하므로 현재 코드 설명이나 작업 지시로 사용하지 않는다. 현행 아키텍처 규칙은
+> [`.claude/rules/architecture.md`](../.claude/rules/architecture.md), 제품 계획은
+> [`PHASES.md`](../PHASES.md)와 [`flow_V2/PLAN.md`](../flow_V2/PLAN.md)를 따른다.
+>
 > 작성: 2026-06-19
-> 지위: 설계 SSOT (통합 뼈대). `design_research_findings.md`(외부 근거)·`module_coupling_map.md`(코드 결합 실측)를 통합하고, 선행 설계 초안(척추·통합 설계, 2026-06-16)을 **대체·흡수**한다(그 두 초안은 2026-07-02 정리 삭제·git 이력 보존). 구현 순서·완료 상태의 운영 권위는 계속 `PHASES.md`/`docs/phases_detail.md`/`aibrain/state/STATUS.md`.
+> 당시 지위: 통합 뼈대 설계.
 > 방법: 4 관점 제안(P1 퀀트-아키텍처·P2 KR트레이더·P3 안전-주문경로·P4 측정-과적합) + 2 적대 비평을 종합. 비평이 제기한 충돌은 §0.3에서 명시 해소(채택 안 + 1줄 근거). 코드 사실은 `module_coupling_map.md` + 이번 턴 직접 grep(원칙 A) 기준.
 
 ---

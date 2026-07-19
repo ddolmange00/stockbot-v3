@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""aibrain manifest — 엔진 파일 무결성 MANIFEST (V3 재배선).
+"""aibrain manifest — 엔진 파일 무결성 MANIFEST.
 
-origin: CRYPTO_PROJECT/scripts/aibrain_manifest.py (engine v0.7.0). 로직 verbatim, 경로만 V3.
-SYNC.md 가 MANIFEST.sha256 검증을 요구 → 실제 강제. engine/ 각 파일 + 검증기 자신의 sha256을
+SYNC.md가 MANIFEST.sha256 검증을 요구한다. engine/ 각 파일 + 검증기 자신의 sha256을
 생성/검증. sync·restore 시 변조·표류 탐지.
 
 사용:

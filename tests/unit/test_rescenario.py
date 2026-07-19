@@ -1,6 +1,6 @@
 """P-RS re-scenario · pattern reeval pure 분기표.
 
-설계 = flow_V2/manage/plan_rescenario_pattern.md
+현재 계약 = flow_V2/manage/plan.md
 - 재진입 0 · stop 무접촉 · target/structure 상향만
 - snapshot None = inert
 """

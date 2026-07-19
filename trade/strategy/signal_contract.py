@@ -1,6 +1,6 @@
 """trade/strategy/signal_contract.py — Signal(A2) 표준화 계약 레이어 (S3 SL3·판정 D3-5).
 
-차용: virattt/ai-hedge-fund `v2/signals/base.py` (61k★·MIT) — flow_V2/02_external_ideas.md §1-A2.
+인터페이스 근거와 현재 승격 계약은 ``flow_V2/strategy/plan.md``에 통합했다.
 판정 근거: flow_V2/strategy/README.md (D3-5) (**임의 상수 0 — 새 conviction prior 도입 금지**).
 
 역할 = 이질적 전략 산출(S01~S08 스페셜리스트 vote·screener cohort·랭킹 質·타이밍 결합)을 단일

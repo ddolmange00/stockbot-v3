@@ -9,7 +9,8 @@
 | hook | event / matcher | 역할 |
 |---|---|---|
 | `guard_bash_secrets.py` | PreToolUse / `Bash` | env/*.env 출력·비밀변수 echo·`rm -rf`·`git reset --hard`·`git clean -f`·env 커밋 차단 |
-| `guard_protected_paths.py` | PreToolUse / `Edit\|Write\|MultiEdit` | PROFILE.yaml protected_paths(env/·shared/candidates/·shared/state/·scripts/launchd/) 쓰기 차단, `aibrain/engine/` hard-deny |
+| `guard_protected_paths.py` | PreToolUse / `Edit\|Write\|MultiEdit` | PROFILE.yaml protected_paths(env/·data/state/·data/ledger/·data/observe/candidates/·scripts/launchd/) 쓰기 차단, `aibrain/engine/` hard-deny |
+| `guard_live_trading_code.py` | PreToolUse / `Edit\|Write\|MultiEdit` | 현행 `trade/·us_trade/·scripts/`에서 실거래 플립·시크릿 리터럴 도입 차단 |
 | `session_boot_context.py` | SessionStart / `*` | aibrain 진행 커서(STATUS)·PITFALLS·미커밋·SSOT drift 를 매 세션 주입('하나의 뇌') |
 
 ## 계약 (공식 Claude Code hooks, 2026-06-08 확인)
@@ -36,5 +37,5 @@ PreToolUse 비밀차단 hook 은 allow 통과 Bash 에도 평가된다(2층 방�
 
 ## 변경 시
 
-- hook 로직 수정 후 반드시 단독 smoke-test(stdin JSON 파이프)로 block/allow 검증 후 배선.
+- hook 로직 수정 후 `tests/unit/test_claude_hook_guards.py`와 stdin JSON smoke로 block/allow를 검증한다.
 - 새 비밀 변수/protected path 는 security.md / PROFILE.yaml(SSOT)에 먼저 추가 → hook 이 자동 반영(PROFILE 동적 read) 또는 `_SECRET_VARS` 갱신.

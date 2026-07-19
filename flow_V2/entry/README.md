@@ -7,12 +7,13 @@
 > 들어가나"를 결정하되 **주문은 0건 낸다**(발주 유일 지점 = execute 층). 코드에 흩어진 docstring·설계 근거를
 > 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 파일/상태/게이트를 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = design_C1.md(C1a 시나리오-우선·C1b intent 게이트).
+> 현재 열린 계약 = [plan.md](plan.md). C1a 시나리오-우선·C1b intent 게이트의 구현 사실은 아래 표와
+> 현재 코드를 따른다.
 > **흐름·시나리오 완전성** = [../FLOW_MAP.md](../FLOW_MAP.md) · **작업 순서** = [../PLAN.md](../PLAN.md) Phase E
 > (진입 전 YES/WATCH/DISCARD · do_not_chase E2).
 
-**규모(실측 2026-07-12): `trade/entry/` 하위 Python 파일 총 23개 · 그룹 4개**(루트 8 · activation 6 · assembly 3 ·
-watch 6). `__init__.py` 4개는 패키지 마커/재수출(루트·activation·assembly·watch) — 로직 파일 = 19개.
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/entry -type f -name '*.py'` 결과로 확인한다.
 
 ## 0. 전체 진입 파이프라인 (관측 후보 → 진입 결정 → 발주 seam)
 
@@ -85,8 +86,8 @@ observe candidate(§observe) + PriceSnapshot/IndicatorFeed(feed seam)
 | 파일·심볼 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
 | **watcher.Watcher.evaluate** | candidate key_levels + PriceSnapshot → WatchResult(intent+trigger_ref+archetype). **BREAKOUT**(레벨 돌파·chase band 내 진입·초과 시 pullback QUEUE) / **RECLAIM**(vwap 회복·더 좁은 chase cap 1.5%) / **PULLBACK**(지지/갭필로 resting-limit) 3형상. chase-demote(X-2 R:R·상한가·VI)·lunch-suppress(11:30~13:00 breakout 강등)·과열 캡 | V2(entry band 0.97~1.03·wait-zone trip 1.005)·Quant review(2026-05-29: MOMENTUM_CHASE 는 resistance 폴백 금지)·E3 §4-3 | [watcher.py:252](../../trade/entry/watch/watcher.py) |
-| **watcher._scenario_evaluate / _SCENARIO_ARCHETYPE** (C1a) | 2차 라벨(entry_strategy)이 유효하고 시나리오 좌표가 있으면 playbook 파생 _PLAYBOOK_SPEC 대신 **라벨이 지시하는 archetype + 시나리오 진입가**로 기존 _breakout/_pullback 핸들러 구동(신규 시맨틱 발명 0). SUPPORT/TRENDLINE/REVERSAL_CONFIRM/**RETEST**_WAIT=pullback·BREAKOUT/IMMEDIATE=breakout·VWAP_RECLAIM=위임. **정합 게이트**: 라벨 아키타입 ≡ playbook 아키타입일 때만(Grok 교차 MAJOR-1) — 불일치 = 폴백 byte-보존 | design_C1.md §C1a(라벨=집행 SSOT·§3-J 이원화 해소)·RETEST=pullback 정정(safety-audit S2) | [watcher.py:329](../../trade/entry/watch/watcher.py) |
-| **watcher.demote_immediate_for_conviction** (C1b) | caller-side 순수 함수 — conviction 등급이 intent 를 **강등만**(격상 금지·새 진입 경로 0): A=무변경·B/C=IMMEDIATE(시장가 추격)만 금지 → QUEUE(리테스트 대기·limit=trigger_ref) 강등, 앵커 무효 시 WATCH 폴백. C 사이징 0.5×는 별도 축 아닌 기존 risk_mult_c 담당(이원화 방지). order_loop·observe 동일 소비(단일 소스 parity) | design_C1.md §C1b(owner 승인 대안: C=사이징 0.5×+IMMEDIATE만 금지)·chase-demote X-2 형상 상속 | [watcher.py:92](../../trade/entry/watch/watcher.py) |
+| **watcher._scenario_evaluate / _SCENARIO_ARCHETYPE** (C1a) | 2차 라벨(entry_strategy)이 유효하고 시나리오 좌표가 있으면 playbook 파생 _PLAYBOOK_SPEC 대신 **라벨이 지시하는 archetype + 시나리오 진입가**로 기존 _breakout/_pullback 핸들러 구동(신규 시맨틱 발명 0). SUPPORT/TRENDLINE/REVERSAL_CONFIRM/**RETEST**_WAIT=pullback·BREAKOUT/IMMEDIATE=breakout·VWAP_RECLAIM=위임. **정합 게이트**: 라벨 아키타입 ≡ playbook 아키타입일 때만 — 불일치 = 폴백 byte-보존 | [plan.md](plan.md)의 시나리오 단일권위·RETEST=pullback 계약 | [watcher.py:329](../../trade/entry/watch/watcher.py) |
+| **watcher.demote_immediate_for_conviction** (C1b) | caller-side 순수 함수 — conviction 등급이 intent 를 **강등만**(격상 금지·새 진입 경로 0): A=무변경·B/C=IMMEDIATE(시장가 추격)만 금지 → QUEUE(리테스트 대기·limit=trigger_ref) 강등, 앵커 무효 시 WATCH 폴백. C 사이징 0.5×는 별도 축 아닌 기존 risk_mult_c 담당(이원화 방지). order_loop·observe 동일 소비(단일 소스 parity) | [plan.md](plan.md)의 강등-only·parity 계약 | [watcher.py:92](../../trade/entry/watch/watcher.py) |
 
 ### 2-2. watch 보조 게이트·모델
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
@@ -148,21 +149,16 @@ observe candidate(§observe) + PriceSnapshot/IndicatorFeed(feed seam)
 
 ---
 
-## 5. 잔여·미해결 (알파 루프·평일 게이트 귀속 — design_C1.md·plan.md 승계)
+## 5. 잔여·미해결
 
-| # | 잔여 | 해소 메커니즘 | 귀속 |
-|---|---|---|---|
-| 1 | **C1c RETEST 2-phase** — RETEST_WAIT 는 v1 에서 pullback 매핑(레벨 복귀 대기 지정가). 정식 "돌파 관측 → 리테스트 limit 재무장" 2-phase 미구현 | 돌파 관측 상태 추가 후 리테스트 재무장 배선 | C1c(design_C1) |
-| 2 | **라벨↔playbook↔candidate_types 3축 상류 통일** — 현재는 집행측 정합 게이트(C1a)가 방어. 랭커/매트릭스에서 라벨 부여 시 playbook 아키타입 검증(상류)은 미통일 | 랭커·매트릭스 라벨 부여 시 아키타입 검증 배선 | C1b 병행 설계(§3-J) |
-| 3 | **C1b intent 분포·강등 빈도·net-R 미측정** — replay 표본 n≈5(원칙 G 불충분) → 분기표 41건+통합 probe 로 대체 검증. 실제 분포는 forward shadow | 평일 재가동 후 intent 분포 diff(EntryEvalRow.intent_demoted_by 로 C1b 강등만 분리 계수) | 알파 루프·forward shadow |
-| 4 | ~~**C4 3rd tranche 실배선**~~ ✅ **완료(2026-07-12 C4a)** — placement leg3(구조-only: 3번째 구조 레벨 ∧ anchor-1.5×ATR 이내 ∧ invalidation 비충돌·ATR 폴백 없음) → 조립 2종 `_try_three_leg_plan` 공유(성립=plan_stop leg3 기준·불성립=2-leg 폴백) → shadow pending 순회 fill-through·앞당김 band 일반화 → live `LadderTrigger.leg3_*`+grow 후 rearm(leg3→leg2 승격)+boot 크래시-윈도우 rearm(감사 S3 해소). 불변식(anti-martingale·1R·strict 내림) = build_tranche_plan SSOT 무접촉 | 잔여 3건(latent) = BACKLOG "C4a 3-leg 잔여" — 점화 게이트에 replay probe·rearm 실확인 등재 | ✅(2026-07-12) |
-| 5 | **loose_entry 실배선** — 결정 순수 함수는 완비되나 order_loop WATCH 드롭 지점 override·1/3 트랜치·나머지 ladder 추가·shadow parity 배선은 소비 슬라이스2 소관(기본 enabled=False) | 소비 슬라이스2 배선 + shadow 검증 후 on | AB-0009 후속 |
-| 6 | **limit_reaper order-path 배선** — reap 결정 순수 로직만 존재. 실제 cancel(kis_order_client.cancel + OSM request/confirm_cancel) 배선은 KIS resting-limit 세션 수명 미검증 probe 대기 | L3 라이브 probe(평일)로 수명 확정 후 cancel cadence 배선 | 평일 probe 게이트 |
-| 7 | **activation 조건·rvol_band 임계 미검증** — conditions V2-앵커 없는 값·rvol_band candidate_type 정규화 계수 default 1.0(실측 분포 캘리브레이션 전) | forward 측정 후 조정(원칙 G·env 튜닝·auto-tune 금지) | 알파 루프 |
+현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
 
-> C1a/C1b/C2/C3/C4a 검수 = safety-auditor MERGE-OK/FIX-FIRST·verdict `self-reviewed, no cross-model`
-> (C1a 만 Grok 교차 실소환 = `+ cross-model (grok-4.5)`). order-path 사이징 변경(C1b/C3/C4a)의 Grok 교차는
-> **라이브 점화 직전 예약**(BACKLOG §점화 게이트).
+- 전략 시나리오와 진입 청사진의 1:1 완전성 및 평일 장중 트리거를 검증한다.
+- watcher 강등 사유를 내구 원장에 남기고 shadow/live 파리티를 고정한다.
+- 재섭취·재시작 경계와 RVOL 임계값은 forward shadow 표본으로 측정한다.
+
+과거 C1c·C4a 완료 이력은 Git에 보존한다. 다시 미완료로 간주하려면 현행 코드와 회귀 테스트에서
+반증이 확인되어야 한다.
 
 ---
 

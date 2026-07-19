@@ -4,7 +4,7 @@
 - 이 모듈 = 장중 가용 구조(day_low/high · VWAP · ORB · 분봉 swing_low)
 - ``pattern_reeval`` = 스윙 홀딩용 완료 일봉 패턴
 
-설계 SSOT = ``flow_V2/manage/plan_rescenario_pattern.md`` (이중축).
+현재 설계 계약 = ``flow_V2/manage/plan.md``의 Rescenario 절.
 발주/IO 0. 입력은 caller 가 이미 손에 쥔 스칼라(틱 스냅샷·진입 동결 ORB·분봉 산출물).
 """
 from __future__ import annotations

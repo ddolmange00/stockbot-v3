@@ -4,7 +4,7 @@ Pure, deterministic decider (same contract as EntryDecider): no mutation, no bro
 feed. The loop applies the result -- sells exit_qty via PaperBroker.fill_exit, then rebuilds
 the next Position from the new_* fields -- so every transition is unit-testable in isolation.
 
-Declarative priority lattice (M-L1 · flow_V2/manage/research.md §W4 — the if-chain below is an
+Declarative priority lattice (M-L1 · current contract: flow_V2/manage/plan.md — the if-chain below is an
 ORDERED realization of this table; a first-return chain implements strict class precedence, with
 mutually-exclusive guards keeping same-class branches non-competing). Tie-break within a tick =
 the higher class wins:

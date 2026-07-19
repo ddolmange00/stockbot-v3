@@ -1,19 +1,12 @@
-# MISSION — STOCKBOT V3 (상시 사명)
+# MISSION — STOCKBOT V3
 
-> CHARTER가 "무엇을 위해"라면 MISSION은 "매 사이클 무엇을 본다". 세션 부트스트랩이 두 번째로 읽는다.
+> 매 사이클의 판단 기준. 현재 실행 큐는 `flow_V2/PLAN.md`다.
 
-## 상시 기둥 (매 OODA OBSERVE에서 점검)
-1. **측정 루프가 닫혀 있나** — reject_tracker forward verdict + tag_verdict lift가 돌고 있고,
-   새 신호가 측정 전 가중을 받지 않았나(family_scores 비움 유지). 정직성 회귀 = 최우선 신호.
-2. **라이브 안전** — 주문경로(order_loop/kis_order_client/risk/kill_switch)의 게이트가 살아있나.
-   naked 포지션·합성스톱 무장·reconcile clean. shakeout 전 `/codex-safety` 통과.
-3. **이식 진척** — `docs/v2_migration/00_MASTER_PLAN.md`의 트랜치(T1✅→T7)가 측정·검증과 함께
-   순서대로. V2 폐기 precondition(각 이식분 pytest/ruff green + Track2 배선)에 가까워지나.
-4. **데이터 정직성** — KIS/KRX 필드명 라이브 실측(추정 0), 거래일 캘린더, net-of-cost.
+1. **Shadow 완전성:** 필수 전략이 detector → scenario → watcher/trigger → risk → shadow manage/exit → 측정으로 관통하는가.
+2. **데이터 정직성:** 완료봉·watermark·stale·provider provenance와 평일 실응답이 확인됐는가.
+3. **체결·성과 정직성:** 비용·슬리피지·갭·부분체결을 반영한 net 결과인가.
+4. **운영 생존성:** hard-death·hang·손상 상태를 탐지하고 bounded recovery와 durable alert가 작동하는가.
+5. **실거래 잠금:** Phase 1–4 완료와 대표님 승인 전까지 주문 능력을 확장하지 않는가.
 
-## 사이클 1건 원칙
-한 기동 = backlog 1건. 욕심내지 않는다. 안전·정직성 회귀가 보이면 그것이 1건.
-
-## 측정 게이트 (§G — 절대 규율)
-자가발전의 evidence = **forward verdict / live observe 산출**(백테스트 cohort 아님, V3는 forward-only).
-표본 하한 미달 시 판정 보류(가중 0/observe 유지). 측정 없는 승격 금지.
+한 사이클은 하나의 SH-ID 또는 하나의 명확한 blocker만 소유한다. 뒤 Phase 기능은 현재 Phase의
+안전·관측에 필요한 최소 범위를 제외하고 앞당기지 않는다.

@@ -1,6 +1,6 @@
 """EB-2 Band 상태기계 — 순수 판정 (IN_BAND / FORCE / ABORT).
 
-설계 SSOT = ``flow_V2/strategy/plan_entry_band_invalidation.md`` §2-3·§4-2·D1.
+현재 설계 계약 = ``flow_V2/strategy/plan.md``과 ``flow_V2/entry/plan.md``.
 owner 잠금: band_worst 도달 = **FORCE_FILL**(WAIT true여도). invalidation = **ABORT**(FORCE 아님).
 
 롱 규약 (EB-1 EntryBand 동형)

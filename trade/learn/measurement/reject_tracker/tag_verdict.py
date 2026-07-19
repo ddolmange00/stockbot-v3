@@ -286,7 +286,7 @@ def build_tag_report(
        concentrates on strong-market days. BHY corrects test-to-test dependence, NOT within-test
        day-clustering. The correct fix is a per-forward_date STRATIFIED test (CMH / stratified
        permutation), which is only meaningful once many trading days accumulate — deferred to
-       calibration (00_MASTER_PLAN.md T1/T3 follow-up). Until then ``significant`` = "screening
+       calibration (current contract: flow_V2/learn/plan.md). Until then ``significant`` = "screening
        flag", never "proven edge".
     2. The pooled ``overall_rate`` H0 INCLUDES the tag's own candidates (plug-in/circular baseline);
        for a positive-lift tag this raises the baseline → CONSERVATIVE (fewer false positives = the

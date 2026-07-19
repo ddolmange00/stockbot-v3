@@ -99,11 +99,12 @@ superseded_by: null
 
 ## 5. STATUS.md (사람이 읽는 커서 — generated view)
 기계 상태가 아닌 요약 대시보드. "지금 어디", "활성 item", "다음 시드", "승인 대기 목록".
-**SSOT는 backlog item들 — STATUS의 backlog 표는 거기서 생성된 view다(수동 SSOT 금지, Codex S2-2).**
-`python3 scripts/aibrain_validate_state.py --fix-status` 로 표를 재생성. 손으로 status 적지 말 것.
+**SSOT는 backlog item들 — STATUS의 backlog 표는 거기서 생성된 view다(수동 SSOT 금지).**
+`.venv/bin/python scripts/aibrain/validate_state.py --fix-status` 로 표를 재생성. 손으로 status 적지 말 것.
 
-## 6. 상태 전환 무결성 (Transaction/Recovery — Codex S1-1)
+## 6. 상태 전환 무결성 (Transaction/Recovery)
 backlog status·lock·journal·STATUS는 한 트랜잭션으로 묶인다:
 - **commit 순서**: 작업 완료 → VERIFY 통과 → item status 갱신 → JOURNAL append → lock 해제 → STATUS 재생성. (역순으로 하지 말 것 — JOURNAL 먼저면 미배송 선언 위험.)
-- **crash/중단 회복**: 다음 boot의 `aibrain_validate_state.py`가 stale `in-progress`(claimed_by 없음/죽은 lock)를 탐지 → `backlog`로 reconcile. 이게 atomic-transaction의 실용 대체(파일 단위 멱등).
+- **crash/중단 회복**: 다음 boot의 `scripts/aibrain/validate_state.py`가 stale `in-progress`
+  (claimed_by 없음/죽은 lock)를 탐지 → `backlog`로 reconcile한다. 이게 atomic-transaction의 실용 대체다.
 - 파일 쓰기는 가능한 한 atomic(tmp+rename). 검증기가 drift를 매 boot에서 깨뜨려 선언≠집행을 막는다.

@@ -1,6 +1,6 @@
 """C1c RETEST 2-phase — phase-1 순수 판정 (돌파 관측 + 리테스트 확인).
 
-설계 SSOT = [design_C1.md §C1c](../../flow_V2/entry/design_C1.md). prior = 02_external_ideas.md **A3**
+현재 설계 계약 = ``flow_V2/entry/plan.md``. retest 상태와 사건 어휘는 해당 plan의 SH-3 계약을 따른다.
 (TradingView BigBeluga "High Volume Pivot S/R Zones": 가격이 존을 **종가로 돌파하면 저항↔지지 역할
 자동 반전** — breakout→리테스트 사다리와 결합). 병목 근거 = M-harness(진입/스탑 품질이 최대 레버)·E2 추격 회피.
 

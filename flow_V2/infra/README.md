@@ -7,15 +7,11 @@
 > 여기는 그 판단이 **언제·어느 프로세스에서·어떤 안전장치로** 실행되는지의 배선이다.
 > 코드에 흩어진 docstring 을 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 파일을 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../06_S4_execution/result.md ·
-> ../08_S6_surfaces/result.md ·
-> ../09_S7_cleanup/result.md ·
-> [../../.claude/rules/architecture.md](../../.claude/rules/architecture.md)(D1 프로세스 토폴로지).
+> 현행 계획과 완료 조건 = [plan.md](plan.md). 과거 재설계 이력은 Git에 보존한다.
+> 프로세스 토폴로지 = [architecture.md](../../.claude/rules/architecture.md).
 
-**규모(실측 2026-07-12): `trade/infra/` 하위 Python 파일 총 23개**(root 7 · runtime/ 16) ·
-**17,057줄**(order_loop.py 6,684 · shadow_lifecycle.py 3,237 · observe_loop.py 2,526 이 대부분).
-`__init__.py` 2개는 패키지 마커(`trade/infra/__init__.py`·`trade/infra/runtime/__init__.py` — 후자는
-"eager import 0" 순환회피 docstring 보유).
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/infra -type f -name '*.py'` 결과로 확인한다.
 
 ## 0. 프로세스 토폴로지 (D1 — 구 v3_discord/v3_trader 2-프로세스 세계관 폐기)
 
@@ -145,19 +141,17 @@ EOD 스크립트(launchd, 읽기 위주) — run_daily_digest · run_eod_verdict
 | **observe** | `data/observe` | 스캔 산출·reject·factor 관측·`surface_snapshot.json` | [paths.py:67](../../trade/shared/paths.py) |
 
 실측(2026-07-12): `data/{ledger,learning,state,observe}` 4개 디렉터리만 존재(구 `shared/` 디렉터리 소멸 —
-S7 result.md 검증 `grep "shared/"` → 0).
+현재 경로 검증 `grep "shared/"` → 0).
 
 ---
 
-## 잔여 — 귀속 (공지-only 금지, S7 result.md 승계)
+## 잔여 — 현행 계획
 
-| # | 잔여 | 해소 메커니즘 | 귀속 |
-|---|---|---|---|
-| 1 | **장중 실관측(shadow 재가동 검증)** — 주말 작성이라 라이브 스레드 3종(scan/surface-export/watchlist-intake) 실동작 미관측 | 평일 `restart_bot start` → `_SCAN_SLOTS`·export·heartbeat 실관측(점화 게이트 4항과 병행) | 평일 재가동 절차 |
-| 2 | **KIS_QUOTE_* 실키 미설정** — 스캔 KIS 보조신호(fundamentals/credit/status/intraday) 는 실 `trade.env` 에 4키 설정 후 활성(미설정=soft omit·intraday fail-loud) | env example 안내 등재 완료 — owner 1회 설정 | 재가동 절차 |
-| 3 | **validate_state 경로 현행화** — PATH_IMPACT 구경로(engine/·v3_trader/·shared/) → trade/·data/ 교체 + evidence whitelist `shared/verdict_reports`→`data/learning/verdict_reports` | owner 승인 게이트(2026-07-12 승인 완료·MANIFEST 재생성은 owner 직접 실행 경계) | 승인 대기→구현중(STATUS 참조) |
-| 4 | **설치 launchd 정리** — `~/Library` 의 dormant 구 scan plist 3종(코드는 폐기했으나 시스템 설정은 세션 무접촉) | owner 재가동 시 repo `scripts/launchd` 기준 재설치(scan 3종은 설치 불요 — 러너 in-process 흡수) | owner 재가동 |
-| 5 | **cross-process 큐레이션 레이스(구조 마감 완료·잔존 절차 리스크만)** — 러너 가동 중 별도 프로세스로 수동 `scan_runner` CLI 실행은 여전히 운영 절차상 비권장 조합(heartbeat 신선 감지가 기본 차단하나 `--force` 우회 시 재노출) | 운영 절차: `--force` 는 러너 정지 확인 후에만 사용 | 운영 절차(문서화 완료) |
+현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
+
+- runtime manifest, heartbeat/watchdog, 재시작 복구 및 알림 경로를 Phase 1에서 검증한다.
+- 환경파일 권한·비밀 격리·데이터 품질 게이트를 fail-closed로 고정한다.
+- 운영체제에 설치된 launchd 상태는 저장소 파일과 별개이므로 실제 재가동 시 대조 검증한다.
 
 ---
 

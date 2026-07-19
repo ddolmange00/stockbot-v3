@@ -1,7 +1,6 @@
 # V3 아키텍처 원칙 (상세)
 
-> 2026-07-12 flow_V2 재설계(S0~S7) 반영 — 구 v3_discord/v3_trader 2-프로세스 세계관 폐기.
-> 구 서술 원문은 git 이력(8c74638 이전) 참조.
+> 2026-07-19 현재 `trade/` 단일 KR 코어와 분리된 운영 표면 기준.
 
 ## 프로세스 토폴로지 (D1 — owner 승인 2026-07-11)
 
@@ -17,7 +16,7 @@
   ③risk 단일 초크포인트 ④발주 유일 지점 1곳(trade/execute).
 - **표면 경계**: 표면→코어 = 요청 마커 파일(`trade.infra.surface_requests` — /scan refresh·/watch_add·
   /watch_remove)만. 코어→표면 = export 스냅샷(`trade.infra.surface_export` → data/observe)만.
-  구 `shared/candidates` 파일경계는 폐기(S4 — 진입 권위는 시나리오 큐 in-process).
+  진입 권위는 시나리오 큐 in-process이며 candidate export는 표시·측정용이다.
 - 경계 강제 = `tests/unit/test_process_boundary.py`: trade 코어 ↛ surface.discord ·
   surface.discord ↛ order-path(execute·risk·infra.runtime·runner·scan_runner).
 - `surface.telegram`은 별도 프로세스가 아니라 코어가 주입받는 in-process 알림 sink(전송 구현체)다 —

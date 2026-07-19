@@ -1,6 +1,6 @@
 export const meta = {
   name: 'deep-review',
-  description: 'Rigorous multi-lens adversarial self-review: diverse attack personas → refute each finding → completeness critic. The Codex-substitute self-audit harness (internal_review.md tier "Claude 서브 병렬").',
+  description: 'Rigorous multi-lens read-only review: diverse attack personas → refute each finding → completeness critic.',
   phases: [
     { title: 'Attack', detail: 'diverse failure-mode personas each try to BREAK the code with a concrete repro' },
     { title: 'Refute', detail: 'an independent skeptic tries to refute each finding (kills false positives)' },
@@ -281,7 +281,6 @@ return {
   refuted,
   could_not_break: couldNotBreak,
   completeness,
-  note: 'Every confirmed finding MUST be ground-truthed by the main agent against real code before action (맹신 금지). '
-    + 'Claude self-review = context-independent, NOT model-independent: for live order-path, prefer a cross-model '
-    + '(Codex/ollama-narrow) pass on the highest-risk confirmed items when available (internal_review.md §3).',
+  note: 'Every confirmed finding MUST be ground-truthed by the main agent against real code before action. '
+    + 'Report the exact review scope and any unexamined dimensions; do not claim unrun cross-model verification.',
 }

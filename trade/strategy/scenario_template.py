@@ -1,6 +1,6 @@
 """ScenarioTemplate — 스캔/playbook → 시나리오 전투 양식 12가족 (ST1).
 
-설계 SSOT = ``flow_V2/strategy/plan_scenario_templates.md``.
+현재 설계 계약 = ``flow_V2/strategy/plan.md``.
 - 스캔 전략은 늘릴 수 있음 → 새 검색식은 **기존 템플릿에 매핑**.
 - 템플릿 12 = 고정 골격(1·2·3차 정책 · 익절 정책 · 게이트 성격).
 - 손절 레벨 자체는 StrategySpec.stop_source / resolve_stop_source_level (Claude e3a2e5a).
@@ -284,7 +284,7 @@ def resolve_scenario_template(
 
 # ── ST4 stale breakout (가짜 깊은 돌파 대기) ─────────────────────────────────
 # 현재가가 돌파 진입 레벨보다 유의미히 위 = 레벨 이미 깨진 뒤 "깊은 대기"로 위장된 좌표.
-# prior: 단타 5% · 스윙 10% (설계 plan_scenario_templates §5 · shadow 보정).
+# prior: 단타 5% · 스윙 10% (현재 계약: flow_V2/strategy/plan.md · shadow 보정).
 # 분모 = price (설계 verbatim). price<=entry → 아직 대기/정타 = 스테이블 아님.
 STALE_BREAKOUT_PCT_DAY = 0.05
 STALE_BREAKOUT_PCT_SWING = 0.10

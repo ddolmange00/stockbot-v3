@@ -6,7 +6,8 @@ see .claude/agents/README.md), and leanness is only safe if the prompts stay cur
 points to a renamed/moved file silently misdirects every spawn that reads it. This audit is the CI
 guard: every CONCRETE repo path referenced in the governance prompt files must exist.
 
-Scope: .claude/agents/*.md, .claude/commands/*.md, .claude/rules/*.md, .claude/skills/*/SKILL.md.
+Scope: AGENTS.md, CLAUDE.md, PHASES.md, flow_V2/PLAN.md, .claude/agents/*.md,
+.claude/commands/*.md, .claude/rules/*.md, .claude/skills/*/SKILL.md.
 Checks CONCRETE, REPO-RELATIVE paths only — brace-expansions (``a/{x,y}``), globs (``a/*.py``), and
 bare top-level dir refs are skipped (they are patterns, not literal files), keeping false positives
 near zero. ABSOLUTE / home-anchored refs (``/abs/...``, ``~/aibrain/main/...``) are also skipped: they
@@ -22,12 +23,12 @@ from pathlib import Path
 # repo top-level dirs whose paths we treat as real file references
 _TOP_DIRS = (
     "engine", "common", "v3_discord", "v3_trader", "shared", "scripts", "docs", "tests", "web", "dashboard",
-    "aibrain", ".claude", "trade", "surface", "out_discord", "out_telegram",
+    "aibrain", ".claude", "trade", "us_trade", "surface", "out_discord", "out_telegram",
 )
 # a path token = <top-dir>/<rest>. The regex always STARTS at a top-dir, so the leading char is part
 # of the path (e.g. the dot of ``.claude``) — only TRAILING markup is stripped, never leading.
 _PATH_RE = re.compile(
-    r"(?:" + "|".join(re.escape(d) for d in _TOP_DIRS) + r")/[\w./*{}§:,\-]+"
+    r"(?<![\w./])(?:" + "|".join(re.escape(d) for d in _TOP_DIRS) + r")/[\w./*{}§:,\-]+"
 )
 # trailing chars that are punctuation/markup, never part of a real path (rstrip-only). CJK fullwidth
 # brackets/middot are intentional — prompts are Korean and wrap paths in them.
@@ -49,8 +50,16 @@ def _normalize(token: str) -> str | None:
     return tok
 
 
-_SCAN_GLOBS = (".claude/agents/*.md", ".claude/commands/*.md", ".claude/rules/*.md",
-               ".claude/skills/*/SKILL.md")
+_SCAN_GLOBS = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    "PHASES.md",
+    "flow_V2/PLAN.md",
+    ".claude/agents/*.md",
+    ".claude/commands/*.md",
+    ".claude/rules/*.md",
+    ".claude/skills/*/SKILL.md",
+)
 
 # dotted MODULE refs (2026-07-02 AI-OS 감사: /verdict 커맨드가 소멸한 ``v3_trader.runtime.*``
 # 모듈경로를 참조 — 파일경로 검사만으론 못 잡는 드리프트). top-level 패키지에 앵커된 2+ 세그먼트
@@ -59,7 +68,7 @@ _SCAN_GLOBS = (".claude/agents/*.md", ".claude/commands/*.md", ".claude/rules/*.
 # 사멸 네임스페이스(engine/v3_discord/out_*)를 일부러 유지 — 프롬프트에 남은 죽은 dotted 참조는
 # _module_resolves 가 False 를 돌려 드리프트로 적발된다(빼면 영구 미탐지).
 _TOP_PKGS = (
-    "trade", "surface", "v3_trader", "dashboard",
+    "trade", "us_trade", "surface", "v3_trader", "dashboard",
     "engine", "v3_discord", "out_discord", "out_telegram",
 )
 _MODULE_RE = re.compile(
@@ -123,7 +132,10 @@ def referenced_paths(repo_root: Path) -> list[tuple[str, str]]:
 
 def audit(repo_root: Path) -> list[tuple[str, str]]:
     """Return ``(source_file, missing_ref)`` — 실존하지 않는 파일경로 참조 + 해석 불가 dotted 모듈 참조."""
-    misses = [(src, p) for src, p in referenced_paths(repo_root) if not (repo_root / p).exists()]
+    def _path_exists(src: str, path: str) -> bool:
+        return (repo_root / path).exists() or (repo_root / src).parent.joinpath(path).exists()
+
+    misses = [(src, p) for src, p in referenced_paths(repo_root) if not _path_exists(src, p)]
     misses += [(src, d) for src, d in referenced_modules(repo_root)
                if not _module_resolves(repo_root, d)]
     return misses

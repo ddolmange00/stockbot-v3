@@ -6,12 +6,10 @@
 > 이 계층은 **안전 red line**(원칙 D·security.md)이라 서술은 전부 실코드 대조 후에만 확정했다(추정 0).
 > 코드에 흩어진 docstring·검수 이력을 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 게이트/파라미터/판정식을 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../06_S4_execution/research.md(E2 발주 게이트·risk 초크포인트) ·
-> ../06_S4_execution/result.md · ../10_alpha_loop/plan.md(C3 Allocator 배선).
+> 현행 계획과 완료 조건 = [plan.md](plan.md).
 
-**규모(실측 2026-07-12): `trade/risk/` Python 파일 총 10개 · 2,022줄**(핵심 게이트·사이징 4 · 결정핵 순수 판정식 2 ·
-배분층 1 · 데이터 모델·측정 2 · 패키지 마커 1[`__init__.py` = 빈 파일 0바이트]). 판정식·계산식은 전부 **순수함수**
-(부수효과 0)이며 live(order_loop)·shadow(shadow_lifecycle) 가 동일 소스를 소비한다(이원화 차단·byte-identity).
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/risk -type f -name '*.py'` 결과로 확인한다.
 
 ## 0. 리스크 게이트 흐름 (진입 결정 → 발주까지)
 
@@ -122,22 +120,13 @@
 
 ---
 
-## 6. 잔여·미해결 (후속 트랙·평일 게이트 귀속 — plan.md C3 §잔여 승계)
+## 6. 잔여·미해결
 
-| # | 잔여 | 해소 메커니즘 | 귀속 |
-|---|---|---|---|
-| 1 | **ADV liquidity cap v1 미적용** — CandidateItem 에 평균 거래대금 정직 소스 부재(당일 proxy=부정직) → `compute_liquidity_cap`·`liquidity_stats` 비활성 | N일 평균 turnover producer 신설 후 활성화 | 후속 슬라이스(B2 probe 병행) |
-| 2 | **C3 사다리 budget 경계 1주 margin** — 단일 진입은 margin 적용, 사다리 cap 은 build_tranche_plan per-leg floor 슬랙 의존(예산이 leg risk 합과 정확히 나눠떨어지는 degenerate 경계에서 armed leg 가 heat backstop `≥` 에 걸릴 가능성) | 라이브 점화 전 사다리 leg1 arm→heat replay probe 1건 | 점화 체크리스트 |
-| 3 | **pyramid add 미배선(설계 인정)** — add 경로는 allocator 미적용·heat backstop 전담(예산 초과 add=hard-block) | add 경로 allocator 확장 여부 forward 관측 후 판정 | forward 관측 |
-| 4 | **C3 throttle·resize 실효 미측정**(축소 빈도·net-R 영향) | forward shadow 측정 | 평일 재가동 후 |
-| 5 | **C3 Grok 교차 미실시** — order-path 사이징 변경이므로 cross-model 필수(C1b·C2 와 일괄) | 점화 직전 예약 소환 | 점화 체크리스트 |
-| 6 | **latent(§3-J)** — `capped_by="allocator_budget"` 가 max_position 라벨 덮어씀(로깅 전용·cohort 측정 시 분리 필요) | cohort 측정 소비자에서 분리 | 측정 배선 |
-| 7 | **atr_mult dynamic layer 미구현** — CLOSED trade adverse-excursion percentile 기반 동적 배수는 봇 미가동으로 표본 부재(prior tier base 가 정직 현재값) | shadow 성과 축적 후 확장(Phase 4·원칙 G) | 봇 가동 게이트 |
-| 8 | **RiskScoreTracker 소비자 축소** — 동적 percentile 임계 소비 폐기(로그 기록만) | 필요 시 generic DynamicThresholdTracker 재사용 | (해소·기록 전용) |
+현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
 
-> C3 검수 이력(plan.md·result 승계): safety-auditor **FIX-FIRST→즉시 해소**(S2 = live base 를 사이징 예산에서
-> 실현 risk[psr×qty]로 1줄 수정·notional-cap binding 포지션에서 live 과축소되는 shadow 파리티 위반 적발·파리티 pin
-> 테스트 추가). verdict = `self-reviewed, no cross-model`(Grok = 점화 체크리스트 예약).
+- 모든 진입 경로가 단일 risk choke point를 통과하는지 증명한다.
+- pyramid allocator 정책을 명시적으로 결정하고 unknown/corrupt 상태는 fail-closed로 처리한다.
+- Phase 1 완료에 필요한 SH7 손실·노출·회복 기준을 `PHASES.md`와 일치시킨다.
 
 ---
 

@@ -11,7 +11,8 @@ tags: [v3, trade, architecture, single-pipeline, ssot, S0, S7-complete]
 > → 관리 → 학습이 **한 트리·한 프로세스·주문 단일경로**로 흐르고, 각 폴더를 열면 그 단계의 설계(무엇을
 > 입력받아 → 어떤 결정으로 → 무엇을 내놓나)가 `DESIGN.md`와 파일 구조로 보인다.
 >
-> **설계 SSOT = `flow_V2/00_MASTER_PLAN.md`.** 이 README는 trade/ 트리의 규율 + 이주 지도(현황 SSOT)다.
+> **현행 아키텍처 규칙 = `.claude/rules/architecture.md`.** 이 README는 trade/ 트리의 구현 현황과
+> 경계를 설명한다. 현재 계획은 `flow_V2/PLAN.md`, 완료·폐기 이력은 `docs/phases_archive.md`다.
 > 구 설계 = `flow/`(아카이브·보존·수정 금지). 미장 = `us_flow/`(무접촉).
 
 ## 흐름 조감도 (MASTER §2-A — 단일 매매 파이프라인)
@@ -54,7 +55,8 @@ infra/      러너·supervisor·크래시-온리 영속·notify sink·운영표�
 
 > **✅ 이주 완료 (S1~S7·2026-07-12).** 라이브 시스템은 전부 `trade/`로 이주됐고 구 `engine/`·`v3_trader/`는
 > **소멸**(파일시스템 확인 = 없음). 각 폴더에 실코드·상세 DESIGN이 채워졌으며 재기준선 = pytest 9976
-> passed(캠페인 완주 시점 9875). 잔여 = 장중 실관측·KIS_QUOTE_* 실키(평일 재가동 절차 — flow_V2/infra·BACKLOG).
+> passed(캠페인 완주 시점 9875). 잔여의 현행 우선순위·검증 게이트는 `flow_V2/PLAN.md`와
+> 해당 계층 plan에서 관리한다.
 
 | trade/ | 이주 원천 (구 engine/ 위치 — 소멸 완료) | 대략 파일 수 | 귀속 | 상태 |
 |---|---|---|---|---|

@@ -390,7 +390,8 @@ activation·spread·MA200·conviction)가 어떤 조건에서 전량 차단하�
 ---
 ## §15. 외부 차용 — owner 트위터 좋아요 vetting (2026-07-11)
 
-> 검증 방법·전체 판정 = `flow_V2/02_external_ideas.md`(국장·공통분 포함 SSOT). 여기는 **미장 관련분만** 승계.
+> 국장·공통 후보의 현재 판정은 `flow_V2/{strategy,levels,infra}/plan.md`에 통합했다. 여기는
+> **미장 관련분만** 승계한다.
 
 1. **US 관측 데이터 소스맵 9종** (@AI_Caffeine 좋아요): Finviz(히트맵·스크리너·섹터 강도) ·
    StockAnalysis(종목 1차 필터) · Seeking Alpha(실적·퀀트 점수) · ETF Database · CompaniesMarketCap ·

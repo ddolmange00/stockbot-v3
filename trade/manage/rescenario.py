@@ -9,7 +9,7 @@
 - 단타/당일(DAY|INTRADAY) → 당일 구조(``intraday_reeval``)
 - 스윙(SWING) → 완료 일봉 패턴(``pattern_reeval``)
 
-설계 SSOT = ``flow_V2/manage/plan_rescenario_pattern.md``.
+현재 설계 계약 = ``flow_V2/manage/plan.md``의 Rescenario 절.
 """
 from __future__ import annotations
 

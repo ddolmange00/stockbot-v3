@@ -5,19 +5,10 @@
 > 담는다. 코어(`observe/strategy/entry/risk/execute/manage/learn/infra`)와 표면(`surface/`·`dashboard/`)이
 > 이 계층 위에 얹힌다(단방향 의존). 코드에 흩어진 docstring을 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: 파일을 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../03_S1_kernel_observe/result.md:8-12 (W1 91모듈
-> 이주 — "trade/shared 5폴더") · ../09_S7_cleanup/result.md:13-19 (D5 영속
-> 일원화·env guard 재편).
+> 현행 계획과 완료 조건 = [plan.md](plan.md). 과거 재설계 이력은 Git에 보존한다.
 
-**규모(실측 2026-07-12: 역의존 해소 이동 후): `trade/shared/` 하위 Python 파일 총 49개 · 서브패키지 5개**(contracts 11 ·
-indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 3**(`__init__.py`·`paths.py`·`market_session.py`). `__init__.py` 7개는
-패키지 마커 — 그중 5개(`shared`·`contracts`·`quant`·`utils`, `__init__.py` 자체)는 **완전 공백**(0줄),
-`kis/__init__.py`·`indicators/__init__.py` 2개만 그룹 역할 docstring을 보유([kis/__init__.py:1](../../trade/shared/kis/__init__.py)·
-[indicators/__init__.py:1](../../trade/shared/indicators/__init__.py)).
-
-> ⚠️ **원 작업 지시서 서브패키지 목록(contracts·kis·paths.py·utils) ≠ 실코드**: `find` 전수 결과 **indicators/**
-> (2파일)와 **quant/**(17파일) 서브패키지가 추가로 존재한다(정확히 5폴더 — S1 result.md의 "trade/shared 5폴더"
-> 서술과 일치). 아래 §5·§6에서 이 두 그룹도 전수 매핑한다(누락 금지 — 원칙 A/E).
+파일 수·줄 수 스냅샷은 구조 변경 때 즉시 낡으므로 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/shared -type f -name '*.py'` 결과로 확인한다.
 
 ## 0. 의존 방향 다이어그램
 
@@ -108,7 +99,7 @@ indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 3**(`__init__.py`·`pat
   계층 루트만 적용(`DATA_STATE_DIR` 등 4종) — 개별 아티팩트 env 키 신설 금지(산재 재발 방지)
   [paths.py:8-12](../../trade/shared/paths.py).
 - **구 `SHARED_*` env 키는 부팅 fail-loud** — `utils/env_loader.reject_legacy_shared_dirs`가 4개 진입점
-  (러너·runtime main·scan CLI·discord 표면)에서 검사 (../09_S7_cleanup/result.md:15-16·
+  (러너·runtime main·scan CLI·discord 표면)에서 검사
   [env_loader.py:86](../../trade/shared/utils/env_loader.py)).
 - 리졸버 13종 + 상수 20종 = `__all__`([paths.py:18-60](../../trade/shared/paths.py)).
 

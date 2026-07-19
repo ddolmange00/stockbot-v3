@@ -1,19 +1,15 @@
 # levels 계층 — 지지/저항 좌표 생산 사전 (작동원리 한눈에 보기)
 
 > **이 파일 = "각 레벨 producer 가 어떤 원리로 좌표를 내나"의 단일 SSOT.** 상위 인덱스 = [../README.md](../README.md).
-> levels 는 **지지/저항 좌표의 생산·병합**만 담당한다 — 좌표를 소비해 트리거/손절/타깃으로 매핑하는 것은
-> strategy 계층([../strategy/README.md](../strategy/README.md)) 소관("존을 생산/질의 = levels, entry/stop/target
-> 매핑 = strategy" 경계 절단선, research.md:55).
+> levels 는 **지지/저항 좌표의 생산·병합**만 담당한다. 좌표를 소비해 트리거/손절/타깃으로 매핑하는 것은
+> strategy 계층([../strategy/README.md](../strategy/README.md)) 소관이다. levels는 좌표와 provenance를
+> 생산하고 strategy는 그 좌표를 소비한다.
 > 코드에 흩어진 docstring·자료조사 근거를 한 장으로 통합했다(원문 = 각 행의 `file:line`).
 > 갱신 규칙: producer/조립기를 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
-> 재설계 근거 = ../03_S1_kernel_observe/research.md(트랙C·§2 P6~P8)
-> · ../03_S1_kernel_observe/result.md(W2-a) ·
-> ../10_alpha_loop/plan.md(B1 TRENDLINE).
+> 현행 계획과 완료 조건 = [plan.md](plan.md).
 
-**규모(실측 2026-07-12): `trade/levels/` 하위 Python 파일 총 11개.** 루트 3(`__init__`·`cluster.py`·`level_map.py`·
-`trendline.py` — ⚠️ `trendline.py` 는 `producers/` 서브패키지 **밖** 루트에 위치, 나머지 producer 5종은
-`producers/` 안) + `producers/` 8(`__init__`·`_swings.py`·`fibonacci_levels.py`·`level_confluence.py`·
-`ma_levels.py`·`overhead_supply.py`·`weekly_levels.py`). `__init__.py` 2개는 빈 패키지 마커(내용 0줄).
+파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
+`find trade/levels -type f -name '*.py'` 결과로 확인한다.
 
 ## 0. 전체 레벨 파이프라인 (완료봉 → 좌표 → 조립)
 
@@ -64,7 +60,7 @@
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
 | **\_swings** | ATR-정규화 causal zigzag — 모든 차트패턴·레벨 producer 가 공유하는 **유일한** 피벗 탐지기(VCP 디텍터에서 추출·원칙 D 중복금지). 방향 전환은 종가가 running extreme 대비 ATR-스케일 임계 이상 되돌릴 때만 확정. trailing active leg 는 스윙으로 방출 안 함(미래-확정 피벗 방지 = look-ahead-safe) | VCP 디텍터 공유 추출(원칙 D) | [_swings.py:95](../../trade/levels/producers/_swings.py) |
-| **cluster** | 단일 greedy 클러스터 프리미티브(첫값(최저)+tol 이내 = 같은 zone, transitive-drift 차단) — `level_map._zones_from_raws` 와 `level_confluence.compute_level_confluence` 가 각자 중복 구현하던 동일 로직을 한 곳으로 통일(P6·§9③ 이원화 해소). 투영(count vs weighted-strength)은 각 소비자가 소유 | deep-review 2026-06-11 MINOR(직전-최고값 기준이면 wide zone 이 폭>2×tol 로 부풀려짐) 해소 + research.md:47-48 P6 판정 | [cluster.py:27](../../trade/levels/cluster.py) |
+| **cluster** | 단일 greedy 클러스터 프리미티브(첫값(최저)+tol 이내 = 같은 zone, transitive-drift 차단) — `level_map._zones_from_raws` 와 `level_confluence.compute_level_confluence` 가 공유한다. 투영(count vs weighted-strength)은 각 소비자가 소유 | 회귀 테스트와 현행 구현 | [cluster.py:27](../../trade/levels/cluster.py) |
 
 ---
 
@@ -93,7 +89,7 @@
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
-| **level_map** (L-6) | 종목 하나의 KeyLevels 스칼라 8계열(weekly/daily_struct/volume/ma/trendline/pattern/fib/intraday)을 소스계열·TF 가중과 함께 수집(`_collect`, finite>0 만) → price 정렬 후 `cluster_levels`(간격≤merge_atr_mult(0.5)×daily_atr, 첫값 기준)로 병합 → `LevelZone(strength=Σ member weight + diversity_bonus×(고유계열수-1), center=가중평균)`. `limit_up_price`(KR ±30% 하드 천장)·`vi_static_up`(prior_close×1.10 정적 VI 상방 트리거)은 zone 이 아닌 별도 안내 레벨(클램프/매매정지 벽) | research/03 §7 Step3 권장 초기값(TF 가중 W:3.0/D:2.0/60m:1.3/30m:1.0/5m:0.7 문헌 합의를 V3 KeyLevels 필드로 사상) + research.md:44-45(P6 트랙C) | [level_map.py:262](../../trade/levels/level_map.py) (build_level_map) |
+| **level_map** (L-6) | 종목 하나의 KeyLevels 스칼라 8계열을 소스계열·TF 가중과 함께 수집해 zone으로 병합한다. `limit_up_price`와 `vi_static_up`은 zone이 아닌 별도 안내 레벨이다. | 현행 구현과 회귀 테스트 | [level_map.py:262](../../trade/levels/level_map.py) (build_level_map) |
 | **level_confluence** (측정축·level_map 과 별개 호출) | `candidate_ranker` 가 모은 support/resistance 후보 스칼라(vote 당 1개, source당 중복 없음)를 ATR×0.5 톨러런스로 `cluster_levels` 클러스터링 → count≥2 인 zone 만 confluence 로 방출. "단일 지지선 vs 겹친 지지대(confluence zone)가 더 robust 한가"를 측정 가능하게 하는 cohort 분류축(랭킹 가중 아님) | 대표님 질문2("단일 vs 범위") — 검색 수치 70%/40%는 블로그 출처라 가중 근거 금지·방향성만 | [level_confluence.py:53](../../trade/levels/producers/level_confluence.py) (compute_level_confluence) · 소비 = [candidate_ranker.py:585,613](../../trade/strategy/ranking/candidate_ranker.py) |
 
 ### LevelZone 계약 (멀티TF 1급 필드)
@@ -108,17 +104,13 @@
 
 ---
 
-## 4. 잔여·미해결 (S1 result.md·plan.md B1 승계)
+## 4. 잔여·미해결
 
-| # | 잔여 | 해소 메커니즘 | 귀속 |
-|---|---|---|---|
-| 1 | **이중 클러스터 → ✅ 판정 "의도된 분리(결함 아님)"(2026-07-12·lead)** — `level_confluence`=측정 cohort(count 투영)·`level_map`=집행 좌표(TF가중+diversity strength 투영). 프리미티브 `cluster.py`는 이미 SSOT(P6·§9③ 소스 분기 해소 완료). 두 tolerance 노브(confluence 0.5·map 0.5)는 용도 상이(측정 튜닝 vs 집행 좌표)라 독립 튜닝이 정당 — 병합 시 측정 튜닝이 집행 좌표에 파급되는 결합 발생. 재통합 불요 | 판정 완료(설계상 분리 유지) | — (닫힘) |
-| 2 | **LevelZone.tf = max-규칙**(majority 아님)·거래량창 literal 20(`_trailing_vol_strength`)·리샘플 버킷 커버리지 미확정 | S3 매트릭스 소비자 배선 시 계약 재확인·파라미터화 | S3 |
-| 3 | **MinuteBar 분 라벨 관례**(시작분/종료분) 미확정 → 60m/240m 리샘플 경계 ±1분(tf="1m" intraday 계열에 영향) | 실봉 probe 로 확정(look-ahead 는 어느 관례든 불가 — 검수 확인) | S3(소비 배선 전) |
-| 4 | **trendline prior 미검증**(weight_trendline=1.5·touch_tol_atr_mult=0.25·max_penetration_frac=0.1) | shadow forward 로 조정(원칙 G) | 평일 게이트 |
-| 5 | **TRENDLINE_WAIT refine 발동률**(candidate_ranker._refine_entry_strategy_trendline)·기존 SUPPORT_WAIT 대비 forward edge 미측정 | shadow cohort 측정 | 평일 게이트 |
-| 6 | **A3-① 거래량 임계 피벗 게이트 = 부재 확정**(`_swings.py` 는 순수 가격 zigzag, `vol_strength` 는 메타 태깅만·가중 승격 계수 미배선) | prior-first — env 노출 계수로 후속 배선(현재는 보수적 미가중) | S3/알파 루프 |
-| 7 | **LEVELMAP_\*/TRENDLINE_\* env 로더 = 현재 dead config**(스캐너 경로 소비자가 Settings 미전파 확인 — S0D 2026-07-07·B1 판정 승계) | 트레이더 경로 소비자(live ladder·prefer_stop_source)가 생기면 그때 배선 | S3/S4 |
+현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
+
+- 모든 레벨에 source·timeframe·as-of provenance를 보존한다.
+- MinuteBar 시작/종료 시각 관례와 리샘플 경계를 실데이터 probe로 확정한다.
+- 전략 소비 완전성을 검증한 뒤에만 거래량 피벗과 추세선 prior를 승격한다.
 
 ---
 

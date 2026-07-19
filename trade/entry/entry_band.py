@@ -1,6 +1,6 @@
 """EntryBand — 시나리오 leg 진입 구간 + worst-case 1R (EB-1, pure / trade-inert).
 
-설계 SSOT = ``flow_V2/strategy/plan_entry_band_invalidation.md`` §2·§4-1·§6.
+현재 설계 계약 = ``flow_V2/strategy/plan.md``과 ``flow_V2/entry/plan.md``.
 
 롱 규약
 =======

@@ -3,7 +3,7 @@
 포지션 없는 pre-position 레코드만 대상. stop **상향만** · target **상향만** · entry1 불변(추격 금지).
 발주 0.
 
-설계 = ``flow_V2/manage/plan_rescenario_pattern.md`` P-RS-3.
+현재 설계 계약 = ``flow_V2/manage/plan.md``의 Rescenario 절.
 """
 from __future__ import annotations
 
