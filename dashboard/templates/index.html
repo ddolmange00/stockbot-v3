@@ -348,7 +348,7 @@
           <div id="scSectorAlign" style="margin-bottom:10px"></div>
           <div id="scSectorTop" class="secgrid"></div>
           <div id="scSectorNote" class="muted" style="margin-top:9px;font-size:10.5px;line-height:1.6"></div>
-          <div style="margin-top:8px"><button id="scSectorToggle" style="background:none;border:1px solid var(--line);color:var(--muted);border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">28개 전체 보기</button></div>
+          <div style="margin-top:8px"><button id="scSectorToggle" style="background:none;border:1px solid var(--line);color:var(--muted);border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">전체 보기</button></div>
           <div id="scSectorRs" style="display:none;margin-top:10px"></div>
         </div>
       </section>
@@ -1406,11 +1406,14 @@
         el.innerHTML = '<div class="empty">진입 근거 없음 — 섀도우 반사실 진입이 쌓이면 표시(scan-time provenance)</div>';
         return;
       }
+      // 코어 산식 정합(trade_plan._finish_plan): rr<=0 은 honest None 이다. reward<0 을 음수 R:R 로
+      // 표시하면 코어가 미상으로 withhold 한 값을 화면이 만들어내는 셈(2026-07-20 정합).
       const planRR = (en, st, tg) => {
         if (en == null || st == null || tg == null) return null;
         const risk = en - st, reward = tg - en;
         if (!(risk > 0) || !Number.isFinite(reward)) return null;
-        return reward / risk;
+        const rr = reward / risk;
+        return rr > 0 ? rr : null;
       };
       el.innerHTML = rows.map(r => {
         const types = (r.candidate_types || []).map(t => `<span class="badge up">${esc(t)}</span>`).join("") || '<span class="muted">—</span>';
@@ -1779,10 +1782,12 @@
     }
     // W6-S3: 시나리오 계획 R:R = (목표-진입)/(진입-손절). 좌표 부재/위험≤0/trail(목표 None) → null.
     function scenarioRR(entry, stop, target) {
+      // 코어(trade_plan) 와 동일 의미: rr<=0 = 기하 결격 = 미상(음수 R:R 을 만들어내지 않는다).
       if (entry == null || stop == null || target == null) return null;
       const risk = entry - stop, reward = target - entry;
       if (!(risk > 0) || !Number.isFinite(reward)) return null;
-      return reward / risk;
+      const rr = reward / risk;
+      return rr > 0 ? rr : null;
     }
     // W6-S3: 시나리오 상태 → 트레이더 어휘 한글 뱃지(색은 감시→발화 단계 진화). ScenarioState SSOT =
     // trade/entry/scenario_queue.py. 미상 state 는 raw 그대로(honest — 신규 상태 도입 시 오도 금지).
@@ -1972,15 +1977,18 @@
             return row.scenario_gap_reason === "trail_mode"
               ? '<span class="purple" title="위 저항 부재 — 신고가 트레일(고정 목표 없음)">트레일</span>' : "—";
           } },
-        { key:"scenario_rr",label:"R:R",num:true,render:(_v,row)=>{
+        // 시나리오 행에는 scenario_rr 필드가 없다(export 미포함) — 좌표에서 파생 표시.
+        // 파생이라도 코어 산식(trade_plan._finish_plan: rr<=0 이면 honest None)과 **같은 의미**여야
+        // 한다. 안 그러면 코어가 미상으로 withhold 한 값을 화면이 만들어낸다(2026-07-20 정합).
+        { key:"entry1",label:"R:R",num:true,render:(_v,row)=>{
             const rr = scenarioRR(row.entry1, row.stop, row.target);
-            return rr == null ? '<span class="muted">—</span>' : `<b>${num(rr,2)}</b>`;
+            return rr == null ? '<span class="muted" title="좌표 기반 파생 — 코어 산식과 동일(rr<=0 = 미상)">—</span>'
+                              : `<b title="좌표 기반 파생(코어 scenario_rr 과 동일 산식)">${num(rr,2)}</b>`;
           } },
-        { key:"plan_risk_krw",label:"계획 리스크",cls:"tdwrap num",render:(v,row)=>{
-            const q = (row.plan_qty_leg1 != null)
-              ? `<span class="muted" style="font-size:10px"> ${fmt(row.plan_qty_leg1)}${row.plan_qty_leg2!=null?`+${fmt(row.plan_qty_leg2)}`:""}주</span>` : "";
-            return v == null ? (q || '<span class="muted">—</span>') : `${fmt(Math.round(v))}${q}`;
-          } },
+        // 계획 리스크(plan_qty_leg1/2·plan_risk_krw) 컬럼 제거(2026-07-20): scan 경로가
+        // scenarios_from_candidates 에 risk_budget_krw·account_equity 를 주입하지 않아 EB-1 사이징
+        // 블록(scenario_intake.py:209)이 실행되지 않는다 → 라이브 46/46 행 전부 None 이었다. 코어가
+        // 계산하지 않는 값을 화면에 두지 않는다(빈 컬럼 = 있는 척). 배선은 SH-4.3 소관으로 등재.
         { key:"entry_strategy",label:"행동",cls:"tdwrap",render:(_v,row)=>actionCell(row) },
         { key:"scenario_gap_reason",label:"gap 사유",cls:"tdwrap",render:v=>v?`<span class="muted" title="${esc(v)}">${esc(gapReasonLabel(v))}</span>`:"—" },
       ];
