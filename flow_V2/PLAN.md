@@ -123,9 +123,16 @@ Tier 2 = 실자본(엣지가 우연이 아닌가). Phase 1 완료는 **엣지의
 - [x] **SH-7.1 표본 계약:** 고정 완료 — [`learn/plan.md`](learn/plan.md) §표본 계약
 - [x] **SH-7.2 성과 계약:** 고정 완료 — [`risk/plan.md`](risk/plan.md) §승격 판정 계약
 - [x] **SH-7.3 안정성 계약:** 고정 완료 — 같은 절(가용성 = 안전 운영 시간 비율, raw uptime 아님)
-- [ ] **SH-7.4 판정 리포트:** 기준별 PASS/FAIL/INSUFFICIENT 자동 리포트. 선결 = 신규 지표 6종
-  (연속손실·P&L집중도·포트회전율·가용성·상태손상률·누락event율) + net 기준 MDD 재작성 +
-  `heartbeat_check` 스케줄 배선 + `shadow_trade_summary` net 승격
+- [~] **SH-7.4 판정 리포트:** 기준별 PASS/FAIL/INSUFFICIENT 자동 리포트.
+  - [x] **지표 1-5(순수 측정):** `promotion_metrics.py`(2026-07-20) — 연속손실(GSW E·x95+관측)·
+    P&L집중도(HHI h⁺/h⁻·effN)·최대편중·회전 cushion·net-R MDD(E[MDD]=1.2533σ√T). hand-computed
+    13테스트·독립검증. net 기준 MDD 포함(재작성 완료). `shadow_trade_summary` net 승격도 완료(00c5d98).
+  - [ ] **지표 6(안정성) = 계측 부재로 MISSING**(Codex 조사): 가용성비율·stale-block율·상태손상률·
+    누락event율·heartbeat 단절수·supervisor HALTED수 전부 신규 계측 필요 — 각 owner: heartbeat 단절/
+    supervisor=SH-6.2, stale-block=SH-2.4(`max_data_age_seconds` 현재 하드코딩 None), 상태손상=SH-4.5,
+    누락event=SH-5.2(builder typed diagnostics). 부재 데이터로 지표 날조 금지.
+  - [ ] **잔여:** gross return % adapter(ClosedTrade→cost_cushion 입력·net-R÷비용 단위혼선 금지) +
+    net_rs 결정론 정렬 계약(호출자) + 리포트 생성기 + Tier 임계 게이트(owner 임계)
 - [ ] **SH-7.5 대표님 승인:** Phase 1 완료와 Phase 2 착수 승인
 
 수치 임계는 데이터가 나온 뒤 유리하게 바꾸지 않는다. 먼저 기준과 변경 규칙을 고정하고 측정한다.
