@@ -196,6 +196,7 @@ from trade.manage.models import (
     PositionAction,
     PositionError,
     PositionState,
+    load_manage_params,
 )
 from trade.manage.news_invalidation import (
     DEFAULT_NEWS_CHECK_INTERVAL_SEC,
@@ -7328,70 +7329,9 @@ def main(argv: list[str] | None = None) -> None:
     # stale(데이터갭 backstop). env 미설정 시 각 dataclass 기본값으로 동작 불변. __post_init__가 범위검증
     # → 잘못된 env는 boot fail-loud. SizingParams.atr_mult_by_tier(dict)는 JSON 파싱 필요라 env 미노출
     # (기본 V2 tier 유지) — scalar 임계만 조정 가능.
-    _mp_def = ManageParams()
-    manage_params = ManageParams(
-        tp1_r=settings.get_float("TP1_R", _mp_def.tp1_r),
-        tp1_fraction=settings.get_float("TP1_FRACTION", _mp_def.tp1_fraction),
-        tp2_r=settings.get_float("TP2_R", _mp_def.tp2_r),
-        tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
-        trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
-        # M-2 트레일 Chandelier 배수(observe/shadow 와 SAME env·단일소스·prior 3.0 = StockCharts 22/3).
-        # alpha C2(shadow-live 파리티): live 도 진입 시점 atr_at_entry 를 스탬프(decide/leg1 조립) → RUNNER 트레일이
-        # live 에서도 max(fixed-R, high_water - mult x atr) 로 실평가된다. max-결합 + raise_only 클램프라 chandelier
-        # 항은 스톱을 SAME 또는 TIGHTER 로만 옮긴다(fixed-R 보다 loose 불가) → "SL 올리기만" 불변식 정합. atr
-        # 미스탬프(finite<=0/None feed)면 여전히 순수 fixed-R(byte-불변).
-        chandelier_mult=settings.get_float("TRAIL_CHANDELIER_MULT", _mp_def.chandelier_mult or 3.0),
-        # R2-c pre-TP1 giveback arm(observe/shadow 와 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
-        # M-1: arm_r=0.75 는 pre-TP1 giveback arm(=INITIAL_RISK 스톱을 entry+lock_r*R 로 상향하는 임계),
-        # research/03 E2 §5-1 이 경고하는 "+1R 즉시 BE trap" 의 BE 이동(TP1 breakeven)과는 별개 축이다.
-        # E2 권고 2.0 상향 실험은 이 ARM_R env 로(prior-first·shadow A/B). 구조 higher-low 기반 BE 는
-        # 스윙 추적 데이터 배관 필요 → 데이터-게이트 잔여(M-8/후속 귀속·이번 미구현).
-        arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
-        lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
-        # M-3 giveback / M-7 time-stop(observe/shadow 와 SAME env·단일소스·shadow 판정과 파라미터 공유).
-        # live 배선 s1: bars_held 는 _tick_protect 이 priced 틱마다 LoopLedger.seen_trading_dates 로 산출해
-        # 배선(shadow 와 동형) → live 도 time_stop 발화 가능(구 "미배선→HOLD" 서술은 이 슬라이스로 해소).
-        giveback_arm_r=settings.get_float("GIVEBACK_ARM_R", _mp_def.giveback_arm_r),
-        giveback_frac=settings.get_float("GIVEBACK_FRAC", _mp_def.giveback_frac),
-        time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", _mp_def.time_stop_stall_bars),
-        time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", _mp_def.time_stop_min_mfe_r),
-        # M-4 피라미딩(observe/shadow 와 SAME env·단일소스). live 는 ADD 명시 no-op(집행은 shadow) —
-        # env 는 decider 판정 파라미터를 양 경로에서 공유. fail-loud 는 ManageParams.__post_init__.
-        pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds),
-        pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio),
-        pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
-        pyramid_conviction_gated=settings.get_bool(
-            "PYRAMID_CONVICTION_GATED", _mp_def.pyramid_conviction_gated),  # M-4 conviction(prior-first)
-        pyramid_conviction_add_thr=settings.get_float(
-            "PYRAMID_CONVICTION_ADD_THR", _mp_def.pyramid_conviction_add_thr),  # M-4 ADD 임계(shadow-tune)
-        # A2 DART 호재 catalyst → conviction 채널 opt-out(observe/shadow 와 SAME env·단일소스). 기본 ON(prior-first).
-        catalyst_conviction_enabled=settings.get_bool(
-            "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled),
-        # A2 catalyst prior 3노브(observe/shadow 와 SAME env·단일소스 — 이론 prior·shadow 보정, 원칙 G).
-        w_catalyst=settings.get_float("CATALYST_W", _mp_def.w_catalyst),
-        catalyst_cap=settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap),
-        w_sector=settings.get_float("SECTOR_BIAS_W", _mp_def.w_sector),
-        sector_cap=settings.get_float("SECTOR_BIAS_CAP", _mp_def.sector_cap),
-        velocity_catalyst_severity=settings.get_float(
-            "VELOCITY_CATALYST_SEVERITY", _mp_def.velocity_catalyst_severity
-        ),
-        velocity_catalyst_max_age_sec=settings.get_float(
-            "VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec
-        ),
-        interpretation_catalyst_max=settings.get_float(
-            "INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max
-        ),
-        interpretation_add_veto_enabled=settings.get_bool(
-            "INTERPRETATION_ADD_VETO_ENABLED", _mp_def.interpretation_add_veto_enabled
-        ),
-        catalyst_severity_scale=settings.get_float(
-            "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),
-        # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R.
-        # alpha C2(shadow-live 파리티): live 도 진입 시점 candidate scenario_target 을 target_at_entry 로 스탬프
-        # → "structure_target" 모드에서 실평가(min(entry+tp1_r*R, target)·구조 목표 더 가까우면 조기 익절). 기본
-        # "r_multiple" 은 target_at_entry 를 소비하지 않으므로 여전히 byte-불변. 허용값 fail-loud 는 __post_init__.
-        tp1_anchor=settings.get("TP1_ANCHOR", _mp_def.tp1_anchor),
-    )
+    # O-7 2단계: ManageParams 28필드 env 파싱 = load_manage_params 단일 지점(observe 와 같은
+    # 함수 — 드리프트 표면 제거). RISK_CUT_* 는 로더 의도 제외(live 영속 미배선·§3-J — models.py 참조).
+    manage_params = load_manage_params(settings)
     # O-7: SIZING/STOP/사다리 env 파싱 = 공유 로더 단일 지점(observe main 과 같은 함수 — 드리프트 불가).
     sizing_params = load_sizing_params(settings)
     ladder_params = load_ladder_params(settings)

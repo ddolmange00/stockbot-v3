@@ -671,3 +671,54 @@ class ManageResult:
             "new_structure_lo": self.new_structure_lo,
             "forecast_trace": self.forecast_trace,
         }
+
+
+def load_manage_params(settings) -> ManageParams:
+    """SAME-env 계약 노브 → ManageParams (O-7 2단계 공유 로더 — 양 루프 유일 파싱 지점).
+
+    구 order/observe main 이 같은 28필드 빌드를 두 벌 인라인해 키/기본값 드리프트 표면이었다
+    (동일성은 test_env_parity 가 잠갔었고, 이 로더가 표면 자체를 제거). ⚠️ **RISK_CUT_* 3필드는
+    의도적 제외**: live 는 risk_cut_done 영속이 미배선이라(PLAN Phase L 잔여) env 승계 시 재기동
+    재컷 위험(§3-J) — shadow(observe main)만 replace() 오버레이로 얹는다. 값 검증(fail-loud)은
+    ManageParams.__post_init__ 소관.
+    """
+    d = ManageParams()
+    return ManageParams(
+        tp1_r=settings.get_float("TP1_R", d.tp1_r),
+        tp1_fraction=settings.get_float("TP1_FRACTION", d.tp1_fraction),
+        tp2_r=settings.get_float("TP2_R", d.tp2_r),
+        tp2_fraction=settings.get_float("TP2_FRACTION", d.tp2_fraction),
+        trail_r=settings.get_float("TRAIL_R", d.trail_r),
+        # M-2 Chandelier(prior 3.0 = StockCharts 22/3) — `or 3.0` 은 기본 None 가드(구 빌드 표기 승계).
+        chandelier_mult=settings.get_float("TRAIL_CHANDELIER_MULT", d.chandelier_mult or 3.0),
+        arm_r=settings.get_float("ARM_R", d.arm_r),
+        lock_r=settings.get_float("LOCK_R", d.lock_r),
+        giveback_arm_r=settings.get_float("GIVEBACK_ARM_R", d.giveback_arm_r),
+        giveback_frac=settings.get_float("GIVEBACK_FRAC", d.giveback_frac),
+        time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", d.time_stop_stall_bars),
+        time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", d.time_stop_min_mfe_r),
+        pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", d.pyramid_max_adds),
+        pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", d.pyramid_size_ratio),
+        pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", d.pyramid_arm_r),
+        pyramid_conviction_gated=settings.get_bool(
+            "PYRAMID_CONVICTION_GATED", d.pyramid_conviction_gated),
+        pyramid_conviction_add_thr=settings.get_float(
+            "PYRAMID_CONVICTION_ADD_THR", d.pyramid_conviction_add_thr),
+        catalyst_conviction_enabled=settings.get_bool(
+            "CATALYST_CONVICTION_ENABLED", d.catalyst_conviction_enabled),
+        w_catalyst=settings.get_float("CATALYST_W", d.w_catalyst),
+        catalyst_cap=settings.get_float("CATALYST_CAP", d.catalyst_cap),
+        w_sector=settings.get_float("SECTOR_BIAS_W", d.w_sector),
+        sector_cap=settings.get_float("SECTOR_BIAS_CAP", d.sector_cap),
+        velocity_catalyst_severity=settings.get_float(
+            "VELOCITY_CATALYST_SEVERITY", d.velocity_catalyst_severity),
+        velocity_catalyst_max_age_sec=settings.get_float(
+            "VELOCITY_CATALYST_MAX_AGE_SEC", d.velocity_catalyst_max_age_sec),
+        interpretation_catalyst_max=settings.get_float(
+            "INTERPRETATION_CATALYST_MAX", d.interpretation_catalyst_max),
+        interpretation_add_veto_enabled=settings.get_bool(
+            "INTERPRETATION_ADD_VETO_ENABLED", d.interpretation_add_veto_enabled),
+        catalyst_severity_scale=settings.get_float(
+            "CATALYST_SEVERITY_SCALE", d.catalyst_severity_scale),
+        tp1_anchor=settings.get("TP1_ANCHOR", d.tp1_anchor),
+    )

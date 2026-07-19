@@ -146,7 +146,7 @@ from trade.manage.close_confirm_break import (
 )
 from trade.manage.eod_flatten import parse_eod_flatten_params
 from trade.manage.keys import split_position_key
-from trade.manage.models import ManageParams
+from trade.manage.models import load_manage_params
 from trade.manage.news_invalidation import (
     DEFAULT_NEWS_CHECK_INTERVAL_SEC,
     NewsDisclosureMonitor,
@@ -3132,69 +3132,17 @@ def main(argv: list[str] | None = None) -> None:
     # partition. ZERO orders. manage params mirror the order loop's env-tuned ManageParams (same
     # stop_hit/tp1/tp2/trail behaviour); the nominal R budget is a measurement knob (cohort metrics are
     # R-multiple / scale-invariant). Env-tunable; defaults = order-loop default behaviour.
-    _mp_def = ManageParams()
-    shadow_manage_params = ManageParams(
-        tp1_r=settings.get_float("TP1_R", _mp_def.tp1_r),
-        tp1_fraction=settings.get_float("TP1_FRACTION", _mp_def.tp1_fraction),
-        tp2_r=settings.get_float("TP2_R", _mp_def.tp2_r),
-        tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
-        trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
-        # M-2 트레일 Chandelier 배수(order_loop 과 SAME env·단일소스·prior 3.0). shadow 는 진입 시점
-        # atr_at_entry 를 스탬프하므로 RUNNER 트레일이 max(fixed-R, high_water - multxatr) 로 실평가된다.
-        chandelier_mult=settings.get_float("TRAIL_CHANDELIER_MULT", _mp_def.chandelier_mult or 3.0),
-        # R2-c pre-TP1 giveback arm(order_loop 과 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
-        # M-1: arm_r=0.75 = pre-TP1 giveback arm 임계(≠ E2 §5-1 "+1R 즉시 BE trap"의 TP1 breakeven 축).
-        # E2 권고 2.0 상향은 이 ARM_R env 로(prior-first·shadow A/B). 구조 higher-low BE = 데이터-게이트 잔여.
-        arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
-        lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
-        # M-3 giveback / M-7 time-stop(order_loop 과 SAME env·단일소스). shadow 는 bars_held 배선(관측 세션
-        # 카운트)이라 time_stop 이 실제 발화한다. 파라미터 fail-loud 는 ManageParams.__post_init__.
-        giveback_arm_r=settings.get_float("GIVEBACK_ARM_R", _mp_def.giveback_arm_r),
-        giveback_frac=settings.get_float("GIVEBACK_FRAC", _mp_def.giveback_frac),
-        time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", _mp_def.time_stop_stall_bars),
-        time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", _mp_def.time_stop_min_mfe_r),
-        # M-4 피라미딩(order_loop 과 SAME env·단일소스). shadow 는 ADD 를 실집행(_apply_pyramid_add) —
-        # live 는 명시 no-op 이라 이 env 가 실질 shadow 판정 노브. fail-loud 는 ManageParams.__post_init__.
-        pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds),
-        pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio),
-        pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
-        pyramid_conviction_gated=settings.get_bool(
-            "PYRAMID_CONVICTION_GATED", _mp_def.pyramid_conviction_gated),  # M-4 conviction(prior-first)
-        pyramid_conviction_add_thr=settings.get_float(
-            "PYRAMID_CONVICTION_ADD_THR", _mp_def.pyramid_conviction_add_thr),  # M-4 ADD 임계(shadow-tune)
-        # A2 DART 호재 catalyst → conviction 채널 opt-out(order_loop 과 SAME env·단일소스). 기본 ON(prior-first).
-        catalyst_conviction_enabled=settings.get_bool(
-            "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled),
-        # A2 catalyst prior 3노브(order_loop 과 SAME env·단일소스 — 이론 prior·shadow 보정, 원칙 G).
-        w_catalyst=settings.get_float("CATALYST_W", _mp_def.w_catalyst),
-        catalyst_cap=settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap),
-        w_sector=settings.get_float("SECTOR_BIAS_W", _mp_def.w_sector),
-        sector_cap=settings.get_float("SECTOR_BIAS_CAP", _mp_def.sector_cap),
-        velocity_catalyst_severity=settings.get_float(
-            "VELOCITY_CATALYST_SEVERITY", _mp_def.velocity_catalyst_severity
-        ),
-        velocity_catalyst_max_age_sec=settings.get_float(
-            "VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec
-        ),
-        interpretation_catalyst_max=settings.get_float(
-            "INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max
-        ),
-        interpretation_add_veto_enabled=settings.get_bool(
-            "INTERPRETATION_ADD_VETO_ENABLED", _mp_def.interpretation_add_veto_enabled
-        ),
-        catalyst_severity_scale=settings.get_float(
-            "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale),
-        # M-9 부분 손절(리스크 축소) — 기본 OFF(RISK_CUT_ENABLED=False → 이 분기 무발화·byte-불변). E4 합의가
-        # 약해 prior-first 로 owner 가 shadow A/B 로 켜는 노브. fail-loud 는 ManageParams.__post_init__.
-        risk_cut_enabled=settings.get_bool("RISK_CUT_ENABLED", _mp_def.risk_cut_enabled),
+    # O-7 2단계: 공통 28필드 = load_manage_params(order 와 같은 함수). M-9 RISK_CUT_* 3노브만
+    # shadow 전용 오버레이 — live 는 risk_cut_done 영속 미배선이라 env 승계 금지(§3-J·기본 OFF·
+    # owner 가 shadow A/B 로 켜는 노브. live 배선 = PLAN Phase L risk_cut_done 항목 귀속).
+    _mp_shared = load_manage_params(settings)
+    shadow_manage_params = replace(
+        _mp_shared,
+        risk_cut_enabled=settings.get_bool("RISK_CUT_ENABLED", _mp_shared.risk_cut_enabled),
         risk_cut_trigger_frac=settings.get_float(
-            "RISK_CUT_TRIGGER_FRAC", _mp_def.risk_cut_trigger_frac
+            "RISK_CUT_TRIGGER_FRAC", _mp_shared.risk_cut_trigger_frac
         ),
-        risk_cut_frac=settings.get_float("RISK_CUT_FRAC", _mp_def.risk_cut_frac),
-        # T-2 target-앵커 TP1(order_loop 과 SAME env·단일소스). 기본 "r_multiple" = byte-불변. shadow 는 진입
-        # 시점 scenario_target 을 target_at_entry 로 스탬프하므로 "structure_target" 모드에서 실평가된다
-        # (min(entry+tp1_r*R, target)·구조 목표 더 가까우면 조기 익절). fail-loud 는 ManageParams.__post_init__.
-        tp1_anchor=settings.get("TP1_ANCHOR", _mp_def.tp1_anchor),
+        risk_cut_frac=settings.get_float("RISK_CUT_FRAC", _mp_shared.risk_cut_frac),
     )
     # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
     # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).

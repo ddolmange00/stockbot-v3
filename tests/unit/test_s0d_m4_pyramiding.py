@@ -196,36 +196,32 @@ def test_params_catalyst_prior_defaults_match_forecast_params():
 # --------------------------------------------------------------------------- #
 
 def test_pyramid_env_keys_wired_in_both_loops():
-    # 드리프트 가드: order_loop(live)·observe_loop(shadow) 의 ManageParams 구성이 SAME PYRAMID_* env 를
-    # 읽는다(단일소스). 한쪽에서 제거/발산하면 여기서 깨진다(gross 집계 cross-side pin 동형).
-    from pathlib import Path
-
+    """SAME-env 드리프트 가드 — O-7(2026-07-19) 이후 판: 구 소스-문자열 assert(인라인 빌드 전제)는
+    load_manage_params 공유 로더 이관으로 obsolete. 이제 가드는 ①양 루프가 같은 로더 심볼을 실배선
+    (is-동일성) ②로더가 PYRAMID/CATALYST/SECTOR/VELOCITY/INTERPRETATION env 를 실반영(기능 검증 —
+    문자열 매칭이 아니라 값 관통). 인라인 재발산 자체는 test_env_parity 래칫이 red 로 잡는다."""
     import trade.infra.runtime.observe_loop as _ol
     import trade.infra.runtime.order_loop as _rl
-    wirings = (
-        'settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds)',
-        'settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio)',
-        'settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r)',
-        # A2: 호재 catalyst 채널 opt-out — live/shadow SAME env(단일소스·드리프트 가드).
-        'settings.get_bool(\n            "CATALYST_CONVICTION_ENABLED", _mp_def.catalyst_conviction_enabled)',
-        # A2: catalyst prior 3노브 — live/shadow SAME env(단일소스·드리프트 가드).
-        'settings.get_float("CATALYST_W", _mp_def.w_catalyst)',
-        'settings.get_float("CATALYST_CAP", _mp_def.catalyst_cap)',
-        'settings.get_float(\n            "CATALYST_SEVERITY_SCALE", _mp_def.catalyst_severity_scale)',
-        # 슬라이스 A: sector bias prior 2노브 — live/shadow SAME env(단일소스·드리프트 가드).
-        '"SECTOR_BIAS_W", _mp_def.w_sector',
-        '"SECTOR_BIAS_CAP", _mp_def.sector_cap',
-        # 슬라이스 C: velocity catalyst prior 2노브 — live/shadow SAME env(단일소스·드리프트 가드).
-        '"VELOCITY_CATALYST_SEVERITY", _mp_def.velocity_catalyst_severity',
-        '"VELOCITY_CATALYST_MAX_AGE_SEC", _mp_def.velocity_catalyst_max_age_sec',
-        # D-1: LLM 해석 catalyst 노브 — live/shadow SAME env(단일소스·드리프트 가드).
-        '"INTERPRETATION_CATALYST_MAX", _mp_def.interpretation_catalyst_max',
-        '"INTERPRETATION_ADD_VETO_ENABLED", _mp_def.interpretation_add_veto_enabled',
-    )
-    for mod in (_rl, _ol):
-        src = Path(mod.__file__).read_text()
-        for w in wirings:
-            assert w in src, f"{mod.__name__} missing pyramid env wiring: {w}"
+    from trade.manage.models import load_manage_params
+    from trade.shared.utils.env_loader import Settings
+
+    assert _rl.load_manage_params is load_manage_params
+    assert _ol.load_manage_params is load_manage_params
+    s = Settings({
+        "PYRAMID_MAX_ADDS": "2", "PYRAMID_SIZE_RATIO": "0.4", "PYRAMID_ARM_R": "1.5",
+        "CATALYST_CONVICTION_ENABLED": "false", "CATALYST_W": "0.11", "CATALYST_CAP": "0.22",
+        "CATALYST_SEVERITY_SCALE": "7.5", "SECTOR_BIAS_W": "0.33", "SECTOR_BIAS_CAP": "0.44",
+        "VELOCITY_CATALYST_SEVERITY": "9.0", "VELOCITY_CATALYST_MAX_AGE_SEC": "1234",
+        "INTERPRETATION_CATALYST_MAX": "3.0", "INTERPRETATION_ADD_VETO_ENABLED": "false",
+    }, "test")
+    mp = load_manage_params(s)
+    assert (mp.pyramid_max_adds, mp.pyramid_size_ratio, mp.pyramid_arm_r) == (2, 0.4, 1.5)
+    assert mp.catalyst_conviction_enabled is False
+    assert (mp.w_catalyst, mp.catalyst_cap, mp.catalyst_severity_scale) == (0.11, 0.22, 7.5)
+    assert (mp.w_sector, mp.sector_cap) == (0.33, 0.44)
+    assert (mp.velocity_catalyst_severity, mp.velocity_catalyst_max_age_sec) == (9.0, 1234.0)
+    assert mp.interpretation_catalyst_max == 3.0
+    assert mp.interpretation_add_veto_enabled is False
 
 
 def test_pyramid_env_roundtrip_and_fail_loud():
