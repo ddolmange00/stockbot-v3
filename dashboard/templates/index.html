@@ -1094,6 +1094,16 @@
             + (kinds ? ` 내역: ${kinds}.` : "") + (rc ? ` 최근: ${esc(rc.kind || "?")} @ ${esc(rc.at || "?")}` : "");
           return kpi("would-halt", fmt(cnt), cnt ? "warn" : "", tip);
         })(),
+        // SH-7.3 안정성(누락 event): 원장 기록 실패 = 그 거래가 측정 표본에서 조용히 증발.
+        // 0 이 아니면 net-R·승격 판정의 기반이 손상됐다는 신호(단순 경고 아님).
+        (function(){
+          const jh = perf.journal_health || {}, n = jh.emit_failure_total || 0;
+          const rc = jh.most_recent;
+          const tip = "원장(trade event) 기록 실패 누적 — emit 이 죽은 이벤트는 원장에 영영 없어 "
+            + "그 거래가 코호트에서 사라진다(표본이 조용히 빔). 0 이 아니면 측정 기반 손상 신호."
+            + (rc ? ` 최근: ${esc(rc.event_type || "?")} ${esc(rc.trade_id || "")} @ ${esc(rc.at || "?")}` : "");
+          return kpi("원장실패", fmt(n), n ? "warn" : "", tip);
+        })(),
         kpi("발화 임박", fmt(armedN), armedN ? "warn" : ""),
         kpi("감시/진입", `${fmt(watching.length)}/${fmt(entered.length)}`),
         fun.candidates != null
