@@ -1114,3 +1114,72 @@ def test_observe_once_reports_kis_call_count(tmp_path):
         report = observe_once(rt, obs, candidates=[_candidate()])
     assert report.kis_calls_in_window > 0  # balance + snapshot calls counted by the limiter
     assert "kis_calls_in_window" in report.redacted()
+
+
+# ---------------------------------------- WatchSweeper (owner 2026-07-19: 1h 스윕 + 관심 승격)
+class TestWatchSweeper:
+    def _sweeper(self, tmp_path, **kw):
+        from datetime import UTC, datetime
+
+        from trade.infra.runtime.observe_loop import WatchSweeper
+        from trade.shared.paths import watchlist_path
+        from trade.shared.utils.atomic_json import write_json
+        from trade.strategy.watchlist import WatchlistCurationStore, add_registration
+        store = WatchlistCurationStore(watchlist_path(tmp_path))
+        recs = {}
+        for s in ("005930", "000660", "035720"):
+            recs = add_registration(recs, s, "auto", "test", on_date="2026-07-15")
+        store.save(recs)
+        # EOD 기준가(승격 판정 축) — 글로벌 watch_marks_path()를 monkeypatch 없이 쓰기 위해
+        # sweeper 생성 후 _marks_path를 tmp로 교체(관측 전용 보조라 허용).
+        sw = WatchSweeper(state_dir=tmp_path, interval_min=60.0, promote_move_pct=3.0,
+                          session_gate=lambda now: True, **kw)
+        sw._marks_path = tmp_path / "watch_marks.json"
+        write_json(sw._marks_path, {"marks": {
+            "005930": {"close": 100.0, "trading_date": "2026-07-16"},
+            "000660": {"close": 200.0, "trading_date": "2026-07-16"},
+        }})
+        return sw, datetime(2026, 7, 20, 1, 0, 0, tzinfo=UTC)
+
+    def _snap(self, symbol, price):
+        from trade.shared.contracts.feed_models import PriceSnapshot
+        return PriceSnapshot(symbol=symbol, ts_iso="2026-07-20T01:00:00+00:00", price=price)
+
+    def test_rotation_covers_all_symbols_within_interval(self, tmp_path):
+        from datetime import timedelta
+        sw, now = self._sweeper(tmp_path)
+        seen = set()
+        t = now
+        for _ in range(10):  # 3심볼·60분 간격 = 20분/심볼 — 25분씩 전진하면 전원 순회
+            t += timedelta(minutes=25)
+            seen.update(s for s in sw.due_symbols(t) if True)
+        assert seen == {"005930", "000660", "035720"}
+
+    def test_promotion_on_move_and_single_alert(self, tmp_path):
+        from datetime import timedelta
+        alerts = []
+        sw, now = self._sweeper(tmp_path, alert=alerts.append)
+        sw.due_symbols(now)  # 사이클 로드
+        # +5% 급변 → 승격 + 알림 1회
+        sw.observe({"005930": self._snap("005930", 105.0)}, ["005930"], now)
+        assert "005930" in sw._promoted and len(alerts) == 1
+        # 승격 심볼은 이후 due에 매번 포함(집중 관찰)
+        assert "005930" in sw.due_symbols(now + timedelta(seconds=10))
+        # 재관측해도 알림은 1회/일
+        sw.observe({"005930": self._snap("005930", 106.0)}, ["005930"], now)
+        assert len(alerts) == 1
+        # 마크 캐시 노출(대시보드 병합용)
+        assert sw.marks()["005930"]["price"] == 106.0
+
+    def test_no_promotion_below_threshold_or_without_baseline(self, tmp_path):
+        sw, now = self._sweeper(tmp_path)
+        sw.due_symbols(now)
+        sw.observe({"000660": self._snap("000660", 204.0)}, ["000660"], now)   # +2% < 3%
+        sw.observe({"035720": self._snap("035720", 999.0)}, ["035720"], now)   # 기준가 없음
+        assert sw._promoted == {}
+        assert sw.marks()["035720"]["price"] == 999.0  # 마크는 판정과 무관하게 기록
+
+    def test_session_gate_blocks_offhours(self, tmp_path):
+        sw, now = self._sweeper(tmp_path)
+        sw._session_gate = lambda n: False
+        assert sw.due_symbols(now) == []

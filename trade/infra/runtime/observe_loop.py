@@ -198,6 +198,7 @@ from trade.shared.paths import (
     resolve_observe_dir,
     resolve_state_dir,
     scenario_queue_path,
+    watch_marks_path,
     watchlist_path,
 )
 from trade.shared.paths import (
@@ -853,6 +854,120 @@ def build_observe_runtime(
     )
 
 
+class WatchSweeper:
+    """워치리스트 저주기 스윕 + 관심 승격 (owner 2026-07-19 — "한 시간에 쓱 훑고, 볼만하면 집중 관찰").
+
+    감시 자원 3단 구조의 가운데 층: 실시간(시나리오·포지션 = 기존 티어) ▸ **스윕(워치 전체 =
+    interval_min 에 한 바퀴 로테이션·기본 60분)** ▸ 승격(스윕에서 |등락| ≥ promote_move_pct 관측된
+    심볼 = 매 패스 집중 폴 + 알림 1회/일). 진입 편입은 여전히 스캔 펀널(좌표 검증)만 — 이 클래스는
+    **관측·마크·알림**까지만(trade-inert·주문 무접촉). 등락 기준 = watch_marks.json 의 EOD 종가
+    (큐레이션 훅 산출 — 사이클당 1회 재로드·부재 심볼은 판정 불가 = 승격 안 함·날조 0).
+
+    콜 비용: n_watch/interval(83종·60분 = 시간당 83콜, 초당 0.02콜) + 승격 심볼당 패스마다 1콜.
+    스윕 결과는 :meth:`marks` 로 노출 — dashboard marks.json 병합 → 표면 current_price 가 장중
+    live 로 표시(EOD 폴백 대체). 캐시는 프로세스 메모리(재시작 소실 = EOD 폴백 무해).
+    """
+
+    _PROMOTED_CAP = 10  # 승격 동시 상한(과승격 = 스윕이 HOT 대역폭을 잠식하는 것 방지)
+
+    def __init__(
+        self,
+        *,
+        state_dir: str | Path | None = None,
+        interval_min: float = 60.0,
+        promote_move_pct: float = 3.0,
+        alert: Callable[[str], None] | None = None,
+        session_gate: Callable[[datetime], bool] | None = None,
+    ) -> None:
+        self._store = WatchlistCurationStore(watchlist_path(state_dir))
+        self._marks_path = watch_marks_path()  # EOD 종가(등락 기준) — 큐레이션 훅이 유지
+        self._interval_sec = max(60.0, interval_min * 60.0)
+        self._promote_pct = promote_move_pct
+        self._alert = alert
+        self._session_gate = session_gate or (lambda now: is_kr_continuous_session(now))
+        self._queue: list[str] = []          # 이번 사이클 잔여 로테이션 큐
+        self._eod_close: dict[str, float] = {}
+        self._cycle_date: str | None = None  # 승격·알림의 일 단위 리셋 축
+        self._last_emit: datetime | None = None
+        self._promoted: dict[str, str] = {}  # symbol -> 승격 시각 ISO(당일 유지)
+        self._alerted: set[str] = set()      # 알림 1회/심볼/일
+        self._cache: dict[str, dict[str, object]] = {}  # symbol -> {price, at}
+
+    def _reload_cycle(self, now: datetime) -> None:
+        """사이클 시작: 스토어 active 심볼 재로드 + EOD 종가 재로드 + 날짜 바뀌면 승격/알림 리셋."""
+        try:
+            records = self._store.load()
+            self._queue = sorted(s for s, r in records.items() if r.active)
+        except Exception:  # 스토어 일시 손상이 관측 패스를 죽이지 않게(fail-soft·다음 사이클 재시도)
+            log.warning("watch_sweep_store_load_failed")
+            self._queue = []
+        raw = read_json_or_none_safe(self._marks_path)
+        marks = raw.get("marks") if isinstance(raw, dict) else None
+        self._eod_close = {
+            s: float(m["close"]) for s, m in (marks or {}).items()
+            if isinstance(m, dict) and isinstance(m.get("close"), (int, float)) and m["close"] > 0
+        }
+        today = market_trading_date("KR")
+        if today != self._cycle_date:
+            self._cycle_date = today
+            self._promoted.clear()
+            self._alerted.clear()
+
+    def due_symbols(self, now: datetime) -> list[str]:
+        """이번 패스에 폴할 워치 심볼: 로테이션 due 분량 + 승격 심볼(매 패스). 장외 = 빈 리스트."""
+        if not self._session_gate(now):
+            return []
+        if not self._queue:
+            self._reload_cycle(now)
+            self._last_emit = now
+            if not self._queue:
+                return sorted(self._promoted)
+        n_total = len(self._queue) + sum(1 for s in self._promoted if s in self._queue)
+        step = self._interval_sec / max(1, n_total)
+        elapsed = (now - self._last_emit).total_seconds() if self._last_emit else step
+        k = min(3, int(elapsed / step))  # 패스당 최대 3종(버스트 캡 — 지연 후 몰아치기 방지)
+        if k > 0:
+            self._last_emit = now
+        out = [self._queue.pop(0) for _ in range(min(k, len(self._queue)))]
+        return list(dict.fromkeys(out + sorted(self._promoted)))
+
+    def observe(self, snapshots: Mapping[str, PriceSnapshot | None], polled: Iterable[str], now: datetime) -> None:
+        """폴 결과 반영: 마크 캐시 갱신 + 승격 판정(EOD 종가 대비 |등락| ≥ 임계) + 알림 1회/일."""
+        for sym in polled:
+            snap = snapshots.get(sym)
+            if snap is None or not snap.has_finite_price():
+                continue
+            self._cache[sym] = {"price": float(snap.price), "at": now.isoformat()}
+            base = self._eod_close.get(sym)
+            if not base:
+                continue  # 기준가 없음 = 판정 불가(날조 금지)
+            chg = (snap.price - base) / base * 100.0
+            if abs(chg) >= self._promote_pct and sym not in self._promoted:
+                if len(self._promoted) >= self._PROMOTED_CAP:
+                    continue  # 상한 — 초과분은 다음 사이클 재평가(로그만)
+                self._promoted[sym] = now.isoformat()
+                log.info("watch_sweep_promoted", extra={"symbol": sym, "chg_pct": round(chg, 2)})
+                if self._alert is not None and sym not in self._alerted:
+                    self._alerted.add(sym)
+                    self._alert(
+                        f"👁 워치 급변: {sym} {chg:+.1f}% (전일 종가 대비) — 집중 관찰 편입. "
+                        f"진입 여부는 다음 스캔이 평가."
+                    )
+
+    def marks(self) -> dict[str, dict[str, object]]:
+        """스윕 라이브 마크(symbol→{price,at}) — dashboard marks.json 병합용(후보 마크가 우선)."""
+        return dict(self._cache)
+
+
+def read_json_or_none_safe(path: Path) -> dict | None:
+    """read_json_or_none 의 총체 fail-soft 판(깨진 JSON 도 None — 스윕 보조용·관측 경로 전용)."""
+    try:
+        from trade.shared.utils.atomic_json import read_json_or_none
+        return read_json_or_none(path)
+    except (OSError, ValueError):
+        return None
+
+
 def observe_once(
     runtime: LiveRuntime,
     obs: ObserveRuntime,
@@ -863,6 +978,7 @@ def observe_once(
     protective_blocked: Iterable[str] = (),
     bot_owned_symbols: Iterable[str] = (),
     poll_symbols: Iterable[str] | None = None,
+    watch_sweeper: WatchSweeper | None = None,  # 워치 스윕 — due 심볼 폴 편입 + 관측 반영(trade-inert)
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
     shadow_book: ShadowBook | None = None,
@@ -945,16 +1061,24 @@ def observe_once(
         if shadow_book is not None
         else []
     )
+    # 워치 스윕 due(로테이션 + 승격 심볼) — 후보/보유와 dedup 되어 스냅샷 1회(콜 증가 = 스윕분만).
+    sweep_due = list(watch_sweeper.due_symbols(now or utc_now())) if watch_sweeper is not None else []
     if poll_set is None:
-        watch = held_symbols + shadow_symbols + candidate_symbols
+        watch = held_symbols + shadow_symbols + candidate_symbols + sweep_due
     else:
-        watch = held_symbols + shadow_symbols + [s for s in candidate_symbols if s in poll_set]
+        watch = held_symbols + shadow_symbols + [s for s in candidate_symbols if s in poll_set] + sweep_due
     watch = list(dict.fromkeys(watch))
     snapshots: dict[str, PriceSnapshot | None] = {}
     for s in watch:
         snapshots[s] = obs.feed.get_snapshot(s)
         if progress is not None:  # F-6: 순차 폴이 pass 의 지배 구간 — 진행 심장(스로틀·fail-soft)
             progress()
+    if watch_sweeper is not None and sweep_due:
+        # 스윕 관측 반영: 마크 캐시 + 승격 판정 + 알림(1회/일). 실패해도 패스는 계속(fail-soft).
+        try:
+            watch_sweeper.observe(snapshots, sweep_due, now or utc_now())
+        except Exception as exc:
+            log.warning("watch_sweep_observe_failed", extra={"error": repr(exc)})
 
     # 6. GATE — observe only. The decision is recorded, never acted on (no order client).
     gate_decisions = {
@@ -2065,6 +2189,7 @@ def run_observe_loop(
     kill_switch_active: Callable[[], bool] = lambda: False,
     entry_paused: Callable[[], bool] = lambda: False,  # B-2: 매 패스 재읽기(kill 동형)
     control_requests: Path | None = None,  # B-4: 운영자 조작 마커 디렉토리(manual_exit 드레인·미배선=None)
+    watch_sweeper: WatchSweeper | None = None,  # 워치 스윕+승격(owner 2026-07-19·미배선=None=무접촉)
     protective_blocked: Callable[[], Iterable[str]] = tuple,
     bot_owned_symbols: Callable[[], Iterable[str]] = tuple,
     max_passes: int | None = None,
@@ -2214,6 +2339,7 @@ def run_observe_loop(
                 protective_blocked=protective_blocked(),
                 bot_owned_symbols=bot_owned_symbols(),
                 poll_symbols=poll_symbols,
+                watch_sweeper=watch_sweeper,  # 워치 스윕(1h 로테이션+승격 — None=무접촉)
                 scheduler=scheduler,
                 now_mono=now_mono,
                 shadow_book=shadow_book,
@@ -3122,6 +3248,19 @@ def main(argv: list[str] | None = None) -> None:
     # the cohort axis RG-M1 will read once enough days accrue.
     obs_history = ObservationHistoryStore(state_root)
 
+    # 워치 스윕(owner 2026-07-19): 1h 로테이션 + |등락|≥임계 승격. env 노브 — 0 = off(무접촉).
+    _sweep_interval = settings.get_float("WATCH_SWEEP_INTERVAL_MIN", 60.0)
+    watch_sweeper = (
+        WatchSweeper(
+            state_dir=state_root,
+            interval_min=_sweep_interval,
+            promote_move_pct=settings.get_float("WATCH_PROMOTE_MOVE_PCT", 3.0),
+            alert=alert,
+        )
+        if _sweep_interval > 0
+        else None
+    )
+
     def _write_dashboard(view: ObservePassView) -> None:
         now = utc_now_iso()
         # Project against the pass's ACTIVE candidate set (view.candidates = post reload+expiry, AC-6),
@@ -3138,11 +3277,13 @@ def main(argv: list[str] | None = None) -> None:
         # merged_state.watchlist 의 유한 current_price 만 기록(부재=정직한 blank). fail-soft: 마크맵 write
         # 실패가 매매 틱을 죽이지 않게 격리(dashboard/heartbeat 와 동일 원칙).
         try:
-            marks = {
+            # 워치 스윕 마크 병합(장중 저주기 관측) — 후보/감시 마크가 더 신선하므로 나중에 덮게 병합.
+            marks = dict(watch_sweeper.marks()) if watch_sweeper is not None else {}
+            marks.update({
                 wv.symbol: {"price": float(wv.current_price), "at": now}
                 for wv in merged_state.watchlist
                 if wv.current_price is not None and math.isfinite(wv.current_price)
-            }
+            })
             write_json(marks_path(state_root), {"version": 1, "generated_at_utc": now, "marks": marks})
         except Exception as exc:
             log.debug("marks_write_failed", extra={"error": repr(exc)})
@@ -3339,6 +3480,7 @@ def main(argv: list[str] | None = None) -> None:
         entry_paused=lambda: read_pause_active(entry_pause_path(state_root)),
         # B-4 운영자 조작 마커(manual_exit) 드레인 디렉토리 — 대시보드 write → 여기서 소비.
         control_requests=control_requests_dir(state_root),
+        watch_sweeper=watch_sweeper,  # 워치 스윕+승격(env WATCH_SWEEP_INTERVAL_MIN=0 이면 None)
     )
     # P1-1: flush the background Telegram queue before exit so a final enqueued alert is delivered
     # (10s budget > the 4s per-send timeout so an in-flight send completes before the process exits).
