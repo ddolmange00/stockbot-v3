@@ -16,12 +16,19 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
   <style>
-    /* 다크 토큰 SSOT — Chart.defaults 와 동기(아래 JS defaults) */
-    :root { --bg:#0b0f14; --panel:#121820; --panel2:#18212c; --line:#2a3441; --txt:#e8eef5;
-            --muted:#8b96a5; --green:#3dd68c; --red:#f07178; --amber:#e0b44c; --blue:#6cb6ff;
-            --purple:#c4a1ff; --gold:#f0c674;
-            --chart-grid:rgba(139,150,165,0.10); --chart-tick:#8b96a5;
+    /* 다크 토큰 SSOT — Chart.defaults 와 동기(아래 JS defaults)
+       색 3계층 분리(owner 2026-07-19):
+       ① 가격 방향 --up/--down: 시장별 관행 — KR 기본 = 한국식(빨강↑/파랑↓),
+          미장 컨테이너(.mkt-us)가 서양식(초록↑/빨강↓)으로 재정의. [[feedback-kr-stock-color-convention]]
+       ② 시맨틱 상태 green/red/amber(ok·bad·warn): 시스템 건강·판정 — 시장 무관, flip 대상 아님.
+       ③ UI 액센트 --accent(앰버): 선택·활성 — 가격/상태 의미와 분리. */
+    :root { --bg:#0a0d13; --panel:#10141c; --panel2:#161c27; --line:#232c3b; --txt:#e7ecf4;
+            --muted:#8b96aa; --green:#3ecf8e; --red:#f2565b; --amber:#e0b44c; --blue:#6cb6ff;
+            --purple:#c4a1ff; --gold:#f0c674; --accent:#f6b73c;
+            --up:#f2565b; --down:#4d90f0;
+            --chart-grid:rgba(139,150,170,0.10); --chart-tick:#8b96aa;
             --shadow-soft:0 1px 14px -4px rgba(0,0,0,.55); }
+    .mkt-us { --up:#3ecf8e; --down:#f2565b; }  /* 미장 = 서양식 (owner 2026-07-19: 시장별 분리) */
     * { box-sizing: border-box; }
     body { margin:0; background:var(--bg); color:var(--txt);
            font:13px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif; }
@@ -34,7 +41,7 @@
     .pill { padding:3px 10px; border-radius:11px; font-size:11px; border:1px solid var(--line); white-space:nowrap; }
     .ok{color:var(--green)} .bad{color:var(--red)} .warn{color:var(--amber)}
     .muted{color:var(--muted)} .blue{color:var(--blue)} .purple{color:var(--purple)} .gold{color:var(--gold)}
-    .pos{color:var(--green)} .neg{color:var(--red)} .neu{color:var(--muted)}
+    .pos{color:var(--up)} .neg{color:var(--down)} .neu{color:var(--muted)}  /* 손익·등락 = 시장별 방향 토큰 */
     #refreshNote { margin-left:auto; color:var(--muted); font-size:11px; white-space:nowrap; }
     /* D2 상단 상태 바 — header 내 단일 스트립(별도 risk-banner sticky 제거) */
     .status-strip { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; font-weight:600;
@@ -52,7 +59,7 @@
     nav button { background:none; border:none; border-bottom:2px solid transparent; color:var(--muted);
                  padding:10px 16px; font-size:13px; cursor:pointer; font-weight:600; }
     nav button:hover { color:var(--txt); }
-    nav button.active { color:var(--txt); border-bottom-color:var(--blue); }
+    nav button.active { color:var(--txt); border-bottom-color:var(--accent); }
     nav .tag { display:inline-block; min-width:16px; padding:0 5px; margin-left:6px; border-radius:8px;
                font-size:10px; line-height:15px; background:var(--red); color:#fff; }
     main { padding:18px 20px; display:grid; gap:18px; max-width:1680px; margin:0 auto; width:100%; }
@@ -66,8 +73,8 @@
     .badge.scan { color:var(--blue); border-color:rgba(108,182,255,.40); background:rgba(108,182,255,.08); }
     .badge.entry { color:var(--green); border-color:rgba(61,214,140,.40); background:rgba(61,214,140,.10); }
     .badge.style { color:var(--amber); border-color:rgba(224,180,76,.35); background:rgba(224,180,76,.08); }
-    .badge.sec-lead { color:var(--green); border-color:var(--green); }
-    .badge.sec-lag { color:var(--red); border-color:var(--red); }
+    .badge.sec-lead { color:var(--up); border-color:var(--up); }     /* 섹터 강세 = 방향 색(KR=빨강) */
+    .badge.sec-lag { color:var(--down); border-color:var(--down); }
     .badge.sit { color:var(--purple); border-color:rgba(196,161,255,.35); background:rgba(196,161,255,.06); font-size:10px; }
     .badge.stale { color:var(--amber); border-color:rgba(224,180,76,.45); background:rgba(224,180,76,.10); font-size:10px; }
     /* W6-S3: 시나리오 상태 의미 뱃지 — 트레이더 어휘 한글 라벨(감시→접근→발화 단계 색 진화) */
@@ -169,8 +176,8 @@
     .secrow .rsbar > i { position:absolute; top:0; bottom:0; }
     .secrow .rsval { flex:0 0 88px; text-align:right; font-variant-numeric:tabular-nums; }
     .secflag { font-size:9.5px; font-weight:700; padding:1px 6px; border-radius:8px; margin-left:6px; }
-    .secflag.lead { background:var(--green); color:#000; }
-    .secflag.lag { background:var(--red); color:#fff; }
+    .secflag.lead { background:var(--up); color:#fff; }
+    .secflag.lag { background:var(--down); color:#fff; }
     /* IMP-372 review queue */
     .rq-item { padding:9px 12px; border:1px solid var(--line); border-radius:6px; background:var(--panel2); margin-bottom:8px; }
     .rq-item:last-child{margin-bottom:0}
@@ -181,7 +188,7 @@
     .rq-hint { font-size:11px; margin-top:5px; }
     .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; border:1px solid var(--line);
              margin:3px 4px 3px 0; }
-    .badge.up{color:var(--green);border-color:var(--green)} .badge.down{color:var(--red);border-color:var(--red)}
+    .badge.up{color:var(--up);border-color:var(--up)} .badge.down{color:var(--down);border-color:var(--down)}
     .badge.chop{color:var(--amber)}
     /* tier badges */
     .tier { display:inline-block; min-width:42px; text-align:center; padding:1px 7px; border-radius:9px; font-size:10.5px; font-weight:600; }
@@ -201,7 +208,7 @@
     .chart-wrap { position:relative; height:280px; }
     .toggle-grp button { background:var(--panel2); border:1px solid var(--line); color:var(--muted);
                          padding:3px 11px; font-size:11px; cursor:pointer; border-radius:6px; margin-left:5px; font-weight:600; }
-    .toggle-grp button.active { color:var(--txt); border-color:var(--blue); background:rgba(88,166,255,0.12); }
+    .toggle-grp button.active { color:var(--txt); border-color:color-mix(in srgb, var(--accent) 55%, transparent); background:color-mix(in srgb, var(--accent) 12%, transparent); }
     .metastrip { display:flex; gap:14px; flex-wrap:wrap; color:var(--muted); font-size:11.5px; margin-bottom:10px; }
     .kpistrip { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:10px; margin-bottom:10px;
                 border-bottom:1px solid var(--line); padding-bottom:10px; }
@@ -210,12 +217,12 @@
     .subhead { font-size:12px; font-weight:700; margin:12px 0 6px; color:var(--txt); }
     .ctrl { background:var(--panel2); border:1px solid var(--line); color:var(--txt); padding:4px 10px;
             font-size:11px; cursor:pointer; border-radius:6px; }
-    .ctrl:hover { border-color:var(--blue); }
+    .ctrl:hover { border-color:var(--accent); color:var(--accent); }
     .ctrl.paused { color:var(--amber); border-color:var(--amber); }
     .rvw { border:1px solid var(--line); background:var(--panel2); border-radius:7px; padding:9px 12px; margin-bottom:8px; }
     .rvw .hd { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; align-items:center; font-size:12px; }
     .rvw .body2 { margin-top:6px; font-size:11.5px; display:grid; gap:3px; }
-    .rvw .w{color:var(--green)} .rvw .f{color:var(--red)} .rvw .l{color:var(--muted)} .rvw .n{color:var(--blue)}
+    .rvw .w{color:var(--up)} .rvw .f{color:var(--down)} .rvw .l{color:var(--muted)} .rvw .n{color:var(--blue)}
     /* ── 운영형 모션 레이어 (Kinetics spring-easing + emilkowalski taste · prefers-reduced-motion 존중) ── */
     :root { --ease-out:cubic-bezier(.16,1,.3,1); --dur-fast:120ms; --dur:220ms; }
     .num, td { font-variant-numeric: tabular-nums; }               /* 자릿수 흔들림 방지 */
@@ -223,9 +230,9 @@
     @keyframes pillPulseBad { 0%,100%{box-shadow:0 0 0 0 rgba(248,81,73,0)} 50%{box-shadow:0 0 9px 1px rgba(248,81,73,.75)} }
     .pill.ok  { animation:pillGlowOk 2.8s ease-in-out infinite }   /* 가동 = 은은한 숨쉬기 */
     .pill.bad { animation:pillPulseBad 1.15s ease-in-out infinite }/* 경고 = pulse */
-    @keyframes flashUp   { from{background:rgba(63,185,80,.32)} to{background:transparent} }
-    @keyframes flashDown { from{background:rgba(248,81,73,.32)} to{background:transparent} }
-    .flash-up   { animation:flashUp .9s var(--ease-out); border-radius:4px }   /* 값 상승 (JS 부여) */
+    @keyframes flashUp   { from{background:color-mix(in srgb, var(--up) 32%, transparent)} to{background:transparent} }
+    @keyframes flashDown { from{background:color-mix(in srgb, var(--down) 32%, transparent)} to{background:transparent} }
+    .flash-up   { animation:flashUp .9s var(--ease-out); border-radius:4px }   /* 값 상승 (JS 부여·시장 토큰색) */
     .flash-down { animation:flashDown .9s var(--ease-out); border-radius:4px } /* 값 하락 */
     @keyframes shimmer { from{background-position:200% 0} to{background-position:-200% 0} }
     .skeleton { color:transparent!important; border-radius:6px;
@@ -236,6 +243,44 @@
     nav button, .pill, button { transition: color var(--dur-fast) var(--ease-out),
                 border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur) var(--ease-out),
                 background var(--dur-fast) var(--ease-out) }
+    /* ── 오퍼레이터 콘솔(슬라이스 2A·read-only) — 캔들+봇 레벨선 / 대기 큐 한 화면 ── */
+    .lc-grid { display:grid; grid-template-columns:1fr 320px; gap:14px; }
+    @media(max-width:1000px){ .lc-grid{grid-template-columns:1fr} }
+    .lc-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+    .lc-tab { padding:4px 10px; border-radius:7px; border:1px solid var(--line); background:none;
+              color:var(--muted); font-size:12px; font-weight:600; cursor:pointer; }
+    .lc-tab:hover { color:var(--txt); }
+    .lc-tab.on { color:var(--txt); border-color:color-mix(in srgb,var(--accent) 55%,transparent);
+                 background:color-mix(in srgb,var(--accent) 12%,transparent); }
+    .lc-tab .k { font-size:9px; font-weight:700; padding:1px 5px; border-radius:5px; margin-left:5px;
+                 background:var(--panel2); color:var(--muted); letter-spacing:.3px; }
+    .lc-tab .k.pos { background:color-mix(in srgb,var(--accent) 16%,transparent); color:var(--accent); }
+    .lc-legend { font-size:11px; color:var(--muted); margin-bottom:6px; display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+    .lc-legend .lv { display:inline-flex; align-items:center; gap:5px; }
+    .lc-legend .lv i { width:14px; height:0; border-top:1.5px dashed currentColor; display:inline-block; }
+    .lc-queue { display:flex; flex-direction:column; max-height:420px; overflow-y:auto; }
+    .lc-qi { display:flex; gap:9px; align-items:flex-start; padding:8px 4px; cursor:pointer;
+             border-bottom:1px solid color-mix(in srgb,var(--line) 55%,transparent); font-size:12px; }
+    .lc-qi:last-child{ border-bottom:none }
+    .lc-qi:hover { background:var(--panel2); }
+    .lc-qi .why { color:var(--muted); font-size:11px; margin-top:2px; line-height:1.5; }
+    /* 조작 패널(슬라이스 B — kill·pause·수동청산: 파일 경계 컨트롤) */
+    .lc-ctl { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;
+              padding:10px 12px; background:var(--panel2); border:1px solid var(--line); border-radius:8px; }
+    .lc-ctl .lbl2c { font-size:10.5px; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); font-weight:700; }
+    .cbtn { padding:5px 12px; border-radius:7px; border:1px solid var(--line); background:var(--panel);
+            color:var(--txt); font-size:12px; font-weight:700; cursor:pointer; transition:.12s; }
+    .cbtn:hover { border-color:var(--accent); }
+    .cbtn.kill-on { border-color:var(--red); color:var(--red); }
+    .cbtn.kill-on:hover { background:rgba(242,86,91,.14); }
+    .cbtn.armed { background:var(--red); color:#fff; border-color:var(--red); }  /* kill ON 상태 표시 */
+    .cbtn.paused-on { background:var(--amber); color:#000; border-color:var(--amber); }
+    .cbtn:disabled { opacity:.45; cursor:not-allowed; }
+    .lc-ctl .sep { width:1px; height:22px; background:var(--line); }
+    .mini { padding:3px 9px; font-size:11px; border-radius:6px; border:1px solid var(--line);
+            background:transparent; color:var(--txt); cursor:pointer; }
+    .mini.x:hover:not(:disabled) { border-color:var(--red); color:var(--red); }
+    .mini:disabled { opacity:.4; cursor:not-allowed; }
     /* D2: 모드 칩 — 상태 스트립 공용 */
     .rb-mode { padding:2px 9px; border-radius:6px; font-size:11px; font-weight:800; letter-spacing:.6px; }
     .rb-mode.shadow { background:rgba(108,182,255,.14); color:var(--blue); border:1px solid rgba(108,182,255,.30); }
@@ -281,7 +326,7 @@
         <h2>🧠 데스크 해석 리포트 <span class="hint muted" id="interpMeta">AI 해석(로컬 LLM·Advisor) — 입력 = 봇 산출 사실만·집행 게이트 아님</span></h2>
         <div class="body"><div id="interpretation"></div></div>
       </section>
-      <section>
+      <section class="mkt-us"><!-- 미장 데이터 = 서양식 색(--up/--down 재정의) -->
         <h2>🌎 전일 미국장 <span class="hint muted" id="usMktMeta">Finnhub 일 1회(KST) 캐시 — ETF 프록시(지수 직접 무료 부재)·시장 뉴스</span></h2>
         <div class="body"><div id="usMarket"></div></div>
       </section>
@@ -367,7 +412,7 @@
               <div class="chart-wrap" style="height:200px"><canvas id="rDistChart"></canvas></div>
             </div>
             <div>
-              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">월별 실현 R <span class="muted">🟩 양 / 🟥 음</span></h4>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">월별 실현 R <span class="muted">🟥 양 / 🟦 음 (한국식)</span></h4>
               <div id="monthlyHeat"></div>
             </div>
           </div>
@@ -396,7 +441,7 @@
         <div class="body"><div id="spByArchetype"></div></div>
       </section>
       <section>
-        <h2>🗓️ 일별 수익률 히트맵 <span class="hint muted">청산일별 gross 손익 강도(🟩 양 / 🟥 음)</span></h2>
+        <h2>🗓️ 일별 수익률 히트맵 <span class="hint muted">청산일별 gross 손익 강도(🟥 양 / 🟦 음 · 한국식)</span></h2>
         <div class="body"><div id="spHeatmap"></div></div>
       </section>
     </div>
@@ -438,6 +483,34 @@
 
     <!-- ============== 실시간 · 시나리오 ============== -->
     <div id="live" class="tab">
+      <!-- 오퍼레이터 콘솔(슬라이스 2A): 캔들+봇 레벨선 / 진입 대기 큐 — 전부 봇 산출 투영·조작 없음 -->
+      <section>
+        <h2>🎛 오퍼레이터 콘솔 <span class="hint muted">일봉(pykrx) + 봇 레벨선(시나리오·실행SL) · 현재가 = 표면 스냅샷 · read-only</span></h2>
+        <div class="body">
+          <div id="lcKpis" class="kpistrip" style="border-bottom:0;padding-bottom:0;margin-bottom:12px"></div>
+          <!-- 조작 패널(슬라이스 B): kill·pause = 상태 파일 직접 write · 청산 = 요청 마커(집행 = 러너).
+               위험 증가 방향(kill 해제)은 2단 확인 + 사유 필수(서버도 강제). -->
+          <div class="lc-ctl" id="lcCtl">
+            <span class="lbl2c">조작</span>
+            <button class="cbtn" id="ctlKill" disabled>KILL —</button>
+            <button class="cbtn" id="ctlPause" disabled>진입 일시정지 —</button>
+            <span class="sep"></span>
+            <span class="muted" id="ctlNote" style="font-size:11px">상태 확인 중…</span>
+          </div>
+          <div class="lc-grid">
+            <div>
+              <div id="lcSymTabs" class="lc-tabs"></div>
+              <div id="lcLegend" class="lc-legend"></div>
+              <div id="lcChart" style="height:340px"></div>
+              <div id="lcChartEmpty"></div>
+            </div>
+            <div>
+              <div class="subhead" style="margin-top:0">📋 진입 대기 큐 <span class="hint muted" id="lcQueueMeta"></span></div>
+              <div id="lcQueue" class="lc-queue"></div>
+            </div>
+          </div>
+        </div>
+      </section>
       <section>
         <h2>📡 트레이딩 루프 실시간 <span class="hint muted">observe 가동 시 판단·현재가·R · 관리 중 포지션(표면 positions)</span></h2>
         <div class="body">
@@ -447,7 +520,7 @@
         </div>
       </section>
       <section>
-        <h2>📋 시나리오 큐 <span class="hint muted">스캔 후보 / 워치리스트 2-lane · 진입 前·後 · template_id는 재스캔 후</span></h2>
+        <h2>📋 시나리오 큐 <span class="hint muted">스캔 후보 / 워치리스트 2-lane · 진입 전·후 · template_id는 재스캔 후</span></h2>
         <div class="body"><div id="scScenarios"></div></div>
       </section>
     </div>
@@ -528,7 +601,7 @@
     </div>
 
     <!-- ============== US · 미장 관측 (U3 스캐너 v1 — 후보 파일 직독·shadow 매매는 U4) ============== -->
-    <div id="usStock" class="tab">
+    <div id="usStock" class="tab mkt-us"><!-- 미장 탭 전체 = 서양식 색 -->
       <section>
         <h2>🇺🇸 미장 스캔 후보 <span class="hint muted" id="usScanMeta">U3 스캐너 v1 산출(candidate.v1·market=US) — shadow 매매/표면 export는 U4 이후</span></h2>
         <div class="body">
@@ -542,19 +615,20 @@
           <div id="usCandTable"></div>
         </div>
       </section>
-      <!-- 미장 shadow 실매매 성과 (US counterfactual trade_events + us_shadow_book · 통화=USD·net) -->
-      <section>
+      <!-- 미장 shadow 실매매 성과 (US counterfactual trade_events + us_shadow_book · 통화=USD·net)
+           mkt-us = 서양식 색 스코프(초록↑/빨강↓) -->
+      <section class="mkt-us">
         <h2>💵 미장 매매 성과 <span class="hint muted" id="usPerfMeta">US shadow 실매매(counterfactual·net_usd) — 오픈/청산·KPI · net(비용 반영)</span></h2>
         <div class="body">
           <div id="usPerfStatus" class="muted" style="margin-bottom:8px"></div>
           <div id="usPerfKpis" class="kpis"></div>
         </div>
       </section>
-      <section>
+      <section class="mkt-us">
         <h2>📂 미장 오픈 포지션 <span class="hint muted">현재가·미실현손익($) = shadow 관측 실시간가(us_shadow_book)</span></h2>
         <div class="body"><div id="usOpenPos"></div></div>
       </section>
-      <section>
+      <section class="mkt-us">
         <h2>📜 미장 청산 피드 <span class="hint muted">진입→청산·사유·net($)·net R·보유(최근 50건)</span></h2>
         <div class="body"><div id="usClosedFeed"></div></div>
       </section>
@@ -563,7 +637,7 @@
 
   <script>
     const $ = (id) => document.getElementById(id);
-    // ── 값 변화 flash: [data-flash] 셀의 텍스트가 직전 렌더 대비 바뀌면 초록/빨강 점멸(운영형·초기/무변화=무동작) ──
+    // ── 값 변화 flash: [data-flash] 셀의 텍스트가 직전 렌더 대비 바뀌면 시장 방향색(--up/--down) 점멸(운영형·초기/무변화=무동작) ──
     const _flashMem = {};
     function flashChanges(root) {
       (root || document).querySelectorAll("[data-flash]").forEach(el => {
@@ -594,7 +668,10 @@
     let latestCohort = null;
     let latestUsScan = null, latestUsShadowPerf = null;
     const CH_GRID = "rgba(139,150,165,0.10)", CH_TICK = "#8b96a5";
-    const CH_GREEN = "rgba(61,214,140,0.85)", CH_RED = "rgba(240,113,120,0.85)";
+    // CH_GREEN/CH_RED = 판정 색(좋음/나쁨 — lift 등 진단 차트, 시장 무관 유지)
+    const CH_GREEN = "rgba(62,207,142,0.85)", CH_RED = "rgba(242,86,91,0.85)";
+    // CH_UP/CH_DOWN = KR 손익 방향 색(한국식: 양=빨강/음=파랑) — :root --up/--down 과 동기
+    const CH_UP = "rgba(242,86,91,0.85)", CH_DOWN = "rgba(77,144,240,0.85)";
     const axTick = { color: CH_TICK, maxRotation: 0 };
     // Chart.js 다크 기본값(전면) — 개별 차트 옵션이 덮어쓰지 않은 축/툴팁/레전드
     if (typeof Chart !== "undefined") {
@@ -798,8 +875,10 @@
       });
     });
 
-    // ── 주식 진입 위치 캔들차트 (S6b·Lightweight Charts·pykrx 일봉 + 반사실 진입/청산 마커) ──
-    let scChart = null, scSeries = null, scSymbol = null, scLoading = false;
+    // ── 주식 진입 위치 캔들차트 (S6b·Lightweight Charts·pykrx 일봉 + 반사실 진입/청산 마커
+    //     + 봇 관리 레벨선: 진입가·현재 손절(current_stop_krw)·시나리오 목표 — 전부 봇 산출값 투영·표시측 발명 0) ──
+    let scChart = null, scSeries = null, scSymbol = null, scLoading = false, scPriceLines = [];
+    const cssTok = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
     function scTradeSymbols() {
       const p = latestShadowPerf || {};
       const set = new Set();
@@ -816,9 +895,11 @@
         timeScale: { borderColor: "#2a2f3a", timeVisible: false },
         autoSize: true,
       });
+      // KR 캔들 = 한국식(양봉 빨강/음봉 파랑) — :root --up/--down 토큰과 동기
+      const krUp = cssTok("--up") || "#f2565b", krDown = cssTok("--down") || "#4d90f0";
       scSeries = scChart.addCandlestickSeries({
-        upColor: "#3fb950", downColor: "#f85149", borderVisible: false,
-        wickUpColor: "#3fb950", wickDownColor: "#f85149",
+        upColor: krUp, downColor: krDown, borderVisible: false,
+        wickUpColor: krUp, wickDownColor: krDown,
       });
     }
     async function renderStockEntryChart() {
@@ -856,20 +937,295 @@
         (p.closed_feed || []).filter(c => c.symbol === scSymbol).forEach(c => {
           const t = String(c.entry_ts || "").slice(0, 10);
           if (!span.has(t)) return;
-          markers.push({ time: t, position: "belowBar", color: "#3fb950", shape: "arrowUp", text: `진입 ${num(c.entry_price_krw, 0)}` });
-          markers.push({ time: t, position: "aboveBar", color: "#f85149", shape: "arrowDown", text: `청산 ${num(c.exit_price_krw, 0)}` });
+          // 마커 색 = 이벤트 색(방향 아님): 진입 green(good)·청산 purple(방향중립 — KR에서 빨강=상승이라 red 청산은 오독)
+          markers.push({ time: t, position: "belowBar", color: "#3ecf8e", shape: "arrowUp", text: `진입 ${num(c.entry_price_krw, 0)}` });
+          markers.push({ time: t, position: "aboveBar", color: "#c4a1ff", shape: "arrowDown", text: `청산 ${num(c.exit_price_krw, 0)}` });
         });
-        (p.open_positions || []).filter(o => o.symbol === scSymbol).forEach(o => {
+        const openPos = (p.open_positions || []).filter(o => o.symbol === scSymbol);
+        openPos.forEach(o => {
           const t = String(o.entry_ts || "").slice(0, 10);
           if (!span.has(t)) return;
-          markers.push({ time: t, position: "belowBar", color: "#58a6ff", shape: "arrowUp", text: `오픈 ${num(o.entry_price_krw, 0)}` });
+          markers.push({ time: t, position: "belowBar", color: "#f6b73c", shape: "arrowUp", text: `오픈 ${num(o.entry_price_krw, 0)}` });
         });
         markers.sort((a, b) => a.time < b.time ? -1 : (a.time > b.time ? 1 : 0));
         scSeries.setMarkers(markers);
+        // ── 봇 관리 레벨선(오픈 포지션 한정·봇 산출값만): 진입가 / 현재 손절(동적 SL·올리기만 불변식) / 시나리오 목표 ──
+        scPriceLines.forEach(l => { try { scSeries.removePriceLine(l); } catch (e) {} });
+        scPriceLines = [];
+        const addLevel = (v, color, title) => {
+          const px = Number(v);
+          if (!Number.isFinite(px) || px <= 0) return;  // 없으면 미표시(날조 금지)
+          scPriceLines.push(scSeries.createPriceLine({
+            price: px, color, lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed,
+            axisLabelVisible: true, title,
+          }));
+        };
+        openPos.forEach(o => {
+          addLevel(o.entry_price_krw, "#3ecf8e", "진입");
+          addLevel(o.current_stop_krw ?? o.initial_stop_krw, "#4d90f0", "손절(현재)");
+        });
+        // 목표 = reasoning_feed(EntrySnapshot 동결 scenario_target) — 오픈 포지션 trade_id 매칭만
+        const rfT = (p.reasoning_feed || []).find(r =>
+          openPos.some(o => o.trade_id === r.trade_id) && Number(r.scenario_target) > 0);
+        if (rfT) addLevel(rfT.scenario_target, "#f6b73c", "목표");
         scChart.timeScale().fitContent();
       } finally { scLoading = false; }
     }
     $("scChartSymbol").addEventListener("change", (e) => { scSymbol = e.target.value; renderStockEntryChart(); });
+
+    // ── 오퍼레이터 콘솔(슬라이스 2A·read-only): 캔들+봇 레벨선 / 진입 대기 큐 — #live 탭 ──
+    // 데이터 = surface 스냅샷(positions·scenarios·system·performance) + /api/stock/chart 일봉(캐시).
+    // 거울 원칙: 표시값 전부 봇 산출 — 화면측 로직은 정렬·포맷·심볼 선택뿐(발명 0). 조작 요소 없음.
+    let lcChart = null, lcSeries = null, lcLines = [], lcSymbol = null, lcLoading = false, lcSurface = null;
+    let lcTabsExpanded = false;  // 심볼 탭 접기 상태(기본 = 보유+발화임박만)
+    const LC_STATE_PRI = { TRIGGERED:0, IN_BAND:1, RETEST_ARMED:2, APPROACH:3, WATCH:4 };
+    function ensureLcChart() {
+      if (lcChart || typeof LightweightCharts === "undefined") return;
+      lcChart = LightweightCharts.createChart($("lcChart"), {
+        layout: { background: { color: "transparent" }, textColor: "#8b96aa" },
+        grid: { vertLines: { color: "#232c3b" }, horzLines: { color: "#232c3b" } },
+        rightPriceScale: { borderColor: "#232c3b" },
+        timeScale: { borderColor: "#232c3b", timeVisible: false },
+        autoSize: true,
+      });
+      const up = cssTok("--up") || "#f2565b", dn = cssTok("--down") || "#4d90f0";  // KR 한국식
+      lcSeries = lcChart.addCandlestickSeries({ upColor: up, downColor: dn, borderVisible: false, wickUpColor: up, wickDownColor: dn });
+    }
+    function lcItems(surface) {
+      // 심볼 카드 = 보유 포지션(우선) + 시나리오 감시/진입 — 중복 제거·시나리오는 상태 우선순위 대표 1건
+      const pos = ((surface.positions || {}).rows || []);
+      const scen = surface.scenarios || {};
+      const rows = [...(scen.entered || []), ...(scen.watching || [])];
+      const bySym = new Map();
+      pos.forEach(p => { if (p.symbol && !bySym.has(p.symbol)) bySym.set(p.symbol, { symbol: p.symbol, name: p.name || p.symbol, pos: p }); });
+      rows.forEach(r => {
+        if (!r.symbol) return;
+        const it = bySym.get(r.symbol) || { symbol: r.symbol, name: r.name || r.symbol };
+        if (!it.scen || (LC_STATE_PRI[r.state] ?? 9) < (LC_STATE_PRI[it.scen.state] ?? 9)) it.scen = r;
+        bySym.set(r.symbol, it);
+      });
+      return [...bySym.values()];
+    }
+    async function lcRenderChart() {
+      if (typeof LightweightCharts === "undefined") {
+        $("lcChartEmpty").innerHTML = '<div class="offline-note">Lightweight Charts 로드 실패 (오프라인/CDN 차단)</div>'; return;
+      }
+      const items = lcItems(lcSurface || {});
+      const it = items.find(i => i.symbol === lcSymbol) || items[0];
+      if (!it || lcLoading) return;
+      lcSymbol = it.symbol;
+      lcLoading = true;
+      try {
+        ensureLcChart();
+        let d;
+        try { d = await getJSON(`/api/stock/chart?symbol=${encodeURIComponent(lcSymbol)}`); }
+        catch (e) { $("lcChartEmpty").innerHTML = '<div class="offline-note">차트 데이터 fetch 실패</div>'; return; }
+        if (!d.candles || !d.candles.length) {
+          $("lcChartEmpty").innerHTML = `<div class="empty">일봉 적재 중(${esc(d.source||"")}) — pykrx 백그라운드 조회 후 갱신(10s)</div>`;
+          if (lcSeries) lcSeries.setData([]);
+          return;
+        }
+        $("lcChartEmpty").innerHTML = "";
+        lcSeries.setData(d.candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
+        // 봇 레벨선 재구축 — 없으면 미표시(날조 금지)
+        lcLines.forEach(l => { try { lcSeries.removePriceLine(l); } catch (e) {} });
+        lcLines = [];
+        const add = (v, color, title) => {
+          const px = Number(v);
+          if (!Number.isFinite(px) || px <= 0) return;
+          lcLines.push(lcSeries.createPriceLine({ price: px, color, lineWidth: 1,
+            lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title }));
+        };
+        const p = it.pos, s = it.scen;
+        if (p) { add(p.entry_price, "#3ecf8e", "진입"); add(p.active_sl, "#4d90f0", "실행SL"); }
+        if (s) {
+          add(s.entry1, "#3ecf8e", p ? "시나리오 1차" : "1차 진입"); add(s.entry2, "#2f9e6e", "2차");
+          add(s.stop, "#4d90f0", p ? "계획 손절" : "손절"); add(s.target, "#f6b73c", "목표");
+        }
+        const cur = (p && p.current_price != null) ? p.current_price : (s ? s.current_price : null);
+        add(cur, "#8b96aa", "현재(스냅샷)");
+        lcChart.timeScale().fitContent();
+        // 범례 — 선택 심볼의 봇 산출 레벨 요약
+        const w = v => v == null ? "—" : num(v, 0);
+        const lv = (color, label, v) => v == null ? "" : `<span class="lv" style="color:${color}"><i></i>${label} <b class="num">${w(v)}</b></span>`;
+        $("lcLegend").innerHTML = [
+          s ? scenStateBadge(s.state) : (p ? `<span class="badge st-entered">보유 ${esc(p.position_state || "")}</span>` : ""),
+          lv("#3ecf8e", p ? "진입" : "1차", p ? p.entry_price : (s ? s.entry1 : null)),
+          lv("#4d90f0", p ? "실행SL" : "손절", p ? p.active_sl : (s ? s.stop : null)),
+          lv("#f6b73c", "목표", s ? s.target : null),
+          lv("#8b96aa", "현재", cur),
+          (p && p.r_now != null) ? `<span><b class="${cls(p.r_now)} num">${num(p.r_now, 2)}R</b></span>` : "",
+        ].filter(Boolean).join("");
+      } finally {
+        lcLoading = false;
+        // 진행 중 fetch 동안 심볼이 바뀌었으면(클릭) 드롭하지 않고 재렌더 — stale legend/레벨선 방지
+        if (lcSymbol !== it.symbol) lcRenderChart();
+      }
+    }
+    function renderLiveConsole(surface) {
+      lcSurface = surface || {};
+      const sys = lcSurface.system || {}, perf = lcSurface.performance || {};
+      const scen = lcSurface.scenarios || {};
+      const watching = scen.watching || [], entered = scen.entered || [];
+      const armedN = watching.filter(r => ["TRIGGERED", "IN_BAND", "RETEST_ARMED"].includes(r.state)).length;
+      // intake 퍼널(봇이 매 스캔 영속하는 scenario_intake_summary — "왜 후보 전부가 감시가 아닌가" 자답)
+      const fun = lcSurface.intake_funnel || {};
+      const skipMap = { no_entry_or_stop_coords: "진입/손절 좌표 없음", no_primary_playbook: "playbook 없음",
+                        rr_below_floor: "손익비 미달", degenerate_geometry: "좌표 기하 결격",
+                        ambiguous_approach: "접근 성격 애매" };
+      const skipTip = Object.entries(fun.skipped_by_reason || {})
+        .map(([k, n]) => `${skipMap[k] || k} ${n}건`).join(" · ");
+      // KPI 스트립 — 전부 표면 산출값(발명 0)
+      const kpi = (label, v, c, tip) => `<div${tip ? ` title="${esc(tip)}"` : ""}><div class="label">${label}</div><div class="v ${c || ""}">${v}</div></div>`;
+      $("lcKpis").innerHTML = [
+        kpi("모드", esc(sys.mode || "—")),
+        kpi("kill", sys.kill_switch_active ? "ON" : "off", sys.kill_switch_active ? "bad" : "ok"),
+        kpi("당일 realized", perf.daily_realized_pnl_krw == null ? "—" : fmt(perf.daily_realized_pnl_krw), cls(perf.daily_realized_pnl_krw)),
+        kpi("보유", perf.open_position_count == null ? "—" : fmt(perf.open_position_count)),
+        kpi("발화 임박", fmt(armedN), armedN ? "warn" : ""),
+        kpi("감시/진입", `${fmt(watching.length)}/${fmt(entered.length)}`),
+        fun.candidates != null
+          ? kpi("후보→진입자격", `${fmt(fun.candidates)}→${fmt(fun.converted)}`, "",
+                `최근 스캔(${fun.trading_date || "—"}) 기준. 걸러짐 ${fmt(fun.skipped_total)}건: ${skipTip || "—"}. `
+                + "걸러진 후보 = 진입 좌표가 없어 감시(시나리오)로 못 감 — 관찰·측정은 계속됨(honest-skip)")
+          : "",
+      ].filter(Boolean).join("");
+      // 심볼 탭
+      const items = lcItems(lcSurface);
+      if (!items.length) {
+        $("lcSymTabs").innerHTML = ""; $("lcLegend").innerHTML = "";
+        $("lcQueue").innerHTML = `<div class="empty">${esc(scen.blank_reason || "대기 시나리오 0건")}</div>`;
+        $("lcQueueMeta").textContent = "";
+        $("lcChartEmpty").innerHTML = `<div class="empty">${esc(scen.blank_reason || "포지션·시나리오 생기면 차트 표시")}</div>`;
+        if (lcSeries) lcSeries.setData([]);
+        return;
+      }
+      if (!lcSymbol || !items.some(i => i.symbol === lcSymbol)) lcSymbol = items[0].symbol;
+      // 심볼 탭 압축(46개 3줄 방지): 기본 = 보유 + 발화임박 + 선택 심볼만. 나머지는 "+N" 토글로 접기.
+      const hot = i => i.pos || i.symbol === lcSymbol
+        || (i.scen && ["TRIGGERED", "IN_BAND", "RETEST_ARMED"].includes(i.scen.state));
+      const shown = lcTabsExpanded ? items : items.filter(hot);
+      const hidden = items.length - shown.length;
+      $("lcSymTabs").innerHTML = shown.map(i => {
+        const tag = i.pos ? '<span class="k pos">보유</span>'
+          : (i.scen ? `<span class="k">${esc((SCEN_STATE_LABELS[i.scen.state] || [i.scen.state || "—"])[0])}</span>` : "");
+        return `<button class="lc-tab ${i.symbol === lcSymbol ? "on" : ""}" data-lcsym="${esc(i.symbol)}">${esc(i.name || i.symbol)}${tag}</button>`;
+      }).join("")
+        + (hidden > 0 ? `<button class="lc-tab" data-lctoggle="1" title="관찰/접근 단계 심볼 펼치기">+${hidden} 관찰</button>` : "")
+        + (lcTabsExpanded && items.length > shown.filter(hot).length
+           ? `<button class="lc-tab" data-lctoggle="1" title="발화임박·보유만 보기">접기</button>` : "");
+      // 진입 대기 큐 — 진입 전(watching)만·발화 임박 순. 출처 구분(owner 2026-07-19):
+      // created_at(봇 enqueue 시각) 날짜 = 최신 스캔 거래일이면 "오늘 신규", 이전이면 "잔존"(TTL 내 유지).
+      const scanDate = (lcSurface.candidates || {}).trading_date || fun.trading_date || null;
+      const qDate = r => (r.created_at || "").slice(0, 10);
+      const q = watching.slice().sort((a, b) => (LC_STATE_PRI[a.state] ?? 9) - (LC_STATE_PRI[b.state] ?? 9));
+      const nNew = scanDate ? q.filter(r => qDate(r) === scanDate).length : null;
+      const nCarry = scanDate ? q.filter(r => qDate(r) && qDate(r) !== scanDate).length : null;
+      // created_at 부재(구 스냅샷 — 러너 재시작 전) = 출처 미상 → 0/0 오표시 대신 구분 생략(정직).
+      const hasDates = (nNew || 0) + (nCarry || 0) > 0;
+      $("lcQueueMeta").textContent = q.length
+        ? `${q.length}건 · 발화임박 ${armedN}`
+          + (hasDates ? ` · 신규 ${nNew} / 잔존 ${nCarry}` : "")
+        : "";
+      const w = v => v == null ? "—" : num(v, 0);
+      $("lcQueue").innerHTML = q.length ? q.map(r => {
+        const plan = [r.entry1 != null ? `진입 ${w(r.entry1)}` : null, r.stop != null ? `손절 ${w(r.stop)}` : null,
+                      r.target != null ? `목표 ${w(r.target)}` : null].filter(Boolean).join(" · ");
+        const d = qDate(r);
+        const carry = (scanDate && d && d !== scanDate)
+          ? ` <span class="muted" style="font-size:9.5px" title="이전 스캔(${esc(d)}) 적재 — TTL 내 잔존 감시">잔존 ${esc(d.slice(5))}</span>` : "";
+        return `<div class="lc-qi" data-lcsym="${esc(r.symbol)}"><div style="flex:1">`
+          + `<span class="sym"><b>${esc(r.name || r.symbol)}</b></span> ${scenStateBadge(r.state)}${carry}`
+          + `<div class="why">${plan || "—"}${r.current_price != null ? ` · 현재 ${w(r.current_price)}` : ""}</div>`
+          + `</div></div>`;
+      }).join("") : `<div class="empty">${esc(scen.blank_reason || "대기 시나리오 0건")}</div>`;
+      lcRenderChart();
+    }
+    // ── 조작 패널(슬라이스 B): 상태 = GET /api/control 직독 · 조작 = POST(파일 경계) ──
+    // kill ON = 즉시(위험 감소·사유 선택). kill OFF = 2단 확인 + 사유 필수(서버도 강제·이중).
+    // pause = 신규 진입만 동결(EXIT/관리 무접촉 — 러너 evaluate_gate 불변식).
+    let ctlState = null, ctlBusy = false;
+    async function refreshControl() {
+      try {
+        ctlState = await getJSON("/api/control");
+        paintControl();
+      } catch (e) {
+        // 구버전 서버(엔드포인트 부재) 또는 fetch 실패 — 조작 불가를 정직 표시(버튼 비활성 유지)
+        $("ctlNote").textContent = "조작 API 없음 — 대시보드 서버 재시작 필요(신버전 반영)";
+      }
+    }
+    function paintControl() {
+      if (!ctlState) return;
+      const kill = $("ctlKill"), pause = $("ctlPause"), note = $("ctlNote");
+      kill.disabled = ctlBusy; pause.disabled = ctlBusy;
+      const ka = !!ctlState.kill_active, pa = !!ctlState.entry_paused;
+      kill.textContent = ka ? "⛔ KILL ON — 해제하려면 클릭" : "KILL SWITCH 발동";
+      kill.className = "cbtn " + (ka ? "armed" : "kill-on");
+      pause.textContent = pa ? "▶ 진입 재개" : "⏸ 진입 일시정지";
+      pause.className = "cbtn" + (pa ? " paused-on" : "");
+      const pend = (ctlState.pending_control_requests || []).length;
+      note.textContent = [
+        ka ? `kill: ${(ctlState.kill || {}).reason || "ON"}` : "kill off",
+        pa ? `pause: ${(ctlState.entry_pause || {}).reason || "ON"}` : "진입 정상",
+        pend ? `청산요청 대기 ${pend}건` : "",
+      ].filter(Boolean).join(" · ");
+    }
+    async function postControl(path, body) {
+      ctlBusy = true; paintControl();
+      try {
+        const r = await fetch(path, { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.ok === false) { alert("거부됨: " + (j.error || r.status)); }
+        else { ctlState = j; }
+      } catch (e) { alert("조작 실패(네트워크): " + e); }
+      finally { ctlBusy = false; paintControl(); }
+    }
+    $("ctlKill").addEventListener("click", () => {
+      if (!ctlState) return;
+      if (!ctlState.kill_active) {
+        // ON = 위험 감소 — 사유는 선택(즉시성 우선)
+        const reason = prompt("KILL SWITCH 발동 — 신규진입 동결(청산·관리는 계속). 사유(선택):", "") ;
+        if (reason === null) return;  // 취소
+        postControl("/api/control/kill", { active: true, reason });
+      } else {
+        // OFF = 위험 증가 — 2단: ①사유 필수 ②확인
+        const reason = prompt("⚠️ kill 해제 = 신규진입 재개(위험 증가). 해제 사유(필수):", "");
+        if (reason === null || !reason.trim()) return;
+        if (!confirm(`정말 kill 을 해제합니까?\n사유: ${reason.trim()}`)) return;
+        postControl("/api/control/kill", { active: false, reason: reason.trim() });
+      }
+    });
+    $("ctlPause").addEventListener("click", () => {
+      if (!ctlState) return;
+      const toPause = !ctlState.entry_paused;
+      const reason = prompt(toPause
+        ? "진입 일시정지 — 신규 진입만 동결(보유 관리·청산은 계속). 사유(선택):"
+        : "진입 재개 — 신규 진입 감시 복귀. 사유(선택):", "");
+      if (reason === null) return;
+      postControl("/api/control/pause", { active: toPause, reason });
+    });
+
+    // 수동 청산 요청(포지션 테이블 위임) — 2단: ①사유 필수 ②확인. 마커만 write(집행=러너 드레인).
+    $("stPositions").addEventListener("click", e => {
+      const b = e.target.closest("[data-exitsym]"); if (!b || b.disabled) return;
+      const sym = b.dataset.exitsym, nm = b.dataset.exitname || sym;
+      const reason = prompt(`⚠️ ${nm}(${sym}) 수동 청산 요청 — 다음 observe 패스에서 전량 청산됩니다.\n사유(필수·감사 원장 기록):`, "");
+      if (reason === null || !reason.trim()) return;
+      if (!confirm(`정말 ${nm} 전량 청산을 요청합니까?\n사유: ${reason.trim()}`)) return;
+      postControl("/api/control/exit", { symbol: sym, reason: reason.trim() });
+    });
+
+    $("lcSymTabs").addEventListener("click", e => {
+      const t = e.target.closest("[data-lctoggle]");
+      if (t) { lcTabsExpanded = !lcTabsExpanded; renderLiveConsole(lcSurface); return; }
+      const b = e.target.closest("[data-lcsym]"); if (!b) return;
+      lcSymbol = b.dataset.lcsym; renderLiveConsole(lcSurface);
+    });
+    $("lcQueue").addEventListener("click", e => {
+      const b = e.target.closest("[data-lcsym]"); if (!b) return;
+      lcSymbol = b.dataset.lcsym; renderLiveConsole(lcSurface);
+    });
 
     let stockPnlGrain = localStorage.getItem("sp_pnl_grain") || "daily";  // 💰 주식 PnL 일/주/월
 
@@ -928,7 +1284,7 @@
       // 일/주/월 집계(aggregatePnl 재사용 — gross 필드 정규화).
       const norm = raw.map(r => ({ date: r.date, pnl: Number(r.realized_gross_krw || 0), cumulative: Number(r.cumulative_gross_krw || 0), count: 0 }));
       const rows = aggregatePnl(norm, stockPnlGrain);
-      const barColors = rows.map(r => Number(r.pnl || 0) >= 0 ? CH_GREEN : CH_RED);
+      const barColors = rows.map(r => Number(r.pnl || 0) >= 0 ? CH_UP : CH_DOWN);  // KR 손익 = 방향 색
       stPnlChart = upsertChart(stPnlChart, el, {
         type: "bar",
         data: { labels: rows.map(r => r.label), datasets: [
@@ -981,7 +1337,7 @@
         { label:`롤링${g.window||20} gross-R`, data:trades.map(t=>t.rolling_r), borderColor:"#58a6ff", backgroundColor:"rgba(88,166,255,0.10)", borderWidth:2, fill:true, tension:0.25, pointRadius:0 },
       ], 2, "R");
       spgUwRChart = growthLine($("spgUwR"), spgUwRChart, xs, [
-        { label:"낙폭(R)", data:trades.map(t=>t.underwater_r), borderColor:"#f85149", backgroundColor:"rgba(248,81,73,0.16)", borderWidth:1.5, fill:true, tension:0.2, pointRadius:0 },
+        { label:"낙폭(R)", data:trades.map(t=>t.underwater_r), borderColor:"#4d90f0", backgroundColor:"rgba(77,144,240,0.16)", borderWidth:1.5, fill:true, tension:0.2, pointRadius:0 },  // KR: 손실 방향 = 파랑
       ], 2, "R");
     }
 
@@ -1038,7 +1394,7 @@
         if (byDate.has(key)) {
           const v = byDate.get(key);
           const intensity = Math.min(1, Math.abs(v) / maxAbs);
-          const bg = v >= 0 ? `rgba(63,185,80,${(0.18 + 0.72 * intensity).toFixed(3)})` : `rgba(248,81,73,${(0.18 + 0.72 * intensity).toFixed(3)})`;
+          const bg = v >= 0 ? `rgba(242,86,91,${(0.18 + 0.72 * intensity).toFixed(3)})` : `rgba(77,144,240,${(0.18 + 0.72 * intensity).toFixed(3)})`;  // KR: 양=빨강/음=파랑
           cells.push(`<div title="${key}: ${fmt(v)} KRW" style="grid-row:${wd};width:12px;height:12px;border-radius:2px;background:${bg}"></div>`);
         } else {
           const empty = d < start ? "transparent" : "rgba(139,148,158,0.06)";
@@ -1047,7 +1403,7 @@
         }
       }
       el.innerHTML = `<div style="display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,12px);gap:3px;overflow-x:auto;padding:4px 0">${cells.join("")}</div>`
-        + '<div class="rq-hint muted" style="margin-top:6px">🟩 양봉일 / 🟥 음봉일 (gross·강도=절대손익) · 회색=거래 없음. 청산일=진입일 근사(swing 정밀화 D7).</div>';
+        + '<div class="rq-hint muted" style="margin-top:6px">🟥 양봉일 / 🟦 음봉일 (한국식·gross·강도=절대손익) · 회색=거래 없음. 청산일=진입일 근사(swing 정밀화 D7).</div>';
     }
 
     // S4: 후보→매매 전환 퍼널 — 오늘 후보(scan) vs 반사실 진입(누적·shadow_perf entries). 정직: 동일기간 아님.
@@ -1229,6 +1585,17 @@
       return (min / 1440).toFixed(1) + "일";
     };
     const freshClass = (f) => f === "fresh" ? "ok" : (f === "recent" ? "warn" : (f === "stale" ? "bad" : "muted"));
+    // 날짜 나이(달력일) — 봇 산출 ISO 날짜(YYYY-MM-DD…)를 표시용으로만 변환(계산은 포맷팅·발명 0).
+    const dayAgeN = (d) => {
+      if (!d) return null;
+      const t = new Date(String(d).slice(0, 10) + "T00:00:00");
+      if (Number.isNaN(t.getTime())) return null;
+      return Math.max(0, Math.round((Date.now() - t.getTime()) / 86400000));
+    };
+    const dayAge = (d) => {
+      const n = dayAgeN(d);
+      return n == null ? "—" : (n === 0 ? "오늘" : n + "일 전");
+    };
     function levelStr(kl) {
       if (!kl || typeof kl !== "object") return "—";
       const e = Object.entries(kl).filter(([, v]) => v != null);
@@ -1503,7 +1870,7 @@
         if (!txt) return '<span class="muted">—</span>';
         return `<span class="${tone}">${txt}</span>`;
       };
-      // 진입 前/後 시나리오 도면(W6-S3) — 상태 뱃지·진입 밴드(best~worst)·2차·손절·목표/trail·R:R·계획 리스크·gap 사유.
+      // 진입 전/후 시나리오 도면(W6-S3) — 상태 뱃지·진입 밴드(best~worst)·2차·손절·목표/trail·R:R·계획 리스크·gap 사유.
       const scenCols = [
         { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
         { key:"scenario_template_id",label:"Tmpl",render:(v,row)=>{
@@ -1569,16 +1936,28 @@
           // honest-blank 정직성을 lane 패널에서 보존(generic "시나리오 0건" 로 뭉개지 않음).
           h += `<div class="empty">${esc(blankReason || scen.blank_reason || "시나리오 0건")}</div>`;
         } else {
-          if (lw.length) h += '<div class="muted" style="margin:6px 0 2px">감시 중(진입 前) · ' + lw.length + '건</div>' + table(lw, cols, true);
-          if (le.length) h += '<div class="muted" style="margin:10px 0 2px">진입 後 · ' + le.length + '건</div>' + table(le, cols, true);
+          if (lw.length) h += '<div class="muted" style="margin:6px 0 2px">감시 중(진입 전) · ' + lw.length + '건</div>' + table(lw, cols, true);
+          if (le.length) h += '<div class="muted" style="margin:10px 0 2px">진입 후 · ' + le.length + '건</div>' + table(le, cols, true);
         }
         return h;
       };
       let html;
+      // 퍼널 설명(owner 2026-07-19 — "왜 후보 66인데 감시는 46뿐인가" 화면 자답): 봇 산출
+      // intake_funnel(scenario_intake_summary)만 투영. 부재 = 표시 생략(발명 0).
+      const ifun = (surface || {}).intake_funnel || {};
+      const funLine = ifun.candidates != null
+        ? `<div class="rq-hint muted" style="margin-bottom:8px">최근 스캔(${esc(ifun.trading_date || "—")}): 후보 ${fmt(ifun.candidates)}
+           → 진입자격(시나리오) ${fmt(ifun.converted)} · 걸러짐 ${fmt(ifun.skipped_total)}
+           (${Object.entries(ifun.skipped_by_reason || {}).map(([k, n]) =>
+             esc(({ no_entry_or_stop_coords: "좌표 없음", no_primary_playbook: "playbook 없음",
+                    rr_below_floor: "손익비 미달" })[k] || k) + " " + fmt(n)).join(" · ")})
+           — 걸러진 후보 = 진입 좌표가 없어 감시로 못 감(관찰·측정은 계속·honest-skip). 아래 목록엔 이전 스캔 잔존(TTL 내)도 포함.</div>`
+        : "";
       if (scen.error) {
         html = '<div class="subhead">🎬 시나리오 도면 — 상태 · 진입 밴드 · 손절/목표 · R:R · 계획 리스크 · gap</div>' + sectionBlank(scen);
       } else {
-        html = renderLane("🎬 오늘 스캔 후보 실시간 시나리오", "상태 · 진입 밴드 · 손절/목표 · R:R · 계획 리스크 · gap",
+        html = funLine
+             + renderLane("🎬 오늘 스캔 후보 실시간 시나리오", "상태 · 진입 밴드 · 손절/목표 · R:R · 계획 리스크 · gap",
                           "scan", scenCols, laneBlank.scan, null)
              + '<div style="height:14px"></div>'
              + renderLane("👁 워치리스트 매매 시나리오", "감시 종목의 진입 시나리오 · 등록 사유",
@@ -1878,7 +2257,7 @@
       rDistChart = upsertChart(rDistChart, el, {
         type: "bar",
         data: { labels: bins.map(b => b.label), datasets: [{ data: bins.map(b => b.count),
-          backgroundColor: bins.map(b => _R_NEG.has(b.label) ? CH_RED : CH_GREEN), borderRadius: 4 }] },
+          backgroundColor: bins.map(b => _R_NEG.has(b.label) ? CH_DOWN : CH_UP), borderRadius: 4 }] },
         options: { animation: false, responsive: true, maintainAspectRatio: false,
           plugins: { legend: { display: false },
             tooltip: { callbacks: { afterLabel: (x) => `합계 ${bins[x.dataIndex].sum_r}R` } } },
@@ -1893,7 +2272,7 @@
       const mx = Math.max(1, ...rows.map(r => Math.abs(r.sum_r || 0)));
       el.innerHTML = '<div style="display:flex;flex-wrap:wrap;gap:8px">' + rows.map(r => {
         const v = r.sum_r || 0, a = Math.min(1, Math.abs(v) / mx);
-        const bg = v >= 0 ? `rgba(63,185,80,${(0.10 + a * 0.5).toFixed(2)})` : `rgba(248,81,73,${(0.10 + a * 0.5).toFixed(2)})`;
+        const bg = v >= 0 ? `rgba(242,86,91,${(0.10 + a * 0.5).toFixed(2)})` : `rgba(77,144,240,${(0.10 + a * 0.5).toFixed(2)})`;  // KR: 양=빨강/음=파랑
         return `<div style="min-width:76px;padding:8px 11px;border-radius:8px;background:${bg};border:1px solid var(--line)">
           <div style="font-size:10px;color:var(--muted)">${esc(r.month)}</div>
           <div class="num" style="font-size:15px;font-weight:700;color:${v >= 0 ? "var(--green)" : "var(--red)"}">${v >= 0 ? "+" : ""}${v.toFixed(2)}R</div>
@@ -1935,7 +2314,7 @@
         $("mcMeta").textContent = `${at} · 레짐 축 = 전일 완료세션(look-ahead 차단) · asof ${mc.asof_session || "—"}`;
       }
       // 다층 국면(owner 2026-07-19): trend "bull" 단독 노출 = 급락장 "강세 추격" 오독 → 장기/단기 분리.
-      const trendKo = t => t === "bull" ? '<span class="ok">상승(장기)</span>' : t === "bear" ? '<span class="bad">하락(장기)</span>' : t === "sideways" ? '<span class="muted">횡보</span>' : `<span class="muted">${esc(t || "—")}</span>`;
+      const trendKo = t => t === "bull" ? '<span class="pos">상승(장기)</span>' : t === "bear" ? '<span class="neg">하락(장기)</span>' : t === "sideways" ? '<span class="muted">횡보</span>' : `<span class="muted">${esc(t || "—")}</span>`;  // 추세 방향 = KR 방향 색
       // posture 라벨 → (한글 자세·색·행동 문구). 봇 산출 라벨의 결정론 매핑(표면 날조 아님 — 문구는 라벨의 번역).
       const POSTURE = {
         correction_in_uptrend: ["장기추세 생존 · 단기 급락", "warn", "추격 금지 — 주요 지지(이평 앵커) 분할매수 대기"],
@@ -1960,10 +2339,10 @@
       const bcard = (name, b) => {
         if (!b) return `<div class="bcard"><div class="bh"><span class="bn">${name}</span><span class="regime neu">미산출</span></div></div>`;
         const t = b.trend || {}, v = b.vol || {}, f = b.flow || {}, s = b.short || {};
-        // 국면(다층) 행: posture 라벨 + 단기 실측(20일·고점比·MA20/50) — 구버전 스냅샷(posture 부재)은 행 생략(정직).
+        // 국면(다층) 행: posture 라벨 + 단기 실측(20일·고점대비·MA20/50) — 구버전 스냅샷(posture 부재)은 행 생략(정직).
         const postureRow = b.posture ? `
           <div class="mrow"><span class="mk">국면</span><span class="mv">${postureKo(b.posture)}</span>
-            <span class="md">20일 ${s.ret_20d_pct==null?"—":num(s.ret_20d_pct,1)+"%"} · 고점比 ${s.dd_from_high_60d_pct==null?"—":num(s.dd_from_high_60d_pct,1)+"%"} · MA20 ${s.ma20_dist_pct==null?"—":num(s.ma20_dist_pct,1)+"%"} · MA50 ${s.ma50_dist_pct==null?"—":num(s.ma50_dist_pct,1)+"%"}</span></div>` : "";
+            <span class="md">20일 ${s.ret_20d_pct==null?"—":num(s.ret_20d_pct,1)+"%"} · 고점대비 ${s.dd_from_high_60d_pct==null?"—":num(s.dd_from_high_60d_pct,1)+"%"} · MA20 ${s.ma20_dist_pct==null?"—":num(s.ma20_dist_pct,1)+"%"} · MA50 ${s.ma50_dist_pct==null?"—":num(s.ma50_dist_pct,1)+"%"}</span></div>` : "";
         // O-3(거울): 봇 manage 가 실소비하는 유효 레짐 — export 가 봇의 effective_manage_regime
         // 함수로 투영한 값의 표시(표면 자체 규칙 0·구 스냅샷 부재 = 행 생략 정직). 강등 시 사유 축 명시.
         const axKo = a => a === "vol" ? "변동성" : a === "flow" ? "수급" : esc(a);
@@ -1991,7 +2370,7 @@
         const dd = s.dd_from_high_60d_pct, r20 = s.ret_20d_pct;
         lines.push(`코스피 ${postureKo(kospi.posture)}`
           + `${r20!=null?` — 20일 <b class="${cls(r20)}">${(r20>=0?"+":"")+num(r20,1)}%</b>`:""}`
-          + `${dd!=null?` · 고점比 <b class="${cls(dd)}">${num(dd,1)}%</b>`:""}`
+          + `${dd!=null?` · 고점대비 <b class="${cls(dd)}">${num(dd,1)}%</b>`:""}`
           + `${kv?` · <b class="warn">변동성 극단</b>(스탑 평소 폭 못 버팀)`:""}`
           + `${act?` → <b>${act}</b>`:""}`);
         if (kosdaq && kosdaq.posture && kosdaq.posture !== kospi.posture) {
@@ -2293,6 +2672,9 @@
             return `<span class="${c}"${strong?' style="font-weight:700"':''}>${sign}${num(v,2)}%</span>`;
           } },
         { key:"tp1_done",label:"tp1",render:bool },
+        { key:"_ctl",label:"조작",render:(_v,row)=>
+            // 수동 청산 요청(마커 → observe 드레인이 MANUAL_OVERRIDE 로 집행·알파 측정 제외).
+            `<button class="mini x" title="수동 청산 요청 — 다음 observe 패스에서 반사실 전량 청산(MANUAL_OVERRIDE)" data-exitsym="${esc(row.symbol)}" data-exitname="${esc(row.name||row.symbol)}">청산 요청</button>` },
       ]) : sectionBlank(pos);
 
       // 워치리스트 — surface watchlist 섹션(큐레이션 SSOT: 등록 소스·사유·스캔 전략). honest/broken blank 구분.
@@ -2300,17 +2682,38 @@
       $("stWatchNote").innerHTML = "";
       $("stWatch").innerHTML = wrows.length ? table(wrows, [
         { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
-        { key:"registration_source",label:"등록",render:v=>v?`<span class="badge">${esc(v)}</span>`:"—" },
+        { key:"registration_source",label:"출처",render:v=>v?`<span class="badge">${esc(v)}</span>`:"—" },
         { key:"scan_strategy",label:"스캔 전략",render:v=>v?esc(v):"—" },
-        { key:"registration_reason",label:"사유",cls:"tdwrap",render:v=>v?`<span class="muted">${esc(v)}</span>`:"—" },
+        { key:"registration_reason",label:"사유",cls:"tdwrap",render:v=>{
+            if(!v) return "—";
+            // 겹침 방지: 긴 태그 리스트는 2개까지만 표시 + "+N" · 전체는 툴팁.
+            const head = String(v).split(":", 2);
+            const tags = (head[1] || head[0]).split(",");
+            const shown = tags.slice(0, 2).join(",");
+            const more = tags.length > 2 ? ` <span style="font-size:10px">+${tags.length - 2}</span>` : "";
+            return `<span class="muted" title="${esc(v)}">${esc(head.length > 1 ? head[0] + ":" : "")}${esc(shown)}${more}</span>`;
+          } },
         { key:"observed_price",label:"관측가",num:true,title:"등록시점 캡처가",render:v=>v!=null?num(v,0):'<span class="muted" title="구 레코드=소급 불가">—</span>' },
-        { key:"current_price",label:"현재가",num:true,render:(v,row)=>v!=null?num(v,0)+staleBadge(row):'<span class="muted" title="스캔 탈락/봇 off">—</span>' },
-        { key:"change_pct",label:"등락율",num:true,render:v=>{
+        { key:"current_price",label:"현재가",num:true,render:(v,row)=>{
+            if(v==null) return '<span class="muted" title="라이브 마크·EOD 마크 모두 부재(다음 스캔 시 채움)">—</span>';
+            // price_basis 정직 표기: eod_close = 완료세션 종가(라이브 아님) — asof 거래일 명시.
+            const basis = row.price_basis === "eod_close"
+              ? ` <span class="muted" style="font-size:9.5px" title="완료세션 종가(${esc(row.current_price_asof||"")}) — 라이브 시세 아님">종가</span>`
+              : staleBadge(row);
+            return num(v,0) + basis;
+          } },
+        { key:"change_pct",label:"등락율",num:true,title:"등록 관측가 대비",render:v=>{
             if(v==null) return '<span class="muted">—</span>';
             const cls = v>0?"up":(v<0?"down":"muted"), sign = v>0?"+":"";
             return `<span class="${cls}">${sign}${num(v,2)}%</span>`;
           } },
-        { key:"registered_at",label:"등록일" },{ key:"last_seen",label:"최근확인" },
+        { key:"registered_at",label:"등록",render:v=>v?`${esc(v.slice(5))} <span class="muted" style="font-size:10px">(${dayAge(v)})</span>`:"—" },
+        { key:"last_seen",label:"최근 재등장",title:"스캔에 다시 나타난 마지막 거래일 — 오래될수록 셋업이 식은 것",render:v=>{
+            if(!v) return "—";
+            const age = dayAgeN(v);
+            const cls = age!=null && age>=5 ? "warn" : "muted";
+            return `${esc(v.slice(5))} <span class="${cls}" style="font-size:10px">(${dayAge(v)})</span>`;
+          } },
       ]) : sectionBlank(wl);
     }
 
@@ -2383,6 +2786,8 @@
         paintStrategyCards(surface.candidates || {});
       }
       if (tab === "live" && surface) {
+        renderLiveConsole(surface); // 오퍼레이터 콘솔(슬라이스 2A) — 캔들+레벨선/대기 큐
+        refreshControl();           // 조작 패널(슬라이스 B) — kill/pause/청산요청 상태 직독
         paintStock(surface, latestAlerts);
         paintCandidates(surface); // scenarios → #scScenarios
         const nW = ((surface.scenarios || {}).watching || []).length;
