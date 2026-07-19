@@ -113,18 +113,18 @@
   - **코어 배선은 완성**(2026-07-20 실사): notifier 실전송(httpx POST·비차단 큐·flush·httpx 로거 음소거)·
     `make_alert_sink` durable-before-notify(log.critical → alerts.jsonl → fan-out)·두 루프 producer
     (live ~40 sites·shadow 전이/로드실패/워치승격)·컴포넌트 테스트 39+. chat_id 실값 설정됨.
-  - [ ] **① 토큰 gate(owner 확인 필요)**: `TELEGRAM_BOT_TOKEN` 이 placeholder("your-")거나 비면
-    notifier 가 **자동 disabled → 폰 푸시 0**(`notifier.py:78,96-98`). 배선이 완벽해도 이게 gate.
-    확인 = `TelegramNotifier.from_settings(load_env(...)).enabled` (bool만 출력·비밀 미노출). 보안
-    가드가 env 접근을 차단하므로 **owner 만 실행 가능**.
+  - [x] **① 토큰 gate 해소(owner probe 2026-07-20)**: `TelegramNotifier.from_settings(...).enabled`
+    = **True**(실토큰). 배선이 실제 폰 전송으로 이어짐이 확정됐다.
   - [ ] **② heartbeat_check 미배포**: hung/dead 루프의 **유일한** 텔레그램 소스(`heartbeat_check.py:109`)가
     어디에도 스케줄 안 됨(restart_bot.sh DAEMONS·launchd plist 6종·launch.json 전부 0건) → 봇이 완전히
     뻗으면 알림 0. launchd 잡 신설 필요(threshold 180s·`--env-file env/trade.env`). ⚠️ shadow 는
     order 루프를 안 돌리므로 `--loops observe` 로 한정해야 6월 유령 order stamp 로 오탐 안 남.
   - [ ] **③ digest.plist `--env-file` 누락**: EOD 요약이 stdout-only(`run_daily_digest.py:150` 조건) →
     텔레그램 미전송. plist ProgramArguments 에 인자 추가.
-  - [~] **④ runner supervise alert 배선**: shadow crash-storm HALT 가 텔레그램 미발화(observe_loop 은
-    내부 supervise 가 없어 `runner.py:514` 외부 supervise 가 유일 방어인데 alert 인자 부재). 배선 진행 중.
+  - [x] **④ runner supervise alert 배선 완료(2026-07-20)**: shadow·live 양쪽 supervise 에 partition
+    기반 alert sink 주입 → HALT 시 log.critical + alerts.jsonl durable + 텔레그램. SupervisorReport
+    구조화 로깅 + flush(10s). lead 실측: runner 조립 partition.log_dir 이 실제 봇 경로
+    (`data/ledger/counterfactual`)와 일치 확인·테스트로 박제(shadow/live parametrize).
   - [ ] **⑤ (owner 정책) shadow would-halt 알림**: 현재 `capital_halt_episodes` 는 record+표면 노출만이고
     텔레그램 fan-out 없음. 폰에서 would-halt 를 받고 싶은지 owner 판단 후 배선.
 - [x] **SH-6.5 환경 위생:** 완료(2026-07-19). 토큰 캐시(access_token=비밀 at-rest)는 mkstemp 로 이미 0600 이었으나 회귀 락이 부재 → atomic_json primitive + KIS 토큰 캐시 E2E 양쪽에 0600 락 신설(chmod 0644·비-mkstemp 리팩터 시 world-readable 회귀 차단). 비밀 redaction 은 기존 다층 커버(`test_kis_config` repr/redacted·`test_live_boot`·`test_order_loop` boot_redacted·`test_logging`), httpx 라이브러리 로거 음소거는 [[feedback-http-client-secret-leak]]로 기배선. env/*.env 는 사용자 소유(앱 미기록)
