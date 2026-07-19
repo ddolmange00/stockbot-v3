@@ -171,7 +171,8 @@ def _build_matrix() -> dict[str, MatrixRow]:
     # ① playbook 행(11 — grant SSOT·identity). PLAYBOOK_ORDER canonical 순.
     for pb in PLAYBOOK_ORDER:
         matrix[pb] = _playbook_row(pb)
-    # ② SCREENER_* cohort 행(5 — provenance·부여 0). 시드값(research §2).
+    # ② SCREENER_* cohort 행(15 — provenance·부여 0). 시드값(research §2). (구 "5"는 A1~A3 초기
+    #    시절 잔재 주석 — _SCREENER_SEED 는 15개, 상단 docstring §13 및 런타임 덤프와 정합.)
     for tag, entry in _SCREENER_SEED.items():
         matrix[tag] = MatrixRow(entry_strategy=entry, granted_playbooks=())
     # ③ candidate_type coarse 행(대표 playbook 파생·부여 0). 동명 충돌 키(INTRADAY_ORB·SWING_BREAKOUT)는
