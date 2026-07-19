@@ -534,6 +534,32 @@ def test_build_surface_snapshot_all_absent_is_honest_blank(tmp_path):
     assert snap["system"]["loops"]["observe"]["alive"] is False
 
 
+def test_shadow_stale_order_heartbeat_is_not_applicable_not_dead(tmp_path):
+    """shadow 에서 order 루프는 안 도는 게 정상 — 구식 order stamp 가 loop_running 을 떨어뜨리거나
+    화면에 dead 로 보이면 정상 상태를 결함처럼 표시하는 거울 왜곡(2026-07-20).
+
+    observe 는 fresh, order 는 없음(=shadow 실제 상황). 기대: observe expected+alive, order
+    expected=False, loop_running=True(기대 루프만 판정).
+    """
+    st = _settings(tmp_path)  # shadow
+    make_heartbeat_writer(str(tmp_path / "state"), "observe", env="paper")(9, "running")
+    snap = surface_export.build_surface_snapshot(st, now=surface_export.utc_now())
+    sysd = snap["system"]
+    assert sysd["loops"]["observe"]["expected"] is True
+    assert sysd["loops"]["observe"]["alive"] is True
+    assert sysd["loops"]["order"]["expected"] is False   # shadow 는 order 를 기대 안 함
+    assert sysd["loop_running"] is True                  # observe 만으로 가동 판정(order 부재 무관)
+
+
+def test_live_expects_both_loops(tmp_path):
+    """live 는 order·observe 둘 다 기대 — order 부재면 loop_running 이 observe 만으로 True 가 되면 안 된다."""
+    st = _settings(tmp_path, mode="live", KIS_ENV="prod")
+    make_heartbeat_writer(str(tmp_path / "state"), "observe", env="prod")(3, "running")
+    snap = surface_export.build_surface_snapshot(st, now=surface_export.utc_now())
+    loops = snap["system"]["loops"]
+    assert loops["order"]["expected"] is True and loops["observe"]["expected"] is True
+
+
 def test_kill_switch_surfaced(tmp_path):
     st = _settings(tmp_path)
     kill_path = (tmp_path / "state" / "kill_switch.json").resolve()

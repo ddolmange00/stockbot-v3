@@ -1693,7 +1693,9 @@
           [dqObj.provider ? esc(dqObj.provider) : "", stale ? "stale " + stale : ""].filter(Boolean).join(" · ") || "—"),
         kpi("관찰 후보", fmt(cand.count), "blue", cand.top_score != null ? "top " + num(cand.top_score, 1) : ""),
         kpi("루프 heartbeat", anyLoop ? "가동" : "정지", anyLoop ? "ok" : "muted",
-          ["order", "observe"].map(k => `${k} ${(loops[k] && loops[k].alive) ? "●" : "○"}`).join(" · ")),
+          // expected=false(shadow의 order)는 N/A(–) — 안 도는 게 정상이라 dead(○)로 경보하지 않는다.
+          ["order", "observe"].map(k => { const L = loops[k] || {};
+            return `${k} ${L.expected === false ? "– N/A" : (L.alive ? "●" : "○")}`; }).join(" · ")),
         kpi("kill switch", killOn ? "ON" : "off", killOn ? "bad" : "ok", esc(sys.kill_switch_reason || "")),
         kpi("verdict 신선도", of && of.report_date ? esc(of.report_date) : "—", of ? "ok" : "muted",
           tv ? "tag " + esc(tv.label || "") : "forward 측정 대기"),
@@ -2714,7 +2716,7 @@
         const anyLoop = !!sys.loop_running;
         $("stStatus").innerHTML = [
           `모드 <b>${esc(sys.mode || "—")}</b>${sys.env?` <span class="muted">(${esc(sys.env)})</span>`:""}`,
-          `루프 <b class="${anyLoop?'ok':'muted'}">${anyLoop?'가동':'정지'}</b> <span class="muted">order ${order.alive?"●":"○"} · observe ${observe.alive?"●":"○"}</span>`,
+          `루프 <b class="${anyLoop?'ok':'muted'}">${anyLoop?'가동':'정지'}</b> <span class="muted">order ${order.expected===false?"– N/A":(order.alive?"●":"○")} · observe ${observe.expected===false?"– N/A":(observe.alive?"●":"○")}</span>`,
           `kill_switch <b class="${sys.kill_switch_active?'bad':'ok'}">${sys.kill_switch_active?'ON':'off'}</b>${sys.kill_switch_reason?` <span class="muted">${esc(sys.kill_switch_reason)}</span>`:""}`,
           `당일 realized <b class="${cls(perf.daily_realized_pnl_krw)}">${perf.daily_realized_pnl_krw==null?'—':fmt(perf.daily_realized_pnl_krw)+' KRW'}</b> <span class="muted">${esc(perf.pnl_basis||"")}${perf.book_source?" · "+esc(perf.book_source):""}</span>`,
           `보유 <b>${perf.open_position_count==null?'—':fmt(perf.open_position_count)}</b>`,

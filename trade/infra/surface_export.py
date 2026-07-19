@@ -1050,16 +1050,26 @@ def build_system_section(
     now: datetime,
 ) -> dict[str, Any]:
     """order/observe heartbeat liveness + kill-switch 상태 섹션. heartbeat read 는 total(never raise);
-    kill read 는 fail-SAFE ACTIVE(손상 → active=True). loop liveness = heartbeat age < 임계."""
+    kill read 는 fail-SAFE ACTIVE(손상 → active=True). loop liveness = heartbeat age < 임계.
+
+    **mode 별 기대 루프**: shadow 는 observe 루프만 돈다(order_loop 은 live 전용 — `runner.py` 상호배타
+    분기). 그래서 shadow 에서 order heartbeat 가 stale/부재인 것은 **정상**이지 장애가 아니다(직전엔
+    구식 order stamp 를 상시 "dead" 로 띄워 정상 상태를 결함처럼 보였다 — 거울 왜곡). `expected` 로
+    이 프로세스가 그 루프를 돌려야 하는지 표기하고, `loop_running` 은 **기대 루프만** 판정한다.
+    """
+    expected_loops = {"observe"} if mode == "shadow" else {"order", "observe"}
     loops: dict[str, Any] = {}
-    any_alive = False
+    any_expected_alive = False
     for loop in ("order", "observe"):
         hb = read_heartbeat(state_root, loop)
         age = heartbeat_age_seconds(hb, now=now) if hb is not None else None
         alive = age is not None and age <= _HEARTBEAT_ALIVE_MAX_AGE_SEC
-        any_alive = any_alive or alive
+        expected = loop in expected_loops
+        if expected:
+            any_expected_alive = any_expected_alive or alive
         loops[loop] = {
             "present": hb is not None,
+            "expected": expected,  # 이 mode 가 이 루프를 돌려야 하는가(shadow=observe만)
             "age_sec": age,
             "alive": alive,
             "status": hb.get("status") if isinstance(hb, dict) else None,
@@ -1079,7 +1089,7 @@ def build_system_section(
             r = raw.get("reason")
             kill_reason = str(r) if r is not None else None
     return {
-        "loop_running": any_alive,
+        "loop_running": any_expected_alive,
         "loops": loops,
         "kill_switch_active": kill_active,
         "kill_switch_reason": kill_reason,
