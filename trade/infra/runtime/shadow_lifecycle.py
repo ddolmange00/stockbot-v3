@@ -329,6 +329,14 @@ class PendingLimit:
             raise ValueError(f"PendingLimit qty must be >= 1, got {self.qty!r}")
 
 
+def _restore_opt_float(v: object) -> float | None:
+    """복원용 안전 float — 구 book(키 부재)·malformed·비유한·bool = None(날조 0·never raise)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    f = float(v)
+    return f if math.isfinite(f) else None
+
+
 @dataclass
 class ShadowPosition:
     """한 반사실 trade 의 in-memory 상태(진입 → 관리/청산까지 운반).
@@ -355,6 +363,10 @@ class ShadowPosition:
     # staleness 틱 카운터는 로깅·관측용 유지. priced 틱이 None 리셋. persist 라운드트립(구 파일 = None).
     blind_since: str | None = None
     last_seen_price: float | None = None
+    # SH-2.4: 이 포지션 생애 동안 관측된 **최대 스냅샷 나이(초)**. manage 평가마다 snapshot.age_sec 의
+    # running max. 청산 시 ClosedOutcome.max_data_age_seconds 로 영속 → stale 분포 측정 원천(현재 하드코딩
+    # None 이던 필드 배선). 나이 미상(ts 파싱 불가)·상한 미배선은 갱신 안 함(fail-open·날조 0). D7 영속.
+    max_data_age_sec_seen: float | None = None
     # 2.6-⑤ 결정론 exit leg 시퀀스: exit event_id 를 (trade_id, leg) 로 keying(가격-독립) → ①동일 (qty,price) 두
     # leg 충돌 방지 ②emit-before-persist 크래시 후 재시작 replay 가 같은 leg→같은 id→build_closed_trades dedup
     # (관측가 변동에도 이중계상 0). persist 실패 시 in-memory 증분 유실→재시작 후 replay 가 같은 seq 재생산(결정론).
@@ -2677,6 +2689,7 @@ class ShadowBook:
                         "staleness": sp.staleness,  # 2.6-② blind 카운터(재시작 생존)
                         "blind_since": sp.blind_since,  # F-7: 에피소드 시각(초 판정 축·재시작 생존)
                         "last_seen_price": sp.last_seen_price,
+                        "max_data_age_sec_seen": sp.max_data_age_sec_seen,  # SH-2.4 신선도 running max(재시작 생존)
                         "exit_leg_seq": sp.exit_leg_seq,  # 2.6-⑤ 결정론 leg id 시퀀스
                         "anticipatory": sp.anticipatory.to_dict(),  # S0D-D1 선제손절 상태
                         # M-7: 관측 세션 집합(정렬 list — JSON·결정론). 복원 시 set 재구성.
@@ -2781,6 +2794,7 @@ class ShadowBook:
                             staleness=int(rec.get("staleness", 0)),
                             blind_since=rec.get("blind_since"),
                             last_seen_price=_evict_lsp,
+                            max_data_age_sec_seen=_restore_opt_float(rec.get("max_data_age_sec_seen")),  # SH-2.4
                             exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
                             anticipatory=AnticipatoryState.from_dict(rec.get("anticipatory")),
                         )
@@ -2817,6 +2831,7 @@ class ShadowBook:
                         staleness=int(rec.get("staleness", 0)),
                         blind_since=rec.get("blind_since"),
                         last_seen_price=float(_lsp) if _lsp is not None else None,
+                        max_data_age_sec_seen=_restore_opt_float(rec.get("max_data_age_sec_seen")),  # SH-2.4
                         exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
                         anticipatory=AnticipatoryState.from_dict(rec.get("anticipatory")),  # D1
                         # M-7: 관측 세션 집합 복원. 구 book(키 부재)=빈 set(재축적). list → set(str) 강제.
@@ -3045,6 +3060,12 @@ class ShadowBook:
         # 상한 None(미배선) 또는 나이 미상(ts_iso 파싱 불가) -> 게이트 미발동(fail-open).
         # 클럭 = self._age_now_fn(기본 벽시계) — 틱 클럭 ``now`` 는 bars_held 전용(live 와 동일 규칙).
         _age_sec = snapshot.age_sec(self._age_now_fn())
+        # SH-2.4: 관측된 스냅샷 나이의 running max(청산 시 ClosedOutcome.max_data_age_seconds 로 영속 →
+        # stale 분포 측정). 나이 미상(ts 파싱 불가)은 갱신 안 함(날조 0). 상한(_max_snapshot_age_sec)
+        # 배선 여부와 무관하게 관측한다 — 상한 off 여도 실제 신선도 분포는 기록돼야 보정 원천이 된다.
+        if _age_sec is not None and math.isfinite(_age_sec):
+            prev = sp.max_data_age_sec_seen
+            sp.max_data_age_sec_seen = _age_sec if prev is None else max(prev, _age_sec)
         _stale = (
             self._max_snapshot_age_sec is not None
             and _age_sec is not None
@@ -3997,7 +4018,11 @@ class ShadowBook:
             exit_avg_fill_price_krw=exit_vwap,
             final_stop_price_krw=pos.current_stop,
             holding_seconds=self._holding_seconds(sp.entry_decision_ts, now),
-            max_data_age_seconds=None,
+            # SH-2.4: 이 trade 생애 최대 스냅샷 나이(초·정수 반올림). 관측 없었으면 None(honest·미상).
+            max_data_age_seconds=(
+                None if sp.max_data_age_sec_seen is None
+                else round(sp.max_data_age_sec_seen)
+            ),
             excursions=excursions,  # M-excursions: MFE/MAE full. None=미추적(신규 포지션은 진입가 init 로
             # 항상 산출·구 포지션은 재시작 첫 tick 재시드까지만 None) — safety-audit claim4 caveat 위 주석.
             giveback_r=giveback_r,  # ① mfe_r - realized_r ("관리 누수" — 진입은 갔는데 관리로 되돌린 R)

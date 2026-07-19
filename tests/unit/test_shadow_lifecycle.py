@@ -486,6 +486,36 @@ def test_non_finite_price_holds_no_emit_no_change(tmp_path):
     assert pos.qty_open == 50 and pos.current_stop == 70000.0  # 불변
 
 
+def test_max_data_age_seconds_wired_from_observed_age(tmp_path):
+    """SH-2.4: ClosedOutcome.max_data_age_seconds = trade 생애 최대 관측 스냅샷 나이(구 하드코딩 None 배선).
+
+    age_now_fn 으로 결정론적 나이 주입(snapshot ts 보다 45s 후) → manage 가 age 45s 관측 → 청산 시 영속.
+    구 하드코딩 None 이라 stale 분포 측정 불가였다(SH-7.4 measure6 stale-block율 원천)."""
+    from trade.learn.exit_attribution import build_closed_trades
+    from trade.shared.contracts.trade_journal import TradeEvent
+
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, age_now_fn=lambda: _NOW + timedelta(seconds=45))
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop-out 전량 청산
+    trades = build_closed_trades([TradeEvent.from_dict(e) for e in _events(tmp_path)])
+    assert len(trades) == 1
+    assert trades[0].outcome.max_data_age_seconds == 45   # 관측된 나이 영속(구=None)
+
+
+def test_max_data_age_none_when_age_unknown(tmp_path):
+    """ts_iso 파싱 불가(나이 미상) → max_data_age_seconds None(honest·날조 0)."""
+    from trade.learn.exit_attribution import build_closed_trades
+    from trade.shared.contracts.trade_journal import TradeEvent
+
+    book = ShadowBook(tmp_path, run_id=_RUN_ID)
+    bad = PriceSnapshot(symbol="005930", ts_iso="not-a-timestamp", price=72000.0)
+    book.consider_entry(_cand(), bad, would_trigger=True, now=_NOW)
+    book.consider_manage("005930", PriceSnapshot(symbol="005930", ts_iso="also-bad", price=69000.0), now=_NOW)
+    trades = build_closed_trades([TradeEvent.from_dict(e) for e in _events(tmp_path)])
+    assert len(trades) == 1
+    assert trades[0].outcome.max_data_age_seconds is None
+
+
 def test_round_trip_events_to_closed_trade(tmp_path):
     """학습루프 물리 경로: shadow emit → trade_events.jsonl → build_closed_trades → ClosedTrade."""
     from trade.learn.exit_attribution import build_closed_trades
