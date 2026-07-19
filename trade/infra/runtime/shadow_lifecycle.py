@@ -3961,3 +3961,16 @@ __all__ = [
     "ShadowPosition",
     "parse_tranche_split",
 ]
+
+
+def load_ladder_params(settings) -> LadderParams:
+    """TRANCHE_SPLIT·STOP_BUFFER_ATR·EARLY_TRANCHE_RVOL_MIN env → LadderParams (O-7 공유 로더).
+
+    structure_buffer_atr 는 SizingParams 와 SAME env(STOP_BUFFER_ATR — 단일소스 의도 유지).
+    """
+    d = LadderParams()
+    return LadderParams(
+        weights=parse_tranche_split(settings.get("TRANCHE_SPLIT")),
+        structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", d.structure_buffer_atr),
+        early_rvol_min=settings.get_float("EARLY_TRANCHE_RVOL_MIN", d.early_rvol_min),
+    )

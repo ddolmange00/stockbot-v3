@@ -68,6 +68,7 @@ from trade.entry.retest import (
 from trade.entry.retest import (
     _WICK_BODY_RATIO_DEFAULT as _RETEST_WICK_BODY_RATIO_DEFAULT,
 )
+from trade.entry.retest import load_retest_knobs
 from trade.entry.scenario_intake import rescue_scenarioless_candidates
 from trade.entry.scenario_queue import (
     LEG1,
@@ -129,9 +130,8 @@ from trade.infra.runtime.run_mode import RunMode
 from trade.infra.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
-    LadderParams,
     ShadowBook,
-    parse_tranche_split,
+    load_ladder_params,
     setup_candidate_map,
 )
 from trade.infra.runtime.transitions import detect_transitions, state_label
@@ -139,7 +139,7 @@ from trade.learn.measurement.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
 )
-from trade.manage.anticipatory_exit import AnticipatoryParams
+from trade.manage.anticipatory_exit import load_anticipatory_params
 from trade.manage.close_confirm_break import (
     CloseConfirmParams,
     parse_close_confirm_params,
@@ -150,7 +150,7 @@ from trade.manage.models import ManageParams
 from trade.manage.news_invalidation import (
     DEFAULT_NEWS_CHECK_INTERVAL_SEC,
     NewsDisclosureMonitor,
-    NewsInvalidationParams,
+    load_news_invalidation_params,
     positive_catalyst_severity,
 )
 
@@ -201,7 +201,10 @@ from trade.shared.paths import (
 )
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.market_regime import effective_manage_regime
-from trade.shared.quant.risk_sizer import SizingParams, classify_market_cap_tier
+from trade.shared.quant.risk_sizer import (
+    classify_market_cap_tier,
+    load_sizing_params,
+)
 from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_strength
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
@@ -3195,21 +3198,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
     # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).
-    _sz_def = SizingParams()
-    shadow_sizing_params = SizingParams(
-        risk_per_trade_pct=settings.get_float("SIZING_RISK_PER_TRADE_PCT", _sz_def.risk_per_trade_pct),
-        max_position_pct=settings.get_float("SIZING_MAX_POSITION_PCT", _sz_def.max_position_pct),
-        atr_mult_fallback=settings.get_float("SIZING_ATR_MULT_FALLBACK", _sz_def.atr_mult_fallback),
-        zone_stop_buffer_atr=settings.get_float(
-            "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
-        ),
-        # S0D-D0/P0-2: 구조 스톱 버퍼 (order_loop/observe SAME env·단일소스·env STOP_BUFFER_ATR).
-        structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", _sz_def.structure_buffer_atr),
-        # S0D Phase0 P0-3: 구조 스톱 최소거리 floor (order_loop/observe SAME env·env STOP_MIN_ATR).
-        stop_min_atr=settings.get_float("STOP_MIN_ATR", _sz_def.stop_min_atr),
-        # W2-S5b: 단타(eod_flatten) 구조 스톱 min-floor 하한(order_loop/observe SAME env·env STOP_MIN_ATR_DAY).
-        stop_min_atr_day=settings.get_float("STOP_MIN_ATR_DAY", _sz_def.stop_min_atr_day),
-    )
+    # O-7: SIZING/STOP env 파싱 = 공유 로더 단일 지점(order main 과 같은 함수 — 드리프트 불가).
+    shadow_sizing_params = load_sizing_params(settings)
+    _retest = load_retest_knobs(settings)
     shadow_book = ShadowBook(
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)
         run_id=runtime.run_id,
@@ -3274,29 +3265,14 @@ def main(argv: list[str] | None = None) -> None:
         # S01-Q2: 단타 전략 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). order_loop 과 SAME env.
         eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
         # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). order_loop 과 SAME env.
-        anticipatory_params=AnticipatoryParams(
-            enabled=settings.get_bool("ANTICIPATORY_EXIT_ENABLED", True),
-            confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", AnticipatoryParams().confirm_polls),
-            rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", AnticipatoryParams().rvol_min),
-        ),
+        anticipatory_params=load_anticipatory_params(settings),  # O-7 공유 로더
         # S0D M-6: 보유 중 악재 공시 즉시청산 게이트(폴 자체는 news_monitor 가 간격 제어). 기본 =
         # 화이트리스트 매칭 발화(warn 등급 유증/감자 포함 — [E4] 스펙); BLOCK_GRADE_ONLY=1 이면 block
         # 등급(상폐/횡령/감사거절/부도/거래정지)만으로 보수 축소.
-        news_invalidation_params=NewsInvalidationParams(
-            enabled=settings.get_bool("NEWS_INVALIDATION_ENABLED", True),
-            require_block_grade=settings.get_bool("NEWS_INVALIDATION_BLOCK_GRADE_ONLY", False),
-        ),
+        news_invalidation_params=load_news_invalidation_params(settings),  # O-7 공유 로더
         # S0D-D3/P0-2: 사다리 배분(TRANCHE_SPLIT 50/50·비증가)·앞당김 rvol·구조 버퍼(STOP_BUFFER_ATR
         # SAME env — sizing 과 단일소스). 사다리는 sizing_params 주입(=nominal equity) 시만 조립됨.
-        ladder_params=LadderParams(
-            weights=parse_tranche_split(settings.get("TRANCHE_SPLIT")),
-            structure_buffer_atr=settings.get_float(
-                "STOP_BUFFER_ATR", _sz_def.structure_buffer_atr
-            ),
-            early_rvol_min=settings.get_float(
-                "EARLY_TRANCHE_RVOL_MIN", LadderParams().early_rvol_min
-            ),
-        ),
+        ladder_params=load_ladder_params(settings),  # O-7 공유 로더(STOP_BUFFER_ATR = sizing 과 SAME env)
         # S0D X-4: 대기주문 reap 강화 임계(prior-first·env). VOLUME_GONE floor·SUPPORT_LOST 버퍼
         # (primitive·M-8 종가판 귀속). __post_init__ finite 검증 → boot fail-loud.
         reap_params=ReapParams(
@@ -3362,15 +3338,12 @@ def main(argv: list[str] | None = None) -> None:
         band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
         band_wait_enabled=True,
         # C1c: 리테스트 래치 = 매매 루프 기본 경로(EntryBand 동형·default ON). opt-out only.
-        retest_latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", True),
-        retest_buffer_pct=settings.get_float("RETEST_BREAK_BUF_PCT", 0.5),
-        retest_tol_pct=settings.get_float("RETEST_TOL_PCT", 0.5),
-        # W1-C6(A-3): 확정 분봉 리테스트 확증 prior(env) — n봉 홀드·pin-bar 윅/몸통 비율. shadow 로 보정.
-        # 병적 env 값(hold_n<1·ratio<0)은 load 시점 clamp(per-tick fail-loud 소음 방지·safety-audit minor).
-        retest_hold_n=max(1, settings.get_int("RETEST_HOLD_BARS", _RETEST_HOLD_N_DEFAULT)),
-        retest_wick_body_ratio=max(0.0, settings.get_float(
-            "RETEST_WICK_BODY_RATIO", _RETEST_WICK_BODY_RATIO_DEFAULT
-        )),
+        # C1c 리테스트 5노브: O-7 공유 로더(RetestKnobs — order 와 같은 파싱·clamp 단일 지점).
+        retest_latch_enabled=_retest.latch_enabled,
+        retest_buffer_pct=_retest.buffer_pct,
+        retest_tol_pct=_retest.tol_pct,
+        retest_hold_n=_retest.hold_n,
+        retest_wick_body_ratio=_retest.wick_body_ratio,
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(current 와 동일 store·side-map 단일 소스) — observe_once
         # 가 fire-after-save·advance·handoff 에 사용(shadow, live order_loop 과 대칭).
         entry_ledger=candidate_reloader,

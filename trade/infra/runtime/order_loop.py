@@ -99,6 +99,7 @@ from trade.entry.retest import (
 from trade.entry.retest import (
     _WICK_BODY_RATIO_DEFAULT as _RETEST_WICK_BODY_RATIO_DEFAULT,
 )
+from trade.entry.retest import load_retest_knobs
 from trade.entry.scenario_queue import LEG1, ScenarioState
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
@@ -162,7 +163,7 @@ from trade.infra.runtime.run_mode import RunMode
 from trade.infra.runtime.shadow_lifecycle import (
     _EARLY_PENETRATION_FRAC,
     LadderParams,
-    parse_tranche_split,
+    load_ladder_params,
     setup_candidate_map,
 )
 from trade.infra.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
@@ -175,6 +176,7 @@ from trade.manage.anticipatory_exit import (
     AnticipatoryParams,
     AnticipatoryState,
     evaluate_anticipatory_exit,
+    load_anticipatory_params,
 )
 from trade.manage.eod_flatten import (
     EodFlattenParams,
@@ -200,6 +202,7 @@ from trade.manage.news_invalidation import (
     NewsDisclosureMonitor,
     NewsInvalidationParams,
     evaluate_news_invalidation,
+    load_news_invalidation_params,
     positive_catalyst_severity,
 )
 from trade.manage.position_manager import PositionManager
@@ -278,6 +281,7 @@ from trade.shared.quant.risk_sizer import (
     SizingParams,
     SizingResult,
     classify_market_cap_tier,
+    load_sizing_params,
 )
 from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_strength
 from trade.shared.quant.tranche_plan import TranchePlan
@@ -7388,28 +7392,10 @@ def main(argv: list[str] | None = None) -> None:
         # "r_multiple" 은 target_at_entry 를 소비하지 않으므로 여전히 byte-불변. 허용값 fail-loud 는 __post_init__.
         tp1_anchor=settings.get("TP1_ANCHOR", _mp_def.tp1_anchor),
     )
-    _sz_def = SizingParams()
-    sizing_params = SizingParams(
-        risk_per_trade_pct=settings.get_float("SIZING_RISK_PER_TRADE_PCT", _sz_def.risk_per_trade_pct),
-        max_position_pct=settings.get_float("SIZING_MAX_POSITION_PCT", _sz_def.max_position_pct),
-        atr_mult_fallback=settings.get_float("SIZING_ATR_MULT_FALLBACK", _sz_def.atr_mult_fallback),
-        zone_stop_buffer_atr=settings.get_float(
-            "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
-        ),
-        # S0D-D0/P0-2: 구조 스톱 버퍼 (order_loop/observe SAME env·단일소스·env STOP_BUFFER_ATR).
-        structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", _sz_def.structure_buffer_atr),
-        # S0D Phase0 P0-3: 구조 스톱 최소거리 floor (order_loop/observe SAME env·env STOP_MIN_ATR).
-        stop_min_atr=settings.get_float("STOP_MIN_ATR", _sz_def.stop_min_atr),
-        # W2-S5b: 단타(eod_flatten) 구조 스톱 min-floor 하한(order_loop/observe SAME env·env STOP_MIN_ATR_DAY).
-        stop_min_atr_day=settings.get_float("STOP_MIN_ATR_DAY", _sz_def.stop_min_atr_day),
-    )
-    # 사다리 배분·앞당김·버퍼(observe/shadow 와 SAME env·단일소스 — 이원화 0). structure_buffer_atr 는
-    # sizing_params 와 동일 env STOP_BUFFER_ATR(shadow LadderParams 와 동형). weights = TRANCHE_SPLIT.
-    ladder_params = LadderParams(
-        weights=parse_tranche_split(settings.get("TRANCHE_SPLIT")),
-        structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", _sz_def.structure_buffer_atr),
-        early_rvol_min=settings.get_float("EARLY_TRANCHE_RVOL_MIN", LadderParams().early_rvol_min),
-    )
+    # O-7: SIZING/STOP/사다리 env 파싱 = 공유 로더 단일 지점(observe main 과 같은 함수 — 드리프트 불가).
+    sizing_params = load_sizing_params(settings)
+    ladder_params = load_ladder_params(settings)
+    _retest = load_retest_knobs(settings)
     # 사다리 leg2 reap 임계(observe/shadow 와 SAME env·단일소스). live leg2 는 VOLUME_GONE 만 사용
     # (SUPPORT_LOST 는 fill-before-stop 편향으로 pending leg 비적용 — shadow consider_plan_key 규약).
     reap_params = ReapParams(
@@ -7563,19 +7549,11 @@ def main(argv: list[str] | None = None) -> None:
         stale_protection=stale_protection,
         # S01-Q2b: 단타 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). observe 와 SAME env.
         eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
-        # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). observe 와 SAME env.
-        anticipatory_params=AnticipatoryParams(
-            enabled=settings.get_bool("ANTICIPATORY_EXIT_ENABLED", True),
-            confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", AnticipatoryParams().confirm_polls),
-            rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", AnticipatoryParams().rvol_min),
-        ),
-        # S0D M-6: 보유 심볼 악재 공시 폴 게이트(위에서 구성 — None=비활성) + 판정 게이트(observe 와 SAME
-        # env·단일소스). 기본 = 화이트리스트 매칭 발화; BLOCK_GRADE_ONLY=1 이면 block 등급만으로 보수 축소.
+        # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). O-7: observe 와 같은 공유 로더.
+        anticipatory_params=load_anticipatory_params(settings),
+        # S0D M-6: 보유 심볼 악재 공시 폴 게이트(위에서 구성 — None=비활성) + 판정 게이트(O-7 공유 로더).
         news_monitor=news_monitor,
-        news_invalidation_params=NewsInvalidationParams(
-            enabled=settings.get_bool("NEWS_INVALIDATION_ENABLED", True),
-            require_block_grade=settings.get_bool("NEWS_INVALIDATION_BLOCK_GRADE_ONLY", False),
-        ),
+        news_invalidation_params=load_news_invalidation_params(settings),
         # 사다리 live 배선: 배분·버퍼(shadow 와 SAME env·단일소스) + 동적 배치 + leg2 reap 임계.
         ladder_params=ladder_params,
         dynamic_placement_enabled=dynamic_placement_enabled,
@@ -7588,15 +7566,12 @@ def main(argv: list[str] | None = None) -> None:
         band_advance_enabled=settings.get_bool("ENTRY_BAND_ADVANCE_ENABLED", True),
         band_wait_enabled=True,
         # C1c: 리테스트 래치 = 매매 루프 기본(observe 와 SAME·default ON·opt-out only).
-        retest_latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", True),
-        retest_buffer_pct=settings.get_float("RETEST_BREAK_BUF_PCT", 0.5),
-        retest_tol_pct=settings.get_float("RETEST_TOL_PCT", 0.5),
-        # W1-C6(A-3): 확정 분봉 리테스트 확증 prior(env·observe 파리티). shadow 로 보정.
-        # 병적 env 값(hold_n<1·ratio<0)은 load 시점 clamp(per-tick fail-loud 소음 방지·safety-audit minor).
-        retest_hold_n=max(1, settings.get_int("RETEST_HOLD_BARS", _RETEST_HOLD_N_DEFAULT)),
-        retest_wick_body_ratio=max(0.0, settings.get_float(
-            "RETEST_WICK_BODY_RATIO", _RETEST_WICK_BODY_RATIO_DEFAULT
-        )),
+        # C1c 리테스트 5노브: O-7 공유 로더(RetestKnobs — observe 와 같은 파싱·clamp 단일 지점).
+        retest_latch_enabled=_retest.latch_enabled,
+        retest_buffer_pct=_retest.buffer_pct,
+        retest_tol_pct=_retest.tol_pct,
+        retest_hold_n=_retest.hold_n,
+        retest_wick_body_ratio=_retest.wick_body_ratio,
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
         notify_transition=_notify_transition,

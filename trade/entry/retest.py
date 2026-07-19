@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from trade.shared.quant.limit_reaper import decide_support_lost
@@ -206,3 +207,29 @@ def rejection_wick(
     else:  # doji: 몸통≈0 → range 대비 하단 윅 비중(div-by-zero 회피·긴 아래꼬리=강한 거부)
         strong = lower_wick >= 0.5 * rng
     return touched and held and strong
+
+
+@dataclass(frozen=True)
+class RetestKnobs:
+    """C1c 리테스트 래치 env 묶음(O-7) — 양 루프가 개별 kwarg 로 스레딩하는 5노브의 파싱 단일 지점.
+
+    병적 env 값(hold_n<1·ratio<0)은 load 시점 clamp(per-tick fail-loud 소음 방지·safety-audit minor).
+    """
+
+    latch_enabled: bool = True
+    buffer_pct: float = 0.5
+    tol_pct: float = 0.5
+    hold_n: int = _HOLD_N_DEFAULT
+    wick_body_ratio: float = _WICK_BODY_RATIO_DEFAULT
+
+
+def load_retest_knobs(settings) -> RetestKnobs:
+    """RETEST_* env → RetestKnobs (O-7 SAME-env 공유 로더)."""
+    d = RetestKnobs()
+    return RetestKnobs(
+        latch_enabled=settings.get_bool("RETEST_LATCH_ENABLED", d.latch_enabled),
+        buffer_pct=settings.get_float("RETEST_BREAK_BUF_PCT", d.buffer_pct),
+        tol_pct=settings.get_float("RETEST_TOL_PCT", d.tol_pct),
+        hold_n=max(1, settings.get_int("RETEST_HOLD_BARS", d.hold_n)),
+        wick_body_ratio=max(0.0, settings.get_float("RETEST_WICK_BODY_RATIO", d.wick_body_ratio)),
+    )

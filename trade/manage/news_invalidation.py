@@ -201,3 +201,12 @@ class NewsDisclosureMonitor:
         for sym in list(self._last_attempt):
             if sym not in held_symbols:
                 del self._last_attempt[sym]
+
+
+def load_news_invalidation_params(settings) -> NewsInvalidationParams:
+    """NEWS_INVALIDATION_* env → NewsInvalidationParams (O-7 SAME-env 공유 로더)."""
+    d = NewsInvalidationParams()
+    return NewsInvalidationParams(
+        enabled=settings.get_bool("NEWS_INVALIDATION_ENABLED", d.enabled),
+        require_block_grade=settings.get_bool("NEWS_INVALIDATION_BLOCK_GRADE_ONLY", d.require_block_grade),
+    )

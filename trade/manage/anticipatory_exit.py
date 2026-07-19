@@ -108,3 +108,13 @@ def evaluate_anticipatory_exit(
     if raw_rvol < params.rvol_min:
         return False, new, "rvol_below_min"
     return True, new, "anticipatory_stop"
+
+
+def load_anticipatory_params(settings) -> AnticipatoryParams:
+    """ANTICIPATORY_* env → AnticipatoryParams (O-7 SAME-env 공유 로더 — 파싱 유일 지점)."""
+    d = AnticipatoryParams()
+    return AnticipatoryParams(
+        enabled=settings.get_bool("ANTICIPATORY_EXIT_ENABLED", d.enabled),
+        confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", d.confirm_polls),
+        rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", d.rvol_min),
+    )

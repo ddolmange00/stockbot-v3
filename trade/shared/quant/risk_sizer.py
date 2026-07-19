@@ -402,3 +402,22 @@ class RiskSizer:
             capped_by=None,
             reason=reason,
         )
+
+
+def load_sizing_params(settings) -> SizingParams:
+    """SIZING_*·STOP_BUFFER_ATR·STOP_MIN_ATR* env → SizingParams.
+
+    O-7(2026-07-19) SAME-env 공유 로더 — 구 order/observe main 이 같은 빌드를 두 벌 인라인해
+    키/기본값 드리프트 표면이었다. 파싱은 이 함수가 유일 지점(load_conviction_params 동형 패턴).
+    """
+    d = SizingParams()
+    return SizingParams(
+        risk_per_trade_pct=settings.get_float("SIZING_RISK_PER_TRADE_PCT", d.risk_per_trade_pct),
+        max_position_pct=settings.get_float("SIZING_MAX_POSITION_PCT", d.max_position_pct),
+        atr_mult_fallback=settings.get_float("SIZING_ATR_MULT_FALLBACK", d.atr_mult_fallback),
+        zone_stop_buffer_atr=settings.get_float("SIZING_ZONE_STOP_BUFFER_ATR", d.zone_stop_buffer_atr),
+        # S0D-D0/P0-2: 구조 스톱 버퍼 — ladder 와 SAME env(STOP_BUFFER_ATR) 단일소스.
+        structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", d.structure_buffer_atr),
+        stop_min_atr=settings.get_float("STOP_MIN_ATR", d.stop_min_atr),
+        stop_min_atr_day=settings.get_float("STOP_MIN_ATR_DAY", d.stop_min_atr_day),
+    )
