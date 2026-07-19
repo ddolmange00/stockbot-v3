@@ -23,7 +23,7 @@
 | SH-6.3 | bounded restart와 crash-loop breaker | 반복 실패 시 중단 테스트 |
 | SH-6.4 | durable alert 후 비동기 전송·retry·dedup | sender failure 테스트 |
 | SH-6.5 | env/token cache 0600·redaction | 권한·로그 회귀 테스트 |
-| SH-6.6 | pytest·ruff·mypy·coverage·문서 링크 게이트 | 현행 source 기준 CI 결과 |
+| SH-6.6 | pytest·ruff·mypy·coverage·문서 링크 게이트 — **KR 경로 AST 경계 홀 봉합(US 쪽 가드의 KR 이식 — 구 §7-2 잔여) 포함** | 현행 source 기준 CI 결과 + 경계 테스트 red→green |
 
 ## 완료 조건
 

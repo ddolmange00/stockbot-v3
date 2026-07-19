@@ -19,15 +19,16 @@
 | SH-ID | 작업 | 완료 증거 |
 |---|---|---|
 | SH-2.1 | 동일 KIS 앱키 limiter의 단일 cap 계약과 충돌 시 boot failure | 설정 분기 테스트 + 실제 조립 경로 대조 |
-| SH-2.2 | foreign-member·short·sector·microstructure provider 생산자/소비자 배선과 평일 응답 검증 | fixture + 평일 probe + candidate provenance |
+| SH-2.2 | foreign-member·short·sector·microstructure provider 생산자/소비자 배선과 평일 응답 검증 — **실시간 섹터 자금이동은 `FHPUP02140000`(1콜·업종 자금 벌크) 장중 probe 후 일-EOD sector_rs 의 장중 승격(W1)까지 포함** | fixture + 평일 probe + candidate provenance |
 | SH-2.3 | NXT pre/after-hours 기능을 필수/보류/제외로 확정 | 대표님 범위 결정 + dangling 경고 0 |
-| SH-2.4 | 완료봉·watermark·stale·provider provenance를 후보와 판단까지 유지 | round-trip·재시작 테스트 |
-| SH-2.5 | 실제 앱키 단위 호출 예산과 tick budget 고정 | 호출 카운터·rate-limit 실측 |
+| SH-2.4 | 완료봉·watermark·stale·provider provenance를 후보와 판단까지 유지 — **stale 임계(`STALE_PROTECTION_GRACE/ALERT/MAX_AGE`)는 shadow `snapshot_age_sec` 실분포로 prior 보정** | round-trip·재시작 테스트 + 분포 리포트 |
+| SH-2.5 | 실제 앱키 단위 호출 예산과 tick budget 고정 — 선결 ①**prod 콜지연 probe**(장중 quote 키 `inquire-price` ×20 → p50/p95·**≤0.3s/콜이면 구 신선도 S2 3건 강등 판정**) ②벌크 시세(`FHKST11300006`·30종목/콜) 도입 ③**legacy 예산 키(`ORDER_/OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK`·`OBSERVE_CALLS_PER_TICK`) 단독 설정 여부 owner env 1회 확인 후 코드에서 제거** | 호출 카운터·rate-limit 실측 + probe 기록 |
 | SH-5.3 | reject/accepted 코호트에 같은 시점 계약 제공 | look-ahead 회귀 테스트 |
+| SH-2.6 | **매크로 오버레이 1차**(BOK 금리·환율 — 현재 probe 스크립트만·신호/브리핑 소비 0인 유일 전면 부재축) — 자료조사→prior 설계→소비처(브리핑 우선·레짐 결합은 owner 판단) | 설계 문서화 + owner 1회 승인 + 소비 배선 근거 |
 
 ## 보류 후보
 
-- KIND/DART 기반 실적 예정일 보강은 현재 provider·캐시·소비 경로를 먼저 재검증한 뒤 SH-2.2로만 연다.
+- KIND/DART 기반 실적 예정일 보강: L3 패턴 역산+L4 법정기한은 `kr_earnings_calendar.py`로 가동 중 — 잔여 = **L1 KIND IR일정 스크래핑(엔드포인트 probe — robots 명시 금지 없음 확인·IR일정 .do 404)과 L2 DART IR공시 본문 파싱**. rows 병합 플러그인 자리에 SH-2.2로만 연다.
 - 거래량 피벗·NXT 신호·추가 외부 API는 SH-1 범위 승인 전 선제 구현하지 않는다.
 
 ## 완료 조건

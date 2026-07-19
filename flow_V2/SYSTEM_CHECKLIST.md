@@ -201,7 +201,7 @@
 |---|---|
 | safety-auditor order-path | 점화 직전 필수 |
 | Grok 교차 실소환 | 점화 직전 필수 |
-| TR_ID / rate / regime probe | 점화 직전 |
+| TR_ID / rate / regime probe — **발주 TR_ID 구세대 확정(`TTTC0802U` 잔존): 현행 `TTTC0012U` + `EXCG_ID_DVSN_CD` 전송 여부 KIS 문서 대조 후 현행화** | 점화 직전 **필수** |
 | owner ENABLE 승인 | 필수 |
 
 ---

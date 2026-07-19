@@ -57,6 +57,7 @@
 - [ ] **SH-2.3 NXT 범위 판정:** premarket/after-hours 미배선 기능을 필수/제외로 결정하고 dangling 경고 제거
 - [ ] **SH-2.4 데이터 품질:** 완료봉·watermark·stale·provider provenance를 후보와 판단 기록에 유지
 - [ ] **SH-2.5 호출 예산:** 벌크 시세 probe 후 실제 앱키 단위 calls/sec·tick 예산을 고정
+- [ ] **SH-2.6 매크로 오버레이:** BOK 금리·환율 1차(전면 부재축) — 설계 후 owner 1회 승인
 
 상세: [`observe/plan.md`](observe/plan.md), [`levels/plan.md`](levels/plan.md).
 
@@ -125,6 +126,20 @@
 Phase 2 Dashboard의 신규 기능 확장, Phase 4 live 주문 구현, Phase 5 Discord 기능 확장은 이 큐를
 앞지르지 않는다. 단 Phase 1의 관찰·안전 검증에 필요한 최소 surface/alert 작업은 허용한다.
 
+### 다음 개장(2026-07-21 월) 첫 실측 확인 — 1회성 조율 (완료 후 이 절 삭제)
+
+주말 배포분(LLM 3채널·R2~R5·O-트랙·KR-EC·14b)의 **첫 실장중 검증**. 코드는 전부 가동 중 —
+확인 없이 넘어가면 조용히 스킵되는 것만 모았다. 각 소유 SH에 이미 귀속돼 있고 여기는 조율표다.
+
+- [ ] 유효 레짐·국면(posture) 행 **양성 실렌더**(첫 스캔 provenance 부터 — 대시보드 "오늘의 판")
+- [ ] 14b 해석 실생성: 지연(900s 예산 내)·메모리 압력·틱 지연 무영향(`kis_calls_this_tick`·heartbeat)
+- [ ] FRED econ_calendar 첫 실적재(아침 fetch = 진짜 키 검증·미적재 시 건의사항 재등재)
+- [ ] kr_earnings 첫 장중(불타기 보류 채널 발화 로그) · LLM 3채널·situational bias 첫 실발화 카운트
+- [ ] stale/신선도 실분포 수집 시작(SH-2.4 임계 보정 원천)
+- [ ] probe: SH-2.5 선결(prod 콜지연 ×20·벌크 시세) · SH-2.2(FHPUP 1콜)
+- [ ] **owner:** 주/시세 앱키 분리(신규 실전 앱키 — 조기 발급 유리) · legacy 예산 키 env 확인(SH-2.5③)
+- [ ] EOD: `KR_eod/tag_verdict/edge_2026-07-21.json` 3종 자동 산출 확인(prior 환류 첫 실행은 내주 월)
+
 ## 4. 세부 문서 책임
 
 | 계층 | 상세 계획 | 구현 사실 |
@@ -158,5 +173,7 @@ Phase 2 Dashboard의 신규 기능 확장, Phase 4 live 주문 구현, Phase 5 D
 
 ## 6. 역사
 
-2026-07-19 이전 S/E/M/A/P/L, O-1~O-13, R-track, UPGRADE_CAMPAIGN의 완료·판정 기록은
-`docs/phases_archive.md`, 계층 README, git 이력에 보존된다. 과거 완료 ID를 열린 작업으로 재등재하지 않는다.
+2026-07-19 이전 S/E/M/A/P/L, O-1~O-13, R-track, UPGRADE_CAMPAIGN의 **완료 기록**은
+`docs/phases_archive.md`, 계층 README, git 이력에 보존된다. 과거 완료 ID를 열린 작업으로 재등재하지
+않는다. 구 체계의 **열린 잔여**는 완료 기록이 아니라 위 SH 큐와 계층 plan에 승계돼 있다(2026-07-19
+재편 유실 감사로 6건 재등재 — 이후 잔여는 SH-ID 없이 존재하지 않는다).

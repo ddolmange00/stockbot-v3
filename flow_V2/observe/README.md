@@ -106,6 +106,7 @@
 |---|---|---|---|
 | **naver_news** | 종목명/티커 뉴스 검색 → NewsArticleRow(velocity·theme 키워드 원료) | GET openapi.naver.com/v1/search/news·2026-06-02 probe(005930) | [naver_news.py:40](../../trade/observe/providers/naver_news.py) |
 | **dart_client** | corp_code 매핑(ZIP 캐시) + 공시검색 표제 → 부정공시 판정 입력 | opendart.fss.or.kr/api·crtfc_key·순수 zipfile/ElementTree 파서 | [dart_client.py:131](../../trade/observe/providers/dart_client.py) |
+| **kr_earnings_calendar** | 국장 실적 예정일 추정(KST 일 캐시) — DART 과거 실적공시 패턴 역산(L3·연차/분기 버킷 중앙값·기한 클램프)+법정기한 폴백(L4)·estimated 정직 라벨. 소비 = export `kr_earnings`+불타기 보류 채널(`load_kr_earnings_soon`·pattern 만) | dart_client 재사용·일 1배치(후보 60 상한·same-day 0콜·fail-soft 구캐시) | [kr_earnings_calendar.py](../../trade/observe/providers/kr_earnings_calendar.py) |
 
 *(+ providers/__init__ 그룹 역할 주석 [providers/__init__.py:1](../../trade/observe/providers/__init__.py) — 21 provider + 1 마커 = 22)*
 

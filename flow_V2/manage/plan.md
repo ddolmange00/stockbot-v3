@@ -19,7 +19,7 @@
 |---|---|---|
 | SH-4.3 | 사전 tranche와 수익 중 증량만 허용, `pyramid_add_unwired` 종결 | add 분기표·1R parity |
 | SH-4.4 | stop 단조상승·부분익절·time-stop·뉴스/패턴 invalidation·EOD 정책 관통 | 상황 조합 테스트 + event ledger |
-| SH-4.5 | position/HWM/tranche/rescenario 상태 복구 | crash·구스키마·손상 store 테스트 |
+| SH-4.5 | position/HWM/tranche/rescenario 상태 복구 — **`risk_cut_done` 영속(position_store 1필드) 포함: 미영속 시 재기동 재컷 = 라이브 점화 前 게이트** | crash·구스키마·손상 store 테스트 + risk_cut 재기동 멱등 테스트 |
 | SH-5.2 | 각 관리 결정과 MFE/MAE·최종 청산 사유 귀인 | trade journal round-trip |
 
 ## 통합된 세부 계약

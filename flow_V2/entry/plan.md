@@ -22,6 +22,7 @@ Entry는 주문 제출이나 체결 판정을 소유하지 않는다.
 | SH-3.3 | RETEST·LIMIT_UP·DAY_SCALP·종가 계열 평일 발화/skip 실측 | 평일 로그·코호트 |
 | SH-3.4 | block/reject/wait/expire·강등 이유 영속 | deny/event ledger round-trip |
 | SH-3.5 | Shadow와 향후 Live의 동일 intent | shared fixture parity |
+| SH-1.3 | **SectorAlignment 복리완화 latent 종결**(`trade/entry/conviction.py`의 미배선 축 — 구 situational 설계가 "배선하지 말고 제거"로 판정한 정리 지시·같은 사실 중복 가산 금지 계약) — 구현/제외/삭제 중 하나로 귀속 | grep 잔존 0 또는 배선 근거 |
 
 ## 잔여 세부 계약
 
