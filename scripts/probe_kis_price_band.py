@@ -10,15 +10,24 @@ from __future__ import annotations
 
 import argparse
 import math
+import sys
+from pathlib import Path
 
-from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
-from trade.shared.utils.kr_tick import (
+_REPO = Path(__file__).resolve().parent.parent
+# 파일 경로 실행(`python scripts/probe_kis_price_band.py`)은 repo root 가 sys.path 에 없어 trade
+# import 가 실패한다 — 장중 1회성 probe 라 실행 형태로 넘어지면 그대로 시간 손실. 저장소 관례
+# (run_eod_cohort.py 등)대로 root 선삽입해 `-m` 형태와 파일 경로 형태를 모두 지원한다.
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+
+from trade.observe.providers.kis_quote_feed import build_quote_client  # noqa: E402
+from trade.shared.utils.env_loader import TraderEnvGuard, load_env  # noqa: E402
+from trade.shared.utils.kr_tick import (  # noqa: E402
     is_kr_tick_aligned,
     kr_tick_size,
     round_to_kr_tick,
 )
-from trade.shared.utils.logging import configure_logging
+from trade.shared.utils.logging import configure_logging  # noqa: E402
 
 _PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 _ORDERBOOK_PATH = (
