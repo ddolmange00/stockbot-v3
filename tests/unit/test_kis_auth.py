@@ -115,6 +115,27 @@ def test_cache_fingerprint_mismatch_ignored(tmp_path):
     assert calls["n"] == 1
 
 
+def test_persisted_token_cache_is_0600(tmp_path):
+    """SH-6.5: 발급된 토큰이 디스크에 영속될 때 파일은 0600(비밀 at-rest 보호).
+
+    캐시 파일엔 access_token(Bearer 비밀)이 들어간다 — group/other 가 읽으면 계정 탈취.
+    _persist_cache → write_json(mkstemp 0600) 경로를 E2E 로 잠근다(atomic_json 회귀와 이중 방어)."""
+    import os
+    import stat
+
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    cache = tmp_path / "kis_token.paper.fp.json"
+    transport, calls = _transport([_ok_body(token="secret-bearer")])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(_config(), http, now_fn=clock, cache_path=cache)
+        assert mgr.token() == "secret-bearer"   # 발급 → _persist_cache 로 디스크 기록
+    assert calls["n"] == 1                        # 실제 HTTP 발급이 일어났는지(캐시 히트 아님)
+    assert cache.exists()                        # 실제 영속됐는지 확인(테스트 무의미화 방지)
+    mode = stat.S_IMODE(os.stat(cache).st_mode)
+    assert mode == 0o600, f"token cache must be 0600, got {oct(mode)}"
+    assert not (mode & (stat.S_IRGRP | stat.S_IROTH))  # group/other 읽기 불가
+
+
 def test_token_cache_path_keyed_by_env_and_fingerprint(tmp_path):
     """The cache filename includes the credential fingerprint, so DIFFERENT app keys
     use SEPARATE files (no cross-credential thrash) and the SAME key shares one file."""

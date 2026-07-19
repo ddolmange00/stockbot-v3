@@ -1,5 +1,7 @@
 """Tests for engine/shared/utils/atomic_json.py."""
 import json
+import os
+import stat
 import threading
 
 import pytest
@@ -24,6 +26,26 @@ class TestWriteReadJson:
         write_json(dest, data)
         result = read_json(dest)
         assert result == data
+
+    def test_written_file_is_0600_secret_at_rest(self, tmp_path):
+        """SH-6.5: write_json 산출물은 0600(소유자 전용)이어야 한다.
+
+        atomic write 는 KIS 토큰 캐시(access_token = 비밀)를 영속하는 primitive다 —
+        group/other 가 읽으면 비밀 누출. mkstemp(0600) + os.replace 가 이를 보장하지만
+        문서화된 계약이 없어 아무도 잠그지 않았다. atomic_json 을 chmod 0644 나 비-mkstemp
+        경로로 리팩터하면 토큰이 조용히 world-readable 가 되는 회귀를 이 테스트가 잡는다."""
+        dest = tmp_path / "secret.json"
+        write_json(dest, {"access_token": "SECRET"})
+        mode = stat.S_IMODE(os.stat(dest).st_mode)
+        assert mode == 0o600, f"expected 0600, got {oct(mode)}"
+        assert not (mode & (stat.S_IRGRP | stat.S_IROTH | stat.S_IWGRP | stat.S_IWOTH))
+
+    def test_overwrite_preserves_0600(self, tmp_path):
+        """덮어쓰기(os.replace)도 0600 유지 — 재발급 때마다 권한이 느슨해지지 않는다."""
+        dest = tmp_path / "secret.json"
+        write_json(dest, {"access_token": "A"})
+        write_json(dest, {"access_token": "B"})
+        assert stat.S_IMODE(os.stat(dest).st_mode) == 0o600
 
     def test_overwrites_existing(self, tmp_path):
         dest = tmp_path / "out.json"
