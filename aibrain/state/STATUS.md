@@ -39,10 +39,10 @@
 
 ## 승인 대기
 
-- **SH-1.4 범위 잠금**: "원하는 매매 시스템"의 필수/보류/제외 확정. **재료 준비 완료**(2026-07-20 —
-  SH-1.2/1.3 인벤토리 `flow_V2/strategy/plan.md`). owner 결정 3건: ①실 지배 SWING_BREAKOUT 단일을
-  "필수 코어"로 확정 vs 다양성 살려 표본 축적 ②foreign_member 구현 vs 삭제 ③희소 발화 3종
-  (EVENT_CONTINUATION·VALUE_PULLBACK_BUY·INTRADAY_PULLBACK_RETEST) 조건 완화 vs 현행.
+- **SH-1.4 범위 잠금**: 배선 인벤토리 완료(`flow_V2/strategy/plan.md`). **살아있는 전략은 전부 유지**
+  (shadow=표본 수집기·매매 7건으로 성과 제외 불가). owner 결정 = **딱 1건: foreign_member(provider가
+  코드에 아예 없어 절대 안 도는 것) 구현 vs 삭제.** 나머지 전략은 판정 대상 아님. (2026-07-20 정정:
+  발화 편중을 성과로 착각해 "필수 코어 확정/나머지 제외" 프레이밍했던 것 폐기 — measure-first 잔재.)
 - **월요일 owner 액션 2건**(`flow_V2/PLAN.md` §2 조율표): ①주/시세 앱키 분리(신규 실전 앱키 —
   probe 가 라이브 봇과 호출예산을 공유하므로 선결) ②KIS 문서로 벌크시세 `FHKST11300006` path/params
   확인(미확인이면 probe 가 fail-closed exit 2 로 스스로 멈춘다). 구 ③legacy 예산 키는 **불필요**로
