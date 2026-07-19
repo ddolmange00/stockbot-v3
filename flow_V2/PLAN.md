@@ -211,7 +211,7 @@ Phase 2 Dashboard의 신규 기능 확장, Phase 4 live 주문 구현, Phase 5 D
 - [ ] kr_earnings 첫 장중(불타기 보류 채널 발화 로그) · LLM 3채널·situational bias 첫 실발화 카운트
 - [ ] stale/신선도 실분포 수집 시작(SH-2.4 임계 보정 원천)
 - [ ] probe: SH-2.5 선결(prod 콜지연 ×20·벌크 시세) · SH-2.2(FHPUP 1콜)
-- [ ] **owner:** 주/시세 앱키 분리(신규 실전 앱키 — 조기 발급 유리) · 벌크시세 `FHKST11300006` KIS 문서로 path/params 확인(미확인이면 probe 가 fail-closed exit 2 로 스스로 멈춤 = 추측 발사 없음)
+- [x] **owner 액션 2건 완료(2026-07-20)**: ①주/시세 앱키 분리 = **완료**(부팅 검증: 주키·시세키 설정됨·서로 다른 물리키·시세키에 계좌 없음) ②벌크시세 KIS 문서 확인 = **완료**(lead 1차출처 확인 — KIS 공식 저장소 `examples_llm/domestic_stock/intstock_multprice`: path `/uapi/domestic-stock/v1/quotations/intstock-multprice` · params `FID_COND_MRKT_DIV_CODE_1..30`+`FID_INPUT_ISCD_1..30`(J=KRX·NX=NXT·_1만 필수) · output 배열 종목식별 `inter_shrn_iscd`·현재가 `inter2_prpr` · 1콜 30종목). probe 스크립트에 확정 계약 반영 — fail-closed 해제, 장중 그대로 실행 가능
   - ~~legacy 예산 키 env 확인(SH-2.5③)~~ **불필요(2026-07-20 확인)**: `5a63616` 이 이미 "env/*.env 전수 0건(owner 확인)"을 선결로 fallback 을 삭제했고, 구 키 3종은 설정돼도 무시된다는 회귀 락이 실재·통과한다(`test_main_ignores_legacy_budget_keys` 3 파라미터). env 에 잔존해도 예산이 갈리지 않는다
 - [ ] EOD: `KR_eod/tag_verdict/edge_2026-07-21.json` 3종 자동 산출 확인(prior 환류 첫 실행은 내주 월)
 

@@ -30,6 +30,15 @@ from trade.shared.utils.logging import configure_logging  # noqa: E402
 
 _PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 _BULK_TR_ID = "FHKST11300006"
+# KIS 공식 저장소(koreainvestment/open-trading-api, examples_llm/domestic_stock/intstock_multprice)
+# 에서 확정한 관심종목 멀티시세 계약(2026-07-20 lead 문서확인 — 추측 아님):
+#   path   = /uapi/domestic-stock/v1/quotations/intstock-multprice
+#   params = FID_COND_MRKT_DIV_CODE_1..30("J"=KRX·"NX"=NXT) + FID_INPUT_ISCD_1..30(종목코드)
+#            _1 만 필수, 2~30 선택 → 1콜 최대 30종목
+#   output = 배열(종목당 1행). 종목 식별 = inter_shrn_iscd, 현재가 = inter2_prpr
+_BULK_PATH = "/uapi/domestic-stock/v1/quotations/intstock-multprice"
+_BULK_SYMBOL_FIELD = "inter_shrn_iscd"
+_BULK_MAX_SYMBOLS = 30
 _LATENCY_DOWNGRADE_SEC = 0.3
 
 
@@ -137,42 +146,38 @@ def probe(
         )
     )
 
-    # Repository-confirmed: TR ID and intended ~30-symbol batch only.
-    # UNVERIFIED: endpoint path, request parameter names/encoding, response
-    # symbol-identity field. Never send a guessed request.
-    if not bulk_path:
-        print(
-            "[bulk] SKIPPED/UNVERIFIED: repository confirms only "
-            "tr_id=FHKST11300006 and ~30 symbols/call. Confirm the path and "
-            "parameters against KIS docs, then pass --bulk-path and repeated "
-            "--bulk-param KEY=VALUE."
-        )
-        return 2
-
+    # path/params/응답필드는 KIS 공식 저장소로 확정됐다(위 _BULK_PATH 주석) — 더 이상 fail-closed 가
+    # 아니다. --bulk-path/--bulk-param 은 override 로만 남긴다(문서가 바뀌면 실측으로 덮어쓰기).
+    path = bulk_path or _BULK_PATH
     try:
-        bulk_params = _parse_params(bulk_param_items)
+        overrides = _parse_params(bulk_param_items)
     except ValueError as exc:
-        print(f"[bulk] INVALID/UNVERIFIED params: {exc}")
+        print(f"[bulk] INVALID params: {exc}")
         return 2
 
-    if not bulk_params:
-        print(
-            "[bulk] SKIPPED/UNVERIFIED: no reviewed "
-            "--bulk-param KEY=VALUE supplied"
-        )
-        return 2
+    if overrides:
+        bulk_params = overrides
+        symbols_probed = None
+    else:
+        # 확정 계약대로 ticker 를 30종목 배치로 채운다(같은 종목 반복 = 응답 dedup 특성도 함께 관측).
+        symbols_probed = [ticker] * _BULK_MAX_SYMBOLS
+        bulk_params = {}
+        for i, sym in enumerate(symbols_probed, start=1):
+            bulk_params[f"FID_COND_MRKT_DIV_CODE_{i}"] = "J"
+            bulk_params[f"FID_INPUT_ISCD_{i}"] = sym
+        print(f"[bulk] 확정 계약 사용: path={path} · {_BULK_MAX_SYMBOLS}종목 배치(FID_*_1..30)")
 
     started = time.perf_counter()
     bulk_payload = client.query(
         tr_id=_BULK_TR_ID,
-        path=bulk_path,
+        path=path,
         params=bulk_params,
     )
     bulk_elapsed = time.perf_counter() - started
 
     section, rows = _response_rows(bulk_payload)
     print(
-        f"[bulk] tr={_BULK_TR_ID} path={bulk_path!r} "
+        f"[bulk] tr={_BULK_TR_ID} path={path!r} "
         f"latency={bulk_elapsed:.6f}s section={section!r} "
         f"returned_rows={len(rows)} "
         f"rt_cd={bulk_payload.get('rt_cd')!r}"
@@ -184,6 +189,7 @@ def probe(
             f"{sorted(rows[0])}"
         )
 
+    bulk_symbol_field = bulk_symbol_field or _BULK_SYMBOL_FIELD
     if bulk_symbol_field:
         symbols = {
             str(row.get(bulk_symbol_field)).strip()
