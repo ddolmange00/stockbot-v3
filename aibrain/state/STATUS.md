@@ -59,21 +59,16 @@
 | AB-0005 | T7 운영 표면 (Discord ops 커맨드·예약 브리핑·d | backlog | P3 |
 | AB-0006 | §6.3 aibrain 자가강제 강화 (pytest attes | backlog | P2 |
 | AB-0007 | T-env Discord 채널 ID 이관 (GUILD/SCAN | backlog | P3 |
-| AB-0008 | PM portfolio-level Allocator 배선 (w | backlog | P1 |
-| AB-0009 | 확신도×과열도 진입 매트릭스 배선 + 단타/스윙 차별화 (th | backlog | P1 |
 
-> done: AB-0001
+> done: AB-0001, AB-0008, AB-0009
 
 ## 다음 시드
 - 고정 우선순위(LOOP ④): owner-pinned > safety/실거래 > failing checks > blocker > impact backlog.
 - 현 우선순위: `flow_V2/BACKLOG.md`(국장 열린 항목 — B2·B3집행·C1c·C1-3축 + 평일 실관측) + **`us_flow/` 미장 구축**(U0 probe → 뼈대). 구 flow/ 로드맵 §12 = 2026-07-12 삭제(git 이력·R1~R3 잔여는 BACKLOG 로 승계된 항목만 유효).
 - 각 작업 = 자료조사→구현계획→구현→검수(자체 스택 단독·`self-reviewed, no cross-model`·⛔Codex)→보완→재검수. prior-first: 이론값으로 채워 shadow 가동·조정([[feedback-kill-measure-first-20260702]]). 실자본만 shadow 성과 후.
 
-## 승인됨 (owner 2026-07-12 — 구현 대기, 각 §7-8⑤ 오프라인 검증 선행)
-- ✅ **C1b intent 게이트** — 대안 후보 채택(C등급 사이징 0.5×+IMMEDIATE만 금지·지정가 진입 허용). shadow replay 오프라인 검증 → 배선. design_C1.md §C1b 잠금.
-- ✅ **validate_state 경로 현행화** — PATH_IMPACT 구경로(engine/·v3_trader/·shared/) → trade/·data/ 갱신 + evidence whitelist shared/→data/. 엔진 보호 게이트라 승인 하에 수정.
-- ✅ **C3 Allocator 배선** — allocate_portfolio 호출 0 → 배선. 사이징=정책급, 오프라인 검증 선행.
-- ✅ **C4 3rd tranche 배선** — 현 2-leg → 3차 leg 추가. anti-martingale·1R 불변식 유지.
+## 승인됨 (owner 2026-07-12) — **전부 구현 완료 확인(2026-07-19 전면 감사 O-13)**
+- ✅ C1b intent 게이트 = `demote_immediate_for_conviction`(watcher) 양 루프 소비 · ✅ validate_state 경로 현행화(구경로 잔존 0) · ✅ C3 Allocator = `allocator_cap_for_entry` 프로덕션 4곳 실호출 · ✅ C4 3-leg(leg3 rearm 포함·잔여 = 라이브 점화 게이트뿐). 상세 = flow_V2/PLAN §6-2 감사 판정표·AB-0008/0009 종결 재동기화.
 
 ## 승인 대기
 - (없음 — 2026-07-12 4건 전부 owner 승인)
