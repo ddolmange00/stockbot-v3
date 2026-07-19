@@ -1935,7 +1935,7 @@
         $("mcMeta").textContent = `${at} · 레짐 축 = 전일 완료세션(look-ahead 차단) · asof ${mc.asof_session || "—"}`;
       }
       // 다층 국면(owner 2026-07-19): trend "bull" 단독 노출 = 급락장 "강세 추격" 오독 → 장기/단기 분리.
-      const trendKo = t => t === "bull" ? '<span class="ok">상승(장기)</span>' : t === "bear" ? '<span class="bad">하락(장기)</span>' : `<span class="muted">${esc(t || "—")}</span>`;
+      const trendKo = t => t === "bull" ? '<span class="ok">상승(장기)</span>' : t === "bear" ? '<span class="bad">하락(장기)</span>' : t === "sideways" ? '<span class="muted">횡보</span>' : `<span class="muted">${esc(t || "—")}</span>`;
       // posture 라벨 → (한글 자세·색·행동 문구). 봇 산출 라벨의 결정론 매핑(표면 날조 아님 — 문구는 라벨의 번역).
       const POSTURE = {
         correction_in_uptrend: ["장기추세 생존 · 단기 급락", "warn", "추격 금지 — 주요 지지(이평 앵커) 분할매수 대기"],
