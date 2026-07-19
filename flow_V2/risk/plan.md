@@ -103,6 +103,19 @@ supervisor HALTED        0회
 재시작 후 중복 주문      0        (거래소가 SSOT, 매 기동 시 reconcile 후 매매)
 ```
 
+### 판정 모집단 (quant-review F1 · 2026-07-20)
+
+승격 판정은 **alpha_eligible ∧ setup** 코호트에서만 한다(`ClosedTrade.alpha_eligible` =
+CLOSED ∧ outcome ∧ 비제외 사유 — `trade_journal_cohort._eligible_pairs` 와 동일 모집단).
+운영 청산(`RISK_GOVERNOR_FLATTEN`·`DATA_STALE_FORCED_EXIT`·`MANUAL_OVERRIDE`·
+`UNKNOWN_RECONCILED_EXIT`·`EVICTED_NO_STRATEGY`)은 **전략 신호가 아니므로 표본·기대값에서 제외**한다 —
+포함하면 비-전략 청산이 FAIL 을 PASS 로 뒤집고 표본 문턱을 패딩한다(검수 실측: −0.05R FAIL →
++0.255R PASS · n=27 INSUFFICIENT → n=30 PASS). 제외분은 `excluded_operational` 로 정직 카운트·표시.
+
+> **owner 재검토 여지**: Tier-1 목적이 "파산 안 하는가"(생존)라면 운영 청산도 자본에 영향을 주므로
+> 넓은 모집단이 옳다는 해석도 가능하다. 현재는 **계약 SSOT 일치**를 택했다(침묵 괴리 금지). 생존 축을
+> 따로 보고 싶으면 별 지표로 추가하되, 승격 표본 카운트를 비-전략 청산으로 채우는 것은 금지.
+
 ### 근거
 
 MDD 표본길이 의존 = Magdon-Ismail et al., *J. Applied Probability* 41(1) 2004.
