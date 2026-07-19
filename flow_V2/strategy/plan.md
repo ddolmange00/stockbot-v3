@@ -17,7 +17,7 @@
 
 | SH-ID | 작업 | 완료 증거 |
 |---|---|---|
-| SH-1.1 | detector·playbook·관리·청산 배선 정리(dead producer만 구현/삭제 — 살아있는 전략은 shadow 표본 수집 위해 전부 유지) | **완료**(배선 실측) → owner 결정 1건: foreign_member 구현 vs 삭제 |
+| SH-1.1 | detector·playbook·관리·청산 배선 정리(살아있는 전략 전부 유지·데이터 공급자 없는 수급 신호는 구현 대상) | **완료**(배선 실측) → owner 결정 없음. 수급 provider 구현 = SH-2.2 |
 | SH-1.2 | detector → scenario → watcher → risk → shadow consumer 1:1 추적 | **완료**(아래 §배선 판정 — orphan 0·근거 file:line) |
 | SH-1.3 | placeholder·generic fallback·미배선 producer를 구현/제외/삭제로 귀속 | **완료**(아래 §SH-1.3 귀속 — 계층 A~D·미소유 0) |
 | SH-3.1 | 필수 전략의 entry/stop/target/invalidation/wait/expiry 완전성 | 시나리오 분기표 테스트 |
@@ -45,15 +45,19 @@ style·SCREENER 축은 극소. `entered=0`(아직 진입 없음 — 진입 게�
 > 표본 수집이라 살아있는 전략은 전부 돌려서 데이터를 모은다([[feedback-shadow-is-sample-collector-20260719]]·
 > [[feedback-kill-measure-first-20260702]]). 발화 편중은 **제외 근거가 아니라 관측 대상**이다.
 
-**진짜 dead(producer 자체가 코드에 없음) — 유일한 owner 결정 대상:**
-- `foreign_member` 엔진(`engine_registry.py:272`): provider가 `ScannerProviderBundle`에 **영구
-  누락**(`provider_bundle.py` "never wired in live") — 엔진은 등록됐는데 입력을 줄 provider 코드가
-  없어 **구조적으로 절대 안 돈다**. → **구현 vs 삭제 owner 결정**(성과 아닌 코드 위생 판정).
-
-**provider 배선하면 도는 것(코드 dead 아님·SH-2.2 소관):**
-- `supply_short`+`SCREENER_SUPPLY_LEADER`·`SCREENER_SHORT_SQUEEZE_SETUP`: live 에서 supply/short
-  provider **None 고정**(`scan_orchestration.py:903`). provider 배선 = SH-2.2. 배선하면 발화.
-- `EARNINGS_SURPRISE_DRIFT`(DART)·`SECTOR_ROTATION_LEADER`(sector_rs)·`THEME_LEADER`(news): 키
+**엔진·배선은 있고 데이터 공급자(provider)만 없는 것 = 구현 대상(삭제 아님):**
+> KR 수급 신호는 정밀 트레이더의 핵심 축이다(외국인·기관 수급·공매도). 데이터 공급자가 없다는
+> 것은 **삭제 이유가 아니라 구현 이유**다 — 엔진·registry·enrich_runner 행이 이미 다 있고 데이터
+> 파이프만 없으니, 그 파이프를 배선하면 즉시 알파가 켜진다. 이 전부 **SH-2.2(장중 provider 배선)**
+> 소관이며 owner 결정 항목이 아니다.
+- `foreign_member`(외국인 거래원 수급·매집 신호 — KR 핵심 알파): provider가 `ScannerProviderBundle`에
+  **미배선**(`provider_bundle.py`·`scan_orchestration.py:706`). 엔진(`engine_registry.py:272`)·enrich_runner
+  행 존재. → **KIS 거래원 수급 데이터 provider 구현**(SH-2.2). 외국계 순매수 우위는 OBI 동형 미시구조
+  알파.
+- `supply_short`+`SCREENER_SUPPLY_LEADER`·`SCREENER_SHORT_SQUEEZE_SETUP`(기관 매집·공매도 커버링 —
+  KR 핵심 수급): live 에서 supply/short provider **None**(`scan_orchestration.py:903`). → provider 구현
+  (SH-2.2·AB-0002 KR 미시구조·수급 신호 후보와 연동).
+- `EARNINGS_SURPRISE_DRIFT`(DART 실적)·`SECTOR_ROTATION_LEADER`(sector_rs)·`THEME_LEADER`(news): 키
   주입 시 발화 — SH-2.2/2.4 연동.
 
 **살아서 도는 전략(전부 유지 — shadow 표본 수집):**
@@ -79,13 +83,14 @@ allowed_playbooks 6주 표본에서 SWING_BREAKOUT 이 75%+로 잡힌다. 이건
 못 얻는다. family_scores 8축 1642/1642 전부 0 은 emit-only(랭킹 무소비·`candidate_ranker.py:5-8`)라
 결함 아님. entered=0 = 진입 게이트 이슈(SH-3 소관, 전략 인벤토리와 무관).
 
-### SH-1.1 owner 결정 — 딱 1건
+### SH-1.1 결론 — owner 결정 없음(전부 유지·구현)
 
-- **foreign_member 구현 vs 삭제**(계층 진짜-dead). 나머지 전략은 판정 대상 아님(살아있으면 유지).
+살아서 도는 전략은 전부 유지, 데이터 공급자만 없는 수급 신호(foreign_member·supply·short)는
+**전부 구현 대상**(삭제 아님·SH-2.2). 삭제할 것도, 성과로 제외할 것도 없다. 대표님 목표(정밀
+고수익 트레이더)에 KR 수급 신호는 필수 축이다.
 
-강도 bypass·RVOL 부재 발화율 / generic scenario 점유율 / 급등일 되돌림·거래량 피벗·추가 수급
-신호 / 다중 sleeve 확장은 **표본 수집 후** 볼 관측 항목이지 지금 제외/확정할 대상이 아니다.
-조사 근거 = 배선 실측(2026-07-20).
+강도 bypass·RVOL 부재 발화율 / generic scenario 점유율 / 급등일 되돌림·거래량 피벗은 **표본 수집
+후** 볼 관측 항목이지 지금 제외/확정할 대상이 아니다. 조사 근거 = 배선 실측(2026-07-20).
 
 ## 완료 조건
 
