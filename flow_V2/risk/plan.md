@@ -57,7 +57,11 @@ Shadow의 1차 목적은 **표본 수집**이다(승격 판정에 필요한 n = 
 **SH-4.2b 잔여(오프라인 가능):** ①~~`capital_halt_episodes` surface_export 노출~~ **surface 완료
 (2026-07-20)** — `build_shadow_performance_section` 이 `performance.capital_halt`(count·by_kind·
 most_recent) 투영, honest-empty·손상 스키마 일관, 테스트 4건. 대시보드 렌더는 잔여(미러 마지막 마일).
-②heat/max_positions 거절이 deny_ledger(SH-5.3 반사실)로 실제 흘러가는지 검증, 누락 시 배선.
+②~~heat/max_positions 거절 deny_ledger 흐름 검증~~ **완료(2026-07-20)** — max_positions
+하드 블록 → `_emit_deny(action="BLOCK", source="shadow", hard_block=...)` → deny_ledger
+(`shadow_lifecycle.py:1246·1115`) 확인. heat 는 정상시 allocator 축소진입(차단 아님)·backstop
+블록만 deny. must-fix 락 테스트(`test_max_positions_block_emits_shadow_deny`) — _emit_deny
+회귀로 빠지면 반사실 유실을 잡음. **SH-4.2b 잔여 = capital_halt 대시보드 렌더 1건만.**
 
 ## 승격 판정 계약 (SH-7.2·7.3 · owner 승인 2026-07-19)
 

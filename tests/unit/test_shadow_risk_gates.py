@@ -163,6 +163,31 @@ def test_portfolio_heat_under_limit_allows_entry(tmp_path):
     assert _enter(book) is True
 
 
+def test_max_positions_block_emits_shadow_deny(tmp_path):
+    """SH-4.2b must-fix: max_positions 하드 블록이 deny_ledger(source=shadow·BLOCK)로 흐른다.
+
+    구조제약(heat/max_positions)은 shadow 도 enforce 하되, 그 거절의 반사실은 거절 코호트(SH-5.3)가
+    deny_ledger 로 측정한다 — 이 흐름이 SH-4.2b 설계(구조제약 enforce + 반사실 포착)의 전제다.
+    _emit_deny 호출이 회귀로 빠지면 블록은 남아도 반사실이 조용히 사라지므로
+    (feedback-redesign-mustfix-inheritance) 이 락으로 고정한다."""
+    from trade.shared.utils.atomic_json import read_jsonl
+
+    book = _gated_book(tmp_path, max_positions=1)
+    assert _enter(book, symbol="005930") is True     # 1번째 = cap(1) 채움
+    assert _enter(book, symbol="000660") is False     # cap 초과 → 하드 블록
+    recs: list[dict] = []
+    for p in sorted(tmp_path.rglob("entry_deny-*.jsonl")):
+        recs.extend(read_jsonl(p))
+    blocks = [
+        r for r in recs
+        if r.get("source") == "shadow" and r.get("action") == "BLOCK"
+        and "open positions" in str(r.get("reason", ""))
+    ]
+    assert len(blocks) == 1                           # 반사실 1건 포착
+    assert blocks[0]["symbol"] == "000660"
+    assert blocks[0].get("hard_block")                # 하드블록 사유 실림(반사실 소비자가 구분)
+
+
 def test_portfolio_heat_accumulates_committed_open_risk(tmp_path):
     # cap 0.9%(180k): 1번째(100k) 전액 → committed 100k 선점 → 2번째는 잔여(80k)로 **축소 진입**
     # (C3 층 갱신 — 합산은 여전히 예산을 넘지 못한다·집계 불변식 동일·집행 = 차단→축소).
