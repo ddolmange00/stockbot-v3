@@ -108,7 +108,7 @@
 - [ ] **SH-6.3 자동복구:** Python 예외뿐 아니라 프로세스 종료 후 bounded restart와 crash-loop breaker
 - [ ] **SH-6.4 알림 신뢰성:** durable 기록 후 전송, 실패 재시도, 성공 후 dedup
 - [x] **SH-6.5 환경 위생:** 완료(2026-07-19). 토큰 캐시(access_token=비밀 at-rest)는 mkstemp 로 이미 0600 이었으나 회귀 락이 부재 → atomic_json primitive + KIS 토큰 캐시 E2E 양쪽에 0600 락 신설(chmod 0644·비-mkstemp 리팩터 시 world-readable 회귀 차단). 비밀 redaction 은 기존 다층 커버(`test_kis_config` repr/redacted·`test_live_boot`·`test_order_loop` boot_redacted·`test_logging`), httpx 라이브러리 로거 음소거는 [[feedback-http-client-secret-leak]]로 기배선. env/*.env 는 사용자 소유(앱 미기록)
-- [ ] **SH-6.7 kill 경로가 취소에 의존하지 않을 것:** KRX CB 3단계(−20%)는 **취소호가를 포함한 모든 호가 접수가 불가**하다. kill switch가 "미체결 주문 취소"에 의존하면 최악의 순간에 무력이다. 라이브 점화 전 필수 — 취소 불가 상황의 폴백 경로를 명시
+- [~] **SH-6.7 kill 경로가 취소에 의존하지 않을 것:** KRX CB 3단계(−20%)는 취소호가 포함 전 호가 접수 불가. **현재 shadow 시스템은 코어 만족(2026-07-20 직접 조사)** — `kill_switch.py` 에 cancel/flatten 로직 전무(상태 플래그일 뿐), kill=**신규 진입 동결**(거래소 수락 무의존 → CB-3 에서도 작동), resting BUY 는 phantom-flat 주장 없이 CRITICAL 수동취소 알림(`order_loop.py:5139-5152`). 테스트 락 = `test_kill_switch_blocks_entry`·`test_kill_switch_alerts_on_resting_buy`(자동취소 L3 deferred 명시)·`test_risk_engine` KILL_SWITCH_ON. **잔여=L3 자동취소 slice(라이브 점화)**: 그때 CB-3/하한가 lock 거부를 phantom-flat 로 처리 금지(거부=여전히 위험·재개 시 재시도·operator 알림·브로커 truth reconcile) — 요구사항 [`execute/plan.md`](execute/plan.md) 등재
 - [ ] **SH-6.6 품질 게이트:** pytest·ruff·mypy·coverage·문서 링크 검사가 실제 현행 source에서 통과
 
 상세: [`infra/plan.md`](infra/plan.md), [`surface/plan.md`](surface/plan.md),
