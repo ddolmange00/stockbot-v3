@@ -4395,7 +4395,7 @@ def _tick_sync(
     # budget-clipped). Only the CANDIDATE portion is budget-limited by the scheduler; with NO scheduler
     # (tests / uniform) every candidate is polled (back-compat — order_tick's contract is unchanged).
     # Each poll keeps FULL depth (with_depth=True → 2 KIS calls/snapshot) so spread_ok / the RiskEngine
-    # spread are never degraded — the budget counts SNAPSHOTS (ORDER_CANDIDATE_SNAPSHOTS_PER_TICK), not
+    # spread are never degraded — the budget counts SNAPSHOTS (CANDIDATE_SNAPSHOTS_PER_TICK), not
     # calls (invariant #4). An UNPOLLED candidate simply has no snapshot this tick → the entry loop (H)
     # skips it (it is re-polled on a later tick per its tier cadence); the gate is still evaluated for
     # ALL candidates below (cheap, no fetch) so blocks surface even for unpolled ones.
@@ -7429,11 +7429,9 @@ def main(argv: list[str] | None = None) -> None:
         SchedulerParams(
             # F-7: observe 와 SAME env·기본 8 통일(구 12 — 예산이 갈리면 shadow prior 낙관 편향.
             # 신선도 트랙 방향과도 정합: 후보 폴 4개 감축 = 틱 ~8콜 절약. 커버리지는 tier 가 조절).
-            calls_per_tick=int(
-                settings.get("CANDIDATE_SNAPSHOTS_PER_TICK")
-                or settings.get("ORDER_CANDIDATE_SNAPSHOTS_PER_TICK")
-                or "8"
-            ),
+            # SH-2.5③(2026-07-19): 구 ORDER_CANDIDATE_SNAPSHOTS_PER_TICK fallback 제거
+            # (env 전수 0건 owner 확인). 예산 키는 이 공통 키 하나뿐이다.
+            calls_per_tick=int(settings.get("CANDIDATE_SNAPSHOTS_PER_TICK") or "8"),
             base_tick_sec=args.interval,
         ),
         jitter=default_jitter,

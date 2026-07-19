@@ -554,19 +554,28 @@ def test_main_passes_with_depth_true_and_default_budget(tmp_path, monkeypatch):
     assert captured["calls_per_tick"] == 8     # default snapshot budget when no env override
 
 
+def test_main_budget_reads_common_key(tmp_path, monkeypatch):
+    captured = _run_main_capturing(tmp_path, monkeypatch, CANDIDATE_SNAPSHOTS_PER_TICK="5")
+    assert captured["with_depth"] is True
+    assert captured["calls_per_tick"] == 5
+
+
 @pytest.mark.parametrize(
-    "env_extra, expected",
+    "legacy_key",
     [
-        ({"OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK": "5"}, 5),          # honest name wins
-        ({"OBSERVE_CALLS_PER_TICK": "3"}, 3),                        # legacy fallback honored
-        ({"OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK": "6",
-          "OBSERVE_CALLS_PER_TICK": "9"}, 6),                        # new takes precedence over legacy
+        "OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK",
+        "OBSERVE_CALLS_PER_TICK",
+        "ORDER_CANDIDATE_SNAPSHOTS_PER_TICK",
     ],
 )
-def test_main_budget_env_fallback_chain(tmp_path, monkeypatch, env_extra, expected):
-    captured = _run_main_capturing(tmp_path, monkeypatch, **env_extra)
-    assert captured["with_depth"] is True
-    assert captured["calls_per_tick"] == expected
+def test_main_ignores_legacy_budget_keys(tmp_path, monkeypatch, legacy_key):
+    """SH-2.5③: 구 모드별 예산 키는 제거됐다 — 설정돼도 무시되고 기본 8을 쓴다.
+
+    모드별 키가 살아 있으면 observe/order 예산이 조용히 갈리고 shadow 관측이 live 대비
+    신선해져 prior 가 낙관 편향된다(F-7). 되살아나는 것을 이 테스트가 막는다.
+    """
+    captured = _run_main_capturing(tmp_path, monkeypatch, **{legacy_key: "3"})
+    assert captured["calls_per_tick"] == 8
 
 
 def test_main_wires_kill_switch_source(tmp_path, monkeypatch):

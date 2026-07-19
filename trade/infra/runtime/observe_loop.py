@@ -3205,18 +3205,14 @@ def main(argv: list[str] | None = None) -> None:
     # cycle (current holdings are ALWAYS polled on top, so total snapshots = budget + #holdings — in
     # observe that is ~0-1); per-candidate cadence emerges from tier + KIS latency. Env unit = SNAPSHOTS
     # (each = 2 KIS calls now that with_depth=True), mirroring the order loop's
-    # ORDER_CANDIDATE_SNAPSHOTS_PER_TICK. OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK is the honest name;
-    # OBSERVE_CALLS_PER_TICK is read as a deprecated fallback (was accurate when depth was off and 1
-    # snapshot == 1 call).
-    # F-7: 후보 폴 예산 = order_loop 과 SAME env(CANDIDATE_SNAPSHOTS_PER_TICK 공통 키 우선·기본 8
+    # order loop과 같은 env 키를 쓴다.
+    # F-7: 후보 폴 예산 = order_loop 과 SAME env(CANDIDATE_SNAPSHOTS_PER_TICK 단일 키·기본 8
     # 통일) — 예산이 갈리면(구 observe 8 vs order 12) live 틱이 구조적으로 더 길어 shadow 관측이
-    # live 대비 신선 = prior 낙관 편향. 구 모드별 키는 deprecated fallback(설정 시 파리티 깨짐 주의).
-    snapshots_per_tick = (
-        settings.get("CANDIDATE_SNAPSHOTS_PER_TICK")
-        or settings.get("OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK")
-        or settings.get("OBSERVE_CALLS_PER_TICK")
-        or "8"
-    )
+    # live 대비 신선 = prior 낙관 편향.
+    # SH-2.5③(2026-07-19): 구 모드별 키(OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK·OBSERVE_CALLS_PER_TICK·
+    # ORDER_CANDIDATE_SNAPSHOTS_PER_TICK) fallback 제거 — env/*.env 전수 0건을 owner 확인 후 삭제.
+    # 예산 키는 이 공통 키 하나뿐이다(모드별 키가 살아 있으면 파리티가 조용히 깨진다).
+    snapshots_per_tick = settings.get("CANDIDATE_SNAPSHOTS_PER_TICK") or "8"
     scheduler = ObserveScheduler(
         SchedulerParams(
             calls_per_tick=int(snapshots_per_tick),
