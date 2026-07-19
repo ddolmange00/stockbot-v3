@@ -42,6 +42,10 @@
     .ok{color:var(--green)} .bad{color:var(--red)} .warn{color:var(--amber)}
     .muted{color:var(--muted)} .blue{color:var(--blue)} .purple{color:var(--purple)} .gold{color:var(--gold)}
     .pos{color:var(--up)} .neg{color:var(--down)} .neu{color:var(--muted)}  /* 손익·등락 = 시장별 방향 토큰 */
+    /* 방향 클래스 별칭(2026-07-20 Codex 검수): 시나리오 현재가·섹터 RS 등이 class="up|down" 을 쓰는데
+       CSS 에는 `.badge.up` 만 있어 **일반 up/down 은 색이 아예 안 먹었다**(국장 빨강↑/파랑↓ 규약의
+       반쪽 미적용). --up/--down 토큰은 .mkt-us 스코프로 시장별 자동 분리되므로 별칭만 추가한다. */
+    .up{color:var(--up)} .down{color:var(--down)}
     #refreshNote { margin-left:auto; color:var(--muted); font-size:11px; white-space:nowrap; }
     /* D2 상단 상태 바 — header 내 단일 스트립(별도 risk-banner sticky 제거) */
     .status-strip { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; font-weight:600;
@@ -661,6 +665,12 @@
       Number(v).toLocaleString("en-US", { maximumFractionDigits: d, minimumFractionDigits: d });
     const pct = (v, d = 2) => (v === null || v === undefined) ? "—" : (v >= 0 ? "+" : "") + fmt(v, d) + "%";
     const cls = (v) => v === null || v === undefined ? "neu" : (v > 0 ? "pos" : v < 0 ? "neg" : "neu");
+    // 실현손익 라벨(2026-07-20 Codex 검수): 코어는 값과 **귀속일**(realized_pnl_date)을 함께 준다.
+    // 날짜를 버리고 "당일"이라 부르면 7일 전 손익이 오늘 것처럼 보인다(실측: 07-13 값을 07-20 에
+    // "당일 realized" 로 표시하던 거짓 단언). 오늘이면 "오늘", 아니면 귀속일을 명시한다.
+    const todayKst = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+    const realizedLabel = (d) =>
+      !d ? "실현손익 · 날짜 미측정" : (d === todayKst() ? "오늘 실현손익" : `최근 실현손익 (${d})`);
     const chartOk = () => typeof Chart !== "undefined";           // 공유 차트 가드(주식 P&L·tag lift 등에서 사용 — 크립토 strip 회귀 복원)
     // ── 차트 공유 상수·헬퍼 (다크 토큰 = CSS :root 동기) ──
     let tagChart = null, stPnlChart = null, rDistChart = null;    // 차트 인스턴스 핸들(strip이 선언 줄까지 삭제 → 복원)
@@ -1082,7 +1092,7 @@
       $("lcKpis").innerHTML = [
         kpi("모드", esc(sys.mode || "—")),
         kpi("kill", sys.kill_switch_active ? "ON" : "off", sys.kill_switch_active ? "bad" : "ok"),
-        kpi("당일 realized", perf.daily_realized_pnl_krw == null ? "—" : fmt(perf.daily_realized_pnl_krw), cls(perf.daily_realized_pnl_krw)),
+        kpi(realizedLabel(perf.realized_pnl_date), perf.daily_realized_pnl_krw == null ? "—" : fmt(perf.daily_realized_pnl_krw), cls(perf.daily_realized_pnl_krw)),
         kpi("보유", perf.open_position_count == null ? "—" : fmt(perf.open_position_count)),
         // SH-4.2b would-halt 마커: "라이브였다면 그날 멈췄을" 자본보존 breach 횟수(차단 아님·shadow 계속 매매).
         (function(){
@@ -2636,7 +2646,7 @@
         cand.trading_date || cand.scan_mode || "");
       pushK("후보", fmt(cand.count != null ? cand.count : items.length), cand.freshness || "");
       pushK("시나리오 W/E", `${(sc.watching||[]).length} / ${(sc.entered||[]).length}`, "watching · entered");
-      pushK("당일 realized",
+      pushK(realizedLabel(perf.realized_pnl_date),
         perf.daily_realized_pnl_krw == null ? "—" : `<span class="${cls(perf.daily_realized_pnl_krw)}">${fmt(perf.daily_realized_pnl_krw)}</span>`,
         perf.pnl_basis || "");
       if ($("briefSys")) $("briefSys").innerHTML = kpis.join("");
@@ -2730,7 +2740,7 @@
           `모드 <b>${esc(sys.mode || "—")}</b>${sys.env?` <span class="muted">(${esc(sys.env)})</span>`:""}`,
           `루프 <b class="${anyLoop?'ok':'muted'}">${anyLoop?'가동':'정지'}</b> <span class="muted">order ${order.expected===false?"– N/A":(order.alive?"●":"○")} · observe ${observe.expected===false?"– N/A":(observe.alive?"●":"○")}</span>`,
           `kill_switch <b class="${sys.kill_switch_active?'bad':'ok'}">${sys.kill_switch_active?'ON':'off'}</b>${sys.kill_switch_reason?` <span class="muted">${esc(sys.kill_switch_reason)}</span>`:""}`,
-          `당일 realized <b class="${cls(perf.daily_realized_pnl_krw)}">${perf.daily_realized_pnl_krw==null?'—':fmt(perf.daily_realized_pnl_krw)+' KRW'}</b> <span class="muted">${esc(perf.pnl_basis||"")}${perf.book_source?" · "+esc(perf.book_source):""}</span>`,
+          `${realizedLabel(perf.realized_pnl_date)} <b class="${cls(perf.daily_realized_pnl_krw)}">${perf.daily_realized_pnl_krw==null?'—':fmt(perf.daily_realized_pnl_krw)+' KRW'}</b> <span class="muted">${esc(perf.pnl_basis||"")}${perf.book_source?" · "+esc(perf.book_source):""}</span>`,
           `보유 <b>${perf.open_position_count==null?'—':fmt(perf.open_position_count)}</b>`,
         ].map(s => `<span>${s}</span>`).join("");
       }
