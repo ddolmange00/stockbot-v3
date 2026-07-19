@@ -1639,6 +1639,66 @@ class TestCapitalHaltRecordMode:
             self._book(tmp_path, capital_halt_mode="off")
 
 
+# --------------------------------------- SH-7.3 안정성: 원장 기록 실패는 세어서 영속(누락 event 축)
+class TestJournalEmitFailureAccounting:
+    """emit 실패 = 그 이벤트가 원장에 영영 없음 → 그 trade 가 코호트에서 조용히 증발.
+
+    로그 1줄로 끝내면 "표본이 비었는데 아무도 모르는" 상태가 된다. 세고·영속하고·표면에 띄운다.
+    """
+
+    def test_emit_failure_is_counted_not_just_logged(self, tmp_path, monkeypatch):
+        """실 진입 경로에서 sink 가 죽어도 관찰은 계속되되, 잃은 이벤트는 세어진다.
+
+        인스턴스의 ``_writer`` 만 갈아끼우면 ``_rotate_partition`` 이 세션 날짜 전환에서 새 writer 로
+        되돌려 놓아 실패가 발생하지 않는다(이 테스트가 실제로 밟은 함정) → 클래스 레벨로 패치한다.
+        """
+        from trade.infra.runtime import shadow_lifecycle as sl
+
+        def _boom(self, event):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(sl.TradeJournalWriter, "emit", _boom)
+
+        book = _book(tmp_path)
+        book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+
+        assert book.positions, "진입이 안 됐으면 emit 경로를 안 밟은 것 — 테스트가 무의미"
+        assert book.journal_emit_failure_total > 0, "emit 실패가 세어지지 않았다"
+        assert book.journal_emit_failures, "진단 표본이 비었다"
+        rec = book.journal_emit_failures[-1]
+        assert "disk full" in rec["error"] and rec["at"]
+
+    def test_failure_count_survives_restart(self, tmp_path):
+        book = _book(tmp_path)
+        book.journal_emit_failure_total = 5
+        book.journal_emit_failures.append(
+            {"event_type": "FILL", "trade_id": "T9", "error": "x", "at": "2026-07-20T01:00:00+00:00"}
+        )
+        book._persist()
+        assert _book(tmp_path).journal_emit_failure_total == 5
+
+    def test_missing_total_falls_back_to_sample_length_not_zero(self, tmp_path):
+        """구 book(총계 필드 부재) 복원 시 0 으로 강등하면 '실패 없었음'을 날조하는 것(원칙 D)."""
+        book = _book(tmp_path)
+        book.journal_emit_failures.extend(
+            {"event_type": "FILL", "trade_id": f"T{i}", "error": "x", "at": f"2026-07-20T0{i}:00:00+00:00"}
+            for i in range(1, 3)
+        )
+        book._persist()
+        raw = json.loads((tmp_path / "shadow_book.json").read_text(encoding="utf-8"))
+        del raw["equity"]["journal_emit_failure_total"]   # 구 스키마 재현
+        (tmp_path / "shadow_book.json").write_text(json.dumps(raw), encoding="utf-8")
+        assert _book(tmp_path).journal_emit_failure_total == 2
+
+    def test_non_dict_book_restore_is_logged_not_silent(self, tmp_path, caplog):
+        """book 이 dict 가 아니면 포지션 전체가 빈 상태로 부팅된다 — 무로그 return 금지."""
+        (tmp_path / "shadow_book.json").write_text("[1, 2, 3]", encoding="utf-8")
+        with caplog.at_level("WARNING"):
+            restored = _book(tmp_path)
+        assert restored.positions == {}
+        assert any("shadow_book_restore_not_a_dict" in r.message for r in caplog.records)
+
+
 # ----------------------------------------------- 조작 레이어 B-4: 운영자 수동 청산(MANUAL_OVERRIDE)
 def test_operator_exit_closes_position_with_manual_override(tmp_path):
     book = _book(tmp_path)

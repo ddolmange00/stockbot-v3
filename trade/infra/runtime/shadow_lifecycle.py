@@ -560,6 +560,12 @@ class ShadowBook:
         self._capital_halt_mode = capital_halt_mode
         self._capital_halt_active: set[str] = set()  # 현재 breach 중인 kind(에피소드 dedup·비영속)
         self.capital_halt_episodes: list[dict] = []  # would-have-halted 마커(D7 영속·측정 소비)
+        # 원장 기록 실패 마커(D7 영속·표면 노출). emit 실패 = 그 거래가 측정 기반에서 **영구 소멸**
+        # 하므로 로그 1줄로 끝내면 안 된다 — 세고 표면에 띄워야 "표본이 조용히 비었다"를 알 수 있다.
+        # 리스트는 진단용 **표본**(상한 200), total 은 **단조 총계** — 캡에 걸려 오래된 항목이
+        # drop 돼도 "몇 건 잃었나"가 줄어들면 안 된다(누락률 분자를 캡이 과소계상하는 사고 차단).
+        self.journal_emit_failures: list[dict] = []
+        self.journal_emit_failure_total: int = 0
         self._daily_loss_limit_pct = (
             _rp.daily_loss_limit_pct if daily_loss_limit_pct is None else float(daily_loss_limit_pct)
         )
@@ -2741,6 +2747,9 @@ class ShadowBook:
                     "session_anchor_equity_krw": self._session_anchor_equity_krw,
                     # R1: would-have-halted 에피소드(측정·D7 영속 — 분포가 live 한도 캘리브레이션 원천).
                     "capital_halt_episodes": self.capital_halt_episodes,
+                    # SH-7.3: 원장 기록 실패(누락 event 축). total 은 캡과 무관한 단조 총계.
+                    "journal_emit_failures": self.journal_emit_failures,
+                    "journal_emit_failure_total": self.journal_emit_failure_total,
                 },
             }
             write_json(self._book_path, payload)
@@ -2759,7 +2768,13 @@ class ShadowBook:
         except (ValueError, OSError) as exc:  # 손상 JSON(JSONDecodeError⊂ValueError)→빈 book(fail-soft·boot 보호)
             log.warning("shadow_book_restore_corrupt", extra={"error": repr(exc)})
             return
+        if raw is None:
+            return  # book 부재 = 콜드 스타트(정상 — 경고 대상 아님)
         if not isinstance(raw, dict):
+            # 무로그 return 금지: 파일은 있는데 dict 가 아니면(부분 write·잘못된 writer·타입 뒤바뀜)
+            # 포지션 전체가 조용히 빈 상태로 부팅된다 = 장중 재시작 시 보유 포지션 통째 증발인데
+            # 아무 흔적이 없었다. 손상 JSON 경로(위)와 동일하게 정직 경고를 남긴다.
+            log.warning("shadow_book_restore_not_a_dict", extra={"raw_type": type(raw).__name__})
             return
         # R4-a 검수 S2: evict 는 복원 도중 실행하지 않고 수집만 — 전체 복원 완료 후 일괄(하단 참조).
         _evict_queue: list[tuple[str, ShadowPosition, float]] = []
@@ -2957,6 +2972,17 @@ class ShadowBook:
                 _eps = equity.get("capital_halt_episodes")
                 if isinstance(_eps, list):
                     self.capital_halt_episodes = [e for e in _eps if isinstance(e, dict)][-200:]
+                # SH-7.3: 원장 기록 실패 마커·총계 복원(구 book 부재 = 0·행 단위 방어).
+                _jef = equity.get("journal_emit_failures")
+                if isinstance(_jef, list):
+                    self.journal_emit_failures = [e for e in _jef if isinstance(e, dict)][-200:]
+                _jt = equity.get("journal_emit_failure_total")
+                if isinstance(_jt, int) and not isinstance(_jt, bool) and _jt >= 0:
+                    self.journal_emit_failure_total = _jt
+                else:
+                    # 총계가 없거나 손상 = 과거 실패 수 미상. 표본 길이로 하한을 잡는다(0 으로
+                    # 강등하면 "실패 없었음"을 날조하는 것 — 원칙 D).
+                    self.journal_emit_failure_total = len(self.journal_emit_failures)
             except (ValueError, TypeError) as exc:
                 log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
         # R4-a 검수 S2: evict 일괄 실행 — 전체 복원(positions·pending·plans·equity) 완료 후라
@@ -3810,13 +3836,28 @@ class ShadowBook:
 
     # ------------------------------------------------------------------ emit (fail-soft)
     def _emit(self, event: TradeEvent) -> None:
-        """단일 TradeEvent append. I/O/직렬화 실패가 관찰 패스를 죽이지 않게 per-event 격리(honest 로그)."""
+        """단일 TradeEvent append. I/O/직렬화 실패가 관찰 패스를 죽이지 않게 per-event 격리(honest 로그).
+
+        실패는 **세서 영속**한다(SH-7.3 안정성 축 "누락 event"). emit 이 실패한 이벤트는 원장에
+        영원히 없고, 그 trade 는 ``build_closed_trades`` 페어링에서 조용히 사라진다 — 즉 표본이
+        비었는데 아무도 모르는 상태가 된다. 실패한 건 원장이지 book 이 아니므로 마커를 book 에
+        (capital_halt_episodes 와 동형으로) 실어 D7 영속 + 표면 노출한다. 로그만 남기면 무계측.
+        """
         try:
             self._writer.emit(event)
         except Exception as exc:  # sink 예외는 관찰로 새지 않게(관찰 보호 우선)
+            etype = getattr(event, "event_type", None)
+            self.journal_emit_failure_total += 1
+            self.journal_emit_failures.append({
+                "event_type": getattr(etype, "value", None) or str(etype),
+                "trade_id": getattr(event, "trade_id", None),
+                "error": repr(exc)[:300],   # 스택 아닌 타입·메시지만(원장 비대 방지)
+                "at": utc_now().isoformat(),
+            })
+            del self.journal_emit_failures[:-200]  # 표본만 캡(총계는 위에서 이미 단조 증가)
             log.warning(
                 "shadow_journal_emit_failed",
-                extra={"event_type": getattr(event, "event_type", None), "error": repr(exc)},
+                extra={"event_type": etype, "error": repr(exc)},
             )
 
     def _emit_fill(

@@ -125,12 +125,19 @@ def _shadow_book_path(tmp_path):
 
 
 def _write_shadow_book(tmp_path, *, positions=None, equity=None, capital_halt_episodes=None):
-    """최소 shadow_book.json 페이로드 작성(shadow_lifecycle._persist 스키마의 읽기용 부분집합)."""
+    """최소 shadow_book.json 페이로드 작성(shadow_lifecycle._persist 스키마의 읽기용 부분집합).
+
+    **회계 계열은 반드시 ``equity`` 하위에 둔다** — 프로덕션 ``_persist`` 배치가 그렇다. 예전에
+    이 헬퍼가 ``capital_halt_episodes`` 를 최상위에 써서, 최상위를 읽던 요약기와 짝이 맞아
+    테스트는 통과하는데 실런타임에선 항상 count 0 이던 2단계 거짓통과가 있었다(2026-07-20).
+    배치 자체는 아래 ``test_capital_halt_placement_matches_persist`` 가 실 _persist 산출물로 잠근다.
+    """
     path = _shadow_book_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    book = {"version": 2, "positions": positions or {}, "equity": equity or {}}
+    eq = dict(equity or {})
     if capital_halt_episodes is not None:
-        book["capital_halt_episodes"] = capital_halt_episodes
+        eq["capital_halt_episodes"] = capital_halt_episodes
+    book = {"version": 2, "positions": positions or {}, "equity": eq}
     write_json(path, book)
     return path
 
@@ -641,9 +648,58 @@ def test_shadow_capital_halt_absent_is_honest_empty(tmp_path):
 
 def test_capital_halt_summary_malformed_is_empty():
     """손상 episodes(list 아님·dict 아님 원소) → honest-empty(never raise)."""
-    assert surface_export.capital_halt_summary({"capital_halt_episodes": "garbage"})["count"] == 0
-    assert surface_export.capital_halt_summary({"capital_halt_episodes": [1, "x", None]})["count"] == 0
+    assert surface_export.capital_halt_summary({"equity": {"capital_halt_episodes": "x"}})["count"] == 0
+    assert surface_export.capital_halt_summary({"equity": {"capital_halt_episodes": [1, None]}})["count"] == 0
+    assert surface_export.capital_halt_summary({"equity": "garbage"})["count"] == 0
     assert surface_export.capital_halt_summary({})["count"] == 0
+
+
+def test_capital_halt_placement_matches_persist(tmp_path):
+    """**배치 락**: 요약기가 읽는 자리 == 실 ``ShadowBook._persist`` 가 쓰는 자리.
+
+    손수 만든 픽스처는 배치가 틀려도 요약기와 짝만 맞으면 통과한다(2단계 거짓통과). 그래서 이
+    테스트만은 픽스처를 쓰지 않고 **진짜 book 을 persist 시켜 그 파일을 읽는다** — 어느 한쪽이
+    자리를 옮기면 여기서 깨진다. 2026-07-20 실사고(요약기=최상위 / persist=equity 하위 → 패널이
+    항상 count 0)의 회귀 락이다. 같은 이유로 journal_emit 계열도 함께 잠근다.
+    """
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+
+    book = ShadowBook(tmp_path / "cf", run_id="placement-20260720010000-ab12")
+    book.capital_halt_episodes.append(
+        {"kind": "daily_loss", "value_pct": -3.1, "limit_pct": -3.0, "at": "2026-07-20T01:00:00+00:00"}
+    )
+    book.journal_emit_failure_total = 7
+    book.journal_emit_failures.append(
+        {"event_type": "TRADE_CLOSED", "trade_id": "T1", "error": "boom", "at": "2026-07-20T02:00:00+00:00"}
+    )
+    book._persist()
+
+    persisted = json.loads((tmp_path / "cf" / "shadow_book.json").read_text(encoding="utf-8"))
+    ch = surface_export.capital_halt_summary(persisted)
+    assert ch["count"] == 1 and ch["by_kind"] == {"daily_loss": 1}
+    jh = surface_export.journal_health_summary(persisted)
+    assert jh["emit_failure_total"] == 7          # 단조 총계(표본 1건보다 큼 — 캡 과소계상 차단)
+    assert jh["sample_count"] == 1
+    assert jh["most_recent"]["trade_id"] == "T1"
+
+
+def test_journal_health_absent_is_honest_empty(tmp_path):
+    """원장 실패 기록이 없으면 0 — 없음을 '정상'으로 날조하지도, 키를 빼지도 않는다."""
+    _write_shadow_book(tmp_path)
+    st = _settings(tmp_path)
+    jh = surface_export.build_surface_snapshot(st, now=_NOW)["performance"]["journal_health"]
+    assert jh == {"emit_failure_total": 0, "sample_count": 0, "most_recent": None}
+
+
+def test_journal_health_total_never_below_sample_count():
+    """총계가 손상/부재여도 표본 수 아래로 내려가지 않는다(누락률 분자 과소계상 차단)."""
+    samples = [{"event_type": "FILL", "trade_id": f"T{i}", "at": f"2026-07-20T0{i}:00:00+00:00"}
+               for i in range(1, 4)]
+    for bad_total in (None, -5, "3", True):
+        jh = surface_export.journal_health_summary(
+            {"equity": {"journal_emit_failures": samples, "journal_emit_failure_total": bad_total}}
+        )
+        assert jh["emit_failure_total"] == 3, bad_total
 
 
 def test_broken_shadow_book_capital_halt_schema_consistent(tmp_path):

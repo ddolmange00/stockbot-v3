@@ -319,6 +319,19 @@ def _empty_capital_halt() -> dict[str, Any]:
     return {"count": 0, "by_kind": {}, "most_recent": None}
 
 
+def _equity_block(book: dict[str, Any]) -> dict[str, Any]:
+    """book 파일의 ``equity`` 하위 블록(게이트 회계 영속 자리) — 부재/손상이면 빈 dict.
+
+    ``ShadowBook._persist`` 는 회계 계열(realized·peak·anchor·capital_halt_episodes·
+    journal_emit_*)을 **전부 이 하위 블록에** 쓴다. 최상위에서 찾으면 영원히 빈 값을 읽는다
+    (2026-07-20 실사고: 요약기가 최상위를 읽어 would-halt 패널이 항상 count 0 이었고, 테스트
+    픽스처가 프로덕션 중첩을 재현하지 않아 통과했다 — 배치를 읽는 코드는 배치를 아는 테스트로만
+    잠긴다).
+    """
+    eq = book.get("equity")
+    return eq if isinstance(eq, dict) else {}
+
+
 def capital_halt_summary(book: dict[str, Any]) -> dict[str, Any]:
     """would-have-halted 마커(``capital_halt_episodes``) 요약 — shadow 표본수집기가 "live 였다면 여기서
     그날 매매를 멈췄다"를 기록한 것(자본보존 한도 breach: daily_loss·cumulative_dd).
@@ -326,7 +339,7 @@ def capital_halt_summary(book: dict[str, Any]) -> dict[str, Any]:
     **차단이 아니다**: record 모드에서 shadow 는 계속 매매하고 이 마커만 남긴다(SH-4.2b 표본 수집기 —
     raw 계열은 표본 최대, 이 마커로 live-halt 파리티 재구성). operator 가 보는 미러 신호이지 결정이
     아니다([[feedback-dashboard-mirror-only-20260719]]). 부재/손상 = honest-empty(count 0·날조 0)."""
-    raw = book.get("capital_halt_episodes")
+    raw = _equity_block(book).get("capital_halt_episodes")
     eps = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
     by_kind: dict[str, int] = {}
     latest: dict[str, Any] | None = None
@@ -347,6 +360,47 @@ def capital_halt_summary(book: dict[str, Any]) -> dict[str, Any]:
     return {"count": len(eps), "by_kind": by_kind, "most_recent": latest}
 
 
+def _empty_journal_health() -> dict[str, Any]:
+    return {"emit_failure_total": 0, "sample_count": 0, "most_recent": None}
+
+
+def journal_health_summary(book: dict[str, Any]) -> dict[str, Any]:
+    """원장(trade event) 기록 실패 요약 — SH-7.3 안정성 "누락 event" 축의 미러.
+
+    emit 실패 = 그 이벤트가 원장에 **영원히 없다** → ``build_closed_trades`` 페어링에서 해당 trade 가
+    조용히 사라진다(표본이 비었는데 아무도 모름). 그래서 0 이 아닌 값은 "측정 기반이 손상됐다"는
+    신호이지 단순 경고가 아니다.
+
+    ``emit_failure_total`` 은 단조 총계(표본 리스트의 200개 캡과 무관 — 캡이 누락률 분자를
+    과소계상하면 안 된다). ``sample_count`` 는 진단 표본 수라 총계보다 작을 수 있다.
+    부재/손상 = honest-empty(0·날조 0).
+    """
+    eq = _equity_block(book)
+    raw = eq.get("journal_emit_failures")
+    samples = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
+    total = eq.get("journal_emit_failure_total")
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        total = len(samples)  # 총계 부재/손상 → 표본 길이를 하한으로(0 강등 = 날조)
+    latest: dict[str, Any] | None = None
+    latest_at = ""
+    for e in samples:
+        at = e.get("at")
+        if isinstance(at, str) and at > latest_at:  # ISO8601 사전순 = 시간순
+            latest_at = at
+            et = e.get("event_type")
+            tid = e.get("trade_id")
+            latest = {
+                "event_type": et if isinstance(et, str) and et else None,
+                "trade_id": tid if isinstance(tid, str) and tid else None,
+                "at": at,
+            }
+    return {
+        "emit_failure_total": max(total, len(samples)),
+        "sample_count": len(samples),
+        "most_recent": latest,
+    }
+
+
 def build_shadow_performance_section(book: dict[str, Any], open_position_count: int) -> dict[str, Any]:
     """반사실 book 의 equity 블록(net realized P&L·peak equity) 성과 섹션.
 
@@ -365,6 +419,7 @@ def build_shadow_performance_section(book: dict[str, Any], open_position_count: 
         "book_source": "shadow_book",
         "pnl_basis": "net",  # 비용 차감 후(gross 아님 — runtime_state 경로와 구분)
         "capital_halt": capital_halt_summary(book),  # would-halt 마커(SH-4.2b·미러·차단 아님)
+        "journal_health": journal_health_summary(book),  # 원장 기록 실패(SH-7.3 누락 event 축)
         "blank_reason": (
             None if realized_date else "당일 반사실 realized P&L 미기록(cold — 첫 청산 전)."
         ),
@@ -1087,6 +1142,7 @@ def _read_shadow_book(book_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "book_source": "shadow_book",
             "pnl_basis": "net",
             "capital_halt": _empty_capital_halt(),  # 손상 시에도 스키마 일관(honest-empty)
+            "journal_health": _empty_journal_health(),
             "blank_reason": None,
             "error": err,
         }
