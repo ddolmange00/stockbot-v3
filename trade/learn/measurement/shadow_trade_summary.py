@@ -5,8 +5,11 @@ Discord ``/pnl`` 커맨드(D2)와 일일 digest 스크립트(D5)가 **같은** �
 counterfactual 파티션에 기록) → :func:`build_closed_trades`(멱등 페어링) → ClosedTrade[] → 요약.
 
 정직(날조 금지):
-  - **gross 전용**: 비용(commission/STT)은 D2 미배선 → net/R = None. 여기서는 gross R
-    = realized_gross_pnl / (initial_risk_per_share * closed_qty) 로 집계하고 ``net_available=False`` 명시.
+  - **net SSOT**: 비용(commission/STT)은 청산 시점에 이미 확정돼 ``TRADE_CLOSED.payload.pnl``
+    (:class:`PnlAttribution`)에 영속된다 — ``realized_net_pnl_krw``/``realized_r_multiple``. 여기서
+    비용을 **재계산하지 않고** 그 영속값을 직독한다(청산 당시 cost model·rate 와 갈리는 이원화 방지).
+    gross P&L/R 도 진단용으로 병행 보존. ``net_available`` = 집계 대상 closed 가 **전부** net 을
+    가질 때만 True(빈 집합·legacy/mixed 는 False → partial 을 전체 net 으로 오표시 금지).
   - **관용 로드(honest-skip)**: 라이브 UI·요약이라 손상 라인은 skip(전체를 죽이지 않음). cohort 리포트의
     raise-on-corrupt(무결성 표면화)와 정책이 다르다 — 이 로더는 표시·요약 전용.
 
@@ -64,6 +67,18 @@ def gross_r(t: ClosedTrade) -> float | None:
     return r if math.isfinite(r) else None
 
 
+def net_pnl(t: ClosedTrade) -> float | None:
+    """청산 시 영속된 realized net P&L(KRW). 비용 재계산 금지 — 원장값 직독(부재 시 None)."""
+    pnl = t.outcome.pnl if t.outcome is not None else None
+    return pnl.realized_net_pnl_krw if pnl is not None else None
+
+
+def net_r(t: ClosedTrade) -> float | None:
+    """청산 시 영속된 net R(``PnlAttribution.realized_r_multiple`` — cohort_report 와 동일 필드)."""
+    pnl = t.outcome.pnl if t.outcome is not None else None
+    return pnl.realized_r_multiple if pnl is not None else None
+
+
 def entry_date(t: ClosedTrade) -> str | None:
     """진입 결정일(YYYY-MM-DD) — day-sleeve 는 진입=청산 같은 날이라 귀속 정확(swing 은 근사). 부재 시 None."""
     ts = t.entry.entry_decision_ts
@@ -74,18 +89,24 @@ def entry_date(t: ClosedTrade) -> str | None:
 
 @dataclass(frozen=True)
 class StrategyBucket:
-    """전략별 gross 성과 한 줄(D4 by_archetype 와 동형 — 축만 strategy_id)."""
+    """전략별 성과 한 줄(D4 by_archetype 와 동형 — 축만 strategy_id). net·gross 병행."""
 
     strategy_id: str
     n: int
     win_rate: float | None
     avg_gross_r: float | None
     total_gross_krw: float
+    net_win_rate: float | None
+    avg_net_r: float | None
+    total_net_krw: float | None
 
 
 @dataclass(frozen=True)
 class ShadowTradeSummary:
-    """/pnl·digest 공용 요약. ``net_available=False`` = 비용 미배선(gross 전용·정직)."""
+    """/pnl·digest 공용 요약. net 은 persisted TRADE_CLOSED attribution 에서만 읽는다(재계산 금지).
+
+    ``net_available`` = 집계 대상 closed 가 전부 net 을 가질 때만 True(그때만 net_* 필드가 채워짐).
+    """
 
     n_closed: int
     n_open: int
@@ -95,6 +116,11 @@ class ShadowTradeSummary:
     total_gross_krw: float
     avg_gross_r: float | None
     net_available: bool
+    net_wins: int | None
+    net_losses: int | None
+    net_win_rate: float | None
+    total_net_krw: float | None
+    avg_net_r: float | None
     by_strategy: tuple[StrategyBucket, ...]
 
 
@@ -102,8 +128,9 @@ def summarize_shadow_trades(trades: list[ClosedTrade]) -> ShadowTradeSummary:
     """ClosedTrade[](OPEN 포함) → 요약. closed = gross 산출 가능한 청산분만 집계(정직).
 
     win/loss 는 gross P&L 부호(0 은 무승부·미집계). by_strategy 는 strategy_id(부재=UNKNOWN)로 그룹핑
-    — dashboard ``_by_archetype`` 와 동형 규약(win_rate = wins/집계가능 gross 건수). net-R 은 비용
-    미배선이라 gross-R 로만 노출(``net_available=False``)."""
+    — dashboard ``_by_archetype`` 와 동형 규약(win_rate = wins/집계가능 gross 건수). net 은 청산 시
+    영속된 attribution 을 직독하며(재계산 금지), ``net_available`` 은 집계 대상 closed 가 전부 net 을
+    가질 때만 True."""
     closed = [
         t for t in trades
         if t.status == TradeStatus.CLOSED and t.outcome is not None and gross_pnl(t) is not None
@@ -111,8 +138,14 @@ def summarize_shadow_trades(trades: list[ClosedTrade]) -> ShadowTradeSummary:
     n_open = sum(1 for t in trades if t.status == TradeStatus.OPEN)
     grosses = [g for g in (gross_pnl(t) for t in closed) if g is not None]
     rs = [r for r in (gross_r(t) for t in closed) if r is not None]
+    nets = [v for v in (net_pnl(t) for t in closed) if v is not None]
+    net_rs = [v for v in (net_r(t) for t in closed) if v is not None]
+    # net 은 집계 대상 전부가 net P&L·net R 을 가질 때만 완전(빈 집합·legacy/mixed 는 미완전 → False).
+    net_available = bool(closed) and len(nets) == len(closed) and len(net_rs) == len(closed)
     wins = sum(1 for g in grosses if g > 0)
     losses = sum(1 for g in grosses if g < 0)
+    net_wins = sum(1 for v in nets if v > 0) if net_available else None
+    net_losses = sum(1 for v in nets if v < 0) if net_available else None
     groups: dict[str, list[ClosedTrade]] = defaultdict(list)
     for t in closed:
         groups[t.entry.strategy_id or "UNKNOWN"].append(t)
@@ -120,7 +153,11 @@ def summarize_shadow_trades(trades: list[ClosedTrade]) -> ShadowTradeSummary:
     for sid, ts in sorted(groups.items()):
         g2 = [g for g in (gross_pnl(t) for t in ts) if g is not None]
         r2 = [r for r in (gross_r(t) for t in ts) if r is not None]
+        n2 = [v for v in (net_pnl(t) for t in ts) if v is not None]
+        nr2 = [v for v in (net_r(t) for t in ts) if v is not None]
+        bucket_net = len(n2) == len(ts) and len(nr2) == len(ts)
         w2 = sum(1 for g in g2 if g > 0)
+        nw2 = sum(1 for v in n2 if v > 0)
         buckets.append(
             StrategyBucket(
                 strategy_id=sid,
@@ -128,6 +165,9 @@ def summarize_shadow_trades(trades: list[ClosedTrade]) -> ShadowTradeSummary:
                 win_rate=round(w2 / len(g2), 4) if g2 else None,
                 avg_gross_r=round(sum(r2) / len(r2), 4) if r2 else None,
                 total_gross_krw=round(sum(g2), 2) if g2 else 0.0,
+                net_win_rate=round(nw2 / len(n2), 4) if bucket_net else None,
+                avg_net_r=round(sum(nr2) / len(nr2), 4) if bucket_net else None,
+                total_net_krw=round(sum(n2), 2) if bucket_net else None,
             )
         )
     return ShadowTradeSummary(
@@ -138,7 +178,12 @@ def summarize_shadow_trades(trades: list[ClosedTrade]) -> ShadowTradeSummary:
         win_rate=round(wins / len(grosses), 4) if grosses else None,
         total_gross_krw=round(sum(grosses), 2) if grosses else 0.0,
         avg_gross_r=round(sum(rs) / len(rs), 4) if rs else None,
-        net_available=False,
+        net_available=net_available,
+        net_wins=net_wins,
+        net_losses=net_losses,
+        net_win_rate=round(net_wins / len(nets), 4) if net_available else None,
+        total_net_krw=round(sum(nets), 2) if net_available else None,
+        avg_net_r=round(sum(net_rs) / len(net_rs), 4) if net_available else None,
         by_strategy=tuple(buckets),
     )
 
@@ -186,5 +231,7 @@ __all__ = [
     "gross_r",
     "load_shadow_closed_trades",
     "mfe_mae_summary",
+    "net_pnl",
+    "net_r",
     "summarize_shadow_trades",
 ]

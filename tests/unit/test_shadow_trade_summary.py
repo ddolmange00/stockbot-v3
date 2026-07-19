@@ -51,12 +51,16 @@ def test_offline_no_partition_is_empty(tmp_path):
     assert load_shadow_closed_trades(tmp_path / "counterfactual") == []
     s = summarize_shadow_trades([])
     assert s.n_closed == 0 and s.n_open == 0 and s.by_strategy == ()
-    assert s.net_available is False and s.total_gross_krw == 0.0
+    assert s.total_gross_krw == 0.0
     assert s.win_rate is None and s.avg_gross_r is None
+    # 빈 집합 = net 미완전 → net_available False, net_* 필드 None(partial 을 net 으로 오표시 금지)
+    assert s.net_available is False
+    assert s.total_net_krw is None and s.avg_net_r is None
+    assert s.net_wins is None and s.net_losses is None and s.net_win_rate is None
 
 
 def test_closed_loss_trade_summarized(tmp_path):
-    """진입 후 stop-out 전량 청산 → 1 청산·1 loss·gross<0·전략 버킷 1개."""
+    """진입 후 stop-out 전량 청산 → 1 청산·1 loss·gross<0·전략 버킷 1개 + persisted net 노출."""
     _log_dir, book = _partition(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # 69000<stop 70000 → stop_hit
@@ -67,6 +71,33 @@ def test_closed_loss_trade_summarized(tmp_path):
     assert s.total_gross_krw < 0
     assert len(s.by_strategy) == 1
     assert s.by_strategy[0].n == 1
+    # net 노출: 청산 1건 전부 net 보유 → net_available True, net 필드 채워짐
+    assert s.net_available is True
+    assert s.net_losses == 1 and s.net_wins == 0
+    # 손실이라 net 은 gross 보다 비용만큼 더 나쁨(net < gross < 0)
+    assert s.total_net_krw is not None and s.total_net_krw < s.total_gross_krw < 0
+    assert s.avg_net_r is not None and s.avg_net_r < s.avg_gross_r < 0
+    b = s.by_strategy[0]
+    assert b.net_win_rate == 0.0 and b.total_net_krw is not None and b.avg_net_r is not None
+
+
+def test_net_reads_persisted_attribution_without_recompute(tmp_path):
+    """net = gross - (commission + STT) 를 원장 attribution 에서 직독(재계산 금지) 증명.
+
+    summary 의 total_gross - total_net 이 청산 시 영속된 commission+STT 와 byte 수준으로 일치하고,
+    avg_net_r 이 attribution 의 realized_r_multiple 과 같아야 한다(비용 재계산이면 rate 드리프트로 갈림).
+    """
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    trades = load_shadow_closed_trades(_log_dir)
+    s = summarize_shadow_trades(trades)
+    pnl = trades[0].outcome.pnl
+    assert pnl is not None
+    assert s.total_gross_krw - s.total_net_krw == round(
+        pnl.commission_krw + pnl.securities_transaction_tax_krw, 2
+    )
+    assert s.avg_net_r == round(pnl.realized_r_multiple, 4)
 
 
 def test_mexcursions_closed_trade_has_mae(tmp_path):
