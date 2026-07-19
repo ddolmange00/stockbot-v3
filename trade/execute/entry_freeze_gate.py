@@ -56,11 +56,19 @@ def evaluate_gate(
     kill_switch_active: bool,
     blocked_symbols: Iterable[str],
     external_symbols: Iterable[str] = (),
+    entry_paused: bool = False,
 ) -> GateDecision:
     """Decide whether `action` on `symbol` is permitted.
 
     EXIT is unconditionally allowed (the safety invariant). ENTRY is blocked by
-    kill switch, a blocked-union membership, or external/manual ownership.
+    kill switch, operator entry-pause, a blocked-union membership, or
+    external/manual ownership.
+
+    ``entry_paused`` (조작 레이어 B-2, 2026-07-19) = 운영자 진입 일시정지 — kill 과 별도
+    사유("operator_entry_pause")로 기록해 측정(deny 원장)에서 kill 과 구분한다. 의미는 kill 의
+    진입 축과 동일(신규 진입만 동결·EXIT/관리 무접촉)하나, 보호청산 의무·auto-trip 없이 운영자
+    편의로 켜고 끄는 소프트 컨트롤이다. 상태 파일 계약·fail-safe 리더 = trade/risk/kill_switch.py
+    (read_pause_active — 손상 시 보수적으로 paused 간주).
     """
     if action is GateAction.EXIT:
         # The one invariant that must never have an exception: exits are not gated.
@@ -69,6 +77,8 @@ def evaluate_gate(
     reasons: list[str] = []
     if kill_switch_active:
         reasons.append("kill_switch_active")
+    if entry_paused:
+        reasons.append("operator_entry_pause")
     if symbol in set(blocked_symbols):
         reasons.append("symbol_blocked")
     if symbol in set(external_symbols):

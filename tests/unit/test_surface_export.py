@@ -301,6 +301,42 @@ def test_build_watchlist_section_price_context(tmp_path):
     assert by["000660"]["current_price_stale"] is None
 
 
+def test_build_watchlist_section_eod_fallback(tmp_path):
+    """감시 품질 슬라이스(2026-07-19): 라이브 마크 부재 시 워치 EOD 종가 폴백 + price_basis 정직 표기."""
+    from trade.strategy.watchlist import WatchlistRecord
+    def rec(sym, cap=None):
+        return WatchlistRecord(
+            symbol=sym, registered_at="2026-07-16", registration_source="auto",
+            registration_reason="screener", last_seen="2026-07-16", active=True,
+            capture_price=cap,
+        )
+    records = {"005930": rec("005930", cap=100.0), "000660": rec("000660", cap=200.0),
+               "035720": rec("035720")}
+    live = {"005930": _mark(110.0, at="2026-07-16T05:00:00+00:00", age_minutes=1.0, stale=False)}
+    eod = {
+        "005930": {"close": 999.0, "trading_date": "2026-07-16"},  # 라이브 있음 → EOD 무시
+        "000660": {"close": 190.0, "trading_date": "2026-07-16"},  # 라이브 없음 → EOD 폴백
+        "035720": {"close": -1.0, "trading_date": "2026-07-16"},   # 비양수 → 정직 blank
+    }
+    sec = surface_export.build_watchlist_section(records, live, eod_marks=eod)
+    by = {r["symbol"]: r for r in sec["rows"]}
+    # 라이브 우선 — EOD 로 덮지 않음.
+    assert by["005930"]["current_price"] == 110.0
+    assert by["005930"]["price_basis"] == "live"
+    # EOD 폴백 — basis·asof(거래일) 정직 표기 + 등락률 계산.
+    assert by["000660"]["current_price"] == 190.0
+    assert by["000660"]["price_basis"] == "eod_close"
+    assert by["000660"]["current_price_asof"] == "2026-07-16"
+    assert by["000660"]["change_pct"] == -5.0            # (190-200)/200*100
+    assert by["000660"]["current_price_stale"] is None   # EOD 는 live-stale 축 미적용
+    # 결손 EOD(비양수) → 날조 없이 blank.
+    assert by["035720"]["current_price"] is None
+    assert by["035720"]["price_basis"] is None
+    # eod_marks 미주입(구 호출) = 기존 거동 그대로.
+    sec2 = surface_export.build_watchlist_section(records, live)
+    assert {r["symbol"]: r for r in sec2["rows"]}["000660"]["current_price"] is None
+
+
 def test_change_pct_guards():
     assert surface_export._change_pct(110.0, 100.0) == 10.0
     assert surface_export._change_pct(90.0, 100.0) == -10.0

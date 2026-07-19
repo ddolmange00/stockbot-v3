@@ -135,6 +135,7 @@ from trade.infra.runtime.shadow_lifecycle import (
     setup_candidate_map,
 )
 from trade.infra.runtime.transitions import detect_transitions, state_label
+from trade.infra.surface_requests import consume_requests
 from trade.learn.measurement.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
@@ -169,7 +170,7 @@ from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.market_context.market_context_builder import load_board_flow_state
 from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.observe.providers.kr_earnings_calendar import load_kr_earnings_soon
-from trade.risk.kill_switch import read_active
+from trade.risk.kill_switch import read_active, read_pause_active
 from trade.risk.risk_engine import RiskParams
 from trade.shared.contracts.candidate_schema import CandidateItem
 from trade.shared.contracts.dashboard_state import (
@@ -191,6 +192,8 @@ from trade.shared.kis.order_records import BalanceParseError, Holding
 from trade.shared.kis.rate_limiter import KisRateLimiter
 from trade.shared.paths import (
     DATA_STATE_DIR,
+    control_requests_dir,
+    entry_pause_path,
     marks_path,
     resolve_observe_dir,
     resolve_state_dir,
@@ -856,6 +859,7 @@ def observe_once(
     *,
     candidates: Sequence[CandidateItem] = (),
     kill_switch_active: bool = False,
+    entry_paused: bool = False,  # 조작 레이어 B-2: 운영자 진입 일시정지(kill 과 별도 사유·EXIT 무접촉)
     protective_blocked: Iterable[str] = (),
     bot_owned_symbols: Iterable[str] = (),
     poll_symbols: Iterable[str] | None = None,
@@ -930,6 +934,10 @@ def observe_once(
     # (a pending PULLBACK_LIMIT / ladder leg needs a fresh price each tick to detect its pullback fill /
     # stale-reap, like a held position needs one to manage). Bounded by gross/heat commitments
     # (positions + pending + ladders).
+    # B+ 운영자 pause 를 shadow book 에 주입(매 패스) — pending 1차 체결·사다리 NEW activity·
+    # pyramid ADD 의 신규 노출 동결(EXIT/관리 무접촉 — set_entry_paused 도크스트링 커버리지).
+    if shadow_book is not None:
+        shadow_book.set_entry_paused(entry_paused)
     # F2: ShadowBook 3딕셔너리가 (symbol, strategy_id) 복합키로 재키잉됐으므로 poll 축(feed 는 bare
     # symbol 로 조회)은 symbol-iterator 로 추출(list(dict)=복합키가 아님).
     shadow_symbols = (
@@ -954,6 +962,7 @@ def observe_once(
             action=GateAction.ENTRY,
             symbol=s,
             kill_switch_active=kill_switch_active,
+            entry_paused=entry_paused,  # B-2: 운영자 pause — 별도 사유(operator_entry_pause)로 기록
             blocked_symbols=blocked,
             external_symbols=ownership.external_symbols,
         )
@@ -2054,6 +2063,8 @@ def run_observe_loop(
     *,
     candidates: Sequence[CandidateItem] = (),
     kill_switch_active: Callable[[], bool] = lambda: False,
+    entry_paused: Callable[[], bool] = lambda: False,  # B-2: 매 패스 재읽기(kill 동형)
+    control_requests: Path | None = None,  # B-4: 운영자 조작 마커 디렉토리(manual_exit 드레인·미배선=None)
     protective_blocked: Callable[[], Iterable[str]] = tuple,
     bot_owned_symbols: Callable[[], Iterable[str]] = tuple,
     max_passes: int | None = None,
@@ -2154,6 +2165,24 @@ def run_observe_loop(
         else:
             consecutive_load_failures = 0
         wall_now = now_fn()
+        # ── B-4 운영자 조작 마커 드레인(manual_exit) — 매 패스·fail-soft(consume_requests 는 절대
+        #    raise 안 함·poison-loop 방지 best-effort-once). 집행 = shadow_book 반사실 청산
+        #    (MANUAL_OVERRIDE — 알파 코호트 제외라 측정 무오염). 발주 경로 무접촉(shadow 전용·
+        #    live order_loop 드레인은 별도 잔여 — 현재 라이브 잠김).
+        if control_requests is not None and shadow_book is not None:
+            def _handle_control(payload: dict, *, _now: datetime = wall_now) -> None:
+                # _now 기본값 바인딩 = B023(루프 변수 늦은 바인딩) 차단 — 이 패스의 시각으로 고정.
+                if payload.get("action") != "manual_exit":
+                    log.warning("control_request_unknown_action",
+                                extra={"action": str(payload.get("action"))})
+                    return
+                sym = str(payload.get("symbol") or "").strip()
+                if not sym:
+                    return
+                shadow_book.consider_operator_exit(
+                    sym, now=_now, reason_note=str(payload.get("reason") or ""),
+                )
+            consume_requests(control_requests, _handle_control)
         active_candidates = tuple(
             c for c in source
             if c.expires_at is None or not is_expired(c.expires_at, wall_now)
@@ -2181,6 +2210,7 @@ def run_observe_loop(
                 obs,
                 candidates=active_candidates,
                 kill_switch_active=kill_switch_active(),
+                entry_paused=entry_paused(),
                 protective_blocked=protective_blocked(),
                 bot_owned_symbols=bot_owned_symbols(),
                 poll_symbols=poll_symbols,
@@ -3305,6 +3335,10 @@ def main(argv: list[str] | None = None) -> None:
         # 재읽기 → 대시보드 kill 표시 + shadow 진입 게이트(would_trigger 의 gate_allowed)가 실제 kill 을 반영.
         # 이전엔 main 이 콜러블을 안 넘겨 default lambda:False → kill 영구 무시(plumb 됐으나 inert·deep-review MAJOR).
         kill_switch_active=lambda: read_active(_kill_switch_path),
+        # B-2 운영자 진입 pause — kill 동형(매 패스 fail-safe 재읽기·손상=paused 보수). EXIT 무접촉.
+        entry_paused=lambda: read_pause_active(entry_pause_path(state_root)),
+        # B-4 운영자 조작 마커(manual_exit) 드레인 디렉토리 — 대시보드 write → 여기서 소비.
+        control_requests=control_requests_dir(state_root),
     )
     # P1-1: flush the background Telegram queue before exit so a final enqueued alert is delivered
     # (10s budget > the 4s per-send timeout so an in-flight send completes before the process exits).

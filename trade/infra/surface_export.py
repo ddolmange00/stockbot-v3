@@ -44,6 +44,7 @@ from trade.infra.runtime.run_mode import RunMode, resolve_partition
 from trade.manage.models import Position, PositionState
 from trade.manage.position_store import RuntimeStateStore, StateStoreError
 from trade.risk.kill_switch import read_active as read_kill_active
+from trade.risk.kill_switch import read_pause_active
 from trade.shared.contracts.dashboard_state import PositionView
 from trade.shared.paths import (
     DATA_LEDGER_DIR,
@@ -55,6 +56,7 @@ from trade.shared.paths import (
     scenario_queue_path,
     sector_rs_snapshot_path,
     surface_snapshot_path,
+    watch_marks_path,
     watchlist_path,
 )
 from trade.shared.quant.market_regime import effective_demote_axes, effective_manage_regime
@@ -375,6 +377,7 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
         "target_policy": target_policy,
         "scenario_id": rec.scenario_id,
         "symbol": rec.symbol,
+        "created_at": getattr(rec, "created_at", "") or None,  # 신규/전일 잔존 구분(대시보드 큐 출처 표시)
         "playbook": rec.playbook,
         "archetype": rec.archetype.value,
         "state": rec.state.value,
@@ -510,6 +513,17 @@ def annotate_position_plan_stops(
         )
 
 
+def _pause_reason(pause_path: Path) -> str | None:
+    """entry_pause.json 의 reason(표시용·best-effort — 손상은 active 판정이 이미 보수 처리)."""
+    try:
+        raw = read_json_or_none(pause_path)
+    except (OSError, ValueError):
+        return None
+    if isinstance(raw, dict) and raw.get("reason") is not None:
+        return str(raw.get("reason"))
+    return None
+
+
 def _change_pct(current: float | None, observed: float | None) -> float | None:
     """등락율(%) = (현재-관측)/관측·100. 둘 중 하나라도 부재/비유한/관측≤0 → None(정직한 blank)."""
     if (
@@ -522,15 +536,23 @@ def _change_pct(current: float | None, observed: float | None) -> float | None:
 
 
 def build_watchlist_section(
-    records: dict[str, Any], marks: dict[str, dict[str, Any]] | None = None
+    records: dict[str, Any],
+    marks: dict[str, dict[str, Any]] | None = None,
+    eod_marks: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """워치리스트 큐레이션 섹션. active 레코드만 표면(제거된 것은 소비자 관심 밖). 등록순 안정.
 
     각 행에 시세 맥락 주입: ``observed_price``(등록시점 캡처가·레코드 영속) · ``current_price``(marks 라이브가·
     부재=blank) · ``change_pct``((현재-관측)/관측) · 마크 시각(``current_price_asof``/``_age_min``/``_stale``·오래된
     관측가 위장 방지). 소급 불가 레코드(구 스키마 capture_price 부재)는 정직한 blank.
+
+    ``eod_marks`` = 스캔 큐레이션 훅이 universe bulk 에서 조인·영속한 워치 EOD 종가 맵
+    (watch_marks_path — {symbol: {close, trading_date}}). 라이브 마크 부재 시 폴백:
+    ``price_basis`` = "live" | "eod_close" | None 로 출처를 정직 표기(완료세션 종가를 라이브로
+    위장하지 않음 — asof 는 그 거래일 문자열).
     """
     marks = marks or {}
+    eod = eod_marks or {}
     rows = []
     for rec in records.values():
         if not getattr(rec, "active", False):
@@ -539,12 +561,26 @@ def build_watchlist_section(
         observed = getattr(rec, "capture_price", None)
         mark = marks.get(rec.symbol)
         current = _mark_price(mark)
+        if current is not None:
+            row["price_basis"] = "live"
+            row["current_price_asof"] = mark.get("asof") if isinstance(mark, dict) else None
+            row["current_price_age_min"] = mark.get("age_minutes") if isinstance(mark, dict) else None
+            row["current_price_stale"] = mark.get("stale") if isinstance(mark, dict) else None
+        else:
+            em = eod.get(rec.symbol)
+            close = em.get("close") if isinstance(em, dict) else None
+            if isinstance(close, (int, float)) and math.isfinite(close) and close > 0:
+                current = float(close)
+                row["price_basis"] = "eod_close"
+                row["current_price_asof"] = em.get("trading_date")
+            else:
+                row["price_basis"] = None
+                row["current_price_asof"] = None
+            row["current_price_age_min"] = None
+            row["current_price_stale"] = None
         row["observed_price"] = observed
         row["current_price"] = current
         row["change_pct"] = _change_pct(current, observed)
-        row["current_price_asof"] = mark.get("asof") if isinstance(mark, dict) else None
-        row["current_price_age_min"] = mark.get("age_minutes") if isinstance(mark, dict) else None
-        row["current_price_stale"] = mark.get("stale") if isinstance(mark, dict) else None
         rows.append(row)
     return {
         "rows": rows,
@@ -959,6 +995,9 @@ def build_system_section(
         "loops": loops,
         "kill_switch_active": kill_active,
         "kill_switch_reason": kill_reason,
+        # B-2(2026-07-19): 운영자 진입 pause 상태(kill 형제 파일·fail-safe 리더 — 손상=paused 표시).
+        "entry_paused": read_pause_active(Path(state_root) / "entry_pause.json"),
+        "entry_pause_reason": _pause_reason(Path(state_root) / "entry_pause.json"),
         "mode": mode,
         "env": env,
         "error": None,
@@ -1095,12 +1134,20 @@ def _read_scenarios(
     return build_scenarios_section(watching, entered, marks, watchlist_count=watchlist_count)
 
 
-def _read_watchlist(state_dir: Path, marks: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _read_watchlist(
+    state_dir: Path, marks: dict[str, dict[str, Any]], observe_dir: Path | None = None
+) -> dict[str, Any]:
     try:
         records = WatchlistCurationStore(watchlist_path(state_dir)).load()
     except WatchlistStoreError as exc:
         return {"rows": [], "blank_reason": None, "error": f"워치리스트 손상: {exc}"[:300]}
-    return build_watchlist_section(records, marks)
+    # 워치 EOD 종가 마크(스캔 큐레이션 훅 산출) — 라이브 마크 부재 시 current_price 폴백.
+    # observe_dir = resolve_observe_dir 해석(O-1 SSOT — writer 와 SAME dir). 부재/손상 = 빈 맵(fail-soft).
+    eod_raw = read_json_or_none(watch_marks_path(observe_dir))
+    eod_marks = eod_raw.get("marks") if isinstance(eod_raw, dict) else None
+    return build_watchlist_section(
+        records, marks, eod_marks=eod_marks if isinstance(eod_marks, dict) else None
+    )
 
 
 def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> dict[str, Any]:
@@ -1359,7 +1406,7 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     else:
         partition = resolve_partition(run_mode, state_root=state_root, log_root=state_root)
         positions_section, performance_section = _read_positions_and_performance(partition.state_dir)
-    watchlist_section = _read_watchlist(state_dir, marks)
+    watchlist_section = _read_watchlist(state_dir, marks, observe_dir=resolve_observe_dir(settings))
     # 워치 lane 0건 사유의 과단정 회피용 등록 수(가용 시). 워치리스트 손상 시엔 등록 수 미지 → None
     # (rows=[] 를 "등록 0" 으로 오단정하지 않는다).
     watchlist_count = (

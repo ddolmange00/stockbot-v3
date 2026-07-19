@@ -1608,6 +1608,7 @@ class ShadowBook:
         #    이미 평가됨) — order_loop resting limit 도 시장 열렸을 때만 체결(마감auction/휴장 체결 날조 차단).
         if (
             session_open
+            and not self._entry_paused  # 운영자 pause = 신규 노출 체결 보류(pending 유지·reap 은 위에서 계속)
             and snapshot is not None
             and snapshot.has_finite_price()
             and snapshot.price <= pl.limit_price
@@ -2080,7 +2081,8 @@ class ShadowBook:
         price = snapshot.price
         # 6) NEW market activity(체결·앞당김) 는 session_open 일 때만(order_loop 진입 게이트 미러). session
         #    닫혀 있으면 체결도 invalidation reap 도 하지 않고 보류(휴장/마감 auction 체결·취소 날조 차단).
-        if not session_open:
+        #    운영자 pause 도 동일 보류(신규 노출 동결·계획 유지 — set_entry_paused 커버리지 ②).
+        if not session_open or self._entry_paused:
             return
         # M-U7: EXIT lean 이면 하위 leg(2차+) 체결 보류(가격 터치여도 미체결 유지·취소 아님).
         # leg1 은 시나리오 1차 — 가격-only 유지(계획 첫 진입 차단 금지).
@@ -3095,6 +3097,12 @@ class ShadowBook:
         #    적용(_entry_risk_gate_blocked·기존 진입 사이트와 동일 소스) — 캡 초과면 no-ADD(로그). ADD 는 EXIT/
         #    청산 경로와 배타(decider 가 stop/giveback/TP/trail 미발화 시에만 제안) → 여기서 처리 후 return.
         if result.action is PositionAction.ADD and result.add_qty >= 1:
+            if self._entry_paused:
+                # 운영자 pause = 증량(ADD) 보류(set_entry_paused 커버리지 ③) — 관리/청산 판정은 위에서
+                # 이미 배타 처리됐으므로(EXIT 미발화 시에만 ADD 제안) 여기 보류는 노출 증가만 막는다.
+                log.info("shadow_pyramid_add_paused", extra={"key": key, "add_qty": result.add_qty})
+                self._persist()
+                return
             self._apply_pyramid_add(
                 key, result.add_qty, price=price, now=now, catalyst_severity=_cat_sev,
             )
@@ -3351,6 +3359,63 @@ class ShadowBook:
         self._force_full_exit(
             key, sp, exit_price=last, reason=ExitReason.DATA_STALE_FORCED_EXIT, now=now,
         )
+
+    # ------------------------------------------------------------- 조작 레이어 B+: 운영자 진입 pause(증량 포함)
+    # class-level 기본(False) — set_entry_paused 호출 시 인스턴스 속성으로 전환(기존 __init__ 무수정).
+    _entry_paused: bool = False
+
+    def set_entry_paused(self, paused: bool) -> None:
+        """운영자 진입 일시정지 상태 주입(observe 패스가 매 패스 set — entry_pause.json 리더 소스).
+
+        커버리지(owner 2026-07-19 "싹" 지시 — 위험 증가 방향 전부 동결): ①pending resting-limit
+        1차 체결 ②계획 사다리 NEW activity(leg 체결·앞당김) ③pyramid ADD. **EXIT/스톱/트레일/관리
+        판정은 무접촉**(evaluate_gate EXIT 불변식과 동형 — pause 는 노출을 늘리는 행위만 막는다).
+        보류 = 상태 유지(계획·pending 소멸 없음) — 재개 시 다음 패스부터 정상 평가."""
+        self._entry_paused = bool(paused)
+
+    # ------------------------------------------------------------------ 조작 레이어 B-4: 운영자 수동 청산
+    def consider_operator_exit(
+        self, symbol: str, *, now: datetime, reason_note: str = "",
+        snapshot: PriceSnapshot | None = None,
+    ) -> int:
+        """운영자 수동 청산(대시보드 control_requests 마커 → observe 드레인이 호출) — 이 symbol 의
+        **모든 공존 setup 포지션**을 전량 청산. 청산 건수 반환(0 = 보유 없음/가격 불능 no-op).
+
+        - reason = ``MANUAL_OVERRIDE`` — 이미 :data:`ALPHA_EXCLUDED_EXIT_REASONS` 소속이라 사람 개입이
+          setup edge cohort/net-R 측정을 오염시키지 않는다(taxonomy 원설계 그대로).
+        - 가격 = priced ``snapshot`` 우선, 부재 시 ``last_seen_price`` 폴백(stale-flatten 선례 —
+          shadow 반사실 체결이고 측정 제외 reason 이라 정직). 둘 다 없으면 그 leg 스킵(날조 금지)
+          + 로그 — 운영자는 대시보드 pending 소멸/보유 잔존으로 미집행을 본다(재요청 가능).
+        - EXIT_SIGNAL payload 에 ``operator_reason`` 기록(감사 원장 — 마커의 reason 승계)."""
+        keys = [k for k in list(self.positions.keys()) if _symbol_of(k) == symbol]
+        if not keys:
+            log.warning("shadow_operator_exit_no_position", extra={"symbol": symbol})
+            return 0
+        closed = 0
+        for key in keys:
+            sp = self.positions.get(key)
+            if sp is None:
+                continue  # 같은 드레인 중 다른 경로가 이미 청산
+            px = None
+            if snapshot is not None and snapshot.has_finite_price():
+                px = snapshot.price
+            elif sp.last_seen_price is not None and math.isfinite(sp.last_seen_price):
+                px = sp.last_seen_price
+            if px is None or px <= 0:
+                log.warning("shadow_operator_exit_unpriced_skip",
+                            extra={"symbol": symbol, "key": key})
+                continue
+            self._rotate_partition(now)
+            self._force_full_exit(
+                key, sp, exit_price=px, reason=ExitReason.MANUAL_OVERRIDE, now=now,
+                snapshot=snapshot,
+                extra_signal_payload={"operator_reason": reason_note or "operator:manual_exit"},
+            )
+            closed += 1
+            log.warning("shadow_operator_exit_executed",
+                        extra={"symbol": symbol, "key": key, "price": px,
+                               "reason_note": reason_note})
+        return closed
 
     # ------------------------------------------------------------------ S01-Q2: 장마감 강제청산(단타)
     def consider_eod(self, now: datetime, snapshots: dict[str, PriceSnapshot | None]) -> None:

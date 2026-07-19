@@ -198,3 +198,41 @@ def test_resolve_kill_switch_path_is_absolute(tmp_path, monkeypatch):
     # 명시 override도 절대화
     s2 = Settings({"KILL_SWITCH_PATH": "rel/ks.json"}, "test")
     assert _resolve_kill_switch_path(s2).is_absolute()
+
+
+# -- read_pause_active (조작 레이어 B-2, 2026-07-19 — kill read_active 동형 fail-safe) --
+
+def test_read_pause_active_matrix(tmp_path):
+    from trade.risk.kill_switch import read_pause_active
+    from trade.shared.utils.atomic_json import write_json
+    p = tmp_path / "entry_pause.json"
+    # MISSING = 정상(pause 아님)
+    assert read_pause_active(p) is False
+    # 정상 active true/false
+    write_json(p, {"active": True, "reason": "operator", "at": "2026-07-19T00:00:00+00:00"})
+    assert read_pause_active(p) is True
+    write_json(p, {"active": False})
+    assert read_pause_active(p) is False
+    # 손상: non-bool active → 보수적으로 paused(True)
+    write_json(p, {"active": "yes"})
+    assert read_pause_active(p) is True
+    # 손상: non-dict → paused
+    p.write_text("[1,2,3]", encoding="utf-8")
+    assert read_pause_active(p) is True
+    # 손상: 깨진 JSON → paused
+    p.write_text("{broken", encoding="utf-8")
+    assert read_pause_active(p) is True
+
+
+def test_dashboard_kill_payload_parity(tmp_path):
+    """조작 레이어 B-1: 대시보드가 write 하는 kill 페이로드가 KillSwitch/read_active 와 형식 호환
+    (스키마 드리프트 기계 고정 — 대시보드는 KillSwitch 를 import 못 하므로[경계] dict 직접 write)."""
+    from trade.risk.kill_switch import read_active
+    from trade.shared.utils.atomic_json import write_json
+    p = tmp_path / "kill_switch.json"
+    # 대시보드 ON 페이로드(activate 형식과 동일 키)
+    write_json(p, {"active": True, "reason": "operator:dashboard — panic", "activated_at": "2026-07-19T00:00:00+00:00"})
+    assert read_active(p) is True
+    # 대시보드 OFF 페이로드(deactivate 형식과 동일)
+    write_json(p, {"active": False})
+    assert read_active(p) is False

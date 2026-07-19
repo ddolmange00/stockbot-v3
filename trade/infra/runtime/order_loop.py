@@ -234,7 +234,7 @@ from trade.observe.market_context.market_context_builder import load_board_flow_
 from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.observe.providers.kr_earnings_calendar import load_kr_earnings_soon
 from trade.risk.capital_accounting import GrossExposure, compute_gross_exposure
-from trade.risk.kill_switch import KillSwitch, read_active
+from trade.risk.kill_switch import KillSwitch, read_active, read_pause_active
 from trade.risk.models import PortfolioState, RiskContext, RiskResult
 from trade.risk.portfolio_allocator import allocator_cap_for_entry
 from trade.risk.portfolio_gates import (
@@ -271,6 +271,9 @@ from trade.shared.paths import (
     DATA_STATE_DIR,
     resolve_observe_dir,
     resolve_state_dir,
+)
+from trade.shared.paths import (
+    entry_pause_path as _entry_pause_file,  # B-2: 함수/파라미터 이름 충돌 회피 별칭
 )
 from trade.shared.paths import (
     surface_snapshot_path as _surface_snapshot_file,
@@ -5187,6 +5190,7 @@ def _tick_entry(
     candidate_symbols: list[str],
     candidates: Sequence[CandidateItem],
     kill_switch_active: bool,
+    entry_paused: bool = False,  # B-2: 운영자 pause — evaluate_gate 별도 사유(operator_entry_pause)
     blocked: frozenset[str],
     external: frozenset[str],
     expired_symbols: frozenset[str],
@@ -5231,6 +5235,7 @@ def _tick_entry(
             action=GateAction.ENTRY,
             symbol=s,
             kill_switch_active=kill_switch_active,
+            entry_paused=entry_paused,  # B-2: 운영자 pause(진입만·EXIT 위 페이즈 무접촉)
             blocked_symbols=blocked,
             external_symbols=external,
         )
@@ -5487,6 +5492,7 @@ def _tick_pyramid_add(
     snapshots: dict[str, PriceSnapshot | None],
     ledger: LoopLedger,
     kill_switch_active: bool,
+    entry_paused: bool = False,  # B+: 운영자 pause — pyramid ADD(노출 증량) 동결(kill 게이트 대칭)
     session_open: bool,
     daily_loss_breached_flag: bool,
     dd_breached: bool,
@@ -5542,6 +5548,8 @@ def _tick_pyramid_add(
         reason: str | None = None
         if kill_switch_active:
             reason = "kill_switch_active"
+        elif entry_paused:
+            reason = "operator_entry_pause"  # B+: 운영자 pause = ADD 보류(측정에서 kill 과 구분)
         elif daily_loss_breached_flag:
             reason = "daily_loss_breached"
         elif dd_breached:
@@ -6101,6 +6109,7 @@ def order_tick(
     *,
     candidates: Sequence[CandidateItem] = (),
     kill_switch_active: bool = False,
+    entry_paused: bool = False,  # 조작 레이어 B-2: 운영자 진입 일시정지(별도 사유·EXIT 무접촉)
     trading_disarmed: bool = False,  # B-1-4: REQUIRE_TRADING_ARM on + no fresh arm -> entries PAUSED
     boot_blocked: Iterable[str] = (),
     quarantined: Iterable[str] = (),
@@ -6345,7 +6354,8 @@ def order_tick(
         runtime, rt,
         pyramid_adds=protect_phase.pyramid_adds, managed=managed, holdings=holdings,
         external=external, blocked=blocked, snapshots=snapshots, ledger=ledger,
-        kill_switch_active=kill_switch_active, session_open=session_open,
+        kill_switch_active=kill_switch_active, entry_paused=entry_paused,
+        session_open=session_open,
         daily_loss_breached_flag=daily_loss_breached, dd_breached=dd_breached,
         account_equity=account_equity, working_order_symbols=working_order_symbols,
         trading_date=trading_date, persist_state=persist_state, alert=alert,
@@ -6399,7 +6409,8 @@ def order_tick(
     entry_phase = _tick_entry(
         runtime, rt, now=effective_now,
         candidate_symbols=candidate_symbols, candidates=candidates,
-        kill_switch_active=kill_switch_active, blocked=blocked, external=external,
+        kill_switch_active=kill_switch_active, entry_paused=entry_paused,
+        blocked=blocked, external=external,
         expired_symbols=expired_symbols, snapshots=snapshots, scheduler=scheduler,
         now_mono=now_mono, session_open=session_open, trading_disarmed=trading_disarmed,
         managed=managed, working_order_symbols=working_order_symbols, holdings=holdings,
@@ -6492,6 +6503,7 @@ def run_order_loop(
     *,
     candidates: Sequence[CandidateItem] = (),
     kill_switch_path: Path | None = None,
+    entry_pause_path: Path | None = None,  # B-2: 운영자 진입 pause 파일(kill 형제·매 틱 fail-safe 재읽기)
     require_trading_arm: bool = False,  # B-1-4: opt-in expiring-arm gate (default off = unchanged)
     arm_path: Path | None = None,       # B-1-4: where the trading arm is read (shared state root)
     auto_kill_on_breach: bool = False,  # R2-a: opt-in (main injects env AUTO_KILL_ON_BREACH, default true)
@@ -6723,6 +6735,8 @@ def run_order_loop(
         if candidate_reloader is not None:
             active_candidates = candidate_reloader()
         kill = read_active(kill_switch_path) if kill_switch_path is not None else False
+        # B-2: 운영자 진입 pause — kill 동형 매 틱 재읽기(fail-safe: 손상=paused 보수·미배선=None→False)
+        paused = read_pause_active(entry_pause_path) if entry_pause_path is not None else False
         tick_now = now_fn()  # ONE wall-clock read this tick — arm expiry + order_tick.now share it
         # B-1-4 trading arm: re-read EACH tick (like the kill switch) so an operator arming mid-run is
         # observed and an arm EXPIRING mid-session disarms entries on the next tick. Opt-in: with
@@ -6746,6 +6760,7 @@ def run_order_loop(
                 managed,
                 candidates=active_candidates,
                 kill_switch_active=kill,
+                entry_paused=paused,
                 trading_disarmed=disarmed,
                 boot_blocked=boot.blocked_symbols,
                 quarantined=boot.quarantined,
@@ -6944,6 +6959,7 @@ def run_supervised_order_loop(
     candidates: Sequence[CandidateItem] = (),
     finding_sink: Callable[[dict[str, object]], None] | None = None,
     kill_switch_path: Path | None = None,
+    entry_pause_path: Path | None = None,  # B-2
     require_trading_arm: bool = False,  # B-1-4
     arm_path: Path | None = None,       # B-1-4
     auto_kill_on_breach: bool = False,  # R2-a: main injects env AUTO_KILL_ON_BREACH (default true)
@@ -7051,6 +7067,7 @@ def run_supervised_order_loop(
                 runtime, rt, boot,
                 candidates=candidates,
                 kill_switch_path=kill_switch_path,
+                entry_pause_path=entry_pause_path,  # B-2
                 require_trading_arm=require_trading_arm,
                 arm_path=arm_path,
                 auto_kill_on_breach=auto_kill_on_breach,  # R2-a
@@ -7474,6 +7491,8 @@ def main(argv: list[str] | None = None) -> None:
         candidates=(),
         finding_sink=lambda rec: append_dated_jsonl(reconcile_log, rec),  # D4 날짜파티션(at_utc 자기-라우팅)
         kill_switch_path=_resolve_kill_switch_path(settings),
+        # B-2: pause 파일 = kill 형제(공유 state root·절대화 동일 원칙 — resolve_state_dir 해석).
+        entry_pause_path=_entry_pause_file(resolve_state_dir(settings)).resolve(),
         require_trading_arm=require_trading_arm,
         arm_path=arm_path,
         # R2-a: 무인 방어 — daily-loss/DD breach 시 킬스위치 자동 트립(다음 틱 진입 동결·해제는 수동).

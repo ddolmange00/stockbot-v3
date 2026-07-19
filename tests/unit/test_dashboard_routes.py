@@ -9,6 +9,7 @@ derivation, and the read-only guarantee (no write routes -> POST yields 405).
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -390,3 +391,82 @@ class TestUsScanRoute:
         ))
         us = c.get("/api/us/scan").json()
         assert us["available"] is False and us["error"]
+
+
+# --- 조작 레이어 B (owner 2026-07-19) — 파일 경계 컨트롤 ----------------------
+class TestControlEndpoints:
+    """kill/pause = 상태 파일 직접 write(러너 리더와 패리티) · exit = 요청 마커만(집행 무접촉)."""
+
+    def test_kill_on_writes_reader_compatible_file(self, client, dirs):
+        from trade.risk.kill_switch import read_active
+        state_dir, _ = dirs
+        r = client.post("/api/control/kill", json={"active": True, "reason": "패닉 급락"})
+        assert r.status_code == 200 and r.json()["ok"] is True
+        assert r.json()["kill_active"] is True
+        # 러너 리더(read_active)가 그대로 읽는다 — 형식 패리티(기계 고정)
+        assert read_active(Path(state_dir) / "kill_switch.json") is True
+
+    def test_kill_off_requires_reason(self, client, dirs):
+        from trade.risk.kill_switch import read_active
+        state_dir, _ = dirs
+        client.post("/api/control/kill", json={"active": True, "reason": "x"})
+        # 사유 없는 해제 = 400 (위험 증가 방향 서버 게이트)
+        r = client.post("/api/control/kill", json={"active": False})
+        assert r.status_code == 400
+        assert read_active(Path(state_dir) / "kill_switch.json") is True  # 여전히 ON
+        # 사유 있는 해제 = 성공
+        r = client.post("/api/control/kill", json={"active": False, "reason": "상황 종료 확인"})
+        assert r.status_code == 200
+        assert read_active(Path(state_dir) / "kill_switch.json") is False
+
+    def test_pause_roundtrip_reader_compatible(self, client, dirs):
+        from trade.risk.kill_switch import read_pause_active
+        state_dir, _ = dirs
+        p = Path(state_dir) / "entry_pause.json"
+        r = client.post("/api/control/pause", json={"active": True, "reason": "점심 변동성 회피"})
+        assert r.status_code == 200 and r.json()["entry_paused"] is True
+        assert read_pause_active(p) is True   # 러너 게이트 리더와 패리티
+        r = client.post("/api/control/pause", json={"active": False})
+        assert r.status_code == 200
+        assert read_pause_active(p) is False
+
+    def test_exit_writes_marker_only(self, client, dirs):
+        import json as _json
+        state_dir, _ = dirs
+        # reason 필수
+        assert client.post("/api/control/exit", json={"symbol": "005930"}).status_code == 400
+        r = client.post("/api/control/exit", json={"symbol": "005930", "reason": "구조 붕괴 판단"})
+        assert r.status_code == 200
+        markers = list((Path(state_dir) / "control_requests").glob("*.json"))
+        assert len(markers) == 1
+        payload = _json.loads(markers[0].read_text(encoding="utf-8"))
+        assert payload["action"] == "manual_exit" and payload["symbol"] == "005930"
+        assert payload["schema_version"] == "control_request.v1"
+        # GET /api/control 이 pending 을 표시
+        assert r.json()["pending_control_requests"] == [markers[0].name]
+
+    def test_control_state_defaults(self, client):
+        r = client.get("/api/control")
+        assert r.status_code == 200
+        j = r.json()
+        assert j["kill_active"] is False and j["entry_paused"] is False
+        assert j["pending_control_requests"] == []
+
+
+    def test_control_state_damaged_files_show_conservative(self, client, dirs):
+        """safety-audit C-2: 손상 컨트롤 파일 = 러너 fail-safe(동결)와 같은 방향으로 표시 —
+        화면 '정지 아님' vs 코어 '동결 중' 모순 차단(거울 정직)."""
+        from trade.risk.kill_switch import read_active, read_pause_active
+        state_dir, _ = dirs
+        kill_p = Path(state_dir) / "kill_switch.json"
+        pause_p = Path(state_dir) / "entry_pause.json"
+        # non-bool active(손상) — 러너는 True(동결)로 읽는다
+        kill_p.write_text('{"active": null}', encoding="utf-8")
+        pause_p.write_text('{"active": "yes"}', encoding="utf-8")
+        assert read_active(kill_p) is True and read_pause_active(pause_p) is True
+        j = client.get("/api/control").json()
+        assert j["kill_active"] is True      # 화면도 같은 방향(패리티)
+        assert j["entry_paused"] is True
+        # 깨진 JSON 도 동일
+        kill_p.write_text("{broken", encoding="utf-8")
+        assert client.get("/api/control").json()["kill_active"] is True

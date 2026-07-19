@@ -128,3 +128,38 @@ def read_active(state_path: Path) -> bool:
             extra={"path": str(state_path), "action": "failing_safe_active"},
         )
         return True
+
+
+# ── 운영자 진입 일시정지(entry_pause.json) — 조작 레이어 B-2 (2026-07-19) ──────────────
+# kill 과 형제인 GLOBAL 운영자 컨트롤(공유 state root·대시보드가 write·러너가 read). 의미는
+# "신규 진입만 동결"(EXIT/관리 무접촉 — evaluate_gate 의 entry_paused 축·사유 operator_entry_pause).
+# kill 과의 차이: 보호청산·auto-trip 의무가 없는 소프트 편의 컨트롤이고, 사유가 측정에서 분리된다.
+# 파일 계약: {"active": bool, "reason": str, "at": iso} — active 가 bool 아닐 시 손상으로 간주.
+ENTRY_PAUSE_FILE = "entry_pause.json"
+
+
+def read_pause_active(state_path: Path) -> bool:
+    """진입 일시정지 상태 재읽기 — kill 의 read_active 동형(fail-safe: 손상 = paused 간주).
+
+    MISSING = 정상(pause 아님 → False). UNREADABLE / non-dict / non-bool "active" = 손상된
+    컨트롤 → **True(진입 동결·보수)** — 열림(fail-open)으로 무시하면 운영자가 걸어둔 정지가
+    조용히 풀리는 방향이라 잠김이 안전하다. 손상 상태는 대시보드 표면(entry_paused)에 드러난다.
+    """
+    try:
+        state = read_json_state(state_path)
+        if state is JsonStateRead.MISSING:
+            return False
+        if state is JsonStateRead.UNREADABLE or not isinstance(state, dict):
+            log.warning("entry_pause_unreadable", extra={"path": str(state_path)})
+            return True
+        active = state.get("active")
+        if not isinstance(active, bool):
+            log.warning("entry_pause_active_not_bool", extra={"path": str(state_path)})
+            return True
+        return active
+    except Exception:  # backstop — pause read 는 절대 루프를 죽이지 않는다(kill read_active 동형)
+        log.error(
+            "entry_pause_read_unexpected",
+            extra={"path": str(state_path), "action": "failing_safe_paused"},
+        )
+        return True

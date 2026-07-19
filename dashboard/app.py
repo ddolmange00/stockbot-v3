@@ -1,8 +1,13 @@
-"""Phase 4 read-only dashboard -- a FastAPI app that RENDERS loop state, never commands it.
+"""대시보드 — 관측(read) + 운영자 조작(control) 표면. 주문 능력은 구조적으로 0.
 
-There are NO mutating endpoints. Every route is GET; there is no buy/sell/cancel path,
-no form, no POST handler -- a POST to any path returns 405 by construction (read-only is
-enforced by the absence of write routes, verified in tests).
+조작 레이어 B(owner 승인 2026-07-19)로 "표시 전용" 정책이 "표시 + 운영자 컨트롤"로 확장됐다.
+단, **주문 경계는 불변**: buy/sell/cancel 경로·KIS 키·order-path import 는 여전히 없다
+(tests/unit/test_process_boundary.py 가 기계 강제). 조작은 전부 파일 경계로만 나간다:
+  - kill / entry-pause = 운영자 상태 파일 직접 write(kill_switch.json·entry_pause.json —
+    러너가 매 틱 fail-safe 재읽기·order_loop 도크스트링의 "dashboard 가 flip" 설계 그대로).
+  - manual_exit = control_requests/ 요청 마커(write_request) — 집행 권위·검증은 러너 소관.
+kill OFF(위험 증가 방향)는 서버가 reason 을 요구하고 UI 는 2단 확인을 강제한다. 매매 GET
+라우트에는 여전히 POST 405(쓰기 라우트 부재로 강제·테스트 확인).
 
 Data flow (S6-B1): SurfaceReader reads ONE surface snapshot (surface_snapshot.v1, produced by
 trade.infra.surface_export) directly — the loop dashboard.json dependency and the candidate glob
@@ -19,18 +24,25 @@ and no StaticFiles/aiofiles dependency.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from trade.infra.surface_requests import (
+    write_request,  # 파일 경계 프리미티브(경계 허용 — discord 동형)
+)
 from trade.shared.paths import (
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
     candidates_dir,
+    control_requests_dir,
+    entry_pause_path,
     improvement_dir,
     verdict_reports_dir,
 )
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
 from dashboard.cohort_reader import CohortReader
 from dashboard.improvement_reader import ImprovementReader
@@ -209,6 +221,114 @@ def create_app(
         """측정 탭(W6-S5): EOD cohort 리포트 — 축별(setup·grade·situation·regimexside) net-R·승률·표본.
         run_eod_cohort.py 최신 리포트 직독(재계산 0). 미실행=offline·구버전 스키마=broken(정직)."""
         return JSONResponse(cohort.state())
+
+    # ── 조작 레이어 B(owner 2026-07-19) — 파일 경계 컨트롤(주문 능력 0·모듈 도크스트링 참조) ──
+    _kill_file = (Path(state_dir) / "kill_switch.json").resolve()
+    _pause_file = entry_pause_path(state_dir).resolve()
+    _control_dir = control_requests_dir(state_dir)
+
+    def _active_state(path: Path, raw: object) -> bool:
+        """러너 fail-safe 리더(read_active/read_pause_active)와 **같은 보수 방향**의 표시 판정.
+
+        정상(dict + bool active) = 그 값. 그 외(손상·비정형·non-bool active) = 파일이 존재하면
+        True(활성 표시) — 러너는 손상을 '동결'로 읽으므로 화면도 같은 방향이어야 거울 정직
+        (safety-audit C-2: 화면 '정지 아님' vs 코어 '동결 중' 모순 차단). 부재 = False.
+        경계상 trade.risk 리더를 직접 import 못 해 방향 복제 — 패리티는 라우트 테스트로 고정."""
+        if isinstance(raw, dict) and isinstance(raw.get("active"), bool):
+            return raw["active"]
+        return path.exists()
+
+    def _read_control_file(path: Path) -> object:
+        """컨트롤 파일 fail-soft 읽기 — read_json_or_none 은 부재만 None(깨진 JSON 은 raise)이라
+        손상까지 흡수(None). 손상 여부 판정은 _active_state(존재+비정형 = 보수 True)가 담당."""
+        try:
+            return read_json_or_none(path)
+        except (OSError, ValueError):
+            return None
+
+    def _control_state() -> dict:
+        """현재 컨트롤 상태(파일 직독·read-only). 손상 파일 = 러너 fail-safe 와 동방향 보수 표시."""
+        kill_raw = _read_control_file(_kill_file)
+        pause_raw = _read_control_file(_pause_file)
+        try:
+            pending = sorted(p.name for p in _control_dir.glob("*.json"))
+        except OSError:
+            pending = []
+        return {
+            "kill": kill_raw if isinstance(kill_raw, dict) else None,
+            "kill_active": _active_state(_kill_file, kill_raw),
+            "entry_pause": pause_raw if isinstance(pause_raw, dict) else None,
+            "entry_paused": _active_state(_pause_file, pause_raw),
+            "pending_control_requests": pending,
+        }
+
+    @app.get("/api/control")
+    def control_state() -> JSONResponse:
+        return JSONResponse(_control_state())
+
+    @app.post("/api/control/kill")
+    def control_kill(body: dict) -> JSONResponse:
+        """kill switch 직접 flip — 형식 = trade/risk/kill_switch.py activate/deactivate 와 패리티
+        (test_dashboard_kill_payload_parity 기계 고정). ON = 즉시(위험 감소·사유 선택). OFF = 위험
+        증가 방향이라 서버도 reason 필수(UI 2단 확인과 이중)."""
+        active = body.get("active")
+        reason = str(body.get("reason") or "").strip()
+        if not isinstance(active, bool):
+            return JSONResponse({"ok": False, "error": "active must be bool"}, status_code=400)
+        if active:
+            write_json(_kill_file, {
+                "active": True,
+                "reason": f"operator:dashboard{(' — ' + reason) if reason else ''}",
+                "activated_at": datetime.now(UTC).isoformat(),
+            })
+        else:
+            if not reason:
+                return JSONResponse(
+                    {"ok": False, "error": "kill 해제(위험 증가)는 reason 필수"}, status_code=400)
+            # deactivate 형식 패리티({"active": false}) + 해제 감사 필드(리더는 active 만 읽음 — 무해).
+            write_json(_kill_file, {
+                "active": False,
+                "deactivated_by": "operator:dashboard",
+                "deactivate_reason": reason,
+                "deactivated_at": datetime.now(UTC).isoformat(),
+            })
+        return JSONResponse({"ok": True, **_control_state()})
+
+    @app.post("/api/control/pause")
+    def control_pause(body: dict) -> JSONResponse:
+        """운영자 진입 일시정지 — entry_pause.json 직접 write(계약 = read_pause_active). 신규 진입만
+        동결(EXIT/관리 무접촉 — evaluate_gate 불변식). resume = active false."""
+        active = body.get("active")
+        reason = str(body.get("reason") or "").strip()
+        if not isinstance(active, bool):
+            return JSONResponse({"ok": False, "error": "active must be bool"}, status_code=400)
+        write_json(_pause_file, {
+            "active": active,
+            "reason": f"operator:dashboard{(' — ' + reason) if reason else ''}",
+            "at": datetime.now(UTC).isoformat(),
+        })
+        return JSONResponse({"ok": True, **_control_state()})
+
+    @app.post("/api/control/exit")
+    def control_exit(body: dict) -> JSONResponse:
+        """수동 청산 **요청** — control_requests/ 마커만 write(집행·검증 = 러너 소관·발주 경로 무접촉).
+        러너 드레인 배선(B-4) 전에는 pending 으로만 쌓인다(응답 note 로 정직 고지)."""
+        symbol = str(body.get("symbol") or "").strip()
+        reason = str(body.get("reason") or "").strip()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        if not reason:
+            return JSONResponse(
+                {"ok": False, "error": "수동 청산은 reason 필수(감사 원장)"}, status_code=400)
+        marker = write_request(_control_dir, {
+            "schema_version": "control_request.v1",
+            "action": "manual_exit",
+            "symbol": symbol,
+            "reason": f"operator:dashboard — {reason}",
+            "requested_at_utc": datetime.now(UTC).isoformat(),
+            "source": "dashboard",
+        })
+        return JSONResponse({"ok": True, "marker": marker.name, **_control_state()})
 
     return app
 

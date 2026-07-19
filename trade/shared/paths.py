@@ -18,6 +18,7 @@ from typing import Protocol
 
 __all__ = [
     "CANDIDATES_DIRNAME",
+    "CONTROL_REQUESTS_DIRNAME",
     "DASHBOARD_CACHE_DIRNAME",
     "DATA_LEARNING_DIR",
     "DATA_LEDGER_DIR",
@@ -25,6 +26,7 @@ __all__ = [
     "DATA_ROOT",
     "DATA_STATE_DIR",
     "ENTRY_DENY_LOG_FILENAME",
+    "ENTRY_PAUSE_FILENAME",
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
     "IMPROVEMENT_DIRNAME",
@@ -44,9 +46,12 @@ __all__ = [
     "WATCHLIST_REQUESTS_DIRNAME",
     "WATCHLIST_STATE_FILENAME",
     "WATCHLIST_THESIS_DIRNAME",
+    "WATCH_MARKS_FILENAME",
     "candidates_dir",
+    "control_requests_dir",
     "dashboard_cache_dir",
     "entry_deny_log_path",
+    "entry_pause_path",
     "factor_snapshots_dir",
     "first5m_volume_dir",
     "improvement_dir",
@@ -66,6 +71,7 @@ __all__ = [
     "sector_rs_snapshot_path",
     "surface_snapshot_path",
     "verdict_reports_dir",
+    "watch_marks_path",
     "watchlist_path",
     "watchlist_requests_dir",
     "watchlist_thesis_dir",
@@ -102,6 +108,7 @@ SECTOR_RS_SNAPSHOT_FILENAME_TMPL = "sector_rs_snapshot_{market}.json"
 # 퍼널(후보 수·시나리오 적재 수·skip 사유 분포·entry2 소스 분포)을 로그로만 emit 하던 것을 durable 로도
 # 영속 — surface_export 가 읽어 대시보드 전환 퍼널에 투영(관측 전용·trade-inert). surface_snapshot 동거.
 INTAKE_SUMMARY_FILENAME = "scenario_intake_summary.json"
+WATCH_MARKS_FILENAME = "watch_marks.json"
 
 # W5-L2 armed-but-denied 진입 원장(entry_deny.jsonl). EntryAction.BLOCK/REJECT(진입 게이트가 would_trigger
 # 후보를 거절)를 mode 파티션 log_dir(order=data/ledger/<mode>·shadow=counterfactual — risk_score.jsonl·
@@ -114,6 +121,11 @@ ENTRY_DENY_LOG_FILENAME = "entry_deny.jsonl"
 # fail-soft 로 drain 해 집행한다("러너/스캔 실행은 trade 소관"). data/state/ 아래(러너 소유 내부 상태).
 WATCHLIST_REQUESTS_DIRNAME = "watchlist_requests"
 SCAN_REQUESTS_DIRNAME = "scan_requests"
+# 조작 레이어 B(2026-07-19): 대시보드 조작 요청 마커(집행형 — manual_exit 등). kill/pause 는 마커가
+# 아니라 운영자 상태 파일 직접 write(kill_switch.json·entry_pause.json — 즉시성·러너 재시작 무관).
+CONTROL_REQUESTS_DIRNAME = "control_requests"
+# 운영자 진입 일시정지 상태 파일(계약·fail-safe 리더 = trade/risk/kill_switch.py read_pause_active).
+ENTRY_PAUSE_FILENAME = "entry_pause.json"
 
 # S6-B2 on-demand 스캔 완료 마커 디렉토리(러너 in-process 스케줄러가 slot-per-day .done 를 찍어
 # 재기동 시 같은 슬롯을 재실행하지 않음). data/state/ 아래(러너 소유 내부 상태).
@@ -310,6 +322,26 @@ def scan_requests_dir(state_dir: str | Path | None = None) -> Path:
     return root / SCAN_REQUESTS_DIRNAME
 
 
+def control_requests_dir(state_dir: str | Path | None = None) -> Path:
+    """조작 요청 마커 디렉토리(대시보드 write → 러너 consume — 집행형 요청: manual_exit 등).
+
+    조작 레이어 B(2026-07-19). kill/pause 는 여기가 아니라 상태 파일 직접 write(즉시성) —
+    이 디렉토리는 코어 검증·집행이 필요한 요청형만 담는다(scan_requests_dir 동형 규약).
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / CONTROL_REQUESTS_DIRNAME
+
+
+def entry_pause_path(state_dir: str | Path | None = None) -> Path:
+    """운영자 진입 일시정지 상태 파일 경로(kill_switch.json 형제 — 공유 state root).
+
+    대시보드가 write({"active": bool, "reason", "at"}), 러너 진입 게이트가 fail-safe read
+    (trade/risk/kill_switch.py read_pause_active — 손상 = paused 보수). EXIT/관리 무접촉.
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / ENTRY_PAUSE_FILENAME
+
+
 def surface_snapshot_path(observe_dir: str | Path | None = None) -> Path:
     """운영표면 export 스냅샷 파일 경로(S6-A/D4).
 
@@ -328,6 +360,16 @@ def intake_summary_path(observe_dir: str | Path | None = None) -> Path:
     """
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     return root / INTAKE_SUMMARY_FILENAME
+
+
+def watch_marks_path(observe_dir: str | Path | None = None) -> Path:
+    """워치리스트 EOD 종가 마크 파일 경로(감시 품질 슬라이스 — :func:`intake_summary_path` 동형 규약).
+
+    스캔 큐레이션 훅이 universe bulk 에서 조인해 write(추가 API 콜 0) → surface_export 가
+    워치리스트 행 current_price 폴백으로 read. ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR`.
+    """
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / WATCH_MARKS_FILENAME
 
 
 def sector_rs_snapshot_path(

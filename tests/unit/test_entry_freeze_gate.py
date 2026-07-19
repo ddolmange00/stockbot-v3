@@ -83,3 +83,40 @@ def test_union_ignores_blank():
 
 def test_union_empty():
     assert union_blocked_symbols() == frozenset()
+
+
+# -- operator entry pause (조작 레이어 B-2, 2026-07-19) -----------------------
+
+def test_entry_paused_blocks_entry_with_distinct_reason():
+    d = evaluate_gate(
+        action=GateAction.ENTRY, symbol="005930",
+        kill_switch_active=False, blocked_symbols=(), entry_paused=True,
+    )
+    assert not d.allowed
+    assert d.reasons == ("operator_entry_pause",)  # kill 과 구분되는 측정 사유
+
+
+def test_entry_paused_default_false_backward_compatible():
+    d = evaluate_gate(
+        action=GateAction.ENTRY, symbol="005930",
+        kill_switch_active=False, blocked_symbols=(),
+    )
+    assert d.allowed
+
+
+def test_entry_paused_exit_still_unconditional():
+    # pause 는 EXIT 를 절대 게이트하지 않는다(불변식 — kill 동형).
+    d = evaluate_gate(
+        action=GateAction.EXIT, symbol="005930",
+        kill_switch_active=True, blocked_symbols={"005930"}, entry_paused=True,
+    )
+    assert d.allowed and d.reasons == ()
+
+
+def test_entry_paused_and_kill_both_reported():
+    d = evaluate_gate(
+        action=GateAction.ENTRY, symbol="005930",
+        kill_switch_active=True, blocked_symbols=(), entry_paused=True,
+    )
+    assert not d.allowed
+    assert set(d.reasons) == {"kill_switch_active", "operator_entry_pause"}

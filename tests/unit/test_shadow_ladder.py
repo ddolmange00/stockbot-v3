@@ -614,3 +614,31 @@ def test_r4a3_tp1_and_leg2_cannot_both_fire(tmp_path):
         and float(e["payload"]["price_krw"]) == pytest.approx(leg2_trigger)
     ]
     assert leg2_fills == []  # leg2 진입 FILL 없음(TP1↔leg2 동시 발화 불가)
+
+
+# ---------------------------------------------- 조작 레이어 B+: 운영자 pause = 신규 노출 동결
+def test_entry_paused_holds_ladder_fills_and_resumes(tmp_path):
+    """pause 중 = 사다리 NEW activity(leg 체결) 보류·계획 유지. 재개 = 다음 패스 정상 체결."""
+    book = _book(tmp_path)
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    book.set_entry_paused(True)
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 가격 터치
+    assert _has_plan(book, "005930")            # 계획 유지(소멸 아님)
+    assert not _has_pos(book, "005930")         # 체결 보류(신규 노출 0)
+    book.set_entry_paused(False)
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)
+    assert _has_pos(book, "005930")             # 재개 후 정상 체결
+
+
+def test_entry_paused_does_not_block_stop_exit(tmp_path):
+    """불변식: pause 는 EXIT 를 절대 막지 않는다 — 보유 중 스톱 히트는 pause 여부와 무관하게 청산."""
+    book = _book(tmp_path)
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 체결(보유)
+    assert _has_pos(book, "005930")
+    stop = _pos(book, "005930").position.current_stop
+    book.set_entry_paused(True)
+    book.consider_manage("005930", _snap(price=stop - 500.0), now=_NOW)  # 스톱 관통
+    assert not _has_pos(book, "005930")          # pause 중에도 청산 정상
+    closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
+    assert len(closed) == 1

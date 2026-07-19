@@ -1607,3 +1607,38 @@ class TestCapitalHaltRecordMode:
         import pytest
         with pytest.raises(ValueError, match="capital_halt_mode"):
             self._book(tmp_path, capital_halt_mode="off")
+
+
+# ----------------------------------------------- 조작 레이어 B-4: 운영자 수동 청산(MANUAL_OVERRIDE)
+def test_operator_exit_closes_position_with_manual_override(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=73000.0), now=_NOW)  # last_seen 갱신
+    assert _has_pos(book, "005930")
+    n = book.consider_operator_exit("005930", now=_NOW + timedelta(minutes=1),
+                                    reason_note="operator:dashboard — 검증")
+    assert n == 1
+    assert not _has_pos(book, "005930")
+    sigs = [e for e in _events(tmp_path) if e["event_type"] == "EXIT_SIGNAL"]
+    assert sigs[-1]["payload"]["exit_reason"] == "MANUAL_OVERRIDE"
+    assert sigs[-1]["payload"]["operator_reason"] == "operator:dashboard — 검증"
+    closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
+    assert len(closed) == 1                      # trade 기록됨(측정에서는 알파 제외 reason)
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert any(f["payload"]["price_krw"] <= 73000.0 for f in fills)  # last_seen 기반 매도(슬리피지 하향)
+
+
+def test_operator_exit_snapshot_price_takes_priority(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    n = book.consider_operator_exit("005930", now=_NOW + timedelta(minutes=1),
+                                    snapshot=_snap(price=74000.0))
+    assert n == 1
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert any(73000.0 < f["payload"]["price_krw"] <= 74000.0 for f in fills)  # snapshot 우선
+
+
+def test_operator_exit_no_position_is_noop(tmp_path):
+    book = _book(tmp_path)
+    assert book.consider_operator_exit("999999", now=_NOW) == 0
+    assert _events(tmp_path) == []               # 이벤트 날조 없음
