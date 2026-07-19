@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.learn.measurement.promotion_report import build_promotion_report
 from trade.learn.measurement.shadow_trade_summary import entry_date as _entry_date
 from trade.learn.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from trade.learn.measurement.shadow_trade_summary import gross_r as _gross_r
@@ -141,6 +142,8 @@ class ShadowPerfReader:
             "monthly_returns": self._monthly_returns(closed),
             "by_setup": self._by_setup(closed),
             "reasoning_feed": reasoning_rows,
+            # SH-7.4: Tier-1 승격 판정(순수 측정·근거 제공만·auto-promotion 없음). 로드된 trades 재사용.
+            "promotion_report": build_promotion_report(trades).to_dict(),
         }
 
     def _attach_names(self, *rowsets: list[dict[str, Any]]) -> None:

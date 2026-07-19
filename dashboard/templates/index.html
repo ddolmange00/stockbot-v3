@@ -376,6 +376,8 @@
         <div class="body">
           <div id="spfStatus" class="offline-note"></div>
           <div id="spfKpis" class="kpis"></div>
+          <!-- SH-7.4 Tier-1 승격 판정(측정·근거만·auto-promotion 없음) -->
+          <div id="spfPromotion" style="margin-top:14px"></div>
           <!-- 일/주/월 실현(막대) + 누적 실현(선) gross 손익 곡선 (S1 reader pnl_series) -->
           <div class="chart-wrap" style="height:260px;margin-top:14px"><canvas id="spPnlChart"></canvas></div>
           <div id="spPnlEmpty"></div>
@@ -1280,6 +1282,33 @@
             grid:{ color:x=>Number(x.tick?.value||0)===0 ? "rgba(139,148,158,0.34)" : "rgba(139,148,158,0.08)" } } },
       } });
     }
+    // SH-7.4 Tier-1 승격 판정 — 측정·근거만(auto-promotion 없음). verdict 없으면 날조 0(빈 표시).
+    function renderPromotion(pr) {
+      const el = $("spfPromotion"); if (!el) return;
+      pr = pr || {};
+      const crit = pr.criteria || [];
+      if (!crit.length) { el.innerHTML = ""; return; }  // 데이터 없음 = 빈(날조 금지)
+      const badge = v => {
+        const c = v === "PASS" ? "ok" : (v === "FAIL" ? "bad" : "muted");
+        const t = v === "PASS" ? "PASS" : (v === "FAIL" ? "FAIL" : "표본부족");
+        return `<b class="${c}">${t}</b>`;
+      };
+      const rows = crit.map(c =>
+        `<tr><td>${esc(c.name)}</td>`
+        + `<td style="text-align:right">${c.observed == null ? "—" : esc(String(c.observed))}</td>`
+        + `<td class="muted">${esc(c.threshold)}</td>`
+        + `<td>${badge(c.verdict)}${c.note ? ` <span class="muted" style="font-size:11px">${esc(c.note)}</span>` : ""}</td></tr>`
+      ).join("");
+      const excl = pr.excluded_incomplete ? ` · net없음 제외 ${fmt(pr.excluded_incomplete)}` : "";
+      el.innerHTML =
+        `<div class="muted" style="margin-bottom:6px">Tier-1 승격 판정 ${badge(pr.overall)} `
+        + `<span class="muted">(청산 ${fmt(pr.n_closed || 0)}·승 ${fmt(pr.win_count || 0)}${excl} · `
+        + `${esc(pr.config_version || "")} · 측정·근거만·자동승격 없음)</span></div>`
+        + `<table style="width:100%;border-collapse:collapse;font-size:12px">`
+        + `<thead><tr class="muted" style="text-align:left"><th>기준</th><th style="text-align:right">관측</th><th>임계</th><th>판정</th></tr></thead>`
+        + `<tbody>${rows}</tbody></table>`;
+    }
+
     // 봇-off / 청산 0이면 빈 곡선(정직 offline). useNet=true 면 net 계열, 아니면 gross.
     function renderStockPnl(curve, useNet) {
       const el = $("spPnlChart"); if (!el) return;
@@ -1469,6 +1498,7 @@
         kpi("SQN", k.sqn==null?"—":num(k.sqn,2)),
         kpi("평균 보유(분)", k.avg_holding_min==null?"—":num(k.avg_holding_min,1)),
       ]).join("");
+      renderPromotion(p.promotion_report);  // SH-7.4 Tier-1 승격 판정(측정·근거만)
       renderStockPnl(p.pnl_series || [], useNet);  // 일/주/월 막대 + 누적 선 (net|gross)
       renderStockGrowth(p.growth || {});   // 성장 추세 3그래프 (R-multiple)
       renderRDist(p.r_distribution);       // 📊 R-멀티플 분포 (엣지 모양·skew)
