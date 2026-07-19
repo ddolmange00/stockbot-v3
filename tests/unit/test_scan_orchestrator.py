@@ -1341,6 +1341,7 @@ from trade.shared.paths import watchlist_path  # noqa: E402
 from trade.strategy.watchlist import (  # noqa: E402
     WATCHLIST_SEED_TAG,
     WatchlistCurationStore,
+    WatchlistPolicy,
     add_registration,
 )
 
@@ -1374,6 +1375,46 @@ def test_watchlist_gate_is_store_injection_not_universe_params(tmp_path: Path):
              universe_params=UniverseParams(min_market_cap=30_000_000_000.0,
                                             min_turnover=1_000_000_000.0))
     assert store.path.exists()          # store 주입 → universe_params 있어도 큐레이션 실행
+
+
+def test_watchlist_hook_writes_eod_watch_marks(tmp_path: Path):
+    """감시 품질 슬라이스(2026-07-19): 큐레이션 훅이 universe bulk 에서 active 워치 심볼의
+    EOD 종가 마크를 영속(추가 API 콜 0) — surface_export current_price 폴백 소스.
+    bulk 에 없는 심볼(정지·상폐 등)은 정직 생략(날조 0)."""
+    from trade.shared.paths import watch_marks_path
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    records: dict = {}
+    records = add_registration(records, "005930", "manual", "owner-pick", on_date=TDATE)
+    records = add_registration(records, "999999", "manual", "absent-from-universe", on_date=TDATE)
+    store.save(records)
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path,
+             watchlist_store=store)
+    payload = read_json(watch_marks_path(tmp_path.parent))  # observe_dir = output_dir.parent
+    marks = payload["marks"]
+    assert marks["005930"]["close"] == 10000.0          # universe bulk 종가 조인
+    assert marks["005930"]["trading_date"] == TDATE
+    assert "999999" not in marks                        # bulk 부재 = 정직 생략
+    assert payload["trading_date"] == TDATE
+
+
+def test_watchlist_registration_stamps_scan_strategy(tmp_path: Path):
+    """자동 등록이 후보의 scan_strategy·capture_price 를 레코드에 스탬프(감시 품질 슬라이스 —
+    0/83 빈칸 갭 봉합). score_cut=-inf 정책으로 등록을 강제해 비공허(등록 1건 하드 어서트)."""
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path,
+             watchlist_store=store,
+             watchlist_policy=WatchlistPolicy(score_cut=-1e9))  # 모든 후보 등록 자격
+    recs = store.load()
+    active = [r for r in recs.values() if r.active]
+    assert len(active) == 1                       # 등록 실발생(공허 방지)
+    rec = active[0]
+    # capture_price: 후보 스탬프 또는 universe bulk 종가 폴백 — 어느 경로든 10000.0 이어야 한다.
+    assert rec.capture_price == 10000.0
+    # scan_strategy: 방금 쓴 candidate 파일의 라벨과 동일 값 스탬프(라벨 None 이면 None — 날조 0).
+    cand_files = sorted(tmp_path.glob("KR_CLOSE_*.json"))
+    payload = read_json(cand_files[-1])
+    cand = next(c for c in payload["candidates"] if c["symbol"] == "005930")
+    assert rec.scan_strategy == cand.get("scan_strategy")
 
 
 def test_watchlist_store_none_is_inert(tmp_path: Path):

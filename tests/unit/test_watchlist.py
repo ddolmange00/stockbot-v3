@@ -140,6 +140,29 @@ def test_add_stamps_capture_price_and_preserves_first():
     assert recs3["A"].capture_price == 55.0
 
 
+def test_add_stamps_scan_strategy_and_preserves_first():
+    # 신규 등록 = 스캔 전략 provenance 각인 (감시 품질 슬라이스 2026-07-19).
+    recs = add_registration(
+        {}, "A", "auto", "x", on_date="2026-06-01", scan_strategy="SCREENER_CLOSE_BET"
+    )
+    assert recs["A"].scan_strategy == "SCREENER_CLOSE_BET"
+    # active touch = 첫 등록 전략 보존(이후 값으로 덮지 않음).
+    recs2 = add_registration(
+        recs, "A", "auto", "x", on_date="2026-06-05", scan_strategy="OTHER_STRAT"
+    )
+    assert recs2["A"].scan_strategy == "SCREENER_CLOSE_BET"
+    # 구 레코드(None)에 touch 시 backfill 허용 — 기존 83건 소급 채움 경로.
+    recs3 = add_registration({}, "A", "auto", "x", on_date="2026-06-01")
+    assert recs3["A"].scan_strategy is None
+    recs3 = add_registration(
+        recs3, "A", "auto", "x", on_date="2026-06-05", scan_strategy="SWING_BREAKOUT"
+    )
+    assert recs3["A"].scan_strategy == "SWING_BREAKOUT"
+    # 빈 문자열 = None 정규화(날조 방지).
+    recs4 = add_registration({}, "B", "auto", "x", on_date="2026-06-01", scan_strategy="")
+    assert recs4["B"].scan_strategy is None
+
+
 def test_capture_price_roundtrip():
     rec = add_registration({}, "A", "auto", "x", on_date="2026-06-01", capture_price=100.0)["A"]
     from trade.strategy.watchlist import WatchlistRecord

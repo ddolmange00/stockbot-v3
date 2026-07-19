@@ -76,7 +76,8 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
-from trade.shared.utils.atomic_json import read_json_or_none
+from trade.shared.paths import watch_marks_path
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
@@ -720,7 +721,9 @@ def run_scan(
     # curation store only.
     if watchlist_store is not None:
         _update_watchlist_curation(
-            watchlist_store, path, policy=watchlist_policy, run_id=run_id
+            watchlist_store, path, policy=watchlist_policy, run_id=run_id,
+            bars=raw,  # universe bulk 스냅샷 — 워치 EOD 마크·capture_price 폴백(추가 콜 0)
+            observe_dir=output_dir.parent,  # intake_summary(line 668) 동형 — 테스트 tmp 격리
         )
 
     report = ScanReport(
@@ -896,8 +899,15 @@ def _update_watchlist_curation(
     *,
     policy: WatchlistPolicy | None,
     run_id: str,
+    bars: dict[str, BarData] | None = None,
+    observe_dir: Path | None = None,
 ) -> None:
     """워치리스트 큐레이션 SSOT(D2)를 방금 쓴 candidate 파일에서 갱신, fail-soft (S2).
+
+    ``bars`` = 이번 스캔의 universe bulk 스냅샷(symbol→BarData·이미 fetch 완료 — 추가 API 콜 0).
+    주입되면 ①등록 capture_price 폴백 채움 ②active 워치 심볼 전체의 EOD 종가 마크를
+    ``watch_marks_path()`` 에 영속(surface_export 가 current_price 폴백으로 조인 — 워치 전용
+    심볼도 시세·등락률 표시. 라이브 마크 아님 = price_basis "eod_close" 로 정직 표기).
 
     candidate 파일이 SSOT이고 이미 영속됐으므로 큐레이션은 PURE 파생: 파일을 재독 → 등록 자격
     후보를 add(active면 last_seen touch) → active 레코드 중 block-risk/stale을 remove → retention
@@ -923,12 +933,19 @@ def _update_watchlist_curation(
             today = {c.symbol: c for c in candidate_file.candidates}
 
             # 1) 자동 등록: 자격 후보를 add(active면 last_seen 갱신 = 자격 재확인 touch).
+            #    capture_price 폴백: 후보 스탬프가 없으면 오늘 universe bulk 종가(bars)로 채움
+            #    (등록시점 관측가 = 그날 완료 종가 — 날조 아님·같은 스캔 산출). scan_strategy 도 스탬프.
             for cand in candidate_file.candidates:
                 reason = evaluate_auto_registration(cand, pol)
                 if reason is not None:
+                    cap = getattr(cand, "capture_price", None)
+                    if cap is None and bars is not None:
+                        bar = bars.get(cand.symbol)
+                        cap = bar.close if bar is not None else None
                     records = add_registration(
                         records, cand.symbol, "auto", reason, on_date=trading_date,
-                        capture_price=getattr(cand, "capture_price", None),
+                        capture_price=cap,
+                        scan_strategy=getattr(cand, "scan_strategy", None),
                     )
 
             # 2) 제거: block-risk(source 무관 즉시) / stale(자동만). stale_days = 오늘 - last_seen.
@@ -953,6 +970,26 @@ def _update_watchlist_curation(
             # 3) retention 경과한 removed 레코드 prune.
             records = prune(records, pol.retention_days, on_date=trading_date)
             store.save(records)
+
+        # 4) 워치 심볼 EOD 종가 마크 영속(락 밖·read-only 파생) — universe bulk(bars)에서 조인.
+        #    추가 API 콜 0: bars 는 이번 스캔이 이미 fetch 한 스냅샷. active 심볼만·bulk 에 없는
+        #    심볼(정지·상폐 등)은 정직 생략(날조 금지). surface_export 가 current_price 폴백 소비.
+        if bars is not None:
+            eod_marks = {
+                sym: {"close": bar.close, "trading_date": bar.trading_date}
+                for sym, rec in records.items()
+                if rec.active and (bar := bars.get(sym)) is not None
+                and isinstance(bar.close, (int, float)) and math.isfinite(bar.close) and bar.close > 0
+            }
+            write_json(
+                watch_marks_path(observe_dir),  # None = 전역 기본·테스트는 tmp 주입(intake_summary 동형)
+                {
+                    "schema_version": "watch_marks.v1",
+                    "generated_at_utc": utc_now_iso(),
+                    "trading_date": trading_date,
+                    "marks": eod_marks,
+                },
+            )
     except Exception as exc:  # curation is a derived layer — never abort candidate production
         log.warning(
             "watchlist_curation_failed",
