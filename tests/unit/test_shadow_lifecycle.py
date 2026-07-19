@@ -6,6 +6,7 @@ counterfactual 파티션 trade_events.jsonl 로 흘리는지 검증. 관리·청
 from __future__ import annotations
 
 import json
+import pathlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -1988,6 +1989,37 @@ class TestPersistRecoveryFailSafe:
         # 저장은 이미 정상 — 차단 판정이 이를 재확인해 스스로 풀려야 한다.
         assert book._entry_risk_gate_blocked(1_000.0) is None, "일시 실패가 무기한 차단으로 고착됐다"
         assert book.book_persist_consecutive_failures == 0
+
+    def test_recheck_is_throttled_under_persistent_outage(self, tmp_path, monkeypatch):
+        """5차 검수 BLOCKER-2: degraded 지속 시 게이트마다 _persist() 하면 **write 폭주**한다
+        (관찰 tick 2s x eligible setup 마다 평가). 재확인에 최소 간격을 둬야 한다."""
+        sl = self._sl()
+        writes = {"n": 0}
+
+        def _always_fail(path, payload):
+            writes["n"] += 1
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr(sl, "write_json", _always_fail)
+        book = _book(tmp_path)
+        after_boot = writes["n"]
+
+        for _ in range(5):                       # 게이트 5회 평가
+            assert book._entry_risk_gate_blocked(1_000.0) is not None
+        # 첫 평가에서 1회만 재확인(복구 감지에 필요) → book+sidecar 2회. 이후는 throttle(30s) 로 억제.
+        # 핵심은 **게이트 호출 수에 비례하지 않는 것**(구 구현은 5회 평가 = 10회 write).
+        delta = writes["n"] - after_boot
+        assert delta <= 2, f"게이트 5회에 write {delta}회 — throttle 미작동(호출 수에 비례 증가)"
+
+    def test_pending_limit_gate_also_self_recovers(self, tmp_path, monkeypatch):
+        """5차 검수 BLOCKER-1: pending-limit 체결 경로(매 패스 호출)가 helper 를 안 거치고 리터럴
+        `< 3` 을 직접 봐서, 저장이 복구돼도 pending 이 영원히 체결되지 않았다."""
+        sl = self._sl()
+        src = pathlib.Path(sl.__file__).read_text()
+        assert "book_persist_consecutive_failures < 3" not in src, (
+            "degraded 판정이 helper 를 우회하는 리터럴 비교가 남아 있다(자기복구 미적용 경로)"
+        )
+        assert src.count("_still_persist_degraded()") >= 3, "게이트 3곳이 helper 를 경유해야 한다"
 
     def test_persistent_write_outage_stays_blocked_on_recheck(self, tmp_path, monkeypatch):
         """반대 방향: 저장 장애가 **지속**되면 재확인해도 계속 차단돼야 한다(자기복구가 게이트를

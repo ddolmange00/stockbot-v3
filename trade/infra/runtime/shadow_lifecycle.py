@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import math
 import shutil
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -418,6 +419,11 @@ class ShadowPlan:
 # 저장장애 degraded 임계: book 영속이 연속 이 횟수만큼 실패하면 **신규 노출만** 차단한다(관리·청산은
 # 계속 — 포지션 방치가 더 위험). 부팅 probe 실패는 즉시 이 값으로 올린다(아래 __init__ 주석 참조).
 _PERSIST_DEGRADED_THRESHOLD = 3
+# degraded 복구 재확인 최소 간격(초). 게이트는 관찰 tick(기본 2s)마다·eligible setup 마다
+# 평가되므로 매번 _persist() 를 시도하면 장애 지속 시 write 가 폭주한다(5차 검수). 실패한
+# 저장을 초당 여러 번 재시도해도 얻는 게 없으므로 간격을 둔다 — 복구 감지가 최대 이만큼
+# 늦어지는 대신 I/O 증폭이 사라진다.
+_PERSIST_RECHECK_MIN_INTERVAL_SEC = 30.0
 
 
 class ShadowBook:
@@ -581,6 +587,7 @@ class ShadowBook:
         self.book_persist_failures: list[dict] = []
         self.book_persist_failure_total: int = 0
         self.book_persist_consecutive_failures: int = 0
+        self._last_persist_recheck_mono: float = -_PERSIST_RECHECK_MIN_INTERVAL_SEC
         self.restore_corruption_total: int = 0
         # 신규 book은 계측 시작점이 명확하므로 TRACKED. 구 book 필드 부재는 restore에서 UNKNOWN,
         # 스키마/파일 손상은 BROKEN으로 강등하고 이후 persist에도 보존한다.
@@ -1666,7 +1673,7 @@ class ShadowBook:
         if (
             session_open
             and not self._entry_paused  # 운영자 pause = 신규 노출 체결 보류(pending 유지·reap 은 위에서 계속)
-            and self.book_persist_consecutive_failures < 3
+            and not self._still_persist_degraded()  # 저장 degraded 면 신규 체결 보류(복구 실측 경유)
             and snapshot is not None
             and snapshot.has_finite_price()
             and snapshot.price <= pl.limit_price
@@ -2841,6 +2848,10 @@ class ShadowBook:
         """
         if self.book_persist_consecutive_failures < _PERSIST_DEGRADED_THRESHOLD:
             return False
+        now = time.monotonic()
+        if now - self._last_persist_recheck_mono < _PERSIST_RECHECK_MIN_INTERVAL_SEC:
+            return True  # 최근에 재확인했고 여전히 degraded — write 증폭 방지(5차 검수)
+        self._last_persist_recheck_mono = now
         self._persist()  # 복구 실측 — 성공하면 streak 0, 실패하면 streak 증가(계속 차단)
         return self.book_persist_consecutive_failures >= _PERSIST_DEGRADED_THRESHOLD
 
