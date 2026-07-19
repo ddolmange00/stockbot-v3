@@ -1072,6 +1072,28 @@ def execute_live_scan(
                 ),
             },
         )
+    # Same honesty back-stop for 외국계 순매수 추세(foreign_member, 2026-07-20 배선). provider 가
+    # had_systemic_failure 를 계산하는데(kis_frgnmem_provider.py:104) 소비자가 없어, 전 종목 empty/
+    # API 오류/schema drift 여도 intraday_hot 파일이 "정상 스캔"처럼 남던 갭을 닫는다(Codex 검수 HIGH-2).
+    # ⚠️ 애프터아워엔 rt_cd=0 이지만 output empty 라 정상적으로 trip 한다 — 장중 프로파일에서만 조립되므로
+    # (INTRADAY_HOT 전용) 이 로그가 뜨면 실제로 봐야 할 신호다.
+    if foreign_member_provider is not None and getattr(
+        foreign_member_provider, "had_systemic_failure", False
+    ):
+        log.error(
+            "foreign_member_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "foreign_member_failures": foreign_member_provider.failure_summary,
+                "detail": (
+                    "every 외국계 순매수 fetch errored/empty post-probe (auth/endpoint outage or "
+                    "after-hours/schema drift) — intraday_hot file has NO foreign-accumulation tags "
+                    "despite being labeled scanned"
+                ),
+            },
+        )
     # Same honesty back-stop for the daily 신용잔고 fetch (daily profile): every fetch erroring means
     # the daily-credit-balance endpoint permission/outage killed the capability, not "all neutral".
     if credit_provider is not None and getattr(

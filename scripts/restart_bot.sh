@@ -113,6 +113,18 @@ start_one() {
   nohup "$PY" -m "$module" --env-file "$env" $extra >>"$logf" 2>&1 &
   pid=$!
   echo "$pid" > "$(pidfile "$name")"
+  # 즉사 감지(Codex 검수 HIGH-1, 2026-07-20): nohup 직후 무조건 "✅ 시작"을 찍으면 **부팅 가드 실패·
+  # import 에러로 1초 만에 죽은 프로세스도 성공으로 보고**된다(재가동 시 조용한 실패). 짧게 기다렸다
+  # 생존을 확인하고, 죽었으면 로그 꼬리와 함께 실패(non-zero)로 알린다. 부팅 가드/import 실패는
+  # env 로드 직후라 즉시 발생하므로 2초면 감지된다(정상 부팅은 이 창을 넘겨 계속 산다).
+  sleep 2
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "❌ 시작 실패(즉시 종료): $name  PID=$pid"
+    echo "   ── $logf 마지막 20줄 ──"
+    tail -n 20 "$logf" 2>/dev/null | sed 's/^/   /'
+    rm -f "$(pidfile "$name")"
+    return 1
+  fi
   echo "✅ 시작: $name  PID=$pid  로그: $LOG_DIR/$name.log"
 }
 
