@@ -7,8 +7,9 @@
 옛 Gen1(paper_order_log·shadow_reader.py)은 라이브 死(2026-06-28 감사). 이 reader가 Gen2 대체. (docs/dashboard_redesign.md S1.)
 
 정직(날조 금지):
-  - **gross 전용**: 비용(commission/STT)은 D2 미배선 → ``realized_net``/``realized_r_multiple`` = None. 여기서는
-    **gross R** = realized_gross_pnl / (initial_risk_per_share * closed_qty) 로 집계하고 ``net_available=False`` 명시.
+  - **persisted net**: 비용(commission/STT)은 청산 시 이미 확정돼 TRADE_CLOSED attribution 에 영속된다 —
+    ``net_pnl``/``net_r`` 로 그 값을 직독한다(재계산 금지·이원화 방지, shadow_trade_summary SSOT 공유).
+    ``net_available`` = 집계 대상 closed 가 전부 net 을 가질 때만 True. gross 진단축은 병행 보존.
   - **offline-honest**: trade_events 파일 부재(봇 미가동) → ``available=False`` + 빈 집계(가짜 0 아님).
   - malformed 라인은 honest-skip(전체 죽이지 않음).
 """
@@ -26,6 +27,8 @@ from trade.learn.measurement.shadow_trade_summary import entry_date as _entry_da
 from trade.learn.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from trade.learn.measurement.shadow_trade_summary import gross_r as _gross_r
 from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
+from trade.learn.measurement.shadow_trade_summary import net_pnl as _net_pnl
+from trade.learn.measurement.shadow_trade_summary import net_r as _net_r
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 from trade.shared.quant.risk_metrics import unrealized_r_multiple
 
@@ -119,10 +122,14 @@ class ShadowPerfReader:
         closed_rows = [self._closed_row(t) for t in closed[-_FEED_LIMIT:]]
         reasoning_rows = self._reasoning_feed(open_trades, closed)
         self._attach_names(open_rows, closed_rows, reasoning_rows)
+        # net 은 청산 시 영속된 attribution 직독 — 집계 대상 closed 가 전부 net 을 가질 때만 완전.
+        net_available = bool(closed) and all(
+            _net_pnl(t) is not None and _net_r(t) is not None for t in closed
+        )
         return {
             "mode": self._mode,
             "available": self._available(),
-            "net_available": False,  # 비용 D2 미배선 → net/R None (gross 만 집계·정직)
+            "net_available": net_available,
             "kpis": self._kpis(closed),
             "pnl_series": self._pnl_series(closed),
             "growth": self._growth(closed),
@@ -151,11 +158,19 @@ class ShadowPerfReader:
     def _kpis(self, closed: list[ClosedTrade]) -> dict[str, Any]:
         n = len(closed)
         if n == 0:
-            return {"n_closed": 0, "win_rate": None, "avg_gross_r": None, "profit_factor": None,
-                    "expectancy_r": None, "max_drawdown_krw": None, "sqn": None,
-                    "total_gross_krw": 0.0, "avg_holding_min": None}
+            return {"n_closed": 0, "win_rate": None, "net_win_rate": None,
+                    "avg_gross_r": None, "avg_net_r": None, "profit_factor": None,
+                    "net_profit_factor": None, "expectancy_r": None,
+                    "max_drawdown_krw": None, "sqn": None,
+                    "total_gross_krw": 0.0, "total_net_krw": None, "avg_holding_min": None}
         gross = [g for g in (_gross_pnl(t) for t in closed) if g is not None]
         rs = [r for r in (_gross_r(t) for t in closed) if r is not None]
+        # net = 청산 시 영속값 직독. 전부 net 을 가질 때만 net 지표 산출(부분은 None·정직).
+        net = [v for v in (_net_pnl(t) for t in closed) if v is not None]
+        net_rs = [v for v in (_net_r(t) for t in closed) if v is not None]
+        net_complete = len(net) == n and len(net_rs) == n
+        net_wins = [v for v in net if v > 0]
+        net_losses = [v for v in net if v < 0]
         wins = [g for g in gross if g > 0]
         losses = [g for g in gross if g < 0]
         win_loss = len(wins) + len(losses)
@@ -174,30 +189,54 @@ class ShadowPerfReader:
         return {
             "n_closed": n,
             "win_rate": round(win_rate, 4) if win_rate is not None else None,
+            "net_win_rate": round(len(net_wins) / len(net), 4) if net_complete and net else None,
             "avg_gross_r": round(expectancy_r, 4) if expectancy_r is not None else None,
+            "avg_net_r": round(sum(net_rs) / len(net_rs), 4) if net_complete and net_rs else None,
             "profit_factor": round(profit_factor, 3) if profit_factor is not None else None,
+            "net_profit_factor": (
+                round(sum(net_wins) / abs(sum(net_losses)), 3)
+                if net_complete and net_losses else None
+            ),
             "expectancy_r": round(expectancy_r, 4) if expectancy_r is not None else None,
             "max_drawdown_krw": self._max_drawdown(closed),
             "sqn": round(sqn, 3) if sqn is not None else None,
             "total_gross_krw": round(sum(gross), 2),
+            "total_net_krw": round(sum(net), 2) if net_complete else None,
             "avg_holding_min": round(avg_holding_min, 1) if avg_holding_min is not None else None,
         }
 
     def _pnl_series(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
-        """일별 실현 gross + 누적(PnL 그래프: 막대=일별·선=누적). 청산일(entry date 근사) 오름차순."""
-        by_day: dict[str, float] = defaultdict(float)
+        """일별 실현 gross+net + 누적(PnL 그래프: 막대=일별·선=누적). 청산일(entry date 근사) 오름차순.
+
+        net 은 청산 시 영속값 직독. 어느 하루라도 net 결측이면 net 계열 전체를 None(부분 net 누적 금지)."""
+        by_day_gross: dict[str, float] = defaultdict(float)
+        by_day_net: dict[str, float] = defaultdict(float)
+        net_missing: set[str] = set()
         for t in closed:
             d = _exit_date(t)
             g = _gross_pnl(t)
             if d is None or g is None:
                 continue
-            by_day[d] += g
-        cumulative = 0.0
+            by_day_gross[d] += g
+            nv = _net_pnl(t)
+            if nv is None:
+                net_missing.add(d)
+            else:
+                by_day_net[d] += nv
+        net_complete = not net_missing
+        cumulative_gross = 0.0
+        cumulative_net = 0.0
         out: list[dict[str, Any]] = []
-        for d in sorted(by_day):
-            cumulative += by_day[d]
-            out.append({"date": d, "realized_gross_krw": round(by_day[d], 2),
-                        "cumulative_gross_krw": round(cumulative, 2)})
+        for d in sorted(by_day_gross):
+            cumulative_gross += by_day_gross[d]
+            cumulative_net += by_day_net[d]
+            out.append({
+                "date": d,
+                "realized_gross_krw": round(by_day_gross[d], 2),
+                "cumulative_gross_krw": round(cumulative_gross, 2),
+                "realized_net_krw": round(by_day_net[d], 2) if net_complete else None,
+                "cumulative_net_krw": round(cumulative_net, 2) if net_complete else None,
+            })
         return out
 
     def _max_drawdown(self, closed: list[ClosedTrade]) -> float | None:
@@ -275,8 +314,9 @@ class ShadowPerfReader:
         qty_open = lv.get("qty_open")
         entry_px = e.entry_avg_fill_price_krw
         risk = e.initial_risk_per_share_krw
-        # 미실현 손익(gross — net_available=False 와 정합·비용 D2 미차감). 현재가(last_seen_price)·entry 둘 다
-        # 유한값일 때만 산출, 아니면 None(봇 미가동·진입 직후 미관측 시 날조 0 금지·정직).
+        # 미실현 손익(gross — 오픈 포지션은 청산 비용이 아직 확정 안 돼 net 산출 불가·의도적 gross).
+        # 현재가(last_seen_price)·entry 둘 다 유한값일 때만 산출, 아니면 None(봇 미가동·진입 직후
+        # 미관측 시 날조 0 금지·정직).
         priced = isinstance(current, (int, float)) and math.isfinite(float(current))
         upnl = ur = upct = None
         if priced and isinstance(entry_px, (int, float)) and math.isfinite(entry_px):
@@ -291,7 +331,7 @@ class ShadowPerfReader:
             "trade_id": e.trade_id, "symbol": e.symbol,
             "entry_price_krw": entry_px,
             "current_price_krw": float(current) if priced else None,
-            "unrealized_pnl_krw": upnl,   # gross (cost D2 후 net)
+            "unrealized_pnl_krw": upnl,   # gross(오픈은 청산비용 미확정 → net 없음)
             "unrealized_r": ur,
             "unrealized_pct": upct,
             "initial_stop_krw": e.initial_stop_price_krw,
@@ -320,7 +360,8 @@ class ShadowPerfReader:
             "gross_pnl_krw": _gross_pnl(t),
             "gross_r": round(_gross_r(t), 3) if _gross_r(t) is not None else None,
             "holding_min": round(o.holding_seconds / 60.0, 1) if o.holding_seconds is not None else None,
-            "net_pnl_krw": None,  # D2
+            "net_pnl_krw": _net_pnl(t),  # 청산 시 영속된 net(재계산 금지)
+            "net_r": round(_net_r(t), 3) if _net_r(t) is not None else None,
         }
 
     def _reasoning_row(self, t: ClosedTrade) -> dict[str, Any]:
@@ -373,13 +414,20 @@ class ShadowPerfReader:
         for key, ts in sorted(groups.items()):
             gross = [g for g in (_gross_pnl(t) for t in ts) if g is not None]
             rs = [r for r in (_gross_r(t) for t in ts) if r is not None]
+            net = [v for v in (_net_pnl(t) for t in ts) if v is not None]
+            net_rs = [v for v in (_net_r(t) for t in ts) if v is not None]
+            net_complete = len(net) == len(ts) and len(net_rs) == len(ts)
             wins = sum(1 for g in gross if g > 0)
+            net_wins = sum(1 for v in net if v > 0)
             out.append({
                 key_name: key,
                 "n": len(ts),
                 "win_rate": round(wins / len(gross), 4) if gross else None,
                 "avg_gross_r": round(sum(rs) / len(rs), 4) if rs else None,
                 "total_gross_krw": round(sum(gross), 2) if gross else 0.0,
+                "net_win_rate": round(net_wins / len(net), 4) if net_complete else None,
+                "avg_net_r": round(sum(net_rs) / len(net_rs), 4) if net_complete else None,
+                "total_net_krw": round(sum(net), 2) if net_complete else None,
             })
         return out
 

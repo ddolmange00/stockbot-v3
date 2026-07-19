@@ -70,27 +70,37 @@ def test_closed_loss_trade_aggregated(tmp_path):
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     st = _reader(tmp_path).state()
     assert st["available"] is True
+    assert st["net_available"] is True  # 청산 1건 전부 net 보유 → net 지표 완전
     k = st["kpis"]
     assert k["n_closed"] == 1
     assert k["win_rate"] == 0.0  # 손실
     # gross = (69000-72000)*50 = -150000 · gross R = -150000/(2000*50) = -1.5
     assert k["total_gross_krw"] == pytest.approx(-150000.0)
     assert k["avg_gross_r"] == pytest.approx(-1.5)
+    # net = 청산 시 영속값(재계산 금지). net < gross(손실이라 비용만큼 더 나쁨), net_r=realized_r_multiple
+    assert k["total_net_krw"] == pytest.approx(-157957.5)
+    assert k["avg_net_r"] == pytest.approx(-1.5796)
+    assert k["net_win_rate"] == 0.0
     feed = st["closed_feed"]
     assert len(feed) == 1
     assert feed[0]["symbol"] == "005930"
     assert feed[0]["exit_reason"] == "PROTECTIVE_STOP_HIT"
     assert feed[0]["gross_r"] == pytest.approx(-1.5)
-    assert feed[0]["net_pnl_krw"] is None  # D2
+    assert feed[0]["net_pnl_krw"] == pytest.approx(-157957.5)  # 영속 net 직독
+    assert feed[0]["net_r"] == pytest.approx(-1.58)  # 피드는 3자리 반올림(KPI avg_net_r 은 4자리)
+    # pnl_series 도 net 병기(전일 net 완전 → net 계열 채워짐)
+    assert st["pnl_series"][0]["cumulative_net_krw"] == pytest.approx(-157957.5)
     # archetype 집계
     arch = {a["setup_archetype"]: a for a in st["by_archetype"]}
     assert arch["INTRADAY_ORB"]["n"] == 1 and arch["INTRADAY_ORB"]["win_rate"] == 0.0
-    # D4: 정책축(strategy_id) 병기 — by_archetype 와 동일 gross 스탯, 축만 strategy_id
+    assert arch["INTRADAY_ORB"]["total_net_krw"] == pytest.approx(-157957.5)
+    # D4: 정책축(strategy_id) 병기 — by_archetype 와 동일 스탯, 축만 strategy_id
     by_strat = st["by_strategy"]
     assert isinstance(by_strat, list) and len(by_strat) == 1
     assert "strategy_id" in by_strat[0]
     assert by_strat[0]["n"] == 1 and by_strat[0]["win_rate"] == 0.0
     assert by_strat[0]["avg_gross_r"] == pytest.approx(-1.5)
+    assert by_strat[0]["avg_net_r"] == pytest.approx(-1.5796)
 
 
 def test_win_trade_and_pnl_series(tmp_path):
