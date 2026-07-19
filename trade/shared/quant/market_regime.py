@@ -321,16 +321,34 @@ def effective_manage_regime(
     """
     if trend_state not in ("bull", "sideways", "bear"):
         return None
-    if trend_state == "bull" and (
-        volatility_state in ("elevated", "panic")
-        # R3(owner /loop): 외인 분산(foreign_distrib) 국면 = bull +여유 중립화 — 별도 bias 축이
-        # 아니라 이 결합 안에서만 소비(quant must-fix #4: 시장 전체 flow 를 가산 축으로 두면 regime
-        # 공선성 이중계상 — 같은 단일 레짐 축의 정제로 흡수). 외인 = KR marginal price setter prior.
-        # accum/neutral/None = 무영향(fail-open)·bear 불변(위험 감소 보존).
-        or flow_state == "foreign_distrib"
-    ):
+    if effective_demote_axes(trend_state, volatility_state, flow_state):
         return "sideways"
     return trend_state
+
+
+def effective_demote_axes(
+    trend_state: str | None, volatility_state: str | None,
+    flow_state: str | None = None,
+) -> tuple[str, ...]:
+    """:func:`effective_manage_regime` 의 bull→sideways 강등을 만든 축 나열 — **조건식 SSOT**.
+
+    강등 조건은 이 함수 하나가 소유하고 effective_manage_regime 이 소비한다(빈 튜플 ⇔ 무강등 —
+    두 함수가 어긋날 표면 자체가 없음). 표면 투영(O-3 거울: "왜 sideways 로 사고하나")이 두 번째
+    소비자다. 축 의미:
+    - "vol": elevated/panic 변동성 — 수직 랠리 후 급락에서 bull +여유 중립화(owner 2026-07-19).
+    - "flow": R3(owner /loop) 외인 분산(foreign_distrib) — 별도 bias 축이 아니라 이 결합 안에서만
+      소비(quant must-fix #4: 시장 전체 flow 를 가산 축으로 두면 regime 공선성 이중계상 — 같은
+      단일 레짐 축의 정제로 흡수). 외인 = KR marginal price setter prior.
+    accum/neutral/None = 무영향(fail-open)·bear/sideways 는 강등 대상 아님(위험 감소 보존).
+    """
+    if trend_state != "bull":
+        return ()
+    axes: list[str] = []
+    if volatility_state in ("elevated", "panic"):
+        axes.append("vol")
+    if flow_state == "foreign_distrib":
+        axes.append("flow")
+    return tuple(axes)
 
 
 # ── volatility_state (slice ②) ──────────────────────────────────────────────

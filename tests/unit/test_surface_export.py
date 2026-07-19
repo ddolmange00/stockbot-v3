@@ -996,9 +996,33 @@ def test_candidates_section_projects_market_context():
     assert k["trend"]["ma200_dist_pct"] == 22.1 and k["trend"]["vote"] == 3
     assert k["vol"]["rv20_percentile"] == 98.3
     assert k["flow"]["foreign_cum20_krw"] == -4.06e13
+    # O-3(거울): 봇 manage 실소비 유효 레짐 투영 — bull+panic → sideways·강등 축 ["vol"]
+    # (화면 composite "bull_panic" vs 봇 사고 "sideways" 불일치 봉합·조건 SSOT = effective_demote_axes).
+    assert k["effective_manage_regime"] == "sideways"
+    assert k["effective_demoted_axes"] == ["vol"]
     assert mc["kosdaq"] is None  # 비-dict → honest None
     dumped = json.dumps(sec)
     assert "DROP-ME" not in dumped and '"extra"' not in dumped  # 화이트리스트 외 드롭
+
+
+def test_market_context_effective_regime_axes_branches():
+    """O-3 분기: flow 단독 강등(["flow"])·무강등(=추세 그대로·빈 축)·bear 불변(빈 축)."""
+    def _doc(trend, vol, flow):
+        return {
+            "created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": [],
+            "provenance": {"market_context": {"kospi": {
+                "trend_state": trend, "volatility_state": vol, "kr_flow_state": flow,
+            }, "kosdaq": None}},
+        }
+    k = surface_export.build_candidates_section(
+        _doc("bull", "calm", "foreign_distrib"), "f.json", now=_NOW)["market_context"]["kospi"]
+    assert k["effective_manage_regime"] == "sideways" and k["effective_demoted_axes"] == ["flow"]
+    k = surface_export.build_candidates_section(
+        _doc("bull", "normal", "neutral"), "f.json", now=_NOW)["market_context"]["kospi"]
+    assert k["effective_manage_regime"] == "bull" and k["effective_demoted_axes"] == []
+    k = surface_export.build_candidates_section(
+        _doc("bear", "panic", "foreign_distrib"), "f.json", now=_NOW)["market_context"]["kospi"]
+    assert k["effective_manage_regime"] == "bear" and k["effective_demoted_axes"] == []
 
 
 def test_candidates_section_market_context_absent_is_honest_blank():

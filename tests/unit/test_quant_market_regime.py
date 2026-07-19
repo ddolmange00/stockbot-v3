@@ -368,3 +368,28 @@ class TestEffectiveManageRegime:
         assert f("bear", "calm", "foreign_distrib") == "bear"
         assert f("sideways", "calm", "foreign_distrib") == "sideways"
         assert f("bull", "panic", "foreign_accum") == "sideways"  # vol 축은 여전히 독립 발동
+
+    def test_demote_axes_ssot_coherence(self):
+        """O-3: 강등 조건 SSOT = effective_demote_axes — 축 비어있음 ⇔ 무강등이 전 조합에서 성립
+        (두 함수가 어긋날 표면 자체가 없음을 기계 확인). 축 라벨 = 표면 투영 계약(vol/flow)."""
+        from trade.shared.quant.market_regime import (
+            effective_demote_axes as axes,
+        )
+        from trade.shared.quant.market_regime import (
+            effective_manage_regime as f,
+        )
+        assert axes("bull", "panic") == ("vol",)
+        assert axes("bull", "calm", "foreign_distrib") == ("flow",)
+        assert axes("bull", "elevated", "foreign_distrib") == ("vol", "flow")
+        assert axes("bull", "normal", "neutral") == ()
+        assert axes("bear", "panic", "foreign_distrib") == ()   # bull 외 = 강등 개념 없음
+        assert axes("sideways", "panic") == ()
+        assert axes(None, "panic") == ()
+        for t in ("bull", "sideways", "bear", None, "junk"):
+            for v in ("calm", "normal", "elevated", "panic", None):
+                for fl in ("foreign_accum", "foreign_distrib", "neutral", None):
+                    eff = f(t, v, fl)
+                    if t == "bull":
+                        assert (eff == "sideways") == bool(axes(t, v, fl))
+                    else:
+                        assert axes(t, v, fl) == ()

@@ -57,6 +57,7 @@ from trade.shared.paths import (
     surface_snapshot_path,
     watchlist_path,
 )
+from trade.shared.quant.market_regime import effective_demote_axes, effective_manage_regime
 from trade.shared.quant.risk_metrics import unrealized_r_multiple
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
@@ -808,10 +809,20 @@ def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
         # (JSONDecodeError 아님) _broken 게이트를 우회하는데, Starlette JSONResponse(allow_nan=False)가
         # 그 NaN 에서 500 → /api/surface 전 패널 동시 blank. 모듈 never-crash-JSON 불변식(다른 섹션
         # builder 와 동일 규율)을 여기서도 지킨다(검수 2026-07-18).
+        _ts = b.get("trend_state") if isinstance(b.get("trend_state"), str) else None
+        _vs = b.get("volatility_state") if isinstance(b.get("volatility_state"), str) else None
+        _fs = b.get("kr_flow_state") if isinstance(b.get("kr_flow_state"), str) else None
         return {
             "trend_state": b.get("trend_state"),
             "volatility_state": b.get("volatility_state"),
             "composite_regime": b.get("composite_regime"),
+            # O-3(거울 red line 2026-07-19): 봇이 manage 에 **실소비**하는 유효 레짐 — 같은 3라벨
+            # (trend/vol/kr_flow)에 봇의 그 순수 함수를 적용한 결정론 투영(강등 조건 SSOT =
+            # market_regime.effective_demote_axes 공유·표면 자체 규칙 0). 화면이 composite
+            # ("bull_panic")만 보여주고 봇은 sideways 로 사고하던 표시-실사고 불일치 봉합.
+            # demoted_axes = 어느 축이 bull 을 강등했나(빈 리스트 = 무강등·구 스냅샷 = None 정직).
+            "effective_manage_regime": effective_manage_regime(_ts, _vs, _fs),
+            "effective_demoted_axes": list(effective_demote_axes(_ts, _vs, _fs)),
             # 다층 국면(owner 2026-07-19): 장기 trend x 단기 방향 → 행동 자세(급락장 "강세" 오독 차단).
             "posture": b.get("posture") if isinstance(b.get("posture"), str) else None,
             "kr_flow_state": b.get("kr_flow_state"),

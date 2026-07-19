@@ -1964,8 +1964,15 @@
         const postureRow = b.posture ? `
           <div class="mrow"><span class="mk">국면</span><span class="mv">${postureKo(b.posture)}</span>
             <span class="md">20일 ${s.ret_20d_pct==null?"—":num(s.ret_20d_pct,1)+"%"} · 고점比 ${s.dd_from_high_60d_pct==null?"—":num(s.dd_from_high_60d_pct,1)+"%"} · MA20 ${s.ma20_dist_pct==null?"—":num(s.ma20_dist_pct,1)+"%"} · MA50 ${s.ma50_dist_pct==null?"—":num(s.ma50_dist_pct,1)+"%"}</span></div>` : "";
+        // O-3(거울): 봇 manage 가 실소비하는 유효 레짐 — export 가 봇의 effective_manage_regime
+        // 함수로 투영한 값의 표시(표면 자체 규칙 0·구 스냅샷 부재 = 행 생략 정직). 강등 시 사유 축 명시.
+        const axKo = a => a === "vol" ? "변동성" : a === "flow" ? "수급" : esc(a);
+        const effAxes = b.effective_demoted_axes || [];
+        const effRow = b.effective_manage_regime ? `
+          <div class="mrow"><span class="mk">유효 레짐</span><span class="mv">${trendKo(b.effective_manage_regime)}</span>
+            <span class="md">봇 manage 실소비${effAxes.length ? ` · <b class="warn">bull 강등 ← ${effAxes.map(axKo).join("·")}</b>` : " · = 추세 그대로"}</span></div>` : "";
         return `<div class="bcard">
-          <div class="bh"><span class="bn">${name}</span><span class="regime ${regimeCls(b.composite_regime)}">${esc(b.composite_regime || "—")}</span></div>${postureRow}
+          <div class="bh"><span class="bn">${name}</span><span class="regime ${regimeCls(b.composite_regime)}">${esc(b.composite_regime || "—")}</span></div>${postureRow}${effRow}
           <div class="mrow"><span class="mk">추세</span><span class="mv">${trendKo(b.trend_state)}</span>
             <span class="md">MA200 ${t.ma200_dist_pct==null?"—":num(t.ma200_dist_pct,1)+"%"} · 63일 ${t.ret_63d_pct==null?"—":num(t.ret_63d_pct,1)+"%"} · ADX ${t.adx_14==null?"—":num(t.adx_14,1)}</span></div>
           <div class="mrow"><span class="mk">변동성</span><span class="mv">${volKo(b.volatility_state)}</span>
