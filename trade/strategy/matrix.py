@@ -10,8 +10,9 @@ flow_V2/strategy/README.md §4 매트릭스 (D3-2·D3-3). owner 지시("일률 �
   · 랭커가 후보의 스캔 전략으로 이 매트릭스를 lookup 해 ``allowed_playbooks`` 부여 + ``entry_strategy``(2차
     라벨)를 채운다(candidate_ranker._merge_specialist_votes·derive_entry_strategy_v0 대체).
 
-매트릭스 행 키 = 스캔 전략(1차 라벨 어휘): ① playbook 名(10 — grant SSOT·identity 부여) ② SCREENER_*
-cohort(5 — provenance·부여 0, 밑에 깔린 엔진 태그가 실 부여) ③ candidate_type coarse(8 — fallback·부여 0).
+매트릭스 행 키 = 스캔 전략(1차 라벨 어휘): ① playbook 名(11 — grant SSOT·identity 부여) ② SCREENER_*
+cohort(15 — provenance·부여 0, 밑에 깔린 엔진 태그가 실 부여) ③ candidate_type coarse(8 — fallback·부여 0).
+소스 34개 중 충돌 키(INTRADAY_ORB·SWING_BREAKOUT)가 dedup 되어 SCAN_ENTRY_MATRIX 총 32행.
 행 값 = MatrixRow{entry_strategy(2차 라벨)·granted_playbooks} (+ trigger_intent 힌트는 entry_strategy
 파생·표시 전용).
 
@@ -167,7 +168,7 @@ def _playbook_row(pb: str) -> MatrixRow:
 
 def _build_matrix() -> dict[str, MatrixRow]:
     matrix: dict[str, MatrixRow] = {}
-    # ① playbook 행(10 — grant SSOT·identity). PLAYBOOK_ORDER canonical 순.
+    # ① playbook 행(11 — grant SSOT·identity). PLAYBOOK_ORDER canonical 순.
     for pb in PLAYBOOK_ORDER:
         matrix[pb] = _playbook_row(pb)
     # ② SCREENER_* cohort 행(5 — provenance·부여 0). 시드값(research §2).
