@@ -315,11 +315,43 @@ def build_shadow_positions_section(book: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _empty_capital_halt() -> dict[str, Any]:
+    return {"count": 0, "by_kind": {}, "most_recent": None}
+
+
+def capital_halt_summary(book: dict[str, Any]) -> dict[str, Any]:
+    """would-have-halted 마커(``capital_halt_episodes``) 요약 — shadow 표본수집기가 "live 였다면 여기서
+    그날 매매를 멈췄다"를 기록한 것(자본보존 한도 breach: daily_loss·cumulative_dd).
+
+    **차단이 아니다**: record 모드에서 shadow 는 계속 매매하고 이 마커만 남긴다(SH-4.2b 표본 수집기 —
+    raw 계열은 표본 최대, 이 마커로 live-halt 파리티 재구성). operator 가 보는 미러 신호이지 결정이
+    아니다([[feedback-dashboard-mirror-only-20260719]]). 부재/손상 = honest-empty(count 0·날조 0)."""
+    raw = book.get("capital_halt_episodes")
+    eps = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
+    by_kind: dict[str, int] = {}
+    latest: dict[str, Any] | None = None
+    latest_at = ""
+    for e in eps:
+        kind = e.get("kind")
+        if isinstance(kind, str) and kind:
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+        at = e.get("at")
+        if isinstance(at, str) and at > latest_at:  # ISO8601 은 사전순 = 시간순
+            latest_at = at
+            latest = {
+                "kind": kind if isinstance(kind, str) and kind else None,
+                "at": at,
+                "value_pct": _finite(e.get("value_pct")),
+                "limit_pct": _finite(e.get("limit_pct")),
+            }
+    return {"count": len(eps), "by_kind": by_kind, "most_recent": latest}
+
+
 def build_shadow_performance_section(book: dict[str, Any], open_position_count: int) -> dict[str, Any]:
     """반사실 book 의 equity 블록(net realized P&L·peak equity) 성과 섹션.
 
     ShadowBook 은 KR 비용모델을 적용하므로 realized 는 **net**(runtime_state 의 gross 와 대비 — pnl_basis 로
-    구분). ``realized_today_date`` 부재 = cold(첫 청산 전)."""
+    구분). ``realized_today_date`` 부재 = cold(첫 청산 전). ``capital_halt`` = would-halt 마커 요약(미러)."""
     eq = book.get("equity") if isinstance(book.get("equity"), dict) else {}
     realized_today = _finite(eq.get("realized_net_today_krw"))
     date_raw = eq.get("realized_today_date")
@@ -332,6 +364,7 @@ def build_shadow_performance_section(book: dict[str, Any], open_position_count: 
         "open_position_count": open_position_count,
         "book_source": "shadow_book",
         "pnl_basis": "net",  # 비용 차감 후(gross 아님 — runtime_state 경로와 구분)
+        "capital_halt": capital_halt_summary(book),  # would-halt 마커(SH-4.2b·미러·차단 아님)
         "blank_reason": (
             None if realized_date else "당일 반사실 realized P&L 미기록(cold — 첫 청산 전)."
         ),
@@ -1053,6 +1086,7 @@ def _read_shadow_book(book_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "open_position_count": None,
             "book_source": "shadow_book",
             "pnl_basis": "net",
+            "capital_halt": _empty_capital_halt(),  # 손상 시에도 스키마 일관(honest-empty)
             "blank_reason": None,
             "error": err,
         }

@@ -54,9 +54,10 @@ Shadow의 1차 목적은 **표본 수집**이다(승격 판정에 필요한 n = 
 - 예시 하나(`daily_loss_limit_pct`)로 좁히지 않되(§3-K), 클래스를 잘못 넓히지도 않는다 —
   자본보존(완화)과 구조제약(enforce)은 다른 클래스다.
 
-**SH-4.2b 잔여(오프라인 가능):** ①`capital_halt_episodes`를 surface_export·dashboard에 노출
-(운영자 가시성 — 현재 미노출, [[feedback-dashboard-mirror-only-20260719]]) ②heat/max_positions
-거절이 deny_ledger(SH-5.3 반사실)로 실제 흘러가는지 검증, 누락 시 배선.
+**SH-4.2b 잔여(오프라인 가능):** ①~~`capital_halt_episodes` surface_export 노출~~ **surface 완료
+(2026-07-20)** — `build_shadow_performance_section` 이 `performance.capital_halt`(count·by_kind·
+most_recent) 투영, honest-empty·손상 스키마 일관, 테스트 4건. 대시보드 렌더는 잔여(미러 마지막 마일).
+②heat/max_positions 거절이 deny_ledger(SH-5.3 반사실)로 실제 흘러가는지 검증, 누락 시 배선.
 
 ## 승격 판정 계약 (SH-7.2·7.3 · owner 승인 2026-07-19)
 

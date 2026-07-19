@@ -124,11 +124,14 @@ def _shadow_book_path(tmp_path):
     )
 
 
-def _write_shadow_book(tmp_path, *, positions=None, equity=None):
+def _write_shadow_book(tmp_path, *, positions=None, equity=None, capital_halt_episodes=None):
     """최소 shadow_book.json 페이로드 작성(shadow_lifecycle._persist 스키마의 읽기용 부분집합)."""
     path = _shadow_book_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, {"version": 2, "positions": positions or {}, "equity": equity or {}})
+    book = {"version": 2, "positions": positions or {}, "equity": equity or {}}
+    if capital_halt_episodes is not None:
+        book["capital_halt_episodes"] = capital_halt_episodes
+    write_json(path, book)
     return path
 
 
@@ -605,6 +608,52 @@ def test_shadow_book_positions_and_net_performance(tmp_path):
     assert snap["performance"]["daily_realized_pnl_krw"] == -500.0
     assert snap["performance"]["pnl_basis"] == "net"
     assert snap["performance"]["open_position_count"] == 1
+
+
+def test_shadow_capital_halt_episodes_projected(tmp_path):
+    """SH-4.2b 미러: would-halt 마커(capital_halt_episodes)가 performance.capital_halt 로 투영된다.
+
+    shadow 표본수집기가 "live 였다면 여기서 멈췄다"를 기록한 것 — operator 가 보는 신호(차단 아님)."""
+    st = _settings(tmp_path)
+    _write_shadow_book(
+        tmp_path,
+        equity={"realized_net_today_krw": -500.0, "realized_today_date": "2026-06-15"},
+        capital_halt_episodes=[
+            {"kind": "daily_loss", "value_pct": -2.5, "limit_pct": -2.0, "at": "2026-06-15T01:00:00+00:00"},
+            {"kind": "daily_loss", "value_pct": -3.1, "limit_pct": -2.0, "at": "2026-06-15T02:00:00+00:00"},
+            {"kind": "cumulative_dd", "value_pct": -9.0, "limit_pct": -8.0, "at": "2026-06-15T03:00:00+00:00"},
+        ],
+    )
+    ch = surface_export.build_surface_snapshot(st, now=_NOW)["performance"]["capital_halt"]
+    assert ch["count"] == 3
+    assert ch["by_kind"] == {"daily_loss": 2, "cumulative_dd": 1}
+    assert ch["most_recent"]["kind"] == "cumulative_dd"     # 최신 at
+    assert ch["most_recent"]["at"] == "2026-06-15T03:00:00+00:00"
+
+
+def test_shadow_capital_halt_absent_is_honest_empty(tmp_path):
+    """마커 부재(정상 무-breach shadow) → count 0·honest-empty(날조 0)."""
+    st = _settings(tmp_path)
+    _write_shadow_book(tmp_path, equity={"realized_net_today_krw": 0.0})
+    ch = surface_export.build_surface_snapshot(st, now=_NOW)["performance"]["capital_halt"]
+    assert ch == {"count": 0, "by_kind": {}, "most_recent": None}
+
+
+def test_capital_halt_summary_malformed_is_empty():
+    """손상 episodes(list 아님·dict 아님 원소) → honest-empty(never raise)."""
+    assert surface_export.capital_halt_summary({"capital_halt_episodes": "garbage"})["count"] == 0
+    assert surface_export.capital_halt_summary({"capital_halt_episodes": [1, "x", None]})["count"] == 0
+    assert surface_export.capital_halt_summary({})["count"] == 0
+
+
+def test_broken_shadow_book_capital_halt_schema_consistent(tmp_path):
+    """손상 book 도 capital_halt 키 유지(스키마 일관·소비자가 KeyError 안 나게)."""
+    st = _settings(tmp_path)
+    bp = _shadow_book_path(tmp_path)
+    bp.parent.mkdir(parents=True, exist_ok=True)
+    bp.write_text("<<corrupt>>", encoding="utf-8")
+    ch = surface_export.build_surface_snapshot(st, now=_NOW)["performance"]["capital_halt"]
+    assert ch == {"count": 0, "by_kind": {}, "most_recent": None}
 
 
 def test_broken_shadow_book_yields_error(tmp_path):
