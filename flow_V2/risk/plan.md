@@ -107,14 +107,36 @@ supervisor HALTED        0회
 
 승격 판정은 **alpha_eligible ∧ setup** 코호트에서만 한다(`ClosedTrade.alpha_eligible` =
 CLOSED ∧ outcome ∧ 비제외 사유 — `trade_journal_cohort._eligible_pairs` 와 동일 모집단).
-운영 청산(`RISK_GOVERNOR_FLATTEN`·`DATA_STALE_FORCED_EXIT`·`MANUAL_OVERRIDE`·
-`UNKNOWN_RECONCILED_EXIT`·`EVICTED_NO_STRATEGY`)은 **전략 신호가 아니므로 표본·기대값에서 제외**한다 —
-포함하면 비-전략 청산이 FAIL 을 PASS 로 뒤집고 표본 문턱을 패딩한다(검수 실측: −0.05R FAIL →
-+0.255R PASS · n=27 INSUFFICIENT → n=30 PASS). 제외분은 `excluded_operational` 로 정직 카운트·표시.
 
-> **owner 재검토 여지**: Tier-1 목적이 "파산 안 하는가"(생존)라면 운영 청산도 자본에 영향을 주므로
-> 넓은 모집단이 옳다는 해석도 가능하다. 현재는 **계약 SSOT 일치**를 택했다(침묵 괴리 금지). 생존 축을
-> 따로 보고 싶으면 별 지표로 추가하되, 승격 표본 카운트를 비-전략 청산으로 채우는 것은 금지.
+**제외 기준 = "사람 개입 여부"가 아니라 "전략 신호에 의한 청산인가"** (owner 확정 2026-07-20).
+운영 청산 5종은 전부 전략의 자연 결말이 아니라 포트폴리오·시스템·사람 이벤트라 표본·기대값에서
+제외한다:
+
+| 사유 | 누가 트리거 | shadow 발생 |
+|---|---|---|
+| `MANUAL_OVERRIDE` | **사람(대표님) 수동청산** | 드묾(owner 개입) |
+| `RISK_GOVERNOR_FLATTEN` | 자동(kill·일손실·gross·DD breaker) | 제한적(shadow 는 daily/dd would-halt) |
+| `DATA_STALE_FORCED_EXIT` | 자동(시세/봉 나이 초과 안전청산) | **발생 가능**(자동) |
+| `EVICTED_NO_STRATEGY` | 자동(전략 없는 좀비 leg 정리·재시작) | **발생 가능**(자동) |
+| `UNKNOWN_RECONCILED_EXIT` | 브로커 잔고 변동+의도 미상 | fallback |
+
+owner 이해 교정(2026-07-20): 대표님이 "외부에서 청산시킨 것"으로 이해한 것은 `MANUAL_OVERRIDE`
+**1종**이나, 실제 제외는 5종 전부다. 즉 **대표님 개입뿐 아니라 자동 안전청산·좀비정리·미상까지**
+빠진다 — 대표님 의도("성과 판정을 오염시키는 것을 빼라")보다 오히려 넓게 보호한다. shadow 에서
+대표님 수동청산은 드물어도 `DATA_STALE_FORCED_EXIT`·`EVICTED_NO_STRATEGY` 는 자동 발생하므로,
+"사람이 뺀 것만 빠진다"가 아니라 "전략이 낸 청산이 아니면 빠진다"가 정확하다.
+
+**기록엔 남되 판정에서만 구분**(owner 요구 — 구현 확인됨): 운영 청산도 원장(`trade_events.jsonl`
+`TRADE_CLOSED`)에 exit_reason 과 함께 **남고**, 포지션·gross·heat 에도 반영된다. 다만
+`alpha_eligible=False`(`trade_journal.py:380`)로 승격 판정에서만 빠지고, `excluded_operational`
+로 정직 카운트·화면 표시된다. 즉 "삭제"가 아니라 "판정 분리".
+
+포함하면 비-전략 청산이 FAIL 을 PASS 로 뒤집고 표본 문턱을 패딩한다(검수 실측: −0.05R FAIL →
++0.255R PASS · n=27 INSUFFICIENT → n=30 PASS).
+
+> **생존 축은 별도 지표로**(deferred·승격 표본과 분리): Tier-1 목적 중 "파산 안 하는가"는 운영 청산도
+> 자본에 영향을 주므로 **별도 생존 지표**로 볼 수 있다. 단 승격 표본 카운트를 비-전략 청산으로 채우는
+> 것은 금지(owner 확정) — 전략 엣지 판정과 생존 판정은 다른 질문이라 한 숫자에 섞지 않는다.
 
 ### 근거
 
