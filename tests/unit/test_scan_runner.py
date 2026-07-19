@@ -155,6 +155,39 @@ def test_run_scan_once_no_rejects_skips_jsonl(tmp_path: Path):
     assert not (rej / f"KR_{TDATE}.jsonl").exists()
 
 
+def test_run_scan_once_threads_foreign_member_provider_to_enrichment(tmp_path: Path):
+    """foreign_member provider가 run_scan_once를 관통해 후보 soft 태그를 만든다."""
+    from trade.strategy.signals.flow_signals.foreign_member_trend import ForeignMemberSample
+
+    class _FakeForeignMemberProvider:
+        name = "fake_foreign_member"
+        capabilities = frozenset({"foreign_member"})
+
+        def get_foreign_member_samples(self, symbol: str):
+            return tuple(
+                ForeignMemberSample(
+                    time=f"09{i:02d}00",
+                    foreign_net_icdc=100.0,
+                    cumulative_net_qty=500.0,
+                )
+                for i in range(5)
+            )
+
+    rep = run_scan_once(
+        _FakeProvider({"BIG": _bar("BIG")}),
+        market="KR",
+        scan_mode="INTRADAY",
+        trading_date=TDATE,
+        now_iso=NOW_ISO,
+        output_dir=tmp_path / "c",
+        reject_dir=tmp_path / "r",
+        foreign_member_provider=_FakeForeignMemberProvider(),
+    )
+
+    data = read_json(rep.path)
+    assert "FOREIGN_MEMBER_ACCUMULATION" in data["candidates"][0]["engine_votes"]
+
+
 def test_run_scan_once_reject_jsonl_preserves_gate_chain(tmp_path: Path):
     """reject jsonl이 gate chain 전체 보존(scout 미달 → 상류 PASS·미분리 NOT_EVALUATED)."""
     out = tmp_path / "c"

@@ -33,6 +33,7 @@ from trade.observe.orchestration.live_providers import (
     build_credit_provider,
     build_disclosure_provider,
     build_factor_momentum_provider,
+    build_foreign_member_provider,
     build_fundamentals_provider,
     build_live_intraday_provider,
     build_live_provider,
@@ -96,6 +97,7 @@ from trade.strategy.signals.enrich import (
     CreditBalanceProvider,
     DisclosureProvider,
     DynamicMomentumProvider,
+    ForeignMemberProvider,
     FundamentalsProvider,
     IntradayBarsProvider,
     MarketBreadthProvider,
@@ -214,6 +216,7 @@ def run_scan_once(
     disclosure_provider: DisclosureProvider | None = None,
     credit_provider: CreditBalanceProvider | None = None,
     broker_provider: BrokerFlowProvider | None = None,
+    foreign_member_provider: ForeignMemberProvider | None = None,
     residual_momentum_provider: ResidualMomentumProvider | None = None,
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
@@ -295,6 +298,7 @@ def run_scan_once(
         disclosure_provider=disclosure_provider,
         credit_provider=credit_provider,
         broker_provider=broker_provider,
+        foreign_member_provider=foreign_member_provider,
         residual_momentum_provider=residual_momentum_provider,
         dynamic_momentum_provider=dynamic_momentum_provider,
         market_breadth_provider=market_breadth_provider,
@@ -676,6 +680,7 @@ def execute_live_scan(
     intraday_provider: IntradayBarsProvider | None = None
     order_book_provider: OrderBookProvider | None = None
     broker_provider: BrokerFlowProvider | None = None
+    foreign_member_provider: ForeignMemberProvider | None = None
     scan_profile: str | None = None
     expires = 7.0  # legacy 기본(profile 미주입 시)
     if profile is not None:
@@ -710,6 +715,11 @@ def execute_live_scan(
                 settings, client=intraday_provider.client
             )
             available = available | broker_provider.capabilities
+            # 외국계 거래원 순매수 추세: broker와 같은 장중 스코프·client 재사용. additive soft
+            # 신호이므로 required capability/ensure_runnable 입력에는 합치지 않는다.
+            foreign_member_provider = build_foreign_member_provider(
+                settings, client=intraday_provider.client
+            )
         ensure_runnable(policy, available)
         scan_mode = policy.legacy_scan_mode
         scan_profile = str(policy.profile)
@@ -907,6 +917,7 @@ def execute_live_scan(
         disclosure=disclosure_provider,
         credit=credit_provider,
         broker=broker_provider,
+        foreign_member=foreign_member_provider,
         residual_momentum=factor_momentum_provider,
         dynamic_momentum=factor_momentum_provider,
         market_breadth=market_breadth_provider,

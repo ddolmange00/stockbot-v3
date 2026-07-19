@@ -18,6 +18,7 @@ from trade.observe.orchestration.scan_orchestrator import (
 from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.observe.providers.kis_broker_provider import KisBrokerFlowProvider
 from trade.observe.providers.kis_credit_provider import KisCreditBalanceProvider
+from trade.observe.providers.kis_frgnmem_provider import KisForeignMemberProvider
 from trade.observe.providers.kis_fundamentals import KisFundamentalsProvider
 from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
 from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
@@ -431,6 +432,22 @@ def build_broker_provider(
     if client is None:
         client = build_quote_client(settings, probe_auth=True)
     return KisBrokerFlowProvider(client)
+
+
+def build_foreign_member_provider(
+    settings: Settings,
+    *,
+    client: KisReadOnlyClient | None = None,
+) -> KisForeignMemberProvider:
+    """라이브 KIS 외국계 거래원 추세 provider(**INTRADAY_HOT 전용** — 장중 갱신).
+
+    외국계 순매수 증감 추세는 보조 soft 신호(family 비움)라 required_capabilities에 추가하지
+    않는다. ``client`` 주입 시 분봉 provider의 auth-probed read-only client를 재사용해 2차 토큰
+    발급·2차 auth probe 실패점을 제거한다. 미주입(standalone) 시에만 quote client를 자체 조립한다.
+    """
+    if client is None:
+        client = build_quote_client(settings, probe_auth=True)
+    return KisForeignMemberProvider(client)
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,7 @@ def test_as_run_scan_kwargs_maps_each_field_to_its_provider_kwarg() -> None:
         supply="SUP", short="SHO", daily_history="DH", status="ST", news="NW",
         intraday="IN", order_book="OB", sector_rs="SR", rs_rating="RR",
         fundamentals="FU", disclosure="DI", credit="CR", broker="BR",
+        foreign_member="FM",
         residual_momentum="RM", dynamic_momentum="DM", market_breadth="MB",
         board_context="BC",
     )
@@ -31,6 +32,7 @@ def test_as_run_scan_kwargs_maps_each_field_to_its_provider_kwarg() -> None:
         "disclosure_provider": "DI",
         "credit_provider": "CR",
         "broker_provider": "BR",
+        "foreign_member_provider": "FM",
         "residual_momentum_provider": "RM",
         "dynamic_momentum_provider": "DM",
         "market_breadth_provider": "MB",
@@ -42,15 +44,14 @@ def test_unset_providers_resolve_to_none() -> None:
     """An empty bundle splats every provider as None — identical to today's defaulted kwargs (so a
     call site that didn't pass supply/short before still effectively passes None)."""
     kwargs = ScannerProviderBundle().as_run_scan_kwargs()
-    assert len(kwargs) == 17
+    assert len(kwargs) == 18
     assert all(v is None for v in kwargs.values())
 
 
 def test_bundle_kwargs_are_accepted_by_both_call_targets() -> None:
     """The splat must never raise TypeError: every kwarg the bundle emits is a real parameter of
-    BOTH run_scan_once and run_scan. And the bundle covers run_scan_once's FULL provider surface
-    (nothing dropped). run_scan additionally has foreign_member_provider — intentionally NOT in the
-    bundle (never wired in the live path), so the bundle is a SUBSET of run_scan's providers.
+    BOTH run_scan_once and run_scan. And the bundle covers both call targets' FULL provider surface
+    (nothing dropped).
     """
     emitted = set(ScannerProviderBundle().as_run_scan_kwargs())
     once_params = set(inspect.signature(run_scan_once).parameters)
@@ -67,6 +68,9 @@ def test_bundle_kwargs_are_accepted_by_both_call_targets() -> None:
         "extra_in_bundle": emitted - once_providers,
     }
 
-    # run_scan has exactly one more provider — foreign_member — by design omitted from the bundle
+    # both call targets expose the same complete provider surface
     scan_providers = {p for p in scan_params if p.endswith("_provider")}
-    assert scan_providers - once_providers == {"foreign_member_provider"}
+    assert emitted == scan_providers, {
+        "missing_from_bundle": scan_providers - emitted,
+        "extra_in_bundle": emitted - scan_providers,
+    }
