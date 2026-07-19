@@ -133,11 +133,11 @@ Tier1 net expectancy≥0 · Sharpe 0.4·편중 50/40·cushion 절대값 유지 �
     누락event율·heartbeat 단절수·supervisor HALTED수 전부 신규 계측 필요 — 각 owner: heartbeat 단절/
     supervisor=SH-6.2, stale-block=SH-2.4(`max_data_age_seconds` 현재 하드코딩 None), 상태손상=SH-4.5,
     누락event=SH-5.2(builder typed diagnostics). 부재 데이터로 지표 날조 금지.
-  - [ ] **잔여(리포트 생성기 = 다음 착수):** ①gross return % adapter(ClosedTrade→cost_cushion
-    입력·net-R÷비용 단위혼선 금지) ②net_rs 결정론 정렬을 **생성기가 집행**(MDD/streak 순서 의존 —
-    as-of/provenance 순 전달·look-ahead 재검) ③리포트 생성기 + Tier 임계 게이트(값 = owner 확정분) ④
-    **None≠PASS 고정**(verdict None="판정 불가·승격 금지"·절대 PASS 아님). owner 결정 완료(2026-07-20):
-    cost_cushion=절대값(회전 적정성)·MDD k 잠정 유지(조임 안 함, Tier1 조정 가능).
+  - [x] **리포트 생성기 + 대시보드(2026-07-20):** `promotion_report.py`(a0e6b4a) — gross% adapter·
+    정렬 소유(생성기)·Tier 임계 config(owner 값)·None≠PASS·표본부족=INSUFFICIENT·net SSOT·테스트 7.
+    대시보드 "Tier-1 승격 판정" 패널(74defe3) — 종합+기준별 verdict·측정만·날조 0. owner 결정 반영
+    (cost_cushion 절대값·MDD k 잠정·Tier1 30).
+  - 잔여 = 지표 6(안정성)만. Tier-2(실자본)는 config·층화 별도(Phase-6·확장점 명시).
 - [ ] **SH-7.5 대표님 승인:** Phase 1 완료와 Phase 2 착수 승인
 
 수치 임계는 데이터가 나온 뒤 유리하게 바꾸지 않는다. 먼저 기준과 변경 규칙을 고정하고 측정한다.
