@@ -710,11 +710,43 @@ def test_capital_halt_placement_matches_persist(tmp_path):
 
 
 def test_journal_health_absent_is_honest_empty(tmp_path):
-    """원장 실패 기록이 없으면 0 — 없음을 '정상'으로 날조하지도, 키를 빼지도 않는다."""
+    """추적 필드 부재는 UNKNOWN — 실패 0 으로 세탁하지 않는다."""
     _write_shadow_book(tmp_path)
     st = _settings(tmp_path)
     jh = surface_export.build_surface_snapshot(st, now=_NOW)["performance"]["journal_health"]
-    assert jh == {"emit_failure_total": 0, "sample_count": 0, "most_recent": None}
+    assert jh == {
+        "tracking_status": "UNKNOWN",
+        "emit_failure_total": None,
+        "sample_count": 0,
+        "most_recent": None,
+        "restore_corruption_total": 0,
+    }
+
+
+def test_book_persist_failure_history_is_projected_after_storage_recovers(tmp_path, monkeypatch):
+    from trade.infra.runtime import shadow_lifecycle as sl
+
+    real_write = sl.write_json
+    attempts = 0
+
+    def _fail_three_then_write(path, payload):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 3:
+            raise OSError("disk full")
+        real_write(path, payload)
+
+    monkeypatch.setattr(sl, "write_json", _fail_three_then_write)
+    book = sl.ShadowBook(tmp_path, run_id="surface-20260720010000-ab12")
+    for _ in range(4):
+        book._persist()
+
+    raw = json.loads((tmp_path / "shadow_book.json").read_text(encoding="utf-8"))
+    summary = surface_export.book_persist_health_summary(raw)
+    assert summary["failure_total"] == 3
+    assert summary["consecutive_failures"] == 0
+    assert summary["degraded"] is False
+    assert "disk full" in summary["most_recent"]["error"]
 
 
 def test_journal_health_total_never_below_sample_count():
@@ -726,6 +758,17 @@ def test_journal_health_total_never_below_sample_count():
             {"equity": {"journal_emit_failures": samples, "journal_emit_failure_total": bad_total}}
         )
         assert jh["emit_failure_total"] == 3, bad_total
+
+
+def test_journal_health_declared_tracked_but_malformed_fields_is_broken():
+    jh = surface_export.journal_health_summary({
+        "equity": {
+            "measurement_tracking_status": "TRACKED",
+            "journal_emit_failures": "not-a-list",
+            "journal_emit_failure_total": 0,
+        }
+    })
+    assert jh["tracking_status"] == "BROKEN"
 
 
 def test_broken_shadow_book_capital_halt_schema_consistent(tmp_path):
@@ -747,6 +790,18 @@ def test_broken_shadow_book_yields_error(tmp_path):
     assert snap["positions"]["error"] is not None
     assert snap["positions"]["book_source"] == "shadow_book"
     assert snap["performance"]["error"] is not None
+
+
+@pytest.mark.parametrize("content", ["null", "[1, 2]"])
+def test_non_dict_shadow_book_is_broken_not_unknown(tmp_path, content):
+    st = _settings(tmp_path)
+    bp = _shadow_book_path(tmp_path)
+    bp.parent.mkdir(parents=True, exist_ok=True)
+    bp.write_text(content, encoding="utf-8")
+
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    assert snap["positions"]["error"] is not None
+    assert snap["performance"]["journal_health"]["tracking_status"] == "BROKEN"
 
 
 # ── W6-S1/S2: shadow position R 지표 + situation 재파생 ─────────────────────────────

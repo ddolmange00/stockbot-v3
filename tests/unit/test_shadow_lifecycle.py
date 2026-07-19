@@ -1737,6 +1737,134 @@ class TestJournalEmitFailureAccounting:
         assert journal_health_summary(raw2)["emit_failure_total"] == 4  # 표면과 동일치
 
 
+class TestShadowBookPersistenceSafety:
+    def test_persist_failures_count_and_degrade_new_entries(self, tmp_path, monkeypatch):
+        from trade.infra.runtime import shadow_lifecycle as sl
+
+        book = _book(tmp_path)
+
+        def _disk_full(path, payload):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(sl, "write_json", _disk_full)
+        for _ in range(3):
+            book._persist()
+
+        assert book.book_persist_failure_total == 3
+        assert book.book_persist_consecutive_failures == 3
+        assert "disk full" in book.book_persist_failures[-1]["error"]
+        assert book.book_persist_failures[-1]["at"]
+        blocked = book._entry_risk_gate_blocked(1_000.0)
+        assert blocked is not None and "shadow_book_persist_degraded" in blocked
+
+    def test_degraded_stops_new_entry_but_existing_position_is_still_managed(
+        self, tmp_path, monkeypatch
+    ):
+        from trade.infra.runtime import shadow_lifecycle as sl
+
+        book = _book(tmp_path)
+        assert book.consider_entry(
+            _cand("005930"), _snap("005930", price=72_000.0), would_trigger=True, now=_NOW
+        )
+
+        monkeypatch.setattr(sl, "write_json", lambda path, payload: (_ for _ in ()).throw(OSError("full")))
+        for _ in range(3):
+            book._persist()
+
+        opened = book.consider_entry(
+            _cand("000660"), _snap("000660", price=72_000.0), would_trigger=True, now=_NOW
+        )
+        assert opened is False
+        assert not _has_pos(book, "000660")
+
+        book.consider_manage("005930", _snap("005930", price=69_000.0), now=_NOW)
+        assert not _has_pos(book, "005930"), "degraded가 기존 포지션 청산까지 막으면 안 된다"
+
+    def test_degraded_holds_already_armed_pending_limit(self, tmp_path, monkeypatch):
+        from trade.infra.runtime import shadow_lifecycle as sl
+
+        book = _book(tmp_path)
+        assert book.consider_arm_limit(
+            _cand(), _snap(price=72_000.0), limit_price=71_000.0, now=_NOW
+        )
+
+        def _disk_full(path, payload):
+            raise OSError("full")
+
+        monkeypatch.setattr(sl, "write_json", _disk_full)
+        for _ in range(3):
+            book._persist()
+        book.consider_pending("005930", _snap(price=71_000.0), now=_NOW)
+
+        assert _has_pend(book, "005930")
+        assert not _has_pos(book, "005930")
+
+    def test_successful_persist_clears_consecutive_gate_but_keeps_history(self, tmp_path, monkeypatch):
+        from trade.infra.runtime import shadow_lifecycle as sl
+
+        real_write = sl.write_json
+        attempts = 0
+
+        def _fail_three_then_write(path, payload):
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 3:
+                raise OSError("disk full")
+            real_write(path, payload)
+
+        monkeypatch.setattr(sl, "write_json", _fail_three_then_write)
+        book = _book(tmp_path)
+        for _ in range(4):
+            book._persist()
+
+        assert book.book_persist_failure_total == 3
+        assert book.book_persist_consecutive_failures == 0
+        assert book._entry_risk_gate_blocked(1_000.0) is None
+        restored = _book(tmp_path)
+        assert restored.book_persist_failure_total == 3
+        assert restored.book_persist_consecutive_failures == 0
+        assert "disk full" in restored.book_persist_failures[-1]["error"]
+
+    @pytest.mark.parametrize("content", ["{broken", "null", "[1, 2]"])
+    def test_corrupt_restore_is_backed_up_and_marked_broken(self, tmp_path, caplog, content):
+        path = tmp_path / "shadow_book.json"
+        path.write_text(content, encoding="utf-8")
+
+        with caplog.at_level("CRITICAL"):
+            restored = _book(tmp_path)
+
+        backups = list(tmp_path.glob("shadow_book.corrupt-*.json"))
+        assert len(backups) == 1
+        assert backups[0].read_text(encoding="utf-8") == content
+        assert restored.measurement_tracking_status == "BROKEN"
+        assert restored.restore_corruption_total == 1
+        current = json.loads(path.read_text(encoding="utf-8"))
+        assert current["equity"]["measurement_tracking_status"] == "BROKEN"
+        assert any("shadow_book_restore_corrupt" in r.message for r in caplog.records)
+
+    def test_legacy_book_without_measurement_fields_is_unknown_not_zero(self, tmp_path):
+        path = tmp_path / "shadow_book.json"
+        path.write_text(
+            json.dumps({"version": 2, "positions": {}, "pending_limits": {}, "plans": {}, "equity": {}}),
+            encoding="utf-8",
+        )
+
+        restored = _book(tmp_path)
+        assert restored.measurement_tracking_status == "UNKNOWN"
+        assert restored.journal_emit_failure_total is None
+
+    def test_legacy_book_without_equity_block_is_unknown_not_zero(self, tmp_path):
+        path = tmp_path / "shadow_book.json"
+        path.write_text(
+            json.dumps({"version": 2, "positions": {}, "pending_limits": {}, "plans": {}}),
+            encoding="utf-8",
+        )
+
+        restored = _book(tmp_path)
+        assert restored.measurement_tracking_status == "UNKNOWN"
+        assert restored.journal_emit_failure_total is None
+
+
 # ----------------------------------------------- 조작 레이어 B-4: 운영자 수동 청산(MANUAL_OVERRIDE)
 def test_operator_exit_closes_position_with_manual_override(tmp_path):
     book = _book(tmp_path)

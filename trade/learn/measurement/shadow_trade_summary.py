@@ -28,23 +28,34 @@ from trade.learn.exit_attribution import build_closed_trades, trade_event_partit
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
 
 
-def load_shadow_closed_trades(partition_dir: str | Path) -> list[ClosedTrade]:
-    """``<partition_dir>/trade_events*.jsonl`` 를 관용(honest-skip) 로드 → ClosedTrade[](OPEN 포함).
-
-    legacy 단일 + 날짜파티션 span-glob(:func:`trade_event_partition_paths` 결정론 정렬). malformed JSON 라인은
-    skip(라이브 UI·요약이 한 줄 손상으로 전체가 빈값/500 이 되지 않게). :func:`build_closed_trades` 가 event_id
-    로 멱등 dedup — 파티션 부재(봇 미가동) 시 빈 리스트(offline-honest)."""
+def load_shadow_closed_trades_with_malformed(
+    partition_dir: str | Path,
+) -> tuple[list[ClosedTrade], int]:
+    """관용 span loader + skip한 malformed 라인 수. cohort reader의 tuple 계약과 동형."""
     events: list[TradeEvent] = []
+    malformed = 0
     for path in trade_event_partition_paths(partition_dir):
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:
                 continue
             try:
-                events.append(TradeEvent.from_dict(json.loads(line)))
-            except (ValueError, json.JSONDecodeError):
-                continue  # malformed 라인 honest-skip
-    return build_closed_trades(events)
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise TypeError("trade event is not a JSON object")
+                events.append(TradeEvent.from_dict(row))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                malformed += 1
+    return build_closed_trades(events), malformed
+
+
+def load_shadow_closed_trades(partition_dir: str | Path) -> list[ClosedTrade]:
+    """``<partition_dir>/trade_events*.jsonl`` 를 관용(honest-skip) 로드 → ClosedTrade[](OPEN 포함).
+
+    legacy 단일 + 날짜파티션 span-glob(:func:`trade_event_partition_paths` 결정론 정렬). malformed JSON 라인은
+    skip(라이브 UI·요약이 한 줄 손상으로 전체가 빈값/500 이 되지 않게). :func:`build_closed_trades` 가 event_id
+    로 멱등 dedup — 파티션 부재(봇 미가동) 시 빈 리스트(offline-honest)."""
+    return load_shadow_closed_trades_with_malformed(partition_dir)[0]
 
 
 def gross_pnl(t: ClosedTrade) -> float | None:
@@ -241,6 +252,7 @@ __all__ = [
     "gross_pnl",
     "gross_r",
     "load_shadow_closed_trades",
+    "load_shadow_closed_trades_with_malformed",
     "mfe_mae_summary",
     "net_pnl",
     "net_r",

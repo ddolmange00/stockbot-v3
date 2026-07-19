@@ -12,6 +12,7 @@ from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.measurement.shadow_trade_summary import (
     entry_date,
     load_shadow_closed_trades,
+    load_shadow_closed_trades_with_malformed,
     summarize_shadow_trades,
 )
 from trade.shared.contracts.candidate_schema import (
@@ -58,6 +59,20 @@ def test_offline_no_partition_is_empty(tmp_path):
     assert s.net_available is False
     assert s.total_net_krw is None and s.avg_net_r is None
     assert s.net_wins is None and s.net_losses is None and s.net_win_rate is None
+
+
+def test_malformed_lines_are_counted_without_breaking_legacy_callers(tmp_path):
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    (log_dir / "trade_events.jsonl").write_text(
+        "{broken json\nnull\n{}\n",
+        encoding="utf-8",
+    )
+
+    assert load_shadow_closed_trades(log_dir) == []
+    trades, malformed = load_shadow_closed_trades_with_malformed(log_dir)
+    assert trades == []
+    assert malformed == 3
 
 
 def test_closed_loss_trade_summarized(tmp_path):

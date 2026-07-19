@@ -22,12 +22,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from trade.infra.surface_export import journal_health_summary
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.learn.measurement.promotion_report import build_promotion_report
 from trade.learn.measurement.shadow_trade_summary import entry_date as _entry_date
 from trade.learn.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from trade.learn.measurement.shadow_trade_summary import gross_r as _gross_r
-from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
+from trade.learn.measurement.shadow_trade_summary import (
+    load_shadow_closed_trades,
+    load_shadow_closed_trades_with_malformed,
+)
 from trade.learn.measurement.shadow_trade_summary import net_pnl as _net_pnl
 from trade.learn.measurement.shadow_trade_summary import net_r as _net_r
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
@@ -62,7 +66,7 @@ class ShadowPerfReader:
     def _available(self) -> bool:
         return bool(trade_event_partition_paths(self._dir))
 
-    def _live_positions(self) -> tuple[dict[str, dict[str, Any]], bool]:
+    def _live_positions(self) -> tuple[dict[str, dict[str, Any]], bool, dict[str, object]]:
         """shadow_book.json(ShadowBook D7 영속) → (trade_id별 라이브 오픈 상태, book 로드 성공 여부).
 
         ``last_seen_price`` = shadow observe 루프가 마지막으로 관측한 실시간 가격(reader 자체 시세 fetch 0).
@@ -72,11 +76,18 @@ class ShadowPerfReader:
         path = self._dir / _SHADOW_BOOK_FILENAME
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}, False, {"tracking_status": "UNKNOWN"}
         except (OSError, ValueError):
-            return {}, False
+            return {}, False, {"tracking_status": "BROKEN"}
         positions = raw.get("positions") if isinstance(raw, dict) else None
         if not isinstance(positions, dict):
-            return {}, False
+            return {}, False, {"tracking_status": "BROKEN"}
+        journal_health = journal_health_summary(raw)
+        integrity: dict[str, object] = {
+            "tracking_status": journal_health["tracking_status"],
+            "emit_failure_total": journal_health["emit_failure_total"],
+        }
         out: dict[str, dict[str, Any]] = {}
         for entry in positions.values():
             if not isinstance(entry, dict):
@@ -95,7 +106,7 @@ class ShadowPerfReader:
                 # shadow_lifecycle 스탬프 그대로·reader 재계산 0). 부재/비dict = None(honest 미표시).
                 "forecast_trace": _tr if isinstance(_tr, dict) else None,
             }
-        return out, True
+        return out, True, integrity
 
     # ------------------------------------------------------------------ load
     def _load_trades(self) -> list[ClosedTrade]:
@@ -105,8 +116,9 @@ class ShadowPerfReader:
 
     # ------------------------------------------------------------------ public
     def state(self) -> dict[str, Any]:
-        trades = self._load_trades()
-        live, book_loaded = self._live_positions()
+        trades, malformed = load_shadow_closed_trades_with_malformed(self._dir)
+        live, book_loaded, integrity = self._live_positions()
+        integrity["malformed"] = malformed
         closed = [
             t for t in trades
             if t.status == TradeStatus.CLOSED and t.outcome is not None and _gross_pnl(t) is not None
@@ -143,7 +155,7 @@ class ShadowPerfReader:
             "by_setup": self._by_setup(closed),
             "reasoning_feed": reasoning_rows,
             # SH-7.4: Tier-1 승격 판정(순수 측정·근거 제공만·auto-promotion 없음). 로드된 trades 재사용.
-            "promotion_report": build_promotion_report(trades).to_dict(),
+            "promotion_report": build_promotion_report(trades, integrity=integrity).to_dict(),
         }
 
     def _attach_names(self, *rowsets: list[dict[str, Any]]) -> None:

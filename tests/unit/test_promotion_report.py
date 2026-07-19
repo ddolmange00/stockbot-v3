@@ -89,6 +89,24 @@ def test_healthy_cohort_passes(tmp_path):
     assert rep.overall == "PASS"
 
 
+def test_integrity_signals_downgrade_otherwise_passing_cohort(tmp_path):
+    base = _base_trade(tmp_path)
+    specs = [(0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8) for i in range(30)]
+    trades = _cohort(base, specs)
+
+    for integrity, expected_reason in (
+        ({"tracking_status": "UNKNOWN"}, "tracking_status=UNKNOWN"),
+        ({"tracking_status": "BROKEN"}, "tracking_status=BROKEN"),
+        ({"tracking_status": "TRACKED", "malformed": 2}, "malformed=2"),
+        ({"tracking_status": "TRACKED", "emit_failure_total": 1}, "emit_failure_total=1"),
+    ):
+        rep = build_promotion_report(trades, integrity=integrity)
+        assert rep.overall == "INSUFFICIENT"
+        criterion = next(c for c in rep.criteria if c.name == "측정 무결성")
+        assert criterion.verdict == "INSUFFICIENT"
+        assert expected_reason in criterion.note
+
+
 def test_negative_expectancy_fails_on_sufficient_sample(tmp_path):
     """표본 충분 + net expectancy < 0 → net expectancy FAIL → 종합 FAIL."""
     base = _base_trade(tmp_path)

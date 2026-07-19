@@ -115,12 +115,12 @@
     (live ~40 sites·shadow 전이/로드실패/워치승격)·컴포넌트 테스트 39+. chat_id 실값 설정됨.
   - [x] **① 토큰 gate 해소(owner probe 2026-07-20)**: `TelegramNotifier.from_settings(...).enabled`
     = **True**(실토큰). 배선이 실제 폰 전송으로 이어짐이 확정됐다.
-  - [ ] **② heartbeat_check 미배포**: hung/dead 루프의 **유일한** 텔레그램 소스(`heartbeat_check.py:109`)가
-    어디에도 스케줄 안 됨(restart_bot.sh DAEMONS·launchd plist 6종·launch.json 전부 0건) → 봇이 완전히
-    뻗으면 알림 0. launchd 잡 신설 필요(threshold 180s·`--env-file env/trade.env`). ⚠️ shadow 는
-    order 루프를 안 돌리므로 `--loops observe` 로 한정해야 6월 유령 order stamp 로 오탐 안 남.
-  - [ ] **③ digest.plist `--env-file` 누락**: EOD 요약이 stdout-only(`run_daily_digest.py:150` 조건) →
-    텔레그램 미전송. plist ProgramArguments 에 인자 추가.
+  - [x] **② heartbeat_check 배포 완료(2026-07-20)**: `com.stockbot.v3.heartbeat.plist` 신설·사용자
+    LaunchAgent 설치. 60초 주기·threshold 180s·`--env-file env/trade.env`·Shadow `--loops observe`로
+    등록했고, 최초 실행 `exit code=0`·`observe=fresh`·`alerted=false`를 launchctl/로그에서 확인했다.
+  - [x] **③ digest.plist env 배선 완료(2026-07-20)**: 저장소·설치본·launchctl ProgramArguments 모두
+    `--env-file /Users/ljm/STOCKBOT_V3/env/trade.env`를 포함한다. 즉시 테스트 발송은 하지 않았으며 다음
+    평일 16:20 예약 실행부터 실제 발송 결과를 운영 로그로 확인한다.
   - [x] **④ runner supervise alert 배선 완료(2026-07-20)**: shadow·live 양쪽 supervise 에 partition
     기반 alert sink 주입 → HALT 시 log.critical + alerts.jsonl durable + 텔레그램. SupervisorReport
     구조화 로깅 + flush(10s). lead 실측: runner 조립 partition.log_dir 이 실제 봇 경로

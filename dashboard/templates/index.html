@@ -1107,16 +1107,27 @@
         // SH-7.3 안정성(누락 event): 원장 기록 실패 = 그 거래가 측정 표본에서 조용히 증발.
         // 0 이 아니면 net-R·승격 판정의 기반이 손상됐다는 신호(단순 경고 아님).
         (function(){
-          const jh = perf.journal_health || {}, n = jh.emit_failure_total || 0;
+          const jh = perf.journal_health || {}, n = jh.emit_failure_total;
+          const tracking = jh.tracking_status || "UNKNOWN";
           const rc = jh.most_recent;
           // 정밀도 정직화(적대검수 T6): emit 실패의 결과는 이벤트 타입마다 다르다 —
           // "손실 거래 수"가 아니라 0/비0 방향성 경보다. 숫자를 lost-trade count 로 읽으면 오독.
           const tip = "원장(trade event) 기록 실패 누적 — 측정 기반 손상 **경보**(손실 거래 수 아님). "
             + "결과는 이벤트 타입별로 다름: ENTRY_SNAPSHOT 실패=그 거래가 코호트에서 소멸 · "
             + "TRADE_CLOSED 실패=OPEN 고착(청산 미반영) · FILL 실패=체결 회계 열화. "
-            + "0 이 아니면 net-R·승격 판정의 기반을 그대로 믿으면 안 된다."
+            + "0 이 아니거나 추적 상태가 UNKNOWN/BROKEN이면 net-R·승격 판정의 기반을 그대로 믿으면 안 된다."
+            + ` 추적상태: ${esc(tracking)}.`
             + (rc ? ` 최근: ${esc(rc.event_type || "?")} ${esc(rc.trade_id || "")} @ ${esc(rc.at || "?")}` : "");
-          return kpi("원장실패", fmt(n), n ? "warn" : "", tip);
+          const bad = tracking !== "TRACKED" || (n != null && n > 0);
+          return kpi("원장무결성", tracking === "TRACKED" ? fmt(n || 0) : esc(tracking), bad ? "warn" : "", tip);
+        })(),
+        // shadow_book atomic 저장 실패. 3회 연속이면 신규 진입만 degraded 차단하고 기존 관리·청산은 계속.
+        (function(){
+          const bh = perf.book_persist_health || {}, n = bh.failure_total || 0, c = bh.consecutive_failures || 0;
+          const rc = bh.most_recent;
+          const tip = "shadow book 저장 실패 누적/연속 횟수. 연속 3회 이상이면 신규 진입만 정지하며 기존 포지션 관리·청산은 계속한다."
+            + (rc ? ` 최근: ${esc(rc.error || "?")} @ ${esc(rc.at || "?")}` : "");
+          return kpi("book저장", `${fmt(n)}/${fmt(c)}`, bh.degraded || n ? "warn" : "", tip);
         })(),
         kpi("발화 임박", fmt(armedN), armedN ? "warn" : ""),
         kpi("감시/진입", `${fmt(watching.length)}/${fmt(entered.length)}`),

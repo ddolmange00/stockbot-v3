@@ -105,6 +105,19 @@ def test_closed_loss_trade_aggregated(tmp_path):
     assert by_strat[0]["avg_net_r"] == pytest.approx(-1.5796)
 
 
+def test_malformed_trade_event_reaches_promotion_integrity_reason(tmp_path):
+    log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    path = trade_event_partition_paths(log_dir)[0]
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write("{broken json\n")
+
+    report = _reader(tmp_path).state()["promotion_report"]
+    integrity = next(c for c in report["criteria"] if c["name"] == "측정 무결성")
+    assert integrity["verdict"] == "INSUFFICIENT"
+    assert "malformed=1" in integrity["note"]
+
+
 def test_mixed_net_gate_suppresses_all_net_surfaces(tmp_path):
     """quant-review F2 락: net 일부 결측이면 전역 게이트 False → 모든 net 스코프(kpis·series·버킷) 억제.
 

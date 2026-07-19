@@ -22,7 +22,7 @@ Tier-2(실자본·cohortxregime·검정력 표본)는 Phase-6 먼 얘기 → 확
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,7 @@ from trade.learn.measurement.promotion_metrics import promotion_metrics
 from trade.learn.measurement.shadow_trade_summary import (
     entry_date,
     gross_pnl,
-    load_shadow_closed_trades,
+    load_shadow_closed_trades_with_malformed,
     net_r,
 )
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
@@ -130,9 +130,15 @@ def _judge(observed: float | int | None, ok: Callable[[float], bool]) -> str:
 def build_promotion_report(
     source: str | Path | Iterable[ClosedTrade],
     config: PromotionThresholds = DEFAULT_TIER1,
+    integrity: Mapping[str, object] | None = None,
 ) -> PromotionReport:
     """Tier-1 승격 리포트. ``source`` = 파티션 dir 또는 이미 로드된 ClosedTrade[]. 측정·판정만."""
-    trades = load_shadow_closed_trades(source) if isinstance(source, (str, Path)) else list(source)
+    if isinstance(source, (str, Path)):
+        trades, malformed = load_shadow_closed_trades_with_malformed(source)
+        if integrity is None:
+            integrity = {"tracking_status": "UNKNOWN", "malformed": malformed}
+    else:
+        trades = list(source)
 
     # quant-review F1: 판정 모집단 = **계약 SSOT(alpha_eligible ∧ setup)** — cohort_report 와 동일
     # (`trade_journal_cohort._eligible_pairs`). alpha_eligible = CLOSED ∧ outcome ∧ 비제외 사유
@@ -209,6 +215,30 @@ def build_promotion_report(
                         _judge(cushion, lambda x: x >= config.min_cost_cushion),
                         "gross% 미완전이면 INSUFFICIENT"),
     ]
+
+    integrity_reasons: list[str] = []
+    if integrity is not None:
+        tracking = integrity.get("tracking_status")
+        if tracking in ("UNKNOWN", "BROKEN"):
+            integrity_reasons.append(f"tracking_status={tracking}")
+        malformed = integrity.get("malformed")
+        if isinstance(malformed, int) and not isinstance(malformed, bool) and malformed > 0:
+            integrity_reasons.append(f"malformed={malformed}")
+        emit_failures = integrity.get("emit_failure_total")
+        if (
+            isinstance(emit_failures, int)
+            and not isinstance(emit_failures, bool)
+            and emit_failures > 0
+        ):
+            integrity_reasons.append(f"emit_failure_total={emit_failures}")
+    if integrity_reasons:
+        criteria.append(CriterionResult(
+            "측정 무결성",
+            None,
+            "TRACKED and malformed=0 and emit_failure_total=0",
+            INSUFFICIENT,
+            "; ".join(integrity_reasons),
+        ))
 
     # 종합: 표본 미달이면 판정 불가(INSUFFICIENT) — 작은 표본의 다른 verdict 는 신뢰 불가라 FAIL 로
     # 승격시키지 않는다(계약 "표본부족 ≠ FAIL"). 표본 충분하면 FAIL > INSUFFICIENT > PASS.

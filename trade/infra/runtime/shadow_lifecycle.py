@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import math
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -565,7 +566,16 @@ class ShadowBook:
         # 리스트는 진단용 **표본**(상한 200), total 은 **단조 총계** — 캡에 걸려 오래된 항목이
         # drop 돼도 "몇 건 잃었나"가 줄어들면 안 된다(누락률 분자를 캡이 과소계상하는 사고 차단).
         self.journal_emit_failures: list[dict] = []
-        self.journal_emit_failure_total: int = 0
+        self.journal_emit_failure_total: int | None = 0
+        # shadow book 자체의 atomic 저장 실패. 표본+단조 총계는 journal_emit_failures 동형이고,
+        # consecutive 는 신규 노출만 멈추는 degraded 게이트 입력이다(관리·청산 경로는 무접촉).
+        self.book_persist_failures: list[dict] = []
+        self.book_persist_failure_total: int = 0
+        self.book_persist_consecutive_failures: int = 0
+        self.restore_corruption_total: int = 0
+        # 신규 book은 계측 시작점이 명확하므로 TRACKED. 구 book 필드 부재는 restore에서 UNKNOWN,
+        # 스키마/파일 손상은 BROKEN으로 강등하고 이후 persist에도 보존한다.
+        self.measurement_tracking_status: str = "TRACKED"
         self._daily_loss_limit_pct = (
             _rp.daily_loss_limit_pct if daily_loss_limit_pct is None else float(daily_loss_limit_pct)
         )
@@ -895,6 +905,11 @@ class ShadowBook:
         ``compute_gross_exposure`` snap→last→avg 폴백 사다리의 **근사 미러** — shadow 는 broker prpr 부재라
         last_seen→entry 2단) + 무장 resting limit notional(주문 약정).
         """
+        if self.book_persist_consecutive_failures >= 3:
+            return (
+                "shadow_book_persist_degraded: "
+                f"consecutive_failures={self.book_persist_consecutive_failures}"
+            )
         eq_base = self._nominal_equity
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
@@ -1627,6 +1642,7 @@ class ShadowBook:
         if (
             session_open
             and not self._entry_paused  # 운영자 pause = 신규 노출 체결 보류(pending 유지·reap 은 위에서 계속)
+            and self.book_persist_consecutive_failures < 3
             and snapshot is not None
             and snapshot.has_finite_price()
             and snapshot.price <= pl.limit_price
@@ -2100,7 +2116,11 @@ class ShadowBook:
         # 6) NEW market activity(체결·앞당김) 는 session_open 일 때만(order_loop 진입 게이트 미러). session
         #    닫혀 있으면 체결도 invalidation reap 도 하지 않고 보류(휴장/마감 auction 체결·취소 날조 차단).
         #    운영자 pause 도 동일 보류(신규 노출 동결·계획 유지 — set_entry_paused 커버리지 ②).
-        if not session_open or self._entry_paused:
+        if (
+            not session_open
+            or self._entry_paused
+            or self.book_persist_consecutive_failures >= 3
+        ):
             return
         # M-U7: EXIT lean 이면 하위 leg(2차+) 체결 보류(가격 터치여도 미체결 유지·취소 아님).
         # leg1 은 시나리오 1차 — 가격-only 유지(계획 첫 진입 차단 금지).
@@ -2750,11 +2770,52 @@ class ShadowBook:
                     # SH-7.3: 원장 기록 실패(누락 event 축). total 은 캡과 무관한 단조 총계.
                     "journal_emit_failures": self.journal_emit_failures,
                     "journal_emit_failure_total": self.journal_emit_failure_total,
+                    "measurement_tracking_status": self.measurement_tracking_status,
+                    "book_persist_failures": self.book_persist_failures,
+                    "book_persist_failure_total": self.book_persist_failure_total,
+                    # 이 payload가 성공하면 연속 실패는 해소된다. 실패하면 파일은 atomic하게 구본 유지하고
+                    # except에서 인메모리 streak만 증가한다.
+                    "book_persist_consecutive_failures": 0,
+                    "restore_corruption_total": self.restore_corruption_total,
                 },
             }
             write_json(self._book_path, payload)
+            self.book_persist_consecutive_failures = 0
         except Exception as exc:  # 영속 실패는 반사실 흐름으로 새지 않게(다음 변형에서 재시도)
-            log.warning("shadow_book_persist_failed", extra={"error": repr(exc)})
+            self.book_persist_failure_total += 1
+            self.book_persist_consecutive_failures += 1
+            self.book_persist_failures.append({
+                "error": repr(exc)[:300],
+                "at": utc_now().isoformat(),
+            })
+            del self.book_persist_failures[:-200]
+            log.warning(
+                "shadow_book_persist_failed",
+                extra={
+                    "error": repr(exc),
+                    "consecutive_failures": self.book_persist_consecutive_failures,
+                },
+            )
+
+    def _preserve_corrupt_book(self, *, error: str) -> None:
+        """손상 원본을 timestamp sibling으로 보존한 뒤 빈 BROKEN book을 표면용으로 기록한다."""
+        stamp = utc_now().strftime("%Y%m%dT%H%M%S%fZ")
+        backup = self._book_path.with_name(f"shadow_book.corrupt-{stamp}.json")
+        try:
+            shutil.copy2(self._book_path, backup)
+        except OSError as exc:
+            log.critical(
+                "shadow_book_restore_corrupt_backup_failed",
+                extra={"error": error, "backup_error": repr(exc)},
+            )
+            return
+        self.measurement_tracking_status = "BROKEN"
+        self.restore_corruption_total = len(list(self._book_path.parent.glob("shadow_book.corrupt-*.json")))
+        log.critical(
+            "shadow_book_restore_corrupt",
+            extra={"error": error, "backup": str(backup)},
+        )
+        self._persist()
 
     def _restore(self) -> None:
         """boot 시 영속된 book 복원(swing/재시작 cross-run 페어링). 파일 부재/손상=빈 book(honest·fail-soft).
@@ -2765,8 +2826,8 @@ class ShadowBook:
         """
         try:
             raw = read_json_or_none(self._book_path)  # 부재→None
-        except (ValueError, OSError) as exc:  # 손상 JSON(JSONDecodeError⊂ValueError)→빈 book(fail-soft·boot 보호)
-            log.warning("shadow_book_restore_corrupt", extra={"error": repr(exc)})
+        except (ValueError, OSError) as exc:
+            self._preserve_corrupt_book(error=repr(exc))
             return
         if raw is None:
             # ⚠️ read_json_or_none 은 **파일 부재**와 **파일 존재 + 내용이 json `null`** 을 둘 다 None
@@ -2774,13 +2835,17 @@ class ShadowBook:
             # 이 경고 없이 포지션을 증발시킨다(적대검수 T4 실증 repro). 공유 primitive 의 계약은
             # 건드리지 않고(다른 소비자 파급) 여기서 **파일 존재로** 두 경우를 가른다.
             if self._book_path.exists():
-                log.warning("shadow_book_restore_not_a_dict", extra={"raw_type": "null"})
+                log.critical("shadow_book_restore_not_a_dict", extra={"raw_type": "null"})
+                self._preserve_corrupt_book(error="not_a_dict:null")
             return  # 파일 부재 = 콜드 스타트(정상 — 경고 대상 아님)
         if not isinstance(raw, dict):
             # 무로그 return 금지: 파일은 있는데 dict 가 아니면(부분 write·잘못된 writer·타입 뒤바뀜)
             # 포지션 전체가 조용히 빈 상태로 부팅된다 = 장중 재시작 시 보유 포지션 통째 증발인데
             # 아무 흔적이 없었다. 손상 JSON 경로(위)와 동일하게 정직 경고를 남긴다.
-            log.warning("shadow_book_restore_not_a_dict", extra={"raw_type": type(raw).__name__})
+            log.critical(
+                "shadow_book_restore_not_a_dict", extra={"raw_type": type(raw).__name__}
+            )
+            self._preserve_corrupt_book(error=f"not_a_dict:{type(raw).__name__}")
             return
         # R4-a 검수 S2: evict 는 복원 도중 실행하지 않고 수집만 — 전체 복원 완료 후 일괄(하단 참조).
         _evict_queue: list[tuple[str, ShadowPosition, float]] = []
@@ -2978,23 +3043,61 @@ class ShadowBook:
                 _eps = equity.get("capital_halt_episodes")
                 if isinstance(_eps, list):
                     self.capital_halt_episodes = [e for e in _eps if isinstance(e, dict)][-200:]
-                # SH-7.3: 원장 기록 실패 마커·총계 복원(구 book 부재 = 0·행 단위 방어).
+                # SH-7.3: 추적 필드의 존재/형태를 3분류. 구 book의 양쪽 부재는 UNKNOWN이며 0이 아니다.
+                _has_samples = "journal_emit_failures" in equity
+                _has_total = "journal_emit_failure_total" in equity
                 _jef = equity.get("journal_emit_failures")
-                if isinstance(_jef, list):
-                    self.journal_emit_failures = [e for e in _jef if isinstance(e, dict)][-200:]
                 _jt = equity.get("journal_emit_failure_total")
-                _floor = len(self.journal_emit_failures)  # 눈앞의 실패 기록 수 = 반박 불가한 하한
-                if isinstance(_jt, int) and not isinstance(_jt, bool) and _jt >= 0:
-                    # 타입은 유효해도 표본 수보다 작으면 손상이다(생산 불변식 total>=len — 실패마다
-                    # 둘을 함께 갱신). 그대로 믿으면 runtime 은 5, 표면은 200 을 보고해 어긋난다
-                    # (적대검수 T3 비대칭). 양쪽 다 하한을 적용해 정합화.
-                    self.journal_emit_failure_total = max(_jt, _floor)
+                _samples_valid = isinstance(_jef, list) and all(isinstance(e, dict) for e in _jef)
+                _total_valid = (
+                    isinstance(_jt, int) and not isinstance(_jt, bool) and _jt >= 0
+                )
+                if not _has_samples and not _has_total:
+                    self.journal_emit_failure_total = None
+                    self.measurement_tracking_status = "UNKNOWN"
                 else:
-                    # 총계가 없거나 손상 = 과거 실패 수 미상. 표본 길이로 하한을 잡는다(0 으로
-                    # 강등하면 "실패 없었음"을 날조하는 것 — 원칙 D).
-                    self.journal_emit_failure_total = _floor
+                    self.journal_emit_failures = (
+                        [e for e in _jef if isinstance(e, dict)][-200:]
+                        if isinstance(_jef, list) else []
+                    )
+                    _floor = len(self.journal_emit_failures)
+                    self.journal_emit_failure_total = max(_jt, _floor) if _total_valid else _floor
+                    fields_valid = (
+                        _has_samples and _has_total and _samples_valid and _total_valid and _jt >= _floor
+                    )
+                    stored_status = equity.get("measurement_tracking_status")
+                    if stored_status in ("UNKNOWN", "BROKEN"):
+                        self.measurement_tracking_status = stored_status
+                    else:
+                        self.measurement_tracking_status = "TRACKED" if fields_valid else "BROKEN"
+
+                _bpf = equity.get("book_persist_failures")
+                if isinstance(_bpf, list):
+                    self.book_persist_failures = [e for e in _bpf if isinstance(e, dict)][-200:]
+                _bp_total = equity.get("book_persist_failure_total")
+                if isinstance(_bp_total, int) and not isinstance(_bp_total, bool) and _bp_total >= 0:
+                    self.book_persist_failure_total = max(_bp_total, len(self.book_persist_failures))
+                _bp_consecutive = equity.get("book_persist_consecutive_failures")
+                if (
+                    isinstance(_bp_consecutive, int)
+                    and not isinstance(_bp_consecutive, bool)
+                    and _bp_consecutive >= 0
+                ):
+                    self.book_persist_consecutive_failures = _bp_consecutive
+                _corrupt_total = equity.get("restore_corruption_total")
+                if (
+                    isinstance(_corrupt_total, int)
+                    and not isinstance(_corrupt_total, bool)
+                    and _corrupt_total >= 0
+                ):
+                    self.restore_corruption_total = _corrupt_total
             except (ValueError, TypeError) as exc:
                 log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
+        else:
+            # equity 블록 자체가 없거나 비-dict인 구 book은 계측 이전/손상 구간이다. TRACKED/0으로
+            # 발명하면 다음 persist가 그 거짓 확정을 영속하므로 UNKNOWN을 유지한다.
+            self.measurement_tracking_status = "UNKNOWN"
+            self.journal_emit_failure_total = None
         # R4-a 검수 S2: evict 일괄 실행 — 전체 복원(positions·pending·plans·equity) 완료 후라
         # ①accrue 가 복원된 게이트 회계 위에 가산되고 ②_force_full_exit 내부 _persist 가 완전-복원
         # book 을 쓴다. F2: evict 대상은 strategy_id=None 이라 복합키 구성 불가 → **bare symbol 을 임시
@@ -3857,7 +3960,7 @@ class ShadowBook:
             self._writer.emit(event)
         except Exception as exc:  # sink 예외는 관찰로 새지 않게(관찰 보호 우선)
             etype = getattr(event, "event_type", None)
-            self.journal_emit_failure_total += 1
+            self.journal_emit_failure_total = (self.journal_emit_failure_total or 0) + 1
             self.journal_emit_failures.append({
                 "event_type": getattr(etype, "value", None) or str(etype),
                 "trade_id": getattr(event, "trade_id", None),

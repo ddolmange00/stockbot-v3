@@ -61,7 +61,12 @@ from trade.shared.paths import (
 )
 from trade.shared.quant.market_regime import effective_demote_axes, effective_manage_regime
 from trade.shared.quant.risk_metrics import unrealized_r_multiple
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.atomic_json import (
+    JsonStateRead,
+    read_json_or_none,
+    read_json_state,
+    write_json,
+)
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
 from trade.shared.utils.time_utils import utc_now, utc_now_iso
@@ -360,8 +365,14 @@ def capital_halt_summary(book: dict[str, Any]) -> dict[str, Any]:
     return {"count": len(eps), "by_kind": by_kind, "most_recent": latest}
 
 
-def _empty_journal_health() -> dict[str, Any]:
-    return {"emit_failure_total": 0, "sample_count": 0, "most_recent": None}
+def _empty_journal_health(*, tracking_status: str = "UNKNOWN") -> dict[str, Any]:
+    return {
+        "tracking_status": tracking_status,
+        "emit_failure_total": None,
+        "sample_count": 0,
+        "most_recent": None,
+        "restore_corruption_total": 0,
+    }
 
 
 def journal_health_summary(book: dict[str, Any]) -> dict[str, Any]:
@@ -383,8 +394,23 @@ def journal_health_summary(book: dict[str, Any]) -> dict[str, Any]:
     raw = eq.get("journal_emit_failures")
     samples = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
     total = eq.get("journal_emit_failure_total")
-    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
-        total = len(samples)  # 총계 부재/손상 → 표본 길이를 하한으로(0 강등 = 날조)
+    has_samples = "journal_emit_failures" in eq
+    has_total = "journal_emit_failure_total" in eq
+    samples_valid = isinstance(raw, list) and all(isinstance(e, dict) for e in raw)
+    total_valid = isinstance(total, int) and not isinstance(total, bool) and total >= 0
+    stored_status = eq.get("measurement_tracking_status")
+    if stored_status in ("UNKNOWN", "BROKEN"):
+        tracking_status = stored_status
+    elif not has_samples and not has_total:
+        tracking_status = "UNKNOWN"
+    else:
+        tracking_status = (
+            "TRACKED"
+            if has_samples and has_total and samples_valid and total_valid and total >= len(samples)
+            else "BROKEN"
+        )
+    if not total_valid:
+        total = len(samples) if (has_samples or has_total) else None
     latest: dict[str, Any] | None = None
     latest_at = ""
     for e in samples:
@@ -399,9 +425,43 @@ def journal_health_summary(book: dict[str, Any]) -> dict[str, Any]:
                 "at": at,
             }
     return {
-        "emit_failure_total": max(total, len(samples)),
+        "tracking_status": tracking_status,
+        "emit_failure_total": max(total, len(samples)) if isinstance(total, int) else None,
         "sample_count": len(samples),
         "most_recent": latest,
+        "restore_corruption_total": (
+            eq["restore_corruption_total"]
+            if isinstance(eq.get("restore_corruption_total"), int)
+            and not isinstance(eq.get("restore_corruption_total"), bool)
+            and eq["restore_corruption_total"] >= 0
+            else 0
+        ),
+    }
+
+
+def book_persist_health_summary(book: dict[str, Any]) -> dict[str, Any]:
+    """shadow book atomic 저장 실패 요약. 3회 연속 실패부터 신규 노출 degraded."""
+    eq = _equity_block(book)
+    raw = eq.get("book_persist_failures")
+    samples = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
+    total = eq.get("book_persist_failure_total")
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        total = len(samples)
+    consecutive = eq.get("book_persist_consecutive_failures")
+    if not isinstance(consecutive, int) or isinstance(consecutive, bool) or consecutive < 0:
+        consecutive = 0
+    latest = samples[-1] if samples else None
+    return {
+        "failure_total": max(total, len(samples)),
+        "consecutive_failures": consecutive,
+        "degraded": consecutive >= 3,
+        "most_recent": (
+            {
+                "error": latest.get("error") if isinstance(latest.get("error"), str) else None,
+                "at": latest.get("at") if isinstance(latest.get("at"), str) else None,
+            }
+            if latest is not None else None
+        ),
     }
 
 
@@ -424,6 +484,7 @@ def build_shadow_performance_section(book: dict[str, Any], open_position_count: 
         "pnl_basis": "net",  # 비용 차감 후(gross 아님 — runtime_state 경로와 구분)
         "capital_halt": capital_halt_summary(book),  # would-halt 마커(SH-4.2b·미러·차단 아님)
         "journal_health": journal_health_summary(book),  # 원장 기록 실패(SH-7.3 누락 event 축)
+        "book_persist_health": book_persist_health_summary(book),
         "blank_reason": (
             None if realized_date else "당일 반사실 realized P&L 미기록(cold — 첫 청산 전)."
         ),
@@ -1143,10 +1204,12 @@ def _read_positions_and_performance(state_dir: Path) -> tuple[dict[str, Any], di
 def _read_shadow_book(book_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     """shadow 모드 positions/performance 를 counterfactual 파티션의 shadow_book.json 에서 읽는다.
     부재 → honest-blank(반사실 진입 전) · 손상 → broken(error). never raise."""
-    try:
-        raw = read_json_or_none(book_path)
-    except (OSError, ValueError) as exc:
-        err = f"shadow_book 손상: {exc}"[:300]
+    raw = read_json_state(book_path)
+    if raw is JsonStateRead.UNREADABLE or (
+        raw is not JsonStateRead.MISSING and not isinstance(raw, dict)
+    ):
+        raw_type = "unreadable" if raw is JsonStateRead.UNREADABLE else type(raw).__name__
+        err = f"shadow_book 손상: JSON object 아님({raw_type})"[:300]
         broken_pos = {"rows": [], "book_source": "shadow_book", "blank_reason": None, "error": err}
         broken_perf = {
             "daily_realized_pnl_krw": None,
@@ -1156,7 +1219,8 @@ def _read_shadow_book(book_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "book_source": "shadow_book",
             "pnl_basis": "net",
             "capital_halt": _empty_capital_halt(),  # 손상 시에도 스키마 일관(honest-empty)
-            "journal_health": _empty_journal_health(),
+            "journal_health": _empty_journal_health(tracking_status="BROKEN"),
+            "book_persist_health": book_persist_health_summary({}),
             "blank_reason": None,
             "error": err,
         }

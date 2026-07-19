@@ -106,6 +106,44 @@ def test_row1_zone_valid_pullback_creates_two_leg_plan(tmp_path):
     assert plan.plan_stop == pytest.approx(72000.0 - 0.4 * 2000.0)
 
 
+def test_persist_degraded_holds_already_armed_ladder_leg1(tmp_path, monkeypatch):
+    from trade.infra.runtime import shadow_lifecycle as sl
+
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+
+    def _disk_full(path, payload):
+        raise OSError("full")
+
+    monkeypatch.setattr(sl, "write_json", _disk_full)
+    for _ in range(3):
+        book._persist()
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)
+
+    assert _has_plan(book, "005930")
+    assert not _has_pos(book, "005930")
+
+
+def test_persist_degraded_holds_unfilled_ladder_add_leg(tmp_path, monkeypatch):
+    from trade.infra.runtime import shadow_lifecycle as sl
+
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)
+    qty_before = _pos(book, "005930").position.qty_open
+
+    def _disk_full(path, payload):
+        raise OSError("full")
+
+    monkeypatch.setattr(sl, "write_json", _disk_full)
+    for _ in range(3):
+        book._persist()
+    book.consider_plan("005930", _snap(price=72000.0), None, now=_NOW)
+
+    assert _has_plan(book, "005930")
+    assert _pos(book, "005930").position.qty_open == qty_before
+
+
 def test_ladder_leg1_entry_snapshot_stamps_market_regime(tmp_path):
     """W5-L1b: 사다리 계획 시점 regime_state 동결(prov) → leg1 체결 ENTRY_SNAPSHOT 의
     feature_snapshot["market_regime"](cohort regime 축 — 체결 tick 아닌 계획/결정 tick 값)."""
