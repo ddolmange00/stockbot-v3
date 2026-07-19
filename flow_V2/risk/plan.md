@@ -54,14 +54,13 @@ Shadow의 1차 목적은 **표본 수집**이다(승격 판정에 필요한 n = 
 - 예시 하나(`daily_loss_limit_pct`)로 좁히지 않되(§3-K), 클래스를 잘못 넓히지도 않는다 —
   자본보존(완화)과 구조제약(enforce)은 다른 클래스다.
 
-**SH-4.2b 잔여(오프라인 가능):** ①~~`capital_halt_episodes` surface_export 노출~~ **surface 완료
-(2026-07-20)** — `build_shadow_performance_section` 이 `performance.capital_halt`(count·by_kind·
-most_recent) 투영, honest-empty·손상 스키마 일관, 테스트 4건. 대시보드 렌더는 잔여(미러 마지막 마일).
-②~~heat/max_positions 거절 deny_ledger 흐름 검증~~ **완료(2026-07-20)** — max_positions
-하드 블록 → `_emit_deny(action="BLOCK", source="shadow", hard_block=...)` → deny_ledger
-(`shadow_lifecycle.py:1246·1115`) 확인. heat 는 정상시 allocator 축소진입(차단 아님)·backstop
-블록만 deny. must-fix 락 테스트(`test_max_positions_block_emits_shadow_deny`) — _emit_deny
-회귀로 빠지면 반사실 유실을 잡음. **SH-4.2b 잔여 = capital_halt 대시보드 렌더 1건만.**
+**SH-4.2b 완료(2026-07-20):** ①`capital_halt_episodes` 노출 — `build_shadow_performance_section`
+이 `performance.capital_halt`(count·by_kind·most_recent) 투영(honest-empty·손상 스키마 일관·테스트
+4건) + 대시보드 라이브 콘솔 "would-halt" KPI 렌더(차단 아닌 마커임을 툴팁 명시·count>0=warn).
+②heat/max_positions 하드 블록 → `_emit_deny(action="BLOCK", source="shadow", hard_block=...)` →
+deny_ledger(`shadow_lifecycle.py:1246·1115`) 확인. heat 는 정상시 allocator 축소진입(차단 아님)·
+backstop 블록만 deny. must-fix 락(`test_max_positions_block_emits_shadow_deny`). daily/dd
+would-halt(R1)+구조제약 enforce+반사실 포착(deny)+미러 노출 = 표본 수집기 계약 완결.
 
 ## 승격 판정 계약 (SH-7.2·7.3 · owner 승인 2026-07-19)
 

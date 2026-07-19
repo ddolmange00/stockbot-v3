@@ -1082,6 +1082,16 @@
         kpi("kill", sys.kill_switch_active ? "ON" : "off", sys.kill_switch_active ? "bad" : "ok"),
         kpi("당일 realized", perf.daily_realized_pnl_krw == null ? "—" : fmt(perf.daily_realized_pnl_krw), cls(perf.daily_realized_pnl_krw)),
         kpi("보유", perf.open_position_count == null ? "—" : fmt(perf.open_position_count)),
+        // SH-4.2b would-halt 마커: "라이브였다면 그날 멈췄을" 자본보존 breach 횟수(차단 아님·shadow 계속 매매).
+        (function(){
+          const ch = perf.capital_halt || {}, cnt = ch.count || 0;
+          const kinds = Object.entries(ch.by_kind || {}).map(([k, v]) => `${k} ${v}`).join(" · ");
+          const rc = ch.most_recent;
+          const tip = "표본수집기 would-halt 마커 — 라이브였다면 그날 매매를 멈췄을 자본보존 한도 "
+            + "breach(daily_loss/cumulative_dd). shadow 는 계속 매매(차단 아님)."
+            + (kinds ? ` 내역: ${kinds}.` : "") + (rc ? ` 최근: ${esc(rc.kind || "?")} @ ${esc(rc.at || "?")}` : "");
+          return kpi("would-halt", fmt(cnt), cnt ? "warn" : "", tip);
+        })(),
         kpi("발화 임박", fmt(armedN), armedN ? "warn" : ""),
         kpi("감시/진입", `${fmt(watching.length)}/${fmt(entered.length)}`),
         fun.candidates != null
