@@ -54,10 +54,11 @@
 
 - [ ] **SH-2.1 KIS limiter 단일화:** 동일 앱키에서 main cap 없음·quote cap 요청 충돌 제거; 충돌 시 부트 실패
 - [~] **SH-2.2 장중 provider:** foreign-member/short/sector/microstructure 생산자 실배선과 평일 응답 검증
-- [ ] **SH-2.3 NXT 범위 판정:** premarket/after-hours 미배선 기능을 필수/제외로 결정하고 dangling 경고 제거
+- [x] **SH-2.3 NXT 범위 판정:** **보류 확정**(owner 위임 판단 2026-07-19). Phase 1은 정규장 shadow 완성이 목표이고 NXT 프리/애프터는 미시구조가 더 얇아 리스크가 크다. 제외가 아니라 보류이며 Phase 1 완료 후 재판단한다. dangling 경고는 실재하지 않았다 — `scan_profile.py`가 `runnable=False` + `not_runnable_reason`으로 이미 정직하게 fail-fast 한다(경고 스팸 아님·코드 무변경)
 - [ ] **SH-2.4 데이터 품질:** 완료봉·watermark·stale·provider provenance를 후보와 판단 기록에 유지
 - [ ] **SH-2.5 호출 예산:** 벌크 시세 probe 후 실제 앱키 단위 calls/sec·tick 예산을 고정
 - [ ] **SH-2.6 매크로 오버레이:** BOK 금리·환율 1차(전면 부재축) — 설계 후 owner 1회 승인
+- [ ] **SH-2.7 유동성 임계 재교정 주기:** 코스닥 일평균 거래대금이 2026 상반기에 반토막(01월 14.9조 → 07월 6.9조)이다. `KR_MIN_TURNOVER_KRW` 류 임계를 고정값이 아니라 월별 재교정 대상으로 승격
 
 상세: [`observe/plan.md`](observe/plan.md), [`levels/plan.md`](levels/plan.md).
 
@@ -74,7 +75,10 @@
 ### SH-4 — 체결 충실도·리스크·포지션 관리
 
 - [ ] **SH-4.1 체결 모델:** 호가/분봉 기반 touch, gap-through, 지연, 부분체결과 거래비용의 보수적 Shadow 모델 확정
+  - [ ] **SH-4.1a 상·하한가 lock-up:** ±30% 도달 시 반대호가 소멸으로 체결 불가인데 shadow는 관측가로 체결시킨다(`shadow_lifecycle` 체결부에 `limit_up/down` 처리 0건). 손절 손실이 조직적으로 과소계상 — 미장에 없는 KR 고유 축
 - [ ] **SH-4.2 리스크 불변식:** 1R·gross·heat·동시 포지션·daily/DD would-halt를 모든 진입/추가매수에 적용
+- [ ] **SH-4.2b 표본 수집기 분리:** shadow 한도 완화 + would-halt 마킹으로 raw/halt 두 계열 산출. would-halt는 현재 미배선(grep 0건)이고 risk 한도는 shadow/live 무분기라 표본 수집이 끊긴다 — 상세 [`risk/plan.md`](risk/plan.md) §표본 수집기 계약
+- [ ] **SH-4.2c 누적 DD 서킷 재검증:** `cumulative_drawdown_limit_pct=8.0`(`risk_engine.py:51`)은 E[MDD]=1.2533·σ·√T 기준 σ연20% 가정 시 3개월이면 12.5%로, 참 엣지가 있는 전략도 조기 차단한다. **owner 결정(2026-07-19) = 실측 σ̂ 재측정 후 상향**. 표본 부족(현 CLOSED 7건) 동안은 문헌 prior + 소표본 shrinkage 잠정값
 - [ ] **SH-4.3 계획 추가매수:** 사전 계획된 사다리와 수익 중 증량만 허용하고 `pyramid_add_unwired` 제거
 - [ ] **SH-4.4 동적 관리:** stop 단조상승·부분익절·time-stop·뉴스/패턴 무효화·EOD 정책 관통
 - [ ] **SH-4.5 상태 복구:** persist 전후 크래시·중복 event·손상 store에서 phantom position/trade가 생기지 않음
@@ -87,6 +91,7 @@
 - [ ] **SH-5.1 net 성과:** 세금·수수료·슬리피지·갭 손실을 반영한 trade/strategy/regime별 net-R
 - [ ] **SH-5.2 귀인:** 진입 당시 데이터·전략·상황·관리 결정과 MFE/MAE·청산 사유 연결
 - [ ] **SH-5.3 거절 코호트:** 미진입 후보의 반사실 성과와 과필터 여부 측정
+- [ ] **SH-5.6 공매도 레짐 단절 표기:** 공매도가 2025-03-31에 전면 재개됐다. 2020-03~2025-03 구간은 공매도 부재 레짐이라 그 데이터 기반 하방꼬리·MDD는 현 레짐에서 과소추정 — 측정 산출물에 레짐 단절을 명시
 - [~] **SH-5.4 prior 환류:** 일일 edge 산출을 누적하고 주기적 조정 절차를 실데이터로 첫 실행
 - [ ] **SH-5.5 정책 경계:** 알파 prior 조정과 사이징·리스크 정책 변경을 분리하고 정책급 변경은 owner 승인
 
@@ -99,6 +104,7 @@
 - [ ] **SH-6.3 자동복구:** Python 예외뿐 아니라 프로세스 종료 후 bounded restart와 crash-loop breaker
 - [ ] **SH-6.4 알림 신뢰성:** durable 기록 후 전송, 실패 재시도, 성공 후 dedup
 - [ ] **SH-6.5 환경 위생:** env/token cache 0600, 비밀값 로그·화면 노출 회귀 테스트
+- [ ] **SH-6.7 kill 경로가 취소에 의존하지 않을 것:** KRX CB 3단계(−20%)는 **취소호가를 포함한 모든 호가 접수가 불가**하다. kill switch가 "미체결 주문 취소"에 의존하면 최악의 순간에 무력이다. 라이브 점화 전 필수 — 취소 불가 상황의 폴백 경로를 명시
 - [ ] **SH-6.6 품질 게이트:** pytest·ruff·mypy·coverage·문서 링크 검사가 실제 현행 source에서 통과
 
 상세: [`infra/plan.md`](infra/plan.md), [`surface/plan.md`](surface/plan.md),
@@ -106,13 +112,20 @@
 
 ### SH-7 — Shadow 성과 승격 기준
 
-- [ ] **SH-7.1 표본 계약:** 전략·시장 국면별 최소 거래 수와 최소 관측기간을 사전에 고정
-- [ ] **SH-7.2 성과 계약:** net expectancy, MDD, 연속손실, 손익 집중도, turnover 기준 고정
-- [ ] **SH-7.3 안정성 계약:** 무인 uptime, stale/hang, 상태손상, 누락 event 허용치 고정
-- [ ] **SH-7.4 판정 리포트:** 기준별 PASS/FAIL과 표본 부족을 구분한 자동 리포트
+**2단 구조 (owner 승인 2026-07-19):** Tier 1 = Phase 1 졸업(정확히 작동하고 파산하지 않는가) ·
+Tier 2 = 실자본(엣지가 우연이 아닌가). Phase 1 완료는 **엣지의 통계적 증명이 아니다** — 검정력
+기준 필요 표본이 155~619거래라 Phase 1 완료 조건이 될 수 없다.
+
+- [x] **SH-7.1 표본 계약:** 고정 완료 — [`learn/plan.md`](learn/plan.md) §표본 계약
+- [x] **SH-7.2 성과 계약:** 고정 완료 — [`risk/plan.md`](risk/plan.md) §승격 판정 계약
+- [x] **SH-7.3 안정성 계약:** 고정 완료 — 같은 절(가용성 = 안전 운영 시간 비율, raw uptime 아님)
+- [ ] **SH-7.4 판정 리포트:** 기준별 PASS/FAIL/INSUFFICIENT 자동 리포트. 선결 = 신규 지표 6종
+  (연속손실·P&L집중도·포트회전율·가용성·상태손상률·누락event율) + net 기준 MDD 재작성 +
+  `heartbeat_check` 스케줄 배선 + `shadow_trade_summary` net 승격
 - [ ] **SH-7.5 대표님 승인:** Phase 1 완료와 Phase 2 착수 승인
 
 수치 임계는 데이터가 나온 뒤 유리하게 바꾸지 않는다. 먼저 기준과 변경 규칙을 고정하고 측정한다.
+임계 변경은 owner 승인 + 변경 시각·사유 기록 + 변경 이후 표본으로만 재판정한다.
 
 ## 3. 현재 착수 순서
 

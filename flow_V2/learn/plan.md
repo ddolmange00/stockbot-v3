@@ -22,13 +22,47 @@
 | SH-5.3 | 거절 후보 반사실 성과와 과필터 측정 | reject/accepted 동시 cohort |
 | SH-5.4 | 일일 edge → prior 제안 → 승인된 적용 → 재측정 첫 사이클 | 버전·rollback 포함 실행 기록 |
 | SH-5.5 | alpha prior와 risk/sizing 정책 변경 분리 | validator·승인 경계 |
-| SH-7 | 표본·성과·안정성 승격 리포트 | PASS/FAIL/표본부족 자동 판정 |
+| SH-7.1 | 표본 계약(아래 §) + **시행 수 N 카운터** | 카운터 영속 + 계약 참조 테스트 |
+| SH-7.4 | 표본·성과·안정성 승격 리포트 | PASS/FAIL/표본부족 자동 판정 |
+
+## 표본 계약 (SH-7.1 · owner 승인 2026-07-19)
+
+승격 판정은 2단이다. Phase 1 완료는 **엣지의 통계적 증명이 아니다** — 검정력 기준 필요 표본이
+155~619거래(μ_R +0.30R~+0.15R, σ_R 1.5R 가정)이고 실측 진입율로 28개월 이상이라 Phase 1
+완료 조건이 될 수 없다. Tier 1은 "정확히 작동하고 파산하지 않는가", Tier 2가 엣지를 묻는다.
+
+| | Tier 1 (Phase 1 졸업) | Tier 2 (실자본) |
+|---|---|---|
+| 판정 축 | pooled 단일. archetype·strategy_id는 정보용(판정 비귀속) | archetype 3 × trend_state 3, 셀별 |
+| 최소 청산 | `n ≥ MIN_CLOSED_N`(=50, `trade_journal_cohort.py:31`) | `n ≥ max( ((z_α+z_β)·σ̂_R/μ̂_R)², 25·γ̂₃², 30 )` |
+| 기간 | **달력 기간 게이트 없음.** 진입 발생일 ≥ 15일 | 서로 다른 trend_state ≥ 2 |
+| 미커버 레짐 | — | 명세에 명기 + 해당 레짐 비활성 규칙 성문화 |
+
+- 층화 축을 "strategy_id 11 × regime 12"로 쓰지 않는다. 실측상 shadow 거래를 생성한 전략은
+  1개(S04_swing_breakout, CLOSED 7건)이고 기존 거래의 regime 귀속은 0건이다.
+- **시행 수 N**(임계·전략 조합 전수)을 지금부터 기록한다. N 없이는 표본을 아무리 쌓아도
+  판정할 수 없다(MinBTL: 독립 파라미터 7개면 참 엣지 0에서도 기대 최대 IS Sharpe 2.6).
+- 유효 표본은 명목 거래수가 아니다 — 계열상관 `n_eff ≈ n(1−ρ)/(1+ρ)`, 레짐 게이팅 시 해당
+  레짐 내 거래수만 유효.
+
+### 판정 규칙
+
+```text
+verdict = PASS | FAIL | INSUFFICIENT        표본부족은 FAIL이 아니다
+net SSOT = data/ledger/counterfactual/cohort_report_*.json
+임계 변경 = owner 승인 + 변경 시각·사유 기록 + 변경 이후 표본으로만 재판정
+```
+
+성과·안정성 임계 본문은 [risk/plan.md](../risk/plan.md) §승격 판정 계약이 소유한다.
 
 ## 잔여 세부 계약
 
 - deny 원장이 모든 armed-but-denied 경로를 빠짐없이 포착하는지 확인한다.
 - 미래 데이터, reject 이전 분봉, 생존 종목만 남은 universe를 성과 계산에 섞지 않는다.
 - 측정 결과가 좋더라도 사전 기준과 변경 규칙 없이 가중을 올리지 않는다.
+- `shadow_trade_summary.py:141` `net_available=False`가 살아 있어 `/pnl`·daily digest·
+  dashboard가 gross를 보여준다. SH-7.4가 여기서 값을 끌면 비용 미차감 판정이 된다 — net 승격이
+  SH-7.4 선결이다.
 
 ## 완료 조건
 
