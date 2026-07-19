@@ -2140,7 +2140,16 @@
         <div class="muted" style="font-size:11px;margin:4px 0 3px">📊 미 경제지표 일정(FRED)</div>
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px">${econ.slice(0,12).map(e =>
           `<span style="font-size:10.5px;padding:2px 7px;border:1px solid rgba(42,52,65,.5);border-radius:5px"><span class="muted">${esc(e.date.slice(5))}</span> ${esc(e.name.slice(0,28))}</span>`).join("")}</div>` : "";
-      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${earnLine}${econLine}${newsRows}`;
+      // KR-EC(owner 2026-07-19): 국장 실적 캘린더 — DART 패턴 역산 **추정**(정직 라벨: 확정일 아님).
+      // pattern = 과거 발표일 관성 · statutory = 법정 마감일 폭(임박 신호 아님 — 봇도 미소비).
+      const kr = (surface || {}).kr_earnings || {};
+      const krRows = (kr.rows || []).filter(r => r && r.date);
+      const krLine = krRows.length ? `
+        <details style="margin-bottom:8px"><summary class="muted" style="cursor:pointer;font-size:11px">📅 국장 실적 캘린더(추정 · DART 패턴 역산 · ${krRows.length}건)</summary>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;padding:5px 0">${krRows.slice(0,40).map(r =>
+          `<span style="font-size:10.5px;padding:2px 7px;border:1px solid rgba(42,52,65,.5);border-radius:5px"><b>${esc(r.symbol)}</b> <span class="muted">${esc(String(r.date).slice(5))}${r.basis === "statutory" ? " 기한" : "≈"}</span></span>`).join("")}
+        </div><div class="muted" style="font-size:10px">≈ = 과거 발표일 패턴 추정(estimated) · "기한" = 법정 마감일(표본 부족 폴백) — 확정 공시일 아님</div></details>` : "";
+      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${earnLine}${econLine}${krLine}${newsRows}`;
     }
 
     function paintBriefing(surface) {

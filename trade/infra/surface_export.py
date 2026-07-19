@@ -1203,6 +1203,23 @@ def _read_intake_summary(observe_dir: str | Path | None, now: datetime) -> dict[
 # ── 오케스트레이터(durable 소스 → 스냅샷 1개 atomic export) ──────────────────────────
 
 
+def _read_kr_earnings(state_dir: Path) -> dict[str, Any]:
+    """KR-EC 국장 실적 캘린더(kr_earnings_calendar.json 일 캐시) 화이트리스트 투영 — 표시 전용·
+    추정 라벨(estimated/basis) 관통(날조 금지 — 확정일 아님을 화면이 그대로 안다). 부재 = honest blank."""
+    raw = read_json_or_none(state_dir / "kr_earnings_calendar.json")
+    if not isinstance(raw, dict):
+        return {"rows": [], "kst_date": None,
+                "blank_reason": "kr_earnings 캐시 없음 — DART_API_KEY 미배선 또는 첫 배치 전"}
+    rows = []
+    for r in raw.get("rows") or []:
+        if not isinstance(r, dict):
+            continue
+        rows.append({k: r.get(k) for k in ("symbol", "date", "basis", "estimated", "n_samples", "deadline")})
+    return {"rows": rows[:80], "kst_date": raw.get("kst_date"),
+            "source": raw.get("source") if isinstance(raw.get("source"), str) else None,
+            "blank_reason": None}
+
+
 def _read_us_market(state_dir: Path) -> dict[str, Any]:
     """전일 미국장 브리핑(us_market_brief.json — us_trade.observe.us_market_brief 일 캐시) 화이트리스트
     투영(owner 2026-07-19 "미장 소식"). 부재/파손 = honest blank(키 미배선·러너 미가동). 재계산·추가
@@ -1365,6 +1382,8 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "intake_funnel": _read_intake_summary(resolve_observe_dir(settings), now),
         # 전일 미국장 브리핑(owner 2026-07-19) — us_market_brief 일 캐시 직독(표시 전용·추가 fetch 0).
         "us_market": _read_us_market(state_dir),
+        # KR-EC(owner 2026-07-19): 국장 실적 캘린더(추정 — DART 패턴 역산 L3 + 법정기한 L4).
+        "kr_earnings": _read_kr_earnings(state_dir),
         # 해석 브리핑(로컬 LLM Advisor — 입력 = 이 스냅샷 자신·표시 전용·집행 게이트 아님).
         "interpretation": _read_interpretation(state_dir),
     }

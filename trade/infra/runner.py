@@ -107,13 +107,26 @@ class _SurfaceExportScheduler:
             # 전일 미국장 브리핑(owner 2026-07-19): KST 일 캐시 갱신 — 같은 날 = 파일 읽기만(fetch 0),
             # 날짜 변경 시에만 Finnhub 4콜. refresh 는 절대 raise 하지 않으나(자체 fail-soft) export
             # 무중단 계약을 이중으로 지키기 위해 이 try 안에 둔다. 키 부재 = no-op(honest blank 유지).
-            from trade.shared.paths import resolve_state_dir
+            from trade.shared.paths import candidates_dir, resolve_state_dir
             from us_trade.observe.us_market_brief import refresh_us_market_brief
 
             refresh_us_market_brief(
                 self._settings.get("FINNHUB_API_KEY", "") or None,
                 resolve_state_dir(self._settings),
                 fred_api_key=self._settings.get("FRED_API_KEY", "") or None,
+            )
+            # KR-EC(owner 스크래핑 채택 2026-07-19): 국장 실적 캘린더 일 캐시 — DART 패턴 역산(L3)
+            # + 법정기한 폴백(L4). same-day = fetch 0·키/후보 부재 = 구 캐시 유지(fail-soft·무중단).
+            from trade.observe.providers.kr_earnings_calendar import (
+                refresh_kr_earnings_calendar,
+                symbols_from_latest_candidates,
+            )
+            from trade.shared.paths import resolve_observe_dir
+
+            refresh_kr_earnings_calendar(
+                self._settings.get("DART_API_KEY", "") or None,
+                symbols_from_latest_candidates(candidates_dir(resolve_observe_dir(self._settings))),
+                resolve_state_dir(self._settings),
             )
             export_surface_snapshot(self._settings)
             self._fail_count = 0

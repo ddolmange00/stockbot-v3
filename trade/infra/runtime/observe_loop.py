@@ -168,6 +168,7 @@ from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.market_context.market_context_builder import load_board_flow_state
 from trade.observe.providers.dart_client import DartDisclosureProvider
+from trade.observe.providers.kr_earnings_calendar import load_kr_earnings_soon
 from trade.risk.kill_switch import read_active
 from trade.risk.risk_engine import RiskParams
 from trade.shared.contracts.candidate_schema import CandidateItem
@@ -1398,7 +1399,9 @@ def _run_shadow_step(
         # R5: 이벤트일(주요 미 지표 발표 임박) OR 합류 — order caller 동형(demote-only).
         _interp_caution = (
             (load_add_caution(interpretation_path)
-             or load_us_event_soon(interpretation_path.parent))
+             or load_us_event_soon(interpretation_path.parent)
+             # KR-EC: 보유 심볼 실적 발표 임박(패턴 추정) = 같은 불타기 보류 OR(demote-only·부재 False).
+             or load_kr_earnings_soon(interpretation_path.parent, sym))
             if interpretation_path is not None else False
         )
         shadow_book.consider_manage_key(

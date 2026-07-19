@@ -43,7 +43,15 @@
 권장 조합 = Finnhub earnings(일 1콜·✅) + FRED releases(일 1콜·✅ R5). 잔여 probe(CSV 실헤더·
 free horizon·KIND 구조)는 각 배선 시점에.
 
-### §3-1. KR-EC — 국장 실적 캘린더 슬라이스 (owner 채택 2026-07-19 · 구현 대기)
+### §3-1. KR-EC — 국장 실적 캘린더 슬라이스 (owner 채택 2026-07-19 · **L3+L4 구현 ✅ 같은 날**)
+
+> **구현 상태(2026-07-19)**: `trade/observe/providers/kr_earnings_calendar.py` — L3 패턴 역산(DART
+> list.json 2년·연차/분기 버킷 분리 중앙값·기한 클램프) + L4 법정기한 폴백 = 코어 가동. 러너 일 배치
+> (최신 후보 심볼 상한 60·same-day 0콜·fail-soft 구캐시) → export "kr_earnings"(미러 가드 등재) →
+> 대시보드 추정 라벨 칩 → `load_kr_earnings_soon`(pattern 만·오늘/내일) = 불타기 보류 채널 OR 합류
+> (양 루프·R5 동형). **잔여**: L1 KIND 스크래핑 = 엔드포인트 probe(robots 명시 금지 없음 확인·IR일정
+> .do 404 — 구조 탐색 별도 소슬라이스) · L2 DART IR개최 = 본문 파싱 필요(표제에 예정일 없음 실확인).
+> 상위 층 배선 시 rows 병합 자리에 플러그인.
 
 > owner 질문 "토스증권 같은 곳은 실적발표를 어떻게 미리 수집하나" — 업계 표준 경로는 단일 소스가
 > 아니라 **합성**: ①데이터 벤더 컨센서스 DB(에프앤가이드 등 — 유료·수작업+공시 수집) ②KIND IR일정·

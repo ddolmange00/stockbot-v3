@@ -27,7 +27,7 @@ _EXPECTED_SCHEMA = "surface_snapshot.v1"
 
 _SECTION_KEYS = (
     "system", "performance", "positions", "scenarios", "watchlist", "candidates", "sector_rs",
-    "intake_funnel", "us_market", "interpretation",
+    "intake_funnel", "us_market", "kr_earnings", "interpretation",
 )
 
 
@@ -100,6 +100,12 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "econ_calendar": [],
             "kst_date": None,
             "fetched_at_utc": None,
+            **section,
+        },
+        # KR-EC(2026-07-19): producer _read_kr_earnings blank 형상 미러(§6 drift 가드).
+        "kr_earnings": {
+            "rows": [],
+            "kst_date": None,
             **section,
         },
         "sector_rs": {

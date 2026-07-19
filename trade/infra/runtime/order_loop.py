@@ -232,6 +232,7 @@ from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.market_context.market_context_builder import load_board_flow_state
 from trade.observe.providers.dart_client import DartDisclosureProvider
+from trade.observe.providers.kr_earnings_calendar import load_kr_earnings_soon
 from trade.risk.capital_accounting import GrossExposure, compute_gross_exposure
 from trade.risk.kill_switch import KillSwitch, read_active
 from trade.risk.models import PortfolioState, RiskContext, RiskResult
@@ -4735,7 +4736,9 @@ def _tick_protect(
             # OR 합류(demote-only·게이트 = interpretation_add_veto_enabled 공유·캐시 부재 = False).
             _interp_caution = (
                 (load_add_caution(rt.interpretation_path)
-                 or load_us_event_soon(rt.interpretation_path.parent))
+                 or load_us_event_soon(rt.interpretation_path.parent)
+                 # KR-EC: 보유 심볼 실적 발표 임박(패턴 추정) = 같은 불타기 보류 OR(observe 동형).
+                 or load_kr_earnings_soon(rt.interpretation_path.parent, symbol))
                 if rt.interpretation_path is not None else False
             )
             # 슬라이스 A(plan_situational_context.md §2): 섹터 상대 RS 강도(±·eff 만·action_ok 불변).
