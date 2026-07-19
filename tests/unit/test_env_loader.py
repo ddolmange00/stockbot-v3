@@ -351,6 +351,67 @@ class TestTraderEnvGuard:
         with pytest.raises(BootGuardError, match="prod"):
             TraderEnvGuard.check(s)
 
+    # SH-2.1: 같은 물리 앱키에 갈린 rate cap = 부트 실패 (limiter 는 앱키당 하나)
+    def test_shared_app_key_divergent_caps_raises(self, tmp_path):
+        # 주 스택 cap 미설정 + 시세 스택 cap 0.5, 그런데 같은 앱키 — PLAN 이 지목한 바로 그 충돌
+        p = _write_env(tmp_path, [
+            "KIS_ENV=paper",
+            "ENABLE_TRADING=false",
+            "KIS_APP_KEY=SAMEKEY123",
+            "KIS_QUOTE_APP_KEY=SAMEKEY123",
+            "KIS_QUOTE_CALLS_PER_SEC=0.5",
+        ])
+        s = load_env(p)
+        with pytest.raises(BootGuardError, match="divergent rate caps"):
+            TraderEnvGuard.check(s)
+
+    def test_shared_app_key_same_caps_passes(self, tmp_path):
+        p = _write_env(tmp_path, [
+            "KIS_ENV=paper",
+            "ENABLE_TRADING=false",
+            "KIS_APP_KEY=SAMEKEY123",
+            "KIS_QUOTE_APP_KEY=SAMEKEY123",
+            "KIS_CALLS_PER_SEC=0.5",
+            "KIS_QUOTE_CALLS_PER_SEC=0.5",
+        ])
+        s = load_env(p)
+        TraderEnvGuard.check(s)  # 같은 cap → 무충돌
+
+    def test_separate_quote_key_divergent_caps_passes(self, tmp_path):
+        # 물리적으로 다른 quote 키 → 별도 limiter → cap 이 갈려도 무충돌
+        p = _write_env(tmp_path, [
+            "KIS_ENV=paper",
+            "ENABLE_TRADING=false",
+            "KIS_APP_KEY=MAINKEY",
+            "KIS_QUOTE_APP_KEY=QUOTEKEY",
+            "KIS_QUOTE_CALLS_PER_SEC=0.5",
+        ])
+        s = load_env(p)
+        TraderEnvGuard.check(s)
+
+    def test_shared_app_key_both_uncapped_passes(self, tmp_path):
+        # 둘 다 미설정 → 둘 다 None(cap 없음) → 무충돌
+        p = _write_env(tmp_path, [
+            "KIS_ENV=paper",
+            "ENABLE_TRADING=false",
+            "KIS_APP_KEY=SAMEKEY123",
+            "KIS_QUOTE_APP_KEY=SAMEKEY123",
+        ])
+        s = load_env(p)
+        TraderEnvGuard.check(s)
+
+    def test_shared_app_key_below_floor_cap_passes(self, tmp_path):
+        # 시세 cap 이 안전 floor(0.5) 미만 → parse 가 None 으로 강등 → 주(None)와 같음 → 무충돌
+        p = _write_env(tmp_path, [
+            "KIS_ENV=paper",
+            "ENABLE_TRADING=false",
+            "KIS_APP_KEY=SAMEKEY123",
+            "KIS_QUOTE_APP_KEY=SAMEKEY123",
+            "KIS_QUOTE_CALLS_PER_SEC=0.1",
+        ])
+        s = load_env(p)
+        TraderEnvGuard.check(s)
+
 
 class TestRejectLegacySharedDirs:
     """D5 (S7-W2): legacy SHARED_* path env keys must fail boot loud (no silent dual-persistence)."""

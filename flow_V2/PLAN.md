@@ -52,7 +52,7 @@
 
 ### SH-2 — Observe·데이터 공급 완결
 
-- [ ] **SH-2.1 KIS limiter 단일화:** 동일 앱키에서 main cap 없음·quote cap 요청 충돌 제거; 충돌 시 부트 실패
+- [x] **SH-2.1 KIS limiter 단일화:** 완료(2026-07-19) — TraderEnvGuard 에 cap 일치 부트 검증 추가. main key == quote key 인데 `KIS_CALLS_PER_SEC`≠`KIS_QUOTE_CALLS_PER_SEC`(parse 정규화 후)면 fail-closed. quote-split 별도 키는 무충돌. 콜 경로 `shared_limiter` fail-soft warn 은 runtime backstop 으로 유지(무회귀). 테스트 5건 신설(`test_env_loader.py`)
 - [~] **SH-2.2 장중 provider:** foreign-member/short/sector/microstructure 생산자 실배선과 평일 응답 검증
 - [x] **SH-2.3 NXT 범위 판정:** **보류 확정**(owner 위임 판단 2026-07-19). Phase 1은 정규장 shadow 완성이 목표이고 NXT 프리/애프터는 미시구조가 더 얇아 리스크가 크다. 제외가 아니라 보류이며 Phase 1 완료 후 재판단한다. dangling 경고는 실재하지 않았다 — `scan_profile.py`가 `runnable=False` + `not_runnable_reason`으로 이미 정직하게 fail-fast 한다(경고 스팸 아님·코드 무변경)
 - [ ] **SH-2.4 데이터 품질:** 완료봉·watermark·stale·provider provenance를 후보와 판단 기록에 유지

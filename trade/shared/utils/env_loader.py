@@ -284,3 +284,26 @@ class TraderEnvGuard:
             raise BootGuardError(
                 f"v3_trader: KIS_ENV=paper but KIS_BASE_URL looks like prod: {base_url!r}"
             )
+
+        # SH-2.1: 주(main) 스택과 시세(quote) 스택이 같은 물리 앱키를 공유하는데 두 rate cap 이
+        # 갈리면(예: 주=미설정, 시세=0.5) limiter 는 앱키당 하나라 조용히 first-wins 로 뭉갠다
+        # (rate_limiter.shared_limiter 는 콜 빌더 경로라 fail-soft warn). 그 드리프트를 부트에서
+        # fail-closed 로 잡는다 — 앱키 하나는 cap 하나만 가질 수 있다. quote-split 이 별도 물리 키
+        # (KIS_QUOTE_APP_KEY != KIS_APP_KEY)를 쓰면 서로 다른 limiter 라 애초에 무충돌.
+        main_key = settings.get("KIS_APP_KEY", "").strip()
+        quote_key = settings.get("KIS_QUOTE_APP_KEY", "").strip()
+        if main_key and quote_key and main_key == quote_key:
+            # parse_calls_per_sec 로 정규화해 실제 limiter 거동과 일치시킨다(안전 floor·NaN·≤0 →
+            # None 처리 공유 — 파싱을 여기서 복제하면 이원화). 함수-로컬 import 로 env_loader 모듈
+            # 로드는 stdlib-only 로 유지(utils→kis 모듈-레벨 엣지 회피).
+            from trade.shared.kis.rate_limiter import parse_calls_per_sec
+
+            main_cap = parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC"))
+            quote_cap = parse_calls_per_sec(settings.get("KIS_QUOTE_CALLS_PER_SEC"))
+            if main_cap != quote_cap:
+                raise BootGuardError(
+                    "v3_trader: KIS_QUOTE_APP_KEY equals KIS_APP_KEY (one physical app key) but "
+                    f"KIS_CALLS_PER_SEC and KIS_QUOTE_CALLS_PER_SEC resolve to divergent rate caps "
+                    f"({main_cap!r} vs {quote_cap!r}) — an app key holds exactly one cap. Align the "
+                    "two caps, or give the quote stack a separate KIS_QUOTE_APP_KEY."
+                )
