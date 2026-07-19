@@ -75,9 +75,12 @@
 ### SH-4 — 체결 충실도·리스크·포지션 관리
 
 - [ ] **SH-4.1 체결 모델:** 호가/분봉 기반 touch, gap-through, 지연, 부분체결과 거래비용의 보수적 Shadow 모델 확정
-  - [ ] **SH-4.1a 상·하한가 lock-up:** ±30% 도달 시 반대호가 소멸으로 체결 불가인데 shadow는 관측가로 체결시킨다(`shadow_lifecycle` 체결부에 `limit_up/down` 처리 0건). 손절 손실이 조직적으로 과소계상 — 미장에 없는 KR 고유 축
+  - **SH-4.1a 상·하한가 lock-up(±30% 반대호가 소멸 시 shadow가 관측가로 체결 = 손절 과소계상, KR 고유):** Codex 설계(2026-07-19) — CONFIRMED(`shadow_lifecycle.py:3239-3247` 관측가 fill·`test_exit_fill_price_is_observed_not_target`). **전체는 오프라인 불가** — 현재 세션 상·하한가가 fill 스냅샷에 없고 `KeyLevels.prior_close`/`limit_up_price`는 완료봉 `hist[-2]` 기준이라 이름만 보고 재사용하면 잘못된 밴드(§3-A). 3분할:
+    - [ ] **SH-4.1b 현재 세션 가격밴드 plumbing(선행):** 당일 상·하한가·기준가 권위 소스. KIS 필드명 미검증 → **월요일 probe 필요**(probe 스크립트 작성=오프라인/실행=장중). tick rounding·board(KOSPI/KOSDAQ ±30%) 포함
+    - [ ] **SH-4.1a 체결 defer 상태머신:** SH-4.1b 데이터 후. lock 시 no-fill/defer, 첫 tradable에서 `min(반등가,최초block가)` fill(개선 금지), D7 영속·재시작 복원. 구현가능 코어(bid/ask 10단 잔량 파싱 `None≠0.0` = lock 신호 재료)는 Codex diff 확보(`feed_models.py`·`kis_feed.py`) — 소비자(밴드) 착지 시 함께 적용
+    - [ ] **SH-4.1c KONEX ±15%:** 현재 universe(KOSPI/KOSDAQ) 밖 — KONEX 편입 시 board 계약 + 밴드 소스 동반
 - [ ] **SH-4.2 리스크 불변식:** 1R·gross·heat·동시 포지션·daily/DD would-halt를 모든 진입/추가매수에 적용
-- [ ] **SH-4.2b 표본 수집기 분리:** shadow 한도 완화 + would-halt 마킹으로 raw/halt 두 계열 산출. would-halt는 현재 미배선(grep 0건)이고 risk 한도는 shadow/live 무분기라 표본 수집이 끊긴다 — 상세 [`risk/plan.md`](risk/plan.md) §표본 수집기 계약
+- [ ] **SH-4.2b 표본 수집기 분리:** daily/dd 완화+would-halt 마킹은 **R1(owner 2026-07-19)으로 이미 구현**(`_capital_halt_note`·`capital_halt_episodes`·`capital_halt_mode=record`). 잔여=①episodes 대시보드 노출 ②heat/max_positions 거절의 deny_ledger 흐름 검증. heat/max_positions는 **구조제약이라 shadow도 enforce 유지가 옳음**(완화 시 반사실-무효 표본) — 상세 [`risk/plan.md`](risk/plan.md) §표본 수집기 계약
 - [ ] **SH-4.2c 누적 DD 서킷 재검증:** `cumulative_drawdown_limit_pct=8.0`(`risk_engine.py:51`)은 E[MDD]=1.2533·σ·√T 기준 σ연20% 가정 시 3개월이면 12.5%로, 참 엣지가 있는 전략도 조기 차단한다. **owner 결정(2026-07-19) = 실측 σ̂ 재측정 후 상향**. 표본 부족(현 CLOSED 7건) 동안은 문헌 prior + 소표본 shrinkage 잠정값
 - [ ] **SH-4.3 계획 추가매수:** 사전 계획된 사다리와 수익 중 증량만 허용하고 `pyramid_add_unwired` 제거
 - [ ] **SH-4.4 동적 관리:** stop 단조상승·부분익절·time-stop·뉴스/패턴 무효화·EOD 정책 관통

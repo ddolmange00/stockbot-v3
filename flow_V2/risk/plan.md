@@ -29,16 +29,34 @@ Risk는 허용량과 차단 이유를 결정하며 브로커 주문을 제출하
 ## 표본 수집기 계약 (SH-4.2b · owner 지시 2026-07-19)
 
 Shadow의 1차 목적은 **표본 수집**이다(승격 판정에 필요한 n = 155~619거래, 아래 §SH-7.1).
-현행 한도는 shadow/live 무분기라 관측을 끊는다. 다음으로 분리한다.
+현행 한도는 shadow/live 무분기라 관측을 끊는다. 단 5개 게이트를 **한 덩어리로 완화하면 안 된다**
+— 코드 실사(2026-07-19 리서치)로 게이트가 두 부류로 갈림이 확인됐다.
 
-- **shadow 런타임**: `daily_loss_limit_pct`·`cumulative_drawdown_limit_pct`·
-  `portfolio_heat_limit_pct`·`max_positions`·kill_switch auto-trip을 표본 수집이 끊기지 않는
-  수준으로 완화한다. 완화값은 owner 확정 대상이며 코드 기본값과 분리해 명시한다.
-- **would-halt 마킹**: 완화된 한도로 계속 매매하되, live 한도였다면 정지했을 지점을 이벤트로
-  기록한다. 판정 시점에 두 계열을 산출한다 — ①raw(표본 최대, 통계 판정용)
-  ②halt 적용(shadow-live 파리티·실전 예상용).
+**부류 A — 자본보존 시간차단기(완화 + would-halt 마킹): `daily_loss_limit_pct`·
+`cumulative_drawdown_limit_pct`.** live에서는 그날 매매를 멈춘다. shadow에는 지킬 실자본이 없어
+멈추면 표본만 깎인다 → 완화하고 마킹한다. **이미 구현됨(R1, owner 2026-07-19):**
+`ShadowBook._capital_halt_mode`(기본 `record`) + `_capital_halt_note()` →
+`capital_halt_episodes` 원장(`shadow_lifecycle.py`, D7 영속). live 한도값 env는 무변경
+(`test_env_parity`가 파리티 강제) — 완화는 오직 `capital_halt_mode` shadow 전용 knob으로만.
+두 계열 = ①raw(record 모드가 계속 매매 = 표본 최대) ②halt 적용(`capital_halt_episodes` 마크로
+재구성 = shadow-live 파리티).
+
+**부류 B — 구조 제약(shadow에서도 enforce 유지): `portfolio_heat_limit_pct`·`max_positions`.**
+이건 북의 물리 용량이다. 완화하면 live가 절대 만들 수 없는 반사실-무효 표본(용량 초과 보유·
+히트 초과)을 생성해 shadow-live 충실도를 깬다([[feedback-shadow-faithful-to-live-20260629]]).
+"용량이 더 컸다면?"의 반사실은 게이트 완화가 아니라 **거절 코호트(SH-5.3)**가 deny_ledger로
+측정한다. → **의도적으로 enforce 유지가 옳다**(R1 판정 채택).
+
+**kill_switch auto-trip** = live 전용(`order_loop`). shadow는 operator/live 트립만 반영, 자동
+트립 없음 — 이미 분기됨.
+
 - **live 런타임 한도는 변경 대상이 아니다.** 안전 불변식은 교체 대상이 아니라 교체의 제약이다.
-- 예시 하나(`daily_loss_limit_pct`)로 좁히지 않는다. 위 5개 게이트 전부가 같은 성질이다.
+- 예시 하나(`daily_loss_limit_pct`)로 좁히지 않되(§3-K), 클래스를 잘못 넓히지도 않는다 —
+  자본보존(완화)과 구조제약(enforce)은 다른 클래스다.
+
+**SH-4.2b 잔여(오프라인 가능):** ①`capital_halt_episodes`를 surface_export·dashboard에 노출
+(운영자 가시성 — 현재 미노출, [[feedback-dashboard-mirror-only-20260719]]) ②heat/max_positions
+거절이 deny_ledger(SH-5.3 반사실)로 실제 흘러가는지 검증, 누락 시 배선.
 
 ## 승격 판정 계약 (SH-7.2·7.3 · owner 승인 2026-07-19)
 
