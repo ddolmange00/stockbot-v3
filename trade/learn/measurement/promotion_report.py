@@ -10,8 +10,12 @@
   · **정렬 소유**: MDD·연속손실은 순서 의존이라 이 리포트가 시간순(청산일 근사 entry_date + trade_id)
     정렬을 소유한다(순수 지표 모듈은 정렬 안 함·look-ahead-free).
   · **net SSOT**: net-R 은 persisted `realized_r_multiple` 직독(shadow_trade_summary.net_r) — 재계산·이원화 0.
-  · net_expectancy = **정렬된 net_rs 의 raw 평균**(전 기준이 쓰는 동일 시퀀스·리포트 내부 일관). cohort_report
-    의 shrunk expectancy_r(prior 보정·별 목적)과는 다른 축 — 승격 게이트는 이 raw 평균을 본다.
+  · **판정 모집단 = 계약 SSOT(alpha_eligible ∧ setup)** — `trade_journal_cohort._eligible_pairs` 와 동일.
+    운영 청산(RISK_GOVERNOR_FLATTEN·DATA_STALE_FORCED_EXIT·MANUAL_OVERRIDE·UNKNOWN_RECONCILED_EXIT·
+    EVICTED_NO_STRATEGY)은 전략 신호가 아니므로 표본·기대값에서 제외한다. 넓은 모집단으로 판정하면
+    비-전략 청산이 FAIL 을 PASS 로 뒤집고 표본 문턱을 패딩한다(quant-review F1 실측).
+  · net_expectancy = 그 모집단의 raw 평균 — `cohort_report.expectancy_r` 도 같은 모집단의 raw 평균이라
+    (shrunk 은 별 필드 `expectancy_r_shrunk`) 두 축이 일치한다(이원화 0).
 
 Tier-2(실자본·cohortxregime·검정력 표본)는 Phase-6 먼 얘기 → 확장점만 두고 여기서 짓지 않는다(하단 주석).
 """
@@ -30,7 +34,7 @@ from trade.learn.measurement.shadow_trade_summary import (
     load_shadow_closed_trades,
     net_r,
 )
-from trade.shared.contracts.trade_journal import ClosedTrade
+from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -81,7 +85,8 @@ class PromotionReport:
     n_closed: int
     n_entry_days: int
     win_count: int
-    excluded_incomplete: int   # net 없는(legacy) 청산 제외 수 — 판정에서 정직 제외
+    excluded_operational: int  # CLOSED 이나 alpha-제외(운영 청산·전략 신호 아님) — 판정 모집단서 제외
+    excluded_incomplete: int   # alpha 적격이나 net 없음(legacy) — 판정에서 정직 제외
     criteria: tuple[CriterionResult, ...]
     measures: dict[str, Any]   # raw promotion_metrics 출력(감사·표시)
 
@@ -89,7 +94,8 @@ class PromotionReport:
         return {
             "tier": self.tier, "config_version": self.config_version, "overall": self.overall,
             "n_closed": self.n_closed, "n_entry_days": self.n_entry_days,
-            "win_count": self.win_count, "excluded_incomplete": self.excluded_incomplete,
+            "win_count": self.win_count, "excluded_operational": self.excluded_operational,
+            "excluded_incomplete": self.excluded_incomplete,
             "criteria": [c.to_dict() for c in self.criteria], "measures": self.measures,
         }
 
@@ -106,6 +112,14 @@ def _gross_return_pct(t: ClosedTrade) -> float | None:
     return r if math.isfinite(r) else None
 
 
+def _realized_order_key(t: ClosedTrade) -> str:
+    """실현(청산) 순서 키(F2) — exit_decision_ts 우선(생산 시 실현순), 부재(D0)면 entry_date 폴백."""
+    o = t.outcome
+    if o is not None and isinstance(o.exit_decision_ts, str) and o.exit_decision_ts:
+        return o.exit_decision_ts
+    return entry_date(t) or ""
+
+
 def _judge(observed: float | int | None, ok: Callable[[float], bool]) -> str:
     """None ≠ PASS: 측정 불가 = INSUFFICIENT(절대 PASS 아님)·아니면 임계 비교."""
     if observed is None:
@@ -120,10 +134,21 @@ def build_promotion_report(
     """Tier-1 승격 리포트. ``source`` = 파티션 dir 또는 이미 로드된 ClosedTrade[]. 측정·판정만."""
     trades = load_shadow_closed_trades(source) if isinstance(source, (str, Path)) else list(source)
 
-    # net(persisted) 가진 청산만 판정(legacy net-없음은 정직 제외·카운트). 시간순 정렬 소유.
-    closed = [t for t in trades if t.outcome is not None and net_r(t) is not None]
-    excluded = sum(1 for t in trades if t.outcome is not None and net_r(t) is None)
-    closed.sort(key=lambda t: (entry_date(t) or "", t.entry.trade_id))
+    # quant-review F1: 판정 모집단 = **계약 SSOT(alpha_eligible ∧ setup)** — cohort_report 와 동일
+    # (`trade_journal_cohort._eligible_pairs`). alpha_eligible = CLOSED ∧ outcome ∧ 비제외 사유
+    # (RISK_GOVERNOR_FLATTEN·DATA_STALE_FORCED_EXIT·MANUAL_OVERRIDE·UNKNOWN_RECONCILED_EXIT·
+    # EVICTED_NO_STRATEGY 제외). 이 필터를 빼면 비-전략(운영) 청산이 표본·기대값을 오염해 FAIL 을 PASS 로
+    # 뒤집고 표본 문턱을 패딩한다(실자본 사고). 운영 청산·setup-없음·net-없음 각각 정직 카운트.
+    eligible = [t for t in trades if t.alpha_eligible and t.entry.setup_archetype]
+    excluded_operational = sum(
+        1 for t in trades if t.status is TradeStatus.CLOSED and not t.alpha_eligible
+    )
+    closed = [t for t in eligible if net_r(t) is not None]
+    excluded = sum(1 for t in eligible if net_r(t) is None)  # net-없음(legacy) — alpha 적격이나 net 부재
+    # quant-review F2: MDD·연속손실은 **실현(청산) 순서** 의존. exit_decision_ts 우선(생산되면 실현순),
+    # 부재(D0)면 entry_date 폴백(entry 순 근사·스윙에서 MDD 과소 가능성은 exit_decision_ts 생산 시 자동
+    # 교정). 사후 자산곡선 정렬은 look-ahead 아님(feature 구성이 아니라 결과 순서 판정).
+    closed.sort(key=lambda t: (_realized_order_key(t), t.entry.trade_id))
 
     net_rs: list[float] = [v for v in (net_r(t) for t in closed) if v is not None]
     # gross%: 전 청산이 산출 가능해야 net_rs 와 1:1 정렬. 하나라도 불가면 None(cost_cushion INSUFFICIENT).
@@ -196,7 +221,8 @@ def build_promotion_report(
     return PromotionReport(
         tier="tier1", config_version=config.version, overall=overall,
         n_closed=n, n_entry_days=entry_days, win_count=win_count,
-        excluded_incomplete=excluded, criteria=tuple(criteria), measures=m,
+        excluded_operational=excluded_operational, excluded_incomplete=excluded,
+        criteria=tuple(criteria), measures=m,
     )
 
 

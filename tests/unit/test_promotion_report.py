@@ -134,6 +134,51 @@ def test_report_owns_chronological_ordering(tmp_path):
     assert r1.overall == r2.overall
 
 
+def test_operational_closures_excluded_from_judgment(tmp_path):
+    """quant-review F1: alpha-제외(운영) 청산은 판정 모집단서 제외 — 표본 패딩·PASS 뒤집기 차단.
+
+    리뷰어 실측 누출: 건강한 alpha 27건(표본부족 INSUFFICIENT)에 UNKNOWN_RECONCILED_EXIT 류 승자
+    3건을 더하면 n=30 이 되어 PASS 로 뒤집혔다. 운영 청산은 전략 신호가 아니므로 표본이 되면 안 된다.
+    """
+    from trade.shared.contracts.trade_journal import ExitReason
+
+    base = _base_trade(tmp_path)
+    healthy = _cohort(base, [(0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8) for i in range(27)])
+    r0 = build_promotion_report(healthy)
+    assert r0.n_closed == 27 and r0.overall == "INSUFFICIENT"   # 표본부족
+
+    ops = []
+    for i in range(3):
+        t = _mk(base, r=3.0, gross_pct=4.0, tid=f"OPS{i}", date="2026-06-21")
+        ops.append(dc.replace(
+            t, outcome=dc.replace(t.outcome, exit_reason=ExitReason.RISK_GOVERNOR_FLATTEN)))
+    r1 = build_promotion_report(healthy + ops)
+    assert r1.n_closed == 27               # 패딩 안 됨(운영 청산 제외)
+    assert r1.excluded_operational == 3    # 정직 카운트
+    assert r1.overall == "INSUFFICIENT"    # PASS 로 안 뒤집힘
+
+
+def test_realized_exit_order_drives_drawdown(tmp_path):
+    """quant-review F2: exit_decision_ts 있으면 실현(청산)순으로 MDD 산출 — 진입순 과소평가 차단.
+
+    같은 multiset {+3,-1,+3,-1}: 진입순(교차)=MDD 1.0 · 실현순(손실 먼저 청산)=MDD 2.0.
+    스윙(진입≠청산 순서)에서 진입순 정렬은 MDD 를 과소평가해 게이트를 느슨하게 만든다(누출 방향).
+    """
+    base = _base_trade(tmp_path)
+    specs = [(3.0, 4.0, "W1", "2026-06-01", "2026-06-12"),
+             (-1.0, -1.5, "L1", "2026-06-02", "2026-06-10"),
+             (3.0, 4.0, "W2", "2026-06-03", "2026-06-13"),
+             (-1.0, -1.5, "L2", "2026-06-04", "2026-06-11")]
+    trades = []
+    for r, g, tid, edate, xts in specs:
+        t = _mk(base, r=r, gross_pct=g, tid=tid, date=edate)
+        trades.append(dc.replace(
+            t, outcome=dc.replace(t.outcome, exit_decision_ts=f"{xts}T01:00:00+00:00")))
+    rep = build_promotion_report(trades)
+    # 실현순 = L1,L2,W1,W2 → 누적 [-1,-2,1,4] → peak0 기준 MDD 2.0 (진입순이면 1.0)
+    assert rep.measures["net_r_drawdown"]["observed_max_drawdown_r"] == 2.0
+
+
 def test_default_config_is_owner_values():
     """config 기본값 = owner 2026-07-20 결정(회귀 락)."""
     c = DEFAULT_TIER1
