@@ -242,6 +242,8 @@ def run_scan(
     engine_toggle: EngineToggleConfig | None = None,
     classifier_params: ClassifierParams | None = None,
     screener_thresholds: ScreenerThresholds | None = None,
+    risk_budget_krw: float | None = None,
+    account_equity: float | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -671,6 +673,8 @@ def run_scan(
             market=market,
             scan_mode=scan_mode,
             file_expires_at=write_result.expires_at,
+            risk_budget_krw=risk_budget_krw,
+            account_equity=account_equity,
             # W6-S4: candidate 파일 dir(observe/candidates) 의 부모 = env-오버라이드된 observe 루트.
             # 전환 요약 durable write 대상(fail-soft·enqueue 경로에서만 = 실 트레이드 스캔).
             observe_dir=output_dir.parent,
@@ -827,6 +831,8 @@ def _enqueue_written_scenarios(
     scan_mode: str,
     file_expires_at: str,
     observe_dir: Path | None = None,
+    risk_budget_krw: float | None = None,
+    account_equity: float | None = None,
 ) -> None:
     """S4-6b (④-1): 파일에 기록된 후보를 시나리오 큐에 적재(주문 0·R4). fail-soft·trade-inert.
 
@@ -844,6 +850,7 @@ def _enqueue_written_scenarios(
     stamped = [replace(it, expires_at=file_expires_at) for it in items]
     scenarios = scenarios_from_candidates(
         stamped, scan_profile=scan_profile, trading_date=trading_date,
+        risk_budget_krw=risk_budget_krw, account_equity=account_equity,
         observe_dir=observe_dir,  # W6-S4: 주입 시 전환 요약 durable write(fail-soft·surface 퍼널)
     )
     enqueued = 0

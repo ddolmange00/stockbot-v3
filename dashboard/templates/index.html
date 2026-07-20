@@ -2006,10 +2006,12 @@
             return rr == null ? '<span class="muted" title="좌표 기반 파생 — 코어 산식과 동일(rr<=0 = 미상)">—</span>'
                               : `<b title="좌표 기반 파생(코어 scenario_rr 과 동일 산식)">${num(rr,2)}</b>`;
           } },
-        // 계획 리스크(plan_qty_leg1/2·plan_risk_krw) 컬럼 제거(2026-07-20): scan 경로가
-        // scenarios_from_candidates 에 risk_budget_krw·account_equity 를 주입하지 않아 EB-1 사이징
-        // 블록(scenario_intake.py:209)이 실행되지 않는다 → 라이브 46/46 행 전부 None 이었다. 코어가
-        // 계산하지 않는 값을 화면에 두지 않는다(빈 컬럼 = 있는 척). 배선은 SH-4.3 소관으로 등재.
+        { key:"plan_risk_krw",label:"계획 리스크",cls:"tdwrap num",render:(v,row)=>{
+            if(v==null) return "—";
+            const q1 = row.plan_qty_leg1 == null ? "—" : `${num(row.plan_qty_leg1,0)}주`;
+            const q2 = row.plan_qty_leg2 == null ? "" : `${num(row.plan_qty_leg2,0)}주`;
+            return `<b>${num(v,0)} KRW</b><br><span class="muted">1차 ${q1}${q2 ? ` · 2차 ${q2}` : ""}</span>`;
+          } },
         { key:"entry_strategy",label:"행동",cls:"tdwrap",render:(_v,row)=>actionCell(row) },
         { key:"scenario_gap_reason",label:"gap 사유",cls:"tdwrap",render:v=>v?`<span class="muted" title="${esc(v)}">${esc(gapReasonLabel(v))}</span>`:"—" },
       ];

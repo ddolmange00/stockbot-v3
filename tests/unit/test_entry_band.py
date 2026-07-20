@@ -164,6 +164,24 @@ def test_surface_export_shows_band_fields():
     assert view["plan_risk_krw"] == 500.0
 
 
+def test_surface_export_requires_plan_sizing_fields():
+    """ScenarioRecord 계약이 깨지면 plan_*를 None으로 조용히 삼키지 않고 fail-loud한다."""
+    rec = ScenarioRecord(
+        symbol="005930", playbook="INTRADAY_PULLBACK_RETEST",
+        archetype=Archetype.PULLBACK,
+        entry1=100.0, stop=90.0, candidate_view=_view(), scenario_id="s1",
+    )
+
+    class _LegacyWithoutPlanFields:
+        def __getattr__(self, name):
+            if name in {"plan_qty_leg1", "plan_qty_leg2", "plan_risk_krw"}:
+                raise AttributeError(name)
+            return getattr(rec, name)
+
+    with pytest.raises(AttributeError, match="plan_qty_leg1"):
+        _scenario_view(_LegacyWithoutPlanFields(), {})
+
+
 def test_surface_export_legacy_point_band():
     """구 레코드 best 부재 → 표시는 점 구간(best=worst=entry1)."""
     rec = ScenarioRecord(

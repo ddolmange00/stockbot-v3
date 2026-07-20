@@ -599,6 +599,77 @@ def test_intraday_provider_threads_tag_to_candidate(tmp_path: Path):
     assert "INTRADAY_ORB_BREAKOUT" in votes
 
 
+def test_scan_path_stamps_scenario_plan_sizing(tmp_path: Path):
+    """실제 scan funnel→writer→intake→queue 경로가 계획 수량/리스크를 스탬프한다."""
+    from trade.entry.scenario_queue import ScenarioQueueStore
+
+    queue = ScenarioQueueStore(tmp_path / "state" / "scenario_queue.json")
+    run_scan(
+        FakeProvider({"005930": _bar("005930")}),
+        "KR", "INTRADAY", TDATE, tmp_path / "candidates",
+        now_iso=NOW_ISO,
+        scenario_queue=queue,
+        intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}),
+        risk_budget_krw=100_000.0,
+        account_equity=20_000_000.0,
+    )
+
+    [record] = queue.records_watching()
+    assert record.plan_qty_leg1 is not None and record.plan_qty_leg1 >= 1
+    assert record.plan_qty_leg2 is not None and record.plan_qty_leg2 >= 1
+    assert record.plan_risk_krw is not None and 0.0 < record.plan_risk_krw <= 100_000.0
+
+
+def test_scan_path_reports_risk_budget_infeasible(tmp_path: Path, caplog):
+    """1주도 담지 못하는 budget은 실제 scan intake에서 honest-skip으로 집계된다."""
+    from trade.entry.scenario_queue import ScenarioQueueStore
+
+    queue = ScenarioQueueStore(tmp_path / "state" / "scenario_queue.json")
+    with caplog.at_level("INFO"):
+        run_scan(
+            FakeProvider({"005930": _bar("005930")}),
+            "KR", "INTRADAY", TDATE, tmp_path / "candidates",
+            now_iso=NOW_ISO,
+            scenario_queue=queue,
+            intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}),
+            risk_budget_krw=1.0,
+            account_equity=100.0,
+        )
+
+    summary = next(r for r in caplog.records if r.msg == "scenario_intake_summary")
+    assert summary.skipped_by_reason == {"risk_budget_infeasible": 1}
+    assert queue.records_watching() == []
+
+
+def test_plan_projection_does_not_change_entry_sizer_result(tmp_path: Path):
+    """계획 필드는 entry 입력 CandidateItem으로 누출되지 않아 기존 RiskSizer 결과가 불변이다."""
+    from trade.entry.scenario_queue import ScenarioQueueStore
+    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams
+
+    sizer = RiskSizer(SizingParams())
+    before = sizer.size_long(entry_price=10_100.0, atr=200.0, account_equity=20_000_000.0)
+    queue = ScenarioQueueStore(tmp_path / "state" / "scenario_queue.json")
+    run_scan(
+        FakeProvider({"005930": _bar("005930")}),
+        "KR", "INTRADAY", TDATE, tmp_path / "candidates",
+        now_iso=NOW_ISO,
+        scenario_queue=queue,
+        intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}),
+        risk_budget_krw=100_000.0,
+        account_equity=20_000_000.0,
+    )
+    [record] = queue.records_watching()
+    entry_candidate = record.to_candidate_view()
+    assert not hasattr(entry_candidate, "plan_qty_leg1")
+    after = sizer.size_long(
+        entry_price=entry_candidate.scenario_entry,
+        atr=200.0,
+        account_equity=20_000_000.0,
+    )
+
+    assert after == before
+
+
 # -- order-book imbalance (OBI) provider threading ("OFI" gate, T4/AB-0002) -------
 
 class _FakeOrderBookProvider:

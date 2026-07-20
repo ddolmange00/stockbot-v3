@@ -224,12 +224,14 @@ class _ReintakeThread:
     """
 
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        from trade.infra.runtime.shadow_lifecycle import load_shadow_sizing_context
         from trade.shared.paths import DATA_OBSERVE_DIR, resolve_state_dir
 
         self._settings = settings
         self._stop = stop
         self._state_dir = resolve_state_dir(settings)
         self._observe_dir = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR
+        self._plan_sizing = load_shadow_sizing_context(settings)
         self._period = max(
             60.0,
             settings.get_float("REINTAKE_INTERVAL_MIN", _DEFAULT_REINTAKE_INTERVAL_MIN) * 60.0,
@@ -249,6 +251,8 @@ class _ReintakeThread:
                 now=now,
                 trading_date=now.strftime("%Y-%m-%d"),
                 observe_dir=self._observe_dir,
+                risk_budget_krw=self._plan_sizing.risk_budget_krw,
+                account_equity=self._plan_sizing.account_equity,
             )
             log.info("reintake_pass", extra=summary)
             self._fail_count = 0

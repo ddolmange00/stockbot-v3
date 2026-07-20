@@ -135,9 +135,9 @@ from trade.infra.runtime.observe_scheduler import (
 from trade.infra.runtime.run_mode import RunMode
 from trade.infra.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
-    DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
     load_ladder_params,
+    load_shadow_sizing_context,
     setup_candidate_map,
 )
 from trade.infra.runtime.transitions import detect_transitions, state_label
@@ -215,7 +215,6 @@ from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.market_regime import effective_manage_regime
 from trade.shared.quant.risk_sizer import (
     classify_market_cap_tier,
-    load_sizing_params,
 )
 from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_strength
 from trade.shared.utils.atomic_json import write_json
@@ -2526,6 +2525,14 @@ class ScenarioQueueReloader:
             self._rescue_top_n = settings.get_int("RESCUE_TOP_N", 15)
         else:
             self._rescue_enabled, self._rescue_interval_sec, self._rescue_top_n = True, 180.0, 15
+        # 최초 scan·5분 re-intake와 동일한 shadow nominal 1R SSOT. rescue는 표시/측정용 plan만
+        # 스탬프하며 실제 live qty는 order_loop의 balance equity 기반 RiskSizer가 계속 결정한다.
+        sizing_settings = (
+            settings
+            if hasattr(settings, "get_float")
+            else Settings(dict(settings), source="scenario-reloader-compat")
+        )
+        self._plan_sizing = load_shadow_sizing_context(sizing_settings)
         self._rescue_observe_dir = resolve_observe_dir(settings)  # O-1: 빈문자 split-brain 봉합(SSOT 해석)
         self._last_rescue_at: datetime | None = None  # cadence 앵커(None = 부팅 1회 즉시)
         # W7-2: 시나리오 무효화(ABORTED) 시 해당 심볼을 워치리스트에서 자동 강등하는 큐레이션 스토어.
@@ -2834,6 +2841,8 @@ class ScenarioQueueReloader:
                 trading_date=trading_date,
                 observe_dir=self._rescue_observe_dir,
                 top_n=self._rescue_top_n,
+                risk_budget_krw=self._plan_sizing.risk_budget_krw,
+                account_equity=self._plan_sizing.account_equity,
             )
         except Exception:
             log.warning("scenario_rescue_pass_failed", exc_info=True)
@@ -3407,12 +3416,13 @@ def main(argv: list[str] | None = None) -> None:
     # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
     # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).
     # O-7: SIZING/STOP env 파싱 = 공유 로더 단일 지점(order main 과 같은 함수 — 드리프트 불가).
-    shadow_sizing_params = load_sizing_params(settings)
+    shadow_sizing = load_shadow_sizing_context(settings)
+    shadow_sizing_params = shadow_sizing.sizing_params
     _retest = load_retest_knobs(settings)
     shadow_book = ShadowBook(
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)
         run_id=runtime.run_id,
-        risk_budget_krw=settings.get_float("SHADOW_RISK_BUDGET_KRW", DEFAULT_SHADOW_RISK_BUDGET_KRW),
+        risk_budget_krw=shadow_sizing.risk_budget_krw,
         # R1(owner 2026-07-19): 자본-보존 한도(daily/DD) = record 기본(would-have-halted 측정만·관측
         # 무절단). enforce 로 되돌리려면 env SHADOW_CAPITAL_HALT_MODE=enforce.
         capital_halt_mode=(settings.get("SHADOW_CAPITAL_HALT_MODE", "record") or "record").strip().lower(),

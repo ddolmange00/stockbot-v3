@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from trade.entry.scenario_queue import ScenarioQueueStore
+from trade.infra.runtime.shadow_lifecycle import load_shadow_sizing_context
 from trade.infra.scan_profile_resolver import _holiday_downgraded_profile
 from trade.learn.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from trade.learn.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
@@ -312,6 +313,8 @@ def run_scan_once(
     engine_toggle: EngineToggleConfig | None = None,
     classifier_params: ClassifierParams | None = None,
     screener_thresholds: ScreenerThresholds | None = None,
+    risk_budget_krw: float | None = None,
+    account_equity: float | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -394,6 +397,8 @@ def run_scan_once(
         engine_toggle=engine_toggle,
         classifier_params=classifier_params,
         screener_thresholds=screener_thresholds,
+        risk_budget_krw=risk_budget_krw,
+        account_equity=account_equity,
     )
     log.info(
         "scan_runner_done",
@@ -1044,6 +1049,9 @@ def execute_live_scan(
     scenario_queue = ScenarioQueueStore(
         scenario_queue_path(resolve_state_dir(settings))
     )
+    # 계획 투영은 mode-independent shadow nominal SSOT를 쓴다. live equity는 order_loop가 매 tick
+    # KIS balance에서 별도 재소싱해 실제 진입 qty를 결정하므로, 이 값은 주문과 무관한 표시/측정용이다.
+    plan_sizing = load_shadow_sizing_context(settings)
 
     if capture_rejects:
         observe_root = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR)
@@ -1089,6 +1097,8 @@ def execute_live_scan(
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
             screener_thresholds=screener_thresholds,
+            risk_budget_krw=plan_sizing.risk_budget_krw,
+            account_equity=plan_sizing.account_equity,
             **provider_kwargs,
         )
     else:
@@ -1117,6 +1127,8 @@ def execute_live_scan(
             engine_toggle=engine_toggle,
             classifier_params=classifier_params,
             screener_thresholds=screener_thresholds,
+            risk_budget_krw=plan_sizing.risk_budget_krw,
+            account_equity=plan_sizing.account_equity,
             **provider_kwargs,
         )
 

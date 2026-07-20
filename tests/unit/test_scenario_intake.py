@@ -459,6 +459,36 @@ def test_reintake_is_idempotent_second_pass_zero_new(tmp_path):
     assert len(store.records_watching()) == 2  # 중복 적재 없음
 
 
+def test_reintake_preserves_plan_sizing_on_preposition_refresh(tmp_path):
+    """5분 re-intake도 scan과 같은 sizing context로 plan_*를 null 덮어쓰지 않는다."""
+    from trade.entry.scenario_intake import reintake_from_candidate_file
+
+    store = ScenarioQueueStore(path=tmp_path / "q.json")
+    raw = _file_dict([_cand("A", ladder_leg2=95.0)])
+    sizing = {"risk_budget_krw": 50_000.0, "account_equity": 10_000_000.0}
+
+    reintake_from_candidate_file(raw, store, now=_NOW, **sizing)
+    first = store.records_watching()[0]
+    assert first.plan_qty_leg1 is not None and first.plan_risk_krw is not None
+
+    reintake_from_candidate_file(raw, store, now=_NOW, **sizing)
+    refreshed = store.records_watching()[0]
+    assert refreshed.plan_qty_leg1 == first.plan_qty_leg1
+    assert refreshed.plan_qty_leg2 == first.plan_qty_leg2
+    assert refreshed.plan_risk_krw == first.plan_risk_krw
+
+
+def test_production_reintake_requires_sizing_context():
+    """최신 파일 production API는 sizing 누락 호출 자체를 허용하지 않는다."""
+    import inspect
+
+    from trade.entry.scenario_intake import reintake_latest_candidate_file
+
+    params = inspect.signature(reintake_latest_candidate_file).parameters
+    assert params["risk_budget_krw"].default is inspect.Parameter.empty
+    assert params["account_equity"].default is inspect.Parameter.empty
+
+
 def test_reintake_cooldown_symbol_refused_then_readmitted(tmp_path):
     """④ 쿨다운 심볼 재적재 거부 → 쿨다운 만료 후 재적재 성공."""
     from datetime import timedelta
@@ -520,6 +550,7 @@ def test_reintake_latest_selects_newest_by_mtime(tmp_path):
     store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
     summary = reintake_latest_candidate_file(
         store, now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
+        risk_budget_krw=50_000.0, account_equity=10_000_000.0,
     )
     assert summary["file"] == "KR_CLOSE_2026-07-17.json"
     assert sorted(r.symbol for r in store.records_watching()) == ["A", "B"]
@@ -532,6 +563,7 @@ def test_reintake_latest_no_file_is_noop(tmp_path):
     store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
     summary = reintake_latest_candidate_file(
         store, now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
+        risk_budget_krw=50_000.0, account_equity=10_000_000.0,
     )
     assert summary["file"] is None
     assert summary["attempted"] == 0
@@ -551,6 +583,7 @@ def test_reintake_latest_corrupt_file_is_noop(tmp_path):
     store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
     summary = reintake_latest_candidate_file(
         store, now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
+        risk_budget_krw=50_000.0, account_equity=10_000_000.0,
     )
     assert summary["attempted"] == 0
     assert summary["noop_reason"] in ("unreadable_file", "schema_violation")

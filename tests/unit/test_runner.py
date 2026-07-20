@@ -269,6 +269,31 @@ def test_old_markers_cleaned_today_kept(tmp_path):
 
 
 # --------------------- W7 item4: re-intake 실패 관측성 ---------------------
+def test_reintake_thread_passes_shadow_sizing_context(tmp_path, monkeypatch):
+    settings = Settings(
+        {
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "SHADOW_RISK_BUDGET_KRW": "75000",
+            "SIZING_RISK_PER_TRADE_PCT": "0.75",
+        },
+        "test",
+    )
+    sched = runner._ReintakeThread(settings, stop=threading.Event())
+    captured = {}
+
+    def _capture(*_args, **kwargs):
+        captured.update(kwargs)
+        return {"attempted": 0, "enqueued_new": 0}
+
+    monkeypatch.setattr(
+        "trade.entry.scenario_intake.reintake_latest_candidate_file", _capture
+    )
+    sched._run_once()
+
+    assert captured["risk_budget_krw"] == 75_000.0
+    assert captured["account_equity"] == 10_000_000.0
+
+
 def test_reintake_failure_rewarns_every_n(tmp_path, monkeypatch, caplog):
     """지속 실패가 최초 1회 warning 후 영영 소실되지 않는다 — 최초 + 매 _FAILURE_REWARN_EVERY 회마다
     warning(연속 카운트 포함), 그 사이는 debug. 성공 시 카운트 리셋."""

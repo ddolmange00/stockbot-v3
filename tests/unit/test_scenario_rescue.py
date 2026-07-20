@@ -341,8 +341,22 @@ def test_reloader_rescue_enqueues_on_first_call(tmp_path):
     reloader.rescue_scenarioless(
         lambda s: 94.0, lambda s: 101.0, now=_NOW, trading_date="2026-07-17",
     )
-    assert [r.symbol for r in store.active_records()] == ["A"]
+    [record] = store.active_records()
+    assert record.symbol == "A"
+    assert record.plan_qty_leg1 is not None and record.plan_risk_krw is not None
     assert reloader._last_rescue_at == _NOW
+
+
+def test_reloader_rescue_skips_when_plan_budget_cannot_buy_one_share(tmp_path):
+    _write_candidate_file(tmp_path, [_no_stop_cand("A")])
+    reloader, store = _reloader(
+        tmp_path,
+        env={"SHADOW_RISK_BUDGET_KRW": "1", "SIZING_RISK_PER_TRADE_PCT": "0.5"},
+    )
+    reloader.rescue_scenarioless(
+        lambda s: 94.0, lambda s: 101.0, now=_NOW, trading_date="2026-07-17",
+    )
+    assert store.active_records() == []
 
 
 def test_reloader_rescue_cadence_gated(tmp_path):

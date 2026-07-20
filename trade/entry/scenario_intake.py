@@ -407,6 +407,8 @@ def reintake_from_candidate_file(
     *,
     now: datetime,
     scan_profile: str | None = None,
+    risk_budget_krw: float | None = None,
+    account_equity: float | None = None,
 ) -> dict[str, Any]:
     """파싱된 candidate 파일(dict) 1개를 시나리오 큐에 멱등 재적재(re-intake·주문 0·R4).
 
@@ -425,6 +427,8 @@ def reintake_from_candidate_file(
         stamped,
         scan_profile=scan_profile if scan_profile is not None else cf.scan_profile,
         trading_date=cf.trading_date,
+        risk_budget_krw=risk_budget_krw,
+        account_equity=account_equity,
         source="reintake",  # W7 item3: 재집계 재방출 로그 분리(durable 퍼널 미오염)
     )
     # data_quality 가 파일 전체 CORRUPT/STALE 면 enqueue 는 전 레코드를 거부(None) — 사유 정직 귀속용.
@@ -473,6 +477,8 @@ def reintake_latest_candidate_file(
     *,
     now: datetime,
     trading_date: str,
+    risk_budget_krw: float,
+    account_equity: float,
     observe_dir: str | Path | None = None,
     scan_profile: str | None = None,
 ) -> dict[str, Any]:
@@ -490,7 +496,14 @@ def reintake_latest_candidate_file(
     if not isinstance(raw, dict):  # 부재(None) 또는 비-object 루트
         return _empty_reintake_summary("empty_or_bad_root")
     try:
-        summary = reintake_from_candidate_file(raw, store, now=now, scan_profile=scan_profile)
+        summary = reintake_from_candidate_file(
+            raw,
+            store,
+            now=now,
+            scan_profile=scan_profile,
+            risk_budget_krw=risk_budget_krw,
+            account_equity=account_equity,
+        )
     except CandidateSchemaError:
         return _empty_reintake_summary("schema_violation")
     summary["file"] = path.name
@@ -531,6 +544,8 @@ def rescue_scenarioless_candidates(
     observe_dir: str | Path | None = None,
     scan_profile: str | None = None,
     top_n: int = _RESCUE_TOP_N_DEFAULT,
+    risk_budget_krw: float | None = None,
+    account_equity: float | None = None,
 ) -> dict[str, Any]:
     """당일 최신 candidate 파일의 scenario-less 후보(fixable gap)를 장중 구조로 재산출→멱등 enqueue.
 
@@ -604,6 +619,7 @@ def rescue_scenarioless_candidates(
         stamped = replace(fixed, expires_at=cf.expires_at)
         rec = candidate_to_scenario(
             stamped, scan_profile=profile, trading_date=cf.trading_date,
+            risk_budget_krw=risk_budget_krw, account_equity=account_equity,
         )
         if rec is None:  # 재산출됐으나 intake deny(rr_below_floor 등) — 정직 귀속
             skipped["intake_denied"] = skipped.get("intake_denied", 0) + 1

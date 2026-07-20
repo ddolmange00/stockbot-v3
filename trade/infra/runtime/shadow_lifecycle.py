@@ -113,7 +113,12 @@ from trade.shared.quant.limit_reaper import (
     decide_stale_timeout,
     decide_support_lost,
 )
-from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+from trade.shared.quant.risk_sizer import (
+    RiskSizer,
+    SizingParams,
+    classify_market_cap_tier,
+    load_sizing_params,
+)
 from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
 from trade.shared.quant.tranche_plan import TranchePlan, TranchePlanError, TrancheStatus
 from trade.shared.utils.atomic_json import (
@@ -121,6 +126,7 @@ from trade.shared.utils.atomic_json import (
     read_json_or_none,
     write_json,
 )
+from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.time_utils import market_trading_date, utc_now
 from trade.strategy.entry_gate import resolve_entry_gate
@@ -199,6 +205,37 @@ def _restore_composite_key(symbol: str, provenance: dict[str, object]) -> str | 
 # (risk_sizer.py:13)을 equity/tier/cap 없이 재현(shadow 는 실 계좌 자본 없음). cohort 지표는 R-multiple
 # 기반(qty-독립·scale-invariant·trade_journal_cohort.py:72)이라 nominal 값은 측정 노브일 뿐 edge 에 무영향.
 DEFAULT_SHADOW_RISK_BUDGET_KRW: float = 100_000.0
+
+
+@dataclass(frozen=True)
+class ShadowSizingContext:
+    """Mode-independent plan projection context shared by shadow, scan, and re-intake."""
+
+    risk_budget_krw: float
+    account_equity: float
+    sizing_params: SizingParams
+
+
+def nominal_equity_for_shadow_budget(
+    risk_budget_krw: float, sizing_params: SizingParams
+) -> float:
+    """Shadow nominal equity SSOT: make its configured 1R budget equal risk-per-trade percent."""
+    if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0.0:
+        raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
+    return risk_budget_krw * 100.0 / sizing_params.risk_per_trade_pct
+
+
+def load_shadow_sizing_context(settings: Settings) -> ShadowSizingContext:
+    """Load the exact shadow entry budget/equity sources for trade-inert plan projection."""
+    sizing_params = load_sizing_params(settings)
+    risk_budget_krw = settings.get_float(
+        "SHADOW_RISK_BUDGET_KRW", DEFAULT_SHADOW_RISK_BUDGET_KRW
+    )
+    return ShadowSizingContext(
+        risk_budget_krw=risk_budget_krw,
+        account_equity=nominal_equity_for_shadow_budget(risk_budget_krw, sizing_params),
+        sizing_params=sizing_params,
+    )
 
 # Resting-limit (PULLBACK_LIMIT) stale horizon. A pullback LIMIT that never fills must be reaped so it
 # (a) does not occupy a gross/dedup commitment slot forever and (b) — since the book persists (D7) —
@@ -520,7 +557,7 @@ class ShadowBook:
         # equity*rpt/100 == 현 nominal risk budget 이 되도록 환산(stop 은 equity-무관이라 어차피 충실).
         self._sizer = RiskSizer(sizing_params) if sizing_params is not None else None
         self._nominal_equity = (
-            self._risk_budget_krw * 100.0 / sizing_params.risk_per_trade_pct
+            nominal_equity_for_shadow_budget(self._risk_budget_krw, sizing_params)
             if sizing_params is not None else None
         )
         # 2.6-②/F-7 stale-protection(order_loop StaleProtectionParams 미러·F-6 초 축): 가격결손이
@@ -4407,6 +4444,9 @@ __all__ = [
     "ShadowBook",
     "ShadowPlan",
     "ShadowPosition",
+    "ShadowSizingContext",
+    "load_shadow_sizing_context",
+    "nominal_equity_for_shadow_budget",
     "parse_tranche_split",
 ]
 

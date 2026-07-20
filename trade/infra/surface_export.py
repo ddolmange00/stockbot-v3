@@ -563,9 +563,9 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
             )
         ),
         "entry2_worst": rec.entry2,
-        "plan_qty_leg1": getattr(rec, "plan_qty_leg1", None),
-        "plan_qty_leg2": getattr(rec, "plan_qty_leg2", None),
-        "plan_risk_krw": getattr(rec, "plan_risk_krw", None),
+        "plan_qty_leg1": rec.plan_qty_leg1,
+        "plan_qty_leg2": rec.plan_qty_leg2,
+        "plan_risk_krw": rec.plan_risk_krw,
         "scenario_gap_reason": rec.scenario_gap_reason,
         "expires_at": rec.expires_at,
     }
