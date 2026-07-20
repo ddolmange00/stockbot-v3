@@ -306,6 +306,39 @@ def test_observe_snapshots_held_and_candidate(tmp_path):
     assert snap.bid == pytest.approx(72500.0) and snap.ask == pytest.approx(72600.0)
 
 
+def test_scenario_watch_symbols_polled_even_when_not_candidates(tmp_path):
+    """감시 실효 회귀 락(2026-07-20 실사고): 시나리오 큐 감시 심볼은 오늘 후보 파일에 없어도
+    **항상 폴링**돼야 한다. watch 집합이 held+shadow+후보+sweep 뿐이라 스윙 시나리오(수일 생존)가
+    다음날 후보에서 빠지면 시세 0 → 트리거 평가 0 → 승격 불가인데 화면은 "감시 중"으로 표시됐다
+    (큐 10건 중 4건 실증 — 현재가 공백·수십 분 stale)."""
+
+    class _FakeLedger:
+        def watching_symbols(self):
+            return ["069500"]  # 오늘 후보(000660)에 없는 감시 심볼
+
+        # observe_once 가 optional 로 만지는 표면 — no-op 로 충분(감시 폴링만 검증)
+        def state_for(self, symbol, playbook):
+            return None
+
+        def advance(self, *a, **k):
+            return None
+
+        def fire_entry(self, *a, **k):
+            return None
+
+        def handoff_managed(self, *a, **k):
+            return None
+
+        def reconcile_pending(self, *a, **k):
+            return None
+
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(rt, obs, candidates=[_candidate()], entry_ledger=_FakeLedger())
+    assert "069500" in report.snapshots, "큐 감시 심볼이 폴링에서 제외됨(감시 중 표시가 거짓)"
+
+
 def test_observe_gate_allows_clean_candidate(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:

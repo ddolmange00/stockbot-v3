@@ -1063,10 +1063,15 @@ def observe_once(
     )
     # 워치 스윕 due(로테이션 + 승격 심볼) — 후보/보유와 dedup 되어 스냅샷 1회(콜 증가 = 스윕분만).
     sweep_due = list(watch_sweeper.due_symbols(now or utc_now())) if watch_sweeper is not None else []
+    # 감시 실효(2026-07-20): 시나리오 큐 감시 심볼은 후보 파일 로테이션과 무관하게 **항상** 폴링한다
+    # (D0 shadow-position 동형). 후보는 일 단위로 갈리지만 스윙 시나리오는 수일 생존 — 후보에서
+    # 빠졌다고 감시를 끊으면 "감시 중" 표시가 거짓이 된다(트리거 평가·승격·현재가 전부 정지).
+    scenario_watch = entry_ledger.watching_symbols() if entry_ledger is not None else []
     if poll_set is None:
-        watch = held_symbols + shadow_symbols + candidate_symbols + sweep_due
+        watch = held_symbols + shadow_symbols + scenario_watch + candidate_symbols + sweep_due
     else:
-        watch = held_symbols + shadow_symbols + [s for s in candidate_symbols if s in poll_set] + sweep_due
+        watch = (held_symbols + shadow_symbols + scenario_watch
+                 + [s for s in candidate_symbols if s in poll_set] + sweep_due)
     watch = list(dict.fromkeys(watch))
     snapshots: dict[str, PriceSnapshot | None] = {}
     for s in watch:
@@ -2494,6 +2499,19 @@ class ScenarioQueueReloader:
         # void_orphan_entry)가 이 캐시를 무효화(None)한다 → 다음 state_for 가 최신 store 를 1회 재로드.
         # None = 미로드(첫 state_for 가 lazy 로드). read 오류 시 state_for 가 fail-open(None) 유지.
         self._state_map_cache: dict[tuple[str, str], ScenarioState] | None = None
+
+
+    def watching_symbols(self) -> list[str]:
+        """감시(pre-position: WATCH/APPROACH/TRIGGERED/RETEST_ARMED/BAND_WAIT) 중인 심볼 — 폴링 합류용.
+
+        2026-07-20 실사고: watch 집합이 held+shadow+오늘후보+sweep 뿐이라, 스윙 시나리오(수일 생존)가
+        다음날 후보 파일에서 빠지면 **시세 폴링 0 → 트리거 평가 0 → 승격 불가**인데 화면은 "감시 중"
+        표시(큐 10건 중 4건이 이 상태로 실증 — 078930/011070/217590/089860 현재가 공백). 실패는
+        빈 리스트(fail-soft — 감시 합류 실패가 관찰 패스를 죽이면 본말전도)."""
+        try:
+            return list(dict.fromkeys(r.symbol for r in self._records_fn()))
+        except Exception:
+            return []
 
     def _current_signature(self) -> tuple[int, int] | None:
         try:
