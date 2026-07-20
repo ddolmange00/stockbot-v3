@@ -252,3 +252,47 @@ def test_per_pid_ps_failure_stays_unknown_and_does_not_count_duplicate(tmp_path,
     assert data["pidfiles"]["rows"][0]["status"] == "UNKNOWN"
     assert data["heartbeats"]["rows"][0]["liveness"] == "UNKNOWN"
     assert [r["pid"] for r in data["runner_boot"]["rows"]] == [700]
+
+
+# --------------------------------------------------------------------------- #
+# 오경보 방지: 현재 모드에서 안 도는 루프의 DEAD heartbeat 는 사고가 아니다
+# (2026-07-21 owner 화면에서 shadow 모드인데 order 루프 DEAD 가 CRITICAL 로 떴다)
+# --------------------------------------------------------------------------- #
+
+def test_heartbeat_carries_expected_flag_from_surface_snapshot(tmp_path, monkeypatch):
+    """expected 는 surface_export(모드→루프) 가 SSOT — 대시보드가 TRADE_MODE 를 재해석하면 이원화."""
+    from dashboard.ops_reader import OpsReader
+
+    _fake_ps(monkeypatch, [])
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "heartbeat_order.json").write_text(json.dumps({
+        "loop": "order", "status": "running", "pid": 99999,
+        "at_utc": "2026-06-17T00:00:00+00:00",
+    }))
+    obs = tmp_path / "data" / "observe"
+    obs.mkdir(parents=True)
+    (obs / "surface_snapshot.json").write_text(json.dumps({
+        "system": {"loops": {"order": {"expected": False}, "observe": {"expected": True}}}
+    }))
+
+    data = OpsReader(tmp_path, state_dir=state, now_fn=lambda: NOW).snapshot()
+    row = data["heartbeats"]["rows"][0]
+    assert row["loop"] == "order"
+    assert row["expected"] is False, "미가동 루프가 기대됨으로 표기 — 영구 오경보의 원인"
+
+
+def test_missing_snapshot_yields_unknown_expected_not_false(tmp_path, monkeypatch):
+    """스냅샷 부재는 '기대 안 함'이 아니라 **판정 불가**다. false 로 뭉개면 진짜 사고를 info 로 숨긴다."""
+    from dashboard.ops_reader import OpsReader
+
+    _fake_ps(monkeypatch, [])
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "heartbeat_observe.json").write_text(json.dumps({
+        "loop": "observe", "status": "running", "pid": 99999,
+        "at_utc": "2026-06-17T00:00:00+00:00",
+    }))
+
+    data = OpsReader(tmp_path, state_dir=state, now_fn=lambda: NOW).snapshot()
+    assert data["heartbeats"]["rows"][0]["expected"] is None

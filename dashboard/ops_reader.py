@@ -273,6 +273,26 @@ class OpsReader:
         reason = None if processes["available"] else "프로세스 구획 미확인으로 정합 판정 불가"
         return {"available": True, "reason": reason, "rows": rows, "orphans": orphans}
 
+
+    def _expected_loops(self) -> dict[str, bool]:
+        """루프별 기대 가동 여부(surface_snapshot 의 system.loops[*].expected 직독·재계산 0).
+
+        expected 의 SSOT 는 surface_export(모드→루프 집합)다. 대시보드가 TRADE_MODE 를 다시 해석하면
+        이원화된다 — 스냅샷을 그대로 읽는다. 부재·손상은 fail-soft(빈 dict → 소비자가 '판정 불가').
+        """
+        try:
+            raw = json.loads(
+                (self._root / "data" / "observe" / "surface_snapshot.json").read_text(encoding="utf-8")
+            )
+            loops = ((raw.get("system") or {}).get("loops") or {})
+            return {
+                name: bool(v.get("expected"))
+                for name, v in loops.items()
+                if isinstance(v, dict) and v.get("expected") is not None
+            }
+        except (OSError, ValueError, json.JSONDecodeError, AttributeError):
+            return {}
+
     def _heartbeats(self, processes: dict[str, Any]) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
         errors: list[str] = []
@@ -294,6 +314,7 @@ class OpsReader:
         now = self._now()
         if now.tzinfo is None:
             now = now.replace(tzinfo=UTC)
+        expected_by_loop = self._expected_loops()
         for path in paths:
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -334,9 +355,16 @@ class OpsReader:
                 liveness = "FOREIGN"
             else:
                 liveness = "DEAD"
+            _loop_name = raw.get("loop") or path.stem.removeprefix("heartbeat_")
             rows.append({
                 "file": path.name,
-                "loop": raw.get("loop") or path.stem.removeprefix("heartbeat_"),
+                "loop": _loop_name,
+                # 현재 TRADE_MODE 에서 이 루프가 돌아야 하는가(surface_export 의 loops.expected SSOT).
+                # shadow 모드에서 order 루프는 expected=False — 그 루프의 죽은 heartbeat 는 **구 모드
+                # 잔재이지 사고가 아니다**. 이 구분이 없으면 영구 CRITICAL 이 떠서 경보를 무시하는
+                # 습관이 생기고, 정작 진짜 사고 때 못 본다(2026-07-21 owner 화면에서 실제 발생).
+                # None = 판정 불가(스냅샷 부재/손상) → 소비자가 보수적으로 다룬다.
+                "expected": expected_by_loop.get(_loop_name),
                 "reported_status": raw.get("status"),
                 "pid": pid,
                 "at_utc": at_utc,

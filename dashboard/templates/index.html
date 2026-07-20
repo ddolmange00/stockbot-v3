@@ -1798,9 +1798,21 @@
         warnings.push({ severity:"critical", code:"STALE_PIDFILE", detail:`${r.name}.pid → PID ${r.pid} 프로세스 없음` }));
       (pidSec.orphans || []).forEach(r =>
         warnings.push({ severity:"critical", code:"ORPHAN_PROCESS", detail:`${r.role} PID ${r.pid} — 런처 pidfile 없음` }));
-      (hbSec.rows || []).filter(r => r.liveness === "DEAD" || r.liveness === "FOREIGN").forEach(r =>
-        warnings.push({ severity:"critical", code:"DEAD_HEARTBEAT",
-          detail:`${r.loop} status=${r.reported_status || "미확인"}, PID ${r.pid || "미확인"} liveness=${r.liveness}` }));
+      // 죽은 heartbeat 의 심각도는 **그 루프가 현재 모드에서 기대되는지**로 갈린다.
+      // expected=false(shadow 의 order 루프 등) = 구 모드 잔재이지 사고가 아니다 — 영구 CRITICAL 을
+      // 띄우면 경보를 무시하는 습관이 생겨 정작 진짜 사고를 놓친다(2026-07-21 실제 발생).
+      // expected=null(스냅샷 부재) = 판정 불가라 보수적으로 warning.
+      (hbSec.rows || []).filter(r => r.liveness === "DEAD" || r.liveness === "FOREIGN").forEach(r => {
+        const exp = r.expected;
+        if (exp === false) {
+          warnings.push({ severity:"info", code:"STALE_HEARTBEAT_ARTIFACT",
+            detail:`${r.loop} — 현재 모드에서 미가동 루프의 구 기록(정상). PID ${r.pid || "미확인"}` });
+        } else {
+          warnings.push({ severity: exp === true ? "critical" : "warning", code:"DEAD_HEARTBEAT",
+            detail:`${r.loop} status=${r.reported_status || "미확인"}, PID ${r.pid || "미확인"} liveness=${r.liveness}`
+              + (exp === null || exp === undefined ? " (기대여부 미확인)" : "") });
+        }
+      });
       if (!procSec.available) warnings.push({ severity:"warning", code:"PROCESS_UNKNOWN", detail:procSec.reason || "ps 조회 실패" });
       if (!hbSec.available) warnings.push({ severity:"warning", code:"HEARTBEAT_UNKNOWN", detail:hbSec.reason || "heartbeat 조회 실패" });
       $("opsWarnings").innerHTML = alertCards(warnings);
