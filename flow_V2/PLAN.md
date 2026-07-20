@@ -67,6 +67,35 @@
 
 ### SH-3 — 시나리오·진입 계약 완결
 
+> **⚠️ SH-3.0 진입 경로 3중 잠금 해제 (2026-07-21 실사 발견 — 진입 0건의 근본, owner 승인 완료).**
+> 2026-07-20 진입 평가 4,904건이 **전부** `would_trigger=false`. 시장 탓이 아니라 **즉시 진입 경로가
+> 세 겹으로 잠겨 있었고**, 셋 다 담당 SH-ID 가 없어 아무도 보지 않았다. 공통 뿌리 = **"기능을 만들어
+> 놓고 실제 매매 경로에 안 꽂음"**(aibrain PRINCIPLES §7-9② 위반 — 업그레이드는 전면 교체이지
+> 플래그 뒤 병행이 아니다). owner 지시: "매매 관련된 건 기본으로 켜놓는 거고 env로 껐다 켰다 하는 게
+> 아니라 기존 매매 방식을 업그레이드."
+>
+> - [x] **SH-3.0a loose entry 전면 배선(2026-07-21):** `decide_loose_entry`("널널한 1차 진입" —
+>   owner 2026-07-09 비대칭 공격 지시의 구현)가 **프로덕션 호출부 0건 · `enabled=False`** 로 방치돼
+>   있었다(저장소 전 매매 모듈 중 유일한 소비자-0). on/off 플래그·`LOOSE_ENTRY_ENABLED` env 제거 →
+>   기본 거동화, live/observe 양 경로에 동일 순수함수·동일 순서로 배선, 1차 1/3 트랜치 + 나머지는
+>   **기존 사다리**(TranchePlan/LadderTrigger) 편입. gross/heat 는 1차가 아닌 **사다리 전체 약정**으로
+>   선검사(작은 1차로 한도 우회 방지 = 더 보수적). 튜닝값(트랜치 비율·근접밴드·등급)은 env 유지
+>   (하드코딩 금지 — on/off 스위치가 아님).
+> - [x] **SH-3.0b RVOL 적응형 임계 부활(2026-07-21):** `RvolBandClassifier.record()` 호출부가 저장소
+>   전체에 **0건**이라 표본 로그가 영원히 비었고 분류기가 항상 cold start → 설계된 p65/p45 적응형이
+>   한 번도 발동 못 하고 **고정 fallback(1.5/1.2)** 으로만 동작(07-20 하루 cold_start 9,830회).
+>   코스닥 거래대금 반토막(1월 14.9조→7월 6.9조) 국면에서 고정 임계는 활발한 종목까지 WEAK 로
+>   떨어뜨린다. `ActivationEngine` 이 **(거래일, 종목) 1건**으로 적재(매 패스 적재 시 자주 폴링된
+>   종목이 백분위 지배 — 07-20 은 36종목이 4,904 평가를 생성). SH-2.7(유동성 임계 재교정)의 형제 축.
+> - [ ] **SH-3.0c conviction A등급 도달률 소유:** `grade_a_min=3`(5축 중 3점) 미만이면 IMMEDIATE→QUEUE
+>   강등(`demote_immediate_for_conviction`). rvol 축이 막히면 남은 4축 중 3개가 동시에 맞아야 A라
+>   **B/C 가 기본값이 되고 IMMEDIATE 가 구조적으로 소멸**한다. 이 게이트의 임계·도달률을 소유한
+>   SH-ID 가 없었다. **선행 = SH-3.0b 표본 축적** — rvol 축이 살아난 뒤 A등급 도달률을 실측하고
+>   그 결과로 판단한다(표본 없이 임계부터 만지지 않는다).
+> - [ ] **SH-3.0d 강등·loose 사유 영속:** `intent_demoted_by` 가 EntryEvalRow 에만 있고 **디스크로
+>   안 내려간다**(프로덕션 소비자 0) → 07-20 강등 305건을 durable 산출물에서 재구성 불가(그 수치는
+>   `unverified`). shadow 경로엔 강등 로그조차 없다(order_loop 만 log.info). SH-3.4 의 구체 인스턴스.
+
 - [ ] **SH-3.1 시나리오 완전성:** 필수 전략의 entry/stop/target/invalidation/wait/expiry가 진입 전에 결정 가능
 - [ ] **SH-3.2 사건 기반 발화:** 단순 점수 임계가 아니라 전략별 확인 사건과 무효화로 YES/WATCH/DISCARD 결정
 - [~] **SH-3.3 평일 발화 검증:** RETEST·LIMIT_UP·DAY_SCALP·종가 계열의 실데이터 발화와 skip 이유 확인
@@ -131,6 +160,10 @@
     텔레그램 fan-out 없음. 폰에서 would-halt 를 받고 싶은지 owner 판단 후 배선.
 - [x] **SH-6.5 환경 위생:** 완료(2026-07-19). 토큰 캐시(access_token=비밀 at-rest)는 mkstemp 로 이미 0600 이었으나 회귀 락이 부재 → atomic_json primitive + KIS 토큰 캐시 E2E 양쪽에 0600 락 신설(chmod 0644·비-mkstemp 리팩터 시 world-readable 회귀 차단). 비밀 redaction 은 기존 다층 커버(`test_kis_config` repr/redacted·`test_live_boot`·`test_order_loop` boot_redacted·`test_logging`), httpx 라이브러리 로거 음소거는 [[feedback-http-client-secret-leak]]로 기배선. env/*.env 는 사용자 소유(앱 미기록)
 - [~] **SH-6.7 kill 경로가 취소에 의존하지 않을 것:** KRX CB 3단계(−20%)는 취소호가 포함 전 호가 접수 불가. **현재 shadow 시스템은 코어 만족(2026-07-20 직접 조사)** — `kill_switch.py` 에 cancel/flatten 로직 전무(상태 플래그일 뿐), kill=**신규 진입 동결**(거래소 수락 무의존 → CB-3 에서도 작동), resting BUY 는 phantom-flat 주장 없이 CRITICAL 수동취소 알림(`order_loop.py:5139-5152`). 테스트 락 = `test_kill_switch_blocks_entry`·`test_kill_switch_alerts_on_resting_buy`(자동취소 L3 deferred 명시)·`test_risk_engine` KILL_SWITCH_ON. **잔여=L3 자동취소 slice(라이브 점화)**: 그때 CB-3/하한가 lock 거부를 phantom-flat 로 처리 금지(거부=여전히 위험·재개 시 재시도·operator 알림·브로커 truth reconcile) — 요구사항 [`execute/plan.md`](execute/plan.md) 등재
+- [x] **SH-6.6-coverage 품질게이트 사망 교정(2026-07-21):** `[tool.coverage.run] source` 가 flow_V2
+  재설계로 **삭제된 3패키지**(engine·v3_discord·v3_trader)를 가리켜 coverage 가 아무 파일도 계측하지
+  않았고 `fail_under=70` 이 공허하게 통과해 왔다. 현행 경로(trade·us_trade·surface·dashboard)로 교정 →
+  **실측 92%**. 잔여 = mypy 463건(아래 SH-6.6 본항)
 - [ ] **SH-6.6 품질 게이트:** pytest·ruff·mypy·coverage·문서 링크 검사가 실제 현행 source에서 통과
 
 상세: [`infra/plan.md`](infra/plan.md), [`surface/plan.md`](surface/plan.md),
