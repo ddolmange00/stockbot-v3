@@ -306,6 +306,12 @@ class RiskEngine:
                 HardBlockCode.INVALID_PROPOSAL,
                 f"proposed_price must be > 0, got {c.proposed_price}",
             )
+        for name, value in (
+            ("committed_notional_krw", c.committed_notional_krw),
+            ("committed_risk_krw", c.committed_risk_krw),
+        ):
+            if value is not None and (not math.isfinite(value) or value <= 0.0):
+                return HardBlockCode.INVALID_PROPOSAL, f"{name} must be finite > 0, got {value}"
         return None
 
     def _chk_stop_loss(
@@ -449,7 +455,11 @@ class RiskEngine:
         # nan equity는 projected_pct=nan→비교 항상 False=fail-open이 되므로 명시 가드로 차단.
         if not math.isfinite(p.account_equity) or p.account_equity <= 0:
             return None
-        proposed_notional = c.proposed_price * c.proposed_qty
+        proposed_notional = (
+            c.committed_notional_krw
+            if c.committed_notional_krw is not None
+            else c.proposed_price * c.proposed_qty
+        )
         projected_gross = p.gross_exposure_krw + proposed_notional
         projected_pct = projected_gross / p.account_equity * 100.0
         if gross_exposure_breached(projected_pct, self._p.max_gross_exposure_pct):
@@ -480,7 +490,11 @@ class RiskEngine:
             return None
         if c.proposed_stop_loss is None:
             return None
-        proposed_risk = (c.proposed_price - c.proposed_stop_loss) * c.proposed_qty
+        proposed_risk = (
+            c.committed_risk_krw
+            if c.committed_risk_krw is not None
+            else (c.proposed_price - c.proposed_stop_loss) * c.proposed_qty
+        )
         projected_heat = p.open_risk_krw + proposed_risk
         projected_pct = projected_heat / p.account_equity * 100.0
         if portfolio_heat_breached(projected_pct, self._p.portfolio_heat_limit_pct):

@@ -8,6 +8,7 @@ ExitSubmissionRow/ExitFillRow) + OSM/sidecar/managed 스냅샷을 sink 메서드
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -489,6 +490,30 @@ def test_entry_snapshot_stamps_market_regime_from_decision(tmp_path):
 
     snaps = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.ENTRY_SNAPSHOT]
     assert snaps[0].payload["feature_snapshot"]["market_regime"] == "bull"
+
+
+def test_loose_entry_meta_and_full_plan_target_are_durable_in_existing_snapshot(tmp_path):
+    sink = TradeJournalSink(tmp_path)
+    meta = {
+        "loose_entry": {
+            "loose": True,
+            "tranche_fraction": 1.0 / 3.0,
+            "reason": "loose_immediate",
+        }
+    }
+    dec = replace(_decision(qty=9), entry_meta=meta, plan_target_qty=27)
+    entry_rec = _order(ENTRY_OID, Side.BUY, OrderState.FILLED, cum=9, avg=70000.0)
+    rt = _fake_rt([entry_rec], {ENTRY_OID: SimpleNamespace(decision=dec)})
+    fill_rows = (
+        FillBuildRow(
+            symbol=SYM, osm_order_id=ENTRY_OID, built=True, qty=9, fill_price=70000.0,
+        ),
+    )
+    sink.observe_sync(rt, {SYM: _position(qty=9)}, fill_rows, (), {}, T_ENTRY)
+
+    snaps = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.ENTRY_SNAPSHOT]
+    assert snaps[0].payload["target_qty"] == 27
+    assert snaps[0].payload["feature_snapshot"]["entry_meta"] == meta
 
 
 def test_entry_snapshot_market_regime_omitted_when_decision_lacks_it(tmp_path):

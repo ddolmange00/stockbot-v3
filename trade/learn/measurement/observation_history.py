@@ -58,6 +58,7 @@ class ObservationRecord:
     last_price: float | None
     low_price: float | None           # min observed current price today
     high_price: float | None          # max observed current price today
+    last_entry_meta: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -74,6 +75,7 @@ class ObservationRecord:
             "last_price": self.last_price,
             "low_price": self.low_price,
             "high_price": self.high_price,
+            "last_entry_meta": self.last_entry_meta,
         }
 
     @classmethod
@@ -96,6 +98,10 @@ class ObservationRecord:
                 last_price=_opt_float(d.get("last_price")),
                 low_price=_opt_float(d.get("low_price")),
                 high_price=_opt_float(d.get("high_price")),
+                last_entry_meta=(
+                    dict(d["last_entry_meta"])
+                    if isinstance(d.get("last_entry_meta"), Mapping) else None
+                ),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ObservationHistoryError(f"corrupt observation record: {exc}") from exc
@@ -131,6 +137,7 @@ def update_observation_day(
                 last_unmet=tuple(w.missing_confirmations), last_blocks=tuple(w.hard_blocks),
                 reason_counts=dict.fromkeys(reasons, 1),
                 last_price=w.current_price, low_price=w.current_price, high_price=w.current_price,
+                last_entry_meta=w.entry_meta,
             )
         else:
             counts = dict(prev.reason_counts)
@@ -148,6 +155,7 @@ def update_observation_day(
                 last_price=w.current_price,
                 low_price=_min_opt(prev.low_price, w.current_price),
                 high_price=_max_opt(prev.high_price, w.current_price),
+                last_entry_meta=w.entry_meta,
             )
     return out
 

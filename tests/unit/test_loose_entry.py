@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime
 
 import pytest
+from trade.entry.entry_decider import TriggerIntent
 from trade.entry.loose_entry import (
     LooseEntryParams,
+    apply_loose_entry,
+    build_loose_tranche_plan,
     decide_loose_entry,
     load_loose_entry_params,
 )
+from trade.entry.watch.models import Archetype, WatchResult
 
-# 기본 = enabled로 켠 params (결정 로직 분기 테스트용). 프로덕션 기본은 enabled=False.
-_ON = LooseEntryParams(enabled=True)
+_PARAMS = LooseEntryParams()
 
 
 def _decide(**over):
@@ -21,22 +25,21 @@ def _decide(**over):
         "is_breakout_family": True,
         "price": 99.0,
         "trigger": 100.0,   # price 99 = 트리거 아래 1%(3% 밴드 내)
-        "params": _ON,
+        "params": _PARAMS,
     }
     base.update(over)
     return decide_loose_entry(**base)
 
 
 # ---------------------------------------------------------------- params 검증
-def test_default_params_disabled():
-    """프로덕션 기본 = off(byte-identical 보장)."""
+def test_default_params_are_always_active_without_on_off_field():
     d = LooseEntryParams()
-    assert d.enabled is False
+    assert not hasattr(d, "enabled")
     assert d.eligible_grades == frozenset({"A", "B"})
     assert abs(d.first_tranche_fraction - 1.0 / 3.0) < 1e-9
 
 
-@pytest.mark.parametrize("frac", [0.0, -0.1, 1.5, math.nan, math.inf])
+@pytest.mark.parametrize("frac", [0.0, -0.1, 0.2, 1.5, math.nan, math.inf])
 def test_invalid_tranche_fraction_rejected(frac):
     with pytest.raises(ValueError):
         LooseEntryParams(first_tranche_fraction=frac)
@@ -54,16 +57,6 @@ def test_empty_grades_rejected():
 
 
 # ---------------------------------------------------------------- 결정 분기
-def test_disabled_never_loose():
-    d = decide_loose_entry(
-        grade="A", extension_input=1, is_breakout_family=True,
-        price=99.0, trigger=100.0, params=LooseEntryParams(enabled=False),
-    )
-    assert d.loose is False
-    assert d.tranche_fraction == 1.0
-    assert d.reason == "disabled"
-
-
 def test_eligible_A_within_band_is_loose():
     d = _decide(grade="A")
     assert d.loose is True
@@ -116,7 +109,7 @@ def test_below_proximity_band_excluded():
 
 def test_proximity_band_boundary_inclusive():
     """정확히 밴드 하단(트리거 -3%)은 loose 포함(>=), 그 아래는 제외."""
-    p = LooseEntryParams(enabled=True, proximity_band_pct=3.0)
+    p = LooseEntryParams(proximity_band_pct=3.0)
     band_lo = 100.0 * (1.0 - 3.0 / 100.0)  # 97.0
     at = decide_loose_entry(
         grade="A", extension_input=1, is_breakout_family=True,
@@ -145,23 +138,133 @@ class _StubSettings:
     def get_bool(self, k, default=False):
         return self._d.get(k, default)
 
+    def get(self, k, default=None):
+        return self._d.get(k, default)
+
     def get_float(self, k, default):
         return self._d.get(k, default)
 
 
 def test_load_params_defaults():
     p = load_loose_entry_params(_StubSettings({}))
-    assert p.enabled is False
+    assert not hasattr(p, "enabled")
     assert abs(p.first_tranche_fraction - 1.0 / 3.0) < 1e-9
     assert p.proximity_band_pct == 3.0
 
 
 def test_load_params_env_override():
     p = load_loose_entry_params(_StubSettings({
-        "LOOSE_ENTRY_ENABLED": True,
         "LOOSE_ENTRY_FIRST_TRANCHE_FRACTION": 0.5,
         "LOOSE_ENTRY_PROXIMITY_PCT": 2.0,
+        "LOOSE_ENTRY_ELIGIBLE_GRADES": "A,C",
     }))
-    assert p.enabled is True
     assert p.first_tranche_fraction == 0.5
     assert p.proximity_band_pct == 2.0
+    assert p.eligible_grades == frozenset({"A", "C"})
+
+
+def test_apply_loose_entry_upgrades_watch_and_preserves_other_verdicts():
+    watch = WatchResult(
+        intent=TriggerIntent.WATCH,
+        limit_price=None,
+        archetype=Archetype.BREAKOUT,
+        trigger_ref=100.0,
+        ref_source="resistance",
+    )
+    upgraded, decision = apply_loose_entry(
+        watch,
+        grade="A",
+        extension_input=1,
+        is_breakout_family=True,
+        price=99.0,
+        params=LooseEntryParams(),
+    )
+    assert upgraded.intent is TriggerIntent.IMMEDIATE
+    assert upgraded.limit_price is None
+    assert decision.loose is True
+    assert decision.tranche_fraction == pytest.approx(1.0 / 3.0)
+
+    immediate = WatchResult(
+        intent=TriggerIntent.IMMEDIATE,
+        limit_price=None,
+        archetype=Archetype.BREAKOUT,
+        trigger_ref=100.0,
+        ref_source="resistance",
+    )
+    unchanged, not_loose = apply_loose_entry(
+        immediate,
+        grade="A",
+        extension_input=1,
+        is_breakout_family=True,
+        price=99.0,
+        params=LooseEntryParams(),
+    )
+    assert unchanged is immediate
+    assert not_loose.reason == "not_watch"
+
+
+def test_loose_tranche_plan_routes_remainder_and_caps_whole_campaign_at_original_one_r():
+    plan = build_loose_tranche_plan(
+        plan_id="run:005930:loose",
+        symbol="005930",
+        entry_price=72_600.0,
+        plan_stop=70_600.0,
+        planned_qty=27,
+        tranche_fraction=1.0 / 3.0,
+        structures_below=(71_800.0, 71_200.0),
+        account_equity=10_000_000.0,
+        max_position_pct=20.0,
+        created_at=datetime(2026, 7, 21, tzinfo=UTC),
+    )
+    assert plan is not None
+    assert [leg.qty for leg in plan.legs] == [9, 9, 9]
+    assert plan.total_qty() == 27
+    assert plan.total_risk_krw() <= 27 * (72_600.0 - 70_600.0)
+
+
+def test_loose_tranche_plan_refuses_orphan_first_leg_without_planned_structures():
+    assert build_loose_tranche_plan(
+        plan_id="run:005930:loose",
+        symbol="005930",
+        entry_price=72_600.0,
+        plan_stop=70_600.0,
+        planned_qty=27,
+        tranche_fraction=1.0 / 3.0,
+        structures_below=(70_000.0,),
+        account_equity=10_000_000.0,
+        max_position_pct=20.0,
+        created_at=datetime(2026, 7, 21, tzinfo=UTC),
+    ) is None
+
+
+# --------------------------------------------------------------------------- #
+# S2-1 회귀 락 (safety-audit 2026-07-21): archetype 축을 반드시 함께 요구한다
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("archetype", [Archetype.RECLAIM, Archetype.PULLBACK])
+def test_loose_never_fires_on_non_breakout_archetype(archetype):
+    """`candidate_is_breakout`(candidate_types)은 **가산적**이라 돌파 타입을 겸한 눌림·리클레임
+    후보까지 True 다. 진입 기하를 정하는 것은 primary playbook 의 archetype 이라는 독립 축이므로
+    둘을 AND 로 묶지 않으면 전략 전제가 뒤집힌다.
+
+    실제 시나리오(safety-audit S2-1): S02_vwap_reclaim 은 "VWAP 되찾기 전엔 사지 않는다"가 전제인데
+    is_breakout_family=True 만 보면 **VWAP 아래에서 시장가 매수**가 나간다 = 전략 파괴.
+    """
+    watch = WatchResult(
+        intent=TriggerIntent.WATCH,
+        limit_price=None,
+        archetype=archetype,
+        trigger_ref=100.0,
+        ref_source="resistance",
+    )
+    out, decision = apply_loose_entry(
+        watch,
+        grade="A",                 # 등급·과열·근접 전부 통과 조건
+        extension_input=1,
+        is_breakout_family=True,   # candidate_types 가 돌파를 겸함(가산 분류)
+        price=99.5,                # 트리거 아래 3% 밴드 안
+        params=LooseEntryParams(),
+    )
+    assert decision.loose is False, "비-BREAKOUT archetype 이 loose 로 승격됨 — 전략 전제 반전"
+    assert decision.reason.startswith("archetype_not_breakout")
+    assert out is watch, "verdict 가 변형됨(기존 거동 보존 실패)"

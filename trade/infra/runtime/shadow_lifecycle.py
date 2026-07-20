@@ -32,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 from trade.entry.entry_decider import TriggerIntent
+from trade.entry.loose_entry import build_loose_tranche_plan
 from trade.entry.watch.entry_confirm import candidate_is_breakout
 from trade.entry.watch.invalidation import evaluate_candidate_invalidation
 from trade.execute.shadow_broker import PaperBroker, PaperBrokerParams, Side
@@ -1344,6 +1345,89 @@ class ShadowBook:
             prov["regime_state_used"] = regime_state
         return self._open(prov, entry_price=entry_fill, stop=stop, qty=qty, now=now)
 
+    def consider_loose_plan_entry(
+        self,
+        candidate: CandidateItem,
+        snapshot: PriceSnapshot,
+        *,
+        now: datetime,
+        tranche_fraction: float,
+        atr: float | None = None,
+        risk_multiplier: float = 1.0,
+        conviction: dict | None = None,
+        structure_stop: float | None = None,
+        setup_playbook: str | None = None,
+        eod_flatten: bool = False,
+        regime_state: str | None = None,
+        entry_meta: dict[str, object] | None = None,
+    ) -> bool:
+        """Loose IMMEDIATE 1차와 남은 수량을 기존 ShadowPlan에 함께 등록한다."""
+        self._rotate_partition(now)
+        sym = candidate.symbol
+        primary = (
+            setup_playbook
+            if setup_playbook is not None
+            else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        ) or ""
+        spec = resolve_strategy(primary)
+        if spec is None or self.has_setup(sym, spec.strategy_id):
+            return False
+        if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="disclosure_block",
+                            hard_block="disclosure_block")
+            return False
+        if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
+            self._emit_deny(candidate, setup_playbook, action="BLOCK", reason="liquidity_too_low",
+                            hard_block="liquidity_too_low")
+            return False
+        if self._nominal_equity is None or not snapshot.has_finite_price():
+            return False
+        resolved = self._resolve_stop_qty(
+            symbol=sym,
+            decision_price=snapshot.price,
+            atr=atr,
+            market_cap_krw=candidate.market_cap_krw,
+            support_floor=None,
+            fallback_stop=candidate.scenario_stop,
+            risk_multiplier=risk_multiplier,
+            structure_stop=structure_stop,
+            eod_flatten=eod_flatten,
+        )
+        if resolved is None:
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="not_sizable")
+            return False
+        stop, planned_qty, _stop_basis = resolved
+        self._plan_seq_next()
+        tranche = build_loose_tranche_plan(
+            plan_id=f"{self._run_id}:{sym}:plan{self._plan_seq}",
+            symbol=sym,
+            entry_price=snapshot.price,
+            plan_stop=stop,
+            planned_qty=planned_qty,
+            tranche_fraction=tranche_fraction,
+            structures_below=build_structures_below(candidate.key_levels, anchor=snapshot.price),
+            account_equity=self._nominal_equity,
+            max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
+            created_at=now,
+        )
+        if tranche is None:
+            return False
+        return self._finalize_ladder_plan(
+            candidate,
+            snapshot,
+            tranche,
+            primary=primary,
+            now=now,
+            atr=atr,
+            structure_lo=tranche.legs[-1].trigger_price,
+            track_hi=tranche.legs[0].trigger_price,
+            track_lo=tranche.legs[-1].trigger_price,
+            conviction=conviction,
+            regime_state=regime_state,
+            entry_meta=entry_meta,
+            first_is_immediate=True,
+        )
+
     def _resolve_stop_qty(
         self,
         *,
@@ -1915,6 +1999,8 @@ class ShadowBook:
         conviction: dict | None,
         placement: LadderPlacement | None = None,
         regime_state: str | None = None,
+        entry_meta: dict[str, object] | None = None,
+        first_is_immediate: bool = False,
     ) -> bool:
         """사다리 계획 공통 마감(눌림·리테스트 공유): stop-width·min-RR·entry-risk 게이트 → provenance →
         ShadowPlan 등록 → 즉시 1틱 평가. 두 사다리는 legs/plan_stop/추적좌표만 다르고 게이트·등록은 동일
@@ -1962,8 +2048,10 @@ class ShadowBook:
         prov["daily_atr"] = atr  # M-2 트레일 Chandelier 앵커(leg1 _open 이 스탬프·plan prov D7 왕복 보존)
         # F1①③: leg1(ENTRY_SNAPSHOT 1회)은 resting PULLBACK_LIMIT 체결 → limit_fill 마킹 + 계획 시점 관측가를
         # arrival 로 동결(체결 anchor 는 leg trigger_price 로 arrival 과 별개·잔차 센서). 비유한 관측 = None(honest).
-        prov["limit_fill"] = True
+        prov["limit_fill"] = not first_is_immediate
         prov["arrival_price"] = (snapshot.price if snapshot.has_finite_price() else None)
+        if entry_meta is not None:
+            prov["entry_meta"] = dict(entry_meta)
         if conviction is not None:
             prov["conviction"] = dict(conviction)
         if isinstance(regime_state, str) and regime_state:
@@ -4154,6 +4242,9 @@ class ShadowBook:
             # F1③: LIMIT 체결 여부(True=resting anchor 체결·slip 0 가정 명시 → adverse selection 측정 축). MARKET=False.
             "limit_fill": bool(prov.get("limit_fill")),
         }
+        _entry_meta = prov.get("entry_meta")
+        if isinstance(_entry_meta, dict):
+            feature_snapshot["entry_meta"] = dict(_entry_meta)
         # W5-L1b: 진입 tick board-routed 레짐(regime_state_used·결정/ARM/계획 시점 동결·look-ahead-safe)
         # → cohort regime 축 키(_regime_of 소비). 값 있을 때만 기입(honest — 부재 = 키 생략·구 레코드 동형).
         _regime = prov.get("regime_state_used")

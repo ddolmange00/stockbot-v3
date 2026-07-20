@@ -139,6 +139,10 @@ class RiskContext:
     # True → _chk_stop_width hard REJECT 면제(넓은 구조 stop 은 1R 사이징으로 qty↓; qty=0 이면 sizer skip).
     # False(default·레거시/비시나리오) → P0-4 STOP_TOO_WIDE 유지. heat/naked/kill/missing-stop 불변.
     scenario_backed: bool = False
+    # 사다리처럼 1차 주문과 전체 약정이 다른 제안은 gross/heat만 전체 계획 값으로 검사한다.
+    # None이면 기존 price*qty / (price-stop)*qty 계산(byte-identical).
+    committed_notional_krw: float | None = None
+    committed_risk_krw: float | None = None
 
 
 @dataclass(frozen=True)

@@ -93,6 +93,12 @@ from trade.entry.conviction import (
     load_conviction_params,
 )
 from trade.entry.entry_decider import EntryDecider, TriggerIntent
+from trade.entry.loose_entry import (
+    LooseEntryParams,
+    apply_loose_entry,
+    build_loose_tranche_plan,
+    load_loose_entry_params,
+)
 from trade.entry.retest import (
     _HOLD_N_DEFAULT as _RETEST_HOLD_N_DEFAULT,
 )
@@ -599,6 +605,7 @@ def build_order_runtime(
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
+    loose_entry_params: LooseEntryParams | None = None,
     context_mult_params: ContextMultParams | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
@@ -630,6 +637,7 @@ def build_order_runtime(
         quote_stack=quote_stack,  # P2-6: snapshot/regime polling on the second quote-only key
         disabled_strategies=disabled_strategies,  # P1(flow/13 S00): 전략 격리 스위치(진입만 veto)
         conviction_params=conviction_params,  # P2: graded conviction(등급→risk_multiplier) env
+        loose_entry_params=loose_entry_params,
         context_mult_params=context_mult_params,  # P3: 컨텍스트 소프트 배수 env
         entry_confirm_params=entry_confirm_params,  # S0D X-A: 발화 틱 확인 게이트 env
         watcher_params=watcher_params,  # S0D X-2: watcher chase R:R·상한가 NEAR env
@@ -3570,6 +3578,16 @@ def _evaluate_and_submit_entry(
                 "demoted_to": watch.intent.value, "queue_limit": watch.limit_price,
             },
         )
+    # 최종 WATCH 드롭 지점: observe와 같은 helper·입력·순서(Conviction→C1b→C1c→loose).
+    watch, _loose_decision = apply_loose_entry(
+        watch,
+        grade=conviction.grade,
+        extension_input=conviction.inputs.get("extension", 0),
+        is_breakout_family=candidate_is_breakout(candidate),
+        price=snapshot.price,
+        params=rt.observe.loose_entry_params,
+    )
+    _entry_meta = {"loose_entry": _loose_decision.to_meta()}
     trigger = watch.intent
     # P2-2 adaptive cadence: derive the poll proximity[0,1] + tier from the SAME watcher verdict the
     # entry decision uses (so the recorded tier can never diverge from the levels the watcher fired on),
@@ -3664,6 +3682,7 @@ def _evaluate_and_submit_entry(
         conviction_grade=conviction.grade,
         conviction_score=conviction.score,
         intent_demoted_by=_intent_demoted_by,
+        entry_meta=_entry_meta,
     )
 
     # 사다리(2-leg) 우선 라우팅(shadow ``_shadow_enter_or_plan`` 미러): 눌림/리테스트 대상이면 단일 진입 대신
@@ -3896,6 +3915,60 @@ def _evaluate_and_submit_entry(
                     notional_krw=entry_px * _new_qty,
                     capped_by="allocator_budget",
                 )
+    _loose_ladder_trigger: LadderTrigger | None = None
+    _loose_plan_target_qty: int | None = None
+    _loose_plan: TranchePlan | None = None
+    # loose=True면 기존 사이저/allocator가 만든 계획 수량을 기존 TranchePlan에 1·2·3차로 분해한다.
+    # 1차만 잘라내고 나머지를 잃지 않는다. 구조 rung/anti-martingale/총 1R 검증 실패 시 부분 진입도
+    # 하지 않는다. 실제 주문은 아래 기존 MARKET submit과 기존 LadderTrigger add 경로를 그대로 탄다.
+    if sizing.sizable and _loose_decision.loose:
+        _loose_plan = build_loose_tranche_plan(
+            plan_id=f"{runtime.run_id}:{symbol}:loose",
+            symbol=symbol,
+            entry_price=entry_px,
+            plan_stop=sizing.stop_loss,
+            planned_qty=sizing.qty,
+            tranche_fraction=_loose_decision.tranche_fraction,
+            structures_below=build_structures_below(candidate.key_levels, anchor=entry_px),
+            account_equity=account_equity,
+            max_position_pct=rt.sizer.params.max_position_pct,
+            created_at=now or datetime.now(),
+        )
+        if _loose_plan is None or _entry_strategy_id is None:
+            return eval_row, EntrySubmissionRow(
+                symbol=symbol, submitted=False, action="no_submit",
+                reason="loose_ladder_unavailable",
+            )
+        _loose_plan_target_qty = _loose_plan.total_qty()
+        if len(_loose_plan.legs) >= 2:
+            _loose_build = _assemble_ladder_build(
+                candidate,
+                _loose_plan,
+                _entry_strategy_id,
+                structure_lo=_loose_plan.legs[-1].trigger_price,
+                zone_hi=_loose_plan.legs[0].trigger_price,
+                zone_lo=_loose_plan.legs[-1].trigger_price,
+                placement=None,
+                trading_date=trading_date,
+                run_id=runtime.run_id,
+                created_at=_loose_plan.created_at_utc,
+                daily_atr=_daily_atr,
+            )
+            if _loose_build is None:
+                return eval_row, EntrySubmissionRow(
+                    symbol=symbol, submitted=False, action="no_submit",
+                    reason="loose_ladder_unavailable",
+                )
+            sizing = replace(_loose_build.leg1_sizing, capped_by="loose_first_tranche")
+            _loose_ladder_trigger = _loose_build.trigger
+        else:
+            leg1 = _loose_plan.legs[0]
+            sizing = replace(
+                sizing, qty=leg1.qty,
+                risk_amount_krw=sizing.per_share_risk * leg1.qty,
+                notional_krw=entry_px * leg1.qty,
+                capped_by="loose_first_tranche",
+            )
     if sizing.sizable:
         risk = rt.risk_engine.evaluate(
             RiskContext(
@@ -3915,6 +3988,14 @@ def _evaluate_and_submit_entry(
                 proposed_target=candidate.scenario_target,
                 strategy_id=_entry_strategy_id,  # 공존 B: dedup 복합키 축(이 setup 의 전략)
                 scenario_backed=True,  # EB-0: order-path 진입 = 시나리오 권위 → STOP_TOO_WIDE hard 면제
+                # loose는 1차 주문과 동시에 2·3차를 약정한 계획이다. stop-width/유동성은 1차 입력을,
+                # gross/heat는 shadow와 같은 전체 TranchePlan 합계를 검사한다.
+                committed_notional_krw=(
+                    _loose_plan.total_notional_krw() if _loose_plan is not None else None
+                ),
+                committed_risk_krw=(
+                    _loose_plan.total_risk_krw() if _loose_plan is not None else None
+                ),
             ),
             PortfolioState(
                 kill_switch_active=kill_switch_active,
@@ -3972,6 +4053,12 @@ def _evaluate_and_submit_entry(
         # 저널 sink 가 feature_snapshot["market_regime"] 로 스탬프(cohort regime 축·shadow prov 동형).
         regime_state=_regime_used,
     )
+    if _loose_decision.loose:
+        decision = replace(
+            decision,
+            entry_meta=_entry_meta,
+            plan_target_qty=_loose_plan_target_qty,
+        )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
 
@@ -3991,6 +4078,7 @@ def _evaluate_and_submit_entry(
                     "activation_state": decision.activation_state,
                     "conviction_grade": decision.conviction_grade,
                     "regime_state": _regime_used,
+                    "loose_entry": _loose_decision.to_meta(),
                 },
             )
         )
@@ -4028,7 +4116,11 @@ def _evaluate_and_submit_entry(
         )
     # ENTER_NOW / ENTER_SMALL -> ONE market BUY; ENTER_LIMIT_PULLBACK -> ONE resting LIMIT BUY.
     # _submit_entry_buy derives the order type from decision.action (single submit path).
-    return eval_row, _submit_entry_buy(runtime, rt, decision, ledger, alert=alert)
+    sub = _submit_entry_buy(runtime, rt, decision, ledger, alert=alert)
+    if sub.submitted and _loose_ladder_trigger is not None:
+        _ladder_key = make_position_key(symbol, _loose_ladder_trigger.strategy_id)
+        ledger.ladder_triggers[_ladder_key] = _loose_ladder_trigger
+    return eval_row, sub
 
 
 def _submit_entry_buy(
@@ -7001,6 +7093,7 @@ def run_supervised_order_loop(
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
+    loose_entry_params: LooseEntryParams | None = None,
     context_mult_params: ContextMultParams | None = None,
     kosdaq_index_iscd: str | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
@@ -7046,6 +7139,7 @@ def run_supervised_order_loop(
             quote_stack=quote_stack,  # P2-6: quote-split survives supervised restarts (rebuilt runtimes reuse it)
             disabled_strategies=disabled_strategies,  # P1: 격리 전략(재기동에도 유지)
             conviction_params=conviction_params,  # P2: 등급 파라미터(재기동에도 유지)
+            loose_entry_params=loose_entry_params,
             context_mult_params=context_mult_params,  # P3(재기동에도 유지)
             kosdaq_index_iscd=kosdaq_index_iscd,  # 안 B: KOSDAQ 레짐 지수코드(재기동에도 유지)
             entry_confirm_params=entry_confirm_params,  # S0D X-A(재기동에도 유지)
@@ -7541,6 +7635,7 @@ def main(argv: list[str] | None = None) -> None:
         disabled_strategies=parse_disabled_strategies(settings.get("STRATEGY_DISABLED")),
         # P2: graded conviction env(observe 와 SAME env·단일 소스).
         conviction_params=load_conviction_params(settings),
+        loose_entry_params=load_loose_entry_params(settings),
         # P3: 컨텍스트 소프트 배수 env(vol-target·레짐x전략·클램프).
         context_mult_params=load_context_mult_params(settings),
         # 안 B(board별 레짐): KOSDAQ 지수코드(env) — 미주입/공백이면 None → KOSDAQ feed 미구성 → board

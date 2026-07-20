@@ -20,9 +20,11 @@ from trade.entry.conviction import ConvictionParams
 from trade.execute.order_state_machine import OrderState
 from trade.execute.shadow_broker import OrderType, Side
 from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.observe_loop import _dry_run_entry
 from trade.infra.runtime.order_loop import (
     LoopLedger,
     _build_position_on_fill,
+    _evaluate_and_submit_entry,
     _submit_market_sell,
     _synthesize_fill,
     build_order_runtime,
@@ -36,6 +38,7 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.transport import KisApiError
 from trade.shared.utils.atomic_json import read_jsonl
@@ -216,7 +219,9 @@ def test_order_runtime_threads_env_resolved_paths(tmp_path):
     assert rt.surface_snapshot_path == snap
 
 
-def _candidate(symbol: str = TARGET, *, orb_high: float = 72000.0) -> CandidateItem:
+def _candidate(
+    symbol: str = TARGET, *, orb_high: float = 72000.0, loose_ladder: bool = False,
+) -> CandidateItem:
     """INTRADAY_ORB candidate: orb_high below the live price (72600) makes the watcher fire
     IMMEDIATE. rvol_confirm is the only activation gate."""
     return CandidateItem(
@@ -224,7 +229,12 @@ def _candidate(symbol: str = TARGET, *, orb_high: float = 72000.0) -> CandidateI
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=("INTRADAY_ORB",),
-        key_levels=KeyLevels(orb_high=orb_high, support=70000.0, resistance=80000.0),
+        key_levels=KeyLevels(
+            orb_high=orb_high,
+            support=(71800.0 if loose_ladder else 70000.0),
+            prior_low=(71200.0 if loose_ladder else None),
+            resistance=80000.0,
+        ),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
     )
 
@@ -378,6 +388,124 @@ def test_stub_indicator_submits_one_market_buy(tmp_path):
     assert sidecar is not None
     assert sidecar.broker_order_no == "0000117057"
     assert sidecar.decision is not None and sidecar.decision.is_entering
+
+
+def test_loose_watch_becomes_immediate_with_one_third_qty_and_one_r_cap(tmp_path):
+    full_runtime, full_rt, _ = _rt(tmp_path / "full")
+    order_tick(
+        full_runtime, full_rt, {}, candidates=[_candidate(orb_high=72000.0)],
+        account_equity=_EQUITY, now=_FRI_MIDDAY,
+    )
+    loose_runtime, loose_rt, _ = _rt(tmp_path / "loose")
+    loose_ledger = LoopLedger()
+    loose = order_tick(
+        loose_runtime, loose_rt, {},
+        candidates=[_candidate(orb_high=73000.0, loose_ladder=True)],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=loose_ledger,
+    )
+
+    full_decision = full_rt.sidecar.get(full_rt.observe.osm.all_orders()[0].order_id).decision
+    loose_decision = loose_rt.sidecar.get(loose_rt.observe.osm.all_orders()[0].order_id).decision
+    assert full_decision is not None and loose_decision is not None
+    assert loose.entry_evals[TARGET].trigger_intent == "immediate"
+    assert loose.entry_evals[TARGET].entry_meta == {
+        "loose_entry": {"loose": True, "tranche_fraction": 1.0 / 3.0, "reason": "loose_immediate"}
+    }
+    assert loose_decision.qty == int(full_decision.qty * (1.0 / 3.0))
+    assert loose_decision.risk_amount_krw == loose_decision.per_share_risk * loose_decision.qty
+    assert loose_decision.risk_amount_krw <= full_decision.risk_amount_krw
+    trigger = next(iter(loose_ledger.ladder_triggers.values()))
+    campaign_risk = (
+        loose_decision.qty * loose_decision.per_share_risk
+        + trigger.leg2_qty * (trigger.leg2_price - trigger.plan_stop)
+        + (trigger.leg3_qty or 0) * ((trigger.leg3_price or trigger.plan_stop) - trigger.plan_stop)
+    )
+    assert loose_decision.plan_target_qty == loose_decision.qty + trigger.leg2_qty + (trigger.leg3_qty or 0)
+    assert campaign_risk <= full_decision.risk_amount_krw
+
+
+def test_loose_entry_order_observe_parity_and_risk_engine_traversal(tmp_path):
+    runtime, rt, _ = _rt(tmp_path)
+    calls = []
+    real_risk_engine = rt.risk_engine
+
+    class _RiskSpy:
+        params = real_risk_engine.params
+
+        def evaluate(self, ctx, portfolio, rr_ratio=None):
+            calls.append((ctx, portfolio))
+            return real_risk_engine.evaluate(ctx, portfolio, rr_ratio)
+
+    rt = replace(rt, risk_engine=_RiskSpy())
+    candidate = _candidate(orb_high=73000.0, loose_ladder=True)
+    snapshot = PriceSnapshot(
+        symbol=TARGET, ts_iso=NOW, price=72600.0, volume=1_000_000.0,
+        vwap=72600.0, bid=72550.0, ask=72650.0,
+    )
+    order_row, submission = _evaluate_and_submit_entry(
+        runtime, rt, candidate, snapshot, True,
+        open_symbols=frozenset(), ledger=LoopLedger(), skip_submit=False,
+        account_equity=_EQUITY, kill_switch_active=False, daily_pnl_pct=0.0,
+        data_quality_status="ok", trading_date="2026-05-29", now=_FRI_MIDDAY,
+    )
+    observe_row = _dry_run_entry(
+        replace(rt.observe, indicators=rt.indicators),
+        candidate, snapshot, True, now=_FRI_MIDDAY,
+    )
+
+    assert order_row.trigger_intent == observe_row.trigger_intent == "immediate"
+    assert order_row.entry_meta == observe_row.entry_meta
+    assert len(calls) == 1
+    assert submission is not None and submission.submitted is True
+    assert calls[0][0].proposed_qty == submission.qty
+    assert calls[0][0].committed_notional_krw is not None
+    assert calls[0][0].committed_risk_krw is not None
+    assert calls[0][0].committed_risk_krw >= (
+        calls[0][0].proposed_price - calls[0][0].proposed_stop_loss
+    ) * calls[0][0].proposed_qty
+
+
+def test_loose_live_gross_gate_uses_whole_plan_not_only_first_leg(tmp_path):
+    from trade.risk.risk_engine import RiskParams
+
+    runtime, rt, _ = _rt(
+        tmp_path,
+        risk_params=RiskParams(max_gross_exposure_pct=10.0),
+    )
+    report = order_tick(
+        runtime,
+        rt,
+        {},
+        candidates=[_candidate(orb_high=73000.0, loose_ladder=True)],
+        account_equity=_EQUITY,
+        now=_FRI_MIDDAY,
+    )
+    submission = report.submissions[TARGET]
+    assert submission.submitted is False
+    assert submission.action == "BLOCK"
+    assert "projected gross exposure 19.4%" in submission.reason
+    assert rt.observe.osm.all_orders() == ()
+
+
+def test_loose_entry_is_blocked_by_existing_risk_engine_and_persists_meta(tmp_path):
+    runtime, rt, _ = _rt(tmp_path)
+    candidate = _candidate(orb_high=73000.0, loose_ladder=True)
+    snapshot = PriceSnapshot(
+        symbol=TARGET, ts_iso=NOW, price=72600.0, volume=1_000_000.0,
+        vwap=72600.0, bid=72550.0, ask=72650.0,
+    )
+    row, submission = _evaluate_and_submit_entry(
+        runtime, rt, candidate, snapshot, True,
+        open_symbols=frozenset(), ledger=LoopLedger(), skip_submit=False,
+        account_equity=_EQUITY, kill_switch_active=False, daily_pnl_pct=-10.0,
+        data_quality_status="ok", trading_date="2026-05-29", now=_FRI_MIDDAY,
+    )
+    assert row.entry_meta["loose_entry"]["loose"] is True
+    assert submission is not None and submission.submitted is False
+    assert submission.action == "BLOCK"
+    assert rt.observe.osm.all_orders() == ()
+    deny = _read_order_deny(runtime)
+    assert deny[0]["features"]["loose_entry"] == row.entry_meta["loose_entry"]
 
 
 def _read_order_deny(runtime) -> list[dict]:

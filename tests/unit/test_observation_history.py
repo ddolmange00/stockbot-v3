@@ -12,12 +12,16 @@ from trade.shared.contracts.dashboard_state import WatchlistView
 _DATE = "2026-06-11"
 
 
-def _w(symbol: str, *, decision: str, unmet=(), blocks=(), price: float | None = None) -> WatchlistView:
+def _w(
+    symbol: str, *, decision: str, unmet=(), blocks=(), price: float | None = None,
+    entry_meta: dict[str, object] | None = None,
+) -> WatchlistView:
     return WatchlistView(
         symbol=symbol, state="x", score=0.0, decision=decision,
         missing_confirmations=tuple(unmet), hard_blocks=tuple(blocks),
         sl=None, tp1=None, rr=None, spread_pct=None, data_age_sec=None,
         current_price=price, support=None, target_price=None,
+        entry_meta=entry_meta,
     )
 
 
@@ -84,6 +88,19 @@ def test_store_roundtrip(tmp_path):
     assert loaded["B"].ever_ready is True and loaded["B"].last_price == 200.0
     # absent day -> empty (fresh), never an error
     assert store.load("2099-01-01") == {}
+
+
+def test_loose_entry_meta_persists_in_existing_observation_record(tmp_path):
+    meta = {
+        "loose_entry": {"loose": True, "tranche_fraction": 1.0 / 3.0, "reason": "loose_immediate"}
+    }
+    store = ObservationHistoryStore(tmp_path)
+    day = update_observation_day(
+        {}, [_w("A", decision="READY_ENTER", price=100.0, entry_meta=meta)],
+        trading_date=_DATE, now_utc="t0",
+    )
+    store.save(_DATE, day)
+    assert store.load(_DATE)["A"].last_entry_meta == meta
 
 
 def test_corrupt_day_file_raises(tmp_path):

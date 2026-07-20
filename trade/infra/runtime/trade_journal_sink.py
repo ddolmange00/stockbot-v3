@@ -333,13 +333,21 @@ class TradeJournalSink:
             _regime = getattr(dec, "regime_state", None)
             if isinstance(_regime, str) and _regime:
                 feature_snapshot["market_regime"] = _regime
+            _entry_meta = getattr(dec, "entry_meta", None)
+            if isinstance(_entry_meta, dict):
+                feature_snapshot["entry_meta"] = dict(_entry_meta)
+            _plan_target = getattr(dec, "plan_target_qty", None)
             return EntrySnapshot(
                 trade_id=trade_id,
                 symbol=pos.symbol,
                 market=Market.UNKNOWN,  # loop 레벨 KOSPI/KOSDAQ 매핑 부재 — honest(날조 금지)
                 side=TradeSide.LONG,
                 entry_decision_ts=getattr(dec, "decided_at_utc", ""),
-                target_qty=int(getattr(dec, "qty", 0)),
+                target_qty=(
+                    int(_plan_target)
+                    if isinstance(_plan_target, int) and _plan_target > 0
+                    else int(getattr(dec, "qty", 0))
+                ),
                 entry_avg_fill_price_krw=pos.entry_price,  # 최종 VWAP(terminal)
                 initial_stop_price_krw=pos.initial_stop,
                 initial_risk_per_share_krw=pos.per_share_risk,  # = entry - initial_stop(1R)

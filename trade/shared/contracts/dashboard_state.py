@@ -225,6 +225,7 @@ class WatchlistView:
     # resolve_strategy 로 생산자가 스탬프(부재/미등록=None honest). Optional(default None)로 하위호환.
     strategy_id: str | None = None
     playbook: str | None = None
+    entry_meta: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -248,6 +249,7 @@ class WatchlistView:
             "watch_lens": list(self.watch_lens),
             "strategy_id": self.strategy_id,
             "playbook": self.playbook,
+            "entry_meta": self.entry_meta,
         }
 
     @classmethod
@@ -273,6 +275,7 @@ class WatchlistView:
             watch_lens=_str_tuple(d.get("watch_lens")),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
             playbook=(str(d["playbook"]) if d.get("playbook") is not None else None),
+            entry_meta=(dict(d["entry_meta"]) if isinstance(d.get("entry_meta"), dict) else None),
         )
 
 

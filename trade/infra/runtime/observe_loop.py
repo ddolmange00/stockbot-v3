@@ -62,6 +62,11 @@ from trade.entry.conviction import (
     load_conviction_params,
 )
 from trade.entry.entry_decider import TriggerIntent
+from trade.entry.loose_entry import (
+    LooseEntryParams,
+    apply_loose_entry,
+    load_loose_entry_params,
+)
 from trade.entry.retest import (
     _HOLD_N_DEFAULT as _RETEST_HOLD_N_DEFAULT,
 )
@@ -362,6 +367,8 @@ class ObserveRuntime:
     disabled_strategies: frozenset[str] = frozenset()
     # P2(flow/13 S00): graded conviction 등급 임계·배수(env·prior). order_loop 과 단일 소스.
     conviction_params: ConvictionParams = field(default_factory=ConvictionParams)
+    # 기본 매매 경로인 loose entry의 캘리브레이션 값(on/off 스위치 없음).
+    loose_entry_params: LooseEntryParams = field(default_factory=LooseEntryParams)
     # P3: 컨텍스트 소프트 배수(vol-target x 레짐x전략·클램프) — order_loop 과 단일 소스.
     context_mult_params: ContextMultParams = field(default_factory=ContextMultParams)
     # M-6(flow/13 S0D): 보유(shadow) 심볼 악재 공시 폴 게이트(DART provider + 심볼당 간격). None =
@@ -455,6 +462,7 @@ class EntryEvalRow:
     # watcher chase-demote 는 watcher 내부라 이 축 아님). forward 측정(강등 빈도·intent 분포 diff)이
     # chase-demote/자연 QUEUE 와 혼동하지 않게 별도 스탬프(측정 무결). OBSERVE 텔레메트리.
     intent_demoted_by: str | None = None
+    entry_meta: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -479,6 +487,7 @@ class EntryEvalRow:
             "breakout_trigger": self.breakout_trigger,  # S0D M-5: 돌파선(leg1)
             "regime_state_used": self.regime_state_used,  # 안 B: board-routed 레짐 측정축
             "intent_demoted_by": self.intent_demoted_by,  # C1b: conviction 강등 provenance
+            "entry_meta": self.entry_meta,
         }
 
 
@@ -742,6 +751,7 @@ def build_observe_runtime(
     enable_holiday_calendar: bool = False,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
+    loose_entry_params: LooseEntryParams | None = None,
     context_mult_params: ContextMultParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
@@ -850,6 +860,7 @@ def build_observe_runtime(
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
         disabled_strategies=disabled_strategies,
         conviction_params=conviction_params or ConvictionParams(),
+        loose_entry_params=loose_entry_params or LooseEntryParams(),
         context_mult_params=context_mult_params or ContextMultParams(),
         trading_calendar=trading_calendar,
         news_monitor=news_monitor,  # M-6: 보유 심볼 악재 공시 폴 게이트(None=비활성)
@@ -1719,18 +1730,35 @@ def _shadow_enter_or_plan(
         if planned:
             _commit_fire_after_fill()
         return
-    entered = shadow_book.consider_entry(
-        candidate, snap, would_trigger=True, now=now,
-        intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
-        atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
-        structure_stop=ev.structure_stop,  # S0D-D0: 전략 구조 스톱(order_loop parity)
-        # P2: graded conviction — 사이징 배수 + 측정 provenance(등급별 net-R cohort 입력)
-        risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
-        conviction=conviction,
-        setup_playbook=setup_playbook,  # ③-b: 복합키 축(None=primary·byte-identical)
-        eod_flatten=_route_eod_flatten,  # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
-        regime_state=ev.regime_state_used,  # W5-L1b: 결정 tick 레짐 동결(cohort regime 축)
-    )
+    _loose_meta = ((ev.entry_meta or {}).get("loose_entry") or {})
+    if bool(_loose_meta.get("loose")):
+        entered = shadow_book.consider_loose_plan_entry(
+            candidate,
+            snap,
+            now=now,
+            tranche_fraction=float(_loose_meta.get("tranche_fraction", 1.0)),
+            atr=ev.atr,
+            risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
+            conviction=conviction,
+            structure_stop=ev.structure_stop,
+            setup_playbook=setup_playbook,
+            eod_flatten=_route_eod_flatten,
+            regime_state=ev.regime_state_used,
+            entry_meta=ev.entry_meta,
+        )
+    else:
+        entered = shadow_book.consider_entry(
+            candidate, snap, would_trigger=True, now=now,
+            intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
+            atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
+            structure_stop=ev.structure_stop,  # S0D-D0: 전략 구조 스톱(order_loop parity)
+            # P2: graded conviction — 사이징 배수 + 측정 provenance(등급별 net-R cohort 입력)
+            risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
+            conviction=conviction,
+            setup_playbook=setup_playbook,  # ③-b: 복합키 축(None=primary·byte-identical)
+            eod_flatten=_route_eod_flatten,  # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
+            regime_state=ev.regime_state_used,  # W5-L1b: 결정 tick 레짐 동결(cohort regime 축)
+        )
     if entered:
         _commit_fire_after_fill()
 
@@ -1873,6 +1901,16 @@ def _dry_run_entry(
     )
     if watch is not _pre_retest_watch:
         _intent_demoted_by = "retest_pending"  # C1c 리테스트 대기 강등 provenance(측정 무결)
+    # 최종 WATCH 드롭 지점: live와 같은 helper·입력·순서(Conviction→C1b→C1c→loose).
+    watch, _loose_decision = apply_loose_entry(
+        watch,
+        grade=conviction.grade,
+        extension_input=conviction.inputs.get("extension", 0),
+        is_breakout_family=candidate_is_breakout(candidate),
+        price=snapshot.price,
+        params=obs.loose_entry_params,
+    )
+    _entry_meta = {"loose_entry": _loose_decision.to_meta()}
     triggering = watch.intent in _TRIGGERING_INTENTS
     # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
     # ③-b: primary_override 지정 시 그 setup 의 전략으로 stop_source 해석(2차 setup 은 자기 전략 stop).
@@ -1981,6 +2019,7 @@ def _dry_run_entry(
         structure_stop=_structure_stop,  # S0D-D0: ShadowBook 이 구조 스톱 도출(order_loop parity)
         regime_state_used=_regime_used,  # 안 B: board-routed 레짐 측정축(단일 kospi 와 병기)
         intent_demoted_by=_intent_demoted_by,  # C1b: conviction 강등 provenance(측정 무결)
+        entry_meta=_entry_meta,
     )
 
 
@@ -2146,6 +2185,7 @@ def build_observe_dashboard_state(
                 watch_lens=lens_labels(cand.engine_votes) if cand is not None else (),
                 strategy_id=(_spec.strategy_id if _spec is not None else None),  # D4: 정책축
                 playbook=_pb,
+                entry_meta=ev.entry_meta,
             )
         )
     # 2.6-⑥: kill state 는 report 의 권위값(observe_once 입력)을 직접 읽는다. 이전엔 gate_decisions reasons 를
@@ -3223,6 +3263,7 @@ def main(argv: list[str] | None = None) -> None:
         disabled_strategies=parse_disabled_strategies(settings.get("STRATEGY_DISABLED")),
         # P2: graded conviction env(등급 임계·배수) — order_loop 과 SAME env(단일 소스).
         conviction_params=load_conviction_params(settings),
+        loose_entry_params=load_loose_entry_params(settings),
         # P3: 컨텍스트 소프트 배수 env.
         context_mult_params=load_context_mult_params(settings),
         # S0D M-6: 보유 심볼 악재 공시 폴 게이트(위에서 구성 — None=비활성).

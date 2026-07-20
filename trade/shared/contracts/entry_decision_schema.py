@@ -115,6 +115,10 @@ class EntryDecision:
     # look-ahead-safe: 결정 시점 산출값). to_dict 미포함(carrier-only·structure_lo 동형 — 저널 스키마
     # 무확장). None = 레짐 피드 부재/비진입 결정(honest — sink 가 키 자체를 생략).
     regime_state: str | None = None
+    # 진입 결정 시점 메타는 기존 ENTRY_SNAPSHOT.feature_snapshot에 합류한다(별도 영속 스키마 없음).
+    entry_meta: dict[str, object] | None = None
+    # 사다리 진입은 1차 주문 qty와 전체 계획 target_qty가 다르므로 기존 snapshot target_qty carrier.
+    plan_target_qty: int | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != SCHEMA_VERSION:
@@ -141,6 +145,15 @@ class EntryDecision:
                 )
         elif self.qty != 0:
             raise EntryDecisionError(f"{self.action} is non-entering, qty must be 0, got {self.qty}")
+        if self.entry_meta is not None and not isinstance(self.entry_meta, dict):
+            raise EntryDecisionError("entry_meta must be a dict or None")
+        if self.plan_target_qty is not None and (
+            not isinstance(self.plan_target_qty, int)
+            or self.plan_target_qty < self.qty
+        ):
+            raise EntryDecisionError(
+                f"plan_target_qty must be an int >= qty, got {self.plan_target_qty!r} < {self.qty}"
+            )
 
         if self.action == EntryAction.ENTER_LIMIT_PULLBACK and self.limit_price is None:
             raise EntryDecisionError("ENTER_LIMIT_PULLBACK requires a limit_price")

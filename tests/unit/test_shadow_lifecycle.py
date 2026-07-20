@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -83,6 +84,44 @@ def test_would_trigger_opens_counterfactual_position(tmp_path):
     # nominal fixed-R: floor(100_000 / 2000) = 50
     assert pos.qty_initial == 50 and pos.qty_open == 50
     assert pos.current_stop == 70000.0 and pos.high_water_price == 72000.0
+
+
+def test_loose_shadow_uses_existing_plan_for_remaining_tranches_and_persists_meta(tmp_path):
+    from trade.shared.quant.risk_sizer import SizingParams
+
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams())
+    candidate = replace(
+        _cand(),
+        key_levels=KeyLevels(
+            orb_high=73_000.0, support=71_800.0, prior_low=71_200.0,
+            resistance=80_000.0,
+        ),
+    )
+    entry_meta = {
+        "loose_entry": {
+            "loose": True,
+            "tranche_fraction": 1.0 / 3.0,
+            "reason": "loose_immediate",
+        }
+    }
+    opened = book.consider_loose_plan_entry(
+        candidate,
+        _snap(price=72_600.0),
+        now=_NOW,
+        tranche_fraction=1.0 / 3.0,
+        atr=1_000.0,
+        setup_playbook="INTRADAY_ORB",
+        entry_meta=entry_meta,
+    )
+    assert opened is True
+    pos = _pos(book, "005930").position
+    assert pos.qty_initial == 14
+    plan = next(iter(book.plans.values())).plan
+    assert [leg.qty for leg in plan.legs] == [14, 14, 12]
+    assert plan.total_risk_krw() <= 40 * (72_600.0 - 70_100.0)
+    snapshots = [e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"]
+    assert snapshots[0]["payload"]["target_qty"] == 40
+    assert snapshots[0]["payload"]["feature_snapshot"]["entry_meta"] == entry_meta
 
 
 def test_entry_stamps_atr_at_entry_when_provided(tmp_path):

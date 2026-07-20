@@ -458,10 +458,12 @@ def test_entry_dry_run_watch_when_price_below_trigger(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-        # orb_high above the live price (72600) -> watcher stays in WATCH
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=73000.0)],
+        # 72600은 76000 트리거의 3% 근접밴드 밖 -> 기존 WATCH 유지.
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=76000.0)],
                               now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
-    assert report.entry_evals["000660"].trigger_intent == "watch"
+    row = report.entry_evals["000660"]
+    assert row.trigger_intent == "watch"
+    assert row.entry_meta["loose_entry"]["reason"] == "below_proximity_band"
 
 
 def test_entry_dry_run_skipped_when_no_snapshot(tmp_path):
