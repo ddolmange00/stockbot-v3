@@ -542,6 +542,9 @@ class ObservePassView:
     - ``candidates`` — the ACTIVE candidate set this pass (after live reload + expiry filter, AC-6), so
       the sink projects the dashboard against the same candidates the pass actually observed (an expired
       / dropped candidate is absent here, hence absent from the panel and observation_history).
+    - ``scenario_marks`` — 이번 패스에 폴링된 **시나리오 감시 심볼**의 라이브 가격({symbol: price}).
+      감시 심볼은 후보 예산 밖 항상-폴 그룹이라(2026-07-20 감시 실효 수정) candidate view 에 없다 —
+      marks 영속이 이 맵을 병합해야 표면 시나리오 행의 current_price 가 살아있는다.
 
     Under uniform (non-adaptive) polling ``fresh is merged`` and ``age_by_symbol`` is empty (every
     candidate is polled every pass, so nothing is stale)."""
@@ -553,6 +556,7 @@ class ObservePassView:
     # P1-5 (AC-7): the candidate reload for THIS pass failed (fail-soft []) — so an empty watchlist is
     # "고장 의심", not "정상 0건". Threaded to the dashboard note so the panel distinguishes them.
     load_failed: bool = False
+    scenario_marks: dict[str, float] = field(default_factory=dict)
 
 
 class _ShowAllCache:
@@ -2379,10 +2383,19 @@ def run_observe_loop(
             consecutive_pass_failures = 0
             reports.append(report)
             if dashboard_sink is not None:
+                # 감시 실효 후속(2026-07-20): 항상-폴된 시나리오 감시 심볼의 이번 패스 가격을 marks 로
+                # 넘긴다(candidate view 밖이라 이 맵 없이는 표면 현재가가 영원히 blank).
+                _scn_syms = set(entry_ledger.watching_symbols()) if entry_ledger is not None else set()
+                scenario_marks = {
+                    sym: snap.price
+                    for sym in _scn_syms
+                    if (snap := report.snapshots.get(sym)) is not None
+                    and math.isfinite(snap.price)
+                }
                 if scheduler is None:
                     view = ObservePassView(
                         fresh=report, merged=report, age_by_symbol={}, candidates=active_candidates,
-                        load_failed=load_failed,
+                        load_failed=load_failed, scenario_marks=scenario_marks,
                     )
                 else:
                     cache.update(report, now_mono)  # type: ignore[arg-type]  # now_mono is float here
@@ -2393,6 +2406,7 @@ def run_observe_loop(
                         age_by_symbol=cache.age_by_symbol(now_mono, candidate_symbols),  # type: ignore[arg-type]
                         candidates=active_candidates,
                         load_failed=load_failed,
+                        scenario_marks=scenario_marks,
                     )
                 dashboard_sink(view)
         n += 1
@@ -3293,6 +3307,11 @@ def main(argv: list[str] | None = None) -> None:
         try:
             # 워치 스윕 마크 병합(장중 저주기 관측) — 후보/감시 마크가 더 신선하므로 나중에 덮게 병합.
             marks = dict(watch_sweeper.marks()) if watch_sweeper is not None else {}
+            # 시나리오 감시 마크(항상-폴) — 후보 마크보다 먼저 병합(겹치면 후보 최신값이 덮음).
+            marks.update({
+                sym: {"price": float(px), "at": now}
+                for sym, px in view.scenario_marks.items()
+            })
             marks.update({
                 wv.symbol: {"price": float(wv.current_price), "at": now}
                 for wv in merged_state.watchlist
