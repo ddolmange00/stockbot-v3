@@ -34,6 +34,8 @@
   <array>
     <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
     <string>/Users/ljm/STOCKBOT_V3/scripts/run_eod_verdict.py</string>
+    <string>--kis-env-file</string>
+    <string>/Users/ljm/STOCKBOT_V3/env/trade.env</string>
   </array>
 
   <!-- 평일 16:00 KST(15:30 마감 + 버퍼). 주말 미실행(Weekday 1=월 ~ 5=금). -->

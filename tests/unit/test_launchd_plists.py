@@ -43,3 +43,21 @@ def test_shadow_heartbeat_launchd_contract() -> None:
     assert job["StartInterval"] == 60
     assert job["RunAtLoad"] is True
     assert job["WorkingDirectory"] == str(ROOT)
+
+
+def test_verdict_plist_carries_kis_fallback_arg():
+    """verdict 는 KRX 차단 시 KIS 폴백으로 forward 를 지속해야 한다(2026-07-21 owner 배치).
+    이 인자가 빠지면 다음 KRX 차단 창에서 다시 조용히… 가 아니라 fail-loud 로 죽는다(수리됨) —
+    폴백 인자가 있어야 죽지 않고 측정이 지속된다."""
+    text = (ROOT / "scripts/launchd" / "com.stockbot.v3.discord.verdict.plist").read_text()
+    assert "--kis-env-file" in text
+    assert "run_eod_verdict.py" in text
+
+
+def test_improvement_plist_contract():
+    """improvement EOD 잡(2026-07-21 신설·평일 16:40): runner·KIS 폴백 인자·라벨."""
+    text = (ROOT / "scripts/launchd" / "com.stockbot.v3.trader.improvement.plist").read_text()
+    assert "run_eod_improvement.py" in text
+    assert "--kis-env-file" in text
+    assert "com.stockbot.v3.trader.improvement" in text
+    assert "<integer>40</integer>" in text  # 16:40 — verdict(16:00)와 간격
