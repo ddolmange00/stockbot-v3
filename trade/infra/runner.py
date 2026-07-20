@@ -35,6 +35,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from trade.infra.runtime.shadow_lifecycle import load_shadow_sizing_context
 from trade.shared.market_session import KST as _KST  # O-6: 리터럴 재선언 금지(SSOT)
 from trade.shared.utils.env_loader import (
     Settings,
@@ -224,7 +225,11 @@ class _ReintakeThread:
     """
 
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
-        from trade.infra.runtime.shadow_lifecycle import load_shadow_sizing_context
+        # ⚠️ 지연 import 금지(2026-07-21 부팅 데드락 실사고): 이 __init__ 은 부팅 시퀀스에서
+        # 스캔 catch-up 스레드가 같은 모듈 트리(trade.entry.activation.*)를 import 하는 것과
+        # 동시에 실행될 수 있다. 스레드 두 개가 겹치는 모듈 그래프를 교차 순서로 import 하면
+        # _frozen_importlib 이 _DeadlockError 로 즉사한다(재시작 liveness 검사가 잡음).
+        # 무거운 import 는 전부 모듈 상단(스레드 생성 전 = 단일 스레드 시점)에서 해소한다.
         from trade.shared.paths import DATA_OBSERVE_DIR, resolve_state_dir
 
         self._settings = settings
