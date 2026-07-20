@@ -1039,7 +1039,13 @@ def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
         "computed_at_utc": mc.get("computed_at_utc"),
         "kospi": _board("kospi"),
         "kosdaq": _board("kosdaq"),
-        "blank_reason": None if mc else "후보 파일에 market_context 없음(구 스캔/부재).",
+        # 같은 거래일 daily 스캔(PREMARKET/CLOSE)에서 이식된 경우의 출처(파일·scan_mode·시각) —
+        # "스캔 시점 산출" 정직 표기용. 직접 산출(daily 파일이 최신)이면 None.
+        "source": prov.get("market_context_source")
+        if isinstance(prov.get("market_context_source"), dict) else None,
+        "blank_reason": None if mc else (
+            "오늘 daily 스캔(PREMARKET/CLOSE) 산출분 없음 — market_context 는 INTRADAY 에선 계산하지 않음."
+        ),
     }
 
 
@@ -1332,13 +1338,49 @@ def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> 
         return _broken_candidates_section(f"후보 디렉토리 접근 실패: {exc}")
     if not candidates:
         return build_candidates_section(None, None, now=now)
-    latest = max(candidates, key=lambda mp: mp[0])[1]
+    ordered = sorted(candidates, key=lambda mp: mp[0], reverse=True)
+    latest = ordered[0][1]
     try:
         doc = read_json_or_none(latest)
     except (OSError, ValueError) as exc:
         return _broken_candidates_section(f"후보 파일 손상: {exc}", latest_file=latest.name)
     if not isinstance(doc, dict):
         return _broken_candidates_section("후보 파일이 JSON 객체가 아님.", latest_file=latest.name)
+
+    # W0 오늘의 판 폴백(2026-07-20 실사고): market_context(breadth·board 레짐)는 **설계상 daily
+    # 프로파일(PREMARKET/CLOSE)에서만** 산출된다("INTRADAY 매회 무의미"). 그런데 최신 파일만 읽으면
+    # 장중 내내 최신 = INTRADAY 라 아침에 멀쩡히 계산한 오늘의 판이 빈칸이 됐다(owner 실화면).
+    # 같은 trading_date 의 이전 파일(mtime 내림차순)에서 market_context 를 가진 것을 찾아 provenance
+    # 만 이식한다 — 봇이 오늘 실제 산출한 값의 재사용이지 날조가 아니며, 출처(source scan_mode)를
+    # 함께 스탬프해 정직 표시한다. 다른 날짜 파일로는 절대 넘어가지 않는다(전일 레짐 위장 금지).
+    def _prov_mc(d: dict) -> dict | None:
+        prov = d.get("provenance") if isinstance(d.get("provenance"), dict) else {}
+        mc = prov.get("market_context")
+        return mc if isinstance(mc, dict) and mc else None
+
+    if _prov_mc(doc) is None:
+        today = doc.get("trading_date")
+        for _mt, path in ordered[1:]:
+            try:
+                alt = read_json_or_none(path)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(alt, dict) or alt.get("trading_date") != today:
+                continue
+            alt_mc = _prov_mc(alt)
+            if alt_mc is None:
+                continue
+            prov = dict(doc.get("provenance") or {})
+            prov["market_context"] = dict(alt_mc)
+            prov["market_context_source"] = {
+                "file": path.name,
+                "scan_mode": alt.get("scan_mode"),
+                "created_at_utc": alt.get("created_at_utc"),
+            }
+            if prov.get("market_regime") is None and alt.get("provenance", {}).get("market_regime"):
+                prov["market_regime"] = alt["provenance"]["market_regime"]
+            doc = {**doc, "provenance": prov}
+            break
     return build_candidates_section(doc, latest.name, now=now)
 
 

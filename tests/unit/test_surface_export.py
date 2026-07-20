@@ -1387,3 +1387,65 @@ def test_market_context_projects_posture_layer():
     kd = sec["market_context"]["kosdaq"]
     assert kd["posture"] is None
     assert kd["short"]["ret_20d_pct"] is None
+
+
+# ------------------------------------- W0 오늘의 판: 같은 거래일 daily→intraday market_context 폴백
+def test_market_context_falls_back_to_same_date_daily_scan(tmp_path):
+    """market_context 는 daily 프로파일(PREMARKET/CLOSE)에서만 산출된다(설계). 최신 파일이 INTRADAY
+    (미산출)여도 **같은 trading_date** 의 PREMARKET 산출분을 이식해 오늘의 판이 장중 내내 빈칸이
+    되지 않아야 한다(2026-07-20 owner 실화면 실사고). 출처(scan_mode)는 정직 스탬프."""
+    import os
+    import time as _t
+
+    st = _settings(tmp_path)
+    cdir = tmp_path / "observe" / "candidates"
+    cdir.mkdir(parents=True, exist_ok=True)
+    mc = {"asof_session": "2026-07-18", "computed_at_utc": "2026-07-20T04:40:04+00:00",
+          "kospi": {"composite_regime": "bull"}}
+    write_json(cdir / "KR_PREMARKET_2026-07-20.json", {
+        "trading_date": "2026-07-20", "scan_mode": "PREMARKET",
+        "created_at_utc": "2026-07-20T04:40:04+00:00",
+        "provenance": {"market_regime": "bull", "market_context": mc},
+        "candidates": [],
+    })
+    _t.sleep(0.02)
+    write_json(cdir / "KR_INTRADAY_2026-07-20.json", {
+        "trading_date": "2026-07-20", "scan_mode": "INTRADAY",
+        "created_at_utc": "2026-07-20T04:44:00+00:00",
+        "provenance": {},  # INTRADAY = market_context 미산출(설계)
+        "candidates": [],
+    })
+    # 최신 = INTRADAY 보장(mtime)
+    os.utime(cdir / "KR_INTRADAY_2026-07-20.json")
+
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    sec = snap["candidates"]["market_context"]
+    assert sec["blank_reason"] is None, "같은 날 PREMARKET 산출분이 있는데 빈칸"
+    assert sec["asof_session"] == "2026-07-18"
+    assert (sec.get("source") or {}).get("scan_mode") == "PREMARKET"  # 출처 정직 스탬프
+    assert snap["candidates"]["latest_file"].startswith("KR_INTRADAY")  # 후보 자체는 최신 파일 유지
+
+
+def test_market_context_never_crosses_trading_date(tmp_path):
+    """폴백은 같은 trading_date 안에서만 — 전일 레짐을 오늘 판으로 위장하면 안 된다."""
+    import os
+    import time as _t
+
+    st = _settings(tmp_path)
+    cdir = tmp_path / "observe" / "candidates"
+    cdir.mkdir(parents=True, exist_ok=True)
+    write_json(cdir / "KR_PREMARKET_2026-07-17.json", {
+        "trading_date": "2026-07-17", "scan_mode": "PREMARKET",
+        "provenance": {"market_context": {"asof_session": "2026-07-16"}},
+        "candidates": [],
+    })
+    _t.sleep(0.02)
+    write_json(cdir / "KR_INTRADAY_2026-07-20.json", {
+        "trading_date": "2026-07-20", "scan_mode": "INTRADAY",
+        "provenance": {}, "candidates": [],
+    })
+    os.utime(cdir / "KR_INTRADAY_2026-07-20.json")
+
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    sec = snap["candidates"]["market_context"]
+    assert sec["blank_reason"] is not None, "전일 market_context 가 오늘 판으로 위장됨"

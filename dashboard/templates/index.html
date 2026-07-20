@@ -2416,7 +2416,10 @@
       }
       if ($("mcMeta")) {
         const at = cand.created_at_utc ? `스캔 ${relAge(cand.age_minutes)} 전 산출` : "";
-        $("mcMeta").textContent = `${at} · 레짐 축 = 전일 완료세션(look-ahead 차단) · asof ${mc.asof_session || "—"}`;
+        // 같은 거래일 daily 스캔(PREMARKET/CLOSE)에서 이식된 경우 출처 정직 표기 — market_context 는
+        // INTRADAY 미산출(설계)이라 장중엔 아침 daily 산출분을 쓰는 것이 정상(날조 아님·2026-07-20).
+        const src = mc.source && mc.source.scan_mode ? ` · 산출: ${esc(mc.source.scan_mode)} 스캔` : "";
+        $("mcMeta").textContent = `${at}${src} · 레짐 축 = 전일 완료세션(look-ahead 차단) · asof ${mc.asof_session || "—"}`;
       }
       // 다층 국면(owner 2026-07-19): trend "bull" 단독 노출 = 급락장 "강세 추격" 오독 → 장기/단기 분리.
       const trendKo = t => t === "bull" ? '<span class="pos">상승(장기)</span>' : t === "bear" ? '<span class="neg">하락(장기)</span>' : t === "sideways" ? '<span class="muted">횡보</span>' : `<span class="muted">${esc(t || "—")}</span>`;  // 추세 방향 = KR 방향 색
