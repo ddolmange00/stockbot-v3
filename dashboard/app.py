@@ -47,6 +47,7 @@ from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from dashboard.cohort_reader import CohortReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
+from dashboard.ops_reader import OpsReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.stock_chart_reader import StockChartReader
@@ -103,6 +104,7 @@ def create_app(
     us_candidates_dir: str | Path = DEFAULT_US_CANDIDATES_DIR,
     us_ledger_dir: str | Path = DEFAULT_US_LEDGER_DIR,
     us_state_dir: str | Path = DEFAULT_US_STATE_DIR,
+    ops_root: str | Path | None = None,
 ) -> FastAPI:
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
@@ -136,6 +138,7 @@ def create_app(
     # (dashboard/ 상위 — restart_bot.sh 의 .run/·logs/ 실물과 동일 기준).
     from dashboard.dev_reader import DevStatusReader
     dev = DevStatusReader(Path(__file__).parent.parent)
+    ops = OpsReader(ops_root or Path(__file__).parent.parent, state_dir=state_dir)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -163,6 +166,11 @@ def create_app(
     @app.get("/api/dev/logs")
     def dev_logs(name: str = "trade_runner", lines: int = 200) -> JSONResponse:
         return JSONResponse(dev.log_tail(name, lines))
+
+    @app.get("/api/ops")
+    def ops_status() -> JSONResponse:
+        """OS 프로세스·pidfile·heartbeat 교차검증 운영 진실(read-only·구획별 fail-soft)."""
+        return JSONResponse(ops.snapshot())
 
     @app.get("/api/surface")
     def surface_state() -> JSONResponse:

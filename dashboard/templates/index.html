@@ -159,6 +159,11 @@
     .alert.info .sev { background:var(--blue); color:#000; }
     .alert .msg b { color:var(--txt); }
     .alert .code { color:var(--muted); font-size:11px; }
+    .ops-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:10px; }
+    .ops-card { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:11px 13px; }
+    .ops-card.duplicate, .ops-card.dead { border-color:var(--red); background:rgba(242,86,91,.07); }
+    .ops-card h3 { margin:0 0 7px; font-size:13px; display:flex; justify-content:space-between; gap:8px; }
+    .ops-card .detail { color:var(--muted); font-size:11px; line-height:1.7; overflow-wrap:anywhere; }
     /* bars */
     .bar-row { display:grid; grid-template-columns:170px 1fr 60px; align-items:center; gap:10px; margin:5px 0; }
     .bar { height:14px; background:var(--panel2); border-radius:7px; overflow:hidden; }
@@ -313,6 +318,7 @@
     <button data-tab="live">⚡ 실시간·시나리오<span id="liveTag" class="tag" style="display:none">0</span></button>
     <button data-tab="review">📓 리뷰</button>
     <button data-tab="diag">🩺 진단</button>
+    <button data-tab="ops">🛠 운영</button>
     <button data-tab="usStock">🇺🇸 미장</button>
   </nav>
   <main>
@@ -606,6 +612,34 @@
       </section>
     </div>
 
+    <!-- ============== 운영 — OS 프로세스 진실 ============== -->
+    <div id="ops" class="tab">
+      <section>
+        <h2>🚨 운영 경고 <span class="hint muted">중복 실행 · stale pidfile · DEAD heartbeat</span></h2>
+        <div class="body"><div id="opsWarnings"></div></div>
+      </section>
+      <section>
+        <h2>🖥 프로세스 실측 <span class="hint muted">OS ps lstart 기준 · cwd 또는 argv 프로젝트 경로로 소유권 확정</span></h2>
+        <div class="body"><div id="opsProcesses" class="ops-grid"></div></div>
+      </section>
+      <section>
+        <h2>🔗 pidfile 정합 <span class="hint muted">런처 관리 trade/discord만 고아 판정 · dashboard는 런처 비관리</span></h2>
+        <div class="body"><div id="opsPidfiles"></div><div id="opsOrphans" style="margin-top:10px"></div></div>
+      </section>
+      <section>
+        <h2>💓 heartbeat 정합 <span class="hint muted">파일 status와 OS PID 실존을 분리 표시</span></h2>
+        <div class="body"><div id="opsHeartbeats"></div></div>
+      </section>
+      <section>
+        <h2>⏱ 러너 부팅 시각 <span class="hint muted">ps lstart가 SSOT · heartbeat 파일은 최신 stamp만 보존</span></h2>
+        <div class="body"><div id="opsBoot"></div></div>
+      </section>
+      <section>
+        <h2>⚙️ launchd 잡 <span class="hint muted">조회 구획 독립 fail-soft</span></h2>
+        <div class="body"><div id="opsLaunchd"></div></div>
+      </section>
+    </div>
+
     <!-- ============== US · 미장 관측 (U3 스캐너 v1 — 후보 파일 직독·shadow 매매는 U4) ============== -->
     <div id="usStock" class="tab mkt-us"><!-- 미장 탭 전체 = 서양식 색 -->
       <section>
@@ -678,7 +712,7 @@
     let latestScan = null, latestShadow = null, latestShadowPerf = null;  // 탭 전환 재렌더용 전역 데이터 상태
     let latestAlerts = null, latestObsHistory = null, latestImprovement = null;
     let latestCohort = null;
-    let latestUsScan = null, latestUsShadowPerf = null;
+    let latestUsScan = null, latestUsShadowPerf = null, latestOps = null;
     const CH_GRID = "rgba(139,150,165,0.10)", CH_TICK = "#8b96a5";
     // CH_GREEN/CH_RED = 판정 색(좋음/나쁨 — lift 등 진단 차트, 시장 무관 유지)
     const CH_GREEN = "rgba(62,207,142,0.85)", CH_RED = "rgba(242,86,91,0.85)";
@@ -842,6 +876,7 @@
       cohort: "/api/cohort",
       us_scan: "/api/us/scan",
       us_shadow_perf: "/api/us/shadow_perf",
+      ops: "/api/ops",
     };
     const TAB_APIS = {
       brief:   [API.surface],
@@ -851,6 +886,7 @@
       live:    [API.surface, API.alerts],
       review:  [API.surface, API.shadow_perf, API.observation_history],
       diag:    [API.surface, API.shadow, API.improvement, API.cohort],
+      ops:     [API.surface, API.ops],
       usStock: [API.surface, API.us_scan, API.us_shadow_perf],
     };
     const activeTabId = () => {
@@ -1743,6 +1779,80 @@
         + (killOn ? 1 : 0) + (overFilterFlag ? 1 : 0) + (scanBroken ? 1 : 0);
       const tag = $("stockCoreTag");
       if (tag) { if (warnCount) { tag.style.display = "inline-block"; tag.textContent = warnCount; } else tag.style.display = "none"; }
+    }
+
+    // SH-6.1: stamp 주장과 분리된 OS 프로세스 진실. API 구획별 available/reason을 그대로 보인다.
+    function paintOps(ops) {
+      if (!ops) {
+        $("opsWarnings").innerHTML = '<div class="alert critical"><span class="sev">미확인</span><div class="msg">Ops API 응답 없음</div></div>';
+        return;
+      }
+      const procSec = ops.processes || {}, pidSec = ops.pidfiles || {}, hbSec = ops.heartbeats || {};
+      const warnings = [];
+      (procSec.roles || []).forEach(role => {
+        const alive = (role.processes || []).filter(p => p.liveness === "ALIVE");
+        if (role.duplicate) warnings.push({ severity:"critical", code:"DUPLICATE_PROCESS",
+          detail:`${role.role} ${alive.length}개 동시 실행 — PID ${alive.map(p=>p.pid).join(", ")}` });
+      });
+      (pidSec.rows || []).filter(r => r.status === "STALE").forEach(r =>
+        warnings.push({ severity:"critical", code:"STALE_PIDFILE", detail:`${r.name}.pid → PID ${r.pid} 프로세스 없음` }));
+      (pidSec.orphans || []).forEach(r =>
+        warnings.push({ severity:"critical", code:"ORPHAN_PROCESS", detail:`${r.role} PID ${r.pid} — 런처 pidfile 없음` }));
+      (hbSec.rows || []).filter(r => r.liveness === "DEAD" || r.liveness === "FOREIGN").forEach(r =>
+        warnings.push({ severity:"critical", code:"DEAD_HEARTBEAT",
+          detail:`${r.loop} status=${r.reported_status || "미확인"}, PID ${r.pid || "미확인"} liveness=${r.liveness}` }));
+      if (!procSec.available) warnings.push({ severity:"warning", code:"PROCESS_UNKNOWN", detail:procSec.reason || "ps 조회 실패" });
+      if (!hbSec.available) warnings.push({ severity:"warning", code:"HEARTBEAT_UNKNOWN", detail:hbSec.reason || "heartbeat 조회 실패" });
+      $("opsWarnings").innerHTML = alertCards(warnings);
+
+      if (!procSec.available) {
+        $("opsProcesses").innerHTML = `<div class="alert warning"><span class="sev">미확인</span><div class="msg">${esc(procSec.reason || "프로세스 조회 실패")}</div></div>`;
+      } else {
+        const cards = [];
+        (procSec.roles || []).forEach(role => {
+          if (!(role.processes || []).length) {
+            cards.push(`<div class="ops-card"><h3>${esc(role.role)} <span class="muted">미가동</span></h3><div class="detail mono">${esc(role.module)}</div></div>`);
+            return;
+          }
+          (role.processes || []).forEach(p => cards.push(
+            `<div class="ops-card ${role.duplicate ? "duplicate" : ""}"><h3>${esc(role.role)} <span class="${p.liveness === "ALIVE" ? "ok" : p.liveness === "DEAD" ? "bad" : "warn"}">${esc(p.liveness || "UNKNOWN")}</span></h3>`
+            + `<div class="detail">PID <b class="mono">${esc(p.pid)}</b>${role.duplicate ? ' · <b class="bad">중복</b>' : ""}<br>`
+            + `기동 <b>${esc(p.started_at || "미확인")}</b><br>경과 <b class="mono">${esc(p.etime || "미확인")}</b><br>`
+            + `소유근거 <b>${esc(((p.ownership||{}).evidence||[]).join(" + ") || "미확인")}</b><br>`
+            + `<span class="mono">${esc(p.argv_summary || "")}</span></div></div>`));
+        });
+        $("opsProcesses").innerHTML = cards.join("") || '<div class="empty">대상 프로세스 없음</div>';
+      }
+
+      $("opsPidfiles").innerHTML = table(pidSec.rows || [], [
+        {key:"name",label:"pidfile"}, {key:"role",label:"역할"},
+        {key:"pid",label:"PID",num:true},
+        {key:"status",label:"정합",render:v=>`<b class="${v === "MATCHED" ? "ok" : v === "STALE" || v === "INVALID" ? "bad" : "warn"}">${esc(v)}</b>`},
+      ]);
+      $("opsOrphans").innerHTML = (pidSec.orphans || []).length
+        ? `<div class="alert critical"><span class="sev">고아</span><div class="msg">${(pidSec.orphans||[]).map(r=>`${esc(r.role)} PID <b class="mono">${esc(r.pid)}</b>`).join(" · ")}</div></div>`
+        : `<div class="${pidSec.reason ? "warn" : "muted"}">${esc(pidSec.reason || "런처 관리 프로세스의 pidfile 이탈 없음")}</div>`;
+
+      if (!hbSec.available) {
+        $("opsHeartbeats").innerHTML = `<div class="alert warning"><span class="sev">미확인</span><div class="msg">${esc(hbSec.reason || "heartbeat 조회 실패")}</div></div>`;
+      } else $("opsHeartbeats").innerHTML = table(hbSec.rows || [], [
+        {key:"loop",label:"루프"}, {key:"reported_status",label:"파일 status"},
+        {key:"pid",label:"PID",num:true}, {key:"at_utc",label:"stamp",render:v=>fmtTs(v)},
+        {key:"age_seconds",label:"경과",render:v=>v==null?"미확인":relAge(Number(v)/60)+" 전"},
+        {key:"liveness",label:"OS 생사",render:v=>`<b class="${v === "ALIVE" ? "ok" : v === "DEAD" || v === "FOREIGN" ? "bad" : "warn"}">${esc(v)}</b>`},
+      ]);
+
+      const boot = ops.runner_boot || {};
+      $("opsBoot").innerHTML = (boot.rows || []).length ? table(boot.rows, [
+        {key:"pid",label:"러너 PID",num:true}, {key:"os_started_at",label:"OS 기동(ps lstart)"},
+        {key:"os_etime",label:"OS 경과"}, {key:"heartbeat_latest_at",label:"heartbeat 최신 stamp",render:v=>fmtTs(v)},
+        {key:"heartbeat_first_reason",label:"최초 stamp",render:v=>`<span class="warn">${esc(v)}</span>`},
+      ]) : `<div class="${boot.available ? "muted" : "warn"}">${esc(boot.reason || "러너 정보 없음")}</div>`;
+
+      const ld = ops.launchd || {};
+      $("opsLaunchd").innerHTML = ld.available
+        ? table(ld.jobs || [], [{key:"label",label:"잡"},{key:"pid",label:"PID",num:true},{key:"status",label:"상태"}])
+        : `<div class="alert warning"><span class="sev">미확인</span><div class="msg">${esc(ld.reason || "launchd 조회 실패")}</div></div>`;
     }
 
     // ⑤b 시그널 인벤토리 — engine_votes 3버킷. family score=0인 이유를 운영자에게 설명.
@@ -2890,6 +3000,7 @@
       if (byPath[API.cohort] != null) latestCohort = byPath[API.cohort];
       if (byPath[API.us_scan] != null) latestUsScan = byPath[API.us_scan];
       if (byPath[API.us_shadow_perf] != null) latestUsShadowPerf = byPath[API.us_shadow_perf];
+      if (byPath[API.ops] !== undefined) latestOps = byPath[API.ops];
 
       const surface = latestScan;
       const fetchNote = fails ? ` · ${fails} err` : ` · ${paths.length}api`;
@@ -2934,6 +3045,7 @@
         renderImprovement(latestImprovement);
         renderCohort(latestCohort);
       }
+      if (tab === "ops") paintOps(latestOps);
       if (tab === "usStock") {
         paintUsScan(latestUsScan);
         paintUsShadowPerf(latestUsShadowPerf);
