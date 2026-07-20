@@ -239,6 +239,13 @@ class KisTransport:
                 retryable = (
                     (msg_cd in _RATE_LIMIT_CODES and retry_on_rate_limit)
                     or msg_cd in _TOKEN_EXPIRED_CODES
+                    # KIS 게이트웨이 간헐 5xx(실측 2026-07-20: http 500 msg_cd=EGW00215 가 장중
+                    # 분당 1~4회 산발 → 재시도 없이 즉시 raise 되어 관찰 패스 전체가 죽고 3연속
+                    # 시 운영자 경보까지 발화). 서버측 일시 장애는 backoff 후 재시도가 정답 —
+                    # 단 **읽기 전용**(retry_on_transport_error 게이트): 주문은 5xx 도 완료 여부가
+                    # 모호하므로(transport error 와 동급) 즉시 raise → UNKNOWN + reconcile 계약 유지
+                    # (kis_order_client 3경로 전부 False 전달 확인).
+                    or (resp.status_code >= 500 and retry_on_transport_error)
                 )
                 if not (retryable and attempt < self._max_retries):
                     raise KisApiError(

@@ -96,11 +96,55 @@ def test_token_expiry_triggers_refresh_then_success():
 
 
 def test_non200_non_retryable_raises():
-    transport, _ = _router({"inquire-balance": [(500, {"rt_cd": "1", "msg_cd": "EGW00999"})]})
+    # 4xx(비-rate-limit·비-토큰) = 진짜 non-retryable — 1회 호출 후 즉시 raise.
+    # (구: 500 으로 잠갔으나 2026-07-20 부터 5xx 는 읽기 재시도 대상 — 아래 신규 락 참조.)
+    transport, state = _router({"inquire-balance": [(403, {"rt_cd": "1", "msg_cd": "EGW00999"})]})
     client, http = _client(transport)
     with http, pytest.raises(KisApiError) as ei:
         client.get_balance()
+    assert ei.value.http_status == 403
+    assert state["inquire-balance"] == 1  # 재시도 없음
+
+
+def test_transient_5xx_then_success_retries():
+    """KIS 게이트웨이 간헐 500(실측 EGW00215, 2026-07-20 장중 분당 1~4회)은 읽기에서 backoff 후
+    재시도한다 — 구 코드는 즉시 raise 라 호출 하나가 관찰 패스 전체를 죽였다."""
+    transport, state = _router({"inquire-balance": [
+        (500, {"rt_cd": "1", "msg_cd": "EGW00215"}),
+        _balance_body([{"pdno": "005930", "hldg_qty": "1", "pchs_avg_pric": "1", "prpr": "1"}]),
+    ]})
+    client, http = _client(transport)
+    with http:
+        holdings = client.get_balance()
+    assert len(holdings) == 1
+    assert state["inquire-balance"] == 2  # 500 → 재시도 1회 → 성공
+
+
+def test_5xx_persistent_exhausts_then_raises():
+    """5xx 가 지속되면 재시도 소진 후 raise(무한 재시도 아님)."""
+    transport, state = _router({"inquire-balance": [(500, {"rt_cd": "1", "msg_cd": "EGW00215"})]})
+    client, http = _client(transport, max_retries=2)
+    with http, pytest.raises(KisApiError) as ei:
+        client.get_balance()
     assert ei.value.http_status == 500
+    assert state["inquire-balance"] == 3  # 1 + 재시도 2
+
+
+def test_5xx_not_retried_when_transport_retry_disabled():
+    """주문 계약 락: retry_on_transport_error=False(주문 3경로 전부)는 5xx 도 즉시 raise —
+    완료 여부가 모호한 재-POST 를 절대 하지 않는다(UNKNOWN + reconcile 소관)."""
+    import httpx as _hx
+    from trade.shared.kis.auth import KisTokenManager as _TM
+    from trade.shared.kis.transport import KisTransport
+
+    transport, state = _router({"any-path": [(500, {"rt_cd": "1", "msg_cd": "EGW00215"})]})
+    http = _hx.Client(transport=transport)
+    cfg = _config()
+    tr = KisTransport(cfg, _TM(cfg, http), http, sleep_fn=lambda _s: None, max_retries=2)
+    with http, pytest.raises(KisApiError):
+        tr.request("POST", "/any-path", tr_id="TTTC0802U",
+                   retry_on_transport_error=False, retry_on_rate_limit=False)
+    assert state["any-path"] == 1  # 재시도 0
 
 
 def test_retries_exhausted_raises():
