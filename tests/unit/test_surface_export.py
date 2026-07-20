@@ -1449,3 +1449,39 @@ def test_market_context_never_crosses_trading_date(tmp_path):
     snap = surface_export.build_surface_snapshot(st, now=_NOW)
     sec = snap["candidates"]["market_context"]
     assert sec["blank_reason"] is not None, "전일 market_context 가 오늘 판으로 위장됨"
+
+
+# -------------------------------------------- 실시간 미국 지수선물(표시 전용·TTL 캐시·fail-soft)
+def test_us_futures_live_ttl_and_failsoft(monkeypatch):
+    """①성공 rows 캐시 ②TTL 내 재호출 없음 ③실패 시 마지막 성공값 유지(정직 나이) ④무이력 실패 = blank."""
+    calls = {"n": 0}
+
+    def _fake_fetch():
+        calls["n"] += 1
+        return [{"symbol": "ES=F", "label": "S&P500 선물", "current": 7500.0,
+                 "prev_close": 7490.0, "change_pct": 0.13}]
+
+    # 캐시 초기화
+    surface_export._us_futures_cache.update(at_mono=None, rows=None, fetched_at_utc=None)
+
+    r1 = surface_export._us_futures_live(fetch_fn=_fake_fetch)
+    assert r1["rows"][0]["symbol"] == "ES=F" and r1["blank_reason"] is None
+    assert calls["n"] == 1
+
+    r2 = surface_export._us_futures_live(fetch_fn=_fake_fetch)   # TTL(90s) 내 — 재호출 없음
+    assert calls["n"] == 1 and r2["rows"] == r1["rows"]
+
+    # TTL 만료 후 실패 → 마지막 성공값 유지(빈칸 안 만듦)
+    surface_export._us_futures_cache["at_mono"] = -1e9
+
+    def _boom():
+        calls["n"] += 1
+        raise RuntimeError("yahoo down")
+
+    r3 = surface_export._us_futures_live(fetch_fn=_boom)
+    assert r3["rows"] == r1["rows"] and r3["blank_reason"] is None
+
+    # 무이력 + 실패 = honest blank
+    surface_export._us_futures_cache.update(at_mono=None, rows=None, fetched_at_utc=None)
+    r4 = surface_export._us_futures_live(fetch_fn=_boom)
+    assert r4["rows"] == [] and r4["blank_reason"] is not None

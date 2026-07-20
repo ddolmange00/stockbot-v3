@@ -33,6 +33,7 @@ read-only — 주문/리스크/정책 변경 0. export 전용.
 from __future__ import annotations
 
 import math
+import time as _time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -1477,6 +1478,71 @@ def _read_kr_earnings(state_dir: Path) -> dict[str, Any]:
             "blank_reason": None}
 
 
+# ── 실시간 미국 지수선물 (owner 2026-07-20 "미국 지수 선물지수로 실시간") ───────────────────────
+# 국장 장중엔 미국 현물이 닫혀 있어 유의미한 실시간 신호 = 지수 **선물**(ES/NQ — 글로벌 24h 근접).
+# 소스 = Yahoo Finance chart API(무키 공개 JSON). ⚠️ 표시 전용(브리핑 라벨) — 코어는 소비하지 않는다
+# (mirror 규율: 실소비 없는 표시는 라벨 명시). fail-soft: 실패 = 마지막 성공값 유지(나이 표기) 또는
+# honest blank — 외부 장애가 표면 export 를 절대 죽이지 않는다. TTL 캐시로 export 데몬(10s)의
+# 과호출 차단. KIS 해외선물 시세로의 대체 가능 여부는 미확인(계좌 서비스 신청 여부 불명 — 추측 금지).
+_US_FUTURES_SYMBOLS: tuple[tuple[str, str], ...] = (
+    ("ES=F", "S&P500 선물"),
+    ("NQ=F", "나스닥100 선물"),
+)
+_US_FUTURES_TTL_SEC = 90.0
+_US_FUTURES_TIMEOUT_SEC = 2.5
+_us_futures_cache: dict[str, Any] = {"at_mono": None, "rows": None, "fetched_at_utc": None}
+
+
+def _fetch_us_futures_once() -> list[dict[str, Any]]:
+    """Yahoo v8 chart meta 에서 선물 현재가/전일종가 1회 fetch(예외는 호출자가 처리)."""
+    import httpx
+
+    rows: list[dict[str, Any]] = []
+    with httpx.Client(timeout=_US_FUTURES_TIMEOUT_SEC, headers={"User-Agent": "Mozilla/5.0"}) as http:
+        for sym, label in _US_FUTURES_SYMBOLS:
+            r = http.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
+                params={"interval": "1m", "range": "1d"},
+            )
+            r.raise_for_status()
+            meta = (((r.json().get("chart") or {}).get("result") or [{}])[0].get("meta")) or {}
+            price = _finite(meta.get("regularMarketPrice"))
+            prev = _finite(meta.get("chartPreviousClose")) or _finite(meta.get("previousClose"))
+            if price is None:
+                continue
+            chg = ((price - prev) / prev * 100.0) if prev else None
+            rows.append({
+                "symbol": sym, "label": label, "current": price,
+                "prev_close": prev, "change_pct": round(chg, 2) if chg is not None else None,
+            })
+    return rows
+
+
+def _us_futures_live(fetch_fn: Any = None) -> dict[str, Any]:
+    """TTL 캐시된 라이브 선물 섹션. 실패 = 마지막 성공값(있으면) + stale 나이, 없으면 honest blank."""
+    now_mono = _time.monotonic()
+    at = _us_futures_cache["at_mono"]
+    if at is not None and (now_mono - at) < _US_FUTURES_TTL_SEC and _us_futures_cache["rows"]:
+        return {"rows": _us_futures_cache["rows"], "fetched_at_utc": _us_futures_cache["fetched_at_utc"],
+                "source": "yahoo", "blank_reason": None}
+    try:
+        rows = (fetch_fn or _fetch_us_futures_once)()
+    except Exception as exc:
+        log.debug("us_futures_fetch_failed", extra={"error": repr(exc)[:120]})
+        rows = []
+    if rows:
+        _us_futures_cache.update(
+            at_mono=now_mono, rows=rows, fetched_at_utc=utc_now_iso(),
+        )
+        return {"rows": rows, "fetched_at_utc": _us_futures_cache["fetched_at_utc"],
+                "source": "yahoo", "blank_reason": None}
+    if _us_futures_cache["rows"]:  # 이번 실패 — 마지막 성공값 유지(정직: fetched_at 그대로 = 나이 노출)
+        return {"rows": _us_futures_cache["rows"], "fetched_at_utc": _us_futures_cache["fetched_at_utc"],
+                "source": "yahoo", "blank_reason": None}
+    return {"rows": [], "fetched_at_utc": None, "source": "yahoo",
+            "blank_reason": "선물 시세 조회 실패(Yahoo 무응답) — 표시 전용 채널."}
+
+
 def _read_us_market(state_dir: Path) -> dict[str, Any]:
     """전일 미국장 브리핑(us_market_brief.json — us_trade.observe.us_market_brief 일 캐시) 화이트리스트
     투영(owner 2026-07-19 "미장 소식"). 부재/파손 = honest blank(키 미배선·러너 미가동). 재계산·추가
@@ -1638,7 +1704,7 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         # W6-S4: 후보→시나리오 전환 퍼널(scenario_intake 가 매 스캔 durable 로 영속한 요약 직독·재계산 0).
         "intake_funnel": _read_intake_summary(resolve_observe_dir(settings), now),
         # 전일 미국장 브리핑(owner 2026-07-19) — us_market_brief 일 캐시 직독(표시 전용·추가 fetch 0).
-        "us_market": _read_us_market(state_dir),
+        "us_market": {**_read_us_market(state_dir), "futures_live": _us_futures_live()},
         # KR-EC(owner 2026-07-19): 국장 실적 캘린더(추정 — DART 패턴 역산 L3 + 법정기한 L4).
         "kr_earnings": _read_kr_earnings(state_dir),
         # 해석 브리핑(로컬 LLM Advisor — 입력 = 이 스냅샷 자신·표시 전용·집행 게이트 아님).

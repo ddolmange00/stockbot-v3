@@ -2569,11 +2569,28 @@
       const interpByHead = new Map(((surface || {}).interpretation || {}).news_notes
         ? (surface.interpretation.news_notes || []).map(n => [n.headline, n]) : []);
       const quotes = us.quotes || [], news = us.news || [];
-      if (!quotes.length && !news.length) {
+      // 실시간 지수선물(owner 2026-07-20): 국장 장중엔 미 현물이 닫혀 있어 실시간 신호 = 선물(ES/NQ).
+      // 표시 전용(Yahoo·코어 미소비) — 라벨로 명시. fail-soft: rows 비면 행 자체를 생략(빈칸 안 만듦).
+      const fut = us.futures_live || {}, futRows = fut.rows || [];
+      let futHtml = "";
+      if (futRows.length) {
+        const futAge = fut.fetched_at_utc ? relAge((Date.now() - Date.parse(fut.fetched_at_utc)) / 60000) : null;
+        futHtml = '<div style="margin-bottom:8px">'
+          + '<span class="hint muted">실시간 지수선물 · Yahoo · 표시 전용(코어 미소비)'
+          + (futAge ? ` · ${futAge} 전` : "") + '</span><div class="kpistrip mkt-us" style="margin-top:4px">'
+          + futRows.map(q => {
+              const c = q.change_pct, cc = c == null ? "neu" : c >= 0 ? "pos" : "neg";
+              return `<div><div class="label">${esc(q.label)}</div><div class="v ${cc}">`
+                + `${q.current == null ? "—" : num(q.current, 2)}`
+                + `${c == null ? "" : ` <span style="font-size:11px">(${c >= 0 ? "+" : ""}${num(c, 2)}%)</span>`}</div></div>`;
+            }).join("")
+          + '</div></div>';
+      }
+      if (!quotes.length && !news.length && !futRows.length) {
         el.innerHTML = `<div class="empty">${esc(us.blank_reason || "미장 브리핑 없음")}</div>`;
         return;
       }
-      if ($("usMktMeta") && us.kst_date) $("usMktMeta").textContent = `기준 ${us.kst_date}(KST 일 캐시) · ETF 프록시 · Finnhub`;
+      if ($("usMktMeta") && us.kst_date) $("usMktMeta").textContent = `기준 ${us.kst_date}(KST 일 캐시) · ETF 프록시 · Finnhub${futRows.length ? " · 선물 실시간(Yahoo)" : ""}`;
       const qchip = q => {
         const c = q.change_pct;
         const cc = c == null ? "neu" : c >= 0 ? "pos" : "neg";
@@ -2636,7 +2653,7 @@
         <div style="display:flex;gap:5px;flex-wrap:wrap;padding:5px 0">${krRows.slice(0,40).map(r =>
           `<span style="font-size:10.5px;padding:2px 7px;border:1px solid rgba(42,52,65,.5);border-radius:5px"><b>${esc(r.symbol)}</b> <span class="muted">${esc(String(r.date).slice(5))}${r.basis === "statutory" ? " 기한" : "≈"}</span></span>`).join("")}
         </div><div class="muted" style="font-size:10px">≈ = 과거 발표일 패턴 추정(estimated) · "기한" = 법정 마감일(표본 부족 폴백) — 확정 공시일 아님</div></details>` : "";
-      el.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${earnLine}${econLine}${krLine}${newsRows}`;
+      el.innerHTML = `${futHtml}<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">${quotes.map(qchip).join("")}</div>${sectorLine}${earnLine}${econLine}${krLine}${newsRows}`;
     }
 
     function paintBriefing(surface) {
