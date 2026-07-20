@@ -7,24 +7,35 @@ from datetime import UTC, datetime
 import pytest
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.loose_entry import (
+    ApproachSide,
+    EntryGeometry,
     LooseEntryParams,
     apply_loose_entry,
+    band_pct_map,
+    build_entry_geometry,
     build_loose_tranche_plan,
     decide_loose_entry,
     load_loose_entry_params,
 )
 from trade.entry.watch.models import Archetype, WatchResult
 
+_BANDS = {Archetype.BREAKOUT: 3.0, Archetype.RECLAIM: 1.5, Archetype.PULLBACK: 1.0}
+
 _PARAMS = LooseEntryParams()
 
 
+def _geom(anchor=100.0, side=ApproachSide.BELOW, band_pct=3.0):
+    return EntryGeometry(anchor=anchor, approach_side=side, band_pct=band_pct)
+
+
 def _decide(**over):
+    """기본 = 돌파 기하(anchor 위 100, 현재가 99 = 아래 1%, 밴드 3%)."""
+    geom_kw = {k: over.pop(k) for k in ("anchor", "side", "band_pct") if k in over}
     base = {
         "grade": "A",
         "extension_input": 1,
-        "is_breakout_family": True,
         "price": 99.0,
-        "trigger": 100.0,   # price 99 = 트리거 아래 1%(3% 밴드 내)
+        "geometry": _geom(**geom_kw),
         "params": _PARAMS,
     }
     base.update(over)
@@ -74,12 +85,6 @@ def test_grade_C_ineligible():
     assert d.reason == "grade_ineligible:C"
 
 
-def test_not_breakout_family_excluded():
-    d = _decide(is_breakout_family=False)
-    assert d.loose is False
-    assert d.reason == "not_breakout_family"
-
-
 def test_extended_excluded():
     """과열(extension penalty=-1)이면 추격 금지 → 눌림 대기."""
     d = _decide(extension_input=-1)
@@ -92,40 +97,31 @@ def test_neutral_extension_still_loose():
     assert _decide(extension_input=0).loose is True
 
 
-def test_already_triggered_excluded():
-    """현재가가 트리거 이상이면 기존 IMMEDIATE/QUEUE 경로가 처리(override 불필요)."""
-    d = _decide(price=100.0, trigger=100.0)
+def test_already_crossed_anchor_excluded():
+    """BELOW 기하: 현재가가 anchor 이상이면 이미 돌파 → 기존 IMMEDIATE/QUEUE 경로 소관."""
+    d = _decide(price=100.0)
     assert d.loose is False
-    assert d.reason == "already_triggered"
-    assert _decide(price=101.0, trigger=100.0).reason == "already_triggered"
+    assert d.reason == "already_crossed_anchor"
+    assert _decide(price=101.0).reason == "already_crossed_anchor"
 
 
-def test_below_proximity_band_excluded():
-    """트리거에서 3%보다 더 아래면 돌파 임박 아님 → 대기."""
-    d = _decide(price=96.0, trigger=100.0)  # 4% 아래 > 3% 밴드
+def test_outside_proximity_band_excluded():
+    """anchor 에서 밴드보다 멀면 임박 아님 → 대기."""
+    d = _decide(price=96.0)  # 4% 아래 > 3% 밴드
     assert d.loose is False
-    assert d.reason == "below_proximity_band"
+    assert d.reason == "outside_proximity_band"
 
 
 def test_proximity_band_boundary_inclusive():
-    """정확히 밴드 하단(트리거 -3%)은 loose 포함(>=), 그 아래는 제외."""
-    p = LooseEntryParams(proximity_band_pct=3.0)
+    """정확히 밴드 경계(anchor -3%)는 포함(<=), 그 밖은 제외."""
     band_lo = 100.0 * (1.0 - 3.0 / 100.0)  # 97.0
-    at = decide_loose_entry(
-        grade="A", extension_input=1, is_breakout_family=True,
-        price=band_lo, trigger=100.0, params=p,
-    )
-    assert at.loose is True
-    just_below = decide_loose_entry(
-        grade="A", extension_input=1, is_breakout_family=True,
-        price=band_lo - 0.01, trigger=100.0, params=p,
-    )
-    assert just_below.loose is False
+    assert _decide(price=band_lo).loose is True
+    assert _decide(price=band_lo - 0.01).loose is False
 
 
-@pytest.mark.parametrize("price,trigger", [(math.nan, 100.0), (99.0, math.inf), (0.0, 100.0), (99.0, 0.0)])
-def test_non_finite_levels_fail_safe(price, trigger):
-    d = _decide(price=price, trigger=trigger)
+@pytest.mark.parametrize("price,anchor", [(math.nan, 100.0), (99.0, math.inf), (0.0, 100.0), (99.0, 0.0)])
+def test_non_finite_levels_fail_safe(price, anchor):
+    d = _decide(price=price, anchor=anchor)
     assert d.loose is False
     assert d.reason == "non_finite_levels"
 
@@ -175,8 +171,9 @@ def test_apply_loose_entry_upgrades_watch_and_preserves_other_verdicts():
         watch,
         grade="A",
         extension_input=1,
-        is_breakout_family=True,
         price=99.0,
+        has_ladder_structure=True,
+        band_pct_by_archetype=_BANDS,
         params=LooseEntryParams(),
     )
     assert upgraded.intent is TriggerIntent.IMMEDIATE
@@ -195,12 +192,13 @@ def test_apply_loose_entry_upgrades_watch_and_preserves_other_verdicts():
         immediate,
         grade="A",
         extension_input=1,
-        is_breakout_family=True,
         price=99.0,
+        has_ladder_structure=True,
+        band_pct_by_archetype=_BANDS,
         params=LooseEntryParams(),
     )
     assert unchanged is immediate
-    assert not_loose.reason == "not_watch"
+    assert not_loose.reason == "not_waiting_intent:immediate"
 
 
 def test_loose_tranche_plan_routes_remainder_and_caps_whole_campaign_at_original_one_r():
@@ -239,32 +237,119 @@ def test_loose_tranche_plan_refuses_orphan_first_leg_without_planned_structures(
 
 # --------------------------------------------------------------------------- #
 # S2-1 회귀 락 (safety-audit 2026-07-21): archetype 축을 반드시 함께 요구한다
+
+
+# --------------------------------------------------------------------------- #
+# SH-3.0e 진입 기하 통일 — archetype 하드코딩 제거 후의 불변식 (owner 2026-07-21)
 # --------------------------------------------------------------------------- #
 
-@pytest.mark.parametrize("archetype", [Archetype.RECLAIM, Archetype.PULLBACK])
-def test_loose_never_fires_on_non_breakout_archetype(archetype):
-    """`candidate_is_breakout`(candidate_types)은 **가산적**이라 돌파 타입을 겸한 눌림·리클레임
-    후보까지 True 다. 진입 기하를 정하는 것은 primary playbook 의 archetype 이라는 독립 축이므로
-    둘을 AND 로 묶지 않으면 전략 전제가 뒤집힌다.
+def test_pullback_below_support_is_never_loose():
+    """**낙하칼 방지 — 이 설계의 급소.**
 
-    실제 시나리오(safety-audit S2-1): S02_vwap_reclaim 은 "VWAP 되찾기 전엔 사지 않는다"가 전제인데
-    is_breakout_family=True 만 보면 **VWAP 아래에서 시장가 매수**가 나간다 = 전략 파괴.
+    눌림의 anchor 는 지지다. 현재가가 그 아래면 논지가 깨진 것이므로 절대 승격하지 않는다.
+    돌파와 같은 `WATCH` 상태여도 의미가 정반대라는 것이 archetype 별 기하의 실체다
+    (돌파: price<anchor = 아직 안 뚫림·논지 유효 / 눌림: price<anchor = 지지 이탈·논지 훼손).
+    배제 사유가 범주명(archetype_not_breakout)이 아니라 **사실**로 나와야 한다.
+    """
+    d = _decide(price=99.0, anchor=100.0, side=ApproachSide.ABOVE, band_pct=1.0)
+    assert d.loose is False
+    assert d.reason == "thesis_invalidated_below_anchor"
+
+
+def test_pullback_above_support_within_band_is_loose():
+    """눌림 포함(owner 지시): 지지 위 밴드 안이면 정확한 터치를 기다리지 않고 1/3 즉시 진입."""
+    d = _decide(price=100.5, anchor=100.0, side=ApproachSide.ABOVE, band_pct=1.0)
+    assert d.loose is True
+    assert d.reason == "loose_immediate"
+
+
+def test_pullback_far_above_support_excluded():
+    """지지에서 밴드보다 멀면(아직 눌림이 오지 않음) 대기 — 추격 금지."""
+    d = _decide(price=102.0, anchor=100.0, side=ApproachSide.ABOVE, band_pct=1.0)
+    assert d.loose is False
+    assert d.reason == "outside_proximity_band"
+
+
+def test_band_comes_from_watcher_params_not_loose_constants():
+    """밴드 권위는 WatcherParams 단일 소스 — loose 가 자체 상수를 만들면 watcher 기하·스케줄러
+    proximity 와 발산한다. archetype 별로 서로 다른 밴드가 그대로 전달돼야 한다."""
+
+    class _WP:
+        chase_cap_pct = 3.0
+        reclaim_chase_cap_pct = 1.5
+        pullback_band_pct = 1.0
+
+    m = band_pct_map(_WP())
+    assert m[Archetype.BREAKOUT] == 3.0
+    assert m[Archetype.RECLAIM] == 1.5      # 리클레임은 더 얇은 밴드(덜 공격적 선취)
+    assert m[Archetype.PULLBACK] == 1.0
+    assert set(m) == set(Archetype), "archetype 이 추가되면 밴드 맵도 함께 정의돼야 한다"
+
+
+@pytest.mark.parametrize("archetype", list(Archetype))
+def test_every_archetype_has_geometry(archetype):
+    """**하드코딩 금지 집행**: 모든 archetype 이 기하를 갖는다. 새 archetype 을 추가하고
+    기하를 빼먹으면 조용히 loose 대상에서 빠지는 게 아니라 이 테스트가 깨진다."""
+    watch = WatchResult(
+        intent=TriggerIntent.WATCH, limit_price=None, archetype=archetype,
+        trigger_ref=100.0, ref_source="x",
+    )
+    geom = build_entry_geometry(watch, _BANDS)
+    assert geom is not None, f"{archetype} 의 진입 기하가 정의되지 않음"
+    assert geom.anchor == 100.0 and geom.band_pct > 0
+
+
+@pytest.mark.parametrize("intent", [TriggerIntent.WATCH, TriggerIntent.QUEUE, TriggerIntent.PULLBACK_LIMIT])
+def test_all_waiting_intents_are_upgradable(intent):
+    """대기 계열 3종 전부 승격 대상 — 눌림이 놓치던 자리가 PULLBACK_LIMIT 이다
+    (지정가가 안 채워져 진입 0이 되던 경로)."""
+    watch = WatchResult(
+        intent=intent, limit_price=100.0 if intent is not TriggerIntent.WATCH else None,
+        archetype=Archetype.PULLBACK, trigger_ref=100.0, ref_source="support",
+    )
+    out, d = apply_loose_entry(
+        watch, grade="A", extension_input=1, price=100.5,
+        has_ladder_structure=True, band_pct_by_archetype=_BANDS, params=LooseEntryParams(),
+    )
+    assert d.loose is True
+    assert out.intent is TriggerIntent.IMMEDIATE
+    assert out.limit_price is None
+
+
+def test_loose_is_strictly_additive_never_removes_an_entry():
+    """**순수 가산 불변식 — 2026-07-21 실측 회귀의 락.**
+
+    loose 는 진입을 추가할 수는 있어도 원래 되던 진입을 없애면 안 된다. 2·3차를 걸 구조가 없으면
+    승격 자체를 하지 않는다 — 승격해놓고 하류 사다리 조립에 실패하면 그 후보는 미진입으로 끝나고
+    기존 PULLBACK_LIMIT 지정가 경로가 통째로 사라진다(실측: 눌림 진입 6건이 no_submit 으로 소멸).
+
+    전형 형태 = SWING_PULLBACK_BUY(stop_source="support"): 손절이 곧 지지라 지지 아래에 rung 이
+    없다 → 지지에 지정가를 거는 기존 경로가 정답이다.
     """
     watch = WatchResult(
-        intent=TriggerIntent.WATCH,
-        limit_price=None,
-        archetype=archetype,
-        trigger_ref=100.0,
-        ref_source="resistance",
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+        archetype=Archetype.PULLBACK, trigger_ref=72000.0, ref_source="support",
     )
-    out, decision = apply_loose_entry(
-        watch,
-        grade="A",                 # 등급·과열·근접 전부 통과 조건
-        extension_input=1,
-        is_breakout_family=True,   # candidate_types 가 돌파를 겸함(가산 분류)
-        price=99.5,                # 트리거 아래 3% 밴드 안
-        params=LooseEntryParams(),
+    out, d = apply_loose_entry(
+        watch, grade="A", extension_input=1, price=72360.0,
+        has_ladder_structure=False,           # 지지 아래 구조 없음
+        band_pct_by_archetype=_BANDS, params=LooseEntryParams(),
     )
-    assert decision.loose is False, "비-BREAKOUT archetype 이 loose 로 승격됨 — 전략 전제 반전"
-    assert decision.reason.startswith("archetype_not_breakout")
-    assert out is watch, "verdict 가 변형됨(기존 거동 보존 실패)"
+    assert d.loose is False
+    assert d.reason == "no_ladder_structure"
+    assert out is watch, "기존 지정가 진입 경로가 보존돼야 한다"
+
+
+def test_single_leg_plan_is_reachable():
+    """safety-audit S3-2: 길이 검사가 append 뒤에 있어 단일 leg 계획이 구조적으로 불가능했다
+    (1주 사이징에서 전량 no_submit). 검사를 앞으로 옮겨 도달 가능해야 한다."""
+    plan = build_loose_tranche_plan(
+        plan_id="p", symbol="000660",
+        entry_price=10000.0, plan_stop=9000.0,
+        planned_qty=1, tranche_fraction=1.0,
+        structures_below=[9800.0, 9500.0],
+        account_equity=10_000_000.0, max_position_pct=100.0,
+        created_at=datetime(2026, 7, 21, tzinfo=UTC),
+    )
+    assert plan is not None, "단일 leg 계획이 여전히 도달 불가"
+    assert len(plan.legs) == 1 and plan.legs[0].qty == 1

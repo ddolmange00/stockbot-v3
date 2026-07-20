@@ -96,6 +96,7 @@ from trade.entry.entry_decider import EntryDecider, TriggerIntent
 from trade.entry.loose_entry import (
     LooseEntryParams,
     apply_loose_entry,
+    band_pct_map,
     build_loose_tranche_plan,
     load_loose_entry_params,
 )
@@ -3583,8 +3584,18 @@ def _evaluate_and_submit_entry(
         watch,
         grade=conviction.grade,
         extension_input=conviction.inputs.get("extension", 0),
-        is_breakout_family=candidate_is_breakout(candidate),
         price=snapshot.price,
+        has_ladder_structure=bool(
+            build_structures_below(
+                candidate.key_levels,
+                # anchor 와 현재가 중 **낮은 쪽** 아래에 2·3차 rung 이 있어야 한다. 눌림은 손절이
+                # 곧 지지라 "현재가 아래"만 보면 지지 자체를 rung 으로 착각해 사다리가 성립하는
+                # 것처럼 보이고, 하류 조립에서 실패해 기존 지정가 진입까지 사라진다.
+                anchor=min(snapshot.price, watch.trigger_ref)
+                if watch.trigger_ref is not None else snapshot.price,
+            )
+        ),
+        band_pct_by_archetype=band_pct_map(rt.observe.watcher_params),
         params=rt.observe.loose_entry_params,
     )
     _entry_meta = {"loose_entry": _loose_decision.to_meta()}
@@ -3937,7 +3948,7 @@ def _evaluate_and_submit_entry(
         if _loose_plan is None or _entry_strategy_id is None:
             return eval_row, EntrySubmissionRow(
                 symbol=symbol, submitted=False, action="no_submit",
-                reason="loose_ladder_unavailable",
+                reason=("loose_plan_none" if _loose_plan is None else "loose_no_strategy_id"),
             )
         _loose_plan_target_qty = _loose_plan.total_qty()
         if len(_loose_plan.legs) >= 2:
@@ -3957,7 +3968,7 @@ def _evaluate_and_submit_entry(
             if _loose_build is None:
                 return eval_row, EntrySubmissionRow(
                     symbol=symbol, submitted=False, action="no_submit",
-                    reason="loose_ladder_unavailable",
+                    reason="loose_ladder_build_none",
                 )
             sizing = replace(_loose_build.leg1_sizing, capped_by="loose_first_tranche")
             _loose_ladder_trigger = _loose_build.trigger

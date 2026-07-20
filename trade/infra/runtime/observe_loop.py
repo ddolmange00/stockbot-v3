@@ -65,6 +65,7 @@ from trade.entry.entry_decider import TriggerIntent
 from trade.entry.loose_entry import (
     LooseEntryParams,
     apply_loose_entry,
+    band_pct_map,
     load_loose_entry_params,
 )
 from trade.entry.retest import (
@@ -145,6 +146,7 @@ from trade.learn.measurement.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
 )
+from trade.levels.level_map import build_structures_below
 from trade.manage.anticipatory_exit import load_anticipatory_params
 from trade.manage.close_confirm_break import (
     CloseConfirmParams,
@@ -1906,8 +1908,18 @@ def _dry_run_entry(
         watch,
         grade=conviction.grade,
         extension_input=conviction.inputs.get("extension", 0),
-        is_breakout_family=candidate_is_breakout(candidate),
         price=snapshot.price,
+        has_ladder_structure=bool(
+            build_structures_below(
+                candidate.key_levels,
+                # anchor 와 현재가 중 **낮은 쪽** 아래에 2·3차 rung 이 있어야 한다. 눌림은 손절이
+                # 곧 지지라 "현재가 아래"만 보면 지지 자체를 rung 으로 착각해 사다리가 성립하는
+                # 것처럼 보이고, 하류 조립에서 실패해 기존 지정가 진입까지 사라진다.
+                anchor=min(snapshot.price, watch.trigger_ref)
+                if watch.trigger_ref is not None else snapshot.price,
+            )
+        ),
+        band_pct_by_archetype=band_pct_map(obs.watcher_params),
         params=obs.loose_entry_params,
     )
     _entry_meta = {"loose_entry": _loose_decision.to_meta()}

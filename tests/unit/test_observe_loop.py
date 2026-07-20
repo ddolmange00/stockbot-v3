@@ -463,7 +463,7 @@ def test_entry_dry_run_watch_when_price_below_trigger(tmp_path):
                               now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     row = report.entry_evals["000660"]
     assert row.trigger_intent == "watch"
-    assert row.entry_meta["loose_entry"]["reason"] == "below_proximity_band"
+    assert row.entry_meta["loose_entry"]["reason"] == "outside_proximity_band"
 
 
 def test_entry_dry_run_skipped_when_no_snapshot(tmp_path):

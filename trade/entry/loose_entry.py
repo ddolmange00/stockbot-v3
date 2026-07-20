@@ -23,9 +23,10 @@ owner 철학([[feedback-us-priority-aggressive-20260709]]·[[feedback-dynamic-en
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from enum import StrEnum
 
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.watch.models import Archetype, WatchResult
@@ -82,42 +83,78 @@ def _not_loose(reason: str) -> LooseEntryDecision:
     return LooseEntryDecision(loose=False, tranche_fraction=1.0, reason=reason)
 
 
+class ApproachSide(StrEnum):
+    """논지가 기대하는 접근 방향 — archetype 이 **정책이 아니라 기하로** 공급하는 값.
+
+    BELOW = 아래에서 anchor 로 상승해 오는 논지(돌파·리클레임: anchor=저항/VWAP).
+    ABOVE = 위에서 anchor 로 하락해 오는 논지(눌림: anchor=지지/zone_hi).
+    """
+
+    BELOW = "below"
+    ABOVE = "above"
+
+
+@dataclass(frozen=True)
+class EntryGeometry:
+    """loose 판정에 필요한 기하 3요소. archetype 별 if 분기를 이 데이터로 대체한다(SH-3.0e).
+
+    ``band_pct`` 는 **해당 archetype 이 이미 쓰던 watcher 밴드**를 그대로 재사용한다(새 상수 금지 —
+    돌파 chase_cap_pct / 리클레임 reclaim_chase_cap_pct / 눌림 pullback_band_pct). loose 가 별도
+    밴드를 발명하면 watcher 기하와 발산해 proximity·스케줄러 lockstep 이 깨진다.
+    """
+
+    anchor: float
+    approach_side: ApproachSide
+    band_pct: float
+
+
 def decide_loose_entry(
     *,
     grade: str,
     extension_input: int,
-    is_breakout_family: bool,
     price: float,
-    trigger: float,
+    geometry: EntryGeometry,
     params: LooseEntryParams,
 ) -> LooseEntryDecision:
-    """WATCH(돌파 대기·현재가 < 트리거) 후보를 널널한 1차 즉시 진입으로 전환할지 결정(순수).
+    """대기 중인 후보를 널널한 1차 즉시 진입으로 승격할지 결정(순수·전 archetype 공통 단일 식).
+
+    **archetype 이름으로 분기하지 않는다**(owner 2026-07-21: "뭐는 뭐 적용하고 뭐는 뭐 적용 안 하고
+    그런 게 있으면 안 돼. 그런 게 되려면 타당한 근거가 있어야 해"). 배제는 전부 **사실**로만 한다:
+    논지 훼손 / 과열 / 등급 미달 / 근접 미달. 설계 근거 = flow_V2/entry/plan.md §SH-3.0e.
 
     입력:
-      grade            = ConvictionGrade.grade ("A"/"B"/"C") — 현재가 기준으로 grade_entry 산출.
+      grade            = ConvictionGrade.grade ("A"/"B"/"C").
       extension_input  = ConvictionGrade.inputs["extension"] (-1 과열 / 0 중립 / +1 비과열).
-      is_breakout_family = 이 setup 의 archetype 이 돌파 계열(BREAKOUT/RECLAIM)인가(caller 판정).
-      price / trigger  = 현재가 / 돌파 트리거 레벨(watcher trigger_ref).
-    반환: loose=True 면 caller 가 IMMEDIATE + qty*tranche_fraction 으로 진입, 나머지는 사다리.
-    fail-safe: 어느 조건이라도 미충족/비유한이면 loose=False(=기존 WATCH 거동 유지·byte-identical).
+      price            = 현재 관측가.
+      geometry         = anchor·approach_side·band_pct (archetype 이 공급).
+    fail-safe: 어느 조건이라도 미충족/비유한이면 loose=False(기존 대기 거동 유지).
     """
-    if not is_breakout_family:
-        # 비돌파(순수 눌림)는 이미 지지선 대기가 정상 — 이 슬라이스 대상 아님.
-        return _not_loose("not_breakout_family")
     if grade not in params.eligible_grades:
         return _not_loose(f"grade_ineligible:{grade}")
     if extension_input < 0:
-        # 과열(진입가가 트리거 위로 penalty 임계 초과) → 추격 금지, 눌림 대기 유지.
+        # 과열(진입가가 anchor 대비 penalty 임계 초과) → 추격 금지.
         return _not_loose("extended")
-    if not (math.isfinite(price) and math.isfinite(trigger) and price > 0 and trigger > 0):
+    anchor, side, band_pct = geometry.anchor, geometry.approach_side, geometry.band_pct
+    if not (
+        math.isfinite(price) and math.isfinite(anchor) and price > 0 and anchor > 0
+        and math.isfinite(band_pct) and band_pct > 0
+    ):
         return _not_loose("non_finite_levels")
-    if not price < trigger:
-        # 현재가가 이미 트리거 이상 = 돌파 발생 → 기존 IMMEDIATE/QUEUE 경로가 처리(이 override 불필요).
-        return _not_loose("already_triggered")
-    band_lo = trigger * (1.0 - params.proximity_band_pct / 100.0)
-    if price < band_lo:
-        # 트리거에서 너무 멀다(돌파 임박 아님) → 계속 대기.
-        return _not_loose("below_proximity_band")
+
+    # ② 논지 유효성 — 이것이 눌림의 낙하칼을 막는 **근거 있는** 배제다(archetype 이름이 아님).
+    if side is ApproachSide.BELOW:
+        if price >= anchor:
+            # 이미 anchor 를 넘음 = 돌파 발생 → 기존 IMMEDIATE/QUEUE 경로 소관(이 승격 불필요).
+            return _not_loose("already_crossed_anchor")
+    else:  # ABOVE — 눌림: anchor(지지) 아래로 내려가면 논지가 깨진 것이다.
+        if price < anchor:
+            return _not_loose("thesis_invalidated_below_anchor")
+
+    # ③ 근접 — anchor 로부터의 거리(방향 무관 절대 비율)가 밴드 안인가.
+    distance_pct = abs(price - anchor) / anchor * 100.0
+    if distance_pct > band_pct:
+        return _not_loose("outside_proximity_band")
+
     return LooseEntryDecision(
         loose=True,
         tranche_fraction=params.first_tranche_fraction,
@@ -125,37 +162,94 @@ def decide_loose_entry(
     )
 
 
+# archetype → 접근 방향. **정책이 아니라 기하 사실**이다(watcher._breakout 은 anchor 를 위에 두고
+# 아래에서 오는 상승을, _pullback 은 anchor 를 아래에 두고 위에서 오는 하락을 기다린다).
+_APPROACH_BY_ARCHETYPE: dict[Archetype, ApproachSide] = {
+    Archetype.BREAKOUT: ApproachSide.BELOW,
+    Archetype.RECLAIM: ApproachSide.BELOW,
+    Archetype.PULLBACK: ApproachSide.ABOVE,
+}
+
+# 대기 계열 intent — 이 상태에서만 loose 승격이 의미가 있다(이미 IMMEDIATE 면 승격 불필요).
+_WAITING_INTENTS = frozenset({
+    TriggerIntent.WATCH, TriggerIntent.QUEUE, TriggerIntent.PULLBACK_LIMIT,
+})
+
+
+def build_entry_geometry(
+    watch: WatchResult, band_pct_by_archetype: Mapping[Archetype, float]
+) -> EntryGeometry | None:
+    """watcher verdict 에서 loose 판정용 기하를 **도출**한다(archetype 별 정책 분기 아님).
+
+    ``band_pct_by_archetype`` = caller 가 watcher 파라미터에서 그대로 전달하는 밴드 맵
+    (BREAKOUT=chase_cap_pct · RECLAIM=reclaim_chase_cap_pct · PULLBACK=pullback_band_pct).
+    loose 가 자체 밴드를 발명하면 watcher 기하·스케줄러 proximity 와 발산한다(새 상수 금지).
+    """
+    if watch.archetype is None or watch.trigger_ref is None:
+        return None
+    side = _APPROACH_BY_ARCHETYPE.get(watch.archetype)
+    band = band_pct_by_archetype.get(watch.archetype)
+    if side is None or band is None:
+        return None
+    return EntryGeometry(anchor=watch.trigger_ref, approach_side=side, band_pct=band)
+
+
+def band_pct_map(watcher_params) -> dict[Archetype, float]:
+    """WatcherParams → archetype 별 근접 밴드 맵(loose 전용 상수를 만들지 않기 위한 단일 어댑터).
+
+    loose 가 자체 밴드를 발명하면 watcher 기하·observe_scheduler proximity 와 발산한다. 밴드의
+    권위는 언제나 WatcherParams 이고 loose 는 그것을 **읽기만** 한다(SH-3.0e).
+    """
+    return {
+        Archetype.BREAKOUT: watcher_params.chase_cap_pct,
+        Archetype.RECLAIM: watcher_params.reclaim_chase_cap_pct,
+        Archetype.PULLBACK: watcher_params.pullback_band_pct,
+    }
+
+
 def apply_loose_entry(
     watch: WatchResult,
     *,
     grade: str,
     extension_input: int,
-    is_breakout_family: bool,
     price: float,
+    band_pct_by_archetype: Mapping[Archetype, float],
+    has_ladder_structure: bool,
     params: LooseEntryParams,
 ) -> tuple[WatchResult, LooseEntryDecision]:
-    """WATCH verdict를 loose IMMEDIATE로 전환하는 live/shadow 공용 순수 helper.
+    """대기 verdict 를 loose IMMEDIATE 로 승격하는 live/shadow 공용 순수 helper.
 
-    ⚠️ **두 축을 모두 요구한다**(safety-audit S2-1, 2026-07-21): ``candidate_is_breakout`` 은
-    ``candidate.candidate_types`` 를 읽는데 이 분류는 **가산적**이라(한 후보가 ORB·MOMENTUM·VWAP 를
-    동시에 가짐) 돌파 타입을 겸한 **눌림/리클레임** 후보까지 True 가 된다. 반면 진입 기하를 정하는
-    것은 primary playbook 의 ``watch.archetype`` 이라는 **독립 축**이다. 후자를 빼면 "VWAP 되찾기
-    전엔 사지 않는다"가 전제인 S02_vwap_reclaim 이 **VWAP 아래에서 시장가 매수**로 뒤집힌다
-    (전제 반전 = 전략 파괴). 저장소는 이 함정을 이미 한 번 겪어 ``breakout_retest_queue``
-    (order_loop.py:3651 · observe_loop.py:1981)에서 두 조건을 AND 로 묶어 뒀다 — 같은 계약을 따른다.
+    SH-3.0e(owner 2026-07-21): **archetype 이름으로 분기하지 않는다.** archetype 은
+    ``build_entry_geometry`` 를 통해 anchor·approach_side·band 만 공급하고, 승격 판정은
+    전 archetype 공통 단일 식(`decide_loose_entry`)이 내린다. 배제는 전부 사실 기반이며
+    (논지 훼손·과열·등급·근접) 사유가 그대로 영속된다.
+
+    구 v1 이 쓰던 ``candidate_is_breakout``(candidate_types)은 **입력에서 제거**했다 — 그 분류는
+    가산적이라(한 후보가 ORB·MOMENTUM·VWAP 동시 보유) 진입 기하의 권위가 될 수 없다. 기하 권위는
+    primary playbook 의 ``watch.archetype`` 단일 축이다(safety-audit S2-1 의 근본 교훈).
     """
-    if watch.intent is not TriggerIntent.WATCH:
-        return watch, _not_loose("not_watch")
-    if watch.archetype is not Archetype.BREAKOUT:
-        # 눌림·리클레임은 "지지/기준선 대기"가 전략의 전제다. 널널한 1차를 이 계열까지 넓힐지는
-        # owner 판단 사항이며(진입 정책), 넓힌다면 archetype 별 진입 기하를 따로 설계해야 한다.
-        return watch, _not_loose(f"archetype_not_breakout:{watch.archetype.value}")
+    if watch.intent not in _WAITING_INTENTS:
+        return watch, _not_loose(f"not_waiting_intent:{watch.intent.value}")
+    if not has_ladder_structure:
+        # **순수 가산 불변식**: loose 는 진입을 추가할 수는 있어도 원래 되던 진입을 없애면 안 된다.
+        # 승격해놓고 하류에서 사다리 조립에 실패하면 그 후보는 미진입으로 끝나는데(구 PULLBACK_LIMIT
+        # 지정가 경로가 사라짐), 그건 "진입을 늘리는" 기능이 진입을 지우는 것이다(2026-07-21 회귀 실측:
+        # test_pullback_limit_submits_resting_limit_buy → loose_ladder_unavailable). 따라서 2·3차를
+        # 걸 구조 레벨이 없으면 **애초에 승격하지 않고** 기존 경로를 그대로 둔다.
+        #
+        # ⚠️ caller 는 이 값을 **min(price, anchor) 아래** 구조로 계산해야 한다(2026-07-21 실측):
+        # 눌림은 손절이 곧 지지인 경우가 흔한데(SWING_PULLBACK_BUY: stop_source="support"),
+        # 그러면 "가격 아래" 구조는 지지 하나뿐이고 그것이 손절이라 2차를 걸 자리가 없다. 그 형태는
+        # **지지에 지정가를 거는 기존 경로가 정답**이며 loose 가 가로채면 진입이 사라진다.
+        return watch, _not_loose("no_ladder_structure")
+    geometry = build_entry_geometry(watch, band_pct_by_archetype)
+    if geometry is None:
+        return watch, _not_loose("no_entry_geometry")
     decision = decide_loose_entry(
         grade=grade,
         extension_input=extension_input,
-        is_breakout_family=is_breakout_family,
         price=price,
-        trigger=watch.trigger_ref if watch.trigger_ref is not None else math.nan,
+        geometry=geometry,
         params=params,
     )
     if not decision.loose:
@@ -210,13 +304,16 @@ def build_loose_tranche_plan(
 
     prices = [float(round_to_kr_tick(entry_price, "nearest"))]
     for raw in structures_below:
+        # 길이 검사는 append **앞**에 둔다(safety-audit S3-2): 뒤에 두면 len(qtys)==1 일 때
+        # 첫 구조에서 이미 2개가 되어 `2 == 1` 이 영원히 거짓 → 단일 leg 계획이 구조적으로 불가능해지고
+        # 전량이 no_submit 으로 떨어졌다(1주 사이징에서 진입 소멸).
+        if len(prices) == len(qtys):
+            break
         if not (math.isfinite(raw) and plan_stop < raw < prices[-1]):
             continue
         rounded = float(round_to_kr_tick(raw, "down"))
         if plan_stop < rounded < prices[-1]:
             prices.append(rounded)
-        if len(prices) == len(qtys):
-            break
     if len(prices) != len(qtys):
         return None
 
