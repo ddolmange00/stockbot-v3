@@ -57,7 +57,20 @@
   - [~] **⚠️ SH-2.2-krx-outage(2026-07-20 장중 실사고 — 스캔 데이터 소스 이중화):** KRX 데이터포털이 스크래핑을 차단(직접 재현: 세션 쿠키 받아도 HTTP 400 "LOGOUT")해 pykrx 1.2.8(최신) 전면 사망 → **오늘 스캔 슬롯 전멸**(premarket~intraday2, `KeyError('지수명')` 3-try gave_up). 관측은 별건으로 KIS 간헐 500(EGW00215·분당 1~4회)이 패스를 죽임 → transport 5xx 읽기 재시도로 해소(d03d1a5·주문은 즉시 raise 불변). 대응 = **KrxBarProvider seam(by_ticker/history/calendar)에 KIS 폴백**: 캘린더=FHKUP03500100 지수 일봉, 종목 history=FHKST03010100(top-N만), 유니버스=최신 캐시 티커 리스트 × 종목당 1콜 전종목 스윕(~2651콜·limiter 경유)→per-date 맵 합성+`market_ohlcv_history` write-through 백필. krx-first·KIS-fallback·정직 provenance. pykrx 는 원래 취약한 스크래핑 의존이라 이 폴백이 항구 이중화다. **⚠️ 근본원인 재확정(2026-07-21 06:5x — 아래 07-20 판정은 오진이었다)**: KRX 는 우리를 차단한 적이 없다. `data.krx.co.kr` MDC 는 **원래 로그인이 필요**하고(2026-05-31 확인·`krx_session.authenticate_krx` 도 그때 구현됨), 실패 원인은 **스캔 경로에 그 로그인 호출이 없었던 것**이다(호출부가 verdict/replay 계열뿐). probe 실측: 자격증명 있음 → 로그인 성공 → 지수명 '코스피'·지수 일봉 4행·전종목 943종목 정상. 07-20 의 `KeyError('지수명')` 은 익명으로 MDC 를 두드린 결과였다. **수리 = `execute_live_scan` 에 `authenticate_krx` 배선**(fail-soft·회귀 락 2). lead 의 07-20 진단이 틀린 이유 = 프로덕션 조건(로그인)을 재현하지 않은 맨 pykrx 테스트로 '차단'을 단정(PRINCIPLES §3-N 사례). KIS 폴백은 이중화로 유지(로그인 만료·KRX 장애 대비)하되 **필요했던 것은 로그인 한 줄**이었다. 구 판정 원문 ↓
   ~~근본원인(14:16)~~: pykrx 에러 메시지 실측 — "KRX 로그인 실패: KRX_ID 또는 KRX_PW 환경 변수가 설정되지 않았습니다" = **KRX 데이터포털이 스크래핑에 로그인 계정을 요구하기 시작**(비로그인 = 간헐 차단). 13:36 재시작 봇이 차단 완화 창(13:40~44)에 4개 슬롯 전부 완주(provider=krx·후보 64/63·큐 07-20 4건 유입) → 오늘 스캔 데이터는 확보됨. 잔여 = ①KIS 폴백 실발화 검증(다음 KRX 차단 창에서 자동) ②owner 선택지: KRX 계정 만들어 KRX_ID/KRX_PW env 주입(정식 로그인 경로 — credentials 라 owner 소관) vs KIS 폴백만으로 충분한지 관측 후 판단
   - [x] **foreign_member(외국인 거래원 수급) 실배선 완료(2026-07-20)**: provider(`KisForeignMemberProvider`·probe-verified FHKST644400C0)는 이미 완성돼 있었고 `run_scan_once` 배선만 빠져 스케줄 스캔에서 구조적으로 안 켜졌다 → build 함수+bundle+param 배선(broker 동형·INTRADAY_HOT 전용·additive). **실데이터 검증 = 월요일 장중**(외국계 순매수 태그 실발화 확인)
-  - [ ] **supply(기관 매집)·short(공매도) provider 구현**: 파싱 함수는 실측 완료(`krx_investor_flow.fetch_investor_flow`·`krx_short_interest.fetch_short_balance` — 2026-05-31 authed probe)이나 **provider 클래스+build 함수가 없어** foreign 보다 미완성. KRX 데이터(KIS 아님)라 인증·캐시 설계 동반. 켜지면 `SCREENER_SUPPLY_LEADER`·`SCREENER_SHORT_SQUEEZE_SETUP` 도 함께 발화. **삭제 아닌 구현 대상**(KR 수급은 정밀 트레이더 필수 축 — owner 2026-07-20)
+  - [x] **supply(기관 매집)·short(공매도) provider 구현 완료(2026-07-21)**: KRX MDC 로그인 수리 후
+  provider 2종 배선 — 기존 파서 재사용·(symbol,date) 일 캐시·상위후보 한정(전 유니버스 금지)·
+  연속실패 breaker·로그인 실패 시 None. **신선도 한계선 신설**(supply 6일·short 12일 초과 시 미발화):
+  이 신호들이 `SCREENER_SUPPLY_LEADER`→T05_SUPPORT·`SCREENER_SHORT_SQUEEZE_SETUP`→T01_OPEN_UPSIDE
+  로 **진입 기하를 고르기** 때문(as-of 태그는 사후 측정용이지 사전 차단이 아니었다). 근거 = 실측
+  지연 수급 T+1·공매도 T+6(`scripts/probe_krx_supply_short.py`) + 국내 연휴 상한. prior 이며 ASOF
+  태그 누적으로 재교정 대상. 적대검수 F1(빈 응답이 성공 경로 → breaker 무력화+일 캐시 오염 —
+  verdict_runner 와 동일 결함 클래스)·F2(short 창 부족으로 lookback 조용한 폴백)·F4(게이트 fail-open
+  무음) 봉합. **잔여 = 라이브 실발화 검증**(다음 daily 스캔에서 SUPPLY/SHORT 태그 확인)
+  - [ ] **F3 ASOF 태그 카디널리티(적대검수 S3)**: `SUPPLY_DATA_ASOF_*`·`SHORT_DATA_ASOF_*` 가
+    engine_votes 의 첫 무한-카디널리티 태그다(거래일마다 새 태그 2개). `backtest_overfitting_runner.
+    discover_configs` 가 태그당 DSR/PBO trial 을 만들어 100% day-clustered 퇴화 trial 이 생긴다.
+    스케줄 소비자(tag_edge_report·improvement_loop)는 registry-gated 라 현재 무영향이지만, as-of 는
+    votes 가 아니라 provenance 필드로 옮기는 것이 옳다. 소유 = quant-reviewer 스코프: 파싱 함수는 실측 완료(`krx_investor_flow.fetch_investor_flow`·`krx_short_interest.fetch_short_balance` — 2026-05-31 authed probe)이나 **provider 클래스+build 함수가 없어** foreign 보다 미완성. KRX 데이터(KIS 아님)라 인증·캐시 설계 동반. 켜지면 `SCREENER_SUPPLY_LEADER`·`SCREENER_SHORT_SQUEEZE_SETUP` 도 함께 발화. **삭제 아닌 구현 대상**(KR 수급은 정밀 트레이더 필수 축 — owner 2026-07-20)
 - [x] **SH-2.3 NXT 범위 판정:** **보류 확정**(owner 위임 판단 2026-07-19). Phase 1은 정규장 shadow 완성이 목표이고 NXT 프리/애프터는 미시구조가 더 얇아 리스크가 크다. 제외가 아니라 보류이며 Phase 1 완료 후 재판단한다. dangling 경고는 실재하지 않았다 — `scan_profile.py`가 `runnable=False` + `not_runnable_reason`으로 이미 정직하게 fail-fast 한다(경고 스팸 아님·코드 무변경)
 - [ ] **SH-2.4 데이터 품질:** 완료봉·watermark·stale·provider provenance를 후보와 판단 기록에 유지
 - [ ] **SH-2.5 호출 예산:** 벌크 시세 probe 후 실제 앱키 단위 calls/sec·tick 예산을 고정
