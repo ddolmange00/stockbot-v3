@@ -23,6 +23,7 @@ from trade.learn.measurement.reject_tracker.improvement_loop import (
     strict_gated_files,
 )
 from trade.learn.measurement.reject_tracker.tag_verdict import TagReport, TagStat
+from trade.shared.contracts.daily_bar import DailyBar
 
 # ── synthetic tag_verdict report (the edge signal) ─────────────────────────────────
 
@@ -347,6 +348,38 @@ def test_loop_calls_run_overfitting_analysis(monkeypatch):
         now_iso=_TEST_NOW,
     )
     assert calls["n"] == 2  # one per independent cohort — the runner is what measures
+
+
+def test_loop_uses_shared_history_provider():
+    history, entries = _persistent_leader_cohort(
+        ["20260602", "20260603", "20260609", "20260610"]
+    )
+    calls = {"n": 0}
+
+    def history_provider(start: str, end: str, symbol: str):
+        calls["n"] += 1
+        return tuple(
+            DailyBar(
+                date=b["date"],
+                open=b["시가"],
+                high=b["고가"],
+                low=b["저가"],
+                close=b["종가"],
+                volume=b["거래량"],
+            )
+            for b in history[symbol]
+            if start <= b["date"] <= end
+        )
+
+    run_improvement_loop(
+        entries,
+        _tag_report([_sig("LEAD", 2.5)]),
+        forward_days=1,
+        history_provider=history_provider,
+        now_iso=_TEST_NOW,
+    )
+
+    assert calls["n"] > 0
 
 
 def test_probation_thresholds_validation():

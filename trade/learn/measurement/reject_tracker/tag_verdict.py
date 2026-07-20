@@ -202,6 +202,7 @@ def run_tag_verdicts(
     markets: Sequence[str] = ("KOSPI", "KOSDAQ"),
     fetch_fn: Callable[[str, str], Any] | None = None,
     min_reference_symbols: int = 100,
+    snapshot_provider: Callable[[str], dict[str, Any]] | None = None,
 ) -> list[tuple[CandidateTagRecord, bool | None]]:
     """Each candidate → HIT (forward upside >= missed threshold) / miss / None(unknown forward).
 
@@ -214,9 +215,15 @@ def run_tag_verdicts(
 
     out: list[tuple[CandidateTagRecord, bool | None]] = []
     for fdate, recs in sorted(by_date.items()):
-        fwd_snap = _full_coverage_snapshot(fdate, markets, fetch_fn)
+        fwd_snap = _full_coverage_snapshot(
+            fdate, markets, fetch_fn, snapshot_provider=snapshot_provider
+        )
         resolved = _resolve_reference_snapshot(
-            fdate, markets, fetch_fn, min_symbols=min_reference_symbols
+            fdate,
+            markets,
+            fetch_fn,
+            min_symbols=min_reference_symbols,
+            snapshot_provider=snapshot_provider,
         )
         if fwd_snap is None or resolved is None:
             log.warning("tag_verdict: no forward/reference for %s — those candidates UNKNOWN", fdate)

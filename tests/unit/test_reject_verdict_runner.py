@@ -14,6 +14,7 @@ import json
 
 import pandas as pd
 import pytest
+from trade.learn.measurement.reject_tracker import verdict_runner as verdict_runner_module
 from trade.learn.measurement.reject_tracker.loader import load_reject_records
 from trade.learn.measurement.reject_tracker.models import (
     GATES_IN_ORDER,
@@ -27,6 +28,7 @@ from trade.learn.measurement.reject_tracker.models import (
 )
 from trade.learn.measurement.reject_tracker.verdict_runner import (
     BatchedKrxDailyForwardProvider,
+    DailyForwardProvider,
     ForwardFetchError,
     KrxDailyForwardProvider,
     _infer_premarket_git_sha,
@@ -36,6 +38,8 @@ from trade.learn.measurement.reject_tracker.verdict_runner import (
     compute_universe_baseline,
     run_eod_verdicts,
 )
+from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.utils.atomic_json import append_jsonl
 
 GOOD_SHA = "7d21a53cab12"
@@ -370,6 +374,14 @@ def test_batched_forward_all_markets_fail_raises():
         p.get_daily_high_low("005930", "20260604")
 
 
+def test_batched_forward_all_markets_empty_raises():
+    """로그인 차단이 빈 frame으로 위장돼도 성공으로 계수하지 않는다."""
+    p = BatchedKrxDailyForwardProvider(fetch_fn=lambda date, market: _ticker_df({}))
+
+    with pytest.raises(ForwardFetchError, match="all forward markets failed"):
+        p.get_daily_high_low("005930", "20260604")
+
+
 def test_batched_forward_failed_market_not_cached_allows_retry():
     # 첫 호출 전체 실패→raise(미캐시), 둘째 호출 복구 시 정상 fetch
     calls = {"n": 0}
@@ -385,6 +397,148 @@ def test_batched_forward_failed_market_not_cached_allows_retry():
         p.get_daily_high_low("005930", "20260604")
     # 미캐시 → 재시도가 다시 fetch
     assert p.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
+
+
+class _FakeKisDailyBackend:
+    def __init__(
+        self,
+        rows: dict[str, OhlcvSnapshotRow],
+        history_rows: tuple[DailyBar, ...] = (),
+        *,
+        sweep_complete: bool = True,
+    ) -> None:
+        self.rows = rows
+        self.history_rows = history_rows
+        self.sweep_complete = sweep_complete
+        self.calls: list[tuple[str, str]] = []
+
+    def by_ticker(self, date: str, submarket: str) -> dict[str, OhlcvSnapshotRow]:
+        self.calls.append((date, submarket))
+        return self.rows
+
+    def history(self, start: str, end: str, ticker: str):
+        return self.history_rows
+
+
+def _snapshot_row(symbol: str, *, high: float, low: float) -> OhlcvSnapshotRow:
+    return OhlcvSnapshotRow(
+        ticker=symbol,
+        open=1000.0,
+        high=high,
+        low=low,
+        close=1050.0,
+        volume=10_000.0,
+        market_cap_krw=1.0e12,
+    )
+
+
+def test_kis_daily_adapter_satisfies_protocol_and_handles_missing_symbol():
+    backend = _FakeKisDailyBackend(
+        {"005930": _snapshot_row("005930", high=1100.0, low=950.0)}
+    )
+    adapter = verdict_runner_module.KisDailyForwardProvider(backend)
+
+    assert isinstance(adapter, DailyForwardProvider)
+    assert adapter.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
+    assert adapter.get_daily_high_low("999999", "20260604") is None
+    assert backend.calls == [("20260604", "KR"), ("20260604", "KR")]
+
+
+def test_kis_daily_adapter_rejects_partial_universe_snapshot():
+    backend = _FakeKisDailyBackend(
+        {"005930": _snapshot_row("005930", high=1100.0, low=950.0)},
+        sweep_complete=False,
+    )
+    adapter = verdict_runner_module.KisDailyForwardProvider(backend)
+
+    with pytest.raises(ForwardFetchError, match="partial universe"):
+        adapter.get_snapshot("20260604")
+
+
+def test_krx_failure_falls_back_to_kis_and_produces_known_verdict():
+    kis = verdict_runner_module.KisDailyForwardProvider(
+        _FakeKisDailyBackend(
+            {"005930": _snapshot_row("005930", high=1100.0, low=950.0)}
+        )
+    )
+    krx = BatchedKrxDailyForwardProvider(
+        fetch_fn=lambda date, market: _ticker_df({}),
+        require_all_markets=True,
+    )
+    source = verdict_runner_module.KrxFirstKisForwardSource(krx, kis)
+
+    pairs = run_eod_verdicts([_record(symbol="005930", ref=1000.0)], source, VerdictParams())
+
+    assert pairs[0][1].verdict is Verdict.MISSED_OPPORTUNITY
+
+
+def test_kis_unconfigured_does_not_attempt_fallback():
+    attempts = {"n": 0}
+
+    def forbidden_fallback(path: str, today: str):
+        attempts["n"] += 1
+        raise AssertionError("KIS fallback must remain opt-in")
+
+    source = verdict_runner_module.build_forward_source(
+        kis_env_file=None,
+        today_yyyymmdd="20260604",
+        kis_source_factory=forbidden_fallback,
+        krx_by_ticker_fetch_fn=lambda date, market: _ticker_df({}),
+    )
+    with pytest.raises(ForwardFetchError, match="all forward markets failed"):
+        source.get_daily_high_low("005930", "20260604")
+
+    assert attempts["n"] == 0
+
+
+def test_kis_opt_in_is_built_lazily_only_after_krx_failure():
+    attempts = {"n": 0}
+    kis = verdict_runner_module.KisDailyForwardProvider(
+        _FakeKisDailyBackend(
+            {"005930": _snapshot_row("005930", high=1100.0, low=950.0)}
+        )
+    )
+
+    def build_kis(path: str, today: str):
+        attempts["n"] += 1
+        return kis
+
+    healthy = verdict_runner_module.build_forward_source(
+        kis_env_file="/opaque/trade.env",
+        today_yyyymmdd="20260604",
+        kis_source_factory=build_kis,
+        krx_by_ticker_fetch_fn=lambda date, market: _ticker_df(
+            {"005930": (1090.0, 960.0)}
+        ),
+    )
+    assert healthy.get_daily_high_low("005930", "20260604") == (1090.0, 960.0)
+    assert attempts["n"] == 0
+
+    blocked = verdict_runner_module.build_forward_source(
+        kis_env_file="/opaque/trade.env",
+        today_yyyymmdd="20260604",
+        kis_source_factory=build_kis,
+        krx_by_ticker_fetch_fn=lambda date, market: _ticker_df({}),
+    )
+    assert blocked.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
+    assert blocked.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
+    assert attempts["n"] == 1
+
+
+def test_krx_history_exception_falls_back_to_same_kis_source():
+    def broken_history(start: str, end: str, symbol: str):
+        raise RuntimeError("KRX history blocked")
+
+    expected = (
+        DailyBar("20260604", open=1000.0, high=1100.0, low=950.0, close=1050.0, volume=10_000.0),
+    )
+    krx = BatchedKrxDailyForwardProvider(history_fetch_fn=broken_history)
+    kis = verdict_runner_module.KisDailyForwardProvider(
+        _FakeKisDailyBackend({}, history_rows=expected)
+    )
+    source = verdict_runner_module.KrxFirstKisForwardSource(krx, kis)
+
+    assert source.get_daily_history("20260601", "20260605", "005930") == expected
 
 
 # ── _is_premarket_eod_eligible (intraday look-ahead 게이트) ───────────────────
@@ -444,7 +598,8 @@ def test_compute_universe_baseline_hit_and_accepted():
         return _ohlcv_full_df({})
 
     base = compute_universe_baseline(
-        ["20260604"], {"A"}, VerdictParams(), fetch_fn=fetch, min_reference_symbols=1
+        ["20260604"], {"A"}, VerdictParams(), markets=("KOSPI",),
+        fetch_fn=fetch, min_reference_symbols=1,
     )
     assert base is not None
     assert base.universe_size == 2          # A, B
@@ -461,7 +616,8 @@ def test_compute_universe_baseline_no_reference_returns_none():
         return _ohlcv_full_df({})  # 그 외 전부 빈(휴장 가정)
 
     base = compute_universe_baseline(
-        ["20260604"], set(), VerdictParams(), fetch_fn=fetch, min_reference_symbols=1
+        ["20260604"], set(), VerdictParams(), markets=("KOSPI",),
+        fetch_fn=fetch, min_reference_symbols=1,
     )
     assert base is None
 
@@ -478,7 +634,8 @@ def test_compute_universe_baseline_skips_symbol_without_reference():
         return _ohlcv_full_df({})
 
     base = compute_universe_baseline(
-        ["20260604"], set(), VerdictParams(), fetch_fn=fetch, min_reference_symbols=1
+        ["20260604"], set(), VerdictParams(), markets=("KOSPI",),
+        fetch_fn=fetch, min_reference_symbols=1,
     )
     assert base is not None
     assert base.universe_size == 1          # A만(NEW 제외)
@@ -566,7 +723,7 @@ def test_baseline_unmeasurable_accepted_kept_as_unknown():
         return _ohlcv_full_df({})
 
     base = compute_universe_baseline(
-        ["20260604"], {"A", "GHOST"}, VerdictParams(), fetch_fn=fetch,
+        ["20260604"], {"A", "GHOST"}, VerdictParams(), markets=("KOSPI",), fetch_fn=fetch,
         min_reference_symbols=1,
     )
     assert base is not None

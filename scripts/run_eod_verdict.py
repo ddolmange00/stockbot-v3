@@ -7,7 +7,8 @@ verdict_runner는 순수 분석기(명시 파일 입력)라, "오늘 → 파일 
 - forward(오늘 일봉 high/low)는 15:30 KST 마감 후 완성 → launchd 16:00 KST 실행.
 - git_sha는 `--infer-git-sha`로 파일의 premarket 코호트에서 추론(아침 스캔 후 커밋해도 정확).
 - reject 파일 부재(휴장/주말) → no-op exit 0(에러 아님).
-- read-only: KRX OHLCV 조회 + 리포트 파일 쓰기만(주문/계좌 무접촉 — 무 KIS·env guard 불요).
+- read-only: KRX OHLCV 조회 + 리포트 파일 쓰기. ``--kis-env-file`` 지정 시 account-less KIS
+  quote 폴백만 사용하며 주문 client는 생성하지 않는다.
 
 수동 1회:
   .venv/bin/python scripts/run_eod_verdict.py
@@ -53,6 +54,11 @@ def main(argv: list[str] | None = None) -> int:
         help="대상 거래일 YYYY-MM-DD(미지정=오늘 KST). reject 파일=KR_<date>.jsonl",
     )
     p.add_argument("--env-file", default=str(_REPO / "env" / "discord.env"))
+    p.add_argument(
+        "--kis-env-file",
+        default=None,
+        help="KRX forward 실패 시 KIS quote-only 폴백용 trader env. 미지정=KRX-only",
+    )
     args = p.parse_args(argv)
 
     date_str = args.date or datetime.now(_KST).strftime("%Y-%m-%d")
@@ -74,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         "--out", str(out_file),
         "--log-json",
     ]
+    if args.kis_env_file:
+        verdict_argv += ["--kis-env-file", args.kis_env_file]
     if cands_file.exists():
         verdict_argv += ["--candidates-file", str(cands_file)]
     else:

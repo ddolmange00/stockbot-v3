@@ -52,8 +52,8 @@ The loop (over accumulated or replayed candidate cohorts):
      stays a deferred human/calibration decision per V3 ⑤). The loop PRODUCES the evidence.
 
   5. **CLI** — run over the last N replayed trading days (reuse ``historical_replay`` to build cohorts
-     if no candidate files are passed) → emit the record. Reuses ``authenticate_krx``
-     exactly like the runner (무 KIS — 로컬/KRX read-only, env guard 불요).
+     if no candidate files are passed) → emit the record. KRX is primary; ``--kis-env-file`` opts
+     into the shared account-less KIS quote fallback for both snapshot and history paths.
 
 GOVERNANCE — the record is a clean artifact a future aibrain cycle can read. It embeds an
 ``aibrain_trial_contract_hint`` mapping each promoted config to the aibrain trial-contract fields
@@ -97,6 +97,7 @@ from trade.learn.measurement.reject_tracker.tag_verdict import (
     partition_by_forward_complete,
     run_tag_verdicts,
 )
+from trade.shared.market_session import KST
 from trade.shared.paths import improvement_dir
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.utils.atomic_json import write_json
@@ -703,6 +704,7 @@ def run_improvement_loop(
     label: str = "KR_improvement_loop",
     git_sha: str | None = None,
     fetch_fn=None,
+    history_provider=None,
     selection_mode: str = "pooled",
     now_iso: str | None = None,
 ) -> PromotionRecord:
@@ -737,7 +739,10 @@ def run_improvement_loop(
     for cohort in cohorts:
         path_stats: dict[str, int] = {}
         paths = build_signal_paths(
-            cohort.entries, forward_days=forward_days, fetch_fn=fetch_fn,
+            cohort.entries,
+            forward_days=forward_days,
+            fetch_fn=fetch_fn,
+            history_provider=history_provider,
             now_iso=resolved_now_iso, stats=path_stats,
         )
         if not paths:
@@ -788,7 +793,11 @@ def strict_gated_files(candidate_files: Sequence[str], market: str) -> list[str]
 
 
 def _tag_report_from_files(
-    candidate_files: Sequence[str], market: str, now_iso: str
+    candidate_files: Sequence[str],
+    market: str,
+    now_iso: str,
+    *,
+    snapshot_provider=None,
 ) -> TagReport:
     """Build the tag_verdict report (the edge signal) over the STRICT-gated file population.
 
@@ -800,7 +809,11 @@ def _tag_report_from_files(
     for path in candidate_files:
         records.extend(load_candidate_tags(path, market))
     complete, incomplete = partition_by_forward_complete(records, now_iso, market)
-    pairs = run_tag_verdicts(complete, VerdictParams(round_trip_cost_pct=DEFAULT_ROUND_TRIP_PCT))
+    pairs = run_tag_verdicts(
+        complete,
+        VerdictParams(round_trip_cost_pct=DEFAULT_ROUND_TRIP_PCT),
+        snapshot_provider=snapshot_provider,
+    )
     return build_tag_report(
         f"{market}_tag_verdict", pairs, excluded_incomplete=len(incomplete)
     )
@@ -868,6 +881,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "independent cohorts, and emit a promotion record (calibration evidence for prior-first tuning)."
     )
     p.add_argument("--env-file", required=True, help="KRX 인증용 env(KRX_ID/KRX_PW), KIS-firewalled")
+    p.add_argument(
+        "--kis-env-file",
+        default=None,
+        help="KRX forward 실패 시 KIS quote-only 폴백용 trader env. 미지정=KRX-only",
+    )
     p.add_argument("--market", default="KR")
     p.add_argument(
         "--candidates-file", nargs="+", default=None,
@@ -892,12 +910,23 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
 
-    from trade.learn.measurement.reject_tracker.verdict_runner import _preimport_pykrx_quietly
+    from trade.learn.measurement.reject_tracker.verdict_runner import (
+        _preimport_pykrx_quietly,
+        build_forward_source,
+    )
     from trade.observe.providers.krx_session import authenticate_krx
 
     _preimport_pykrx_quietly()
-    settings = load_env(args.env_file)  # 무 KIS(로컬/KRX read-only) — env guard 불요
+    settings = load_env(args.env_file)  # KRX namespace; KIS는 별도 opt-in 파일만 사용
     authenticate_krx(settings)
+    forward_source = (
+        build_forward_source(
+            kis_env_file=args.kis_env_file,
+            today_yyyymmdd=datetime.now(KST).strftime("%Y%m%d"),
+        )
+        if args.kis_env_file
+        else None
+    )
 
     candidate_files: list[str]
     if args.candidates_file:
@@ -944,7 +973,12 @@ def main(argv: list[str] | None = None) -> int:
         gated_files, args.market, min_measure_dates=thresholds.min_cohorts
     )
     if propose_files is not None and measure_files is not None:
-        tag_report = _tag_report_from_files(propose_files, args.market, now_iso)
+        tag_report = _tag_report_from_files(
+            propose_files,
+            args.market,
+            now_iso,
+            snapshot_provider=(forward_source.get_snapshot if forward_source else None),
+        )
         entries = _entries_from_files(measure_files, args.market)
         selection_mode = "held_out"
         log.info(
@@ -953,7 +987,12 @@ def main(argv: list[str] | None = None) -> int:
             len(propose_files), len(measure_files),
         )
     else:
-        tag_report = _tag_report_from_files(gated_files, args.market, now_iso)
+        tag_report = _tag_report_from_files(
+            gated_files,
+            args.market,
+            now_iso,
+            snapshot_provider=(forward_source.get_snapshot if forward_source else None),
+        )
         entries = _entries_from_files(gated_files, args.market)
         selection_mode = "pooled"
         log.warning(
@@ -973,6 +1012,7 @@ def main(argv: list[str] | None = None) -> int:
         git_sha=args.git_sha,
         selection_mode=selection_mode,
         now_iso=now_iso,  # same clock as the tag-side completeness gate (single convention)
+        history_provider=(forward_source.get_daily_history if forward_source else None),
     )
 
     out = record.to_dict()

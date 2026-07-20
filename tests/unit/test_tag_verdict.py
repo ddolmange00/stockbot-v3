@@ -16,6 +16,7 @@ from trade.learn.measurement.reject_tracker.tag_verdict import (
     partition_by_forward_complete,
     run_tag_verdicts,
 )
+from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
 
 # ── load_candidate_tags ───────────────────────────────────────────────────────
 
@@ -141,7 +142,10 @@ def test_run_tag_verdicts_hit_and_miss():
         forward={"HIT": (110.0, 95.0, 108.0), "MISS": (102.0, 98.0, 101.0)},
         reference={"HIT": (101.0, 99.0, 100.0), "MISS": (101.0, 99.0, 100.0)},
     )
-    pairs = run_tag_verdicts(recs, VerdictParams(), fetch_fn=fetch, min_reference_symbols=1)
+    pairs = run_tag_verdicts(
+        recs, VerdictParams(), markets=("KOSPI",), fetch_fn=fetch,
+        min_reference_symbols=1,
+    )
     hit = {r.symbol: h for r, h in pairs}
     assert hit["HIT"] is True
     assert hit["MISS"] is False
@@ -151,8 +155,32 @@ def test_run_tag_verdicts_unknown_when_no_reference():
     recs = [CandidateTagRecord("NEW", ("VCP_DETECTED",), "20260604", "sha")]
     # NEW present in forward but absent from reference (new listing) → None
     fetch = _fetch(forward={"NEW": (110.0, 95.0, 108.0)}, reference={"OTHER": (101.0, 99.0, 100.0)})
-    pairs = run_tag_verdicts(recs, VerdictParams(), fetch_fn=fetch, min_reference_symbols=1)
+    pairs = run_tag_verdicts(
+        recs, VerdictParams(), markets=("KOSPI",), fetch_fn=fetch,
+        min_reference_symbols=1,
+    )
     assert pairs[0][1] is None
+
+
+def test_run_tag_verdicts_uses_shared_snapshot_provider():
+    recs = [CandidateTagRecord("HIT", ("VCP_DETECTED",), "20260604", "sha")]
+
+    def row(symbol: str, high: float, low: float, close: float) -> OhlcvSnapshotRow:
+        return OhlcvSnapshotRow(symbol, close, high, low, close, 100_000_000.0, 1.0e12)
+
+    snapshots = {
+        "20260604": {"HIT": row("HIT", 110.0, 95.0, 108.0)},
+        "20260602": {"HIT": row("HIT", 101.0, 99.0, 100.0)},
+    }
+
+    pairs = run_tag_verdicts(
+        recs,
+        VerdictParams(),
+        snapshot_provider=lambda date: snapshots.get(date, {}),
+        min_reference_symbols=1,
+    )
+
+    assert pairs[0][1] is True
 
 
 # ── build_tag_report (per-tag lift) ──────────────────────────────────────────

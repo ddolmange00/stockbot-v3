@@ -74,6 +74,12 @@ class KisKrxFallbackBackend:
     def membership_as_of(self) -> str:
         return self._membership_as_of
 
+    @property
+    def sweep_complete(self) -> bool:
+        """전체 membership 종목이 결손 없이 수집됐는지 반환한다."""
+        self._ensure_sweep()
+        return self._sweep_complete
+
     def _load_membership(self) -> tuple[str, tuple[str, ...]]:
         candidates: list[tuple[str, Path]] = []
         for path in self._cache_dir.glob("KR_*.json"):

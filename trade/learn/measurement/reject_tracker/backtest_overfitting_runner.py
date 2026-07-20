@@ -355,6 +355,7 @@ def build_signal_paths(
     *,
     forward_days: int = _DEFAULT_FORWARD_DAYS,
     fetch_fn: Callable[..., Any] | None = None,
+    history_provider: Callable[[str, str, str], Sequence[DailyBar]] | None = None,
     entry_basis: str = "open",
     now_iso: str,
     market: str = "KR",
@@ -395,7 +396,11 @@ def build_signal_paths(
         start = (d - timedelta(days=_CAL_DAYS_PER_TRADING_DAY * 3)).strftime("%Y%m%d")
         end = (d + timedelta(days=_CAL_DAYS_PER_TRADING_DAY * (forward_days + 2))).strftime("%Y%m%d")
         try:
-            bars = fetch_ohlcv_history(start, end, symbol, fetch_fn=fetch_fn)
+            bars = (
+                tuple(history_provider(start, end, symbol))
+                if history_provider is not None
+                else fetch_ohlcv_history(start, end, symbol, fetch_fn=fetch_fn)
+            )
         except Exception as exc:  # fail-soft per symbol (one bad fetch must not kill the run)
             log.warning("history fetch failed for %s [%s..%s]: %s", symbol, start, end, exc)
             continue
