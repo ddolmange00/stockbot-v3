@@ -79,7 +79,8 @@
 
 - [ ] **SH-4.1 체결 모델:** 호가/분봉 기반 touch, gap-through, 지연, 부분체결과 거래비용의 보수적 Shadow 모델 확정
   - **SH-4.1a 상·하한가 lock-up(±30% 반대호가 소멸 시 shadow가 관측가로 체결 = 손절 과소계상, KR 고유):** Codex 설계(2026-07-19) — CONFIRMED(`shadow_lifecycle.py:3239-3247` 관측가 fill·`test_exit_fill_price_is_observed_not_target`). **전체는 오프라인 불가** — 현재 세션 상·하한가가 fill 스냅샷에 없고 `KeyLevels.prior_close`/`limit_up_price`는 완료봉 `hist[-2]` 기준이라 이름만 보고 재사용하면 잘못된 밴드(§3-A). 3분할:
-    - [ ] **SH-4.1b 현재 세션 가격밴드 plumbing(선행):** 당일 상·하한가·기준가 권위 소스. KIS 필드명 미검증 → **발견 probe 스크립트 배치 완료**(`scripts/probe_kis_price_band.py` — 검증된 inquire-price+orderbook 로 전 필드 덤프+밴드 후보[`stck_mxpr`/`stck_llam`/`stck_prdy_clpr` 등] 하이라이트, 후보명은 "미검증" 정직 라벨·kr_tick 격자 적용). **실행=월요일 장중**에 실필드·의미 확정. tick rounding·board(KOSPI/KOSDAQ ±30%) 포함
+    - [x] **SH-4.1b 현재 세션 가격밴드 plumbing — 필드 확정(2026-07-20 실측):** probe 실행 결과 `inquire-price` output 에 **`stck_mxpr`=상한가 · `stck_llam`=하한가 · `stck_sdpr`=기준가** 확정. 검산 완전 일치(삼성전자: 상한 331,500 / 하한 178,500 → 기준가 255,000, ±30% 정확히 부합)·tick 격자 정렬 확인(상한 tick=500·하한 tick=100). **장 마감 후에도 조회 가능**(당일 세션 밴드 유지) = 장중 전용 작업 아니었음. 구 계약 원문 ↓
+    - [ ] ~~SH-4.1b(구)~~: 당일 상·하한가·기준가 권위 소스. KIS 필드명 미검증 → **발견 probe 스크립트 배치 완료**(`scripts/probe_kis_price_band.py` — 검증된 inquire-price+orderbook 로 전 필드 덤프+밴드 후보[`stck_mxpr`/`stck_llam`/`stck_prdy_clpr` 등] 하이라이트, 후보명은 "미검증" 정직 라벨·kr_tick 격자 적용). **실행=월요일 장중**에 실필드·의미 확정. tick rounding·board(KOSPI/KOSDAQ ±30%) 포함
     - [ ] **SH-4.1a 체결 defer 상태머신:** SH-4.1b 데이터 후. lock 시 no-fill/defer, 첫 tradable에서 `min(반등가,최초block가)` fill(개선 금지), D7 영속·재시작 복원. 구현가능 코어(bid/ask 10단 잔량 파싱 `None≠0.0` = lock 신호 재료)는 Codex diff 확보(`feed_models.py`·`kis_feed.py`) — 소비자(밴드) 착지 시 함께 적용
     - [ ] **SH-4.1c KONEX ±15%:** 현재 universe(KOSPI/KOSDAQ) 밖 — KONEX 편입 시 board 계약 + 밴드 소스 동반
 - [ ] **SH-4.2 리스크 불변식:** 1R·gross·heat·동시 포지션·daily/DD would-halt를 모든 진입/추가매수에 적용
