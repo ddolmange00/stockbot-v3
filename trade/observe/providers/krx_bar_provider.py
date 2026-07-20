@@ -105,12 +105,18 @@ class KrxBarProvider:
         max_retries: int = 2,
         retry_backoff_sec: float = 0.5,
         sleep_fn: Callable[[float], None] | None = None,
+        submarkets: tuple[str, ...] | None = None,
+        source_name: str | None = None,
         by_ticker_fn: Callable[[str, str], dict[str, OhlcvSnapshotRow]] | None = None,
         history_fn: Callable[[str, str, str], tuple[DailyBar, ...]] | None = None,
         calendar_fn: Callable[[str, str], list[str]] | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
-        self._submarkets = _kr_submarkets(market)
+        self._submarkets = tuple(submarkets) if submarkets is not None else _kr_submarkets(market)
+        if not self._submarkets:
+            raise ValueError("KrxBarProvider: submarkets must be non-empty")
+        if source_name is not None:
+            self.name = source_name
         self._today = today_yyyymmdd or market_trading_date(market).replace("-", "")
         # now_fn (tz-aware) decides whether TODAY's session is complete (>= 15:30 KST) so a
         # post-close scan includes today's final bar. Default utc_now. (SCAN-3)
@@ -128,6 +134,7 @@ class KrxBarProvider:
         self._by_ticker = by_ticker_fn if by_ticker_fn is not None else fetch_ohlcv_by_ticker
         self._history = history_fn if history_fn is not None else fetch_ohlcv_history
         self._calendar_fn = calendar_fn if calendar_fn is not None else _default_calendar_fn
+        self._snapshot_cache: dict[tuple[str, str], dict[str, OhlcvSnapshotRow]] = {}
         self._sessions_cache: list[str] | None = None
         self._cutoff_cache: object = _UNSET   # str (YYYYMMDD) | None, once computed
         self._cal_cache: list[str] | None = None
@@ -202,6 +209,42 @@ class KrxBarProvider:
         sessions = self._completed_sessions()
         return _dash(sessions[-1]) if sessions else None
 
+    def _snapshot(self, date: str, submarket: str) -> dict[str, OhlcvSnapshotRow]:
+        key = (date, submarket)
+        cached = self._snapshot_cache.get(key)
+        if cached is None:
+            cached = self._with_retry(
+                f"by_ticker:{submarket}:{date}",
+                lambda: self._by_ticker(date, submarket),
+            )
+            self._snapshot_cache[key] = cached
+        return cached
+
+    def _validate_latest_counts(
+        self, latest_session: str, latest_valid_per_sub: dict[str, int]
+    ) -> None:
+        per_sub_floor = self._min_latest_tickers // len(self._submarkets)
+        for sub in self._submarkets:
+            valid_sub = latest_valid_per_sub.get(sub, 0)
+            if valid_sub < per_sub_floor:
+                raise KrxProviderError(
+                    f"최신 완료세션 {latest_session} 서브마켓 {sub} 유효종목 {valid_sub} < "
+                    f"{per_sub_floor} — 잘못된 거래일 또는 서브마켓 fetch 실패"
+                    "(부분시장 결손 degenerate universe 방지)"
+                )
+
+    def probe_latest_snapshot(self) -> None:
+        """조립 시 최신 완료일 bulk endpoint를 1회 검증하고 본 스캔용으로 캐시한다."""
+        sessions = self._completed_sessions()
+        if not sessions:
+            return
+        latest = sessions[-1]
+        counts = {
+            sub: sum(1 for row in self._snapshot(latest, sub).values() if _finite_positive_ohlc(row))
+            for sub in self._submarkets
+        }
+        self._validate_latest_counts(latest, counts)
+
     # ---- universe bars ----------------------------------------------------- #
 
     def get_universe_bars(self, market: str, trading_date: str) -> dict[str, BarData]:
@@ -223,15 +266,14 @@ class KrxBarProvider:
         for date in sessions:
             merged: dict[str, OhlcvSnapshotRow] = {}
             for sub in self._submarkets:
-                sub_rows: dict[str, OhlcvSnapshotRow] = self._with_retry(
-                    f"by_ticker:{sub}:{date}", lambda d=date, s=sub: self._by_ticker(d, s)
-                )
+                sub_rows = self._snapshot(date, sub)
                 if date == latest_session:
                     latest_valid_per_sub[sub] = sum(
                         1 for r in sub_rows.values() if _finite_positive_ohlc(r)
                     )
-                    for t in sub_rows:
-                        ticker_board[t] = sub  # 페치 서브마켓 = 종목 보드(사실값)
+                    if sub in {"KOSPI", "KOSDAQ"}:
+                        for t in sub_rows:
+                            ticker_board[t] = sub  # 페치 서브마켓 = 종목 보드(사실값)
                 merged.update(sub_rows)
                 self._sleep(self._throttle)
             per_date[date] = merged
@@ -243,14 +285,7 @@ class KrxBarProvider:
         # floor = 총 floor를 서브마켓 수로 균등 분배(_MIN_LATEST_SESSION_TICKERS // n): 정상 세션(KOSPI/
         # KOSDAQ 각각 수백~수천)은 통과하고 한 서브마켓 결손(≈0)은 트립. 균등분배는 서브마켓별 상장수를
         # 날조하지 않는 보수적 하한(원칙 A — per-market listing count를 추정하지 않는다).
-        per_sub_floor = self._min_latest_tickers // len(self._submarkets)
-        for sub in self._submarkets:
-            valid_sub = latest_valid_per_sub.get(sub, 0)
-            if valid_sub < per_sub_floor:
-                raise KrxProviderError(
-                    f"최신 완료세션 {latest_session} 서브마켓 {sub} 유효종목 {valid_sub} < {per_sub_floor} "
-                    f"— 잘못된 거래일 또는 서브마켓 fetch 실패(부분시장 결손 degenerate universe 방지)"
-                )
+        self._validate_latest_counts(latest_session, latest_valid_per_sub)
         latest_rows = per_date[latest_session]
 
         # 최신 세션에 '유효한' row가 있는 종목만 후보(MAJOR-1: 최신 결손 종목을 옛 봉으로 위장 금지).

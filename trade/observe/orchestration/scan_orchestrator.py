@@ -123,6 +123,8 @@ from trade.strategy.watchlist import (
 
 log = get_logger(__name__)
 
+ExpectedBarDate = str | None | Callable[[], str | None]
+
 # reject_tracker 배선 = short-circuit(서브에이전트 합의, 2026-05-31). 첫 BLOCK에서 정지,
 # 하류는 NOT_EVALUATED. over-filter 1차 진단(게이트별 MISSED 분포)에 충분. evaluate-all은
 # 라이브 측정이 특정 soft 게이트 병목을 지목할 때 recorder 플래그로 0-스키마-변경 확장(E2).
@@ -213,7 +215,7 @@ def run_scan(
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
     status_provider: StockStatusProvider | None = None,
-    expected_bar_date: str | None = None,
+    expected_bar_date: ExpectedBarDate = None,
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
@@ -282,6 +284,9 @@ def run_scan(
         run_id = new_run_id()
 
     raw = provider.get_universe_bars(market, trading_date)
+    resolved_expected_bar_date = (
+        expected_bar_date() if callable(expected_bar_date) else expected_bar_date
+    )
     # universe_params 미주입(기본 None) = 생산 KR 하한(1000억/50억, krx_universe.KR_MIN_*) — 회귀 0.
     # 주입 = 측정-전용 스캔이 낮은 하한(WATCH_UNIVERSE)으로 소형주를 펀넬에 영입(M-INTAKE). 단일
     # filter_universe라 lowered universe는 write/thesis/reject 전부에 적용 — 누수 방지는 호출자가
@@ -295,7 +300,10 @@ def run_scan(
             min_turnover_krw=universe_params.min_turnover,
         )
     quality = check_quality(
-        universe, trading_date, provider=provider.name, expected_bar_date=expected_bar_date,
+        universe,
+        trading_date,
+        provider=provider.name,
+        expected_bar_date=resolved_expected_bar_date,
     )
 
     # 품질 flag된 심볼(corrupt+stale)은 scout 대상서 제외(쓰레기 미분석). 전체 status는 파일에 스탬프.
@@ -349,7 +357,7 @@ def run_scan(
                 universe=universe,
                 trading_date=trading_date,
                 provider_name=provider.name,
-                expected_bar_date=expected_bar_date,
+                expected_bar_date=resolved_expected_bar_date,
                 status_provider=status_provider,
             )
         except Exception as exc:  # seed 는 파생 감시 층 — 절대 후보 산출 abort 금지(fail-soft)

@@ -21,6 +21,7 @@ from trade.observe.providers.kis_credit_provider import KisCreditBalanceProvider
 from trade.observe.providers.kis_frgnmem_provider import KisForeignMemberProvider
 from trade.observe.providers.kis_fundamentals import KisFundamentalsProvider
 from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
+from trade.observe.providers.kis_krx_fallback import KisKrxFallbackBackend
 from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
 from trade.observe.providers.kis_quote_feed import build_quote_client
 from trade.observe.providers.kis_stock_status_provider import KisStockStatusProvider
@@ -64,6 +65,46 @@ def build_live_provider(settings: Settings, market: str = "KR") -> KrxBarProvide
     """
     authenticate_krx(settings)
     return KrxBarProvider(market)
+
+
+def build_kis_fallback_provider(
+    settings: Settings,
+    *,
+    client: KisReadOnlyClient,
+    market: str = "KR",
+    today_yyyymmdd: str,
+    cause: Exception,
+) -> KrxBarProvider:
+    """KRX 캘린더 probe 실패 뒤에만 조립되는 KIS 완료-일봉 provider."""
+    if market != "KR":
+        raise ValueError(f"KIS KRX fallback supports only KR, got {market!r}")
+    from trade.shared.paths import (
+        index_history_cache_path,
+        market_ohlcv_cache_dir,
+        resolve_state_dir,
+    )
+
+    state_dir = resolve_state_dir(settings)
+    backend = KisKrxFallbackBackend(
+        client,
+        cache_dir=market_ohlcv_cache_dir(state_dir),
+        index_cache_path=index_history_cache_path("KOSPI", state_dir),
+        today_yyyymmdd=today_yyyymmdd,
+    )
+    log.warning(
+        "KRX data blocked; activating KIS scan fallback (cause=%s, membership_as_of=%s)",
+        type(cause).__name__,
+        backend.membership_as_of,
+    )
+    return KrxBarProvider(
+        market,
+        today_yyyymmdd=today_yyyymmdd,
+        submarkets=("KR",),
+        source_name="krx_kis_fallback",
+        by_ticker_fn=backend.by_ticker,
+        history_fn=backend.history,
+        calendar_fn=backend.calendar,
+    )
 
 
 def build_live_intraday_provider(

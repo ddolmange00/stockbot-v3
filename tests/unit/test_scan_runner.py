@@ -804,6 +804,186 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
     assert report is not None
 
 
+def test_krx_first_selector_does_not_build_kis_when_krx_is_healthy():
+    import trade.infra.scan_orchestration as sr
+
+    class _Healthy:
+        latest_completed_date = "2026-07-17"
+
+    calls = []
+    _provider, latest = sr._select_daily_provider(
+        _Healthy(), lambda exc: calls.append(exc)
+    )
+
+    assert latest == "2026-07-17"
+    assert calls == []
+
+
+def test_krx_first_selector_switches_provider_on_any_krx_exception():
+    import trade.infra.scan_orchestration as sr
+
+    class _Broken:
+        @property
+        def latest_completed_date(self):
+            raise KeyError("지수명")
+
+    class _Fallback:
+        name = "krx_kis_fallback"
+        capabilities = frozenset()
+        latest_completed_date = "2026-07-17"
+
+    seen = []
+    provider, latest = sr._select_daily_provider(
+        _Broken(), lambda exc: seen.append(exc) or _Fallback()
+    )
+
+    assert provider.name == "krx_kis_fallback"
+    assert latest == "2026-07-17"
+    assert isinstance(seen[0], KeyError)
+
+
+def test_krx_first_selector_switches_if_bulk_universe_fails_after_calendar_probe():
+    import trade.infra.scan_orchestration as sr
+
+    class _CalendarOnlyKrx:
+        name = "krx"
+        capabilities = frozenset({"daily_bars"})
+        latest_completed_date = "2026-07-17"
+
+        def probe_latest_snapshot(self):
+            raise KeyError("컬럼 없음")
+
+        def get_universe_bars(self, market, trading_date):
+            raise AssertionError("bulk scan must not reach broken KRX after the assembly probe")
+
+    class _Fallback:
+        name = "krx_kis_fallback"
+        capabilities = frozenset({"daily_bars"})
+        latest_completed_date = "2026-07-18"
+
+        def get_universe_bars(self, market, trading_date):
+            return {"RECOVERED": object()}
+
+    seen = []
+    provider, latest = sr._select_daily_provider(
+        _CalendarOnlyKrx(), lambda exc: seen.append(exc) or _Fallback()
+    )
+
+    assert latest == "2026-07-18"
+    assert set(provider.get_universe_bars("KR", "2026-07-20")) == {"RECOVERED"}
+    assert provider.name == "krx_kis_fallback"
+    assert isinstance(seen[0], KeyError)
+
+
+def test_sector_rs_assembly_is_fail_soft_for_unexpected_pykrx_exception():
+    import trade.infra.scan_orchestration as sr
+
+    def _boom(*_args, **_kwargs):
+        raise KeyError("지수명")
+
+    assert sr._build_sector_rs_failsoft(
+        _boom, "20260717", "KR", listed_names_out=set()
+    ) is None
+
+
+def test_execute_live_scan_survives_krx_calendar_and_sector_pykrx_failures(
+    tmp_path: Path, monkeypatch
+):
+    import trade.infra.scan_orchestration as sr
+
+    settings = Settings(
+        {"DATA_OBSERVE_DIR": str(tmp_path / "observe"), "DATA_STATE_DIR": str(tmp_path / "state")},
+        "test",
+    )
+
+    class _BrokenKrx:
+        name = "krx"
+        capabilities = frozenset({"daily_bars", "daily_history"})
+
+        @property
+        def latest_completed_date(self):
+            raise KeyError("지수명")
+
+    class _Fallback:
+        name = "krx_kis_fallback"
+        capabilities = frozenset({"daily_bars", "daily_history"})
+        latest_completed_date = "2026-07-17"
+
+        def get_universe_bars(self, market, trading_date):
+            return {"005930": _bar("005930", trading_date="2026-07-17")}
+
+        def get_daily_history(self, symbol, trading_date):
+            return None
+
+    fake_client = object()
+    seen = []
+    monkeypatch.setattr(sr, "build_live_provider", lambda *_a, **_kw: _BrokenKrx())
+    monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: fake_client)
+    monkeypatch.setattr(
+        sr,
+        "build_kis_fallback_provider",
+        lambda _s, **kwargs: seen.append(kwargs) or _Fallback(),
+    )
+    monkeypatch.setattr(
+        sr, "build_sector_rs_provider", lambda *_a, **_kw: (_ for _ in ()).throw(KeyError("지수명"))
+    )
+    monkeypatch.setattr(sr, "build_news_provider", lambda _s: None)
+    monkeypatch.setattr(sr, "build_status_provider", lambda *_a, **_kw: None)
+
+    report = sr.execute_live_scan(settings, capture_rejects=False, now_iso="2026-07-20T01:00:00+00:00")
+
+    assert report.path is not None
+    payload = read_json(report.path)
+    assert payload["data_quality"]["provider"] == "krx_kis_fallback"
+    assert seen[0]["client"] is fake_client
+    assert isinstance(seen[0]["cause"], KeyError)
+
+
+def test_late_bulk_failover_uses_fallback_anchor_for_data_quality(tmp_path: Path, monkeypatch):
+    import trade.infra.scan_orchestration as sr
+
+    settings = Settings(
+        {"DATA_OBSERVE_DIR": str(tmp_path / "observe"), "DATA_STATE_DIR": str(tmp_path / "state")},
+        "test",
+    )
+
+    class _LateBrokenKrx:
+        name = "krx"
+        capabilities = frozenset({"daily_bars", "daily_history"})
+        latest_completed_date = "2026-07-17"
+
+        def probe_latest_snapshot(self):
+            return None
+
+        def get_universe_bars(self, market, trading_date):
+            raise KeyError("older session failed")
+
+    class _Fallback:
+        name = "krx_kis_fallback"
+        capabilities = frozenset({"daily_bars", "daily_history"})
+        latest_completed_date = "2026-07-18"
+
+        def get_universe_bars(self, market, trading_date):
+            return {"005930": _bar("005930", trading_date="2026-07-18")}
+
+        def get_daily_history(self, symbol, trading_date):
+            return None
+
+    monkeypatch.setattr(sr, "build_live_provider", lambda *_a, **_kw: _LateBrokenKrx())
+    monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: object())
+    monkeypatch.setattr(sr, "build_kis_fallback_provider", lambda *_a, **_kw: _Fallback())
+    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_news_provider", lambda _s: None)
+    monkeypatch.setattr(sr, "build_status_provider", lambda *_a, **_kw: None)
+
+    report = sr.execute_live_scan(
+        settings, capture_rejects=False, now_iso="2026-07-20T01:00:00+00:00"
+    )
+
+    assert report.data_quality == "OK"
+    assert read_json(report.path)["data_quality"]["provider"] == "krx_kis_fallback"
+
+
 def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, monkeypatch):
     """PREMARKET_DAILY + 완료 세션 존재 → build_rs_rating_provider가 anchor와 함께 호출된다."""
     import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here

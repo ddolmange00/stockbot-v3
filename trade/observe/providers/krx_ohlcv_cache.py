@@ -20,6 +20,7 @@ look-ahead 안전: 완료 세션만 캐시·제공(런타임 anchor=이전 완�
 """
 from __future__ import annotations
 
+import fcntl
 import math
 import threading
 import time
@@ -153,8 +154,48 @@ class MarketOhlcvCache:
                 extra={"date": date, "submarkets": list(self._submarkets), "empty": sub_empty},
             )
             return None
-        write_json(self._date_file(date), {"version": _CACHE_VERSION, "bars": merged})
+        self._store_bars(date, merged)
         return merged
+
+    def _store_bars(
+        self, date: str, bars: dict[str, list[float]], *, overwrite: bool = False
+    ) -> bool:
+        """프로세스 간 lock 아래 absent-check + atomic write를 한 임계구역으로 묶는다."""
+        self._dir.mkdir(parents=True, exist_ok=True)
+        lock_path = self._dir / f".{self._prefix}_{date}.lock"
+        with lock_path.open("a", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                path = self._date_file(date)
+                if path.exists() and not overwrite:
+                    return False
+                write_json(path, {"version": _CACHE_VERSION, "bars": bars})
+                return True
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def store_snapshots(
+        self,
+        date: str,
+        rows: dict[str, OhlcvSnapshotRow],
+        *,
+        overwrite: bool = False,
+    ) -> bool:
+        """검증된 외부 스냅샷을 canonical per-date 포맷으로 write-through 한다.
+
+        기존 파일은 KRX가 이미 확정한 캐시일 수 있으므로 기본적으로 보존한다. 반환값은 실제로
+        파일을 썼는지 여부다. 행 검증과 envelope는 라이브 KRX fetch 경로와 동일하다.
+        """
+        with self._lock:
+            bars: dict[str, list[float]] = {}
+            for ticker, row in rows.items():
+                ohlcv = _row_to_ohlcv(row)
+                if ohlcv is not None:
+                    bars[ticker] = ohlcv
+            written = self._store_bars(date, bars, overwrite=overwrite)
+            if written and bars:
+                self._mem[date] = bars
+            return written
 
     def warm(
         self, dates: Sequence[str], *, max_fetch: int | None = None, throttle_s: float = 0.0

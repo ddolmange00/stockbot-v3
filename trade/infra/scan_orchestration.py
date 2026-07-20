@@ -9,6 +9,7 @@ observe/orchestration/live_providers 로 추출돼 있고, 이 모듈은 그것�
 from __future__ import annotations
 
 import socket
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ from trade.observe.orchestration.live_providers import (
     build_factor_momentum_provider,
     build_foreign_member_provider,
     build_fundamentals_provider,
+    build_kis_fallback_provider,
     build_live_intraday_provider,
     build_live_provider,
     build_market_breadth_provider,
@@ -116,6 +118,85 @@ log = get_logger(__name__)
 # 외부 시세 HTTP/소켓 응답 대기 상한(초). KRX/pykrx가 연결을 받고도 응답을 안 주면 recv가 무한 대기해
 # 스캔 전체가 멈춘다(2026-06-08 실측: RS provider가 KRX 응답대기로 73분 hang → candidate 미생성).
 _SCAN_NET_TIMEOUT_S = 20.0
+
+
+class _KrxFirstFailoverProvider:
+    """캘린더 또는 bulk universe 실패 시 provider 전체를 KIS로 한 번만 교체한다."""
+
+    def __init__(
+        self,
+        primary: BarProvider,
+        fallback_factory: Callable[[Exception], BarProvider],
+    ) -> None:
+        self._primary = primary
+        self._active = primary
+        self._fallback_factory = fallback_factory
+
+    @property
+    def name(self) -> str:
+        return self._active.name
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        return self._active.capabilities
+
+    def _switch(self, exc: Exception) -> BarProvider:
+        if self._active is self._primary:
+            self._active = self._fallback_factory(exc)
+        return self._active
+
+    @property
+    def latest_completed_date(self) -> str | None:
+        try:
+            return self._active.latest_completed_date  # type: ignore[attr-defined]
+        except Exception as exc:
+            return self._switch(exc).latest_completed_date  # type: ignore[attr-defined]
+
+    def get_universe_bars(self, market: str, trading_date: str):
+        try:
+            return self._active.get_universe_bars(market, trading_date)
+        except Exception as exc:
+            if self._active is not self._primary:
+                raise
+            return self._switch(exc).get_universe_bars(market, trading_date)
+
+    def get_daily_history(self, symbol: str, trading_date: str):
+        history_fn = getattr(self._active, "get_daily_history", None)
+        return history_fn(symbol, trading_date) if callable(history_fn) else None
+
+
+def _select_daily_provider(
+    provider: BarProvider,
+    fallback_factory: Callable[[Exception], BarProvider],
+) -> tuple[BarProvider, str | None]:
+    """KRX-first cheap calendar probe; any KRX exception swaps the whole provider."""
+    wrapped = _KrxFirstFailoverProvider(provider, fallback_factory)
+    latest = wrapped.latest_completed_date
+    if wrapped._active is provider:
+        probe = getattr(provider, "probe_latest_snapshot", None)
+        if callable(probe):
+            try:
+                probe()
+            except Exception as exc:
+                wrapped._switch(exc)
+                latest = wrapped.latest_completed_date
+    return wrapped, latest
+
+
+def _build_sector_rs_failsoft(
+    builder: Callable[..., SectorRsProvider | None],
+    ref_date_yyyymmdd: str,
+    market: str,
+    *,
+    listed_names_out: set[str],
+) -> SectorRsProvider | None:
+    try:
+        return builder(
+            ref_date_yyyymmdd, market, listed_names_out=listed_names_out
+        )
+    except Exception as exc:
+        log.warning("sector_rs assembly skipped (scan unaffected): %s", exc)
+        return None
 
 
 def _install_scan_net_timeout() -> None:
@@ -204,7 +285,7 @@ def run_scan_once(
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
     status_provider: StockStatusProvider | None = None,
-    expected_bar_date: str | None = None,
+    expected_bar_date: str | None | Callable[[], str | None] = None,
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
@@ -681,6 +762,7 @@ def execute_live_scan(
     order_book_provider: OrderBookProvider | None = None
     broker_provider: BrokerFlowProvider | None = None
     foreign_member_provider: ForeignMemberProvider | None = None
+    shared_quote = None
     scan_profile: str | None = None
     expires = 7.0  # legacy 기본(profile 미주입 시)
     if profile is not None:
@@ -742,14 +824,39 @@ def execute_live_scan(
     # 없으면 None — krx_bar_provider). 과거엔 sector_rs/disclosure가 이걸 .replace() 무가드 호출해
     # 완료 세션 0일 때 AttributeError로 라이브 스캔이 크래시했다(Codex MAJOR). None이면 세 daily-anchor
     # 신호(sector_rs/rs_rating/disclosure)를 통째로 omit(data-honest) — 앵커 1회 가드로 근본수정.
-    latest_dash = provider.latest_completed_date
+    def _fallback_factory(cause: Exception) -> BarProvider:
+        nonlocal shared_quote
+        if shared_quote is None:
+            shared_quote = (
+                intraday_provider.client
+                if intraday_provider is not None
+                else _shared_quote_client_or_none(settings)
+            )
+        if shared_quote is None:
+            raise RuntimeError(
+                "KRX daily source failed and no KIS read-only quote client is available"
+            ) from cause
+        return build_kis_fallback_provider(
+            settings,
+            client=shared_quote,
+            market=market,
+            today_yyyymmdd=trading_date.replace("-", ""),
+            cause=cause,
+        )
+
+    provider, latest_dash = _select_daily_provider(provider, _fallback_factory)
     latest_yyyymmdd = latest_dash.replace("-", "") if latest_dash is not None else None
 
     # sector RS(SCAN-9): 최신 완료 세션의 업종 분류로 cross-section 1일 RS 맵 1회 구성.
     # 종목→자기섹터 RS soft 태그(family 비움). 데이터 부재/완료세션 없음→None→omit.
     _listed_names: set[str] = set()
     sector_rs_provider = (
-        build_sector_rs_provider(latest_yyyymmdd, market, listed_names_out=_listed_names)
+        _build_sector_rs_failsoft(
+            build_sector_rs_provider,
+            latest_yyyymmdd,
+            market,
+            listed_names_out=_listed_names,
+        )
         if latest_yyyymmdd is not None
         else None
     )
@@ -852,10 +959,11 @@ def execute_live_scan(
     # INTRADAY_HOT이면 이미 auth-probed인 분봉 client를 재사용(OBI/거래원과 동일 패턴),
     # daily profile이면 1회 soft 조립 — 이전엔 빌더마다 별도 client(=별도 limiter)가 생겨
     # P2-4 스로틀이 스캔 프로세스 안에서 단편화됐다(Codex 적발).
-    shared_quote = (
-        intraday_provider.client if intraday_provider is not None
-        else _shared_quote_client_or_none(settings)
-    )
+    if shared_quote is None:
+        shared_quote = (
+            intraday_provider.client if intraday_provider is not None
+            else _shared_quote_client_or_none(settings)
+        )
 
     # 펀더멘털(Piotroski/SUE, T6): KIS 재무는 연간 cadence·5콜/종목이라 **daily profile 명시 시만**
     # (INTRADAY_HOT 제외 — 매회 과도. legacy profile=None은 보수적으로 omit). launchd는 명시 profile 사용.
@@ -970,7 +1078,7 @@ def execute_live_scan(
             run_id=run_id,
             expires_hours_from_open=expires,
             scan_profile=scan_profile,
-            expected_bar_date=provider.latest_completed_date,
+            expected_bar_date=lambda: provider.latest_completed_date,
             news_now=news_now,
             intraday_top_n=intraday_top_n,
             thesis_store=thesis_store,
@@ -997,7 +1105,7 @@ def execute_live_scan(
             scan_profile=scan_profile,
             now_iso=now_iso,
             reject_sink=None,
-            expected_bar_date=provider.latest_completed_date,
+            expected_bar_date=lambda: provider.latest_completed_date,
             news_now=news_now,
             intraday_top_n=intraday_top_n,
             watchlist_store=watchlist_store,

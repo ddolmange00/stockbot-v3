@@ -134,6 +134,60 @@ def test_universe_stamps_board_from_fetch_submarket():
     assert bars["KDQ"].board == "KOSDAQ"
 
 
+def test_merged_kr_fallback_keeps_board_unknown_and_custom_provider_name():
+    all_dates = _sessions(24)
+    completed = all_dates[:-1]
+
+    def by_ticker_fn(date, market):
+        assert market == "KR"
+        return {"AAA": _row("AAA", 100.0, 1000.0)} if date in completed else {}
+
+    provider = KrxBarProvider(
+        "KR",
+        today_yyyymmdd=TODAY,
+        min_latest_session_tickers=1,
+        submarkets=("KR",),
+        source_name="krx_kis_fallback",
+        sleep_fn=lambda _s: None,
+        by_ticker_fn=by_ticker_fn,
+        history_fn=lambda _s, _e, _t: (),
+        calendar_fn=lambda _s, _e: all_dates,
+        now_fn=_now_intraday,
+    )
+
+    bars = provider.get_universe_bars("KR", "2026-02-02")
+
+    assert provider.name == "krx_kis_fallback"
+    assert bars["AAA"].board is None
+
+
+def test_latest_snapshot_probe_reuses_rows_in_full_universe_build():
+    all_dates = _sessions(24)
+    completed = all_dates[:-1]
+    calls = []
+
+    def by_ticker_fn(date, market):
+        calls.append((date, market))
+        return {"AAA": _row("AAA", 100.0, 1000.0)} if market == "KOSPI" else {}
+
+    provider = KrxBarProvider(
+        "KR",
+        today_yyyymmdd=TODAY,
+        min_latest_session_tickers=0,
+        sleep_fn=lambda _s: None,
+        by_ticker_fn=by_ticker_fn,
+        history_fn=lambda _s, _e, _t: (),
+        calendar_fn=lambda _s, _e: all_dates,
+        now_fn=_now_intraday,
+    )
+
+    provider.probe_latest_snapshot()
+    provider.get_universe_bars("KR", "2026-02-02")
+
+    assert calls.count((completed[-1], "KOSPI")) == 1
+    assert calls.count((completed[-1], "KOSDAQ")) == 1
+
+
 def test_insufficient_history_ticker_excluded():
     prov, _ = _make_provider()
     bars = prov.get_universe_bars("KR", "2026-02-02")
