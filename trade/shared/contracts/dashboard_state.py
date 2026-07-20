@@ -226,6 +226,7 @@ class WatchlistView:
     strategy_id: str | None = None
     playbook: str | None = None
     entry_meta: dict[str, object] | None = None
+    intent_demoted_by: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -250,6 +251,7 @@ class WatchlistView:
             "strategy_id": self.strategy_id,
             "playbook": self.playbook,
             "entry_meta": self.entry_meta,
+            "intent_demoted_by": self.intent_demoted_by,
         }
 
     @classmethod
@@ -276,6 +278,10 @@ class WatchlistView:
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
             playbook=(str(d["playbook"]) if d.get("playbook") is not None else None),
             entry_meta=(dict(d["entry_meta"]) if isinstance(d.get("entry_meta"), dict) else None),
+            intent_demoted_by=(
+                str(d["intent_demoted_by"])
+                if d.get("intent_demoted_by") is not None else None
+            ),
         )
 
 

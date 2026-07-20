@@ -54,11 +54,12 @@ def _eval(
     symbol: str, *, state: str = "activated", activated: bool = True,
     unmet: tuple[str, ...] = (), trigger_intent: str = "immediate",
     gate_allowed: bool = True, would_trigger: bool = False, limit_price: float | None = None,
+    intent_demoted_by: str | None = None,
 ) -> EntryEvalRow:
     return EntryEvalRow(
         symbol=symbol, activation_state=state, activated=activated, unmet=unmet,
         trigger_intent=trigger_intent, limit_price=limit_price, gate_allowed=gate_allowed,
-        would_trigger=would_trigger,
+        would_trigger=would_trigger, intent_demoted_by=intent_demoted_by,
     )
 
 
@@ -154,6 +155,19 @@ def test_watchlist_stamps_strategy_and_playbook():
     assert row.playbook == "INTRADAY_ORB"
     assert row.strategy_id == "S01_orb"
     assert WatchlistView.from_dict(row.to_dict()).strategy_id == "S01_orb"  # 왕복 보존
+
+
+def test_watchlist_carries_intent_demote_provenance_roundtrip():
+    report = _report(
+        entry_evals={"A": _eval(
+            "A", trigger_intent="queue", intent_demoted_by="conviction",
+        )},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    row = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS).watchlist[0]
+    assert row.intent_demoted_by == "conviction"
+    assert WatchlistView.from_dict(row.to_dict()).intent_demoted_by == "conviction"
 
 
 def test_governor_fields_default_none_and_roundtrip():

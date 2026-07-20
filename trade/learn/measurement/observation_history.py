@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from trade.shared.contracts.dashboard_state import WatchlistView
@@ -59,6 +59,8 @@ class ObservationRecord:
     low_price: float | None           # min observed current price today
     high_price: float | None          # max observed current price today
     last_entry_meta: dict[str, object] | None = None
+    last_intent_demoted_by: str | None = None
+    intent_demote_counts: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -76,6 +78,8 @@ class ObservationRecord:
             "low_price": self.low_price,
             "high_price": self.high_price,
             "last_entry_meta": self.last_entry_meta,
+            "last_intent_demoted_by": self.last_intent_demoted_by,
+            "intent_demote_counts": dict(self.intent_demote_counts),
         }
 
     @classmethod
@@ -84,6 +88,12 @@ class ObservationRecord:
             raw_counts = d.get("reason_counts") or {}
             if not isinstance(raw_counts, Mapping):
                 raise ObservationHistoryError("reason_counts is not an object")
+            raw_demote_counts = d.get("intent_demote_counts", {})
+            if not isinstance(raw_demote_counts, Mapping):
+                raise ObservationHistoryError("intent_demote_counts is not an object")
+            raw_last_demote = d.get("last_intent_demoted_by")
+            if raw_last_demote is not None and not isinstance(raw_last_demote, str):
+                raise ObservationHistoryError("last_intent_demoted_by is not a string or null")
             return cls(
                 symbol=str(d["symbol"]),
                 trading_date=str(d["trading_date"]),
@@ -102,6 +112,10 @@ class ObservationRecord:
                     dict(d["last_entry_meta"])
                     if isinstance(d.get("last_entry_meta"), Mapping) else None
                 ),
+                last_intent_demoted_by=raw_last_demote,
+                intent_demote_counts={
+                    str(k): int(v) for k, v in raw_demote_counts.items()  # type: ignore[arg-type]
+                },
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ObservationHistoryError(f"corrupt observation record: {exc}") from exc
@@ -128,6 +142,7 @@ def update_observation_day(
     for w in watchlist:
         ready = w.decision == READY_DECISION
         reasons = tuple(w.missing_confirmations) + tuple(w.hard_blocks)
+        demote_reason = w.intent_demoted_by
         prev = out.get(w.symbol)
         if prev is None:
             out[w.symbol] = ObservationRecord(
@@ -138,11 +153,16 @@ def update_observation_day(
                 reason_counts=dict.fromkeys(reasons, 1),
                 last_price=w.current_price, low_price=w.current_price, high_price=w.current_price,
                 last_entry_meta=w.entry_meta,
+                last_intent_demoted_by=demote_reason,
+                intent_demote_counts=({demote_reason: 1} if demote_reason is not None else {}),
             )
         else:
             counts = dict(prev.reason_counts)
             for r in reasons:
                 counts[r] = counts.get(r, 0) + 1
+            demote_counts = dict(prev.intent_demote_counts)
+            if demote_reason is not None:
+                demote_counts[demote_reason] = demote_counts.get(demote_reason, 0) + 1
             out[w.symbol] = replace(
                 prev,
                 passes=prev.passes + 1,
@@ -156,6 +176,8 @@ def update_observation_day(
                 low_price=_min_opt(prev.low_price, w.current_price),
                 high_price=_max_opt(prev.high_price, w.current_price),
                 last_entry_meta=w.entry_meta,
+                last_intent_demoted_by=demote_reason,
+                intent_demote_counts=demote_counts,
             )
     return out
 

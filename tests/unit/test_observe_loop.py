@@ -263,6 +263,29 @@ def test_dry_run_kosdaq_board_missing_kosdaq_falls_back_to_kospi(tmp_path):
     assert row.regime_state_used == "bear"
 
 
+def test_shadow_conviction_demote_logs_live_parity_event_and_extra(tmp_path, caplog):
+    from trade.shared.contracts.feed_models import PriceSnapshot
+
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = _real_build_observe_runtime(rt, conviction_params=ConvictionParams())
+    candidate = _candidate(orb_high=72000.0)
+    snapshot = PriceSnapshot(symbol=candidate.symbol, ts_iso=NOW, price=72600.0)
+    with caplog.at_level("INFO", logger="trade.infra.runtime.observe_loop"):
+        row = _dry_run_entry(
+            obs, candidate, snapshot, True,
+            now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC),
+        )
+
+    assert row.intent_demoted_by == "conviction"
+    record = next(r for r in caplog.records if r.msg == "c1b_conviction_intent_demote")
+    assert record.symbol == candidate.symbol
+    assert record.grade == row.conviction_grade
+    assert record.score == row.conviction_score
+    assert record.demoted_to == row.trigger_intent
+    assert record.queue_limit == row.limit_price
+
+
 # --------------------------- observe_once ---------------------------
 
 

@@ -1872,6 +1872,14 @@ def _dry_run_entry(
     _pre_gate_watch = watch
     watch = demote_immediate_for_conviction(watch, conviction.grade)
     _intent_demoted_by = "conviction" if watch is not _pre_gate_watch else None
+    if _intent_demoted_by is not None:
+        log.info(
+            "c1b_conviction_intent_demote",
+            extra={
+                "symbol": candidate.symbol, "grade": conviction.grade, "score": conviction.score,
+                "demoted_to": watch.intent.value, "queue_limit": watch.limit_price,
+            },
+        )
     # C1c(리테스트 좌표·stop_source)·W1-C1(emission 강등)이 공유하는 primary playbook 키. 시나리오 큐
     # side_map 이 (symbol, primary_playbook) 로 키잉되므로 state_for 조회 키와 일치해야 한다(hoist =
     # 아래 _structure_stop 재사용·중복 select 제거). ③-b: primary_override 지정 시 그 setup 축.
@@ -2197,6 +2205,7 @@ def build_observe_dashboard_state(
                 strategy_id=(_spec.strategy_id if _spec is not None else None),  # D4: 정책축
                 playbook=_pb,
                 entry_meta=ev.entry_meta,
+                intent_demoted_by=ev.intent_demoted_by,
             )
         )
     # 2.6-⑥: kill state 는 report 의 권위값(observe_once 입력)을 직접 읽는다. 이전엔 gate_decisions reasons 를
