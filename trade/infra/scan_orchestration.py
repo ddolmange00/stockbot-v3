@@ -57,6 +57,7 @@ from trade.observe.orchestration.scan_orchestrator import (
     StockStatusProvider,
     run_scan,
 )
+from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx
 from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -720,6 +721,23 @@ def execute_live_scan(
     봇이 여러 번 재스캔해도 reject_records cohort(baseline)를 오염시키지 않는다 — Track2는
     launchd 1회 스캔의 reject만 측정 대상으로 본다(원칙: 측정 데이터 무결성).
     """
+    # KRX MDC 로그인 세션 설치(2026-07-21 실사고 수리 — 배선 누락이었다).
+    # `data.krx.co.kr` MDC 엔드포인트는 익명 접근이 막혀 있다(2026-05-31 확인: 익명 POST →
+    # HTTP 400 "LOGOUT"). pykrx 의 지수 캘린더·시총·수급·공매도가 전부 이 엔드포인트를 쓰므로
+    # 로그인 없이는 조용히 죽는다 — 실제로 `_default_calendar_fn`(KOSPI 지수 일봉)이
+    # KeyError('지수명') 로 터져 2026-07-20 스캔 슬롯 4개가 전멸했다. `authenticate_krx` 는
+    # 5월부터 존재했으나 호출부가 verdict/replay 계열뿐이고 **스캔 경로에 없었다**.
+    # fail-soft: 자격증명 부재·로그인 실패는 스캔을 죽이지 않는다(익명으로 되는 OHLCV[naver
+    # 백엔드]와 KIS 폴백이 남아 있다). 단 경고로 크게 남긴다 — 조용한 열화 금지.
+    try:
+        authenticate_krx(settings)
+        log.info("krx_mdc_session_ready")
+    except KrxAuthError as exc:
+        log.warning(
+            "krx_mdc_login_failed — 지수 캘린더·시총·수급·공매도가 제한된다(OHLCV·KIS 폴백은 유지): %s",
+            exc,
+        )
+
     trading_date = market_trading_date(market)
     # Engine on/off toggle (env SCAN_DISABLED_ENGINES) — lets an operator disable specialist engines
     # by name without code changes. None of this changes ranking/weighting (family_scores stay {});

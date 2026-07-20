@@ -1282,3 +1282,49 @@ def test_export_sector_rs_snapshot_noop_without_accessor(tmp_path):
         asof_iso="2026-07-12T00:00:00+00:00", observe_root=str(tmp_path),
     )
     assert not sector_rs_snapshot_path(tmp_path, market="KR").exists()
+
+
+# --------------------------------------------------------------------------- #
+# KRX MDC 로그인 배선 (2026-07-21 실사고 회귀 락)
+# --------------------------------------------------------------------------- #
+
+def test_execute_live_scan_installs_krx_mdc_session(monkeypatch):
+    """스캔 조립이 KRX MDC 로그인을 **반드시** 시도해야 한다.
+
+    실사고: `authenticate_krx` 는 2026-05-31 부터 존재했으나 호출부가 verdict/replay 계열뿐이고
+    스캔 경로에 없었다. MDC 엔드포인트는 익명 차단(HTTP 400 LOGOUT)이라 지수 캘린더가
+    KeyError('지수명') 로 터졌고 2026-07-20 스캔 슬롯 4개가 전멸했다.
+    """
+    from trade.infra import scan_orchestration
+
+    called: list[object] = []
+    monkeypatch.setattr(
+        scan_orchestration, "authenticate_krx", lambda s: called.append(s)
+    )
+    # 조립 이후 단계는 이 테스트 범위 밖 — 로그인 호출 여부만 본다.
+    monkeypatch.setattr(
+        scan_orchestration, "market_trading_date",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-after-auth")),
+    )
+    with pytest.raises(RuntimeError, match="stop-after-auth"):
+        scan_orchestration.execute_live_scan(Settings({}, "test"))
+    assert called, "스캔 조립이 KRX MDC 로그인을 시도하지 않음 — 캘린더·시총·수급이 익명으로 죽는다"
+
+
+def test_execute_live_scan_survives_krx_login_failure(monkeypatch):
+    """로그인 실패는 스캔을 죽이지 않는다(fail-soft) — OHLCV(naver 백엔드)와 KIS 폴백이 남는다.
+    단 조용히 넘어가면 안 되므로 경고 경로를 탄다."""
+    from trade.infra import scan_orchestration
+    from trade.observe.providers.krx_session import KrxAuthError
+
+    def _boom(_s):
+        raise KrxAuthError("no creds")
+
+    monkeypatch.setattr(scan_orchestration, "authenticate_krx", _boom)
+    monkeypatch.setattr(
+        scan_orchestration, "market_trading_date",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-after-auth")),
+    )
+    # KrxAuthError 가 새어나오지 않고 그 다음 단계까지 진행돼야 한다.
+    with pytest.raises(RuntimeError, match="stop-after-auth"):
+        scan_orchestration.execute_live_scan(Settings({}, "test"))
