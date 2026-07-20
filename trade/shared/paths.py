@@ -57,6 +57,7 @@ __all__ = [
     "improvement_dir",
     "index_history_cache_path",
     "intake_summary_path",
+    "krx_supply_short_cache_dir",
     "market_ohlcv_cache_dir",
     "marks_path",
     "measurement_candidates_dir",
@@ -138,6 +139,7 @@ FACTOR_SNAPSHOTS_DIRNAME = "factor_snapshots"    # 거래 코호트 per-factor �
 FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL warm-up)
 DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시(ticker 한글명 등)
 MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 캐시(RS/factor 백엔드)
+KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
 
 # ── data/learning/ 서브디렉토리 (thesis·측정·forward 학습) ─────────────────────
 WATCHLIST_THESIS_DIRNAME = "watchlist_thesis"                        # durable 워치리스트 thesis 층(스캐너-private)
@@ -289,6 +291,12 @@ def market_ohlcv_cache_dir(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / MARKET_OHLCV_CACHE_DIRNAME
+
+
+def krx_supply_short_cache_dir(state_dir: str | Path | None = None) -> Path:
+    """KRX 수급·공매도 일 캐시 공통 루트(하위 provider별 per-date 파일)."""
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / KRX_SUPPLY_SHORT_CACHE_DIRNAME
 
 
 def watchlist_path(state_dir: str | Path | None = None) -> Path:

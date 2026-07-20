@@ -36,6 +36,10 @@ from trade.observe.providers.krx_sector import (
     fetch_sector_classifications,
 )
 from trade.observe.providers.krx_session import authenticate_krx
+from trade.observe.providers.krx_supply_short_providers import (
+    KrxShortInterestProvider,
+    KrxSupplyFlowProvider,
+)
 from trade.observe.providers.naver_news import NaverNewsProvider
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.config import KisConfigError
@@ -48,10 +52,28 @@ from trade.strategy.signals.enrich import (
     DisclosureProvider,
     FundamentalsProvider,
     RsRatingProvider,
+    ShortInterestProvider,
+    SupplyFlowProvider,
 )
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 
 log = get_logger(__name__)
+
+
+def build_supply_flow_provider(settings: Settings) -> SupplyFlowProvider:
+    """조립 전에 설치된 KRX 인증 세션을 쓰는 일별 투자자 수급 provider."""
+    from trade.shared.paths import krx_supply_short_cache_dir, resolve_state_dir
+
+    root = krx_supply_short_cache_dir(resolve_state_dir(settings))
+    return KrxSupplyFlowProvider(root / "supply")
+
+
+def build_short_interest_provider(settings: Settings) -> ShortInterestProvider:
+    """조립 전에 설치된 KRX 인증 세션을 쓰는 일별 공매도 잔고 provider."""
+    from trade.shared.paths import krx_supply_short_cache_dir, resolve_state_dir
+
+    root = krx_supply_short_cache_dir(resolve_state_dir(settings))
+    return KrxShortInterestProvider(root / "short")
 
 
 def build_live_provider(settings: Settings, market: str = "KR") -> KrxBarProvider:

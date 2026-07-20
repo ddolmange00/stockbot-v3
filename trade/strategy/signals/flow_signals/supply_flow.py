@@ -79,6 +79,7 @@ class SupplyFlowSignal:
     combined_net_latest: float | None
     accelerating: bool | None
     qualifies: bool
+    data_as_of: str | None = None
 
 
 def _finite(x: object) -> bool:
@@ -142,6 +143,7 @@ def compute_supply_flow_signal(
         combined_net_latest=combined_net_latest,
         accelerating=accelerating,
         qualifies=combined_streak >= p.min_streak,
+        data_as_of=flows[-1].date if flows else None,
     )
 
 

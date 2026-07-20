@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 from trade.shared.contracts.scanner_models import SpecialistVote
+from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.flow_signals.broker_flow import (
     BrokerFlowParams,
     BrokerFlowSignal,
@@ -38,6 +39,8 @@ from trade.strategy.signals.flow_signals.supply_flow import (
     SupplyFlowSignal,
     compute_supply_flow_signal,
 )
+
+log = get_logger(__name__)
 
 TAG_SUPPLY_STREAK = "SUPPLY_FOREIGN_INST_STREAK"
 
@@ -79,6 +82,49 @@ class ShortInterestProvider(Protocol):
         ...
 
 
+
+# ── 신선도 한계선 (2026-07-21 실측 근거·prior-first) ──────────────────────────────
+# 왜 필요한가: 이 두 신호는 `SCREENER_SUPPLY_LEADER`·`SCREENER_SHORT_SQUEEZE_SETUP` 을 통해
+# **시나리오 템플릿(진입 기하)까지 고른다**(scenario_template.py:226-227 — SUPPLY→T05_SUPPORT,
+# SHORT→T01_OPEN_UPSIDE). 즉 묵은 데이터로 발화하면 "오늘의 진입 계획"이 옛 사실 위에 세워진다.
+# `data_as_of` 태그로 날짜를 남기는 것만으로는 부족하다 — 태그는 사후 측정용이지 사전 차단이 아니다.
+#
+# 실측(2026-07-21, scripts/probe_krx_supply_short.py):
+#   수급(투자자 순매수) : 최신 20260720  = T+1
+#   공매도 잔고         : 최신 20260715  = T+6   ← KRX 공시 주기가 구조적으로 느리다
+# 여기에 국내 연휴(설·추석 최대 ~5일)를 더한 값이 "정상 지연의 상한"이다. 그 밖은 공시 중단·
+# 파이프 고장으로 보고 신호를 내지 않는다(원칙 D: stale 을 정상으로 강등 금지).
+#
+# 이 값은 **prior 다**(측정 표본 없이 고른 값이 아니라 위 실측 + 연휴 상한). `SUPPLY_DATA_ASOF_*`·
+# `SHORT_DATA_ASOF_*` 태그가 계속 쌓이므로 실제 지연 분포로 재교정한다(하드코딩 확정 아님).
+_SUPPLY_MAX_STALE_DAYS = 6    # 실측 T+1 + 연휴 버퍼
+_SHORT_MAX_STALE_DAYS = 12    # 실측 T+6 + 연휴 버퍼
+
+
+def _stale_days(data_as_of: str | None, trading_date: str) -> int | None:
+    """data_as_of(YYYYMMDD) 와 trading_date(YYYY-MM-DD) 의 캘린더 일수 차. 파싱 불가 → None."""
+    if not data_as_of:
+        return None
+    from datetime import date as _date
+
+    try:
+        a = _date(int(data_as_of[:4]), int(data_as_of[4:6]), int(data_as_of[6:8]))
+        t = trading_date.replace("-", "")
+        b = _date(int(t[:4]), int(t[4:6]), int(t[6:8]))
+    except (ValueError, IndexError):
+        return None
+    return (b - a).days
+
+
+def _too_stale(data_as_of: str | None, trading_date: str, max_days: int) -> bool:
+    """정상 공시 지연을 넘어선 데이터인가. 날짜 파싱 불가 = 판정 불가 → 막지 않는다(기존 거동 보존).
+
+    미래 날짜(음수)는 막지 않는다 — 그건 신선도 문제가 아니라 별개의 데이터 결함이라
+    여기서 조용히 삼키면 원인이 가려진다.
+    """
+    d = _stale_days(data_as_of, trading_date)
+    return d is not None and d > max_days
+
 def supply_flow_vote(signal: SupplyFlowSignal) -> SpecialistVote | None:
     """수급 신호 → SpecialistVote 태그. 긍정 신호 없으면 None(omit).
 
@@ -91,6 +137,8 @@ def supply_flow_vote(signal: SupplyFlowSignal) -> SpecialistVote | None:
         votes.append(TAG_SUPPLY_ACCEL)
     if not votes:
         return None
+    if signal.data_as_of:
+        votes.append(f"SUPPLY_DATA_ASOF_{signal.data_as_of}")
     return SpecialistVote(
         engine_name="supply_flow",
         family_scores={},
@@ -114,6 +162,8 @@ def short_interest_vote(signal: ShortSignal) -> SpecialistVote | None:
         votes.append(TAG_SHORT_SURGE)
     if not votes:
         return None
+    if signal.data_as_of:
+        votes.append(f"SHORT_DATA_ASOF_{signal.data_as_of}")
     return SpecialistVote(
         engine_name="short_interest",
         family_scores={},
@@ -142,14 +192,30 @@ def enrich_supply_short(
     votes: list[SpecialistVote] = []
     if supply_provider is not None:
         flows = supply_provider.get_investor_flows(symbol, trading_date)
-        v = supply_flow_vote(compute_supply_flow_signal(flows, supply_params))
-        if v is not None:
-            votes.append(v)
+        sig = compute_supply_flow_signal(flows, supply_params)
+        if _too_stale(sig.data_as_of, trading_date, _SUPPLY_MAX_STALE_DAYS):
+            log.warning(
+                "supply_flow_stale_skipped",
+                extra={"symbol": symbol, "data_as_of": sig.data_as_of,
+                       "trading_date": trading_date, "max_days": _SUPPLY_MAX_STALE_DAYS},
+            )
+        else:
+            v = supply_flow_vote(sig)
+            if v is not None:
+                votes.append(v)
     if short_provider is not None:
         days = short_provider.get_short_balances(symbol, trading_date)
-        v = short_interest_vote(compute_short_signal(days, short_params))
-        if v is not None:
-            votes.append(v)
+        sig_s = compute_short_signal(days, short_params)
+        if _too_stale(sig_s.data_as_of, trading_date, _SHORT_MAX_STALE_DAYS):
+            log.warning(
+                "short_interest_stale_skipped",
+                extra={"symbol": symbol, "data_as_of": sig_s.data_as_of,
+                       "trading_date": trading_date, "max_days": _SHORT_MAX_STALE_DAYS},
+            )
+        else:
+            v = short_interest_vote(sig_s)
+            if v is not None:
+                votes.append(v)
     return votes
 
 

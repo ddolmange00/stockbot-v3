@@ -254,8 +254,8 @@ def run_scan(
     RejectRecord로 캡처(short-circuit). reject_sink 주입 시 영속(없으면 reject_count로만 집계).
     now_iso 미주입 시 캡처 생략 — 기존 호출부 호환 + hidden-clock 금지(시각은 호출자 주입).
 
-    supply_provider/short_provider: 주입 시 scout 통과분에 수급/공매도 soft 신호를 engine_votes
-    태그로 부착(family_scores 비움 → 랭킹 무영향, 가중 배선은 prior-first로 예정). 미주입 시 omit(data-honest).
+    supply_provider/short_provider: 주입 시 scout_score 상위 ``intraday_top_n`` 범위에 수급/공매도
+    soft 신호를 engine_votes 태그로 부착(family_scores 비움 → 랭킹 무영향). 미주입 시 omit(data-honest).
 
     daily_history_provider: 주입 시 scout 통과분에 완료 일봉 history를 부착 → VCP/oversold/
     gapdown daily-structure 엔진 평가(engine_votes/key_levels/playbooks 태그, family_scores 비움
@@ -271,8 +271,8 @@ def run_scan(
     per-symbol 1콜(단일 스냅샷, 분봉 페이지네이션 없음) → intraday와 같은 top-N cap을 공유. 미주입
     시 omit(behavior 불변).
 
-    intraday_top_n: 분봉 fetch는 종목당 ~4-13 KIS 콜(페이지네이션)이라 1콜/종목인 daily history와
-    달리 전체 scout(~66)에 돌리면 수 분·rate-limit. scout_score 상위 N개에만 enrich → 그 N개는
+    intraday_top_n: 분봉(~4-13 KIS콜/종목)과 KRX 수급/공매도(각 1콜/종목) 등 비싼 per-symbol
+    enrichment를 전체 scout(~66)에 돌리지 않고 scout_score 상위 N개에만 제한한다. 그 N개는
     candidate_ranker가 정렬하는 바로 그 키(-round(scout_score,2), symbol)의 prefix이므로 ranked
     top_n의 superset. ⚠️writer가 quarantine된 후보를 건너뛰고 backfill하면 written 후보가 rank>top_n에
     올 수 있으므로 호출자는 writer top_n보다 margin 큰 N을 준다(scan_runner). None=cap 없음(전체
@@ -382,6 +382,8 @@ def run_scan(
     intraday_symbols: set[str] | None = None
     if (
         intraday_provider is not None
+        or supply_provider is not None
+        or short_provider is not None
         or order_book_provider is not None
         or broker_provider is not None
         or foreign_member_provider is not None

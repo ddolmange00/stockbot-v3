@@ -46,7 +46,9 @@ from trade.observe.orchestration.live_providers import (
     build_order_book_provider,
     build_rs_rating_provider,
     build_sector_rs_provider,
+    build_short_interest_provider,
     build_status_provider,
+    build_supply_flow_provider,
 )
 from trade.observe.orchestration.provider_bundle import ScannerProviderBundle
 from trade.observe.orchestration.scan_orchestrator import (
@@ -57,6 +59,7 @@ from trade.observe.orchestration.scan_orchestrator import (
     StockStatusProvider,
     run_scan,
 )
+from trade.observe.providers.krx_bar_provider import KrxBarProvider
 from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx
 from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
@@ -199,6 +202,27 @@ def _build_sector_rs_failsoft(
     except Exception as exc:
         log.warning("sector_rs assembly skipped (scan unaffected): %s", exc)
         return None
+
+
+def _build_krx_flow_providers(
+    settings: Settings, *, krx_authenticated: bool
+) -> tuple[SupplyFlowProvider | None, ShortInterestProvider | None]:
+    """인증 성공 때만 KRX 일별 수급 provider를 조립한다."""
+    if not krx_authenticated:
+        return None, None
+    try:
+        return build_supply_flow_provider(settings), build_short_interest_provider(settings)
+    except Exception as exc:
+        log.warning("krx supply/short provider assembly skipped (scan unaffected): %s", exc)
+        return None, None
+
+
+def _build_live_bar_provider(
+    settings: Settings, market: str, *, krx_authenticated: bool
+) -> BarProvider:
+    """execute_live_scan의 단일 선행 인증 뒤 KRX bar provider를 조립(재인증 금지)."""
+    del settings, krx_authenticated
+    return KrxBarProvider(market)
 
 
 def _install_scan_net_timeout() -> None:
@@ -729,8 +753,10 @@ def execute_live_scan(
     # 5월부터 존재했으나 호출부가 verdict/replay 계열뿐이고 **스캔 경로에 없었다**.
     # fail-soft: 자격증명 부재·로그인 실패는 스캔을 죽이지 않는다(익명으로 되는 OHLCV[naver
     # 백엔드]와 KIS 폴백이 남아 있다). 단 경고로 크게 남긴다 — 조용한 열화 금지.
+    krx_authenticated = False
     try:
         authenticate_krx(settings)
+        krx_authenticated = True
         log.info("krx_mdc_session_ready")
     except KrxAuthError as exc:
         log.warning(
@@ -779,7 +805,9 @@ def execute_live_scan(
     output_dir = candidates_dir(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR))
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    provider = build_live_provider(settings, market)
+    provider = _build_live_bar_provider(
+        settings, market, krx_authenticated=krx_authenticated
+    )
 
     intraday_provider: IntradayBarsProvider | None = None
     order_book_provider: OrderBookProvider | None = None
@@ -829,16 +857,12 @@ def execute_live_scan(
         scan_mode = policy.legacy_scan_mode
         scan_profile = str(policy.profile)
         expires = policy.expires_hours_from_open
-    # 분봉 enrich(종목당 4-13콜 페이지네이션)를 후보 리스트(top_n)와 분리해 독립 상한으로 bound한다.
-    # 관찰 후보군을 넓혀도(top_n↑=scout-gate 통과 전부 등재) 분봉 fetch는 폭증하지 않게: 상위
-    # INTRADAY_FETCH_TOP_N(기본 20)만 ORB/VWAP 분봉 태그를 받고, rank가 그보다 깊은 후보는 scout_score+
-    # 일봉 레벨로 후보 등재(intraday 태그는 free engine_votes=후보 validity 무관, 관찰은 스냅샷으로).
+    # 비싼 per-symbol enrich(분봉 4-13콜, KRX 수급/공매도 각 1콜)를 후보 리스트(top_n)와 분리해
+    # 독립 상한으로 bound한다. 관찰 후보군을 넓혀도 상위 INTRADAY_FETCH_TOP_N(기본 20)만 외부
+    # per-symbol 데이터를 받고, rank가 더 깊은 후보는 scout_score+일봉 레벨로 후보 등재한다.
     # min(top_n+margin, cap): top_n이 작으면(<=cap-margin) 기존처럼 전 후보 enrich(하위호환), 넓히면 cap.
     intraday_fetch_cap = settings.get_int("INTRADAY_FETCH_TOP_N", 20)
-    intraday_top_n = (
-        min(top_n + _INTRADAY_FETCH_MARGIN, intraday_fetch_cap)
-        if intraday_provider is not None else None
-    )
+    intraday_top_n = min(top_n + _INTRADAY_FETCH_MARGIN, intraday_fetch_cap)
 
     news_provider = build_news_provider(settings)
     news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None
@@ -1018,6 +1042,12 @@ def execute_live_scan(
         else None
     )
 
+    supply_provider, short_provider = (
+        _build_krx_flow_providers(settings, krx_authenticated=krx_authenticated)
+        if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW) and market == "KR"
+        else (None, None)
+    )
+
     # R1 거래정지/관리/투자위험·경고/정리매매 HARD 필터: 거래불가는 시점 무관 객관사실이라 全 라이브
     # profile에 적용(PREMARKET_DAILY/CLOSE_REVIEW/INTRADAY_HOT). scout 통과분에만 KIS inquire-price
     # status 1콜. 키 부재→None→필터 omit(레거시 동작, 빈 스캔 안 만듦, 원칙 D dangling 회피).
@@ -1035,8 +1065,10 @@ def execute_live_scan(
     # U1: the enrichment providers assembled above, threaded as ONE bundle into both the capture
     # (run_scan_once) and on-demand (run_scan) calls below — instead of repeating the provider list
     # in each. as_run_scan_kwargs() expands to the exact *_provider kwargs they already accept (unset
-    # = None, identical to the prior explicit passing). supply/short stay None (not wired in live).
+    # = None, identical to the prior explicit passing). KRX 인증 성공 시 supply/short도 이 번들로 주입한다.
     provider_kwargs = ScannerProviderBundle(
+        supply=supply_provider,
+        short=short_provider,
         daily_history=provider,
         status=status_provider,
         news=news_provider,

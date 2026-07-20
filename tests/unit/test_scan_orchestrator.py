@@ -372,6 +372,42 @@ def test_supply_enrichment_does_not_change_rank_score(tmp_path: Path):
     assert score1 == score0  # 태그는 랭킹 점수에 무영향
 
 
+def test_supply_short_fetch_is_capped_to_top_scouts_and_can_fire_screener(tmp_path: Path):
+    """실 provider seam -> enrich -> ranker screener를 관통하며 하위 scout KRX 호출은 막는다."""
+    bars = {
+        "TOP": _bar("TOP", rvol=9.0),
+        "MID": _bar("MID", rvol=8.0),
+        "LOW": _bar("LOW", rvol=7.0),
+    }
+
+    class _CountingSupply(_FakeSupplyProvider):
+        def __init__(self):
+            super().__init__([
+                InvestorFlowDay(date="20260716", foreign_net=100.0, inst_net=100.0),
+                InvestorFlowDay(date="20260717", foreign_net=200.0, inst_net=200.0),
+                InvestorFlowDay(date="20260720", foreign_net=400.0, inst_net=400.0),
+            ])
+            self.symbols: list[str] = []
+
+        def get_investor_flows(self, symbol: str, trading_date: str):
+            self.symbols.append(symbol)
+            return super().get_investor_flows(symbol, trading_date)
+
+    supply = _CountingSupply()
+    rep = run_scan(
+        FakeProvider(bars), "KR", "PREMARKET", TDATE, tmp_path,
+        top_n=2, intraday_top_n=2, supply_provider=supply,
+    )
+    payload = read_json(rep.path)
+
+    assert supply.symbols == ["TOP", "MID"]
+    assert all("SCREENER_SUPPLY_LEADER" in row["engine_votes"] for row in payload["candidates"])
+    assert all(
+        any(tag.startswith("SUPPLY_DATA_ASOF_") for tag in row["engine_votes"])
+        for row in payload["candidates"]
+    )
+
+
 # === 신용잔고/거래원 외국계 enrichment (V2 포팅, engine_votes 태그, 랭킹 무영향) ===
 
 class _FakeCreditProvider:

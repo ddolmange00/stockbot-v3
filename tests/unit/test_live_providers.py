@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import trade.observe.orchestration.live_providers as lp
 from trade.observe.providers.krx_sector import SectorClassRow
+from trade.shared.utils.env_loader import Settings
 
 
 def test_sector_rs_partial_submarket_empty_is_none(monkeypatch):
@@ -28,3 +29,14 @@ def test_sector_rs_both_submarkets_empty_is_none(monkeypatch):
     # 전 market 빈 응답도 None(기존 all-empty `not members` 경로 유지 — 계약 pin·회귀 가드).
     monkeypatch.setattr(lp, "fetch_sector_classifications", lambda ref_date, mkt: {})
     assert lp.build_sector_rs_provider("20260605", "KR") is None
+
+
+def test_supply_short_builders_share_daily_cache_root(tmp_path):
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+
+    supply = lp.build_supply_flow_provider(settings)
+    short = lp.build_short_interest_provider(settings)
+
+    assert supply is not None
+    assert short is not None
+    assert supply.cache_dir.parent == short.cache_dir.parent

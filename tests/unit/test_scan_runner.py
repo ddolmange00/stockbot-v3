@@ -534,7 +534,7 @@ def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
         capabilities = frozenset()
         latest_completed_date = "2026-06-04"
 
-    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _FakeKrx())
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _FakeKrx())
 
     def _boom(s, m="KR", *, http=None):
         raise KisAuthError("token http 500")
@@ -593,7 +593,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
 
     from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
 
-    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _FakeKrx())
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _FakeKrx())
     monkeypatch.setattr(
         sr, "build_live_intraday_provider",
         lambda s, m="KR", *, http=None: KisIntradayBarsProvider(_AlwaysErrClient(), market=m),
@@ -790,7 +790,7 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
     def _boom_breadth(*, latest_completed_date, market="KR"):
         raise AssertionError("build_market_breadth_provider must not be called when anchor is None")
 
-    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _NoSessionKrx())
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _NoSessionKrx())
     monkeypatch.setattr(sr, "build_sector_rs_provider", _boom_sector)
     monkeypatch.setattr(sr, "build_rs_rating_provider", _boom_rs)
     monkeypatch.setattr(sr, "build_factor_momentum_provider", _boom_factor)
@@ -917,7 +917,7 @@ def test_execute_live_scan_survives_krx_calendar_and_sector_pykrx_failures(
 
     fake_client = object()
     seen = []
-    monkeypatch.setattr(sr, "build_live_provider", lambda *_a, **_kw: _BrokenKrx())
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _BrokenKrx())
     monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: fake_client)
     monkeypatch.setattr(
         sr,
@@ -969,7 +969,7 @@ def test_late_bulk_failover_uses_fallback_anchor_for_data_quality(tmp_path: Path
         def get_daily_history(self, symbol, trading_date):
             return None
 
-    monkeypatch.setattr(sr, "build_live_provider", lambda *_a, **_kw: _LateBrokenKrx())
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _LateBrokenKrx())
     monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: object())
     monkeypatch.setattr(sr, "build_kis_fallback_provider", lambda *_a, **_kw: _Fallback())
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda *_a, **_kw: None)
@@ -1024,7 +1024,7 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
         breadth_seen["anchor"] = latest_completed_date
         return None
 
-    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _Krx())
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _Krx())
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR", **_kw: None)
     monkeypatch.setattr(
         sr, "build_market_ohlcv_cache", lambda s, *, latest_completed_date, market="KR": None
@@ -1328,3 +1328,65 @@ def test_execute_live_scan_survives_krx_login_failure(monkeypatch):
     # KrxAuthError 가 새어나오지 않고 그 다음 단계까지 진행돼야 한다.
     with pytest.raises(RuntimeError, match="stop-after-auth"):
         scan_orchestration.execute_live_scan(Settings({}, "test"))
+
+
+def test_krx_login_failure_keeps_supply_short_providers_none(monkeypatch):
+    """인증 실패 상태에서는 KRX 수급 provider를 조립하지 않아 스캔 core에 주입하지 않는다."""
+    from trade.infra import scan_orchestration
+
+    built: list[str] = []
+    monkeypatch.setattr(
+        scan_orchestration, "build_supply_flow_provider", lambda _s: built.append("supply")
+    )
+    monkeypatch.setattr(
+        scan_orchestration, "build_short_interest_provider", lambda _s: built.append("short")
+    )
+
+    supply, short = scan_orchestration._build_krx_flow_providers(
+        Settings({}, "test"), krx_authenticated=False
+    )
+
+    assert (supply, short) == (None, None)
+    assert built == []
+
+
+def test_execute_live_scan_threads_failed_auth_to_daily_provider_builder(tmp_path, monkeypatch):
+    """첫 KRX 로그인 실패 뒤 무가드 재로그인을 하지 않도록 인증 상태를 조립 경계에 전달한다."""
+    from trade.infra import scan_orchestration
+    from trade.observe.providers.krx_session import KrxAuthError
+
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        scan_orchestration,
+        "authenticate_krx",
+        lambda _s: (_ for _ in ()).throw(KrxAuthError("no creds")),
+    )
+    monkeypatch.setattr(scan_orchestration, "market_trading_date", lambda _m: "2026-07-21")
+
+    def stop(_settings, _market, *, krx_authenticated):
+        seen.append(krx_authenticated)
+        raise RuntimeError("stop-after-provider-selection")
+
+    monkeypatch.setattr(scan_orchestration, "_build_live_bar_provider", stop)
+    settings = Settings({"DATA_OBSERVE_DIR": str(tmp_path)}, "test")
+
+    with pytest.raises(RuntimeError, match="stop-after-provider-selection"):
+        scan_orchestration.execute_live_scan(settings)
+    assert seen == [False]
+
+
+def test_live_bar_provider_reuses_session_without_second_auth(monkeypatch):
+    """execute_live_scan의 선행 인증 뒤에는 KrxBarProvider만 조립하고 인증 builder를 재호출하지 않는다."""
+    from trade.infra import scan_orchestration
+
+    sentinel = object()
+    monkeypatch.setattr(scan_orchestration, "KrxBarProvider", lambda _market: sentinel)
+    monkeypatch.setattr(
+        scan_orchestration,
+        "build_live_provider",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("second auth")),
+    )
+
+    assert scan_orchestration._build_live_bar_provider(
+        Settings({}, "test"), "KR", krx_authenticated=True
+    ) is sentinel

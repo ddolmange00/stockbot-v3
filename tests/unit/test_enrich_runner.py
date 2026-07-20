@@ -69,10 +69,16 @@ def test_toggle_disables_named_enrichers(monkeypatch) -> None:
     assert votes == [n for n in _TABLE_ORDER if n not in {"sector_rs", "news_velocity"}]
 
 
-def test_intraday_cap_gates_the_intraday_family(monkeypatch) -> None:
+def test_expensive_provider_cap_gates_intraday_and_krx_families(monkeypatch) -> None:
     _patch_all(monkeypatch)
     capped = {name for name, capped, _ in ENRICH_RUNNERS if capped}
-    assert capped == {"intraday_signals", "order_book_imbalance", "broker_flow", "foreign_member"}
+    assert capped == {
+        "supply_short",
+        "intraday_signals",
+        "order_book_imbalance",
+        "broker_flow",
+        "foreign_member",
+    }
     votes: list = []
     run_enrichers(votes, _ctx(intraday_eligible=False), None)
     assert votes == [n for n in _TABLE_ORDER if n not in capped]
@@ -120,3 +126,63 @@ def test_partial_failure_keeps_votes_accumulated_before_it(monkeypatch) -> None:
         run_enrichers(votes, _ctx(), None)
     # supply_short (1st) + news_velocity (2nd) ran before intraday_signals (3rd) → kept
     assert votes == ["supply_short", "news_velocity"]
+
+
+# --------------------------------------------------------------------------- #
+# 신선도 한계선 (2026-07-21) — stale 데이터가 진입 기하를 고르지 못하게
+# --------------------------------------------------------------------------- #
+
+class _StaleShortProvider:
+    """마지막 공시가 아주 오래된 공매도 provider(공시 중단 시뮬)."""
+
+    def __init__(self, as_of: str) -> None:
+        self._as_of = as_of
+
+    def get_short_balances(self, symbol, trading_date):
+        from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay
+        # cover_meets 가 성립하도록 급감 시계열(신호 자체는 발화 조건 충족)
+        return [
+            ShortBalanceDay(date="20260601", short_ratio_pct=2.0, balance_qty=1_000_000.0),
+            ShortBalanceDay(date=self._as_of, short_ratio_pct=0.5, balance_qty=250_000.0),
+        ]
+
+
+def test_stale_short_data_does_not_vote():
+    """공시가 끊겨 12일(연휴 버퍼 포함 상한)을 넘긴 잔고는 신호를 내지 않는다.
+
+    이 신호는 SCREENER_SHORT_SQUEEZE_SETUP → T01_OPEN_UPSIDE(시가 상방 추격) 로 **진입 기하를
+    고른다**. 묵은 잔고로 "스퀴즈 임박"을 판정하면 오늘의 진입 계획이 옛 사실 위에 세워진다.
+    """
+    from trade.strategy.signals.enrich.flow import enrich_supply_short
+
+    votes = enrich_supply_short(
+        "005930", "2026-07-21",
+        short_provider=_StaleShortProvider("20260701"),  # 20일 경과
+    )
+    assert votes == [], "20일 묵은 공매도 잔고가 신호를 냈다 — stale 을 정상으로 강등"
+
+
+def test_fresh_short_data_still_votes():
+    """정상 공시 지연(실측 T+6)은 그대로 통과해야 한다 — 게이트가 정상 신호를 죽이면 안 된다."""
+    from trade.strategy.signals.enrich.flow import enrich_supply_short
+
+    votes = enrich_supply_short(
+        "005930", "2026-07-21",
+        short_provider=_StaleShortProvider("20260715"),  # 6일 = 실측 정상 주기
+    )
+    assert votes, "정상 공시 주기(T+6) 데이터가 차단됐다 — 게이트가 너무 빡빡"
+
+
+def test_unparsable_as_of_does_not_block():
+    """날짜 파싱 불가 = 판정 불가 → 막지 않는다(기존 거동 보존·조용한 차단 금지)."""
+    from trade.strategy.signals.enrich.flow import _too_stale
+
+    assert _too_stale(None, "2026-07-21", 6) is False
+    assert _too_stale("garbage", "2026-07-21", 6) is False
+
+
+def test_future_dated_data_is_not_silently_dropped():
+    """미래 날짜는 신선도 문제가 아니라 별개 데이터 결함 — 여기서 삼키면 원인이 가려진다."""
+    from trade.strategy.signals.enrich.flow import _too_stale
+
+    assert _too_stale("20260801", "2026-07-21", 6) is False

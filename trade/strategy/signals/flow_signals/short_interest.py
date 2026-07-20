@@ -80,6 +80,7 @@ class ShortSignal:
     cover_meets: bool
     surge_risk: bool
     latest_balance_qty: float | None
+    data_as_of: str | None = None
 
 
 def _finite(x: object) -> bool:
@@ -105,6 +106,7 @@ def compute_short_signal(
         cover_meets=False,
         surge_risk=False,
         latest_balance_qty=None,
+        data_as_of=None,
     )
 
     if not days:
@@ -123,6 +125,7 @@ def compute_short_signal(
             cover_meets=False,
             surge_risk=False,
             latest_balance_qty=latest_qty,
+            data_as_of=latest.date,
         )
 
     # lookback 전 일자(부족하면 가장 오래된 것). 비유한 prior 는 변화 계산 불가.
@@ -137,6 +140,7 @@ def compute_short_signal(
             cover_meets=False,
             surge_risk=False,
             latest_balance_qty=latest_qty,
+            data_as_of=latest.date,
         )
 
     rel_change = (current - prior) / prior
@@ -150,6 +154,7 @@ def compute_short_signal(
         cover_meets=cover_drop >= p.cover_drop_threshold,
         surge_risk=rel_change >= p.surge_threshold,
         latest_balance_qty=latest_qty,
+        data_as_of=latest.date,
     )
 
 

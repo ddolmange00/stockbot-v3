@@ -3,12 +3,13 @@
 WHY (coupling_map T2/T5): the orchestrator's per-symbol enrichment was 12 hand-written
 ``if <provider present> and _enrich_on(toggle, "<name>"): votes.extend(enrich_X(...))`` branches.
 Adding an enricher meant editing that chain. Here each enricher is ONE table row
-(name, intraday_capped, run) and ``run_enrichers`` iterates the table applying the uniform gates.
+(name, expensive_fetch_capped, run) and ``run_enrichers`` iterates the table applying uniform gates.
 
 BEHAVIOR-INVARIANT: ``run_enrichers`` extends the caller's ``votes`` list IN PLACE, in table order,
 applying exactly the gates the if-chain did:
   - ``_enrich_on(toggle, name)`` (toggle gate — same helper, moved here),
-  - if ``intraday_capped``: also the intraday top-N eligibility (``ctx.intraday_eligible``),
+  - if ``expensive_fetch_capped``: also the shared top-N eligibility
+    (``ctx.intraday_eligible``; includes per-symbol KRX supply/short calls),
   - the per-enricher provider-presence gate lives in each row's ``run`` (so an absent provider
     yields ``[]``, identical to the branch being skipped).
 Extending in place preserves the original partial-failure semantics: the caller wraps the loop in
@@ -86,11 +87,11 @@ class EnrichContext:
     credit: CreditBalanceProvider | None = None
 
 
-# (toggle_name, intraday_capped, run) — table ORDER == the original if-chain order (vote order kept).
+# (toggle_name, expensive_fetch_capped, run) — ORDER == original if-chain order (vote order kept).
 # Each ``run`` replicates its branch's provider-presence gate exactly (absent provider → []).
 ENRICH_RUNNERS: tuple[tuple[str, bool, Callable[[EnrichContext], list[SpecialistVote]]], ...] = (
     # supply_short: the only branch with NO provider-present gate (enrich_supply_short handles None).
-    ("supply_short", False, lambda c: enrich_supply_short(
+    ("supply_short", True, lambda c: enrich_supply_short(
         c.symbol, c.trading_date, supply_provider=c.supply, short_provider=c.short)),
     ("news_velocity", False, lambda c: (
         enrich_news(c.symbol, c.news_now, news_provider=c.news)
