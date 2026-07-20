@@ -128,9 +128,25 @@
 
 - [ ] **SH-5.1 net 성과:** 세금·수수료·슬리피지·갭 손실을 반영한 trade/strategy/regime별 net-R
 - [ ] **SH-5.2 귀인:** 진입 당시 데이터·전략·상황·관리 결정과 MFE/MAE·청산 사유 연결
-- [ ] **SH-5.3 거절 코호트:** 미진입 후보의 반사실 성과와 과필터 여부 측정
+- [~] **SH-5.3 거절 코호트:** 미진입 후보의 반사실 성과와 과필터 여부 측정
+  - [x] **forward 소스 사망 수리(2026-07-21):** KRX by_ticker 가 로그인 차단으로 빈 프레임 반환 시
+    fail-loud 가드가 "예외"만 잡고 "빈 성공"(빈 dict 도 succeeded 계수)을 못 잡아 **전량 UNKNOWN 을
+    조용히 산출**했다(07-17 실증: 2553건 전량 UNKNOWN·rate null·baseline 부재 — 6월엔 정상).
+    수리 = ①빈-성공 = 실패 계수 → fail-loud 실발동 ②ForwardSource 공용 계약 + KIS 어댑터
+    (kis_krx_fallback 재사용·krx-first) — verdict/improvement **동일 인스턴스** 주입 ③KIS 는
+    --kis-env-file opt-in(TraderEnvGuard·account-less) ④partial sweep 미사용 fail-loud.
+    실측(07-20): KRX 가동 창에서 완주 — tag_verdict **known 458** 산출(정지 이전 6월 수준 복원).
+    eod 리포트 07-20 은 미산출이 **정상**(어제 KRX 사태로 premarket 스캔이 13:40 catch-up →
+    premarket 코호트 부재·git_sha 추론 불가 — 코드 결함 아님). 잔여 = ①KIS 폴백 실발화는 다음
+    KRX 차단 창에서 검증 ②launchd 재활성화 = owner 소관(설치본 Disabled 상태)
 - [ ] **SH-5.6 공매도 레짐 단절 표기:** 공매도가 2025-03-31에 전면 재개됐다. 2020-03~2025-03 구간은 공매도 부재 레짐이라 그 데이터 기반 하방꼬리·MDD는 현 레짐에서 과소추정 — 측정 산출물에 레짐 단절을 명시
 - [~] **SH-5.4 prior 환류:** 일일 edge 산출을 누적하고 주기적 조정 절차를 실데이터로 첫 실행
+  - [x] **improvement_loop 첫 실데이터 실행(2026-07-21):** runner `scripts/run_eod_improvement.py`
+    신설(기존 EOD 4종 공통 패턴 복제) → 첫 promotion record 생성
+    (`data/learning/improvement/KR_improvement_2026-07-20.json` — 디렉터리 자체가 처음 생김).
+    판정 = **INSUFFICIENT EVIDENCE·promoted 0** — 사용 가능 코호트 1 < min 2 라 승격 거부.
+    이것이 올바른 동작(§G — 얇은 증거로 가중치 뒤집지 않음). 폐회로는 개통됐고 일일 누적으로
+    조여진다. 잔여 = EOD 스케줄 등재(launchd — owner 소관)
 - [ ] **SH-5.5 정책 경계:** 알파 prior 조정과 사이징·리스크 정책 변경을 분리하고 정책급 변경은 owner 승인
 
 상세: [`learn/plan.md`](learn/plan.md).
