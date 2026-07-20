@@ -19,7 +19,19 @@ from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 log = get_logger(__name__)
 
 _CACHE_VERSION = 1
-_LOOKBACK_CALENDAR_DAYS = 14
+# 조회 창(캘린더일) — provider 별로 다르다. 공시 지연이 다르기 때문이다(safety-audit F2).
+#
+#   수급(투자자 순매수) : 지연 T+1(2026-07-21 실측) → 창 14일이면 ~9-10 거래행.
+#                         SupplyFlowParams.min_streak=3 에 충분.
+#   공매도 잔고         : 지연 **T+6**(실측) → 창 14일이면 사용 가능 구간이 [T-14, T-6] = 9 캘린더일
+#                         ~ 5-7 거래행. 그런데 ShortInterestParams.lookback_days=5 는 최신 포함
+#                         **6행**이 필요하고, 부족하면 compute_short_signal 이 조용히 더 짧은
+#                         구간으로 폴백한다(short_interest.py:131 `max(0, len-1-lookback)`).
+#                         → 5일 변화라고 주장하면서 실제로는 2-3일 변화를 재게 된다.
+#                         필요 창 = 지연 6 + 6거래행(~8.4 캘린더일) + 연휴 버퍼 ~ 25일.
+_SUPPLY_LOOKBACK_CALENDAR_DAYS = 14
+_SHORT_LOOKBACK_CALENDAR_DAYS = 25
+_LOOKBACK_CALENDAR_DAYS = _SUPPLY_LOOKBACK_CALENDAR_DAYS  # 기본(하위호환)
 _MAX_CONSECUTIVE_FAILURES = 3
 T = TypeVar("T")
 
@@ -192,6 +204,22 @@ class _KrxDailySeriesProvider(Generic[T]):
             with self._lock:
                 self._record_failure(symbol, exc)
             return ()
+
+        # ⚠️ **빈 응답은 성공이 아니다**(safety-audit F1 · 2026-07-21). 파서 계약상 KRX 의 지배적
+        # 실패 형태는 예외가 아니라 **빈 프레임**이다(krx_investor_flow.py:100 "네트워크/인증 실패로
+        # pykrx 가 빈 프레임을 반환하면 []"). 빈 응답을 성공으로 처리하면 세 가지가 동시에 깨진다:
+        #   ① breaker 무력화 — _consecutive_failures 가 매번 0 으로 리셋돼 연속 실패가 안 쌓인다
+        #   ② **일 캐시 오염** — "확인된 빈 값"으로 디스크에 박혀 KRX 가 복구돼도 그날 내내 빈 값을
+        #      서빙한다(PREMARKET 의 장애가 CLOSE_REVIEW 까지 전염). unknown 을 fact 로 강등 = 원칙 D 위반
+        #   ③ 지연 폭증 — breaker 가 안 걸려 20s 넷 타임아웃이 종목마다 반복(최악 20 x 20s x 2)
+        # 같은 결함 클래스를 오늘 새벽 verdict_runner 에서도 고쳤다(빈 dict 를 succeeded 로 계수).
+        # 정상적으로 데이터가 없는 경우(신규상장·거래정지)도 여기서는 실패로 센다 — 그 구분은 이
+        # 계층에서 불가능하고, 오판의 대가가 비대칭이기 때문이다(빈 값 서빙 = 조용한 알파 소실).
+        if not rows:
+            with self._lock:
+                self._record_failure(symbol, ValueError("empty response (auth/network/no-data)"))
+            return ()
+
         with self._lock:
             self._consecutive_failures = 0
             self._mem[(symbol, normalized)] = rows
@@ -235,6 +263,12 @@ class KrxShortInterestProvider(_KrxDailySeriesProvider[ShortBalanceDay]):
     capabilities = frozenset({"short_interest"})
     _cache_prefix = "KR_short_interest"
     _failure_event = "krx_short_interest"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # 공매도는 공시 지연(T+6)이 커서 기본 창으로는 lookback_days=5 가 요구하는 6행을 못 채운다
+        # (safety-audit F2). 호출자가 명시 지정하지 않으면 short 전용 창을 쓴다.
+        kwargs.setdefault("lookback_calendar_days", _SHORT_LOOKBACK_CALENDAR_DAYS)
+        super().__init__(*args, **kwargs)
 
     def _fetch(self, symbol: str, start: str, end: str) -> Sequence[ShortBalanceDay]:
         return fetch_short_balance(symbol, start, end, fetch_fn=self._fetch_fn)

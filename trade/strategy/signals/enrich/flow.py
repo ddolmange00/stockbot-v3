@@ -123,6 +123,13 @@ def _too_stale(data_as_of: str | None, trading_date: str, max_days: int) -> bool
     여기서 조용히 삼키면 원인이 가려진다.
     """
     d = _stale_days(data_as_of, trading_date)
+    if d is None and data_as_of:
+        # fail-open 하되 **조용히는 아니다**(safety-audit F4): 상류 날짜 형식이 바뀌면 진입 기하를
+        # 지키는 이 게이트가 스스로 꺼지는데, 로그가 없으면 그 사실을 아무도 모른다.
+        log.warning(
+            "stale_gate_unparsable_as_of",
+            extra={"data_as_of": data_as_of, "trading_date": trading_date},
+        )
     return d is not None and d > max_days
 
 def supply_flow_vote(signal: SupplyFlowSignal) -> SpecialistVote | None:
