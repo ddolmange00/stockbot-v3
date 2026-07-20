@@ -23,9 +23,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.observe.orchestration.live_providers import build_quote_client  # noqa: E402
-from trade.shared.kis.transport import KisApiError  # noqa: E402
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env  # noqa: E402
+from trade.observe.orchestration.live_providers import build_quote_client
+from trade.shared.kis.transport import KisApiError
+from trade.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _FUT_PATH = "/uapi/overseas-futureoption/v1/quotations/inquire-price"
 _FUT_TR = "HHDFC55010000"  # 공식 repo examples_llm/overseas_futureoption/inquire_price 확인(2026-07-20)
@@ -49,7 +49,7 @@ def probe(env_file: str, symbols: tuple[str, ...]) -> int:
         except KisApiError as exc:
             print(f"  ❌ KisApiError: {str(exc)[:160]}")
             continue
-        except Exception as exc:  # noqa: BLE001 — 발견 probe: 어떤 실패든 그대로 보고
+        except Exception as exc:
             print(f"  ❌ {type(exc).__name__}: {str(exc)[:160]}")
             continue
         rt, msg_cd = r.get("rt_cd"), r.get("msg_cd")
