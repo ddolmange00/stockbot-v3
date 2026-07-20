@@ -112,7 +112,10 @@ ignore_missing_imports = true
 
 # ── Coverage ────────────────────────────────────────────────────────────────
 [tool.coverage.run]
-source = ["engine", "v3_discord", "v3_trader"]
+# 2026-07-21 실사: 구 3패키지(engine·v3_discord·v3_trader)는 flow_V2 재설계로 **삭제된 경로**라
+# coverage 가 아무 파일도 계측하지 않았고 `fail_under=70` 이 공허하게 통과해 왔다(품질 게이트 사망).
+# 현행 제품 경로로 교정 — 경계 SSOT = CLAUDE.md §3 현행 코드 경계.
+source = ["trade", "us_trade", "surface", "dashboard"]
 omit = ["tests/*", "*/migrations/*"]
 
 [tool.coverage.report]
