@@ -338,6 +338,20 @@ def test_advance_ttl_expires_and_cooldown(tmp_path):
     assert "005930|value_pullback_buy" in store.cooldowns(now=later)
 
 
+def test_advance_ttl_expires_triggered_without_fired_legs(tmp_path):
+    """TRIGGERED 좀비 만료(2026-07-21 011070 실사고): 트리거 마커만 있고 발주·체결(fired_legs)이
+    없는 레코드는 TTL 을 넘기면 EXPIRED — 구 거동은 TRIGGERED 무조건 면제라 큐에 불멸 생존했다."""
+    store = _store(tmp_path)
+    enq = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=1)).isoformat())
+    assert store.active_records()[0].state is ScenarioState.TRIGGERED
+    assert not store.active_records()[0].fired_legs
+    t = store.advance_all(_mark(130.0), now=_NOW + timedelta(hours=25))
+    assert [x.to_state for x in t] == [ScenarioState.EXPIRED]
+    assert [x.reason for x in t] == ["ttl_expired"]
+    assert store.active_records() == []
+
+
 def test_advance_no_mark_only_ttl(tmp_path):
     store = _store(tmp_path)
     store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)

@@ -1638,19 +1638,25 @@ def _advance(
     """(new_state, reason) — advance_all 관측 1-pass. **트리거 판정도 무효화도 하지 않는다**(D1/D2).
 
     남은 책임 2개:
-      ① TTL 만료(C6) — WATCH/APPROACH 만. TRIGGERED(발주 후보)·ENTERED_*(포지션 有)는 만료 대상 아님.
+      ① TTL 만료(C6) — pre-position 전부. ENTERED_*(포지션 有)만 만료 면제. TRIGGERED 도 ``fired_legs``
+        가 비어 있으면(마커만 있고 발주·체결 없음) 만료 대상 — 실사고(2026-07-21): TRIGGERED 무조건
+        면제라 만료 하루 지난 좀비(011070·force_at_edge 오격발)가 큐에 불멸 생존했다.
       ② APPROACH 라벨링(관측 전용) — WATCH 가 감시 대역에 들어오면 APPROACH 로 라벨(진입 판정 아님).
 
     진입 트리거(→TRIGGERED)는 would_trigger 권위가 ``mark_triggered`` 로, 무효화(→ABORTED)는 invalidation
     veto 가 소유한다(밴드 모델 트리거 감지·auto-abort·재무장 제거 — counterfactual 진입 측정 보존).
     mark 부재 시 TTL 만 검사(라벨링 없음).
     """
-    if rec.state in (
-        ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.RETEST_ARMED,
-        ScenarioState.IN_BAND,
+    if (
+        rec.state in (
+            ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.RETEST_ARMED,
+            ScenarioState.IN_BAND,
+        )
+        or (rec.state is ScenarioState.TRIGGERED and not rec.fired_legs)
     ) and is_expired(rec.expires_at, now=now):
         # TTL 만료(C6) — pre-position 미체결(fired_legs 항상 빈·F6-1). C1c: RETEST_ARMED 도 리테스트가
-        # TTL 내 안 오면 만료. EB-2: IN_BAND 도 band 안 무한 대기 금지.
+        # TTL 내 안 오면 만료. EB-2: IN_BAND 도 band 안 무한 대기 금지. TRIGGERED 도 fired_legs 가
+        # 비어 있으면(발주·체결 0) 만료 — 무조건 면제는 좀비를 만든다(2026-07-21 011070 실사고).
         return ScenarioState.EXPIRED, "ttl_expired"
     if not _mark_ok(mark):
         return rec.state, None  # mark 부재 → TTL 외 전진 없음

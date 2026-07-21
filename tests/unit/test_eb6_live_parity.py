@@ -137,7 +137,8 @@ def test_triggered_aborts_on_invalidation(tmp_path: Path):
     """Grok HIGH fix: FORCE→TRIGGERED 후 invalidation 으로 ABORT (immortal 차단)."""
     store = ScenarioQueueStore(tmp_path / "q.json")
     store.enqueue(_rec(stop=80.0, entry1=100.0, entry1_best=95.0), now=_NOW)
-    store.advance_band(lambda _s: 100.0, now=_NOW)  # FORCE
+    store.advance_band(lambda _s: 100.0, now=_NOW)  # touch → IN_BAND(방향성 교정 2-tick)
+    store.advance_band(lambda _s: 100.0, now=_NOW + timedelta(milliseconds=1))  # edge 유지 → FORCE
     assert store.active_records()[0].state is ScenarioState.TRIGGERED
     trs = store.advance_band(
         lambda _s: 97.0,

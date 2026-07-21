@@ -7,10 +7,14 @@ owner 잠금: band_worst 도달 = **FORCE_FILL**(WAIT true여도). invalidation 
 ============================
 ``plan_stop < best ≤ worst``. 마지노선 = ``worst`` (높은 가격).
 - 진입 구간: ``plan_stop < mark ≤ worst`` (best 아래도 더 유리 → 구간 안 취급)
-- edge FORCE: ``mark ≥ worst`` (``force_at_edge=True`` 잠금)
+- edge FORCE: ``mark ≥ worst`` — **IN_BAND 에서만**(2026-07-21 방향성 교정). 눌림·지지대기 시나리오는
+  가격이 밴드 **위**에서 시작하는 게 정상 상태라, WATCH/APPROACH 의 ``mark ≥ worst`` 는 "이탈 직전"이
+  아니라 "아직 미도달"이다. 실사고: 마크 배선 첫날(07-20) 눌림 5건 전건이 첫 마크에 즉시 강제
+  TRIGGERED(011070: 43% 아래 밴드가 74% 위 가격에 격발). 밴드를 경유(IN_BAND)한 뒤 위로 이탈하려는
+  순간만 FORCE 가 성립한다.
 - 가격 무효: ``mark ≤ plan_stop`` 또는 ``invalidation_hit``
 
-점 구간(best=worst): 첫 터치 = edge → FORCE 즉시(기존 점 entry 거동에 가깝다).
+점 구간(best=worst): 위에서 내려와 첫 터치 = ENTER_BAND(IN_BAND), 유지·반등 이탈 시 FORCE.
 
 **trade-inert**: 큐 상태 배선은 ``ScenarioQueueStore.advance_band`` (flag·shadow first).
 WAIT_BETTER 가중합 = EB-3. 발주 0.
@@ -91,7 +95,7 @@ def decide_band_advance(
 
     우선순위(원칙 H):
       1. invalidation_hit 또는 mark ≤ plan_stop → ABORT (FORCE보다 앞)
-      2. mark ≥ worst ∧ force_at_edge → FORCE (WAIT 점수 무관 · D1)
+      2. IN_BAND ∧ mark ≥ worst ∧ force_at_edge → FORCE (WAIT 점수 무관 · D1 — 밴드 경유 후 이탈만)
       3. WATCH/APPROACH ∧ 구간 안(미 edge) → ENTER_BAND
       4. IN_BAND ∧ 구간 안 ∧ wait_policy:
            wait_better → NONE · loose_fill → LOOSE_FILL (EB-3)
@@ -125,8 +129,9 @@ def decide_band_advance(
         m, band_best=band_best, band_worst=band_worst, plan_stop=plan_stop,
     )
 
-    # 2) FORCE at edge (D1) — WAIT 점수 무관
-    if at_edge and st in ("WATCH", "APPROACH", "IN_BAND"):
+    # 2) FORCE at edge (D1) — WAIT 점수 무관. IN_BAND 한정: 밴드 아래(눌림 대기)에서 가격이 밴드 위에
+    # 있는 것은 "미도달"이지 "이탈"이 아니다 — WATCH/APPROACH 격발은 011070 실사고(모듈 docstring).
+    if at_edge and st == "IN_BAND":
         return BandAction.FORCE, "force_at_edge"
 
     # 3) enter band
