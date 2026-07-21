@@ -387,8 +387,14 @@ def test_s2_resolved_setup_ignores_price_case2_falls_to_shared_generic(playbook,
     got = (with_price.entry_anchor, with_price.plan_stop, with_price.target,
            with_price.rr, with_price.basis)
     if base.entry_anchor is not None:
-        # 셋업 진입 앵커 resolve → price 무관(불변식 1 보존·기존 shadow 소비값 불변).
-        assert got == (base.entry_anchor, base.plan_stop, base.target, base.rr, base.basis)
+        # 셋업 진입 앵커 resolve → 좌표 **값**은 price 무관(불변식 1 — 값 변조 금지). 단 price 기반
+        # 타당성 veto 2종(ST4 stale_breakout·SH-3.1a entry_unreachable)은 좌표를 "전 None + 사유"로
+        # 무효화할 수 있다 — 값을 바꾸는 게 아니라 계획 자체를 기각(watcher 소비값 변조 없음).
+        if with_price.gap_reason in ("stale_breakout", "entry_unreachable"):
+            assert got == (None, None, None, None, None)
+            assert price is not None  # veto 는 price 있어야만 가능(무-price 구경로 byte-identical)
+        else:
+            assert got == (base.entry_anchor, base.plan_stop, base.target, base.rr, base.basis)
     else:
         # case②(진입 레벨 부재) → generic 강등. 공유 generic(archetype-None) 값과 동일(날조 0).
         gen = build_trade_plan(None, kl, None, atr, price=price)
@@ -470,7 +476,7 @@ def test_s3_generic_shares_finish_plan_stop_formula():
 _GAP_ENTRY_ABSENT = frozenset(
     {
         "no_setup_no_price", "no_support_zone", "no_entry_level",
-        "degenerate_entry", "stale_breakout",
+        "degenerate_entry", "stale_breakout", "entry_unreachable",
     }
 )
 
@@ -512,6 +518,38 @@ def test_sl4_gap_reason_branch_table():
         None, 2000.0, price=120_000.0,  # (120k-80k)/120k = 33% > 스윙 10%
     )
     assert p7.entry_anchor is None and p7.gap_reason == "stale_breakout"
+    # 케이스⑧ SH-3.1a: 아래-대기 진입 앵커가 도달성 지평(ATR x 스윙 5세션) 밖 → 전 None +
+    # entry_unreachable (011070 실사고 기하: 현재가 592k·support 앵커 340k·ATR 20k → 갭 252k ≫ 100k)
+    p8 = build_trade_plan(
+        "SWING_PULLBACK_BUY", KeyLevels(support=340_000.0), None, 20_000.0, price=592_000.0,
+    )
+    assert p8.entry_anchor is None and p8.gap_reason == "entry_unreachable"
+    # 케이스⑧' 대조: 같은 구조인데 지지가 도달권(갭 32k < 100k) → 정상 산출(게이트 미발동)
+    p8b = build_trade_plan(
+        "SWING_PULLBACK_BUY", KeyLevels(support=560_000.0), None, 20_000.0, price=592_000.0,
+    )
+    assert p8b.entry_anchor is not None and p8b.gap_reason != "entry_unreachable"
+    # 케이스⑧'' generic 경로(archetype None)도 동일 게이트: 최근접 지지 존이 -55% 아래(039030 기하)
+    p8c = build_trade_plan(
+        None, KeyLevels(support=142_000.0), None, 10_000.0, price=317_000.0,
+    )
+    assert p8c.entry_anchor is None and p8c.gap_reason == "entry_unreachable"
+    # 케이스⑧''' ATR 부재 → ATR 항만 생략·가격 상한(30%)은 여전히 적용: -43% 는 ATR 없이도 차단
+    p8d = build_trade_plan(
+        "SWING_PULLBACK_BUY", KeyLevels(support=340_000.0), None, None, price=592_000.0,
+    )
+    assert p8d.gap_reason == "entry_unreachable"
+    # 케이스⑧'''' ATR 부재 ∧ 얕은 대기(-5.4% < 30% 상한) → 통과(과차단 없음)
+    p8e = build_trade_plan(
+        "SWING_PULLBACK_BUY", KeyLevels(support=560_000.0), None, None, price=592_000.0,
+    )
+    assert p8e.gap_reason != "entry_unreachable"
+    # 케이스⑧''''' 급등주 ATR 부풀림(039030 실측: ATR 14%): ATR 지평(1.5x5x44250=332k)이 커도
+    # 가격 상한(30% = 95.1k) < 갭 175k → 차단(ATR 폭주가 게이트를 무력화하지 못함)
+    p8f = build_trade_plan(
+        None, KeyLevels(support=142_000.0), None, 44_250.0, price=317_000.0,
+    )
+    assert p8f.entry_anchor is None and p8f.gap_reason == "entry_unreachable"
 
 
 @pytest.mark.parametrize("playbook", (*_PLAYBOOKS, None))

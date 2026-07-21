@@ -231,6 +231,18 @@ def test_auto_registration_score_cut_default_off():
     assert evaluate_auto_registration(_Cand("A", ["FOO"], score=99.0)) is None
 
 
+def test_auto_registration_entry_unreachable_routes_to_watchlist():
+    """SH-3.1a(owner): 도달 불가 진입으로 시나리오를 안 만든 후보 = "진입 못 한 좋은 주식" → 워치리스트."""
+    c = _Cand("A")
+    c.scenario_gap_reason = "entry_unreachable"
+    assert evaluate_auto_registration(c) == "deep_entry:unreachable"
+    # 다른 gap 사유·미스탬프(속성 부재)는 이 규칙 미해당
+    c2 = _Cand("B")
+    c2.scenario_gap_reason = "trail_mode"
+    assert evaluate_auto_registration(c2) is None
+    assert evaluate_auto_registration(_Cand("C")) is None
+
+
 def test_auto_registration_score_cut_active():
     pol = WatchlistPolicy(score_cut=85.0)
     assert evaluate_auto_registration(_Cand("A", ["FOO"], score=90.0), pol) == "score>=85.0"

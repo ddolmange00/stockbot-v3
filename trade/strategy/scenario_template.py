@@ -290,6 +290,24 @@ STALE_BREAKOUT_PCT_DAY = 0.05
 STALE_BREAKOUT_PCT_SWING = 0.10
 GAP_STALE_BREAKOUT = "stale_breakout"
 
+# SH-3.1a 도달성(owner 2026-07-21 "30만원까지 떨어지길 기다렸다 60만원에 판다는 시나리오는 비현실적 —
+# 저 정도면 워치리스트"): 아래-대기 진입(눌림/지지/generic)이 현재가에서 시나리오 수명 내 도달 불가한
+# 깊이 = "폭락 대기"로 위장된 좌표(011070 실사고: 현재가 592k·entry 340k). stale_breakout 의 자매
+# 게이트(그쪽은 돌파가 이미 달린 위장, 이쪽은 지지가 닿지 않을 위장). 지평 = ATR/세션 x TTL 세션
+# (적응형 — 고정 % 금지). 세션당 1.5 ATR = 관대한 이론 prior — 일중 range ≈ 1 ATR 에 세션 간 갭
+# 성분(트루레인지의 갭 항)과 과차단 회피 마진을 더한 값. 목적은 절대 병리(실사고 12+ ATR 깊이)의
+# 차단이지 경계(5~7 ATR) 대기의 검열이 아니다. 세션 수 = scenario_queue style TTL(단타 1일·스윙
+# 5일) 미러 · 값은 shadow forward 보정 대상.
+REACH_ATR_PER_SESSION = 1.5
+REACH_SESSIONS_DAY = 1.0
+REACH_SESSIONS_SWING = 5.0
+# 가격 대비 절대 상한(ATR 지평과 min 결합): 급등주는 ATR 이 10~21%(2026-07-21 당일 후보 실측:
+# 039030 14%·126340 21%)로 부풀어 ATR-지평만으론 -55% 대기도 통과한다. 그 깊이는 ATR 상 "도달
+# 가능"해도 도달하는 순간 지지 논지가 파괴된 폭락(무효화 사유)이라 눌림 시나리오가 아니다.
+# 0.30 = KR 가격제한폭(하한가 -30%/일)과 정합하는 보수 prior — 그보다 깊은 대기는 워치리스트 소관.
+REACH_MAX_FRACTION_OF_PRICE = 0.30
+GAP_ENTRY_UNREACHABLE = "entry_unreachable"
+
 
 def stale_breakout_excess(
     price: float | None, entry: float | None,

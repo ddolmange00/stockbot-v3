@@ -30,7 +30,8 @@ from trade.strategy.trade_plan import build_trade_plan
 # 장중 구조로 해소 가능한 **데이터 갭**만 rescue 대상. rr_below_floor·evidence_conflict 는 좌표가 유효한데
 # 손익비/접근성격 결격으로 진입 자격에서 뺀 **선별 deny**(불나방 방지 정책)이고, no_primary_playbook·
 # unregistered_playbook 은 playbook 자체가 없어 재산출 불가 — 넷 다 절대 rescue 금지. trail_mode·None 은
-# 이미 큐 적재 가능(대상 아님).
+# 이미 큐 적재 가능(대상 아님). entry_unreachable(SH-3.1a) 도 선별 deny 계열 — 도달 불가 판정을 rescue 가
+# 재날조하면 게이트가 무효화되므로 절대 rescue 금지(워치리스트 라우팅이 소관).
 RESCUE_FIXABLE_GAP_REASONS: frozenset[str] = frozenset(
     {"no_stop_level", "stale_breakout", "no_support_zone"}
 )

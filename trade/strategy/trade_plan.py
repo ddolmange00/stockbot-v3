@@ -21,7 +21,12 @@ from trade.shared.contracts.candidate_schema import KeyLevels
 from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.strategy.scenario_template import (
+    GAP_ENTRY_UNREACHABLE,
     GAP_STALE_BREAKOUT,
+    REACH_ATR_PER_SESSION,
+    REACH_MAX_FRACTION_OF_PRICE,
+    REACH_SESSIONS_DAY,
+    REACH_SESSIONS_SWING,
     TARGET_MEASURED_MOVE_CAPPED,
     TARGET_NEAREST,
     TARGET_OPPOSITE_BAND,
@@ -472,6 +477,17 @@ def build_trade_plan(
         return TradePlan(
             None, None, None, None, None, gap_reason=GAP_STALE_BREAKOUT,
         )
+    # SH-3.1a(ST4 의 자매): 아래-대기 진입 앵커가 도달성 지평(ATR x TTL 세션) 밖 = "폭락 대기" 가짜
+    # 시나리오(011070: 현재가 592k·support 앵커 340k) → 좌표 전 None + entry_unreachable(큐 미적재·
+    # 워치리스트 라우팅). archetype 분기 없음 — 조건은 기하(entry<price·깊이)뿐이며 돌파 계열은 위
+    # stale 게이트(5~10%)가 항상 먼저 걸려 실질 눌림/리클레임/지지 대기 전용. price/ATR 부재 → skip.
+    if _entry_unreachable(
+        price, entry, daily_atr,
+        eod_flatten=bool(_spec is not None and _spec.eod_flatten),
+    ):
+        return TradePlan(
+            None, None, None, None, None, gap_reason=GAP_ENTRY_UNREACHABLE,
+        )
 
     # 손절 = 전략별 무효화 레벨(stop_source) - K x ATR. 전략마다 시나리오가 달라야 한다(owner 2026-07-15
     # "고정 SL 통일 금지"): 돌파=resistance 재이탈·눌림=support_zone_lo·단타=intraday_swing_low(진입 TF)
@@ -499,6 +515,28 @@ def build_trade_plan(
         target_policy=resolve_target_policy(tmpl, situation),
         min_stop_atr=min_stop_atr,
     )
+
+
+def _entry_unreachable(
+    price: float | None, entry: float, daily_atr: float | None, *, eod_flatten: bool
+) -> bool:
+    """아래-대기 진입(entry < price)이 도달성 지평 밖인가 (SH-3.1a — stale_breakout 자매 게이트).
+
+    지평 = min(REACH_ATR_PER_SESSION x daily_atr x TTL 세션, REACH_MAX_FRACTION_OF_PRICE x price) —
+    ATR 항은 종목 변동성 적응(단타 1·스윙 5세션 = scenario_queue style TTL 미러), 가격 상한 항은
+    급등주 ATR 부풀림(당일 실측 14~21%) 하에서도 "도달하면 논지가 파괴되는 깊이"를 차단하는 보수 상한.
+    ATR 부재·비유한·<=0 → ATR 항 생략(가격 상한만 적용). price 부재 → False(판정 skip·fail-open).
+    entry >= price(돌파 대기)는 이 게이트 무관(그쪽은 is_stale_breakout 소관)."""
+    if price is None or not math.isfinite(price) or price <= 0.0:
+        return False
+    gap = price - entry
+    if gap <= 0.0:
+        return False
+    horizon = REACH_MAX_FRACTION_OF_PRICE * price
+    if daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0.0:
+        sessions = REACH_SESSIONS_DAY if eod_flatten else REACH_SESSIONS_SWING
+        horizon = min(horizon, REACH_ATR_PER_SESSION * daily_atr * sessions)
+    return gap > horizon
 
 
 def _build_generic_plan(
@@ -534,6 +572,10 @@ def _build_generic_plan(
     entry = float(round_to_kr_tick(hi, "nearest"))
     if entry <= 0.0:
         return TradePlan(None, None, None, None, None, gap_reason="degenerate_entry")
+    # SH-3.1a: 최근접 지지 존이 도달성 지평 밖(예: 039030 capture 317k → 최근접 존 142k = -55%)이면
+    # "폭락 대기" 좌표를 만들지 않는다(honest-None). generic 은 style 미상 → 관대한 스윙 지평 적용.
+    if _entry_unreachable(price, entry, daily_atr, eod_flatten=False):
+        return TradePlan(None, None, None, None, None, gap_reason=GAP_ENTRY_UNREACHABLE)
     return _finish_plan(kl, entry, lo, daily_atr, "structure_generic")
 
 

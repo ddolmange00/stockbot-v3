@@ -392,3 +392,10 @@ def test_reloader_rescue_feed_exception_failsoft(tmp_path):
     # 예외 전파 없음(틱 생존) — swing 예외 → per-symbol 삼킴 → rescue_failed.
     reloader.rescue_scenarioless(_boom, lambda s: 101.0, now=_NOW, trading_date="2026-07-17")
     assert store.active_records() == []
+
+
+def test_entry_unreachable_never_rescued():
+    """SH-3.1a: 도달성 게이트가 폐기한 좌표를 rescue 가 재날조하면 게이트 무효화 — allowlist 밖 고정."""
+    from trade.entry.scenario_rescue import RESCUE_FIXABLE_GAP_REASONS
+
+    assert "entry_unreachable" not in RESCUE_FIXABLE_GAP_REASONS

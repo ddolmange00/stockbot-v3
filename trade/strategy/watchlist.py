@@ -34,6 +34,7 @@ from trade.learn.thesis_tracker import (
 )
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.strategy.ranking.screeners import SCREENER_TAGS
+from trade.strategy.scenario_template import GAP_ENTRY_UNREACHABLE
 
 __all__ = [
     "CURATION_WRITE_LOCK",
@@ -228,6 +229,13 @@ def evaluate_auto_registration(
     screeners.SCREENER_TAGS·thesis_tracker.DEFAULT_MATURATION_TAGS 에서 import(drift-guard).
     """
     pol = policy or WatchlistPolicy()
+
+    # SH-3.1a(owner 2026-07-21 "저 정도면 워치리스트에 들어가야"): 진입 앵커가 도달성 지평 밖이라
+    # 시나리오를 만들지 않은 후보(gap=entry_unreachable)는 "진입 못 한 좋은 주식" — 워치리스트 소관.
+    # getattr 폴백 = CandidateLike 프로토콜(레거시 stub) 호환·미스탬프는 미해당.
+    if getattr(candidate, "scenario_gap_reason", None) == GAP_ENTRY_UNREACHABLE:
+        return "deep_entry:unreachable"
+
     votes = frozenset(candidate.engine_votes)
 
     screener_hits = sorted(votes & pol.screener_tags)

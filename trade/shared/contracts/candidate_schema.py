@@ -195,6 +195,8 @@ SCENARIO_GAP_REASONS = frozenset({
     "no_entry_level",      # archetype 있으나 진입 레벨 부재 ∧ generic 지지 존도 부재
     "degenerate_entry",    # 진입가 라운딩 결과 ≤0(저가주·비유한 레벨) → 도달 불가
     "stale_breakout",      # ST4: 돌파 진입 레벨이 이미 한참 아래(가짜 깊은 대기) → 좌표 폐기
+    "entry_unreachable",   # SH-3.1a: 아래-대기 진입이 도달성 지평(ATR x TTL 세션) 밖(폭락 대기 위장)
+                           #          → 좌표 폐기·워치리스트 라우팅(진입 못 한 좋은 주식 추적소)
     "no_stop_level",       # 진입가 산출됐으나 구조 스톱 좌표/ATR 부재
     "trail_mode",          # 진입·스톱 산출됐으나 위 저항 부재(신고가 트레일 — 목표 honest-None)
     "rr_below_floor",      # W2-S2: 좌표 전부 산출됐으나 gross RR<1(손익비 뒤집힘 = 기하 결격·큐 미적재)
