@@ -111,6 +111,11 @@
 >   `unverified`). shadow 경로엔 강등 로그조차 없다(order_loop 만 log.info). SH-3.4 의 구체 인스턴스.
 
 - [ ] **SH-3.1 시나리오 완전성:** 필수 전략의 entry/stop/target/invalidation/wait/expiry가 진입 전에 결정 가능
+- [~] **SH-3.1a 시나리오 현실성(owner 2026-07-21 "싹 다 뜯어라" — 011070 −43% 대기 실사고):** 결함
+  클래스 C1~C7 전수·수리 계약 = `flow_V2/entry/plan.md` §SH-3.1a. 슬라이스 A(band FORCE IN_BAND
+  한정 + TRIGGERED 좀비 TTL) ✅ 가동 반영(07-21 15:07 재기동·좀비 소멸 확인). 슬라이스 B(도달성
+  게이트 min(1.5ATR×TTL, 30%가격) → 워치리스트 라우팅) ✅ 구현·당일 68건 재판정 실측 — **다음
+  재기동에 반영**. 잔여 = C(zone 합성 앵커·support_floor 이원 통일·발주≠체결 전이 분리).
 - [ ] **SH-3.2 사건 기반 발화:** 단순 점수 임계가 아니라 전략별 확인 사건과 무효화로 YES/WATCH/DISCARD 결정
 - [~] **SH-3.3 평일 발화 검증:** RETEST·LIMIT_UP·DAY_SCALP·종가 계열의 실데이터 발화와 skip 이유 확인
 - [ ] **SH-3.4 미진입 정직성:** block/reject/wait/expire 이유를 누락 없이 영속하고 Dashboard에서 재생 가능

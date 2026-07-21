@@ -100,6 +100,70 @@ RiskEngine 단일 초크포인트 · kill_switch · shadow 주문 0.
   쌓인 뒤 진입 빈도·체결 품질로). 현 값은 prior 이며 하드코딩 확정이 아니다.
 - [ ] `support_floor` live/shadow 이원 리터럴 통일(safety-audit U-1 — 눌림 loose 로 이제 도달 가능).
 
+## SH-3.1a 시나리오 현실성 — 도달성·수명·상태 정직 (owner 2026-07-21 지시 · 실사고 기반)
+
+> owner: **"진입 대기류 판정도 이상한 것 같다. 저 정도면 워치리스트에 들어가야 하고, 30만원까지
+> 떨어지는 거 기다렸다가 60만원에 판다는 그 시나리오 자체도 좀 비현실적인데 싹 다 뜯어서 고쳐야
+> 할 것 같다."** (011070 LG이노텍 시나리오 화면을 보고)
+
+### 실사고 (2026-07-21 실측 — 전부 1차 출처 확인)
+
+- **011070**: 07-15 생성 SWING_PULLBACK_BUY. 전일종가 661,000 인데 `key_levels.support=340,000`(−48%)
+  이 그대로 entry1 — 바로 아래 `ma_support=572,691` 이 있는데도 단일선 verbatim. expires 07-20 이
+  지났는데 watching 큐 생존, state=TRIGGERED(가격이 진입가보다 +74% 위).
+- **눌림 5건 전건 즉시 TRIGGERED**: 07-20 마크 폴링 수리(`22f96fee`)로 마크가 흐르는 첫날, band
+  FORCE(`mark ≥ worst`)가 WATCH 에서도 격발 — 눌림은 가격이 밴드 **위**에서 시작하는 게 정상이라
+  전건 오격발(사유 `force_at_edge` 실기록).
+- **오늘 후보에도 동류**: 039030 −55% · 126340 −37% · 067080 −35% 진입 대기(`structure_generic`).
+- **006660(삼성공조)**: 큐 state=ENTERED_LEG1("체결·포지션 有")인데 shadow book 보유 0 —
+  `fire_entry` 가 **발주 직전**(체결 아님)에 record_fire 를 커밋해, 지정가 대기 leg 의
+  발주≠체결이 상태에서 융합된다. 대시보드에 "진입 후 1건" vs "반사실 보유 0" 동시 표시.
+
+### 결함 클래스 (§3-K 전수)
+
+| ID | 결함 | 상태 |
+|---|---|---|
+| C1 | 진입 앵커 무한 깊이 — 도달성 무검증 (−43%~−55% 대기) | **계약 확정·구현 대기(슬라이스 B)** |
+| C2 | band FORCE 방향 오류 — WATCH/APPROACH 에서 `mark≥worst` 즉시 격발 | ✅ 수리(IN_BAND 한정) |
+| C3 | TRIGGERED TTL 무조건 면제 → 만료 지난 좀비 불멸 | ✅ 수리(fired_legs 빈 TRIGGERED 만료) |
+| C4 | 지지 선택이 거리 무시(661k 에 340k 지지 채택) — 단일선 verbatim | 슬라이스 C(zone 합성과 함께) |
+| C5 | `support_floor` live/shadow 이원(safety-audit U-1, SH-3.0e 잔여 승계) | 슬라이스 C |
+| C7 | 발주≠체결 융합 — ENTERED_LEG1 이 미체결에서 성립·큐-원장 불일치 | 슬라이스 C(전이 재설계) |
+
+### 수리 계약
+
+- **슬라이스 A(✅ 2026-07-21)**: ①`band_advance.decide_band_advance` FORCE 를 IN_BAND 한정 —
+  "밴드 경유 후 위로 이탈"만 격발, WATCH 위-gap 추격은 계획(마지노선) 위반이라 금지, 미체결 방치는
+  TTL 소관. 점 구간 첫 터치 = ENTER_BAND(2-tick). ②`scenario_queue._advance` TTL 을
+  `TRIGGERED ∧ fired_legs 빈` 에도 적용. 기존 좀비 5건은 재기동 후 첫 advance 패스에서 자동
+  EXPIRED(state 파일 수동 수술 없음 — 동시 writer 금지).
+- **슬라이스 B(✅ 2026-07-21)**: 진입 앵커 도달성 게이트 — `build_trade_plan` 에 ST4(stale_breakout)
+  자매 게이트로 구현. 지평 = **min(1.5 ATR × style TTL 세션[단타1·스윙5], 30% × price)** —
+  ATR 항 = 변동성 적응, 가격 상한 항 = 급등주 ATR 부풀림(당일 실측 039030 14%·126340 21%) 방어
+  ("도달해도 논지가 파괴되는 깊이"·KR 하한가 30%/일 정합 prior·shadow 보정). 차단 시 좌표 전 None +
+  `entry_unreachable` + `evaluate_auto_registration` 이 `deep_entry:unreachable` 사유로 **워치리스트
+  자동 등록**(owner: "저 정도면 워치리스트"). rescue allowlist 밖 고정(재날조 금지). **당일 후보
+  68건 재판정 실측: 병리 3건(−55%·−37%·−35%) 차단·정상 60건 통과(최심 −15.9% 통과)·011070 −43%
+  는 ATR 미상이어도 가격 상한으로 차단.** S2 불변식은 "값 변조 금지·타당성 veto(전 None)만 허용"
+  으로 정직화(ST4 도입 시점부터 사실이던 계약의 명문화). 잔여 = "가까운 대안 지지(level map) 앵커
+  우선" 은 슬라이스 C(zone 합성)와 통합.
+  **quant-review S3 관측 잔여(2026-07-21 · 전부 안전 방향)**: ①style 스탬프(SWING)와 `_spec.eod_flatten`
+  (primary 폴백=DAY)이 어긋나면 스윙 눌림이 타이트한 DAY 지평으로 over-gate 될 수 있음(pre-existing
+  결합 상속·빈도 미측정) — 관측일 표본에서 `entry_unreachable` 계수를 style 별 분해해 실측 후 교정
+  ②intake `skipped_by_reason` 은 이 사유를 `no_entry_or_stop_coords` 와 병합 집계(후보 export 에는
+  per-candidate 사유 영속 — 검열 아님·분리 소비는 필요 시) ③워치리스트 라우팅은 품질 게이트 무조건
+  우회(owner 의도 정합·저품질 딥대기는 auto stale 프룬이 정리).
+- **슬라이스 C(계약)**: 앵커 선택을 단일선 verbatim → level map zone 합성으로(끊긴 세션 조사 승계
+  — LevelZone 인프라 완비, `trade_plan`/`watcher` 이원 리터럴 C5 와 함께 SSOT 통일). C7 은
+  TRIGGERED(발주)와 ENTERED(체결 확인)를 분리하는 전이 재설계 + 큐-원장 reconcile 로 종결.
+
+### 검증
+
+- `tests/unit/test_band_advance.py`(011070 재현 `test_watch_mark_far_above_band_no_force` 포함)·
+  `tests/unit/test_scenario_queue.py`(`test_advance_ttl_expires_triggered_without_fired_legs`) 통과.
+- 재기동 후: 큐 좀비 5건 EXPIRED 확인 + 눌림 신규 시나리오가 첫 마크에 TRIGGERED 되지 않음 확인.
+- 슬라이스 B 완료 시: 당일 후보 파일에 도달 불가 진입 대기 0건 + 워치리스트 라우팅 기록.
+
 ## 잔여 세부 계약
 
 - watchlist re-intake가 모든 대상과 재시작에서 실제 커버되는지 실측한다.
