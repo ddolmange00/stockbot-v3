@@ -12,6 +12,9 @@ Phase 1에서는 Shadow가 이미 만든 사실과 위험 사건을 손실 없�
 
 - `trade/infra/surface_export.py`, `dashboard/`, `surface/telegram/`, `surface/discord/`의 부분 구현이 있다.
 - Dashboard read-only 화면과 비동기 Telegram critical fan-out 일부가 존재한다.
+- `BackgroundNotifier`가 stable message ID·status·attempt·failure detail을 구조화해 runner/observe/order
+  partition receipt로 남긴다. 일일 digest는 실패 attempt별 영속+동기 retry·성공 ID dedup, watchdog은
+  장애 episode dedup과 terminal receipt를 남긴다.
 - 운영 배선과 조회형 기능은 각 후속 Phase 완료 상태가 아니다.
 
 ## Phase 1 허용 작업
@@ -19,7 +22,7 @@ Phase 1에서는 Shadow가 이미 만든 사실과 위험 사건을 손실 없�
 | SH-ID | 작업 | 완료 증거 |
 |---|---|---|
 | SH-3.4 | 진입·대기·거절·만료·강등 이유의 무손실 export | ledger↔snapshot 대조 |
-| SH-6.4 | durable 기록 선행, bounded queue, retry, 성공 후 dedup | 전송 실패·종료 flush 테스트 |
+| SH-6.4 | [~] durable 기록 선행, bounded queue, terminal receipt, digest retry·성공-ID dedup | 단위 테스트 통과·실전송 probe 미수행 |
 | SH-6.5 | 계좌·토큰·내부 경로 redaction | payload 회귀 테스트 |
 
 ## 후속 Phase로 넘기는 작업

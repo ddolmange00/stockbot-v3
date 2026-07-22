@@ -91,7 +91,10 @@
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
 | **notifier — TelegramNotifier** | 토큰/chat_id 플레이스홀더 감지 시 disabled(무-크래시 no-op) · httpx 로거를 WARNING 이상으로 올려 URL(토큰 내장)이 INFO 로그로 새는 것 차단 · 전송 실패는 절대 raise 안 함(에러 문자열만, url/token 제외) | P1-1 안전계약(secret 미로깅·never-raise) | [notifier.py:60](../../surface/telegram/notifier.py) |
-| **notifier — BackgroundNotifier** | 논블로킹 fan-out(daemon thread + bounded queue) — `send()`는 큐 put만 하고 즉시 반환, order_tick 안에서 호출되는 CRITICAL 알림(예: DATA_STALE)이 보호 SELL 전에 텔레그램 POST로 블로킹되는 것을 원천 차단 · durable `alerts.jsonl` 기록이 항상 notify **이전**(make_alert_sink 순서)이라 큐 드롭·전송실패는 phone push만 잃고 기록은 보존 | P1-1 Codex CRITICAL 지적 대응 | [notifier.py:120](../../surface/telegram/notifier.py) |
+| **notifier — BackgroundNotifier** | 논블로킹 bounded queue. stable ID·status·attempt·detail 구조 outcome을 runner/observe/order partition receipt에 영속하고 queue full/disabled/exception도 원인별 FAILED로 표면화. `flush()`는 timeout 성공 여부를 반환하며 alert 본문은 `alerts.jsonl`에 먼저 기록됨 | P1-1·SH-6.4 | [notifier.py](../../surface/telegram/notifier.py) |
+
+일일 digest는 날짜·mode 기반 안정 message ID를 사용해 최대 3회 동기 재시도하고 실패 attempt도 각각 영속하며, SENT receipt가 이미 있으면
+재발송하지 않는다. Telegram 설정 상태에서 terminal 실패면 프로세스 exit 1이며 stdout-only 실행은 exit 0이다.
 
 *(+ `telegram/__init__` 재export 마커 — [telegram/__init__.py:1](../../surface/telegram/__init__.py))*
 

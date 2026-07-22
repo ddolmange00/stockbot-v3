@@ -11,17 +11,18 @@
 
 - `trade.infra.runner`가 단일 진입점이며 기본 mode는 Shadow다.
 - scan/order/observe orchestration, heartbeat, snapshot export 기반이 존재한다.
-- STOCKBOT 전용 외부 watchdog과 전체 품질 게이트는 아직 운영 완료가 아니다.
+- STOCKBOT 전용 외부 watchdog은 controlled hard-death 운영 probe까지 완료했다. 전체 품질 게이트와
+  장기 안정성 표본은 아직 완료가 아니다.
 
 ## 열린 작업
 
 | SH-ID | 작업 | 완료 증거 |
 |---|---|---|
 | SH-2.1 | KIS limiter·앱키 단일 계약 | boot conflict 테스트 |
-| SH-6.1 | active runtime manifest(mode·boot ID·PID·expected loops) | atomic round-trip·stale PID 테스트 |
-| SH-6.2 | 외부 watchdog의 hard-death·hang 탐지 | 프로세스 kill 재현 |
-| SH-6.3 | bounded restart와 crash-loop breaker | 반복 실패 시 중단 테스트 |
-| SH-6.4 | durable alert 후 비동기 전송·retry·dedup | sender failure 테스트 |
+| SH-6.1 | ✅ active runtime manifest(mode·boot ID·PID·OS 시작시각·expected loops/threads) | atomic round-trip·PID reuse 테스트 통과 |
+| SH-6.2 | ✅ 외부 watchdog의 hard-death·hang·scanner HALT 탐지 | 설치본 교체·SIGKILL→71초 새 PID/boot/heartbeat·중복 0 |
+| SH-6.3 | ✅ bounded restart와 durable crash-loop breaker | 5회/300초 breaker·새 manifest/OS identity 30초 재검증 |
+| SH-6.4 | ✅ durable alert 후 terminal receipt·episode dedup | 복구 incident `ENQUEUED→SENT`·healthy 반복 무증가 |
 | SH-6.5 | env/token cache 0600·redaction | 권한·로그 회귀 테스트 |
 | SH-6.6 | pytest·ruff·mypy·coverage·문서 링크 게이트 — **KR 경로 AST 경계 홀 봉합(US 쪽 가드의 KR 이식 — 구 §7-2 잔여) 포함** | 현행 source 기준 CI 결과 + 경계 테스트 red→green |
 
@@ -49,7 +50,17 @@ UNKNOWN. order-rtt=적용주문 telemetry 완전+한도내 GOOD / 초과 BAD / �
 telemetry 부재는 UNKNOWN(가짜 100% 금지). "가용성 99%"와 "주문경로 검증됨"은 별 주장 — rtt_applicable_
 seconds 별도 표시.
 
-**영속**: `<partition.log_dir>/availability-YYYY-MM-DD.jsonl`(신규 primitive 0 — `append_dated_jsonl`
+**구현 상태(2026-07-21)**: `runtime/availability.py`에 명시적 실제 세션 분모와 same-boot·seq+1·
+wall+monotonic 순증·bounded-gap 구간 rollup을 구현했다. observe가 stale timestamp, reconcile 완료시각+
+blocking/divergence, 검증된 무주문 telemetry를 `<partition.log_dir>`에 영속하고 rollup은 저장된 derived
+state를 불신해 raw에서 재계산한다. `ShadowPerfReader`→`promotion_report`도 배선 완료. 세션 권위 파일은
+`complete=true`, coverage start/end, coverage 내 모든 날짜의 session/closed 분류, 실제 open/close가 모두
+있어야 하며 부재·부분범위·불완전·손상·체크포인트 부재는 INSUFFICIENT다. `write_availability_session.py`가
+KIS CTCA0903R 개장일과 operator-confirmed KRX 시간/예외 override를 결합한다. 2026-06-30..07-22 authority는
+KRX 규정+KIS 실측으로 생성 완료. **운영 잔여**는 새 코드 재기동, 개장 checkpoint 간격 p95/p99 기반 gap
+임계 확정이다.
+
+**영속 목표**: `<partition.log_dir>/availability-YYYY-MM-DD.jsonl`(신규 primitive 0 — `append_dated_jsonl`
 + deny_ledger 스키마 관례). 30s monotonic 주기 + 상태전이 즉시(매 tick 아님·정상 6.5h≈780행). writer=
 observe 단일 프로세스(JSONL append 원자성 없음). 실런타임 계산기는 저장 `derived_state` 불신하고
 `inputs`에서 재계산. heartbeat JSON은 hang/death 진단용이지 다일 rollup 원장 아님(덮어쓰기·음수 age를
@@ -64,10 +75,10 @@ ABSENT 로 깎이는 반대 방향 오류**가 난다. → ①체크포인트는
 보고 확정**한다. 이것이 이 축을 개장 전에 배선하지 않은 방법론적 이유이기도 하다 — 실 틱 분포를
 모르는 상태에서 임계를 박으면 게이트가 정상을 장애로 읽는다(§G 측정 환경 ≠ 실제 로직).
 
-**선결 3건(개장 후 실배선 전 확정 — 추측 금지)**: ①shadow 계측 대상 루프(order heartbeat가 6월 유령
-stamp `pid 20257`라 기본 `--loops order,observe`면 즉시 단절 오염) ②"reconcile 정상" 양성 이벤트 정의
-(현재 findings만 sink·무기록=정상↔미실행 구분 불가 = 원칙 D honest-blank 소지) ③shadow HALT alert 채널
-(`runner.py:514` 반환값 폐기+alert 미전달 → live 대비 관측 비대칭 동시 해소).
+**선결 3건 운영 종결(2026-07-21)**: ①shadow 계측 대상은 counterfactual observe 파티션으로 고정
+②reconcile cycle 완료시각과 blocking/divergence 0을 양성 증거로 기록 ③runner가 Shadow supervisor HALT를
+영속하고 alert/terminal receipt로 전달. 새 boot는 이전 boot의 availability input을 거부해 첫 reconcile
+전 UNKNOWN, 현재 boot reconcile 완료 후만 GOOD으로 승격한다. 잔여는 정규 개장 전체 구간 간격 분포다.
 
 ## 완료 조건
 

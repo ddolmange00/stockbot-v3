@@ -123,12 +123,12 @@ RiskEngine 단일 초크포인트 · kill_switch · shadow 주문 0.
 
 | ID | 결함 | 상태 |
 |---|---|---|
-| C1 | 진입 앵커 무한 깊이 — 도달성 무검증 (−43%~−55% 대기) | **계약 확정·구현 대기(슬라이스 B)** |
+| C1 | 진입 앵커 무한 깊이 — 도달성 무검증 (−43%~−55% 대기) | ✅ 수리(도달성 veto·워치리스트 라우팅) |
 | C2 | band FORCE 방향 오류 — WATCH/APPROACH 에서 `mark≥worst` 즉시 격발 | ✅ 수리(IN_BAND 한정) |
 | C3 | TRIGGERED TTL 무조건 면제 → 만료 지난 좀비 불멸 | ✅ 수리(fired_legs 빈 TRIGGERED 만료) |
-| C4 | 지지 선택이 거리 무시(661k 에 340k 지지 채택) — 단일선 verbatim | 슬라이스 C(zone 합성과 함께) |
-| C5 | `support_floor` live/shadow 이원(safety-audit U-1, SH-3.0e 잔여 승계) | 슬라이스 C |
-| C7 | 발주≠체결 융합 — ENTERED_LEG1 이 미체결에서 성립·큐-원장 불일치 | 슬라이스 C(전이 재설계) |
+| C4 | 지지 선택이 거리 무시(661k 에 340k 지지 채택) — 단일선 verbatim | ✅ 현재가 아래 최근접 level-map zone 선택 |
+| C5 | `support_floor` live/shadow 이원(safety-audit U-1, SH-3.0e 잔여 승계) | ✅ `select_pullback_support_zone` 단일 SSOT |
+| C7 | 발주≠체결 융합 — ENTERED_LEG1 이 미체결에서 성립·큐-원장 불일치 | ✅ SUBMITTED 전이·보유/미체결 분리 reconcile |
 
 ### 수리 계약
 
@@ -153,9 +153,13 @@ RiskEngine 단일 초크포인트 · kill_switch · shadow 주문 0.
   ②intake `skipped_by_reason` 은 이 사유를 `no_entry_or_stop_coords` 와 병합 집계(후보 export 에는
   per-candidate 사유 영속 — 검열 아님·분리 소비는 필요 시) ③워치리스트 라우팅은 품질 게이트 무조건
   우회(owner 의도 정합·저품질 딥대기는 auto stale 프룬이 정리).
-- **슬라이스 C(계약)**: 앵커 선택을 단일선 verbatim → level map zone 합성으로(끊긴 세션 조사 승계
-  — LevelZone 인프라 완비, `trade_plan`/`watcher` 이원 리터럴 C5 와 함께 SSOT 통일). C7 은
-  TRIGGERED(발주)와 ENTERED(체결 확인)를 분리하는 전이 재설계 + 큐-원장 reconcile 로 종결.
+- **슬라이스 C(✅ 코드·테스트 2026-07-21, 런타임 재기동 잔여)**: C7은 `SUBMITTED_LEG1/2`를 durable 제출 상태로 추가하고, Shadow는
+  포지션 생성 후·Live는 broker fill 적용 후에만 `handoff_to_manage` 하도록 종결했다. 부팅 reconcile도
+  `real_symbols`와 `submitted_symbols`를 분리해 미체결 주문을 MANAGED/ABORTED로 오판하지 않는다.
+  paired support는 같은 paired zone을 쓴다. C4/C5는 `select_pullback_support_zone`이 explicit support와
+  flat/paired level-map zone 중 현재가 아래 최근접 zone을 선택하고, trade-plan과 watcher가 동일한
+  zone high(entry)·zone low(`support_floor`)를 소비하도록 종결했다. 011070(340k 원격 support vs
+  572,691 근접 level) 회귀 테스트는 entry 575,000·floor 570,191 및 live/Shadow parity를 고정한다.
 
 ### 검증
 

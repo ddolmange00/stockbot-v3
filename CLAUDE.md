@@ -50,7 +50,7 @@ PHASES.md
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-19 — Phase 1 Shadow 자동매매 완성]**
+현재: **[2026-07-22 — Phase 1 Shadow 운영 폐회로 검증 중]**
 
 - 제품 전체 순서·승격 조건: `PHASES.md`
 - Phase 1 열린 작업·검증 게이트: `flow_V2/PLAN.md`
@@ -84,16 +84,22 @@ PHASES.md
 - 각 작업은 해당 계층 `plan.md → 구현/검증 → README.md` 순서로 사실을 갱신한다.
 - 실자본은 Phase 1–4 완료, 사전 고정 성과 기준 통과, 대표님 승인 전까지 잠근다.
 
-## 봇 가동 상태 (2026-07-20 재가동)
+## 봇 가동 상태 (2026-07-22 18:03 실제 런타임 재점검)
 
-- **shadow 러너 가동 중**(PID 90732·최신 코드·prod 시세키·주문 0). Codex 6차 검수 **가동 승인** 후 재가동.
-- 재가동으로 켜진 것: 외국인 수급 알파 배선 · 원장/저장 실패 계측 · supervisor HALT 텔레그램 ·
-  대시보드 관측 필드(`loops.expected`·`journal_health`).
-- launchd: `com.stockbot.v3.heartbeat`(60s·observe 한정) 가동 — 봇 사망 시 폰 알림. digest `--env-file` 배선.
-- 첫 관측 확인 항목(Codex): ①persist degraded 발생 시 30초 내 복구 ②persist_failed 가 후보 수에
-  비례 폭증하지 않음 ③주문 제출 계속 0.
-- `journal_health.tracking_status=UNKNOWN` 은 **정상** — 구 book 에 계측 이력이 없어 "실패 0"으로
-  세탁하지 않고 정직 보고하는 것. 새 청산이 쌓이면 TRACKED 로 전환된다.
+- **shadow 러너 PID 17012 가동 중이나 현재 작업트리 수정 전 코드다.** 2026-07-22 06:00:21 KST에
+  시작했고 observe heartbeat는 정상이다. 현재 Shadow book은 오픈 3건, 청산 원장은 8건이다.
+- 16:10 measurement scan은 KRX 거래일 프레임의 `KeyError('지수명')`으로 3회 실패한 뒤
+  `scan_slot_gave_up`으로 끝났고 done marker가 없다. 정규 scan에만 있던 KRX→KIS provider fallback을
+  measurement에도 공용 배선하고, 최종 포기 시 운영 alert sink로 알리도록 코드·회귀 테스트를 보완했다.
+- 실행 중 Dashboard에는 아직 `entry_paused=false`와 과거 pause 사유가 동시에 보이고, 구형 청산 8건의
+  날짜가 `null`, journal tracking이 `UNKNOWN`이다. 비활성 pause 사유 제거, `TRADE_CLOSED.ts` 기반 구형
+  exit 시각 복원, 유효 계측의 `UNKNOWN→TRACKED` 승격은 코드에 반영했지만 **재기동 전 미반영**이다.
+- 일일 digest의 오픈 수는 오늘 생성된 journal row가 아니라 현재 `shadow_book.json` 관리 종목으로
+  계산하도록 고쳐, 독립 실행 결과 오픈 3건과 일치한다.
+- 신규 진입에는 policy lineage가 찍히지만 청산 8건은 전부 구형 미스탬프다. 활성 policy별 표본 분리와
+  실제 승인/rollback 한 사이클이 끝나기 전에는 전략 튜닝 준비 완료로 판정하지 않는다.
+- 재기동과 같은 날 measurement 재실행은 대표님 승인 없이 하지 않는다. 반영 후 다음 정상 슬롯에서
+  fallback·done marker·EOD mark·alert delivery·TRACKED 전환을 실데이터로 닫아야 한다.
 
 ## 승인 대기
 
