@@ -69,10 +69,10 @@ PAPER_TR_IDS = TrIds(
     daily_chart="FHKST03010100",
     minute_chart="FHKST03010200",
     index_chart="FHKUP03500100",  # 2026-06-03 paper probe 라이브 확정(KOSPI 0001 rt_cd=0)
-    daily_ccld="VTTC8001R",
+    daily_ccld="VTTC0081R",
     order_buy="VTTC0802U",
     order_sell="VTTC0801U",
-    order_rvsecncl="VTTC0803U",
+    order_rvsecncl="VTTC0013U",
 )
 
 
@@ -87,10 +87,10 @@ PROD_TR_IDS = TrIds(
     daily_chart=PAPER_TR_IDS.daily_chart,
     minute_chart=PAPER_TR_IDS.minute_chart,
     index_chart=PAPER_TR_IDS.index_chart,
-    daily_ccld="TTTC8001R",    # inquire-daily-ccld (V->T convention)
+    daily_ccld="TTTC0081R",    # inquire-daily-ccld (official KIS domestic-stock sample)
     order_buy="TTTC0802U",     # order-cash buy (V->T convention)
     order_sell="TTTC0801U",    # order-cash sell (V->T convention)
-    order_rvsecncl="TTTC0803U",  # order-rvsecncl (V->T convention)
+    order_rvsecncl="TTTC0013U",  # order-rvsecncl (official KIS domestic-stock sample)
 )
 
 

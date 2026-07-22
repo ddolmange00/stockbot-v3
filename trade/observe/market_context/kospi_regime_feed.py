@@ -41,13 +41,15 @@ logger = logging.getLogger(__name__)
 
 _INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
 _KOSPI_ISCD = "0001"          # KOSPI composite index (FID_INPUT_ISCD) — 2026-06-03 paper probe 라이브 확정
-# KOSDAQ composite index (FID_INPUT_ISCD, MRKT_DIV="U") — ⚠️ **미확인(probe-gated)**: 이 워크트리엔
-# KIS 크리덴셜이 없어 라이브 확정 불가. KIS 국내 업종/지수 코드계에서 KOSDAQ 종합지수 관례값 = "1001"
-# (pykrx 지수티커 1001[KOSPI]/2001[KOSDAQ]과는 **다른 코드계**임에 주의 — pykrx 값 아님). 실배선 전
-# scripts/probe 로 rt_cd=0 확정 필요. 안전장치: KOSDAQ regime feed 는 명시적으로 index_iscd 를 받아야
-# 구성되며(observe/order main 이 env KOSDAQ_INDEX_ISCD 를 주입할 때만), 미주입/미확정이면 feed=None →
-# board 라우팅이 KOSPI 로 폴백 = 현 거동 byte-identical(추정 코드로 라이브 조회하지 않음, 원칙 A).
-_KOSDAQ_ISCD_PRIOR = "1001"   # 미확인 prior — env KOSDAQ_INDEX_ISCD 로 오버라이드/확정
+# KOSDAQ composite index (FID_INPUT_ISCD, MRKT_DIV="U") — **라이브 확정(2026-07-22 probe)**:
+# `scripts/probe_kis_krx_replacement.py` 가 FID_INPUT_ISCD="1001" 로 rt_cd=0 + 20260721 종가 753.34
+# (코스닥 종합지수 실제값)를 받았고, SH-8.11 이 같은 코드로 코스닥 결손 5거래일을 메웠다.
+# ⚠️ pykrx 지수티커(1001=KOSPI/2001=KOSDAQ)와는 **다른 코드계**다 — 이 값은 KIS 코드계 기준.
+# 안전장치는 그대로 유지: KOSDAQ regime feed 는 명시적으로 index_iscd 를 받아야 구성되며
+# (observe/order main 이 env KOSDAQ_INDEX_ISCD 를 주입할 때만), 미주입이면 feed=None → board
+# 라우팅이 KOSPI 로 폴백. 코드는 확정됐으므로 이 게이트 해제는 이제 배선 결정이지 미확인 문제가
+# 아니다(소유 = SH-8.12).
+_KOSDAQ_ISCD_PRIOR = "1001"   # KIS 코드계 실측 확정 — env KOSDAQ_INDEX_ISCD 로 오버라이드 가능
 # The canonical LABEL classifier needs >= 264 completed trading bars (SMA200 + 63-bar return +
 # 20-bar SMA200 slope anchor). 264 trading days ≈ 264 * 7/5 ≈ 370 cal days; +holiday clusters +
 # the dropped partial → 420 cal days (~290 trading bars) gives comfortable margin.

@@ -26,9 +26,11 @@ from trade.shared.kis.config import KisConfig
 from trade.shared.kis.order_records import (
     AccountCash,
     Holding,
+    OrderExecution,
     parse_account_cash,
     parse_account_equity,
     parse_balance_holdings,
+    parse_order_execution,
 )
 from trade.shared.kis.rate_limiter import KisRateLimiter
 
@@ -40,6 +42,7 @@ __all__ = ["Holding", "KisApiError", "KisReadOnlyClient"]
 logger = logging.getLogger(__name__)
 
 _BALANCE_PATH = "/uapi/domestic-stock/v1/trading/inquire-balance"
+_DAILY_CCLD_PATH = "/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
 
 
 class KisReadOnlyClient:
@@ -102,6 +105,34 @@ class KisReadOnlyClient:
     def get_balance(self) -> list[Holding]:
         """Return non-zero holdings from the paper balance (single page, output1)."""
         return parse_balance_holdings(self._balance_payload())
+
+    def get_order_execution(
+        self, order_no: str, trading_date: str, symbol: str
+    ) -> OrderExecution | None:
+        """Query one exact ODNO execution row (prod); absence is UNKNOWN, never zero-fill."""
+        day = trading_date.replace("-", "")
+        payload = self.query(
+            tr_id=self._config.tr_ids.daily_ccld,
+            path=_DAILY_CCLD_PATH,
+            params={
+                "CANO": self._config.account_no,
+                "ACNT_PRDT_CD": self._config.account_pd,
+                "INQR_STRT_DT": day,
+                "INQR_END_DT": day,
+                "SLL_BUY_DVSN_CD": "02",
+                "PDNO": symbol,
+                "CCLD_DVSN": "00",
+                "INQR_DVSN": "00",
+                "INQR_DVSN_3": "00",
+                "ORD_GNO_BRNO": "",
+                "ODNO": order_no,
+                "INQR_DVSN_1": "",
+                "CTX_AREA_FK100": "",
+                "CTX_AREA_NK100": "",
+                "EXCG_ID_DVSN_CD": "KRX",
+            },
+        )
+        return parse_order_execution(payload, order_no)
 
     def get_balance_and_equity(
         self,

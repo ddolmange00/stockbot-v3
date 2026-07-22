@@ -45,7 +45,7 @@ from trade.strategy.ranking.thesis_classifier import classify_thesis
 from trade.strategy.scenario_template import resolve_scenario_template
 from trade.strategy.strategy_spec import resolve_strategy, select_primary_playbook
 from trade.strategy.trade_plan import place_dynamic_ladder
-from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+from trade.strategy.watchlist import SEED_PROVENANCE_TAGS
 
 log = get_logger(__name__)
 
@@ -138,7 +138,8 @@ def write_candidate_file(
                 extra={"error_type": type(exc).__name__, "error": str(exc)},
             )
 
-    # top_n 은 universe-origin 후보만 센다. WATCHLIST_SEED 태그 후보(큐레이션 워치리스트 seed)는
+    # top_n 은 universe-origin 후보만 센다. seed 태그 후보(``SEED_PROVENANCE_TAGS`` — 큐레이션
+    # 워치리스트 seed + KIS 실시간 순위 seed)는
     # top_n 밖 가산 슬롯으로 항상 실린다 — 그러지 않으면 orchestrator가 seed를 ranked 후미에 이어붙일 때
     # (ranked_for_write=[*universe, *seed]) top_n 포화 시 seed가 무음 절단돼 candidate 파일에서 소실되고,
     # 큐레이션 훅의 last_seen 미터치 → stale 오제거 연쇄를 일으킨다(S2-1). seed는 universe 랭킹 뒤에
@@ -147,7 +148,7 @@ def write_candidate_file(
     universe_written = 0
     ladder_split_dist: dict[str, int] = {}  # W2-S4b: situation 별 leg 분배 사유 분포(관측·1줄 집계)
     for r in ranked:
-        is_seed = WATCHLIST_SEED_TAG in r.engine_votes
+        is_seed = not SEED_PROVENANCE_TAGS.isdisjoint(r.engine_votes)
         if not is_seed and universe_written >= top_n:
             continue  # universe 초과분만 절단(뒤따르는 seed는 계속 스캔해 가산 포함)
         item, split_reason = _to_candidate_item(r, prior_thesis)
@@ -397,6 +398,11 @@ def _to_candidate_item(
 
     # 슬라이스 1b: 매매 논리 메타를 결정론적으로 도출해 stamp(trade-inert 분류·랭킹 무영향, 원칙 G).
     # 입력은 이미 만든 candidate_types/playbooks/votes/key_levels — 새 데이터 fetch 없음.
+    # capture_price(완료봉 close = look-ahead-safe) — thesis 의 generic 시나리오 가격이자(아래 재사용)
+    # 사다리 앵커(owner 2026-07-21 설계②: "사다리 앵커=진입가가 아니라 현재가")의 SSOT.
+    _capture_price = (
+        float(bar.close) if math.isfinite(bar.close) and bar.close > 0 else None
+    )
     thesis = classify_thesis(
         ranked.scored.classified.candidate_types,
         ranked.allowed_playbooks,
@@ -406,10 +412,7 @@ def _to_candidate_item(
         playbook_levels=playbook_levels,  # 진입 앵커 paired 우선(watcher 정합, Codex MAJOR-1)
         # S0D S3: playbook 없는 후보의 generic 지지-눌림 시나리오 산출용 현재가(bar.close = capture_price).
         # playbook 있는 후보는 무시(scenario_* byte-identical). 완료봉 close = look-ahead-safe.
-        price=(
-            float(bar.close)
-            if math.isfinite(bar.close) and bar.close > 0 else None
-        ),
+        price=_capture_price,
         # ST5: SCREENER 템플릿 오버라이드(stale/chase 가족) + ST6 template_id 해석 입력.
         scan_strategy=ranked.scan_strategy,
         # W3-5: 매물대 접근 라우팅 입력. NEUTRAL/미판정 → allowed_playbooks 원 순서(byte-identical).
@@ -460,9 +463,17 @@ def _to_candidate_item(
         # 이원화 0). primary 미등록/부재 → situation None → default_even(placement 좌표·필드 byte-identical).
         _ladder_pb = select_primary_playbook(routed_playbooks, style=thesis.style)
         _ladder_spec = resolve_strategy(_ladder_pb) if _ladder_pb else None
+        # owner 2026-07-21 설계②: 사다리 앵커 = 진입가(scenario_entry)가 아니라 현재가(capture_price).
+        # 217590 실사고: anchor=진입가(11,490) 로 build_structures_below 를 돌리면 구조가 [3,020]뿐이지만
+        # anchor=현재가(11,590) 로 돌리면 [11,494, 3,020] 정상 산출된다 — 진입가는 이미 zone 상단으로
+        # 조정된 값이라 그 바로 아래 구조 레벨(예: 11,494)이 "< anchor" 필터에서 빠지기 때문(진입가가
+        # 구조보다 근소하게 아래로 반올림되면 근접 구조를 통째로 잃는다). scenario_entry 는 여전히
+        # "이 후보가 사다리를 시도할 대상인가"의 게이트로만 쓴다 — 좌표 산출 성공이 대상 확정이고, 앵커
+        # 값 자체는 현재가로 분리한다. capture_price 비유한이면 기존 scenario_entry 로 honest 폴백.
+        _ladder_anchor = _capture_price if _capture_price is not None else thesis.scenario_entry
         placement = place_dynamic_ladder(
-            anchor=thesis.scenario_entry,
-            structures_below=build_structures_below(key_levels, anchor=thesis.scenario_entry),
+            anchor=_ladder_anchor,
+            structures_below=build_structures_below(key_levels, anchor=_ladder_anchor),
             atr=bar.atr_14,
             impulse=None,  # 스캔 시점 당일 임펄스 부재(분봉 OHLC PIT 접근 불가) → 되돌림 밴드/invalidation 생략
             situation=(_ladder_spec.situation if _ladder_spec is not None else None),

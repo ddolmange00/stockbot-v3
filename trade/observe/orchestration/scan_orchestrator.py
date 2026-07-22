@@ -111,9 +111,11 @@ from trade.strategy.signals.route.specialist_runner import run_all_specialists
 from trade.strategy.signals.specialists.swing_measurement import swing_measurement_vote
 from trade.strategy.watchlist import (
     CURATION_WRITE_LOCK,
+    REALTIME_SEED_TAG,
     WATCHLIST_SEED_TAG,
     WatchlistCurationStore,
     WatchlistPolicy,
+    WatchlistRecord,
     add_registration,
     evaluate_auto_registration,
     evaluate_removal,
@@ -235,6 +237,8 @@ def run_scan(
     thesis_store: WatchlistStore | None = None,
     watchlist_store: WatchlistCurationStore | None = None,
     watchlist_policy: WatchlistPolicy | None = None,
+    watch_marks_store: WatchlistCurationStore | None = None,
+    realtime_seed_symbols: frozenset[str] | None = None,
     scenario_queue: ScenarioQueueStore | None = None,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
@@ -281,6 +285,12 @@ def run_scan(
     expected_bar_date(YYYY-MM-DD): 스캔 데이터가 반영해야 할 최신 완료 세션. 주입 시 그보다
     오래된 봉만 STALE(주말/공휴일 안전). 라이브 premarket(trading_date=오늘 > 최신 완료봉)에서
     필수 — 미주입 시 레거시(trading_date 대비 1캘린더일) 규칙(기존 호출부 호환).
+
+    realtime_seed_symbols(SH-8.12 그룹 B): KIS 실시간 순위 TR(거래량·등락률 상위 30)에서 온 심볼
+    집합. 워치리스트 seed 와 **같은 seed 레인**으로 흘러 REALTIME_SEED 태그를 달고 candidate 파일에만
+    실린다. ⚠️ universe/quality/scouts/ranked/reject 모집단에는 **절대 섞이지 않는다** — 이 표본은
+    오늘의 등락률/거래량으로 선택된 것이라 모집단에 섞으면 시장 통계(breadth·태그 edge)가 조용히
+    거짓이 된다. 미주입/빈 집합 = 기존 동작 byte-identical.
     """
     if run_id is None:
         run_id = new_run_id()
@@ -349,11 +359,18 @@ def run_scan(
     # 막지 않는다(_BrokenStore 등). ⚠️측정 무결(핵심): seed 는 universe(불변)에 섞이지 않는다 —
     # ``universe``/``quality``/``clean``/``scouts``/``scout_symbols``/``ranked``/reject 모집단은 전부
     # universe-only 그대로다. seed 는 별도 scored_seed 로 처리돼 랭킹 뒤에 이어붙고 파일에만 실린다.
+    # SH-8.12 그룹 B: 여기에 **실시간 순위 seed**(KIS 거래량/등락률 상위 30)가 합류한다. 어제 완료봉
+    # universe 는 "지금 터지고 있는 종목"을 정의상 못 본다 — 그 축을 additive 로 얹는 유일한 지점이
+    # 이 seed seam 이다(universe 를 순위 TR 로 **대체**하는 것은 금지 — 30종목 universe 로 쪼그라들고
+    # breadth 는 영구 STRONG 거짓값이 된다. 근거·회귀가드 = kis_ranking 모듈 docstring 및
+    # tests/unit/test_kis_ranking.py::TestBreadthReplacementIsUnsafe).
     seed_scouts: list[ScoutResult] = []
     seed_symbol_set: frozenset[str] = frozenset()
-    if watchlist_store is not None:
+    seed_watchlist_symbols: frozenset[str] = frozenset()
+    seed_realtime_symbols: frozenset[str] = frozenset()
+    if watchlist_store is not None or realtime_seed_symbols:
         try:
-            seed_scouts, seed_symbol_set = _prepare_seed_scouts(
+            seed_scouts, seed_watchlist_symbols, seed_realtime_symbols = _prepare_seed_scouts(
                 watchlist_store,
                 raw=raw,
                 universe=universe,
@@ -361,13 +378,16 @@ def run_scan(
                 provider_name=provider.name,
                 expected_bar_date=resolved_expected_bar_date,
                 status_provider=status_provider,
+                realtime_symbols=realtime_seed_symbols or frozenset(),
             )
+            seed_symbol_set = seed_watchlist_symbols | seed_realtime_symbols
         except Exception as exc:  # seed 는 파생 감시 층 — 절대 후보 산출 abort 금지(fail-soft)
             log.warning(
-                "watchlist_seed_failed",
+                "seed_preparation_failed",
                 extra={"error_type": type(exc).__name__, "error": str(exc)},
             )
-            seed_scouts, seed_symbol_set = [], frozenset()
+            seed_scouts = []
+            seed_symbol_set = seed_watchlist_symbols = seed_realtime_symbols = frozenset()
 
     # intraday rate-limit cap: only the top scouts get the expensive minute-bar fetch. The key
     # MUST match candidate_ranker.rank exactly — (-round(scout_score, 2), symbol) — so this prefix
@@ -487,11 +507,18 @@ def run_scan(
                 "swing_measurement_failed",
                 extra={"symbol": sc.symbol, "error_type": type(exc).__name__, "error": str(exc)},
             )
-        # S2-c: seed-origin 후보엔 WATCHLIST_SEED provenance 태그 부착(engine_votes 채널·측정 층화용).
+        # S2-c: seed-origin 후보엔 provenance 태그 부착(engine_votes 채널·측정 층화용).
         # family_scores/raw_factors 비움 → 랭킹·factor snapshot 무영향. seed 는 별도 리스트로 분리해
         # universe 측정/랭킹(scored·ranked)에 유입되지 않게 한다.
+        # 소스별로 **다른 태그**를 붙인다(SH-8.12): 워치리스트 seed 는 큐레이션이 올린 것이고 실시간
+        # 순위 seed 는 스캔이 장중에 발견한 것이라 계보가 다르다 — 하나로 합치면 scenario_intake 의
+        # lane 축이 "워치리스트에 등록된 적 없는 종목을 watchlist 로" 보고하는 거짓이 된다.
+        # 두 소스에 동시에 걸린 심볼은 태그가 둘 다 붙는다(사실 그대로).
         if sc.symbol in seed_symbol_set:
-            votes.append(_watchlist_seed_vote())
+            if sc.symbol in seed_watchlist_symbols:
+                votes.append(_watchlist_seed_vote())
+            if sc.symbol in seed_realtime_symbols:
+                votes.append(_realtime_seed_vote())
             scored_seed.append(ScoredCandidate(classified=classified, specialist_votes=votes))
         else:
             scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
@@ -727,17 +754,26 @@ def run_scan(
 
     # S2 (D2): update the durable watchlist CURATION SSOT from the just-written candidate file.
     # Gate = store-injection (opt-in). The MEASUREMENT scan (WATCH_UNIVERSE small-caps, Q6) is
-    # skipped STRUCTURALLY: run_measurement_scan_once never threads a watchlist_store, so store is
-    # None there. (⚠️S2-c: the earlier ``and universe_params is None`` guard would leave curation
-    # DORMANT in production — execute_live_scan passes non-None universe_params via P3-4 env tuning
-    # [_load_universe_params]; the store-injection gate is the correct production discriminator and
-    # decouples curation from threshold tuning.) Fail-soft + trade-inert: writes a scanner-private
-    # curation store only.
+    # skipped STRUCTURALLY for registration/removal: run_measurement_scan_once never threads a
+    # watchlist_store, so store is None there (prevents small-cap measurement candidates from
+    # auto-registering into the trading watchlist). (⚠️S2-c: the earlier ``and universe_params is
+    # None`` guard would leave curation DORMANT in production — execute_live_scan passes non-None
+    # universe_params via P3-4 env tuning [_load_universe_params]; the store-injection gate is the
+    # correct production discriminator and decouples curation from threshold tuning.) Fail-soft +
+    # trade-inert: writes a scanner-private curation store only.
     if watchlist_store is not None:
         _update_watchlist_curation(
             watchlist_store, path, policy=watchlist_policy, run_id=run_id,
             bars=raw,  # universe bulk 스냅샷 — 워치 EOD 마크·capture_price 폴백(추가 콜 0)
             observe_dir=output_dir.parent,  # intake_summary(line 668) 동형 — 테스트 tmp 격리
+        )
+    elif watch_marks_store is not None:
+        # SH-8.6: MEASUREMENT 슬롯(16:10-23:59 KST)이 그날의 완료봉을 최초로 잡는 경로다(정규 거래
+        # 스캔은 15:20 창 마감이라 당일 종가가 아직 미완료봉). 등록/제거(위 분기)는 여전히 스킵하되
+        # (코호트 오염 방지 — 위 주석), 이미 등록된 워치 심볼의 EOD 마크만 read-only 로 최신화한다.
+        _refresh_watch_marks(
+            watch_marks_store, raw, trading_date=trading_date, observe_dir=output_dir.parent,
+            run_id=run_id,
         )
 
     report = ScanReport(
@@ -992,24 +1028,76 @@ def _update_watchlist_curation(
         #    추가 API 콜 0: bars 는 이번 스캔이 이미 fetch 한 스냅샷. active 심볼만·bulk 에 없는
         #    심볼(정지·상폐 등)은 정직 생략(날조 금지). surface_export 가 current_price 폴백 소비.
         if bars is not None:
-            eod_marks = {
-                sym: {"close": bar.close, "trading_date": bar.trading_date}
-                for sym, rec in records.items()
-                if rec.active and (bar := bars.get(sym)) is not None
-                and isinstance(bar.close, (int, float)) and math.isfinite(bar.close) and bar.close > 0
-            }
-            write_json(
-                watch_marks_path(observe_dir),  # None = 전역 기본·테스트는 tmp 주입(intake_summary 동형)
-                {
-                    "schema_version": "watch_marks.v1",
-                    "generated_at_utc": utc_now_iso(),
-                    "trading_date": trading_date,
-                    "marks": eod_marks,
-                },
-            )
+            _write_watch_marks(records, bars, trading_date=trading_date, observe_dir=observe_dir)
     except Exception as exc:  # curation is a derived layer — never abort candidate production
         log.warning(
             "watchlist_curation_failed",
+            extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
+        )
+
+
+def _compute_eod_marks(
+    records: dict[str, WatchlistRecord], bars: dict[str, BarData]
+) -> dict[str, dict[str, Any]]:
+    """활성 워치 심볼 x universe bulk(bars) 조인 → {symbol: {close, trading_date}}. bulk 에 없는
+    심볼(정지·상폐 등)은 정직 생략(날조 금지). ``_update_watchlist_curation``·``_refresh_watch_marks``
+    공유(SSOT — 이원화 금지)."""
+    return {
+        sym: {"close": bar.close, "trading_date": bar.trading_date}
+        for sym, rec in records.items()
+        if rec.active and (bar := bars.get(sym)) is not None
+        and isinstance(bar.close, (int, float)) and math.isfinite(bar.close) and bar.close > 0
+    }
+
+
+def _write_watch_marks(
+    records: dict[str, WatchlistRecord],
+    bars: dict[str, BarData],
+    *,
+    trading_date: str,
+    observe_dir: Path | None,
+) -> None:
+    """``watch_marks_path`` 에 {schema_version, generated_at_utc, trading_date, marks} 영속(atomic
+    overwrite). raise 하지 않음 — 호출자(둘 다 fail-soft try 블록 안)가 감싼다."""
+    eod_marks = _compute_eod_marks(records, bars)
+    write_json(
+        watch_marks_path(observe_dir),  # None = 전역 기본·테스트는 tmp 주입(intake_summary 동형)
+        {
+            "schema_version": "watch_marks.v1",
+            "generated_at_utc": utc_now_iso(),
+            "trading_date": trading_date,
+            "marks": eod_marks,
+        },
+    )
+
+
+def _refresh_watch_marks(
+    watchlist_store: WatchlistCurationStore,
+    bars: dict[str, BarData],
+    *,
+    trading_date: str,
+    observe_dir: Path | None,
+    run_id: str,
+) -> None:
+    """워치 EOD 종가 마크만 갱신 — 큐레이션(등록/제거) 무접촉(SH-8.6·측정 스캔 전용 경로).
+
+    ``watchlist_store`` 는 read-only(``store.load()`` 만 — 등록/제거는 정규 거래 스캔의
+    ``_update_watchlist_curation`` 에서만 일어난다). 측정 스캔(MEASUREMENT 슬롯, 평일 16:10-23:59
+    KST)이 그날의 완료봉을 최초로 잡는 경로다: 정규 거래 스캔(premarket/intraday)은 마지막 창이
+    15:20 마감이라 당일 종가가 아직 미완료봉이고, 측정 스캔의 ``watchlist_store`` 는 코호트 오염
+    방지(Q6 — WATCH_UNIVERSE 소형주가 거래 큐레이션에 자동등록되는 것 차단)를 위해 구조적으로
+    미주입이었다 — 이 함수는 등록/제거는 건드리지 않고 마크만 최신화해 "장 마감 후 워치리스트가
+    당일 종가를 보여야 한다"를 만족시킨다. ``bars`` 의 ``trading_date`` 정확성은 provider 층
+    (``KrxBarProvider`` → ``trade.shared.market_session.latest_completed_session``)이 이미 보장하므로
+    여기서 날짜 판정을 재구현하지 않는다(이원화 금지) — 실패는 삼킨다(``_update_watchlist_curation``
+    과 동형 fail-soft: 마크 갱신 실패가 측정 스캔 산출을 절대 막지 않음).
+    """
+    try:
+        records = watchlist_store.load()
+        _write_watch_marks(records, bars, trading_date=trading_date, observe_dir=observe_dir)
+    except Exception as exc:  # marks refresh is a derived layer — never abort scan production
+        log.warning(
+            "watch_marks_refresh_failed",
             extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
         )
 
@@ -1180,8 +1268,27 @@ def _watchlist_seed_vote() -> SpecialistVote:
     )
 
 
+def _realtime_seed_vote() -> SpecialistVote:
+    """실시간 순위 seed 후보에 REALTIME_SEED provenance 태그를 싣는 specialist vote(SH-8.12 그룹 B).
+
+    ``_watchlist_seed_vote`` 동형(family_scores/raw_factors/key_levels 비움 → 랭킹·factor snapshot
+    무영향). 별도 태그인 이유 = 두 seed 의 계보가 다르고, 측정 소비자가 "오늘 등락률로 선택된 표본"
+    (selection bias 축)을 따로 식별할 수 있어야 하기 때문이다(tag_verdict 가 forward 모집단에서 제외).
+    """
+    return SpecialistVote(
+        engine_name="realtime_rank_seed",
+        family_scores={},
+        votes=[REALTIME_SEED_TAG],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+        raw_factors={},
+    )
+
+
 def _prepare_seed_scouts(
-    store: WatchlistCurationStore,
+    store: WatchlistCurationStore | None,
     *,
     raw: dict[str, BarData],
     universe: dict[str, BarData],
@@ -1189,31 +1296,51 @@ def _prepare_seed_scouts(
     provider_name: str,
     expected_bar_date: str | None,
     status_provider: StockStatusProvider | None,
-) -> tuple[list[ScoutResult], frozenset[str]]:
-    """워치리스트 active 심볼 중 universe 탈락분을 seed scout 로 준비(S2-c·통점 b).
+    realtime_symbols: frozenset[str] = frozenset(),
+) -> tuple[list[ScoutResult], frozenset[str], frozenset[str]]:
+    """universe 탈락분 중 **감시할 이유가 있는 심볼**을 seed scout 로 준비(S2-c·통점 b).
 
-    반환 ``(seed_scouts, seed_symbol_set)``. 파이프라인: active 심볼 → universe 이미 통과분 제외 →
-    raw 스냅샷 조인(부재 = honest-skip 로그) → quality gate(corrupt/stale 손상 데이터로 시나리오
-    산출 금지) → scout 스코어링(**임계 없음** min_rvol=0/min_score=0 — 오늘 hotness 무관 감시가 목적
-    이므로 점수만 산출하고 게이트하지 않음) → 거래불가 HARD 제외(거래정지/관리·universe 동형).
+    두 seed 소스가 같은 파이프라인을 공유한다(이원화 0):
 
-    같은 store 인스턴스에서 로드(러너가 주입·파일 이중 읽기 최소화). universe(측정 모집단)는 전혀
-    건드리지 않는다 — seed 는 별도 리스트로만 흐른다. 호출부가 fail-soft 로 감싼다.
+    - ``store``(워치리스트 큐레이션 active 심볼) — S2-c·통점 b
+    - ``realtime_symbols``(KIS 실시간 순위 TR 상위 30 = "지금 터지고 있는 종목", SH-8.12 그룹 B)
+
+    반환 ``(seed_scouts, watchlist_seed_symbols, realtime_seed_symbols)`` — provenance 태그가 소스마다
+    달라야 하므로(WATCHLIST_SEED vs REALTIME_SEED) 집합을 **분리해서** 돌려준다. 두 소스에 동시에
+    걸린 심볼은 양쪽 집합에 모두 들어가고 태그도 둘 다 붙는다(사실 그대로 — 어느 하나를 지우면
+    계보가 거짓이 된다).
+
+    파이프라인: seed 후보 심볼 → universe 이미 통과분 제외 → raw 스냅샷 조인(부재 = honest-skip
+    로그) → quality gate(corrupt/stale 손상 데이터로 시나리오 산출 금지) → scout 스코어링
+    (**임계 없음** min_rvol=0/min_score=0 — 오늘 hotness 무관 감시가 목적이므로 점수만 산출하고
+    게이트하지 않음) → 거래불가 HARD 제외(거래정지/관리·universe 동형).
+
+    ⚠️ **측정 무결(불변식)**: universe(측정 모집단)는 전혀 건드리지 않는다 — seed 는 별도 리스트로만
+    흐른다. 특히 실시간 순위 seed 는 **오늘의 등락률/거래량으로 선택된 표본**이라 universe/breadth
+    모집단에 섞이면 selection bias 로 시장 통계가 조용히 거짓이 된다(``kis_ranking`` 모듈 docstring ·
+    ``TestBreadthReplacementIsUnsafe``). 호출부가 fail-soft 로 감싼다.
     """
-    records = store.load()
-    active = store.active_symbols(records)
+    watchlist_wanted: frozenset[str] = frozenset()
+    if store is not None:
+        # 같은 store 인스턴스에서 로드(러너가 주입·파일 이중 읽기 최소화).
+        watchlist_wanted = frozenset(store.active_symbols(store.load()))
     seed_extra: dict[str, BarData] = {}
-    for sym in active:
+    for sym in sorted(watchlist_wanted | realtime_symbols):
         if sym in universe:
             continue  # 이미 정상 펀넬 통과(중복 처리 방지)
         bar = raw.get(sym)
         if bar is None:
-            # honest-skip: raw 스냅샷에 없음(상장폐지·데이터 결손·정지) → BarData 합성 불가·워치 잔존.
-            log.info("watchlist_seed_skipped_absent", extra={"symbol": sym})
+            # honest-skip: raw 스냅샷에 없음(상장폐지·데이터 결손·정지·순위 TR 에만 있는 신규상장)
+            # → BarData 합성 불가. 어느 층이 왜 떨궜는지 로그로 남긴다(조용한 drop 금지).
+            log.info(
+                "seed_skipped_absent_from_raw",
+                extra={"symbol": sym, "watchlist": sym in watchlist_wanted,
+                       "realtime": sym in realtime_symbols},
+            )
             continue
         seed_extra[sym] = bar
     if not seed_extra:
-        return [], frozenset()
+        return [], frozenset(), frozenset()
     seed_quality = check_quality(
         seed_extra, trading_date, provider=provider_name, expected_bar_date=expected_bar_date,
     )
@@ -1229,7 +1356,8 @@ def _prepare_seed_scouts(
                 continue  # 거래정지/관리/정리매매 seed 는 감시 시나리오 무의미(universe HARD 필터 동형)
             kept.append(sc)
         seed_scouts = kept
-    return seed_scouts, frozenset(sc.symbol for sc in seed_scouts)
+    kept_symbols = frozenset(sc.symbol for sc in seed_scouts)
+    return seed_scouts, kept_symbols & watchlist_wanted, kept_symbols & realtime_symbols
 
 
 def _collect_reject_records(

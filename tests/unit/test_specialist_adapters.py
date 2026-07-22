@@ -266,7 +266,7 @@ def test_gapdown_detected_mapping(monkeypatch):
     )
     vote = adapters.gapdown_reclaim_engine(_classified(_short_history()))
     assert vote.votes == ["GAPDOWN_RECLAIM_DETECTED"]
-    assert vote.key_levels == {}  # detector exposes no clean support/resistance — honest omit
+    assert vote.key_levels == {"support": pytest.approx(_short_history()[-1].low)}
     assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert vote.activation_conditions == ["rvol_confirm"]
     assert vote.family_scores == {}

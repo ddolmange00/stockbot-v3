@@ -60,8 +60,9 @@ def oversold_reversal_engine(classified: ClassifiedCandidate) -> SpecialistVote:
 def gapdown_reclaim_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     """Gap-down-reclaim (gapped down, recovered intraday) → vote.
 
-    The detector exposes no clean support/resistance level (only gap/recovery facts),
-    so key_levels is left empty rather than fabricating one.
+    A successful reclaim's completed signal-bar low is the observed invalidation/support boundary:
+    losing it invalidates the failed-breakdown thesis. Stamp that factual bar value so S07's
+    support-only watcher does not receive entry authority with no executable trigger.
     """
     hist = classified.completed_daily_history
     if hist is None:
@@ -74,11 +75,13 @@ def gapdown_reclaim_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     if not result.is_gapdown_reclaim:
         return _evaluated_false("gapdown_reclaim_engine", "GAPDOWN_RECLAIM")
 
+    signal_low = hist[-1].low
+    key_levels = {"support": float(signal_low)} if signal_low > 0 else {}
     return SpecialistVote(
         engine_name="gapdown_reclaim_engine",
         family_scores={},
         votes=["GAPDOWN_RECLAIM_DETECTED"],
-        key_levels={},
+        key_levels=key_levels,
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
         allowed_playbooks=[],  # SL1b: GAPDOWN_RECLAIM_DETECTED 태그가 랭커 매트릭스 재구성으로 부여

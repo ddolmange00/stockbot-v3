@@ -6,10 +6,19 @@ kr_flow_state, + raw metrics(provenance 동결). ★ scan_orchestrator 의 bread
 대체·확장 — market_regime(str)은 병행 유지(RG-M1 breadth_cohort 보존), MarketContext 는 그 superset 으로
 provenance.market_context 에 stamp. board sub-state 는 soft cohort 축(랭킹 무영향·hard gate 아님).
 설계 = flow/03/plan/00_layer_design.md §1.3 + 02_substate_impl.md. sector/theme/microstructure 는 후속.
+
+SH-8.9(owner 2026-07-22 "비어있으면 알아서 채워넣게 해야하는거 아니야?"): ``build_market_context``
+는 이제까지 scan_orchestrator 안에서만 호출됐다 — 스캔이 안 돌면(재기동 직후·야간) 계산할 데이터
+(index_history_cache_path 캐시에 264봉 이상)가 이미 있어도 아무도 계산을 안 시켜 "오늘의 판"이 구조적
+으로 빈칸이었다. 아래 ``refresh_market_context_cache_fallback``가 스캔-비의존 데몬 진입점이다 — 저장된
+지수 캐시만으로(네트워크 fetch 0) 같은 builder 를 호출해 별도 경로(``market_context_fallback_path``)에
+영속한다. 후보 파일에 market_context 가 있으면 그쪽이 항상 우선(surface_export._read_market_context 가
+후보 파일 부재/공백일 때만 이 폴백을 읽는다 — 스캔 시점 사실이 캐시-재계산보다 정확).
 """
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from trade.shared.contracts.market_context import BoardContext, MarketContext
@@ -20,13 +29,18 @@ from trade.shared.quant.market_regime import (
     compute_trend_state,
     compute_volatility_state,
 )
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
     from trade.shared.contracts.daily_bar import DailyBar
     from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
+
+logger = logging.getLogger(__name__)
 
 # health(STRONG/NORMAL/WEAK/DETERIORATING) → breadth_state. NORMAL 은 4종(broad_strength/
 # narrow_strength/broad_weakness/washout_rebound) 어디에도 안 맞는 중립이라 None.
@@ -96,15 +110,36 @@ def build_market_context(
     if breadth is not None:
         sources["breadth"] = "market_breadth(KR통합)"
     if kospi_index_bars is not None or kosdaq_index_bars is not None:
-        sources["index_regime"] = "krx_index_ohlcv"
+        sources["index_regime"] = "kis_index_cache(SH-8.11) / krx 폴백"
     if kospi_flow_days is not None or kosdaq_flow_days is not None:
-        sources["investor_flow"] = "krx_investor_flow"
+        sources["investor_flow"] = "kis_market_investor(FHPTJ04040000) / krx_investor_flow 폴백"
+    # SH-8.16(owner 2026-07-22): 레짐이 **아예 비었으면**(breadth·index·flow 세 축 모두 두 board 다
+    # 결손 → 표시할 판이 없음) 껍데기 대신 사유를 남긴다. 한 축이라도 실값이면 None(정상 산출 —
+    # 정상 case 는 to_dict 에서 blank_reason 생략돼 byte-identical). "왜 비었는지"는 소스 provider 의
+    # blank_reasons/로그에 상세가 있고(KIS·KRX 어디서 죽었는지), 여기는 그 상위 요약이다.
+    blank_reason: str | None = None
+    if not _has_any_regime_signal(kospi) and not _has_any_regime_signal(kosdaq):
+        blank_reason = (
+            "시장 레짐 미산출 — breadth·지수 일봉·투자자 수급 입력이 두 board 모두 결손"
+            "(스캔 데이터 소스 실패 또는 캐시 미충전). 상세 사유는 board_context provider "
+            "blank_reasons/로그 참조."
+        )
     return MarketContext(
         asof_session=asof_session,
         computed_at_utc=computed_at_utc,
         kospi=kospi,
         kosdaq=kosdaq,
         data_sources=sources,
+        blank_reason=blank_reason,
+    )
+
+
+def _has_any_regime_signal(board: BoardContext) -> bool:
+    """board 에 표시 가능한 레짐 신호가 하나라도 있는가(breadth/trend/vol/composite/kr_flow)."""
+    return any(
+        getattr(board, attr) is not None
+        for attr in ("breadth_state", "trend_state", "volatility_state",
+                     "composite_regime", "kr_flow_state")
     )
 
 
@@ -180,3 +215,74 @@ def _board_context(
         foreign_net_z20=foreign_net_z20,
         flow_metrics=flow_metrics,
     )
+
+
+# ── SH-8.9 스캔-비의존 폴백 ────────────────────────────────────────────────────────────────
+# env MARKET_CONTEXT_FALLBACK_SEC 로 조정 가능(러너 스케줄러 폴 주기). 지수 캐시는 완료봉(일봉)만
+# 갱신되므로 60s 폴은 과함 — fingerprint 로 무변경 재계산은 skip 되지만, 스레드 자체의 기본 주기는
+# 낮춰(5분) 불필요한 파일 I/O 를 아낀다. 값은 owner 조정 전 임시 상수(SSOT=이 자리 하나).
+DEFAULT_MARKET_CONTEXT_FALLBACK_POLL_SEC = 300.0
+
+
+def _index_bars_from_cache(state_dir: str | Path, market: str) -> list[DailyBar]:
+    """저장된 지수 캐시(index_history_cache_path) → 시간오름차순 DailyBar[]. 네트워크 0(read-only)."""
+    from trade.observe.market_context.krx_index_history import cache_to_bars, load_cache
+    from trade.shared.paths import index_history_cache_path
+
+    cache = load_cache(index_history_cache_path(market, state_dir))
+    return cache_to_bars(cache)
+
+
+def refresh_market_context_cache_fallback(
+    state_dir: str | Path, *, now=None,
+) -> dict | None:
+    """SH-8.9 데몬 진입점: 저장된 지수 캐시만으로 MarketContext 를 계산해 별도 경로에 영속.
+
+    breadth/투자자수급은 스캔 전용 입력이라 이 경로에선 항상 None(honest — 지수 board sub-state만
+    채움). fingerprint(board 별 최신 봉 날짜+봉수)가 안 바뀌면 재계산·재기록을 skip(불필요한 write
+    churn 방지). 절대 raise 하지 않는다(데몬 fail-soft 계약 — interpretation_brief.
+    refresh_interpretation_brief 동형 패턴).
+
+    반환 = 현재 폴백 dict(계산 실패/캐시 부재 = 구 폴백 유지 또는 None). ``source_fingerprint``·
+    ``kospi_bar_count``·``kosdaq_bar_count``·``computed_at_utc`` 를 함께 영속해 표시층이 "언제·몇
+    봉으로 계산됐는지" 정직 표기할 수 있게 한다(owner 2026-07-22: "실시간인지 과거인지 알 수 없다").
+    """
+    from trade.shared.paths import market_context_fallback_path
+
+    out_path = market_context_fallback_path(state_dir)
+    try:
+        kospi_bars = _index_bars_from_cache(state_dir, "KOSPI")
+        kosdaq_bars = _index_bars_from_cache(state_dir, "KOSDAQ")
+        fp = (
+            f"kospi:{kospi_bars[-1].date if kospi_bars else None}:{len(kospi_bars)}"
+            f"|kosdaq:{kosdaq_bars[-1].date if kosdaq_bars else None}:{len(kosdaq_bars)}"
+        )
+        cached = read_json_or_none(out_path)
+        if isinstance(cached, dict) and cached.get("source_fingerprint") == fp:
+            return cached  # 캐시 불변 — 재계산 skip(interpretation_brief 동형 fingerprint 캐시)
+        if not kospi_bars and not kosdaq_bars:
+            # 계산할 봉 자체가 아직 없음(warmup 전) — honest: 새로 쓰지 않고 구 폴백(있으면) 유지.
+            return cached if isinstance(cached, dict) else None
+        mc = build_market_context(
+            None,
+            asof_session=market_trading_date("KR", now),
+            computed_at_utc=utc_now_iso(),
+            kospi_index_bars=kospi_bars or None,
+            kosdaq_index_bars=kosdaq_bars or None,
+        ).to_dict()
+        mc["source_fingerprint"] = fp
+        mc["kospi_bar_count"] = len(kospi_bars)
+        mc["kosdaq_bar_count"] = len(kosdaq_bars)
+        write_json(out_path, mc)
+        logger.info(
+            "market_context_fallback: 재계산(kospi_bars=%d kosdaq_bars=%d)",
+            len(kospi_bars), len(kosdaq_bars),
+        )
+        return mc
+    except Exception as exc:  # 데몬 무중단 계약
+        logger.warning("market_context_fallback refresh skipped (fail-soft): %s", exc)
+        try:
+            cached = read_json_or_none(out_path)
+            return cached if isinstance(cached, dict) else None
+        except Exception:
+            return None

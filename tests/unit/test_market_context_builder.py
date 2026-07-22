@@ -2,10 +2,16 @@
 
 import datetime
 
+from trade.observe.market_context.krx_index_history import save_cache
 from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
-from trade.observe.market_context.market_context_builder import build_market_context
+from trade.observe.market_context.market_context_builder import (
+    build_market_context,
+    refresh_market_context_cache_fallback,
+)
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.market_context import MarketContext
+from trade.shared.paths import index_history_cache_path, market_context_fallback_path
+from trade.shared.utils.atomic_json import read_json_or_none
 from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
 
@@ -53,6 +59,17 @@ def test_none_breadth_honest_empty():
     assert mc.kospi.confidence == 0.0
     assert mc.kospi.breadth_state is None
     assert mc.data_sources == {}
+    # SH-8.16: 세 축 전부 결손 = 껍데기가 아니라 "왜 비었는지" 사유를 싣는다(round-trip 보존).
+    assert mc.blank_reason is not None and "레짐 미산출" in mc.blank_reason
+    assert "blank_reason" in mc.to_dict()
+    assert MarketContext.from_dict(mc.to_dict()) == mc
+
+
+def test_blank_reason_absent_when_any_signal_present():
+    # breadth 만 있어도 표시할 판이 있으므로 blank_reason=None → to_dict 에서 생략(byte-identical).
+    mc = build_market_context(_snap("STRONG", 2.5), "d", "t")
+    assert mc.blank_reason is None
+    assert "blank_reason" not in mc.to_dict()
 
 
 def test_confidence_one_of_seven():
@@ -89,7 +106,7 @@ def test_index_bars_fill_trend_vol_composite():
     assert mc.kospi.composite_regime is not None and mc.kospi.composite_regime.startswith("bull_")
     assert mc.kospi.trend_metrics is not None and "vote" in mc.kospi.trend_metrics
     assert mc.kospi.vol_metrics is not None
-    assert mc.data_sources.get("index_regime") == "krx_index_ohlcv"
+    assert mc.data_sources.get("index_regime") == "kis_index_cache(SH-8.11) / krx 폴백"
     assert mc.kospi.confidence > 1.0 / 7  # breadth 1 + trend/vol 2 = 3/7
 
 
@@ -142,7 +159,9 @@ def test_flow_days_fill_kr_flow_state():
     assert mc.kospi.kr_flow_state == "foreign_accum"
     assert mc.kospi.foreign_net_z20 is not None and mc.kospi.foreign_net_z20 > 1.0
     assert mc.kospi.flow_metrics is not None
-    assert mc.data_sources.get("investor_flow") == "krx_investor_flow"
+    assert mc.data_sources.get("investor_flow") == (
+        "kis_market_investor(FHPTJ04040000) / krx_investor_flow 폴백"
+    )
     assert mc.kosdaq.kr_flow_state is None  # kosdaq flow 미제공 → None
     # round-trip (raw provenance 보존)
     assert MarketContext.from_dict(mc.to_dict()) == mc
@@ -180,3 +199,87 @@ def test_load_board_flow_state(tmp_path):
     assert load_board_flow_state(p, "kosdaq") == "neutral"
     p.write_text("corrupt{{{")
     assert load_board_flow_state(p) is None  # 파손 = None
+
+
+# ── SH-8.9: 스캔-비의존 시장 레짐 폴백 ────────────────────────────────────────────────────
+def _write_index_cache(
+    tmp_path, market: str, *, n: int = 270, start: float = 2000.0, step: float = 2.0
+) -> None:
+    """index_history_cache_path 형식([o,h,l,c] 캐시)으로 n 거래일치 상승추세 봉을 직접 write."""
+    cache: dict[str, list[float] | None] = {}
+    p = start
+    for i in range(n):
+        o, c = p, p + step
+        hi = max(o, c) * 1.008
+        lo = min(o, c) * 0.992
+        d = (datetime.date(2024, 1, 1) + datetime.timedelta(days=i)).strftime("%Y%m%d")
+        cache[d] = [o, hi, lo, c]
+        p = c
+    save_cache(index_history_cache_path(market, tmp_path), cache, idx_name=market)
+
+
+def test_refresh_market_context_cache_fallback_no_cache_returns_none(tmp_path):
+    """지수 캐시 자체가 없으면(warmup 전) 폴백 파일을 새로 쓰지 않고 None 반환(honest — 위조 금지)."""
+    result = refresh_market_context_cache_fallback(tmp_path)
+    assert result is None
+    assert not market_context_fallback_path(tmp_path).exists()
+
+
+def test_refresh_market_context_cache_fallback_computes_from_cache(tmp_path):
+    """owner 결함 재현: 스캔이 한 번도 안 돌아도(candidate 파일 0건) 저장된 지수 캐시만으로 코스피/
+    코스닥 trend/vol/composite 가 null 이 아닌 값으로 채워진다."""
+    _write_index_cache(tmp_path, "KOSPI", n=270)
+    _write_index_cache(tmp_path, "KOSDAQ", n=266)
+    result = refresh_market_context_cache_fallback(tmp_path)
+    assert result is not None
+    assert result["kospi"]["trend_state"] == "bull"
+    assert result["kospi"]["volatility_state"] is not None
+    assert result["kospi"]["composite_regime"] is not None
+    assert result["kosdaq"]["trend_state"] == "bull"
+    assert result["kospi_bar_count"] == 270
+    assert result["kosdaq_bar_count"] == 266
+    assert result["source_fingerprint"]
+    assert result["computed_at_utc"]
+    # 파일이 실제로 영속됐고 표면이 그대로 읽을 수 있다(surface_export._load_market_context_cache_fallback).
+    # JSON 왕복은 tuple(sector_leaders/theme_hot 빈 튜플)을 list 로 바꾸므로 같은 왕복을 거쳐 비교.
+    import json
+
+    on_disk = read_json_or_none(market_context_fallback_path(tmp_path))
+    assert on_disk == json.loads(json.dumps(result))
+
+
+def test_refresh_market_context_cache_fallback_below_min_bars_honest_none_state(tmp_path):
+    """264봉 미만(라벨 불가)이면 board sub-state 는 None 이지만 함수는 여전히 폴백 dict 를 반환한다
+    (봉 수가 부족한 것과 캐시 자체가 없는 것[None 반환]은 다른 경우)."""
+    _write_index_cache(tmp_path, "KOSPI", n=100)
+    result = refresh_market_context_cache_fallback(tmp_path)
+    assert result is not None
+    assert result["kospi"]["trend_state"] is None  # honest — 라벨 불가
+    assert result["kospi_bar_count"] == 100
+
+
+def test_refresh_market_context_cache_fallback_partial_board(tmp_path):
+    """한쪽 board 캐시만 있으면 그 board 만 채워지고 다른 board 는 honest None(2단계 board 독립 설계)."""
+    _write_index_cache(tmp_path, "KOSPI", n=270)
+    result = refresh_market_context_cache_fallback(tmp_path)
+    assert result["kospi"]["trend_state"] == "bull"
+    assert result["kosdaq"]["trend_state"] is None
+    assert result["kosdaq_bar_count"] == 0
+
+
+def test_refresh_market_context_cache_fallback_skips_recompute_when_unchanged(tmp_path):
+    """fingerprint(최신 봉 날짜+봉수)가 안 바뀌면 재계산·재기록을 skip(interpretation_brief 동형)."""
+    _write_index_cache(tmp_path, "KOSPI", n=270)
+    first = refresh_market_context_cache_fallback(tmp_path)
+    second = refresh_market_context_cache_fallback(tmp_path)
+    assert first["computed_at_utc"] == second["computed_at_utc"]  # 재계산 안 됨(같은 시각 유지)
+    assert first["source_fingerprint"] == second["source_fingerprint"]
+
+
+def test_refresh_market_context_cache_fallback_never_raises(tmp_path, monkeypatch):
+    """데몬 fail-soft 계약: 지수 캐시 파일이 손상돼도 raise 하지 않는다(구 폴백 유지 또는 None)."""
+    bad = index_history_cache_path("KOSPI", tmp_path)
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("corrupt{{{", encoding="utf-8")
+    result = refresh_market_context_cache_fallback(tmp_path)  # raise 없이 반환
+    assert result is None

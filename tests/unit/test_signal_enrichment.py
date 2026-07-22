@@ -497,6 +497,7 @@ def test_intraday_vote_pullback_retest_qualifies_near_vwap_off_high():
     assert v is not None
     assert TAG_INTRADAY_PULLBACK_RETEST in v.votes  # SL1b: 이 태그가 INTRADAY_PULLBACK_RETEST 부여를 재구성
     assert TAG_INTRADAY_MOMENTUM_CHASE not in v.votes  # 상호배타(구조적)
+    assert v.key_levels["support"] > 0
 
 
 def test_intraday_vote_pullback_retest_excluded_when_near_high():

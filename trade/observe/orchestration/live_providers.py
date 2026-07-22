@@ -11,7 +11,11 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from trade.observe.market_context.krx_index_history import build_regime_bar_source
+from trade.observe.market_context.krx_index_history import (
+    RECENT_RETRY_TRADING_DAYS_DEFAULT,
+    build_kis_krx_regime_bar_source,
+    build_regime_bar_source,
+)
 from trade.observe.orchestration.scan_orchestrator import (
     StockStatusProvider,
 )
@@ -25,6 +29,9 @@ from trade.observe.providers.kis_krx_fallback import KisKrxFallbackBackend
 from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
 from trade.observe.providers.kis_quote_feed import build_quote_client
 from trade.observe.providers.kis_stock_status_provider import KisStockStatusProvider
+from trade.observe.providers.kis_supply_short_providers import (
+    build_kis_krx_supply_flow_provider,
+)
 from trade.observe.providers.krx_bar_provider import KrxBarProvider
 from trade.observe.providers.krx_board_context import KrxBoardContextProvider
 from trade.observe.providers.krx_breadth_provider import KrxMarketBreadthProvider
@@ -32,6 +39,7 @@ from trade.observe.providers.krx_factor_provider import KrxFactorMomentumProvide
 from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache, calendar_dates
 from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider, _submarkets
 from trade.observe.providers.krx_sector import (
+    apply_kis_sector_taxonomy,
     build_sector_members,
     fetch_sector_classifications,
 )
@@ -60,12 +68,31 @@ from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssess
 log = get_logger(__name__)
 
 
-def build_supply_flow_provider(settings: Settings) -> SupplyFlowProvider:
-    """조립 전에 설치된 KRX 인증 세션을 쓰는 일별 투자자 수급 provider."""
+def build_supply_flow_provider(
+    settings: Settings, *, client: KisReadOnlyClient | None = None
+) -> SupplyFlowProvider:
+    """일별 투자자 수급 provider — SH-8.12 이후 **KIS 1차 · KRX 폴백**.
+
+    ``client``(quote-only read-only) 주입 시 ``KisThenKrxSupplyFlowProvider`` 를 조립한다:
+    KIS ``inquire-investor``(FHKST01010900)가 1차이고, 빈 결과일 때만 심볼 단위로 KRX 로 폴백한다
+    (시리즈 혼합 금지 — 두 소스의 순매수대금 단위가 달라 한 시계열에 섞으면 가속 판정이 오염된다.
+    상세 = ``kis_supply_short_providers.KisThenKrxSupplyFlowProvider``).
+
+    ``client is None``(KIS 자격증명 부재) → **KRX 단독으로 fail-soft 강등**(구 거동 그대로·회귀 0).
+    KRX 는 폴백 경로로 존속하므로 삭제하지 않는다(이중화 유지 — KRX 스크래핑이 죽어도 KIS 가,
+    KIS 가 죽어도 KRX 가 남는다).
+
+    두 경로 모두 ``had_systemic_failure``/``failure_summary`` 를 노출하므로 호출부의 관측 back-stop
+    (``scan_orchestration`` 의 ``supply_flow_systemic_failure``)은 어느 쪽이 조립돼도 동작한다.
+    """
     from trade.shared.paths import krx_supply_short_cache_dir, resolve_state_dir
 
     root = krx_supply_short_cache_dir(resolve_state_dir(settings))
-    return KrxSupplyFlowProvider(root / "supply")
+    krx_provider = KrxSupplyFlowProvider(root / "supply")
+    if client is None:
+        log.warning("supply_flow: KIS quote 키 부재 — KRX 단독 강등(1차 KIS 경로 omit)")
+        return krx_provider
+    return build_kis_krx_supply_flow_provider(root / "supply", client, krx_provider)
 
 
 def build_short_interest_provider(settings: Settings) -> ShortInterestProvider:
@@ -195,19 +222,58 @@ def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
     return NaverNewsProvider(cid, sec)
 
 
+def build_kis_sector_taxonomy(settings: Settings | None) -> object | None:
+    """SH-8.15: 종목→업종 분류(KIS 마스터 1차) 로드 — 일 캐시라 정상 상태의 스캔당 네트워크 0.
+
+    마스터 zip 자체는 **무인증 정적 다운로드**라 ``settings`` 없이도 분류를 얻는다. ``settings``
+    가 있으면 quote client 를 붙여 **한글 업종명 스윕**(하루 1회·10콜)까지 갱신한다 — 클라이언트는
+    기존 ``_shared_quote_client_or_none`` 을 재사용해 가동 중 러너와 같은 토큰/스로틀을 공유한다
+    (새 클라이언트 생성 금지 — 앱키 rate-limit 은 전역이다).
+
+    전 구간 fail-soft: 실패 → None → 호출자는 구 KRX 단독 거동으로 강등(회귀 0).
+    """
+    from trade.observe.providers.kis_sector_master import load_or_build_taxonomy
+    from trade.shared.paths import (
+        kis_sector_master_cache_path,
+        kis_sector_names_cache_path,
+        resolve_state_dir,
+    )
+
+    try:
+        state_dir = resolve_state_dir(settings) if settings is not None else None
+        client = _shared_quote_client_or_none(settings) if settings is not None else None
+        if settings is not None and client is None:
+            log.warning(
+                "sector_taxonomy: KIS quote 키 부재 — 업종명 스윕 생략(마스터 분류 + 마지막 성공 이름맵)"
+            )
+        return load_or_build_taxonomy(
+            master_cache_path=kis_sector_master_cache_path(state_dir),
+            names_cache_path=kis_sector_names_cache_path(state_dir),
+            client=client,
+        )
+    except Exception as exc:  # fail-soft: 분류 소스 실패가 스캔을 죽이지 않음(KRX 폴백)
+        log.warning("sector_taxonomy: KIS 마스터 로드 실패(fail-soft, KRX 폴백): %s", exc)
+        return None
+
+
 def build_sector_rs_provider(
     ref_date_yyyymmdd: str, market: str = "KR",
-    *, listed_names_out: set[str] | None = None,
+    *, listed_names_out: set[str] | None = None, settings: Settings | None = None,
 ) -> SectorRsLookup | None:
-    """라이브 KRX 섹터 RS provider(1일 sector RS, SCAN-9). ref_date 세션의 업종 분류(등락률)로
+    """라이브 섹터 RS provider(1일 sector RS, SCAN-9) — **업종 분류는 KIS 1차 · KRX 폴백**(SH-8.15).
+
+    ref_date 세션의 등락률·시가총액(KRX 분류 프레임)에 KIS 마스터 업종 분류를 오버레이해
     cross-section RS 맵을 1회 구성 → 종목→자기섹터 RS 룩업. authed KRX 선행(build_live_provider).
 
     KR=KOSPI+KOSDAQ 분류 머지. **전 market 성공 필수**(Codex MAJOR): 한쪽 fetch 실패 시 RS의
     benchmark universe가 KR전체→KOSPI-only로 바뀌는데 SECTOR_LEADING/LAGGING 태그·Track2 cohort엔
     그 차이가 안 남아 측정 데이터가 오염된다. partial 시 None→sector 태그 전체 omit(data-honest).
     멤버 0(데이터 없음)도 None.
+
+    ``settings`` 주입 시 KIS 업종명 스윕까지 갱신한다(미주입도 마스터 분류는 동작 — 무인증).
     """
     pykrx_markets = ["KOSPI", "KOSDAQ"] if market == "KR" else [market]
+    taxonomy = build_kis_sector_taxonomy(settings)
     rows = {}
     for mkt in pykrx_markets:
         try:
@@ -228,6 +294,22 @@ def build_sector_rs_provider(
             )
             return None
         rows.update(mkt_rows)
+    # SH-8.15: 업종명 축을 KIS 마스터 분류로 교체(taxonomy None → 입력 그대로 = 구 KRX 거동).
+    rows, overlay = apply_kis_sector_taxonomy(rows, taxonomy)
+    log.info(
+        "sector_taxonomy_overlay",
+        extra={
+            "source": "kis_master" if taxonomy is not None else "krx_only",
+            "asof": getattr(taxonomy, "asof", ""),
+            "fetched_at_utc": getattr(taxonomy, "fetched_at_utc", ""),
+            "total": overlay.total,
+            "from_kis": overlay.from_kis,
+            "kis_code_only": overlay.kis_code_only,
+            "kis_unassigned_krx_kept": overlay.kis_unassigned_krx_kept,
+            "krx_fallback_missing": overlay.krx_fallback_missing,
+            "unclassified": overlay.unclassified,
+        },
+    )
     # 상장사명 사전 부산물(2026-07-18·추가 콜 0): 뉴스 관련성 필터의 계열사 판정 — 확장 토큰이
     # 실존 타 상장사명일 때만 기각(서비스명/희귀 조사 위음성 클래스 해소). 전달 시에만 채움.
     if listed_names_out is not None:
@@ -243,6 +325,7 @@ def build_sector_rs_lookup_for_session(
     now: datetime, market: str = "KR", *,
     calendar_lookback_days: int = 30,
     listed_names_out: set[str] | None = None,
+    settings: Settings | None = None,
 ) -> SectorRsLookup | None:
     """최신 완료 KR 세션 anchor 로 sector RS lookup 을 1회 build(observe/order 조립 boot 용·슬라이스 A).
 
@@ -273,7 +356,8 @@ def build_sector_rs_lookup_for_session(
         if cutoff is None:
             return None
         return build_sector_rs_provider(
-            cutoff.strftime("%Y%m%d"), market, listed_names_out=listed_names_out,
+            cutoff.strftime("%Y%m%d"), market,
+            listed_names_out=listed_names_out, settings=settings,
         )
     except Exception as exc:  # fail-soft: anchor/분류 실패가 조립을 죽이지 않음(sector_bias 0)
         log.warning("sector_rs lookup for session skipped (fail-soft): %s", exc)
@@ -401,16 +485,21 @@ def build_market_breadth_provider(
 
 
 def build_board_context_provider(
-    *, latest_completed_date: str, market: str = "KR"
+    *,
+    latest_completed_date: str,
+    market: str = "KR",
+    client: KisReadOnlyClient | None = None,
 ) -> KrxBoardContextProvider:
-    """라이브 KRX board-context provider(flow/03 F7-A, daily profile) — build_market_context 입력.
+    """라이브 board-context provider(flow/03 F7-A, daily profile) — build_market_context 입력.
 
-    KOSPI/KOSDAQ 지수 일봉(pykrx get_index_ohlcv_by_date, keyless) + 시장-level 투자자 순매수
-    (get_market_trading_value_by_date, keyless)를 최신 완료 세션 앵커로 조립 → board별 trend/
-    volatility/kr_flow **soft cohort** sub-state(랭킹·게이트 무영향·trade-inert). breadth 처럼 스캔당
-    1회 소비(orchestrator가 board별 index/flow 각 1콜, lazy). authed KRX 선행(build_live_provider).
-    fetch 실패/결손은 provider 내부서 None fail-soft(스캔 무중단 — breadth 동형). market="KR"만 지원."""
-    return KrxBoardContextProvider(latest_completed_date, market=market)
+    SH-8.16(owner 2026-07-22 *"그것도 kis로 바꿔"*): 지수·수급을 **KIS 1차**로 전환.
+    - 지수 일봉 = SH-8.11 KIS 1차 캐시(``index_history_cache_path``)를 read-only 로 재사용(백필은
+      SH-8.11 regime feed 소관 — 여기서 재fetch 0·이원화 0).
+    - 투자자 순매수 = KIS 시장 전체(``FHPTJ04040000``, ``client`` 주입) 1차·pykrx 폴백(board 단위).
+    ``client`` = 공유 read-only quote client(P2-5 limiter 공유 — 새 클라이언트 금지). 부재면 flow 는
+    KRX 단독으로 강등(fail-soft). board별 trend/volatility/kr_flow **soft cohort** sub-state(랭킹·게이트
+    무영향·trade-inert). breadth 처럼 스캔당 1회 소비(lazy). market="KR"만 지원."""
+    return KrxBoardContextProvider(latest_completed_date, market=market, kis_client=client)
 
 
 def _shared_quote_client_or_none(settings: Settings) -> KisReadOnlyClient | None:
@@ -576,22 +665,40 @@ def build_krx_regime_bar_source(
     idx_name: str = "코스피",
     max_fetch_per_call: int | None = None,
 ):
-    """KRX Open API 지수 백필 bar_source(KospiRegimeFeed 주입용·I4b·§14). env ``KRX_OPENAPI_KEY``.
+    """지수 일봉 백필 bar_source(KospiRegimeFeed 주입용·I4b·§14 — SH-8.11 이후 **KIS 1차·KRX 폴백**).
 
-    키 부재 → None(fail-soft — KospiRegimeFeed 는 KIS 소스/inert 기존 거동 유지·회귀 0). dart 선례
-    (build_disclosure_provider) 동형. ``max_fetch_per_call``: 런타임 배선=소값(tick-블록 방지)·warmup=None(bulk).
+    SH-8.11(owner 2026-07-22 — *"kis가 더 정확하고 잘 데이터 제공해주는거 아니냐? 왜자꾸 krx 고집"*):
+    코스닥이 KRX 스크래핑에서 5거래일 연속 결손이던 그 시각 KIS 는 전부 정상 반환했다(실측 근거는
+    ``krx_index_history`` 모듈 docstring). ``KRX_OPENAPI_KEY``(env)는 여전히 필수 — KRX 는 **폴백**
+    경로로 존속하므로 그 키가 있어야 폴백까지 갖춘 소스가 만들어진다(부재 → None=fail-soft,
+    KospiRegimeFeed 는 KIS 직결/inert 기존 거동 유지·회귀 0, dart 선례[build_disclosure_provider] 동형).
+    KIS quote client 는 ``_shared_quote_client_or_none``(자격증명 부재 → None)로 얻고, 얻지 못하면
+    구 KRX 단독 경로(``build_regime_bar_source``)로 자동 강등(회귀 0).
+    ``max_fetch_per_call``: 런타임 배선=소값(tick-블록 방지)·warmup=None(bulk).
+    ``KRX_INDEX_RETRY_WINDOW_TRADING_DAYS``(기본 10·SH-8.5): 최근 이 거래일수 안의 고착 None 자동재시도 창.
     """
     key = settings.get("KRX_OPENAPI_KEY", "") or ""
     if not key:
         log.warning("regime: KRX_OPENAPI_KEY 부재 — KRX regime bar_source omit(KIS/inert 폴백)")
         return None
 
+    retry_window_trading_days = settings.get_int(
+        "KRX_INDEX_RETRY_WINDOW_TRADING_DAYS", RECENT_RETRY_TRADING_DAYS_DEFAULT
+    )
+
     def _get_json(url: str, params: dict[str, str], headers: dict[str, str]) -> dict:
         return httpx.get(url, params=params, headers=headers, timeout=30.0).json()
 
+    kis_client = _shared_quote_client_or_none(settings)
+    if kis_client is not None:
+        return build_kis_krx_regime_bar_source(
+            kis_client, _get_json, key, cache_path=cache_path, market=market, idx_name=idx_name,
+            max_fetch_per_call=max_fetch_per_call, retry_window_trading_days=retry_window_trading_days,
+        )
+    log.warning("regime: KIS quote client 부재(자격증명) — index history KRX 단독(폴백 없는 구 경로)")
     return build_regime_bar_source(
         _get_json, key, cache_path=cache_path, market=market, idx_name=idx_name,
-        max_fetch_per_call=max_fetch_per_call,
+        max_fetch_per_call=max_fetch_per_call, retry_window_trading_days=retry_window_trading_days,
     )
 
 

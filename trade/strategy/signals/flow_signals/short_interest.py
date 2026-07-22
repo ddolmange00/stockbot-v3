@@ -18,6 +18,13 @@ V3 규율(설계서 §0, V2와의 차이):
 
 데이터소스 무관: ShortBalanceDay 시퀀스를 받는 순수 함수. 라이브 어댑터
 (KRX get_shorting_balance_by_date)는 krx_short_interest.py.
+
+⚠️ **KIS `daily-short-sale`(FHPST04830000)을 이 함수에 먹이지 말 것**(SH-8.12 실측 판정).
+그 TR 은 공매도 *거래*(그날 체결량/거래량 비중)이고 여기 입력은 공매도 *잔고*(미상환/상장주식수)다.
+거래 비중의 급감은 **커버가 아니다** — 신규 공매도 유입이 줄었을 뿐 잔고는 그대로일 수 있어,
+위 cover_meets/surge_risk 해석이 통째로 거짓이 된다. KIS 공매도 거래는 별도 타입
+(`kis_supply_short_providers.ShortSaleDay`)으로 분리돼 있고, 잔고의 유일 소스는 KRX 다.
+KIS 에 공매도 *잔고* TR 이 있는지는 미확인(2026-07-22 기준 probe 한 것은 daily-short-sale 뿐).
 """
 from __future__ import annotations
 

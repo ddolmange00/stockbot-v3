@@ -1,4 +1,8 @@
-"""해석 브리핑 producer — 봇 산출 사실을 로컬 LLM(Ollama)이 증권사 리포트체로 해석(Advisor·표시 전용).
+"""해석 브리핑 producer — 봇 산출 사실을 로컬 LLM(Ollama)이 증권사 리포트체로 해석(Advisor).
+
+⚠️ "Advisor" = **집행 게이트가 아니라는 뜻이지 표시 전용이라는 뜻이 아니다.** 이 파일 하단의
+D-1/D-2/D-3 로더(`load_severity_map`·`load_add_caution`·`load_caution_sectors`)를 통해 봇이 실제로
+소비한다(뉴스 severity·불타기 보류·섹터 강등). 최종 주문권자는 여전히 Risk/Policy 계층이다.
 
 owner 2026-07-19: "지수·뉴스 띡띡 나열이 아니라 왜/어디에/무슨 영향인지 해석이 있어야 한다. 단
 대시보드 따로 구현 금지 — 봇이 해석하고 화면은 투영만"(거울 원칙). 이 모듈이 그 해석의 producer 다:
@@ -42,8 +46,12 @@ _SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스�
 1. 입력에 없는 사실·수치·뉴스를 절대 만들지 마라. 모르는 것은 "입력에 없음"으로 비워라.
 2. 각 해석은 '왜'(원인)와 '그래서'(함의)를 담아라 — 나열 금지.
 3. 출력은 반드시 아래 스키마의 JSON 만: {"market_thesis": "국장 국면 해석(왜 이 국면인가·오늘 데스크가
-   유의할 것·2~4문장)", "us_impact_on_kr": "전일 미장(지수·섹터 로테이션·뉴스)이 오늘 국장에 갖는
-   함의(어느 국장 섹터/성격에 파급인지·2~4문장)", "news_notes": [{"headline": "입력 미장 뉴스 제목
+   유의할 것·2~4문장)", "us_impact_on_kr": "미장이 오늘 국장에 갖는 함의(어느 국장 섹터/성격에
+   파급인지·2~4문장). **전일_미장(확정 종가)과 실시간 축(실시간_미국선물·실시간_미국지수·
+   실시간_미국섹터 = 지금 값)을 반드시 구분해 서술하고, 둘이 어긋나면(종가는 상승인데 지금은 하락 등)
+   그 괴리를 명시하라.** 실시간_미국섹터에서 어느 섹터가 강하고 약한지를 근거로 국장의 대응 섹터
+   파급을 짚어라(전일 섹터 순위가 아니라 지금 값 우선). 실시간 축의 값이 비어 있으면 미수신_사유를
+   근거로 '실시간 미확인'이라 쓰고 종가만으로 추정하지 마라", "news_notes": [{"headline": "입력 미장 뉴스 제목
    그대로", "why_matters": "이 뉴스가 왜 시장에 중요한가 1~2문장", "kr_impact": "국장 어느
    섹터/종목군에 어떤 방향 영향 1~2문장"}], "kr_news_notes": [{"title": "입력 국장 뉴스 제목 그대로",
    "implication": "이 기사가 해당 종목 관측에 갖는 함의 1~2문장", "severity": 0.0}], "caveats": "이
@@ -78,6 +86,48 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
             "뉴스": [{"headline": n.get("headline"), "summary": n.get("summary")}
                      for n in (us.get("news") or [])[:_MAX_NOTES]],
         },
+        # SH-8.14-A 배선(owner 2026-07-22: "미국지수 변동성, 미국 우량 섹터 이거도 실시간 ·
+        # 봇이 읽는거 확실하게"). KIS 해외주식 시세 실시간 — 그동안 이 두 축은 전일 종가 일 캐시뿐이라
+        # 봇이 **어제 값으로** 미장을 판단했다. 위 `전일_미장`(확정 종가)과 **키를 분리**한다 —
+        # 나이가 다른 사실을 한 묶음에 넣으면 모델이 어느 쪽이 지금인지 구분하지 못한다(미국선물·
+        # 국장지수 축과 동일 규율).
+        "실시간_미국지수": {
+            "값": (us.get("index_live") or {}).get("rows"),
+            "관측시각_utc": (us.get("index_live") or {}).get("fetched_at_utc"),
+            "미수신_사유": (us.get("index_live") or {}).get("blank_reason"),
+        },
+        # 섹터는 11행뿐이라(국장 업종 38행과 달리) 입력 토큰을 잠식하지 않고 그대로 싣는다.
+        "실시간_미국섹터": {
+            "값": (us.get("sectors_live") or {}).get("rows"),
+            "관측시각_utc": (us.get("sectors_live") or {}).get("fetched_at_utc"),
+            "미수신_사유": (us.get("sectors_live") or {}).get("blank_reason"),
+        },
+        # owner 2026-07-22: "봇이 참고하게 해야 할 거 아니야" — 실시간 미국 지수선물(ES/NQ·야후·
+        # 90s TTL)은 그동안 surface_export 가 표시 전용으로만 만들고 코어가 소비하지 않았다.
+        # 국장 장중엔 미국 현물이 닫혀 있어 **선물이 그 시간대 유일한 실시간 미국 신호**인데
+        # 봇은 전일 종가로만 판단하고 있었다. 이제 해석 입력에 실제로 넣는다 = 봇 소비.
+        # "전일_미장"(종가·확정)과 **의도적으로 분리**한다 — 나이가 다른 사실을 한 묶음에 넣으면
+        # 모델이 어느 쪽이 지금인지 구분하지 못한다(owner 지적: "하나는 실시간이고 하나는 전날").
+        "실시간_미국선물": {
+            "값": (us.get("futures_live") or {}).get("rows"),
+            "관측시각_utc": (us.get("futures_live") or {}).get("fetched_at_utc"),
+            "미수신_사유": (us.get("futures_live") or {}).get("blank_reason"),
+        },
+        # SH-8.12 그룹 C 배선: KIS 실시간 국장 지수(코스피/KOSPI200·코스닥 종합). 위 미국선물과
+        # 같은 이유로 **국면 블록(완료봉 기반 regime)과 분리**한다 — regime 은 어제 완료봉 해석이고
+        # 이건 지금 값이라 나이가 다르다. 한 묶음에 넣으면 모델이 어느 쪽이 현재인지 구분 못 한다.
+        # 업종(섹터) 행은 여기 싣지 않는다 — 38행이라 입력 토큰을 잠식하고, 섹터 방향 힌트는 이미
+        # `국장_섹터명단`+`sector_rs` 채널이 담당한다(축 중복 = 모델 혼선).
+        "실시간_국장지수": {
+            "값": ((snap.get("kr_index_live") or {}).get("index") or {}).get("rows"),
+            "코스닥": ((snap.get("kr_index_live") or {}).get("kosdaq") or {}).get("rows"),
+            "관측시각_utc": (
+                ((snap.get("kr_index_live") or {}).get("index") or {}).get("fetched_at_utc")
+            ),
+            "미수신_사유": (
+                ((snap.get("kr_index_live") or {}).get("index") or {}).get("blank_reason")
+            ),
+        },
         "국장_봇_실참조_뉴스": [
             {"symbol": r.get("symbol"), "title": r.get("title"), "tags": r.get("tags")}
             for r in (cand.get("news_digest") or [])[:_MAX_NOTES]
@@ -95,9 +145,25 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _fingerprint(snap: dict[str, Any], kst_date: str) -> str:
+    """재생성 트리거 지문. 여기에 없는 입력은 **바뀌어도 브리핑이 갱신되지 않는다.**
+
+    실시간 축의 관측시각을 전부 포함한다(owner 2026-07-22): 어떤 값을 해석 입력에 넣고도 지문에서
+    빠뜨리면 스캔/미장 캐시가 그대로인 동안 옛 브리핑이 유지돼 "넣었는데 반영 안 되는" 상태가 된다
+    (배선 미완료의 전형). 대상 = 미국선물(Yahoo 90s TTL) · 미국지수(KIS 60s) · 미국섹터(KIS 300s).
+    한 축이 실패해 blank 여도 다른 축이 갱신을 끌기 때문에 브리핑이 얼지 않는다.
+
+    TTL 이 분 단위라 지문이 그 주기로 바뀌므로, LLM 과호출을 막기 위해 **분 단위로 절삭**한다
+    (초 단위 변동 무시 — 국장 판단에 분 이하 해상도는 불필요).
+    """
     cand = snap.get("candidates") or {}
     us = snap.get("us_market") or {}
-    return f"{kst_date}|{cand.get('created_at_utc')}|{us.get('kst_date')}"
+
+    def _minute(section: str) -> str:
+        """그 축의 관측시각을 분까지(YYYY-MM-DDTHH:MM). 미수신이면 빈 문자열."""
+        return ((us.get(section) or {}).get("fetched_at_utc") or "")[:16]
+
+    live_at = "/".join(_minute(s) for s in ("futures_live", "index_live", "sectors_live"))
+    return f"{kst_date}|{cand.get('created_at_utc')}|{us.get('kst_date')}|{live_at}"
 
 
 def _clip(v: Any, n: int = _MAX_FIELD) -> str | None:

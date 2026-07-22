@@ -36,6 +36,10 @@ class BalanceParseError(Exception):
     """
 
 
+class OrderExecutionParseError(Exception):
+    """An exact ODNO row cannot safely establish cumulative order fate."""
+
+
 def _to_float(value: object) -> float | None:
     if value is None:
         return None
@@ -69,6 +73,56 @@ class Holding:
     qty: int             # hldg_qty
     avg_price: float     # pchs_avg_pric
     current_price: float | None  # prpr
+
+
+@dataclass(frozen=True)
+class OrderExecution:
+    """One ODNO-keyed execution row from inquire-daily-ccld (prod authority)."""
+
+    order_no: str
+    order_qty: int
+    filled_qty: int
+    remaining_qty: int
+    avg_fill_price: float | None
+    cancelled: bool
+
+
+def parse_order_execution(payload: dict, order_no: str) -> OrderExecution | None:
+    """Return the exact ODNO row; never fall back to account aggregates."""
+    for row in payload.get("output1") or []:
+        if not isinstance(row, dict) or str(row.get("odno", "")).strip() != order_no:
+            continue
+        quantities: dict[str, int] = {}
+        for field in ("ord_qty", "tot_ccld_qty", "rmn_qty"):
+            raw = row.get(field)
+            value = _finite_or_none(_to_float(raw))
+            if value is None or value < 0 or not value.is_integer():
+                raise OrderExecutionParseError(
+                    f"ODNO {order_no} has unusable {field}={raw!r}"
+                )
+            quantities[field] = int(value)
+        ordered = quantities["ord_qty"]
+        filled = quantities["tot_ccld_qty"]
+        remaining = quantities["rmn_qty"]
+        if filled > ordered or remaining > ordered or filled + remaining > ordered:
+            raise OrderExecutionParseError(
+                f"ODNO {order_no} has inconsistent qty ordered={ordered} "
+                f"filled={filled} remaining={remaining}"
+            )
+        avg = _finite_or_none(_to_float(row.get("avg_prvs")))
+        if filled > 0 and (avg is None or avg <= 0):
+            raise OrderExecutionParseError(
+                f"ODNO {order_no} filled={filled} has unusable avg_prvs={row.get('avg_prvs')!r}"
+            )
+        return OrderExecution(
+            order_no=order_no,
+            order_qty=ordered,
+            filled_qty=filled,
+            remaining_qty=remaining,
+            avg_fill_price=avg if avg is not None and avg > 0 else None,
+            cancelled=str(row.get("cncl_yn", "")).strip().upper() == "Y",
+        )
+    return None
 
 
 def parse_balance_holdings(payload: dict) -> list[Holding]:

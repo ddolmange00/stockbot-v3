@@ -1,4 +1,15 @@
-"""Authenticated KRX daily supply-flow and short-interest provider adapters."""
+"""KRX 일별 수급·공매도잔고 provider 어댑터(authed pykrx 세션).
+
+SH-8.12(owner 2026-07-22 *"krx가 하고있는거 kis로 대체할수있는거 전부 대체하자"*): 수급
+(투자자 순매수)의 **1차 소스는 이제 KIS**(`kis_supply_short_providers.KisSupplyFlowProvider`)이고
+이 모듈의 ``KrxSupplyFlowProvider`` 는 **폴백**으로 남는다(pykrx/MDC 로그인 의존이 SH-8.5 에서
+코스닥 지수를 5거래일 결손시킨 전력 때문). 공매도 **잔고**는 KIS 에 동등 지표가 없어(KIS
+daily-short-sale = 공매도 *거래량*, 잔고 아님 — 상세는 kis_supply_short_providers 모듈 docstring)
+``KrxShortInterestProvider`` 가 계속 유일 소스다.
+
+캐시·프로세스락·scan-scoped breaker 로직은 소스 중립이라 ``DailySeriesProvider`` 에 있고 KIS
+provider 들도 같은 기반을 재사용한다(이원화 0).
+"""
 from __future__ import annotations
 
 import fcntl
@@ -36,8 +47,13 @@ _MAX_CONSECUTIVE_FAILURES = 3
 T = TypeVar("T")
 
 
-class _KrxDailySeriesProvider(Generic[T]):
-    """Per-(symbol, scan date) memory+disk cache and scan-scoped systemic breaker."""
+class DailySeriesProvider(Generic[T]):
+    """Per-(symbol, scan date) memory+disk cache and scan-scoped systemic breaker.
+
+    **소스 중립**(SH-8.12): ``_fetch``/``_deserialize`` 훅만 서브클래스가 채우므로 KRX(pykrx)든
+    KIS(read-only client)든 같은 캐시·락·breaker 계약을 공유한다. KIS 서브클래스는
+    ``kis_supply_short_providers`` 에 있다.
+    """
 
     name: str
     capabilities: frozenset[str]
@@ -240,7 +256,7 @@ class _KrxDailySeriesProvider(Generic[T]):
         raise NotImplementedError
 
 
-class KrxSupplyFlowProvider(_KrxDailySeriesProvider[InvestorFlowDay]):
+class KrxSupplyFlowProvider(DailySeriesProvider[InvestorFlowDay]):
     name = "krx_supply_flow"
     capabilities = frozenset({"supply_flow"})
     _cache_prefix = "KR_supply_flow"
@@ -258,7 +274,7 @@ class KrxSupplyFlowProvider(_KrxDailySeriesProvider[InvestorFlowDay]):
         return list(self._get(symbol, trading_date))
 
 
-class KrxShortInterestProvider(_KrxDailySeriesProvider[ShortBalanceDay]):
+class KrxShortInterestProvider(DailySeriesProvider[ShortBalanceDay]):
     name = "krx_short_interest"
     capabilities = frozenset({"short_interest"})
     _cache_prefix = "KR_short_interest"
@@ -282,4 +298,4 @@ class KrxShortInterestProvider(_KrxDailySeriesProvider[ShortBalanceDay]):
         return list(self._get(symbol, trading_date))
 
 
-__all__ = ["KrxShortInterestProvider", "KrxSupplyFlowProvider"]
+__all__ = ["DailySeriesProvider", "KrxShortInterestProvider", "KrxSupplyFlowProvider"]

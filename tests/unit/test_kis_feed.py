@@ -46,8 +46,12 @@ def _feed(transport, **kw):
 _PRICE_OK = {"rt_cd": "0", "output": {
     "stck_prpr": "71000", "wghn_avrg_stck_prc": "70500",
     "stck_hgpr": "72000", "stck_lwpr": "69500", "acml_vol": "1234567",
+    "stck_mxpr": "92000", "stck_llam": "50000", "stck_sdpr": "71000",
 }}
-_BOOK_OK = {"rt_cd": "0", "output1": [{"bidp1": "70900", "askp1": "71100"}]}
+_BOOK_OK = {"rt_cd": "0", "output1": [{
+    "bidp1": "70900", "askp1": "71100",
+    "bidp_rsqn1": "125911", "askp_rsqn1": "1672",
+}]}
 
 
 def test_snapshot_full():
@@ -64,6 +68,11 @@ def test_snapshot_full():
     assert snap.volume == 1234567.0
     assert snap.bid == 70900.0
     assert snap.ask == 71100.0
+    assert snap.best_bid_qty == 125911.0
+    assert snap.best_ask_qty == 1672.0
+    assert snap.session_upper_limit == 92000.0
+    assert snap.session_lower_limit == 50000.0
+    assert snap.session_reference_price == 71000.0
     assert state["book"] == 1
 
 
@@ -74,6 +83,10 @@ def test_snapshot_no_depth_skips_orderbook():
         snap = feed.get_snapshot("005930")
     assert snap is not None
     assert snap.bid is None and snap.ask is None
+    assert snap.best_bid_qty is None and snap.best_ask_qty is None
+    assert snap.session_upper_limit == 92000.0
+    assert snap.session_lower_limit == 50000.0
+    assert snap.session_reference_price == 71000.0
     assert state["book"] == 0
 
 
@@ -85,6 +98,20 @@ def test_snapshot_orderbook_failure_keeps_price():
     assert snap is not None
     assert snap.price == 71000.0
     assert snap.bid is None and snap.ask is None  # depth failed -> honest None
+    assert snap.best_bid_qty is None and snap.best_ask_qty is None
+
+
+def test_snapshot_preserves_zero_depth_quantity_for_limit_lock_detection():
+    book = {"rt_cd": "0", "output1": [{
+        "bidp1": "50000", "askp1": "0", "bidp_rsqn1": "0", "askp_rsqn1": "",
+    }]}
+    transport, _ = _router(price=_PRICE_OK, book=book)
+    feed, http = _feed(transport)
+    with http:
+        snap = feed.get_snapshot("005930")
+    assert snap is not None
+    assert snap.best_bid_qty == 0.0
+    assert snap.best_ask_qty is None
 
 
 def test_snapshot_missing_price_returns_none():
