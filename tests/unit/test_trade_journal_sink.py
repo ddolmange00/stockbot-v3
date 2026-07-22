@@ -35,6 +35,7 @@ from trade.shared.contracts.trade_journal import (
     TradeEventType,
     TradeStatus,
 )
+from trade.shared.utils.policy_lineage import PolicyLineage
 
 SYM = "005930"
 ENTRY_OID = "run1:005930:2026-05-29T05:00:00+00:00:ab12"
@@ -91,6 +92,24 @@ def _read_events(log_dir) -> list[TradeEvent]:
     if not path.exists():
         return []
     return [TradeEvent.from_dict(json.loads(line)) for line in path.read_text().splitlines() if line]
+
+
+def test_live_entry_builder_stamps_policy_lineage(tmp_path) -> None:
+    lineage = PolicyLineage(
+        version="policy-v1-0123456789abcdef",
+        config_hash="b" * 64,
+        code_fingerprint="code-b",
+        trial_id="trial-b",
+        effective_at="2026-07-21T10:00:00+00:00",
+    )
+    sink = TradeJournalSink(tmp_path, policy_lineage=lineage)
+
+    entry = sink._build_entry_snapshot(ENTRY_OID, _position(), _decision(strategy_id="S01_orb"))
+
+    assert entry is not None
+    assert entry.policy_version == lineage.version
+    assert entry.policy_config_hash == lineage.config_hash
+    assert entry.policy_trial_id == lineage.trial_id
 
 
 # --------------------------------------------------------------------- E2E 물리 학습루프
@@ -156,6 +175,7 @@ def test_full_lifecycle_round_trip(tmp_path):
     assert t.outcome.exit_reason is ExitReason.TRAILING_STOP_HIT
     assert t.outcome.exit_tier is ExitTier.FINAL
     assert t.outcome.closed_qty == 10
+    assert t.outcome.exit_decision_ts == T_EXIT.isoformat()
     assert t.outcome.holding_seconds == 3600
     assert t.outcome.pnl is not None
     assert t.outcome.pnl.realized_gross_pnl_krw == (68500.0 - 70000.0) * 10

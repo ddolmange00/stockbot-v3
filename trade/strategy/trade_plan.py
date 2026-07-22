@@ -16,7 +16,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from trade.levels.level_map import build_level_map, nearest_support_zone_below
+from trade.levels.level_map import (
+    build_level_map,
+    nearest_support_zone_below,
+    select_pullback_support_zone,
+    zone_entry_price,
+)
 from trade.shared.contracts.candidate_schema import KeyLevels
 from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
@@ -197,11 +202,13 @@ def resolve_scenario_trigger(
     archetype, sources = geo
     trigger: float | None = None
     ref_source = "none"
+    ref_levels = flat_kl
     for src in sources:
         if paired_kl is not None:
             lvl = _read_kl_source(src, paired_kl)
             if lvl is not None:
                 trigger, ref_source = lvl, f"paired.{src}"
+                ref_levels = paired_kl
                 break
         lvl = _read_kl_source(src, flat_kl)
         if lvl is not None:
@@ -209,10 +216,11 @@ def resolve_scenario_trigger(
             break
     if trigger is None:
         return None, archetype, None
-    # PULLBACK zone override (watcher 미러): FLAT support 앵커가 지지 zone 안일 때만.
-    if archetype == "pullback" and ref_source == "support":
-        lo = _first_finite(flat_kl.support_zone_lo)
-        hi = _first_finite(flat_kl.support_zone_hi)
+    # PULLBACK zone override: trigger 를 제공한 같은 레벨 네임스페이스(flat/paired)의 support zone이
+    # 권위다. paired support 를 택하고 flat zone 을 보거나 단일선을 그대로 쓰면 setup별 좌표가 갈라진다.
+    if archetype == "pullback" and ref_source.removeprefix("paired.") == "support":
+        lo = _first_finite(ref_levels.support_zone_lo)
+        hi = _first_finite(ref_levels.support_zone_hi)
         if lo is not None and hi is not None and lo <= trigger <= hi:
             return hi, archetype, lo  # 앵커=zone_hi, stop floor=zone_lo
     return trigger, archetype, None
@@ -407,6 +415,7 @@ def build_trade_plan(
     spec: StrategySpec | None = None,
     prefer_stop_source: bool = False,
     scan_strategy: str | None = None,
+    preserve_entry_anchor: bool = False,
 ) -> TradePlan:
     """진입 전 매매 계획(진입 앵커·구조 스톱·목표·R:R·근거)을 후보 레벨 + daily ATR로 결정론 도출.
 
@@ -429,6 +438,9 @@ def build_trade_plan(
     scenario_* byte-identical — override 규칙 S2 불변). **price=None(기본)이면 generic 산출 값은 전 None**
     (기존 값 byte-identical — gap_reason 만 additive). generic 경로도 stop/target/rr 은 setup 경로와 **동일
     _finish_plan** 산식(이원화 0). 좌표 미산출 시 gap_reason(SCENARIO_GAP_REASONS)을 정직 스탬프(honest-None).
+
+    ``preserve_entry_anchor=True``는 장중 scenario rescue 전용이다. 이미 영속된 entry를 바꾸지 않고 fresh
+    swing으로 stop만 복구해야 하므로 C4 최근접-zone 재선택을 끈다. 일반 scan/watcher 경로는 기본 False다.
     """
     entry_raw, archetype, support_floor = resolve_scenario_trigger(primary_playbook, kl, paired_kl)
     if archetype is None:
@@ -446,6 +458,30 @@ def build_trade_plan(
             kl, price, daily_atr,
             price_none_reason="no_entry_level", no_zone_reason="no_entry_level",
         )
+    authoritative_zone_floor: float | None = None
+    if (
+        not preserve_entry_anchor
+        and archetype == "pullback"
+        and price is not None
+        and math.isfinite(price)
+        and price > 0
+        and daily_atr is not None
+        and math.isfinite(daily_atr)
+        and daily_atr > 0
+    ):
+        selected_zone = select_pullback_support_zone(
+            kl,
+            paired_kl,
+            price=price,
+            daily_atr=daily_atr if daily_atr is not None else 0.0,
+        )
+        if selected_zone is not None:
+            # owner 2026-07-21 설계①: 존이 현재가를 걸치면(zone_entry_price) 존 상단 대기 대신 즉시(현재가)
+            # 진입 — 217590 실사고(support -0.8% 존이 ATR 병합으로 현재가를 걸쳐 "at"이 되자 below-only
+            # 필터가 이를 버리고 -72% 단일선 존을 채택해 entry_unreachable 로 시나리오가 통째로 소멸).
+            entry_raw = zone_entry_price(selected_zone.hi, price=price)
+            support_floor = selected_zone.lo
+            authoritative_zone_floor = selected_zone.lo
     entry = float(round_to_kr_tick(entry_raw, "nearest"))
     # 통합검수 F-2(2026-07-06·latent): entry_raw<0.5 면 nearest 라운딩이 0.0 — stop/target 은
     # post-round 양수 가드가 기존재하나 entry 는 무가드였다(scenario_entry positive-finite 스키마와
@@ -495,8 +531,9 @@ def build_trade_plan(
     # 시나리오 stop 도 실행(order_loop/observe_loop resolve_stop_source_level)과 동일 소스**로 정렬
     # (구 F2② 는 단타xdaily 만 정렬 → 스윙 돌파는 먼 주요지지로 폴백해 R:R 왜곡·watcher chase 게이트 오판.
     # 이제 전 archetype 정렬 = 표시-실행 §3-J 이원화 해소). spec 부재/stop_source 부재만 support 폴백.
-    floor: float | None = None
-    floor = resolve_stop_source_level(_spec, kl)
+    floor: float | None = authoritative_zone_floor
+    if floor is None:
+        floor = resolve_stop_source_level(_spec, kl)
     if floor is None:
         floor = support_floor if support_floor is not None else _first_finite(
             kl.support_zone_lo, kl.support
@@ -565,11 +602,13 @@ def _build_generic_plan(
     if price is None:
         return TradePlan(None, None, None, None, None, gap_reason=price_none_reason)
     atr_for_map = daily_atr if daily_atr is not None else 0.0
-    zone = nearest_support_zone_below(kl, price=price, daily_atr=atr_for_map)
-    if zone is None:  # price 아래 지지 존 부재 → generic 미산출(honest)
+    zone = nearest_support_zone_below(kl, price=price, daily_atr=atr_for_map, include_at=True)
+    if zone is None:  # price 아래/걸침 지지 존 부재 → generic 미산출(honest)
         return TradePlan(None, None, None, None, None, gap_reason=no_zone_reason)
     lo, hi = zone
-    entry = float(round_to_kr_tick(hi, "nearest"))
+    # owner 2026-07-21 설계①: 존이 현재가를 걸치면 즉시(현재가) 진입(zone_entry_price) — pullback 셋업
+    # 경로와 동일 규칙(이원화 0, C4/C5 SSOT 공유).
+    entry = float(round_to_kr_tick(zone_entry_price(hi, price=price), "nearest"))
     if entry <= 0.0:
         return TradePlan(None, None, None, None, None, gap_reason="degenerate_entry")
     # SH-3.1a: 최근접 지지 존이 도달성 지평 밖(예: 039030 capture 317k → 최근접 존 142k = -55%)이면
@@ -593,6 +632,16 @@ _LADDER_K2_ATR = 1.0    # leg2 ATR 폴백 배수 【미검증 prior】
 # 실재하고 anchor-k3xATR 이내일 때만 채택·ATR 단독 폴백 없음 = 구조 근거 없는 깊은 rung 좌표 날조 금지,
 # 원칙 A). 0.5/1.0/1.5 등차 진행 【이론 prior — shadow forward 보정】.
 _LADDER_K3_ATR = 1.5
+# owner 2026-07-21 설계⑤: leg1-leg2 간격이 너무 좁으면(구조가 촘촘히 붙어있어 두 좌표가 사실상 같은
+# 가격대) 2-leg 분할은 각 leg 를 얇게 쪼갠 채 같은 값에 겹쳐 거는 것과 다름없다 — 이럴 땐 2차를
+# 생략하고 1차가 전체 리스크 예산을 받는다(owner: "A 로 가고 1차 비중 키워"). 임계는 ATR 비율(변동성
+# 적응) — 가장 얕은 leg1 ATR 폴백 배수(k1=0.5)의 절반: 이보다 좁으면 leg2 가 leg1 의 ATR 폴백 오차
+# 범위 안이라 별개 진입가로서 의미가 없다고 본다 【이론 prior — shadow forward 로 보정, 원칙 G】.
+# build_ladder_plan/build_retest_ladder_plan 이 최종(placement 유무 무관) leg1-leg2 간격에 이 임계를
+# 적용해 미달 시 사다리 자체를 None 으로 불성립시킨다 — 호출부(consider_plan_entry/order_loop)의 단일
+# 진입 폴백(consider_entry/rt.sizer.size_long)은 risk_per_trade_pct 전액을 그대로 쓰므로(사다리처럼
+# 50/50 분할하지 않음 — 코드 추적 확인 완료) 1차가 자동으로 예산 전체를 받는다.
+_LADDER_MIN_GAP_ATR = 0.25  # LADDER_MIN_GAP_ATR — leg1-leg2 최소 간격(ATR 배수). 미달 시 2차 생략(단일 leg1 전액).
 # 임펄스가 있으면 leg2 를 중앙 되돌림 대(median) 지향으로 더 깊게 당긴다(하향 클램프만).
 _LADDER_RETRACE_MID = 0.59  # 중앙 되돌림 비율 【실증 — Bulkowski n=1,956·중앙 되돌림 59%】
 # 대기 취소가(invalidation) = swing_hi - frac x (swing_hi - swing_lo). 임펄스 67% 초과 되돌림 = 셋업 무효.
@@ -791,6 +840,7 @@ def place_dynamic_ladder(
     retrace_invalid_frac: float = _LADDER_RETRACE_INVALID,
     situation: str | None = None,
     leg_split: Mapping[str, tuple[float, float]] | None = None,
+    min_gap_atr: float = _LADDER_MIN_GAP_ATR,
 ) -> LadderPlacement | None:
     """anchor 아래 2-leg 사다리 좌표를 종목별 구조·변동성 조건부로 배치(순수·honest-None).
 
@@ -800,8 +850,10 @@ def place_dynamic_ladder(
 
     honest-None(날조 금지·원칙 A): anchor/ATR 비유한·<=0 → None. 구조 0개 **AND** 임펄스 None(배치 근거
     전무) → None. 순서(leg1 > leg2 > invalidation) 불성립 → None(사다리 불성립·불변식은 build_tranche_plan
-    이 최종 게이트). tick 정렬은 하지 않는다 — 조립 함수(build_ladder_plan 계열)가 round_to_kr_tick(down)
-    으로 정렬하므로 여기서 이중 정렬 안 함(정렬 소유권 단일화).
+    이 최종 게이트). ``min_gap_atr``(owner 2026-07-21 설계⑤) 미달(leg1-leg2 < min_gap_atr x ATR)도 None
+    — 간격이 이 정도로 좁으면 2차는 1차의 복제일 뿐이라 사다리를 불성립시켜 호출부가 단일 진입(전체
+    리스크 예산)으로 폴백하게 한다. tick 정렬은 하지 않는다 — 조립 함수(build_ladder_plan 계열)가
+    round_to_kr_tick(down) 으로 정렬하므로 여기서 이중 정렬 안 함(정렬 소유권 단일화).
 
     rvol 은 시그니처에서 제외한다(2026-07-07 결정): 이번 순수 기하 슬라이스에서 rvol→leg 좌표 조정의
     이론적 근거(어떤 rvol 이면 leg 를 얼마나)가 조사에서 확정되지 않았다 — dead 파라미터를 남기지 않는다
@@ -871,6 +923,10 @@ def place_dynamic_ladder(
         return None
     if invalidation is not None and not (0.0 < invalidation < leg2):
         return None  # 대기 취소가가 leg2 이상 = 즉시 무효 = 셋업 불성립
+    # owner 2026-07-21 설계⑤: leg1-leg2 간격이 min_gap_atr x ATR 미달이면 2차가 1차의 복제일 뿐 —
+    # 사다리 자체를 불성립시켜 호출부가 단일 진입(전체 예산)으로 폴백하게 한다.
+    if leg1 - leg2 < min_gap_atr * atr:
+        return None
 
     # ── leg3 (C4a·구조-only): 3번째 구조 레벨이 실재하고 ①깊이 상한(anchor - k3xATR) 이내 ②leg2 보다
     # 아래(strict) ③invalidation 과 비충돌(invalidation 은 leg3 보다도 아래여야 — Bulkowski 실증 축이
@@ -991,6 +1047,7 @@ def build_ladder_plan(
     weights: tuple[float, ...] | None,
     max_position_pct: float = 20.0,
     placement: LadderPlacement | None = None,
+    min_gap_atr: float = _LADDER_MIN_GAP_ATR,
 ) -> TranchePlan | None:
     """눌림 2-leg 사다리(D3·shadow)를 L1 에서 조립. legs = [1차 zone_hi(anchor·resting PULLBACK_LIMIT),
     2차 zone_lo(PULLBACK_LIMIT)]·qty 배분 = ``weights``(TRANCHE_SPLIT 50/50·비증가)·plan_stop =
@@ -1005,6 +1062,11 @@ def build_ladder_plan(
     ``placement.leg3`` (C4a·구조-only) 존재 시 3-leg 를 시도한다 — 성립하면 plan_stop 은 leg3 아래
     (buffer x ATR)로 내려가고, 불성립(tick 붕괴·3번째 rung 미자금)이면 2-leg 로 폴백(스톱 = leg2 기준
     재도출·leg3 None 경로는 byte-동형). 상세 = ``_try_three_leg_plan``.
+
+    ``min_gap_atr``(owner 2026-07-21 설계⑤): 정렬된 leg1-leg2 간격이 이 ATR 배수 미달이면(placement
+    유무 무관 — 고정 zone_hi/zone_lo 경로도 재검증) 2차는 1차의 복제일 뿐이라 사다리 자체를 불성립
+    시킨다(None) — 호출부(consider_plan_entry/order_loop)는 단일 진입으로 폴백하고, 그 경로는
+    risk_per_trade_pct 전액을 그대로 쓰므로(50/50 분할 없음 — 코드 추적 확인) 1차가 예산 전체를 받는다.
 
     round_to_kr_tick(down): leg 가격을 KR 호가단위로 정렬(shadow 체결가/앵커 일치·watcher 앵커=zone_hi
     와 동형). plan_stop 은 정렬 안 함(스톱은 R 분모·<leg 검증만 필요)."""
@@ -1027,6 +1089,9 @@ def build_ladder_plan(
         plan_stop = leg2 - structure_buffer_atr * daily_atr
     # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
+        return None
+    # owner 2026-07-21 설계⑤: 최종(정렬 후) 간격이 미달이면 2차 생략 — 사다리 불성립(단일 진입 폴백).
+    if leg1 - leg2 < min_gap_atr * daily_atr:
         return None
     # W2-S4 자본 2층: placement 이 situation 분배 prior 를 실으면 그 frac 을 weights 로, 아니면 caller 전달
     # weights 유지(파리티). anti-martingale·1R 최종 게이트는 build_tranche_plan 이 불변 재검증.
@@ -1073,6 +1138,7 @@ def build_retest_ladder_plan(
     weights: tuple[float, ...] | None,
     max_position_pct: float = 20.0,
     placement: LadderPlacement | None = None,
+    min_gap_atr: float = _LADDER_MIN_GAP_ATR,
 ) -> TranchePlan | None:
     """M-5 돌파-리테스트 2-leg 하방 사다리(shadow). breakout-family 후보가 X-2 chase-강등으로 QUEUE(리테스트
     대기)에 들어갔을 때, 단일 진입 대신 사전 확정 하방 사다리를 배치한다(E3 §2-3 계획된 눌림 사다리 프로토콜).
@@ -1091,6 +1157,9 @@ def build_retest_ladder_plan(
 
     조립·불변식(가격 strict 내림차순·수량 non-increasing·단일 plan_stop<모든 leg·총합≤1R·notional cap)은
     ``build_tranche_plan`` 에 위임(눌림 사다리와 동일 기계 강제 재사용 — anti-martingale·1R 캡 SSOT).
+
+    ``min_gap_atr``(owner 2026-07-21 설계⑤): 눌림 사다리와 동일 규율 — 정렬된 leg1-leg2 간격 미달이면
+    사다리 자체를 불성립(None)시켜 리테스트 대기(단일 QUEUE)로 폴백한다.
 
     round_to_kr_tick(down): leg 가격을 KR 호가단위로 정렬(shadow 체결가/앵커 일치·눌림 사다리와 동형).
     plan_stop 은 정렬 안 함(R 분모·<leg 검증만)."""
@@ -1117,6 +1186,9 @@ def build_retest_ladder_plan(
         plan_stop = leg2 - structure_buffer_atr * daily_atr
     # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
+        return None
+    # owner 2026-07-21 설계⑤: 최종(정렬 후) 간격이 미달이면 2차 생략 — 사다리 불성립(단일 폴백).
+    if leg1 - leg2 < min_gap_atr * daily_atr:
         return None
     # W2-S4 자본 2층: placement situation 분배 prior 를 weights 로(없으면 caller 전달 유지·파리티).
     eff_weights = _weights_from_split(placement, weights)

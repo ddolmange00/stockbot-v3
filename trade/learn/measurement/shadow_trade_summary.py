@@ -24,7 +24,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from trade.learn.exit_attribution import build_closed_trades, trade_event_partition_paths
+from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.learn.exit_attribution.closed_trade_builder import (
+    ClosedTradeBuildResult,
+    build_closed_trades_with_diagnostics,
+)
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
 
 
@@ -32,6 +36,14 @@ def load_shadow_closed_trades_with_malformed(
     partition_dir: str | Path,
 ) -> tuple[list[ClosedTrade], int]:
     """관용 span loader + skip한 malformed 라인 수. cohort reader의 tuple 계약과 동형."""
+    result, malformed = load_shadow_closed_trade_build_result_with_malformed(partition_dir)
+    return list(result.trades), malformed
+
+
+def load_shadow_closed_trade_build_result_with_malformed(
+    partition_dir: str | Path,
+) -> tuple[ClosedTradeBuildResult, int]:
+    """관용 span loader + typed assembly diagnostics + malformed-line count."""
     events: list[TradeEvent] = []
     malformed = 0
     for path in trade_event_partition_paths(partition_dir):
@@ -46,7 +58,7 @@ def load_shadow_closed_trades_with_malformed(
                 events.append(TradeEvent.from_dict(row))
             except (TypeError, ValueError, json.JSONDecodeError):
                 malformed += 1
-    return build_closed_trades(events), malformed
+    return build_closed_trades_with_diagnostics(events), malformed
 
 
 def load_shadow_closed_trades(partition_dir: str | Path) -> list[ClosedTrade]:
@@ -104,6 +116,18 @@ def net_r(t: ClosedTrade) -> float | None:
 def entry_date(t: ClosedTrade) -> str | None:
     """진입 결정일(YYYY-MM-DD) — day-sleeve 는 진입=청산 같은 날이라 귀속 정확(swing 은 근사). 부재 시 None."""
     ts = t.entry.entry_decision_ts
+    if not isinstance(ts, str) or len(ts) < 10:
+        return None
+    return ts[:10]
+
+
+def exit_date(t: ClosedTrade) -> str | None:
+    """청산 결정일(YYYY-MM-DD).
+
+    구형 원장의 누락값을 진입일로 대체하면 스윙 실현손익이 잘못된 날짜에 귀속되므로 None을 유지한다.
+    """
+    outcome = t.outcome
+    ts = outcome.exit_decision_ts if outcome is not None else None
     if not isinstance(ts, str) or len(ts) < 10:
         return None
     return ts[:10]
@@ -248,9 +272,11 @@ __all__ = [
     "ShadowTradeSummary",
     "StrategyBucket",
     "entry_date",
+    "exit_date",
     "exit_reason_distribution",
     "gross_pnl",
     "gross_r",
+    "load_shadow_closed_trade_build_result_with_malformed",
     "load_shadow_closed_trades",
     "load_shadow_closed_trades_with_malformed",
     "mfe_mae_summary",

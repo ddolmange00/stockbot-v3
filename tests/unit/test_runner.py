@@ -6,12 +6,14 @@ logic only).
 """
 from __future__ import annotations
 
+import inspect
 import threading
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 from trade.infra import runner
+from trade.infra.runtime.runtime_manifest import DESIRED_RUNNING, read_runtime_manifest
 from trade.infra.runtime.supervisor import SupervisorReport
 from trade.shared.utils.env_loader import Settings
 
@@ -40,6 +42,21 @@ def _env_file(tmp_path, *, mode="shadow", kis_env="paper", base=PAPER_URL, enabl
 
 def test_dry_dispatch_shadow_boots_and_returns(tmp_path):
     runner.main(["--env-file", _env_file(tmp_path, mode="shadow"), "--no-scan", "--dry-dispatch"])
+
+
+def test_scan_dependencies_are_prepared_before_any_worker_thread(tmp_path, monkeypatch):
+    events: list[str] = []
+    monkeypatch.setattr(
+        runner, "_prepare_scan_dependencies", lambda _settings: events.append("prepared")
+    )
+    monkeypatch.setattr(
+        runner.threading.Thread, "start", lambda _thread: events.append("thread-started")
+    )
+
+    runner.main(["--env-file", _env_file(tmp_path, mode="shadow"), "--dry-dispatch"])
+
+    assert events[0] == "prepared"
+    assert "thread-started" in events
 
 
 def test_dry_dispatch_live_prod_boots_without_order_client(tmp_path):
@@ -91,8 +108,9 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
             return cls()
 
     class FakeBackgroundNotifier:
-        def __init__(self, notifier):
+        def __init__(self, notifier, **kwargs):
             captured["telegram_notifier"] = notifier
+            captured["telegram_receipt"] = kwargs.get("receipt")
 
         def send(self, message):
             captured["notified"] = message
@@ -105,7 +123,15 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
         captured["durable_log"] = durable_log
         captured["notify"] = notify
         captured["logger"] = logger
-        return alerts.append
+        captured["alert_sink"] = alerts.append
+        return captured["alert_sink"]
+
+    class FakeScanScheduler:
+        def __init__(self, _settings, *, stop, alert=None):
+            captured["scan_alert"] = alert
+
+        def run(self):
+            return None
 
     def fake_supervise(target, *, alert):
         alert("SUPERVISOR HALTED: test crash storm")
@@ -117,6 +143,8 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
         )
 
     monkeypatch.setattr(runner.threading.Thread, "start", lambda self: None)
+    monkeypatch.setattr(runner, "_ScanScheduler", FakeScanScheduler)
+    monkeypatch.setattr(runner, "_prepare_scan_dependencies", lambda _settings: None)
     monkeypatch.setattr(
         "surface.telegram.notifier.TelegramNotifier", FakeTelegramNotifier
     )
@@ -129,13 +157,15 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
     runner.main([
         "--env-file",
         _env_file(tmp_path, mode=mode, kis_env=kis_env, base=base),
-        "--no-scan",
     ])
 
     assert alerts == ["SUPERVISOR HALTED: test crash storm"]
     assert captured["durable_log"] == tmp_path / "logs" / partition_name / "alerts.jsonl"
     assert captured["telegram_timeout"] == 4.0
     assert captured["flush_timeout"] == 10.0
+    assert captured["scan_alert"] is captured["alert_sink"]
+    manifest = read_runtime_manifest(tmp_path / "state")
+    assert manifest is not None and manifest.desired_state == DESIRED_RUNNING
     exit_record = next(record for record in caplog.records if record.msg == "runner_supervisor_exit")
     assert (
         exit_record.mode,
@@ -147,6 +177,9 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
 
 
 # --------------------------- scan scheduler ---------------------------
+
+def test_scan_scheduler_accepts_operator_alert_sink():
+    assert "alert" in inspect.signature(runner._ScanScheduler).parameters
 
 def _scheduler(tmp_path):
     settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
@@ -211,6 +244,22 @@ def test_three_failures_gives_up_this_run_no_marker(tmp_path):
     assert n_calls[0] == 3
 
 
+def test_scan_give_up_sends_one_operator_alert(tmp_path):
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    alerts: list[str] = []
+    sched = runner._ScanScheduler(
+        settings, stop=threading.Event(), alert=alerts.append
+    )
+    sched._run_scan = lambda _mode: (_ for _ in ()).throw(KeyError("지수명"))  # type: ignore[method-assign]
+
+    for _ in range(3):
+        sched._maybe_scan("measurement", "MEASUREMENT", 1610, 2359, _at(16, 10))
+
+    assert len(alerts) == 1
+    assert "measurement" in alerts[0]
+    assert "3회" in alerts[0]
+
+
 def test_restart_retries_after_giveup(tmp_path):
     # give-up leaves no marker, so a fresh scheduler (= process restart) re-tries the slot and,
     # once the cause is fixed (creds set), succeeds. This is the recovery path that a .done-on-
@@ -229,6 +278,32 @@ def test_restart_retries_after_giveup(tmp_path):
     assert sched2._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 15)) is True
     assert calls2 == ["PREMARKET"]
     assert sched2._done_marker("premarket", "20260601").exists()  # success -> marker
+
+
+def test_scanner_top_level_failure_restarts_and_recovers(tmp_path, monkeypatch):
+    sched, _ = _scheduler(tmp_path)
+    calls = [0]
+    sched._wait = lambda _seconds: False
+
+    def cycle():
+        calls[0] += 1
+        if calls[0] < 3:
+            raise RuntimeError("scanner thread escaped")
+        sched._stop.set()
+
+    monkeypatch.setattr(sched, "_run_cycle", cycle)
+    sched.run()
+    assert calls[0] == 3
+
+
+def test_scanner_top_level_breaker_halts_after_bounded_restarts(tmp_path, monkeypatch):
+    sched, _ = _scheduler(tmp_path)
+    sched._wait = lambda _seconds: False
+    monkeypatch.setattr(
+        sched, "_run_cycle", lambda: (_ for _ in ()).throw(RuntimeError("scanner dead"))
+    )
+    sched.run()
+    assert sched._critical_halted is True
 
 
 def test_run_scan_installs_net_timeout(tmp_path, monkeypatch):

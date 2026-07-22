@@ -5,9 +5,11 @@ main 이 당일 진입분 집계 → stdout 다이제스트. env-file 미지정 
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
-from scripts.run_daily_digest import build_digest, main
+from scripts.run_daily_digest import _deliver_digest, _split_telegram_text, build_digest, main
+from trade.infra.delivery_receipt import read_delivery_receipts
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.measurement.shadow_trade_summary import (
     load_shadow_closed_trades,
@@ -38,12 +40,12 @@ def _snap(price: float) -> PriceSnapshot:
     return PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=price)
 
 
-def _partition(tmp_path):
+def _partition(tmp_path, *, entered_at: datetime = _NOW, exited_at: datetime = _NOW):
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
     book = ShadowBook(log_dir, run_id="counterfactual-x")
-    book.consider_entry(_cand(), _snap(72000.0), would_trigger=True, now=_NOW)
-    book.consider_manage("005930", _snap(69000.0), now=_NOW)  # stop-out 전량 청산
+    book.consider_entry(_cand(), _snap(72000.0), would_trigger=True, now=entered_at)
+    book.consider_manage("005930", _snap(69000.0), now=exited_at)  # stop-out 전량 청산
     return log_dir
 
 
@@ -80,7 +82,53 @@ def test_main_stdout_only_no_env_file(tmp_path, capsys):
     assert "[SHADOW] 일일 요약 2026-06-27" in out
     assert "청산 1" in out
     assert "S01_orb" in out  # 전략별 라인(strategy_id)
+    assert "종목별 복기(원장 측정값)" in out
+    assert "005930 · S01_orb · PROTECTIVE_STOP_HIT" in out
     assert "거버너:" in out
+
+
+def test_daily_digest_reports_current_open_positions_alongside_today_closes(tmp_path, capsys):
+    log_dir = _partition(tmp_path)
+    open_book = ShadowBook(log_dir, run_id="counterfactual-open")
+    open_book.consider_entry(
+        _cand(), _snap(72000.0), would_trigger=True,
+        now=datetime(2026, 6, 27, 2, 0, tzinfo=UTC),
+    )
+    # 원장에만 ENTRY가 남고 shadow_book에는 없는 구 orphan은 현재 오픈으로
+    # 세면 안 된다. 실운영 2026-07-22: 원장 OPEN 8 vs book 관리 3.
+    event_path = next(log_dir.glob("trade_events-*.jsonl"))
+    rows = [json.loads(line) for line in event_path.read_text().splitlines()]
+    source = next(row for row in reversed(rows) if row["event_type"] == "ENTRY_SNAPSHOT")
+    orphan = json.loads(json.dumps(source))
+    orphan["event_id"] = "orphan-entry-only"
+    orphan["trade_id"] = "counterfactual-orphan:005930:99"
+    orphan["payload"]["trade_id"] = orphan["trade_id"]
+    with event_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(orphan) + "\n")
+
+    rc = main([
+        "--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-27",
+    ])
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "청산 1" in out
+    assert "오픈 1" in out
+
+
+def test_main_attributes_overnight_swing_to_exit_date(tmp_path, capsys):
+    _partition(
+        tmp_path,
+        entered_at=datetime(2026, 6, 26, 6, 0, tzinfo=UTC),
+        exited_at=datetime(2026, 6, 27, 1, 0, tzinfo=UTC),
+    )
+
+    rc = main([
+        "--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-27",
+    ])
+
+    assert rc == 0
+    assert "청산 1" in capsys.readouterr().out
 
 
 def test_main_empty_partition_exit_zero(tmp_path, capsys):
@@ -93,3 +141,135 @@ def test_main_empty_partition_exit_zero(tmp_path, capsys):
 def test_main_invalid_date_returns_2(tmp_path, capsys):
     rc = main(["--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "nope"])
     assert rc == 2
+
+
+def test_digest_delivery_records_terminal_success(tmp_path):
+    class _Notifier:
+        enabled = True
+
+        def send(self, _text):
+            return True
+
+    ok = _deliver_digest(
+        _Notifier(),
+        "digest",
+        receipt_path=tmp_path / "delivery_receipts.jsonl",
+        message_id="daily-digest:counterfactual:2026-06-27",
+        max_attempts=3,
+        sleep_fn=lambda _s: None,
+    )
+    assert ok is True
+    rows = read_delivery_receipts(tmp_path / "delivery_receipts.jsonl")
+    assert [row["status"] for row in rows] == ["ENQUEUED", "SENT"]
+
+
+def test_digest_delivery_does_not_resend_a_terminal_message_id(tmp_path):
+    class _Notifier:
+        enabled = True
+
+        def __init__(self):
+            self.calls = 0
+
+        def send(self, _text):
+            self.calls += 1
+            return True
+
+    notifier = _Notifier()
+    receipt_path = tmp_path / "delivery_receipts.jsonl"
+    message_id = "daily-digest:counterfactual:2026-06-27"
+    assert _deliver_digest(notifier, "digest", receipt_path=receipt_path, message_id=message_id)
+    assert _deliver_digest(notifier, "digest", receipt_path=receipt_path, message_id=message_id)
+
+    assert notifier.calls == 1
+    assert [row["status"] for row in read_delivery_receipts(receipt_path)] == [
+        "ENQUEUED", "SENT"
+    ]
+
+
+def test_digest_delivery_retries_then_records_failure(tmp_path):
+    class _Notifier:
+        enabled = True
+
+        def __init__(self):
+            self.calls = 0
+
+        def send(self, _text):
+            self.calls += 1
+            return False
+
+    notifier = _Notifier()
+    ok = _deliver_digest(
+        notifier,
+        "digest",
+        receipt_path=tmp_path / "delivery_receipts.jsonl",
+        message_id="daily-digest:counterfactual:2026-06-27",
+        max_attempts=3,
+        sleep_fn=lambda _s: None,
+    )
+    assert ok is False and notifier.calls == 3
+    rows = read_delivery_receipts(tmp_path / "delivery_receipts.jsonl")
+    assert rows[-1]["status"] == "FAILED"
+    assert rows[-1]["attempt"] == 3
+    assert [row["attempt"] for row in rows if row["status"] == "FAILED"] == [1, 2, 3]
+
+
+def test_digest_delivery_retry_success_preserves_failed_attempt_evidence(tmp_path):
+    class _Notifier:
+        enabled = True
+
+        def __init__(self):
+            self.results = iter((False, True))
+
+        def send(self, _text):
+            return next(self.results)
+
+    path = tmp_path / "delivery_receipts.jsonl"
+    assert _deliver_digest(
+        _Notifier(),
+        "digest",
+        receipt_path=path,
+        message_id="daily-digest:counterfactual:2026-06-27",
+        max_attempts=3,
+        sleep_fn=lambda _s: None,
+    )
+    rows = read_delivery_receipts(path)
+    assert [(row["status"], row["attempt"]) for row in rows] == [
+        ("ENQUEUED", 0),
+        ("FAILED", 1),
+        ("SENT", 2),
+    ]
+
+
+def test_digest_delivery_records_exception_attempts_without_raising(tmp_path):
+    class _Notifier:
+        enabled = True
+
+        def send(self, _text):
+            raise TimeoutError("network timeout")
+
+    receipt_path = tmp_path / "delivery_receipts.jsonl"
+    ok = _deliver_digest(
+        _Notifier(),
+        "digest",
+        receipt_path=receipt_path,
+        message_id="daily-digest:counterfactual:2026-06-27",
+        max_attempts=2,
+        sleep_fn=lambda _s: None,
+    )
+    assert ok is False
+    failures = [
+        row for row in read_delivery_receipts(receipt_path) if row["status"] == "FAILED"
+    ]
+    assert [row["attempt"] for row in failures] == [1, 2]
+    assert all(row["detail"] == "TimeoutError" for row in failures)
+
+
+def test_telegram_digest_split_preserves_every_review_line_under_limit():
+    lines = [f"종목-{i:03d} " + ("x" * 90) for i in range(80)]
+    text = "헤더\n" + "\n".join(lines)
+
+    chunks = _split_telegram_text(text, max_chars=500)
+
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 500 for chunk in chunks)
+    assert "\n".join(chunks) == text

@@ -75,6 +75,22 @@ def test_closed_trade_round_trip():
     assert ClosedTrade.from_dict(ct.to_dict()) == ct
 
 
+def test_entry_snapshot_policy_lineage_round_trip() -> None:
+    entry = dataclasses.replace(
+        _entry(),
+        policy_version="policy-v1-0123456789abcdef",
+        policy_config_hash="a" * 64,
+        policy_code_fingerprint="code-dirty-abc",
+        policy_trial_id="trial-tp1-125",
+        policy_effective_at="2026-07-21T10:00:00+00:00",
+    )
+
+    restored = EntrySnapshot.from_dict(entry.to_dict())
+
+    assert restored == entry
+    assert restored.policy_trial_id == "trial-tp1-125"
+
+
 def test_trade_fill_leg_meta_round_trip():
     """M1 #12t: 사다리/불타기 leg 메타(tranche_id·is_pyramid·pyramid_count)가 round-trip 보존된다."""
     ladder = TradeFill(side=TradeSide.LONG, qty=30, price_krw=69000.0, ts="t2", fill_id="tid",

@@ -44,6 +44,15 @@ def test_message_formatting_with_args():
     assert doc["msg"] == "n=5"
 
 
+def test_malformed_third_party_message_args_do_not_crash_formatter():
+    record = logging.makeLogRecord({"msg": ("request",), "args": ({},)})
+
+    doc = json.loads(JsonFormatter().format(record))
+
+    assert doc["msg"] == "('request',)"
+    assert "format_error" in doc
+
+
 def test_non_serializable_extra_does_not_crash():
     # A set / arbitrary object as an extra must be stringified, not raise.
     doc = _fmt({"msg": "x", "blob": {1, 2, 3}, "obj": object()})

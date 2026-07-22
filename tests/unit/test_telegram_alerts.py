@@ -12,6 +12,7 @@ import httpx
 import pytest
 from surface.telegram.notifier import (
     BackgroundNotifier,
+    DeliveryOutcome,
     TelegramNotifier,
     format_queue_intake,
 )
@@ -102,11 +103,14 @@ def test_alert_sink_with_real_notifier_send(tmp_path):
 class _RecordingNotifier:
     """A duck-typed notifier: records sends, signals an Event, never hits the network."""
 
-    def __init__(self, *, enabled: bool = True, boom: bool = False) -> None:
+    def __init__(
+        self, *, enabled: bool = True, boom: bool = False, result: bool = True
+    ) -> None:
         self.enabled = enabled
         self.sent: list[str] = []
         self.event = threading.Event()
         self._boom = boom
+        self._result = result
 
     def send(self, text: str) -> bool:
         if self._boom:
@@ -114,7 +118,7 @@ class _RecordingNotifier:
             raise RuntimeError("inner send failed")
         self.sent.append(text)
         self.event.set()
-        return True
+        return self._result
 
 
 def test_background_notifier_delivers_async():
@@ -150,6 +154,76 @@ def test_background_notifier_flush_delivers_terminal_alert():
     bg.send("ORDER LOOP HALT — trading not started")
     bg.flush(timeout=2.0)
     assert inner.sent == ["ORDER LOOP HALT — trading not started"]
+
+
+def test_background_notifier_reports_enqueue_and_terminal_delivery():
+    inner = _RecordingNotifier()
+    receipts: list[DeliveryOutcome] = []
+    bg = BackgroundNotifier(inner, receipt=receipts.append)
+    assert bg.send("hazard") is True
+    bg.flush(timeout=2.0)
+    assert [outcome.status for outcome in receipts] == ["ENQUEUED", "SENT"]
+    assert [outcome.attempt for outcome in receipts] == [0, 1]
+    assert receipts[0].message_id == receipts[1].message_id
+
+
+def test_background_notifier_reports_terminal_exception_detail():
+    inner = _RecordingNotifier(boom=True)
+    receipts: list[DeliveryOutcome] = []
+    bg = BackgroundNotifier(inner, receipt=receipts.append)
+    assert bg.send_tracked("stable-id", "hazard") is True
+    bg.flush(timeout=2.0)
+    assert receipts[-1] == DeliveryOutcome(
+        message_id="stable-id",
+        status="FAILED",
+        attempt=1,
+        detail="RuntimeError",
+    )
+
+
+def test_background_notifier_reports_disabled_and_rejected_details():
+    disabled_receipts: list[DeliveryOutcome] = []
+    disabled = BackgroundNotifier(
+        _RecordingNotifier(enabled=False), receipt=disabled_receipts.append
+    )
+    assert disabled.send_tracked("disabled-id", "hazard") is False
+    assert disabled_receipts == [
+        DeliveryOutcome("disabled-id", "FAILED", 0, "notifier_disabled")
+    ]
+
+    rejected_receipts: list[DeliveryOutcome] = []
+    rejected = BackgroundNotifier(
+        _RecordingNotifier(result=False), receipt=rejected_receipts.append
+    )
+    assert rejected.send_tracked("rejected-id", "hazard") is True
+    assert rejected.flush(timeout=2.0) is True
+    assert rejected_receipts[-1] == DeliveryOutcome(
+        "rejected-id", "FAILED", 1, "send_returned_false"
+    )
+
+
+def test_background_notifier_queue_full_and_flush_timeout_are_observable():
+    started = threading.Event()
+    release = threading.Event()
+
+    class _BlockingNotifier:
+        enabled = True
+
+        def send(self, _text):
+            started.set()
+            release.wait(timeout=2.0)
+            return True
+
+    receipts: list[DeliveryOutcome] = []
+    bg = BackgroundNotifier(_BlockingNotifier(), maxsize=1, receipt=receipts.append)
+    assert bg.send_tracked("first", "one") is True
+    assert started.wait(timeout=1.0)
+    assert bg.send_tracked("second", "two") is True
+    assert bg.send_tracked("third", "three") is False
+    assert DeliveryOutcome("third", "FAILED", 0, "queue_full") in receipts
+    assert bg.flush(timeout=0.0) is False
+    release.set()
+    assert bg.flush(timeout=2.0) is True
 
 
 def test_background_notifier_flush_noop_when_never_started():

@@ -107,6 +107,35 @@ def test_order_leg1_gt_leg2_gt_invalidation_guaranteed() -> None:
     assert p.leg1 > p.leg2 > 0.0
 
 
+# ─────────────────────────────────────── 최소 간격 (owner 2026-07-21 설계⑤)
+def test_none_when_leg_gap_below_min_gap_atr() -> None:
+    """leg1-leg2 간격이 min_gap_atr x ATR 미달이면 2차는 1차의 복제일 뿐 — 사다리 불성립(None).
+    anchor 10000·ATR 1000·구조[9800,9750] → leg1=9800(구조)·leg2 후보=9750(구조, atr floor 9000 보다
+    얕음) → 간격 50 < 기본 min_gap_atr(0.25)*1000=250 → None."""
+    p = place_dynamic_ladder(anchor=10000.0, structures_below=[9800.0, 9750.0], atr=1000.0)
+    assert p is None
+
+
+def test_min_gap_atr_override_allows_narrow_split() -> None:
+    """min_gap_atr 를 낮추면(예: 0.0) 같은 촘촘한 구조도 사다리가 성립한다(임계 조정 가능성 확인)."""
+    p = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[9800.0, 9750.0], atr=1000.0, min_gap_atr=0.0,
+    )
+    assert p is not None
+    assert p.leg1 == 9800.0
+    assert p.leg2 == 9750.0
+
+
+def test_gap_exactly_at_min_gap_atr_threshold_succeeds() -> None:
+    """간격이 임계와 정확히 같으면(strict < 만 차단) 사다리가 성립한다. 구조가 둘 다 ATR floor 보다
+    깊어(8000, 7000) leg1=9500(atr)·leg2=9000(atr) — 간격 500 = min_gap_atr(0.5)*ATR(1000)."""
+    p = place_dynamic_ladder(
+        anchor=10000.0, structures_below=[8000.0, 7000.0], atr=1000.0, min_gap_atr=0.5,
+    )
+    assert p is not None
+    assert p.leg1 - p.leg2 == pytest.approx(500.0)  # 정확히 임계 — 미달(strict <) 아니므로 통과
+
+
 def test_none_when_invalidation_not_below_leg2() -> None:
     """invalidation(67% 되돌림)이 leg2 이상이면 대기 취소가 = leg2 = 즉시 무효 → 셋업 불성립 → None.
     swing 10000→9900(얕은 임펄스)·range 100·invalidation=10000-67=9933. anchor 9950·ATR 20 → leg1 floor
@@ -216,6 +245,33 @@ def test_build_ladder_plan_none_placement_is_byte_identical() -> None:
     assert a is not None and b is not None
     assert a.to_dict() == b.to_dict()
     assert [leg.trigger_price for leg in a.legs] == [75000.0, 72000.0]  # HEAD 고정 좌표
+
+
+def test_build_ladder_plan_none_when_fixed_zone_gap_below_min_gap_atr() -> None:
+    """owner 2026-07-21 설계⑤: placement 없이 고정 zone_hi/zone_lo 로도(placement 유무 무관) 간격
+    미달이면 사다리가 불성립(None) — 호출부(consider_plan_entry/order_loop)가 단일 진입(전체 예산)
+    으로 폴백한다. zone 폭 100 < min_gap_atr(0.25)*ATR(2000)=500."""
+    from trade.strategy.trade_plan import build_ladder_plan
+
+    plan = build_ladder_plan(
+        plan_id="p1", symbol="005930", zone_hi=75000.0, zone_lo=74900.0, daily_atr=2000.0,
+        structure_buffer_atr=0.4, total_risk_budget_krw=100_000.0, account_equity=10_000_000.0,
+        created_at_utc="2026-07-03T01:00:00+00:00", weights=(60.0, 40.0),
+    )
+    assert plan is None
+
+
+def test_build_ladder_plan_min_gap_atr_override_permits_narrow_zone() -> None:
+    """min_gap_atr=0.0 이면(호출부가 명시 완화) 같은 좁은 zone 도 사다리가 성립한다."""
+    from trade.strategy.trade_plan import build_ladder_plan
+
+    plan = build_ladder_plan(
+        plan_id="p1", symbol="005930", zone_hi=75000.0, zone_lo=74900.0, daily_atr=2000.0,
+        structure_buffer_atr=0.4, total_risk_budget_krw=100_000.0, account_equity=10_000_000.0,
+        created_at_utc="2026-07-03T01:00:00+00:00", weights=(60.0, 40.0), min_gap_atr=0.0,
+    )
+    assert plan is not None
+    assert [leg.trigger_price for leg in plan.legs] == [75000.0, 74900.0]
 
 
 def test_build_retest_ladder_plan_placement_overrides_coords() -> None:

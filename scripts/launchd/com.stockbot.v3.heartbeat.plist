@@ -2,9 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  STOCKBOT_V3 Shadow 외부 heartbeat watchdog.
-  observe heartbeat가 180초 넘게 running 상태로 멈추면 Telegram으로 에피소드당 1회 알린다.
-  Shadow는 order loop를 구동하지 않으므로 observe만 검사한다.
+  STOCKBOT_V3 외부 runtime watchdog.
+  active_runtime manifest를 기준으로 hard-death만 bounded 재기동하고, 살아 있는 hang은 경보만 보낸다.
 -->
 <plist version="1.0">
 <dict>
@@ -14,18 +13,24 @@
   <array>
     <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
     <string>-m</string>
-    <string>trade.infra.runtime.heartbeat_check</string>
+    <string>trade.infra.runtime.runtime_watchdog</string>
     <string>--env-file</string>
     <string>/Users/ljm/STOCKBOT_V3/env/trade.env</string>
     <string>--threshold-sec</string>
     <string>180</string>
-    <string>--loops</string>
-    <string>observe</string>
+    <string>--max-restarts</string>
+    <string>5</string>
+    <string>--restart-window-sec</string>
+    <string>300</string>
     <string>--log-json</string>
   </array>
   <key>StartInterval</key>
   <integer>60</integer>
   <key>RunAtLoad</key>
+  <true/>
+  <!-- restart_bot.sh starts the runner with nohup in the background. Without this,
+       launchd kills that child when the one-shot watchdog exits. -->
+  <key>AbandonProcessGroup</key>
   <true/>
   <key>WorkingDirectory</key>
   <string>/Users/ljm/STOCKBOT_V3</string>

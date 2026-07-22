@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+import trade.learn.exit_attribution.closed_trade_builder as closed_trade_builder
 from trade.learn.exit_attribution import build_closed_trades, map_exit_reason
 from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
@@ -186,6 +188,7 @@ def test_happy_path_closed_trade():
     assert t.status is TradeStatus.CLOSED
     assert t.entry.trade_id == "t1"
     assert t.outcome is not None and t.outcome.exit_reason is ExitReason.TAKE_PROFIT
+    assert t.outcome.exit_decision_ts == "2026-06-26T02:00:00Z"
     assert len(t.fills) == 1 and t.fills[0].qty == 10
 
 
@@ -238,6 +241,53 @@ def test_idempotent_duplicate_events_no_double_fill():
     assert len(trades[0].fills) == 1  # 멱등: 같은 event_id 한 번만
 
 
+def test_conflicting_duplicate_event_id_is_typed_not_silently_deduped() -> None:
+    first = _fill_ev("t1", 10, 10000.0, "f1", "2026-06-26T01:00:01Z")
+    conflict = TradeEvent(
+        event_id=first.event_id,
+        event_type=TradeEventType.FILL,
+        trade_id="t1",
+        ts="2026-06-26T01:00:01Z",
+        payload=TradeFill(
+            side=TradeSide.LONG, qty=99, price_krw=10000.0,
+            ts="2026-06-26T01:00:01Z", fill_id="f1",
+        ).to_dict(),
+    )
+
+    result = closed_trade_builder.build_closed_trades_with_diagnostics(
+        [_entry_ev("t1"), first, conflict]
+    )
+
+    assert result.trades[0].fills[0].qty == 10  # 기존 first-occurrence API 보존
+    assert result.integrity_counts()["conflicting_event_id_total"] == 1
+    diag = next(
+        d for d in result.diagnostics
+        if d.code is closed_trade_builder.ClosedTradeDiagnosticCode.CONFLICTING_EVENT_ID
+    )
+    assert diag.event_id == first.event_id
+
+
+def test_cross_trade_event_id_conflict_stays_inside_group_conservation() -> None:
+    first = _entry_ev("t1")
+    conflict = TradeEvent(
+        event_id=first.event_id,
+        event_type=TradeEventType.TRADE_CLOSED,
+        trade_id="t2",
+        ts="2026-06-26T02:00:00Z",
+        payload=ClosedOutcome(
+            exit_reason=ExitReason.TAKE_PROFIT, exit_tier=ExitTier.FINAL, closed_qty=10,
+        ).to_dict(),
+    )
+
+    result = closed_trade_builder.build_closed_trades_with_diagnostics([first, conflict])
+
+    assert result.group_total == 2
+    assert result.assembled_trade_total == 1
+    assert result.skipped_trade_total == 1
+    assert result.group_total == result.assembled_trade_total + result.skipped_trade_total
+    assert result.integrity_counts()["conflicting_event_id_total"] == 1
+
+
 def test_pairing_two_trades_routes_fills():
     events = [
         _entry_ev("t1", "2026-06-26T01:00:00Z"),
@@ -255,6 +305,53 @@ def test_pairing_two_trades_routes_fills():
 def test_trade_without_entry_snapshot_is_skipped():
     events = [_fill_ev("orphan", 10, 10000.0, "f1", "2026-06-26T01:00:01Z")]
     assert build_closed_trades(events) == []
+
+
+def test_exit_without_entry_is_typed_and_conserved() -> None:
+    """ENTRY 유실 뒤 EXIT만 남은 trade를 경고 문자열이 아니라 promotion 소비 가능 typed 진단으로 보존."""
+    result = closed_trade_builder.build_closed_trades_with_diagnostics(
+        [_closed_ev("orphan", "2026-06-26T02:00:00Z")]
+    )
+
+    assert result.trades == ()
+    assert result.group_total == 1
+    assert result.assembled_trade_total == 0
+    assert result.skipped_trade_total == 1
+    assert result.group_total == result.assembled_trade_total + result.skipped_trade_total
+    assert result.diagnostics[0].code is closed_trade_builder.ClosedTradeDiagnosticCode.MISSING_ENTRY_SNAPSHOT
+    assert result.diagnostics[0].trade_id == "orphan"
+    assert result.diagnostics[0].event_types == ("TRADE_CLOSED",)
+    assert result.integrity_counts()["missing_entry_snapshot_total"] == 1
+    assert result.integrity_counts()["skipped_trade_group_total"] == 1
+
+
+def test_build_result_rejects_broken_group_conservation() -> None:
+    with pytest.raises(ValueError, match="group conservation"):
+        closed_trade_builder.ClosedTradeBuildResult(
+            trades=(), diagnostics=(), group_total=2,
+            assembled_trade_total=0, skipped_trade_total=1,
+        )
+
+
+def test_malformed_entry_and_fill_are_typed_without_changing_legacy_api() -> None:
+    bad_entry = TradeEvent(
+        event_id="e-bad", event_type=TradeEventType.ENTRY_SNAPSHOT, trade_id="bad",
+        ts="2026-06-26T01:00:00Z", payload={"trade_id": "bad"},
+    )
+    bad_fill = TradeEvent(
+        event_id="f-bad", event_type=TradeEventType.FILL, trade_id="good",
+        ts="2026-06-26T01:00:01Z", payload={"qty": "not-an-int"},
+    )
+    events = [bad_entry, _entry_ev("good"), bad_fill]
+
+    result = closed_trade_builder.build_closed_trades_with_diagnostics(events)
+    codes = [d.code for d in result.diagnostics]
+    assert closed_trade_builder.ClosedTradeDiagnosticCode.MALFORMED_ENTRY_SNAPSHOT in codes
+    assert closed_trade_builder.ClosedTradeDiagnosticCode.MALFORMED_FILL in codes
+    assert result.group_total == 2
+    assert result.assembled_trade_total == 1
+    assert result.skipped_trade_total == 1
+    assert build_closed_trades(events) == list(result.trades)
 
 
 def test_correction_supersedes_target_fill():

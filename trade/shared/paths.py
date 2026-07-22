@@ -27,10 +27,14 @@ __all__ = [
     "DATA_STATE_DIR",
     "ENTRY_DENY_LOG_FILENAME",
     "ENTRY_PAUSE_FILENAME",
+    "EOD_REVIEW_DIRNAME",
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
     "IMPROVEMENT_DIRNAME",
     "INTAKE_SUMMARY_FILENAME",
+    "KIS_SECTOR_MASTER_FILENAME",
+    "KIS_SECTOR_NAMES_FILENAME",
+    "MARKET_CONTEXT_FALLBACK_FILENAME",
     "MARKS_FILENAME",
     "MEASUREMENT_CANDIDATES_DIRNAME",
     "MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME",
@@ -52,12 +56,16 @@ __all__ = [
     "dashboard_cache_dir",
     "entry_deny_log_path",
     "entry_pause_path",
+    "eod_review_dir",
     "factor_snapshots_dir",
     "first5m_volume_dir",
     "improvement_dir",
     "index_history_cache_path",
     "intake_summary_path",
+    "kis_sector_master_cache_path",
+    "kis_sector_names_cache_path",
     "krx_supply_short_cache_dir",
+    "market_context_fallback_path",
     "market_ohlcv_cache_dir",
     "marks_path",
     "measurement_candidates_dir",
@@ -140,6 +148,8 @@ FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL
 DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시(ticker 한글명 등)
 MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 캐시(RS/factor 백엔드)
 KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
+KIS_SECTOR_MASTER_FILENAME = "kis_sector_master.json"  # SH-8.15 종목→업종코드(KIS 마스터·일 캐시)
+KIS_SECTOR_NAMES_FILENAME = "kis_sector_names.json"    # SH-8.15 업종코드→한글명(KIS TR 스윕·일 캐시)
 
 # ── data/learning/ 서브디렉토리 (thesis·측정·forward 학습) ─────────────────────
 WATCHLIST_THESIS_DIRNAME = "watchlist_thesis"                        # durable 워치리스트 thesis 층(스캐너-private)
@@ -149,6 +159,7 @@ MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME = "measurement_factor_snapshots"  # 측정 
 MEASUREMENT_WATCHLIST_THESIS_DIRNAME = "measurement_watchlist_thesis"  # 측정 코호트 thesis 층
 VERDICT_REPORTS_DIRNAME = "verdict_reports"                        # EOD forward-measurement 리포트(over-filter/tag-lift)
 IMPROVEMENT_DIRNAME = "improvement"                                # improvement_loop promotion 기록(DSR/PBO 캘리브 증거)
+EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장마감 로컬 LLM 매매 회고 브리핑(dated)
 
 
 class _SettingsGet(Protocol):
@@ -263,6 +274,15 @@ def improvement_dir(learning_dir: str | Path | None = None) -> Path:
     return _under(learning_dir, DATA_LEARNING_DIR, IMPROVEMENT_DIRNAME)
 
 
+def eod_review_dir(learning_dir: str | Path | None = None) -> Path:
+    """SH-8.3 장마감 로컬 LLM 매매 회고 브리핑 디렉토리(``data/learning/eod_review``).
+
+    ``verdict_reports_dir``/``improvement_dir`` 동형 규약(dated EOD 아티팩트 계열). learning_dir
+    미지정 시 기본.
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, EOD_REVIEW_DIRNAME)
+
+
 def scenario_queue_path(state_dir: str | Path | None = None) -> Path:
     """시나리오 큐 영속 파일 경로.
 
@@ -282,6 +302,21 @@ def index_history_cache_path(market: str = "KOSPI", state_dir: str | Path | None
     return root / f"{market.lower()}_index_history.json"
 
 
+# SH-8.9: 스캔-비의존 시장 레짐 폴백. market_context(코스피/코스닥 trend/vol/composite)의 유일
+# producer(build_market_context)는 스캔 경로 안에서만 호출돼, 스캔이 안 돈 동안(재기동 직후·장전·
+# 야간) 대시보드 "오늘의 판"이 계산 가능한데도 빈칸이었다(index_history_cache_path 캐시에 264봉
+# 이상 이미 있어도 아무도 계산을 안 시킴). 이 파일 = 그 캐시만으로 계산한 MarketContext 산출물
+# (후보 파일과 독립 — 후보 파일에 market_context 가 있으면 그쪽이 항상 우선).
+MARKET_CONTEXT_FALLBACK_FILENAME = "market_context_fallback.json"
+
+
+def market_context_fallback_path(state_dir: str | Path | None = None) -> Path:
+    """SH-8.9 시장 레짐 폴백 영속 경로. ``state_dir`` 미지정 시 기본(:func:`index_history_cache_path`
+    동형 규약 — 같은 캐시 계열이라 같은 루트에 둔다)."""
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / MARKET_CONTEXT_FALLBACK_FILENAME
+
+
 def market_ohlcv_cache_dir(state_dir: str | Path | None = None) -> Path:
     """per-date 전시장 OHLCV 스냅샷 캐시 디렉터리(RS/factor per-symbol history 백엔드).
 
@@ -297,6 +332,27 @@ def krx_supply_short_cache_dir(state_dir: str | Path | None = None) -> Path:
     """KRX 수급·공매도 일 캐시 공통 루트(하위 provider별 per-date 파일)."""
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / KRX_SUPPLY_SHORT_CACHE_DIRNAME
+
+
+def kis_sector_master_cache_path(state_dir: str | Path | None = None) -> Path:
+    """SH-8.15 종목→업종코드 마스터 캐시 경로(KIS ``*_code.mst`` 파싱 결과·일 단위 갱신).
+
+    마스터 원본은 로그인·API 콜 없는 정적 zip 다운로드라 rate-limit 과 무관하다. 캐시는 매 스캔
+    재다운로드를 막고, 다운로드 실패 시 **마지막 성공본을 그 취득 시각(``fetched_at_utc``) 그대로**
+    쓰기 위한 것이다(값과 as-of 는 항상 함께 — 신선도를 날조하지 않는다).
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / KIS_SECTOR_MASTER_FILENAME
+
+
+def kis_sector_names_cache_path(state_dir: str | Path | None = None) -> Path:
+    """SH-8.15 업종코드→한글명 캐시 경로(KIS ``FHPUP02140000`` 스윕 결과·일 단위 갱신).
+
+    스윕은 인증 콜(앱키 rate-limit 을 가동 중 러너와 공유)이라 매 스캔 반복하지 않는다 — 업종
+    분류 체계는 거의 안 바뀌므로 하루 1회면 충분하고, 실패 시 마지막 성공본으로 강등한다.
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / KIS_SECTOR_NAMES_FILENAME
 
 
 def watchlist_path(state_dir: str | Path | None = None) -> Path:

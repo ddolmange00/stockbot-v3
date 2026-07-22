@@ -30,12 +30,24 @@ class JsonFormatter(logging.Formatter):
     """
 
     def format(self, record: logging.LogRecord) -> str:
+        format_error: str | None = None
+        try:
+            message = record.getMessage()
+        except Exception as exc:
+            # Third-party libraries occasionally pass malformed ``msg``/``args`` pairs
+            # (pykrx does this while reporting a failed HTTP response). Logging must not
+            # obscure the original failure with a second formatter traceback. Do not
+            # serialize ``record.args`` here: arbitrary arguments may contain secrets.
+            message = str(record.msg)
+            format_error = f"{type(exc).__name__}: {exc}"
         doc: dict[str, Any] = {
             "ts": datetime.now(UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "msg": record.getMessage(),
+            "msg": message,
         }
+        if format_error is not None:
+            doc["format_error"] = format_error
         if record.exc_info:
             doc["exc"] = self.formatException(record.exc_info)
         for k, v in record.__dict__.items():

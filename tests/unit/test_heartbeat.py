@@ -51,6 +51,88 @@ def test_writer_then_read_roundtrip(tmp_path):
     assert isinstance(data["at_utc"], str)
 
 
+def test_writer_appends_good_availability_only_for_current_manifest(tmp_path):
+    import json
+    import os
+
+    from trade.infra.runtime.availability import AvailabilityInputs, write_availability_inputs
+    from trade.infra.runtime.runtime_manifest import write_runtime_running
+
+    write_runtime_running(
+        tmp_path,
+        mode="shadow",
+        boot_id="boot-a",
+        pid=os.getpid(),
+        process_started_at_utc=_NOW.isoformat(),
+        expected_loops=("observe",),
+        expected_threads=("scan",),
+    )
+    quality_now = datetime.now(UTC)
+    write_availability_inputs(
+        tmp_path,
+        "observe",
+        AvailabilityInputs(
+            latest_data_at_utc=quality_now.isoformat(),
+            reconcile_completed_at_utc=quality_now.isoformat(),
+            reconcile_blocking_count=0,
+            reconcile_divergence_count=0,
+            order_attempts=0,
+            outstanding_orders=0,
+            order_telemetry_complete=True,
+        ),
+        boot_id="boot-a",
+    )
+    writer = hb.make_heartbeat_writer(tmp_path, "observe", env="paper")
+    writer(1, hb.RUNNING)
+    writer(1, hb.RUNNING)
+    rows = []
+    for path in tmp_path.glob("availability-*.jsonl"):
+        rows.extend(json.loads(line) for line in path.read_text().splitlines())
+    assert [row["state"] for row in rows] == ["GOOD", "GOOD"]
+    assert [row["seq"] for row in rows] == [1, 2]
+    assert all(row["boot_id"] == "boot-a" for row in rows)
+
+
+def test_writer_rejects_availability_inputs_owned_by_previous_boot(tmp_path):
+    import json
+    import os
+
+    from trade.infra.runtime.availability import AvailabilityInputs, write_availability_inputs
+    from trade.infra.runtime.runtime_manifest import write_runtime_running
+
+    write_runtime_running(
+        tmp_path,
+        mode="shadow",
+        boot_id="boot-new",
+        pid=os.getpid(),
+        process_started_at_utc=_NOW.isoformat(),
+        expected_loops=("observe",),
+        expected_threads=("scan",),
+    )
+    quality_now = datetime.now(UTC)
+    write_availability_inputs(
+        tmp_path,
+        "observe",
+        AvailabilityInputs(
+            latest_data_at_utc=quality_now.isoformat(),
+            reconcile_completed_at_utc=quality_now.isoformat(),
+            reconcile_blocking_count=0,
+            reconcile_divergence_count=0,
+            order_attempts=0,
+            outstanding_orders=0,
+            order_telemetry_complete=True,
+        ),
+        boot_id="boot-old",
+    )
+
+    hb.make_heartbeat_writer(tmp_path, "observe", env="paper")(0, hb.RUNNING)
+
+    row = json.loads(next(tmp_path.glob("availability-*.jsonl")).read_text().splitlines()[-1])
+    assert row["boot_id"] == "boot-new"
+    assert row["inputs"] == {}
+    assert row["state"] == "UNKNOWN"
+
+
 def test_read_absent_is_none(tmp_path):
     assert hb.read_heartbeat(tmp_path, "observe") is None
 

@@ -82,9 +82,9 @@ class KisDataFeed:
         if price is None or price <= 0.0:
             return None  # no usable price -> transient gap, no trigger
 
-        bid, ask = None, None
+        bid, ask, best_bid_qty, best_ask_qty = None, None, None, None
         if self._with_depth:
-            bid, ask = self._fetch_depth(symbol)
+            bid, ask, best_bid_qty, best_ask_qty = self._fetch_depth(symbol)
 
         return PriceSnapshot(
             symbol=symbol,
@@ -97,9 +97,16 @@ class KisDataFeed:
             day_low=_finite_or_none(_to_float(out.get("stck_lwpr"))),
             volume=_finite_or_none(_to_float(out.get("acml_vol"))),
             vi_active=_vi_active(out),  # S0D X-3: VI 발동 중이면 진입 발화 이번 틱 보류
+            session_upper_limit=_positive_or_none(_to_float(out.get("stck_mxpr"))),
+            session_lower_limit=_positive_or_none(_to_float(out.get("stck_llam"))),
+            session_reference_price=_positive_or_none(_to_float(out.get("stck_sdpr"))),
+            best_bid_qty=best_bid_qty,
+            best_ask_qty=best_ask_qty,
         )
 
-    def _fetch_depth(self, symbol: str) -> tuple[float | None, float | None]:
+    def _fetch_depth(
+        self, symbol: str
+    ) -> tuple[float | None, float | None, float | None, float | None]:
         params = {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol}
         try:
             payload = self._client.query(
@@ -107,18 +114,29 @@ class KisDataFeed:
             )
         except KisApiError as exc:
             logger.warning("kis orderbook query failed for %s: %s", symbol, exc)
-            return None, None
+            return None, None, None, None
         rows = payload.get("output1")
         book = rows[0] if isinstance(rows, list) and rows else rows
         if not isinstance(book, dict):
-            return None, None
+            return None, None, None, None
         bid = _positive_or_none(_to_float(book.get("bidp1")))
         ask = _positive_or_none(_to_float(book.get("askp1")))
-        return bid, ask
+        best_bid_qty = _nonnegative_or_none(_to_float(book.get("bidp_rsqn1")))
+        best_ask_qty = _nonnegative_or_none(_to_float(book.get("askp_rsqn1")))
+        return bid, ask, best_bid_qty, best_ask_qty
 
 
 def _positive_or_none(value: float | None) -> float | None:
     value = _finite_or_none(value)
     if value is None or value <= 0.0:
+        return None
+    return value
+
+
+def _nonnegative_or_none(value: float | None) -> float | None:
+    """Return finite depth quantity including material zero; negative/absent stays unknown."""
+
+    value = _finite_or_none(value)
+    if value is None or value < 0.0:
         return None
     return value

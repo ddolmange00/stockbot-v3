@@ -290,6 +290,16 @@ class PyramidAddMarker:
     # 포지션을 회복 grow·마커 매칭(같은 종목 2 setup 공존 시). None = 레거시 파일(하위호환) → symbol
     # 유일키 폴백. ladder_leg2_markers 도 이 dataclass 를 재사용하므로 동일 필드가 leg2 setup 도 운반.
     strategy_id: str | None = None
+    # Broker identity is attached only after the submit ACK and persisted immediately.  Balance
+    # deltas are position-level and cannot prove which order bought the shares; any later fill
+    # attribution/cancel-fate resolver must key its evidence by this exact ODNO + org number.
+    broker_order_no: str | None = None
+    org_no: str | None = None
+    cancel_requested: bool = False
+    # Cost basis immediately before this order.  It lets cumulative broker VWAP be converted into
+    # the price of only the newly observed fill after a partial-fill restart/reconcile cycle.
+    # Legacy markers omit it; those may resolve only while no fill has yet been applied.
+    orig_entry_price: float | None = None
 
     def __post_init__(self) -> None:
         if not self.symbol.strip():
@@ -311,6 +321,10 @@ class PyramidAddMarker:
             )
         if not self.trading_date.strip():
             raise StateStoreError("PyramidAddMarker.trading_date must be non-empty")
+        if self.orig_entry_price is not None and (
+            not math.isfinite(self.orig_entry_price) or self.orig_entry_price <= 0
+        ):
+            raise StateStoreError("PyramidAddMarker.orig_entry_price must be finite > 0")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -323,6 +337,10 @@ class PyramidAddMarker:
             "run_id": self.run_id,
             "created_at_utc": self.created_at_utc,
             "strategy_id": self.strategy_id,
+            "broker_order_no": self.broker_order_no,
+            "org_no": self.org_no,
+            "cancel_requested": self.cancel_requested,
+            "orig_entry_price": self.orig_entry_price,
         }
 
 
@@ -338,6 +356,14 @@ def _pyramid_marker_from_dict(d: Mapping[str, object]) -> PyramidAddMarker:
             run_id=str(d["run_id"]),
             created_at_utc=str(d["created_at_utc"]),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
+            broker_order_no=(
+                str(d["broker_order_no"]) if d.get("broker_order_no") is not None else None
+            ),
+            org_no=(str(d["org_no"]) if d.get("org_no") is not None else None),
+            cancel_requested=bool(d.get("cancel_requested", False)),
+            orig_entry_price=(
+                float(d["orig_entry_price"]) if d.get("orig_entry_price") is not None else None
+            ),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise StateStoreError(f"corrupt persisted pyramid-add marker: {exc}") from exc

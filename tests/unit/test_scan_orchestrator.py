@@ -1047,8 +1047,10 @@ def test_board_context_fills_market_context_substates(tmp_path: Path):
     assert mc["kospi"]["composite_regime"].startswith("bull_")
     assert mc["kospi"]["kr_flow_state"] == "foreign_accum"
     assert mc["kospi"]["confidence"] > 1.0 / 7  # breadth 1 + trend + vol + flow
-    assert mc["data_sources"].get("index_regime") == "krx_index_ohlcv"
-    assert mc["data_sources"].get("investor_flow") == "krx_investor_flow"
+    assert mc["data_sources"].get("index_regime") == "kis_index_cache(SH-8.11) / krx 폴백"
+    assert mc["data_sources"].get("investor_flow") == (
+        "kis_market_investor(FHPTJ04040000) / krx_investor_flow 폴백"
+    )
 
     # candidate body 는 board_context 유무와 무관하게 byte-identical (market_context = provenance-only).
     # ⚠️ 검수 MAJOR-1(2026-07-06): 파일명이 결정적이라 두 번째 run 이 rep.path 를 덮어쓴다 —

@@ -6,7 +6,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event, Thread
 
+import trade.learn.deny_ledger as deny_ledger_module
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.deny_ledger import (
     DENY_ACTIONS,
@@ -78,11 +80,168 @@ def test_deny_ledger_failsoft_on_unwritable_base(tmp_path) -> None:
     bad = tmp_path / "not_a_dir"
     bad.write_text("x")  # 파일 → 하위 파티션 생성 실패
     ledger = DenyLedger(bad / "sub")
+    assert ledger.health().tracking_status == "UNKNOWN"
     # 예외가 새어나오지 않아야 함(fail-soft) — 호출 성공 = 통과.
     ledger.record(build_deny_record(
         symbol="005930", trading_date="2026-06-27", source="order", action="BLOCK",
         reason="x", hard_block="x",
     ))
+
+
+def test_deny_ledger_write_failure_is_durably_counted_and_restored(tmp_path, monkeypatch) -> None:
+    """deny append 실패는 진입을 막지 않되 별도 health 파일에 단조 총계·최근 표본을 남긴다."""
+    import trade.learn.deny_ledger as module
+
+    ledger = DenyLedger(tmp_path)
+    rec = build_deny_record(
+        symbol="005930", trading_date="2026-06-27", source="order", action="BLOCK",
+        reason="daily_loss_limit", hard_block="daily_loss_limit",
+        at_utc="2026-06-27T01:00:00+00:00",
+    )
+
+    def fail_append(*_args, **_kwargs):
+        raise OSError("disk-full")
+
+    monkeypatch.setattr(module, "append_dated_jsonl", fail_append)
+    ledger.record(rec)  # fail-soft public contract: must not raise
+
+    health = deny_ledger_module.read_deny_ledger_health(tmp_path)
+    assert health.tracking_status == "BROKEN"
+    assert health.write_failure_total == 1
+    assert len(health.recent_failures) == 1
+    assert health.recent_failures[0]["symbol"] == "005930"
+    assert health.recent_failures[0]["action"] == "BLOCK"
+    assert health.recent_failures[0]["error_type"] == "OSError"
+    assert health.integrity_counts() == {"deny_write_failure_total": 1}
+
+    restored = DenyLedger(tmp_path)
+    assert restored.health().write_failure_total == 1
+
+    external = restored.health()
+    external.recent_failures[0]["symbol"] = "MUTATED"
+    assert restored.health().recent_failures[0]["symbol"] == "005930"
+
+
+def test_deny_ledger_health_exists_before_first_record(tmp_path) -> None:
+    """sidecar 부재를 실패 0으로 날조하지 않게 생성 시 TRACKED/0 기준선을 물리적으로 만든다."""
+    DenyLedger(tmp_path)
+    health = deny_ledger_module.read_deny_ledger_health(tmp_path)
+    assert health.tracking_status == "TRACKED"
+    assert health.write_failure_total == 0
+    assert health.recent_failures == ()
+
+
+def test_corrupt_deny_health_is_unknown_and_never_reset_to_tracked(tmp_path) -> None:
+    """손상 health를 TRACKED/0으로 덮으면 과거 실패를 세탁하므로 UNKNOWN을 보존한다."""
+    path = tmp_path / "entry_deny_health.json"
+    path.write_text("{broken", encoding="utf-8")
+
+    ledger = DenyLedger(tmp_path)
+
+    assert ledger.health().tracking_status == "UNKNOWN"
+    assert path.read_text(encoding="utf-8") == "{broken"
+
+
+def test_two_ledger_instances_do_not_lose_failure_in_read_modify_write(tmp_path, monkeypatch) -> None:
+    import trade.learn.deny_ledger as module
+
+    first = DenyLedger(tmp_path)
+    second = DenyLedger(tmp_path)  # 동일 health=0을 본 stale 인스턴스
+
+    def fail_append(*_args, **_kwargs):
+        raise OSError("disk-full")
+
+    monkeypatch.setattr(module, "append_dated_jsonl", fail_append)
+    rec = build_deny_record(
+        symbol="005930", trading_date="2026-06-27", source="order", action="REJECT",
+        reason="not_sizable", at_utc="2026-06-27T01:00:00+00:00",
+    )
+    first.record(rec)
+    second.record(rec)
+
+    health = deny_ledger_module.read_deny_ledger_health(tmp_path)
+    assert health.write_failure_total == 2
+    assert len(health.recent_failures) == 2
+
+
+def test_failed_health_write_retries_after_next_successful_append(tmp_path, monkeypatch) -> None:
+    import trade.learn.deny_ledger as module
+
+    ledger = DenyLedger(tmp_path)
+    real_append = module.append_dated_jsonl
+    real_write = module.write_json
+    writes = 0
+
+    def fail_append(*_args, **_kwargs):
+        raise OSError("transient-append")
+
+    def fail_health_once(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            raise OSError("transient-health")
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(module, "append_dated_jsonl", fail_append)
+    monkeypatch.setattr(module, "write_json", fail_health_once)
+    rec = build_deny_record(
+        symbol="005930", trading_date="2026-06-27", source="order", action="REJECT",
+        reason="not_sizable", at_utc="2026-06-27T01:00:00+00:00",
+    )
+    ledger.record(rec)
+    assert deny_ledger_module.read_deny_ledger_health(tmp_path).write_failure_total == 0
+
+    monkeypatch.setattr(module, "append_dated_jsonl", real_append)
+    ledger.record(rec)  # 정상 append 경로가 미저장 health를 재시도
+    assert deny_ledger_module.read_deny_ledger_health(tmp_path).write_failure_total == 1
+
+
+def test_same_ledger_instance_threads_do_not_clear_each_others_pending_failure(
+    tmp_path, monkeypatch,
+) -> None:
+    import trade.learn.deny_ledger as module
+
+    ledger = DenyLedger(tmp_path)
+    real_write = module.write_json
+    first_health_write = Event()
+    release_first = Event()
+    second_append = Event()
+    append_calls = 0
+
+    def fail_append(*_args, **_kwargs):
+        nonlocal append_calls
+        append_calls += 1
+        if append_calls == 2:
+            second_append.set()
+        raise OSError("disk-full")
+
+    def block_first_health_write(*args, **kwargs):
+        data = args[1]
+        if data.get("write_failure_total") == 1 and not first_health_write.is_set():
+            first_health_write.set()
+            assert release_first.wait(timeout=2.0)
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(module, "append_dated_jsonl", fail_append)
+    monkeypatch.setattr(module, "write_json", block_first_health_write)
+    rec = build_deny_record(
+        symbol="005930", trading_date="2026-06-27", source="order", action="REJECT",
+        reason="not_sizable", at_utc="2026-06-27T01:00:00+00:00",
+    )
+    t1 = Thread(target=ledger.record, args=(rec,))
+    t2 = Thread(target=ledger.record, args=(rec,))
+    t1.start()
+    assert first_health_write.wait(timeout=2.0)
+    t2.start()
+    second_append.wait(timeout=0.2)  # 구 구현이면 pending=2로 교차; mutex 구현이면 release 뒤 진행
+    release_first.set()
+    t1.join(timeout=2.0)
+    t2.join(timeout=2.0)
+    assert not t1.is_alive() and not t2.is_alive()
+
+    health = deny_ledger_module.read_deny_ledger_health(tmp_path)
+    assert health.write_failure_total == 2
+    assert ledger.health().write_failure_total == 2
 
 
 def test_deny_actions_are_block_reject() -> None:

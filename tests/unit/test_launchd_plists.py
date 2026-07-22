@@ -31,17 +31,20 @@ def test_shadow_heartbeat_launchd_contract() -> None:
     assert job["ProgramArguments"] == [
         str(ROOT / ".venv/bin/python"),
         "-m",
-        "trade.infra.runtime.heartbeat_check",
+        "trade.infra.runtime.runtime_watchdog",
         "--env-file",
         str(ROOT / "env/trade.env"),
         "--threshold-sec",
         "180",
-        "--loops",
-        "observe",
+        "--max-restarts",
+        "5",
+        "--restart-window-sec",
+        "300",
         "--log-json",
     ]
     assert job["StartInterval"] == 60
     assert job["RunAtLoad"] is True
+    assert job["AbandonProcessGroup"] is True
     assert job["WorkingDirectory"] == str(ROOT)
 
 

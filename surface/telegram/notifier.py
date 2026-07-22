@@ -21,10 +21,13 @@ Safety contract (this is a NON-critical side channel; it must never affect tradi
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import queue
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import httpx
@@ -40,6 +43,16 @@ log = get_logger(__name__)
 # sink. Raise httpx's own logger above INFO so the token never reaches a log. (Our own logs
 # only ever carry chat_id + status, never the url/token.)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+@dataclass(frozen=True)
+class DeliveryOutcome:
+    """Terminal/enqueue evidence emitted by the asynchronous delivery worker."""
+
+    message_id: str
+    status: str
+    attempt: int
+    detail: str = ""
 
 _API = "https://api.telegram.org/bot{token}/sendMessage"
 _PLACEHOLDER_PREFIX = "your-"
@@ -133,9 +146,16 @@ class BackgroundNotifier:
     notifier is the single source of enabled/disabled + secret hygiene (token never logged).
     """
 
-    def __init__(self, notifier: TelegramNotifier, *, maxsize: int = 512) -> None:
+    def __init__(
+        self,
+        notifier: TelegramNotifier,
+        *,
+        maxsize: int = 512,
+        receipt: Callable[[DeliveryOutcome], None] | None = None,
+    ) -> None:
         self._notifier = notifier
-        self._q: queue.Queue[str] = queue.Queue(maxsize=maxsize)
+        self._q: queue.Queue[tuple[str, str]] = queue.Queue(maxsize=maxsize)
+        self._receipt = receipt
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -145,16 +165,31 @@ class BackgroundNotifier:
 
     def send(self, text: str) -> bool:
         """Enqueue *text* for background delivery. Returns False if disabled or the queue is full."""
+        message_id = hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
+        return self.send_tracked(message_id, text)
+
+    def send_tracked(self, message_id: str, text: str) -> bool:
         if not self._notifier.enabled:
+            self._record(DeliveryOutcome(message_id, "FAILED", 0, "notifier_disabled"))
             return False
         self._ensure_thread()
         try:
-            self._q.put_nowait(text)
+            self._q.put_nowait((message_id, text))
+            self._record(DeliveryOutcome(message_id, "ENQUEUED", 0))
             return True
         except queue.Full:
             # back-pressure: never block the trading loop. The durable alerts.jsonl already has it.
             log.warning("telegram_queue_full_dropped", extra={"chars": len(text)})
+            self._record(DeliveryOutcome(message_id, "FAILED", 0, "queue_full"))
             return False
+
+    def _record(self, outcome: DeliveryOutcome) -> None:
+        if self._receipt is None:
+            return
+        try:
+            self._receipt(outcome)
+        except Exception as exc:
+            log.error("telegram_receipt_failed", extra={"error": type(exc).__name__})
 
     def _ensure_thread(self) -> None:
         # Lazily start (and restart if it ever died) the daemon drainer. Daemon so it never blocks
@@ -168,15 +203,24 @@ class BackgroundNotifier:
 
     def _drain(self) -> None:
         while True:
-            text = self._q.get()
+            message_id, text = self._q.get()
             try:
-                self._notifier.send(text)
+                sent = bool(self._notifier.send(text))
+                self._record(
+                    DeliveryOutcome(
+                        message_id,
+                        "SENT" if sent else "FAILED",
+                        1,
+                        "" if sent else "send_returned_false",
+                    )
+                )
             except Exception as exc:  # the notifier already swallows HTTP errors; belt-and-suspenders
                 log.error("telegram_drain_failed", extra={"error": type(exc).__name__})
+                self._record(DeliveryOutcome(message_id, "FAILED", 1, type(exc).__name__))
             finally:
                 self._q.task_done()  # let flush() know this item finished (delivered or failed)
 
-    def flush(self, timeout: float = 5.0) -> None:
+    def flush(self, timeout: float = 5.0) -> bool:
         """Best-effort: block up to ``timeout`` seconds for the queue to drain before the process exits.
 
         A TERMINAL alert (HALT / order-gate-closed / corrupt-store, enqueued right before a CLEAN
@@ -187,10 +231,12 @@ class BackgroundNotifier:
         decrements it) so it returns as soon as every enqueued send finished, not on a fixed sleep.
         """
         if self._thread is None:
-            return
+            return True
         try:
             end = time.monotonic() + max(0.0, timeout)
             while self._q.unfinished_tasks > 0 and time.monotonic() < end:
                 time.sleep(0.02)
+            return self._q.unfinished_tasks == 0
         except Exception as exc:
             log.error("telegram_flush_failed", extra={"error": type(exc).__name__})
+            return False

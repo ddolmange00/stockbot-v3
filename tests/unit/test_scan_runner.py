@@ -1088,6 +1088,63 @@ def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path
     assert payload["scan_profile"] == "measurement_close"     # 측정 코호트 식별자
 
 
+def test_execute_measurement_scan_falls_back_to_kis_when_krx_calendar_breaks(
+    tmp_path: Path, monkeypatch
+):
+    """16:10 measurement도 거래 스캔과 동일하게 KRX 캘린더 스키마 드리프트를
+    KIS 일봉 폴백으로 회복해야 한다. 실사고: KeyError('지수명') 3회 후 slot give-up."""
+    import types
+
+    import trade.infra.scan_orchestration as sr
+
+    class _BrokenKrx:
+        name = "krx"
+        capabilities = frozenset({"daily_bars", "daily_history"})
+
+        @property
+        def latest_completed_date(self):
+            raise KeyError("지수명")
+
+    class _Fallback:
+        name = "krx_kis_fallback"
+        capabilities = frozenset({"daily_bars", "daily_history"})
+        latest_completed_date = "2026-07-22"
+
+    fallback = _Fallback()
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(sr, "authenticate_krx", lambda _s: None)
+    monkeypatch.setattr(sr, "market_trading_date", lambda _m: "2026-07-22")
+    monkeypatch.setattr(sr, "build_live_provider", lambda *_a, **_kw: _BrokenKrx())
+    monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: object())
+    monkeypatch.setattr(sr, "build_kis_fallback_provider", lambda *_a, **_kw: fallback)
+    monkeypatch.setattr(sr, "build_status_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_fundamentals_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_disclosure_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "_build_watchlist", lambda _s: (object(), None))
+
+    def _capture(provider, **_kwargs):
+        captured["provider"] = provider
+        return types.SimpleNamespace(
+            run_id="measurement-fallback",
+            candidate_count=0,
+            reject_count=0,
+            data_quality="OK",
+        )
+
+    monkeypatch.setattr(sr, "run_measurement_scan_once", _capture)
+    settings = Settings(
+        {
+            "DATA_LEARNING_DIR": str(tmp_path / "learning"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+        },
+        "test",
+    )
+
+    sr.execute_measurement_scan(settings)
+
+    assert getattr(captured["provider"], "name", None) == "krx_kis_fallback"
+
+
 def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
     """--measurement는 execute_measurement_scan으로만 라우팅(거래 스캔 미호출), top_n 기본 30."""
     import trade.infra.scan_runner as sr
@@ -1311,6 +1368,24 @@ def test_execute_live_scan_installs_krx_mdc_session(monkeypatch):
     assert called, "스캔 조립이 KRX MDC 로그인을 시도하지 않음 — 캘린더·시총·수급이 익명으로 죽는다"
 
 
+def test_execute_measurement_scan_installs_krx_mdc_session(monkeypatch):
+    """측정 슬롯도 provider 조립 전에 KRX MDC 세션을 설치해야 한다."""
+    from trade.infra import scan_orchestration
+
+    called: list[object] = []
+    monkeypatch.setattr(
+        scan_orchestration, "authenticate_krx", lambda s: called.append(s)
+    )
+    monkeypatch.setattr(
+        scan_orchestration, "market_trading_date",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-after-auth")),
+    )
+
+    with pytest.raises(RuntimeError, match="stop-after-auth"):
+        scan_orchestration.execute_measurement_scan(Settings({}, "test"))
+    assert called, "측정 스캔이 provider 조립 전에 KRX MDC 로그인을 시도하지 않음"
+
+
 def test_execute_live_scan_survives_krx_login_failure(monkeypatch):
     """로그인 실패는 스캔을 죽이지 않는다(fail-soft) — OHLCV(naver 백엔드)와 KIS 폴백이 남는다.
     단 조용히 넘어가면 안 되므로 경고 경로를 탄다."""
@@ -1390,3 +1465,216 @@ def test_live_bar_provider_reuses_session_without_second_auth(monkeypatch):
     assert scan_orchestration._build_live_bar_provider(
         Settings({}, "test"), "KR", krx_authenticated=True
     ) is sentinel
+
+
+# --------------------------------------------------------------------------
+# SH-8.12 배선 통합: KIS provider 3종이 **실제 소비 경로에 연결됐는지** 고정한다.
+#
+# 이 저장소의 반복 실사고 = "생산자를 만들어 놓고 소비자를 재배선하지 않아 봇이 죽은 소스를 계속
+# 읽었다". 그래서 아래 테스트의 판정 기준은 "provider 가 존재하는가"가 아니라 **"프로덕션 조립
+# 경로가 그것을 실제로 호출하는가"** 다. 테스트에서만 손으로 조립한 가짜 배선은 이 갭을 못 잡는다.
+# --------------------------------------------------------------------------
+
+
+class _StubQuoteClient:
+    """KisReadOnlyClient.query 만 흉내내는 stub(네트워크 0). tr_id 별 payload 를 돌려준다."""
+
+    def __init__(self, payloads: dict[str, object] | None = None) -> None:
+        self._payloads = payloads or {}
+        self.calls: list[tuple[str, dict]] = []
+
+    def query(self, *, tr_id: str, path: str, params: dict) -> object:
+        del path
+        self.calls.append((tr_id, dict(params)))
+        return self._payloads.get(tr_id, {})
+
+
+def test_build_supply_flow_provider_puts_kis_first_and_keeps_krx_fallback(tmp_path: Path):
+    """프로덕션 빌더가 KIS 1차 provider 를 조립하고, 그 provider 가 KIS TR 을 실제로 호출한다."""
+    from trade.observe.orchestration.live_providers import build_supply_flow_provider
+    from trade.observe.providers.kis_supply_short_providers import (
+        INVESTOR_TR_ID,
+        KisThenKrxSupplyFlowProvider,
+    )
+
+    client = _StubQuoteClient({
+        INVESTOR_TR_ID: {"output": [
+            {"stck_bsop_date": "20260601", "frgn_ntby_tr_pbmn": "1000",
+             "orgn_ntby_tr_pbmn": "-500"},
+        ]},
+    })
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+
+    provider = build_supply_flow_provider(settings, client=client)
+
+    assert isinstance(provider, KisThenKrxSupplyFlowProvider)
+    rows = provider.get_investor_flows("005930", TDATE)
+    assert [tr for tr, _ in client.calls] == [INVESTOR_TR_ID]   # KIS 가 먼저 불렸다
+    assert [r.foreign_net for r in rows] == [1000.0]
+    assert provider.provenance["005930"] == "kis"               # 계보가 KIS 로 남는다
+    assert provider.blank_reasons == {}
+
+
+def test_build_supply_flow_provider_degrades_to_krx_without_kis_credentials(tmp_path: Path):
+    """KIS 자격증명 부재 = KRX 단독 fail-soft 강등(이중화 유지 · 구 거동 회귀 0)."""
+    from trade.observe.orchestration.live_providers import build_supply_flow_provider
+    from trade.observe.providers.krx_supply_short_providers import KrxSupplyFlowProvider
+
+    provider = build_supply_flow_provider(
+        Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"), client=None
+    )
+    assert isinstance(provider, KrxSupplyFlowProvider)
+
+
+def test_krx_flow_providers_thread_kis_client_and_keep_short_on_krx(tmp_path: Path):
+    """조립 경계가 client 를 수급에 흘리고, 공매도 **잔고**는 KRX 전용으로 남긴다.
+
+    KIS ``daily-short-sale`` 은 공매도 *거래량*이라 잔고의 대체재가 아니다 — 이 경계가 무너지면
+    'compute_short_signal 의 급감=커버=스퀴즈' 해석이 조용히 거짓이 된다.
+    """
+    from trade.infra import scan_orchestration
+    from trade.observe.providers.kis_supply_short_providers import (
+        KisThenKrxSupplyFlowProvider,
+    )
+    from trade.observe.providers.krx_supply_short_providers import KrxShortInterestProvider
+
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    supply, short = scan_orchestration._build_krx_flow_providers(
+        settings, krx_authenticated=True, client=_StubQuoteClient()
+    )
+    assert isinstance(supply, KisThenKrxSupplyFlowProvider)
+    assert isinstance(short, KrxShortInterestProvider)
+
+    # KRX 로그인 실패해도 KIS 가 있으면 수급은 살아남는다(SH-8.12 의 존재 이유). 잔고는 KRX 전용이라 None.
+    supply2, short2 = scan_orchestration._build_krx_flow_providers(
+        settings, krx_authenticated=False, client=_StubQuoteClient()
+    )
+    assert isinstance(supply2, KisThenKrxSupplyFlowProvider)
+    assert short2 is None
+
+    # 둘 다 없으면 구 거동 그대로 omit.
+    assert scan_orchestration._build_krx_flow_providers(
+        settings, krx_authenticated=False, client=None
+    ) == (None, None)
+
+
+def test_realtime_rank_seed_is_intraday_only_and_uses_shared_client():
+    """실시간 순위 seed 는 INTRADAY_HOT·KR 에서만 2콜을 쓴다(완료봉 프로파일과 시간 기준이 다름)."""
+    from trade.infra import scan_orchestration
+    from trade.observe.providers.kis_ranking import (
+        FLUCTUATION_RANK_TR_ID,
+        VOLUME_RANK_TR_ID,
+    )
+    from trade.shared.market_session import ScanProfile
+
+    client = _StubQuoteClient({
+        VOLUME_RANK_TR_ID: {"output": [{"mksc_shrn_iscd": "252670"}]},
+        FLUCTUATION_RANK_TR_ID: {"output": [{"stck_shrn_iscd": "303030"}]},
+    })
+    seeds = scan_orchestration._build_realtime_seed_symbols(
+        client, profile=ScanProfile.INTRADAY_HOT, market="KR"
+    )
+    assert seeds == frozenset({"252670", "303030"})
+    assert sorted(tr for tr, _ in client.calls) == sorted(
+        [VOLUME_RANK_TR_ID, FLUCTUATION_RANK_TR_ID]
+    )
+
+    # daily profile·비KR·client 부재에서는 1콜도 쓰지 않는다.
+    for profile, market, cli in (
+        (ScanProfile.PREMARKET_DAILY, "KR", _StubQuoteClient()),
+        (ScanProfile.CLOSE_REVIEW, "KR", _StubQuoteClient()),
+        (ScanProfile.INTRADAY_HOT, "US", _StubQuoteClient()),
+        (ScanProfile.INTRADAY_HOT, "KR", None),
+    ):
+        assert scan_orchestration._build_realtime_seed_symbols(
+            cli, profile=profile, market=market
+        ) == frozenset()
+        if cli is not None:
+            assert cli.calls == []
+
+
+def test_run_scan_once_threads_realtime_seed_without_polluting_measurement(tmp_path: Path):
+    """run_scan_once 가 realtime seed 를 run_scan 에 전달 → REALTIME_SEED 태그로 후보 파일 합류.
+
+    동시에 **계보 정직성**을 고정한다: 실시간 순위 seed 는 워치리스트 태그를 참칭하지 않는다
+    (참칭하면 scenario_intake 의 lane 축이 "워치리스트에 등록된 적 없는 종목"을 watchlist 로 보고한다).
+    """
+    from trade.strategy.watchlist import REALTIME_SEED_TAG, WATCHLIST_SEED_TAG
+
+    provider = _FakeProvider({
+        "005930": _bar("005930"),
+        "HOT": _bar("HOT", market_cap_krw=1_000_000_000),  # universe 필터 탈락 → seed 로만 합류
+    })
+    rep = run_scan_once(
+        provider, market="KR", scan_mode="CLOSE", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "cand", reject_dir=tmp_path / "rej",
+        realtime_seed_symbols=frozenset({"HOT"}),
+    )
+    by_sym = {c["symbol"]: c for c in read_json(rep.path)["candidates"]}
+    assert REALTIME_SEED_TAG in by_sym["HOT"]["engine_votes"]        # seed 배선 관통
+    assert WATCHLIST_SEED_TAG not in by_sym["HOT"]["engine_votes"]   # 워치리스트 계보 참칭 금지
+    assert REALTIME_SEED_TAG not in by_sym["005930"]["engine_votes"]  # universe 경로엔 미부착
+
+
+def test_realtime_seed_leaves_universe_measurement_population_untouched(tmp_path: Path):
+    """**측정 무결 불변식**: seed 를 켜도 universe-origin 모집단이 한 글자도 바뀌지 않는다.
+
+    이것이 순위 TR 을 universe/breadth 대체가 아니라 seed 로만 쓰는 이유의 실행가능한 증거다 —
+    등락률 상위 30 표본이 모집단에 섞이면 시장 통계(breadth·태그 edge)가 조용히 거짓이 된다
+    (수치 근거 = tests/unit/test_kis_ranking.py::TestBreadthReplacementIsUnsafe).
+    seed 유무로 두 번 스캔해 universe 후보·reject 기록을 직접 대조한다(소스 문자열 검사 아님).
+    """
+    from trade.strategy.watchlist import REALTIME_SEED_TAG
+
+    def _scan(tag: str, seeds: frozenset[str]):
+        provider = _FakeProvider({
+            "005930": _bar("005930"),
+            "HOT": _bar("HOT", market_cap_krw=1_000_000_000),
+        })
+        rep = run_scan_once(
+            provider, market="KR", scan_mode="CLOSE", trading_date=TDATE, now_iso=NOW_ISO,
+            output_dir=tmp_path / f"cand_{tag}", reject_dir=tmp_path / f"rej_{tag}",
+            realtime_seed_symbols=seeds,
+        )
+        cands = read_json(rep.path)["candidates"]
+        universe_rows = [c for c in cands if REALTIME_SEED_TAG not in c["engine_votes"]]
+        reject_path = tmp_path / f"rej_{tag}" / f"KR_{TDATE}.jsonl"
+        rejects = read_jsonl(reject_path) if reject_path.exists() else []
+        return universe_rows, sorted(r.get("symbol", "") for r in rejects)
+
+    base_rows, base_rejects = _scan("off", frozenset())
+    seeded_rows, seeded_rejects = _scan("on", frozenset({"HOT"}))
+
+    assert [r["symbol"] for r in seeded_rows] == [r["symbol"] for r in base_rows]
+    assert [r["rank"] for r in seeded_rows] == [r["rank"] for r in base_rows]
+    assert [r["engine_votes"] for r in seeded_rows] == [r["engine_votes"] for r in base_rows]
+    # reject 모집단(universe 필터 판정)도 불변 — seed 는 universe 평가에 관여하지 않는다.
+    assert seeded_rejects == base_rejects
+
+
+def test_every_observability_capable_provider_has_a_systemic_failure_backstop():
+    """**결함 클래스 가드**: ``had_systemic_failure`` 를 계산하는 provider 는 전부 소비자가 있어야 한다.
+
+    이 저장소의 반복 실사고 = provider 가 전멸 신호를 계산하는데 **읽는 쪽이 없어** candidate 파일이
+    "태그 없이 정상 스캔"처럼 남는 것(foreign_member 2026-07-20 · supply/short 2026-07-22).
+    개별 축을 하나씩 고치면 다음 축에서 또 터지므로 클래스로 잠근다 — 새 축을 추가하면서 back-stop 을
+    빠뜨리면 이 테스트가 실패한다.
+
+    ⚠️ 이 테스트가 증명하는 것은 "back-stop 배선의 존재"지 로그 문구가 아니다(로그 발화 자체는
+    provider 쪽 ``had_systemic_failure`` 단위 테스트가 각 파일에서 이미 고정한다).
+    """
+    import inspect
+    import re
+
+    from trade.infra import scan_orchestration
+
+    src = inspect.getsource(scan_orchestration.execute_live_scan)
+    backstopped = set(re.findall(r"(\w+),\s*\"had_systemic_failure\"", src))
+
+    # 스캔에 조립되며 전멸 flag 를 노출하는 축 전부(providers 중 had_systemic_failure 보유 모듈 기준).
+    expected = {
+        "status_provider", "intraday_provider", "order_book_provider", "broker_provider",
+        "foreign_member_provider", "credit_provider", "supply_provider", "short_provider",
+    }
+    missing = expected - backstopped
+    assert not missing, f"전멸 신호를 계산하는데 소비자가 없는 축: {sorted(missing)}"

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import signal
+import socket
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
+
+import requests
 
 _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
@@ -21,6 +26,10 @@ _MARKET = "KR"
 _LOOKBACK_FILES = 30
 
 
+class _RuntimeDeadlineExceeded(BaseException):
+    """Hard wall-clock deadline that nested ``except Exception`` blocks cannot swallow."""
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="EOD improvement loop 래퍼")
     p.add_argument(
@@ -34,7 +43,25 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="KRX forward 실패 시 KIS quote-only 폴백용 trader env. 미지정=KRX-only",
     )
+    p.add_argument(
+        "--network-timeout-sec",
+        type=float,
+        default=30.0,
+        help="모든 KRX/KIS socket 연결·읽기 상한(초, 기본 30)",
+    )
+    p.add_argument(
+        "--max-runtime-sec",
+        type=float,
+        default=1800.0,
+        help="EOD improvement 전체 실행 상한(초, 기본 1800)",
+    )
     args = p.parse_args(argv)
+    if not 0 < args.network_timeout_sec <= 300:
+        print("--network-timeout-sec must be > 0 and <= 300")
+        return 2
+    if not 0 < args.max_runtime_sec <= 7200:
+        print("--max-runtime-sec must be > 0 and <= 7200")
+        return 2
 
     date_str = args.date or datetime.now(_KST).strftime("%Y-%m-%d")
     candidate_root = _REPO / candidates_dir()
@@ -65,7 +92,40 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if args.kis_env_file:
         core_argv.extend(["--kis-env-file", args.kis_env_file])
-    return improvement_main(core_argv)
+    prior_timeout = socket.getdefaulttimeout()
+    prior_requests_request = requests.sessions.Session.request
+    prior_handler = signal.getsignal(signal.SIGALRM)
+    prior_timer = signal.getitimer(signal.ITIMER_REAL)
+    started = time.monotonic()
+
+    def _deadline_reached(_signum, _frame):
+        raise _RuntimeDeadlineExceeded(
+            f"EOD improvement exceeded {args.max_runtime_sec:.0f}s"
+        )
+
+    def _bounded_requests_request(session, method, url, **kwargs):
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = args.network_timeout_sec
+        return prior_requests_request(session, method, url, **kwargs)
+
+    socket.setdefaulttimeout(args.network_timeout_sec)
+    requests.sessions.Session.request = _bounded_requests_request
+    signal.signal(signal.SIGALRM, _deadline_reached)
+    signal.setitimer(signal.ITIMER_REAL, args.max_runtime_sec)
+    try:
+        try:
+            return improvement_main(core_argv)
+        except _RuntimeDeadlineExceeded as exc:
+            print(str(exc))
+            return 1
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, prior_handler)
+        if prior_timer[0] > 0:
+            remaining = max(1e-6, prior_timer[0] - (time.monotonic() - started))
+            signal.setitimer(signal.ITIMER_REAL, remaining, prior_timer[1])
+        socket.setdefaulttimeout(prior_timeout)
+        requests.sessions.Session.request = prior_requests_request
 
 
 if __name__ == "__main__":

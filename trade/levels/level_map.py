@@ -153,6 +153,13 @@ class LevelMap:
     vi_static_up: float | None = None
 
 
+@dataclass(frozen=True)
+class SupportZoneSelection:
+    lo: float
+    hi: float
+    authority: str
+
+
 def _finite_pos(x: float | None) -> bool:
     return (
         x is not None
@@ -178,6 +185,19 @@ _FAMILY_TF: dict[str, str] = {
 
 # 존 TF 도출 우선순위(가장 긴 TF 채택). 미지 계열은 0(최하 — D 이하로 밀림·현 태깅엔 미발생).
 _TF_RANK: dict[str, int] = {"W": 3, "D": 2, "1m": 1}
+
+# owner 2026-07-21 설계① 정교화(안전-감사 실패로 발견): "at" 존(가격을 걸침)을 즉시-진입 지지로
+# 인정하려면 그 존에 **지지-계열 소스가 실제로 존재**해야 한다. 저항 계열(resistance/prior_high/
+# orb_high/supply_zone/vp_vah 등)만으로 이뤄진 존이 가격을 걸치는 것은 "아직 못 뚫은 천장에 붙어
+# 있다"는 뜻이라 즉시매수 근거가 아니다(반대로 below 존은 이미 저항을 완전히 통과했다는 뜻이라
+# 저항→지지 전환이 성립 — build_structures_below 기존 주석과 동형 논리, 여기선 "at" 에만 적용).
+# 실사고: test fixture(resistance=prior_high=orb_high=vwap=현재가) 를 "at" 존으로 넓혔더니 PULLBACK
+# 셋업이 저항 천장에서 즉시매수로 오판(vwap 는 방향 중립이라 이 집합에서 제외 — VWAP 되돌림/지지는
+# 실증된 패턴).
+_SUPPORT_FAMILY_SOURCES = frozenset({
+    "weekly_support", "support", "support_zone_lo", "support_zone_hi",
+    "ma_support", "trendline_support", "fib_support", "prior_low", "orb_low", "vp_val",
+})
 
 
 # 수집 사상: KeyLevels 속성명 → (소스계열, 가중 선택자). 소스계열이 diversity 카운트 단위(같은 계열의
@@ -246,7 +266,8 @@ def build_structures_below(
 
 
 def nearest_support_zone_below(
-    kl: KeyLevels, *, price: float, daily_atr: float, params: LevelMapParams | None = None
+    kl: KeyLevels, *, price: float, daily_atr: float, params: LevelMapParams | None = None,
+    include_at: bool = False,
 ) -> tuple[float, float] | None:
     """price 아래 **최근접** 레벨 존의 (lo, hi)(순수·honest·셋업 독립).
 
@@ -256,19 +277,96 @@ def nearest_support_zone_below(
     되돌림 매수의 '눌림 받을 지지'. 반환 존의 hi = generic 진입 앵커(지지 상단 리테스트)·lo = 스톱 floor
     (지지 하단·트레이더 pullback zone override 와 동형 의미).
 
-    honest(원칙 A·날조 0): price 비유한/<=0 → None. price 아래 존이 하나도 없음(전량 above/at) → None
-    (지지 부재의 정직 표현 = 호출부는 시나리오 미산출). daily_atr 비유한/<=0 은 build_level_map 이
-    tol 0 으로 흡수(정확 동가만 병합) — 여기선 별도 처리 안 함(단일 병합 SSOT 위임)."""
+    ``include_at`` (owner 2026-07-21 실사고 — 217590 3중 합류 지지가 ATR 병합 톨러런스로 현재가를
+    걸쳐 side="at" 이 되자 below-only 필터가 그 존을 버리고 -72% 아래 단일-소스 존을 채택한 결함):
+    True 면 side=="at"(존이 현재가를 걸침 — 이미 지지에 붙어있는 눌림의 교과서적 상황) 존도 후보에
+    넣는다. "at" 존은 hi>=price 라 below 존(hi<price)보다 항상 hi 가 커 max(hi) tie-break 이 자동으로
+    가장 가까운(=at) 존을 우선한다 — 명시 우선순위 분기 불필요. 기본 False = 기존 호출부 byte-identical
+    (below-only, 이 함수의 다른 소비자 회귀 방지).
+
+    honest(원칙 A·날조 0): price 비유한/<=0 → None. price 아래 존이 하나도 없음(전량 above·include_at=False
+    이면 at 도 제외) → None(지지 부재의 정직 표현 = 호출부는 시나리오 미산출). daily_atr 비유한/<=0 은
+    build_level_map 이 tol 0 으로 흡수(정확 동가만 병합) — 여기선 별도 처리 안 함(단일 병합 SSOT 위임)."""
     if not _finite_pos(price):
         return None
     lmap = build_level_map(kl, price=price, daily_atr=daily_atr, params=params)
     below = [z for z in lmap.zones if z.side == "below"]
+    if include_at:
+        # 지지-계열 소스가 실제로 존재하는 "at" 존만(순수 저항 계열이 가격을 걸치는 것은 "못 뚫은
+        # 천장" — 즉시매수 근거 아님). _SUPPORT_FAMILY_SOURCES 주석 참조.
+        below.extend(
+            z for z in lmap.zones
+            if z.side == "at" and any(s in _SUPPORT_FAMILY_SOURCES for s in z.sources)
+        )
     if not below:
         return None
     # price 에 가장 가까운(hi 최대) 지지 존 = 첫 눌림 지지(리테스트 대상). 동률 hi 는 lo 큰 쪽(더 얕은
     # 존·보수적 스톱). zones 는 strength 정렬이라 재선별.
     nearest = max(below, key=lambda z: (z.hi, z.lo))
     return nearest.lo, nearest.hi
+
+
+def zone_entry_price(hi: float, *, price: float) -> float:
+    """선택된 지지 존의 진입 앵커(순수·honest — owner 2026-07-21 설계 ①).
+
+    존이 현재가를 걸치면(hi>=price·side="at") 존 상단까지 대기하지 않고 **즉시(현재가) 진입** —
+    "현재가가 지지선에 붙어 있다"는 눌림 진입의 교과서적 상황을 대기로 날리지 않는다. 존이 순수
+    price 아래(hi<price·side="below")면 기존처럼 존 상단(hi) 리테스트 대기(눌림 매수). watcher 와
+    trade_plan 양쪽이 이 단일 함수를 공유해야 좌표 parity 가 유지된다(Codex MAJOR-1 동일 규율)."""
+    return price if hi >= price else hi
+
+
+def select_pullback_support_zone(
+    flat_kl: KeyLevels,
+    paired_kl: KeyLevels | None,
+    *,
+    price: float,
+    daily_atr: float,
+) -> SupportZoneSelection | None:
+    """Choose one nearest support zone (below-price, or straddling price) for scanner and watcher.
+
+    The flat level map is the cross-engine multi-TF authority. A playbook-paired map is also
+    considered because a thesis-specific level can be absent from the flat projection. The nearest
+    zone wins (owner 2026-07-21: a zone that straddles price — ``side="at"`` — is nearer than any
+    below-price zone and wins the ``max(hi)`` tie-break automatically; the caller derives the entry
+    anchor with :func:`zone_entry_price`, which enters immediately instead of waiting at zone-top when
+    the zone straddles price). An exact tie prefers the paired authority. No candidate zone means
+    honest ``None``.
+    """
+    candidates: list[SupportZoneSelection] = []
+    for authority, levels in (("flat", flat_kl), ("paired", paired_kl)):
+        if levels is None:
+            continue
+        explicit_lo = (
+            float(levels.support_zone_lo) if _finite_pos(levels.support_zone_lo) else None
+        )
+        explicit_hi = (
+            float(levels.support_zone_hi) if _finite_pos(levels.support_zone_hi) else None
+        )
+        if (
+            explicit_lo is not None
+            and explicit_hi is not None
+            and explicit_lo <= explicit_hi < price
+        ):
+            candidates.append(
+                SupportZoneSelection(explicit_lo, explicit_hi, f"{authority}.explicit")
+            )
+        zone = nearest_support_zone_below(
+            levels, price=price, daily_atr=daily_atr, include_at=True,
+        )
+        if zone is not None:
+            candidates.append(SupportZoneSelection(zone[0], zone[1], authority))
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda item: (
+            item.hi,
+            item.authority.endswith(".explicit"),
+            item.authority.startswith("paired"),
+            -item.lo,
+        ),
+    )
 
 
 def _side(lo: float, hi: float, price: float) -> str:

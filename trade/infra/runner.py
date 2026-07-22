@@ -30,8 +30,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import sys
 import threading
+import time
+import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -70,6 +74,16 @@ def _log_failsoft_failure(
 # by resolve_runnable_scan_profile (PREMARKET->PREMARKET_DAILY, INTRADAY->INTRADAY_HOT); MEASUREMENT
 # routes to execute_measurement_scan.
 _SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
+    # owner 2026-07-22: "스캔을 좀 더 일찍 시작해보자. 어차피 장전이니까 상관없잖아. 그래서 스캔을
+    # 일찍하고 llm한테 분석시켜서 시나리오 구체화하고 장 들어가고".
+    # **교체가 아니라 추가**다 — 06:30 이 실패해도 08:30 이 그대로 돌아 회귀 위험 0.
+    # 06:30 근거: 미국 현물 마감 05:00 KST(EDT 기준)를 지나 전일 미장이 확정되고, 전일 국장 종가는
+    # 이미 확정(15:30)이라 스캔 입력이 갖춰진다. 08:30 대비 잃는 것 = NXT 프리마켓 호가(08:00~)·
+    # KRX 콜옥션 예상체결가(08:30~)·07시 이후 장전 공시 — 그래서 08:30 슬롯을 남긴다.
+    # expiry=830: 06:30~08:30 안에 못 돌면 포기하고 정규 08:30 슬롯에 맡긴다(중복 스캔 방지).
+    # ⚠️ 새벽 KRX/pykrx 응답 가용성은 **미검증**(오프라인 리플레이로 확인 불가한 계열) —
+    # 첫 실행 결과를 보고 유지/조정한다.
+    ("premarket_early", "PREMARKET", 630, 830),
     ("premarket", "PREMARKET", 830, 1520),
     ("orb0906", "INTRADAY", 906, 1000),
     ("intraday1", "INTRADAY", 1000, 1130),
@@ -77,9 +91,35 @@ _SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
     ("measurement", "MEASUREMENT", 1610, 2359),
 )
 _MAX_SCAN_TRIES = 3
+_MAX_SCANNER_THREAD_RESTARTS = 5
+_SCANNER_THREAD_RESTART_WINDOW_SEC = 300.0
 
 # S6-A(D4): 표면 export 데몬 주기 기본(초). env ``SURFACE_EXPORT_SEC`` 로 조정.
 _DEFAULT_SURFACE_EXPORT_SEC = 10.0
+
+
+def _prepare_scan_dependencies(settings: Settings) -> None:
+    """Load/authenticate pykrx on the main thread before worker threads can import it."""
+    from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx
+
+    try:
+        authenticate_krx(settings)
+    except KrxAuthError as exc:
+        log.warning("runner_krx_mdc_login_failed", extra={"error": str(exc)})
+    try:
+        # Importing pykrx from the scan and observe threads concurrently can raise
+        # importlib's _DeadlockError because its modules cross-import each other.
+        # Complete that module graph while runner.main is still single-threaded.
+        from pykrx import stock as _pykrx_stock
+
+        _calendar_api = _pykrx_stock.get_index_ohlcv_by_date
+    except Exception as exc:
+        # KRX powers enrichment/scans; a dependency failure must stay loud but must
+        # not prevent the read-only observe loop from protecting Shadow positions.
+        log.warning(
+            "runner_pykrx_prepare_failed",
+            extra={"error": f"{type(exc).__name__}: {exc}"},
+        )
 
 
 class _SurfaceExportScheduler:
@@ -174,6 +214,53 @@ class _InterpretationScheduler:
             # O-트랙: 모델 기본값 = interpretation_brief._DEFAULT_MODEL 단일 소스(리터럴 드리프트 방지).
             model=self._settings.get("INTERPRETATION_MODEL", _DEFAULT_MODEL) or _DEFAULT_MODEL,
         )
+
+    def run(self) -> None:
+        while not self._stop.is_set():
+            self._once()
+            self._stop.wait(self._period)
+
+
+class _MarketContextFallbackScheduler:
+    """SH-8.9 스캔-비의존 시장 레짐 폴백 데몬(owner 2026-07-22: "비어있으면 알아서 채워넣게 해야하는거
+    아니야?"). market_context(코스피/코스닥 trend/vol/composite)의 유일 producer 는 여태 scan_orchestrator
+    안에서만 호출돼, 스캔이 안 돈 동안(재기동 직후·야간) 계산할 데이터(index_history_cache_path 캐시에
+    264봉 이상)가 이미 있어도 대시보드 "오늘의 판"이 구조적으로 빈칸이었다.
+
+    이 데몬은 기동 즉시 1회 + 주기 재계산 — 저장된 지수 캐시만 읽는다(네트워크 fetch 0·스캔과 완전
+    독립). ``refresh_market_context_cache_fallback`` 이 fingerprint 캐시로 무변경 재계산을 skip 하므로
+    주기는 짧을 필요가 없다(지수는 일봉 — 하루 1회만 실제로 바뀜). 산출물은 surface_export 의 후보
+    파일 market_context 가 비어 있을 때만 폴백으로 소비된다(후보 파일이 있으면 그쪽이 항상 우선).
+
+    Fail-soft by construction: refresh_market_context_cache_fallback 은 절대 raise 하지 않는다(자체
+    방어 — interpretation_brief 동형) + daemon 스레드라 trade tick 무접촉.
+    env: ``MARKET_CONTEXT_FALLBACK_SEC``(기본 = market_context_builder.
+    DEFAULT_MARKET_CONTEXT_FALLBACK_POLL_SEC — 캐시가 일봉이라 300s 로 충분, fingerprint 가 실질
+    재계산을 걸러낸다).
+    """
+
+    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        from trade.observe.market_context.market_context_builder import (
+            DEFAULT_MARKET_CONTEXT_FALLBACK_POLL_SEC,
+        )
+        from trade.shared.paths import resolve_state_dir
+
+        self._settings = settings
+        self._stop = stop
+        self._state_dir = resolve_state_dir(settings)
+        self._period = max(
+            1.0,
+            settings.get_float(
+                "MARKET_CONTEXT_FALLBACK_SEC", DEFAULT_MARKET_CONTEXT_FALLBACK_POLL_SEC
+            ),
+        )
+
+    def _once(self) -> None:
+        from trade.observe.market_context.market_context_builder import (
+            refresh_market_context_cache_fallback,
+        )
+
+        refresh_market_context_cache_fallback(self._state_dir)
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -286,17 +373,29 @@ class _ScanScheduler:
     slot already completed today.
     """
 
-    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        stop: threading.Event,
+        alert: Callable[[str], object] | None = None,
+    ) -> None:
         self._settings = settings
         self._stop = stop
+        self._alert = alert
         from trade.shared.paths import resolve_state_dir, scan_markers_dir, scan_requests_dir
 
         state_root = resolve_state_dir(settings)
+        self._state_root = state_root
         self._marker_dir = scan_markers_dir(state_root)
         self._marker_dir.mkdir(parents=True, exist_ok=True)
         self._tries: dict[str, int] = {}
         # S6-B2: keyless discord 표면이 남긴 on-demand 스캔 요청 마커(러너=키 보유 프로세스가 집행).
         self._scan_request_dir = scan_requests_dir(state_root)
+        self._wait = self._stop.wait
+        self._critical_failures: list[float] = []
+        self._critical_halted = False
+        self._last_cleanup_day = ""
 
     # -- marker helpers ---------------------------------------------------------
     def _done_marker(self, key: str, today: str) -> Path:
@@ -344,6 +443,18 @@ class _ScanScheduler:
                     "scan_slot_gave_up",
                     extra={"slot": key, "tries": n, "detail": "no done-marker; restart re-tries"},
                 )
+                if self._alert is not None:
+                    try:
+                        self._alert(
+                            f"스캔 중단: {key} 슬롯이 {n}회 연속 실패해 "
+                            "이 프로세스에서 포기했습니다. 완료 마커는 없으며 "
+                            f"원인={type(exc).__name__}. 원인 수정 후 재시작하면 재시도합니다."
+                        )
+                    except Exception as alert_exc:
+                        log.error(
+                            "scan_slot_alert_failed",
+                            extra={"slot": key, "error": type(alert_exc).__name__},
+                        )
             return True
         done.touch()
         self._tries.pop(key, None)
@@ -407,22 +518,62 @@ class _ScanScheduler:
         )
 
     # -- daemon loop ------------------------------------------------------------
+    def _component_status(self, status: str) -> None:
+        try:
+            from trade.infra.runtime.runtime_manifest import update_runtime_component
+
+            update_runtime_component(
+                self._state_root, pid=os.getpid(), component="scan", status=status
+            )
+        except Exception as exc:
+            log.error("scanner_component_status_failed", extra={"error": repr(exc)})
+
+    def _run_cycle(self) -> None:
+        now = datetime.now(_KST)
+        today = now.strftime("%Y%m%d")
+        if today != self._last_cleanup_day:
+            self._cleanup_old_markers(today)
+            self._last_cleanup_day = today
+        self._drain_scan_requests()
+        if now.weekday() <= 4:
+            for key, mode, start, expiry in _SCAN_SLOTS:
+                if self._stop.is_set():
+                    break
+                if self._maybe_scan(key, mode, start, expiry, now):
+                    break
+        self._wait(60.0)
+
     def run(self) -> None:
-        last_cleanup_day = ""
+        recovered = False
         while not self._stop.is_set():
-            now = datetime.now(_KST)
-            today = now.strftime("%Y%m%d")
-            if today != last_cleanup_day:
-                self._cleanup_old_markers(today)  # keep today's markers (restart de-dup)
-                last_cleanup_day = today
-            self._drain_scan_requests()  # operator on-demand /scan (any day/time; fail-soft)
-            if now.weekday() <= 4:  # Mon-Fri (KRX holidays handled by KIS calendar downstream)
-                for key, mode, start, expiry in _SCAN_SLOTS:
-                    if self._stop.is_set():
-                        break
-                    if self._maybe_scan(key, mode, start, expiry, now):
-                        break  # one scan/minute — never burst several due slots at once
-            self._stop.wait(60.0)
+            try:
+                self._run_cycle()
+                if recovered:
+                    self._component_status("running")
+                    recovered = False
+                self._critical_failures.clear()
+            except Exception as exc:
+                now_mono = time.monotonic()
+                cutoff = now_mono - _SCANNER_THREAD_RESTART_WINDOW_SEC
+                self._critical_failures = [t for t in self._critical_failures if t >= cutoff]
+                self._critical_failures.append(now_mono)
+                count = len(self._critical_failures)
+                if count >= _MAX_SCANNER_THREAD_RESTARTS:
+                    self._critical_halted = True
+                    self._component_status("halted")
+                    log.critical(
+                        "scanner_thread_halted",
+                        extra={"failures": count, "error": repr(exc)},
+                    )
+                    return
+                recovered = True
+                self._component_status("recovering")
+                delay = min(2.0 ** (count - 1), 60.0)
+                log.error(
+                    "scanner_thread_restarting",
+                    extra={"failures": count, "backoff_sec": delay, "error": repr(exc)},
+                )
+                self._wait(delay)
 
 
 def _run_shadow(env_file: str) -> None:
@@ -478,9 +629,7 @@ def main(argv: list[str] | None = None) -> None:
     stop = threading.Event()
     scan_thread: threading.Thread | None = None
     if not args.no_scan:
-        scheduler = _ScanScheduler(settings, stop=stop)
-        scan_thread = threading.Thread(target=scheduler.run, name="scan", daemon=True)
-        scan_thread.start()
+        _prepare_scan_dependencies(settings)
 
     # S6-A(D4): surface export daemon (shadow/live 공통) — durable 소스에서 표면 스냅샷을 주기 export.
     # Fail-soft: export 스레드의 어떤 실패도 trade tick 을 차단하지 않는다(자체 try/except + daemon).
@@ -489,6 +638,13 @@ def main(argv: list[str] | None = None) -> None:
         target=surface_exporter.run, name="surface-export", daemon=True
     )
     surface_thread.start()
+
+    # SH-8.9: 스캔-비의존 시장 레짐 폴백 데몬 — 저장된 지수 캐시만으로(네트워크 0) "오늘의 판"을
+    # 채운다. 항상 켠다(로컬 파일 재계산뿐이라 비용 0 — 해석 브리핑처럼 opt-out env 불필요).
+    market_context_fallback = _MarketContextFallbackScheduler(settings, stop=stop)
+    threading.Thread(
+        target=market_context_fallback.run, name="market-context-fallback", daemon=True
+    ).start()
 
     # 해석 브리핑 데몬(owner 2026-07-19) — 로컬 LLM Advisor(표시 전용·fingerprint 캐시·fail-soft).
     if settings.get_bool("INTERPRETATION_BRIEF_ENABLED", True):
@@ -530,13 +686,58 @@ def main(argv: list[str] | None = None) -> None:
         state_root=settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR,
         log_root=settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR,
     )
-    notifier = BackgroundNotifier(TelegramNotifier.from_settings(settings, timeout=4.0))
+    from trade.infra.delivery_receipt import make_delivery_receipt_sink
+
+    notifier = BackgroundNotifier(
+        TelegramNotifier.from_settings(settings, timeout=4.0),
+        receipt=make_delivery_receipt_sink(
+            partition.log_dir / "telegram_delivery_receipts.jsonl"
+        ),
+    )
     alert = make_alert_sink(
         durable_log=partition.log_dir / _ALERT_LOG_NAME,
         notify=notifier.send,
         logger=log,
     )
 
+    # 스캔러는 3회 give-up을 운영자 알림으로 올려야 한다. 알림 sink 조립 전에
+    # 스레드를 먼저 띄우면 부팅 직후 실패가 로그에만 남는 race가 생긴다.
+    if not args.no_scan:
+        scheduler = _ScanScheduler(settings, stop=stop, alert=alert)
+        scan_thread = threading.Thread(target=scheduler.run, name="scan", daemon=True)
+        scan_thread.start()
+
+    from trade.infra.runtime.runtime_manifest import (
+        mark_runtime_stopped,
+        process_started_at_utc,
+        write_runtime_running,
+    )
+    from trade.shared.paths import resolve_state_dir
+    from trade.shared.utils.time_utils import utc_now_iso
+
+    expected_threads = ["surface-export", "watchlist-intake"]
+    if not args.no_scan:
+        expected_threads.append("scan")
+    if settings.get_bool("INTERPRETATION_BRIEF_ENABLED", True):
+        expected_threads.append("interpretation")
+    if settings.get_bool("REINTAKE_ENABLED", True):
+        expected_threads.append("reintake")
+    boot_id = uuid.uuid4().hex
+    process_started_at = process_started_at_utc(os.getpid()) or utc_now_iso()
+    manifest_started_at = utc_now_iso()
+    state_root = resolve_state_dir(settings)
+    write_runtime_running(
+        state_root,
+        mode=mode,
+        boot_id=boot_id,
+        pid=os.getpid(),
+        process_started_at_utc=process_started_at,
+        expected_loops=(("observe",) if mode == "shadow" else ("order",)),
+        expected_threads=tuple(expected_threads),
+        now_utc=manifest_started_at,
+    )
+
+    clean_exit = False
     try:
         if mode == "shadow":
             report = supervise(lambda: _run_shadow(args.env_file), alert=alert)
@@ -554,9 +755,15 @@ def main(argv: list[str] | None = None) -> None:
                 "halt_reason": report.halt_reason,
             },
         )
+        clean_exit = not report.halted
+    except (KeyboardInterrupt, SystemExit):
+        clean_exit = True
+        raise
     finally:
         notifier.flush(10.0)
         stop.set()  # signal the scan thread to wind down (daemon; process exit also reaps it)
+        if clean_exit:
+            mark_runtime_stopped(state_root, boot_id=boot_id)
 
 
 if __name__ == "__main__":

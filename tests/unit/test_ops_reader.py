@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -296,3 +298,149 @@ def test_missing_snapshot_yields_unknown_expected_not_false(tmp_path, monkeypatc
 
     data = OpsReader(tmp_path, state_dir=state, now_fn=lambda: NOW).snapshot()
     assert data["heartbeats"]["rows"][0]["expected"] is None
+
+
+# ── SH-8.14-B: 가동 런타임(누가·언제부터·어떤 코드로) ────────────────────────────────
+# 2026-07-22 실사고 회귀: 대시보드가 19시간 낡은 코드로 떠 있어 새 라우트가 404 였는데
+# 화면 어디에도 그 사실이 없었다. 아래는 "재기동 필요"가 실제로 산출되는지의 고정 테스트다.
+
+
+def _runtime_rows(reader) -> dict[str, dict]:
+    return {row["role"]: row for row in reader.snapshot()["runtime"]["rows"]}
+
+
+def test_parse_etime_covers_every_ps_format():
+    from dashboard.ops_reader import _parse_etime
+
+    assert _parse_etime("01:20") == 80.0                  # mm:ss
+    assert _parse_etime("10:01:20") == 36080.0            # hh:mm:ss
+    assert _parse_etime("2-10:01:20") == 208880.0         # dd-hh:mm:ss
+    assert _parse_etime(" 01:20 ") == 80.0                # ps 는 우측 정렬 공백을 붙인다
+    # 형식 미상은 0 으로 강등하지 않는다(0 이면 "방금 기동"이라는 거짓이 된다).
+    assert _parse_etime("garbage") is None
+    assert _parse_etime(None) is None
+
+
+def test_dashboard_row_reports_own_pid_without_argv_matching(tmp_path):
+    """자기 PID 는 os.getpid() 가 1차 출처다 — argv 모듈 대조로 '내가 내가 아니다'가 되면 안 된다.
+
+    이 테스트 프로세스는 pytest 라 argv 에 ``-m dashboard.app`` 이 없다. 그래도 alive 여야 한다.
+    """
+    from dashboard.ops_reader import OpsReader
+
+    state = tmp_path / "state"
+    state.mkdir()
+    row = _runtime_rows(OpsReader(tmp_path, state_dir=state))["dashboard"]
+
+    assert row["pid"] == os.getpid()
+    assert row["alive"] is True
+    assert "os.getpid()" in row["pid_source"]
+    assert row["started_at_utc"] is not None
+
+
+def test_source_newer_than_boot_is_flagged_stale(tmp_path):
+    """기동 이후 소스가 바뀌면 stale=True + 사유. 이것이 '재기동 필요' 화면 경고의 원천이다."""
+    from dashboard.ops_reader import OpsReader
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (tmp_path / "dashboard").mkdir()
+    changed = tmp_path / "dashboard" / "app.py"
+    changed.write_text("x = 1", encoding="utf-8")
+    future = time.time() + 3600          # 이 프로세스 기동보다 확실히 나중
+    os.utime(changed, (future, future))
+
+    row = _runtime_rows(OpsReader(tmp_path, state_dir=state))["dashboard"]
+
+    assert row["code"]["stale"] is True
+    assert row["code"]["newest_file"] == "dashboard/app.py"
+    assert "재기동" in row["code"]["stale_reason"]
+
+
+def test_source_older_than_boot_is_not_stale(tmp_path):
+    from dashboard.ops_reader import OpsReader
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (tmp_path / "dashboard").mkdir()
+    old = tmp_path / "dashboard" / "app.py"
+    old.write_text("x = 1", encoding="utf-8")
+    past = time.time() - 86400
+    os.utime(old, (past, past))
+
+    row = _runtime_rows(OpsReader(tmp_path, state_dir=state))["dashboard"]
+
+    assert row["code"]["stale"] is False
+    assert row["code"]["stale_reason"] is None
+
+
+def test_missing_runner_pidfile_is_honest_not_silent(tmp_path):
+    """런처 pidfile 이 없으면 ps 전역 스캔으로 추측하지 않고 미확인 + 사유로 남긴다."""
+    from dashboard.ops_reader import OpsReader
+
+    state = tmp_path / "state"
+    state.mkdir()
+    row = _runtime_rows(OpsReader(tmp_path, state_dir=state))["trade_runner"]
+
+    assert row["pid"] is None
+    assert row["alive"] is None
+    assert "trade_runner.pid 없음" in row["reason"]
+    assert row["code"]["stale"] is None            # 판정 불가를 '최신'으로 강등하지 않는다
+    assert row["code"]["stale_reason"] is not None
+
+
+def test_runner_pidfile_pointing_at_foreign_process_is_rejected(tmp_path, monkeypatch):
+    """PID 가 살아있어도 argv 가 러너 모듈이 아니면 채택하지 않는다(PID 재사용·타 프로젝트 오인 방어)."""
+    from dashboard.ops_reader import OpsReader
+
+    state = tmp_path / "state"
+    state.mkdir()
+    run_dir = tmp_path / ".run"
+    run_dir.mkdir()
+    (run_dir / "trade_runner.pid").write_text("4321", encoding="utf-8")
+
+    def fake(argv):
+        if argv[:2] == ["/bin/ps", "-p"] and argv[-1] == "etime=,lstart=":
+            return _cp("00:30 Tue Jul 21 08:00:00 2026\n")
+        if argv[:2] == ["/bin/ps", "-p"] and argv[-1] == "command=":
+            return _cp("/usr/bin/python -m some.other.project\n")
+        return _cp(returncode=1)
+
+    monkeypatch.setattr("dashboard.ops_reader._run_command", fake)
+    row = _runtime_rows(OpsReader(tmp_path, state_dir=state))["trade_runner"]
+
+    assert row["alive"] is False
+    assert "PID 재사용" in row["reason"]
+    assert row["started_at_utc"] is None
+
+
+def test_api_ops_serves_runtime_pid_and_freshness(tmp_path):
+    """라우트 계약: PID·기동시각·코드 신선도가 실제로 /api/ops 응답에 실려 나온다."""
+    from dashboard.app import create_app
+
+    state = tmp_path / "state"
+    logs = tmp_path / "logs"
+    state.mkdir()
+    logs.mkdir()
+    (tmp_path / "dashboard").mkdir()
+    source = tmp_path / "dashboard" / "app.py"
+    source.write_text("x = 1", encoding="utf-8")
+    # 이 테스트 프로세스(pytest)는 이미 돌고 있으므로, 방금 쓴 파일은 기동보다 **나중**이다.
+    # 신선도 계약을 그대로 검증하려면 소스 시각을 명시적으로 기동 이전으로 놓아야 한다.
+    past = time.time() - 86400
+    os.utime(source, (past, past))
+    app = create_app(
+        state, logs, surface_snapshot_path=tmp_path / "surface.json", ops_root=tmp_path,
+    )
+
+    runtime = TestClient(app).get("/api/ops").json()["runtime"]
+    rows = {row["role"]: row for row in runtime["rows"]}
+
+    assert runtime["available"] is True
+    assert {"dashboard", "trade_runner"} == set(rows)
+    dash = rows["dashboard"]
+    assert dash["pid"] == os.getpid()          # 대시보드 자기 PID 가 화면까지 나간다
+    assert dash["started_at_utc"] is not None
+    assert dash["code"]["stale"] is False      # 방금 만든 소스 < 프로세스 기동
+    for row in rows.values():                  # 모든 행이 신선도 계약을 갖는다
+        assert {"stale", "stale_reason", "newest_file", "newest_mtime_utc"} <= set(row["code"])

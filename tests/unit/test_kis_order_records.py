@@ -14,10 +14,13 @@ from trade.shared.kis.order_records import (
     BalanceParseError,
     CcldSummary,
     Holding,
+    OrderExecution,
+    OrderExecutionParseError,
     parse_account_cash,
     parse_account_equity,
     parse_balance_holdings,
     parse_ccld_summary,
+    parse_order_execution,
 )
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "kis"
@@ -98,6 +101,33 @@ def test_parse_ccld_summary_absent():
 def test_parse_ccld_summary_output2_as_list():
     # balance-style output2 (a list) without ccld keys -> None
     assert parse_ccld_summary(_load("inquire_balance_with_holding")) is None
+
+
+def test_parse_order_execution_requires_exact_odno_row():
+    payload = {"output1": [
+        {"odno": "wrong", "ord_qty": "50", "tot_ccld_qty": "50", "rmn_qty": "0"},
+        {"odno": "0000117057", "ord_qty": "50", "tot_ccld_qty": "20",
+         "rmn_qty": "30", "avg_prvs": "71,500", "cncl_yn": "N"},
+    ]}
+    assert parse_order_execution(payload, "0000117057") == OrderExecution(
+        order_no="0000117057", order_qty=50, filled_qty=20, remaining_qty=30,
+        avg_fill_price=71500.0, cancelled=False,
+    )
+    assert parse_order_execution(payload, "missing") is None
+
+
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        {"odno": "0000117057", "avg_prvs": "71500"},
+        {"odno": "0000117057", "ord_qty": "bad", "tot_ccld_qty": "0", "rmn_qty": "0"},
+        {"odno": "0000117057", "ord_qty": "50", "tot_ccld_qty": "51", "rmn_qty": "0"},
+        {"odno": "0000117057", "ord_qty": "50", "tot_ccld_qty": "20", "rmn_qty": "30", "avg_prvs": ""},
+    ],
+)
+def test_parse_order_execution_rejects_unknown_or_inconsistent_order_fate(bad_row):
+    with pytest.raises(OrderExecutionParseError):
+        parse_order_execution({"output1": [bad_row]}, "0000117057")
 
 
 # --------------------------- parse_account_equity (output2 tot_evlu_amt) ---------------------------

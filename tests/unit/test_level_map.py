@@ -14,6 +14,8 @@ from trade.levels.level_map import (
     _collect,
     _zones_from_raws,
     build_level_map,
+    nearest_support_zone_below,
+    zone_entry_price,
 )
 from trade.shared.contracts.candidate_schema import KeyLevels
 
@@ -184,6 +186,43 @@ def test_side_at_when_zone_straddles_price() -> None:
     )
     assert len(m.zones) == 1
     assert m.zones[0].side == "at"
+
+
+def test_nearest_support_zone_below_excludes_at_by_default() -> None:
+    # owner 2026-07-21 실사고(217590): tol 이 support 를 price 위로 걸치게 만들면 below-only
+    # 호출부는 그 존을 잃는다(기존 byte-identical 회귀 방지 — include_at=False 기본값).
+    kl = KeyLevels(support=11494.0, ma_support=11494.0, prior_low=11810.0,
+                    trendline_support=3020.0)
+    zone = nearest_support_zone_below(kl, price=11590.0, daily_atr=1338.0)
+    assert zone == (2852.75, 3187.25)  # far below zone — the near "at" zone is excluded
+
+
+def test_nearest_support_zone_below_include_at_recovers_support_family_zone() -> None:
+    # 같은 입력에 include_at=True 를 주면 near 존(현재가를 걸침·지지-계열 소스 보유)이 max(hi)
+    # tie-break 로 이긴다 — -72% 단일선 대신 -0.8% 근접 존을 채택(원 결함 해소).
+    kl = KeyLevels(support=11494.0, ma_support=11494.0, prior_low=11810.0,
+                    trendline_support=3020.0)
+    zone = nearest_support_zone_below(kl, price=11590.0, daily_atr=1338.0, include_at=True)
+    assert zone == (11484.75, 11819.25)  # 근접 존(-72% 단일선이 아니라 -0.8% 합류 존)
+
+
+def test_nearest_support_zone_below_include_at_rejects_pure_resistance_zone() -> None:
+    # 실사고(2026-07-21 safety-audit): 저항 계열(resistance/prior_high/orb_high)만으로 이뤄진
+    # 존이 현재가를 걸치는 것은 "못 뚫은 천장"이지 즉시매수 지지가 아니다 — include_at=True 여도
+    # 지지-계열 소스가 없으면 그 존은 채택되지 않는다(honest None — 다른 후보도 below 존이 없음).
+    kl = KeyLevels(resistance=100.0, prior_high=100.0, orb_high=100.0)
+    zone = nearest_support_zone_below(kl, price=100.0, daily_atr=2.0, include_at=True)
+    assert zone is None
+
+
+def test_zone_entry_price_immediate_when_zone_straddles_price() -> None:
+    # owner 2026-07-21 설계①: hi>=price(zone 이 걸침) → 즉시(현재가) 진입, 존 상단 대기 아님.
+    assert zone_entry_price(11819.3, price=11590.0) == 11590.0
+
+
+def test_zone_entry_price_waits_at_zone_top_when_below_price() -> None:
+    # 순수 below 존(hi<price)은 기존처럼 존 상단(hi) 리테스트 대기(눌림 매수).
+    assert zone_entry_price(3187.3, price=11590.0) == 3187.3
 
 
 def test_zones_invariant_under_raw_level_shuffle() -> None:

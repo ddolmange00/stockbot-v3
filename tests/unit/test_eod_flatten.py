@@ -126,6 +126,30 @@ def test_eod_unpriced_position_deferred(tmp_path):
     assert _has_pos(book, "005930")
 
 
+def test_eod_lower_limit_lock_keeps_position_and_defers_fill(tmp_path):
+    book = _book(tmp_path)
+    assert _enter(book, "005930", "INTRADAY_ORB")
+    locked = PriceSnapshot(
+        symbol="005930",
+        ts_iso="2026-07-06T06:30:00+00:00",
+        price=50000.0,
+        session_upper_limit=92000.0,
+        session_lower_limit=50000.0,
+        session_reference_price=71000.0,
+        best_bid_qty=0.0,
+        best_ask_qty=100.0,
+    )
+
+    book.consider_eod(_CUT_NOW, {"005930": locked})
+
+    assert _has_pos(book, "005930")
+    events = []
+    for path in trade_event_partition_paths(tmp_path):
+        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    assert len([e for e in events if e["event_type"] == "FILL"]) == 1
+    assert not any(e["event_type"] == "TRADE_CLOSED" for e in events)
+
+
 def test_eod_reaps_day_pending_limit(tmp_path):
     book = _book(tmp_path)
     # 단타 눌림(S03d) resting limit 무장

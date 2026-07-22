@@ -27,11 +27,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from trade.infra.runtime.availability import AvailabilityRollup, load_availability_rollup
+from trade.learn.exit_attribution.closed_trade_builder import ClosedTradeBuildResult
 from trade.learn.measurement.promotion_metrics import promotion_metrics
 from trade.learn.measurement.shadow_trade_summary import (
     entry_date,
     gross_pnl,
-    load_shadow_closed_trades_with_malformed,
+    load_shadow_closed_trade_build_result_with_malformed,
     net_r,
 )
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
@@ -57,9 +59,26 @@ class PromotionThresholds:
     max_positive_dominance: float = 0.50  # 단일 최대수익 / 총 양수익
     min_cost_cushion: float = 2.0       # 거래당 gross 규모(절대값) / 왕복비용
     effn_win_divisor: float = 3.0       # effective_positive_n ≥ win_count / 이 값
+    min_availability_ratio: float = 0.99
 
 
 DEFAULT_TIER1 = PromotionThresholds()
+
+
+def load_promotion_availability(
+    root: str | Path,
+    *,
+    required_start_date: str | None = None,
+    required_end_date: str | None = None,
+    required_session_dates: tuple[str, ...] = (),
+) -> AvailabilityRollup:
+    """Read-only measurement adapter that keeps dashboard out of the runtime namespace."""
+    return load_availability_rollup(
+        root,
+        required_start_date=required_start_date,
+        required_end_date=required_end_date,
+        required_session_dates=required_session_dates,
+    )
 
 
 @dataclass(frozen=True)
@@ -127,16 +146,38 @@ def _judge(observed: float | int | None, ok: Callable[[float], bool]) -> str:
     return PASS if ok(observed) else FAIL
 
 
+def _merge_integrity_counts(
+    integrity: Mapping[str, object] | None,
+    derived: Mapping[str, int],
+) -> dict[str, object]:
+    """derived count를 병합하되 caller의 invalid 값을 0으로 세탁하지 않는다."""
+    merged = dict(integrity or {})
+    for key, value in derived.items():
+        if key not in merged:
+            merged[key] = value
+            continue
+        prior = merged[key]
+        if isinstance(prior, int) and not isinstance(prior, bool) and prior >= 0:
+            merged[key] = max(prior, value)
+    return merged
+
+
 def build_promotion_report(
-    source: str | Path | Iterable[ClosedTrade],
+    source: str | Path | Iterable[ClosedTrade] | ClosedTradeBuildResult,
     config: PromotionThresholds = DEFAULT_TIER1,
     integrity: Mapping[str, object] | None = None,
+    availability: AvailabilityRollup | None = None,
 ) -> PromotionReport:
     """Tier-1 승격 리포트. ``source`` = 파티션 dir 또는 이미 로드된 ClosedTrade[]. 측정·판정만."""
     if isinstance(source, (str, Path)):
-        trades, malformed = load_shadow_closed_trades_with_malformed(source)
+        build_result, malformed = load_shadow_closed_trade_build_result_with_malformed(source)
+        trades = list(build_result.trades)
         if integrity is None:
             integrity = {"tracking_status": "UNKNOWN", "malformed": malformed}
+        integrity = _merge_integrity_counts(integrity, build_result.integrity_counts())
+    elif isinstance(source, ClosedTradeBuildResult):
+        trades = list(source.trades)
+        integrity = _merge_integrity_counts(integrity, source.integrity_counts())
     else:
         trades = list(source)
 
@@ -214,28 +255,90 @@ def build_promotion_report(
                         f"≥ {config.min_cost_cushion}",
                         _judge(cushion, lambda x: x >= config.min_cost_cushion),
                         "gross% 미완전이면 INSUFFICIENT"),
+        CriterionResult(
+            "안전 가용성",
+            (
+                round(availability.ratio, 6)
+                if availability is not None and availability.ratio is not None
+                else None
+            ),
+            f"≥ {config.min_availability_ratio}",
+            (
+                INSUFFICIENT
+                if availability is None or availability.ratio is None
+                else (
+                    PASS
+                    if availability.ratio >= config.min_availability_ratio
+                    else FAIL
+                )
+            ),
+            (
+                "explicit session denominator + raw stale/reconcile/order-rtt required"
+                if availability is None
+                else (
+                    f"available={availability.available_seconds:.1f}s/"
+                    f"denominator={availability.denominator_seconds}"
+                )
+            ),
+        ),
     ]
+
+    policy_versions = {
+        trade.entry.policy_version
+        for trade in closed
+        if isinstance(trade.entry.policy_version, str) and trade.entry.policy_version
+    }
+    policy_unstamped = sum(
+        1
+        for trade in closed
+        if not isinstance(trade.entry.policy_version, str) or not trade.entry.policy_version
+    )
+    policy_ok = bool(closed) and len(policy_versions) == 1 and policy_unstamped == 0
+    criteria.append(CriterionResult(
+        "정책 계보",
+        len(policy_versions) if closed else None,
+        "exactly 1 policy_version and unstamped=0",
+        PASS if policy_ok else INSUFFICIENT,
+        f"versions={len(policy_versions)}; unstamped={policy_unstamped}",
+    ))
 
     integrity_reasons: list[str] = []
     if integrity is not None:
         tracking = integrity.get("tracking_status")
         if tracking in ("UNKNOWN", "BROKEN"):
             integrity_reasons.append(f"tracking_status={tracking}")
-        malformed = integrity.get("malformed")
-        if isinstance(malformed, int) and not isinstance(malformed, bool) and malformed > 0:
-            integrity_reasons.append(f"malformed={malformed}")
-        emit_failures = integrity.get("emit_failure_total")
-        if (
-            isinstance(emit_failures, int)
-            and not isinstance(emit_failures, bool)
-            and emit_failures > 0
+        elif "tracking_status" in integrity and tracking != "TRACKED":
+            integrity_reasons.append("tracking_status=INVALID")
+        deny_tracking = integrity.get("deny_tracking_status")
+        if deny_tracking in ("UNKNOWN", "BROKEN"):
+            integrity_reasons.append(f"deny_tracking_status={deny_tracking}")
+        elif "deny_tracking_status" in integrity and deny_tracking != "TRACKED":
+            integrity_reasons.append("deny_tracking_status=INVALID")
+        # 원장 write/조립 손실은 성과값을 직접 왜곡하므로 하나라도 있으면 승격 증거가 불충분하다.
+        # bool은 int 하위형이므로 명시 배제(잘못된 JSON 타입을 failure 1로 오인하지 않음).
+        for key in (
+            "malformed",
+            "emit_failure_total",
+            "deny_write_failure_total",
+            "skipped_trade_group_total",
+            "missing_entry_snapshot_total",
+            "malformed_entry_snapshot_total",
+            "malformed_fill_total",
+            "malformed_closed_outcome_total",
+            "conflicting_event_id_total",
         ):
-            integrity_reasons.append(f"emit_failure_total={emit_failures}")
+            if key not in integrity:
+                continue
+            value = integrity.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                integrity_reasons.append(f"{key}={value}")
+            elif not (isinstance(value, int) and not isinstance(value, bool) and value == 0):
+                integrity_reasons.append(f"{key}=INVALID")
     if integrity_reasons:
         criteria.append(CriterionResult(
             "측정 무결성",
             None,
-            "TRACKED and malformed=0 and emit_failure_total=0",
+            "TRACKED and all persistence/assembly loss counters=0",
             INSUFFICIENT,
             "; ".join(integrity_reasons),
         ))

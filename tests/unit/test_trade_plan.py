@@ -147,6 +147,42 @@ def test_build_trade_plan_pullback_zone_override_equals_derive_scenario():
     )
 
 
+def test_paired_pullback_support_uses_its_paired_zone_authority():
+    flat = KeyLevels(
+        support=28000.0,
+        support_zone_lo=27500.0,
+        support_zone_hi=28500.0,
+        resistance=34000.0,
+    )
+    paired = KeyLevels(
+        support=30500.0,
+        support_zone_lo=30000.0,
+        support_zone_hi=31000.0,
+        resistance=34000.0,
+    )
+
+    plan = build_trade_plan("SWING_PULLBACK_BUY", flat, paired, 400.0)
+
+    assert plan.entry_anchor == 31000.0
+    assert plan.plan_stop is not None and plan.plan_stop < 30000.0
+
+
+def test_pullback_uses_nearest_level_map_zone_instead_of_remote_raw_support():
+    kl = KeyLevels(
+        support=340_000.0,
+        ma_support=572_691.0,
+        resistance=661_000.0,
+    )
+
+    plan = build_trade_plan(
+        "SWING_PULLBACK_BUY", kl, None, 20_000.0, price=592_000.0,
+    )
+
+    assert plan.entry_anchor == 575_000.0
+    assert plan.plan_stop is not None and 550_000.0 < plan.plan_stop < plan.entry_anchor
+    assert plan.gap_reason != "entry_unreachable"
+
+
 def test_unmapped_playbook_returns_all_none_plan():
     plan = build_trade_plan("NOT_A_PLAYBOOK", _KL_PRESENT, None, 2000.0)
     # SL4: archetype 없음 ∧ price 미제공 → 값 전 None + gap_reason 정직 스탬프(honest-None).
@@ -393,6 +429,18 @@ def test_s2_resolved_setup_ignores_price_case2_falls_to_shared_generic(playbook,
         if with_price.gap_reason in ("stale_breakout", "entry_unreachable"):
             assert got == (None, None, None, None, None)
             assert price is not None  # veto 는 price 있어야만 가능(무-price 구경로 byte-identical)
+        elif (
+            with_price.basis == "pullback_zone"
+            and price is not None
+            and price > 0
+            and atr is not None
+            and atr > 0
+        ):
+            # C4/C5: price+ATR가 검증된 pullback은 최근접 level-map zone과 그 lo를 단일 권위로
+            # 쓰므로 구 단일선 plan과 stop이 달라질 수 있다. 진입/스톱의 구조 관계를 검증한다.
+            assert with_price.entry_anchor is not None
+            assert with_price.plan_stop is not None
+            assert with_price.plan_stop < with_price.entry_anchor
         else:
             assert got == (base.entry_anchor, base.plan_stop, base.target, base.rr, base.basis)
     else:

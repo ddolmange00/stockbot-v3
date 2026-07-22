@@ -17,11 +17,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.observe.providers.krx_investor_flow import fetch_investor_flow  # noqa: E402
-from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx  # noqa: E402
-from trade.observe.providers.krx_short_interest import fetch_short_balance  # noqa: E402
-from trade.shared.market_session import KST as _KST  # noqa: E402
-from trade.shared.utils.env_loader import load_env  # noqa: E402
+from trade.observe.providers.krx_investor_flow import fetch_investor_flow
+from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx
+from trade.observe.providers.krx_short_interest import fetch_short_balance
+from trade.shared.market_session import KST as _KST
+from trade.shared.utils.env_loader import load_env
 
 
 def probe(env_file: str, ticker: str, days: int) -> int:
@@ -49,7 +49,7 @@ def probe(env_file: str, ticker: str, days: int) -> int:
             print(f"    → 최신 데이터 날짜 = {getattr(flows[-1], 'date', '?')} (오늘={todate})")
         else:
             ok = False
-    except Exception as exc:  # noqa: BLE001 — 발견 probe: 실패를 그대로 보고
+    except Exception as exc:
         print(f"[수급] ❌ {type(exc).__name__}: {str(exc)[:140]}")
         ok = False
 
@@ -62,7 +62,7 @@ def probe(env_file: str, ticker: str, days: int) -> int:
             print(f"    → 최신 데이터 날짜 = {getattr(shorts[-1], 'date', '?')} (오늘={todate})")
         else:
             ok = False
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"[공매도] ❌ {type(exc).__name__}: {str(exc)[:140]}")
         ok = False
 
