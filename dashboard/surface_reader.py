@@ -27,7 +27,7 @@ _EXPECTED_SCHEMA = "surface_snapshot.v1"
 
 _SECTION_KEYS = (
     "system", "performance", "positions", "scenarios", "watchlist", "candidates", "sector_rs",
-    "intake_funnel", "us_market", "kr_earnings", "interpretation",
+    "intake_funnel", "us_market", "kr_earnings", "interpretation", "kr_index_live",
 )
 
 
@@ -106,6 +106,15 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
         "kr_earnings": {
             "rows": [],
             "kst_date": None,
+            **section,
+        },
+        # KR 실시간 지수(2026-07-22 SH-8.12): producer _kr_index_live blank 형상 미러(§6 drift 가드).
+        # 세 하위 블록 각각이 자기 rows/fetched_at_utc/blank_reason 을 갖는다 — 값과 관측시각은
+        # 항상 같이 간다(하나만 있으면 화면이 나이를 모른다).
+        "kr_index_live": {
+            "index": {"rows": [], "fetched_at_utc": None, "source": "kis", **section},
+            "kosdaq": {"rows": [], "fetched_at_utc": None, "source": "kis", **section},
+            "sectors": {"rows": [], "fetched_at_utc": None, "source": "kis", **section},
             **section,
         },
         "sector_rs": {

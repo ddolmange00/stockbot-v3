@@ -1,16 +1,29 @@
-"""운영 상태 reader — OS 프로세스·pidfile·heartbeat 교차검증(read-only).
+"""운영 상태 reader — OS 프로세스·pidfile·heartbeat·코드 신선도 교차검증(read-only).
 
 프로세스 소유권은 모듈 토큰만으로 확정하지 않는다. argv 안의 프로젝트 절대경로 또는
 프로세스 cwd가 이 프로젝트 루트와 일치해야만 STOCKBOT_V3 프로세스로 채택한다.
+
+``runtime`` 구획(SH-8.14-B)은 "**지금 누가·언제부터·어떤 코드로** 돌고 있나"에 답한다.
+2026-07-22 실사고: 대시보드 프로세스가 19시간 낡은 코드로 떠 있어 새로 추가한 ``/progress``
+라우트가 계속 404 였는데 아무도 몰랐다(코드가 아니라 프로세스가 낡은 것). 같은 병이 러너에도
+있었다. 그래서 기동 시각과 소스 최종 수정 시각을 비교해 **재기동 필요**를 화면이 직접 말한다.
+
+식별 규율(오인 방지):
+  - 대시보드 자기 자신 = ``os.getpid()`` — 자기 PID 는 추정할 필요가 없는 1차 출처다.
+  - 러너 = 런처가 쓴 ``.run/trade_runner.pid``(``scripts/restart_bot.sh`` 소유) 1차 출처.
+    ps 전역 이름 매칭으로 찾지 않는다 — 다른 프로젝트의 동명 프로세스를 오인한다.
+  - pidfile 의 PID 가 살아 있어도 argv 가 해당 모듈이 아니면 채택하지 않는다(PID 재사용 방어).
+  - 어느 단계든 확인 실패는 ``None`` + 사유 문자열이다. 모르는 것을 정상으로 강등하지 않는다.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import subprocess
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +36,29 @@ _PIDFILE_ROLES: dict[str, str] = {
     "trade_runner": "trade_runner",
     "discord_bot": "discord",
 }
+# 역할별 "이 프로세스를 이루는 소스 트리". 기동 이후 이 트리가 바뀌었으면 그 프로세스는 옛 코드다.
+# 대시보드는 템플릿(.html)도 코드다 — 실사고의 /progress 는 라우트+템플릿 동시 추가였다.
+_CODE_TREES: dict[str, tuple[str, ...]] = {
+    "dashboard": ("dashboard",),
+    "trade_runner": ("trade", "surface"),
+}
+_CODE_SUFFIXES = (".py", ".html")
+_SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
+# ``ps -o etime`` 형식 = ``[[dd-]hh:]mm:ss``.
+_ETIME_RE = re.compile(r"^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$")
+
+
+def _parse_etime(raw: str | None) -> float | None:
+    """``ps -o etime`` → 경과 초. 형식이 안 맞으면 None(지어내지 않는다).
+
+    ``lstart`` 대신 ``etime`` 을 쓰는 이유 = lstart 는 로케일 의존 문자열이라 파싱이 깨지지만
+    etime 은 숫자 형식이 고정이다. 기동시각 = (실 시계 now) - etime.
+    """
+    match = _ETIME_RE.match((raw or "").strip())
+    if not match:
+        return None
+    days, hours, minutes, seconds = (int(g) if g else 0 for g in match.groups())
+    return float(days * 86400 + hours * 3600 + minutes * 60 + seconds)
 
 
 def _sensitive_name(raw: str) -> bool:
@@ -402,6 +438,167 @@ class OpsReader:
             "rows": rows,
         }
 
+    # ── runtime 구획(SH-8.14-B): 누가·언제부터·어떤 코드로 ────────────────────────────
+    def _proc_command(self, pid: int) -> str | None:
+        """PID 의 argv. 조회 불가 = None(살아있음을 곧 '우리 프로세스'로 승격하지 않기 위함)."""
+        try:
+            res = _run_command(["/bin/ps", "-p", str(int(pid)), "-o", "command="])
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        return (res.stdout or "").strip() or None
+
+    def _pidfile_pid(self, name: str) -> tuple[int | None, str | None]:
+        """런처(``scripts/restart_bot.sh``)가 쓴 ``.run/<name>.pid`` 직독 = 1차 출처."""
+        path = self._run_dir / f"{name}.pid"
+        try:
+            return int(path.read_text(encoding="utf-8").strip()), None
+        except FileNotFoundError:
+            return None, f"{path.name} 없음 — 런처가 띄운 프로세스 아님(또는 미가동)"
+        except (OSError, ValueError) as exc:
+            return None, f"{path.name} 판독 불가: {exc}"
+
+    def _newest_source(self, trees: tuple[str, ...]) -> dict[str, Any]:
+        """감시 트리에서 가장 최근에 수정된 소스 파일. 트리 부재는 사유로 남긴다."""
+        newest_file: str | None = None
+        newest_mtime: float | None = None
+        missing: list[str] = []
+        for tree in trees:
+            base = self._root / tree
+            if not base.is_dir():
+                missing.append(tree)
+                continue
+            for dirpath, dirnames, filenames in os.walk(base):
+                dirnames[:] = [
+                    d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")
+                ]
+                for filename in filenames:
+                    if not filename.endswith(_CODE_SUFFIXES):
+                        continue
+                    path = Path(dirpath) / filename
+                    try:
+                        mtime = path.stat().st_mtime
+                    except OSError:
+                        continue
+                    if newest_mtime is None or mtime > newest_mtime:
+                        newest_mtime, newest_file = mtime, str(path.relative_to(self._root))
+        reason = None
+        if not trees:
+            reason = "감시 대상 소스 트리 미정의"
+        elif newest_mtime is None:
+            reason = f"소스 파일 없음(트리: {', '.join(trees)})"
+        return {
+            "trees": list(trees),
+            "missing_trees": missing,
+            "newest_file": newest_file,
+            "newest_mtime_utc": (
+                datetime.fromtimestamp(newest_mtime, UTC).isoformat()
+                if newest_mtime is not None else None
+            ),
+            "_newest_mtime_epoch": newest_mtime,
+            "reason": reason,
+        }
+
+    def _runtime_row(
+        self, role: str, *, pid: int | None, pid_source: str, module: str,
+        pid_error: str | None = None, self_process: bool = False,
+    ) -> dict[str, Any]:
+        """한 프로세스의 신원·기동시각·코드 신선도. 모든 미확인은 사유와 함께 남는다.
+
+        ``self_process`` = 이 코드를 **실행 중인** 프로세스(``os.getpid()``). 자기 자신은 정의상
+        살아 있고 정의상 우리 것이므로 argv 모듈 대조를 하지 않는다 — 자기 PID 에 그 검사를 걸면
+        기동 방식(uvicorn CLI 등)이 ``-m dashboard.app`` 이 아닐 때 "내가 내가 아니다"라는 거짓
+        판정이 나온다. 모듈 대조는 **남의 PID**(pidfile 경유)에서 PID 재사용을 막는 장치다.
+        """
+        # etime 은 **실 시계** 기준 경과라 주입 시계(now_fn)로 빼면 기동시각이 틀어진다.
+        # now_fn 은 heartbeat 나이 계산용 테스트 seam이지 OS 경과시간의 기준이 아니다.
+        wall_now = datetime.now(UTC)
+        alive: bool | None = None
+        etime: str | None = None
+        started_at: str | None = None
+        started_epoch: float | None = None
+        reason: str | None = pid_error
+        if pid is not None:
+            uptime = _proc_uptime(pid)
+            etime = uptime["etime"]
+            if self_process:
+                # 실행 중이므로 생사 판정에 ps 가 필요 없다. ps 는 기동시각(etime)에만 쓴다.
+                alive = True
+                if uptime["liveness"] != "ALIVE":
+                    reason = uptime["error"] or "ps 조회 실패 — 기동시각만 미확인(가동은 확실)"
+            elif uptime["liveness"] == "ALIVE":
+                command = self._proc_command(pid)
+                if command is None:
+                    reason = "ps argv 조회 불가 — 모듈 동일성 미확인"
+                elif _has_module(command, module):
+                    alive = True
+                else:
+                    alive = False
+                    reason = (
+                        f"PID {pid} 는 {module} 프로세스가 아니다 "
+                        "— PID 재사용이거나 pidfile 이 stale"
+                    )
+            elif uptime["liveness"] == "DEAD":
+                alive = False
+                reason = uptime["error"] or "프로세스 없음"
+            else:
+                reason = uptime["error"] or "생사 미확인"
+            if alive:
+                elapsed = _parse_etime(etime)
+                if elapsed is None:
+                    reason = reason or f"etime 형식 미상({etime!r}) — 기동시각 계산 불가"
+                else:
+                    started_epoch = wall_now.timestamp() - elapsed
+                    started_at = datetime.fromtimestamp(started_epoch, UTC).isoformat()
+        code = self._newest_source(_CODE_TREES.get(role, ()))
+        newest_epoch = code.pop("_newest_mtime_epoch")
+        stale: bool | None = None
+        stale_reason: str | None = None
+        if started_epoch is None:
+            stale_reason = reason or "기동시각 미확인 — 신선도 판정 불가"
+        elif newest_epoch is None:
+            stale_reason = code["reason"] or "소스 최종 수정시각 미확인 — 신선도 판정 불가"
+        else:
+            stale = newest_epoch > started_epoch
+            if stale:
+                behind = timedelta(seconds=round(newest_epoch - started_epoch))
+                stale_reason = (
+                    f"기동 후 소스가 바뀌었다({code['newest_file']} 가 기동보다 {behind} 나중) "
+                    "— 재기동해야 이 코드가 실제로 돈다"
+                )
+        return {
+            "role": role,
+            "pid": pid,
+            "pid_source": pid_source,
+            "module": module,
+            "alive": alive,
+            "etime": etime,
+            "started_at_utc": started_at,
+            "reason": reason,
+            "code": {**code, "stale": stale, "stale_reason": stale_reason},
+        }
+
+    def _runtime(self) -> dict[str, Any]:
+        """대시보드 자기 자신 + 런처 관리 러너의 신원·기동·코드 신선도."""
+        runner_pid, runner_error = self._pidfile_pid("trade_runner")
+        # 다른 구획과 같은 계약(available/reason/rows). 이 구획은 자기 PID 를 항상 알 수 있으므로
+        # 구획 자체는 늘 available 이고, 확인 못 한 것은 **행 단위** reason 으로 내려간다.
+        return {
+            "available": True,
+            "reason": None,
+            "rows": [
+                self._runtime_row(
+                    "dashboard", pid=os.getpid(), module="dashboard.app",
+                    pid_source="os.getpid() — 이 응답을 만든 대시보드 프로세스 자신",
+                    self_process=True,
+                ),
+                self._runtime_row(
+                    "trade_runner", pid=runner_pid, module="trade.infra.runner",
+                    pid_source=".run/trade_runner.pid — 런처(restart_bot.sh) 기록",
+                    pid_error=runner_error,
+                ),
+            ],
+        }
+
     def snapshot(self) -> dict[str, Any]:
         processes = self._processes()
         pidfiles = self._pidfiles(processes)
@@ -412,6 +609,7 @@ class OpsReader:
             "processes": processes,
             "pidfiles": pidfiles,
             "heartbeats": heartbeats,
+            "runtime": self._runtime(),
             "runner_boot": self._runner_boot(processes, heartbeats),
             "launchd": {
                 "available": False,
@@ -421,4 +619,4 @@ class OpsReader:
         }
 
 
-__all__ = ["OpsReader", "_proc_uptime"]
+__all__ = ["OpsReader", "_parse_etime", "_proc_uptime"]

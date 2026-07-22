@@ -10,7 +10,13 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from trade.infra.runtime.availability import (
+    AvailabilitySession,
+    AvailabilitySessionAuthority,
+    write_session_authority,
+)
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
+from trade.learn.deny_ledger import DenyLedger, build_deny_record
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
 from trade.shared.contracts.candidate_schema import (
@@ -19,6 +25,13 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.contracts.trade_journal import (
+    ClosedOutcome,
+    ExitReason,
+    ExitTier,
+    TradeEvent,
+    TradeEventType,
+)
 
 from dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME, ShadowPerfReader
 
@@ -116,6 +129,85 @@ def test_malformed_trade_event_reaches_promotion_integrity_reason(tmp_path):
     integrity = next(c for c in report["criteria"] if c["name"] == "측정 무결성")
     assert integrity["verdict"] == "INSUFFICIENT"
     assert "malformed=1" in integrity["note"]
+
+
+def test_orphan_close_reaches_promotion_integrity_reason(tmp_path):
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    orphan = TradeEvent(
+        event_id="orphan-close-1",
+        event_type=TradeEventType.TRADE_CLOSED,
+        trade_id="orphan-trade",
+        ts="2026-06-27T02:00:00+00:00",
+        payload=ClosedOutcome(
+            exit_reason=ExitReason.UNKNOWN_RECONCILED_EXIT,
+            exit_tier=ExitTier.FINAL,
+            closed_qty=10,
+        ).to_dict(),
+    )
+    (log_dir / "trade_events.jsonl").write_text(
+        json.dumps(orphan.to_dict()) + "\n", encoding="utf-8"
+    )
+
+    report = _reader(tmp_path).state()["promotion_report"]
+
+    integrity = next(c for c in report["criteria"] if c["name"] == "측정 무결성")
+    assert integrity["verdict"] == "INSUFFICIENT"
+    assert "missing_entry_snapshot_total=1" in integrity["note"]
+
+
+def test_deny_write_failure_reaches_promotion_integrity_reason(tmp_path, monkeypatch):
+    import trade.learn.deny_ledger as deny_module
+
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    ledger = DenyLedger(log_dir)
+    monkeypatch.setattr(
+        deny_module,
+        "append_dated_jsonl",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("full")),
+    )
+    ledger.record(build_deny_record(
+        symbol="005930",
+        trading_date="2026-06-27",
+        source="shadow",
+        action="BLOCK",
+        reason="heat",
+        hard_block="heat",
+        at_utc="2026-06-27T01:00:00+00:00",
+    ))
+
+    report = _reader(tmp_path).state()["promotion_report"]
+
+    integrity = next(c for c in report["criteria"] if c["name"] == "측정 무결성")
+    assert integrity["verdict"] == "INSUFFICIENT"
+    assert "deny_write_failure_total=1" in integrity["note"]
+
+
+def test_promotion_report_consumes_partition_availability_authority(tmp_path):
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    write_session_authority(
+        log_dir,
+        AvailabilitySessionAuthority(
+            authority="verified-test-schedule",
+            complete=True,
+            coverage_start="2026-06-27",
+            coverage_end="2026-06-27",
+            closed_dates=(),
+            sessions=(
+                AvailabilitySession(
+                    session_date="2026-06-27",
+                    open_at_utc=_NOW.isoformat(),
+                    close_at_utc=(_NOW.replace(minute=1)).isoformat(),
+                ),
+            ),
+        ),
+    )
+    report = _reader(tmp_path).state()["promotion_report"]
+    availability = next(c for c in report["criteria"] if c["name"] == "안전 가용성")
+    assert availability["verdict"] != "PASS"
+    assert "denominator=60.0" in availability["note"]
 
 
 def test_mixed_net_gate_suppresses_all_net_surfaces(tmp_path):

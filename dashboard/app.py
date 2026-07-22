@@ -24,10 +24,12 @@ and no StaticFiles/aiofiles dependency.
 """
 from __future__ import annotations
 
+import hmac
+import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from trade.infra.surface_requests import (
@@ -48,6 +50,7 @@ from dashboard.cohort_reader import CohortReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
 from dashboard.ops_reader import OpsReader
+from dashboard.progress_reader import ProgressReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.stock_chart_reader import StockChartReader
@@ -74,6 +77,7 @@ DEFAULT_IMPROVEMENT_DIR = str(improvement_dir())
 DEFAULT_SURFACE_SNAPSHOT = "data/observe/surface_snapshot.json"
 _TEMPLATE = Path(__file__).parent / "templates" / "index.html"
 _DEV_TEMPLATE = Path(__file__).parent / "templates" / "dev.html"
+_PROGRESS_TEMPLATE = Path(__file__).parent / "templates" / "progress.html"
 
 
 def derive_alerts(system: dict) -> list[dict[str, str]]:
@@ -134,11 +138,15 @@ def create_app(
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
+    improvement_decision_token = secrets.token_urlsafe(32)
     # 운영/개발 페이지(owner 2026-07-19): PID 생사 + 로그 테일(read-only·제어 0). root = 프로젝트 루트
     # (dashboard/ 상위 — restart_bot.sh 의 .run/·logs/ 실물과 동일 기준).
     from dashboard.dev_reader import DevStatusReader
     dev = DevStatusReader(Path(__file__).parent.parent)
     ops = OpsReader(ops_root or Path(__file__).parent.parent, state_dir=state_dir)
+    # SH-8.2(2026-07-21): 계층별 실증 진행 페이지 — 코드/git/실제 산출 파일에서만 도출(read-only·
+    # plan.md/PHASES.md 손기록 비참조). ops_root 와 동일 프로젝트 루트 기준(dev/ops 동형).
+    progress = ProgressReader(ops_root or Path(__file__).parent.parent)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -171,6 +179,16 @@ def create_app(
     def ops_status() -> JSONResponse:
         """OS 프로세스·pidfile·heartbeat 교차검증 운영 진실(read-only·구획별 fail-soft)."""
         return JSONResponse(ops.snapshot())
+
+    @app.get("/progress", response_class=HTMLResponse)
+    def progress_page() -> HTMLResponse:
+        """계층별 실증 진행 페이지(SH-8.2) — 코드·git·산출파일 직독(plan.md 등 손기록 비참조)."""
+        return HTMLResponse(_PROGRESS_TEMPLATE.read_text(encoding="utf-8"))
+
+    @app.get("/api/progress")
+    def progress_status() -> JSONResponse:
+        """계층별 실증 + 결함 후보 + 계측 완결성(read-only·60s TTL 캐시)."""
+        return JSONResponse(progress.report())
 
     @app.get("/api/surface")
     def surface_state() -> JSONResponse:
@@ -222,7 +240,31 @@ def create_app(
     @app.get("/api/improvement")
     def improvement_state() -> JSONResponse:
         """봇 발전(P1-4): improvement_loop promotion 기록 — 측정 통과한 가중 후보 증거(read-only)."""
-        return JSONResponse(improvement.state())
+        return JSONResponse({**improvement.state(), "decision_token": improvement_decision_token})
+
+    @app.post("/api/improvement/decision")
+    def improvement_decision(
+        body: dict,
+        x_stockbot_decision_token: str | None = Header(default=None),
+    ) -> JSONResponse:
+        """승인/수정/반려 감사 마커. 승인도 Shadow trial 동결일 뿐 전략을 자동 변경하지 않는다."""
+        if not isinstance(x_stockbot_decision_token, str) or not hmac.compare_digest(
+            x_stockbot_decision_token, improvement_decision_token
+        ):
+            return JSONResponse({"ok": False, "error": "invalid decision token"}, status_code=403)
+        try:
+            decision = improvement.decide(
+                source_file=str(body.get("source_file") or ""),
+                expected_source_sha256=str(body.get("source_sha256") or ""),
+                config_name=str(body.get("config_name") or ""),
+                action=str(body.get("action") or ""),
+                reason=str(body.get("reason") or ""),
+                edits=body.get("edits") if isinstance(body.get("edits"), dict) else {},
+                decided_at=datetime.now(UTC).isoformat(),
+            )
+        except (OSError, ValueError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return JSONResponse({"ok": True, "decision": decision})
 
     @app.get("/api/cohort")
     def cohort_state() -> JSONResponse:

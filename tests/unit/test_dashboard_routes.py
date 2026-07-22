@@ -269,11 +269,57 @@ class TestImprovement:
             }],
             "not_promoted": [], "insufficient_evidence": False,
             "selection_mode": "held_out", "f2_caveat_applies": False, "note": "evidence",
+            "aibrain_trial_contract_hint": [{
+                "trial_id": "improve-tag-VCP_DETECTED",
+                "start": "2026-06-12T00:00:00+00:00",
+                "sample_floor": 30,
+                "success_metric": "net lift positive",
+                "rollback_trigger": "net lift negative",
+            }],
         }
         write_json(improvement_dir / "promotion_record_20260612T000000Z.json", rec)
         body = self._client(tmp_path, improvement_dir).get("/api/improvement").json()
         assert body["data_status"] == "live"
         assert body["latest"]["label"] == "improve-2026-06-12"
+
+    def test_decision_requires_token_and_persists_trial_only_approval(self, tmp_path):
+        improvement_dir = tmp_path / "improvement"
+        improvement_dir.mkdir()
+        rec = {
+            "label": "improve", "generated_at_utc": "2026-06-12T00:00:00+00:00",
+            "selection_mode": "held_out", "f2_caveat_applies": False,
+            "insufficient_evidence": False,
+            "promoted": [{"config_name": "tag:VCP_DETECTED", "promoted": True}],
+            "not_promoted": [],
+            "aibrain_trial_contract_hint": [{
+                "trial_id": "improve-tag-VCP_DETECTED", "start": "2026-06-12T00:00:00+00:00",
+                "sample_floor": 30, "success_metric": "net lift positive",
+                "rollback_trigger": "net lift negative",
+            }],
+        }
+        write_json(improvement_dir / "KR_improvement_2026-06-12.json", rec)
+        client = self._client(tmp_path, improvement_dir)
+        state = client.get("/api/improvement").json()
+        body = {
+            "source_file": state["latest"]["source_file"],
+            "source_sha256": state["latest"]["source_sha256"],
+            "config_name": "tag:VCP_DETECTED", "action": "APPROVE",
+            "reason": "추가 shadow trial 승인", "edits": {"sample_floor": 40},
+        }
+
+        assert client.post("/api/improvement/decision", json=body).status_code == 403
+        response = client.post(
+            "/api/improvement/decision", json=body,
+            headers={"X-Stockbot-Decision-Token": state["decision_token"]},
+        )
+
+        assert response.status_code == 200
+        decision = response.json()["decision"]
+        assert decision["status"] == "APPROVED_FOR_TRIAL"
+        assert decision["trial_contract"]["sample_floor"] == 40
+        assert decision["applies_strategy_change"] is False
+        refreshed = client.get("/api/improvement").json()
+        assert refreshed["decisions"][0]["decision_id"] == decision["decision_id"]
 
     def test_post_rejected(self, tmp_path):
         improvement_dir = tmp_path / "improvement"

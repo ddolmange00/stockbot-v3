@@ -65,6 +65,20 @@ def test_offline_when_no_records(tmp_path):
     assert ImprovementReader(tmp_path).state()["data_status"] == "offline"
 
 
+def test_reads_actual_kr_eod_improvement_filename(tmp_path):
+    _write(
+        tmp_path / "KR_improvement_2026-07-21.json",
+        _record("eod-kr"),
+        mtime=1000,
+    )
+
+    state = ImprovementReader(tmp_path).state()
+
+    assert state["data_status"] == "live"
+    assert state["latest"]["source_file"] == "KR_improvement_2026-07-21.json"
+    assert state["latest"]["label"] == "eod-kr"
+
+
 def test_latest_is_newest_by_mtime_rest_is_history(tmp_path):
     _write(tmp_path / "promotion_record_20260610T000000Z.json",
            _record("older", promoted=[_verdict("tag:A", promoted=True, cleared=2, evaluated=2)]),

@@ -9,7 +9,13 @@ from __future__ import annotations
 import dataclasses as dc
 from datetime import UTC, datetime
 
+from trade.infra.runtime.availability import AvailabilityRollup
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
+from trade.learn.exit_attribution.closed_trade_builder import (
+    ClosedTradeBuildResult,
+    ClosedTradeDiagnostic,
+    ClosedTradeDiagnosticCode,
+)
 from trade.learn.measurement.promotion_report import (
     DEFAULT_TIER1,
     build_promotion_report,
@@ -20,16 +26,28 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.utils.policy_lineage import PolicyLineage
 
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
 _NOTIONAL = 72000.0 * 50  # base entry_avg_fill x closed_qty (gross% 역산용)
+_PASSING_AVAILABILITY = AvailabilityRollup(100.0, 100.0, 1.0, "PASS", 5)
 
 
 def _base_trade(tmp_path):
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    book = ShadowBook(log_dir, run_id="counterfactual-20260627010000-ab12")
+    book = ShadowBook(
+        log_dir,
+        run_id="counterfactual-20260627010000-ab12",
+        policy_lineage=PolicyLineage(
+            version="policy-v1-0123456789abcdef",
+            config_hash="a" * 64,
+            code_fingerprint="source-v1-test",
+            trial_id="baseline-test",
+            effective_at=_TS,
+        ),
+    )
     cand = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
@@ -80,13 +98,50 @@ def test_healthy_cohort_passes(tmp_path):
     specs = []
     for i in range(30):
         specs.append((0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8))  # 2/3 승
-    rep = build_promotion_report(_cohort(base, specs))
+    rep = build_promotion_report(_cohort(base, specs), availability=_PASSING_AVAILABILITY)
     assert rep.n_closed == 30
     fails = [c.name for c in rep.criteria if c.verdict == "FAIL"]
     insuff = [c.name for c in rep.criteria if c.verdict == "INSUFFICIENT"]
     assert not fails, f"unexpected FAIL: {fails}"
     assert not insuff, f"unexpected INSUFFICIENT: {insuff}"
     assert rep.overall == "PASS"
+
+
+def test_mixed_or_unstamped_policy_cohort_cannot_promote(tmp_path):
+    base = _base_trade(tmp_path)
+    specs = [(0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8) for i in range(30)]
+    trades = _cohort(base, specs)
+    mixed = dc.replace(
+        trades[0],
+        entry=dc.replace(trades[0].entry, policy_version="policy-v1-fedcba9876543210"),
+    )
+    unstamped = dc.replace(trades[1], entry=dc.replace(
+        trades[1].entry,
+        policy_version=None,
+        policy_config_hash=None,
+        policy_code_fingerprint=None,
+        policy_trial_id=None,
+        policy_effective_at=None,
+    ))
+
+    rep = build_promotion_report(
+        [mixed, unstamped, *trades[2:]], availability=_PASSING_AVAILABILITY
+    )
+
+    criterion = next(c for c in rep.criteria if c.name == "정책 계보")
+    assert criterion.verdict == "INSUFFICIENT"
+    assert "versions=2" in criterion.note
+    assert "unstamped=1" in criterion.note
+    assert rep.overall == "INSUFFICIENT"
+
+
+def test_missing_availability_can_never_promote_otherwise_healthy_cohort(tmp_path):
+    base = _base_trade(tmp_path)
+    specs = [(0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8) for i in range(30)]
+    rep = build_promotion_report(_cohort(base, specs))
+    criterion = next(c for c in rep.criteria if c.name == "안전 가용성")
+    assert criterion.verdict == "INSUFFICIENT"
+    assert rep.overall == "INSUFFICIENT"
 
 
 def test_integrity_signals_downgrade_otherwise_passing_cohort(tmp_path):
@@ -99,12 +154,94 @@ def test_integrity_signals_downgrade_otherwise_passing_cohort(tmp_path):
         ({"tracking_status": "BROKEN"}, "tracking_status=BROKEN"),
         ({"tracking_status": "TRACKED", "malformed": 2}, "malformed=2"),
         ({"tracking_status": "TRACKED", "emit_failure_total": 1}, "emit_failure_total=1"),
+        ({"tracking_status": "TRACKED", "deny_write_failure_total": 1},
+         "deny_write_failure_total=1"),
+        ({"tracking_status": "TRACKED", "deny_tracking_status": "UNKNOWN"},
+         "deny_tracking_status=UNKNOWN"),
+        ({"tracking_status": "TRACKED", "missing_entry_snapshot_total": 1},
+         "missing_entry_snapshot_total=1"),
+        ({"tracking_status": "TRACKED", "malformed_entry_snapshot_total": 1},
+         "malformed_entry_snapshot_total=1"),
+        ({"tracking_status": "TRACKED", "malformed_closed_outcome_total": 1},
+         "malformed_closed_outcome_total=1"),
+        ({"tracking_status": "TRACKED", "conflicting_event_id_total": 1},
+         "conflicting_event_id_total=1"),
+        ({"tracking_status": "TRACKED", "missing_entry_snapshot_total": "one"},
+         "missing_entry_snapshot_total=INVALID"),
     ):
         rep = build_promotion_report(trades, integrity=integrity)
         assert rep.overall == "INSUFFICIENT"
         criterion = next(c for c in rep.criteria if c.name == "측정 무결성")
         assert criterion.verdict == "INSUFFICIENT"
         assert expected_reason in criterion.note
+
+
+def test_typed_assembly_result_automatically_blocks_promotion(tmp_path) -> None:
+    """caller가 typed build result를 넘기면 ENTRY 유실을 별도 mapping 없이 무결성 판정에 연결한다."""
+    base = _base_trade(tmp_path)
+    specs = [(0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8) for i in range(30)]
+    trades = _cohort(base, specs)
+    diag = ClosedTradeDiagnostic(
+        code=ClosedTradeDiagnosticCode.MISSING_ENTRY_SNAPSHOT,
+        trade_id="orphan",
+        event_id=None,
+        event_types=("TRADE_CLOSED",),
+        detail="trade group has no ENTRY_SNAPSHOT",
+    )
+    source = ClosedTradeBuildResult(
+        trades=tuple(trades), diagnostics=(diag,), group_total=31,
+        assembled_trade_total=30, skipped_trade_total=1,
+    )
+
+    rep = build_promotion_report(source, availability=_PASSING_AVAILABILITY)
+    criterion = next(c for c in rep.criteria if c.name == "측정 무결성")
+    assert criterion.verdict == "INSUFFICIENT"
+    assert "missing_entry_snapshot_total=1" in criterion.note
+    assert rep.overall == "INSUFFICIENT"
+
+
+def test_typed_assembly_merge_cannot_sanitize_invalid_integrity_counter(tmp_path) -> None:
+    base = _base_trade(tmp_path)
+    trades = _cohort(base, [(0.8, 1.2) for _ in range(30)])
+    source = ClosedTradeBuildResult(
+        trades=tuple(trades), diagnostics=(), group_total=30,
+        assembled_trade_total=30, skipped_trade_total=0,
+    )
+
+    for bad in ("one", -1, True):
+        rep = build_promotion_report(
+            source,
+            integrity={"missing_entry_snapshot_total": bad},
+            availability=_PASSING_AVAILABILITY,
+        )
+        criterion = next(c for c in rep.criteria if c.name == "측정 무결성")
+        assert "missing_entry_snapshot_total=INVALID" in criterion.note
+        assert rep.overall == "INSUFFICIENT"
+
+
+def test_conservation_skip_blocks_promotion_even_without_specific_diagnostic(tmp_path) -> None:
+    base = _base_trade(tmp_path)
+    trades = _cohort(base, [(0.8, 1.2) for _ in range(30)])
+    source = ClosedTradeBuildResult(
+        trades=tuple(trades), diagnostics=(), group_total=31,
+        assembled_trade_total=30, skipped_trade_total=1,
+    )
+
+    rep = build_promotion_report(source, availability=_PASSING_AVAILABILITY)
+
+    criterion = next(c for c in rep.criteria if c.name == "측정 무결성")
+    assert "skipped_trade_group_total=1" in criterion.note
+    assert rep.overall == "INSUFFICIENT"
+
+
+def test_path_source_merge_cannot_sanitize_invalid_integrity_counter(tmp_path) -> None:
+    rep = build_promotion_report(
+        tmp_path,
+        integrity={"tracking_status": "TRACKED", "missing_entry_snapshot_total": "bad"},
+    )
+
+    criterion = next(c for c in rep.criteria if c.name == "측정 무결성")
+    assert "missing_entry_snapshot_total=INVALID" in criterion.note
 
 
 def test_negative_expectancy_fails_on_sufficient_sample(tmp_path):

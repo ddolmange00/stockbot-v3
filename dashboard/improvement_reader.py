@@ -1,8 +1,10 @@
 """봇 발전 패널 리더 — improvement_loop promotion 기록 read-only 집계 (P1-4b).
 
-``improvement_loop``이 ``shared/improvement/promotion_record_*.json`` 으로 쓴 promotion 기록(측정→
+EOD 래퍼가 ``data/learning/improvement/KR_improvement_*.json`` 으로 쓰는 promotion 기록(측정→
 가중 사이클 산출: DSR/purged-PBO·≥2 disjoint cohort probation을 통과한 시그널 후보)을 최신순으로
 읽어 "봇이 forward 측정으로 무엇을 배웠나(무엇이 promotion 후보가 됐나)"를 노출한다.
+
+초기 ``improvement_loop`` 산출물인 ``promotion_record_*.json``도 기존 이력 호환을 위해 함께 읽는다.
 
 read-only passthrough — 대시보드는 절대 재계산하지 않는다(improvement_loop이 이미 산출한 기록을 읽기만;
 look-ahead·중복측정 방지, shadow_reader의 verdict passthrough와 동형). 파일 부재/손상/구스키마 →
@@ -14,6 +16,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+
+from trade.infra.surface_requests import write_request
+from trade.learn.improvement_governance import (
+    build_improvement_decision,
+    improvement_source_sha256,
+)
 
 IMPROVEMENT_SCHEMA = "improvement.v1"
 
@@ -56,6 +64,8 @@ def shape_record(d: dict[str, Any], source_file: str | None) -> dict[str, Any]:
         "selection_mode": d.get("selection_mode"),
         "f2_caveat_applies": bool(d.get("f2_caveat_applies", False)),
         "note": d.get("note"),
+        "aibrain_trial_contract_hint": _as_list(d.get("aibrain_trial_contract_hint")),
+        "source_sha256": improvement_source_sha256(d),
     }
 
 
@@ -74,7 +84,7 @@ def shape_record_summary(d: dict[str, Any], source_file: str | None) -> dict[str
 
 
 class ImprovementReader:
-    """``shared/improvement/promotion_record_*.json`` 를 read-only로 집계(최신 = 상세, 나머지 = 이력)."""
+    """EOD KR improvement 기록을 read-only로 집계(최신 = 상세, 나머지 = 이력)."""
 
     def __init__(self, improvement_dir: str | Path) -> None:
         self._dir = Path(improvement_dir)
@@ -82,7 +92,10 @@ class ImprovementReader:
     def _records_newest_first(self) -> list[Path]:
         try:
             files = [
-                p for p in self._dir.glob("promotion_record_*.json") if p.is_file()
+                p
+                for pattern in ("KR_improvement_*.json", "promotion_record_*.json")
+                for p in self._dir.glob(pattern)
+                if p.is_file()
             ]
         except OSError:
             return []
@@ -121,4 +134,50 @@ class ImprovementReader:
             "latest": latest,
             "history": history,
             "data_status": "live" if latest is not None else "offline",
+            "decisions": self._decisions(),
         }
+
+    def _decisions(self) -> list[dict[str, Any]]:
+        try:
+            paths = sorted((self._dir / "decisions").glob("*.json"), reverse=True)
+        except OSError:
+            return []
+        rows: list[dict[str, Any]] = []
+        for path in paths[:_MAX_HISTORY]:
+            row = self._load(path)
+            if isinstance(row, dict) and row.get("schema_version") == "improvement_decision.v1":
+                rows.append(row)
+        return rows
+
+    def decide(
+        self,
+        *,
+        source_file: str,
+        expected_source_sha256: str,
+        config_name: str,
+        action: str,
+        reason: str,
+        edits: dict[str, Any],
+        decided_at: str,
+    ) -> dict[str, Any]:
+        """Validate against the exact current evidence file and persist an immutable decision."""
+        source = next((p for p in self._records_newest_first() if p.name == source_file), None)
+        if source is None:
+            raise ValueError("source improvement record not found")
+        record = self._load(source)
+        if record is None:
+            raise ValueError("source improvement record is unreadable")
+        actual_hash = improvement_source_sha256(record)
+        if expected_source_sha256 != actual_hash:
+            raise ValueError("source improvement record changed; refresh before deciding")
+        decision = build_improvement_decision(
+            record,
+            source_file=source_file,
+            config_name=config_name,
+            action=action,
+            reason=reason,
+            edits=edits,
+            decided_at=decided_at,
+        )
+        write_request(self._dir / "decisions", decision)
+        return decision

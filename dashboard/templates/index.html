@@ -64,6 +64,11 @@
                  padding:10px 16px; font-size:13px; cursor:pointer; font-weight:600; }
     nav button:hover { color:var(--txt); }
     nav button.active { color:var(--txt); border-bottom-color:var(--accent); }
+    /* 별도 페이지 링크(탭 아님) — 탭 버튼과 같은 크기·간격, 우측 정렬로 구분. */
+    nav .navlink { margin-left:auto; padding:10px 12px; color:var(--muted); text-decoration:none;
+                   border-bottom:2px solid transparent; font-size:inherit; white-space:nowrap; }
+    nav .navlink + .navlink { margin-left:0; }
+    nav .navlink:hover { color:var(--txt); border-bottom-color:var(--line); }
     nav .tag { display:inline-block; min-width:16px; padding:0 5px; margin-left:6px; border-radius:8px;
                font-size:10px; line-height:15px; background:var(--red); color:#fff; }
     main { padding:18px 20px; display:grid; gap:18px; max-width:1680px; margin:0 auto; width:100%; }
@@ -178,6 +183,9 @@
     .stratcard .cnt { color:var(--muted); font-weight:700; white-space:nowrap; }
     .chiprow { display:flex; flex-wrap:wrap; gap:4px; }
     .chip { background:var(--panel); border:1px solid var(--line); border-radius:5px; padding:2px 7px; font-size:11px; line-height:1.5; }
+    /* 실시간 국장 지수의 업종 요약 — 38행 나열 대신 상·하위 칩 2줄 + 전체 토글(SH-8.14-B) */
+    .krsec { margin-top:10px; border-top:1px solid var(--line); padding-top:9px; }
+    .krsec-line { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-bottom:6px; font-size:11px; }
     .chip .sc { color:var(--muted); font-size:10px; }
     .secrow { display:flex; align-items:center; gap:8px; margin-bottom:5px; font-size:12px; }
     .secrow .nm { flex:0 0 150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -320,6 +328,11 @@
     <button data-tab="diag">🩺 진단</button>
     <button data-tab="ops">🛠 운영</button>
     <button data-tab="usStock">🇺🇸 미장</button>
+    <!-- 별도 페이지(탭 아님) — data-tab 없으므로 탭 전환 핸들러가 무시하고 href 로 이동한다.
+         owner 2026-07-22: "프로그레스 페이지는 어딧다는건지" — 라우트만 만들고 진입점을 안 만들면
+         없는 기능이다. /dev 도 같은 이유로 여기 노출한다. -->
+    <a class="navlink" href="/progress">🧭 개발 진척</a>
+    <a class="navlink" href="/dev">🖥 러너·로그</a>
   </nav>
   <main>
     <!-- ============== 시장 브리핑 ============== -->
@@ -331,6 +344,17 @@
           <div id="mcBoards" class="boards"></div>
           <div id="mcFlow" class="flowline"></div>
         </div>
+      </section>
+      <section>
+        <!-- SH-8.12 → SH-8.14-B 정리: KIS 실시간 국장 지수. 레짐(위 "오늘의 판")은 **전일 완료세션**
+             기준이라 장중 움직임을 보여주지 않는다 — 그 축을 여기서 채운다.
+             owner 2026-07-22: "한국 지수 저거 ui가 너무 정신없다. 장중 실제 지수값(장마감하면
+             장마감상태로 유지되는 그거) 표시하도록 해" → 헤드라인 3종(코스피·KOSPI200·코스닥)만
+             크게, 업종 38행은 상·하위 요약 + 전체 토글로 내렸다.
+             값과 관측시각은 항상 함께 뜨고, 그 시각으로 상태(실시간/마감 종가/갱신 중단)를
+             판정해 라벨한다 — 옛 값이 방금 값으로 위장되지 않게 하는 것이 이 패널의 핵심 계약이다. -->
+        <h2>📈 실시간 국장 지수 <span class="hint muted" id="krIdxMeta">KIS 실시간 — 관측시각과 상태 판정 대기</span></h2>
+        <div class="body"><div id="krIndexLive"></div></div>
       </section>
       <section>
         <h2>🧠 데스크 해석 리포트 <span class="hint muted" id="interpMeta">AI 해석(로컬 LLM·Advisor) — 입력 = 봇 산출 사실만·집행 게이트 아님</span></h2>
@@ -617,6 +641,13 @@
       <section>
         <h2>🚨 운영 경고 <span class="hint muted">중복 실행 · stale pidfile · DEAD heartbeat</span></h2>
         <div class="body"><div id="opsWarnings"></div></div>
+      </section>
+      <!-- SH-8.14-B: "지금 누가·언제부터·어떤 코드로 도는가". 2026-07-22 실사고 = 대시보드가
+           19시간 낡은 코드로 떠 있어 새 /progress 라우트가 계속 404 였는데 아무도 몰랐다
+           (코드가 아니라 프로세스가 낡은 것). 그래서 기동시각 vs 소스 최종수정을 상시 대조한다. -->
+      <section>
+        <h2>🆔 가동 런타임 <span class="hint muted">대시보드 PID = os.getpid() 자기보고 · 러너 PID = 런처 .run/*.pid · 기동 이후 소스가 바뀌면 재기동 경고</span></h2>
+        <div class="body"><div id="opsRuntime" class="ops-grid"></div></div>
       </section>
       <section>
         <h2>🖥 프로세스 실측 <span class="hint muted">OS ps lstart 기준 · cwd 또는 argv 프로젝트 경로로 소유권 확정</span></h2>
@@ -1520,7 +1551,7 @@
         }
       }
       el.innerHTML = `<div style="display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,12px);gap:3px;overflow-x:auto;padding:4px 0">${cells.join("")}</div>`
-        + '<div class="rq-hint muted" style="margin-top:6px">🟥 양봉일 / 🟦 음봉일 (한국식·gross·강도=절대손익) · 회색=거래 없음. 청산일=진입일 근사(swing 정밀화 D7).</div>';
+        + '<div class="rq-hint muted" style="margin-top:6px">🟥 양봉일 / 🟦 음봉일 (한국식·gross·강도=절대손익) · 회색=거래 없음 · 실제 청산 결정일 귀속.</div>';
     }
 
     // S4: 후보→매매 전환 퍼널 — 오늘 후보(scan) vs 반사실 진입(누적·shadow_perf entries). 정직: 동일기간 아님.
@@ -1583,6 +1614,7 @@
       paintConversion(p);
       $("spOpenPos").innerHTML = table(p.open_positions, [
         { key:"symbol",label:"종목",render:symLbl },
+        { key:"strategy_id",label:"전략",render:v=>v?esc(v):'<span class="warn">미스탬프</span>' },
         { key:"setup_archetype",label:"셋업",render:v=>v?esc(v):'<span class="muted">—</span>' },
         { key:"entry_price_krw",label:"진입가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"current_price_krw",label:"현재가",num:true,render:v=>v!=null?num(v,0):'<span class="muted">—</span>' },
@@ -1607,7 +1639,12 @@
         { key:"net_r",label:"net R",num:true,render:v=>rBadge(v) },
         { key:"gross_pnl_krw",label:"gross손익",num:true,render:v=>v==null?"—":`<span class="${cls(v)}">${fmt(v)}</span>` },
         { key:"gross_r",label:"gross R",num:true,render:v=>rBadge(v) },
+        { key:"mfe_r",label:"MFE",num:true,render:v=>rBadge(v) },
+        { key:"mae_r",label:"MAE",num:true,render:v=>rBadge(v) },
+        { key:"giveback_r",label:"반납R",num:true,render:v=>rBadge(v) },
+        { key:"max_data_age_seconds",label:"최대지연",render:v=>v==null?'<span class="muted">—</span>':`${num(v,0)}s` },
         { key:"holding_min",label:"보유",render:v=>holdBadge(v) },
+        { key:"exit_ts",label:"청산시각",render:v=>fmtTs(v) },
       ], true);
       // S5: 셋업별 성과 + 일별 수익률 히트맵 (net 완전 시 net 주·gross 병기)
       $("spByArchetype").innerHTML = table(p.by_archetype, [
@@ -1622,6 +1659,39 @@
     }
 
     // P1-4b: 봇 발전 — improvement_loop promotion 기록(측정 통과 = 가중 *후보 증거*, 자동 가중 아님).
+    async function decideImprovement(action, configName) {
+      const state = latestImprovement || {}, source = state.latest || {};
+      let reason = window.prompt(`${configName} ${action} 사유를 입력하세요`);
+      if (!reason || !reason.trim()) return;
+      const edits = {};
+      if (action === "EDIT") {
+        const current = ((source.aibrain_trial_contract_hint || []).find(x =>
+          x && x.trial_id === `improve-${configName.replaceAll(":", "-").replaceAll("+", "_AND_").replaceAll(" ", "")}`
+        ) || {}).sample_floor;
+        const raw = window.prompt(`Shadow trial 최소 표본(현재 하한 ${current || 30}, 낮출 수 없음)`, String(current || 30));
+        if (raw == null) return;
+        const floor = Number(raw);
+        if (!Number.isInteger(floor) || floor < (current || 30)) {
+          window.alert("표본 수는 현재 증거 하한 이상의 정수여야 합니다."); return;
+        }
+        edits.sample_floor = floor;
+      }
+      if (!window.confirm(`${configName}을(를) ${action} 처리하시겠습니까?\n전략은 자동 변경되지 않고 Shadow trial 계약만 기록됩니다.`)) return;
+      try {
+        const response = await fetch("/api/improvement/decision", {
+          method: "POST",
+          headers: {"Content-Type":"application/json", "X-Stockbot-Decision-Token": state.decision_token || ""},
+          body: JSON.stringify({
+            source_file: source.source_file, source_sha256: source.source_sha256,
+            config_name: configName, action, reason: reason.trim(), edits,
+          }),
+        });
+        const body = await response.json();
+        if (!response.ok || !body.ok) throw new Error(body.error || `HTTP ${response.status}`);
+        await refresh({force:true});
+      } catch (err) { window.alert(`개선안 결정 실패: ${err.message || err}`); }
+    }
+
     function renderImprovement(d) {
       const el = $("spImprovement"); if (!el) return;
       d = d || {};
@@ -1635,10 +1705,14 @@
       const caveat = r.f2_caveat_applies
         ? '<span class="warn"> · ⚠️ pooled (F2 선택편향 미통제 — promotion은 편향통제 아님)</span>'
         : (r.selection_mode === "held_out" ? '<span class="ok"> · held-out (선택편향 통제)</span>' : '');
-      const promoTable = (rows, emptyMsg) => (rows && rows.length) ? table(rows, [
+      const promoTable = (rows, emptyMsg, actionable=false) => (rows && rows.length) ? table(rows, [
         { key: "config_name", label: "config" },
         { key: "n_cohorts_cleared", label: "통과 cohort", num: true, render: (v, row) => `${fmt(v)}/${fmt(row.n_cohorts_evaluated)}` },
         { key: "summary", label: "요약" },
+        ...(actionable ? [{ key: "config_name", label: "대표님 결정", render: v =>
+          `<button class="mini" data-improve-action="APPROVE" data-improve-config="${esc(v)}">승인</button> `+
+          `<button class="mini" data-improve-action="EDIT" data-improve-config="${esc(v)}">수정</button> `+
+          `<button class="mini x" data-improve-action="REJECT" data-improve-config="${esc(v)}">반려</button>` }] : []),
       ]) : `<div class="muted">${esc(emptyMsg)}</div>`;
       let html = '<div class="metastrip">'
         + `<span>${esc(r.label || "")}</span>`
@@ -1652,10 +1726,19 @@
         html += '<div class="offline-note" style="margin-top:10px">증거 부족 — 어떤 config도 multi-cohort probation을 통과 못함. 아무것도 가중 안 하는 게 옳음(원칙 G). 거래일 누적될수록 DSR/PBO가 좁아짐.</div>';
       } else {
         html += '<div class="subhead">✅ promotion 후보 <span class="hint muted">DSR&gt;bar ∧ purged-PBO≤bar ∧ Sharpe&gt;0 ∧ lift&gt;1 을 ≥2 독립 cohort에서 통과 = 가중 *후보 증거*(자동 가중 아님)</span></div>'
-          + promoTable(r.promoted, "promotion 후보 없음");
+          + promoTable(r.promoted, "promotion 후보 없음", true);
       }
       html += '<div class="subhead">측정했으나 미통과</div>' + promoTable(r.not_promoted, "없음");
       if (r.note) html += `<div class="rq-hint muted" style="margin-top:10px">${esc(r.note)}</div>`;
+      if (d.decisions && d.decisions.length) {
+        html += '<div class="subhead">대표님 결정 감사 이력</div>' + table(d.decisions, [
+          { key:"decided_at", label:"시각", render:v=>fmtTs(v) },
+          { key:"config_name", label:"config" },
+          { key:"status", label:"판정" },
+          { key:"reason", label:"사유" },
+          { key:"applies_strategy_change", label:"자동적용", render:v=>v?'<span class="warn">예</span>':'<span class="ok">아니오 · trial만</span>' },
+        ]);
+      }
       if (d.history && d.history.length) {
         html += '<div class="subhead">이전 기록</div>' + table(d.history, [
           { key: "generated_at_utc", label: "시각", render: v => fmtTs(v) },
@@ -1666,6 +1749,9 @@
         ]);
       }
       el.innerHTML = html;
+      el.querySelectorAll("[data-improve-action]").forEach(btn => btn.addEventListener("click", () =>
+        decideImprovement(btn.dataset.improveAction, btn.dataset.improveConfig)
+      ));
     }
 
     // W6-S5: EOD cohort 리더 — 축별(setup·grade·situation·regime×side) net-R 표. offline/broken 정직 표기.
@@ -1815,7 +1901,44 @@
       });
       if (!procSec.available) warnings.push({ severity:"warning", code:"PROCESS_UNKNOWN", detail:procSec.reason || "ps 조회 실패" });
       if (!hbSec.available) warnings.push({ severity:"warning", code:"HEARTBEAT_UNKNOWN", detail:hbSec.reason || "heartbeat 조회 실패" });
+      // SH-8.14-B: 낡은 코드로 도는 프로세스 = 오늘 실사고의 원인. 조용히 두지 않고 경고로 올린다.
+      const rtRows = ((ops.runtime || {}).rows) || [];
+      rtRows.forEach(r => {
+        const code = r.code || {};
+        if (code.stale === true) {
+          warnings.push({ severity:"critical", code:"STALE_CODE",
+            detail:`${r.role} PID ${r.pid ?? "미확인"} — ${code.stale_reason || "기동 후 소스 변경"}` });
+        } else if (code.stale === null || code.stale === undefined) {
+          warnings.push({ severity:"warning", code:"CODE_FRESHNESS_UNKNOWN",
+            detail:`${r.role} — ${code.stale_reason || "신선도 판정 불가"}` });
+        }
+        if (r.alive === false) {
+          warnings.push({ severity:"critical", code:"PROCESS_DOWN",
+            detail:`${r.role} 미가동 — ${r.reason || "사유 미확인"}` });
+        }
+      });
       $("opsWarnings").innerHTML = alertCards(warnings);
+
+      // 가동 런타임 카드 — 신원(PID·출처)·기동시각·코드 신선도를 한 카드에.
+      $("opsRuntime").innerHTML = rtRows.length ? rtRows.map(r => {
+        const code = r.code || {};
+        const live = r.alive === true ? '<span class="ok">가동</span>'
+          : r.alive === false ? '<span class="bad">미가동</span>' : '<span class="warn">미확인</span>';
+        const fresh = code.stale === true ? '<b class="bad">⚠ 재기동 필요 — 낡은 코드로 가동 중</b>'
+          : code.stale === false ? '<b class="ok">최신 코드</b>' : '<b class="warn">신선도 미확인</b>';
+        const upMin = r.started_at_utc ? (Date.now() - Date.parse(r.started_at_utc)) / 60000 : null;
+        return `<div class="ops-card ${code.stale === true ? "duplicate" : ""}"><h3>${esc(r.role)} ${live}</h3>`
+          + `<div class="detail">PID <b class="mono">${esc(r.pid ?? "미확인")}</b><br>`
+          + `<span class="muted">출처</span> ${esc(r.pid_source)}<br>`
+          + `기동 <b>${r.started_at_utc ? esc(fmtTs(r.started_at_utc)) : "미확인"}</b>`
+          + `${upMin != null ? ` <span class="muted">(${esc(relAge(upMin))} 가동)</span>` : ""}<br>`
+          + `코드 ${fresh}<br>`
+          + `<span class="muted">최종 수정</span> <span class="mono">${esc(code.newest_file || "미확인")}</span>`
+          + `${code.newest_mtime_utc ? ` <span class="muted">${esc(fmtTs(code.newest_mtime_utc))}</span>` : ""}`
+          + `${code.stale_reason ? `<br><span class="warn">${esc(code.stale_reason)}</span>` : ""}`
+          + `${r.reason ? `<br><span class="warn">${esc(r.reason)}</span>` : ""}`
+          + `</div></div>`;
+      }).join("") : '<div class="empty">런타임 구획 응답 없음</div>';
 
       if (!procSec.available) {
         $("opsProcesses").innerHTML = `<div class="alert warning"><span class="sev">미확인</span><div class="msg">${esc(procSec.reason || "프로세스 조회 실패")}</div></div>`;
@@ -2165,7 +2288,16 @@
           h += `<div class="empty">${esc(blankReason || scen.blank_reason || "시나리오 0건")}</div>`;
         } else {
           if (lw.length) h += '<div class="muted" style="margin:6px 0 2px">감시 중(진입 전) · ' + lw.length + '건</div>' + table(lw, cols, true);
-          if (le.length) h += '<div class="muted" style="margin:10px 0 2px">진입 후 · ' + le.length + '건</div>' + table(le, cols, true);
+          // ⚠️ SSOT 통일(owner 2026-07-22 "진입 후는 shadow_book 하나로 통일"): 이 시나리오 도면은
+          // **진입 前 큐**(감시·제출대기)만 그린다. 체결된 반사실 포지션의 SSOT 는 위 "반사실 오픈
+          // 포지션"(shadow_book) 표 하나다 — 큐 entered 레인을 "진입 후 포지션"으로 병렬 렌더하면 두
+          // 목록이 다른 종목을 보여(handoff-on-open 이 체결분을 큐에서 evict, per-pass reconcile 이 좀비
+          // 정리) owner 를 혼란시켰다. 그래서 큐의 체결(ENTERED_*) 잔여는 표로 안 그리고 SSOT 로 안내만.
+          const isFilled = r => !String(r.state || "").startsWith("SUBMITTED");
+          const lePend = le.filter(r => !isFilled(r));
+          const leFill = le.filter(isFilled);
+          if (lePend.length) h += '<div class="muted" style="margin:10px 0 2px">주문 제출 · 체결 대기(미체결) · ' + lePend.length + '건 <span class="hint muted">— shadow 는 체결 통보가 없어 관측가가 진입 밴드에 닿으면 반사실 체결된다. 체결되면 아래 반사실 오픈 포지션으로 이동.</span></div>' + table(lePend, cols, true);
+          if (leFill.length) h += '<div class="muted" style="margin:10px 0 2px">체결 완료 · ' + leFill.length + '건 <span class="hint muted">→ 실제 포지션·손익은 위 <b>반사실 오픈 포지션</b> 표가 SSOT(여기선 표 생략·큐 정산 잔여)</span></div>';
         }
         return h;
       };
@@ -2527,6 +2659,117 @@
     // ── 시장 브리핑: surface에 실재하는 장중 참고 데이터만 (뉴스 본문 없으면 정직 공란) ──
     // W0 오늘의 판 — surface.candidates.market_context(스캔 시점 산출·구 화이트리스트가 드롭하던 것) 소비.
     // 서사 조립은 결정적 규칙(수치 나열이 아니라 "그래서 뭘 하나"에 답) — LLM 서사는 후속(Ollama Advisor).
+    // SH-8.12 — KIS 실시간 국장 지수(surface.kr_index_live). 위 "오늘의 판"은 전일 완료세션 레짐이라
+    // 장중 움직임이 안 보인다. owner 요구: "장마감 이후면 마지막 포착된 지수값 보여주고 그걸 기록".
+    // ⚠️ 값과 관측시각을 **항상 함께** 낸다 — 시각 없이 값만 두면 옛 값이 방금 값으로 위장된다
+    // (owner 가 지적한 바로 그 결함). 못 받았으면 blank_reason 을 그대로 보여주고 공란으로 두지 않는다.
+    // 세션 경계 SSOT = trade/shared/market_session.py (KR_CONTINUOUS_OPEN 09:00 ·
+    // KR_CONTINUOUS_CLOSE 15:20 · KR_SESSION_COMPLETE 15:30). 여기 값은 **표시 라벨 전용**이며
+    // 매매 게이트가 아니다(게이트는 코어 소관 — 대시보드는 판정을 복제하지 않는다).
+    const KR_IDX_OPEN = 9 * 60, KR_IDX_CLOSE = 15 * 60 + 20, KR_IDX_COMPLETE = 15 * 60 + 30;
+    // 실시간 판정 임계 = producer TTL 60s(_KR_INDEX_TTL_SEC)의 3배 여유. 이보다 늙었으면
+    // "지금 값"이라 부르지 않는다.
+    const KR_IDX_LIVE_MAX_MIN = 3;
+    // 관측 시각 하나로 "이 값이 무엇인가"를 판정한다 — 장중 실시간인지, 마감 후 유지되는 종가인지,
+    // 아니면 장중인데 피드가 끊긴 것인지. owner 가 지적한 결함(옛 값이 방금 값으로 위장)의 차단 장치다.
+    function krIdxStatus(atIso) {
+      if (!atIso) return { cls:"warn", label:"관측시각 미상",
+        note:"값의 나이를 알 수 없다 — 실시간인지 옛 값인지 판별 불가" };
+      const t = Date.parse(atIso);
+      if (Number.isNaN(t)) return { cls:"warn", label:"관측시각 해석 불가", note:String(atIso) };
+      const ageMin = (Date.now() - t) / 60000;
+      const kst = new Date(t + 9 * 3600 * 1000);   // UTC+9 로 옮겨 KST 벽시계를 읽는다
+      const hm = kst.getUTCHours() * 60 + kst.getUTCMinutes();
+      const stamp = `${fmtTs(atIso)} 관측`;
+      if (hm >= KR_IDX_OPEN && hm < KR_IDX_CLOSE) {
+        return ageMin <= KR_IDX_LIVE_MAX_MIN
+          ? { cls:"ok", label:"실시간 갱신 중", note:`${relAge(ageMin)} 전 · ${stamp}` }
+          : { cls:"warn", label:"갱신 중단",
+              note:`마지막 관측 ${relAge(ageMin)} 전 · ${stamp} — 휴장일이거나 시세 피드 중단`
+                 + "(대시보드는 둘을 구분할 휴장일 달력이 없다)" };
+      }
+      if (hm >= KR_IDX_CLOSE && hm < KR_IDX_COMPLETE)
+        return { cls:"warn", label:"마감 동시호가", note:stamp };
+      if (hm < KR_IDX_OPEN)
+        return { cls:"muted", label:"장 시작 전", note:`${stamp} — 전 거래일 종가 유지` };
+      return { cls:"muted", label:"장 마감 — 종가 유지", note:`${stamp} 이 당일 마지막 포착값` };
+    }
+    // 코스피 응답의 규모지수 3종(0001 종합·0002 대형주·0003 중형주)은 **실측 확인된 코드**다
+    // (trade/observe/providers/kis_index_realtime.py 도크스트링). 그 밖의 규모/업종 경계는 미확인이라
+    // 분류하지 않는다 — 업종 등락 순위에서 이 3개만 제외하고 나머지는 전부 그대로 싣는다.
+    const KR_SIZE_INDEX_CODES = new Set(["0001", "0002", "0003"]);
+    function krIdxCard(label, row) {
+      if (!row) return `<div class="bcard"><div class="bh"><span class="bn">${esc(label)}</span>`
+        + `<span class="muted">미수신</span></div></div>`;
+      const up = (row.change ?? 0) >= 0;
+      const c = up ? "pos" : "neg", sign = up ? "+" : "";
+      return `<div class="bcard"><div class="bh"><span class="bn">${esc(label)}</span>`
+        + `<span class="${c}"><b>${num(row.current, 2)}</b></span></div>`
+        + `<div class="mrow"><span class="mv ${c}">${sign}${num(row.change, 2)}</span>`
+        + `<span class="md ${c}">${sign}${num(row.change_pct, 2)}%</span></div></div>`;
+    }
+    function paintKrIndexLive(surface) {
+      const el = $("krIndexLive");
+      if (!el) return;
+      const live = (surface || {}).kr_index_live || {};
+      const idx = live.index || {}, kq = live.kosdaq || {}, sec = live.sectors || {};
+      const idxRows = idx.rows || [], kqRows = kq.rows || [];
+      // 두 섹션 모두 종합 행의 이름이 "종합"이라 출처(section)로만 구분된다 — 코드값 추측 금지.
+      const byName = (rows, name) => rows.find(r => (r.name || "") === name) || null;
+      const kospi = byName(idxRows, "종합");
+      const kospi200 = idxRows.find(r => (r.name || "") !== "종합") || null;
+      const kosdaq = byName(kqRows, "종합") || (kqRows.length === 1 ? kqRows[0] : null);
+      const at = idx.fetched_at_utc || kq.fetched_at_utc || null;
+      const status = krIdxStatus(at);
+      if (!idxRows.length && !kqRows.length) {
+        const why = idx.blank_reason || kq.blank_reason || "KIS 실시간 지수 미수신(사유 미상).";
+        el.innerHTML = `<div class="empty">${esc(why)}</div>`;
+        if ($("krIdxMeta")) $("krIdxMeta").innerHTML = '<span class="warn">미수신</span>';
+        return;
+      }
+      const parts = [`<div class="boards" style="grid-template-columns:repeat(3,1fr)">`
+        + krIdxCard("코스피 종합", kospi) + krIdxCard("KOSPI200", kospi200)
+        + krIdxCard("코스닥 종합", kosdaq) + `</div>`];
+      // 업종 38행을 통째로 나열하면 화면이 정신없다(owner 지적) — 기본은 등락 상·하위 5개만 내고
+      // 전체는 토글로 **접근 가능하게** 남긴다(숨기는 것이 아니라 요약 후 펼치기).
+      const secRows = (sec.rows || []).filter(r => !KR_SIZE_INDEX_CODES.has(String(r.code || "")));
+      if (secRows.length) {
+        const sorted = secRows.slice().sort((a, b) => (b.change_pct ?? 0) - (a.change_pct ?? 0));
+        const secChip = r => `<span class="chip ${(r.change_pct ?? 0) >= 0 ? "pos" : "neg"}">`
+          + `${esc(r.name || "—")} ${(r.change_pct ?? 0) >= 0 ? "+" : ""}${num(r.change_pct, 2)}%</span>`;
+        parts.push(`<div class="krsec"><div class="krsec-line"><span class="muted">업종 상승</span> `
+          + sorted.slice(0, 5).map(secChip).join(" ") + `</div>`
+          + `<div class="krsec-line"><span class="muted">업종 하락</span> `
+          + sorted.slice(-5).reverse().map(secChip).join(" ") + `</div>`
+          + `<button id="krSecToggle" class="ctrl" type="button">${secRows.length}개 업종 전체 보기</button>`
+          + `<div id="krSecFull" style="display:none;margin-top:8px"></div></div>`);
+      } else if (sec.blank_reason) {
+        parts.push(`<div class="muted" style="margin-top:8px">업종: ${esc(sec.blank_reason)}</div>`);
+      }
+      // owner 는 "실시간 선물 변동성"도 요구했으나 국내 지수선물은 아직 배선되지 않았다.
+      // 없는 것을 있는 척하지 않고 사유를 그대로 남긴다(실측 판정 = surface_export 주석).
+      parts.push(`<div class="muted" style="margin-top:8px;font-size:10.5px">`
+        + `국내 지수선물(변동성) 미배선 — KIS 권한·TR 은 확인됐으나 선물 종목코드 체계 미확정`
+        + `(scripts/probe_kis_domestic_futures.py). 위 값은 <b>지수 현물</b>이다.</div>`);
+      el.innerHTML = parts.join("");
+      const toggle = $("krSecToggle"), full = $("krSecFull");
+      if (toggle && full) toggle.onclick = () => {
+        const open = full.style.display === "none";
+        if (open && !full.innerHTML) full.innerHTML = table(secRows, [
+          {key:"name", label:"업종"},
+          {key:"current", label:"지수", num:true, render:v => num(v, 2)},
+          {key:"change", label:"대비", num:true,
+           render:v => `<span class="${(v ?? 0) >= 0 ? "pos" : "neg"}">${(v ?? 0) >= 0 ? "+" : ""}${num(v, 2)}</span>`},
+          {key:"change_pct", label:"등락%", num:true,
+           render:v => `<span class="${(v ?? 0) >= 0 ? "pos" : "neg"}">${(v ?? 0) >= 0 ? "+" : ""}${num(v, 2)}%</span>`},
+        ]);
+        full.style.display = open ? "" : "none";
+        toggle.textContent = open ? "접기" : `${secRows.length}개 업종 전체 보기`;
+      };
+      if ($("krIdxMeta")) $("krIdxMeta").innerHTML =
+        `<b class="${status.cls}">${esc(status.label)}</b> <span class="muted">${esc(status.note)}</span>`;
+    }
+
     function paintMarketVerdict(surface) {
       const cand = (surface || {}).candidates || {};
       const mc = cand.market_context || {};
@@ -2542,8 +2785,13 @@
         const at = cand.created_at_utc ? `스캔 ${relAge(cand.age_minutes)} 전 산출` : "";
         // 같은 거래일 daily 스캔(PREMARKET/CLOSE)에서 이식된 경우 출처 정직 표기 — market_context 는
         // INTRADAY 미산출(설계)이라 장중엔 아침 daily 산출분을 쓰는 것이 정상(날조 아님·2026-07-20).
-        const src = mc.source && mc.source.scan_mode ? ` · 산출: ${esc(mc.source.scan_mode)} 스캔` : "";
-        $("mcMeta").textContent = `${at}${src} · 레짐 축 = 전일 완료세션(look-ahead 차단) · asof ${mc.asof_session || "—"}`;
+        // SH-8.9(owner 2026-07-22): 스캔이 아예 안 돈 경우(source.kind="index_cache_fallback")는
+        // "스캔 산출"이 아니라 저장된 지수 캐시 재계산값이다 — 출처를 명확히 다른 문구로 구분 표기
+        // 해야 "실시간인지 과거인지 알 수 없다"는 오늘의 결함이 재발하지 않는다.
+        const src = mc.source && mc.source.kind === "index_cache_fallback"
+          ? ` · <span class="warn">지수 캐시 재계산</span>(스캔 아님 · ${relAge((Date.now() - Date.parse(mc.source.computed_at_utc)) / 60000)} 전 계산 · 코스피${mc.source.kospi_bar_count ?? "—"}봉/코스닥${mc.source.kosdaq_bar_count ?? "—"}봉)`
+          : mc.source && mc.source.scan_mode ? ` · 산출: ${esc(mc.source.scan_mode)} 스캔` : "";
+        $("mcMeta").innerHTML = `${esc(at)}${src} · 레짐 축 = 전일 완료세션(look-ahead 차단) · asof ${esc(mc.asof_session || "—")}`;
       }
       // 다층 국면(owner 2026-07-19): trend "bull" 단독 노출 = 급락장 "강세 추격" 오독 → 장기/단기 분리.
       const trendKo = t => t === "bull" ? '<span class="pos">상승(장기)</span>' : t === "bear" ? '<span class="neg">하락(장기)</span>' : t === "sideways" ? '<span class="muted">횡보</span>' : `<span class="muted">${esc(t || "—")}</span>`;  // 추세 방향 = KR 방향 색
@@ -2694,13 +2942,18 @@
         ? (surface.interpretation.news_notes || []).map(n => [n.headline, n]) : []);
       const quotes = us.quotes || [], news = us.news || [];
       // 실시간 지수선물(owner 2026-07-20): 국장 장중엔 미 현물이 닫혀 있어 실시간 신호 = 선물(ES/NQ).
-      // 표시 전용(Yahoo·코어 미소비) — 라벨로 명시. fail-soft: rows 비면 행 자체를 생략(빈칸 안 만듦).
+      // ⚠️ 라벨 정정(2026-07-22): 구 문구 "표시 전용(코어 미소비)" 는 **거짓이 됐다** — SH-8.10 이
+      // 이 값을 봇 소비로 배선했다(`interpretation_brief.py:111` 사실 입력 · `:165` 지문 추적).
+      // owner 가 화면을 보고 화낸 문구가 이것이며, 고쳐진 뒤에도 라벨이 남아 "안 읽는다"고 오독시켰다.
+      // 소스가 Yahoo 인 것은 사실이라 유지한다 — KIS 해외선물은 계정 측 실시간시세 미개통으로
+      // 데이터가 안 나온다(판정 전문 = scripts/probe_kis_realtime_global.py docstring).
+      // fail-soft: rows 비면 행 자체를 생략(빈칸 안 만듦).
       const fut = us.futures_live || {}, futRows = fut.rows || [];
       let futHtml = "";
       if (futRows.length) {
         const futAge = fut.fetched_at_utc ? relAge((Date.now() - Date.parse(fut.fetched_at_utc)) / 60000) : null;
         futHtml = '<div style="margin-bottom:8px">'
-          + '<span class="hint muted">실시간 지수선물 · Yahoo · 표시 전용(코어 미소비)'
+          + '<span class="hint muted">실시간 지수선물 · Yahoo · <b>봇 소비 중</b>(해석 입력)'
           + (futAge ? ` · ${futAge} 전` : "") + '</span><div class="kpistrip mkt-us" style="margin-top:4px">'
           + futRows.map(q => {
               const c = q.change_pct, cc = c == null ? "neu" : c >= 0 ? "pos" : "neg";
@@ -2783,6 +3036,7 @@
     function paintBriefing(surface) {
       surface = surface || {};
       paintMarketVerdict(surface);
+      paintKrIndexLive(surface);
       paintNewsDigest(surface);
       paintUsMarket(surface);
       paintInterpretation(surface);

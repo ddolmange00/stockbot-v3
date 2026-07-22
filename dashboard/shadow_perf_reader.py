@@ -23,14 +23,19 @@ from pathlib import Path
 from typing import Any
 
 from trade.infra.surface_export import journal_health_summary
+from trade.learn.deny_ledger import read_deny_ledger_health
 from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.learn.measurement.promotion_report import build_promotion_report
+from trade.learn.measurement.promotion_report import (
+    build_promotion_report,
+    load_promotion_availability,
+)
 from trade.learn.measurement.shadow_trade_summary import entry_date as _entry_date
+from trade.learn.measurement.shadow_trade_summary import exit_date as _summary_exit_date
 from trade.learn.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from trade.learn.measurement.shadow_trade_summary import gross_r as _gross_r
 from trade.learn.measurement.shadow_trade_summary import (
+    load_shadow_closed_trade_build_result_with_malformed,
     load_shadow_closed_trades,
-    load_shadow_closed_trades_with_malformed,
 )
 from trade.learn.measurement.shadow_trade_summary import net_pnl as _net_pnl
 from trade.learn.measurement.shadow_trade_summary import net_r as _net_r
@@ -45,10 +50,8 @@ _SHADOW_BOOK_FILENAME = "shadow_book.json"
 
 
 def _exit_date(t: ClosedTrade) -> str | None:
-    """청산 귀속일(YYYY-MM-DD). exit_decision_ts 는 현재 None(D0)이라 entry_decision_ts 의 날짜를 귀속한다
-    (intraday day-sleeve 는 진입=청산 같은 날이라 정확; swing 은 D7 후 정밀화). 로직 SSOT =
-    :func:`trade.learn.measurement.shadow_trade_summary.entry_date`(digest/pnl 와 동일 규약)."""
-    return _entry_date(t)
+    """청산 귀속일(YYYY-MM-DD). 구형 원장 누락은 진입일로 추정하지 않는다."""
+    return _summary_exit_date(t)
 
 
 class ShadowPerfReader:
@@ -116,9 +119,14 @@ class ShadowPerfReader:
 
     # ------------------------------------------------------------------ public
     def state(self) -> dict[str, Any]:
-        trades, malformed = load_shadow_closed_trades_with_malformed(self._dir)
+        build_result, malformed = load_shadow_closed_trade_build_result_with_malformed(self._dir)
+        trades = list(build_result.trades)
         live, book_loaded, integrity = self._live_positions()
         integrity["malformed"] = malformed
+        integrity.update(build_result.integrity_counts())
+        deny_health = read_deny_ledger_health(self._dir)
+        integrity.update(deny_health.integrity_counts())
+        integrity["deny_tracking_status"] = deny_health.tracking_status
         closed = [
             t for t in trades
             if t.status == TradeStatus.CLOSED and t.outcome is not None and _gross_pnl(t) is not None
@@ -138,6 +146,17 @@ class ShadowPerfReader:
         # net 은 청산 시 영속된 attribution 직독 — 집계 대상 closed 가 전부 net 을 가질 때만 완전.
         # 이 단일 게이트를 모든 net-표시 메서드에 주입한다(스코프별 재계산 금지 → 부분 net 누출 차단).
         net_available = self._net_available(closed)
+        trade_dates = sorted(
+            date_value
+            for trade in trades
+            if (date_value := _entry_date(trade)) is not None
+        )
+        availability = load_promotion_availability(
+            self._dir,
+            required_start_date=trade_dates[0] if trade_dates else None,
+            required_end_date=trade_dates[-1] if trade_dates else None,
+            required_session_dates=tuple(sorted(set(trade_dates))),
+        )
         return {
             "mode": self._mode,
             "available": self._available(),
@@ -155,7 +174,9 @@ class ShadowPerfReader:
             "by_setup": self._by_setup(closed),
             "reasoning_feed": reasoning_rows,
             # SH-7.4: Tier-1 승격 판정(순수 측정·근거 제공만·auto-promotion 없음). 로드된 trades 재사용.
-            "promotion_report": build_promotion_report(trades, integrity=integrity).to_dict(),
+            "promotion_report": build_promotion_report(
+                build_result, integrity=integrity, availability=availability
+            ).to_dict(),
         }
 
     def _attach_names(self, *rowsets: list[dict[str, Any]]) -> None:
@@ -371,6 +392,11 @@ class ShadowPerfReader:
             "target_qty": e.target_qty,
             "qty_open": qty_open if isinstance(qty_open, int) else e.target_qty,
             "setup_archetype": e.setup_archetype,
+            # ⚠️ 수리(2026-07-22): 오픈 행이 strategy_id/policy_version 을 안 실어(청산 행 `_closed_row`
+            # 는 실음) 화면 "전략" 컬럼이 값이 있는데도 "미스탬프"로 떴다(index.html:1617 은 strategy_id
+            # 부재를 미스탬프로 렌더). shadow_book 원장엔 S04_swing_breakout 등 실값이 있다 — 표시 결함.
+            "strategy_id": e.strategy_id,
+            "policy_version": e.policy_version,
             "entry_ts": e.entry_decision_ts,
             # 슬라이스 D: 봇 사고과정(마지막 manage 실소비 forecast). 부재=None(정직 미표시).
             "forecast_trace": lv.get("forecast_trace"),
@@ -382,7 +408,10 @@ class ShadowPerfReader:
         return {
             "trade_id": e.trade_id, "symbol": e.symbol,
             "setup_archetype": e.setup_archetype,
+            "strategy_id": e.strategy_id,
+            "policy_version": e.policy_version,
             "entry_ts": e.entry_decision_ts,  # 진입 위치 차트(S6b) 마커 배치용
+            "exit_ts": o.exit_decision_ts,
             "entry_price_krw": e.entry_avg_fill_price_krw,
             "exit_price_krw": o.exit_avg_fill_price_krw,
             "exit_reason": o.exit_reason.value, "exit_tier": o.exit_tier.value,
@@ -392,6 +421,10 @@ class ShadowPerfReader:
             "holding_min": round(o.holding_seconds / 60.0, 1) if o.holding_seconds is not None else None,
             "net_pnl_krw": _net_pnl(t),  # 청산 시 영속된 net(재계산 금지)
             "net_r": round(_net_r(t), 3) if _net_r(t) is not None else None,
+            "mfe_r": o.excursions.mfe_r if o.excursions is not None else None,
+            "mae_r": o.excursions.mae_r if o.excursions is not None else None,
+            "giveback_r": o.giveback_r,
+            "max_data_age_seconds": o.max_data_age_seconds,
         }
 
     def _reasoning_row(self, t: ClosedTrade) -> dict[str, Any]:
@@ -513,9 +546,8 @@ class ShadowPerfReader:
         return {"bins": bins, "mean_r": mean_r, "n": len(rs)}
 
     def _monthly_returns(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
-        """월별(YYYY-MM) gross R 합·건수·승률. 귀속월 = ``_exit_date`` — D0 에선 exit_decision_ts 부재로
-        진입일 폴백이라 **진입월** 그룹핑(intraday day-sleeve 는 진입=청산 동월이라 정확; swing 청산가
-        정밀화되면 자동으로 청산월로 전환·:func:`_exit_date` 규약). _exit_date None 인 trade 제외(정직).
+        """월별(YYYY-MM) gross R 합·건수·승률. 귀속월 = 실제 ``_exit_date``.
+        구형 원장의 exit_decision_ts 누락 trade는 진입월로 추정하지 않고 제외한다.
         월 오름차순. win_rate = wins/(wins+losses) — _gross_pnl 부호 0 제외(무손익=미결정)·_kpis 규약과 동일."""
         by_month: dict[str, list[ClosedTrade]] = defaultdict(list)
         for t in closed:

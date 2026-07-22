@@ -51,6 +51,7 @@ def _trade(
         exit_tier=ExitTier.FINAL,
         closed_qty=qty,
         exit_avg_fill_price_krw=70000.0 + gross_r * risk,
+        exit_decision_ts=ts,
         holding_seconds=holding_seconds,
         pnl=PnlAttribution(realized_gross_pnl_krw=gross_pnl),
     )
