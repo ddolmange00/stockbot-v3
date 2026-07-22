@@ -114,7 +114,7 @@ class EntryDecider:
                 reason="armed_watching", qty=0, entry_price=entry_price,
                 stop_loss=None, limit_price=None, per_share_risk=0.0,
                 risk_amount_krw=0.0, risk=risk, soft_codes=soft_codes,
-                activation=activation, hard_block=None,
+                activation=activation, hard_block=None, strategy_id=strategy_id,
             )
         if trigger == TriggerIntent.QUEUE:
             if limit_price is None:
@@ -124,7 +124,7 @@ class EntryDecider:
                 reason="queued_for_pullback", qty=0, entry_price=entry_price,
                 stop_loss=None, limit_price=limit_price, per_share_risk=0.0,
                 risk_amount_krw=0.0, risk=risk, soft_codes=soft_codes,
-                activation=activation, hard_block=None,
+                activation=activation, hard_block=None, strategy_id=strategy_id,
             )
 
         # 5. a live trigger needs a sizable position

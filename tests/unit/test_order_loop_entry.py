@@ -409,7 +409,13 @@ def test_loose_watch_becomes_immediate_with_one_third_qty_and_one_r_cap(tmp_path
     assert full_decision is not None and loose_decision is not None
     assert loose.entry_evals[TARGET].trigger_intent == "immediate"
     assert loose.entry_evals[TARGET].entry_meta == {
-        "loose_entry": {"loose": True, "tranche_fraction": 1.0 / 3.0, "reason": "loose_immediate"}
+        "loose_entry": {
+            "loose": True,
+            "tranche_fraction": 1.0 / 3.0,
+            "reason": "loose_immediate",
+            "original_trigger_intent": "watch",
+            "original_limit_price": None,
+        }
     }
     assert loose_decision.qty == int(full_decision.qty * (1.0 / 3.0))
     assert loose_decision.risk_amount_krw == loose_decision.per_share_risk * loose_decision.qty

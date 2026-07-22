@@ -254,6 +254,10 @@ class EntrySnapshot:
     entry_arrival_price_krw: float | None = None
     feature_snapshot: Mapping[str, object] = field(default_factory=dict)
     policy_version: str | None = None
+    policy_config_hash: str | None = None
+    policy_code_fingerprint: str | None = None
+    policy_trial_id: str | None = None
+    policy_effective_at: str | None = None
 
     def __post_init__(self) -> None:
         # frozen dataclass라 caller dict가 by-reference로 저장됨 → 생성 후 caller가 mutate하면 아래
@@ -267,6 +271,16 @@ class EntrySnapshot:
             raise ValueError(
                 f"EntrySnapshot.feature_snapshot has post-exit (look-ahead) keys: {leaked}"
             )
+        if self.policy_version is not None and self.policy_version.startswith("policy-v1-"):
+            required = {
+                "policy_config_hash": self.policy_config_hash,
+                "policy_code_fingerprint": self.policy_code_fingerprint,
+                "policy_trial_id": self.policy_trial_id,
+                "policy_effective_at": self.policy_effective_at,
+            }
+            missing = sorted(name for name, value in required.items() if not value)
+            if missing:
+                raise ValueError(f"versioned policy lineage is incomplete: {missing}")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -284,6 +298,10 @@ class EntrySnapshot:
             "entry_arrival_price_krw": self.entry_arrival_price_krw,
             "feature_snapshot": dict(self.feature_snapshot),
             "policy_version": self.policy_version,
+            "policy_config_hash": self.policy_config_hash,
+            "policy_code_fingerprint": self.policy_code_fingerprint,
+            "policy_trial_id": self.policy_trial_id,
+            "policy_effective_at": self.policy_effective_at,
         }
 
     @classmethod
@@ -304,6 +322,20 @@ class EntrySnapshot:
             entry_arrival_price_krw=_opt_float(d.get("entry_arrival_price_krw")),
             feature_snapshot=dict(feat) if isinstance(feat, dict) else {},
             policy_version=d.get("policy_version") if isinstance(d.get("policy_version"), str) else None,
+            policy_config_hash=(
+                d.get("policy_config_hash") if isinstance(d.get("policy_config_hash"), str) else None
+            ),
+            policy_code_fingerprint=(
+                d.get("policy_code_fingerprint")
+                if isinstance(d.get("policy_code_fingerprint"), str) else None
+            ),
+            policy_trial_id=(
+                d.get("policy_trial_id") if isinstance(d.get("policy_trial_id"), str) else None
+            ),
+            policy_effective_at=(
+                d.get("policy_effective_at")
+                if isinstance(d.get("policy_effective_at"), str) else None
+            ),
         )
 
 

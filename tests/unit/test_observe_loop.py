@@ -362,6 +362,49 @@ def test_scenario_watch_symbols_polled_even_when_not_candidates(tmp_path):
     assert "069500" in report.snapshots, "큐 감시 심볼이 폴링에서 제외됨(감시 중 표시가 거짓)"
 
 
+def test_observe_once_reconciles_pending_every_pass(tmp_path):
+    """⚠️ SH-8.18 잔여(2026-07-22 · owner "shadow 인데 왜 미체결이 평생 남냐"): shadow 는 브로커
+    체결 통보가 없어, 백킹 shadow 가 사라진 SUBMITTED 마커는 영구 좀비다(261520). 구 코드는 이 정리를
+    **부팅 시 1회**만 했다 — observe_once 가 **매 패스** reconcile_pending 을 부르는지 못박는다(배선
+    회귀). 프리미티브 안전(백킹 있으면 handoff·submitted 보호·백킹 없으면 void)은 test_scenario_queue_
+    cutover 의 3개 계약 테스트가 커버 — 여기서는 '매 패스 호출된다'만."""
+    calls = {"reconcile": 0}
+
+    class _SpyLedger:
+        def watching_symbols(self):
+            return []
+
+        def state_for(self, symbol, playbook):
+            return None
+
+        def advance(self, *a, **k):
+            return None
+
+        def fire_entry(self, *a, **k):
+            return None
+
+        def handoff_managed(self, *a, **k):
+            return None
+
+        def reconcile_pending(self, real_symbols, *, submitted_symbols=frozenset(), now, alert=None):
+            calls["reconcile"] += 1
+            # per-pass 는 조용히 정리 — alert 폭탄 방지(부팅과 달리 alert=None 이어야 한다).
+            assert alert is None, "per-pass reconcile 이 alert 를 켜면 매 패스 알림 폭탄"
+            return (0, 0)
+
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    # per-pass reconcile 배선은 `if shadow_book is not None:` 블록 안(shadow 모드 전용)이라, 실 shadow_book
+    # 을 주입해야 그 경로를 탄다. 빈 book(open/pending/plan 전부 비움) — 좀비 정리가 실제로 도는 조건.
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(tmp_path, run_id="test")
+        spy = _SpyLedger()
+        observe_once(rt, obs, candidates=[_candidate()], entry_ledger=spy, shadow_book=book)
+        observe_once(rt, obs, candidates=[_candidate()], entry_ledger=spy, shadow_book=book)
+    assert calls["reconcile"] == 2, "observe_once 가 매 패스 reconcile_pending 을 부르지 않음(좀비 잔류)"
+
+
 def test_observe_gate_allows_clean_candidate(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
@@ -598,6 +641,7 @@ def _run_main_capturing(tmp_path, monkeypatch, **env_extra) -> dict:
     def _fake_run_observe_loop(runtime, obs, **kwargs):
         captured["calls_per_tick"] = kwargs["scheduler"]._p.calls_per_tick
         captured["kill_switch_active"] = kwargs.get("kill_switch_active")
+        captured["policy_lineage"] = kwargs["shadow_book"]._policy_lineage
 
     monkeypatch.setattr(ol, "build_observe_runtime", _fake_build_observe_runtime)
     monkeypatch.setattr(ol, "run_observe_loop", _fake_run_observe_loop)
@@ -610,6 +654,8 @@ def test_main_passes_with_depth_true_and_default_budget(tmp_path, monkeypatch):
     captured = _run_main_capturing(tmp_path, monkeypatch)
     assert captured["with_depth"] is True      # 진입 0 회귀 차단: 프로덕션 데몬이 호가를 폴링한다
     assert captured["calls_per_tick"] == 8     # default snapshot budget when no env override
+    assert captured["policy_lineage"] is not None
+    assert captured["policy_lineage"].version.startswith("policy-v1-")
 
 
 def test_main_budget_reads_common_key(tmp_path, monkeypatch):
@@ -1221,6 +1267,23 @@ class TestWatchSweeper:
             t += timedelta(minutes=25)
             seen.update(s for s in sw.due_symbols(t) if True)
         assert seen == {"005930", "000660", "035720"}
+
+    def test_rotation_completes_within_interval_at_real_pass_cadence(self, tmp_path):
+        """⚠️ 실사고(2026-07-22): 실제 관측 패스 주기(≈20초)로 돌 때 로테이션이 설계 60분 대신 321분
+        (5.3시간)까지 밀렸다. 구 방식 `int(elapsed/step)` 은 패스 주기 < step(=interval/n) 이면 매 패스
+        0종목을 내 진도가 밀린다. 기존 테스트는 25분씩 큰 스텝으로 전진해 이 결함을 못 잡았다 —
+        여기서는 **실제 짧은 패스 주기**로 돌려 interval 안에 전 큐가 완주하는지 못박는다."""
+        from datetime import timedelta
+        sw, now = self._sweeper(tmp_path)
+        first_seen: dict[str, float] = {}
+        # 20초 패스로 60분(180패스) 시뮬 — 3심볼이 60분 훨씬 안에 전원 최소 1회 폴돼야.
+        for i in range(180):
+            t = now + timedelta(seconds=i * 20)
+            for s in sw.due_symbols(t):
+                first_seen.setdefault(s, i * 20)
+        assert set(first_seen) == {"005930", "000660", "035720"}, "전 심볼이 한 바퀴 안에 폴돼야"
+        # 마지막 심볼이 처음 폴되기까지 interval(3600초) 이내 — 5시간 지연 재발 차단.
+        assert max(first_seen.values()) <= 3600, f"한 바퀴가 interval 초과: {max(first_seen.values())}초"
 
     def test_promotion_on_move_and_single_alert(self, tmp_path):
         from datetime import timedelta

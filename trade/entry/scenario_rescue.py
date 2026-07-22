@@ -75,6 +75,10 @@ def rescue_scenarioless_candidate(
     primary = select_primary_playbook(item.allowed_playbooks, style=item.style)
     if primary is None:
         return None
+    # no_stop_level은 fresh intraday swing으로 stop만 복구하는 계약이다. C4의 최근접 zone이
+    # 기존 key-level support만으로 새 stop을 만들어 주면 feed 실패/구조 부재를 정상으로 위장한다.
+    if item.scenario_gap_reason == "no_stop_level" and not _finite_pos(intraday_swing_low):
+        return None
     paired_kl = item.playbook_levels.get(primary) if item.playbook_levels else None
     kl = (
         replace(item.key_levels, intraday_swing_low=float(intraday_swing_low))
@@ -88,6 +92,7 @@ def rescue_scenarioless_candidate(
         item.atr_at_scan,
         price=float(last_confirmed_price),
         scan_strategy=item.scan_strategy,
+        preserve_entry_anchor=True,
     )
     if not (_finite_pos(plan.entry_anchor) and _finite_pos(plan.plan_stop)):
         return None  # fresh 근거로도 좌표 없음 = honest-skip 유지

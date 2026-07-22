@@ -673,7 +673,13 @@ def _pause_reason(pause_path: Path) -> str | None:
         raw = read_json_or_none(pause_path)
     except (OSError, ValueError):
         return None
-    if isinstance(raw, dict) and raw.get("reason") is not None:
+    # OFF 전환 후 과거 reason을 남겨두는 파일 계약이므로, active=False인 상태에서
+    # 사유를 표면에 노출하면 "진입 허용 + 일시정지 사유 표시"라는 모순이 된다.
+    if (
+        isinstance(raw, dict)
+        and raw.get("active") is True
+        and raw.get("reason") is not None
+    ):
         return str(raw.get("reason"))
     return None
 
@@ -745,8 +751,14 @@ def build_watchlist_section(
     }
 
 
-def _broken_candidates_section(error: str, *, latest_file: str | None = None) -> dict[str, Any]:
-    """candidate 소스 손상 시의 candidates 섹션(status 필드는 None·error 로 사문 유실 방지)."""
+def _broken_candidates_section(
+    error: str, *, latest_file: str | None = None, state_dir: Path | None = None
+) -> dict[str, Any]:
+    """candidate 소스 손상 시의 candidates 섹션(status 필드는 None·error 로 사문 유실 방지).
+
+    후보 파일 자체는 손상됐어도 시장 레짐(market_context)은 후보 파일과 독립 산출 가능(SH-8.9
+    지수 캐시 폴백) — ``_read_market_context(None, state_dir)`` 로 동일 폴백 경로를 태운다.
+    """
     return {
         "latest_file": latest_file,
         "created_at_utc": None,
@@ -762,7 +774,7 @@ def _broken_candidates_section(error: str, *, latest_file: str | None = None) ->
         "top_score": None,
         "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
         "provenance": {"git_sha": None, "generator": None, "run_id": None},
-        "market_context": _blank_market_context("후보 파일 손상."),
+        "market_context": _read_market_context(None, state_dir),
         "news_digest": [],
         "blank_reason": None,
         "error": error[:300],
@@ -770,11 +782,19 @@ def _broken_candidates_section(error: str, *, latest_file: str | None = None) ->
 
 
 def build_candidates_section(
-    doc: dict[str, Any] | None, source_file: str | None, *, now: datetime
+    doc: dict[str, Any] | None,
+    source_file: str | None,
+    *,
+    now: datetime,
+    state_dir: Path | None = None,
 ) -> dict[str, Any]:
     """최신 candidate export(candidate.v1) 요약 + 스캐너 status/provenance 섹션. 화이트리스트 필드만
     투영(비밀값 구조적 배제). 스캐너(v3_discord)는 heartbeat 를 안 실으므로 created_at age 로 freshness 색
-    힌트만 낸다(가동/정지 단언 금지 — scan_reader 승계)."""
+    힌트만 낸다(가동/정지 단언 금지 — scan_reader 승계).
+
+    ``state_dir`` = SH-8.9 시장 레짐 캐시 폴백 조회 루트(``_read_market_context`` 로 전달). 미지정
+    (state_dir=None) 시 폴백 미조회 — 기존 byte-identical 거동(테스트 하위호환).
+    """
     if doc is None:
         return {
             "latest_file": None,
@@ -791,7 +811,7 @@ def build_candidates_section(
             "top_score": None,
             "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
             "provenance": {"git_sha": None, "generator": None, "run_id": None},
-            "market_context": _blank_market_context("스캔 파일 없음."),
+            "market_context": _read_market_context(None, state_dir),
             "news_digest": [],
             "blank_reason": "최신 스캔 후보 파일 없음(정상 — 스캔 전/장전).",
             "error": None,
@@ -901,7 +921,7 @@ def build_candidates_section(
         },
         # W0(대시보드): 스캔 시점 시장 판 — 구 화이트리스트가 드롭하던 market_regime/market_context
         # 를 명시 투영(_read_market_context). 후보 파일이 원천이라 candidates 섹션 하위가 정직.
-        "market_context": _read_market_context(doc),
+        "market_context": _read_market_context(doc, state_dir),
         # W2: 봇이 이 스캔에서 실참조한 뉴스(provenance.news_digest) — 표면은 재해석 없이 투영만.
         "news_digest": _read_news_digest(doc),
         "blank_reason": None if cands else "최신 스캔 결과 후보 0건.",
@@ -949,20 +969,44 @@ def _read_news_digest(doc: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _blank_market_context(reason: str) -> dict[str, Any]:
-    """market_context 3경로(정상·doc None·손상)의 blank shape 를 단일화(§3-J — 소비자가 어느 경로든
-    같은 키를 본다). 정상 경로와 동일 최상위 키 집합(asof_session/computed_at_utc 포함·값만 None)."""
-    return {
-        "market_regime": None,
-        "asof_session": None,
-        "computed_at_utc": None,
-        "kospi": None,
-        "kosdaq": None,
-        "blank_reason": reason,
-    }
+def _load_market_context_cache_fallback(state_dir: Path | None) -> dict[str, Any] | None:
+    """SH-8.9: 스캔-비의존 폴백(저장된 지수 캐시로 재계산된 market_context) 직독. fail-soft {None}."""
+    if state_dir is None:
+        return None
+    try:
+        from trade.shared.paths import market_context_fallback_path
+
+        raw = read_json_or_none(market_context_fallback_path(state_dir))
+    except OSError:
+        return None
+    if not isinstance(raw, dict) or (raw.get("kospi") is None and raw.get("kosdaq") is None):
+        return None
+    return raw
 
 
-def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
+def _market_context_is_empty(mc: dict[str, Any] | None) -> bool:
+    """market_context 가 **실질적으로 비었는가**(키 부재뿐 아니라 빈 껍데기도 포함).
+
+    ⚠️ 실사고(2026-07-22): SH-8.9 폴백이 ``mc is None`` 일 때만 발동해, 후보 파일이 **키는 있는데
+    값이 전부 None 인 껍데기**(``{market_regime:None, kospi:{}, kosdaq:{}, ...}`` 7키)를 실었을 때
+    폴백을 건너뛰고 그 껍데기를 그대로 화면에 투영했다. 폴백 파일은 바로 옆에서 정상 로드되는데도
+    쓰이지 않아, owner 화면의 "오늘의 판"이 재기동 후에도 계속 빈칸이었다.
+
+    판정 기준 = **board 레짐이 하나라도 실값을 갖는가**. `composite_regime` 이 두 board 모두 없으면
+    표시할 판이 없는 것이므로 폴백을 태운다(있으면 스캔 산출이 항상 우선 — SH-8.9 설계 유지).
+    """
+    if not isinstance(mc, dict) or not mc:
+        return True
+    for board in ("kospi", "kosdaq"):
+        node = mc.get(board)
+        if isinstance(node, dict) and node.get("composite_regime"):
+            return False
+    return True
+
+
+def _read_market_context(
+    doc: dict[str, Any] | None, state_dir: Path | None = None
+) -> dict[str, Any]:
     """W0(대시보드): 후보 파일 provenance 의 market_regime/market_context 를 표면 섹션으로 투영.
 
     감사(2026-07-17)의 최대 발견 — 봇은 board 별 레짐(composite_regime·trend/vol/flow metrics)과
@@ -971,9 +1015,30 @@ def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
     전달 금지 — 스키마 오염·비밀 누수 방지 규율 유지). 부재/비-dict → honest blank.
     cum 단위는 외부 교차 검증 완료(2026-07-18: 언론 "11거래일 연속 ~22조" = 일평균 ~2조 ↔
     cum20 -40.6조/20일 = -2.03조/일 부합 — 파서 버그 아닌 실제 시장).
+
+    SH-8.9(owner 2026-07-22): 후보 파일에 market_context 가 아예 없을 때(스캔 미가동 — ``doc`` 가
+    None 이거나 provenance 에 키 자체가 없을 때)만, 저장된 지수 캐시로 재계산된 폴백을 대신
+    투영한다 — **후보 파일 산출이 있으면 그쪽이 항상 우선**(이 함수는 스캔 값이 이미 있으면 폴백을
+    아예 조회하지 않는다). 폴백 사용 시 ``source.kind="index_cache_fallback"`` + 계산 시각·봉수를
+    스탬프해 "실시간 스캔값인지 캐시 재계산인지" 화면에서 구분 가능하게 한다.
     """
-    prov = doc.get("provenance") if isinstance(doc.get("provenance"), dict) else {}
-    mc = prov.get("market_context") if isinstance(prov.get("market_context"), dict) else {}
+    prov = doc.get("provenance") if isinstance(doc, dict) and isinstance(doc.get("provenance"), dict) else {}
+    mc = prov.get("market_context") if isinstance(prov.get("market_context"), dict) else None
+    source = (
+        prov.get("market_context_source")
+        if isinstance(prov.get("market_context_source"), dict) else None
+    )
+    if _market_context_is_empty(mc):
+        fb = _load_market_context_cache_fallback(state_dir)
+        if fb is not None:
+            mc = fb
+            source = {
+                "kind": "index_cache_fallback",
+                "computed_at_utc": fb.get("computed_at_utc"),
+                "kospi_bar_count": fb.get("kospi_bar_count"),
+                "kosdaq_bar_count": fb.get("kosdaq_bar_count"),
+            }
+    mc = mc if isinstance(mc, dict) else {}
 
     def _board(name: str) -> dict[str, Any] | None:
         b = mc.get(name)
@@ -1033,6 +1098,17 @@ def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
             },
         }
 
+    if mc:
+        blank_reason = None
+    elif doc is None:
+        blank_reason = (
+            "최신 스캔 후보 파일 없음 — 지수 캐시 폴백도 미가용(재기동 직후 264봉 미만이거나 계산 대기)."
+        )
+    else:
+        blank_reason = (
+            "오늘 daily 스캔(PREMARKET/CLOSE) 산출분 없음 — market_context 는 INTRADAY 에선 계산하지 않음."
+            " 지수 캐시 폴백도 미가용."
+        )
     return {
         "market_regime": prov.get("market_regime")
         if isinstance(prov.get("market_regime"), str) else None,
@@ -1040,13 +1116,11 @@ def _read_market_context(doc: dict[str, Any]) -> dict[str, Any]:
         "computed_at_utc": mc.get("computed_at_utc"),
         "kospi": _board("kospi"),
         "kosdaq": _board("kosdaq"),
-        # 같은 거래일 daily 스캔(PREMARKET/CLOSE)에서 이식된 경우의 출처(파일·scan_mode·시각) —
-        # "스캔 시점 산출" 정직 표기용. 직접 산출(daily 파일이 최신)이면 None.
-        "source": prov.get("market_context_source")
-        if isinstance(prov.get("market_context_source"), dict) else None,
-        "blank_reason": None if mc else (
-            "오늘 daily 스캔(PREMARKET/CLOSE) 산출분 없음 — market_context 는 INTRADAY 에선 계산하지 않음."
-        ),
+        # 같은 거래일 daily 스캔(PREMARKET/CLOSE)에서 이식된 경우 또는 SH-8.9 지수 캐시 폴백의
+        # 출처(파일/kind·scan_mode·시각) — "스캔 시점 산출인지 캐시 재계산인지" 정직 표기용.
+        # 직접 산출(daily 파일이 최신)이면 None.
+        "source": source,
+        "blank_reason": blank_reason,
     }
 
 
@@ -1325,7 +1399,9 @@ def _read_watchlist(
     )
 
 
-def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> dict[str, Any]:
+def _read_latest_candidate(
+    candidates_dir: Path, market: str, now: datetime, *, state_dir: Path | None = None
+) -> dict[str, Any]:
     # "latest" = 가장 최근 스캔(mtime 내림차순). ⚠️ 파일명(``KR_<MODE>_<DATE>``) 정렬 금지: MODE 가
     # DATE 앞이라 알파벳 정렬이 항상 PREMARKET(P) > INTRADAY(I) 를 골라, 같은 날 더 늦게 완료된
     # intraday 스캔을 두고도 stale premarket 을 "마지막 스캔"으로 표시했다(날짜를 넘어서도 오선택).
@@ -1336,17 +1412,21 @@ def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> 
             if p.is_file() and not p.name.startswith("sample_")
         ]
     except OSError as exc:
-        return _broken_candidates_section(f"후보 디렉토리 접근 실패: {exc}")
+        return _broken_candidates_section(f"후보 디렉토리 접근 실패: {exc}", state_dir=state_dir)
     if not candidates:
-        return build_candidates_section(None, None, now=now)
+        return build_candidates_section(None, None, now=now, state_dir=state_dir)
     ordered = sorted(candidates, key=lambda mp: mp[0], reverse=True)
     latest = ordered[0][1]
     try:
         doc = read_json_or_none(latest)
     except (OSError, ValueError) as exc:
-        return _broken_candidates_section(f"후보 파일 손상: {exc}", latest_file=latest.name)
+        return _broken_candidates_section(
+            f"후보 파일 손상: {exc}", latest_file=latest.name, state_dir=state_dir
+        )
     if not isinstance(doc, dict):
-        return _broken_candidates_section("후보 파일이 JSON 객체가 아님.", latest_file=latest.name)
+        return _broken_candidates_section(
+            "후보 파일이 JSON 객체가 아님.", latest_file=latest.name, state_dir=state_dir
+        )
 
     # W0 오늘의 판 폴백(2026-07-20 실사고): market_context(breadth·board 레짐)는 **설계상 daily
     # 프로파일(PREMARKET/CLOSE)에서만** 산출된다("INTRADAY 매회 무의미"). 그런데 최신 파일만 읽으면
@@ -1382,7 +1462,7 @@ def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> 
                 prov["market_regime"] = alt["provenance"]["market_regime"]
             doc = {**doc, "provenance": prov}
             break
-    return build_candidates_section(doc, latest.name, now=now)
+    return build_candidates_section(doc, latest.name, now=now, state_dir=state_dir)
 
 
 def _read_sector_rs(
@@ -1480,26 +1560,79 @@ def _read_kr_earnings(state_dir: Path) -> dict[str, Any]:
 
 # ── 실시간 미국 지수선물 (owner 2026-07-20 "미국 지수 선물지수로 실시간") ───────────────────────
 # 국장 장중엔 미국 현물이 닫혀 있어 유의미한 실시간 신호 = 지수 **선물**(ES/NQ — 글로벌 24h 근접).
-# 소스 = Yahoo Finance chart API(무키 공개 JSON). ⚠️ 표시 전용(브리핑 라벨) — 코어는 소비하지 않는다
-# (mirror 규율: 실소비 없는 표시는 라벨 명시). fail-soft: 실패 = 마지막 성공값 유지(나이 표기) 또는
-# honest blank — 외부 장애가 표면 export 를 절대 죽이지 않는다. TTL 캐시로 export 데몬(10s)의
-# 과호출 차단. KIS 해외선물 시세로의 대체 가능 여부는 미확인(계좌 서비스 신청 여부 불명 — 추측 금지).
+# 소스 = Yahoo Finance chart API(무키 공개 JSON). **봇 소비**: `interpretation_brief.
+# _facts_from_snapshot` 의 `실시간_미국선물` 로 들어가 해석 입력에 실제 반영된다(2026-07-22 배선 —
+# 그 전까지는 표시 전용이었다).
+# ⚠️ KIS 로 대체 불가(2026-07-22 판정 — 재조사 금지): 해외선물 TR `HHDFC55010000` 은 공식 마스터의
+# 실존 심볼(ESU26)·공식 예제 심볼(BONU25)에도 `rt_cd=0` + **빈 응답**이고 앱키 2종 동일 →
+# 계정 측 해외선물 **실시간시세 미개통**. 근거 전문 = `scripts/probe_kis_realtime_global.py` docstring.
+# 억지로 KIS 로 바꾸면 화면이 빈칸이 되므로 Yahoo 를 유지한다.
+# fail-soft: 실패 = 마지막 성공값 유지(나이 표기) 또는 honest blank — 외부 장애가 표면 export 를
+# 절대 죽이지 않는다. TTL 캐시로 export 데몬(10s)의 과호출 차단.
 _US_FUTURES_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("ES=F", "S&P500 선물"),
     ("NQ=F", "나스닥100 선물"),
 )
+# ── KR 지수선물: 소스 판정 완료(2026-07-22 전부 실응답 확인 — 재조사 불필요) ────────────────────
+# owner 요구: *"장마감해도 코스피 선물이나 코스닥 선물로 실시간 확인할 수 있잖아"*.
+#
+#  · **Yahoo 는 불가**: search API 에 `quoteType=FUTURE` KR 물이 없다(전부 미국물 RTY=F·M2K=F,
+#    KR 은 ETF/ETN 뿐). 지수 ^KS200/^KS11/^KQ11 는 값은 오지만 **야간에 멈춘다**(02:21 조회 시
+#    `regularMarketTime` = 07-21 18:05 고정).
+#  · **KIS 는 권한 있음**(owner 확인 + 실증): 해외선물 `HHDFC55010000` SRS_CD=CNHU24 → rt_cd=0.
+#    국내 `FHMIF10000000` 도 rt_cd=0 이나 **output1(선물 본체) 공백** · 종목코드를 무엇으로 바꿔도
+#    같은 지수값 반환 · 일별차트 검증 시 `rt_cd=2 OPSQ2001`(종목코드 오류) → **코드 체계 미확정.**
+#
+# → 추측 코드를 등재하지 않는다(등재하면 KOSPI200 **지수**가 "선물"로 표시되어 owner 가 지적한
+#   "실시간인 척하는 다른 데이터"를 재생산). 다음 단계 = KIS 선물 종목코드 마스터로 실코드 확정.
+#   확인 도구 = `scripts/probe_kis_domestic_futures.py`.
+# ⚠️ 다만 owner 요구의 1차 목표(*"장마감 이후면 마지막 포착된 지수값 보여주고 기록"*)는 **선물
+#   없이도 달성된다** — KIS `FHKUP03500100`(지수 일봉·SH-8.11)과 실시간 지수/업종 provider
+#   `trade/observe/providers/kis_index_realtime.py`(SH-8.12 그룹 C·값+`fetched_at_utc` 동봉)가
+#   그 경로다.
+#   ⚠️ 정정(2026-07-22 실덤프): 이전 서술은 `FHMIF10000000` 이 "코스피·코스닥·KOSPI200"을 준다고
+#   적었으나 **틀렸다** — 실응답 output2=종합(코스피)·output3=KOSPI200 **둘뿐이고 코스닥은 없다**.
+#   코스닥 실시간은 `FHPUP02140000` + `FID_INPUT_ISCD=1001` 로 **확정·배선 완료**(probe 실측 753.34 ·
+#   `FID_MRKT_CLS_CODE` 는 K/Q 무관하나 생략하면 OPSQ2001 이라 필수). 소비 지점 = 이 파일의
+#   `_kr_index_live` → 스냅샷 `kr_index_live` 섹션.
+_KR_FUTURES_SYMBOLS: tuple[tuple[str, str], ...] = ()
+_KR_FUTURES_BLANK_REASON = (
+    "KR 지수선물 미배선 — KIS 권한·TR 은 확인됨(FHMIF10000000 rt_cd=0), "
+    "선물 종목코드 체계 미확정(output1 공백·OPSQ2001). 상세 = scripts/probe_kis_domestic_futures.py"
+)
+# ── KIS 국내 지수선물: 권한 있음 · 코드 체계만 미확정 (2026-07-22 실응답 판정) ──────────────────
+# owner 정정: *"kis에 다 신청 되어있어"* — 맞다. 이전 주석의 "신청 여부 불명"은 **틀린 서술**이었고
+# 확인 없이 미룬 것이 잘못이다. 실제로 확인한 것:
+#   · 해외선물 `HHDFC55010000` + SRS_CD=CNHU24 → rt_cd=0 "정상처리" · 32필드 → **권한 실증**
+#   · 국내선물 `FHMIF10000000` (/uapi/domestic-futureoption/v1/quotations/inquire-price)
+#     → rt_cd=0. 다만 응답은 output1/2/3 구조이고 **output1(선물 본체)이 항상 공백**,
+#       output2=코스피 지수(6747.95) · output3=KOSPI200 지수(1073.39) 만 채워진다.
+#   · 종목코드를 101W09 / 101W3000 / 4101W09 등 무엇으로 바꿔도 **같은 지수값**이 온다
+#     = 이 TR 이 코드를 무시하고 지수만 반환하거나, 코드 형식이 전부 틀렸다는 뜻.
+#   · 일별 차트(`FHKIF03020200`)로 코드 유효성을 검증하면 **rt_cd=2 OPSQ2001(종목코드 오류)**.
+# → 따라서 **추측 코드를 등재하지 않는다.** 등재하면 output3 지수값이 "선물"로 표시되어
+#   owner 가 오늘 지적한 결함(실시간인 척하는 다른 데이터)을 정확히 재생산한다.
+# 다음 단계 = KIS 선물 종목코드 마스터(종목정보 파일 또는 선물 목록 API)로 실코드 확정 → 등재.
 _US_FUTURES_TTL_SEC = 90.0
 _US_FUTURES_TIMEOUT_SEC = 2.5
 _us_futures_cache: dict[str, Any] = {"at_mono": None, "rows": None, "fetched_at_utc": None}
 
 
-def _fetch_us_futures_once() -> list[dict[str, Any]]:
-    """Yahoo v8 chart meta 에서 선물 현재가/전일종가 1회 fetch(예외는 호출자가 처리)."""
+def _fetch_yahoo_quotes_once(
+    symbols: tuple[tuple[str, str], ...] = _US_FUTURES_SYMBOLS,
+) -> list[dict[str, Any]]:
+    """Yahoo v8 chart meta 에서 (심볼, 라벨) 목록의 현재가/전일종가 1회 fetch(예외는 호출자가 처리).
+
+    심볼-불문 일반 함수다 — US 선물(ES/NQ)과 KR 지수선물이 같은 경로를 쓴다(이원화 금지).
+    빈 목록이면 빈 리스트를 반환한다(호출자가 blank_reason 으로 사유를 표기).
+    """
     import httpx
 
     rows: list[dict[str, Any]] = []
+    if not symbols:
+        return rows
     with httpx.Client(timeout=_US_FUTURES_TIMEOUT_SEC, headers={"User-Agent": "Mozilla/5.0"}) as http:
-        for sym, label in _US_FUTURES_SYMBOLS:
+        for sym, label in symbols:
             r = http.get(
                 f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
                 params={"interval": "1m", "range": "1d"},
@@ -1516,6 +1649,11 @@ def _fetch_us_futures_once() -> list[dict[str, Any]]:
                 "prev_close": prev, "change_pct": round(chg, 2) if chg is not None else None,
             })
     return rows
+
+
+def _fetch_us_futures_once() -> list[dict[str, Any]]:
+    """US 선물 전용 얇은 래퍼(기존 호출부·테스트 계약 보존 — 동작 byte-identical)."""
+    return _fetch_yahoo_quotes_once(_US_FUTURES_SYMBOLS)
 
 
 def _us_futures_live(fetch_fn: Any = None) -> dict[str, Any]:
@@ -1540,13 +1678,220 @@ def _us_futures_live(fetch_fn: Any = None) -> dict[str, Any]:
         return {"rows": _us_futures_cache["rows"], "fetched_at_utc": _us_futures_cache["fetched_at_utc"],
                 "source": "yahoo", "blank_reason": None}
     return {"rows": [], "fetched_at_utc": None, "source": "yahoo",
-            "blank_reason": "선물 시세 조회 실패(Yahoo 무응답) — 표시 전용 채널."}
+            "blank_reason": "선물 시세 조회 실패(Yahoo 무응답) — 실시간 미국 신호 결손."}
+
+
+# ── KR 실시간 지수·업종 (owner 2026-07-22 "krx가 하고있는거 kis로 대체 · 실시간으로 파악가능하게") ──
+# 소스 = KIS(`trade/observe/providers/kis_index_realtime.py` · SH-8.12 그룹 C). KRX 지수 일봉은
+# 완료봉이라 장중 갱신이 없고 스크래핑이 죽으면 통째로 결손된다(SH-8.5 코스닥 5거래일 연속). 이 경로는
+# 장중 실시간이고 마감 후엔 **마지막 포착값 + 그때의 관측시각**을 그대로 낸다(나이 노출 — 옛 값을
+# 방금 값으로 위장하지 않는다. owner 가 지적한 바로 그 결함).
+# ⚠️ rate-limit: KIS 앱키 단위 프로세스 전역이고 **가동 중 러너와 공유**한다. export 데몬은 10s 주기라
+# 무캐시면 분당 3콜 x 6회가 된다 → TTL 로 3콜/분으로 묶는다. 클라이언트는 새로 만들지 않고
+# `_shared_quote_client_or_none`(P2-5 limiter 공유)로 얻는다.
+# 소비자: ①대시보드(surface_snapshot → dashboard/surface_reader) ②해석 브리핑 입력
+# (`interpretation_brief._facts_from_snapshot` 의 `실시간_국장지수` = 봇 실소비).
+_KR_INDEX_TTL_SEC = 60.0
+_KR_INDEX_SECTOR_ROWS = 40  # 실측 38행 — 상한은 폭주 가드일 뿐 절단 목적이 아니다
+_kr_index_cache: dict[str, Any] = {"at_mono": None, "section": None}
+_kr_index_provider: Any = None
+
+
+def _kr_index_quotes(snap: Any) -> dict[str, Any]:
+    """``IndexSnapshot`` → 스냅샷 투영. 값과 ``fetched_at_utc`` 는 **항상 같이** 나간다."""
+    return {
+        "rows": [
+            {"code": q.code, "name": q.name, "current": q.current,
+             "change": q.change, "change_pct": q.change_pct}
+            for q in snap.quotes[:_KR_INDEX_SECTOR_ROWS]
+        ],
+        "fetched_at_utc": snap.fetched_at_utc,
+        "source": snap.source,
+        "blank_reason": snap.blank_reason,
+    }
+
+
+def _kr_index_blank(reason: str) -> dict[str, Any]:
+    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
+    blank = {"rows": [], "fetched_at_utc": None, "source": "kis", "blank_reason": reason}
+    return {"index": dict(blank), "kosdaq": dict(blank), "sectors": dict(blank)}
+
+
+def _kr_index_live(settings: Any, provider: Any = None) -> dict[str, Any]:
+    """KR 실시간 지수(코스피·KOSPI200)·코스닥 종합·코스피 업종 섹션. TTL 캐시·fail-soft.
+
+    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 KIS quote client 로 모듈 싱글턴을 1회
+    조립한다 — 매 export 마다 클라이언트를 새로 만들면 앱키 전역 rate-limit 이 프로세스 안에서
+    단편화되고(P2-5), provider 가 들고 있는 **마지막 포착값도 함께 버려진다**.
+    자격증명 부재 → honest blank(사유 문자열). export 를 절대 죽이지 않는다.
+    """
+    global _kr_index_provider
+
+    now_mono = _time.monotonic()
+    at = _kr_index_cache["at_mono"]
+    if provider is None and at is not None and (now_mono - at) < _KR_INDEX_TTL_SEC:
+        cached = _kr_index_cache["section"]
+        if cached is not None:
+            return cached
+
+    if provider is None:
+        if _kr_index_provider is None:
+            try:
+                from trade.observe.orchestration.live_providers import (
+                    _shared_quote_client_or_none,
+                )
+                from trade.observe.providers.kis_index_realtime import (
+                    KisIndexRealtimeProvider,
+                )
+
+                client = _shared_quote_client_or_none(settings)
+                if client is None:
+                    return _kr_index_blank(
+                        "KIS quote 자격증명 부재 — 실시간 지수 조회 불가(KRX 지수 일봉은 완료봉)"
+                    )
+                _kr_index_provider = KisIndexRealtimeProvider(client)
+            except Exception as exc:
+                log.debug("kr_index_provider_build_failed", extra={"error": repr(exc)[:120]})
+                return _kr_index_blank(f"실시간 지수 provider 조립 실패({type(exc).__name__}).")
+        provider = _kr_index_provider
+
+    try:
+        section = {
+            "index": _kr_index_quotes(provider.get_index()),
+            "kosdaq": _kr_index_quotes(provider.get_kosdaq_index()),
+            "sectors": _kr_index_quotes(provider.get_sectors()),
+        }
+    except Exception as exc:  # provider 는 자체 fail-soft — 여기 도달은 계약 파손이므로 사유를 남긴다
+        log.debug("kr_index_live_failed", extra={"error": repr(exc)[:120]})
+        return _kr_index_blank(f"실시간 지수 조회 실패({type(exc).__name__}).")
+
+    _kr_index_cache.update(at_mono=now_mono, section=section)
+    return section
+
+
+# ── 실시간 미국 지수·우량 섹터 (owner 2026-07-22 "미국지수 변동성, 미국 우량 섹터 이거도 실시간") ──
+# 소스 = KIS 해외주식 시세(`trade/observe/providers/kis_us_realtime.py` · SH-8.14-A). 그동안 이 두 축은
+# `us_market_brief.json` **일 캐시(전일 종가)** 였고 화면 라벨도 "표시 전용"이었다 — owner 가 지적한
+# 지점이다. 이제 실시간이고 **해석 브리핑 입력으로 봇이 실제로 읽는다**(아래 §소비자).
+# ⚠️ rate-limit: KIS 앱키 단위 프로세스 전역이고 **가동 중 러너와 공유**한다. export 데몬은 10s 주기라
+# 무캐시면 분당 (3+11)x6 = 84콜이 된다. → **축별 TTL 분리**:
+#   · 지수 3콜 = 60s TTL → 분당 3콜. 방향·변동성 판단축이라 해상도를 유지한다.
+#   · 섹터 11콜 = 300s TTL → 분당 2.2콜. 섹터 로테이션은 분 단위로 뒤집히는 축이 아니라 5분이면
+#     충분하고, 콜 수가 지수의 3.7배라 같은 TTL 을 주면 예산을 섹터가 독식한다.
+#   합계 ≈ 5.2콜/분(무캐시 84콜 대비 1/16).
+# 클라이언트는 새로 만들지 않고 `_shared_quote_client_or_none`(P2-5 limiter 공유)로 얻는다.
+# 소비자: ①대시보드(surface_snapshot.us_market.index_live/sectors_live) ②해석 브리핑 입력
+# (`interpretation_brief._facts_from_snapshot` 의 `실시간_미국지수`·`실시간_미국섹터` = 봇 실소비).
+_US_INDEX_TTL_SEC = 60.0
+_US_SECTOR_TTL_SEC = 300.0
+_us_realtime_cache: dict[str, Any] = {
+    "index_at_mono": None, "index": None, "sectors_at_mono": None, "sectors": None,
+}
+_us_realtime_provider: Any = None
+
+
+def _us_quotes_section(snap: Any) -> dict[str, Any]:
+    """``UsQuoteSnapshot`` → 스냅샷 투영. 값과 ``fetched_at_utc`` 는 **항상 같이** 나간다.
+
+    행마다 ``market`` 을 싣는다 — 미장은 서양식 색(초록↑/빨강↓)이라 국장(빨강↑/파랑↓)과 규약이
+    다르고, 표면이 심볼명으로 시장을 추측하면 안 된다.
+    """
+    return {
+        "rows": [
+            # ``change``/``change_pct`` 는 파생값이라 부동소수 잡음(5.839999999999918)이 그대로
+            # 스냅샷·LLM 입력에 새면 안 된다 → 반올림. ``current``/``prev_close`` 는 KIS 원본
+            # 정밀도(4자리)라 손대지 않는다(원본 훼손 금지).
+            {"symbol": q.symbol, "label": q.label, "current": q.current,
+             "prev_close": q.prev_close, "change": round(q.change, 4),
+             "change_pct": round(q.change_pct, 2), "market": q.market}
+            for q in snap.quotes
+        ],
+        "fetched_at_utc": snap.fetched_at_utc,
+        "source": snap.source,
+        "market": snap.market,
+        "blank_reason": snap.blank_reason,
+    }
+
+
+def _us_realtime_blank(reason: str) -> dict[str, Any]:
+    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
+    from trade.observe.providers.kis_us_realtime import US_MARKET_TAG
+
+    blank = {"rows": [], "fetched_at_utc": None, "source": "kis",
+             "market": US_MARKET_TAG, "blank_reason": reason}
+    return {"index_live": dict(blank), "sectors_live": dict(blank)}
+
+
+def _us_realtime_live(settings: Any, provider: Any = None) -> dict[str, Any]:
+    """실시간 미국 지수·섹터 섹션. **축별 TTL**(지수 60s · 섹터 300s)·fail-soft.
+
+    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 KIS quote client 로 모듈 싱글턴을 1회
+    조립한다 — 매 export 마다 새로 만들면 앱키 전역 rate-limit 이 프로세스 안에서 단편화되고(P2-5),
+    provider 가 들고 있는 **마지막 포착값도 함께 버려진다**.
+    자격증명 부재 → honest blank(사유 문자열). export 를 절대 죽이지 않는다.
+    """
+    global _us_realtime_provider
+
+    # 주입 provider 는 테스트 seam 이므로 TTL 캐시를 타지 않는다(모듈 전역 캐시가 호출 간에 새지
+    # 않게 — `_kr_index_live` 와 같은 규약).
+    use_cache = provider is None
+    if provider is None:
+        if _us_realtime_provider is None:
+            try:
+                from trade.observe.orchestration.live_providers import (
+                    _shared_quote_client_or_none,
+                )
+                from trade.observe.providers.kis_us_realtime import KisUsRealtimeProvider
+
+                client = _shared_quote_client_or_none(settings)
+                if client is None:
+                    return _us_realtime_blank(
+                        "KIS quote 자격증명 부재 — 실시간 미국 지수·섹터 조회 불가"
+                        "(us_market_brief 는 전일 종가 일 캐시)"
+                    )
+                _us_realtime_provider = KisUsRealtimeProvider(client)
+            except Exception as exc:
+                log.debug("us_realtime_provider_build_failed", extra={"error": repr(exc)[:120]})
+                return _us_realtime_blank(f"실시간 미국 시세 provider 조립 실패({type(exc).__name__}).")
+        provider = _us_realtime_provider
+
+    now_mono = _time.monotonic()
+    section: dict[str, Any] = {}
+    # 두 축을 **독립 TTL** 로 판정한다 — 한 축이 만료돼도 다른 축을 덩달아 재조회하지 않는다
+    # (섹터 11콜이 지수 60s 주기에 끌려가면 rate-limit 예산을 독식한다).
+    axes = (
+        ("index_live", "index", _US_INDEX_TTL_SEC, provider.get_index),
+        ("sectors_live", "sectors", _US_SECTOR_TTL_SEC, provider.get_sectors),
+    )
+    for out_key, cache_key, ttl, getter in axes:
+        at = _us_realtime_cache[f"{cache_key}_at_mono"]
+        cached = _us_realtime_cache[cache_key]
+        if use_cache and at is not None and (now_mono - at) < ttl and cached is not None:
+            section[out_key] = cached
+            continue
+        try:
+            fresh = _us_quotes_section(getter())
+        except Exception as exc:  # provider 는 자체 fail-soft — 도달 = 계약 파손이므로 사유를 남긴다
+            log.debug("us_realtime_failed", extra={"axis": out_key, "error": repr(exc)[:120]})
+            section[out_key] = _us_realtime_blank(
+                f"실시간 미국 시세 조회 실패({type(exc).__name__})."
+            )[out_key]
+            continue
+        if use_cache:
+            _us_realtime_cache[cache_key] = fresh
+            _us_realtime_cache[f"{cache_key}_at_mono"] = now_mono
+        section[out_key] = fresh
+    return section
 
 
 def _read_us_market(state_dir: Path) -> dict[str, Any]:
     """전일 미국장 브리핑(us_market_brief.json — us_trade.observe.us_market_brief 일 캐시) 화이트리스트
     투영(owner 2026-07-19 "미장 소식"). 부재/파손 = honest blank(키 미배선·러너 미가동). 재계산·추가
-    fetch 0(캐시 직독) — 표시 전용."""
+    fetch 0(캐시 직독).
+
+    ⚠️ 여기 실리는 ``quotes``/``sectors`` 는 **전일 확정 종가**다(일 캐시). 같은 축의 **실시간**은
+    ``_us_realtime_live``(KIS · SH-8.14-A)가 ``index_live``/``sectors_live`` 로 따로 낸다 —
+    나이가 다른 두 사실을 한 키에 합치지 않는다(합치면 소비자가 어느 쪽이 지금인지 구분 못 한다)."""
     path = state_dir / "us_market_brief.json"
     blank = {"quotes": [], "news": [], "kst_date": None, "fetched_at_utc": None,
              "blank_reason": "us_market_brief 캐시 없음 — FINNHUB_API_KEY 미배선 또는 러너 미가동"}
@@ -1699,12 +2044,25 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "positions": positions_section,
         "scenarios": scenarios_section,
         "watchlist": watchlist_section,
-        "candidates": _read_latest_candidate(candidates_path, market, now),
+        "candidates": _read_latest_candidate(candidates_path, market, now, state_dir=state_dir),
         "sector_rs": _read_sector_rs(resolve_observe_dir(settings), now, market=market),
         # W6-S4: 후보→시나리오 전환 퍼널(scenario_intake 가 매 스캔 durable 로 영속한 요약 직독·재계산 0).
         "intake_funnel": _read_intake_summary(resolve_observe_dir(settings), now),
-        # 전일 미국장 브리핑(owner 2026-07-19) — us_market_brief 일 캐시 직독(표시 전용·추가 fetch 0).
-        "us_market": {**_read_us_market(state_dir), "futures_live": _us_futures_live()},
+        # 미국장 섹션 3원 — **나이가 다른 사실을 키 이름으로 구분**한다(한 묶음에 섞지 않는다):
+        #   · quotes/news/sectors = 전일 확정(us_market_brief 일 캐시 직독·추가 fetch 0)
+        #   · futures_live        = 실시간 지수선물(Yahoo ES/NQ — KIS 해외선물은 계정 측 실시간시세
+        #                           미개통으로 데이터 자체가 안 온다. scripts/probe_kis_realtime_global.py
+        #                           판정 참조. 억지 전환 시 화면이 빈칸이 되므로 Yahoo 유지)
+        #   · index_live/sectors_live = 실시간 미국 지수·우량 섹터(KIS · SH-8.14-A)
+        # 셋 다 해석 브리핑 입력으로 **봇이 실제로 읽는다**(표시 전용 아님).
+        "us_market": {
+            **_read_us_market(state_dir),
+            "futures_live": _us_futures_live(),
+            **_us_realtime_live(settings),
+        },
+        # KR 실시간 지수·업종(owner 2026-07-22 · SH-8.12 그룹 C 배선): KIS 3콜(60s TTL).
+        # 마감 후엔 마지막 포착값 + 그때의 관측시각(나이 노출). 해석 브리핑이 실제로 소비한다.
+        "kr_index_live": _kr_index_live(settings),
         # KR-EC(owner 2026-07-19): 국장 실적 캘린더(추정 — DART 패턴 역산 L3 + 법정기한 L4).
         "kr_earnings": _read_kr_earnings(state_dir),
         # 해석 브리핑(로컬 LLM Advisor — 입력 = 이 스냅샷 자신·표시 전용·집행 게이트 아님).

@@ -73,7 +73,12 @@ def _origin_for(item: CandidateItem) -> str:
 
     워치리스트 seed 태그(``WATCHLIST_SEED_TAG``, trade/strategy/watchlist.py 가 후보의 ``engine_votes``
     채널에 부착)가 있으면 "watchlist", 아니면 "scan". enqueue 경로 provenance 가 아니라 심볼 출처(대시보드
-    2-lane 축)다."""
+    2-lane 축)다.
+
+    ⚠️ KIS 실시간 순위 seed(``REALTIME_SEED_TAG``·SH-8.12)는 **의도적으로 "scan"** 이다 — 큐레이션이
+    올린 종목이 아니라 스캔이 장중에 발견한 종목이라서다. seed 태그를 하나로 합치지 않은 이유가
+    바로 이것이다: 합쳤다면 워치리스트에 등록된 적 없는 종목이 origin="watchlist" 로 보고돼
+    2-lane 축이 조용히 거짓이 된다. lane 값 도메인(``scenario_queue._ORIGIN_DOMAIN``)도 불변."""
     return "watchlist" if WATCHLIST_SEED_TAG in item.engine_votes else "scan"
 
 

@@ -52,6 +52,7 @@ from trade.shared.contracts.trade_journal import (
     make_event_id,
 )
 from trade.shared.quant.trade_attribution import compute_pnl_attribution
+from trade.shared.utils.policy_lineage import PolicyLineage
 
 if TYPE_CHECKING:  # 런타임 import 0 (order_loop ↔ sink 순환 회피) — 타입 힌트 전용.
     from trade.infra.runtime.order_loop import (
@@ -85,12 +86,19 @@ _FORCED_EXIT_GOVERNOR: dict[str, ExitReason] = {
 class TradeJournalSink:
     """order_loop fill/manage/exit 경로 → TradeEvent 원장. 페어링 상태 보유·전 emit fail-soft."""
 
-    def __init__(self, log_dir: str | Path, *, session_date: str | None = None) -> None:
+    def __init__(
+        self,
+        log_dir: str | Path,
+        *,
+        session_date: str | None = None,
+        policy_lineage: PolicyLineage | None = None,
+    ) -> None:
         # session_date(KST·D4 날짜파티션): None=legacy 단일 파일(byte-identical), YYYY-MM-DD=날짜파티션.
         # order_loop 는 부팅 시 None 으로 생성하고 매 틱 trading_date 로 bind(아래)·sink emit/페어링 로직 무변경.
         self._log_dir = log_dir
         self._session_date = session_date
         self._writer = TradeJournalWriter(log_dir, session_date=session_date)
+        self._policy_lineage = policy_lineage
         # symbol → 진행 중 trade 의 trade_id(진입 BUY order_id). build 시 stamp·완전청산 시 clear.
         self.trade_id_by_symbol: dict[str, str] = {}
         # ENTRY_SNAPSHOT 을 이미 emit 한 진입 BUY order_id(terminal 1회 멱등).
@@ -150,6 +158,7 @@ class TradeJournalSink:
                 self.exit_reason_by_order[row.osm_order_id] = {
                     "reason": row.reason,
                     "governor": governor,
+                    "decision_ts": ts,
                 }
 
         # 2) STOP_MOVED: stop 이 실제로 올라간 모든 eval(raise-only·new>prev). TRAIL/TIGHTEN_SL 의 연속/
@@ -355,7 +364,22 @@ class TradeJournalSink:
                 strategy_id=_strat,  # R1: 정책 조회 키 1급 스탬프(feature_snapshot 병존은 유지)
                 entry_arrival_price_krw=getattr(dec, "entry_price", None),  # 결정 의도가 = arrival proxy(a_e)
                 feature_snapshot=feature_snapshot,
-                policy_version=None,  # git_sha 미배선 — honest(run_id 는 feature_snapshot 에)
+                policy_version=(
+                    self._policy_lineage.version if self._policy_lineage is not None else None
+                ),
+                policy_config_hash=(
+                    self._policy_lineage.config_hash if self._policy_lineage is not None else None
+                ),
+                policy_code_fingerprint=(
+                    self._policy_lineage.code_fingerprint
+                    if self._policy_lineage is not None else None
+                ),
+                policy_trial_id=(
+                    self._policy_lineage.trial_id if self._policy_lineage is not None else None
+                ),
+                policy_effective_at=(
+                    self._policy_lineage.effective_at if self._policy_lineage is not None else None
+                ),
             )
         except (ValueError, TypeError) as exc:
             # required 누락·look-ahead leak 가드 위반 등 — 배치 보호 위해 skip + 경고(silent 금지).
@@ -419,7 +443,11 @@ class TradeJournalSink:
             exit_reason=exit_reason,
             exit_tier=exit_tier,
             closed_qty=total_qty,
-            exit_decision_ts=None,
+            exit_decision_ts=(
+                reason_info.get("decision_ts")
+                if isinstance(reason_info.get("decision_ts"), str)
+                else now.isoformat()
+            ),
             exit_arrival_price_krw=None,
             exit_avg_fill_price_krw=exit_vwap,
             final_stop_price_krw=final_stop,

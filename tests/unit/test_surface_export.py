@@ -51,6 +51,13 @@ _DUMMY_APPKEY = "DUMMY-APPKEY-00000000"
 _DUMMY_APPSEC = "DUMMY-APPSEC-00000000"
 
 
+def test_inactive_entry_pause_does_not_export_stale_reason(tmp_path):
+    pause = tmp_path / "entry_pause.json"
+    write_json(pause, {"active": False, "reason": "operator:dashboard — 스모크 종료"})
+
+    assert surface_export._pause_reason(pause) is None
+
+
 # ── builders ─────────────────────────────────────────────────────────────────────
 def _view(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
@@ -1300,9 +1307,14 @@ def test_market_context_nan_does_not_crash_json():
 
 
 def test_market_context_blank_shapes_match():
-    """검수 NIT: 3 blank 경로가 정상 경로와 같은 최상위 키(asof_session/computed_at_utc 포함)."""
+    """검수 NIT: 3 blank 경로가 정상 경로와 같은 최상위 키(asof_session/computed_at_utc 포함).
+
+    SH-8.9(2026-07-22): 3경로(doc=None·broken·doc 있으나 market_context 없음) 전부 이제 단일 함수
+    ``_read_market_context``로 수렴(캐시 폴백 통합) — "source" 키도 정상 경로와 완전히 동일해졌다
+    (이전엔 blank 전용 헬퍼가 별도로 6키만 반환해 정상 경로의 7번째 키[source]와 미묘하게 어긋났다).
+    """
     normal_keys = {"market_regime", "asof_session", "computed_at_utc", "kospi", "kosdaq",
-                   "blank_reason"}
+                   "source", "blank_reason"}
     none_doc = surface_export.build_candidates_section(None, None, now=_NOW)
     assert set(none_doc["market_context"]) == normal_keys
     broken = surface_export._broken_candidates_section("boom")
@@ -1451,6 +1463,155 @@ def test_market_context_never_crosses_trading_date(tmp_path):
     assert sec["blank_reason"] is not None, "전일 market_context 가 오늘 판으로 위장됨"
 
 
+# ------------------------------------- SH-8.9: 스캔-비의존 지수 캐시 폴백 (owner 2026-07-22)
+def _write_fallback_file(tmp_path, *, kospi_trend="bull") -> None:
+    """market_context_builder.refresh_market_context_cache_fallback 산출물 형태를 직접 write
+    (그 함수 자체의 정확성은 test_market_context_builder.py 소관 — 여기는 소비 측만 검증)."""
+    from trade.shared.paths import market_context_fallback_path
+
+    fb = {
+        "asof_session": "2026-07-22",
+        "computed_at_utc": "2026-07-22T00:05:00+00:00",
+        "kospi": {"microstructure": "unknown", "confidence": 2 / 7, "trend_state": kospi_trend,
+                   "volatility_state": "calm", "composite_regime": f"{kospi_trend}_calm"},
+        "kosdaq": {"microstructure": "unknown", "confidence": 2 / 7, "trend_state": "sideways",
+                    "volatility_state": "normal", "composite_regime": "sideways_normal"},
+        "data_sources": {"index_regime": "krx_index_ohlcv"},
+        "source_fingerprint": "kospi:20260721:270|kosdaq:20260721:266",
+        "kospi_bar_count": 270,
+        "kosdaq_bar_count": 266,
+    }
+    write_json(market_context_fallback_path(_state_dir(tmp_path)), fb)
+
+
+def test_market_context_cache_fallback_used_when_no_candidate_file(tmp_path):
+    """owner 결함 재현: 스캔이 한 번도 안 돌아(candidate 파일 0건) 재기동 직후여도 저장된 지수 캐시
+    폴백이 있으면 "오늘의 판"이 빈칸이 아니라 실값으로 채워지고, 출처가 캐시 재계산임을 정직 스탬프."""
+    st = _settings(tmp_path)
+    _write_fallback_file(tmp_path)
+
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    sec = snap["candidates"]["market_context"]
+    assert sec["blank_reason"] is None
+    assert sec["kospi"]["trend_state"] == "bull"
+    assert sec["kospi"]["volatility_state"] == "calm"
+    assert sec["kospi"]["composite_regime"] == "bull_calm"
+    assert sec["source"]["kind"] == "index_cache_fallback"
+    assert sec["source"]["computed_at_utc"] == "2026-07-22T00:05:00+00:00"
+    assert sec["source"]["kospi_bar_count"] == 270
+
+
+def test_market_context_cache_fallback_used_when_candidate_has_no_context(tmp_path):
+    """후보 파일은 있지만(스캔은 돌았지만) market_context 가 전혀 없을 때(INTRADAY 뿐이고 같은 날
+    daily 산출분도 없을 때)도 폴백이 개입한다 — _read_latest_candidate 의 daily-relay 폴백과 SH-8.9
+    캐시 폴백이 순서대로(파일 우선 → 캐시 재계산) 작동."""
+    st = _settings(tmp_path)
+    cdir = tmp_path / "observe" / "candidates"
+    cdir.mkdir(parents=True, exist_ok=True)
+    write_json(cdir / "KR_INTRADAY_2026-07-22.json", {
+        "trading_date": "2026-07-22", "scan_mode": "INTRADAY",
+        "provenance": {}, "candidates": [],
+    })
+    _write_fallback_file(tmp_path)
+
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    sec = snap["candidates"]["market_context"]
+    assert sec["blank_reason"] is None
+    assert sec["kospi"]["trend_state"] == "bull"
+    assert sec["source"]["kind"] == "index_cache_fallback"
+    # 후보 자체는 진짜 스캔 파일 유지(폴백은 market_context 만 대체 — 위조 아님).
+    assert snap["candidates"]["latest_file"] == "KR_INTRADAY_2026-07-22.json"
+
+
+def test_market_context_cache_fallback_used_when_candidate_context_is_hollow(tmp_path):
+    """⚠️ 실사고 재현(2026-07-22): 후보 파일이 market_context **키는 갖되 값이 전부 None 인 껍데기**를
+    실었을 때도 폴백이 개입해야 한다.
+
+    기존 폴백은 ``mc is None`` 만 검사해 이 경우를 "값이 있다"로 오판하고 껍데기를 그대로 화면에
+    투영했다. 폴백 파일은 바로 옆에서 정상 로드되는데도 쓰이지 않아, owner 화면의 "오늘의 판"이
+    봇 재기동 후에도 계속 빈칸이었다. 위 두 테스트가 **키 부재**만 덮고 있어 이 구멍이 통과했다.
+    """
+    st = _settings(tmp_path)
+    cdir = tmp_path / "observe" / "candidates"
+    cdir.mkdir(parents=True, exist_ok=True)
+    write_json(cdir / "KR_INTRADAY_2026-07-22.json", {
+        "trading_date": "2026-07-22", "scan_mode": "INTRADAY", "candidates": [],
+        "provenance": {
+            # 실제 사고 데이터 모양 그대로 — 7키가 다 있으나 board 값이 전부 비어 있다.
+            "market_regime": None,
+            "market_context": {
+                "market_regime": None, "asof_session": None, "computed_at_utc": None,
+                "kospi": {}, "kosdaq": {},
+            },
+            "market_context_source": {
+                "file": "KR_PREMARKET_2026-07-22.json", "scan_mode": "PREMARKET",
+                "created_at_utc": "2026-07-21T23:44:22+00:00",
+            },
+        },
+    })
+    _write_fallback_file(tmp_path)
+
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    sec = snap["candidates"]["market_context"]
+
+    assert sec["kospi"]["composite_regime"] == "bull_calm"
+    # 출처도 껍데기가 가리키던 PREMARKET 파일이 아니라 폴백으로 정직하게 바뀌어야 한다.
+    assert sec["source"]["kind"] == "index_cache_fallback"
+    assert sec["source"]["kospi_bar_count"] == 270
+
+
+def test_market_context_hollow_detector_keeps_real_scan_values(tmp_path):
+    """껍데기 판정이 **실값 스캔 산출까지 폴백으로 덮어쓰면 안 된다**(SH-8.9 우선순위 설계 유지).
+
+    한 board 만 실값이어도 스캔 산출로 취급한다 — 폴백은 '표시할 판이 아예 없을 때'의 수단이다.
+    """
+    st = _settings(tmp_path)
+    cdir = tmp_path / "observe" / "candidates"
+    cdir.mkdir(parents=True, exist_ok=True)
+    write_json(cdir / "KR_INTRADAY_2026-07-22.json", {
+        "trading_date": "2026-07-22", "scan_mode": "INTRADAY", "candidates": [],
+        "provenance": {"market_context": {
+            "kospi": {"trend_state": "bear", "composite_regime": "bear_elevated"},
+            "kosdaq": {},   # 한쪽이 비어도 스캔 산출이다
+        }},
+    })
+    _write_fallback_file(tmp_path)
+
+    sec = surface_export.build_surface_snapshot(st, now=_NOW)["candidates"]["market_context"]
+
+    assert sec["kospi"]["composite_regime"] == "bear_elevated"   # 폴백(bull_calm)이 아니다
+    assert (sec.get("source") or {}).get("kind") != "index_cache_fallback"
+
+
+def test_market_context_candidate_file_takes_priority_over_cache_fallback(tmp_path):
+    """후보 파일에 실제 market_context 가 있으면(스캔 시점 사실) 캐시 폴백보다 항상 우선한다."""
+    st = _settings(tmp_path)
+    cdir = tmp_path / "observe" / "candidates"
+    cdir.mkdir(parents=True, exist_ok=True)
+    scan_mc = {"asof_session": "2026-07-22", "computed_at_utc": "2026-07-22T05:00:00+00:00",
+               "kospi": {"trend_state": "bear", "composite_regime": "bear_panic"}}
+    write_json(cdir / "KR_PREMARKET_2026-07-22.json", {
+        "trading_date": "2026-07-22", "scan_mode": "PREMARKET",
+        "provenance": {"market_context": scan_mc}, "candidates": [],
+    })
+    _write_fallback_file(tmp_path, kospi_trend="bull")  # 폴백은 다른 값 — 우선순위 검증용 미끼
+
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    sec = snap["candidates"]["market_context"]
+    assert sec["kospi"]["trend_state"] == "bear"  # 스캔값 우선(폴백 무시)
+    assert sec["source"] is None  # 직접 산출(daily 파일이 최신) — 폴백 스탬프 없음
+
+
+def test_market_context_cache_fallback_absent_stays_honest_blank(tmp_path):
+    """폴백 파일도 없으면(캐시 warmup 전) 기존과 동일하게 honest blank(위조 없음)."""
+    st = _settings(tmp_path)
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    sec = snap["candidates"]["market_context"]
+    assert sec["kospi"] is None
+    assert sec["blank_reason"] is not None
+    assert sec["source"] is None
+
+
 # -------------------------------------------- 실시간 미국 지수선물(표시 전용·TTL 캐시·fail-soft)
 def test_us_futures_live_ttl_and_failsoft(monkeypatch):
     """①성공 rows 캐시 ②TTL 내 재호출 없음 ③실패 시 마지막 성공값 유지(정직 나이) ④무이력 실패 = blank."""
@@ -1485,3 +1646,335 @@ def test_us_futures_live_ttl_and_failsoft(monkeypatch):
     surface_export._us_futures_cache.update(at_mono=None, rows=None, fetched_at_utc=None)
     r4 = surface_export._us_futures_live(fetch_fn=_boom)
     assert r4["rows"] == [] and r4["blank_reason"] is not None
+
+
+# ── SH-8.12 그룹 C: KIS 실시간 지수·업종이 **표면까지 실제로 흐르는지** ──────────────────────
+# 판정 기준 = "provider 가 존재하는가"가 아니라 "스냅샷/대시보드/해석 입력이 그것을 읽는가".
+
+
+class _StubIndexProvider:
+    """KisIndexRealtimeProvider 의 3 메서드만 흉내내는 stub(네트워크 0)."""
+
+    def __init__(self, index, kosdaq, sectors):
+        self._index, self._kosdaq, self._sectors = index, kosdaq, sectors
+        self.calls: list[str] = []
+
+    def get_index(self):
+        self.calls.append("index")
+        return self._index
+
+    def get_kosdaq_index(self):
+        self.calls.append("kosdaq")
+        return self._kosdaq
+
+    def get_sectors(self):
+        self.calls.append("sectors")
+        return self._sectors
+
+
+def _index_snapshot(*quotes, blank_reason=None, fetched_at="2026-06-15T03:00:00+00:00"):
+    from trade.observe.providers.kis_index_realtime import IndexSnapshot
+
+    return IndexSnapshot(
+        quotes=tuple(quotes),
+        fetched_at_utc=fetched_at if quotes else None,
+        source="kis",
+        blank_reason=None if quotes else (blank_reason or "테스트 빈값"),
+    )
+
+
+def _quote(code, name, current, change=1.0, change_pct=0.5):
+    from trade.observe.providers.kis_index_realtime import IndexQuote
+
+    return IndexQuote(code=code, name=name, current=current, change=change, change_pct=change_pct)
+
+
+def test_kr_index_live_projects_values_with_observation_time(tmp_path):
+    """값과 ``fetched_at_utc`` 는 **항상 같이** 나간다 — 화면이 값의 나이를 알아야 한다."""
+    provider = _StubIndexProvider(
+        index=_index_snapshot(_quote("0001", "종합", 6747.95), _quote("2001", "KOSPI200", 1073.39)),
+        kosdaq=_index_snapshot(_quote("1001", "종합", 753.34)),
+        sectors=_index_snapshot(_quote("0002", "대형주", 800.0)),
+    )
+    section = surface_export._kr_index_live(_settings(tmp_path), provider=provider)
+
+    assert provider.calls == ["index", "kosdaq", "sectors"]
+    assert [r["name"] for r in section["index"]["rows"]] == ["종합", "KOSPI200"]
+    assert section["kosdaq"]["rows"][0]["current"] == 753.34   # 코스닥 실시간 배선(753 대 = 코스닥)
+    assert section["sectors"]["rows"][0]["name"] == "대형주"
+    for block in ("index", "kosdaq", "sectors"):
+        assert section[block]["fetched_at_utc"] is not None
+        assert section[block]["blank_reason"] is None
+        assert section[block]["source"] == "kis"
+
+
+def test_kr_index_live_failure_is_honest_blank_not_silent_empty(tmp_path):
+    """실패는 조용한 빈값이 아니라 사유 문자열로 드러난다(``x or {}`` 폴백 금지)."""
+    provider = _StubIndexProvider(
+        index=_index_snapshot(blank_reason="KIS 실시간 지수 조회 실패(KisApiError)."),
+        kosdaq=_index_snapshot(blank_reason="KIS 종합지수 조회 실패(KisApiError)."),
+        sectors=_index_snapshot(blank_reason="KIS 업종 시세 조회 실패(KisApiError)."),
+    )
+    section = surface_export._kr_index_live(_settings(tmp_path), provider=provider)
+    for block in ("index", "kosdaq", "sectors"):
+        assert section[block]["rows"] == []
+        assert section[block]["fetched_at_utc"] is None      # 빈값엔 시각을 지어내지 않는다
+        assert "실패" in section[block]["blank_reason"]
+
+
+def test_build_surface_snapshot_includes_kr_index_live_section(tmp_path):
+    """스냅샷 조립이 kr_index_live 섹션을 낸다 — 자격증명 없는 테스트 환경에선 honest blank."""
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    section = snap["kr_index_live"]
+    assert set(section) == {"index", "kosdaq", "sectors"}
+    for block in section.values():
+        assert block["rows"] == []
+        assert block["blank_reason"]            # 왜 비었는지 항상 말한다
+        assert block["fetched_at_utc"] is None
+
+
+def test_dashboard_reader_passes_kr_index_live_through(tmp_path):
+    """대시보드 판독층이 섹션을 통과시킨다 — 화이트리스트 누락 시 화면에서 조용히 사라진다."""
+    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+
+    assert "kr_index_live" in _SECTION_KEYS
+    surface_export.export_surface_snapshot(_settings(tmp_path), now=_NOW)
+    read = SurfaceReader(surface_snapshot_path(tmp_path / "observe")).state()
+    assert read["data_status"] == "live"
+    assert set(read["kr_index_live"]) >= {"index", "kosdaq", "sectors"}
+    # 봇-off(스냅샷 부재) 렌더에서도 섹션이 사라지지 않는다 — 빈 패널 위장 방지(§6 미러).
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    assert set(offline["kr_index_live"]) >= {"index", "kosdaq", "sectors"}
+
+
+def test_interpretation_facts_consume_realtime_kr_index():
+    """봇 실소비 증명: 해석 브리핑 입력에 실시간 국장 지수가 실제로 들어간다(표시 전용 아님).
+
+    완료봉 기반 ``국면`` 블록과 **분리**돼야 한다 — 나이가 다른 사실을 한 묶음에 넣으면 모델이
+    어느 쪽이 지금인지 구분하지 못한다(미국선물 축과 동일 규율).
+    """
+    from trade.observe.market_context.interpretation_brief import _facts_from_snapshot
+
+    snap = {
+        "candidates": {"items": [{"symbol": "005930"}],
+                       "market_context": {"kospi": {"trend_state": "UP"}}, "news_digest": []},
+        "us_market": {},
+        "sector_rs": {"sectors": []},
+        "kr_index_live": {
+            "index": {"rows": [{"name": "종합", "current": 6747.95}],
+                      "fetched_at_utc": "2026-06-15T03:00:00+00:00", "blank_reason": None},
+            "kosdaq": {"rows": [{"name": "종합", "current": 753.34}],
+                       "fetched_at_utc": "2026-06-15T03:00:00+00:00", "blank_reason": None},
+            "sectors": {"rows": [], "fetched_at_utc": None, "blank_reason": "x"},
+        },
+    }
+    facts = _facts_from_snapshot(snap)
+    assert facts is not None
+    live = facts["실시간_국장지수"]
+    assert live["값"] == [{"name": "종합", "current": 6747.95}]
+    assert live["코스닥"] == [{"name": "종합", "current": 753.34}]
+    assert live["관측시각_utc"] == "2026-06-15T03:00:00+00:00"
+    assert live["미수신_사유"] is None
+    # 완료봉 국면 블록과 **분리**돼 있다(나이 혼동 금지 — 미국선물 축과 동일 규율).
+    assert "실시간_국장지수" not in facts["국장_시장국면"]
+    assert facts["국장_시장국면"]["코스피"]["trend_state"] == "UP"
+
+
+def test_interpretation_facts_report_missing_realtime_index_reason():
+    """실시간 지수를 못 받으면 사유가 모델 입력에 그대로 간다 — 빈칸을 종가로 메우지 않게."""
+    from trade.observe.market_context.interpretation_brief import _facts_from_snapshot
+
+    facts = _facts_from_snapshot({
+        "candidates": {"items": [{"symbol": "005930"}],
+                       "market_context": {"kospi": {"trend_state": "UP"}}, "news_digest": []},
+        "us_market": {},
+        "sector_rs": {"sectors": []},
+        "kr_index_live": {
+            "index": {"rows": [], "fetched_at_utc": None, "blank_reason": "KIS quote 자격증명 부재"},
+        },
+    })
+    assert facts["실시간_국장지수"]["값"] == []
+    assert facts["실시간_국장지수"]["미수신_사유"] == "KIS quote 자격증명 부재"
+
+
+# ── SH-8.14-A: 실시간 미국 지수·우량 섹터 (KIS) ────────────────────────────────────────────
+class _StubUsProvider:
+    """``KisUsRealtimeProvider`` 계약 스텁 — 축별 호출 횟수를 센다(TTL 분리 증명용)."""
+
+    def __init__(self, index, sectors):
+        self._index, self._sectors = index, sectors
+        self.calls: list[str] = []
+
+    def get_index(self):
+        self.calls.append("index")
+        return self._index
+
+    def get_sectors(self):
+        self.calls.append("sectors")
+        return self._sectors
+
+
+def _us_snapshot(*quotes, fetched_at="2026-06-15T03:00:00+00:00", blank_reason=None):
+    from trade.observe.providers.kis_us_realtime import UsQuoteSnapshot
+
+    return UsQuoteSnapshot(
+        quotes=tuple(quotes),
+        fetched_at_utc=fetched_at if quotes else None,
+        source="kis",
+        blank_reason=None if quotes else (blank_reason or "테스트 빈값"),
+    )
+
+
+def _us_quote(symbol, label, current, prev_close):
+    from trade.observe.providers.kis_us_realtime import UsQuote
+
+    change = current - prev_close
+    return UsQuote(symbol=symbol, label=label, current=current, prev_close=prev_close,
+                   change=change, change_pct=change / prev_close * 100.0)
+
+
+def test_us_realtime_live_projects_values_with_observation_time(tmp_path):
+    """값과 ``fetched_at_utc`` 는 **항상 같이** 나간다 — 소비자가 값의 나이를 알아야 한다."""
+    provider = _StubUsProvider(
+        index=_us_snapshot(_us_quote("SPY", "S&P500 (SPY)", 748.00, 742.09)),
+        sectors=_us_snapshot(_us_quote("XLK", "기술", 180.72, 175.71)),
+    )
+    section = surface_export._us_realtime_live(_settings(tmp_path), provider=provider)
+
+    assert provider.calls == ["index", "sectors"]
+    assert section["index_live"]["rows"][0]["symbol"] == "SPY"
+    assert section["index_live"]["rows"][0]["change_pct"] == 0.8
+    assert section["sectors_live"]["rows"][0]["label"] == "기술"
+    for block in ("index_live", "sectors_live"):
+        assert section[block]["fetched_at_utc"] == "2026-06-15T03:00:00+00:00"
+        assert section[block]["blank_reason"] is None
+        assert section[block]["source"] == "kis"
+
+
+def test_us_realtime_rows_carry_market_tag_for_color_convention(tmp_path):
+    """미장은 서양식 색(초록↑/빨강↓)이라 국장(빨강↑/파랑↓)과 규약이 다르다 — 표면이 심볼명으로
+    추측하지 않도록 시장 구분이 데이터에 실려야 한다."""
+    provider = _StubUsProvider(
+        index=_us_snapshot(_us_quote("SPY", "S&P500 (SPY)", 748.00, 742.09)),
+        sectors=_us_snapshot(_us_quote("XLC", "커뮤니케이션", 110.03, 110.80)),
+    )
+    section = surface_export._us_realtime_live(_settings(tmp_path), provider=provider)
+    assert section["index_live"]["market"] == "US"
+    assert section["index_live"]["rows"][0]["market"] == "US"
+    assert section["sectors_live"]["rows"][0]["market"] == "US"
+    assert section["sectors_live"]["rows"][0]["change_pct"] == -0.69  # 하락 부호 보존
+
+
+def test_us_realtime_failure_is_honest_blank_not_silent_empty(tmp_path):
+    """실패는 조용한 빈값이 아니라 사유 문자열로 드러난다(``x or {}`` 폴백 금지)."""
+    provider = _StubUsProvider(
+        index=_us_snapshot(blank_reason="KIS 미국 시세 3종목 전부 사용 불가(실패 3건)."),
+        sectors=_us_snapshot(blank_reason="KIS 미국 시세 11종목 전부 사용 불가(실패 11건)."),
+    )
+    section = surface_export._us_realtime_live(_settings(tmp_path), provider=provider)
+    for block in ("index_live", "sectors_live"):
+        assert section[block]["rows"] == []
+        assert section[block]["fetched_at_utc"] is None   # 빈값엔 시각을 지어내지 않는다
+        assert "사용 불가" in section[block]["blank_reason"]
+
+
+def test_us_realtime_axes_have_separate_ttls():
+    """지수 60s · 섹터 300s — 섹터 11콜이 지수 주기에 끌려가면 rate-limit 예산을 독식한다."""
+    assert surface_export._US_INDEX_TTL_SEC == 60.0
+    assert surface_export._US_SECTOR_TTL_SEC == 300.0
+    assert surface_export._US_SECTOR_TTL_SEC > surface_export._US_INDEX_TTL_SEC
+
+
+def test_build_surface_snapshot_includes_us_realtime_sections(tmp_path):
+    """스냅샷 조립이 미장 실시간 섹션을 낸다 — 자격증명 없는 테스트 환경에선 honest blank.
+
+    ``us_market`` 안에서 전일 종가(``quotes``)와 **키가 분리**돼 있어야 한다(나이 혼동 금지).
+    ``sectors`` 는 일 캐시가 있을 때만 실리므로(캐시 부재 blank 형태에는 없다) 여기서 요구하지 않는다.
+    """
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    us = snap["us_market"]
+    assert {"index_live", "sectors_live", "futures_live", "quotes"} <= set(us)
+    for block in ("index_live", "sectors_live"):
+        assert set(us[block]) >= {"rows", "fetched_at_utc", "source", "market", "blank_reason"}
+        assert us[block]["rows"] == []
+        assert us[block]["blank_reason"]          # 사유 없는 빈 섹션 금지
+        assert us[block]["fetched_at_utc"] is None
+
+
+def test_interpretation_facts_consume_realtime_us_index_and_sectors():
+    """봇 실소비 증명(SH-8.14-A): 해석 브리핑 입력에 실시간 미국 지수·섹터가 실제로 들어간다.
+
+    전일 확정 종가(``전일_미장``)와 **분리**돼야 한다 — 나이가 다른 사실을 한 묶음에 넣으면
+    모델이 어느 쪽이 지금인지 구분하지 못한다(미국선물·국장지수 축과 동일 규율).
+    """
+    from trade.observe.market_context.interpretation_brief import _facts_from_snapshot
+
+    facts = _facts_from_snapshot({
+        "candidates": {"items": [{"symbol": "005930"}],
+                       "market_context": {"kospi": {"trend_state": "UP"}}, "news_digest": []},
+        "us_market": {
+            "quotes": [{"symbol": "SPY", "current": 742.09}],   # 전일 확정
+            "sectors": [{"symbol": "XLK", "change_pct": 1.1}],  # 전일 확정
+            "index_live": {"rows": [{"symbol": "SPY", "current": 748.0, "change_pct": 0.8}],
+                           "fetched_at_utc": "2026-07-22T05:00:00+00:00", "blank_reason": None},
+            "sectors_live": {"rows": [{"symbol": "XLK", "label": "기술", "change_pct": 2.85}],
+                             "fetched_at_utc": "2026-07-22T05:00:00+00:00", "blank_reason": None},
+        },
+        "sector_rs": {"sectors": []},
+    })
+    assert facts is not None
+    idx = facts["실시간_미국지수"]
+    assert idx["값"] == [{"symbol": "SPY", "current": 748.0, "change_pct": 0.8}]
+    assert idx["관측시각_utc"] == "2026-07-22T05:00:00+00:00"
+    assert idx["미수신_사유"] is None
+    sec = facts["실시간_미국섹터"]
+    assert sec["값"][0]["label"] == "기술"
+    assert sec["관측시각_utc"] == "2026-07-22T05:00:00+00:00"
+    # 전일 확정 종가와 **키가 분리**돼 있다(나이 혼동 금지).
+    assert facts["전일_미장"]["지수"] == [{"symbol": "SPY", "current": 742.09}]
+    assert "실시간_미국지수" not in facts["전일_미장"]
+
+
+def test_interpretation_facts_report_missing_realtime_us_reason():
+    """실시간 미장을 못 받으면 사유가 모델 입력에 그대로 간다 — 빈칸을 종가로 메우지 않게."""
+    from trade.observe.market_context.interpretation_brief import _facts_from_snapshot
+
+    facts = _facts_from_snapshot({
+        "candidates": {"items": [{"symbol": "005930"}],
+                       "market_context": {"kospi": {"trend_state": "UP"}}, "news_digest": []},
+        "us_market": {
+            "index_live": {"rows": [], "fetched_at_utc": None,
+                           "blank_reason": "KIS quote 자격증명 부재"},
+            "sectors_live": {"rows": [], "fetched_at_utc": None,
+                             "blank_reason": "KIS quote 자격증명 부재"},
+        },
+        "sector_rs": {"sectors": []},
+    })
+    for key in ("실시간_미국지수", "실시간_미국섹터"):
+        assert facts[key]["값"] == []
+        assert facts[key]["관측시각_utc"] is None
+        assert facts[key]["미수신_사유"] == "KIS quote 자격증명 부재"
+
+
+def test_interpretation_fingerprint_tracks_realtime_us_axes():
+    """지문 누락 방지: 실시간 미국 축이 갱신되면 브리핑이 재생성돼야 한다.
+
+    입력에 넣고도 지문에서 빠뜨리면 "넣었는데 반영 안 되는" 상태가 된다(배선 미완료의 전형).
+    """
+    from trade.observe.market_context.interpretation_brief import _fingerprint
+
+    def snap(index_at, sectors_at):
+        return {"candidates": {"created_at_utc": "T0"},
+                "us_market": {"kst_date": "2026-07-22",
+                              "futures_live": {"fetched_at_utc": "2026-07-22T05:00:00+00:00"},
+                              "index_live": {"fetched_at_utc": index_at},
+                              "sectors_live": {"fetched_at_utc": sectors_at}}}
+
+    base = _fingerprint(snap("2026-07-22T05:00:00+00:00", "2026-07-22T05:00:00+00:00"), "2026-07-22")
+    assert base != _fingerprint(
+        snap("2026-07-22T05:01:00+00:00", "2026-07-22T05:00:00+00:00"), "2026-07-22")
+    assert base != _fingerprint(
+        snap("2026-07-22T05:00:00+00:00", "2026-07-22T05:05:00+00:00"), "2026-07-22")
+    # 초 단위 변동은 무시한다(분 절삭 — LLM 과호출 방지).
+    assert base == _fingerprint(
+        snap("2026-07-22T05:00:41+00:00", "2026-07-22T05:00:59+00:00"), "2026-07-22")

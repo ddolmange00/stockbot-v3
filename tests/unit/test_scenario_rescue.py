@@ -167,6 +167,7 @@ def test_rescue_stop_equals_build_trade_plan_direct():
         cand.atr_at_scan,
         price=101.0,
         scan_strategy=cand.scan_strategy,
+        preserve_entry_anchor=True,
     )
     assert fixed is not None and plan.plan_stop is not None
     assert fixed.scenario_stop == plan.plan_stop

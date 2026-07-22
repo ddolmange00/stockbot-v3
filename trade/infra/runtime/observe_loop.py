@@ -35,12 +35,13 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import secrets
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from datetime import time as dtime
 from pathlib import Path
 
@@ -108,8 +109,8 @@ from trade.execute.entry_freeze_gate import (
     union_blocked_symbols,
 )
 from trade.execute.kis_holding_view import build_paper_broker_views
-from trade.execute.order_reconciler import ReconcileFinding, Reconciler
-from trade.execute.order_state_machine import OrderStateMachine
+from trade.execute.order_reconciler import ReconcileFinding, ReconcileOutcome, Reconciler
+from trade.execute.order_state_machine import TERMINAL_STATES, OrderStateMachine
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
 from trade.infra.notify import make_alert_sink
 from trade.infra.runtime.candidate_state import (
@@ -222,6 +223,7 @@ from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.log_partition import append_dated_jsonl
 from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.policy_lineage import current_code_fingerprint, resolve_policy_lineage
 from trade.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
@@ -515,6 +517,10 @@ class ObserveReport:
     # 2.6-⑥: kill switch 의 권위값(observe_once 입력). 대시보드가 gate_decisions reasons 를 스캔해 역산하던 것은
     # 후보 0건이면 빈 dict → any()=False → kill ON 인데 OFF 로 거짓표시(deep-review MINOR). 직접 저장해 해소.
     kill_switch_active: bool = False
+    oldest_snapshot_at_utc: str | None = None
+    reconcile_blocking_count: int | None = None
+    reconcile_divergence_count: int | None = None
+    outstanding_orders: int | None = None
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account is already hashed in provenance)."""
@@ -533,6 +539,10 @@ class ObserveReport:
             "gate": {s: d.to_dict() for s, d in self.gate_decisions.items()},
             "entry_evals": {s: r.to_dict() for s, r in self.entry_evals.items()},
             "reconcile": [f.to_dict() for f in self.reconcile_findings],
+            "oldest_snapshot_at_utc": self.oldest_snapshot_at_utc,
+            "reconcile_blocking_count": self.reconcile_blocking_count,
+            "reconcile_divergence_count": self.reconcile_divergence_count,
+            "outstanding_orders": self.outstanding_orders,
         }
 
 
@@ -905,6 +915,12 @@ class WatchSweeper:
         self._eod_close: dict[str, float] = {}
         self._cycle_date: str | None = None  # 승격·알림의 일 단위 리셋 축
         self._last_emit: datetime | None = None
+        # 진도 기반 로테이션(2026-07-22 SH-8.20③ 수리): 사이클 시작 시각·원래 크기·방출 누계.
+        # 구 방식(int(elapsed/step))은 패스 주기(≈20s)가 step(=interval/n≈38s)보다 짧으면 절반 이상
+        # 패스가 0종목을 내, 한 바퀴가 설계 60분 대신 실측 321분(5.3시간)까지 밀렸다.
+        self._cycle_start: datetime | None = None
+        self._cycle_size: int = 0
+        self._cycle_emitted: int = 0
         self._promoted: dict[str, str] = {}  # symbol -> 승격 시각 ISO(당일 유지)
         self._alerted: set[str] = set()      # 알림 1회/심볼/일
         self._cache: dict[str, dict[str, object]] = {}  # symbol -> {price, at}
@@ -928,6 +944,10 @@ class WatchSweeper:
             self._cycle_date = today
             self._promoted.clear()
             self._alerted.clear()
+        # 새 사이클의 진도 기준: 시작 시각·크기 고정, 방출 누계 리셋(진도 기반 방출의 앵커).
+        self._cycle_start = now
+        self._cycle_size = len(self._queue)
+        self._cycle_emitted = 0
 
     def due_symbols(self, now: datetime) -> list[str]:
         """이번 패스에 폴할 워치 심볼: 로테이션 due 분량 + 승격 심볼(매 패스). 장외 = 빈 리스트."""
@@ -938,13 +958,22 @@ class WatchSweeper:
             self._last_emit = now
             if not self._queue:
                 return sorted(self._promoted)
-        n_total = len(self._queue) + sum(1 for s in self._promoted if s in self._queue)
-        step = self._interval_sec / max(1, n_total)
-        elapsed = (now - self._last_emit).total_seconds() if self._last_emit else step
-        k = min(3, int(elapsed / step))  # 패스당 최대 3종(버스트 캡 — 지연 후 몰아치기 방지)
-        if k > 0:
+        # 진도 기반 방출(SH-8.20③): "경과 시간 비율 곱하기 사이클 크기" 만큼 이번 사이클에 이미 방출됐어야
+        # 하고, 그 목표에 못 미친 만큼을 이번 패스에 낸다. 구 방식(int(elapsed/step))은 패스 주기가
+        # step 보다 짧으면 매 패스 0을 내 진도가 밀렸다 — 이 방식은 패스 주기·k=0 반복과 무관하게
+        # interval_min 안에 큐를 완주한다. 버스트 캡(패스당 상한)은 유지해 지연 후 몰아치기·콜 폭증을 막되,
+        # 진도를 따라잡을 만큼은 허용한다(캡 = 사이클 크기를 interval 동안 고르게 편 값의 3배 여유).
+        anchor = self._cycle_start or now
+        elapsed = max(0.0, (now - anchor).total_seconds())
+        frac = min(1.0, elapsed / self._interval_sec) if self._interval_sec > 0 else 1.0
+        target = math.ceil(self._cycle_size * frac)  # 지금까지 방출됐어야 할 누계
+        want = max(0, target - self._cycle_emitted)
+        burst_cap = max(3, math.ceil(self._cycle_size / max(1, self._interval_sec / 20.0)) * 3)
+        k = min(want, burst_cap, len(self._queue))
+        out = [self._queue.pop(0) for _ in range(k)]
+        self._cycle_emitted += len(out)
+        if out:
             self._last_emit = now
-        out = [self._queue.pop(0) for _ in range(min(k, len(self._queue)))]
         return list(dict.fromkeys(out + sorted(self._promoted)))
 
     def observe(self, snapshots: Mapping[str, PriceSnapshot | None], polled: Iterable[str], now: datetime) -> None:
@@ -1297,6 +1326,29 @@ def observe_once(
         (runtime.rate_limiter.total_calls if runtime.rate_limiter is not None else 0)
         + (obs.quote_rate_limiter.total_calls if obs.quote_rate_limiter is not None else 0)
     )
+    snapshot_times: list[datetime] = []
+    snapshots_complete = bool(snapshots)
+    for snapshot in snapshots.values():
+        if snapshot is None or not snapshot.has_finite_price():
+            snapshots_complete = False
+            break
+        try:
+            stamped = datetime.fromisoformat(snapshot.ts_iso.replace("Z", "+00:00"))
+        except (AttributeError, TypeError, ValueError):
+            snapshots_complete = False
+            break
+        snapshot_times.append(
+            stamped.replace(tzinfo=UTC) if stamped.tzinfo is None else stamped.astimezone(UTC)
+        )
+    oldest_snapshot_at = (
+        min(snapshot_times).isoformat()
+        if snapshots_complete and snapshot_times else None
+    )
+    reconcile_blocking = len(obs.reconciler.symbols_blocked())
+    reconcile_diverged = sum(
+        finding.outcome is ReconcileOutcome.DIVERGED for finding in findings
+    )
+    outstanding_orders = sum(order.state not in TERMINAL_STATES for order in orders)
     report = ObserveReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -1311,6 +1363,10 @@ def observe_once(
         kis_calls_this_pass=_calls_at_end - _calls_at_start,
         kospi_regime_state=kospi_state,
         kill_switch_active=kill_switch_active,  # 2.6-⑥: 권위값 저장(대시보드 0-후보 거짓표시 차단)
+        oldest_snapshot_at_utc=oldest_snapshot_at,
+        reconcile_blocking_count=reconcile_blocking,
+        reconcile_divergence_count=reconcile_diverged,
+        outstanding_orders=outstanding_orders,
     )
     log.info("observe_pass", extra={"observe": report.redacted()})
 
@@ -1378,6 +1434,25 @@ def observe_once(
             for sp in shadow_book.positions.values():
                 if sp.position.symbol not in _pre_shadow_syms:
                     entry_ledger.handoff_managed(sp.position.symbol, None, now=_now_s)
+            # ⚠️ SH-8.18 잔여(2026-07-22 · owner 지적 "shadow 인데 왜 미체결이 평생 남냐"): shadow 는
+            # 브로커 체결 통보가 없어 SUBMITTED_LEG1 을 ENTERED 로 넘길 주체가 없다. handoff(위)는 실
+            # **포지션**이 등장한 종목만 evict 하고, ``_advance``(TTL/APPROACH)는 SUBMITTED 를 아예 안
+            # 건드린다(scenario_queue.py). 그래서 백킹 shadow 가 reap 으로 사라진 SUBMITTED 마커(261520:
+            # 플랜 arm→leg1 마커→가격 이탈로 미체결→플랜 reap→shadow 부재)는 **영구 좀비**로 큐에 남아
+            # 화면 "진입 후"에 미체결로 뜬다. 구 코드는 이 정리를 **부팅 시 1회**(main reconcile_pending)만
+            # 했다 = per-pass 갭. 여기서 매 패스 부팅과 **동일 프리미티브**로 재대조한다:
+            #   · real=shadow_book.open_symbols(실 반사실 포지션) → handoff 대상(위에서 이미 evict).
+            #   · submitted=pending+plan(발주/계획 살아있음) → **void 안 함**(체결/거절 미발명·계약 유지).
+            #     방금 arm-fire 된 정상 SUBMITTED 는 plan 에 살아있어 이 집합으로 보호된다(false-void 0).
+            #   · 셋 다 부재(백킹 소멸) → ``void_orphan_entry``(ABORTED·재발주 쿨다운) = 좀비 원천 제거.
+            # alert=None: per-pass 는 조용히 정리(부팅 alert 폭탄 방지 — void 되면 큐에서 빠져 재발 0).
+            entry_ledger.reconcile_pending(
+                frozenset(shadow_book.open_symbols()),
+                submitted_symbols=frozenset(
+                    shadow_book.pending_symbols() + shadow_book.plan_symbols()
+                ),
+                now=_now_s, alert=None,
+            )
     return report
 
 
@@ -1747,6 +1822,27 @@ def _shadow_enter_or_plan(
             regime_state=ev.regime_state_used,
             entry_meta=ev.entry_meta,
         )
+        if not entered:
+            # Loose is additive: failed ladder assembly must not erase the watcher route that was
+            # already fillable before promotion.  Restore only PULLBACK_LIMIT here; WATCH/QUEUE are
+            # intentionally non-firing, so turning either into an entry would bypass their gate.
+            _original_raw = _loose_meta.get("original_trigger_intent")
+            _original_limit = _loose_meta.get("original_limit_price")
+            if (
+                _original_raw == TriggerIntent.PULLBACK_LIMIT.value
+                and isinstance(_original_limit, (int, float))
+                and math.isfinite(float(_original_limit))
+                and float(_original_limit) > 0
+            ):
+                entered = shadow_book.consider_entry(
+                    candidate, snap, would_trigger=True, now=now,
+                    intent=TriggerIntent.PULLBACK_LIMIT, limit_price=float(_original_limit),
+                    atr=ev.atr, support_floor=ev.support_floor,
+                    structure_stop=ev.structure_stop,
+                    risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
+                    conviction=conviction, setup_playbook=setup_playbook,
+                    eod_flatten=_route_eod_flatten, regime_state=ev.regime_state_used,
+                )
     else:
         entered = shadow_book.consider_entry(
             candidate, snap, would_trigger=True, now=now,
@@ -1911,6 +2007,7 @@ def _dry_run_entry(
     if watch is not _pre_retest_watch:
         _intent_demoted_by = "retest_pending"  # C1c 리테스트 대기 강등 provenance(측정 무결)
     # 최종 WATCH 드롭 지점: live와 같은 helper·입력·순서(Conviction→C1b→C1c→loose).
+    _pre_loose_watch = watch
     watch, _loose_decision = apply_loose_entry(
         watch,
         grade=conviction.grade,
@@ -1930,6 +2027,12 @@ def _dry_run_entry(
         params=obs.loose_entry_params,
     )
     _entry_meta = {"loose_entry": _loose_decision.to_meta()}
+    if _loose_decision.loose:
+        # Preserve the exact watcher route that loose promoted.  Shadow may be unable to assemble
+        # the multi-leg plan after sizing/tick rounding; in that case it must restore only this
+        # pre-existing fillable route, never invent a new intent.
+        _entry_meta["loose_entry"]["original_trigger_intent"] = _pre_loose_watch.intent.value
+        _entry_meta["loose_entry"]["original_limit_price"] = _pre_loose_watch.limit_price
     triggering = watch.intent in _TRIGGERING_INTENTS
     # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
     # ③-b: primary_override 지정 시 그 setup 의 전략으로 stop_source 해석(2차 setup 은 자기 전략 stop).
@@ -2273,6 +2376,7 @@ def run_observe_loop(
     alert: Callable[[str], None] | None = None,
     reloader_failed: Callable[[], bool] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
+    availability_sink: Callable[[ObserveReport, datetime], None] | None = None,
     shadow_book: ShadowBook | None = None,
     notify_transition: Callable[[str], None] | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(observe_once 로 전달·None=미배선)
@@ -2441,6 +2545,8 @@ def run_observe_loop(
                 )
         else:
             consecutive_pass_failures = 0
+            if availability_sink is not None:
+                safe_fire(availability_sink, report, now_fn(), logger=log)
             reports.append(report)
             if dashboard_sink is not None:
                 # 감시 실효 후속(2026-07-20): 항상-폴된 시나리오 감시 심볼의 이번 패스 가격을 marks 로
@@ -2584,14 +2690,21 @@ class ScenarioQueueReloader:
 
 
     def watching_symbols(self) -> list[str]:
-        """감시(pre-position: WATCH/APPROACH/TRIGGERED/RETEST_ARMED/BAND_WAIT) 중인 심볼 — 폴링 합류용.
+        """시세 폴링 합류용 심볼 = **terminal 이 아닌 모든 시나리오**(pre-position + 제출 + 체결).
 
         2026-07-20 실사고: watch 집합이 held+shadow+오늘후보+sweep 뿐이라, 스윙 시나리오(수일 생존)가
-        다음날 후보 파일에서 빠지면 **시세 폴링 0 → 트리거 평가 0 → 승격 불가**인데 화면은 "감시 중"
-        표시(큐 10건 중 4건이 이 상태로 실증 — 078930/011070/217590/089860 현재가 공백). 실패는
-        빈 리스트(fail-soft — 감시 합류 실패가 관찰 패스를 죽이면 본말전도)."""
+        다음날 후보 파일에서 빠지면 시세 폴링 0 → 트리거 평가 0 → 승격 불가인데 화면은 "감시 중" 표시.
+
+        2026-07-22 실사고(같은 병의 SUBMITTED 판): 폴링 소스가 ``_records_fn``(= ``records_watching`` =
+        pre-position only)이라, 종목이 ``SUBMITTED_LEG1`` 이 되는 순간 폴링에서 빠져 **시세 갱신 정지
+        → shadow 체결 판정 불가 → SUBMITTED 영구 고착(좀비)**, 화면엔 "진입 후"인데 현재가 빈칸
+        (002020/261520/012690 실증). 폴링은 리로더(pre-position)와 다른 관심사다 — 제출·체결된
+        레코드도 살아있는 한 시세를 받아야 트리거·관리·현재가가 산다. 그래서 폴링은 store 의
+        ``symbols_live_for_polling``(non-terminal 전체)을 **직결**로 쓴다. 리로더 경로(``current`` →
+        ``_records_fn`` = records_watching)는 그대로 두어 재진입 double-fire 방지를 유지한다.
+        실패는 빈 리스트(fail-soft — 폴링 합류 실패가 관찰 패스를 죽이면 본말전도)."""
         try:
-            return list(dict.fromkeys(r.symbol for r in self._records_fn()))
+            return self._store.symbols_live_for_polling()
         except Exception:
             return []
 
@@ -2619,21 +2732,37 @@ class ScenarioQueueReloader:
                 self._last_load_failed = True  # P1-5: flag for the health consumer
                 return []  # pause entries this tick; signature untouched -> retried next poll
             self._cache = [r.to_candidate_view() for r in records]
-            # D3: rebuild the (symbol, primary_playbook) → scenario_id side-map in the SAME reload
-            # (no extra disk read, candidate_view untouched). Keep-first on a (symbol, playbook)
-            # collision (enqueue dedups active records per symbol x playbook, so this is defensive) +
-            # debug log so a same-key duplicate is visible, never silently dropped.
+            # D3: rebuild the (symbol, primary_playbook) → scenario_id side-map.
+            # ⚠️ SH-8.19: side_map is the fire-routing lookup (leg1 AND leg2 idempotency via
+            # scenario_id_for → fire_entry → record_fire). It must include SUBMITTED_LEG1 so a leg2
+            # attempt still maps to its queue record and hits record_fire's idempotency; sourcing it
+            # from `records` (= records_watching, pre-position only) dropped SUBMITTED_LEG1, letting
+            # leg2 bypass the queue guard (fail-OPEN order_loop marker was the only barrier). The
+            # candidate_view (_cache, re-injection) stays pre-position only above — the two roles are
+            # physically split so widening fire-routing never re-injects a fired record as a new entry.
+            # Keep-first on a (symbol, playbook) collision + debug log (never silently dropped).
+            # ⚠️ SH-8.19b 축 이중 인덱싱(2026-07-22): fire 라우팅 호출부가 두 축을 쓴다 — leg1 은
+            # **playbook**(fire_playbook/_primary_pb, order_loop.py:3570·4365), leg2 는 **strategy_id**
+            # (trig.strategy_id, :6481). 두 문자열은 레지스트리 전체에서 서로소다(예 INTRADAY_ORB vs
+            # S01_orb · strategy_id==playbook 인 spec 0건). side_map 을 playbook 키로만 빌드하면 leg2
+            # 조회가 항상 miss → fire_entry 가 "큐 무관"으로 return True → leg2 큐 idempotency 완전 no-op
+            # (SH-8.19b safety 검수가 적발). 그래서 각 record 를 **(symbol,playbook)과 (symbol,strategy_id)
+            # 두 키로** 등록해 어느 축으로 와도 같은 scenario_id 로 해석한다(서로소라 충돌 0·leg2 호출부
+            # 무변경). strategy_id = resolve_strategy(playbook).strategy_id.
             side_map: dict[tuple[str, str], str] = {}
-            for r in records:
-                key = (r.symbol, r.playbook)
-                if key in side_map:
-                    log.debug(
-                        "scenario_side_map_dup",
-                        extra={"symbol": r.symbol, "playbook": r.playbook,
-                               "kept": side_map[key], "dropped": r.scenario_id},
-                    )
-                    continue
-                side_map[key] = r.scenario_id
+            for r in self._store.records_fireable():
+                spec = resolve_strategy(r.playbook) if r.playbook else None
+                axes = [r.playbook] + ([spec.strategy_id] if spec is not None else [])
+                for axis in axes:
+                    key = (r.symbol, axis)
+                    if key in side_map:
+                        log.debug(
+                            "scenario_side_map_dup",
+                            extra={"symbol": r.symbol, "axis": axis,
+                                   "kept": side_map[key], "dropped": r.scenario_id},
+                        )
+                        continue
+                    side_map[key] = r.scenario_id
             self._side_map = side_map
             self._signature = sig
             self._loaded = True
@@ -2712,7 +2841,16 @@ class ScenarioQueueReloader:
             log.debug("scenario_entry_unmapped", extra={"symbol": symbol, "playbook": playbook})
             return True  # 큐 무관 후보 — 기존 거동 유지(결정불변)
         try:
-            self._store.mark_triggered(sid, at=now.isoformat())
+            # ⚠️ SH-8.19b(2026-07-22): leg 별로 fire 前 상태가 다르다. leg1 은 pre-position 이라
+            # ``mark_triggered`` 로 TRIGGERED 를 만든 뒤 ``record_fire(LEG1)``(record_fire 가 TRIGGERED
+            # 요구·R4 zone 도달 전 발주 금지). **leg2 는 이미 SUBMITTED_LEG1**(leg1 발화로 TRIGGERED 를
+            # 지나 제출됨)이라 ``record_fire(LEG2)`` 가 SUBMITTED_LEG1 을 출발로 받는다 — 여기서
+            # ``mark_triggered`` 를 부르면 SUBMITTED_LEG1→TRIGGERED **불법 전이**(전이표)로 ScenarioStateError
+            # → 모든 정상 leg2 가 차단된다. 그래서 leg2 는 mark_triggered 를 건너뛰고 record_fire 로 직행한다.
+            # 멱등 방어(이미 fired 된 leg → newly=False)는 record_fire 첫 줄이라 mark_triggered 와 무관하게
+            # 작동한다. side_map 확대(records_fireable · SH-8.19)로 SUBMITTED_LEG1 sid 가 이제 해석된다.
+            if leg == LEG1:
+                self._store.mark_triggered(sid, at=now.isoformat())
             _, newly = self._store.record_fire(sid, leg, now=now)
             self._invalidate_state_cache()  # SA-2: fire 로 상태 전이 → 캐시 무효화(freshness)
         except (ScenarioStateError, ScenarioStoreError, KeyError, OSError) as exc:
@@ -2733,7 +2871,7 @@ class ScenarioQueueReloader:
     ) -> bool:
         """S5-4 step3: 체결로 포지션이 성립하면 그 시나리오를 관리층에 인계(MANAGED terminal evict).
 
-        pre-position 이 아닌 **ENTERED_\\*** 레코드(records_pending_reconcile)에서 (symbol, playbook) 로
+        pre-position 이 아닌 **SUBMITTED_\\*/legacy ENTERED_\\*** 레코드에서 (symbol, playbook) 로
         찾아 handoff 한다 — fire 후 side_map(pre-position)엔 없으므로 별도 조회. 매핑 없음/이미 evict =
         no-op(True 반환은 '처리 완료'). 실패(오류/불법 상태) = False + 로그(포지션 관리엔 무영향 — 큐 정리층).
         """
@@ -2752,22 +2890,21 @@ class ScenarioQueueReloader:
         return True
 
     def _entered_scenario_id_for(self, symbol: str, playbook: str | None) -> str | None:
-        """ENTERED_* 레코드(포지션 有) 중 (symbol, playbook) 매칭의 scenario_id. side_map(pre-position)
-        과 분리 — fire 후 레코드는 records_watching 에서 빠지므로 pending_reconcile 에서 찾는다."""
+        """SUBMITTED/legacy ENTERED 중 (symbol, playbook) 매칭 scenario_id. 이름은 하위호환."""
         for r in self._store.records_pending_reconcile():
             if r.symbol == symbol and (playbook is None or r.playbook == playbook):
                 return r.scenario_id
         return None
 
     def pending_reconcile_records(self) -> list[ScenarioRecord]:
-        """S5-4 step4 boot: 진입 後(ENTERED_*) 레코드 — 실포지션 대조 대기(무보호 고아 방지)."""
+        """S5-4 boot: 제출 후 레코드 — 실포지션/working 주문 대조 대기."""
         return self._store.records_pending_reconcile()
 
     def void_orphan_entry(
         self, symbol: str, playbook: str | None, *, now: datetime,
         reason: str = "orphan_no_position",
     ) -> bool:
-        """ENTERED_* 고아 마커를 ABORTED 로 정리. 매핑 없음/실패 = False."""
+        """SUBMITTED/legacy ENTERED 고아 마커를 ABORTED 로 정리. 매핑 없음/실패=False."""
         sid = self._entered_scenario_id_for(symbol, playbook)
         if sid is None:
             return False
@@ -2786,14 +2923,14 @@ class ScenarioQueueReloader:
         self,
         real_symbols: frozenset[str] | set[str],
         *,
+        submitted_symbols: frozenset[str] | set[str] = frozenset(),
         now: datetime,
         alert: Callable[[str], None] | None = None,
     ) -> tuple[int, int]:
-        """S5-4 step4 boot: ENTERED_* 큐 레코드를 실보유 심볼과 대조.
+        """S5-4 boot: SUBMITTED/legacy ENTERED 레코드를 실보유·working 주문과 대조.
           · 일치(실포지션 존재) → ``handoff_to_manage`` (MANAGED terminal evict) — 정상 인계.
-          · 불일치(체결 마커는 있으나 포지션 없음) → 경보 1회 + ``void_orphan_entry``(ABORTED 정리).
-            fire-after-save 후 consider_* 거절(STOP_TOO_WIDE 등) residual — 영구 잔류·매 부팅 경보 금지.
-            reloader 는 ENTERED 를 재주입하지 않으므로 double-fire 는 구조적으로 불가.
+          · submitted 일치 → 미체결 상태 유지(체결/거절을 발명하지 않음).
+          · 둘 다 불일치 → 경보 1회 + ``void_orphan_entry``(ABORTED 정리).
         실포지션 안전(무보호/naked)은 order boot 의 ``boot_rehydrate_or_halt`` 가 이미 담당한다. 이 메서드는
         **큐 원장** 정리·고아 표면화 전용. ``(handed_off, orphaned)`` 반환."""
         handed = orphaned = 0
@@ -2801,6 +2938,8 @@ class ScenarioQueueReloader:
             if rec.symbol in real_symbols:
                 if self.handoff_managed(rec.symbol, rec.playbook, now=now):
                     handed += 1
+            elif rec.symbol in submitted_symbols:
+                continue  # durable working order: neither fill nor orphan is proven yet
             else:
                 orphaned += 1
                 log.error(
@@ -3183,7 +3322,14 @@ def main(argv: list[str] | None = None) -> None:
     # (BackgroundNotifier daemon thread; the loop never blocks on network). Disabled-gracefully without
     # token/chat_id (no-op). Carries the AC-7 reload-health alert. timeout=4.0 bounds each background
     # POST under flush()'s 10s exit budget (a slow final send must finish before exit, not be lost).
-    notifier = BackgroundNotifier(TelegramNotifier.from_settings(settings, timeout=4.0))
+    from trade.infra.delivery_receipt import make_delivery_receipt_sink
+
+    notifier = BackgroundNotifier(
+        TelegramNotifier.from_settings(settings, timeout=4.0),
+        receipt=make_delivery_receipt_sink(
+            runtime.partition.log_dir / "telegram_delivery_receipts.jsonl"
+        ),
+    )
     alert = make_alert_sink(
         durable_log=runtime.partition.log_dir / _ALERT_LOG_NAME,
         notify=notifier.send,
@@ -3250,7 +3396,10 @@ def main(argv: list[str] | None = None) -> None:
     # 상황인지 컨텍스트(flow_V2/manage/plan.md): 섹터 상대 RS lookup 을 최신 완료 세션 anchor 로 boot
     # 1회 build(전일 RS·day-cached). manage 시점 caller 가 심볼별 정규화해 exit_forecast sector_bias
     # 축으로 주입 → 애매한 결정 경계(손절 애매·불타기 여유)에서만 tiebuffer. fail-soft(None=inert).
-    _sector_rs_lookup = build_sector_rs_lookup_for_session(utc_now(), settings.get("MARKET", "KR") or "KR")
+    _sector_rs_lookup = build_sector_rs_lookup_for_session(
+        utc_now(), settings.get("MARKET", "KR") or "KR",
+        settings=settings,   # SH-8.15: 업종 분류 KIS 1차(마스터) — 이름 스윕용 quote client 조립
+    )
     obs = build_observe_runtime(
         runtime,
         finding_sink=lambda rec: append_dated_jsonl(reconcile_log, rec),  # D4 날짜파티션(at_utc 자기-라우팅)
@@ -3340,7 +3489,49 @@ def main(argv: list[str] | None = None) -> None:
     # 파일을 order_loop/discord/operator 가 공유. observe(shadow)도 kill 을 관측해 대시보드 표시 + 진입 게이트 반영.
     _kill_switch_path = (Path(state_root) / "kill_switch.json").resolve()
     # P1-2: per-pass liveness heartbeat at <DATA_STATE_DIR>/heartbeat_observe.json (shared root).
-    heartbeat = make_heartbeat_writer(state_root, "observe", env=runtime.config.env)
+    availability_root = runtime.partition.log_dir
+    heartbeat = make_heartbeat_writer(
+        state_root,
+        "observe",
+        env=runtime.config.env,
+        availability_root=availability_root,
+    )
+    from trade.infra.runtime.availability import (
+        AvailabilityInputs,
+        write_availability_inputs,
+    )
+
+    def _write_availability(report: ObserveReport, completed_at: datetime) -> None:
+        from trade.infra.runtime.runtime_manifest import (
+            DESIRED_RUNNING,
+            read_runtime_manifest,
+        )
+
+        active_manifest = read_runtime_manifest(state_root)
+        if (
+            active_manifest is None
+            or active_manifest.pid != os.getpid()
+            or active_manifest.desired_state != DESIRED_RUNNING
+        ):
+            return
+        write_availability_inputs(
+            availability_root,
+            "observe",
+            AvailabilityInputs(
+                latest_data_at_utc=report.oldest_snapshot_at_utc,
+                reconcile_completed_at_utc=completed_at.astimezone(UTC).isoformat(),
+                reconcile_blocking_count=report.reconcile_blocking_count,
+                reconcile_divergence_count=report.reconcile_divergence_count,
+                order_attempts=report.orders_submitted,
+                outstanding_orders=report.outstanding_orders,
+                order_rtt_ms=(),
+                order_telemetry_complete=(
+                    report.orders_submitted == 0 and report.outstanding_orders is not None
+                ),
+                order_rtt_limit_ms=settings.get_float("ORDER_RTT_LIMIT_MS", 5_000.0),
+            ),
+            boot_id=active_manifest.boot_id,
+        )
     # DASH-4: accumulate per-candidate '왜 진입 안 됐나' per trading day under
     # <state_root>/observation_history/<date>.json. Disk is the accumulator (load→update→save each
     # pass) so a restart resumes the day; multiple days build the time series the operator wants and
@@ -3428,6 +3619,12 @@ def main(argv: list[str] | None = None) -> None:
     shadow_sizing = load_shadow_sizing_context(settings)
     shadow_sizing_params = shadow_sizing.sizing_params
     _retest = load_retest_knobs(settings)
+    policy_lineage = resolve_policy_lineage(
+        settings,
+        state_root,
+        code_fingerprint=current_code_fingerprint(),
+        now_iso=utc_now_iso(),
+    )
     shadow_book = ShadowBook(
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)
         run_id=runtime.run_id,
@@ -3522,18 +3719,18 @@ def main(argv: list[str] | None = None) -> None:
         # 구조·ATR 조건부 leg 좌표). False = 전 종목 구좌표(완전 구거동). placement None 이면 자동 구좌표 폴백
         # 이라 부진 시 격리(진입 기회 상실 0). shadow-only(order_loop 무접촉).
         dynamic_placement_enabled=settings.get_bool("LADDER_DYNAMIC_PLACEMENT", True),
+        policy_lineage=policy_lineage,
     )
 
     # S5-4 step4 boot reconcile: ShadowBook._restore() 로 복원된 반사실 포지션과 ENTERED_* 큐 레코드를 대조
     # — 일치=handoff(evict), 불일치(fired인데 포지션 없음)=경보+수동검토(재발주 금지). shadow_book 이 이미
     # 포지션을 복원한 뒤 실행(그렇지 않으면 false-orphan). live order boot 의 reconcile 과 대칭.
-    # 실보유 = 포지션 + pending limit + plan(사다리 미체결). plan/pending 도 fire-after-fill 마커가
-    # 붙을 수 있어 포지션-only 대조면 false-orphan void 가 난다.
+    # 실보유와 미체결 제출은 의미가 다르다. pending/plan 을 실포지션으로 넘기면 SUBMITTED 를 MANAGED 로
+    # 조기 제거하므로 별도 집합으로 대조한다.
     candidate_reloader.reconcile_pending(
-        frozenset(
-            shadow_book.open_symbols()
-            + shadow_book.pending_symbols()
-            + shadow_book.plan_symbols()
+        frozenset(shadow_book.open_symbols()),
+        submitted_symbols=frozenset(
+            shadow_book.pending_symbols() + shadow_book.plan_symbols()
         ),
         now=utc_now(), alert=alert,
     )
@@ -3576,6 +3773,7 @@ def main(argv: list[str] | None = None) -> None:
         entry_ledger=candidate_reloader,
         alert=alert,                                          # P1-1/P1-5: → durable log + Telegram
         heartbeat=heartbeat,                                 # P1-2: per-pass liveness stamp
+        availability_sink=_write_availability,
         shadow_book=shadow_book,                             # D0: counterfactual lifecycle (no orders)
         # 2.6-⑥ kill-switch 소스 배선: order_loop(order_loop.py:3442)처럼 매 패스 kill_switch.json 을 fail-safe
         # 재읽기 → 대시보드 kill 표시 + shadow 진입 게이트(would_trigger 의 gate_allowed)가 실제 kill 을 반영.

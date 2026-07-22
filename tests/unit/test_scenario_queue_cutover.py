@@ -272,6 +272,46 @@ def test_side_map_maps_primary_playbook(tmp_path):
     assert reloader.scenario_id_for("999999", pb) is None            # symbol not queued
 
 
+def test_side_map_indexes_both_playbook_and_strategy_id_axis(tmp_path):
+    """⚠️ SH-8.19b 실경로: fire 라우팅이 두 축을 쓴다 — leg1=playbook · leg2=strategy_id.
+    side_map 이 두 축 모두로 같은 scenario_id 를 해석해야 leg2 큐 방벽이 실효(안 그러면 no-op).
+    safety 검수가 잡은 결함: leg2 만 strategy_id 를 넘기는데 side_map 이 playbook 키뿐이라 항상 miss."""
+    from trade.strategy.strategy_spec import resolve_strategy
+    _store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
+    pb = recs["000660"].playbook
+    sid = recs["000660"].scenario_id
+    spec = resolve_strategy(pb)
+    assert spec is not None and spec.strategy_id != pb        # 두 축이 서로 다른 문자열(전제)
+    assert reloader.scenario_id_for("000660", pb) == sid       # leg1 축(playbook)
+    assert reloader.scenario_id_for("000660", spec.strategy_id) == sid  # leg2 축(strategy_id) — 이제 HIT
+
+
+def test_fire_entry_leg2_hits_queue_idempotency_via_strategy_id(tmp_path):
+    """⚠️ SH-8.19b 실경로 E2E(검수 지적 테스트공백): leg1 발화로 SUBMITTED_LEG1 이 된 뒤,
+    leg2 를 **strategy_id 축**으로 fire_entry 하면 큐 record_fire idempotency 를 실제로 탄다.
+
+    · 첫 leg2 fire → True(newly·SUBMITTED_LEG2 커밋) · 둘째 → False(멱등 재발주 차단·fail-CLOSED).
+    · fire_entry 가 leg2 에서 mark_triggered 를 **스킵**해야 함(SUBMITTED_LEG1→TRIGGERED 불법전이
+      방지 — 안 그러면 정상 leg2 전량 차단). 이 테스트가 그 leg2-aware 경로를 실제로 구동한다."""
+    from trade.entry.scenario_queue import LEG1, LEG2, ScenarioState
+    from trade.strategy.strategy_spec import resolve_strategy
+    store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
+    rec = recs["000660"]
+    strat = resolve_strategy(rec.playbook).strategy_id
+
+    # leg1 발화 경로로 SUBMITTED_LEG1 만든다(playbook 축).
+    assert reloader.fire_entry("000660", rec.playbook, LEG1, now=_NOW) is True
+    reloader.current()  # side_map 재빌드(이제 SUBMITTED_LEG1 = records_fireable 포함·양축 인덱싱)
+    assert store.active_records()[0].state is ScenarioState.SUBMITTED_LEG1
+
+    # leg2 를 strategy_id 축으로 발화 — 실제 order_loop leg2 게이트가 넘기는 축.
+    assert reloader.fire_entry("000660", strat, LEG2, now=_NOW) is True   # 최초 fire → 발주 진행
+    assert store.active_records()[0].state is ScenarioState.SUBMITTED_LEG2
+    # 재시도 = 멱등 차단(fail-CLOSED) — 마커 유실돼도 큐가 이중매수 봉쇄.
+    reloader.current()
+    assert reloader.fire_entry("000660", strat, LEG2, now=_NOW) is False
+
+
 def test_fire_entry_unmapped_returns_true(tmp_path):
     _store, reloader, _recs = _ledger(tmp_path, _holding_candidate("000660"))
     # unmapped (symbol not queued) → True: 큐 무관 후보는 기존 거동(발주 진행)·큐 무접촉.
@@ -324,6 +364,18 @@ def test_reconcile_pending_handoff_matches_and_voids_orphan(tmp_path):
     assert len(alerts) == 1 and "005930" in alerts[0]
     # handed-off (000660) evicted; orphan (005930) voided (no permanent ENTERED residue).
     assert store.records_pending_reconcile() == []
+
+
+def test_reconcile_pending_keeps_submitted_order_until_fill_is_confirmed(tmp_path):
+    store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
+    reloader.fire_entry("000660", recs["000660"].playbook, "leg1", now=_NOW)
+
+    handed, orphaned = reloader.reconcile_pending(
+        set(), submitted_symbols={"000660"}, now=_NOW
+    )
+
+    assert (handed, orphaned) == (0, 0)
+    assert {rec.symbol for rec in store.records_pending_reconcile()} == {"000660"}
 
 
 def test_void_orphan_entry_aborts_entered_without_position(tmp_path):

@@ -137,6 +137,18 @@ def _router(
                 200,
                 json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": _output2()},
             )
+        if "inquire-daily-ccld" in path:
+            row = next((r for r in holdings_box["rows"] if r["pdno"] == SYM), None)
+            held = int(row["hldg_qty"]) if row is not None else 0
+            filled = max(0, min(50, held - 100))
+            avg_fill = 0.0
+            if filled and row is not None:
+                avg_fill = (float(row["pchs_avg_pric"]) * held - 70000.0 * 100) / filled
+            odno = request.url.params.get("ODNO", "0000117057")
+            return httpx.Response(200, json={"rt_cd": "0", "output1": [{
+                "odno": odno, "ord_qty": "50", "tot_ccld_qty": str(filled),
+                "rmn_qty": str(50 - filled), "avg_prvs": str(avg_fill), "cncl_yn": "N",
+            }], "output2": {}})
         if "inquire-price" in path:
             if price is None:
                 return httpx.Response(200, json={"rt_cd": "0", "output": {}})
@@ -361,25 +373,36 @@ def test_deferred_sell_fill_closes_and_realizes(tmp_path):
     assert report.mtm_realized_krw == pytest.approx(-21567.0)
 
 
-def test_pyramid_add_submits_buy_and_grows_position(tmp_path):
-    """M-4 live 배선(P6-4/5): manage() ADD -> 추가 BUY 제출 + 포지션 관측가 즉시 grow(shadow 동형·EXIT SELL
-    0). 상세 분기(게이트·크래시·1R 불변·raise-only)는 tests/unit/test_live_pyramid_add.py 참조."""
+def test_pyramid_add_submits_buy_then_grows_on_balance_fill(tmp_path):
+    """M-4 live: manage ADD submits once; ACK leaves the Position unchanged and the next broker
+    balance delta applies the fill-derived grow. EXIT SELL remains zero."""
     # TP1_LOCKED, current_stop 69000(미상향), high_water 70500, price 71500 = new high, MFE 2.5R
     # (>= arm 1.0), below TP2 72000 -> manage() returns ADD. qty 100 -> add 50.
-    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 100)], price=71500.0)
+    runtime, rt, holdings_box, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 100)], price=71500.0
+    )
     pos = _position(
         qty=100, current_stop=69000.0, high=70500.0, state=PositionState.TP1_LOCKED,
     )
     managed = {SYM: pos}
-    report = order_tick(runtime, rt, managed, account_equity=100_000_000.0, now=_FRI_MIDDAY)
+    ledger = LoopLedger()
+    report = order_tick(
+        runtime, rt, managed, account_equity=100_000_000.0, now=_FRI_MIDDAY, ledger=ledger
+    )
 
     ev = report.manage_evals[SYM]
     assert ev.action == PositionAction.ADD.value and ev.would_exit is False
     assert report.exits_submitted == 0                  # no SELL
     assert report.adds_submitted == 1                   # ONE add BUY submitted
     assert report.pyramid_add_submissions[SYM].submitted is True
+    assert _lk.get(managed, SYM).qty_open == 100
+    assert SYM in ledger.pyramid_add_markers
+    holdings_box["rows"] = [_balance_row(SYM, 150, avg=70500.0)]
+    order_tick(
+        runtime, rt, managed, account_equity=100_000_000.0, now=_FRI_MIDDAY, ledger=ledger
+    )
     grown = _lk.get(managed, SYM)
-    assert grown.qty_open == 150 and grown.pyramid_count == 1  # grew in place this tick
+    assert grown.qty_open == 150 and grown.pyramid_count == 1
     assert grown.current_stop > 69000.0                  # total-1R stop RAISED
     # the add BUY is NOT in the OSM (reconciler trap avoidance)
     assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.BUY]

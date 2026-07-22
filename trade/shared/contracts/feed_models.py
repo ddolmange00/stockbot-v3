@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 # S2-1/F-2(PLAN §6-1): PRICED 스냅샷 나이 상한(초)의 기본값 — **나이 게이트 단일 소스**.
@@ -40,6 +41,16 @@ class PriceSnapshot:
     # KR 어댑터) → VI 게이트는 fail-open(미탐지가 진입 차단으로 새지 않게). 단일가 구간엔 시장가 체결이
     # 불가하므로 진입 발화를 이번 틱 보류한다(soft — 셋업은 유지). research/03 §4-3.
     vi_active: bool | None = None
+    # SH-4.1a: current-session KRX price-band truth from KIS inquire-price. These are NOT
+    # historical KeyLevels: they describe today's executable exchange band. ``None`` means the
+    # provider did not supply/parse the field and must never be treated as zero.
+    session_upper_limit: float | None = None
+    session_lower_limit: float | None = None
+    session_reference_price: float | None = None
+    # Best-level residual quantities from inquire-asking-price. Zero is a material observation
+    # (opposite side absent at the price limit); None is unknown/provider unavailable.
+    best_bid_qty: float | None = None
+    best_ask_qty: float | None = None
 
     def has_finite_price(self) -> bool:
         return math.isfinite(self.price) and self.price > 0.0
@@ -72,6 +83,74 @@ class PriceSnapshot:
             return (ref - ts).total_seconds()
         except (TypeError, OverflowError):
             return None
+
+
+class PriceLimitState(StrEnum):
+    """Current-session exchange-band execution state.
+
+    A limit price alone is insufficient to call a lock: the executable opposite-side residual
+    quantity must be observed as zero. Missing depth remains UNKNOWN so callers cannot fabricate
+    a lock or a fill from absent order-book data.
+    """
+
+    TRADABLE = "tradable"
+    UPPER_LOCK = "upper_lock"
+    LOWER_LOCK = "lower_lock"
+    UNKNOWN = "unknown"
+
+
+class FillFidelity(StrEnum):
+    """How much executable-size truth supported a shadow fill."""
+
+    L1_CAPPED = "L1_CAPPED"
+    UNKNOWN_DEPTH = "UNKNOWN_DEPTH"
+    LOCKED = "LOCKED"
+
+
+def l1_executable_qty(
+    snapshot: PriceSnapshot, *, side: str, requested_qty: int,
+) -> tuple[int, FillFidelity]:
+    """Return the executable quantity supported by the observed opposite-side L1.
+
+    A known L1 residual is only evidence for that many shares, never for deeper book liquidity.
+    Missing depth preserves the historical full-fill model but labels it UNKNOWN_DEPTH so consumers
+    cannot mistake that compatibility fallback for measured depth.
+    """
+    if requested_qty < 1:
+        return 0, FillFidelity.UNKNOWN_DEPTH
+    raw = snapshot.best_ask_qty if side.upper() == "BUY" else snapshot.best_bid_qty
+    if raw is None or not math.isfinite(raw) or raw < 0.0:
+        return requested_qty, FillFidelity.UNKNOWN_DEPTH
+    qty = min(requested_qty, max(0, math.floor(raw)))
+    return qty, (FillFidelity.LOCKED if qty == 0 else FillFidelity.L1_CAPPED)
+
+
+def classify_price_limit_state(snapshot: PriceSnapshot) -> PriceLimitState:
+    """Classify upper/lower lock from current price-band and L1 residual quantity truth."""
+
+    price = snapshot.price
+    upper = snapshot.session_upper_limit
+    lower = snapshot.session_lower_limit
+    reference = snapshot.session_reference_price
+    if not all(
+        value is not None and math.isfinite(value) and value > 0.0
+        for value in (price, upper, lower, reference)
+    ):
+        return PriceLimitState.UNKNOWN
+    assert upper is not None and lower is not None and reference is not None
+    if not lower < reference < upper:
+        return PriceLimitState.UNKNOWN
+    if math.isclose(price, lower, rel_tol=0.0, abs_tol=1e-9):
+        bid_qty = snapshot.best_bid_qty
+        if bid_qty is None or not math.isfinite(bid_qty):
+            return PriceLimitState.UNKNOWN
+        return PriceLimitState.LOWER_LOCK if bid_qty <= 0.0 else PriceLimitState.TRADABLE
+    if math.isclose(price, upper, rel_tol=0.0, abs_tol=1e-9):
+        ask_qty = snapshot.best_ask_qty
+        if ask_qty is None or not math.isfinite(ask_qty):
+            return PriceLimitState.UNKNOWN
+        return PriceLimitState.UPPER_LOCK if ask_qty <= 0.0 else PriceLimitState.TRADABLE
+    return PriceLimitState.TRADABLE
 
 
 @runtime_checkable

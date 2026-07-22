@@ -31,6 +31,8 @@ from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.order_loop import (
     LoopLedger,
     _build_ladder_for_candidate,
+    _committed_open_risk_krw,
+    _finish_ladder_marker,
     _grow_ladder_position,
     boot_rehydrate_or_halt,
     build_order_runtime,
@@ -45,6 +47,7 @@ from trade.manage.position_store import (
     PyramidAddMarker,
     RuntimeState,
 )
+from trade.risk.risk_engine import RiskEngine, RiskParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -149,6 +152,22 @@ def _router(*, holdings_box, price_box, equity=_EQ):
             return httpx.Response(
                 200, json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": summary},
             )
+        if "inquire-daily-ccld" in path:
+            odno = request.url.params.get("ODNO", "0000117057")
+            second_rung = odno == "0000117058"
+            base_qty, order_qty, base_avg = (
+                (42, 10, 73500.0) if second_rung else (21, 21, 75000.0)
+            )
+            row = next((r for r in holdings_box["rows"] if r["pdno"] == SYM), None)
+            held = int(row["hldg_qty"]) if row is not None else 0
+            filled = max(0, min(order_qty, held - base_qty))
+            avg_fill = 0.0
+            if filled and row is not None:
+                avg_fill = (float(row["pchs_avg_pric"]) * held - base_avg * base_qty) / filled
+            return httpx.Response(200, json={"rt_cd": "0", "output1": [{
+                "odno": odno, "ord_qty": str(order_qty), "tot_ccld_qty": str(filled),
+                "rmn_qty": str(order_qty - filled), "avg_prvs": str(avg_fill), "cncl_yn": "N",
+            }], "output2": {}})
         if "inquire-price" in path:
             if price is None:
                 return httpx.Response(200, json={"rt_cd": "0", "output": {}})
@@ -161,7 +180,10 @@ def _router(*, holdings_box, price_box, equity=_EQ):
                            "output1": {"bidp1": str(int(price - 50)), "askp1": str(int(price + 50))}},
             )
         if "order-cash" in path:
-            return httpx.Response(200, json=_ACK)
+            ack = dict(_ACK)
+            ack["output"] = dict(_ACK["output"])
+            ack["output"]["ODNO"] = "0000117058" if price <= 71500.0 else "0000117057"
+            return httpx.Response(200, json=ack)
         return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "?"})  # pragma: no cover
 
     return httpx.MockTransport(handler)
@@ -436,13 +458,21 @@ def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
     assert p1.current_stop >= 71200.0 - 1e-6
     assert p1.current_stop < 72000.0
     assert _lk.has(ledger.ladder_triggers, SYM)  # leg2 still armed
-    # tick3: price drops to leg2 (72000) → leg2 MARKET BUY 제출 + grow
+    # tick3: price drops to leg2 (72000) → leg2 MARKET BUY ACK, but no fill-derived grow yet.
     price_box["price"] = 72000.0
     r3 = order_tick(runtime, rt, managed, candidates=[_ladder_candidate()],
                     account_equity=_EQ, now=_FRI, ledger=ledger, dynamic_placement_enabled=False)
     row = r3.ladder_submissions[SYM]
     assert row.submitted is True and row.action == "leg2_fill" and row.qty == 21
     assert r3.ladder_legs_submitted == 1
+    assert _lk.get(managed, SYM).qty_open == 21
+    assert SYM in ledger.ladder_leg2_markers
+    assert _lk.has(ledger.ladder_triggers, SYM)
+
+    # tick4: broker balance proves 21 added shares and aggregate average 73,500 → now grow.
+    box["rows"] = [_balance_row(SYM, 42, avg=73500.0)]
+    order_tick(runtime, rt, managed, candidates=[_ladder_candidate()],
+               account_equity=_EQ, now=_FRI, ledger=ledger, dynamic_placement_enabled=False)
     grown = _lk.get(managed, SYM)
     # leg2 fills at OBSERVED price (72000 == leg2 plan price here) → parity numbers exact.
     assert grown.qty_open == 42
@@ -559,7 +589,90 @@ def test_leg2_gross_not_double_counted_with_partial_leg1_open_buy(tmp_path):
     # 이중계상이면 여기서 submitted=False·reason="gross_cap:104.9%>100.0%" (red).
     assert sub.submitted is True, f"leg2 blocked: {sub.reason}"
     assert sub.action == "leg2_fill"
-    assert _lk.get(managed, SYM).qty_open == 135 + 21  # grow 적용(부당 차단 없음)
+    assert _lk.get(managed, SYM).qty_open == 135  # ACK-only; balance confirmation owns grow
+    assert SYM in ledger.ladder_leg2_markers
+
+
+def test_ladder_unfilled_rungs_are_committed_in_portfolio_heat():
+    """Managed leg1 plus durable leg2/leg3 commitments all consume heat before submission."""
+    trig = replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=10)
+    ledger = LoopLedger(ladder_triggers={SYM: trig})
+    managed = {SYM: _armed_position()}
+    expected = 21 * 3800.0 + 21 * (72000.0 - 71200.0) + 10 * (71500.0 - 71200.0)
+    assert _committed_open_risk_krw(managed, ledger) == pytest.approx(expected)
+
+
+def test_same_symbol_marker_reduces_only_its_exact_strategy_ladder_heat():
+    trig_a = replace(_armed_trigger(), strategy_id="setup-a")
+    trig_b = replace(_armed_trigger(), strategy_id="setup-b")
+    pos_a = replace(_armed_position(), strategy_id="setup-a", qty_initial=25, qty_open=25)
+    pos_b = replace(_armed_position(), strategy_id="setup-b")
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=21, price=72000.0, expected_pyramid_count=1,
+        orig_qty_open=21, orig_entry_price=75000.0, strategy_id="setup-a",
+        trading_date=_TRADING_DATE, run_id="r", created_at_utc=NOW,
+    )
+    ledger = LoopLedger(
+        ladder_triggers={
+            make_position_key(SYM, "setup-a"): trig_a,
+            make_position_key(SYM, "setup-b"): trig_b,
+        },
+        ladder_leg2_markers={SYM: marker},
+    )
+    managed = {
+        make_position_key(SYM, "setup-a"): pos_a,
+        make_position_key(SYM, "setup-b"): pos_b,
+    }
+
+    expected_positions = 25 * 3800.0 + 21 * 3800.0
+    expected_pending = (21 - 4) * 800.0 + 21 * 800.0
+    assert _committed_open_risk_krw(managed, ledger) == pytest.approx(
+        expected_positions + expected_pending
+    )
+
+
+def test_finish_strategy_owned_ladder_never_falls_back_to_other_setup():
+    trig_b = replace(_armed_trigger(), strategy_id="setup-b")
+    key_b = make_position_key(SYM, "setup-b")
+    marker_a = PyramidAddMarker(
+        symbol=SYM, add_qty=21, price=72000.0, expected_pyramid_count=1,
+        orig_qty_open=21, orig_entry_price=75000.0, strategy_id="setup-a",
+        trading_date=_TRADING_DATE, run_id="r", created_at_utc=NOW,
+    )
+    ledger = LoopLedger(ladder_triggers={key_b: trig_b})
+
+    _finish_ladder_marker(ledger, marker_a)
+
+    assert ledger.ladder_triggers == {key_b: trig_b}
+
+
+def test_leg2_rechecks_committed_heat_before_submit(tmp_path):
+    """A touched rung is denied when current managed + planned ladder heat reaches the cap."""
+    runtime, rt, _box, _price_box = _rt(
+        tmp_path, rows=[_balance_row(SYM, 21, 75000.0)], price=72000.0
+    )
+    class _DenySink:
+        def __init__(self):
+            self.records = []
+
+        def record(self, record):
+            self.records.append(record)
+
+    deny = _DenySink()
+    rt = replace(
+        rt,
+        risk_engine=RiskEngine(RiskParams(portfolio_heat_limit_pct=0.48)),
+        deny_ledger=deny,
+    )
+    ledger = LoopLedger(ladder_triggers={SYM: _armed_trigger()})
+    managed = {SYM: _armed_position()}
+    report = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)
+    row = report.ladder_submissions[SYM]
+    assert row.submitted is False
+    assert row.reason.startswith("portfolio_heat:")
+    assert SYM not in ledger.ladder_leg2_markers
+    assert len(deny.records) == 1
+    assert deny.records[0].hard_block == "PORTFOLIO_HEAT"
 
 
 def test_leg2_reaped_when_position_exits(tmp_path):
@@ -605,7 +718,7 @@ def _armed_position() -> Position:
     return Position(
         run_id="r", symbol=SYM, entry_price=75000.0, initial_stop=71200.0, per_share_risk=3800.0,
         qty_initial=21, qty_open=21, current_stop=71200.0, high_water_price=75000.0,
-        state=PositionState.INITIAL_RISK,
+        state=PositionState.INITIAL_RISK, strategy_id="s0d_swing_pullback",
     )
 
 
@@ -682,11 +795,11 @@ def test_pre_grow_crash_marker_blocks_second_leg2(tmp_path):
                           re_adopt=(), clamp_and_block=(), surplus_block=(), drop=(),
                           halt_unattributable=(), quarantine_external=()))
     persist = _persist_closure(rt, managed, ledger, boot)
-    # tick1: leg2 fills + grows normally (marker recorded pre-broker, resolved on grow)
+    # tick1: broker ACK only; marker remains until balance proves fill.
     r1 = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger, persist_state=persist)
     assert r1.ladder_submissions[SYM].submitted is True
-    assert _lk.get(managed, SYM).qty_open == 42  # grown
-    assert SYM not in ledger.ladder_leg2_markers  # resolved on grow
+    assert _lk.get(managed, SYM).qty_open == 21
+    assert SYM in ledger.ladder_leg2_markers
 
 
 def test_marker_pending_blocks_re_fire(tmp_path):
@@ -714,12 +827,15 @@ def test_boot_recovers_crash_window_leg2_fill(tmp_path):
     marker = PyramidAddMarker(
         symbol=SYM, add_qty=21, price=72000.0, expected_pyramid_count=1, orig_qty_open=21,
         trading_date=_TRADING_DATE, run_id="r", created_at_utc=NOW,
+        strategy_id=trig.strategy_id, broker_order_no="0000117057", org_no="91252",
     )
     rt.position_store.save(RuntimeState(
         positions={SYM: pos}, declared_external=frozenset(),
         ladder_triggers={SYM: trig}, ladder_leg2_markers={SYM: marker},
     ))
-    boot = boot_rehydrate_or_halt(rt, holdings=(_holding(SYM, 42),), now=_FRI)
+    boot = boot_rehydrate_or_halt(
+        rt, holdings=(replace(_holding(SYM, 42), avg_price=73500.0),), now=_FRI
+    )
     assert SYM in boot.ladder_recovered
     grown = _lk.get(boot.managed, SYM)
     assert grown.qty_open == 42
@@ -727,6 +843,32 @@ def test_boot_recovers_crash_window_leg2_fill(tmp_path):
     assert grown.current_stop == pytest.approx(71200.0)  # plan_stop fixed
     assert not _lk.has(boot.ladder_triggers, SYM)  # trigger resolved (2-leg complete)
     assert SYM not in boot.ladder_leg2_markers
+
+
+def test_boot_recovers_partial_ladder_fill_and_keeps_remaining_marker(tmp_path):
+    """A partial leg2 balance delta is folded into the protected Position and remains pending."""
+    avg = (75000.0 * 21 + 72000.0 * 10) / 31
+    _runtime, rt, _box, _price_box = _rt(
+        tmp_path, rows=[_balance_row(SYM, 31, avg)], price=72000.0
+    )
+    pos = _armed_position()
+    trig = _armed_trigger()
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=21, price=72000.0, expected_pyramid_count=1, orig_qty_open=21,
+        trading_date=_TRADING_DATE, run_id="r", created_at_utc=NOW,
+        strategy_id=trig.strategy_id, broker_order_no="0000117057", org_no="91252",
+    )
+    rt.position_store.save(RuntimeState(
+        positions={SYM: pos}, declared_external=frozenset(),
+        ladder_triggers={SYM: trig}, ladder_leg2_markers={SYM: marker},
+    ))
+    boot = boot_rehydrate_or_halt(
+        rt, holdings=(replace(_holding(SYM, 31), avg_price=avg),), now=_FRI
+    )
+    assert _lk.get(boot.managed, SYM).qty_open == 31
+    assert SYM in boot.ladder_leg2_markers
+    assert _lk.has(boot.ladder_triggers, SYM)
+    assert SYM not in boot.ladder_recovered  # reserved for completed-rung recovery
 
 
 def test_boot_keeps_same_day_unfilled_leg2_marker(tmp_path):
@@ -1012,35 +1154,40 @@ def test_e2e_leg3_rearm_after_leg2_grow_then_final_fill(tmp_path):
     )
     ledger = LoopLedger()
     trig = replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=10)
-    ledger.ladder_triggers[SYM] = trig
+    ledger.ladder_triggers[make_position_key(SYM, trig.strategy_id)] = trig
     managed = {SYM: _armed_position()}
     # M-U7 leg2 forecast 게이트 우회: 이 e2e 는 leg3 rearm 사다리 역학(승격·마커 해소·grow 수학)을
     # 격리 검증한다. 언더워터 rung 터치 시 forecast 가 EXIT lean → 게이트가 leg2 add 를 정당하게 보류
     # (forecast_exit_block_leg2)하나, 그 게이트 자체는 test_leg2_forecast_* 소관이다. 기존 reap 테스트
     # (test_leg2_reaped_when_volume_gone)와 동형으로 forecast_gated=False 로 통과시킨다.
     _reap = ReapParams(forecast_gated=False)
-    # tick1: price 72000 = leg2 터치 → MARKET BUY·grow(21→42) → rearm(leg3 승격)
+    # tick1: price 72000 = leg2 터치 → MARKET BUY ACK; no grow/rearm before balance truth.
     r1 = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger,
                     reap_params=_reap)
     assert r1.ladder_submissions[SYM].submitted is True
     assert r1.ladder_submissions[SYM].action == "leg2_fill"
-    assert _lk.get(managed, SYM).qty_open == 42
-    assert _lk.has(ledger.ladder_triggers, SYM)  # disarm 아님 — rearm
-    t2 = _lk.get(ledger.ladder_triggers, SYM)
-    assert t2.leg1_price == pytest.approx(72000.0)   # 직전 rung = 앞당김 band 상단
-    assert t2.leg2_price == pytest.approx(71500.0)   # leg3 승격
-    assert t2.leg2_qty == 10
-    assert t2.leg3_price is None and t2.leg3_qty is None  # 소거(다음 rung 1개만)
-    assert SYM not in ledger.ladder_leg2_markers  # 마커 해소
-    # tick2: 잔고 42 동기 + price 71500 = 승격 rung 터치 → grow(42→52) → 트리거 해소
+    assert _lk.get(managed, SYM).qty_open == 21
+    assert SYM in ledger.ladder_leg2_markers
+    # tick2: balance 42 confirms leg2; SYNC grows/rearms, then price 71500 submits promoted leg3.
     box["rows"] = [_balance_row(SYM, 42, avg=73500.0)]
     price_box["price"] = 71500.0
     r2 = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger,
                     reap_params=_reap)
     assert r2.ladder_submissions[SYM].submitted is True
+    assert _lk.get(managed, SYM).qty_open == 42
+    t2 = _lk.get(ledger.ladder_triggers, SYM)
+    assert t2.leg1_price == pytest.approx(72000.0)   # 직전 rung = 앞당김 band 상단
+    assert t2.leg2_price == pytest.approx(71500.0)   # leg3 승격
+    assert t2.leg2_qty == 10
+    assert t2.leg3_price is None and t2.leg3_qty is None  # 소거(다음 rung 1개만)
+    assert SYM in ledger.ladder_leg2_markers  # promoted leg3 now awaits fill truth
+    # tick3: balance 52 confirms promoted rung; grow and final trigger retirement.
+    box["rows"] = [_balance_row(SYM, 52, avg=(73500.0 * 42 + 71500.0 * 10) / 52)]
+    order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger,
+               reap_params=_reap)
     grown = _lk.get(managed, SYM)
     assert grown.qty_open == 52
-    assert grown.current_stop == pytest.approx(71200.0)  # plan_stop 불변(raise-only)
+    assert grown.current_stop >= 71200.0  # plan_stop floor; same-tick manage may raise, never lower
     assert not _lk.has(ledger.ladder_triggers, SYM)  # 마지막 rung → 사다리 종료
 
 
@@ -1053,6 +1200,7 @@ def test_boot_crash_window_rearms_leg3_instead_of_dropping(tmp_path):
     marker = PyramidAddMarker(
         symbol=SYM, add_qty=21, price=72000.0, expected_pyramid_count=1, orig_qty_open=21,
         trading_date=_TRADING_DATE, run_id="r", created_at_utc=NOW,
+        strategy_id=trig.strategy_id, broker_order_no="0000117057", org_no="91252",
     )
     rt.position_store.save(RuntimeState(
         positions={SYM: pos}, declared_external=frozenset(),
@@ -1073,13 +1221,15 @@ def test_boot_crash_window_two_leg_trigger_still_resolved_pin(tmp_path):
     """파리티 pin: leg3 없는(2-leg) 트리거는 회복 grow 후 종전대로 해소(구거동 byte-동형) —
     기존 test_boot_recovers_crash_window_leg2_fill 과 동일 형상 재확인(S3 수정의 무영향 증명)."""
     _runtime, rt, _box, _price_box = _rt(tmp_path, rows=[_balance_row(SYM, 42, 73500.0)], price=72000.0)
+    trig = _armed_trigger()
     marker = PyramidAddMarker(
         symbol=SYM, add_qty=21, price=72000.0, expected_pyramid_count=1, orig_qty_open=21,
         trading_date=_TRADING_DATE, run_id="r", created_at_utc=NOW,
+        strategy_id=trig.strategy_id, broker_order_no="0000117057", org_no="91252",
     )
     rt.position_store.save(RuntimeState(
         positions={SYM: _armed_position()}, declared_external=frozenset(),
-        ladder_triggers={SYM: _armed_trigger()}, ladder_leg2_markers={SYM: marker},
+        ladder_triggers={SYM: trig}, ladder_leg2_markers={SYM: marker},
     ))
     boot = boot_rehydrate_or_halt(rt, holdings=(_holding(SYM, 42),), now=_FRI)
     assert SYM in boot.ladder_recovered

@@ -107,7 +107,7 @@ from trade.entry.retest import (
     _WICK_BODY_RATIO_DEFAULT as _RETEST_WICK_BODY_RATIO_DEFAULT,
 )
 from trade.entry.retest import load_retest_knobs
-from trade.entry.scenario_queue import LEG1, ScenarioState
+from trade.entry.scenario_queue import LEG1, LEG2, ScenarioState
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
     breakout_strength_ok,
@@ -248,6 +248,7 @@ from trade.risk.portfolio_gates import (
     cumulative_drawdown_breached,
     daily_loss_breached,
     gross_exposure_breached,
+    portfolio_heat_breached,
     stale_danger_zone,
     unrealized_mark_krw,
 )
@@ -272,7 +273,7 @@ from trade.shared.contracts.feed_models import (
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
-from trade.shared.kis.order_records import AccountCash, Holding
+from trade.shared.kis.order_records import AccountCash, Holding, OrderExecutionParseError
 from trade.shared.kis.transport import KisApiError
 from trade.shared.paths import (
     DATA_STATE_DIR,
@@ -301,6 +302,11 @@ from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.log_partition import append_dated_jsonl
 from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.policy_lineage import (
+    PolicyLineage,
+    current_code_fingerprint,
+    resolve_policy_lineage,
+)
 from trade.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
@@ -706,6 +712,9 @@ def build_order_runtime(
         from trade.observe.orchestration.live_providers import (
             build_sector_rs_lookup_for_session,
         )
+        # SH-8.15: 업종 분류는 KIS 마스터 1차. ``settings`` 미주입(LiveRuntime 은 Settings 를
+        # 들고 있지 않다) → 한글 업종명 **스윕만** 생략되고 분류 자체는 정상이다(마스터 zip 은
+        # 무인증 다운로드). 이름은 observe/scan 루프가 warm 해 둔 일 캐시를 공유해 읽는다.
         sector_rs_lookup = build_sector_rs_lookup_for_session(utc_now(), "KR")
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
@@ -809,6 +818,31 @@ def boot_rehydrate_or_halt(
     """
     state = rt.position_store.load()  # StateStoreError on corrupt/wrong-version (fail-loud)
     live_holdings = holdings if holdings is not None else tuple(rt.observe.client.get_balance())
+    # Resolve crash-window scale-ins from the exact ODNO row before the position-level rehydrate
+    # plan sees a surplus.  If the broker cannot return that row, reconciliation is a no-op and the
+    # existing surplus/HALT path remains authoritative.
+    _boot_managed = dict(state.positions)
+    _boot_ledger = LoopLedger(
+        pyramid_add_markers=dict(state.pyramid_add_markers),
+        ladder_triggers=dict(state.ladder_triggers),
+        ladder_leg2_markers=dict(state.ladder_leg2_markers),
+    )
+    _reconcile_scale_in_markers(
+        _boot_managed, _boot_ledger, live_holdings, client=rt.observe.client,
+    )
+    _odno_pyramid_recovered = frozenset(
+        set(state.pyramid_add_markers) - set(_boot_ledger.pyramid_add_markers)
+    )
+    _odno_ladder_recovered = frozenset(
+        set(state.ladder_leg2_markers) - set(_boot_ledger.ladder_leg2_markers)
+    )
+    state = replace(
+        state,
+        positions=dict(_boot_managed),
+        pyramid_add_markers=dict(_boot_ledger.pyramid_add_markers),
+        ladder_triggers=dict(_boot_ledger.ladder_triggers),
+        ladder_leg2_markers=dict(_boot_ledger.ladder_leg2_markers),
+    )
     plan = build_rehydrate_plan(state, live_holdings)
 
     if plan.requires_halt:
@@ -916,7 +950,7 @@ def boot_rehydrate_or_halt(
                 return _state_pos_by_key[_k]
         return state_pos_by_symbol.get(sym)  # 레거시 폴백(1:1)
 
-    pyramid_recovered: set[str] = set()
+    pyramid_recovered: set[str] = set(_odno_pyramid_recovered)
     surviving_markers: dict[str, PyramidAddMarker] = {}
     for sym, marker in state.pyramid_add_markers.items():
         bq = holding_by_symbol[sym].qty if sym in holding_by_symbol else 0
@@ -925,22 +959,22 @@ def boot_rehydrate_or_halt(
             if bq > 0:
                 surviving_markers[sym] = marker  # 재고는 기존 halt/naked 기계 소관 — 마커는 유지만
             continue  # bq == 0: orphan(포지션도 재고도 없음) → 해소
-        if pos_durable.pyramid_count >= marker.expected_pyramid_count:  # B1
+        _target_qty = marker.orig_qty_open + marker.add_qty
+        if (
+            pos_durable.pyramid_count >= marker.expected_pyramid_count
+            and pos_durable.qty_open >= _target_qty
+        ):  # B1: count alone is insufficient after a partial fill/reboot
             log.info("pyramid_marker_resolved_grow_durable", extra={"symbol": sym})
             continue
-        if bq == marker.orig_qty_open + marker.add_qty:  # B2 — 크래시-윈도우 add 전량 체결
-            grown = _grow_pyramid_position(pos_durable, marker.add_qty, marker.price)
-            if grown is not None:
-                managed[_position_key(grown)] = grown
-                blocked = blocked - {sym}  # plan 의 surplus_block 분류를 회복으로 대체
-                pyramid_recovered.add(sym)
-                log.info(
-                    "pyramid_marker_recovered_grow",
-                    extra={"symbol": sym, "qty": grown.qty_open, "stop": grown.current_stop,
-                           "pyramid_count": grown.pyramid_count},
-                )
-                continue
-            surviving_markers[sym] = marker  # grow 계약 위반(희귀) → 차단 유지(fail-safe)
+        _delta = bq - pos_durable.qty_open
+        if pos_durable.qty_open < bq <= _target_qty and _delta > 0:  # B2 — partial/full fill
+            # Balance is position-level: this delta may be a manual/other-setup BUY.  Without an
+            # ODNO-keyed execution row, attribution is unknown and automatic grow is forbidden.
+            surviving_markers[sym] = marker
+            log.critical(
+                "pyramid_marker_order_fate_unresolved",
+                extra={"symbol": sym, "odno": marker.broker_order_no, "balance_delta": _delta},
+            )
             continue
         if bq == marker.orig_qty_open:  # B3 — add 미체결
             if marker.trading_date != _today:
@@ -998,9 +1032,7 @@ def boot_rehydrate_or_halt(
 
     def _marker_trigger(sym: str, strat: str | None) -> LadderTrigger | None:
         if strat is not None:
-            _t = _state_trigger_by_key.get(make_position_key(sym, strat))
-            if _t is not None:
-                return _t
+            return _state_trigger_by_key.get(make_position_key(sym, strat))
         return state_trigger_by_symbol.get(sym)  # 레거시 폴백(1:1)
 
     ladder_recovered: set[str] = set()
@@ -1013,18 +1045,14 @@ def boot_rehydrate_or_halt(
                 surviving_leg2_markers[sym] = marker  # 재고는 halt/naked 기계 소관 — 마커 유지만
             continue
         trig = _marker_trigger(sym, marker.strategy_id)
-        if bq == marker.orig_qty_open + marker.add_qty and trig is not None:  # B2 — 회복 grow
-            grown = _grow_ladder_position(pos_durable, marker.add_qty, marker.price, trig.plan_stop)
-            if grown is not None:
-                managed[_position_key(grown)] = grown
-                blocked = blocked - {sym}
-                ladder_recovered.add(sym)
-                log.info(
-                    "ladder_leg2_marker_recovered_grow",
-                    extra={"symbol": sym, "qty": grown.qty_open, "stop": grown.current_stop},
-                )
-                continue
-            surviving_leg2_markers[sym] = marker  # grow 계약 위반(희귀) → 차단 유지
+        _target_qty = marker.orig_qty_open + marker.add_qty
+        _delta = bq - pos_durable.qty_open
+        if pos_durable.qty_open < bq <= _target_qty and _delta > 0 and trig is not None:
+            surviving_leg2_markers[sym] = marker
+            log.critical(
+                "ladder_marker_order_fate_unresolved",
+                extra={"symbol": sym, "odno": marker.broker_order_no, "balance_delta": _delta},
+            )
             continue
         if bq == marker.orig_qty_open:  # B3 — leg2 미체결
             if marker.trading_date != _today:
@@ -1044,8 +1072,8 @@ def boot_rehydrate_or_halt(
     surviving_triggers: dict[str, LadderTrigger] = {}
     for trig_key, trig in state.ladder_triggers.items():
         _tsym = trig.symbol
-        _tmkey = _managed_key_for_symbol(managed, _tsym)
-        pos = managed[_tmkey] if _tmkey is not None else None
+        _resolved = _position_for_setup(managed, _tsym, trig.strategy_id)
+        pos = _resolved[1] if _resolved is not None else None
         if _tsym in ladder_recovered:
             # 회복 grow 로 leg2 체결 완료. C4a(감사 S3 해소): 트리거가 leg3 를 보유하면 여기서도
             # rearm(_submit_ladder_leg2 동형 승격) — rearm 이 end-of-tick persist 前 크래시로 미영속
@@ -1092,7 +1120,7 @@ def boot_rehydrate_or_halt(
         pyramid_recovered=frozenset(pyramid_recovered),  # M-4 S3: 회복 grow 관측성
         ladder_triggers=surviving_triggers,  # 사다리: 유효 armed leg2 트리거 → ledger seed
         ladder_leg2_markers=surviving_leg2_markers,  # 사다리 S2: 잔존 leg2 마커(재발화 차단)
-        ladder_recovered=frozenset(ladder_recovered),  # 사다리 S3: 회복 grow 관측성
+        ladder_recovered=frozenset(ladder_recovered) | _odno_ladder_recovered,
     )
 
 
@@ -1183,7 +1211,7 @@ class LoopLedger:
     alerted_stale: set[str] = field(default_factory=set)  # dedup the DATA_STALE prolonged-blindness alert
     # M-4 피라미딩(S2 폐쇄): in-flight add BUY 멱등 마커(symbol -> marker). ``_submit_pyramid_add`` 가
     # broker 콜 前 기록·**즉시 durable persist**(진입 open_buys 와 달리 lost-marker = fail-OPEN[add 재발화 =
-    # 이중 매수]라 end-of-tick persist 로 부족 — 비대칭 명시). grow 적용 시 해소(grow 와 같은 end-of-tick
+    # 이중 매수]라 end-of-tick persist 로 부족 — 비대칭 명시). balance-confirmed grow 시 해소(같은 end-of-tick
     # 원자 save 로 durable). 마커 존재 = 그 심볼 ADD 재발화 차단(멱등 키). boot 이 잔고 대조로 소비
     # (회복 grow / 차단 / day-order 만료 자동해소) 후 잔존분을 여기로 seed.
     pyramid_add_markers: dict[str, PyramidAddMarker] = field(default_factory=dict)
@@ -1195,7 +1223,7 @@ class LoopLedger:
     ladder_triggers: dict[str, LadderTrigger] = field(default_factory=dict)
     # 사다리 leg2 in-flight 멱등 마커(S2 폐쇄·PyramidAddMarker 기계 재사용·별도 dict). leg2 MARKET BUY 를
     # broker 에 제출하기 前 즉시-persist(진입 open_buys 와 달리 lost-marker = fail-OPEN[leg2 재발화 = 이중
-    # 매수]라 즉시 쓰기 강제). grow 적용 시 해소. 피라미딩 마커와 **별도 dict** — 사다리 grow 는 rebuild 수학
+    # 매수]라 즉시 쓰기 강제). balance-confirmed grow 시 해소. 피라미딩 마커와 **별도 dict** — 사다리 grow 는 rebuild 수학
     # (pyramid stop-raise 아님)이라 boot 회복 경로가 다르다(같은 마커 dict 를 공유하면 회복 grow 가 잘못된
     # 수학을 쓴다). 마커 존재 = 그 심볼 leg2 재발화 차단(멱등 키). boot 이 잔고 대조로 소비(회복 grow / 차단
     # / day-order 만료 자동해소).
@@ -1389,6 +1417,7 @@ class PyramidAddSubmissionRow:
     qty: int = 0
     osm_order_id: str | None = None
     broker_order_no: str | None = None
+    org_no: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -1399,6 +1428,7 @@ class PyramidAddSubmissionRow:
             "qty": self.qty,
             "osm_order_id": self.osm_order_id,
             "broker_order_no": self.broker_order_no,
+            "org_no": self.org_no,
         }
 
 
@@ -1407,7 +1437,7 @@ class LadderLegSubmissionRow:
     """사다리 leg2 페이즈가 한 심볼에 대해 한 일(관측성). leg2 = 루프-관리 합성 트리거(브로커 미리걸기
     금지) → 관측가 터치 시 MARKET BUY 제출(피라미딩 마커 기계 재사용).
 
-    ``action`` = "leg2_fill"(터치·제출·grow) | "leg2_early"(2차 앞당김 제출·grow) | "no_submit"(게이트
+    ``action`` = "leg2_fill"(터치·제출) | "leg2_early"(2차 앞당김 제출) | "no_submit"(게이트
     차단 — reason 에 사유) | "submit_error"(submit_buy raise) | "reap"(무효화/거래량소실/plan_stop 관통 →
     leg2 disarm) | "hold"(대기·터치 前). 게이트는 진입-리스크(kill/daily/DD/session/blocked·external/
     working/marker_pending/gross)로 피라미딩 ADD 와 동형(신규 노출 = EXIT 와 달리 게이트 받음)."""
@@ -1518,7 +1548,7 @@ class OrderTickReport:
     # M-4 피라미딩: 이 틱 ADD 페이즈 산출(symbol -> submission). submitted True = 추가 BUY 도달·ack.
     pyramid_add_submissions: dict[str, PyramidAddSubmissionRow] = field(default_factory=dict)
     adds_submitted: int = 0  # 실제 제출된 추가 BUY 수(구조적 0 = manage() ADD 미발화 시)
-    # 사다리 leg2 페이즈 산출(symbol -> submission). submitted True = leg2 BUY 도달·grow.
+    # 사다리 leg2 페이즈 산출(symbol -> submission). submitted True = leg2 BUY ACK(체결은 후속 balance).
     ladder_submissions: dict[str, LadderLegSubmissionRow] = field(default_factory=dict)
     ladder_legs_submitted: int = 0  # 실제 제출된 leg2 수(구조적 0 = 사다리 미arm/미터치 시)
     mtm_unrealized_krw: float = 0.0
@@ -2502,6 +2532,212 @@ def _grow_ladder_position(
         return None  # 계약 위반(이론상 위 가드 차단) — 무변경(honest)
 
 
+def _position_for_setup(
+    managed: dict[str, Position], symbol: str, strategy_id: str | None
+) -> tuple[str, Position] | None:
+    """Resolve a strategy-owned commitment to its one managed Position."""
+    if strategy_id is not None:
+        key = make_position_key(symbol, strategy_id)
+        position = managed.get(key)
+        return (key, position) if position is not None else None
+    key = _managed_key_for_symbol(managed, symbol)
+    return (key, managed[key]) if key is not None else None
+
+
+def _position_for_marker(
+    managed: dict[str, Position], marker: PyramidAddMarker
+) -> tuple[str, Position] | None:
+    """Resolve an in-flight scale-in marker to its one owning Position."""
+    return _position_for_setup(managed, marker.symbol, marker.strategy_id)
+
+
+def _committed_open_risk_krw(
+    managed: dict[str, Position], ledger: LoopLedger
+) -> float:
+    """Return live portfolio risk including every durable, still-fillable BUY commitment.
+
+    A ladder trigger commits every unfilled rung at plan creation, not when the synthetic trigger
+    eventually submits it.  A scale-in marker commits shares whose broker fate is unresolved.  These
+    are additive to managed/open-entry risk and therefore must remain in the heat numerator until
+    balance truth folds them into the Position or the durable commitment is retired.
+    """
+    total = sum(p.qty_open * p.per_share_risk for p in managed.values())
+    total += sum(
+        max(0.0, intent.commit_price - intent.stop_loss) * intent.qty
+        for intent in ledger.open_buys.values()
+        if intent.commit_price is not None and math.isfinite(intent.commit_price)
+    )
+
+    for trig in ledger.ladder_triggers.values():
+        resolved = _position_for_setup(managed, trig.symbol, trig.strategy_id)
+        position = resolved[1] if resolved is not None else None
+        marker = ledger.ladder_leg2_markers.get(trig.symbol)
+        if marker is not None and marker.strategy_id != trig.strategy_id:
+            marker = None
+        applied = (
+            max(0, position.qty_open - marker.orig_qty_open)
+            if position is not None and marker is not None else 0
+        )
+        remaining_leg2 = max(0, trig.leg2_qty - applied)
+        total += remaining_leg2 * max(0.0, trig.leg2_price - trig.plan_stop)
+        if trig.leg3_price is not None and trig.leg3_qty is not None:
+            total += trig.leg3_qty * max(0.0, trig.leg3_price - trig.plan_stop)
+
+    for marker in ledger.pyramid_add_markers.values():
+        resolved = _position_for_marker(managed, marker)
+        if resolved is None:
+            continue
+        position = resolved[1]
+        applied = max(0, position.qty_open - marker.orig_qty_open)
+        remaining = max(0, marker.add_qty - applied)
+        total += remaining * max(0.0, marker.price - position.current_stop)
+    return total
+
+
+def _finish_ladder_marker(
+    ledger: LoopLedger, marker: PyramidAddMarker
+) -> None:
+    """Retire a filled ladder rung and deterministically re-arm an optional third rung."""
+    trig_key = make_position_key(marker.symbol, marker.strategy_id)
+    if trig_key not in ledger.ladder_triggers:
+        if marker.strategy_id is not None:
+            return
+        matching = [k for k, t in ledger.ladder_triggers.items() if t.symbol == marker.symbol]
+        if len(matching) != 1:
+            return
+        trig_key = matching[0]
+    trig = ledger.ladder_triggers[trig_key]
+    if trig.leg3_price is not None and trig.leg3_qty is not None:
+        ledger.ladder_triggers[trig_key] = replace(
+            trig,
+            leg1_price=trig.leg2_price,
+            leg2_price=trig.leg3_price,
+            leg2_qty=trig.leg3_qty,
+            leg3_price=None,
+            leg3_qty=None,
+        )
+    else:
+        del ledger.ladder_triggers[trig_key]
+
+
+def _reconcile_scale_in_markers(
+    managed: dict[str, Position], ledger: LoopLedger, holdings: tuple[Holding, ...],
+    *, client: KisReadOnlyClient | None = None,
+) -> None:
+    """Do not attribute position-level balance deltas to a particular scale-in order.
+
+    KIS paper exposes no per-order execution/pending-order authority.  A holding delta may be a
+    manual or other-strategy BUY, so growing a marker from balance alone corrupts ownership and can
+    arm a stop for the wrong shares.  Markers remain durable and the symbol is quarantined by SYNC
+    until an ODNO-keyed order-fate reader is wired.  ``holdings`` is intentionally observed only by
+    the ownership/naked checks downstream.
+    """
+    del holdings
+    for kind, markers in (
+        ("pyramid", ledger.pyramid_add_markers),
+        ("ladder", ledger.ladder_leg2_markers),
+    ):
+        for symbol, marker in list(markers.items()):
+            resolved = _position_for_marker(managed, marker)
+            execution = None
+            if client is not None and marker.broker_order_no is not None:
+                try:
+                    execution = client.get_order_execution(
+                        marker.broker_order_no, marker.trading_date, marker.symbol
+                    )
+                except (KisApiError, OrderExecutionParseError) as exc:
+                    log.critical(
+                        "scale_in_order_fate_query_failed",
+                        extra={"symbol": marker.symbol, "kind": kind, "error": str(exc)},
+                    )
+            if resolved is not None and execution is not None:
+                key, position = resolved
+                already_applied = max(0, position.qty_open - marker.orig_qty_open)
+                base_entry = marker.orig_entry_price
+                if base_entry is None:
+                    if already_applied > 0:
+                        log.critical(
+                            "scale_in_legacy_partial_cost_basis_unknown",
+                            extra={"symbol": marker.symbol, "kind": kind},
+                        )
+                        continue
+                    base_entry = position.entry_price
+                    marker = replace(marker, orig_entry_price=base_entry)
+                    markers[symbol] = marker
+                if execution.filled_qty > marker.add_qty:
+                    log.critical(
+                        "scale_in_execution_exceeds_marker",
+                        extra={
+                            "symbol": marker.symbol,
+                            "kind": kind,
+                            "filled_qty": execution.filled_qty,
+                            "add_qty": marker.add_qty,
+                        },
+                    )
+                    continue
+                newly_filled = execution.filled_qty - already_applied
+                if newly_filled > 0 and execution.avg_fill_price is not None:
+                    prior_add_notional = (
+                        position.entry_price * position.qty_open
+                        - base_entry * marker.orig_qty_open
+                    )
+                    incremental_notional = (
+                        execution.avg_fill_price * execution.filled_qty - prior_add_notional
+                    )
+                    incremental_price = incremental_notional / newly_filled
+                    if not math.isfinite(incremental_price) or incremental_price <= 0:
+                        log.critical(
+                            "scale_in_incremental_fill_price_invalid",
+                            extra={"symbol": marker.symbol, "kind": kind},
+                        )
+                        continue
+                    if kind == "pyramid":
+                        grown = _grow_pyramid_position(
+                            position, newly_filled, incremental_price
+                        )
+                        if grown is not None:
+                            grown = replace(
+                                grown,
+                                pyramid_count=marker.expected_pyramid_count,
+                                last_add_qty=grown.qty_open - marker.orig_qty_open,
+                            )
+                    else:
+                        if marker.strategy_id is not None:
+                            trig = ledger.ladder_triggers.get(
+                                make_position_key(marker.symbol, marker.strategy_id)
+                            )
+                        else:
+                            matching = [
+                                t for t in ledger.ladder_triggers.values()
+                                if t.symbol == marker.symbol
+                            ]
+                            trig = matching[0] if len(matching) == 1 else None
+                        grown = (
+                            _grow_ladder_position(
+                                position, newly_filled, incremental_price, trig.plan_stop
+                            )
+                            if trig is not None else None
+                        )
+                    if grown is not None:
+                        managed[key] = grown
+                        position = grown
+                applied = max(0, position.qty_open - marker.orig_qty_open)
+                if execution.remaining_qty == 0 and applied >= execution.filled_qty:
+                    del markers[symbol]
+                    if kind == "ladder" and applied > 0:
+                        _finish_ladder_marker(ledger, marker)
+                    continue
+            log.critical(
+                "scale_in_order_fate_unresolved",
+                extra={
+                    "symbol": marker.symbol,
+                    "kind": kind,
+                    "odno": marker.broker_order_no,
+                    "detail": "ODNO-keyed fill authority unavailable; auto-grow prohibited",
+                },
+            )
+
+
 def _build_position_on_fill(
     rt: OrderRuntime,
     managed: dict[str, Position],
@@ -3117,6 +3353,7 @@ def _build_ladder_for_candidate(
             total_risk_budget_krw=risk_budget_krw, account_equity=account_equity,
             created_at_utc=created_at, weights=ladder_params.weights,
             max_position_pct=max_position_pct, placement=placement,
+            min_gap_atr=ladder_params.min_gap_atr,
         )
         if tranche is None:
             return None
@@ -3159,6 +3396,7 @@ def _build_ladder_for_candidate(
             total_risk_budget_krw=risk_budget_krw, account_equity=account_equity,
             created_at_utc=created_at, weights=ladder_params.weights,
             max_position_pct=max_position_pct, placement=placement,
+            min_gap_atr=ladder_params.min_gap_atr,
         )
         if tranche is None:
             return None
@@ -3580,6 +3818,7 @@ def _evaluate_and_submit_entry(
             },
         )
     # 최종 WATCH 드롭 지점: observe와 같은 helper·입력·순서(Conviction→C1b→C1c→loose).
+    _pre_loose_watch = watch
     watch, _loose_decision = apply_loose_entry(
         watch,
         grade=conviction.grade,
@@ -3599,6 +3838,9 @@ def _evaluate_and_submit_entry(
         params=rt.observe.loose_entry_params,
     )
     _entry_meta = {"loose_entry": _loose_decision.to_meta()}
+    if _loose_decision.loose:
+        _entry_meta["loose_entry"]["original_trigger_intent"] = _pre_loose_watch.intent.value
+        _entry_meta["loose_entry"]["original_limit_price"] = _pre_loose_watch.limit_price
     trigger = watch.intent
     # P2-2 adaptive cadence: derive the poll proximity[0,1] + tier from the SAME watcher verdict the
     # entry decision uses (so the recorded tier can never diverge from the levels the watcher fired on),
@@ -4089,7 +4331,7 @@ def _evaluate_and_submit_entry(
                     "activation_state": decision.activation_state,
                     "conviction_grade": decision.conviction_grade,
                     "regime_state": _regime_used,
-                    "loose_entry": _loose_decision.to_meta(),
+                    "loose_entry": _entry_meta["loose_entry"],
                 },
             )
         )
@@ -4268,22 +4510,22 @@ def _submit_pyramid_add(
     *,
     alert: Callable[[str], None] | None = None,
 ) -> PyramidAddSubmissionRow:
-    """M-4 피라미딩 추가 leg 로 ONE MARKET BUY 를 브로커에 제출(계좌 실증가). 성공 시 호출측이 포지션을
-    관측가로 즉시 grow 한다(shadow ``_apply_pyramid_add`` 동형).
+    """M-4 피라미딩 추가 leg 로 ONE MARKET BUY 를 브로커에 제출한다.
+
+    ACK는 수리만 증명한다. 포지션 grow는 후속 SYNC의 balance delta가 실제 체결 수량을 증명한 뒤
+    ``_reconcile_scale_in_markers``가 브로커 평단으로 적용한다.
 
     ⚠️ **paper reconciler 제약(브로커 reconcile ★최난관)**: paper 브로커 뷰는 POSITION-LEVEL 이라 scale-in
     add BUY 를 OSM 에 등록하면 다음 폴에서 whole-holding(원 포지션 + add)이 이 order(order_qty=add_qty)에
     귀속돼 ``QTY_OVER_ORDER`` diverge → mark_unknown → naked surplus 로 잘못 표면화된다(실측·reconciler
     :226). 진입 BUY 의 deferred-fill(OSM record_fill→_build_position_on_fill) 경로는 order-level 체결
     분리가 필요한데 paper 엔 그 데이터가 없다. 따라서 add BUY 는 OSM/reconcile 에 등록하지 않고 직접
-    ``order_client.submit_buy`` 로 제출하며, 포지션은 shadow 와 동일하게 관측가로 즉시 grow 한다(총-1R
-    스탑 재계산). 계좌 잔고는 이 실 BUY 로 성장해 grow 된 포지션과 일치한다(다음 폴에서 balance==pos.qty
-    → naked 0). 크래시-윈도우: grow 된 포지션이 persist 되고, add 미체결 시 boot 잔고(원 qty)<포지션 →
-    clamp 재입양(fail-safe). **order-level 실체결 재파생(req 2/3)은 prod order-inquiry / §7 가상원장에서
-    격상** — 현 paper 는 관측가 grow 가 유일 안전 경로(reconciler trap 회피).
+    ``order_client.submit_buy`` 로 제출하며 OSM에는 등록하지 않는다. 대신 broker balance의 수량·평단
+    변화를 durable marker와 대조해 부분/전량 체결만 grow한다. 크래시 후에도 boot이 같은 marker/balance
+    대조로 회복하며, 모호한 초과수량은 추정하지 않고 차단 상태로 남긴다.
 
-    Submit-failure: KisApiError/KisAuthError → submitted False("submit_error")·**포지션 grow 안 함**(호출측이
-    submitted True 일 때만 grow) → 계좌 무변·포지션 무변(fail-safe·naked 벡터 0). OSM 미등록이라 UNKNOWN
+    Submit-failure: KisApiError/KisAuthError → submitted False("submit_error")·포지션 무변·마커 유지.
+    OSM 미등록이라 UNKNOWN
     잔여 order 없음(그 자체가 reconciler trap 회피의 귀결).
     """
     symbol = intent.symbol
@@ -4310,7 +4552,7 @@ def _submit_pyramid_add(
     )
     return PyramidAddSubmissionRow(
         symbol=symbol, submitted=True, action="add",
-        reason="submitted", qty=qty, broker_order_no=ack.order_id,
+        reason="submitted", qty=qty, broker_order_no=ack.order_id, org_no=ack.org_no,
     )
 
 
@@ -4451,6 +4693,10 @@ def _tick_sync(
             ledger.session_anchor_equity_krw = live_equity
             ledger.session_anchor_live = True
     held_qty = {h.symbol: h.qty for h in holdings}
+
+    # Scale-in ACK is not fill truth. Fold pyramid/ladder shares into managed state only after this
+    # tick's broker balance proves a positive attributable delta; unresolved markers remain durable.
+    _reconcile_scale_in_markers(managed, ledger, holdings, client=rt.observe.client)
 
     # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on OR boot froze as a
     #    clamp/surplus survivor. A BUY awaiting its fill is not yet a managed Position but IS ours;
@@ -4604,6 +4850,16 @@ def _tick_sync(
         if r.side is Side.BUY and not r.is_terminal
         and r.state not in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
     )
+    # Scale-in orders intentionally bypass the paper OSM because its position-level broker view
+    # cannot attribute their fills.  Their durable markers are nevertheless still-fillable BUYs.
+    # Treat them as working so PROTECT never submits an opposite-side SELL concurrently, and block
+    # the symbol explicitly until an ODNO-keyed fate source confirms terminal fill/cancel state.
+    scale_in_unresolved = frozenset(
+        marker.symbol
+        for markers in (ledger.pyramid_add_markers, ledger.ladder_leg2_markers)
+        for marker in markers.values()
+    )
+    working_buy_symbols = working_buy_symbols | scale_in_unresolved
     # A partially-filled entry BUY now BUILDS a managed Position on its first share (C3 S6b), so its
     # filled shares carry a synthetic stop and are NOT naked. This set therefore catches only the
     # residual gap: a partial BUY whose FIRST build was REJECTED (W2 — born past its stop) and so is
@@ -4637,8 +4893,16 @@ def _tick_sync(
     )
     naked_blocked = frozenset(r.symbol for r in naked_findings)
     blocked = union_blocked_symbols(
-        rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked, naked_blocked
+        rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked, naked_blocked,
+        scale_in_unresolved,
     )
+    if scale_in_unresolved and alert is not None:
+        alert(
+            "CRITICAL HALT: scale-in order fate is unresolved for "
+            f"{sorted(scale_in_unresolved)}; ODNO-keyed fill/cancel confirmation is unavailable, "
+            "so auto-grow and opposite-side protective SELL are blocked. Operator reconciliation "
+            "is required."
+        )
 
     # PRUNE open-BUY intents (Fix D + C3 S6b): an intent survives a crash while a BUY entry is
     # in-flight. Drop it once the order is TERMINAL — either with a built Position (symbol in managed;
@@ -4976,6 +5240,39 @@ def _tick_protect(
     # deferred 가 사라져 CRITICAL escalation·exit_deferred_ticks 카운터가 유실되던 결함 폐쇄).
     deferred_exit_symbols = frozenset(deferred_exit_syms)
     for symbol in sorted(deferred_exit_symbols):
+        # A stop-breached scale-in must first stop acquiring shares.  Request cancellation once by
+        # its durable ODNO/org pair; ACK is still not terminal truth, so the marker remains and the
+        # SELL stays blocked until the next ODNO execution query confirms remaining_qty == 0.
+        for markers in (ledger.pyramid_add_markers, ledger.ladder_leg2_markers):
+            marker = markers.get(symbol)
+            if (
+                marker is None or marker.cancel_requested
+                or marker.broker_order_no is None or marker.org_no is None
+            ):
+                continue
+            try:
+                rt.order_client.cancel(marker.broker_order_no, marker.org_no)
+            except (KisApiError, KisAuthError) as exc:
+                log.critical(
+                    "scale_in_cancel_failed",
+                    extra={"symbol": symbol, "odno": marker.broker_order_no, "error": str(exc)},
+                )
+                if alert is not None:
+                    alert(
+                        f"CRITICAL HALT {symbol}: scale-in cancel failed ({exc}); order fate "
+                        "remains unresolved and protective SELL is blocked."
+                    )
+            else:
+                markers[symbol] = replace(marker, cancel_requested=True)
+                log.critical(
+                    "scale_in_cancel_requested_awaiting_fate",
+                    extra={"symbol": symbol, "odno": marker.broker_order_no},
+                )
+                if alert is not None:
+                    alert(
+                        f"CRITICAL HALT {symbol}: scale-in cancel accepted; awaiting ODNO-keyed "
+                        "terminal fill/cancel confirmation before protective SELL."
+                    )
         d = ledger.exit_deferred_ticks.get(symbol, 0) + 1
         ledger.exit_deferred_ticks[symbol] = d
         if d == 1 or d % _NAKED_REALERT_TICKS == 0:
@@ -5392,11 +5689,7 @@ def _tick_entry(
     # open BUY 도 committed 리스크로 편입 — 리스크 커밋 시점은 체결이 아니라 제출 시점(resting LIMIT 은
     # 언제든 체결 가능). 계획 리스크 = (commit_price - stop_loss) * qty. commit_price 부재(구 레거시
     # intent) = 0 기여(날조 금지·하위호환). shadow 의 committed heat(보유 + resting + plan leg)와 대칭.
-    open_risk_krw = sum(p.qty_open * p.per_share_risk for p in managed.values()) + sum(
-        max(0.0, intent.commit_price - intent.stop_loss) * intent.qty
-        for intent in ledger.open_buys.values()
-        if intent.commit_price is not None and math.isfinite(intent.commit_price)
-    )
+    open_risk_krw = _committed_open_risk_krw(managed, ledger)
     expired_skipped: list[str] = []
     for candidate in candidates:
         if candidate.symbol in submitted_this_tick:
@@ -5542,11 +5835,7 @@ def _tick_entry(
         # (committed_open)·gross(매 이터레이션 재계산)와 동형 grow. 이게 없으면 같은 틱의 후보 N개가
         # 전원 "기존 committed + 자기 리스크"만 보고 통과해 heat cap 을 합산 초과(R3-s2 L3 의
         # "커밋 시점 = 제출 시점" 취지와 자기모순·다음 틱 자기치유였던 bounded 갭을 원천 폐쇄).
-        open_risk_krw = sum(p.qty_open * p.per_share_risk for p in managed.values()) + sum(
-            max(0.0, intent.commit_price - intent.stop_loss) * intent.qty
-            for intent in ledger.open_buys.values()
-            if intent.commit_price is not None and math.isfinite(intent.commit_price)
-        )
+        open_risk_krw = _committed_open_risk_krw(managed, ledger)
 
     # Surface stale-scan state: candidates are loaded once at boot and frozen, so they expire as the
     # day runs on. A per-symbol DEBUG line is invisible at INFO and repeats every tick for the same
@@ -5622,16 +5911,16 @@ def _tick_pyramid_add(
       * working SELL/BUY 존재 → no_submit(보호청산 in-flight·이중 add 금지·SELL↔BUY 공존 금지)
       * 해소 안 된 add 마커 존재 → no_submit(멱등 키 — 직전 add 의 운명 미확정 = 이중 add 구조 차단·S2)
       * projected gross(현 committed + add notional) > cap → no_submit(과노출)
+      * fill 확정 전 current_stop 기준 추가 위험을 포함한 projected heat >= cap → no_submit
     통과하면 **마커 durable persist 후** ONE MARKET BUY 를 제출(``_submit_pyramid_add``). S2 크래시-윈도우
     폐쇄: 마커는 broker 콜 前 ``persist_state()`` 로 **즉시 durable**(진입 open_buys 는 end-of-tick persist
     로 충분[lost-intent → HALT fail-closed]이나 add 는 lost-marker = fail-OPEN[재발화 = 이중 매수]라 즉시
     쓰기가 강제 — 비대칭 명시). persist 실패(OSError) → 마커 롤백 + no_submit(fail-safe: durable 증거 없이
     브로커 주문 금지). persist_state=None(구 호출부/단일틱 테스트) → 마커는 in-memory 만(멱등 게이트는
-    작동·크래시 방어는 run_order_loop 배선에서만 완전). 제출 성공 + grow 적용 → 마커 해소(end-of-tick
-    원자 save 가 grown+해소를 함께 durable 화). 제출 실패(submit_error) → 마커 유지(KIS 가 받았을 수 있음 —
-    never assumed flat·재발화 차단 유지·다음 거래일 boot 이 day-order 만료로 자동 해소). heat(총-R)는
-    게이트하지 않는다 — pyramid 는 전체 스탑을 올려 총리스크 ≤ 최초 1R 을 유지하므로 add 는 포트폴리오
-    open-risk 를 증가시키지 않는다(shadow 가 entry_risk_krw=0 을 넘기는 것과 동형·notional 로만 gross 판정).
+    작동·크래시 방어는 run_order_loop 배선에서만 완전). ACK 후에도 마커를 유지하고, 후속 balance
+    delta가 부분/전량 체결을 증명할 때만 grow한다. 제출 실패(submit_error)도 마커를 유지해
+    never-assumed-flat·재발화 차단을 보존한다. fill 확정 전에는 스탑 상향을 가정하지 않고
+    ``add_qty * (price-current_stop)``를 임시 committed heat로 더해 제출 직전 cap을 다시 집행한다.
     """
     submissions: dict[str, PyramidAddSubmissionRow] = {}
     if ordered_symbols is None:
@@ -5659,15 +5948,13 @@ def _tick_pyramid_add(
             reason = "cumulative_drawdown_breached"
         elif not session_open:
             reason = "session_closed"
+        elif symbol in ledger.pyramid_add_markers:
+            reason = "add_marker_pending"
         elif symbol in blocked or symbol in external:
             reason = "symbol_blocked"
         elif symbol in working_order_symbols or symbol in ordered_symbols:
             # F-2: ordered_symbols = same-tick 제출분(protect SELL 등 — 틱-시작 working 스냅샷 미포함).
             reason = "working_order_on_symbol"  # SELL(보호 in-flight) 또는 BUY(이중 add) — 공존 금지
-        elif symbol in ledger.pyramid_add_markers:
-            # S2 멱등 키: 직전 add 의 운명(체결/사망)이 아직 durable 하게 확정되지 않았다 — 재발화 =
-            # 이중 매수 벡터. boot 잔존 마커(재시작 후) + in-run 미해소 마커(submit_error/grow-None) 공통.
-            reason = "add_marker_pending"
         else:
             add_notional = intent.price * intent.add_qty
             projected_pct = (
@@ -5680,6 +5967,38 @@ def _tick_pyramid_add(
                 projected_pct, rt.risk_engine.params.max_gross_exposure_pct
             ):
                 reason = f"gross_cap:{projected_pct:.1f}%>{rt.risk_engine.params.max_gross_exposure_pct:.1f}%"
+            _owner = _position_for_setup(managed, symbol, intent.strategy_id)
+            if reason is None and _owner is not None:
+                _position = _owner[1]
+                _committed_heat = _committed_open_risk_krw(managed, ledger)
+                _proposed_risk = intent.add_qty * max(
+                    0.0, intent.price - _position.current_stop
+                )
+                _heat_pct = (
+                    (_committed_heat + _proposed_risk) / account_equity * 100.0
+                    if account_equity > 0 and math.isfinite(account_equity) else 0.0
+                )
+                if account_equity > 0 and portfolio_heat_breached(
+                    _heat_pct, rt.risk_engine.params.portfolio_heat_limit_pct
+                ):
+                    reason = (
+                        f"portfolio_heat:{_heat_pct:.2f}%"
+                        f">={rt.risk_engine.params.portfolio_heat_limit_pct:.2f}%"
+                    )
+                    if rt.deny_ledger is not None:
+                        rt.deny_ledger.record(build_deny_record(
+                            symbol=symbol,
+                            trading_date=trading_date,
+                            source="order",
+                            action="BLOCK",
+                            reason=reason,
+                            hard_block="PORTFOLIO_HEAT",
+                            playbook=intent.strategy_id,
+                            would_trigger=True,
+                            features={"committed_heat_krw": _committed_heat,
+                                      "proposed_risk_krw": _proposed_risk,
+                                      "heat_pct": _heat_pct, "scale_in": "pyramid"},
+                        ))
         if reason is not None:
             log.info(
                 "pyramid_add_gated",
@@ -5707,6 +6026,7 @@ def _tick_pyramid_add(
             symbol=symbol, add_qty=intent.add_qty, price=intent.price,
             expected_pyramid_count=position.pyramid_count + 1,
             orig_qty_open=position.qty_open,
+            orig_entry_price=position.entry_price,
             trading_date=trading_date, run_id=runtime.run_id, created_at_utc=utc_now_iso(),
             strategy_id=intent.strategy_id,  # 공존 B: boot 회복 grow 의 setup 복합키 축
         )
@@ -5731,25 +6051,22 @@ def _tick_pyramid_add(
                 continue
         sub = _submit_pyramid_add(runtime, rt, intent, alert=alert)
         submissions[symbol] = sub
+        if sub.submitted:
+            ledger.pyramid_add_markers[symbol] = replace(
+                ledger.pyramid_add_markers[symbol],
+                broker_order_no=sub.broker_order_no,
+                org_no=sub.org_no,
+            )
+            if persist_state is not None:
+                persist_state()
         # F-2 직렬화: 실제 broker 콜이 나갔으면(체결 확정 submitted 또는 운명 미상 submit_error) 틱-공유
         # 집합에 기록 — 이후 페이즈(ladder/entry)가 같은 틱 이 심볼 신규 매수를 보류(심볼당 in-flight 1).
         if sub.submitted or sub.action == "submit_error":
             ordered_symbols.add(symbol)
-        # 제출 성공 시에만 포지션을 관측가로 즉시 grow(shadow ``_apply_pyramid_add`` 동형·총-1R 재계산·
-        # raise-only). 실패(submit_error)면 grow 안 함(계좌 무변 → 포지션 무변 = phantom 스탑 0) + 마커
-        # 유지(KIS 가 받았을 수 있음 — never assumed flat·재발화 차단). grow 계약 위반(honest None)이면
-        # 포지션 무변 + 마커 유지(차단). grow 성공 → 마커 해소: end-of-tick save 가 (grown, no-marker)를
-        # 원자적으로 durable 화 — 그 save 前 크래시는 mid-tick save 의 (orig, marker)로 boot 이 회복/차단.
-        if sub.submitted:
-            grown = _grow_pyramid_position(managed[_add_key], intent.add_qty, intent.price)
-            if grown is not None:
-                managed[_position_key(grown)] = grown
-                del ledger.pyramid_add_markers[symbol]
-                log.info(
-                    "pyramid_add_grew_position",
-                    extra={"symbol": symbol, "qty": grown.qty_open, "entry": grown.entry_price,
-                           "stop": grown.current_stop, "pyramid_count": grown.pyramid_count},
-                )
+        # ACK proves broker acceptance only. Keep the original Position and durable marker unchanged;
+        # the next SYNC balance poll applies any attributable fill delta via
+        # ``_reconcile_scale_in_markers``. This prevents phantom qty/average/stop mutation when an
+        # accepted MARKET order is delayed, partially filled, rejected later, or never filled.
     return submissions
 
 
@@ -5776,6 +6093,7 @@ def _tick_ladder(
     alert: Callable[[str], None] | None = None,
     ordered_symbols: set[str] | None = None,
     candidates_by_key: dict[str, CandidateItem] | None = None,
+    fire_gate: Callable[[str, str | None, str], bool] | None = None,
 ) -> dict[str, LadderLegSubmissionRow]:
     """사다리 leg2 합성 트리거 페이즈 — armed leg2 를 관측가 대조로 체결/앞당김/reap 한다(shadow
     ``consider_plan_key`` 의 leg1-filled 이후 부분과 **판정 동형**·같은 순수 primitive 재사용).
@@ -5822,8 +6140,8 @@ def _tick_ladder(
     S2 크래시-윈도우 폐쇄(피라미딩 마커 기계 재사용·별도 dict ``ladder_leg2_markers``): 게이트 통과 후 broker
     콜 前 마커 durable persist(실패 → 롤백+no_submit). grow 적용 → 마커+트리거 해소(end-of-tick 원자 save).
     submit_error → 마커 유지(never assumed flat·재발화 차단). marker_pending 게이트 = 직전 leg2 운명 미확정 =
-    이중 매수 벡터 차단. heat 는 게이트 안 함(leg2 는 사전 계획된 1R 예산 内 — build_tranche_plan 이 총-1R 을
-    분할했으므로 leg2 notional 은 gross cap 으로만 판정, open-risk 증가 아님·피라미딩 동형).
+    이중 매수 벡터 차단. 사전 계획된 미체결 rung도 committed heat에 포함하고, 제출 직전
+    현재 portfolio heat cap을 다시 검사해 경계 도달/초과 시 deny한다.
     """
     submissions: dict[str, LadderLegSubmissionRow] = {}
     if ordered_symbols is None:
@@ -5976,6 +6294,7 @@ def _tick_ladder(
                 persist_state=persist_state, alert=alert,
                 trig_key=trig_key, position_key=_pmkey,  # 공존 B: 이 setup 의 확정 복합키(caller 해석)
                 ordered_symbols=ordered_symbols,  # F-2: 틱-공유 직렬화 집합(게이트+기록)
+                fire_gate=fire_gate,  # SH-8.19b: leg2 큐 방벽(fail-CLOSED·마커에 더한 두 번째 겹)
             )
             submissions[symbol] = row
             continue
@@ -6045,6 +6364,7 @@ def _tick_ladder(
                     persist_state=persist_state, alert=alert,
                     trig_key=trig_key, position_key=_pmkey,  # 공존 B: 이 setup 의 확정 복합키(caller 해석)
                     ordered_symbols=ordered_symbols,  # F-2: 틱-공유 직렬화 집합(게이트+기록)
+                    fire_gate=fire_gate,  # SH-8.19b: leg2 큐 방벽(fail-CLOSED·마커에 더한 두 번째 겹)
                 )
                 submissions[symbol] = row
                 continue
@@ -6084,6 +6404,7 @@ def _submit_ladder_leg2(
     trig_key: str,
     position_key: str,
     ordered_symbols: set[str] | None = None,
+    fire_gate: Callable[[str, str | None, str], bool] | None = None,
 ) -> LadderLegSubmissionRow:
     """leg2(또는 앞당김) 체결: 진입-리스크 게이트 → 마커 durable → MARKET BUY → grow(rebuild 수학) →
     트리거 disarm(C4a: leg3 보유 트리거는 disarm 대신 **rearm** — leg3 가 leg2 자리로 승격돼 다음 rung
@@ -6108,13 +6429,13 @@ def _submit_ladder_leg2(
         reason = "cumulative_drawdown_breached"
     elif not session_open:
         reason = "session_closed"
+    elif symbol in ledger.ladder_leg2_markers:
+        reason = "leg2_marker_pending"
     elif symbol in blocked or symbol in external:
         reason = "symbol_blocked"
     elif symbol in working_order_symbols or symbol in ordered_symbols:
         # F-2: ordered_symbols = same-tick 제출분(protect SELL·pyramid ADD — 틱-시작 working 스냅샷 미포함).
         reason = "working_order_on_symbol"  # SELL(보호 in-flight) 또는 BUY — 공존 금지
-    elif symbol in ledger.ladder_leg2_markers:
-        reason = "leg2_marker_pending"  # S2 멱등: 직전 leg2 운명 미확정 = 이중 매수 벡터
     else:
         add_notional = price * add_qty
         projected_pct = (
@@ -6127,6 +6448,39 @@ def _submit_ladder_leg2(
             projected_pct, rt.risk_engine.params.max_gross_exposure_pct
         ):
             reason = f"gross_cap:{projected_pct:.1f}%>{rt.risk_engine.params.max_gross_exposure_pct:.1f}%"
+        committed_heat = _committed_open_risk_krw(managed, ledger)
+        heat_pct = (
+            committed_heat / account_equity * 100.0
+            if account_equity > 0 and math.isfinite(account_equity) else 0.0
+        )
+        if reason is None and account_equity > 0 and portfolio_heat_breached(
+            heat_pct, rt.risk_engine.params.portfolio_heat_limit_pct
+        ):
+            reason = (
+                f"portfolio_heat:{heat_pct:.2f}%"
+                f">={rt.risk_engine.params.portfolio_heat_limit_pct:.2f}%"
+            )
+            if rt.deny_ledger is not None:
+                rt.deny_ledger.record(build_deny_record(
+                    symbol=symbol,
+                    trading_date=trading_date,
+                    source="order",
+                    action="BLOCK",
+                    reason=reason,
+                    hard_block="PORTFOLIO_HEAT",
+                    playbook=trig.strategy_id,
+                    would_trigger=True,
+                    features={"committed_heat_krw": committed_heat, "heat_pct": heat_pct,
+                              "ladder_rung": action},
+                ))
+    # SH-8.19b: 큐 fire 마커를 broker 콜 前 커밋(fire-after-save·leg1 :3570 동형). ladder_leg2_markers
+    # (fail-OPEN·마커 유실 시 이중매수)에 더한 **두 번째 방벽(fail-CLOSED)** — record_fire idempotency 가
+    # 이미-fired leg2 를 False 로 막고, 큐 원장 오류도 fail-CLOSED(발주 금지)로 처리한다.
+    # ⚠️ SH-8.19b (c) persist 순서 대칭(2026-07-22): 큐 fire_gate 호출은 **마커 persist 성공 후**로
+    # 옮겼다(아래 marker persist 블록 다음). 구 위치(여기·마커 前)에 두면, fire_gate 가 record_fire 로
+    # SUBMITTED_LEG2 를 큐 디스크에 먼저 커밋한 뒤 마커 persist 가 실패하면(:6501) 큐엔 fired 가 영속
+    # 인데 broker 주문은 안 나가, 재시도 시 record_fire 멱등 False → **정상 leg2 가 영구 차단**된다
+    # (safety 검수 S2). 마커 persist 성공 후에 큐를 커밋하면, 마커 실패 시 큐가 오염되지 않는다.
     if reason is not None:
         log.info("ladder_leg2_gated", extra={"symbol": symbol, "reason": reason, "add_qty": add_qty})
         return LadderLegSubmissionRow(
@@ -6138,6 +6492,7 @@ def _submit_ladder_leg2(
         symbol=symbol, add_qty=add_qty, price=price,
         expected_pyramid_count=position.pyramid_count + 1,
         orig_qty_open=position.qty_open, trading_date=trading_date,
+        orig_entry_price=position.entry_price,
         run_id=runtime.run_id, created_at_utc=utc_now_iso(),
         strategy_id=trig.strategy_id,  # 공존 B: boot 회복 grow 의 setup 복합키 축(leg2 소유 setup)
     )
@@ -6156,11 +6511,43 @@ def _submit_ladder_leg2(
                 symbol=symbol, submitted=False, action="no_submit",
                 reason="marker_persist_failed", qty=add_qty,
             )
+    # SH-8.19b: 큐 fire_gate = ladder_leg2_markers(fail-OPEN·마커 유실 시 이중매수)에 더한 **두 번째
+    # 방벽(fail-CLOSED)**. 마커 persist **성공 후**·broker 발주 **전**에 호출한다((c) 순서 대칭 —
+    # 마커 성공이 확정된 뒤에만 큐 SUBMITTED_LEG2 를 커밋). record_fire idempotency 가 이미-fired leg2 를
+    # newly=False→gate False 로 막고, 큐 원장 오류도 fail-CLOSED. gate 가 막으면(마커가 fail-OPEN 으로
+    # 유실됐다가 되살아난 재발화 등) 방금 쓴 마커를 롤백하고 no_submit. None gate(entry_ledger 부재·
+    # shadow) → byte-identical. trig.strategy_id 축은 side_map 이 이중 인덱싱(observe_loop 축 주석)이라 HIT.
+    if fire_gate is not None and not fire_gate(symbol, trig.strategy_id, LEG2):
+        del ledger.ladder_leg2_markers[symbol]  # 큐가 막음 → 방금 쓴 마커 롤백(broker 콜 前·미제출 안전)
+        if persist_state is not None:
+            # 마커 제거를 디스크에 반영(재시도 시 marker_pending 오판 방지). ⚠️ 마커 persist(위 6499)와
+            # **대칭**으로 try/except 가드(SH-8.19b 검수 S3): re-persist 실패해도 broker 콜 前이라
+            # fail-safe — 디스크엔 마커 잔존할 수 있으나 다음 틱 marker_pending(6432) 게이트가 막고
+            # broker 주문은 안 나갔다(주문 0). 로그만 남기고 no_submit 진행(무한 raise 금지).
+            try:
+                persist_state()
+            except OSError as exc:
+                log.critical("ladder_leg2_marker_rollback_persist_failed",
+                             extra={"symbol": symbol, "error": repr(exc)})
+        log.info("ladder_leg2_gated",
+                 extra={"symbol": symbol, "reason": "leg2_refire_blocked", "add_qty": add_qty})
+        return LadderLegSubmissionRow(
+            symbol=symbol, submitted=False, action="no_submit",
+            reason="leg2_refire_blocked", qty=add_qty,
+        )
     # leg2 MARKET BUY 제출(피라미딩 ``_submit_pyramid_add`` 와 동일 계약 — OSM 미등록 직접 제출·reconciler
     # trap 회피). intent 어댑터(PyramidAddIntent)로 재사용.
     sub = _submit_pyramid_add(
         runtime, rt, PyramidAddIntent(symbol=symbol, add_qty=add_qty, price=price), alert=alert,
     )
+    if sub.submitted:
+        ledger.ladder_leg2_markers[symbol] = replace(
+            ledger.ladder_leg2_markers[symbol],
+            broker_order_no=sub.broker_order_no,
+            org_no=sub.org_no,
+        )
+        if persist_state is not None:
+            persist_state()
     # F-2 직렬화: 실제 broker 콜이 나갔으면(체결 확정 또는 운명 미상 submit_error) 틱-공유 집합에 기록 —
     # 이후 entry 페이즈가 같은 틱 이 심볼 신규 매수를 보류(심볼당 in-flight 1주문).
     if sub.submitted or sub.action == "submit_error":
@@ -6170,35 +6557,9 @@ def _submit_ladder_leg2(
         return LadderLegSubmissionRow(
             symbol=symbol, submitted=False, action="submit_error", reason=sub.reason, qty=add_qty,
         )
-    grown = _grow_ladder_position(managed[position_key], add_qty, price, trig.plan_stop)
-    if grown is not None:
-        managed[_position_key(grown)] = grown
-        del ledger.ladder_leg2_markers[symbol]
-        if trig.leg3_price is not None and trig.leg3_qty is not None:
-            # C4a rearm: leg2 해소 → leg3 를 다음 rung 으로 승격(트리거는 항상 "다음 rung 1개"만 —
-            # 이후 틱은 기존 2-leg 기계가 승격된 좌표로 byte-동일 로직 수행: 터치 제출·ratchet disarm·
-            # reap·앞당김 전부). leg1_price := 방금 소비한 leg2 계획가(앞당김 band 상단 = 직전 체결
-            # rung — shadow band_hi=min(FILLED 계획가) 동형). early_* 추적 상태는 승계(shadow 가
-            # min_price_since_leg1 을 계획 전체에서 연속 추적·리셋 없음과 동형). 불변식(leg1>leg2>
-            # plan_stop·재검증)은 replace 가 __post_init__ 재실행으로 기계 보장.
-            ledger.ladder_triggers[trig_key] = replace(
-                trig, leg1_price=trig.leg2_price, leg2_price=trig.leg3_price,
-                leg2_qty=trig.leg3_qty, leg3_price=None, leg3_qty=None,
-            )
-            log.info(
-                "ladder_leg3_rearmed",
-                extra={"symbol": symbol, "leg3": trig.leg3_price, "leg3_qty": trig.leg3_qty},
-            )
-        else:
-            del ledger.ladder_triggers[trig_key]  # 마지막 rung 체결 → 트리거 해소(사다리 종료)
-        log.info(
-            "ladder_leg2_grew_position",
-            extra={"symbol": symbol, "action": action, "qty": grown.qty_open,
-                   "entry": grown.entry_price, "stop": grown.current_stop},
-        )
-    # grow 계약 위반(honest None) → 포지션 무변 + 마커 유지(차단·재발화 방지). 트리거는 유지(다음 틱 재평가는
-    # marker_pending 로 no_submit — day-order 만료/boot 회복이 해소). 브로커엔 leg2 BUY 가 실제 나갔으므로
-    # never assumed flat.
+    # ACK is not a fill. The marker and trigger intentionally remain armed/pending while the Position
+    # stays unchanged. A later SYNC balance delta grows the Position and only then retires/re-arms the
+    # rung. This also makes partial fills monotonic and crash-replayable.
     return LadderLegSubmissionRow(
         symbol=symbol, submitted=True, action=action, reason="submitted", qty=add_qty,
         broker_order_no=sub.broker_order_no,
@@ -6467,7 +6828,16 @@ def order_tick(
 
     # 사다리 leg2 합성 트리거 페이즈 — armed leg2(leg1 체결 후 arm)를 관측가 대조로 체결/앞당김/reap 한다
     # (ASSESS 뒤·ENTRY 前 = 피라미딩 ADD 와 동일 순서·leg2 는 신규 노출이라 진입-리스크 게이트). 체결된 leg2
-    # BUY 는 즉시 grow(shadow rebuild 수학) — 다음 틱 SYNC 잔고에 반영(피라미딩 add 와 동형·OSM 미등록).
+    # BUY ACK 후 marker를 유지하고, 다음 틱 SYNC balance delta가 체결을 증명할 때만 grow
+    # (피라미딩 add 와 동형·OSM 미등록).
+    # S5-4 entry ledger fire gate: bind THIS tick's wall clock so 발주 前 큐 fire 마커를 커밋
+    # (fire-after-save). None ledger → None gate → 발주 결정 byte-identical. SH-8.19b: leg2(_tick_ladder)도
+    # 이 게이트를 쓰므로 그 호출보다 **위에서** 정의해야 한다(구 위치는 _tick_entry 앞이라 leg2 에서
+    # UnboundLocalError 였다).
+    _fire_gate: Callable[[str, str | None, str], bool] | None = (
+        (lambda sym, pb, leg: entry_ledger.fire_entry(sym, pb, leg, now=effective_now))
+        if entry_ledger is not None else None
+    )
     ladder_submissions = _tick_ladder(
         runtime, rt,
         managed=managed, holdings=holdings, external=external, blocked=blocked,
@@ -6480,6 +6850,7 @@ def order_tick(
         # W1-C2 F2: pre-touch 셋업 무효화 게이트 입력 — (symbol, strategy_id) 복합키 맵(공존 setup 이
         # 각자 자기 후보로만 판정·타 후보 오주입 차단). 파생 SSOT = shadow 와 공유 setup_candidate_map.
         candidates_by_key=setup_candidate_map(candidates),
+        fire_gate=_fire_gate,  # SH-8.19b: leg2 도 leg1(:3570·:4365) 동형 큐 방벽 — None ledger=기존 거동
     )
 
     # P5-1 regime label을 ENTRY 前 산출(P2 conviction 등급 입력·day-cached read-only) — REPORT 도 재사용.
@@ -6497,13 +6868,7 @@ def order_tick(
         _tick_kosdaq_regime.state.value
         if (_tick_kosdaq_regime is not None and _tick_kosdaq_regime.state is not None) else None
     )
-    # S5-4 entry ledger fire gate: bind THIS tick's wall clock so _evaluate_and_submit_entry commits
-    # the queue fire marker BEFORE the order (fire-after-save). None ledger → None gate → 발주 결정
-    # byte-identical(모든 기존 order_tick 테스트 불변). advance_all(TTL/labeling) already ran below.
-    _fire_gate: Callable[[str, str | None, str], bool] | None = (
-        (lambda sym, pb, leg: entry_ledger.fire_entry(sym, pb, leg, now=effective_now))
-        if entry_ledger is not None else None
-    )
+    # (_fire_gate 는 위 _tick_ladder 호출 앞에서 이미 정의됨 — SH-8.19b 로 leg2 도 공유하기 위해 상향.)
     # W1-C1: C1c 리테스트 래치 상태 리더(디스크-fresh — 위 advance_all/advance_retest 반영). None ledger →
     # None fn → demote 무접촉(byte-identical). 읽기 전용·발주 미게이트(강등만).
     _scenario_state_fn: Callable[[str, str | None], ScenarioState | None] | None = (
@@ -6641,6 +7006,7 @@ def run_order_loop(
     retest_tol_pct: float = 0.5,
     retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
     retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
+    policy_lineage: PolicyLineage | None = None,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -6679,7 +7045,9 @@ def run_order_loop(
     # boot_rehydrate_or_halt 가 이미 담당 — 이건 큐 원장 정리·고아 관측(entry_ledger None=미배선 skip).
     if entry_ledger is not None:
         entry_ledger.reconcile_pending(
-            {p.symbol for p in managed.values()}, now=now_fn(), alert=alert,
+            {p.symbol for p in managed.values()},
+            submitted_symbols={intent.symbol for intent in boot.open_buys.values()},
+            now=now_fn(), alert=alert,
         )
     # Seed the ledger with the durable daily P&L restored at boot. order_tick's first pass resets
     # it iff the trading date has rolled over since it was persisted (a new day -> 0); a same-day
@@ -6734,7 +7102,7 @@ def run_order_loop(
     # risk_score.jsonl 형제 위치). 가산 관측 — 주문/체결/realized 경로 무변경(order_tick 이 fail-soft 호출).
     # D4 날짜파티션: 파티션 date 는 setup 에서 now_fn 을 추가로 읽지 않고(per-tick 1-read 불변식 보존) order_tick
     # 이 매 틱 이미 산출하는 trading_date(KST)로 bind(아래 order_tick:bind_session_date) — cross-midnight 정확.
-    journal = TradeJournalSink(runtime.partition.log_dir)
+    journal = TradeJournalSink(runtime.partition.log_dir, policy_lineage=policy_lineage)
     # Surface the boot reconcile outcome ONCE up front (Risk Reviewer MAJOR-1): the supervised
     # entry only logged the LiveRuntime summary, so clamp/surplus survivors — real bot inventory
     # held but NOT managed (re-protection deferred) — were never alerted at boot. They are
@@ -7111,6 +7479,7 @@ def run_supervised_order_loop(
     watcher_params: WatcherParams | None = None,
     interpretation_path: Path | None = None,   # O-1: main 이 env-resolved 경로 주입(미주입 = 팩토리 자가 유도)
     surface_snapshot_path: Path | None = None,  # O-1: SAME env(DATA_OBSERVE_DIR) — writer/shadow 와 단일 해석
+    policy_lineage: PolicyLineage | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -7203,6 +7572,7 @@ def run_supervised_order_loop(
                 retest_tol_pct=retest_tol_pct,
                 retest_hold_n=retest_hold_n,
                 retest_wick_body_ratio=retest_wick_body_ratio,
+                policy_lineage=policy_lineage,
             )
         except OrderGateError as exc:
             log.critical("order_gate_closed", extra={"reason": str(exc)})
@@ -7334,7 +7704,14 @@ def main(argv: list[str] | None = None) -> None:
     # when token/chat_id are unset/placeholder (send() no-op). Token is never logged (httpx logger raised).
     # timeout=4.0 BOUNDS each background POST so it stays under flush()'s 10s exit budget — else a slow
     # terminal alert would still be in-flight when flush() returns and be lost at exit (Codex MAJOR).
-    notifier = BackgroundNotifier(TelegramNotifier.from_settings(settings, timeout=4.0))
+    from trade.infra.delivery_receipt import make_delivery_receipt_sink
+
+    notifier = BackgroundNotifier(
+        TelegramNotifier.from_settings(settings, timeout=4.0),
+        receipt=make_delivery_receipt_sink(
+            runtime.partition.log_dir / "telegram_delivery_receipts.jsonl"
+        ),
+    )
     alert = _make_alert(runtime.partition.log_dir / _ALERT_LOG_NAME, notify=notifier.send)
 
     # ⓐ 점화 preflight (P4): --account-equity는 라이브 잔고(output2.tot_evlu_amt)가 소싱되면 매 틱 그
@@ -7506,6 +7883,12 @@ def main(argv: list[str] | None = None) -> None:
     # if this stays "running" but goes stale = a hung/crashed loop that can't announce its own death.
     state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     heartbeat = make_heartbeat_writer(state_root, "order", env=runtime.config.env)
+    policy_lineage = resolve_policy_lineage(
+        settings,
+        state_root,
+        code_fingerprint=current_code_fingerprint(),
+        now_iso=utc_now_iso(),
+    )
 
     # P1-3: calm STATE-TRANSITION pushes (진입/청산/부분청산/상태변화) — INFORMATIONAL, distinct from the
     # CRITICAL alert channel: logs at INFO and pushes to Telegram, never touches alerts.jsonl (those are
@@ -7661,6 +8044,7 @@ def main(argv: list[str] | None = None) -> None:
         # resolve_* 단일 해석 지점 공유 — 구 "live 만 상수 경로" 파리티 드리프트 봉합).
         interpretation_path=resolve_state_dir(settings) / INTERPRETATION_FILENAME,
         surface_snapshot_path=_surface_snapshot_file(resolve_observe_dir(settings)),
+        policy_lineage=policy_lineage,
     )
     log.info(
         "order_loop_supervisor_exit",

@@ -401,6 +401,22 @@ class TestPullbackSupportZone:
         assert r.support_floor is None
         assert r.limit_price == 100.0
 
+    def test_nearest_level_map_zone_matches_scanner_scenario_authority(self):
+        c = _cand("SWING_PULLBACK_BUY", support=340_000.0, ma_support=572_691.0)
+        c = CandidateItem(
+            **{
+                **c.__dict__,
+                "capture_price": 592_000.0,
+                "atr_at_scan": 20_000.0,
+            }
+        )
+
+        r = _w().evaluate(c, _snap(580_000.0))
+
+        assert r.trigger_ref == 575_000.0
+        assert r.support_floor == 570_191.0
+        assert r.ref_source == "level_map.zone"
+
 
 # --- S0D X-2/X-3: chase-cap R:R 정규화 + 상한가 NEAR + 상방 VI chase 강등 -----------
 

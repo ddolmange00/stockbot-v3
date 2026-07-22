@@ -149,7 +149,7 @@ def test_legal_transition_table():
     assert is_legal_transition(S.WATCH, S.APPROACH)
     assert is_legal_transition(S.WATCH, S.TRIGGERED)             # D1: would_trigger 권위(mark_triggered)
     assert is_legal_transition(S.APPROACH, S.TRIGGERED)
-    assert is_legal_transition(S.TRIGGERED, S.ENTERED_LEG1)
+    assert is_legal_transition(S.TRIGGERED, S.SUBMITTED_LEG1)
     assert is_legal_transition(S.TRIGGERED, S.APPROACH)          # re-arm(수동/미래·advance 는 미생성)
     assert is_legal_transition(S.ENTERED_LEG1, S.ENTERED_LEG2)
     assert is_legal_transition(S.ENTERED_LEG1, S.MANAGED)
@@ -247,7 +247,7 @@ def test_enqueue_duplicate_with_position_preserves(tmp_path):
     # re-enqueue with different coords must NOT mutate the live position
     dup = store.enqueue(_breakout_record(entry1=210.0), data_quality="OK",
                         now=_NOW + timedelta(minutes=4))
-    assert dup.state is ScenarioState.ENTERED_LEG1
+    assert dup.state is ScenarioState.SUBMITTED_LEG1
     assert dup.entry1 == 200.0                            # unchanged
     assert dup.fired_legs == (LEG1,)
 
@@ -372,7 +372,7 @@ def test_entered_position_not_evicted_by_stop_or_ttl(tmp_path):
     assert t == []
     survivors = store.active_records()
     assert len(survivors) == 1
-    assert survivors[0].state is ScenarioState.ENTERED_LEG1
+    assert survivors[0].state is ScenarioState.SUBMITTED_LEG1
 
 
 # ── ③ fire-after-save 멱등 + R4 ────────────────────────────────────────────────
@@ -382,7 +382,7 @@ def test_record_fire_leg1_commits_before_return(tmp_path):
     store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
     fired, newly = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
     assert newly is True                                  # first fire → runner submits
-    assert fired.state is ScenarioState.ENTERED_LEG1
+    assert fired.state is ScenarioState.SUBMITTED_LEG1
     assert fired.fired_legs == (LEG1,)
     # persisted (a fresh store on same path sees it = committed before return)
     reloaded = ScenarioQueueStore(tmp_path / "scenario_queue.json").active_records()
@@ -399,7 +399,7 @@ def test_record_fire_idempotent_noop(tmp_path):
     # (runner MUST skip the order) — the consumer keys the submit-skip on this flag structurally.
     assert first_newly is True
     assert again_newly is False
-    assert again.state is ScenarioState.ENTERED_LEG1
+    assert again.state is ScenarioState.SUBMITTED_LEG1
     assert again.fired_legs == (LEG1,)
     assert again.last_transition_at == first.last_transition_at   # no re-write
 
@@ -427,7 +427,7 @@ def test_record_fire_leg2_requires_leg1(tmp_path):
     store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
     leg2, leg2_newly = store.record_fire(enq.scenario_id, LEG2, now=_NOW + timedelta(minutes=4))
     assert leg2_newly is True
-    assert leg2.state is ScenarioState.ENTERED_LEG2
+    assert leg2.state is ScenarioState.SUBMITTED_LEG2
     assert leg2.fired_legs == (LEG1, LEG2)
 
 
@@ -1026,3 +1026,62 @@ def test_two_store_instances_flock_serialize_concurrent_enqueue(tmp_path):
     final = ScenarioQueueStore(path)
     symbols = {r.symbol for r in final.active_records()}
     assert len(symbols) == 40   # lost-update 없음(직렬화 안 되면 클로버로 40 미만)
+
+
+# ── 시세 폴링 심볼 = non-terminal 전체(SUBMITTED 포함) · 리로더는 pre-position only ──────
+# ⚠️ 실사고 2회(2026-07-20 스윙-후보이탈 · 2026-07-22 SUBMITTED 좀비): 폴링 심볼을 pre-position
+# only 로 잡아 종목이 SUBMITTED 가 되면 시세 갱신 정지 → shadow 체결 판정 불가 → 좀비. 두 소비자
+# (폴링 vs 재진입 리로더)가 같은 소스를 쓰던 게 원인 — 아래가 그 분리를 못박는다.
+def test_submitted_symbol_stays_in_polling_but_out_of_reloader(tmp_path):
+    store = _store(tmp_path)
+    enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
+    store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
+
+    # 전제: 이 레코드는 실제로 SUBMITTED_LEG1 이다(제출됨·미체결).
+    sym = _breakout_record().symbol
+    assert store.active_records()[0].state is ScenarioState.SUBMITTED_LEG1
+
+    # 폴링 = SUBMITTED 를 포함해야 한다(시세 계속 받아야 체결 판정·현재가·트리거가 산다).
+    assert sym in store.symbols_live_for_polling()
+
+    # 재진입 리로더(records_watching) = pre-position only 라 SUBMITTED 를 절대 포함하지 않는다
+    # (double-fire 방지 — 체결/제출 레코드를 신규 진입 후보로 재투입하면 중복발주).
+    assert sym not in {r.symbol for r in store.records_watching()}
+
+    # fire 라우팅(records_fireable · SH-8.19) = SUBMITTED_LEG1 을 **포함**해야 leg2 시도가 큐
+    # idempotency 를 탄다. 재투입(records_watching)과 물리 분리 — fireable 확대가 재투입에 안 샌다.
+    assert sym in {r.symbol for r in store.records_fireable()}
+
+
+def test_records_fireable_includes_both_submitted_but_excludes_terminal(tmp_path):
+    """fire 라우팅 = fire 재시도를 큐가 판정해야 하는 상태(pre-position + SUBMITTED_LEG1·LEG2).
+
+    ⚠️ SH-8.19b E2E 가 잡음: SUBMITTED_LEG2 를 제외하면, 첫 leg2 fire 후 side_map 에서 빠져 **leg2
+    재시도(마커 유실 등)가 다시 우회**한다. record_fire idempotency(이미 fired→newly=False)를 태우려면
+    SUBMITTED_LEG2 도 매핑돼 있어야 한다. terminal(ABORTED/EXPIRED/MANAGED)만 제외한다."""
+    store = _store(tmp_path)
+    enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
+    store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
+    sym = _breakout_record().symbol
+    assert sym in {r.symbol for r in store.records_fireable()}   # SUBMITTED_LEG1 = 포함
+
+    store.record_fire(enq.scenario_id, LEG2, now=_NOW + timedelta(minutes=4))
+    assert store.active_records()[0].state is ScenarioState.SUBMITTED_LEG2
+    assert sym in {r.symbol for r in store.records_fireable()}   # SUBMITTED_LEG2 = **포함**(재시도 방어)
+
+    # terminal(MANAGED handoff)로 가면 제외 — fire 재시도 대상 아님.
+    store.handoff_to_manage(enq.scenario_id, now=_NOW + timedelta(minutes=5))
+    assert sym not in {r.symbol for r in store.records_fireable()}
+
+
+def test_polling_symbols_excludes_terminal(tmp_path):
+    """청산·만료(terminal)된 시나리오는 폴링에서 빠진다(불필요한 시세 콜 방지)."""
+    store = _store(tmp_path)
+    enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
+    # WATCH(pre-position·미체결) → abort_preentry 로 ABORTED terminal.
+    aborted = store.abort_preentry(enq.scenario_id, now=_NOW + timedelta(minutes=1))
+    assert aborted is not None and aborted.to_state is ScenarioState.ABORTED
+
+    assert _breakout_record().symbol not in store.symbols_live_for_polling()

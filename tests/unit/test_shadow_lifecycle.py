@@ -25,6 +25,7 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.utils.kr_tick import is_kr_tick_aligned
+from trade.shared.utils.policy_lineage import PolicyLineage
 
 from ._shadow_keys import _has_pend, _has_pos, _jk, _pend, _pos
 
@@ -54,8 +55,26 @@ def _cand(
     )
 
 
-def _snap(symbol: str = "005930", *, price: float = 72000.0) -> PriceSnapshot:
-    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
+def _snap(
+    symbol: str = "005930",
+    *,
+    price: float = 72000.0,
+    session_upper_limit: float | None = None,
+    session_lower_limit: float | None = None,
+    session_reference_price: float | None = None,
+    best_bid_qty: float | None = None,
+    best_ask_qty: float | None = None,
+) -> PriceSnapshot:
+    return PriceSnapshot(
+        symbol=symbol,
+        ts_iso=_TS,
+        price=price,
+        session_upper_limit=session_upper_limit,
+        session_lower_limit=session_lower_limit,
+        session_reference_price=session_reference_price,
+        best_bid_qty=best_bid_qty,
+        best_ask_qty=best_ask_qty,
+    )
 
 
 def _book(tmp_path, *, risk_budget_krw: float = DEFAULT_SHADOW_RISK_BUDGET_KRW) -> ShadowBook:
@@ -84,6 +103,68 @@ def test_would_trigger_opens_counterfactual_position(tmp_path):
     # nominal fixed-R: floor(100_000 / 2000) = 50
     assert pos.qty_initial == 50 and pos.qty_open == 50
     assert pos.current_stop == 70000.0 and pos.high_water_price == 72000.0
+
+
+def test_shadow_entry_stamps_policy_lineage(tmp_path):
+    lineage = PolicyLineage(
+        version="policy-v1-0123456789abcdef",
+        config_hash="a" * 64,
+        code_fingerprint="code-a",
+        trial_id="trial-a",
+        effective_at="2026-07-21T10:00:00+00:00",
+    )
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, policy_lineage=lineage)
+
+    assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW)
+
+    entries = [e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"]
+    assert len(entries) == 1
+    assert entries[0]["payload"]["policy_version"] == lineage.version
+    assert entries[0]["payload"]["policy_config_hash"] == lineage.config_hash
+    assert entries[0]["payload"]["policy_trial_id"] == lineage.trial_id
+
+
+def test_upper_limit_lock_arms_durable_entry_without_claiming_fill(tmp_path):
+    book = _book(tmp_path)
+    locked = _snap(
+        price=92000.0,
+        session_upper_limit=92000.0,
+        session_lower_limit=50000.0,
+        session_reference_price=71000.0,
+        best_bid_qty=100.0,
+        best_ask_qty=0.0,
+    )
+
+    armed = book.consider_entry(_cand(scenario_stop=70000.0, scenario_target=None), locked,
+                                would_trigger=True, now=_NOW)
+
+    assert armed is True
+    assert not _has_pos(book, "005930")
+    assert _has_pend(book, "005930")
+    assert not any(e["event_type"] == "FILL" for e in _events(tmp_path))
+
+    restored = _book(tmp_path)
+    restored.consider_pending("005930", locked, now=_NOW + timedelta(seconds=1))
+    assert not _has_pos(restored, "005930")
+    assert _has_pend(restored, "005930")
+
+    restored.consider_pending(
+        "005930",
+        _snap(
+            price=91000.0,
+            session_upper_limit=92000.0,
+            session_lower_limit=50000.0,
+            session_reference_price=71000.0,
+            best_bid_qty=100.0,
+            best_ask_qty=100.0,
+        ),
+        now=_NOW + timedelta(seconds=2),
+    )
+    assert _has_pos(restored, "005930")
+    assert not _has_pend(restored, "005930")
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert len(fills) == 1
+    assert fills[0]["payload"]["price_krw"] == 92000.0
 
 
 def test_loose_shadow_uses_existing_plan_for_remaining_tranches_and_persists_meta(tmp_path):
@@ -439,12 +520,57 @@ def test_stop_hit_full_exit_closes_trade(tmp_path):
     assert p["exit_reason"] == "PROTECTIVE_STOP_HIT"
     assert p["exit_tier"] == "FINAL"
     assert p["closed_qty"] == 50
+    assert p["exit_decision_ts"] == _NOW.isoformat()
     assert p["exit_avg_fill_price_krw"] == 69000.0  # 반사실 체결가 = 관측가(DD-3, stop 아님)
     # realized_gross = (69000-72000)*50 = -150000
     assert p["pnl"]["realized_gross_pnl_krw"] == pytest.approx(-150000.0)
     # net/R = D2 비용(commission+증권거래세) 차감 후 산출(상세 검증 = test_d2_*)
     assert p["pnl"]["realized_net_pnl_krw"] == pytest.approx(-157957.5)
     assert p["pnl"]["realized_r_multiple"] == pytest.approx(-1.579575)
+
+
+def test_lower_limit_lock_defers_exit_without_claiming_fill_and_survives_restart(tmp_path):
+    book = _entered(tmp_path)
+    locked = _snap(
+        price=50000.0,
+        session_upper_limit=92000.0,
+        session_lower_limit=50000.0,
+        session_reference_price=71000.0,
+        best_bid_qty=0.0,
+        best_ask_qty=100.0,
+    )
+
+    book.consider_manage("005930", locked, now=_NOW)
+
+    assert _has_pos(book, "005930")
+    assert _pos(book, "005930").pending_exit is not None
+    assert not any(e["event_type"] == "EXIT_SIGNAL" for e in _events(tmp_path))
+    assert len([e for e in _events(tmp_path) if e["event_type"] == "FILL"]) == 1
+
+    restored = _book(tmp_path)
+    pending = _pos(restored, "005930").pending_exit
+    assert pending is not None
+    assert pending.exit_qty == 50
+    assert pending.first_blocked_price == 50000.0
+
+    restored.consider_manage(
+        "005930",
+        _snap(
+            price=51000.0,
+            session_upper_limit=92000.0,
+            session_lower_limit=50000.0,
+            session_reference_price=71000.0,
+            best_bid_qty=100.0,
+            best_ask_qty=100.0,
+        ),
+        now=_NOW + timedelta(seconds=1),
+    )
+
+    assert not _has_pos(restored, "005930")
+    evs = _events(tmp_path)
+    assert len([e for e in evs if e["event_type"] == "EXIT_SIGNAL"]) == 1
+    exit_fill = [e for e in evs if e["event_type"] == "FILL"][-1]
+    assert exit_fill["payload"]["price_krw"] <= 50000.0
 
 
 def test_giveback_r_computed_on_close_from_leg1_r(tmp_path):
@@ -1185,6 +1311,80 @@ def test_pending_limit_survives_restart_then_fills(tmp_path):
     assert _pos(book2, "005930").position.entry_price == 72000.0
 
 
+def test_pending_limit_l1_partial_fill_is_durable_and_accumulates(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+
+    book.consider_pending(
+        "005930", _snap(price=72000.0, best_ask_qty=10.0), now=_NOW,
+    )
+
+    assert _pos(book, "005930").position.qty_open == 10
+    pending = next(iter(book.pending_limits.values()))
+    assert pending.qty == 40
+    assert pending.target_qty == 50
+    assert pending.filled_qty == 10
+    entry = next(e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT")
+    assert entry["payload"]["target_qty"] == 50
+    first_fill = next(e for e in _events(tmp_path) if e["event_type"] == "FILL")
+    assert first_fill["payload"]["qty"] == 10
+    assert first_fill["payload"]["fill_fidelity"] == "L1_CAPPED"
+
+    restored = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert _pos(restored, "005930").position.qty_open == 10
+    assert next(iter(restored.pending_limits.values())).qty == 40
+    restored.consider_pending(
+        "005930", _snap(price=71900.0, best_ask_qty=15.0), now=_NOW + timedelta(seconds=1),
+    )
+    assert _pos(restored, "005930").position.qty_open == 25
+    assert next(iter(restored.pending_limits.values())).qty == 25
+
+    restored.consider_pending(
+        "005930", _snap(price=71800.0, best_ask_qty=25.0), now=_NOW + timedelta(seconds=2),
+    )
+    assert not _has_pend(restored, "005930")
+    assert _pos(restored, "005930").position.qty_open == 50
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert [e["payload"]["qty"] for e in fills] == [10, 15, 25]
+    assert len({e["event_id"] for e in fills}) == 3
+
+
+def test_sell_l1_partial_fill_keeps_exit_intent_until_quantity_conserved(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+
+    book.consider_manage(
+        "005930", _snap(price=69000.0, best_bid_qty=10.0), now=_NOW + timedelta(seconds=1),
+    )
+
+    pos = _pos(book, "005930")
+    assert pos.position.qty_open == 40
+    assert pos.pending_exit is not None
+    assert pos.pending_exit.exit_qty == 40
+    assert not [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
+
+    restored = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    restored.consider_manage(
+        "005930", _snap(price=69100.0, best_bid_qty=15.0), now=_NOW + timedelta(seconds=2),
+    )
+    assert _pos(restored, "005930").position.qty_open == 25
+    assert _pos(restored, "005930").pending_exit.exit_qty == 25
+
+    restored.consider_manage(
+        "005930", _snap(price=69200.0, best_bid_qty=25.0), now=_NOW + timedelta(seconds=3),
+    )
+    assert not _has_pos(restored, "005930")
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    exit_fills = fills[1:]
+    assert [e["payload"]["qty"] for e in exit_fills] == [10, 15, 25]
+    assert all(e["payload"]["fill_fidelity"] == "L1_CAPPED" for e in exit_fills)
+    closed = next(e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED")
+    assert closed["payload"]["closed_qty"] == 50
+
+
 # ============================================================ 슬라이스 2.6-③: 실거래 충실 slippage
 # MARKET 체결(IMMEDIATE 진입·청산 SELL)은 관측가보다 불리하게(매수↑·매도↓). LIMIT 체결(PULLBACK 앵커)은 0.
 # net-R 이 실거래를 예측해야 소액 실계좌 전환이 건전(원칙 G). apply_slippage=False(기본)=관측가 그대로.
@@ -1887,6 +2087,54 @@ class TestShadowBookPersistenceSafety:
         assert current["equity"]["measurement_tracking_status"] == "BROKEN"
         assert any("shadow_book_restore_corrupt" in r.message for r in caplog.records)
 
+    def test_unknown_book_version_is_quarantined_and_blocks_new_entry(self, tmp_path):
+        path = tmp_path / "shadow_book.json"
+        original = {
+            "version": 999,
+            "positions": {},
+            "pending_limits": {},
+            "plans": {},
+            "equity": {
+                "journal_emit_failures": [],
+                "journal_emit_failure_total": 0,
+                "measurement_tracking_status": "TRACKED",
+            },
+        }
+        path.write_text(json.dumps(original), encoding="utf-8")
+
+        restored = _book(tmp_path)
+
+        backups = list(tmp_path.glob("shadow_book.corrupt-*.json"))
+        assert len(backups) == 1
+        assert json.loads(backups[0].read_text(encoding="utf-8")) == original
+        assert restored.measurement_tracking_status == "BROKEN"
+        assert restored._entry_risk_gate_blocked(1_000.0) == "shadow_book_restore_broken"
+
+    def test_corrupt_position_row_quarantines_whole_book_instead_of_skipping(self, tmp_path):
+        path = tmp_path / "shadow_book.json"
+        original = {
+            "version": 2,
+            "positions": {"005930": "not-an-object"},
+            "pending_limits": {},
+            "plans": {},
+            "equity": {
+                "journal_emit_failures": [],
+                "journal_emit_failure_total": 0,
+                "measurement_tracking_status": "TRACKED",
+            },
+        }
+        path.write_text(json.dumps(original), encoding="utf-8")
+
+        restored = _book(tmp_path)
+
+        backups = list(tmp_path.glob("shadow_book.corrupt-*.json"))
+        assert len(backups) == 1
+        assert json.loads(backups[0].read_text(encoding="utf-8")) == original
+        assert restored.positions == {}
+        assert restored.measurement_tracking_status == "BROKEN"
+        assert restored.restore_corruption_total == 1
+        assert restored._entry_risk_gate_blocked(1_000.0) == "shadow_book_restore_broken"
+
     def test_legacy_book_without_measurement_fields_is_unknown_not_zero(self, tmp_path):
         path = tmp_path / "shadow_book.json"
         path.write_text(
@@ -1908,6 +2156,30 @@ class TestShadowBookPersistenceSafety:
         restored = _book(tmp_path)
         assert restored.measurement_tracking_status == "UNKNOWN"
         assert restored.journal_emit_failure_total is None
+
+    def test_valid_measurement_fields_upgrade_stale_unknown_status_to_tracked(self, tmp_path):
+        """UNKNOWN은 추적 필드가 부재한 구 book의 상태다. 신규 필드와 단조 총계가
+        유효한 다음 boot까지 UNKNOWN을 고정하면 승격 무결성이 영구히 열리지 않는다."""
+        path = tmp_path / "shadow_book.json"
+        path.write_text(
+            json.dumps({
+                "version": 2,
+                "positions": {},
+                "pending_limits": {},
+                "plans": {},
+                "equity": {
+                    "journal_emit_failures": [],
+                    "journal_emit_failure_total": 0,
+                    "measurement_tracking_status": "UNKNOWN",
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        restored = _book(tmp_path)
+
+        assert restored.measurement_tracking_status == "TRACKED"
+        assert restored.journal_emit_failure_total == 0
 
 
 # ----------------------------------------------- 조작 레이어 B-4: 운영자 수동 청산(MANUAL_OVERRIDE)
@@ -1937,6 +2209,27 @@ def test_operator_exit_snapshot_price_takes_priority(tmp_path):
     assert n == 1
     fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
     assert any(73000.0 < f["payload"]["price_krw"] <= 74000.0 for f in fills)  # snapshot 우선
+
+
+def test_operator_exit_lower_lock_reports_zero_executed_and_keeps_pending(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+
+    n = book.consider_operator_exit(
+        "005930",
+        now=_NOW + timedelta(minutes=1),
+        snapshot=_snap(
+            price=50000.0,
+            session_lower_limit=50000.0,
+            session_reference_price=70000.0,
+            best_bid_qty=0.0,
+        ),
+    )
+
+    assert n == 0
+    assert _has_pos(book, "005930")
+    assert _pos(book, "005930").pending_exit is not None
+    assert not [e for e in _events(tmp_path) if e["event_type"] == "EXIT_SIGNAL"]
 
 
 def test_operator_exit_no_position_is_noop(tmp_path):

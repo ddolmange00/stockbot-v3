@@ -56,8 +56,10 @@ def _cand(
     )
 
 
-def _snap(symbol: str = "005930", *, price: float = 75000.0) -> PriceSnapshot:
-    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
+def _snap(
+    symbol: str = "005930", *, price: float = 75000.0, best_ask_qty: float | None = None,
+) -> PriceSnapshot:
+    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price, best_ask_qty=best_ask_qty)
 
 
 def _book(tmp_path, **kw) -> ShadowBook:
@@ -104,6 +106,39 @@ def test_row1_zone_valid_pullback_creates_two_leg_plan(tmp_path):
     assert plan.legs[0].trigger_price == 75000.0
     assert plan.legs[1].trigger_price == 72000.0
     assert plan.plan_stop == pytest.approx(72000.0 - 0.4 * 2000.0)
+
+
+def test_ladder_leg_l1_partial_fill_survives_restart_and_preserves_remaining_heat(tmp_path):
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    key = book.plan_keys()[0]
+    target = book.plans[key].plan.legs[0].qty
+    assert target > 1
+
+    book.consider_plan(
+        "005930", _snap(price=75000.0, best_ask_qty=1.0), None, now=_NOW,
+    )
+
+    assert _pos(book, "005930").position.qty_open == 1
+    assert book.plans[key].partial_filled_qty[1] == 1
+    assert book.plans[key].plan.legs[0].status.value == "pending"
+    expected_remaining_risk = (75000.0 - book.plans[key].plan.plan_stop) * (target - 1)
+    assert book._open_risk_committed_krw() == pytest.approx(
+        _pos(book, "005930").position.per_share_risk + expected_remaining_risk
+        + book.plans[key].plan.legs[1].risk_krw(book.plans[key].plan.plan_stop)
+    )
+
+    restored = _book(tmp_path)
+    assert restored.plans[key].partial_filled_qty[1] == 1
+    restored.consider_plan(
+        "005930", _snap(price=75000.0, best_ask_qty=float(target - 1)), None,
+        now=_NOW + timedelta(seconds=1),
+    )
+    assert _pos(restored, "005930").position.qty_open == target
+    assert restored.plans[key].plan.legs[0].status.value == "filled"
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert [e["payload"]["qty"] for e in fills[:2]] == [1, target - 1]
+    assert len({e["event_id"] for e in fills[:2]}) == 2
 
 
 def test_persist_degraded_holds_already_armed_ladder_leg1(tmp_path, monkeypatch):

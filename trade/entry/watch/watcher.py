@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.watch.entry_confirm import candidate_is_breakout
 from trade.entry.watch.models import Archetype, WatchResult
+from trade.levels.level_map import select_pullback_support_zone, zone_entry_price
 from trade.shared.contracts.candidate_schema import CandidateItem, KeyLevels
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.market_session import (
@@ -36,6 +37,7 @@ from trade.shared.market_session import (
     KR_LUNCH_SUPPRESS_START,
     is_in_kr_window,
 )
+from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.strategy.entry_gate import resolve_entry_gate
 from trade.strategy.labels import ENTRY_STRATEGY_LABELS, EntryStrategyLabel
 from trade.strategy.scenario_template import chase_cap_pct_for, resolve_scenario_template
@@ -422,6 +424,29 @@ class Watcher:
 
         price = snapshot.price
         if archetype is _PULLBACK:
+            authority_price = _finite_pos(candidate.capture_price)
+            authority_atr = _finite_pos(candidate.atr_at_scan)
+            if authority_price is not None and authority_atr is not None:
+                selected_zone = select_pullback_support_zone(
+                    candidate.key_levels,
+                    paired,
+                    price=authority_price,
+                    daily_atr=authority_atr,
+                )
+                if selected_zone is not None:
+                    # owner 2026-07-21 설계①: 존이 스캔 시점 현재가를 걸치면 존 상단 대기 대신 즉시(그
+                    # 시점 현재가) 진입 앵커 — trade_plan.build_trade_plan 과 동일 zone_entry_price
+                    # 규칙(parity, Codex MAJOR-1). authority_price 기준 판정(watcher 도 같은 SSOT 사용).
+                    anchor = float(round_to_kr_tick(
+                        zone_entry_price(selected_zone.hi, price=authority_price), "nearest",
+                    ))
+                    return self._pullback(
+                        price,
+                        anchor,
+                        "level_map",
+                        selected_zone.lo,
+                        anchor,
+                    )
             zone_lo, zone_hi = _support_zone_override(candidate.key_levels, ref_source, trigger)
             return self._pullback(price, trigger, ref_source, zone_lo, zone_hi)
         # ST5: SCREENER/playbook 템플릿 chase_cap 오버라이드(MEGA_NEAR·LIMIT_UP 등).
@@ -470,7 +495,36 @@ class Watcher:
             return None  # 시나리오 좌표 무효 → 현행 경로 폴백(파리티)
         price = snapshot.price
         if archetype is _PULLBACK:
-            # 시나리오 진입가를 단일선 target 으로(zone override 미적용 — 좌표가 이미 계획 진입가).
+            primary = select_primary_playbook(
+                candidate.allowed_playbooks, style=candidate.style,
+            )
+            authority_price = _finite_pos(candidate.capture_price)
+            authority_atr = _finite_pos(candidate.atr_at_scan)
+            selected_zone = (
+                select_pullback_support_zone(
+                    candidate.key_levels,
+                    candidate.playbook_levels.get(primary) if primary is not None else None,
+                    price=authority_price,
+                    daily_atr=authority_atr,
+                )
+                if authority_price is not None and authority_atr is not None
+                else None
+            )
+            if selected_zone is not None:
+                # owner 2026-07-21 설계①: trade_plan.build_trade_plan 이 candidate.scenario_entry 를
+                # 산출할 때와 동일한 zone_entry_price 규칙(parity) — authority_price 는 non-None 검증됨.
+                selected_anchor = float(round_to_kr_tick(
+                    zone_entry_price(selected_zone.hi, price=authority_price), "nearest",
+                ))
+                if selected_anchor == trigger:
+                    return self._pullback(
+                        price,
+                        trigger,
+                        "level_map",
+                        selected_zone.lo,
+                        trigger,
+                    )
+            # 구 후보/좌표는 zone provenance가 없으므로 단일선 유지(honest fallback).
             return self._pullback(price, trigger, "scenario_entry")
         # BREAKOUT 계열: 좌표=피벗, _breakout + ST5 템플릿 chase 캡.
         primary = select_primary_playbook(

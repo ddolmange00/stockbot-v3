@@ -276,7 +276,7 @@ def test_advance_band_does_not_touch_entered(tmp_path):
     store.advance_band(lambda _s: 100.0, now=_NOW + timedelta(milliseconds=1))
     store.record_fire(enq.scenario_id or store.active_records()[0].scenario_id, "leg1", now=_NOW)
     before = store.active_records()[0].state
-    assert before is S.ENTERED_LEG1
+    assert before is S.SUBMITTED_LEG1
     trs = store.advance_band(lambda _s: 50.0, now=_NOW + timedelta(seconds=1))
     assert trs == []
-    assert store.active_records()[0].state is S.ENTERED_LEG1
+    assert store.active_records()[0].state is S.SUBMITTED_LEG1

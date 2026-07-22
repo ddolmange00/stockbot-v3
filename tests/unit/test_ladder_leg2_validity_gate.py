@@ -346,8 +346,9 @@ def test_g4a_touch_fill_preserved_when_invalidated(tmp_path):
     row = r.ladder_submissions[SYM]
     assert row.action == "leg2_fill"
     assert row.submitted is True
-    assert _lk.get(managed, SYM).qty_open == 42  # grow(21+21)
-    assert not _lk.has(ledger.ladder_triggers, SYM)  # 체결로 해소(reap 아님)
+    assert _lk.get(managed, SYM).qty_open == 21  # ACK is not fill; balance confirmation owns grow
+    assert SYM in ledger.ladder_leg2_markers
+    assert _lk.has(ledger.ladder_triggers, SYM)  # pending fill, never reaped by invalidation
 
 
 def test_g4b_gap_through_fill_preserved_when_invalidated(tmp_path):
@@ -569,7 +570,7 @@ def test_b1_shadow_plan_invalidated_reap_stamps_fired_tokens(tmp_path, monkeypat
 # ================================ F2: 복합키 후보 매핑 (grok/codex S2) =============================
 
 
-def _tick_ladder_direct(tmp_path, *, price, ledger, managed, candidates_by_key):
+def _tick_ladder_direct(tmp_path, *, price, ledger, managed, candidates_by_key, fire_gate=None):
     from trade.infra.runtime.order_loop import _tick_ladder
     from trade.infra.runtime.shadow_lifecycle import LadderParams
     from trade.shared.quant.limit_reaper import ReapParams
@@ -581,7 +582,7 @@ def _tick_ladder_direct(tmp_path, *, price, ledger, managed, candidates_by_key):
         daily_loss_breached_flag=False, dd_breached=False, account_equity=_EQ,
         working_order_symbols=frozenset(), ladder_params=LadderParams(),
         reap_params=ReapParams(), trading_date=_TRADING_DATE,
-        candidates_by_key=candidates_by_key,
+        candidates_by_key=candidates_by_key, fire_gate=fire_gate,
     )
 
 
@@ -692,3 +693,40 @@ def test_a1_observe_once_calls_advance_exactly_once_and_first(tmp_path):
     observe_once(live, obs, candidates=[_cand()], entry_ledger=spy, now=_FRI)
     assert spy.events.count("advance") == 1
     assert spy.events[0] == "advance"
+
+
+# ================================ SH-8.19b: leg2 큐 방벽(fail-CLOSED) ==============================
+
+
+def test_leg2_fire_gate_blocks_refire_but_none_gate_is_byte_identical(tmp_path):
+    """SH-8.19b: leg2 발주 게이트에 fire_gate(큐 idempotency)를 배선 — order_loop 의
+    ladder_leg2_markers(fail-OPEN)에 더한 **두 번째 방벽(fail-CLOSED)**.
+
+    · fire_gate=None → 기존 거동 byte-identical(leg2 정상 체결·마커 기록).
+    · fire_gate 가 False(이미-fired/원장오류) → leg2 no_submit(reason=leg2_refire_blocked)·**마커 미기록**
+      (broker 콜 前 차단 = 이중매수 원천 봉쇄). 마커 유실돼도 큐가 막는 fail-CLOSED 증명."""
+    # 공통 발동 셋업(g4a 동형): armed 트리거 + armed 포지션 + price 72000(leg2 도달·무효화 없음).
+    def _run(fire_gate):
+        ledger = LoopLedger()
+        ledger.ladder_triggers[SYM] = _armed_trigger()
+        managed = {SYM: _armed_position()}
+        subs = _tick_ladder_direct(
+            tmp_path, price=72000.0, ledger=ledger, managed=managed,
+            candidates_by_key=setup_candidate_map([_cand()]), fire_gate=fire_gate,
+        )
+        return subs[SYM], ledger
+
+    # ① None gate = 기존 거동(체결·마커 기록).
+    row_none, led_none = _run(None)
+    assert row_none.submitted is True and row_none.action == "leg2_fill"
+    assert SYM in led_none.ladder_leg2_markers
+
+    # ② 게이트가 막으면(False) = broker 콜 前 no_submit·마커 미기록.
+    row_block, led_block = _run(lambda sym, pb, leg: False)
+    assert row_block.submitted is False
+    assert row_block.reason == "leg2_refire_blocked"
+    assert SYM not in led_block.ladder_leg2_markers   # 마커조차 안 남음(순수 read-before-order 차단)
+
+    # ③ 게이트가 통과시키면(True·최초 fire) = 정상 체결(레코드 있어도 first-fire 는 진행).
+    row_ok, _ = _run(lambda sym, pb, leg: True)
+    assert row_ok.submitted is True and row_ok.action == "leg2_fill"

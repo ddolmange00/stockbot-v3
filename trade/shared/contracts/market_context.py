@@ -96,6 +96,10 @@ class MarketContext:
     cross_board_divergence_20d: float | None = None
     data_sources: dict[str, str] = field(default_factory=dict)  # data-honest: 결손은 키 부재
     hard_block: HardBlock | None = None  # None=거래가능 / not-None=거래소 객관 차단
+    # SH-8.16(owner 2026-07-22): 레짐을 아예 못 만든 이유(breadth·지수·수급 입력이 전부 결손). None=
+    # 정상 산출(적어도 한 축은 실값). not-None = "빈 껍데기"가 아니라 "왜 비었는지" — 표면/관측이
+    # 껍데기와 진짜 산출을 구별하게 한다(to_dict 는 None 이면 생략 → 정상 case byte-identical).
+    blank_reason: str | None = None
 
     def to_dict(self) -> dict:
         """provenance 직렬화용 (provenance.market_context = 이 dict). 결정론.
@@ -111,6 +115,9 @@ class MarketContext:
                 for mk in ("trend_metrics", "vol_metrics", "flow_metrics"):
                     if bd.get(mk) is None:
                         bd.pop(mk, None)
+        # SH-8.16: blank_reason 은 None(정상 산출)일 때 생략 → breadth-only/정상 case byte-identical.
+        if d.get("blank_reason") is None:
+            d.pop("blank_reason", None)
         return d
 
     @classmethod
@@ -128,6 +135,9 @@ class MarketContext:
                 else {}
             ),
             hard_block=_hard_block_from_dict(d.get("hard_block")),
+            blank_reason=(
+                str(d["blank_reason"]) if isinstance(d.get("blank_reason"), str) else None
+            ),
         )
 
 

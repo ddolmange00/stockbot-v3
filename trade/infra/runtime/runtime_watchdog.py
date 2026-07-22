@@ -1,0 +1,339 @@
+"""Manifest-aware, durable and bounded hard-death recovery decisions."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from trade.infra.delivery_receipt import record_delivery_receipt
+from trade.infra.runtime.heartbeat import read_heartbeat
+from trade.infra.runtime.runtime_manifest import (
+    DESIRED_RUNNING,
+    RuntimeManifest,
+    read_runtime_manifest,
+)
+from trade.shared.paths import resolve_state_dir
+from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none, write_json
+from trade.shared.utils.env_loader import load_env
+from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.time_utils import utc_now
+
+log = get_logger(__name__)
+
+_STATE_SCHEMA = "runtime_watchdog.v1"
+_ALERT_STATE_SCHEMA = "runtime_watchdog_alert.v1"
+
+
+@dataclass(frozen=True)
+class WatchdogResult:
+    status: str
+    detail: str
+    attempts_in_window: int = 0
+
+
+def watchdog_state_path(state_root: str | Path) -> Path:
+    return Path(state_root).resolve() / "runtime_watchdog.json"
+
+
+def watchdog_alert_state_path(state_root: str | Path) -> Path:
+    return Path(state_root).resolve() / "runtime_watchdog_alert.json"
+
+
+def _alert_already_sent(state_root: str | Path, incident: str) -> bool:
+    try:
+        raw = read_json_or_none(watchdog_alert_state_path(state_root))
+    except (*JSON_STATE_READ_ERRORS, TypeError, ValueError):
+        return False
+    return bool(
+        isinstance(raw, dict)
+        and raw.get("schema") == _ALERT_STATE_SCHEMA
+        and raw.get("last_sent_incident") == incident
+    )
+
+
+def _mark_alert_sent(state_root: str | Path, incident: str | None) -> None:
+    write_json(
+        watchdog_alert_state_path(state_root),
+        {"schema": _ALERT_STATE_SCHEMA, "last_sent_incident": incident},
+    )
+
+
+def _parse_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _read_attempts(state_root: str | Path) -> list[datetime]:
+    try:
+        raw = read_json_or_none(watchdog_state_path(state_root))
+    except JSON_STATE_READ_ERRORS:
+        return []
+    if not isinstance(raw, dict) or raw.get("schema") != _STATE_SCHEMA:
+        return []
+    attempts = []
+    for value in raw.get("attempts", []):
+        parsed = _parse_time(value)
+        if parsed is not None:
+            attempts.append(parsed)
+    return attempts
+
+
+def _write_state(
+    state_root: str | Path,
+    attempts: list[datetime],
+    *,
+    halted: bool,
+    last_result: str,
+) -> None:
+    write_json(
+        watchdog_state_path(state_root),
+        {
+            "schema": _STATE_SCHEMA,
+            "attempts": [value.isoformat() for value in attempts],
+            "halted": halted,
+            "last_result": last_result,
+        },
+    )
+
+
+def _heartbeat_status(
+    manifest: RuntimeManifest,
+    heartbeat_reader: Callable[[str], dict | None],
+    *,
+    now: datetime,
+    stale_after_sec: float,
+) -> WatchdogResult:
+    halted = sorted(name for name, status in manifest.components.items() if status == "halted")
+    if halted:
+        return WatchdogResult("component_halted", f"critical components halted: {','.join(halted)}")
+    loop = manifest.expected_loops[0]
+    heartbeat = heartbeat_reader(loop)
+    if heartbeat is None:
+        return WatchdogResult("heartbeat_absent", f"current {loop} heartbeat absent")
+    stamped = _parse_time(heartbeat.get("at_utc"))
+    started = _parse_time(manifest.started_at_utc)
+    if (
+        heartbeat.get("pid") != manifest.pid
+        or stamped is None
+        or started is None
+        or stamped < started
+    ):
+        return WatchdogResult("heartbeat_mismatch", "heartbeat does not belong to active runtime")
+    age = (now.astimezone(UTC) - stamped).total_seconds()
+    if heartbeat.get("status") != "running":
+        return WatchdogResult("heartbeat_mismatch", f"unexpected heartbeat status={heartbeat.get('status')!r}")
+    if age > stale_after_sec:
+        return WatchdogResult("stale_alive", f"process alive but heartbeat stale for {age:.0f}s")
+    return WatchdogResult("healthy", f"current runtime heartbeat fresh ({age:.0f}s)")
+
+
+def run_watchdog_once(
+    state_root: str | Path,
+    *,
+    now: datetime,
+    identity_alive: Callable[[RuntimeManifest], bool],
+    heartbeat_reader: Callable[[str], dict | None],
+    restart: Callable[[], bool],
+    stale_after_sec: float = 180.0,
+    max_restarts: int = 5,
+    restart_window_sec: float = 300.0,
+) -> WatchdogResult:
+    """Evaluate the active runtime and restart only a proven-dead expected process."""
+    manifest = read_runtime_manifest(state_root)
+    if manifest is None:
+        return WatchdogResult("manifest_unknown", "active runtime manifest missing or corrupt")
+    cutoff = now.astimezone(UTC).timestamp() - restart_window_sec
+    attempts = [value for value in _read_attempts(state_root) if value.timestamp() >= cutoff]
+    if manifest.desired_state != DESIRED_RUNNING:
+        result = WatchdogResult("stopped", "operator requested stopped state")
+        _write_state(state_root, attempts, halted=False, last_result=result.status)
+        return result
+    if identity_alive(manifest):
+        result = _heartbeat_status(
+            manifest,
+            heartbeat_reader,
+            now=now,
+            stale_after_sec=stale_after_sec,
+        )
+        _write_state(state_root, attempts, halted=False, last_result=result.status)
+        return result
+
+    if len(attempts) >= max_restarts:
+        _write_state(state_root, attempts, halted=True, last_result="breaker_open")
+        return WatchdogResult(
+            "halted",
+            f"restart breaker open ({len(attempts)}/{max_restarts} in window)",
+            len(attempts),
+        )
+    # 시도 사실을 재기동보다 먼저 atomic 기록한다. watchdog 자체가 죽어도 breaker 회계가 뒤로 가지 않는다.
+    attempts.append(now.astimezone(UTC))
+    _write_state(state_root, attempts, halted=False, last_result="attempt_recorded")
+    succeeded = bool(restart())
+    status = "restarted" if succeeded else "restart_failed"
+    _write_state(state_root, attempts, halted=False, last_result=status)
+    return WatchdogResult(status, "dead runtime restart attempted", len(attempts))
+
+
+def _process_identity_alive(manifest: RuntimeManifest) -> bool:
+    from trade.infra.runtime.runtime_manifest import process_started_at_utc
+
+    try:
+        os.kill(manifest.pid, 0)
+        command = subprocess.run(
+            ["/bin/ps", "-p", str(manifest.pid), "-o", "command="],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=3.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if command.returncode != 0 or "trade.infra.runner" not in command.stdout:
+        return False
+    observed_start = process_started_at_utc(manifest.pid)
+    try:
+        expected = datetime.fromisoformat(
+            manifest.process_started_at_utc.replace("Z", "+00:00")
+        ).astimezone(UTC)
+        observed = datetime.fromisoformat(
+            (observed_start or "").replace("Z", "+00:00")
+        ).astimezone(UTC)
+    except ValueError:
+        return False
+    return abs((observed - expected).total_seconds()) <= 1.0
+
+
+def _restart_runtime_and_verify(
+    root: str | Path,
+    state_root: str | Path,
+    *,
+    command_runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    manifest_reader: Callable[[str | Path], RuntimeManifest | None] = read_runtime_manifest,
+    identity_alive: Callable[[RuntimeManifest], bool] = _process_identity_alive,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    verify_attempts: int = 120,
+    verify_interval_sec: float = 0.25,
+) -> bool:
+    """Start the runner and prove that a new OS process survives before reporting success."""
+    root_path = Path(root).resolve()
+    previous = manifest_reader(state_root)
+    previous_boot_id = previous.boot_id if previous is not None else None
+    completed = command_runner(
+        ["/bin/bash", str(root_path / "scripts/restart_bot.sh"), "start"],
+        cwd=root_path,
+        check=False,
+        timeout=30.0,
+    )
+    if completed.returncode != 0:
+        return False
+    for _ in range(max(1, verify_attempts)):
+        current = manifest_reader(state_root)
+        if (
+            current is not None
+            and current.boot_id != previous_boot_id
+            and identity_alive(current)
+        ):
+            return True
+        sleep_fn(max(0.0, verify_interval_sec))
+    return False
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="bounded STOCKBOT runtime hard-death watchdog")
+    parser.add_argument("--env-file", required=True)
+    parser.add_argument("--threshold-sec", type=float, default=180.0)
+    parser.add_argument("--max-restarts", type=int, default=5)
+    parser.add_argument("--restart-window-sec", type=float, default=300.0)
+    parser.add_argument("--log-json", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
+    settings = load_env(args.env_file)
+    configure_logging(
+        level=settings.get("LOG_LEVEL", "INFO") or "INFO",
+        json_output=args.log_json or settings.get_bool("LOG_JSON", True),
+    )
+    state_root = resolve_state_dir(settings)
+    from surface.telegram.notifier import TelegramNotifier
+
+    notifier = TelegramNotifier.from_settings(settings, timeout=8.0)
+    lock_path = Path(state_root).resolve() / "runtime_watchdog.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    root = Path(__file__).resolve().parents[3]
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log.info("runtime_watchdog_already_running")
+            return
+
+        def _restart() -> bool:
+            return _restart_runtime_and_verify(root, state_root)
+
+        result = run_watchdog_once(
+            state_root,
+            now=utc_now(),
+            identity_alive=_process_identity_alive,
+            heartbeat_reader=lambda loop: read_heartbeat(state_root, loop),
+            restart=_restart,
+            stale_after_sec=args.threshold_sec,
+            max_restarts=args.max_restarts,
+            restart_window_sec=args.restart_window_sec,
+        )
+    log.info(
+        "runtime_watchdog",
+        extra={
+            "status": result.status,
+            "detail": result.detail,
+            "attempts_in_window": result.attempts_in_window,
+        },
+    )
+    manifest = read_runtime_manifest(state_root)
+    incident = f"{manifest.boot_id if manifest is not None else 'unknown'}:{result.status}"
+    receipt_path = Path(state_root).resolve() / "watchdog_delivery_receipts.jsonl"
+    if result.status in {"healthy", "stopped"}:
+        _mark_alert_sent(state_root, None)
+    elif not _alert_already_sent(state_root, incident):
+        message_id = f"runtime-watchdog:{incident}"
+        record_delivery_receipt(
+            receipt_path, message_id=message_id, status="ENQUEUED", attempt=0
+        )
+        try:
+            sent = notifier.send(
+                f"⚠️ STOCKBOT runtime watchdog: {result.status} — {result.detail} "
+                f"(restart attempts={result.attempts_in_window})"
+            )
+        except Exception as exc:
+            log.error("runtime_watchdog_notify_failed", extra={"error": type(exc).__name__})
+            sent = False
+        record_delivery_receipt(
+            receipt_path,
+            message_id=message_id,
+            status="SENT" if sent else "FAILED",
+            attempt=1,
+        )
+        if sent:
+            _mark_alert_sent(state_root, incident)
+    sys.exit(
+        1
+        if result.status in {"halted", "restart_failed", "stale_alive", "component_halted"}
+        else 0
+    )
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

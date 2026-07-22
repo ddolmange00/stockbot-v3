@@ -94,7 +94,11 @@ def heartbeat_path(state_root: str | Path, loop: str) -> Path:
 
 
 def make_heartbeat_writer(
-    state_root: str | Path, loop: str, *, env: str | None = None
+    state_root: str | Path,
+    loop: str,
+    *,
+    env: str | None = None,
+    availability_root: str | Path | None = None,
 ) -> Callable[[int, str], None]:
     """Build a FAIL-SOFT per-tick heartbeat writer closure for *loop*.
 
@@ -103,7 +107,9 @@ def make_heartbeat_writer(
     side-channel must never crash the loop it monitors.
     """
     path = heartbeat_path(state_root, loop)
+    quality_root = Path(availability_root or state_root).resolve()
     pid = os.getpid()
+    availability_seq = 0
     # Parity with _resolve_kill_switch_path: a RELATIVE state root resolves against each process's cwd,
     # so the writer (loop) and reader (heartbeat_check) would split if launched from different cwds and
     # the checker would read a different (absent) file → silently blind. The launchd jobs pin an
@@ -117,6 +123,8 @@ def make_heartbeat_writer(
         )
 
     def _write(tick: int, status: str) -> None:
+        nonlocal availability_seq
+        stamped = utc_now_iso()
         try:
             write_json(
                 path,
@@ -126,11 +134,63 @@ def make_heartbeat_writer(
                     "tick": tick,
                     "pid": pid,
                     "env": env,
-                    "at_utc": utc_now_iso(),
+                    "at_utc": stamped,
                 },
             )
         except (OSError, AtomicWriteError) as exc:
             log.error("heartbeat_write_failed", extra={"loop": loop, "error": repr(exc)})
+            return
+        try:
+            from trade.infra.runtime.availability import (
+                UNKNOWN,
+                AvailabilityCheckpoint,
+                append_availability_checkpoint,
+                derive_availability_state,
+                read_availability_inputs,
+            )
+            from trade.infra.runtime.runtime_manifest import (
+                DESIRED_RUNNING,
+                read_runtime_manifest,
+            )
+
+            manifest = read_runtime_manifest(state_root)
+            current = (
+                manifest is not None
+                and manifest.pid == pid
+                and manifest.desired_state == DESIRED_RUNNING
+                and loop in manifest.expected_loops
+                and status == RUNNING
+            )
+            inputs = read_availability_inputs(
+                quality_root,
+                loop,
+                boot_id=(manifest.boot_id if current and manifest is not None else ""),
+            )
+            checkpoint_now = datetime.fromisoformat(stamped.replace("Z", "+00:00"))
+            overall, stale_state, reconcile_state, order_rtt_state = (
+                derive_availability_state(inputs, now=checkpoint_now)
+                if current
+                else (UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN)
+            )
+            availability_seq += 1
+            append_availability_checkpoint(
+                quality_root,
+                AvailabilityCheckpoint(
+                    at_utc=stamped,
+                    boot_id=(manifest.boot_id if manifest is not None else "unknown"),
+                    seq=availability_seq,
+                    state=overall,
+                    loop=loop,
+                    pid=pid,
+                    monotonic_ns=time.monotonic_ns(),
+                    inputs=inputs.to_dict() if inputs is not None else {},
+                    stale_state=stale_state,
+                    reconcile_state=reconcile_state,
+                    order_rtt_state=order_rtt_state,
+                ),
+            )
+        except Exception as exc:
+            log.error("availability_checkpoint_failed", extra={"loop": loop, "error": repr(exc)})
 
     return _write
 

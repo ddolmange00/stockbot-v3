@@ -46,6 +46,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.kis.order_records import Holding
 from trade.shared.utils.env_loader import Settings
+from trade.shared.utils.policy_lineage import PolicyLineage
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -474,6 +475,35 @@ def test_run_order_loop_bounded_and_no_orders(tmp_path):
     assert len(reports) == 3
     assert sleeps == [5.0, 5.0]  # sleeps BETWEEN ticks, not after the last
     assert all(r.orders_submitted == 0 for r in reports)
+
+
+def test_run_order_loop_threads_policy_lineage_into_journal(tmp_path, monkeypatch):
+    import trade.infra.runtime.order_loop as order_loop_module
+
+    runtime, rt = _rt(tmp_path)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    lineage = PolicyLineage(
+        version="policy-v1-0123456789abcdef",
+        config_hash="a" * 64,
+        code_fingerprint="code-live",
+        trial_id="trial-live",
+        effective_at="2026-07-21T09:00:00+00:00",
+    )
+    captured = {}
+    original = order_loop_module.TradeJournalSink
+
+    def _capturing_sink(*args, **kwargs):
+        captured["policy_lineage"] = kwargs.get("policy_lineage")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(order_loop_module, "TradeJournalSink", _capturing_sink)
+
+    run_order_loop(
+        runtime, rt, boot, policy_lineage=lineage, max_ticks=1,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+
+    assert captured["policy_lineage"] == lineage
 
 
 def test_run_order_loop_stops_at_max_runtime_sec(tmp_path):

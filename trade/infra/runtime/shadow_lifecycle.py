@@ -89,7 +89,13 @@ from trade.risk.portfolio_gates import (
 )
 from trade.risk.risk_engine import RiskParams
 from trade.shared.contracts.candidate_schema import CandidateItem, KeyLevels
-from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.contracts.feed_models import (
+    FillFidelity,
+    PriceLimitState,
+    PriceSnapshot,
+    classify_price_limit_state,
+    l1_executable_qty,
+)
 from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
@@ -120,7 +126,7 @@ from trade.shared.quant.risk_sizer import (
     load_sizing_params,
 )
 from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
-from trade.shared.quant.tranche_plan import TranchePlan, TranchePlanError, TrancheStatus
+from trade.shared.quant.tranche_plan import TrancheLeg, TranchePlan, TranchePlanError, TrancheStatus
 from trade.shared.utils.atomic_json import (
     JSON_STATE_READ_ERRORS,
     read_json_or_none,
@@ -128,6 +134,7 @@ from trade.shared.utils.atomic_json import (
 )
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.kr_tick import round_to_kr_tick
+from trade.shared.utils.policy_lineage import PolicyLineage
 from trade.shared.utils.time_utils import market_trading_date, utc_now
 from trade.strategy.entry_gate import resolve_entry_gate
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
@@ -255,6 +262,11 @@ DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC: float = 23_400.0
 DEFAULT_TRANCHE_SPLIT: tuple[float, float] = (50.0, 50.0)
 DEFAULT_EARLY_TRANCHE_RVOL_MIN: float = 1.5
 DEFAULT_STRUCTURE_BUFFER_ATR: float = 0.4
+# owner 2026-07-21 설계⑤: leg1-leg2 최소 간격(ATR 배수) — 미달이면 build_ladder_plan/build_retest_
+# ladder_plan 이 사다리를 불성립시켜 단일 진입(전액 예산)으로 폴백한다. trade_plan._LADDER_MIN_GAP_ATR
+# 과 같은 prior 값(0.25 = 가장 얕은 leg1 ATR 폴백 배수 k1=0.5 의 절반) — 별도 모듈 상수로 두되(구조
+# _K_STOP_ATR/DEFAULT_STRUCTURE_BUFFER_ATR 선례와 동형) env(LADDER_MIN_GAP_ATR)로 실측 보정한다.
+DEFAULT_LADDER_MIN_GAP_ATR: float = 0.25
 # 2차 앞당김 지지 확인: leg1 체결 후 최저 관측가가 zone 폭의 이 비율 이상 침투했어야(단발 꼬리 앞당김 차단).
 _EARLY_PENETRATION_FRAC: float = 0.5
 
@@ -300,6 +312,9 @@ class LadderParams:
     weights: tuple[float, ...] = DEFAULT_TRANCHE_SPLIT
     structure_buffer_atr: float = DEFAULT_STRUCTURE_BUFFER_ATR
     early_rvol_min: float = DEFAULT_EARLY_TRANCHE_RVOL_MIN
+    # owner 2026-07-21 설계⑤: leg1-leg2 최소 간격(ATR 배수) — build_ladder_plan/build_retest_ladder_plan
+    # 로 스레딩(trade_plan._LADDER_MIN_GAP_ATR 와 같은 prior 값).
+    min_gap_atr: float = DEFAULT_LADDER_MIN_GAP_ATR
 
     def __post_init__(self) -> None:
         if len(self.weights) != 2:
@@ -317,6 +332,10 @@ class LadderParams:
         if not (math.isfinite(self.early_rvol_min) and self.early_rvol_min > 0.0):
             raise ValueError(
                 f"LadderParams.early_rvol_min must be finite > 0, got {self.early_rvol_min!r}"
+            )
+        if not (math.isfinite(self.min_gap_atr) and self.min_gap_atr >= 0.0):
+            raise ValueError(
+                f"LadderParams.min_gap_atr must be finite >= 0, got {self.min_gap_atr!r}"
             )
 
 
@@ -353,7 +372,10 @@ class PendingLimit:
     limit_price: float
     stop: float
     per_share_risk: float
-    qty: int
+    qty: int                    # unfilled remainder
+    target_qty: int             # original order quantity (EntrySnapshot target)
+    filled_qty: int
+    fill_leg_seq: int
     submitted_at: str            # ISO tz-aware — decide_stale_timeout input
     provenance: dict[str, object]  # entry-snapshot provenance frozen at ARM time (look-ahead-safe)
 
@@ -369,8 +391,10 @@ class PendingLimit:
             )
         if not (math.isfinite(self.per_share_risk) and self.per_share_risk > 0.0):
             raise ValueError(f"PendingLimit per_share_risk must be finite > 0, got {self.per_share_risk!r}")
-        if self.qty < 1:
+        if self.qty < 1 or self.target_qty < 1 or self.filled_qty < 0:
             raise ValueError(f"PendingLimit qty must be >= 1, got {self.qty!r}")
+        if self.qty + self.filled_qty != self.target_qty:
+            raise ValueError("PendingLimit remaining + filled must equal target")
 
 
 def _restore_opt_float(v: object) -> float | None:
@@ -430,6 +454,84 @@ class ShadowPosition:
     # forecast_trace + 판정 시각). 대시보드 reasoning trace 소스 — 결정 로직 절대 미소비(관측 부산물).
     # D7 영속(재시작 후에도 마지막 사고과정 표시). 구 book(필드 부재) 복원 = None(honest 미표시).
     last_forecast: dict | None = None
+    # 하한가 매수잔량 부재로 MARKET SELL 체결을 주장할 수 없을 때의 durable 청산 의도.
+    # 원 포지션은 체결 전까지 그대로 유지하고, 거래 가능해진 priced tick 에서만 전이를 적용한다.
+    pending_exit: PendingExit | None = None
+
+
+@dataclass(frozen=True)
+class PendingExit:
+    """Shadow SELL 체결이 하한가 잠금으로 막힌 동안 보존할 결정론적 관리 전이."""
+
+    reason: str
+    exit_qty: int
+    new_stop_loss: float
+    new_qty_open: int
+    new_high_water: float
+    new_state: PositionState
+    first_blocked_price: float
+    created_at: str
+    classified_exit_reason: ExitReason | None = None
+    classified_exit_tier: ExitTier | None = None
+    extra_signal_payload: dict[str, object] | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "reason": self.reason,
+            "exit_qty": self.exit_qty,
+            "new_stop_loss": self.new_stop_loss,
+            "new_qty_open": self.new_qty_open,
+            "new_high_water": self.new_high_water,
+            "new_state": self.new_state.value,
+            "first_blocked_price": self.first_blocked_price,
+            "created_at": self.created_at,
+            "classified_exit_reason": (
+                self.classified_exit_reason.value
+                if self.classified_exit_reason is not None else None
+            ),
+            "classified_exit_tier": (
+                self.classified_exit_tier.value if self.classified_exit_tier is not None else None
+            ),
+            "extra_signal_payload": self.extra_signal_payload,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: object) -> PendingExit | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, dict):
+            raise ValueError("pending_exit must be an object")
+        pending = cls(
+            reason=str(raw["reason"]),
+            exit_qty=int(raw["exit_qty"]),
+            new_stop_loss=float(raw["new_stop_loss"]),
+            new_qty_open=int(raw["new_qty_open"]),
+            new_high_water=float(raw["new_high_water"]),
+            new_state=PositionState(str(raw["new_state"])),
+            first_blocked_price=float(raw["first_blocked_price"]),
+            created_at=str(raw["created_at"]),
+            classified_exit_reason=(
+                ExitReason(str(raw["classified_exit_reason"]))
+                if raw.get("classified_exit_reason") is not None else None
+            ),
+            classified_exit_tier=(
+                ExitTier(str(raw["classified_exit_tier"]))
+                if raw.get("classified_exit_tier") is not None else None
+            ),
+            extra_signal_payload=(
+                dict(raw["extra_signal_payload"])
+                if isinstance(raw.get("extra_signal_payload"), dict) else None
+            ),
+        )
+        if pending.exit_qty < 1 or pending.new_qty_open < 0:
+            raise ValueError("pending_exit quantities are invalid")
+        if not all(math.isfinite(v) and v > 0 for v in (
+            pending.new_stop_loss,
+            pending.new_high_water,
+            pending.first_blocked_price,
+        )):
+            raise ValueError("pending_exit prices must be finite and positive")
+        return pending
 
 
 @dataclass
@@ -452,6 +554,21 @@ class ShadowPlan:
     min_price_since_leg1: float | None = None  # 최저 관측가(50% 침투 게이트)
     prev_price: float | None = None            # 직전 관측가(2연속 상승 게이트)
     prev_up: bool = False                       # 직전 전이가 상승이었나(2연속 판정 누적)
+    partial_filled_qty: dict[int, int] = field(default_factory=dict)
+    fill_seq_by_tranche: dict[int, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        qty_by_id = {leg.tranche_id: leg.qty for leg in self.plan.legs}
+        for tranche_id, qty in self.partial_filled_qty.items():
+            if tranche_id not in qty_by_id or qty < 0 or qty > qty_by_id[tranche_id]:
+                raise ValueError("ShadowPlan partial fill quantity is invalid")
+        if any(tranche_id not in qty_by_id or seq < 0
+               for tranche_id, seq in self.fill_seq_by_tranche.items()):
+            raise ValueError("ShadowPlan fill sequence is invalid")
+
+
+def _remaining_leg_qty(sp_plan: ShadowPlan, leg: TrancheLeg) -> int:
+    return max(0, leg.qty - sp_plan.partial_filled_qty.get(leg.tranche_id, 0))
 
 
 # 저장장애 degraded 임계: book 영속이 연속 이 횟수만큼 실패하면 **신규 노출만** 차단한다(관리·청산은
@@ -505,6 +622,7 @@ class ShadowBook:
         breakout_ladder_enabled: bool = True,
         close_confirm_params: CloseConfirmParams | None = None,
         dynamic_placement_enabled: bool = True,
+        policy_lineage: PolicyLineage | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -517,6 +635,7 @@ class ShadowBook:
         self._session_date = session_date
         self._writer = TradeJournalWriter(log_dir, session_date=session_date)
         self._run_id = run_id
+        self._policy_lineage = policy_lineage
         self._risk_budget_krw = float(risk_budget_krw)
         # D2 KR 비용모델: realized_net = gross - commission(양측) - 증권거래세(매도). slippage 미차감
         #   (paper 이중계상 차단·shadow size-aware는 봇-가동 후 원칙G). default = 검증된 2026 요율(DEFAULT_KR_COST).
@@ -876,7 +995,7 @@ class ShadowBook:
         )
         open_risk += sum(pl.per_share_risk * pl.qty for pl in self.pending_limits.values())
         open_risk += sum(
-            leg.risk_krw(sp_plan.plan.plan_stop)
+            (leg.trigger_price - sp_plan.plan.plan_stop) * _remaining_leg_qty(sp_plan, leg)
             for sp_plan in self.plans.values()
             for leg in sp_plan.plan.pending_legs()
         )
@@ -974,6 +1093,12 @@ class ShadowBook:
         ``compute_gross_exposure`` snap→last→avg 폴백 사다리의 **근사 미러** — shadow 는 broker prpr 부재라
         last_seen→entry 2단) + 무장 resting limit notional(주문 약정).
         """
+        # A book that failed schema/row restoration is not an empty account.  Treating BROKEN as a
+        # cold start would allow a new position to be opened on top of an unknown durable position.
+        # Existing positions (when any were recovered before the fault) remain manageable; only
+        # exposure-increasing paths are stopped until an operator repairs/reconciles the book.
+        if self.measurement_tracking_status == "BROKEN":
+            return "shadow_book_restore_broken"
         if self._still_persist_degraded():
             return (
                 "shadow_book_persist_degraded: "
@@ -1030,7 +1155,7 @@ class ShadowBook:
             # 사다리 미체결 leg 도 gross 약정(과노출 cap bypass 차단 — 과거 MAJOR). positions 에 이미
             # 잡힌 심볼의 plan 은 그 leg1 notional 을 position 이 담고 있으므로 pending leg(미체결)만 가산.
             committed += sum(
-                leg.trigger_price * leg.qty
+                leg.trigger_price * _remaining_leg_qty(sp_plan, leg)
                 for sp_plan in self.plans.values()
                 for leg in sp_plan.plan.pending_legs()
             )
@@ -1091,7 +1216,10 @@ class ShadowBook:
                 continue
             resting_notionals.append(
                 (
-                    sum(leg.trigger_price * leg.qty for leg in sp_plan.plan.pending_legs()),
+                    sum(
+                        leg.trigger_price * _remaining_leg_qty(sp_plan, leg)
+                        for leg in sp_plan.plan.pending_legs()
+                    ),
                     1,
                 )
             )
@@ -1309,6 +1437,23 @@ class ShadowBook:
         if not math.isfinite(arrival) or arrival <= 0:
             self._emit_deny(candidate, setup_playbook, action="REJECT", reason="price_not_finite")
             return False
+        if self._buy_entry_blocked(snapshot):
+            # 상한가 매도잔량 부재에서는 MARKET BUY 즉시체결을 발명하지 않는다. 현 상한가를 BUY LIMIT
+            # 상한으로 durable ARM 하면 실제 큐잉과 같은 방향이며, 공급이 나타난 뒤에만 체결된다.
+            return self.consider_arm_limit(
+                candidate,
+                snapshot,
+                limit_price=arrival,
+                now=now,
+                atr=atr,
+                support_floor=None,
+                risk_multiplier=risk_multiplier,
+                conviction=conviction,
+                structure_stop=structure_stop,
+                setup_playbook=setup_playbook,
+                eod_flatten=eod_flatten,
+                regime_state=regime_state,
+            )
         # IMMEDIATE: support_floor=None(순수 ATR stop·order_loop.py:2024). 사이징/stop 은 ARRIVAL(결정가) 기준
         # (order_loop: 결정가에 사이징, 체결은 deferred). MARKET 매수라 관측가↑ 체결 → Position 은 slipped fill 로
         # 재빌드(per_share_risk=fill-stop·Position 계약·order_loop _build_position_on_fill 동형).
@@ -1690,6 +1835,9 @@ class ShadowBook:
             stop=float(stop),
             per_share_risk=anchor - stop,  # 앵커 체결 기준 R 분모(체결 시 _open 이 entry-stop 으로 재계산·일치)
             qty=qty,
+            target_qty=qty,
+            filled_qty=0,
+            fill_leg_seq=0,
             submitted_at=now.isoformat(),
             provenance=_prov,
         )
@@ -1798,13 +1946,38 @@ class ShadowBook:
             and snapshot is not None
             and snapshot.has_finite_price()
             and snapshot.price <= pl.limit_price
+            and not self._buy_entry_blocked(snapshot)
         ):
-            del self.pending_limits[key]
+            fill_qty, fidelity = l1_executable_qty(snapshot, side="BUY", requested_qty=pl.qty)
+            if fill_qty < 1:
+                return
+            pl.fill_leg_seq += 1
+            pl.filled_qty += fill_qty
+            pl.qty -= fill_qty
             # LIMIT 체결 = 앵커(slippage 0·내가 가격을 정함). MARKET 진입과 달리 불리 체결 없음.
             # F1③: 체결 경로에서 LIMIT 마킹(복원된 구 pending 도 포착) → EntrySnapshot.limit_fill=True 로
             # slip 0 가정을 명시하고 체결 후 adverse selection 측정(fill vs arrival·후속) 가능화.
             pl.provenance["limit_fill"] = True
-            self._open(pl.provenance, entry_price=pl.limit_price, stop=pl.stop, qty=pl.qty, now=now)
+            pl.provenance["plan_target_qty"] = pl.target_qty
+            if key not in self.positions:
+                opened = self._open(
+                    pl.provenance, entry_price=pl.limit_price, stop=pl.stop, qty=fill_qty, now=now,
+                    fill_fidelity=fidelity, entry_fill_leg=pl.fill_leg_seq,
+                )
+                if not opened:
+                    pl.qty += fill_qty
+                    pl.filled_qty -= fill_qty
+                    pl.fill_leg_seq -= 1
+                    self._persist()
+                    return
+            else:
+                self._rebuild_position_on_pending_fill(
+                    key, pl.limit_price, fill_qty, now=now,
+                    fill_leg_seq=pl.fill_leg_seq, fill_fidelity=fidelity,
+                )
+            if pl.qty == 0:
+                del self.pending_limits[key]
+            self._persist()
             return
         # else: 보류(아직 풀백 안 옴 / 가격 결손) — 다음 priced 패스에서 재평가.
 
@@ -1904,7 +2077,7 @@ class ShadowBook:
             total_risk_budget_krw=_ladder_budget, account_equity=equity,
             created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
-            placement=placement,
+            placement=placement, min_gap_atr=self._ladder_params.min_gap_atr,
         )
         if tranche is None:  # degenerate zone / 자금 부족 → 단일 경로 폴백(호출부)
             return False
@@ -2000,7 +2173,7 @@ class ShadowBook:
             total_risk_budget_krw=_ladder_budget, account_equity=equity,
             created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
-            placement=placement,
+            placement=placement, min_gap_atr=self._ladder_params.min_gap_atr,
         )
         if tranche is None:  # degenerate 좌표(trig<=zone_hi 등) / 자금 부족 → 단일 진입 안 함(호출부)
             return False
@@ -2430,16 +2603,28 @@ class ShadowBook:
         sp_plan = self.plans[key]
         plan = sp_plan.plan
         leg = next(x for x in plan.legs if x.tranche_id == tranche_id)
+        remaining_qty = _remaining_leg_qty(sp_plan, leg)
+        fill_qty, fidelity = l1_executable_qty(
+            snapshot, side="BUY", requested_qty=remaining_qty,
+        )
+        if fill_qty < 1:
+            return
+        fill_seq = sp_plan.fill_seq_by_tranche.get(tranche_id, 0) + 1
+        sp_plan.fill_seq_by_tranche[tranche_id] = fill_seq
+        cumulative = sp_plan.partial_filled_qty.get(tranche_id, 0) + fill_qty
+        sp_plan.partial_filled_qty[tranche_id] = cumulative
         # ENTRY_SNAPSHOT.target_qty = 계획 총량(leg1 qty 아님·IMPL_SPEC 확인포인트). SNAPSHOT 은 leg1
         # 체결 시 1회(immutable·계획)·실 평단/R 은 Position/ClosedOutcome 이 담당(measurement 정직).
         sp_plan.provenance["plan_target_qty"] = plan.total_qty()
-        sp_plan.plan = plan.with_status(tranche_id, TrancheStatus.FILLED)
+        if cumulative >= leg.qty:
+            sp_plan.plan = plan.with_status(tranche_id, TrancheStatus.FILLED)
         if sp_plan.trade_id is None:
             # leg1: 신규 포지션. _open 이 trade_id 배정·ENTRY_SNAPSHOT/FILL emit·book 등록(plan prov 의
             # primary_playbook 으로 동일 (sym, strategy) 복합키 = plan key). key 로 조회해 trade_id 페어링.
             opened = self._open(
                 sp_plan.provenance, entry_price=leg.trigger_price, stop=plan.plan_stop,
-                qty=leg.qty, now=now,
+                qty=fill_qty, now=now, fill_fidelity=fidelity,
+                entry_fill_leg=tranche_id * 1_000_000 + fill_seq,
             )
             if opened and key in self.positions:
                 sp_plan.trade_id = self.positions[key].trade_id
@@ -2447,7 +2632,8 @@ class ShadowBook:
                 del self.plans[key]
         else:
             self._rebuild_position_on_leg(
-                key, leg.trigger_price, leg.qty, now=now, tranche_id=tranche_id,
+                key, leg.trigger_price, fill_qty, now=now, tranche_id=tranche_id,
+                fill_sequence=fill_seq, fill_fidelity=fidelity,
             )
 
     def _fill_leg_early(
@@ -2477,7 +2663,8 @@ class ShadowBook:
 
     def _rebuild_position_on_leg(
         self, key: str, leg_price: float, leg_qty: int, *, now: datetime, early: bool = False,
-        tranche_id: int | None = None,
+        tranche_id: int | None = None, fill_sequence: int = 1,
+        fill_fidelity: FillFidelity | None = None,
     ) -> None:
         """추가 leg(2차/3차) 체결 → position rebuild(가중평균 entry·per_share_risk 재산·raise-only stop).
         ``key`` = plan/position 공유 복합키(F2). 같은 trade_id 로 ENTRY FILL emit(추가 leg).
@@ -2506,7 +2693,7 @@ class ShadowBook:
         self._emit(
             TradeEvent(
                 event_id=make_event_id(
-                    "shadow_entry_leg_fill", sp.trade_id, f"entryleg:{_leg_id}",
+                    "shadow_entry_leg_fill", sp.trade_id, f"entryleg:{_leg_id}:{fill_sequence}",
                     leg_qty, None, "",
                 ),
                 event_type=TradeEventType.FILL,
@@ -2520,6 +2707,7 @@ class ShadowBook:
                         fill_id=sp.trade_id, tranche_id=_leg_id,
                     ).to_dict(),
                     "early": early,
+                    **({"fill_fidelity": fill_fidelity.value} if fill_fidelity is not None else {}),
                 },
             )
         )
@@ -2536,6 +2724,28 @@ class ShadowBook:
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — leg rebuild 보류·경고
             log.warning("shadow_leg_rebuild_failed", extra={"symbol": pos.symbol, "error": repr(exc)})
+
+    def _rebuild_position_on_pending_fill(
+        self, key: str, price: float, qty: int, *, now: datetime, fill_leg_seq: int,
+        fill_fidelity: FillFidelity,
+    ) -> None:
+        """Accumulate a later L1-capped fill of one durable resting limit."""
+        sp = self.positions[key]
+        pos = sp.position
+        new_qty = pos.qty_open + qty
+        weighted_entry = (pos.entry_price * pos.qty_open + price * qty) / new_qty
+        self._emit_fill(
+            "shadow_entry_fill", sp.trade_id, qty, price, now.isoformat(), leg=fill_leg_seq,
+            fill_fidelity=fill_fidelity, side=TradeSide.LONG,
+        )
+        sp.position = replace(
+            pos,
+            entry_price=weighted_entry,
+            per_share_risk=weighted_entry - pos.initial_stop,
+            qty_initial=pos.qty_initial + qty,
+            qty_open=new_qty,
+            high_water_price=max(pos.high_water_price, price),
+        )
 
     def _apply_pyramid_add(
         self, key: str, add_qty: int, *, price: float, now: datetime,
@@ -2653,6 +2863,8 @@ class ShadowBook:
         stop: float,
         qty: int,
         now: datetime,
+        fill_fidelity: FillFidelity | None = None,
+        entry_fill_leg: int | None = None,
     ) -> bool:
         """검증된 진입 파라미터로 반사실 포지션 오픈(IMMEDIATE·PULLBACK_LIMIT 체결 공유): Position 빌드 →
         FILL+ENTRY_SNAPSHOT emit → book 등록 → D7 persist. ``entry_price`` = 실 체결가(IMMEDIATE=slipped 관측가,
@@ -2734,7 +2946,10 @@ class ShadowBook:
         trade_id = f"{self._run_id}:{sym}:{self._entry_seq}"
         ts = now.isoformat()
         # 진입 FILL + ENTRY_SNAPSHOT(함께 1회). 반사실 체결가 = entry_price(IMMEDIATE 관측가 / LIMIT 앵커).
-        self._emit_fill("shadow_entry_fill", trade_id, qty, entry_price, ts)
+        self._emit_fill(
+            "shadow_entry_fill", trade_id, qty, entry_price, ts, leg=entry_fill_leg,
+            fill_fidelity=fill_fidelity, side=TradeSide.LONG,
+        )
         snap_ev = self._build_entry_snapshot(prov, pos, trade_id, ts)
         self._emit(
             TradeEvent(
@@ -2882,6 +3097,9 @@ class ShadowBook:
                         ),
                         # 슬라이스 D: 마지막 사고과정(표시 전용·재시작 생존).
                         "last_forecast": sp.last_forecast,
+                        "pending_exit": (
+                            sp.pending_exit.to_dict() if sp.pending_exit is not None else None
+                        ),
                     }
                     for key, sp in self.positions.items()
                 },
@@ -2893,6 +3111,9 @@ class ShadowBook:
                         "stop": pl.stop,
                         "per_share_risk": pl.per_share_risk,
                         "qty": pl.qty,
+                        "target_qty": pl.target_qty,
+                        "filled_qty": pl.filled_qty,
+                        "fill_leg_seq": pl.fill_leg_seq,
                         "submitted_at": pl.submitted_at,
                         "provenance": pl.provenance,
                     }
@@ -2910,6 +3131,12 @@ class ShadowBook:
                         "min_price_since_leg1": sp_plan.min_price_since_leg1,
                         "prev_price": sp_plan.prev_price,
                         "prev_up": sp_plan.prev_up,
+                        "partial_filled_qty": {
+                            str(k): v for k, v in sp_plan.partial_filled_qty.items()
+                        },
+                        "fill_seq_by_tranche": {
+                            str(k): v for k, v in sp_plan.fill_seq_by_tranche.items()
+                        },
                     }
                     for key, sp_plan in self.plans.items()
                 },
@@ -3085,6 +3312,31 @@ class ShadowBook:
             )
             self._preserve_corrupt_book(error=f"not_a_dict:{type(raw).__name__}")
             return
+        version = raw.get("version")
+        if not isinstance(version, int) or isinstance(version, bool) or version not in (1, 2):
+            self._preserve_corrupt_book(error=f"unsupported_version:{version!r}")
+            return
+        # Top-level containers and their rows form one state transaction.  A malformed row cannot
+        # be skipped independently: that silently changes exposure while preserving a TRACKED
+        # equity block, and the constructor's write probe would then make the loss permanent.
+        for section_name in ("positions", "pending_limits", "plans"):
+            section = raw.get(section_name, {})
+            if not isinstance(section, dict):
+                self._preserve_corrupt_book(
+                    error=f"invalid_section:{section_name}:{type(section).__name__}"
+                )
+                return
+            bad_key = next((key for key in section if not isinstance(key, str)), None)
+            if bad_key is not None:
+                self._preserve_corrupt_book(
+                    error=f"invalid_row_key:{section_name}:{bad_key!r}"
+                )
+                return
+            bad_row = next((key for key, rec in section.items() if not isinstance(rec, dict)), None)
+            if bad_row is not None:
+                self._preserve_corrupt_book(error=f"invalid_row:{section_name}:{bad_row}")
+                return
+        _restore_errors: list[str] = []
         # R4-a 검수 S2: evict 는 복원 도중 실행하지 않고 수집만 — 전체 복원 완료 후 일괄(하단 참조).
         _evict_queue: list[tuple[str, ShadowPosition, float]] = []
         positions = raw.get("positions")
@@ -3144,6 +3396,8 @@ class ShadowBook:
                     # 신 복합키(version 2)이든 구 symbol-단독 키(version 1)이든 무손실 복원(strategy_id 는
                     # position 필드에 이미 각인, strategy None 은 위 evict). 이로써 구 book 이 신 키잉으로 무손실 승계.
                     _pos_key = make_position_key(pos.symbol, pos.strategy_id)
+                    if _pos_key in self.positions:
+                        raise ValueError(f"duplicate position identity {_pos_key!r}")
                     self.positions[_pos_key] = ShadowPosition(
                         position=pos,
                         trade_id=str(rec["trade_id"]),
@@ -3173,8 +3427,10 @@ class ShadowBook:
                             rec["last_forecast"]
                             if isinstance(rec.get("last_forecast"), dict) else None
                         ),
+                        pending_exit=PendingExit.from_dict(rec.get("pending_exit")),
                     )
                 except (KeyError, ValueError, TypeError, PositionError) as exc:
+                    _restore_errors.append(f"position:{sym}:{exc!r}")
                     log.warning(
                         "shadow_book_restore_skip", extra={"symbol": sym, "error": repr(exc)}
                     )
@@ -3188,25 +3444,30 @@ class ShadowBook:
                         continue
                     prov = rec["provenance"]
                     if not isinstance(prov, dict):
-                        continue
+                        raise TypeError("pending provenance must be an object")
                     _pl_sym = str(rec["symbol"])
                     # F2 하위호환: pending 복합키는 provenance 의 동결 primary_playbook 에서 strategy_id
                     # 재구성(ARM 경로가 이 값으로 키잉했던 것과 동형). strategy None(구 오염) = honest skip
                     # (좀비 pending 이 복합키 없이 슬롯 점유하는 것 차단 — ARM 게이트 동형).
                     _pl_key = _restore_composite_key(_pl_sym, prov)
                     if _pl_key is None:
-                        log.warning("shadow_book_restore_pending_no_strategy", extra={"symbol": _pl_sym})
-                        continue
+                        raise ValueError(f"pending strategy identity missing for {_pl_sym}")
+                    if _pl_key in self.pending_limits:
+                        raise ValueError(f"duplicate pending identity {_pl_key!r}")
                     self.pending_limits[_pl_key] = PendingLimit(
                         symbol=_pl_sym,
                         limit_price=float(rec["limit_price"]),  # type: ignore[arg-type]
                         stop=float(rec["stop"]),  # type: ignore[arg-type]
                         per_share_risk=float(rec["per_share_risk"]),  # type: ignore[arg-type]
                         qty=int(rec["qty"]),  # type: ignore[arg-type]
+                        target_qty=int(rec.get("target_qty", rec["qty"])),  # type: ignore[arg-type]
+                        filled_qty=int(rec.get("filled_qty", 0)),  # type: ignore[arg-type]
+                        fill_leg_seq=int(rec.get("fill_leg_seq", 0)),  # type: ignore[arg-type]
                         submitted_at=str(rec["submitted_at"]),
                         provenance=dict(prov),
                     )
                 except (KeyError, ValueError, TypeError) as exc:
+                    _restore_errors.append(f"pending:{sym}:{exc!r}")
                     log.warning(
                         "shadow_book_restore_pending_skip",
                         extra={"symbol": sym, "error": repr(exc)},
@@ -3222,7 +3483,7 @@ class ShadowBook:
                         continue
                     prov = rec["provenance"]
                     if not isinstance(prov, dict):
-                        continue
+                        raise TypeError("plan provenance must be an object")
                     _mp = rec.get("min_price_since_leg1")
                     _pp = rec.get("prev_price")
                     _tid = rec.get("trade_id")
@@ -3232,8 +3493,9 @@ class ShadowBook:
                     # None(구 오염) = honest skip(좀비 사다리 차단).
                     _plan_key = _restore_composite_key(_plan.symbol, prov)
                     if _plan_key is None:
-                        log.warning("shadow_book_restore_plan_no_strategy", extra={"symbol": _plan.symbol})
-                        continue
+                        raise ValueError(f"plan strategy identity missing for {_plan.symbol}")
+                    if _plan_key in self.plans:
+                        raise ValueError(f"duplicate plan identity {_plan_key!r}")
                     self.plans[_plan_key] = ShadowPlan(
                         plan=_plan,
                         provenance=dict(prov),
@@ -3244,12 +3506,27 @@ class ShadowBook:
                         min_price_since_leg1=float(_mp) if _mp is not None else None,
                         prev_price=float(_pp) if _pp is not None else None,
                         prev_up=bool(rec.get("prev_up", False)),
+                        partial_filled_qty={
+                            int(k): int(v)
+                            for k, v in dict(rec.get("partial_filled_qty", {})).items()
+                        },
+                        fill_seq_by_tranche={
+                            int(k): int(v)
+                            for k, v in dict(rec.get("fill_seq_by_tranche", {})).items()
+                        },
                     )
                 except (KeyError, ValueError, TypeError, TranchePlanError) as exc:
+                    _restore_errors.append(f"plan:{sym}:{exc!r}")
                     log.warning(
                         "shadow_book_restore_plan_skip",
                         extra={"symbol": sym, "error": repr(exc)},
                     )
+        if _restore_errors:
+            self.positions.clear()
+            self.pending_limits.clear()
+            self.plans.clear()
+            self._preserve_corrupt_book(error="; ".join(_restore_errors)[:1000])
+            return
         # P0-1: 게이트 회계 복원(구 book 파일엔 섹션 부재 → __init__ 초기값 유지 = 하위호환). today 카운터의
         # 날짜가 지났으면 다음 패스 _rotate_partition 이 리셋(여기서 선판정 안 함 — 시계는 now 만 신뢰).
         equity = raw.get("equity")
@@ -3304,7 +3581,10 @@ class ShadowBook:
                         _has_samples and _has_total and _samples_valid and _total_valid and _jt >= _floor
                     )
                     stored_status = equity.get("measurement_tracking_status")
-                    if stored_status in ("UNKNOWN", "BROKEN"):
+                    # BROKEN은 손상 사실이므로 고정하지만, UNKNOWN은 구 book에 추적
+                    # 필드가 없던 이행 상태다. 필드·단조 총계가 모두 유효한 신규
+                    # boot에서는 TRACKED로 개통해야 한다(그렇지 않으면 영구 UNKNOWN).
+                    if stored_status == "BROKEN":
                         self.measurement_tracking_status = stored_status
                     else:
                         self.measurement_tracking_status = "TRACKED" if fields_valid else "BROKEN"
@@ -3330,10 +3610,23 @@ class ShadowBook:
                 ):
                     self.restore_corruption_total = _corrupt_total
             except (ValueError, TypeError) as exc:
-                log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
+                self.positions.clear()
+                self.pending_limits.clear()
+                self.plans.clear()
+                log.critical("shadow_book_restore_equity_corrupt", extra={"error": repr(exc)})
+                self._preserve_corrupt_book(error=f"equity:{exc!r}")
+                return
         else:
             # equity 블록 자체가 없거나 비-dict인 구 book은 계측 이전/손상 구간이다. TRACKED/0으로
             # 발명하면 다음 persist가 그 거짓 확정을 영속하므로 UNKNOWN을 유지한다.
+            if "equity" in raw:
+                self.positions.clear()
+                self.pending_limits.clear()
+                self.plans.clear()
+                self._preserve_corrupt_book(
+                    error=f"invalid_section:equity:{type(equity).__name__}"
+                )
+                return
             self.measurement_tracking_status = "UNKNOWN"
             self.journal_emit_failure_total = None
         # R4-a 검수 S2: evict 일괄 실행 — 전체 복원(positions·pending·plans·equity) 완료 후라
@@ -3453,6 +3746,14 @@ class ShadowBook:
             and math.isfinite(price)
             and price <= pos.current_stop
         )
+        if sp.pending_exit is not None:
+            # 체결 전 관측의 MAE/last_seen 은 보존하되 관리 결정을 재평가해 청산 수량·사유를 바꾸지 않는다.
+            sp.position = pos
+            if self._sell_exit_blocked(snapshot):
+                self._persist()
+                return
+            self._execute_pending_exit(key, sp, snapshot=snapshot, now=now)
+            return
         result = self._manager.manage(
             pos,
             ManageContext(
@@ -3613,6 +3914,64 @@ class ShadowBook:
                 self._persist()
                 return
 
+        # 하한가 매수잔량 0(또는 하한가인데 잔량 미상)이면 MARKET SELL 체결을 발명하지 않는다.
+        # 결정된 관리 전이는 durable pending 으로 남겨 재시작 뒤에도 동일 수량·사유로 재개한다.
+        is_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
+        if is_exit and result.exit_qty >= 1 and self._sell_exit_blocked(snapshot):
+            pending_cls = map_exit_reason(
+                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+            )
+            sp.position = pos
+            sp.pending_exit = PendingExit(
+                reason=result.reason,
+                exit_qty=result.exit_qty,
+                new_stop_loss=result.new_stop_loss,
+                new_qty_open=result.new_qty_open,
+                new_high_water=result.new_high_water,
+                new_state=result.new_state,
+                first_blocked_price=price,
+                created_at=ts,
+                classified_exit_reason=(
+                    pending_cls.exit_reason if pending_cls is not None else None
+                ),
+                classified_exit_tier=(pending_cls.exit_tier if pending_cls is not None else None),
+            )
+            self._persist()
+            return
+
+        actual_exit_qty = result.exit_qty
+        exit_fill_fidelity: FillFidelity | None = None
+        effective_new_qty_open = result.new_qty_open
+        if is_exit and result.exit_qty >= 1:
+            actual_exit_qty, exit_fill_fidelity = l1_executable_qty(
+                snapshot, side="SELL", requested_qty=result.exit_qty,
+            )
+            if actual_exit_qty < result.exit_qty:
+                pending_cls = map_exit_reason(
+                    result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+                )
+                sp.pending_exit = PendingExit(
+                    reason=result.reason,
+                    exit_qty=result.exit_qty - actual_exit_qty,
+                    new_stop_loss=result.new_stop_loss,
+                    new_qty_open=result.new_qty_open,
+                    new_high_water=result.new_high_water,
+                    new_state=result.new_state,
+                    first_blocked_price=price,
+                    created_at=ts,
+                    classified_exit_reason=(
+                        pending_cls.exit_reason if pending_cls is not None else None
+                    ),
+                    classified_exit_tier=(
+                        pending_cls.exit_tier if pending_cls is not None else None
+                    ),
+                )
+            if actual_exit_qty < 1:
+                sp.position = pos
+                self._persist()
+                return
+            effective_new_qty_open = pos.qty_open - actual_exit_qty
+
         # 1) STOP_MOVED: stop 이 실제로 올라간 경우(raise-only·new>prev). TRAIL/TIGHTEN_SL 이산/연속 상향 +
         #    PARTIAL_EXIT(TP1) breakeven 상향 포착. HOLD(new==prev)·stop_hit(상향 아님)은 자연 제외(sink 동형).
         if result.new_stop_loss > pos.current_stop:
@@ -3635,8 +3994,7 @@ class ShadowBook:
             )
 
         # 2) 청산(PARTIAL/FULL): EXIT_SIGNAL + 관측가 exit FILL + leg 누적.
-        is_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
-        if is_exit and result.exit_qty >= 1:
+        if is_exit and actual_exit_qty >= 1:
             # 반사실 청산 체결가 = 관측가(arrival)에 MARKET SELL slippage(불리·↓) + KR 호가 정렬(F1②·매도 내림).
             # apply_slippage=False 면 관측가 그대로(byte-identical). manage 의 exit_price(tp/stop)는 트리거 레벨일 뿐 —
             # 실 체결은 관측가. price(관측가) = exit arrival → 잔차(fill - arrival) 센서용 별도 누적.
@@ -3652,7 +4010,7 @@ class ShadowBook:
                 self._emit(
                     TradeEvent(
                         event_id=make_event_id(
-                            "shadow_exit_signal", sp.trade_id, f"exit:{leg}", result.exit_qty, None, "",
+                            "shadow_exit_signal", sp.trade_id, f"exit:{leg}", actual_exit_qty, None, "",
                         ),
                         event_type=TradeEventType.EXIT_SIGNAL,
                         trade_id=sp.trade_id,
@@ -3661,18 +4019,22 @@ class ShadowBook:
                             "symbol": symbol,
                             "exit_reason": cls.exit_reason.value,
                             "exit_tier": cls.exit_tier.value,
-                            "exit_qty": result.exit_qty,
+                            "exit_qty": actual_exit_qty,
+                            "target_exit_qty": result.exit_qty,
                             "reason": result.reason,
                         },
                     )
                 )
-            self._emit_fill("shadow_exit_fill", sp.trade_id, result.exit_qty, fill_price, ts, leg=leg)
-            sp.closed_qty_sum += result.exit_qty
-            sp.exit_notional_sum += fill_price * result.exit_qty
-            sp.exit_arrival_notional_sum += price * result.exit_qty  # F1①: exit arrival(관측가) 누적(잔차 센서)
+            self._emit_fill(
+                "shadow_exit_fill", sp.trade_id, actual_exit_qty, fill_price, ts, leg=leg,
+                fill_fidelity=exit_fill_fidelity,
+            )
+            sp.closed_qty_sum += actual_exit_qty
+            sp.exit_notional_sum += fill_price * actual_exit_qty
+            sp.exit_arrival_notional_sum += price * actual_exit_qty  # F1①: exit arrival(관측가) 누적(잔차 센서)
 
         # 3) 포지션 적용. 완전청산이면 TRADE_CLOSED + book 제거, 아니면 new_* 로 재구성(계속 관리).
-        if result.new_qty_open <= 0:
+        if effective_new_qty_open <= 0:
             cls = map_exit_reason(
                 result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
             )
@@ -3694,18 +4056,187 @@ class ShadowBook:
                 )
             )
             del self.positions[key]
+            self.pending_limits.pop(key, None)
+            self.plans.pop(key, None)
         else:
             # M-9 부분 손절(partial_risk_cut) 1회 한정: 축소 leg 체결 후 risk_cut_done=True 로 재구성 →
             # 다음 틱부터 이 포지션은 재발동 안 함(집행층 책임). 다른 reason 은 risk_cut_done 보존(불변).
             sp.position = replace(
                 pos,
                 current_stop=result.new_stop_loss,
-                qty_open=result.new_qty_open,
+                qty_open=effective_new_qty_open,
                 high_water_price=result.new_high_water,
-                state=result.new_state,
+                state=(pos.state if sp.pending_exit is not None else result.new_state),
                 risk_cut_done=(pos.risk_cut_done or result.reason == "partial_risk_cut"),
             )
         self._persist()  # D7: 관리 후 durable(stop/high_water/qty 갱신·완전청산 제거 반영)
+
+    @staticmethod
+    def _buy_entry_blocked(snapshot: PriceSnapshot) -> bool:
+        """상한가 MARKET/LIMIT BUY가 공급 부재로 체결 불가능한지 판정한다."""
+        state = classify_price_limit_state(snapshot)
+        if state is PriceLimitState.UPPER_LOCK:
+            return True
+        upper = snapshot.session_upper_limit
+        return (
+            state is PriceLimitState.UNKNOWN
+            and upper is not None
+            and math.isfinite(upper)
+            and upper > 0
+            and math.isclose(snapshot.price, upper, rel_tol=0.0, abs_tol=1e-9)
+        )
+
+    @staticmethod
+    def _sell_exit_blocked(snapshot: PriceSnapshot) -> bool:
+        """하한가 MARKET SELL 비체결을 판정한다.
+
+        밴드 자체가 없는 legacy/provider snapshot 은 기존 동작을 유지한다. 다만 유효한 하한가가 있고
+        현재가가 정확히 하한가라면 bid 잔량이 0 이하이거나 미상인 경우 모두 체결을 주장하지 않는다.
+        """
+        state = classify_price_limit_state(snapshot)
+        if state is PriceLimitState.LOWER_LOCK:
+            return True
+        lower = snapshot.session_lower_limit
+        return (
+            state is PriceLimitState.UNKNOWN
+            and lower is not None
+            and math.isfinite(lower)
+            and lower > 0
+            and math.isclose(snapshot.price, lower, rel_tol=0.0, abs_tol=1e-9)
+        )
+
+    def _execute_pending_exit(
+        self,
+        key: str,
+        sp: ShadowPosition,
+        *,
+        snapshot: PriceSnapshot,
+        now: datetime,
+    ) -> None:
+        pending = sp.pending_exit
+        if pending is None:
+            return
+        pos = sp.position
+        fill_qty, fidelity = l1_executable_qty(
+            snapshot, side="SELL", requested_qty=pending.exit_qty,
+        )
+        if fill_qty < 1:
+            self._persist()
+            return
+        # SELL recovery 가격이 반등해도 최초 막힌 가격보다 유리한 체결을 소급 발명하지 않는다.
+        arrival_price = min(pending.first_blocked_price, snapshot.price)
+        fill_price = self._broker.market_fill_price(
+            arrival_price, Side.SELL, spread_bps=self._spread_bps(snapshot)
+        )
+        sp.exit_leg_seq += 1
+        leg = sp.exit_leg_seq
+        mapped_cls = map_exit_reason(
+            pending.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+        )
+        exit_reason = (
+            pending.classified_exit_reason
+            if pending.classified_exit_reason is not None
+            else (mapped_cls.exit_reason if mapped_cls is not None else None)
+        )
+        exit_tier = (
+            pending.classified_exit_tier
+            if pending.classified_exit_tier is not None
+            else (mapped_cls.exit_tier if mapped_cls is not None else ExitTier.NONE)
+        )
+        ts = now.isoformat()
+        if pending.new_stop_loss > pos.current_stop:
+            self._emit(
+                TradeEvent(
+                    event_id=make_event_id(
+                        "shadow_stop_moved", sp.trade_id, None, None, pending.new_stop_loss, ""
+                    ),
+                    event_type=TradeEventType.STOP_MOVED,
+                    trade_id=sp.trade_id,
+                    ts=ts,
+                    payload={
+                        **(pending.extra_signal_payload or {}),
+                        "symbol": pos.symbol,
+                        "new_stop": pending.new_stop_loss,
+                        "prev_stop": pos.current_stop,
+                        "action": (
+                            PositionAction.FULL_EXIT.value
+                            if pending.new_qty_open <= 0
+                            else PositionAction.PARTIAL_EXIT.value
+                        ),
+                        "reason": pending.reason,
+                    },
+                )
+            )
+        if exit_reason is not None:
+            self._emit(
+                TradeEvent(
+                    event_id=make_event_id(
+                        "shadow_exit_signal", sp.trade_id, f"exit:{leg}", pending.exit_qty, None, ""
+                    ),
+                    event_type=TradeEventType.EXIT_SIGNAL,
+                    trade_id=sp.trade_id,
+                    ts=ts,
+                    payload={
+                        "symbol": pos.symbol,
+                        "exit_reason": exit_reason.value,
+                        "exit_tier": exit_tier.value,
+                        "exit_qty": fill_qty,
+                        "target_exit_qty": pending.exit_qty,
+                        "reason": pending.reason,
+                        "deferred_from": pending.created_at,
+                    },
+                )
+            )
+        self._emit_fill(
+            "shadow_exit_fill", sp.trade_id, fill_qty, fill_price, ts, leg=leg,
+            fill_fidelity=fidelity,
+        )
+        sp.closed_qty_sum += fill_qty
+        sp.exit_notional_sum += fill_price * fill_qty
+        sp.exit_arrival_notional_sum += arrival_price * fill_qty
+        remaining = pending.exit_qty - fill_qty
+        effective_open = pos.qty_open - fill_qty
+        if remaining > 0:
+            sp.position = replace(pos, qty_open=effective_open)
+            sp.pending_exit = replace(pending, exit_qty=remaining)
+            self._persist()
+            return
+        sp.pending_exit = None
+        if pending.new_qty_open <= 0 or effective_open <= 0:
+            outcome = self._build_closed_outcome(
+                pos,
+                sp,
+                now,
+                exit_reason=(
+                    exit_reason if exit_reason is not None else ExitReason.UNKNOWN_RECONCILED_EXIT
+                ),
+                exit_tier=exit_tier,
+            )
+            self._accrue_realized(outcome)
+            self._emit(
+                TradeEvent(
+                    event_id=make_event_id(
+                        "shadow_trade_closed", sp.trade_id, "close", sp.closed_qty_sum, None, ""
+                    ),
+                    event_type=TradeEventType.TRADE_CLOSED,
+                    trade_id=sp.trade_id,
+                    ts=ts,
+                    payload=outcome.to_dict(),
+                )
+            )
+            del self.positions[key]
+            self.pending_limits.pop(key, None)
+            self.plans.pop(key, None)
+        else:
+            sp.position = replace(
+                pos,
+                current_stop=pending.new_stop_loss,
+                qty_open=effective_open,
+                high_water_price=pending.new_high_water,
+                state=pending.new_state,
+                risk_cut_done=(pos.risk_cut_done or pending.reason == "partial_risk_cut"),
+            )
+        self._persist()
 
     def consider_stale(self, symbol: str, *, now: datetime) -> None:
         """③-b symbol 어댑터: 이 symbol 의 유일 position 을 stale 처리(단일 조회·테스트/단일 setup).
@@ -3804,15 +4335,20 @@ class ShadowBook:
                             extra={"symbol": symbol, "key": key})
                 continue
             self._rotate_partition(now)
-            self._force_full_exit(
+            executed = self._force_full_exit(
                 key, sp, exit_price=px, reason=ExitReason.MANUAL_OVERRIDE, now=now,
                 snapshot=snapshot,
                 extra_signal_payload={"operator_reason": reason_note or "operator:manual_exit"},
             )
-            closed += 1
-            log.warning("shadow_operator_exit_executed",
-                        extra={"symbol": symbol, "key": key, "price": px,
-                               "reason_note": reason_note})
+            if executed:
+                closed += 1
+                log.warning("shadow_operator_exit_executed",
+                            extra={"symbol": symbol, "key": key, "price": px,
+                                   "reason_note": reason_note})
+            else:
+                log.warning("shadow_operator_exit_deferred",
+                            extra={"symbol": symbol, "key": key, "price": px,
+                                   "reason_note": reason_note})
         return closed
 
     # ------------------------------------------------------------------ S01-Q2: 장마감 강제청산(단타)
@@ -3890,7 +4426,7 @@ class ShadowBook:
     # ------------------------------------------------------------------ S0D M-8: 레벨 이탈 종가확정
     def consider_close_confirm_break(
         self, now: datetime, snapshots: dict[str, PriceSnapshot | None]
-    ) -> None:
+    ) -> bool:
         """S0D M-8: 스윙 보유(eod_flatten 없는 전략)의 구조(지지·``structure_lo``) 이탈을 **세션 마감
         확정가**(윈도우 시점 관측가 = 종가 근사)로 최종 판정 → 이탈 시 전량 청산(CLOSE_CONFIRM_BREAK)
         + 미체결 대기주문(pending/plans)도 같은 종가확정 이탈 시 reap. book-level 시각 sweep(``consider_eod``
@@ -4141,6 +4677,24 @@ class ShadowBook:
         symbol = pos.symbol  # 측정 필드용 bare symbol(payload "symbol" = 측정 스키마·불변)
         qty = pos.qty_open
         ts = now.isoformat()
+        if snapshot is not None and self._sell_exit_blocked(snapshot):
+            # priced 강제청산(EOD/공시/운영자 포함)도 하한가 매도불능이면 체결을 발명하지 않는다.
+            # 사유·감사 payload 를 그대로 영속해 다음 거래가능 tick 의 manage 진입점에서 재개한다.
+            sp.pending_exit = PendingExit(
+                reason=reason.value,
+                exit_qty=qty,
+                new_stop_loss=pos.current_stop,
+                new_qty_open=0,
+                new_high_water=pos.high_water_price,
+                new_state=PositionState.EXITED,
+                first_blocked_price=exit_price,
+                created_at=ts,
+                classified_exit_reason=reason,
+                classified_exit_tier=ExitTier.NONE,
+                extra_signal_payload=dict(extra_signal_payload or {}),
+            )
+            self._persist()
+            return False
         # 2.6-③ 일관성: 강제청산도 MARKET SELL(불리·↓) — order_loop 보호 SELL 도 시장가라 slippage 부담.
         # priced(snapshot 주입)면 spread-aware(half-spread+taker), blind(None)면 flat fallback(cost_model).
         # apply_slippage=False 면 0(byte-identical). manage 청산만 비용 차감하면 net-R 비일관(낙관).
@@ -4183,7 +4737,10 @@ class ShadowBook:
             )
         )
         del self.positions[key]
+        self.pending_limits.pop(key, None)
+        self.plans.pop(key, None)
         self._persist()
+        return True
 
     # ------------------------------------------------------------------ emit (fail-soft)
     def _emit(self, event: TradeEvent) -> None:
@@ -4213,12 +4770,13 @@ class ShadowBook:
 
     def _emit_fill(
         self, source: str, trade_id: str, qty: int, price: float, ts: str, *, leg: int | None = None,
+        fill_fidelity: FillFidelity | None = None, side: TradeSide = TradeSide.LONG,
     ) -> None:
         """반사실 FILL 1회. ``leg`` None(진입)=event_id 가 (source, trade_id, qty, price)(진입가 고정·멱등).
         ``leg`` 지정(청산·2.6-⑤)=event_id 가 (source, trade_id, fill_id="exit:{leg}", qty)로 **가격-독립** —
         같은 leg 재emit(재시작 replay)은 같은 id→dedup(관측가 변동 무관·이중계상 0), 구별 leg 는 다른 id(충돌 X).
         payload(price_krw)는 둘 다 실 체결가 보존(dedup 키만 가격 제외)."""
-        fill = TradeFill(side=TradeSide.LONG, qty=qty, price_krw=price, ts=ts, fill_id=trade_id)
+        fill = TradeFill(side=side, qty=qty, price_krw=price, ts=ts, fill_id=trade_id)
         event_id = (
             make_event_id(source, trade_id, None, qty, price, "")
             if leg is None
@@ -4230,7 +4788,10 @@ class ShadowBook:
                 event_type=TradeEventType.FILL,
                 trade_id=trade_id,
                 ts=ts,
-                payload=fill.to_dict(),
+                payload={
+                    **fill.to_dict(),
+                    **({"fill_fidelity": fill_fidelity.value} if fill_fidelity is not None else {}),
+                },
             )
         )
 
@@ -4301,7 +4862,19 @@ class ShadowBook:
             strategy_id=pos.strategy_id,  # R1: 정책 조회 키 1급 스탬프(_open 에서 None 진입 이미 거부 — non-None)
             entry_arrival_price_krw=_arrival,  # F1①: 결정시점 arrival(fill 과 분리·잔차 센서 켜기). None=미상(구 D7 복원)
             feature_snapshot=feature_snapshot,
-            policy_version=None,  # git_sha 미배선 — D5(run_id 는 feature_snapshot 에)
+            policy_version=(self._policy_lineage.version if self._policy_lineage is not None else None),
+            policy_config_hash=(
+                self._policy_lineage.config_hash if self._policy_lineage is not None else None
+            ),
+            policy_code_fingerprint=(
+                self._policy_lineage.code_fingerprint if self._policy_lineage is not None else None
+            ),
+            policy_trial_id=(
+                self._policy_lineage.trial_id if self._policy_lineage is not None else None
+            ),
+            policy_effective_at=(
+                self._policy_lineage.effective_at if self._policy_lineage is not None else None
+            ),
         )
 
     def _build_closed_outcome(
@@ -4408,7 +4981,7 @@ class ShadowBook:
             exit_reason=exit_reason,
             exit_tier=exit_tier,
             closed_qty=total_qty,
-            exit_decision_ts=None,
+            exit_decision_ts=now.isoformat(),
             exit_arrival_price_krw=exit_arrival_vwap,  # F1①: exit arrival VWAP(잔차 센서·None=미상)
             exit_avg_fill_price_krw=exit_vwap,
             final_stop_price_krw=pos.current_stop,
@@ -4452,7 +5025,8 @@ __all__ = [
 
 
 def load_ladder_params(settings) -> LadderParams:
-    """TRANCHE_SPLIT·STOP_BUFFER_ATR·EARLY_TRANCHE_RVOL_MIN env → LadderParams (O-7 공유 로더).
+    """TRANCHE_SPLIT·STOP_BUFFER_ATR·EARLY_TRANCHE_RVOL_MIN·LADDER_MIN_GAP_ATR env → LadderParams
+    (O-7 공유 로더).
 
     structure_buffer_atr 는 SizingParams 와 SAME env(STOP_BUFFER_ATR — 단일소스 의도 유지).
     """
@@ -4461,4 +5035,5 @@ def load_ladder_params(settings) -> LadderParams:
         weights=parse_tranche_split(settings.get("TRANCHE_SPLIT")),
         structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", d.structure_buffer_atr),
         early_rvol_min=settings.get_float("EARLY_TRANCHE_RVOL_MIN", d.early_rvol_min),
+        min_gap_atr=settings.get_float("LADDER_MIN_GAP_ATR", d.min_gap_atr),
     )

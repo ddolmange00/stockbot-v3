@@ -59,6 +59,11 @@ from trade.observe.orchestration.scan_orchestrator import (
     StockStatusProvider,
     run_scan,
 )
+from trade.observe.providers.kis_ranking import (
+    fetch_fluctuation_rank,
+    fetch_volume_rank,
+    realtime_seed_symbols,
+)
 from trade.observe.providers.krx_bar_provider import KrxBarProvider
 from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx
 from trade.observe.providers.krx_universe import (
@@ -72,6 +77,7 @@ from trade.observe.scan_profile import (
     ensure_runnable,
     policy_for,
 )
+from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.market_session import ScanProfile
 from trade.shared.paths import (
@@ -194,10 +200,11 @@ def _build_sector_rs_failsoft(
     market: str,
     *,
     listed_names_out: set[str],
+    settings: Settings | None = None,
 ) -> SectorRsProvider | None:
     try:
         return builder(
-            ref_date_yyyymmdd, market, listed_names_out=listed_names_out
+            ref_date_yyyymmdd, market, listed_names_out=listed_names_out, settings=settings
         )
     except Exception as exc:
         log.warning("sector_rs assembly skipped (scan unaffected): %s", exc)
@@ -205,16 +212,69 @@ def _build_sector_rs_failsoft(
 
 
 def _build_krx_flow_providers(
-    settings: Settings, *, krx_authenticated: bool
+    settings: Settings,
+    *,
+    krx_authenticated: bool,
+    client: KisReadOnlyClient | None = None,
 ) -> tuple[SupplyFlowProvider | None, ShortInterestProvider | None]:
-    """인증 성공 때만 KRX 일별 수급 provider를 조립한다."""
-    if not krx_authenticated:
+    """일별 수급/공매도잔고 provider 조립 — 수급은 **KIS 1차·KRX 폴백**, 공매도잔고는 KRX 전용.
+
+    ``client``(공유 quote client) 주입 시 수급은 KIS 를 1차로 쓰므로 **KRX MDC 로그인이 실패해도
+    살아남는다** — SH-8.12 의 존재 이유가 정확히 그것이다(KRX 스크래핑이 죽은 시각에도 KIS 는
+    정상 반환했다). 그래서 두 축의 게이트를 분리한다:
+
+    - 수급(``SupplyFlowProvider``): KIS client 또는 KRX 인증 중 **하나라도** 있으면 조립.
+    - 공매도 **잔고**(``ShortInterestProvider``): KRX 인증 필수 — KIS ``daily-short-sale`` 은
+      공매도 *거래량*이지 잔고가 아니라 대체재가 아니다(``kis_supply_short_providers`` §②).
+      잔고의 유일 소스는 KRX 다.
+
+    둘 다 없으면 ``(None, None)``(구 거동) — 조립해봐야 전 fetch 가 실패해 소음만 남는다.
+    """
+    if not krx_authenticated and client is None:
         return None, None
     try:
-        return build_supply_flow_provider(settings), build_short_interest_provider(settings)
+        supply = build_supply_flow_provider(settings, client=client)
+        short = build_short_interest_provider(settings) if krx_authenticated else None
+        return supply, short
     except Exception as exc:
-        log.warning("krx supply/short provider assembly skipped (scan unaffected): %s", exc)
+        log.warning("supply/short provider assembly skipped (scan unaffected): %s", exc)
         return None, None
+
+
+def _build_realtime_seed_symbols(
+    client: KisReadOnlyClient | None, *, profile: ScanProfile | None, market: str
+) -> frozenset[str]:
+    """KIS 실시간 순위 TR 2콜 → seed 심볼 집합(SH-8.12 그룹 B). 실패 = 빈 집합(fail-soft).
+
+    **INTRADAY_HOT · KR 전용**: 순위 TR 은 장중 실시간 스냅샷이라 완료봉 계약(장전/장후 daily
+    profile)과 시간 기준이 다르다. daily profile 에서 부르면 "어제 완료봉 기준 파일에 오늘 장중
+    순위로 뽑힌 종목"이 섞여 앵커가 어긋난다.
+
+    ⚠️ 이 집합은 **seed 로만** 쓰인다 — universe/breadth 대체 금지(등락률 상위 30 은 정의상 전부
+    advance 라 ad_ratio 가 영구 STRONG 으로 고정되고, min_members=20 가드에도 안 걸려 fail-loud
+    없이 통과한다. 근거·회귀가드 = ``kis_ranking`` 모듈 docstring · ``TestBreadthReplacementIsUnsafe``).
+
+    ``fetch_*`` 는 자체 fail-soft(예외를 ``blank_reason`` 으로 수렴)라 여기서 예외가 나지 않는다.
+    빈 결과는 조용히 넘기지 않고 사유를 로그로 남긴다(조용한 폴백 금지).
+    """
+    if client is None or market != "KR" or profile is not ScanProfile.INTRADAY_HOT:
+        return frozenset()
+    volume = fetch_volume_rank(client)
+    fluctuation = fetch_fluctuation_rank(client)
+    symbols = realtime_seed_symbols(volume, fluctuation)
+    if not symbols:
+        log.warning(
+            "realtime_rank_seed_empty",
+            extra={"volume_blank_reason": volume.blank_reason,
+                   "fluctuation_blank_reason": fluctuation.blank_reason},
+        )
+    else:
+        log.info(
+            "realtime_rank_seed_ready",
+            extra={"seed_symbols": len(symbols), "volume_rows": len(volume.rows),
+                   "fluctuation_rows": len(fluctuation.rows)},
+        )
+    return symbols
 
 
 def _build_live_bar_provider(
@@ -331,6 +391,8 @@ def run_scan_once(
     thesis_store: WatchlistStore | None = None,
     watchlist_store: WatchlistCurationStore | None = None,
     watchlist_policy: WatchlistPolicy | None = None,
+    watch_marks_store: WatchlistCurationStore | None = None,
+    realtime_seed_symbols: frozenset[str] | None = None,
     scenario_queue: ScenarioQueueStore | None = None,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
@@ -415,6 +477,8 @@ def run_scan_once(
         thesis_store=thesis_store,
         watchlist_store=watchlist_store,
         watchlist_policy=watchlist_policy,
+        watch_marks_store=watch_marks_store,
+        realtime_seed_symbols=realtime_seed_symbols,
         scenario_queue=scenario_queue,
         universe_params=universe_params,
         scout_rvol_min=scout_rvol_min,
@@ -475,6 +539,7 @@ def run_measurement_scan_once(
     fundamentals_provider: FundamentalsProvider | None = None,
     disclosure_provider: DisclosureProvider | None = None,
     thesis_store: WatchlistStore | None = None,
+    watch_marks_store: WatchlistCurationStore | None = None,
 ) -> ScanReport:
     """측정-전용 소형주 스캔 (M-INTAKE) — WATCH_UNIVERSE(낮은 하한)로 소형주를 펀넬에 영입해 신호-
     조건부(우량∧지지선반전 등) forward edge를 **측정만** 한다. family_scores 비움·trade-inert.
@@ -487,6 +552,11 @@ def run_measurement_scan_once(
     신호 provider(daily_history=tail_reversion/connors/oversold·fundamentals=Piotroski 우량·disclosure=
     block_entry)를 주입해야 측정할 신호가 생긴다(미주입 시 가격만 = degenerate). top_n은 thesis 채널에
     들어갈 상위 소형주 수(기본 30 > 거래 10). 라이브 KIS provider/날짜는 build_* 계열서 조립(생산과 동일).
+
+    ``watch_marks_store``(SH-8.6): 거래 큐레이션 store 와 별개 — ``watchlist_store``(등록/제거·seed)는
+    여전히 미주입(위 누수 방지와 동일 이유로 Q6 코호트 오염 방지). 이 인자는 **read-only 마크 갱신
+    전용**(``run_scan`` 의 ``elif watch_marks_store`` 분기) — 정규 거래 스캔이 잡지 못하는 장 마감(15:30)
+    후 당일 종가를 워치리스트에 반영한다. 미주입 시 동작 불변(측정 스캔이 여전히 marks 를 건드리지 않음).
     """
     out = Path(output_dir)
     if out.name == _PROD_CANDIDATES_DIRNAME or out.resolve().name == _PROD_CANDIDATES_DIRNAME:
@@ -512,6 +582,7 @@ def run_measurement_scan_once(
         fundamentals_provider=fundamentals_provider,
         disclosure_provider=disclosure_provider,
         thesis_store=thesis_store,
+        watch_marks_store=watch_marks_store,
         universe_params=WATCH_UNIVERSE,
     )
 
@@ -549,7 +620,22 @@ def execute_measurement_scan(
     된다(첫날 probe+16:10 정규 = 5,036줄 실측 → 정규 코호트만 남게 scan_id로 scrub). 같은 날
     재실행하지 말 것; 불가피하면 사후 scan_id 필터(레코드에 영속됨) — 미래의 측정 consumer는
     하루당 canonical 1 run(러너 스케줄) 가정 또는 scan_id 코호트 키를 쓸 것.
+
+    SH-8.6: 이 스캔은 정규 거래 스캔(마지막 창 15:20 마감)이 잡지 못하는 **장 마감(15:30) 후 완료봉**
+    을 최초로 관측하는 경로다 — 그래서 거래 워치리스트의 EOD 종가 마크(``watch_marks.json``)를
+    read-only 로 최신화한다(``_build_watchlist`` 로 조립한 store 를 ``watch_marks_store`` 로만 주입 —
+    등록/제거 정책은 여전히 미접촉, Q6 코호트 오염 방지 불변). 마크가 없으면 대시보드 워치리스트가
+    장 마감 후에도 전일 종가에 멈춘다(실사고 2026-07-21 관측).
     """
+    try:
+        authenticate_krx(settings)
+        log.info("krx_mdc_session_ready", extra={"scan_profile": "measurement_close"})
+    except KrxAuthError as exc:
+        log.warning(
+            "krx_mdc_login_failed — 측정 스캔의 지수 캘린더·시총·수급이 제한된다: %s",
+            exc,
+        )
+
     trading_date = market_trading_date(market)
     now_iso = now_iso or utc_now_iso()
     run_id = new_run_id()
@@ -559,13 +645,33 @@ def execute_measurement_scan(
     reject_dir = str(measurement_reject_records_dir(learning_root))
     factor_snapshot_dir = str(measurement_factor_snapshots_dir(learning_root))
     thesis_store = WatchlistStore(str(measurement_watchlist_thesis_dir(learning_root)))
+    # SH-8.6: 거래 워치리스트 큐레이션 store — read-only 마크 갱신 전용(_build_watchlist 는 등록/제거
+    # 정책도 만들지만 여기선 store 만 쓴다; 등록/제거는 여전히 이 측정 스캔에서 미접촉 — Q6 동형).
+    watch_marks_store, _ = _build_watchlist(settings)
 
     provider = build_live_provider(settings, market)
-    latest_dash = provider.latest_completed_date
+    # P2-5: 측정 스캔도 단일 quote client 공유(빌더별 limiter 단편화 제거).
+    # 2026-07-22 실사고: KRX 로그인은 성공했지만 pykrx 지수 응답 스키마가 변해
+    # calendar probe가 KeyError('지수명')로 3회 죽었다. 거래 스캔에는 이미 있던
+    # whole-provider KIS failover를 measurement에도 동일하게 적용한다.
+    shared_quote = _shared_quote_client_or_none(settings)
+
+    def _fallback_factory(cause: Exception) -> BarProvider:
+        if shared_quote is None:
+            raise RuntimeError(
+                "KRX measurement source failed and no KIS read-only quote client is available"
+            ) from cause
+        return build_kis_fallback_provider(
+            settings,
+            client=shared_quote,
+            market=market,
+            today_yyyymmdd=trading_date.replace("-", ""),
+            cause=cause,
+        )
+
+    provider, latest_dash = _select_daily_provider(provider, _fallback_factory)
     latest_yyyymmdd = latest_dash.replace("-", "") if latest_dash is not None else None
 
-    # P2-5: 측정 스캔도 단일 quote client 공유(빌더별 limiter 단편화 제거)
-    shared_quote = _shared_quote_client_or_none(settings)
     status_provider = build_status_provider(settings, client=shared_quote)
     fundamentals_provider = build_fundamentals_provider(settings, client=shared_quote)
     disclosure_provider = (
@@ -595,6 +701,7 @@ def execute_measurement_scan(
         fundamentals_provider=fundamentals_provider,
         disclosure_provider=disclosure_provider,
         thesis_store=thesis_store,
+        watch_marks_store=watch_marks_store,
     )
     # HARD-FILTER honesty back-stop (execute_live_scan과 동형): 전 status 조회 실패 = 필터
     # silent fail-OPEN(거래정지/관리 종목이 측정 후보에 남음) — 측정 cohort 오염도 loud하게.
@@ -903,6 +1010,7 @@ def execute_live_scan(
             latest_yyyymmdd,
             market,
             listed_names_out=_listed_names,
+            settings=settings,   # SH-8.15: KIS 업종명 스윕용 quote client 조립 경로
         )
         if latest_yyyymmdd is not None
         else None
@@ -990,18 +1098,6 @@ def execute_live_scan(
         else None
     )
 
-    # flow/03 F7-A board sub-state inputs (KOSPI/KOSDAQ index bars + market investor flow): scan-level
-    # SOFT cohort context feeding build_market_context, same daily-profile gating as breadth (index/
-    # flow are daily-cadence; index/flow keyless pykrx, one call per board). Non-KR → None. Feeds the
-    # trend/volatility/kr_flow provenance axes ONLY (trade-inert — no gate, no ranking weight).
-    board_context_provider = (
-        build_board_context_provider(latest_completed_date=latest_yyyymmdd, market=market)
-        if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
-        and latest_yyyymmdd is not None
-        and market == "KR"
-        else None
-    )
-
     # P2-5: soft-신호 provider(fundamentals/credit/status)가 공유할 단일 quote client.
     # INTRADAY_HOT이면 이미 auth-probed인 분봉 client를 재사용(OBI/거래원과 동일 패턴),
     # daily profile이면 1회 soft 조립 — 이전엔 빌더마다 별도 client(=별도 limiter)가 생겨
@@ -1011,6 +1107,22 @@ def execute_live_scan(
             intraday_provider.client if intraday_provider is not None
             else _shared_quote_client_or_none(settings)
         )
+
+    # flow/03 F7-A board sub-state inputs (KOSPI/KOSDAQ index bars + market investor flow): scan-level
+    # SOFT cohort context feeding build_market_context, same daily-profile gating as breadth. SH-8.16
+    # (owner 2026-07-22): 지수 = SH-8.11 KIS 캐시 read-only 재사용, 수급 = KIS 시장 전체(FHPTJ04040000)
+    # 1차·pykrx 폴백. 공유 quote client(shared_quote)를 주입해 가동 중 러너와 같은 토큰/limiter 를 쓴다
+    # (새 클라이언트 금지 — 앱키 전역 rate-limit 단편화 방지). Non-KR → None. Feeds the trend/volatility/
+    # kr_flow provenance axes ONLY (trade-inert — no gate, no ranking weight).
+    board_context_provider = (
+        build_board_context_provider(
+            latest_completed_date=latest_yyyymmdd, market=market, client=shared_quote
+        )
+        if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
+        and latest_yyyymmdd is not None
+        and market == "KR"
+        else None
+    )
 
     # 펀더멘털(Piotroski/SUE, T6): KIS 재무는 연간 cadence·5콜/종목이라 **daily profile 명시 시만**
     # (INTRADAY_HOT 제외 — 매회 과도. legacy profile=None은 보수적으로 omit). launchd는 명시 profile 사용.
@@ -1042,10 +1154,22 @@ def execute_live_scan(
         else None
     )
 
+    # 수급/공매도잔고: 수급은 **KIS 1차·KRX 폴백**(SH-8.12 배선)이라 위에서 만든 공유 quote client
+    # (P2-5 limiter 공유 — 새 클라이언트를 만들면 앱키 전역 rate-limit 이 프로세스 안에서 단편화된다)
+    # 를 그대로 주입한다. 공매도 **잔고**는 KIS 대체재가 없어 KRX 전용으로 남는다.
     supply_provider, short_provider = (
-        _build_krx_flow_providers(settings, krx_authenticated=krx_authenticated)
+        _build_krx_flow_providers(
+            settings, krx_authenticated=krx_authenticated, client=shared_quote
+        )
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW) and market == "KR"
         else (None, None)
+    )
+
+    # SH-8.12 그룹 B: 장중 실시간 순위 seed(거래량·등락률 상위 30). 공유 quote client 재사용
+    # (P2-5 limiter — 새 클라이언트 금지). INTRADAY_HOT 에서만 2콜. seed 레인 전용이며 universe·
+    # breadth 모집단에는 절대 섞이지 않는다(run_scan 의 realtime_seed_symbols 계약).
+    realtime_seed = _build_realtime_seed_symbols(
+        shared_quote, profile=profile, market=market
     )
 
     # R1 거래정지/관리/투자위험·경고/정리매매 HARD 필터: 거래불가는 시점 무관 객관사실이라 全 라이브
@@ -1142,6 +1266,7 @@ def execute_live_scan(
             thesis_store=thesis_store,
             watchlist_store=watchlist_store,
             watchlist_policy=watchlist_policy,
+            realtime_seed_symbols=realtime_seed,
             scenario_queue=scenario_queue,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
@@ -1170,6 +1295,7 @@ def execute_live_scan(
             intraday_top_n=intraday_top_n,
             watchlist_store=watchlist_store,
             watchlist_policy=watchlist_policy,
+            realtime_seed_symbols=realtime_seed,
             scenario_queue=scenario_queue,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
@@ -1279,6 +1405,52 @@ def execute_live_scan(
                 "detail": (
                     "every credit-balance fetch errored (auth/endpoint outage) — "
                     "file has NO credit-balance-drop tags despite being labeled scanned"
+                ),
+            },
+        )
+    # 수급(투자자 순매수) 축의 honesty back-stop (SH-8.12 배선 — 그 전까지 이 축만 빠져 있었다).
+    # provider 가 ``had_systemic_failure`` 를 계산하는데 소비자가 없어, KIS·KRX 두 소스가 **모두**
+    # 전멸해도 candidate 파일이 "수급 태그 없이 정상 스캔"처럼 남았다. 수급은 owner 가 "KR 정밀
+    # 트레이더 핵심 축"으로 지정한 신호축이라 조용한 소실이 특히 비싸다.
+    # KIS 1차·KRX 폴백 합성 provider 는 **둘 다 죽었을 때만** trip 한다(한쪽이 살아있으면 정상 스캔).
+    # ``provenance``/``blank_reasons`` 는 합성 provider 에만 있어 getattr 로 옵셔널 판독한다
+    # (KIS 자격증명 부재 시엔 KRX 단독 provider 가 조립돼 이 두 필드가 없다).
+    if supply_provider is not None and getattr(
+        supply_provider, "had_systemic_failure", False
+    ):
+        _blank_reasons = getattr(supply_provider, "blank_reasons", {}) or {}
+        _provenance = getattr(supply_provider, "provenance", {}) or {}
+        log.error(
+            "supply_flow_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "supply_flow_failures": supply_provider.failure_summary,
+                "supply_flow_sources": sorted(set(_provenance.values())),
+                "supply_flow_blank_symbols": len(_blank_reasons),
+                "detail": (
+                    "every 투자자 순매수 fetch failed on BOTH sources (KIS inquire-investor + KRX "
+                    "fallback) — file has NO supply-flow tags despite being labeled scanned"
+                ),
+            },
+        )
+    # 공매도 **잔고** 축의 honesty back-stop. 수급과 같은 갭이었다(``DailySeriesProvider`` 가 flag 를
+    # 계산하는데 소비자가 없었다) — 같은 결함 클래스라 함께 닫는다. 잔고는 KIS 대체재가 없어 KRX
+    # 단일 소스이므로 KRX 가 죽으면 그대로 소실된다(수급처럼 살려줄 2차 소스가 없다 = 더 조용하다).
+    if short_provider is not None and getattr(
+        short_provider, "had_systemic_failure", False
+    ):
+        log.error(
+            "short_interest_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "short_interest_failures": short_provider.failure_summary,
+                "detail": (
+                    "every 공매도 잔고 fetch failed (KRX MDC outage/scrape drift · 단일 소스라 "
+                    "폴백 없음) — file has NO short-interest tags despite being labeled scanned"
                 ),
             },
         )

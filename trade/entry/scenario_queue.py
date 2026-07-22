@@ -13,17 +13,17 @@ R4 — 매수 신호 아님 (MASTER §2-B·plan.md §3 red line)
 **enqueue 는 주문을 0건 낸다.** 시나리오 적재 = "오늘 이 좌표에서 진입을 노린다"는 *계획*이지 매수
 결정이 아니다(구 candidate 계약의 "매수 신호 아님·계획서" 정신 승계). 실제 발주는:
 
-    zone 도달(state==TRIGGERED)  →  러너가 risk.evaluate() 통과 확인  →  record_fire(fire-after-save)  →  러너가 발주
+    zone 도달(state==TRIGGERED)  →  러너가 risk.evaluate() 통과 확인  →  record_fire(제출 마커 저장)  →  러너가 발주
 
 의 순서로만 일어난다. 이 모듈의 어떤 경로도 주문을 제출하지 않는다(발주 유일 지점 = execute 층).
-``record_fire`` 는 상태가 TRIGGERED(leg1) / ENTERED_LEG1(leg2) 일 때만 허용하고, 그 전(WATCH/APPROACH)
+``record_fire`` 는 상태가 TRIGGERED(leg1) / SUBMITTED_LEG1(leg2) 일 때만 허용하고, 그 전(WATCH/APPROACH)
 에서의 fire 시도는 :class:`ScenarioStateError` 로 거부한다 = **zone 도달 전 발주 금지(R4)**.
 
 승계한 크립토 불변식
 ====================
-- **진입 후(fired_legs 존재) abort-evict 금지** — leg 가 체결되면 라이브 포지션이 존재하므로 큐에서
-  무효화/TTL 로 제거하면 *무보호 고아*가 된다. abort/expire 는 fired_legs 가 빈(=포지션 없음) 상태에서만.
-- **fire-after-save 멱등** — fired_legs 마커를 발주 *전*에 디스크에 커밋한다. ``record_fire`` 는 마커를
+- **제출 후(fired_legs 존재) 자동 abort-evict 금지** — 중복 주문을 막고 주문/포지션 대조가 끝날 때까지
+  큐에서 보존한다. abort/expire 는 fired_legs 가 빈 상태에서만.
+- **submit-marker-first 멱등** — fired_legs 제출 마커를 발주 *전*에 디스크에 커밋한다. ``record_fire`` 는 마커를
   커밋하고 ``newly_fired`` 신호(이미 fired 면 ``(rec, False)``)를 돌려줄 뿐이며, 실제 double-fire 차단은
   소비자(러너)가 ``newly_fired is False`` 일 때 발주를 건너뛰는 것으로 완성된다(안전방향 = 중복발주 없음,
   누락은 관측). 소비자 배선은 S4-6.
@@ -110,8 +110,7 @@ _DEFAULT_APPROACH_PCT = 0.01
 
 
 class ScenarioState(StrEnum):
-    """시나리오 큐 상태기계. 진입 前(pre-position) = WATCH/APPROACH/TRIGGERED, 진입 後 = ENTERED_LEG*,
-    terminal(evict) = MANAGED/ABORTED/EXPIRED."""
+    """시나리오 큐 상태기계. 진입 전, 제출 미체결, 체결(legacy), terminal 을 구분한다."""
 
     WATCH = "WATCH"                # 감시 — zone 에서 멀다
     APPROACH = "APPROACH"          # zone 대역 근접(진입 임박)
@@ -123,6 +122,8 @@ class ScenarioState(StrEnum):
     # shadow first(``advance_band``)·WAIT_BETTER 가중합은 EB-3.
     IN_BAND = "IN_BAND"
     TRIGGERED = "TRIGGERED"        # zone 도달 — 발주 후보(러너 risk.evaluate 대기; 아직 주문 0)
+    SUBMITTED_LEG1 = "SUBMITTED_LEG1"  # 1차 leg 제출 커밋(체결 미확정·중복제출 차단)
+    SUBMITTED_LEG2 = "SUBMITTED_LEG2"  # 2차 leg 제출 커밋(체결 미확정·중복제출 차단)
     ENTERED_LEG1 = "ENTERED_LEG1"  # 1차 leg 체결(포지션 有)
     ENTERED_LEG2 = "ENTERED_LEG2"  # 2차 leg 체결(평단)
     MANAGED = "MANAGED"            # 포지션 관리층 인계(terminal·성공)
@@ -139,6 +140,9 @@ _PRE_POSITION: frozenset[ScenarioState] = frozenset(
 )
 _IN_POSITION: frozenset[ScenarioState] = frozenset(
     {ScenarioState.ENTERED_LEG1, ScenarioState.ENTERED_LEG2}
+)
+_SUBMITTED: frozenset[ScenarioState] = frozenset(
+    {ScenarioState.SUBMITTED_LEG1, ScenarioState.SUBMITTED_LEG2}
 )
 
 # W7-1a: lane 축(심볼의 출처) 도메인. 워치리스트 seed 로 유니버스에 든 심볼 = "watchlist", 그 외 스캔
@@ -198,11 +202,17 @@ _LEGAL_TRANSITIONS: dict[ScenarioState, frozenset[ScenarioState]] = {
     ),
     ScenarioState.TRIGGERED: frozenset(
         {
-            ScenarioState.ENTERED_LEG1,
+            ScenarioState.SUBMITTED_LEG1,
             ScenarioState.APPROACH,  # zone 이탈 → 재무장(미체결 상태에서만)
             ScenarioState.ABORTED,
             ScenarioState.EXPIRED,
         }
+    ),
+    ScenarioState.SUBMITTED_LEG1: frozenset(
+        {ScenarioState.SUBMITTED_LEG2, ScenarioState.MANAGED, ScenarioState.ABORTED}
+    ),
+    ScenarioState.SUBMITTED_LEG2: frozenset(
+        {ScenarioState.MANAGED, ScenarioState.ABORTED}
     ),
     # ENTERED → ABORTED: fire-after-save residual only (void_orphan_entry).
     # 정상 경로(advance/abort)는 fired_legs 가 있으면 abort 금지 — 포지션 없는 고아 마커 정리 전용.
@@ -285,7 +295,7 @@ class ScenarioRecord:
     created_at: str = ""                 # ISO(enqueue 시 부여)
     expires_at: str = ""                 # ISO TTL(enqueue 시 산정 — C6)
     last_transition_at: str = ""
-    fired_legs: tuple[str, ...] = ()     # 체결 마커(fire-after-save) — 존재 = 포지션 有 = abort 금지
+    fired_legs: tuple[str, ...] = ()     # 제출 마커(fire-before-submit) — 존재 = 중복제출 금지
     abort_reason: str | None = None
 
     def __post_init__(self) -> None:
@@ -366,8 +376,8 @@ class ScenarioRecord:
         for leg in self.fired_legs:
             if leg not in _VALID_LEGS:
                 raise ScenarioRecordError(f"fired_legs must be a subset of {_VALID_LEGS}, got {leg!r}")
-        # F6-1: state↔fired_legs coherence. The abort-evict guard keys on ``fired_legs`` (leg fired =
-        # live position = must NOT be evicted), so a record whose STATE and fired_legs disagree is a
+        # F6-1: state↔fired_legs coherence. ``fired_legs`` 는 발주 전 제출 마커이므로 SUBMITTED/legacy
+        # ENTERED 상태에서 필수다. 상태와 제출 마커가 어긋난 레코드는
         # safety contradiction — a pre-position record carrying a fire marker (would be wrongly
         # protected from abort), or an in-position record with NO fire marker (an orphan the guard
         # would wrongly let abort). Reject either so a corrupt on-disk record is evicted at deser,
@@ -376,7 +386,7 @@ class ScenarioRecord:
             raise ScenarioRecordError(
                 f"pre-position state {self.state.value} must have no fired_legs, got {self.fired_legs}"
             )
-        if self.state in _IN_POSITION and not self.fired_legs:
+        if self.state in (_IN_POSITION | _SUBMITTED) and not self.fired_legs:
             raise ScenarioRecordError(
                 f"in-position state {self.state.value} requires a fire marker, got empty fired_legs"
             )
@@ -1193,11 +1203,11 @@ class ScenarioQueueStore:
                 self._write(survivors, cooldowns)
         return transitions
 
-    # ── record_fire (fire-after-save 멱등 — R4 게이트) ──────────────────────────
+    # ── record_fire (submit-marker-first 멱등 — R4 게이트) ─────────────────────
     def record_fire(
         self, scenario_id: str, leg: str, *, now: datetime
     ) -> tuple[ScenarioRecord, bool]:
-        """leg 체결 마커를 발주 *전*에 커밋(fire-after-save). 커밋된 레코드와 ``newly_fired`` 플래그를
+        """leg 제출 마커를 발주 *전*에 커밋한다. 커밋된 레코드와 ``newly_fired`` 플래그를
         반환한다. 러너는 이 마커를 커밋한 *후*에만 실제 발주하되, **발주 스킵 여부는 ``newly_fired`` 로
         구조적으로 판정한다** — 이 메서드는 마커 커밋 + "새로 fired 됐나" 신호를 제공할 뿐이고, 크래시-재로드
         시의 실제 double-fire 차단은 소비자가 ``newly_fired is False`` 이면 발주를 건너뛰는 것으로 완성된다.
@@ -1206,7 +1216,8 @@ class ScenarioQueueStore:
           - 최초 fire (마커 신규 커밋) → ``(record, True)`` — 러너가 발주.
           - 멱등 no-op (이미 fired 된 leg) → ``(record, False)`` — 상태/디스크 불변, 러너는 발주 스킵.
 
-        R4: leg1 은 state==TRIGGERED, leg2 는 state==ENTERED_LEG1 에서만 허용 — 그 전(WATCH/APPROACH)의
+        R4: leg1 은 state==TRIGGERED, leg2 는 state==SUBMITTED_LEG1(legacy ENTERED_LEG1 허용)에서만 허용 —
+        그 전(WATCH/APPROACH)의
         fire 시도는 :class:`ScenarioStateError` 로 거부한다(zone 도달 전 발주 금지). 없는 scenario_id →
         :class:`KeyError`.
         """
@@ -1225,20 +1236,20 @@ class ScenarioQueueStore:
                     raise ScenarioStateError(
                         f"R4: leg1 fire requires TRIGGERED (zone reached), got {rec.state}"
                     )
-                new_state = ScenarioState.ENTERED_LEG1
+                new_state = ScenarioState.SUBMITTED_LEG1
             else:  # LEG2
-                if rec.state is not ScenarioState.ENTERED_LEG1:
+                if rec.state not in (ScenarioState.SUBMITTED_LEG1, ScenarioState.ENTERED_LEG1):
                     raise ScenarioStateError(
-                        f"leg2 fire requires ENTERED_LEG1 (leg1 filled), got {rec.state}"
+                        f"leg2 fire requires SUBMITTED_LEG1 or legacy ENTERED_LEG1, got {rec.state}"
                     )
-                new_state = ScenarioState.ENTERED_LEG2
+                new_state = ScenarioState.SUBMITTED_LEG2
             _require_transition(rec.state, new_state)
             rec2 = replace(
                 rec, state=new_state, fired_legs=(*rec.fired_legs, leg),
                 last_transition_at=now.isoformat(),
             )
             data.records[idx] = rec2
-            # fire-after-save: fired_legs+state 를 발주 전에 디스크에 커밋.
+            # submit-marker-first: fired_legs+SUBMITTED 상태를 발주 전에 디스크에 커밋.
             self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
             return rec2, True
 
@@ -1246,7 +1257,7 @@ class ScenarioQueueStore:
         """would_trigger 권위(watcher/entry eval)가 진입을 확정했을 때 pre-position → TRIGGERED 를
         커밋한다(D1). EB-2: IN_BAND 도 합법 출발(edge FORCE 후 재확인 경로).
 
-        발주는 하지 않는다 — 소비자는 이 전이 후 ``record_fire`` 로 체결 마커를 커밋(fire-after-save)한
+        발주는 하지 않는다 — 소비자는 이 전이 후 ``record_fire`` 로 제출 마커를 커밋한
         뒤에만 발주한다(R4: record_fire 가 TRIGGERED 를 요구하는 것으로 "zone 도달 전 발주 금지" 유지).
 
         반환 계약:
@@ -1274,16 +1285,16 @@ class ScenarioQueueStore:
             return rec2
 
     def handoff_to_manage(self, scenario_id: str, *, now: datetime) -> ScenarioTransition:
-        """체결된 시나리오를 포지션 관리층에 인계(MANAGED terminal evict). ENTERED_LEG1/2 에서만 합법."""
+        """실제 체결 확인 후 시나리오를 관리층에 인계한다. SUBMITTED/legacy ENTERED 에서만 합법."""
         with self._guard():
             data = self._read()
             idx = _find_index(data.records, scenario_id)
             if idx is None:
                 raise KeyError(f"scenario_id not found: {scenario_id}")
             rec = data.records[idx]
-            if rec.state not in _IN_POSITION:
+            if rec.state not in (_IN_POSITION | _SUBMITTED):
                 raise ScenarioStateError(
-                    f"handoff_to_manage requires an ENTERED_* state, got {rec.state}"
+                    f"handoff_to_manage requires a submitted or legacy ENTERED_* state, got {rec.state}"
                 )
             _require_transition(rec.state, ScenarioState.MANAGED)
             survivors = [r for j, r in enumerate(data.records) if j != idx]
@@ -1301,7 +1312,7 @@ class ScenarioQueueStore:
         now: datetime,
         reason: str = "orphan_no_position",
     ) -> ScenarioTransition:
-        """fire-after-save residual: ENTERED_* 인데 실포지션이 없을 때 큐 고아 마커를 ABORTED 로 정리.
+        """제출 마커가 있지만 실포지션·working 주문이 모두 없을 때 큐 고아를 ABORTED 로 정리.
 
         호출자(reconcile_pending / shadow fire-after-fill 실패 복구)가 **포지션 부재를 이미 확인**한
         뒤에만 쓴다. advance_all 의 abort 경로와 달리 fired_legs 가 있어도 허용(고아는 마커만 있고
@@ -1313,9 +1324,9 @@ class ScenarioQueueStore:
             if idx is None:
                 raise KeyError(f"scenario_id not found: {scenario_id}")
             rec = data.records[idx]
-            if rec.state not in _IN_POSITION:
+            if rec.state not in (_IN_POSITION | _SUBMITTED):
                 raise ScenarioStateError(
-                    f"void_orphan_entry requires an ENTERED_* state, got {rec.state}"
+                    f"void_orphan_entry requires SUBMITTED_* or legacy ENTERED_*, got {rec.state}"
                 )
             _require_transition(rec.state, ScenarioState.ABORTED)
             survivors = [r for j, r in enumerate(data.records) if j != idx]
@@ -1556,12 +1567,52 @@ class ScenarioQueueStore:
         return [r for r in self._read().records if r.state not in _TERMINAL]
 
     def records_watching(self) -> list[ScenarioRecord]:
-        """crash 재로드: pre-position(WATCH/APPROACH/TRIGGERED) — 감시 재개 대상."""
+        """crash 재로드: pre-position(WATCH/APPROACH/TRIGGERED) — 감시 재개 대상.
+
+        ⚠️ **재진입 후보 리로더 전용**(중복발주 방지). SUBMITTED/ENTERED 를 여기 넣으면 체결된
+        레코드가 신규 진입 후보로 재투입돼 double-fire 위험이 있다(생성부 주석 F1 참조). 시세
+        **폴링** 심볼 집합은 이것이 아니라 ``symbols_live_for_polling`` 을 써야 한다(아래 참조)."""
         return [r for r in self._read().records if r.state in _PRE_POSITION]
 
+    def records_fireable(self) -> list[ScenarioRecord]:
+        """fire idempotency 를 태워야 하는 레코드 = pre-position + ``_SUBMITTED``(LEG1·LEG2).
+
+        ⚠️ 실사고(2026-07-22 · SH-8.19/8.19b): fire 라우팅 side_map(observe_loop.ScenarioReloader)이
+        ``records_watching``(pre-position only)에서 빌드돼, leg1 발화로 종목이 ``SUBMITTED_LEG1`` 이
+        되면 side_map 에서 빠졌다 → leg2 시도 시 ``scenario_id_for=None`` → ``fire_entry`` 가 큐
+        idempotency 를 태우지 않고 **``return True``(발주 진행)로 우회**. live 로 가면 leg2 재발화가
+        큐에서 안 막혀 계획 사다리 2차가 중복 발주될 수 있다(리스크 예산 초과). order_loop 의
+        ``ladder_leg2_markers`` 가 한 겹 막지만 그건 **fail-OPEN**(마커 유실 시 이중매수) — 큐가
+        두 번째 방벽(fail-CLOSED)이 돼야 이중화된다.
+
+        **``SUBMITTED_LEG2`` 도 포함하는 이유(SH-8.19b E2E 가 잡음)**: 첫 leg2 fire 로 상태가
+        ``SUBMITTED_LEG1`` → ``SUBMITTED_LEG2`` 가 되면, 그 종목이 side_map 에서 빠질 경우 **leg2
+        재시도(마커 유실 등)가 sid=None → return True 로 다시 우회**한다. 재시도 방어(record_fire 가
+        이미 fired 된 leg 를 ``newly=False`` 로 막음)를 태우려면 SUBMITTED_LEG2 도 매핑돼 있어야 한다.
+        즉 이 집합은 "leg 를 더 발화할 수 있는" 이 아니라 "**fire 재시도를 큐가 판정해야 하는**" 레코드다.
+        ``ENTERED_*``/terminal 은 handoff/청산 완료라 제외(handoff 는 ``records_pending_reconcile`` 로
+        별도 조회 — side_map 과 직교, 검수 Q4). **재진입 candidate_view(``records_watching``)는 불변** —
+        이 함수는 fire 라우팅 전용이고 리로더 후보 집합과 물리적으로 분리된다."""
+        return [r for r in self._read().records if r.state in (_PRE_POSITION | _SUBMITTED)]
+
+    def symbols_live_for_polling(self) -> list[str]:
+        """시세 폴링 대상 = **terminal 이 아닌 모든 시나리오 심볼**(pre-position + 제출 + 체결).
+
+        ⚠️ 실사고(2026-07-22): 폴링 심볼을 ``records_watching``(pre-position only)으로 잡아,
+        종목이 ``SUBMITTED_LEG1`` 이 되는 순간 폴링에서 빠져 **시세 갱신 정지 → shadow 체결 판정
+        불가 → SUBMITTED 영구 고착(좀비)**. 화면엔 "진입 후"인데 현재가 빈칸으로 떴다. 제출·체결
+        레코드는 여전히 살아있는 관심 종목이므로 시세를 계속 받아야 한다. terminal(ABORTED/EXPIRED/
+        MANAGED)만 제외한다(청산 완료 = 폴링 불필요).
+
+        이 함수는 **심볼만** 반환한다 — 레코드가 아니다. 리로더 경로(records_watching)와 물리적으로
+        분리해, 폴링 확대가 재진입 후보 집합에 절대 새지 않게 한다(double-fire 차단 구조 유지)."""
+        return list(dict.fromkeys(
+            r.symbol for r in self._read().records if r.state not in _TERMINAL
+        ))
+
     def records_pending_reconcile(self) -> list[ScenarioRecord]:
-        """crash 재로드: 진입 후(ENTERED_*) — 실포지션 대조 대기(무보호 고아 방지)."""
-        return [r for r in self._read().records if r.state in _IN_POSITION]
+        """crash 재로드: 제출 또는 legacy ENTERED_* — 주문/포지션 대조 대기."""
+        return [r for r in self._read().records if r.state in (_SUBMITTED | _IN_POSITION)]
 
     def state_for(self, symbol: str, playbook: str) -> ScenarioState | None:
         """W1-C1 리테스트 emission 리더 — ``(symbol, playbook)`` 활성 레코드의 현재 상태(없으면 None).

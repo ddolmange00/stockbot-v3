@@ -20,6 +20,7 @@ grow 된 포지션과 일치한다. order-level 실체결 재파생(정밀 1R)�
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
@@ -29,14 +30,18 @@ from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.order_loop import (
     LoopLedger,
     _grow_pyramid_position,
+    _position_for_setup,
+    _reconcile_scale_in_markers,
     boot_rehydrate_or_halt,
     build_order_runtime,
     order_tick,
 )
+from trade.manage.keys import make_position_key
 from trade.manage.models import ManageParams, Position, PositionAction, PositionState
-from trade.manage.position_store import RuntimeState
+from trade.manage.position_store import PyramidAddMarker, RuntimeState
 from trade.manage.stop_manager import pyramid_new_stop
-from trade.shared.kis.order_records import Holding
+from trade.risk.risk_engine import RiskEngine, RiskParams
+from trade.shared.kis.order_records import Holding, OrderExecution, OrderExecutionParseError
 from trade.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -113,6 +118,17 @@ def _router(*, holdings_box, price_box, order_response=None, equity):
                 200,
                 json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": _output2()},
             )
+        if "inquire-daily-ccld" in path:
+            row = next((r for r in holdings_box["rows"] if r["pdno"] == SYM), None)
+            held = int(row["hldg_qty"]) if row is not None else 0
+            filled = max(0, min(50, held - 100))
+            avg_fill = 0.0
+            if filled and row is not None:
+                avg_fill = (float(row["pchs_avg_pric"]) * held - 70000.0 * 100) / filled
+            return httpx.Response(200, json={"rt_cd": "0", "output1": [{
+                "odno": "0000117057", "ord_qty": "50", "tot_ccld_qty": str(filled),
+                "rmn_qty": str(50 - filled), "avg_prvs": str(avg_fill), "cncl_yn": "N",
+            }], "output2": {}})
         if "inquire-price" in path:
             if price is None:
                 return httpx.Response(200, json={"rt_cd": "0", "output": {}})
@@ -131,6 +147,8 @@ def _router(*, holdings_box, price_box, order_response=None, equity):
             ack = _ack_with_odno(order_seq[0])
             order_seq[0] += 1
             return httpx.Response(200, json=ack)
+        if "order-rvsecncl" in path:
+            return httpx.Response(200, json=_ack_with_odno(99))
         return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "?"})  # pragma: no cover
 
     return httpx.MockTransport(handler)
@@ -165,20 +183,33 @@ def _armed_position(qty=100, *, entry=70000.0, stop=69000.0, current_stop=None, 
 # ============================ A. submit path ============================
 
 
-def test_add_verdict_submits_buy_and_grows_position_with_total_1r_stop(tmp_path):
-    """A: manage() ADD + 게이트 통과 -> 추가 BUY 제출(브로커) + 포지션 관측가 즉시 grow(shadow 동형). new_stop
-    = 총-1R 재계산(raise-only). 100주@70000/stop69000(1R=100000) + 50주@71500 -> avg 70500·new_stop
-    69833.33·총리스크 정확 1R. add BUY 는 OSM 미등록(reconciler trap 회피)."""
-    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0)
+def test_add_ack_waits_for_balance_fill_before_growing_position(tmp_path):
+    """ACK is order acceptance, not fill: keep the original Position + durable marker until the
+    broker balance proves the added shares, then grow from the broker-reported aggregate average."""
+    runtime, rt, holdings_box, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0
+    )
     pos = _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)
     managed = {SYM: pos}
-    report = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI_MIDDAY)
+    ledger = LoopLedger()
+    report = order_tick(
+        runtime, rt, managed, account_equity=_EQ, now=_FRI_MIDDAY, ledger=ledger
+    )
 
     assert report.manage_evals[SYM].action == PositionAction.ADD.value
     assert report.adds_submitted == 1 and report.exits_submitted == 0
     add = report.pyramid_add_submissions[SYM]
     assert add.submitted is True and add.action == "add" and add.qty == 50  # floor(100 x 0.5)
-    # position grew IN PLACE this tick (shadow-mirror, observation price).
+    # ACK alone must never mutate fill-derived state.
+    assert managed[SYM].qty_open == 100
+    assert SYM in ledger.pyramid_add_markers
+
+    # A later balance observation is the fill truth. 150 @ 70,500 implies the add filled 50 @ 71,500.
+    holdings_box["rows"] = [_balance_row(SYM, 150, 70500.0)]
+    second = order_tick(
+        runtime, rt, managed, account_equity=_EQ, now=_FRI_MIDDAY, ledger=ledger
+    )
+    assert second.adds_submitted == 0
     grown = managed[SYM]
     assert grown.qty_open == 150
     assert grown.entry_price == pytest.approx((70000.0 * 100 + 71500.0 * 50) / 150)  # 70500
@@ -189,8 +220,132 @@ def test_add_verdict_submits_buy_and_grows_position_with_total_1r_stop(tmp_path)
     assert grown.pyramid_count == 1 and grown.qty_added_total == 50 and grown.last_add_qty == 50
     # 총-1R 정확 보존.
     assert grown.qty_open * (grown.entry_price - grown.current_stop) == pytest.approx(100000.0)
-    # add BUY is NOT in the OSM (reconciler trap avoidance) — no working BUY order.
+    assert SYM not in ledger.pyramid_add_markers
+    # add BUY is NOT in the entry OSM (position-level paper reconciliation cannot attribute it).
     assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.BUY]
+
+
+def test_add_partial_balance_fills_grow_monotonically_without_double_count(tmp_path):
+    """Two balance deltas apply 20 then 30 shares; the one add increments pyramid_count once."""
+    runtime, rt, holdings_box, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0
+    )
+    managed = {SYM: _armed_position()}
+    ledger = LoopLedger()
+    order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI_MIDDAY, ledger=ledger)
+
+    holdings_box["rows"] = [_balance_row(SYM, 120, 70250.0)]
+    order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI_MIDDAY, ledger=ledger)
+    assert managed[SYM].qty_open == 120
+    assert managed[SYM].pyramid_count == 1
+    assert managed[SYM].last_add_qty == 20
+    assert SYM in ledger.pyramid_add_markers
+
+    holdings_box["rows"] = [_balance_row(SYM, 150, 70500.0)]
+    order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI_MIDDAY, ledger=ledger)
+    assert managed[SYM].qty_open == 150
+    assert managed[SYM].pyramid_count == 1
+    assert managed[SYM].qty_added_total == 50
+    assert managed[SYM].last_add_qty == 50
+    assert SYM not in ledger.pyramid_add_markers
+
+
+def test_manual_same_symbol_buy_is_not_attributed_without_odno_execution():
+    """A position-level holding delta alone cannot prove the scale-in order filled."""
+    managed = {SYM: _armed_position()}
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=50, price=71500.0, expected_pyramid_count=1,
+        orig_qty_open=100, trading_date="2026-05-29", run_id="r", created_at_utc=NOW,
+        broker_order_no="0000117057", org_no="91252",
+    )
+    ledger = LoopLedger(pyramid_add_markers={SYM: marker})
+
+    _reconcile_scale_in_markers(
+        managed, ledger, (Holding(SYM, 120, 70250.0, 70250.0),), client=None,
+    )
+
+    assert managed[SYM].qty_open == 100
+    assert ledger.pyramid_add_markers[SYM] == marker
+
+
+def test_malformed_odno_execution_keeps_marker_fail_closed():
+    managed = {SYM: _armed_position()}
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=50, price=71500.0, expected_pyramid_count=1,
+        orig_qty_open=100, orig_entry_price=70000.0,
+        trading_date="2026-05-29", run_id="r", created_at_utc=NOW,
+        broker_order_no="0000117057", org_no="91252",
+    )
+    ledger = LoopLedger(pyramid_add_markers={SYM: marker})
+
+    class _MalformedClient:
+        def get_order_execution(self, *_args):
+            raise OrderExecutionParseError("missing rmn_qty")
+
+    _reconcile_scale_in_markers(managed, ledger, (), client=_MalformedClient())
+
+    assert managed[SYM].qty_open == 100
+    assert ledger.pyramid_add_markers[SYM] == marker
+
+
+def test_cumulative_order_vwap_is_not_reused_as_incremental_fill_price():
+    managed = {SYM: _armed_position()}
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=50, price=71500.0, expected_pyramid_count=1,
+        orig_qty_open=100, orig_entry_price=70000.0,
+        trading_date="2026-05-29", run_id="r", created_at_utc=NOW,
+        broker_order_no="0000117057", org_no="91252",
+    )
+    ledger = LoopLedger(pyramid_add_markers={SYM: marker})
+
+    class _ExecutionClient:
+        execution = OrderExecution("0000117057", 50, 20, 30, 71000.0, False)
+
+        def get_order_execution(self, *_args):
+            return self.execution
+
+    client = _ExecutionClient()
+    _reconcile_scale_in_markers(managed, ledger, (), client=client)
+    assert managed[SYM].entry_price == pytest.approx((100 * 70000 + 20 * 71000) / 120)
+
+    client.execution = OrderExecution("0000117057", 50, 50, 0, 71500.0, False)
+    _reconcile_scale_in_markers(managed, ledger, (), client=client)
+
+    assert managed[SYM].qty_open == 150
+    assert managed[SYM].entry_price == pytest.approx((100 * 70000 + 50 * 71500) / 150)
+    assert SYM not in ledger.pyramid_add_markers
+
+
+def test_exact_strategy_lookup_never_falls_back_to_wrong_same_symbol_setup():
+    position = replace(_armed_position(), strategy_id="setup-a")
+    managed = {make_position_key(SYM, "setup-a"): position}
+
+    assert _position_for_setup(managed, SYM, "setup-b") is None
+
+
+def test_unresolved_scale_in_blocks_opposite_sell_and_surfaces_halt(tmp_path):
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=68000.0
+    )
+    managed = {SYM: _armed_position(current_stop=69000.0)}
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=50, price=71500.0, expected_pyramid_count=1,
+        orig_qty_open=100, trading_date="2026-05-29", run_id="r", created_at_utc=NOW,
+        broker_order_no="0000117057", org_no="91252",
+    )
+    alerts: list[str] = []
+    ledger = LoopLedger(pyramid_add_markers={SYM: marker})
+    report = order_tick(
+        runtime, rt, managed, account_equity=_EQ, now=_FRI_MIDDAY,
+        ledger=ledger, alert=alerts.append,
+    )
+
+    assert report.exit_submissions[SYM].action == "defer_working_buy"
+    assert report.exits_submitted == 0
+    assert SYM in report.blocked_symbols
+    assert ledger.pyramid_add_markers[SYM].cancel_requested is True
+    assert any("cancel accepted" in message for message in alerts)
+    assert any("CRITICAL HALT" in message for message in alerts)
 
 
 # ============================ B-F. gates (no submit) ============================
@@ -229,6 +384,37 @@ def test_add_blocked_by_gross_cap(tmp_path):
     assert report.adds_submitted == 0
     assert report.pyramid_add_submissions[SYM].action == "no_submit"
     assert report.pyramid_add_submissions[SYM].reason.startswith("gross_cap:")
+
+
+def test_add_rechecks_temporary_committed_heat_before_submit(tmp_path):
+    """Until fill confirmation raises the stop, pending add shares consume risk at current_stop."""
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0
+    )
+    class _DenySink:
+        def __init__(self):
+            self.records = []
+
+        def record(self, record):
+            self.records.append(record)
+
+    deny = _DenySink()
+    rt = replace(
+        rt,
+        risk_engine=RiskEngine(RiskParams(portfolio_heat_limit_pct=0.20)),
+        deny_ledger=deny,
+    )
+    managed = {SYM: _armed_position()}
+    ledger = LoopLedger()
+    report = order_tick(
+        runtime, rt, managed, account_equity=_EQ, now=_FRI_MIDDAY, ledger=ledger
+    )
+    row = report.pyramid_add_submissions[SYM]
+    assert row.submitted is False
+    assert row.reason.startswith("portfolio_heat:")
+    assert SYM not in ledger.pyramid_add_markers
+    assert len(deny.records) == 1
+    assert deny.records[0].hard_block == "PORTFOLIO_HEAT"
 
 
 def test_add_blocked_by_daily_loss_breach(tmp_path):
@@ -351,10 +537,13 @@ def test_crash_window_add_persisted_and_filled_re_adopts_grown(tmp_path):
     rt = build_order_runtime(runtime, manage_params=ManageParams(pyramid_conviction_gated=False))
     ledger = LoopLedger()
     managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
-    # add tick: balance 100 (add not yet reflected) -> gate passes -> submit + in-place grow to 150.
+    # add tick: balance 100 (add not yet reflected) -> ACK only, Position remains 100 + marker.
+    order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY)
+    assert managed[SYM].qty_open == 100 and SYM in ledger.pyramid_add_markers
+    holdings_box["rows"] = [_balance_row(SYM, 150, 70500.0)]
     order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY)
     grown = managed[SYM]
-    assert grown.qty_open == 150  # grew this tick
+    assert grown.qty_open == 150  # broker balance confirmed before grow
     rt.position_store.save(RuntimeState(positions={SYM: grown}, declared_external=frozenset()))
 
     # crash + boot: balance 150 == grown position qty -> clean re_adopt (pyramid stop preserved).
@@ -466,6 +655,56 @@ def test_boot_recovers_crash_window_add_fill(tmp_path):
     assert SYM in boot.pyramid_recovered         # 관측성
 
 
+def test_boot_recovers_partial_pyramid_fill_and_keeps_remaining_marker(tmp_path):
+    """A restart must protect an observed partial add instead of leaving the surplus unmodelled."""
+    _runtime, rt = _fresh_rt(
+        tmp_path, rows=[_balance_row(SYM, 120, 70250.0)], price=71500.0, nonce="ab12"
+    )
+    pos = _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=50, price=71500.0, expected_pyramid_count=1,
+        orig_qty_open=100, trading_date="2026-05-29", run_id="r", created_at_utc=NOW,
+        broker_order_no="0000117057", org_no="91252",
+    )
+    rt.position_store.save(RuntimeState(
+        positions={SYM: pos}, declared_external=frozenset(),
+        pyramid_add_markers={SYM: marker},
+    ))
+    boot = boot_rehydrate_or_halt(
+        rt,
+        holdings=(Holding(symbol=SYM, qty=120, avg_price=70250.0, current_price=71500.0),),
+        now=_FRI_MIDDAY,
+    )
+    assert boot.managed[SYM].qty_open == 120
+    assert boot.managed[SYM].pyramid_count == 1
+    assert SYM in boot.pyramid_add_markers
+    assert SYM not in boot.pyramid_recovered  # marker remains until the remaining 30 are terminal
+
+
+def test_second_reboot_does_not_drop_partial_marker_from_count_alone(tmp_path):
+    """pyramid_count advances on first partial application; qty target still owns retirement."""
+    _runtime, rt = _fresh_rt(
+        tmp_path, rows=[_balance_row(SYM, 120, 70250.0)], price=71500.0, nonce="ab12"
+    )
+    partial = _grow_pyramid_position(_armed_position(), 20, 71500.0)
+    assert partial is not None
+    marker = PyramidAddMarker(
+        symbol=SYM, add_qty=50, price=71500.0, expected_pyramid_count=1,
+        orig_qty_open=100, trading_date="2026-05-29", run_id="r", created_at_utc=NOW,
+        broker_order_no="0000117057", org_no="91252",
+    )
+    rt.position_store.save(RuntimeState(
+        positions={SYM: partial}, declared_external=frozenset(),
+        pyramid_add_markers={SYM: marker},
+    ))
+
+    boot = boot_rehydrate_or_halt(
+        rt, holdings=(Holding(SYM, 120, 70250.0, 70250.0),), now=_FRI_MIDDAY,
+    )
+
+    assert SYM in boot.pyramid_add_markers
+
+
 def test_boot_marker_expires_next_trading_day(tmp_path):
     """B3 만료: 지난 거래일 마커 + 잔고 미성장(orig) = KR 일반주문 당일유효 → 첫 add 사망 확정 → 마커
     자동 해소(운영자 개입 0) → 신고가 틱에서 ADD 재발화 허용."""
@@ -503,7 +742,15 @@ def test_marker_lifecycle_normal_path(tmp_path):
     m = st_mid.pyramid_add_markers[SYM]
     assert m.add_qty == 50 and m.orig_qty_open == 100 and m.expected_pyramid_count == 1
     assert m.price == pytest.approx(71500.0) and m.trading_date == "2026-05-29"
-    # in-memory: grow 적용 + 마커 해소.
+    # ACK만으로는 grow/해소하지 않는다. balance fill truth를 적용한 뒤에만 해소한다.
+    assert managed[SYM].qty_open == 100 and SYM in ledger.pyramid_add_markers
+    _reconcile_scale_in_markers(
+        managed, ledger,
+        (Holding(symbol=SYM, qty=150, avg_price=70500.0, current_price=71500.0),),
+        client=type("ExecutionClient", (), {"get_order_execution": lambda *_: OrderExecution(
+            "0000117057", 50, 50, 0, 71500.0, False,
+        )})(),
+    )
     assert managed[SYM].qty_open == 150 and SYM not in ledger.pyramid_add_markers
     # 단계 2(end-of-tick save 시뮬): grown + 마커 없음(원자).
     persist()
