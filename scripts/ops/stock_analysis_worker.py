@@ -133,6 +133,7 @@ from trade.strategy.watchlist import (  # noqa: E402
     WatchlistCurationStore,
     WatchlistPolicy,
     evaluate_removal,
+    is_persistent_watchlist_record,
     prune,
     remove_registration,
 )
@@ -1051,6 +1052,8 @@ def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bo
                 if not record.active or record.registration_source != "auto":
                     continue
                 if record.registration_reason.startswith("us_scan:"):
+                    if is_persistent_watchlist_record(record):
+                        continue
                     records = remove_registration(
                         records,
                         symbol,

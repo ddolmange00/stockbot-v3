@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 
 from trade.shared.contracts.watchlist import (
+    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
     WATCHLIST_CLASSIFICATION_MAX_LEN,
     WatchlistRegistrationProvenance,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "WatchlistRecord",
     "WatchlistStoreError",
     "add_registration",
+    "is_persistent_watchlist_record",
     "prune",
     "remove_registration",
     "set_classification",
@@ -38,6 +40,15 @@ REGISTRATION_SOURCES = ("auto", "manual")
 
 class WatchlistStoreError(Exception):
     """관심종목 원장이 손상되었거나 지원하지 않는 형식임."""
+
+
+def is_persistent_watchlist_record(record: WatchlistRecord) -> bool:
+    """기업 투자 가설이 붙은 장기 관찰 종목인가.
+
+    이 판정은 stale·개별 매매 셋업 무효화·구정책 정리 같은 **수명주기 자동 제거**만 막는다.
+    운영자 직접 제거와 상폐/부도급 기업 가설 붕괴는 별도 명시 경로에서 계속 허용한다.
+    """
+    return record.classification == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
 
 
 def _require_date(value: object, field_name: str) -> str:

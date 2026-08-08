@@ -253,6 +253,7 @@ from trade.strategy.strategy_spec import (
 from trade.strategy.watchlist import (
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
+    is_persistent_watchlist_record,
     removal_reason_for_scenario_abort,
     remove_registration,
 )
@@ -3429,9 +3430,10 @@ class ScenarioQueueReloader:
         """W7-2: ABORTED(무효화·구조 붕괴) 전이 → 해당 심볼을 워치리스트에서 자동 강등(제거).
 
         ``removal_reason_for_scenario_abort`` 가 제거로 판정한 reason(무효화/구조 하방)만 제거하고
-        수명 관리(TTL/orphan/handoff)·미지 reason 은 무시한다(존치). ``registration_source`` 무관 제거
-        (수동 등록도 시나리오 붕괴면 제거 — block_risk 선례; removal_reason 에 사유가 남아 owner 재등록
-        가능). 제거 대상 0 이면 스토어를 아예 열지 않는다(정상 pass 는 워치 파일 read/write 0).
+        수명 관리(TTL/orphan/handoff)·미지 reason 은 무시한다(존치). 출처와 무관하게 전술 관찰은
+        셋업 붕괴 시 제거하지만 ``core_admission_candidate``는 회사 투자 가설과 개별 셋업을 분리해
+        보존한다. 코어 제거는 명시적 block-risk 또는 운영자 요청 경로 소관이다. 제거 대상 0 이면
+        스토어를 아예 열지 않는다(정상 pass 는 워치 파일 read/write 0).
 
         ``on_date`` 는 KST 시장일(``market_trading_date("KR")``) — 스캔 큐레이션의 ``on_date=trading_date``
         관례와 정합(UTC date 는 00:00~09:00 KST 대역에서 하루 어긋남).
@@ -3469,6 +3471,10 @@ class ScenarioQueueReloader:
                 rec = records.get(symbol)
                 if rec is None or not rec.active:
                     continue  # 미등록/이미 제거 — remove 는 no-op, 불필요한 save 회피
+                if is_persistent_watchlist_record(rec):
+                    # 한 매매 셋업의 붕괴는 회사 투자 가설의 붕괴가 아니다. 코어는 다음 좋은
+                    # 자리를 계속 관찰하고, 명시적 block-risk/운영자 제거만 별도 경로가 처리한다.
+                    continue
                 records = remove_registration(records, symbol, reason, on_date=on_date)
                 changed = True
             if changed:

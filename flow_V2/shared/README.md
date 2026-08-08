@@ -119,7 +119,7 @@
 
 | 파일 | 뭘 하나 (원리) | 경계 | file:line |
 |---|---|---|---|
-| **watchlist** | KR/US 공용 `watchlist.json` 레코드 검증·원자 저장과 등록/재활성/제거/분류/prune 전이를 소유한다. 활성 레코드의 운영자 분류와 최초 provenance는 자동 갱신이 덮지 않는다. | 시장별 선별 기준·전략 태그 해석은 상위 전략/실행 계층 소유이며 이 모듈은 주문·랭킹을 import하지 않는다. | [watchlist.py](../../trade/shared/watchlist.py) |
+| **watchlist** | KR/US 공용 `watchlist.json` 레코드 검증·원자 저장과 등록/재활성/제거/분류/prune 전이를 소유한다. 활성 레코드의 운영자 분류와 최초 provenance는 자동 갱신이 덮지 않으며, `core_admission_candidate`를 자동 수명 만료에서 보호하는 시장 공용 판정을 제공한다. | 시장별 선별 기준·전략 태그 해석은 상위 전략/실행 계층 소유이며 이 모듈은 주문·랭킹을 import하지 않는다. 코어도 명시적 기업가설 붕괴·운영자 제거는 허용한다. | [watchlist.py](../../trade/shared/watchlist.py) |
 
 ---
 

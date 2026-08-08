@@ -13,7 +13,10 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+from trade.shared.contracts.watchlist import (
+    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+    WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+)
 from trade.shared.paths import watchlist_path
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.watchlist import (
@@ -272,6 +275,14 @@ def test_us_scan_does_not_dump_candidates_into_watchlist_and_migrates_legacy_aut
         on_date="2026-08-01",
         classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
     )
+    rows = add_registration(
+        rows,
+        "NVDA",
+        "auto",
+        "us_scan:SWING_TREND",
+        on_date="2026-01-01",
+        classification=WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+    )
     store.save(rows)
 
     def write_scan(path: Path, trading_date: str, symbols: tuple[str, ...]) -> None:
@@ -311,7 +322,7 @@ def test_us_scan_does_not_dump_candidates_into_watchlist_and_migrates_legacy_aut
     assert rows["AAPL"].active is True and rows["AAPL"].registration_source == "manual"
     assert rows["TSLA"].active is False
     assert rows["TSLA"].removal_reason == "policy_migration:scan_shortlist_not_curated"
-    assert "NVDA" not in rows, "scan candidate alone must never become watchlist membership"
+    assert rows["NVDA"].active is True, "operator-classified core must survive policy migration"
 
     later = tmp_path / "US_CLOSE_2026-08-08.json"
     write_scan(later, "2026-08-08", ("NVDA",))
@@ -319,7 +330,7 @@ def test_us_scan_does_not_dump_candidates_into_watchlist_and_migrates_legacy_aut
     rows = store.load()
     assert rows["AAPL"].active is True, "manual membership must be stale-exempt"
     assert rows["AMD"].active is False and rows["AMD"].removal_reason == "stale:7d"
-    assert "NVDA" not in rows
+    assert rows["NVDA"].active is True, "core thesis must be stale-exempt"
 
 
 def test_us_universe_download_failure_has_backoff_instead_of_retry_storm(

@@ -8,6 +8,7 @@
 ⑤ 워치 스토어 write 실패 시 advance 틱 예외 미전파(fail-soft)
 ⑥ on_date = KST 시장일(UTC 자정 직후 = KST 익일 스탬프 — 스캔 큐레이션 trading_date 관례 정합)
 ⑦ CURATION_WRITE_LOCK 경합 시 timeout skip(하드 블록 없음·락 미보유 release 없음)
+⑧ core_admission_candidate는 개별 셋업 무효화와 회사 투자 가설을 분리해 존치
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_CORE_ADMISSION
 from trade.shared.utils.env_loader import Settings
 from trade.strategy.watchlist import (
     CURATION_WRITE_LOCK,
@@ -108,9 +110,19 @@ def _breakout_swing(**over) -> ScenarioRecord:
     return ScenarioRecord(**base)
 
 
-def _seeded_watchlist(store: WatchlistCurationStore, *, source: str = "auto") -> None:
+def _seeded_watchlist(
+    store: WatchlistCurationStore,
+    *,
+    source: str = "auto",
+    classification: str | None = None,
+) -> None:
     records = add_registration(
-        {}, _SYM, source, "screener:test", on_date=_NOW.date().isoformat(),
+        {},
+        _SYM,
+        source,
+        "screener:test",
+        on_date=_NOW.date().isoformat(),
+        classification=classification,
     )
     store.save(records)
 
@@ -169,6 +181,25 @@ def test_abort_removes_manual_registration_too(tmp_path: Path):
     assert rec.active is False
     assert rec.registration_source == "manual"
     assert rec.removal_reason == "scenario_invalidated:c1c_retest"
+
+
+def test_abort_keeps_core_thesis_while_invalidating_only_the_trade_setup(tmp_path: Path):
+    q_store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    q_store.enqueue(_breakout_swing(), data_quality="OK", now=_NOW)
+    w_store = WatchlistCurationStore(tmp_path / "watchlist.json")
+    _seeded_watchlist(
+        w_store,
+        source="auto",
+        classification=WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+    )
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, source="test")
+    ledger = ScenarioQueueReloader(settings, store=q_store, watchlist_store=w_store)
+
+    _arm_then_abort(ledger)
+
+    record = w_store.load()[_SYM]
+    assert record.active is True
+    assert record.classification == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
 
 
 def test_no_abort_leaves_watchlist_untouched(tmp_path: Path):

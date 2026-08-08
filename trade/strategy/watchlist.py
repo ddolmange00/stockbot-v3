@@ -37,6 +37,7 @@ from trade.shared.watchlist import (
     WatchlistRecord,
     WatchlistStoreError,
     add_registration,
+    is_persistent_watchlist_record,
     prune,
     remove_registration,
     set_classification,
@@ -59,6 +60,7 @@ __all__ = [
     "auto_classification_for_reason",
     "evaluate_auto_registration",
     "evaluate_removal",
+    "is_persistent_watchlist_record",
     "prune",
     "removal_reason_for_scenario_abort",
     "remove_registration",
@@ -192,11 +194,13 @@ def auto_classification_for_reason(reason: str) -> str | None:
 #   │ 조건                                            │ 결과                             │
 #   ├───────────────────────────────────────────────┼─────────────────────────────────┤
 #   │ block_risk_fired (source 무관)                  │ reason="block_risk:..." (제거)   │
+#   │ core_admission_candidate ∧ stale                │ None (기업 가설 관찰 계속)        │
 #   │ source=="auto" ∧ stale_days 경과               │ reason="stale:<N>d" (제거)       │
 #   │ source=="manual" ∧ stale                        │ None (수동은 stale 면제 — Q5)    │
 #   │ 위 전부 미충족                                  │ None (존치)                      │
 #   └───────────────────────────────────────────────┴─────────────────────────────────┘
-# block-risk 는 안전 우선 → 자동/수동 무관 즉시 제거(owner 재등록 가능). stale 은 자동 등록만.
+# block-risk 는 상폐/부도급 기업 가설 붕괴라 자동/수동/core 무관 즉시 제거(owner 재등록 가능).
+# stale 은 자동 등록 중에서도 전술 관찰에만 적용하고 core 기업 가설은 날짜만으로 폐기하지 않는다.
 
 
 def evaluate_removal(
@@ -210,13 +214,18 @@ def evaluate_removal(
     """active 레코드의 제거 사유(문자열) 또는 None (순수).
 
     ``block_risk_fired`` = 오늘 후보의 engine_votes 에 block-risk 태그 발화(호출자가 판정).
-    ``calendar_stale_days`` = 오늘 - last_seen(호출자가 계산). 자동 등록만 stale 적용(Q5).
+    ``calendar_stale_days`` = 오늘 - last_seen(호출자가 계산). 자동 전술 등록만 stale 적용(Q5).
+    core 분류는 출처와 무관하게 stale 면제이며 명시적 block-risk는 계속 우선한다.
     """
     pol = policy or WatchlistPolicy()
     if block_risk_fired:
         tag = block_risk_reason or "fired"
         return f"block_risk:{tag}"
-    if record.registration_source == "auto" and calendar_stale_days >= pol.stale_days:
+    if (
+        not is_persistent_watchlist_record(record)
+        and record.registration_source == "auto"
+        and calendar_stale_days >= pol.stale_days
+    ):
         return f"stale:{calendar_stale_days}d"
     return None
 

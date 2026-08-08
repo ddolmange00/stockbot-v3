@@ -20,6 +20,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.instrument_evidence import CandidateEvidence
 from trade.shared.contracts.watchlist import (
+    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
     WATCHLIST_CLASSIFICATION_SETUP_WAIT,
     WatchlistRegistrationProvenance,
 )
@@ -60,7 +61,9 @@ def test_watchlist_path_override_root(tmp_path):
 # ── 스토어: round-trip / active / fail-loud / version ──────────────────────────
 
 
-def _rec(symbol="A", *, source="auto", d="2026-06-01", active=True):
+def _rec(
+    symbol="A", *, source="auto", d="2026-06-01", active=True, classification=None
+):
     return WatchlistRecord(
         symbol=symbol,
         registered_at=d,
@@ -70,6 +73,7 @@ def _rec(symbol="A", *, source="auto", d="2026-06-01", active=True):
         active=active,
         removed_at=None if active else d,
         removal_reason=None if active else "gone",
+        classification=classification,
     )
 
 
@@ -412,6 +416,21 @@ def test_removal_stale_manual_exempt():
     assert evaluate_removal(r, block_risk_fired=False, calendar_stale_days=99) is None
 
 
+def test_removal_stale_auto_core_is_exempt_but_block_risk_still_removes():
+    r = _rec(
+        "A",
+        source="auto",
+        classification=WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+    )
+    assert evaluate_removal(r, block_risk_fired=False, calendar_stale_days=999) is None
+    assert evaluate_removal(
+        r,
+        block_risk_fired=True,
+        calendar_stale_days=999,
+        block_risk_reason=_BLOCK,
+    ) == f"block_risk:{_BLOCK}"
+
+
 def test_removal_stale_boundary_day():
     r = _rec("A", source="auto")
     assert evaluate_removal(r, block_risk_fired=False, calendar_stale_days=4) is None   # < 5
@@ -513,6 +532,25 @@ def test_hook_stale_removes_when_symbol_stops_qualifying(tmp_path):
     loaded = store.load()
     assert store.active_symbols(loaded) == ()
     assert loaded["A"].removal_reason == "stale:7d"
+
+
+def test_hook_stale_keeps_operator_classified_core_indefinitely(tmp_path):
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    c1 = tmp_path / "c1.json"
+    _write_candidate_file(c1, "2026-06-01", [_cand_item("A", votes=(_MATURE,))])
+    _update_watchlist_curation(store, c1, policy=None, run_id="r1")
+    records = set_classification(
+        store.load(), "A", WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+    )
+    store.save(records)
+
+    c2 = tmp_path / "c2.json"
+    _write_candidate_file(c2, "2027-06-01", [_cand_item("Z")])
+    _update_watchlist_curation(store, c2, policy=None, run_id="r2")
+
+    record = store.load()["A"]
+    assert record.active is True
+    assert record.classification == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
 
 
 def test_hook_requalification_keeps_fresh(tmp_path):
