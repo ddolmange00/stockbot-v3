@@ -69,11 +69,36 @@ def test_quote_header_renders_only_active_session_and_latest_regular_close() -> 
     assert "renderSessionQuoteLadder" not in html
     assert "activeQuoteChangePct" in html
     assert "quoteBasisClose" in html
+    assert "quoteRegularStats" in html
+    assert "PREVIOUS_REGULAR" in html
+    assert "정규장 종가" in html
+    assert "regular.changePct" in html
     head = html[html.index("function openAnalysis(code, skipAutoRefresh)"):]
     head = head[:head.index("var actions=")]
     assert "분석 시점" not in head
     assert "ms.price" not in head
     assert "전일 종가 미확보" in html
+
+
+def test_closed_quote_labels_latest_close_and_keeps_previous_close_as_basis() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    start = html.index("function renderQuoteHeader(code)")
+    body = html[start:start + 4000]
+
+    assert "fmtPrice(q.price,q.market)" in body
+    assert "regular.changePct" in body
+    assert "regular.previousClose" in body
+    assert "전일 종가 <b" in body
+    assert "등락률 미확보" in body
+
+
+def test_shadcn_inspired_surface_tokens_are_consistent() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "--bg-app: #09090b" in html
+    assert "--bg-surface: #18181b" in html
+    assert "--border: #29292e" in html
+    assert "--radius: 14px" in html
+    assert ".quote-live-row" in html
 
 
 def test_chart_prior_close_prefers_live_quote_over_stale_scan_key_levels() -> None:

@@ -132,6 +132,7 @@ from us_trade.observe.providers.kis_us_quote_feed import (  # noqa: E402
     build_us_quote_client,
     fetch_us_day_trade,
     fetch_us_minute_history,
+    fetch_us_quote,
     fetch_us_session_trade,
 )
 from us_trade.observe.providers.nasdaq_universe import (  # noqa: E402
@@ -450,8 +451,11 @@ def _us_session_ladder(client, trade):
             if completed_key is not None else []
         )
         if eligible_regular_dates:
-            regular_close = regular_by_date[max(eligible_regular_dates)]
+            completed_dates = sorted(eligible_regular_dates)
+            regular_close = regular_by_date[completed_dates[-1]]
             prices["REGULAR"] = regular_close
+            if len(completed_dates) >= 2:
+                prices["PREVIOUS_REGULAR"] = regular_by_date[completed_dates[-2]]
     except Exception as exc:
         print(f"US session ladder normal history failed {trade.symbol}: {exc!r}", file=sys.stderr)
     # Do not use today's daily ``clos`` here: live probe showed it moving with after-hours
@@ -482,9 +486,26 @@ def _us_quote_fetcher_or_none():
         if expected == "CLOSED":
             if regular_close is None:
                 return None
+            previous_close = prices.get("PREVIOUS_REGULAR")
+            if previous_close is None:
+                official = fetch_us_quote(client, symbol, excd=trade.excd)
+                if (
+                    official is not None and official.base > 0
+                    and abs(official.last / regular_close - 1.0) <= 0.005
+                ):
+                    previous_close = official.base
+                    prices["PREVIOUS_REGULAR"] = previous_close
+            change = (
+                regular_close - previous_close if previous_close is not None else None
+            )
+            change_pct = (
+                change / previous_close * 100.0
+                if change is not None and previous_close > 0
+                else None
+            )
             return replace(
-                trade, last=regular_close, diff=None, rate=None, session="CLOSED",
-                session_prices={"REGULAR": regular_close}, regular_close=regular_close,
+                trade, last=regular_close, diff=change, rate=change_pct, session="CLOSED",
+                session_prices=dict(prices), regular_close=regular_close,
             )
         updated = dict(prices)
         updated[trade.session] = trade.last

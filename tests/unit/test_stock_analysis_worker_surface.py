@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from us_trade.observe.providers.kis_us_quote_feed import UsSessionTrade
 
 
@@ -311,6 +313,30 @@ def test_after_hours_regular_close_ignores_the_moving_partial_daily_bar(monkeypa
     assert prices["REGULAR"] == 310.99
 
 
+def test_session_ladder_keeps_the_previous_completed_regular_close(monkeypatch) -> None:
+    worker = _worker_module()
+    worker._us_session_ladder_cache.clear()
+    trade = SimpleNamespace(symbol="TSLA", excd="NAS", session="CLOSED")
+
+    def bar(date, clock, close):
+        return SimpleNamespace(date=date, time=clock, close=close)
+
+    monkeypatch.setattr(worker, "utc_now", lambda: datetime(2026, 8, 8, 2, tzinfo=UTC))
+    monkeypatch.setattr(
+        worker,
+        "fetch_us_minute_history",
+        lambda *_args, **_kwargs: [
+            bar("20260806", "155900", 319.53),
+            bar("20260807", "155900", 328.55),
+        ],
+    )
+
+    prices, regular_close = worker._us_session_ladder(object(), trade)
+
+    assert regular_close == 328.55
+    assert prices == {"REGULAR": 328.55, "PREVIOUS_REGULAR": 319.53}
+
+
 def test_premarket_regular_close_comes_from_the_previous_completed_regular_session(
     monkeypatch,
 ) -> None:
@@ -418,3 +444,37 @@ def test_us_quote_fetcher_rejects_a_trade_from_a_nonactive_session(monkeypatch) 
     monkeypatch.setattr(worker, "fetch_us_session_trade", lambda actual, symbol: stale_after)
 
     assert worker._us_quote_fetcher_or_none()("AAPL") is None
+
+
+def test_us_quote_fetcher_closed_keeps_regular_day_return(monkeypatch) -> None:
+    worker = _worker_module()
+    client = object()
+    latest = UsSessionTrade(
+        symbol="TSLA", excd="NAS", last=329.10, diff=None, rate=None,
+        volume=10.0, cumulative_volume=10.0, session="AFTER", clock="195959",
+        session_prices=None, regular_close=None,
+    )
+    monkeypatch.setattr(worker, "_us_quote_client_or_none", lambda: client)
+    monkeypatch.setattr(worker, "_expected_us_display_session", lambda *_args: "CLOSED")
+    monkeypatch.setattr(worker, "fetch_us_session_trade", lambda actual, symbol: latest)
+    monkeypatch.setattr(
+        worker,
+        "_us_session_ladder",
+        lambda actual, trade: ({"REGULAR": 328.55}, 328.55),
+    )
+    monkeypatch.setattr(
+        worker,
+        "fetch_us_quote",
+        lambda actual, symbol, *, excd: SimpleNamespace(last=328.55, base=319.53),
+    )
+
+    quote = worker._us_quote_fetcher_or_none()("TSLA")
+
+    assert quote.session == "CLOSED"
+    assert quote.last == 328.55
+    assert quote.diff == pytest.approx(9.02)
+    assert quote.rate == pytest.approx((328.55 / 319.53 - 1.0) * 100.0)
+    assert quote.session_prices == {
+        "REGULAR": 328.55,
+        "PREVIOUS_REGULAR": 319.53,
+    }
