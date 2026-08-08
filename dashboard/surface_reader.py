@@ -525,16 +525,22 @@ class SurfaceReader:
         if not isinstance(rows, list):
             rows = []
             section["rows"] = rows
+        active_added = 0
         for symbol, record in records.items():
             if not isinstance(symbol, str) or not isinstance(record, dict):
                 section["us_error"] = "US watchlist contains an invalid record"
                 return
+            if record.get("active") is False:
+                continue
             row = dict(record)
             row["symbol"] = symbol
             row["market"] = "US"
             rows.append(row)
+            active_added += 1
         section["count"] = len(rows)
-        section["us_blank_reason"] = None if records else "US 관심종목 0건(정상)."
+        section["us_blank_reason"] = (
+            None if active_added else "US 활성 관심종목 0건(정상)."
+        )
 
     # ── 섹션 접근자(app.py 라우트가 호출) ─────────────────────────────────────────
     def section(self, key: str) -> dict[str, Any]:

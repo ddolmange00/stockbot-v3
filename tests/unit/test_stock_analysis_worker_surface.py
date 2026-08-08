@@ -5,6 +5,20 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    SCHEMA_VERSION,
+    CandidateFile,
+    CandidateItem,
+    DataQuality,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.paths import watchlist_path
+from trade.shared.utils.atomic_json import write_json
+from trade.strategy.watchlist import (
+    WatchlistCurationStore,
+    add_registration,
+)
 
 from us_trade.observe.providers.kis_us_quote_feed import UsSessionTrade
 
@@ -233,6 +247,62 @@ def test_us_auto_scan_repairs_an_expired_artifact_even_when_a_done_marker_exists
     assert worker._refresh_us_scan_once() is True
     assert calls == [[worker._python(), "-m", "us_trade.infra.us_scan_runner"]]
     assert marker.is_file()
+
+
+def test_us_scan_curates_auto_watchlist_and_preserves_manual_membership(tmp_path) -> None:
+    worker = _worker_module()
+    state = tmp_path / "us-state"
+    store = WatchlistCurationStore(watchlist_path(state))
+    store.save(add_registration(
+        {}, "AAPL", "manual", "desk", on_date="2026-08-01",
+    ))
+
+    def write_scan(path: Path, trading_date: str, symbols: tuple[str, ...]) -> None:
+        candidates = tuple(
+            CandidateItem(
+                symbol=symbol,
+                rank=index,
+                context_score=85.0,
+                intraday_potential_score=80.0,
+                swing_context_score=90.0,
+                candidate_types=("SWING_TREND",),
+                engine_family_scores=EngineFamilyScores(),
+                allowed_playbooks=(),
+                key_levels=KeyLevels(),
+                activation_required=(),
+                risk_flags=(),
+                engine_votes=({"engine": "US_MOMENTUM_12_1", "pctile": 90.0},),
+                capture_price=200.0 + index,
+            )
+            for index, symbol in enumerate(symbols, start=1)
+        )
+        write_json(path, CandidateFile(
+            schema_version=SCHEMA_VERSION,
+            trading_date=trading_date,
+            market="US",
+            scan_mode="CLOSE",
+            created_at_utc=f"{trading_date}T21:00:00+00:00",
+            expires_at=f"{trading_date}T23:59:00+00:00",
+            data_quality=DataQuality(status="OK", provider="test"),
+            candidates=candidates,
+        ).to_dict())
+
+    first = tmp_path / "US_CLOSE_2026-08-01.json"
+    write_scan(first, "2026-08-01", ("AAPL", "TSLA"))
+    assert worker._update_us_watchlist_from_scan(first, state) is True
+    rows = store.load()
+    assert rows["AAPL"].registration_source == "manual"
+    assert rows["TSLA"].registration_source == "auto"
+    assert rows["TSLA"].registration_reason == "us_scan:SWING_TREND"
+    assert rows["TSLA"].capture_price == 202.0
+
+    later = tmp_path / "US_CLOSE_2026-08-08.json"
+    write_scan(later, "2026-08-08", ("NVDA",))
+    assert worker._update_us_watchlist_from_scan(later, state) is True
+    rows = store.load()
+    assert rows["AAPL"].active is True, "manual membership must be stale-exempt"
+    assert rows["TSLA"].active is False and rows["TSLA"].removal_reason == "stale:7d"
+    assert rows["NVDA"].registration_source == "auto"
 
 
 def test_us_universe_download_failure_has_backoff_instead_of_retry_storm(

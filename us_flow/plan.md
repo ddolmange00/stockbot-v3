@@ -87,8 +87,10 @@ surge(어닝 D-3 제외) · US-S05 PEAD(Finnhub SUE) — 전부 KR StrategySpec/
 - ~~us_engine 패키지 실명~~ → **권장안 확정 제안: `us_trade/` + `data/us/`**(§2 — rename 가역·U1 착수 시 채택).
 - ~~US_KIS_* 네임스페이스~~ → **KIS_* 재사용**(§2 env 재기준 — 이견 시 U1 전 지적).
 - Alpaca 계정(probe ④ — owner 수동 가입) → 시세 이중화·probe ⑤ 선결.
-- **US 표면 통합**: ✅ Desk의 검색·분석·스캔·shadow 성과·관심종목·USD 연구 포트폴리오까지 연결
-  (2026-08-09). US 관심/목표는 `data/us/{state,ledger}`에 격리되고 주문 권한은 0이다. 잔여는
+- **US 표면 통합**: ✅ Desk의 검색·분석·KR/US 분리 스캔·자동/수동 출처별 관심종목·USD 연구
+  포트폴리오·통합 자동매매 관측판·shadow 성과까지 연결(2026-08-09). 앱 워커의 PRE/AFTER 스캔
+  shortlist는 US 관심 원장에 자동 큐레이션되고, 직접 등록은 stale 면제 수동 출처로 보존된다.
+  US 관심/목표는 `data/us/{state,ledger}`에 격리되고 주문 권한은 0이다. 잔여는
   discord `/scan` US 표시·US 알림 sink와, U4 무인 shadow 운영 증거가 쌓인 뒤의 실주문 후보 전환이다.
 - 프리/애프터 매매 범위(v1 권고: 정규장만·시간외 = 관측/게이트 입력).
 - 미장 레짐 소스(SPX/QQQ — KIS 지수 TR vs ETF vs Finnhub·research §12-A).

@@ -115,6 +115,30 @@ def test_us_watchlist_is_merged_with_explicit_market_identity(tmp_path):
     assert snap["watchlist"]["count"] == 2
 
 
+def test_us_watchlist_merge_does_not_surface_inactive_audit_records(tmp_path):
+    snapshot = tmp_path / "surface.json"
+    us_watchlist = tmp_path / "us" / "state" / "watchlist.json"
+    write_json(snapshot, _doc())
+    write_json(us_watchlist, {
+        "version": 1,
+        "records": {
+            "TSLA": {
+                "symbol": "TSLA", "registered_at": "2026-08-01",
+                "registration_source": "auto", "registration_reason": "us_scan:SWING_TREND",
+                "last_seen": "2026-08-01", "active": False,
+                "removed_at": "2026-08-08", "removal_reason": "stale:7d",
+            },
+        },
+    })
+
+    snap = SurfaceReader(snapshot, us_watchlist_path=us_watchlist).state()
+
+    assert [(row["symbol"], row.get("market", "KR")) for row in snap["watchlist"]["rows"]] == [
+        ("005930", "KR"),
+    ]
+    assert snap["watchlist"]["count"] == 1
+
+
 def test_section_accessor(tmp_path):
     p = tmp_path / "s.json"
     write_json(p, _doc())

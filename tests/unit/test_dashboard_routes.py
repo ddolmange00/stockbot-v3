@@ -2659,6 +2659,19 @@ class TestDeskSurface:
         loader = _js_function_body(html, "loadCoreScreen")
         assert "/api/core_screen" in loader
 
+    def test_desk_scan_separates_kr_and_us_and_routes_market_identity(self, client):
+        html = client.get("/desk").text
+        scan = _js_function_body(html, "renderScan")
+        assert "scanTabsHtml(cand,us)" in scan
+        assert "_scanMarket==='US'" in scan and "_US_SCAN" in scan
+        assert "국장 스캔" in _js_function_body(html, "scanTabsHtml")
+        assert "미장 스캔" in _js_function_body(html, "scanTabsHtml")
+        us_rows = _js_function_body(html, "usScanRowsHtml")
+        assert "watchAdd(" in us_rows and "'US'" in us_rows
+        assert "openUsCandidate(" in us_rows
+        assert "_mkts[code]='US'" in _js_function_body(html, "openUsCandidate")
+        assert "window.scanTab=scanTab" in html
+
     def test_desk_core_screen_card_shows_the_forward_decision_progress(self, client):
         """SC-5 D: "언제 방향을 말할 수 있나"를 카드 첫 화면이 말한다.
 
@@ -2823,6 +2836,29 @@ class TestDeskSurface:
             assert "blankBlock(" in _js_function_body(html, fn), f"{fn} 에 정직 blank 경로가 없다"
         # 미국 시장 카드는 브리핑과 **같은 함수 하나**여야 한다(사본이 생기면 두 화면이 갈린다).
         assert html.count("\nfunction usMarketCard(") == 1
+
+    def test_us_desk_consumes_watchlist_portfolio_and_auto_surface(self, client):
+        html = client.get("/desk").text
+        us_view = _js_function_body(html, "renderUs")
+        assert "usWatchlistCard(s)" in us_view
+        assert "pfUsTargetsCard(_PF||{})" in us_view
+        assert "loadPortfolio()" in us_view
+
+        watch = _js_function_body(html, "renderWatch")
+        assert "wlScopeChips(all)" in watch
+        assert "watchOriginHtml(r)" in watch
+        scopes = _js_function_body(html, "wlScopeChips")
+        for label in ("국장", "미장", "자동 스캔", "직접 등록"):
+            assert label in scopes
+
+        auto = _js_function_body(html, "renderAuto")
+        assert "autoTabsHtml()" in auto and "_autoMarket==='US'" in auto
+        us_auto = _js_function_body(html, "usAutoBody")
+        for component in ("usScanCard()", "usWatchlistCard(s)", "usPerfCard()",
+                          "pfUsTargetsCard(_PF||{})"):
+            assert component in us_auto
+        assert "autoToggleHtml" not in us_auto, "US research surface must not gain KR bot controls"
+        assert "실행 권한" in us_auto and "NONE" in us_auto
 
     def test_us_axis_uses_the_western_color_convention(self, client):
         """미장 = 서양식(상승 초록·하락 빨강). 국장용 pct()/clsOf() 를 쓰면 색이 정반대 뜻이 된다."""

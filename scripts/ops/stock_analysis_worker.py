@@ -38,7 +38,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from datetime import time as dt_time
 from pathlib import Path
 from typing import IO
@@ -128,7 +128,15 @@ from trade.shared.utils.time_utils import (  # noqa: E402
     market_trading_date,
     utc_now,
 )
-from trade.strategy.watchlist import WatchlistCurationStore  # noqa: E402
+from trade.strategy.watchlist import (  # noqa: E402
+    CURATION_WRITE_LOCK,
+    WatchlistCurationStore,
+    WatchlistPolicy,
+    add_registration,
+    evaluate_removal,
+    prune,
+    remove_registration,
+)
 
 from us_trade.observe.providers.kis_us_quote_feed import (  # noqa: E402
     build_us_quote_client,
@@ -1022,8 +1030,65 @@ def _valid_us_candidate(
     )
 
 
+def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bool:
+    """US 스캔 shortlist를 US 관심종목 원장에 자동 큐레이션한다.
+
+    US 후보는 KR screener tag 어휘가 아니라 ``candidate_types``로 선별이 끝난 산출물이다.
+    따라서 유효 candidate 파일에 실제로 emission 된 종목만 자동 등록하고, 수동 등록은 기존
+    :func:`add_registration` 규율대로 source/reason을 보존한다. 자동 등록만 5일 stale 제거를
+    적용한다. 이 파생 단계의 실패는 스캔 산출을 무효화하지 않고 다음 폴에서 재시도한다.
+    """
+    try:
+        parsed = parse_candidate_file(read_json_or_none(candidate_path))
+        if parsed.market != "US":
+            return False
+        policy = WatchlistPolicy()
+        trading_date = parsed.trading_date
+        base_date = date.fromisoformat(trading_date)
+        store = WatchlistCurationStore(watchlist_path(state_root))
+        with CURATION_WRITE_LOCK:
+            records = store.load()
+            for candidate in parsed.candidates:
+                candidate_types = tuple(
+                    str(value) for value in candidate.candidate_types if str(value)
+                )
+                if not candidate_types:
+                    continue
+                records = add_registration(
+                    records,
+                    candidate.symbol,
+                    "auto",
+                    "us_scan:" + ",".join(candidate_types),
+                    on_date=trading_date,
+                    capture_price=candidate.capture_price,
+                    scan_strategy=candidate_types[0],
+                )
+            for symbol, record in list(records.items()):
+                if not record.active or record.registration_source != "auto":
+                    continue
+                # 오늘 shortlist 재진입은 add_registration이 last_seen을 갱신했다. 미등장 자동
+                # 레코드만 stale 정책에 도달하며, 수동 레코드는 이 경로에서 제거하지 않는다.
+                stale_days = (base_date - date.fromisoformat(record.last_seen)).days
+                reason = evaluate_removal(
+                    record,
+                    block_risk_fired=False,
+                    calendar_stale_days=stale_days,
+                    policy=policy,
+                )
+                if reason is not None:
+                    records = remove_registration(
+                        records, symbol, reason, on_date=trading_date,
+                    )
+            records = prune(records, policy.retention_days, on_date=trading_date)
+            store.save(records)
+        return True
+    except Exception as exc:
+        print(f"US watchlist curation failed: {exc!r}", file=sys.stderr)
+        return False
+
+
 def _refresh_us_scan_once() -> bool:
-    """PRE/AFTER 슬롯별 전 유니버스 스캔. 유효 산출 확인 뒤에만 done marker를 커밋한다."""
+    """PRE/AFTER 전 유니버스 스캔 + US 관심종목 큐레이션을 슬롯별 1회 수행한다."""
     slot = _us_auto_scan_slot()
     if slot is None:
         return False
@@ -1032,20 +1097,28 @@ def _refresh_us_scan_once() -> bool:
     observe_root = Path(
         settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR
     )
+    # 스캔 marker와 데스크 관심종목이 다른 US state root를 읽으면 자동 등록이 화면에 영원히
+    # 나타나지 않는다. dashboard override를 우선하고 producer override를 호환한다.
     state_root = Path(
-        settings.get("US_DATA_STATE_DIR", US_DATA_STATE_DIR) or US_DATA_STATE_DIR
+        settings.get("US_DASHBOARD_STATE_DIR")
+        or settings.get("US_DATA_STATE_DIR")
+        or worker_us_dirs()[0]
     )
     marker_dir = state_root / "scan_markers"
     marker_dir.mkdir(parents=True, exist_ok=True)
     marker = marker_dir / f"us_scan.{mode}.{trading_date}.done"
+    curation_marker = marker_dir / f"us_watchlist.{mode}.{trading_date}.done"
     artifact = observe_root / "candidates" / f"US_{mode}_{trading_date}.json"
     artifact_valid = _valid_us_candidate(
         artifact, mode=mode, trading_date=trading_date, now=utc_now(),
     )
-    if marker.is_file() and artifact_valid:
-        return False
     if artifact_valid:
-        marker.touch()
+        if not curation_marker.is_file() and _update_us_watchlist_from_scan(
+            artifact, state_root,
+        ):
+            curation_marker.touch()
+        if not marker.is_file():
+            marker.touch()
         return False
     proc = run_without_console(
         [_python(), "-m", "us_trade.infra.us_scan_runner"],
@@ -1059,6 +1132,10 @@ def _refresh_us_scan_once() -> bool:
         artifact, mode=mode, trading_date=trading_date, now=utc_now(),
     ):
         return False
+    # 같은 날짜의 만료/손상 산출을 재생성한 경우 구 큐레이션 marker를 버리고 새 파일을 반영한다.
+    curation_marker.unlink(missing_ok=True)
+    if _update_us_watchlist_from_scan(artifact, state_root):
+        curation_marker.touch()
     marker.touch()
     return True
 

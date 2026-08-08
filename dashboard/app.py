@@ -521,7 +521,8 @@ def create_app(
     broker_reports = BrokerReportReader(observe_dir, inbox_dir)
     # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
     observation = ObservationReader(state_dir, name_resolver=name_resolver)
-    # 미장(US) 후보 직독(U3 수동 스캔 산출 — US 표면 export 는 U4+): read-only·offline-honest.
+    # 미장(US) 후보 직독(앱 워커 PRE/AFTER 자동 스캔 산출 — US 표면 export 는 U4+):
+    # read-only·offline-honest.
     us_observe = UsObserveReader(us_candidates_dir)
     # 미장(US) shadow 실매매 성과 — US counterfactual trade_events(net_usd) + us_shadow_book(오픈·running
     # realized). 국장 ShadowPerfReader 미러(통화=USD·net 반영). read-only·us_trade 미import·offline-honest.
@@ -636,7 +637,7 @@ def create_app(
 
     @app.get("/api/us/scan")
     def us_scan_state() -> JSONResponse:
-        """미장 후보 패널 — 최신 US candidate.v1 직독(U3 수동 스캔·offline-honest)."""
+        """미장 후보 패널 — 최신 US candidate.v1 직독(앱 워커 PRE/AFTER 자동 스캔)."""
         return JSONResponse(us_observe.state())
 
     @app.get("/api/us/shadow_perf")
@@ -1866,7 +1867,11 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
         or str(Path(us_observe_root) / "candidates")
     )
     us_ledger = settings.get("US_DASHBOARD_LEDGER_DIR", DEFAULT_US_LEDGER_DIR) or DEFAULT_US_LEDGER_DIR
-    us_state = settings.get("US_DASHBOARD_STATE_DIR", DEFAULT_US_STATE_DIR) or DEFAULT_US_STATE_DIR
+    us_state = (
+        settings.get("US_DASHBOARD_STATE_DIR")
+        or settings.get("US_DATA_STATE_DIR")
+        or DEFAULT_US_STATE_DIR
+    )
     # 자본곡선 원장은 producer(trade.infra.runner._resolve_equity_curve_paths)와 같은 env 해석으로
     # 푼다 — DATA_LEARNING_DIR 이 설정된 환경에서 화면만 기본 경로를 읽어 "원장 없음"이 되는 분기 차단.
     equity_curve = equity_curve_path(resolve_learning_dir(settings), mode="counterfactual")
