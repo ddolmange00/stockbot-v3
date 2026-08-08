@@ -22,19 +22,28 @@ from __future__ import annotations
 import logging
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import parse_candidate_file
+from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+from trade.shared.paths import watchlist_path
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
+from trade.shared.watchlist import (
+    CURATION_WRITE_LOCK,
+    WatchlistCurationStore,
+    add_registration,
+    prune,
+    remove_registration,
+)
 
 from us_trade.entry.us_scenario import UsShadowSizing, build_us_scenarios
 from us_trade.infra.us_scan_runner import env_float, env_int, resolve_env_file
-from us_trade.manage.us_shadow_book import UsShadowBook
+from us_trade.manage.us_shadow_book import UsPendingLeg, UsShadowBook
 from us_trade.manage.us_trade_journal import UsTradeJournalWriter, us_counterfactual_dir
 from us_trade.observe.providers.kis_us_quote_feed import build_us_quote_client, fetch_us_quote
 from us_trade.observe.us_market_clock import us_phase
@@ -43,6 +52,8 @@ from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
 logger = logging.getLogger(__name__)
 
 US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"
+US_WATCHLIST_STALE_DAYS = 5
+US_WATCHLIST_RETENTION_DAYS = 30
 
 
 def _latest_candidate_file(candidates_dir: Path) -> Path | None:
@@ -73,6 +84,117 @@ def _sessions_held_factory(calendar: UsTradingCalendar):
     return _held
 
 
+def _curate_scenario_watchlist(
+    book: UsShadowBook,
+    *,
+    expired_unfilled: list[UsPendingLeg],
+    invalidated_symbols: set[str],
+    trading_date: str,
+) -> dict[str, int]:
+    """시나리오 결과를 US 관심종목 수명주기에 반영한다(주문 경로 영향 0).
+
+    * 스캔 후보라는 이유만으로는 등록하지 않는다.
+    * 실제 시나리오가 등록됐지만 한 leg도 체결되지 않은 채 D-day가 끝난 종목만 좋은 자리 대기로
+      승격한다.
+    * 다음 시나리오가 살아 있으면 자격 확인일을 갱신하고, 구조 손절 관통으로 무효화되면 자동
+      전술 감시만 제거한다. 수동/코어 분류는 보존한다.
+    """
+    store = WatchlistCurationStore(watchlist_path(book.path.parent))
+    base_date = date.fromisoformat(trading_date)
+    promoted = removed = 0
+    try:
+        with CURATION_WRITE_LOCK:
+            records = store.load()
+            initial_records = records
+            first_leg_by_symbol: dict[str, UsPendingLeg] = {}
+            for leg in expired_unfilled:
+                current = first_leg_by_symbol.get(leg.symbol)
+                if current is None or leg.leg_index < current.leg_index:
+                    first_leg_by_symbol[leg.symbol] = leg
+
+            for symbol, leg in first_leg_by_symbol.items():
+                before = records.get(symbol)
+                reason = f"scenario_unfilled:{leg.strategy_id}"
+                records = add_registration(
+                    records,
+                    symbol,
+                    "auto",
+                    reason,
+                    on_date=trading_date,
+                    capture_price=leg.price,
+                    scan_strategy=leg.strategy_id,
+                    classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+                )
+                if before is None or not before.active:
+                    promoted += 1
+
+            # 이미 선별된 전술 감시만 새 유효 시나리오로 touch한다. 신규 스캔 후보를 이 경로에서
+            # 등록하면 다시 전량 편입으로 회귀하므로 records에 없는 심볼은 건너뛴다.
+            active_scenario_symbols = {
+                leg.symbol for leg in book.pending if leg.symbol not in book.positions
+            }
+            for symbol in active_scenario_symbols:
+                record = records.get(symbol)
+                if (
+                    record is None
+                    or not record.active
+                    or record.registration_source != "auto"
+                    or record.classification != WATCHLIST_CLASSIFICATION_SETUP_WAIT
+                ):
+                    continue
+                records = add_registration(
+                    records,
+                    symbol,
+                    "auto",
+                    record.registration_reason,
+                    on_date=trading_date,
+                )
+
+            for symbol in invalidated_symbols:
+                record = records.get(symbol)
+                if (
+                    record is None
+                    or not record.active
+                    or record.registration_source != "auto"
+                    or record.classification != WATCHLIST_CLASSIFICATION_SETUP_WAIT
+                ):
+                    continue
+                records = remove_registration(
+                    records,
+                    symbol,
+                    "scenario_invalidated:plan_stop",
+                    on_date=trading_date,
+                )
+                removed += 1
+
+            for symbol, record in list(records.items()):
+                if (
+                    not record.active
+                    or record.registration_source != "auto"
+                    or record.classification != WATCHLIST_CLASSIFICATION_SETUP_WAIT
+                ):
+                    continue
+                stale_days = (base_date - date.fromisoformat(record.last_seen)).days
+                if stale_days >= US_WATCHLIST_STALE_DAYS:
+                    records = remove_registration(
+                        records,
+                        symbol,
+                        f"stale:{stale_days}d",
+                        on_date=trading_date,
+                    )
+                    removed += 1
+
+            records = prune(
+                records, US_WATCHLIST_RETENTION_DAYS, on_date=trading_date,
+            )
+            if records != initial_records:
+                store.save(records)
+    except Exception as exc:
+        logger.warning("us_shadow: 관심종목 큐레이션 실패 — 매매 tick은 유지: %s", exc)
+        return {"promoted": 0, "removed": 0, "failed": 1}
+    return {"promoted": promoted, "removed": removed, "failed": 0}
+
+
 def run_tick(
     client,
     calendar: UsTradingCalendar,
@@ -86,9 +208,14 @@ def run_tick(
     phase = us_phase(now, calendar)
     now_iso = utc_now_iso()
     summary: dict = {"trading_date": trading_date, "phase": str(phase),
-                     "registered": 0, "fills": [], "exits": [], "reaped": []}
+                     "registered": 0, "fills": [], "exits": [], "reaped": [],
+                     "watchlist": {"promoted": 0, "removed": 0, "failed": 0}}
 
     # D-day 만료 pending 정리(전 세션 계획은 재무장하지 않음 — 후보 파일 expiry 계약 동형)
+    expired_unfilled = [
+        leg for leg in book.pending
+        if leg.trading_date != trading_date and leg.symbol not in book.positions
+    ]
     summary["reaped"].extend(book.reap_expired_pending(trading_date))
 
     # 시나리오 등록 — 오늘 거래일 후보 파일이 있을 때만(과거 파일로 오늘 계획 금지·look-ahead 아님:
@@ -144,6 +271,7 @@ def run_tick(
     # 활성 심볼 폴링 — 진입 fill 은 REGULAR 세션만(fills_enabled — 검수 S2), 청산 평가는 항상.
     fills_enabled = phase is UsSessionPhase.REGULAR
     active = sorted({p.symbol for p in book.pending} | set(book.positions))
+    invalidated_symbols: set[str] = set()
     for symbol in active:
         if not fills_enabled and symbol not in book.positions:
             continue  # pending-only 심볼은 시간외 폴링 자체가 무의미(콜 절약) — 정합성은 플래그가 보장
@@ -159,6 +287,13 @@ def run_tick(
         summary["fills"].extend(report.fills)
         summary["exits"].extend(report.exits)
         summary["reaped"].extend(report.reaped)
+        invalidated_symbols.update(report.invalidated_symbols)
+    summary["watchlist"] = _curate_scenario_watchlist(
+        book,
+        expired_unfilled=expired_unfilled,
+        invalidated_symbols=invalidated_symbols,
+        trading_date=trading_date,
+    )
     book.persist()
     return summary
 

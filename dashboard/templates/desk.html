@@ -608,7 +608,8 @@ function prettyToken(t){ return REASON_KO[t] || String(t||'').replace(/_/g,' ').
 function translateReason(reason){
   if(!reason) return '—';
   var p=String(reason).split(':'); var prefix=p.length>1?p[0]:''; var body=p.length>1?p.slice(1).join(':'):p[0];
-  var pk={screener:'스캔', maturation:'성숙', manual:'수동', analysis:'분석',us_scan:'미장 스캔'}[prefix]||'';
+  var pk={screener:'전략 선별', maturation:'셋업 성숙', manual:'수동', analysis:'분석',
+          scenario_unfilled:'좋은 자리 미도달', us_scan:'구 미장 스캔'}[prefix]||'';
   var toks=body.split(',').map(function(t){ return esc(prettyToken(t.trim())); });
   return (pk?'<span class="tag" style="margin-right:6px">'+pk+'</span>':'')+toks.join(', ');
 }
@@ -3644,7 +3645,7 @@ function usScanRowsHtml(items){
       '<td class="num">'+(it.intraday_potential_score!=null?Number(it.intraday_potential_score).toFixed(1):'—')+'</td>'+
       '<td class="num">'+(it.swing_context_score!=null?Number(it.swing_context_score).toFixed(1):'—')+'</td>'+
       '<td class="num">'+fmtPrice(it.capture_price,'US')+'</td>'+
-      '<td class="l">'+(watched?'<span class="hbadge '+(watched.registration_source==='auto'?'LIVE':'PRESENT')+'">'+(watched.registration_source==='auto'?'자동 편입':'직접 등록')+'</span>':'—')+'</td></tr>';
+      '<td class="l">'+(watched?'<span class="hbadge '+(watched.registration_source==='auto'?'LIVE':'PRESENT')+'">'+(watched.registration_source==='auto'?'자동 선별':'직접 등록')+'</span>':'—')+'</td></tr>';
   }).join('');
 }
 function renderScan(s){
@@ -3663,7 +3664,7 @@ function renderScan(s){
     $('v-scan').innerHTML=head+tabs+
       '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th>#</th><th class="l">종목</th><th class="l">후보 유형</th><th>종합</th><th>단타</th><th>스윙</th><th>포착가</th><th class="l">관심 상태</th></tr></thead><tbody>'+usScanRowsHtml(us.items||[])+'</tbody></table></div>'+
       '<p class="note">'+esc(us.trading_date||'')+' · '+esc(us.scan_mode||'')+' · '+esc(us.latest_file||'')+' · '+fmtAgo(us.created_at_utc)+'. '+
-      'US 스캐너가 내보낸 shortlist는 자동 관심종목 큐레이션 대상이며, 직접 누른 하트는 수동 등록으로 보존됩니다.</p>';
+      '스캔 후보는 곧 관심종목이 아닙니다. 시나리오까지 통과했지만 장중 좋은 진입가가 오지 않아 미체결 종료된 종목만 자동으로 “좋은 자리 대기”에 승격됩니다.</p>';
     return;
   }
   if(!items.length){ $('v-scan').innerHTML=head+tabs+coreScreenBanner()+blankBlock(cand,'국장 후보 없음'); return; }
@@ -3671,7 +3672,7 @@ function renderScan(s){
     '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th class="l">순위·종목</th><th>적합도</th><th class="l">스캔 전략</th><th class="l">진입 전략</th><th>지지</th><th>저항</th><th>매물대</th><th class="l">시장</th></tr></thead>'+
     '<tbody>'+candRowsHtml(items)+'</tbody></table></div>'+
     '<p class="note">'+esc(cand.latest_file||'')+' · '+fmtNum(cand.count||0)+'건 · '+esc(cand.freshness||'')+'. 2단 라벨(스캔=왜 뽑혔나 · 진입=유력 전략) + 주요 레벨. '+
-    '자동 큐레이션 자격 후보는 관심종목에 자동 편입되고, 하트를 직접 누른 종목은 수동 등록으로 남습니다. provenance '+esc((cand.provenance||{}).git_sha||'')+' · run '+esc((cand.provenance||{}).run_id||'')+'</p>';
+    '국장도 복합 검색식·셋업 성숙·진입 자리 미도달처럼 명시적 자격을 통과한 종목만 자동 선별되며, 하트를 직접 누른 종목은 수동 등록으로 남습니다. provenance '+esc((cand.provenance||{}).git_sha||'')+' · run '+esc((cand.provenance||{}).run_id||'')+'</p>';
 }
 // 관심 등록 — 파일 경계 요청 마커(action:"add", 소비=trade.infra.surface_intake). 목업 아님.
 // classification(선택) 은 **같은 마커**에 실린다(SC-5): core 스크린에서 온 등록이 "장기 편입 후보"로
@@ -3769,13 +3770,13 @@ function wlScopeChips(rows){
     chip(_wlMarket==='US','미장',markets.US||0,"wlMarket('US')")+
     '<span style="width:8px"></span>'+
     chip(_wlOrigin==='ALL','전체 출처',rows.length,"wlOrigin('ALL')")+
-    chip(_wlOrigin==='auto','자동 스캔',origins.auto||0,"wlOrigin('auto')")+
+    chip(_wlOrigin==='auto','자동 선별',origins.auto||0,"wlOrigin('auto')")+
     chip(_wlOrigin==='manual','직접 등록',origins.manual||0,"wlOrigin('manual')")+'</div>';
 }
 function wlMarket(value){ _wlMarket=value; if(SNAP) renderWatch(SNAP); }
 function wlOrigin(value){ _wlOrigin=value; if(SNAP) renderWatch(SNAP); }
 function watchOriginHtml(r){
-  if(r.registration_source==='auto') return '<span class="hbadge LIVE">자동 스캔</span>';
+  if(r.registration_source==='auto') return '<span class="hbadge LIVE">자동 선별</span>';
   if(r.registration_source==='manual') return '<span class="hbadge PRESENT">직접 등록</span>';
   return '<span class="hbadge UNKNOWN">'+esc(r.registration_source||'미확인')+'</span>';
 }
@@ -3792,7 +3793,7 @@ function wlPriceStaleTag(r){
 }
 function renderWatch(s){
   var wl=s.watchlist||{}; var all=(wl.rows||[]).filter(function(r){return r.active!==false;});
-  var head=sectionHead('관심종목','국장·미장 통합 목록 · 자동 스캔 편입과 직접 등록을 구분합니다 · 행 클릭=분석');
+  var head=sectionHead('관심종목','스캔 결과 보관함이 아니라 다음 행동을 기다리는 큐레이션 목록입니다 · 행 클릭=분석');
   if(!all.length){ $('v-watch').innerHTML=head+blankBlock(wl,'관심종목 없음'); return; }
   var scoped=all.filter(function(r){
     var market=r.market||'KR';
@@ -3814,10 +3815,10 @@ function renderWatch(s){
       rows.map(function(r){ var m=r.market||'KR'; _mkts[r.symbol]=m; return '<tr class="clickable" onclick="openMarketSymbol(\''+esc(r.symbol)+'\',\''+esc(m)+'\')"><td class="l"><span class="sym">'+esc(r.name||nm(r.symbol)||r.symbol)+'<span class="code">'+esc(r.symbol)+' · '+esc(m)+'</span></span></td><td class="l">'+wlClassSelectHtml(r)+'</td><td class="l">'+translateReason(r.registration_reason)+'</td><td class="l">'+watchOriginHtml(r)+'</td><td class="num">'+(quoteCellHtml(r.symbol,m)||((r.current_price!=null?fmtPrice(r.current_price,m):'—')+wlPriceStaleTag(r)))+'</td><td class="l">'+esc(r.registered_at||'—')+'</td><td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\', \''+esc(m)+'\')" style="font-size:18px">×</button></td></tr>'; }).join('')+
       '</tbody></table></div>';
   }
-  body+='<p class="note">자동 스캔 = 스캐너 shortlist가 원장에 편입한 종목, 직접 등록 = 종목검색·스캔 화면에서 대표님이 추가한 종목입니다. 수동 등록은 자동 stale 제거 대상이 아닙니다. '+
-    '분류는 운영자가 정하는 라벨이고 랭킹·진입·주문에 주입되지 않습니다(표시·선별 전용). '+
+  body+='<p class="note">자동 선별 = 복합 자격 또는 유효 시나리오 미체결을 근거로 승격된 종목, 직접 등록 = 종목검색·스캔 화면에서 대표님이 추가한 종목입니다. 스캔 후보 전체는 자동 편입하지 않습니다. '+
+    '코어·유망주는 재무·사업 분석 근거가 필요하고, 좋은 자리 대기는 시나리오 무효화 또는 stale 시 자동 제거됩니다. 분류는 표시·선별 전용이며 주문에 직접 주입되지 않습니다. '+
     '어휘는 서버(계약)가 내려주며, 변경은 요청 마커로 나가 워커가 원장에 기록합니다 — 새로고침 뒤 반영됩니다. '+
-    'core 스크린에서 등록한 종목은 "장기 편입 후보"로 자동 스탬프되고, 이미 분류가 있으면 덮지 않습니다.'+
+    '심층 core 스크린에서 등록한 종목은 "코어·유망주"로 스탬프되고, 이미 분류가 있으면 덮지 않습니다.'+
     (_WLC?'':' <span style="color:var(--warn)">'+esc(_WLC_ERR||'분류 어휘를 아직 받지 못해 셀렉트를 만들지 않았습니다.')+'</span>')+'</p>'+
     '<p class="note">등록 근거는 스캔/성숙 신호를 한글로 통역. 현재가 옆 회색 배지 = 그 값이 실시간이 아니라 '+
     '마지막 관측값이고 얼마나 지났는지입니다(배지가 없으면 신선한 값 · 판정은 producer 소유).</p>';
@@ -4344,7 +4345,7 @@ function usScanCard(){
     '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th>#</th><th class="l">종목</th><th class="l">유형</th><th>종합</th><th>단타</th><th>스윙</th><th>포착가</th><th class="l">관심 상태</th></tr></thead><tbody>'+
     usScanRowsHtml(items.slice(0,25))+'</tbody></table></div>'+
     '<p class="note">출처 '+esc(d.latest_file||'—')+' · 품질 '+esc((d.data_quality||{}).status||'—')+
-    ' · 관측 '+fmtAgo(d.created_at_utc)+'. 행=분석, 하트=US 관심종목 직접 등록. 스캔 shortlist의 자동 큐레이션은 워커가 별도로 기록합니다.</p>');
+    ' · 관측 '+fmtAgo(d.created_at_utc)+'. 행=분석, 하트=US 관심종목 직접 등록. 스캔 후보 자체는 자동 편입되지 않으며 시나리오 미체결 종목만 별도 승격됩니다.</p>');
 }
 function usWatchlistCard(s){
   var section=(s||{}).watchlist||{};
@@ -4359,7 +4360,7 @@ function usWatchlistCard(s){
       '<td class="l">'+watchOriginHtml(r)+'</td><td class="l">'+translateReason(r.registration_reason)+'</td>'+
       '<td class="num">'+(quoteCellHtml(r.symbol,'US')||fmtPrice(r.current_price,'US'))+'</td>'+
       '<td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\',\'US\')">×</button></td></tr>'; }).join('')+
-    '</tbody></table></div><p class="note">자동 편입과 직접 등록은 같은 US 원장에 기록되지만 출처를 보존합니다. 전체 분류·필터는 관심종목 화면에서 관리합니다.</p>');
+    '</tbody></table></div><p class="note">자동 선별과 직접 등록은 같은 US 원장에 기록되지만 출처를 보존합니다. 자동 선별은 시나리오·무효화·stale 수명주기를 따릅니다.</p>');
 }
 function usPerfCard(){
   var d=_US_PERF;

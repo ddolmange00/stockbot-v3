@@ -278,9 +278,10 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
   조작할 수 있다. **미장 실주문 자동 편입은 미구현/잠금**이며 U5/U6 게이트를 우회하지 않는다.
 - [x] **RD-8.16 KR/US 스캔·관심·자동매매 표면 통합 (2026-08-09)**:
   Desk 스캔을 국장/미장 서브탭으로 분리하고 US 후보의 시장 identity를 분석·관심 요청까지 고정했다.
-  KR의 기존 screener/maturation 큐레이션은 유지하며, US는 이미 타입·랭킹을 통과해 emission 된
-  shortlist를 `data/us/state/watchlist.json`에 `registration_source=auto`로 기록하고 5일 stale 정책을
-  자동 등록에만 적용한다. 종목검색·하트 등록은 `manual`로 보존한다. 관심종목 화면은 시장과
+  KR의 기존 screener/maturation 큐레이션은 유지하며, US shortlist는 관심종목이 아니라 시나리오
+  입력으로만 쓴다. 실제 시나리오가 등록됐지만 D-day 동안 체결되지 않은 종목만
+  `registration_source=auto`·`short_term_watch`로 승격하고 plan-stop 무효화 또는 5일 stale 시
+  제거한다. 종목검색·하트 등록은 `manual`로 보존한다. 관심종목 화면은 시장과
   자동/직접 출처 필터를 제공하고, 미장 탭·자동매매 탭은 US 스캔·관심·USD 연구 목표·shadow 성과를
   함께 소비한다. US 실행 권한은 계속 `NONE`이며 KR 봇 토글을 US 화면에 재사용하지 않는다.
 

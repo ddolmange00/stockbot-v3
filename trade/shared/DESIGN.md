@@ -7,6 +7,9 @@
 지표 계산(indicators), 공통 유틸(atomic write·env 로딩·로깅), 시장 데이터 원형(daily_bar·session).
 **상위 폴더(observe~infra)를 절대 import하지 않는다**(단방향 base).
 
+- `watchlist.py`: KR/US가 공유하는 관심종목 JSON 스키마의 저장·등록·제거·분류 전이만 소유한다.
+  후보 선별 기준과 시장별 전략 해석은 상위 전략/실행 계층이 소유하며 커널로 역수입하지 않는다.
+
 ## 입력 → 출력
 - 입력: 없음(최하위 계층). third-party(httpx 등)·stdlib만 의존.
 - 출력: 모든 상위 폴더가 import하는 계약 타입·유틸·지표 함수. 인접 계약 = "모든 폴더가 같은 스키마·같은

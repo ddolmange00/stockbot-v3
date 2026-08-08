@@ -112,6 +112,7 @@ class UsTickReport:
     fills: list[str] = field(default_factory=list)     # "SYM leg1@price" …
     exits: list[str] = field(default_factory=list)     # "SYM stop@price" …
     reaped: list[str] = field(default_factory=list)
+    invalidated_symbols: set[str] = field(default_factory=set)
 
 
 class UsShadowBook:
@@ -131,6 +132,11 @@ class UsShadowBook:
         self.positions: dict[str, UsShadowPosition] = {}   # symbol -> position (v1 단일 sleeve)
         self.realized_net_usd_total: float = 0.0
         self._load()
+
+    @property
+    def path(self) -> Path:
+        """영속 파일 경로. 러너의 동일 state-root 파생 컴포넌트 배선에만 사용한다."""
+        return self._path
 
     # ── 영속(crash-only — 매 변이 후 호출자는 persist) ─────────────────────────────
     def _load(self) -> None:
@@ -303,6 +309,7 @@ class UsShadowBook:
                     if not (q.plan_id == p.plan_id and q.symbol == symbol)
                 ]
                 report.reaped.append(f"{symbol} plan_invalidated@{last}")
+                report.invalidated_symbols.add(symbol)
                 break
 
         # 2) touch-fill: resting BUY limit — last <= price 면 limit 가격에 체결(P-U4-1 편향 문서화).

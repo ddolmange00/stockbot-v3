@@ -19,7 +19,10 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.instrument_evidence import CandidateEvidence
-from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
+from trade.shared.contracts.watchlist import (
+    WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+    WatchlistRegistrationProvenance,
+)
 from trade.shared.paths import DATA_STATE_DIR, watchlist_path
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.ranking.screeners import SCREENER_TAGS
@@ -29,6 +32,7 @@ from trade.strategy.watchlist import (
     WatchlistRecord,
     WatchlistStoreError,
     add_registration,
+    auto_classification_for_reason,
     evaluate_auto_registration,
     evaluate_removal,
     prune,
@@ -314,6 +318,39 @@ def test_auto_registration_screener_cohort():
     assert evaluate_auto_registration(_Cand("A", [_SCREENER])) == f"screener:{_SCREENER}"
 
 
+def test_auto_registration_reason_maps_to_setup_wait_not_core_quality():
+    for reason in (
+        f"screener:{_SCREENER}",
+        f"maturation:{_MATURE}",
+        "deep_entry:unreachable",
+        "scenario_unfilled:US-S02_52W_HIGH_PULLBACK",
+    ):
+        assert auto_classification_for_reason(reason) == WATCHLIST_CLASSIFICATION_SETUP_WAIT
+    assert auto_classification_for_reason("analysis:quality") is None
+
+
+def test_auto_classification_backfills_but_never_overwrites_operator_category():
+    records = add_registration(
+        {},
+        "A",
+        "auto",
+        "scenario_unfilled:S1",
+        on_date="2026-06-01",
+        classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+    )
+    assert records["A"].classification == WATCHLIST_CLASSIFICATION_SETUP_WAIT
+    records = set_classification(records, "A", "reentry_watch")
+    records = add_registration(
+        records,
+        "A",
+        "auto",
+        "scenario_unfilled:S1",
+        on_date="2026-06-02",
+        classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+    )
+    assert records["A"].classification == "reentry_watch"
+
+
 def test_auto_registration_maturation_tag():
     assert evaluate_auto_registration(_Cand("A", [_MATURE])) == f"maturation:{_MATURE}"
 
@@ -429,6 +466,7 @@ def test_hook_registers_qualifying_candidate(tmp_path):
     loaded = store.load()
     assert store.active_symbols(loaded) == ("A",)      # B did not qualify
     assert loaded["A"].registration_reason == f"maturation:{_MATURE}"
+    assert loaded["A"].classification == WATCHLIST_CLASSIFICATION_SETUP_WAIT
 
 
 def test_scan_hook_pins_exact_candidate_evidence_in_registration(tmp_path):

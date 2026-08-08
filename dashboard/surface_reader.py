@@ -38,9 +38,10 @@ SURFACE_DASHBOARD_SCHEMA = "surface_snapshot.v1"
 # 여기는 사람이 읽는 말로 옮기기만 한다 — 옵션 목록을 계약 frozenset 에서 생성하므로 새 코드가
 # 추가되면 라벨이 없어도 코드 그대로 노출된다(조용히 사라지지 않는다). 포트폴리오 REASON_LABELS 동형.
 WATCHLIST_CLASSIFICATION_LABELS: dict[str, str] = {
-    "core_admission_candidate": "장기 편입 후보",
-    "short_term_watch": "단타 관찰",
-    "theme_tracking": "테마 추적",
+    "core_admission_candidate": "코어·유망주",
+    "short_term_watch": "좋은 자리 대기",
+    "reentry_watch": "익절 후 재진입",
+    "theme_tracking": "테마·기술 추적",
 }
 
 

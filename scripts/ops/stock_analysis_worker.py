@@ -132,7 +132,6 @@ from trade.strategy.watchlist import (  # noqa: E402
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
     WatchlistPolicy,
-    add_registration,
     evaluate_removal,
     prune,
     remove_registration,
@@ -1031,12 +1030,12 @@ def _valid_us_candidate(
 
 
 def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bool:
-    """US 스캔 shortlist를 US 관심종목 원장에 자동 큐레이션한다.
+    """US 스캔 뒤 관심종목 수명주기만 정리한다(후보 전량 등록 금지).
 
-    US 후보는 KR screener tag 어휘가 아니라 ``candidate_types``로 선별이 끝난 산출물이다.
-    따라서 유효 candidate 파일에 실제로 emission 된 종목만 자동 등록하고, 수동 등록은 기존
-    :func:`add_registration` 규율대로 source/reason을 보존한다. 자동 등록만 5일 stale 제거를
-    적용한다. 이 파생 단계의 실패는 스캔 산출을 무효화하지 않고 다음 폴에서 재시도한다.
+    candidate 파일은 넓은 스캔 결과이지 큐레이션 결정이 아니다. 신규 자동 편입은 US shadow
+    시나리오가 실제로 등록됐으나 좋은 진입가가 오지 않아 미체결 종료된 경로가 소유한다.
+    여기서는 구 구현이 ``us_scan:*`` 사유로 전량 편입한 레코드를 정책 마이그레이션으로 제거하고,
+    이미 선별된 자동 레코드의 stale/prune만 수행한다. 수동 등록은 그대로 보존한다.
     """
     try:
         parsed = parse_candidate_file(read_json_or_none(candidate_path))
@@ -1048,26 +1047,17 @@ def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bo
         store = WatchlistCurationStore(watchlist_path(state_root))
         with CURATION_WRITE_LOCK:
             records = store.load()
-            for candidate in parsed.candidates:
-                candidate_types = tuple(
-                    str(value) for value in candidate.candidate_types if str(value)
-                )
-                if not candidate_types:
-                    continue
-                records = add_registration(
-                    records,
-                    candidate.symbol,
-                    "auto",
-                    "us_scan:" + ",".join(candidate_types),
-                    on_date=trading_date,
-                    capture_price=candidate.capture_price,
-                    scan_strategy=candidate_types[0],
-                )
             for symbol, record in list(records.items()):
                 if not record.active or record.registration_source != "auto":
                     continue
-                # 오늘 shortlist 재진입은 add_registration이 last_seen을 갱신했다. 미등장 자동
-                # 레코드만 stale 정책에 도달하며, 수동 레코드는 이 경로에서 제거하지 않는다.
+                if record.registration_reason.startswith("us_scan:"):
+                    records = remove_registration(
+                        records,
+                        symbol,
+                        "policy_migration:scan_shortlist_not_curated",
+                        on_date=trading_date,
+                    )
+                    continue
                 stale_days = (base_date - date.fromisoformat(record.last_seen)).days
                 reason = evaluate_removal(
                     record,
@@ -1088,7 +1078,7 @@ def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bo
 
 
 def _refresh_us_scan_once() -> bool:
-    """PRE/AFTER 전 유니버스 스캔 + US 관심종목 큐레이션을 슬롯별 1회 수행한다."""
+    """PRE/AFTER 전 유니버스 스캔 + US 관심종목 정책 정리를 슬롯별 1회 수행한다."""
     slot = _us_auto_scan_slot()
     if slot is None:
         return False
@@ -1107,7 +1097,7 @@ def _refresh_us_scan_once() -> bool:
     marker_dir = state_root / "scan_markers"
     marker_dir.mkdir(parents=True, exist_ok=True)
     marker = marker_dir / f"us_scan.{mode}.{trading_date}.done"
-    curation_marker = marker_dir / f"us_watchlist.{mode}.{trading_date}.done"
+    curation_marker = marker_dir / f"us_watchlist_policy.v2.{mode}.{trading_date}.done"
     artifact = observe_root / "candidates" / f"US_{mode}_{trading_date}.json"
     artifact_valid = _valid_us_candidate(
         artifact, mode=mode, trading_date=trading_date, now=utc_now(),
@@ -1132,7 +1122,7 @@ def _refresh_us_scan_once() -> bool:
         artifact, mode=mode, trading_date=trading_date, now=utc_now(),
     ):
         return False
-    # 같은 날짜의 만료/손상 산출을 재생성한 경우 구 큐레이션 marker를 버리고 새 파일을 반영한다.
+    # 같은 날짜의 만료/손상 산출을 재생성한 경우 구 정책 marker를 버리고 새 파일을 반영한다.
     curation_marker.unlink(missing_ok=True)
     if _update_us_watchlist_from_scan(artifact, state_root):
         curation_marker.touch()

@@ -2848,7 +2848,7 @@ class TestDeskSurface:
         assert "wlScopeChips(all)" in watch
         assert "watchOriginHtml(r)" in watch
         scopes = _js_function_body(html, "wlScopeChips")
-        for label in ("국장", "미장", "자동 스캔", "직접 등록"):
+        for label in ("국장", "미장", "자동 선별", "직접 등록"):
             assert label in scopes
 
         auto = _js_function_body(html, "renderAuto")

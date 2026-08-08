@@ -10,14 +10,19 @@ WATCHLIST_CLASSIFICATION_MAX_LEN = 64
 # 운영자 분류 어휘(SC-5). **스토어는 자유문자열을 계속 허용**하고(구 레코드·다른 표면 호환), 이
 # 집합은 "데스크가 사용자에게 권하는 코드"의 SSOT 다 — 화면이 자기 목록을 들면 원장에 남는 코드가
 # 화면마다 갈린다(포트폴리오 REMOVE_REASONS 와 같은 규율). 표시 라벨은 표시 계층이 소유한다.
-#   · core_admission_candidate = core 스크린에서 발굴한 장기 편입 후보(SC-2 축)
-#   · short_term_watch         = 단타 스캔 축에서 진입을 놓쳤거나 재도전 대기 중인 감시
-#   · theme_tracking           = 테마/섹터 주도주 추적(개별 진입 계획 이전 단계)
+#   · core_admission_candidate = 재무·사업 품질 근거가 있는 코어/유망주 후보
+#   · short_term_watch         = 유효 시나리오가 있었지만 좋은 진입 자리를 못 받은 감시
+#   · reentry_watch            = 계획 익절/축소 뒤 다음 진입 구조를 기다리는 재편입 후보
+#   · theme_tracking           = 테마/기술 주도주 추적(기업 품질 판정 이전 단계)
 WATCHLIST_CLASSIFICATION_CORE_ADMISSION = "core_admission_candidate"
+WATCHLIST_CLASSIFICATION_SETUP_WAIT = "short_term_watch"
+WATCHLIST_CLASSIFICATION_REENTRY = "reentry_watch"
+WATCHLIST_CLASSIFICATION_THEME = "theme_tracking"
 WATCHLIST_CLASSIFICATIONS = frozenset({
     WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
-    "short_term_watch",
-    "theme_tracking",
+    WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+    WATCHLIST_CLASSIFICATION_REENTRY,
+    WATCHLIST_CLASSIFICATION_THEME,
 })
 
 
@@ -119,6 +124,9 @@ __all__ = [
     "WATCHLIST_CLASSIFICATIONS",
     "WATCHLIST_CLASSIFICATION_CORE_ADMISSION",
     "WATCHLIST_CLASSIFICATION_MAX_LEN",
+    "WATCHLIST_CLASSIFICATION_REENTRY",
+    "WATCHLIST_CLASSIFICATION_SETUP_WAIT",
+    "WATCHLIST_CLASSIFICATION_THEME",
     "WatchlistProvenanceError",
     "WatchlistRegistrationProvenance",
 ]

@@ -19,24 +19,29 @@ trade-inert (원칙 G): 랭킹·진입·사이징에 영향 0. 워치리스트�
 
 Pure: stdlib + atomic_json + (규칙 함수에서만) 태그 상수. 상위 레이어 미의존.
 """
+
 from __future__ import annotations
 
-import math
-import threading
-from dataclasses import dataclass, field, replace
-from datetime import date
-from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from trade.learn.thesis_tracker import (
     DEFAULT_BLOCK_RISK_TAGS,
     DEFAULT_MATURATION_TAGS,
 )
-from trade.shared.contracts.watchlist import (
-    WATCHLIST_CLASSIFICATION_MAX_LEN,
-    WatchlistRegistrationProvenance,
+from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+from trade.shared.watchlist import (
+    CURATION_WRITE_LOCK,
+    REGISTRATION_SOURCES,
+    WatchlistCurationStore,
+    WatchlistRecord,
+    WatchlistStoreError,
+    add_registration,
+    prune,
+    remove_registration,
+    set_classification,
+    update_note,
 )
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.scenario_template import GAP_ENTRY_UNREACHABLE
 
@@ -50,9 +55,13 @@ __all__ = [
     "WatchlistPolicy",
     "WatchlistRecord",
     "WatchlistStoreError",
+    "add_registration",
+    "auto_classification_for_reason",
     "evaluate_auto_registration",
     "evaluate_removal",
+    "prune",
     "removal_reason_for_scenario_abort",
+    "remove_registration",
     "set_classification",
     "update_note",
 ]
@@ -61,11 +70,6 @@ __all__ = [
 # watchlist-intake 스레드(수동 /watch 마커 집행)가 같은 watchlist.json 을 load→변형→save 하므로, 락 없인
 # 한쪽 save 가 다른 쪽 갱신을 조용히 덮는다(lost update). 두 writer 는 반드시 이 락 안에서 전체 사이클을
 # 수행한다. 파일 원자성(write_json 의 os.replace)은 부분쓰기만 막지 사이클 직렬화가 아니다.
-CURATION_WRITE_LOCK = threading.Lock()
-
-_WATCHLIST_SCHEMA_VERSION = 1     # 독립 버전(candidate.v1·thesis v1 과 무관)
-REGISTRATION_SOURCES = ("auto", "manual")
-
 # seed-origin provenance 태그(engine_votes 채널·측정 층화/제외용). universe 필터를 통과하지 못했지만
 # 별도 경로로 펀넬에 강제 합류한 후보의 candidate 아이템에 부착돼, 측정 소비자가 seed-origin 을
 # 식별해 제외/층화할 수 있게 한다(candidate_schema 신필드 대신 기존 engine_votes 태그 채널 재사용 —
@@ -80,31 +84,6 @@ REALTIME_SEED_TAG = "REALTIME_SEED"
 # 그 seed 가 무음 절단되거나 측정 모집단을 오염시킨다(이 저장소의 반복 실패 = 생산자만 만들고
 # 소비자를 안 고치는 것).
 SEED_PROVENANCE_TAGS = frozenset({WATCHLIST_SEED_TAG, REALTIME_SEED_TAG})
-
-
-class WatchlistStoreError(Exception):
-    """워치리스트 파일이 빈 목록으로 위장하면 안 되는 방식으로 손상됨.
-
-    손상 JSON·미지 스키마 버전·불변식 위반 레코드에서 raise(fail-loud) — 감시 목록의 조용한
-    유실을 막는다(thesis_store 의 ThesisStoreError 계약과 동형).
-    """
-
-
-def _require_date(value: object, field_name: str) -> str:
-    """ISO date(YYYY-MM-DD) 문자열; 아니면 WatchlistStoreError(fail-loud)."""
-    s = "" if value is None else str(value)
-    try:
-        date.fromisoformat(s)
-    except ValueError as exc:
-        raise WatchlistStoreError(f"{field_name} must be an ISO date, got {value!r}") from exc
-    return s
-
-
-def _require_opt_date(value: object, field_name: str) -> str | None:
-    """None/빈문자 → None; 그 외는 ISO date 강제."""
-    if value is None or value == "":
-        return None
-    return _require_date(value, field_name)
 
 
 @runtime_checkable
@@ -124,115 +103,6 @@ class CandidateLike(Protocol):
 
 
 @dataclass(frozen=True)
-class WatchlistRecord:
-    """한 종목의 큐레이션 레코드.
-
-    금지(Q4·미소유): thesis_text / state / days_tracked / score_history — 측정 저널(thesis_store)
-    소관이며 read-time 조인 대상. 여기엔 큐레이션 lifecycle 필드만 둔다.
-    """
-
-    symbol: str
-    registered_at: str                      # ISO date — 최초 등록일(재활성 시 갱신)
-    registration_source: str                # "auto" | "manual"
-    registration_reason: str                # cohort명/태그/owner 노트
-    last_seen: str                          # ISO date — 마지막 자격 재확인 거래일(stale 기준)
-    active: bool = True
-    scan_strategy: str | None = None        # S3 예약 자리(2단 라벨 1차 = 스캔 전략 provenance)
-    capture_price: float | None = None      # 등록시점 캡처가(관측시점가) — 대시보드 등락율 기준. 소급 불가=None
-    removed_at: str | None = None
-    removal_reason: str | None = None
-    user_note: str | None = None
-    classification: str | None = None
-    registration_provenance: WatchlistRegistrationProvenance | None = None
-
-    def __post_init__(self) -> None:
-        if not self.symbol:
-            raise WatchlistStoreError("symbol required")
-        if self.registration_source not in REGISTRATION_SOURCES:
-            raise WatchlistStoreError(
-                f"{self.symbol}: registration_source must be one of {REGISTRATION_SOURCES}, "
-                f"got {self.registration_source!r}"
-            )
-        _require_date(self.registered_at, "registered_at")
-        _require_date(self.last_seen, "last_seen")
-        _require_opt_date(self.removed_at, "removed_at")
-        if not self.active and self.removed_at is None:
-            raise WatchlistStoreError(f"{self.symbol}: inactive record must have removed_at")
-        if self.active and self.removed_at is not None:
-            raise WatchlistStoreError(f"{self.symbol}: active record must not have removed_at")
-        if self.user_note is not None and len(self.user_note) > 1000:
-            raise WatchlistStoreError(f"{self.symbol}: user_note exceeds 1000 characters")
-        if (
-            self.classification is not None
-            and len(self.classification) > WATCHLIST_CLASSIFICATION_MAX_LEN
-        ):
-            raise WatchlistStoreError(
-                f"{self.symbol}: classification exceeds "
-                f"{WATCHLIST_CLASSIFICATION_MAX_LEN} characters"
-            )
-        if (
-            self.registration_provenance is not None
-            and self.registration_provenance.symbol != self.symbol
-        ):
-            raise WatchlistStoreError(
-                f"{self.symbol}: registration provenance symbol must match record"
-            )
-
-    def to_dict(self) -> dict:
-        return {
-            "symbol": self.symbol,
-            "registered_at": self.registered_at,
-            "registration_source": self.registration_source,
-            "registration_reason": self.registration_reason,
-            "last_seen": self.last_seen,
-            "active": self.active,
-            "scan_strategy": self.scan_strategy,
-            "capture_price": self.capture_price,
-            "removed_at": self.removed_at,
-            "removal_reason": self.removal_reason,
-            "user_note": self.user_note,
-            "classification": self.classification,
-            "registration_provenance": (
-                self.registration_provenance.to_dict()
-                if self.registration_provenance is not None else None
-            ),
-        }
-
-    @classmethod
-    def from_dict(cls, d: dict) -> WatchlistRecord:
-        if not isinstance(d, dict):
-            raise WatchlistStoreError(f"watchlist record is not an object: {d!r}")
-        try:
-            return cls(
-                symbol=str(d["symbol"]),
-                registered_at=str(d["registered_at"]),
-                registration_source=str(d["registration_source"]),
-                registration_reason=str(d.get("registration_reason", "")),
-                last_seen=str(d["last_seen"]),
-                active=bool(d["active"]),
-                scan_strategy=(None if d.get("scan_strategy") is None else str(d["scan_strategy"])),
-                capture_price=(
-                    None if d.get("capture_price") is None else float(d["capture_price"])
-                ),
-                removed_at=(None if d.get("removed_at") is None else str(d["removed_at"])),
-                removal_reason=(
-                    None if d.get("removal_reason") is None else str(d["removal_reason"])
-                ),
-                user_note=None if d.get("user_note") is None else str(d["user_note"]),
-                classification=(
-                    None if d.get("classification") is None else str(d["classification"])
-                ),
-                registration_provenance=(
-                    None
-                    if d.get("registration_provenance") is None
-                    else WatchlistRegistrationProvenance.from_dict(d["registration_provenance"])
-                ),
-            )
-        except (KeyError, TypeError, ValueError) as exc:
-            raise WatchlistStoreError(f"corrupt watchlist record {d.get('symbol')!r}: {exc}") from exc
-
-
-@dataclass(frozen=True)
 class WatchlistPolicy:
     """등록/제거 임계값. 전부 label/큐레이션 정책 — order-path 무영향(원칙 G).
 
@@ -242,8 +112,8 @@ class WatchlistPolicy:
     """
 
     score_cut: float | None = None
-    stale_days: int = 5             # thesis_tracker RETIRED 5일 승계(큐레이션 정책으로 재정의)
-    retention_days: int = 30        # removed 레코드 보존 후 prune(측정 추적)
+    stale_days: int = 5  # thesis_tracker RETIRED 5일 승계(큐레이션 정책으로 재정의)
+    retention_days: int = 30  # removed 레코드 보존 후 prune(측정 추적)
     screener_tags: frozenset[str] = field(default_factory=lambda: frozenset(SCREENER_TAGS))
     maturation_tags: frozenset[str] = field(default_factory=lambda: DEFAULT_MATURATION_TAGS)
     block_risk_tags: frozenset[str] = field(default_factory=lambda: DEFAULT_BLOCK_RISK_TAGS)
@@ -302,6 +172,18 @@ def evaluate_auto_registration(
     if pol.score_cut is not None and candidate.context_score >= pol.score_cut:
         return f"score>={pol.score_cut}"
 
+    return None
+
+
+def auto_classification_for_reason(reason: str) -> str | None:
+    """자동 큐레이션 사유를 운영 분류로 옮긴다(주문·랭킹 영향 0).
+
+    현재 자동 등록 자격은 전부 **진입 구조/성숙도** 근거다. 재무·제품 경쟁력 분석을 통과한
+    코어 후보가 아니므로 ``core_admission_candidate``를 찍지 않는다. 코어 분류는 심층 기업분석
+    또는 core screen provenance가 있는 별도 경로만 소유해야 한다.
+    """
+    if reason.startswith(("screener:", "maturation:", "deep_entry:", "scenario_unfilled:")):
+        return WATCHLIST_CLASSIFICATION_SETUP_WAIT
     return None
 
 
@@ -393,197 +275,4 @@ def removal_reason_for_scenario_abort(transition_reason: str | None) -> str | No
     return None
 
 
-# ── 스토어 ──────────────────────────────────────────────────────────────────
-#
-# 클래스명이 WatchlistCurationStore 인 이유: trade.learn.thesis_store 가 (오명) ``WatchlistStore``
-# 를 이미 점유(실제로는 thesis 저널). scan_orchestrator 가 둘 다 import 하므로 이름 충돌을 피하고,
-# "이건 큐레이션 스토어"임을 이름으로 명시한다(thesis_store 리네임은 S2 경계 밖).
-
-
-class WatchlistCurationStore:
-    """워치리스트 큐레이션 맵을 원자적으로 영속/로드(state dir 아래 watchlist.json)."""
-
-    def __init__(self, path: str | Path) -> None:
-        self._path = Path(path)
-
-    @property
-    def path(self) -> Path:
-        return self._path
-
-    def load(self) -> dict[str, WatchlistRecord]:
-        """큐레이션 맵 로드. 부재 → {}(cold). 손상/버전불일치 → WatchlistStoreError(fail-loud)."""
-        try:
-            data = read_json_or_none(self._path)
-        # JSON_STATE_READ_ERRORS(atomic_json SSOT)와 동일 전군 — 좁은 catch 는 oversized-int
-        # (ValueError)·깊은 중첩(RecursionError)·비정상 타입(TypeError) 손상이 WatchlistStoreError 로
-        # 정규화되지 않고 소비 스레드(watchlist-intake 등)를 죽인다.
-        except (ValueError, TypeError, RecursionError) as exc:
-            raise WatchlistStoreError(
-                f"watchlist file is not valid JSON ({self._path}): {exc}"
-            ) from exc
-        except OSError as exc:
-            raise WatchlistStoreError(
-                f"watchlist file could not be read ({self._path}): {exc}"
-            ) from exc
-        if data is None:
-            return {}
-        if not isinstance(data, dict):
-            raise WatchlistStoreError(f"watchlist file is not a JSON object: {self._path}")
-        version = data.get("version")
-        if version != _WATCHLIST_SCHEMA_VERSION:
-            raise WatchlistStoreError(
-                f"watchlist schema version {version!r} != expected {_WATCHLIST_SCHEMA_VERSION} "
-                f"({self._path}) — refusing to load an unrecognized watchlist file"
-            )
-        raw = data.get("records")
-        if not isinstance(raw, dict):
-            raise WatchlistStoreError(f"watchlist 'records' is not an object: {self._path}")
-        records: dict[str, WatchlistRecord] = {}
-        for sym, row in raw.items():
-            rec = WatchlistRecord.from_dict(row)
-            if rec.symbol != sym:
-                raise WatchlistStoreError(
-                    f"watchlist key {sym!r} != record symbol {rec.symbol!r} (corrupt store)"
-                )
-            records[sym] = rec
-        return records
-
-    def save(self, records: dict[str, WatchlistRecord]) -> None:
-        """큐레이션 맵을 원자적으로 영속. 키 == record.symbol (로드 시 재검증)."""
-        write_json(
-            self._path,
-            {
-                "version": _WATCHLIST_SCHEMA_VERSION,
-                "records": {sym: rec.to_dict() for sym, rec in records.items()},
-            },
-        )
-
-    def active_symbols(self, records: dict[str, WatchlistRecord]) -> tuple[str, ...]:
-        """활성 감시 심볼(등록순 안정 정렬)."""
-        return tuple(sym for sym, rec in records.items() if rec.active)
-
-
-# ── 맵 변환(순수 함수 — 스토어는 load/save I/O, 상태 전이는 여기서 결정론적으로) ──────────────
-
-
-def add_registration(
-    records: dict[str, WatchlistRecord],
-    symbol: str,
-    source: str,
-    reason: str,
-    *,
-    on_date: str,
-    capture_price: float | None = None,
-    scan_strategy: str | None = None,
-    registration_provenance: WatchlistRegistrationProvenance | None = None,
-) -> dict[str, WatchlistRecord]:
-    """등록(idempotent). 반환은 새 맵(원본 불변).
-
-    - active 존재 → last_seen 을 on_date 로 갱신(자격 재확인 touch·중복 레코드 미생성). ``capture_price`` 는
-      **첫 등록가 보존**(관측시점가 = 최초 등록 순간 — touch 로 덮어쓰지 않음. 단 기존이 None 이면 채움).
-      ``scan_strategy`` 도 동일 규율(첫 등록 provenance 보존·None 일 때만 backfill — 구 레코드 소급 채움).
-    - removed 존재 → 재활성(등록일·출처·사유·캡처가·전략 재설정, removed_* clear).
-    - 부재 → 신규 레코드(capture_price·scan_strategy 각인).
-    """
-    if source not in REGISTRATION_SOURCES:
-        raise WatchlistStoreError(f"source must be one of {REGISTRATION_SOURCES}, got {source!r}")
-    _require_date(on_date, "on_date")
-    cap = capture_price if (capture_price is not None and math.isfinite(capture_price)) else None
-    strat = scan_strategy if (isinstance(scan_strategy, str) and scan_strategy) else None
-    out = dict(records)
-    existing = out.get(symbol)
-    if existing is not None and existing.active:
-        # 첫 등록 provenance 보존 — 기존 값이 있으면 유지, None 일 때만(구 레코드 소급 backfill) 채운다.
-        out[symbol] = replace(
-            existing,
-            last_seen=on_date,
-            capture_price=existing.capture_price if existing.capture_price is not None else cap,
-            scan_strategy=existing.scan_strategy if existing.scan_strategy is not None else strat,
-            registration_provenance=(
-                existing.registration_provenance
-                if existing.registration_provenance is not None else registration_provenance
-            ),
-        )
-        return out
-    out[symbol] = WatchlistRecord(
-        symbol=symbol,
-        registered_at=on_date,
-        registration_source=source,
-        registration_reason=reason,
-        last_seen=on_date,
-        active=True,
-        scan_strategy=strat,
-        capture_price=cap,
-        registration_provenance=registration_provenance,
-        removed_at=None,
-        removal_reason=None,
-    )
-    return out
-
-
-def remove_registration(
-    records: dict[str, WatchlistRecord],
-    symbol: str,
-    reason: str,
-    *,
-    on_date: str,
-) -> dict[str, WatchlistRecord]:
-    """제거(active → inactive, removed_at/reason 기록). 부재/이미 제거 = no-op. 새 맵 반환."""
-    _require_date(on_date, "on_date")
-    out = dict(records)
-    existing = out.get(symbol)
-    if existing is None or not existing.active:
-        return out
-    out[symbol] = replace(existing, active=False, removed_at=on_date, removal_reason=reason)
-    return out
-
-
-def update_note(
-    records: dict[str, WatchlistRecord], symbol: str, note: str | None
-) -> dict[str, WatchlistRecord]:
-    """Update an active member's operator note without changing membership."""
-    existing = records.get(symbol)
-    if existing is None or not existing.active:
-        raise WatchlistStoreError(f"{symbol}: active watchlist membership required")
-    normalized = note.strip() if isinstance(note, str) else None
-    normalized = normalized or None
-    if normalized is not None and len(normalized) > 1000:
-        raise WatchlistStoreError(f"{symbol}: user_note exceeds 1000 characters")
-    return {**records, symbol: replace(existing, user_note=normalized)}
-
-
-def set_classification(
-    records: dict[str, WatchlistRecord], symbol: str, classification: str | None
-) -> dict[str, WatchlistRecord]:
-    """Update an active member's user classification without scenario/order effects.
-
-    자유문자열을 계속 허용한다 — 데스크가 권하는 코드 집합은
-    :data:`~trade.shared.contracts.watchlist.WATCHLIST_CLASSIFICATIONS` 이고, 그 검증은 요청을
-    만드는 표면(대시보드 라우트)이 한다. 스토어는 길이 계약만 강제한다.
-    """
-    existing = records.get(symbol)
-    if existing is None or not existing.active:
-        raise WatchlistStoreError(f"{symbol}: active watchlist membership required")
-    normalized = classification.strip() if isinstance(classification, str) else None
-    normalized = normalized or None
-    if normalized is not None and len(normalized) > WATCHLIST_CLASSIFICATION_MAX_LEN:
-        raise WatchlistStoreError(
-            f"{symbol}: classification exceeds {WATCHLIST_CLASSIFICATION_MAX_LEN} characters"
-        )
-    return {**records, symbol: replace(existing, classification=normalized)}
-
-
-def prune(
-    records: dict[str, WatchlistRecord], retention_days: int, *, on_date: str
-) -> dict[str, WatchlistRecord]:
-    """removed 후 retention_days 경과한 레코드 삭제. active·경계 이내는 존치. 새 맵 반환."""
-    _require_date(on_date, "on_date")
-    today = date.fromisoformat(on_date)
-    out: dict[str, WatchlistRecord] = {}
-    for sym, rec in records.items():
-        if not rec.active and rec.removed_at is not None:
-            elapsed = (today - date.fromisoformat(rec.removed_at)).days
-            if elapsed >= retention_days:
-                continue
-        out[sym] = rec
-    return out
+# 시장 중립 원장 전이는 trade.shared.watchlist에서 재수출한다.

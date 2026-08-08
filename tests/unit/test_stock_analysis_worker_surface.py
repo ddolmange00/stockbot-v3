@@ -13,6 +13,7 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
 from trade.shared.paths import watchlist_path
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.watchlist import (
@@ -249,13 +250,29 @@ def test_us_auto_scan_repairs_an_expired_artifact_even_when_a_done_marker_exists
     assert marker.is_file()
 
 
-def test_us_scan_curates_auto_watchlist_and_preserves_manual_membership(tmp_path) -> None:
+def test_us_scan_does_not_dump_candidates_into_watchlist_and_migrates_legacy_auto(
+    tmp_path,
+) -> None:
     worker = _worker_module()
     state = tmp_path / "us-state"
     store = WatchlistCurationStore(watchlist_path(state))
-    store.save(add_registration(
-        {}, "AAPL", "manual", "desk", on_date="2026-08-01",
-    ))
+    rows = add_registration({}, "AAPL", "manual", "desk", on_date="2026-08-01")
+    rows = add_registration(
+        rows,
+        "TSLA",
+        "auto",
+        "us_scan:SWING_TREND",
+        on_date="2026-08-01",
+    )
+    rows = add_registration(
+        rows,
+        "AMD",
+        "auto",
+        "scenario_unfilled:US-S02_52W_HIGH_PULLBACK",
+        on_date="2026-08-01",
+        classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+    )
+    store.save(rows)
 
     def write_scan(path: Path, trading_date: str, symbols: tuple[str, ...]) -> None:
         candidates = tuple(
@@ -291,18 +308,18 @@ def test_us_scan_curates_auto_watchlist_and_preserves_manual_membership(tmp_path
     write_scan(first, "2026-08-01", ("AAPL", "TSLA"))
     assert worker._update_us_watchlist_from_scan(first, state) is True
     rows = store.load()
-    assert rows["AAPL"].registration_source == "manual"
-    assert rows["TSLA"].registration_source == "auto"
-    assert rows["TSLA"].registration_reason == "us_scan:SWING_TREND"
-    assert rows["TSLA"].capture_price == 202.0
+    assert rows["AAPL"].active is True and rows["AAPL"].registration_source == "manual"
+    assert rows["TSLA"].active is False
+    assert rows["TSLA"].removal_reason == "policy_migration:scan_shortlist_not_curated"
+    assert "NVDA" not in rows, "scan candidate alone must never become watchlist membership"
 
     later = tmp_path / "US_CLOSE_2026-08-08.json"
     write_scan(later, "2026-08-08", ("NVDA",))
     assert worker._update_us_watchlist_from_scan(later, state) is True
     rows = store.load()
     assert rows["AAPL"].active is True, "manual membership must be stale-exempt"
-    assert rows["TSLA"].active is False and rows["TSLA"].removal_reason == "stale:7d"
-    assert rows["NVDA"].registration_source == "auto"
+    assert rows["AMD"].active is False and rows["AMD"].removal_reason == "stale:7d"
+    assert "NVDA" not in rows
 
 
 def test_us_universe_download_failure_has_backoff_instead_of_retry_storm(

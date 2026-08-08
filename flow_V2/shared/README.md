@@ -115,6 +115,12 @@
 |---|---|---|---|
 | **market_session** | tz-aware instant → SessionPhase/ScanProfile 분류 + 호출자 공급 거래일集합에서 최근 완료 세션 판정(외부 캘린더 미fetch·PURE). NXT(넥스트레이드) 12시간 스케줄 + KRX 세션 상수(KR_CONTINUOUS_OPEN/CLOSE·KST) 어휘 SSOT — time_utils·log_partition·scan_profile이 소비 | SCAN-1·NXT 2025-03-04 출범 | [market_session.py:116](../../trade/shared/market_session.py) *(2026-07-12 trade/observe/market_data→shared 루트 역의존 해소 이동 — paths.py 선례대로 도메인 어휘는 shared 루트)* |
 
+### 3-c. watchlist — 시장 공용 관심종목 원장 (루트 1파일) — [../../trade/shared/watchlist.py](../../trade/shared/watchlist.py)
+
+| 파일 | 뭘 하나 (원리) | 경계 | file:line |
+|---|---|---|---|
+| **watchlist** | KR/US 공용 `watchlist.json` 레코드 검증·원자 저장과 등록/재활성/제거/분류/prune 전이를 소유한다. 활성 레코드의 운영자 분류와 최초 provenance는 자동 갱신이 덮지 않는다. | 시장별 선별 기준·전략 태그 해석은 상위 전략/실행 계층 소유이며 이 모듈은 주문·랭킹을 import하지 않는다. | [watchlist.py](../../trade/shared/watchlist.py) |
+
 ---
 
 ## 4. utils — 순수 유틸 (8파일, `__init__` 제외 7종) — [../../trade/shared/utils/](../../trade/shared/utils/)

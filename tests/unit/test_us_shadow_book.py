@@ -390,6 +390,137 @@ class TestRunTick:
         summary = run_tick(_NeverCalled(), UsTradingCalendar(), book, settings, now=now)
         assert summary["registered"] == 0 and not book.pending  # 어제 후보로 오늘 계획 금지
 
+    def test_unfilled_scenario_promotes_to_setup_watch_on_next_session(self, tmp_path):
+        from datetime import UTC, datetime
+
+        from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+        from trade.shared.paths import watchlist_path
+        from trade.shared.us_calendar import UsTradingCalendar
+        from trade.shared.utils.env_loader import Settings
+        from trade.strategy.watchlist import WatchlistCurationStore
+
+        from us_trade.infra.us_shadow_runner import run_tick
+
+        state = tmp_path / "state"
+        book = UsShadowBook(state / "book.json")
+        book.register_scenarios([_scenario()])
+
+        class _NeverCalled:
+            def query(self, **_kwargs):
+                raise AssertionError("expired pending must be reaped before quote polling")
+
+        settings = Settings({"US_DATA_OBSERVE_DIR": str(tmp_path / "observe")}, source="<test>")
+        summary = run_tick(
+            _NeverCalled(),
+            UsTradingCalendar(),
+            book,
+            settings,
+            now=datetime(2026, 7, 14, 19, 0, tzinfo=UTC),
+        )
+
+        record = WatchlistCurationStore(watchlist_path(state)).load()["NVDA"]
+        assert summary["watchlist"]["promoted"] == 1
+        assert record.registration_source == "auto"
+        assert record.registration_reason == "scenario_unfilled:US-S02_52W_HIGH_PULLBACK"
+        assert record.classification == WATCHLIST_CLASSIFICATION_SETUP_WAIT
+
+    def test_plan_invalidation_removes_only_auto_setup_watch(self, tmp_path):
+        from datetime import UTC, datetime
+
+        from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+        from trade.shared.paths import watchlist_path
+        from trade.shared.us_calendar import UsTradingCalendar
+        from trade.shared.utils.env_loader import Settings
+        from trade.strategy.watchlist import (
+            WatchlistCurationStore,
+            add_registration,
+        )
+
+        from us_trade.infra.us_shadow_runner import run_tick
+
+        state = tmp_path / "state"
+        store = WatchlistCurationStore(watchlist_path(state))
+        store.save(add_registration(
+            {},
+            "NVDA",
+            "auto",
+            "scenario_unfilled:US-S02_52W_HIGH_PULLBACK",
+            on_date=_DATE,
+            classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+        ))
+        book = UsShadowBook(state / "book.json")
+        scenario = _scenario()
+        book.register_scenarios([scenario])
+
+        class _QuoteBelowStop:
+            def query(self, *, tr_id, path, params):
+                return {"rt_cd": "0", "output": {
+                    "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
+                    "last": str(scenario.plan.plan_stop - 0.1), "sign": "5", "diff": "0",
+                    "rate": "0", "tvol": "1", "tamt": "1", "ordy": "",
+                }}
+
+        settings = Settings({"US_DATA_OBSERVE_DIR": str(tmp_path / "observe")}, source="<test>")
+        summary = run_tick(
+            _QuoteBelowStop(),
+            UsTradingCalendar(),
+            book,
+            settings,
+            now=datetime(2026, 7, 13, 19, 0, tzinfo=UTC),
+        )
+
+        record = store.load()["NVDA"]
+        assert summary["watchlist"]["removed"] == 1
+        assert record.active is False
+        assert record.removal_reason == "scenario_invalidated:plan_stop"
+
+    def test_plan_invalidation_exposes_typed_symbol_independent_of_log_text(self, tmp_path):
+        scenario = _scenario()
+        book = UsShadowBook(tmp_path / "book.json")
+        book.register_scenarios([scenario])
+
+        report = book.on_quote(
+            "NVDA",
+            scenario.plan.plan_stop - 0.1,
+            now_iso="2026-07-13T19:00:00+00:00",
+            trading_date=_DATE,
+            fills_enabled=True,
+        )
+
+        assert report.invalidated_symbols == {"NVDA"}
+        assert report.reaped, "human-readable audit text must remain available"
+
+    def test_plan_invalidation_does_not_remove_manual_core_thesis(self, tmp_path):
+        from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+        from trade.shared.paths import watchlist_path
+        from trade.strategy.watchlist import WatchlistCurationStore, add_registration
+
+        from us_trade.infra.us_shadow_runner import _curate_scenario_watchlist
+
+        state = tmp_path / "state"
+        store = WatchlistCurationStore(watchlist_path(state))
+        store.save(add_registration(
+            {},
+            "NVDA",
+            "manual",
+            "analysis:durable_core_thesis",
+            on_date=_DATE,
+            classification=WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+        ))
+        book = UsShadowBook(state / "book.json")
+
+        result = _curate_scenario_watchlist(
+            book,
+            expired_unfilled=[],
+            invalidated_symbols={"NVDA"},
+            trading_date=_DATE,
+        )
+
+        record = store.load()["NVDA"]
+        assert result["removed"] == 0
+        assert record.active is True
+        assert record.classification == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+
 
 # ── 검수 보완 pin (quant S2 · strategy F1/F4/F5) ────────────────────────────────
 
