@@ -48,6 +48,10 @@ def test_scenario_view_preserves_machine_predicates_without_order_inference() ->
     assert view["automation_status"] == "NOT_ARMED"
     assert view["playbook"] == "breakout"
     assert view["strategy_id"] is None  # 과거/알 수 없는 어휘는 뷰를 깨지 않고 명시한다
+    assert view["candidate_id"] == "candidate-1"
+    assert view["scan_run_id"] == "scan-1"
+    assert view["match_set_id"] == "match-1"
+    assert view["bar_revision"] == "bars.rev1"
     assert view["evidence_revisions"] == {
         "evidence_set_id": "evidence-1",
         "bar_revision": "bars.rev1",

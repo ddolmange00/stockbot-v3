@@ -287,6 +287,49 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
   자동/직접 출처 필터를 제공하고, 미장 탭·자동매매 탭은 US 스캔·관심·USD 연구 목표·shadow 성과를
   함께 소비한다. US 실행 권한은 계속 `NONE`이며 KR 봇 토글을 US 화면에 재사용하지 않는다.
 
+### RD-8.17 — revision 고정 LLM Shadow 승인 매니페스트 구현 계획 (2026-08-09)
+
+> **목표:** 장전 LLM 제안은 주문 권한을 얻지 않는다. 제안에서 선택한 KR `WATCH` 시나리오만 현재
+> 시나리오 큐·평가 원장의 exact identity와 다시 대조해 `approved_shadow_scenario_manifest.v1`로
+> 고정하고, Shadow 신규 노출은 그 매니페스트와 durable symbol claim을 상태 변경 **전에** 통과해야 한다.
+> 수동 `entry_arm_cohort.v1`, live order loop, env·프로세스 수명은 변경하지 않는다.
+
+- [x] **1. 표시용 시나리오 identity 완결** —
+  `trade/application/build_trading_scenario_view.py`의 `TradingScenarioView`와
+  `trade/application/desk_trader_advisor.py`의 fact/plan projection에 `candidate_id`, `scan_run_id`,
+  `match_set_id`, `bar_revision`을 추가한다. 값은 `ScenarioEvaluationRequest`에서만 복사하고 UI·LLM이
+  재생성하지 않는다. `tests/unit/test_trading_scenario_view.py`,
+  `tests/unit/test_desk_trader_advisor.py`가 exact pin과 기존 `PROPOSAL_ONLY/eligible_for_live=false/
+  order_calls=0`을 함께 고정한다.
+- [x] **2. Shadow 전용 매니페스트 계약·생성기** —
+  `trade/infra/runtime/shadow_approval.py`에 `approved_shadow_scenario_manifest.v1` parser/builder/store를
+  만든다. builder는 `premarket_trader_plan.v1`의 `SELECTIVE + WATCH`만 대상으로 현재
+  `ScenarioQueueStore.records_watching()`의 scenario id/revision/match set와 임베드된 candidate의
+  candidate/scan/bar identity를 exact 비교한다. 불일치·중복·만료·WATCHING/READY가 아닌 평가·손상 원장은
+  fail-loud하여 이전 매니페스트를 재승인하지 않는다. manifest id는 정규화 payload hash,
+  `expires_at`은 선택 시나리오 `valid_until`의 최솟값이며 권한은 `SHADOW_ONLY`, live eligibility는
+  false, order calls는 0으로 고정한다. 경로는 `trade/shared/paths.py`에서만 정의한다.
+- [x] **3. FIRST_VALID_WINS durable claim** — 같은 모듈에 별도
+  `shadow_scenario_claims.v1` 원장을 두고 파일 잠금+atomic replace로 `(manifest_id, symbol)`당 최초
+  유효 scenario를 선점한다. 동일 scenario 재시도는 멱등 허용하고 sibling scenario는 거부하며,
+  ShadowBook 생성 실패 시 선점을 해제한다. 새 manifest는 구 claim을 격리하고, missing/corrupt/stale
+  manifest·identity mismatch·lock/write 실패는 신규 노출을 fail-closed한다.
+- [x] **4. Shadow 상태 변경 전 소비** — `trade/infra/runtime/observe_loop.py`의
+  `_run_shadow_step → _shadow_enter_or_plan`에 approval reserve/finalize seam을 추가한다. 모든 position,
+  pending limit, ladder 생성 전에 exact candidate/playbook identity로 reserve하고 성공 후 commit한다.
+  기존 queue `fire_entry`는 Shadow 생성 뒤 멱등 marker 역할만 유지한다. `main()`의 Shadow reloader에는
+  새 gate를 배선하되 live `order_loop`와 수동 cohort gate는 변경하지 않는다.
+- [x] **5. 장전 발행 연결·오류 안전성** — `trade/infra/runner.py::_publish_premarket_trader_plan`이
+  plan 생성 직후 현재 queue/evaluation을 대조해 매니페스트를 atomic publish한다. LLM/검증 실패 시
+  기존 승인을 재사용하지 않도록 inactive Shadow 매니페스트로 원자 교체해 fail-closed한다. runner 재기동,
+  스케줄 설치, live 주문 endpoint 호출은 하지 않는다.
+- [x] **6. 검증·상태 동기화** — 신규 계약 테스트에서 exact 승인, revision/scan/match/bar mismatch,
+  corrupt/missing/expired, duplicate scenario, symbol first-wins, 실패 release, 재시작 멱등을 검증한다.
+  observe 회귀에서 승인 전 ShadowBook 무변경과 승인 후 단일 노출을 증명한다. 대상 pytest를 60초 미만
+  묶음으로 실행하고 `ruff check`, import smoke, `git diff --check`,
+  `.venv\\Scripts\\python.exe scripts/aibrain/validate_state.py`를 통과시킨 뒤
+  `aibrain/state/STATUS.md`의 실행 커서를 2026-08-09 사실로 갱신한다.
+
 ### KP — 포트폴리오 운용 트랙 (대표님 방향 확정 2026-08-02 · 봇 이름 확정 대기)
 
 > 방향(owner): 단타봇 → **봇이 자산으로 포트폴리오를 구성·관리**(단타는 전술 일부). 목표 = 공격적

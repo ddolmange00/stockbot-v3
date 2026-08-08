@@ -141,6 +141,10 @@ from trade.infra.runtime.observe_scheduler import (
     default_jitter,
 )
 from trade.infra.runtime.run_mode import RunMode
+from trade.infra.runtime.shadow_approval import (
+    ShadowApprovalGate,
+    shadow_identity_for_candidate,
+)
 from trade.infra.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
     ShadowBook,
@@ -1050,6 +1054,7 @@ def observe_once(
     now: datetime | None = None,
     notify_transition: Callable[[str], None] | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,
+    shadow_approval_gate: ShadowApprovalGate | None = None,
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
     retest_latch_enabled: bool = True,
@@ -1436,6 +1441,7 @@ def observe_once(
                 interpretation_path=obs.interpretation_path,  # D-1: LLM 해석 severity(mtime 캐시·None=inert)
                 setup_evals=setup_evals,  # ③-b: 후보당 2차 setup(공존 진입 축·shadow-only)
                 fire_gate=_fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
+                approval_gate=shadow_approval_gate,
                 regime_state=kospi_manage_state,  # exit-forecast ④레짐 축(trend x vol 유효 레짐·None=미분류 graceful)
             )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
@@ -1633,6 +1639,7 @@ def _run_shadow_step(
     interpretation_path: Path | None = None,
     setup_evals: dict[str, list[tuple[str, EntryEvalRow]]] | None = None,
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
+    approval_gate: ShadowApprovalGate | None = None,
     regime_state: str | None = None,
 ) -> None:
     """One counterfactual-shadow tick: manage held shadow positions, then open new would_trigger ones.
@@ -1873,6 +1880,7 @@ def _run_shadow_step(
                 sym,
                 lambda c=candidate, snap=snap, ev=ev, spb=setup_pb: _shadow_enter_or_plan(
                     shadow_book, c, snap, ev, now, setup_playbook=spb, fire_gate=fire_gate,
+                    approval_gate=approval_gate,
                 ),
             )
 
@@ -1889,6 +1897,7 @@ def _shadow_enter_or_plan(
     *,
     setup_playbook: str | None = None,
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
+    approval_gate: ShadowApprovalGate | None = None,
 ) -> None:
     """D3/M-5: 사다리 우선 → 안 되면 단일 진입 폴백. 세 경로(콜사이트가 IMPL_SPEC 분기표를 강제):
       ① 눌림(_LADDER_PLAYBOOKS·zone 유효) → 2-leg 눌림 사다리(consider_plan_entry). 생성되면 단일 skip.
@@ -1927,6 +1936,24 @@ def _shadow_enter_or_plan(
         if ev.conviction_grade is not None else None
     )
 
+    reservation = None
+    if approval_gate is not None:
+        try:
+            identity = shadow_identity_for_candidate(candidate, _route_pb)
+            reservation = approval_gate.reserve(identity, now=now)
+        except Exception as exc:
+            log.warning(
+                "shadow_approval_identity_failed",
+                extra={"symbol": candidate.symbol, "playbook": _route_pb, "error": str(exc)[:200]},
+            )
+            return
+        if reservation is None:
+            log.info(
+                "shadow_entry_not_approved",
+                extra={"symbol": candidate.symbol, "playbook": _route_pb},
+            )
+            return
+
     def _commit_fire_after_fill() -> None:
         """포지션/플랜 성립 후 큐 마커 커밋. 실패해도 book 은 유지(고아 마커 반대 방향)."""
         if fire_gate is None:
@@ -1937,75 +1964,82 @@ def _shadow_enter_or_plan(
                 extra={"symbol": candidate.symbol, "playbook": _route_pb},
             )
 
-    if str(_route_pb) in _LADDER_PLAYBOOKS and shadow_book.consider_plan_entry(
-        candidate, snap, now=now, atr=ev.atr, conviction=conviction, setup_playbook=setup_playbook,
-        regime_state=ev.regime_state_used,  # W5-L1b: 결정 tick 레짐 동결(cohort regime 축)
-    ):
-        _commit_fire_after_fill()
-        return  # 사다리 생성 → 이 setup 의 단일 경로 비활성
-    if ev.breakout_retest_queue and ev.breakout_trigger is not None:
-        # M-5: chase-강등 breakout 은 리테스트 사다리로만(생성 성패 무관 단일 진입 금지 — 위 docstring ②).
-        planned = shadow_book.consider_breakout_retest_plan(
-            candidate, snap, now=now, atr=ev.atr,
-            breakout_trigger=ev.breakout_trigger, conviction=conviction,
-            setup_playbook=setup_playbook,
-            regime_state=ev.regime_state_used,  # W5-L1b: 결정 tick 레짐 동결(cohort regime 축)
-        )
-        if planned:
-            _commit_fire_after_fill()
-        return
-    _loose_meta = ((ev.entry_meta or {}).get("loose_entry") or {})
-    if bool(_loose_meta.get("loose")):
-        entered = shadow_book.consider_loose_plan_entry(
-            candidate,
-            snap,
-            now=now,
-            tranche_fraction=float(_loose_meta.get("tranche_fraction", 1.0)),
-            atr=ev.atr,
-            risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
-            conviction=conviction,
-            structure_stop=ev.structure_stop,
-            setup_playbook=setup_playbook,
-            eod_flatten=_route_eod_flatten,
-            regime_state=ev.regime_state_used,
-            entry_meta=ev.entry_meta,
-        )
-        if not entered:
-            # Loose is additive: failed ladder assembly must not erase the watcher route that was
-            # already fillable before promotion.  Restore only PULLBACK_LIMIT here; WATCH/QUEUE are
-            # intentionally non-firing, so turning either into an entry would bypass their gate.
-            _original_raw = _loose_meta.get("original_trigger_intent")
-            _original_limit = _loose_meta.get("original_limit_price")
-            if (
-                _original_raw == TriggerIntent.PULLBACK_LIMIT.value
-                and isinstance(_original_limit, (int, float))
-                and math.isfinite(float(_original_limit))
-                and float(_original_limit) > 0
-            ):
-                entered = shadow_book.consider_entry(
-                    candidate, snap, would_trigger=True, now=now,
-                    intent=TriggerIntent.PULLBACK_LIMIT, limit_price=float(_original_limit),
-                    atr=ev.atr, support_floor=ev.support_floor,
-                    structure_stop=ev.structure_stop,
-                    risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
+    established = False
+    try:
+        if str(_route_pb) in _LADDER_PLAYBOOKS:
+            established = shadow_book.consider_plan_entry(
+                candidate, snap, now=now, atr=ev.atr, conviction=conviction,
+                setup_playbook=setup_playbook, regime_state=ev.regime_state_used,
+            )
+        if not established:
+            if ev.breakout_retest_queue and ev.breakout_trigger is not None:
+                established = shadow_book.consider_breakout_retest_plan(
+                    candidate, snap, now=now,
+                    atr=ev.atr, breakout_trigger=ev.breakout_trigger,
                     conviction=conviction, setup_playbook=setup_playbook,
-                    eod_flatten=_route_eod_flatten, regime_state=ev.regime_state_used,
+                    regime_state=ev.regime_state_used,
                 )
-    else:
-        entered = shadow_book.consider_entry(
-            candidate, snap, would_trigger=True, now=now,
-            intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
-            atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
-            structure_stop=ev.structure_stop,  # S0D-D0: 전략 구조 스톱(order_loop parity)
-            # P2: graded conviction — 사이징 배수 + 측정 provenance(등급별 net-R cohort 입력)
-            risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
-            conviction=conviction,
-            setup_playbook=setup_playbook,  # ③-b: 복합키 축(None=primary·byte-identical)
-            eod_flatten=_route_eod_flatten,  # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
-            regime_state=ev.regime_state_used,  # W5-L1b: 결정 tick 레짐 동결(cohort regime 축)
-        )
-    if entered:
-        _commit_fire_after_fill()
+            else:
+                _loose_meta = ((ev.entry_meta or {}).get("loose_entry") or {})
+                if bool(_loose_meta.get("loose")):
+                    established = shadow_book.consider_loose_plan_entry(
+                        candidate, snap, now=now,
+                        tranche_fraction=float(_loose_meta.get("tranche_fraction", 1.0)),
+                        atr=ev.atr,
+                        risk_multiplier=(
+                            ev.conviction_mult if ev.conviction_mult is not None else 1.0
+                        ),
+                        conviction=conviction, structure_stop=ev.structure_stop,
+                        setup_playbook=setup_playbook, eod_flatten=_route_eod_flatten,
+                        regime_state=ev.regime_state_used, entry_meta=ev.entry_meta,
+                    )
+                    if not established:
+                        _original_raw = _loose_meta.get("original_trigger_intent")
+                        _original_limit = _loose_meta.get("original_limit_price")
+                        if (
+                            _original_raw == TriggerIntent.PULLBACK_LIMIT.value
+                            and isinstance(_original_limit, (int, float))
+                            and math.isfinite(float(_original_limit))
+                            and float(_original_limit) > 0
+                        ):
+                            established = shadow_book.consider_entry(
+                                candidate, snap, would_trigger=True, now=now,
+                                intent=TriggerIntent.PULLBACK_LIMIT,
+                                limit_price=float(_original_limit), atr=ev.atr,
+                                support_floor=ev.support_floor,
+                                structure_stop=ev.structure_stop,
+                                risk_multiplier=(
+                                    ev.conviction_mult
+                                    if ev.conviction_mult is not None else 1.0
+                                ),
+                                conviction=conviction, setup_playbook=setup_playbook,
+                                eod_flatten=_route_eod_flatten,
+                                regime_state=ev.regime_state_used,
+                            )
+                else:
+                    established = shadow_book.consider_entry(
+                        candidate, snap, would_trigger=True, now=now,
+                        intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
+                        atr=ev.atr, support_floor=ev.support_floor,
+                        structure_stop=ev.structure_stop,
+                        risk_multiplier=(
+                            ev.conviction_mult if ev.conviction_mult is not None else 1.0
+                        ),
+                        conviction=conviction, setup_playbook=setup_playbook,
+                        eod_flatten=_route_eod_flatten, regime_state=ev.regime_state_used,
+                    )
+        if established:
+            _commit_fire_after_fill()
+    finally:
+        if approval_gate is not None and reservation is not None:
+            # A lifecycle method may persist the book and then raise from a later journal/sidecar
+            # write.  Never release the symbol claim when the exact setup is already visible in the
+            # book; that would let a sibling scenario create a second exposure after a partial error.
+            if _route_spec is not None:
+                established = established or shadow_book.has_setup(
+                    candidate.symbol, _route_spec.strategy_id
+                )
+            approval_gate.finalize(reservation, established=established)
 
 
 def _dry_run_entry(
@@ -2557,6 +2591,7 @@ def run_observe_loop(
     shadow_book: ShadowBook | None = None,
     notify_transition: Callable[[str], None] | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(observe_once 로 전달·None=미배선)
+    shadow_approval_gate: ShadowApprovalGate | None = None,
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
     retest_latch_enabled: bool = True,
@@ -2697,6 +2732,7 @@ def run_observe_loop(
                 now=wall_now,
                 notify_transition=notify_transition,  # R7-D1: shadow FILL/exit/전이 → [SHADOW] Telegram push
                 entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff·None=미배선)
+                shadow_approval_gate=shadow_approval_gate,
                 band_advance_enabled=band_advance_enabled,
                 band_wait_enabled=band_wait_enabled,
                 retest_latch_enabled=retest_latch_enabled,
@@ -3709,15 +3745,8 @@ def main(argv: list[str] | None = None) -> None:
     # contaminate observation_history / the RG-M1 substrate. The reloader rehydrates the queue only on
     # a file change (cheap stat() otherwise) and run_observe_loop drops expired candidates each pass.
     state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
-    from trade.infra.runtime.control_requests import entry_cohort_allows
-
-    candidate_reloader = ScenarioQueueReloader(
-        settings,
-        cohort_gate=lambda sid, revision, match_set, now: entry_cohort_allows(
-            state_root, scenario_id=sid, scenario_revision=revision,
-            match_set_id=match_set, now_utc=now.isoformat(),
-        ),
-    )
+    candidate_reloader = ScenarioQueueReloader(settings)
+    shadow_approval_gate = ShadowApprovalGate(state_root)
     # Bridge the observation to the dashboard: project each pass into DashboardState and write the
     # ROOT DATA_STATE_DIR/dashboard.json (NOT the mode partition — the dashboard reads the root, same
     # as the orchestrator's write_dashboard). This lights up the live '트레이딩 루프 실시간' panel with
@@ -4029,6 +4058,7 @@ def main(argv: list[str] | None = None) -> None:
         # S5-4 큐 진입 원장: SAME reloader 인스턴스(current 와 동일 store·side-map 단일 소스) — observe_once
         # 가 fire-after-save·advance·handoff 에 사용(shadow, live order_loop 과 대칭).
         entry_ledger=candidate_reloader,
+        shadow_approval_gate=shadow_approval_gate,
         alert=alert,                                          # P1-1/P1-5: → durable log + Telegram
         heartbeat=heartbeat,                                 # P1-2: per-pass liveness stamp
         availability_sink=_write_availability,

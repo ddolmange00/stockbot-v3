@@ -990,8 +990,12 @@ def _run_live(env_file: str) -> None:
 
 
 def _publish_premarket_trader_plan(settings: Settings) -> None:
-    """Refresh the post-scan surface and publish an LLM proposal with zero order authority."""
+    """Publish the LLM proposal, then its exact revision-pinned Shadow-only allow-list."""
     from trade.application.desk_trader_advisor import generate_premarket_trader_plan
+    from trade.infra.runtime.shadow_approval import (
+        deactivate_shadow_manifest,
+        publish_approved_shadow_manifest,
+    )
     from trade.infra.surface_export import export_surface_snapshot
     from trade.shared.paths import resolve_state_dir
     from trade.shared.utils.atomic_json import read_json_or_none
@@ -1000,11 +1004,25 @@ def _publish_premarket_trader_plan(settings: Settings) -> None:
     snapshot = read_json_or_none(snapshot_path)
     if not isinstance(snapshot, dict):
         raise RuntimeError("post-scan surface snapshot is unreadable")
-    plan, cached = generate_premarket_trader_plan(
-        snapshot,
-        state_dir=resolve_state_dir(settings),
-        force=True,
-    )
+    state_dir = resolve_state_dir(settings)
+    try:
+        plan, cached = generate_premarket_trader_plan(
+            snapshot,
+            state_dir=state_dir,
+            force=True,
+        )
+        manifest = publish_approved_shadow_manifest(
+            plan,
+            state_dir=state_dir,
+            now=datetime.now(UTC),
+        )
+    except Exception as exc:
+        deactivate_shadow_manifest(
+            state_dir,
+            now=datetime.now(UTC),
+            reason=f"{type(exc).__name__}: {exc}",
+        )
+        raise
     log.info(
         "premarket_trader_plan_published",
         extra={
@@ -1012,6 +1030,8 @@ def _publish_premarket_trader_plan(settings: Settings) -> None:
             "selected": len(plan.get("selected_exact_scenarios") or []),
             "cached": cached,
             "execution_authority": plan.get("execution_authority"),
+            "shadow_manifest_id": manifest.get("manifest_id"),
+            "shadow_approved": len(manifest.get("scenarios") or []),
         },
     )
 

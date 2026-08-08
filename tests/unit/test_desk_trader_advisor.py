@@ -20,6 +20,8 @@ def _scenario(**changes) -> dict:
         "research_status": "VALID", "evaluation_state": "WATCHING",
         "automation_status": "NOT_ARMED", "entry_band": [70000, 71000],
         "stop": 68000, "target": 76000, "valid_until": "2026-08-10T06:00:00+00:00",
+        "candidate_id": "candidate-1", "scan_run_id": "scan-1",
+        "match_set_id": "match-set-1", "bar_revision": "bars.rev1",
         "confirmation_status": "OBSERVED", "unmet_confirmation_predicates": ["breakout"],
         "invalidation_predicates": ["support_lost"],
     }
@@ -131,6 +133,10 @@ def test_premarket_plan_pins_exact_coordinates_and_remains_ineligible_for_live(t
     assert selected["scenario_id"] == "sc-1"
     assert selected["entry_band"] == [70000, 71000]
     assert selected["stop"] == 68000 and selected["target"] == 76000
+    assert selected["candidate_id"] == "candidate-1"
+    assert selected["scan_run_id"] == "scan-1"
+    assert selected["match_set_id"] == "match-set-1"
+    assert selected["bar_revision"] == "bars.rev1"
     assert selected["evidence_revisions"] == {"candidate": "cand-r1"}
     assert plan["execution_authority"] == "PROPOSAL_ONLY"
     assert plan["eligible_for_live"] is False and plan["order_calls"] == 0

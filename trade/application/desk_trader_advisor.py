@@ -105,9 +105,10 @@ def build_trader_fact_sheet(snapshot: Mapping[str, Any]) -> TraderFactSheet:
             continue
         allowed[scenario_id] = (symbol, strategy_id, playbook)
         scenarios.append({key: _compact(row.get(key)) for key in (
-            "scenario_id", "symbol", "strategy_id", "playbook", "research_status",
+            "scenario_id", "candidate_id", "scan_run_id", "match_set_id", "symbol",
+            "strategy_id", "playbook", "research_status",
             "evaluation_state", "automation_status", "entry_band", "stop", "target",
-            "valid_until", "confirmation_status", "unmet_confirmation_predicates",
+            "valid_until", "bar_revision", "confirmation_status", "unmet_confirmation_predicates",
             "invalidation_predicates", "evidence_revisions",
         )})
 
@@ -326,6 +327,9 @@ def build_premarket_trader_plan(
             raise TraderAdviceUnavailable("advice references a scenario absent from its source snapshot")
         row = {
             "scenario_id": scenario_id,
+            "candidate_id": pinned.get("candidate_id"),
+            "scan_run_id": pinned.get("scan_run_id"),
+            "match_set_id": pinned.get("match_set_id"),
             "symbol": pinned.get("symbol"),
             "strategy_id": pinned.get("strategy_id"),
             "playbook": pinned.get("playbook"),
@@ -333,6 +337,7 @@ def build_premarket_trader_plan(
             "stop": pinned.get("stop"),
             "target": pinned.get("target"),
             "valid_until": pinned.get("valid_until"),
+            "bar_revision": pinned.get("bar_revision"),
             "evidence_revisions": pinned.get("evidence_revisions"),
             "action": opinion.get("action"),
             "conviction": opinion.get("conviction"),

@@ -78,6 +78,8 @@ __all__ = [
     "SCENARIO_QUEUE_FILENAME",
     "SECTOR_FLOW_SNAPSHOT_FILENAME_TMPL",
     "SECTOR_RS_SNAPSHOT_FILENAME_TMPL",
+    "SHADOW_APPROVAL_CLAIMS_FILENAME",
+    "SHADOW_APPROVAL_MANIFEST_FILENAME",
     "SHADOW_BOOK_FILENAME",
     "STRATEGY_PROPOSALS_DIRNAME",
     "SURFACE_COMMAND_RECEIPTS_DIRNAME",
@@ -170,6 +172,8 @@ __all__ = [
     "scenario_queue_path",
     "sector_flow_snapshot_path",
     "sector_rs_snapshot_path",
+    "shadow_approval_claims_path",
+    "shadow_approval_manifest_path",
     "shadow_book_path",
     "strategy_proposal_path",
     "strategy_proposals_dir",
@@ -233,6 +237,8 @@ POSITION_ADVICE_DIRNAME = "position_advice"
 # 데스크 전체 LLM 트레이더 조언 캐시. 파생 표시물이며 주문/시나리오 원장이 읽지 않는다.
 DESK_TRADER_ADVICE_FILENAME = "desk_trader_advice.json"
 PREMARKET_TRADER_PLAN_FILENAME = "premarket_trader_plan.json"
+SHADOW_APPROVAL_MANIFEST_FILENAME = "approved_shadow_scenario_manifest.json"
+SHADOW_APPROVAL_CLAIMS_FILENAME = "shadow_scenario_claims.json"
 
 # 섹터 RS 스냅샷(대시보드 섹터 우세 보드). 스캐너가 매 스캔 이미 계산하고 버리던 per-sector RS 맵
 # (trade/shared/quant/sector_rs.py)을 producer-측에서 영속 — 표면은 읽기만(재계산 0). surface_snapshot 동거.
@@ -461,6 +467,16 @@ def desk_trader_advice_path(state_dir: str | Path | None = None) -> Path:
 def premarket_trader_plan_path(state_dir: str | Path | None = None) -> Path:
     """Exact-scenario LLM proposal produced after a successful premarket scan."""
     return _under(state_dir, DATA_STATE_DIR, PREMARKET_TRADER_PLAN_FILENAME)
+
+
+def shadow_approval_manifest_path(state_dir: str | Path | None = None) -> Path:
+    """Revision-pinned LLM approval consumed only by the KR Shadow loop."""
+    return _under(state_dir, DATA_STATE_DIR, SHADOW_APPROVAL_MANIFEST_FILENAME)
+
+
+def shadow_approval_claims_path(state_dir: str | Path | None = None) -> Path:
+    """Durable FIRST_VALID_WINS claims for the active Shadow approval manifest."""
+    return _under(state_dir, DATA_STATE_DIR, SHADOW_APPROVAL_CLAIMS_FILENAME)
 
 
 def candidates_dir(observe_dir: str | Path | None = None) -> Path:

@@ -240,6 +240,70 @@ def test_premarket_plan_failure_does_not_erase_successful_scan(tmp_path, caplog)
     assert any(record.msg == "premarket_trader_plan_failed" for record in caplog.records)
 
 
+def test_premarket_publisher_connects_plan_to_shadow_manifest(tmp_path, monkeypatch):
+    from trade.application import desk_trader_advisor
+    from trade.infra import surface_export
+    from trade.infra.runtime import shadow_approval
+    from trade.shared.utils.atomic_json import write_json
+
+    state = tmp_path / "state"
+    snapshot_path = tmp_path / "surface.json"
+    write_json(snapshot_path, {"schema_version": "surface_snapshot.v1"})
+    plan = {
+        "schema": "premarket_trader_plan.v1", "desk_stance": "SELECTIVE",
+        "selected_exact_scenarios": [], "execution_authority": "PROPOSAL_ONLY",
+        "eligible_for_live": False, "order_calls": 0,
+    }
+    captured = []
+    monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda *_a, **_k: snapshot_path)
+    monkeypatch.setattr(
+        desk_trader_advisor, "generate_premarket_trader_plan",
+        lambda *_a, **_k: (plan, False),
+    )
+    monkeypatch.setattr(
+        shadow_approval, "publish_approved_shadow_manifest",
+        lambda received, **kwargs: captured.append((received, kwargs)) or {
+            "manifest_id": "shadow-approval-1", "scenarios": [],
+        },
+    )
+
+    runner._publish_premarket_trader_plan(
+        Settings({"DATA_STATE_DIR": str(state)}, "test")
+    )
+
+    assert captured[0][0] is plan
+    assert captured[0][1]["state_dir"] == state
+    assert captured[0][1]["now"].tzinfo is not None
+
+
+def test_premarket_publisher_revokes_old_shadow_approval_on_failure(tmp_path, monkeypatch):
+    from trade.application import desk_trader_advisor
+    from trade.infra import surface_export
+    from trade.infra.runtime import shadow_approval
+    from trade.shared.utils.atomic_json import write_json
+
+    snapshot_path = tmp_path / "surface.json"
+    write_json(snapshot_path, {"schema_version": "surface_snapshot.v1"})
+    revoked = []
+    monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda *_a, **_k: snapshot_path)
+    monkeypatch.setattr(
+        desk_trader_advisor, "generate_premarket_trader_plan",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("ollama down")),
+    )
+    monkeypatch.setattr(
+        shadow_approval, "deactivate_shadow_manifest",
+        lambda *args, **kwargs: revoked.append((args, kwargs)),
+    )
+
+    with pytest.raises(RuntimeError, match="ollama down"):
+        runner._publish_premarket_trader_plan(
+            Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+        )
+
+    assert revoked
+    assert "RuntimeError: ollama down" in revoked[0][1]["reason"]
+
+
 def test_slot_not_yet_due_before_start(tmp_path):
     sched, calls = _scheduler(tmp_path)
     assert sched._maybe_scan("orb0906", "INTRADAY", 906, 1000, _at(9, 0)) is False

@@ -33,6 +33,7 @@ from trade.shared.contracts.trade_journal import TradeEvent
 from trade.shared.utils.env_loader import Settings
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
+from .test_shadow_lifecycle import _cand_with_lineage
 
 NOW = "2026-05-29T06:00:00+00:00"
 # 2.6-① shadow entry/fill 은 KR 연속세션(평일 09:00-15:20 KST)일 때만 — observe_once E2E 가 진입하려면 now 가
@@ -114,6 +115,54 @@ def test_step_enters_on_would_trigger(tmp_path):
     book = _book(tmp_path)
     _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap()}, _NOW)
     assert _has_pos(book, "000660")
+
+
+def test_shadow_approval_denial_happens_before_any_book_mutation(tmp_path):
+    class DenyGate:
+        def __init__(self):
+            self.seen = []
+
+        def reserve(self, identity, *, now):
+            self.seen.append((identity.scenario_id, now))
+            return None
+
+    book = _book(tmp_path)
+    gate = DenyGate()
+    candidate = _cand_with_lineage()
+
+    _run_shadow_step(
+        book, [candidate], {"005930": _ev("005930")},
+        {"005930": _snap("005930")}, _NOW, approval_gate=gate,
+    )
+
+    assert gate.seen == [("scenario-1", _NOW)]
+    assert book.positions == {} and book.pending_limits == {} and book.plans == {}
+
+
+def test_shadow_approval_claim_commits_only_after_book_establishes_exposure(tmp_path):
+    token = object()
+
+    class AllowGate:
+        def __init__(self):
+            self.finalized = []
+
+        def reserve(self, _identity, *, now):
+            return token
+
+        def finalize(self, reservation, *, established):
+            self.finalized.append((reservation, established))
+
+    book = _book(tmp_path)
+    gate = AllowGate()
+    candidate = _cand_with_lineage()
+
+    _run_shadow_step(
+        book, [candidate], {"005930": _ev("005930")},
+        {"005930": _snap("005930")}, _NOW, approval_gate=gate,
+    )
+
+    assert _has_pos(book, "005930")
+    assert gate.finalized == [(token, True)]
 
 
 def test_step_invalidation_vetoes_entry(tmp_path):

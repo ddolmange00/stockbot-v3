@@ -25,6 +25,9 @@ class TradingScenarioViewError(ValueError):
 class TradingScenarioView:
     view_id: str
     request_id: str
+    candidate_id: str
+    scan_run_id: str
+    match_set_id: str
     symbol: str
     scenario_id: str
     playbook: str
@@ -33,6 +36,7 @@ class TradingScenarioView:
     analysis_id: str
     analysis_revision: str
     evidence_set_id: str
+    bar_revision: str
     research_status: str
     evaluation_state: str
     automation_status: str
@@ -50,6 +54,9 @@ class TradingScenarioView:
         return {
             "view_id": self.view_id,
             "request_id": self.request_id,
+            "candidate_id": self.candidate_id,
+            "scan_run_id": self.scan_run_id,
+            "match_set_id": self.match_set_id,
             "symbol": self.symbol,
             "scenario_id": self.scenario_id,
             "playbook": self.playbook,
@@ -58,6 +65,7 @@ class TradingScenarioView:
             "analysis_id": self.analysis_id,
             "analysis_revision": self.analysis_revision,
             "evidence_set_id": self.evidence_set_id,
+            "bar_revision": self.bar_revision,
             "research_status": self.research_status,
             "evaluation_state": self.evaluation_state,
             "automation_status": self.automation_status,
@@ -137,6 +145,9 @@ def build_trading_scenario_view(
     return TradingScenarioView(
         view_id="scenario_view_" + hashlib.sha256(encoded.encode()).hexdigest()[:24],
         request_id=request.request_id,
+        candidate_id=request.candidate_id,
+        scan_run_id=request.scan_run_id,
+        match_set_id=request.match_set_id,
         symbol=request.symbol,
         scenario_id=request.scenario_id,
         playbook=request.playbook,
@@ -145,6 +156,7 @@ def build_trading_scenario_view(
         analysis_id=request.analysis_id,
         analysis_revision=request.analysis_revision,
         evidence_set_id=request.evidence_set_id,
+        bar_revision=request.bar_revision,
         research_status=_research_status(analysis),
         evaluation_state=request.state.value,
         automation_status=automation_status,
