@@ -393,7 +393,7 @@ class TestRunTick:
     def test_unfilled_scenario_promotes_to_setup_watch_on_next_session(self, tmp_path):
         from datetime import UTC, datetime
 
-        from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+        from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
         from trade.shared.paths import watchlist_path
         from trade.shared.us_calendar import UsTradingCalendar
         from trade.shared.utils.env_loader import Settings
@@ -422,12 +422,13 @@ class TestRunTick:
         assert summary["watchlist"]["promoted"] == 1
         assert record.registration_source == "auto"
         assert record.registration_reason == "scenario_unfilled:US-S02_52W_HIGH_PULLBACK"
-        assert record.classification == WATCHLIST_CLASSIFICATION_SETUP_WAIT
+        assert record.classification is None
+        assert record.action_state == WATCHLIST_ACTION_SETUP_WAIT
 
     def test_plan_invalidation_removes_only_auto_setup_watch(self, tmp_path):
         from datetime import UTC, datetime
 
-        from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+        from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
         from trade.shared.paths import watchlist_path
         from trade.shared.us_calendar import UsTradingCalendar
         from trade.shared.utils.env_loader import Settings
@@ -446,7 +447,7 @@ class TestRunTick:
             "auto",
             "scenario_unfilled:US-S02_52W_HIGH_PULLBACK",
             on_date=_DATE,
-            classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+            action_state=WATCHLIST_ACTION_SETUP_WAIT,
         ))
         book = UsShadowBook(state / "book.json")
         scenario = _scenario()
@@ -491,7 +492,11 @@ class TestRunTick:
         assert report.reaped, "human-readable audit text must remain available"
 
     def test_plan_invalidation_does_not_remove_manual_core_thesis(self, tmp_path):
-        from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+        from trade.shared.contracts.watchlist import (
+            WATCHLIST_ACTION_MONITOR,
+            WATCHLIST_ACTION_SETUP_WAIT,
+            WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+        )
         from trade.shared.paths import watchlist_path
         from trade.strategy.watchlist import WatchlistCurationStore, add_registration
 
@@ -506,6 +511,7 @@ class TestRunTick:
             "analysis:durable_core_thesis",
             on_date=_DATE,
             classification=WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+            action_state=WATCHLIST_ACTION_SETUP_WAIT,
         ))
         book = UsShadowBook(state / "book.json")
 
@@ -520,6 +526,7 @@ class TestRunTick:
         assert result["removed"] == 0
         assert record.active is True
         assert record.classification == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+        assert record.action_state == WATCHLIST_ACTION_MONITOR
 
 
 # ── 검수 보완 pin (quant S2 · strategy F1/F4/F5) ────────────────────────────────

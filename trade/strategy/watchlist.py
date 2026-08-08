@@ -29,7 +29,7 @@ from trade.learn.thesis_tracker import (
     DEFAULT_BLOCK_RISK_TAGS,
     DEFAULT_MATURATION_TAGS,
 )
-from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
 from trade.shared.watchlist import (
     CURATION_WRITE_LOCK,
     REGISTRATION_SOURCES,
@@ -40,6 +40,7 @@ from trade.shared.watchlist import (
     is_persistent_watchlist_record,
     prune,
     remove_registration,
+    set_action_state,
     set_classification,
     update_note,
 )
@@ -57,13 +58,14 @@ __all__ = [
     "WatchlistRecord",
     "WatchlistStoreError",
     "add_registration",
-    "auto_classification_for_reason",
+    "auto_action_state_for_reason",
     "evaluate_auto_registration",
     "evaluate_removal",
     "is_persistent_watchlist_record",
     "prune",
     "removal_reason_for_scenario_abort",
     "remove_registration",
+    "set_action_state",
     "set_classification",
     "update_note",
 ]
@@ -177,15 +179,14 @@ def evaluate_auto_registration(
     return None
 
 
-def auto_classification_for_reason(reason: str) -> str | None:
-    """자동 큐레이션 사유를 운영 분류로 옮긴다(주문·랭킹 영향 0).
+def auto_action_state_for_reason(reason: str) -> str | None:
+    """자동 큐레이션 사유를 현재 행동 상태로 옮긴다(주문·랭킹 영향 0).
 
-    현재 자동 등록 자격은 전부 **진입 구조/성숙도** 근거다. 재무·제품 경쟁력 분석을 통과한
-    코어 후보가 아니므로 ``core_admission_candidate``를 찍지 않는다. 코어 분류는 심층 기업분석
-    또는 core screen provenance가 있는 별도 경로만 소유해야 한다.
+    현재 자동 등록 자격은 전부 **진입 구조/성숙도** 근거다. 기업 품질 가설인
+    ``classification``을 만들지 않고, 좋은 자리 대기 행동만 스탬프한다.
     """
     if reason.startswith(("screener:", "maturation:", "deep_entry:", "scenario_unfilled:")):
-        return WATCHLIST_CLASSIFICATION_SETUP_WAIT
+        return WATCHLIST_ACTION_SETUP_WAIT
     return None
 
 

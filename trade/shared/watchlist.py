@@ -13,8 +13,13 @@ from datetime import date
 from pathlib import Path
 
 from trade.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_REENTRY_WAIT,
+    WATCHLIST_ACTION_SETUP_WAIT,
+    WATCHLIST_ACTION_STATE_MAX_LEN,
     WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
     WATCHLIST_CLASSIFICATION_MAX_LEN,
+    WATCHLIST_LEGACY_CLASSIFICATION_REENTRY,
+    WATCHLIST_LEGACY_CLASSIFICATION_SETUP_WAIT,
     WatchlistRegistrationProvenance,
 )
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
@@ -29,6 +34,7 @@ __all__ = [
     "is_persistent_watchlist_record",
     "prune",
     "remove_registration",
+    "set_action_state",
     "set_classification",
     "update_note",
 ]
@@ -83,7 +89,10 @@ class WatchlistRecord:
     removed_at: str | None = None
     removal_reason: str | None = None
     user_note: str | None = None
+    # 안정 축: 기업 자체를 왜 계속 관찰하는가. 동적 매매 상태를 넣지 않는다.
     classification: str | None = None
+    # 동적 축: 지금 다음에 취할 행동. 포지션/주문 체결 사실의 정본은 아니다.
+    action_state: str | None = None
     registration_provenance: WatchlistRegistrationProvenance | None = None
 
     def __post_init__(self) -> None:
@@ -111,6 +120,11 @@ class WatchlistRecord:
                 f"{self.symbol}: classification exceeds "
                 f"{WATCHLIST_CLASSIFICATION_MAX_LEN} characters"
             )
+        if self.action_state is not None and len(self.action_state) > WATCHLIST_ACTION_STATE_MAX_LEN:
+            raise WatchlistStoreError(
+                f"{self.symbol}: action_state exceeds "
+                f"{WATCHLIST_ACTION_STATE_MAX_LEN} characters"
+            )
         if (
             self.registration_provenance is not None
             and self.registration_provenance.symbol != self.symbol
@@ -133,6 +147,7 @@ class WatchlistRecord:
             "removal_reason": self.removal_reason,
             "user_note": self.user_note,
             "classification": self.classification,
+            "action_state": self.action_state,
             "registration_provenance": (
                 self.registration_provenance.to_dict()
                 if self.registration_provenance is not None
@@ -144,6 +159,18 @@ class WatchlistRecord:
     def from_dict(cls, data: dict) -> WatchlistRecord:
         if not isinstance(data, dict):
             raise WatchlistStoreError(f"watchlist record is not an object: {data!r}")
+        classification = (
+            None if data.get("classification") is None else str(data["classification"])
+        )
+        action_state = None if data.get("action_state") is None else str(data["action_state"])
+        # v1 migration: 행동 코드가 기업 가설 축에 있던 레코드는 메모리에서 즉시 두 축으로 분리한다.
+        # 파일 version 은 additive v1 을 유지하므로, 다음 정상 save 때 새 형상으로 자연스럽게 영속된다.
+        if classification == WATCHLIST_LEGACY_CLASSIFICATION_SETUP_WAIT:
+            classification = None
+            action_state = action_state or WATCHLIST_ACTION_SETUP_WAIT
+        elif classification == WATCHLIST_LEGACY_CLASSIFICATION_REENTRY:
+            classification = None
+            action_state = action_state or WATCHLIST_ACTION_REENTRY_WAIT
         try:
             return cls(
                 symbol=str(data["symbol"]),
@@ -167,11 +194,8 @@ class WatchlistRecord:
                     else str(data["removal_reason"])
                 ),
                 user_note=(None if data.get("user_note") is None else str(data["user_note"])),
-                classification=(
-                    None
-                    if data.get("classification") is None
-                    else str(data["classification"])
-                ),
+                classification=classification,
+                action_state=action_state,
                 registration_provenance=(
                     None
                     if data.get("registration_provenance") is None
@@ -257,9 +281,10 @@ def add_registration(
     capture_price: float | None = None,
     scan_strategy: str | None = None,
     classification: str | None = None,
+    action_state: str | None = None,
     registration_provenance: WatchlistRegistrationProvenance | None = None,
 ) -> dict[str, WatchlistRecord]:
-    """등록 또는 재활성화. 활성 레코드의 운영자 분류와 최초 provenance는 보존함."""
+    """등록 또는 재활성화. 활성 레코드의 가설·행동·최초 provenance는 보존함."""
     if source not in REGISTRATION_SOURCES:
         raise WatchlistStoreError(
             f"source must be one of {REGISTRATION_SOURCES}, got {source!r}"
@@ -282,6 +307,15 @@ def add_registration(
         raise WatchlistStoreError(
             f"{symbol}: classification exceeds {WATCHLIST_CLASSIFICATION_MAX_LEN} characters"
         )
+    normalized_action_state = action_state.strip() if isinstance(action_state, str) else None
+    normalized_action_state = normalized_action_state or None
+    if (
+        normalized_action_state is not None
+        and len(normalized_action_state) > WATCHLIST_ACTION_STATE_MAX_LEN
+    ):
+        raise WatchlistStoreError(
+            f"{symbol}: action_state exceeds {WATCHLIST_ACTION_STATE_MAX_LEN} characters"
+        )
     output = dict(records)
     existing = output.get(symbol)
     if existing is not None and existing.active:
@@ -298,6 +332,11 @@ def add_registration(
                 existing.classification
                 if existing.classification is not None
                 else normalized_classification
+            ),
+            action_state=(
+                existing.action_state
+                if existing.action_state is not None
+                else normalized_action_state
             ),
             registration_provenance=(
                 existing.registration_provenance
@@ -316,6 +355,7 @@ def add_registration(
         scan_strategy=strategy,
         capture_price=capture,
         classification=normalized_classification,
+        action_state=normalized_action_state,
         registration_provenance=registration_provenance,
     )
     return output
@@ -365,6 +405,22 @@ def set_classification(
             f"{symbol}: classification exceeds {WATCHLIST_CLASSIFICATION_MAX_LEN} characters"
         )
     return {**records, symbol: replace(existing, classification=normalized)}
+
+
+def set_action_state(
+    records: dict[str, WatchlistRecord], symbol: str, action_state: str | None
+) -> dict[str, WatchlistRecord]:
+    """활성 관심종목의 현재 행동만 바꾸고 기업 가설은 보존한다."""
+    existing = records.get(symbol)
+    if existing is None or not existing.active:
+        raise WatchlistStoreError(f"{symbol}: active watchlist membership required")
+    normalized = action_state.strip() if isinstance(action_state, str) else None
+    normalized = normalized or None
+    if normalized is not None and len(normalized) > WATCHLIST_ACTION_STATE_MAX_LEN:
+        raise WatchlistStoreError(
+            f"{symbol}: action_state exceeds {WATCHLIST_ACTION_STATE_MAX_LEN} characters"
+        )
+    return {**records, symbol: replace(existing, action_state=normalized)}
 
 
 def prune(

@@ -26,7 +26,10 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import parse_candidate_file
-from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_SETUP_WAIT
+from trade.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_MONITOR,
+    WATCHLIST_ACTION_SETUP_WAIT,
+)
 from trade.shared.paths import watchlist_path
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
@@ -37,8 +40,10 @@ from trade.shared.watchlist import (
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
     add_registration,
+    is_persistent_watchlist_record,
     prune,
     remove_registration,
+    set_action_state,
 )
 
 from us_trade.entry.us_scenario import UsShadowSizing, build_us_scenarios
@@ -123,7 +128,7 @@ def _curate_scenario_watchlist(
                     on_date=trading_date,
                     capture_price=leg.price,
                     scan_strategy=leg.strategy_id,
-                    classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+                    action_state=WATCHLIST_ACTION_SETUP_WAIT,
                 )
                 if before is None or not before.active:
                     promoted += 1
@@ -139,7 +144,7 @@ def _curate_scenario_watchlist(
                     record is None
                     or not record.active
                     or record.registration_source != "auto"
-                    or record.classification != WATCHLIST_CLASSIFICATION_SETUP_WAIT
+                    or record.action_state != WATCHLIST_ACTION_SETUP_WAIT
                 ):
                     continue
                 records = add_registration(
@@ -155,9 +160,16 @@ def _curate_scenario_watchlist(
                 if (
                     record is None
                     or not record.active
-                    or record.registration_source != "auto"
-                    or record.classification != WATCHLIST_CLASSIFICATION_SETUP_WAIT
+                    or record.action_state != WATCHLIST_ACTION_SETUP_WAIT
                 ):
+                    continue
+                if (
+                    record.registration_source != "auto"
+                    or is_persistent_watchlist_record(record)
+                ):
+                    records = set_action_state(
+                        records, symbol, WATCHLIST_ACTION_MONITOR
+                    )
                     continue
                 records = remove_registration(
                     records,
@@ -171,7 +183,8 @@ def _curate_scenario_watchlist(
                 if (
                     not record.active
                     or record.registration_source != "auto"
-                    or record.classification != WATCHLIST_CLASSIFICATION_SETUP_WAIT
+                    or record.action_state != WATCHLIST_ACTION_SETUP_WAIT
+                    or is_persistent_watchlist_record(record)
                 ):
                     continue
                 stale_days = (base_date - date.fromisoformat(record.last_seen)).days

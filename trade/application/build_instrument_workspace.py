@@ -175,6 +175,7 @@ def build_instrument_workspace_section(
                 "active": True,
                 "registered_at": row.get("registered_at"),
                 "classification": row.get("classification"),
+                "action_state": row.get("action_state"),
                 "registration_provenance": (
                     row.get("registration_provenance")
                     if isinstance(row.get("registration_provenance"), dict) else None

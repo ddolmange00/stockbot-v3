@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from trade.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_STATE_MAX_LEN,
+    WATCHLIST_ACTION_STATES,
     WATCHLIST_CLASSIFICATION_MAX_LEN,
     WATCHLIST_CLASSIFICATIONS,
 )
@@ -39,9 +41,15 @@ SURFACE_DASHBOARD_SCHEMA = "surface_snapshot.v1"
 # 추가되면 라벨이 없어도 코드 그대로 노출된다(조용히 사라지지 않는다). 포트폴리오 REASON_LABELS 동형.
 WATCHLIST_CLASSIFICATION_LABELS: dict[str, str] = {
     "core_admission_candidate": "코어·유망주",
-    "short_term_watch": "좋은 자리 대기",
-    "reentry_watch": "익절 후 재진입",
     "theme_tracking": "테마·기술 추적",
+}
+WATCHLIST_ACTION_STATE_LABELS: dict[str, str] = {
+    "monitor": "관찰 중",
+    "setup_wait": "좋은 자리 대기",
+    "accumulating": "분할매수 중",
+    "holding": "보유 중",
+    "trimming": "분할익절 중",
+    "reentry_wait": "익절 후 재진입",
 }
 
 
@@ -56,6 +64,18 @@ def watchlist_classification_options() -> list[dict[str, str]]:
 def watchlist_classification_max_length() -> int:
     """스토어 계약의 분류 최대 길이(화면 입력 가드가 같은 값을 쓰게 한다)."""
     return WATCHLIST_CLASSIFICATION_MAX_LEN
+
+
+def watchlist_action_state_options() -> list[dict[str, str]]:
+    """현재 행동 계약 어휘 → ``[{code, label}]``."""
+    return [
+        {"code": code, "label": WATCHLIST_ACTION_STATE_LABELS.get(code, code)}
+        for code in sorted(WATCHLIST_ACTION_STATES)
+    ]
+
+
+def watchlist_action_state_max_length() -> int:
+    return WATCHLIST_ACTION_STATE_MAX_LEN
 
 # 생산자 스키마 마커(trade.infra.surface_export.SURFACE_SNAPSHOT_SCHEMA). 구스키마 파일은 broken 처리.
 _EXPECTED_SCHEMA = "surface_snapshot.v1"

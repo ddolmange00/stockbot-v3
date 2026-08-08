@@ -41,6 +41,7 @@ from trade.strategy.watchlist import (
     WatchlistStoreError,
     add_registration,
     remove_registration,
+    set_action_state,
     set_classification,
     update_note,
 )
@@ -154,6 +155,14 @@ def _requested_classification(payload: dict) -> str | None:
     return raw.strip() or None
 
 
+def _requested_action_state(payload: dict) -> str | None:
+    """ADD 요청이 함께 실은 행동 코드(없으면 None). 빈 문자열은 "행동 없음"과 같다."""
+    raw = payload.get("action_state")
+    if not isinstance(raw, str):
+        return None
+    return raw.strip() or None
+
+
 def _apply_one(
     records: dict[str, WatchlistRecord], payload: dict, *, on_date: str
 ) -> dict[str, WatchlistRecord]:
@@ -183,6 +192,9 @@ def _apply_one(
         requested = _requested_classification(payload)
         if requested is not None and updated[symbol].classification is None:
             updated = set_classification(updated, symbol, requested)
+        requested_action = _requested_action_state(payload)
+        if requested_action is not None and updated[symbol].action_state is None:
+            updated = set_action_state(updated, symbol, requested_action)
         return updated
     if normalized_action is CommandAction.REMOVE_WATCHLIST:
         return remove_registration(
@@ -190,7 +202,9 @@ def _apply_one(
         )
     if normalized_action is CommandAction.UPDATE_WATCHLIST_NOTE:
         return update_note(records, symbol, payload.get("note"))
-    return set_classification(records, symbol, payload.get("classification"))
+    if normalized_action is CommandAction.SET_WATCHLIST_CLASSIFICATION:
+        return set_classification(records, symbol, payload.get("classification"))
+    return set_action_state(records, symbol, payload.get("action_state"))
 
 
 def _typed_effect_satisfied(records: dict[str, WatchlistRecord], payload: dict) -> bool:
@@ -208,7 +222,13 @@ def _typed_effect_satisfied(records: dict[str, WatchlistRecord], payload: dict) 
         if desired is not None and record.registration_provenance is None:
             return False
         # 분류 스탬프는 backfill 이라 "이미 분류가 있으면 요청은 충족된 것"이다(덮어쓰기 없음).
-        return _requested_classification(payload) is None or record.classification is not None
+        classification_satisfied = (
+            _requested_classification(payload) is None or record.classification is not None
+        )
+        action_satisfied = (
+            _requested_action_state(payload) is None or record.action_state is not None
+        )
+        return classification_satisfied and action_satisfied
     if action is CommandAction.REMOVE_WATCHLIST:
         return record is None or not record.active
     if record is None or not record.active:
@@ -217,9 +237,13 @@ def _typed_effect_satisfied(records: dict[str, WatchlistRecord], payload: dict) 
         requested = payload.get("note")
         normalized = requested.strip() if isinstance(requested, str) else None
         return record.user_note == (normalized or None)
-    requested = payload.get("classification")
+    if action is CommandAction.SET_WATCHLIST_CLASSIFICATION:
+        requested = payload.get("classification")
+        normalized = requested.strip() if isinstance(requested, str) else None
+        return record.classification == (normalized or None)
+    requested = payload.get("action_state")
     normalized = requested.strip() if isinstance(requested, str) else None
-    return record.classification == (normalized or None)
+    return record.action_state == (normalized or None)
 
 
 def _unlink(path: Path) -> None:

@@ -23,6 +23,7 @@ class CommandAction(StrEnum):
     REMOVE_WATCHLIST = "REMOVE_WATCHLIST_ONLY"  # source-compatible alias; persisted value is explicit
     UPDATE_WATCHLIST_NOTE = "UPDATE_WATCHLIST_NOTE"
     SET_WATCHLIST_CLASSIFICATION = "SET_WATCHLIST_CLASSIFICATION"
+    SET_WATCHLIST_ACTION_STATE = "SET_WATCHLIST_ACTION_STATE"
 
 
 class CommandReceiptStatus(StrEnum):
@@ -63,6 +64,7 @@ class SurfaceCommandReceipt:
     reason: str | None = None
     note: str | None = None
     classification: str | None = None
+    action_state: str | None = None
     registration_provenance: WatchlistRegistrationProvenance | None = None
     completed_at: str | None = None
     detail: str | None = None
@@ -93,6 +95,8 @@ class SurfaceCommandReceipt:
             raise CommandReceiptError("note exceeds 1000 characters")
         if self.classification is not None and len(self.classification) > 64:
             raise CommandReceiptError("classification exceeds 64 characters")
+        if self.action_state is not None and len(self.action_state) > 64:
+            raise CommandReceiptError("action_state exceeds 64 characters")
         if self.registration_provenance is not None:
             if self.action is not CommandAction.ADD_WATCHLIST:
                 raise CommandReceiptError(
@@ -115,6 +119,7 @@ class SurfaceCommandReceipt:
             "reason": self.reason,
             "note": self.note,
             "classification": self.classification,
+            "action_state": self.action_state,
             "registration_provenance": (
                 self.registration_provenance.to_dict()
                 if self.registration_provenance is not None else None
@@ -140,6 +145,9 @@ class SurfaceCommandReceipt:
                 note=None if raw.get("note") is None else str(raw["note"]),
                 classification=(
                     None if raw.get("classification") is None else str(raw["classification"])
+                ),
+                action_state=(
+                    None if raw.get("action_state") is None else str(raw["action_state"])
                 ),
                 registration_provenance=(
                     None
@@ -183,7 +191,7 @@ class SurfaceCommandReceiptStore:
         if existing is not None:
             request_fields = (
                 "request_id", "action", "actor", "symbol", "created_at",
-                "reason", "note", "classification", "schema_version",
+                "reason", "note", "classification", "action_state", "schema_version",
                 "registration_provenance",
             )
             if any(getattr(existing, name) != getattr(receipt, name) for name in request_fields):

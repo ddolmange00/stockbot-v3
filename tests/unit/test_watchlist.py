@@ -20,8 +20,9 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.instrument_evidence import CandidateEvidence
 from trade.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_REENTRY_WAIT,
+    WATCHLIST_ACTION_SETUP_WAIT,
     WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
-    WATCHLIST_CLASSIFICATION_SETUP_WAIT,
     WatchlistRegistrationProvenance,
 )
 from trade.shared.paths import DATA_STATE_DIR, watchlist_path
@@ -33,11 +34,12 @@ from trade.strategy.watchlist import (
     WatchlistRecord,
     WatchlistStoreError,
     add_registration,
-    auto_classification_for_reason,
+    auto_action_state_for_reason,
     evaluate_auto_registration,
     evaluate_removal,
     prune,
     remove_registration,
+    set_action_state,
     set_classification,
     update_note,
 )
@@ -62,7 +64,8 @@ def test_watchlist_path_override_root(tmp_path):
 
 
 def _rec(
-    symbol="A", *, source="auto", d="2026-06-01", active=True, classification=None
+    symbol="A", *, source="auto", d="2026-06-01", active=True, classification=None,
+    action_state=None,
 ):
     return WatchlistRecord(
         symbol=symbol,
@@ -74,6 +77,7 @@ def _rec(
         removed_at=None if active else d,
         removal_reason=None if active else "gone",
         classification=classification,
+        action_state=action_state,
     )
 
 
@@ -85,6 +89,49 @@ def test_store_roundtrip_and_active_symbols(tmp_path):
     assert set(loaded) == {"A", "B"}
     assert loaded["A"].registration_source == "auto"
     assert store.active_symbols(loaded) == ("A",)   # B inactive → excluded
+
+
+def test_core_thesis_and_reentry_action_round_trip_as_independent_axes(tmp_path):
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    records = add_registration(
+        {}, "A", "manual", "analysis:core", on_date="2026-06-01",
+        classification=WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+        action_state=WATCHLIST_ACTION_REENTRY_WAIT,
+    )
+    store.save(records)
+
+    loaded = store.load()["A"]
+    assert loaded.classification == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+    assert loaded.action_state == WATCHLIST_ACTION_REENTRY_WAIT
+    assert evaluate_removal(
+        loaded, block_risk_fired=False, calendar_stale_days=999,
+    ) is None
+
+
+@pytest.mark.parametrize(
+    ("legacy_classification", "expected_action"),
+    [
+        ("short_term_watch", WATCHLIST_ACTION_SETUP_WAIT),
+        ("reentry_watch", WATCHLIST_ACTION_REENTRY_WAIT),
+    ],
+)
+def test_legacy_action_classification_migrates_on_load(
+    tmp_path, legacy_classification, expected_action
+):
+    path = watchlist_path(tmp_path)
+    write_json(path, {
+        "version": 1,
+        "records": {
+            "A": {
+                **_rec("A").to_dict(),
+                "classification": legacy_classification,
+            },
+        },
+    })
+
+    record = WatchlistCurationStore(path).load()["A"]
+    assert record.classification is None
+    assert record.action_state == expected_action
 
 
 def test_store_absent_is_cold_empty(tmp_path):
@@ -322,37 +369,38 @@ def test_auto_registration_screener_cohort():
     assert evaluate_auto_registration(_Cand("A", [_SCREENER])) == f"screener:{_SCREENER}"
 
 
-def test_auto_registration_reason_maps_to_setup_wait_not_core_quality():
+def test_auto_registration_reason_maps_to_action_not_core_quality():
     for reason in (
         f"screener:{_SCREENER}",
         f"maturation:{_MATURE}",
         "deep_entry:unreachable",
         "scenario_unfilled:US-S02_52W_HIGH_PULLBACK",
     ):
-        assert auto_classification_for_reason(reason) == WATCHLIST_CLASSIFICATION_SETUP_WAIT
-    assert auto_classification_for_reason("analysis:quality") is None
+        assert auto_action_state_for_reason(reason) == WATCHLIST_ACTION_SETUP_WAIT
+    assert auto_action_state_for_reason("analysis:quality") is None
 
 
-def test_auto_classification_backfills_but_never_overwrites_operator_category():
+def test_auto_action_backfills_but_never_overwrites_operator_action():
     records = add_registration(
         {},
         "A",
         "auto",
         "scenario_unfilled:S1",
         on_date="2026-06-01",
-        classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+        action_state=WATCHLIST_ACTION_SETUP_WAIT,
     )
-    assert records["A"].classification == WATCHLIST_CLASSIFICATION_SETUP_WAIT
-    records = set_classification(records, "A", "reentry_watch")
+    assert records["A"].classification is None
+    assert records["A"].action_state == WATCHLIST_ACTION_SETUP_WAIT
+    records = set_action_state(records, "A", WATCHLIST_ACTION_REENTRY_WAIT)
     records = add_registration(
         records,
         "A",
         "auto",
         "scenario_unfilled:S1",
         on_date="2026-06-02",
-        classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+        action_state=WATCHLIST_ACTION_SETUP_WAIT,
     )
-    assert records["A"].classification == "reentry_watch"
+    assert records["A"].action_state == WATCHLIST_ACTION_REENTRY_WAIT
 
 
 def test_auto_registration_maturation_tag():
@@ -485,7 +533,8 @@ def test_hook_registers_qualifying_candidate(tmp_path):
     loaded = store.load()
     assert store.active_symbols(loaded) == ("A",)      # B did not qualify
     assert loaded["A"].registration_reason == f"maturation:{_MATURE}"
-    assert loaded["A"].classification == WATCHLIST_CLASSIFICATION_SETUP_WAIT
+    assert loaded["A"].classification is None
+    assert loaded["A"].action_state == WATCHLIST_ACTION_SETUP_WAIT
 
 
 def test_scan_hook_pins_exact_candidate_evidence_in_registration(tmp_path):

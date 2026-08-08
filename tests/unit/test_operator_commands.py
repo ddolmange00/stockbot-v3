@@ -39,6 +39,26 @@ def test_desk_command_persists_pending_before_writing_marker(tmp_path) -> None:
     assert json.loads(markers[0].read_text(encoding="utf-8"))["request_id"] == "req-001"
 
 
+def test_action_state_command_round_trips_in_receipt_and_marker(tmp_path) -> None:
+    state = tmp_path / "state"
+    receipt = submit_watchlist_command(
+        state,
+        action=CommandAction.SET_WATCHLIST_ACTION_STATE,
+        symbol="005930",
+        actor="desk",
+        action_state="reentry_wait",
+        request_id="req-action",
+        created_at="2026-07-30T01:00:00+00:00",
+    )
+
+    assert SurfaceCommandReceiptStore(state).load("req-action") == receipt
+    marker = json.loads(
+        next(watchlist_requests_dir(state).glob("*.json")).read_text(encoding="utf-8")
+    )
+    assert marker["action"] == "SET_WATCHLIST_ACTION_STATE"
+    assert marker["action_state"] == "reentry_wait"
+
+
 def test_watchlist_command_keeps_exact_registration_provenance_in_receipt_and_marker(
     tmp_path,
 ) -> None:

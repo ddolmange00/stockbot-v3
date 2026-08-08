@@ -656,6 +656,12 @@ function wlClassLabel(code){
   for(var i=0;i<opts.length;i++) if(opts[i].code===code) return opts[i].label;
   return String(code);          // 어휘 밖 코드(구 레코드 등)는 감추지 않고 코드 그대로 노출
 }
+function wlActionLabel(code){
+  if(!code) return '';
+  var opts=(_WLC&&_WLC.action_options)||[];
+  for(var i=0;i<opts.length;i++) if(opts[i].code===code) return opts[i].label;
+  return String(code);
+}
 function loadClassifications(){
   return fetch('/api/watchlist/classifications')
     .then(function(r){ return r.json().then(function(d){ return {st:r.status, d:d}; }); })
@@ -663,7 +669,8 @@ function loadClassifications(){
       // 응답 형상을 검사한다 — 404/오류 body 를 그대로 _WLC 에 넣으면 셀렉트만 조용히 사라지고
       // 화면은 아무 사유도 말하지 않는다(조용한 폴백 금지 §3-O②).
       var d=x.d;
-      if(x.st!==200 || !d || !(d.options instanceof Array) || !d.options.length){
+      if(x.st!==200 || !d || !(d.options instanceof Array) || !d.options.length ||
+          !(d.action_options instanceof Array) || !d.action_options.length){
         _WLC=null; _WLC_ERR='분류 어휘 응답이 올바르지 않습니다(HTTP '+x.st+') — 셀렉트를 만들지 않습니다.';
       } else { _WLC=d; _WLC_ERR=''; }
       if(SNAP && curView==='watch') renderWatch(SNAP);
@@ -3031,7 +3038,9 @@ function csRowActions(code){
   var w=findWatch(code);
   var watchBtn;
   if(w){
-    watchBtn='<span class="tag" title="이미 관심종목입니다">★ '+esc(w.classification?wlClassLabel(w.classification):'분류 없음')+'</span>';
+    watchBtn='<span class="tag" title="이미 관심종목입니다">★ '+
+      esc(w.classification?wlClassLabel(w.classification):'기업 가설 없음')+' · '+
+      esc(w.action_state?wlActionLabel(w.action_state):'행동 미정')+'</span>';
   } else {
     var dflt=(_WLC&&_WLC.core_screen_default)||'';
     // id="h-<code>" 를 붙이지 않는다 — 스캔 표의 하트가 같은 id 를 쓰고 두 뷰가 동시에 DOM 에
@@ -3683,6 +3692,8 @@ function watchAdd(code, classification, reason, explicitMarket){
   _mkts[code]=market;
   var body={symbol:code, market:market, reason:reason||'desk 수동 등록'};
   if(classification) body.classification=classification;
+  if(classification && _WLC && classification===_WLC.core_screen_default && _WLC.core_screen_action_default)
+    body.action_state=_WLC.core_screen_action_default;
   fetch('/api/watchlist/add', {method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)})
    .then(function(r){ return r.json().then(function(d){ return {st:r.status, d:d}; }); })
@@ -3709,6 +3720,17 @@ function setWatchClass(code, sel, market){
       else toast('분류 변경 실패: '+esc((x.d&&x.d.error)||('HTTP '+x.st)));
       setTimeout(refreshSnap, 1800);
    }).catch(function(){ toast('분류 변경 요청 실패(네트워크)'); });
+}
+function setWatchAction(code, sel, market){
+  var value=sel? String(sel.value||'') : '';
+  fetch('/api/watchlist/action', {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({symbol:code, market:market||marketOf(code), action_state:value})})
+   .then(function(r){ return r.json().then(function(d){ return {st:r.status, d:d}; }); })
+   .then(function(x){
+      if(x.d&&x.d.ok) toast(code+' 현재 행동 → '+(value?wlActionLabel(value):'행동 미정')+' 요청 — 워커가 반영합니다');
+      else toast('행동 변경 실패: '+esc((x.d&&x.d.error)||('HTTP '+x.st)));
+      setTimeout(refreshSnap, 1800);
+   }).catch(function(){ toast('행동 변경 요청 실패(네트워크)'); });
 }
 function removeWatch(code, market){
   if(typeof confirm==='function' && !confirm(code+' 를 관심종목에서 삭제할까요?')) return;
@@ -3745,6 +3767,18 @@ function wlClassSelectHtml(r){
   if(cur && !known) opts+='<option value="'+esc(cur)+'" selected>'+esc(cur)+'</option>';
   return '<select class="sel" onchange="event.stopPropagation();setWatchClass(\''+esc(r.symbol)+'\', this, \''+esc(r.market||'KR')+'\')" onclick="event.stopPropagation()">'+
     '<option value=""'+(cur?'':' selected')+'>분류 없음</option>'+opts+'</select>';
+}
+function wlActionSelectHtml(r){
+  if(!_WLC || !(_WLC.action_options||[]).length)
+    return '<span class="note" style="margin:0">'+esc(r.action_state||'—')+'</span>';
+  var cur=r.action_state||''; var known=false;
+  var opts=(_WLC.action_options||[]).map(function(o){
+    if(o.code===cur) known=true;
+    return '<option value="'+esc(o.code)+'"'+(o.code===cur?' selected':'')+'>'+esc(o.label)+'</option>';
+  }).join('');
+  if(cur && !known) opts+='<option value="'+esc(cur)+'" selected>'+esc(cur)+'</option>';
+  return '<select class="sel" onchange="event.stopPropagation();setWatchAction(\''+esc(r.symbol)+'\', this, \''+esc(r.market||'KR')+'\')" onclick="event.stopPropagation()">'+
+    '<option value=""'+(cur?'':' selected')+'>행동 미정</option>'+opts+'</select>';
 }
 function wlFilterChips(rows){
   var counts={}, none=0;
@@ -3811,12 +3845,12 @@ function renderWatch(s){
   if(!rows.length){
     body+=blankBlock({blank_reason:'이 분류에 해당하는 관심종목이 없습니다(필터 해제로 전체를 봅니다).'},'해당 분류 0건');
   } else {
-    body+='<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th class="l">분류</th><th class="l">등록 근거</th><th class="l">출처</th><th>현재가</th><th class="l">등록일</th><th></th></tr></thead><tbody>'+
-      rows.map(function(r){ var m=r.market||'KR'; _mkts[r.symbol]=m; return '<tr class="clickable" onclick="openMarketSymbol(\''+esc(r.symbol)+'\',\''+esc(m)+'\')"><td class="l"><span class="sym">'+esc(r.name||nm(r.symbol)||r.symbol)+'<span class="code">'+esc(r.symbol)+' · '+esc(m)+'</span></span></td><td class="l">'+wlClassSelectHtml(r)+'</td><td class="l">'+translateReason(r.registration_reason)+'</td><td class="l">'+watchOriginHtml(r)+'</td><td class="num">'+(quoteCellHtml(r.symbol,m)||((r.current_price!=null?fmtPrice(r.current_price,m):'—')+wlPriceStaleTag(r)))+'</td><td class="l">'+esc(r.registered_at||'—')+'</td><td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\', \''+esc(m)+'\')" style="font-size:18px">×</button></td></tr>'; }).join('')+
+    body+='<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th class="l">기업 가설</th><th class="l">현재 행동</th><th class="l">등록 근거</th><th class="l">출처</th><th>현재가</th><th class="l">등록일</th><th></th></tr></thead><tbody>'+
+      rows.map(function(r){ var m=r.market||'KR'; _mkts[r.symbol]=m; return '<tr class="clickable" onclick="openMarketSymbol(\''+esc(r.symbol)+'\',\''+esc(m)+'\')"><td class="l"><span class="sym">'+esc(r.name||nm(r.symbol)||r.symbol)+'<span class="code">'+esc(r.symbol)+' · '+esc(m)+'</span></span></td><td class="l">'+wlClassSelectHtml(r)+'</td><td class="l">'+wlActionSelectHtml(r)+'</td><td class="l">'+translateReason(r.registration_reason)+'</td><td class="l">'+watchOriginHtml(r)+'</td><td class="num">'+(quoteCellHtml(r.symbol,m)||((r.current_price!=null?fmtPrice(r.current_price,m):'—')+wlPriceStaleTag(r)))+'</td><td class="l">'+esc(r.registered_at||'—')+'</td><td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\', \''+esc(m)+'\')" style="font-size:18px">×</button></td></tr>'; }).join('')+
       '</tbody></table></div>';
   }
   body+='<p class="note">자동 선별 = 복합 자격 또는 유효 시나리오 미체결을 근거로 승격된 종목, 직접 등록 = 종목검색·스캔 화면에서 대표님이 추가한 종목입니다. 스캔 후보 전체는 자동 편입하지 않습니다. '+
-    '코어·유망주는 재무·사업 분석 근거가 필요하고, 좋은 자리 대기는 시나리오 무효화 또는 stale 시 자동 제거됩니다. 분류는 표시·선별 전용이며 주문에 직접 주입되지 않습니다. '+
+    '기업 가설과 현재 행동은 별도 축입니다. 코어·유망주는 익절 후 재진입 상태여도 유지되고, 기업 가설 없는 좋은 자리 대기는 시나리오 무효화 또는 stale 시 자동 제거됩니다. 두 축은 표시·선별 전용이며 주문에 직접 주입되지 않습니다. '+
     '어휘는 서버(계약)가 내려주며, 변경은 요청 마커로 나가 워커가 원장에 기록합니다 — 새로고침 뒤 반영됩니다. '+
     '심층 core 스크린에서 등록한 종목은 "코어·유망주"로 스탬프되고, 이미 분류가 있으면 덮지 않습니다.'+
     (_WLC?'':' <span style="color:var(--warn)">'+esc(_WLC_ERR||'분류 어휘를 아직 받지 못해 셀렉트를 만들지 않았습니다.')+'</span>')+'</p>'+
@@ -6731,7 +6765,8 @@ window.nav=nav; window.openAnalysis=openAnalysis; window.watchAdd=watchAdd; wind
 window.openMarketSymbol=openMarketSymbol; window.openUsCandidate=openUsCandidate;
 window.scanTab=scanTab; window.autoTab=autoTab;
 // SC-5 분류 변경·필터 · core 스크린 → 분석/관심 동선(onclick 핸들러라 전역 노출 필요).
-window.setWatchClass=setWatchClass; window.wlFilter=wlFilter; window.wlMarket=wlMarket;
+window.setWatchClass=setWatchClass; window.setWatchAction=setWatchAction;
+window.wlFilter=wlFilter; window.wlMarket=wlMarket;
 window.wlOrigin=wlOrigin; window.gotoCoreScreen=gotoCoreScreen;
 // KP-3b 편입/재목표/제거 — onclick 핸들러라 전역 노출 필요(같은 파일의 다른 script 블록에서 정의).
 window.admitToPortfolio=admitToPortfolio; window.removeTarget=removeTarget;

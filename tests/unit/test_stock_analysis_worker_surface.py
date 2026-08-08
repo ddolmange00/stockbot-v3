@@ -14,8 +14,8 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_SETUP_WAIT,
     WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
-    WATCHLIST_CLASSIFICATION_SETUP_WAIT,
 )
 from trade.shared.paths import watchlist_path
 from trade.shared.utils.atomic_json import write_json
@@ -273,7 +273,7 @@ def test_us_scan_does_not_dump_candidates_into_watchlist_and_migrates_legacy_aut
         "auto",
         "scenario_unfilled:US-S02_52W_HIGH_PULLBACK",
         on_date="2026-08-01",
-        classification=WATCHLIST_CLASSIFICATION_SETUP_WAIT,
+        action_state=WATCHLIST_ACTION_SETUP_WAIT,
     )
     rows = add_registration(
         rows,

@@ -29,7 +29,11 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+from trade.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_MONITOR,
+    WATCHLIST_ACTION_SETUP_WAIT,
+    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+)
 from trade.shared.utils.env_loader import Settings
 from trade.strategy.watchlist import (
     CURATION_WRITE_LOCK,
@@ -115,6 +119,7 @@ def _seeded_watchlist(
     *,
     source: str = "auto",
     classification: str | None = None,
+    action_state: str | None = None,
 ) -> None:
     records = add_registration(
         {},
@@ -123,6 +128,7 @@ def _seeded_watchlist(
         "screener:test",
         on_date=_NOW.date().isoformat(),
         classification=classification,
+        action_state=action_state,
     )
     store.save(records)
 
@@ -191,6 +197,7 @@ def test_abort_keeps_core_thesis_while_invalidating_only_the_trade_setup(tmp_pat
         w_store,
         source="auto",
         classification=WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+        action_state=WATCHLIST_ACTION_SETUP_WAIT,
     )
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, source="test")
     ledger = ScenarioQueueReloader(settings, store=q_store, watchlist_store=w_store)
@@ -200,6 +207,7 @@ def test_abort_keeps_core_thesis_while_invalidating_only_the_trade_setup(tmp_pat
     record = w_store.load()[_SYM]
     assert record.active is True
     assert record.classification == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+    assert record.action_state == WATCHLIST_ACTION_MONITOR
 
 
 def test_no_abort_leaves_watchlist_untouched(tmp_path: Path):

@@ -50,6 +50,7 @@ def submit_watchlist_command(
     reason: str | None = None,
     note: str | None = None,
     classification: str | None = None,
+    action_state: str | None = None,
     registration_provenance: WatchlistRegistrationProvenance | None = None,
     request_id: str | None = None,
     created_at: str | None = None,
@@ -65,6 +66,7 @@ def submit_watchlist_command(
         reason=reason,
         note=note,
         classification=classification,
+        action_state=action_state,
         registration_provenance=registration_provenance,
     )
     store = SurfaceCommandReceiptStore(root)

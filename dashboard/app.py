@@ -97,7 +97,10 @@ from trade.shared.contracts.portfolio_ledger import (
     ExitThesis,  # KP-5a 편입 계획 계약(목표가·도달 행동·무효화 조건·논지) — 검증은 계약이 소유
     PortfolioLedgerError,  # 계획 계약 위반 = 400(사유 원문 그대로)
 )
-from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+from trade.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_MONITOR,
+    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+)
 from trade.shared.paths import (
     DATA_INBOX_DIR,
     DATA_KNOWLEDGE_DIR,
@@ -142,6 +145,8 @@ from dashboard.shadow_reader import ShadowReader
 from dashboard.stock_chart_reader import StockChartReader
 from dashboard.surface_reader import (
     SurfaceReader,
+    watchlist_action_state_max_length,
+    watchlist_action_state_options,
     watchlist_classification_max_length,
     watchlist_classification_options,
 )
@@ -1085,6 +1090,22 @@ def create_app(
             return None, "classification too long"
         return code, None
 
+    def _validated_action_state(body: dict) -> tuple[str | None, str | None]:
+        raw = body.get("action_state")
+        if raw is None:
+            return None, None
+        if not isinstance(raw, str):
+            return None, "action_state must be a string"
+        code = raw.strip()
+        if not code:
+            return None, None
+        allowed = {option["code"] for option in watchlist_action_state_options()}
+        if code not in allowed:
+            return None, f"unknown action_state {code!r} — allowed: {sorted(allowed)}"
+        if len(code) > watchlist_action_state_max_length():
+            return None, "action_state too long"
+        return code, None
+
     @app.get("/api/watchlist/classifications")
     def watchlist_classifications() -> JSONResponse:
         """관심종목 분류 어휘(코드+라벨) — 화면이 자기 목록을 들지 않게 서버가 계약 어휘를 내린다.
@@ -1094,8 +1115,11 @@ def create_app(
         return JSONResponse({
             "options": watchlist_classification_options(),
             "max_length": watchlist_classification_max_length(),
+            "action_options": watchlist_action_state_options(),
+            "action_max_length": watchlist_action_state_max_length(),
             # core 스크린에서 등록할 때 찍히는 기본 분류. 화면이 코드 리터럴을 들지 않게 서버가 준다.
             "core_screen_default": WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+            "core_screen_action_default": WATCHLIST_ACTION_MONITOR,
         })
 
     @app.post("/api/watchlist/classify")
@@ -1126,6 +1150,32 @@ def create_app(
         return JSONResponse({"ok": True, "marker": marker.name, "classification": classification,
                              "market": market})
 
+    @app.post("/api/watchlist/action")
+    def watchlist_action(body: dict) -> JSONResponse:
+        """관심종목 현재 행동 **변경 요청**. 기업 가설 ``classification``은 건드리지 않는다."""
+        symbol = str(body.get("symbol") or "").strip()
+        market = str(body.get("market") or "KR").strip().upper()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        if market not in {"KR", "US"}:
+            return JSONResponse({"ok": False, "error": "market must be KR or US"}, status_code=400)
+        action_state, error = _validated_action_state(body)
+        if error:
+            return JSONResponse({"ok": False, "error": error}, status_code=400)
+        request_root = state_dir if market == "KR" else resolved_us_state_dir
+        marker = write_request(watchlist_requests_dir(request_root), {
+            "schema_version": "watchlist_request.v1",
+            "action": "SET_WATCHLIST_ACTION_STATE",
+            "symbol": symbol,
+            "market": market,
+            "action_state": action_state,
+            "requested_at_utc": datetime.now(UTC).isoformat(),
+            "source": "desk",
+        })
+        return JSONResponse({
+            "ok": True, "marker": marker.name, "action_state": action_state, "market": market,
+        })
+
     @app.post("/api/watchlist/add")
     def watchlist_add(body: dict) -> JSONResponse:
         """관심종목 수동 등록 **요청** — watchlist_requests/ 마커만 write(keyless). 소비자
@@ -1143,6 +1193,9 @@ def create_app(
         classification, error = _validated_classification(body)
         if error:
             return JSONResponse({"ok": False, "error": error}, status_code=400)
+        action_state, error = _validated_action_state(body)
+        if error:
+            return JSONResponse({"ok": False, "error": error}, status_code=400)
         request_root = state_dir if market == "KR" else resolved_us_state_dir
         marker = write_request(watchlist_requests_dir(request_root), {
             "schema_version": "watchlist_request.v1",
@@ -1151,11 +1204,17 @@ def create_app(
             "market": market,
             "reason": f"operator:desk — {reason}",
             "classification": classification,
+            "action_state": action_state,
             "requested_at_utc": datetime.now(UTC).isoformat(),
             "source": "desk",
         })
-        return JSONResponse({"ok": True, "marker": marker.name, "classification": classification,
-                             "market": market})
+        return JSONResponse({
+            "ok": True,
+            "marker": marker.name,
+            "classification": classification,
+            "action_state": action_state,
+            "market": market,
+        })
 
     @app.get("/api/indices")
     def indices() -> JSONResponse:

@@ -52,6 +52,7 @@ def test_intake_add_marker_stamps_classification_in_one_save(tmp_path: Path) -> 
     write_request(watchlist_requests_dir(state), {
         "action": "add", "symbol": "005930", "reason": "core 스크린 상위",
         "classification": "core_admission_candidate",
+        "action_state": "monitor",
     })
 
     assert consume_watchlist_requests(state, on_date="2026-08-04") == 1
@@ -59,6 +60,7 @@ def test_intake_add_marker_stamps_classification_in_one_save(tmp_path: Path) -> 
     rec = _load(state)["005930"]
     assert rec.active is True and rec.registration_source == "manual"
     assert rec.classification == "core_admission_candidate"
+    assert rec.action_state == "monitor"
 
 
 def test_intake_add_does_not_overwrite_an_existing_classification(tmp_path: Path) -> None:
@@ -95,16 +97,36 @@ def test_intake_classification_marker_sets_and_clears(tmp_path: Path) -> None:
 
     write_request(reqdir, {
         "action": "SET_WATCHLIST_CLASSIFICATION", "symbol": "005930",
-        "classification": "short_term_watch",
+        "classification": "theme_tracking",
     })
     assert consume_watchlist_requests(state, on_date="2026-08-04") == 1
-    assert _load(state)["005930"].classification == "short_term_watch"
+    assert _load(state)["005930"].classification == "theme_tracking"
 
     write_request(reqdir, {
         "action": "SET_WATCHLIST_CLASSIFICATION", "symbol": "005930", "classification": None,
     })
     assert consume_watchlist_requests(state, on_date="2026-08-04") == 1
     assert _load(state)["005930"].classification is None
+
+
+def test_intake_action_marker_changes_action_without_overwriting_core_thesis(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    reqdir = watchlist_requests_dir(state)
+    write_request(reqdir, {
+        "action": "add", "symbol": "005930", "classification": "core_admission_candidate",
+        "action_state": "monitor",
+    })
+    consume_watchlist_requests(state, on_date="2026-08-04")
+
+    write_request(reqdir, {
+        "action": "SET_WATCHLIST_ACTION_STATE", "symbol": "005930",
+        "action_state": "reentry_wait",
+    })
+    assert consume_watchlist_requests(state, on_date="2026-08-04") == 1
+
+    record = _load(state)["005930"]
+    assert record.classification == "core_admission_candidate"
+    assert record.action_state == "reentry_wait"
 
 
 def test_intake_classification_for_unwatched_symbol_is_dropped(tmp_path: Path) -> None:

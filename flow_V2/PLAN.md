@@ -280,7 +280,7 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
   Desk 스캔을 국장/미장 서브탭으로 분리하고 US 후보의 시장 identity를 분석·관심 요청까지 고정했다.
   KR의 기존 screener/maturation 큐레이션은 유지하며, US shortlist는 관심종목이 아니라 시나리오
   입력으로만 쓴다. 실제 시나리오가 등록됐지만 D-day 동안 체결되지 않은 종목만
-  `registration_source=auto`·`short_term_watch`로 승격하고 plan-stop 무효화 또는 5일 stale 시
+  `registration_source=auto`·`action_state=setup_wait`로 승격하고 plan-stop 무효화 또는 5일 stale 시
   제거한다. `core_admission_candidate`는 출처와 무관하게 stale·개별 셋업 무효화·구정책 정리에서
   존치하며, 상폐/부도급 block-risk 또는 운영자 직접 제거만 수명을 끝낸다. 종목검색·하트 등록은
   `manual`로 보존한다. 관심종목 화면은 시장과
@@ -499,13 +499,16 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
       ④밸류 마스터의 순이익 5바이트 절단 2건(005930·000660)은 그대로라 그 행 E/P 가 비어 있다.
   - [x] **SC-5 데스크 선별 화면 (2026-08-04 완료)**: 발굴 목록이 화면에서 "장기 축"으로 서고,
     선별 결과가 원장에 라벨로 남는다.
-    - **watchlist `classification` 부활**(계약 실존·소비 0 → producer→consumer 관통): 어휘 SSOT =
-      `trade/shared/contracts/watchlist.py`(`WATCHLIST_CLASSIFICATIONS` 3종 =
-      core_admission_candidate·short_term_watch·theme_tracking · 64자 상한 상수화) · 라벨 =
+    - **watchlist 두 축 분리**: `classification`은 기업 투자 가설
+      (core_admission_candidate·theme_tracking), `action_state`는 현재 행동
+      (monitor·setup_wait·accumulating·holding·trimming·reentry_wait)만 소유한다. 과거
+      `short_term_watch`·`reentry_watch` 분류는 로드 시 새 행동 축으로 마이그레이션한다. 어휘 SSOT =
+      `trade/shared/contracts/watchlist.py` · 라벨 =
       `dashboard/surface_reader.py`(표시 계층) · 배급 `GET /api/watchlist/classifications` ·
-      변경 `POST /api/watchlist/classify` → 요청 마커 → `surface_intake`
-      `SET_WATCHLIST_CLASSIFICATION`. **스토어는 자유문자열 유지**하고 어휘 검증은 요청 표면이
-      한다(구 레코드·타 표면 호환). 데스크 관심종목 표 = 분류 셀렉트 + 분류별 필터 칩 + 그룹 정렬.
+      변경 `POST /api/watchlist/classify`·`POST /api/watchlist/action` → 요청 마커 →
+      `surface_intake`. **스토어는 자유문자열 유지**하고 어휘 검증은 요청 표면이 한다
+      (구 레코드·타 표면 호환). 따라서 코어 종목도 `reentry_wait`를 동시에 가질 수 있고,
+      개별 셋업 무효화 시 기업 가설은 보존한 채 행동만 `monitor`로 되돌린다.
     - **core 스크린 등록 스탬프**: `/api/watchlist/add` 가 `classification` 을 **같은 마커**에
       싣는다(마커 2개로 쪼개면 같은 마이크로초 정렬이 uuid 로 뒤집혀 classify 가 먼저 적용→
       "활성 멤버 아님"으로 조용히 유실). 기존 분류는 **덮지 않는다**(backfill — capture_price·

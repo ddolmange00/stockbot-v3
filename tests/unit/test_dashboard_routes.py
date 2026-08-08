@@ -2598,6 +2598,7 @@ class TestDeskSurface:
 
         watch = _js_function_body(html, "renderWatch")
         assert "wlClassSelectHtml(r)" in watch, "관심종목 표에 분류 열이 없다"
+        assert "wlActionSelectHtml(r)" in watch, "기업 가설과 현재 행동이 분리되지 않았다"
         assert "wlFilterChips(all)" in watch, "분류별 필터가 없다"
         assert "wlClassOrder(" in watch, "분류별 그룹 정렬이 없다"
         assert "blankBlock(" in watch and "return '';" not in _js_own_body(html, "renderWatch")
@@ -2619,6 +2620,9 @@ class TestDeskSurface:
         assert "/api/watchlist/classify" in setter
         assert "refreshSnap" in setter, "낙관적 렌더 — 원장 반영을 확인하지 않는다"
         assert "window.setWatchClass=setWatchClass" in html
+        action_setter = _js_function_body(html, "setWatchAction")
+        assert "/api/watchlist/action" in action_setter
+        assert "window.setWatchAction=setWatchAction" in html
         assert "window.wlFilter=wlFilter" in html
 
     def test_desk_core_screen_rows_link_analysis_and_watchlist(self, client):
@@ -2639,6 +2643,7 @@ class TestDeskSurface:
         assert "/api/portfolio/jobs" not in actions and "admitToPortfolio" not in actions
         add = _js_function_body(html, "watchAdd")
         assert "body.classification=classification" in add
+        assert "body.action_state=_WLC.core_screen_action_default" in add
         assert "refreshSnap" in add, "등록 반영을 스냅샷으로 확인하지 않는다"
 
     def test_desk_scan_view_points_at_the_long_horizon_lane(self, client):
@@ -3111,6 +3116,9 @@ class TestWatchlistClassificationRoutes:
 
         assert {o["code"] for o in body["options"]} == set(WATCHLIST_CLASSIFICATIONS)
         assert all(o["label"] for o in body["options"])         # 라벨 없는 코드가 없다
+        assert {o["code"] for o in body["action_options"]} == {
+            "monitor", "setup_wait", "accumulating", "holding", "trimming", "reentry_wait",
+        }
         assert body["max_length"] == 64                          # 스토어 계약과 같은 상한
         assert body["core_screen_default"] == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
         assert client.post("/api/watchlist/classifications").status_code == 405
@@ -3142,13 +3150,39 @@ class TestWatchlistClassificationRoutes:
         consume_watchlist_requests(state_dir, on_date="2026-08-04")
         client.post(
             "/api/watchlist/classify",
-            json={"symbol": "005930", "classification": "short_term_watch"},
+            json={"symbol": "005930", "classification": "theme_tracking"},
         )
 
         assert consume_watchlist_requests(state_dir, on_date="2026-08-04") == 1
 
         records = WatchlistCurationStore(watchlist_path(state_dir)).load()
-        assert records["005930"].classification == "short_term_watch"
+        assert records["005930"].classification == "theme_tracking"
+
+    def test_action_marker_is_applied_without_overwriting_core_thesis(self, client, dirs):
+        from trade.infra.surface_intake import consume_watchlist_requests
+        from trade.shared.paths import watchlist_path
+        from trade.strategy.watchlist import WatchlistCurationStore
+
+        state_dir, _ = dirs
+        client.post(
+            "/api/watchlist/add",
+            json={
+                "symbol": "005930",
+                "classification": "core_admission_candidate",
+                "action_state": "monitor",
+            },
+        )
+        consume_watchlist_requests(state_dir, on_date="2026-08-04")
+        response = client.post(
+            "/api/watchlist/action",
+            json={"symbol": "005930", "action_state": "reentry_wait"},
+        )
+        assert response.status_code == 200
+        assert consume_watchlist_requests(state_dir, on_date="2026-08-04") == 1
+
+        record = WatchlistCurationStore(watchlist_path(state_dir)).load()["005930"]
+        assert record.classification == "core_admission_candidate"
+        assert record.action_state == "reentry_wait"
 
     def test_empty_classification_clears(self, client, dirs):
         state_dir, _ = dirs
@@ -3180,7 +3214,11 @@ class TestWatchlistClassificationRoutes:
         state_dir, _ = dirs
         res = client.post(
             "/api/watchlist/add",
-            json={"symbol": "005930", "classification": "core_admission_candidate"},
+            json={
+                "symbol": "005930",
+                "classification": "core_admission_candidate",
+                "action_state": "monitor",
+            },
         )
         assert res.status_code == 200
 
@@ -3189,6 +3227,7 @@ class TestWatchlistClassificationRoutes:
         payload = json.loads(markers[0].read_text(encoding="utf-8"))
         assert payload["action"] == "add"
         assert payload["classification"] == "core_admission_candidate"
+        assert payload["action_state"] == "monitor"
 
     def test_add_rejects_an_unknown_classification(self, client, dirs):
         state_dir, _ = dirs

@@ -200,6 +200,7 @@ from trade.shared.contracts.feed_models import (
     IndicatorFeed,
     PriceSnapshot,
 )
+from trade.shared.contracts.watchlist import WATCHLIST_ACTION_MONITOR
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar, KrTradingCalendar
@@ -256,6 +257,7 @@ from trade.strategy.watchlist import (
     is_persistent_watchlist_record,
     removal_reason_for_scenario_abort,
     remove_registration,
+    set_action_state,
 )
 from us_trade.observe.us_market_brief import load_us_event_soon
 
@@ -3473,7 +3475,9 @@ class ScenarioQueueReloader:
                     continue  # 미등록/이미 제거 — remove 는 no-op, 불필요한 save 회피
                 if is_persistent_watchlist_record(rec):
                     # 한 매매 셋업의 붕괴는 회사 투자 가설의 붕괴가 아니다. 코어는 다음 좋은
-                    # 자리를 계속 관찰하고, 명시적 block-risk/운영자 제거만 별도 경로가 처리한다.
+                    # 자리를 계속 관찰하되, 무효화된 셋업 행동은 일반 관찰로 되돌린다.
+                    records = set_action_state(records, symbol, WATCHLIST_ACTION_MONITOR)
+                    changed = True
                     continue
                 records = remove_registration(records, symbol, reason, on_date=on_date)
                 changed = True

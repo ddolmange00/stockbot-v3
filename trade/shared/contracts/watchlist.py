@@ -1,4 +1,4 @@
-"""Watchlist curation contracts — registration provenance + operator classification vocabulary."""
+"""Watchlist curation contracts — durable thesis class + current action vocabulary."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,24 +6,39 @@ from dataclasses import dataclass
 # 큐레이션 레코드의 ``classification`` 최대 길이. 스토어(:mod:`trade.strategy.watchlist`)와 표면
 # 라우트가 같은 상한을 봐야 한다 — 리터럴을 두 곳에 두면 한쪽만 늘려 저장이 조용히 거부된다.
 WATCHLIST_CLASSIFICATION_MAX_LEN = 64
+WATCHLIST_ACTION_STATE_MAX_LEN = 64
 
-# 운영자 분류 어휘(SC-5). **스토어는 자유문자열을 계속 허용**하고(구 레코드·다른 표면 호환), 이
-# 집합은 "데스크가 사용자에게 권하는 코드"의 SSOT 다 — 화면이 자기 목록을 들면 원장에 남는 코드가
-# 화면마다 갈린다(포트폴리오 REMOVE_REASONS 와 같은 규율). 표시 라벨은 표시 계층이 소유한다.
-#   · core_admission_candidate = 재무·사업 품질 근거가 있는 코어/유망주 후보
-#   · short_term_watch         = 유효 시나리오가 있었지만 좋은 진입 자리를 못 받은 감시
-#   · reentry_watch            = 계획 익절/축소 뒤 다음 진입 구조를 기다리는 재편입 후보
-#   · theme_tracking           = 테마/기술 주도주 추적(기업 품질 판정 이전 단계)
+# ``classification`` 은 **기업 투자 가설**만 소유한다. 매매 행동을 같은 필드에 넣으면 코어 종목을
+# 익절 후 재진입 대기로 바꾸는 순간 코어 가설이 사라진다. 현재 행동은 아래 ``action_state`` 축이다.
+# 스토어는 레거시/다른 표면 호환을 위해 자유문자열을 허용하고, 이 집합은 데스크 권장 어휘의 SSOT다.
 WATCHLIST_CLASSIFICATION_CORE_ADMISSION = "core_admission_candidate"
-WATCHLIST_CLASSIFICATION_SETUP_WAIT = "short_term_watch"
-WATCHLIST_CLASSIFICATION_REENTRY = "reentry_watch"
 WATCHLIST_CLASSIFICATION_THEME = "theme_tracking"
 WATCHLIST_CLASSIFICATIONS = frozenset({
     WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
-    WATCHLIST_CLASSIFICATION_SETUP_WAIT,
-    WATCHLIST_CLASSIFICATION_REENTRY,
     WATCHLIST_CLASSIFICATION_THEME,
 })
+
+# ``action_state`` 는 지금 다음에 할 행동을 소유한다. 포지션 원장의 체결 사실을 대체하지 않으며,
+# 관심종목 큐레이션/의사결정 표면에서만 쓰인다.
+WATCHLIST_ACTION_MONITOR = "monitor"
+WATCHLIST_ACTION_SETUP_WAIT = "setup_wait"
+WATCHLIST_ACTION_ACCUMULATING = "accumulating"
+WATCHLIST_ACTION_HOLDING = "holding"
+WATCHLIST_ACTION_TRIMMING = "trimming"
+WATCHLIST_ACTION_REENTRY_WAIT = "reentry_wait"
+WATCHLIST_ACTION_STATES = frozenset({
+    WATCHLIST_ACTION_MONITOR,
+    WATCHLIST_ACTION_SETUP_WAIT,
+    WATCHLIST_ACTION_ACCUMULATING,
+    WATCHLIST_ACTION_HOLDING,
+    WATCHLIST_ACTION_TRIMMING,
+    WATCHLIST_ACTION_REENTRY_WAIT,
+})
+
+# v1 원장 호환 전용. 과거에는 행동이 classification 축에 저장됐다. 새 레코드 생산자는 사용 금지하고
+# WatchlistRecord.from_dict 가 새 축으로 옮긴다.
+WATCHLIST_LEGACY_CLASSIFICATION_SETUP_WAIT = "short_term_watch"
+WATCHLIST_LEGACY_CLASSIFICATION_REENTRY = "reentry_watch"
 
 
 class WatchlistProvenanceError(ValueError):
@@ -121,12 +136,20 @@ class WatchlistRegistrationProvenance:
 
 
 __all__ = [
+    "WATCHLIST_ACTION_ACCUMULATING",
+    "WATCHLIST_ACTION_HOLDING",
+    "WATCHLIST_ACTION_MONITOR",
+    "WATCHLIST_ACTION_REENTRY_WAIT",
+    "WATCHLIST_ACTION_SETUP_WAIT",
+    "WATCHLIST_ACTION_STATES",
+    "WATCHLIST_ACTION_STATE_MAX_LEN",
+    "WATCHLIST_ACTION_TRIMMING",
     "WATCHLIST_CLASSIFICATIONS",
     "WATCHLIST_CLASSIFICATION_CORE_ADMISSION",
     "WATCHLIST_CLASSIFICATION_MAX_LEN",
-    "WATCHLIST_CLASSIFICATION_REENTRY",
-    "WATCHLIST_CLASSIFICATION_SETUP_WAIT",
     "WATCHLIST_CLASSIFICATION_THEME",
+    "WATCHLIST_LEGACY_CLASSIFICATION_REENTRY",
+    "WATCHLIST_LEGACY_CLASSIFICATION_SETUP_WAIT",
     "WatchlistProvenanceError",
     "WatchlistRegistrationProvenance",
 ]

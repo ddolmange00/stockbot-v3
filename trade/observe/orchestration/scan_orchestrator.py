@@ -129,7 +129,7 @@ from trade.strategy.watchlist import (
     WatchlistPolicy,
     WatchlistRecord,
     add_registration,
-    auto_classification_for_reason,
+    auto_action_state_for_reason,
     evaluate_auto_registration,
     evaluate_removal,
     prune,
@@ -1222,7 +1222,7 @@ def _update_watchlist_curation(
                         records, cand.symbol, "auto", reason, on_date=trading_date,
                         capture_price=cap,
                         scan_strategy=getattr(cand, "scan_strategy", None),
-                        classification=auto_classification_for_reason(reason),
+                        action_state=auto_action_state_for_reason(reason),
                         registration_provenance=registration_provenance,
                     )
 
