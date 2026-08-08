@@ -22,7 +22,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 
 
 def _cand() -> CandidateItem:
@@ -37,7 +37,7 @@ def _cand() -> CandidateItem:
 
 
 def _snap(price: float) -> PriceSnapshot:
-    return PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=price)
+    return PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=price)
 
 
 def _partition(tmp_path, *, entered_at: datetime = _NOW, exited_at: datetime = _NOW):
@@ -50,7 +50,7 @@ def _partition(tmp_path, *, entered_at: datetime = _NOW, exited_at: datetime = _
 
 
 def test_build_digest_empty_is_honest():
-    text = build_digest(summarize_shadow_trades([]), "2026-06-27", "거버너: 상태 파일 없음")
+    text = build_digest(summarize_shadow_trades([]), "2026-06-26", "거버너: 상태 파일 없음")
     assert "청산 0" in text
     # 빈 집합 = net 미완전 → gross fallback 라벨(구 "비용 미배선" 거짓 라벨 제거). net 을 사칭 안 함.
     assert "gross fallback(net 불완전)" in text
@@ -62,24 +62,24 @@ def test_build_digest_net_present_shows_net_primary(tmp_path):
     """청산 1건(net 보유) → digest 가 net 주 기준·gross 병기, 거짓 "비용 미배선" 라벨 없음(F1)."""
     log_dir = _partition(tmp_path)
     summary = summarize_shadow_trades(load_shadow_closed_trades(log_dir))
-    text = build_digest(summary, "2026-06-27", "거버너: kill=off")
+    text = build_digest(summary, "2026-06-26", "거버너: kill=off")
     assert "평균 net R" in text
     assert "누적 net" in text and "gross" in text  # net 주 기준 + gross 병기
     assert "비용 미배선" not in text and "gross fallback" not in text
     text = build_digest(
-        summarize_shadow_trades([]), "2026-06-27", "거버너: kill=off · auto-kill —"
+        summarize_shadow_trades([]), "2026-06-26", "거버너: kill=off · auto-kill —"
     )
-    assert "일일 요약 2026-06-27" in text
+    assert "일일 요약 2026-06-26" in text
 
 
 def test_main_stdout_only_no_env_file(tmp_path, capsys):
     _partition(tmp_path)
     rc = main([
-        "--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-27",
+        "--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-26",
     ])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "[SHADOW] 일일 요약 2026-06-27" in out
+    assert "[SHADOW] 일일 요약 2026-06-26" in out
     assert "청산 1" in out
     assert "S01_orb" in out  # 전략별 라인(strategy_id)
     assert "종목별 복기(원장 측정값)" in out
@@ -92,7 +92,7 @@ def test_daily_digest_reports_current_open_positions_alongside_today_closes(tmp_
     open_book = ShadowBook(log_dir, run_id="counterfactual-open")
     open_book.consider_entry(
         _cand(), _snap(72000.0), would_trigger=True,
-        now=datetime(2026, 6, 27, 2, 0, tzinfo=UTC),
+        now=datetime(2026, 6, 26, 2, 0, tzinfo=UTC),
     )
     # 원장에만 ENTRY가 남고 shadow_book에는 없는 구 orphan은 현재 오픈으로
     # 세면 안 된다. 실운영 2026-07-22: 원장 OPEN 8 vs book 관리 3.
@@ -107,7 +107,7 @@ def test_daily_digest_reports_current_open_positions_alongside_today_closes(tmp_
         fh.write(json.dumps(orphan) + "\n")
 
     rc = main([
-        "--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-27",
+        "--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-26",
     ])
 
     assert rc == 0
@@ -120,11 +120,11 @@ def test_main_attributes_overnight_swing_to_exit_date(tmp_path, capsys):
     _partition(
         tmp_path,
         entered_at=datetime(2026, 6, 26, 6, 0, tzinfo=UTC),
-        exited_at=datetime(2026, 6, 27, 1, 0, tzinfo=UTC),
+        exited_at=datetime(2026, 6, 26, 1, 0, tzinfo=UTC),
     )
 
     rc = main([
-        "--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-27",
+        "--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-26",
     ])
 
     assert rc == 0
@@ -133,7 +133,7 @@ def test_main_attributes_overnight_swing_to_exit_date(tmp_path, capsys):
 
 def test_main_empty_partition_exit_zero(tmp_path, capsys):
     # trade_events 부재(휴장/무체결) → 빈 요약·exit 0
-    rc = main(["--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-27"])
+    rc = main(["--log-root", str(tmp_path), "--state-root", str(tmp_path), "--date", "2026-06-26"])
     assert rc == 0
     assert "청산 0" in capsys.readouterr().out
 
@@ -154,7 +154,7 @@ def test_digest_delivery_records_terminal_success(tmp_path):
         _Notifier(),
         "digest",
         receipt_path=tmp_path / "delivery_receipts.jsonl",
-        message_id="daily-digest:counterfactual:2026-06-27",
+        message_id="daily-digest:counterfactual:2026-06-26",
         max_attempts=3,
         sleep_fn=lambda _s: None,
     )
@@ -176,7 +176,7 @@ def test_digest_delivery_does_not_resend_a_terminal_message_id(tmp_path):
 
     notifier = _Notifier()
     receipt_path = tmp_path / "delivery_receipts.jsonl"
-    message_id = "daily-digest:counterfactual:2026-06-27"
+    message_id = "daily-digest:counterfactual:2026-06-26"
     assert _deliver_digest(notifier, "digest", receipt_path=receipt_path, message_id=message_id)
     assert _deliver_digest(notifier, "digest", receipt_path=receipt_path, message_id=message_id)
 
@@ -202,7 +202,7 @@ def test_digest_delivery_retries_then_records_failure(tmp_path):
         notifier,
         "digest",
         receipt_path=tmp_path / "delivery_receipts.jsonl",
-        message_id="daily-digest:counterfactual:2026-06-27",
+        message_id="daily-digest:counterfactual:2026-06-26",
         max_attempts=3,
         sleep_fn=lambda _s: None,
     )
@@ -228,7 +228,7 @@ def test_digest_delivery_retry_success_preserves_failed_attempt_evidence(tmp_pat
         _Notifier(),
         "digest",
         receipt_path=path,
-        message_id="daily-digest:counterfactual:2026-06-27",
+        message_id="daily-digest:counterfactual:2026-06-26",
         max_attempts=3,
         sleep_fn=lambda _s: None,
     )
@@ -252,7 +252,7 @@ def test_digest_delivery_records_exception_attempts_without_raising(tmp_path):
         _Notifier(),
         "digest",
         receipt_path=receipt_path,
-        message_id="daily-digest:counterfactual:2026-06-27",
+        message_id="daily-digest:counterfactual:2026-06-26",
         max_attempts=2,
         sleep_fn=lambda _s: None,
     )

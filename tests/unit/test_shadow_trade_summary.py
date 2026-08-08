@@ -22,9 +22,9 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN = "counterfactual-20260627010000-ab12"
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN = "counterfactual-20260626010000-ab12"
 
 
 def _cand(symbol="005930", *, stop=70000.0, playbook="INTRADAY_ORB") -> CandidateItem:
@@ -209,4 +209,4 @@ def test_entry_date_attribution(tmp_path):
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     trades = load_shadow_closed_trades(_log_dir)
-    assert entry_date(trades[0]) == "2026-06-27"
+    assert entry_date(trades[0]) == "2026-06-26"

@@ -21,6 +21,7 @@ to_data_quality()가 winning-status 심볼 목록을 실어 단일-결함 입력
 """
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -28,6 +29,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from trade.application.build_chart_series import build_chart_series
+from trade.application.chart_series_store import ChartSeriesStore
 from trade.entry.scenario_intake import scenarios_from_candidates
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
 from trade.learn.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
@@ -68,7 +71,15 @@ from trade.shared.contracts.candidate_schema import (
     DataQuality,
     parse_candidate_file,
 )
+from trade.shared.contracts.company_analysis import SupplySnapshot
 from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.instrument_evidence import (
+    CandidateEvidence,
+    EvidenceHealth,
+    RejectEvidence,
+    ScanRunEvidence,
+    SourceEvidence,
+)
 from trade.shared.contracts.scanner_models import (
     BarData,
     RankedCandidate,
@@ -76,6 +87,7 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
+from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
 from trade.shared.paths import watch_marks_path
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
@@ -102,7 +114,7 @@ from trade.strategy.signals.enrich import (
     ShortInterestProvider,
     SupplyFlowProvider,
 )
-from trade.strategy.signals.enrich.enrich_runner import EnrichContext, run_enrichers
+from trade.strategy.signals.enrich.enrich_runner import EnrichContext, EnricherError, run_enrichers
 from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
 from trade.strategy.signals.event.news_velocity import NewsArticleRow, extract_theme_keywords
 from trade.strategy.signals.flow_signals.close_strength import compute_close_strength
@@ -248,6 +260,7 @@ def run_scan(
     screener_thresholds: ScreenerThresholds | None = None,
     risk_budget_krw: float | None = None,
     account_equity: float | None = None,
+    chart_series_store: ChartSeriesStore | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -294,6 +307,7 @@ def run_scan(
     """
     if run_id is None:
         run_id = new_run_id()
+    scan_started_at = now_iso or utc_now_iso()
 
     raw = provider.get_universe_bars(market, trading_date)
     resolved_expected_bar_date = (
@@ -428,6 +442,7 @@ def run_scan(
     # 없으면(측정/미주입) 빈 리스트라 루프가 종전과 동일(byte-identical).
     scored: list[ScoredCandidate] = []
     scored_seed: list[ScoredCandidate] = []
+    enrichment_failures: dict[str, tuple[str, str]] = {}
     for sc in [*scouts, *seed_scouts]:
         classified = classify(sc, classifier_params)
         # A1: theme leader 판정용 당일 거래대금(reject/universe 와 동일 basis) + fresh 뉴스 키워드 수집.
@@ -492,9 +507,20 @@ def run_scan(
                 engine_toggle,
             )
         except Exception as exc:   # soft enrichment must never abort candidate production
+            if isinstance(exc, EnricherError):
+                enrichment_failures[sc.symbol] = (exc.enricher_name, exc.cause_type)
+                error_type = exc.cause_type
+            else:
+                enrichment_failures[sc.symbol] = ("unknown", type(exc).__name__)
+                error_type = type(exc).__name__
             log.warning(
                 "soft_enrichment_failed",
-                extra={"symbol": sc.symbol, "error_type": type(exc).__name__, "error": str(exc)},
+                extra={
+                    "symbol": sc.symbol,
+                    "enricher": enrichment_failures[sc.symbol][0],
+                    "error_type": error_type,
+                    "error": str(exc),
+                },
             )
         # S3b-1: swing measurement vote(완료 일봉 → connors_rsi 등 raw·votes 무관·unconditional·편향 차단).
         # votes=[]·랭킹 무기여(byte-identity)·snapshot 측정 채널이 소비. fail-soft(측정이 production 막지 않게).
@@ -625,11 +651,16 @@ def run_scan(
                 # NEVER loses the breadth cohort. board_context_provider=None → all four inputs None
                 # → build_market_context output is byte-identical to the breadth-only stage.
                 kospi_bars = kosdaq_bars = kospi_flow = kosdaq_flow = None
+                kospi_flow_source = kosdaq_flow_source = None
                 if board_context_provider is not None:
                     kospi_bars = board_context_provider.get_index_bars("KOSPI")
                     kosdaq_bars = board_context_provider.get_index_bars("KOSDAQ")
                     kospi_flow = board_context_provider.get_investor_flow("KOSPI")
                     kosdaq_flow = board_context_provider.get_investor_flow("KOSDAQ")
+                    flow_provenance = getattr(board_context_provider, "provenance", {})
+                    if isinstance(flow_provenance, dict):
+                        kospi_flow_source = flow_provenance.get("KOSPI")
+                        kosdaq_flow_source = flow_provenance.get("KOSDAQ")
                 market_context_dict = build_market_context(
                     snap,
                     asof_session=trading_date,
@@ -638,6 +669,8 @@ def run_scan(
                     kosdaq_index_bars=kosdaq_bars,
                     kospi_flow_days=kospi_flow,
                     kosdaq_flow_days=kosdaq_flow,
+                    kospi_flow_source=kospi_flow_source,
+                    kosdaq_flow_source=kosdaq_flow_source,
                 ).to_dict()
                 log.info(
                     "market_breadth_regime",
@@ -669,6 +702,180 @@ def run_scan(
     else:
         ranked_for_write = ranked
 
+    scan_completed_at = now_iso or utc_now_iso()
+    pit_cutoff = now_iso or scan_completed_at
+    git_revision = current_git_sha()
+    generator_revision = f"git:{git_revision}" if git_revision else "git:unavailable"
+    health = {
+        "OK": EvidenceHealth.LIVE,
+        "WARN": EvidenceHealth.STALE,
+        "STALE": EvidenceHealth.STALE,
+        "CORRUPT": EvidenceHealth.BROKEN,
+    }.get(quality.status, EvidenceHealth.BROKEN)
+    source_revision = None
+    bar_dates = sorted({bar.trading_date for bar in raw.values() if bar.trading_date})
+    if bar_dates:
+        source_revision = f"bars:{provider.name}:{bar_dates[-1]}"
+    source_error = None if health is not EvidenceHealth.BROKEN else f"DATA_QUALITY_{quality.status}"
+    source_blank = None if health is not EvidenceHealth.BROKEN else "provider data failed quality validation"
+    provider_evidence = SourceEvidence(
+        source=provider.name,
+        revision=source_revision,
+        as_of=pit_cutoff,
+        health=health,
+        coverage=(len(clean) / len(universe)) if universe else 0.0,
+        blank_reason=source_blank,
+        error_code=source_error,
+    )
+    reject_evidence: list[RejectEvidence] = []
+    for stage, count in (
+        ("UNIVERSE_FILTER", len(raw) - len(universe)),
+        ("DATA_QUALITY", len(dirty)),
+        ("SCOUT_SCORE", len(clean) - len(scout_symbols)),
+    ):
+        if count > 0:
+            reject_evidence.append(
+                RejectEvidence(stage=stage, reason_code="NOT_PASSED", count=count)
+            )
+    failure_counts: dict[tuple[str, str], int] = {}
+    for enricher_name, reason_code in enrichment_failures.values():
+        key = (enricher_name, reason_code)
+        failure_counts[key] = failure_counts.get(key, 0) + 1
+    for (enricher_name, reason_code), count in sorted(failure_counts.items()):
+        reject_evidence.append(RejectEvidence(
+            stage=f"ENRICHER:{enricher_name}", reason_code=reason_code, count=count
+        ))
+    scan_run_evidence = ScanRunEvidence(
+        scan_run_id=run_id,
+        market=market,
+        scan_profile=scan_profile or scan_mode.lower(),
+        pit_cutoff=pit_cutoff,
+        started_at=scan_started_at,
+        completed_at=scan_completed_at,
+        generator_revision=generator_revision,
+        universe_count=len(raw),
+        filtered_count=len(universe),
+        scout_count=len(scout_symbols),
+        candidate_count=len(ranked_for_write),  # writer가 quarantine/seed 반영 실제 count로 finalize
+        providers=(provider_evidence,),
+        rejects=tuple(reject_evidence),
+    )
+    candidate_evidence_by_symbol: dict[str, CandidateEvidence] = {}
+    chart_series_by_symbol = {}
+    capabilities = getattr(provider, "capabilities", frozenset())
+    for ranked_item in ranked_for_write:
+        item_bar = ranked_item.scored.classified.scout.bar
+        symbol = ranked_item.scored.classified.scout.symbol
+        history = ranked_item.scored.classified.completed_daily_history
+        chart_series = None
+        if chart_series_store is not None and history:
+            chart_series = build_chart_series(
+                symbol=symbol,
+                market=market,
+                interval="1d",
+                adjusted=True,
+                timezone="Asia/Seoul" if market == "KR" else "UTC",
+                session="KRX_REGULAR" if market == "KR" else f"{market}_REGULAR",
+                source=f"{provider.name}_daily_history",
+                as_of=pit_cutoff,
+                gap_count=None,
+                bars=history,
+            )
+            chart_series_by_symbol[symbol] = chart_series
+        votes = frozenset(ranked_item.engine_votes)
+        if WATCHLIST_SEED_TAG in votes:
+            origin = "WATCHLIST_SEED"
+        elif REALTIME_SEED_TAG in votes:
+            origin = "REALTIME_SEED"
+        else:
+            origin = "UNIVERSE_SCAN"
+        missing: list[str] = []
+        if "minute_bars" not in capabilities and intraday_provider is None:
+            missing.append("minute_bars")
+        if fundamentals_provider is None:
+            missing.append("fundamentals")
+        if disclosure_provider is None:
+            missing.append("disclosures")
+        failure = enrichment_failures.get(ranked_item.scored.classified.scout.symbol)
+        candidate_rejects: tuple[RejectEvidence, ...] = ()
+        if failure is not None:
+            enricher_name, reason_code = failure
+            capability = {
+                "fundamentals": "fundamentals",
+                "dart_disclosure": "disclosures",
+                "intraday_signals": "minute_bars",
+            }.get(enricher_name, f"enricher:{enricher_name}")
+            missing.append(capability)
+            candidate_rejects = (RejectEvidence(
+                stage=f"ENRICHER:{enricher_name}", reason_code=reason_code, count=1
+            ),)
+        supply_snapshot = None
+        peek_supply = getattr(supply_provider, "peek_investor_flows", None)
+        cached_supply = peek_supply(symbol, trading_date) if callable(peek_supply) else None
+        if cached_supply is not None:
+            supply_rows, supply_source = cached_supply
+            usable_rows = [
+                row
+                for row in supply_rows
+                if isinstance(getattr(row, "date", None), str)
+                and len(row.date) == 8
+                and row.date.isdigit()
+                and row.date <= trading_date.replace("-", "")
+            ]
+            if usable_rows:
+                latest_supply = max(usable_rows, key=lambda row: row.date)
+                foreign = (
+                    float(latest_supply.foreign_net)
+                    if math.isfinite(latest_supply.foreign_net)
+                    else None
+                )
+                institution = (
+                    float(latest_supply.inst_net)
+                    if math.isfinite(latest_supply.inst_net)
+                    else None
+                )
+                if foreign is not None or institution is not None:
+                    source_unit = "KIS_TR_PBMN" if supply_source == "kis" else "KRW"
+                    supply_revision = "candidate_supply_" + hashlib.sha256(
+                        (
+                            f"{symbol}|{latest_supply.date}|{supply_source}|"
+                            f"{foreign}|{institution}|{source_unit}"
+                        ).encode()
+                    ).hexdigest()[:24]
+                    supply_snapshot = SupplySnapshot(
+                        data_date=(
+                            f"{latest_supply.date[:4]}-{latest_supply.date[4:6]}-"
+                            f"{latest_supply.date[6:8]}"
+                        ),
+                        observed_at=scan_completed_at,
+                        source_unit=source_unit,
+                        source_revision=supply_revision,
+                        foreign_net_buy=foreign,
+                        institution_net_buy=institution,
+                    )
+        candidate_evidence_by_symbol[symbol] = CandidateEvidence(
+            candidate_id=f"{run_id}:{symbol}",
+            scan_run_id=run_id,
+            symbol=symbol,
+            market=market,
+            selection_rank=ranked_item.rank,
+            display_rank=ranked_item.rank,  # writer가 실제 기록 순서로 finalize
+            origin=origin,
+            pit_cutoff=pit_cutoff,
+            feature_revision=generator_revision,
+            bar_revision=(
+                chart_series.bar_set_id if chart_series is not None
+                else f"{provider.name}:{item_bar.symbol}:{item_bar.trading_date}"
+            ),
+            supply_snapshot=(supply_snapshot.to_dict() if supply_snapshot is not None else None),
+            missing_capabilities=tuple(dict.fromkeys(missing)),
+            rejects=candidate_rejects,
+        )
+
+    if chart_series_store is not None:
+        for series in chart_series_by_symbol.values():
+            chart_series_store.save(series)
+
     write_result = write_candidate_file(
         ranked_for_write,
         trading_date,
@@ -684,6 +891,8 @@ def run_scan(
         market_context=market_context_dict,  # flow/03: breadth superset (market_regime 병행 유지)
         news_digest=build_news_digest(theme_news, ranked_for_write),  # W2: 봇이 실참조한 뉴스 기록
         thesis_store=thesis_store,     # 1b-2: prior thesis(state/days/text)를 후보에 stamp(쓰기 후 W3 갱신)
+        scan_run_evidence=scan_run_evidence,
+        candidate_evidence_by_symbol=candidate_evidence_by_symbol,
     )
     path = write_result.path  # §5b-C: written_count는 ScanReport.candidate_count(파일 기록 수)에 사용
 
@@ -995,10 +1204,24 @@ def _update_watchlist_curation(
                     if cap is None and bars is not None:
                         bar = bars.get(cand.symbol)
                         cap = bar.close if bar is not None else None
+                    candidate_evidence = getattr(cand, "candidate_evidence", None)
+                    registration_provenance = (
+                        WatchlistRegistrationProvenance(
+                            source_context="AUTO_SCAN",
+                            symbol=candidate_evidence.symbol,
+                            market=candidate_evidence.market,
+                            candidate_id=candidate_evidence.candidate_id,
+                            scan_run_id=candidate_evidence.scan_run_id,
+                            bar_revision=candidate_evidence.bar_revision,
+                            feature_revision=candidate_evidence.feature_revision,
+                        )
+                        if candidate_evidence is not None else None
+                    )
                     records = add_registration(
                         records, cand.symbol, "auto", reason, on_date=trading_date,
                         capture_price=cap,
                         scan_strategy=getattr(cand, "scan_strategy", None),
+                        registration_provenance=registration_provenance,
                     )
 
             # 2) 제거: block-risk(source 무관 즉시) / stale(자동만). stale_days = 오늘 - last_seen.

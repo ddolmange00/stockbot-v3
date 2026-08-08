@@ -3,14 +3,21 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from trade.infra.runtime.runtime_manifest import (
+    DESIRED_MANAGE_ONLY,
+    RuntimeIdentity,
     mark_runtime_stopped,
     update_runtime_component,
+    update_runtime_desired_state,
     write_runtime_running,
 )
 from trade.infra.runtime.runtime_watchdog import run_watchdog_once
 from trade.shared.utils.atomic_json import read_json_or_none
 
 _NOW = datetime(2026, 7, 21, 3, 0, tzinfo=UTC)
+_IDENTITY = RuntimeIdentity(
+    code_digest="code-a", config_digest="config-a", schema_digest="schema-a",
+    dependency_digest="deps-a", strategy_roster_digest="roster-a",
+)
 
 
 def _running(tmp_path):
@@ -23,6 +30,7 @@ def _running(tmp_path):
         expected_loops=("observe",),
         expected_threads=("scan",),
         now_utc="2026-07-21T02:00:00+00:00",
+        identity=_IDENTITY,
     )
 
 
@@ -58,6 +66,49 @@ def test_desired_stopped_never_restarts(tmp_path):
 
     assert result.status == "stopped"
     assert calls == []
+
+
+def test_manage_only_runtime_is_still_supervised_and_restarted_if_dead(tmp_path):
+    _running(tmp_path)
+    update_runtime_desired_state(tmp_path, desired_state=DESIRED_MANAGE_ONLY)
+    calls: list[int] = []
+
+    result = run_watchdog_once(
+        tmp_path, now=_NOW, identity_alive=lambda _m: False,
+        heartbeat_reader=lambda _loop: None,
+        restart=lambda: calls.append(1) or True,
+    )
+
+    assert result.status == "restarted"
+    assert calls == [1]
+
+
+def test_damaged_control_request_is_fail_closed_without_killing_watchdog(tmp_path):
+    from trade.infra.runtime import runtime_watchdog as mod
+
+    request_dir = tmp_path / "runtime_control" / "requests"
+    request_dir.mkdir(parents=True)
+    (request_dir / "poison.json").write_text("{damaged", encoding="utf-8")
+
+    handled, error = mod._consume_runtime_controls_safely(tmp_path)
+
+    assert handled == 0
+    assert error == "runtime control ledger unreadable: JSONDecodeError"
+    health = read_json_or_none(tmp_path / "runtime_control_health.json")
+    assert health["status"] == "ERROR"
+    assert read_json_or_none(tmp_path / "entry_pause.json") is None
+
+    _running(tmp_path)
+    result = run_watchdog_once(
+        tmp_path,
+        now=_NOW,
+        identity_alive=lambda _m: True,
+        heartbeat_reader=lambda _loop: {
+            "pid": 123, "status": "running", "at_utc": _NOW.isoformat(),
+        },
+        restart=lambda: False,
+    )
+    assert result.status == "healthy"
 
 
 def test_live_process_with_stale_heartbeat_alerts_but_does_not_force_restart(tmp_path):
@@ -106,6 +157,7 @@ def test_healthy_runtime_replaces_stale_restart_result_in_durable_state(tmp_path
     assert result.status == "healthy"
     state = read_json_or_none(tmp_path / "runtime_watchdog.json")
     assert state["last_result"] == "healthy"
+    assert state["updated_at_utc"] == _NOW.isoformat()
 
 
 def test_old_boot_heartbeat_is_not_accepted_as_current_health(tmp_path):
@@ -191,6 +243,7 @@ def test_restart_command_requires_new_live_manifest(tmp_path):
         process_started_at_utc="2026-07-21T03:00:00+00:00",
         expected_loops=("observe",),
         expected_threads=("scan",),
+        identity=_IDENTITY,
         now_utc="2026-07-21T03:00:00+00:00",
     )
     manifests = iter((old, new))
@@ -204,6 +257,40 @@ def test_restart_command_requires_new_live_manifest(tmp_path):
         sleep_fn=lambda _s: None,
         verify_attempts=2,
     ) is True
+
+
+def test_controlled_stop_signals_exact_pid_and_requires_observed_death(tmp_path):
+    from trade.infra.runtime import runtime_watchdog as mod
+
+    manifest = _running(tmp_path)
+    alive = iter((True, False))
+    signals = []
+
+    stopped, detail = mod._stop_runtime_and_verify(
+        manifest, identity_alive=lambda _m: next(alive),
+        signal_sender=lambda pid, sig: signals.append((pid, sig)),
+        sleep_fn=lambda _seconds: None,
+    )
+
+    assert stopped is True
+    assert signals and signals[0][0] == manifest.pid
+    assert "stopped" in detail
+
+
+def test_shadow_exposure_counts_are_read_from_partitioned_durable_book(tmp_path):
+    from trade.infra.runtime import runtime_watchdog as mod
+    from trade.shared.utils.atomic_json import write_json
+
+    manifest = _running(tmp_path)
+    log_root = tmp_path / "ledger"
+    write_json(log_root / "counterfactual" / "shadow_book.json", {
+        "positions": {"p1": {}, "p2": {}},
+        "pending_limits": {"l1": {}}, "plans": {"plan1": {}},
+    })
+
+    assert mod._durable_exposure_counts(
+        tmp_path, manifest, log_root=log_root,
+    ) == (2, 2)
 
 
 def test_restart_command_exit_zero_is_failure_when_process_does_not_persist(tmp_path):

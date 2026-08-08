@@ -49,9 +49,11 @@ _WINDOW_UPPER = KR_SESSION_COMPLETE
 class CloseConfirmParams:
     """레벨 이탈 종가확정 게이트(prior-first — env 노출·shadow forward 조정).
 
-    ``window``: 종가확정 판정을 여는 KST 시각(prior 15:20 = 접속매매 종료). **상한 미강제(의도·검수
-    MINOR 문서 lock)**: 15:30 이후 관측가는 확정 종가라 오히려 더 정확한 판정 입력이며, 노출 상한은
-    observe 플리스트 max-runtime(≈15:30 종료)이 담당. 익일 아침 폴은 <15:20이라 자연 차단. env
+    ``window``: 종가확정 판정을 여는 KST 시각(prior 15:20 = 접속매매 종료). 이 decider 자체는 상한을
+    두지 않으며(15:30 이후 관측가 = 확정 종가라 더 정확한 판정 입력), 노출 상한은 호출자 관리 창이
+    강제한다 — SH-10(2026-08-03)부터 shadow 관리 step 전체가 [09:00, 15:40) 세션 게이트 뒤라 이
+    판정도 15:40 에 닫힌다(구 서술 "상한 미강제·observe max-runtime 담당"은 그 게이트 도입으로 폐기).
+    익일 아침 폴은 <15:20이라 자연 차단. env
     ``CLOSE_CONFIRM_WINDOW``("1520")로 조정 — [15:20, 15:30) 범위(마감 동시호가 구간).
     ``break_buffer_pct``: 구조 레벨 아래로 얼마나 마감해야 이탈로 볼지(prior 0.5% =
     invalidation.py support_break_buffer_pct·decide_support_lost 버퍼와 동일 축·이원화 회피).

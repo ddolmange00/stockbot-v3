@@ -16,6 +16,8 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.contracts.instrument_evidence import CandidateEvidence
+from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
 from trade.shared.paths import DATA_STATE_DIR, watchlist_path
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.ranking.screeners import SCREENER_TAGS
@@ -29,6 +31,8 @@ from trade.strategy.watchlist import (
     evaluate_removal,
     prune,
     remove_registration,
+    set_classification,
+    update_note,
 )
 
 _SCREENER = SCREENER_TAGS[0]                          # "SCREENER_SWING_QUALITY"
@@ -163,6 +167,68 @@ def test_add_stamps_scan_strategy_and_preserves_first():
     assert recs4["B"].scan_strategy is None
 
 
+def test_registration_provenance_roundtrips_and_first_identity_is_immutable():
+    first = WatchlistRegistrationProvenance(
+        source_context="DISCOVER",
+        symbol="005930",
+        market="KR",
+        candidate_id="scan-1:005930",
+        scan_run_id="scan-1",
+        bar_revision="bars_111111111111111111111111",
+        feature_revision="features.rev1",
+        workspace_id="workspace-1",
+        analysis_id="analysis-1",
+        analysis_revision="analysis.rev1",
+        evidence_set_id="evidence-1",
+    )
+    later = WatchlistRegistrationProvenance(
+        source_context="AUTO",
+        symbol="005930",
+        market="KR",
+        scenario_id="scenario-2",
+        scenario_revision="scenario.rev2",
+    )
+
+    records = add_registration(
+        {}, "005930", "manual", "review", on_date="2026-07-30",
+        registration_provenance=first,
+    )
+    touched = add_registration(
+        records, "005930", "manual", "review again", on_date="2026-07-31",
+        registration_provenance=later,
+    )
+
+    assert touched["005930"].registration_provenance == first
+    assert WatchlistRecord.from_dict(touched["005930"].to_dict()).registration_provenance == first
+
+
+def test_registration_provenance_rejects_partial_candidate_identity():
+    with pytest.raises(ValueError, match="candidate identity"):
+        WatchlistRegistrationProvenance(
+            source_context="DISCOVER",
+            symbol="005930",
+            market="KR",
+            candidate_id="scan-1:005930",
+        )
+
+
+def test_watchlist_record_rejects_cross_symbol_registration_provenance():
+    provenance = WatchlistRegistrationProvenance(
+        source_context="DISCOVER",
+        symbol="000660",
+        market="KR",
+        candidate_id="scan-1:000660",
+        scan_run_id="scan-1",
+        bar_revision="bars_111111111111111111111111",
+    )
+
+    with pytest.raises(WatchlistStoreError, match="provenance symbol"):
+        add_registration(
+            {}, "005930", "manual", "review", on_date="2026-07-30",
+            registration_provenance=provenance,
+        )
+
+
 def test_capture_price_roundtrip():
     rec = add_registration({}, "A", "auto", "x", on_date="2026-06-01", capture_price=100.0)["A"]
     from trade.strategy.watchlist import WatchlistRecord
@@ -192,6 +258,30 @@ def test_remove_already_inactive_is_noop():
     recs = remove_registration(recs, "A", "gone", on_date="2026-06-08")
     again = remove_registration(recs, "A", "gone-again", on_date="2026-06-09")
     assert again["A"].removed_at == "2026-06-08"        # unchanged
+
+
+def test_manual_note_and_classification_round_trip_without_changing_membership(tmp_path):
+    recs = add_registration({}, "A", "manual", "review", on_date="2026-06-01")
+    recs = update_note(recs, "A", "실적 발표 후 재검토")
+    recs = set_classification(recs, "A", "earnings_watch")
+
+    assert recs["A"].active is True
+    assert recs["A"].user_note == "실적 발표 후 재검토"
+    assert recs["A"].classification == "earnings_watch"
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    store.save(recs)
+    assert store.load()["A"] == recs["A"]
+
+
+def test_note_or_classification_requires_existing_active_membership():
+    with pytest.raises(WatchlistStoreError):
+        update_note({}, "A", "note")
+    inactive = remove_registration(
+        add_registration({}, "A", "manual", "review", on_date="2026-06-01"),
+        "A", "done", on_date="2026-06-02",
+    )
+    with pytest.raises(WatchlistStoreError):
+        set_classification(inactive, "A", "x")
 
 
 def test_prune_drops_only_past_retention():
@@ -297,7 +387,7 @@ def test_policy_retention_must_exceed_stale():
 # ── 스캔 훅 (_update_watchlist_curation) — 실 candidate 파일 경로 ─────────────────
 
 
-def _cand_item(symbol, *, votes=(), ctx=80.0):
+def _cand_item(symbol, *, votes=(), ctx=80.0, evidence=None):
     return CandidateItem(
         symbol=symbol,
         rank=1,
@@ -311,6 +401,7 @@ def _cand_item(symbol, *, votes=(), ctx=80.0):
         activation_required=("level_respect",),
         risk_flags=(),
         engine_votes=tuple(votes),
+        candidate_evidence=evidence,
     )
 
 
@@ -336,6 +427,36 @@ def test_hook_registers_qualifying_candidate(tmp_path):
     loaded = store.load()
     assert store.active_symbols(loaded) == ("A",)      # B did not qualify
     assert loaded["A"].registration_reason == f"maturation:{_MATURE}"
+
+
+def test_scan_hook_pins_exact_candidate_evidence_in_registration(tmp_path):
+    evidence = CandidateEvidence(
+        candidate_id="scan-1:A",
+        scan_run_id="scan-1",
+        symbol="A",
+        market="KR",
+        selection_rank=1,
+        display_rank=1,
+        origin="universe",
+        pit_cutoff="2026-06-01T06:00:00+00:00",
+        feature_revision="features.rev1",
+        bar_revision="bars_111111111111111111111111",
+    )
+    cpath = tmp_path / "cand.json"
+    _write_candidate_file(
+        cpath, "2026-06-01", [_cand_item("A", votes=(_MATURE,), evidence=evidence)]
+    )
+
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    _update_watchlist_curation(store, cpath, policy=None, run_id="r1")
+
+    provenance = store.load()["A"].registration_provenance
+    assert provenance is not None
+    assert provenance.source_context == "AUTO_SCAN"
+    assert provenance.candidate_id == "scan-1:A"
+    assert provenance.scan_run_id == "scan-1"
+    assert provenance.bar_revision == "bars_111111111111111111111111"
+    assert provenance.feature_revision == "features.rev1"
 
 
 def test_hook_stale_removes_when_symbol_stops_qualifying(tmp_path):

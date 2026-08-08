@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -13,8 +14,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from trade.infra.delivery_receipt import record_delivery_receipt
+from trade.infra.runtime.control_requests import (
+    consume_runtime_control_requests,
+    validate_arm_against_evaluations,
+)
 from trade.infra.runtime.heartbeat import read_heartbeat
 from trade.infra.runtime.runtime_manifest import (
+    DESIRED_MANAGE_ONLY,
     DESIRED_RUNNING,
     RuntimeManifest,
     read_runtime_manifest,
@@ -44,6 +50,36 @@ def watchdog_state_path(state_root: str | Path) -> Path:
 
 def watchdog_alert_state_path(state_root: str | Path) -> Path:
     return Path(state_root).resolve() / "runtime_watchdog_alert.json"
+
+
+def runtime_control_health_path(state_root: str | Path) -> Path:
+    return Path(state_root).resolve() / "runtime_control_health.json"
+
+
+def _consume_runtime_controls_safely(
+    state_root: str | Path,
+    **kwargs: object,
+) -> tuple[int, str | None]:
+    """Keep supervision alive while a damaged control ledger remains fail-closed."""
+    try:
+        handled = consume_runtime_control_requests(state_root, **kwargs)
+    except (*JSON_STATE_READ_ERRORS, KeyError) as exc:
+        detail = f"runtime control ledger unreadable: {type(exc).__name__}"
+        write_json(runtime_control_health_path(state_root), {
+            "schema": "runtime_control_health.v1",
+            "status": "ERROR",
+            "detail": detail,
+            "at_utc": utc_now().isoformat(),
+        })
+        log.error("runtime_control_consume_failed", extra={"error": type(exc).__name__})
+        return 0, detail
+    write_json(runtime_control_health_path(state_root), {
+        "schema": "runtime_control_health.v1",
+        "status": "HEALTHY",
+        "handled": handled,
+        "at_utc": utc_now().isoformat(),
+    })
+    return handled, None
 
 
 def _alert_already_sent(state_root: str | Path, incident: str) -> bool:
@@ -96,6 +132,7 @@ def _write_state(
     *,
     halted: bool,
     last_result: str,
+    updated_at: datetime,
 ) -> None:
     write_json(
         watchdog_state_path(state_root),
@@ -104,6 +141,7 @@ def _write_state(
             "attempts": [value.isoformat() for value in attempts],
             "halted": halted,
             "last_result": last_result,
+            "updated_at_utc": updated_at.astimezone(UTC).isoformat(),
         },
     )
 
@@ -156,9 +194,11 @@ def run_watchdog_once(
         return WatchdogResult("manifest_unknown", "active runtime manifest missing or corrupt")
     cutoff = now.astimezone(UTC).timestamp() - restart_window_sec
     attempts = [value for value in _read_attempts(state_root) if value.timestamp() >= cutoff]
-    if manifest.desired_state != DESIRED_RUNNING:
+    if manifest.desired_state not in (DESIRED_RUNNING, DESIRED_MANAGE_ONLY):
         result = WatchdogResult("stopped", "operator requested stopped state")
-        _write_state(state_root, attempts, halted=False, last_result=result.status)
+        _write_state(
+            state_root, attempts, halted=False, last_result=result.status, updated_at=now,
+        )
         return result
     if identity_alive(manifest):
         result = _heartbeat_status(
@@ -167,11 +207,15 @@ def run_watchdog_once(
             now=now,
             stale_after_sec=stale_after_sec,
         )
-        _write_state(state_root, attempts, halted=False, last_result=result.status)
+        _write_state(
+            state_root, attempts, halted=False, last_result=result.status, updated_at=now,
+        )
         return result
 
     if len(attempts) >= max_restarts:
-        _write_state(state_root, attempts, halted=True, last_result="breaker_open")
+        _write_state(
+            state_root, attempts, halted=True, last_result="breaker_open", updated_at=now,
+        )
         return WatchdogResult(
             "halted",
             f"restart breaker open ({len(attempts)}/{max_restarts} in window)",
@@ -179,10 +223,12 @@ def run_watchdog_once(
         )
     # 시도 사실을 재기동보다 먼저 atomic 기록한다. watchdog 자체가 죽어도 breaker 회계가 뒤로 가지 않는다.
     attempts.append(now.astimezone(UTC))
-    _write_state(state_root, attempts, halted=False, last_result="attempt_recorded")
+    _write_state(
+        state_root, attempts, halted=False, last_result="attempt_recorded", updated_at=now,
+    )
     succeeded = bool(restart())
     status = "restarted" if succeeded else "restart_failed"
-    _write_state(state_root, attempts, halted=False, last_result=status)
+    _write_state(state_root, attempts, halted=False, last_result=status, updated_at=now)
     return WatchdogResult(status, "dead runtime restart attempted", len(attempts))
 
 
@@ -250,6 +296,65 @@ def _restart_runtime_and_verify(
     return False
 
 
+def _stop_runtime_and_verify(
+    manifest: RuntimeManifest,
+    *,
+    identity_alive: Callable[[RuntimeManifest], bool] = _process_identity_alive,
+    signal_sender: Callable[[int, int], None] = os.kill,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    verify_attempts: int = 40,
+    verify_interval_sec: float = 0.25,
+) -> tuple[bool, str]:
+    """Gracefully stop only the exact manifest process; never escalate to SIGKILL."""
+    if not identity_alive(manifest):
+        return True, "runtime identity already absent"
+    try:
+        signal_sender(manifest.pid, signal.SIGINT)
+    except OSError as exc:
+        return False, f"SIGINT failed: {type(exc).__name__}"
+    for _ in range(max(1, verify_attempts)):
+        if not identity_alive(manifest):
+            return True, "runtime identity stopped after SIGINT"
+        sleep_fn(max(0.0, verify_interval_sec))
+    return False, "runtime identity still alive after graceful SIGINT window"
+
+
+def _durable_exposure_counts(
+    state_root: str | Path,
+    manifest: RuntimeManifest | None,
+    *,
+    log_root: str | Path | None = None,
+) -> tuple[int | None, int | None]:
+    """Return only exposure counts proven by the active mode's durable state."""
+    if manifest is None:
+        return None, None
+    root = Path(state_root).resolve()
+    if manifest.mode == "shadow":
+        if log_root is None:
+            book_path = root / "shadow_book.json"
+        else:
+            from trade.infra.runtime.run_mode import RunMode, resolve_partition
+
+            book_path = resolve_partition(
+                RunMode.COUNTERFACTUAL, state_root=root, log_root=log_root,
+            ).log_dir / "shadow_book.json"
+        try:
+            raw = read_json_or_none(book_path)
+        except JSON_STATE_READ_ERRORS:
+            return None, None
+        if not isinstance(raw, dict):
+            return None, None
+        positions = raw.get("positions")
+        pending_limits = raw.get("pending_limits")
+        plans = raw.get("plans")
+        if not all(isinstance(value, dict) for value in (positions, pending_limits, plans)):
+            return None, None
+        return len(positions), len(pending_limits) + len(plans)
+    # live runtime_state does not prove broker-side working SELL orders. Refuse STOP rather than
+    # treating a local empty map as flat; a broker-backed exposure probe remains required.
+    return None, None
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="bounded STOCKBOT runtime hard-death watchdog")
     parser.add_argument("--env-file", required=True)
@@ -283,6 +388,30 @@ def main(argv: list[str] | None = None) -> None:
 
         def _restart() -> bool:
             return _restart_runtime_and_verify(root, state_root)
+
+        active_before_control = read_runtime_manifest(state_root)
+        from trade.shared.paths import DATA_LEDGER_DIR
+
+        open_positions, working_orders = _durable_exposure_counts(
+            state_root,
+            active_before_control,
+            log_root=settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR,
+        )
+        _consume_runtime_controls_safely(
+            state_root,
+            now_utc=utc_now().isoformat(),
+            open_position_count=open_positions,
+            working_order_count=working_orders,
+            validate_arm=lambda request: validate_arm_against_evaluations(
+                state_root, request, now_utc=utc_now().isoformat(),
+            ),
+            cohort_gate_wired=True,
+            start_runtime=lambda: (
+                (ok := _restart()),
+                "new runtime observed" if ok else "new runtime not observed",
+            ),
+            stop_runtime=lambda manifest: _stop_runtime_and_verify(manifest),
+        )
 
         result = run_watchdog_once(
             state_root,

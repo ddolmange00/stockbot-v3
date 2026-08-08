@@ -11,8 +11,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import trade.strategy.watchlist as wl
+from trade.application.operator_commands import submit_watchlist_command
+from trade.infra.surface_command_receipts import (
+    CommandAction,
+    CommandReceiptStatus,
+    SurfaceCommandReceiptStore,
+)
 from trade.infra.surface_intake import consume_watchlist_requests
 from trade.infra.surface_requests import write_request
+from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
 from trade.shared.paths import watchlist_path, watchlist_requests_dir
 from trade.strategy.watchlist import WatchlistCurationStore
 
@@ -33,6 +40,85 @@ def test_intake_add_marker_registers_manual(tmp_path: Path) -> None:
     assert rec.registration_source == "manual"
     assert rec.registered_at == "2026-06-15"   # on_date reflected
     assert "지지선" in rec.registration_reason
+
+
+def test_intake_add_marker_stamps_classification_in_one_save(tmp_path: Path) -> None:
+    """SC-5: 등록 요청이 실은 분류가 **같은 마커·같은 save** 로 찍힌다.
+
+    마커를 add/classify 둘로 쪼개면 같은 마이크로초에 쓰인 두 파일의 정렬이 uuid 로 뒤집힐 때
+    classify 가 먼저 적용돼 "활성 멤버 아님"으로 조용히 버려진다 — 그래서 한 마커로 묶는다.
+    """
+    state = tmp_path / "state"
+    write_request(watchlist_requests_dir(state), {
+        "action": "add", "symbol": "005930", "reason": "core 스크린 상위",
+        "classification": "core_admission_candidate",
+    })
+
+    assert consume_watchlist_requests(state, on_date="2026-08-04") == 1
+
+    rec = _load(state)["005930"]
+    assert rec.active is True and rec.registration_source == "manual"
+    assert rec.classification == "core_admission_candidate"
+
+
+def test_intake_add_does_not_overwrite_an_existing_classification(tmp_path: Path) -> None:
+    """재등록(하트 재클릭)이 운영자가 손으로 바꾼 분류를 되돌리지 않는다(backfill 규율).
+
+    capture_price/scan_strategy 의 "첫 등록 provenance 보존" 규율과 같은 축이다.
+    """
+    state = tmp_path / "state"
+    reqdir = watchlist_requests_dir(state)
+    write_request(reqdir, {"action": "add", "symbol": "005930", "reason": "r"})
+    consume_watchlist_requests(state, on_date="2026-08-03")
+    write_request(reqdir, {
+        "action": "SET_WATCHLIST_CLASSIFICATION", "symbol": "005930",
+        "classification": "theme_tracking",
+    })
+    consume_watchlist_requests(state, on_date="2026-08-03")
+    assert _load(state)["005930"].classification == "theme_tracking"
+
+    write_request(reqdir, {
+        "action": "add", "symbol": "005930", "reason": "core 스크린 상위",
+        "classification": "core_admission_candidate",
+    })
+    consume_watchlist_requests(state, on_date="2026-08-04")
+
+    assert _load(state)["005930"].classification == "theme_tracking"
+
+
+def test_intake_classification_marker_sets_and_clears(tmp_path: Path) -> None:
+    """SC-5 데스크 셀렉트 경로: 분류 지정 → 해제(빈 값)가 원장에 그대로 반영된다."""
+    state = tmp_path / "state"
+    reqdir = watchlist_requests_dir(state)
+    write_request(reqdir, {"action": "add", "symbol": "005930", "reason": "r"})
+    consume_watchlist_requests(state, on_date="2026-08-04")
+
+    write_request(reqdir, {
+        "action": "SET_WATCHLIST_CLASSIFICATION", "symbol": "005930",
+        "classification": "short_term_watch",
+    })
+    assert consume_watchlist_requests(state, on_date="2026-08-04") == 1
+    assert _load(state)["005930"].classification == "short_term_watch"
+
+    write_request(reqdir, {
+        "action": "SET_WATCHLIST_CLASSIFICATION", "symbol": "005930", "classification": None,
+    })
+    assert consume_watchlist_requests(state, on_date="2026-08-04") == 1
+    assert _load(state)["005930"].classification is None
+
+
+def test_intake_classification_for_unwatched_symbol_is_dropped(tmp_path: Path) -> None:
+    """활성 멤버가 아닌 종목의 분류 요청은 스토어를 건드리지 않고 drop(마커도 남기지 않는다)."""
+    state = tmp_path / "state"
+    reqdir = watchlist_requests_dir(state)
+    write_request(reqdir, {
+        "action": "SET_WATCHLIST_CLASSIFICATION", "symbol": "005930",
+        "classification": "theme_tracking",
+    })
+
+    assert consume_watchlist_requests(state, on_date="2026-08-04") == 0
+    assert not watchlist_path(state).exists()
+    assert not list(reqdir.glob("*.json"))
 
 
 def test_intake_remove_marker_deactivates(tmp_path: Path) -> None:
@@ -114,3 +200,145 @@ def test_intake_save_failure_requeues_drained_requests(tmp_path: Path, monkeypat
     rec = _load(state)["005930"]
     assert rec.active is True
     assert rec.registration_source == "manual"
+
+
+def test_typed_request_applies_effect_then_terminal_receipt(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    submit_watchlist_command(
+        state,
+        action=CommandAction.ADD_WATCHLIST,
+        symbol="005930",
+        actor="desk",
+        reason="분석 통과",
+        request_id="req-typed",
+        created_at="2026-07-30T01:00:00+00:00",
+    )
+
+    assert consume_watchlist_requests(state, on_date="2026-07-30") == 1
+
+    assert _load(state)["005930"].active is True
+    receipt = SurfaceCommandReceiptStore(state).load("req-typed")
+    assert receipt is not None
+    assert receipt.status is CommandReceiptStatus.APPLIED
+    assert not list(watchlist_requests_dir(state).glob("*.json"))
+
+
+def test_typed_add_persists_exact_registration_provenance_to_watchlist(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    provenance = WatchlistRegistrationProvenance(
+        source_context="COMPANY_ANALYSIS",
+        symbol="005930",
+        market="KR",
+        workspace_id="workspace-1",
+        analysis_id="analysis-1",
+        analysis_revision="analysis.rev1",
+        evidence_set_id="evidence-1",
+    )
+    submit_watchlist_command(
+        state,
+        action=CommandAction.ADD_WATCHLIST,
+        symbol="005930",
+        actor="desk",
+        registration_provenance=provenance,
+        request_id="req-provenance",
+        created_at="2026-07-30T01:00:00+00:00",
+    )
+
+    assert consume_watchlist_requests(state, on_date="2026-07-30") == 1
+    assert _load(state)["005930"].registration_provenance == provenance
+
+
+def test_terminal_request_id_does_not_apply_effect_twice(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    receipt = submit_watchlist_command(
+        state,
+        action=CommandAction.ADD_WATCHLIST,
+        symbol="005930",
+        actor="desk",
+        request_id="req-once",
+        created_at="2026-07-30T01:00:00+00:00",
+    )
+    consume_watchlist_requests(state, on_date="2026-07-30")
+    write_request(watchlist_requests_dir(state), receipt.to_dict())
+
+    assert consume_watchlist_requests(state, on_date="2026-07-31") == 0
+    assert _load(state)["005930"].last_seen == "2026-07-30"
+
+
+def test_typed_invalid_update_is_rejected_without_membership_effect(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    submit_watchlist_command(
+        state,
+        action=CommandAction.UPDATE_WATCHLIST_NOTE,
+        symbol="005930",
+        actor="desk",
+        note="없는 종목 메모",
+        request_id="req-reject",
+        created_at="2026-07-30T01:00:00+00:00",
+    )
+
+    assert consume_watchlist_requests(state, on_date="2026-07-30") == 0
+    receipt = SurfaceCommandReceiptStore(state).load("req-reject")
+    assert receipt is not None and receipt.status is CommandReceiptStatus.REJECTED
+    assert _load(state) == {}
+
+
+def test_terminal_receipt_write_failure_keeps_marker_for_idempotent_retry(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import trade.infra.surface_command_receipts as receipt_module
+
+    state = tmp_path / "state"
+    submit_watchlist_command(
+        state,
+        action=CommandAction.ADD_WATCHLIST,
+        symbol="005930",
+        actor="desk",
+        request_id="req-retry",
+        created_at="2026-07-30T01:00:00+00:00",
+    )
+    original_write = receipt_module.write_json
+
+    def fail_terminal(path, payload):
+        if payload.get("status") == "APPLIED":
+            raise OSError("receipt disk full")
+        return original_write(path, payload)
+
+    monkeypatch.setattr(receipt_module, "write_json", fail_terminal)
+    assert consume_watchlist_requests(state, on_date="2026-07-30") == 0
+    assert _load(state)["005930"].active is True
+    assert SurfaceCommandReceiptStore(state).load("req-retry").status is CommandReceiptStatus.PENDING
+    assert len(list(watchlist_requests_dir(state).glob("*.json"))) == 1
+
+    monkeypatch.undo()
+    assert consume_watchlist_requests(state, on_date="2026-07-31") == 1
+    assert _load(state)["005930"].last_seen == "2026-07-30"
+    assert SurfaceCommandReceiptStore(state).load("req-retry").status is CommandReceiptStatus.APPLIED
+
+
+def test_remove_watchlist_only_does_not_mutate_scenario_or_position_artifacts(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir(parents=True)
+    WatchlistCurationStore(watchlist_path(state)).save({
+        "005930": wl.add_registration(
+            {}, "005930", "manual", "review", on_date="2026-07-29"
+        )["005930"]
+    })
+    scenario_path = state / "scenario_queue.json"
+    position_path = state / "runtime_state.json"
+    scenario_path.write_bytes(b'{"scenario":"must-stay-byte-identical"}')
+    position_path.write_bytes(b'{"position":"must-stay-byte-identical"}')
+    before = (scenario_path.read_bytes(), position_path.read_bytes())
+    submit_watchlist_command(
+        state,
+        action=CommandAction.REMOVE_WATCHLIST,
+        symbol="005930",
+        actor="desk",
+        request_id="req-remove-only",
+        created_at="2026-07-30T01:00:00+00:00",
+    )
+
+    assert consume_watchlist_requests(state, on_date="2026-07-30") == 1
+
+    assert _load(state)["005930"].active is False
+    assert (scenario_path.read_bytes(), position_path.read_bytes()) == before

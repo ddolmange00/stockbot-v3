@@ -111,7 +111,7 @@ class PolicyLineage:
         return lineage
 
 
-def _config_hash(settings: Settings) -> str:
+def public_config_hash(settings: Settings) -> str:
     # Persist only the digest, never raw settings.  Excluding secret-bearing keys avoids turning a
     # low-entropy token/account value into an offline comparison oracle.  All other env values are
     # deliberately included: an unknown new trading knob must split cohorts by default rather than
@@ -146,7 +146,7 @@ def resolve_policy_lineage(
 
     root = Path(state_root)
     path = root / _FILENAME
-    config_hash = _config_hash(settings)
+    config_hash = public_config_hash(settings)
     if path.exists():
         try:
             prior_raw = read_json_or_none(path)

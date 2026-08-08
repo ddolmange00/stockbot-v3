@@ -30,12 +30,24 @@ same-day disk cache keyed on that footer date avoids re-hammering nasdaqtrader.c
 from __future__ import annotations
 
 import logging
+import re
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
+
+from us_trade.observe.providers.kis_us_symbol_master import (
+    KisUsSymbolName,
+    load_kis_us_symbol_names,
+)
+
 logger = logging.getLogger(__name__)
+
+US_UNIVERSE_MASTER_SCHEMA = "us_universe_master.v1"
+US_UNIVERSE_FILTER_REVISION = "common_stock_name_markers.v3"
 
 NASDAQ_LISTED_URL = "https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt"
 OTHER_LISTED_URL = "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt"
@@ -48,6 +60,10 @@ _OTHER_EXCHANGE = {"A": "AMEX", "N": "NYSE", "P": "ARCA", "Z": "BATS", "V": "IEX
 # daily history is thin/absent and Yahoo uses different conventions (-UN/-WT), so exclude, don't
 # convert. A single trailing letter NOT in this set (BRK.A/BRK.B) is a class share → hyphenate.
 _SPECIAL_DOT_SUFFIXES = frozenset({"U", "W", "R", "WS", "WI", "WD", "RT", "UN"})
+_NON_COMMON_DESCRIPTOR_RE = re.compile(
+    r"\b(?:warrants?|rights?)\b|\bnotes due\b|closed end fund|^units?\.?$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -129,6 +145,17 @@ def _classify_symbol(raw: str) -> str | None:
     return s
 
 
+def _is_non_common_security_name(name: str) -> bool:
+    """NASDAQ 파일의 ``Security Name`` 설명부로 무분리 비주식 심볼을 제거한다.
+
+    AACIW 같은 붙임문자 warrant/right는 점 구분자가 없어 심볼 문법만으로 보통주와 구분되지
+    않는다. 거래소 명칭의 마지막 `` - `` 뒤 설명부가 Warrant/Right/Unit/상장채/폐쇄형펀드인
+    경우만 자른다. 회사명 본문에 우연히 같은 단어가 있는 종목은 건드리지 않는다.
+    """
+    _head, separator, descriptor = str(name or "").rpartition(" - ")
+    return bool(separator and _NON_COMMON_DESCRIPTOR_RE.search(descriptor))
+
+
 def _parse_file(
     text: str,
     *,
@@ -156,6 +183,9 @@ def _parse_file(
         is_etf = cols[etf_idx].strip().upper() == "Y"
         if params.exclude_etf and is_etf:
             counts["dropped_etf"] = counts.get("dropped_etf", 0) + 1
+            continue
+        if _is_non_common_security_name(cols[name_idx].strip()):
+            counts["dropped_special"] = counts.get("dropped_special", 0) + 1
             continue
         raw_symbol = cols[symbol_idx].strip()
         yf_symbol = _classify_symbol(raw_symbol)
@@ -222,3 +252,98 @@ def load_nasdaq_universe(
         counts.get("dropped_etf", 0), counts.get("dropped_special", 0),
     )
     return NasdaqUniverse(symbols=tuple(deduped), counts=counts)
+
+
+def refresh_us_universe_master(
+    master_path: Path,
+    *,
+    cache_dir: Path | None = None,
+    params: UsUniverseParams | None = None,
+    http_get: Callable[[str], str] = _http_get,
+    today_yyyymmdd: str | None = None,
+    now: datetime | None = None,
+    korean_name_loader: Callable[[], dict[str, KisUsSymbolName | dict[str, str]]] = (
+        load_kis_us_symbol_names
+    ),
+) -> dict:
+    """Write the search-facing US universe master (symbol/name/exchange) and return it.
+
+    Why a normalized master instead of letting the reader parse the listing files: the Desk
+    (``dashboard/``) is a KEYLESS, network-free projection that must not import ``us_trade``
+    (``dashboard/us_shadow_perf_reader.py`` boundary note) and must never block a search request
+    on a nasdaqtrader.com download. So the producer/consumer split copies the KR pattern exactly
+    — the scanner writes ``kis_sector_master.json`` and ``dashboard.universe_reader`` reads it.
+
+    Same-day no-op: when the master already carries today's ``source_date`` it is returned from
+    disk untouched (0 downloads). The listing-file cache under ``cache_dir`` is the same one the
+    US scan uses, so a scan and this refresh share one download per day.
+    """
+    stamp = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    existing = read_json_or_none(master_path)
+    if (
+        isinstance(existing, dict)
+        and existing.get("schema_version") == US_UNIVERSE_MASTER_SCHEMA
+        and today_yyyymmdd is not None
+        and existing.get("source_date") == today_yyyymmdd
+        and isinstance(existing.get("symbols"), list)
+        and isinstance(existing.get("korean_names"), dict)
+        and existing.get("filter_revision") == US_UNIVERSE_FILTER_REVISION
+    ):
+        return existing
+
+    universe = load_nasdaq_universe(
+        params or UsUniverseParams(),
+        cache_dir=cache_dir,
+        http_get=http_get,
+        today_yyyymmdd=today_yyyymmdd,
+    )
+    korean_names = korean_name_loader()
+
+    def _name_fields(symbol: str) -> dict[str, str]:
+        item = korean_names.get(symbol)
+        if isinstance(item, KisUsSymbolName):
+            return {"name_ko": item.name_ko, "name_en": item.name_en}
+        if isinstance(item, dict):
+            return {
+                "name_ko": str(item.get("name_ko") or "").strip(),
+                "name_en": str(item.get("name_en") or "").strip(),
+            }
+        return {"name_ko": "", "name_en": ""}
+
+    matched = sum(1 for item in universe.symbols if item.symbol in korean_names)
+    nasdaq_total = sum(1 for item in universe.symbols if item.exchange == "NASDAQ")
+    nasdaq_matched = sum(
+        1 for item in universe.symbols
+        if item.exchange == "NASDAQ" and item.symbol in korean_names
+    )
+    document = {
+        "schema_version": US_UNIVERSE_MASTER_SCHEMA,
+        "source": "nasdaqtrader_symbol_directory",
+        "source_date": today_yyyymmdd,
+        "filter_revision": US_UNIVERSE_FILTER_REVISION,
+        "fetched_at_utc": stamp.isoformat(),
+        "counts": universe.counts,
+        "korean_names": {
+            "status": "OBSERVED",
+            "source": "kis_public_overseas_symbol_master",
+            "matched": matched,
+            "unmatched": len(universe.symbols) - matched,
+            "coverage_pct": round(matched / len(universe.symbols) * 100, 2)
+            if universe.symbols else 0.0,
+            "nasdaq_matched": nasdaq_matched,
+            "nasdaq_unmatched": nasdaq_total - nasdaq_matched,
+            "nasdaq_coverage_pct": round(nasdaq_matched / nasdaq_total * 100, 2)
+            if nasdaq_total else 0.0,
+        },
+        "symbols": [
+            {
+                "symbol": item.symbol,
+                "name": item.security_name,
+                **_name_fields(item.symbol),
+                "exchange": item.exchange,
+            }
+            for item in universe.symbols
+        ],
+    }
+    write_json(master_path, document)
+    return document

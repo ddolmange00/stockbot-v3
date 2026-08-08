@@ -164,6 +164,32 @@ class Settings:
         return iter(self._values)
 
 
+def parse_env_text(text: str, *, source: str) -> Settings:
+    """Parse explicit dotenv text without opening another path.
+
+    This entry point lets credential-isolated callers validate and read a file from one
+    ``O_NOFOLLOW`` descriptor before parsing it. Values are never included in errors.
+    """
+    if not isinstance(text, str):
+        raise EnvLoadError("env content must be text")
+    values: dict[str, str] = {}
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" not in stripped:
+            raise EnvLoadError(f"{source}:{lineno}: missing '='")
+        key, _, raw_val = stripped.partition("=")
+        key = key.strip()
+        if not key:
+            raise EnvLoadError(f"{source}:{lineno}: empty key")
+        try:
+            values[key] = _parse_env_value(raw_val)
+        except ValueError as exc:
+            raise EnvLoadError(f"{source}:{lineno}: {exc}") from exc
+    return Settings(values, source=source)
+
+
 def load_env(env_file: str | Path) -> Settings:
     """Parse an env file from the given explicit path.
 
@@ -177,25 +203,11 @@ def load_env(env_file: str | Path) -> Settings:
     if not path.exists():
         raise EnvLoadError(f"env file not found: {path}")
 
-    values: dict[str, str] = {}
-    with path.open(encoding="utf-8") as fh:
-        for lineno, line in enumerate(fh, 1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if "=" not in stripped:
-                raise EnvLoadError(f"{path}:{lineno}: missing '='")   # no value echo
-            key, _, raw_val = stripped.partition("=")
-            key = key.strip()
-            if not key:
-                raise EnvLoadError(f"{path}:{lineno}: empty key")
-            try:
-                values[key] = _parse_env_value(raw_val)
-            except ValueError as exc:
-                # line context only — never echo the (possibly secret) value
-                raise EnvLoadError(f"{path}:{lineno}: {exc}") from exc
-
-    return Settings(values, source=str(path))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise EnvLoadError(f"env file is not UTF-8: {path}") from exc
+    return parse_env_text(text, source=str(path))
 
 
 # ---------------------------------------------------------------------------

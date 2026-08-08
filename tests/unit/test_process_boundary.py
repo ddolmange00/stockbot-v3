@@ -21,6 +21,22 @@ Four one-way invariants, static AST guards:
 This replaces the pre-S6 v3_trader↛v3_discord + trader↛thesis-store guards: the scanner and trader
 are now ONE process (trade core), so those cross-process boundaries no longer exist — the meaningful
 boundary is now core ↛ (separate) discord surface. Static scans — no import side effects.
+
+2026-08-01 — curses Desk(``surface/desk/``) 은퇴로 Desk 표면이 웹(dashboard/) 하나가 됐다. desk 전용
+가드 4종은 삭제가 아니라 **웹 기준으로 재조준**했다: 런처의 봇 기동 형태
+(``test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher``) · 코어가 표면을 import 하지
+않음(``test_trade_core_imports_no_operator_surface_except_the_telegram_sink`` — 구 desk 전용 가드의
+일반화) · 스냅샷 reader 단일 소유(``test_web_desk_reads_one_snapshot_through_a_single_reader_owner``) ·
+프로세스 시그널/셸 금지(``test_web_desk_cannot_signal_processes_or_run_a_shell``).
+
+2026-08-03 대표님 지시("앱 켜면 그냥 자동매매 배선 없이 ... 내가 자동매매 앱에서 on 누르면 그제서야
+자동매매 시작")로 러너 수명의 **소유자가 앱 런처에서 데스크 토글로 이관**됐다. 그래서 프로세스
+기동 가드가 두 개다 — 둘 다 "러너는 공식 런처(``scripts/restart_bot.sh``) 위임으로만 산다"는 같은
+불변식을 지킨다:
+  - ``test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher`` — 앱 런처(opt-in
+    ``--with-runner`` 경로)의 기동 형태 + 종료 능력 없음.
+  - ``test_dashboard_controls_the_runner_only_through_the_official_launcher`` — 데스크 토글
+    (``POST /api/control/bot``)의 기동/정지 형태. 러너 모듈 직접 spawn·전체 정지·sweep 금지.
 """
 from __future__ import annotations
 
@@ -32,6 +48,9 @@ _TRADE_CORE_ROOT = _REPO_ROOT / "trade"
 _DISCORD_SURFACE_ROOT = _REPO_ROOT / "surface" / "discord"
 _DASHBOARD_ROOT = _REPO_ROOT / "dashboard"
 _TELEGRAM_SINK_ROOT = _REPO_ROOT / "surface" / "telegram"
+# 2026-08-01: curses Desk(surface/desk/) 은퇴 — Desk 표면 = 웹(dashboard/). 구 desk 전용 가드는
+# 스캔 대상이 사라져 vacuous 해지므로 아래에서 dashboard 기준으로 재조준했다(삭제 아님).
+_WEB_DESK_LAUNCHER = _REPO_ROOT / "scripts" / "ops" / "stock_desk.py"
 
 # order-path package prefixes the keyless surface must never import (execution + risk, incl.
 # ``trade.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
@@ -49,6 +68,14 @@ _ORDER_PATH_PREFIXES = (
     "trade.infra.scan_runner",
     "trade.infra.scan_orchestration",
 )
+
+# Desk(웹)는 read projection 이라 order-path 위에 스캔 실행·시나리오 큐 mutation 도 금지한다.
+_DESK_FORBIDDEN_PREFIXES = (
+    *_ORDER_PATH_PREFIXES,
+    "trade.observe.orchestration",
+    "trade.entry.scenario_queue",
+)
+_TOSS_CAPABILITY_PREFIX = "trade.integrations.toss"
 
 
 def _is_type_checking_if(node: ast.AST) -> bool:
@@ -136,6 +163,390 @@ def test_telegram_sink_holds_no_runtime_order_capability():
     )
 
 
+def test_operator_surfaces_hold_no_toss_credential_or_client_capability():
+    """Surfaces consume the redacted snapshot contract, never the credentialed adapter."""
+    offenders = {}
+    for root in (_DISCORD_SURFACE_ROOT, _DASHBOARD_ROOT, _TELEGRAM_SINK_ROOT):
+        for py in root.rglob("*.py"):
+            hits = [
+                module for module in _imported_modules(py, runtime_only=True)
+                if module == _TOSS_CAPABILITY_PREFIX
+                or module.startswith(_TOSS_CAPABILITY_PREFIX + ".")
+            ]
+            if hits:
+                offenders[str(py.relative_to(_REPO_ROOT))] = hits
+    assert not offenders, f"operator surfaces must read only the redacted Toss snapshot: {offenders}"
+
+
+def test_order_and_position_management_graphs_cannot_import_toss_adapter():
+    """A manual external snapshot can never become bot-owned through a reverse import."""
+    offenders = {}
+    for root in (
+        _REPO_ROOT / "trade" / "execute",
+        _REPO_ROOT / "trade" / "risk",
+        _REPO_ROOT / "trade" / "manage",
+        _REPO_ROOT / "trade" / "entry",
+        _REPO_ROOT / "trade" / "infra" / "runtime",
+    ):
+        for py in root.rglob("*.py"):
+            hits = [
+                module for module in _imported_modules(py, runtime_only=True)
+                if module == _TOSS_CAPABILITY_PREFIX
+                or module.startswith(_TOSS_CAPABILITY_PREFIX + ".")
+            ]
+            if hits:
+                offenders[str(py.relative_to(_REPO_ROOT))] = hits
+    assert not offenders, f"execution graph must not import the Toss adapter: {offenders}"
+    runner = _REPO_ROOT / "trade" / "infra" / "runner.py"
+    runner_hits = [
+        module for module in _imported_modules(runner, runtime_only=True)
+        if module == _TOSS_CAPABILITY_PREFIX
+        or module.startswith(_TOSS_CAPABILITY_PREFIX + ".")
+    ]
+    assert not runner_hits, f"main runner must not import the isolated Toss adapter: {runner_hits}"
+
+
+def test_toss_adapter_holds_no_order_or_risk_imports():
+    toss_root = _REPO_ROOT / "trade" / "integrations" / "toss"
+    offenders = {}
+    for py in toss_root.rglob("*.py"):
+        hits = [
+            module for module in _imported_modules(py, runtime_only=True)
+            if module == "trade.execute" or module.startswith("trade.execute.")
+            or module == "trade.risk" or module.startswith("trade.risk.")
+        ]
+        if hits:
+            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+    assert not offenders, f"Toss read adapter must contain no order/risk dependency: {offenders}"
+
+
+def test_toss_sync_script_is_a_separate_process_without_runtime_or_surface_imports():
+    script = _REPO_ROOT / "scripts" / "sync_toss_positions.py"
+    forbidden = (
+        "trade.execute", "trade.risk", "trade.infra.runner", "trade.infra.runtime",
+        "trade.infra.surface_export", "surface", "dashboard",
+    )
+    hits = [
+        module for module in _imported_modules(script, runtime_only=True)
+        if any(module == prefix or module.startswith(prefix + ".") for prefix in forbidden)
+    ]
+    assert not hits, f"isolated Toss sync script imported forbidden capability: {hits}"
+
+
+def _docstrings(tree: ast.AST) -> set[int]:
+    """모듈/클래스/함수 도크스트링 노드 id 집합 — 문자열 스캔에서 제외(설명은 능력이 아니다)."""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        first = node.body[0] if node.body else None
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            ids.add(id(first.value))
+    return ids
+
+
+def _spawn_calls(tree: ast.AST) -> list[list[ast.expr]]:
+    """``subprocess.{Popen,run,call}`` 호출의 argv 리스트 원소들(첫 인자가 리스트 리터럴인 것만).
+
+    ``/bin/ps``·``/usr/bin/pgrep`` 처럼 **조회만 하는 고정 실행파일**은 제외한다 — 그 둘은 어떤
+    코드도 시작시키지 못하므로 러너 토큰을 인자로 써도 기동 능력이 아니다(생사 판정에 필요).
+    """
+    query_only = {"/bin/ps", "/usr/bin/pgrep"}
+    spawns: list[list[ast.expr]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        owner = node.func.value
+        if not isinstance(owner, ast.Name) or owner.id != "subprocess":
+            continue
+        if node.func.attr not in {"Popen", "run", "call"} or not node.args:
+            continue
+        argv = node.args[0]
+        if not isinstance(argv, ast.List):
+            continue
+        head = argv.elts[0] if argv.elts else None
+        if isinstance(head, ast.Constant) and head.value in query_only:
+            continue
+        spawns.append(list(argv.elts))
+    return spawns
+
+
+def test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher():
+    """canonical Desk 실행 = ``scripts/ops/stock_desk.py``(네이티브 셸이 호출).
+
+    **계약 개정(대표님 2026-08-03)**: 앱 기동(``--ensure``)은 이제 러너를 띄우지 않는다(기본값 =
+    미기동 — 그 배선은 ``tests/unit/test_stock_desk_launcher.py`` 가 고정한다). 구 자동 기동은
+    ``--with-runner`` opt-in 으로만 남았고, **그 경로가 안전한 형태인지**를 여기서 기계 검증한다.
+
+      ① 러너 기동은 공식 런처(``scripts/restart_bot.sh``) 위임 **딱 1곳**. 러너 모듈을 직접 spawn
+         하지 않는다 — PID 원장·중복 spawn 거부·즉사 감지가 그 런처에 있어야 이중 기동이 막힌다.
+      ② 신규 진입 기본값 = **잠금**(``_PAUSE_DEFAULT_ACTIVE is True``). opt-in 으로 봇을 켜도
+         자동매매는 운영자가 화면에서 켤 때까지 꺼져 있다.
+      ③ 주문 개방 env·비상정지 스위치·launchd 문자열 무접촉(도크스트링 설명은 제외 — 능력이 아님).
+      ④ 러너 **종료** 능력 없음: 시그널·셸 없음(앱 종료 ≠ 봇 종료 — 정지는 데스크 토글 소관이다).
+      ⑤ read-only 표면 기동은 그대로 유지(``dashboard.app`` drift 감지).
+    """
+    forbidden_imports = (
+        "trade.execute", "trade.risk", "trade.infra.runner", "trade.infra.runtime",
+        "trade.infra.scan_runner", "trade.infra.scan_orchestration", "trade.integrations.toss",
+    )
+    hits = [
+        module for module in _imported_modules(_WEB_DESK_LAUNCHER, runtime_only=True)
+        if any(module == prefix or module.startswith(prefix + ".") for prefix in forbidden_imports)
+    ]
+    assert not hits, f"web desk launcher imported forbidden capability: {hits}"
+
+    source = _WEB_DESK_LAUNCHER.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    doc_ids = _docstrings(tree)
+    code_literals = [
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids
+    ]
+    module_constants = {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name) and isinstance(node.value.value, str)
+    }
+
+    # ① 러너 기동 = 공식 런처 위임 1곳뿐. 각 spawn argv 를 상수까지 해석해 러너 직접 기동을 배제.
+    def _argv_texts(elements: list[ast.expr]) -> list[str]:
+        texts: list[str] = []
+        for element in elements:
+            if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                texts.append(element.value)
+            elif isinstance(element, ast.Name) and element.id in module_constants:
+                texts.append(module_constants[element.id])
+        return texts
+
+    spawns = [_argv_texts(argv) for argv in _spawn_calls(tree)]
+    assert spawns, "guard drift: no subprocess spawn found in the web desk launcher"
+    direct_runner = [
+        argv for argv in spawns
+        if any("trade.infra." in text or "scan_runner" in text or "launchctl" in text
+               for text in argv)
+    ]
+    assert not direct_runner, (
+        f"runner must start via scripts/restart_bot.sh only, never spawned directly: {direct_runner}"
+    )
+    delegations = [argv for argv in spawns if any("restart_bot" in text for text in argv)]
+    assert len(delegations) == 1, (
+        f"runner startup must have exactly one delegation site: {delegations}"
+    )
+
+    # ② 신규 진입 기본값 = 잠금(True). 이 상수가 False 로 뒤집히면 앱 실행이 곧 자동매매 ON 이 된다.
+    pause_default = [
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name) and target.id == "_PAUSE_DEFAULT_ACTIVE"
+    ]
+    assert pause_default == [True], (
+        f"app-start default must lock new entries (_PAUSE_DEFAULT_ACTIVE): {pause_default}"
+    )
+
+    # ③ 주문 개방·비상정지·launchd 무접촉(코드 문자열 기준 — 도크스트링 설명은 제외).
+    forbidden_tokens = (
+        "ENABLE_TRADING", "CONFIRM_LIVE_TRADING", "KIS_APP", "KIS_ACCOUNT",
+        "kill_switch", "launchctl", "launchd",
+    )
+    touched = [text for text in code_literals if any(tok in text for tok in forbidden_tokens)]
+    assert not touched, f"web desk launcher must not touch order/kill/launchd surfaces: {touched}"
+
+    # ④ 러너 종료 능력 없음 — 시그널·셸·런처 정지 명령 금지(앱 종료 ≠ 봇 종료).
+    assert "signal" not in _imported_modules(_WEB_DESK_LAUNCHER), "launcher must not import signal"
+    kill_calls = [
+        f"{node.func.value.id}.{node.func.attr}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.attr in {"kill", "killpg", "terminate", "send_signal", "system"}
+    ]
+    assert not kill_calls, f"web desk launcher must not stop processes: {kill_calls}"
+    stop_words = [text for text in code_literals if text in {"--stop", "stop", "sweep", "--force"}]
+    assert not stop_words, f"web desk launcher must not command the launcher to stop: {stop_words}"
+
+    # ⑤ read-only 표면 기동 유지.
+    assert any("dashboard.app" in text for text in code_literals), (
+        "guard drift: the web desk launcher no longer starts dashboard.app"
+    )
+
+
+def _module_string_constants(tree: ast.Module) -> dict[str, str]:
+    """모듈 최상단의 ``NAME = "문자열"`` 상수 맵(argv 원소를 상수로 뽑아둔 코드를 해석하기 위함)."""
+    return {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name) and isinstance(node.value.value, str)
+    }
+
+
+def _string_list_literals(tree: ast.Module) -> list[list[str]]:
+    """소스 안의 "문자열 리스트 리터럴"(argv 후보). 원소가 모듈 문자열 상수 참조여도 해석한다.
+
+    해석 불가 원소(변수·f-string 등)는 ``<unresolved>`` 로 남긴다 — 리스트를 통째로 버리면 가드가
+    조용히 vacuous 해지므로, 남겨서 아래 토큰 검사·argv 일치 검사에 그대로 걸리게 한다."""
+    constants = _module_string_constants(tree)
+    out: list[list[str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.List) or not node.elts:
+            continue
+        texts: list[str] = []
+        for element in node.elts:
+            if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                texts.append(element.value)
+            elif isinstance(element, ast.Name) and element.id in constants:
+                texts.append(constants[element.id])
+            else:
+                texts.append("<unresolved>")
+        if any(text != "<unresolved>" for text in texts):
+            out.append(texts)
+    return out
+
+
+def test_dashboard_controls_the_runner_only_through_the_official_launcher():
+    """데스크 자동매매 토글(``POST /api/control/bot``, owner 2026-08-03)의 프로세스 조작 형태.
+
+    대시보드는 이제 러너를 **켜고 끌 수 있다**. 그 능력이 안전하려면 형태가 정확해야 한다 —
+    수명 소유자는 여전히 공식 런처 하나이고 대시보드는 그것을 부르기만 해야 한다.
+
+      ① 러너 모듈 직접 spawn 금지(``trade.infra.*``·``scan_runner``·``launchctl`` 을 실행하는 argv
+         리터럴 0). PID 원장·중복 spawn 거부·즉사 감지·graceful 종료는 전부 런처 소유다.
+      ② 런처 호출 argv 는 정확히 둘(``start`` / ``stop trade_runner``)뿐이다. 특히 정지는 **데몬
+         이름을 지정**해야 한다 — 인자 없는 ``stop``/``sweep``/``--force`` 는 discord 표면까지
+         죽이거나 무인 세션을 살상한다(대시보드 권한 밖).
+      ③ 대시보드는 프로세스에 직접 시그널을 보내지 않는다(그 가드는
+         ``test_web_desk_cannot_signal_processes_or_run_a_shell`` 가 별도로 강제).
+    """
+    allowed_launcher_argvs = [
+        ["/bin/bash", "scripts/restart_bot.sh", "start"],
+        ["/bin/bash", "scripts/restart_bot.sh", "stop", "trade_runner"],
+    ]
+    literals: dict[str, list[list[str]]] = {}
+    for py in _DASHBOARD_ROOT.rglob("*.py"):
+        found = _string_list_literals(ast.parse(py.read_text(encoding="utf-8"), filename=str(py)))
+        if found:
+            literals[str(py.relative_to(_REPO_ROOT))] = found
+
+    direct_runner = {
+        path: [argv for argv in argvs
+               if any("trade.infra." in text or "scan_runner" in text or "launchctl" in text
+                      for text in argv)]
+        for path, argvs in literals.items()
+    }
+    direct_runner = {path: hits for path, hits in direct_runner.items() if hits}
+    assert not direct_runner, (
+        f"dashboard must never spawn the runner directly — delegate to the launcher: {direct_runner}"
+    )
+
+    delegations = [argv for argvs in literals.values() for argv in argvs
+                   if any("restart_bot" in text for text in argv)]
+    assert delegations, "guard drift: the dashboard no longer delegates to scripts/restart_bot.sh"
+    unexpected = [argv for argv in delegations if argv not in allowed_launcher_argvs]
+    assert not unexpected, (
+        f"dashboard may only call the launcher as start / stop trade_runner: {unexpected}"
+    )
+    assert sorted(map(tuple, delegations)) == sorted(map(tuple, allowed_launcher_argvs)), (
+        f"both launcher argvs (start · stop trade_runner) must stay wired: {delegations}"
+    )
+
+
+def test_trade_core_imports_no_operator_surface_except_the_telegram_sink():
+    """구 ``surface.desk`` 전용 가드의 일반화(2026-08-01 은퇴).
+
+    표면은 별도 프로세스이고 코어는 headless 로 돌아야 한다. 유일한 예외가 in-process 알림 sink
+    (``surface.telegram``)이므로, 그 외 ``surface.*`` 를 코어가 import 하면 red 다 — 은퇴한 desk 가
+    다시 들어오는 경로도 이 한 줄로 막힌다.
+    """
+    offenders = {}
+    for py in _TRADE_CORE_ROOT.rglob("*.py"):
+        hits = [
+            module for module in _imported_modules(py)
+            if (module == "surface" or module.startswith("surface."))
+            and not (module == "surface.telegram" or module.startswith("surface.telegram."))
+        ]
+        if hits:
+            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+    assert not offenders, f"trade core must not import an operator surface process: {offenders}"
+
+
+def test_web_desk_reads_one_snapshot_through_a_single_reader_owner():
+    """구 ``surface/desk/state.py`` 단일 reader 가드의 웹 이관판.
+
+    표면 스냅샷 판독 경로가 둘로 갈라지면 화면마다 다른 진실이 생긴다(§7-8③ SSOT). 대시보드 안에서
+    ``SurfaceReader`` 를 소유하는 파일은 라우트 조립 지점 하나여야 하고, 스캔 실행·시나리오 큐
+    mutation 은 어느 파일에서도 import 되지 않는다.
+    """
+    offenders = {}
+    reader_owners = []
+    for py in _DASHBOARD_ROOT.rglob("*.py"):
+        modules = _imported_modules(py)
+        hits = [
+            module for module in modules
+            if any(
+                module == prefix or module.startswith(prefix + ".")
+                for prefix in _DESK_FORBIDDEN_PREFIXES
+            )
+        ]
+        if hits:
+            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+        if "dashboard.surface_reader" in modules:
+            reader_owners.append(str(py.relative_to(_REPO_ROOT)))
+    assert not offenders, f"web desk must project, not run scans or mutate the queue: {offenders}"
+    assert reader_owners == ["dashboard/app.py"]
+
+
+def test_web_desk_cannot_signal_processes_or_run_a_shell():
+    """구 ``surface/desk`` process-control 가드의 웹 이관판.
+
+    대시보드는 운영 페이지 때문에 ``/bin/ps``·``git`` 같은 조회 명령을 띄우지만, **프로세스에 실제
+    시그널을 보내거나 셸을 여는 능력**은 가지면 안 된다. 생사 확인용 ``os.kill(pid, 0)``(시그널 0 =
+    전송 없음)만 허용하고, 진짜 시그널·``os.system``·``exec``/``spawn``·``import signal`` 은 금지.
+    """
+    forbidden_os_calls = {"killpg", "system", "abort", "fork", "forkpty"}
+    offenders: dict[str, list[str]] = {}
+    liveness_probes = 0
+    for py in _DASHBOARD_ROOT.rglob("*.py"):
+        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        hits: list[str] = []
+        if any(module == "signal" for module in _imported_modules(py)):
+            hits.append("import signal")
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            attr = node.func.attr
+            owner = node.func.value
+            if not isinstance(owner, ast.Name) or owner.id != "os":
+                continue
+            if attr in forbidden_os_calls or attr.startswith(("exec", "spawn", "popen")):
+                hits.append(f"os.{attr}")
+            elif attr == "kill":
+                signal_arg = node.args[1] if len(node.args) > 1 else None
+                if (
+                    isinstance(signal_arg, ast.Constant)
+                    and signal_arg.value == 0
+                    and not isinstance(signal_arg.value, bool)
+                ):
+                    liveness_probes += 1
+                else:
+                    hits.append("os.kill with a real signal")
+        if hits:
+            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+    assert not offenders, f"web desk must not signal or shell out: {offenders}"
+    assert liveness_probes >= 1, (
+        "guard drift: expected the known os.kill(pid, 0) liveness probe in dashboard/dev_reader.py"
+    )
+
+
 def test_type_checking_exclusion_is_not_vacuous():
     """가드 자기 검증: notifier.py 의 TYPE_CHECKING import 가 실재하고(전체 스캔에는 잡힘),
     runtime_only 스캔에서만 제외됨 — 제외 로직이 죽으면(전부 제외/전부 포함) 여기서 red."""
@@ -159,3 +570,125 @@ def test_boundary_scans_are_not_vacuous():
     assert _TELEGRAM_SINK_ROOT.is_dir() and any(_TELEGRAM_SINK_ROOT.rglob("*.py")), (
         "no surface/telegram/*.py found"
     )
+    assert _WEB_DESK_LAUNCHER.is_file(), "no scripts/ops/stock_desk.py (web desk launcher) found"
+    assert not (_REPO_ROOT / "surface" / "desk").exists(), (
+        "curses Desk was retired 2026-08-01 — a returning surface/desk/ needs its own guards"
+    )
+
+
+# ── 전이 import 가드(SA-S3-8) ──────────────────────────────────────────────────────────
+# 위 가드들은 **직접 import** 만 본다. "A 가 order-path 를 직접 안 부르지만 B 를 부르고 B 가 부른다"는
+# 경로는 그대로 통과한다 — 실제 능력은 전이 폐포에 있으므로 BFS 로 한 단계 더 본다.
+
+def _repo_module_path(module: str) -> Path | None:
+    """프로젝트-내 모듈명 → 소스 파일(패키지면 ``__init__.py``). 외부/미존재면 None."""
+    parts = module.split(".")
+    if not parts or parts[0] not in {"trade", "surface", "dashboard", "us_trade", "scripts"}:
+        return None
+    direct = _REPO_ROOT.joinpath(*parts).with_suffix(".py")
+    if direct.is_file():
+        return direct
+    package = _REPO_ROOT.joinpath(*parts, "__init__.py")
+    return package if package.is_file() else None
+
+
+def _transitive_modules(entry: Path, *, max_nodes: int = 4000) -> tuple[set[str], dict[str, str]]:
+    """``entry`` 에서 도달 가능한 프로젝트-내 모듈 전부 + 각 모듈을 처음 끌어온 부모(경로 재구성용).
+
+    런타임 능력만 본다(``if TYPE_CHECKING:`` 제외). 외부 패키지는 따라가지 않는다(우리 경계가 아니다).
+    """
+    seen: set[str] = set()
+    parent: dict[str, str] = {}
+    frontier: list[tuple[str, Path]] = [("<entry>", entry)]
+    while frontier and len(seen) < max_nodes:
+        owner, path = frontier.pop()
+        try:
+            modules = _imported_modules(path, runtime_only=True)
+        except (OSError, SyntaxError):
+            continue
+        for module in modules:
+            if module in seen:
+                continue
+            child = _repo_module_path(module)
+            if child is None:
+                continue
+            seen.add(module)
+            parent[module] = owner
+            frontier.append((module, child))
+    return seen, parent
+
+
+def _chain(module: str, parent: dict[str, str]) -> str:
+    hops = [module]
+    while parent.get(hops[-1]) not in (None, "<entry>"):
+        hops.append(parent[hops[-1]])
+    return " → ".join(reversed(hops))
+
+
+# 전이 폐포에서 **이미** order-path 에 닿는 표면 파일들(실측 baseline · KP-3d 이전부터 존재).
+# 근본 원인 = ``dashboard/shadow_perf_reader`` 가 ``trade.infra.surface_export`` 를 import 하고 그것이
+# 스캔·shadow 수명주기 그래프를 통째로 끌어온다(HEAD 커밋 기준 이미 그렇다). 직접 import 가드는
+# 이것을 못 보고 통과시킨다 — 그래서 여기 **명시적으로 적어** 부채를 보이게 하고, 목록이 **늘어나면**
+# red 로 만든다(새 파일이 order-path 능력을 얻는 것을 막는 것이 이 가드의 실효다).
+# 해소는 표면 reader 가 export producer 대신 산출 파일만 읽도록 바꾸는 별도 작업 소관이다.
+_KNOWN_TRANSITIVE_ORDER_REACH = {
+    "dashboard/app.py",
+    "dashboard/portfolio_reader.py",
+    "dashboard/shadow_perf_reader.py",
+}
+
+
+def test_keyless_surfaces_gain_no_new_transitive_order_capability():
+    """표면의 **전이** order-path 도달 파일 집합이 늘어나지 않는다(baseline 회귀 락).
+
+    직접 import 가드(위)를 통과하고도 중간 모듈을 거쳐 실행/리스크 그래프에 닿으면 무주문 능력
+    floor 는 이름뿐이다. 기존 breach 는 :data:`_KNOWN_TRANSITIVE_ORDER_REACH` 에 적어 두고(부채를
+    숨기지 않는다), **새로 늘어난 파일만** 실패시킨다. 실패 메시지는 어떤 사슬로 닿았는지 그대로 보여준다.
+    """
+    reached: dict[str, list[str]] = {}
+    for root, forbidden in (
+        (_DISCORD_SURFACE_ROOT, _ORDER_PATH_PREFIXES),
+        (_DASHBOARD_ROOT, _DESK_FORBIDDEN_PREFIXES),
+    ):
+        for py in root.rglob("*.py"):
+            modules, parent = _transitive_modules(py)
+            hits = [
+                _chain(module, parent) for module in sorted(modules)
+                if any(module == p or module.startswith(p + ".") for p in forbidden)
+            ]
+            if hits:
+                reached[str(py.relative_to(_REPO_ROOT))] = hits
+    new = {path: chains for path, chains in reached.items()
+           if path not in _KNOWN_TRANSITIVE_ORDER_REACH}
+    assert not new, f"표면 파일이 새로 전이 order-path 능력을 얻었다: {new}"
+    stale = _KNOWN_TRANSITIVE_ORDER_REACH - set(reached)
+    assert not stale, (
+        f"baseline 이 낡았다 — 이 파일들은 더 이상 order-path 에 닿지 않는다(목록에서 제거): {stale}"
+    )
+
+
+def test_the_core_book_contract_holds_no_transitive_order_capability():
+    """KP-3d 신설 계약(``trade.shared.contracts.core_book``)은 전이적으로도 완전히 깨끗하다.
+
+    이 모듈은 표면·집행기·회계가 모두 import 하는 공용 계약이라, 여기서 order-path 가 새면 세 소비자가
+    한꺼번에 능력을 얻는다. baseline 예외 없이 **0** 이어야 한다.
+    """
+    modules, parent = _transitive_modules(
+        _REPO_ROOT / "trade" / "shared" / "contracts" / "core_book.py"
+    )
+    hits = [
+        _chain(module, parent) for module in sorted(modules)
+        if any(module == p or module.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)
+    ]
+    assert not hits, f"core_book 계약이 order-path 에 닿았다: {hits}"
+    assert modules, "BFS 가 아무 모듈도 못 따라갔다(스캔이 vacuous)"
+
+
+def test_transitive_scan_is_not_vacuous():
+    """가드 자기 검증: 러너에서 출발하면 order-path 가 **당연히** 잡혀야 한다(BFS 가 죽으면 red)."""
+    reachable, _parent = _transitive_modules(_REPO_ROOT / "trade" / "infra" / "runner.py")
+    assert any(
+        module.startswith("trade.risk") or module.startswith("trade.infra.runtime")
+        for module in reachable
+    ), "BFS 가 프로젝트-내 모듈을 하나도 못 따라갔다(스캔이 vacuous)"
+    assert len(reachable) > 20

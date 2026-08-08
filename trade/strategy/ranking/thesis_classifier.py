@@ -165,6 +165,16 @@ def _derive_thesis_type(primary: str | None, votes: frozenset[str]) -> str | Non
     return base
 
 
+def derive_playbook_invalidation(
+    playbook: str, engine_votes: Sequence[str] = ()
+) -> tuple[str, tuple[str, ...]]:
+    """Public scenario-contract projection of the existing thesis/invalidation SSOT."""
+    thesis_type = _derive_thesis_type(playbook, frozenset(engine_votes))
+    if thesis_type is None:
+        return "unknown", ()
+    return thesis_type, _THESIS_INVALIDATION[thesis_type]
+
+
 # S09 CRR(2026-07-08): SWING 성향이나 ``SWING_`` prefix 를 안 쓰는 playbook — 오버나이트 스윙 저점매수
 # 이지만 이름은 VALUE_PULLBACK_BUY(quality_reversal_cohort.py:20 예약·SWING_PULLBACK_BUY 재사용 금지 =
 # reversion.py:22 thesis 역전 회피). prefix 규칙만으로는 DAY 로 오분류되므로 명시 SWING 집합으로 편입.

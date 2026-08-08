@@ -22,9 +22,9 @@ from trade.shared.utils.time_utils import market_trading_date
 
 from ._shadow_keys import _has_pend, _has_pos, _pend, _pos
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260627010000-gate"
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260626010000-gate"
 # sizing_params 주입 시 nominal_equity = budget(100_000) * 100 / rpt(0.5·P2 prior) = 20_000_000 KRW.
 _EQUITY = 20_000_000.0
 # micro tier(5e11) atr_mult 2.5 → stop 69500·psr 2500·risk 100k → qty 40(cap 4M 미달)

@@ -41,18 +41,23 @@
 
 ---
 
-## 1. contracts — 계층 간 계약 (11파일, `__init__` 제외 10종) — [../../trade/shared/contracts/](../../trade/shared/contracts/)
+## 1. contracts — 계층 간 계약 — [../../trade/shared/contracts/](../../trade/shared/contracts/)
 
 > 계층 경계를 넘는 데이터의 **단일 정의**(dataclass). "이 JSON/객체의 필드가 무엇인가"를 producer/consumer
 > 양쪽이 재정의하지 않고 여기 하나만 본다.
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
+| **instrument_evidence** | scan/candidate/instrument의 불변 ID, PIT cutoff, source revision·health·coverage·결측·reject receipt 계약 | Phase 1 Research identity 폐회로 | [instrument_evidence.py](../../trade/shared/contracts/instrument_evidence.py) |
+| **scenario_match** | 후보×playbook의 독립 scenario identity와 `SUPPORTED/REJECTED` 전수 결과, confirmation/invalidation/timeout/freshness machine predicate 계약 | Phase 1 bot-readable Research 계약 | [scenario_match.py](../../trade/shared/contracts/scenario_match.py) |
+| **company_analysis** | 회사 정체성·근거문장·기간별 재무 3표·공시·가격/수급·뉴스를 하나의 evidence revision으로 묶고 매매 좌표를 구조적으로 제외 | Phase 2 빠른 요약/전체분석 공통 정본 | [company_analysis.py](../../trade/shared/contracts/company_analysis.py) |
+| **analyze_symbol view** | 저장된 분석 1건 → Quick/Full 화면 투영(계산 0). `section_health`는 구획 **등급**만 주므로 "이 표가 왜 비었나"를 말할 수 없었다 → 2026-08-04 additive `section_blank_reasons`(구획, 사유) 추가 — producer가 `SourceEvidence.blank_reason`에 이미 적어 둔 문자열의 투영이고 새 판정은 0이다. 데스크 리포트의 신용잔고·수급·공매도 표가 rows=0일 때 사유 없이 사라지던 경로(KP-4.5① 변종)를 이 축이 닫는다. 옛 저장본은 빈 튜플 | KP-4.5① 변종 | [analyze_symbol.py](../../trade/application/analyze_symbol.py) |
+| **market_brief** | KR 장전·장중·장마감 kind, session/sequence/cutoff, source snapshot·previous/supersedes identity와 섹션별 health를 고정하는 immutable briefing 계약 | Phase 2 증거 기반 Research 브리핑 | [market_brief.py](../../trade/shared/contracts/market_brief.py) |
 | **candidate_schema** | candidate.v1 계약(SSOT) — observe가 쓰고 dashboard/discord가 읽는 "감시 계약서"(매수 신호 아님). FORBIDDEN 필드(action/buy/sell/order_side/trade_eligible) 화이트리스트 강제 + CANDIDATE_TYPE_ORDER 결정론 우선순위 | security.md candidate 계약(허용/금지 필드) | [candidate_schema.py:6](../../trade/shared/contracts/candidate_schema.py)·[candidate_schema.py:340](../../trade/shared/contracts/candidate_schema.py) |
 | **feed_models** | PriceSnapshot(가격·VWAP·고저·누적거래량·VI상태) + DataFeedProtocol — watcher가 소비하는 라이브 시세 스냅샷 계약. 필드 대부분 Optional(KR/US 어댑터가 가진 것만 채움) | S0D X-3 VI(변동성완화장치) 게이트 | [feed_models.py:18](../../trade/shared/contracts/feed_models.py) |
 | **dashboard_state** | dashboard_state.v1 — 대시보드는 순수 소비자, loop가 매 틱 조립해 atomic write. 시크릿 0(표시 데이터만) | Phase 4 dashboard 계약(producer=loop·consumer=dashboard) | [dashboard_state.py:1](../../trade/shared/contracts/dashboard_state.py)·[dashboard_state.py:25](../../trade/shared/contracts/dashboard_state.py) |
 | **entry_decision_schema** | entry_decision.v1 — EntryDecider의 최종 판정(ENTER_*/QUEUE_PULLBACK/WATCH_TRIGGER/REJECT/BLOCK). action×qty×stop×limit×hard_block 불변식 표를 `__post_init__`이 강제(원칙 H 분기표) | run_id+decided_at_utc provenance([[feedback-traceability]]) | [entry_decision_schema.py:18-28](../../trade/shared/contracts/entry_decision_schema.py)·[entry_decision_schema.py:67](../../trade/shared/contracts/entry_decision_schema.py) |
-| **market_context** | MarketContext — scan-level 시장 환경(board별 KOSPI/KOSDAQ sub-state + composite LABEL). hard_block은 거래소 객관 거래불가 4종만(하락장/패닉 비차단 — owner Q3 결정) | flow/03 layer_design·owner Q3("하락장=우량주 담을 기회") | [market_context.py:6-8](../../trade/shared/contracts/market_context.py)·[market_context.py:77](../../trade/shared/contracts/market_context.py) |
+| **market_context** | MarketContext — scan-level 시장 환경(board별 KOSPI/KOSDAQ sub-state + composite LABEL). 투자자 수급은 실제 board provider와 winning series 마지막 완료 거래일을 `flow_source/flow_asof_session`으로 함께 보존한다. hard_block은 거래소 객관 거래불가 4종만(하락장/패닉 비차단 — owner Q3 결정) | flow/03 layer_design·owner Q3("하락장=우량주 담을 기회") | [market_context.py](../../trade/shared/contracts/market_context.py) |
 | **scanner_models** | BarData — 스캔 펀넬 DTO(원본 OHLCV+지표: ATR14·RVOL·avg_volume_20 등). board 필드로 KOSPI/KOSDAQ 소속 스탬프(소프트 사이징 축) | 안 B board별 시장 레짐 라우팅 | [scanner_models.py:14](../../trade/shared/contracts/scanner_models.py) |
 | **trade_journal** | 청산-거래 원장 스키마 — EntrySnapshot(진입 시점 동결) vs ClosedOutcome(청산 후 산출) 분리로 look-ahead 구조 원천 차단. ClosedTrade가 둘+PnlAttribution/Excursions를 결합 | research/exit_attribution.md·trade_journal_standard.md | [trade_journal.py:8-14](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:211](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:288](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:345](../../trade/shared/contracts/trade_journal.py) |
 | **grant_reconstruction** | 트레이더가 candidate의 engine_votes로부터 playbook grant를 **독립 재도출**해 scanner 판정과 비교(측정 전용 — 소비 미배선). tag∈engine_votes = byte-faithful proxy(재구현 아님) | 배선 ②-s2(2026-07-08 — 판정권 이관 전 단계) | [grant_reconstruction.py:1-9](../../trade/shared/contracts/grant_reconstruction.py)·[grant_reconstruction.py:52](../../trade/shared/contracts/grant_reconstruction.py) |
@@ -93,7 +98,7 @@
 | **state** | `DATA_STATE_DIR = "data/state"` | 시나리오 큐·워치리스트·북(재기동 복구용 내부 영속) — `SCENARIO_QUEUE_FILENAME` 포함 |
 | **ledger** | `DATA_LEDGER_DIR = "data/ledger"` | 체결·포지션·realized 원장 |
 | **learning** | `DATA_LEARNING_DIR = "data/learning"` | thesis·측정·forward 학습 저널 |
-| **observe** | `DATA_OBSERVE_DIR = "data/observe"` | 스캔 산출·reject·factor 관측 + `SURFACE_SNAPSHOT_FILENAME`(S6-A 운영표면 export 스냅샷, 봇-off에도 표면 렌더) |
+| **observe** | `DATA_OBSERVE_DIR = "data/observe"` | 스캔 산출·reject·factor 관측 + Surface snapshot, redacted external broker snapshot/sync receipt, local external-position annotation |
 
 - env 오버라이드 관례: 이 모듈은 **기본 상대경로 상수 + 조립 함수**만 제공, env 오버라이드는 호출자가
   계층 루트만 적용(`DATA_STATE_DIR` 등 4종) — 개별 아티팩트 env 키 신설 금지(산재 재발 방지)
@@ -101,7 +106,8 @@
 - **구 `SHARED_*` env 키는 부팅 fail-loud** — `utils/env_loader.reject_legacy_shared_dirs`가 4개 진입점
   (러너·runtime main·scan CLI·discord 표면)에서 검사
   [env_loader.py:86](../../trade/shared/utils/env_loader.py)).
-- 리졸버 13종 + 상수 20종 = `__all__`([paths.py:18-60](../../trade/shared/paths.py)).
+- 모든 리졸버와 상수의 현재 공개 목록은 `__all__`([paths.py](../../trade/shared/paths.py))가 권위다. 외부 broker
+  snapshot·event/attempt receipt·annotation도 observe 루트 아래 이 경로 SSOT로만 조립한다.
 
 ### 3-b. market_session — KRX+NXT 세션 캘린더 (루트 1파일) — [../../trade/shared/market_session.py](../../trade/shared/market_session.py)
 
@@ -197,9 +203,9 @@
 
 | 그룹 | 파일 | 역할 |
 |---|---|---|
-| 계층 간 계약 | [contracts/](../../trade/shared/contracts/) | candidate·feed·dashboard·entry_decision·market_context·scanner·trade_journal·grant_reconstruction |
+| 계층 간 계약 | [contracts/](../../trade/shared/contracts/) | candidate·instrument evidence(member report revisions 포함)·CompanyAnalysis·ScenarioMatchSet·feed·dashboard·entry_decision·market_context·scanner·trade_journal·grant_reconstruction |
 | 순수 지표 | [indicators/daily_indicators.py](../../trade/shared/indicators/daily_indicators.py) | Wilder ATR/RVOL/RSI 단일 구현 |
 | read-only KIS 스택 | [kis/](../../trade/shared/kis/) | config·auth·transport·client·order_records·rate_limiter·holiday_calendar |
-| 영속 경로 SSOT | [paths.py](../../trade/shared/paths.py) | data/ 4계층(state·ledger·learning·observe) 리졸버 |
+| 영속 경로 SSOT | [paths.py](../../trade/shared/paths.py) | data/ 4계층, observe/company_analysis per-symbol, analysis/evaluation job 안전 경로 리졸버 |
 | 순수 측정 프리미티브 | [quant/](../../trade/shared/quant/) | backtest·chandelier·cost_model·risk_metrics·slippage·overfitting 등 16종 |
 | 유틸(env·I/O·로깅·시간) | [utils/](../../trade/shared/utils/) | atomic_json·env_loader(부트가드 3종)·logging·time_utils·provenance·kr_tick·log_partition |

@@ -65,6 +65,7 @@ launchd com.stockbot.us.*                 ← KR과 분리 스케줄
 | **U4 코드 존재** | shadow 매매 | 독립 `UsShadowBook`·US 시나리오/전략·shadow runner | 성과 폐회로·무인 운영 잔여 |
 | **U5 substrate 존재** | 주문경로 | US KIS client·OSM·fill reconcile·churn·cash ledger·kill·order runner | probe·재시작 복원·운영 검증 잔여 |
 | **U6 잠금** | 실자본 검토 | shadow 성과 + 점화 체크리스트 US판 | owner 게이트 |
+| **SU-6 설계** | 미장 종목분석 심화 | 포지셔닝 카드화(α)·보유키 확대(β)·유료 γ. 세부=`us_flow/observe/plan.md` §SU-6 · 큐=`flow_V2/PLAN.md` | owner α 승인 |
 
 ## §3-b. U1 잔여 (검수 latent 귀속 — 2026-07-12 quant-reviewer MERGE-OK·S0~S2 0)
 

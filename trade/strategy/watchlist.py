@@ -32,6 +32,10 @@ from trade.learn.thesis_tracker import (
     DEFAULT_BLOCK_RISK_TAGS,
     DEFAULT_MATURATION_TAGS,
 )
+from trade.shared.contracts.watchlist import (
+    WATCHLIST_CLASSIFICATION_MAX_LEN,
+    WatchlistRegistrationProvenance,
+)
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.scenario_template import GAP_ENTRY_UNREACHABLE
@@ -49,6 +53,8 @@ __all__ = [
     "evaluate_auto_registration",
     "evaluate_removal",
     "removal_reason_for_scenario_abort",
+    "set_classification",
+    "update_note",
 ]
 
 # 큐레이션 read-modify-write 사이클 직렬화 락(프로세스 내). 러너는 스캔 스레드(스캔 후 자동 큐레이션)와
@@ -135,6 +141,9 @@ class WatchlistRecord:
     capture_price: float | None = None      # 등록시점 캡처가(관측시점가) — 대시보드 등락율 기준. 소급 불가=None
     removed_at: str | None = None
     removal_reason: str | None = None
+    user_note: str | None = None
+    classification: str | None = None
+    registration_provenance: WatchlistRegistrationProvenance | None = None
 
     def __post_init__(self) -> None:
         if not self.symbol:
@@ -151,6 +160,23 @@ class WatchlistRecord:
             raise WatchlistStoreError(f"{self.symbol}: inactive record must have removed_at")
         if self.active and self.removed_at is not None:
             raise WatchlistStoreError(f"{self.symbol}: active record must not have removed_at")
+        if self.user_note is not None and len(self.user_note) > 1000:
+            raise WatchlistStoreError(f"{self.symbol}: user_note exceeds 1000 characters")
+        if (
+            self.classification is not None
+            and len(self.classification) > WATCHLIST_CLASSIFICATION_MAX_LEN
+        ):
+            raise WatchlistStoreError(
+                f"{self.symbol}: classification exceeds "
+                f"{WATCHLIST_CLASSIFICATION_MAX_LEN} characters"
+            )
+        if (
+            self.registration_provenance is not None
+            and self.registration_provenance.symbol != self.symbol
+        ):
+            raise WatchlistStoreError(
+                f"{self.symbol}: registration provenance symbol must match record"
+            )
 
     def to_dict(self) -> dict:
         return {
@@ -164,6 +190,12 @@ class WatchlistRecord:
             "capture_price": self.capture_price,
             "removed_at": self.removed_at,
             "removal_reason": self.removal_reason,
+            "user_note": self.user_note,
+            "classification": self.classification,
+            "registration_provenance": (
+                self.registration_provenance.to_dict()
+                if self.registration_provenance is not None else None
+            ),
         }
 
     @classmethod
@@ -185,6 +217,15 @@ class WatchlistRecord:
                 removed_at=(None if d.get("removed_at") is None else str(d["removed_at"])),
                 removal_reason=(
                     None if d.get("removal_reason") is None else str(d["removal_reason"])
+                ),
+                user_note=None if d.get("user_note") is None else str(d["user_note"]),
+                classification=(
+                    None if d.get("classification") is None else str(d["classification"])
+                ),
+                registration_provenance=(
+                    None
+                    if d.get("registration_provenance") is None
+                    else WatchlistRegistrationProvenance.from_dict(d["registration_provenance"])
                 ),
             )
         except (KeyError, TypeError, ValueError) as exc:
@@ -434,6 +475,7 @@ def add_registration(
     on_date: str,
     capture_price: float | None = None,
     scan_strategy: str | None = None,
+    registration_provenance: WatchlistRegistrationProvenance | None = None,
 ) -> dict[str, WatchlistRecord]:
     """등록(idempotent). 반환은 새 맵(원본 불변).
 
@@ -457,6 +499,10 @@ def add_registration(
             last_seen=on_date,
             capture_price=existing.capture_price if existing.capture_price is not None else cap,
             scan_strategy=existing.scan_strategy if existing.scan_strategy is not None else strat,
+            registration_provenance=(
+                existing.registration_provenance
+                if existing.registration_provenance is not None else registration_provenance
+            ),
         )
         return out
     out[symbol] = WatchlistRecord(
@@ -468,6 +514,7 @@ def add_registration(
         active=True,
         scan_strategy=strat,
         capture_price=cap,
+        registration_provenance=registration_provenance,
         removed_at=None,
         removal_reason=None,
     )
@@ -489,6 +536,41 @@ def remove_registration(
         return out
     out[symbol] = replace(existing, active=False, removed_at=on_date, removal_reason=reason)
     return out
+
+
+def update_note(
+    records: dict[str, WatchlistRecord], symbol: str, note: str | None
+) -> dict[str, WatchlistRecord]:
+    """Update an active member's operator note without changing membership."""
+    existing = records.get(symbol)
+    if existing is None or not existing.active:
+        raise WatchlistStoreError(f"{symbol}: active watchlist membership required")
+    normalized = note.strip() if isinstance(note, str) else None
+    normalized = normalized or None
+    if normalized is not None and len(normalized) > 1000:
+        raise WatchlistStoreError(f"{symbol}: user_note exceeds 1000 characters")
+    return {**records, symbol: replace(existing, user_note=normalized)}
+
+
+def set_classification(
+    records: dict[str, WatchlistRecord], symbol: str, classification: str | None
+) -> dict[str, WatchlistRecord]:
+    """Update an active member's user classification without scenario/order effects.
+
+    자유문자열을 계속 허용한다 — 데스크가 권하는 코드 집합은
+    :data:`~trade.shared.contracts.watchlist.WATCHLIST_CLASSIFICATIONS` 이고, 그 검증은 요청을
+    만드는 표면(대시보드 라우트)이 한다. 스토어는 길이 계약만 강제한다.
+    """
+    existing = records.get(symbol)
+    if existing is None or not existing.active:
+        raise WatchlistStoreError(f"{symbol}: active watchlist membership required")
+    normalized = classification.strip() if isinstance(classification, str) else None
+    normalized = normalized or None
+    if normalized is not None and len(normalized) > WATCHLIST_CLASSIFICATION_MAX_LEN:
+        raise WatchlistStoreError(
+            f"{symbol}: classification exceeds {WATCHLIST_CLASSIFICATION_MAX_LEN} characters"
+        )
+    return {**records, symbol: replace(existing, classification=normalized)}
 
 
 def prune(

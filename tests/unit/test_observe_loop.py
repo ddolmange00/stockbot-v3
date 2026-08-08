@@ -12,11 +12,18 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from trade.entry.conviction import ConvictionParams
 from trade.execute.position_ownership import OwnershipStatus
+from trade.infra.runtime import observe_loop
+from trade.infra.runtime.idle_policy import (
+    DEFAULT_IDLE_TICK_SEC,
+    IdlePhase,
+    resolve_idle_plan,
+)
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.observe_loop import (
     ObservePassView,
@@ -39,10 +46,12 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError
 from trade.shared.kis.order_records import BalanceParseError
+from trade.shared.market_session import KST
 from trade.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
+_KST_TZ = KST  # 세션 인지 절전 테스트의 KST 기준(market_session SSOT — 리터럴 재선언 금지)
 NOW = "2026-05-29T06:00:00+00:00"
 ACCT = "12345678"
 BINGGRAE = "005180"
@@ -636,12 +645,16 @@ def _run_main_capturing(tmp_path, monkeypatch, **env_extra) -> dict:
 
     def _fake_build_observe_runtime(runtime, **kwargs):
         captured["with_depth"] = kwargs.get("with_depth")
-        return object()  # run_observe_loop is stubbed → the obs is never used
+        # run_observe_loop 은 stub 이라 obs 본체는 안 쓰이지만, main 이 절전 정책에 넘길
+        # trading_calendar(휴장 판정 seam)는 실제 ObserveRuntime 과 같은 이름으로 존재해야 한다.
+        return SimpleNamespace(trading_calendar=None)
 
     def _fake_run_observe_loop(runtime, obs, **kwargs):
         captured["calls_per_tick"] = kwargs["scheduler"]._p.calls_per_tick
         captured["kill_switch_active"] = kwargs.get("kill_switch_active")
         captured["policy_lineage"] = kwargs["shadow_book"]._policy_lineage
+        captured["idle_plan_fn"] = kwargs.get("idle_plan_fn")
+        captured["idle_tick_sec"] = kwargs.get("idle_tick_sec")
 
     monkeypatch.setattr(ol, "build_observe_runtime", _fake_build_observe_runtime)
     monkeypatch.setattr(ol, "run_observe_loop", _fake_run_observe_loop)
@@ -752,6 +765,75 @@ def test_run_observe_loop_bounded_passes(tmp_path):
     assert all(r.orders_submitted == 0 for r in reports)
     # sleeps between passes only (not after the last)
     assert sleeps == [3.0]
+
+
+def test_run_observe_loop_active_session_keeps_base_cadence(tmp_path):
+    """세션 인지 절전(owner 2026-08-01): KR 장중 국면이면 tick·패스 거동이 절전 배선 전과 동일하다."""
+    rt, http = _runtime(tmp_path, _router())
+    sleeps: list[float] = []
+    active = resolve_idle_plan(datetime(2026, 7, 29, 12, 0, tzinfo=_KST_TZ))  # 수요일 12:00
+    with http:
+        obs = build_observe_runtime(rt)
+        reports = run_observe_loop(
+            rt, obs, candidates=[_candidate()],
+            max_passes=2, interval_sec=3.0, sleep_fn=sleeps.append,
+            idle_plan_fn=lambda _now: active, idle_tick_sec=120.0,
+        )
+    assert len(reports) == 2                 # 패스 스킵 0 — 절전은 장중에 발동하지 않는다
+    assert sleeps == [3.0]                   # 활성 tick 그대로(슬라이스 분할도 없음)
+
+
+def test_run_observe_loop_off_session_extends_tick_and_keeps_heartbeat(tmp_path):
+    """장이 닫히면 tick 이 절전 주기로 늘고, 그 대기는 heartbeat 슬라이스로 쪼개진다.
+
+    슬라이스가 없으면 절전 tick(120s) 이 표면 liveness 임계(90s)/체커 임계(180s)를 넘겨
+    '봇 응답 없음' 오탐이 난다. 판정·KIS 폴은 여전히 패스당 1회뿐이다(진짜 절전)."""
+    rt, http = _runtime(tmp_path, _router())
+    sleeps: list[float] = []
+    beats: list[tuple[int, str]] = []
+    idle = resolve_idle_plan(datetime(2026, 8, 1, 23, 0, tzinfo=_KST_TZ))  # 토요일 밤
+    assert idle.idle is True
+    with http:
+        obs = build_observe_runtime(rt)
+        reports = run_observe_loop(
+            rt, obs, candidates=[_candidate()],
+            max_passes=2, interval_sec=3.0, sleep_fn=sleeps.append,
+            heartbeat=lambda tick, status: beats.append((tick, status)),
+            idle_plan_fn=lambda _now: idle, idle_tick_sec=120.0,
+        )
+    assert len(reports) == 2                 # 기능 제거 0 — 패스는 계속 돈다(주기만 늘어난다)
+    assert sleeps == [30.0, 30.0, 30.0, 30.0]
+    assert sum(sleeps) == 120.0
+    # 슬라이스 사이 heartbeat 3회(마지막 슬라이스 뒤엔 패스 자체가 찍는다) → 최대 무스탬프 간격 30s
+    assert beats.count((1, "running")) == 1 + 3
+
+
+def test_run_observe_loop_without_policy_is_byte_identical(tmp_path):
+    """절전 미배선(None) = 기존 단일 sleep 호출(회귀 0)."""
+    rt, http = _runtime(tmp_path, _router())
+    sleeps: list[float] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[_candidate()],
+            max_passes=2, interval_sec=45.0, sleep_fn=sleeps.append,
+        )
+    assert sleeps == [45.0]
+
+
+def test_main_wires_session_aware_idle(tmp_path, monkeypatch):
+    """프로덕션 데몬이 절전 정책을 실제로 주입한다(plumb 됐으나 inert 회귀 차단)."""
+    captured = _run_main_capturing(tmp_path, monkeypatch)
+    plan_fn = captured["idle_plan_fn"]
+    assert callable(plan_fn)
+    assert plan_fn(datetime(2026, 8, 1, 23, 0, tzinfo=_KST_TZ)).phase is IdlePhase.ALL_CLOSED
+    assert plan_fn(datetime(2026, 7, 29, 12, 0, tzinfo=_KST_TZ)).phase is IdlePhase.KR_ACTIVE
+    assert captured["idle_tick_sec"] == DEFAULT_IDLE_TICK_SEC
+
+
+def test_main_idle_can_be_disabled_by_env(tmp_path, monkeypatch):
+    captured = _run_main_capturing(tmp_path, monkeypatch, OFF_SESSION_IDLE_ENABLED="false")
+    assert captured["idle_plan_fn"] is None
 
 
 def test_run_observe_loop_rereads_kill_switch(tmp_path):
@@ -1313,3 +1395,158 @@ class TestWatchSweeper:
         sw, now = self._sweeper(tmp_path)
         sw._session_gate = lambda n: False
         assert sw.due_symbols(now) == []
+
+
+def test_run_observe_loop_falls_back_to_active_tick_when_idle_plan_raises(tmp_path, caplog):
+    """절전 판정 실패 = 활성 케이던스 폴백(더 자주 본다 = 안전 방향) + 사유 로그."""
+    rt, http = _runtime(tmp_path, _router())
+    sleeps: list[float] = []
+
+    def _boom(_now):
+        raise RuntimeError("clock exploded")
+
+    with http, caplog.at_level("WARNING", logger="trade.infra.runtime.observe_loop"):
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[_candidate()],
+            max_passes=2, interval_sec=3.0, sleep_fn=sleeps.append,
+            idle_plan_fn=_boom, idle_tick_sec=120.0,
+        )
+    assert sleeps == [3.0]
+    assert "idle_plan_failed" in [r.msg for r in caplog.records]
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# KP-3d — 포폴 목표·core 보유 심볼의 라이브 마크 합류(marks.json 유일 writer)
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 이 union 이 없으면 스캔 후보가 아닌 목표 종목은 marks 에 영원히 안 실리고, core 적립 집행이
+# 매일 no_live_mark 로 전멸한다(배선이 살아 있는데 아무 일도 일어나지 않는 프로덕션 무동작).
+
+class _StubPortfolioFeed:
+    """폴링된 심볼을 기록하는 최소 feed 스텁(``get_snapshot`` 만 쓴다)."""
+
+    def __init__(self, prices: dict, *, fail: set | None = None) -> None:
+        self.prices = prices
+        self.fail = fail or set()
+        self.polled: list[str] = []
+
+    def get_snapshot(self, symbol: str):
+        from trade.shared.contracts.feed_models import PriceSnapshot
+
+        self.polled.append(symbol)
+        if symbol in self.fail:
+            raise RuntimeError("boom")
+        price = self.prices.get(symbol)
+        if price is None:
+            return None
+        return PriceSnapshot(
+            symbol=symbol, ts_iso="2026-08-04T02:00:00+00:00", price=price
+        )
+
+
+class _StubObs:
+    def __init__(self, feed) -> None:
+        self.feed = feed
+
+
+def _write_portfolio_target(ledger_dir, symbol: str) -> None:
+    from trade.shared.contracts.portfolio_ledger import (
+        PortfolioAdmission,
+        PortfolioTarget,
+        PortfolioTargetSet,
+    )
+    from trade.shared.paths import portfolio_targets_path
+    from trade.shared.utils.atomic_json import write_json as _wj
+
+    target_set = PortfolioTargetSet(
+        revision=1, asof_utc="2026-08-03T00:00:00+00:00", mode="counterfactual",
+        targets=(PortfolioTarget(
+            symbol=symbol, sleeve="CORE", target_weight_frac=0.04,
+            admission=PortfolioAdmission(
+                source="COMPANY_ANALYSIS", asof_utc="2026-08-03T00:00:00+00:00",
+                analysis_revision="rev-1",
+            ),
+            added_date="2026-08-03", reason_codes=("core_accumulation",),
+        ),),
+    )
+    _wj(portfolio_targets_path(ledger_dir, mode="counterfactual"), target_set.to_dict())
+
+
+@pytest.fixture(autouse=True)
+def _fresh_portfolio_mark_cache():
+    observe_loop.clear_portfolio_mark_cache()
+    yield
+    observe_loop.clear_portfolio_mark_cache()
+
+
+def test_portfolio_target_symbol_gets_a_live_mark_even_without_a_scan_candidate(tmp_path):
+    """목표 종목이 스캔 후보/워치/시나리오 어디에도 없어도 marks 에 실린다(CR-1 배선)."""
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    _write_portfolio_target(ledger, "005930")
+    feed = _StubPortfolioFeed({"005930": 70_000.0})
+
+    marks = observe_loop.portfolio_marks(
+        _StubObs(feed), ledger_dir=ledger, mode="counterfactual",
+        now_iso="2026-08-04T02:00:00+00:00",
+    )
+
+    assert feed.polled == ["005930"]
+    assert marks["005930"]["price"] == 70_000.0
+    assert marks["005930"]["at"] == "2026-08-04T02:00:00+00:00"
+
+
+def test_portfolio_marks_are_polled_at_most_once_per_period(tmp_path):
+    """폴 주기(기본 60초) 안에서는 캐시를 쓴다 — 초 단위 패스마다 quote 를 태우지 않는다."""
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    _write_portfolio_target(ledger, "005930")
+    feed = _StubPortfolioFeed({"005930": 70_000.0})
+    obs = _StubObs(feed)
+
+    first = observe_loop.portfolio_marks(
+        obs, ledger_dir=ledger, mode="counterfactual", now_iso="2026-08-04T02:00:00+00:00"
+    )
+    second = observe_loop.portfolio_marks(
+        obs, ledger_dir=ledger, mode="counterfactual", now_iso="2026-08-04T02:00:30+00:00"
+    )
+    assert len(feed.polled) == 1                 # 두 번째는 캐시
+    assert second == first                       # ``at`` 도 **실제 폴 시각** 그대로(나이 정직)
+
+    third = observe_loop.portfolio_marks(
+        obs, ledger_dir=ledger, mode="counterfactual",
+        now_iso="2026-08-04T02:05:00+00:00", poll_sec=0.0,
+    )
+    assert len(feed.polled) == 2 and third["005930"]["at"] == "2026-08-04T02:05:00+00:00"
+
+
+def test_portfolio_marks_never_raise_on_a_broken_ledger_or_feed(tmp_path):
+    """원장 판독·심볼 폴링 실패는 그 부분만 빠지고 나머지로 진행한다(마크맵 write 무중단)."""
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    # 원장 자체가 없다 → 심볼 0건(예외 없음).
+    assert observe_loop.portfolio_marks(
+        _StubObs(_StubPortfolioFeed({})), ledger_dir=ledger, mode="counterfactual",
+        now_iso="2026-08-04T02:00:00+00:00",
+    ) == {}
+
+    observe_loop.clear_portfolio_mark_cache()
+    _write_portfolio_target(ledger, "005930")
+    feed = _StubPortfolioFeed({"005930": 70_000.0}, fail={"005930"})
+    assert observe_loop.portfolio_marks(
+        _StubObs(feed), ledger_dir=ledger, mode="counterfactual",
+        now_iso="2026-08-04T02:00:00+00:00",
+    ) == {}
+    assert feed.polled == ["005930"]              # 폴은 시도했고 실패만 흡수됐다
+
+
+def test_portfolio_marks_reject_non_positive_prices(tmp_path):
+    """0·음수·비유한 가격은 마크가 아니다(0 을 가격으로 실으면 수량 산출이 무한대가 된다)."""
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    _write_portfolio_target(ledger, "005930")
+    feed = _StubPortfolioFeed({"005930": 0.0})
+    assert observe_loop.portfolio_marks(
+        _StubObs(feed), ledger_dir=ledger, mode="counterfactual",
+        now_iso="2026-08-04T02:00:00+00:00",
+    ) == {}

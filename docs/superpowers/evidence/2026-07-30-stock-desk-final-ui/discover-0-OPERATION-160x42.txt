@@ -1,0 +1,42 @@
+┌─ STOCK DESK · 종목분석 · 스캔 후보                                                                                                                           ┐
+│ 실거래설정 | 의도:불명 | 관측:불명 | 주문:잠김                                                                                                               │
+│ 진입:잠김 | 긴급:정상 | 데이터:[지연]1319분                                                                                                                  │
+│ 위치: 종목분석 > 스캔 후보 | 포커스: 상세 | 선택: 068270                                                                                                     │
+│ 업무 상세                                                                                                                                                    │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
+│ OPERATION DETAIL                                                                                                                                             │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
+│                                                                                                                                                              │
+│ PROVENANCE                                                                                                                                                   │
+│ list_position=1 source_selection_rank=1 candidate_id=— scan_run_id=— feature_revision=— bar_revision=—                                                       │
+│ scan_profile=— scan_pit=— scan_generator=—                                                                                                                   │
+│ scan_price: 177400.0                                                                                                                                         │
+│ scan_price_as_of: —                                                                                                                                          │
+│ symbol: 068270                                                                                                                                               │
+│ candidate_id: None                                                                                                                                           │
+│ scan_run_id: None                                                                                                                                            │
+│ display_rank: 1                                                                                                                                              │
+│ selection_rank: 1                                                                                                                                            │
+│ candidate_origin: universe                                                                                                                                   │
+│ evidence_status: UNSUPPORTED                                                                                                                                 │
+│ feature_revision: None                                                                                                                                       │
+│ bar_revision: None                                                                                                                                           │
+│ missing_capabilities: []                                                                                                                                     │
+│ evidence_error: None                                                                                                                                         │
+│ rank: 1                                                                                                                                                      │
+│ context_score: 85.51                                                                                                                                         │
+│ board: KOSPI                                                                                                                                                 │
+│ current_price: None                                                                                                                                          │
+│ current_price_age_min: None                                                                                                                                  │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+│                                                                                                                                                              │
+└─ 뒤로(Esc) · 열기(Enter) · 새로고침(R) · 도움말(?) · 종료(Q)                                                                                                 ┘

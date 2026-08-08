@@ -17,15 +17,20 @@ import zipfile
 import pytest
 from trade.observe.providers.kis_sector_master import (
     KisMasterParseError,
+    accumulated_months,
     build_taxonomy,
+    build_value_snapshot,
+    derive_value_metrics,
     fetch_sector_names,
     load_master_cache,
     load_or_build_taxonomy,
     load_sector_names_cache,
+    load_value_master_cache,
     parse_master_mst,
     parse_sector_names,
     save_master_cache,
     save_sector_names_cache,
+    save_value_master_cache,
     unzip_master,
 )
 from trade.observe.providers.krx_sector import SectorClassRow, apply_kis_sector_taxonomy
@@ -405,3 +410,440 @@ def test_overlay_uses_sector_code_when_name_unresolved():
     rows, stats = apply_kis_sector_taxonomy(krx, tax)
     assert rows["005930"].sector == "0013"
     assert stats.kis_code_only == 1
+
+
+# ── 밸류 벌크(SC-1②) ─────────────────────────────────────────────────────────── #
+#
+# 이 절의 기준값은 **2026-08-04 원본 마스터 다운로드 실측**이다. 아래 두 상수는 KIS 가 배포하는
+# 공개 마스터 파일에서 그대로 잘라온 실레코드 바이트이며(익명화 불요), 합성 픽스처가 못 잡는
+# 것을 잡는다: 시장별 꼬리 길이 차이(227/221)가 앞뒤로 나뉘어 들어가는 구조 — 앞 블록은 5바이트
+# 시프트, 뒤 블록은 레코드 끝 기준 동일 — 는 실바이트로만 재현된다.
+
+_REAL_KOSPI_005930 = (
+    b'005930   KR7005930003\xbb\xef\xbc\xba\xc0\xfc\xc0\xda                                '
+    b'ST1002700130000 NN5YYY YYNNNNNNN0NNNNNNNY0002395000000100001NNN00NNN000000020Y09000002782549'
+    b'200000000010019750611000000005846278000000000778046685000'
+    b'12       0 NYY00133873400057232800058828447225000019.1620260331014001837511NNN'
+)
+_REAL_KOSDAQ_247540 = (
+    b'247540   KR7247540008\xbf\xa1\xc4\xda\xc7\xc1\xb7\xce\xba\xf1\xbf\xa5                            '
+    b'ST1100910280000 NY Y    N  0  N    Y0000968000000100001NNN00NNN000000040Y09000000064949'
+    b'2000000000500201903050000000000978300000000000489554540'
+    b'0012       0 NY0000060540000002090000001240012200000000320260331000094699LD2NNN'
+)
+
+
+def test_parse_master_value_fields_from_a_real_kospi_record():
+    """실바이트 회귀 pin — 2026-08-04 원본에서 잘라온 005930 레코드."""
+    row = parse_master_mst(_REAL_KOSPI_005930, "KOSPI")["005930"]
+
+    assert row.name == "삼성전자"
+    assert row.base_price == 239_500                 # 원
+    assert row.listed_shares_k == 5_846_278          # 천주 = 58.5억주
+    assert row.market_cap_100m == 14_001_837         # 억원 = 1,400조
+    assert row.revenue_100m == 1_338_734             # 억원(기준년월까지 누적)
+    assert row.operating_profit_100m == 572_328
+    assert row.pretax_profit_100m == 588_284
+    assert row.roe_pct == 19.16                      # 연율 %
+    assert row.fiscal_period_end == "20260331"
+    assert row.par_value == 100
+    assert row.list_date == "19750611"
+    assert row.settle_month == 12
+    # 당기순이익 5바이트 필드는 실제값(~472,25X억)을 담지 못한다 → 복원 대신 폐기 + 사유.
+    assert row.net_income_100m is None
+    assert row.value_blank_reasons == ("net_income_five_digit_overflow",)
+
+
+def test_parse_master_value_fields_from_a_real_kosdaq_record():
+    """KOSDAQ 은 꼬리가 6바이트 짧고 그 차이가 앞뒤로 나뉜다 — 앞 5 시프트·뒤 끝기준 동일."""
+    row = parse_master_mst(_REAL_KOSDAQ_247540, "KOSDAQ")["247540"]
+
+    assert row.name == "에코프로비엠"
+    assert row.base_price == 96_800                  # 앞 블록(5바이트 시프트가 맞아야 나온다)
+    assert row.listed_shares_k == 97_830
+    assert row.list_date == "20190305"
+    assert row.par_value == 500
+    assert row.settle_month == 12
+    assert row.market_cap_100m == 94_699             # 뒤 블록(레코드 끝 기준 — 시장 무관)
+    assert row.revenue_100m == 6_054
+    assert row.operating_profit_100m == 209
+    assert row.pretax_profit_100m == 124
+    assert row.net_income_100m == 122
+    assert row.roe_pct == 3.0                        # KOSDAQ 은 정수 반올림(KOSPI 는 소수 2자리)
+    assert row.fiscal_period_end == "20260331"
+    assert row.value_blank_reasons == ()
+
+
+def test_real_records_satisfy_the_market_cap_identity():
+    """기준가 x 상장주수 / 1e5 = 시가총액 — 세 필드의 단위(원·천주·억원)를 동시에 고정한다."""
+    for raw, market, code in (
+        (_REAL_KOSPI_005930, "KOSPI", "005930"),
+        (_REAL_KOSDAQ_247540, "KOSDAQ", "247540"),
+    ):
+        row = parse_master_mst(raw, market)[code]
+        calc = row.base_price * row.listed_shares_k / 100_000
+        assert abs(calc - row.market_cap_100m) <= row.market_cap_100m * 0.001
+
+
+def test_parse_master_rejects_a_one_byte_layout_shift():
+    """KIS 가 레코드 폭을 바꾸면 꼬리 창이 통째로 밀린다.
+
+    이때 그룹코드 자리부터 어긋나 **모든 행이 '주식 아님'으로 걸러지며 조용히 빈 결과**가 된다 —
+    그대로 두면 빈 업종 분류·빈 밸류 스냅샷이 '오늘 신선한 것'으로 저장된다.
+    """
+    with pytest.raises(KisMasterParseError, match="0 stock rows"):
+        parse_master_mst(_REAL_KOSPI_005930 + b"X", "KOSPI")
+
+
+def test_parse_master_rejects_an_empty_download():
+    with pytest.raises(KisMasterParseError, match="0 stock rows"):
+        parse_master_mst(b"", "KOSPI")
+
+
+def _value_spans(market: str) -> dict[str, tuple[int, int]]:
+    tail = _TAIL[market]
+    shift = {"KOSPI": 0, "KOSDAQ": -5}[market]
+    return {
+        "base_price": (41 + shift, 50 + shift),
+        "par_value": (93 + shift, 105 + shift),
+        "list_date": (105 + shift, 113 + shift),
+        "listed_shares_k": (113 + shift, 128 + shift),
+        "settle_month": (149 + shift, 151 + shift),
+        "revenue": (tail - 64, tail - 55),
+        "operating_profit": (tail - 55, tail - 46),
+        "pretax_profit": (tail - 46, tail - 37),
+        "net_income": (tail - 37, tail - 32),
+        "roe": (tail - 32, tail - 23),
+        "fiscal_period_end": (tail - 23, tail - 15),
+        "market_cap": (tail - 15, tail - 6),
+    }
+
+
+def _fmt(value, width: int) -> bytes:
+    """KIS 고정폭 표기: 우측정렬 0 패딩, 음수는 선두 '-' 뒤를 0 으로 채운다."""
+    if isinstance(value, int):
+        text = ("-" + str(-value).rjust(width - 1, "0")) if value < 0 else str(value).rjust(width, "0")
+    else:
+        text = str(value).rjust(width, "0")
+    assert len(text) == width, (value, width, text)
+    return text.encode("ascii")
+
+
+def _with_values(record: bytes, market: str, **fields) -> bytes:
+    """합성 레코드의 꼬리에 밸류 필드를 실제 오프셋으로 심는다(파서와 독립적으로 계산한 좌표)."""
+    head, tail = record[:-_TAIL[market]], bytearray(record[-_TAIL[market]:])
+    spans = _value_spans(market)
+    for name, value in fields.items():
+        start, end = spans[name]
+        tail[start:end] = _fmt(value, end - start)
+    return head + bytes(tail)
+
+
+def _valued_record(code: str, **fields) -> bytes:
+    base = _record("KOSPI", code, "밸류종목", "ST", "0027", "0013", "0000")
+    return _with_values(base, "KOSPI", **fields)
+
+
+def test_zero_and_blank_value_fields_become_none_not_zero():
+    """KIS 는 '값 없음'을 0/공백으로 쓴다 — 0 으로 두면 '매출 0원 회사'가 되어 랭킹을 오염시킨다."""
+    row = parse_master_mst(_valued_record("000001", market_cap=0, revenue=0, roe=0) + b"\n", "KOSPI")["000001"]
+
+    assert row.market_cap_100m is None
+    assert row.revenue_100m is None
+    assert row.roe_pct is None
+    assert row.fiscal_period_end == ""              # 전부 0 = 미발행(1970-01-01 로 날조 금지)
+    assert row.list_date == ""
+    assert "roe_missing" in derive_value_metrics(row).blank_reasons
+
+
+def test_net_income_overflow_is_dropped_but_a_representable_one_is_kept():
+    """5바이트 필드는 |값| <= 99,999억만 담는다. 절단본은 폐기, 표현 가능한 값은 그대로 둔다."""
+    truncated = parse_master_mst(
+        _valued_record("000002", pretax_profit=588_284, net_income=47_225) + b"\n", "KOSPI"
+    )["000002"]
+    assert truncated.net_income_100m is None
+    assert "net_income_five_digit_overflow" in truncated.value_blank_reasons
+
+    # 대조군(실측 034730 SK): 경상이익 10조 초과지만 순이익 99,063 은 필드에 실제로 들어간다.
+    intact = parse_master_mst(
+        _valued_record("000003", pretax_profit=116_472, net_income=99_063) + b"\n", "KOSPI"
+    )["000003"]
+    assert intact.net_income_100m == 99_063
+    assert intact.value_blank_reasons == ()
+
+
+def test_roe_sentinel_is_dropped_with_a_reason():
+    """실측 sentinel -36100000(17건·자본잠식 종목). 밸류 축에 |ROE| > 1000% 는 없다."""
+    row = parse_master_mst(_valued_record("000004", roe=-36_100_000) + b"\n", "KOSPI")["000004"]
+
+    assert row.roe_pct is None
+    assert "roe_out_of_range" in row.value_blank_reasons
+
+
+def _identity_master(count: int, *, break_identity: bool = False) -> bytes:
+    lines = []
+    for i in range(count):
+        mcap = 1_000 + i
+        lines.append(_valued_record(
+            f"{i:06d}",
+            base_price=10_000,
+            listed_shares_k=mcap * 10,          # 10,000원 x mcap*10 천주 / 1e5 = mcap 억원
+            market_cap=(mcap * 7 if break_identity else mcap),
+        ))
+    return b"\n".join(lines) + b"\n"
+
+
+def test_market_cap_identity_guard_passes_on_consistent_records():
+    rows = parse_master_mst(_identity_master(60), "KOSPI")
+    assert len(rows) == 60
+
+
+def test_market_cap_identity_guard_fails_loudly_when_the_arithmetic_breaks():
+    """오프셋이 밀리면 세 필드가 서로 안 맞는다 — 매 파싱마다 실데이터로 재확인한다."""
+    with pytest.raises(KisMasterParseError, match="identity broken"):
+        parse_master_mst(_identity_master(60, break_identity=True), "KOSPI")
+
+
+# ── 밸류 파생 계산 ────────────────────────────────────────────────────────────── #
+
+
+def test_accumulated_months_uses_the_settle_month_not_a_fixed_quarter():
+    assert accumulated_months("20260331", 12) == 3      # 12월 결산 1분기
+    assert accumulated_months("20250930", 12) == 9
+    assert accumulated_months("20241231", 12) == 12
+    assert accumulated_months("20260331", 3) == 12      # 3월 결산사에겐 같은 날짜가 연간이다
+    assert accumulated_months("", 12) is None
+    assert accumulated_months("20260331", None) is None
+
+
+def test_derive_value_metrics_annualizes_the_accumulated_period():
+    """3개월 누적을 그대로 쓰면 3월 결산 종목보다 4배 싸 보인다 — 12/누적개월로 맞춘 뒤 비율."""
+    quarter = parse_master_mst(_valued_record(
+        "000010", market_cap=1_000, revenue=100, operating_profit=50, pretax_profit=40,
+        net_income=30, roe=10, fiscal_period_end="20260331", settle_month=12,
+    ) + b"\n", "KOSPI")["000010"]
+    annual = parse_master_mst(_valued_record(
+        "000011", market_cap=1_000, revenue=400, operating_profit=200, pretax_profit=160,
+        net_income=120, roe=10, fiscal_period_end="20261231", settle_month=12,
+    ) + b"\n", "KOSPI")["000011"]
+
+    q, a = derive_value_metrics(quarter), derive_value_metrics(annual)
+    assert q.months_accumulated == 3
+    assert a.months_accumulated == 12
+    assert q.sales_yield == pytest.approx(0.4)         # 100 x 4 / 1,000
+    assert q.operating_yield == pytest.approx(0.2)
+    assert q.earnings_yield == pytest.approx(0.12)
+    assert q.sales_yield == pytest.approx(a.sales_yield)     # 같은 회사면 같은 밸류
+    assert q.earnings_yield == pytest.approx(a.earnings_yield)
+
+
+def test_derive_value_metrics_inverts_equity_from_roe_for_book_to_price():
+    row = parse_master_mst(_valued_record(
+        "000012", market_cap=1_000, net_income=30, roe=10,
+        fiscal_period_end="20260331", settle_month=12,
+    ) + b"\n", "KOSPI")["000012"]
+
+    metrics = derive_value_metrics(row)
+    assert metrics.equity_100m == pytest.approx(1_200.0)   # 연환산 120억 / 10%
+    assert metrics.book_to_price == pytest.approx(1.2)
+
+
+def test_derive_value_metrics_drops_book_when_income_and_roe_signs_disagree():
+    row = parse_master_mst(_valued_record(
+        "000013", market_cap=1_000, net_income=-30, roe=10,
+        fiscal_period_end="20260331", settle_month=12,
+    ) + b"\n", "KOSPI")["000013"]
+
+    metrics = derive_value_metrics(row)
+    assert metrics.equity_100m is None
+    assert metrics.book_to_price is None
+    assert "equity_inversion_nonpositive" in metrics.blank_reasons
+    assert metrics.earnings_yield == pytest.approx(-0.12)  # 적자 자체는 부호 그대로 유지
+
+
+def test_derive_value_metrics_keeps_a_loss_making_book_when_both_signs_are_negative():
+    """적자 + 마이너스 ROE = 자기자본은 양수다(실측 051910 LG화학 패턴)."""
+    row = parse_master_mst(_valued_record(
+        "000014", market_cap=1_000, net_income=-30, roe=-10,
+        fiscal_period_end="20260331", settle_month=12,
+    ) + b"\n", "KOSPI")["000014"]
+
+    metrics = derive_value_metrics(row)
+    assert metrics.equity_100m == pytest.approx(1_200.0)
+    assert metrics.book_to_price == pytest.approx(1.2)
+
+
+def test_derive_value_metrics_refuses_to_compute_without_the_accumulation_period():
+    """기준년월/결산월이 없으면 연환산 계수를 모른다 — 3개월치를 연간인 척 섞지 않는다."""
+    row = parse_master_mst(_valued_record(
+        "000015", market_cap=1_000, revenue=100, fiscal_period_end="00000000",
+    ) + b"\n", "KOSPI")["000015"]
+
+    metrics = derive_value_metrics(row)
+    assert metrics.sales_yield is None
+    assert "fiscal_period_unknown" in metrics.blank_reasons
+
+
+def test_derive_value_metrics_reports_the_real_kospi_record():
+    row = parse_master_mst(_REAL_KOSPI_005930, "KOSPI")["005930"]
+    metrics = derive_value_metrics(row)
+
+    assert metrics.months_accumulated == 3
+    assert metrics.sales_yield == pytest.approx(1_338_734 * 4 / 14_001_837)
+    assert metrics.operating_yield == pytest.approx(572_328 * 4 / 14_001_837)
+    assert metrics.roe_pct == 19.16
+    # 순이익이 절단본이라 E/P·B/P 는 만들지 않는다 — 10배 틀린 값보다 빈칸+사유가 낫다.
+    assert metrics.earnings_yield is None
+    assert metrics.book_to_price is None
+    # 사유는 한 필드에 하나 — '값이 없다'와 '값을 못 믿는다'가 겹쳐 쌓이지 않는다.
+    assert metrics.blank_reasons == ("net_income_five_digit_overflow",)
+
+
+# ── 밸류 스냅샷 영속·refresh 합류 ─────────────────────────────────────────────── #
+
+
+def _value_master(market: str = "KOSPI") -> bytes:
+    return b"\n".join([
+        _with_values(
+            _record(market, "005930", "삼성전자", "ST", "0027", "0013", "0000"), market,
+            base_price=10_000, listed_shares_k=10_000, market_cap=1_000,
+            revenue=100, operating_profit=50, pretax_profit=40, net_income=30, roe=10,
+            fiscal_period_end="20260331", settle_month=12, list_date="19750611", par_value=100,
+        ),
+        _record(market, "123456", "스팩1호", "ST", "0000", "0000", "0000"),   # 밸류 축 전무
+    ]) + b"\n"
+
+
+def test_value_snapshot_roundtrip_preserves_metrics_and_reasons(tmp_path):
+    path = tmp_path / "value.json"
+    markets = {"KOSPI": parse_master_mst(_value_master(), "KOSPI")}
+    snapshot = build_value_snapshot(markets, fetched_at_utc="2026-08-04T00:00:00Z", asof="20260804")
+    save_value_master_cache(path, snapshot)
+
+    loaded = load_value_master_cache(path)
+    assert loaded is not None
+    assert (loaded.fetched_at_utc, loaded.asof) == ("2026-08-04T00:00:00Z", "20260804")
+    row = loaded.rows["005930"]
+    assert (row.name, row.market) == ("삼성전자", "KOSPI")
+    assert row.market_cap_100m == 1_000
+    assert row.fiscal_period_end == "20260331"
+    assert row.metrics.months_accumulated == 3
+    assert row.metrics.sales_yield == pytest.approx(0.4)
+    assert row.metrics.book_to_price == pytest.approx(1.2)
+    assert row.metrics.roe_pct == 10.0
+
+
+def test_value_snapshot_omits_rows_without_any_value_axis(tmp_path):
+    """시총도 비율도 없는 행(스팩류)은 빈 껍데기로 저장하지 않는다."""
+    snapshot = build_value_snapshot(
+        {"KOSPI": parse_master_mst(_value_master(), "KOSPI")},
+        fetched_at_utc="T", asof="20260804",
+    )
+    assert set(snapshot.rows) == {"005930"}
+    assert len(snapshot) == 1
+
+
+def test_load_value_master_cache_is_none_when_absent_or_empty(tmp_path):
+    assert load_value_master_cache(tmp_path / "absent.json") is None
+    save_value_master_cache(
+        tmp_path / "empty.json",
+        build_value_snapshot({}, fetched_at_utc="T", asof="20260804"),
+    )
+    assert load_value_master_cache(tmp_path / "empty.json") is None
+
+
+def test_master_cache_rows_declare_that_value_fields_are_not_stored(tmp_path):
+    """업종 캐시에서 복원한 행의 밸류가 빈 이유를 각인한다 — 조용한 결측이 랭킹에 흘러들지 않게."""
+    path = tmp_path / "master.json"
+    save_master_cache(
+        path, {"KOSPI": parse_master_mst(_value_master(), "KOSPI")},
+        fetched_at_utc="T", asof="20260804",
+    )
+    loaded, _fetched_at, _asof = load_master_cache(path)
+    row = loaded["KOSPI"]["005930"]
+
+    assert row.sector_mid == "0013"                  # 업종 축은 캐시로 온전히 복원된다
+    assert row.market_cap_100m is None
+    assert row.value_blank_reasons == ("master_cache_value_fields_not_stored",)
+    assert "master_cache_value_fields_not_stored" in derive_value_metrics(row).blank_reasons
+
+
+def _value_download(calls: list[str]):
+    def _get_bytes(url: str) -> bytes:
+        calls.append(url)
+        market = "KOSPI" if "kospi" in url else "KOSDAQ"
+        entry = "kospi_code.mst" if market == "KOSPI" else "kosdaq_code.mst"
+        return _zipped(_value_master(market), entry)
+    return _get_bytes
+
+
+def test_one_download_fills_both_the_sector_and_value_snapshots(tmp_path):
+    """같은 zip 한 번으로 업종+밸류 — 밸류 때문에 다시 받지 않는다(2회 다운로드 금지)."""
+    calls: list[str] = []
+    kwargs = {
+        "master_cache_path": tmp_path / "master.json",
+        "names_cache_path": tmp_path / "names.json",
+        "value_cache_path": tmp_path / "value.json",
+        "client": None,
+        "get_bytes": _value_download(calls),
+        "today": "20260804",
+    }
+    taxonomy = load_or_build_taxonomy(**kwargs)
+
+    assert taxonomy is not None and taxonomy.asof == "20260804"
+    assert len(calls) == 2                            # KOSPI + KOSDAQ 각 1회뿐
+    value = load_value_master_cache(tmp_path / "value.json")
+    assert value is not None
+    assert value.asof == "20260804"
+    assert value.rows["005930"].metrics.sales_yield == pytest.approx(0.4)
+
+    load_or_build_taxonomy(**kwargs)
+    assert len(calls) == 2                            # 같은 날 재다운로드 금지
+
+
+def test_stale_value_snapshot_refreshes_even_when_the_sector_cache_is_fresh(tmp_path):
+    """업종 캐시는 밸류 원시 필드를 담지 않는다 — 밸류가 stale 이면 마스터를 다시 받아야 한다."""
+    master = tmp_path / "master.json"
+    save_master_cache(
+        master,
+        {"KOSPI": parse_master_mst(_value_master("KOSPI"), "KOSPI"),
+         "KOSDAQ": parse_master_mst(_value_master("KOSDAQ"), "KOSDAQ")},
+        fetched_at_utc="2026-08-04T00:00:00Z", asof="20260804",
+    )
+    calls: list[str] = []
+
+    taxonomy = load_or_build_taxonomy(
+        master_cache_path=master, names_cache_path=tmp_path / "names.json",
+        value_cache_path=tmp_path / "value.json", client=None,
+        get_bytes=_value_download(calls), today="20260804",
+    )
+
+    assert taxonomy is not None
+    assert len(calls) == 2                            # 밸류가 없어서 다시 받았다
+    value = load_value_master_cache(tmp_path / "value.json")
+    assert value is not None and value.asof == "20260804"
+
+
+def test_value_snapshot_is_not_written_from_a_partial_market_refresh(tmp_path):
+    """한 시장만 새 것이면 밸류도 채택 금지 — as-of 어긋난 cross-section 이 랭킹에 섞이지 않게."""
+    master = tmp_path / "master.json"
+    save_master_cache(
+        master,
+        {"KOSPI": parse_master_mst(_value_master("KOSPI"), "KOSPI"),
+         "KOSDAQ": parse_master_mst(_value_master("KOSDAQ"), "KOSDAQ")},
+        fetched_at_utc="2026-08-03T00:00:00Z", asof="20260803",
+    )
+
+    def _half(url: str) -> bytes:
+        if "kosdaq" in url:
+            raise RuntimeError("kosdaq master 503")
+        return _zipped(_value_master("KOSPI"), "kospi_code.mst")
+
+    taxonomy = load_or_build_taxonomy(
+        master_cache_path=master, names_cache_path=tmp_path / "n.json",
+        value_cache_path=tmp_path / "value.json", client=None,
+        get_bytes=_half, today="20260804",
+    )
+
+    assert taxonomy is not None and taxonomy.asof == "20260803"
+    assert load_value_master_cache(tmp_path / "value.json") is None

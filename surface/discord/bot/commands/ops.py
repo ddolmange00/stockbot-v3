@@ -1,8 +1,8 @@
-"""Discord ops commands (P8-4): read-only /watchlist /journal /health /pnl /brief + /watch_add
+"""Discord ops commands: read-only /watchlist /journal /health /pnl /brief + /watch_add
 /watch_remove (curation-request markers).
 
 The read commands are display-only — they read shared/ files (thesis, dashboard.json, Gen2 shadow
-counterfactual trade_events, candidate files) and render embeds. /watch_add /watch_remove drop a
+counterfactual trade_events, durable CompanyAnalysis) and render embeds. /watch_add /watch_remove drop a
 JSON request marker (trade.infra.surface_requests) that the trade runner drains and applies to the
 WatchlistCurationStore — the keyless surface holds NO order capability and NO curation write path.
 NONE of these places, controls, or implies an order: this Cog imports NOTHING from the order path
@@ -18,22 +18,21 @@ from pathlib import Path
 import discord
 from discord import app_commands
 from discord.ext import commands
+from trade.application.analyze_symbol import load_analyze_symbol
+from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.infra.surface_requests import write_request
 from trade.learn.measurement.shadow_trade_summary import (
     load_shadow_closed_trades,
     summarize_shadow_trades,
 )
 from trade.learn.thesis_store import ThesisStoreError, WatchlistStore
-from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.contracts.dashboard_state import DashboardState, DashboardStateError
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.logging import get_logger
-from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 from trade.strategy.engine_registry import EngineToggleConfig
 
-from surface.discord.brief_writer import build_candidate_brief
-from surface.discord.formatters.brief_formatter import format_brief_embed
+from surface.discord.formatters.brief_formatter import format_analysis_brief_embed
 from surface.discord.formatters.ops_formatter import (
     format_engines_embed,
     format_health_embed,
@@ -42,13 +41,11 @@ from surface.discord.formatters.ops_formatter import (
     format_pnl_embed,
     format_watchlist_embed,
 )
-from surface.discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 
 log = get_logger(__name__)
 
 _COUNTERFACTUAL_PARTITION = "counterfactual"  # R7-D2: Gen2 shadow trade_events 파티션(=ShadowPerfReader mode)
 _DASHBOARD_FILENAME = "dashboard.json"
-_MODE_FALLBACK_ORDER = ["CLOSE", "INTRADAY", "PREMARKET"]
 
 
 class OpsCommands(commands.Cog):
@@ -63,6 +60,7 @@ class OpsCommands(commands.Cog):
         log_dir: Path,
         thesis_dir: Path,
         watchlist_requests_dir: Path,
+        observe_dir: Path | None = None,
         settings: Settings | None = None,
     ) -> None:
         self._bot = bot
@@ -73,6 +71,7 @@ class OpsCommands(commands.Cog):
         # keyless surface: manual watch add/remove drop a marker here for the trade runner to apply
         # to the WatchlistCurationStore (source="manual") — the surface holds no curation write path.
         self._watchlist_requests_dir = watchlist_requests_dir
+        self._observe_dir = observe_dir or candidates_dir
         self._settings = settings
 
     # ----------------------------------------------------------------- /watchlist
@@ -187,7 +186,7 @@ class OpsCommands(commands.Cog):
 
     # --------------------------------------------------------------------- /brief
     @app_commands.command(
-        name="brief", description="후보 종목 7섹션 브리핑 (선정 이유 설명)"
+        name="brief", description="저장된 종목분석 요약 (매매 시나리오와 분리)"
     )
     @app_commands.describe(symbol="종목코드 (예: 005930)", market="시장 (기본 KR)")
     async def brief(
@@ -198,7 +197,8 @@ class OpsCommands(commands.Cog):
             embed_data = await asyncio.to_thread(self._load_brief, symbol.strip(), market)
             if embed_data is None:
                 await interaction.followup.send(
-                    f"📭 {symbol}: 최신 스캔 후보에 없음.", ephemeral=True
+                    f"📭 {symbol}: 저장된 종목분석 없음. 먼저 ANALYZE_SYMBOL 요청이 필요합니다.",
+                    ephemeral=True,
                 )
                 return
             await interaction.followup.send(embed=discord.Embed.from_dict(embed_data))
@@ -207,32 +207,10 @@ class OpsCommands(commands.Cog):
             await interaction.followup.send(f"❌ 실패: {exc}", ephemeral=True)
 
     def _load_brief(self, symbol: str, market: str) -> dict | None:
-        advisor = self._build_advisor()
-        date = market_trading_date(market)
-        for mode in _MODE_FALLBACK_ORDER:
-            raw = read_json_or_none(self._candidates_dir / f"{market}_{mode}_{date}.json")
-            if raw is None:
-                continue
-            cf = parse_candidate_file(raw)
-            for item in cf.candidates:
-                if item.symbol == symbol:
-                    brief = build_candidate_brief(
-                        item,
-                        generated_at_utc=utc_now_iso(),
-                        data_quality=cf.data_quality,
-                        advisor=advisor,
-                    )
-                    return format_brief_embed(brief)
-        return None
-
-    def _build_advisor(self) -> OllamaAdvisor | None:
-        """Construct the LLM advisor ONLY when explicitly enabled (OLLAMA_ENABLED=true, the key in
-        discord.env.example). Default off → deterministic 7-section brief, no LLM call (current
-        behavior). Even when on, the advisor is fail-soft (offline/timeout/missing-model →
-        llm_summary None), and the LLM has no order权."""
-        if self._settings is None or not self._settings.get_bool("OLLAMA_ENABLED", False):
-            return None
-        return OllamaAdvisor(OllamaAdvisorParams.from_settings(self._settings))
+        result = load_analyze_symbol(
+            CompanyAnalysisStore(self._observe_dir), symbol=symbol, market=market
+        )
+        return None if result is None else format_analysis_brief_embed(result.quick)
 
     # ------------------------------------------------------------------ /watch_add
     @app_commands.command(
@@ -292,6 +270,7 @@ async def setup(
     log_dir: Path,
     thesis_dir: Path,
     watchlist_requests_dir: Path,
+    observe_dir: Path | None = None,
     settings: Settings | None = None,
 ) -> None:
     await bot.add_cog(
@@ -302,6 +281,7 @@ async def setup(
             log_dir=log_dir,
             thesis_dir=thesis_dir,
             watchlist_requests_dir=watchlist_requests_dir,
+            observe_dir=observe_dir,
             settings=settings,
         )
     )

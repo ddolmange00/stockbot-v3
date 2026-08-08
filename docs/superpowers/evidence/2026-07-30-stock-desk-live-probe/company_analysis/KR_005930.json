@@ -1,0 +1,84 @@
+{
+  "schema_version": "company_analysis.v1",
+  "analysis_id": "analysis_f9e04c9b647177583b4bfb46",
+  "revision": "company_analysis:stock_desk_live_probe.v1",
+  "pit_cutoff": "2026-07-29T22:28:47.954801+00:00",
+  "evidence": {
+    "schema_version": "instrument_evidence.v1",
+    "evidence_set_id": "evidence_e451fb140bfa893760e9017c",
+    "symbol": "005930",
+    "market": "KR",
+    "pit_cutoff": "2026-07-29T22:28:47.954801+00:00",
+    "sections": [
+      {
+        "source": "operator_probe_input",
+        "section": "identity",
+        "revision": "probe_identity:005930:삼성전자",
+        "as_of": "2026-07-29T22:28:47.954801+00:00",
+        "health": "LIVE"
+      },
+      {
+        "source": "business_provider",
+        "section": "business",
+        "health": "UNSUPPORTED",
+        "blank_reason": "business provider not configured"
+      },
+      {
+        "source": "fundamentals_provider",
+        "section": "fundamentals",
+        "health": "UNSUPPORTED",
+        "blank_reason": "fundamentals provider not configured"
+      },
+      {
+        "source": "disclosures_provider",
+        "section": "disclosures",
+        "health": "UNSUPPORTED",
+        "blank_reason": "disclosures provider not configured"
+      },
+      {
+        "source": "kis_quote_and_daily_history",
+        "section": "price_bars",
+        "revision": "market_39ddad008b5dd795d3005fc0",
+        "as_of": "2026-07-29T22:28:47.954801+00:00",
+        "health": "LIVE",
+        "latency_ms": 157,
+        "member_revisions": [
+          "bars_5d75685d0c7da3fda8ff1274",
+          "quote_110b9ebd8c6df3727198d712"
+        ]
+      },
+      {
+        "source": "news_provider",
+        "section": "news",
+        "health": "UNSUPPORTED",
+        "blank_reason": "news provider not configured"
+      }
+    ]
+  },
+  "identity": {
+    "symbol": "005930",
+    "market": "KR",
+    "name": "삼성전자",
+    "corp_code": null,
+    "sector": null,
+    "industry": null,
+    "market_cap_krw": null
+  },
+  "business_facts": [],
+  "financial_periods": [],
+  "disclosures": [],
+  "market_snapshot": {
+    "price": 208500.0,
+    "price_as_of": "2026-07-29T22:28:47.954801+00:00",
+    "bar_revision": "bars_5d75685d0c7da3fda8ff1274",
+    "foreign_net_buy_krw": null,
+    "institution_net_buy_krw": null
+  },
+  "news": [],
+  "missing_capabilities": [
+    "business",
+    "fundamentals",
+    "disclosures",
+    "news"
+  ]
+}

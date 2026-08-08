@@ -1,0 +1,40 @@
+ STOCK DESK  │  SYSTEM  │  STALE  │  SHADOW  │  마지막 snapshot이 336초 전입니다.                                                                               
+ 1 HOME    2 BRIEFING    3 DISCOVER    4 WATCHLIST    5 AUTO    6 POSITIONS    7 LAB   [8 SYSTEM]   9 AI                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SYSTEM TRUTH                                                                                                                                                    
+snapshot       STALE                                                                                                                                            
+mode           shadow                                                                                                                                           
+loop snapshot  False                                                                                                                                            
+kill switch    False                                                                                                                                            
+entry paused   False                                                                                                                                            
+runtime        desired=UNKNOWN observed=NOT_OBSERVED                                                                                                            
+identity       pid=— boot=— generation=—                                                                                                                        
+code/config    — / —                                                                                                                                            
+watchdog       NOT_OBSERVED                                                                                                                                     
+control queue  0 error=없음                                                                                                                                     
+last control   NOT_OBSERVED status=NOT_OBSERVED detail=—                                                                                                        
+last scan      — status=NOT_OBSERVED marker=NOT_OBSERVED                                                                                                        
+scan healthy   NOT_OBSERVED alert=NOT_OBSERVED                                                                                                                  
+                                                                                                                                                                
+runtime controls  REQUEST-ONLY — supervisor terminal receipt 전 상태 변경 아님                                                                                  
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+U START  O STOP  I STATUS  Z DISARM  │  확인 후 supervisor request만 저장  │  Q 종료                                                                            

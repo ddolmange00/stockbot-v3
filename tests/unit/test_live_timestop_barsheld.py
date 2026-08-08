@@ -52,9 +52,9 @@ _STOP = 70000.0
 _DEAD = 71000.0  # in (stop, entry] -> high_water stays at entry -> MFE 0 (dead money)
 
 # shadow test's exact session sequence (all KR trading days, Mon-Fri).
-_FIVE_SESSIONS = [(2026, 6, 27), (2026, 6, 29), (2026, 6, 30), (2026, 7, 1), (2026, 7, 2)]
+_FIVE_SESSIONS = [(2026, 6, 26), (2026, 6, 29), (2026, 6, 30), (2026, 7, 1), (2026, 7, 2)]
 _SIXTH_SESSION = (2026, 7, 3)
-_FIVE_DATES = {"2026-06-27", "2026-06-29", "2026-06-30", "2026-07-01", "2026-07-02"}
+_FIVE_DATES = {"2026-06-26", "2026-06-29", "2026-06-30", "2026-07-01", "2026-07-02"}
 
 
 # time_stop wiring(bars_held→stall→exit)을 격리하는 params. 신규 동적 관리 feature 2종이 이 wiring 을
@@ -114,12 +114,12 @@ def test_live_seen_dates_match_shadow_over_identical_sequence(tmp_path):
     priced-tick sequence (same judgment source -> same bars_held). Real logic on both sides."""
     # --- shadow book over the 5 sessions ---
     shadow = ShadowBook(
-        tmp_path / "shadow", run_id="counterfactual-20260627010000-ts01",
+        tmp_path / "shadow", run_id="counterfactual-20260626010000-ts01",
         risk_budget_krw=DEFAULT_SHADOW_RISK_BUDGET_KRW,
     )
     shadow.consider_entry(
         _cand(), PriceSnapshot(symbol=SYM, ts_iso=NOW, price=_ENTRY),
-        would_trigger=True, now=_kst_10am(2026, 6, 27),
+        would_trigger=True, now=_kst_10am(2026, 6, 26),
     )
     for y, m, d in _FIVE_SESSIONS:
         shadow.consider_manage(
@@ -144,11 +144,11 @@ def test_live_intraday_ticks_same_session_do_not_advance(tmp_path):
     runtime, rt = _rt(tmp_path, price=_DEAD)
     ledger = LoopLedger()
     managed = {SYM: _position()}
-    now = _kst_10am(2026, 6, 27)
+    now = _kst_10am(2026, 6, 26)
     for _ in range(20):
         order_tick(runtime, rt, managed, ledger=ledger, now=now)
     assert SYM in managed
-    assert ledger.seen_trading_dates[SYM] == {"2026-06-27"}
+    assert ledger.seen_trading_dates[SYM] == {"2026-06-26"}
 
 
 # --------------------------- firing: live time_stop exit proposal generated ---------------------------
@@ -237,14 +237,14 @@ def test_run_order_loop_persists_and_reboots_seen_dates(tmp_path):
     # one tick on a KR trading day -> the loop stamps the seen date and persists it.
     run_order_loop(
         runtime, rt, boot, max_ticks=1, interval_sec=0.0,
-        now_fn=lambda: _kst_10am(2026, 6, 27),
+        now_fn=lambda: _kst_10am(2026, 6, 26),
     )
     persisted = store.load()
-    assert persisted.seen_trading_dates.get(SYM) == {"2026-06-27"}
+    assert persisted.seen_trading_dates.get(SYM) == {"2026-06-26"}
 
     # a SECOND boot from the same store restores the seen date (bars_held survives the restart).
     boot2 = boot_rehydrate_or_halt(rt, holdings=(holding,))
-    assert boot2.seen_trading_dates.get(SYM) == {"2026-06-27"}
+    assert boot2.seen_trading_dates.get(SYM) == {"2026-06-26"}
 
 
 def test_legacy_state_without_seen_dates_loads_and_reaccumulates(tmp_path):
@@ -267,9 +267,9 @@ def test_legacy_state_without_seen_dates_loads_and_reaccumulates(tmp_path):
     runtime, rt = _rt(tmp_path, price=_DEAD)
     ledger = LoopLedger()  # empty seen map (legacy restore)
     managed = {SYM: _position()}
-    rep = order_tick(runtime, rt, managed, ledger=ledger, now=_kst_10am(2026, 6, 27))
+    rep = order_tick(runtime, rt, managed, ledger=ledger, now=_kst_10am(2026, 6, 26))
     assert rep.exits_submitted == 0
-    assert ledger.seen_trading_dates[SYM] == {"2026-06-27"}
+    assert ledger.seen_trading_dates[SYM] == {"2026-06-26"}
 
 
 def test_seen_dates_pruned_on_exit(tmp_path):
@@ -278,9 +278,30 @@ def test_seen_dates_pruned_on_exit(tmp_path):
     runtime, rt = _rt(tmp_path, price=_DEAD)
     ledger = LoopLedger()
     managed = {SYM: _position()}
-    order_tick(runtime, rt, managed, ledger=ledger, now=_kst_10am(2026, 6, 27))
+    order_tick(runtime, rt, managed, ledger=ledger, now=_kst_10am(2026, 6, 26))
     assert SYM in ledger.seen_trading_dates
     # drop the position from managed (as a full-exit pop would) -> next tick prunes the seen entry.
     managed.pop(SYM)
     order_tick(runtime, rt, managed, ledger=ledger, now=_kst_10am(2026, 6, 29))
     assert SYM not in ledger.seen_trading_dates
+
+
+def test_live_offsession_ticks_add_no_phantom_sessions(tmp_path):
+    """SH-10(자정 오청산 수리): 장외 틱(주말·자정 롤오버)은 seen_trading_dates 에 유령 거래일을
+    가산하지 않는다 — 실사고(달력 자정마다 +1봉 → TIME_STOP 조기 발화)의 live 측 회귀."""
+    from zoneinfo import ZoneInfo
+
+    runtime, rt = _rt(tmp_path, price=_DEAD)
+    ledger = LoopLedger()
+    managed = {SYM: _position()}
+    # 금요일 실세션 1틱 = 정상 가산.
+    order_tick(runtime, rt, managed, ledger=ledger, now=_kst_10am(2026, 6, 26))
+    assert ledger.seen_trading_dates[SYM] == {"2026-06-26"}
+    # 토 00:01 · 일 12:00 · 월 00:01(자정 롤오버) KST — 전부 가산 0 이어야 한다.
+    for y, m, d, hh, mm in [(2026, 6, 27, 0, 1), (2026, 6, 28, 12, 0), (2026, 6, 29, 0, 1)]:
+        t = datetime(y, m, d, hh, mm, tzinfo=ZoneInfo("Asia/Seoul")).astimezone(UTC)
+        order_tick(runtime, rt, managed, ledger=ledger, now=t)
+    assert ledger.seen_trading_dates[SYM] == {"2026-06-26"}  # 유령 거래일 0
+    # 월요일 실세션 틱은 정상 가산(게이트 = 지연이지 비활성화가 아님).
+    order_tick(runtime, rt, managed, ledger=ledger, now=_kst_10am(2026, 6, 29))
+    assert ledger.seen_trading_dates[SYM] == {"2026-06-26", "2026-06-29"}

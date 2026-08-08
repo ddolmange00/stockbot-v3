@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from trade.application.nominate_candidate import (
+    EvaluationRequestError,
+    EvaluationRequestState,
+    ScenarioEvaluationStore,
+    apply_scenario_queue_transitions,
+    mark_evaluation_entered,
+    nominate_candidate,
+)
+from trade.entry.scenario_intake import _record_from_hypothesis
+from trade.entry.scenario_queue import (
+    ScenarioQueueStore,
+    ScenarioState,
+    ScenarioTransition,
+)
+from trade.infra.runtime.control_requests import (
+    ControlAction,
+    ControlRequest,
+    validate_arm_against_evaluations,
+)
+from trade.infra.surface_intake import consume_scenario_evaluation_requests
+from trade.shared.contracts.candidate_schema import parse_candidate_item
+from trade.shared.contracts.scenario_match import parse_scenario_match_set
+
+NOW = datetime(2026, 7, 30, 1, 0, tzinfo=UTC)
+
+
+def _candidate(*, price_stale: bool = False) -> dict:
+    return {
+        "symbol": "005930",
+        "candidate_id": "scan-1:005930",
+        "scan_run_id": "scan-1",
+        "evidence_status": "VALID",
+        "bar_revision": "bars.rev1",
+        "current_price": 101.0,
+        "current_price_asof": NOW.isoformat(),
+        "current_price_stale": price_stale,
+        "scenario_match_set": {
+            "schema_version": "scenario_match_set.v1",
+            "match_set_id": "match-1",
+            "candidate_id": "scan-1:005930",
+            "scan_run_id": "scan-1",
+            "symbol": "005930",
+            "evaluated_playbooks": ["INTRADAY_MOMENTUM_CHASE"],
+            "outcomes": [{
+                "scenario_id": "scenario-1",
+                "revision": "scenario.rev1",
+                "candidate_id": "scan-1:005930",
+                "scan_run_id": "scan-1",
+                "symbol": "005930",
+                "playbook": "INTRADAY_MOMENTUM_CHASE",
+                "strategy_id": "strategy-1",
+                "strategy_revision": "strategy.rev1",
+                "template_id": "T01",
+                "status": "SUPPORTED",
+                "confirmation": [{"predicate_id": "breakout", "evaluator": "price_gte_entry"}],
+                "invalidation": [{"predicate_id": "support_lost", "evaluator": "price_lte_stop"}],
+                "timeout": {"predicate_id": "timeout", "evaluator": "valid_until"},
+                "freshness": [{"predicate_id": "price_fresh", "evaluator": "mark_age_lte_60s"}],
+                "entry": 100.0,
+                "stop": 90.0,
+                "target": 120.0,
+                "rr": 2.0,
+                "basis": "breakout",
+                "legs": [{"leg": 1, "entry_price": 100.0, "source": "scenario"}],
+                "evidence_keys": ["bars.rev1"],
+                "pit_cutoff": NOW.isoformat(),
+                "valid_until": (NOW + timedelta(hours=4)).isoformat(),
+                "rejection_reason": None,
+                "rejection_evidence": [],
+            }],
+        },
+    }
+
+
+def _analysis(*, revision: str = "analysis.rev1", bar_revision: str = "bars.rev1") -> dict:
+    return {
+        "symbol": "005930",
+        "analysis_id": "analysis-1",
+        "revision": revision,
+        "evidence_set_id": "evidence-1",
+        "quick": {
+            "market_snapshot": {"bar_revision": bar_revision},
+            "section_health": [["price_bars", "LIVE"]],
+        },
+    }
+
+
+def test_nomination_is_durable_typed_evaluation_request_not_order(tmp_path):
+    request = nominate_candidate(
+        tmp_path,
+        candidate=_candidate(),
+        analysis=_analysis(),
+        scenario_id="scenario-1",
+        expected_analysis_revision="analysis.rev1",
+        actor="desk",
+        now=NOW,
+        request_id="evaluation-1",
+    )
+
+    assert request.state is EvaluationRequestState.REQUESTED
+    assert request.analysis_revision == "analysis.rev1"
+    assert request.scenario_revision == "scenario.rev1"
+    assert request.confirmation_predicates == ("breakout",)
+    assert request.confirmation_contract_version == "predicate_refs.v1"
+    assert request.entry_band == (100.0, 100.0)
+    assert request.invalidation_predicates == ("support_lost",)
+    assert not hasattr(request, "order_type")
+    assert ScenarioEvaluationStore(tmp_path).load("evaluation-1") == request
+
+
+def test_arm_validator_requires_exact_ready_evaluation_revision(tmp_path):
+    evaluation = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(),
+        scenario_id="scenario-1", expected_analysis_revision="analysis.rev1",
+        actor="desk", now=NOW, request_id="evaluation-1",
+    )
+    store = ScenarioEvaluationStore(tmp_path)
+    store.transition(
+        evaluation.request_id, EvaluationRequestState.WATCHING,
+        at=(NOW + timedelta(minutes=1)).isoformat(), reason="queue attached",
+        evidence_revision=evaluation.scenario_revision,
+    )
+    store.transition(
+        evaluation.request_id, EvaluationRequestState.READY,
+        at=(NOW + timedelta(minutes=2)).isoformat(), reason="activation confirmed",
+        evidence_revision=evaluation.scenario_revision,
+    )
+    arm = ControlRequest.new(
+        action=ControlAction.ARM_ENTRY_COHORT, requested_by="desk", reason="승인",
+        request_id="arm-1", requested_at_utc=NOW.isoformat(),
+        payload={"scan_run_id": "scan-1", "scenario_ids": ["scenario-1"],
+                 "scenario_revisions": {"scenario-1": evaluation.scenario_revision},
+                 "evidence_revision": "match-1",
+                 "expires_at": (NOW + timedelta(hours=1)).isoformat()},
+    )
+
+    assert validate_arm_against_evaluations(
+        tmp_path, arm, now_utc=(NOW + timedelta(minutes=3)).isoformat(),
+    ) == (True, "exact READY scenario cohort verified")
+    wrong = replace(arm, payload={**arm.payload, "evidence_revision": "match-wrong"})
+    assert validate_arm_against_evaluations(
+        tmp_path, wrong, now_utc=(NOW + timedelta(minutes=3)).isoformat(),
+    )[0] is False
+    too_long = replace(arm, payload={
+        **arm.payload, "expires_at": (NOW + timedelta(hours=5)).isoformat(),
+    })
+    valid, detail = validate_arm_against_evaluations(
+        tmp_path, too_long, now_utc=(NOW + timedelta(minutes=3)).isoformat(),
+    )
+    assert valid is False
+    assert "exceeds evaluation validity" in detail
+
+
+def test_nomination_rejects_analysis_revision_race(tmp_path):
+    with pytest.raises(EvaluationRequestError, match="analysis revision changed"):
+        nominate_candidate(
+            tmp_path,
+            candidate=_candidate(),
+            analysis=_analysis(revision="analysis.rev2"),
+            scenario_id="scenario-1",
+            expected_analysis_revision="analysis.rev1",
+            actor="desk",
+            now=NOW,
+        )
+
+
+def test_nomination_rejects_analysis_bar_identity_mismatch(tmp_path):
+    with pytest.raises(EvaluationRequestError, match="bar revision does not match"):
+        nominate_candidate(
+            tmp_path,
+            candidate=_candidate(),
+            analysis=_analysis(bar_revision="bars.other"),
+            scenario_id="scenario-1",
+            expected_analysis_revision="analysis.rev1",
+            actor="desk",
+            now=NOW,
+        )
+
+
+def test_nomination_rejects_stale_analysis_market_evidence(tmp_path):
+    analysis = _analysis()
+    analysis["quick"]["section_health"] = [["price_bars", "STALE"]]
+
+    with pytest.raises(EvaluationRequestError, match="price_bars must be LIVE"):
+        nominate_candidate(
+            tmp_path,
+            candidate=_candidate(),
+            analysis=analysis,
+            scenario_id="scenario-1",
+            expected_analysis_revision="analysis.rev1",
+            actor="desk",
+            now=NOW,
+        )
+
+
+def test_nomination_rejects_scenario_that_did_not_pin_candidate_bar(tmp_path):
+    candidate = _candidate()
+    candidate["scenario_match_set"]["outcomes"][0]["evidence_keys"] = ["bars.other"]
+
+    with pytest.raises(EvaluationRequestError, match="scenario does not pin candidate bar"):
+        nominate_candidate(
+            tmp_path,
+            candidate=candidate,
+            analysis=_analysis(),
+            scenario_id="scenario-1",
+            expected_analysis_revision="analysis.rev1",
+            actor="desk",
+            now=NOW,
+        )
+
+
+def test_nomination_rejects_stale_price_instead_of_synthesizing_distance(tmp_path):
+    with pytest.raises(EvaluationRequestError, match="price evidence is stale"):
+        nominate_candidate(
+            tmp_path,
+            candidate=_candidate(price_stale=True),
+            analysis=_analysis(),
+            scenario_id="scenario-1",
+            expected_analysis_revision="analysis.rev1",
+            actor="desk",
+            now=NOW,
+        )
+
+
+def test_same_request_id_is_idempotent_and_transition_requires_evidence(tmp_path):
+    first = nominate_candidate(
+        tmp_path,
+        candidate=_candidate(),
+        analysis=_analysis(),
+        scenario_id="scenario-1",
+        expected_analysis_revision="analysis.rev1",
+        actor="desk",
+        now=NOW,
+        request_id="evaluation-1",
+    )
+    second = nominate_candidate(
+        tmp_path,
+        candidate=_candidate(),
+        analysis=_analysis(),
+        scenario_id="scenario-1",
+        expected_analysis_revision="analysis.rev1",
+        actor="desk",
+        now=NOW,
+        request_id="evaluation-1",
+    )
+    store = ScenarioEvaluationStore(tmp_path)
+    watching = store.transition(
+        "evaluation-1",
+        EvaluationRequestState.WATCHING,
+        at=(NOW + timedelta(minutes=1)).isoformat(),
+        reason="scenario queue attached",
+        evidence_revision="scenario_queue.rev1",
+    )
+
+    assert first == second
+    assert watching.timeline[-1].evidence_revision == "scenario_queue.rev1"
+    assert watching.timeline[-1].from_state is EvaluationRequestState.REQUESTED
+    with pytest.raises(EvaluationRequestError, match="evidence_revision"):
+        store.transition(
+            "evaluation-1",
+            EvaluationRequestState.READY,
+            at=(NOW + timedelta(minutes=2)).isoformat(),
+            reason="gate passed",
+            evidence_revision="",
+        )
+
+
+def test_intake_attaches_request_to_exact_queue_revision_then_marks_ready(tmp_path):
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(), scenario_id="scenario-1",
+        expected_analysis_revision="analysis.rev1", actor="desk", now=NOW,
+        request_id="evaluation-1",
+    )
+    raw_candidate = {
+        "symbol": "005930", "rank": 1, "context_score": 80.0,
+        "intraday_potential_score": 70.0, "swing_context_score": 60.0,
+        "candidate_types": ["INTRADAY_MOMENTUM"], "engine_family_scores": {},
+        "allowed_playbooks": ["INTRADAY_MOMENTUM_CHASE"], "key_levels": {},
+        "activation_required": [], "risk_flags": [], "engine_votes": [],
+    }
+    item = parse_candidate_item(raw_candidate)
+    hypothesis = parse_scenario_match_set(_candidate()["scenario_match_set"]).outcomes[0]
+    record, reason, _ = _record_from_hypothesis(
+        item, hypothesis, scan_profile="PREMARKET", trading_date="2026-07-30",
+        risk_budget_krw=None, account_equity=None,
+    )
+    assert reason is None and record is not None
+    record = replace(record, match_set_id="match-1")
+    queue = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    queue.enqueue(record, data_quality="OK", now=NOW)
+
+    assert consume_scenario_evaluation_requests(tmp_path, now=NOW) == 1
+    watching = ScenarioEvaluationStore(tmp_path).load(request.request_id)
+    assert watching is not None and watching.state is EvaluationRequestState.WATCHING
+    queue.mark_triggered("scenario-1", at=(NOW + timedelta(minutes=1)).isoformat())
+    assert consume_scenario_evaluation_requests(
+        tmp_path, now=NOW + timedelta(minutes=1)
+    ) == 1
+    ready = ScenarioEvaluationStore(tmp_path).load(request.request_id)
+    assert ready is not None and ready.state is EvaluationRequestState.READY
+    assert ready.timeline[-1].evidence_revision.startswith("scenario_queue:")
+
+
+def test_intake_expires_from_pinned_valid_until_without_queue_inference(tmp_path):
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(), scenario_id="scenario-1",
+        expected_analysis_revision="analysis.rev1", actor="desk", now=NOW,
+        request_id="evaluation-1",
+    )
+
+    assert consume_scenario_evaluation_requests(
+        tmp_path, now=NOW + timedelta(hours=5)
+    ) == 1
+    expired = ScenarioEvaluationStore(tmp_path).load(request.request_id)
+    assert expired is not None and expired.state is EvaluationRequestState.EXPIRED
+    assert expired.timeline[-1].evidence_revision == "scenario.rev1"
+
+
+def test_queue_invalidation_event_closes_matching_evaluation_with_exact_reason(tmp_path):
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(), scenario_id="scenario-1",
+        expected_analysis_revision="analysis.rev1", actor="desk", now=NOW,
+        request_id="evaluation-1",
+    )
+    transition = ScenarioTransition(
+        scenario_id="scenario-1", symbol="005930", from_state=ScenarioState.WATCH,
+        to_state=ScenarioState.ABORTED, reason="support_lost",
+        at=(NOW + timedelta(minutes=1)).isoformat(),
+    )
+
+    assert apply_scenario_queue_transitions(tmp_path, [transition]) == 1
+    invalidated = ScenarioEvaluationStore(tmp_path).load(request.request_id)
+    assert invalidated is not None and invalidated.state is EvaluationRequestState.INVALIDATED
+    assert invalidated.timeline[-1].reason == "support_lost"
+    assert invalidated.timeline[-1].evidence_revision == "scenario.rev1"
+
+
+def test_exact_position_lineage_advances_evaluation_to_entered(tmp_path):
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(), scenario_id="scenario-1",
+        expected_analysis_revision="analysis.rev1", actor="desk", now=NOW,
+        request_id="evaluation-1",
+    )
+
+    assert mark_evaluation_entered(
+        tmp_path, scenario_id="scenario-1", scenario_revision="scenario.rev1",
+        bar_revision="bars.rev1", position_id="trade-1",
+        at=(NOW + timedelta(minutes=2)).isoformat(),
+    ) == 1
+    entered = ScenarioEvaluationStore(tmp_path).load(request.request_id)
+    assert entered is not None and entered.state is EvaluationRequestState.ENTERED
+    assert [event.to_state for event in entered.timeline[-3:]] == [
+        EvaluationRequestState.WATCHING,
+        EvaluationRequestState.READY,
+        EvaluationRequestState.ENTERED,
+    ]
+    assert entered.timeline[-1].evidence_revision == "position:trade-1:bars.rev1"

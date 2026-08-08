@@ -29,6 +29,7 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.contracts.instrument_evidence import CandidateEvidence
 
 _NOW = datetime(2026, 6, 15, 0, 0, 0, tzinfo=UTC)
 
@@ -136,6 +137,39 @@ def test_record_roundtrip_to_from_dict():
     d = rec.to_dict()
     back = ScenarioRecord.from_dict(d)
     assert back == rec
+
+
+def test_record_roundtrip_preserves_candidate_evidence_identity():
+    evidence = CandidateEvidence(
+        candidate_id="scan-1:005930",
+        scan_run_id="scan-1",
+        symbol="005930",
+        market="KR",
+        selection_rank=4,
+        display_rank=2,
+        origin="UNIVERSE_SCAN",
+        pit_cutoff="2026-06-15T00:00:00+00:00",
+        feature_revision="git:test",
+        bar_revision="fake:005930:2026-06-14",
+    )
+    rec = _pullback_record(candidate_view=replace(_view(), candidate_evidence=evidence))
+
+    back = ScenarioRecord.from_dict(rec.to_dict())
+
+    assert back.candidate_view.candidate_evidence == evidence
+
+
+def test_record_roundtrip_preserves_scenario_match_identity():
+    rec = _pullback_record(
+        scenario_id="scenario-1",
+        scenario_revision="scenario.rev1",
+        match_set_id="match-set-1",
+    )
+
+    back = ScenarioRecord.from_dict(rec.to_dict())
+
+    assert back.scenario_revision == "scenario.rev1"
+    assert back.match_set_id == "match-set-1"
 
 
 def test_record_from_dict_corrupt_raises():

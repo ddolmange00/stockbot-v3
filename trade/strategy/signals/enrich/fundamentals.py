@@ -4,12 +4,17 @@ signal_enrichment 패키지 분할(2026-06-14): god-file → 도메인 서브모
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 from trade.observe.providers.kis_fundamentals import eps_series_annual, piotroski_inputs
+from trade.shared.contracts.company_analysis import FinancialPeriod
 from trade.shared.contracts.scanner_models import SpecialistVote
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
-from trade.strategy.signals.fundamentals.piotroski import compute_piotroski_f_score
+from trade.strategy.signals.fundamentals.piotroski import (
+    FundamentalsSnapshot,
+    compute_piotroski_f_score,
+)
 from trade.strategy.signals.fundamentals.sue_pead import compute_sue
 
 TAG_FUND_QUALITY_STRONG = "FUND_QUALITY_STRONG"
@@ -58,6 +63,7 @@ class FundamentalsProvider(Protocol):
 def fundamentals_vote(
     by_label: dict[str, dict[str, dict]] | None,
     *,
+    dart_periods: Sequence[FinancialPeriod] = (),
     strong_f: int = 7,
     weak_f: int = 2,
     min_coverage: int = 7,
@@ -67,18 +73,22 @@ def fundamentals_vote(
     Piotroski F-Score는 **binary gate 아님**(V3 안티패턴) — coverage 충분(min_coverage)할 때만 강/약
     decile 태그. SUE는 premium/drift grade만 태그. family_scores 비움 = 랭킹·
     activation 무영향(가중 배선은 prior-first로 예정). 데이터 부재/불충분 → None(omit, honest)."""
-    if not by_label:
+    if not by_label and not dart_periods:
         return None
     votes: list[str] = []
-    pair = piotroski_inputs(by_label)
+    pair = dart_piotroski_inputs(dart_periods)
+    piotroski_source_dart = pair is not None
+    if pair is None and by_label:
+        pair = piotroski_inputs(by_label)
+    piotroski_result = None
     if pair is not None:
-        res = compute_piotroski_f_score(pair[0], pair[1])
-        if res is not None and res.components_available >= min_coverage:
-            if res.f_score >= strong_f:
+        piotroski_result = compute_piotroski_f_score(pair[0], pair[1])
+        if piotroski_result is not None and piotroski_result.components_available >= min_coverage:
+            if piotroski_result.f_score >= strong_f:
                 votes.append(TAG_FUND_QUALITY_STRONG)
-            elif res.f_score <= weak_f:
+            elif piotroski_result.f_score <= weak_f:
                 votes.append(TAG_FUND_QUALITY_WEAK)
-    sue = compute_sue(eps_series_annual(by_label))
+    sue = compute_sue(eps_series_annual(by_label)) if by_label else None
     # Codex: fallback(std-부재 surprise% proxy)은 실 std-기반 SUE보다 약함 → 측정 cohort 오염 방지 위해
     # 실 SUE(not is_fallback)만 태그(fallback은 omit, 더 robust한 sue_value 기반만 측정).
     if sue is not None and not sue.is_fallback:
@@ -86,8 +96,18 @@ def fundamentals_vote(
             votes.append(TAG_SUE_PREMIUM)
         elif sue.sue_grade.startswith(("strong_drift", "moderate_drift")):
             votes.append(TAG_SUE_DRIFT)
-    if not votes:
+    if not votes and piotroski_result is None:
         return None
+    raw_factors = {}
+    if piotroski_result is not None:
+        raw_factors = {
+            "piotroski_f_score": float(piotroski_result.f_score),
+            "piotroski_coverage": float(piotroski_result.components_available),
+            "piotroski_source_dart": float(piotroski_source_dart),
+            "piotroski_cfo_proxy_used": float(
+                "cfo_via_operating_profit" in piotroski_result.proxies_used
+            ),
+        }
     return SpecialistVote(
         engine_name="fundamentals",
         family_scores={},
@@ -96,7 +116,73 @@ def fundamentals_vote(
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],
+        raw_factors=raw_factors,
     )
+
+
+# dart_piotroski_gate 가 거절할 때 남기는 사유 코드(기계 코드 — 표면이 문장으로 번역한다).
+PIOTROSKI_BLANK_NEEDS_TWO_ANNUAL = "piotroski_requires_two_annual_reports"
+PIOTROSKI_BLANK_NEEDS_CONSECUTIVE = "piotroski_requires_consecutive_fiscal_years"
+PIOTROSKI_BLANK_NEEDS_SAME_BASIS = "piotroski_requires_same_scope_currency_unit"
+
+
+def dart_piotroski_gate(
+    periods: Sequence[FinancialPeriod],
+) -> tuple[tuple[FinancialPeriod, FinancialPeriod] | None, str | None]:
+    """연속 2개년·동일 basis 게이트 **한 벌**. 통과하면 (현재, 직전) period 쌍, 아니면 사유 코드.
+
+    스캐너(:func:`dart_piotroski_inputs`)와 리포트 투영이 **같은 이 함수**를 부른다 — 두 곳이
+    각자 게이트를 구현하면 한쪽만 느슨해져 서로 다른 F-Score 를 말하게 된다. 사유를 함께 돌려주는
+    이유는 표면이 "왜 없는지"를 말할 수 있어야 하기 때문이다(빈칸을 이유 없이 두지 않는다).
+    """
+    annual = sorted(
+        (period for period in periods if period.period_type == "ANNUAL"),
+        key=lambda period: period.fiscal_year,
+        reverse=True,
+    )
+    if len(annual) < 2:
+        return None, PIOTROSKI_BLANK_NEEDS_TWO_ANNUAL
+    current, prior = annual[0], annual[1]
+    if current.fiscal_year - prior.fiscal_year != 1:
+        return None, PIOTROSKI_BLANK_NEEDS_CONSECUTIVE
+    if (
+        current.statement_scope is not prior.statement_scope
+        or current.currency != prior.currency
+        or current.unit != prior.unit
+    ):
+        return None, PIOTROSKI_BLANK_NEEDS_SAME_BASIS
+    return (current, prior), None
+
+
+def piotroski_snapshot_from_period(period: FinancialPeriod) -> FundamentalsSnapshot:
+    """DART period → Piotroski 입력 snapshot(필드 매핑 SSOT).
+
+    스캐너 vote 경로와 리포트 투영이 **이 한 매핑**을 공유한다 — 사본을 만들면 한쪽만 필드를
+    추가했을 때 두 F-Score 가 조용히 갈라진다.
+    """
+    return FundamentalsSnapshot(
+        net_income=period.net_income,
+        operating_profit=period.operating_profit,
+        cfo=period.operating_cash_flow,
+        roa_pct=period.roa_pct,
+        debt_ratio=period.debt_ratio_pct,
+        current_ratio=period.current_ratio_pct,
+        capital_stock=period.capital_stock,
+        gross_margin_rate=period.gross_margin_pct,
+        sales=period.revenue,
+        total_assets=period.total_assets,
+    )
+
+
+def dart_piotroski_inputs(
+    periods: Sequence[FinancialPeriod],
+) -> tuple[FundamentalsSnapshot, FundamentalsSnapshot] | None:
+    """Use one compatible DART current/prior bundle, never a field overlay onto KIS."""
+    pair, _reason = dart_piotroski_gate(periods)
+    if pair is None:
+        return None
+    current, prior = pair
+    return piotroski_snapshot_from_period(current), piotroski_snapshot_from_period(prior)
 
 
 def enrich_fundamentals(
@@ -111,7 +197,11 @@ def enrich_fundamentals(
     """
     if fundamentals_provider is None:
         return []
-    v = fundamentals_vote(fundamentals_provider.get_fundamentals(symbol))
+    get_dart_periods = getattr(fundamentals_provider, "get_dart_financial_periods", None)
+    dart_periods = get_dart_periods(symbol) if callable(get_dart_periods) else ()
+    v = fundamentals_vote(
+        fundamentals_provider.get_fundamentals(symbol), dart_periods=dart_periods or ()
+    )
     return [v] if v is not None else []
 
 

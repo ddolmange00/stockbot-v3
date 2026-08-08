@@ -4,6 +4,12 @@ import typing
 
 from trade.observe.orchestration.candidate_writer import write_candidate_file
 from trade.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
+from trade.shared.contracts.instrument_evidence import (
+    CandidateEvidence,
+    EvidenceHealth,
+    ScanRunEvidence,
+    SourceEvidence,
+)
 from trade.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
@@ -73,6 +79,73 @@ def _write_path(*args, **kwargs):
 
 
 class TestWriteCandidateFile:
+    def test_preserves_scan_and_candidate_evidence_identity(self, tmp_path):
+        scan_evidence = ScanRunEvidence(
+            scan_run_id="scan-evidence-1",
+            market="KR",
+            scan_profile="premarket_daily",
+            pit_cutoff="2026-05-29T00:00:00+00:00",
+            started_at="2026-05-29T00:00:01+00:00",
+            completed_at="2026-05-29T00:00:02+00:00",
+            generator_revision="git:test",
+            universe_count=1,
+            filtered_count=1,
+            scout_count=1,
+            candidate_count=1,
+            providers=(SourceEvidence(
+                source="test",
+                revision="fixture:v1",
+                as_of="2026-05-29T00:00:00+00:00",
+                health=EvidenceHealth.LIVE,
+                coverage=1.0,
+            ),),
+        )
+        candidate_evidence = CandidateEvidence(
+            candidate_id="scan-evidence-1:005930",
+            scan_run_id="scan-evidence-1",
+            symbol="005930",
+            market="KR",
+            selection_rank=1,
+            display_rank=1,
+            origin="UNIVERSE_SCAN",
+            pit_cutoff=scan_evidence.pit_cutoff,
+            feature_revision="features:test",
+            bar_revision="test:005930:2026-05-29",
+        )
+
+        ranked = _make_ranked("005930", 1)
+        ranked.allowed_playbooks = ["SWING_BREAKOUT", "SWING_PULLBACK_BUY"]
+        ranked.key_levels = {
+            "support": 74500.0,
+            "support_zone_lo": 74000.0,
+            "support_zone_hi": 75000.0,
+            "support_zone_count": 2,
+            "resistance": 76000.0,
+            "prior_high": 78000.0,
+            "prior_low": 70000.0,
+        }
+        result = write_candidate_file(
+            [ranked],
+            "2026-05-29",
+            "KR",
+            "PREMARKET",
+            _DQ_OK,
+            tmp_path,
+            run_id=scan_evidence.scan_run_id,
+            scan_profile=scan_evidence.scan_profile,
+            scan_run_evidence=scan_evidence,
+            candidate_evidence_by_symbol={"005930": candidate_evidence},
+        )
+
+        parsed = parse_candidate_file(json.loads(result.path.read_text()))
+        assert parsed.scan_run_evidence == scan_evidence
+        assert parsed.candidates[0].candidate_evidence == candidate_evidence
+        match_set = parsed.candidates[0].scenario_match_set
+        assert match_set is not None
+        assert match_set.candidate_id == candidate_evidence.candidate_id
+        assert match_set.evaluated_playbooks == ("SWING_BREAKOUT", "SWING_PULLBACK_BUY")
+        assert len(match_set.outcomes) == 2
+
     def test_creates_file(self, tmp_path):
         ranked = [_make_ranked("005930", 1)]
         path = _write_path(

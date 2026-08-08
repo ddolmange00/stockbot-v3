@@ -1,0 +1,521 @@
+"""Durable explicit EVALUATE_SCENARIOS requests with fail-closed receipts."""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, replace
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.shared.contracts.candidate_schema import CandidateItem, parse_candidate_file
+from trade.shared.contracts.scenario_match import ScenarioMatchSet, parse_scenario_match_set
+from trade.shared.paths import (
+    candidates_dir,
+    scenario_evaluation_job_path,
+    scenario_evaluation_jobs_dir,
+)
+from trade.shared.utils.atomic_json import (
+    JsonStateRead,
+    read_json_or_none,
+    read_json_state,
+    write_json,
+)
+from trade.strategy.scenario_matcher import build_scenario_match_set
+
+SCHEMA_VERSION = "scenario_evaluation_job.v1"
+
+
+class ScenarioEvaluationJobError(ValueError):
+    pass
+
+
+class ScenarioEvaluationJobStatus(StrEnum):
+    PENDING = "PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    REJECTED = "REJECTED"
+    FAILED = "FAILED"
+
+
+@dataclass(frozen=True)
+class ScenarioEvaluationJobCatalog:
+    jobs: tuple[ScenarioEvaluationJob, ...]
+    errors: tuple[tuple[str, str], ...]
+
+
+def _text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ScenarioEvaluationJobError(f"{name} is required")
+    return value.strip()
+
+
+def _iso(value: object, name: str) -> str:
+    text = _text(value, name)
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ScenarioEvaluationJobError(f"{name} must be ISO-8601") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ScenarioEvaluationJobError(f"{name} must include timezone")
+    return text
+
+
+@dataclass(frozen=True)
+class ScenarioEvaluationJob:
+    request_id: str
+    actor: str
+    symbol: str
+    market: str
+    analysis_id: str
+    analysis_revision: str
+    evidence_set_id: str
+    bar_revision: str
+    requested_at: str
+    candidate_id: str | None = None
+    scan_run_id: str | None = None
+    status: ScenarioEvaluationJobStatus = ScenarioEvaluationJobStatus.PENDING
+    completed_at: str | None = None
+    match_set: ScenarioMatchSet | None = None
+    missing_capabilities: tuple[str, ...] = ()
+    detail: str | None = None
+    schema_version: str = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if self.schema_version != SCHEMA_VERSION:
+            raise ScenarioEvaluationJobError("unsupported scenario evaluation job schema")
+        try:
+            scenario_evaluation_job_path(Path("."), self.request_id)
+        except ValueError as exc:
+            raise ScenarioEvaluationJobError(str(exc)) from exc
+        for name in (
+            "actor", "symbol", "analysis_id", "analysis_revision", "evidence_set_id",
+            "bar_revision",
+        ):
+            _text(getattr(self, name), name)
+        if self.market not in {"KR", "US", "CRYPTO"}:
+            raise ScenarioEvaluationJobError("unsupported market")
+        _iso(self.requested_at, "requested_at")
+        if bool(self.candidate_id) != bool(self.scan_run_id):
+            raise ScenarioEvaluationJobError(
+                "candidate_id and scan_run_id must be both present or both absent"
+            )
+        if self.candidate_id is not None:
+            _text(self.candidate_id, "candidate_id")
+            _text(self.scan_run_id, "scan_run_id")
+        if len(set(self.missing_capabilities)) != len(self.missing_capabilities) or any(
+            not isinstance(value, str) or not value.strip()
+            for value in self.missing_capabilities
+        ):
+            raise ScenarioEvaluationJobError(
+                "missing_capabilities must be unique non-empty strings"
+            )
+        if self.status is ScenarioEvaluationJobStatus.PENDING:
+            if self.completed_at is not None or self.match_set is not None:
+                raise ScenarioEvaluationJobError("PENDING job cannot contain terminal results")
+            if self.missing_capabilities or self.detail is not None:
+                raise ScenarioEvaluationJobError("PENDING job cannot contain rejection detail")
+        else:
+            _iso(self.completed_at, "completed_at")
+        if self.status is ScenarioEvaluationJobStatus.SUCCEEDED:
+            if self.match_set is None or self.missing_capabilities:
+                raise ScenarioEvaluationJobError(
+                    "SUCCEEDED job requires match_set without missing capabilities"
+                )
+        elif self.status in {
+            ScenarioEvaluationJobStatus.REJECTED,
+            ScenarioEvaluationJobStatus.FAILED,
+        } and self.match_set is not None:
+            raise ScenarioEvaluationJobError("rejected/failed job cannot contain match_set")
+        if self.detail is not None and len(self.detail) > 300:
+            raise ScenarioEvaluationJobError("detail exceeds 300 characters")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": self.schema_version,
+            "request_id": self.request_id,
+            "actor": self.actor,
+            "symbol": self.symbol,
+            "market": self.market,
+            "analysis_id": self.analysis_id,
+            "analysis_revision": self.analysis_revision,
+            "evidence_set_id": self.evidence_set_id,
+            "bar_revision": self.bar_revision,
+            "requested_at": self.requested_at,
+            "candidate_id": self.candidate_id,
+            "scan_run_id": self.scan_run_id,
+            "status": self.status.value,
+            "completed_at": self.completed_at,
+            "match_set": self.match_set.to_dict() if self.match_set is not None else None,
+            "missing_capabilities": list(self.missing_capabilities),
+            "detail": self.detail,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ScenarioEvaluationJob:
+        if not isinstance(raw, dict):
+            raise ScenarioEvaluationJobError("scenario evaluation job must be an object")
+        try:
+            return cls(
+                schema_version=raw.get("schema_version"),
+                request_id=raw["request_id"],
+                actor=raw["actor"],
+                symbol=raw["symbol"],
+                market=raw["market"],
+                analysis_id=raw["analysis_id"],
+                analysis_revision=raw["analysis_revision"],
+                evidence_set_id=raw["evidence_set_id"],
+                bar_revision=raw["bar_revision"],
+                requested_at=raw["requested_at"],
+                candidate_id=raw.get("candidate_id"),
+                scan_run_id=raw.get("scan_run_id"),
+                status=ScenarioEvaluationJobStatus(raw["status"]),
+                completed_at=raw.get("completed_at"),
+                match_set=(
+                    parse_scenario_match_set(raw["match_set"])
+                    if raw.get("match_set") is not None
+                    else None
+                ),
+                missing_capabilities=tuple(raw.get("missing_capabilities", ())),
+                detail=raw.get("detail"),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            if isinstance(exc, ScenarioEvaluationJobError):
+                raise
+            raise ScenarioEvaluationJobError(f"corrupt scenario evaluation job: {exc}") from exc
+
+
+class ScenarioEvaluationJobStore:
+    def __init__(self, state_dir: str | Path) -> None:
+        self._state_dir = Path(state_dir)
+
+    def load(self, request_id: str) -> ScenarioEvaluationJob | None:
+        raw = read_json_state(scenario_evaluation_job_path(self._state_dir, request_id))
+        if raw is JsonStateRead.MISSING:
+            return None
+        if raw is JsonStateRead.UNREADABLE:
+            raise ScenarioEvaluationJobError(f"unreadable job: {request_id}")
+        job = ScenarioEvaluationJob.from_dict(raw)
+        if job.request_id != request_id:
+            raise ScenarioEvaluationJobError("request_id does not match filename")
+        return job
+
+    def save(self, job: ScenarioEvaluationJob) -> ScenarioEvaluationJob:
+        write_json(scenario_evaluation_job_path(self._state_dir, job.request_id), job.to_dict())
+        return job
+
+    def load_all(self) -> ScenarioEvaluationJobCatalog:
+        root = scenario_evaluation_jobs_dir(self._state_dir)
+        if not root.exists():
+            return ScenarioEvaluationJobCatalog((), ())
+        jobs: list[ScenarioEvaluationJob] = []
+        errors: list[tuple[str, str]] = []
+        for path in sorted(root.glob("*.json")):
+            try:
+                job = self.load(path.stem)
+            except (OSError, ScenarioEvaluationJobError, ValueError) as exc:
+                errors.append((path.name, str(exc)[:300]))
+                continue
+            if job is not None:
+                jobs.append(job)
+        return ScenarioEvaluationJobCatalog(
+            tuple(sorted(jobs, key=lambda item: (item.requested_at, item.request_id))),
+            tuple(errors),
+        )
+
+    def pending(self) -> tuple[ScenarioEvaluationJob, ...]:
+        return tuple(
+            job
+            for job in self.load_all().jobs
+            if job.status is ScenarioEvaluationJobStatus.PENDING
+        )
+
+
+def submit_scenario_evaluation(
+    state_dir: str | Path,
+    *,
+    symbol: str,
+    actor: str,
+    analysis_id: str,
+    analysis_revision: str,
+    evidence_set_id: str,
+    bar_revision: str,
+    requested_at: str,
+    candidate_id: str | None = None,
+    scan_run_id: str | None = None,
+    market: str = "KR",
+    request_id: str | None = None,
+) -> ScenarioEvaluationJob:
+    job = ScenarioEvaluationJob(
+        request_id=request_id or f"evaluate-{uuid.uuid4().hex}",
+        actor=actor,
+        symbol=symbol,
+        market=market,
+        analysis_id=analysis_id,
+        analysis_revision=analysis_revision,
+        evidence_set_id=evidence_set_id,
+        bar_revision=bar_revision,
+        requested_at=requested_at,
+        candidate_id=candidate_id,
+        scan_run_id=scan_run_id,
+    )
+    store = ScenarioEvaluationJobStore(state_dir)
+    existing = store.load(job.request_id)
+    if existing is not None:
+        if existing != job:
+            raise ScenarioEvaluationJobError(
+                "request_id already exists with different payload"
+            )
+        return existing
+    return store.save(job)
+
+
+def _analysis_bar_revision(analysis: dict[str, Any]) -> tuple[str | None, str | None]:
+    for view_name in ("quick", "full"):
+        view = analysis.get(view_name)
+        if not isinstance(view, dict):
+            continue
+        health_rows = view.get("section_health")
+        health = {
+            str(row[0]): str(row[1])
+            for row in health_rows
+            if isinstance(row, list) and len(row) == 2
+        } if isinstance(health_rows, list) else {}
+        market = view.get("market_snapshot")
+        if isinstance(market, dict) and isinstance(market.get("bar_revision"), str):
+            return market["bar_revision"], health.get("price_bars")
+    return None, None
+
+
+def _reject(
+    store: ScenarioEvaluationJobStore,
+    job: ScenarioEvaluationJob,
+    *,
+    completed_at: str,
+    missing: tuple[str, ...],
+    detail: str,
+) -> ScenarioEvaluationJob:
+    return store.save(replace(
+        job,
+        status=ScenarioEvaluationJobStatus.REJECTED,
+        completed_at=completed_at,
+        missing_capabilities=missing,
+        detail=detail[:300],
+    ))
+
+
+def evaluate_scenario_job(
+    state_dir: str | Path,
+    *,
+    request_id: str,
+    analysis: dict[str, Any],
+    candidate: CandidateItem | None,
+    expires_at: str,
+    strategy_revision: str,
+    completed_at: str,
+) -> ScenarioEvaluationJob:
+    """Evaluate exact evidence or persist a reasoned rejection without synthetic levels."""
+    store = ScenarioEvaluationJobStore(state_dir)
+    job = store.load(request_id)
+    if job is None:
+        raise ScenarioEvaluationJobError(f"job not found: {request_id}")
+    if job.status is not ScenarioEvaluationJobStatus.PENDING:
+        return job
+    _iso(expires_at, "expires_at")
+    _iso(completed_at, "completed_at")
+    identity = (
+        analysis.get("symbol"),
+        analysis.get("market"),
+        analysis.get("analysis_id"),
+        analysis.get("revision"),
+        analysis.get("evidence_set_id"),
+    )
+    if identity != (
+        job.symbol,
+        job.market,
+        job.analysis_id,
+        job.analysis_revision,
+        job.evidence_set_id,
+    ):
+        return _reject(
+            store, job, completed_at=completed_at,
+            missing=("exact_analysis_identity",),
+            detail="analysis identity does not match request",
+        )
+    analysis_bar, price_health = _analysis_bar_revision(analysis)
+    if analysis_bar != job.bar_revision or price_health != "LIVE":
+        return _reject(
+            store, job, completed_at=completed_at,
+            missing=("exact_bar_identity",),
+            detail="analysis bar revision or price health does not match request",
+        )
+    if candidate is None:
+        return _reject(
+            store, job, completed_at=completed_at,
+            missing=(
+                ("exact_candidate_identity",)
+                if job.candidate_id is not None
+                else ("candidate_evidence", "allowed_playbooks", "key_levels")
+            ),
+            detail="required scanner evidence is unavailable",
+        )
+    evidence = candidate.candidate_evidence
+    if (
+        evidence is None
+        or job.candidate_id != evidence.candidate_id
+        or job.scan_run_id != evidence.scan_run_id
+        or evidence.symbol != job.symbol
+        or evidence.bar_revision != job.bar_revision
+    ):
+        return _reject(
+            store, job, completed_at=completed_at,
+            missing=("exact_candidate_identity",),
+            detail="candidate evidence does not match request",
+        )
+    expiry = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    completion = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+    if expiry <= completion:
+        return _reject(
+            store,
+            job,
+            completed_at=completed_at,
+            missing=("unexpired_candidate_evidence",),
+            detail="candidate evidence is expired",
+        )
+    missing: list[str] = []
+    if not candidate.allowed_playbooks:
+        missing.append("allowed_playbooks")
+    if not candidate.key_levels.to_dict():
+        missing.append("key_levels")
+    if missing:
+        return _reject(
+            store, job, completed_at=completed_at,
+            missing=tuple(missing),
+            detail="required matcher evidence is unavailable",
+        )
+    match_set = candidate.scenario_match_set or build_scenario_match_set(
+        candidate,
+        expires_at=expires_at,
+        strategy_revision=_text(strategy_revision, "strategy_revision"),
+    )
+    if match_set is None:
+        return _reject(
+            store, job, completed_at=completed_at,
+            missing=("scenario_match_set",),
+            detail="matcher could not evaluate candidate evidence",
+        )
+    return store.save(replace(
+        job,
+        status=ScenarioEvaluationJobStatus.SUCCEEDED,
+        completed_at=completed_at,
+        match_set=match_set,
+    ))
+
+
+def _analysis_document(analysis: Any) -> dict[str, Any]:
+    market = analysis.market_snapshot.to_dict() if analysis.market_snapshot is not None else None
+    return {
+        "symbol": analysis.identity.symbol,
+        "market": analysis.identity.market,
+        "analysis_id": analysis.analysis_id,
+        "revision": analysis.revision,
+        "evidence_set_id": analysis.evidence.evidence_set_id,
+        "quick": {
+            "market_snapshot": market,
+            "section_health": [
+                [item.section or item.source, item.health.value]
+                for item in analysis.evidence.sections
+            ],
+        },
+    }
+
+
+def _find_exact_candidate(
+    observe_dir: str | Path,
+    *,
+    candidate_id: str,
+) -> tuple[CandidateItem, str, str] | None:
+    """Resolve a pinned candidate ID across durable files; never join by symbol."""
+    root = candidates_dir(observe_dir)
+    if not root.exists():
+        return None
+    found: tuple[CandidateItem, str, str] | None = None
+    for path in sorted(root.glob("*.json")):
+        try:
+            raw = read_json_or_none(path)
+            if not isinstance(raw, dict):
+                continue
+            candidate_file = parse_candidate_file(raw)
+        except (OSError, TypeError, ValueError):
+            continue
+        for item in candidate_file.candidates:
+            evidence = item.candidate_evidence
+            if evidence is None or evidence.candidate_id != candidate_id:
+                continue
+            resolved = (
+                item,
+                candidate_file.expires_at,
+                evidence.feature_revision,
+            )
+            if found is not None and found != resolved:
+                raise ScenarioEvaluationJobError(
+                    "candidate_id resolves to conflicting durable payloads"
+                )
+            found = resolved
+    return found
+
+
+def run_scenario_evaluation_job(
+    state_dir: str | Path,
+    observe_dir: str | Path,
+    *,
+    request_id: str,
+    completed_at: str,
+) -> ScenarioEvaluationJob:
+    """Load the exact durable analysis and process one request without provider calls."""
+    store = ScenarioEvaluationJobStore(state_dir)
+    job = store.load(request_id)
+    if job is None:
+        raise ScenarioEvaluationJobError(f"job not found: {request_id}")
+    if job.status is not ScenarioEvaluationJobStatus.PENDING:
+        return job
+    analysis = CompanyAnalysisStore(observe_dir).load(job.market, job.symbol)
+    if analysis is None:
+        return _reject(
+            store,
+            job,
+            completed_at=completed_at,
+            missing=("company_analysis",),
+            detail="company analysis is unavailable",
+        )
+    candidate_bundle = (
+        _find_exact_candidate(observe_dir, candidate_id=job.candidate_id)
+        if job.candidate_id is not None
+        else None
+    )
+    candidate, expires_at, strategy_revision = (
+        candidate_bundle
+        if candidate_bundle is not None
+        else (None, completed_at, "git:unavailable")
+    )
+    return evaluate_scenario_job(
+        state_dir,
+        request_id=request_id,
+        analysis=_analysis_document(analysis),
+        candidate=candidate,
+        expires_at=expires_at,
+        strategy_revision=strategy_revision,
+        completed_at=completed_at,
+    )
+
+
+__all__ = [
+    "ScenarioEvaluationJob",
+    "ScenarioEvaluationJobCatalog",
+    "ScenarioEvaluationJobError",
+    "ScenarioEvaluationJobStatus",
+    "ScenarioEvaluationJobStore",
+    "evaluate_scenario_job",
+    "run_scenario_evaluation_job",
+    "submit_scenario_evaluation",
+]

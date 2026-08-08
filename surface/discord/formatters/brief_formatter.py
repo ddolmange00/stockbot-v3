@@ -6,9 +6,11 @@ dashboard / logs. Display-only — a brief carries no order intent, and these fo
 """
 from __future__ import annotations
 
+from trade.application.analyze_symbol import QuickAnalysisView
+
 from surface.discord.contracts.candidate_brief import CandidateBrief
 
-__all__ = ["format_brief_embed", "format_brief_text"]
+__all__ = ["format_analysis_brief_embed", "format_brief_embed", "format_brief_text"]
 
 # Discord limits (mirror discord_scan_formatter).
 _FIELD_VALUE_MAX = 1024
@@ -24,6 +26,45 @@ _SECTIONS: tuple[tuple[str, str], ...] = (
     ("데이터품질", "data_quality"),
     ("다음관찰", "next_watch"),
 )
+
+
+def _financial_text(view: QuickAnalysisView) -> str:
+    item = view.latest_financial
+    if item is None:
+        return "지원 정보 없음"
+    return (
+        f"{item.period} · 매출 {item.revenue if item.revenue is not None else '—'} · "
+        f"영업이익 {item.operating_profit if item.operating_profit is not None else '—'} · "
+        f"순이익 {item.net_income if item.net_income is not None else '—'} "
+        f"{item.currency} (unit={item.unit}, coverage={item.coverage})"
+    )
+
+
+def format_analysis_brief_embed(view: QuickAnalysisView) -> dict:
+    """Render only stored CompanyAnalysis facts; do not explain candidate scores or trade levels."""
+    health = ", ".join(f"{section}={status}" for section, status in view.section_health)
+    missing = ", ".join(view.missing_capabilities) or "없음"
+    fields = [
+        {"name": "사업", "value": view.business_summary or "지원 정보 없음"},
+        {"name": "최근 재무", "value": _financial_text(view)},
+        {"name": "데이터 품질", "value": f"{health or '정보 없음'} · missing={missing}"},
+        {
+            "name": "분석 identity",
+            "value": (
+                f"analysis_id={view.analysis_id}\nrevision={view.revision}\n"
+                f"evidence_set_id={view.evidence_set_id}\npit_cutoff={view.pit_cutoff}"
+            ),
+        },
+    ]
+    return {
+        "title": f"📋 {view.identity.symbol} {view.identity.name} — 저장된 종목분석"[:_FIELD_NAME_MAX],
+        "description": "매매 시나리오와 분리된 CompanyAnalysis 요약",
+        "color": 0x5B8DEF,
+        "fields": [
+            {"name": item["name"][:_FIELD_NAME_MAX], "value": item["value"][:_FIELD_VALUE_MAX]}
+            for item in fields
+        ],
+    }
 
 
 def format_brief_text(brief: CandidateBrief) -> str:

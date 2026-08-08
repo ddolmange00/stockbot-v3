@@ -161,7 +161,31 @@ class TradeJournalSink:
                     "decision_ts": ts,
                 }
 
-        # 2) STOP_MOVED: stop 이 실제로 올라간 모든 eval(raise-only·new>prev). TRAIL/TIGHTEN_SL 의 연속/
+        # 2) MANAGE_DECISION: 코어가 실제 평가한 선택과 탈락 대안을 그대로 보존한다. decision=None 은
+        # 구 호출부/강제 외부판정으로 코어 근거가 없는 상태이므로 이벤트를 꾸며내지 않는다.
+        for sym, ev in manage_evals.items():
+            trade_id = self.trade_id_by_symbol.get(sym)
+            if trade_id is None or ev.decision is None or ev.evaluated_at_utc is None:
+                continue
+            eid = make_event_id(
+                "manage_decision", trade_id, ev.evaluated_at_utc, ev.exit_qty,
+                ev.new_stop_loss, f"{ev.action}:{ev.reason}",
+            )
+            self._emit(TradeEvent(
+                event_id=eid,
+                event_type=TradeEventType.MANAGE_DECISION,
+                trade_id=trade_id,
+                ts=ev.evaluated_at_utc,
+                payload={
+                    "symbol": sym,
+                    "evaluated_at_utc": ev.evaluated_at_utc,
+                    "decision": ev.decision,
+                    "priced": ev.priced,
+                    "snapshot_age_sec": ev.snapshot_age_sec,
+                },
+            ))
+
+        # 3) STOP_MOVED: stop 이 실제로 올라간 모든 eval(raise-only·new>prev). TRAIL/TIGHTEN_SL 의 연속/
         #    이산 상향뿐 아니라 PARTIAL_EXIT(TP1) 에 동반되는 breakeven 상향도 포착(deep-review MINOR).
         #    HOLD(new==prev)·FULL_EXIT stop_hit(상향 아님)은 new>prev 가 아니라 자연히 제외.
         for sym, ev in manage_evals.items():
@@ -178,7 +202,7 @@ class TradeJournalSink:
                          "action": ev.action, "reason": ev.reason},
             ))
 
-        # 3) EXIT_SIGNAL: manage 가 청산을 요청한 틱(경로 분석용·builder round-trip 미사용). position 은 아직
+        # 4) EXIT_SIGNAL: manage 가 청산을 요청한 틱(경로 분석용·builder round-trip 미사용). position 은 아직
         #    managed 에 존재(FULL/PARTIAL_EXIT 는 pop 안 함) → current/initial stop 으로 사유 분류.
         for sym, ev in manage_evals.items():
             if not ev.would_exit:

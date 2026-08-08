@@ -314,3 +314,270 @@ US sector_rs 스냅샷 export(대시보드 S7)도 후속.
 섹터 종목 = "Unknown" 격리(항목 1). (c) 12↔11 라벨 매핑 이원화 → taxonomy SSOT 매핑표(항목 2). (d) prior 가중 과적합 →
 오프라인 검증+shadow-tune(항목 4). (e) return_pct horizon(KR=1일 vs US 다일 모멘텀) 미정 → 구현 슬라이스에서 확정.
 검증 = `self-reviewed, no cross-model`(scanner-side·측정 측).
+
+
+# SU-6 미장 종목분석 심화 — 현황 + 상세화 계획
+> 작성: 2026-08-06 13:36 KST · 코드/실데이터 대조 · **설계 계획(미구현)** · 구현 사실 SSOT는 계속 README
+> 권위: 제품 큐 = `flow_V2/PLAN.md` SU-6 · 본 절 = 세부 계약 · 구현 후 사실 = `us_flow/observe/README.md`
+> 대표님 방향(2026-08-06): 빈칸을 한계로만 두지 말고 **외부 데이터로 분석을 최대한 꼼꼼히** — 단 KR 등가 위조 금지
+
+---
+
+## 0. 한 줄 목표
+
+미국 종목분석을 **국장 수급 탭을 복제**하지 않고, **미국 시장 정본 축을 더 두껍게** 만들어
+“빈 칸 때문에 미흡하다”는 체감을 없앤다. 새 API 신청 없이(보유 키 + 무키 공개) **α·β**를 우선하고,
+유료(SIP·stock-loan·options flow)는 **γ 게이트 통과 후**만 검토한다.
+
+성공 정의(완료 시 확인 가능):
+
+1. US 분석 화면의 “수급/ownership 빈 느낌”이 **포지셔닝 패널**(공매·기관·내부자·이벤트)로 대체된다.
+2. `investor_flow`·`credit_balance`는 계속 **UNSUPPORTED**(등가 없음)이나, 같은 탭 안에서
+   **대체 축 LIVE 카드 ≥4**가 사람 판독 밀도를 담당한다.
+3. 새 키 신청 0(α·β). 13F 차분·Form4 타임라인·short 강화·실적 캘린더는 AAPL 실분석으로 검증된다.
+4. 13F를 일별 순매수로 변환하거나 신용잔고 칸에 추정값을 넣는 경로가 **테스트로 금지**된다.
+
+---
+
+## 1. 현황 (2026-08-06 실측)
+
+### 1-1. 경로·생산자
+
+| 항목 | 사실 |
+|---|---|
+| producer | `trade/application/produce_us_company_analysis.py` — KR과 동일 `produce_company_analysis` + US loader 주입 |
+| CLI/데스크 | `scripts/analyze_stock.py` · 데스크 검색→분석 워커 |
+| 시세/차트 | KIS 해외 read-only: 현재가·일봉 750·1m 원천→1/5/15m exact ChartSeries · live `HDFSCNT0` |
+| 스캔(별축) | NASDAQ 유니버스 + yfinance bulk EOD → PRE/CLOSE 후보 (`data/us/observe/candidates/`) |
+| 저장 | `data/observe/company_analysis/US_<SYM>.json` · 차트 exact store |
+
+### 1-2. AAPL 기준 섹션 건강도 (실파일)
+
+- analysis_id: `analysis_704abc009d92c1b1ad7fe15c`
+- pit_cutoff: `2026-08-06T00:29:22Z`
+- missing_capabilities: **`investor_flow`, `credit_balance`만**
+
+| 섹션 | health | 원천 요약 | 밀도 메모 |
+|---|---|---|---|
+| identity | LIVE | NASDAQ directory+screener | 시총 USD 슬롯 |
+| business | LIVE | SEC 10-K Item 1 원문 발췌 | 자동 요약/번역 없음 |
+| fundamentals | LIVE | SEC companyfacts | 분기+연간 11기급 |
+| valuation | LIVE(파생) | SEC EPS/BPS + 현재가 | PER/PBR 정본 경로 |
+| disclosures | LIVE | SEC submissions | 공시 목록+링크 |
+| price_bars / charts | LIVE | KIS 일봉·분봉 | 1m/5m/15m pin |
+| news | LIVE | Finnhub company-news | 최근 창 |
+| consensus | LIVE | Finnhub recommendation | **목표가 무료 403** — 집계만 |
+| short | LIVE | FINRA 반월 SI + SEC 주식수 분모 | blank: 기준일 어긋남 가능 |
+| short_flow | LIVE | FINRA RegSHO | 장외 공개분만 · loan_rows=0 |
+| institutional_ownership | LIVE | SEC 13F bulk | 분기 스냅샷 · 유량 아님 |
+| governance | LIVE | Form4 + 13D/G + 자사주/희석 proxy | 이사회 승인·전량 희석 미배선 |
+| derived_metrics | LIVE | pin 봉 파생 + CAP_ONLY peer | 동종 시총 순위 |
+| ownership | **UNSUPPORTED** | — | 일별 투자자 순매수 등가 없음(13F는 별축) |
+| investor_flow | **UNSUPPORTED** | — | 동일 사유 |
+| credit_balance | **UNSUPPORTED** | — | 종목 신용 등가 원장 없음 |
+| supply_snapshot | 없음/미소비 | — | KR 전용 감각 축 |
+
+### 1-3. 이미 닫힌 SU 트랙 (재구현 금지)
+
+| ID | 내용 | 상태 |
+|---|---|---|
+| SU-1 | 검색·분석 경로·KIS 시세 골격 | ✅ |
+| SU-2 | Finnhub 뉴스·프로필·추천 집계 | ✅ |
+| SU-3 | SEC 재무 정본 | ✅ |
+| SU-3b | 공시·사업·CAP_ONLY | ✅ |
+| SU-4 | 통화 게이트·PBR 정본·데스크 USD | ✅ |
+| SU-4b | FINRA/RegSHO/Form4/13D·G/13F | ✅ |
+| SU-5 | 시장 refresh 통합·1/5분·US 스캔 운영 | ✅ |
+
+### 1-4. 정직한 한계 (채우지 않는 것)
+
+1. **일별 투자자(외국인/기관/개인) 순매수** — 미국 공개 단일 원장 없음. 13F 차분 ≠ 일별 flow.
+2. **종목별 일별 신용잔고** — 공개 정본 없음. 매크로 margin debt ≠ 종목 신용.
+3. **Finnhub 증권사별 목표가** — 무료 403 실측. 업그레이드 전 UNSUPPORTED 유지.
+4. **yfinance 스캔 WARN** (stale 196·누락 4, run `0055d07b2512`) — 전종목 EOD 스캔 품질 이슈.
+   온디맨드 종목분석 정본 경로(KIS/SEC)와 **분리**. 본 SU-6 1순위 아님.
+5. **통합 SIP** — KIS 0분지연 피드는 SIP 정본 아님. multi-session probe 전 구매 과장 금지.
+
+### 1-5. 보유 키로 가능한 범위 (새 신청 불필요 · α·β)
+
+env 변수명 존재 확인(값 미출력): `FINNHUB_API_KEY` · `FRED_API_KEY` · `POLYGON_API_KEY` ·
+`TIINGO_API_KEY` · `ALPHA_VANTAGE_API_KEY` · `TWELVE_DATA_API_KEY` · `SIM_FIN_API_KEY` ·
+`NEWS_API_KEY` + KIS/KIS_QUOTE + 무키 SEC/FINRA.
+
+| 단계 | 새 API 신청 | 비고 |
+|---|---|---|
+| α | **0** | SEC/FINRA/기존 Finnhub·13F 디스크 |
+| β | **0** | 보유 키 소비 확대 · 유효성 probe만 |
+| γ | 유료 업그레이드/신규 벤더 가능 | owner 승인 게이트 |
+
+---
+
+## 2. 설계 원칙 (위반 시 SU-6 실패)
+
+1. **KR 슬롯 위조 금지**: `investor_flow`/`credit_balance`/`ownership(일별)`에 추정·13F 일별 변환 금지.
+2. **미국 원천 라벨**: 모든 신규 카드는 as-of · source · cadence(일/반월/분기) · 한계 한 줄.
+3. **새 칸 우선**: 신용 대신 `stock_loan`(γ) · 순매수 대신 `institutional_delta`·`insider_timeline`·`short_pressure`.
+4. **키 없어도 죽지 않음**: fail-soft · SectionUnavailable 사유 문자열 유지.
+5. **주문 경로 0**: 분석 심화는 read-only. 주문 클라이언트 주입 금지.
+6. **최소 응집**: 화면 밀도 > 새 provider 난립. 이미 LIVE 축을 카드로 승격하는 것을 1순위.
+
+---
+
+## 3. 목표 정보 구조 (US 「포지셔닝」탭)
+
+국장 “수급/신용” 자리 대체. 빈 UNSUPPORTED 두 줄은 **각주**로 내리고, 본문은 아래 카드.
+
+```text
+포지셔닝 (US)
+├─ Short pressure     FINRA SI% · days-to-cover · 전기 대비 · RegSHO short/total ratio
+├─ Institutional      13F 보유 top · QoQ 증감(분기·지연 명시) · manager 수
+├─ Insider            Form4 공개시장 P/S 90일 타임라인 · 순매수 요약
+├─ Block holders      Schedule 13D/G 최근 이벤트
+├─ Event              다음 실적일(BMO/AMC) · (β) surprise 이력
+├─ Context            sector ETF 상대 · CAP_ONLY peer · (β) FRED/AV 매크로 1줄
+└─ 각주               일별 투자자 분해·종목 신용잔고 = 미국 공개 등가 없음
+```
+
+γ에서만 추가: options surface · stock-loan fee/availability · SIP 품질 배지.
+
+---
+
+## 4. 구현 슬라이스
+
+### SU-6a — 이미 있는 축의 분석 카드화 (신규 키 0 · 1순위)
+
+**의도**: 데이터는 있는데 화면/요약이 얇아 빈 느낌이 나는 문제 해소.
+
+| # | 산출 | 원천 | 완료 조건 |
+|---|---|---|---|
+| a1 | Short pressure 카드 | short + short_flow 기존 payload | SI%·DTC(또는 cover_signal)·전기 대비·short volume ratio 한 카드로 투영. 한계 문구 유지 |
+| a2 | 13F QoQ 증감 | 기존 13F SQLite bulk (네트워크 0 가능) | 직전 분기 대비 manager_count·reported_shares·top 증감/감소 각 N. **라벨=분기 보유 변화** (flow 금지) |
+| a3 | Form4 90일 타임라인 요약 | governance.insider_trades | 순매수/순매도 주수·건수·최근 5건. award/option 제외 규율 유지 |
+| a4 | 13D/G 이벤트 카드 | governance.major_holders | 최근 변경/신규 신고 요약 |
+| a5 | 실적 이벤트 헤더 | Finnhub `fetch_earnings_calendar` (클라 존재·분석 미소비) | 종목 다음 실적일·hour·eps estimate. 없으면 사유 |
+| a6 | UX: 수급 탭 → 포지셔닝 | dashboard desk | US일 때 빈 ownership/investor_flow/credit를 각주로 밀고 a1–a5를 본문. KR 탭 무회귀 |
+
+**금지 테스트**: 13F 차분 필드가 `investor_flow` payload에 들어가는 경로 0 · credit_balance non-null 위조 0.
+
+**검증**: AAPL 재분석 1회 · section health 기존 LIVE 유지 · missing_capabilities 집합 불변(또는 문서화 확장만) ·
+영향 pytest + desk 스모크.
+
+### SU-6b — 보유 키 소비 확대 (신규 신청 0 · 2순위)
+
+| # | 산출 | 키/원천 | 완료 조건 |
+|---|---|---|---|
+| b1 | Earnings surprise 이력 | Finnhub (엔드포인트 probe 후) | 최근 N분기 beat/miss. 403/부재면 UNSUPPORTED 사유 |
+| b2 | Peer 밸류 밴드 | SEC companyfacts multi 또는 Finnhub metric | 동일 industry·시총 밴드 PER/PBR 분위. 값 없는 peer 제외 |
+| b3 | Sector 상대 성과 | Finnhub sector ETF quote 또는 기존 스냅샷 | 종목 vs 대표 sector ETF N일 수익률 (완료봉만) |
+| b4 | 매크로 1줄 문맥 | FRED + (옵션) Alpha Vantage | 종목 공통: 금리/CPI as-of. 일 1회 캐시 · 폴링 금지 |
+| b5 | 키 유효성 영수증 | 보유 5+1 키 | 값 출력 없이 1콜 probe → OK/만료/한도 표. 죽은 키는 화면 사유 |
+
+**Polygon/Tiingo/Twelve**: α 필수 아님. b5 후 “EOD 보조·뉴스 이중화” 가치 있을 때만 클라 신설(별 체크).
+
+### SU-6c — 유료/신규 벤더 (owner 게이트 · 3순위)
+
+착수 조건(하나라도 실측):
+
+- α 완료 후에도 공매/이벤트 밀도 부족이 **운용 병목**으로 남음
+- 또는 `probe_kis_live_chart_quality` multi-session이 KIS 무료 tape 한계를 증명
+- 또는 대표님이 공매·옵션을 본게임으로 지정
+
+| 후보 | 채우는 감각 | 새 칸 이름 | 비고 |
+|---|---|---|---|
+| Finnhub premium | 증권사 목표가 | consensus 확장 | 업그레이드 |
+| stock-loan 벤더 | 신용/스퀴즈 | `stock_loan` | credit_balance 위조 금지 |
+| options flow / OI | 스마트머니 수급 | `options_positioning` | |
+| SIP / Polygon advanced | 시세·거래량 정합 | quote quality 배지 | 스캔 WARN과 별개 가능 |
+
+### SU-6d — 스캔 원천 품질 (종목분석과 분리 · 후순위)
+
+yfinance stale/누락: 후보 스캔 WARN 개선 트랙. 분석 심화와 **큐 분리**.
+필요 시: stale 표본 분류(유동 대형주 여부) → KIS 폴백 가치 판단. SIP 구매 근거로 단정 금지.
+
+---
+
+## 5. 작업 순서 (권장)
+
+```text
+1) SU-6a 계약 테스트(금지 경로 + 카드 스키마) 작성
+2) a2 13F QoQ (디스크 인덱스·네트워크 0) → a3 Form4 요약 → a1 short 카드
+3) a5 실적 헤더 (Finnhub 기존 키)
+4) a6 데스크 포지셔닝 UX (US only)
+5) AAPL 실분석 스모크 + KR 005930 무회귀
+6) (승인 시) SU-6b probe → b1~b4
+7) γ는 별도 owner 결정 문서 1단락 후 착수
+```
+
+병렬 가능: a1/a3/a5 (원천 독립). a2는 13F 인덱스 스키마 의존 — ingest 세대 확인 선행.
+
+---
+
+## 6. 파일 영향 예상 (구현 시 · 지금은 계획만)
+
+| 영역 | 후보 경로 |
+|---|---|
+| 파생/집계 | `trade/application/` 또는 `us_trade/observe/` 순수 함수 (13F QoQ·Form4 요약) |
+| producer | `produce_us_company_analysis.py` — additive 필드 또는 view-only 투영 |
+| view | `analyze_symbol` / desk template — US 포지셔닝 패널 |
+| 테스트 | `tests/unit/test_produce_us_*` · 신규 요약 순수함수 테스트 · desk 라우트 스모크 |
+| 문서 | 본 plan 체크 갱신 · README 구현 사실 · `flow_V2/PLAN.md` SU-6 체크 |
+
+계약 additive 원칙: 기존 durable JSON 필드를 깨지 않음. 신규는 옵셔널 블록 또는 view projection.
+
+---
+
+## 7. 검증 게이트
+
+| 게이트 | 기준 |
+|---|---|
+| 단위 | 신규 순수함수·투영 전 분기(빈 13F·Form4 0건·SI 결측) |
+| 회귀 | KR produce/analyze 영향 테스트 green · US 기존 LIVE 섹션 유지 |
+| 실데이터 | AAPL 1회: 포지셔닝 카드 숫자 as-of 표시 · 주문 콜 0 |
+| 정직 | missing_capabilities에 가짜 LIVE 없음 · blank_reason 한국어 유지 |
+| 린트 | ruff · git diff --check |
+| 금지 | investor_flow/credit_balance 위조 테스트 red-then-green |
+
+전수 pytest는 α 묶음 완료 시 1회. 중간은 영향 범위.
+
+---
+
+## 8. 대표님 액션
+
+| 시점 | 액션 |
+|---|---|
+| 지금 | **SU-6a 진행 승인** (새 키 신청 없음) |
+| α 중 | 불필요 (키 값 채팅 공유 금지) |
+| β 전 | (선택) 보유 키 포털 유효성 확인 또는 probe 승인 |
+| γ | 유료 플랜/벤더 **명시 승인** 후에만 |
+| 비대상 | 일별 수급/신용을 키 신청으로 해결하려는 시도 |
+
+---
+
+## 9. 잔여 위험
+
+| 위험 | 완화 |
+|---|---|
+| 13F QoQ를 flow로 오독 | UI 라벨·계약 테스트·cadence=quarterly 강제 |
+| Finnhub 한도 | 온디맨드 분석만 · 캐시 · fail-soft |
+| 13F 인덱스 세대 stale | report_period·ingest manifest 표시 |
+| 데스크 KR 회귀 | market==US 분기 렌더 · KR fixture 스모크 |
+| 범위 팽창(Polygon 전부) | α 완료 전 β provider 신설 금지 |
+
+---
+
+## 10. 체크리스트 (구현 시 갱신)
+
+- [ ] SU-6a1 Short pressure 카드
+- [ ] SU-6a2 13F QoQ (분기 보유 변화)
+- [ ] SU-6a3 Form4 90일 요약
+- [ ] SU-6a4 13D/G 이벤트 카드
+- [ ] SU-6a5 실적 이벤트 헤더
+- [ ] SU-6a6 포지셔닝 UX (US)
+- [ ] 위조 금지 테스트
+- [ ] AAPL 실스모크 + KR 무회귀
+- [ ] README 구현 사실 반영
+- [ ] SU-6b (별도 승인/우선순위)
+- [ ] SU-6c γ 게이트 (owner)
+- [ ] SU-6d 스캔 WARN (분리 큐)
+
+**판정**: 본 절 = 설계 잠금. 구현 착수는 `flow_V2/PLAN.md` SU-6 체크 진행 + 대표님 α 승인 후.

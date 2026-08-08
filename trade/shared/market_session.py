@@ -58,6 +58,14 @@ _NXT_AFTER_CLOSE = dtime(20, 0)      # NXT after-market closes
 KR_CONTINUOUS_OPEN = _CONTINUOUS_OPEN        # 09:00 접속매매 시작(정규장 진입 윈도우 시작)
 KR_CONTINUOUS_CLOSE = _CONTINUOUS_CLOSE      # 15:20 접속매매 종료
 KR_SESSION_COMPLETE = _KRX_SESSION_COMPLETE  # 15:30 마감 동시호가 완료 = 당일 일봉 확정
+# 관리·청산 관측 윈도우 종점(SH-10 자정 오청산 수리 2026-08-03): **이 시스템이 집행 대상으로 삼는**
+# 세션(정규장 = 접속매매 + 마감 동시호가)의 끝. 15:30 마감 print + 10분 관측 마진(폴링 지연으로 마감
+# print 를 15:30 직후 틱이 소비) = 15:40. ⚠️ 15:40 이후에도 시장 print 자체는 존재한다(NXT 시간외
+# 15:40-20:00·KRX 시간외 단일가 16:00-18:00) — 게이트의 근거는 "가격 동결"이 아니라 "정규장만 거래
+# 한다"는 운용 정책이다: 정규장 밖 print 위에 shadow 체결을 만들면 실계좌 운용이 하지 않을 거래를
+# 날조한다. 시간외 거래 도입 시 이 상수 재사용 금지(별도 세션 술어 신설 — _NXT_AFTER_OPEN 과 값
+# 일치는 경계 우연이지 의미 결합이 아니다).
+KR_MANAGE_SESSION_END = dtime(15, 40)
 
 # S0D X-5 점심 모멘텀 소진 윈도우(research/03 E3 §4-2 강 합의: 11:30-13:00 모멘텀 페이드·저유동).
 # 신규 진입 소프트 억제의 시각 경계 SSOT — 소비처(watcher lunch 강등)가 이 상수를 import 한다

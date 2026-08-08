@@ -23,15 +23,23 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.contracts.instrument_evidence import CandidateEvidence
+from trade.shared.contracts.scenario_match import (
+    PredicateRef,
+    ScenarioHypothesis,
+    ScenarioLeg,
+    ScenarioMatchSet,
+    ScenarioMatchStatus,
+)
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.utils.kr_tick import is_kr_tick_aligned
 from trade.shared.utils.policy_lineage import PolicyLineage
 
 from ._shadow_keys import _has_pend, _has_pos, _jk, _pend, _pos
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260627010000-ab12"
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260626010000-ab12"
 
 
 def _cand(
@@ -53,6 +61,35 @@ def _cand(
         market_cap_krw=market_cap_krw,
         scenario_entry=scenario_entry, scenario_stop=scenario_stop, scenario_target=scenario_target,
     )
+
+
+def _cand_with_lineage() -> CandidateItem:
+    evidence = CandidateEvidence(
+        candidate_id="scan-1:005930", scan_run_id="scan-1", symbol="005930", market="KR",
+        selection_rank=1, display_rank=1, origin="UNIVERSE_SCAN",
+        pit_cutoff=_TS, feature_revision="feature.rev1",
+        bar_revision="bars_aaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    predicate = PredicateRef(predicate_id="price_fresh", evaluator="mark_age_lte_60s")
+    hypothesis = ScenarioHypothesis(
+        scenario_id="scenario-1", revision="scenario.rev1",
+        candidate_id=evidence.candidate_id, scan_run_id=evidence.scan_run_id,
+        symbol="005930", playbook="INTRADAY_ORB", strategy_id="S01_orb",
+        strategy_revision="strategy.rev1", template_id="T01",
+        status=ScenarioMatchStatus.SUPPORTED,
+        confirmation=(PredicateRef("orb_break", "price_gte_orb"),),
+        invalidation=(PredicateRef("orb_lost", "price_lte_orb_low"),),
+        timeout=PredicateRef("timeout", "valid_until"), freshness=(predicate,),
+        entry=72000.0, stop=70000.0, target=80000.0, rr=4.0, basis="orb",
+        legs=(ScenarioLeg(1, 72000.0, "scenario"),), evidence_keys=(evidence.bar_revision,),
+        pit_cutoff=_TS, valid_until="2026-06-26T06:00:00+00:00",
+    )
+    match_set = ScenarioMatchSet(
+        match_set_id="match-1", candidate_id=evidence.candidate_id,
+        scan_run_id=evidence.scan_run_id, symbol="005930",
+        evaluated_playbooks=("INTRADAY_ORB",), outcomes=(hypothesis,),
+    )
+    return replace(_cand(), candidate_evidence=evidence, scenario_match_set=match_set)
 
 
 def _snap(
@@ -98,6 +135,21 @@ def test_would_trigger_opens_counterfactual_position(tmp_path):
     pos = _pos(book, "005930").position
     # 진입가 = 관측가, stop = scenario_stop, per_share_risk = 2000, 1R = entry-stop
     assert pos.entry_price == 72000.0
+
+
+def test_shadow_position_pins_exact_originating_scenario_and_bar_revision(tmp_path):
+    book = _book(tmp_path)
+    assert book.consider_entry(
+        _cand_with_lineage(), _snap(price=72000.0), would_trigger=True, now=_NOW
+    )
+
+    pos = _pos(book, "005930").position
+    assert pos.originating_scenario_id == "scenario-1"
+    assert pos.originating_scenario_revision == "scenario.rev1"
+    assert pos.bar_revision == "bars_aaaaaaaaaaaaaaaaaaaaaaaa"
+    persisted = json.loads((tmp_path / "shadow_book.json").read_text())
+    persisted_position = next(iter(persisted["positions"].values()))["position"]
+    assert persisted_position["originating_scenario_id"] == "scenario-1"
     assert pos.initial_stop == 70000.0
     assert pos.per_share_risk == 2000.0
     # nominal fixed-R: floor(100_000 / 2000) = 50
@@ -251,7 +303,7 @@ def test_entry_emits_entry_snapshot_and_fill(tmp_path):
     assert fill_ev["payload"]["price_krw"] == 72000.0
     assert fill_ev["payload"]["side"] == "LONG"
     # 같은 trade_id 로 페어링
-    assert snap_ev["trade_id"] == fill_ev["trade_id"] == "counterfactual-20260627010000-ab12:005930:1"
+    assert snap_ev["trade_id"] == fill_ev["trade_id"] == "counterfactual-20260626010000-ab12:005930:1"
 
 
 def test_entry_snapshot_stamps_orb_geometry(tmp_path):
@@ -359,7 +411,7 @@ def test_regime_round_trips_into_cohort_regime_side_axis(tmp_path):
     assert len(trades) == 1
     assert trades[0].entry.feature_snapshot["market_regime"] == "bull"
     rep = build_cohort_report(
-        raw, mode="shadow", asof_session="2026-06-27", created_at=_TS, shrinkage_k=0.0,
+        raw, mode="shadow", asof_session="2026-06-26", created_at=_TS, shrinkage_k=0.0,
     )
     by = {c["setup_archetype"]: c for c in rep["regime_side_cohorts"]}
     assert list(by) == ["regime=bull|side=LONG"]
@@ -499,12 +551,15 @@ def test_manage_noop_when_symbol_not_held(tmp_path):
     assert _events(tmp_path) == []
 
 
-def test_hold_updates_high_water_no_emit(tmp_path):
+def test_hold_updates_high_water_and_emits_manage_decision(tmp_path):
     book = _entered(tmp_path)
     before = len(_events(tmp_path))
     # +0.25R (72500) < arm_r 0.35 M-U9 → pure HOLD (73000=+0.5R 는 arm 발화)
     book.consider_manage("005930", _snap(price=72500.0), now=_NOW)
-    assert len(_events(tmp_path)) == before  # 신규 emit 0
+    new_events = _events(tmp_path)[before:]
+    assert [e["event_type"] for e in new_events] == ["MANAGE_DECISION"]
+    assert new_events[0]["payload"]["decision"]["selected_action"] == "hold"
+    assert new_events[0]["payload"]["decision"]["reviewed_alternatives"]
     pos = _pos(book, "005930").position
     assert pos.high_water_price == 72500.0  # high_water 만 상향
     assert pos.current_stop == 70000.0 and pos.qty_open == 50
@@ -620,7 +675,7 @@ def test_trail_raise_emits_stop_moved_only(tmp_path):
     n_before = len(_events(tmp_path))
     book.consider_manage("005930", _snap(price=78000.0), now=_NOW)  # RUNNER trail raise
     new_evs = _events(tmp_path)[n_before:]
-    assert [e["event_type"] for e in new_evs] == ["STOP_MOVED"]  # 청산 아님·stop 상향만
+    assert [e["event_type"] for e in new_evs] == ["MANAGE_DECISION", "STOP_MOVED"]
     assert _pos(book, "005930").position.state.value == "runner"
 
 
@@ -642,12 +697,14 @@ def test_multi_leg_full_close_accumulates_all_legs(tmp_path):
     assert p["pnl"]["realized_gross_pnl_krw"] == pytest.approx((expected_vwap - 72000.0) * 50)
 
 
-def test_non_finite_price_holds_no_emit_no_change(tmp_path):
+def test_non_finite_price_holds_with_decision_event_and_no_position_change(tmp_path):
     book = _entered(tmp_path)
     before = len(_events(tmp_path))
     nan_snap = PriceSnapshot(symbol="005930", ts_iso=_TS, price=float("nan"))
     book.consider_manage("005930", nan_snap, now=_NOW)  # data_ok False → HOLD
-    assert len(_events(tmp_path)) == before
+    new_events = _events(tmp_path)[before:]
+    assert [e["event_type"] for e in new_events] == ["MANAGE_DECISION"]
+    assert new_events[0]["payload"]["decision"]["selected_reason"] == "data_unreliable_hold"
     pos = _pos(book, "005930").position
     assert pos.qty_open == 50 and pos.current_stop == 70000.0  # 불변
 
@@ -2406,3 +2463,77 @@ class TestPersistRecoveryFailSafe:
         monkeypatch.setattr(sl.shutil, "copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
         book = _book(tmp_path)
         assert book.measurement_tracking_status == "BROKEN", "백업 실패가 손상 사실을 지웠다"
+
+
+# ── KP-3d: 단타 gross 노출 캡에 core(장기 적립) 보유 합산 ────────────────────────────────
+class TestCoreExposureInGrossGate:
+    """core 는 별도 원장이지만 **같은 자본**을 점유한다 — gross 캡이 그것을 빼고 세면 합산 노출이 샌다.
+
+    이 변경은 **보수화 전용**이다: committed 가 커지므로 새로 차단되는 경우는 core 보유가 실제로
+    있을 때뿐이고, core 원장이 없으면 값이 0 이라 기존 거동과 같다(아래 두 테스트가 그 쌍이다).
+    """
+
+    def _book(self, partition, **kw):
+        from trade.shared.quant.risk_sizer import SizingParams
+        return ShadowBook(partition, run_id=_RUN_ID, sizing_params=SizingParams(), **kw)
+
+    def _partition(self, tmp_path):
+        part = tmp_path / "counterfactual"
+        part.mkdir(parents=True, exist_ok=True)
+        return part
+
+    def _seed_core(self, tmp_path, *, qty: int, price: float):
+        from trade.shared.contracts.core_book import (
+            SIDE_BUY,
+            CoreFill,
+            append_core_fill,
+            leg_cost_krw,
+            load_core_fills,
+            rebuild_core_book_from_fills,
+            save_core_book,
+        )
+
+        fill = CoreFill(
+            symbol="005930", side=SIDE_BUY, qty=qty, price_krw=price,
+            cost_krw=leg_cost_krw(SIDE_BUY, qty * price),
+            asof_utc="2026-08-04T02:00:00+00:00", trade_date="2026-08-04",
+            reason="underweight_accumulate_to_target", mode="counterfactual",
+        )
+        append_core_fill(fill, ledger_dir=tmp_path)
+        save_core_book(
+            rebuild_core_book_from_fills(
+                load_core_fills(mode="counterfactual", ledger_dir=tmp_path).fills,
+                mode="counterfactual",
+            ),
+            ledger_dir=tmp_path,
+        )
+
+    def test_without_a_core_ledger_the_gate_is_byte_identical(self, tmp_path):
+        """core 원장이 없으면 committed 가늘어나지 않는다 — 기존에 통과하던 진입은 그대로 통과."""
+        book = self._book(self._partition(tmp_path))
+        # nominal 20M · gross 캡 기본 아래에서 통과하던 크기.
+        assert book._entry_risk_gate_blocked(1_000_000.0) is None
+
+    def test_core_holdings_count_toward_the_gross_cap(self, tmp_path):
+        """core 50% + 단타 진입이 합산 캡을 넘으면 차단된다(적대검수 150% 재현)."""
+        partition = self._partition(tmp_path)
+        book_before = self._book(partition)
+        # core 없을 때는 통과하는 크기를 먼저 확인(= 이 차단이 core 때문임을 증명).
+        entry = 10_000_000.0
+        assert book_before._entry_risk_gate_blocked(entry) is None
+
+        self._seed_core(tmp_path, qty=200, price=70_000.0)      # 1,400만 = 명목 20M 의 70%
+        book_after = self._book(partition)
+        blocked = book_after._entry_risk_gate_blocked(entry)
+
+        assert blocked is not None and "gross" in blocked
+
+    def test_unreadable_core_ledger_holds_new_entries(self, tmp_path):
+        """core 노출을 **모르면** 합산 캡을 판정할 수 없다 → 그 틱 신규 진입 보류(fail-closed)."""
+        partition = self._partition(tmp_path)
+        (partition / "core_book.json").write_text("{corrupt", encoding="utf-8")
+        book = self._book(partition)
+
+        blocked = book._entry_risk_gate_blocked(1_000_000.0)
+
+        assert blocked is not None and "core exposure unknown" in blocked

@@ -1,6 +1,8 @@
 """Atomic authority describing which runner instance is intentionally active."""
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -9,10 +11,69 @@ from pathlib import Path
 from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none, write_json
 from trade.shared.utils.time_utils import utc_now_iso
 
-SCHEMA = "active_runtime.v1"
+SCHEMA = "active_runtime.v2"
 DESIRED_RUNNING = "running"
 DESIRED_STOPPED = "stopped"
-_DESIRED_STATES = frozenset({DESIRED_RUNNING, DESIRED_STOPPED})
+DESIRED_MANAGE_ONLY = "manage_only"
+_DESIRED_STATES = frozenset({DESIRED_RUNNING, DESIRED_STOPPED, DESIRED_MANAGE_ONLY})
+
+
+@dataclass(frozen=True)
+class RuntimeIdentity:
+    code_digest: str
+    config_digest: str
+    schema_digest: str
+    dependency_digest: str
+    strategy_roster_digest: str
+
+    def __post_init__(self) -> None:
+        if any(not isinstance(value, str) or not value for value in asdict(self).values()):
+            raise ValueError("runtime identity digests must be non-empty")
+
+
+def _paths_digest(root: Path, paths: tuple[Path, ...], *, label: str) -> str:
+    digest = hashlib.sha256()
+    seen = 0
+    for path in sorted(paths):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        payload = path.read_bytes()
+        digest.update(len(relative).to_bytes(4, "big"))
+        digest.update(relative)
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+        seen += 1
+    if seen == 0:
+        raise ValueError(f"no files available for {label} digest")
+    return f"{label}-v1-{digest.hexdigest()}"
+
+
+def build_runtime_identity(settings, root: str | Path | None = None) -> RuntimeIdentity:
+    """Build secret-free runtime identity from the exact boot inputs."""
+    from trade.shared.utils.policy_lineage import current_code_fingerprint, public_config_hash
+    from trade.strategy.strategy_spec import STRATEGY_REGISTRY
+
+    repo_root = Path(root).resolve() if root is not None else Path(__file__).resolve().parents[3]
+    contracts = tuple((repo_root / "trade/shared/contracts").glob("*.py"))
+    dependency_files = tuple(
+        repo_root / name for name in ("pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt")
+    )
+    roster = [
+        {"strategy_id": spec.strategy_id, "playbooks": list(spec.playbooks)}
+        for spec in STRATEGY_REGISTRY
+    ]
+    roster_payload = json.dumps(
+        {"registry": roster, "disabled": settings.get("STRATEGY_DISABLED", "") or ""},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    )
+    return RuntimeIdentity(
+        code_digest=current_code_fingerprint(repo_root),
+        config_digest=public_config_hash(settings),
+        schema_digest=_paths_digest(repo_root, contracts, label="schema"),
+        dependency_digest=_paths_digest(repo_root, dependency_files, label="dependency"),
+        strategy_roster_digest=f"roster-v1-{hashlib.sha256(roster_payload.encode()).hexdigest()}",
+    )
 
 
 def process_started_at_utc(pid: int) -> str | None:
@@ -54,6 +115,7 @@ class RuntimeManifest:
     expected_threads: tuple[str, ...]
     generation: int
     updated_at_utc: str
+    identity: RuntimeIdentity
     components: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
@@ -78,6 +140,7 @@ class RuntimeManifest:
             expected_threads=tuple(str(v) for v in raw["expected_threads"]),
             generation=int(raw["generation"]),
             updated_at_utc=str(raw["updated_at_utc"]),
+            identity=RuntimeIdentity(**raw["identity"]),
             components=(
                 {str(k): str(v) for k, v in raw.get("components", {}).items()}
                 if isinstance(raw.get("components", {}), dict) else {}
@@ -121,6 +184,7 @@ def write_runtime_running(
     process_started_at_utc: str,
     expected_loops: tuple[str, ...],
     expected_threads: tuple[str, ...],
+    identity: RuntimeIdentity,
     now_utc: str | None = None,
 ) -> RuntimeManifest:
     prior = read_runtime_manifest(state_root)
@@ -137,6 +201,7 @@ def write_runtime_running(
         expected_threads=tuple(expected_threads),
         generation=(prior.generation + 1 if prior is not None else 1),
         updated_at_utc=now,
+        identity=identity,
         components=dict.fromkeys(expected_threads, "running"),
     )
     RuntimeManifest.from_dict(manifest.to_dict())
@@ -157,6 +222,27 @@ def mark_runtime_stopped(
     )
     write_json(runtime_manifest_path(state_root), stopped.to_dict())
     return stopped
+
+
+def update_runtime_desired_state(
+    state_root: str | Path,
+    *,
+    desired_state: str,
+    expected_boot_id: str | None = None,
+    now_utc: str | None = None,
+) -> RuntimeManifest | None:
+    if desired_state not in _DESIRED_STATES:
+        raise ValueError("invalid desired state")
+    prior = read_runtime_manifest(state_root)
+    if prior is None or (
+        expected_boot_id is not None and prior.boot_id != expected_boot_id
+    ):
+        return None
+    updated = replace(
+        prior, desired_state=desired_state, updated_at_utc=now_utc or utc_now_iso()
+    )
+    write_json(runtime_manifest_path(state_root), updated.to_dict())
+    return updated
 
 
 def update_runtime_component(

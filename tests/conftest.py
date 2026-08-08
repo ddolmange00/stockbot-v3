@@ -41,6 +41,28 @@ def _guard_real_state_token_cache():
     )
 
 
+@pytest.fixture(autouse=True)
+def _guard_real_surface_snapshot():
+    """Fail loudly if a test rewrites the REAL surface snapshot (SC-5 실사고 2026-08-04).
+
+    ``test_runner._env_file`` 이 ``DATA_OBSERVE_DIR`` 를 tmp 로 빼지 않아, 전수 pytest 가
+    ``runner.main(--dry-dispatch)`` 경유로 리포의 실제 ``data/observe/surface_snapshot.json``
+    을 pytest-tmp state 루트 기준으로 덮어썼다(데스크 관심종목 19건이 0건으로 표시 —
+    SC-0 producer_roots 각인이 범인을 특정). 이 tripwire 는 그 클래스 전체를 잠근다:
+    어떤 테스트든 실 스냅샷의 바이트를 바꾸면 그 테스트 이름으로 즉시 실패한다.
+    (mtime 이 아니라 내용 비교 — 동일 내용 재기록은 무해하므로 통과.)
+    """
+    snap = Path("data/observe/surface_snapshot.json")
+    before = snap.read_bytes() if snap.exists() else None
+    yield
+    after = snap.read_bytes() if snap.exists() else None
+    assert before == after, (
+        "test rewrote the REAL data/observe/surface_snapshot.json — point "
+        "DATA_OBSERVE_DIR (and DATA_STATE_DIR/DATA_LEARNING_DIR) at tmp_path; "
+        "runner/surface-export 를 부르는 테스트는 4개 data 루트를 전부 격리해야 한다"
+    )
+
+
 # ---------------------------------------------------------------------------
 # KR trading-day calendar isolation (hermetic order-loop integration tests)
 # ---------------------------------------------------------------------------

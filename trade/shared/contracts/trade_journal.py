@@ -103,6 +103,7 @@ class TradeEventType(StrEnum):
     # builder(build_closed_trades)가 trade의 진입 동결을 식별하는 계약 이벤트. STATUS "어느 event가
     # EntrySnapshot 담는지 규약 부재" 해소(builder·sink 공유 계약, slice 5 sink가 이 타입으로 emit).
     ENTRY_SNAPSHOT = "ENTRY_SNAPSHOT"
+    MANAGE_DECISION = "MANAGE_DECISION"
     STOP_MOVED = "STOP_MOVED"
     EXIT_SIGNAL = "EXIT_SIGNAL"
     TRADE_CLOSED = "TRADE_CLOSED"  # payload = ClosedOutcome.to_dict() (완전 청산)

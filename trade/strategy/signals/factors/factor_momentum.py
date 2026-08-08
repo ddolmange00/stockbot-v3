@@ -178,6 +178,35 @@ def _percentile_rank(value: float, distribution: Sequence[float]) -> int:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _ols_alpha_beta(
+    y_window: Sequence[float], x_window: Sequence[float], min_obs: int
+) -> tuple[float, float, int] | None:
+    """One window's OLS of y on x → ``(alpha, beta, sample)``; None if unusable.
+
+    Single implementation shared by the rolling (causal) estimator and the report-facing
+    :func:`compute_market_risk` so both read one regression, not two. Non-finite pairs (a NaN
+    return from a zero/missing base) are dropped before the fit; a degenerate ``var(x)`` or a
+    sample below ``min_obs`` yields None instead of a fabricated slope.
+    """
+    pairs = [
+        (a, b) for a, b in zip(y_window, x_window, strict=True) if _finite(a) and _finite(b)
+    ]
+    m = len(pairs)
+    if m < min_obs:
+        return None
+    mean_x = sum(b for _, b in pairs) / m
+    mean_y = sum(a for a, _ in pairs) / m
+    var_x = sum((b - mean_x) ** 2 for _, b in pairs)
+    if var_x <= 1e-12:
+        return None
+    cov_xy = sum((b - mean_x) * (a - mean_y) for a, b in pairs)
+    beta = cov_xy / var_x
+    alpha = mean_y - beta * mean_x
+    if not (_finite(alpha) and _finite(beta)):
+        return None
+    return alpha, beta, m
+
+
 def _rolling_beta(
     y_returns: Sequence[float], x_returns: Sequence[float], window: int, min_obs: int
 ) -> list[tuple[float, float] | None]:
@@ -193,23 +222,14 @@ def _rolling_beta(
     if n < window + 1:
         return out
     for t in range(window, n):
-        y_w = [y_returns[i] for i in range(t - window, t)]
-        x_w = [x_returns[i] for i in range(t - window, t)]
-        # finite-pair filter (NaN returns from a zero/missing base must not poison the OLS)
-        pairs = [(a, b) for a, b in zip(y_w, x_w, strict=True) if _finite(a) and _finite(b)]
-        m = len(pairs)
-        if m < min_obs:
+        fit = _ols_alpha_beta(
+            [y_returns[i] for i in range(t - window, t)],
+            [x_returns[i] for i in range(t - window, t)],
+            min_obs,
+        )
+        if fit is None:
             continue
-        mean_x = sum(b for _, b in pairs) / m
-        mean_y = sum(a for a, _ in pairs) / m
-        var_x = sum((b - mean_x) ** 2 for _, b in pairs)
-        if var_x <= 1e-12:
-            continue
-        cov_xy = sum((b - mean_x) * (a - mean_y) for a, b in pairs)
-        beta = cov_xy / var_x
-        alpha = mean_y - beta * mean_x
-        if not (_finite(alpha) and _finite(beta)):
-            continue
+        alpha, beta, _sample = fit
         out[t] = (alpha, beta)
     return out
 
@@ -391,13 +411,82 @@ def compute_dynamic_momentum_map(
     return out
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# market risk (per-symbol, report-facing)
+# ─────────────────────────────────────────────────────────────────────────────
+
+MARKET_RISK_WINDOW_DAYS = 60   # ~3개월 거래일 — 리포트 관례의 단기 베타 창
+MARKET_RISK_MIN_OBS = 30       # 이보다 적은 표본으로는 베타를 내지 않는다
+
+
+@dataclass(frozen=True)
+class MarketRiskSignal:
+    """한 종목의 시장 리스크 요약 — 최근 ``window_days`` 수익률로 잰 베타·변동성.
+
+    ``beta`` 는 residual momentum 의 **causal rolling** β 와 달리 마지막 창을 **포함**해 추정한다
+    (지금의 시장민감도를 보고하는 것이 목적이라, 마지막 관측을 빼면 오늘 화면이 어제를 말한다).
+    파생 신호 계산에 쓰이지 않는 **표시·리스크 판독 전용** 값이므로 look-ahead 는 발생하지 않는다.
+    ``residual_vol_annual`` 은 시장 성분을 뺀 잔차의 연율 변동성 = 종목 고유 위험이다.
+    """
+
+    beta: float
+    alpha: float
+    sample: int
+    window_days: int
+    realized_vol_annual: float | None
+    residual_vol_annual: float | None
+
+
+def compute_market_risk(
+    stock_closes: Sequence[float],
+    market_closes: Sequence[float],
+    *,
+    window: int = MARKET_RISK_WINDOW_DAYS,
+    min_obs: int = MARKET_RISK_MIN_OBS,
+) -> MarketRiskSignal | None:
+    """정렬된 종목·지수 종가에서 베타와 (실현·잔차) 변동성을 낸다. 표본 부족 → None.
+
+    두 시계열은 **같은 거래일에 정렬**돼 있어야 한다(호출부가 날짜 교집합으로 맞춘다) — 길이만
+    맞추면 휴장일 어긋남이 베타를 오염시킨다. 변동성은 정본 :func:`_annualized_std`(√252),
+    회귀는 정본 :func:`_ols_alpha_beta` 를 쓴다(계산식 이원화 0).
+    """
+    if window < min_obs or min_obs < 2:
+        raise ValueError("require window >= min_obs >= 2")
+    n = min(len(stock_closes), len(market_closes))
+    if n < min_obs + 1:
+        return None
+    r_s = _pct_changes(list(stock_closes[-n:]))[-window:]
+    r_m = _pct_changes(list(market_closes[-n:]))[-window:]
+    fit = _ols_alpha_beta(r_s, r_m, min_obs)
+    if fit is None:
+        return None
+    alpha, beta, sample = fit
+    residuals = [
+        a - (alpha + beta * b)
+        for a, b in zip(r_s, r_m, strict=True)
+        if _finite(a) and _finite(b)
+    ]
+    return MarketRiskSignal(
+        beta=beta,
+        alpha=alpha,
+        sample=sample,
+        window_days=len(r_s),
+        realized_vol_annual=_annualized_std(r_s, min_obs),
+        residual_vol_annual=_annualized_std(residuals, min_obs),
+    )
+
+
 __all__ = [
+    "MARKET_RISK_MIN_OBS",
+    "MARKET_RISK_WINDOW_DAYS",
     "DynamicMomentumParams",
     "DynamicMomentumSignal",
+    "MarketRiskSignal",
     "ResidualMomentumParams",
     "ResidualMomentumSignal",
     "compute_dynamic_momentum_map",
     "compute_dynamic_momentum_value",
+    "compute_market_risk",
     "compute_residual_momentum_map",
     "compute_residual_momentum_value",
 ]

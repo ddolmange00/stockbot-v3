@@ -5,8 +5,12 @@ BarProvider seam을 fake로 주입 → 네트워크 0, 휴장에도 전 펀넬 �
 """
 from __future__ import annotations
 
+from datetime import UTC
+from datetime import datetime as DateTime
 from pathlib import Path
 
+from trade.application.chart_series_store import ChartSeriesStore
+from trade.infra.surface_export import build_candidates_section
 from trade.learn.measurement.factor_snapshot import FactorSnapshot
 from trade.learn.measurement.reject_tracker.models import Gate, GateResult
 from trade.observe.orchestration.scan_orchestrator import (
@@ -79,6 +83,154 @@ def test_happy_path_produces_candidate_file(tmp_path: Path):
     assert data["data_quality"]["status"] == "OK"
     assert len(data["candidates"]) == 2
     assert data["provenance"]["run_id"] == rep.run_id
+
+
+def test_run_scan_stamps_shared_evidence_identity_for_downstream_consumers(tmp_path: Path):
+    rep = run_scan(
+        FakeProvider({"005930": _bar("005930")}),
+        "KR",
+        "PREMARKET",
+        TDATE,
+        tmp_path,
+        run_id="scan-fixed-1",
+        scan_profile="premarket_daily",
+        now_iso="2026-07-30T00:00:00+00:00",
+    )
+
+    data = read_json(rep.path)
+    scan = data["scan_run_evidence"]
+    candidate = data["candidates"][0]["candidate_evidence"]
+
+    assert scan["scan_run_id"] == rep.run_id == "scan-fixed-1"
+    assert scan["providers"][0]["source"] == "fake"
+    assert scan["providers"][0]["health"] == "LIVE"
+    assert scan["candidate_count"] == rep.candidate_count == 1
+    assert candidate["candidate_id"] == "scan-fixed-1:005930"
+    assert candidate["scan_run_id"] == scan["scan_run_id"]
+    assert candidate["selection_rank"] == data["candidates"][0]["rank"]
+
+
+def test_scan_persists_exact_specialist_history_as_candidate_chart_identity(tmp_path: Path):
+    history = (
+        DailyBar("20260528", 9800, 10000, 9700, 9900, 800_000),
+        DailyBar("20260529", 9900, 10100, 9800, 10000, 1_000_000),
+    )
+
+    class _History:
+        def get_daily_history(self, symbol: str, trading_date: str):
+            assert (symbol, trading_date) == ("005930", TDATE)
+            return history
+
+    chart_store = ChartSeriesStore(tmp_path / "observe")
+    rep = run_scan(
+        FakeProvider({"005930": _bar("005930")}),
+        "KR", "PREMARKET", TDATE, tmp_path / "candidates",
+        run_id="scan-chart-identity", scan_profile="premarket_daily",
+        now_iso="2026-06-01T00:00:00+00:00",
+        daily_history_provider=_History(),
+        chart_series_store=chart_store,
+    )
+
+    candidate = read_json(rep.path)["candidates"][0]["candidate_evidence"]
+    series = chart_store.load("KR", "005930", "1d")
+
+    assert series is not None
+    assert candidate["bar_revision"] == series.bar_set_id
+    assert [bar.date for bar in series.bars] == ["2026-05-28", "2026-05-29"]
+
+
+def test_automation_off_scan_to_surface_keeps_every_scenario_identity(tmp_path: Path):
+    """스캔 → candidate 파일 → surface candidates 섹션까지 identity 무손실.
+
+    2026-08-01 curses Desk 은퇴 전에는 이 단언이 `surface.desk.contracts` 투영을 거쳤다. 웹 데스크는
+    surface 섹션을 그대로 읽으므로(=/api/surface) 그 섹션 자체를 소비자 계약으로 검사한다.
+    """
+    rep = run_scan(
+        FakeProvider({"005930": _bar("005930")}),
+        "KR",
+        "INTRADAY",
+        TDATE,
+        tmp_path,
+        run_id="scan-desk-closed-loop",
+        scan_profile="intraday",
+        now_iso="2026-07-30T00:00:00+00:00",
+    )
+    doc = read_json(rep.path)
+    section = build_candidates_section(
+        doc,
+        rep.path.name,
+        now=DateTime(2026, 7, 30, tzinfo=UTC),
+    )
+
+    assert section["scan_evidence_status"] == "VALID"
+    assert section["scan_run_evidence"]["scan_run_id"] == "scan-desk-closed-loop"
+    assert len(section["items"]) == 1
+    candidate = section["items"][0]
+    assert candidate["evidence_status"] == "VALID"
+    assert candidate["candidate_id"] == "scan-desk-closed-loop:005930"
+    assert candidate["scan_run_id"] == "scan-desk-closed-loop"
+    assert candidate["scenario_match_status"] == "VALID"
+    outcomes = candidate["scenario_match_set"]["outcomes"]
+    assert len(outcomes) == len(doc["candidates"][0]["allowed_playbooks"])
+    assert {item["scenario_id"] for item in outcomes} == {
+        item["scenario_id"]
+        for item in doc["candidates"][0]["scenario_match_set"]["outcomes"]
+    }
+
+
+def test_same_scan_replay_preserves_evidence_identity_and_reject_receipts(tmp_path: Path):
+    kwargs = {
+        "run_id": "scan-replay-1",
+        "scan_profile": "premarket_daily",
+        "now_iso": "2026-07-30T00:00:00+00:00",
+        "top_n": 1,
+    }
+    bars = {"TOP": _bar("TOP", rvol=9.0), "LOW": _bar("LOW", rvol=0.1)}
+
+    first = run_scan(FakeProvider(dict(bars)), "KR", "PREMARKET", TDATE, tmp_path / "a", **kwargs)
+    second = run_scan(FakeProvider(dict(bars)), "KR", "PREMARKET", TDATE, tmp_path / "b", **kwargs)
+    first_doc = read_json(first.path)
+    second_doc = read_json(second.path)
+
+    assert first_doc["scan_run_evidence"] == second_doc["scan_run_evidence"]
+    assert [c["candidate_evidence"] for c in first_doc["candidates"]] == [
+        c["candidate_evidence"] for c in second_doc["candidates"]
+    ]
+    assert first_doc["scan_run_evidence"]["rejects"]
+
+
+def test_optional_provider_failure_is_receipted_without_erasing_candidates(tmp_path: Path):
+    class _BrokenFundamentals:
+        def get_fundamentals(self, symbol):
+            raise RuntimeError(f"fundamentals unavailable for {symbol}")
+
+    rep = run_scan(
+        FakeProvider({"005930": _bar("005930"), "000660": _bar("000660")}),
+        "KR",
+        "PREMARKET",
+        TDATE,
+        tmp_path,
+        run_id="scan-provider-failure",
+        scan_profile="premarket_daily",
+        now_iso="2026-07-30T00:00:00+00:00",
+        fundamentals_provider=_BrokenFundamentals(),
+    )
+
+    doc = read_json(rep.path)
+
+    assert {row["symbol"] for row in doc["candidates"]} == {"005930", "000660"}
+    for row in doc["candidates"]:
+        evidence = row["candidate_evidence"]
+        assert "fundamentals" in evidence["missing_capabilities"]
+        assert evidence["rejects"] == [{
+            "stage": "ENRICHER:fundamentals",
+            "reason_code": "RuntimeError",
+            "count": 1,
+        }]
+    assert {
+        (receipt["stage"], receipt["reason_code"], receipt["count"])
+        for receipt in doc["scan_run_evidence"]["rejects"]
+    } >= {("ENRICHER:fundamentals", "RuntimeError", 2)}
 
 
 def test_filename_follows_convention(tmp_path: Path):
@@ -339,9 +491,14 @@ def test_baseline_attached_to_rejects(tmp_path: Path):
 class _FakeSupplyProvider:
     def __init__(self, flows):
         self._flows = flows
+        self._seen = set()
 
     def get_investor_flows(self, symbol: str, trading_date: str):
+        self._seen.add((symbol, trading_date))
         return self._flows
+
+    def peek_investor_flows(self, symbol: str, trading_date: str):
+        return (self._flows, "kis") if (symbol, trading_date) in self._seen else None
 
 
 def _qualifying_flows():
@@ -359,6 +516,10 @@ def test_supply_tag_appears_in_engine_votes(tmp_path: Path):
                    supply_provider=_FakeSupplyProvider(_qualifying_flows()))
     data = read_json(rep.path)
     assert "SUPPLY_FOREIGN_INST_STREAK" in data["candidates"][0]["engine_votes"]
+    pinned = data["candidates"][0]["candidate_evidence"]["supply_snapshot"]
+    assert pinned["data_date"] == "2026-06-01"
+    assert pinned["source_unit"] == "KIS_TR_PBMN"
+    assert pinned["foreign_net_buy"] == 100.0
 
 
 def test_supply_enrichment_does_not_change_rank_score(tmp_path: Path):
@@ -650,10 +811,16 @@ def test_scan_path_stamps_scenario_plan_sizing(tmp_path: Path):
         account_equity=20_000_000.0,
     )
 
-    [record] = queue.records_watching()
-    assert record.plan_qty_leg1 is not None and record.plan_qty_leg1 >= 1
-    assert record.plan_qty_leg2 is not None and record.plan_qty_leg2 >= 1
-    assert record.plan_risk_krw is not None and 0.0 < record.plan_risk_krw <= 100_000.0
+    records = queue.records_watching()
+    assert {record.playbook for record in records} == {
+        "INTRADAY_ORB", "INTRADAY_MOMENTUM_CHASE"
+    }
+    assert all(record.plan_qty_leg1 is not None and record.plan_qty_leg1 >= 1 for record in records)
+    assert all(record.plan_qty_leg2 is not None and record.plan_qty_leg2 >= 1 for record in records)
+    assert all(
+        record.plan_risk_krw is not None and 0.0 < record.plan_risk_krw <= 100_000.0
+        for record in records
+    )
 
 
 def test_scan_path_reports_risk_budget_infeasible(tmp_path: Path, caplog):
@@ -673,7 +840,8 @@ def test_scan_path_reports_risk_budget_infeasible(tmp_path: Path, caplog):
         )
 
     summary = next(r for r in caplog.records if r.msg == "scenario_intake_summary")
-    assert summary.skipped_by_reason == {"risk_budget_infeasible": 1}
+    assert summary.scenario_attempts == 2
+    assert summary.skipped_by_reason == {"risk_budget_infeasible": 2}
     assert queue.records_watching() == []
 
 
@@ -694,7 +862,9 @@ def test_plan_projection_does_not_change_entry_sizer_result(tmp_path: Path):
         risk_budget_krw=100_000.0,
         account_equity=20_000_000.0,
     )
-    [record] = queue.records_watching()
+    record = next(
+        record for record in queue.records_watching() if record.playbook == "INTRADAY_ORB"
+    )
     entry_candidate = record.to_candidate_view()
     assert not hasattr(entry_candidate, "plan_qty_leg1")
     after = sizer.size_long(
@@ -963,11 +1133,16 @@ def test_market_context_in_provenance_byte_identical_candidates(tmp_path: Path):
         def get_market_breadth(self):
             return snap
 
-    rep_no = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)
+    evidence_args = {
+        "run_id": "market-context-byte-identity",
+        "now_iso": "2026-06-01T00:00:00+00:00",
+    }
+    rep_no = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path, **evidence_args)
     data_no = read_json(rep_no.path)
     rep_yes = run_scan(
         provider, "KR", "PREMARKET", TDATE, tmp_path,
         market_breadth_provider=_Breadth(),
+        **evidence_args,
     )
     data_yes = read_json(rep_yes.path)
 
@@ -1030,6 +1205,11 @@ def test_board_context_fills_market_context_substates(tmp_path: Path):
     flow = _accum_flow_days()
 
     class _Board:
+        @property
+        def provenance(self):
+            # RD-8.9: 수급 소스는 KIS 단일 — board 별 provenance 는 "어느 board 가 실제로 채워졌나"만 남는다.
+            return {"KOSPI": "kis", "KOSDAQ": "kis"}
+
         def get_index_bars(self, board):
             return bars
 
@@ -1040,17 +1220,20 @@ def test_board_context_fills_market_context_substates(tmp_path: Path):
         provider, "KR", "PREMARKET", TDATE, tmp_path,
         market_breadth_provider=_Breadth(_strong_snap()),
         board_context_provider=_Board(),
+        run_id="board-context-byte-identity",
+        now_iso="2026-06-01T00:00:00+00:00",
     )
     mc = read_json(rep.path)["provenance"]["market_context"]
     assert mc["kospi"]["trend_state"] == "bull"
     assert mc["kospi"]["volatility_state"] is not None
     assert mc["kospi"]["composite_regime"].startswith("bull_")
     assert mc["kospi"]["kr_flow_state"] == "foreign_accum"
+    assert mc["kospi"]["flow_asof_session"] == "2024-01-20"
+    assert mc["kospi"]["flow_source"] == "kis"
+    assert mc["kosdaq"]["flow_source"] == "kis"
     assert mc["kospi"]["confidence"] > 1.0 / 7  # breadth 1 + trend + vol + flow
     assert mc["data_sources"].get("index_regime") == "kis_index_cache(SH-8.11) / krx 폴백"
-    assert mc["data_sources"].get("investor_flow") == (
-        "kis_market_investor(FHPTJ04040000) / krx_investor_flow 폴백"
-    )
+    assert mc["data_sources"].get("investor_flow") == "kis_market_investor(FHPTJ04040000)"
 
     # candidate body 는 board_context 유무와 무관하게 byte-identical (market_context = provenance-only).
     # ⚠️ 검수 MAJOR-1(2026-07-06): 파일명이 결정적이라 두 번째 run 이 rep.path 를 덮어쓴다 —
@@ -1059,6 +1242,8 @@ def test_board_context_fills_market_context_substates(tmp_path: Path):
     rep_no = run_scan(
         provider, "KR", "PREMARKET", TDATE, tmp_path,
         market_breadth_provider=_Breadth(_strong_snap()),
+        run_id="board-context-byte-identity",
+        now_iso="2026-06-01T00:00:00+00:00",
     )
     assert body_with_board == read_json(rep_no.path)["candidates"]
 

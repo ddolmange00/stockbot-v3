@@ -11,8 +11,11 @@ import pytest
 from us_trade.observe.providers.finnhub_client import (
     US_INDEX_PROXIES,
     FinnhubClient,
+    parse_basic_financials,
+    parse_company_profile,
     parse_news,
     parse_quote,
+    parse_recommendation_trends,
 )
 
 # Finnhub /quote 실형상(공식 docs 예시 미러 — c/d/dp/h/l/o/pc/t)
@@ -91,3 +94,100 @@ def test_proxy_labels_are_honest():
     labels = dict(US_INDEX_PROXIES)
     assert "나스닥100" in labels["QQQ"]
     assert "종합" not in labels["QQQ"]
+
+
+# ── SU-2: Basic Financials / Profile2 / Recommendation (실측 형상 미러 · 2026-08-05 probe) ─────
+
+# /stock/metric?metric=all 실응답 축약(AAPL 실측)
+_METRIC_OK = {
+    "symbol": "AAPL",
+    "metric": {
+        "peTTM": 35.0428, "peAnnual": 40.3363, "pbAnnual": 50.978, "pb": 50.9,
+        "epsTTM": 8.7233, "epsAnnual": 7.465, "marketCapitalization": 4518066.5,
+        "52WeekHigh": 344.5699, "52WeekLow": 201.5,
+    },
+    "series": {"annual": {
+        "eps": [{"period": "2025-09-27", "v": 7.465}, {"period": "2024-09-28", "v": 6.0836}],
+        "roa": [{"period": "2025-09-27", "v": 0.3118}, {"period": "2024-09-28", "v": 0.2568}],
+        "grossMargin": [{"period": "2025-09-27", "v": 0.4691}],
+    }},
+}
+
+
+def test_parse_basic_financials_ratios_and_annual_join():
+    bf = parse_basic_financials("AAPL", _METRIC_OK)
+    assert bf is not None
+    assert bf.pe_ttm == pytest.approx(35.0428) and bf.pb_annual == pytest.approx(50.978)
+    assert bf.eps_ttm == pytest.approx(8.7233) and bf.eps_annual == pytest.approx(7.465)
+    assert bf.market_cap_musd == pytest.approx(4518066.5)  # 백만 달러(raw)
+    assert bf.week52_high == pytest.approx(344.5699)
+    # series.annual 은 지표별 목록을 period 로 조인 · eps 있는 연도만 · 최신부터
+    assert [a.fiscal_year for a in bf.annual] == [2025, 2024]
+    assert bf.annual[0].eps == pytest.approx(7.465)
+    assert bf.annual[0].roa == pytest.approx(0.3118)
+    assert bf.annual[0].gross_margin == pytest.approx(0.4691)
+    assert bf.annual[1].gross_margin is None  # 2024 는 grossMargin 미제공 → None(지어내지 않음)
+
+
+def test_parse_basic_financials_drops_annual_year_without_eps():
+    payload = {"symbol": "X", "metric": {},
+               "series": {"annual": {"roa": [{"period": "2025-01-01", "v": 0.1}]}}}
+    bf = parse_basic_financials("X", payload)
+    assert bf is not None and bf.annual == ()  # eps 없는 연도는 스냅샷 근거 부재 → 버림
+
+
+def test_parse_basic_financials_missing_metric_is_none():
+    assert parse_basic_financials("X", {"series": {}}) is None
+    assert parse_basic_financials("X", None) is None
+
+
+def test_parse_company_profile_ok_and_unknown():
+    payload = {"name": "Apple Inc", "ticker": "AAPL",
+               "exchange": "NASDAQ NMS - GLOBAL MARKET", "finnhubIndustry": "Technology",
+               "marketCapitalization": 4527551.1, "weburl": "https://www.apple.com/",
+               "ipo": "1980-12-12", "country": "US", "currency": "USD",
+               "shareOutstanding": 14687.36}
+    p = parse_company_profile("AAPL", payload)
+    assert p is not None and p.name == "Apple Inc" and p.industry == "Technology"
+    assert p.share_outstanding == pytest.approx(14687.36)
+    assert parse_company_profile("NOPE", {}) is None  # 미지 심볼 = 빈 dict → None
+
+
+def test_parse_recommendation_trends_counts_and_order():
+    payload = [
+        {"symbol": "AAPL", "period": "2026-06-01", "strongBuy": 14, "buy": 24,
+         "hold": 15, "sell": 2, "strongSell": 0},
+        {"symbol": "AAPL", "period": "2026-08-01", "strongBuy": 13, "buy": 24,
+         "hold": 14, "sell": 3, "strongSell": 0},
+        "garbage",
+        {"symbol": "AAPL", "period": "bad"},  # period 형식 불량 drop
+    ]
+    rows = parse_recommendation_trends(payload)
+    assert [r.period for r in rows] == ["2026-08-01", "2026-06-01"]  # NEWEST-FIRST
+    assert rows[0].strong_buy == 13 and rows[0].hold == 14
+    assert parse_recommendation_trends({"not": "list"}) == []
+
+
+def test_client_new_axes_fail_soft():
+    """새 4축(재무·프로필·종목뉴스·의견)은 fetch 실패 시 None/[](브리핑/분석 불사)."""
+    def boom(path, params):
+        raise RuntimeError("net down")
+
+    c = FinnhubClient("k", fetch_fn=boom)
+    assert c.fetch_basic_financials("AAPL") is None
+    assert c.fetch_company_profile("AAPL") is None
+    assert c.fetch_company_news("AAPL", from_date="2026-07-01", to_date="2026-08-01") == []
+    assert c.fetch_recommendation_trends("AAPL") == []
+
+
+def test_client_company_news_reuses_news_parser():
+    def fake(path, params):
+        assert path == "/company-news"
+        assert params["symbol"] == "AAPL"
+        return [{"headline": "Apple earnings beat", "source": "R",
+                 "datetime": 1785884880, "url": "https://x", "summary": "s"}]
+
+    items = FinnhubClient("k", fetch_fn=fake).fetch_company_news(
+        "AAPL", from_date="2026-07-01", to_date="2026-08-01"
+    )
+    assert [i.headline for i in items] == ["Apple earnings beat"]

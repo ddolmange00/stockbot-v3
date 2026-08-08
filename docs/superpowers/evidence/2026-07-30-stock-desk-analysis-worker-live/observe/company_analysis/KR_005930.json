@@ -1,0 +1,991 @@
+{
+  "schema_version": "company_analysis.v1",
+  "analysis_id": "analysis_2c9a013810dd91ee53a29e9e",
+  "revision": "company_analysis:stock_analyze_once.v1",
+  "pit_cutoff": "2026-07-29T22:54:46.226871+00:00",
+  "evidence": {
+    "schema_version": "instrument_evidence.v1",
+    "evidence_set_id": "evidence_4b2b632398cfbe61581b4278",
+    "symbol": "005930",
+    "market": "KR",
+    "pit_cutoff": "2026-07-29T22:54:46.226871+00:00",
+    "sections": [
+      {
+        "source": "opendart_company",
+        "section": "identity",
+        "revision": "dart_company_825aaa1b2fc9ed3ccdfa0258",
+        "as_of": "2026-07-29T22:54:46.226871+00:00",
+        "health": "LIVE",
+        "coverage": 1.0
+      },
+      {
+        "source": "business_provider",
+        "section": "business",
+        "health": "UNSUPPORTED",
+        "blank_reason": "business provider not configured"
+      },
+      {
+        "source": "opendart_full_financial",
+        "section": "fundamentals",
+        "revision": "dart_financial_manifest_a67b925fdda377cd3c54ce23",
+        "as_of": "2026-07-29T22:54:46.226871+00:00",
+        "health": "LIVE",
+        "coverage": 0.9411764705882352,
+        "member_revisions": [
+          "dart:20260310002820:11011:CONSOLIDATED",
+          "dart:20250311001085:11011:CONSOLIDATED",
+          "dart:20240312000736:11011:CONSOLIDATED"
+        ]
+      },
+      {
+        "source": "opendart_disclosure_list",
+        "section": "disclosures",
+        "revision": "dart_disclosure_manifest_701d83e5b471872d060bbca8",
+        "as_of": "2026-07-29T22:54:46.226871+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "member_revisions": [
+          "dart:disclosure:20260729000521",
+          "dart:disclosure:20260729000512",
+          "dart:disclosure:20260729000343",
+          "dart:disclosure:20260729000314",
+          "dart:disclosure:20260728000302",
+          "dart:disclosure:20260727000099",
+          "dart:disclosure:20260724000625",
+          "dart:disclosure:20260723800875",
+          "dart:disclosure:20260723000114",
+          "dart:disclosure:20260722000429",
+          "dart:disclosure:20260722000161",
+          "dart:disclosure:20260721001369",
+          "dart:disclosure:20260721001365",
+          "dart:disclosure:20260721001362",
+          "dart:disclosure:20260721001360",
+          "dart:disclosure:20260721001358",
+          "dart:disclosure:20260721001353",
+          "dart:disclosure:20260721001351",
+          "dart:disclosure:20260721001348",
+          "dart:disclosure:20260721001346",
+          "dart:disclosure:20260721001345",
+          "dart:disclosure:20260721001338",
+          "dart:disclosure:20260721001337",
+          "dart:disclosure:20260721001333",
+          "dart:disclosure:20260721001331",
+          "dart:disclosure:20260721001330",
+          "dart:disclosure:20260721001329",
+          "dart:disclosure:20260721001325",
+          "dart:disclosure:20260721001324",
+          "dart:disclosure:20260721001322",
+          "dart:disclosure:20260721001319",
+          "dart:disclosure:20260721001318",
+          "dart:disclosure:20260721001317",
+          "dart:disclosure:20260721001314",
+          "dart:disclosure:20260721001313",
+          "dart:disclosure:20260721001312",
+          "dart:disclosure:20260721001311",
+          "dart:disclosure:20260721001310",
+          "dart:disclosure:20260721001308",
+          "dart:disclosure:20260721001307",
+          "dart:disclosure:20260721001306",
+          "dart:disclosure:20260721001305",
+          "dart:disclosure:20260721001304",
+          "dart:disclosure:20260721001303",
+          "dart:disclosure:20260721001302",
+          "dart:disclosure:20260721001301",
+          "dart:disclosure:20260721001298",
+          "dart:disclosure:20260721001296",
+          "dart:disclosure:20260721001294",
+          "dart:disclosure:20260721001293",
+          "dart:disclosure:20260721001291",
+          "dart:disclosure:20260721001290",
+          "dart:disclosure:20260721001287",
+          "dart:disclosure:20260721001285",
+          "dart:disclosure:20260721001283",
+          "dart:disclosure:20260721001280",
+          "dart:disclosure:20260721001279",
+          "dart:disclosure:20260721001278",
+          "dart:disclosure:20260721001276",
+          "dart:disclosure:20260721001275",
+          "dart:disclosure:20260721001272",
+          "dart:disclosure:20260721001271",
+          "dart:disclosure:20260721001270",
+          "dart:disclosure:20260721001268",
+          "dart:disclosure:20260721001267",
+          "dart:disclosure:20260721001265",
+          "dart:disclosure:20260721001264",
+          "dart:disclosure:20260721001262",
+          "dart:disclosure:20260721001261",
+          "dart:disclosure:20260721001260",
+          "dart:disclosure:20260721001259",
+          "dart:disclosure:20260721001255",
+          "dart:disclosure:20260721001254",
+          "dart:disclosure:20260721001252",
+          "dart:disclosure:20260721001249",
+          "dart:disclosure:20260721001248",
+          "dart:disclosure:20260721001247",
+          "dart:disclosure:20260721001245",
+          "dart:disclosure:20260721001244",
+          "dart:disclosure:20260721001243",
+          "dart:disclosure:20260721001242",
+          "dart:disclosure:20260721001240",
+          "dart:disclosure:20260721001239",
+          "dart:disclosure:20260721001238",
+          "dart:disclosure:20260721001236",
+          "dart:disclosure:20260721001233",
+          "dart:disclosure:20260721001231",
+          "dart:disclosure:20260721001230",
+          "dart:disclosure:20260721001228",
+          "dart:disclosure:20260721001227",
+          "dart:disclosure:20260721001225",
+          "dart:disclosure:20260721001223",
+          "dart:disclosure:20260721001222",
+          "dart:disclosure:20260721001221",
+          "dart:disclosure:20260721001220",
+          "dart:disclosure:20260721001218",
+          "dart:disclosure:20260721001217",
+          "dart:disclosure:20260721001215",
+          "dart:disclosure:20260721001214",
+          "dart:disclosure:20260721001212"
+        ]
+      },
+      {
+        "source": "kis_quote_and_daily_history",
+        "section": "price_bars",
+        "revision": "market_44ad70982c2d3dceb54a4d59",
+        "as_of": "2026-07-29T22:54:46.226871+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "member_revisions": [
+          "bars_b29c185697bb571336c40cba",
+          "quote_eeb53e4eb8d2f68955035b98"
+        ]
+      },
+      {
+        "source": "news_provider",
+        "section": "news",
+        "health": "UNSUPPORTED",
+        "blank_reason": "news provider not configured"
+      }
+    ]
+  },
+  "identity": {
+    "symbol": "005930",
+    "market": "KR",
+    "name": "삼성전자",
+    "corp_code": "00126380",
+    "sector": null,
+    "industry": null,
+    "market_cap_krw": null,
+    "industry_code": "264",
+    "ceo_name": "전영현, 노태문",
+    "corp_class": "Y",
+    "address": "경기도 수원시 영통구  삼성로 129 (매탄동)",
+    "established_date": "1969-01-13",
+    "fiscal_month": 12,
+    "homepage_url": "https://www.samsung.com/sec",
+    "ir_url": null
+  },
+  "business_facts": [],
+  "financial_periods": [
+    {
+      "period": "2025FY",
+      "period_type": "ANNUAL",
+      "fiscal_year": 2025,
+      "fiscal_quarter": null,
+      "statement_scope": "CONSOLIDATED",
+      "currency": "KRW",
+      "unit": 1,
+      "source_revision": "dart:20260310002820:11011:CONSOLIDATED",
+      "coverage": 0.9411764705882353,
+      "proxy_fields": [],
+      "revenue": 333605938000000.0,
+      "operating_profit": 43601051000000.0,
+      "net_income": 45206805000000.0,
+      "total_assets": 566942110000000.0,
+      "total_liabilities": 130621773000000.0,
+      "total_equity": 436320337000000.0,
+      "capital_stock": 897514000000.0,
+      "operating_cash_flow": 85315148000000.0,
+      "free_cash_flow": null,
+      "eps": 6605.0,
+      "roa_pct": 8.360219954531726,
+      "debt_ratio_pct": 29.93712690499687,
+      "current_ratio_pct": 232.7614645009478,
+      "gross_margin_pct": 39.37892286557561,
+      "revenue_yoy_pct": 10.880093313642895,
+      "operating_profit_yoy_pct": 33.230773574533075,
+      "net_income_yoy_pct": 31.219251750098277
+    },
+    {
+      "period": "2024FY",
+      "period_type": "ANNUAL",
+      "fiscal_year": 2024,
+      "fiscal_quarter": null,
+      "statement_scope": "CONSOLIDATED",
+      "currency": "KRW",
+      "unit": 1,
+      "source_revision": "dart:20250311001085:11011:CONSOLIDATED",
+      "coverage": 0.9411764705882353,
+      "proxy_fields": [],
+      "revenue": 300870903000000.0,
+      "operating_profit": 32725961000000.0,
+      "net_income": 34451351000000.0,
+      "total_assets": 514531948000000.0,
+      "total_liabilities": 112339878000000.0,
+      "total_equity": 402192070000000.0,
+      "capital_stock": 897514000000.0,
+      "operating_cash_flow": 72982621000000.0,
+      "free_cash_flow": null,
+      "eps": 4950.0,
+      "roa_pct": 7.100165812975108,
+      "debt_ratio_pct": 27.931897811908623,
+      "current_ratio_pct": 243.29933623533063,
+      "gross_margin_pct": 37.99258547776552,
+      "revenue_yoy_pct": 16.195311176612968,
+      "operating_profit_yoy_pct": 398.3414131557661,
+      "net_income_yoy_pct": 122.45191804792374
+    },
+    {
+      "period": "2023FY",
+      "period_type": "ANNUAL",
+      "fiscal_year": 2023,
+      "fiscal_quarter": null,
+      "statement_scope": "CONSOLIDATED",
+      "currency": "KRW",
+      "unit": 1,
+      "source_revision": "dart:20240312000736:11011:CONSOLIDATED",
+      "coverage": 0.9411764705882353,
+      "proxy_fields": [],
+      "revenue": 258935494000000.0,
+      "operating_profit": 6566976000000.0,
+      "net_income": 15487100000000.0,
+      "total_assets": 455905980000000.0,
+      "total_liabilities": 92228115000000.0,
+      "total_equity": 363677865000000.0,
+      "capital_stock": 897514000000.0,
+      "operating_cash_flow": 44137427000000.0,
+      "free_cash_flow": null,
+      "eps": 2131.0,
+      "roa_pct": 3.425097400260487,
+      "debt_ratio_pct": 25.35983733846436,
+      "current_ratio_pct": 258.76647522488673,
+      "gross_margin_pct": 30.33454888189257,
+      "revenue_yoy_pct": -14.325404881875926,
+      "operating_profit_yoy_pct": -84.86056662308712,
+      "net_income_yoy_pct": -72.17256877694692
+    }
+  ],
+  "disclosures": [
+    {
+      "receipt_no": "20260729000521",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-29T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260729000521"
+    },
+    {
+      "receipt_no": "20260729000512",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-29T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260729000512"
+    },
+    {
+      "receipt_no": "20260729000343",
+      "title": "[기재정정]임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-29T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260729000343"
+    },
+    {
+      "receipt_no": "20260729000314",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-29T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260729000314"
+    },
+    {
+      "receipt_no": "20260728000302",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-28T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260728000302"
+    },
+    {
+      "receipt_no": "20260727000099",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-27T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260727000099"
+    },
+    {
+      "receipt_no": "20260724000625",
+      "title": "주식등의대량보유상황보고서(일반)",
+      "filed_at": "2026-07-24T00:00:00+09:00",
+      "risk_level": "CAUTION",
+      "source_revision": "dart:disclosure:20260724000625"
+    },
+    {
+      "receipt_no": "20260723800875",
+      "title": "풍문또는보도에대한해명(미확정)",
+      "filed_at": "2026-07-23T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260723800875"
+    },
+    {
+      "receipt_no": "20260723000114",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-23T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260723000114"
+    },
+    {
+      "receipt_no": "20260722000429",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-22T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260722000429"
+    },
+    {
+      "receipt_no": "20260722000161",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-22T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260722000161"
+    },
+    {
+      "receipt_no": "20260721001369",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001369"
+    },
+    {
+      "receipt_no": "20260721001365",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001365"
+    },
+    {
+      "receipt_no": "20260721001362",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001362"
+    },
+    {
+      "receipt_no": "20260721001360",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001360"
+    },
+    {
+      "receipt_no": "20260721001358",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001358"
+    },
+    {
+      "receipt_no": "20260721001353",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001353"
+    },
+    {
+      "receipt_no": "20260721001351",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001351"
+    },
+    {
+      "receipt_no": "20260721001348",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001348"
+    },
+    {
+      "receipt_no": "20260721001346",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001346"
+    },
+    {
+      "receipt_no": "20260721001345",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001345"
+    },
+    {
+      "receipt_no": "20260721001338",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001338"
+    },
+    {
+      "receipt_no": "20260721001337",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001337"
+    },
+    {
+      "receipt_no": "20260721001333",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001333"
+    },
+    {
+      "receipt_no": "20260721001331",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001331"
+    },
+    {
+      "receipt_no": "20260721001330",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001330"
+    },
+    {
+      "receipt_no": "20260721001329",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001329"
+    },
+    {
+      "receipt_no": "20260721001325",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001325"
+    },
+    {
+      "receipt_no": "20260721001324",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001324"
+    },
+    {
+      "receipt_no": "20260721001322",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001322"
+    },
+    {
+      "receipt_no": "20260721001319",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001319"
+    },
+    {
+      "receipt_no": "20260721001318",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001318"
+    },
+    {
+      "receipt_no": "20260721001317",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001317"
+    },
+    {
+      "receipt_no": "20260721001314",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001314"
+    },
+    {
+      "receipt_no": "20260721001313",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001313"
+    },
+    {
+      "receipt_no": "20260721001312",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001312"
+    },
+    {
+      "receipt_no": "20260721001311",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001311"
+    },
+    {
+      "receipt_no": "20260721001310",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001310"
+    },
+    {
+      "receipt_no": "20260721001308",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001308"
+    },
+    {
+      "receipt_no": "20260721001307",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001307"
+    },
+    {
+      "receipt_no": "20260721001306",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001306"
+    },
+    {
+      "receipt_no": "20260721001305",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001305"
+    },
+    {
+      "receipt_no": "20260721001304",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001304"
+    },
+    {
+      "receipt_no": "20260721001303",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001303"
+    },
+    {
+      "receipt_no": "20260721001302",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001302"
+    },
+    {
+      "receipt_no": "20260721001301",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001301"
+    },
+    {
+      "receipt_no": "20260721001298",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001298"
+    },
+    {
+      "receipt_no": "20260721001296",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001296"
+    },
+    {
+      "receipt_no": "20260721001294",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001294"
+    },
+    {
+      "receipt_no": "20260721001293",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001293"
+    },
+    {
+      "receipt_no": "20260721001291",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001291"
+    },
+    {
+      "receipt_no": "20260721001290",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001290"
+    },
+    {
+      "receipt_no": "20260721001287",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001287"
+    },
+    {
+      "receipt_no": "20260721001285",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001285"
+    },
+    {
+      "receipt_no": "20260721001283",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001283"
+    },
+    {
+      "receipt_no": "20260721001280",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001280"
+    },
+    {
+      "receipt_no": "20260721001279",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001279"
+    },
+    {
+      "receipt_no": "20260721001278",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001278"
+    },
+    {
+      "receipt_no": "20260721001276",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001276"
+    },
+    {
+      "receipt_no": "20260721001275",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001275"
+    },
+    {
+      "receipt_no": "20260721001272",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001272"
+    },
+    {
+      "receipt_no": "20260721001271",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001271"
+    },
+    {
+      "receipt_no": "20260721001270",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001270"
+    },
+    {
+      "receipt_no": "20260721001268",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001268"
+    },
+    {
+      "receipt_no": "20260721001267",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001267"
+    },
+    {
+      "receipt_no": "20260721001265",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001265"
+    },
+    {
+      "receipt_no": "20260721001264",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001264"
+    },
+    {
+      "receipt_no": "20260721001262",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001262"
+    },
+    {
+      "receipt_no": "20260721001261",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001261"
+    },
+    {
+      "receipt_no": "20260721001260",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001260"
+    },
+    {
+      "receipt_no": "20260721001259",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001259"
+    },
+    {
+      "receipt_no": "20260721001255",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001255"
+    },
+    {
+      "receipt_no": "20260721001254",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001254"
+    },
+    {
+      "receipt_no": "20260721001252",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001252"
+    },
+    {
+      "receipt_no": "20260721001249",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001249"
+    },
+    {
+      "receipt_no": "20260721001248",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001248"
+    },
+    {
+      "receipt_no": "20260721001247",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001247"
+    },
+    {
+      "receipt_no": "20260721001245",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001245"
+    },
+    {
+      "receipt_no": "20260721001244",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001244"
+    },
+    {
+      "receipt_no": "20260721001243",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001243"
+    },
+    {
+      "receipt_no": "20260721001242",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001242"
+    },
+    {
+      "receipt_no": "20260721001240",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001240"
+    },
+    {
+      "receipt_no": "20260721001239",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001239"
+    },
+    {
+      "receipt_no": "20260721001238",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001238"
+    },
+    {
+      "receipt_no": "20260721001236",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001236"
+    },
+    {
+      "receipt_no": "20260721001233",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001233"
+    },
+    {
+      "receipt_no": "20260721001231",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001231"
+    },
+    {
+      "receipt_no": "20260721001230",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001230"
+    },
+    {
+      "receipt_no": "20260721001228",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001228"
+    },
+    {
+      "receipt_no": "20260721001227",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001227"
+    },
+    {
+      "receipt_no": "20260721001225",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001225"
+    },
+    {
+      "receipt_no": "20260721001223",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001223"
+    },
+    {
+      "receipt_no": "20260721001222",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001222"
+    },
+    {
+      "receipt_no": "20260721001221",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001221"
+    },
+    {
+      "receipt_no": "20260721001220",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001220"
+    },
+    {
+      "receipt_no": "20260721001218",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001218"
+    },
+    {
+      "receipt_no": "20260721001217",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001217"
+    },
+    {
+      "receipt_no": "20260721001215",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001215"
+    },
+    {
+      "receipt_no": "20260721001214",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001214"
+    },
+    {
+      "receipt_no": "20260721001212",
+      "title": "임원ㆍ주요주주특정증권등소유상황보고서",
+      "filed_at": "2026-07-21T00:00:00+09:00",
+      "risk_level": "INFO",
+      "source_revision": "dart:disclosure:20260721001212"
+    }
+  ],
+  "market_snapshot": {
+    "price": 208500.0,
+    "price_as_of": "2026-07-29T22:54:46.226871+00:00",
+    "bar_revision": "bars_b29c185697bb571336c40cba",
+    "foreign_net_buy_krw": null,
+    "institution_net_buy_krw": null
+  },
+  "news": [],
+  "missing_capabilities": [
+    "business",
+    "news"
+  ]
+}

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13g">
+  <headerData><submissionType>SCHEDULE 13G</submissionType></headerData>
+  <formData>
+    <coverPage>
+      <securitiesClassTitle>Common Stock</securitiesClassTitle>
+      <eventDateRequiresFilingThisStatement>03/31/2026</eventDateRequiresFilingThisStatement>
+      <issuerInfo>
+        <issuerCik>0000320193</issuerCik><issuerName>Apple Inc</issuerName>
+        <issuerCusipNumber>037833100</issuerCusipNumber>
+      </issuerInfo>
+      <reportingPersons>
+        <reportingPersonInfo>
+          <reportingPersonName>Vanguard Capital Management</reportingPersonName>
+          <soleVotingPower>145321305</soleVotingPower><sharedVotingPower>0</sharedVotingPower>
+          <soleDispositivePower>1099168953</soleDispositivePower><sharedDispositivePower>0</sharedDispositivePower>
+          <reportingPersonBeneficiallyOwnedAggregateNumberOfShares>1099168953</reportingPersonBeneficiallyOwnedAggregateNumberOfShares>
+          <classPercent>7.48</classPercent>
+        </reportingPersonInfo>
+      </reportingPersons>
+      <designateRulePursuantThisScheduleFiled>Rule 13d-1(b)</designateRulePursuantThisScheduleFiled>
+    </coverPage>
+  </formData>
+</edgarSubmission>

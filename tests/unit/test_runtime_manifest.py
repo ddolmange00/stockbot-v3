@@ -6,9 +6,15 @@ from datetime import datetime
 from trade.infra.runtime.runtime_manifest import (
     DESIRED_RUNNING,
     DESIRED_STOPPED,
+    RuntimeIdentity,
     mark_runtime_stopped,
     read_runtime_manifest,
     write_runtime_running,
+)
+
+_IDENTITY = RuntimeIdentity(
+    code_digest="code-a", config_digest="config-a", schema_digest="schema-a",
+    dependency_digest="deps-a", strategy_roster_digest="roster-a",
 )
 
 
@@ -39,6 +45,7 @@ def test_runtime_manifest_roundtrip_and_generation_is_monotonic(tmp_path):
         process_started_at_utc="2026-07-21T00:00:00+00:00",
         expected_loops=("observe",),
         expected_threads=("scan", "surface-export"),
+        identity=_IDENTITY,
     )
     second = write_runtime_running(
         tmp_path,
@@ -48,11 +55,17 @@ def test_runtime_manifest_roundtrip_and_generation_is_monotonic(tmp_path):
         process_started_at_utc="2026-07-21T01:00:00+00:00",
         expected_loops=("observe",),
         expected_threads=("scan",),
+        identity=_IDENTITY,
     )
 
     assert first.desired_state == DESIRED_RUNNING
     assert second.generation == first.generation + 1
     assert read_runtime_manifest(tmp_path) == second
+    assert second.to_dict()["identity"] == {
+        "code_digest": "code-a", "config_digest": "config-a",
+        "schema_digest": "schema-a", "dependency_digest": "deps-a",
+        "strategy_roster_digest": "roster-a",
+    }
 
 
 def test_clean_stop_only_updates_matching_boot(tmp_path):
@@ -64,6 +77,7 @@ def test_clean_stop_only_updates_matching_boot(tmp_path):
         process_started_at_utc="2026-07-21T00:00:00+00:00",
         expected_loops=("observe",),
         expected_threads=("scan",),
+        identity=_IDENTITY,
     )
 
     assert mark_runtime_stopped(tmp_path, boot_id="other") is None

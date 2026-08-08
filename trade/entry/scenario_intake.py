@@ -46,11 +46,13 @@ from trade.shared.contracts.candidate_schema import (
     CandidateSchemaError,
     parse_candidate_file,
 )
+from trade.shared.contracts.scenario_match import ScenarioHypothesis, ScenarioMatchStatus
 from trade.shared.paths import DATA_OBSERVE_DIR, candidates_dir, intake_summary_path
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now_iso
+from trade.strategy.labels import derive_entry_strategy_v0
 from trade.strategy.scenario_template import LEG2_OFF, resolve_scenario_template
 from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 from trade.strategy.trade_plan import resolve_leg2
@@ -288,6 +290,80 @@ def candidate_to_scenario(
     return rec
 
 
+def _record_from_hypothesis(
+    item: CandidateItem,
+    hypothesis: ScenarioHypothesis,
+    *,
+    scan_profile: str | None,
+    trading_date: str | None,
+    risk_budget_krw: float | None,
+    account_equity: float | None,
+) -> tuple[ScenarioRecord | None, str | None, str | None]:
+    """Convert one SUPPORTED machine hypothesis without re-deriving its plan."""
+    if hypothesis.status is not ScenarioMatchStatus.SUPPORTED:
+        return None, hypothesis.rejection_reason or "rejected", None
+    archetype = _PLAYBOOK_ARCHETYPE.get(hypothesis.playbook)
+    if archetype is None or hypothesis.entry is None or hypothesis.stop is None:
+        return None, SKIP_UNREGISTERED_PLAYBOOK, None
+    entry1 = float(hypothesis.entry)
+    entry2 = hypothesis.legs[1].entry_price if len(hypothesis.legs) > 1 else None
+    entry2_source = hypothesis.legs[1].source if len(hypothesis.legs) > 1 else None
+    plan_qty_leg1: int | None = None
+    plan_qty_leg2: int | None = None
+    plan_risk_krw: float | None = None
+    if risk_budget_krw is not None and account_equity is not None:
+        bands = [point_band(1, entry1)]
+        if entry2 is not None:
+            bands.append(point_band(2, entry2))
+        sized = size_bands_worst_case_1r(
+            bands,
+            plan_stop=float(hypothesis.stop),
+            risk_budget_krw=float(risk_budget_krw),
+            account_equity=float(account_equity),
+            plan_id=hypothesis.scenario_id,
+            symbol=item.symbol,
+        )
+        if sized is None:
+            return None, SKIP_RISK_BUDGET_INFEASIBLE, None
+        plan_qty_leg1 = sized.legs[0].qty
+        if len(sized.legs) > 1:
+            plan_qty_leg2 = sized.legs[1].qty
+        plan_risk_krw = sized.total_risk_krw()
+    try:
+        record = ScenarioRecord(
+            symbol=item.symbol,
+            playbook=hypothesis.playbook,
+            archetype=archetype,
+            entry1=entry1,
+            entry2=entry2,
+            stop=float(hypothesis.stop),
+            target=None if hypothesis.target is None else float(hypothesis.target),
+            candidate_view=item,
+            entry1_best=entry1,
+            entry2_best=entry2,
+            plan_qty_leg1=plan_qty_leg1,
+            plan_qty_leg2=plan_qty_leg2,
+            plan_risk_krw=plan_risk_krw,
+            scan_strategy=item.scan_strategy,
+            entry_strategy=derive_entry_strategy_v0((hypothesis.playbook,)),
+            style=item.style,
+            scan_profile=scan_profile,
+            trading_date=trading_date,
+            origin=_origin_for(item),
+            invalidation=tuple(ref.predicate_id for ref in hypothesis.invalidation),
+            scenario_id=hypothesis.scenario_id,
+            scenario_revision=hypothesis.revision,
+            match_set_id=(
+                item.scenario_match_set.match_set_id
+                if item.scenario_match_set is not None else None
+            ),
+            expires_at=hypothesis.valid_until,
+        )
+    except ScenarioRecordError:
+        return None, SKIP_DEGENERATE_GEOMETRY, None
+    return record, None, entry2_source
+
+
 def _write_intake_summary(payload: dict[str, Any], observe_dir: str | Path) -> None:
     """전환 요약을 durable JSON 으로 영속(fail-soft — 쓰기 실패가 스캔/큐 적재를 절대 차단하지 않게).
 
@@ -329,7 +405,35 @@ def scenarios_from_candidates(
     skipped: dict[str, int] = {}
     by_playbook: dict[str, dict[str, int]] = {}
     entry2_by_source: dict[str, int] = {}  # W2-S3(A-1): enter2 소스 채택 분포(측정 훅)
+    scenario_attempts = 0
     for item in items:
+        if item.scenario_match_set is not None:
+            for hypothesis in item.scenario_match_set.outcomes:
+                scenario_attempts += 1
+                pb = by_playbook.setdefault(
+                    hypothesis.playbook, {"converted": 0, "skipped": 0}
+                )
+                rec, reason, entry2_source = _record_from_hypothesis(
+                    item,
+                    hypothesis,
+                    scan_profile=scan_profile,
+                    trading_date=trading_date,
+                    risk_budget_krw=risk_budget_krw,
+                    account_equity=account_equity,
+                )
+                if rec is not None:
+                    out.append(rec)
+                    pb["converted"] += 1
+                    if entry2_source is not None:
+                        entry2_by_source[entry2_source] = (
+                            entry2_by_source.get(entry2_source, 0) + 1
+                        )
+                else:
+                    resolved_reason = reason or "unknown_rejection"
+                    skipped[resolved_reason] = skipped.get(resolved_reason, 0) + 1
+                    pb["skipped"] += 1
+            continue
+        scenario_attempts += 1
         rec, reason, primary, entry2_source = _convert(
             item,
             scan_profile=scan_profile,
@@ -355,9 +459,10 @@ def scenarios_from_candidates(
     converted = len(out)
     summary = {
         "candidates": n,
+        "scenario_attempts": scenario_attempts,
         "converted": converted,
-        "skipped_total": n - converted,
-        "intake_rate": round(converted / n, 4) if n else None,
+        "skipped_total": scenario_attempts - converted,
+        "intake_rate": round(converted / scenario_attempts, 4) if scenario_attempts else None,
         "skipped_by_reason": skipped,
         "intake_by_playbook": by_playbook,
         "entry2_by_source": entry2_by_source,

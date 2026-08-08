@@ -71,6 +71,20 @@ def test_save_load_round_trip(tmp_path):
     assert loaded.declared_external == frozenset({BINGGRAE})
 
 
+def test_journal_trade_id_round_trip_and_legacy_default(tmp_path):
+    from dataclasses import replace
+
+    store = RuntimeStateStore(tmp_path)
+    current = replace(_position(), journal_trade_id="entry-order-1")
+    store.save(RuntimeState(positions={"000660": current}, declared_external=frozenset()))
+    assert store.load().positions["000660"].journal_trade_id == "entry-order-1"
+
+    raw = json.loads(store.path.read_text())
+    del raw["positions"]["000660"]["journal_trade_id"]
+    store.path.write_text(json.dumps(raw))
+    assert store.load().positions["000660"].journal_trade_id is None
+
+
 def test_pyramid_grown_position_round_trip(tmp_path):
     """M-4 live 배선(P6-4/5): add 로 성장한 포지션의 pyramid 상태(qty_added_total·pyramid_count·
     last_add_qty·total_1r_frozen)가 save/load 를 살아남는다. 이게 없으면 재시작 시 qty_added_total 이

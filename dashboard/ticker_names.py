@@ -1,37 +1,33 @@
 """KR 종목코드 → 한글 종목명 resolver (대시보드 표시용 · read-only 보조).
 
-스캐너(naver_news.py)가 코드→한글명을 pykrx ``get_market_ticker_name``으로 변환한다 — 대시보드도
-**같은 소스**를 써서 일관성을 맞춘다(추정 금지: 별도 매핑 날조 안 함). candidate.v1 파일엔 코드만
-있으므로 여기서 이름을 붙인다.
+소스 = **KIS 종목 마스터 캐시**(`data/state/kis_sector_master.json`) 하나다(RD-8.9). 전에는
+pykrx ``get_market_ticker_name`` 을 백그라운드 스레드로 호출했는데, KRX 공지(2026-06-01)가 비공식
+사설 라이브러리 이용을 금지했고 그 경로는 네트워크·MDC 로그인에도 의존했다. 같은 프로세스의
+``UniverseReader`` 가 이미 같은 마스터 파일로 전 종목 이름을 서빙하므로 소스를 그쪽으로 통일한다
+(이원화 0 · 네트워크 0 · 스레드 0).
 
-설계 (대시보드 응답을 절대 막지 않음):
-  · 메모리 캐시(프로세스 수명) + 디스크 캐시(재시작 내구성, best-effort). 이름은 거의 안 변하므로
-    한 번 풀면 끝.
-  · 미해결 코드는 **백그라운드 daemon 스레드**에서 pykrx로 풀어 캐시에 채운다. 요청 경로는 캐시만
-    읽고 미해결은 코드 그대로 반환(fail-soft) → pykrx가 느리거나 죽어도 대시보드는 안 막힌다.
-    다음 갱신(10s)에 이름이 채워져 보인다.
-  · pykrx import/조회 전체 try (fail-soft). 인-플라이트 중복 조회 방지(_inflight). 영구 실패 코드는
-    cooldown으로 매 갱신 thread churn 방지(Codex 검수 반영). 디스크 write는 락 밖에서(I/O-under-lock 회피).
+계약(변경 없음):
+  · ``name_map(symbols)`` → ``{코드: 한글명 or 코드}``. 미해결은 코드 그대로(fail-soft).
+  · 디스크 캐시 파일(``dashboard_cache/ticker_names.json``)은 그대로 유지한다 — 마스터에 없는
+    코드(상장폐지·과거 체결 원장에만 남은 종목)의 이름을 계속 보여주기 위한 영속층이다.
+    마스터에서 새로 해소한 이름은 이 캐시에 병합·영속한다.
+  · 마스터 부재/손상이면 캐시만으로 응답하고 미해결은 코드 그대로 반환한다(값 날조 없음).
 """
 from __future__ import annotations
 
 import json
 import threading
-import time
 from pathlib import Path
-
-# 코드 형태(6자리 숫자)만 조회 대상 — 그 외(ETF/지수/오타)는 코드 그대로.
-_CODE_LEN = 6
-# 미해결 코드 재시도 쿨다운(초) — pykrx가 계속 실패해도 매 갱신마다 스레드를 다시 띄우지 않음.
-_FAIL_COOLDOWN_S = 300.0
+from typing import Any
 
 
 class TickerNameResolver:
-    def __init__(self, cache_path: str | Path) -> None:
+    def __init__(self, cache_path: str | Path, master: Any = None) -> None:
+        # master: ``names() -> {코드: 종목명}`` 을 제공하는 마스터 판독기(UniverseReader).
+        # None 이면 디스크 캐시만으로 동작한다(테스트·마스터 미구성 환경).
         self._cache_path = Path(cache_path)
+        self._master = master
         self._cache: dict[str, str] = {}
-        self._inflight: set[str] = set()
-        self._failed_at: dict[str, float] = {}
         self._lock = threading.Lock()
         self._load_disk()
 
@@ -54,63 +50,38 @@ class TickerNameResolver:
         except OSError:
             pass  # 캐시 쓰기 실패는 무시 — 메모리 캐시로 계속 동작
 
+    def _master_names(self) -> dict[str, str]:
+        """마스터 전체 code→종목명(mtime 기반 재적재는 판독기 소관). 실패 = 빈 맵(fail-soft)."""
+        if self._master is None:
+            return {}
+        try:
+            names = self._master.names()
+        except Exception:
+            return {}
+        return names if isinstance(names, dict) else {}
+
     # --- 조회 ---
     def name_map(self, symbols: list[str]) -> dict[str, str]:
-        """{코드: 한글명 or 코드}. 미해결은 코드 그대로(fail-soft) + 백그라운드 조회 트리거(논블로킹)."""
+        """{코드: 한글명 or 코드}. 마스터 우선, 없으면 캐시, 그래도 없으면 코드 그대로(fail-soft)."""
+        master = self._master_names()
         out: dict[str, str] = {}
-        to_fetch: list[str] = []
-        now = time.monotonic()
+        learned: dict[str, str] = {}
+        for s in symbols:
+            code = str(s or "").strip()
+            if not code:
+                continue
+            name = master.get(code)
+            if isinstance(name, str) and name.strip():
+                name = name.strip()
+                if self._cache.get(code) != name:
+                    learned[code] = name
+            else:
+                name = self._cache.get(code)
+            out[code] = name if name else code
+        if not learned:
+            return out
         with self._lock:
-            for s in symbols:
-                code = str(s or "").strip()
-                if not code:
-                    continue
-                if code in self._cache:
-                    out[code] = self._cache[code]
-                    continue
-                out[code] = code  # fallback = 코드 그대로
-                # 6자리 숫자 코드만, 인-플라이트 아님, 쿨다운 경과한 것만 조회 대상
-                if (len(code) == _CODE_LEN and code.isdigit() and code not in self._inflight
-                        and now - self._failed_at.get(code, -1e18) > _FAIL_COOLDOWN_S):
-                    self._inflight.add(code)
-                    to_fetch.append(code)
-        if to_fetch:
-            try:
-                threading.Thread(target=self._resolve_bg, args=(to_fetch,), daemon=True).start()
-            except RuntimeError:
-                # 스레드 생성 실패(OS 한도 등) → inflight 해제(해당 코드 영구 stuck 방지)
-                with self._lock:
-                    self._inflight.difference_update(to_fetch)
+            self._cache.update(learned)
+            snapshot = dict(self._cache)  # 락 안에서 snapshot만, write는 락 밖
+        self._persist(snapshot)
         return out
-
-    def _resolve_bg(self, codes: list[str]) -> None:
-        """백그라운드에서 pykrx로 이름 해결 → 캐시 갱신·영속. 요청 경로 밖이라 느려도 무방."""
-        resolved: dict[str, str] = {}
-        try:
-            from pykrx import stock  # lazy: pykrx import 자체가 느릴 수 있어 백그라운드에서만
-        except Exception:
-            with self._lock:
-                self._inflight.difference_update(codes)
-                t = time.monotonic()
-                for c in codes:
-                    self._failed_at[c] = t
-            return
-        for code in codes:
-            try:
-                nm = stock.get_market_ticker_name(code)
-            except Exception:
-                nm = None
-            if isinstance(nm, str) and nm.strip():
-                resolved[code] = nm.strip()
-        snapshot: dict[str, str] | None = None
-        with self._lock:
-            if resolved:
-                self._cache.update(resolved)
-                snapshot = dict(self._cache)  # 락 안에서 snapshot만, write는 락 밖
-            t = time.monotonic()
-            for c in codes:
-                if c not in resolved:
-                    self._failed_at[c] = t  # 미해결 = 쿨다운 기록(churn 방지, 다음 갱신엔 재시도 안 함)
-            self._inflight.difference_update(codes)  # 성공/실패 모두 해제
-        if snapshot is not None:
-            self._persist(snapshot)

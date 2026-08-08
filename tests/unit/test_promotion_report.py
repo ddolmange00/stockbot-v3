@@ -28,8 +28,8 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.policy_lineage import PolicyLineage
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 _NOTIONAL = 72000.0 * 50  # base entry_avg_fill x closed_qty (gross% 역산용)
 _PASSING_AVAILABILITY = AvailabilityRollup(100.0, 100.0, 1.0, "PASS", 5)
 
@@ -39,7 +39,7 @@ def _base_trade(tmp_path):
     log_dir.mkdir()
     book = ShadowBook(
         log_dir,
-        run_id="counterfactual-20260627010000-ab12",
+        run_id="counterfactual-20260626010000-ab12",
         policy_lineage=PolicyLineage(
             version="policy-v1-0123456789abcdef",
             config_hash="a" * 64,

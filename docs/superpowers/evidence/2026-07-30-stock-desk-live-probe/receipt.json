@@ -1,0 +1,31 @@
+{
+  "schema": "stock_desk_live_probe.v1",
+  "status": "SUCCEEDED",
+  "generated_at_utc": "2026-07-29T22:28:47.954801+00:00",
+  "symbol": "005930",
+  "market": "KR",
+  "capability": "ACCOUNTLESS_QUOTE_ONLY",
+  "http_methods": [
+    "GET",
+    "GET"
+  ],
+  "paths": [
+    "/uapi/domestic-stock/v1/quotations/inquire-price",
+    "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
+  ],
+  "order_calls": 0,
+  "price": 208500.0,
+  "price_as_of": "2026-07-29T22:28:47.954801+00:00",
+  "price_latency_ms": 16,
+  "daily_latency_ms": 141,
+  "bar_count": 100,
+  "bar_set_id": "bars_5d75685d0c7da3fda8ff1274",
+  "analysis_id": "analysis_f9e04c9b647177583b4bfb46",
+  "evidence_set_id": "evidence_e451fb140bfa893760e9017c",
+  "snapshot_file": "surface_snapshot.json",
+  "frames": [
+    "discover-90x24.txt",
+    "analysis-price-90x24.txt",
+    "chart-90x24.txt"
+  ]
+}

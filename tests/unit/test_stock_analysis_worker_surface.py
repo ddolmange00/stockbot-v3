@@ -1,0 +1,388 @@
+import contextlib
+import importlib.util
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+from us_trade.observe.providers.kis_us_quote_feed import UsSessionTrade
+
+
+def _worker_module():
+    path = Path(__file__).resolve().parents[2] / "scripts/ops/stock_analysis_worker.py"
+    spec = importlib.util.spec_from_file_location("stock_analysis_worker_surface_test", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_worker_surface_refresh_requests_network_and_yields_to_runtime_writer(
+    monkeypatch,
+) -> None:
+    worker = _worker_module()
+    settings = object()
+    calls: list[tuple[object, dict]] = []
+    refreshed: list[tuple] = []
+
+    monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: (Path("state"), Path("observe"), Path("ledger")))
+    monkeypatch.setattr(worker, "resolve_state_dir", lambda _settings: Path("state"))
+    monkeypatch.setattr(worker, "_desk_earnings_symbols", lambda _settings: ["005930"])
+    monkeypatch.setattr(
+        worker, "refresh_desk_market_data",
+        lambda actual, **kwargs: refreshed.append((actual, kwargs)),
+    )
+    monkeypatch.setattr(
+        worker,
+        "export_surface_snapshot",
+        lambda actual, **kwargs: calls.append((actual, kwargs)),
+    )
+
+    assert worker._refresh_snapshot() is True
+    assert len(refreshed) == 1
+    assert refreshed[0][0] is settings
+    assert refreshed[0][1]["state_dir"] == Path("state")
+    assert refreshed[0][1]["earnings_symbols"] == ["005930"]
+    assert "market_context_refresh" not in refreshed[0][1]
+    assert calls == [(
+        settings,
+        {
+            "allow_network_enrichment": True,
+            "archive_market_brief": False,
+            "require_inactive_writer": True,
+        },
+    )]
+
+
+def test_worker_starts_one_daemon_surface_enrichment_thread(monkeypatch) -> None:
+    worker = _worker_module()
+    created = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            created.append(self)
+
+        def is_alive(self):
+            return self.started
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(worker.threading, "Thread", FakeThread)
+
+    first = worker._start_surface_enrichment()
+    second = worker._start_surface_enrichment()
+
+    assert first is second
+    assert len(created) == 1
+    assert created[0].started is True
+    assert created[0].kwargs["daemon"] is True
+    assert created[0].kwargs["name"] == "desk-surface-enrichment"
+
+
+def test_surface_enrichment_loop_refreshes_immediately_before_first_wait(monkeypatch) -> None:
+    """앱이 워커를 띄우면 60초 타이머를 먼저 기다리지 않고 최신 시장판부터 만든다."""
+    worker = _worker_module()
+    calls: list[str] = []
+    monkeypatch.setattr(worker, "_refresh_snapshot", lambda: calls.append("refresh"))
+
+    def stop_after_first_refresh(_seconds):
+        calls.append("sleep")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(worker.time, "sleep", stop_after_first_refresh)
+    with contextlib.suppress(KeyboardInterrupt):
+        worker._surface_enrichment_loop()
+
+    assert calls == ["refresh", "sleep"]
+
+
+def test_sector_flow_refresh_runs_once_for_latest_completed_session(monkeypatch, tmp_path) -> None:
+    worker = _worker_module()
+    env_file = tmp_path / "trade.env"
+    env_file.write_text("SAFE=1\n", encoding="utf-8")
+    observe = tmp_path / "observe"
+    state = tmp_path / "state"
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr(worker, "_ANALYZE_ENV", env_file)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: (state, observe, tmp_path / "ledger"))
+    monkeypatch.setattr(worker, "_latest_completed_sector_flow_date", lambda *_args: "2026-08-05")
+    monkeypatch.setattr(
+        worker.subprocess,
+        "run",
+        lambda command, **_kwargs: (
+            calls.append(command)
+            or SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+        ),
+    )
+
+    assert worker._refresh_sector_flow_once() is True
+    assert calls == [[
+        worker._python(), "scripts/run_eod_sector_flow.py",
+        "--kis-env-file", str(env_file), "--date", "2026-08-05",
+    ]]
+
+    from trade.shared.paths import sector_flow_snapshot_path
+    from trade.shared.utils.atomic_json import write_json
+    write_json(sector_flow_snapshot_path(observe, market="KR"), {
+        "schema_version": "sector_flow.v1", "market": "KR", "data_date": "2026-08-05",
+    })
+    assert worker._refresh_sector_flow_once() is False
+    assert len(calls) == 1
+
+
+def test_us_auto_scan_marks_done_only_after_valid_candidate_artifact(monkeypatch, tmp_path) -> None:
+    worker = _worker_module()
+    us_observe = tmp_path / "us-observe"
+    us_state = tmp_path / "us-state"
+    settings = worker.Settings({
+        "US_DATA_OBSERVE_DIR": str(us_observe),
+        "US_DATA_STATE_DIR": str(us_state),
+    }, "test")
+    calls: list[list[str]] = []
+    valid = {"value": False}
+
+    monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
+    monkeypatch.setattr(worker, "_us_auto_scan_slot", lambda *_args, **_kwargs: ("CLOSE", "2026-08-05"))
+    monkeypatch.setattr(
+        worker, "_valid_us_candidate", lambda *_args, **_kwargs: valid["value"],
+    )
+
+    def _run(command, **_kwargs):
+        calls.append(command)
+        valid["value"] = True
+        return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(worker.subprocess, "run", _run)
+
+    assert worker._refresh_us_scan_once() is True
+    assert calls == [[worker._python(), "-m", "us_trade.infra.us_scan_runner"]]
+    marker = us_state / "scan_markers" / "us_scan.CLOSE.2026-08-05.done"
+    assert marker.is_file()
+    assert worker._refresh_us_scan_once() is False
+    assert len(calls) == 1
+
+
+def test_us_auto_scan_repairs_an_expired_artifact_even_when_a_done_marker_exists(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    us_observe = tmp_path / "us-observe"
+    us_state = tmp_path / "us-state"
+    settings = worker.Settings({
+        "US_DATA_OBSERVE_DIR": str(us_observe),
+        "US_DATA_STATE_DIR": str(us_state),
+    }, "test")
+    marker = us_state / "scan_markers" / "us_scan.CLOSE.2026-08-05.done"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    calls: list[list[str]] = []
+    validity = iter((False, True))
+
+    monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
+    monkeypatch.setattr(
+        worker, "_us_auto_scan_slot", lambda *_args, **_kwargs: ("CLOSE", "2026-08-05"),
+    )
+    monkeypatch.setattr(worker, "_valid_us_candidate", lambda *_args, **_kwargs: next(validity))
+    monkeypatch.setattr(
+        worker.subprocess,
+        "run",
+        lambda command, **_kwargs: (
+            calls.append(command)
+            or SimpleNamespace(returncode=0, stdout="repaired\n", stderr="")
+        ),
+    )
+
+    assert worker._refresh_us_scan_once() is True
+    assert calls == [[worker._python(), "-m", "us_trade.infra.us_scan_runner"]]
+    assert marker.is_file()
+
+
+def test_us_universe_download_failure_has_backoff_instead_of_retry_storm(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    calls: list[float] = []
+    clock = {"now": 100.0}
+    monkeypatch.setattr(worker, "_us_universe_date", None)
+    monkeypatch.setattr(worker, "_us_universe_retry_after_monotonic", 0.0)
+    monkeypatch.setattr(worker.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(worker, "market_trading_date", lambda *_args: "2026-08-05")
+    monkeypatch.setattr(worker, "utc_now", lambda: object())
+    monkeypatch.setattr(
+        worker, "worker_dirs", lambda: (tmp_path / "state", tmp_path / "observe", tmp_path / "ledger")
+    )
+    monkeypatch.setattr(worker, "_settings", lambda: {})
+
+    def fail(*_args, **_kwargs):
+        calls.append(clock["now"])
+        raise OSError("provider unavailable")
+
+    monkeypatch.setattr(worker, "refresh_us_universe_master", fail)
+
+    worker._refresh_us_universe()
+    clock["now"] = 101.0
+    worker._refresh_us_universe()
+    clock["now"] = 401.0
+    worker._refresh_us_universe()
+
+    assert calls == [100.0, 401.0]
+
+
+def test_quote_poll_wires_the_us_session_fetcher_and_keeps_active_views_at_seven_seconds(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    captured = {}
+    def us_fetch(_symbol):
+        return None
+    monkeypatch.setattr(worker, "_quote_client_or_none", lambda: object())
+    monkeypatch.setattr(worker, "_us_quote_fetcher_or_none", lambda: us_fetch)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: (tmp_path, tmp_path, tmp_path))
+    monkeypatch.setattr(worker, "load_active_watches", lambda _state: [object()])
+    monkeypatch.setattr(worker, "_poll_symbols", lambda *_args: ([], [], []))
+    monkeypatch.setattr(worker.time, "monotonic", lambda: 100.0)
+    worker._last_base_poll = None
+    worker._last_active_poll = None
+
+    def fake_poll_once(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            fetched=0, attempted=0, active=1, kr_session=False, us_session=False,
+            skipped_reasons=(),
+        )
+
+    monkeypatch.setattr(worker, "poll_once", fake_poll_once)
+    worker._drain_quote_poll()
+
+    assert captured["us_fetch_fn"] is us_fetch
+    assert worker.OFF_HOURS_ACTIVE_INTERVAL_SEC == worker.ACTIVE_INTERVAL_SEC == 7.0
+
+
+def test_after_hours_regular_close_ignores_the_moving_partial_daily_bar(monkeypatch) -> None:
+    worker = _worker_module()
+    worker._us_session_ladder_cache.clear()
+    trade = SimpleNamespace(symbol="AAPL", excd="NAS", session="AFTER")
+    def bar(clock, close):
+        return SimpleNamespace(date="20260805", time=clock, close=close)
+    monkeypatch.setattr(worker, "utc_now", lambda: datetime(2026, 8, 5, 23, tzinfo=UTC))
+    monkeypatch.setattr(
+        worker, "fetch_us_minute_history",
+        lambda *_args, **_kwargs: [bar("085900", 309.18), bar("155900", 310.99), bar("180000", 312.7)],
+    )
+    prices, regular_close = worker._us_session_ladder(object(), trade)
+
+    assert regular_close == 310.99
+    assert prices["REGULAR"] == 310.99
+
+
+def test_premarket_regular_close_comes_from_the_previous_completed_regular_session(
+    monkeypatch,
+) -> None:
+    """프리/데이의 비교 분모는 당일 진행 세션이 아니라 직전 정규장 종가다."""
+    worker = _worker_module()
+    worker._us_session_ladder_cache.clear()
+    trade = SimpleNamespace(symbol="AAPL", excd="NAS", session="PRE")
+
+    def bar(date, clock, close):
+        return SimpleNamespace(date=date, time=clock, close=close)
+
+    captured = {}
+
+    def minute_history(*_args, **kwargs):
+        captured.update(kwargs)
+        return [
+            bar("20260804", "155900", 309.75),
+            bar("20260805", "085900", 311.20),
+        ]
+
+    monkeypatch.setattr(worker, "utc_now", lambda: datetime(2026, 8, 5, 12, tzinfo=UTC))
+    monkeypatch.setattr(worker, "fetch_us_minute_history", minute_history)
+    prices, regular_close = worker._us_session_ladder(object(), trade)
+
+    assert captured["include_prev_day"] is True
+    assert regular_close == 309.75
+    assert prices == {"REGULAR": 309.75}
+
+
+def test_us_session_ladder_refreshes_when_the_market_phase_changes(monkeypatch) -> None:
+    """프리 때 만든 분모를 애프터까지 캐시하면 당일 정규장 종가를 놓친다."""
+    worker = _worker_module()
+    worker._us_session_ladder_cache.clear()
+    calls = []
+
+    def bar(date, clock, close):
+        return SimpleNamespace(date=date, time=clock, close=close)
+
+    def minute_history(*_args, **_kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return [bar("20260804", "155900", 309.75), bar("20260805", "085900", 311.20)]
+        return [bar("20260805", "155900", 314.20), bar("20260805", "180000", 315.10)]
+
+    monkeypatch.setattr(worker, "utc_now", lambda: datetime(2026, 8, 5, 23, tzinfo=UTC))
+    monkeypatch.setattr(worker, "fetch_us_minute_history", minute_history)
+    pre = SimpleNamespace(symbol="AAPL", excd="NAS", session="PRE")
+    after = SimpleNamespace(symbol="AAPL", excd="NAS", session="AFTER")
+    assert worker._us_session_ladder(object(), pre)[1] == 309.75
+    assert worker._us_session_ladder(object(), after)[1] == 314.20
+    assert len(calls) == 2
+
+
+def test_us_display_session_uses_day_window_and_the_exchange_calendar() -> None:
+    worker = _worker_module()
+    calendar = worker.UsTradingCalendar()
+
+    assert worker._expected_us_display_session(
+        datetime(2026, 8, 6, 1, 30, tzinfo=UTC), calendar,
+    ) == "DAY"       # 10:30 KST
+    assert worker._expected_us_display_session(
+        datetime(2026, 8, 6, 12, 0, tzinfo=UTC), calendar,
+    ) == "PRE"       # 08:00 ET
+    assert worker._expected_us_display_session(
+        datetime(2026, 8, 6, 14, 0, tzinfo=UTC), calendar,
+    ) == "REGULAR"   # 10:00 ET
+    assert worker._expected_us_display_session(
+        datetime(2026, 8, 6, 21, 0, tzinfo=UTC), calendar,
+    ) == "AFTER"     # 17:00 ET
+    assert worker._expected_us_display_session(
+        datetime(2026, 8, 6, 0, 30, tzinfo=UTC), calendar,
+    ) == "CLOSED"    # 20:30 ET / 09:30 KST gap
+
+
+def test_us_quote_fetcher_promotes_the_day_market_price_to_the_active_quote(monkeypatch) -> None:
+    worker = _worker_module()
+    client = object()
+    day = UsSessionTrade(
+        symbol="AAPL", excd="NAS", last=311.20, diff=None, rate=None,
+        volume=10.0, cumulative_volume=10.0, session="DAY", clock="021500",
+        session_prices=None, regular_close=None,
+    )
+    monkeypatch.setattr(worker, "_us_quote_client_or_none", lambda: client)
+    monkeypatch.setattr(worker, "_expected_us_display_session", lambda *_args: "DAY")
+    monkeypatch.setattr(worker, "fetch_us_day_trade", lambda actual, symbol: day)
+    monkeypatch.setattr(
+        worker, "_us_session_ladder",
+        lambda actual, trade: ({"REGULAR": 309.75}, 309.75),
+    )
+
+    quote = worker._us_quote_fetcher_or_none()("AAPL")
+
+    assert quote.session == "DAY"
+    assert quote.last == 311.20
+    assert quote.regular_close == 309.75
+    assert quote.session_prices == {"REGULAR": 309.75, "DAY": 311.20}
+
+
+def test_us_quote_fetcher_rejects_a_trade_from_a_nonactive_session(monkeypatch) -> None:
+    worker = _worker_module()
+    client = object()
+    stale_after = SimpleNamespace(symbol="AAPL", excd="NAS", session="AFTER")
+    monkeypatch.setattr(worker, "_us_quote_client_or_none", lambda: client)
+    monkeypatch.setattr(worker, "_expected_us_display_session", lambda *_args: "PRE")
+    monkeypatch.setattr(worker, "fetch_us_session_trade", lambda actual, symbol: stale_after)
+
+    assert worker._us_quote_fetcher_or_none()("AAPL") is None

@@ -1,0 +1,123 @@
+{
+  "schema_version": "surface_snapshot.v1",
+  "generated_at_utc": "2026-07-30T01:00:00+00:00",
+  "system": {
+    "mode": "shadow",
+    "loop_running": false,
+    "runtime": {
+      "observed_state": "NOT_OBSERVED"
+    },
+    "order_capability": {
+      "status": "DISABLED"
+    }
+  },
+  "performance": {},
+  "positions": {
+    "rows": [
+      {
+        "trade_id": "shadow-005930-breakout",
+        "position_id": "shadow-005930-breakout",
+        "symbol": "005930",
+        "name": "삼성전자",
+        "ownership": "BOT_SHADOW",
+        "execution_authority": "SHADOW_ONLY",
+        "current_price": 105.0,
+        "actual_avg_entry": 100.0,
+        "originating_scenario_id": "scenario-005930-breakout",
+        "originating_scenario_revision": "scenario.rev.1"
+      }
+    ],
+    "lanes": {
+      "BOT_SHADOW": {
+        "status": "SUPPORTED",
+        "items": [
+          {
+            "trade_id": "shadow-005930-breakout",
+            "position_id": "shadow-005930-breakout",
+            "symbol": "005930",
+            "name": "삼성전자",
+            "ownership": "BOT_SHADOW",
+            "execution_authority": "SHADOW_ONLY",
+            "current_price": 105.0,
+            "actual_avg_entry": 100.0,
+            "active_sl": 97.0,
+            "originating_scenario_id": "scenario-005930-breakout",
+            "originating_scenario_revision": "scenario.rev.1",
+            "_position_detail": {
+              "position_id": "shadow-005930-breakout",
+              "ownership": "BOT_SHADOW",
+              "execution_authority": "SHADOW_ONLY",
+              "sync_status": "LOCAL_SHADOW",
+              "current_price": 105.0,
+              "planned_entry_band": [99.0, 101.0],
+              "actual_avg_entry": 100.0,
+              "current_stop": 97.0,
+              "originating_scenario": {
+                "scenario_id": "scenario-005930-breakout",
+                "scenario_revision": "scenario.rev.1",
+                "playbook": "SWING_BREAKOUT",
+                "entry_band": [99.0, 101.0],
+                "planned_stop": 97.0,
+                "planned_target": 112.0
+              }
+            }
+          }
+        ]
+      },
+      "MANUAL_EXTERNAL": {
+        "status": "LIVE",
+        "items": [
+          {
+            "trade_id": "external_pos_0123456789abcdef01234567",
+            "position_id": "external_pos_0123456789abcdef01234567",
+            "symbol": "005930",
+            "name": "삼성전자",
+            "ownership": "MANUAL_EXTERNAL",
+            "execution_authority": "ADVISORY_ONLY",
+            "current_price": "103.50",
+            "actual_avg_entry": "95.00",
+            "originating_scenario_id": null,
+            "originating_scenario_revision": null,
+            "_position_detail": {
+              "position_id": "external_pos_0123456789abcdef01234567",
+              "ownership": "MANUAL_EXTERNAL",
+              "execution_authority": "ADVISORY_ONLY",
+              "sync_status": "LIVE",
+              "current_price": "103.50",
+              "planned_entry_band": null,
+              "actual_avg_entry": "95.00",
+              "operator_stop": "90",
+              "operator_target": "120",
+              "originating_scenario": null,
+              "operator_thesis": "장기 실적 thesis",
+              "operator_strategy_tag": "MANUAL_SWING",
+              "operator_horizon": "4W",
+              "position_review": {
+                "decision": "HOLD",
+                "stale_gate": "OPEN",
+                "execution_authority": "ADVISORY_ONLY",
+                "reason_codes": ["WITHIN_OPERATOR_LEVELS"]
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "scenarios": {
+    "watching": [],
+    "entered": []
+  },
+  "watchlist": {
+    "rows": []
+  },
+  "candidates": {
+    "items": []
+  },
+  "company_analysis": {
+    "items": []
+  },
+  "chart_series": {
+    "items": []
+  }
+}

@@ -102,6 +102,7 @@ async def _main(env_file: str, log_json: bool) -> None:
         log_dir=log_dir,
         thesis_dir=thesis_dir,
         watchlist_requests_dir=watchlist_requests_dir(state_dir),
+        observe_dir=Path(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR)),
         settings=settings,
     )
 

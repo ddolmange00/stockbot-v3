@@ -2,10 +2,22 @@
 
 조작 레이어 B(owner 승인 2026-07-19)로 "표시 전용" 정책이 "표시 + 운영자 컨트롤"로 확장됐다.
 단, **주문 경계는 불변**: buy/sell/cancel 경로·KIS 키·order-path import 는 여전히 없다
-(tests/unit/test_process_boundary.py 가 기계 강제). 조작은 전부 파일 경계로만 나간다:
+(tests/unit/test_process_boundary.py 가 기계 강제). 조작은 파일 경계 + 공식 런처 위임으로만 나간다:
   - kill / entry-pause = 운영자 상태 파일 직접 write(kill_switch.json·entry_pause.json —
     러너가 매 틱 fail-safe 재읽기·order_loop 도크스트링의 "dashboard 가 flip" 설계 그대로).
   - manual_exit = control_requests/ 요청 마커(write_request) — 집행 권위·검증은 러너 소관.
+  - 자동매매 ON/OFF(``POST /api/control/bot``, owner 2026-08-03 "앱에서 on 누르면 그제서야
+    자동매매 시작") = 진입 스위치 + **러너 프로세스 수명**. 수명 조작은 공식 런처
+    (``scripts/restart_bot.sh start`` / ``stop trade_runner``) 위임 2곳뿐이고, 러너 모듈을 직접
+    spawn 하거나 시그널을 보내지 않는다 — PID 원장·중복 spawn 거부·즉사 감지·graceful 종료는
+    전부 그 런처가 소유한다. env 파일 값은 읽지 않는다(런처가 자기 기본값을 쓴다).
+  - 로컬 원장 write(주문 무관): 수동 보유 평단(manual_positions.json) · 토스 수동 포지션 주석
+    (external_position_annotations.json — 2026-08-01 curses Desk 은퇴로 `[M]` 입력이 여기로 이관) ·
+    watchlist/analysis 요청 마커. 전부 파일 하나만 쓰고 브로커·KIS 를 부르지 않는다.
+  - 포트폴리오 편입/재목표/제거(``POST /api/portfolio/jobs``, KP-3b) = portfolio_admission_jobs/
+    **요청 마커만**. 목표 원장(portfolio_targets.json·portfolio_events.jsonl)은 여기서 쓰지 않는다 —
+    원장 writer 는 워커(scripts/ops/stock_analysis_worker.py) 하나여서 read-modify-write 의
+    revision 가드가 2-writer TOCTOU 로 뚫리지 않는다. 목표는 계획이지 주문이 아니다(집행 = KP-3d).
 kill OFF(위험 증가 방향)는 서버가 reason 을 요구하고 UI 는 2단 확인을 강제한다. 매매 GET
 라우트에는 여전히 POST 405(쓰기 라우트 부재로 강제·테스트 확인).
 
@@ -25,37 +37,114 @@ and no StaticFiles/aiofiles dependency.
 from __future__ import annotations
 
 import hmac
+import os
 import secrets
+import subprocess
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from trade.application.analyze_symbol_jobs import (
+    submit_analyze_symbol,  # keyless PENDING 마커 write(자격증명 워커가 처리 — 대시보드는 KIS 무접촉)
+)
+from trade.application.broker_report_intake import (
+    MAX_UPLOAD_BYTES,  # 업로드 상한 SSOT(화면 안내 문구도 같은 값을 쓴다)
+    BrokerReportIntakeError,  # 크기·형식·파일명 위반 = 400(사유 원문 그대로)
+    save_inbox_upload,  # 인박스에 PDF 만 저장 — 파싱·요약은 워커 소관(네트워크 0)
+)
+from trade.application.chart_series_store import ChartSeriesStore
+from trade.application.knowledge_base import (
+    knowledge_summary,  # KN-2 지식 현황(read-only · 축적 시계열은 KN-3 이 소비)
+)
+from trade.application.operator_commands import (
+    submit_external_position_annotation,  # MANUAL_EXTERNAL 주석 producer(keyless·브로커 무접촉)
+)
+from trade.application.portfolio_admission_jobs import (
+    PortfolioAdmissionJobError,  # 요청 계약 위반 = 400(원장 계약 위반은 worker 가 FAILED 로 기록)
+    submit_portfolio_admission,  # KP-3b 편입/재목표/제거 요청 마커 write(원장 무접촉 — worker 단일 writer)
+)
+from trade.application.position_advisor import (
+    PositionAdviceUnavailable,  # 조언 생성 실패는 사유와 함께 502(빈 조언 위장 금지)
+    generate_position_advice,  # 로컬 LLM 조언 producer(ADVISORY_ONLY·주문 무접촉)
+)
+from trade.application.quote_poll import (
+    quotes_snapshot,  # QL 시세 판독(워커 산출 직독 · 대시보드는 KIS 무접촉)
+    write_watch_marker,  # "보는 중" 마커 write(파일 하나 · 네트워크 0)
+)
+from trade.application.review_external_position import (
+    review_manual_position,  # 대응 판정 코어(Toss lane 과 동일 결정표 — 사본 없음)
+)
+from trade.application.strategy_proposal_store import (
+    StrategyProposalStoreError,  # 없는 제안·어휘 위반·사유 누락 = 400(사유 원문 그대로)
+    apply_decision,  # owner 채택/기각 기록(제안 파일 status 만 — 카탈로그 무접촉)
+    proposals_snapshot,  # 전략 제안 목록 투영(read-only)
+)
+from trade.application.thesis_draft import (
+    ThesisDraftUnavailable,  # 초안 실패는 사유와 함께 502(빈 초안 위장 0)
+    generate_thesis_draft,  # QP 편입 논지·무효화 초안(제안 · 자동 제출 경로 없음)
+)
+from trade.infra.manual_positions import ManualPosition, ManualPositionStore
 from trade.infra.surface_requests import (
     write_request,  # 파일 경계 프리미티브(경계 허용 — discord 동형)
 )
+from trade.shared.contracts.portfolio_ledger import (
+    ExitThesis,  # KP-5a 편입 계획 계약(목표가·도달 행동·무효화 조건·논지) — 검증은 계약이 소유
+    PortfolioLedgerError,  # 계획 계약 위반 = 400(사유 원문 그대로)
+)
+from trade.shared.contracts.watchlist import WATCHLIST_CLASSIFICATION_CORE_ADMISSION
 from trade.shared.paths import (
+    DATA_INBOX_DIR,
+    DATA_KNOWLEDGE_DIR,
+    DATA_LEARNING_DIR,
     DATA_LEDGER_DIR,
+    DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     candidates_dir,
     control_requests_dir,
     entry_pause_path,
+    equity_curve_path,
     improvement_dir,
+    index_history_cache_path,
+    live_chart_bars_path,
+    manual_positions_path,
+    resolve_inbox_dir,
+    resolve_knowledge_dir,
+    resolve_learning_dir,
+    resolve_observe_dir,
+    scenario_queue_path,
     verdict_reports_dir,
+    watchlist_requests_dir,
 )
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.atomic_json import (
+    JsonStateRead,
+    read_json_or_none,
+    read_json_state,
+    write_json,
+)
+from trade.shared.utils.time_utils import parse_iso_or_none
 
+from dashboard.broker_report_reader import BrokerReportReader
 from dashboard.cohort_reader import CohortReader
+from dashboard.core_screen_reader import CoreScreenReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
 from dashboard.ops_reader import OpsReader
+from dashboard.portfolio_reader import PortfolioReader
 from dashboard.progress_reader import ProgressReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.stock_chart_reader import StockChartReader
-from dashboard.surface_reader import SurfaceReader
+from dashboard.surface_reader import (
+    SurfaceReader,
+    watchlist_classification_max_length,
+    watchlist_classification_options,
+)
+from dashboard.thesis_prefill import load_analysis_view, thesis_prefill
 from dashboard.ticker_names import TickerNameResolver
+from dashboard.universe_reader import UniverseReader
 from dashboard.us_observe_reader import DEFAULT_US_CANDIDATES_DIR, UsObserveReader
 from dashboard.us_shadow_perf_reader import (
     DEFAULT_US_LEDGER_DIR,
@@ -72,28 +161,259 @@ DEFAULT_VERDICT_DIR = str(verdict_reports_dir())
 DEFAULT_CANDIDATES_DIR = str(candidates_dir())
 # improvement_loop writes promotion records here (calibration evidence).
 DEFAULT_IMPROVEMENT_DIR = str(improvement_dir())
+# KP-4.2: 러너(_record_equity_once)가 쌓는 일별 시가평가 자본곡선 원장. 개별 env 키는 만들지 않는다
+# (경로 SSOT = trade.shared.paths — 계층 루트 DATA_LEARNING_DIR 만 override 대상). 주입 인자는
+# 테스트 격리용이다(리포 실파일을 읽지 않게).
+DEFAULT_EQUITY_CURVE_PATH = str(equity_curve_path(mode="counterfactual"))
 # S6-B1: the trade runner's ONE surface export (surface_snapshot.v1). The dashboard reads THIS file
 # directly (no loop dashboard.json, no candidate glob) so panels render even when the bot is OFF.
 DEFAULT_SURFACE_SNAPSHOT = "data/observe/surface_snapshot.json"
 _TEMPLATE = Path(__file__).parent / "templates" / "index.html"
+# 새 데스크 웹 UI(승인 목업 정본). /api/surface 단일 스냅샷을 읽어 렌더(무네트워크·조회 전용).
+# 검증 후 / 로 컷오버 예정 — index.html 은 그때 은퇴한다(§9② 전면 교체, 관측-병행 아님).
+_DESK_TEMPLATE = Path(__file__).parent / "templates" / "desk.html"
 _DEV_TEMPLATE = Path(__file__).parent / "templates" / "dev.html"
 _PROGRESS_TEMPLATE = Path(__file__).parent / "templates" / "progress.html"
+# 수동 보유 판정이 쓰는 로컬 시세의 신선도 경계(초). 소스가 일봉/분석 스냅샷이라 장중 15분을 넘으면
+# "지금 값"으로 볼 수 없다 — 임계를 넘겨도 값을 숨기지 않고 stale 사실과 나이를 함께 반환한다.
+MANUAL_PRICE_STALE_AFTER_SECONDS = 900
+
+# ── 자동매매 토글이 쓰는 러너 수명 위임 상수(owner 2026-08-03) ─────────────────────
+# 대시보드는 러너를 직접 spawn/kill 하지 않는다. 수명 소유자는 공식 런처 하나뿐이고, 여기서는
+# 그 런처의 두 argv 만 부른다(기계 강제 = tests/unit/test_process_boundary.py::
+# test_dashboard_controls_the_runner_only_through_the_official_launcher).
+_BOT_LAUNCHER = "scripts/restart_bot.sh"
+_BOT_RUNNER_DAEMON = "trade_runner"  # 데몬 이름 — stop 은 이 하나만(discord 표면 무접촉)
+_BOT_LAUNCHER_START = ["/bin/bash", _BOT_LAUNCHER, "start"]
+_BOT_LAUNCHER_STOP = ["/bin/bash", _BOT_LAUNCHER, "stop", _BOT_RUNNER_DAEMON]
+# 자동매매 토글 감사 원장 + 위임 프로세스의 출력(append-only·data/observe 계층 SSOT).
+_BOT_CONTROL_LOG_NAME = "desk_bot_control.log"
 
 
-def derive_alerts(system: dict) -> list[dict[str, str]]:
-    """Risk alerts derivable from the surface snapshot's ``system`` section alone.
+def _decimal_or_none(value: object) -> Decimal | None:
+    """Return a finite positive price as Decimal, or None for anything not usable as a price.
 
-    Only KILL_SWITCH_ON is derivable here — the surface snapshot carries kill-switch + heartbeat
-    liveness (not the loop's data_quality/broker fields), so we do NOT fabricate DATA_STALE /
-    BROKER_DISCONNECTED that the surface has no source for (원칙 A). A dead loop is surfaced by the
-    system panel's heartbeat, not as a fabricated alert.
+    Snapshot prices arrive as JSON numbers; ``Decimal(str(...))`` keeps the shortest round-trip
+    text instead of the binary-float tail. bool is rejected explicitly (``isinstance(True, int)``).
     """
+    if isinstance(value, bool) or value is None:
+        return None
+    if not isinstance(value, (int, float, str)):
+        return None
+    try:
+        parsed = Decimal(str(value).strip())
+    except InvalidOperation:
+        return None
+    return parsed if parsed.is_finite() and parsed > 0 else None
+
+
+def resolve_local_price(
+    snapshot: dict,
+    symbol: str,
+    *,
+    market: str = "KR",
+    now: datetime | None = None,
+    stale_after_seconds: int = MANUAL_PRICE_STALE_AFTER_SECONDS,
+) -> dict:
+    """Last locally known price for *symbol* — snapshot files only (the dashboard has no KIS key).
+
+    Order: the analysis ``market_snapshot`` (quick, then full) that the desk report already shows,
+    then the pinned ``ChartSeries``' last close.  Both carry their own as_of, and the age is
+    reported instead of being hidden: an old price is returned **with** ``stale=True`` rather than
+    replaced by a blank, because "마지막으로 아는 값 + 그 값의 나이"가 빈칸보다 정직하다.
+    """
+    now = now or datetime.now(UTC)
+    for item in _snapshot_items(snapshot, "company_analysis"):
+        if not _symbol_matches(item, symbol, market):
+            continue
+        for tab in ("quick", "full"):
+            view = item.get(tab)
+            market_snapshot = view.get("market_snapshot") if isinstance(view, dict) else None
+            if not isinstance(market_snapshot, dict):
+                continue
+            price = _decimal_or_none(market_snapshot.get("price"))
+            if price is not None:
+                return _price_payload(
+                    price, market_snapshot.get("price_as_of"),
+                    f"company_analysis.{tab}.market_snapshot", now, stale_after_seconds,
+                )
+    for item in _snapshot_items(snapshot, "chart_series"):
+        if not _symbol_matches(item, symbol, market):
+            continue
+        bars = item.get("bars")
+        last = bars[-1] if isinstance(bars, list) and bars and isinstance(bars[-1], dict) else None
+        price = _decimal_or_none(last.get("close")) if last else None
+        if price is not None:
+            return _price_payload(
+                price, item.get("as_of"), "chart_series.last_close", now, stale_after_seconds,
+            )
+    return {
+        "value": None, "as_of": None, "source": None, "stale": True,
+        "age_seconds": None, "stale_after_seconds": stale_after_seconds,
+        "blank_reason": _price_blank_reason(snapshot, symbol),
+    }
+
+
+def _analysis_technicals(snapshot: dict, symbol: str, market: str = "KR") -> dict | None:
+    """저장된 종목 분석의 technicals(ATR·RSI·이평·지지/저항·매물대) — 제안 엔진 입력.
+
+    ``full`` 탭이 SSOT 이고 ``quick`` 은 technicals 를 갖지 않지만, 구/부분 스냅샷을 위해 둘 다
+    본다.  구 저장 분석은 신규 필드가 ``None`` 이라 그만큼만 후보에서 빠진다(지어내지 않음)."""
+    for item in _snapshot_items(snapshot, "company_analysis"):
+        if not _symbol_matches(item, symbol, market):
+            continue
+        for tab in ("full", "quick"):
+            view = item.get(tab)
+            technicals = view.get("technicals") if isinstance(view, dict) else None
+            if isinstance(technicals, dict):
+                return technicals
+    return None
+
+
+def _analysis_full_view(snapshot: dict, symbol: str, market: str = "KR") -> dict | None:
+    """저장된 종목 분석의 **full 탭 전체**(재무·수급·공매도·컨센서스·뉴스·파생지표).
+
+    ``_analysis_technicals`` 가 제안 엔진용 한 섹션만 뽑는 것과 달리, LLM 조언의 사실 시트는 화면이
+    보는 리포트 전량을 그대로 입력으로 받는다(같은 스냅샷 = 화면과 조언이 같은 사실을 본다).
+    ``full`` 이 없는 부분 스냅샷이면 ``None`` — 없는 섹션을 만들어 채우지 않는다."""
+    for item in _snapshot_items(snapshot, "company_analysis"):
+        if not _symbol_matches(item, symbol, market):
+            continue
+        view = item.get("full")
+        if isinstance(view, dict):
+            return view
+    return None
+
+
+def _candidate_key_levels(snapshot: dict, symbol: str, market: str = "KR") -> dict | None:
+    """스캔 후보의 key_levels(지지/저항·매물대·VP·주봉·이평) — 제안 엔진 입력.
+
+    후보 항목에는 market 필드가 없고 이 섹션은 KR 스캔 산출이므로, KR 보유에만 조인한다(미장
+    티커에 국장 레벨이 붙는 경로를 구조적으로 차단)."""
+    if market.upper() != "KR":
+        return None
+    for item in _snapshot_items(snapshot, "candidates"):
+        if str(item.get("symbol") or "").upper() != symbol.upper():
+            continue
+        levels = item.get("key_levels")
+        if isinstance(levels, dict):
+            return levels
+    return None
+
+
+def _snapshot_items(snapshot: dict, section: str) -> list[dict]:
+    payload = snapshot.get(section) if isinstance(snapshot, dict) else None
+    items = payload.get("items") if isinstance(payload, dict) else None
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def _symbol_matches(item: dict, symbol: str, market: str) -> bool:
+    if str(item.get("symbol") or "").upper() != symbol.upper():
+        return False
+    item_market = item.get("market")
+    return not isinstance(item_market, str) or item_market.upper() == market.upper()
+
+
+def _price_payload(
+    price: Decimal, as_of: object, source: str, now: datetime, stale_after_seconds: int,
+) -> dict:
+    parsed = parse_iso_or_none(as_of)
+    age = None if parsed is None else (now - parsed).total_seconds()
+    return {
+        "value": str(price),
+        "as_of": as_of if isinstance(as_of, str) else None,
+        "source": source,
+        # 기준시각을 모르면 신선하다고 말할 근거가 없다 → stale(보수 방향).
+        "stale": age is None or age > stale_after_seconds,
+        "age_seconds": age,
+        "stale_after_seconds": stale_after_seconds,
+        "blank_reason": None if parsed is not None else "가격 기준시각 미상(as_of 없음/파싱 불가).",
+    }
+
+
+def _price_blank_reason(snapshot: dict, symbol: str) -> str:
+    if not isinstance(snapshot, dict) or snapshot.get("data_status") != "live":
+        return f"표면 스냅샷 미가용({snapshot.get('data_status') if isinstance(snapshot, dict) else 'unknown'}) — 로컬 시세 없음."
+    return f"{symbol} 로컬 시세 없음 — 종목 분석([A])을 먼저 실행하면 가격·기준시각이 생긴다."
+
+
+def derive_alerts(snapshot: dict) -> list[dict[str, str]]:
+    """표면 스냅샷 **하나에서 실제로 읽히는 사실만**으로 만든 운영 알림(``[{code,severity,detail}]``).
+
+    KP-4.4(2026-08-04): 구 버전은 ``system`` 섹션만 받아 ``KILL_SWITCH_ON`` 하나만 냈고, 나머지는
+    "surface 에 소스가 없어 날조 금지"라고 적혀 있었다. 그 서술은 그 시점엔 맞았지만 지금은 낡았다 —
+    스냅샷이 그 뒤로 ``section_health``(구획 손상)·``producer_roots.state_layer_anomaly``(원장 경로
+    오해석)·``data_freshness``(신선도 4단, dashboard.surface_reader 판정)를 **실제로 싣는다**. 그래서
+    입력을 스냅샷 전체로 넓히고, 각 알림은 그 실필드 하나에 1:1 대응시킨다.
+
+    여전히 **만들지 않는 것**: 브로커 연결 상태·주문 지연 같은 소스 없는 알림(원칙 A). 알림이 0건이면
+    그것은 "이 스냅샷에서 판정 가능한 위험이 없다"는 뜻이지 "시스템이 건강하다"는 보증이 아니다 —
+    화면이 그 범위를 함께 말한다.
+    """
+    if not isinstance(snapshot, dict):
+        return []
     alerts: list[dict[str, str]] = []
-    if isinstance(system, dict) and system.get("kill_switch_active"):
+    system = snapshot.get("system")
+    system = system if isinstance(system, dict) else {}
+    if system.get("kill_switch_active"):
         alerts.append({
             "code": "KILL_SWITCH_ON",
             "severity": "critical",
             "detail": str(system.get("kill_switch_reason") or ""),
+        })
+    # 원장 경로 오해석 = 모든 state 구획이 "정상 0건"으로 보이는 거짓 정상(SC-0). 최상단 위험이다.
+    roots = snapshot.get("producer_roots")
+    anomaly = roots.get("state_layer_anomaly") if isinstance(roots, dict) else None
+    if anomaly:
+        alerts.append({
+            "code": "STATE_LAYER_ANOMALY",
+            "severity": "critical",
+            "detail": str(anomaly),
+        })
+    freshness = snapshot.get("data_freshness")
+    freshness = freshness if isinstance(freshness, dict) else {}
+    level = str(freshness.get("level") or "")
+    if level in {"STALE", "OFFLINE", "BROKEN"}:
+        alerts.append({
+            "code": f"DATA_{level}",
+            "severity": "critical" if level == "BROKEN" else "warning",
+            "detail": str(freshness.get("reason") or ""),
+        })
+    for name in freshness.get("broken_sections") or []:
+        section = snapshot.get(name)
+        section = section if isinstance(section, dict) else {}
+        detail = section.get("error") or section.get("blank_reason")
+        if not detail:
+            # 부분 실패 구획은 사유를 ``errors[]`` 행에 싣는다(error 단일 필드는 비어 있다).
+            # error_code 만 내면 화면이 "SECTION_PARTIAL_ERROR" 라는 암호를 보여줄 뿐이다.
+            rows = [row for row in (section.get("errors") or []) if isinstance(row, dict)]
+            if rows:
+                head = rows[0]
+                more = f" 외 {len(rows) - 1}건" if len(rows) > 1 else ""
+                detail = (
+                    f"{head.get('symbol') or head.get('code') or ''} "
+                    f"{head.get('detail') or head.get('code') or ''}".strip() + more
+                )
+        alerts.append({
+            "code": f"SECTION_BROKEN:{name}",
+            "severity": "warning",
+            "detail": str(detail or section.get("error_code") or "구획 상태 BROKEN(사유 미기재)"),
+        })
+    for item in freshness.get("fallbacks") or []:
+        if not isinstance(item, dict):
+            continue
+        alerts.append({
+            "code": f"FALLBACK_IN_USE:{item.get('section')}",
+            "severity": "info",
+            "detail": str(item.get("detail") or ""),
+        })
+    # 진입 잠금은 "정상 운영 상태"일 수도 있어(봇 OFF) info 로 낸다 — 놓치면 안 되는 사실이지만
+    # 위험 신호로 부풀리지 않는다.
+    if system.get("entry_paused"):
+        alerts.append({
+            "code": "ENTRY_PAUSED",
+            "severity": "info",
+            "detail": str(system.get("entry_pause_reason") or "신규 진입 잠금"),
         })
     return alerts
 
@@ -105,29 +425,64 @@ def create_app(
     candidates_dir: str | Path = DEFAULT_CANDIDATES_DIR,
     improvement_dir: str | Path = DEFAULT_IMPROVEMENT_DIR,
     surface_snapshot_path: str | Path = DEFAULT_SURFACE_SNAPSHOT,
+    equity_curve_path: str | Path = DEFAULT_EQUITY_CURVE_PATH,
     us_candidates_dir: str | Path = DEFAULT_US_CANDIDATES_DIR,
     us_ledger_dir: str | Path = DEFAULT_US_LEDGER_DIR,
     us_state_dir: str | Path = DEFAULT_US_STATE_DIR,
+    observe_dir: str | Path = DATA_OBSERVE_DIR,
+    learning_dir: str | Path = DATA_LEARNING_DIR,
+    inbox_dir: str | Path = DATA_INBOX_DIR,
+    knowledge_root: str | Path = DATA_KNOWLEDGE_DIR,
     ops_root: str | Path | None = None,
+    position_advice_fn=None,
+    thesis_draft_fn=None,
 ) -> FastAPI:
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
-    # 코드→한글명 resolver(pykrx 무인증·백그라운드 캐시·시크릿 0). surface/shadow_perf 가 공유(단일 캐시·
-    # 단일 백그라운드 fetcher) — 오픈 포지션·후보·시나리오·청산 피드가 6자리 코드 대신 한글명으로 표시된다.
+    # 전 종목 검색(스캔 후보 아님) — kis_sector_master.json 캐시 직독(keyless).
+    universe = UniverseReader(state_dir)
+    # 코드→한글명 resolver(RD-8.9: 소스 = universe 와 **같은** KIS 종목 마스터 · 네트워크 0 · 시크릿 0).
+    # surface/shadow_perf/observation 이 공유한다 — 오픈 포지션·후보·시나리오·청산 피드가 6자리 코드
+    # 대신 한글명으로 표시된다. 디스크 캐시는 마스터에 없는 코드(상폐 등)의 이름 영속층으로 유지.
     name_cache = Path(candidates_dir).parent / "dashboard_cache" / "ticker_names.json"
-    name_resolver = TickerNameResolver(name_cache)
+    name_resolver = TickerNameResolver(name_cache, master=universe)
     # S1 (dashboard_redesign): Gen2 실매매(반사실) 성과 — shadow가 counterfactual 파티션에 쓴 trade_events
-    # → ClosedTrade 집계(P&L 시계열·KPI·오픈/청산·archetype). 옛 Gen1 paper_order_log(死) 대체. gross 전용(net=D2).
+    # → ClosedTrade 집계(P&L 시계열·KPI·오픈/청산·archetype). 옛 Gen1 paper_order_log(폐기) 대체. gross 전용(net=D2).
     shadow_perf = ShadowPerfReader(log_dir, mode="counterfactual", name_resolver=name_resolver)
     # W6-S5(측정 탭): EOD situation/regimexside/setup/grade cohort 리포트 직독 — run_eod_cohort.py 가
     # counterfactual 파티션에 쓴 cohort_report_<date>.json 최신본을 축별 net-R 표로 투영(재계산 0·offline-honest).
     cohort = CohortReader(log_dir, mode="counterfactual")
-    # S6b (dashboard_redesign): 진입 위치 차트용 일봉 OHLCV — pykrx(무인증 공개 소스·시크릿 0·ticker_names 동형).
-    # 대시보드는 비밀값을 읽지 않으므로 KIS 앱키 대신 pykrx 일봉을 캔들 소스로 쓴다. 백그라운드 캐시·offline-honest.
-    stock_chart = StockChartReader()
     # S6-B1(통점 e): 운영표면 단일 스냅샷 직독 — 시스템/포지션/성과/워치리스트/시나리오/후보를 트레이드 러너의
     # surface_snapshot.json 에서 읽는다(구 loop dashboard.json·candidate glob 대체). 봇 off 에도 마지막 스냅샷 렌더.
     surface = SurfaceReader(surface_snapshot_path, name_resolver=name_resolver)
+    # Phase 2 RD-4.4: 독립 pykrx 조회를 제거했다. 웹 차트도 surface snapshot의 ChartSeries를 읽고
+    # 선택 context가 pin한 exact bar_set_id가 일치할 때만 캔들을 반환한다.
+    # Surface keeps the compact daily/legacy chart set; dense 1m/5m revisions stay in the
+    # immutable chart store and are loaded only for an exact requested bar_set_id.
+    stock_chart = StockChartReader(
+        snapshot_fn=surface.state,
+        chart_store=ChartSeriesStore(observe_dir),
+    )
+    # KP-4.2/KP-3a 운용 계기판: KP-2a 자본곡선 원장(일별 시가평가) + KP-2b 목표 원장 + 표면 보유행
+    # → NAV·성분분해·드리프트 4열·저널↔스냅샷 정합·집중도. 스냅샷은 주입(SurfaceReader 소유자 =
+    # 이 파일 하나 — test_process_boundary 가 기계 강제). ``ledger_dir`` = 파티션 상위(= log_dir):
+    # 목표 스냅샷·사건 저널·shadow_book 이 전부 ``<log_dir>/<mode>/`` 에 있다.
+    # KP-3b: ``state_dir`` 은 편입/재목표/제거 요청 마커(portfolio_admission_jobs/) 판독용이다 — 원장이
+    # 아니라 요청 큐라 계층이 다르다(reader 는 둘 다 읽기만 한다).
+    # KP-5c: ``observe_dir`` 은 리뷰 카드의 **선별 맥락**(SC-2 스크린 순위·편입일 대비 변화) 판독용
+    # 이며 CoreScreenReader 와 **같은 디렉토리**여야 한다 — 두 화면이 다른 스크린을 보면 같은 종목의
+    # 순위가 카드마다 달라진다.
+    portfolio = PortfolioReader(
+        equity_curve_path, snapshot_fn=surface.state, mode="counterfactual",
+        ledger_dir=log_dir, state_dir=state_dir, observe_dir=observe_dir,
+    )
+    # SC-2: core(장기 편입) 후보 횡단면 스크린 + forward 측정 직독. producer 는 러너가 아니라
+    # one-shot 스크립트(scripts/run_core_screen.py)라 봇 off 에서도 최신 등재일이 그대로 렌더된다.
+    core_screen = CoreScreenReader(observe_dir, learning_dir)
+    # 증권사 리포트(2026-08-05): owner 가 직접 받은 PDF 를 워커가 파싱해 둔 기록을 직독한다.
+    # ``observe_dir`` = 기록 루트(producer 와 같은 해석) · ``inbox_dir`` = owner 원본 드롭 자리
+    # (업로드 write 와 '처리 대기' 판정에만 쓴다 — 원문 PDF 는 서빙하지 않는다).
+    broker_reports = BrokerReportReader(observe_dir, inbox_dir)
     # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
     observation = ObservationReader(state_dir, name_resolver=name_resolver)
     # 미장(US) 후보 직독(U3 수동 스캔 산출 — US 표면 export 는 U4+): read-only·offline-honest.
@@ -139,14 +494,17 @@ def create_app(
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
     improvement_decision_token = secrets.token_urlsafe(32)
-    # 운영/개발 페이지(owner 2026-07-19): PID 생사 + 로그 테일(read-only·제어 0). root = 프로젝트 루트
-    # (dashboard/ 상위 — restart_bot.sh 의 .run/·logs/ 실물과 동일 기준).
+    # 프로젝트 루트 = dashboard/ 상위(restart_bot.sh 의 .run/·logs/ 실물과 동일 기준). ops_root 는
+    # 테스트 격리용 주입점이며, 루트를 소비하는 넷(dev·ops·progress·자동매매 토글 위임)이 같은
+    # 값을 쓴다 — 판정 소스가 갈리면 화면과 조작이 서로 다른 프로세스를 가리킨다(SSOT).
+    _repo_root = Path(ops_root) if ops_root else Path(__file__).parent.parent
+    # 운영/개발 페이지(owner 2026-07-19): PID 생사 + 로그 테일(read-only·제어 0).
     from dashboard.dev_reader import DevStatusReader
-    dev = DevStatusReader(Path(__file__).parent.parent)
-    ops = OpsReader(ops_root or Path(__file__).parent.parent, state_dir=state_dir)
+    dev = DevStatusReader(_repo_root)
+    ops = OpsReader(_repo_root, state_dir=state_dir)
     # SH-8.2(2026-07-21): 계층별 실증 진행 페이지 — 코드/git/실제 산출 파일에서만 도출(read-only·
-    # plan.md/PHASES.md 손기록 비참조). ops_root 와 동일 프로젝트 루트 기준(dev/ops 동형).
-    progress = ProgressReader(ops_root or Path(__file__).parent.parent)
+    # plan.md/PHASES.md 손기록 비참조).
+    progress = ProgressReader(_repo_root)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -161,6 +519,17 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         return HTMLResponse(_TEMPLATE.read_text(encoding="utf-8"))
+
+    @app.get("/desk", response_class=HTMLResponse)
+    def desk() -> HTMLResponse:
+        """STOCK DESK 웹 UI — **현행 정본 화면**이다. surface_snapshot 단일 스냅샷을 클라이언트가
+        /api/surface 로 읽어 렌더하고, 서버는 정적 셸만 서빙한다(주문·네트워크·쓰기 능력 0).
+
+        정본 근거 = 런처·네이티브 셸이 이 경로를 연다(scripts/ops/stock_desk.py 의 ready URL ·
+        desktop/StockDeskShell.swift 의 DESK_URL). 구 화면 `/`(index.html) 은퇴 여부는 owner 결정
+        대기이며 두 라우트는 현재 함께 서빙된다.
+        """
+        return HTMLResponse(_DESK_TEMPLATE.read_text(encoding="utf-8"))
 
     @app.get("/dev", response_class=HTMLResponse)
     def dev_page() -> HTMLResponse:
@@ -201,7 +570,8 @@ def create_app(
 
     @app.get("/api/alerts")
     def alerts() -> JSONResponse:
-        return JSONResponse(derive_alerts(surface.state().get("system", {})))
+        """운영 알림 — 표면 스냅샷에서 **판정 가능한** 위험만(kill·원장경로·신선도·구획손상·폴백)."""
+        return JSONResponse(derive_alerts(surface.state()))
 
     @app.get("/api/us/scan")
     def us_scan_state() -> JSONResponse:
@@ -226,11 +596,77 @@ def create_app(
         archetype별. gross 전용(비용 D2 미배선·net=None 정직). 봇 미가동 시 available=False(offline-honest)."""
         return JSONResponse(shadow_perf.state())
 
+    @app.get("/api/portfolio")
+    def portfolio_state() -> JSONResponse:
+        """KP-4.2 운용 계기판 — 원화 NAV(시가평가)·자본곡선·성분분해(기초→실현→미실현→기말)·집중도.
+
+        소스 = KP-2a 자본곡선 원장(``data/learning/equity_curve/<mode>.json``) + 표면 스냅샷의
+        ``positions.rows``/``performance``. 재계산 0(원장 값 passthrough)이고, 원장 부재는
+        ``MISSING``·손상은 ``BROKEN`` 으로 정직 반환한다(0 위장·빈 정상 위장 금지)."""
+        return JSONResponse(portfolio.state())
+
+    @app.get("/api/core_screen")
+    def core_screen_state() -> JSONResponse:
+        """SC-2 장기 편입 후보 스크린 — 최신 등재일 상위 N + 축별 분해 + forward 판정 상태.
+
+        소스 = ``data/observe/core_screen/<market>_<date>.json`` (스크린) +
+        ``data/learning/core_screen_forward.json`` (측정). 둘 다 **읽기 전용**이고 재계산 0이다.
+        스냅샷 부재는 ``MISSING``·손상은 ``UNREADABLE`` 로 정직 반환한다(빈 표 위장 금지).
+        이 라우트는 편입 요청을 만들지 않는다 — 편입 경로는 분석 → ``/api/portfolio/jobs`` 하나뿐."""
+        return JSONResponse(core_screen.state())
+
     @app.get("/api/stock/chart")
-    def stock_chart_data(symbol: str) -> JSONResponse:
-        """진입 위치 차트(S6b): 종목 일봉 OHLCV(pykrx·무인증·백그라운드 캐시). 진입/청산 마커는 프론트가
-        /api/shadow_perf(open_positions·closed_feed)에서 해당 심볼만 골라 오버레이. 미적재=pending(빈 candles)."""
-        return JSONResponse(stock_chart.candles(symbol))
+    def stock_chart_data(
+        symbol: str,
+        bar_set_id: str | None = None,
+        interval: str | None = None,
+        workspace_id: str | None = None,
+        candidate_id: str | None = None,
+        match_set_id: str | None = None,
+        scenario_id: str | None = None,
+        scenario_revision: str | None = None,
+        position_id: str | None = None,
+    ) -> JSONResponse:
+        """Return only the exact ChartSeries pinned by the selected decision context.
+
+        ``interval`` picks which pinned series of that symbol (기본 ``1d`` 일봉 · 장중
+        ``1m``/``5m``/``15m``). bar_set_id 는 그대로 필수다 — interval 만으로는 어떤 revision 인지
+        결정되지 않는다.
+        """
+        return JSONResponse(stock_chart.candles(
+            symbol,
+            bar_set_id=bar_set_id,
+            interval=interval,
+            workspace_id=workspace_id,
+            candidate_id=candidate_id,
+            match_set_id=match_set_id,
+            scenario_id=scenario_id,
+            scenario_revision=scenario_revision,
+            position_id=position_id,
+        ))
+
+    @app.get("/api/stock/chart/live")
+    def stock_chart_live(symbol: str, market: str = "KR") -> JSONResponse:
+        """분석 워커의 KR/US 실시간 1분봉을 exact market+symbol로 판독한다.
+
+        KIS 호출·자격증명은 이 프로세스에 없다. 파일 부재와 손상을 서로 다른 typed absence로
+        돌려 화면이 "거래 없음"이나 정상 빈 차트로 오독하지 않게 한다.
+        """
+        raw = read_json_state(live_chart_bars_path(state_dir))
+        base = {"available": False, "series": None}
+        if raw is JsonStateRead.MISSING:
+            return JSONResponse({**base, "error": "LIVE_STATE_MISSING"})
+        if raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
+            return JSONResponse({**base, "error": "LIVE_STATE_UNREADABLE"})
+        board = str(market).strip().upper()
+        code = str(symbol).strip().upper()
+        rows = raw.get("series")
+        rows = rows if isinstance(rows, list) else []
+        row = next((item for item in rows if isinstance(item, dict)
+                    and item.get("market") == board and item.get("symbol") == code), None)
+        if row is None:
+            return JSONResponse({**base, "error": "SERIES_NOT_FOUND"})
+        return JSONResponse({"available": True, "series": row, "error": None})
 
     @app.get("/api/observation_history")
     def observation_history(date: str | None = None) -> JSONResponse:
@@ -296,8 +732,26 @@ def create_app(
         except (OSError, ValueError):
             return None
 
+    def _runner_alive() -> bool | None:
+        """트레이드 러너 생사 — /dev 페이지와 **같은 판정**(PID 원장 + ps 신원 대조).
+
+        판정 소스를 하나로 두는 이유: 자동매매 토글이 "이미 가동 중"을 판단하는 근거와 화면이
+        "봇 가동"이라 표시하는 근거가 다르면 버튼과 배지가 서로 다른 사실을 말한다. 조회 실패·
+        미상은 None 으로 남긴다(살아있다/죽었다를 지어내지 않는다)."""
+        try:
+            rows = dev.status().get("processes", [])
+        except (OSError, ValueError, OverflowError):
+            return None
+        for row in rows:
+            if isinstance(row, dict) and row.get("name") == _BOT_RUNNER_DAEMON:
+                value = row.get("alive")
+                return value if isinstance(value, bool) else None
+        return None
+
     def _control_state() -> dict:
-        """현재 컨트롤 상태(파일 직독·read-only). 손상 파일 = 러너 fail-safe 와 동방향 보수 표시."""
+        """현재 컨트롤 상태(파일 직독 + 러너 생사·read-only). 손상 파일 = 러너 fail-safe 와 동방향
+        보수 표시. ``runner_alive`` 는 봇 프로세스 생사(진입 스위치와 별개 축 — 화면이 둘을 나눠
+        표시해야 "정지한 봇에 자동매매 ON" 같은 거짓 상태가 생기지 않는다)."""
         kill_raw = _read_control_file(_kill_file)
         pause_raw = _read_control_file(_pause_file)
         try:
@@ -309,8 +763,14 @@ def create_app(
             "kill_active": _active_state(_kill_file, kill_raw),
             "entry_pause": pause_raw if isinstance(pause_raw, dict) else None,
             "entry_paused": _active_state(_pause_file, pause_raw),
+            "runner_alive": _runner_alive(),
             "pending_control_requests": pending,
         }
+
+    def _entry_pause_payload(active: bool, reason: str) -> dict:
+        """entry_pause.json 페이로드 SSOT — 계약 = trade/risk/kill_switch.py read_pause_active.
+        (진입 스위치를 쓰는 라우트가 둘이라 형식이 갈라지지 않게 한 곳에서 만든다.)"""
+        return {"active": active, "reason": reason, "at": datetime.now(UTC).isoformat()}
 
     @app.get("/api/control")
     def control_state() -> JSONResponse:
@@ -347,17 +807,139 @@ def create_app(
     @app.post("/api/control/pause")
     def control_pause(body: dict) -> JSONResponse:
         """운영자 진입 일시정지 — entry_pause.json 직접 write(계약 = read_pause_active). 신규 진입만
-        동결(EXIT/관리 무접촉 — evaluate_gate 불변식). resume = active false."""
+        동결(EXIT/관리 무접촉 — evaluate_gate 불변식). resume = active false.
+
+        진입 스위치**만** 만지는 저수준 라우트다(프로세스 무접촉). 데스크 자동매매 토글은 프로세스
+        수명까지 함께 소유하는 ``POST /api/control/bot`` 을 쓰고, 이 라우트는 구 화면(``/``)과
+        스위치만 필요한 호출부의 계약으로 유지한다."""
         active = body.get("active")
         reason = str(body.get("reason") or "").strip()
         if not isinstance(active, bool):
             return JSONResponse({"ok": False, "error": "active must be bool"}, status_code=400)
-        write_json(_pause_file, {
-            "active": active,
-            "reason": f"operator:dashboard{(' — ' + reason) if reason else ''}",
-            "at": datetime.now(UTC).isoformat(),
-        })
+        write_json(_pause_file, _entry_pause_payload(
+            active, f"operator:dashboard{(' — ' + reason) if reason else ''}"))
         return JSONResponse({"ok": True, **_control_state()})
+
+    _bot_control_log = _repo_root / DATA_OBSERVE_DIR / _BOT_CONTROL_LOG_NAME
+
+    def _append_bot_control_log(text: str) -> str | None:
+        """자동매매 토글 감사 원장(append-only). 실패하면 사유를 돌려 응답에 싣는다(조용한 실패 금지)."""
+        try:
+            _bot_control_log.parent.mkdir(parents=True, exist_ok=True)
+            with open(_bot_control_log, "a", encoding="utf-8") as fh:
+                fh.write(f"{datetime.now(UTC).isoformat()} {text}\n")
+        except OSError as exc:
+            return f"control log write failed: {exc!r}"
+        return None
+
+    def _delegate_to_launcher(argv: list[str]) -> str | None:
+        """러너 수명 조작을 공식 런처에 위임(분리 세션·비대기). 성공 None · 실패 사유 문자열.
+
+        비대기인 이유 = 기동은 부팅 가드·즉사 감지까지 수십 초라 HTTP 요청을 붙잡을 수 없다. 결과는
+        같은 로그 파일(런처 stdout/stderr 를 여기로 붙인다)과 다음 폴링의 ``runner_alive`` 로 확인하며,
+        응답 note 가 "아직 준비 중"임을 정직하게 고지한다.
+
+        ``DISCORD_ENV`` 를 파일이 아닌 경로로 주면 런처가 discord 표면을 건너뛴다(문서화된 동작) —
+        이 경로가 소유하는 것은 트레이드 러너 하나이고 외부 표면은 대표님이 따로 켠다. 그 외 env 는
+        건드리지 않는다: 주문 개방·모드·계좌 키는 operator 소유(env/trade.env)이고 대시보드는 그
+        파일을 읽지도 않는다(런처가 자기 기본 경로를 쓴다)."""
+        env = dict(os.environ)
+        env["DISCORD_ENV"] = os.devnull
+        try:
+            _bot_control_log.parent.mkdir(parents=True, exist_ok=True)
+            with open(_bot_control_log, "ab", buffering=0) as log:
+                subprocess.Popen(
+                    argv, cwd=str(_repo_root), env=env,
+                    stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                )
+        except OSError as exc:
+            return f"공식 런처 위임 실패: {exc!r}"
+        return None
+
+    @app.post("/api/control/bot")
+    def control_bot(body: dict) -> JSONResponse:
+        """자동매매 ON/OFF — 진입 스위치 **+ 러너 프로세스 수명**(owner 2026-08-03 지시:
+        "앱 켜면 그냥 자동매매 배선 없이 ... 내가 자동매매 앱에서 on 누르면 그제서야 자동매매 시작").
+
+        ON  = ①러너가 죽어 있으면 공식 런처에 기동 위임 ②(기동에 성공했을 때만) 신규 진입 개방.
+        OFF = ①신규 진입 잠금(안전 방향 먼저) ②러너 정지 위임(``stop trade_runner`` — discord 무접촉).
+
+        생사 미상(``runner_alive`` None)은 보수적으로 "위임한다"로 처리한다 — 런처가 중복 spawn 을
+        거부하고 PID 부재 stop 을 no-op 로 흡수하므로, 모르면 부르는 쪽이 안전하다. 실패는 숨기지
+        않고 ``ok:false`` + 사유로 낸다(HTTP 200 — UI 가 사유를 그대로 보여준다)."""
+        on = body.get("on")
+        reason = str(body.get("reason") or "").strip().replace("\n", " ")[:200]
+        if not isinstance(on, bool):
+            return JSONResponse({"ok": False, "error": "on must be bool"}, status_code=400)
+
+        alive = _runner_alive()
+        errors: list[str] = []
+        pause_reason = (
+            f"operator:dashboard — 자동매매 {'ON' if on else 'OFF'}"
+            f"{(' · ' + reason) if reason else ''}"
+        )
+
+        def _write_pause(active: bool) -> str:
+            try:
+                write_json(_pause_file, _entry_pause_payload(active, pause_reason))
+            except OSError as exc:
+                errors.append(f"진입 스위치 write 실패: {exc!r}")
+                return "pause_write_failed"
+            return "paused" if active else "released"
+
+        if on:
+            if alive is True:
+                runner_state = "already_running"
+                note = "봇은 이미 가동 중 — 신규 진입만 열었습니다."
+            else:
+                spawn_error = _delegate_to_launcher(_BOT_LAUNCHER_START)
+                if spawn_error:
+                    errors.append(spawn_error)
+                    runner_state, note = "start_failed", "봇 기동 위임에 실패했습니다."
+                else:
+                    runner_state = "start_delegated"
+                    note = "봇 기동을 공식 런처에 위임했습니다 — 준비까지 수십 초 걸립니다."
+            if runner_state == "start_failed":
+                # 기동에 실패했는데 진입만 열어두면, 나중에 다른 경로로 러너가 뜨는 순간 "운영자가
+                # 켠 적 없는 자동매매"가 시작된다. 켜지 못했으면 스위치도 건드리지 않는다(안전 방향).
+                entry_state = "unchanged"
+            else:
+                entry_state = _write_pause(False)
+        else:
+            entry_state = _write_pause(True)  # 안전 방향 먼저 — 프로세스가 살아있는 동안에도 진입 차단
+            if alive is False:
+                runner_state = "already_stopped"
+                note = "봇은 이미 정지 상태 — 신규 진입만 잠갔습니다."
+            else:
+                spawn_error = _delegate_to_launcher(_BOT_LAUNCHER_STOP)
+                if spawn_error:
+                    errors.append(spawn_error)
+                    runner_state, note = "stop_failed", "봇 정지 위임에 실패했습니다."
+                else:
+                    runner_state = "stop_delegated"
+                    note = "봇 정지를 공식 런처에 위임했습니다(graceful 종료까지 최대 10초)."
+
+        state = _control_state()
+        if entry_state in {"unchanged", "pause_write_failed"}:
+            # 스위치를 못 바꿨을 때 방향을 단정하지 않는다 — 파일 부재 기본값은 '개방'이라
+            # "잠금 유지"라고 쓰면 거짓이 된다. 실제 현재 상태를 그대로 읽어 붙인다.
+            note += (" 신규 진입 스위치는 바뀌지 않았습니다 — 현재 "
+                     + ("잠금" if state["entry_paused"] else "개방") + " 상태입니다.")
+        log_error = _append_bot_control_log(
+            f"action={'on' if on else 'off'} runner={runner_state} entry={entry_state} "
+            f"alive_before={alive} entry_paused={state['entry_paused']} "
+            f"reason={reason or '-'} errors={errors or '-'}"
+        )
+        if log_error:
+            errors.append(log_error)
+        return JSONResponse({
+            "ok": not errors,
+            "runner": runner_state,
+            "entry": entry_state,
+            "note": note,
+            "error": " · ".join(errors) if errors else None,
+            **state,
+        })
 
     @app.post("/api/control/exit")
     def control_exit(body: dict) -> JSONResponse:
@@ -380,6 +962,753 @@ def create_app(
         })
         return JSONResponse({"ok": True, "marker": marker.name, **_control_state()})
 
+    @app.get("/api/universe/search")
+    def universe_search(q: str = "", limit: int = 30) -> JSONResponse:
+        """전 상장 종목 검색(스캔 후보 아님) — 코드/종목명. read-only 마스터 캐시 직독."""
+        return JSONResponse(universe.search(q, limit=limit))
+
+    @app.get("/api/universe/names")
+    def universe_names() -> JSONResponse:
+        """전 종목 code→종목명 맵(브리핑·워치 코드를 이름으로 해소). keyless. 클라이언트가 1회 캐시."""
+        return JSONResponse({"names": universe.names()})
+
+    @app.post("/api/watchlist/remove")
+    def watchlist_remove(body: dict) -> JSONResponse:
+        """관심종목 수동 삭제 **요청** — watchlist_requests/ 마커만 write(keyless). 분석 워커가
+        consume_watchlist_requests 로 적용(remove_registration → removed_at/removal_reason 감사 원장)
+        + 스냅샷 refresh. 발주 경로 무접촉. request_id 미부여(untyped) = receipt 없이 즉시 적용."""
+        symbol = str(body.get("symbol") or "").strip()
+        reason = str(body.get("reason") or "desk 수동 삭제").strip()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        marker = write_request(watchlist_requests_dir(state_dir), {
+            "schema_version": "watchlist_request.v1",
+            "action": "remove",
+            "symbol": symbol,
+            "reason": f"operator:desk — {reason}",
+            "requested_at_utc": datetime.now(UTC).isoformat(),
+            "source": "desk",
+        })
+        return JSONResponse({"ok": True, "marker": marker.name})
+
+    def _validated_classification(body: dict) -> tuple[str | None, str | None]:
+        """요청 body 의 분류 코드 → (정규화 코드 또는 None, 오류 사유 또는 None).
+
+        빈 값 = "분류 없음"(스토어에서 None). 계약 어휘 밖의 코드는 **거부**한다 — 화면이 임의
+        문자열을 원장에 넣기 시작하면 분류별 집계·필터가 곧 무의미해진다(원장 어휘 이탈).
+        """
+        raw = body.get("classification")
+        if raw is None:
+            return None, None
+        if not isinstance(raw, str):
+            return None, "classification must be a string"
+        code = raw.strip()
+        if not code:
+            return None, None
+        allowed = {option["code"] for option in watchlist_classification_options()}
+        if code not in allowed:
+            return None, f"unknown classification {code!r} — allowed: {sorted(allowed)}"
+        if len(code) > watchlist_classification_max_length():
+            return None, "classification too long"
+        return code, None
+
+    @app.get("/api/watchlist/classifications")
+    def watchlist_classifications() -> JSONResponse:
+        """관심종목 분류 어휘(코드+라벨) — 화면이 자기 목록을 들지 않게 서버가 계약 어휘를 내린다.
+
+        SSOT = ``trade.shared.contracts.watchlist.WATCHLIST_CLASSIFICATIONS``(라벨은 표시 계층).
+        read-only·keyless."""
+        return JSONResponse({
+            "options": watchlist_classification_options(),
+            "max_length": watchlist_classification_max_length(),
+            # core 스크린에서 등록할 때 찍히는 기본 분류. 화면이 코드 리터럴을 들지 않게 서버가 준다.
+            "core_screen_default": WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+        })
+
+    @app.post("/api/watchlist/classify")
+    def watchlist_classify(body: dict) -> JSONResponse:
+        """관심종목 분류 **변경 요청** — watchlist_requests/ 마커만 write(keyless).
+
+        소비자 = ``trade.infra.surface_intake`` 의 ``SET_WATCHLIST_CLASSIFICATION`` 경로
+        (``set_classification`` → 활성 멤버만·64자 계약). 빈 값은 분류 해제다. 발주 경로 무접촉."""
+        symbol = str(body.get("symbol") or "").strip()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        classification, error = _validated_classification(body)
+        if error:
+            return JSONResponse({"ok": False, "error": error}, status_code=400)
+        marker = write_request(watchlist_requests_dir(state_dir), {
+            "schema_version": "watchlist_request.v1",
+            "action": "SET_WATCHLIST_CLASSIFICATION",
+            "symbol": symbol,
+            "classification": classification,
+            "requested_at_utc": datetime.now(UTC).isoformat(),
+            "source": "desk",
+        })
+        return JSONResponse({"ok": True, "marker": marker.name, "classification": classification})
+
+    @app.post("/api/watchlist/add")
+    def watchlist_add(body: dict) -> JSONResponse:
+        """관심종목 수동 등록 **요청** — watchlist_requests/ 마커만 write(keyless). 소비자
+        trade.infra.surface_intake 의 ADD_WATCHLIST(action:"add") 경로가 적용한다. 삭제 라우트와 동형.
+
+        선택 ``classification`` 은 **같은 마커**에 실린다(SC-5) — core 스크린에서 온 등록이
+        "장기 편입 후보"로 스탬프되는 경로다. 이미 분류가 있는 레코드는 덮지 않는다(소비자 규율)."""
+        symbol = str(body.get("symbol") or "").strip()
+        reason = str(body.get("reason") or "desk 수동 등록").strip()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        classification, error = _validated_classification(body)
+        if error:
+            return JSONResponse({"ok": False, "error": error}, status_code=400)
+        marker = write_request(watchlist_requests_dir(state_dir), {
+            "schema_version": "watchlist_request.v1",
+            "action": "add",
+            "symbol": symbol,
+            "reason": f"operator:desk — {reason}",
+            "classification": classification,
+            "requested_at_utc": datetime.now(UTC).isoformat(),
+            "source": "desk",
+        })
+        return JSONResponse({"ok": True, "marker": marker.name, "classification": classification})
+
+    @app.get("/api/indices")
+    def indices() -> JSONResponse:
+        """국내 지수(코스피·코스닥) 최신 종가 + 등락률 — KIS 지수 일봉 캐시 파일 직독(keyless·
+        SSOT=index_history_cache_path). 실시간이 아니라 마지막 완료 거래일 종가이며 date 를 함께
+        반환한다(정직 as-of). 파일 부재/손상은 null + blank_reason(0 위장 금지)."""
+        out: dict[str, object] = {}
+        for key, market in (("kospi", "KOSPI"), ("kosdaq", "KOSDAQ")):
+            path = index_history_cache_path(market, state_dir)
+            try:
+                raw = read_json_or_none(path)
+            except (OSError, ValueError) as exc:
+                out[key] = {"close": None, "blank_reason": f"지수 캐시 손상: {exc}"[:160]}
+                continue
+            bars = raw.get("bars") if isinstance(raw, dict) else None
+            if not isinstance(bars, dict) or not bars:
+                out[key] = {"close": None, "blank_reason": "지수 캐시 없음(warmup_regime_index 미실행)"}
+                continue
+            # 주말·휴장일이 None 봉으로 저장돼 있다 — 유효 봉만 남겨 최신/직전 종가를 뽑는다.
+            dates = [d for d in sorted(bars) if isinstance(bars[d], list) and len(bars[d]) >= 4]
+            if not dates:
+                out[key] = {"close": None, "blank_reason": "지수 캐시에 유효 봉 없음"}
+                continue
+
+            def _close(d: str, _bars: dict = bars) -> float | None:
+                row = _bars.get(d)
+                return float(row[3]) if isinstance(row, list) and len(row) >= 4 else None
+
+            last, prev = _close(dates[-1]), (_close(dates[-2]) if len(dates) >= 2 else None)
+            change_pct = ((last - prev) / prev * 100.0) if (last is not None and prev not in (None, 0)) else None
+            d = dates[-1]
+            out[key] = {
+                "close": last,
+                "prev_close": prev,
+                "change_pct": change_pct,
+                "date": f"{d[:4]}-{d[4:6]}-{d[6:]}" if len(d) == 8 else d,
+                "source": "kis_index_daily_cache",
+            }
+        return JSONResponse(out)
+
+    # ── 수동 보유 입력 → 대응 판정(RD 데스크) — 로컬 파일 경계·주문 능력 0 ──────────────
+    # 저장은 data/state/manual_positions.json(symbol 키), 판정은 trade.application 의 공용 결정표.
+    # 시세는 표면 스냅샷(company_analysis / chart_series)만 읽는다 — 대시보드는 무키라 KIS 호출 불가.
+    manual_positions = ManualPositionStore(manual_positions_path(state_dir))
+    # LLM 조언 생성기(로컬 Ollama). 주입점을 둔 이유는 테스트가 모델 없이 라우트 계약을 고정하기
+    # 위함이고, 기본값은 실제 producer 다 — 대시보드는 여전히 무키이며 주문 능력이 없다.
+    advise = position_advice_fn or generate_position_advice
+
+    def _manual_scenario_reference(symbol: str) -> dict:
+        """시나리오 큐의 같은 종목 좌표. 제안 엔진의 **1순위 입력**(살아있는 좌표면 채택).
+
+        ``adopted`` = 이번 판정이 이 좌표를 실제로 썼는가(제안 엔진 method=SCENARIO). 채택해도 저장된
+        수동 보유 레코드는 바뀌지 않는다 — 조언 계산에만 쓰이고 원장은 운영자 입력 그대로다."""
+        try:
+            raw = read_json_or_none(scenario_queue_path(state_dir))
+        except (OSError, ValueError) as exc:
+            return {"rows": [], "adopted": False, "blank_reason": None,
+                    "error": f"시나리오 큐 손상: {exc}"[:200]}
+        if raw is None:
+            return {"rows": [], "adopted": False, "error": None,
+                    "blank_reason": "시나리오 큐 없음(스캔 미실행)."}
+        records = raw.get("records") if isinstance(raw, dict) else None
+        if not isinstance(records, list):
+            return {"rows": [], "adopted": False, "blank_reason": None,
+                    "error": "시나리오 큐 형식 불일치(records 배열 아님)."}
+        rows = [
+            {key: record.get(key) for key in (
+                "scenario_id", "playbook", "state", "entry1", "entry2", "stop", "target",
+                "trading_date", "expires_at",
+            )}
+            for record in records
+            if isinstance(record, dict)
+            and str(record.get("symbol") or "").upper() == symbol.upper()
+        ]
+        return {
+            "rows": rows,
+            "adopted": False,  # 판정 뒤 실제 채택 여부로 갱신(review 라우트)
+            "error": None,
+            "blank_reason": None if rows else f"{symbol} 시나리오 큐 좌표 없음.",
+        }
+
+    def _manual_review_bundle(symbol: str):
+        """저장된 보유 1건의 판정 입력 일체를 **한 번만** 조립한다(review·advice 공용).
+
+        판정과 조언이 서로 다른 시점의 스냅샷·가격·시나리오를 보면 화면의 두 패널이 다른 진실을
+        말하게 된다 — 두 라우트가 같은 함수를 부르게 해 그 분기를 구조적으로 없앤다.
+        반환 = ``(holding, review, price, scenario_reference, analysis_full)`` · 미보유 = ``None``.
+        """
+        holding = manual_positions.get(symbol)
+        if holding is None:
+            return None
+        snapshot = surface.state()
+        price = resolve_local_price(snapshot, holding.symbol, market=holding.market)
+        scenario_reference = _manual_scenario_reference(holding.symbol)
+        review = review_manual_position(
+            holding,
+            current_price=_decimal_or_none(price["value"]),
+            price_as_of=price["as_of"],
+            price_source=price["source"],
+            price_stale=bool(price["stale"]),
+            key_levels=_candidate_key_levels(snapshot, holding.symbol, holding.market),
+            technicals=_analysis_technicals(snapshot, holding.symbol, holding.market),
+            scenarios=scenario_reference["rows"],
+        )
+        analysis = _analysis_full_view(snapshot, holding.symbol, holding.market)
+        return holding, review, price, scenario_reference, analysis
+
+    def _manual_number(value: object, name: str) -> str | None:
+        """JSON 숫자/문자열을 무손실 decimal 문자열로 정규화(검증은 저장소 계약이 단독 수행)."""
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError(f"{name} must be a number")
+        if isinstance(value, (int, float)):
+            return str(value)
+        if isinstance(value, str):
+            return value.strip() or None
+        raise ValueError(f"{name} must be a number")
+
+    @app.post("/api/position/manual")
+    def manual_position_save(body: dict) -> JSONResponse:
+        """평단·수량 저장/갱신/삭제. 삭제 = ``delete: true`` 또는 **전 필드가 빈 값**.
+
+        레코드는 통째로 교체한다(부분 갱신 없음). 그래서 평단·수량이 비었는데 stop/target/메모만
+        온 요청은 삭제로 해석하지 않고 400 으로 거절한다 — 손절만 고치려던 입력이 보유 기록을
+        지워버리는 파괴적 오해를 원천 차단(§3-O 숨김/데이터 유실 금지).
+
+        기록은 사람이 입력한 값(체결 증거 아님)이며 주문 경로와 무관하다 — 파일 하나만 쓴다."""
+        symbol = str(body.get("symbol") or "").strip()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        try:
+            avg_entry = _manual_number(body.get("avg_entry"), "avg_entry")
+            quantity = _manual_number(body.get("quantity"), "quantity")
+            stop = _manual_number(body.get("stop"), "stop")
+            target = _manual_number(body.get("target"), "target")
+            note = str(body.get("note") or "").strip()
+            if body.get("delete") is True or not any(
+                (avg_entry, quantity, stop, target, note)
+            ):
+                removed = manual_positions.remove(symbol)
+                return JSONResponse({"ok": True, "action": "DELETED", "symbol": symbol,
+                                     "removed": removed, "holding": None})
+            if avg_entry is None or quantity is None:
+                return JSONResponse(
+                    {"ok": False,
+                     "error": "평단(avg_entry)과 수량(quantity)은 함께 보내야 한다(부분 갱신 미지원)."},
+                    status_code=400)
+            position = ManualPosition.from_dict({
+                "symbol": symbol,
+                "market": str(body.get("market") or "KR"),
+                "avg_entry": avg_entry,
+                "quantity": quantity,
+                "stop": stop,
+                "target": target,
+                "note": note or None,
+                "updated_at": datetime.now(UTC).isoformat(),
+            })
+            manual_positions.put(position)
+        except (OSError, ValueError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=400)
+        return JSONResponse({"ok": True, "action": "SAVED", "symbol": position.symbol,
+                             "holding": position.to_dict()})
+
+    @app.get("/api/position/manual/review")
+    def manual_position_review(symbol: str = "") -> JSONResponse:
+        """저장된 평단 + 로컬 시세 → HOLD/REDUCE/EXIT/REVIEW 대응 판정(조언 전용).
+
+        손절·목표는 운영자에게 묻지 않고 **시스템이 산출한다**: 같은 스냅샷의 스캔 후보 key_levels,
+        종목 분석 technicals(지지·저항·매물대·ATR·이평), 시나리오 큐 좌표를 판정 코어에 넘기면
+        ``plan``(제안 좌표 + 출처·근거)과 ``trend``(추세·과열 컨텍스트)가 함께 돌아온다.
+
+        가격이 없거나 stale 이어도 빈 화면으로 숨기지 않는다: 값·기준시각·나이·소스를 그대로
+        돌려주고, 판정 payload 에는 ``PRICE_STALE`` counter-evidence 가 붙는다."""
+        symbol = symbol.strip()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        try:
+            bundle = _manual_review_bundle(symbol)
+        except (OSError, ValueError) as exc:
+            return JSONResponse(
+                {"ok": False, "error": f"수동 보유 원장 손상: {exc}"[:200]}, status_code=500)
+        if bundle is None:
+            return JSONResponse({"ok": False, "error": "NO_MANUAL_POSITION", "symbol": symbol},
+                                status_code=404)
+        holding, review, price, scenario_reference, _analysis = bundle
+        payload = review.to_dict()
+        scenario_reference["adopted"] = payload["plan"]["method"] == "SCENARIO"
+        return JSONResponse({
+            "ok": True,
+            "symbol": holding.symbol,
+            "lane": "MANUAL_LOCAL",
+            "holding": holding.to_dict(),
+            "price": price,
+            "review": payload,
+            # 화면이 바로 집도록 최상위에도 노출(같은 객체 — 사본 아님).
+            "plan": payload["plan"],
+            "trend": payload["trend"],
+            "scenario_reference": scenario_reference,
+        })
+
+    @app.post("/api/position/manual/advice")
+    def manual_position_advice(body: dict) -> JSONResponse:
+        """저장된 보유 1건 → 월가 포지션 데스크급 LLM 조언(자문 전용·주문 능력 0).
+
+        같은 판정 입력(``/review`` 와 **한 경로**)을 사실 시트로 조립해 로컬 Ollama 에 넘기고,
+        고정 JSON 스키마로 돌아온 조언을 독트린 표기(내용 삭제 0 — ⚠ doctrine_notes)·수치 대조까지 통과시킨 뒤 반환한다.
+        입력 지문이 같으면 재호출 없이 캐시를 돌려준다(``force: true`` 로 강제 재생성).
+
+        모델이 죽어 있거나 두 번 연속 스키마를 못 맞추면 **빈 조언을 만들어 정상인 척하지 않고**
+        사유를 그대로 502 로 돌려준다(§3-O 조용한 폴백 금지).
+        """
+        symbol = str(body.get("symbol") or "").strip()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        try:
+            bundle = _manual_review_bundle(symbol)
+        except (OSError, ValueError) as exc:
+            return JSONResponse(
+                {"ok": False, "error": f"수동 보유 원장 손상: {exc}"[:200]}, status_code=500)
+        if bundle is None:
+            return JSONResponse({"ok": False, "error": "NO_MANUAL_POSITION", "symbol": symbol},
+                                status_code=404)
+        holding, review, _price, scenario_reference, analysis = bundle
+        try:
+            advice, cached = advise(
+                holding,
+                review,
+                analysis=analysis,
+                scenarios=scenario_reference["rows"],
+                state_dir=state_dir,
+                # KN-2: 이 종목·섹터의 축적 지식이 조언 프롬프트의 자료 블록으로 들어간다(0건이면
+                # 블록 없음). 조언의 허용 어휘·권한은 그대로다 — 지식은 근거일 뿐 권한이 아니다.
+                knowledge_root=knowledge_root,
+                force=body.get("force") is True,
+            )
+        except PositionAdviceUnavailable as exc:
+            return JSONResponse({
+                "ok": False, "symbol": holding.symbol,
+                "error_code": "ADVISOR_UNAVAILABLE", "error": str(exc)[:400],
+            }, status_code=502)
+        return JSONResponse({
+            "ok": True,
+            "symbol": holding.symbol,
+            "lane": "MANUAL_LOCAL",
+            "execution_authority": "ADVISORY_ONLY",
+            "advice": advice,
+            "cached": cached,
+            "generated_at": advice.get("generated_at_utc"),
+            "model": advice.get("model"),
+            "elapsed_sec": advice.get("elapsed_sec"),
+        })
+
+    # ── 토스 수동 포지션(MANUAL_EXTERNAL) 운영자 주석 — 로컬 파일 경계·브로커 무접촉 ────────
+    # 구 curses Desk 의 `[M]` 입력이 소유하던 경로를 웹 데스크로 이관(2026-08-01). 저장소·검증은
+    # trade.application.operator_commands 단일 producer 를 그대로 호출한다(사본 없음).
+    def _external_position_row(position_id: str, symbol: str) -> dict | tuple[str, int]:
+        """표면 스냅샷의 MANUAL_EXTERNAL lane 에서 관측된 행만 반환. 실패는 사유를 그대로 돌려준다.
+
+        identity 를 클라이언트 입력이 아니라 브로커 관측 행에서 취해, 봇 보유(BOT_SHADOW)나 존재하지
+        않는 position_id 에 주석이 붙는 경로를 구조적으로 없앤다."""
+        lane = ((surface.state().get("positions") or {}).get("lanes") or {}).get(
+            "MANUAL_EXTERNAL"
+        )
+        if not isinstance(lane, dict):
+            return ("표면 스냅샷에 MANUAL_EXTERNAL lane 이 없습니다.", 404)
+        items = lane.get("items")
+        if not isinstance(items, list) or not items:
+            reason = lane.get("error") or lane.get("blank_reason") or "토스 수동 포지션 0건."
+            return (f"{lane.get('status') or 'UNKNOWN'} — {reason}"[:200], 404)
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            identity = row.get("position_id") or row.get("trade_id")
+            if identity == position_id and str(row.get("symbol") or "") == symbol:
+                return row
+        return (f"{position_id}/{symbol} 은 현재 토스 스냅샷의 수동 포지션이 아닙니다.", 404)
+
+    @app.post("/api/position/annotation")
+    def position_annotation(body: dict) -> JSONResponse:
+        """토스 수동 포지션 주석(thesis·전략·손절·목표·기간) 저장/삭제. ``delete: true`` = 제거.
+
+        주석은 로컬 원장(external_position_annotations.json)에만 쓰며 브로커·주문 경로를 건드리지
+        않는다. 저장 즉시 durable 하지만 화면의 PositionReview 는 다음 surface 재투영
+        (러너 또는 scripts/refresh_stock_desk.py) 뒤에 갱신되므로 그 사실을 응답에 명시한다."""
+        position_id = str(body.get("position_id") or "").strip()
+        symbol = str(body.get("symbol") or "").strip()
+        if not position_id or not symbol:
+            return JSONResponse({"ok": False, "error": "position_id and symbol required"},
+                                status_code=400)
+        resolved = _external_position_row(position_id, symbol)
+        if isinstance(resolved, tuple):
+            return JSONResponse({"ok": False, "error": resolved[0], "position_id": position_id,
+                                 "symbol": symbol}, status_code=resolved[1])
+        try:
+            event = submit_external_position_annotation(
+                state_dir,
+                row=resolved,
+                thesis=body.get("thesis"),
+                strategy_tag=body.get("strategy_tag"),
+                stop=body.get("stop"),
+                target=body.get("target"),
+                horizon=body.get("horizon"),
+                delete=body.get("delete") is True,
+                actor="desk",
+            )
+        except (TypeError, ValueError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": f"주석 원장 write 실패: {exc}"[:200]},
+                                status_code=500)
+        return JSONResponse({
+            "ok": True,
+            "action": event["action"],
+            "request_id": event["request_id"],
+            "position_id": position_id,
+            "symbol": symbol,
+            "annotation": event["annotation"],
+            # 표면 반영은 재투영 producer 소관 — "저장됐지만 화면은 아직"을 숨기지 않는다.
+            "snapshot_refresh": "PENDING_PRODUCER",
+        })
+
+    @app.post("/api/stock/analyze")
+    def stock_analyze(body: dict) -> JSONResponse:
+        """종목 분석 **요청** — analysis_jobs/ PENDING 마커만 write(keyless). 자격증명 워커
+        (scripts/analyze_stock.py --next-pending)가 라이브 KIS/DART fetch·계산해 CompanyAnalysis
+        영속 + 스냅샷 refresh → desk 가 `company_analysis` 섹션을 폴링해 결과 도착 시 렌더
+        (job 상태 섹션이 아니라 산출물 섹션을 본다 — desk.html pollAnalysis). 발주 경로 무접촉.
+
+        ``market`` = ``KR``(기본) | ``US``(SU-1). 기본값이 KR 인 이유는 이 라우트의 기존 호출부
+        (스캔 후보·관심종목·core 스크린 행)가 전부 국장이기 때문이다 — 미장은 검색 결과가 실어
+        보내는 ``analysis_market`` 로만 US 가 된다(표면이 시장을 추측하지 않는다). 심볼 문법·시장
+        어휘 검증은 job 계약 하나가 소유하고 실패 사유를 그대로 400 으로 돌려준다."""
+        symbol = str(body.get("symbol") or "").strip()
+        name = str(body.get("name") or "").strip()
+        market = str(body.get("market") or "KR").strip().upper()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        try:
+            job = submit_analyze_symbol(
+                state_dir, symbol=symbol, fallback_name=name or symbol, actor="desk",
+                market=market,
+            )
+        except Exception as exc:  # 계약 오류만 — 파일 write 실패는 정직 표기
+            return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=400)
+        return JSONResponse({"ok": True, "request_id": job.request_id, "symbol": job.symbol,
+                             "market": job.market, "status": job.status.value})
+
+    @app.get("/api/reports")
+    def broker_report_list(symbol: str = "") -> JSONResponse:
+        """증권사 리포트 판독(read-only) — 종목 목록 + 미매칭 + 인박스 처리 대기 건수.
+
+        한 번의 요청으로 카드 하나를 다 그린다(종목 섹션 · UNMATCHED 섹션 · '업로드했지만 아직
+        처리 전' 건수). ``symbol`` 이 없으면 종목 섹션은 null 이고 미매칭·대기만 돌려준다.
+        원문 PDF 는 서빙하지 않는다 — 파일명과 보관 경로만 알려주고 열람은 owner 로컬 파일로 한다.
+        """
+        return JSONResponse(broker_reports.snapshot(str(symbol or "").strip() or None))
+
+    @app.get("/api/reports/library")
+    def broker_report_library(limit: int = 30) -> JSONResponse:
+        """자료실(KN-3) — 전 종목·전 종류 문서를 최근 처리순으로. read-only."""
+        return JSONResponse({"ok": True, **broker_reports.library(limit)})
+
+    @app.post("/api/reports/upload")
+    async def broker_report_upload(request: Request, filename: str = "") -> JSONResponse:
+        """리포트 PDF 업로드 — **인박스에 파일만 저장**하고 파싱·요약은 워커가 한다.
+
+        본문은 raw PDF 바이트다(``fetch(url, {method:'POST', body: file})``). multipart 를 쓰지
+        않는 이유는 그것이 ``python-multipart`` 설치를 요구하는데(2026-08-05 실측 미설치) 의존성
+        추가는 대표님 승인 사항이기 때문이다 — 파일 하나를 받는 데 새 의존성을 들이지 않는다.
+
+        검증(크기·PDF 매직바이트·파일명)은 :func:`save_inbox_upload` 한 곳이 소유한다. 저장 =
+        네트워크 0 · 주문 경로 0 · 원문 재배포 0.
+        """
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+            return JSONResponse(
+                {"ok": False,
+                 "error": f"파일이 상한({MAX_UPLOAD_BYTES // 1024 // 1024}MB)을 넘습니다."},
+                status_code=413,
+            )
+        # 헤더는 신뢰하지 않는다(부재·위조 가능) — **스트림을 읽으면서 누적 상한을 건다**.
+        # 전량을 메모리에 올린 뒤 재는 구 코드는 20MB 상한을 선언만 하고 지키지 못했다(교차검수 S2).
+        chunks: list[bytes] = []
+        received = 0
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > MAX_UPLOAD_BYTES:
+                return JSONResponse(
+                    {"ok": False,
+                     "error": (f"파일이 상한({MAX_UPLOAD_BYTES // 1024 // 1024}MB)을 넘어 "
+                               "수신을 중단했습니다.")},
+                    status_code=413,
+                )
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        try:
+            saved = save_inbox_upload(data, filename, inbox_dir=inbox_dir)
+        except BrokerReportIntakeError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": f"인박스 저장 실패: {exc}"[:200]},
+                                status_code=500)
+        return JSONResponse({
+            "ok": True,
+            "saved_as": saved.name,
+            "bytes": len(data),
+            # 처리(텍스트 추출·종목 매칭·요약)는 워커 소관 — "저장됐지만 아직 안 읽혔다"를 숨기지 않는다.
+            "parse": "PENDING_WORKER",
+            "inbox_pending": broker_reports.inbox_pending(),
+        })
+
+    @app.get("/api/portfolio/thesis_prefill")
+    def thesis_prefill_route(symbol: str = "") -> JSONResponse:
+        """QP 목표가 후보 칩(read-only) — 컨센서스·증권사 리포트·기술적 저항·참조 배수.
+
+        **제안일 뿐이다**: 칩을 누르면 입력란이 채워지고, 제출은 사람이 따로 누른다. 소스가 없으면
+        그 칩을 만들지 않고 왜 없는지 말한다(가짜 후보 금지).
+        """
+        code = str(symbol or "").strip()
+        if not code:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        return JSONResponse({
+            "ok": True,
+            **thesis_prefill(code, observe_dir=observe_dir, state_dir=state_dir),
+        })
+
+    @app.post("/api/portfolio/thesis_draft")
+    def thesis_draft_route(body: dict) -> JSONResponse:
+        """QP 논지·무효화 **초안** 생성(로컬 LLM · 버튼 트리거 · 동기).
+
+        동기 호출인 이유: 같은 화면의 조언 경로(``/api/position/manual/advice``)가 이미 같은 형상
+        (버튼 → 로딩 상태 → 결과)으로 검증돼 있어 새 job 종류를 만들 이유가 없다. 폼을 열 때는
+        호출하지 않는다(열자마자 수십 초 대기가 걸리면 폼이 막힌다).
+
+        산출은 텍스트 두 줄이고 **자동 제출은 없다** — 편입 요청은 여전히 사람이 누르는
+        ``POST /api/portfolio/jobs`` 하나뿐이다.
+        """
+        symbol = str(body.get("symbol") or "").strip()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        prefill = thesis_prefill(symbol, observe_dir=observe_dir, state_dir=state_dir)
+        analysis = load_analysis_view(observe_dir, symbol)
+        draft_fn = thesis_draft_fn or generate_thesis_draft
+        try:
+            draft = draft_fn(
+                symbol, analysis=analysis, chips=prefill.get("chips") or (),
+                price=prefill.get("price"), knowledge_root=knowledge_root,
+            )
+        except ThesisDraftUnavailable as exc:
+            return JSONResponse({"ok": False, "symbol": symbol, "error": str(exc)[:300]},
+                                status_code=502)
+        return JSONResponse({"ok": True, "symbol": symbol, **draft.to_dict()})
+
+    @app.get("/api/quotes")
+    def quotes() -> JSONResponse:
+        """QL 시세 판독(read-only) — 워커가 폴한 현재가·전일 대비 + 행별 나이/STALE 판정.
+
+        대시보드는 KIS 를 부르지 않는다(무키 표면 불변). 값이 없으면 사유가 함께 온다 —
+        "시세 없음"을 빈칸으로 강등하지 않는다.
+        """
+        return JSONResponse({"ok": True, **quotes_snapshot(state_dir)})
+
+    @app.post("/api/quote_watch")
+    def quote_watch(body: dict) -> JSONResponse:
+        """"보는 중" 마커 — 분석 화면을 여는 동안 그 종목만 고빈도 폴 대상이 된다(TTL 2분).
+
+        화면을 닫으면 마커가 만료돼 자동으로 기본 폴로 돌아간다(비열람 종목 콜 낭비 0). 이 라우트는
+        파일 하나만 쓰고 시세를 직접 받지 않는다 — 폴은 워커 소관이다.
+        """
+        symbol = str(body.get("symbol") or "").strip()
+        market = str(body.get("market") or "KR").strip().upper()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        try:
+            write_watch_marker(state_dir, symbol, market)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": f"마커 write 실패: {exc}"[:200]},
+                                status_code=500)
+        return JSONResponse({
+            "ok": True, "symbol": symbol, "market": market,
+            # 갱신 주체는 워커다 — "요청은 됐지만 값은 아직"을 숨기지 않는다.
+            "poll": "PENDING_WORKER",
+        })
+
+    @app.get("/api/knowledge")
+    def knowledge_status() -> JSONResponse:
+        """KN-2 지식 현황(read-only) — kind 별 건수·커버 종목/섹터·최근 등록.
+
+        생산자는 분석 워커(리포트·전략 제안 처리 시 자동 축적)이고 이 라우트는 디스크를 읽기만
+        한다. 지식은 advisor **프롬프트 자료**로 쓰이며 여기서 어떤 판단도 만들지 않는다.
+        """
+        return JSONResponse({"ok": True, **knowledge_summary(knowledge_root)})
+
+    @app.get("/api/strategy_proposals")
+    def strategy_proposal_list() -> JSONResponse:
+        """KN-1 전략 제안 목록(read-only) — 신규/변형 · 이미 있음 · 결정 완료로 나눠 투영."""
+        return JSONResponse({"ok": True, **proposals_snapshot(observe_dir)})
+
+    @app.post("/api/strategy_proposals/decision")
+    def strategy_proposal_decision(body: dict) -> JSONResponse:
+        """owner 채택/기각 기록. **구현 착수가 아니다** — 제안 파일의 status 만 바꾼다.
+
+        채택(ADOPT)은 "다음 세션에서 Claude 에게 구현을 지시할 대상"이라는 표시이고, 이 라우트는
+        엔진·검색식·playbook 어디에도 쓰지 않는다(전략 어휘 신설 = 사람 검수를 거친 코드 변경뿐).
+        기각(REJECT)은 사유가 필수다 — 왜 버렸는지가 남아야 같은 제안이 다시 올라왔을 때 판단이 선다.
+
+        원장이 아니라 제안 기록이라 worker 단일 writer 규율 밖이다(근거 = 저장소 모듈 도크스트링:
+        워커는 새 파일 생성만·데스크는 status 만 수정 → 겹치는 필드 0).
+        """
+        proposal_id = str(body.get("proposal_id") or "").strip()
+        decision = str(body.get("decision") or body.get("action") or "").strip().upper()
+        if not proposal_id:
+            return JSONResponse({"ok": False, "error": "proposal_id required"}, status_code=400)
+        try:
+            updated = apply_decision(
+                observe_dir, proposal_id, decision=decision,
+                reason=body.get("reason"), actor="desk",
+            )
+        except StrategyProposalStoreError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": f"제안 기록 저장 실패: {exc}"[:200]},
+                                status_code=500)
+        return JSONResponse({
+            "ok": True,
+            "proposal_id": updated.proposal_id,
+            "status": updated.status,
+            "decided_at": updated.decided_at,
+            "decision_reason": updated.decision_reason,
+            # 채택 = 표시일 뿐이라는 사실을 응답에도 싣는다(화면 문구와 같은 소스).
+            "implementation": "NOT_STARTED — 다음 세션에서 Claude 에게 구현을 지시하세요",
+        })
+
+    @app.post("/api/portfolio/jobs")
+    def portfolio_admission_job(body: dict) -> JSONResponse:
+        """KP-3b 포트폴리오 **편입/재목표/제거 요청** — portfolio_admission_jobs/ PENDING 마커만 write.
+
+        대시보드는 목표 원장(``portfolio_targets.json``·``portfolio_events.jsonl``)에 **쓰지 않는다**:
+        원장 writer 는 워커(``scripts/ops/stock_analysis_worker.py``) 하나뿐이고, 그래서 read-modify-
+        write 의 revision 가드가 2-writer TOCTOU 로 뚫릴 여지가 구조적으로 없다. 여기 라우트는
+        ``/api/stock/analyze`` 와 같은 형상이다(요청 마커 생성 → 워커가 처리 → 화면이 폴링).
+
+        body: ``{kind: "ADMIT"|"RETARGET"|"REMOVE", symbol, analysis_revision?, reason_codes?,
+        target_weight_frac?(RETARGET 필수), exit_thesis?(ADMIT 필수)}``. 검증은 job 계약이 하고
+        실패는 사유 그대로 400 이다(조용한 기본값 대체 금지).
+
+        ``exit_thesis`` = KP-5a 편입 계획 ``{target_price_krw, target_action, thesis_note,
+        invalidation_note, review_horizon_days?}``. **ADMIT 은 이것 없이 통과하지 못한다** — 계획된
+        익절만 허용되는 매도 규율(§운용 철학 재정의 2항)의 입력 지점이고, 이 라우트는 기본값을
+        지어내지 않는다(계획은 사람이 적는 것이지 서버가 채우는 값이 아니다).
+
+        비중 규율: **편입 비중·sleeve 는 서버 기본값(CORE·4%)이고 요청이 고르지 못한다**(동일가중
+        1/25). 그것을 바꾸는 유일한 경로가 ``RETARGET`` 이고 owner 재량 조정용이다 — 그래서
+        ``target_weight_frac`` 은 이 kind 에서만 읽는다(ADMIT 에 실어 보내도 무시가 아니라 애초에
+        전달되지 않는다). 증액/감축 방향 선언은 job 계약 소관(``analysis_revision`` 유무)이고
+        실제 방향과의 대조는 원장을 읽는 워커가 한다.
+        """
+        symbol = str(body.get("symbol") or "").strip()
+        kind = str(body.get("kind") or "").strip().upper()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        if kind not in {"ADMIT", "RETARGET", "REMOVE"}:
+            return JSONResponse(
+                {"ok": False, "error": "kind must be ADMIT, RETARGET or REMOVE"},
+                status_code=400,
+            )
+        raw_reasons = body.get("reason_codes")
+        if raw_reasons is None:
+            raw_reasons = body.get("reason")
+        if isinstance(raw_reasons, str):
+            reasons: tuple[str, ...] | None = (raw_reasons,) if raw_reasons.strip() else None
+        elif isinstance(raw_reasons, list):
+            reasons = tuple(str(item) for item in raw_reasons)
+        elif raw_reasons is None:
+            reasons = None
+        else:
+            return JSONResponse({"ok": False, "error": "reason_codes must be a string or array"},
+                                status_code=400)
+        revision = body.get("analysis_revision")
+        weight: float | None = None
+        if kind == "RETARGET":
+            raw_weight = body.get("target_weight_frac")
+            if isinstance(raw_weight, bool) or not isinstance(raw_weight, (int, float)):
+                return JSONResponse(
+                    {"ok": False,
+                     "error": "RETARGET requires a numeric target_weight_frac (총자본 대비 비율)"},
+                    status_code=400,
+                )
+            weight = float(raw_weight)
+        raw_thesis = body.get("exit_thesis")
+        thesis: ExitThesis | None = None
+        if raw_thesis is not None:
+            if not isinstance(raw_thesis, dict):
+                return JSONResponse(
+                    {"ok": False, "error": "exit_thesis must be an object"}, status_code=400,
+                )
+            try:
+                # 계약이 유일한 검증자다 — 라우트가 값을 다듬거나 기본값을 채우면 화면이 보낸 계획과
+                # 원장에 남는 계획이 달라진다.
+                thesis = ExitThesis.from_dict(raw_thesis)
+            except PortfolioLedgerError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+        try:
+            job = submit_portfolio_admission(
+                state_dir,
+                kind=kind,
+                symbol=symbol,
+                actor="desk",
+                analysis_revision=None if revision is None else str(revision),
+                reason_codes=reasons,
+                # ADMIT/REMOVE 는 None 그대로 = 서버 기본값(4%)·제거(정의상 0). 요청이 편입 비중을
+                # 고르는 경로는 열지 않는다(동일가중 규율 — 위 docstring).
+                target_weight_frac=weight,
+                exit_thesis=thesis,
+            )
+        except (PortfolioAdmissionJobError, ValueError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": f"요청 마커 write 실패: {exc}"[:200]},
+                                status_code=500)
+        return JSONResponse({
+            "ok": True,
+            "request_id": job.request_id,
+            "kind": job.kind.value,
+            "symbol": job.symbol,
+            "status": job.status.value,
+            "target_weight_frac": job.target_weight_frac,
+            "reason_codes": list(job.reason_codes),
+            # 접수된 계획을 그대로 되돌려준다 — 화면이 "무엇이 저장됐나"를 자기 입력이 아니라 응답으로
+            # 확인한다(정규화·거부 없이 통과했는지가 여기서 보인다).
+            "exit_thesis": None if job.exit_thesis is None else job.exit_thesis.to_dict(),
+            # 원장 반영은 워커 소관 — "요청은 저장됐지만 목표는 아직"을 숨기지 않는다.
+            "ledger_apply": "PENDING_WORKER",
+        })
+
     return app
 
 
@@ -400,16 +1729,45 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     surface_snapshot = (
         settings.get("DASHBOARD_SURFACE_SNAPSHOT", DEFAULT_SURFACE_SNAPSHOT) or DEFAULT_SURFACE_SNAPSHOT
     )
+    # US producer와 같은 계층 루트가 권위다. 구 dashboard 전용 override는 명시된 경우만 우선하고,
+    # 평상시에는 US_DATA_OBSERVE_DIR/candidates를 따라 producer-reader split을 막는다.
+    us_observe_root = settings.get("US_DATA_OBSERVE_DIR", "data/us/observe") or "data/us/observe"
     us_candidates = (
-        settings.get("US_DASHBOARD_CANDIDATES_DIR", DEFAULT_US_CANDIDATES_DIR)
-        or DEFAULT_US_CANDIDATES_DIR
+        settings.get("US_DASHBOARD_CANDIDATES_DIR")
+        or str(Path(us_observe_root) / "candidates")
     )
     us_ledger = settings.get("US_DASHBOARD_LEDGER_DIR", DEFAULT_US_LEDGER_DIR) or DEFAULT_US_LEDGER_DIR
     us_state = settings.get("US_DASHBOARD_STATE_DIR", DEFAULT_US_STATE_DIR) or DEFAULT_US_STATE_DIR
+    # 자본곡선 원장은 producer(trade.infra.runner._resolve_equity_curve_paths)와 같은 env 해석으로
+    # 푼다 — DATA_LEARNING_DIR 이 설정된 환경에서 화면만 기본 경로를 읽어 "원장 없음"이 되는 분기 차단.
+    equity_curve = equity_curve_path(resolve_learning_dir(settings), mode="counterfactual")
+    # SC-2 스크린(observe 계층)·forward 리포트(learning 계층)도 같은 계층-루트 해석을 쓴다 —
+    # producer(scripts/run_core_screen.py)와 화면이 다른 루트를 보면 "스크린 없음"이 된다.
+    observe_root = resolve_observe_dir(settings)
+    learning_root = resolve_learning_dir(settings)
+    # 증권사 리포트 인박스 — **워커와 같은 해석기**를 쓴다(데스크가 넣은 PDF 를 워커가 집어 가야
+    # 기능이 성립한다. 한쪽만 오버라이드를 적용하면 업로드가 영영 처리되지 않는다).
+    inbox_root = resolve_inbox_dir(settings)
+    # 지식 베이스도 같은 해석기 — 워커가 쌓고 러너 해석·데스크 조언이 읽는다(경로가 갈리면
+    # 쌓인 지식이 판단에 안 들어간다).
+    knowledge_root = resolve_knowledge_dir(settings)
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
+    # 키워드 호출 — 인자 하나가 새로 끼면 위치 인자가 조용히 밀려 다른 경로를 읽는다(§3-J).
     app = create_app(
-        state_dir, log_dir, verdict_dir, candidates_dir, improvement_dir,
-        surface_snapshot, us_candidates, us_ledger, us_state,
+        state_dir,
+        log_dir,
+        verdict_dir=verdict_dir,
+        candidates_dir=candidates_dir,
+        improvement_dir=improvement_dir,
+        surface_snapshot_path=surface_snapshot,
+        equity_curve_path=equity_curve,
+        us_candidates_dir=us_candidates,
+        us_ledger_dir=us_ledger,
+        us_state_dir=us_state,
+        observe_dir=observe_root,
+        learning_dir=learning_root,
+        inbox_dir=inbox_root,
+        knowledge_root=knowledge_root,
     )
     uvicorn.run(app, host="127.0.0.1", port=port)
 

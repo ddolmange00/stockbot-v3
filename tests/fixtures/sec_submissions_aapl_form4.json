@@ -1,0 +1,12 @@
+{
+  "cik": "0000320193",
+  "name": "Apple Inc.",
+  "filings": {
+    "recent": {
+      "accessionNumber": ["0000320193-26-000010", "0000320193-26-000009", "0000320193-26-000008"],
+      "filingDate": ["2026-01-30", "2026-01-29", "2026-01-28"],
+      "form": ["4", "4", "8-K"],
+      "primaryDocument": ["ownership.xml", "older.xml", "form8-k.htm"]
+    }
+  }
+}

@@ -1,6 +1,7 @@
 """Time utilities — timezone-aware helpers."""
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -9,6 +10,9 @@ from trade.shared.market_session import (
 )
 from trade.shared.market_session import (
     KR_CONTINUOUS_OPEN as _KR_CONTINUOUS_OPEN,
+)
+from trade.shared.market_session import (
+    KR_MANAGE_SESSION_END as _KR_MANAGE_SESSION_END,
 )
 from trade.shared.market_session import TradingDayCalendar
 
@@ -59,9 +63,10 @@ def is_kr_continuous_session(
 
     ENTRY GATE ONLY. New entries are placed only during continuous competitive matching;
     the pre-open (08:30-09:00) and closing (15:20-15:30) single-price call auctions are
-    excluded. Exits must NEVER be time-gated by this — a protective (synthetic) stop has
-    to act regardless of session (the loop's EXIT-always-allowed invariant) — so the loop
-    applies this predicate to entries only.
+    excluded. Exits are NEVER gated by this narrow window — but they ARE bounded by the
+    wider ``is_kr_manage_session`` window (SH-10, 2026-08-03 자정 오청산 수리): within a
+    session a protective stop always acts, while a fully-closed market has no prints to
+    fill against, so no exit (or any manage mutation) may execute there.
 
     `dt` defaults to now (UTC); if given it must be timezone-aware (a UTC instant is
     converted to KST first). A naive datetime raises rather than guessing a zone — an
@@ -83,6 +88,43 @@ def is_kr_continuous_session(
     if calendar is not None and calendar.is_open_day(local.strftime("%Y%m%d")) is False:
         return False
     return _KR_CONTINUOUS_OPEN <= local.time() < _KR_CONTINUOUS_CLOSE
+
+
+def is_kr_manage_session(
+    dt: datetime | None = None, *, calendar: TradingDayCalendar | None = None
+) -> bool:
+    """True if `dt` is within the KR manage/exit observation window (거래일 09:00-15:40 KST).
+
+    SH-10(2026-08-03 자정 오청산 수리): 이 시스템이 집행 대상으로 삼는 세션(정규장 = 접속매매 +
+    마감 동시호가 + 마감 print 관측 마진 10분)에만 포지션 관리·청산·bars_held 세션 집계가 허용된다.
+    창 밖에서 관리판정이 돌면 ①달력 자정마다 유령 거래일이 bars_held 에 가산되고(439960·332570
+    자정 TIME_STOP 실사고) ②실계좌 운용이 하지 않을 체결을 shadow 가 날조한다(충실도 위반).
+    ⚠️ 근거는 "장외 가격 동결"이 아니라 "정규장만 거래한다"는 운용 정책이다 — 15:40 이후에도
+    NXT 시간외(15:40-20:00)·KRX 시간외 단일가(16:00-18:00) print 는 실존한다(그 위 체결은 정책 밖).
+    진입 게이트(``is_kr_continuous_session``, 09:00-15:20)보다 넓은 상위집합이라, 이 창이 닫히면
+    진입 창도 반드시 닫혀 있다.
+
+    시그니처·타임존·휴장 달력 의미론은 ``is_kr_continuous_session`` 과 동일: naive datetime 은
+    ValueError, calendar.is_open_day False 만 휴장 확정(None=모름 → 요일-only fallback, 원칙 A).
+    단 달력 **조회 예외**는 여기서 흡수한다(모름과 동급 = 요일-only fallback + warning): 이 술어는
+    ShadowBook 관리 게이트에 직접 꽂혀 있어, 전파하면 예외 달력(XkrxHolidayCalendar 등) 주입 시
+    매 관리 틱이 죽어 그 세션 전체의 스톱 관리가 침묵 소실된다(적대검수 S3 latent coupling).
+    """
+    if dt is not None and dt.tzinfo is None:
+        raise ValueError("is_kr_manage_session requires a timezone-aware datetime")
+    base = dt if dt is not None else utc_now()
+    local = base.astimezone(ZoneInfo(MARKET_TIMEZONES["KR"]))
+    if local.weekday() >= 5:  # 토(5)·일(6): 세션 없음
+        return False
+    if calendar is not None:
+        try:
+            if calendar.is_open_day(local.strftime("%Y%m%d")) is False:
+                return False
+        except Exception as exc:  # 조회 실패 = 모름(요일-only) — 관리 게이트를 예외로 죽이지 않는다
+            logging.getLogger(__name__).warning(
+                "manage_session_calendar_check_failed", extra={"error": repr(exc)[:120]}
+            )
+    return _KR_CONTINUOUS_OPEN <= local.time() < _KR_MANAGE_SESSION_END
 
 
 def is_expired(expires_at_iso: str, now: datetime | None = None) -> bool:

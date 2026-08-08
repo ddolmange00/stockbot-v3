@@ -43,6 +43,20 @@ def test_resolve_state_dir_runner_surface_parity_on_empty():
     assert surface_main.resolve_state_dir is resolve_state_dir
 
 
+def test_surface_export_state_root_uses_the_ssot_resolver():
+    """SC-0(2026-08-04 §3-K 마감): 표면 스냅샷 producer 가 state 루트를 **리터럴로 재해석하지 않는다**.
+
+    구 결함 = surface_export 가 ``settings.get("DATA_STATE_DIR", ...)`` 를 네 자리에서 각자 읽어,
+    리졸버가 고친 해석(빈문자→기본)을 이 모듈만 따로 들고 있었다. 심볼 배선(is-동일성)만으로는
+    "import 만 하고 리터럴을 계속 쓰는" 회귀를 못 잡으므로 모듈 소스에 리터럴 재해석이 0 인 것까지
+    함께 잠근다(러너·루프들의 리터럴은 이 함수의 소관이 아니다 — 그쪽은 자기 계약으로 잠긴다)."""
+    import trade.infra.surface_export as surface_export
+
+    assert surface_export.resolve_state_dir is resolve_state_dir
+    source = Path(surface_export.__file__).read_text(encoding="utf-8")
+    assert 'settings.get("DATA_STATE_DIR"' not in source
+
+
 def test_resolve_observe_dir_normal_value():
     settings = Settings({"DATA_OBSERVE_DIR": "/srv/bot/observe"}, "test")
     assert resolve_observe_dir(settings) == Path("/srv/bot/observe")

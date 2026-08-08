@@ -195,3 +195,101 @@ def test_calendar_dates_oldest_first_inclusive():
 def test_empty_submarkets_rejected(tmp_path):
     with pytest.raises(ValueError):
         MarketOhlcvCache(tmp_path, [])
+
+
+# ── SC-2 오프라인 판독(load_cached_trading_days) ────────────────────────────────
+# 장외 배치(core 스크린·forward 측정)가 KRX 로그인 없이 같은 캐시를 소비하는 진입점.
+
+
+def test_load_cached_trading_days_reads_disk_without_any_fetch(tmp_path):
+    data = {
+        ("20260101", "KOSPI"): {"A": _row("A", 10.0)},
+        ("20260102", "KOSPI"): {"A": _row("A", 11.0)},
+    }
+    fetch = _FakeFetch(data)
+    MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch).warm(["20260101", "20260102"])
+
+    offline_fetch = _FakeFetch({})
+    offline = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=offline_fetch)
+    calendar = offline.load_cached_trading_days()
+
+    assert calendar == ["20260101", "20260102"]      # 오름차순
+    assert offline_fetch.calls == []                  # fetch 0 — 네트워크 무접촉
+    assert [b.close for b in offline.history_fetch("20260101", "20260102", "A")] == [10.0, 11.0]
+
+
+def test_load_cached_trading_days_skips_non_trading_days_and_honours_limit(tmp_path):
+    data = {
+        ("20260101", "KOSPI"): {"A": _row("A", 10.0)},
+        ("20260102", "KOSPI"): {},                     # 확인된 비거래일(빈 캐시)
+        ("20260103", "KOSPI"): {"A": _row("A", 12.0)},
+        ("20260104", "KOSPI"): {"A": _row("A", 13.0)},
+    }
+    fetch = _FakeFetch(data)
+    dates = ["20260101", "20260102", "20260103", "20260104"]
+    MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch).warm(dates)
+
+    offline = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+    assert offline.load_cached_trading_days() == ["20260101", "20260103", "20260104"]
+
+    limited = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+    assert limited.load_cached_trading_days(limit=2) == ["20260103", "20260104"]  # 최신 우선
+
+
+def test_load_cached_trading_days_respects_end_date(tmp_path):
+    data = {
+        ("20260101", "KOSPI"): {"A": _row("A", 10.0)},
+        ("20260103", "KOSPI"): {"A": _row("A", 12.0)},
+    }
+    fetch = _FakeFetch(data)
+    MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch).warm(["20260101", "20260103"])
+
+    offline = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+    assert offline.load_cached_trading_days(end_date="20260102") == ["20260101"]
+
+
+def test_load_cached_trading_days_on_empty_dir_is_empty_not_error(tmp_path):
+    cache = MarketOhlcvCache(tmp_path / "absent", ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+    assert cache.load_cached_trading_days() == []
+
+
+# ── CA 가드 대칭(2026-08-04 수리) — 합법 하한가는 corporate action 이 아니다 ──────
+# 구 하한 임계 1/1.31(-23.7%)은 **합법 -30% 하한가**를 분할로 오판해 그 종목의 12개월 이력을
+# 통째로 지웠다. 지워지는 대상이 "크게 떨어진 종목"뿐이라 표본에 패자 소멸 편향이 생겼다.
+
+
+def test_legal_limit_down_is_not_treated_as_a_corporate_action(tmp_path):
+    data = {
+        ("20260101", "KOSPI"): {"A": _row("A", 100.0)},
+        ("20260102", "KOSPI"): {"A": _row("A", 70.0)},   # -30% 하한가(합법)
+        ("20260103", "KOSPI"): {"A": _row("A", 72.0)},
+    }
+    fetch = _FakeFetch(data)
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch)
+    cache.warm(["20260101", "20260102", "20260103"])
+    bars = cache.history_fetch("20260101", "20260103", "A")
+    assert len(bars) == 3, "합법 하한가 종목이 지워지면 패자만 사라지는 표본 편향이 생긴다"
+
+
+def test_drop_beyond_the_limit_is_still_flagged_as_a_corporate_action(tmp_path):
+    data = {
+        ("20260101", "KOSPI"): {"A": _row("A", 100.0)},
+        ("20260102", "KOSPI"): {"A": _row("A", 50.0)},   # -50% = 제한폭 밖 → 액면분할 등
+        ("20260103", "KOSPI"): {"A": _row("A", 51.0)},
+    }
+    fetch = _FakeFetch(data)
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch)
+    cache.warm(["20260101", "20260102", "20260103"])
+    assert cache.history_fetch("20260101", "20260103", "A") == ()
+
+
+def test_up_and_down_thresholds_are_symmetric(tmp_path):
+    """상·하한이 같은 제한폭(±31%)을 표현한다 — 한쪽만 조이면 그 방향 종목만 표본에서 빠진다."""
+    from trade.observe.providers.krx_ohlcv_cache import (
+        _KR_DAILY_LIMIT_DOWN_RATIO,
+        _KR_DAILY_LIMIT_UP_RATIO,
+    )
+
+    assert pytest.approx(1.31) == _KR_DAILY_LIMIT_UP_RATIO
+    assert pytest.approx(0.69) == _KR_DAILY_LIMIT_DOWN_RATIO
+    assert pytest.approx(1.0 - _KR_DAILY_LIMIT_DOWN_RATIO) == _KR_DAILY_LIMIT_UP_RATIO - 1.0

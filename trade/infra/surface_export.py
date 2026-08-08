@@ -32,29 +32,96 @@ read-only — 주문/리스크/정책 변경 0. export 전용.
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
+import json
 import math
+import os
+import re
+import sys
 import time as _time
-from datetime import datetime
+from collections.abc import Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, fields
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from trade.application.analysis_context import (
+    ANALYSIS_CONTEXT_SCHEMA,
+    AnalysisContextSources,
+    build_analysis_context,
+    build_us_peer_context,
+    load_analysis_context_sources,
+)
+from trade.application.analyze_symbol import build_full_analysis_view, build_quick_analysis_view
+from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
+from trade.application.build_auto_detail import (
+    build_auto_detail,
+    build_auto_section,
+    build_evaluation_event_sections,
+)
+from trade.application.build_instrument_workspace import build_instrument_workspace_section
+from trade.application.build_trade_timeline import build_trade_timeline
+from trade.application.build_trading_scenario_view import (
+    build_trading_scenario_views_section,
+)
+from trade.application.chart_series_store import ChartSeriesStore
+from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.application.evaluate_scenarios_jobs import ScenarioEvaluationJobStore
+from trade.application.explain_snapshot import ExplanationStore
+from trade.application.market_brief_store import MarketBriefStore
+from trade.application.nominate_candidate import ScenarioEvaluationStore
+from trade.application.quote_poll import quote_marks_snapshot
+from trade.application.review_external_position import review_external_position
+from trade.application.run_experiment import ExperimentStore
 from trade.entry.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
+from trade.infra.external_position_annotations import ExternalPositionAnnotationStore
+from trade.infra.runtime.control_requests import RuntimeControlStore
 from trade.infra.runtime.heartbeat import heartbeat_age_seconds, read_heartbeat
+from trade.infra.runtime.idle_policy import kr_session_open, us_session_open
 from trade.infra.runtime.run_mode import RunMode, resolve_partition
+from trade.infra.runtime.runtime_manifest import read_runtime_manifest
+from trade.infra.surface_command_receipts import (
+    CommandReceiptStatus,
+    SurfaceCommandReceiptStore,
+)
+from trade.learn.exit_attribution import build_closed_trades, read_trade_events_span
 from trade.manage.models import Position, PositionState
 from trade.manage.position_store import RuntimeStateStore, StateStoreError
 from trade.risk.kill_switch import read_active as read_kill_active
 from trade.risk.kill_switch import read_pause_active
+from trade.shared.contracts.candidate_schema import KeyLevels
 from trade.shared.contracts.dashboard_state import PositionView
+from trade.shared.contracts.external_broker_snapshot import (
+    ExternalBrokerContractError,
+    ExternalBrokerSnapshot,
+    ExternalPosition,
+)
+from trade.shared.contracts.instrument_evidence import (
+    EvidenceContractError,
+    parse_candidate_evidence,
+    parse_scan_run_evidence,
+)
+from trade.shared.contracts.market_brief import BriefKind
+from trade.shared.contracts.scenario_match import (
+    ScenarioMatchContractError,
+    parse_scenario_match_set,
+)
+from trade.shared.market_freshness import MARK_STALE_AFTER_SECONDS
 from trade.shared.paths import (
     DATA_LEDGER_DIR,
-    DATA_STATE_DIR,
     candidates_dir,
+    external_broker_snapshot_path,
+    external_position_annotations_path,
     intake_summary_path,
     marks_path,
     resolve_observe_dir,
+    resolve_state_dir,
+    scan_markers_dir,
     scenario_queue_path,
+    sector_flow_snapshot_path,
     sector_rs_snapshot_path,
     surface_snapshot_path,
     watch_marks_path,
@@ -69,8 +136,9 @@ from trade.shared.utils.atomic_json import (
     write_json,
 )
 from trade.shared.utils.logging import get_logger
+from trade.shared.utils.provenance import current_git_sha
+from trade.shared.utils.time_utils import market_trading_date, utc_now, utc_now_iso
 from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
-from trade.shared.utils.time_utils import utc_now, utc_now_iso
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.scenario_template import TEMPLATE_BY_ID
 from trade.strategy.strategy_spec import (
@@ -79,21 +147,120 @@ from trade.strategy.strategy_spec import (
     select_primary_playbook,
 )
 from trade.strategy.trade_plan import resolve_target_policy
-from trade.strategy.watchlist import WatchlistCurationStore, WatchlistStoreError
+from trade.strategy.watchlist import (
+    REALTIME_SEED_TAG,
+    WATCHLIST_SEED_TAG,
+    WatchlistCurationStore,
+    WatchlistStoreError,
+)
 
 log = get_logger(__name__)
 
 SURFACE_SNAPSHOT_SCHEMA = "surface_snapshot.v1"
+SURFACE_PRODUCER = "trade.infra.surface_export"
+EXTERNAL_BROKER_STALE_AFTER_SECONDS = 300.0
+
+_SURFACE_SECTION_KEYS = (
+    "system", "performance", "positions", "scenarios", "auto", "watchlist",
+    "candidates", "analysis_jobs", "scenario_evaluation_jobs", "company_analysis",
+    "instrument_workspaces",
+    "trading_scenario_views", "experiments", "explanations", "chart_series",
+    "command_receipts", "market_briefs", "sector_rs", "sector_flow", "market_flows", "intake_funnel",
+    "us_market", "kr_index_live", "kr_night_live", "benchmark_race", "macro_kr", "customs_trade",
+    "kr_earnings",
+    "interpretation",
+)
+
+
+def _section_health(section: dict[str, Any]) -> tuple[str, str | None]:
+    """Map heterogeneous producer status to the small operator health vocabulary."""
+    status = str(section.get("status") or "").strip().upper()
+    freshness = str(section.get("freshness") or "").strip().upper()
+    error = section.get("error")
+    errors = section.get("errors")
+    has_errors = bool(error) or (isinstance(errors, list) and bool(errors))
+    has_rows = any(
+        isinstance(section.get(key), list) and bool(section.get(key))
+        for key in ("rows", "items", "top", "watching", "entered")
+    )
+    if has_errors:
+        return "BROKEN", "SECTION_PARTIAL_ERROR" if has_rows else "SECTION_ERROR"
+    if status in {"BROKEN", "ERROR", "FAILED", "PERMISSION_DENIED"}:
+        code = "PERMISSION_DENIED" if status == "PERMISSION_DENIED" else "SECTION_ERROR"
+        return "BROKEN", code
+    if status == "PARTIAL":
+        return "PARTIAL", None
+    if status in {"PENDING", "EMPTY"}:
+        return status, None
+    if freshness == "STALE" or status == "STALE":
+        return "STALE", None
+    # NOT_CONFIGURED = 자격증명 미배선(예: macro_kr 의 BOK_API_KEY 미설정). 데이터 오류가 아니라
+    # "아직 켤 수 없는 축"이므로 UNSUPPORTED 로 읽는다 — 이 목록에 없으면 LIVE 로 떨어져 화면이
+    # "정상 관측 중"이라 거짓말한다.
+    if status in {"UNSUPPORTED", "NOT_SUPPORTED", "NOT_WIRED", "NOT_REQUESTED", "NOT_CONFIGURED"}:
+        return "UNSUPPORTED", "SECTION_UNSUPPORTED"
+    return "LIVE", None
+
+
+def _section_as_of(section: dict[str, Any], snapshot_cutoff: str) -> str:
+    for key in (
+        "as_of", "asof", "fetched_at_utc", "created_at_utc", "updated_at_utc",
+        "data_cutoff", "pit_cutoff",
+    ):
+        value = section.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    # This is the durable-read cutoff, not a claim that every upstream fact was refreshed then.
+    return snapshot_cutoff
+
+
+def _finalize_surface_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Add an additive v1 metadata envelope without rewriting section payloads."""
+    # Re-finalization is required after embedding a newly archived MarketBrief.  Never hash the
+    # previous identity into the next identity; all other derived fields are deterministically
+    # overwritten below.
+    snapshot.pop("snapshot_id", None)
+    cutoff = str(snapshot["generated_at_utc"])
+    health_index: dict[str, str] = {}
+    for name in _SURFACE_SECTION_KEYS:
+        section = snapshot.get(name)
+        if not isinstance(section, dict):
+            continue
+        health, derived_error_code = _section_health(section)
+        source = section.get("source") or section.get("provider") or SURFACE_PRODUCER
+        section["health"] = health
+        section["source"] = source
+        section["as_of"] = _section_as_of(section, cutoff)
+        section.setdefault("blank_reason", None)
+        section["error_code"] = section.get("error_code") or derived_error_code
+        health_index[name] = health
+
+    snapshot["producer_revision"] = f"git:{current_git_sha() or 'unavailable'}"
+    snapshot["source_as_of"] = cutoff
+    snapshot["section_health"] = health_index
+    canonical = json.dumps(
+        snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    snapshot["snapshot_id"] = "surface_" + hashlib.sha256(canonical).hexdigest()[:24]
+    return snapshot
 
 # 반사실(shadow) book 영속 파일명. SSOT = trade.infra.runtime.shadow_lifecycle._BOOK_FILENAME
 # (사설 상수라 import 하지 않고 로컬 사본 유지 — drift 는 test_surface_export.py 의 가드가 강제).
 SHADOW_BOOK_FILENAME = "shadow_book.json"
 
-# heartbeat liveness 임계(초): 이보다 오래된 heartbeat = loop 사망 추정. 러너 export 주기(기본 10s)의
-# 몇 배 여유 — 잠깐의 tick 지연을 사망으로 오판하지 않게(관측 전용·trade-inert).
+# heartbeat liveness 임계(초): 이보다 오래된 heartbeat = loop 사망 추정. 러너 export 주기(기본 10s ·
+# 세션 인지 절전 중 60s = runner._IDLE_SURFACE_EXPORT_SEC)보다 길게 — 잠깐의 tick 지연을 사망으로
+# 오판하지 않게(관측 전용·trade-inert). 절전 중에도 관측 루프가 30s 슬라이스마다 heartbeat 를 찍으므로
+# (observe_loop._IDLE_HEARTBEAT_SLICE_SEC) 이 임계는 절전과 무관하게 유지된다.
 _HEARTBEAT_ALIVE_MAX_AGE_SEC = 90.0
 # 후보 요약에 실을 상위 종목 수(표면 상단 미리보기 — 전체 랭킹은 candidate 파일 직독 소관).
 _CANDIDATE_TOP_N = 20
+
+# key_levels 투영 화이트리스트 = KeyLevels 계약(trade.shared.contracts.candidate_schema)의 필드 그 자체.
+# 필드명을 여기 손으로 복제하지 않는다 — 계약에 레벨이 추가되면(멀티TF·VP·매물대 선례처럼) 표면 투영이
+# 자동으로 따라가고, 계약에 없는 키(구파일 잔재·오염)는 통과하지 못한다(화이트리스트 불변). 계약 순서를
+# 고정 순서로 써서 파일의 키 순서와 무관하게 결정적 투영을 낸다.
+_KEY_LEVEL_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(KeyLevels))
 
 # 스캐너 신선도 임계(분) — 스캐너(v3_discord)는 이 스냅샷에 heartbeat 를 싣지 않으므로 candidate 파일의
 # created_at age 로 "가동/정지"를 단언하지 않고 색 힌트만 낸다(관측 가능한 사실만). scan_reader 에서 승계.
@@ -110,7 +277,7 @@ _TP1_DONE_STATES = frozenset({PositionState.TP1_LOCKED, PositionState.RUNNER})
 # 라이브가 마크(marks.json) 신선도 임계(분): 이보다 오래된 관측가 = "stale"(라이브 위장 방지·정직 표시).
 # observe 루프는 활성 후보를 매 패스(수십초~1분) 재관측하므로, 마크가 이 임계를 넘으면 루프 정지/해당
 # 심볼 폴링 이탈로 본다(관측 전용·색 힌트만 — 진입 게이트와 무관).
-_MARK_STALE_MAX_MIN = 5.0
+_MARK_STALE_MAX_MIN = MARK_STALE_AFTER_SECONDS / 60.0
 
 # 계획 stop(시나리오 rec.stop) vs 실행 stop(active_sl=resolve_stop_source_level+트레일) 괴리율(%) 강조 임계.
 # 롱 raise-only 불변식 하에 트레일이 오르면 실행 stop >= 계획 stop 이라 양의 괴리는 정상(정보), 음의 괴리
@@ -133,6 +300,25 @@ def _situation_target(spec: Any, template_id: Any) -> tuple[str | None, str | No
 
 def _resolve_trade_mode(settings: Any) -> str:
     return (settings.get("TRADE_MODE", "shadow") or "shadow").strip().lower()
+
+
+def _project_order_capability(
+    settings: Any, *, mode: str, env: str
+) -> dict[str, str]:
+    """Project only the redacted order-gate verdict; never expose credentials or account data."""
+    if mode != "live":
+        return {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
+    if env != "prod":
+        return {"status": "DENIED", "reason": "KIS_ENV_NOT_PROD"}
+    try:
+        enabled = settings.get_bool("ENABLE_TRADING")
+    except (TypeError, ValueError):
+        return {"status": "DENIED", "reason": "ENABLE_TRADING_INVALID"}
+    if not enabled:
+        return {"status": "DISABLED", "reason": "ENABLE_TRADING_FALSE"}
+    if settings.get("CONFIRM_LIVE_TRADING", "") != "YES_I_UNDERSTAND":
+        return {"status": "DENIED", "reason": "LIVE_CONFIRMATION_MISSING"}
+    return {"status": "ENABLED", "reason": "LIVE_GATES_ENABLED"}
 
 
 def _resolve_run_mode(settings: Any, trade_mode: str) -> RunMode:
@@ -202,6 +388,24 @@ def _position_view_dict(p: Position) -> dict[str, Any]:
     ).to_dict()
     view["situation"] = situation
     view["target_policy"] = target_policy
+    view["originating_scenario_id"] = p.originating_scenario_id
+    view["originating_scenario_revision"] = p.originating_scenario_revision
+    view["bar_revision"] = p.bar_revision
+    view["actual_avg_entry"] = p.entry_price
+    view["journal_trade_id"] = p.journal_trade_id
+    view["qty_initial"] = p.qty_initial
+    view["qty_open"] = p.qty_open
+    view["qty_added_total"] = p.qty_added_total
+    view["per_share_risk"] = p.per_share_risk
+    view["initial_stop"] = p.initial_stop
+    view["total_1r_frozen"] = (
+        p.total_1r_frozen
+        if p.total_1r_frozen is not None
+        else p.qty_initial * p.per_share_risk
+    )
+    view["ownership"] = "BOT_SHADOW"
+    view["execution_authority"] = "SHADOW_ONLY"
+    view["pending_effects"] = []
     return view
 
 
@@ -210,10 +414,258 @@ def build_positions_section(positions: list[Position]) -> dict[str, Any]:
     rows = [_position_view_dict(p) for p in positions]
     return {
         "rows": rows,
+        "lanes": build_position_lanes(rows),
         "book_source": "runtime_state",  # live(order_loop) durable book — shadow 는 shadow_book 소스
         "blank_reason": None if rows else "관리 중 포지션 0건(정상 — 진입 전/청산 완료).",
         "error": None,
     }
+
+
+# lane 사본에서 제외하는 rows-전용 필드(RD-8.10 중복 직렬화 제거). rows 가 유일한 게시 지점이다.
+_LANE_OMITTED_ROW_FIELDS = ("_trade_timeline",)
+
+
+def _lane_item(row: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    """소유권 라벨을 덧씌운 lane 사본 — rows 전용 중복 필드는 뺀다(데이터 유실 아님·중복 제거)."""
+    item = {
+        key: value for key, value in row.items() if key not in _LANE_OMITTED_ROW_FIELDS
+    }
+    item.update(overrides)
+    return item
+
+
+def build_position_lanes(
+    bot_rows: list[dict[str, Any]],
+    *,
+    manual_external: list[dict[str, Any]] | None = None,
+    manual_status: str = "NOT_WIRED",
+) -> dict[str, Any]:
+    """Return disjoint engine-owned and manual/external position lanes.
+
+    lanes 는 ``rows`` 의 소유권 투영 **사본**이다. 사본이므로 무거운 필드는 한 곳(rows)에만 싣는다 —
+    ``_trade_timeline`` 이 양쪽에 직렬화돼 positions 섹션이 정확히 2배가 됐다(RD-8.10 실측 9.24 MB).
+    """
+    bot = [
+        _lane_item(row, ownership="BOT_SHADOW", execution_authority="SHADOW_ONLY")
+        for row in bot_rows
+    ]
+    manual = [_lane_item(row, ownership="MANUAL_EXTERNAL") for row in (manual_external or [])]
+    return {
+        "BOT_SHADOW": {
+            "status": "SUPPORTED", "items": bot,
+            "blank_reason": None if bot else "봇 소유 포지션 0건.",
+        },
+        "MANUAL_EXTERNAL": {
+            "status": manual_status, "items": manual,
+            "blank_reason": (
+                "토스 수동포지션 API는 아직 연결되지 않았습니다."
+                if manual_status == "NOT_WIRED" else (None if manual else "수동 포지션 0건.")
+            ),
+        },
+    }
+
+
+def build_external_positions_lane(
+    snapshot_path: str | Path,
+    *,
+    now: datetime,
+    stale_after_seconds: float = EXTERNAL_BROKER_STALE_AFTER_SECONDS,
+) -> dict[str, Any]:
+    """Project the isolated broker file without granting bot ownership.
+
+    Five minutes is the workstation freshness SLA, not a broker claim.  Once exceeded, rows remain
+    visible for diagnosis but the lane is explicitly STALE and management advice must gate closed.
+    """
+    try:
+        raw = read_json_or_none(snapshot_path)
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        return {
+            "status": "BROKEN", "items": [], "source_snapshot_id": None,
+            "observed_at": None, "age_seconds": None,
+            "error": f"external broker snapshot unreadable: {type(exc).__name__}",
+            "blank_reason": None,
+        }
+    if raw is None:
+        return {
+            "status": "NOT_WIRED", "items": [], "source_snapshot_id": None,
+            "observed_at": None, "age_seconds": None, "error": None,
+            "blank_reason": "토스 수동포지션 snapshot이 아직 발행되지 않았습니다.",
+        }
+    try:
+        snapshot = ExternalBrokerSnapshot.from_dict(raw)
+        observed = datetime.fromisoformat(snapshot.observed_at.replace("Z", "+00:00"))
+        age = max(0.0, (now.astimezone(UTC) - observed.astimezone(UTC)).total_seconds())
+        if stale_after_seconds <= 0:
+            raise ValueError("stale_after_seconds must be positive")
+    except (ExternalBrokerContractError, TypeError, ValueError, OverflowError) as exc:
+        return {
+            "status": "BROKEN", "items": [], "source_snapshot_id": None,
+            "observed_at": None, "age_seconds": None,
+            "error": f"external broker snapshot invalid: {type(exc).__name__}",
+            "blank_reason": None,
+        }
+    status = "STALE" if age > stale_after_seconds else "LIVE"
+    items = []
+    for position in snapshot.positions:
+        row = position.to_dict()
+        row.update({
+            "trade_id": position.position_id,
+            "sync_status": status,
+            "source_snapshot_id": snapshot.snapshot_id,
+            "price_asof": snapshot.observed_at,
+            "_position_detail": {
+                "position_id": position.position_id,
+                "symbol": position.symbol,
+                "ownership": "MANUAL_EXTERNAL",
+                "execution_authority": "ADVISORY_ONLY",
+                "sync_status": status,
+                "source_snapshot_id": snapshot.snapshot_id,
+                "price_asof": snapshot.observed_at,
+                "originating_scenario_status": "UNATTRIBUTED",
+                "originating_scenario": None,
+                "planned_entry_band": None,
+                "actual_avg_entry": str(position.actual_avg_entry),
+                "current_price": str(position.current_price),
+                "current_stop": None,
+                "current_stop_source": "UNATTRIBUTED",
+                "target_policy": None,
+                "r_now": None,
+                "cost_status": "OBSERVED",
+                "costs": position.to_dict()["cost"],
+                "thesis_status": "UNATTRIBUTED",
+                "management_alternatives_status": (
+                    "BLOCKED_STALE" if status == "STALE" else "UNATTRIBUTED"
+                ),
+            },
+        })
+        items.append(row)
+    return {
+        "status": status,
+        "items": items,
+        "source_snapshot_id": snapshot.snapshot_id,
+        "observed_at": snapshot.observed_at,
+        "age_seconds": age,
+        "error": None,
+        "blank_reason": None if items else "토스 수동 포지션 0건.",
+    }
+
+
+def attach_external_position_reviews(
+    lane: dict[str, Any],
+    *,
+    state_dir: str | Path,
+    observe_dir: str | Path,
+) -> None:
+    """Join local annotations and exact stored analysis evidence into advisory reviews."""
+    rows = lane.get("items")
+    if not isinstance(rows, list) or not rows:
+        return
+    try:
+        annotation_store = ExternalPositionAnnotationStore(
+            external_position_annotations_path(state_dir)
+        )
+        annotations = {item.position_id: item for item in annotation_store.all()}
+        annotation_error = None
+        lane["annotation_status"] = "READY"
+    except (OSError, TypeError, ValueError, RecursionError) as exc:
+        annotations = {}
+        annotation_error = f"annotation store unreadable: {type(exc).__name__}"
+        lane["annotation_status"] = "BROKEN"
+        lane["annotation_error"] = annotation_error
+    analysis_store = CompanyAnalysisStore(observe_dir)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        detail = row.get("_position_detail")
+        if not isinstance(detail, dict):
+            detail = {}
+            row["_position_detail"] = detail
+        if annotation_error is not None:
+            review = {
+                "position_id": row.get("position_id") or row.get("trade_id"),
+                "symbol": row.get("symbol"),
+                "decision": "REVIEW",
+                "execution_authority": "ADVISORY_ONLY",
+                "annotation_status": "BROKEN",
+                "stale_gate": "BLOCKED",
+                "evidence_set_id": None,
+                "reason_codes": ["ANNOTATION_STORE_BROKEN"],
+                "counter_evidence": [],
+                "stop": None,
+                "target": None,
+                "r_multiple": None,
+                "error": annotation_error,
+            }
+            row["_position_review"] = review
+            row["_external_annotation"] = None
+            detail.update({
+                "thesis_status": "BROKEN",
+                "operator_thesis": None,
+                "operator_strategy_tag": None,
+                "operator_stop": None,
+                "operator_target": None,
+                "operator_horizon": None,
+                "position_review": review,
+                "management_alternatives_status": "BLOCKED",
+            })
+            continue
+        try:
+            position = ExternalPosition.from_dict(row)
+            annotation = annotations.get(position.position_id)
+            analysis = analysis_store.load(position.market, position.symbol)
+            if analysis is None:
+                review = {
+                    "position_id": position.position_id,
+                    "symbol": position.symbol,
+                    "decision": "REVIEW",
+                    "execution_authority": "ADVISORY_ONLY",
+                    "annotation_status": (
+                        "ATTRIBUTED" if annotation is not None else "UNATTRIBUTED"
+                    ),
+                    "stale_gate": "BLOCKED",
+                    "evidence_set_id": None,
+                    "reason_codes": ["INSTRUMENT_EVIDENCE_MISSING"],
+                    "counter_evidence": [],
+                    "stop": None if annotation is None or annotation.stop is None else str(annotation.stop),
+                    "target": (
+                        None if annotation is None or annotation.target is None
+                        else str(annotation.target)
+                    ),
+                    "r_multiple": None,
+                }
+            else:
+                review = review_external_position(
+                    position,
+                    annotation=annotation,
+                    evidence=analysis.evidence,
+                    snapshot_status=str(lane.get("status") or "BROKEN"),
+                ).to_dict()
+            row["_position_review"] = review
+            row["_external_annotation"] = (
+                annotation.to_dict() if annotation is not None else None
+            )
+            detail.update({
+                "thesis_status": review["annotation_status"],
+                "operator_thesis": annotation.thesis if annotation is not None else None,
+                "operator_strategy_tag": (
+                    annotation.strategy_tag if annotation is not None else None
+                ),
+                "operator_stop": review["stop"],
+                "operator_target": review["target"],
+                "operator_horizon": annotation.horizon if annotation is not None else None,
+                "position_review": review,
+                "management_alternatives_status": (
+                    "BLOCKED" if review["stale_gate"] == "BLOCKED" else "ADVISORY_ONLY"
+                ),
+            })
+        except (OSError, TypeError, ValueError, KeyError) as exc:
+            row["_position_review"] = {
+                "decision": "REVIEW",
+                "execution_authority": "ADVISORY_ONLY",
+                "stale_gate": "BLOCKED",
+                "reason_codes": ["POSITION_REVIEW_BROKEN"],
+                "error": type(exc).__name__,
+            }
 
 
 def build_performance_section(
@@ -296,6 +748,36 @@ def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
     ).to_dict()
     view["situation"] = situation
     view["target_policy"] = target_policy
+    view["originating_scenario_id"] = pos.get("originating_scenario_id")
+    view["originating_scenario_revision"] = pos.get("originating_scenario_revision")
+    view["bar_revision"] = pos.get("bar_revision")
+    view["actual_avg_entry"] = entry
+    view["journal_trade_id"] = str(rec.get("trade_id") or "") or None
+    view["qty_initial"] = pos.get("qty_initial")
+    view["qty_open"] = pos.get("qty_open")
+    view["qty_added_total"] = pos.get("qty_added_total", 0)
+    view["per_share_risk"] = per_share_risk
+    view["initial_stop"] = pos.get("initial_stop")
+    qty_initial = pos.get("qty_initial")
+    frozen = _finite(pos.get("total_1r_frozen"))
+    view["total_1r_frozen"] = (
+        frozen
+        if frozen is not None
+        else (
+            float(qty_initial) * per_share_risk
+            if isinstance(qty_initial, int) and per_share_risk is not None else None
+        )
+    )
+    view["ownership"] = "BOT_SHADOW"
+    view["execution_authority"] = "SHADOW_ONLY"
+    pending_effects: list[dict[str, Any]] = []
+    if isinstance(rec.get("pending_exit"), dict):
+        pending_effects.append({"kind": "PENDING_EXIT", "payload": rec["pending_exit"]})
+    if isinstance(rec.get("news_exit_pending"), list):
+        pending_effects.append({
+            "kind": "NEWS_EXIT_PENDING", "categories": list(rec["news_exit_pending"]),
+        })
+    view["pending_effects"] = pending_effects
     # 슬라이스 D(§5-D): 마지막 manage 판정이 **실소비한** forecast attribution 화이트리스트 투영
     # (shadow_lifecycle 이 ManageResult.forecast_trace 를 스탬프 — 표면 재계산 0·없는 사실 생성 금지).
     # dict 아님/부재 = None(honest 미표시 — 구 book·conviction off).
@@ -315,6 +797,7 @@ def build_shadow_positions_section(book: dict[str, Any]) -> dict[str, Any]:
                 rows.append(view)
     return {
         "rows": rows,
+        "lanes": build_position_lanes(rows),
         "book_source": "shadow_book",
         "blank_reason": None if rows else "반사실(shadow) 보유 0건(정상 — 진입 전/청산 완료).",
         "error": None,
@@ -513,6 +996,7 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
     ``origin``(심볼 출처 raw) + ``lane``(정규화 축)을 각 행에 실어 소비자가 스캔/워치리스트 lane 으로 분리한다.
     """
     cv = getattr(rec, "candidate_view", None)
+    candidate_evidence = getattr(cv, "candidate_evidence", None) if cv is not None else None
     template_id = getattr(cv, "scenario_template_id", None) if cv is not None else None
     mark = marks.get(rec.symbol)
     situation, target_policy = _situation_target(
@@ -530,6 +1014,16 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
         "situation": situation,
         "target_policy": target_policy,
         "scenario_id": rec.scenario_id,
+        "scenario_revision": getattr(rec, "scenario_revision", None),
+        "match_set_id": getattr(rec, "match_set_id", None),
+        "candidate_id": (
+            getattr(candidate_evidence, "candidate_id", None)
+            if candidate_evidence is not None else None
+        ),
+        "bar_revision": (
+            getattr(candidate_evidence, "bar_revision", None)
+            if candidate_evidence is not None else None
+        ),
         "symbol": rec.symbol,
         "created_at": getattr(rec, "created_at", "") or None,  # 신규/전일 잔존 구분(대시보드 큐 출처 표시)
         "playbook": rec.playbook,
@@ -621,41 +1115,45 @@ def build_scenarios_section(
     }
 
 
-def _plan_stop_by_symbol(scenarios_section: dict[str, Any]) -> dict[str, float]:
-    """시나리오 섹션 → {symbol: 계획 stop}. entered(진입 후 원장 시나리오) 우선, watching 폴백 — 보유
-    포지션의 소속 시나리오는 진입 후 entered 큐에 산다. 심볼당 첫 유한 stop 채택(부재/무효 skip)."""
-    out: dict[str, float] = {}
+def _plan_stop_by_identity(
+    scenarios_section: dict[str, Any],
+) -> dict[tuple[str, str], float]:
+    """Index plan stops by exact scenario ID and immutable revision."""
+    out: dict[tuple[str, str], float] = {}
     for key in ("entered", "watching"):
         for row in scenarios_section.get(key) or []:
             if not isinstance(row, dict):
                 continue
-            sym = row.get("symbol")
-            if not (isinstance(sym, str) and sym) or sym in out:
+            sid = row.get("scenario_id")
+            revision = row.get("scenario_revision")
+            identity = (sid, revision)
+            if not all(isinstance(value, str) and value for value in identity) or identity in out:
                 continue
             stop = _finite(row.get("stop"))
             if stop is not None:
-                out[sym] = stop
+                out[identity] = stop
     return out
 
 
 def annotate_position_plan_stops(
     positions_section: dict[str, Any], scenarios_section: dict[str, Any]
 ) -> None:
-    """포지션 행에 소속 시나리오의 계획 stop + 실행 stop 대비 괴리율(%)을 각인(R2 발산 감시·in-place).
+    """포지션 행에 정확한 원 시나리오의 계획 stop과 실행 stop 괴리를 각인한다.
 
-    계획 stop = 시나리오 rec.stop(plan-time), 실행 stop = 행의 ``active_sl``(resolve_stop_source_level+트레일).
-    두 값을 기존 스냅샷 필드 조합으로 조인(신규 durable 저장 0) — 표시↔실행 발산(과거 F2② 사고)을 화면에서
-    가시화한다. 조인은 export 에서 1회 파생(프론트 크로스-패널 의존 회피 = 리더 이원화 없음). 미조인/무효 →
+    symbol 기준 조인은 같은 종목의 형제 시나리오 stop을 섞으므로 금지한다. immutable
+    ``originating_scenario_id/revision`` 둘 모두가 일치할 때만 조인한다. 미조인/무효 →
     ``plan_stop``=None honest-blank. 괴리율 = (active_sl - plan_stop)/plan_stop·100(양=트레일 상향 정상,
     음=실행 stop 이 계획보다 느슨 = 이상). ``plan_stop_divergent`` = |괴리| > 임계(시각 강조 색 힌트)."""
     rows = positions_section.get("rows")
     if not isinstance(rows, list):
         return
-    plan_stops = _plan_stop_by_symbol(scenarios_section)
+    plan_stops = _plan_stop_by_identity(scenarios_section)
     for row in rows:
         if not isinstance(row, dict):
             continue
-        plan_stop = plan_stops.get(row.get("symbol")) if isinstance(row.get("symbol"), str) else None
+        plan_stop = plan_stops.get((
+            row.get("originating_scenario_id"), row.get("originating_scenario_revision"),
+        ))
         active_sl = _finite(row.get("active_sl"))
         div_pct: float | None = None
         if plan_stop is not None and plan_stop > 0 and active_sl is not None:
@@ -665,6 +1163,157 @@ def annotate_position_plan_stops(
         row["plan_stop_divergent"] = (
             div_pct is not None and abs(div_pct) > _PLAN_STOP_DIVERGENCE_WARN_PCT
         )
+
+
+def _project_trade_timeline(timeline: dict[str, Any]) -> dict[str, Any]:
+    """Project the trade movie WITHOUT its raw event array (RD-8.10 snapshot size surgery).
+
+    실측(2026-08-02, `data/observe/surface_snapshot.json`): 보유 **1건**의 ``events`` 배열이 848건
+    3.49 MB 였고 rows/lanes 양쪽에 실려 positions 섹션이 9,235,055 B(스냅샷 전체 15,232,778 B)였다.
+    이 투영 + lane 중복 제거 후 positions 6,441 B · 스냅샷 5,554,380 B(-63.5%).
+    그 배열을 읽는 표면 소비자는 **0**이다(2026-08-02 전수 grep: desk.html · dashboard/*_reader.py ·
+    surface/discord 어디에도 ``_trade_timeline`` 참조 없음. desk 는 ``_position_detail`` 만 읽는다).
+
+    원본은 durable trade-event 원장(``read_trade_events_span``)에 그대로 있으므로 **투영만** 줄인다.
+    무결성 요약(status·missing_event_types·integrity_warnings·event_total·malformed 총계)은 남긴다 —
+    그것이 "원장이 온전한가"를 표면에서 판정하는 유일한 신호이고, 지우면 결손이 조용해진다.
+    나중에 사람이 읽는 trade movie 화면이 필요해지면 스냅샷 전량이 아니라 상세 라우트로 조회한다.
+    """
+    projected = {key: value for key, value in timeline.items() if key != "events"}
+    projected["events_projection"] = "OMITTED_NO_SURFACE_CONSUMER"
+    return projected
+
+
+def attach_position_details(
+    positions_section: dict[str, Any],
+    *,
+    evaluation_requests: list[Any] | tuple[Any, ...],
+    trade_events: list[Any] | tuple[Any, ...],
+    malformed_event_total: int,
+) -> None:
+    """Attach exact-origin position details and durable trade movies in-place."""
+    rows = positions_section.get("rows")
+    if not isinstance(rows, list):
+        return
+    request_by_identity = {
+        (request.scenario_id, request.scenario_revision): request
+        for request in evaluation_requests
+    }
+    closed_trades = build_closed_trades(trade_events)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        identity = (
+            row.get("originating_scenario_id"), row.get("originating_scenario_revision"),
+        )
+        request = request_by_identity.get(identity)
+        scenario = None
+        scenario_events: list[dict[str, Any]] = []
+        if request is not None:
+            scenario = {
+                "scenario_id": request.scenario_id,
+                "scenario_revision": request.scenario_revision,
+                "playbook": request.playbook,
+                "entry_band": list(request.entry_band),
+                "legs": [leg.to_dict() for leg in request.legs],
+                "planned_stop": request.stop,
+                "planned_target": request.target,
+                "valid_until": request.valid_until,
+                "invalidation_predicates": list(request.invalidation_predicates),
+            }
+            scenario_events = [{
+                "event_id": f"{request.request_id}:{index}",
+                "event_type": f"SCENARIO_{event.to_state.value}",
+                "at": event.at,
+                "scenario_id": request.scenario_id,
+                "scenario_revision": request.scenario_revision,
+                "reason": event.reason,
+                "evidence_revision": event.evidence_revision,
+            } for index, event in enumerate(request.timeline)]
+
+        active_stop = _finite(row.get("active_sl"))
+        initial_stop = _finite(row.get("initial_stop"))
+        qty_open = row.get("qty_open")
+        qty_initial = row.get("qty_initial")
+        qty_added_total = row.get("qty_added_total", 0)
+        total_1r = _finite(row.get("total_1r_frozen"))
+        per_share_risk = _finite(row.get("per_share_risk"))
+        expected_1r = (
+            float(qty_initial) * per_share_risk
+            if isinstance(qty_initial, int) and per_share_risk is not None else None
+        )
+        detail = {
+            "position_id": row.get("trade_id"),
+            "symbol": row.get("symbol"),
+            "ownership": row.get("ownership") or "BOT_SHADOW",
+            "execution_authority": row.get("execution_authority") or "SHADOW_ONLY",
+            "originating_scenario_status": "PINNED" if scenario is not None else "MISSING",
+            "originating_scenario": scenario,
+            "planned_entry_band": list(request.entry_band) if request is not None else None,
+            "actual_avg_entry": (
+                row.get("actual_avg_entry")
+                if row.get("actual_avg_entry") is not None else row.get("entry_price")
+            ),
+            "current_price": row.get("current_price"),
+            "current_stop": active_stop,
+            "current_stop_source": "DURABLE_POSITION_CURRENT_STOP",
+            "stop_rule_source": "UNSUPPORTED",
+            "target_policy": row.get("target_policy"),
+            "r_now": row.get("r_now"),
+            "mfe_r": row.get("mfe_r"),
+            "mae_r": row.get("mae_r"),
+            "total_1r_frozen": total_1r,
+            "cost_status": "UNSUPPORTED",
+            "costs": None,
+            "thesis_status": "PINNED" if scenario is not None else "MISSING",
+            "pending_effects": row.get("pending_effects") or [],
+            "invariants": {
+                "stop_monotonic": (
+                    active_stop >= initial_stop
+                    if active_stop is not None and initial_stop is not None else None
+                ),
+                "quantity_valid": (
+                    0 <= qty_open <= qty_initial + qty_added_total
+                    if all(isinstance(value, int) for value in (
+                        qty_open, qty_initial, qty_added_total,
+                    )) else None
+                ),
+                "ownership": row.get("ownership") or "BOT_SHADOW",
+                "one_r_parity": (
+                    math.isclose(total_1r, expected_1r)
+                    if total_1r is not None and expected_1r is not None else None
+                ),
+            },
+            "management_alternatives_status": "UNSUPPORTED",
+        }
+        row["_position_detail"] = detail
+        journal_trade_id = row.get("journal_trade_id")
+        timeline = build_trade_timeline(
+            (
+                journal_trade_id
+                if isinstance(journal_trade_id, str) and journal_trade_id
+                else f"missing-journal-trade-id:{row.get('trade_id') or 'unknown'}"
+            ),
+            trade_events,
+            closed_trades=closed_trades,
+            scenario_events=scenario_events,
+            originating_scenario_id=(identity[0] if isinstance(identity[0], str) else None),
+            originating_scenario_revision=(identity[1] if isinstance(identity[1], str) else None),
+        )
+        timeline["malformed_source_event_total"] = malformed_event_total
+        row["_trade_timeline"] = _project_trade_timeline(timeline)
+
+    lanes = positions_section.get("lanes")
+    manual_items: list[dict[str, Any]] = []
+    manual_status = "NOT_WIRED"
+    if isinstance(lanes, dict) and isinstance(lanes.get("MANUAL_EXTERNAL"), dict):
+        manual = lanes["MANUAL_EXTERNAL"]
+        manual_status = str(manual.get("status") or "NOT_WIRED")
+        if isinstance(manual.get("items"), list):
+            manual_items = manual["items"]
+    positions_section["lanes"] = build_position_lanes(
+        rows, manual_external=manual_items, manual_status=manual_status
+    )
 
 
 def _pause_reason(pause_path: Path) -> str | None:
@@ -693,6 +1342,50 @@ def _change_pct(current: float | None, observed: float | None) -> float | None:
     ):
         return None
     return (current - observed) / observed * 100.0
+
+
+def _watchlist_transition_events(records: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project only lifecycle facts already persisted on watchlist records.
+
+    Watchlist storage is a current-record map rather than an event ledger.  Each record still
+    owns exact registration and optional removal dates/reasons, so expose both without inventing
+    an intraday timestamp or copying derived price fields.  Stable input order and per-record
+    REGISTERED→REMOVED order make snapshot identity deterministic.
+    """
+    events: list[dict[str, Any]] = []
+    for rec in records.values():
+        symbol = getattr(rec, "symbol", None)
+        registered_at = getattr(rec, "registered_at", None)
+        if not isinstance(symbol, str) or not isinstance(registered_at, str):
+            continue
+        provenance = getattr(rec, "registration_provenance", None)
+        common = {
+            "symbol": symbol,
+            "registration_source": getattr(rec, "registration_source", None),
+            "scan_strategy": getattr(rec, "scan_strategy", None),
+            "registration_provenance": (
+                provenance.to_dict() if provenance is not None else None
+            ),
+        }
+        events.append({
+            "event_id": f"watchlist:{symbol}:REGISTERED:{registered_at}",
+            "event_type": "REGISTERED",
+            **common,
+            "to_state": "ACTIVE",
+            "effective_date": registered_at,
+            "reason": getattr(rec, "registration_reason", None),
+        })
+        removed_at = getattr(rec, "removed_at", None)
+        if not getattr(rec, "active", False) and isinstance(removed_at, str):
+            events.append({
+                "event_id": f"watchlist:{symbol}:REMOVED:{removed_at}",
+                "event_type": "REMOVED",
+                **common,
+                "to_state": "INACTIVE",
+                "effective_date": removed_at,
+                "reason": getattr(rec, "removal_reason", None),
+            })
+    return events
 
 
 def build_watchlist_section(
@@ -744,6 +1437,7 @@ def build_watchlist_section(
         rows.append(row)
     return {
         "rows": rows,
+        "transition_events": _watchlist_transition_events(records),
         "blank_reason": (
             None if rows else "워치리스트 등록 0건(정상 — 자동/수동 등록 전)."
         ),
@@ -774,6 +1468,9 @@ def _broken_candidates_section(
         "top_score": None,
         "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
         "provenance": {"git_sha": None, "generator": None, "run_id": None},
+        "scan_run_evidence": None,
+        "scan_evidence_status": "BROKEN",
+        "scan_evidence_error": error[:300],
         "market_context": _read_market_context(None, state_dir),
         "news_digest": [],
         "blank_reason": None,
@@ -811,6 +1508,9 @@ def build_candidates_section(
             "top_score": None,
             "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
             "provenance": {"git_sha": None, "generator": None, "run_id": None},
+            "scan_run_evidence": None,
+            "scan_evidence_status": "UNSUPPORTED",
+            "scan_evidence_error": None,
             "market_context": _read_market_context(None, state_dir),
             "news_digest": [],
             "blank_reason": "최신 스캔 후보 파일 없음(정상 — 스캔 전/장전).",
@@ -821,6 +1521,9 @@ def build_candidates_section(
     top: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
     scores: list[float] = []
+    scan_evidence, scan_evidence_status, scan_evidence_error = _project_scan_evidence(
+        doc.get("scan_run_evidence")
+    )
     for c in cands:
         if not isinstance(c, dict):
             continue
@@ -832,6 +1535,62 @@ def build_candidates_section(
         # 정직 표시(대시보드 소관). sector_rs_flag 는 engine_votes 문자열 태그에서 추출만(재계산 0).
         votes = c.get("engine_votes")
         vote_strs = {v for v in votes if isinstance(v, str)} if isinstance(votes, list) else set()
+        candidate_evidence, evidence_status, evidence_error = _project_candidate_evidence(
+            c.get("candidate_evidence")
+        )
+        scenario_match_set, scenario_match_status, scenario_match_error = _project_scenario_match_set(
+            c.get("scenario_match_set")
+        )
+        if scenario_match_set is not None and candidate_evidence is not None and (
+            scenario_match_set["candidate_id"] != candidate_evidence["candidate_id"]
+            or scenario_match_set["scan_run_id"] != candidate_evidence["scan_run_id"]
+        ):
+            scenario_match_set = None
+            scenario_match_status = "BROKEN"
+            scenario_match_error = "scenario match identity does not match candidate evidence"
+        if candidate_evidence is not None:
+            origin = candidate_evidence["origin"]
+            candidate_origin = {
+                "UNIVERSE_SCAN": "universe",
+                "WATCHLIST_SEED": "watchlist_seed",
+                "REALTIME_SEED": "realtime_seed",
+            }.get(origin, origin.lower())
+        elif WATCHLIST_SEED_TAG in vote_strs:
+            candidate_origin = "watchlist_seed"
+        elif REALTIME_SEED_TAG in vote_strs:
+            candidate_origin = "realtime_seed"
+        else:
+            candidate_origin = "universe"
+        # candidate.v1.rank 는 전체 universe 랭킹 뒤에 seed 를 붙인 선정 계보 순위다. writer 가
+        # universe top_n 만 남기면 파일 행은 60 다음인데 selection rank 는 70일 수 있다. 표면에서는
+        # 조밀한 표시 순위와 원본 선정 순위를 별도 필드로 내보내 의미를 섞지 않는다.
+        display_rank = (
+            candidate_evidence["display_rank"]
+            if candidate_evidence is not None else len(items) + 1
+        )
+        selection_rank = (
+            candidate_evidence["selection_rank"]
+            if candidate_evidence is not None else c.get("rank")
+        )
+        identity_view = {
+            "candidate_id": candidate_evidence["candidate_id"] if candidate_evidence else None,
+            "scan_run_id": candidate_evidence["scan_run_id"] if candidate_evidence else None,
+            "feature_revision": candidate_evidence["feature_revision"] if candidate_evidence else None,
+            "bar_revision": candidate_evidence["bar_revision"] if candidate_evidence else None,
+            "missing_capabilities": (
+                candidate_evidence["missing_capabilities"] if candidate_evidence else []
+            ),
+            "evidence_status": evidence_status,
+            "evidence_error": evidence_error,
+            "scenario_match_set": scenario_match_set,
+            "scenario_match_status": scenario_match_status,
+            "scenario_match_error": scenario_match_error,
+            # capture_price is the scan-time observation, never a live/current quote.
+            "scan_price": _finite(c.get("capture_price")),
+            "scan_price_as_of": candidate_evidence["pit_cutoff"] if candidate_evidence else None,
+        }
+        if candidate_evidence is not None and candidate_evidence.get("supply_snapshot") is not None:
+            identity_view["supply_snapshot"] = candidate_evidence["supply_snapshot"]
         sector_flag = (
             "LEADING" if "SECTOR_LEADING" in vote_strs
             else "LAGGING" if "SECTOR_LAGGING" in vote_strs
@@ -854,7 +1613,10 @@ def build_candidates_section(
             # D3: top 표에 2단 라벨·template·섹터 직투영(대시보드 items 조인 불필요).
             top.append(
                 {
-                    "rank": c.get("rank"),
+                    "rank": selection_rank,
+                    "display_rank": display_rank,
+                    "selection_rank": selection_rank,
+                    "candidate_origin": candidate_origin,
                     "symbol": str(c.get("symbol") or ""),
                     "context_score": c.get("context_score"),
                     "scan_strategy": c.get("scan_strategy"),
@@ -866,11 +1628,17 @@ def build_candidates_section(
                     "situation": situation,
                     "target_policy": target_policy,
                     "approach_facts": _approach_facts_view(c),
+                    # 지지·저항·매물대·VP 좌표(KeyLevels 계약 그대로) — desk 차트/드릴다운이 소비.
+                    "key_levels": _key_levels_view(c),
+                    **identity_view,
                 }
             )
         items.append(
             {
-                "rank": c.get("rank"),
+                "rank": selection_rank,
+                "display_rank": display_rank,
+                "selection_rank": selection_rank,
+                "candidate_origin": candidate_origin,
                 "symbol": str(c.get("symbol") or ""),
                 "context_score": c.get("context_score"),
                 "scan_strategy": c.get("scan_strategy"),
@@ -888,6 +1656,10 @@ def build_candidates_section(
                 "situation": situation,
                 "target_policy": target_policy,
                 "approach_facts": _approach_facts_view(c),
+                # 지지·저항·매물대·VP 좌표(KeyLevels 계약 그대로) — desk 차트/드릴다운이 소비.
+                # 구 화이트리스트가 통째로 드롭하던 축(생산·영속은 완비였고 표면에서만 끊겼다).
+                "key_levels": _key_levels_view(c),
+                **identity_view,
             }
         )
     dq = doc.get("data_quality") if isinstance(doc.get("data_quality"), dict) else {}
@@ -919,6 +1691,9 @@ def build_candidates_section(
             "generator": prov.get("generator"),
             "run_id": prov.get("run_id"),
         },
+        "scan_run_evidence": scan_evidence,
+        "scan_evidence_status": scan_evidence_status,
+        "scan_evidence_error": scan_evidence_error,
         # W0(대시보드): 스캔 시점 시장 판 — 구 화이트리스트가 드롭하던 market_regime/market_context
         # 를 명시 투영(_read_market_context). 후보 파일이 원천이라 candidates 섹션 하위가 정직.
         "market_context": _read_market_context(doc, state_dir),
@@ -927,6 +1702,43 @@ def build_candidates_section(
         "blank_reason": None if cands else "최신 스캔 결과 후보 0건.",
         "error": None,
     }
+
+
+def _project_scan_evidence(raw: object) -> tuple[dict[str, Any] | None, str, str | None]:
+    """Validate and whitelist a scan evidence block without poisoning candidate rows."""
+    if raw is None:
+        return None, "UNSUPPORTED", None
+    try:
+        evidence = parse_scan_run_evidence(raw)
+    except EvidenceContractError as exc:
+        return None, "BROKEN", str(exc)[:300]
+    return evidence.to_dict(), "VALID", None
+
+
+def _project_candidate_evidence(
+    raw: object,
+) -> tuple[dict[str, Any] | None, str, str | None]:
+    """Validate one candidate identity independently; malformed siblings remain visible."""
+    if raw is None:
+        return None, "UNSUPPORTED", None
+    try:
+        evidence = parse_candidate_evidence(raw)
+    except EvidenceContractError as exc:
+        return None, "BROKEN", str(exc)[:300]
+    return evidence.to_dict(), "VALID", None
+
+
+def _project_scenario_match_set(
+    raw: object,
+) -> tuple[dict[str, Any] | None, str, str | None]:
+    """Validate the full machine contract; never reconstruct scenarios in the surface."""
+    if raw is None:
+        return None, "UNSUPPORTED", None
+    try:
+        match_set = parse_scenario_match_set(raw)
+    except ScenarioMatchContractError as exc:
+        return None, "BROKEN", str(exc)[:300]
+    return match_set.to_dict(), "VALID", None
 
 
 def _read_news_digest(doc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1028,16 +1840,22 @@ def _read_market_context(
         prov.get("market_context_source")
         if isinstance(prov.get("market_context_source"), dict) else None
     )
-    if _market_context_is_empty(mc):
-        fb = _load_market_context_cache_fallback(state_dir)
-        if fb is not None:
-            mc = fb
-            source = {
-                "kind": "index_cache_fallback",
-                "computed_at_utc": fb.get("computed_at_utc"),
-                "kospi_bar_count": fb.get("kospi_bar_count"),
-                "kosdaq_bar_count": fb.get("kosdaq_bar_count"),
-            }
+    fb = _load_market_context_cache_fallback(state_dir)
+    candidate_asof = mc.get("asof_session") if isinstance(mc, dict) else None
+    fallback_asof = fb.get("asof_session") if isinstance(fb, dict) else None
+    fallback_is_newer = (
+        isinstance(fallback_asof, str)
+        and isinstance(candidate_asof, str)
+        and fallback_asof > candidate_asof
+    )
+    if fb is not None and (_market_context_is_empty(mc) or fallback_is_newer):
+        mc = fb
+        source = {
+            "kind": "index_cache_fallback",
+            "computed_at_utc": fb.get("computed_at_utc"),
+            "kospi_bar_count": fb.get("kospi_bar_count"),
+            "kosdaq_bar_count": fb.get("kosdaq_bar_count"),
+        }
     mc = mc if isinstance(mc, dict) else {}
 
     def _board(name: str) -> dict[str, Any] | None:
@@ -1069,6 +1887,13 @@ def _read_market_context(
             # 다층 국면(owner 2026-07-19): 장기 trend x 단기 방향 → 행동 자세(급락장 "강세" 오독 차단).
             "posture": b.get("posture") if isinstance(b.get("posture"), str) else None,
             "kr_flow_state": b.get("kr_flow_state"),
+            "flow_asof_session": (
+                b.get("flow_asof_session")
+                if isinstance(b.get("flow_asof_session"), str) else None
+            ),
+            "flow_source": (
+                b.get("flow_source") if isinstance(b.get("flow_source"), str) else None
+            ),
             "breadth_state": b.get("breadth_state"),
             "advance_decline_ratio": _finite(b.get("advance_decline_ratio")),
             "confidence": _finite(b.get("confidence")),
@@ -1114,6 +1939,12 @@ def _read_market_context(
         if isinstance(prov.get("market_regime"), str) else None,
         "asof_session": mc.get("asof_session"),
         "computed_at_utc": mc.get("computed_at_utc"),
+        "data_sources": {
+            "investor_flow": mc["data_sources"]["investor_flow"]
+        } if (
+            isinstance(mc.get("data_sources"), dict)
+            and isinstance(mc["data_sources"].get("investor_flow"), str)
+        ) else {},
         "kospi": _board("kospi"),
         "kosdaq": _board("kosdaq"),
         # 같은 거래일 daily 스캔(PREMARKET/CLOSE)에서 이식된 경우 또는 SH-8.9 지수 캐시 폴백의
@@ -1121,6 +1952,65 @@ def _read_market_context(
         # 직접 산출(daily 파일이 최신)이면 None.
         "source": source,
         "blank_reason": blank_reason,
+    }
+
+
+def build_market_flows_section(candidates: dict[str, Any]) -> dict[str, Any]:
+    """Project attributed board flow facts with their real completed-session anchor.
+
+    The scan trading date is not a valid substitute for the provider's latest flow date: KIS/KRX
+    investor flow can be delayed.  If either provider attribution or a board as-of date is absent,
+    expose the capability as unsupported instead of presenting a stale value as current.
+    """
+    context = candidates.get("market_context")
+    market_context = context if isinstance(context, dict) else {}
+    data_sources = market_context.get("data_sources")
+    source_contract = (
+        data_sources.get("investor_flow")
+        if isinstance(data_sources, dict) and isinstance(data_sources.get("investor_flow"), str)
+        else None
+    )
+    rows: list[dict[str, Any]] = []
+    unanchored = False
+    for key, label in (("kospi", "KOSPI"), ("kosdaq", "KOSDAQ")):
+        board = market_context.get(key)
+        if not isinstance(board, dict):
+            continue
+        flow = board.get("flow") if isinstance(board.get("flow"), dict) else {}
+        state = board.get("kr_flow_state")
+        has_fact = isinstance(state, str) or any(value is not None for value in flow.values())
+        if not has_fact:
+            continue
+        as_of = board.get("flow_asof_session")
+        source = board.get("flow_source")
+        if not isinstance(as_of, str) or not as_of or not isinstance(source, str) or not source:
+            unanchored = True
+            continue
+        rows.append({
+            "board": label,
+            "state": state if isinstance(state, str) else None,
+            "flow_asof_session": as_of,
+            "source": source,
+            "foreign_net_z20": _finite(flow.get("foreign_net_z20")),
+            "inst_net_z20": _finite(flow.get("inst_net_z20")),
+            "foreign_cum5_krw": _finite(flow.get("foreign_cum5_krw")),
+            "foreign_cum20_krw": _finite(flow.get("foreign_cum20_krw")),
+        })
+    supported = bool(rows) and not unanchored
+    if not supported:
+        rows = []
+    return {
+        "status": "VALID" if supported else "UNSUPPORTED",
+        "rows": rows,
+        "source": ",".join(f"{row['board']}:{row['source']}" for row in rows) or None,
+        "source_contract": source_contract,
+        "as_of": max((row["flow_asof_session"] for row in rows), default=None),
+        "computed_at_utc": market_context.get("computed_at_utc"),
+        "freshness": candidates.get("freshness"),
+        "blank_reason": None if supported else (
+            "투자자 수급 provider 또는 board별 실제 as-of 거래일이 없어 현재 수급으로 표시할 수 없음."
+        ),
+        "error": None,
     }
 
 
@@ -1146,6 +2036,7 @@ def build_intake_funnel_section(doc: dict[str, Any] | None, *, now: datetime) ->
     if doc is None:
         return {
             "candidates": None,
+            "scenario_attempts": None,
             "converted": None,
             "skipped_total": None,
             "intake_rate": None,
@@ -1170,6 +2061,12 @@ def build_intake_funnel_section(doc: dict[str, Any] | None, *, now: datetime) ->
             by_pb[str(pb)] = _count_map(counts)
     return {
         "candidates": doc.get("candidates") if isinstance(doc.get("candidates"), int) else None,
+        "scenario_attempts": (
+            doc.get("scenario_attempts")
+            if isinstance(doc.get("scenario_attempts"), int)
+            and not isinstance(doc.get("scenario_attempts"), bool)
+            else None
+        ),
         "converted": doc.get("converted") if isinstance(doc.get("converted"), int) else None,
         "skipped_total": (
             doc.get("skipped_total") if isinstance(doc.get("skipped_total"), int) else None
@@ -1194,6 +2091,7 @@ def build_system_section(
     mode: str,
     env: str,
     now: datetime,
+    order_capability: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """order/observe heartbeat liveness + kill-switch 상태 섹션. heartbeat read 는 total(never raise);
     kill read 는 fail-SAFE ACTIVE(손상 → active=True). loop liveness = heartbeat age < 임계.
@@ -1205,14 +2103,14 @@ def build_system_section(
     """
     expected_loops = {"observe"} if mode == "shadow" else {"order", "observe"}
     loops: dict[str, Any] = {}
-    any_expected_alive = False
+    expected_alive: list[bool] = []
     for loop in ("order", "observe"):
         hb = read_heartbeat(state_root, loop)
         age = heartbeat_age_seconds(hb, now=now) if hb is not None else None
         alive = age is not None and age <= _HEARTBEAT_ALIVE_MAX_AGE_SEC
         expected = loop in expected_loops
         if expected:
-            any_expected_alive = any_expected_alive or alive
+            expected_alive.append(alive)
         loops[loop] = {
             "present": hb is not None,
             "expected": expected,  # 이 mode 가 이 루프를 돌려야 하는가(shadow=observe만)
@@ -1220,6 +2118,7 @@ def build_system_section(
             "alive": alive,
             "status": hb.get("status") if isinstance(hb, dict) else None,
             "tick": hb.get("tick") if isinstance(hb, dict) else None,
+            "pid": hb.get("pid") if isinstance(hb, dict) else None,
         }
     kill_path = (Path(state_root) / "kill_switch.json").resolve()
     kill_active = read_kill_active(kill_path)  # fail-SAFE ACTIVE on a damaged switch (total)
@@ -1234,16 +2133,92 @@ def build_system_section(
         if isinstance(raw, dict):
             r = raw.get("reason")
             kill_reason = str(r) if r is not None else None
+    manifest = read_runtime_manifest(state_root)
+    watchdog_raw = read_json_state(Path(state_root) / "runtime_watchdog.json")
+    watchdog = None
+    if isinstance(watchdog_raw, dict):
+        watchdog_updated = watchdog_raw.get("updated_at_utc")
+        watchdog_age_min = _age_minutes(watchdog_updated, now)
+        watchdog_status = (
+            "FRESH" if watchdog_age_min is not None and watchdog_age_min <= 3.0
+            else "STALE" if watchdog_age_min is not None
+            else "NOT_OBSERVED"
+        )
+        watchdog = {
+            **watchdog_raw,
+            "status": watchdog_status,
+            "age_seconds": (
+                watchdog_age_min * 60.0 if watchdog_age_min is not None else None
+            ),
+        }
+    control_error: str | None = None
+    pending_controls: list[dict[str, Any]] = []
+    control_receipts: list[dict[str, Any]] = []
+    try:
+        control_store = RuntimeControlStore(state_root)
+        pending_controls = [request.to_dict() for request in control_store.pending()]
+        control_receipts = [receipt.to_dict() for receipt in control_store.all_receipts()[-20:]]
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        control_error = f"runtime control ledger unreadable: {type(exc).__name__}"
+    all_expected_alive = bool(expected_alive) and all(expected_alive)
+    heartbeat_identity_matches = bool(
+        manifest is not None
+        and all(
+            not row["expected"] or (
+                row["alive"] and row["pid"] == manifest.pid
+            )
+            for row in loops.values()
+        )
+    )
+    observed_state = (
+        "RUNNING" if heartbeat_identity_matches else "NOT_OBSERVED"
+    )
+    scan_statuses: list[dict[str, Any]] = []
+    for status_path in sorted(scan_markers_dir(state_root).glob("scan.*.status.json")):
+        raw_status = read_json_state(status_path)
+        if isinstance(raw_status, dict) and raw_status.get("schema") == "scan_slot_status.v1":
+            scan_statuses.append(raw_status)
+    scan_statuses.sort(key=lambda row: str(row.get("updated_at_utc") or ""))
+    last_scan_slot = scan_statuses[-1] if scan_statuses else None
+    completed_times = [
+        str(row.get("updated_at_utc")) for row in scan_statuses
+        if row.get("status") == "completed" and isinstance(row.get("updated_at_utc"), str)
+    ]
     return {
-        "loop_running": any_expected_alive,
+        "loop_running": all_expected_alive,
         "loops": loops,
         "kill_switch_active": kill_active,
         "kill_switch_reason": kill_reason,
         # B-2(2026-07-19): 운영자 진입 pause 상태(kill 형제 파일·fail-safe 리더 — 손상=paused 표시).
         "entry_paused": read_pause_active(Path(state_root) / "entry_pause.json"),
         "entry_pause_reason": _pause_reason(Path(state_root) / "entry_pause.json"),
+        "order_capability": order_capability or {
+            "status": "UNKNOWN", "reason": "NOT_PROJECTED",
+        },
         "mode": mode,
         "env": env,
+        "runtime": {
+            "status": "OBSERVED" if manifest is not None else "UNKNOWN",
+            "pid": manifest.pid if manifest is not None else None,
+            "boot_id": manifest.boot_id if manifest is not None else None,
+            "desired_state": manifest.desired_state if manifest is not None else None,
+            "observed_state": observed_state,
+            "generation": manifest.generation if manifest is not None else None,
+            "identity": asdict(manifest.identity) if manifest is not None else None,
+            "watchdog": watchdog,
+            "pending_control_requests": pending_controls,
+            "control_receipts": control_receipts,
+            "control_error": control_error,
+        },
+        "scan_supervision": {
+            "status": "OBSERVED" if last_scan_slot is not None else "NOT_OBSERVED",
+            "last_slot": last_scan_slot,
+            "last_healthy_at_utc": max(completed_times) if completed_times else None,
+            "alert_receipt": (
+                "REQUESTED" if last_scan_slot is not None
+                and last_scan_slot.get("alert_requested") is True else "NOT_OBSERVED"
+            ),
+        },
         "error": None,
     }
 
@@ -1340,8 +2315,28 @@ def _read_marks(state_dir: Path, now: datetime) -> dict[str, dict[str, Any]]:
             "asof": asof,
             "age_minutes": age,
             "stale": age is not None and age > _MARK_STALE_MAX_MIN,
+            "source": "runtime_marks",
         }
     return out
+
+
+def _read_current_marks(state_dir: Path, now: datetime) -> dict[str, dict[str, Any]]:
+    """runtime marks와 데스크 quote poll을 관측시각 기준으로 병합한다.
+
+    더 최신인 유효 KR quote만 runtime 값을 보강한다. 시각이 같거나 양쪽 모두 미상이면 runtime
+    writer가 우선이다. 병합은 메모리 투영에서만 일어나며 두 durable 파일의 소유권은 그대로다.
+    """
+    merged = _read_marks(state_dir, now)
+    for symbol, quote in quote_marks_snapshot(state_dir, now=now).items():
+        runtime = merged.get(symbol)
+        if runtime is None:
+            merged[symbol] = quote
+            continue
+        quote_at = _parse_iso(quote.get("asof"))
+        runtime_at = _parse_iso(runtime.get("asof"))
+        if quote_at is not None and (runtime_at is None or quote_at > runtime_at):
+            merged[symbol] = quote
+    return merged
 
 
 def _mark_price(mark: dict[str, Any] | None) -> float | None:
@@ -1361,6 +2356,36 @@ def _approach_facts_view(c: dict[str, Any]) -> dict[str, Any]:
         "buy_strength_pct": _finite(af.get("buy_strength_pct")),
         "nearest_level_dist_atr": _finite(af.get("nearest_level_dist_atr")),
     }
+
+
+def _key_levels_view(c: dict[str, Any]) -> dict[str, Any]:
+    """후보의 key_levels(지지·저항·매물대·VP·멀티TF) 계약 투영 — KeyLevels **계약 dict 그대로**.
+
+    소스 = candidate.v1 의 ``key_levels``(= :meth:`KeyLevels.to_dict` 산출: non-None 키만 실린다).
+    필드를 선별 복제하지 않고 :data:`_KEY_LEVEL_FIELDS`(계약 파생 화이트리스트) 전체를 훑어 **파일에
+    실제 있는 키만** 같은 이름·같은 수치로 옮긴다. 따라서 투영 결과는 producer 의 to_dict 와 동형이고
+    ``KeyLevels(**view)`` 로 되돌릴 수 있다(드리프트 0).
+
+    정직성(원칙 D): 부재 키는 **만들지 않는다** — None 을 0 으로 강등하지도, 없는 레벨을 0/빈값으로
+    채우지도 않는다(계약상 "키 부재 == None == 미산출"). 비유한(NaN/inf)·비수치·bool 값은 레벨이 아니므로
+    드롭한다(JSON 오염 방지 — ``_finite`` 와 같은 규율). int(예: ``support_zone_count``)는 float 로
+    승격하지 않고 원본 타입 그대로 둔다(계약 타입 보존).
+
+    key_levels 부재/비-dict(구파일·손상) → ``{}``. 계약 자체가 "전 필드 None → ``{}``" 이므로 빈 dict 는
+    producer 어휘 그대로의 "레벨 미산출"이다(소비자는 항상 dict 를 받아 타입 분기 불필요).
+    trade-inert(표시·좌표 참조용 사실 스탬프 — 랭킹/진입/사이징 무영향).
+    """
+    raw = c.get("key_levels")
+    kl = raw if isinstance(raw, dict) else {}
+    out: dict[str, Any] = {}
+    for name in _KEY_LEVEL_FIELDS:
+        v = kl.get(name)
+        if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        if not math.isfinite(v):
+            continue
+        out[name] = v
+    return out
 
 
 def _read_scenarios(
@@ -1389,7 +2414,10 @@ def _read_watchlist(
     try:
         records = WatchlistCurationStore(watchlist_path(state_dir)).load()
     except WatchlistStoreError as exc:
-        return {"rows": [], "blank_reason": None, "error": f"워치리스트 손상: {exc}"[:300]}
+        return {
+            "rows": [], "transition_events": [], "blank_reason": None,
+            "error": f"워치리스트 손상: {exc}"[:300],
+        }
     # 워치 EOD 종가 마크(스캔 큐레이션 훅 산출) — 라이브 마크 부재 시 current_price 폴백.
     # observe_dir = resolve_observe_dir 해석(O-1 SSOT — writer 와 SAME dir). 부재/손상 = 빈 맵(fail-soft).
     eod_raw = read_json_or_none(watch_marks_path(observe_dir))
@@ -1400,7 +2428,12 @@ def _read_watchlist(
 
 
 def _read_latest_candidate(
-    candidates_dir: Path, market: str, now: datetime, *, state_dir: Path | None = None
+    candidates_dir: Path,
+    market: str,
+    now: datetime,
+    *,
+    state_dir: Path | None = None,
+    marks: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     # "latest" = 가장 최근 스캔(mtime 내림차순). ⚠️ 파일명(``KR_<MODE>_<DATE>``) 정렬 금지: MODE 가
     # DATE 앞이라 알파벳 정렬이 항상 PREMARKET(P) > INTRADAY(I) 를 골라, 같은 날 더 늦게 완료된
@@ -1462,7 +2495,20 @@ def _read_latest_candidate(
                 prov["market_regime"] = alt["provenance"]["market_regime"]
             doc = {**doc, "provenance": prov}
             break
-    return build_candidates_section(doc, latest.name, now=now, state_dir=state_dir)
+    section = build_candidates_section(doc, latest.name, now=now, state_dir=state_dir)
+    current_marks = marks or {}
+    for key in ("items", "top"):
+        for row in section.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            mark = current_marks.get(str(row.get("symbol") or ""))
+            row["current_price"] = _mark_price(mark)
+            row["current_price_asof"] = mark.get("asof") if isinstance(mark, dict) else None
+            row["current_price_age_min"] = (
+                mark.get("age_minutes") if isinstance(mark, dict) else None
+            )
+            row["current_price_stale"] = mark.get("stale") if isinstance(mark, dict) else None
+    return section
 
 
 def _read_sector_rs(
@@ -1510,6 +2556,75 @@ def _read_sector_rs(
         "age_minutes": age,
         "freshness": scan_freshness(age),
         "blank_reason": None if sectors else "sector_rs 스냅샷 비어 있음(분류 데이터 부재).",
+        "error": None,
+    }
+
+
+def _read_sector_flow(
+    observe_root: str | Path | None, now: datetime, *, market: str = "KR"
+) -> dict[str, Any]:
+    """섹터 자금흐름 스냅샷(sector_flow.v1 — EOD 배치가 영속) 섹션. 화이트리스트 투영·재계산 0.
+
+    값은 native 단위(source_unit=KIS_TR_PBMN 백만원)를 그대로 투영한다(환산 없음). honest-blank:
+    파일 없음 = EOD 배치 전(정상). broken: 손상. covered/총 종목으로 커버리지를 정직 표기.
+    """
+    from trade.observe.market_context.sector_flow import SectorFlowSnapshot
+
+    path = sector_flow_snapshot_path(observe_root, market=market)
+    empty = {
+        "sectors": [], "market": None, "data_date": None, "asof": None,
+        "source_unit": None, "universe_count": None, "covered_count": None,
+        "age_minutes": None, "freshness": "unknown",
+    }
+    try:
+        doc = read_json_or_none(path)
+    except (OSError, ValueError) as exc:
+        return {**empty, "status": "BROKEN", "blank_reason": None,
+                "error": f"sector_flow 스냅샷 손상: {exc}"[:300]}
+    if doc is None:
+        return {**empty, "status": "PENDING",
+                "blank_reason": "sector_flow 스냅샷 없음 — 완료세션 EOD 배치 대기 중.",
+                "error": None}
+    try:
+        parsed = SectorFlowSnapshot.from_dict(doc)
+    except (ValueError, TypeError, AttributeError) as exc:
+        return {**empty, "status": "BROKEN", "blank_reason": None,
+                "error": f"sector_flow 스냅샷 계약 위반: {exc}"[:300]}
+    raw = doc.get("sectors")
+    sectors: list[dict[str, Any]] = []
+    for s in raw if isinstance(raw, list) else []:
+        if not isinstance(s, dict):
+            continue
+        sectors.append(
+            {
+                "sector": str(s.get("sector") or ""),
+                "sector_code": str(s.get("sector_code") or ""),
+                "foreign_net": _finite(s.get("foreign_net")),
+                "institution_net": _finite(s.get("institution_net")),
+                "total_net": _finite(s.get("total_net")),
+                "symbol_count": s.get("symbol_count"),
+                "covered_count": s.get("covered_count"),
+                "coverage": _finite(s.get("coverage")),
+            }
+        )
+    age = _age_minutes(parsed.asof, now)
+    status = (
+        "EMPTY" if parsed.covered_count == 0
+        else "PARTIAL" if parsed.covered_count < parsed.universe_count
+        else "VALID"
+    )
+    return {
+        "status": status,
+        "sectors": sectors,
+        "market": parsed.market,
+        "data_date": parsed.data_date,
+        "asof": parsed.asof,
+        "source_unit": parsed.source_unit,
+        "universe_count": parsed.universe_count,
+        "covered_count": parsed.covered_count,
+        "age_minutes": age,
+        "freshness": scan_freshness(age),
+        "blank_reason": None if sectors else "sector_flow 스냅샷 비어 있음(분류/flow 부재).",
         "error": None,
     }
 
@@ -1573,49 +2688,56 @@ _US_FUTURES_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("ES=F", "S&P500 선물"),
     ("NQ=F", "나스닥100 선물"),
 )
-# ── KR 지수선물: 소스 판정 완료(2026-07-22 전부 실응답 확인 — 재조사 불필요) ────────────────────
+# ── KR 지수선물: **해결됨**(2026-08-02 실응답 — 옛 "코드 체계 미확정" 서술은 폐기) ─────────────
 # owner 요구: *"장마감해도 코스피 선물이나 코스닥 선물로 실시간 확인할 수 있잖아"*.
 #
-#  · **Yahoo 는 불가**: search API 에 `quoteType=FUTURE` KR 물이 없다(전부 미국물 RTY=F·M2K=F,
-#    KR 은 ETF/ETN 뿐). 지수 ^KS200/^KS11/^KQ11 는 값은 오지만 **야간에 멈춘다**(02:21 조회 시
-#    `regularMarketTime` = 07-21 18:05 고정).
-#  · **KIS 는 권한 있음**(owner 확인 + 실증): 해외선물 `HHDFC55010000` SRS_CD=CNHU24 → rt_cd=0.
-#    국내 `FHMIF10000000` 도 rt_cd=0 이나 **output1(선물 본체) 공백** · 종목코드를 무엇으로 바꿔도
-#    같은 지수값 반환 · 일별차트 검증 시 `rt_cd=2 OPSQ2001`(종목코드 오류) → **코드 체계 미확정.**
-#
-# → 추측 코드를 등재하지 않는다(등재하면 KOSPI200 **지수**가 "선물"로 표시되어 owner 가 지적한
-#   "실시간인 척하는 다른 데이터"를 재생산). 다음 단계 = KIS 선물 종목코드 마스터로 실코드 확정.
-#   확인 도구 = `scripts/probe_kis_domestic_futures.py`.
-# ⚠️ 다만 owner 요구의 1차 목표(*"장마감 이후면 마지막 포착된 지수값 보여주고 기록"*)는 **선물
-#   없이도 달성된다** — KIS `FHKUP03500100`(지수 일봉·SH-8.11)과 실시간 지수/업종 provider
-#   `trade/observe/providers/kis_index_realtime.py`(SH-8.12 그룹 C·값+`fetched_at_utc` 동봉)가
-#   그 경로다.
-#   ⚠️ 정정(2026-07-22 실덤프): 이전 서술은 `FHMIF10000000` 이 "코스피·코스닥·KOSPI200"을 준다고
-#   적었으나 **틀렸다** — 실응답 output2=종합(코스피)·output3=KOSPI200 **둘뿐이고 코스닥은 없다**.
-#   코스닥 실시간은 `FHPUP02140000` + `FID_INPUT_ISCD=1001` 로 **확정·배선 완료**(probe 실측 753.34 ·
-#   `FID_MRKT_CLS_CODE` 는 K/Q 무관하나 생략하면 OPSQ2001 이라 필수). 소비 지점 = 이 파일의
-#   `_kr_index_live` → 스냅샷 `kr_index_live` 섹션.
-_KR_FUTURES_SYMBOLS: tuple[tuple[str, str], ...] = ()
-_KR_FUTURES_BLANK_REASON = (
-    "KR 지수선물 미배선 — KIS 권한·TR 은 확인됨(FHMIF10000000 rt_cd=0), "
-    "선물 종목코드 체계 미확정(output1 공백·OPSQ2001). 상세 = scripts/probe_kis_domestic_futures.py"
-)
-# ── KIS 국내 지수선물: 권한 있음 · 코드 체계만 미확정 (2026-07-22 실응답 판정) ──────────────────
-# owner 정정: *"kis에 다 신청 되어있어"* — 맞다. 이전 주석의 "신청 여부 불명"은 **틀린 서술**이었고
-# 확인 없이 미룬 것이 잘못이다. 실제로 확인한 것:
-#   · 해외선물 `HHDFC55010000` + SRS_CD=CNHU24 → rt_cd=0 "정상처리" · 32필드 → **권한 실증**
-#   · 국내선물 `FHMIF10000000` (/uapi/domestic-futureoption/v1/quotations/inquire-price)
-#     → rt_cd=0. 다만 응답은 output1/2/3 구조이고 **output1(선물 본체)이 항상 공백**,
-#       output2=코스피 지수(6747.95) · output3=KOSPI200 지수(1073.39) 만 채워진다.
-#   · 종목코드를 101W09 / 101W3000 / 4101W09 등 무엇으로 바꿔도 **같은 지수값**이 온다
-#     = 이 TR 이 코드를 무시하고 지수만 반환하거나, 코드 형식이 전부 틀렸다는 뜻.
-#   · 일별 차트(`FHKIF03020200`)로 코드 유효성을 검증하면 **rt_cd=2 OPSQ2001(종목코드 오류)**.
-# → 따라서 **추측 코드를 등재하지 않는다.** 등재하면 output3 지수값이 "선물"로 표시되어
-#   owner 가 오늘 지적한 결함(실시간인 척하는 다른 데이터)을 정확히 재생산한다.
-# 다음 단계 = KIS 선물 종목코드 마스터(종목정보 파일 또는 선물 목록 API)로 실코드 확정 → 등재.
+# 2026-07-22 판정은 종목코드를 `101W09`/`101W3000` 형으로 시도해 output1 이 전부 공백이었고
+# "코드 체계 미확정"으로 남았다. **그 코드가 틀렸던 것이다.** KIS 선물 마스터 실측 형식은 6자리
+# `A01`+연도끝자리+결제월(예 2026-09월물 `A01609`)이고, 이 코드로 부르면 output1 31필드가 전부
+# 채워진다(`scripts/probe_kis_night_futures.py` 2026-08-02 실행):
+#   · `FID_COND_MRKT_DIV_CODE=CM`(야간세션) → futs_prpr 978.40 · futs_sdpr(기준가) 1030.65
+#   · `FID_COND_MRKT_DIV_CODE=F`(정규장)   → futs_prpr 1030.65
+#   · 신원 필드 `hts_kor_isnm="F 202609"` · `futs_last_tr_date=20260910`(만기 규칙과 일치)
+# → 배선 위치는 여기가 아니라 `trade/observe/providers/night_market.py` 이고, 소비 지점은
+#   아래 `_kr_night_live` → 스냅샷 `kr_night_live.night_futures` 다. Yahoo 는 여전히 KR 선물을
+#   싣지 않으므로(2026-07-22 실측: `quoteType=FUTURE` KR 물 부재) `_fetch_yahoo_quotes_once` 로
+#   KR 선물을 태우려던 옛 계획과 그 빈 상수(`_KR_FUTURES_SYMBOLS`)는 **삭제**했다.
+# ⚠️ 코스닥 실시간 지수는 별개 축이다 — `FHPUP02140000` + `FID_INPUT_ISCD=1001`(실측 753.34 ·
+#   `FID_MRKT_CLS_CODE` 생략 시 OPSQ2001). `FHMIF10000000` 의 output2/output3 은 코스피 종합과
+#   KOSPI200 **지수**뿐이고 코스닥은 없다. 소비 지점 = `_kr_index_live` → `kr_index_live` 섹션.
+# ── 세션 인지 절전(owner 2026-08-01 · trade/infra/runtime/idle_policy.py) ────────────────────
+# *"주말에는 계속 실시간 데이터 안가져와도되는거 아니야? 장마감 데이터만 들고있어도"* — 맞다.
+# 해당 시장이 닫혀 있으면 그 축의 실시간 재조회를 **보류**하고 마지막 포착값을 그대로 낸다
+# (값 + 그때의 ``fetched_at_utc`` = 나이 그대로 노출). 화면을 비우거나 값을 지우는 게 아니라
+# 재조회만 멈추는 것이다(숨김 아님 — 대시보드는 계속 같은 값을 읽는다).
+# 콜드 캐시(부팅 직후)는 TTL 판정 **이전에** fetch 하므로 절전 중 기동해도 빈칸이 되지 않는다.
+# 휴장일: 이 프로세스에는 KR 거래일 캘린더(KIS)가 없어 요일+시각 폴백이다(휴장일에 1분 TTL 로
+# 재조회 = 종가 반복 조회일 뿐 무해). 미국 휴장은 규칙 캘린더라 정확히 반영된다.
+_OFF_SESSION_TTL_SEC = 1800.0
+
+
+def _live_ttl_sec(base_ttl: float, *, market_open: bool) -> float:
+    """세션이 열려 있으면 원래 TTL, 닫혀 있으면 절전 TTL(재조회 보류)."""
+    return base_ttl if market_open else max(base_ttl, _OFF_SESSION_TTL_SEC)
+
+
 _US_FUTURES_TTL_SEC = 90.0
 _US_FUTURES_TIMEOUT_SEC = 2.5
 _us_futures_cache: dict[str, Any] = {"at_mono": None, "rows": None, "fetched_at_utc": None}
+
+# Yahoo v8 chart 엔드포인트 SSOT — meta 현재가(_fetch_yahoo_quotes_once)와 일봉 원문
+# (_fetch_yahoo_daily_charts_once)이 같은 URL·헤더·클라이언트 규약을 공유한다(사본 금지).
+_YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+
+
+def _yahoo_chart_payload(http: Any, symbol: str, *, interval: str, range_: str) -> dict[str, Any]:
+    """Yahoo v8 chart 원문 1건(예외는 호출자가 처리 — 실패 격리 정책이 축마다 다르다)."""
+    response = http.get(
+        _YAHOO_CHART_URL.format(symbol=symbol), params={"interval": interval, "range": range_}
+    )
+    response.raise_for_status()
+    payload = response.json()
+    return payload if isinstance(payload, dict) else {}
 
 
 def _fetch_yahoo_quotes_once(
@@ -1623,8 +2745,12 @@ def _fetch_yahoo_quotes_once(
 ) -> list[dict[str, Any]]:
     """Yahoo v8 chart meta 에서 (심볼, 라벨) 목록의 현재가/전일종가 1회 fetch(예외는 호출자가 처리).
 
-    심볼-불문 일반 함수다 — US 선물(ES/NQ)과 KR 지수선물이 같은 경로를 쓴다(이원화 금지).
+    심볼-불문 일반 함수다 — US 선물(ES/NQ)·KR 지수선물·GDR·환율·VIX 가 같은 경로를 쓴다
+    (이원화 금지 · 야간 축은 ``trade.observe.providers.night_market`` 이 이 함수를 주입받는다).
     빈 목록이면 빈 리스트를 반환한다(호출자가 blank_reason 으로 사유를 표기).
+
+    ``market_time_utc`` = Yahoo 가 알려준 **거래소 최종 체결시각**이다. 조회 시각과 다를 수 있고
+    (런던 GDR 은 주말이면 20시간 이상 벌어진다) 그 차이를 감추면 옛 값이 방금 값으로 위장된다.
     """
     import httpx
 
@@ -1633,12 +2759,8 @@ def _fetch_yahoo_quotes_once(
         return rows
     with httpx.Client(timeout=_US_FUTURES_TIMEOUT_SEC, headers={"User-Agent": "Mozilla/5.0"}) as http:
         for sym, label in symbols:
-            r = http.get(
-                f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
-                params={"interval": "1m", "range": "1d"},
-            )
-            r.raise_for_status()
-            meta = (((r.json().get("chart") or {}).get("result") or [{}])[0].get("meta")) or {}
+            payload = _yahoo_chart_payload(http, sym, interval="1m", range_="1d")
+            meta = (((payload.get("chart") or {}).get("result") or [{}])[0].get("meta")) or {}
             price = _finite(meta.get("regularMarketPrice"))
             prev = _finite(meta.get("chartPreviousClose")) or _finite(meta.get("previousClose"))
             if price is None:
@@ -1647,8 +2769,17 @@ def _fetch_yahoo_quotes_once(
             rows.append({
                 "symbol": sym, "label": label, "current": price,
                 "prev_close": prev, "change_pct": round(chg, 2) if chg is not None else None,
+                "market_time_utc": _epoch_seconds_to_iso(meta.get("regularMarketTime")),
             })
     return rows
+
+
+def _epoch_seconds_to_iso(value: Any) -> str | None:
+    """Yahoo 의 epoch 초 → ISO UTC. 비수치/0 이하 → None(시각을 지어내지 않는다)."""
+    seconds = _finite(value)
+    if seconds is None or seconds <= 0.0:
+        return None
+    return datetime.fromtimestamp(seconds, tz=UTC).isoformat()
 
 
 def _fetch_us_futures_once() -> list[dict[str, Any]]:
@@ -1656,11 +2787,51 @@ def _fetch_us_futures_once() -> list[dict[str, Any]]:
     return _fetch_yahoo_quotes_once(_US_FUTURES_SYMBOLS)
 
 
+# 일봉 원문은 meta 1건보다 payload 가 크고(1년 ≈ 30KB/심볼) 호출 빈도가 낮은 축(6시간 TTL)이라
+# 별도 타임아웃을 둔다 — 실시간 축의 2.5s 를 그대로 쓰면 느린 응답 하나가 곡선을 통째로 날린다.
+# 실측 응답 130~150ms(2026-08-02 · 4심볼)라 5s 는 그 30배 여유다. 상한을 굳이 더 키우지 않는 이유 =
+# **export 루프 지연 예산**: 심볼 5개(미장 4 + KRW=X 환산용, 2026-08-03~) × 5s = 최악 25s 이고
+# 이 축은 6시간에 한 번만 그 비용을 낸다.
+_YAHOO_DAILY_TIMEOUT_SEC = 5.0
+
+
+def _fetch_yahoo_daily_charts_once(symbols: tuple[str, ...]) -> dict[str, Any]:
+    """Yahoo v8 chart 일봉(1y) **원문**을 심볼별로 1회 fetch → ``{심볼: payload}``.
+
+    파싱하지 않는다(운반만) — 수정종가 선택·거래일 환산·신원 검증은 소비자
+    (``trade.observe.providers.benchmark_race.parse_yahoo_daily_levels``)의 도메인 규칙이다.
+    **한 심볼 실패가 나머지를 죽이지 않는다**(키 누락으로 표현 → 소비자가 그 축만 blank 처리).
+    """
+    import httpx
+
+    out: dict[str, Any] = {}
+    if not symbols:
+        return out
+    with httpx.Client(
+        timeout=_YAHOO_DAILY_TIMEOUT_SEC, headers={"User-Agent": "Mozilla/5.0"}
+    ) as http:
+        for symbol in symbols:
+            try:
+                out[symbol] = _yahoo_chart_payload(http, symbol, interval="1d", range_="1y")
+            except Exception as exc:
+                log.debug(
+                    "yahoo_daily_chart_failed",
+                    extra={"symbol": symbol, "error": repr(exc)[:120]},
+                )
+    return out
+
+
 def _us_futures_live(fetch_fn: Any = None) -> dict[str, Any]:
     """TTL 캐시된 라이브 선물 섹션. 실패 = 마지막 성공값(있으면) + stale 나이, 없으면 honest blank."""
     now_mono = _time.monotonic()
     at = _us_futures_cache["at_mono"]
-    if at is not None and (now_mono - at) < _US_FUTURES_TTL_SEC and _us_futures_cache["rows"]:
+    # 지수선물은 KR 장중(미국 야간)에도 움직이므로 **둘 다 닫힌** 국면에서만 재조회를 보류한다
+    # (CME 는 주말 휴장 — 그때가 정확히 이 조건이다).
+    now = utc_now()
+    ttl = _live_ttl_sec(
+        _US_FUTURES_TTL_SEC, market_open=(kr_session_open(now) or us_session_open(now))
+    )
+    if at is not None and (now_mono - at) < ttl and _us_futures_cache["rows"]:
         return {"rows": _us_futures_cache["rows"], "fetched_at_utc": _us_futures_cache["fetched_at_utc"],
                 "source": "yahoo", "blank_reason": None}
     try:
@@ -1691,6 +2862,8 @@ def _us_futures_live(fetch_fn: Any = None) -> dict[str, Any]:
 # `_shared_quote_client_or_none`(P2-5 limiter 공유)로 얻는다.
 # 소비자: ①대시보드(surface_snapshot → dashboard/surface_reader) ②해석 브리핑 입력
 # (`interpretation_brief._facts_from_snapshot` 의 `실시간_국장지수` = 봇 실소비).
+# ⚠️ 이 TTL 은 **국장 세션 중**의 값이다 — 마감 후에는 `_live_ttl_sec` 이 `_OFF_SESSION_TTL_SEC` 로
+# 늘려 재조회를 보류하고 마지막 포착값을 그대로 낸다(owner 2026-08-01 세션 인지 절전).
 _KR_INDEX_TTL_SEC = 60.0
 _KR_INDEX_SECTOR_ROWS = 40  # 실측 38행 — 상한은 폭주 가드일 뿐 절단 목적이 아니다
 _kr_index_cache: dict[str, Any] = {"at_mono": None, "section": None}
@@ -1698,11 +2871,19 @@ _kr_index_provider: Any = None
 
 
 def _kr_index_quotes(snap: Any) -> dict[str, Any]:
-    """``IndexSnapshot`` → 스냅샷 투영. 값과 ``fetched_at_utc`` 는 **항상 같이** 나간다."""
+    """``IndexSnapshot`` → 스냅샷 투영. 값과 ``fetched_at_utc`` 는 **항상 같이** 나간다.
+
+    ``suspect``/``suspect_reason``/``plausibility_note`` = 등락률 타당성 판정(KP-4.4c ·
+    ``kis_index_realtime.check_change_plausibility``). suspect 행도 **rows 에 그대로 남는다** —
+    빼버리면 화면이 "원래 없는 데이터"로 읽고 원값(디버깅 증거)도 사라진다. desk 는 suspect 면
+    수치 대신 사유를, ``plausibility_note`` 면 수치 + 작은 주석을 낸다(둘은 배타적).
+    """
     return {
         "rows": [
             {"code": q.code, "name": q.name, "current": q.current,
-             "change": q.change, "change_pct": q.change_pct}
+             "change": q.change, "change_pct": q.change_pct,
+             "suspect": q.suspect, "suspect_reason": q.suspect_reason,
+             "plausibility_note": q.plausibility_note}
             for q in snap.quotes[:_KR_INDEX_SECTOR_ROWS]
         ],
         "fetched_at_utc": snap.fetched_at_utc,
@@ -1729,7 +2910,9 @@ def _kr_index_live(settings: Any, provider: Any = None) -> dict[str, Any]:
 
     now_mono = _time.monotonic()
     at = _kr_index_cache["at_mono"]
-    if provider is None and at is not None and (now_mono - at) < _KR_INDEX_TTL_SEC:
+    # 국장이 닫혀 있으면 지수는 한 틱도 움직이지 않는다 → 재조회 보류(마지막 포착값 유지).
+    ttl = _live_ttl_sec(_KR_INDEX_TTL_SEC, market_open=kr_session_open(utc_now()))
+    if provider is None and at is not None and (now_mono - at) < ttl:
         cached = _kr_index_cache["section"]
         if cached is not None:
             return cached
@@ -1749,7 +2932,12 @@ def _kr_index_live(settings: Any, provider: Any = None) -> dict[str, Any]:
                     return _kr_index_blank(
                         "KIS quote 자격증명 부재 — 실시간 지수 조회 불가(KRX 지수 일봉은 완료봉)"
                     )
-                _kr_index_provider = KisIndexRealtimeProvider(client)
+                # state_dir = 등락률 타당성 가드의 교차검증 기준(지수 일봉 캐시)이 사는 계층 루트.
+                # env 로 state 루트를 옮긴 구성에서 기본값을 쓰면 **다른 파일**을 기준으로 판정한다.
+                _kr_index_provider = KisIndexRealtimeProvider(
+                    client,
+                    state_dir=resolve_state_dir(settings),
+                )
             except Exception as exc:
                 log.debug("kr_index_provider_build_failed", extra={"error": repr(exc)[:120]})
                 return _kr_index_blank(f"실시간 지수 provider 조립 실패({type(exc).__name__}).")
@@ -1782,6 +2970,8 @@ def _kr_index_live(settings: Any, provider: Any = None) -> dict[str, Any]:
 # 클라이언트는 새로 만들지 않고 `_shared_quote_client_or_none`(P2-5 limiter 공유)로 얻는다.
 # 소비자: ①대시보드(surface_snapshot.us_market.index_live/sectors_live) ②해석 브리핑 입력
 # (`interpretation_brief._facts_from_snapshot` 의 `실시간_미국지수`·`실시간_미국섹터` = 봇 실소비).
+# ⚠️ 두 TTL 다 **미장 세션 중**의 값이다 — 미장 마감 후에는 `_live_ttl_sec` 이 재조회를 보류한다
+# (마지막 포착값 + 그때의 관측시각 유지 · owner 2026-08-01 세션 인지 절전).
 _US_INDEX_TTL_SEC = 60.0
 _US_SECTOR_TTL_SEC = 300.0
 _us_realtime_cache: dict[str, Any] = {
@@ -1863,7 +3053,10 @@ def _us_realtime_live(settings: Any, provider: Any = None) -> dict[str, Any]:
         ("index_live", "index", _US_INDEX_TTL_SEC, provider.get_index),
         ("sectors_live", "sectors", _US_SECTOR_TTL_SEC, provider.get_sectors),
     )
-    for out_key, cache_key, ttl, getter in axes:
+    # 미장이 닫혀 있으면 지수·섹터 값이 고정이라 재조회를 보류한다(마지막 포착값 + 나이 유지).
+    us_open = us_session_open(utc_now())
+    for out_key, cache_key, base_ttl, getter in axes:
+        ttl = _live_ttl_sec(base_ttl, market_open=us_open)
         at = _us_realtime_cache[f"{cache_key}_at_mono"]
         cached = _us_realtime_cache[cache_key]
         if use_cache and at is not None and (now_mono - at) < ttl and cached is not None:
@@ -1881,6 +3074,684 @@ def _us_realtime_live(settings: Any, provider: Any = None) -> dict[str, Any]:
             _us_realtime_cache[cache_key] = fresh
             _us_realtime_cache[f"{cache_key}_at_mono"] = now_mono
         section[out_key] = fresh
+    return section
+
+
+# ── KR 야간 시장 축 (owner 2026-08-02 · 타 서비스 실물 대조) ─────────────────────────────────
+# 요구: *"정규장 닫힌 시간에 삼성·하닉·현대차가 밖에서 얼마인지"* + *"지금 시장이 공포인지 탐욕인지"*.
+# 소스 = 토큰화 perp(Binance·Hyperliquid 무키) · 런던 GDR(Yahoo) · KRX 야간선물(KIS quote-split
+# prod 앱키) · 환율/VIX(Yahoo). 조립은 `trade/observe/providers/night_market.py` 소관이고 여기는
+# TTL·주입·투영만 한다.
+#
+# ⚠️ **TTL 위상이 다른 축과 정반대다.** 다른 실시간 축(`_kr_index_live`·`_us_realtime_live`)은
+# "그 시장이 열려 있을 때 자주, 닫히면 보류"인데, 야간 축은 **국장이 닫혀 있을 때가 존재 이유**다:
+#   · KR 정규장 열림  → 정규장 시세가 정본이므로 야간 축 재조회 **보류**(마지막 값 유지)
+#   · KR 정규장 닫힘  → 90s TTL 로 갱신(이때가 이 카드가 일하는 시간)
+# 그래서 기존 `_live_ttl_sec` 을 **`market_open=not kr_session_open(...)`** 로 부른다. 여기서
+# 절전 게이트를 그대로 베끼면(=kr_session_open 을 그대로 넘기면) 야간 카드가 밤새 얼어붙는다.
+_KR_NIGHT_TTL_SEC = 90.0
+_kr_night_cache: dict[str, Any] = {"at_mono": None, "section": None}
+_kr_night_provider: Any = None
+
+
+def _night_quote_row(quote: Any, *, price_key: str) -> dict[str, Any]:
+    """``NightQuote`` → 스냅샷 행. 값과 ``fetched_at``·``status``·``blank_reason`` 은 항상 같이 간다.
+
+    ``price_key`` = 상품 종류에 맞는 필드명(토큰화 perp = ``perp`` · GDR = ``gdr``) — 소비자가
+    "무엇의 가격인지"를 키 이름으로 읽는다.
+    """
+    return {
+        "symbol": quote.symbol,
+        "name": quote.name,
+        "venue": quote.venue,
+        f"{price_key}_usd": quote.price_usd,
+        f"{price_key}_krw": quote.price_krw,
+        "close_krw": quote.close_krw,
+        "close_date": quote.close_date,
+        "change_pct": quote.change_pct,
+        "cross_venue_diff_pct": quote.cross_venue_diff_pct,
+        "fetched_at": quote.fetched_at_utc,
+        "status": quote.status,
+        "blank_reason": quote.blank_reason,
+    }
+
+
+def _night_futures_row(quote: Any) -> dict[str, Any]:
+    """``NightFuturesQuote`` → 스냅샷 투영. ``change_basis``·``base_price`` 를 반드시 동봉한다
+    (야간세션 등락의 분모는 전일 종가가 아니라 기준가다 — 라벨 없이 숫자만 내면 거짓이 된다)."""
+    return {
+        "contract_code": quote.contract_code,
+        "contract_name": quote.contract_name,
+        "market_div": quote.market_div,
+        "price": quote.price,
+        "base_price": quote.base_price,
+        "change": quote.change,
+        "change_pct": quote.change_pct,
+        "change_basis": quote.change_basis,
+        "last_trade_date": quote.last_trade_date,
+        "session_state": quote.session_state,
+        "observed_at_utc": quote.observed_at_utc,
+    }
+
+
+def _fear_greed_section(gauge: Any) -> dict[str, Any]:
+    """``FearGreedGauge`` → 스냅샷 투영. **재료 전량**(가용·미가용 모두)을 싣는다 — 합성 점수만
+    내보내면 화면이 블랙박스가 되고 소비자가 "왜 공포인지"를 검증할 수 없다."""
+    return {
+        "score": gauge.score,
+        "label": gauge.label,
+        "available_count": gauge.available_count,
+        "component_count": gauge.component_count,
+        "components": [
+            {"key": c.key, "label": c.label, "value": c.value, "unit": c.unit,
+             "score": c.score, "available": c.available, "detail": c.detail}
+            for c in gauge.components
+        ],
+        "blank_reason": gauge.blank_reason,
+    }
+
+
+def _kr_night_section(snapshot: Any) -> dict[str, Any]:
+    """``NightMarketSnapshot`` → ``kr_night_live`` 섹션."""
+    from trade.observe.providers.night_market import NIGHT_MARKET_SCHEMA
+
+    tokenized = [_night_quote_row(q, price_key="perp") for q in snapshot.tokenized]
+    gdr = [_night_quote_row(q, price_key="gdr") for q in snapshot.gdr]
+    priced = [r for r in (*tokenized, *gdr) if r.get("change_pct") is not None]
+    has_any = bool(priced) or snapshot.night_futures is not None
+    return {
+        "schema": NIGHT_MARKET_SCHEMA,
+        "status": "OBSERVED" if has_any else "EMPTY",
+        "tokenized": tokenized,
+        "gdr": gdr,
+        "night_futures": (
+            _night_futures_row(snapshot.night_futures)
+            if snapshot.night_futures is not None
+            else {"blank_reason": snapshot.night_futures_blank_reason}
+        ),
+        # 역외 KOSPI200 perp — **야간선물이 아니다**. 별도 키 + 자체 기준 라벨로 분리한다.
+        "index_perp": (
+            _night_futures_row(snapshot.index_perp) if snapshot.index_perp is not None else None
+        ),
+        "fear_greed": _fear_greed_section(snapshot.fear_greed),
+        "usdkrw": snapshot.usdkrw,
+        "usdkrw_blank_reason": snapshot.usdkrw_blank_reason,
+        "source": "binance+hyperliquid+yahoo+kis",
+        "fetched_at_utc": snapshot.as_of,
+        "as_of": snapshot.as_of,
+        "blank_reason": None if has_any else "야간 축 전 소스 결손 — 개별 행의 사유를 확인한다.",
+    }
+
+
+def _kr_night_blank(reason: str, *, status: str = "EMPTY") -> dict[str, Any]:
+    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
+    return {
+        "schema": "kr_night_live.v1",
+        "status": status,
+        "tokenized": [],
+        "gdr": [],
+        "night_futures": {"blank_reason": reason},
+        "index_perp": None,
+        "fear_greed": {
+            "score": None, "label": "판정불가", "available_count": 0, "component_count": 0,
+            "components": [], "blank_reason": reason,
+        },
+        "usdkrw": None,
+        "usdkrw_blank_reason": reason,
+        "source": "binance+hyperliquid+yahoo+kis",
+        "fetched_at_utc": None,
+        "as_of": None,
+        "blank_reason": reason,
+    }
+
+
+def _us_futures_change_pcts(futures_section: Any) -> list[float]:
+    """``_us_futures_live`` 섹션에서 ES/NQ 등락%만 뽑는다(재조회 0 — 같은 관측을 재사용)."""
+    if not isinstance(futures_section, dict):
+        return []
+    out: list[float] = []
+    for row in futures_section.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        pct = _finite(row.get("change_pct"))
+        if pct is not None:
+            out.append(pct)
+    return out
+
+
+def _kr_night_live(
+    settings: Any,
+    provider: Any = None,
+    *,
+    us_futures_pcts: Sequence[float] = (),
+) -> dict[str, Any]:
+    """KR 야간 시장 축 섹션(토큰화 perp · GDR · 야간선물 · 공포탐욕). TTL 캐시·fail-soft.
+
+    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 모듈 싱글턴을 1회 조립한다 — 매 export
+    마다 새로 만들면 KIS 앱키 rate-limit 이 프로세스 안에서 단편화된다(P2-5).
+    KIS 자격증명이 없어도 **무키 축(perp·GDR·환율·VIX)은 그대로 산다** — 야간선물 축만 blank 다.
+    """
+    global _kr_night_provider
+
+    use_cache = provider is None
+    now_mono = _time.monotonic()
+    at = _kr_night_cache["at_mono"]
+    # 위상 반전: 국장이 **닫혀 있을 때** 자주 갱신한다(§위 주석). `market_open` 인자에 부정을 넘긴다.
+    ttl = _live_ttl_sec(_KR_NIGHT_TTL_SEC, market_open=not kr_session_open(utc_now()))
+    if use_cache and at is not None and (now_mono - at) < ttl:
+        cached = _kr_night_cache["section"]
+        if cached is not None:
+            return cached
+
+    if provider is None:
+        if _kr_night_provider is None:
+            try:
+                from trade.observe.orchestration.live_providers import (
+                    _shared_quote_client_or_none,
+                )
+                from trade.observe.providers.night_market import NightMarketProvider
+
+                _kr_night_provider = NightMarketProvider(
+                    yahoo_fetch=_fetch_yahoo_quotes_once,
+                    kis_client=_shared_quote_client_or_none(settings),
+                    observe_dir=resolve_observe_dir(settings),
+                )
+            except Exception as exc:
+                log.debug("kr_night_provider_build_failed", extra={"error": repr(exc)[:120]})
+                return _kr_night_blank(f"야간 축 provider 조립 실패({type(exc).__name__}).")
+        provider = _kr_night_provider
+
+    try:
+        section = _kr_night_section(provider.snapshot(us_futures_pcts=us_futures_pcts))
+    except Exception as exc:  # provider 는 축별 자체 fail-soft — 도달 = 계약 파손이므로 사유를 남긴다
+        log.debug("kr_night_live_failed", extra={"error": repr(exc)[:120]})
+        return _kr_night_blank(f"야간 축 조립 실패({type(exc).__name__}).")
+
+    if use_cache:
+        _kr_night_cache.update(at_mono=now_mono, section=section)
+    return section
+
+
+# ── 벤치마크 레이스 보드 (owner 2026-08-02 · 포트폴리오 운용 봇 전환 1단계) ────────────────────
+# 요구: *"우리 봇 vs 워런 버핏(버크셔) vs 캐시 우드(ARK) vs 지수 — 수익률 레이스"*.
+# 소스 = Yahoo 일봉 4심볼(BRK-B·ARKK·^GSPC·^IXIC) + **로컬 지수 캐시**(코스피/코스닥 · 네트워크 0)
+# + 청산 원장(봇 실현 자본곡선). 조립·정규화는 `trade/observe/providers/benchmark_race.py` 소관이고
+# 여기는 TTL·주입·투영만 한다.
+#
+# ⚠️ TTL 6시간 = **일봉 축의 갱신 주기**다(하루 몇 번이면 충분). 다른 실시간 축이 쓰는 세션 절전
+# 게이트(`_live_ttl_sec`)는 여기에 **걸지 않는다**: ①그 게이트는 TTL 을 늘리기만 하므로(off-session
+# 1800s < 21600s) 6시간 축에는 애초에 무효고 ②이 보드는 미국 일봉이 마감되는 **한국 새벽**에
+# 갱신돼야 한다 — 국장 세션을 조건으로 걸면 밤사이 확정된 종가를 다음 개장까지 못 받는다.
+# ⚠️ 봇 축의 분모(명목자본)는 shadow 사이징 SSOT 에서만 온다(아래 `_shadow_equity_base_or_none`) —
+# 여기서 상수로 지어내지 않는다. 확보 실패 = 봇 축만 honest blank(벤치마크 축은 그대로 산다).
+_BENCHMARK_RACE_TTL_SEC = 21600.0     # 6h
+_benchmark_race_cache: dict[str, Any] = {"at_mono": None, "section": None}
+_benchmark_race_provider: Any = None
+
+
+def _shadow_equity_base_or_none(settings: Any) -> float | None:
+    """shadow 명목자본(= 봇 자본곡선의 분모). SSOT = ``shadow_lifecycle`` 의 사이징 컨텍스트.
+
+    지연 import 다 — 이 모듈은 대시보드도 import 하는데 shadow 런타임 그래프를 항상 끌고 올
+    이유가 없고, 이 값은 네트워크 보강 경로에서만 쓰인다. 실패 = None(호출자가 사유 표기).
+    """
+    try:
+        from trade.infra.runtime.shadow_lifecycle import load_shadow_sizing_context
+
+        equity = _finite(load_shadow_sizing_context(settings).account_equity)
+    except Exception as exc:
+        log.debug("benchmark_equity_base_failed", extra={"error": repr(exc)[:120]})
+        return None
+    return equity if equity is not None and equity > 0.0 else None
+
+
+def _race_curve_row(curve: Any) -> dict[str, Any]:
+    """``RaceCurve`` → 스냅샷 행. 값이 없어도 **행과 사유는 남는다**(빈칸을 숨기지 않는다)."""
+    return {
+        "key": curve.key,
+        "name": curve.name,
+        "kind": curve.kind,
+        "basis": curve.basis,
+        "source": curve.source,
+        "points": [{"date": p.date, "value": p.value} for p in curve.points],
+        # n_points = 실린 점 수 · n_observations = 원 관측 수(주 단위 다운샘플을 숨기지 않는다).
+        "n_points": curve.n_points,
+        "n_observations": curve.n_observations,
+        "first_date": curve.first_date,
+        "last_date": curve.last_date,
+        # anchored=False = 공통 출발선 밖(자기 시작일 기준 100) — 같은 레이스인 척하지 않는다.
+        "anchored": curve.anchored,
+        "ret_1m": curve.ret_1m,
+        "ret_3m": curve.ret_3m,
+        "ret_1y": curve.ret_1y,
+        "ann_pct": curve.ann_pct,
+        "coverage_days": curve.coverage_days,
+        # 봇 축 전용 진단(벤치마크 축은 None) — 표본이 얼마나 얇은지 화면이 그대로 안다.
+        "n_closed_trades": curve.n_closed_trades,
+        "net_available": curve.net_available,
+        "equity_base_krw": curve.equity_base_krw,
+        "fetched_at_utc": curve.fetched_at_utc,
+        "blank_reason": curve.blank_reason,
+    }
+
+
+def _benchmark_race_section(snapshot: Any) -> dict[str, Any]:
+    """``BenchmarkRaceSnapshot`` → ``benchmark_race`` 섹션."""
+    from trade.observe.providers.benchmark_race import BENCHMARK_RACE_SCHEMA
+
+    series = [_race_curve_row(curve) for curve in snapshot.curves]
+    has_any = any(row["points"] for row in series)
+    return {
+        "schema": BENCHMARK_RACE_SCHEMA,
+        "status": "OBSERVED" if has_any else "EMPTY",
+        "series": series,
+        "anchor_date": snapshot.anchor_date,
+        "window_days": snapshot.window_days,
+        "source": "yahoo+local_index_cache+trade_events",
+        "fetched_at_utc": snapshot.as_of,
+        "as_of": snapshot.as_of,
+        "blank_reason": snapshot.blank_reason,
+    }
+
+
+def _benchmark_race_blank(reason: str, *, status: str = "EMPTY") -> dict[str, Any]:
+    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
+    return {
+        "schema": "benchmark_race.v1",
+        "status": status,
+        "series": [],
+        "anchor_date": None,
+        "window_days": None,
+        "source": "yahoo+local_index_cache+trade_events",
+        "fetched_at_utc": None,
+        "as_of": None,
+        "blank_reason": reason,
+    }
+
+
+def _benchmark_race_live(
+    settings: Any,
+    provider: Any = None,
+    *,
+    ledger_dir: Path | str | None = None,
+    state_dir: Path | str | None = None,
+    mode_label: str | None = None,
+) -> dict[str, Any]:
+    """벤치마크 레이스 섹션(봇·버핏·캐시우드·지수 수익률 곡선). TTL 캐시·fail-soft.
+
+    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 모듈 싱글턴을 1회 조립한다 — 매 export
+    마다 새로 만들면 provider 가 들고 있는 **마지막 포착 일봉도 함께 버려진다**(Yahoo 한 번 실패에
+    보드가 통째로 빈다).
+    """
+    global _benchmark_race_provider
+
+    use_cache = provider is None
+    now_mono = _time.monotonic()
+    at = _benchmark_race_cache["at_mono"]
+    if use_cache and at is not None and (now_mono - at) < _BENCHMARK_RACE_TTL_SEC:
+        cached = _benchmark_race_cache["section"]
+        if cached is not None:
+            return cached
+
+    if provider is None:
+        if _benchmark_race_provider is None:
+            try:
+                from trade.observe.providers.benchmark_race import BenchmarkRaceProvider
+                from trade.shared.paths import resolve_learning_dir
+
+                _benchmark_race_provider = BenchmarkRaceProvider(
+                    yahoo_daily_fetch=_fetch_yahoo_daily_charts_once,
+                    state_dir=state_dir,
+                    ledger_dir=ledger_dir,
+                    equity_base_krw=_shadow_equity_base_or_none(settings),
+                    mode_label=mode_label,
+                    # KP-2: 자본곡선 원장 루트 = env 해석 SSOT — writer(runner)와 reader 가
+                    # DATA_LEARNING_DIR 오버라이드 시에도 같은 경로를 본다(승격 조용한 불발 방지).
+                    learning_dir=resolve_learning_dir(settings),
+                )
+            except Exception as exc:
+                log.debug("benchmark_race_provider_build_failed", extra={"error": repr(exc)[:120]})
+                return _benchmark_race_blank(f"레이스 보드 provider 조립 실패({type(exc).__name__}).")
+        provider = _benchmark_race_provider
+
+    try:
+        section = _benchmark_race_section(provider.snapshot())
+    except Exception as exc:  # provider 는 축별 자체 fail-soft — 도달 = 계약 파손이므로 사유를 남긴다
+        log.debug("benchmark_race_failed", extra={"error": repr(exc)[:120]})
+        return _benchmark_race_blank(f"레이스 보드 조립 실패({type(exc).__name__}).")
+
+    if use_cache:
+        _benchmark_race_cache.update(at_mono=now_mono, section=section)
+    return section
+
+
+# ── KR 매크로 축 (ECOS · 한국은행 OpenAPI) ────────────────────────────────────────────────
+# 소스 = ECOS StatisticSearch 9지표(기준금리·국고 3/10년·원달러·M2·CPI·근원CPI·제조업 BSI·선행지수
+# 순환변동치). 지표 코드는 lead 실호출 검증(2026-08-02)을 통과한 것만 싣는다. 조립·파싱·파생은
+# `trade/observe/providers/ecos_macro.py` 소관이고 여기는 TTL·키 주입·투영만 한다.
+#
+# ⚠️ TTL 6시간 = 이 축의 최고 해상도가 **일별**이기 때문이다(월별이 5축). 세션 절전 게이트
+# (`_live_ttl_sec`)는 걸지 않는다 — 그 게이트는 TTL 을 늘리기만 하므로(off-session 1800s < 21600s)
+# 6시간 축엔 애초에 무효다(benchmark_race 와 동일한 이유).
+# ⚠️ **키는 이 함수가 settings 에서 꺼내 provider 의 fetch 클로저로만 넘긴다** — 섹션·로그·예외
+# 어디에도 키가 실리지 않는다(`build_ecos_fetch` 가 예외 메시지를 클래스명+상태로 깎는다).
+# ⚠️ 키가 없을 때의 NOT_CONFIGURED 섹션은 **TTL 캐시에 넣지 않는다**: env 에 키가 영속된 뒤
+# 6시간 동안 "미설정"이 굳어버리면 대표님이 키를 넣고도 빈 화면을 보게 된다(네트워크 0이라 재판정
+# 비용도 없다).
+_MACRO_KR_TTL_SEC = 21600.0     # 6h
+_macro_kr_cache: dict[str, Any] = {"at_mono": None, "section": None}
+_macro_kr_provider: Any = None
+
+
+def _macro_indicator_row(indicator: Any) -> dict[str, Any]:
+    """``MacroIndicator`` → 스냅샷 행. 값이 없어도 **행과 사유는 남는다**."""
+    return {
+        "key": indicator.key,
+        "name": indicator.name,
+        "value": indicator.value,
+        "prev": indicator.prev,
+        "change": indicator.change,
+        "change_pct": indicator.change_pct,
+        # unit/item_name = **한국은행이 붙인 이름 그대로**(우리 상수가 아니다 — 신원 provenance).
+        "unit": indicator.unit,
+        "item_name": indicator.item_name,
+        "freq": indicator.freq,
+        "asof": indicator.asof,
+        "prev_asof": indicator.prev_asof,
+        "series": [{"t": p.t, "v": p.v} for p in indicator.series],
+        # n_observations = 다운샘플 전 원 관측 수(해상도 축소를 숨기지 않는다).
+        "n_observations": indicator.n_observations,
+        "source": indicator.source,
+        "blank_reason": indicator.blank_reason,
+    }
+
+
+def _macro_derived_row(derived: Any) -> dict[str, Any]:
+    """``MacroDerived`` → 스냅샷 행(장단기 스프레드·CPI 전년동월비)."""
+    return {
+        "key": derived.key,
+        "name": derived.name,
+        "value": derived.value,
+        "prev": derived.prev,
+        "change": derived.change,
+        "unit": derived.unit,
+        "asof": derived.asof,
+        "prev_asof": derived.prev_asof,
+        "series": [{"t": p.t, "v": p.v} for p in derived.series],
+        "n_observations": derived.n_observations,
+        "blank_reason": derived.blank_reason,
+    }
+
+
+def _macro_kr_section(snapshot: Any) -> dict[str, Any]:
+    """``EcosMacroSnapshot`` → ``macro_kr`` 섹션."""
+    from trade.observe.providers.ecos_macro import ECOS_MACRO_SCHEMA, ECOS_SOURCE
+
+    return {
+        "schema": ECOS_MACRO_SCHEMA,
+        "status": snapshot.status,
+        "indicators": [_macro_indicator_row(item) for item in snapshot.indicators],
+        "derived": {
+            key: _macro_derived_row(value) for key, value in snapshot.derived.items()
+        },
+        "source": ECOS_SOURCE,
+        "fetched_at_utc": snapshot.as_of,
+        "as_of": snapshot.as_of,
+        "blank_reason": snapshot.blank_reason,
+    }
+
+
+def _macro_kr_blank(reason: str, *, status: str = "EMPTY") -> dict[str, Any]:
+    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
+    return {
+        "schema": "macro_kr.v1",
+        "status": status,
+        "indicators": [],
+        "derived": {},
+        "source": "ecos",
+        "fetched_at_utc": None,
+        "as_of": None,
+        "blank_reason": reason,
+    }
+
+
+def _macro_kr_live(settings: Any, provider: Any = None) -> dict[str, Any]:
+    """KR 매크로 섹션(ECOS 9지표 + 파생). TTL 캐시·fail-soft·키 미설정 정직 표기.
+
+    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 모듈 싱글턴을 1회 조립한다 — 매 export
+    마다 새로 만들면 6시간 축이 매번 9콜을 다시 쏜다(ECOS 는 3분 300콜에서 30분 차단).
+    """
+    global _macro_kr_provider
+
+    use_cache = provider is None
+    now_mono = _time.monotonic()
+    at = _macro_kr_cache["at_mono"]
+    if use_cache and at is not None and (now_mono - at) < _MACRO_KR_TTL_SEC:
+        cached = _macro_kr_cache["section"]
+        if cached is not None:
+            return cached
+
+    if provider is None:
+        from trade.observe.providers.ecos_macro import (
+            NOT_CONFIGURED_REASON,
+            STATUS_NOT_CONFIGURED,
+        )
+
+        api_key = (settings.get("BOK_API_KEY", "") or "").strip()
+        if not api_key:
+            # 캐시하지 않는다(위 주석) — 키가 영속되는 순간 다음 export 가 바로 살아난다.
+            return _macro_kr_blank(NOT_CONFIGURED_REASON, status=STATUS_NOT_CONFIGURED)
+        if _macro_kr_provider is None:
+            try:
+                from trade.observe.providers.ecos_macro import (
+                    EcosMacroProvider,
+                    build_ecos_fetch,
+                )
+
+                _macro_kr_provider = EcosMacroProvider(fetch=build_ecos_fetch(api_key))
+            except Exception as exc:
+                log.debug("macro_kr_provider_build_failed", extra={"error": type(exc).__name__})
+                return _macro_kr_blank(f"매크로 provider 조립 실패({type(exc).__name__}).")
+        provider = _macro_kr_provider
+
+    try:
+        section = _macro_kr_section(provider.snapshot())
+    except Exception as exc:  # provider 는 축별 자체 fail-soft — 도달 = 계약 파손이므로 사유를 남긴다
+        # ⚠️ 예외 **메시지를 싣지 않는다**: 이 경로의 예외에 요청 URL(=키)이 섞일 수 있다.
+        log.debug("macro_kr_failed", extra={"error": type(exc).__name__})
+        return _macro_kr_blank(f"매크로 축 조립 실패({type(exc).__name__}).")
+
+    if use_cache:
+        _macro_kr_cache.update(at_mono=now_mono, section=section)
+    return section
+
+
+# ── 관세청 순별(10일 단위) 수출입 실적 ────────────────────────────────────────────────
+# 소스 = 관세청 OpenAPI 4종(수출/수입 × 품목/국가). 반도체 수출 순별 전년동기비가 헤드라인이고,
+# 수입 반도체장비는 설비투자 프록시다. 조립·파싱·전년비·구간 의미 판정은
+# `trade/observe/providers/customs_trade.py` 소관이고 여기는 TTL·키 주입·투영만 한다.
+#
+# ⚠️ TTL 12시간 = 이 축의 최고 해상도가 **순별(월 3회)** 이기 때문이다. 공표는 11일·21일·익월 1일이라
+# 12시간 주기면 공표 당일 안에 반드시 잡힌다(그보다 잦은 갱신은 같은 값을 다시 받아올 뿐이다).
+# ⚠️ **키는 이 함수가 settings 에서 꺼내 provider 의 fetch 클로저로만 넘긴다** — 섹션·로그·예외
+# 어디에도 키가 실리지 않는다(`build_customs_fetch` 가 예외 메시지를 클래스명+상태로 깎는다).
+# ⚠️ 키가 없을 때의 NOT_CONFIGURED 섹션은 **TTL 캐시에 넣지 않는다**: env 에 키가 영속된 뒤 12시간
+# 동안 "미설정"이 굳어버리면 대표님이 키를 넣고도 빈 화면을 보게 된다(macro_kr 과 같은 계약).
+_CUSTOMS_TRADE_TTL_SEC = 43200.0     # 12h
+_customs_trade_cache: dict[str, Any] = {"at_mono": None, "section": None}
+_customs_trade_provider: Any = None
+
+
+def _customs_slot_row(row: Any) -> dict[str, Any]:
+    """``SlotRow`` → 스냅샷 행(품목/국가 1칸). 값이 없어도 **행과 사유는 남는다**."""
+    return {
+        "code": row.code,
+        # label 이 None = 조사에서 확인 못 한 슬롯이다(지어내지 않는다). label_status 가 그 정체를 말한다.
+        "label": row.label,
+        "label_status": row.label_status,
+        # field = 응답에서 **관측된** 실제 태그명(itemUsdAmt01 …). 첫 라이브에서 스펙 대조에 쓴다.
+        "field": row.field,
+        "value": row.value,
+        "prior_value": row.prior_value,
+        "yoy_pct": row.yoy_pct,
+        "is_total": row.is_total,
+        # rank = 라벨이 확인된 비-총계 슬롯만 매긴다(총계를 국가·품목과 섞어 1위로 만들지 않는다).
+        "rank": row.rank,
+        "blank_reason": row.blank_reason,
+    }
+
+
+def _customs_dataset_row(observation: Any) -> dict[str, Any]:
+    """``DatasetObservation`` → 스냅샷 데이터셋 1블록(축별 실패 격리 단위)."""
+    from trade.observe.providers.customs_trade import period_note
+
+    return {
+        "key": observation.key,
+        "name": observation.name,
+        "flow": observation.flow,
+        "dimension": observation.dimension,
+        "status": observation.status,
+        "period_year": observation.period_year,
+        "period_month": observation.period_month,
+        # period_slot = priodDt **원문 토큰**(실측 확정: 누적 범위 문자열 "01~10"/"01~20"/"01~<말일>").
+        # 번역하지 않고 원문을 관통한다 — 전년비 슬롯 매칭 키이기도 하다.
+        "period_slot": observation.period_slot,
+        "period_label": observation.period_label,
+        "prior_period_label": observation.prior_period_label,
+        "period_semantics": observation.period_semantics,
+        "period_semantics_reason": observation.period_semantics_reason,
+        "period_note": period_note(observation.period_semantics),
+        "rows": [_customs_slot_row(row) for row in observation.rows],
+        "field_prefix": observation.field_prefix,
+        "n_records": observation.n_records,
+        "n_prior_records": observation.n_prior_records,
+        # totalCount > n_records 면 응답 잘림 의심 — 숨기지 않고 그대로 노출한다.
+        "total_count": observation.total_count,
+        "slots_by_month": dict(observation.slots_by_month),
+        "blank_reason": observation.blank_reason,
+    }
+
+
+def _customs_highlight_row(item: Any) -> dict[str, Any]:
+    """``TradeHighlight`` → 1면 지표 1행(반도체 수출 등)."""
+    return {
+        "key": item.key,
+        "name": item.name,
+        "dataset_key": item.dataset_key,
+        "slot": item.slot,
+        "label": item.label,
+        "label_status": item.label_status,
+        "value": item.value,
+        "prior_value": item.prior_value,
+        "yoy_pct": item.yoy_pct,
+        "unit": item.unit,
+        "period_label": item.period_label,
+        "prior_period_label": item.prior_period_label,
+        "period_semantics": item.period_semantics,
+        "blank_reason": item.blank_reason,
+    }
+
+
+def _customs_trade_section(snapshot: Any) -> dict[str, Any]:
+    """``CustomsTradeSnapshot`` → ``customs_trade`` 섹션."""
+    from trade.observe.providers.customs_trade import (
+        CUSTOMS_SOURCE,
+        CUSTOMS_TRADE_SCHEMA,
+        period_note,
+    )
+
+    return {
+        "schema": CUSTOMS_TRADE_SCHEMA,
+        "status": snapshot.status,
+        "unit": snapshot.unit,
+        # 구간 의미(누적/이산)는 **데이터로 판정**하고 근거 문자열을 같이 싣는다 — 화면이 "이 숫자가
+        # 어느 기간인지"를 우리 가정이 아니라 관측 근거로 읽는다.
+        "period_semantics": snapshot.period_semantics,
+        "period_semantics_reason": snapshot.period_semantics_reason,
+        "period_note": period_note(snapshot.period_semantics),
+        "headline": (
+            _customs_highlight_row(snapshot.headline) if snapshot.headline is not None else None
+        ),
+        "highlights": [_customs_highlight_row(item) for item in snapshot.highlights],
+        "datasets": [_customs_dataset_row(item) for item in snapshot.datasets],
+        "source": CUSTOMS_SOURCE,
+        "fetched_at_utc": snapshot.as_of,
+        "as_of": snapshot.as_of,
+        "blank_reason": snapshot.blank_reason,
+    }
+
+
+def _customs_trade_blank(reason: str, *, status: str = "EMPTY") -> dict[str, Any]:
+    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
+    return {
+        "schema": "customs_trade.v1",
+        "status": status,
+        "unit": "천달러",
+        "period_semantics": "UNDETERMINED",
+        "period_semantics_reason": None,
+        "period_note": None,
+        "headline": None,
+        "highlights": [],
+        "datasets": [],
+        "source": "customs_kcs",
+        "fetched_at_utc": None,
+        "as_of": None,
+        "blank_reason": reason,
+    }
+
+
+def _customs_trade_live(settings: Any, provider: Any = None) -> dict[str, Any]:
+    """관세청 순별 수출입 섹션. TTL 캐시·fail-soft·키 미설정 정직 표기.
+
+    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 모듈 싱글턴을 1회 조립한다 — 매 export
+    마다 새로 만들면 12시간 축이 매번 8콜(데이터셋 4 × 당해/전년 2)을 다시 쏜다.
+    """
+    global _customs_trade_provider
+
+    use_cache = provider is None
+    now_mono = _time.monotonic()
+    at = _customs_trade_cache["at_mono"]
+    if use_cache and at is not None and (now_mono - at) < _CUSTOMS_TRADE_TTL_SEC:
+        cached = _customs_trade_cache["section"]
+        if cached is not None:
+            return cached
+
+    if provider is None:
+        from trade.observe.providers.customs_trade import (
+            NOT_CONFIGURED_REASON,
+            STATUS_NOT_CONFIGURED,
+        )
+
+        api_key = (settings.get("CUSTOMS_API_KEY", "") or "").strip()
+        if not api_key:
+            # 캐시하지 않는다(위 주석) — 키가 영속되는 순간 다음 export 가 바로 살아난다.
+            return _customs_trade_blank(NOT_CONFIGURED_REASON, status=STATUS_NOT_CONFIGURED)
+        if _customs_trade_provider is None:
+            try:
+                from trade.observe.providers.customs_trade import (
+                    CustomsTradeProvider,
+                    build_customs_fetch,
+                )
+
+                _customs_trade_provider = CustomsTradeProvider(
+                    fetch=build_customs_fetch(api_key)
+                )
+            except Exception as exc:
+                log.debug(
+                    "customs_trade_provider_build_failed", extra={"error": type(exc).__name__}
+                )
+                return _customs_trade_blank(f"수출입 provider 조립 실패({type(exc).__name__}).")
+        provider = _customs_trade_provider
+
+    try:
+        section = _customs_trade_section(provider.snapshot())
+    except Exception as exc:  # provider 는 축별 자체 fail-soft — 도달 = 계약 파손이므로 사유를 남긴다
+        # ⚠️ 예외 **메시지를 싣지 않는다**: 이 경로의 예외에 요청 URL(=키)이 섞일 수 있다.
+        log.debug("customs_trade_failed", extra={"error": type(exc).__name__})
+        return _customs_trade_blank(f"수출입 축 조립 실패({type(exc).__name__}).")
+
+    if use_cache:
+        _customs_trade_cache.update(at_mono=now_mono, section=section)
     return section
 
 
@@ -1956,6 +3827,39 @@ def _read_us_market(state_dir: Path) -> dict[str, Any]:
     }
 
 
+def _merge_us_market_sections(
+    daily: dict[str, Any],
+    live: dict[str, Any],
+) -> dict[str, Any]:
+    """전일 브리핑과 실시간 축을 합치되 카드 대표 시각은 실제 최신 관측으로 정한다.
+
+    ``daily.fetched_at_utc``를 덮지 않는다. 그 값은 quotes/news 일 캐시의 provenance이고,
+    실시간 축은 각 하위 블록의 ``fetched_at_utc``를 계속 소유한다. 최상위 ``as_of``만 이 복합
+    섹션에서 가장 최근에 성공한 관측을 가리켜, 새 시세가 있는데도 오래된 뉴스 날짜가 시장 카드
+    헤더에 대표 시각으로 노출되는 오류를 막는다.
+    """
+    merged = {**daily, **live}
+    candidates: list[tuple[datetime, str]] = []
+    values: list[object] = [daily.get("fetched_at_utc")]
+    for key in ("futures_live", "index_live", "sectors_live"):
+        block = live.get(key)
+        if isinstance(block, dict):
+            values.append(block.get("fetched_at_utc"))
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                continue
+            candidates.append((parsed.astimezone(UTC), value))
+        except ValueError:
+            continue
+    if candidates:
+        merged["as_of"] = max(candidates, key=lambda item: item[0])[1]
+    return merged
+
+
 def _read_interpretation(state_dir: Path) -> dict[str, Any]:
     """해석 브리핑(interpretation_brief.json — 로컬 LLM Advisor 산출) 화이트리스트 투영.
 
@@ -1999,7 +3903,100 @@ def _read_interpretation(state_dir: Path) -> dict[str, Any]:
     }
 
 
-def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dict[str, Any]:
+def _section_population(section: object, key: str) -> int:
+    """섹션의 관측 건수(리스트 길이 또는 count 류 정수). 판독 불가 = 0(날조하지 않는다)."""
+    if not isinstance(section, dict):
+        return 0
+    value = section.get(key)
+    if isinstance(value, list | tuple):
+        return len(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return max(value, 0)
+    return 0
+
+
+def _layer_population(snapshot: dict[str, Any]) -> tuple[int, int]:
+    """(state 계층 관측 건수 합, observe 계층 관측 건수 합).
+
+    두 계층은 **서로 다른 env 키**(``DATA_STATE_DIR``/``DATA_OBSERVE_DIR``)로 해소되므로, 한쪽만
+    어긋난 producer 는 "state 전부 0 + observe 실데이터"라는 지문을 남긴다(2026-08-04 SC-0 실사고).
+    """
+    scenarios = snapshot.get("scenarios")
+    state_total = (
+        _section_population(snapshot.get("watchlist"), "rows")
+        + _section_population(scenarios, "watching")
+        + _section_population(scenarios, "entered")
+        + _section_population(snapshot.get("analysis_jobs"), "count")
+        + _section_population(snapshot.get("scenario_evaluation_jobs"), "count")
+        + _section_population(snapshot.get("command_receipts"), "count")
+    )
+    observe_total = (
+        _section_population(snapshot.get("candidates"), "count")
+        + _section_population(snapshot.get("company_analysis"), "count")
+        + _section_population(snapshot.get("chart_series"), "count")
+    )
+    return state_total, observe_total
+
+
+def _absolute_or_none(path: str | Path) -> str | None:
+    """상대경로를 절대경로 문자열로. 해석 불가(cwd 삭제 등)면 ``None`` — 각인 실패가 export 를 죽이지 않는다."""
+    try:
+        return str(Path(path).resolve())
+    except OSError:
+        return None
+
+
+def _build_producer_roots(
+    snapshot: dict[str, Any],
+    *,
+    state_dir: Path,
+    observe_dir: Path,
+    ledger_root: str | Path,
+) -> dict[str, Any]:
+    """producer 가 **실제로 해석한** 계층 루트를 절대경로로 각인 + state 계층 결손 이상신호.
+
+    2026-08-04 SC-0: 어떤 out-of-band producer 가 state 루트만 다른 곳으로 해석한 채 운영 스냅샷을
+    덮어써(워치리스트 19·분석잡 47 → 화면 0) 모든 state 섹션이 "0건(정상)"이라는 **거짓 정상**을
+    출력했다. 스냅샷에 producer 신원과 실해석 루트가 없어 사후 추적이 불가능했던 것이 결함의 절반이다
+    — 이 블록이 그 절반을 닫는다(값과 출처는 항상 함께).
+    """
+    state_total, observe_total = _layer_population(snapshot)
+    state_path = Path(state_dir)
+    anomaly = None
+    if state_total == 0 and observe_total > 0:
+        anomaly = (
+            f"state 계층 전 섹션 0건인데 observe 계층은 {observe_total}건 — "
+            "state 루트 오해석 의심(워치리스트·시나리오·분석잡 원장을 확인하라)"
+        )
+        log.warning(
+            "surface_state_layer_empty_while_observe_populated",
+            extra={
+                "state_dir": str(state_path),
+                "observe_dir": str(observe_dir),
+                "observe_population": observe_total,
+                "state_dir_exists": state_path.exists(),
+            },
+        )
+    return {
+        "state_dir_resolved": _absolute_or_none(state_path),
+        "observe_dir_resolved": _absolute_or_none(observe_dir),
+        "ledger_dir_resolved": _absolute_or_none(ledger_root),
+        "cwd": _absolute_or_none("."),
+        "state_dir_exists": state_path.exists(),
+        "state_population": state_total,
+        "observe_population": observe_total,
+        "entrypoint": Path(sys.argv[0]).name if sys.argv and sys.argv[0] else None,
+        "pid": os.getpid(),
+        "state_layer_anomaly": anomaly,
+    }
+
+
+def build_surface_snapshot(
+    settings: Any,
+    *,
+    now: datetime | None = None,
+    allow_network_enrichment: bool = True,
+) -> dict[str, Any]:
     """durable 소스를 읽어 표면 스냅샷 dict 를 조립(파일 쓰기 없음·단위테스트 진입점).
 
     각 섹션은 독립적으로 방어된다 — 한 소스가 손상돼도(error 섹션) 나머지는 정상 export 된다.
@@ -2007,26 +4004,32 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     now = now or utc_now()
     trade_mode = _resolve_trade_mode(settings)
     env = (settings.get("KIS_ENV", "") or "").strip().lower()
-    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    order_capability = _project_order_capability(settings, mode=trade_mode, env=env)
+    # 계층 루트 해석 = trade.shared.paths 의 SSOT 리졸버 단일 지점(빈문자 → 기본 복원). 여기서
+    # settings 를 리터럴로 다시 읽으면 리졸버가 고친 split-brain 이 이 모듈에서만 되살아난다.
+    state_dir = resolve_state_dir(settings)
+    state_root = state_dir
     log_root = settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR
-    state_dir = Path(state_root)
-    marks = _read_marks(state_dir, now)  # 심볼→마크 레코드(시나리오/워치리스트 current_price·asof/stale 조인)
+    marks = _read_current_marks(
+        state_dir, now,
+    )  # runtime marks + 더 최신인 유효 KR quote poll(시나리오/워치/후보 current_price 조인)
     candidates_path = candidates_dir(resolve_observe_dir(settings))  # O-1: 빈문자 split-brain 봉합(SSOT 해석)
     market = settings.get("SCAN_MARKET", "KR") or "KR"
 
     run_mode = _resolve_run_mode(settings, trade_mode)
+    runtime_partition = resolve_partition(
+        run_mode, state_root=state_root, log_root=log_root
+    )
     # 소스 분기(원칙 J): shadow 모드의 관리 중 포지션/성과는 observe loop 의 ShadowBook(counterfactual 파티션
     # log_dir/shadow_book.json)에 산다 — runtime_state(order_loop 소유·live 경로)가 아니다. live 모드만
     # RuntimeStateStore 를 읽는다. 두 소스 모두 섹션에 book_source 를 실어 소비자가 gross/net·출처를 구분한다.
     if run_mode is RunMode.COUNTERFACTUAL:
-        book_path = (
-            resolve_partition(run_mode, state_root=log_root, log_root=log_root).log_dir
-            / SHADOW_BOOK_FILENAME
-        )
+        book_path = runtime_partition.log_dir / SHADOW_BOOK_FILENAME
         positions_section, performance_section = _read_shadow_book(book_path)
     else:
-        partition = resolve_partition(run_mode, state_root=state_root, log_root=state_root)
-        positions_section, performance_section = _read_positions_and_performance(partition.state_dir)
+        positions_section, performance_section = _read_positions_and_performance(
+            runtime_partition.state_dir
+        )
     watchlist_section = _read_watchlist(state_dir, marks, observe_dir=resolve_observe_dir(settings))
     # 워치 lane 0건 사유의 과단정 회피용 등록 수(가용 시). 워치리스트 손상 시엔 등록 수 미지 → None
     # (rows=[] 를 "등록 0" 으로 오단정하지 않는다).
@@ -2036,16 +4039,258 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     scenarios_section = _read_scenarios(state_dir, marks, watchlist_count=watchlist_count)
     # R2: 포지션 행에 소속 시나리오 계획 stop + 실행 stop 괴리율 각인(표시↔실행 발산 감시·in-place·신규 저장 0).
     annotate_position_plan_stops(positions_section, scenarios_section)
-    return {
+    position_rows = positions_section.get("rows")
+    positions_for_auto = position_rows if isinstance(position_rows, list) else []
+    try:
+        evaluation_catalog = ScenarioEvaluationStore(state_dir).load_all()
+        auto_section = build_auto_section(
+            evaluation_catalog.requests,
+            marks=marks,
+            positions=positions_for_auto,
+            errors=evaluation_catalog.errors,
+        )
+    except OSError as exc:
+        evaluation_catalog = None
+        auto_section = build_auto_section(
+            (), marks=marks, positions=positions_for_auto,
+            errors=(("<catalog>", str(exc)[:300]),),
+        )
+    evaluation_requests = evaluation_catalog.requests if evaluation_catalog is not None else ()
+    try:
+        trade_events, malformed_trade_event_total = read_trade_events_span(
+            runtime_partition.log_dir
+        )
+        trade_event_error = None
+    except (OSError, ValueError) as exc:
+        trade_events = []
+        malformed_trade_event_total = 0
+        trade_event_error = f"trade_events 손상: {type(exc).__name__}: {exc}"[:300]
+    attach_position_details(
+        positions_section,
+        evaluation_requests=evaluation_requests,
+        trade_events=trade_events,
+        malformed_event_total=malformed_trade_event_total,
+    )
+    positions_section["trade_event_error"] = trade_event_error
+    external_positions_lane = build_external_positions_lane(
+        external_broker_snapshot_path(state_dir), now=now
+    )
+    attach_external_position_reviews(
+        external_positions_lane,
+        state_dir=state_dir,
+        observe_dir=resolve_observe_dir(settings),
+    )
+    lanes = positions_section.get("lanes")
+    if not isinstance(lanes, dict):
+        lanes = build_position_lanes(positions_for_auto)
+        positions_section["lanes"] = lanes
+    lanes["MANUAL_EXTERNAL"] = external_positions_lane
+    external_position_rows = external_positions_lane.get("items")
+    if not isinstance(external_position_rows, list):
+        external_position_rows = []
+    auto_section["details"] = {
+        request.request_id: build_auto_detail(
+            request.request_id,
+            evaluation_requests,
+            positions=positions_for_auto,
+            marks=marks,
+        )
+        for request in evaluation_requests
+    }
+    evaluation_events = build_evaluation_event_sections(evaluation_requests)
+    candidates_section = _read_latest_candidate(
+        candidates_path, market, now, state_dir=state_dir, marks=marks
+    )
+    market_flows_section = build_market_flows_section(candidates_section)
+    # 섹터 RS 는 분석 맥락(SC-4)과 최상위 ``sector_rs`` 섹션이 **같은 판독 1건**을 나눠 쓴다 —
+    # 같은 파일을 두 번 읽으면 한 스냅샷 안에서 나이가 다른 두 사실이 생긴다.
+    sector_rs_section = _read_sector_rs(resolve_observe_dir(settings), now, market=market)
+    company_analysis_section = build_company_analysis_section(
+        resolve_observe_dir(settings),
+        state_dir=state_dir,
+        market=market,
+        sector_rs=sector_rs_section,
+        candidates_section=candidates_section,
+        us_screener_cache_path=(
+            Path(settings.get("US_DATA_OBSERVE_DIR", "data/us/observe"))
+            / "universe"
+            / "nasdaq_screener.json"
+        ),
+    )
+    try:
+        experiment_store = ExperimentStore(state_dir)
+        experiment_receipts = experiment_store.all_receipts()
+        receipt_by_id = {row.experiment_id: row for row in experiment_receipts}
+        experiment_items = []
+        for request in experiment_store.all_requests():
+            receipt = receipt_by_id.get(request.experiment_id)
+            progress = experiment_store.progress_record(request.experiment_id) or {}
+            experiment_items.append({
+                "experiment_id": request.experiment_id,
+                "kind": request.kind.value,
+                "requested_at_utc": request.requested_at_utc,
+                "pit_cutoff": request.pit_cutoff,
+                "status": receipt.status.value if receipt is not None else progress.get("phase", "PENDING"),
+                "completed_at_utc": receipt.completed_at_utc if receipt is not None else None,
+                "detail": receipt.detail if receipt is not None else "worker receipt pending",
+                "coverage": receipt.coverage if receipt is not None else {},
+                "result": receipt.result if receipt is not None else {},
+                "decision_contract": receipt.decision_contract if receipt is not None else {},
+                "progress": progress,
+            })
+        experiments_section = {
+            "status": "OBSERVED", "items": experiment_items[-20:], "error": None,
+        }
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        experiments_section = {
+            "status": "BROKEN", "items": [],
+            "error": f"experiment ledger unreadable: {type(exc).__name__}",
+        }
+    try:
+        explanations_section = {
+            "status": "OBSERVED",
+            "items": [
+                receipt.to_dict()
+                for receipt in ExplanationStore(state_dir).all_receipts()[-20:]
+            ],
+            "error": None,
+        }
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        explanations_section = {
+            "status": "BROKEN", "items": [],
+            "error": f"explanation ledger unreadable: {type(exc).__name__}",
+        }
+    referenced_bar_ids = _referenced_chart_ids(
+        candidates=candidates_section,
+        scenarios=scenarios_section,
+        positions=positions_section,
+        auto=auto_section,
+        company_analysis=company_analysis_section,
+    )
+    chart_series_section = build_chart_series_section(
+        resolve_observe_dir(settings), bar_set_ids=referenced_bar_ids
+    )
+    trading_scenario_views = build_trading_scenario_views_section(
+        evaluation_requests,
+        analysis_items=company_analysis_section.get("items") or [],
+    )
+    scenario_view_ids = {
+        str(item.get("request_id")): item.get("view_id")
+        for item in trading_scenario_views.get("items") or []
+        if isinstance(item, dict) and item.get("request_id") and item.get("view_id")
+    }
+    candidate_rows = candidates_section.get("items") or candidates_section.get("top") or []
+    instrument_workspaces = build_instrument_workspace_section(
+        analysis_items=company_analysis_section.get("items") or [],
+        chart_items=chart_series_section.get("items") or [],
+        candidate_rows=candidate_rows if isinstance(candidate_rows, list) else [],
+        watchlist_rows=watchlist_section.get("rows") or [],
+        scenario_rows=[{
+            **request.to_dict(),
+            "trading_scenario_view_id": scenario_view_ids.get(request.request_id),
+        } for request in evaluation_requests],
+        position_rows=[*positions_for_auto, *external_position_rows],
+    )
+    if allow_network_enrichment:
+        us_network = {
+            "futures_live": _us_futures_live(),
+            **_us_realtime_live(settings),
+        }
+        kr_network = _kr_index_live(settings)
+        # 미 선물 등락은 **이미 조회된 값을 그대로 넘긴다**(공포탐욕 재료 때문에 Yahoo 를 두 번
+        # 부르지 않는다 — 같은 사실의 두 관측은 나이가 갈려 화면에서 서로 어긋난다).
+        kr_night_network = _kr_night_live(
+            settings,
+            us_futures_pcts=_us_futures_change_pcts(us_network["futures_live"]),
+        )
+        # 벤치마크 레이스(일봉 4심볼 · 6시간 TTL). 봇 축은 이 러너가 쓰는 **같은 파티션**의 청산
+        # 원장을 읽는다 — 모드를 라벨로 실어 소비자가 어느 원장의 곡선인지 안다.
+        benchmark_race_network = _benchmark_race_live(
+            settings,
+            ledger_dir=runtime_partition.log_dir,
+            state_dir=state_dir,
+            mode_label=run_mode.value,
+        )
+        # KR 매크로(ECOS 9지표 · 6시간 TTL). 키가 없으면 네트워크 0으로 NOT_CONFIGURED 만 낸다.
+        macro_kr_network = _macro_kr_live(settings)
+        # 관세청 순별 수출입(4데이터셋 · 12시간 TTL). 키가 없으면 네트워크 0으로 NOT_CONFIGURED 만 낸다.
+        customs_trade_network = _customs_trade_live(settings)
+    else:
+        not_requested = {
+            "status": "NOT_REQUESTED",
+            "rows": [],
+            "fetched_at_utc": None,
+            "source": None,
+            "blank_reason": "one-shot durable surface refresh did not request network enrichment",
+        }
+        us_network = {
+            "futures_live": dict(not_requested),
+            "index_live": dict(not_requested),
+            "sectors_live": dict(not_requested),
+        }
+        kr_blank = {
+            "rows": [],
+            "fetched_at_utc": None,
+            "source": None,
+            "blank_reason": "one-shot durable surface refresh did not request network enrichment",
+        }
+        kr_network = {
+            "status": "NOT_REQUESTED",
+            "index": dict(kr_blank),
+            "kosdaq": dict(kr_blank),
+            "sectors": dict(kr_blank),
+        }
+        kr_night_network = _kr_night_blank(
+            "one-shot durable surface refresh did not request network enrichment",
+            status="NOT_REQUESTED",
+        )
+        benchmark_race_network = _benchmark_race_blank(
+            "one-shot durable surface refresh did not request network enrichment",
+            status="NOT_REQUESTED",
+        )
+        macro_kr_network = _macro_kr_blank(
+            "one-shot durable surface refresh did not request network enrichment",
+            status="NOT_REQUESTED",
+        )
+        customs_trade_network = _customs_trade_blank(
+            "one-shot durable surface refresh did not request network enrichment",
+            status="NOT_REQUESTED",
+        )
+
+    snapshot = {
         "schema_version": SURFACE_SNAPSHOT_SCHEMA,
-        "generated_at_utc": utc_now_iso(),
-        "system": build_system_section(state_root, mode=trade_mode, env=env, now=now),
+        "generated_at_utc": now.astimezone(UTC).isoformat(),
+        "system": build_system_section(
+            state_root,
+            mode=trade_mode,
+            env=env,
+            now=now,
+            order_capability=order_capability,
+        ),
         "performance": performance_section,
         "positions": positions_section,
         "scenarios": scenarios_section,
+        "auto": auto_section,
+        **evaluation_events,
         "watchlist": watchlist_section,
-        "candidates": _read_latest_candidate(candidates_path, market, now, state_dir=state_dir),
-        "sector_rs": _read_sector_rs(resolve_observe_dir(settings), now, market=market),
+        "watchlist_transition_events": watchlist_section.get("transition_events", []),
+        "candidates": candidates_section,
+        "market_flows": market_flows_section,
+        "analysis_jobs": build_analysis_jobs_section(state_dir),
+        "scenario_evaluation_jobs": build_scenario_evaluation_jobs_section(state_dir),
+        "company_analysis": company_analysis_section,
+        "instrument_workspaces": instrument_workspaces,
+        "trading_scenario_views": trading_scenario_views,
+        "experiments": experiments_section,
+        "explanations": explanations_section,
+        "chart_series": chart_series_section,
+        "command_receipts": build_surface_command_receipts_section(state_dir, now=now),
+        "market_briefs": build_market_briefs_section(
+            state_dir, session_date=market_trading_date("KR", now)
+        ),
+        "sector_rs": sector_rs_section,
+        # EOD 배치 산출 — 섹터별 투자자 순매수(sector_flow.v1). 러너 export 시점에 파일 직독·재계산 0.
+        "sector_flow": _read_sector_flow(resolve_observe_dir(settings), now, market=market),
         # W6-S4: 후보→시나리오 전환 퍼널(scenario_intake 가 매 스캔 durable 로 영속한 요약 직독·재계산 0).
         "intake_funnel": _read_intake_summary(resolve_observe_dir(settings), now),
         # 미국장 섹션 3원 — **나이가 다른 사실을 키 이름으로 구분**한다(한 묶음에 섞지 않는다):
@@ -2055,52 +4300,560 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         #                           판정 참조. 억지 전환 시 화면이 빈칸이 되므로 Yahoo 유지)
         #   · index_live/sectors_live = 실시간 미국 지수·우량 섹터(KIS · SH-8.14-A)
         # 셋 다 해석 브리핑 입력으로 **봇이 실제로 읽는다**(표시 전용 아님).
-        "us_market": {
-            **_read_us_market(state_dir),
-            "futures_live": _us_futures_live(),
-            **_us_realtime_live(settings),
-        },
+        "us_market": _merge_us_market_sections(_read_us_market(state_dir), us_network),
         # KR 실시간 지수·업종(owner 2026-07-22 · SH-8.12 그룹 C 배선): KIS 3콜(60s TTL).
         # 마감 후엔 마지막 포착값 + 그때의 관측시각(나이 노출). 해석 브리핑이 실제로 소비한다.
-        "kr_index_live": _kr_index_live(settings),
+        "kr_index_live": kr_network,
+        # KR 야간 시장 축(owner 2026-08-02): 토큰화 perp·GDR·KRX 야간선물·야간 공포탐욕.
+        # ⚠️ TTL 위상이 위 축들과 **반대**다 — 국장이 닫혀 있을 때 갱신한다(`_kr_night_live` 주석).
+        "kr_night_live": kr_night_network,
+        # 벤치마크 레이스(owner 2026-08-02): 우리 봇 vs 버핏(BRK-B)·캐시우드(ARKK)·지수 수익률 곡선.
+        # 봇 축은 **실현 손익 누적** 자본곡선이고(미실현 미반영) 그 정체를 series[].basis 가 말한다.
+        "benchmark_race": benchmark_race_network,
+        # KR 매크로(ECOS · 한국은행): 기준금리·국고 3/10년·원달러·M2·CPI/근원CPI·제조업 BSI·선행지수
+        # + 파생(장단기 스프레드 · CPI 전년동월비는 총지수에서 자체 계산). 지표별 실패 격리.
+        "macro_kr": macro_kr_network,
+        # 관세청 순별 수출입(owner 2026-08-02): 반도체 수출 순별 전년동기비(헤드라인)·10품목·국가별
+        # 상위·수입 반도체장비(설비투자 프록시). 전년비는 **같은 (월, priodDt) 슬롯끼리만** 비교하므로
+        # priodDt 의미(누적/이산) 미확정과 무관하게 성립한다 — 구간 합산은 판정 전까지 하지 않는다.
+        "customs_trade": customs_trade_network,
         # KR-EC(owner 2026-07-19): 국장 실적 캘린더(추정 — DART 패턴 역산 L3 + 법정기한 L4).
         "kr_earnings": _read_kr_earnings(state_dir),
         # 해석 브리핑(로컬 LLM Advisor — 입력 = 이 스냅샷 자신·표시 전용·집행 게이트 아님).
         "interpretation": _read_interpretation(state_dir),
     }
+    # 실해석 계층 루트 + producer 신원 각인(SC-0 재발 가드). 섹션이 아니라 **투영 메타데이터**라
+    # _SURFACE_SECTION_KEYS 에 넣지 않는다(health 봉투 대상 아님).
+    snapshot["producer_roots"] = _build_producer_roots(
+        snapshot,
+        state_dir=state_dir,
+        observe_dir=resolve_observe_dir(settings),
+        ledger_root=log_root,
+    )
+    return _finalize_surface_snapshot(snapshot)
 
 
-def export_surface_snapshot(
-    settings: Any, *, now: datetime | None = None, dest: str | Path | None = None
+def _referenced_chart_ids(
+    *,
+    candidates: dict[str, Any],
+    scenarios: dict[str, Any],
+    positions: dict[str, Any],
+    company_analysis: dict[str, Any],
+    auto: dict[str, Any] | None = None,
+) -> tuple[str, ...]:
+    """Collect only explicit content-addressed chart pins used by current surfaces."""
+    refs: list[str] = []
+
+    def add(value: object) -> None:
+        if (
+            isinstance(value, str)
+            and re.fullmatch(r"bars_[A-Fa-f0-9]{24}", value) is not None
+            and value not in refs
+        ):
+            refs.append(value)
+
+    for key in ("items", "top"):
+        for row in candidates.get(key) or []:
+            if isinstance(row, dict):
+                add(row.get("bar_revision"))
+    for key in ("watching", "entered"):
+        for row in scenarios.get(key) or []:
+            if isinstance(row, dict):
+                add(row.get("bar_revision"))
+    for row in positions.get("rows") or []:
+        if isinstance(row, dict):
+            add(row.get("bar_revision"))
+    if isinstance(auto, dict):
+        lanes = auto.get("lanes")
+        if isinstance(lanes, dict):
+            for lane in lanes.values():
+                if not isinstance(lane, dict):
+                    continue
+                for row in lane.get("items") or []:
+                    if isinstance(row, dict):
+                        add(row.get("bar_revision"))
+    for item in company_analysis.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        full = item.get("full")
+        snapshot = full.get("market_snapshot") if isinstance(full, dict) else None
+        if isinstance(snapshot, dict):
+            add(snapshot.get("bar_revision"))
+            # 표면 최초 렌더용 15분봉 legacy pin 하나만 함께 투영한다. 1·5분봉의 exact immutable
+            # revision 은 회사분석 pin-map을 거쳐 ChartSeriesStore에서 API가 읽는다. 세 dense
+            # 시계열을 매 snapshot에 중복 내장하면 surface 파일이 불필요하게 비대해진다.
+            add(snapshot.get("intraday_bar_revision"))
+    return tuple(refs)
+
+
+def build_chart_series_section(
+    observe_dir: str | Path,
+    *,
+    bar_set_ids: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Project latest charts or an exact set of pinned immutable revisions."""
+    try:
+        store = ChartSeriesStore(observe_dir)
+        catalog = store.load_all() if bar_set_ids is None else store.load_ids(bar_set_ids)
+    except OSError as exc:
+        return {
+            "status": "BROKEN", "count": 0, "items": [],
+            "errors": [{"file": "<catalog>", "error": str(exc)[:300]}],
+            "blank_reason": None,
+        }
+    items = [item.to_dict() for item in catalog.series]
+    errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+    if items and errors:
+        status = "PARTIAL"
+    elif errors:
+        status = "BROKEN"
+    elif items:
+        status = "VALID"
+    else:
+        status = "EMPTY"
+    return {
+        "status": status,
+        "count": len(items),
+        "items": items,
+        "errors": errors,
+        "blank_reason": "저장된 차트 정본 없음." if status == "EMPTY" else None,
+    }
+
+
+def build_surface_command_receipts_section(
+    state_dir: str | Path,
+    *,
+    now: datetime,
+    pending_timeout_seconds: float = 120.0,
+) -> dict[str, Any]:
+    """Project durable receipts; overdue PENDING is UNKNOWN only in the display projection."""
+    try:
+        catalog = SurfaceCommandReceiptStore(state_dir).load_all()
+    except OSError as exc:
+        return {
+            "status": "BROKEN", "count": 0, "items": [],
+            "errors": [{"file": "<catalog>", "error": str(exc)[:300]}],
+            "blank_reason": None,
+        }
+    items = []
+    for receipt in catalog.receipts:
+        created = datetime.fromisoformat(receipt.created_at.replace("Z", "+00:00"))
+        age = max(0.0, (now.astimezone(created.tzinfo) - created).total_seconds())
+        display_status = receipt.status.value
+        if (
+            receipt.status is CommandReceiptStatus.PENDING
+            and age > pending_timeout_seconds
+        ):
+            display_status = CommandReceiptStatus.UNKNOWN.value
+        row = receipt.to_dict()
+        row["durable_status"] = receipt.status.value
+        row["display_status"] = display_status
+        row["age_seconds"] = age
+        items.append(row)
+    errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+    if items and errors:
+        status = "PARTIAL"
+    elif errors:
+        status = "BROKEN"
+    elif items:
+        status = "VALID"
+    else:
+        status = "EMPTY"
+    return {
+        "status": status,
+        "count": len(items),
+        "items": items,
+        "errors": errors,
+        "blank_reason": "표면 명령 receipt 없음." if status == "EMPTY" else None,
+    }
+
+
+def build_market_briefs_section(
+    state_dir: str | Path,
+    *,
+    session_date: str,
+) -> dict[str, Any]:
+    """Project only requested-date briefs while exposing last-success metadata separately."""
+    try:
+        catalog = MarketBriefStore(state_dir).catalog()
+    except OSError as exc:
+        return {
+            "status": "BROKEN", "session_date": session_date, "kinds": {},
+            "errors": [{"file": "<catalog>", "error": str(exc)[:300]}],
+        }
+    kinds: dict[str, Any] = {}
+    current_count = 0
+    for kind in BriefKind:
+        history = [brief for brief in catalog.briefs if brief.kind is kind]
+        current = [brief for brief in history if brief.session_date == session_date]
+        last = history[-1] if history else None
+        items = [brief.to_dict() for brief in current]
+        current_count += len(items)
+        kinds[kind.value] = {
+            "status": "PRODUCED" if items else "NOT_PRODUCED",
+            "items": items,
+            "last_successful_at": last.data_cutoff if last else None,
+            "last_successful_session_date": last.session_date if last else None,
+        }
+    errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+    available_dates = sorted({brief.session_date for brief in catalog.briefs})[-30:]
+    brief_history = {
+        date: {
+            kind.value: [
+                brief.to_dict() for brief in catalog.briefs
+                if brief.session_date == date and brief.kind is kind
+            ]
+            for kind in BriefKind
+        }
+        for date in available_dates
+    }
+    if current_count and errors:
+        status = "PARTIAL"
+    elif errors:
+        status = "BROKEN"
+    elif current_count:
+        status = "VALID"
+    else:
+        status = "EMPTY"
+    return {
+        "status": status,
+        "session_date": session_date,
+        "kinds": kinds,
+        "available_dates": available_dates,
+        "history": brief_history,
+        "errors": errors,
+        "blank_reason": "선택 거래일 브리핑 미생성." if status == "EMPTY" else None,
+    }
+
+
+def build_analysis_jobs_section(state_dir: str | Path) -> dict[str, Any]:
+    """Project durable ANALYZE_SYMBOL requests and terminal worker receipts."""
+    catalog = AnalyzeSymbolJobStore(state_dir).load_all()
+    items = [
+        job.to_dict()
+        for job in sorted(
+            catalog.jobs,
+            key=lambda item: (item.requested_at, item.request_id),
+            reverse=True,
+        )
+    ]
+    errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+    if items and errors:
+        status = "PARTIAL"
+    elif errors:
+        status = "BROKEN"
+    elif items:
+        status = "OBSERVED"
+    else:
+        status = "EMPTY"
+    return {
+        "status": status,
+        "count": len(items),
+        "items": items,
+        "errors": errors,
+        "blank_reason": "종목분석 요청 없음." if status == "EMPTY" else None,
+    }
+
+
+def build_scenario_evaluation_jobs_section(state_dir: str | Path) -> dict[str, Any]:
+    """Project explicit EVALUATE_SCENARIOS requests and their durable outcomes."""
+    catalog = ScenarioEvaluationJobStore(state_dir).load_all()
+    items = [
+        job.to_dict()
+        for job in sorted(
+            catalog.jobs,
+            key=lambda item: (item.requested_at, item.request_id),
+            reverse=True,
+        )
+    ]
+    errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+    if items and errors:
+        status = "PARTIAL"
+    elif errors:
+        status = "BROKEN"
+    elif items:
+        status = "OBSERVED"
+    else:
+        status = "EMPTY"
+    return {
+        "status": status,
+        "count": len(items),
+        "items": items,
+        "errors": errors,
+        "blank_reason": "시나리오 평가 요청 없음." if status == "EMPTY" else None,
+    }
+
+
+def build_company_analysis_section(
+    observe_dir: str | Path,
+    *,
+    state_dir: str | Path | None = None,
+    market: str = "KR",
+    sector_rs: dict[str, Any] | None = None,
+    candidates_section: dict[str, Any] | None = None,
+    us_screener_cache_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Project durable analyses; one broken symbol never erases healthy siblings.
+
+    SC-4: 각 항목에 **횡단면 맥락**(``context`` — 동종 시총 순위·스크린 z 분해·섹터 RS/테마)을
+    붙인다. 그 맥락은 분석 revision 이 아니라 **오늘의 파일들**에서 나오므로(밸류/업종 마스터·
+    core 스크린·섹터 RS·당일 후보) 분석을 다시 만들지 않아도 최신으로 렌더된다. 소스 로딩은
+    전 종목 1회이고, 맥락 조립 실패는 그 축의 사유로만 남아 분석 섹션 자체를 죽이지 않는다.
+    """
+    try:
+        catalog = CompanyAnalysisStore(observe_dir).load_all()
+    except OSError as exc:
+        return {
+            "status": "BROKEN",
+            "count": 0,
+            "items": [],
+            "errors": [{"file": "<catalog>", "error": str(exc)[:300]}],
+            "blank_reason": None,
+        }
+    context_sources: AnalysisContextSources | None = None
+    context_error: str | None = None
+    screen_index: dict[str, Any] = {}
+    deep_index: dict[str, Any] = {}
+    if catalog.analyses:
+        try:
+            context_sources = load_analysis_context_sources(
+                observe_dir,
+                state_dir,
+                market=market,
+                sector_rs=sector_rs,
+                candidates_section=candidates_section,
+            )
+            screen_index = context_sources.screen_index()
+            deep_index = context_sources.deep_index()
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            context_error = f"횡단면 맥락 소스 판독 실패: {type(exc).__name__}: {exc}"[:300]
+    items = []
+    for analysis in catalog.analyses:
+        quick = build_quick_analysis_view(analysis)
+        full = build_full_analysis_view(analysis)
+        # 횡단면 맥락 소스(밸류·업종 마스터·core 스크린·섹터 RS)는 **이 섹션의 시장** 것이다.
+        # 다른 시장 분석(SU-1 미장)에 그 소스를 적용하면 "KR 마스터에 없음" 같은 엉뚱한 사유가
+        # 붙는다 — 시장이 다르면 맥락을 만들지 않고 그 사실을 사유로 적는다.
+        foreign_market = analysis.identity.market != market
+        if context_sources is not None and not foreign_market:
+            context = build_analysis_context(
+                analysis.identity.symbol,
+                sources=context_sources,
+                screen_index=screen_index,
+                deep_index=deep_index,
+            )
+        elif analysis.identity.market == "US" and us_screener_cache_path is not None:
+            context = {
+                "schema_version": ANALYSIS_CONTEXT_SCHEMA,
+                "symbol": analysis.identity.symbol,
+                "peers": build_us_peer_context(
+                    analysis.identity.symbol, us_screener_cache_path
+                ),
+                "screen": {
+                    "available": False,
+                    "blank_reason": (
+                        "미장 core screen 횡단면 산출물이 없어 스크린 순위·z축은 표시하지 않습니다."
+                    ),
+                },
+                "flow": {
+                    "available": False,
+                    "blank_reason": (
+                        "미장 섹터 RS·당일 후보 횡단면 산출물이 없어 흐름 맥락은 표시하지 않습니다."
+                    ),
+                },
+            }
+        else:
+            reason = (
+                f"{analysis.identity.market} 종목이라 {market} 횡단면 맥락(동종 시총 순위·"
+                "스크린 z·섹터 RS)을 적용하지 않습니다."
+                if foreign_market
+                else (context_error or "")
+            )
+            context = {
+                "schema_version": ANALYSIS_CONTEXT_SCHEMA,
+                "symbol": analysis.identity.symbol,
+                "peers": {"available": False, "rows": [], "blank_reason": reason},
+                "screen": {"available": False, "blank_reason": reason},
+                "flow": {"available": False, "blank_reason": reason},
+            }
+        items.append({
+            "symbol": analysis.identity.symbol,
+            "market": analysis.identity.market,
+            "analysis_id": analysis.analysis_id,
+            "revision": analysis.revision,
+            "evidence_set_id": analysis.evidence.evidence_set_id,
+            "quick": quick.to_dict(),
+            "full": full.to_dict(),
+            "context": context,
+        })
+    errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+    if items and errors:
+        status = "PARTIAL"
+    elif errors:
+        status = "BROKEN"
+    elif items:
+        status = "VALID"
+    else:
+        status = "EMPTY"
+    return {
+        "status": status,
+        "count": len(items),
+        "items": items,
+        "errors": errors,
+        "blank_reason": "저장된 종목분석 없음." if status == "EMPTY" else None,
+    }
+
+
+class SurfaceWriterActiveError(RuntimeError):
+    """A current writer owns or is live for the canonical Surface snapshot."""
+
+
+def surface_snapshot_lock_path(destination: str | Path) -> Path:
+    target = Path(destination)
+    return target.with_name(f".{target.name}.lock")
+
+
+@contextmanager
+def _surface_snapshot_write_lock(destination: Path, *, blocking: bool):
+    lock_path = surface_snapshot_lock_path(destination)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        operation = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock_file.fileno(), operation)
+        except BlockingIOError as exc:
+            raise SurfaceWriterActiveError("surface snapshot writer lock is held") from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _surface_writer_is_live(settings: Any, *, now: datetime) -> bool:
+    trade_mode = _resolve_trade_mode(settings)
+    env = (settings.get("KIS_ENV", "") or "").strip().lower()
+    state_root = resolve_state_dir(settings)
+    return build_system_section(
+        state_root,
+        mode=trade_mode,
+        env=env,
+        now=now,
+    ).get("loop_running") is True
+
+
+def _export_surface_snapshot_unlocked(
+    settings: Any,
+    *,
+    now: datetime | None = None,
+    dest: str | Path | None = None,
+    allow_network_enrichment: bool = True,
+    archive_market_brief: bool = True,
 ) -> Path:
     """표면 스냅샷을 조립해 ``data/observe/surface_snapshot.json`` 에 atomic-write. 쓴 경로 반환.
 
     ``dest`` 미지정 시 env(``DATA_OBSERVE_DIR``) 오버라이드된 observe dir 아래 기본 경로.
     """
-    snapshot = build_surface_snapshot(settings, now=now)
+    snapshot = build_surface_snapshot(
+        settings,
+        now=now,
+        allow_network_enrichment=allow_network_enrichment,
+    )
+    # ``build_surface_snapshot`` normally returns a finalized document.  Keeping this idempotent
+    # call here also protects alternate/test producers and provides the pre-brief source identity.
+    _finalize_surface_snapshot(snapshot)
     if dest is not None:
         out = Path(dest)
     else:
         # O-1: env 해석 = resolve_observe_dir 단일 지점(빈문자 split-brain 방지·reader 들과 SAME 해석).
         out = surface_snapshot_path(resolve_observe_dir(settings))
+    # Structured brief archive is a deterministic derivative of the exact research-data cut and
+    # must not depend on the optional Ollama interpretation daemon being enabled.  Archive before
+    # the atomic surface write, then refresh the embedded catalog so one-shot consumers see it
+    # immediately.  The brief source digest excludes this derivative catalog to avoid recursion.
+    snapshot_candidates = snapshot.get("candidates")
+    scan_mode = snapshot_candidates.get("scan_mode") if isinstance(snapshot_candidates, dict) else None
+    brief_kind = {
+        "PREMARKET": BriefKind.PREMARKET,
+        "INTRADAY": BriefKind.INTRADAY,
+        "CLOSE": BriefKind.POSTMARKET,
+    }.get(scan_mode)
+    cutoff = _parse_iso(snapshot.get("generated_at_utc"))
+    if archive_market_brief and brief_kind is not None and cutoff is not None:
+        state_root = resolve_state_dir(settings)
+        try:
+            MarketBriefStore(state_root).append(
+                snapshot,
+                brief_kind,
+                session_date=market_trading_date("KR", cutoff),
+            )
+            snapshot["market_briefs"] = build_market_briefs_section(
+                state_root, session_date=market_trading_date("KR", cutoff)
+            )
+            _finalize_surface_snapshot(snapshot)
+        except (OSError, ValueError, TypeError) as exc:
+            log.warning(
+                "market_brief_archive_failed",
+                extra={"kind": brief_kind.value, "error": repr(exc)[:300]},
+            )
     write_json(out, snapshot)
     return out
+
+
+def export_surface_snapshot(
+    settings: Any,
+    *,
+    now: datetime | None = None,
+    dest: str | Path | None = None,
+    allow_network_enrichment: bool = True,
+    archive_market_brief: bool = True,
+    require_inactive_writer: bool = False,
+) -> Path:
+    """Build and atomically replace one Surface snapshot under a cross-process writer lock."""
+    current = now or utc_now()
+    output = (
+        Path(dest)
+        if dest is not None
+        else surface_snapshot_path(resolve_observe_dir(settings))
+    )
+    with _surface_snapshot_write_lock(output, blocking=not require_inactive_writer):
+        if require_inactive_writer and _surface_writer_is_live(settings, now=current):
+            raise SurfaceWriterActiveError("current runtime heartbeat owns Surface projection")
+        return _export_surface_snapshot_unlocked(
+            settings,
+            now=current,
+            dest=output,
+            allow_network_enrichment=allow_network_enrichment,
+            archive_market_brief=archive_market_brief,
+        )
 
 
 __all__ = [
     "SHADOW_BOOK_FILENAME",
     "SURFACE_SNAPSHOT_SCHEMA",
+    "SurfaceWriterActiveError",
     "annotate_position_plan_stops",
+    "attach_external_position_reviews",
+    "attach_position_details",
+    "build_analysis_jobs_section",
     "build_candidates_section",
+    "build_chart_series_section",
+    "build_company_analysis_section",
+    "build_external_positions_lane",
     "build_intake_funnel_section",
+    "build_market_briefs_section",
+    "build_market_flows_section",
     "build_performance_section",
+    "build_position_lanes",
     "build_positions_section",
+    "build_scenario_evaluation_jobs_section",
     "build_scenarios_section",
     "build_shadow_performance_section",
     "build_shadow_positions_section",
+    "build_surface_command_receipts_section",
     "build_surface_snapshot",
     "build_system_section",
     "build_watchlist_section",
     "export_surface_snapshot",
     "scan_freshness",
+    "surface_snapshot_lock_path",
 ]

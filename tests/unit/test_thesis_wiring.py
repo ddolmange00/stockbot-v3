@@ -29,6 +29,20 @@ TDATE = "2026-06-01"
 TDATE2 = "2026-06-02"
 
 
+def _strip_run_identity(candidate: dict) -> dict:
+    """Remove run-scoped provenance while preserving all ranking and scenario semantics."""
+    out = dict(candidate)
+    evidence = dict(out.get("candidate_evidence") or {})
+    for key in ("candidate_id", "scan_run_id", "pit_cutoff"):
+        evidence.pop(key, None)
+    out["candidate_evidence"] = evidence
+    match_set = dict(out.get("scenario_match_set") or {})
+    for key in ("candidate_id", "scan_run_id", "match_set_id"):
+        match_set.pop(key, None)
+    out["scenario_match_set"] = match_set
+    return out
+
+
 def _bar(symbol: str, tdate: str = TDATE, **over) -> BarData:
     d = {
         "symbol": symbol, "trading_date": tdate, "open": 9900.0, "high": 10100.0, "low": 9800.0,
@@ -100,7 +114,9 @@ def test_principle_g_candidate_file_identical_with_or_without_thesis(tmp_path: P
     rep_pop = run_scan(provider, "KR", "CLOSE", TDATE, tmp_path / "pop", thesis_store=store)
     candidates_pop = read_json(rep_pop.path)["candidates"]
 
-    assert candidates_none == candidates_pop        # ranking/emission byte-identical (원칙 G)
+    assert [_strip_run_identity(c) for c in candidates_none] == [
+        _strip_run_identity(c) for c in candidates_pop
+    ]
     assert "005930" in store.load()                 # and the store was actually populated (wired)
 
 
@@ -160,7 +176,7 @@ def test_prior_thesis_is_inert_meta_only(tmp_path: Path):
     _THESIS_META = {"thesis_state", "thesis_text", "thesis_days_tracked"}
 
     def _strip(c):
-        return {k: v for k, v in c.items() if k not in _THESIS_META}
+        return _strip_run_identity({k: v for k, v in c.items() if k not in _THESIS_META})
 
     # 랭킹 입력(symbol/rank/scores/votes/levels/activation/thesis_type 등)은 thesis 유무로 동일
     assert [_strip(c) for c in cs] == [_strip(c) for c in cn]

@@ -32,7 +32,7 @@ Architecture invariants this layer must never violate (architecture.md "포지�
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
@@ -447,8 +447,29 @@ class Position:
     # None = 미스탬프(구 포지션·ORB 미생산). finite>0 만 스탬프(소비 측 _pos 가드).
     orb_low: float | None = None
     orb_high: float | None = None
+    # D-016: one bot position belongs to exactly one originating scenario revision and its bars.
+    # Legacy/manual positions omit all three; partial lineage is contract corruption.
+    originating_scenario_id: str | None = None
+    originating_scenario_revision: str | None = None
+    bar_revision: str | None = None
+    # Journal trade identity is the entry order ID, not the runner boot/run ID.  Legacy positions
+    # may omit it and surface their trade movie as MISSING; new live fills must stamp it.
+    journal_trade_id: str | None = None
 
     def __post_init__(self) -> None:
+        if self.journal_trade_id is not None and not self.journal_trade_id.strip():
+            raise PositionError("journal_trade_id must be non-empty when present")
+        lineage = (
+            self.originating_scenario_id,
+            self.originating_scenario_revision,
+            self.bar_revision,
+        )
+        if any(value is not None for value in lineage) and not all(
+            isinstance(value, str) and value.strip() for value in lineage
+        ):
+            raise PositionError(
+                "originating_scenario_id/revision/bar_revision must be all present or all absent"
+            )
         for name, val in (
             ("entry_price", self.entry_price), ("initial_stop", self.initial_stop),
             ("per_share_risk", self.per_share_risk), ("current_stop", self.current_stop),
@@ -620,6 +641,24 @@ class ManageContext:
 
 
 @dataclass(frozen=True)
+class ManageAlternative:
+    """One action gate that was actually evaluated but did not win this tick."""
+
+    decision_key: str
+    proposed_action: PositionAction
+    rejection_reason: str
+    facts: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "decision_key": self.decision_key,
+            "proposed_action": self.proposed_action.value,
+            "rejection_reason": self.rejection_reason,
+            "facts": dict(self.facts),
+        }
+
+
+@dataclass(frozen=True)
 class ManageResult:
     """The decision for one tick. The loop applies it: sells exit_qty via the broker,
     then rebuilds the next Position from new_* fields."""
@@ -650,6 +689,8 @@ class ManageResult:
     # 표면에서 재계산 금지(surface = 코어의 투영·없는 사실 생성 금지 red line 집행). forecast 미계산
     # (전 conviction 기능 off) = None. 결정 로직은 이 필드를 절대 소비하지 않는다(관측 부산물).
     forecast_trace: dict[str, Any] | None = None
+    # 실제 평가했으나 선택되지 않은 관리 대안. 조기 반환 뒤의 미평가 분기는 포함하지 않는다.
+    reviewed_alternatives: tuple[ManageAlternative, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -670,6 +711,11 @@ class ManageResult:
             "new_target_at_entry": self.new_target_at_entry,
             "new_structure_lo": self.new_structure_lo,
             "forecast_trace": self.forecast_trace,
+            "decision": {
+                "selected_action": self.action.value,
+                "selected_reason": self.reason,
+                "reviewed_alternatives": [x.to_dict() for x in self.reviewed_alternatives],
+            },
         }
 
 

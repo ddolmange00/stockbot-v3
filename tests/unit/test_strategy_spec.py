@@ -170,8 +170,8 @@ def test_entry_veto_conjunct_pinned_in_both_loops():
 
 
 # ----------------------------------------------------------------- shadow 스탬프·영속
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260627010000-strat"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260626010000-strat"
 
 
 def _cand(playbook: str = "INTRADAY_ORB") -> CandidateItem:
@@ -189,7 +189,7 @@ def _cand(playbook: str = "INTRADAY_ORB") -> CandidateItem:
 
 def test_shadow_entry_stamps_strategy_id_and_persists(tmp_path):
     book = ShadowBook(tmp_path, run_id=_RUN_ID)
-    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
     assert book.consider_entry(_cand("INTRADAY_ORB"), snap, would_trigger=True, now=_NOW)
     pos = _shadow_pos(book, "005930").position
     assert pos.strategy_id == "S01_orb"
@@ -222,7 +222,7 @@ def test_shadow_entry_swing_multi_playbook_stamps_swing_strategy(tmp_path):
     # F2(§9.2): style=SWING → 동결 primary=SWING_BREAKOUT → strategy_id=S04(스윙·eod_flatten 미발동).
     # [0]=INTRADAY_ORB(S01·eod_flatten) 오스탬프 및 좀비 강제청산 해소.
     book = ShadowBook(tmp_path, run_id=_RUN_ID)
-    snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
     assert book.consider_entry(_cand_multi("SWING"), snap, would_trigger=True, now=_NOW)
     pos = _shadow_pos(book, "006040").position
     assert pos.strategy_id == "S04_swing_breakout"
@@ -238,7 +238,7 @@ def test_shadow_entry_swing_multi_playbook_stamps_swing_strategy(tmp_path):
 def test_shadow_entry_multi_playbook_day_keeps_zeroth(tmp_path):
     # style=DAY(SWING_* 부재 취급) → 현행 [0]=INTRADAY_ORB(S01) 불변(byte-identical 대조).
     book = ShadowBook(tmp_path, run_id=_RUN_ID)
-    snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
     assert book.consider_entry(_cand_multi("DAY"), snap, would_trigger=True, now=_NOW)
     assert _shadow_pos(book, "006040").position.strategy_id == "S01_orb"
 
@@ -254,7 +254,7 @@ def test_entry_snapshot_provenance_falls_back_to_zeroth_when_primary_absent(tmp_
         high_water_price=72000.0, state=PositionState.INITIAL_RISK, strategy_id="S01_orb",
     )
     old_prov = {"symbol": "006040", "allowed_playbooks": ["INTRADAY_ORB", "SWING_BREAKOUT"]}
-    snap = book._build_entry_snapshot(old_prov, pos, trade_id="t1", ts="2026-06-27T01:00:00+00:00")
+    snap = book._build_entry_snapshot(old_prov, pos, trade_id="t1", ts="2026-06-26T01:00:00+00:00")
     assert snap.setup_archetype == "INTRADAY_ORB"  # 키 부재 → [0] fallback
 
 

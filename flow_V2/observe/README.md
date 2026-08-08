@@ -63,7 +63,7 @@
 
 ---
 
-## 2. providers — 외부 API 데이터 조달 (22파일) — [../../trade/observe/providers/](../../trade/observe/providers/)
+## 2. providers — 외부 API 데이터 조달 (41 provider + `__init__` = 42파일, 2026-08-04 실측) — [../../trade/observe/providers/](../../trade/observe/providers/)
 
 > 순수 파서(라이브 실측 컬럼·fail-loud) + thin fetch 래퍼(fetch_fn/query_fn 주입 = 무네트워크 테스트) 분리 패턴.
 > 신호 수식(broker_flow·news_velocity 등)은 strategy 에 있고 provider 는 **데이터만** 조달한다. 필드명은 전부
@@ -84,8 +84,12 @@
 | **kis_frgnmem_provider** | 외국계 순매수 추세 시계열 → ACCUMULATION/DISTRIBUTION 태그 | frgnmem-pchs-trend FHKST644400C0·2026-06-08 장중 probe | [kis_frgnmem_provider.py:82](../../trade/observe/providers/kis_frgnmem_provider.py) |
 | **kis_fundamentals** | 재무 5종 endpoint → Piotroski/SUE 입력 조립 | 2026-06-08 paper 실측 필드명(income/balance/profit/financial/stability) | [kis_fundamentals.py:133](../../trade/observe/providers/kis_fundamentals.py) |
 
-### 2-2. KRX (pykrx) 데이터 스택 (11파일)
+### 2-2. KRX (pykrx) 데이터 스택 (10파일)
 > KRX MDC 엔드포인트는 익명 접근 차단 → 로그인 세션 선행 필수. OHLCV 만 naver 백엔드라 익명 동작.
+> ⚠️ **RD-8.9(2026-08-02)**: KRX 공지(2026-06-01) 비공식 라이브러리 금지 → 대체 가능한 축은 전부 KIS 로
+> 이관했다. 삭제 = `krx_investor_flow`(종목·시장 수급 폴백 · 소비처 0 → 모듈 제거)·`KrxSupplyFlowProvider`.
+> 잔존 = 이 표의 나머지(공매도 **잔고**·일봉/유니버스/RS/팩터/breadth/섹터 수치축 = KIS 대체 미발견).
+> 봉쇄 가드 = [tests/unit/test_pykrx_containment.py](../../tests/unit/test_pykrx_containment.py) 허용목록 동결.
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거(probe·함정) | file:line |
 |---|---|---|---|
@@ -93,23 +97,27 @@
 | **krx_universe** | 시총 universe 진입점 — 시총·거래대금·가격으로 "자격"만 판정 | get_market_cap_by_ticker·2026-05-31 authed probe | [krx_universe.py:94](../../trade/observe/providers/krx_universe.py) |
 | **krx_ohlcv** | 전 종목 일봉 OHLCV+시총 1콜 + per-ticker history 파서 | get_market_ohlcv_by_ticker·2026-06-02 authed probe(시총 포함) | [krx_ohlcv.py:68](../../trade/observe/providers/krx_ohlcv.py) |
 | **krx_bar_provider** | 라이브 BarProvider(get_universe_bars)+DailyHistoryProvider — KRX-first premarket | 비거래일 함정(주말 close=0 948행 → 레퍼런스 ticker 캘린더 확인) | [krx_bar_provider.py:85](../../trade/observe/providers/krx_bar_provider.py) |
-| **krx_investor_flow** | 종목·일자별 투자자 순매수(외국인/기관 KRW 부호有) → InvestorFlowDay | get_market_trading_value_by_date·2026-05-31 authed 컬럼 실측 | [krx_investor_flow.py:53](../../trade/observe/providers/krx_investor_flow.py) |
 | **krx_short_interest** | 공매도 잔고/비중 시계열 → ShortBalanceDay | get_shorting_balance_by_date·2026-05-31 authed probe | [krx_short_interest.py:46](../../trade/observe/providers/krx_short_interest.py) |
 | **krx_sector** | 등락률·시총(sector RS 수치 축) + KIS 분류 오버레이 → SectorMemberReturn | get_market_sector_classifications. ⚠️SH-8.15 이후 **업종명은 KIS 1차·이 프레임은 폴백**(`apply_kis_sector_taxonomy`); 수치 축은 여전히 KRX 유일 | [krx_sector.py:154](../../trade/observe/providers/krx_sector.py) |
-| **kis_sector_master** | 종목→업종 분류 **1차 소스**(SH-8.15) — 마스터 zip(무인증·콜0) + 업종명 스윕(일1회 10콜) → KisSectorTaxonomy | `{kospi,kosdaq}_code.mst.zip` 바이트 파싱 + `FHPUP02140000`. 실측 2472종목·한글명 2444/2472(98.9%·미해석 `1010` 28종목은 코드 노출) | [kis_sector_master.py:392](../../trade/observe/providers/kis_sector_master.py) |
+| **kis_sector_master** | 종목→업종 분류 **1차 소스**(SH-8.15) — 마스터 zip(무인증·콜0) + 업종명 스윕(일1회 10콜) → KisSectorTaxonomy | `{kospi,kosdaq}_code.mst.zip` 바이트 파싱 + `FHPUP02140000`. 실측 2472종목·한글명 2444/2472(98.9%·미해석 `1010` 28종목은 코드 노출) | [kis_sector_master.py](../../trade/observe/providers/kis_sector_master.py) |
+| **kis_sector_master (밸류 벌크)** | 같은 마스터 레코드에서 **전 유니버스 밸류**(SC-1②) — 시총·E/P·S/P·OP/P·B/P·ROE → `kis_value_master.json`. 같은 zip 1회 다운로드가 업종+밸류 동시 갱신(2회 다운로드 금지) | 오프셋 2026-08-04 실측 확정(앞 블록 KOSDAQ −5·뒤 블록 레코드 끝 기준 동일). 자가검증 = `기준가 x 상장주수/1e5 = 시총`(2,712/2,716). 손익은 기준년월까지 **누적** → `12/누적개월` 연환산 후 비율. ⚠️당기순이익 5바이트 절단(005930·000660) → 복원 없이 폐기+사유 · ROE sentinel `-36100000` 17건 폐기. 커버리지 2,716행 중 E/P 2,404·S/P 2,394·B/P 1,887(B/P = ROE 역산 추정) | [kis_sector_master.py](../../trade/observe/providers/kis_sector_master.py) |
 | **krx_rs_provider** | 완료-종가 맵 1회 → IBD RS Rating lookup(cross-sectional 모멘텀) | 순수 rs_rating 수식(strategy)에 라이브 소스 배선 | [krx_rs_provider.py:80](../../trade/observe/providers/krx_rs_provider.py) |
 | **krx_factor_provider** | residual + dynamic 팩터 모멘텀 맵(시장·섹터 제거) | 순수 factor_momentum 수식(strategy)에 KOSPI 인덱스+종목 종가 배선 | [krx_factor_provider.py:109](../../trade/observe/providers/krx_factor_provider.py) |
 | **krx_breadth_provider** | 전-시장 완료세션 스냅샷 → MarketBreadthSnapshot 1/scan(scan-level context) | 순수 compute_market_breadth 에 라이브 KRX 배선 | [krx_breadth_provider.py:66](../../trade/observe/providers/krx_breadth_provider.py) |
-| **krx_board_context** | KOSPI/KOSDAQ 인덱스 봉 + 시장 투자자 flow → build_market_context board 서브상태 배선 | get_index_ohlcv_by_date(soft cohort·zero weight) | [krx_board_context.py:79](../../trade/observe/providers/krx_board_context.py) |
+| **krx_board_context** | KOSPI/KOSDAQ 인덱스 봉(KIS 캐시 read) + 시장 투자자 flow(**KIS `FHPTJ04040000` 단일**) → build_market_context board 서브상태 배선 | soft cohort·zero weight. RD-8.9: pykrx board 폴백 삭제 → 빈 결과 = `blank_reasons` 사유 + 축 omit | [krx_board_context.py:71](../../trade/observe/providers/krx_board_context.py) |
 
 ### 2-3. 뉴스·공시 (2파일)
 | 파일 | 뭘 하나 (원리) | 자료조사 근거(probe) | file:line |
 |---|---|---|---|
-| **naver_news** | 종목명/티커 뉴스 검색 → NewsArticleRow(velocity·theme 키워드 원료) | GET openapi.naver.com/v1/search/news·2026-06-02 probe(005930) | [naver_news.py:40](../../trade/observe/providers/naver_news.py) |
+| **naver_news** | 종목명/티커 뉴스 검색 → NewsArticleRow(velocity·theme 키워드 원료). 티커→종목명은 **KIS 마스터 캐시 lookup 주입**(RD-8.9 — 구 pykrx 기본값 삭제, 미해소면 조회 omit) | GET openapi.naver.com/v1/search/news·2026-06-02 probe(005930) | [naver_news.py:40](../../trade/observe/providers/naver_news.py) |
 | **dart_client** | corp_code 매핑(ZIP 캐시) + 공시검색 표제 → 부정공시 판정 입력 | opendart.fss.or.kr/api·crtfc_key·순수 zipfile/ElementTree 파서 | [dart_client.py:131](../../trade/observe/providers/dart_client.py) |
 | **kr_earnings_calendar** | 국장 실적 예정일 추정(KST 일 캐시) — DART 과거 실적공시 패턴 역산(L3·연차/분기 버킷 중앙값·기한 클램프)+법정기한 폴백(L4)·estimated 정직 라벨. 소비 = export `kr_earnings`+불타기 보류 채널(`load_kr_earnings_soon`·pattern 만) | dart_client 재사용·일 1배치(후보 60 상한·same-day 0콜·fail-soft 구캐시) | [kr_earnings_calendar.py](../../trade/observe/providers/kr_earnings_calendar.py) |
+| **dart_deep_financials** (SC-3 2026-08-04) | core 스크린 **상위 N 만** 정본 재무로 — TTM(당기 누적+직전 사업연도−전년 동기 누적)·지배주주지분·연간 자산성장 + 어느 공시/계정에서 왔는지. 콜 예산 유한(소진 = `DeepBudgetExhausted` → 부분 수집 + 사유)·as-of 이후 접수 공시 배제 | fnlttSinglAcntAll 기간 basis 실측 확정(캐시 분기보고서 48건 전수: IS/CIS `thstrm_add_amount`=누적 · CF `thstrm_amount`=누적 · BS=분기말) → 종목당 분기 1콜+연간 1콜 | [dart_deep_financials.py](../../trade/observe/providers/dart_deep_financials.py) |
 
-*(+ providers/__init__ 그룹 역할 주석 [providers/__init__.py:1](../../trade/observe/providers/__init__.py) — 21 provider + 1 마커 = 22)*
+*(그룹 역할 주석 = [providers/__init__.py:1](../../trade/observe/providers/__init__.py). ⚠️ 위 표 3개는
+provider **전수가 아니라 대표**다 — 실측 2026-08-04 기준 `trade/observe/providers/*.py` = 41 provider
++ `__init__` = 42파일이고, 표에 없는 것은 SSOT 지도(부록)와 각 파일 docstring 이 소유한다. 구 "22파일"
+표기는 그 시점 실측이었고 지금은 낡았다 — 숫자는 `ls trade/observe/providers/*.py \| wc -l` 로 확인한다.)*
 
 ---
 
@@ -161,7 +169,7 @@
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
-| **market_context_builder** | board별 index OHLCV→trend/volatility/composite_regime + 투자자 flow→kr_flow_state 단일 생산자 | flow/03 §1.3 layer_design·breadth 단일문자열의 superset | [market_context_builder.py:43](../../trade/observe/market_context/market_context_builder.py) |
+| **market_context_builder** | board별 index OHLCV→trend/volatility/composite_regime + 투자자 flow→kr_flow_state 단일 생산자. board provider의 실제 `kis|krx` 선택과 winning series 마지막 완료 거래일도 함께 동결해 scan date로 수급 최신일을 위장하지 않는다 | flow/03 §1.3 layer_design·breadth 단일문자열의 superset | [market_context_builder.py](../../trade/observe/market_context/market_context_builder.py) |
 | **board_context** | KOSPI/KOSDAQ index bars + 시장 flow → board 서브상태 seam(None=미측정) | scan-level seam(MarketBreadthProvider 미러·1 fetch/board) | [board_context.py:23](../../trade/observe/market_context/board_context.py) |
 | **breadth** | 시장 폭 scan-level seam(MarketBreadthProvider Protocol·per-candidate 아님) | signal_enrichment 분할(2026-06-14·API 불변) | [breadth.py:13](../../trade/observe/market_context/breadth.py) |
 | **market_breadth** | A/D 비율 + top-N 시총 집중도 → 4단계 건전성(STRONG/NORMAL/WEAK/DETERIORATING) | V2 BreadthEngine port·Zweig A/D·fake-rally/breadth-divergence 문헌 | [market_breadth.py:123](../../trade/observe/market_context/market_breadth.py) |
@@ -183,7 +191,7 @@
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
 | **scan_orchestrator** | 펀넬 전 단계 배선(§0 체인)·데이터소스 BarProvider seam 주입·reject 기록·시나리오 큐 enqueue·워치리스트 seed/큐레이션 | Phase 1-B·look-ahead 3계약(partial 제외·expected_bar_date stale 게이트·now_iso 강제) | [scan_orchestrator.py:194](../../trade/observe/orchestration/scan_orchestrator.py) |
-| **candidate_writer** | ranked → candidate.v1 JSON atomic write(provenance 각인) — S4 이후 트레이더 입력경계 아닌 표시·감사 export | E5 EXPORT ARTIFACT 역할(진입 좌표는 시나리오 큐) | [candidate_writer.py:82](../../trade/observe/orchestration/candidate_writer.py) |
+| **candidate_writer** | ranked → candidate.v1 JSON atomic write. `ScanRunEvidence`/`CandidateEvidence` identity와 후보×playbook `ScenarioMatchSet`을 함께 영속하고 같은 match set을 scenario intake에 전달 | Phase 1 Research identity 폐회로 | [candidate_writer.py](../../trade/observe/orchestration/candidate_writer.py) |
 | **live_providers** | settings → KIS/KRX authed provider 14종 조립(build_*_provider) | scan_runner 라이브 wiring 추출(2026-06-14·byte-identical) | [live_providers.py:52](../../trade/observe/orchestration/live_providers.py) |
 | **provider_bundle** | enrichment provider 객체들의 typed 컨테이너(run_scan 19 kwargs 반복 제거) | skeleton §6 U1·coupling_map T1/T3 | [provider_bundle.py:52](../../trade/observe/orchestration/provider_bundle.py) |
 | **scan_profile** (루트) | profile별 실행정책(필요 데이터·라벨·만료·출력) 선언 + capability 게이팅("데이터 없는 profile fail-loud") | SCAN-2(SCAN-1 이 profile 깔았으나 미분기하던 것 배선) | [scan_profile.py:60](../../trade/observe/scan_profile.py) |
@@ -213,7 +221,16 @@
 | 후보 분류 | [classify/candidate_type_classifier.py](../../trade/observe/classify/candidate_type_classifier.py) | CANDIDATE_TYPES(activation 구동) |
 | 기저 봉 | [market_data/](../../trade/observe/market_data/) | MinuteBar·리샘플 (DailyBar·세션캘린더는 2026-07-12 shared로 이동) |
 | 라이브 루프 feed | [feed/](../../trade/observe/feed/) | PriceSnapshot·IndicatorFeed(trade/entry 소비) |
-| 외부 데이터소스 | [providers/](../../trade/observe/providers/) | KIS 8·KRX 11·Naver/DART 2 |
+| 외부 데이터소스 | [providers/](../../trade/observe/providers/) | KIS/KRX/Naver/DART와 CompanyAnalysis용 KIS 5종·OpenDART 회사/전체재무 순수 정규화·cache |
 | 시장맥락 | [market_context/](../../trade/observe/market_context/) | board/breadth/regime/sector/theme(soft cohort) |
 | 실행정책 | [scan_profile.py](../../trade/observe/scan_profile.py) | profile별 필요데이터·capability 게이팅 |
 | **위임(strategy)** | [../../trade/strategy/signals/route/engine_router.py](../../trade/strategy/signals/route/engine_router.py) · [../../trade/strategy/ranking/family_score_aggregator.py](../../trade/strategy/ranking/family_score_aggregator.py) · [../../trade/strategy/ranking/candidate_ranker.py](../../trade/strategy/ranking/candidate_ranker.py) | 엔진 vote·family 점수·랭킹(observe 밖·§ strategy README) |
+# 데스크 인터랙티브 차트 공통화 (2026-08-06)
+
+국장 분석 차트도 미장과 같은 Lightweight Charts/`LiveChartBook` 계약을 사용한다. 활성 종목은 KIS
+`H0STCNT0`, 저장된 분석은 `ChartSeries(1d/1m/5m/15m)`가 정본이다. 화면은 확대·이동·십자선과 기존
+지지·저항·존·진입·손절·목표·평단 오버레이를 제공하지만 값을 새로 계산해 봇으로 돌려보내지 않는다.
+실시간 봉은 KST 09:00~15:30 정규장만 채택하고 중복·역순·장외·stale·부분봉을 명시한다. 2026-08-06
+005930 실분석에서 동일 1분 원천으로 1m 1,550봉·5m 313봉·15m 109봉을 영속했고, 각 exact revision을
+실데스크 `/api/stock/chart`가 200으로 반환했다. WebSocket 실수신은 별도 bounded probe의 46필드 계약으로
+검증하며 과거봉 생성 성공을 실시간 수신 성공으로 바꿔 말하지 않는다.

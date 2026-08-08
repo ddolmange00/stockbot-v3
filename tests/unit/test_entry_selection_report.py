@@ -21,10 +21,10 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.atomic_json import write_json
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_TS = "2026-06-26T01:00:00+00:00"  # 금요일(SH-10: 관리 패스는 거래일 세션만)
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 _NOW_ISO = "2026-12-31T10:00:00+00:00"  # 전 forward 세션 완료(look-ahead 게이트 통과)
-_RUN = "counterfactual-20260627010000-ab12"
+_RUN = "counterfactual-20260626010000-ab12"
 
 
 # ── real-path 픽스처 (ShadowBook E2E — test_shadow_trade_summary 동형) ──────────────
@@ -126,9 +126,9 @@ def test_dates_filter_scopes_real_path(tmp_path):
     # 진입일 포함 → real 계수
     incl = build_entry_selection_report(
         partition_dir=log_dir, candidate_paths=[cand_path], now_iso=_NOW_ISO,
-        dates=["2026-06-27"], forward_days=3, fetch_fn=fetch)
+        dates=["2026-06-26"], forward_days=3, fetch_fn=fetch)
     assert incl.real_n_closed == 1 and incl.gross_r_lift is not None
-    assert incl.dates == ("2026-06-27",)
+    assert incl.dates == ("2026-06-26",)
     # 범위 밖 → real 0건 → avg None → lift None(정직·날조 0 아님)
     excl = build_entry_selection_report(
         partition_dir=log_dir, candidate_paths=[cand_path], now_iso=_NOW_ISO,

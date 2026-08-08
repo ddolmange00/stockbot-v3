@@ -19,6 +19,7 @@ SH-8.9(owner 2026-07-22 "비어있으면 알아서 채워넣게 해야하는거 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from trade.shared.contracts.market_context import BoardContext, MarketContext
@@ -97,6 +98,8 @@ def build_market_context(
     kosdaq_index_bars: Sequence[DailyBar] | None = None,
     kospi_flow_days: Sequence[InvestorFlowDay] | None = None,
     kosdaq_flow_days: Sequence[InvestorFlowDay] | None = None,
+    kospi_flow_source: str | None = None,
+    kosdaq_flow_source: str | None = None,
 ) -> MarketContext:
     """단일 KR breadth + (선택) board별 index OHLCV·투자자 순매수 → MarketContext.
 
@@ -104,15 +107,19 @@ def build_market_context(
     provenance(랭킹-inert). 제공 시 board별 trend/vol/composite·kr_flow + raw metrics(provenance 동결) 채움.
     board sub-state 는 soft cohort 축(랭킹 무영향·hard gate 아님). 완료봉/완결일만 넘길 것(look-ahead-safe).
     """
-    kospi = _board_context(breadth, kospi_index_bars, kospi_flow_days, "KOSPI")
-    kosdaq = _board_context(breadth, kosdaq_index_bars, kosdaq_flow_days, "KOSDAQ")
+    kospi = _board_context(
+        breadth, kospi_index_bars, kospi_flow_days, "KOSPI", kospi_flow_source
+    )
+    kosdaq = _board_context(
+        breadth, kosdaq_index_bars, kosdaq_flow_days, "KOSDAQ", kosdaq_flow_source
+    )
     sources: dict[str, str] = {}
     if breadth is not None:
         sources["breadth"] = "market_breadth(KR통합)"
     if kospi_index_bars is not None or kosdaq_index_bars is not None:
         sources["index_regime"] = "kis_index_cache(SH-8.11) / krx 폴백"
     if kospi_flow_days is not None or kosdaq_flow_days is not None:
-        sources["investor_flow"] = "kis_market_investor(FHPTJ04040000) / krx_investor_flow 폴백"
+        sources["investor_flow"] = "kis_market_investor(FHPTJ04040000)"
     # SH-8.16(owner 2026-07-22): 레짐이 **아예 비었으면**(breadth·index·flow 세 축 모두 두 board 다
     # 결손 → 표시할 판이 없음) 껍데기 대신 사유를 남긴다. 한 축이라도 실값이면 None(정상 산출 —
     # 정상 case 는 to_dict 에서 blank_reason 생략돼 byte-identical). "왜 비었는지"는 소스 provider 의
@@ -148,6 +155,7 @@ def _board_context(
     index_bars: Sequence[DailyBar] | None,
     flow_days: Sequence[InvestorFlowDay] | None,
     board_name: str,
+    flow_source: str | None,
 ) -> BoardContext:
     """board 1개의 맥락: breadth(공통) + index regime + 수급(board별). 결손=None(data-honest)."""
     trend_state: str | None = None
@@ -178,6 +186,7 @@ def _board_context(
 
     kr_flow_state: str | None = None
     flow_metrics: dict | None = None
+    flow_asof_session: str | None = None
     foreign_net_z20: float | None = None
     n_flow = 0
     if flow_days:
@@ -189,6 +198,13 @@ def _board_context(
             flow_metrics = fm.to_dict()
             foreign_net_z20 = fm.foreign_net_z20
             n_flow = 1
+            try:
+                flow_asof_session = datetime.strptime(
+                    max(day.date for day in flow_days), "%Y%m%d"
+                ).date().isoformat()
+            except (TypeError, ValueError):
+                # A classified series without an exact source date must not be presented as current.
+                flow_asof_session = None
 
     if breadth is None:
         n_breadth = 0
@@ -212,6 +228,8 @@ def _board_context(
         posture=posture,
         posture_metrics=posture_metrics,
         kr_flow_state=kr_flow_state,
+        flow_asof_session=flow_asof_session,
+        flow_source=flow_source if n_flow and isinstance(flow_source, str) else None,
         foreign_net_z20=foreign_net_z20,
         flow_metrics=flow_metrics,
     )
@@ -234,14 +252,14 @@ def _index_bars_from_cache(state_dir: str | Path, market: str) -> list[DailyBar]
 
 
 def refresh_market_context_cache_fallback(
-    state_dir: str | Path, *, now=None,
+    state_dir: str | Path, *, now=None, board_context_provider=None,
 ) -> dict | None:
-    """SH-8.9 데몬 진입점: 저장된 지수 캐시만으로 MarketContext 를 계산해 별도 경로에 영속.
+    """SH-8.9 데몬 진입점: 지수 캐시와 선택형 board 수급으로 MarketContext를 영속.
 
-    breadth/투자자수급은 스캔 전용 입력이라 이 경로에선 항상 None(honest — 지수 board sub-state만
-    채움). fingerprint(board 별 최신 봉 날짜+봉수)가 안 바뀌면 재계산·재기록을 skip(불필요한 write
-    churn 방지). 절대 raise 하지 않는다(데몬 fail-soft 계약 — interpretation_brief.
-    refresh_interpretation_brief 동형 패턴).
+    ``board_context_provider``가 없으면 기존처럼 저장된 지수 캐시만 읽는다. 있으면 provider가 같은
+    완료세션 anchor로 자른 지수와 KIS 시장 투자자 순매수를 함께 받아 ``kr_flow_state``까지 만든다.
+    fingerprint에는 봉뿐 아니라 수급 최신일·행수·source도 포함하므로 지수가 그대로여도 수급이
+    갱신되면 재계산한다. 절대 raise 하지 않는다(데몬 fail-soft 계약).
 
     반환 = 현재 폴백 dict(계산 실패/캐시 부재 = 구 폴백 유지 또는 None). ``source_fingerprint``·
     ``kospi_bar_count``·``kosdaq_bar_count``·``computed_at_utc`` 를 함께 영속해 표시층이 "언제·몇
@@ -251,28 +269,63 @@ def refresh_market_context_cache_fallback(
 
     out_path = market_context_fallback_path(state_dir)
     try:
-        kospi_bars = _index_bars_from_cache(state_dir, "KOSPI")
-        kosdaq_bars = _index_bars_from_cache(state_dir, "KOSDAQ")
+        if board_context_provider is None:
+            kospi_bars = _index_bars_from_cache(state_dir, "KOSPI")
+            kosdaq_bars = _index_bars_from_cache(state_dir, "KOSDAQ")
+            kospi_flow = kosdaq_flow = []
+            provenance: dict[str, str] = {}
+            blank_reasons: dict[str, str] = {}
+        else:
+            kospi_bars = list(board_context_provider.get_index_bars("KOSPI") or ())
+            kosdaq_bars = list(board_context_provider.get_index_bars("KOSDAQ") or ())
+            kospi_flow = list(board_context_provider.get_investor_flow("KOSPI") or ())
+            kosdaq_flow = list(board_context_provider.get_investor_flow("KOSDAQ") or ())
+            provenance = dict(getattr(board_context_provider, "provenance", {}) or {})
+            blank_reasons = dict(
+                getattr(board_context_provider, "blank_reasons", {}) or {}
+            )
         fp = (
             f"kospi:{kospi_bars[-1].date if kospi_bars else None}:{len(kospi_bars)}"
             f"|kosdaq:{kosdaq_bars[-1].date if kosdaq_bars else None}:{len(kosdaq_bars)}"
+            f"|flow:kospi:{kospi_flow[-1].date if kospi_flow else None}:{len(kospi_flow)}:"
+            f"{provenance.get('KOSPI')}"
+            f"|kosdaq:{kosdaq_flow[-1].date if kosdaq_flow else None}:{len(kosdaq_flow)}:"
+            f"{provenance.get('KOSDAQ')}"
         )
         cached = read_json_or_none(out_path)
         if isinstance(cached, dict) and cached.get("source_fingerprint") == fp:
             return cached  # 캐시 불변 — 재계산 skip(interpretation_brief 동형 fingerprint 캐시)
-        if not kospi_bars and not kosdaq_bars:
-            # 계산할 봉 자체가 아직 없음(warmup 전) — honest: 새로 쓰지 않고 구 폴백(있으면) 유지.
+        if not kospi_bars and not kosdaq_bars and not kospi_flow and not kosdaq_flow:
+            # 계산할 입력 자체가 아직 없음 — honest: 새로 쓰지 않고 구 폴백(있으면) 유지.
             return cached if isinstance(cached, dict) else None
+        newest_complete = max(
+            (
+                item.date
+                for item in [*kospi_bars, *kosdaq_bars, *kospi_flow, *kosdaq_flow]
+            ),
+            default=None,
+        )
+        asof_session = (
+            datetime.strptime(newest_complete, "%Y%m%d").date().isoformat()
+            if newest_complete is not None
+            else market_trading_date("KR", now)
+        )
         mc = build_market_context(
             None,
-            asof_session=market_trading_date("KR", now),
+            asof_session=asof_session,
             computed_at_utc=utc_now_iso(),
             kospi_index_bars=kospi_bars or None,
             kosdaq_index_bars=kosdaq_bars or None,
+            kospi_flow_days=kospi_flow or None,
+            kosdaq_flow_days=kosdaq_flow or None,
+            kospi_flow_source=provenance.get("KOSPI"),
+            kosdaq_flow_source=provenance.get("KOSDAQ"),
         ).to_dict()
         mc["source_fingerprint"] = fp
         mc["kospi_bar_count"] = len(kospi_bars)
         mc["kosdaq_bar_count"] = len(kosdaq_bars)
+        if blank_reasons:
+            mc["board_context_blank_reasons"] = blank_reasons
         write_json(out_path, mc)
         logger.info(
             "market_context_fallback: 재계산(kospi_bars=%d kosdaq_bars=%d)",

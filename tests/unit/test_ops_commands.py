@@ -14,6 +14,7 @@ from surface.discord.formatters.ops_formatter import (
     format_pnl_embed,
     format_watchlist_embed,
 )
+from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.measurement.shadow_trade_summary import (
     load_shadow_closed_trades,
@@ -38,13 +39,15 @@ from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.engine_registry import EngineToggleConfig
 
+from tests.unit.test_company_analysis import _analysis
+
 
 def _shadow_closed_partition(tmp_path: Path) -> Path:
     """R7-D2: tmp_path/counterfactual 에 실 청산 trade 1건(진입→stop-out)을 ShadowBook 로 기록(mock 0)."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir(exist_ok=True)
     book = ShadowBook(log_dir, run_id="counterfactual-test")
-    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
@@ -54,11 +57,11 @@ def _shadow_closed_partition(tmp_path: Path) -> Path:
         activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=70000.0,
     )
     book.consider_entry(
-        cand, PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0),
+        cand, PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0),
         would_trigger=True, now=now,
     )
     book.consider_manage(
-        "005930", PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=69000.0),
+        "005930", PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=69000.0),
         now=now,
     )
     return log_dir
@@ -235,8 +238,24 @@ def test_load_health_corrupt_raises(tmp_path: Path) -> None:
 
 
 def test_load_brief_not_in_scan(tmp_path: Path) -> None:
-    # no candidate files => brief returns None (honest "not in scan")
+    # no durable CompanyAnalysis => honest missing result, independent of candidate files
     assert _cog(tmp_path)._load_brief("005930", "KR") is None
+
+
+def test_load_brief_reads_company_analysis_without_candidate_score_or_scenario(tmp_path: Path) -> None:
+    CompanyAnalysisStore(tmp_path).save(_analysis())
+
+    embed = _cog(tmp_path)._load_brief("005930", "KR")
+
+    assert embed is not None
+    assert "005930" in embed["title"]
+    values = " ".join(field["value"] for field in embed["fields"])
+    assert "반도체" in values
+    assert "2025FY" in values
+    assert "analysis-005930-1" in values
+    assert "rank" not in str(embed).lower()
+    assert "진입" not in str(embed)
+    assert "목표" not in str(embed)
 
 
 # --------------------------------------------------------------------------- #
@@ -266,23 +285,6 @@ def test_load_engines_via_cog(tmp_path: Path) -> None:
     emb = _cog(tmp_path)._load_engines()  # no settings => all enabled
     assert emb["title"].startswith("🔧")
     assert emb["fields"]
-
-
-def test_brief_advisor_off_by_default(tmp_path: Path) -> None:
-    # no settings => advisor None (deterministic brief, no LLM call)
-    assert _cog(tmp_path)._build_advisor() is None
-
-
-def test_brief_advisor_on_when_enabled(tmp_path: Path) -> None:
-    from surface.discord.llm.ollama_advisor import OllamaAdvisor
-    from trade.shared.utils.env_loader import Settings
-    cog = OpsCommands(
-        None,  # type: ignore[arg-type]
-        candidates_dir=tmp_path, state_dir=tmp_path, log_dir=tmp_path, thesis_dir=tmp_path,
-        watchlist_requests_dir=tmp_path / "watch_requests",
-        settings=Settings({"OLLAMA_ENABLED": "true", "OLLAMA_MODEL": "llama3.1:8b"}, "test"),
-    )
-    assert isinstance(cog._build_advisor(), OllamaAdvisor)
 
 
 # --------------------------------------------------------------------------- #

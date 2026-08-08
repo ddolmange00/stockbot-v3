@@ -272,9 +272,10 @@ from trade.shared.contracts.feed_models import (
 )
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisReadOnlyClient
-from trade.shared.kis.holiday_calendar import KrTradingCalendar
+from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar, KrTradingCalendar
 from trade.shared.kis.order_records import AccountCash, Holding, OrderExecutionParseError
 from trade.shared.kis.transport import KisApiError
+from trade.shared.market_session import TradingDayCalendar
 from trade.shared.paths import (
     DATA_STATE_DIR,
     resolve_observe_dir,
@@ -310,6 +311,7 @@ from trade.shared.utils.policy_lineage import (
 from trade.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
+    is_kr_manage_session,
     market_trading_date,
     utc_now,
     utc_now_iso,
@@ -516,9 +518,11 @@ class OrderRuntime:
     # R3: 표면 스냅샷 경로(kr_flow_state 직독 — 유효 레짐 3번째 입력·None=미배선 inert).
     surface_snapshot_path: Path | None = None
     sector_rs_lookup: SectorRsLookup | None = None
-    # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R, prod quote 키에서만 작동). 휴장일 session_open 차단
-    # (진입만; 청산은 session 무게이트) + KospiRegimeFeed 거래일-인지 stale 판정. None/모름 = 기존 동작.
-    trading_calendar: KrTradingCalendar | None = None
+    # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R + SH-10 B1 XKRX 폴백 합성). 소비처 = ①휴장일
+    # session_open 차단(진입) ②SH-10: bars_held 세션 집계 게이트(order_loop 5085 — 유령 거래일 차단)
+    # ③KospiRegimeFeed 거래일-인지 stale 판정. live 청산 **제출**은 아직 session 무게이트(SH-10.5
+    # 잔여 — 장외 제출은 브로커 거부 fail-loud). None/모름 = 요일-only 동작.
+    trading_calendar: TradingDayCalendar | None = None  # SH-10 B1: KIS+XKRX 합성 허용(Protocol)
     # W5-L2: armed-but-denied 진입 원장(EntryAction.BLOCK/REJECT durable 영속). None=미배선(테스트 hand-build
     # rt·record 무접촉·byte-identical). build_order_runtime 이 파티션 log_dir 홈으로 구성. 기록 fail-soft.
     deny_ledger: DenyLedger | None = None
@@ -655,7 +659,11 @@ def build_order_runtime(
     # B-1-6①: KR 거래일 캘린더 — 휴장일 API(CTCA0903R)는 prod quote 키에서만 작동(paper 메인 키
     # =EGW02006 → 캘린더가 honest-None을 주고 모든 소비자가 기존 동작으로 fallback, probe 실측).
     # 거래일당 1회 lazy fetch라 생성 비용 0. session_open 휴장일 차단 + regime stale 판정에 공급.
-    trading_calendar = KrTradingCalendar(quote_or_main_client)
+    # SH-10 B1: KIS 모름이면 XKRX 로컬 달력 폴백(observe 와 동형 합성 — 평일 공휴일 구멍 봉합).
+    from trade.infra.runtime.idle_policy import xkrx_calendar_or_none
+    trading_calendar = CompositeTradingDayCalendar(
+        KrTradingCalendar(quote_or_main_client), xkrx_calendar_or_none(),
+    )
     # SHADOW DEFAULT: build a live indicator feed when none was injected. An explicit factory
     # (back-compat) wins; otherwise a paper order runtime defaults to KisIndicatorFeed so rvol/atr
     # are live without any flag. Branch on the MAIN config.env only (never the quote-split env).
@@ -785,6 +793,7 @@ def _recover_position_from_intent(
             style_at_entry=entry_style_label(intent.strategy_id),  # #20
             orb_low=intent.orb_low,  # P-RS-day-b
             orb_high=intent.orb_high,
+            journal_trade_id=intent.order_id,
         )
     except PositionError:
         return None
@@ -1264,6 +1273,9 @@ class ManageEvalRow:
     # None = 나이 미상(ts_iso 파싱 불가) · now 미주입(구 호출부/단일틱 테스트) · unpriced.
     # **관측 전용** — 판정 반영은 data_ok(나이 게이트)가 이미 했다. shadow 표본으로 상한을 조인다.
     snapshot_age_sec: float | None = None
+    # 코어 decider가 생산한 선택/검토 대안 원본. 표면이나 sink에서 재구성하지 않는다.
+    evaluated_at_utc: str | None = None
+    decision: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -1275,6 +1287,8 @@ class ManageEvalRow:
             "new_stop_loss": self.new_stop_loss,
             "priced": self.priced,
             "snapshot_age_sec": self.snapshot_age_sec,
+            "evaluated_at_utc": self.evaluated_at_utc,
+            "decision": self.decision,
         }
 
 
@@ -1804,6 +1818,8 @@ def _manage_position(
         new_stop_loss=result.new_stop_loss,
         priced=True,
         snapshot_age_sec=_age_sec,
+        evaluated_at_utc=result.evaluated_at_utc,
+        decision=result.to_dict()["decision"],
     )
 
     if would_exit and has_working_buy:
@@ -2421,6 +2437,10 @@ def _grow_position(
                 low_water_price=position.low_water_price,
                 orb_low=position.orb_low,
                 orb_high=position.orb_high,
+                originating_scenario_id=position.originating_scenario_id,
+                originating_scenario_revision=position.originating_scenario_revision,
+                bar_revision=position.bar_revision,
+                journal_trade_id=position.journal_trade_id,
             )
             return grown, f"vwap_grow cum={cum} entry={avg}"
         except PositionError:
@@ -2872,6 +2892,7 @@ def _build_position_on_fill(
             continue
         position = result.position
         assert position is not None
+        position = replace(position, journal_trade_id=record.order_id)
         # 최종 저장 = (symbol, strategy_id) 복합키. order ownership(entry_order_symbol)은 order_id→symbol
         # 이미 정밀하므로 symbol 유지(저장 키만 복합).
         managed[_position_key(position)] = position
@@ -5061,12 +5082,17 @@ def _tick_protect(
             # SSOT·look-ahead-free: 과거·현재 관측만). now 미주입(구 호출부/단일틱 테스트)이면 bars_held=None
             # → compute_time_stop 이 REASON_NO_HOLDING_DATA HOLD(구 거동 byte-불변). live 는 priced 만 이
             # 브랜치에 오므로(unpriced 는 _stale_protection) shadow 의 non-finite→None 분기는 여기 불필요.
+            # SH-10(자정 오청산 수리): 날짜 add 는 실제 개장 세션 관측(거래일 09:00-15:40 KST)에서만 —
+            # 닫힌 장 폴링이 달력 자정마다 유령 거래일을 가산해 TIME_STOP 을 조기 발화시키는 것을 차단
+            # (shadow 는 관리 패스 전체가 세션 게이트라 동일 규칙이 상위에서 적용된다). 게이트 밖에서는
+            # 기존 집합으로만 bars_held 를 산출하고, 집합이 비면 None(HOLD·honest)이다.
             bars_held: int | None = None
             if now is not None:
                 # 복합키 = per-setup 세션 집합(공존 시 setup 별 독립 bars_held).
                 seen = ledger.seen_trading_dates.setdefault(key, set())
-                seen.add(market_trading_date("KR", now))
-                bars_held = len(seen) - 1
+                if is_kr_manage_session(now, calendar=rt.trading_calendar):
+                    seen.add(market_trading_date("KR", now))
+                bars_held = len(seen) - 1 if seen else None
             # M-U6: manage 前 anticipatory 상태(직전 틱 streak) 를 forecast 입력으로 넘김.
             _ant_prev = ledger.anticipatory.get(key, AnticipatoryState())
             _ant_params = anticipatory_params or AnticipatoryParams()
@@ -7877,11 +7903,19 @@ def main(argv: list[str] | None = None) -> None:
     # (4x/day) — and recovers the latest active set from the queue across a restart (boot rehydrate) —
     # instead of trading the boot snapshot all session. The reloader's first current() rehydrates the
     # queue (WATCH/APPROACH resume), so no separate boot snapshot is needed.
-    candidate_reloader = ScenarioQueueReloader(settings)
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    from trade.infra.runtime.control_requests import entry_cohort_allows
+
+    candidate_reloader = ScenarioQueueReloader(
+        settings,
+        cohort_gate=lambda sid, revision, match_set, now: entry_cohort_allows(
+            state_root, scenario_id=sid, scenario_revision=revision,
+            match_set_id=match_set, now_utc=now.isoformat(),
+        ),
+    )
     # P1-2: per-tick liveness heartbeat at <DATA_STATE_DIR>/heartbeat_order.json (shared root, like
     # kill_switch.json — one external checker covers all loops). The external checker (launchd) alerts
     # if this stays "running" but goes stale = a hung/crashed loop that can't announce its own death.
-    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     heartbeat = make_heartbeat_writer(state_root, "order", env=runtime.config.env)
     policy_lineage = resolve_policy_lineage(
         settings,

@@ -116,3 +116,135 @@ def test_malformed_footer_symbols_excluded():
 
     kept = {s.symbol for s in load_nasdaq_universe(UsUniverseParams(), http_get=http).symbols}
     assert "WXYZ=" not in kept and "A" in kept
+
+
+def test_concatenated_warrants_rights_notes_and_closed_end_funds_are_not_stocks():
+    nasdaq = _NASDAQ.replace(
+        "AAPL|Apple Inc. - Common Stock|Q|N|N|100|N|N",
+        "\n".join([
+            "AAPL|Apple Inc. - Common Stock|Q|N|N|100|N|N",
+            "AACIW|Armada Acquisition Corp. III - Warrant|Q|N|N|100|N|N",
+            "AFJKR|Aimei Health Technology Co., Ltd - Right|Q|N|N|100|N|N",
+            "GAING|Gladstone Investment Corporation - 7.125% Notes due 2031|Q|N|N|100|N|N",
+            "BANX|ArrowMark Financial Corp. - Closed End Fund|Q|N|N|100|N|N",
+        ]),
+    )
+
+    def http(url):
+        return nasdaq if url == NASDAQ_LISTED_URL else _OTHER
+
+    kept = {item.symbol for item in load_nasdaq_universe(UsUniverseParams(), http_get=http).symbols}
+    assert "AAPL" in kept
+    assert {"AACIW", "AFJKR", "GAING", "BANX"}.isdisjoint(kept)
+
+
+def test_operating_partnership_common_units_are_kept() -> None:
+    nasdaq = _NASDAQ.replace(
+        "AAPL|Apple Inc. - Common Stock|Q|N|N|100|N|N",
+        "ARLP|Alliance Resource Partners, L.P. - Common Units Representing Limited Partnership "
+        "Interests|Q|N|N|100|N|N",
+    )
+
+    def http(url):
+        return nasdaq if url == NASDAQ_LISTED_URL else _OTHER
+
+    kept = {item.symbol for item in load_nasdaq_universe(UsUniverseParams(), http_get=http).symbols}
+    assert "ARLP" in kept
+
+
+# ── SU-1 검색용 유니버스 마스터(producer) ────────────────────────────────────────────────
+
+
+def test_universe_master_writes_search_rows_and_reuses_same_day(tmp_path):
+    """마스터 = 데스크 검색이 읽는 정규화 산출물. 같은 날 재호출은 다운로드 0."""
+    from datetime import UTC, datetime
+
+    from us_trade.observe.providers.nasdaq_universe import (
+        US_UNIVERSE_MASTER_SCHEMA,
+        refresh_us_universe_master,
+    )
+
+    master_path = tmp_path / "state" / "us_universe_master.json"
+    document = refresh_us_universe_master(
+        master_path,
+        cache_dir=tmp_path / "cache",
+        http_get=_fake_http,
+        korean_name_loader=lambda: {
+            "AAPL": {"name_ko": "애플", "name_en": "APPLE INC", "venue": "NASDAQ"},
+            "BRK.A": {
+                "name_ko": "버크셔 해서웨이 A", "name_en": "BERKSHIRE HATHAWAY INC",
+                "venue": "NYSE",
+            },
+        },
+        today_yyyymmdd="20260713",
+        now=datetime(2026, 7, 13, 12, 0, tzinfo=UTC),
+    )
+
+    assert document["schema_version"] == US_UNIVERSE_MASTER_SCHEMA
+    assert document["source_date"] == "20260713"
+    rows = {row["symbol"]: row for row in document["symbols"]}
+    assert set(rows) == {"AAPL", "A", "BRK.A"}          # ETF/test/warrant 제외는 유니버스 규칙 그대로
+    assert rows["AAPL"]["name"] == "Apple Inc. - Common Stock"
+    assert rows["AAPL"]["name_ko"] == "애플"
+    assert rows["AAPL"]["name_en"] == "APPLE INC"
+    assert rows["AAPL"]["exchange"] == "NASDAQ"
+    assert rows["BRK.A"]["exchange"] == "NYSE"
+    assert master_path.exists()
+
+    def boom(url):
+        raise AssertionError("same-day master must not re-download")
+
+    again = refresh_us_universe_master(
+        master_path, cache_dir=tmp_path / "cache", http_get=boom,
+        korean_name_loader=lambda: (_ for _ in ()).throw(
+            AssertionError("same-day enriched master must not re-download KIS names")
+        ),
+        today_yyyymmdd="20260713",
+    )
+    assert again["symbols"] == document["symbols"]
+
+
+def test_universe_master_rebuilds_on_a_new_day(tmp_path):
+    from us_trade.observe.providers.nasdaq_universe import refresh_us_universe_master
+
+    master_path = tmp_path / "us_universe_master.json"
+    refresh_us_universe_master(
+        master_path, cache_dir=tmp_path, http_get=_fake_http,
+        korean_name_loader=lambda: {}, today_yyyymmdd="20260713"
+    )
+    calls: list[str] = []
+
+    def http(url):
+        calls.append(url)
+        return _fake_http(url)
+
+    document = refresh_us_universe_master(
+        master_path, cache_dir=tmp_path, http_get=http,
+        korean_name_loader=lambda: {}, today_yyyymmdd="20260714"
+    )
+    assert calls, "다른 날에는 목록 파일을 다시 받아 마스터를 재생성해야 한다"
+    assert document["source_date"] == "20260714"
+
+
+def test_same_day_legacy_master_without_korean_enrichment_is_rebuilt(tmp_path):
+    from trade.shared.utils.atomic_json import write_json
+
+    from us_trade.observe.providers.nasdaq_universe import refresh_us_universe_master
+
+    master_path = tmp_path / "us_universe_master.json"
+    write_json(master_path, {
+        "schema_version": "us_universe_master.v1",
+        "source_date": "20260713",
+        "symbols": [{"symbol": "AAPL", "name": "Apple Inc.", "exchange": "NASDAQ"}],
+    })
+
+    rebuilt = refresh_us_universe_master(
+        master_path, cache_dir=tmp_path / "cache", http_get=_fake_http,
+        korean_name_loader=lambda: {
+            "AAPL": {"name_ko": "애플", "name_en": "APPLE INC", "venue": "NASDAQ"},
+        },
+        today_yyyymmdd="20260713",
+    )
+
+    assert rebuilt["korean_names"]["status"] == "OBSERVED"
+    assert next(row for row in rebuilt["symbols"] if row["symbol"] == "AAPL")["name_ko"] == "애플"

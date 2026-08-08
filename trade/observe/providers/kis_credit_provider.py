@@ -5,20 +5,29 @@ KIS quote stack (kis_quote_feed.build_quote_client). Per scout-passing symbol it
 daily credit-balance series and yields an ascending (oldest→newest) ``CreditBalanceDay``
 sequence so the funnel can attach the 신용잔고 급감 soft tag (credit_balance.py).
 
-probe-verified response (paper read-only, rt_cd=0) — TR ``FHPST04760000``,
-``/uapi/domestic-stock/v1/quotations/daily-credit-balance``:
-  output = LIST of daily rows, **most-recent-first** (~30 rows), values are STRINGS. Verified
-  keys used here:
-    deal_date            = 거래일 (YYYYMMDD)
-    whol_loan_gvrt       = 융자 잔고율 (margin balance RATIO) — the per-day balance magnitude.
-  ⚠️ We use the balance RATIO (whol_loan_gvrt), NOT V2's absolute balance amount
-  (whol_loan_rmnd_amt). That absolute field is NOT in this endpoint's probe-verified field set,
-  so using it would violate 원칙 A (no unverified field). whol_loan_gvrt is probe-verified and
-  directionally tracks the V2 thesis (잔고율 급감 ↔ deleveraging relieved), but its drop% is a
-  faithful PROXY, not numerically identical to the absolute-amount drop% (denominator =
-  시총/상장주식수 mixes in). credit_balance.py documents this; Track2 measures it as a
-  'credit balance RATIO drop' cohort (no absolute-amount over-claim). compute_credit_balance_signal
-  only looks at sign + relative size within one series, so the unit choice is internally consistent.
+**재probe 확정 (2026-08-02 · prod quote 키 · 005930 · ``FID_INPUT_DATE_1=20260731``)** — TR
+``FHPST04760000``, ``/uapi/domestic-stock/v1/quotations/daily-credit-balance``:
+  output = LIST of daily rows, **most-recent-first** (30 rows), values are STRINGS. 26개 키가
+  실존하며 이 모듈이 쓰는 것은 아래와 같다::
+
+      deal_date              거래일 (YYYYMMDD)
+      whol_loan_rmnd_stcn    융자 잔고 **주식수**  ← 이 모듈이 쓰는 magnitude
+      whol_loan_rmnd_rate    융자 **잔고율**(%)
+      whol_loan_gvrt         융자 **공여율**(%)    ← 잔고가 아니다
+      whol_loan_rmnd_amt     융자 잔고 **금액**(실존 — 구 주석의 "필드 없음"은 오류였다)
+
+⚠️ **구 주석 정정(2026-08-02)**: 이전 버전은 ``whol_loan_gvrt`` 를 "융자 잔고율"이라 적고 잔고
+magnitude 로 썼는데, 실측 산술이 그것을 반증한다::
+
+    잔고율  21,607,489(rmnd_stcn) / 5,919,637,922(상장주식수) = 0.365% = whol_loan_rmnd_rate 0.36
+    공여율   6,625,909(new_stcn)  /    65,555,523(acml_vol)    = 10.11% = whol_loan_gvrt      10.09
+    (3일치 전부 일치 — 6.90/6.90 · 6.42/6.41)
+
+즉 ``gvrt`` 는 **그날 신규 신용매수 / 거래량**(유량)이고 잔고(저량)가 아니다. 잔고율은
+``rmnd_rate`` 다. 그래서 magnitude 를 **``whol_loan_rmnd_stcn``(잔고 주식수)** 로 교체했다.
+금액(``rmnd_amt``)이 아니라 주식수를 쓰는 이유: 금액은 주가가 빠지기만 해도 줄어 "잔고 급감"이
+가짜로 발화한다(급락일이 곧 매수 신호가 되는 역효과). 주식수는 가격과 무관한 순수 저량이다.
+(금액 열은 단위 배수가 확정되지 않았다 — 리포트 계약 ``CreditBalanceRow`` 주석 참조.)
 
 Design (kis_fundamentals / kis_order_book_provider 동형):
   - market_div='J' (KRX). One ``query`` per symbol (single list response, no pagination).
@@ -54,9 +63,9 @@ _TR_CREDIT = "FHPST04760000"
 def _parse_days(payload: dict, trading_date: str) -> list[CreditBalanceDay] | None:
     """KIS daily-credit-balance envelope → ascending CreditBalanceDay list, or None.
 
-    output is most-recent-first; we parse whol_loan_gvrt (잔고율, string) per row, drop rows
-    whose ratio is missing/non-numeric, then REVERSE to ascending (oldest→newest) to match the
-    pure function's contract. Fewer than 2 usable rows → None (drop% needs a prior day).
+    output is most-recent-first; we parse whol_loan_rmnd_stcn (융자 잔고 주식수, string) per row,
+    drop rows whose balance is missing/non-numeric, then REVERSE to ascending (oldest→newest) to
+    match the pure function's contract. Fewer than 2 usable rows → None (drop% needs a prior day).
 
     F 등록부 항목 'D' (date-cap): rows dated AFTER ``trading_date`` are dropped so a dormant / replay
     run (trading_date in the past) cannot attach future-dated credit rows (look-ahead). A LIVE scan
@@ -75,7 +84,7 @@ def _parse_days(payload: dict, trading_date: str) -> list[CreditBalanceDay] | No
         date = str(row.get("deal_date") or "")
         if apply_cap and len(date) == 8 and date.isdigit() and date > cap:
             continue  # future-dated vs scan trading_date → look-ahead, drop
-        bal = _to_float(row.get("whol_loan_gvrt"))
+        bal = _to_float(row.get("whol_loan_rmnd_stcn"))
         if bal is None:
             continue
         parsed.append(CreditBalanceDay(date=date, balance=bal))
@@ -105,7 +114,7 @@ class KisCreditBalanceProvider:
         # Systemic-failure detector (honesty back-stop). Two silent-death paths must both trip it
         # (Codex MAJOR): (1) every fetch raises a KIS error (auth/endpoint outage), AND
         # (2) every fetch returns rt_cd=0 but an UNPARSEABLE envelope — i.e. a field rename /
-        # schema drift (whol_loan_gvrt gone) that yields None for every symbol would otherwise look
+        # schema drift (whol_loan_rmnd_stcn gone) that yields None for every symbol would look
         # like "no credit tags" with error_count=0. We count BOTH error and parse-failure attempts
         # and trip when EVERY attempt failed one way or the other (none yielded a usable series).
         self._attempts = 0

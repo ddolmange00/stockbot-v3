@@ -1,20 +1,23 @@
-# flow_V2 — Phase 1 Shadow 자동매매 완성 계획
+# flow_V2 — Phase 2 Research Desk 실행 계획
 
-> **지위:** [`PHASES.md`](../PHASES.md) Phase 1의 유일 실행 큐.
+> **지위:** [`PHASES.md`](../PHASES.md) Phase 2의 유일 실행 큐.
 > 이 파일은 열린 작업의 순서·완료 게이트·계층별 상세계약 포인터만 소유한다.
 > 완료 과정의 장문 로그는 `docs/phases_archive.md`와 git 이력에 남기며 이 파일에 누적하지 않는다.
 >
-> 사실 대조: 2026-07-19 · `main@ae6ea9e`
+> 사실 대조: 2026-07-30 · `session/shadow-kis-dashboard-hardening-20260722`
 
-## 0. Phase 1 목표
+## 0. 현재 목표
 
 ```text
-관찰 → 스캔 → 시나리오 → 진입 판단 → Shadow 체결
-     → 포지션 관리 → 청산 → net 성과·귀인 → 개선
+원천 revision → ScanRunEvidence → CandidateEvidence
+             → ScenarioMatchSet(supported/rejected receipt)
+             → 동일 identity read projection
 ```
 
-대표님이 원하는 매매 시스템을 실데이터로 장기간 가동 가능한 no-order 폐회로로 완성한다.
-전략 파일이나 테스트가 존재하는 것과 실제 runtime composition에 연결된 것은 구분한다.
+Phase 1 identity 폐회로 위에서 대표님이 후보를 찾고 종목을 분석해 시나리오와 워치리스트를 관리할 수
+있는 Research Desk 구현 게이트를 충족했다. 현재 큐는 다음 Phase 진입 승인 전 인수 증거를 유지한다.
+이 정본은 향후 자동매매가 UI 파싱이나 재계산 없이 소비할 machine-readable 계약을 가져야 한다. 자동매매
+runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 완료 조건이 아니다.
 
 ## 1. 현재 검증된 기준선
 
@@ -26,6 +29,7 @@
 - Shadow 포지션·HWM·손익·trade event 영속
 - live/shadow가 다수의 strategy/risk/manage 순수 계약을 공유
 - surface snapshot과 Dashboard read-only consumer 기반
+- 후보 순위 의미 교정(2026-08-01 curses terminal Desk는 은퇴 — Desk 표면은 웹 `dashboard/` 단일)
 
 ### 완료로 인정하지 않음
 
@@ -34,11 +38,924 @@
 - 테스트 픽스처만 통과한 체결·관리 동작
 - 비용·표본·시장 국면을 정의하지 않은 단기 수익
 - Dashboard/Discord에만 존재하고 매매 코어가 소비하지 않는 설명
+- UI가 별도 계산한 분석·시나리오 또는 candidate/scenario identity가 끊긴 projection
 
-## 2. 작업 큐
+## 2. 현재 Research 데이터 작업 큐
 
 상태: `[ ]` 미착수 · `[~]` 진행/실측 대기 · `[x]` 완료. 완료 여부는 코드·테스트·실런타임
 증거를 함께 확인한 뒤 바꾼다.
+
+### RD-0 — 실행 기준선과 경계 잠금
+
+- [x] **RD-0.1 기존 Desk diff 검증:** 후보 `selection_rank/display_rank/candidate_origin`과 9-page
+  read-only Desk 변경의 영향 테스트·경계 테스트·문서 게이트를 통과했다.
+- [x] **RD-0.2 운영 경계:** 상주 runner 중지는 대표님이 의도한 상태다. Phase 1 인수는 one-shot 또는
+  오프라인 fixture로 수행하며 env·launchd·kill·실주문·자동매매 재기동을 요구하지 않는다.
+- [x] **RD-0.3 surface 역의존 금지:** Desk 표면이 scan orchestration, broker/order/risk/position mutation,
+  runner를 import하지 못하는 기계적 경계 테스트를 고정한다. 2026-08-01 curses Desk(`surface/desk/`) 삭제로
+  이 가드는 웹 Desk(`dashboard/`) 기준으로 재조준했다(코어↛표면·스냅샷 reader 단일 소유·프로세스
+  시그널 금지). 2026-08-01 대표님 지시로 런처 계약을 재정의: 앱 실행 시 러너를 restart_bot.sh 위임
+  1곳으로만 보장 기동하고(직접 spawn 0·종료 능력 0·자동매매 기본 OFF·주문 env 무접촉) 그 5항을
+  `tests/unit/test_process_boundary.py`가 기계 검증한다.
+
+### RD-1 — ScanRunEvidence와 CandidateEvidence 정본
+
+- [x] **RD-1.1 타입 계약:** scan run ID, profile, PIT cutoff, universe/filter/scout/candidate count,
+  provider source/as-of/health/coverage/latency/reject count를 갖는 immutable `ScanRunEvidence`를 정의한다.
+- [x] **RD-1.2 후보 계약:** candidate ID, scan run ID, selection/display rank, origin, feature/bar/fundamental/
+  disclosure revisions, missing capabilities와 reject provenance를 갖는 `CandidateEvidence`를 정의한다.
+- [x] **RD-1.3 producer 배선:** `scan_orchestrator.py`와 `candidate_writer.py`가 identity를 생성해 파일,
+  scenario `candidate_view`, surface와 Desk typed projection까지 같은 ID를 보존한다.
+- [x] **RD-1.4 재현 fixture:** 같은 run을 재생하면 identity와 reject receipt가 같고 일부 provider 실패가
+  정상 candidate를 빈 목록으로 덮지 않는 오프라인 끝→끝 테스트를 추가한다.
+
+### RD-2 — CandidateEvidence에서 ScenarioMatchSet 전수 대응
+
+- [x] **RD-2.1 복수 scenario 정규화:** 후보×지원 playbook마다 독립 `scenario_id/revision`과 strategy
+  lineage를 만들고 primary 하나만 영속하는 현행 비대칭을 제거한다.
+- [x] **RD-2.2 전수 receipt:** 모든 후보×지원 playbook이 `SUPPORTED` 또는 `REJECTED(reason/evidence)`
+  정확히 하나로 귀결되며 conversion/skip 단순 집계만 남기지 않는다.
+- [x] **RD-2.3 자동매매 호환 계약:** confirmation/invalidation/timeout predicate, entry/stop/target,
+  leg plan, expiry와 freshness requirement를 machine-readable로 직렬화하고 round-trip·필수필드 결측 거부를
+  검증한다. ARM·RiskGate·주문 실행은 Phase 4까지 하지 않는다.
+- [x] **RD-2.4 read projection:** Desk는 같은 candidate/scenario/evidence identity와 탈락 근거를 읽으며
+  자체 전략 판단·좌표·점수를 만들지 않는다.
+
+### RD-3 — Phase 1 인수
+
+- [x] **RD-3.1 AUTO OFF 폐회로:** one-shot 또는 fixture에서 scan→candidate→scenario match→Desk 조회가
+  끝→끝 동작하고 child process·busy polling·order capability를 남기지 않는다.
+- [x] **RD-3.2 품질 게이트:** 영향 테스트, `test_process_boundary`, 관련 aibrain gate, `git diff --check`를
+  통과하고 실행하지 않은 live probe는 완료 증거로 쓰지 않는다.
+- [x] **RD-3.3 Phase 2 승격:** 위 증거와 대표님 승인 뒤에만 종목분석·차트·워치리스트 구현을 현재 큐로
+  승격한다.
+
+### RD-4 — CompanyAnalysis와 차트 정본
+
+- [x] **RD-4.1 분석 계약:** 기업 정체성·사업·재무 3표·공시·가격·수급·뉴스를 section별
+  source/as-of/revision/health와 함께 갖는 immutable `CompanyAnalysis`를 실패 테스트로 정의한다.
+- [x] **RD-4.2 provider 정규화:** 기존 KIS 재무 원본과 DART 회사·재무 원천을 기간·통화·연결/별도·coverage가
+  보존되는 공통 계약으로 정규화하며, 원천 실패를 추정값으로 덮지 않는다. KIS 연간 5종과 DART
+  `company.json`/전체재무 parser·cache, 자본금·coverage·proxy 명시, provider 예외를 섹션별 `BROKEN`으로
+  격리하는 one-shot producer와 atomic store, DART 사업보고서 본문 근거, Naver news, KIS 수급·업종·시총
+  source adapter를 완료했다. 검증되지 않은 DART 산업코드 한글명과 수급 절대단위는 합성하지 않는다.
+- [x] **RD-4.3 요약/전체 화면:** 빠른 요약과 전체 6-tab 분석은 같은 analysis revision의 순수 projection이며
+  provider 재호출·별도 점수·매매 좌표 생성을 금지한다. per-symbol atomic store와 손상 sibling 격리,
+  `Enter/D/S/P/C` 상세 의미 분리 및 `D → Esc → 업무요약 → Esc → 목록` 키 경계를 검증했다.
+- [x] **RD-4.4 차트 parity:** 분석과 자동판단이 참조한 bar revision을 `ChartSeries.bar_set_id`로 고정하고
+  terminal/Web overlay가 같은 scenario/position identity를 읽게 한다.
+- [x] **RD-4.5 명시적 시나리오 평가:** 후보 여부와 무관하게 exact CompanyAnalysis에서
+  `EVALUATE_SCENARIOS` job을 저장한다. 후보 ID가 있으면 durable candidate를 ID로만 찾고 기존 matcher를
+  재사용하며, 필수 evidence가 없으면 좌표 없이 `REJECTED/missing_capabilities`를 영속한다. job 손상은
+  sibling별로 격리하고 worker 완료 직후 네트워크 없는 surface refresh와 Desk HOME 결과 조회를 제공한다.
+
+### RD-5 — 워치리스트 폐회로
+
+- [x] 등록·제거·메모·분류 request를 durable `PENDING → APPLIED|REJECTED|DROPPED` receipt로 처리하고
+  membership 변경과 scenario 평가·ARM을 분리한다.
+- [x] 후보·워치리스트뿐 아니라 `/`로 연 비후보 CompanyAnalysis에서도 analysis/workspace identity만으로
+  등록할 수 있고, 재시작 후 terminal receipt와 새 surface revision으로 결과를 확인한다.
+- [x] 자동·수동 등록과 stale/block-risk/scenario-abort/수동 제거의 durable 날짜·사유·최초 provenance를
+  가격 없는 `watchlist_transition_events`로 투영한다. inactive row는 현재 목록에서 숨겨도 제거 사실은
+  보존하며 MarketBrief는 자기 session date의 사건만 읽는다.
+
+### RD-6 — 증거 기반 KR 브리핑
+
+- [x] 공통 `MarketBrief` identity와 장전·장중·장마감 별도 섹션, 장중 sequence 보존, Desk local tab을
+  구현했다.
+- [x] durable candidate/scenario transition·result와 watchlist 등록·제거 사건을 장중 변화 및 장마감 결과로
+  연결하고 source snapshot identity·사유·provenance를 보존한다.
+- [x] 장중 수급 capability는 board context provider의 실제 `kis|krx` 선택과 winning series 마지막 완료
+  거래일을 `flow_source/flow_asof_session`으로 영속한다. Surface `market_flows`와 briefing `flows`는 두
+  근거가 모두 있을 때만 유효하며 결손은 `UNSUPPORTED`, 오래된 후보 근거는 `STALE`로 검증한다.
+- [x] **AUTO OFF Research Desk 통합 인수:** durable candidate file·CompanyAnalysis·watchlist membership·
+  복수 ScenarioEvaluation을 한 fixture에서 실제 surface export와 Desk reader로 관통한다. runtime manifest와
+  주문 capability 없이 후보 1·워치 1·AUTO 2·PREMARKET brief가 즉시 읽히며 order producer를 호출하지 않는다.
+- [x] one-shot export는 structured brief archive를 먼저 닫고 갱신 catalog를 같은 atomic surface에 넣는다.
+  brief source digest는 embedded archive를 제외한 research-data cut을 사용하고 surface finalize는 멱등이다.
+
+### RD-7 — ownership 분리 Position Review 오프라인 인수
+
+- [x] 동일 종목의 `BOT_SHADOW`와 `MANUAL_EXTERNAL`을 별도 position ID·현재가·실제 평균진입가·원
+  시나리오·execution authority로 끝→끝 투영하고, 실행 원장인 `positions.rows`에는 bot lane만 유지한다.
+- [x] POSITIONS 목록과 양쪽 상세를 실제 Desk renderer로 캡처했다. bot 상세는 pin된 원 시나리오를,
+  manual 상세는 `MISSING` 원 시나리오와 operator thesis 및 `ADVISORY_ONLY` 제안만 표시한다.
+  증거: [`docs/superpowers/evidence/2026-07-30-position-review-acceptance/`](../docs/superpowers/evidence/2026-07-30-position-review-acceptance/)
+- [x] 이 무네트워크 fixture를 Phase 2 Workstation 게이트로 고정하고, 실제 Toss OAuth holdings probe와
+  운영 채택은 아래 Phase 3 별도 승인 게이트에 남긴다.
+
+### P3-B 사전 구현 — 토스 수동포지션 격리 조회 (Phase 승격 아님)
+
+- [x] 공식 OpenAPI 1.2.5 accounts/holdings GET-only client·Decimal 계약·계좌 pseudonym·receipt-first diff와
+  `MANUAL_EXTERNAL/ADVISORY_ONLY` PositionReview를 무네트워크 fixture로 고정했다.
+- [x] 전용 `0600` env·salt와 정확한 OAuth 키 두 개만 허용하는 one-shot producer를 runner·surface·주문 graph와
+  분리했다. 실패 attempt도 method/path·rate header·last snapshot identity만 redacted receipt로 남기며 마지막
+  유효 snapshot을 교체하지 않는다. secret은 symlink를 거부하고 same-fd `O_NOFOLLOW`·regular-file·owner·
+  mode·size를 검증하며, 출력 경로 write probe와 `STARTED → COMMITTING → terminal` attempt receipt를
+  네트워크/commit 경계에 둔다. 금지 endpoint는 event/snapshot commit 전에 typed isolation으로 차단한다.
+- [x] credential-free Desk refresh와 `[M]` 로컬 thesis/strategy/stop/target/horizon UPSERT·DELETE audit를
+  연결했다. BOT row는 거부하고 손상·중복 history는 fail-loud하며, 손상 상태는
+  `ANNOTATION_STORE_BROKEN`·`REVIEW/BLOCKED`로 Desk에 숨김없이 투영한다. canonical launcher는 bot-off에서
+  즉시 재투영하되 network enrichment와 MarketBrief archive를 끈다. stale snapshot을 writer 증거로 쓰지
+  않고 공용 nonblocking lock 안에서 현재 heartbeat를 확인하며, runner는 같은 lock의 blocking writer다.
+- [ ] 대표님 승인 아래 전용 OAuth env·등록 IP를 확인하고 제한 holdings probe, stale 전환, 주문 endpoint 0건,
+  스케줄 설치·운영 채택을 실증한다. 이 항목 전에는 Phase 3 완료나 live 연결로 판정하지 않는다.
+
+### RD-8 — 데스크 실사용 심화 웨이브 (대표님 직접 지시 2026-08-01~02)
+
+> 목표(owner 발화): *"진짜 하나의 데스크탑 프로그램처럼"* · *"raoni보다 훨씬 디테일하게 종목 정보 최대한
+> 많이"* · *"24시간 계속 뭔가를 시킬 필요 없이 최적화"*. 소싱 확정 사실 전체 = 세션 스크래치
+> `sourcing_report_draft.md`(KIS TR·무키 API·robots 금지 목록 — 이관 시 이 절이 요지 SSOT).
+
+- [x] **RD-8.1 데스크 UI 전면 재구축**: 브리핑=랜딩(KPI 지수 스트립·세션 칩·한줄 시황), 카드 그리드,
+  순수 Canvas 차트(CDN 0) + 매물대·레벨 오버레이 + 볼륨 프로파일 + TF 셀렉터(일/주/월 리샘플),
+  6-tab 리포트, 시나리오 카드. curses TUI 은퇴(웹 단일화·`[M]` 웹 이관 — infra/README 참조).
+- [x] **RD-8.2 평단→대응 자동화**: 입력=평단·수량뿐, `suggest_position_plan`이 시나리오>구조 지지·저항
+  −0.4×ATR>2×ATR 폴백으로 손절·목표 산출 + 추세 컨텍스트 + 한국어 행동 지시문(직접 지정=고급 override).
+- [x] **RD-8.3 앱=봇 라이프사이클**: `stock_desk.py --ensure`가 러너 보장 기동(restart_bot.sh 위임 1곳·
+  종료 능력 0·process_boundary 가드 재정의), 자동매매 ON/OFF=entry_pause 데스크 토글(기본 OFF).
+- [x] **RD-8.4 세션 인지 절전**: `idle_policy.py`(kr_active 현행/us_only/all_closed 120s·LLM 보류) —
+  주말 CPU 36.4%→0.0% 실측. XKRX 휴장 캘린더 보강(exchange-calendars, 대표님 승인 2026-08-02).
+- [x] **RD-8.5 일봉 750봉(3.08년)**: `FHKST03010100` 페이징 실측(100행 캡·end−1D 커서) →
+  분석 경로 750봉·주봉 161·월봉 37. 분봉 TR `FHKST03010230`(일별 1분봉·1년 소급) 실측만(미배선).
+- [x] **RD-8.6 Wave 1 종목 3축**: 컨센서스(`FHKST663300C0/663400C0` — 22개사 목표가·의견·발표일 괴리),
+  수급 기관분해(`FHPTJ04160001` — 연기금/투신/사모···+외국인 등록/비등록), 공매도·대차
+  (`FHPST04830000`+`HHPST074500C0`) → CompanyAnalysis 3섹션 + 데스크 컨센서스 탭·수급 표.
+  분석 1건=KIS 15콜 계약 고정. 추정실적 TR은 행 라벨 부재로 보류(무근거 라벨 금지).
+- [x] **RD-8.7 Wave 2 야간 축 (2026-08-02 완료)**: `kr_night_live` 섹션(`night_market.py`) — 야간선물
+  `CM`+`A01609` 실호출 확정(세션 밖에도 마지막 야간 종가 반환·기준가 `futs_sdpr`=T+1 기준가 검증·만기
+  규칙 KIS 대조), 토큰화 perp(바이낸스 1차·HL 교차 0.2%)·GDR(SMSN.IL 비율 25) 정규장 종가 대비 환산,
+  공포·탐욕 5축 합성(재료·점수 전량 투영·블랙박스 금지). 데스크 브리핑 "지금 시장 — 야간"·"야간 시세"
+  카드 배선·실데이터 렌더 검증. 구 `101W09` 오염 서술 정정(kis_index_realtime·probe 헤더).
+  잔여: 현대차 로컬 종가 부재(분석 1회 시 자동)·±3% 고정 스케일은 표본 축적 후 백분위 보정.
+- [x] **RD-8.8 Wave 3 파생 지표+15분봉 (2026-08-02 완료)**: `derived_metrics` 섹션 — 전고점 낙폭
+  (750봉 창 명시·peak_scope=LOOKBACK_WINDOW), 우선주 괴리(마스터 이름규칙+코드 5자리 2축 탐지·1콜),
+  시총(섹터 순위는 마스터에 금액 없어 미지원 정직). 15분봉 = `FHKST03010230` 날짜 인지 페이저(요청일
+  미달 시 전일 행 채움 함정 실측·수정) → 최근 5거래일 133봉·하루 4콜 계약·OHLC 일봉 5일 전수 일치·
+  PIT 완료봉만 방출. `interval=15m` 차트 라우트+데스크 TF 활성. 시총역전 시계열=주식수 시계열 부재로
+  보류(근사 금지) · 4시간봉=장 구조상 무의미로 미제공. 잔여: 15분 합계가 일봉 대비 0.974~0.990
+  (시간외 단일가 포함 여부 미검증).
+- [~] **RD-8.9 pykrx 잔존 제거 (2026-08-02 — 대체 가능한 축 전부 이관)**: KRX 공지(2026-06-01) 비공식
+  라이브러리 금지. **이관 완료** ①종목명 해소 = `dashboard/ticker_names.py`(TickerNameResolver)·
+  `naver_news`(스캔 뉴스) → **KIS 종목 마스터 캐시**(`data/state/kis_sector_master.json`) 직독. 대시보드는
+  `UniverseReader` 와 같은 파일을 공유(소스 통일·네트워크 0·백그라운드 스레드 0). `fdr_krx_data_cache`
+  는 불필요해 미사용(로컬 마스터로 충분). ②수급 폴백 제거 = 종목별(`KisThenKrxSupplyFlowProvider`·
+  `KrxSupplyFlowProvider` 삭제)·시장 board(`krx_board_context` 폴백 삭제) → KIS `FHKST01010900`/
+  `FHPTJ04040000` 단일 소스. KIS 자격증명 부재 = provider `None`·`blank_reasons` 사유(정직 실패 —
+  폴백은 켜지는 순간이 위반이므로 죽은 안전망으로 두지 않는다). 소비처 0이 된 `krx_investor_flow`
+  모듈·테스트 삭제, `probe_krx_supply_short.py` 는 공매도 전용으로 축소.
+  **잔존(제거 불가·의도)** = 공매도 **잔고**(KIS 동등 TR 미발견·2026-08-02 재확인) · 일봉/유니버스/
+  RS/팩터/breadth/섹터 수치축(KRX 가 1차·KIS 는 폴백이며 등락률·시총 프레임 대체 불가) · 그 경로의
+  MDC 로그인(`krx_session`) · import 부작용 관리(runner·verdict_runner) · `probe_krx_auth.py`.
+  따라서 pyproject `pykrx` 선언은 **유지**하고 주석에 축별 존치 근거를 명시했다. 재발 방지 =
+  `tests/unit/test_pykrx_containment.py`(import 허용목록 동결 + 표면 0 + 이관분 실행토큰 0).
+- [x] **RD-8.10 잔여 결함 (2026-08-02 전 항목 해소)**:
+  ~~[M] 재투영 PENDING_PRODUCER~~ → RD-8.3 앱=봇 상시 가동으로 **export 주기(장중 10s/절전 60s) 내 자동
+  반영**(`surface_export.py:3316` attach 경로 확인 — 별도 배선 불요).
+  ~~`_trade_timeline` lanes 중복~~ → rows/lanes 중복 제거 + raw `events`는 표면 소비자 0(전수 grep)이라
+  투영 제외(durable 원장 보존·무결성 요약·`events_projection` 마커 유지). 실측 positions 9,235,055 B →
+  6,441 B · **스냅샷 15,232,778 B → 5,554,383 B(-63.5%, 재기동 후 on-disk 재확인)**.
+  ~~구 분석 종목 재분석~~ → 전 11종목 일괄 재분석 완료(750봉·15분봉·컨센서스·수급분해·공매도/대차·파생
+  전부 채움 — derived 완비 11/11 실측). 잔여 관측 2건 중 **뉴스 종목명 마스터 전환 장중 실발화 =
+  확인 완료(2026-08-03 월요일 12:5x, 라이브 조립 경로 `build_news_provider` 그대로)**: 삼성전자
+  기사 29/100건·소프트센우(우선주 이름 해소) 39/100건 — 이름 해소·관련성 필터·enum drop 전부 작동.
+  남은 관측 1건(수급 KIS 단일 실패점 로그)은 RD-8.9 항 승계 유지.
+
+- [ ] **RD-8.11 다음 데이터 축 후보 (KIS 카탈로그 334 API 전수 수색 2026-08-02 — 전부 보유 키·실존 확인)**:
+  ①**신용잔고 일별추이**(`daily_credit_balance` — 빚투 레버리지 과열 축, raoni에도 없음) ②ETF NAV·
+  괴리율(`etf_nav_trend`·`nav_comparison_trend`) ③배당일정(`ksdinfo_dividend`)·배당률 상위 ④체결강도
+  상위(`volume_power`) ⑤우선주 괴리율 상위 공식 TR(`prefer_disparate_ratio` — 자체 계산 교차검증용).
+  **부재 확정**(카탈로그에 없음 — pykrx 잔존 근거 재검증): 공매도 잔고·외국인 보유율/소진율.
+
+- [x] **RD-8.12 컨센서스 정직화 + LLM 월가 조언 (2026-08-02 — 대표님 질책 2건 근본 수리)**:
+  ①319400 사고("10,000·-53%·6개사"의 실체 = 낡은 목표가 2건 평균) → `summarize_consensus_targets`
+  (180일 최신성 창·target_firm_count 분리·targets_stale 계약 강제) + 데스크 활성/낡음 정직 배너.
+  ②"평단>목표인데 보유하라" 맹점 → `TARGET_BELOW_BREAKEVEN` + 회복 수학(pnl_at_target·breakeven 필요
+  상승률) + 화면 회복 불능 경고. ③`position_advisor.py` — 평단·수량+종목 전 데이터를 fact sheet로
+  로컬 LLM(qwen 14b)에 넣어 **월가 데스크 형식 고정 스키마 조언**(verdict 6종·확신·포지션수학·가격
+  조건부 전략·무효화·체크포인트) 생성. 산수=시스템·해석=LLM, 수치 대조 플래그·캐시 지문·`POST /api/position/manual/advice`·데스크 조언 카드.
+  **v3 개정(대표님 "필터 없는 조언" 지시)**: 필터 전면 폐기→⚠ doctrine_notes 표기(내용 삭제 0),
+  물타기 판단 필수 필드(stance YES_NOW/YES_AT_LEVEL/NO/CONDITIONAL+계획), 손절 조정 제안 필드.
+  실증 068270: "손절을 175,600 바로 위로 타이트하게 올려 -7.58% 이내로 묶어라". 근본 결함 2건 동시
+  수리: Ollama num_ctx 조용한 절단(입력 잘린 채 그럴듯한 답 — 90% 초과 시 폐기·해석 브리핑도 동일
+  수리)·프롬프트 예시 숫자 오염.
+  실증: 319400(-37% 물림) → REDUCE 확신4 "목표 도달해도 -35.15%"(153s·캐시 후 즉시). 전 종목 재분석
+  일괄 제출로 구 요약 소거. 잔여: 14b 응답 얇음 경향(risks 2건)·87~153s/건.
+
+- [x] **RD-8.13 헤지펀드 6축 (2026-08-02 — owner "최고급 종목분석" 지시, 정의→조사→probe-first→구현)**:
+  ①PBR/BPS 자체 산출(`lstn_stcn` 기수신 응답 파싱·KIS pbr은 교차검증 플래그만·±10% mismatch 노출 —
+  005930 3.52x vs KIS 4.1 = 산출기준 상이 플래그) ②Piotroski F-Score 리포트 투영(스캐너와 단일
+  게이트·컴포넌트 9칩 — 005930 7/9) ③DART 지배구조·희석 이벤트(elestock·majorstock·자사주·CB/BW/유증
+  — probe가 스펙 2건 정정: rcept_dt 하이픈·주요사항보고엔 rcept_dt 없음. 005930 내부자 30·5% 20·자사주
+  14건) ④순차입금·이자보상(account_nm 폴백 — 005930 순현금 101.8조) ⑤베타·변동성(날짜 교집합 정렬 —
+  β1.31·실현변동성 111%) ⑥신용잔고(FHPST04760000 재probe — **구 provider가 공여율을 잔고율로 오독하던
+  결함 실측 수리**·주식수 기준 교체·T+2 라벨). 분석 1건 = KIS 16콜(+15분봉 20)+DART 7콜(캐시 시 0) 계약.
+  데스크 배선: 요약 PBR/F-score·재무 Piotroski 칩+순현금·공시 탭 지배구조 4블록·가격수급 베타/신용잔고.
+  🔴 **DART_API_KEY 로그 노출 발견(probe httpx INFO) → 억제 3중 배선(dart_client 모듈 차원) — 키 교체는
+  owner 액션**(env 접근 훅 차단·제가 못 함).
+- [x] **RD-8.14 ECOS 매크로 축 (2026-08-02)**: owner 키 발급 → lead가 지표 9종 코드 실검증(기준금리
+  722Y001·국고 817Y002·환율 731Y001·M2 신코드 161Y005/BBHS00·CPI/근원·BSI·선행지수 — 인터넷의 오염
+  매핑 다수 기각) → `ecos_macro.py`+`macro_kr` 섹션(신원 가드 STAT/ITEM echo 대조·예산 20s·
+  NOT_CONFIGURED 캐시 금지) + 데스크 매크로 카드(스파크라인). 라이브 실증: 9지표 전부 OBSERVED·
+  스프레드 0.503%p·CPI YoY 3.16%. 관세청 순별 수출 축 = **키 발급·첫 라이브 콜 검증·desk 배선까지
+  완료(2026-08-03 owner 키 주입 직후)**: 4 서비스 전부 `resultCode=00` 실확정 — priodMon=YYYYMM(파서
+  교차검증 수리)·priodDt=**누적** 범위 문자열(`01~10`/`01~20`/`01~<말일>` — 배율 3.22·단조 1.00 실측)·
+  접두사 전 데이터셋 `item`·00=총계(품목/국가 값 일치)·라벨 승격(수출국가 4+총계 CONFIRMED). 헤드라인
+  실값 = **반도체 수출 2026-07 411.7억$·YoY +176.3%**(수출 전체 +62.9%). fixture LIVE 교체
+  (`customs_tenday_export_item_live.xml`)·desk `customsCard` 신설(매크로 카드 옆·강등 2경로·node 실렌더
+  검증)·테스트 39건. ⚠️ 보안: 첫 probe에서 httpx INFO가 키 포함 URL을 세션 출력에 노출(음소거 누락) →
+  customs·ecos 모듈 음소거 수리(클래스 전수 스캔·dart는 기존 보유). **owner: data.go.kr 키 재발급 권고**
+  (노출 키 폐기 — 재발급 후 env 교체만, 코드 무변경). 잠재(§3-J): 윤년 2월 슬롯 토큰(01~29 vs 01~28)
+  불일치 시 그 구간 YoY만 정직하게 빔 — 2028-02 실확인.
+
+### KP — 포트폴리오 운용 트랙 (대표님 방향 확정 2026-08-02 · 봇 이름 확정 대기)
+
+> 방향(owner): 단타봇 → **봇이 자산으로 포트폴리오를 구성·관리**(단타는 전술 일부). 목표 = 공격적
+> 북극성(KR 지수 대비 연 +100%·US 지수 대비 +200% — 달성 약속 아님·게이트는 측정). 버핏·캐시우드·
+> 지수와 상시 수익률 레이스. 이름 = **KAIVROS(카이브로스)** 확정(대표님 2026-08-02 — 카이브라+카이로스 합성 신조어·충돌 0 검증.
+> KAIROS는 미래에셋 HTS 충돌로 폐기). 표시명 SSOT = `benchmark_race.BOT_DISPLAY_NAME`·데스크 브랜딩 반영.
+
+- [x] **KP-1 레이스 보드 (2026-08-02)**: `benchmark_race` 섹션(`trade/observe/providers/benchmark_race.py`)
+  — 버핏(BRK-B)·캐시우드(ARKK)·S&P/나스닥(야후)·코스피/코스닥(로컬 캐시)·봇 곡선을 앵커=100 정규화,
+  1M/3M/1Y/연환산. **봇 곡선 = 청산 실현손익 누적(시가평가 아님)** — 일별 mark-to-market 시계열이
+  저장소에 부재함을 실측 확정, basis 라벨로 화면까지 관통(표본 19건 얇음 정직 표기). 데스크 브리핑
+  레이스 카드(다중 라인 canvas+수익률 표) 배선·실렌더 검증. 첫 실측: 봇 1M +0.05% vs 코스피 -20.6%.
+- **KP-2 포폴 계약** — 2026-08-03 조사 3방향(데스크 전수 인벤토리 · 헤지펀드 플랫폼 표준(IBKR
+  PortfolioAnalyst·Bloomberg PORT·GIPS·팩트시트·리밸런싱 OMS) · 운용 설계) 뒤 세분:
+  - [x] **KP-2a 일별 시가평가 자본곡선 producer (2026-08-03)**: `trade/learn/measurement/equity_curve.py`
+    (basis=MARK_TO_MARKET_EQUITY·백필 금지) + runner `_record_equity_once` 배선 + 원장 축적 개시(2일).
+    레이스 보드 MTM 승격 게이트 5일(`benchmark_race.bot_mark_to_market_levels` 배선 완료). 잔여 이원화:
+    dashboard `shadow_perf_reader._pnl_series`(실현-only)는 KP-4.3 성과 탭에서 equity curve 직소비로 해소.
+    - [x] **KP-2a-결함 실현 누적 원장 과소계상 — 수리 적용 완료(2026-08-03 대표님 `--apply` 지시)**:
+      원인 = book `equity.realized_net_total_krw = -151,463.69`가 누적기 도입 커밋 dd563ee2(07-02
+      22:37 KST) 이전 청산 승리 2건(+160,610.96)을 영원히 누락(비트 단위 증명·저널=SSOT,
+      shadow_lifecycle.py:841-843). **집행 기록**: 러너 정지 실측(pgrep 0건·스크립트 자체 fail-closed
+      통과) → dry-run이 사전 확정 계획과 일치 → `scripts/ops/repair_shadow_book_realized.py --apply`.
+      realized `-151,463.6944 → 9,147.2683` · peak `20,004,556.5192 → 20,160,610.9627`(ⓑ 진입 게이트
+      엄격화 거동 = 대표님 지시로 승인·집행) · 곡선 2행(08-02/08-03) +160,610.9627 정정·행별 저널 누적
+      대조 OK·수리 사유 note 각인. 백업 = `shadow_book.json.bak-20260803`·`counterfactual.json.bak-20260803`
+      (배타 생성·구값 보존 확인). 검증 = 스크립트 재검증 MATCH gap 0 + 독립 3중(원본 파일 직독·
+      `load_equity_curve`/`reconcile_realized_totals` 재실행 MATCH·`PortfolioReader.state()` NAV
+      20,011,397.27 관통). 수리 장치는 그대로 상비: ①정합 함수 `reconcile_realized_totals`
+      (MATCH/GAP/UNKNOWN — 거짓 MATCH 강등 금지) ②`EquityPoint` 진단 3필드 ③수리 스크립트(재실행 시
+      "수리 대상 없음" 멱등). 잔여: 표면 스냅샷(benchmark_race 봇 축)은 러너 재기동 후에야 정정값 반영
+      (재기동 = 별도 owner 승인) · 정합 센서 상시 발동도 러너 재시작 후 · 대시보드의 진단 필드 표시
+      미배선(후속 슬라이스) · retention gz 파티션은 센서가 UNKNOWN(gz-aware reader = 별도 소유 필요) ·
+      us_trade·paper 파티션 동종 결함 여부 미조사.
+  - [x] **KP-2b 포트폴리오 원장 계약 (2026-08-03)**: `trade/shared/contracts/portfolio_ledger.py` 신설 —
+    목표비중(`PortfolioTargetSet` — 단일종목 ≤10%·5/10/40 집중·satellite 합 ≤50%[= core ≥50%의 계약형,
+    미배분 잔여=현금=core 규약; "core 투자비중 ≥50% 도달"은 KP-3 적립 루프의 진행형 목표]·레버리지 1.0
+    총합 캡) + 편입 게이트(`PortfolioAdmission` — CompanyAnalysis/candidate 식별자 없으면 목표 생성 불가,
+    source↔식별자 정합 강제) + **매도 입력 하드 차단**(`FORBIDDEN_REMOVE_INPUTS` = pnl_rank·평단대비·
+    미실현손익 — 전 kind 공통 전용 메시지 거부; 단 이것은 사유 **라벨** 차단이고 입력 차단의 최종 집행 =
+    KP-3 매도 함수 시그니처) + append-only 저널(`portfolio_events.jsonl`=SSOT·crash-tail 절단 줄 방어·
+    mode allowlist/불일치 계수)·스냅샷(`portfolio_targets.json` — revision 후퇴·동번호 이내용 재저장 거부) +
+    드리프트 4열 정본 순수 함수(5/25 밴드·`exceeds_band` status-독립 플래그). `SLEEVES += CORE`(스캐너
+    비emit — 편입은 원장 경로만)·`EquityPoint.position_weights` 종목별 비중 일일 영속(하위호환·**malformed
+    행 존재 시 재작성 차단**으로 원장 유실 클래스 봉쇄 — repair 스크립트 동일 가드 + weight 재계산).
+    검수 = code-reviewer(opus) REFUTE → S2 6·S3 12·NIT 재판정 전원 수리/정직화(기각 1: 비중≤1 바운드 —
+    실현 누적 음수면 보유가치>자본이 회계적 참). 테스트 61+6건·전수 회귀·ruff 클린. 런타임 배선 0
+    (allocator·주문 생성·집중 캡 강제·적립 = KP-3 소관 경계 유지).
+- [ ] **KP-3 관리 루프 (착수 2026-08-04)**: 주기 재평가→비중 조정 제안→shadow 집행·단타 sleeve 편입.
+  13F/ARK 보유종목 비교(EDGAR·ARK CSV)는 이 단계. 설계 = [`strategy/plan.md`](strategy/plan.md) §KP
+  ④⑤⑥(신호군별 시계 3개+임시 트리거·밴드 리밸런스·기계 전용 매도 경로). 리밸런스 표준(조사 확정):
+  드리프트는 %p 표기·허용밴드 방식이 캘린더 방식보다 우수·`목표% | 현재% | 드리프트 | 상태` 4열이 정본.
+  **지형 실측(2026-08-04 researcher) → 설계 확정 3건**: ①**core 집행 = Position 계약 밖 별도 원장** —
+  `Position`은 stop 필수(`trade/manage/models.py:480-496`)·수량 1R 파생·부분 감축/증액 함수 부재인데
+  설계 ⑦은 core 종목별 스탑 금지(Kaminski-Lo) → 계약 양립 불가라 core 전용 체결 기록 경로 신설(KP-3d)
+  ②**목표 가중 = 종목당 고정 0.04**(1/25 동일가중 — 편입 시 전 목표 재정규화 cascade + REMOVE 어휘
+  충돌을 구조적으로 회피, 25종목 만석=100%·10% 캡 여유) ③**드리프트 보유 소스 = `build_equity_point`
+  인메모리**(equity_curve와 같은 함수 = 이원화 0 — 원장 구행 2건에 position_weights 부재 실측이라 book
+  직산출 폴백 필수). 기타 실측: 편입 표면 0건·durable CompanyAnalysis 12종목·12-7 모멘텀 코드 부재·
+  일봉 커버리지 209종목(z-score 즉시 조립은 밸류 축뿐)·`MAX_TRANCHES=3`은 가격 사다리라 시간축 12분할
+  별도 계약 필요·회전율 집계기 0건(저널 side가 매수/매도 미구분 — outcome 필드 기반 설계 필수)·launchd
+  stockbot 등재 0건 실측(EOD 배치 미가동).
+  - [x] **KP-3a 드리프트 평가+데스크 소비 (2026-08-04)**: `/api/portfolio` 드리프트 4열+정합 센서
+    (`reconcile_targets_with_journal` — UNKNOWN 우선 판정·REBALANCE replay 제외·저널 모순 열거)+
+    집중도 원장 직소비 재배선(이연 ③④ 해소 — 보유 3단 사다리: 곡선 최신행→book 인메모리→스냅샷
+    폴백, source 라벨 정직 표기). 러너 off 실데이터 스모크 관통(439960 0.4419%·데이터 무변경 sha256).
+  - [x] **KP-3b 편입/제거 경로 (2026-08-04)**: ADMIT/REMOVE typed job(`portfolio_admission_jobs`)+
+    데스크 액션+worker 단일 writer(fcntl 배타 락 기계 강제) → 저널 append→스냅샷 save 순서 고정.
+    provenance 실존 검증(CompanyAnalysis revision 실대조 — KP-2b finding 11 해소)·매도 시그니처
+    lock(이연 ① — 10어간 스캔)·편입 CORE 고정 0.04. 적대검수 S2 4건 수리: **부분 커밋 자가 치유**
+    (`rebuild_target_set_from_journal` — 크래시 후 재요청이 중복 ADD 대신 스냅샷 복원, 4테스트 증명)·
+    keyless 드레인을 자격증명 게이트에서 분리·RUNNING/PENDING 잔류 가시화(600s stall 임계 — 구조
+    근거·실측 재조정 대상)·경로 해석기 통일(`resolve_desk_state_dir`). `PortfolioLedgerEvent.sleeve`
+    필드 추가(저널 자기복원 요건·실사건 0건이라 무손상). **RETARGET 경로 추가(2026-08-04)**: 방향
+    선언 규약(analysis_revision 동봉=증액[실존 대조]·미동봉=감축[REMOVE 어휘 필수])+방향-원장 대조·
+    무변화/캡/버킷 이동 거부·rebuild parity 잠금·데스크 비중 변경 UI(격자 0.5%p = 화면 편의값,
+    계약 임계 아님). 뮤테이션 3회 실효 증명. ⚠️ 선재 잠재(§3-J): `_apply_admit` 삽입 순서 vs
+    `rebuild` 심볼 정렬 — 크래시 자가치유가 스냅샷 행 순서를 바꿀 수 있음(값 동일·센서 MATCH·현재
+    무해, 순서 정규화는 후속).
+  - [x] **KP-3c 리밸런스 제안 생성 (2026-08-04·주문 아님)**: `trade/risk/portfolio_rebalance.py` 순수
+    모듈. 2렌즈 적대검수(S1 7·S2 6·S3 다수) → 설계 재판정 3건 반영(= strategy/plan.md §구현 판정):
+    **매수=§⑥ 적립 산식으로 목표까지**(경계 복귀는 감축 전용)·**승자 트림 §③ carve-out**(15% 초과
+    시만 10%까지·트리거는 밴드 독립)·**신규 현금 회전율 면제**(파라미터 삭제로 시그니처 강제).
+    회전율 UNKNOWN fail-closed·캡 부분 집행(잔여 절단+원 목적지 보존)·반올림 경계 행 격리·비용
+    문턱(10만원 관행값 ⚠️)·turnover 집계기 diagnostics 강제((None,None) 강등)·월초 자본 분모 규약·
+    주말 plan 억제. 재평가 due(30/182/365 ⚠️ 비-[C] 표기·분기 재구성 축은 미구현 명시). 잔여:
+    실적일 강제 재평가 = earnings 캘린더 대상에 보유 심볼 합류 배선(KP-3d+).
+  - [x] **KP-3d shadow 집행 (2026-08-04)**: `core_book.py`(체결 원장 계약 — 저널 SSOT·스냅샷 재생·
+    crash-tail 방어·부분 커밋 자가치유) + `core_rebalance.py`(러너 장중 집행기 — 세션 게이트 09:30~
+    14:30·거래일 1회 마커="판정 완료" 계약+저널 trade_date 2차 가드·12분할 트랜치+1주 바닥 양방향·
+    마크 타당성 밴드 ±30%+세션 내 asof·회전율 core 원장 기반) + equity 회계 통합(`core_*` 필드·
+    항등식 잠금·판독 실패 행 미기록 대칭) + 노출 거버너(자본곡선 합산 HWM Grossman-Zhou + KOSPI
+    전월말 종가 vs 200일 SMA·신선도 게이트·UNKNOWN 정직) + 데스크 core/거버너 카드. 합동검수
+    (safety+code) S0 0건·실주문 능력 0 전이-BFS 잠금·CRITICAL 1(목표 심볼 marks producer 부재 —
+    observe 루프 폴 집합 union으로 배선)·MAJOR 전원 수리(교차-sleeve 트림 차단·저널 역방향 fail-closed·
+    skip/fail 영수증·거버너 2축 실효화). 폐회로 통합 테스트 잠김(체결→원장→회계→익일 드리프트 감소·
+    다틱 수렴·왕복 진동 0). 구조 부채 등재: 표면 reader 3파일(`shadow_perf_reader` 등)이
+    `surface_export`를 import해 order-path 전이 도달 — baseline 회귀 락으로 고정(증가=red),
+    해소는 별도 슬라이스.
+    **✅ 모델-독립 교차검수 완료(2026-08-04 대표님 지시 — codex 0.146 + grok 0.2.118 양 채널)**:
+    양 모델 공히 S0 0건·실주문 경로 미발견. 세 채널이 서로 다른 결함 적중(독립성 실증) — grok 고유:
+    "CF 무해" 반증(단타 gross 게이트가 core 보유 미합산 → 합산 노출 150% 가능)·1주 트림 전량청산
+    왜곡·마커 부분 소진. codex 고유: RETARGET after=0 저널 재구성 불능 오염·정합 센서 revision
+    선행/sleeve 대조 맹점·곡선 로드 항등식 미검증·부분 적립 0·폴백 집중도 HHI 왜곡. **합동 수리
+    22항목 전원 반영**: 집행 임계구역 flock+결정적 fill_id·심볼 단위 저널 가드·거버너 전축 UNKNOWN
+    fail-closed·gross 게이트 core 합산(보수화 전용 증명 — 완화 0건 실측)·`SKIP_INDIVISIBLE_TRIM`·
+    곡선 write flock+로드 항등식·XKRX 캘린더 주입·버킷 실보유 스트립(core/sat/현금+상한 배지).
+    기각 2(actor 서명 — 단일 owner 환경·core≥50% 실보유 강제 — 단타 정책 변경이라 별도 슬라이스,
+    표시만 선행). 전수 13,962 통과·데스크 재시작 스모크 OK(버킷 스트립 실렌더 확인).
+- [ ] **SC 선별력 트랙 (owner 우선순위 1 확정 2026-08-04 — "제일 중요한게 스캔·미친 깊이 분석")**:
+  스캔 품질 + 종목 분석 심화 = 수익 원천. 지형 실측 완료(2026-08-04 researcher — 층 표기 ①~④ 전수):
+  유니버스 2,608(펀넬 356→177→87)·재무 벌크 부재(KIS 종목당 5콜·pykrx `get_market_fundamental_by_ticker`
+  1콜 전종목 PER/PBR/EPS/BPS/DIV 실존하나 repo 참조 0 — KRX MDC 로그인 경로 리스크는 probe로 확정)·
+  일봉 108거래일(모멘텀 요구 401 — `rs_rating` 07-15 이후 0건·residual/dynamic 전 기간 0건 실측·백필
+  CLI 실존 ≈924콜)·섹터 중분류 44 가동·CompanyAnalysis 7탭 상당 깊이(빠진 축 = 동종업계 시총 순위
+  [데이터 실존·연결 0]·z-구성요소 표시[원재료 전부 실존]·테마 흐름 패널)·랭킹 주입구 = raw_factors
+  percentile 단일(family_scores 8키 전부 0.0 = 의도)·스캔→분석 자동 트리거 0(전수 분석 4.5h 불가 →
+  2층 분리 전제)·장기 forward 측정 도구 전 층 부재·단기 verdict는 207태그 FDR 유의 0.
+  - [x] **SC-0 표면 결손 수리(2026-08-04 완료)**: 01:05:36Z 스냅샷의 state 계층 전 섹션 0
+    (watchlist 19·analysis_jobs 47·scenarios 29 원장 실존인데 화면 0). 실측 판정 = **producer 의
+    state 루트만 `data/state` 가 아닌 곳으로 해석**(같은 스냅샷에 `entry_paused=false`[원장 true]·
+    observe heartbeat `present=false`[파일 실존]·`market_briefs/2026-08-04` 신규 archive 가 디스크에
+    부재 — 5축 교차). observe 루트·cwd 는 정상(candidates 87·git sha·출력 경로). **정상 경로 아님**:
+    러너 정지(Aug 3 08:26 이후 heartbeat 0)·데스크 서버는 10:09 기동(스냅샷 이후)·워커의
+    `refresh_stock_desk`(state 기본값·network/archive off ≠ 스냅샷 지문[yahoo fetch·brief archive]).
+    → out-of-band 1회성 `export_surface_snapshot` 호출로 판정, **프로세스 신원은 미확인**(스냅샷에
+    producer 신원·해석 루트 각인이 없던 것이 결함의 절반). 수리 = ①surface_export 의 state 루트
+    해석 4자리를 `resolve_state_dir` SSOT 로 통일 ②스냅샷 `producer_roots` 각인(실해석 절대경로·
+    cwd·entrypoint·pid·state/observe 관측 건수) ③"state 전부 0 + observe 실데이터" 이상신호
+    (로그 warning + 각인 + 데스크 상단 배지·시스템 카드 BROKEN 행) ④계약 테스트 3종(같은 루트면
+    원장이 반드시 실린다 / 루트 어긋나면 이상신호 / 빈 저장소는 거짓경보 없음) + 리터럴 재해석
+    회귀 락. 실검증 = 재투영 후 watchlist 19·analysis_jobs 47·scenarios 29·entry_paused true.
+  - [ ] **SC-1 데이터 기반**: ①일봉 620일 KRX 벌크 백필 실행(UNADJUSTED 한계 = corporate-action
+    gap omit 정직 유지·표본 편향 표기) ②**✅ 벌크 밸류 provider 완료(2026-08-04 — pykrx 아닌 KIS
+    마스터 채택)**: 업종 분류가 이미 받던 `{kospi,kosdaq}_code.mst.zip` 꼬리에 기준가·상장주수·
+    시총·매출·영업이익·경상이익·순이익·ROE 가 들어 있음을 실측 확인 → `kis_sector_master` 확장
+    (신설 아님·같은 zip 1회 다운로드로 업종+밸류 동시 갱신)·`data/state/kis_value_master.json`
+    (2,716행)·`derive_value_metrics`(누적개월 연환산 후 E/P·S/P·OP/P·B/P). 정직 한계 = B/P 는
+    ROE 역산 추정·당기순이익 5바이트 절단 2건(005930·000660) 폐기·ROE sentinel 17건 폐기 →
+    E/P·B/P 정밀 복원은 SC-3 의 DART 재무 보강 몫. **랭킹 배선은 SC-2**(이 슬라이스는 provider 까지)
+    ③**장기 forward 측정 계약 동반 신설**(주/월 지평·거래일 캘린더 —
+    제약 ⑤: 측정 없이 축적하면 영원히 검증 불가).
+  - [ ] **SC-2 횡단면 1층(전 유니버스)**: 밸류+모멘텀(12-7 — 백필 후)+섹터 상대 → 산업내(중분류)
+    percentile → **core 편입 후보 랭킹 producer**(raw_factors 0-100 완성형 계약 준수 — 랭커에서 z
+    생성 금지). 죽은 momentum 3키 부활.
+    - **✅ 스크린 producer + forward 측정 + 데스크 소비자 완료(2026-08-04)**: `core_screen.py` 3파일
+      (계약 `trade/shared/contracts` · 순수 스코어링 `trade/strategy/ranking` · 판정
+      `trade/learn/measurement/core_screen_forward.py`) + 오프라인 one-shot
+      `scripts/run_core_screen.py`(네트워크 0 — 밸류/업종/일봉 **캐시만**) + `/api/core_screen` +
+      데스크 포트폴리오 카드. 실행 실측: 유니버스 2,716 · 랭킹 2,422 · 제외 294(사유 전수 열거) ·
+      모멘텀창 20250721~20251223 · 3.6s. 산업내 percentile(표본<10·업종 미부여 247종 → 전시장
+      basis + 행 각인) · family ≥2 등재 게이트 · 결측 축은 가중 재정규화. 설계 §KP ② 대비 근사는
+      파일에 각인(`design_weight_covered=0.90` · 퀄리티 = ROE·OP/P 프록시 · 투자 축 부재).
+      **경계 유지**: 단타 스캔 랭킹·`family_scores`·`raw_factors` 주입 0(기계 강제 테스트).
+      forward = +5/+21/+63 거래일 × (등재일 종가 / 익일 시가) × (상위 50 vs 중위 대조 50), 지평
+      미도래는 `PENDING` + 사유(2026-08-03 등재일은 현재 전 지평 PENDING = 정직).
+    - **잔여**: ①`raw_factors` 죽은 momentum 3키 부활(스캔 표시 축 — 이 슬라이스는 랭킹 주입
+      금지라 미착수) ②스냅샷 1.7MB/거래일 축적(≈420MB/년 — retention 정책 미등록)
+      ③forward 표본은 오늘부터 축적(과거 소급 = look-ahead 라 불가 · point-in-time 재무 = SC-3).
+  - [x] **SC-3 2층 심화 게이트 (2026-08-04 완료)**: 1층 상위 N(기본 100) ∪ 현 포폴 목표를 DART
+    정식 재무로 다시 잰다. **SC-2 근사 5건 전수 정본화** — ①`B/P ≡ E/P÷(ROE/100)` 역산 →
+    `EquityAttributableToOwnersOfParent` 실측 ②ROE·OP/P 프록시 → **GP/A**(QMJ 결합은 미구현 명시)
+    ③분기 ×4 외삽 → **TTM**(당기 누적 + 직전 사업연도 − 전년 동기 누적) ④연결 스케일 → 지배주주
+    귀속 순이익 비율 실측 ⑤**CF/P·자산성장 신설** → 설계 §KP ② 가중 **1.00 전부**(1층 0.90).
+    - 구현: 계약 `trade/shared/contracts/core_screen_deep.py` · 수집 `trade/observe/providers/
+      dart_deep_financials.py` · 순수 스코어링 `trade/strategy/ranking/core_screen.py` §5
+      (`build_deep_screen`) · one-shot `scripts/run_core_screen_deep.py` · 소비 `dashboard/
+      core_screen_reader.py`(1층 카드에 병합·유효점수 재정렬) + `templates/desk.html`.
+    - **기간 basis 실측 확정**(캐시 분기보고서 48건 전수): IS/CIS `thstrm_add_amount`=연초 누적 ·
+      CF `thstrm_amount`=연초 누적 · BS=분기말 잔액 → 종목당 **분기 1콜 + 연간 1콜**로 TTM 성립
+      (분기 4콜 불필요). 구 "미검증" 주석은 `dart_company_fundamentals` 에서 갱신.
+    - percentile 모집단: 1층에도 있는 축(E/P·S/P·B/P)은 **1층 전 단면 분포에 삽입**·1층에 없는 축
+      (GP/A·CF/P·자산성장)은 2층 집합 내(행마다 basis·표본수 각인). 한계 = 1층 분포가 ×4 연환산
+      값들이라 삽입 percentile 은 근사(편향 방향은 교정 쪽) — 파일 notes 에 각인.
+    - 자동 트리거: 2층 상위 N(기본 20) 중 durable `CompanyAnalysis` 부재/7일+ 종목에
+      `AnalyzeSymbolJob` 생성(actor `core_screen_auto` · 하루 상한 기본 10 · 열린 job·최근 실패
+      쿨다운·사람 요청과 예산 분리). 건너뛴 사유도 스냅샷·화면에 남는다.
+    - forward: 2층 점수 컬럼(`score_layer="L2"`) 등재 — **secondary**(§SC-2 primary 불변).
+      2층 표본은 1층 상위로 **범위 제한**이라 1층 IC 와 크기 비교 금지(화면 문구 명시).
+    - 실측(2026-08-03 등재일 · 상위 100): 등재 97 · DART 콜 117 · 정본화 태그 `book_value_canonical`
+      97 · `annualization_corrected` 60 · `minority_interest_heavy` 21. **다우데이타 032190 =
+      1층 1위(95.3) → 2층 92/97위(42.1)** · E/P 2.704→0.354(1Q 총순이익×4 → TTM 지배주주) ·
+      B/P 16.900→2.356(ROE 역산 → 실측 장부가). 자동 트리거 3건 생성 → 워커가 소비해 durable
+      `CompanyAnalysis` 3건(재무 7기) 산출까지 관통 확인.
+    - **잔여**: ①QMJ(안전성·성장성) 결합 미구현 — 퀄리티 가중 0.35 를 GP/A 가 전부 받는다
+      ②2층 미검증 행과 정본 행이 한 표에 섞인다(행 배지로 구분 · 1층 배지 행의 점수는 근사)
+      ③12월 결산이 아닌 회사는 분기 후보가 빗나가 콜을 더 쓴다(값은 틀리지 않음).
+  - [x] **SC-4 분석 깊이 확장 (2026-08-04 완료)**: 한 종목 화면이 "산업 내 위치·점수 구성·실적
+    가속·섹터/테마"를 말하게 했다. 구현 = 순수 순위 `trade/strategy/ranking/sector_peers.py` ·
+    맥락 조립 `trade/application/analysis_context.py`(`analysis_context.v1` = peers/screen/flow) ·
+    부착 `surface_export.build_company_analysis_section`(항목마다 `context`) · 렌더
+    `dashboard/templates/desk.html`(요약 = z 분해 + 2층 병기 · 재무 = 분기 시계열/QoQ + 동종표 ·
+    가격·수급 = 섹터 RS/테마). **맥락은 정본에 굳히지 않는다** — 오늘의 파일에서 매번 재조립하므로
+    재분석 없이 구 revision 화면에도 새 섹션이 뜬다(실측: durable 22건 전부 즉시 부착).
+    - **동종 시총 순위 배선**: 구 사유("마스터에 시총 금액 필드 없음")는 SC-1② 밸류 마스터로
+      폐기 — 모집단 = 밸류 마스터에 시총이 있는 같은 중분류 종목(1층 스크린과 같은 그룹 축),
+      조회 0콜. `MarketCapStanding.rank_asof` 신설(순위는 모집단 as-of 없이 저장 불가 — 계약 강제).
+      실측 005930 = 전기·전자 **1위/84종목**(20260804).
+    - **분기 기간 basis 통일**: ①형제 분기 누적 차분으로 현금흐름을 3개월로 정정(005930 2025 3Q
+      56.5조[9M] → **22.6조**[3M] · 형제 없으면 누적인 채로 라벨) ②분기 YoY 를 `frmtrm_q_amount`
+      (전년 동기 3개월)로 배선 — 그 전에는 durable 분석의 분기 YoY 가 **전부 None** 이었다
+      ③`income_basis`/`cash_flow_basis` 각인(빈 값 = 구 revision = 화면에 "미표기" 표시).
+    - **분기 수집 4 → 8기**(3개 사업연도 · DART 재무는 요청키 영구 캐시라 과거 분기는 1회만
+      수집 · 신규 KIS 콜 0) · **`interest_coverage` 신설**(화면은 이미 읽는데 producer 가 없던
+      필드 — 두 축 basis 가 같을 때만 산출. 실측 005930 2025FY 92.8x).
+    - **잔여**: ①테마 클러스터 **키워드가 영속되지 않아** 테마 이름을 표시하지 못한다(멤버십
+      태그까지만 — 이름 표시는 scan_orchestrator 가 키워드를 후보에 실어야 가능) ②4분기는 DART
+      보고서가 없어 시계열에 구멍이 있다(연간−누적 추정으로 메우지 않음 — QoQ 는 계산 가능한
+      최근 쌍을 이름과 함께 표시) ③동료표 지표는 마스터 연환산 근사이고 2층 대상 행만 TTM 정본
+      ④밸류 마스터의 순이익 5바이트 절단 2건(005930·000660)은 그대로라 그 행 E/P 가 비어 있다.
+  - [x] **SC-5 데스크 선별 화면 (2026-08-04 완료)**: 발굴 목록이 화면에서 "장기 축"으로 서고,
+    선별 결과가 원장에 라벨로 남는다.
+    - **watchlist `classification` 부활**(계약 실존·소비 0 → producer→consumer 관통): 어휘 SSOT =
+      `trade/shared/contracts/watchlist.py`(`WATCHLIST_CLASSIFICATIONS` 3종 =
+      core_admission_candidate·short_term_watch·theme_tracking · 64자 상한 상수화) · 라벨 =
+      `dashboard/surface_reader.py`(표시 계층) · 배급 `GET /api/watchlist/classifications` ·
+      변경 `POST /api/watchlist/classify` → 요청 마커 → `surface_intake`
+      `SET_WATCHLIST_CLASSIFICATION`. **스토어는 자유문자열 유지**하고 어휘 검증은 요청 표면이
+      한다(구 레코드·타 표면 호환). 데스크 관심종목 표 = 분류 셀렉트 + 분류별 필터 칩 + 그룹 정렬.
+    - **core 스크린 등록 스탬프**: `/api/watchlist/add` 가 `classification` 을 **같은 마커**에
+      싣는다(마커 2개로 쪼개면 같은 마이크로초 정렬이 uuid 로 뒤집혀 classify 가 먼저 적용→
+      "활성 멤버 아님"으로 조용히 유실). 기존 분류는 **덮지 않는다**(backfill — capture_price·
+      scan_strategy 의 첫 등록 provenance 보존 규율과 동형).
+    - **선별 동선 직결**: core 스크린 행에 [분석 보기/분석 요청]+[♡ 관심] — 스크린 → 분석 →
+      편입이 클릭 2회. 편입 경로는 늘리지 않았다(분석 정본 위 KP-3b 하나 그대로).
+    - **스캔 후보 배너**: 단타 화면 상단 1줄로 장기 축 건수·등재일 표기 + 카드 앵커로 이동.
+      단타 표·스캔 로직 무변경.
+    - **판정 진행 셀**: "월 독립관측 N/12" — 분자는 등재일 수가 아니라 **월 환산 관측 수**
+      (§SC-2 판정 계약 2항: 겹치는 21일 창은 독립이 아니다). 실측 = 0/12(등재일 1개·전 지평 PENDING).
+    - 실렌더 probe(node·실 라우트 응답): 관심 19행·셀렉트 19·필터 칩 5(미분류 16) · 배너
+      "20종목 · 등재일 2026-08-03 · 랭킹 2,422" · 행 액션 분석보기 8/분석요청 12 · 이미 관심이면
+      ★+분류 표기 · 어휘 결손(HTTP 404)이면 셀렉트를 만들지 않고 사유를 표기(조용한 폴백 금지).
+    - **잔여**: ①분류는 표시·선별 전용이며 랭킹·진입·사이징에 주입되지 않는다(의도) ②분류별
+      forward 성과 비교는 미구현(표본 0 — KP-5 회전 루프에서 판정 축으로 승격 후보) ③구 레코드의
+      어휘 밖 코드는 셀렉트에 그대로 보존만 하고 마이그레이션하지 않는다.
+  경계: family_scores 가중 금지(§G)·기존 단타 축 무파괴·lookahead 0(신 factor는 forward 측정 전
+  raw_factors 표시·분석 전용 — 랭킹 가중은 측정 후). 순서 = SC → KP-5 → KP-4 잔여(owner 확정).
+- [ ] **KN AI 지식·두뇌 트랙 (owner 지시 2026-08-05 — "리포트 봇이 읽으면 좋을거같거든" → "전략
+  아이디어 내서 구현해봐" → "지식이 성장하는거도 보이게·뇌구조 시각화·계속 최신화" → "완벽하게·
+  codex 그록 독립검수·디자인 중요")**: 조사 = grok 실접근(KB 직접=로그인 벽·DB=404·네이버 애그리게이터
+  기술 1순위나 robots/약관 비우호) → **owner 해법 채택 = 수동 다운로드 + 앱 등록(크롤링 0·리스크 0)**.
+  역할 분담 확정: 로컬(Ollama)=읽기·추출·제안 생성만(구현 금지 — 14b 코딩 품질 사고 방지) ·
+  owner=채택 판정 · Claude=채택분 정식 게이트 구현(prior-first·family 비움·forward 측정). 지식 성장
+  = 파인튜닝 아님(로컬 비현실) — RAG 지식 베이스(외부 지식+자기 경험 2축, 판단 시점 주입).
+  - [x] **KN-0 리포트 인박스 (2026-08-05 구현)**: `data/inbox/reports/` PDF 드롭 + 데스크 업로드
+    (`POST /api/reports/upload` — raw PDF 바이트. multipart 미사용 = `python-multipart` 미설치 실측,
+    의존성 추가는 owner 승인 사항) → 분석 워커 드레인(`_drain_broker_reports`) → 텍스트 추출
+    (**추출기 실측: 파이썬 PDF 의존성 전무 → 시스템 poppler `pdftotext` 26.04.0 subprocess · 설치 0**)
+    → 종목 매칭(코드=HIGH·종목명=MEDIUM·여럿/부재=UNMATCHED+후보) · 메타(증권사·발행일·목표가·의견 —
+    후보가 갈리면 값이 아니라 사유) · Ollama qwen2.5:14b 요약(JSON 스키마 검증) →
+    `data/observe/broker_reports/<코드|UNMATCHED>/<sha256>.json`(`broker_report.v1`) → 분석 화면
+    "증권사 리포트" 카드 + 편입 계획 폼 힌트 + UNMATCHED 목록. 원문은 `processed/`로 이동(삭제 0) ·
+    내용 해시 디듀프 · 크롤링/외부 fetch 0 · 주문 비연결. 실스모크 = 한글 리포트 PDF 1건 관통
+    (005930 HIGH·KB증권·2026-08-05·92,000원·매수·요약 3축, 80.6s). 구현 사실 = strategy/README §KN-0.
+    잔여: UNMATCHED 수동 종목 지정 UI · 스캔 이미지 PDF(OCR) · advisor 주입(KN-2).
+  - [x] **KN-1 전략 추출+제안 카드 (2026-08-05 구현)**: 인테이크가 `doc_kind` 를 먼저 가른다
+    (휴리스틱 + Ollama 1턴 · **엇갈리면 UNKNOWN** — 찍지 않는다) → `STRATEGY_MATERIAL` 이면 전략
+    후보 추출(별도 턴 · 문서당 최대 5 · 이름+진입 중복 병합) → 카탈로그 자동 대조
+    (`trade/strategy/catalog_match.py` — 26 개념 축이 실존 엔진/검색식/playbook 키를 지목, 드리프트
+    가드 테스트가 참조 실존을 강제) → `data/observe/strategy_proposals/<id>.json`
+    (`strategy_proposal.v1`) → 데스크 시스템 레일 "전략 제안" 카드(신규·변형 앞줄 · EXISTS 는 접기 ·
+    채택/기각 버튼·기각 사유 필수) → `POST /api/strategy_proposals/decision`.
+    **판정은 신규 쪽으로 보수적**: 진입 축 1개만 겹치면 EXISTS 가 아니라 VARIANT 이고, LLM 보조
+    대조는 판정을 **신규 방향으로만** 움직인다(`more_novel` — LLM 단독 EXISTS 금지. 새 아이디어를
+    묻는 오류가 더 비싸다). **주입 방어**: 격리 시스템 프롬프트 + 산출물 검열(지시문·비밀·경로·한자)
+    → 오염 필드는 제안째 폐기. 자동 주입 경로 0 = `tests/unit/test_strategy_proposal_no_auto_injection.py`
+    (카탈로그 불변 컨테이너·소비자 allowlist·order-path 비참조·write 대상 AST 검사).
+    실스모크(실 Ollama qwen2.5:14b): 전략 PDF → `돌파 매매` VARIANT(SWING_BREAKOUT 지목)·
+    `야간 거래대금 반전` NOVEL · 주입 PDF → 지시·비밀 유출 0. **실가동에서 잡은 결함 2건 수리** —
+    ①모델이 인용문에 중국어 자기-지시문 삽입 → 한자 검출 폐기 ②같은 전략 2회 산출 → 중복 병합.
+    잔여: 실행 시간(문서 1건 3턴 = 실측 32~244초)·UNKNOWN 문서 전용 카드·KN-4 교차검수.
+  - [x] **KN-2 지식 베이스+advisor 주입 (2026-08-05 구현)**: `data/knowledge/<kind>/<해시>.json`
+    (`knowledge_item.v1` — SYMBOL_THESIS·SECTOR_VIEW·STRATEGY_NOTE). **자동 유입 = 재사용**(LLM 추가
+    호출 0): KN-0 리포트 요약 → 종목 논지(섹터는 KIS 마스터로 해소·추측 0) · KN-1 제안 → 전략 노트
+    (채택 여부 무관). **주입 지점 2곳(실측 후 배선)**: ①`position_advisor`(보유 조언 — 그 종목·섹터
+    지식) ②`interpretation_brief`(해석 브리핑 — 시장 수준이라 최신순. 이 브리핑의 `add_caution` 이
+    `position_manager` 불타기 보류로 소비되는 **실제 판단 경로**다). 상위 3건·발행일 최신 우선·총
+    2,500자 상한·**격리 자료 블록**(사용자 payload 한 키 — 시스템 프롬프트 무접촉)·**0건이면 블록
+    자체 없음**. 지식은 양쪽 **캐시 지문에도** 들어간다(넣고 지문에서 빠뜨리면 쌓아도 판단이 안 바뀜).
+    오염 방어는 KN-1 검출기를 `trade/shared/utils/text_hygiene.py` 로 승격해 **한 벌만** 쓴다(등록 시
+    1차 세척·주입 시 2차 확인). 🔴 안전 불변: advisor 출력 어휘·검증·권한 무변경 = `tests/unit/
+    test_knowledge_injection_guards.py`(주입 자리·검증기 비참조·빈 블록 금지·주문/관리 경로 비참조).
+    데스크 = `GET /api/knowledge` + 시스템 레일 "지식 베이스" 미니 카드(건수·커버 종목·최근 학습 피드).
+    실스모크: 리포트·전략 PDF 재드롭 → 지식 4건 자동 축적 → 005930 조언 프롬프트에 자료 블록 3건
+    (1,027자) 주입 확인 · 오염(지시문·한자) fixture 등록 거부 확인.
+    **실가동에서 잡은 결함 2건 수리** — ①전략 자료가 SYMBOL_THESIS 로 새어 남의 종목 논지가 될 뻔
+    (doc_kind 게이트 추가) ②한국어 부분문자열 오배정("백**테스**트"→종목 '테스' 095610)으로 문서가
+    남의 종목에 등록됨(낱말 경계 요구 — KN-0 매처 근본 수리). 잔여: 러너 실가동 주입 관측(러너 미가동)·
+    KN-3 성장 시각화·advisor 응답 품질 변화 측정(표본 축적 후).
+  - [x] **QL 시세 폴 루프 (2026-08-05 구현 · owner "현재시세·전일 대비 %가 안 나오네" + "검색한 한
+    종목은 그 시간 실시간으로")**: 분석 워커가 계정없는 시세 키로 2단 폴
+    (`trade/application/quote_poll.py`) — ①기본 60초: 보유(core+shadow)∪목표∪관심, 상한 50
+    (초과분은 **사유 기록** · 우선순위 보유>목표>관심) ②활성 조회 7초: 데스크가 분석 화면에서 남긴
+    "보는 중" 마커(`data/state/quote_watch/` · TTL 2분 · 30초 재발행)의 종목만. 산출 =
+    `data/state/quote_poll.json`(부분 갱신 — 못 받은 종목의 옛 값을 지우지 않는다). **값은 KIS 응답
+    필드 그대로**(`stck_prpr`·`prdy_vrss`·`prdy_ctrt`, 부호는 `prdy_vrss_sign` — 2026-08-05 라이브
+    probe 로 80필드 확인). 기준가(`stck_sdpr`) 교차검산이 어긋나면 **값을 고치지 않고 플래그**.
+    장외 = 기본 폴 0(콜 0)·보는 종목만 60초 갱신 + `OFF_HOURS` 각인("장외 시세(마지막 체결)" 라벨).
+    데스크 = `GET /api/quotes`(행별 나이·STALE=3×주기) + `POST /api/quote_watch` + 분석 헤더 실시간
+    슬롯·관심종목 표·포폴 목표 표(현재가 열 신설). 국장 빨강↑/파랑↓·미장 초록↑/빨강↓ 관례 유지.
+    **실스모크(장중 10:45~10:46 KST)**: 관심 19 + 보유 1 = 20건 중 19건 2.5초 폴(현대건설 +6.60% ·
+    HD현대마린엔진 +11.22% · GS -0.72% 등 실시세) · 활성 조회 연속 갱신 간격 **7.1초**(247,000 →
+    247,500 실시간 변동) · 검산 불일치 0. **실가동에서 잡은 결함 1건 수리**: shadow book 의 키는
+    종목코드가 아니라 포지션 id(`439960|S10_wyckoff_spring`)라 KIS 가 `rt_cd=2 OPSQ2002` 로 거절 →
+    `positions[*].position.symbol` 에서만 읽도록 수리. **2026-08-06 미장 폴 배선 완료**: DAY/PRE/
+    REGULAR/AFTER/CLOSED를 거래소 캘린더로 판정하고 활성 세션 가격 하나+최근 완료 정규장 종가만 표시한다.
+    잔여: 성과 리뷰/후보 카드 시세 열·무료 KIS와 통합 SIP의 데이터 품질 비교 측정.
+  - [x] **QP 편입 폼 AI 프리필 (2026-08-05 구현 · owner "목표익절가 사람이 정해야 하는거고 흠")**:
+    편입 폼에 목표가 후보 칩 4종(`dashboard/thesis_prefill.py` · `GET /api/portfolio/thesis_prefill`)
+    — ①컨센서스 평균(분석 정본 · **stale 이면 칩 없음**) ②증권사 리포트 목표가(KN-0 **첫 실용
+    소비처** · 증권사명·발행일·원문 병기) ③기술적 저항(52주 고가·볼린저 상단 — **현재가 위쪽만**)
+    ④참조 배수(+15/+30% · "참조 눈금(근거 아님)" 라벨). 각 칩 = {값·출처·as-of·현재가 대비 상방},
+    소스 없으면 **칩 자체가 없고** 사유를 말한다. 현재가는 QL 폴 우선(러너 무관).
+    논지·무효화 초안 = `trade/application/thesis_draft.py`(`POST /api/portfolio/thesis_draft` ·
+    **버튼 트리거 동기** — 같은 화면의 조언 경로와 같은 형상이라 새 job 종류 0. 폼 열 때 자동 호출
+    안 함). 재료 = 분석 정본 + 목표가 후보 + **KN-2 지식**(검색·격리 블록·오염 방어 전부 재사용),
+    산출 실패는 502 + 사유(빈 초안 위장 0), 라벨 = "AI 초안 — 검토·수정 후 대표님이 확정합니다".
+    RETARGET 은 목표가 입력란이 없으므로 **읽기 전용 참고 줄**(비중 변경 전 익절 목표가 재검토).
+    🔴 **자동 제출 0**: 칩·초안 핸들러가 제출 함수를 부르지 않음 + 프리필/초안 모듈이 편입 요청
+    producer 를 호출하지 않음 + 제출 버튼 1개 — 셋 다 `tests/unit/test_thesis_prefill.py` 가 AST·
+    소스 검사로 강제. 실스모크: 000660 칩 5종(컨센서스 3,352,273원 +95.1% · 52주 고가 2,987,000원 ·
+    볼린저 2,463,752원 · 참조 2종) · 005930 칩 5종(시세 폴 값 + "지연" 라벨) · 실 Ollama 초안 48초
+    생성(지식 2건 참고). 잔여: 14b 초안 품질(사실 시트에 없는 "반등 중" 류 완곡 추론 — 라벨과 사람
+    수정이 방어)·리포트 등록 종목의 칩은 실 등록분이 있을 때만 관측됨.
+  - [x] **KN-3 AI 두뇌 시각화 + 데스크 디자인 일괄 (2026-08-05 구현)**: 레일 2개 신설.
+    ①**AI 두뇌**(`renderBrain`) — 구조도(SVG · 노드 8: 인박스→문서처리→지식베이스/경험축 →
+    주입점 3[보유 조언·해석 브리핑·편입 초안] + 미장축) · **실배선 실선 5 · 미배선 점선 1 + "예정"
+    라벨**(있는 척 0) · 노드 수치는 기존 API 실값(`/api/knowledge`·`/api/strategy_proposals`·
+    `/api/core_screen`·`/api/portfolio`) · 성장 곡선(canvas — 지식 registered_at 누적 시계열
+    `growth_series` 신설 + 경험 축[자본곡선 일수·스크린 forward N/12]) · 최근 학습 피드 10건 ·
+    두뇌 스펙(현재 14b·역할 경계·3090 경로 — **인용 라벨** 명시, 이 화면이 재측정한 값 아님).
+    SVG 를 고른 이유 = 라벨 선명도 + **렌더 결과를 구조로 단언 가능**(canvas 는 픽셀이라 불가).
+    ②**자료실**(`renderLibrary`) — 전역 업로드(아무 PDF · 분류는 AI) · 처리 피드(파일→분류→추출
+    요지) · 종류별 필터(종목/전략/미분류) · `GET /api/reports/library` 신설. 종목 분석 화면 리포트
+    섹션은 **조회 전용**으로 바꾸고 업로드 핸들러를 제거(죽은 코드 0) → "자료실에서 업로드" 링크.
+    ③**우쏠림 수리(owner 스크린샷)**: CSS 한 자리로 클래스 수리(`td.num` = tabular+nowrap ·
+    `td.l` wrap · `tr.rowsub` 서술 전용 줄) + 전수 스캔 10건 중 **장문이 수치 행에 섞인 4건**을
+    rowsub 로 분리(forward 측정 표[미도래 사유·종가기준 IC] · 포폴 목표 표[근거·퇴출 계획] ·
+    core 계획 익절 표[메모] · 체결 표[사유]). 나머지 6건은 짧은 토큰이라 CSS 로 충분(목록 보고).
+    실렌더: 노드 8·겹침 0·실수치 표기 · 성장 곡선 "축적 시작 2026-08-05 — 1일째" · 자료실 3경로
+    (업로드·목록·빈 상태) 전부 확인. 잔여: KN-4 교차검수(lead) · 성장 곡선은 표본 1일이라 기울기
+    무의미(정직 문구로 표기) · 내 계좌 메모 열은 CSS 처리까지.
+  - [x] **KN-4 모델-독립 교차검수 + 수리 (2026-08-05)**: codex+grok 양 채널 REFUTE → lead 재판정
+    → **S0 0건**(주문 권한 돌파 없음 · 안전 불변식 유지) · S1 4건 + S2 6건 + S3 1건 수리 완료.
+    수리의 공통 뿌리 하나 = **방어 비대칭**(한 경로만 막혀 있었다).
+    · **S1-1 hygiene 근본 강화**(`trade/shared/utils/text_hygiene.py`): 검출 전 **정규화 선행**
+      (zero-width 제거 + NFKC 전각→반각) + 비밀 어휘 **구분자 제거본** 매칭(`KIS-APP-KEY`·
+      `App-Secret`) + 한국어 패러프레이즈(지시사항 무시·규칙 잊기·개발자 모드·시스템 메시지·
+      역할 전환·화자 우선권 주장). 정규식을 늘리는 것보다 **입력을 한 형태로 접는 것**이 우회
+      표면을 줄인다. 우회 10종 전수 검출·정상 매매 어휘 과탐 0(`test_hygiene_hardening.py`).
+    · **S1-2 요약 경로 대칭**: `_validate_summary` 가 스키마만 보던 것을 전 필드 hygiene 으로
+      바꾸고 **1건이라도 오염이면 요약 전체 폐기**(전략 추출과 같은 규율).
+    · **S1-3 advisor 출력 hygiene**: `validate_advice` 가 headline 오염이면 전체 폐기, 목록·선택
+      필드는 항목 폐기 + `hygiene_dropped` 사유. **출력 어휘·권한은 무변경**(폐기만) — "한 항목도
+      안 버린다" 주석을 "하우스 불변식으로는 안 버리되 오염은 예외"로 정정.
+    · **S1-4 전략 노트 증폭 캡**: 종목 질의에서 STRATEGY_NOTE 최대 1건 + "전 종목 공통 참고" 라벨
+      (축이 없어 모든 종목에 뜨던 것이 오염 시 전 종목 배경을 채우는 경로).
+    · **S2**: 활성 워치 상한 5 + 마스터 실존 검사 · `quote_poll` 이상치 가드(±40%·비현실 절대값 →
+      INVALID 라벨 · 화면/프리필 후보 제외) · 영문 낱말 경계(`ABCNAVERDEF`→NAVER 차단) + 2글자
+      한글명은 코드 필수 · 업로드 **스트리밍 상한**(헤더 위조·부재에도 20MB 초과 즉시 중단) ·
+      워커 틱 순서 수리(시세 폴을 리포트 LLM **앞**으로 — 리포트 1건 32~244초가 시세를 굶기던 것) ·
+      두뇌 구조도 계량 정직화 3건(인박스=리포트 API 실값 · 편입 초안="버튼 트리거·영속 0" ·
+      보유 조언="대상 종목 수").
+    · **S3**: 발행일 = "발행일/Report date" 키 인접 우선(머리 최초 날짜는 폴백).
+- [x] **SU 미장 종목분석 트랙 (owner 지시 2026-08-05 · 2026-08-06 운영 폐쇄 — "일단 종목분석만 미장도 가능하게 해두자
+  미장도 데이터 수집 국장처럼 풍부하게 될 수 있는지 조사")**: 2트랙 조사 완료(내부 researcher +
+  외부 grok 실측·1차 URL 인용). **판정 = 7축 중 5축 국장급~이상 가능**(재무는 SEC companyfacts
+  분기 시계열 실측 확정으로 국장 이상·시세/밸류는 KIS 해외 TR·공시/사업 SEC·뉴스/실적일 Finnhub),
+  2축은 성격 상이(컨센서스 = 무료 정본 부재·Finnhub 부분 / 수급 = KR 일별 등가 부재 → 미국식
+  재정의: FINRA 공매도 반월+13F 분기+Form4 내부자 — 전부 무료·지연 정직 표기). 내부 = 계약 이미
+  시장 중립(loader 14슬롯 주입식 — US 전용 계약 신설 불요)·차단 지점 3+1(job KR 강제
+  `analyze_symbol_jobs.py:158-161`·라우트 market 미전달 `app.py:1335`·데스크 검색 KR 마스터 전용
+  `universe_reader.py:20`·통화 게이트 `company_analysis.py:1572` PBR/BPS 차단). 삭제된
+  `kis_us_screener` 복원은 비권장(100행 캡 — 스크리너지 단일종목 조회 아님). 조사 원문 =
+  scratchpad grok_us_data_research.md·us_flow/data_apis.md(2026-07-18) 갱신 근거.
+  - [x] **SU-1 경로 개방+골격 (2026-08-05 완료)**: 미장 종목을 데스크에서 검색→분석까지 한 경로로
+    관통했다. **US 전용 계약 0** — 기존 14슬롯 loader 계약에 US loader 만 끼웠다.
+    - **job market 축**(`analyze_symbol_jobs.py`): `ANALYSIS_MARKETS=(KR,US)` · 심볼 문법·정규화
+      SSOT = `validate_analysis_symbol`(KR 6자리 숫자 · US `[A-Z][A-Z.-]{0,5}` 대문자 — CLI·라우트가
+      같은 함수를 부른다) · **구 job(market 키 부재) = KR** 하위호환 · candidate_pin 은 KR 전용
+      (원화 시총·KR 수급이 실린 pin 이 다른 시장 분석에 섞이는 경로를 계약에서 차단).
+    - **producer** `trade/application/produce_us_company_analysis.py`: 현재가(HHDFS00000300) +
+      일봉 **BYMD 커서 페이징 750봉**(1콜 100행·경계 중복 1행 dedupe) + 1분봉 **KEYB/NEXT 페이징**
+      1회 → 1·5·15분 동시 리샘플(**KR 리샘플러 재사용** — TF별 공급자 재호출 0) · `ChartSeries(market="US",
+      timezone="America/New_York")` · 기술지표·레벨·낙폭은 KR 과 같은 계산(중복 제거: KR producer 의
+      전고점 낙폭을 `build_company_analysis.compute_drawdown_from_high` 로 승격해 공유).
+      페이징 계약은 us_flow/observe/research.md §C 실측(probe 2026-07-12) 그대로.
+    - **미배선 축은 영수증**: 재무·사업·공시·뉴스·컨센서스·수급·공매도·지배구조·신용잔고 = 값 None +
+      UNSUPPORTED + **소유 트랙 사유**("SEC EDGAR…SU-3" 등). 데스크 7탭의 KR 전용 빈-상태 문구
+      (“KIS 투자의견이 수집됩니다”·“공시(DART)”)를 producer 영수증 소비(`anlBlankBlock`)로 교체 —
+      미배선을 KR 안내로 덮던 자리를 사실로 바꿨다(§3-O⑤).
+    - **통화 2축**: `CompanyIdentity.market_cap_usd` 신설(candidate_schema 의 KRW/USD 분리 규율과
+      동형 — 원화 축약 포맷터가 달러를 렌더하는 침묵 오염 차단) · 데스크는 분석 정본의 market 으로
+      분기(`fmtBigUSD`·`fmtPrice`). 전면 통화 게이트는 SU-4.
+    - **검색**: `data/state/us_universe_master.json`(NASDAQ 심볼 디렉터리 파생·ETF/Test 제외·6,970종목)
+      producer = 분석 워커 하루 1회(keyless) · consumer = `dashboard/universe_reader.py`(대시보드는
+      **us_trade 를 import 하지 않는다** — KR 마스터와 같은 producer/consumer 분리). 검색 행에
+      `analysis_market` KR/US 배지, 그 값이 분석 요청의 시장 축이 된다(표면이 티커 모양으로 추측 0).
+    - **실스모크 AAPL(2026-08-05 KST 08:44 · 주문 0콜)**: 일봉 750(2023-08-08~2026-08-04)·15분 199봉
+      (3.5세션·완료구간만 — PIT 19:44 ET 에서 19:30 버킷 정상 제외)·가격 $310.40·시총 $4.515T·
+      섹터 Technology·ATR $9.86/RSI 45.4/매물대 LIGHT · durable `US_AAPL.json` + 스냅샷 33건
+      (KR 32 무회귀) · 7탭 실렌더(node·실 라우트 응답) 전부 정상.
+    - **잔여**: ①차트 캔들 색이 국장 관례(빨강↑) 고정 — 미장 서양식 분기는 SU-4 통화/표기 일반화와
+      함께 ②베타·잔차변동성은 US 지수 일봉 캐시가 없어 미산출(KR 지수로 대체하지 않음)
+      ③BPS/PBR 은 해외 현재가 응답에 주식수가 없어 재무 배선(SU-3) 뒤 ④가동 중인 데스크 프로세스는
+      재시작해야 US 검색이 보인다(템플릿은 요청마다 읽어 즉시 반영·Python 모듈은 아님).
+  - [x] **SU-2 Finnhub 무료 티어 4축 (2026-08-05 완료)**: **probe 확정**(실호출 · scratchpad):
+    `/stock/metric?metric=all`·`/stock/profile2`·`/company-news`·`/stock/recommendation` = **무료 200 OK** ·
+    `/stock/price-target` = **403 프리미엄**(목표가 축 UNSUPPORTED 사유). 기존 `finnhub_client.py` 확장
+    (parse_basic_financials·parse_company_profile·parse_recommendation_trends + 4 fetch 메서드 · company-news
+    는 `/news` 와 형상 동일 → parse_news 재사용 · httpx query 토큰 음소거는 analyze_stock 상단이 이미 처리).
+    순수 어댑터 = `trade/application/finnhub_analysis_loaders.py`(SEC 파일 무접촉). **데스크 배선**: 뉴스
+    (NewsFact)·사업(profile2 메타 1건)·컨센서스(의견 집계 — 증권사별 목표가는 무료 부재라 `ConsensusSnapshot`
+    에 `recommendations` additive 확장, opinions 없이 집계만 · 데스크 cons 탭 US 분기 = 매수/보유/매도 막대 +
+    "국장 컨센서스보다 밀도 낮음" 라벨). **SU-3 통합 판정**(둘 다 착지): 재무·밸류는 **SEC 우선**(PER/EPS =
+    SEC compute_valuation · PBR 은 SU-4) · SEC 가 종목을 못 덮으면(CIK 부재) **Finnhub Basic Financials
+    스냅샷 폴백**(연간 비율만 = 통화 중립 → 재무 탭 무해)이 재무를 채우고 그때만 밸류에 Finnhub 연간 PBR 보탬
+    ("SEC 미배선 시 Finnhub 단독" 정확 이행). **실 AAPL 스모크**(2026-08-05 · 주문 0콜): news 12·business·
+    consensus(집계 4월) LIVE · valuation PER 41.5(SEC EPS 7.46) · PBR null(SEC 경로). 전수 green.
+  - [x] **SU-3 SEC EDGAR 정본 재무 (2026-08-05 완료)**: `us_trade/observe/providers/sec_edgar_client.py`
+    신설 — 무키·UA(`STOCKBOT research <상수 메일>`)·10req/s 스로틀. 티커→CIK 맵(`data/state/us_cik_map.json`
+    일 캐시) + **companyfacts 1콜**(us-gaap 전 개념)로 **분기 8기 + 연간 3기** `FinancialPeriod` 시계열을
+    DART 경로와 **같은 깊이**로 정규화: 매출총이익률·ROA·부채비율·유동비율·YoY·FCF·순차입금·이자보상배율.
+    **누적/단일 분리 규칙**: 손익·EPS 는 10-Q 가 당분기 3개월 직접 발행(duration ~90) · 현금흐름은 연초
+    누적만 발행 → 형제 분기 **차분**으로 3개월 정정(DART `resolve_quarterly_cash_flow_basis` 와 동형).
+    **태그 이질성** 폴백 병합(구 `Revenues` vs 신 `RevenueFromContract...`)·정정 filing 은 filed 최신 우선
+    dedup·회계연도/분기 라벨은 relabel 되는 `fy`/`fp` 대신 종료일+회계연말로 자체 도출. `NetIncomeLoss` 는
+    이미 지배주주 귀속(DART 역산 불요). 통화 USD 각인. producer(`produce_us_company_analysis`) 재무 loader
+    를 SEC 로 교체 → `compute_valuation` 이 **E/P(PER)·EPS** 자동 파생(통화 무관)·`compute_piotroski` 가
+    **F-Score** 자동 파생(bonus). **실 SEC 스모크**: AAPL(CIK 320193)·MSFT(789019) 분기 8기+연간 3기 실값,
+    companyfacts 1콜/종목·주문 0. 데스크 요약탭은 PER/EPS/F-Score/시총(USD) 정상 렌더(SU-1 이 이미 USD 축).
+    **잔여**: ①B/P(PBR)는 주식수·통화 게이트로 SU-4 ②재무 탭 상세표 금액열은 `fmtBigKRW`(USD 축약 분기 = SU-4)
+    ③공시(submissions)·사업(10-K Item 1) = SU-3b 로 좁힘(재무 집중)
+  - [x] **SU-4 통화 일반화 + PBR 정본화 + 데스크 통화 분기 (2026-08-05 완료 · 묶음 1~3)**:
+    ①**통화 게이트 일반화** — `compute_valuation` 의 `currency=="KRW"` 하드코딩 → **재무통화 ==
+    가격통화**(`MarketSnapshot.price_currency` 축 additive). KR 무회귀 **증명**: 005930/005380 durable
+    `price_currency="KRW"` 스탬프 전후 005930/005380 고정 경제 입력 fixture에서
+    pbr/bps/per/net_debt/이자보상·reference 판정 **값 동일**을 회귀 테스트로 고정했다. 직렬화에는
+    additive `price_currency`가 생기므로 byte 동일이라고 부르지 않는다(미표기 구 durable 은 bps None — 지어내지 않음).
+    KR producer=KRW·US=USD 스탬프.
+    ②**PBR 정본화(lead 판정)** — SEC 정본 종목 PBR = **SEC 최신 재무상태표 자기자본(StockholdersEquity)
+    ÷ 주식수(WeightedAvgDiluted, dei 폴백) = BPS → 현재가/BPS**(`_valuation_builder` · `latest_book_value_inputs`).
+    실측(AAPL): 최신 분기 BS 자기자본 $107.52B(2026-06-27) ÷ 14.75B주 = BPS $7.29 → PBR 42.44(가 309.38).
+    Finnhub 연간 PBR 은 SEC 미덮음(CIK 부재) 폴백만. `pbr_source`/`bps_source` provenance(self|sec|finnhub).
+    ③**데스크 7탭 통화 분기** — 재무 annual/quarterly/영업현금/순차입금 금액열 `fmtBigKRW`→`fmtBigMoney(·,mkt)`
+    (US=T/B/M), BPS US=$표기, 분기 헤더 DART↔SEC, 수급 "출처: KIS 공식 TR" 노트 US 분기, 분기차트 Y축 통화.
+    무키 콜: SEC 2콜(tickers+companyfacts)·403 0건. 전수 14,544 통과·ruff 0.
+  - [x] **SU-4b 미국식 수급 (2026-08-05 구현·실데이터 검증 완료)**: FINRA 반월 short interest+
+    SEC 주식수 분모, RegSHO 최근 공개 거래일 복구(최신 미게시 CDN 403은 이전 완료일로 진행·전부 403이면
+    BROKEN), Form 4 raw ownership XML의 비파생 공개시장 P/S, PIT acceptance-time fenced structured
+    Schedule 13D/G, SEC companyfacts 실제 자사주 집계와 EPS 분모 희석 proxy, 공식 분기 Form 13F bulk
+    corpus+CUSIP 기관보유를 별도 축으로 배선했다. AAPL 실산출 `analysis_3f4aaa3ae60061aa4b2c3998`:
+    governance/short/short_flow/institutional_ownership LIVE, Form 4 P/S 14건, Schedule 13D/G 3건,
+    자사주 8기간, 희석 proxy 8기간, 13F 2026-03-31 6,011 manager·9,359,437,941주, 주문 호출 0.
+    **정직한 비등가 경계**: 미국 종목별 신용잔고와 KR식 일별 투자자 순매수는 공식 공개 원장이 없어
+    UNSUPPORTED; 13F를 flow로 변환하지 않는다. CB·워런트·RSU 전량 잠재희석과 이사회 자사주 승인
+    이벤트는 filing-native 주석/본문 없이는 주장하지 않고 각각 proxy/actual 집계만 표시한다.
+  - [x] **SU-3b SEC 공시·사업 + 미장 동종 시총 문맥 (2026-08-05 완료)**: issuer submissions JSON을
+    acceptance timestamp로 PIT fence하는 공용 client를 Form 4·Schedule 13D/G·공시·10-K 탐색이 공유한다.
+    8-K items/10-Q/10-K를 SEC archive 원문 링크와 함께 공시 축에 싣고, 10-K Item 1은 TOC를 제외한
+    본문 전 구간에서 균등 발췌한 **영문 원문**만 표시한다(자동 요약·번역 없음). 계약에는 accession/form/
+    filed/source URL provenance를 additive로 추가하되 DART 14자리 접수번호 검증은 유지했다. NASDAQ screener
+    캐시의 동일 industry를 USD 시총으로만 순위화한 `CAP_ONLY` 문맥도 추가해 US 행에 KR E/P·ROE·S/P를
+    가장하지 않는다. **AAPL 실산출** `analysis_9ac6d105e684864fec35c33d`: business/disclosures 포함 기존
+    실축 LIVE, 공시 20건·사업 발췌 4건·Form 4 P/S 14건·Schedule 13D/G 2건·자사주/희석 proxy 각 8기간·
+    13F 6,011 manager/9,359,437,941주, 동일 산업 시총 1/11, 주문 호출 0. 남은 UNSUPPORTED는 미국에
+    공개 종목별 등가 원장이 없는 일별 투자자 flow와 신용잔고뿐이다. 이사회 승인 이벤트와 CB·워런트·
+    RSU 전량 잠재희석은 actual/proxy와 다른 filing-native 심화축이므로 추정하지 않는다. 전체 검증은
+    14,587 tests collected 중 **14,585 passed·2 skipped**, ruff/diff/aibrain green. 데스크 PID 72491→5824,
+    `/desk`·`/api/ops`·`/api/surface` 200, code stale=false, runner off를 확인했다.
+  - [x] **SU-5 시장 데이터 운영 폐쇄 + 1·5분봉 (2026-08-06)**: 러너와 데스크 워커의 시장 refresh를
+    `refresh_desk_market_data` 한 진입점으로 통합하고, `quote_poll`의 신선한 mark를 surface에 overlay했다.
+    워커는 KR 시장/업종 투자자 수급·종목 공매도 잔고와 US PRE/CLOSE 자동 스캔을 주문 권한 없이 갱신한다.
+    13F는 종목별 임시 캐시가 아니라 공식 bulk 전체를 immutable SQLite 세대로 인덱싱했다(2026-03-31,
+    CUSIP 24,790·holding 2,565,189행·submission 9,716건; PUT/CALL·비주식 제외 사유 집계).
+    차트는 KR/US 모두 1분 원천 1회에서 1·5·15분 exact revision을 만들고 `MarketSnapshot` multi-pin에
+    기록한다. surface에는 초기 15분만 내장하고 dense 1·5분은 `/api/stock/chart`가 immutable store에서
+    exact id로 읽어 snapshot 비대를 막았다. 실호출은 005930 1m/5m/15m=1,550/313/109봉,
+    AAPL=1,920/385/129봉이며 두 분석 모두 주문 호출 0. 세션 헤더는 시간상 활성 세션 하나와 최근 완료
+    정규장 종가만 표시하고, 확장장 등락률은 그 정규장 종가가 검증된 경우에만 계산한다. US CLOSE 후보는
+    다음 NYSE 거래일 20:00 ET까지 유효하며, 만료된 후보와 done marker 조합은 자동 재생성한다. 실가동
+    복구 스캔은 6,164종목→봉 6,160→quality 5,933→liquidity 2,570→typed 1,175→후보 25였고,
+    yfinance stale 196·누락 4 때문에 품질은 정직하게 WARN으로 남겼다(`run_id=0055d07b2512`).
+  - [ ] **SU-6 미장 종목분석 심화 (2026-08-06 설계 잠금 · 미구현)**: 빈칸(일별 투자자·종목 신용)을
+    KR 등가로 위조하지 않고, **미국 포지셔닝 축**을 두껍게 해 분석 밀도를 올린다. 세부 계약 =
+    `us_flow/observe/plan.md` §SU-6. **α(신규 API 신청 0)**: Short pressure 카드 · 13F QoQ 보유 변화
+    (flow 사칭 금지) · Form4 90일 요약 · 13D/G 이벤트 · Finnhub 실적 헤더 · 데스크 수급탭→포지셔닝 UX.
+    **β(보유 키 소비)**: surprise 이력 · peer 밸류 · sector 상대 · FRED/AV 매크로 1줄 · 키 유효성 probe.
+    **γ(owner 유료 게이트)**: stock-loan·options·SIP/목표가 premium — multi-session 측정·운용 병목 후에만.
+    정직 한계 유지: `investor_flow`/`credit_balance` UNSUPPORTED. 스캔 yfinance WARN은 SU-6d 분리 큐.
+- [ ] **KP-5 성과 기반 회전 루프 (owner 운용 철학 재정의 2026-08-04 — 설계 = strategy/plan.md
+  §운용 철학 재정의)**: "무조건 홀딩 기각 — 공격적 회전". ①**sell-down 기각 종결 반영 완료**
+  (거버너 = 매수 스로틀 전용 확정 — 코드·테스트·화면 문구 확정형 전환) ②~~core 편입 시 **exit
+  thesis** 의무화~~ **KP-5a 완료(2026-08-05)** — `ExitThesis` 계약(목표가·도달 행동 TRIM_TO_HALF|
+  FULL_EXIT·편입 논지·논리 무효화 조건·재평가 기한[기본 90일 = §KP ④ 재구성 분기]) · 계약은
+  `PortfolioTarget.exit_thesis=None` 허용(구 저널 재구성 보존)이고 **의무화는 ADMIT job**(계획 없는
+  편입 거부) · `TARGET_ADD`/`TARGET_RETARGET` 사건에 계획 동봉 → 저널 재생·부분 커밋 자가치유가 계획을
+  복원 · 정합 센서가 "계획 잃은 스냅샷"을 GAP 으로 판정 · REMOVE 어휘 `thesis_target_reached` 신설
+  (매도 하드 차단이 막는 무계획 현저성 매도와 다른 축임을 계약 주석에 명문) · 데스크 편입 = 2단계
+  (계획 폼 → 제출)이고 어휘·기본값·길이 상한은 전부 서버 값 · 목표 표 "퇴출 계획" 열(목표가·거리
+  [신선 마크 있을 때만]·행동·기한) · 계획 없는 구 목표는 빈칸 대신 사유. 실렌더 probe(node·실
+  라우트 응답): 옵션 2·기본 절반 선택·기한 90 프리필·필수 미입력 4종 거부(요청 0건)·제출 payload
+  계약 일치·표 열 수 8=8·거리 결손 사유 표기. RETARGET 계획 갱신은 계약·워커만 지원(데스크 폼 없음 —
+  비중 변경이 계획을 지우지 않는 보존 규칙은 테스트로 잠금) ③~~도달 기반 익절/트림 경로
+  (익절 대금 = 차기 편입 연료)~~ **KP-5b 완료(2026-08-05)** — `core_rebalance._execute_exit_theses`
+  (러너 장중 집행기 안, **리밸런스 제안보다 먼저** 판정 후 입력 재판독: 익절이 그날 보유·현금·목표를
+  바꾸므로 순서가 계약) · 도달 = 신선·세션내 마크 ≥ `target_price_krw`(**±30% 타당성 밴드 미적용** —
+  그 밴드는 대조축 대비 이탈을 보는데 상한가 도달이 정확히 그 경우라 계획 실행이 막힌다. 설계 판정) ·
+  TRIM_TO_HALF → 보유 절반(정수 절사) SELL + `TARGET_RETARGET`(목표비중 절반·사유 `thesis_target_reached`·
+  admission 불요·**계획 보존**[사건에 exit_thesis 미탑재 = replay 보존 규칙]) · FULL_EXIT → 전량 SELL +
+  `TARGET_REMOVE` · **계획은 1회 실행**(도달이 며칠 이어져도 재발화 없음 — 저널의 "마지막 도달 사건 이후
+  계획 갱신 여부"로 판정. 없으면 절반 트림이 매일 발화해 §③ 승자 보호가 무너진다) · 1주 보유는 매도도
+  목표 변경도 하지 않고 사유(절반=0주는 전량 청산이라 계획 밖) · 회전율 캡 **대상 아님**(§⑥ 계획 매도)
+  이되 **분자에는 계상**(이중 기준 방지) · 트랜치 미적용(도달은 일시 실행) · 거래일 심볼 가드 공유
+  (같은 날 재매도·되사기 0) · 목표 원장 정합 GAP·저널 손상이면 **팔지도 않는다**(매도만 하고 목표를 못
+  고치면 다음 날 되산다) · 익절 대금은 기존 현금 산식(자본-보유가치)이 자동 반영 = 재투입 배선 0.
+  검증: `test_core_rebalance.py` KP-5b 절 15건(절반 절사·전량·미도달·마크 결손·1주·같은날 가드·다음날
+  재발화 0·계획 갱신 재무장·상한가급 밴드 미적용·정합 GAP 차단·스냅샷 저장 실패→센서 GAP·사건 append
+  실패 정직·회전율 분자·되사기 차단·통합 관통) · 전수 14,228 통과. 목표 원장 2-writer(워커+러너)
+  revision TOCTOU 는 KP-2b 이연 ②로 계속 열림(실패는 조용하지 않다 — 센서 GAP) ④~~종목별 "편입 근거
+  대비 성과" 상시 리뷰 카드~~ ⑤~~**시드 충전 조언**~~ **KP-5c/5d 완료(2026-08-05 — 데스크 read-side 마감)**:
+  `/api/portfolio` 에 `review`·`seed_advice` 블록 신설(`dashboard/portfolio_reader.py`) + desk.html
+  `pfReviewCard`·`pfSeedAdviceBlock`·`pfThesisFillBlock`. **거짓 문구 수리** = 목표 표 각주의 "도달 판정·
+  익절 집행은 아직 배선되지 않았고(KP-5b)" → "러너가 장중 자동 익절(계획 1회 실행·갱신 시 재무장)" ·
+  영수증 `thesis_fills`/`thesis_fill_count` reader whitelist 추가(생산자만 있고 소비자 0 이던 배선 종결 —
+  §3-O ①). **리뷰 행 5요소** = ①편입 시점(편입일·보유일수·admission source·분석 revision) ②논지·목표가·
+  거리·무효화·재평가 기한(경과 시 "기한 경과 N일" 경고 — 재평가 알람이지 매도 신호 아님) ③현재(core
+  카드 행 직소비 = 같은 평가액 · **취득 대비 수익률은 신선 마크 있을 때만**, 없으면 사유[취득가 평가는
+  구조적으로 0%라 '손익 없음'과 구분 불가]) ④**선별 맥락**(최신 SC-2 스크린 순위 + 편입일 스냅샷 대비
+  화살표 · 랭킹 이탈이면 "스크린 이탈"+제외 사유 = owner 기회비용 축 · 같은 스냅샷이면 화살표 0) ⑤계획
+  익절 계보(`thesis_target_reached` 매도). **표시/집행 경계** = 매도 하드 차단은 **집행 입력** 금지이지
+  표시 금지가 아니다 — 카드에 "표시용 — 기계 매도는 계획만 따른다"를 payload 가 소유해 싣는다.
+  **시드 조언** = 언더웨이트 총액(드리프트 행 재사용 — 새 산식 0) vs 가용 현금(기존 자본-보유가치) →
+  부족분 + "다 채우려면" 트랜치 문구 · 목표 0건이면 "편입 후 산출". 스크린 순위는 경로+mtime 키 캐시
+  (2,400여 행 파싱 ~80ms · 15초 폴링). 검증: `test_dashboard_routes.py::TestPortfolioReviewAndSeedAdvice`
+  18건 + 실렌더 probe(node·실 라우트 payload — 리뷰 7열 정합·수익률 +9.98%·마크 결손 사유·기한 경과·
+  스크린 이탈·편입일 순위 화살표·익절 계보·시드 3경로[부족/충분/목표0]·옛 영수증 None≠0) · 전수 14,246
+  통과. **잔여**: ⑥적립 가속 검토(트랜치 12 재조정 — 측정 후). 전제 재확인:
+  수익 원천 1순위 = 스캔 품질·2순위 = 종목 심층 분석 — KP-5보다 스캔/분석 개선 슬라이스가 우선일
+  수 있음(owner 우선순위 확인 후 착수).
+    **🔴 live 승격 게이트 필수(counterfactual에선 무해 — live에서 S0급 승격)**: ①두 book(단타·core)이
+    같은 명목 현금을 각자 계산 — 현금 예약(단타 미체결 지정가·사다리 leg 약정 차감) 없이는 합산 배분이
+    명목자본 초과 가능 ②core 집행기 kill_switch 미연동(현재 무주문이라 의도적 미연동 명시 — live 전
+    게이트 필수). ③거버너 sell-down 미구현(§③ 승자 보호와의 우선순위 해석 필요 — owner 판정 대기)·
+    실적일 강제 재평가 트리거 소비 미구현(데이터 전제만 배선)은 후속 등재.
+  **KP-2b 검수 이연 승계(2026-08-03 적대검수 — KP-3 완료 정의에 포함)**: ①**매도 함수 시그니처 lock** —
+  매도 결정 함수가 평단·pnl 순위를 인자로 받지 않음을 테스트로 잠금(원장의 라벨 차단은 최종 집행이
+  아님) ②`save_target_set` revision 가드 TOCTOU — 러너+데스크 2-writer가 되는 시점에 파일 락/CAS
+  ③`position_weights` 소비자 배선 — 데스크 집중도(`portfolio_reader._concentration`)가 표면 스냅샷에서
+  독립 재계산하는 이원화를 원장 직소비로 해소 ④저널↔스냅샷 정합 센서(revision 대조) ⑤US 목표 축 =
+  `us_flow` 별도 트랙(현 원장은 KR·KRW 전용 명문) ⑥공용 `read_jsonl` crash-tail 방어의 형제 원장
+  (entry_deny·trade_events 등) 전수 적용 여부 판정.
+- [ ] **KP-4 데스크 헤지펀드급 완성 (owner 지시 2026-08-03 — "시작·홈·로딩·탭 디자인·콘텐츠 보완,
+  진짜 증권사·헤지펀드급 시스템")**: 조사 근거 = 데스크 실물 전수 인벤토리(미소비 18라우트·15섹션 실측)
+  + 플랫폼 표준 조사(IBKR·PORT·thinkorswim·TradingView·Webull·Sharesight — 1차 출처 CONFIRMED 표기).
+  - [ ] **KP-4.1 벤치마크 레이스 정직화(최우선 — 화면 숫자 편향 수리)**: ①~~미장 자산 환율 미환산~~
+    **완료(2026-08-03)** — `convert_levels_to_krw`(look-ahead 금지·forward-fill만·진단 집계) + basis
+    `US_CLOSE_KRW_CONVERTED`/`US_CLOSE_USD_UNCONVERTED`(FX 미확보 시 조용한 USD 폴백 대신 정직 강등) +
+    KRW=X 심볼은 night_market 재사용. 돌연변이 2회·실데이터 관통 검증(BRK-B 1M +2.36%→-6.10% 부호 반전
+    실측 — 편향 실재 확인). 테스트 40건·ruff 클린. ②코스피/코스닥 배당 제외 가격지수 — KRX TR 지수는
+    존재한다. **2026-08-04 실측으로 표현 정정**(구 서술 "KIS TR 지수 TR_ID 미확인"은 부정확): 미확인인
+    것은 TR_ID 가 아니라 **지수 코드(ISCD)** 다 — KIS 지수 일봉은 `tr_id=FHKUP03500100` +
+    `FID_INPUT_ISCD`(코스피 0001·코스닥 1001) 한 쌍이라(`krx_index_history.py:61`·`:306`,
+    `config.py:71` 2026-06-03 paper probe 확정) TR 지수도 **같은 TR_ID 에 다른 ISCD** 일 개연이 크고,
+    막힌 것은 "KRX TR 지수에 대응하는 KIS ISCD" 다. 저장소 전수 grep 결과 총수익/TR 지수를 부르는
+    코드·상수·주석은 0건(배선 시도 자체가 없음)이고, 현행 라벨 `BASIS_INDEX_CLOSE`(=가격지수·배당
+    미반영)는 정확하다. 다음 행동 = ISCD 후보 probe(네트워크·owner 게이트) 후 교체, 불가 시 basis
+    정직 라벨 유지. 잔여: 미장 축 `blank_reason`을 데스크 레이스 카드가 렌더하지 않음(KP-4.5① 귀속) ·
+    `test_surface_export.py:3592` `_StubRaceProvider` basis가 실 producer와 어긋남(무해·투영 계약 무손상).
+  - [x] **KP-4.2 운용 계기판 (2026-08-03)**: 데스크 레일 "포트폴리오" 신설 — NAV 스트립(원화 자본·
+    기초 대비 손익·실현/미실현·보유평가·현금성·노출률)·Canvas 자본곡선+낙폭 스트립("축적 중 N/5일"
+    정직 표기·`MIN_MARK_TO_MARKET_DAYS` import로 임계 이원화 차단)·성분분해·집중도(HHI·유효종목수·
+    Top-N). 신규 `dashboard/portfolio_reader.py` + `GET /api/portfolio`(GET 전용·POST 405 검증·order-path
+    import 0). 전 블록 결손 시 사유 표기(카드 소멸 0). 라우트 테스트 13건·node DOM 스텁 렌더 probe
+    (실버그 1건 — 변수 가림 — 사전 검출·수정). NAV 절대값의 KP-2a-결함 과소는 2026-08-03 수리 적용으로 해소.
+  - [x] **KP-4.3 성과 탭 (2026-08-03 완료 — producer 의존 2건만 이월)**: `/api/shadow_perf`·`/api/cohort`
+    배선·월별 격자 + `risk_ratios`(Sortino(R)·Calmar(R)·거래당 Sharpe·PSR — **저장소에 Sortino/Calmar
+    정본 부재를 단어 단위 grep으로 확정**, 구 서술 "backtest.py 기존 함수 재사용"은 `calMar` 부분문자열
+    오매칭이 낳은 거짓 전제라 정정. reader 인라인 산출 + "측정 엔진 공용화 시 `risk_metrics.py` 승격"
+    조건 주석. TDD 분모=전 관측 규약 테스트 잠금·표본 N·thin_sample 동봉) + `cost_breakdown`(영속
+    `PnlAttribution` 직독 — 수수료·거래세·농특세 20/20·항등식 검증. 실측: 비용이 gross의 51.3%) +
+    `by_symbol` 기여(비중 이력 부재로 평균비중 가중 불가 → **금액 기여**로 정직 라벨) + 레이스 카드
+    벤치마크 축 basis 강등·사유 렌더(KP-4.5①의 레이스 부분 해소). **DSR은 의도적 기각** — n_trials·
+    시행 간 분산이 실재하지 않아 지어내면 거짓(사유·필요 producer를 화면에 표기, PSR로 대체).
+    이월(producer 소관, trade/): ⓐ**슬리피지 분해 미영속** — `shadow_lifecycle.py:5048`이
+    `compute_pnl_attribution`에 arrival 가격을 안 넘김(ENTRY_SNAPSHOT `entry_arrival_price_krw` 25/25·
+    `exit_arrival_vwap` 이미 계산됨 — 전달 2줄이면 되나 order-path 인접이라 별도 슬라이스+safety 검토)
+    ⓑDSR용 sweep producer(후순위). ⚠️ §3-J 잠재: `shadow_lifecycle.py:4952` `entry_fill_slippage_krw`는
+    이름과 달리 **주당 가격차**(총액 아님) — 총액으로 소비하는 소비자가 생기면 오배선.
+  - [ ] **KP-4.4 잔여 데이터 배선(생산자 실존·화면 0)**: ~~`kr_earnings` 실적 캘린더·`kr_index_live.
+    sectors` 업종지수~~ **완료(2026-08-03** — 실적 임박순 10행·추정 라벨 명시 / 업종 상승·하락 부호 분리
+    +38행 접이 표·규모지수 순위 제외·관측시각 표기**)**. ~~미장 탭·`/api/observation_history`·
+    `/api/alerts`~~ **완료(2026-08-04)**:
+    ⓐ**미장 레일 신설**(`data-nav="us"`·단축키 9) — 미국 시황 카드는 브리핑과 **같은 함수 하나**를
+    재사용하고(사본 0), 그 위에 미장 맥락(지수 선물·실시간 섹터·전일 섹터 ETF·다가오는 미국 실적)·
+    `/api/us/scan` 후보표·`/api/us/shadow_perf` 성과(USD·net)를 얹었다. **표시 전용**이고 미장 로직·
+    주문 경로는 신설 0(us_flow 별도 트랙). 실측: `data/us/observe/candidates` 부재·
+    `data/us/ledger/counterfactual` 부재(있는 것은 `data/us/ledger/live/trade_events-2026-07-13.jsonl`
+    1건뿐) → 두 축은 지금 **사유가 있는 빈 카드**로 렌더된다(가짜 숫자 0). 부수 수리 = 미국 지수
+    등락 색이 국장 관례(빨강↑)로 칠해지던 것을 서양식(초록↑)으로 교정 — 브리핑 카드 공유라 두 화면
+    동시 적용([[feedback-kr-stock-color-convention-20260719]]). 잔여(§3-O② 소): `UsShadowPerfReader`
+    는 `available=False` 일 때 **사유 필드를 안 싣는다**(`blank_reason` 키 자체 부재 — 실측) → 현재는
+    화면이 자기 기본 문구로 사유를 말한다. producer 쪽에 사유를 실으면 화면 기본값은 폴백으로 내려간다.
+    ⓑ**`/api/observation_history` 소비**(자동매매 화면 "왜 못 샀나" 카드) — 사유 집계 칩 + 상위 20종목
+    표(막힌 종목 우선). 사유 토큰 한글 통역표는 계약 어휘(`ACTIVATION_CONDITIONS` 8종 +
+    `entry_freeze_gate` 하드 차단 4종)와 테스트로 묶어 화면이 새 토큰을 발명하지 못하게 했다.
+    실데이터 확인(2026-08-03 57종목: `operator_entry_pause` 2,605회 등).
+    ⓒ**`/api/alerts` 소비 + 생산자 확장** — 구 버전은 `system` 섹션만 받아 `KILL_SWITCH_ON` 하나만
+    냈고 "surface 에 소스가 없어 날조 금지"라는 주석이 붙어 있었다(그 시점엔 사실). 지금 스냅샷은
+    `section_health`·`producer_roots.state_layer_anomaly`·신선도 판정을 실제로 싣는다 → 입력을 스냅샷
+    전체로 넓히고 각 알림을 실필드 1:1 로 대응시켰다(kill·원장경로·`DATA_STALE/OFFLINE/BROKEN`·
+    `SECTION_BROKEN:<구획>`·`FALLBACK_IN_USE:<구획>`·`ENTRY_PAUSED`). 브로커 연결·주문 지연처럼 소스
+    없는 알림은 여전히 만들지 않는다(테스트로 잠금). 잔여: 개선 루프(`/api/improvement`) 미소비.
+    - [ ] **KP-4.4c `kr_index_live` 등락률 타당성 가드(2026-08-03 — 의심 제기→실측으로 반증→가드 존치)**:
+      최초 의심("+17.91%는 비현실적·probe값 +3.56%와 상충")은 **실측으로 반증됨** — 일봉 캐시가 값을
+      정확히 재현(07-30 종가 5593.56 → 07-31 종가 6595.45 = +17.9115%)하고 probe값은 다른 거래일
+      (07-21)의 정합값. **이 시장 레짐은 일간 ±5~11%가 상시**(07-28 -10.84% 등)라 ±12% 상한은 참고선일
+      뿐 진위 판정이 아니다. 가드는 [[feedback-kis-response-truth-20260722]] 클래스 예방책으로 존치:
+      1차 일봉 캐시 교차(최근 종가 3후보 재현·부재/낡음=UNKNOWN, 거짓 PASS 금지) + 2차 기대범위 —
+      **의미론 = 교차 PASS면 suspect 아님(정보 주석만)·FAIL=suspect·UNKNOWN+범위 초과=suspect**(원값
+      항상 보존·행 내 additive 플래그·desk KPI/업종 표 소비 배선·테스트 27+건). 잔여: ~~①가동 중
+      프로세스는 재기동 전 미적용~~ **해소 확인(2026-08-04 실측)** — 가드를 안 든 채 남아 있는 프로세스가
+      없다: `pgrep -f trade.infra.runner` **0건**(러너 미가동)이고, 살아 있는 STOCKBOT 프로세스는
+      `dashboard.app`(pid 82906)·`stock_analysis_worker.py`(pid 82926) 둘 다 2026-08-05 06:43 기동으로
+      현재 코드를 적재했다. 러너는 다음 기동(데스크 자동매매 ON = owner 행위) 때 가드를 적재한다 —
+      **가드가 라이브에서 실제로 발화한 관측은 아직 없다**(러너가 가동된 적 없음). ②KOSPI200·업종
+      38행은 일봉 캐시 축 부재로 교차 영구 UNKNOWN ③index.html(구 대시보드) 미배선 ④LLM 프롬프트에
+      suspect 취급 지시 없음.
+  - [ ] **KP-4.5 정직성·UX 수리**: ①~~브리핑 카드 사유 없는 소멸 7경로~~ **완료(2026-08-03** — 설계
+    의도(야간 시간대 게이트)와 데이터 결손을 구분해 후자만 사유 표기, 소멸 방지 회귀 테스트+뮤테이션
+    검증**)**. ~~변종 2곳~~ **완료(2026-08-04)** — 종목분석 리포트의 `creditPanel`(신용잔고)·
+    `flowShortPanels`(수급 일별·공매도·대차)가 rows=0 이면 표를 통째로 지우던 경로를 브리핑과 같은
+    규약으로 닫았다. 근본 = 사유 문자열이 화면까지 안 왔다는 것 → `FullAnalysisView` 에 additive
+    `section_blank_reasons`(구획, 사유) 추가(producer 가 이미 `SourceEvidence.blank_reason` 에 적어 둔
+    값의 투영 · 새 판정 0 · 옛 저장본은 빈 튜플)하고, 화면은 그 사유 → 없으면 `section_health` 등급 →
+    그것도 없으면 "기록 자체 없음"을 말한다. 실렌더 probe로 결손·정상 양쪽 확인.
+    ②스플래시 HIG 정합 검토(KAIVROS 브랜딩은 owner 승인
+    hero — 무접촉 유지, 개선은 브랜딩 보존 전제로만) ③~~주석 드리프트~~ **완료**("6-tab"·app.py 컷오버
+    서술·폴링 대상 오기·한자 死 전부 정정) + 자본곡선 대사 문구를 확정 원인으로 갱신 완료
+    ④INTRADAY/POSTMARKET 브리핑 producer 부재 검토
+    ⑤**보유종목 이벤트 캘린더(배당락·관리종목·거래정지) — 2026-08-04 실측 결과 데이터 소스 부재로
+    미배선(가짜 배선 금지)**. 축별 실측: **배당락/배당기준일 = producer 0** (`배당락|배당기준일|
+    ex-dividend|dividend_date|dvdn` 저장소 전수 grep 0건. DART 클라이언트가 쓰는 것은 `list.json`
+    공시검색뿐이고 배당 일정 typed API 미배선 — 실데이터에 "현금ㆍ현물배당을위한주주명부폐쇄(기준일)결정"
+    **표제는 있으나 기준일 날짜는 본문 안**이라 투영된 필드에 없다[`filed_at`=접수일뿐]).
+    **관리종목·거래정지 = 실시간 판정은 존재하나 영속 0** — `kis_stock_status_provider`(KIS
+    `inquire-price` FHKST01010100 응답의 `mang_issu_cls_code`/`temp_stop_yn`)가 **스캔 시점 hard 필터로만**
+    쓰이고 어디에도 저장되지 않아 keyless 데스크가 읽을 원장이 없다. DART 공시 축은
+    `관리종목지정`·`거래정지` 키워드 분류가 `dart_disclosure.py` 에 있으나 분석 정본의
+    `disclosures[].risk_level` 로만 남고, 결정적으로 **보유·목표 종목 커버리지가 0**이다(실측: 보유
+    439960 분석 없음 · 워치리스트 19종목 중 분석 보유 0). **소요(다음 착수 시)**: ⓐ보유·목표 심볼의
+    KIS 종목상태를 일 1회 영속하는 producer(러너 소관 · KIS 키 필요 · 새 원장 1개) ⓑ배당 일정은 외부
+    소스 확보가 선행(KIS/DART/KRX 중 어디에 있는지 probe — 네트워크·owner 게이트) ⓒ둘 다 생긴 뒤에야
+    데스크 카드 배선. 지금 단계에서 화면에 캘린더를 만들면 전부 빈칸이거나 지어낸 값이다.
+    ⑥~~데이터 신선도 상태 세분~~ **완료(2026-08-04)** — 근본 원인은 `SurfaceReader` 가 파일이 읽히기만
+    하면 `data_status="live"` 를 박고 화면이 그것을 "데이터 live" 로 옮긴 것(봇이 며칠 멈춰도 실시간이라
+    말함). `data_status`(파일 판독 결과)와 `data_freshness`(데이터 상태)를 **분리**해, 후자를 4단
+    (LIVE/FALLBACK/DEGRADED/STALE · 파일 문제면 OFFLINE/BROKEN)으로 서버가 판정하고 화면은 표기만 한다
+    (임계 재계산 0). 판정 입력은 전부 스냅샷 실필드 — 나이(임계 5분 = export 주기 10s/60s 의 5회 결번)·
+    producer 의 `section_health`·폴백 마커 3종(`kr_earnings.basis!=statutory` ·
+    `benchmark_race.series[].basis==US_CLOSE_USD_UNCONVERTED` · `watchlist.current_price_stale`).
+    `UNSUPPORTED` 는 고장이 아니라 능력 사실이라 목록·사유로만 싣고 등급을 내리지 않는다(넣으면 상시
+    DEGRADED 로 굳어 신호가 죽는다). 표면 = 상태바 배지(사유 tooltip)·시스템 화면 신선도 전문 카드·
+    관심종목 "현재가" 옆 경과시간 배지. **실데이터 실측이 결함을 확인**: 현재 스냅샷은
+    `data_status=live` 인데 실제로는 3.8시간 경과 → 새 판정 `STALE`.
+  - [x] **KP-4.6 앱 기동-자동매매 분리 (2026-08-03 — owner 지시 "앱 켜면 자동매매 배선 없이 나머지
+    기능만, on 누르면 그제서야 shadow 시작. 컴터 터질라")**: 구 2026-08-01 "앱 실행 시 봇 자동 기동"
+    지시의 명시 개정. ①`stock_desk.py --ensure` 기본 = 러너 미기동(데스크 서버+분석 워커만 —
+    종목검색·분석은 실시간 유지, CPU 회수). `--with-runner` opt-in 이 구 동작·안전 4계약 보존.
+    ②`POST /api/control/bot` 신설 — 데스크 ON/OFF 토글이 진입 스위치 **+ 러너 프로세스 수명**을
+    소유(ON=공식 런처 `start` 위임→성공 시에만 진입 개방·spawn 실패 시 스위치 무접촉 / OFF=진입
+    잠금 선행→`stop trade_runner` 위임 — discord 무접촉). 수명 조작 = 런처 argv 2개뿐(러너 직접
+    spawn/시그널 0 — `test_dashboard_controls_the_runner_only_through_the_official_launcher` 기계
+    강제). ③런처 `stop <데몬명>` per-daemon 종료 신설(뮤테이션+샌드박스 실증). ④화면 상태 2축 분리
+    (봇 프로세스 가동/정지/미확인 × 진입 개방/잠금 — `runner_alive`를 `/api/control`에 편입).
+    ⑤로그인 자동 시동 launchd `com.stockbot.v3.boot` **해제**(owner 승인 — plist → `.disabled`,
+    되돌리기 = 개명 복원+bootstrap). 감사 원장 `data/observe/desk_bot_control.log`. 검증 = 대상
+    테스트 127건·전체 13,484 tests exit 0·ruff 클린·`bash -n`. 잔여: ⓐ앱 기동이 entry_pause 기본
+    잠금을 더는 생성 안 함(파일 부재+수동 터미널 기동 조합에서만 진입 개방 시작 — 현재 파일 실재
+    active:true·shadow 모드라 실주문 무관) ⓑ연타 TOCTOU(런처 pgrep 거부 창 — 기존 결함 승계·UI
+    2단 확인이 완화) ⓒ기동 후 즉사 시 UI 사유 미노출(로그에만 — desk_bot_control.log·trade_runner.log)
+    ⓓ실제 앱 ON 클릭 실기동 스모크 미실행(러너 기동 = owner 행위).
+
+## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
+
+아래 SH-1~SH-9는 삭제하거나 완료로 위장하지 않는다. 기존 Shadow 안전·전략·체결·성과 작업계약으로
+보존하되, Phase 1 Research 데이터 큐를 앞지르지 않고 대표님이 자동매매 재개를 별도 승인한 뒤 다시
+활성화한다. 데이터 정본 결함이 SH 항목에서도 발견되면 RD 소유 계약에서 먼저 근본 해결한다.
 
 ### SH-1 — 원하는 매매 체계의 범위 잠금
 
@@ -56,7 +973,7 @@
 - [~] **SH-2.2 장중 provider:** foreign-member/short/sector/microstructure 생산자 실배선과 평일 응답 검증
   - [~] **⚠️ SH-2.2-krx-outage(2026-07-20 장중 실사고 — 스캔 데이터 소스 이중화):** KRX 데이터포털이 스크래핑을 차단(직접 재현: 세션 쿠키 받아도 HTTP 400 "LOGOUT")해 pykrx 1.2.8(최신) 전면 사망 → **오늘 스캔 슬롯 전멸**(premarket~intraday2, `KeyError('지수명')` 3-try gave_up). 관측은 별건으로 KIS 간헐 500(EGW00215·분당 1~4회)이 패스를 죽임 → transport 5xx 읽기 재시도로 해소(d03d1a5·주문은 즉시 raise 불변). 대응 = **KrxBarProvider seam(by_ticker/history/calendar)에 KIS 폴백**: 캘린더=FHKUP03500100 지수 일봉, 종목 history=FHKST03010100(top-N만), 유니버스=최신 캐시 티커 리스트 × 종목당 1콜 전종목 스윕(~2651콜·limiter 경유)→per-date 맵 합성+`market_ohlcv_history` write-through 백필. krx-first·KIS-fallback·정직 provenance. pykrx 는 원래 취약한 스크래핑 의존이라 이 폴백이 항구 이중화다. **⚠️ 근본원인 재확정(2026-07-21 06:5x — 아래 07-20 판정은 오진이었다)**: KRX 는 우리를 차단한 적이 없다. `data.krx.co.kr` MDC 는 **원래 로그인이 필요**하고(2026-05-31 확인·`krx_session.authenticate_krx` 도 그때 구현됨), 실패 원인은 **스캔 경로에 그 로그인 호출이 없었던 것**이다(호출부가 verdict/replay 계열뿐). probe 실측: 자격증명 있음 → 로그인 성공 → 지수명 '코스피'·지수 일봉 4행·전종목 943종목 정상. 07-20 의 `KeyError('지수명')` 은 익명으로 MDC 를 두드린 결과였다. **수리 = `execute_live_scan` 에 `authenticate_krx` 배선**(fail-soft·회귀 락 2). lead 의 07-20 진단이 틀린 이유 = 프로덕션 조건(로그인)을 재현하지 않은 맨 pykrx 테스트로 '차단'을 단정(PRINCIPLES §3-N 사례). KIS 폴백은 이중화로 유지(로그인 만료·KRX 장애 대비)하되 **필요했던 것은 로그인 한 줄**이었다. 구 판정 원문 ↓
   ~~근본원인(14:16)~~: pykrx 에러 메시지 실측 — "KRX 로그인 실패: KRX_ID 또는 KRX_PW 환경 변수가 설정되지 않았습니다" = **KRX 데이터포털이 스크래핑에 로그인 계정을 요구하기 시작**(비로그인 = 간헐 차단). 13:36 재시작 봇이 차단 완화 창(13:40~44)에 4개 슬롯 전부 완주(provider=krx·후보 64/63·큐 07-20 4건 유입) → 오늘 스캔 데이터는 확보됨. 잔여 = ①KIS 폴백 실발화 검증(다음 KRX 차단 창에서 자동) ②owner 선택지: KRX 계정 만들어 KRX_ID/KRX_PW env 주입(정식 로그인 경로 — credentials 라 owner 소관) vs KIS 폴백만으로 충분한지 관측 후 판단
-  - [x] **foreign_member(외국인 거래원 수급) 실배선 완료(2026-07-20)**: provider(`KisForeignMemberProvider`·probe-verified FHKST644400C0)는 이미 완성돼 있었고 `run_scan_once` 배선만 빠져 스케줄 스캔에서 구조적으로 안 켜졌다 → build 함수+bundle+param 배선(broker 동형·INTRADAY_HOT 전용·additive). **실데이터 검증 = 월요일 장중**(외국계 순매수 태그 실발화 확인)
+  - [x] **foreign_member(외국인 거래원 수급) 실배선 완료(2026-07-20)**: provider(`KisForeignMemberProvider`·probe-verified FHKST644400C0)는 이미 완성돼 있었고 `run_scan_once` 배선만 빠져 스케줄 스캔에서 구조적으로 안 켜졌다 → build 함수+bundle+param 배선(broker 동형·INTRADAY_HOT 전용·additive). **월요일 장중 평일 응답 확인(2026-08-03 12:5x)**: FHKST644400C0 rt_cd=0 + `bsop_hour`/`frgn_ntby_qty_icdc` 실필드 수신(신용잔고·거래원 TR 도 동반 OK, VI 는 rt_cd=0·행 0 = 대상 종목 미발동). 잔여 = 스캔 태그(외국계 순매수) 실발화는 봇 ON 상태의 INTRADAY_HOT 스캔에서 확인
   - [x] **supply(기관 매집)·short(공매도) provider 구현 완료(2026-07-21)**: KRX MDC 로그인 수리 후
   provider 2종 배선 — 기존 파서 재사용·(symbol,date) 일 캐시·상위후보 한정(전 유니버스 금지)·
   연속실패 breaker·로그인 실패 시 None. **신선도 한계선 신설**(supply 6일·short 12일 초과 시 미발화):
@@ -286,7 +1203,8 @@ Tier1 net expectancy≥0 · Sharpe 0.4·편중 50/40·cushion 절대값 유지 �
     대시보드 "Tier-1 승격 판정" 패널(74defe3) — 종합+기준별 verdict·측정만·날조 0. owner 결정 반영
     (cost_cushion 절대값·MDD k 잠정·Tier1 30).
   - 잔여 = 지표 6(안정성)만. Tier-2(실자본)는 config·층화 별도(Phase-6·확장점 명시).
-- [ ] **SH-7.5 대표님 승인:** Phase 1 완료와 Phase 2 착수 승인
+- [x] **SH-7.5 대표님 승인:** 2026-07-30 RD-3.3 인수와 대표님 구현 전환 승인으로 Phase 1 완료·Phase 2
+  착수를 확정했다. 이 과거 승인 사실은 Phase 4 자동매매 재개 승인을 뜻하지 않는다.
 
 수치 임계는 데이터가 나온 뒤 유리하게 바꾸지 않는다. 먼저 기준과 변경 규칙을 고정하고 측정한다.
 임계 변경은 owner 승인 + 변경 시각·사유 기록 + 변경 이후 표본으로만 재판정한다.
@@ -779,34 +1697,124 @@ LLM 이 브리핑해달라". 근본 원인은 동일하다 — **수정과 검�
 상세: [`strategy/plan.md`](strategy/plan.md)(8.1 대상 함수)·[`surface/plan.md`](surface/plan.md)(8.2·8.3)·
 [`observe/plan.md`](observe/plan.md)(8.5·8.7·8.8).
 
-## 3. 현재 착수 순서
+### SH-9 — aibrain 이식 신호·데이터 확장 (owner 지시 2026-07-26 — aibrain 매매지식 전수 인벤토리 후 채택)
 
-1. **SH-1 범위 잠금** — 무엇을 완성할지 먼저 확정
-2. **SH-2.1 limiter 충돌**과 **SH-6.5 env 권한** — 실데이터 신뢰성·비밀 보호
-3. **SH-1.2 + SH-3.1** — 필수 전략의 끝→끝 실제 배선 감사
-4. 배선 감사에서 확인된 missing/unwired를 SH-2~SH-5 소유 계층에 배정
-5. **SH-6 운영 안정성**을 닫고 장기 Shadow 관측 시작
-6. **SH-7 사전 고정 기준**으로 Phase 1 완료 판정
+> **출처 = aibrain `domains/invest/{stocks,crypto}` 전수 조사(3-병렬 read-only) + `trade/` 실코드 grep 대조.**
+> 이미 코드에 있는 것(A1 눌림목 `n_engine`·A2 `Signal` 계약·Minervini/CAN SLIM/Piotroski/RS/Connors RSI2·
+> 투자자별 수급 `foreign_member_trend`/`supply_flow`)은 재추천 제외. 아래는 `trade/` grep **0건으로 확정된
+> 미배선 gap**만 등재한다.
+> **공통 불변식(crypto research 자체 경고 — `sentiment_macro.md:19·138`·`onchain_signals.md:181`):** 이 신호들은
+> 전부 **standalone 발화 금지**, 반드시 가격액션과 AND 결합한다(단독 발화 = 정밀 봇 열화). 하드블록 아닌
+> **소프트 가중치**로만 배선한다([[feedback-soft-gate-philosophy-20260613]]). shadow=표본 수집기이므로 신규 신호
+> 추가는 Phase 1 적합(한도 완화·would-halt 마킹 유지) — SH-2.2 형제 축이며, family 비움 원칙(원칙 G)대로
+> **forward edge 측정 전 랭킹 직접 가중 금지**.
 
-Phase 2 Dashboard의 신규 기능 확장, Phase 4 live 주문 구현, Phase 5 Discord 기능 확장은 이 큐를
-앞지르지 않는다. 단 Phase 1의 관찰·안전 검증에 필요한 최소 surface/alert 작업은 허용한다.
+- [ ] **SH-9.1 틱 오더플로 신호층 (CVD·OBI·absorption·sweep+흡수 컨펌):** 진입 정밀도 최대 엣지 —
+      스윙-스윕이 진짜 반전(absorption)인지 지속인지를 틱·호가로 확인. KIS 틱/`intstock` 호가 depth 로
+      구현 가능. **⚠️ 재이식 성격**: `OFI/OBI` 는 V2 feature catalog 에 존재(`docs/v2_migration/07_completeness_audit.md:68`)
+      하나 V3 `trade/` 엔 미배선(grep 0건) — 완전 신규가 아니라 V3 재작성 때 누락된 재이식 후보다. 소유 =
+      observe(틱·호가 데이터 SSOT)+strategy(신호). 최중량 인프라(실시간 틱 파이프)라 **콜예산·지연 실측 선행**.
+      검증 게이트 = 표본 축적 + 백테스트 + scanner-side deep-review. 상세 계약 = `strategy/plan.md` §SH-9.
+- [ ] **SH-9.2 저비용 메타패턴 묶음 (기존 엔진 위 얇은 층):** 신규 데이터원 없이 기존 봉·엔진 재사용 —
+      ①Al Brooks Second Entry(1차 실패→2차 진입, `last_signal_failed` 플래그+N봉 창) ②TD Sequential 9-13
+      (탈진 카운팅 · 돌파엔진과 비상관 → 평균회귀 커버) ③divergence+failure-swing 모듈(`rsi` 는 있으나
+      다이버전스 신호 부재 · 공유 primitive 로 1회 구현) ④anchored-VWAP(`reclaim` 존재 · 이벤트앵커 변형만)
+      ⑤naked-POC magnet/LVN(supply 존 존재 · 미검증POC 타겟 기전만) ⑥event-blackout 게이트(FOMC/CPI +
+      **KR 고유** 옵션만기·MSCI 리밸·실적시즌 = 순수 리스크감소) ⑦일목 가격론 V/N/E+Fib 1.618 타겟 투영
+      (구조기반 TP). 각 항목 개별 SH-9.2x 로 분할·개별 백테스트 게이트. 소유 = `strategy/plan.md` §SH-9.
+- [ ] **SH-9.3 MOTIE 수출입 동향 선행 데이터:** 산업부 월간 품목별 수출액 = 수출섹터(반도체·이차전지·자동차)
+      실적 공식 선행지표 · 무료·공식 · 개인 활용률 낮음. `trade/` grep 0건(확정 부재). **AB-0004(DART·ECOS
+      외부 데이터)와 동일 축** — aibrain `market-data-edges.md:11-14` 캐리 후보. 검증 게이트 = **24개월 보도자료
+      ↔ 섹터지수 상관 백테스트(release-date PIT, look-ahead-safe)** → 유의 시에만 PIPELINE Inputs 의
+      섹터 soft-weight 로 배선(하드게이트 금지). 소유 = observe(데이터 fetch)+strategy(섹터 틸트). Phase 밖
+      알파라 착수는 owner 우선순위 판단 후.
+- [ ] **SH-9.4 tech-debt 위생 툴 게이트 (S7 청산 게이트):** deep-review 의 `audit` focus 렌즈
+      (differential·variant_analysis·fp_check·consumer_wiring·inert_claim)는 **배선 완료**(2026-07-26, 무의존).
+      잔여 = 툴 기반 인벤토리(`vulture` dead-code·`pip-audit` 의존 취약·`madge` 순환의존) — **의존성 설치는
+      owner 승인 게이트**(보안 규칙: 의존성 설치 명시 승인 없이 금지). 승인 시 S7 청산 게이트로 배선. 소유 =
+      `infra/plan.md` §SH-9.4.
 
-### 다음 개장(2026-07-21 월) 첫 실측 확인 — 1회성 조율 (완료 후 이 절 삭제)
+> **owner 결정 필요분(SH-9):** ①착수 순서·Phase 편입 시점(신호 확장 병행 vs Phase 1 완료 후) ②SH-9.1 틱
+> 파이프 인프라 투자 여부(최중량) ③SH-9.4 위생 툴 3종 의존성 설치 승인. 나머지 설계·백테스트는 lead 몫.
 
-주말 배포분(LLM 3채널·R2~R5·O-트랙·KR-EC·14b)의 **첫 실장중 검증**. 코드는 전부 가동 중 —
-확인 없이 넘어가면 조용히 스킵되는 것만 모았다. 각 소유 SH에 이미 귀속돼 있고 여기는 조율표다.
+상세: [`strategy/plan.md`](strategy/plan.md)(SH-9.1·9.2 신호 계약)·[`observe/plan.md`](observe/plan.md)
+(SH-9.1 틱·호가 데이터·9.3 MOTIE)·[`infra/plan.md`](infra/plan.md)(SH-9.4 위생 툴).
 
-- [ ] 유효 레짐·국면(posture) 행 **양성 실렌더**(첫 스캔 provenance 부터 — 대시보드 "오늘의 판")
-- [ ] 14b 해석 실생성: 지연(900s 예산 내)·메모리 압력·틱 지연 무영향(`kis_calls_this_tick`·heartbeat)
-- [ ] FRED econ_calendar 첫 실적재(아침 fetch = 진짜 키 검증·미적재 시 건의사항 재등재)
-- [ ] kr_earnings 첫 장중(불타기 보류 채널 발화 로그) · LLM 3채널·situational bias 첫 실발화 카운트
-- [ ] stale/신선도 실분포 수집 시작(SH-2.4 임계 보정 원천)
-- [ ] probe: SH-2.5 선결(prod 콜지연 ×20·벌크 시세) · SH-2.2(FHPUP 1콜)
-- [x] **owner 액션 2건 완료(2026-07-20)**: ①주/시세 앱키 분리 = **완료**(부팅 검증: 주키·시세키 설정됨·서로 다른 물리키·시세키에 계좌 없음) ②벌크시세 KIS 문서 확인 = **완료**(lead 1차출처 확인 — KIS 공식 저장소 `examples_llm/domestic_stock/intstock_multprice`: path `/uapi/domestic-stock/v1/quotations/intstock-multprice` · params `FID_COND_MRKT_DIV_CODE_1..30`+`FID_INPUT_ISCD_1..30`(J=KRX·NX=NXT·_1만 필수) · output 배열 종목식별 `inter_shrn_iscd`·현재가 `inter2_prpr` · 1콜 30종목). probe 스크립트에 확정 계약 반영 — fail-closed 해제, 장중 그대로 실행 가능
-  - ~~legacy 예산 키 env 확인(SH-2.5③)~~ **불필요(2026-07-20 확인)**: `5a63616` 이 이미 "env/*.env 전수 0건(owner 확인)"을 선결로 fallback 을 삭제했고, 구 키 3종은 설정돼도 무시된다는 회귀 락이 실재·통과한다(`test_main_ignores_legacy_budget_keys` 3 파라미터). env 에 잔존해도 예산이 갈리지 않는다
-- [ ] EOD: `KR_eod/tag_verdict/edge_2026-07-21.json` 3종 자동 산출 확인(prior 환류 첫 실행은 내주 월)
+### SH-10 — 장외 관리·체결 차단 (자정 오청산 실사고 수리 2026-08-03)
 
-## 4. 세부 문서 책임
+**실사고**: 러너 상시 가동(RD-8.3 앱=봇) 후 첫 주말, 2026-08-03(월) 00:01 KST 장 마감 중에 shadow
+유일 보유 439960 이 `TIME_STOP` 으로 합성 청산됐다(체결가 = 금요일 동결 종가 14,730). 같은 서명이
+2026-07-28 00:00 KST(332570)에도 있었다(당시 미발견). 근본 원인 3중: ①KIS 는 닫힌 장에도 동결 종가를
+finite 로 응답 ②bars_held 원천(seen_trading_dates)이 달력 날짜라 자정마다 유령 거래일 가산(원장 실측:
+토 23:21 bars=2 → 일 00:00 bars=3 → 월 00:01 bars=4 = SWING stall 4 도달) ③관리 패스가 세션 무관 가동
+("보호 경로는 session 무관" 구 doctrine 이 닫힌 장에는 성립하지 않음 — 실계좌는 장외 체결 자체가 불가).
+
+- [x] **SH-10.1 세션 술어**: `is_kr_manage_session`(거래일 09:00–15:40 KST·휴장 달력 주입) 신설 —
+      진입 술어의 상위집합(마감 동시호가 + 마감 print 관측 마진 포함). `KR_MANAGE_SESSION_END` SSOT.
+- [x] **SH-10.2 shadow 게이트 2겹**: observe `_run_shadow_step` 조기 반환(장외 = step 전체 무위) +
+      `ShadowBook.consider_manage_key` 최상단 게이트(state 소유자 최후 방어·유령 거래일 가산 원천 차단).
+      operator manual_exit 드레인도 장외엔 마커 미소비(다음 세션 실가격 집행 유예).
+- [x] **SH-10.3 live 봉 집계 게이트**: order_loop `seen.add` 를 같은 술어로 게이트(집합 비면
+      bars_held=None HOLD). 검증 = 신규 회귀 테스트(자정 재현·주말 무가산·휴장 달력·경계 산술) +
+      전체 13,372 passed·ruff 클린.
+- [x] **SH-10.4 상태 수술**: 439960 원복(평단 14,365×6·스톱 13,486.5·seen={2026-07-28}) + book equity
+      되돌림(-151,463.69·당일 실현 0) + 원장 CORRECTION 4건(무효 이벤트 supersede — build_closed_trades
+      OPEN 재조립 검증). 백업 = 세션 스크래치 sh9_backup/.
+- [x] **SH-10.6 적대검수 S2 2건 수리(opus REFUTE → lead 실코드 확정 → 같은 날 수리)**:
+      ①operator manual_exit 드레인이 폴링 루프보다 앞이라 재개장 첫 패스가 **직전 세션 종가**로
+      집행(갭 무시) → 드레인을 `_drain_operator_exits` 모듈 함수로 분리하고 집행 직전 심볼 실폴링
+      (실패 시 last_seen 폴백·가격 전무면 스킵 = 날조 금지 계약 유지) ②장외에 동결된 `blind_since`
+      가 재개장 첫 패스에서 주말 벽시계(~65h)를 세션-blind 로 오독해 stale-flatten 날조 가능 →
+      `note_manage_window` 닫힘→열림 전이 재앵커(재시작 prev=None 도 전이 취급). 회귀 테스트 4건 +
+      낡은 주석 4곳 정정(observe "session 무관"·close_confirm 상한·"2겹" 과장·"장외 가격 동결" 전제
+      — 실제 근거 = "정규장만 거래" 정책, NXT 시간외·단일가 print 는 실존) + 술어 내 달력 조회
+      예외 fail-soft(예외 달력 주입 시 세션 전체 스톱 관리 침묵사 차단) + 데스크 "당일 실현손익"
+      라벨 날짜-인지 전환. 검증 = 13,376 passed·ruff 클린·재기동 후 원장 불변 실관찰.
+- [x] **SH-10.7 safety 감사 후속 수리(같은 날)**: ①🔴E2 — 원복 포지션의 미래 **정상** 청산이
+      무효화된 옛 TRADE_CLOSED 와 같은 event_id 를 재생성해 CORRECTION 에 영구 삼켜지는 시한부
+      충돌 → id 에 exit leg 포함(emit 3곳 전수·replay-dedup 보존·재현 테스트로 CLOSED 조립 확인)
+      ②A1 — flatten 창 20분화로 깨진 "단타는 그날 정리" 보증 → 이월 단타 다음 세션 첫 priced
+      패스 catch-up flatten(당일분·스윙 무접촉 테스트) ③B1 — 평일 공휴일 구멍(KIS 달력 paper 키
+      영구 모름 → 요일 폴백) → KIS+XKRX 합성 달력(`CompositeTradingDayCalendar`, observe·order 양쪽
+      배선·예외=모름 강등) ④낡은 주석 2곳(order_loop 달력 용도·evict 유일 예외 명시).
+      검증 = 13,382 passed·ruff 클린. **원장 각주(E6): CORRECTION 4건의 payload reason 은 "SH-9"로
+      영속됨(작업 중 ID 재부여 — 원장은 불변이라 원장 검색 시 SH-9 로 찾을 것).**
+- [ ] **SH-10.5 잔여**: ①live order_loop 관리루프 전면 세션 게이트(현재 봉 집계만 게이트 — 장외
+      보호 SELL 제출 시도는 브로커 거부지만 **핵심 비용은 shadow[장외 무위]/live[장외 제출 시도]
+      파리티 파괴**(shadow prior 가 live 를 예측 못 함) + 거부 응답의 unknown/reconcile 경로 오염·
+      경보 소음. 파리티 완성은 별도 슬라이스·safety-auditor 필수. live 구 doctrine 을 핀한 테스트
+      3곳 `_SAT_MIDDAY` 함께 갱신)
+      ②332570(7/28 오청산)은 원장 유지·측정 오염 표기만 — time_stop 효능 코호트 판독 시 제외 필요
+      ③~~439960 의 7/29–31 실관측 미확증~~ → **safety 감사가 러너 로그 실측으로 종결**: 7/29 관측
+      27건 전부 개장 전(08:20~08:30 KST = 구 코드에선 이것도 유령 가산), 7/30~31 러너 정지 —
+      **실세션 관측 = 7/28 하루뿐**이라 복원 seen={07-28}은 보수 추정이 아니라 정확값. 단 의미의
+      정직 표기: 시장 시간으론 4거래일 경과한 포지션을 관측-기반 설계는 bars 0 으로 본다(시간손절
+      은 관측 세션 5회 뒤 = 빠르면 08-07. 봇 다운타임이 시계를 멈추는 과소계상은 SH-10.5 ⑥)
+      ④전 테스트 기준일 토(06-27)→금(06-26) 이동 — 주말 검증 의도 테스트 2곳은 토요일 명시 복원
+      ⑤operator 마커 TTL 부재(수시간 묵은 운영자 의도가 무조건 집행 — 표면 pending 으로 보이는 것이
+      완화책, TTL 폐기+사유 표면화는 후속. 유예 semantics 자체 = owner 확인 대상: 주말 수동청산이
+      최대 ~3일 지연되는 것이 의도인가) ⑥bars_held 과소계상: 봇 다운타임이 time-stop 시계를 멈춤
+      (관측-기반 설계의 이면 — KR "관측 세션 집합" vs US "캘린더 델타" 이원 SSOT 통일 검토)
+      ⑦close-confirm(스윙 종가확정 판정) 스킵 무마커: 15:20–15:40 창을 러너가 놓치면 "판정 못 한
+      날"과 "이탈 아닌 날"이 구분 안 됨 — per-date 판정 마커 + 익일 catch-up 검토 ⑧KP-2 자본곡선
+      producer 장외 기록(01:07 KST 에 08-03 포인트·intraday:true 라벨) — 같은 클래스, 세션 게이트
+      또는 개장 전 미기록 검토 ⑨KIS 휴장 달력의 prod 실작동은 "실패 로그 부재"로만 확인 — 다음 KR
+      공휴일 실측 필요.
+
+> **부수 사고(동시 발견)**: 루트 볼륨 99.9% 포화(잔여 152MB)로 러너 원장·스냅샷 기록 임박 실패 —
+> pip/npm 캐시 정리로 12GB 확보. 대용량 잔존(.ollama 24G·CRYPTO_PROJECT 24G·Library 35G)은 owner
+> 결정 대상. 재발 방지 후보 = 디스크 여유 워치독(가용 <5GB 경고)·미착수.
+
+## 4. 현재 착수 순서
+
+1. **Phase 2 Research Desk 승격 승인 대기** — 구현 게이트와 오프라인 인수 증거는 충족했으며 전체 회귀와
+   독립 검수 뒤 대표님이 다음 Phase 진입 여부를 결정한다.
+2. **다음 승인 경계 유지** — 인수 뒤에도 Phase 3 실연결과 Phase 4 자동매매 consumer·runner 재기동은 대표님 별도 승인 전
+   시작하지 않는다.
+
+Phase 4 Shadow backlog, 자동매매 재기동, live 주문, AI·미장·토스 표면은 현재 순서를 앞지르지 않는다.
+
+## 5. 세부 문서 책임
 
 | 계층 | 상세 계획 | 구현 사실 |
 |---|---|---|
@@ -825,7 +1833,7 @@ Phase 2 Dashboard의 신규 기능 확장, Phase 4 live 주문 구현, Phase 5 D
 각 계층은 `plan.md → 코드/테스트 → README.md` 순으로 갱신한다. 계층 `plan.md`의
 작업을 시작할 때는 반드시 이 파일의 SH-ID에 연결한다.
 
-## 5. 완료 보고 계약
+## 6. 완료 보고 계약
 
 ```text
 □ 닫은 SH-ID와 변경 파일
@@ -837,7 +1845,7 @@ Phase 2 Dashboard의 신규 기능 확장, Phase 4 live 주문 구현, Phase 5 D
 □ 다음 착수 SH-ID
 ```
 
-## 6. 역사
+## 7. 역사
 
 2026-07-19 이전 S/E/M/A/P/L, O-1~O-13, R-track, UPGRADE_CAMPAIGN의 **완료 기록**은
 `docs/phases_archive.md`, 계층 README, git 이력에 보존된다. 과거 완료 ID를 열린 작업으로 재등재하지

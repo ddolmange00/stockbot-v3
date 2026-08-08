@@ -1,0 +1,40 @@
+ STOCK DESK  │  POSITIONS  │  LIVE  │  SHADOW  │  마지막 snapshot이 1초 전입니다.                                                                               
+ SAFETY  MODE=SHADOW  KILL=UNKNOWN  ENTRY=UNKNOWN                                                                                                               
+ SAFETY  ORDER=DISABLED(NOT_OBSERVED)                                                                                                                           
+ SAFETY  SNAP=2026-07-30T01:00:00+00:00                                                                                                                         
+ HEALTH  SECTION=OBSERVED                                                                                                                                       
+ 1 HOME    2 BRIEFING    3 DISCOVER    4 WATCHLIST    5 AUTO   [6 POSITIONS]   7 LAB    8 SYSTEM    9 AI                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+POSITIONS  2건  선택 1/2                                                  │ OPERATION DETAIL                                                                    
+FILTER=없음  SORT=producer_order                                          │ ────────────────────────────────────────────────────────────────────────────────────
+▶ 001  005930 삼성전자  BOT_SHADOW  px=105.0 avg=100.0 sl=97.0 scn=scena… │                                                                                     
+  002  005930 삼성전자  MANUAL_EXTERNAL  px=103.50 avg=95.00 sl=— scn=MI… │ PROVENANCE                                                                          
+                                                                          │ list_position=— source_selection_rank=— candidate_id=— scan_run_id=—                
+                                                                          │ feature_revision=— bar_revision=—                                                   
+                                                                          │ scan_profile=— scan_pit=— scan_generator=—                                          
+                                                                          │ current_price: 105.0                                                                
+                                                                          │ symbol: 005930                                                                      
+                                                                          │ name: 삼성전자                                                                      
+                                                                          │ active_sl: 97.0                                                                     
+                                                                          │ actual_avg_entry: 100.0                                                             
+                                                                          │ current_price: 105.0                                                                
+                                                                          │ execution_authority: SHADOW_ONLY                                                    
+                                                                          │ originating_scenario_id: scenario-005930-breakout                                   
+                                                                          │ originating_scenario_revision: scenario.rev.1                                       
+                                                                          │ ownership: BOT_SHADOW                                                               
+                                                                          │ position_id: shadow-005930-breakout                                                 
+                                                                          │ trade_id: shadow-005930-breakout                                                    
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+F 필터  ^G 종목이동  ? 도움말  / 종목분석요청  │  Enter 포지션상세  T 거래영화  D 종목분석  S 원시나리오  C 차트  M 수동thesis  │  ↑↓ 이동  R 새로고침  Q 종료  

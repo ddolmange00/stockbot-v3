@@ -29,29 +29,73 @@ from trade.learn.measurement.promotion_report import (
     build_promotion_report,
     load_promotion_availability,
 )
+from trade.learn.measurement.shadow_trade_summary import (
+    daily_realized_series,
+    load_shadow_closed_trade_build_result_with_malformed,
+    load_shadow_closed_trades,
+)
 from trade.learn.measurement.shadow_trade_summary import entry_date as _entry_date
 from trade.learn.measurement.shadow_trade_summary import exit_date as _summary_exit_date
 from trade.learn.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from trade.learn.measurement.shadow_trade_summary import gross_r as _gross_r
-from trade.learn.measurement.shadow_trade_summary import (
-    load_shadow_closed_trade_build_result_with_malformed,
-    load_shadow_closed_trades,
-)
 from trade.learn.measurement.shadow_trade_summary import net_pnl as _net_pnl
 from trade.learn.measurement.shadow_trade_summary import net_r as _net_r
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
+from trade.shared.paths import SHADOW_BOOK_FILENAME
+from trade.shared.quant.overfitting import (
+    probabilistic_sharpe_ratio,
+    sample_sharpe,
+    sample_skew_kurt,
+)
 from trade.shared.quant.risk_metrics import unrealized_r_multiple
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
+# 비율 지표(Sortino·Calmar·Sharpe·PSR)에 "표본 얇음"을 붙이는 하한. 이 미만이면 값을 숨기지 않고
+# 그대로 내되 얇다는 사실을 함께 싣는다(빈칸으로 숨기지 않고, 두꺼운 척도 하지 않는다).
+_THIN_SAMPLE_N = 20
+# 비용 항등식(gross - 비용합 = net) 허용 오차(KRW). 영속값은 float 라 정확히 0 이 아닐 수 있다.
+_COST_IDENTITY_TOLERANCE_KRW = 0.05
+# 슬리피지가 비용 분해에 없는 이유 — 화면·보고가 같은 문장을 쓰도록 한 곳에 둔다.
+_SLIPPAGE_BLANK_REASON = (
+    "슬리피지는 별도 항목으로 영속되지 않습니다 — 반사실 체결가에 이미 내재돼 gross 안에 섞여 "
+    "있고(MARKET 진입 불리·청산 불리, LIMIT 0), 원장의 슬리피지 필드"
+    "(PnlAttribution.entry_slippage_krw/exit_slippage_krw)는 producer 가 arrival 가격을 "
+    "compute_pnl_attribution 에 넘기지 않아 전 레코드 비어 있습니다. 분해하려면 producer "
+    "(trade/infra/runtime/shadow_lifecycle.py::_build_closed_outcome)가 이미 계산해 둔 진입·청산 "
+    "arrival 가격을 그 호출에 실어야 합니다. 화면이 대신 계산하면 비용 산출이 이원화됩니다."
+)
 # ShadowBook D7 영속 파일(= trade.infra.runtime.shadow_lifecycle._BOOK_FILENAME 의 파일 계약).
 # 이 reader 가 last_seen_price(shadow observe 루프가 관측한 실시간 가격)를 읽어 오픈 포지션 미실현 손익을
-# 산출한다 → 별도 시세 피드 불요(no-secrets 대시보드 불변 보존). round-trip 테스트가 파일명 drift 를 잡는다.
-_SHADOW_BOOK_FILENAME = "shadow_book.json"
+# 산출한다 → 별도 시세 피드 불요(no-secrets 대시보드 불변 보존). KP-2: 파일명 리터럴은 경로 SSOT
+# (trade.shared.paths)로 승계하고 여기선 별칭만 유지한다(기존 소비자·테스트 이름 보존).
+_SHADOW_BOOK_FILENAME = SHADOW_BOOK_FILENAME
 
 
 def _exit_date(t: ClosedTrade) -> str | None:
     """청산 귀속일(YYYY-MM-DD). 구형 원장 누락은 진입일로 추정하지 않는다."""
     return _summary_exit_date(t)
+
+
+def _downside_deviation(values: list[float], *, mar: float = 0.0) -> float | None:
+    """목표하방편차(TDD) = sqrt( (1/N)·Σ min(0, r - MAR)² ). Sortino 비율의 분모.
+
+    분모 N 은 **전 관측 수**이지 하방 관측 수가 아니다(Sortino & Price 1994 · Red Rock Capital
+    "The Sortino Ratio: Denominator Matters"). 하방 관측만으로 나누면 손실이 드물수록 비율이
+    폭증해 얇은 표본에서 거짓 우수 신호가 된다.
+
+    N<2 또는 하방 관측 0(TDD=0) → None. 무한대·0 분모를 만들어 내지 않는다(날조 금지).
+
+    ⚠️ 이 함수는 저장소 안 유일한 하방편차 구현이다 — 2026-08-03 실측으로 ``trade/shared/quant``
+    전역에 Sortino/Calmar/하방편차가 **존재하지 않음**을 확인하고(``rg -w sortino|calmar|
+    downside_deviation`` 0건) 인접 SQN(:meth:`ShadowPerfReader._kpis`)과 같은 자리에 뒀다. 측정
+    엔진이 같은 지표를 쓰게 되면 이 정의를 ``trade/shared/quant/risk_metrics.py`` 로 올리고 여기서
+    import 한다(그 전에 두 번째 구현을 만들면 화면과 측정이 다른 Sortino 를 말한다).
+    """
+    if len(values) < 2:
+        return None
+    downside = math.fsum(min(0.0, v - mar) ** 2 for v in values) / len(values)
+    tdd = math.sqrt(downside)
+    return tdd if tdd > 1e-12 else None
 
 
 class ShadowPerfReader:
@@ -157,13 +201,21 @@ class ShadowPerfReader:
             required_end_date=trade_dates[-1] if trade_dates else None,
             required_session_dates=tuple(sorted(set(trade_dates))),
         )
+        # growth(R 자본곡선)는 risk_ratios(Calmar)의 입력이라 한 번만 만들어 공유한다 — 같은 곡선을
+        # 두 번 만들면 두 숫자가 갈릴 수 있다(누적·낙폭 정의 이원화 금지).
+        growth = self._growth(closed)
+        symbol_rows = self._by_symbol(closed, net_available)
+        self._attach_names(symbol_rows)
         return {
             "mode": self._mode,
             "available": self._available(),
             "net_available": net_available,
             "kpis": self._kpis(closed, net_available),
             "pnl_series": self._pnl_series(closed, net_available),
-            "growth": self._growth(closed),
+            "growth": growth,
+            "risk_ratios": self._risk_ratios(closed, growth, net_available),
+            "cost_breakdown": self._cost_breakdown(closed),
+            "by_symbol": symbol_rows,
             "entries": self._entries(open_trades, closed),
             "open_positions": open_rows,
             "closed_feed": closed_rows,
@@ -258,37 +310,16 @@ class ShadowPerfReader:
     def _pnl_series(
         self, closed: list[ClosedTrade], net_available: bool = False
     ) -> list[dict[str, Any]]:
-        """일별 실현 gross+net + 누적(PnL 그래프: 막대=일별·선=누적). 청산일(entry date 근사) 오름차순.
+        """일별 실현 gross+net + 누적(PnL 그래프: 막대=일별·선=누적). 청산일 오름차순.
 
-        net 계열은 전역 게이트(net_available)가 True 일 때만 채운다 — 스코프별 재판정 대신 state 의
-        단일 판정을 받는다(net 없는 trade 가 date 필터로 먼저 빠져 net_missing 을 못 마킹하는 누출 차단).
+        KP-2: 집계는 SSOT(:func:`daily_realized_series`)에 위임한다 — 같은 일별 시리즈를 레이스 보드의
+        봇 자본곡선도 쓰므로, 두 화면이 다른 숫자를 보이지 않게 집계·반올림을 한 함수가 소유한다.
+        net 계열은 전역 게이트(net_available)가 True 일 때만 채워진다(부분 net 오표시 차단).
         _max_drawdown 은 gross 만 쓰므로 기본 False 로 호출(net 계열 무시)."""
-        by_day_gross: dict[str, float] = defaultdict(float)
-        by_day_net: dict[str, float] = defaultdict(float)
-        for t in closed:
-            d = _exit_date(t)
-            g = _gross_pnl(t)
-            if d is None or g is None:
-                continue
-            by_day_gross[d] += g
-            nv = _net_pnl(t)
-            if nv is not None:
-                by_day_net[d] += nv
-        net_complete = net_available
-        cumulative_gross = 0.0
-        cumulative_net = 0.0
-        out: list[dict[str, Any]] = []
-        for d in sorted(by_day_gross):
-            cumulative_gross += by_day_gross[d]
-            cumulative_net += by_day_net[d]
-            out.append({
-                "date": d,
-                "realized_gross_krw": round(by_day_gross[d], 2),
-                "cumulative_gross_krw": round(cumulative_gross, 2),
-                "realized_net_krw": round(by_day_net[d], 2) if net_complete else None,
-                "cumulative_net_krw": round(cumulative_net, 2) if net_complete else None,
-            })
-        return out
+        return [
+            point.to_dict()
+            for point in daily_realized_series(closed, net_available=net_available)
+        ]
 
     def _max_drawdown(self, closed: list[ClosedTrade]) -> float | None:
         series = self._pnl_series(closed)
@@ -347,6 +378,226 @@ class ShadowPerfReader:
             "max_drawdown_r": max_dd_r,
             "trades": trades,
         }
+
+    def _risk_ratios(
+        self, closed: list[ClosedTrade], growth: dict[str, Any], net_available: bool
+    ) -> dict[str, Any]:
+        """심화 성과 비율 — Sortino·Calmar·per-trade Sharpe·PSR. 표본 수(N)를 항상 동봉한다.
+
+        표본 = ``_kpis``/``_growth`` 와 **같은** per-trade R 계열(청산 1건 = 관측 1개)이다. 달력
+        시계열이 아니므로 연환산하지 않는다 — 연환산 Sharpe/Calmar 로 읽히지 않게 이름과 ``basis``
+        에 R 기준임을 각인한다.
+
+          - ``sortino_r``  = mean(gross R) / TDD(gross R, MAR=0) — 하방 변동만 벌점(SQN 의 전 변동
+            벌점과 짝). ``net_sortino_r`` 는 net 이 완전할 때만(부분 net 오표시 차단 — 전역 게이트).
+          - ``calmar_r``   = 누적 gross R / |최대 R 낙폭|. 분자·분모 모두 ``growth`` 가 이미 만든
+            곡선 값을 그대로 받는다(재계산 0). 정통 Calmar(연환산 수익/최대낙폭)와 달리 **R 단위·
+            비연환산**이라 시드 무관이고 거래 순서 축이다.
+          - ``psr``        = P(참 Sharpe > 0). 정본 :func:`probabilistic_sharpe_ratio`(Bailey &
+            López de Prado 2014)에 관측 Sharpe·왜도·첨도를 넣어 받는다.
+          - ``deflated_sharpe`` = **산출 불가**. DSR 은 "N 개 시행 중 최고를 골랐다"는 선택 사건이
+            있어야 정의되는데(``n_trials``·시행 간 Sharpe 분산), 라이브 shadow 북은 config sweep 이
+            아니라 단일 운용 이력이라 두 입력이 존재하지 않는다. 시행 수를 지어내면 DSR 이 거짓말을
+            하므로 값 대신 사유를 싣는다(그 입력을 만드는 producer =
+            ``trade/learn/measurement/reject_tracker/backtest_overfitting_runner.py``).
+
+        전 항목이 None 이어도 키 뼈대는 유지한다(화면 형상 drift 방지).
+        """
+        rs = [r for r in (_gross_r(t) for t in closed) if r is not None]
+        net_rs = [v for v in (_net_r(t) for t in closed) if v is not None]
+        n = len(rs)
+        sharpe = sample_sharpe(rs) if n >= 2 else None
+        # PSR 은 왜도·첨도를 요구한다(n>=4·분산>0). 정본이 house style 로 raise 하므로 잡아서
+        # honest-None + 사유로 낮춘다(비율 하나 때문에 성과 카드 전체가 죽지 않게).
+        psr: float | None = None
+        psr_blank: str | None = None
+        if sharpe is None:
+            psr_blank = f"관측 Sharpe 산출 불가(표본 {n}건·분산 0)."
+        else:
+            try:
+                skew, kurt = sample_skew_kurt(rs)
+                psr = probabilistic_sharpe_ratio(sharpe, 0.0, n, skew, kurt)
+                if psr is None:
+                    psr_blank = "왜도·첨도 조합에서 Sharpe 추정분산이 무효 — PSR 미정의."
+            except ValueError as exc:
+                psr_blank = f"왜도·첨도 산출 불가({exc})."
+        tdd = _downside_deviation(rs)
+        net_tdd = _downside_deviation(net_rs) if net_available else None
+        cum_r = growth.get("final_cum_r")
+        max_dd_r = growth.get("max_drawdown_r")
+        calmar: float | None = None
+        calmar_blank: str | None = None
+        if cum_r is None or max_dd_r is None:
+            calmar_blank = "R 자본곡선 표본 0건 — Calmar 분모 없음."
+        elif max_dd_r >= 0.0:
+            calmar_blank = "낙폭 0(고점 갱신만) — Calmar 분모 없음(무한대를 만들지 않는다)."
+        else:
+            calmar = cum_r / abs(max_dd_r)
+        return {
+            "basis": "PER_TRADE_R",  # 관측 1개 = 청산 1건. 달력 시계열·연환산 아님
+            "n": n,
+            "n_net": len(net_rs) if net_available else 0,
+            "min_sample": _THIN_SAMPLE_N,
+            "thin_sample": 0 < n < _THIN_SAMPLE_N,
+            "sharpe_per_trade": round(sharpe, 4) if sharpe is not None else None,
+            "sortino_r": (
+                round(math.fsum(rs) / n / tdd, 4) if tdd is not None and n else None
+            ),
+            "net_sortino_r": (
+                round(math.fsum(net_rs) / len(net_rs) / net_tdd, 4)
+                if net_tdd is not None and net_rs else None
+            ),
+            "downside_deviation_r": round(tdd, 4) if tdd is not None else None,
+            "sortino_blank_reason": (
+                None if tdd is not None
+                else (f"표본 {n}건" if n < 2 else "하방 관측 0건 — Sortino 분모(하방편차)가 0.")
+            ),
+            "calmar_r": round(calmar, 4) if calmar is not None else None,
+            "calmar_blank_reason": calmar_blank,
+            "cum_r": cum_r,
+            "max_drawdown_r": max_dd_r,
+            "psr": round(psr, 4) if psr is not None else None,
+            "psr_benchmark_sr": 0.0,
+            "psr_blank_reason": psr_blank,
+            "deflated_sharpe": None,
+            "deflated_sharpe_blank_reason": (
+                "DSR 미산출 — 선택 시행 수(n_trials)와 시행 간 Sharpe 분산이 라이브 shadow 북에는 "
+                "존재하지 않습니다(단일 운용 이력이라 '여러 config 중 최고를 골랐다'는 선택 사건이 "
+                "없습니다). 두 입력은 config sweep producer"
+                "(trade/learn/measurement/reject_tracker/backtest_overfitting_runner.py)가 만듭니다. "
+                "대신 같은 계열의 PSR(vs 0)을 싣되 이것은 선택편향 미보정 값입니다."
+            ),
+        }
+
+    def _cost_breakdown(self, closed: list[ClosedTrade]) -> dict[str, Any]:
+        """체결비용 분해 — 청산 시 영속된 ``PnlAttribution`` 자식 필드 합산(재계산 0·원장 직독).
+
+        실물 확인(2026-08-03, data/ledger/counterfactual 청산 20건): ``realized_gross_pnl_krw``·
+        ``commission_krw``·``securities_transaction_tax_krw``·``agriculture_surtax_krw``·
+        ``realized_net_pnl_krw`` 전부 영속. 농특세는 0.0 인데 **누락이 아니라** 거래세율에 번들된
+        결과다(producer ``shadow_lifecycle._build_closed_outcome``: ``agriculture_surtax_krw=0.0``
+        주석 "농특세는 tax_rate_pct 에 번들 → 별도 가산 금지") — 라벨로 그 사실을 말한다.
+
+        **슬리피지는 분해되지 않는다**: 반사실 체결가에 이미 내재돼 gross 안에 섞여 있고,
+        ``PnlAttribution.entry_slippage_krw``/``exit_slippage_krw`` 는 producer 가 arrival 가격을
+        ``compute_pnl_attribution`` 에 넘기지 않아 전 레코드 None 이다(실측 20/20). 원재료(진입
+        arrival = ENTRY_SNAPSHOT ``entry_arrival_price_krw`` 25/25 · 청산 arrival =
+        ``exit_arrival_price_krw`` 18/20)는 같은 원장에 있으나, 화면이 그것으로 슬리피지를 **직접
+        계산하면** 비용 산출이 producer 와 이원화된다(이 reader 의 net 재계산 금지 규약과 동형).
+        따라서 값 대신 사유와 필요한 producer 를 싣는다.
+
+        비용 필드가 하나라도 없는 청산은 합계에서 제외하고 그 건수를 ``n_missing`` 으로 드러낸다
+        (부분 집계를 전체인 척하지 않는다).
+        """
+        rows_gross: list[float] = []
+        commission: list[float] = []
+        tax: list[float] = []
+        surtax: list[float] = []
+        net: list[float] = []
+        for trade in closed:
+            pnl = trade.outcome.pnl if trade.outcome is not None else None
+            if pnl is None:
+                continue
+            parts = (
+                pnl.realized_gross_pnl_krw, pnl.commission_krw,
+                pnl.securities_transaction_tax_krw, pnl.agriculture_surtax_krw,
+                pnl.realized_net_pnl_krw,
+            )
+            if not all(
+                isinstance(v, (int, float)) and math.isfinite(v) for v in parts
+            ):
+                continue
+            g, c, s, a, nt = (float(v) for v in parts)  # type: ignore[arg-type]
+            rows_gross.append(g)
+            commission.append(c)
+            tax.append(s)
+            surtax.append(a)
+            net.append(nt)
+        n_costed = len(net)
+        n_closed = len(closed)
+        if n_costed == 0:
+            return {
+                "n_closed": n_closed, "n_costed": 0, "n_missing": n_closed,
+                "complete": False,
+                "gross_krw": None, "commission_krw": None, "tax_krw": None,
+                "surtax_krw": None, "cost_total_krw": None, "net_krw": None,
+                "cost_ratio_pct": None, "cost_per_trade_krw": None,
+                "identity_gap_krw": None, "identity_ok": None,
+                "rows": [],
+                "slippage_krw": None,
+                "slippage_blank_reason": _SLIPPAGE_BLANK_REASON,
+                "blank_reason": (
+                    "청산 표본 0건 — 비용 분해할 원장이 없습니다." if n_closed == 0
+                    else f"청산 {n_closed}건 모두 비용 필드가 없습니다(구형 원장)."
+                ),
+            }
+        gross_sum = math.fsum(rows_gross)
+        commission_sum = math.fsum(commission)
+        tax_sum = math.fsum(tax)
+        surtax_sum = math.fsum(surtax)
+        net_sum = math.fsum(net)
+        cost_total = commission_sum + tax_sum + surtax_sum
+        gap = gross_sum - cost_total - net_sum
+
+        def _minus(value: float) -> float:
+            """차감 행 금액(음수 표기). ``+ 0.0`` 은 -0.0 을 0.0 으로 정규화(화면에 '-0' 금지)."""
+            return round(-value, 2) + 0.0
+
+        return {
+            "n_closed": n_closed,
+            "n_costed": n_costed,
+            "n_missing": n_closed - n_costed,
+            "complete": n_costed == n_closed,
+            "gross_krw": round(gross_sum, 2),
+            "commission_krw": round(commission_sum, 2),
+            "tax_krw": round(tax_sum, 2),
+            "surtax_krw": round(surtax_sum, 2),
+            "cost_total_krw": round(cost_total, 2),
+            "net_krw": round(net_sum, 2),
+            # 비용이 gross 대비 얼마나 먹었나. gross 0(정확히 본전)이면 분모 없음 → None.
+            "cost_ratio_pct": (
+                round(cost_total / abs(gross_sum) * 100.0, 2) if gross_sum != 0.0 else None
+            ),
+            "cost_per_trade_krw": round(cost_total / n_costed, 2),
+            "identity_gap_krw": round(gap, 4) + 0.0,
+            "identity_ok": abs(gap) <= _COST_IDENTITY_TOLERANCE_KRW,
+            # 워터폴 표시용 행(라벨·금액·성격) — nav_bridge 행 형상과 동일해 화면이 같은 렌더러를 쓴다.
+            "rows": [
+                {"label": "실현 gross(비용 전)", "amount_krw": round(gross_sum, 2),
+                 "kind": "OPENING"},
+                {"label": "수수료(진입+청산)", "amount_krw": _minus(commission_sum),
+                 "kind": "DELTA"},
+                {"label": "증권거래세(매도)", "amount_krw": _minus(tax_sum), "kind": "DELTA"},
+                {"label": "농특세(거래세율에 번들 — 별도 계상 0)",
+                 "amount_krw": _minus(surtax_sum), "kind": "DELTA"},
+                {"label": "실현 net(비용 후)", "amount_krw": round(net_sum, 2), "kind": "CLOSING"},
+            ],
+            "slippage_krw": None,
+            "slippage_blank_reason": _SLIPPAGE_BLANK_REASON,
+            "blank_reason": None,
+        }
+
+    def _by_symbol(
+        self, closed: list[ClosedTrade], net_available: bool
+    ) -> list[dict[str, Any]]:
+        """종목별 실현 기여(금액). 통계 규약은 ``_by_archetype``·``_by_strategy`` 와 동일(SSOT 공유).
+
+        ``contribution_krw`` = net 이 완전하면 net 합, 아니면 gross 합이고 ``basis`` 가 어느 쪽인지
+        말한다. 기여도 내림차순 정렬(동률은 코드 오름차순 — 결정론).
+
+        ⚠️ 이것은 **금액 기여**이지 평균비중 가중 기여가 아니다. 비중 가중 기여는 종목별 일별
+        보유 비중 이력이 있어야 하는데 원장에 그 시계열이 없다(자본곡선 원장은 포트폴리오 총액만
+        일별로 남긴다) — 그래서 만들지 않고 라벨로 금액 기준임을 관통 표기한다.
+        """
+        rows = self._grouped_gross(closed, lambda t: t.entry.symbol, "symbol", net_available)
+        basis = "NET" if net_available else "GROSS"
+        for row in rows:
+            row["basis"] = basis
+            row["contribution_krw"] = (
+                row["total_net_krw"] if net_available else row["total_gross_krw"]
+            )
+        rows.sort(key=lambda r: (-(r["contribution_krw"] or 0.0), r["symbol"]))
+        return rows
 
     def _entries(self, open_trades: list[ClosedTrade], closed: list[ClosedTrade]) -> dict[str, Any]:
         """반사실 진입 요약(S4 전환율 분모용·전수). closed_feed 가 50건 cap 이라 distinct 종목은 여기서 전수 집계."""

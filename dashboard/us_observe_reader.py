@@ -1,6 +1,6 @@
 """미장(US) 후보 read-only 리더 — U3 스캐너가 쓴 최신 ``US_*.json``(candidate.v1) 직독.
 
-국장과 달리 미장은 아직 상주 러너/표면 export 가 없다(U4 shadow 이후) — U3 의 수동 스캔 산출물
+국장과 달리 미장은 아직 별도 표면 export가 없다. 앱 워커가 PRE/AFTER 슬롯에 자동 생성하는 U3 산출물
 (``data/us/observe/candidates/US_<mode>_<date>.json``)이 유일한 durable 소스라 이 리더가 그 파일을
 직접 읽는다. US 표면 export 가 생기면(us_flow/plan.md §5 열린 결정) 이 리더는 국장 SurfaceReader
 동형으로 스냅샷 직독으로 갈아탄다(라우트 계약은 유지).
@@ -13,7 +13,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from trade.shared.contracts.candidate_schema import CandidateSchemaError, parse_candidate_file
 from trade.shared.utils.atomic_json import read_json_or_none
+from trade.shared.utils.time_utils import is_expired
 
 # U3 산출 루트(us_trade/paths.py US_DATA_OBSERVE_DIR 와 동일 리터럴 — 대시보드는 us_trade 를 import
 # 하지 않는다: 표면 소비 허용 범위는 trade.shared 뿐이라 값만 미러·env US_DASHBOARD_CANDIDATES_DIR 오버라이드).
@@ -36,6 +38,8 @@ def _offline(reason: str | None, error: str | None) -> dict[str, Any]:
         "provenance": {"run_id": None, "generator": None},
         "blank_reason": reason,
         "error": error,
+        "expired": False,
+        "expires_at": None,
     }
 
 
@@ -45,7 +49,8 @@ class UsObserveReader:
     def __init__(self, candidates_dir: str | Path = DEFAULT_US_CANDIDATES_DIR) -> None:
         self._dir = Path(candidates_dir)
 
-    def state(self) -> dict[str, Any]:
+    def state(self, *, now: datetime | None = None) -> dict[str, Any]:
+        moment = now or datetime.now(tz=UTC)
         try:
             files = sorted(
                 (p for p in self._dir.glob("US_*.json") if p.is_file()),
@@ -55,7 +60,7 @@ class UsObserveReader:
         except OSError as exc:
             return _offline(None, f"US 후보 디렉토리 접근 실패: {exc}"[:300])
         if not files:
-            return _offline("US 후보 파일 없음(정상 — 미장 스캔 전·U3 수동 러너).", None)
+            return _offline("US 후보 파일 없음 — 앱 워커의 PRE/AFTER 자동 스캔 대기.", None)
         latest = files[0]
         try:
             doc = read_json_or_none(latest)
@@ -63,6 +68,19 @@ class UsObserveReader:
             return _offline(None, f"US 후보 파일 손상: {exc}"[:300])
         if not isinstance(doc, dict):
             return _offline(None, "US 후보 파일이 JSON 객체가 아님.")
+        try:
+            parsed = parse_candidate_file(doc)
+        except CandidateSchemaError as exc:
+            return _offline(None, f"US 후보 파일 계약 위반: {exc}"[:300])
+        if parsed.market != "US":
+            return _offline(None, f"US 후보 파일 market 계약 위반: {parsed.market!r}")
+        expected_name = f"US_{parsed.scan_mode}_{parsed.trading_date}.json"
+        if latest.name != expected_name:
+            return _offline(
+                None,
+                f"US 후보 파일 identity 불일치: file={latest.name} payload={expected_name}"[:300],
+            )
+        expired = is_expired(parsed.expires_at, moment)
 
         raw = doc.get("candidates")
         items: list[dict[str, Any]] = []
@@ -95,12 +113,12 @@ class UsObserveReader:
         prov = doc.get("provenance") if isinstance(doc.get("provenance"), dict) else {}
         stale = dq.get("stale_symbols")
         return {
-            "available": True,
+            "available": not expired,
             "latest_file": latest.name,
             "trading_date": doc.get("trading_date"),
             "scan_mode": doc.get("scan_mode"),
             "created_at_utc": doc.get("created_at_utc"),
-            "age_minutes": _age_minutes(doc.get("created_at_utc")),
+            "age_minutes": _age_minutes(doc.get("created_at_utc"), now=moment),
             "count": len(items),
             "items": items,
             "data_quality": {
@@ -109,12 +127,18 @@ class UsObserveReader:
                 "stale_symbol_count": len(stale) if isinstance(stale, list) else 0,
             },
             "provenance": {"run_id": prov.get("run_id"), "generator": prov.get("generator")},
-            "blank_reason": None if items else "최신 US 스캔 결과 후보 0건.",
+            "blank_reason": (
+                f"최신 US 후보가 {parsed.expires_at}에 만료됨 — 자동 스캔 갱신 대기."
+                if expired
+                else None if items else "최신 US 스캔 결과 후보 0건."
+            ),
             "error": None,
+            "expired": expired,
+            "expires_at": parsed.expires_at,
         }
 
 
-def _age_minutes(created_iso: Any) -> float | None:
+def _age_minutes(created_iso: Any, *, now: datetime | None = None) -> float | None:
     if not isinstance(created_iso, str) or not created_iso:
         return None
     raw = created_iso.strip()
@@ -126,4 +150,4 @@ def _age_minutes(created_iso: Any) -> float | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
-    return round((datetime.now(tz=UTC) - dt).total_seconds() / 60.0, 1)
+    return round(((now or datetime.now(tz=UTC)) - dt).total_seconds() / 60.0, 1)

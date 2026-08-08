@@ -131,6 +131,15 @@ ENRICH_RUNNERS: tuple[tuple[str, bool, Callable[[EnrichContext], list[Specialist
 )
 
 
+class EnricherError(RuntimeError):
+    """Names the optional enricher that failed while retaining the original cause."""
+
+    def __init__(self, enricher_name: str, cause: Exception) -> None:
+        self.enricher_name = enricher_name
+        self.cause_type = type(cause).__name__
+        super().__init__(str(cause))
+
+
 def run_enrichers(
     votes: list[SpecialistVote], ctx: EnrichContext, toggle: EngineToggleConfig | None
 ) -> None:
@@ -144,4 +153,7 @@ def run_enrichers(
             continue
         if intraday_capped and not ctx.intraday_eligible:
             continue
-        votes.extend(run(ctx))
+        try:
+            votes.extend(run(ctx))
+        except Exception as exc:
+            raise EnricherError(name, exc) from exc

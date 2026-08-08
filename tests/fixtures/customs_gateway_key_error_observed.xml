@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  fixture_provenance: LIVE (2026-08-02 · 무인증 probe 실관측 · 키 미사용)
+
+  GET https://apis.data.go.kr/1220000/prlstMmUtPrviExpAcrs/getPrlstMmUtPrviExpAcrs
+      ?serviceKey=UNREGISTERED_PROBE&strtYymm=202601&endYymm=202601   ->   HTTP 403
+
+  같은 요청을 없는 서비스 경로로 보내면 errMsg=NO_OPENAPI_SERVICE_ERROR·reasonCode=12 가 온다.
+  즉 이 응답은 "경로는 실재하고 키만 없다"는 증거다(4개 데이터셋 경로 전부 동일하게 확인).
+  아래 본문은 실응답 그대로이며(줄바꿈·들여쓰기 포함), XML 선언 다음의 이 주석만 덧붙였다.
+-->
+<OpenAPI_ServiceResponse>
+<cmmMsgHeader>
+  <errMsg>SERVICE_KEY_IS_NOT_REGISTERED_ERROR</errMsg>
+  <returnAuthMsg>등록되지 않은 서비스키</returnAuthMsg>
+  <returnReasonCode>30</returnReasonCode>
+</cmmMsgHeader>
+</OpenAPI_ServiceResponse>

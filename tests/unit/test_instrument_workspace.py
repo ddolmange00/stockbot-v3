@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+from trade.application.build_instrument_workspace import build_instrument_workspace_section
+
+
+def _analysis() -> dict:
+    return {
+        "symbol": "005930",
+        "market": "KR",
+        "analysis_id": "analysis-1",
+        "revision": "analysis.rev1",
+        "evidence_set_id": "evidence-1",
+        "quick": {
+            "pit_cutoff": "2026-07-30T01:00:00+00:00",
+            "market_snapshot": {"bar_revision": "bars_111111111111111111111111"},
+        },
+    }
+
+
+def _candidate(*, bar_revision: str = "bars_111111111111111111111111") -> dict:
+    return {
+        "symbol": "005930",
+        "candidate_id": "scan-1:005930",
+        "scan_run_id": "scan-1",
+        "scan_price_as_of": "2026-07-30T00:59:00+00:00",
+        "bar_revision": bar_revision,
+    }
+
+
+def _scenario(
+    *,
+    evidence_set_id: str = "evidence-1",
+    scenario_revision: str = "scenario.rev1",
+) -> dict:
+    return {
+        "request_id": "evaluation-1",
+        "symbol": "005930",
+        "candidate_id": "scan-1:005930",
+        "scan_run_id": "scan-1",
+        "analysis_id": "analysis-1",
+        "analysis_revision": "analysis.rev1",
+        "evidence_set_id": evidence_set_id,
+        "scenario_id": "scenario-1",
+        "scenario_revision": scenario_revision,
+        "trading_scenario_view_id": "scenario-view-1",
+        "bar_revision": "bars_111111111111111111111111",
+        "state": "WATCHING",
+    }
+
+
+def _position(*, scenario_revision: str = "scenario.rev1") -> dict:
+    return {
+        "symbol": "005930",
+        "trade_id": "trade-1",
+        "originating_scenario_id": "scenario-1",
+        "originating_scenario_revision": scenario_revision,
+        "bar_revision": "bars_111111111111111111111111",
+        "_position_lane": "BOT_SHADOW",
+    }
+
+
+def test_workspace_assembles_only_exact_identity_references() -> None:
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[{
+            "symbol": "005930", "market": "KR",
+            "bar_set_id": "bars_111111111111111111111111",
+        }],
+        candidate_rows=[_candidate()],
+        watchlist_rows=[{"symbol": "005930", "active": True, "registered_at": "2026-07-30"}],
+        scenario_rows=[_scenario()],
+        position_rows=[_position()],
+    )
+
+    assert section["status"] == "VALID"
+    (workspace,) = section["items"]
+    assert workspace["analysis_ref"] == {
+        "analysis_id": "analysis-1",
+        "analysis_revision": "analysis.rev1",
+        "evidence_set_id": "evidence-1",
+    }
+    assert workspace["chart_ref"]["bar_set_id"] == "bars_111111111111111111111111"
+    assert workspace["candidate_ref"]["candidate_id"] == "scan-1:005930"
+    assert workspace["watchlist_ref"]["active"] is True
+    assert workspace["scenario_refs"][0]["scenario_revision"] == "scenario.rev1"
+    assert workspace["scenario_refs"][0]["trading_scenario_view_id"] == "scenario-view-1"
+    assert workspace["position_refs"][0]["position_id"] == "trade-1"
+
+
+def test_workspace_keeps_watchlist_registration_identity_references() -> None:
+    registration = {
+        "source_context": "DISCOVER",
+        "symbol": "005930",
+        "market": "KR",
+        "candidate_id": "scan-1:005930",
+        "scan_run_id": "scan-1",
+        "bar_revision": "bars_111111111111111111111111",
+        "analysis_id": "analysis-1",
+        "analysis_revision": "analysis.rev1",
+        "evidence_set_id": "evidence-1",
+    }
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[],
+        candidate_rows=[_candidate()],
+        watchlist_rows=[{
+            "symbol": "005930",
+            "active": True,
+            "registered_at": "2026-07-30",
+            "registration_provenance": registration,
+        }],
+        scenario_rows=[],
+        position_rows=[],
+    )
+
+    assert section["items"][0]["watchlist_ref"]["registration_provenance"] == registration
+
+
+def test_workspace_rejects_same_symbol_revision_mismatches_instead_of_guessing() -> None:
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[],
+        candidate_rows=[_candidate(bar_revision="bars_222222222222222222222222")],
+        watchlist_rows=[],
+        scenario_rows=[_scenario(evidence_set_id="evidence-other")],
+        position_rows=[_position(scenario_revision="scenario.other")],
+    )
+
+    assert section["status"] == "PARTIAL"
+    (workspace,) = section["items"]
+    assert workspace["chart_ref"] is None
+    assert workspace["candidate_ref"] is None
+    assert workspace["scenario_refs"] == []
+    assert workspace["position_refs"] == []
+    codes = {item["code"] for item in section["errors"]}
+    assert codes == {
+        "CHART_REVISION_MISSING",
+        "CANDIDATE_BAR_MISMATCH",
+        "SCENARIO_EVIDENCE_MISMATCH",
+        "POSITION_SCENARIO_MISMATCH",
+    }
+
+
+def test_manual_external_position_is_kept_as_unlinked_overlay_not_bot_lineage() -> None:
+    manual = {
+        "symbol": "005930",
+        "position_id": "toss-1",
+        "_position_lane": "MANUAL_EXTERNAL",
+        "actual_avg_entry": 71000.0,
+    }
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[],
+        candidate_rows=[],
+        watchlist_rows=[],
+        scenario_rows=[],
+        position_rows=[manual],
+    )
+
+    (workspace,) = section["items"]
+    assert workspace["position_refs"] == [{
+        "position_id": "toss-1",
+        "lane": "MANUAL_EXTERNAL",
+        "link_status": "EXTERNAL_UNLINKED",
+        "originating_scenario_id": None,
+        "originating_scenario_revision": None,
+        "bar_revision": None,
+    }]
+
+
+def test_workspace_keeps_research_when_market_snapshot_is_unsupported() -> None:
+    analysis = _analysis()
+    analysis["quick"]["market_snapshot"] = None
+
+    section = build_instrument_workspace_section(
+        analysis_items=[analysis], chart_items=[], candidate_rows=[], watchlist_rows=[],
+        scenario_rows=[], position_rows=[],
+    )
+
+    assert section["status"] == "VALID"
+    (workspace,) = section["items"]
+    assert workspace["analysis_ref"]["analysis_id"] == "analysis-1"
+    assert workspace["chart_ref"] is None
+
+
+def test_workspace_rejects_scenario_from_another_candidate_cohort() -> None:
+    scenario = _scenario()
+    scenario["candidate_id"] = "scan-other:005930"
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()], chart_items=[], candidate_rows=[_candidate()],
+        watchlist_rows=[], scenario_rows=[scenario], position_rows=[],
+    )
+
+    (workspace,) = section["items"]
+    assert workspace["scenario_refs"] == []
+    assert "SCENARIO_CANDIDATE_MISMATCH" in {
+        item["code"] for item in section["errors"]
+    }

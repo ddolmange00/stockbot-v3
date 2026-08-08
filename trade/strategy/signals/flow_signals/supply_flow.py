@@ -13,12 +13,12 @@ V3 규율(설계서 §0):
 - 책임경계 A: 스캐너는 streak·가속을 '측정'만 한다(고recall 깔때기).
 
 데이터소스 무관: 일별 (foreign_net, inst_net) 시퀀스를 입력받는 순수 함수.
-라이브 어댑터는 둘 다 배선돼 있고 스키마는 실측 확정이다(추정 어댑터 금지, 원칙 A):
-  1차 = KIS `inquire-investor`(FHKST01010900) — `kis_supply_short_providers`, 2026-07-22 실측
-  폴백 = KRX pykrx 투자자 순매수      — `krx_investor_flow`, 2026-05-31 authed probe 실측
-두 소스 모두 순매수 **거래대금**을 싣지만 단위가 다르다(KIS 백만원 / KRX 원). 이 모듈은 부호와
-시리즈 내 상대크기만 쓰므로 단위는 무해하나, **한 시계열에 두 소스를 섞으면** 가속(accelerating)
-판정이 스케일 점프로 오염된다 — 폴백은 심볼 단위 전환이다(KisThenKrxSupplyFlowProvider).
+라이브 어댑터는 **KIS 단일**이고 스키마는 실측 확정이다(추정 어댑터 금지, 원칙 A):
+  KIS `inquire-investor`(FHKST01010900) — `kis_supply_short_providers`, 2026-07-22 실측
+구 pykrx 폴백은 RD-8.9 에서 제거했다(KRX 공지 2026-06-01 비공식 라이브러리 금지). 값은 순매수
+**거래대금**(KIS 백만원)이며 이 모듈은 부호와 시리즈 내 상대크기만 쓰므로 단위는 무해하다. 단
+**한 시계열에 서로 다른 소스를 섞으면** 가속(accelerating) 판정이 스케일 점프로 오염되므로, 새
+소스를 추가하려면 심볼 단위 전환 계약을 다시 세워야 한다.
 """
 from __future__ import annotations
 

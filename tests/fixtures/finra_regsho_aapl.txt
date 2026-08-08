@@ -1,0 +1,4 @@
+Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market
+20260130|AAPL|14123367|81740|29842368|B,Q,N
+20260130|MSFT|100.5|0.25|500.75|B,Q,N
+20260130|2

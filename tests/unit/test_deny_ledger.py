@@ -27,9 +27,9 @@ from trade.shared.quant.risk_sizer import SizingParams
 from trade.shared.utils.atomic_json import read_jsonl
 from trade.shared.utils.time_utils import market_trading_date
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260627010000-deny"
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260626010000-deny"
 _EQUITY = 20_000_000.0
 
 
@@ -44,7 +44,7 @@ def _read_deny(log_dir: Path) -> list[dict]:
 # ═══════════════════════════════════════════ (A) 모듈: 스키마 round-trip + fail-soft
 def test_record_roundtrip() -> None:
     rec = EntryDenyRecord(
-        at_utc="2026-06-27T01:00:00+00:00", trading_date="2026-06-27", symbol="005930",
+        at_utc="2026-06-26T01:00:00+00:00", trading_date="2026-06-26", symbol="005930",
         source="order", action="BLOCK", reason="daily_loss_limit", hard_block="daily_loss_limit",
         playbook="INTRADAY_ORB", situation="breakout_retest", would_trigger=True,
         features={"risk_score": 0.4, "regime_state": "bull"},
@@ -54,7 +54,7 @@ def test_record_roundtrip() -> None:
 
 def test_build_deny_record_strips_none_features() -> None:
     rec = build_deny_record(
-        symbol="005930", trading_date="2026-06-27", source="order", action="REJECT",
+        symbol="005930", trading_date="2026-06-26", source="order", action="REJECT",
         reason="not_sizable",
         features={"risk_score": 0.5, "activation_state": None, "regime_state": None},
     )
@@ -66,8 +66,8 @@ def test_build_deny_record_strips_none_features() -> None:
 def test_deny_ledger_writes_dated_jsonl(tmp_path) -> None:
     ledger = DenyLedger(tmp_path)
     ledger.record(build_deny_record(
-        symbol="005930", trading_date="2026-06-27", source="shadow", action="REJECT",
-        reason="rr_too_low", at_utc="2026-06-27T01:00:00+00:00",
+        symbol="005930", trading_date="2026-06-26", source="shadow", action="REJECT",
+        reason="rr_too_low", at_utc="2026-06-26T01:00:00+00:00",
     ))
     rows = _read_deny(tmp_path)
     assert len(rows) == 1
@@ -83,7 +83,7 @@ def test_deny_ledger_failsoft_on_unwritable_base(tmp_path) -> None:
     assert ledger.health().tracking_status == "UNKNOWN"
     # 예외가 새어나오지 않아야 함(fail-soft) — 호출 성공 = 통과.
     ledger.record(build_deny_record(
-        symbol="005930", trading_date="2026-06-27", source="order", action="BLOCK",
+        symbol="005930", trading_date="2026-06-26", source="order", action="BLOCK",
         reason="x", hard_block="x",
     ))
 
@@ -94,9 +94,9 @@ def test_deny_ledger_write_failure_is_durably_counted_and_restored(tmp_path, mon
 
     ledger = DenyLedger(tmp_path)
     rec = build_deny_record(
-        symbol="005930", trading_date="2026-06-27", source="order", action="BLOCK",
+        symbol="005930", trading_date="2026-06-26", source="order", action="BLOCK",
         reason="daily_loss_limit", hard_block="daily_loss_limit",
-        at_utc="2026-06-27T01:00:00+00:00",
+        at_utc="2026-06-26T01:00:00+00:00",
     )
 
     def fail_append(*_args, **_kwargs):
@@ -153,8 +153,8 @@ def test_two_ledger_instances_do_not_lose_failure_in_read_modify_write(tmp_path,
 
     monkeypatch.setattr(module, "append_dated_jsonl", fail_append)
     rec = build_deny_record(
-        symbol="005930", trading_date="2026-06-27", source="order", action="REJECT",
-        reason="not_sizable", at_utc="2026-06-27T01:00:00+00:00",
+        symbol="005930", trading_date="2026-06-26", source="order", action="REJECT",
+        reason="not_sizable", at_utc="2026-06-26T01:00:00+00:00",
     )
     first.record(rec)
     second.record(rec)
@@ -185,8 +185,8 @@ def test_failed_health_write_retries_after_next_successful_append(tmp_path, monk
     monkeypatch.setattr(module, "append_dated_jsonl", fail_append)
     monkeypatch.setattr(module, "write_json", fail_health_once)
     rec = build_deny_record(
-        symbol="005930", trading_date="2026-06-27", source="order", action="REJECT",
-        reason="not_sizable", at_utc="2026-06-27T01:00:00+00:00",
+        symbol="005930", trading_date="2026-06-26", source="order", action="REJECT",
+        reason="not_sizable", at_utc="2026-06-26T01:00:00+00:00",
     )
     ledger.record(rec)
     assert deny_ledger_module.read_deny_ledger_health(tmp_path).write_failure_total == 0
@@ -225,8 +225,8 @@ def test_same_ledger_instance_threads_do_not_clear_each_others_pending_failure(
     monkeypatch.setattr(module, "append_dated_jsonl", fail_append)
     monkeypatch.setattr(module, "write_json", block_first_health_write)
     rec = build_deny_record(
-        symbol="005930", trading_date="2026-06-27", source="order", action="REJECT",
-        reason="not_sizable", at_utc="2026-06-27T01:00:00+00:00",
+        symbol="005930", trading_date="2026-06-26", source="order", action="REJECT",
+        reason="not_sizable", at_utc="2026-06-26T01:00:00+00:00",
     )
     t1 = Thread(target=ledger.record, args=(rec,))
     t2 = Thread(target=ledger.record, args=(rec,))

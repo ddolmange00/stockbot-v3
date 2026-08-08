@@ -488,9 +488,9 @@ def test_giveback_preempts_pyramid_at_same_tick():
 # shadow 집행 (ShadowBook.consider_manage)
 # --------------------------------------------------------------------------- #
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260627010000-ab12"
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260626010000-ab12"
 
 
 def _cand(symbol: str = "005930") -> CandidateItem:

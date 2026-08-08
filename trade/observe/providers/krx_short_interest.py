@@ -5,7 +5,7 @@
     ['공매도잔고', '상장주식수', '공매도금액', '시가총액', '비중']   index=날짜(오름차순)
 → 비중 = short_ratio_pct(공매도잔고/상장주식수, % 단위), 공매도잔고 = balance_qty.
 
-설계(코드베이스 패턴): 순수 파서 + thin 라이브 래퍼 분리(krx_investor_flow 동형).
+설계(코드베이스 패턴): 순수 파서 + thin 라이브 래퍼 분리(kis_supply_short_providers 동형).
 fail-loud: 필수 컬럼 부재 → KrxShortParseError(조용한 0 금지=V2 필드명 사고 방지).
 빈 프레임 → []. NaN 비중은 통과(short_interest 가 honest-None 처리).
 """

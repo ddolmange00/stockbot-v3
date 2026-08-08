@@ -1,4 +1,4 @@
-"""표면 요청 마커 → 코어 집행 (S6-B2).
+"""표면 요청 마커 → 코어 집행 (legacy marker + durable typed receipt).
 
 keyless discord 표면이 남긴 요청 마커(:mod:`trade.infra.surface_requests`)를 트레이드 러너가 fail-soft
 로 소비해 집행한다. 현재 = 수동 워치리스트 등록/제거(:class:`WatchlistCurationStore`, source="manual").
@@ -8,12 +8,32 @@ keyless discord 표면이 남긴 요청 마커(:mod:`trade.infra.surface_request
 """
 from __future__ import annotations
 
+import hashlib
+from datetime import datetime
 from pathlib import Path
 
-from trade.infra.surface_requests import consume_requests, write_request
-from trade.shared.paths import DATA_STATE_DIR, watchlist_path, watchlist_requests_dir
+from trade.application.nominate_candidate import (
+    EvaluationRequestError,
+    EvaluationRequestState,
+    ScenarioEvaluationStore,
+)
+from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioState, ScenarioStoreError
+from trade.infra.surface_command_receipts import (
+    CommandAction,
+    CommandReceiptError,
+    CommandReceiptStatus,
+    SurfaceCommandReceipt,
+    SurfaceCommandReceiptStore,
+)
+from trade.shared.paths import (
+    DATA_STATE_DIR,
+    scenario_queue_path,
+    watchlist_path,
+    watchlist_requests_dir,
+)
+from trade.shared.utils.atomic_json import JsonStateRead, read_json_state
 from trade.shared.utils.logging import get_logger
-from trade.shared.utils.time_utils import market_trading_date
+from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 from trade.strategy.watchlist import (
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
@@ -21,6 +41,8 @@ from trade.strategy.watchlist import (
     WatchlistStoreError,
     add_registration,
     remove_registration,
+    set_classification,
+    update_note,
 )
 
 log = get_logger(__name__)
@@ -29,28 +51,188 @@ _MANUAL_SOURCE = "manual"
 _VALID_ACTIONS = ("add", "remove")
 
 
+def _queue_revision(path: Path) -> str:
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "scenario_queue:MISSING"
+    return f"scenario_queue:{digest}"
+
+
+def consume_scenario_evaluation_requests(
+    state_dir: str | Path | None = None, *, now: datetime
+) -> int:
+    """Advance only evaluation states proven by pinned expiry or the exact scenario queue record.
+
+    Missing queue records are deliberately not interpreted as INVALIDATED/ENTERED: terminal queue
+    records are evicted, so that distinction requires the durable transition/position lineage added
+    by the following position slice.
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    evaluations = ScenarioEvaluationStore(root)
+    catalog = evaluations.load_all()
+    try:
+        queue_records = ScenarioQueueStore(scenario_queue_path(root)).active_records()
+    except ScenarioStoreError as exc:
+        log.warning("scenario_evaluation_queue_unreadable", extra={"error": str(exc)[:300]})
+        return 0
+    by_id = {record.scenario_id: record for record in queue_records}
+    revision = _queue_revision(scenario_queue_path(root))
+    changed = 0
+    for request in catalog.requests:
+        if request.state in {
+            EvaluationRequestState.ENTERED, EvaluationRequestState.REJECTED,
+            EvaluationRequestState.EXPIRED, EvaluationRequestState.INVALIDATED,
+        }:
+            continue
+        valid_until = datetime.fromisoformat(request.valid_until.replace("Z", "+00:00"))
+        try:
+            if now >= valid_until:
+                evaluations.transition(
+                    request.request_id, EvaluationRequestState.EXPIRED, at=now.isoformat(),
+                    reason="pinned scenario valid_until elapsed",
+                    evidence_revision=request.scenario_revision,
+                )
+                changed += 1
+                continue
+            record = by_id.get(request.scenario_id)
+            if record is None:
+                continue
+            if (
+                record.scenario_revision != request.scenario_revision
+                or record.match_set_id != request.match_set_id
+            ):
+                evaluations.transition(
+                    request.request_id, EvaluationRequestState.REJECTED, at=now.isoformat(),
+                    reason="queue scenario identity differs from nominated revision",
+                    evidence_revision=revision,
+                )
+                changed += 1
+                continue
+            if request.state is EvaluationRequestState.REQUESTED:
+                evaluations.transition(
+                    request.request_id, EvaluationRequestState.WATCHING, at=now.isoformat(),
+                    reason="exact scenario revision attached to evaluation queue",
+                    evidence_revision=revision,
+                )
+                changed += 1
+                request = evaluations.load(request.request_id) or request
+            if request.state is EvaluationRequestState.WATCHING and record.state in {
+                ScenarioState.TRIGGERED, ScenarioState.SUBMITTED_LEG1, ScenarioState.SUBMITTED_LEG2,
+            }:
+                evaluations.transition(
+                    request.request_id, EvaluationRequestState.READY, at=now.isoformat(),
+                    reason=f"scenario queue reached {record.state.value}",
+                    evidence_revision=revision,
+                )
+                changed += 1
+        except EvaluationRequestError as exc:
+            log.warning(
+                "scenario_evaluation_transition_failed",
+                extra={"request_id": request.request_id, "error": str(exc)[:300]},
+            )
+    return changed
+
+
+def _command_action(payload: dict) -> CommandAction:
+    raw = str(payload.get("action") or "").strip()
+    normalized = {
+        "add": CommandAction.ADD_WATCHLIST,
+        "remove": CommandAction.REMOVE_WATCHLIST,
+        **{item.value: item for item in CommandAction},
+    }.get(raw.lower() if raw.lower() in _VALID_ACTIONS else raw.upper())
+    if normalized is None:
+        raise ValueError(f"unknown action {raw!r}")
+    return normalized
+
+
+def _requested_classification(payload: dict) -> str | None:
+    """ADD 요청이 함께 실은 분류 코드(없으면 None). 빈 문자열은 "분류 없음"과 같다."""
+    raw = payload.get("classification")
+    if not isinstance(raw, str):
+        return None
+    return raw.strip() or None
+
+
 def _apply_one(
     records: dict[str, WatchlistRecord], payload: dict, *, on_date: str
 ) -> dict[str, WatchlistRecord]:
     """단일 워치 요청 payload 를 records 맵에 적용(새 맵 반환). 형식 오류 = ValueError(소비자가 로그·drop)."""
-    action = str(payload.get("action") or "").strip().lower()
+    normalized_action = _command_action(payload)
     symbol = str(payload.get("symbol") or "").strip()
     reason = str(payload.get("reason") or "").strip()
-    if action not in _VALID_ACTIONS:
-        raise ValueError(f"unknown action {action!r} (expected one of {_VALID_ACTIONS})")
     if not symbol:
         raise ValueError("symbol required")
-    if action == "add":
-        return add_registration(
-            records, symbol, _MANUAL_SOURCE, reason or "manual (discord)", on_date=on_date
+    if normalized_action is CommandAction.ADD_WATCHLIST:
+        updated = add_registration(
+            records,
+            symbol,
+            _MANUAL_SOURCE,
+            reason or "manual surface request",
+            on_date=on_date,
+            registration_provenance=(
+                SurfaceCommandReceipt.from_dict(payload).registration_provenance
+                if payload.get("request_id") else None
+            ),
         )
-    return remove_registration(records, symbol, reason or "manual removal (discord)", on_date=on_date)
+        # SC-5: 등록과 분류 스탬프를 **한 마커 한 save** 로 묶는다. 마커 2개(add → classify)로
+        # 나누면 같은 마이크로초에 쓰인 두 마커의 정렬이 uuid 로 뒤집힐 때 classify 가 먼저 적용돼
+        # "활성 멤버 아님"으로 조용히 버려진다. 기존 분류는 덮지 않는다(None 일 때만 채움) —
+        # add_registration 의 capture_price/scan_strategy backfill 규율과 같다: 운영자가 손으로 바꾼
+        # 분류를 재등록(하트 재클릭)이 되돌리면 안 된다.
+        requested = _requested_classification(payload)
+        if requested is not None and updated[symbol].classification is None:
+            updated = set_classification(updated, symbol, requested)
+        return updated
+    if normalized_action is CommandAction.REMOVE_WATCHLIST:
+        return remove_registration(
+            records, symbol, reason or "manual surface removal", on_date=on_date
+        )
+    if normalized_action is CommandAction.UPDATE_WATCHLIST_NOTE:
+        return update_note(records, symbol, payload.get("note"))
+    return set_classification(records, symbol, payload.get("classification"))
+
+
+def _typed_effect_satisfied(records: dict[str, WatchlistRecord], payload: dict) -> bool:
+    """Crash-retry reconciliation: detect the exact requested state without touching lifecycle."""
+    action = _command_action(payload)
+    symbol = str(payload.get("symbol") or "").strip()
+    record = records.get(symbol)
+    if action is CommandAction.ADD_WATCHLIST:
+        if record is None or not record.active:
+            return False
+        desired = (
+            SurfaceCommandReceipt.from_dict(payload).registration_provenance
+            if payload.get("request_id") else None
+        )
+        if desired is not None and record.registration_provenance is None:
+            return False
+        # 분류 스탬프는 backfill 이라 "이미 분류가 있으면 요청은 충족된 것"이다(덮어쓰기 없음).
+        return _requested_classification(payload) is None or record.classification is not None
+    if action is CommandAction.REMOVE_WATCHLIST:
+        return record is None or not record.active
+    if record is None or not record.active:
+        return False
+    if action is CommandAction.UPDATE_WATCHLIST_NOTE:
+        requested = payload.get("note")
+        normalized = requested.strip() if isinstance(requested, str) else None
+        return record.user_note == (normalized or None)
+    requested = payload.get("classification")
+    normalized = requested.strip() if isinstance(requested, str) else None
+    return record.classification == (normalized or None)
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError as exc:
+        log.warning("watchlist_request_unlink_failed", extra={"file": path.name, "error": repr(exc)})
 
 
 def consume_watchlist_requests(
     state_dir: str | Path | None = None, *, on_date: str | None = None
 ) -> int:
-    """워치 요청 마커를 drain 해 큐레이션 스토어에 수동(manual) 등록/제거 집행. 적용 건수 반환.
+    """Apply markers in order and delete only after effect + terminal receipt are durable.
 
     Fail-soft: 스토어가 손상돼 load 가 실패하면 요청을 drain 하지 않고 0 을 반환한다(스토어 복구 후 재시도).
     개별 마커의 형식 오류/적용 실패는 :func:`consume_requests` 가 잡아 로그·drop 한다. never raise.
@@ -62,6 +244,7 @@ def consume_watchlist_requests(
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     store = WatchlistCurationStore(watchlist_path(root))
+    receipt_store = SurfaceCommandReceiptStore(root)
     requests_dir = watchlist_requests_dir(root)
     with CURATION_WRITE_LOCK:
         try:
@@ -70,28 +253,99 @@ def consume_watchlist_requests(
             log.warning("watchlist_intake_store_unloadable", extra={"error": repr(exc)})
             return 0
         trading_date = on_date or market_trading_date("KR")
-        working = dict(records)
-        drained: list[dict] = []  # 성공 적용된 payload — save 실패 시 재큐잉 대상
-
-        def _handler(payload: dict) -> None:
-            nonlocal working
-            working = _apply_one(working, payload, on_date=trading_date)
-            drained.append(payload)
-
-        applied = consume_requests(requests_dir, _handler)
-        if applied and working != records:
+        try:
+            markers = sorted(path for path in requests_dir.glob("*.json") if path.is_file())
+        except OSError as exc:
+            log.warning("watchlist_request_dir_unreadable", extra={"error": repr(exc)})
+            return 0
+        applied = 0
+        for marker in markers:
+            raw = read_json_state(marker)
+            if raw is JsonStateRead.MISSING:
+                continue
+            if raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
+                log.warning("watchlist_request_unreadable", extra={"file": marker.name})
+                _unlink(marker)
+                continue
+            payload = raw
+            request_id = payload.get("request_id")
+            typed = isinstance(request_id, str) and bool(request_id.strip())
+            receipt = None
+            if typed:
+                try:
+                    marker_receipt = SurfaceCommandReceipt.from_dict(payload)
+                    receipt = receipt_store.load(request_id)
+                    if receipt is None:
+                        raise CommandReceiptError("PENDING receipt missing")
+                    if receipt.status is not CommandReceiptStatus.PENDING:
+                        _unlink(marker)  # terminal duplicate: effect must not run again
+                        continue
+                    if marker_receipt != receipt:
+                        raise CommandReceiptError("marker payload differs from PENDING receipt")
+                except CommandReceiptError as exc:
+                    log.error(
+                        "watchlist_typed_request_invalid",
+                        extra={"file": marker.name, "request_id": request_id, "error": str(exc)},
+                    )
+                    if receipt is not None and receipt.status is CommandReceiptStatus.PENDING:
+                        try:
+                            receipt_store.transition(
+                                request_id,
+                                CommandReceiptStatus.REJECTED,
+                                completed_at=utc_now_iso(),
+                                detail=str(exc)[:300],
+                            )
+                        except (CommandReceiptError, OSError):
+                            break  # leave marker for retry; never claim a terminal result
+                    _unlink(marker)
+                    continue
             try:
-                store.save(working)
-            except OSError as exc:  # a side-channel persist failure must not crash the loop
-                log.error("watchlist_intake_save_failed", extra={"error": repr(exc)})
-                for payload in drained:  # best-effort 재큐잉(다음 tick 재시도) — 실패해도 raise 금지
+                updated = (
+                    records
+                    if typed and _typed_effect_satisfied(records, payload)
+                    else _apply_one(records, payload, on_date=trading_date)
+                )
+            except (ValueError, WatchlistStoreError) as exc:
+                if typed:
                     try:
-                        write_request(requests_dir, payload)
-                    except OSError as requeue_exc:
-                        log.error(
-                            "watchlist_intake_requeue_failed",
-                            extra={"error": repr(requeue_exc), "payload": payload},
+                        receipt_store.transition(
+                            request_id,
+                            CommandReceiptStatus.REJECTED,
+                            completed_at=utc_now_iso(),
+                            detail=str(exc)[:300],
                         )
-                return 0
+                    except (CommandReceiptError, OSError):
+                        break  # receipt uncertain: retain marker for deterministic retry
+                log.error(
+                    "watchlist_request_rejected",
+                    extra={"file": marker.name, "error": repr(exc)},
+                )
+                _unlink(marker)
+                continue
+            changed = updated != records
+            if changed:
+                try:
+                    store.save(updated)
+                except OSError as exc:
+                    log.error("watchlist_intake_save_failed", extra={"error": repr(exc)})
+                    break  # original marker remains; preserve ordering and retry next tick
+                records = updated
+            if typed:
+                try:
+                    receipt_store.transition(
+                        request_id,
+                        CommandReceiptStatus.APPLIED,
+                        completed_at=utc_now_iso(),
+                        detail="membership state persisted" if changed else "idempotent",
+                    )
+                except (CommandReceiptError, OSError) as exc:
+                    log.error(
+                        "watchlist_receipt_persist_failed",
+                        extra={"request_id": request_id, "error": repr(exc)},
+                    )
+                    break  # effect may exist; marker remains and idempotent retry closes receipt
+            _unlink(marker)
+            applied += 1
+        if applied:
             log.info("watchlist_intake_applied", extra={"applied": applied})
         return applied

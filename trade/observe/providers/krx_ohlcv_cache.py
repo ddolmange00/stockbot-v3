@@ -54,7 +54,14 @@ def calendar_dates(end_date: str, cal_days: int) -> list[str]:
 
 # KR 일일 가격제한 = ±30%(2015~). 정상 거래로 인접 완료봉 종가비가 이를 넘는 건 불가능하므로,
 # 초과 갭 = 미수정(unadjusted) 벌크 종가의 액면분할/유상증자 등 corporate-action 불연속(F-A). 소버퍼 1%.
-_KR_DAILY_LIMIT_RATIO = 1.31
+#
+# ⚠️ 상·하한을 **대칭 ±31%**로 잡는다(2026-08-04 수리 — 구 하한은 ``1/1.31`` = **-23.7%** 였다).
+# 구 임계는 **합법 하한가(-30%)를 corporate action 으로 오판**해 그 종목의 series 를 통째로 지웠고,
+# 지우는 대상이 정확히 "크게 떨어진 종목"이라 **패자만 표본에서 사라지는 방향성 편향**을 만들었다
+# (실측 2026-08-04: 12개월 창에서 66종이 이 오판으로 모멘텀 계산 불가였다). 상한 +31%/하한 -31%는
+# 같은 ±30% 제한폭 + 1%p 버퍼의 대칭 표현이다.
+_KR_DAILY_LIMIT_UP_RATIO = 1.31    # +31% 초과 = 상한가로 설명 불가
+_KR_DAILY_LIMIT_DOWN_RATIO = 0.69  # -31% 초과 하락 = 하한가로 설명 불가
 
 
 def _has_corporate_action_gap(bars: Sequence[DailyBar]) -> bool:
@@ -63,12 +70,18 @@ def _has_corporate_action_gap(bars: Sequence[DailyBar]) -> bool:
     RS/factor 는 adjusted(수정주가)를 요구하나(provider docstring 불변식) per-date 벌크는 unadjusted 라,
     split/유상 종목의 series 는 불연속을 갖는다 → 그 종목은 honest omit(랭킹에서 제외, 오값 주입 금지).
     한계(문서화 잔여): 제한폭 이하(≤30%)의 소규모 권리락은 미포착 — catastrophic split/분할만 차단.
+
+    **series 전체를 무효화하고 갭 이후 구간만 살리지 않는 이유**(2026-08-04 재검토): 이 함수의 소비자는
+    core 스크린만이 아니라 라이브 스캔의 RS/factor 채널(``krx_rs_provider``·``live_providers``)이다.
+    부분 구간을 돌려주면 그쪽이 **더 짧은 기간으로 계산한 값**을 같은 cross-section 에 섞게 되고(기간이
+    다른 수익률의 순위 비교), 그 변화는 진입 랭킹에 직접 흘러든다 — 표시 전용인 이 트랙이 주문 경로의
+    거동을 바꾸게 되므로 채택하지 않았다. 갭 이후 구간 복원은 소비자별 정책을 나눌 수 있을 때 별도 슬라이스.
     """
     for prev, cur in pairwise(bars):
         if prev.close <= 0:
             continue
         ratio = cur.close / prev.close
-        if ratio > _KR_DAILY_LIMIT_RATIO or ratio < 1.0 / _KR_DAILY_LIMIT_RATIO:
+        if ratio > _KR_DAILY_LIMIT_UP_RATIO or ratio < _KR_DAILY_LIMIT_DOWN_RATIO:
             return True
     return False
 
@@ -224,6 +237,53 @@ class MarketOhlcvCache:
                 if cached:
                     self._mem[d] = cached
             return fetched
+
+    def load_cached_trading_days(
+        self,
+        *,
+        limit: int | None = None,
+        end_date: str | None = None,
+        since: str | None = None,
+    ) -> list[str]:
+        """**디스크에 이미 있는** 날짜만 메모리로 올린다(fetch 0) → 오름차순 거래일 목록.
+
+        :meth:`warm` 은 결측 날짜를 네트워크로 채우는 것이 일인 반면, 이 메서드는 캐시를
+        **읽기만** 한다 — 장외 오프라인 배치(SC-2 core 스크린·forward 측정)가 KRX 로그인 없이
+        같은 파일을 소비하기 위한 진입점이다. 파일 포맷 해석을 호출자가 다시 구현하면 포맷이
+        바뀔 때 한쪽만 고쳐지므로(§SSOT) 판독은 이 클래스가 소유한다.
+
+        ``limit`` = 최신부터 몇 개의 **거래일**을 올릴지(비거래일 빈 캐시는 세지 않는다).
+        ``end_date`` = 이 날짜(YYYYMMDD) 이하만 · ``since`` = 이 날짜 이상만 대상.
+        ``since`` 는 forward 측정용이다: 과거 등재일이 캘린더 밖으로 밀려나면 **이미 판정된 결과가
+        다음 실행에서 사라지므로**(측정 증발) 가장 오래된 등재일까지 반드시 덮어야 한다.
+
+        반환은 조건을 만족하는 **캐시된 거래일 전부**(이미 메모리에 있던 것 포함)이며, 요청보다
+        적으면 캐시가 그만큼밖에 없다는 정직한 사실이다.
+        """
+        if not self._dir.exists():
+            return []
+        candidates = sorted(
+            (path.stem.split("_")[-1] for path in self._dir.glob(f"{self._prefix}_*.json")),
+            reverse=True,
+        )
+        available: list[str] = []
+        with self._lock:
+            for date in candidates:
+                if len(date) != 8 or not date.isdigit():
+                    continue
+                if end_date is not None and date > end_date:
+                    continue
+                if since is not None and date < since:
+                    continue
+                if date not in self._mem:
+                    bars = self._load_file(date)
+                    if not bars:
+                        continue  # 미캐시(None) 또는 확인된 비거래일({}) — 거래일로 세지 않는다
+                    self._mem[date] = bars
+                available.append(date)
+                if limit is not None and len(available) >= limit:
+                    break
+        return sorted(available)
 
     def history_fetch(self, start: str, end: str, ticker: str) -> tuple[DailyBar, ...]:
         """캐시-백드 per-symbol history — [start,end] 완료 거래일의 ticker 일봉(오래된→최신).

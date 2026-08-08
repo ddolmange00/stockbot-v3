@@ -118,6 +118,13 @@ from trade.infra.runtime.candidate_state import (
     derive_runtime_candidate_state,
 )
 from trade.infra.runtime.heartbeat import make_heartbeat_writer, make_progress_pulse, safe_fire
+from trade.infra.runtime.idle_policy import (
+    DEFAULT_IDLE_TICK_SEC,
+    IdleModeLogger,
+    IdlePlan,
+    load_idle_policy,
+    load_idle_tick_sec,
+)
 from trade.infra.runtime.live_boot import (
     LiveRuntime,
     QuoteStack,
@@ -195,9 +202,10 @@ from trade.shared.contracts.feed_models import (
 )
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
-from trade.shared.kis.holiday_calendar import KrTradingCalendar
+from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar, KrTradingCalendar
 from trade.shared.kis.order_records import BalanceParseError, Holding
 from trade.shared.kis.rate_limiter import KisRateLimiter
+from trade.shared.market_session import TradingDayCalendar
 from trade.shared.paths import (
     DATA_STATE_DIR,
     control_requests_dir,
@@ -227,6 +235,7 @@ from trade.shared.utils.policy_lineage import current_code_fingerprint, resolve_
 from trade.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
+    is_kr_manage_session,
     market_trading_date,
     utc_now,
     utc_now_iso,
@@ -357,7 +366,7 @@ class ObserveRuntime:
     # 2.6-① shadow session/holiday gate: order_loop 은 entry 를 session_open(KR 연속세션 ∧ 거래일 캘린더)으로
     # hard-block(order_loop.py:835,2847-2854). shadow 도 동일하게 게이트해야 마감auction/공휴일에 order_loop 이
     # 하지 않을 진입을 cohort 에 날조하지 않는다. None=time-only(휴장 캘린더 미적용·fail-soft); main() 이 주입.
-    trading_calendar: KrTradingCalendar | None = None
+    trading_calendar: TradingDayCalendar | None = None  # SH-10 B1: KIS+XKRX 합성 허용(Protocol)
     # P2-6 quote-split: when a second quote-only credential is wired, the snapshot feed runs on
     # quote_client and quote_rate_limiter counts its calls (the main runtime.rate_limiter then
     # only sees account-path calls). None = single-key mode (feed shares the main client/limiter).
@@ -858,7 +867,15 @@ def build_observe_runtime(
             indicators = NullIndicatorFeed()
     # 2.6-① shadow session/holiday gate: 거래일 캘린더(KIS CTCA0903R·거래일당 1회 lazy fetch·day-cached) —
     # order_loop 과 동일(order_loop.py:380). observe main() opt-in. None=time-only 게이트(휴장 캘린더 미적용).
-    trading_calendar = KrTradingCalendar(quote_client or client) if enable_holiday_calendar else None
+    # SH-10 B1: KIS 가 모름(paper 키 EGW02006 영구 None)일 때 XKRX 로컬 달력으로 폴백하는 합성 —
+    # 평일 공휴일에 관리 게이트가 동결가 위에서 도는 잔여 구멍 봉합(정본은 여전히 KIS 1차).
+    if enable_holiday_calendar:
+        from trade.infra.runtime.idle_policy import xkrx_calendar_or_none
+        trading_calendar = CompositeTradingDayCalendar(
+            KrTradingCalendar(quote_client or client), xkrx_calendar_or_none(),
+        )
+    else:
+        trading_calendar = None
     return ObserveRuntime(
         client=client, feed=feed, osm=osm, reconciler=reconciler,
         activation=activation, watcher=watcher, indicators=indicators,
@@ -1407,6 +1424,9 @@ def observe_once(
             _run_shadow_step(
                 shadow_book, candidates, entry_evals, snapshots, _now_s,
                 session_open=_shadow_session_open(obs, _now_s),
+                # SH-10(자정 오청산 수리): 관리·청산·체결은 거래소에 print 가 존재하는 창(거래일
+                # 09:00-15:40 KST)에서만. 닫힌 장 = 동결 가격 = 새 사실 없음 — step 전체 skip.
+                manage_session_open=_shadow_manage_session_open(obs, _now_s),
                 indicators=obs.indicators,  # S0D-D1: 보유 심볼 rvol 산출(선제 손절 거래량 게이트)
                 news_monitor=obs.news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·fail-soft)
                 sector_rs_lookup=obs.sector_rs_lookup,  # 슬라이스 A: 섹터 RS margin-tiebreaker(day-cached·None=inert)
@@ -1433,6 +1453,19 @@ def observe_once(
         if entry_ledger is not None:
             for sp in shadow_book.positions.values():
                 if sp.position.symbol not in _pre_shadow_syms:
+                    from trade.application.nominate_candidate import mark_evaluation_entered
+
+                    try:
+                        mark_evaluation_entered(
+                            entry_ledger.state_dir,
+                            scenario_id=sp.position.originating_scenario_id,
+                            scenario_revision=sp.position.originating_scenario_revision,
+                            bar_revision=sp.position.bar_revision,
+                            position_id=sp.trade_id,
+                            at=_now_s.isoformat(),
+                        )
+                    except (OSError, ValueError):
+                        log.warning("scenario_evaluation_entered_sync_failed", exc_info=True)
                     entry_ledger.handoff_managed(sp.position.symbol, None, now=_now_s)
             # ⚠️ SH-8.18 잔여(2026-07-22 · owner 지적 "shadow 인데 왜 미체결이 평생 남냐"): shadow 는
             # 브로커 체결 통보가 없어 SUBMITTED_LEG1 을 ENTERED 로 넘길 주체가 없다. handoff(위)는 실
@@ -1456,12 +1489,72 @@ def observe_once(
     return report
 
 
-def _shadow_session_open(obs: ObserveRuntime, now: datetime) -> bool:
-    """2.6-① shadow entry/fill 게이트 = order_loop 의 session_open 미러: KR 연속세션(09:00-15:20 KST·평일) ∧
-    거래일 캘린더 비휴장. 캘린더 미주입/조회불가(None)면 time-only(fail-soft·order_loop holiday_closed=False 동형).
-    캘린더 조회 예외도 fail-soft(휴장 미확정=열림으로 — 관찰을 죽이지 않음)."""
-    if not is_kr_continuous_session(now):
-        return False
+# ── KP-3d: 포트폴리오 목표·core 보유 심볼의 라이브 마크 ─────────────────────────────────
+# ``marks.json`` 의 유일 writer 는 이 루프이고, 그 심볼 집합은 여태 **스캔이 본 것**(후보·워치·시나리오)
+# 뿐이었다. 포폴 목표는 종목분석 화면에서 편입되므로 스캔 후보가 아닐 수 있고, 그러면 core 적립
+# 집행기가 매일 ``no_live_mark`` 로 전멸한다(배선이 살아 있는데 아무 일도 일어나지 않는 상태 —
+# 프로덕션 영구 무동작). 그래서 이 루프가 그 심볼들도 폴링해 마크맵에 싣는다.
+#
+# 폴 주기를 따로 두는 이유: 목표는 최대 25종목이고 패스는 초 단위라 매 패스 폴링은 read rate-limit 을
+# 불필요하게 태운다. 60초 = 마크 신선도 임계(``MARK_STALE_AFTER_SECONDS`` 300s)의 1/5 이라 집행기가
+# 보는 마크는 항상 신선하다. ``at`` 스탬프는 **실제 폴 시각**이므로 나이 판정이 정직하다(캐시를
+# 매 패스 새 시각으로 갈아치우지 않는다).
+_PORTFOLIO_MARK_POLL_SEC = 60.0
+_portfolio_mark_cache: dict[str, tuple[float, dict[str, dict[str, object]]]] = {}
+
+
+def clear_portfolio_mark_cache() -> None:
+    """포폴 마크 폴 캐시 비우기(테스트가 폴 주기를 건너뛰고 재폴링할 때)."""
+    _portfolio_mark_cache.clear()
+
+
+def portfolio_marks(
+    obs: ObserveRuntime,
+    *,
+    ledger_dir: Path,
+    mode: str,
+    now_iso: str,
+    poll_sec: float = _PORTFOLIO_MARK_POLL_SEC,
+) -> dict[str, dict[str, object]]:
+    """포폴 목표 + core/satellite 보유 심볼의 라이브 마크(``{symbol: {price, at}}``). **never raises.**
+
+    원장 판독(두 JSON 직독)이나 폴링이 실패하면 그 심볼만 빠지고 나머지로 진행한다 — 마크맵 write
+    자체를 죽이면 표면 현재가가 통째로 사라진다(기존 fail-soft 규약 유지).
+    """
+    key = f"{ledger_dir}|{mode}"
+    cached = _portfolio_mark_cache.get(key)
+    elapsed = time.monotonic() - cached[0] if cached is not None else None
+    if cached is not None and elapsed is not None and elapsed < poll_sec:
+        return dict(cached[1])
+    try:
+        from trade.infra.runtime.core_rebalance import held_and_target_symbols
+
+        symbols = held_and_target_symbols(mode=mode, ledger_dir=ledger_dir)
+    except Exception as exc:      # 원장 판독 실패 = 기존 집합으로 진행(사유는 남긴다)
+        log.warning("portfolio_marks_symbols_failed", extra={"error": repr(exc)[:160]})
+        return dict(cached[1]) if cached is not None else {}
+    out: dict[str, dict[str, object]] = {}
+    for symbol in symbols:
+        try:
+            snap = obs.feed.get_snapshot(symbol)
+        except Exception as exc:  # 심볼 독립 fail-soft(한 종목 장애가 나머지를 막지 않는다)
+            log.debug("portfolio_mark_poll_failed", extra={"symbol": symbol, "error": repr(exc)[:120]})
+            continue
+        price = getattr(snap, "price", None) if snap is not None else None
+        if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(
+            float(price)
+        ) and float(price) > 0.0:
+            out[symbol] = {"price": float(price), "at": now_iso}
+    _portfolio_mark_cache[key] = (time.monotonic(), out)
+    if len(_portfolio_mark_cache) > 4:      # tmp 디렉토리가 쌓여도 무한 성장 없음
+        for stale in [k for k in _portfolio_mark_cache if k != key][:-1]:
+            _portfolio_mark_cache.pop(stale, None)
+    return dict(out)
+
+
+def _kr_calendar_not_closed(obs: ObserveRuntime, now: datetime) -> bool:
+    """거래일 캘린더가 '휴장 확정(False)'이 아닌가. 미주입/모름(None)/조회 예외 = 열림으로 fail-soft
+    (order_loop holiday_closed=False 동형 — 관찰을 죽이지 않음). 시각 창 판정은 호출자 몫."""
     if obs.trading_calendar is None:
         return True
     try:
@@ -1469,6 +1562,46 @@ def _shadow_session_open(obs: ObserveRuntime, now: datetime) -> bool:
     except Exception as exc:  # 캘린더 조회 실패 = 휴장 미확정 → 열림(fail-soft·time gate 는 이미 통과)
         log.warning("shadow_calendar_check_failed", extra={"error": repr(exc)})
         return True
+
+
+def _shadow_session_open(obs: ObserveRuntime, now: datetime) -> bool:
+    """2.6-① shadow entry/fill 게이트 = order_loop 의 session_open 미러: KR 연속세션(09:00-15:20 KST·평일) ∧
+    거래일 캘린더 비휴장. 캘린더 미주입/조회불가(None)면 time-only(fail-soft)."""
+    return is_kr_continuous_session(now) and _kr_calendar_not_closed(obs, now)
+
+
+def _shadow_manage_session_open(obs: ObserveRuntime, now: datetime) -> bool:
+    """SH-10 관리·청산 게이트: 거래소에 체결(print)이 존재할 수 있는 창(거래일 09:00-15:40 KST) ∧
+    거래일 캘린더 비휴장. 진입 게이트(_shadow_session_open)의 상위집합 — 이 게이트가 닫히면 진입
+    게이트도 반드시 닫혀 있어, _run_shadow_step 조기 반환이 진입 의미론을 바꾸지 않는다."""
+    return is_kr_manage_session(now) and _kr_calendar_not_closed(obs, now)
+
+
+def _drain_operator_exits(control_requests, shadow_book, obs, now: datetime) -> None:
+    """운영자 manual_exit 마커 드레인(세션 창 안에서만 호출 — SH-10). 집행가 = **집행 시점의 신선
+    관측가**: 드레인이 패스 폴링 루프보다 앞이라 last_seen 폴백은 직전 세션 종가일 수 있다(장외에
+    쌓인 마커를 재개장 첫 패스가 금요일가로 체결 = 갭 무시 — 적대검수 S2). 수동 청산은 드물어 심볼당
+    quote 1콜이 예산에 무의미. 폴 실패 = None → consider_operator_exit 의 last_seen 폴백(정직 로그·
+    가격 전무면 leg 스킵 = 날조 금지 계약 그대로)."""
+    def _handle_control(payload: dict, *, _now: datetime = now) -> None:
+        # _now 기본값 바인딩 = B023(루프 변수 늦은 바인딩) 차단 — 이 패스의 시각으로 고정.
+        if payload.get("action") != "manual_exit":
+            log.warning("control_request_unknown_action",
+                        extra={"action": str(payload.get("action"))})
+            return
+        sym = str(payload.get("symbol") or "").strip()
+        if not sym:
+            return
+        snap = None
+        try:
+            snap = obs.feed.get_snapshot(sym)
+        except Exception as exc:  # 폴 실패 = 폴백 경로(fail-soft) — 드레인 자체는 죽지 않는다
+            log.warning("operator_exit_fresh_poll_failed",
+                        extra={"symbol": sym, "error": repr(exc)[:120]})
+        shadow_book.consider_operator_exit(
+            sym, now=_now, reason_note=str(payload.get("reason") or ""), snapshot=snap,
+        )
+    consume_requests(control_requests, _handle_control)
 
 
 def _symbol_of_key(key: str) -> str:
@@ -1490,6 +1623,7 @@ def _run_shadow_step(
     now: datetime,
     *,
     session_open: bool = True,
+    manage_session_open: bool = True,
     indicators: IndicatorFeed | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     sector_rs_lookup: SectorRsLookup | None = None,
@@ -1511,8 +1645,18 @@ def _run_shadow_step(
     order_loop.py:835): NEW market activity (entries/arms + a resting-limit FILL) only happens during the
     KR continuous session on a non-holiday — outside that, order_loop places/fills nothing, so neither
     does the shadow (else it fabricates closing-auction/holiday trades the real account would never take).
-    Position MANAGE (protective) and stale-REAP still run regardless (an open commitment is tended even
-    when the market is closed — order_loop's protective path is not session-gated)."""
+
+    ``manage_session_open`` (SH-10, 2026-08-03 자정 오청산 수리): 관리·청산·stale-reap 을 포함한 이
+    step 전체는 거래소에 체결이 존재할 수 있는 창(거래일 09:00-15:40 KST)에서만 돈다. 구 doctrine
+    ("보호 경로는 session 무관")은 완전히 닫힌 장에는 성립하지 않는다 — 닫힌 장의 관측가는 직전
+    세션 종가의 동결값이라 보호할 새 사실 자체가 없고, 그 위에서 관리판정이 돌면 ①달력 자정마다
+    유령 거래일이 bars_held 에 가산되고(439960·332570 자정 TIME_STOP 실사고) ②실계좌가 절대 못 하는
+    합성 체결이 만들어진다. 세션 내에서는 종전과 동일하게 보호 경로를 시각으로 게이트하지 않는다."""
+    # SH-10 S2: 창 상태를 book 에 통지 — 닫힘→열림 전이에서 blind 에피소드 재앵커(주말 벽시계
+    # 경과가 세션-blind 로 오독돼 재개장 첫 패스에 stale-flatten 을 날조하는 것 차단).
+    shadow_book.note_manage_window(manage_session_open, now)
+    if not manage_session_open:
+        return
     # Per-symbol isolation (flow/10/plan/03 §5.4 contract): each symbol's lifecycle call is wrapped so a
     # single poisoned record (clock-skew submitted_at, malformed restore) can NEVER abort the whole shadow
     # step — without it one bad symbol silently disables ALL new shadow entries every pass (and survives
@@ -1563,8 +1707,9 @@ def _run_shadow_step(
         _guard(key, lambda key=key: _tick_plan(key, snapshots.get(_symbol_of_key(key))))
     # 1) manage/exit (protect first) — plan_keys/position_keys 는 순회 시작 시 스냅한 list(dict) 라 이번 패스
     #    중 청산 pop 이 순회를 깨지 않는다(consider_*_key 가 pop 후 재조회는 get→None no-op).
-    #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection). 둘 다 session
-    #    무관(보호 경로).
+    #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection). 둘 다
+    #    관리 창(거래일 09:00-15:40) 안에서만 돈다(SH-10 — 이 함수 최상단 manage_session_open 조기
+    #    반환. 세션 **내**에서는 시각 게이트 없음 = 보호 경로 불변식 유지).
     # ③-b F-1(v3-safety MAJOR 수정): news_monitor.check 는 **심볼당 stateful interval-gate**(_last_attempt)
     # 라 같은 틱에 setup(key)별로 재호출하면 첫 호출이 앵커를 갱신해 2번째 호출부터 elapsed=0 < interval →
     # None(no_data) — 공존 setup 이 악재 종목을 계속 보유한다(첫 순회 setup 만 청산·최대 다음 interval 까지
@@ -2352,6 +2497,35 @@ _RELOAD_FAILURE_ALERT_THRESHOLD = 3
 # transient는 그 패스만 skip+재시도(self-heal), 지속 실패(>= threshold 연속)만 Telegram 에스컬레이션.
 _PASS_FAILURE_ALERT_THRESHOLD = 3
 
+# 절전(off-session idle) 중 heartbeat 스탬프 슬라이스(초). 절전 tick(기본 120s)을 통째로 자면
+# heartbeat 나이가 표면 liveness 임계(surface_export._HEARTBEAT_ALIVE_MAX_AGE_SEC = 90s)와 체커
+# 임계(heartbeat_check 180s)를 넘겨 "봇 응답 없음" **오탐**이 난다. 그래서 절전 대기를 이 길이로
+# 쪼개고 사이마다 heartbeat 만 찍는다 — KIS 콜·판정·파일 파싱은 여전히 0(진짜 절전).
+# 활성 국면의 base tick(≈2s)은 이 값보다 짧아 슬라이스가 1회로 떨어진다(현행 sleep 호출 패턴 불변).
+_IDLE_HEARTBEAT_SLICE_SEC = 30.0
+
+
+def _sleep_between_passes(
+    total_sec: float,
+    *,
+    sleep_fn: Callable[[float], None],
+    heartbeat: Callable[[int, str], None] | None,
+    tick: int,
+    slice_sec: float | None,
+) -> None:
+    """패스 사이 대기. ``slice_sec`` 이 None(절전 미배선)이면 기존과 동일한 단일 ``sleep_fn`` 호출이고,
+    주어지면 그 길이로 쪼개 슬라이스마다 heartbeat 를 찍는다(절전 tick 의 liveness 오탐 차단)."""
+    remaining = float(total_sec)
+    if slice_sec is None or remaining <= slice_sec:
+        sleep_fn(remaining)
+        return
+    while remaining > 0.0:
+        chunk = min(remaining, slice_sec)
+        sleep_fn(chunk)
+        remaining -= chunk
+        if remaining > 0.0:
+            safe_fire(heartbeat, tick, "running", logger=log)
+
 
 def run_observe_loop(
     runtime: LiveRuntime,
@@ -2387,6 +2561,8 @@ def run_observe_loop(
     retest_tol_pct: float = 0.5,
     retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
     retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
+    idle_plan_fn: Callable[[datetime], IdlePlan] | None = None,
+    idle_tick_sec: float = DEFAULT_IDLE_TICK_SEC,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -2426,6 +2602,13 @@ def run_observe_loop(
     ``max_runtime_sec`` (when set) stops the loop once that many wall-clock seconds elapse (measured on
     ``mono_fn``), bounding a launchd run deterministically regardless of per-pass KIS latency — safer
     than ``max_passes`` whose wall-clock length swings with how long each poll batch takes.
+
+    세션 인지 절전(owner 2026-08-01): ``idle_plan_fn`` 이 주입되면 **패스 사이 간격만** 국면에 따라
+    바뀐다 — KR 세션 창이면 ``interval_sec`` 그대로, 닫혀 있으면 ``idle_tick_sec``(다음 세션 경계까지
+    단축). 패스 자체의 로직(진입 게이트·리스크·kill/pause 재읽기·EXIT·관리 판정)은 **한 줄도 바뀌지
+    않는다** — 시세가 고정된 장외에 같은 판정을 9초마다 반복하던 것을 주기로만 줄이는 것이라
+    kill/pause/청산 마커 반응성은 절전 tick 안에서 그대로 보장된다. ``None`` = 현행 케이던스
+    (byte-identical).
     """
     reports: list[ObserveReport] = []
     cache = _ShowAllCache()
@@ -2433,6 +2616,7 @@ def run_observe_loop(
     n = 0
     consecutive_load_failures = 0  # P1-5 (AC-7): sustained candidate-reload-failure escalation counter
     consecutive_pass_failures = 0  # P1-6: sustained observe-pass(KIS read)-failure escalation counter
+    idle_logger = IdleModeLogger("observe", log)  # 절전 진입/해제 1줄씩(매 tick 로깅 금지)
     # P1-6 (Codex LOW): 루프 ENTRY에서 liveness heartbeat 1회 — 첫 패스에서(per-pass stamp 전) 크래시해도
     # "running" stamp가 남아 stale→체커 경보로 검출(first-pass 사각 폐쇄). None heartbeat는 safe_fire no-op.
     safe_fire(heartbeat, 0, "running", logger=log)
@@ -2467,20 +2651,11 @@ def run_observe_loop(
         #    raise 안 함·poison-loop 방지 best-effort-once). 집행 = shadow_book 반사실 청산
         #    (MANUAL_OVERRIDE — 알파 코호트 제외라 측정 무오염). 발주 경로 무접촉(shadow 전용·
         #    live order_loop 드레인은 별도 잔여 — 현재 라이브 잠김).
-        if control_requests is not None and shadow_book is not None:
-            def _handle_control(payload: dict, *, _now: datetime = wall_now) -> None:
-                # _now 기본값 바인딩 = B023(루프 변수 늦은 바인딩) 차단 — 이 패스의 시각으로 고정.
-                if payload.get("action") != "manual_exit":
-                    log.warning("control_request_unknown_action",
-                                extra={"action": str(payload.get("action"))})
-                    return
-                sym = str(payload.get("symbol") or "").strip()
-                if not sym:
-                    return
-                shadow_book.consider_operator_exit(
-                    sym, now=_now, reason_note=str(payload.get("reason") or ""),
-                )
-            consume_requests(control_requests, _handle_control)
+        # SH-10: 장외(주말·휴장·야간)에는 드레인 자체를 미룬다 — 마커를 소비하지 않고 남긴다
+        # (표면에는 pending_control_requests 로 계속 보임). 장외 즉시 집행은 동결 가격 합성 체결 = 날조.
+        if (control_requests is not None and shadow_book is not None
+                and _shadow_manage_session_open(obs, wall_now)):
+            _drain_operator_exits(control_requests, shadow_book, obs, wall_now)
         active_candidates = tuple(
             c for c in source
             if c.expires_at is None or not is_expired(c.expires_at, wall_now)
@@ -2581,7 +2756,21 @@ def run_observe_loop(
         safe_fire(heartbeat, n, "running", logger=log)
         if max_passes is not None and n >= max_passes:
             break
-        sleep_fn(interval_sec)
+        wait_sec = interval_sec
+        if idle_plan_fn is not None:
+            try:
+                plan = idle_plan_fn(now_fn())
+                wait_sec = plan.wait_seconds(active=interval_sec, idle=idle_tick_sec)
+                idle_logger.observe(plan, tick_seconds=wait_sec)
+            except Exception as exc:  # 절전 판정 실패가 관측 루프를 죽이면 본말전도 —
+                # 활성 케이던스로 폴백(안전 방향: 더 자주 본다)하고 사유를 남긴다(조용한 폴백 금지).
+                wait_sec = interval_sec
+                log.warning("idle_plan_failed", extra={"error": repr(exc)})
+        _sleep_between_passes(
+            wait_sec, sleep_fn=sleep_fn, heartbeat=heartbeat, tick=n,
+            # 절전 배선이 없으면 슬라이스도 없다(대기 호출 패턴 byte-identical).
+            slice_sec=_IDLE_HEARTBEAT_SLICE_SEC if idle_plan_fn is not None else None,
+        )
     # Clean exit (max_passes / max_runtime) — stamp "stopped" so the checker treats it as intentional
     # (a crash skips this, leaving "running" to go stale → alert). Never in a finally (would mask a crash).
     safe_fire(heartbeat, n, "stopped", logger=log)
@@ -2626,6 +2815,7 @@ class ScenarioQueueReloader:
         store: ScenarioQueueStore | None = None,
         records_fn: Callable[[], list[ScenarioRecord]] | None = None,
         watchlist_store: WatchlistCurationStore | None = None,
+        cohort_gate: Callable[[str, str | None, str | None, datetime], bool] | None = None,
     ) -> None:
         self._store = store or ScenarioQueueStore(
             scenario_queue_path(resolve_state_dir(settings))
@@ -2679,6 +2869,8 @@ class ScenarioQueueReloader:
         # so the consumer's ``select_primary_playbook(candidate…)`` key hits the primary record; a
         # SECONDARY setup (a different playbook) misses → unmapped → 기존 거동 유지 + debug 로그 (D3).
         self._side_map: dict[tuple[str, str], str] = {}
+        self._identity_map: dict[tuple[str, str], tuple[str, str | None, str | None]] = {}
+        self._cohort_gate = cohort_gate
         # EB-7: WaitBetter 세션 상태(rvol_peak·band_entered_at). 재시작 리셋 = 정직 fail-open.
         self._wait_feature_state: dict[str, object] = {}
         # W1-C1 SA-2: state_for 틱-스코프 memoize — (symbol, playbook)→state 전체 스냅샷을 틱당 1회
@@ -2687,6 +2879,11 @@ class ScenarioQueueReloader:
         # void_orphan_entry)가 이 캐시를 무효화(None)한다 → 다음 state_for 가 최신 store 를 1회 재로드.
         # None = 미로드(첫 state_for 가 lazy 로드). read 오류 시 state_for 가 fail-open(None) 유지.
         self._state_map_cache: dict[tuple[str, str], ScenarioState] | None = None
+
+    @property
+    def state_dir(self) -> Path:
+        """State root shared by scenario queue and scenario evaluation ledger."""
+        return self._store.path.parent
 
 
     def watching_symbols(self) -> list[str]:
@@ -2750,6 +2947,9 @@ class ScenarioQueueReloader:
             # 두 키로** 등록해 어느 축으로 와도 같은 scenario_id 로 해석한다(서로소라 충돌 0·leg2 호출부
             # 무변경). strategy_id = resolve_strategy(playbook).strategy_id.
             side_map: dict[tuple[str, str], str] = {}
+            identity_map: dict[
+                tuple[str, str], tuple[str, str | None, str | None]
+            ] = {}
             for r in self._store.records_fireable():
                 spec = resolve_strategy(r.playbook) if r.playbook else None
                 axes = [r.playbook] + ([spec.strategy_id] if spec is not None else [])
@@ -2763,7 +2963,11 @@ class ScenarioQueueReloader:
                         )
                         continue
                     side_map[key] = r.scenario_id
+                    identity_map[key] = (
+                        r.scenario_id, r.scenario_revision, r.match_set_id,
+                    )
             self._side_map = side_map
+            self._identity_map = identity_map
             self._signature = sig
             self._loaded = True
             self._last_load_failed = False  # P1-5: a good load clears the failure flag (re-arms)
@@ -2839,7 +3043,16 @@ class ScenarioQueueReloader:
         sid = self.scenario_id_for(symbol, playbook)
         if sid is None:
             log.debug("scenario_entry_unmapped", extra={"symbol": symbol, "playbook": playbook})
-            return True  # 큐 무관 후보 — 기존 거동 유지(결정불변)
+            return self._cohort_gate is None  # exact ARM 채택 시 unmapped/secondary는 fail-closed
+        identity = self._identity_map.get((symbol, playbook)) if playbook is not None else None
+        if self._cohort_gate is not None and (
+            identity is None or not self._cohort_gate(*identity, now)
+        ):
+            log.warning(
+                "scenario_entry_not_in_armed_cohort",
+                extra={"symbol": symbol, "scenario_id": sid, "leg": leg},
+            )
+            return False
         try:
             # ⚠️ SH-8.19b(2026-07-22): leg 별로 fire 前 상태가 다르다. leg1 은 pre-position 이라
             # ``mark_triggered`` 로 TRIGGERED 를 만든 뒤 ``record_fire(LEG1)``(record_fire 가 TRIGGERED
@@ -3037,7 +3250,7 @@ class ScenarioQueueReloader:
         # ABORTED 를 생산하지 않음(EXPIRED 만·D1/D2)이라 수집 대상 아님.
         _transitions: list[ScenarioTransition] = []
         try:
-            self._store.advance_all(mark_fn, now=now)
+            _transitions.extend(self._store.advance_all(mark_fn, now=now))
             # P-RS-3 pre-entry: 당일 구조(day/vwap)로 WATCH 좌표 재작성/ABORT(발주 0).
             # 스윙 일봉 패턴은 scan re-enqueue 가 주 경로 — 여기선 wait_ctx 가용 스칼라만.
             try:
@@ -3199,6 +3412,13 @@ class ScenarioQueueReloader:
         except (ScenarioStoreError, OSError) as exc:
             log.warning("scenario_advance_failed", extra={"error": str(exc)[:200]})
         finally:
+            if _transitions:
+                from trade.application.nominate_candidate import apply_scenario_queue_transitions
+
+                try:
+                    apply_scenario_queue_transitions(self.state_dir, _transitions)
+                except (OSError, ValueError):
+                    log.warning("scenario_evaluation_transition_sync_failed", exc_info=True)
             # W7-2: 무효화된 셋업의 심볼을 워치리스트에서 강등(fail-soft). early-return(band off)·
             # 예외 경로에서도 이번 pass 의 retest/preentry abort 를 반영하도록 finally 에서 처리한다.
             self._demote_watchlist_on_abort(_transitions, now=now)
@@ -3478,12 +3698,20 @@ def main(argv: list[str] | None = None) -> None:
     # would pin observe to the 09:00 snapshot for 6.5h (ignoring rescans, observing expired scans) and
     # contaminate observation_history / the RG-M1 substrate. The reloader rehydrates the queue only on
     # a file change (cheap stat() otherwise) and run_observe_loop drops expired candidates each pass.
-    candidate_reloader = ScenarioQueueReloader(settings)
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    from trade.infra.runtime.control_requests import entry_cohort_allows
+
+    candidate_reloader = ScenarioQueueReloader(
+        settings,
+        cohort_gate=lambda sid, revision, match_set, now: entry_cohort_allows(
+            state_root, scenario_id=sid, scenario_revision=revision,
+            match_set_id=match_set, now_utc=now.isoformat(),
+        ),
+    )
     # Bridge the observation to the dashboard: project each pass into DashboardState and write the
     # ROOT DATA_STATE_DIR/dashboard.json (NOT the mode partition — the dashboard reads the root, same
     # as the orchestrator's write_dashboard). This lights up the live '트레이딩 루프 실시간' panel with
     # the per-candidate judgment/state/blocks instead of leaving it blank (the data was log-only).
-    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     dashboard_path = Path(state_root) / "dashboard.json"
     # 2.6-⑥ kill-switch 파일(order_loop 과 동일 경로·구성). 매 패스 read_active(fail-safe) 로 재읽기 — 같은
     # 파일을 order_loop/discord/operator 가 공유. observe(shadow)도 kill 을 관측해 대시보드 표시 + 진입 게이트 반영.
@@ -3569,6 +3797,15 @@ def main(argv: list[str] | None = None) -> None:
         try:
             # 워치 스윕 마크 병합(장중 저주기 관측) — 후보/감시 마크가 더 신선하므로 나중에 덮게 병합.
             marks = dict(watch_sweeper.marks()) if watch_sweeper is not None else {}
+            # KP-3d: 포폴 목표·core 보유 심볼(스캔 후보가 아닐 수 있다) — 이 union 이 없으면 core
+            # 적립 집행이 매일 no_live_mark 로 전멸한다. 아래 후보/시나리오 마크가 더 신선하므로
+            # **먼저** 병합해 겹치면 그쪽이 덮게 둔다(60초 폴 캐시 · portfolio_marks 참조).
+            marks.update(portfolio_marks(
+                obs,
+                ledger_dir=runtime.partition.log_dir.parent,
+                mode=runtime.partition.mode.value,
+                now_iso=now,
+            ))
             # 시나리오 감시 마크(항상-폴) — 후보 마크보다 먼저 병합(겹치면 후보 최신값이 덮음).
             marks.update({
                 sym: {"price": float(px), "at": now}
@@ -3629,6 +3866,9 @@ def main(argv: list[str] | None = None) -> None:
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)
         run_id=runtime.run_id,
         risk_budget_krw=shadow_sizing.risk_budget_krw,
+        # SH-10: 관리·청산 세션 게이트의 휴장 달력 — obs 의 entry 게이트와 같은 KrTradingCalendar 를
+        # 공유(휴장 판정 이원화 금지). observe_loop 호출자 게이트와 2겹 방어.
+        trading_calendar=obs.trading_calendar,
         # R1(owner 2026-07-19): 자본-보존 한도(daily/DD) = record 기본(would-have-halted 측정만·관측
         # 무절단). enforce 로 되돌리려면 env SHADOW_CAPITAL_HALT_MODE=enforce.
         capital_halt_mode=(settings.get("SHADOW_CAPITAL_HALT_MODE", "record") or "record").strip().lower(),
@@ -3747,11 +3987,19 @@ def main(argv: list[str] | None = None) -> None:
         except Exception as exc:  # a calm notification must never propagate into the observe loop
             log.error("shadow_transition_notify_failed", extra={"error": type(exc).__name__})
 
+    # 세션 인지 절전(owner 2026-08-01 "주말에는 계속 실시간 데이터 안가져와도되는거 아니야?"):
+    # KR 세션이 닫힌 동안 패스 **간격만** 늘린다(로직 무접촉). 휴장일 판정은 이미 조립된 거래일
+    # 캘린더(obs.trading_calendar — KIS·day-cached·모름이면 요일 폴백)를 재사용한다(이원화 0).
+    idle_plan_fn = load_idle_policy(settings, kr_calendar=obs.trading_calendar)
+    idle_tick_sec = load_idle_tick_sec(settings, floor=args.interval)
+
     run_observe_loop(
         runtime,
         obs,
         max_passes=args.max_passes,
         interval_sec=args.interval,
+        idle_plan_fn=idle_plan_fn,
+        idle_tick_sec=idle_tick_sec,
         dashboard_sink=_write_dashboard,
         notify_transition=_notify_shadow_transition,  # R7-D1: shadow 전이 → [SHADOW] Telegram push
         scheduler=scheduler,

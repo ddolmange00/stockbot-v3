@@ -177,13 +177,19 @@ def run_us_scan(
     phase = us_phase(now, calendar)
     summary.phase = str(phase)
     summary.scan_mode = _PHASE_TO_SCAN_MODE[phase]
-    summary.trading_date = market_trading_date("US", now)
 
     latest_completed = latest_completed_session(now, calendar)
     if latest_completed is None:
         summary.drop_reasons["no_completed_session_in_window"] += 1
         logger.warning("us_scan aborted: no completed US session in lookback window")
         return summary
+    # 열린 거래일의 PRE/REGULAR/AFTER 스캔은 오늘 행동할 후보라 오늘 날짜를 쓴다. CLOSED는 휴일·주말
+    # catch-up일 수 있으므로 현재 달력일을 쓰면 완료봉(직전 거래일)과 파일 날짜가 갈라진다.
+    summary.trading_date = (
+        latest_completed.isoformat()
+        if phase is UsSessionPhase.CLOSED
+        else market_trading_date("US", now)
+    )
 
     universe = load_universe()
     summary.universe_size = len(universe.symbols)

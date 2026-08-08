@@ -35,9 +35,9 @@ from trade.shared.contracts.trade_journal import (
 
 from dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME, ShadowPerfReader
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN = "counterfactual-20260627010000-ab12"
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN = "counterfactual-20260626010000-ab12"
 
 
 def _cand(symbol="005930", *, stop=70000.0, playbook="INTRADAY_ORB") -> CandidateItem:
@@ -138,7 +138,7 @@ def test_orphan_close_reaches_promotion_integrity_reason(tmp_path):
         event_id="orphan-close-1",
         event_type=TradeEventType.TRADE_CLOSED,
         trade_id="orphan-trade",
-        ts="2026-06-27T02:00:00+00:00",
+        ts="2026-06-26T02:00:00+00:00",
         payload=ClosedOutcome(
             exit_reason=ExitReason.UNKNOWN_RECONCILED_EXIT,
             exit_tier=ExitTier.FINAL,
@@ -169,12 +169,12 @@ def test_deny_write_failure_reaches_promotion_integrity_reason(tmp_path, monkeyp
     )
     ledger.record(build_deny_record(
         symbol="005930",
-        trading_date="2026-06-27",
+        trading_date="2026-06-26",
         source="shadow",
         action="BLOCK",
         reason="heat",
         hard_block="heat",
-        at_utc="2026-06-27T01:00:00+00:00",
+        at_utc="2026-06-26T01:00:00+00:00",
     ))
 
     report = _reader(tmp_path).state()["promotion_report"]
@@ -192,12 +192,12 @@ def test_promotion_report_consumes_partition_availability_authority(tmp_path):
         AvailabilitySessionAuthority(
             authority="verified-test-schedule",
             complete=True,
-            coverage_start="2026-06-27",
-            coverage_end="2026-06-27",
+            coverage_start="2026-06-26",
+            coverage_end="2026-06-26",
             closed_dates=(),
             sessions=(
                 AvailabilitySession(
-                    session_date="2026-06-27",
+                    session_date="2026-06-26",
                     open_at_utc=_NOW.isoformat(),
                     close_at_utc=(_NOW.replace(minute=1)).isoformat(),
                 ),
@@ -252,7 +252,7 @@ def test_win_trade_and_pnl_series(tmp_path):
     assert k["win_rate"] == 1.0  # gross>0
     series = st["pnl_series"]
     assert len(series) == 1
-    assert series[0]["date"] == "2026-06-27"
+    assert series[0]["date"] == "2026-06-26"
     assert series[0]["realized_gross_krw"] == pytest.approx(47000.0)
     assert series[0]["cumulative_gross_krw"] == pytest.approx(47000.0)
 
@@ -370,7 +370,7 @@ def test_growth_single_loss_trade(tmp_path):
     g = _reader(tmp_path).state()["growth"]
     assert g["window"] == 20 and g["n"] == 1
     tr = g["trades"][0]
-    assert tr["i"] == 1 and tr["date"] == "2026-06-27"
+    assert tr["i"] == 1 and tr["date"] == "2026-06-26"
     assert tr["gross_r"] == pytest.approx(-1.5)
     assert tr["cum_r"] == pytest.approx(-1.5)
     assert tr["rolling_r"] == pytest.approx(-1.5)
@@ -457,10 +457,10 @@ def test_reads_dated_partition(tmp_path):
     """D4: shadow writer 가 날짜파티션(trade_events-<date>.jsonl)에 쓰면 대시보드 reader 가 span-glob 으로 픽업."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
-    assert (log_dir / "trade_events-2026-06-27.jsonl").exists()
+    assert (log_dir / "trade_events-2026-06-26.jsonl").exists()
     assert not (log_dir / "trade_events.jsonl").exists()  # legacy 미생성
     st = _reader(tmp_path).state()
     assert st["available"] is True
@@ -476,7 +476,7 @@ def test_spans_legacy_and_dated(tmp_path):
     legacy_book = ShadowBook(log_dir, run_id=_RUN, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     legacy_book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)
     # dated: 다른 종목 trade
-    dated = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    dated = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     dated.consider_entry(_cand("000660"), _snap("000660", price=72000.0), would_trigger=True, now=_NOW)
     dated.consider_manage("000660", _snap("000660", price=69000.0), now=_NOW)
     st = _reader(tmp_path).state()
@@ -487,10 +487,175 @@ def test_corrupt_line_in_dated_partition_tolerated(tmp_path):
     """대시보드는 라이브 UI — 날짜파티션의 손상 라인이 패널을 500 으로 죽이지 않고 honest-skip(cohort 의 raise 와 대비)."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
-    path = log_dir / "trade_events-2026-06-27.jsonl"
+    path = log_dir / "trade_events-2026-06-26.jsonl"
     path.write_text(path.read_text() + "{not valid json\n", encoding="utf-8")
     st = _reader(tmp_path).state()  # raise 하지 않음
     assert st["kpis"]["n_closed"] == 1
+
+
+# ═══ KP-4.3 성과 심화 — 비용 분해 · 종목 기여 · 비율(Sortino/Calmar/PSR) ══════════════
+# 전부 "청산 시 영속된 값 직독 + 기존 R 표본 재사용"이고 화면이 새 비용·손익을 만들지 않는다.
+def test_cost_breakdown_sums_persisted_attribution(tmp_path):
+    """비용 분해 = 원장 PnlAttribution 자식 필드 합산. 항등식(gross - 비용합 = net)이 성립해야 한다."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # 손실 청산
+    cb = _reader(tmp_path).state()["cost_breakdown"]
+    assert cb["n_closed"] == 1 and cb["n_costed"] == 1 and cb["n_missing"] == 0
+    assert cb["complete"] is True
+    # 원장 영속값(test_closed_loss_trade_aggregated 와 같은 trade): gross -150000 · net -157957.5
+    assert cb["gross_krw"] == pytest.approx(-150000.0)
+    assert cb["net_krw"] == pytest.approx(-157957.5)
+    assert cb["cost_total_krw"] == pytest.approx(7957.5)
+    assert cb["commission_krw"] > 0.0 and cb["tax_krw"] > 0.0
+    assert cb["surtax_krw"] == 0.0          # 농특세는 거래세율에 번들 — 실제 0(누락 아님)
+    assert cb["commission_krw"] + cb["tax_krw"] + cb["surtax_krw"] == pytest.approx(
+        cb["cost_total_krw"]
+    )
+    assert cb["identity_ok"] is True and abs(cb["identity_gap_krw"]) < 0.01
+    assert cb["cost_per_trade_krw"] == pytest.approx(7957.5)
+    # 워터폴 행: gross → 차감 3행(음수) → net
+    kinds = [r["kind"] for r in cb["rows"]]
+    assert kinds == ["OPENING", "DELTA", "DELTA", "DELTA", "CLOSING"]
+    assert cb["rows"][0]["amount_krw"] == pytest.approx(-150000.0)
+    assert cb["rows"][-1]["amount_krw"] == pytest.approx(-157957.5)
+    assert all(r["amount_krw"] <= 0.0 for r in cb["rows"][1:4])   # 차감은 음수(또는 0)
+    # 슬리피지는 만들어 내지 않는다 — 값 대신 사유와 필요한 producer 를 싣는다.
+    assert cb["slippage_krw"] is None
+    assert "shadow_lifecycle" in cb["slippage_blank_reason"]
+
+
+def test_cost_breakdown_offline_is_blank_not_zero(tmp_path):
+    """청산 0건 → 0 원 비용이 아니라 사유. 키 뼈대는 유지(화면 형상 drift 금지)."""
+    cb = _reader(tmp_path).state()["cost_breakdown"]
+    assert cb["n_closed"] == 0 and cb["n_costed"] == 0 and cb["complete"] is False
+    assert cb["gross_krw"] is None and cb["net_krw"] is None and cb["cost_total_krw"] is None
+    assert cb["rows"] == []
+    assert "청산 표본 0건" in cb["blank_reason"]
+    assert cb["slippage_krw"] is None and cb["slippage_blank_reason"]
+
+
+def test_cost_breakdown_excludes_legacy_record_without_costs(tmp_path):
+    """비용 필드가 없는 구형 청산은 합계에서 빼고 그 건수를 드러낸다(부분 집계를 전체인 척 금지)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    real = load_shadow_closed_trades(tmp_path / "counterfactual")[0]
+    stripped = _dc.replace(
+        real,
+        outcome=_dc.replace(real.outcome, pnl=_dc.replace(real.outcome.pnl, commission_krw=None)),
+    )
+    cb = _reader(tmp_path)._cost_breakdown([real, stripped])
+    assert cb["n_closed"] == 2 and cb["n_costed"] == 1 and cb["n_missing"] == 1
+    assert cb["complete"] is False
+    assert cb["gross_krw"] == pytest.approx(-150000.0)   # 정상 1건만 합산
+
+
+def test_by_symbol_contribution_sorted_and_labelled(tmp_path):
+    """종목별 기여 = 금액 기준 내림차순 + basis 라벨. 통계는 by_archetype 과 같은 SSOT."""
+    _log_dir, book = _partition(tmp_path)
+    # 005930: tp1 부분익절 후 본전 스톱 → gross +47000(승)
+    book.consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap("005930", price=74500.0), now=_NOW)
+    book.consider_manage("005930", _snap("005930", price=71900.0), now=_NOW)
+    # 000660: 스톱 청산 → gross -150000(패)
+    book.consider_entry(_cand("000660", stop=50000.0), _snap("000660", price=52000.0),
+                        would_trigger=True, now=_NOW)
+    book.consider_manage("000660", _snap("000660", price=49000.0), now=_NOW)
+    st = _reader(tmp_path).state()
+    rows = st["by_symbol"]
+    assert [r["symbol"] for r in rows] == ["005930", "000660"]   # 기여 내림차순
+    assert all(r["basis"] == "NET" for r in rows)                # net 완전 → net 기준
+    assert rows[0]["contribution_krw"] == rows[0]["total_net_krw"]
+    assert rows[0]["contribution_krw"] > 0.0 > rows[1]["contribution_krw"]
+    assert rows[0]["n"] == 1 and rows[1]["n"] == 1
+    assert rows[0]["name"] == "005930"          # resolver 없으면 코드 폴백(_attach_names)
+    # 축만 다르고 집계 규약은 동일 — 총합이 KPI 와 일치
+    assert sum(r["total_net_krw"] for r in rows) == pytest.approx(st["kpis"]["total_net_krw"])
+
+
+def test_by_symbol_falls_back_to_gross_when_net_incomplete(tmp_path):
+    """net 전역 게이트가 False 면 기여도 gross 기준으로 내려가고 라벨이 그 사실을 말한다."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    real = load_shadow_closed_trades(tmp_path / "counterfactual")[0]
+    legacy = _dc.replace(
+        real,
+        outcome=_dc.replace(
+            real.outcome,
+            pnl=_dc.replace(real.outcome.pnl, realized_net_pnl_krw=None, realized_r_multiple=None),
+        ),
+    )
+    rows = _reader(tmp_path)._by_symbol([real, legacy], False)
+    assert rows[0]["basis"] == "GROSS"
+    assert rows[0]["contribution_krw"] == rows[0]["total_gross_krw"]
+    assert rows[0]["total_net_krw"] is None      # 부분 net 은 어느 표면에도 새지 않는다
+
+
+def test_by_symbol_empty_offline(tmp_path):
+    assert _reader(tmp_path).state()["by_symbol"] == []
+
+
+def test_downside_deviation_denominator_is_all_observations(tmp_path):
+    """Sortino 분모 규약 락: TDD 분모 = 전 관측 수(하방 관측 수 아님).
+
+    하방 관측만으로 나누면 손실이 드물수록 비율이 폭증해 얇은 표본에서 거짓 우수 신호가 된다.
+    """
+    from dashboard.shadow_perf_reader import _downside_deviation
+
+    # [+1, -1] → sqrt((0 + 1)/2) = 0.7071  (하방-only 분모였다면 1.0)
+    assert _downside_deviation([1.0, -1.0]) == pytest.approx(0.70710678, rel=1e-6)
+    assert _downside_deviation([1.0, 2.0]) is None      # 하방 0 → 분모 없음(무한대 금지)
+    assert _downside_deviation([-1.0]) is None          # 표본 1건
+
+
+def test_risk_ratios_thin_sample_and_dsr_blank(tmp_path):
+    """비율은 표본 수와 함께 나오고, DSR 은 입력 부재 사유를 싣는다(값을 지어내지 않는다)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)   # gross R = -1.5
+    rr = _reader(tmp_path).state()["risk_ratios"]
+    assert rr["basis"] == "PER_TRADE_R"
+    assert rr["n"] == 1 and rr["min_sample"] == 20 and rr["thin_sample"] is True
+    # n<2 → Sharpe·Sortino 산출 불가(사유 동봉), Calmar 는 R 곡선으로 산출 가능
+    assert rr["sharpe_per_trade"] is None and rr["sortino_r"] is None
+    assert "표본 1건" in rr["sortino_blank_reason"]
+    assert rr["cum_r"] == pytest.approx(-1.5) and rr["max_drawdown_r"] == pytest.approx(-1.5)
+    assert rr["calmar_r"] == pytest.approx(-1.0)
+    assert rr["psr"] is None and rr["psr_blank_reason"]
+    assert rr["deflated_sharpe"] is None
+    assert "n_trials" in rr["deflated_sharpe_blank_reason"]
+    assert "backtest_overfitting_runner" in rr["deflated_sharpe_blank_reason"]
+
+
+def test_risk_ratios_sortino_blank_when_no_downside(tmp_path):
+    """전승 표본 → 하방편차 0 → Sortino 는 무한대가 아니라 None + 사유."""
+    _log_dir, book = _partition(tmp_path)
+    for symbol, entry, stop, tp1, back in (
+        ("005930", 72000.0, 70000.0, 74500.0, 71900.0),
+        ("000660", 52000.0, 50000.0, 54500.0, 51900.0),
+    ):
+        book.consider_entry(_cand(symbol, stop=stop), _snap(symbol, price=entry),
+                            would_trigger=True, now=_NOW)
+        book.consider_manage(symbol, _snap(symbol, price=tp1), now=_NOW)
+        book.consider_manage(symbol, _snap(symbol, price=back), now=_NOW)
+    st = _reader(tmp_path).state()
+    assert st["kpis"]["n_closed"] == 2 and st["kpis"]["win_rate"] == 1.0
+    rr = st["risk_ratios"]
+    assert rr["n"] == 2
+    assert rr["downside_deviation_r"] is None
+    assert rr["sortino_r"] is None
+    assert "하방 관측 0건" in rr["sortino_blank_reason"]
+    # 낙폭 0(고점 갱신만) → Calmar 분모 없음. 무한대를 만들지 않는다.
+    assert rr["calmar_r"] is None and "낙폭 0" in rr["calmar_blank_reason"]
+
+
+def test_risk_ratios_offline_keeps_skeleton(tmp_path):
+    rr = _reader(tmp_path).state()["risk_ratios"]
+    assert rr["n"] == 0 and rr["thin_sample"] is False
+    assert rr["sortino_r"] is None and rr["calmar_r"] is None and rr["psr"] is None
+    assert rr["deflated_sharpe_blank_reason"]

@@ -1,0 +1,24 @@
+ STOCK DESK  │  AUTO  │  STALE  │  SHADOW  │  마지막 snapshot이 336초 전입니다.           
+ 1 HOME    2 BRIEFING    3 DISCOVER    4 WATCHLIST   [5 AUTO]   6 POSITIONS    7 LAB    8…
+──────────────────────────────────────────────────────────────────────────────────────────
+AUTO  0건  선택 0/0                                                                       
+표시할 정본 데이터가 없습니다.                                                            
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+Enter 자동매매상세  D 종목분석  S 선택시나리오  P 연결포지션  C 차트  M cohort ARM  │  ↑↓…

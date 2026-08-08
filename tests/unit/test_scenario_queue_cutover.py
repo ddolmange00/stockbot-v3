@@ -327,6 +327,25 @@ def test_fire_entry_first_fire_commits_entered_before_return(tmp_path):
     assert reloaded[0].fired_legs == ("leg1",)
 
 
+def test_fire_entry_exact_cohort_gate_blocks_before_fire_marker(tmp_path):
+    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    rec = store.enqueue(
+        scenarios_from_candidates([_holding_candidate("000660")])[0], now=_NOW,
+    )
+    seen = []
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    reloader = ScenarioQueueReloader(
+        settings, cohort_gate=lambda sid, revision, match_set, now: (
+            seen.append((sid, revision, match_set, now)) or False
+        ),
+    )
+    reloader.current()
+
+    assert reloader.fire_entry("000660", rec.playbook, "leg1", now=_NOW) is False
+    assert seen[0][:3] == (rec.scenario_id, rec.scenario_revision, rec.match_set_id)
+    assert store.active_records()[0].fired_legs == ()
+
+
 def test_fire_entry_refire_blocked_fail_closed(tmp_path):
     _store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
     pb = recs["000660"].playbook

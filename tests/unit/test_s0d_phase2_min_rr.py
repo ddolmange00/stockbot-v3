@@ -148,7 +148,7 @@ def test_chk_min_rr_ordered_after_stop_width():
 # ═══════════════════════════════════════ shadow 미러 (_min_rr_blocked = 동일 판정식)
 # 픽스처: sizer stop = 69500(R=2500) at entry 72000. rr = (target-72000)/2500. DAY min 2.0 → target<77000
 # 차단·>=77000 통과. stop-width 게이트는 넓게 열어(0.49) min-RR 만 격리(P0-4 suite 관행 동형).
-_SNOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_SNOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 
 
 def _shadow_cand(

@@ -1,0 +1,24 @@
+ STOCK DESK  │  POSITIONS  │  STALE  │  SHADOW  │  마지막 snapshot이 336초 전입니다.      
+ 1 HOME    2 BRIEFING    3 DISCOVER    4 WATCHLIST    5 AUTO   [6 POSITIONS]   7 LAB    8…
+──────────────────────────────────────────────────────────────────────────────────────────
+POSITIONS  0건  선택 0/0                                                                  
+표시할 정본 데이터가 없습니다.                                                            
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+                                                                                          
+Enter 포지션상세  T 거래영화  D 종목분석  S 원시나리오  C 차트  │  ↑↓ 이동  R 새로고침  Q…

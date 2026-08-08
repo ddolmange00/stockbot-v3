@@ -80,6 +80,15 @@ ABSENT 로 깎이는 반대 방향 오류**가 난다. → ①체크포인트는
 영속하고 alert/terminal receipt로 전달. 새 boot는 이전 boot의 availability input을 거부해 첫 reconcile
 전 UNKNOWN, 현재 boot reconcile 완료 후만 GOOD으로 승격한다. 잔여는 정규 개장 전체 구간 간격 분포다.
 
+## SH-9.4 — tech-debt 위생 툴 게이트 (S7 청산 · 큐 = `../PLAN.md` SH-9)
+
+- **배선 완료(2026-07-26)**: deep-review `audit` focus 렌즈(differential·variant_analysis·fp_check·
+  consumer_wiring·inert_claim)로 위생 감사의 **무의존 부분**을 집행. `.claude/workflows/deep-review.js`.
+- **잔여(owner 승인 게이트)**: 툴 기반 인벤토리 = `vulture`(dead-code)·`pip-audit`(의존 취약)·
+  `madge`(순환의존). **의존성 설치는 명시 승인 없이 금지**(`.claude/rules/security.md`) — 승인 시
+  `scripts/`에 S7 청산 게이트로 배선하고 "dead code 0" 를 선언이 아닌 툴 산출로 집행. aibrain
+  `ksimback/tech-debt-skill`(무라이선스 → 레시피만, 코드 재사용 금지).
+
 ## 완료 조건
 
 프로세스 내부 heartbeat가 아니라 외부 관측으로 생존을 판정하고, 장애 복구가 무한 재시작·중복 작업·

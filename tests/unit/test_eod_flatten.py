@@ -196,3 +196,31 @@ def test_eod_flatten_spread_aware_slippage(tmp_path):
     assert len(fill_prices) == 2
     assert min(fill_prices) < 71000.0  # 청산(매도·관측가 아래)
     assert max(fill_prices) >= 72000.0  # 진입(매수·관측가 위)
+
+
+def test_eod_carryover_day_position_flattened_next_session(tmp_path):
+    """SH-10 A1(safety 감사): flatten 창(15:19-15:40)을 러너 부재로 놓친 단타는 다음 세션 첫 priced
+    패스에서 컷오프 전이라도 그 세션 실가격으로 정리된다(오버나이트 carry 방치 금지). 당일 진입분은
+    종전대로 컷오프 전 무접촉·스윙은 이월이어도 무접촉."""
+    book = _book(tmp_path)
+    # 금 7/3 진입(창을 놓쳤다고 가정) — 월 7/6 10:00 KST 첫 패스.
+    fri_entry = datetime(2026, 7, 3, 5, 0, 0, tzinfo=UTC)
+    assert _enter(book, "005930", "INTRADAY_ORB", now=fri_entry)
+    assert _enter(book, "000660", "SWING_BREAKOUT", now=fri_entry)   # 스윙 대조군
+    mon_10am = datetime(2026, 7, 6, 1, 0, 0, tzinfo=UTC)
+    book.consider_eod(mon_10am, {"005930": _snap("005930", 71000.0), "000660": _snap("000660")})
+    assert not _has_pos(book, "005930")   # 이월 단타 = catch-up 정리
+    assert _has_pos(book, "000660")       # 스윙 무접촉
+    events = []
+    for path in trade_event_partition_paths(tmp_path):
+        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    closed = [e for e in events if e["event_type"] == "TRADE_CLOSED"]
+    assert closed and closed[-1]["payload"]["exit_reason"] == "SESSION_FORCED_FLAT"
+
+
+def test_eod_same_day_position_untouched_before_cutoff(tmp_path):
+    """당일 진입 단타는 컷오프(15:19) 전 무접촉 — catch-up 이 당일 관리를 침범하지 않는다."""
+    book = _book(tmp_path)
+    assert _enter(book, "005930", "INTRADAY_ORB")            # 7/6 14:00 진입
+    book.consider_eod(_PRE_NOW, {"005930": _snap("005930")})  # 7/6 15:10 — 아직
+    assert _has_pos(book, "005930")

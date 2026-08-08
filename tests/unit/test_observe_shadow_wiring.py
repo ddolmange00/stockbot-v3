@@ -578,6 +578,54 @@ def test_shadow_session_open_helper(tmp_path):
     assert _shadow_session_open(SimpleNamespace(trading_calendar=_Unknown()), _NOW) is True  # None=fail-soft
 
 
+def test_shadow_manage_session_open_helper():
+    """SH-10: 관리 게이트 = [09:00, 15:40) 창 ∧ 비휴장. 진입 게이트의 상위집합(마감 동시호가 포함)."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    from trade.infra.runtime.observe_loop import (
+        _shadow_manage_session_open,
+        _shadow_session_open,
+    )
+    no_cal = SimpleNamespace(trading_calendar=None)
+    kst = ZoneInfo("Asia/Seoul")
+    assert _shadow_manage_session_open(no_cal, _NOW) is True                # 평일 세션시간
+    # 실사고 시각: 월요일 00:01 KST(자정 롤오버) → 닫힘.
+    midnight = datetime(2026, 6, 29, 0, 1, tzinfo=kst)
+    assert _shadow_manage_session_open(no_cal, midnight) is False
+    sat = datetime(2026, 6, 27, 12, 0, tzinfo=kst)                          # 토요일
+    assert _shadow_manage_session_open(no_cal, sat) is False
+    # 마감 동시호가(15:25): 진입 게이트는 닫혀도 관리 게이트는 열림(세션 내 보호 무게이트 유지).
+    auction = datetime(2026, 6, 26, 15, 25, tzinfo=kst)
+    assert _shadow_session_open(no_cal, auction) is False
+    assert _shadow_manage_session_open(no_cal, auction) is True
+
+    class _Closed:
+        def is_open_day(self, d):
+            return False
+
+    assert _shadow_manage_session_open(SimpleNamespace(trading_calendar=_Closed()), _NOW) is False
+
+
+def test_run_shadow_step_offsession_is_fully_inert(tmp_path):
+    """SH-10: manage_session_open=False 면 step 전체가 무위 — 보유 청산·유령 거래일·신규 진입 전부 0.
+    (실사고: 자정 동결-가격 틱이 관리 패스를 태워 TIME_STOP 합성 체결을 만들었다.)"""
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    assert _has_pos(book, "000660")
+    seen_before = set(_pos(book, "000660").seen_trading_dates)
+    # 스톱 아래 가격조차 장외에선 무위(휴장 체결 날조 금지) + 신규 진입 후보도 무위.
+    _run_shadow_step(
+        book, [_cand(symbol="005930")], {"005930": _ev(symbol="005930")},
+        {"000660": _snap(price=1000.0), "005930": _snap(symbol="005930", price=72000.0)},
+        _NOW, session_open=False, manage_session_open=False,
+    )
+    assert _has_pos(book, "000660")                                  # 청산 없음
+    assert _pos(book, "000660").seen_trading_dates == seen_before    # 유령 거래일 없음
+    assert not _has_pos(book, "005930")                              # 신규 진입 없음
+
+
 # ============================================================ (D) D3 사다리 배선(_run_shadow_step plan 경로)
 def _sizer_book(tmp_path) -> ShadowBook:
     from trade.shared.quant.risk_sizer import SizingParams
@@ -673,3 +721,62 @@ def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
         # 후보에서 000660 을 뺀 채(빈 후보) observe_once → plan 심볼이 여전히 폴링됨.
         report = observe_once(rt, obs, candidates=[], shadow_book=book, now=_NOW)
     assert "000660" in report.snapshots  # force-poll(후보 아님에도 fresh price 확보)
+
+
+def test_drain_operator_exits_uses_fresh_snapshot(tmp_path):
+    """SH-10 적대검수 S2 수리: manual_exit 드레인은 집행 시점에 심볼을 실폴링해 그 가격으로
+    체결한다(last_seen=직전 세션 종가 폴백이 첫 패스 갭을 무시하는 것 차단). 폴 실패 시에는
+    last_seen 폴백(종전 거동)."""
+    import json as _json
+    from types import SimpleNamespace
+
+    from trade.infra.runtime.observe_loop import _drain_operator_exits
+
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    assert _has_pos(book, "000660")
+    book.consider_manage("000660", _snap(price=72000.0), now=_NOW)  # last_seen="금요일 종가" 역할
+    assert _pos(book, "000660").last_seen_price == 72000.0
+
+    req_dir = tmp_path / "requests"
+    req_dir.mkdir()
+    (req_dir / "manual_exit_000660.json").write_text(
+        _json.dumps({"action": "manual_exit", "symbol": "000660", "reason": "test"})
+    )
+
+    class _FreshFeed:  # 월요일 갭업 76000 을 반환하는 신선 폴
+        def get_snapshot(self, sym):
+            return _snap(symbol=sym, price=76000.0)
+
+    _drain_operator_exits(req_dir, book, SimpleNamespace(feed=_FreshFeed()), _NOW)
+    assert not _has_pos(book, "000660")           # 집행됨(마커 소비)
+    assert list(req_dir.glob("*.json")) == []
+    evs = [ln for p in tmp_path.glob("trade_events*.jsonl") for ln in p.read_text().splitlines()]
+    fills = [_json.loads(ln) for ln in evs if '"FILL"' in ln]
+    exit_fill = [f for f in fills if f["payload"].get("side") == "LONG" and f["ts"]][-1]
+    # 체결가 = 신선 폴가(76000) 기반(슬리피지 차감 가능) — 낡은 last_seen(72000) 아님.
+    assert exit_fill["payload"]["price_krw"] >= 75000.0, exit_fill["payload"]
+
+
+def test_drain_operator_exits_poll_failure_falls_back_to_last_seen(tmp_path):
+    import json as _json
+    from types import SimpleNamespace
+
+    from trade.infra.runtime.observe_loop import _drain_operator_exits
+
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("000660", _snap(price=71500.0), now=_NOW)  # last_seen 채움(관리 틱 소관)
+    assert _pos(book, "000660").last_seen_price == 71500.0
+    req_dir = tmp_path / "requests"
+    req_dir.mkdir()
+    (req_dir / "manual_exit_000660.json").write_text(
+        _json.dumps({"action": "manual_exit", "symbol": "000660", "reason": "test"})
+    )
+
+    class _BrokenFeed:
+        def get_snapshot(self, sym):
+            raise RuntimeError("quote down")
+
+    _drain_operator_exits(req_dir, book, SimpleNamespace(feed=_BrokenFeed()), _NOW)
+    assert not _has_pos(book, "000660")  # last_seen 폴백으로 집행(드레인이 죽지 않음)

@@ -56,7 +56,7 @@ def test_writer_appends_good_availability_only_for_current_manifest(tmp_path):
     import os
 
     from trade.infra.runtime.availability import AvailabilityInputs, write_availability_inputs
-    from trade.infra.runtime.runtime_manifest import write_runtime_running
+    from trade.infra.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
 
     write_runtime_running(
         tmp_path,
@@ -66,6 +66,7 @@ def test_writer_appends_good_availability_only_for_current_manifest(tmp_path):
         process_started_at_utc=_NOW.isoformat(),
         expected_loops=("observe",),
         expected_threads=("scan",),
+        identity=RuntimeIdentity("code", "config", "schema", "deps", "roster"),
     )
     quality_now = datetime.now(UTC)
     write_availability_inputs(
@@ -98,7 +99,7 @@ def test_writer_rejects_availability_inputs_owned_by_previous_boot(tmp_path):
     import os
 
     from trade.infra.runtime.availability import AvailabilityInputs, write_availability_inputs
-    from trade.infra.runtime.runtime_manifest import write_runtime_running
+    from trade.infra.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
 
     write_runtime_running(
         tmp_path,
@@ -108,6 +109,7 @@ def test_writer_rejects_availability_inputs_owned_by_previous_boot(tmp_path):
         process_started_at_utc=_NOW.isoformat(),
         expected_loops=("observe",),
         expected_threads=("scan",),
+        identity=RuntimeIdentity("code", "config", "schema", "deps", "roster"),
     )
     quality_now = datetime.now(UTC)
     write_availability_inputs(

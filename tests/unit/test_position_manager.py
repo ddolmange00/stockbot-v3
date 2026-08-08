@@ -77,6 +77,20 @@ def test_position_rejects_per_share_risk_mismatch():
         _pos(per_share_risk=900.0)
 
 
+def test_position_rejects_partial_originating_scenario_lineage():
+    with pytest.raises(PositionError, match="all present or all absent"):
+        _pos(originating_scenario_id="scenario-1")
+
+
+def test_position_accepts_complete_originating_scenario_lineage():
+    pos = _pos(
+        originating_scenario_id="scenario-1",
+        originating_scenario_revision="scenario.rev1",
+        bar_revision="bars_aaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    assert pos.originating_scenario_revision == "scenario.rev1"
+
+
 # --------------------------------------------------------------------------- #
 # take-profit math
 # --------------------------------------------------------------------------- #
@@ -360,6 +374,31 @@ def test_result_carries_run_id_and_serializes():
     assert out["symbol"] == _SYM
     assert out["action"] == "hold"
     assert out["new_state"] == "initial_risk"
+
+
+def test_hold_records_only_actually_reviewed_management_alternatives():
+    r = PositionManager().manage(_pos(), _tick(70_200.0))
+    reviewed = {x.decision_key: x for x in r.reviewed_alternatives}
+
+    assert r.action is PositionAction.HOLD
+    assert reviewed["protective_stop"].proposed_action is PositionAction.FULL_EXIT
+    assert reviewed["protective_stop"].rejection_reason == "price_above_stop"
+    assert reviewed["tp1"].rejection_reason == "target_not_reached"
+    assert reviewed["pyramid"].rejection_reason == "insufficient_mfe"
+    serialized = r.to_dict()["decision"]
+    assert serialized["selected_action"] == "hold"
+    assert serialized["selected_reason"] == "hold"
+    assert {x["decision_key"] for x in serialized["reviewed_alternatives"]} >= {
+        "protective_stop", "tp1", "pyramid",
+    }
+
+
+def test_stop_exit_does_not_claim_later_branches_were_reviewed():
+    r = PositionManager().manage(_pos(), _tick(68_900.0))
+
+    assert r.action is PositionAction.FULL_EXIT
+    assert r.reason == "stop_hit"
+    assert r.reviewed_alternatives == ()
 
 
 # NB(2026-07-13): exit-forecast 소프트 청산 wire-in 은 대량표본 백테스트서 KR 롱 열위(-0.062R)로

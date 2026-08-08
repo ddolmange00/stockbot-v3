@@ -284,6 +284,9 @@ class ScenarioRecord:
     entry_strategy: str | None = None    # 2차 라벨(진입 대기 상태)
     style: str | None = None             # DAY | SWING (TTL 라우팅)
     scenario_gap_reason: str | None = None
+    # ScenarioMatchSet provenance. Legacy/single-plan records legitimately omit these fields.
+    scenario_revision: str | None = None
+    match_set_id: str | None = None
     scan_profile: str | None = None      # provenance(스캔 프로파일)
     trading_date: str | None = None      # provenance(거래일)
     origin: str = "scan"                 # W7-1a lane 축(심볼 출처): scan | watchlist (∈ _ORIGIN_DOMAIN)
@@ -373,6 +376,10 @@ class ScenarioRecord:
             raise ScenarioRecordError(
                 f"coord_source must be one of {sorted(_COORD_SOURCE_DOMAIN)}, got {self.coord_source!r}"
             )
+        if self.scenario_revision is not None and not self.scenario_revision.strip():
+            raise ScenarioRecordError("scenario_revision must be non-empty when present")
+        if self.match_set_id is not None and not self.match_set_id.strip():
+            raise ScenarioRecordError("match_set_id must be non-empty when present")
         for leg in self.fired_legs:
             if leg not in _VALID_LEGS:
                 raise ScenarioRecordError(f"fired_legs must be a subset of {_VALID_LEGS}, got {leg!r}")
@@ -436,6 +443,8 @@ class ScenarioRecord:
             "entry_strategy": self.entry_strategy,
             "style": self.style,
             "scenario_gap_reason": self.scenario_gap_reason,
+            "scenario_revision": self.scenario_revision,
+            "match_set_id": self.match_set_id,
             "scan_profile": self.scan_profile,
             "trading_date": self.trading_date,
             "origin": self.origin,
@@ -473,6 +482,8 @@ class ScenarioRecord:
                 entry_strategy=_opt_str(d.get("entry_strategy")),
                 style=_opt_str(d.get("style")),
                 scenario_gap_reason=_opt_str(d.get("scenario_gap_reason")),
+                scenario_revision=_opt_str(d.get("scenario_revision")),
+                match_set_id=_opt_str(d.get("match_set_id")),
                 scan_profile=_opt_str(d.get("scan_profile")),
                 trading_date=_opt_str(d.get("trading_date")),
                 # W7-1a 하위호환: origin 없는 구 레코드(pre-W7 scenario_queue.json)는 "scan" 기본.

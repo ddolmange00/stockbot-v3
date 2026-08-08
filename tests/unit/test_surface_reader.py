@@ -31,6 +31,11 @@ def test_offline_when_absent(tmp_path):
     assert snap["positions"]["rows"] == [] and snap["positions"]["error"] is None
     assert snap["positions"]["blank_reason"]  # honest-blank
     assert snap["system"]["loop_running"] is False
+    assert snap["snapshot_id"] is None
+    assert snap["producer_revision"] is None
+    assert snap["positions"]["health"] == "OFFLINE"
+    assert snap["positions"]["error_code"] == "SNAPSHOT_OFFLINE"
+    assert snap["section_health"]["positions"] == "OFFLINE"
 
 
 def test_offline_mirror_section_keys_match_producer(tmp_path):
@@ -49,7 +54,9 @@ def test_offline_mirror_section_keys_match_producer(tmp_path):
         },
         source="test",
     )
-    produced = surface_export.build_surface_snapshot(settings)
+    produced = surface_export.build_surface_snapshot(
+        settings, allow_network_enrichment=False
+    )
     offline = SurfaceReader(tmp_path / "nope.json").state()
     # producer 의 모든 섹션이 offline 미러에 존재(data_status 는 reader 전용 키라 제외).
     for key in produced:

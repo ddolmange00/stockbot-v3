@@ -28,10 +28,10 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.quant.risk_sizer import SizingParams
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260627010000-ab12"
-_RUN_ID_2 = "counterfactual-20260627020000-cd34"
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260626010000-ab12"
+_RUN_ID_2 = "counterfactual-20260626020000-cd34"
 _BOOK_FILE = "shadow_book.json"
 
 # INTRADAY_ORB → S01_orb(DAY) · SWING_BREAKOUT → S04_swing_breakout(SWING)

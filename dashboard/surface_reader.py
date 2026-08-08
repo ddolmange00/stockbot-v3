@@ -10,25 +10,84 @@ honest-blank vs broken-blank(통점 e 구분)
   · 스냅샷 파일 손상/구스키마   → data_status="broken", 각 섹션 error(사문 유실 방지)
   · 정상                       → data_status="live", 생산자가 실은 섹션(각 섹션이 자체 blank_reason/error 보유)
 
+⚠️ ``data_status`` 는 **파일 판독 결과**다(부재/손상/판독OK) — "데이터가 지금 살아 있다"는 뜻이 아니다.
+봇이 3일 전에 멈춰도 파일은 멀쩡히 읽히므로 ``data_status`` 는 계속 ``live`` 다. 화면이 그 값을 그대로
+"데이터 live" 라고 쓰면 **낡은 스냅샷을 실시간이라고 말하는 거짓 정상**이 된다(KP-4.5⑥). 그래서 판독
+결과와 별개로 :func:`_data_freshness` 가 **데이터 자체의 상태**를 4단(LIVE/FALLBACK/DEGRADED/STALE ·
+파일 문제면 OFFLINE/BROKEN)으로 판정해 ``data_freshness`` 키로 싣는다. 표시 권위는 이쪽이다.
+
 각 섹션(생산자가 이미 honest-blank/broken 을 필드로 구분)을 그대로 투영하되, symbol 행에 한글명을 조인한다
 (name_resolver·부재 시 코드 그대로 fail-soft). 부재/손상 → 절대 raise 안 함·날조 안 함.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from trade.shared.contracts.watchlist import (
+    WATCHLIST_CLASSIFICATION_MAX_LEN,
+    WATCHLIST_CLASSIFICATIONS,
+)
 from trade.shared.utils.atomic_json import read_json_or_none
+from trade.shared.utils.time_utils import parse_iso_or_none
 
 SURFACE_DASHBOARD_SCHEMA = "surface_snapshot.v1"
+
+# 워치리스트 분류 코드 → 화면 라벨(표시 전용). **어휘 자체는 계약이 소유**하고(WATCHLIST_CLASSIFICATIONS)
+# 여기는 사람이 읽는 말로 옮기기만 한다 — 옵션 목록을 계약 frozenset 에서 생성하므로 새 코드가
+# 추가되면 라벨이 없어도 코드 그대로 노출된다(조용히 사라지지 않는다). 포트폴리오 REASON_LABELS 동형.
+WATCHLIST_CLASSIFICATION_LABELS: dict[str, str] = {
+    "core_admission_candidate": "장기 편입 후보",
+    "short_term_watch": "단타 관찰",
+    "theme_tracking": "테마 추적",
+}
+
+
+def watchlist_classification_options() -> list[dict[str, str]]:
+    """계약 어휘 → ``[{code, label}]``(코드 오름차순). 라벨 없는 코드는 코드 그대로 노출."""
+    return [
+        {"code": code, "label": WATCHLIST_CLASSIFICATION_LABELS.get(code, code)}
+        for code in sorted(WATCHLIST_CLASSIFICATIONS)
+    ]
+
+
+def watchlist_classification_max_length() -> int:
+    """스토어 계약의 분류 최대 길이(화면 입력 가드가 같은 값을 쓰게 한다)."""
+    return WATCHLIST_CLASSIFICATION_MAX_LEN
 
 # 생산자 스키마 마커(trade.infra.surface_export.SURFACE_SNAPSHOT_SCHEMA). 구스키마 파일은 broken 처리.
 _EXPECTED_SCHEMA = "surface_snapshot.v1"
 
 _SECTION_KEYS = (
     "system", "performance", "positions", "scenarios", "watchlist", "candidates", "sector_rs",
+    "sector_flow", "market_flows",
     "intake_funnel", "us_market", "kr_earnings", "interpretation", "kr_index_live",
+    "kr_night_live", "benchmark_race", "macro_kr", "customs_trade",
+    "experiments", "explanations", "instrument_workspaces", "trading_scenario_views",
+    "scenario_evaluation_jobs",
 )
+
+
+# ── 데이터 신선도 판정(KP-4.5⑥) ────────────────────────────────────────────────────
+# 스냅샷이 이보다 오래되면 STALE. 근거 = producer 의 export 주기 실측 리터럴
+# (trade/infra/runner.py ``_DEFAULT_SURFACE_EXPORT_SEC``=10s 장중 · ``_IDLE_SURFACE_EXPORT_SEC``=60s
+# 절전). 5분 = 절전 주기로도 5회 연속 결번이라 "쓰는 프로세스가 없다"는 뜻이다. 대시보드는 러너
+# 모듈을 import 하지 않으므로(무주문 floor·test_process_boundary) 값만 미러한다.
+SNAPSHOT_STALE_AFTER_MIN = 5.0
+
+# 폴백 판정에 쓰는 producer 리터럴 미러(같은 이유로 import 대신 값만 가져온다).
+#   · benchmark_race.BASIS_US_USD_UNCONVERTED — 환율 미확보로 미장 축을 USD 그대로 그린 상태.
+#   · kr_earnings row basis 의 법정 공시 값. 그 외(pattern 등)는 추정 캘린더다.
+_BASIS_US_UNCONVERTED = "US_CLOSE_USD_UNCONVERTED"
+_EARNINGS_BASIS_STATUTORY = "statutory"
+
+FRESHNESS_LIVE = "LIVE"
+FRESHNESS_FALLBACK = "FALLBACK"
+FRESHNESS_DEGRADED = "DEGRADED"
+FRESHNESS_STALE = "STALE"
+FRESHNESS_OFFLINE = "OFFLINE"
+FRESHNESS_BROKEN = "BROKEN"
 
 
 def _offline_section(reason: str) -> dict[str, Any]:
@@ -44,13 +103,34 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
     section = _broken_section(error) if error else _offline_section(reason)
     snap: dict[str, Any] = {
         "schema_version": SURFACE_DASHBOARD_SCHEMA,
+        "snapshot_id": None,
+        "producer_revision": None,
+        # producer 가 실제로 해석한 계층 루트(SC-0 재발 가드). 스냅샷이 없으면 해석 사실 자체가
+        # 없으므로 None — 빈 dict 로 "루트를 안다"고 위장하지 않는다.
+        "producer_roots": None,
+        "source_as_of": None,
+        "section_health": {},
         "generated_at_utc": None,
         "data_status": data_status,
+        # 파일이 없거나 깨진 것은 "낡음/일부 고장"과 다른 사건이라 4단 밖의 두 등급으로 말한다.
+        "data_freshness": {
+            "level": FRESHNESS_BROKEN if error else FRESHNESS_OFFLINE,
+            "reason": error or reason or "표면 스냅샷 없음.",
+            "age_minutes": None,
+            "stale_after_minutes": SNAPSHOT_STALE_AFTER_MIN,
+            "broken_sections": [],
+            "stale_sections": [],
+            "unsupported_sections": [],
+            "fallbacks": [],
+        },
         "system": {
             "loop_running": False,
             "loops": {},
             "kill_switch_active": False,
             "kill_switch_reason": None,
+            "entry_paused": None,
+            "entry_pause_reason": None,
+            "order_capability": {"status": "UNKNOWN", "reason": "SNAPSHOT_UNAVAILABLE"},
             "mode": None,
             "env": None,
             "error": error,
@@ -64,9 +144,21 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "pnl_basis": None,
             **section,
         },
-        "positions": {"rows": [], "book_source": None, **section},
+        "positions": {
+            "rows": [], "lanes": {
+                "BOT_SHADOW": {"status": "SUPPORTED", "items": []},
+                "MANUAL_EXTERNAL": {"status": "NOT_WIRED", "items": []},
+            }, "book_source": None, **section,
+        },
         "scenarios": {"watching": [], "entered": [], **section},
-        "watchlist": {"rows": [], **section},
+        "auto": {"status": "EMPTY", "count": 0, "lanes": {}, "details": {}, **section},
+        "candidate_transition_events": [],
+        "scenario_transition_events": [],
+        "candidate_result_events": [],
+        "scenario_result_events": [],
+        "watchlist_transition_events": [],
+        "watchlist": {"rows": [], "transition_events": [], **section},
+        "market_flows": {"status": "UNSUPPORTED", "rows": [], **section},
         "candidates": {
             "latest_file": None,
             "created_at_utc": None,
@@ -84,6 +176,22 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "provenance": {"git_sha": None, "generator": None, "run_id": None},
             **section,
         },
+        "analysis_jobs": {"status": "EMPTY", "count": 0, "items": [], **section},
+        "scenario_evaluation_jobs": {
+            "status": "EMPTY", "count": 0, "items": [], "errors": [], **section,
+        },
+        "company_analysis": {"status": "EMPTY", "count": 0, "items": [], **section},
+        "instrument_workspaces": {
+            "status": "EMPTY", "count": 0, "items": [], "errors": [], **section,
+        },
+        "trading_scenario_views": {
+            "status": "EMPTY", "count": 0, "items": [], "errors": [], **section,
+        },
+        "chart_series": {"status": "EMPTY", "count": 0, "items": [], **section},
+        "command_receipts": {"rows": [], **section},
+        "market_briefs": {"available_dates": [], "history": {}, **section},
+        "experiments": {"status": "NOT_OBSERVED", "items": [], **section},
+        "explanations": {"status": "NOT_OBSERVED", "items": [], **section},
         # 해석 브리핑(owner 2026-07-19): producer _read_interpretation blank 형상 미러.
         "interpretation": {
             "market_thesis": None, "us_impact_on_kr": None, "news_notes": [],
@@ -117,11 +225,80 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "sectors": {"rows": [], "fetched_at_utc": None, "source": "kis", **section},
             **section,
         },
+        # KR 야간 시장 축(2026-08-02): producer _kr_night_blank 형상 미러(§6 drift 가드).
+        # 토큰화 perp·GDR 행과 공포탐욕 재료는 값이 없어도 **키가 사라지지 않는다** — 화면이
+        # "왜 비었는지"를 blank_reason 으로 읽는다(빈칸을 숨기지 않는다).
+        "kr_night_live": {
+            "schema": "kr_night_live.v1",
+            "status": "EMPTY",
+            "tokenized": [],
+            "gdr": [],
+            "night_futures": {"blank_reason": reason or None},
+            "index_perp": None,
+            "fear_greed": {
+                "score": None, "label": "판정불가", "available_count": 0,
+                "component_count": 0, "components": [], "blank_reason": reason or None,
+            },
+            "usdkrw": None,
+            "usdkrw_blank_reason": reason or None,
+            "fetched_at_utc": None,
+            **section,
+        },
+        # 벤치마크 레이스(2026-08-02): producer _benchmark_race_blank 형상 미러(§6 drift 가드).
+        # 봇-off 여도 series 키가 사라지지 않는다 — 화면이 "왜 비었는지"를 blank_reason 으로 읽는다.
+        "benchmark_race": {
+            "schema": "benchmark_race.v1",
+            "status": "EMPTY",
+            "series": [],
+            "anchor_date": None,
+            "window_days": None,
+            "fetched_at_utc": None,
+            **section,
+        },
+        # KR 매크로(2026-08-02 · ECOS): producer _macro_kr_blank 형상 미러(§6 drift 가드).
+        # 봇-off 여도 indicators/derived 키가 사라지지 않는다 — 화면이 "왜 비었는지"를
+        # blank_reason 으로 읽는다(빈 패널 위장 금지).
+        "macro_kr": {
+            "schema": "macro_kr.v1",
+            "status": "EMPTY",
+            "indicators": [],
+            "derived": {},
+            "fetched_at_utc": None,
+            **section,
+        },
+        # 관세청 순별 수출입(2026-08-02): producer _customs_trade_blank 형상 미러(§6 drift 가드).
+        # headline/highlights/datasets 키는 봇-off 여도 사라지지 않는다 — 화면이 "왜 비었는지"를
+        # blank_reason 으로 읽는다(빈 패널 위장 금지).
+        "customs_trade": {
+            "schema": "customs_trade.v1",
+            "status": "EMPTY",
+            "unit": "천달러",
+            "period_semantics": "UNDETERMINED",
+            "period_semantics_reason": None,
+            "period_note": None,
+            "headline": None,
+            "highlights": [],
+            "datasets": [],
+            "fetched_at_utc": None,
+            **section,
+        },
         "sector_rs": {
             "sectors": [],
             "market": None,
             "ref_date": None,
             "asof": None,
+            "age_minutes": None,
+            "freshness": "unknown",
+            **section,
+        },
+        "sector_flow": {
+            "sectors": [],
+            "market": None,
+            "data_date": None,
+            "asof": None,
+            "source_unit": None,
+            "universe_count": None,
+            "covered_count": None,
             "age_minutes": None,
             "freshness": "unknown",
             **section,
@@ -142,7 +319,133 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             **section,
         },
     }
+    synthetic_health = "BROKEN" if error else "OFFLINE"
+    synthetic_error_code = "SNAPSHOT_BROKEN" if error else "SNAPSHOT_OFFLINE"
+    for name, value in snap.items():
+        if name in {
+            "schema_version", "snapshot_id", "producer_revision", "producer_roots",
+            "source_as_of", "section_health", "generated_at_utc", "data_status",
+            "data_freshness",
+        } or not isinstance(value, dict):
+            continue
+        value["health"] = synthetic_health
+        value["source"] = "dashboard.surface_reader"
+        value["as_of"] = None
+        value.setdefault("blank_reason", reason or None)
+        value["error_code"] = synthetic_error_code
+        snap["section_health"][name] = synthetic_health
     return snap
+
+
+def _age_text(minutes: float) -> str:
+    """경과 시간 사람이 읽는 표기(분/시간/일). 반올림만 하고 값을 만들지 않는다."""
+    if minutes < 90:
+        return f"{minutes:.0f}분"
+    if minutes < 60 * 48:
+        return f"{minutes / 60.0:.1f}시간"
+    return f"{minutes / 1440.0:.1f}일"
+
+
+def _fallbacks_in_use(raw: dict[str, Any]) -> list[dict[str, str]]:
+    """지금 화면이 **대체 소스·추정값**으로 채워지고 있는 자리(조용한 폴백 금지 · §3-O②).
+
+    전부 producer 가 이미 실어 보낸 필드에서만 읽는다 — 폴백 여부를 여기서 추론하거나 만들지 않는다.
+    새 폴백 축이 생기면 그 producer 가 자기 basis/플래그를 싣고 여기 한 줄이 붙는다.
+    """
+    out: list[dict[str, str]] = []
+    estimated = sum(
+        1 for row in _rows(raw.get("kr_earnings"), "rows")
+        if isinstance(row, dict) and row.get("basis") != _EARNINGS_BASIS_STATUTORY
+    )
+    if estimated:
+        out.append({
+            "section": "kr_earnings",
+            "detail": f"실적일 {estimated}건이 법정 공시가 아니라 과거 패턴 추정",
+        })
+    unconverted = [
+        str(series.get("name") or series.get("key") or "")
+        for series in _rows(raw.get("benchmark_race"), "series")
+        if isinstance(series, dict) and series.get("basis") == _BASIS_US_UNCONVERTED
+    ]
+    unconverted = [name for name in unconverted if name]
+    if unconverted:
+        out.append({
+            "section": "benchmark_race",
+            "detail": (
+                "환율 미확보 — 미장 축(" + ", ".join(unconverted)
+                + ")이 USD 미환산이라 원화 곡선과 직접 비교 불가"
+            ),
+        })
+    stale_prices = sum(
+        1 for row in _rows(raw.get("watchlist"), "rows")
+        if isinstance(row, dict) and row.get("current_price_stale")
+    )
+    if stale_prices:
+        out.append({
+            "section": "watchlist",
+            "detail": f"관심종목 {stale_prices}종목의 '현재가'가 실시간이 아니라 마지막 관측값",
+        })
+    return out
+
+
+def _data_freshness(raw: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    """스냅샷 **데이터**의 상태 4단 판정(KP-4.5⑥ — 파일 판독 결과 ``data_status`` 와 별개).
+
+    우선순위 = STALE > DEGRADED > FALLBACK > LIVE. 낡음이 가장 위인 이유: 스냅샷 자체가 과거면
+    그 안의 구획 health 는 전부 "그때는 정상이었다"는 과거형이라, 신선도를 먼저 말하지 않으면 화면이
+    옛 값을 현재로 판다.
+
+    ``UNSUPPORTED`` 는 **능력** 사실(자격증명 미배선·이번 refresh 가 네트워크를 안 부름)이지 고장이
+    아니므로 등급을 내리지 않고 목록·주석으로만 낸다 — 항상 몇 개는 UNSUPPORTED 라 등급에 넣으면
+    등급이 상시 DEGRADED 로 굳어 신호가 죽는다(숨기는 것도 아니고 부풀리는 것도 아닌 자리).
+    """
+    generated = raw.get("generated_at_utc")
+    parsed = parse_iso_or_none(generated)
+    now = now or datetime.now(tz=UTC)
+    age_minutes = round((now - parsed).total_seconds() / 60.0, 1) if parsed else None
+
+    health = raw.get("section_health")
+    health = health if isinstance(health, dict) else {}
+    broken = sorted(k for k, v in health.items() if v == "BROKEN")
+    stale_sections = sorted(k for k, v in health.items() if v == "STALE")
+    unsupported = sorted(k for k, v in health.items() if v == "UNSUPPORTED")
+    fallbacks = _fallbacks_in_use(raw)
+
+    if age_minutes is None:
+        level = FRESHNESS_STALE
+        reason = "스냅샷에 생성 시각이 없어 나이를 알 수 없다(신선하다고 가정하지 않는다)."
+    elif age_minutes > SNAPSHOT_STALE_AFTER_MIN:
+        level = FRESHNESS_STALE
+        reason = (
+            f"마지막 export 로부터 {_age_text(age_minutes)} 경과 — "
+            "화면의 값은 전부 그 시점의 기록이다(실시간 아님)."
+        )
+    elif broken or stale_sections:
+        level = FRESHNESS_DEGRADED
+        parts = []
+        if broken:
+            parts.append("손상 구획 " + ", ".join(broken))
+        if stale_sections:
+            parts.append("낡은 구획 " + ", ".join(stale_sections))
+        reason = " · ".join(parts) + " — 나머지 구획은 정상 관측 중."
+    elif fallbacks:
+        level = FRESHNESS_FALLBACK
+        reason = "대체 소스 사용 중 — " + " · ".join(f["detail"] for f in fallbacks)
+    else:
+        level = FRESHNESS_LIVE
+        reason = f"마지막 export {_age_text(age_minutes)} 전 — 전 구획 정상 관측."
+    if unsupported:
+        reason += f" (아직 켜지지 않은 축 {len(unsupported)}개: {', '.join(unsupported)})"
+    return {
+        "level": level,
+        "reason": reason,
+        "age_minutes": age_minutes,
+        "stale_after_minutes": SNAPSHOT_STALE_AFTER_MIN,
+        "broken_sections": broken,
+        "stale_sections": stale_sections,
+        "unsupported_sections": unsupported,
+        "fallbacks": fallbacks,
+    }
 
 
 class SurfaceReader:
@@ -175,7 +478,10 @@ class SurfaceReader:
                 reason="",
                 error="표면 스냅샷 스키마 불일치(구/미지원 버전).",
             )
+        # data_status = 파일 판독 결과(부재/손상/판독OK). "데이터가 신선하다"는 뜻이 아니므로
+        # 표시 권위인 4단 판정을 함께 싣는다(모듈 도크스트링 · KP-4.5⑥).
         raw["data_status"] = "live"
+        raw["data_freshness"] = _data_freshness(raw)
         self._enrich_names(raw)
         return raw
 

@@ -60,18 +60,18 @@ from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) reso
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
-NOW = "2026-06-27T01:00:00+00:00"
+NOW = "2026-06-26T01:00:00+00:00"
 ACCT = "12345678"
 SYM = "005930"
 
 # 2026-06-26 Friday 14:00 KST = 05:00 UTC -> continuous session. Saturday -> outside session.
 _FRI = datetime(2026, 6, 26, 5, 0, tzinfo=UTC)
-_SAT = datetime(2026, 6, 27, 5, 0, tzinfo=UTC)
+_SAT = datetime(2026, 6, 27, 5, 0, tzinfo=UTC)  # 토요일(세션 차단 케이스 전용 시각)
 _TRADING_DATE = "2026-06-26"
 
 # equity 20M so that budget = 20M * 0.5% = 100000 == shadow nominal risk_budget (leg qty parity).
 _EQ = 20_000_000.0
-_RUN_ID = "counterfactual-20260627010000-ab12"
+_RUN_ID = "counterfactual-20260626010000-ab12"
 
 
 # --------------------------- test harness (real order_tick path) ---------------------------
@@ -309,7 +309,7 @@ def _shadow_book(tmp_path, *, dynamic=False):
 
 def _shadow_plan_legs(book, cand, *, atr):
     from datetime import datetime as _dt
-    now = _dt(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    now = _dt(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     created = book.consider_plan_entry(
         cand, PriceSnapshot(symbol=cand.symbol, ts_iso=NOW, price=76000.0), now=now, atr=atr,
     )
@@ -485,7 +485,7 @@ def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
     assert SYM not in ledger.ladder_leg2_markers
     # ── shadow 동일 시나리오 대조 ────────────────────────────────────────────────
     sbook = _shadow_book(tmp_path / "shadow", dynamic=False)
-    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     cand = _ladder_candidate()
     sbook.consider_plan_entry(cand, PriceSnapshot(symbol=SYM, ts_iso=NOW, price=76000.0), now=now, atr=2000.0)
     sbook.consider_plan(SYM, PriceSnapshot(symbol=SYM, ts_iso=NOW, price=75000.0), None, now=now)  # leg1
@@ -1016,7 +1016,7 @@ def test_shadow_stop_ratchet_cancels_pending_leg(tmp_path):
     """shadow 동일 게이트(공동 disarm = 발산 폐쇄): leg1 체결 후 BE 래칫 → 하락 틱에서 pending leg2
     **취소**(무의미 fill 0). 수정 前 red: leg2 가 72000 에 체결돼 qty 42(즉시 스톱아웃 예정 매수)."""
     book = _shadow_book(tmp_path, dynamic=False)
-    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     book.consider_plan_entry(
         _ladder_candidate(), PriceSnapshot(symbol=SYM, ts_iso=NOW, price=76000.0), now=now, atr=2000.0,
     )
@@ -1054,7 +1054,7 @@ def test_parity_stop_ratchet_same_final_state(tmp_path):
     assert SYM not in ledger.ladder_leg2_markers   # 잔여 leg2 주문 흔적 0
     # ── shadow(같은 시퀀스) ───────────────────────────────────────────────────
     book = _shadow_book(tmp_path / "shadow", dynamic=False)
-    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     book.consider_plan_entry(
         _ladder_candidate(), PriceSnapshot(symbol=SYM, ts_iso=NOW, price=76000.0), now=now, atr=2000.0,
     )

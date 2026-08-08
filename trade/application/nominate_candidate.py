@@ -1,0 +1,516 @@
+"""Durable operator nomination into scenario evaluation; this module cannot create orders."""
+from __future__ import annotations
+
+import math
+import uuid
+from dataclasses import dataclass, replace
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from trade.shared.contracts.scenario_match import (
+    ScenarioLeg,
+    ScenarioMatchContractError,
+    ScenarioMatchStatus,
+    parse_scenario_match_set,
+)
+from trade.shared.paths import scenario_evaluation_path, scenario_evaluations_dir
+from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
+
+SCHEMA_VERSION = "scenario_evaluation.v1"
+
+
+class EvaluationRequestError(ValueError):
+    pass
+
+
+class EvaluationRequestState(StrEnum):
+    REQUESTED = "REQUESTED"
+    WATCHING = "WATCHING"
+    READY = "READY"
+    ENTERED = "ENTERED"
+    REJECTED = "REJECTED"
+    EXPIRED = "EXPIRED"
+    INVALIDATED = "INVALIDATED"
+
+
+_TERMINAL = frozenset({
+    EvaluationRequestState.ENTERED,
+    EvaluationRequestState.REJECTED,
+    EvaluationRequestState.EXPIRED,
+    EvaluationRequestState.INVALIDATED,
+})
+_LEGAL = {
+    EvaluationRequestState.REQUESTED: frozenset({
+        EvaluationRequestState.WATCHING, EvaluationRequestState.REJECTED,
+        EvaluationRequestState.EXPIRED, EvaluationRequestState.INVALIDATED,
+    }),
+    EvaluationRequestState.WATCHING: frozenset({
+        EvaluationRequestState.READY, EvaluationRequestState.REJECTED,
+        EvaluationRequestState.EXPIRED, EvaluationRequestState.INVALIDATED,
+    }),
+    EvaluationRequestState.READY: frozenset({
+        EvaluationRequestState.ENTERED, EvaluationRequestState.REJECTED,
+        EvaluationRequestState.EXPIRED, EvaluationRequestState.INVALIDATED,
+    }),
+}
+
+
+def _text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise EvaluationRequestError(f"{name} is required")
+    return value
+
+
+def _iso(value: object, name: str) -> str:
+    text = _text(value, name)
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise EvaluationRequestError(f"{name} must be ISO-8601") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise EvaluationRequestError(f"{name} must include timezone")
+    return text
+
+
+def _analysis_bar_revision(analysis: dict[str, Any]) -> str:
+    for view_name in ("quick", "full"):
+        view = analysis.get(view_name)
+        market = view.get("market_snapshot") if isinstance(view, dict) else None
+        if isinstance(market, dict) and market.get("bar_revision") is not None:
+            return _text(market.get("bar_revision"), "analysis bar_revision")
+    raise EvaluationRequestError("analysis market bar revision is required")
+
+
+def _require_live_analysis_market(analysis: dict[str, Any]) -> None:
+    for view_name in ("quick", "full"):
+        view = analysis.get(view_name)
+        raw_health = view.get("section_health") if isinstance(view, dict) else None
+        if not isinstance(raw_health, list):
+            continue
+        health = {
+            str(item[0]): str(item[1])
+            for item in raw_health
+            if isinstance(item, list) and len(item) == 2
+        }
+        if "price_bars" in health:
+            if health["price_bars"] != "LIVE":
+                raise EvaluationRequestError("analysis price_bars must be LIVE")
+            return
+    raise EvaluationRequestError("analysis price_bars health is required")
+
+
+@dataclass(frozen=True)
+class EvaluationEvent:
+    from_state: EvaluationRequestState | None
+    to_state: EvaluationRequestState
+    at: str
+    reason: str
+    evidence_revision: str
+
+    def __post_init__(self) -> None:
+        _iso(self.at, "event at")
+        _text(self.reason, "event reason")
+        _text(self.evidence_revision, "evidence_revision")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "from_state": self.from_state.value if self.from_state else None,
+            "to_state": self.to_state.value,
+            "at": self.at,
+            "reason": self.reason,
+            "evidence_revision": self.evidence_revision,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: object) -> EvaluationEvent:
+        if not isinstance(raw, dict):
+            raise EvaluationRequestError("evaluation event must be an object")
+        return cls(
+            from_state=(
+                None if raw.get("from_state") is None
+                else EvaluationRequestState(str(raw["from_state"]))
+            ),
+            to_state=EvaluationRequestState(str(raw["to_state"])),
+            at=str(raw["at"]), reason=str(raw["reason"]),
+            evidence_revision=str(raw["evidence_revision"]),
+        )
+
+
+@dataclass(frozen=True)
+class ScenarioEvaluationRequest:
+    request_id: str
+    actor: str
+    symbol: str
+    candidate_id: str
+    scan_run_id: str
+    analysis_id: str
+    analysis_revision: str
+    evidence_set_id: str
+    match_set_id: str
+    scenario_id: str
+    scenario_revision: str
+    playbook: str
+    supported_scenario_count: int
+    rejected_scenario_count: int
+    legs: tuple[ScenarioLeg, ...]
+    entry_band: tuple[float, float]
+    stop: float
+    target: float | None
+    valid_until: str
+    invalidation_predicates: tuple[str, ...]
+    data_quality_status: str
+    bar_revision: str
+    price: float
+    price_asof: str
+    distance_to_entry_pct: float
+    state: EvaluationRequestState
+    created_at: str
+    timeline: tuple[EvaluationEvent, ...]
+    confirmation_predicates: tuple[str, ...] = ()
+    confirmation_contract_version: str | None = None
+    schema_version: str = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if self.schema_version != SCHEMA_VERSION:
+            raise EvaluationRequestError("unsupported scenario evaluation schema")
+        for name in (
+            "request_id", "actor", "symbol", "candidate_id", "scan_run_id", "analysis_id",
+            "analysis_revision", "evidence_set_id", "match_set_id", "scenario_id",
+            "scenario_revision", "playbook", "bar_revision",
+        ):
+            _text(getattr(self, name), name)
+        _iso(self.valid_until, "valid_until")
+        _iso(self.created_at, "created_at")
+        _iso(self.price_asof, "price_asof")
+        lo, hi = self.entry_band
+        if not all(math.isfinite(value) and value > 0 for value in (lo, hi, self.stop, self.price)):
+            raise EvaluationRequestError("price coordinates must be finite and positive")
+        if lo > hi or self.stop >= lo:
+            raise EvaluationRequestError("entry band must satisfy stop < low <= high")
+        if self.target is not None and (not math.isfinite(self.target) or self.target <= hi):
+            raise EvaluationRequestError("target must be above entry band")
+        if not self.invalidation_predicates:
+            raise EvaluationRequestError("invalidation predicates are required")
+        if (
+            len(set(self.confirmation_predicates)) != len(self.confirmation_predicates)
+            or any(not isinstance(value, str) or not value.strip() for value in self.confirmation_predicates)
+        ):
+            raise EvaluationRequestError("confirmation predicates must be unique non-empty strings")
+        if (
+            self.confirmation_contract_version is not None
+            and self.confirmation_contract_version != "predicate_refs.v1"
+        ):
+            raise EvaluationRequestError("unsupported confirmation contract version")
+        if self.supported_scenario_count < 1 or self.rejected_scenario_count < 0:
+            raise EvaluationRequestError("scenario counts are invalid")
+        if not self.legs or not all(isinstance(item, ScenarioLeg) for item in self.legs):
+            raise EvaluationRequestError("at least one typed scenario leg is required")
+        if not self.timeline or self.timeline[-1].to_state is not self.state:
+            raise EvaluationRequestError("timeline must end at current state")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": self.schema_version,
+            "request_id": self.request_id, "actor": self.actor, "symbol": self.symbol,
+            "candidate_id": self.candidate_id, "scan_run_id": self.scan_run_id,
+            "analysis_id": self.analysis_id, "analysis_revision": self.analysis_revision,
+            "evidence_set_id": self.evidence_set_id, "match_set_id": self.match_set_id,
+            "scenario_id": self.scenario_id, "scenario_revision": self.scenario_revision,
+            "playbook": self.playbook,
+            "supported_scenario_count": self.supported_scenario_count,
+            "rejected_scenario_count": self.rejected_scenario_count,
+            "legs": [item.to_dict() for item in self.legs],
+            "entry_band": list(self.entry_band), "stop": self.stop,
+            "target": self.target, "valid_until": self.valid_until,
+            "invalidation_predicates": list(self.invalidation_predicates),
+            "confirmation_predicates": list(self.confirmation_predicates),
+            "confirmation_contract_version": self.confirmation_contract_version,
+            "data_quality_status": self.data_quality_status, "bar_revision": self.bar_revision,
+            "price": self.price, "price_asof": self.price_asof,
+            "distance_to_entry_pct": self.distance_to_entry_pct,
+            "state": self.state.value, "created_at": self.created_at,
+            "timeline": [event.to_dict() for event in self.timeline],
+        }
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ScenarioEvaluationRequest:
+        if not isinstance(raw, dict):
+            raise EvaluationRequestError("scenario evaluation must be an object")
+        try:
+            band = raw["entry_band"]
+            if not isinstance(band, list) or len(band) != 2:
+                raise EvaluationRequestError("entry_band must contain two prices")
+            return cls(
+                schema_version=str(raw["schema_version"]), request_id=str(raw["request_id"]),
+                actor=str(raw["actor"]), symbol=str(raw["symbol"]),
+                candidate_id=str(raw["candidate_id"]), scan_run_id=str(raw["scan_run_id"]),
+                analysis_id=str(raw["analysis_id"]), analysis_revision=str(raw["analysis_revision"]),
+                evidence_set_id=str(raw["evidence_set_id"]), match_set_id=str(raw["match_set_id"]),
+                scenario_id=str(raw["scenario_id"]), scenario_revision=str(raw["scenario_revision"]),
+                playbook=str(raw["playbook"]),
+                supported_scenario_count=int(raw["supported_scenario_count"]),
+                rejected_scenario_count=int(raw["rejected_scenario_count"]),
+                legs=tuple(ScenarioLeg.from_dict(item) for item in raw["legs"]),
+                entry_band=(float(band[0]), float(band[1])),
+                stop=float(raw["stop"]), target=None if raw.get("target") is None else float(raw["target"]),
+                valid_until=str(raw["valid_until"]),
+                invalidation_predicates=tuple(str(v) for v in raw["invalidation_predicates"]),
+                confirmation_predicates=tuple(
+                    str(v) for v in raw.get("confirmation_predicates", ())
+                ),
+                confirmation_contract_version=(
+                    None
+                    if raw.get("confirmation_contract_version") is None
+                    else str(raw["confirmation_contract_version"])
+                ),
+                data_quality_status=str(raw["data_quality_status"]), bar_revision=str(raw["bar_revision"]),
+                price=float(raw["price"]), price_asof=str(raw["price_asof"]),
+                distance_to_entry_pct=float(raw["distance_to_entry_pct"]),
+                state=EvaluationRequestState(str(raw["state"])), created_at=str(raw["created_at"]),
+                timeline=tuple(EvaluationEvent.from_dict(v) for v in raw["timeline"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            if isinstance(exc, EvaluationRequestError):
+                raise
+            raise EvaluationRequestError(f"corrupt scenario evaluation: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class ScenarioEvaluationCatalog:
+    requests: tuple[ScenarioEvaluationRequest, ...]
+    errors: tuple[tuple[str, str], ...]
+
+
+class ScenarioEvaluationStore:
+    def __init__(self, state_dir: str | Path) -> None:
+        self._state_dir = Path(state_dir)
+
+    def load(self, request_id: str) -> ScenarioEvaluationRequest | None:
+        raw = read_json_state(scenario_evaluation_path(self._state_dir, request_id))
+        if raw is JsonStateRead.MISSING:
+            return None
+        if raw is JsonStateRead.UNREADABLE:
+            raise EvaluationRequestError(f"unreadable evaluation request: {request_id}")
+        request = ScenarioEvaluationRequest.from_dict(raw)
+        if request.request_id != request_id:
+            raise EvaluationRequestError("request_id does not match filename")
+        return request
+
+    def create(self, request: ScenarioEvaluationRequest) -> ScenarioEvaluationRequest:
+        existing = self.load(request.request_id)
+        if existing is not None:
+            if existing != request:
+                raise EvaluationRequestError("request_id already exists with different payload")
+            return existing
+        write_json(scenario_evaluation_path(self._state_dir, request.request_id), request.to_dict())
+        return request
+
+    def transition(
+        self, request_id: str, state: EvaluationRequestState, *, at: str,
+        reason: str, evidence_revision: str,
+    ) -> ScenarioEvaluationRequest:
+        current = self.load(request_id)
+        if current is None:
+            raise EvaluationRequestError(f"evaluation request not found: {request_id}")
+        _text(evidence_revision, "evidence_revision")
+        if current.state is state:
+            return current
+        if current.state in _TERMINAL or state not in _LEGAL.get(current.state, frozenset()):
+            raise EvaluationRequestError(f"illegal evaluation transition {current.state} -> {state}")
+        event = EvaluationEvent(current.state, state, at, reason, evidence_revision)
+        updated = replace(current, state=state, timeline=(*current.timeline, event))
+        write_json(scenario_evaluation_path(self._state_dir, request_id), updated.to_dict())
+        return updated
+
+    def load_all(self) -> ScenarioEvaluationCatalog:
+        root = scenario_evaluations_dir(self._state_dir)
+        if not root.exists():
+            return ScenarioEvaluationCatalog((), ())
+        requests: list[ScenarioEvaluationRequest] = []
+        errors: list[tuple[str, str]] = []
+        for path in sorted(root.glob("*.json")):
+            try:
+                item = self.load(path.stem)
+            except EvaluationRequestError as exc:
+                errors.append((path.name, str(exc)[:300]))
+                continue
+            if item is not None:
+                requests.append(item)
+        return ScenarioEvaluationCatalog(tuple(requests), tuple(errors))
+
+
+def _transition_toward(
+    store: ScenarioEvaluationStore,
+    request: ScenarioEvaluationRequest,
+    target: EvaluationRequestState,
+    *,
+    at: str,
+    reason: str,
+    evidence_revision: str,
+) -> ScenarioEvaluationRequest:
+    current = request
+    if target is EvaluationRequestState.READY and current.state is EvaluationRequestState.REQUESTED:
+        current = store.transition(
+            current.request_id, EvaluationRequestState.WATCHING, at=at,
+            reason="exact scenario revision attached before ready",
+            evidence_revision=evidence_revision,
+        )
+    if target is EvaluationRequestState.ENTERED:
+        if current.state is EvaluationRequestState.REQUESTED:
+            current = store.transition(
+                current.request_id, EvaluationRequestState.WATCHING, at=at,
+                reason="originating scenario confirmed by position lineage",
+                evidence_revision=evidence_revision,
+            )
+        if current.state is EvaluationRequestState.WATCHING:
+            current = store.transition(
+                current.request_id, EvaluationRequestState.READY, at=at,
+                reason="originating scenario passed entry gate before position creation",
+                evidence_revision=evidence_revision,
+            )
+    if current.state is target:
+        return current
+    return store.transition(
+        current.request_id, target, at=at, reason=reason,
+        evidence_revision=evidence_revision,
+    )
+
+
+def apply_scenario_queue_transitions(
+    state_dir: str | Path, transitions: Any,
+) -> int:
+    """Apply durable queue transition facts to matching evaluation requests."""
+    store = ScenarioEvaluationStore(state_dir)
+    requests = store.load_all().requests
+    by_scenario: dict[str, list[ScenarioEvaluationRequest]] = {}
+    for request in requests:
+        by_scenario.setdefault(request.scenario_id, []).append(request)
+    state_map = {
+        "APPROACH": EvaluationRequestState.WATCHING,
+        "RETEST_ARMED": EvaluationRequestState.WATCHING,
+        "IN_BAND": EvaluationRequestState.WATCHING,
+        "TRIGGERED": EvaluationRequestState.READY,
+        "EXPIRED": EvaluationRequestState.EXPIRED,
+        "ABORTED": EvaluationRequestState.INVALIDATED,
+    }
+    changed = 0
+    for transition in transitions:
+        target = state_map.get(getattr(getattr(transition, "to_state", None), "value", ""))
+        if target is None:
+            continue
+        for request in by_scenario.get(str(getattr(transition, "scenario_id", "")), []):
+            if request.state in _TERMINAL:
+                continue
+            _transition_toward(
+                store, request, target, at=str(transition.at),
+                reason=str(getattr(transition, "reason", None) or f"queue {target.value.lower()}"),
+                evidence_revision=request.scenario_revision,
+            )
+            changed += 1
+    return changed
+
+
+def mark_evaluation_entered(
+    state_dir: str | Path, *, scenario_id: str | None, scenario_revision: str | None,
+    bar_revision: str | None, position_id: str, at: str,
+) -> int:
+    """Close matching evaluation as ENTERED from an all-or-none position lineage fact."""
+    if not all((scenario_id, scenario_revision, bar_revision)):
+        return 0
+    store = ScenarioEvaluationStore(state_dir)
+    changed = 0
+    for request in store.load_all().requests:
+        if request.scenario_id != scenario_id or request.scenario_revision != scenario_revision:
+            continue
+        if request.bar_revision != bar_revision or request.state in _TERMINAL:
+            continue
+        _transition_toward(
+            store, request, EvaluationRequestState.ENTERED, at=at,
+            reason="position created from exact originating scenario revision",
+            evidence_revision=f"position:{position_id}:{bar_revision}",
+        )
+        changed += 1
+    return changed
+
+
+def nominate_candidate(
+    state_dir: str | Path, *, candidate: dict[str, Any], analysis: dict[str, Any],
+    scenario_id: str, expected_analysis_revision: str, actor: str, now: datetime,
+    request_id: str | None = None,
+) -> ScenarioEvaluationRequest:
+    """Pin current analysis + one supported scenario into a non-order evaluation request."""
+    symbol = _text(candidate.get("symbol"), "candidate symbol")
+    if analysis.get("symbol") != symbol:
+        raise EvaluationRequestError("analysis symbol does not match candidate")
+    actual_revision = _text(analysis.get("revision"), "analysis revision")
+    if actual_revision != expected_analysis_revision:
+        raise EvaluationRequestError("analysis revision changed before nomination")
+    bar_revision = _text(candidate.get("bar_revision"), "bar_revision")
+    if _analysis_bar_revision(analysis) != bar_revision:
+        raise EvaluationRequestError("analysis bar revision does not match candidate bar revision")
+    _require_live_analysis_market(analysis)
+    if candidate.get("evidence_status") != "VALID":
+        raise EvaluationRequestError("candidate data quality is not VALID")
+    if candidate.get("current_price_stale") is True:
+        raise EvaluationRequestError("price evidence is stale")
+    try:
+        match_set = parse_scenario_match_set(candidate.get("scenario_match_set"))
+    except ScenarioMatchContractError as exc:
+        raise EvaluationRequestError(str(exc)) from exc
+    selected = next((item for item in match_set.outcomes if item.scenario_id == scenario_id), None)
+    if selected is None:
+        raise EvaluationRequestError("scenario_id is not present in current match set")
+    if selected.status is not ScenarioMatchStatus.SUPPORTED:
+        raise EvaluationRequestError("only a SUPPORTED scenario can be nominated")
+    if bar_revision not in selected.evidence_keys:
+        raise EvaluationRequestError("scenario does not pin candidate bar revision")
+    if not selected.invalidation:
+        raise EvaluationRequestError("scenario invalidation predicates are required")
+    if selected.entry is None or selected.stop is None:
+        raise EvaluationRequestError("scenario entry and stop are required")
+    if datetime.fromisoformat(selected.valid_until.replace("Z", "+00:00")) <= now:
+        raise EvaluationRequestError("scenario is already expired")
+    price = candidate.get("current_price")
+    if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price):
+        raise EvaluationRequestError("fresh current price is required")
+    price_asof = _iso(candidate.get("current_price_asof"), "current_price_asof")
+    created = now.isoformat()
+    initial = EvaluationEvent(
+        None, EvaluationRequestState.REQUESTED, created,
+        "operator nominated supported scenario for evaluation", selected.revision,
+    )
+    entry = float(selected.entry)
+    supported_count = sum(
+        item.status is ScenarioMatchStatus.SUPPORTED for item in match_set.outcomes
+    )
+    request = ScenarioEvaluationRequest(
+        request_id=request_id or f"evaluation-{uuid.uuid4().hex}", actor=actor, symbol=symbol,
+        candidate_id=match_set.candidate_id, scan_run_id=match_set.scan_run_id,
+        analysis_id=_text(analysis.get("analysis_id"), "analysis_id"),
+        analysis_revision=actual_revision,
+        evidence_set_id=_text(analysis.get("evidence_set_id"), "evidence_set_id"),
+        match_set_id=match_set.match_set_id, scenario_id=selected.scenario_id,
+        scenario_revision=selected.revision, playbook=selected.playbook,
+        supported_scenario_count=supported_count,
+        rejected_scenario_count=len(match_set.outcomes) - supported_count,
+        legs=selected.legs,
+        entry_band=(entry, entry), stop=float(selected.stop),
+        target=None if selected.target is None else float(selected.target),
+        valid_until=selected.valid_until,
+        confirmation_predicates=tuple(ref.predicate_id for ref in selected.confirmation),
+        confirmation_contract_version="predicate_refs.v1",
+        invalidation_predicates=tuple(ref.predicate_id for ref in selected.invalidation),
+        data_quality_status="VALID", bar_revision=bar_revision, price=float(price),
+        price_asof=price_asof, distance_to_entry_pct=(float(price) - entry) / entry * 100.0,
+        state=EvaluationRequestState.REQUESTED, created_at=created, timeline=(initial,),
+    )
+    return ScenarioEvaluationStore(state_dir).create(request)
+
+
+__all__ = [
+    "EvaluationEvent", "EvaluationRequestError", "EvaluationRequestState",
+    "ScenarioEvaluationCatalog", "ScenarioEvaluationRequest", "ScenarioEvaluationStore",
+    "apply_scenario_queue_transitions", "mark_evaluation_entered", "nominate_candidate",
+]

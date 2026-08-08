@@ -10,11 +10,20 @@
 from __future__ import annotations
 
 import dataclasses
+import fcntl
 import json
+import os
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from time import monotonic as _monotonic
+from zoneinfo import ZoneInfo
 
 import pytest
+from trade.application.analyze_symbol_jobs import submit_analyze_symbol
+from trade.application.build_market_brief import build_market_brief
+from trade.application.evaluate_scenarios_jobs import submit_scenario_evaluation
+from trade.application.explain_snapshot import explain_snapshot
+from trade.application.run_experiment import ExperimentStore, run_experiment
 from trade.entry.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
@@ -24,6 +33,7 @@ from trade.infra import runner, surface_export
 from trade.infra.runner import _SurfaceExportScheduler
 from trade.infra.runtime.heartbeat import make_heartbeat_writer
 from trade.infra.runtime.run_mode import RunMode, resolve_partition
+from trade.infra.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
 from trade.manage.models import Position, PositionState
 from trade.manage.position_store import RuntimeState, RuntimeStateStore
 from trade.risk.kill_switch import KillSwitch
@@ -32,15 +42,24 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.contracts.experiment import ExperimentKind, ExperimentRequest
+from trade.shared.contracts.instrument_evidence import CandidateEvidence
+from trade.shared.contracts.market_brief import BriefKind
+from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
 from trade.shared.paths import (
     candidates_dir,
+    external_position_annotations_path,
     scenario_queue_path,
     surface_snapshot_path,
     watchlist_path,
 )
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings
-from trade.strategy.watchlist import WatchlistCurationStore, add_registration
+from trade.strategy.watchlist import (
+    WatchlistCurationStore,
+    add_registration,
+    remove_registration,
+)
 
 _NOW = datetime(2026, 6, 15, 3, 0, 0, tzinfo=UTC)
 
@@ -51,11 +70,193 @@ _DUMMY_APPKEY = "DUMMY-APPKEY-00000000"
 _DUMMY_APPSEC = "DUMMY-APPSEC-00000000"
 
 
+def test_surface_generated_at_uses_injected_snapshot_cutoff(tmp_path):
+    snapshot = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    assert snapshot["generated_at_utc"] == _NOW.isoformat()
+
+
+def test_surface_snapshot_has_stable_identity_and_uniform_section_envelopes(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(surface_export, "current_git_sha", lambda: "abc123")
+
+    first = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+    second = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    assert first["snapshot_id"] == second["snapshot_id"]
+    assert first["snapshot_id"].startswith("surface_")
+    assert first["producer_revision"] == "git:abc123"
+    assert first["source_as_of"] == _NOW.isoformat()
+    assert first["section_health"] == {
+        name: first[name]["health"] for name in first["section_health"]
+    }
+    for name in (
+        "system", "positions", "candidates", "company_analysis", "watchlist",
+        "scenarios", "market_briefs", "market_flows", "experiments", "command_receipts",
+    ):
+        section = first[name]
+        assert set(section) >= {
+            "health", "source", "as_of", "blank_reason", "error_code"
+        }
+
+
+def test_broken_surface_section_keeps_healthy_siblings_and_machine_error_code(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(
+        surface_export,
+        "build_company_analysis_section",
+        lambda _path, **_kwargs: {
+            "status": "BROKEN", "count": 0, "items": [],
+            "errors": [{"file": "bad.json", "error": "corrupt"}],
+            "blank_reason": None,
+        },
+    )
+
+    snapshot = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    assert snapshot["company_analysis"]["health"] == "BROKEN"
+    assert snapshot["company_analysis"]["error_code"] == "SECTION_ERROR"
+    assert snapshot["watchlist"]["health"] == "LIVE"
+    assert isinstance(snapshot["watchlist"]["rows"], list)
+
+
+def test_surface_projects_pending_analyze_symbol_jobs(tmp_path):
+    submit_analyze_symbol(
+        tmp_path,
+        symbol="005930",
+        fallback_name="삼성전자",
+        actor="stock_desk",
+        request_id="analysis-job-1",
+        requested_at=_NOW.isoformat(),
+    )
+
+    section = surface_export.build_analysis_jobs_section(tmp_path)
+
+    assert section["status"] == "OBSERVED"
+    assert section["count"] == 1
+    assert section["items"][0]["request_id"] == "analysis-job-1"
+    assert section["items"][0]["status"] == "PENDING"
+
+
+def test_surface_projects_durable_scenario_evaluation_jobs_and_isolates_damage(tmp_path):
+    job = submit_scenario_evaluation(
+        tmp_path,
+        symbol="005930",
+        actor="stock_desk",
+        analysis_id="analysis-1",
+        analysis_revision="analysis-rev-1",
+        evidence_set_id="evidence-1",
+        bar_revision="bars-1",
+        requested_at=_NOW.isoformat(),
+        request_id="evaluate-surface-1",
+    )
+    bad = tmp_path / "scenario_evaluation_jobs" / "evaluate-bad.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{not-json", encoding="utf-8")
+
+    section = surface_export.build_scenario_evaluation_jobs_section(tmp_path)
+
+    assert section["status"] == "PARTIAL"
+    assert section["count"] == 1
+    assert section["items"][0] == job.to_dict()
+    assert section["errors"][0]["file"] == "evaluate-bad.json"
+
+
+def test_surface_snapshot_includes_scenario_evaluation_jobs_section(tmp_path):
+    submit_scenario_evaluation(
+        tmp_path / "state",
+        symbol="005930",
+        actor="stock_desk",
+        analysis_id="analysis-1",
+        analysis_revision="analysis-rev-1",
+        evidence_set_id="evidence-1",
+        bar_revision="bars-1",
+        requested_at=_NOW.isoformat(),
+        request_id="evaluate-snapshot-1",
+    )
+
+    snapshot = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    assert snapshot["scenario_evaluation_jobs"]["count"] == 1
+    assert snapshot["scenario_evaluation_jobs"]["health"] == "LIVE"
+    assert snapshot["section_health"]["scenario_evaluation_jobs"] == "LIVE"
+
+
 def test_inactive_entry_pause_does_not_export_stale_reason(tmp_path):
     pause = tmp_path / "entry_pause.json"
     write_json(pause, {"active": False, "reason": "operator:dashboard — 스모크 종료"})
 
     assert surface_export._pause_reason(pause) is None
+
+
+def test_watchdog_health_requires_fresh_timestamp_not_stored_healthy_label(tmp_path):
+    write_json(tmp_path / "runtime_watchdog.json", {
+        "schema": "runtime_watchdog.v1", "attempts": [],
+        "halted": False, "last_result": "healthy",
+    })
+
+    old = surface_export.build_system_section(
+        tmp_path, mode="shadow", env="prod", now=_NOW,
+    )["runtime"]["watchdog"]
+
+    assert old["last_result"] == "healthy"
+    assert old["status"] == "NOT_OBSERVED"
+    assert old["age_seconds"] is None
+
+    write_json(tmp_path / "runtime_watchdog.json", {
+        "schema": "runtime_watchdog.v1", "attempts": [],
+        "halted": False, "last_result": "healthy",
+        "updated_at_utc": (_NOW - timedelta(seconds=60)).isoformat(),
+    })
+    fresh = surface_export.build_system_section(
+        tmp_path, mode="shadow", env="prod", now=_NOW,
+    )["runtime"]["watchdog"]
+    assert fresh["status"] == "FRESH"
+    assert fresh["age_seconds"] == 60.0
+
+
+def test_order_capability_projection_is_redacted_and_mode_aware(tmp_path):
+    shadow = surface_export.build_surface_snapshot(
+        _settings(
+            tmp_path, mode="shadow", KIS_ENV="prod", ENABLE_TRADING="true",
+            CONFIRM_LIVE_TRADING="YES_I_UNDERSTAND",
+        ),
+        now=_NOW,
+        allow_network_enrichment=False,
+    )["system"]["order_capability"]
+    live = surface_export.build_surface_snapshot(
+        _settings(
+            tmp_path, mode="live", KIS_ENV="prod", ENABLE_TRADING="true",
+            CONFIRM_LIVE_TRADING="YES_I_UNDERSTAND",
+        ),
+        now=_NOW,
+        allow_network_enrichment=False,
+    )["system"]["order_capability"]
+    denied = surface_export.build_surface_snapshot(
+        _settings(
+            tmp_path, mode="live", KIS_ENV="prod", ENABLE_TRADING="true",
+            CONFIRM_LIVE_TRADING="",
+        ),
+        now=_NOW,
+        allow_network_enrichment=False,
+    )["system"]["order_capability"]
+
+    assert shadow == {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
+    assert live == {"status": "ENABLED", "reason": "LIVE_GATES_ENABLED"}
+    assert denied == {"status": "DENIED", "reason": "LIVE_CONFIRMATION_MISSING"}
+    assert "account" not in str((shadow, live, denied)).lower()
 
 
 # ── builders ─────────────────────────────────────────────────────────────────────
@@ -112,6 +313,54 @@ def _settings(tmp_path, *, mode: str = "shadow", **extra) -> Settings:
 def _state_dir(tmp_path):
     # D5: scenarios/watchlist read from the SAME DATA_STATE_DIR the partition/system use (unified root).
     return tmp_path / "state"
+
+
+def test_surface_projects_lab_terminal_receipt_from_durable_ledger(tmp_path):
+    candidate = tmp_path / "lab-candidate.json"
+    write_json(candidate, {
+        "schema_version": "candidate.v1", "trading_date": "2026-06-15",
+        "market": "KR", "scan_mode": "PREMARKET",
+        "created_at_utc": "2026-06-14T23:30:00+00:00",
+        "expires_at": "2026-06-15T06:30:00+00:00",
+        "data_quality": {"status": "OK", "provider": "fixture", "stale_symbols": []},
+        "candidates": [],
+    })
+    request = ExperimentRequest.new(
+        kind=ExperimentKind.MANAGE_REPLAY,
+        pit_cutoff="2026-06-15T03:00:00+00:00",
+        strategy_manifest={"revision": "strategy.rev1"},
+        scenario_manifest={"revision": "scenario.rev1"},
+        manage_manifest={"revision": "manage.rev1", "params": {}},
+        dataset_paths=[candidate], parameters={"forward_days": 20},
+        requested_at_utc="2026-06-15T03:00:00+00:00",
+    )
+    run_experiment(
+        _state_dir(tmp_path), request,
+        executor=lambda _request: {"n_campaigns": 4, "mean_net_r": 0.2},
+        now_utc="2026-06-15T03:01:00+00:00",
+    )
+
+    section = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)["experiments"]
+
+    assert section["status"] == "OBSERVED"
+    assert section["items"][0]["experiment_id"] == request.experiment_id
+    assert section["items"][0]["status"] == "COMPLETED"
+    assert section["items"][0]["result"]["n_campaigns"] == 4
+    assert ExperimentStore(_state_dir(tmp_path)).receipt(request.experiment_id) is not None
+
+
+def test_surface_projects_trade_inert_explanation_receipt(tmp_path):
+    explain_snapshot(
+        _state_dir(tmp_path),
+        {"generated_at_utc": "2026-06-15T03:00:00+00:00", "candidates": {"count": 0}},
+        requested_by="desk", model="none", now_utc="2026-06-15T03:01:00+00:00",
+    )
+
+    section = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)["explanations"]
+
+    assert section["status"] == "OBSERVED"
+    assert section["items"][0]["status"] == "FALLBACK"
+    assert section["items"][0]["trade_inert"] is True
 
 
 def _partition_state_dir(tmp_path, mode: str = "shadow"):
@@ -190,6 +439,20 @@ def test_build_positions_section_populated():
     assert row["current_price"] is None     # durable state has no live MTM (honest blank)
 
 
+def test_position_surface_exposes_exact_originating_scenario_without_symbol_join():
+    pos = dataclasses.replace(
+        _position(), originating_scenario_id="scenario-1",
+        originating_scenario_revision="scenario.rev1",
+        bar_revision="bars_aaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    row = surface_export.build_positions_section([pos])["rows"][0]
+
+    assert row["originating_scenario_id"] == "scenario-1"
+    assert row["originating_scenario_revision"] == "scenario.rev1"
+    assert row["bar_revision"] == "bars_aaaaaaaaaaaaaaaaaaaaaaaa"
+    assert row["actual_avg_entry"] == 100.0
+
+
 def test_build_positions_section_empty_is_honest_blank():
     sec = surface_export.build_positions_section([])
     assert sec["rows"] == []
@@ -242,8 +505,14 @@ def test_build_scenarios_section_current_price_from_marks():
 # ── R2: 계획 stop(시나리오) vs 실행 stop(active_sl) 대조 조인 ─────────────────────────
 def test_annotate_position_plan_stops_join_and_divergence():
     # 포지션 active_sl=99, 소속 시나리오(entered) 계획 stop=90 → 괴리 = (99-90)/90*100 = +10% (>임계 → divergent).
-    pos_sec = surface_export.build_positions_section([_position()])
-    scen_sec = surface_export.build_scenarios_section([], [_scenario(stop=90.0)])
+    pos = dataclasses.replace(
+        _position(), originating_scenario_id="scenario-1",
+        originating_scenario_revision="scenario.rev1", bar_revision="bars.rev1",
+    )
+    pos_sec = surface_export.build_positions_section([pos])
+    scen_sec = surface_export.build_scenarios_section([], [_scenario(
+        scenario_id="scenario-1", scenario_revision="scenario.rev1", stop=90.0,
+    )])
     surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
     (row,) = pos_sec["rows"]
     assert row["plan_stop"] == 90.0
@@ -251,20 +520,31 @@ def test_annotate_position_plan_stops_join_and_divergence():
     assert row["plan_stop_divergent"] is True
 
 
-def test_annotate_position_plan_stops_prefers_entered_over_watching():
-    pos_sec = surface_export.build_positions_section([_position()])
+def test_annotate_position_plan_stops_uses_exact_revision_not_same_symbol_sibling():
+    pos = dataclasses.replace(
+        _position(), originating_scenario_id="scenario-own",
+        originating_scenario_revision="scenario.rev-own", bar_revision="bars.rev-own",
+    )
+    pos_sec = surface_export.build_positions_section([pos])
     scen_sec = surface_export.build_scenarios_section(
-        [_scenario(stop=80.0)], [_scenario(stop=90.0)]  # watching stop=80, entered stop=90
+        [_scenario(scenario_id="scenario-sibling", scenario_revision="scenario.rev-sibling",
+                   stop=80.0)],
+        [_scenario(scenario_id="scenario-own", scenario_revision="scenario.rev-own", stop=90.0)],
     )
     surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
-    assert pos_sec["rows"][0]["plan_stop"] == 90.0  # entered 우선
+    assert pos_sec["rows"][0]["plan_stop"] == 90.0
 
 
 def test_annotate_position_plan_stops_within_threshold_not_divergent():
     # active_sl=90.5, plan_stop=90 → +0.56% (< 임계 1.0%) → 강조 안 함(정상 트레일).
-    pos = dataclasses.replace(_position(), current_stop=90.5)
+    pos = dataclasses.replace(
+        _position(), current_stop=90.5, originating_scenario_id="scenario-1",
+        originating_scenario_revision="scenario.rev1", bar_revision="bars.rev1",
+    )
     pos_sec = surface_export.build_positions_section([pos])
-    scen_sec = surface_export.build_scenarios_section([], [_scenario(stop=90.0)])
+    scen_sec = surface_export.build_scenarios_section([], [_scenario(
+        scenario_id="scenario-1", scenario_revision="scenario.rev1", stop=90.0,
+    )])
     surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
     row = pos_sec["rows"][0]
     assert row["plan_stop_divergence_pct"] == pytest.approx((90.5 - 90.0) / 90.0 * 100.0)
@@ -272,8 +552,15 @@ def test_annotate_position_plan_stops_within_threshold_not_divergent():
 
 
 def test_annotate_position_plan_stops_no_match_is_honest_blank():
-    pos_sec = surface_export.build_positions_section([_position(symbol="005930")])
-    scen_sec = surface_export.build_scenarios_section([], [_scenario(symbol="000660", stop=90.0)])
+    pos = dataclasses.replace(
+        _position(symbol="005930"), originating_scenario_id="scenario-own",
+        originating_scenario_revision="scenario.rev-own", bar_revision="bars.rev-own",
+    )
+    pos_sec = surface_export.build_positions_section([pos])
+    scen_sec = surface_export.build_scenarios_section([], [_scenario(
+        symbol="005930", scenario_id="scenario-sibling",
+        scenario_revision="scenario.rev-sibling", stop=90.0,
+    )])
     surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
     row = pos_sec["rows"][0]
     assert row["plan_stop"] is None
@@ -287,6 +574,206 @@ def test_annotate_position_plan_stops_empty_rows_noop():
     # broken/blank 섹션에도 raise 없이 no-op.
     surface_export.annotate_position_plan_stops(pos_sec, scen_sec)
     assert pos_sec["rows"] == []
+
+
+def test_position_lanes_keep_bot_and_manual_external_separate():
+    section = surface_export.build_position_lanes(
+        [{"symbol": "005930", "trade_id": "bot-1"}],
+        manual_external=[{"symbol": "005930", "trade_id": "manual-1"}],
+        manual_status="NOT_WIRED",
+    )
+
+    assert section["BOT_SHADOW"]["items"][0]["trade_id"] == "bot-1"
+    assert section["MANUAL_EXTERNAL"]["items"][0]["trade_id"] == "manual-1"
+    assert section["MANUAL_EXTERNAL"]["status"] == "NOT_WIRED"
+
+
+def test_external_broker_snapshot_projects_manual_detail_without_scenario_invention(tmp_path):
+    snapshot_path = tmp_path / "external_broker_snapshot.json"
+    write_json(snapshot_path, {
+        "schema_version": "external_broker_snapshot.v1",
+        "snapshot_id": "external_snapshot_0123456789abcdef01234567",
+        "broker": "TOSS",
+        "account_id": "toss_acct_0123456789abcdef01234567",
+        "observed_at": "2026-07-30T09:20:58+09:00",
+        "status": "LIVE",
+        "positions": [{
+            "position_id": "external_pos_0123456789abcdef01234567",
+            "symbol": "005930",
+            "name": "삼성전자",
+            "market": "KR",
+            "currency": "KRW",
+            "quantity": "10.00000000000000000001",
+            "current_price": "72000.20",
+            "actual_avg_entry": "65000.10",
+            "market_value": {
+                "purchase_amount": "650001", "amount": "720002",
+                "amount_after_cost": "719900.3",
+            },
+            "profit_loss": {
+                "amount": "70001", "amount_after_cost": "69899.3",
+                "rate": "0.1077", "rate_after_cost": "0.1075",
+            },
+            "daily_profit_loss": {"amount": "1000.01", "rate": "0.0141"},
+            "cost": {"commission": "101.7", "tax": None},
+            "ownership": "MANUAL_EXTERNAL",
+            "execution_authority": "ADVISORY_ONLY",
+        }],
+    })
+
+    lane = surface_export.build_external_positions_lane(
+        snapshot_path,
+        now=datetime(2026, 7, 30, 0, 22, tzinfo=UTC),
+        stale_after_seconds=300,
+    )
+
+    assert lane["status"] == "LIVE"
+    assert lane["source_snapshot_id"] == "external_snapshot_0123456789abcdef01234567"
+    (row,) = lane["items"]
+    assert row["ownership"] == "MANUAL_EXTERNAL"
+    assert row["execution_authority"] == "ADVISORY_ONLY"
+    assert row["current_price"] == "72000.20"
+    assert row["actual_avg_entry"] == "65000.10"
+    assert row["_position_detail"]["originating_scenario_status"] == "UNATTRIBUTED"
+    assert row["_position_detail"]["planned_entry_band"] is None
+    assert row["_position_detail"]["current_stop"] is None
+    assert row["_position_detail"]["target_policy"] is None
+    assert row["_position_detail"]["costs"]["commission"] == "101.7"
+
+    surface_export.attach_external_position_reviews(
+        lane, state_dir=tmp_path / "state", observe_dir=tmp_path / "observe"
+    )
+    assert row["_position_review"]["decision"] == "REVIEW"
+    assert row["_position_review"]["reason_codes"] == ["INSTRUMENT_EVIDENCE_MISSING"]
+    assert row["_position_detail"]["operator_stop"] is None
+
+    annotation_path = external_position_annotations_path(tmp_path / "state")
+    write_json(annotation_path, {
+        "schema_version": "external_position_annotations.v1",
+        "records": {},
+        "history": [{"request_id": "broken"}],
+    })
+    surface_export.attach_external_position_reviews(
+        lane, state_dir=tmp_path / "state", observe_dir=tmp_path / "observe"
+    )
+
+    assert lane["annotation_status"] == "BROKEN"
+    assert lane["annotation_error"] == "annotation store unreadable: ValueError"
+    assert row["_position_review"]["reason_codes"] == ["ANNOTATION_STORE_BROKEN"]
+    assert row["_position_review"]["stale_gate"] == "BLOCKED"
+    assert row["_position_detail"]["thesis_status"] == "BROKEN"
+    assert row["_position_detail"]["management_alternatives_status"] == "BLOCKED"
+
+
+def test_external_broker_snapshot_becomes_stale_and_damage_is_broken(tmp_path):
+    missing = surface_export.build_external_positions_lane(
+        tmp_path / "missing.json", now=datetime(2026, 7, 30, tzinfo=UTC)
+    )
+    assert missing["status"] == "NOT_WIRED"
+
+    damaged_path = tmp_path / "damaged.json"
+    damaged_path.write_text("{", encoding="utf-8")
+    damaged = surface_export.build_external_positions_lane(
+        damaged_path, now=datetime(2026, 7, 30, tzinfo=UTC)
+    )
+    assert damaged["status"] == "BROKEN"
+    assert damaged["items"] == []
+
+    stale_path = tmp_path / "stale.json"
+    write_json(stale_path, {
+        "schema_version": "external_broker_snapshot.v1",
+        "snapshot_id": "external_snapshot_old",
+        "broker": "TOSS",
+        "account_id": "toss_acct_old",
+        "observed_at": "2026-07-29T00:00:00+00:00",
+        "status": "LIVE",
+        "positions": [],
+    })
+    stale = surface_export.build_external_positions_lane(
+        stale_path, now=datetime(2026, 7, 30, tzinfo=UTC), stale_after_seconds=300
+    )
+    assert stale["status"] == "STALE"
+    assert stale["items"] == []
+
+
+def test_attach_position_details_uses_only_exact_originating_scenario_revision():
+    from tests.unit.test_auto_detail import _request
+
+    own = _request()
+    sibling = dataclasses.replace(
+        own, request_id="evaluation-2", scenario_id="scenario-2",
+        scenario_revision="scenario.rev2", stop=80.0, target=130.0,
+    )
+    pos = dataclasses.replace(
+        _position(), originating_scenario_id="scenario-1",
+        originating_scenario_revision="scenario.rev1", bar_revision="bars.rev1",
+    )
+    section = surface_export.build_positions_section([pos])
+
+    surface_export.attach_position_details(
+        section, evaluation_requests=[sibling, own], trade_events=(), malformed_event_total=0,
+    )
+
+    row = section["rows"][0]
+    detail = row["_position_detail"]
+    assert detail["originating_scenario"]["scenario_id"] == "scenario-1"
+    assert detail["originating_scenario"]["planned_stop"] == 90.0
+    assert detail["planned_entry_band"] == [99.0, 100.0]
+    assert detail["actual_avg_entry"] == 100.0
+    assert detail["current_stop"] == 99.0
+    assert detail["cost_status"] == "UNSUPPORTED"
+    assert row["_trade_timeline"]["status"] == "MISSING"
+    assert section["lanes"]["BOT_SHADOW"]["items"][0]["_position_detail"] == detail
+
+
+def test_live_position_movie_joins_journal_entry_order_not_runner_run_id():
+    from trade.shared.contracts.trade_journal import TradeEvent, TradeEventType
+
+    pos = dataclasses.replace(_position(), journal_trade_id="entry-order-1")
+    section = surface_export.build_positions_section([pos])
+    event = TradeEvent(
+        event_id="entry-snapshot-1", event_type=TradeEventType.ENTRY_SNAPSHOT,
+        trade_id="entry-order-1", ts="2026-07-30T00:00:00+00:00", payload={},
+    )
+
+    surface_export.attach_position_details(
+        section, evaluation_requests=(), trade_events=(event,), malformed_event_total=0,
+    )
+
+    movie = section["rows"][0]["_trade_timeline"]
+    assert movie["trade_id"] == "entry-order-1"
+    assert movie["status"] == "OPEN"
+    # RD-8.10: 원본 event 배열은 표면에 싣지 않는다(소비자 0·durable 원장 보존). 무결성 요약만 남는다.
+    assert "events" not in movie
+    assert movie["events_projection"] == "OMITTED_NO_SURFACE_CONSUMER"
+    assert movie["integrity"]["event_total"] == 1
+    assert movie["missing_event_types"] == [] and movie["integrity_warnings"] == [
+        "FILL_OR_PARTIAL_FILL"
+    ]
+
+
+def test_position_lanes_do_not_duplicate_the_trade_timeline():
+    """RD-8.10: lanes 는 rows 사본이므로 무거운 timeline 을 한 번만 싣는다(스냅샷 2배 비대 제거)."""
+    from trade.shared.contracts.trade_journal import TradeEvent, TradeEventType
+
+    pos = dataclasses.replace(_position(), journal_trade_id="entry-order-1")
+    section = surface_export.build_positions_section([pos])
+    event = TradeEvent(
+        event_id="entry-snapshot-1", event_type=TradeEventType.ENTRY_SNAPSHOT,
+        trade_id="entry-order-1", ts="2026-07-30T00:00:00+00:00", payload={},
+    )
+
+    surface_export.attach_position_details(
+        section, evaluation_requests=(), trade_events=(event,), malformed_event_total=0,
+    )
+
+    lane_item = section["lanes"]["BOT_SHADOW"]["items"][0]
+    assert "_trade_timeline" in section["rows"][0]
+    assert "_trade_timeline" not in lane_item
+    # 나머지 계약은 그대로(소유권 라벨·상세 투영은 lane 에도 있다).
+    assert lane_item["ownership"] == "BOT_SHADOW"
+    assert lane_item["execution_authority"] == "SHADOW_ONLY"
+    assert lane_item["_position_detail"] == section["rows"][0]["_position_detail"]
 
 
 def test_build_watchlist_section_price_context(tmp_path):
@@ -316,6 +803,84 @@ def test_build_watchlist_section_price_context(tmp_path):
     assert by["000660"]["change_pct"] is None            # 둘 중 하나라도 None → blank
     assert by["000660"]["current_price_asof"] is None    # 마크 부재 → 시각도 blank
     assert by["000660"]["current_price_stale"] is None
+
+
+def test_build_watchlist_section_projects_exact_registration_and_removal_facts():
+    provenance = WatchlistRegistrationProvenance(
+        source_context="AUTO_SCAN",
+        symbol="005930",
+        market="KR",
+        candidate_id="candidate-1",
+        scan_run_id="scan-1",
+        bar_revision="bar-1",
+    )
+    records = add_registration(
+        {}, "005930", "auto", "screener:breakout",
+        on_date="2026-07-29", capture_price=100.0,
+        scan_strategy="BREAKOUT", registration_provenance=provenance,
+    )
+    records = remove_registration(
+        records, "005930", "stale:5_calendar_days", on_date="2026-07-30"
+    )
+
+    section = surface_export.build_watchlist_section(records)
+
+    assert section["rows"] == []
+    assert section["transition_events"] == [
+        {
+            "event_id": "watchlist:005930:REGISTERED:2026-07-29",
+            "event_type": "REGISTERED",
+            "symbol": "005930",
+            "to_state": "ACTIVE",
+            "effective_date": "2026-07-29",
+            "reason": "screener:breakout",
+            "registration_source": "auto",
+            "scan_strategy": "BREAKOUT",
+            "registration_provenance": provenance.to_dict(),
+        },
+        {
+            "event_id": "watchlist:005930:REMOVED:2026-07-30",
+            "event_type": "REMOVED",
+            "symbol": "005930",
+            "to_state": "INACTIVE",
+            "effective_date": "2026-07-30",
+            "reason": "stale:5_calendar_days",
+            "registration_source": "auto",
+            "scan_strategy": "BREAKOUT",
+            "registration_provenance": provenance.to_dict(),
+        },
+    ]
+    assert all("current_price" not in event for event in section["transition_events"])
+
+
+def test_surface_snapshot_exports_watchlist_transitions_from_durable_store(tmp_path):
+    settings = _settings(tmp_path)
+    store = WatchlistCurationStore(watchlist_path(tmp_path / "state"))
+    records = add_registration(
+        {}, "005930", "manual", "operator_review", on_date="2026-06-14"
+    )
+    records = remove_registration(
+        records, "005930", "stale:5_calendar_days", on_date="2026-06-15"
+    )
+    store.save(records)
+
+    snapshot = surface_export.build_surface_snapshot(
+        settings, now=_NOW, allow_network_enrichment=False
+    )
+
+    assert snapshot["watchlist_transition_events"] == (
+        snapshot["watchlist"]["transition_events"]
+    )
+    brief = build_market_brief(
+        snapshot, kind=BriefKind.POSTMARKET, session_date="2026-06-15", sequence=1,
+        previous_brief_id=None, supersedes_brief_id=None,
+    )
+    results = next(section for section in brief.sections if section.name == "watchlist_results")
+    assert [event["event_type"] for event in snapshot["watchlist_transition_events"]] == [
+        "REGISTERED", "REMOVED"
+    ]
+    assert results.facts[0].value[0]["event_type"] == "REMOVED"
+    assert results.facts[0].value[0]["reason"] == "stale:5_calendar_days"
 
 
 def test_build_watchlist_section_eod_fallback(tmp_path):
@@ -386,6 +951,80 @@ def test_read_marks_parses_and_filters(tmp_path):
     assert surface_export._read_marks(tmp_path / "nope", now) == {}
 
 
+def test_read_current_marks_uses_newest_valid_kr_quote_and_runtime_wins_ties(tmp_path):
+    from trade.shared.paths import marks_path, quote_poll_path
+
+    now = datetime(2026, 8, 6, 3, 0, tzinfo=UTC)
+    write_json(marks_path(tmp_path), {"version": 1, "marks": {
+        "005930": {"price": 100.0, "at": "2026-08-06T02:55:00+00:00"},
+        "000660": {"price": 200.0, "at": "2026-08-06T02:59:00+00:00"},
+        "035720": {"price": 50.0, "at": "2026-08-06T02:58:00+00:00"},
+    }})
+    write_json(quote_poll_path(tmp_path), {
+        "schema_version": "quote_poll.v1",
+        "quotes": {
+            # newer quote replaces the runtime mark
+            "KR_005930": {
+                "symbol": "005930", "market": "KR", "price": 110.0,
+                "change_pct": 1.0, "asof_utc": "2026-08-06T02:58:00+00:00",
+                "poll_source": "WATCHLIST",
+            },
+            # older quote must not replace a newer runtime mark
+            "KR_000660": {
+                "symbol": "000660", "market": "KR", "price": 190.0,
+                "change_pct": 1.0, "asof_utc": "2026-08-06T02:57:00+00:00",
+                "poll_source": "WATCHLIST",
+            },
+            # exact tie belongs to the runtime writer
+            "KR_035720": {
+                "symbol": "035720", "market": "KR", "price": 55.0,
+                "change_pct": 1.0, "asof_utc": "2026-08-06T02:58:00+00:00",
+                "poll_source": "WATCHLIST",
+            },
+        },
+    })
+
+    out = surface_export._read_current_marks(tmp_path, now)
+
+    assert out["005930"]["price"] == 110.0
+    assert out["005930"]["source"] == "quote_poll"
+    assert out["000660"]["price"] == 200.0
+    assert out["000660"]["source"] == "runtime_marks"
+    assert out["035720"]["price"] == 50.0
+    assert out["035720"]["source"] == "runtime_marks"
+
+
+def test_sector_flow_missing_is_pending_not_live(tmp_path):
+    now = datetime(2026, 8, 6, 3, 0, tzinfo=UTC)
+    section = surface_export._read_sector_flow(tmp_path, now)
+    assert section["status"] == "PENDING"
+    assert surface_export._section_health(section)[0] == "PENDING"
+
+
+def test_sector_flow_contract_rejects_wrong_schema_and_marks_partial_coverage(tmp_path):
+    from trade.shared.paths import sector_flow_snapshot_path
+
+    now = datetime(2026, 8, 6, 3, 0, tzinfo=UTC)
+    path = sector_flow_snapshot_path(tmp_path, market="KR")
+    write_json(path, {"schema_version": "wrong", "sectors": []})
+    broken = surface_export._read_sector_flow(tmp_path, now)
+    assert broken["error"] and broken["status"] == "BROKEN"
+
+    write_json(path, {
+        "schema_version": "sector_flow.v1", "market": "KR",
+        "data_date": "2026-08-05", "asof": "2026-08-05T18:00:00+09:00",
+        "source_unit": "KIS_TR_PBMN", "universe_count": 2, "covered_count": 1,
+        "sectors": [{
+            "sector": "전기전자", "sector_code": "013", "foreign_net": 100.0,
+            "institution_net": 50.0, "total_net": 150.0,
+            "symbol_count": 2, "covered_count": 1, "coverage": 0.5,
+        }],
+    })
+    partial = surface_export._read_sector_flow(tmp_path, now)
+    assert partial["status"] == "PARTIAL"
+    assert surface_export._section_health(partial)[0] == "PARTIAL"
+
+
 def test_build_scenarios_section_template_id_from_candidate_view():
     view = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
@@ -396,6 +1035,20 @@ def test_build_scenarios_section_template_id_from_candidate_view():
     )
     sec = surface_export.build_scenarios_section([_scenario(candidate_view=view)], [])
     assert sec["watching"][0]["scenario_template_id"] == "T07"
+
+
+def test_scenario_surface_projects_pinned_candidate_bar_revision():
+    evidence = CandidateEvidence(
+        candidate_id="scan-1:005930", scan_run_id="scan-1", symbol="005930", market="KR",
+        selection_rank=1, display_rank=1, origin="UNIVERSE_SCAN",
+        pit_cutoff="2026-06-15T00:00:00+00:00", feature_revision="git:test",
+        bar_revision="bars_exact",
+    )
+    view = dataclasses.replace(_view("005930"), candidate_evidence=evidence)
+
+    sec = surface_export.build_scenarios_section([_scenario(candidate_view=view)], [])
+
+    assert sec["watching"][0]["bar_revision"] == "bars_exact"
 
 
 def test_build_candidates_section_projects_whitelist_only():
@@ -421,6 +1074,9 @@ def test_build_candidates_section_projects_whitelist_only():
     # D3: top 화이트리스트 = 점수 + 2단 라벨 + template + 섹터 플래그 (+ W6-S3 approach_facts) (opaque 제외)
     assert row == {
         "rank": 1,
+        "display_rank": 1,
+        "selection_rank": 1,
+        "candidate_origin": "universe",
         "symbol": "005930",
         "context_score": 82.0,
         "scan_strategy": "SWING_BREAKOUT",
@@ -437,11 +1093,188 @@ def test_build_candidates_section_projects_whitelist_only():
             "buy_strength_pct": None,
             "nearest_level_dist_atr": None,
         },
+        # key_levels 부재(구파일) → {} honest blank(계약의 "전 필드 None" 과 동형 — 0 날조 0)
+        "key_levels": {},
+        "candidate_id": None,
+        "scan_run_id": None,
+        "feature_revision": None,
+        "bar_revision": None,
+        "missing_capabilities": [],
+        "evidence_status": "UNSUPPORTED",
+        "evidence_error": None,
+        "scenario_match_set": None,
+        "scenario_match_status": "UNSUPPORTED",
+        "scenario_match_error": None,
+        "scan_price": None,
+        "scan_price_as_of": None,
     }
     assert "opaque_extra" not in json.dumps(sec)           # non-whitelisted field dropped
     (item,) = sec["items"]
     assert item["scenario_template_id"] == "T01"
     assert item["sector_rs_flag"] == "LEADING"
+
+
+def test_build_candidates_section_separates_dense_display_rank_from_seed_selection_rank():
+    """top_n universe 뒤 seed가 붙어도 표면 행 순위와 원본 선정 순위를 혼동하지 않는다."""
+    from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [
+            {"rank": 60, "symbol": "336260", "context_score": 81.0, "engine_votes": []},
+            {
+                "rank": 70,
+                "symbol": "131100",
+                "context_score": 79.0,
+                "engine_votes": [WATCHLIST_SEED_TAG],
+            },
+        ],
+    }
+
+    sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json", now=_NOW)
+
+    assert [row["display_rank"] for row in sec["items"]] == [1, 2]
+    assert [row["selection_rank"] for row in sec["items"]] == [60, 70]
+    assert [row["candidate_origin"] for row in sec["items"]] == ["universe", "watchlist_seed"]
+
+
+def test_build_candidates_section_preserves_authoritative_evidence_identity():
+    scan = {
+        "schema_version": "scan_run_evidence.v1",
+        "scan_run_id": "scan-surface-1",
+        "market": "KR",
+        "scan_profile": "premarket_daily",
+        "pit_cutoff": "2026-06-15T00:00:00+00:00",
+        "started_at": "2026-06-15T00:00:00+00:00",
+        "completed_at": "2026-06-15T00:00:01+00:00",
+        "generator_revision": "git:test",
+        "universe_count": 100,
+        "filtered_count": 80,
+        "scout_count": 60,
+        "candidate_count": 1,
+        "providers": [{
+            "source": "fake",
+            "revision": "bars:2026-06-14",
+            "as_of": "2026-06-15T00:00:00+00:00",
+            "health": "LIVE",
+            "coverage": 1.0,
+        }],
+        "rejects": [{"stage": "SCOUT_SCORE", "reason_code": "NOT_PASSED", "count": 20}],
+    }
+    candidate = {
+        "schema_version": "candidate_evidence.v1",
+        "candidate_id": "scan-surface-1:131100",
+        "scan_run_id": "scan-surface-1",
+        "symbol": "131100",
+        "market": "KR",
+        "selection_rank": 70,
+        "display_rank": 4,
+        "origin": "WATCHLIST_SEED",
+        "pit_cutoff": "2026-06-15T00:00:00+00:00",
+        "feature_revision": "git:test",
+        "bar_revision": "fake:131100:2026-06-14",
+        "missing_capabilities": ["fundamentals"],
+        "rejects": [],
+    }
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:01+00:00",
+        "provenance": {"run_id": "scan-surface-1"},
+        "scan_run_evidence": scan,
+        "candidates": [{
+            "rank": 999,
+            "symbol": "131100",
+            "context_score": 79.0,
+            "engine_votes": [],
+            "candidate_evidence": candidate,
+        }],
+    }
+
+    section = surface_export.build_candidates_section(doc, "fixture.json", now=_NOW)
+
+    assert section["scan_run_evidence"] == scan
+    row = section["items"][0]
+    assert row["candidate_id"] == "scan-surface-1:131100"
+    assert row["scan_run_id"] == "scan-surface-1"
+    assert row["selection_rank"] == 70
+    assert row["display_rank"] == 4
+    assert row["candidate_origin"] == "watchlist_seed"
+    assert row["feature_revision"] == "git:test"
+    assert row["bar_revision"] == "fake:131100:2026-06-14"
+    assert row["missing_capabilities"] == ["fundamentals"]
+    assert row["evidence_error"] is None
+
+
+def test_malformed_candidate_evidence_does_not_erase_other_candidates():
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:01+00:00",
+        "candidates": [
+            {"rank": 1, "symbol": "GOOD", "context_score": 80.0},
+            {
+                "rank": 2,
+                "symbol": "BAD-EVIDENCE",
+                "context_score": 79.0,
+                "candidate_evidence": {"schema_version": "candidate_evidence.v1"},
+            },
+        ],
+    }
+
+    section = surface_export.build_candidates_section(doc, "fixture.json", now=_NOW)
+
+    assert [row["symbol"] for row in section["items"]] == ["GOOD", "BAD-EVIDENCE"]
+    assert section["items"][0]["evidence_status"] == "UNSUPPORTED"
+    assert section["items"][1]["evidence_status"] == "BROKEN"
+    assert section["items"][1]["evidence_error"]
+
+
+def test_candidate_scenario_match_set_is_validated_and_projected_without_recalculation():
+    from trade.shared.contracts.instrument_evidence import CandidateEvidence
+    from trade.strategy.scenario_matcher import build_scenario_match_set
+
+    evidence = CandidateEvidence(
+        candidate_id="scan-surface-2:005930",
+        scan_run_id="scan-surface-2",
+        symbol="005930",
+        market="KR",
+        selection_rank=1,
+        display_rank=1,
+        origin="UNIVERSE_SCAN",
+        pit_cutoff="2026-06-15T00:00:00+00:00",
+        feature_revision="git:test",
+        bar_revision="krx:005930:2026-06-14",
+    )
+    view = CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=75.0, candidate_types=("SWING_BREAKOUT",),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=("SWING_BREAKOUT",),
+        key_levels=KeyLevels(resistance=110.0, prior_high=120.0, prior_low=80.0),
+        activation_required=(), risk_flags=(), engine_votes=(), atr_at_scan=5.0,
+        capture_price=100.0, style="SWING", candidate_evidence=evidence,
+    )
+    match_set = build_scenario_match_set(
+        view, expires_at="2026-06-16T00:00:00+00:00", strategy_revision="git:test"
+    )
+    assert match_set is not None
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:01+00:00",
+        "candidates": [{
+            "rank": 1,
+            "symbol": "005930",
+            "context_score": 80.0,
+            "capture_price": 100.0,
+            "candidate_evidence": evidence.to_dict(),
+            "scenario_match_set": match_set.to_dict(),
+        }],
+    }
+
+    section = surface_export.build_candidates_section(doc, "fixture.json", now=_NOW)
+
+    projected = section["items"][0]["scenario_match_set"]
+    assert projected == match_set.to_dict()
+    assert projected["outcomes"][0]["scenario_id"] == match_set.outcomes[0].scenario_id
+    assert projected["outcomes"][0]["status"] == "SUPPORTED"
+    assert section["items"][0]["scenario_match_error"] is None
+    assert section["items"][0]["scan_price"] == 100.0
+    assert section["items"][0]["scan_price_as_of"] == "2026-06-15T00:00:00+00:00"
 
 
 def test_build_candidates_section_situation_from_primary_playbook():
@@ -480,6 +1313,73 @@ def test_build_candidates_section_projects_approach_facts():
     for row in (sec["top"][0], sec["items"][0]):
         af = row["approach_facts"]
         assert af == {"rvol": 3.2, "buy_strength_pct": 61.0, "nearest_level_dist_atr": None}
+
+
+def test_build_candidates_section_projects_key_levels_contract_dict():
+    """key_levels = KeyLevels 계약 dict 를 있는 그대로 투영(지지·저항·매물대·VP·confluence zone).
+
+    필드 선별 복제가 아니라 계약 파생 화이트리스트(_KEY_LEVEL_FIELDS) 전수라 producer 의 to_dict 와
+    동형이고 ``KeyLevels(**view)`` 로 무손실 복원된다(계약 확장 시 표면이 자동으로 따라감 = 드리프트 0).
+    계약 밖 키·비유한 값은 드롭(화이트리스트 불변·JSON 정직), int 필드는 float 승격 없이 타입 보존.
+    """
+    levels = KeyLevels(
+        support=95_000.0,
+        resistance=110_000.0,
+        support_zone_lo=94_000.0,
+        support_zone_hi=96_000.0,
+        support_zone_count=3,
+        supply_zone_lo=108_000.0,
+        supply_zone_hi=121_000.0,
+        supply_zone_strength=0.52,
+        vp_poc=115_000.0,
+        vp_vah=121_000.0,
+        vp_val=99_000.0,
+    )
+    raw = dict(levels.to_dict())
+    raw["opaque_level"] = 1.0                 # 계약 밖 키 → 드롭
+    raw["trendline_support"] = float("nan")   # 비유한 → 레벨로 위장하지 않고 드롭
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [
+            {"rank": 1, "symbol": "005930", "context_score": 82.0, "key_levels": raw},
+        ],
+    }
+
+    sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json", now=_NOW)
+
+    for row in (sec["top"][0], sec["items"][0]):
+        kl = row["key_levels"]
+        assert kl == levels.to_dict()            # 계약 dict 전량(supply_zone_*·vp_* 포함)
+        assert KeyLevels(**kl) == levels         # 계약으로 무손실 복원(선별 복제 0)
+        assert kl["support_zone_count"] == 3
+        assert isinstance(kl["support_zone_count"], int)
+        assert "opaque_level" not in kl
+        assert "trendline_support" not in kl
+    assert "opaque_level" not in json.dumps(sec)
+
+
+def test_build_candidates_section_key_levels_absent_stays_blank_not_zero():
+    """key_levels 부재/None/손상 → ``{}`` honest blank. 없는 레벨을 0 으로 강등하지 않는다(원칙 D)."""
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [
+            {"rank": 1, "symbol": "005930", "context_score": 82.0},                       # 키 부재
+            {"rank": 2, "symbol": "000660", "context_score": 80.0, "key_levels": None},
+            {"rank": 3, "symbol": "035720", "context_score": 79.0, "key_levels": "BROKEN"},
+            {
+                "rank": 4, "symbol": "051910", "context_score": 78.0,
+                "key_levels": {"support": None, "resistance": 110_000.0},                 # 부분 산출
+            },
+        ],
+    }
+
+    sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json", now=_NOW)
+
+    expected = [{}, {}, {}, {"resistance": 110_000.0}]
+    assert [row["key_levels"] for row in sec["items"]] == expected
+    assert [row["key_levels"] for row in sec["top"]] == expected
+    # 미산출 레벨은 키 자체가 없다 — 0 이나 빈 숫자로 채워 "레벨 있음"으로 위장하지 않는다.
+    assert "support" not in sec["items"][3]["key_levels"]
 
 
 # ── 통합 조립: 모든 소스 present ─────────────────────────────────────────────────────
@@ -529,6 +1429,81 @@ def test_build_surface_snapshot_all_sources(tmp_path):
         assert snap[key]["error"] is None
 
 
+# ── SC-0(2026-08-04) 계층 루트 계약: durable 원장이 비었지 않으면 스냅샷도 0 일 수 없다 ────────
+def test_surface_snapshot_projects_durable_state_stores_from_the_same_root(tmp_path):
+    """워치리스트·분석잡 원장이 있는데 스냅샷이 0 건이면 producer 경로가 어긋난 것이다.
+
+    실사고(2026-08-04): 원장에 워치리스트 19·분석잡 47 이 있는데 데스크는 전부 0 을 "등록 0건(정상)"
+    으로 표시했다 — producer 가 다른 state 루트를 읽었다. 이 테스트가 "같은 루트를 준 producer 는
+    원장 값을 반드시 싣는다"를 잠그고, 형제 테스트가 어긋난 루트를 이상신호로 잡는다.
+    """
+    st = _settings(tmp_path)
+    sdir = _state_dir(tmp_path)
+    WatchlistCurationStore(watchlist_path(sdir)).save(
+        add_registration({}, "005930", "manual", "owner note", on_date="2026-06-15")
+    )
+    submit_analyze_symbol(
+        sdir, symbol="000660", fallback_name="SK하이닉스", actor="stock_desk",
+        request_id="analysis-job-root-contract", requested_at=_NOW.isoformat(),
+    )
+
+    snap = surface_export.build_surface_snapshot(
+        st, now=_NOW, allow_network_enrichment=False
+    )
+
+    assert [row["symbol"] for row in snap["watchlist"]["rows"]] == ["005930"]
+    assert snap["analysis_jobs"]["count"] == 1
+    roots = snap["producer_roots"]
+    assert roots["state_dir_resolved"] == str(sdir.resolve())
+    assert roots["observe_dir_resolved"] == str((tmp_path / "observe").resolve())
+    assert roots["state_dir_exists"] is True
+    assert roots["state_layer_anomaly"] is None
+
+
+def test_surface_snapshot_flags_state_root_mismatch_instead_of_claiming_zero_is_normal(tmp_path):
+    """state 루트만 어긋난 producer(=SC-0 형상)는 "0건(정상)" 이 아니라 이상신호를 남겨야 한다."""
+    sdir = _state_dir(tmp_path)
+    WatchlistCurationStore(watchlist_path(sdir)).save(
+        add_registration({}, "005930", "manual", "owner note", on_date="2026-06-15")
+    )
+    submit_analyze_symbol(
+        sdir, symbol="000660", fallback_name="SK하이닉스", actor="stock_desk",
+        request_id="analysis-job-root-mismatch", requested_at=_NOW.isoformat(),
+    )
+    cdir = candidates_dir(tmp_path / "observe")
+    cdir.mkdir(parents=True, exist_ok=True)
+    write_json(cdir / "KR_PREMARKET_20260615.json", {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [{"rank": 1, "symbol": "005930", "context_score": 82.0}],
+    })
+    wrong_state = tmp_path / "elsewhere-state"
+
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path, DATA_STATE_DIR=str(wrong_state)),
+        now=_NOW,
+        allow_network_enrichment=False,
+    )
+
+    assert snap["watchlist"]["rows"] == []          # 원장은 있는데 못 읽는다
+    assert snap["analysis_jobs"]["count"] == 0
+    assert snap["candidates"]["count"] == 1         # observe 계층은 실데이터 = SC-0 지문
+    roots = snap["producer_roots"]
+    assert roots["state_dir_resolved"] == str(wrong_state.resolve())
+    assert roots["state_dir_exists"] is False
+    assert roots["state_population"] == 0 and roots["observe_population"] >= 1
+    assert roots["state_layer_anomaly"] is not None
+
+
+def test_surface_snapshot_does_not_flag_anomaly_on_a_genuinely_empty_install(tmp_path):
+    """빈 저장소(첫 기동)는 state·observe 둘 다 0 이므로 경로 이상이 아니다 — 거짓 경보 금지."""
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    assert snap["producer_roots"]["state_layer_anomaly"] is None
+    assert snap["producer_roots"]["observe_population"] == 0
+
+
 def test_build_surface_snapshot_all_absent_is_honest_blank(tmp_path):
     st = _settings(tmp_path)
     snap = surface_export.build_surface_snapshot(st, now=_NOW)
@@ -565,6 +1540,46 @@ def test_live_expects_both_loops(tmp_path):
     snap = surface_export.build_surface_snapshot(st, now=surface_export.utc_now())
     loops = snap["system"]["loops"]
     assert loops["order"]["expected"] is True and loops["observe"]["expected"] is True
+
+
+def test_system_projects_exact_runtime_identity_and_observed_state(tmp_path):
+    st = _settings(tmp_path)
+    state_root = tmp_path / "state"
+    write_runtime_running(
+        state_root, mode="shadow", boot_id="boot-a", pid=os.getpid(),
+        process_started_at_utc="2026-06-15T02:00:00+00:00",
+        expected_loops=("observe",), expected_threads=("scan",),
+        identity=RuntimeIdentity("code-a", "config-a", "schema-a", "deps-a", "roster-a"),
+        now_utc="2026-06-15T02:00:00+00:00",
+    )
+    make_heartbeat_writer(str(state_root), "observe", env="paper")(1, "running")
+
+    system = surface_export.build_surface_snapshot(st, now=surface_export.utc_now())["system"]
+
+    assert system["runtime"]["boot_id"] == "boot-a"
+    assert system["runtime"]["pid"] == os.getpid()
+    assert system["runtime"]["desired_state"] == "running"
+    assert system["runtime"]["observed_state"] == "RUNNING"
+    assert system["runtime"]["identity"]["strategy_roster_digest"] == "roster-a"
+
+
+def test_system_projects_durable_scan_slot_status_without_inference(tmp_path):
+    st = _settings(tmp_path)
+    marker_dir = tmp_path / "state" / "scan_markers"
+    write_json(marker_dir / "scan.intraday1.20260615.status.json", {
+        "schema": "scan_slot_status.v1", "slot": "intraday1",
+        "trading_date": "20260615", "status": "gave_up",
+        "marker_status": "missing_marker", "tries": 3,
+        "updated_at_utc": "2026-06-15T03:10:00+00:00",
+        "error_type": "TimeoutError", "alert_requested": True,
+    })
+
+    system = surface_export.build_surface_snapshot(st, now=_NOW)["system"]
+
+    assert system["scan_supervision"]["last_slot"]["status"] == "gave_up"
+    assert system["scan_supervision"]["last_slot"]["marker_status"] == "missing_marker"
+    assert system["scan_supervision"]["last_healthy_at_utc"] is None
+    assert system["scan_supervision"]["alert_receipt"] == "REQUESTED"
 
 
 def test_kill_switch_surfaced(tmp_path):
@@ -648,6 +1663,22 @@ def test_shadow_book_positions_and_net_performance(tmp_path):
     assert snap["performance"]["daily_realized_pnl_krw"] == -500.0
     assert snap["performance"]["pnl_basis"] == "net"
     assert snap["performance"]["open_position_count"] == 1
+
+
+def test_shadow_position_surface_preserves_originating_scenario_lineage(tmp_path):
+    record = _shadow_pos_record("005930", last_seen=104.0)
+    record["position"].update({
+        "originating_scenario_id": "scenario-1",
+        "originating_scenario_revision": "scenario.rev1",
+        "bar_revision": "bars_aaaaaaaaaaaaaaaaaaaaaaaa",
+    })
+    _write_shadow_book(tmp_path, positions={"005930|S01_orb": record})
+
+    row = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)["positions"]["rows"][0]
+
+    assert row["originating_scenario_id"] == "scenario-1"
+    assert row["originating_scenario_revision"] == "scenario.rev1"
+    assert row["bar_revision"] == "bars_aaaaaaaaaaaaaaaaaaaaaaaa"
 
 
 def test_shadow_capital_halt_episodes_projected(tmp_path):
@@ -957,6 +1988,34 @@ def test_export_dest_override(tmp_path):
 
 
 # ── 러너 export 스레드 fail-soft ──────────────────────────────────────────────────
+def test_scheduler_uses_shared_market_refresh_before_export(tmp_path, monkeypatch):
+    """Runner도 app-only worker와 동일한 pre-refresh 진입점을 사용한다."""
+    from trade.application import refresh_desk_market_data as refresh_module
+
+    st = _settings(tmp_path)
+    scheduler = _SurfaceExportScheduler(st, stop=threading.Event())
+    calls: list[tuple[str, object]] = []
+
+    def _refresh(actual, **kwargs):
+        calls.append(("refresh", (actual, kwargs)))
+
+    monkeypatch.setattr(refresh_module, "refresh_desk_market_data", _refresh)
+    monkeypatch.setattr(
+        surface_export,
+        "export_surface_snapshot",
+        lambda actual: calls.append(("export", actual)),
+    )
+
+    scheduler._export_once()
+
+    assert calls[0][0] == "refresh"
+    actual, kwargs = calls[0][1]
+    assert actual is st
+    assert kwargs["state_dir"] == tmp_path / "state"
+    assert isinstance(kwargs["now"], datetime)
+    assert calls[1] == ("export", st)
+
+
 def test_scheduler_export_failure_is_swallowed(tmp_path, monkeypatch):
     st = _settings(tmp_path)
     scheduler = _SurfaceExportScheduler(st, stop=threading.Event())
@@ -1115,6 +2174,7 @@ def test_build_surface_snapshot_includes_sector_rs_section(tmp_path):
 def test_build_intake_funnel_section_blank_when_none():
     section = surface_export.build_intake_funnel_section(None, now=_NOW)
     assert section["candidates"] is None
+    assert section["scenario_attempts"] is None
     assert section["skipped_by_reason"] == {} and section["entry2_by_source"] == {}
     assert section["blank_reason"] is not None and section["error"] is None
     assert section["freshness"] == "unknown"
@@ -1127,16 +2187,18 @@ def test_build_intake_funnel_section_projects_and_sanitizes():
         "trading_date": "2026-07-11",
         "scan_profile": "premarket_daily",
         "candidates": 5,
+        "scenario_attempts": 7,
         "converted": 3,
-        "skipped_total": 2,
-        "intake_rate": 0.6,
+        "skipped_total": 4,
+        "intake_rate": 0.4286,
         "skipped_by_reason": {"rr_below_floor": 1, "evidence_conflict": 1, "bad": "x"},
         "entry2_by_source": {"structure": 2, "range_frac": 1},
         "intake_by_playbook": {"INTRADAY_ORB": {"converted": 3, "skipped": 0, "junk": None}},
     }
     section = surface_export.build_intake_funnel_section(doc, now=_NOW)
-    assert section["candidates"] == 5 and section["converted"] == 3
-    assert section["intake_rate"] == 0.6
+    assert section["candidates"] == 5 and section["scenario_attempts"] == 7
+    assert section["converted"] == 3
+    assert section["intake_rate"] == 0.4286
     # 비-정수 카운트("bad": "x")는 sanitize 로 드롭(JSON 오염 차단).
     assert section["skipped_by_reason"] == {"rr_below_floor": 1, "evidence_conflict": 1}
     assert section["entry2_by_source"] == {"structure": 2, "range_frac": 1}
@@ -1159,6 +2221,452 @@ def test_build_surface_snapshot_includes_intake_funnel_absent_blank(tmp_path):
     assert snap["intake_funnel"]["candidates"] is None
     assert snap["intake_funnel"]["error"] is None
     assert snap["intake_funnel"]["blank_reason"] is not None
+
+
+def test_company_analysis_section_projects_same_quick_and_full_revision_and_isolates_damage(
+    tmp_path,
+):
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from trade.shared.paths import company_analysis_dir
+
+    from tests.unit.test_company_analysis import _analysis
+
+    store = CompanyAnalysisStore(tmp_path)
+    store.save(_analysis())
+    (company_analysis_dir(tmp_path) / "KR_000660.json").write_text(
+        "{broken", encoding="utf-8"
+    )
+
+    section = surface_export.build_company_analysis_section(tmp_path)
+
+    assert section["status"] == "PARTIAL"
+    assert section["count"] == 1
+    assert len(section["errors"]) == 1
+    item = section["items"][0]
+    assert item["symbol"] == "005930"
+    assert item["quick"]["analysis_id"] == item["full"]["analysis_id"]
+    assert item["quick"]["revision"] == item["full"]["revision"]
+    assert item["quick"]["evidence_set_id"] == item["full"]["evidence_set_id"]
+    assert item["quick"]["latest_financial"]["revenue"] == 300_000_000.0
+    # SC-4: 항목마다 횡단면 맥락이 붙는다. 소스가 없는 tmp 환경에서도 **키는 존재**하고 각 축이
+    # 자기 사유를 말한다(빈 dict 로 사라지면 화면이 "맥락 없음"과 "축 실패"를 구별 못 한다).
+    context = item["context"]
+    assert context["schema_version"] == "analysis_context.v1"
+    assert set(context) >= {"peers", "screen", "flow"}
+    assert context["peers"]["available"] is False and context["peers"]["blank_reason"]
+    assert context["screen"]["available"] is False and context["screen"]["blank_reason"]
+
+
+def test_us_company_analysis_gets_cap_only_nasdaq_peer_context(tmp_path) -> None:
+    from tests.unit.test_produce_us_company_analysis import _FakeUsQuoteClient, _produce
+
+    _produce(
+        tmp_path, _FakeUsQuoteClient(), company_name="Apple Inc.",
+        sector="Technology", industry="Computer Manufacturing",
+        market_cap_usd=3.4e12, profile_asof="20260730",
+    )
+    cache = tmp_path / "nasdaq_screener.json"
+    cache.write_text(
+        '{"fetched_date":"20260730","rows":['
+        '{"symbol":"AAPL","name":"Apple Inc.","sector":"Technology",'
+        '"industry":"Computer Manufacturing","marketCap":"3400000000000"},'
+        '{"symbol":"DELL","name":"Dell Technologies","sector":"Technology",'
+        '"industry":"Computer Manufacturing","marketCap":"90000000000"}]}'
+    )
+
+    section = surface_export.build_company_analysis_section(
+        tmp_path, market="KR", us_screener_cache_path=cache
+    )
+    item = next(row for row in section["items"] if row["symbol"] == "AAPL")
+
+    assert item["context"]["peers"]["available"] is True
+    assert item["context"]["peers"]["currency"] == "USD"
+    assert item["context"]["peers"]["rank"] == 1
+    assert item["context"]["screen"]["available"] is False
+
+
+def test_company_analysis_context_reaches_the_desk_from_todays_files_without_reanalysis(
+    tmp_path,
+):
+    """§3-O 소비자 배선 — 표면 스냅샷의 분석 항목이 **오늘의** 순위·섹터 맥락을 실어 나른다.
+
+    durable 분석은 손대지 않는다(SC-4 이전 revision 그대로). 그런데도 맥락이 붙어야 한다 —
+    그것이 "분석을 다시 만들지 않아도 새 섹션이 뜬다"의 계약이다.
+    """
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from trade.observe.providers.kis_sector_master import (
+        KisValueRow,
+        KisValueSnapshot,
+        MasterRow,
+        ValueMetrics,
+        save_master_cache,
+        save_sector_names_cache,
+        save_value_master_cache,
+    )
+    from trade.shared.paths import (
+        kis_sector_master_cache_path,
+        kis_sector_names_cache_path,
+        kis_value_master_cache_path,
+        sector_rs_snapshot_path,
+    )
+
+    from tests.unit.test_company_analysis import _analysis
+
+    observe_dir = tmp_path / "observe"
+    state_dir = tmp_path / "state"
+    CompanyAnalysisStore(observe_dir).save(_analysis())
+    save_master_cache(
+        kis_sector_master_cache_path(state_dir),
+        {"KOSPI": {
+            code: MasterRow(
+                code=code, name=name, group_code="ST",
+                sector_large="00", sector_mid="0013", sector_small="",
+            )
+            for code, name in (("005930", "삼성전자"), ("000660", "SK하이닉스"))
+        }},
+        fetched_at_utc="2026-08-04T00:00:00+00:00", asof="20260804",
+    )
+    save_sector_names_cache(
+        kis_sector_names_cache_path(state_dir), {"0013": "전기·전자"},
+        fetched_at_utc="2026-08-04T00:00:00+00:00", asof="20260804",
+    )
+    save_value_master_cache(
+        kis_value_master_cache_path(state_dir),
+        KisValueSnapshot(
+            rows={
+                "005930": KisValueRow(
+                    code="005930", name="삼성전자", market="KOSPI", market_cap_100m=4_000_000,
+                    fiscal_period_end="20260331",
+                    metrics=ValueMetrics(earnings_yield=0.04, roe_pct=19.2),
+                ),
+                "000660": KisValueRow(
+                    code="000660", name="SK하이닉스", market="KOSPI", market_cap_100m=3_000_000,
+                    fiscal_period_end="20260331",
+                    metrics=ValueMetrics(earnings_yield=0.09, roe_pct=61.2),
+                ),
+            },
+            fetched_at_utc="2026-08-04T00:00:00+00:00", asof="20260804",
+        ),
+    )
+    write_json(sector_rs_snapshot_path(observe_dir, market="KR"), {
+        "schema_version": "sector_rs.v1", "market": "KR", "ref_date": "20260731",
+        "asof": "2026-08-02T21:30:00+00:00",
+        "sectors": [{
+            "sector": "전기·전자", "rs_pct": 7.7, "cap_weighted_return_pct": 26.5,
+            "market_return_pct": 18.8, "rank": 1, "n_sectors": 28, "member_count": 399,
+            "is_leading": True, "is_lagging": False,
+        }],
+    })
+
+    snapshot = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    item = snapshot["company_analysis"]["items"][0]
+    assert item["symbol"] == "005930"
+    # 분석 정본은 순위를 갖고 있지 않은 구 revision인데도 화면에는 오늘 순위가 붙는다.
+    assert item["full"]["derived_metrics"] is None or (
+        (item["full"]["derived_metrics"].get("market_cap") or {}).get("sector_rank") is None
+    )
+    peers = item["context"]["peers"]
+    assert peers["available"] is True
+    assert (peers["rank"], peers["peer_count"]) == (1, 2)
+    assert peers["asof"] == "20260804"
+    assert [row["symbol"] for row in peers["rows"]] == ["005930", "000660"]
+    flow = item["context"]["flow"]
+    assert flow["rs"]["rank"] == 1 and flow["sector"] == "전기·전자"
+    # 최상위 sector_rs 섹션과 **같은 판독 1건**을 쓴다(같은 스냅샷 안에서 나이가 갈리지 않는다).
+    assert snapshot["sector_rs"]["ref_date"] == flow["rs_ref_date"]
+
+
+def test_build_surface_snapshot_includes_honest_empty_company_analysis(tmp_path):
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+
+    assert snap["company_analysis"]["status"] == "EMPTY"
+    assert snap["company_analysis"]["items"] == []
+    assert snap["company_analysis"]["blank_reason"] is not None
+    assert snap["instrument_workspaces"]["status"] == "EMPTY"
+    assert snap["instrument_workspaces"]["items"] == []
+    assert snap["trading_scenario_views"]["status"] == "EMPTY"
+    assert snap["trading_scenario_views"]["items"] == []
+
+
+def test_chart_series_section_projects_bar_identity_and_isolates_damage(tmp_path):
+    from trade.application.chart_series_store import ChartSeriesStore
+    from trade.shared.paths import chart_series_dir
+
+    from tests.unit.test_chart_series import _series
+
+    store = ChartSeriesStore(tmp_path)
+    store.save(_series())
+    (chart_series_dir(tmp_path) / "KR_000660_1d.json").write_text(
+        "{broken", encoding="utf-8"
+    )
+
+    section = surface_export.build_chart_series_section(tmp_path)
+
+    assert section["status"] == "PARTIAL"
+    assert section["count"] == 1
+    assert len(section["errors"]) == 1
+    item = section["items"][0]
+    assert item["symbol"] == "005930"
+    assert item["bar_set_id"].startswith("bars_")
+    assert item["bars"][-1]["close"] == 71800.0
+
+
+def test_chart_series_section_can_project_only_pinned_revisions(tmp_path):
+    from dataclasses import replace
+
+    from trade.application.build_chart_series import build_chart_series
+    from trade.application.chart_series_store import ChartSeriesStore
+
+    from tests.unit.test_chart_series import _bars, _series
+
+    original = _series()
+    latest = build_chart_series(
+        symbol="005930", market="KR", interval="1d", adjusted=False,
+        timezone="Asia/Seoul", session="KRX_REGULAR", source="kis_daily_history",
+        as_of="2026-07-30T06:30:00+00:00", gap_count=0,
+        bars=(*_bars()[:-1], replace(_bars()[-1], close=71700)),
+    )
+    store = ChartSeriesStore(tmp_path)
+    store.save(original)
+    store.save(latest)
+
+    section = surface_export.build_chart_series_section(
+        tmp_path, bar_set_ids=(original.bar_set_id,)
+    )
+
+    assert section["status"] == "VALID"
+    assert [item["bar_set_id"] for item in section["items"]] == [original.bar_set_id]
+    assert section["items"][0]["bars"][-1]["close"] == 71800.0
+
+
+def test_referenced_chart_ids_collects_only_explicit_pins_without_symbol_guessing():
+    refs = surface_export._referenced_chart_ids(
+        candidates={"items": [{"bar_revision": "bars_111111111111111111111111"}]},
+        scenarios={
+            "watching": [{"bar_revision": "bars_222222222222222222222222"}],
+            "entered": [{"bar_revision": "legacy:005930:date"}],
+        },
+        positions={"rows": [{"bar_revision": "bars_333333333333333333333333"}]},
+        company_analysis={
+            "items": [{"full": {"market_snapshot": {
+                "bar_revision": "bars_111111111111111111111111",
+                "intraday_bar_revision": "bars_444444444444444444444444",
+                "intraday_bar_revisions": {
+                    "1m": "bars_555555555555555555555555",
+                    "5m": "bars_666666666666666666666666",
+                    "15m": "bars_444444444444444444444444",
+                },
+            }}}]
+        },
+    )
+
+    assert refs == (
+        "bars_111111111111111111111111",
+        "bars_222222222222222222222222",
+        "bars_333333333333333333333333",
+        "bars_444444444444444444444444",
+    )
+
+
+def test_build_surface_snapshot_includes_honest_empty_chart_series(tmp_path):
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+
+    assert snap["chart_series"]["status"] == "EMPTY"
+    assert snap["chart_series"]["items"] == []
+    assert snap["chart_series"]["blank_reason"] is not None
+
+
+def test_surface_command_receipts_projects_pending_timeout_as_unknown(tmp_path):
+    from trade.infra.surface_command_receipts import (
+        CommandAction,
+        SurfaceCommandReceipt,
+        SurfaceCommandReceiptStore,
+    )
+
+    SurfaceCommandReceiptStore(tmp_path).create_pending(SurfaceCommandReceipt(
+        request_id="req-old",
+        action=CommandAction.ADD_WATCHLIST,
+        actor="desk",
+        symbol="005930",
+        created_at="2026-06-15T00:00:00+00:00",
+    ))
+
+    section = surface_export.build_surface_command_receipts_section(
+        tmp_path, now=datetime(2026, 6, 15, 0, 10, tzinfo=UTC), pending_timeout_seconds=60
+    )
+
+    assert section["status"] == "VALID"
+    assert section["items"][0]["durable_status"] == "PENDING"
+    assert section["items"][0]["display_status"] == "UNKNOWN"
+    assert section["items"][0]["age_seconds"] == 600.0
+
+
+def test_surface_command_receipts_isolates_corrupt_sibling(tmp_path):
+    from trade.infra.surface_command_receipts import (
+        CommandAction,
+        SurfaceCommandReceipt,
+        SurfaceCommandReceiptStore,
+    )
+    from trade.shared.paths import surface_command_receipts_dir
+
+    SurfaceCommandReceiptStore(tmp_path).create_pending(SurfaceCommandReceipt(
+        request_id="req-ok",
+        action=CommandAction.REMOVE_WATCHLIST,
+        actor="desk",
+        symbol="005930",
+        created_at="2026-06-15T00:00:00+00:00",
+    ))
+    (surface_command_receipts_dir(tmp_path) / "broken.json").write_text(
+        "{broken", encoding="utf-8"
+    )
+
+    section = surface_export.build_surface_command_receipts_section(tmp_path, now=_NOW)
+
+    assert section["status"] == "PARTIAL"
+    assert section["count"] == 1
+    assert len(section["errors"]) == 1
+
+
+def test_market_briefs_does_not_reuse_previous_date_for_missing_kind(tmp_path):
+    from trade.application.market_brief_store import MarketBriefStore
+    from trade.shared.contracts.market_brief import BriefKind
+
+    from tests.unit.test_market_brief import _snapshot
+
+    MarketBriefStore(tmp_path).append(
+        _snapshot(), BriefKind.PREMARKET, session_date="2026-07-29"
+    )
+
+    section = surface_export.build_market_briefs_section(tmp_path, session_date="2026-07-30")
+
+    pre = section["kinds"]["PREMARKET"]
+    assert pre["status"] == "NOT_PRODUCED"
+    assert pre["items"] == []
+    assert pre["last_successful_at"] == "2026-07-30T00:10:00+00:00"
+    assert pre["last_successful_session_date"] == "2026-07-29"
+
+
+def test_market_briefs_surface_preserves_intraday_sequence_history(tmp_path):
+    from trade.application.market_brief_store import MarketBriefStore
+    from trade.shared.contracts.market_brief import BriefKind
+
+    from tests.unit.test_market_brief import _snapshot
+
+    store = MarketBriefStore(tmp_path)
+    store.append(_snapshot(), BriefKind.INTRADAY, session_date="2026-07-30")
+    store.append(
+        _snapshot(generated="2026-07-30T02:10:00+00:00"),
+        BriefKind.INTRADAY,
+        session_date="2026-07-30",
+    )
+
+    section = surface_export.build_market_briefs_section(tmp_path, session_date="2026-07-30")
+
+    intra = section["kinds"]["INTRADAY"]
+    assert intra["status"] == "PRODUCED"
+    assert [item["sequence"] for item in intra["items"]] == [1, 2]
+
+
+def test_surface_export_archives_structured_brief_independent_of_llm(tmp_path, monkeypatch):
+    from trade.application.market_brief_store import MarketBriefStore
+    from trade.shared.contracts.market_brief import BriefKind
+
+    from tests.unit.test_market_brief import _snapshot
+
+    snap = _snapshot()
+    snap["candidates"]["scan_mode"] = "PREMARKET"
+    monkeypatch.setattr(
+        surface_export,
+        "build_surface_snapshot",
+        lambda settings, now=None, allow_network_enrichment=True: snap,
+    )
+    settings = _settings(tmp_path)
+
+    output = surface_export.export_surface_snapshot(
+        settings, dest=tmp_path / "observe" / "surface_snapshot.json"
+    )
+
+    (brief,) = MarketBriefStore(tmp_path / "state").catalog("2026-07-30").briefs
+    assert brief.kind is BriefKind.PREMARKET
+    persisted = json.loads(output.read_text())
+    projected = persisted["market_briefs"]["kinds"]["PREMARKET"]
+    assert projected["status"] == "PRODUCED"
+    assert projected["items"][0]["briefing_id"] == brief.briefing_id
+    rebuilt = build_market_brief(
+        persisted, kind=BriefKind.PREMARKET, session_date="2026-07-30", sequence=1,
+        previous_brief_id=None, supersedes_brief_id=None,
+    )
+    assert rebuilt.source_snapshot_ids[0] == brief.source_snapshot_ids[0]
+
+
+def test_surface_export_can_reproject_without_creating_market_brief(tmp_path, monkeypatch):
+    from trade.application.market_brief_store import MarketBriefStore
+
+    from tests.unit.test_market_brief import _snapshot
+
+    snap = _snapshot()
+    snap["candidates"]["scan_mode"] = "INTRADAY"
+    monkeypatch.setattr(
+        surface_export,
+        "build_surface_snapshot",
+        lambda settings, now=None, allow_network_enrichment=True: snap,
+    )
+
+    surface_export.export_surface_snapshot(
+        _settings(tmp_path),
+        dest=tmp_path / "observe" / "surface_snapshot.json",
+        allow_network_enrichment=False,
+        archive_market_brief=False,
+    )
+
+    assert MarketBriefStore(tmp_path / "state").catalog("2026-07-30").briefs == ()
+
+
+def test_local_surface_refresh_refuses_current_live_writer(tmp_path) -> None:
+    now = surface_export.utc_now()
+    make_heartbeat_writer(str(tmp_path / "state"), "observe", env="paper")(
+        1, "running"
+    )
+
+    with pytest.raises(surface_export.SurfaceWriterActiveError):
+        surface_export.export_surface_snapshot(
+            _settings(tmp_path),
+            now=now,
+            dest=tmp_path / "observe" / "surface_snapshot.json",
+            allow_network_enrichment=False,
+            archive_market_brief=False,
+            require_inactive_writer=True,
+        )
+
+
+def test_local_surface_refresh_refuses_held_cross_process_writer_lock(tmp_path) -> None:
+    destination = tmp_path / "observe" / "surface_snapshot.json"
+    lock_path = surface_export.surface_snapshot_lock_path(destination)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(surface_export.SurfaceWriterActiveError):
+            surface_export.export_surface_snapshot(
+                _settings(tmp_path),
+                dest=destination,
+                allow_network_enrichment=False,
+                archive_market_brief=False,
+                require_inactive_writer=True,
+            )
+
+
+def test_surface_finalize_is_idempotent_for_derived_metadata(tmp_path):
+    snapshot = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+    first_id = snapshot["snapshot_id"]
+
+    surface_export._finalize_surface_snapshot(snapshot)
+
+    assert snapshot["snapshot_id"] == first_id
 
 
 def test_build_surface_snapshot_reads_durable_intake_summary(tmp_path):
@@ -1205,9 +2713,14 @@ def test_candidates_section_projects_market_context():
             "market_context": {
                 "asof_session": "2026-07-17",
                 "computed_at_utc": "2026-07-16T23:30:31+00:00",
+                "data_sources": {
+                    "investor_flow": "kis_market_investor(FHPTJ04040000)"
+                },
                 "kospi": {
                     "trend_state": "bull", "volatility_state": "panic",
                     "composite_regime": "bull_panic", "kr_flow_state": "neutral",
+                    "flow_asof_session": "2026-07-16",
+                    "flow_source": "kis",
                     "breadth_state": "narrow_strength", "advance_decline_ratio": 0.573,
                     "confidence": 0.571,
                     "secret_looking_extra": "DROP-ME",
@@ -1230,6 +2743,9 @@ def test_candidates_section_projects_market_context():
     assert k["trend"]["ma200_dist_pct"] == 22.1 and k["trend"]["vote"] == 3
     assert k["vol"]["rv20_percentile"] == 98.3
     assert k["flow"]["foreign_cum20_krw"] == -4.06e13
+    assert k["flow_asof_session"] == "2026-07-16"
+    assert k["flow_source"] == "kis"
+    assert mc["data_sources"]["investor_flow"] == "kis_market_investor(FHPTJ04040000)"
     # O-3(거울): 봇 manage 실소비 유효 레짐 투영 — bull+panic → sideways·강등 축 ["vol"]
     # (화면 composite "bull_panic" vs 봇 사고 "sideways" 불일치 봉합·조건 SSOT = effective_demote_axes).
     assert k["effective_manage_regime"] == "sideways"
@@ -1237,6 +2753,58 @@ def test_candidates_section_projects_market_context():
     assert mc["kosdaq"] is None  # 비-dict → honest None
     dumped = json.dumps(sec)
     assert "DROP-ME" not in dumped and '"extra"' not in dumped  # 화이트리스트 외 드롭
+
+
+def test_market_flows_section_requires_exact_board_asof_and_provider_source():
+    candidates = {
+        "freshness": "fresh",
+        "market_context": {
+            "computed_at_utc": "2026-07-30T00:05:00+00:00",
+            "data_sources": {"investor_flow": "kis_market_investor(FHPTJ04040000)"},
+            "kospi": {
+                "kr_flow_state": "foreign_accum", "flow_asof_session": "2026-07-29",
+                "flow_source": "kis",
+                "flow": {"foreign_net_z20": 1.2, "inst_net_z20": 0.4,
+                         "foreign_cum5_krw": 1.0e12, "foreign_cum20_krw": 2.0e12},
+            },
+            "kosdaq": None,
+        },
+    }
+
+    section = surface_export.build_market_flows_section(candidates)
+
+    assert section["status"] == "VALID"
+    assert section["source"] == "KOSPI:kis"
+    assert section["as_of"] == "2026-07-29"
+    assert section["rows"] == [{
+        "board": "KOSPI", "state": "foreign_accum",
+        "flow_asof_session": "2026-07-29",
+        "source": "kis",
+        "foreign_net_z20": 1.2, "inst_net_z20": 0.4,
+        "foreign_cum5_krw": 1.0e12, "foreign_cum20_krw": 2.0e12,
+    }]
+
+    missing_asof = {
+        **candidates,
+        "market_context": {
+            **candidates["market_context"],
+            "kospi": {**candidates["market_context"]["kospi"], "flow_asof_session": None},
+        },
+    }
+    unsupported = surface_export.build_market_flows_section(missing_asof)
+    assert unsupported["status"] == "UNSUPPORTED"
+    assert unsupported["rows"] == []
+    assert "as-of" in unsupported["blank_reason"]
+
+
+def test_surface_snapshot_exposes_unavailable_market_flows_as_unsupported(tmp_path):
+    snapshot = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    assert snapshot["market_flows"]["rows"] == []
+    assert snapshot["market_flows"]["health"] == "UNSUPPORTED"
+    assert snapshot["section_health"]["market_flows"] == "UNSUPPORTED"
 
 
 def test_market_context_effective_regime_axes_branches():
@@ -1313,8 +2881,10 @@ def test_market_context_blank_shapes_match():
     ``_read_market_context``로 수렴(캐시 폴백 통합) — "source" 키도 정상 경로와 완전히 동일해졌다
     (이전엔 blank 전용 헬퍼가 별도로 6키만 반환해 정상 경로의 7번째 키[source]와 미묘하게 어긋났다).
     """
-    normal_keys = {"market_regime", "asof_session", "computed_at_utc", "kospi", "kosdaq",
-                   "source", "blank_reason"}
+    normal_keys = {
+        "market_regime", "asof_session", "computed_at_utc", "data_sources", "kospi", "kosdaq",
+        "source", "blank_reason",
+    }
     none_doc = surface_export.build_candidates_section(None, None, now=_NOW)
     assert set(none_doc["market_context"]) == normal_keys
     broken = surface_export._broken_candidates_section("boom")
@@ -1499,6 +3069,33 @@ def test_market_context_cache_fallback_used_when_no_candidate_file(tmp_path):
     assert sec["source"]["kind"] == "index_cache_fallback"
     assert sec["source"]["computed_at_utc"] == "2026-07-22T00:05:00+00:00"
     assert sec["source"]["kospi_bar_count"] == 270
+
+
+def test_newer_market_context_fallback_replaces_stale_candidate_context(tmp_path):
+    """봇 OFF로 후보 스캔이 멈춰도 더 최신 지수 캐시 레짐을 오래된 후보 레짐이 가리지 않는다."""
+    st = _settings(tmp_path)
+    _write_fallback_file(tmp_path, kospi_trend="bull")
+    cdir = tmp_path / "observe" / "candidates"
+    cdir.mkdir(parents=True, exist_ok=True)
+    write_json(cdir / "KR_CLOSE_2026-06-15.json", {
+        "trading_date": "2026-06-15",
+        "scan_mode": "CLOSE",
+        "provenance": {"market_context": {
+            "asof_session": "2026-06-13",
+            "computed_at_utc": "2026-06-13T07:00:00+00:00",
+            "kospi": {"trend_state": "bear", "volatility_state": "panic",
+                      "composite_regime": "bear_panic"},
+            "kosdaq": {"trend_state": "bear", "volatility_state": "panic",
+                       "composite_regime": "bear_panic"},
+        }},
+        "candidates": [],
+    })
+
+    sec = surface_export.build_surface_snapshot(st, now=_NOW)["candidates"]["market_context"]
+
+    assert sec["asof_session"] == "2026-07-22"
+    assert sec["kospi"]["trend_state"] == "bull"
+    assert sec["source"]["kind"] == "index_cache_fallback"
 
 
 def test_market_context_cache_fallback_used_when_candidate_has_no_context(tmp_path):
@@ -1708,6 +3305,43 @@ def test_kr_index_live_projects_values_with_observation_time(tmp_path):
         assert section[block]["source"] == "kis"
 
 
+def test_kr_index_live_projects_suspect_verdict_with_raw_values(tmp_path):
+    """KP-4.4c: 등락률 타당성 판정이 행 단위로 표면까지 간다(원값 보존 · 행 삭제 없음).
+
+    화면(desk KPI 스트립·업종 표)은 이 두 필드로 "수치 대신 사유"를 낸다 — 투영에서 빠지면
+    가드가 있어도 화면은 계속 의심값을 사실처럼 띄운다(생산자만 있고 소비자 0 = 없는 것과 같다).
+    """
+    from trade.observe.providers.kis_index_realtime import IndexQuote
+
+    suspect = IndexQuote(
+        code="0001", name="종합", current=6595.45, change=1001.89, change_pct=17.91,
+        suspect=True, suspect_reason="등락률 타당성 실패 — 원값 +17.91%(지수 6595.45). 원값 보존",
+    )
+    # 교차검증 PASS + 범위 초과 = 보류가 아니라 주석(수치는 정상 표시) — 배타 필드도 함께 흐른다.
+    noted = IndexQuote(
+        code="2001", name="KOSPI200", current=1046.81, change=174.32, change_pct=19.98,
+        plausibility_note="원값 +19.98% 는 역대 범위를 넘지만 KIS 일봉 캐시가 같은 값을 재현",
+    )
+    provider = _StubIndexProvider(
+        index=_index_snapshot(suspect, noted),
+        kosdaq=_index_snapshot(_quote("1001", "종합", 753.34)),
+        sectors=_index_snapshot(_quote("0002", "대형주", 800.0)),
+    )
+    section = surface_export._kr_index_live(_settings(tmp_path), provider=provider)
+
+    rows = section["index"]["rows"]
+    assert len(rows) == 2                                   # suspect 행을 rows 에서 빼지 않는다
+    assert rows[0]["suspect"] is True and "타당성 실패" in rows[0]["suspect_reason"]
+    assert (rows[0]["current"], rows[0]["change_pct"]) == (6595.45, 17.91)   # 원값 그대로
+    assert rows[0]["plausibility_note"] is None             # suspect 와 주석은 배타
+    assert rows[1]["suspect"] is False and rows[1]["suspect_reason"] is None
+    assert "재현" in rows[1]["plausibility_note"]
+    assert section["kosdaq"]["rows"][0]["plausibility_note"] is None   # 정상 행엔 표식 없음
+    # 섹션 봉투는 그대로다 — 전 행이 의심스러워도 "조회 실패"로 위장되지 않는다.
+    assert section["index"]["fetched_at_utc"] is not None
+    assert section["index"]["blank_reason"] is None
+
+
 def test_kr_index_live_failure_is_honest_blank_not_silent_empty(tmp_path):
     """실패는 조용한 빈값이 아니라 사유 문자열로 드러난다(``x or {}`` 폴백 금지)."""
     provider = _StubIndexProvider(
@@ -1726,11 +3360,51 @@ def test_build_surface_snapshot_includes_kr_index_live_section(tmp_path):
     """스냅샷 조립이 kr_index_live 섹션을 낸다 — 자격증명 없는 테스트 환경에선 honest blank."""
     snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
     section = snap["kr_index_live"]
-    assert set(section) == {"index", "kosdaq", "sectors"}
-    for block in section.values():
+    assert set(section) >= {
+        "index", "kosdaq", "sectors", "health", "source", "as_of",
+        "blank_reason", "error_code",
+    }
+    for name in ("index", "kosdaq", "sectors"):
+        block = section[name]
         assert block["rows"] == []
         assert block["blank_reason"]            # 왜 비었는지 항상 말한다
         assert block["fetched_at_utc"] is None
+
+
+def test_build_surface_snapshot_can_refresh_durable_desk_without_network_enrichment(
+    tmp_path, monkeypatch
+):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("network enrichment must not run")
+
+    monkeypatch.setattr(surface_export, "_us_futures_live", forbidden)
+    monkeypatch.setattr(surface_export, "_us_realtime_live", forbidden)
+    monkeypatch.setattr(surface_export, "_kr_index_live", forbidden)
+    monkeypatch.setattr(surface_export, "_kr_night_live", forbidden)
+
+    snapshot = surface_export.build_surface_snapshot(
+        _settings(tmp_path),
+        now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
+        allow_network_enrichment=False,
+    )
+
+    assert snapshot["us_market"]["futures_live"]["status"] == "NOT_REQUESTED"
+    assert snapshot["us_market"]["index_live"]["status"] == "NOT_REQUESTED"
+    assert snapshot["us_market"]["sectors_live"]["status"] == "NOT_REQUESTED"
+    assert snapshot["kr_index_live"]["status"] == "NOT_REQUESTED"
+    assert snapshot["kr_night_live"]["status"] == "NOT_REQUESTED"
+    assert snapshot["kr_night_live"]["tokenized"] == []
+    assert snapshot["kr_night_live"]["blank_reason"]
+    assert snapshot["company_analysis"]["status"] in {"EMPTY", "VALID", "PARTIAL"}
+
+    path = surface_export.export_surface_snapshot(
+        _settings(tmp_path),
+        now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
+        dest=tmp_path / "durable_only_surface.json",
+        allow_network_enrichment=False,
+    )
+    persisted = json.loads(path.read_text())
+    assert persisted["kr_index_live"]["status"] == "NOT_REQUESTED"
 
 
 def test_dashboard_reader_passes_kr_index_live_through(tmp_path):
@@ -1901,6 +3575,24 @@ def test_build_surface_snapshot_includes_us_realtime_sections(tmp_path):
         assert us[block]["fetched_at_utc"] is None
 
 
+def test_us_market_header_as_of_uses_freshest_live_axis_not_old_daily_brief() -> None:
+    merged = surface_export._merge_us_market_sections(
+        {
+            "fetched_at_utc": "2026-08-02T15:01:09+00:00",
+            "kst_date": "2026-08-03",
+            "quotes": [{"symbol": "SPY"}],
+        },
+        {
+            "futures_live": {"fetched_at_utc": "2026-08-05T22:24:36+00:00"},
+            "index_live": {"fetched_at_utc": "2026-08-05T22:24:37+00:00"},
+            "sectors_live": {"fetched_at_utc": "2026-08-05T22:24:39+00:00"},
+        },
+    )
+
+    assert merged["fetched_at_utc"] == "2026-08-02T15:01:09+00:00"  # 일 캐시 시각 보존
+    assert merged["as_of"] == "2026-08-05T22:24:39+00:00"  # 카드 대표 시각은 최신 관측
+
+
 def test_interpretation_facts_consume_realtime_us_index_and_sectors():
     """봇 실소비 증명(SH-8.14-A): 해석 브리핑 입력에 실시간 미국 지수·섹터가 실제로 들어간다.
 
@@ -1978,3 +3670,883 @@ def test_interpretation_fingerprint_tracks_realtime_us_axes():
     # 초 단위 변동은 무시한다(분 절삭 — LLM 과호출 방지).
     assert base == _fingerprint(
         snap("2026-07-22T05:00:41+00:00", "2026-07-22T05:00:59+00:00"), "2026-07-22")
+
+
+# ── 세션 인지 절전: 장이 닫힌 축은 재조회를 보류하고 마지막 포착값을 유지한다(owner 2026-08-01) ──
+# 판정 기준 = "값을 지우는가"(아니오 — 마지막 포착값과 그때의 관측시각이 그대로 나간다)가 아니라
+# "닫힌 시장을 60초마다 계속 다시 물어보는가"(아니오여야 한다).
+
+_KST_TZ = ZoneInfo("Asia/Seoul")
+_KR_OPEN_NOW = datetime(2026, 7, 29, 12, 0, tzinfo=_KST_TZ)     # 수요일 12:00 = 국장 장중
+_ALL_CLOSED_NOW = datetime(2026, 8, 1, 23, 0, tzinfo=_KST_TZ)   # 토요일 밤 = 국장·미장 전부 닫힘
+
+
+def _kr_provider_stub():
+    snap = _index_snapshot(_quote("0001", "코스피", 6747.95))
+    return _StubIndexProvider(snap, snap, snap)
+
+
+def test_off_session_ttl_extends_only_when_the_market_is_closed():
+    base = 60.0
+    assert surface_export._live_ttl_sec(base, market_open=True) == base
+    assert (
+        surface_export._live_ttl_sec(base, market_open=False)
+        == surface_export._OFF_SESSION_TTL_SEC
+    )
+
+
+def test_kr_index_live_refetches_each_ttl_during_the_session(tmp_path, monkeypatch):
+    """장중 거동 변경 0: 기본 TTL(60s)이 지나면 그대로 다시 조회한다."""
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _KR_OPEN_NOW)
+    provider = _kr_provider_stub()
+    monkeypatch.setattr(surface_export, "_kr_index_provider", provider)
+    monkeypatch.setitem(surface_export._kr_index_cache, "at_mono", None)
+    monkeypatch.setitem(surface_export._kr_index_cache, "section", None)
+
+    surface_export._kr_index_live(_settings(tmp_path))
+    after_first = len(provider.calls)
+    surface_export._kr_index_cache["at_mono"] = _monotonic() - 61.0
+    surface_export._kr_index_live(_settings(tmp_path))
+    assert len(provider.calls) > after_first
+
+
+def test_kr_index_live_holds_last_capture_off_session(tmp_path, monkeypatch):
+    """국장 마감 후: TTL 이 지나도 재조회 0 — 마지막 포착값이 그대로 나간다(blank·삭제 아님)."""
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    provider = _kr_provider_stub()
+    monkeypatch.setattr(surface_export, "_kr_index_provider", provider)
+    monkeypatch.setitem(surface_export._kr_index_cache, "at_mono", None)
+    monkeypatch.setitem(surface_export._kr_index_cache, "section", None)
+
+    first = surface_export._kr_index_live(_settings(tmp_path))  # 콜드 캐시 = 1회는 반드시 조회
+    after_first = len(provider.calls)
+    assert after_first > 0
+    surface_export._kr_index_cache["at_mono"] = _monotonic() - 61.0
+    held = surface_export._kr_index_live(_settings(tmp_path))
+    assert len(provider.calls) == after_first                   # 재조회 0
+    assert held == first                                        # 값·관측시각 유지
+    assert held["index"]["fetched_at_utc"] is not None           # 나이는 계속 노출된다
+
+
+def test_us_realtime_holds_last_capture_when_us_is_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    snap = _us_snapshot(_us_quote("SPY", "S&P500", 748.07, 745.0))
+    provider = _StubUsProvider(snap, snap)
+    monkeypatch.setattr(surface_export, "_us_realtime_provider", provider)
+    for key in ("index_at_mono", "index", "sectors_at_mono", "sectors"):
+        monkeypatch.setitem(surface_export._us_realtime_cache, key, None)
+
+    first = surface_export._us_realtime_live(_settings(tmp_path))
+    after_first = len(provider.calls)
+    assert after_first > 0
+    surface_export._us_realtime_cache["index_at_mono"] = _monotonic() - 61.0
+    surface_export._us_realtime_cache["sectors_at_mono"] = _monotonic() - 301.0
+    held = surface_export._us_realtime_live(_settings(tmp_path))
+    assert len(provider.calls) == after_first
+    assert held["index_live"] == first["index_live"]
+    assert held["sectors_live"] == first["sectors_live"]
+
+
+def test_us_futures_keep_polling_during_the_kr_session(monkeypatch):
+    """지수선물은 KR 장중(미국 야간)에도 움직인다 — 둘 다 닫힌 국면에서만 절전한다."""
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _KR_OPEN_NOW)
+    calls = {"n": 0}
+
+    def _fetch():
+        calls["n"] += 1
+        return [{"symbol": "ES=F", "label": "S&P500 선물", "current": 7500.0,
+                 "prev_close": 7490.0, "change_pct": 0.13}]
+
+    for key, value in (("at_mono", None), ("rows", None), ("fetched_at_utc", None)):
+        monkeypatch.setitem(surface_export._us_futures_cache, key, value)
+
+    surface_export._us_futures_live(fetch_fn=_fetch)
+    surface_export._us_futures_cache["at_mono"] = _monotonic() - 91.0
+    surface_export._us_futures_live(fetch_fn=_fetch)
+    assert calls["n"] == 2                                   # 장중 = 기존 TTL 그대로
+
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    surface_export._us_futures_cache["at_mono"] = _monotonic() - 91.0
+    surface_export._us_futures_live(fetch_fn=_fetch)
+    assert calls["n"] == 2                                   # 주말(CME 휴장) = 재조회 0
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# KR 야간 시장 축(owner 2026-08-02): TTL **위상 반전** · 섹션 투영 · 판독층 통과
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+class _StubNightProvider:
+    """NightMarketProvider 의 snapshot() 만 흉내내는 stub(네트워크 0)."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def snapshot(self, *, us_futures_pcts=(), now=None):
+        from trade.observe.providers import night_market as nm
+
+        self.calls.append(tuple(us_futures_pcts))
+        return nm.NightMarketSnapshot(
+            tokenized=(nm.NightQuote(
+                symbol="005930", name="삼성전자", venue="binance", price_usd=162.97,
+                price_krw=234123.0, close_krw=262500.0, close_date="2026-07-31",
+                change_pct=-10.81, cross_venue_diff_pct=0.29,
+                fetched_at_utc="2026-08-01T17:39:06.143000+00:00",
+                status=nm.STATUS_OK, blank_reason=None,
+            ),),
+            gdr=(nm.NightQuote(
+                symbol="005930", name="삼성전자 GDR", venue="lse_iob", price_usd=4188.0,
+                price_krw=240659.2, close_krw=262500.0, close_date="2026-07-31",
+                change_pct=-8.32, cross_venue_diff_pct=None,
+                fetched_at_utc="2026-07-31T15:35:23+00:00",
+                status=nm.STATUS_OK, blank_reason=None,
+            ),),
+            night_futures=nm.NightFuturesQuote(
+                contract_code="A01609", contract_name="F 202609", market_div="CM",
+                price=978.4, base_price=1030.65, change=-52.25, change_pct=-5.07,
+                change_basis=nm.NIGHT_CHANGE_BASIS, last_trade_date="20260910",
+                session_state=nm.SESSION_CLOSED, observed_at_utc="2026-08-01T17:54:12+00:00",
+            ),
+            night_futures_blank_reason=None,
+            index_perp=None,
+            fear_greed=nm.compose_fear_greed(
+                night_futures_pct=-5.07, tokenized_pcts=[-10.81], us_futures_pcts=[0.42],
+                vix_level=15.99, gdr_pcts=[-8.32],
+            ),
+            usdkrw=1436.6, usdkrw_blank_reason=None,
+            as_of="2026-08-01T17:54:11+00:00",
+        )
+
+
+def _reset_night_cache(monkeypatch):
+    monkeypatch.setitem(surface_export._kr_night_cache, "at_mono", None)
+    monkeypatch.setitem(surface_export._kr_night_cache, "section", None)
+
+
+def test_night_ttl_phase_is_inverted_against_the_kr_session(tmp_path, monkeypatch):
+    """야간 축의 TTL 위상은 다른 실시간 축과 **반대**다.
+
+    · 국장 장중 → 정규장 시세가 정본이므로 야간 축 재조회 보류(마지막 값 유지)
+    · 국장 마감 → 90s TTL 로 갱신(이때가 이 카드가 일하는 시간)
+    기존 절전 게이트를 그대로 베끼면(=kr_session_open 을 그대로 넘기면) 야간 카드가 밤새 얼어붙는다.
+    """
+    provider = _StubNightProvider()
+
+    # ① 국장 마감(토요일 밤) — TTL 이 지나면 다시 조회한다.
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    monkeypatch.setattr(surface_export, "_kr_night_provider", provider)
+    _reset_night_cache(monkeypatch)
+    surface_export._kr_night_live(_settings(tmp_path))
+    assert len(provider.calls) == 1
+    surface_export._kr_night_cache["at_mono"] = _monotonic() - 91.0
+    surface_export._kr_night_live(_settings(tmp_path))
+    assert len(provider.calls) == 2                      # 마감 후 = 갱신 유지
+
+    # ② 국장 장중 — 같은 만료 상태여도 재조회하지 않는다(정규장 시세가 정본).
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _KR_OPEN_NOW)
+    surface_export._kr_night_cache["at_mono"] = _monotonic() - 91.0
+    surface_export._kr_night_live(_settings(tmp_path))
+    assert len(provider.calls) == 2
+
+
+def test_night_section_projection_carries_basis_and_components(tmp_path, monkeypatch):
+    """섹션 투영이 등락의 **기준가**와 공포탐욕 **재료 전량**을 싣는다(라벨 없는 숫자·블랙박스 금지)."""
+    provider = _StubNightProvider()
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    monkeypatch.setattr(surface_export, "_kr_night_provider", provider)
+    _reset_night_cache(monkeypatch)
+
+    section = surface_export._kr_night_live(_settings(tmp_path), us_futures_pcts=[0.42, 0.61])
+
+    assert provider.calls[0] == (0.42, 0.61)             # 미 선물은 재조회 0(이미 관측한 값 재사용)
+    assert section["status"] == "OBSERVED"
+    assert section["tokenized"][0]["perp_krw"] == 234123.0
+    assert section["tokenized"][0]["close_date"] == "2026-07-31"
+    assert section["gdr"][0]["gdr_krw"] == 240659.2
+    # GDR 은 런던 종가 시각을 그대로 낸다(조회 시각으로 덮으면 옛 값이 '방금'이 된다).
+    assert section["gdr"][0]["fetched_at"] == "2026-07-31T15:35:23+00:00"
+    futures = section["night_futures"]
+    assert futures["price"] == 978.4 and futures["base_price"] == 1030.65
+    assert futures["price"] - futures["base_price"] == pytest.approx(futures["change"])
+    assert "전일 종가가 아니다" in futures["change_basis"]
+    assert futures["session_state"] == "CLOSED"          # 세션 밖 = 마지막 세션 종가
+    gauge = section["fear_greed"]
+    assert gauge["score"] is not None and gauge["label"]
+    assert len(gauge["components"]) == gauge["component_count"] == 5
+    assert all({"key", "score", "value", "available", "detail"} <= set(c) for c in gauge["components"])
+    assert section["usdkrw"] == 1436.6
+
+
+def test_night_section_blank_is_honest_without_credentials(tmp_path, monkeypatch):
+    """provider 조립이 실패해도 export 는 죽지 않고 **사유가 남는다**(조용한 빈 섹션 금지)."""
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    monkeypatch.setattr(surface_export, "_kr_night_provider", None)
+    _reset_night_cache(monkeypatch)
+
+    class _Boom:
+        def snapshot(self, **_kw):
+            raise RuntimeError("axis down")
+
+    section = surface_export._kr_night_live(_settings(tmp_path), provider=_Boom())
+    assert section["status"] == "EMPTY"
+    assert section["tokenized"] == [] and section["gdr"] == []
+    assert section["blank_reason"]
+    assert section["fear_greed"]["score"] is None
+    assert section["night_futures"]["blank_reason"]
+
+
+def test_build_surface_snapshot_includes_kr_night_live(tmp_path, monkeypatch):
+    """스냅샷 조립이 야간 섹션을 낸다 — 자격증명·네트워크 없는 테스트 환경에서도 키가 산다."""
+    provider = _StubNightProvider()
+    monkeypatch.setattr(surface_export, "_kr_night_provider", provider)
+    _reset_night_cache(monkeypatch)
+
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    section = snap["kr_night_live"]
+    assert {"tokenized", "gdr", "night_futures", "fear_greed", "usdkrw"} <= set(section)
+    assert snap["section_health"]["kr_night_live"]      # finalize 가 섹션을 인지한다
+    assert "kr_night_live" in surface_export._SURFACE_SECTION_KEYS
+
+
+def test_dashboard_reader_passes_kr_night_live_through(tmp_path, monkeypatch):
+    """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
+    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+
+    assert "kr_night_live" in _SECTION_KEYS
+    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    _reset_night_cache(monkeypatch)
+    surface_export.export_surface_snapshot(_settings(tmp_path), now=_NOW)
+
+    read = SurfaceReader(surface_snapshot_path(tmp_path / "observe")).state()
+    assert read["data_status"] == "live"
+    assert read["kr_night_live"]["tokenized"][0]["symbol"] == "005930"
+
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    assert set(offline["kr_night_live"]) >= {"tokenized", "gdr", "night_futures", "fear_greed"}
+    assert offline["kr_night_live"]["blank_reason"]
+    assert offline["section_health"]["kr_night_live"] == "OFFLINE"
+
+
+def test_yahoo_quote_rows_carry_market_time(monkeypatch):
+    """Yahoo 행에 **거래소 최종 체결시각**이 실린다 — 주말 GDR 은 조회 시각과 20시간 이상 벌어진다."""
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        @staticmethod
+        def json():
+            return {"chart": {"result": [{"meta": {
+                "regularMarketPrice": 4188.0, "chartPreviousClose": 4112.0,
+                "regularMarketTime": 1785512123,
+            }}]}}
+
+    class _Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def get(self, *_a, **_k):
+            return _Resp()
+
+    import httpx
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _Client())
+    rows = surface_export._fetch_yahoo_quotes_once((("SMSN.IL", "삼성 GDR"),))
+    assert rows[0]["market_time_utc"] == "2026-07-31T15:35:23+00:00"
+    assert rows[0]["current"] == 4188.0
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 벤치마크 레이스 보드(owner 2026-08-02): 6시간 TTL · 섹션 투영 · 판독층 통과
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+class _StubRaceProvider:
+    """BenchmarkRaceProvider 의 snapshot() 만 흉내내는 stub(네트워크 0)."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def snapshot(self, **_kw):
+        from trade.observe.providers import benchmark_race as br
+
+        self.calls += 1
+        return br.BenchmarkRaceSnapshot(
+            curves=(
+                br.RaceCurve(
+                    key=br.BOT_SERIES_KEY, name=br.BOT_DISPLAY_NAME, kind=br.KIND_BOT,
+                    basis=br.BASIS_BOT_REALIZED_NET, source="trade_events:counterfactual",
+                    points=(br.CurvePoint("2026-06-30", 100.0), br.CurvePoint("2026-07-28", 100.05)),
+                    n_points=2, n_observations=8, first_date="2026-06-30",
+                    last_date="2026-07-28", anchored=True,
+                    ret_1m=0.05, ret_3m=None, ret_1y=None, ann_pct=None, coverage_days=28,
+                    n_closed_trades=19, net_available=True, equity_base_krw=20_000_000.0,
+                    fetched_at_utc=None, blank_reason="청산 표본 19건 — 수익률 비교는 통계적으로 얇다",
+                ),
+                br.RaceCurve(
+                    key="buffett", name="워런 버핏(버크셔 BRK-B)", kind=br.KIND_US_EQUITY,
+                    basis=br.BASIS_ADJUSTED_CLOSE, source="yahoo:BRK-B",
+                    points=(br.CurvePoint("2026-06-30", 100.0), br.CurvePoint("2026-07-31", 102.23)),
+                    n_points=2, n_observations=23, first_date="2025-08-01",
+                    last_date="2026-07-31", anchored=True,
+                    ret_1m=2.36, ret_3m=8.15, ret_1y=8.18, ann_pct=8.21, coverage_days=364,
+                    n_closed_trades=None, net_available=None, equity_base_krw=None,
+                    fetched_at_utc="2026-08-01T22:47:52+00:00", blank_reason=None,
+                ),
+                br.RaceCurve(
+                    key="cathie", name="캐시 우드(ARKK)", kind=br.KIND_US_EQUITY, basis=None,
+                    source="yahoo:ARKK", points=(), n_points=0, n_observations=0,
+                    first_date=None, last_date=None,
+                    anchored=False, ret_1m=None, ret_3m=None, ret_1y=None, ann_pct=None,
+                    coverage_days=None, n_closed_trades=None, net_available=None,
+                    equity_base_krw=None, fetched_at_utc=None,
+                    blank_reason="ARKK 일봉 미확보(무응답 또는 신원 불일치) — 값을 지어내지 않는다.",
+                ),
+            ),
+            anchor_date="2026-06-30", window_days=31,
+            as_of="2026-08-01T22:47:50+00:00", blank_reason=None,
+        )
+
+
+def _reset_race_cache(monkeypatch):
+    monkeypatch.setitem(surface_export._benchmark_race_cache, "at_mono", None)
+    monkeypatch.setitem(surface_export._benchmark_race_cache, "section", None)
+
+
+def test_benchmark_race_section_projects_curves_with_their_basis(tmp_path, monkeypatch):
+    """곡선·기간수익률·정체(basis)·표본 진단이 함께 나간다 — 숫자만 내보내면 화면이 정체를 모른다."""
+    _reset_race_cache(monkeypatch)
+    section = surface_export._benchmark_race_live(
+        _settings(tmp_path), provider=_StubRaceProvider()
+    )
+
+    assert section["schema"] == "benchmark_race.v1"
+    assert section["status"] == "OBSERVED"
+    assert section["anchor_date"] == "2026-06-30" and section["window_days"] == 31
+    rows = {r["key"]: r for r in section["series"]}
+    assert set(rows) == {"bot", "buffett", "cathie"}
+    bot = rows["bot"]
+    assert bot["name"] == "KAIVROS"                       # 표시명 SSOT(카이브로스 확정 2026-08-02)
+    assert bot["basis"] == "REALIZED_NET_EQUITY"         # 실현 손익 누적 — 시가평가가 아니다
+    assert bot["points"][0] == {"date": "2026-06-30", "value": 100.0}
+    assert bot["n_closed_trades"] == 19 and bot["net_available"] is True
+    assert bot["equity_base_krw"] == 20_000_000.0
+    assert rows["buffett"]["ret_1y"] == 8.18 and rows["buffett"]["anchored"] is True
+    # 결손 축은 행이 사라지지 않고 사유를 갖는다(빈칸을 숨기지 않는다).
+    assert rows["cathie"]["points"] == [] and rows["cathie"]["blank_reason"]
+
+
+def test_benchmark_race_ttl_holds_the_section_for_six_hours(tmp_path, monkeypatch):
+    """일봉 축이라 6시간 TTL. 세션 절전 게이트는 걸지 않는다(미장 종가는 한국 새벽에 확정된다)."""
+    provider = _StubRaceProvider()
+    monkeypatch.setattr(surface_export, "_benchmark_race_provider", provider)
+    _reset_race_cache(monkeypatch)
+
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(surface_export._time, "monotonic", lambda: clock["t"])
+
+    first = surface_export._benchmark_race_live(_settings(tmp_path))
+    clock["t"] += surface_export._BENCHMARK_RACE_TTL_SEC - 1.0
+    cached = surface_export._benchmark_race_live(_settings(tmp_path))
+    assert provider.calls == 1 and cached is first
+
+    clock["t"] += 2.0
+    surface_export._benchmark_race_live(_settings(tmp_path))
+    assert provider.calls == 2
+
+
+def test_benchmark_race_blank_is_honest_when_the_provider_breaks(tmp_path, monkeypatch):
+    """provider 가 터져도 export 는 죽지 않고 **사유가 남는다**(조용한 빈 섹션 금지)."""
+    _reset_race_cache(monkeypatch)
+
+    class _Boom:
+        def snapshot(self, **_kw):
+            raise RuntimeError("board down")
+
+    section = surface_export._benchmark_race_live(_settings(tmp_path), provider=_Boom())
+    assert section["status"] == "EMPTY" and section["series"] == []
+    assert section["blank_reason"] and section["anchor_date"] is None
+
+
+def test_build_surface_snapshot_includes_benchmark_race(tmp_path, monkeypatch):
+    """스냅샷 조립이 레이스 섹션을 낸다 — 자격증명·네트워크 없는 테스트 환경에서도 키가 산다."""
+    monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
+    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    _reset_race_cache(monkeypatch)
+    _reset_night_cache(monkeypatch)
+
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    section = snap["benchmark_race"]
+    assert {"series", "anchor_date", "window_days", "schema"} <= set(section)
+    assert snap["section_health"]["benchmark_race"]          # finalize 가 섹션을 인지한다
+    assert "benchmark_race" in surface_export._SURFACE_SECTION_KEYS
+
+
+def test_offline_refresh_marks_benchmark_race_not_requested(tmp_path):
+    """무네트워크 one-shot refresh 는 레이스 축을 조용히 비우지 않고 NOT_REQUESTED 로 말한다."""
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+    section = snap["benchmark_race"]
+    assert section["status"] == "NOT_REQUESTED" and section["blank_reason"]
+    assert snap["section_health"]["benchmark_race"] == "UNSUPPORTED"
+
+
+def test_dashboard_reader_passes_benchmark_race_through(tmp_path, monkeypatch):
+    """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
+    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+
+    assert "benchmark_race" in _SECTION_KEYS
+    monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
+    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    _reset_race_cache(monkeypatch)
+    _reset_night_cache(monkeypatch)
+    surface_export.export_surface_snapshot(_settings(tmp_path), now=_NOW)
+
+    read = SurfaceReader(surface_snapshot_path(tmp_path / "observe")).state()
+    assert read["data_status"] == "live"
+    assert read["benchmark_race"]["series"][0]["key"] == "bot"
+
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    assert set(offline["benchmark_race"]) >= {"series", "anchor_date", "window_days"}
+    assert offline["benchmark_race"]["blank_reason"]
+    assert offline["section_health"]["benchmark_race"] == "OFFLINE"
+
+
+class _StubMacroProvider:
+    """ECOS 매크로 provider 스텁(네트워크 0) — 관측 1축 + 결손 1축 + 파생 2축."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def snapshot(self, **_kw):
+        from trade.observe.providers import ecos_macro as em
+
+        self.calls += 1
+        return em.EcosMacroSnapshot(
+            status=em.STATUS_OBSERVED,
+            indicators=(
+                em.MacroIndicator(
+                    key="base_rate", name="한국은행 기준금리", freq=em.FREQ_DAILY,
+                    value=2.75, prev=2.5, change=0.25, change_pct=10.0,
+                    unit="연%", item_name="한국은행 기준금리",
+                    asof="2026-07-31", prev_asof="2026-07-30",
+                    series=(em.SeriesPoint("2026-07-30", 2.5), em.SeriesPoint("2026-07-31", 2.75)),
+                    n_observations=30, source=em.ECOS_SOURCE, blank_reason=None,
+                ),
+                em.MacroIndicator(
+                    key="m2", name="M2(평잔·계절조정)", freq=em.FREQ_MONTHLY,
+                    value=None, prev=None, change=None, change_pct=None,
+                    unit=None, item_name=None, asof=None, prev_asof=None,
+                    series=(), n_observations=0, source=em.ECOS_SOURCE,
+                    blank_reason="ECOS 오류 ERROR-602: 과도한 OpenAPI호출",
+                ),
+            ),
+            derived={
+                "term_spread": em.MacroDerived(
+                    key="term_spread", name="국고채 장단기 스프레드(10년-3년)", unit="%p",
+                    value=0.457, prev=0.5, change=-0.043,
+                    asof="2026-07-31", prev_asof="2026-07-30",
+                    series=(em.SeriesPoint("2026-07-31", 0.457),), n_observations=30,
+                    blank_reason=None,
+                ),
+                "cpi_yoy": em.MacroDerived(
+                    key="cpi_yoy", name="소비자물가 전년동월비(총지수 자체 계산)", unit="%",
+                    value=None, prev=None, change=None, asof=None, prev_asof=None,
+                    series=(), n_observations=0,
+                    blank_reason="CPI 총지수 관측 결손 — 전년동월비 산출 불가.",
+                ),
+            },
+            as_of="2026-08-02T00:30:00+00:00",
+            blank_reason=None,
+        )
+
+
+def _reset_macro_cache(monkeypatch):
+    monkeypatch.setitem(surface_export._macro_kr_cache, "at_mono", None)
+    monkeypatch.setitem(surface_export._macro_kr_cache, "section", None)
+    monkeypatch.setattr(surface_export, "_macro_kr_provider", None)
+
+
+def test_macro_kr_section_projects_indicators_with_bok_provenance(tmp_path, monkeypatch):
+    """값·직전·변화와 함께 **한국은행이 붙인 이름/단위**가 나간다 — 숫자만 내면 정체를 모른다."""
+    _reset_macro_cache(monkeypatch)
+    section = surface_export._macro_kr_live(_settings(tmp_path), provider=_StubMacroProvider())
+
+    assert section["schema"] == "macro_kr.v1" and section["status"] == "OBSERVED"
+    rows = {row["key"]: row for row in section["indicators"]}
+    assert rows["base_rate"]["value"] == 2.75 and rows["base_rate"]["prev"] == 2.5
+    assert rows["base_rate"]["unit"] == "연%" and rows["base_rate"]["item_name"] == "한국은행 기준금리"
+    assert rows["base_rate"]["freq"] == "D" and rows["base_rate"]["asof"] == "2026-07-31"
+    assert rows["base_rate"]["series"][0] == {"t": "2026-07-30", "v": 2.5}
+    # 다운샘플을 숨기지 않는다(실린 점 2개 · 원 관측 30개).
+    assert rows["base_rate"]["n_observations"] == 30
+    # 결손 축은 행이 사라지지 않고 사유를 갖는다.
+    assert rows["m2"]["value"] is None and "ERROR-602" in rows["m2"]["blank_reason"]
+    assert section["derived"]["term_spread"]["value"] == 0.457
+    assert section["derived"]["cpi_yoy"]["value"] is None
+    assert section["derived"]["cpi_yoy"]["blank_reason"]
+
+
+def test_macro_kr_ttl_holds_the_section_for_six_hours(tmp_path, monkeypatch):
+    """최고 해상도가 일별인 축이라 6시간 TTL(ECOS 는 3분 300콜에서 30분 차단)."""
+    provider = _StubMacroProvider()
+    _reset_macro_cache(monkeypatch)
+    monkeypatch.setattr(surface_export, "_macro_kr_provider", provider)
+
+    clock = {"t": 5000.0}
+    monkeypatch.setattr(surface_export._time, "monotonic", lambda: clock["t"])
+    settings = _settings(tmp_path, BOK_API_KEY="test-key-not-used-by-stub")
+
+    first = surface_export._macro_kr_live(settings)
+    clock["t"] += surface_export._MACRO_KR_TTL_SEC - 1.0
+    cached = surface_export._macro_kr_live(settings)
+    assert provider.calls == 1 and cached is first
+
+    clock["t"] += 2.0
+    surface_export._macro_kr_live(settings)
+    assert provider.calls == 2
+
+
+def test_macro_kr_without_a_key_is_not_configured_and_never_cached(tmp_path, monkeypatch):
+    """키 미설정 = 네트워크 0 · 값 날조 0 · **캐시 금지**(env 영속 직후 바로 살아나야 한다)."""
+    _reset_macro_cache(monkeypatch)
+    section = surface_export._macro_kr_live(_settings(tmp_path))
+
+    assert section["status"] == "NOT_CONFIGURED"
+    assert section["blank_reason"] == "BOK_API_KEY 미설정 — env 영속 대기"
+    assert section["indicators"] == [] and section["derived"] == {}
+    assert surface_export._macro_kr_cache["at_mono"] is None      # 6시간 굳히기 금지
+    assert surface_export._macro_kr_provider is None              # 키 없이 provider 를 만들지 않는다
+
+    # 키가 생기면 같은 프로세스에서 다음 export 가 즉시 관측으로 전환된다.
+    provider = _StubMacroProvider()
+    monkeypatch.setattr(surface_export, "_macro_kr_provider", provider)
+    revived = surface_export._macro_kr_live(_settings(tmp_path, BOK_API_KEY="present"))
+    assert revived["status"] == "OBSERVED" and provider.calls == 1
+
+
+def test_macro_kr_blank_is_honest_when_the_provider_breaks(tmp_path, monkeypatch):
+    """provider 가 터져도 export 는 죽지 않고 사유가 남는다(조용한 빈 섹션 금지)."""
+    _reset_macro_cache(monkeypatch)
+
+    class _Boom:
+        def snapshot(self, **_kw):
+            raise RuntimeError("ecos down https://ecos.bok.or.kr/api/StatisticSearch/SECRET/json")
+
+    section = surface_export._macro_kr_live(_settings(tmp_path), provider=_Boom())
+    assert section["status"] == "EMPTY" and section["indicators"] == []
+    # 사유에 예외 **메시지**를 싣지 않는다 — 이 경로의 메시지엔 요청 URL(=키)이 섞일 수 있다.
+    assert "SECRET" not in section["blank_reason"] and "RuntimeError" in section["blank_reason"]
+
+
+def test_build_surface_snapshot_includes_macro_kr(tmp_path, monkeypatch):
+    """스냅샷 조립이 매크로 섹션을 낸다 — 키 없는 테스트 환경에서도 키가 살고 상태가 정직하다."""
+    monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
+    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    _reset_race_cache(monkeypatch)
+    _reset_night_cache(monkeypatch)
+    _reset_macro_cache(monkeypatch)
+
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    section = snap["macro_kr"]
+    assert {"indicators", "derived", "schema", "status"} <= set(section)
+    assert section["status"] == "NOT_CONFIGURED"
+    # NOT_CONFIGURED 를 LIVE 로 읽으면 화면이 "정상 관측 중"이라 거짓말한다.
+    assert snap["section_health"]["macro_kr"] == "UNSUPPORTED"
+    assert "macro_kr" in surface_export._SURFACE_SECTION_KEYS
+
+
+def test_offline_refresh_marks_macro_kr_not_requested(tmp_path):
+    """무네트워크 one-shot refresh 는 매크로 축을 조용히 비우지 않고 NOT_REQUESTED 로 말한다."""
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+    section = snap["macro_kr"]
+    assert section["status"] == "NOT_REQUESTED" and section["blank_reason"]
+    assert snap["section_health"]["macro_kr"] == "UNSUPPORTED"
+
+
+def test_dashboard_reader_passes_macro_kr_through(tmp_path, monkeypatch):
+    """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
+    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+
+    assert "macro_kr" in _SECTION_KEYS
+    monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
+    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    _reset_race_cache(monkeypatch)
+    _reset_night_cache(monkeypatch)
+    _reset_macro_cache(monkeypatch)
+    monkeypatch.setattr(surface_export, "_macro_kr_provider", _StubMacroProvider())
+    surface_export.export_surface_snapshot(
+        _settings(tmp_path, BOK_API_KEY="present"), now=_NOW
+    )
+
+    read = SurfaceReader(surface_snapshot_path(tmp_path / "observe")).state()
+    assert read["data_status"] == "live"
+    assert read["macro_kr"]["indicators"][0]["key"] == "base_rate"
+    assert read["macro_kr"]["derived"]["term_spread"]["value"] == 0.457
+
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    assert set(offline["macro_kr"]) >= {"indicators", "derived", "schema"}
+    assert offline["macro_kr"]["blank_reason"]
+    assert offline["section_health"]["macro_kr"] == "OFFLINE"
+
+
+class _StubCustomsProvider:
+    """관세청 순별 수출입 provider 스텁(네트워크 0) — 관측 1축 + 결손 1축.
+
+    실제 조립은 provider 소관이라 여기서는 **표면 투영 계약**만 잠근다(값의 의미는
+    tests/unit/test_customs_trade.py 가 검증한다).
+    """
+
+    def __init__(self):
+        self.calls = 0
+
+    def snapshot(self, **_kw):
+        from trade.observe.providers import customs_trade as ct
+
+        self.calls += 1
+        rows = (
+            ct.SlotRow(
+                code="00", label="전체", label_status=ct.LABEL_CONFIRMED, field="itemUsdAmt00",
+                value=22_000_000.0, prior_value=20_000_000.0, yoy_pct=10.0,
+                is_total=True, rank=None, blank_reason=None,
+            ),
+            ct.SlotRow(
+                code="01", label="반도체", label_status=ct.LABEL_CONFIRMED, field="itemUsdAmt01",
+                value=7_500_000.0, prior_value=6_000_000.0, yoy_pct=25.0,
+                is_total=False, rank=1, blank_reason=None,
+            ),
+            ct.SlotRow(
+                code="07", label=None, label_status=ct.LABEL_UNKNOWN, field="itemUsdAmt07",
+                value=1_420_000.0, prior_value=None, yoy_pct=None,
+                is_total=False, rank=None,
+                blank_reason="슬롯 라벨 미확인(첫 라이브 콜 확정 대상)",
+            ),
+        )
+        observed = ct.DatasetObservation(
+            key="export_item", name="수출 품목별 순별 실적", flow=ct.FLOW_EXPORT,
+            dimension=ct.DIMENSION_ITEM, status=ct.STATUS_OBSERVED,
+            period_year=2026, period_month=7, period_slot="2",
+            period_label="2026-07 순별 2", prior_period_label="2025-07 순별 2",
+            period_semantics=ct.SEMANTICS_CUMULATIVE,
+            period_semantics_reason="누적 판정(완결 월 2개 · 배율 중앙값 3.00).",
+            rows=rows, field_prefix="item", n_records=5, n_prior_records=5, total_count=5,
+            slots_by_month={"2026-06": 3, "2026-07": 2}, blank_reason=None,
+        )
+        broken = ct.DatasetObservation(
+            key="import_item", name="수입 품목별 순별 실적", flow=ct.FLOW_IMPORT,
+            dimension=ct.DIMENSION_ITEM, status=ct.STATUS_EMPTY,
+            period_year=None, period_month=None, period_slot=None,
+            period_label=None, prior_period_label=None,
+            period_semantics=ct.SEMANTICS_UNDETERMINED,
+            period_semantics_reason="완결 월 표본 0.",
+            rows=(), field_prefix=None, n_records=0, n_prior_records=0, total_count=None,
+            slots_by_month={}, blank_reason="관세청 조회 실패(ConnectTimeout).",
+        )
+        datasets = (observed, broken)
+        highlights = ct.build_highlights(datasets, semantics=ct.SEMANTICS_CUMULATIVE)
+        return ct.CustomsTradeSnapshot(
+            status=ct.STATUS_OBSERVED, unit=ct.UNIT_LABEL,
+            period_semantics=ct.SEMANTICS_CUMULATIVE,
+            period_semantics_reason="누적 판정(완결 월 2개 · 배율 중앙값 3.00).",
+            headline=next(item for item in highlights if item.key == ct.HEADLINE_KEY),
+            highlights=highlights, datasets=datasets,
+            as_of="2026-08-02T00:30:00+00:00", blank_reason=None,
+        )
+
+
+def _reset_customs_cache(monkeypatch):
+    monkeypatch.setitem(surface_export._customs_trade_cache, "at_mono", None)
+    monkeypatch.setitem(surface_export._customs_trade_cache, "section", None)
+    monkeypatch.setattr(surface_export, "_customs_trade_provider", None)
+
+
+def test_customs_trade_section_projects_rows_with_observed_provenance(tmp_path, monkeypatch):
+    """값·전년비와 함께 **관측된 필드명·라벨 확신도·구간 판정 근거**가 나간다."""
+    _reset_customs_cache(monkeypatch)
+    section = surface_export._customs_trade_live(
+        _settings(tmp_path), provider=_StubCustomsProvider()
+    )
+
+    assert section["schema"] == "customs_trade.v1" and section["status"] == "OBSERVED"
+    assert section["unit"] == "천달러"
+    # 구간 의미는 판정 결과 + 근거가 함께 간다(우리 가정이 아니라 데이터가 말한다).
+    assert section["period_semantics"] == "CUMULATIVE" and section["period_semantics_reason"]
+    assert "누적" in section["period_note"]
+    # 헤드라인 = 반도체 수출 순별 전년동기비.
+    assert section["headline"]["key"] == "semiconductor_export"
+    assert section["headline"]["yoy_pct"] == 25.0
+    assert section["headline"]["period_label"] == "2026-07 순별 2"
+    assert section["headline"]["prior_period_label"] == "2025-07 순별 2"
+
+    datasets = {item["key"]: item for item in section["datasets"]}
+    rows = {row["code"]: row for row in datasets["export_item"]["rows"]}
+    assert rows["01"]["value"] == 7_500_000.0 and rows["01"]["rank"] == 1
+    # field = 응답에서 관측한 실제 태그명(첫 라이브에서 스펙 대조에 쓴다).
+    assert rows["01"]["field"] == "itemUsdAmt01"
+    assert rows["00"]["is_total"] is True and rows["00"]["rank"] is None
+    # 라벨 미확인 슬롯은 라벨을 비우고 순위에서 빠지되 **행은 남는다**.
+    assert rows["07"]["label"] is None and rows["07"]["label_status"] == "UNKNOWN"
+    assert rows["07"]["rank"] is None and rows["07"]["blank_reason"]
+    assert datasets["export_item"]["slots_by_month"] == {"2026-06": 3, "2026-07": 2}
+    # 결손 데이터셋은 사라지지 않고 사유를 갖는다(축별 실패 격리).
+    assert datasets["import_item"]["status"] == "EMPTY"
+    assert "ConnectTimeout" in datasets["import_item"]["blank_reason"]
+    # 그 데이터셋에 걸린 하이라이트도 값 없이 사유만 남는다.
+    capex = next(
+        item for item in section["highlights"] if item["key"] == "semiconductor_equipment_import"
+    )
+    assert capex["value"] is None and capex["blank_reason"]
+
+
+def test_customs_trade_ttl_holds_the_section_for_twelve_hours(tmp_path, monkeypatch):
+    """공표가 월 3회(11·21·익월 1일)라 12시간 TTL 이면 공표 당일 안에 반드시 잡힌다."""
+    provider = _StubCustomsProvider()
+    _reset_customs_cache(monkeypatch)
+    monkeypatch.setattr(surface_export, "_customs_trade_provider", provider)
+
+    clock = {"t": 5000.0}
+    monkeypatch.setattr(surface_export._time, "monotonic", lambda: clock["t"])
+    settings = _settings(tmp_path, CUSTOMS_API_KEY="test-key-not-used-by-stub")
+
+    first = surface_export._customs_trade_live(settings)
+    clock["t"] += surface_export._CUSTOMS_TRADE_TTL_SEC - 1.0
+    cached = surface_export._customs_trade_live(settings)
+    assert provider.calls == 1 and cached is first
+
+    clock["t"] += 2.0
+    surface_export._customs_trade_live(settings)
+    assert provider.calls == 2
+
+
+def test_customs_trade_without_a_key_is_not_configured_and_never_cached(tmp_path, monkeypatch):
+    """키 미설정 = 네트워크 0 · 값 날조 0 · **캐시 금지**(env 영속 직후 바로 살아나야 한다)."""
+    _reset_customs_cache(monkeypatch)
+    section = surface_export._customs_trade_live(_settings(tmp_path))
+
+    assert section["status"] == "NOT_CONFIGURED"
+    assert section["blank_reason"] == "CUSTOMS_API_KEY 미설정 — env 영속 대기"
+    assert section["datasets"] == [] and section["highlights"] == []
+    assert surface_export._customs_trade_cache["at_mono"] is None    # 12시간 굳히기 금지
+    assert surface_export._customs_trade_provider is None            # 키 없이 provider 를 만들지 않는다
+
+    # 키가 생기면 같은 프로세스에서 다음 export 가 즉시 관측으로 전환된다.
+    provider = _StubCustomsProvider()
+    monkeypatch.setattr(surface_export, "_customs_trade_provider", provider)
+    revived = surface_export._customs_trade_live(
+        _settings(tmp_path, CUSTOMS_API_KEY="present")
+    )
+    assert revived["status"] == "OBSERVED" and provider.calls == 1
+
+
+def test_customs_trade_blank_is_honest_when_the_provider_breaks(tmp_path, monkeypatch):
+    """provider 가 터져도 export 는 죽지 않고 사유가 남는다(조용한 빈 섹션 금지)."""
+    _reset_customs_cache(monkeypatch)
+
+    class _Boom:
+        def snapshot(self, **_kw):
+            raise RuntimeError("customs down https://apis.data.go.kr/1220000?serviceKey=SECRET")
+
+    section = surface_export._customs_trade_live(_settings(tmp_path), provider=_Boom())
+    assert section["status"] == "EMPTY" and section["datasets"] == []
+    # 사유에 예외 **메시지**를 싣지 않는다 — 이 경로의 메시지엔 요청 URL(=키)이 섞일 수 있다.
+    assert "SECRET" not in section["blank_reason"] and "RuntimeError" in section["blank_reason"]
+
+
+def test_customs_trade_blank_mirrors_the_provider_constants():
+    """빈 섹션의 하드코딩 문자열이 provider 상수에서 발산하지 않는다(§6 drift 가드)."""
+    from trade.observe.providers import customs_trade as ct
+
+    blank = surface_export._customs_trade_blank("reason")
+    assert blank["schema"] == ct.CUSTOMS_TRADE_SCHEMA
+    assert blank["source"] == ct.CUSTOMS_SOURCE
+    assert blank["unit"] == ct.UNIT_LABEL
+    assert blank["period_semantics"] == ct.SEMANTICS_UNDETERMINED
+
+
+def test_build_surface_snapshot_includes_customs_trade(tmp_path, monkeypatch):
+    """스냅샷 조립이 수출입 섹션을 낸다 — 키 없는 환경에서도 키가 살고 상태가 정직하다."""
+    monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
+    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    _reset_race_cache(monkeypatch)
+    _reset_night_cache(monkeypatch)
+    _reset_macro_cache(monkeypatch)
+    _reset_customs_cache(monkeypatch)
+
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    section = snap["customs_trade"]
+    assert {"headline", "highlights", "datasets", "schema", "status"} <= set(section)
+    assert section["status"] == "NOT_CONFIGURED"
+    # NOT_CONFIGURED 를 LIVE 로 읽으면 화면이 "정상 관측 중"이라 거짓말한다.
+    assert snap["section_health"]["customs_trade"] == "UNSUPPORTED"
+    assert "customs_trade" in surface_export._SURFACE_SECTION_KEYS
+
+
+def test_offline_refresh_marks_customs_trade_not_requested(tmp_path):
+    """무네트워크 one-shot refresh 는 수출입 축을 조용히 비우지 않고 NOT_REQUESTED 로 말한다."""
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+    section = snap["customs_trade"]
+    assert section["status"] == "NOT_REQUESTED" and section["blank_reason"]
+    assert snap["section_health"]["customs_trade"] == "UNSUPPORTED"
+
+
+def test_dashboard_reader_passes_customs_trade_through(tmp_path, monkeypatch):
+    """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
+    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+
+    assert "customs_trade" in _SECTION_KEYS
+    monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
+    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    _reset_race_cache(monkeypatch)
+    _reset_night_cache(monkeypatch)
+    _reset_macro_cache(monkeypatch)
+    _reset_customs_cache(monkeypatch)
+    monkeypatch.setattr(surface_export, "_customs_trade_provider", _StubCustomsProvider())
+    surface_export.export_surface_snapshot(
+        _settings(tmp_path, CUSTOMS_API_KEY="present"), now=_NOW
+    )
+
+    read = SurfaceReader(surface_snapshot_path(tmp_path / "observe")).state()
+    assert read["data_status"] == "live"
+    assert read["customs_trade"]["headline"]["yoy_pct"] == 25.0
+    assert read["customs_trade"]["datasets"][0]["rows"][0]["code"] == "00"
+
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    assert set(offline["customs_trade"]) >= {"headline", "highlights", "datasets", "schema"}
+    assert offline["customs_trade"]["blank_reason"]
+    assert offline["section_health"]["customs_trade"] == "OFFLINE"
+
+
+def test_yahoo_daily_fetch_isolates_one_failed_symbol(monkeypatch):
+    """일봉 fetch 는 심볼 단위 격리 — 한 심볼 실패가 나머지 곡선을 죽이지 않는다."""
+    class _Resp:
+        def __init__(self, symbol):
+            self._symbol = symbol
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"chart": {"result": [{"meta": {"symbol": self._symbol}}]}}
+
+    class _Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def get(self, url, **_k):
+            if "ARKK" in url:
+                raise RuntimeError("boom")
+            return _Resp(url.rsplit("/", 1)[-1])
+
+    import httpx
+    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _Client())
+    out = surface_export._fetch_yahoo_daily_charts_once(("BRK-B", "ARKK", "^GSPC"))
+
+    assert set(out) == {"BRK-B", "^GSPC"}       # 실패 심볼은 키 누락으로 표현(빈 dict 위장 아님)
+    assert out["BRK-B"]["chart"]["result"][0]["meta"]["symbol"] == "BRK-B"

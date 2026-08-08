@@ -15,6 +15,7 @@ import pytest
 from trade.infra import runner
 from trade.infra.runtime.runtime_manifest import DESIRED_RUNNING, read_runtime_manifest
 from trade.infra.runtime.supervisor import SupervisorReport
+from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.env_loader import Settings
 
 _KST = ZoneInfo("Asia/Seoul")
@@ -34,6 +35,12 @@ def _env_file(tmp_path, *, mode="shadow", kis_env="paper", base=PAPER_URL, enabl
         f"TRADE_MODE={mode}\n"
         f"DATA_STATE_DIR={tmp_path / 'state'}\n"
         f"DATA_LEDGER_DIR={tmp_path / 'logs'}\n"
+        # ⚠️ observe/learning 루트도 반드시 격리 — 빠뜨리면 runner.main(--dry-dispatch)이
+        # 리포의 실제 data/observe/surface_snapshot.json 을 덮어쓴다(2026-08-04 실사고:
+        # 전수 pytest 가 실 스냅샷을 pytest tmp state 루트로 오염 → 데스크 관심종목 0건 표시.
+        # SC-0 producer_roots 각인이 범인을 특정했다).
+        f"DATA_OBSERVE_DIR={tmp_path / 'observe'}\n"
+        f"DATA_LEARNING_DIR={tmp_path / 'learning'}\n"
     )
     return str(p)
 
@@ -273,11 +280,17 @@ def test_restart_retries_after_giveup(tmp_path):
     for _ in range(3):
         sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 0))
     assert not sched._done_marker("premarket", "20260601").exists()
+    status = read_json_or_none(sched._slot_status_path("premarket", "20260601"))
+    assert status["status"] == "gave_up"
+    assert status["marker_status"] == "missing_marker"
 
     sched2, calls2 = _scheduler(tmp_path)  # restart: fresh _tries, working scan
     assert sched2._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 15)) is True
     assert calls2 == ["PREMARKET"]
     assert sched2._done_marker("premarket", "20260601").exists()  # success -> marker
+    status = read_json_or_none(sched2._slot_status_path("premarket", "20260601"))
+    assert status["status"] == "completed"
+    assert status["marker_status"] == "completed"
 
 
 def test_scanner_top_level_failure_restarts_and_recovers(tmp_path, monkeypatch):
@@ -406,3 +419,232 @@ def test_reintake_failure_rewarns_every_n(tmp_path, monkeypatch, caplog):
     )
     sched._run_once()
     assert sched._fail_count == 0
+
+
+# --------------------- 세션 인지 절전 (owner 2026-08-01) ---------------------
+
+def _idle_plan(*, kst: tuple[int, int, int, int, int]):
+    """주어진 KST 시각의 절전 판정(순수 — 네트워크·시계 0)."""
+    from trade.infra.runtime.idle_policy import resolve_idle_plan
+
+    y, mo, d, hh, mm = kst
+    return resolve_idle_plan(datetime(y, mo, d, hh, mm, tzinfo=_KST))
+
+
+# 2026-07-29(수) 12:00 = KR 장중 · 23:30 = 미장 개장(KR 닫힘) · 2026-08-01(토) 23:00 = 전부 닫힘
+_PLAN_KR_ACTIVE = (2026, 7, 29, 12, 0)
+_PLAN_US_ONLY = (2026, 7, 29, 23, 30)
+_PLAN_ALL_CLOSED = (2026, 8, 1, 23, 0)
+
+
+class _CountingStop(threading.Event):
+    """N 번째 wait 에서 스스로 set 하는 stop 이벤트 — 데몬 run() 루프를 결정적으로 끝낸다."""
+
+    def __init__(self, stop_after: int) -> None:
+        super().__init__()
+        self.waits: list[float | None] = []
+        self._stop_after = stop_after
+
+    def wait(self, timeout=None):  # type: ignore[override]
+        self.waits.append(timeout)
+        if len(self.waits) >= self._stop_after:
+            self.set()
+        return super().wait(0)
+
+
+def test_surface_export_period_extends_off_session_but_never_stops(tmp_path):
+    """장이 닫히면 export 주기만 늘어난다 — export 를 끄지 않는다(대시보드 liveness 유지)."""
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    plans = {}
+    sched = runner._SurfaceExportScheduler(
+        settings, stop=threading.Event(), idle_plan_fn=lambda _now: plans["current"],
+    )
+    plans["current"] = _idle_plan(kst=_PLAN_KR_ACTIVE)
+    assert sched._next_wait() == runner._DEFAULT_SURFACE_EXPORT_SEC  # 장중 = 현행 10s
+    plans["current"] = _idle_plan(kst=_PLAN_ALL_CLOSED)
+    assert sched._next_wait() == runner._IDLE_SURFACE_EXPORT_SEC     # 절전 = 60s
+    plans["current"] = _idle_plan(kst=_PLAN_US_ONLY)
+    assert sched._next_wait() == runner._IDLE_SURFACE_EXPORT_SEC     # KR 닫힘 = 절전
+    # 절전 주기는 표면 liveness 임계(heartbeat 90s)보다 짧아야 '봇 죽음' 오판이 안 난다.
+    assert runner._IDLE_SURFACE_EXPORT_SEC < 90.0
+
+
+def test_surface_export_without_idle_policy_keeps_current_period(tmp_path):
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    sched = runner._SurfaceExportScheduler(settings, stop=threading.Event())
+    assert sched._next_wait() == runner._DEFAULT_SURFACE_EXPORT_SEC
+
+
+# --------------------------- KP-2 자본곡선 훅 ---------------------------
+
+def _shadow_settings(tmp_path) -> Settings:
+    return Settings({
+        "TRADE_MODE": "shadow",
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_LEDGER_DIR": str(tmp_path / "logs"),
+        "DATA_LEARNING_DIR": str(tmp_path / "learning"),
+    }, "test")
+
+
+def test_equity_curve_hook_writes_the_daily_row_from_the_live_shadow_book(tmp_path):
+    """배선 lock: export 데몬 1틱 = ShadowBook 상태가 자본곡선 원장 1행이 된다(주문·리스크 무접촉)."""
+    from trade.learn.measurement.equity_curve import load_equity_curve
+    from trade.shared.utils.atomic_json import write_json
+
+    settings = _shadow_settings(tmp_path)
+    book_path, curve_path, mode = runner._resolve_equity_curve_paths(settings)
+    assert mode == "counterfactual"
+    assert book_path == tmp_path / "logs" / "counterfactual" / "shadow_book.json"
+    assert curve_path == tmp_path / "learning" / "equity_curve" / "counterfactual.json"
+
+    write_json(book_path, {
+        "version": 2, "positions": {}, "pending_limits": {}, "plans": {},
+        "equity": {"realized_net_total_krw": 500.0},
+    })
+    sched = runner._SurfaceExportScheduler(settings, stop=threading.Event())
+    sched._equity_base_krw = 1_000.0        # 명목자본 = 사이징 SSOT 주입값(테스트 고정)
+    sched._record_equity_once()
+
+    rows = load_equity_curve(curve_path).rows
+    assert len(rows) == 1 and rows[0].equity_krw == 1_500.0
+    assert rows[0].basis == "MARK_TO_MARKET_EQUITY"
+
+
+def test_equity_curve_hook_is_inert_in_live_mode(tmp_path):
+    """live 회계 소스는 ShadowBook 이 아니다 — 이 훅은 아무것도 쓰지 않는다(빈 행 날조 금지)."""
+    settings = Settings({
+        "TRADE_MODE": "live",
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_LEDGER_DIR": str(tmp_path / "logs"),
+        "DATA_LEARNING_DIR": str(tmp_path / "learning"),
+    }, "test")
+
+    assert runner._resolve_equity_curve_paths(settings) is None
+    sched = runner._SurfaceExportScheduler(settings, stop=threading.Event())
+    sched._record_equity_once()
+    assert not (tmp_path / "learning").exists()
+
+
+def test_equity_curve_hook_never_raises_into_the_export_loop(tmp_path, caplog):
+    """기록 실패가 표면 export·트레이드 틱을 막지 않는다(fail-soft + 사유 로그)."""
+    import logging
+
+    from trade.shared.utils.atomic_json import write_json
+
+    settings = _shadow_settings(tmp_path)
+    book_path, _curve_path, mode = runner._resolve_equity_curve_paths(settings)
+    write_json(book_path, {
+        "version": 2, "positions": {}, "equity": {"realized_net_total_krw": 0.0},
+    })
+    blocked = tmp_path / "blocked"          # 파일 위에 디렉터리를 못 만든다 → 원장 write 가 raise
+    blocked.write_text("not a directory", encoding="utf-8")
+
+    sched = runner._SurfaceExportScheduler(settings, stop=threading.Event())
+    sched._equity_base_krw = 1_000.0
+    sched._equity_paths = (book_path, blocked / "curve.json", mode)
+    with caplog.at_level(logging.DEBUG):
+        sched._record_equity_once()      # AtomicWriteError 를 잡아 warn 후 계속(전파 0)
+    assert sched._equity_fail_count == 1
+    assert any("equity_curve_record_failed" in r.message for r in caplog.records)
+
+
+def test_interpretation_skips_llm_regeneration_only_when_all_markets_closed(tmp_path):
+    """전부 닫힘: 부팅 1회 뒤 재생성 보류(마지막 브리핑 유지) · 폴 주기는 절전값."""
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    stop = _CountingStop(3)
+    sched = runner._InterpretationScheduler(
+        settings, stop=stop, idle_plan_fn=lambda _now: _idle_plan(kst=_PLAN_ALL_CLOSED),
+    )
+    calls: list[int] = []
+    sched._once = lambda: calls.append(1)  # 로컬 LLM 경로 차단(네트워크 0)
+    sched.run()
+    assert len(calls) == 1                                  # 부팅 직후 1회만
+    assert stop.waits == [runner._IDLE_INTERPRETATION_SEC] * 3
+
+
+def test_interpretation_keeps_running_while_us_session_is_open(tmp_path):
+    """KR 닫힘·US 열림: 미장 사실이 움직이므로 해석 재생성을 유지한다(기능 제거 0)."""
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    stop = _CountingStop(3)
+    sched = runner._InterpretationScheduler(
+        settings, stop=stop, idle_plan_fn=lambda _now: _idle_plan(kst=_PLAN_US_ONLY),
+    )
+    calls: list[int] = []
+    sched._once = lambda: calls.append(1)
+    sched.run()
+    assert len(calls) == 3
+    # KR 이 닫혀 있으므로 폴 주기는 절전값 — 재생성은 유지하되 최대 빈도는 5분에 1회로 묶인다
+    # (미장 지수 TTL 60s 가 지문을 분마다 바꿔도 LLM 호출이 분당 1회로 늘지 않게).
+    assert stop.waits == [runner._IDLE_INTERPRETATION_SEC] * 3
+
+
+def test_interpretation_active_session_is_unchanged(tmp_path):
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    stop = _CountingStop(2)
+    sched = runner._InterpretationScheduler(
+        settings, stop=stop, idle_plan_fn=lambda _now: _idle_plan(kst=_PLAN_KR_ACTIVE),
+    )
+    calls: list[int] = []
+    sched._once = lambda: calls.append(1)
+    sched.run()
+    assert len(calls) == 2
+    assert stop.waits == [60.0, 60.0]
+
+
+def test_runner_wires_scan_slot_starts_as_idle_wake_points(tmp_path, monkeypatch):
+    """절전 대기가 스캔 슬롯 시작을 건너뛰지 않도록 러너가 _SCAN_SLOTS 를 wake 시각으로 넘긴다."""
+    captured: dict = {}
+
+    def _capture(settings, **kwargs):
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(runner, "load_idle_policy", _capture)
+    runner.main(["--env-file", _env_file(tmp_path), "--no-scan", "--dry-dispatch"])
+    assert captured["wake_hhmm_kst"] == tuple(s for _k, _m, s, _e in runner._SCAN_SLOTS)
+
+
+def test_runner_idle_policy_reaches_both_daemons(tmp_path, monkeypatch):
+    """정책이 표면 export·해석 브리핑 데몬 양쪽에 실제로 주입된다(plumb 됐으나 inert 회귀 차단)."""
+    seen: dict[str, object] = {}
+    sentinel = object()
+    monkeypatch.setattr(runner, "load_idle_policy", lambda _s, **_k: sentinel)
+    real_export, real_interp = runner._SurfaceExportScheduler, runner._InterpretationScheduler
+
+    def _export(settings, *, stop, idle_plan_fn=None):
+        seen["export"] = idle_plan_fn
+        return real_export(settings, stop=stop)
+
+    def _interp(settings, *, stop, idle_plan_fn=None):
+        seen["interpretation"] = idle_plan_fn
+        return real_interp(settings, stop=stop)
+
+    monkeypatch.setattr(runner, "_SurfaceExportScheduler", _export)
+    monkeypatch.setattr(runner, "_InterpretationScheduler", _interp)
+    runner.main(["--env-file", _env_file(tmp_path), "--no-scan", "--dry-dispatch"])
+    assert seen == {"export": sentinel, "interpretation": sentinel}
+
+
+def test_daemons_fall_back_to_active_period_when_idle_plan_raises(tmp_path, caplog):
+    """절전 판정이 터져도 데몬은 죽지 않고 기존 주기로 계속 돈다(사유는 남긴다 — 조용한 폴백 금지)."""
+    import logging
+
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+
+    def _boom(_now):
+        raise RuntimeError("clock exploded")
+
+    export = runner._SurfaceExportScheduler(
+        settings, stop=threading.Event(), idle_plan_fn=_boom
+    )
+    with caplog.at_level(logging.WARNING, logger="trade.infra.runner"):
+        assert export._next_wait() == runner._DEFAULT_SURFACE_EXPORT_SEC
+
+        stop = _CountingStop(2)
+        interp = runner._InterpretationScheduler(settings, stop=stop, idle_plan_fn=_boom)
+        calls: list[int] = []
+        interp._once = lambda: calls.append(1)
+        interp.run()
+    assert calls == [1, 1]                       # 재생성 보류 없음(판정 불가 = 기존 거동)
+    assert stop.waits == [60.0, 60.0]
+    assert [r.msg for r in caplog.records].count("idle_plan_failed") == 3

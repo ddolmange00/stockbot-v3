@@ -1,0 +1,526 @@
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from scripts.analyze_stock import (
+    _isolated_settings,
+    analyze_once,
+    analyze_us_once,
+    main,
+    run_job_once,
+)
+from trade.application.analyze_symbol_jobs import (
+    AnalyzeSymbolJobStatus,
+    AnalyzeSymbolJobStore,
+    CandidateAnalysisPin,
+    submit_analyze_symbol,
+)
+from trade.application.chart_series_store import ChartSeriesStore
+from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.observe.providers.kis_sector_master import (
+    MasterRow,
+    save_master_cache,
+    save_sector_names_cache,
+)
+from trade.shared.contracts.company_analysis import SupplySnapshot
+from trade.shared.paths import kis_sector_master_cache_path, kis_sector_names_cache_path
+from trade.shared.utils.env_loader import Settings
+
+from tests.unit.test_chart_series import _series
+from tests.unit.test_produce_kr_company_analysis import (
+    _business_document_zip,
+    _dart_get_json,
+    _FakeQuoteClient,
+)
+
+
+def _corp_zip(*, stock_code: str = "005930", corp_code: str = "00126380") -> bytes:
+    payload = (
+        f"<result><list><corp_code>{corp_code}</corp_code><corp_name>삼성전자</corp_name>"
+        f"<stock_code>{stock_code}</stock_code></list></result>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("CORPCODE.xml", payload)
+    return buffer.getvalue()
+
+
+def test_analyze_us_once_constructs_read_only_finra_and_form4_clients(
+    tmp_path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    settings = Settings({
+        "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+    }, "test")
+    captured: dict[str, object] = {}
+
+    def fake_produce(_request, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            analysis_id="a", revision="r",
+            evidence=SimpleNamespace(evidence_set_id="e", sections=()),
+            pit_cutoff="2026-07-30T20:30:00+00:00", missing_capabilities=(),
+        )
+
+    monkeypatch.setattr("scripts.analyze_stock._us_profile", lambda *_a, **_k: {})
+    monkeypatch.setattr("scripts.analyze_stock.produce_us_company_analysis", fake_produce)
+    monkeypatch.setattr(
+        "scripts.analyze_stock.export_surface_snapshot", lambda *_a, **_k: tmp_path / "surface.json"
+    )
+
+    analyze_us_once(
+        settings, symbol="AAPL", fallback_name="Apple",
+        quote_client=SimpleNamespace(config=SimpleNamespace()),
+        now=datetime(2026, 7, 30, 20, 30, tzinfo=UTC),
+    )
+
+    assert type(captured["finra_client"]).__name__ == "FinraShortClient"
+    assert type(captured["form4_client"]).__name__ == "SecForm4Client"
+    assert type(captured["schedule13_client"]).__name__ == "SecSchedule13Client"
+    assert type(captured["sec13f_client"]).__name__ == "Sec13FCacheClient"
+    assert type(captured["sec_filing_client"]).__name__ == "SecCompanyFilingClient"
+    assert captured["form4_client"]._submissions is captured["schedule13_client"]._submissions
+
+
+def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_network(tmp_path) -> None:
+    observe = tmp_path / "observe"
+    settings = Settings(
+        {
+            "DART_API_KEY": "secret",
+            "DATA_OBSERVE_DIR": str(observe),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_LEDGER_DIR": str(tmp_path / "ledger"),
+            "TRADE_MODE": "shadow",
+            "KIS_ENV": "prod",
+            "SCAN_MARKET": "KR",
+        },
+        "test",
+    )
+    get_bytes_calls: list[str] = []
+    state_dir = tmp_path / "state"
+    save_master_cache(
+        kis_sector_master_cache_path(state_dir),
+        {"KOSPI": {"005930": MasterRow(
+            code="005930", name="삼성전자", group_code="ST",
+            sector_large="0027", sector_mid="0013", sector_small="0013",
+        )}},
+        fetched_at_utc="2026-07-30T00:20:00+00:00",
+        asof="20260730",
+    )
+    save_sector_names_cache(
+        kis_sector_names_cache_path(state_dir),
+        {"0013": "전기·전자"},
+        fetched_at_utc="2026-07-30T00:25:00+00:00",
+        asof="20260730",
+    )
+
+    def get_bytes(url: str, _params: dict[str, str]) -> bytes:
+        get_bytes_calls.append(url)
+        if url.endswith("corpCode.xml"):
+            return _corp_zip()
+        if url.endswith("document.xml"):
+            return _business_document_zip("20260331000123")
+        raise AssertionError(url)
+
+    def get_json(url: str, params: dict[str, str]) -> dict:
+        if url.endswith("list.json") and params.get("pblntf_detail_ty") == "A001":
+            return {
+                "status": "000",
+                "list": [{
+                    "report_nm": "사업보고서 (2025.12)",
+                    "rcept_no": "20260331000123",
+                    "rcept_dt": "20260331",
+                    "pblntf_detail_ty": "A001",
+                }],
+            }
+        return _dart_get_json(url, params)
+
+    receipt = analyze_once(
+        settings,
+        symbol="005930",
+        fallback_name="삼성전자",
+        quote_client=_FakeQuoteClient(),
+        dart_get_bytes=get_bytes,
+        dart_get_json=get_json,
+        now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
+    )
+
+    assert receipt["status"] == "SUCCEEDED"
+    assert receipt["symbol"] == "005930"
+    assert receipt["corp_code"] == "00126380"
+    assert receipt["order_calls"] == 0
+    assert get_bytes_calls == [
+        "https://opendart.fss.or.kr/api/corpCode.xml",
+        "https://opendart.fss.or.kr/api/document.xml",
+    ]
+    surface = json.loads(Path(receipt["surface_snapshot"]).read_text())
+    assert surface["company_analysis"]["items"][0]["symbol"] == "005930"
+    assert surface["company_analysis"]["items"][0]["full"]["identity"]["sector"] == "전기·전자"
+    supply = surface["company_analysis"]["items"][0]["full"]["supply_snapshot"]
+    assert supply["source_unit"] == "KIS_TR_PBMN"
+    assert supply["foreign_net_buy"] == 500751.0
+    business_facts = surface["company_analysis"]["items"][0]["full"]["business_facts"]
+    assert [item["receipt_no"] for item in business_facts] == [
+        "20260331000123", "20260331000123",
+    ]
+    (workspace,) = surface["instrument_workspaces"]["items"]
+    assert workspace["analysis_ref"]["analysis_id"] == receipt["analysis_id"]
+    assert workspace["analysis_ref"]["evidence_set_id"] == receipt["evidence_set_id"]
+    assert workspace["chart_ref"]["bar_set_id"] == (
+        surface["company_analysis"]["items"][0]["quick"]["market_snapshot"]["bar_revision"]
+    )
+    assert workspace["candidate_ref"] is None
+    assert surface["kr_index_live"]["status"] == "NOT_REQUESTED"
+    assert surface["us_market"]["index_live"]["status"] == "NOT_REQUESTED"
+    assert "secret" not in json.dumps(receipt).lower()
+
+
+def test_analyze_once_wires_kr_short_provider_into_company_producer(
+    tmp_path, monkeypatch,
+) -> None:
+    settings = Settings({
+        "DART_API_KEY": "secret", "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+    }, "test")
+    short_provider = object()
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        "scripts.analyze_stock.load_dart_corp_code_map",
+        lambda *_args, **_kwargs: {"005930": "00126380"},
+    )
+    monkeypatch.setattr("scripts.analyze_stock._load_cached_sector_taxonomy", lambda _s: None)
+    monkeypatch.setattr("scripts.analyze_stock._load_cached_value_snapshot", lambda _s: None)
+    monkeypatch.setattr("scripts.analyze_stock._benchmark_for_symbol", lambda *_a: (None, None))
+
+    def _produce(_request, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            analysis_id="a", revision="r", pit_cutoff="2026-08-05T23:00:00+00:00",
+            evidence=SimpleNamespace(evidence_set_id="e", sections=()),
+            missing_capabilities=(),
+        )
+
+    monkeypatch.setattr("scripts.analyze_stock.produce_kr_company_analysis", _produce)
+    monkeypatch.setattr(
+        "scripts.analyze_stock.export_surface_snapshot", lambda *_a, **_k: tmp_path / "surface.json",
+    )
+
+    analyze_once(
+        settings, symbol="005930", fallback_name="삼성전자",
+        quote_client=_FakeQuoteClient(), dart_get_bytes=lambda *_a: b"",
+        dart_get_json=lambda *_a: {}, short_provider=short_provider,
+        now=datetime(2026, 8, 5, 23, 0, tzinfo=UTC),
+    )
+
+    assert captured["short_provider"] is short_provider
+
+
+def test_analyze_once_refuses_account_bearing_client_before_any_network(tmp_path) -> None:
+    settings = Settings(
+        {"DART_API_KEY": "secret", "DATA_OBSERVE_DIR": str(tmp_path)}, "test"
+    )
+    quote = _FakeQuoteClient()
+    quote.config.account_no = "12345678"
+    dart_calls = 0
+
+    def forbidden_dart(_url: str, _params: dict[str, str]) -> bytes:
+        nonlocal dart_calls
+        dart_calls += 1
+        raise AssertionError("DART must not run for an account-bearing client")
+
+    with pytest.raises(RuntimeError, match="account-less"):
+        analyze_once(
+            settings,
+            symbol="005930",
+            fallback_name="삼성전자",
+            quote_client=quote,
+            dart_get_bytes=forbidden_dart,
+            dart_get_json=_dart_get_json,
+            now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
+        )
+
+    assert dart_calls == 0
+    assert quote.calls == []
+
+
+def test_analyze_once_missing_dart_mapping_stops_before_kis_query(tmp_path) -> None:
+    settings = Settings(
+        {"DART_API_KEY": "secret", "DATA_OBSERVE_DIR": str(tmp_path)}, "test"
+    )
+    quote = _FakeQuoteClient()
+
+    with pytest.raises(LookupError, match="005930"):
+        analyze_once(
+            settings,
+            symbol="005930",
+            fallback_name="삼성전자",
+            quote_client=quote,
+            dart_get_bytes=lambda _url, _params: _corp_zip(
+                stock_code="000660", corp_code="00164779"
+            ),
+            dart_get_json=_dart_get_json,
+            now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
+        )
+
+    assert quote.calls == []
+
+
+def test_isolated_settings_moves_every_mutable_data_root(tmp_path) -> None:
+    base = Settings(
+        {
+            "DART_API_KEY": "secret",
+            "DATA_STATE_DIR": "/prod/state",
+            "DATA_LEDGER_DIR": "/prod/ledger",
+            "DATA_OBSERVE_DIR": "/prod/observe",
+            "DATA_LEARNING_DIR": "/prod/learning",
+            "TRADE_MODE": "shadow",
+            "KIS_ENV": "prod",
+            "SCAN_MARKET": "KR",
+        },
+        "test",
+    )
+
+    isolated = _isolated_settings(base, tmp_path)
+
+    assert isolated.get("DATA_STATE_DIR") == str(tmp_path / "state")
+    assert isolated.get("DATA_LEDGER_DIR") == str(tmp_path / "ledger")
+    assert isolated.get("DATA_OBSERVE_DIR") == str(tmp_path / "observe")
+    assert isolated.get("DATA_LEARNING_DIR") == str(tmp_path / "learning")
+    assert isolated.get("DART_API_KEY") == "secret"
+    assert isolated.get("KIS_ENV") == "prod"
+
+
+def test_run_job_once_uses_same_producer_and_closes_receipt(tmp_path) -> None:
+    settings = Settings(
+        {
+            "DART_API_KEY": "secret",
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_LEDGER_DIR": str(tmp_path / "ledger"),
+            "TRADE_MODE": "shadow",
+            "KIS_ENV": "prod",
+            "SCAN_MARKET": "KR",
+        },
+        "test",
+    )
+    job = submit_analyze_symbol(
+        tmp_path / "state",
+        symbol="005930",
+        fallback_name="삼성전자",
+        actor="stock_desk",
+        request_id="analysis-job-1",
+        requested_at="2026-07-30T01:00:00+00:00",
+    )
+
+    result = run_job_once(
+        settings,
+        request_id=job.request_id,
+        quote_client=_FakeQuoteClient(),
+        dart_get_bytes=lambda _url, _params: _corp_zip(),
+        dart_get_json=_dart_get_json,
+        now=datetime(2026, 7, 30, 1, 1, tzinfo=UTC),
+    )
+
+    assert result.status is AnalyzeSymbolJobStatus.SUCCEEDED
+    assert result.analysis_id
+    assert result.evidence_set_id
+    assert AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id) == result
+    surface = json.loads(Path(result.surface_snapshot or "").read_text())
+    assert surface["analysis_jobs"]["items"][0]["status"] == "SUCCEEDED"
+
+
+def test_run_job_once_persists_redacted_failure_before_reraising(tmp_path) -> None:
+    settings = Settings(
+        {
+            "DART_API_KEY": "super-secret",
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+        },
+        "test",
+    )
+    job = submit_analyze_symbol(
+        tmp_path / "state",
+        symbol="005930",
+        fallback_name="삼성전자",
+        actor="stock_desk",
+        request_id="analysis-job-fail",
+        requested_at="2026-07-30T01:00:00+00:00",
+    )
+
+    def broken_dart(_url: str, _params: dict[str, str]) -> bytes:
+        raise RuntimeError("super-secret must never enter receipt")
+
+    with pytest.raises(RuntimeError, match="super-secret"):
+        run_job_once(
+            settings,
+            request_id=job.request_id,
+            quote_client=_FakeQuoteClient(),
+            dart_get_bytes=broken_dart,
+            dart_get_json=_dart_get_json,
+            now=datetime(2026, 7, 30, 1, 1, tzinfo=UTC),
+        )
+
+    failed = AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id)
+    assert failed is not None
+    assert failed.status is AnalyzeSymbolJobStatus.FAILED
+    assert "super-secret" not in (failed.detail or "")
+    surface = json.loads((tmp_path / "observe" / "surface_snapshot.json").read_text())
+    assert surface["analysis_jobs"]["items"][0]["status"] == "FAILED"
+
+
+def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -> None:
+    observe = tmp_path / "observe"
+    state = tmp_path / "state"
+    settings = Settings(
+        {
+            "DART_API_KEY": "secret",
+            "DATA_OBSERVE_DIR": str(observe),
+            "DATA_STATE_DIR": str(state),
+            "DATA_LEDGER_DIR": str(tmp_path / "ledger"),
+            "TRADE_MODE": "shadow",
+            "KIS_ENV": "prod",
+            "SCAN_MARKET": "KR",
+        },
+        "test",
+    )
+    series = _series()
+    ChartSeriesStore(observe).save(series)
+    pin = CandidateAnalysisPin(
+        candidate_id="scan-1:005930",
+        scan_run_id="scan-1",
+        candidate_pit_cutoff="2026-07-29T06:29:00+00:00",
+        bar_revision=series.bar_set_id,
+        current_price=71800.0,
+        current_price_asof="2026-07-29T06:30:00+00:00",
+        market_cap_krw=400_000_000_000_000.0,
+        supply_snapshot=SupplySnapshot(
+            data_date="2026-07-29",
+            observed_at="2026-07-29T06:30:00+00:00",
+            source_unit="KIS_TR_PBMN",
+            source_revision="candidate-supply:scan1",
+            foreign_net_buy=500751.0,
+            institution_net_buy=468826.0,
+        ),
+    )
+    job = submit_analyze_symbol(
+        state,
+        symbol="005930",
+        fallback_name="삼성전자",
+        actor="stock_desk",
+        request_id="analysis-job-candidate-pin",
+        requested_at="2026-07-29T06:31:00+00:00",
+        candidate_pin=pin,
+    )
+
+    result = run_job_once(
+        settings,
+        request_id=job.request_id,
+        quote_client=None,
+        dart_get_bytes=lambda _url, _params: _corp_zip(),
+        dart_get_json=_dart_get_json,
+        now=datetime(2026, 7, 29, 6, 34, tzinfo=UTC),
+    )
+
+    analysis = CompanyAnalysisStore(observe).load("KR", "005930")
+    assert result.status is AnalyzeSymbolJobStatus.SUCCEEDED
+    assert analysis is not None and analysis.market_snapshot is not None
+    assert analysis.market_snapshot.bar_revision == series.bar_set_id
+    assert analysis.market_snapshot.price == 71800.0
+    assert analysis.identity.market_cap_krw == 400_000_000_000_000.0
+    assert "market_cap_krw" not in analysis.missing_capabilities
+    assert analysis.supply_snapshot == pin.supply_snapshot
+    assert "ownership" not in analysis.missing_capabilities
+    assert next(
+        item.health.value for item in analysis.evidence.sections
+        if item.section == "price_bars"
+    ) == "LIVE"
+
+
+def test_candidate_pin_missing_chart_fails_before_dart_network(tmp_path) -> None:
+    settings = Settings(
+        {
+            "DART_API_KEY": "secret",
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+        },
+        "test",
+    )
+    pin = CandidateAnalysisPin(
+        candidate_id="scan-1:005930", scan_run_id="scan-1",
+        candidate_pit_cutoff="2026-07-29T06:29:00+00:00",
+        bar_revision="bars_000000000000000000000000", current_price=71800.0,
+        current_price_asof="2026-07-29T06:30:00+00:00",
+    )
+    dart_calls = 0
+
+    def forbidden_dart(_url, _params):
+        nonlocal dart_calls
+        dart_calls += 1
+        raise AssertionError("DART must not run before pinned chart validation")
+
+    with pytest.raises(LookupError, match="pinned chart revision missing"):
+        analyze_once(
+            settings,
+            symbol="005930",
+            fallback_name="삼성전자",
+            quote_client=None,
+            dart_get_bytes=forbidden_dart,
+            dart_get_json=_dart_get_json,
+            now=datetime(2026, 7, 29, 6, 32, tzinfo=UTC),
+            candidate_pin=pin,
+        )
+
+    assert dart_calls == 0
+
+
+def test_main_candidate_pinned_job_skips_kis_config_and_auth(tmp_path, monkeypatch) -> None:
+    state = tmp_path / "state"
+    settings = Settings(
+        {
+            "DART_API_KEY": "secret",
+            "DATA_STATE_DIR": str(state),
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        },
+        "test",
+    )
+    pin = CandidateAnalysisPin(
+        candidate_id="scan-1:005930", scan_run_id="scan-1",
+        candidate_pit_cutoff="2026-07-29T06:29:00+00:00",
+        bar_revision="bars_000000000000000000000000", current_price=71800.0,
+        current_price_asof="2026-07-29T06:30:00+00:00",
+    )
+    job = submit_analyze_symbol(
+        state, symbol="005930", fallback_name="삼성전자", actor="stock_desk",
+        request_id="candidate-main-no-kis", requested_at="2026-07-29T06:31:00+00:00",
+        candidate_pin=pin,
+    )
+    observed: list[object] = []
+
+    monkeypatch.setattr("scripts.analyze_stock.load_env", lambda _path: settings)
+    monkeypatch.setattr("scripts.analyze_stock.TraderEnvGuard.check", lambda _settings: None)
+    monkeypatch.setattr(
+        "scripts.analyze_stock.from_trader_quote_settings",
+        lambda _settings: pytest.fail("candidate-pinned job must not inspect KIS quote config"),
+    )
+    monkeypatch.setattr(
+        "scripts.analyze_stock.build_quote_client",
+        lambda *_args, **_kwargs: pytest.fail("candidate-pinned job must not authenticate KIS"),
+    )
+
+    def fake_run(_settings, *, quote_client, **_kwargs):
+        observed.append(quote_client)
+        return job
+
+    monkeypatch.setattr("scripts.analyze_stock.run_job_once", fake_run)
+
+    assert main(["--env-file", "ignored", "--request-id", job.request_id]) == 0
+    assert observed == [None]

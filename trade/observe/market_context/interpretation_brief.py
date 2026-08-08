@@ -26,6 +26,11 @@ from typing import Any
 
 import httpx
 
+from trade.application.knowledge_base import (  # KN-2 지식 주입(입력 자료까지 · 출력 스키마 무변경)
+    attach_knowledge,
+    knowledge_fingerprint,
+    search_knowledge,
+)
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 
@@ -240,7 +245,13 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _default_generate(model: str, facts: dict[str, Any]) -> Any:
-    """Ollama /api/chat (format=json·저온). 실패는 caller 가 잡는다."""
+    """Ollama /api/chat (format=json·저온). 실패는 caller 가 잡는다.
+
+    num_ctx 명시 + 절단 감지 = position_advisor 와 동일 결함 계열 수리(2026-08-02 실측:
+    num_ctx 미지정 시 기본 창을 넘는 입력이 **조용히 잘리고** 모델이 잘린 근거 위에서 그럴듯한
+    답을 생성한다). 입력이 창의 90% 를 넘게 소모되면 잘렸을 수 있으므로 폐기하고 실패 —
+    caller 의 fail-soft(구 브리핑 유지)가 받는다.
+    """
     resp = httpx.post(_OLLAMA_URL, json={
         "model": model,
         "messages": [
@@ -249,20 +260,34 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
         ],
         "format": "json",
         "stream": False,
-        "options": {"temperature": 0.2},
+        "options": {"temperature": 0.2, "num_ctx": 8192},
     }, timeout=_TIMEOUT_SEC)
     resp.raise_for_status()
-    return json.loads(resp.json()["message"]["content"])
+    body = resp.json()
+    prompt_tokens = body.get("prompt_eval_count")
+    if isinstance(prompt_tokens, int) and prompt_tokens > 8192 * 0.9:
+        raise ValueError(f"ollama context near-truncation: prompt_eval_count={prompt_tokens}")
+    return json.loads(body["message"]["content"])
 
 
 def refresh_interpretation_brief(
     state_dir: str | Path, observe_dir: str | Path, *,
     model: str = _DEFAULT_MODEL, now=None, generate_fn=None,
+    knowledge_root: str | Path | None = None,
 ) -> dict[str, Any] | None:
     """해석 브리핑 갱신(fingerprint 캐시 — 스캔/미장 데이터가 바뀐 경우에만 LLM 1회). 절대 raise 없음.
 
     반환 = 현재 브리핑 dict(생성 실패 = 구 브리핑 유지·전무 = None). 화면 정직성: model·
     source_fingerprint·generated_at 을 함께 영속(표시층이 "AI 해석(모델·시점)" 라벨).
+
+    KN-2(2026-08-05): 축적 지식 상위 N건을 **격리된 자료 블록**으로 입력에 붙인다. 이 브리핑은 시장
+    수준이라 종목 축으로 좁히지 않고 **최신순**으로 고른다(섹터 관점·전략 노트가 오늘 국면 해석의
+    배경이 된다). 지식 0건이면 블록 자체가 없다. 지식은 지문에도 들어가므로 새 리포트를 등록하면
+    브리핑이 갱신된다 — 넣고 지문에서 빠뜨리면 "쌓았는데 반영 안 되는" 상태가 된다(이 파일
+    :func:`_fingerprint` 도크스트링의 같은 교훈).
+
+    🔴 주입은 **입력 자료까지**다. 출력 스키마·검증(:func:`_validate`)·소비 축(severity·add_caution)은
+    무변경이고, 지식이 늘어도 브리핑이 새 권한을 얻지 않는다.
     """
     try:
         out_path = Path(state_dir) / INTERPRETATION_FILENAME
@@ -270,7 +295,8 @@ def refresh_interpretation_brief(
         if not isinstance(snap, dict):
             return read_json_or_none(out_path) if out_path.exists() else None
         kst_date = market_trading_date("KR", now)
-        fp = _fingerprint(snap, kst_date)
+        knowledge = search_knowledge(knowledge_root)
+        fp = f"{_fingerprint(snap, kst_date)}|{knowledge_fingerprint(knowledge)}"
         cached = read_json_or_none(out_path)
         if isinstance(cached, dict) and cached.get("source_fingerprint") == fp:
             return cached  # 같은 사실 = 재생성 0
@@ -278,7 +304,7 @@ def refresh_interpretation_brief(
         if facts is None:
             return cached if isinstance(cached, dict) else None
         gen = generate_fn if generate_fn is not None else _default_generate
-        raw = gen(model, facts)
+        raw = gen(model, attach_knowledge(facts, knowledge))
         brief = _validate(raw, facts)
         if brief is None:
             logger.warning("interpretation_brief: LLM 출력 스키마 불일치 — 이번 사이클 폐기(구 브리핑 유지)")

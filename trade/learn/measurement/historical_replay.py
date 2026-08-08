@@ -347,6 +347,7 @@ def replay_date(
         **pkw,
     )
     trading_date = _dash(as_of_yyyymmdd)  # D as YYYY-MM-DD (run_scan's trading_date)
+    replay_cutoff = _premarket_instant(as_of_yyyymmdd).isoformat()
     report: ScanReport = run_scan(
         provider,
         market,
@@ -355,6 +356,9 @@ def replay_date(
         output_dir,
         top_n=top_n,
         run_id=new_run_id(),
+        # Candidate/scan evidence was added after the original replay implementation.  It must use
+        # the historical PIT instant, never the machine's current wall clock.
+        now_iso=replay_cutoff,
         # Anchor the funnel's data-quality STALE check at the as-of completed session (D-1), exactly
         # as the live premarket path does (scan_runner passes provider.latest_completed_date).
         expected_bar_date=provider.latest_completed_date,

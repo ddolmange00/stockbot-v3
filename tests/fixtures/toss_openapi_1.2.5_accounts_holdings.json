@@ -1,0 +1,101 @@
+{
+  "pin": {
+    "source": "https://openapi.tossinvest.com/openapi-docs/latest/openapi.json",
+    "version": "1.2.5",
+    "sha256": "0f2cb7ef938fe1c50b7d69348705632ad488ea68d63fc762847f6c9485a3a111",
+    "retrieved_at": "2026-07-30"
+  },
+  "paths": {
+    "/api/v1/accounts": {
+      "method": "GET",
+      "rate_limit_group": "ACCOUNT",
+      "response_schema": "Account[]"
+    },
+    "/api/v1/holdings": {
+      "method": "GET",
+      "rate_limit_group": "ASSET",
+      "required_header": "X-Tossinvest-Account",
+      "response_schema": "HoldingsOverview"
+    }
+  },
+  "decimal_string_fields": [
+    "quantity",
+    "lastPrice",
+    "averagePurchasePrice",
+    "marketValue.*",
+    "profitLoss.*",
+    "dailyProfitLoss.*",
+    "cost.*",
+    "totalPurchaseAmount.*"
+  ],
+  "unknown_enum_tolerant": [
+    "Account.accountType",
+    "HoldingsItem.marketCountry",
+    "HoldingsItem.currency"
+  ],
+  "examples": {
+    "accounts_success": {
+      "result": [
+        {
+          "accountNo": "12345678901",
+          "accountSeq": 1,
+          "accountType": "BROKERAGE"
+        },
+        {
+          "accountNo": "98765432109",
+          "accountSeq": 2,
+          "accountType": "FUTURE_TYPE"
+        }
+      ]
+    },
+    "holdings_success": {
+      "result": {
+        "totalPurchaseAmount": {"krw": "6500.01", "usd": null},
+        "marketValue": {
+          "amount": {"krw": "7200.02", "usd": null},
+          "amountAfterCost": {"krw": "7050.03", "usd": null}
+        },
+        "profitLoss": {
+          "amount": {"krw": "700.01", "usd": null},
+          "amountAfterCost": {"krw": "550.02", "usd": null},
+          "rate": "0.15160000000000000001",
+          "rateAfterCost": "0.14060000000000000001"
+        },
+        "dailyProfitLoss": {
+          "amount": {"krw": "100.01", "usd": null},
+          "rate": "0.01850000000000000001"
+        },
+        "items": [
+          {
+            "symbol": "005930",
+            "name": "삼성전자",
+            "marketCountry": "FUTURE_MARKET",
+            "currency": "FUTURE_CURRENCY",
+            "quantity": "0.12345678901234567890123456789",
+            "lastPrice": "72000.000000000000000000000001",
+            "averagePurchasePrice": "65000.10",
+            "marketValue": {
+              "purchaseAmount": "6500.01",
+              "amount": "7200.02",
+              "amountAfterCost": "7050.00000000000000000001"
+            },
+            "profitLoss": {
+              "amount": "700.01",
+              "amountAfterCost": "550.02",
+              "rate": "0.10770000000000000001",
+              "rateAfterCost": "0.08460000000000000001"
+            },
+            "dailyProfitLoss": {
+              "amount": "100.01",
+              "rate": "0.01410000000000000001"
+            },
+            "cost": {
+              "commission": "14.40000000000000000001",
+              "tax": null
+            }
+          }
+        ]
+      }
+    }
+  }
+}

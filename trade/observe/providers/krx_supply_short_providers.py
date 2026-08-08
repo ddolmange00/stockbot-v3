@@ -1,11 +1,14 @@
-"""KRX 일별 수급·공매도잔고 provider 어댑터(authed pykrx 세션).
+"""KRX 일별 공매도**잔고** provider 어댑터(authed pykrx 세션) + 소스중립 일 캐시 기반 클래스.
 
-SH-8.12(owner 2026-07-22 *"krx가 하고있는거 kis로 대체할수있는거 전부 대체하자"*): 수급
-(투자자 순매수)의 **1차 소스는 이제 KIS**(`kis_supply_short_providers.KisSupplyFlowProvider`)이고
-이 모듈의 ``KrxSupplyFlowProvider`` 는 **폴백**으로 남는다(pykrx/MDC 로그인 의존이 SH-8.5 에서
-코스닥 지수를 5거래일 결손시킨 전력 때문). 공매도 **잔고**는 KIS 에 동등 지표가 없어(KIS
-daily-short-sale = 공매도 *거래량*, 잔고 아님 — 상세는 kis_supply_short_providers 모듈 docstring)
-``KrxShortInterestProvider`` 가 계속 유일 소스다.
+수급(투자자 순매수)은 SH-8.12 에서 KIS 1차로 뒤집혔고, **RD-8.9 에서 이 모듈의 KRX 수급 폴백
+(``KrxSupplyFlowProvider``)을 삭제**했다 — KRX 공지(2026-06-01)가 비공식 사설 라이브러리 이용을
+금지했으므로 폴백은 "켜지는 순간이 위반"이다. 수급 provider = `kis_supply_short_providers.
+KisSupplyFlowProvider` 단일.
+
+공매도 **잔고**는 KIS 에 동등 지표가 없어(KIS daily-short-sale = 공매도 *거래량*, 잔고 아님 ·
+대차잔고도 대용재일 뿐 — 상세는 kis_supply_short_providers 모듈 docstring §②) 이 모듈의
+``KrxShortInterestProvider`` 가 **유일 소스로 남는다**. 즉 이 파일은 pykrx 잔존이 의도된 곳이며,
+대체 TR 이 확인되면 그때 이관한다(현재 미발견 — 2026-08-02 재확인).
 
 캐시·프로세스락·scan-scoped breaker 로직은 소스 중립이라 ``DailySeriesProvider`` 에 있고 KIS
 provider 들도 같은 기반을 재사용한다(이원화 0).
@@ -20,12 +23,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
-from trade.observe.providers.krx_investor_flow import fetch_investor_flow
 from trade.observe.providers.krx_short_interest import fetch_short_balance
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay
-from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
 log = get_logger(__name__)
 
@@ -222,8 +223,8 @@ class DailySeriesProvider(Generic[T]):
             return ()
 
         # ⚠️ **빈 응답은 성공이 아니다**(safety-audit F1 · 2026-07-21). 파서 계약상 KRX 의 지배적
-        # 실패 형태는 예외가 아니라 **빈 프레임**이다(krx_investor_flow.py:100 "네트워크/인증 실패로
-        # pykrx 가 빈 프레임을 반환하면 []"). 빈 응답을 성공으로 처리하면 세 가지가 동시에 깨진다:
+        # 실패 형태는 예외가 아니라 **빈 프레임**이다(krx_short_interest.py — 네트워크/인증 실패로
+        # pykrx 가 빈 프레임을 반환하면 []). 빈 응답을 성공으로 처리하면 세 가지가 동시에 깨진다:
         #   ① breaker 무력화 — _consecutive_failures 가 매번 0 으로 리셋돼 연속 실패가 안 쌓인다
         #   ② **일 캐시 오염** — "확인된 빈 값"으로 디스크에 박혀 KRX 가 복구돼도 그날 내내 빈 값을
         #      서빙한다(PREMARKET 의 장애가 CLOSE_REVIEW 까지 전염). unknown 을 fact 로 강등 = 원칙 D 위반
@@ -256,24 +257,6 @@ class DailySeriesProvider(Generic[T]):
         raise NotImplementedError
 
 
-class KrxSupplyFlowProvider(DailySeriesProvider[InvestorFlowDay]):
-    name = "krx_supply_flow"
-    capabilities = frozenset({"supply_flow"})
-    _cache_prefix = "KR_supply_flow"
-    _failure_event = "krx_supply_flow"
-
-    def _fetch(self, symbol: str, start: str, end: str) -> Sequence[InvestorFlowDay]:
-        return fetch_investor_flow(symbol, start, end, fetch_fn=self._fetch_fn)
-
-    def _deserialize(self, row: dict[str, Any]) -> InvestorFlowDay:
-        return InvestorFlowDay(**row)
-
-    def get_investor_flows(
-        self, symbol: str, trading_date: str
-    ) -> Sequence[InvestorFlowDay]:
-        return list(self._get(symbol, trading_date))
-
-
 class KrxShortInterestProvider(DailySeriesProvider[ShortBalanceDay]):
     name = "krx_short_interest"
     capabilities = frozenset({"short_interest"})
@@ -298,4 +281,4 @@ class KrxShortInterestProvider(DailySeriesProvider[ShortBalanceDay]):
         return list(self._get(symbol, trading_date))
 
 
-__all__ = ["DailySeriesProvider", "KrxShortInterestProvider", "KrxSupplyFlowProvider"]
+__all__ = ["DailySeriesProvider", "KrxShortInterestProvider"]

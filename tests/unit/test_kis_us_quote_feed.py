@@ -27,12 +27,19 @@ from us_trade.observe.providers.kis_us_quote_feed import (
     US_MINUTE_TR_ID,
     US_PRICE_PATH,
     US_PRICE_TR_ID,
+    US_TRADES_PATH,
+    US_TRADES_TR_ID,
     UsMinuteBar,
     UsQuote,
+    UsSessionTrade,
     build_us_quote_client,
     fetch_us_daily_bars,
+    fetch_us_daily_history,
+    fetch_us_day_trade,
     fetch_us_minute_bars,
+    fetch_us_minute_history,
     fetch_us_quote,
+    fetch_us_session_trade,
 )
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -104,6 +111,45 @@ def test_quote_pinned_excd_queries_once():
     stub = _StubClient([KisApiError("no", rt_cd="1")])
     assert fetch_us_quote(stub, "AAPL", excd="NAS") is None
     assert len(stub.calls) == 1
+
+
+def test_session_trade_uses_mtyp_instead_of_guessing_from_wall_clock():
+    stub = _StubClient([{
+        "rt_cd": "0",
+        "output1": {"rsym": "DNASAAPL", "zdiv": "4", "nrec": "2"},
+        "output2": [
+            {"khms": "074522", "last": "312.9200", "sign": "2", "diff": "3.5400",
+             "rate": "+1.14", "evol": "30", "tvol": "35967006", "mtyp": "3"},
+            {"khms": "074521", "last": "312.9100", "sign": "2", "diff": "3.5300",
+             "rate": "+1.14", "evol": "2", "tvol": "35966976", "mtyp": "3"},
+        ],
+    }])
+
+    trade = fetch_us_session_trade(stub, "aapl", excd="NAS")
+
+    assert trade == UsSessionTrade(
+        symbol="AAPL", excd="NAS", last=312.92, diff=3.54, rate=1.14,
+        volume=30.0, cumulative_volume=35967006.0, session="AFTER", clock="074522",
+        session_prices=None, regular_close=None,
+    )
+    assert stub.calls[0] == {
+        "tr_id": US_TRADES_TR_ID,
+        "path": US_TRADES_PATH,
+        "params": {"AUTH": "", "EXCD": "NAS", "TDAY": "1", "SYMB": "AAPL", "KEYB": ""},
+    }
+
+
+@pytest.mark.parametrize(("mtyp", "session"), [("1", "REGULAR"), ("2", "PRE"), ("3", "AFTER")])
+def test_session_trade_maps_only_official_mtyp_values(mtyp, session):
+    row = {"khms": "010203", "last": "10", "diff": "1", "rate": "+11.11",
+           "evol": "2", "tvol": "3", "mtyp": mtyp}
+    assert fetch_us_session_trade(_StubClient([{"output2": [row]}]), "AAPL").session == session
+
+
+def test_session_trade_rejects_unknown_mtyp_instead_of_calling_it_regular():
+    row = {"khms": "010203", "last": "10", "diff": "1", "rate": "+11.11",
+           "evol": "2", "tvol": "3", "mtyp": "9"}
+    assert fetch_us_session_trade(_StubClient([{"output2": [row]}]), "AAPL", excd="NAS") is None
 
 
 # ── fetch_us_daily_bars ──────────────────────────────────────────────────────────
@@ -195,6 +241,20 @@ def test_minute_bars_keyb_cursor_passthrough():
     assert stub.calls[0]["params"]["PINC"] == "0"
 
 
+def test_day_market_trade_uses_the_verified_day_venue_and_labels_day():
+    empty = {"rt_cd": "0", "output2": []}
+    day = {"rt_cd": "0", "output2": [_minute_row("021500", "151500")]}
+    stub = _StubClient([empty, day])
+
+    trade = fetch_us_day_trade(stub, "KO")
+
+    assert trade is not None
+    assert (trade.excd, trade.session, trade.clock, trade.last) == (
+        "NYS", "DAY", "021500", 212.10,
+    )
+    assert [call["params"]["EXCD"] for call in stub.calls] == ["BAQ", "BAY"]
+
+
 # ── build_us_quote_client ────────────────────────────────────────────────────────
 
 
@@ -215,7 +275,92 @@ def test_builder_creates_account_less_client(tmp_path):
     assert not getattr(client.config, "account_no", "")
 
 
+def test_builder_uses_quote_split_rate_cap_for_the_quote_split_key(tmp_path):
+    settings = _settings({
+        "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+        "KIS_QUOTE_ENV": "paper", "KIS_QUOTE_BASE_URL": PAPER_URL,
+        "KIS_QUOTE_APP_KEY": "us-quote-key", "KIS_QUOTE_APP_SECRET": "s",
+        "KIS_QUOTE_CALLS_PER_SEC": "8", "DATA_STATE_DIR": str(tmp_path),
+    })
+    transport = httpx.MockTransport(lambda req: httpx.Response(404, json={}))
+    client = build_us_quote_client(settings, http=httpx.Client(transport=transport))
+    limiter = client._transport._rate_limiter
+    assert limiter._min_interval == pytest.approx(0.125)
+
+
 def test_builder_fails_closed_without_credentials(tmp_path):
     settings = _settings({"KIS_ENV": "paper", "DATA_STATE_DIR": str(tmp_path)})
     with pytest.raises(KisConfigError):
         build_us_quote_client(settings)
+
+
+# ── fetch_us_daily_history / fetch_us_minute_history (SU-1 페이징) ────────────────
+
+
+def test_daily_history_walks_bymd_cursor_and_drops_the_repeated_boundary_row():
+    """probe 실측: page2(BYMD=直前 페이지 最古) 는 그 경계행을 **다시** 준다(중복 1행)."""
+    page1 = {"rt_cd": "0", "output2": [
+        _daily_row("20260710"), _daily_row("20260709"), _daily_row("20260708"),
+    ]}
+    page2 = {"rt_cd": "0", "output2": [
+        _daily_row("20260708"), _daily_row("20260707"), _daily_row("20260706"),
+    ]}
+    stub = _StubClient([page1, page2])
+    bars = fetch_us_daily_history(stub, "AAPL", target_bars=5, excd="NAS")
+
+    assert [b.date for b in bars] == [
+        "20260706", "20260707", "20260708", "20260709", "20260710",
+    ]
+    assert stub.calls[0]["params"]["BYMD"] == ""
+    assert stub.calls[1]["params"]["BYMD"] == "20260708"
+
+
+def test_daily_history_pins_the_venue_that_answered_page_one():
+    """페이지마다 NAS→NYS→AMS 를 다시 훑으면 콜을 버리고 두 거래소 봉이 섞일 수 있다."""
+    empty = {"rt_cd": "0", "output2": []}
+    page1 = {"rt_cd": "0", "output2": [_daily_row("20260710")]}
+    page2 = {"rt_cd": "0", "output2": [_daily_row("20260709")]}
+    stub = _StubClient([empty, page1, page2, {"rt_cd": "0", "output2": []}])
+    fetch_us_daily_history(stub, "AAPL", target_bars=3)
+
+    assert [call["params"]["EXCD"] for call in stub.calls] == ["NAS", "NYS", "NYS", "NYS"]
+
+
+def test_daily_history_keeps_recent_bars_when_an_older_page_fails():
+    page1 = {"rt_cd": "0", "output2": [_daily_row("20260710"), _daily_row("20260709")]}
+    stub = _StubClient([page1, KisApiError("EGW00201 rate limited")])
+    bars = fetch_us_daily_history(stub, "AAPL", target_bars=10, excd="NAS")
+
+    assert [b.date for b in bars] == ["20260709", "20260710"], (
+        "과거 페이지 실패는 깊이만 줄이고 최근 끝을 비우지 않는다"
+    )
+
+
+def test_daily_history_first_page_kis_error_is_honest_empty_not_partial():
+    """KIS 오류는 per-venue 폴백 규약(fetch_us_daily_bars)이 먼저 삼킨다 — 전 거래소 소진 =
+    빈 결과이고, 그것을 '데이터 없음'으로 해석할지 실패로 볼지는 호출부가 정한다
+    (produce_us_company_analysis 는 봉 0을 price_bars 실패로 올린다)."""
+    stub = _StubClient([KisApiError("EGW00201 rate limited")] * 3)
+    assert fetch_us_daily_history(stub, "AAPL", target_bars=10) == []
+    assert len(stub.calls) == 3
+
+
+def test_minute_history_uses_the_measured_next_and_keyb_cursor():
+    page1 = {"rt_cd": "0", "output2": [
+        _minute_row("100500", "230500"), _minute_row("100000", "230000"),
+    ]}
+    page2 = {"rt_cd": "0", "output2": [
+        _minute_row("095500", "225500"), _minute_row("095000", "225000"),
+    ]}
+    stub = _StubClient([page1, page2])
+    bars = fetch_us_minute_history(stub, "AAPL", nmin=5, target_bars=4, excd="NAS")
+
+    assert [(b.date, b.time) for b in bars] == [
+        ("20260710", "095000"), ("20260710", "095500"),
+        ("20260710", "100000"), ("20260710", "100500"),
+    ]
+    assert stub.calls[0]["params"]["KEYB"] == "" and stub.calls[0]["params"]["NEXT"] == ""
+    # 두 번째 페이지 = 直前 最古(10:00) - nmin(5분) · NEXT="1"(빈 NEXT 는 커서를 무시한다)
+    assert stub.calls[1]["params"]["KEYB"] == "20260710095500"
+    assert stub.calls[1]["params"]["NEXT"] == "1"
+    assert stub.calls[1]["params"]["NMIN"] == "5"

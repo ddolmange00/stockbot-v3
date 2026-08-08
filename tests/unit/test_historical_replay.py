@@ -240,6 +240,22 @@ def _strip_nondeterministic(data: dict) -> dict:
     for k in ("run_id", "git_sha", "host"):
         prov.pop(k, None)
     out["provenance"] = prov
+    scan = dict(out.get("scan_run_evidence") or {})
+    scan.pop("scan_run_id", None)
+    out["scan_run_evidence"] = scan
+    candidates = []
+    for raw in out.get("candidates") or []:
+        candidate = dict(raw)
+        evidence = dict(candidate.get("candidate_evidence") or {})
+        evidence.pop("candidate_id", None)
+        evidence.pop("scan_run_id", None)
+        candidate["candidate_evidence"] = evidence
+        match_set = dict(candidate.get("scenario_match_set") or {})
+        for key in ("candidate_id", "scan_run_id", "match_set_id"):
+            match_set.pop(key, None)
+        candidate["scenario_match_set"] = match_set
+        candidates.append(candidate)
+    out["candidates"] = candidates
     return out
 
 
@@ -262,6 +278,7 @@ def test_future_bar_changes_nothing_differential():
     assert polluted.candidate_file is not None and clean.candidate_file is not None
     pd = _strip_nondeterministic(read_json(polluted.candidate_file))
     cd = _strip_nondeterministic(read_json(clean.candidate_file))
+    assert pd["scan_run_evidence"]["pit_cutoff"] == _premarket_instant(as_of).isoformat()
     # If a single future bar leaked into the polluted run, SOME field would differ. Identity proves
     # the as-of view is truly D-1-only regardless of what the raw source offered beyond D.
     assert pd == cd, "future bar altered the candidate payload — LOOK-AHEAD leak"

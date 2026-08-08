@@ -50,14 +50,45 @@ PHASES.md
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-22 — Phase 1 Shadow 운영 폐회로 검증 중]**
+현재: **[2026-08-04 — ✅ KP-3 관리 루프 완주 + RETARGET 경로 + ✅ 모델-독립 교차검수(대표님 지시 — codex+grok 양 채널, 자체 5회 포함 총 7검수·S0 0건·세 채널이 서로 다른 결함 적중으로 독립성 실증): 합동 수리 22항목 전원 반영(집행 flock+fill_id·심볼 단위 저널 가드·거버너 전축 UNKNOWN fail-closed·단타 gross 게이트 core 합산[보수화 전용 증명]·1주 트림 overshoot 차단·곡선 로드 항등식·XKRX 캘린더·버킷 실보유 스트립). 전수 13,962 통과·데스크 재시작 스모크 OK. 폐회로 = 편입 클릭→목표 원장→드리프트→제안→봇 ON 장중 core shadow 체결→equity→익일 수렴. ✅ sell-down 기각 종결·운용 철학 재정의(공격적 회전) + **SC 선별력 트랙 진행(owner 우선순위 1)**: SC-0 표면 state 결손 수리(관심종목 19건 화면 복구·producer_roots 각인) · SC-1 데이터 기반 완료(일봉 620일 백필 621파일·KIS 마스터 벌크 밸류 provider — 콜 0·2,716종목·오프셋 항등식 확정·NI절단 정직 결측) · SC-2 횡단면 1층 완료+quant 감사 수리 13항목(F1 CA가드 비대칭[-30% 하한가를 분할 오판·패자 소멸 편향] 교정·B/P≡E/P÷ROE 무정보 각인·판정 계약 사전 등록[primary=+21d NEXT_OPEN rank-IC·월 12관측 t≥2]·추정량 rank-IC/5분위 교체·vintage 관통·forward 증발 차단 — 상위 20 중 19개 의심 태그[연환산 외삽·연결매출]로 정직 가시화) · ✅ SC-3 DART 2층 완료(TTM·지배주주 B/P·GP/A 정본 — 상위 100 중 97 등재·콜 117·아티팩트 실해소[다우데이타 E/P 2.70→0.354·B/P 16.9→2.36]·§KP② 정본 가중 1.00·분석 자동 트리거 10건 관통·L2 정본 1위 일동홀딩스·데스크 재기동 반영 확인) · ✅ SC-4 분석 심화(z분해 1층+2층 병기·동종 시총순위·분기 8기 시계열[basis 수리+분기 YoY 전건 None 근본수리]·섹터/테마 흐름) · ✅ SC-5 선별 화면(classification 부활·스크린→분석→편입 2클릭 동선·forward 진행 표시 — 14,176 통과) · ✅ **SC-0 미제 종결**: 스냅샷 오염 범인 = `test_runner._env_file`의 DATA_OBSERVE_DIR 미격리(pytest 전수가 실 스냅샷 덮어씀 — producer_roots 각인이 특정) → env 격리 수리+conftest tripwire(실 스냅샷 바이트 변경 시 해당 테스트 즉시 실패)+스냅샷 복구(관심종목 19건 정상). **SC 선별력 트랙 완주** + ✅ 일일 스크린 launchd(`core.screen` 평일 16:25 one-shot 스모크 관통) + ✅ **KP-5 회전 루프 완주(2026-08-05)**: 5a exit thesis 의무화(편입 폼 목표가·행동·논지·무효화 필수·저널 사건 동봉·rebuild 보존) · 5b 도달 익절 집행(러너 장중 — 절반/전량·**계획 1회 실행+갱신 재무장**[승자 녹임 자가 적발]·상한가 밴드 미적용 증명·회전율 분자 계상·같은 틱 되사기 차단·crash 센서 관통 15케이스) · 5c 성과 리뷰 카드(편입 근거 대비 현재·z-score 재순위 화살표·기한 경과 경고·수익률 표시=사람용[집행 미소비 판정 등재]) · 5d 시드 충전 조언(목표 부족분 산출 3경로). 14,247 통과·데스크 재기동 반영. 잔여 = KP-5⑥ 적립 가속(측정 후)·2-writer TOCTOU(이연 ② 지속) · ✅ **KP-4 잔여 마감(2026-08-05)**: 미장 레일 신설(단축키 9 — 시황 공유카드·US 색 관례 교정·봇 축은 사유 있는 빈 카드)·관측 이력("왜 못 샀나" 한글 통역)·알림 확장(실발화 5건)·**신선도 4단**(276분 stale이 "live"로 뜨던 거짓 정상 수리 — LIVE/FALLBACK/DEGRADED/STALE)·분석 결손 사유 투영·TR지수 서술 정정(막힌 건 TR_ID 아니라 ISCD)·이벤트 캘린더는 소스 부재 실측→3단계 소요 등재. 14,263 통과·데스크 재기동 반영(STALE 4.7h+알림 5건 실표시) · ✅ **SU-1 미장 종목분석 경로 개방(2026-08-05)**: 유니버스 9,688종목 검색(KR/US 배지)·AAPL 실분석 관통(일봉 750봉 BYMD 페이징·15분봉 KEYB·시총 $4.5T USD 슬롯·기술지표·PIT 미완료봉 실증)·미배선 11축 = SU-2/3/4 소유 사유 정직 표시·계정없는 quote 클라이언트 가드 잠금·KR 무회귀(33건 재파싱 OK)·14,344 통과·데스크 재기동 검색 확인 · 잔여 = SU-2 Finnhub(밸류·뉴스)·SU-3 SEC 정본 재무·SU-4 수급·통화 분기 · ✅ **KN AI 지식·두뇌 트랙 완주(2026-08-05)**: KN-0 리포트 인박스(PDF→종목매칭·목표가·Ollama 요약·실물 스모크 KB증권 삼성전자 92,000원)·KN-1 전략 추출+카탈로그 대조(돌파→SWING_BREAKOUT 지목·야간반전→NOVEL·제안 카드)·KN-2 지식베이스+advisor 주입(권한 불변 AST 잠금)·KN-3 두뇌 시각화(SVG 구조도 실배선만·성장곡선·자료실 재배치)·**KN-4 codex+grok 교차검수(S0 0건=주문권한 돌파 없음·오염방어 S1 4건 근본수리: 유니코드 정규화+한글 패러프레이즈+전경로 대칭·우회 10종 검출 과탐 0)** · ✅ QL 시세 2단 폴(관심 60s+활성조회 7s·실가동 20종목)·QP 편입 프리필(목표가 칩·AI 초안) · 실가동이 결함 다수 자가 적발(중국어 자기지시문 오염·백테스트→테스 오매칭·포지션id 폴 거절) · 14,515 통과·데스크 재기동 반영 · 잔여 = 자료실 US·조언 집계원·틱 예산 · ✅ **SU-2 Finnhub + SU-3 SEC 정본 재무 완주(2026-08-05·병렬)**: AAPL 미장 7탭 국장급 — SEC companyfacts 정본(FY2025 매출 $416.2B·순이익 $112B·EPS $7.46·PER 28.6·분기 8기+연간 3기·현금흐름 누적→3개월 차분·F-Score 7·무키 1콜/종목)·Finnhub 무료(PER/PBR/뉴스 12건/투자의견 집계 — probe로 목표가 403 프리미엄 확정·UNSUPPORTED 정직)·producer 소스 우선순위 통합(SEC 정본>Finnhub 폴백)·durable US_AAPL 재무 11기 실적재. 전수 통과·데스크 재기동. 잔여 = SU-4(PBR 정본화[SEC 자기자본]·통화 게이트 일반화·데스크 USD 분기·수급 FINRA/13F/Form4)·SU-3b(공시·사업) · 다음 = SU-4 또는 owner 우선순위 · **회전 루프 실가동 = 대표님 첫 편입(계획 폼) + 봇 ON** · 🔴 owner: 디스크 정리 시급(테스트 중 0바이트 실도달·현 1.6Gi/89%)·data.go.kr 키 재발급·DART 키 교체 → KP-5 회전 루프 → KP-4 잔여 · 🔴 live 게이트: 현금 예약·kill 연동 · 편입 개시는 데스크 클릭 · 🔴 owner 액션: data.go.kr 키 재발급·DART 키 교체·디스크 정리 — Phase 승격은 계속 승인 대기]**
+
+검증 정정(2026-08-06): **SU-5 데스크 시장 데이터 운영 폐쇄** — 러너·데스크 워커의 pre-refresh를
+`refresh_desk_market_data` 한 진입점으로 통합하고, 신선한 `quote_poll` mark를 surface에 overlay했다.
+KR 시장 투자자 flow·2,470종목/43업종 EOD 수급·종목 공매도, US PRE/CLOSE 자동 스캔, SEC 13F 전체
+인덱스(CUSIP 24,790·holding 2,565,189행·submission 9,716건), KR/US 1·5·15분 exact ChartSeries를
+실제 생산자→API→화면 경로로 확인했다. CLOSE 후보 당일 20:00 즉시만료 결함은 다음 NYSE 거래일
+20:00 만료로 분리하고, 만료된 done marker도 복구 스캔하게 수리했다. 실스캔은 6,164→봉 6,160→
+quality 5,933→liquidity 2,570→typed 1,175→후보 25, yfinance stale 196·누락 4로 WARN이다.
+005930 `analysis_25e8dd9512cb9c102ecfb6be`는 PER 36.1847085541·BPS 74,632.1491·PBR
+3.2023732768·이자보상배율 92.8215166159와 기존 section health를 보존했고, AAPL
+`analysis_704abc009d92c1b1ad7fe15c`는 13F/FINRA 등 실축 LIVE·주문 호출 0이다. 분봉은 005930
+1,550/313/109, AAPL 1,920/385/129이며 exact API 모두 200·revision 일치다. 세션 표시는 현재 phase
+가격 하나와 최근 완료 정규장 종가만 내고 확장장 변화율은 종가 대비다. 2026-08-06 10:25 KST 실측
+AAPL은 DAY $312.61, 정규장 종가 $310.99, +0.5209%였다. 전수 pytest는 **14,677 passed·2 skipped·
+fail/error 0**, Ruff·compile·JS parse·diff green. 테스트가 실제 워커 daemon 네 개를 띄워 surface와 US
+캐시를 오염하던 근본도 daemon starter 격리로 수리해 동일 수집순서와 전수에서 실제 surface 무변경을
+증명했다. 데스크 PID 2998·분석 워커 PID 35738, `/desk`·`/api/ops`·`/api/surface`·`/api/us/scan`·
+`/api/quotes` 200, 자동매매 runner off다.
+
+검증 정정(2026-08-05): **SU-4/SU-4b 코드·실데이터 폐쇄** — KRW/USD 통화 게이트와 SEC PBR,
+FINRA short-interest/RegSHO, raw Form 4 P/S, structured Schedule 13D/G, SEC 실제 자사주·EPS 분모 희석
+proxy, 공식 13F bulk CUSIP 집계를 provider→producer→CLI→화면까지 배선했다. 005930/005380 경제값
+무회귀 gate와 영향 테스트 605건 통과. AAPL `analysis_3f4aaa3ae60061aa4b2c3998` 실산출은 governance/
+short/short_flow/institutional_ownership LIVE, 주문 호출 0이다. 미국 종목별 신용잔고와 KR식 일별
+투자자 순매수는 공개 정본 부재로 UNSUPPORTED가 완료 상태이며, 13F를 flow로 가장하지 않는다.
+**SU-3b도 폐쇄**: 공용 submissions PIT 정본, SEC 공시 20건, 10-K Item 1 원문 발췌 4건, NASDAQ 동일
+산업 USD 시총 `CAP_ONLY` 1/11을 배선했다. 최신 AAPL `analysis_9ac6d105e684864fec35c33d`, 주문 호출 0.
+잔여 심화축은 actual/proxy와 등가가 아닌 filing-native 이사회 승인 이벤트와 CB·워런트·RSU 전량
+잠재희석이며, 확인 없는 값은 산출하지 않는다.
+검증: 14,587 tests collected 중 14,585 passed·2 skipped, ruff/diff/aibrain green. 데스크 PID
+72491→5824 재기동, `/desk`·`/api/ops`·`/api/surface` 200, code stale=false, runner off.
 
 - 제품 전체 순서·승격 조건: `PHASES.md`
 - Phase 1 열린 작업·검증 게이트: `flow_V2/PLAN.md`
 - 상세 근거·작업계약·구현 사실: `flow_V2/<layer>/{plan,README}.md`
-- 미장 `us_flow/`는 별도 보류 트랙이며 현재 Phase를 앞당기지 않는다.
-- Dashboard·Telegram·Live 무발주 검증·Discord 기능 확장은 `PHASES.md` 순서를 따른다. 단,
-  Phase 1의 안전·관측에 필요한 최소 보완은 해당 SH 작업으로 수행할 수 있다.
+- 미장·토스 조회·외부 표면과 자동매매는 별도 후속 트랙이며 현재 Phase를 앞당기지 않는다.
+- 구현 전용 상세계획은 `docs/superpowers/plans/2026-07-30-stock-desk-complete-workstation.md`지만,
+  상태와 실행 순서의 권위는 계속 `PHASES.md`와 `flow_V2/PLAN.md`다.
 
 ## backlog 요약
 > generated by `scripts/aibrain/validate_state.py --fix-status`
@@ -74,46 +105,63 @@ PHASES.md
 
 ## 다음 시드
 
-- **첫 관측일(2026-07-21 월) 조율표 = `flow_V2/PLAN.md` §2 하단**(1회성 — 완료 후 그 절 삭제).
-- 대표님 고정 우선순위: `flow_V2/PLAN.md`의 **SH-1 범위 잠금**(owner 승인 필요 — 자율 확정 불가).
-- SH-2.1 limiter·SH-2.3 NXT·SH-6.5 env 권한·SH-7.1~7.3 승격 계약은 **닫혔다**. SH-7.4 는 지표 1-5
-  +리포트+대시보드 완료, 잔여 = 안정성 6축(누락 event 축만 착수).
-- **개장 후 착수 대기(관측일 전 금지로 판정된 것)**: 가용성 비율 계측(`flow_V2/infra/plan.md` 계약
-  — 120s 임계는 실측 틱 분포 확인 후 확정) · SH-2.7 유동성 임계 재교정 · SH-4.3-plan-sizing 배선 ·
-  SH-4.2c 누적DD σ 재측정. 전부 scan/hot-path 변경이거나 실데이터가 선결이다.
+- **RD-0:** Desk process boundary 가드는 완료했다. 기존 surface export 전체 diff 검증을 마저 닫는다.
+- **RD-1:** evidence 타입, scan→candidate file→scenario→surface/Desk identity 보존, 동일 run 재현과
+  provider 부분 실패 격리 fixture까지 완료했다.
+- **RD-2:** 후보×playbook `ScenarioMatchSet`, supported/rejected 전수 receipt, machine predicate와
+  scenario queue·surface·Desk 동일 identity projection까지 완료했다.
+- **RD-3:** `AUTOMATION OFF` 단일 fixture와 품질 게이트를 통과해 Phase 1을 인수했다.
+- **RD-4.1~4.4:** `CompanyAnalysis` per-symbol atomic store, KIS·DART·Naver source 정규화, 같은 revision의
+  Quick/Full 6-tab 분석, exact `ChartSeries`, `Enter/D/S/P/C` 화면 의미와 Esc 복귀 경계를 완료했다.
+- **RD-4.5:** 전체 종목분석의 `[A]`가 exact analysis와 선택적 candidate identity를 고정한
+  `EVALUATE_SCENARIOS` job을 저장한다. 필수 근거가 없으면 좌표를 만들지 않고 `REJECTED`를 영속하며,
+  worker의 무네트워크 surface refresh와 HOME 결과 조회까지 연결했다.
+- **RD-5:** 워치리스트 등록·제거·메모·분류 receipt와 membership effect를 분리했고, 비후보 분석에서도
+  analysis-only provenance로 등록할 수 있다. 자동·수동 등록과 stale/제거의 저장 날짜·사유·provenance를
+  Surface lifecycle 사건으로 보존하고 해당 거래일 장중·장마감 브리핑이 소비한다.
+- **RD-6:** candidate/scenario transition·result와 watchlist 등록·제거 사건의 kind-specific 브리핑 배선을
+  완료했다. 장중 수급은 보드별 실제 provider와 마지막 완료 수급 거래일을 함께 영속하고, 결손·stale을
+  별도 health로 유지한다.
+- **통합 fixture:** AUTO OFF에서 durable candidate→CompanyAnalysis→복수 scenario→watchlist→one-shot
+  PREMARKET brief→Desk reader가 한 경로로 통과한다. brief archive는 같은 atomic surface에 즉시 반영되며
+  embedded archive를 source digest에 재귀 포함하지 않는다.
+- **Position Review 통합 인수:** 동일 종목의 `BOT_SHADOW`와 `MANUAL_EXTERNAL`을 독립 position ID·현재가·
+  실제 평균진입가·원 시나리오·execution authority로 Surface→Desk까지 관통했다. bot 상세는 pin된 원
+  시나리오를 표시하고 manual 상세는 시나리오를 합성하지 않은 `MISSING`과 operator thesis 및
+  `ADVISORY_ONLY` 제안만 표시한다. 결정적 목록/상세 캡처와 source digest는
+  `docs/superpowers/evidence/2026-07-30-position-review-acceptance/`에 있다.
+- **토스 수동포지션 오프라인 계약:** 공식 OpenAPI 1.2.5 accounts/holdings fixture, GET-only allowlist,
+  Decimal 무손실 파서, 원계좌번호 HMAC pseudonym, receipt-first crash-safe diff,
+  `external_broker_snapshot.v1`→Surface `MANUAL_EXTERNAL/ADVISORY_ONLY` lane, 로컬 annotation과 비실행
+  PositionReview까지 무네트워크 테스트를 완료했다. 전용 `0600` env·salt만 허용하는 별도 one-shot producer,
+  성공/실패 attempt receipt, credential-free Surface refresh와 `[M]` annotation audit도 구현했다. 실제 OAuth
+  env 구성·holdings probe·스케줄 설치·운영 채택은 미승인/미검증이다. 최신 Grok 읽기 전용 검수는
+  CRITICAL/HIGH 0건이었고, LOW 2건은 `ANNOTATION_STORE_BROKEN` 가시화와 typed isolation failure로 수정했다.
+  canonical Desk launcher는 bot-off `[M]` 저장 직후 network·brief 부작용 없는 local projection을 수행하고
+  stale snapshot 대신 공용 writer lock 안의 현재 heartbeat로 active writer를 판정한다. Grok 1차 재검수
+  `FAIL`의 영구 defer·TOCTOU를 수정한 뒤 재검수는 `PASS`, CRITICAL/HIGH 0건이었다.
+  Toss producer preflight는 secret same-fd `O_NOFOLLOW`·mode/owner/size, output write probe와
+  `STARTED → COMMITTING → terminal` attempt 원장으로 강화했다. 금지 endpoint는 snapshot/event commit 전에
+  typed isolation으로 차단하며 Grok 수정 후 재검수는 `PASS`, CRITICAL/HIGH/MEDIUM 0건이다.
 - 각 작업은 해당 계층 `plan.md → 구현/검증 → README.md` 순서로 사실을 갱신한다.
-- 실자본은 Phase 1–4 완료, 사전 고정 성과 기준 통과, 대표님 승인 전까지 잠근다.
+- 실자본은 Phase 1–5 완료, 사전 고정 성과 기준 통과, 대표님 승인 전까지 잠근다.
 
-## 봇 가동 상태 (2026-07-22 18:03 실제 런타임 재점검)
+## 자동매매 상태 (2026-07-30 확인)
 
-- **shadow 러너 PID 17012 가동 중이나 현재 작업트리 수정 전 코드다.** 2026-07-22 06:00:21 KST에
-  시작했고 observe heartbeat는 정상이다. 현재 Shadow book은 오픈 3건, 청산 원장은 8건이다.
-- 16:10 measurement scan은 KRX 거래일 프레임의 `KeyError('지수명')`으로 3회 실패한 뒤
-  `scan_slot_gave_up`으로 끝났고 done marker가 없다. 정규 scan에만 있던 KRX→KIS provider fallback을
-  measurement에도 공용 배선하고, 최종 포기 시 운영 alert sink로 알리도록 코드·회귀 테스트를 보완했다.
-- 실행 중 Dashboard에는 아직 `entry_paused=false`와 과거 pause 사유가 동시에 보이고, 구형 청산 8건의
-  날짜가 `null`, journal tracking이 `UNKNOWN`이다. 비활성 pause 사유 제거, `TRADE_CLOSED.ts` 기반 구형
-  exit 시각 복원, 유효 계측의 `UNKNOWN→TRACKED` 승격은 코드에 반영했지만 **재기동 전 미반영**이다.
-- 일일 digest의 오픈 수는 오늘 생성된 journal row가 아니라 현재 `shadow_book.json` 관리 종목으로
-  계산하도록 고쳐, 독립 실행 결과 오픈 3건과 일치한다.
-- 신규 진입에는 policy lineage가 찍히지만 청산 8건은 전부 구형 미스탬프다. 활성 policy별 표본 분리와
-  실제 승인/rollback 한 사이클이 끝나기 전에는 전략 튜닝 준비 완료로 판정하지 않는다.
-- 재기동과 같은 날 measurement 재실행은 대표님 승인 없이 하지 않는다. 반영 후 다음 정상 슬롯에서
-  fallback·done marker·EOD mark·alert delivery·TRACKED 전환을 실데이터로 닫아야 한다.
+- 상주 runner는 관측되지 않았으며 대표님이 장세·성과·CPU 부하 때문에 의도적으로 중지한 상태다.
+- `AUTOMATION OFF`는 Research Desk 장애가 아니다. 마지막 scan/snapshot은 기준시각과 stale 상태를 붙여
+  과거 기록으로만 읽는다.
+- 대표님 별도 승인 전 runner·launchd·kill·env·실주문 능력을 변경하거나 재기동하지 않는다.
 
 ## 승인 대기
 
-- ~~SH-1.4 범위 잠금~~ **owner 결정 없음(2026-07-20)**: 배선 인벤토리 완료(`flow_V2/strategy/plan.md`).
-  살아있는 전략 전부 유지(shadow=표본 수집기), 데이터 공급자 없는 수급 신호(foreign_member 외국인
-  수급·supply 기관매집·short 공매도)는 **전부 구현 대상**(삭제 아님 — KR 정밀 트레이더 핵심 축) =
-  SH-2.2 소관. 삭제·제외·필수확정 판정 없음. (정정 2건: ①발화 편중을 성과로 착각 ②없는 신호를
-  삭제 옵션으로 — 둘 다 대표님 목표[정밀 고수익]와 배치되는 코드-관점 오판, 폐기.)
-- ~~월요일 owner 액션 2건~~ **완료(2026-07-20)**: ①주/시세 앱키 분리 = 부팅 검증으로 확인(서로 다른
-  물리키·시세키 계좌 없음) ②벌크시세 KIS 문서 = lead 1차출처 확인 완료(`intstock-multprice`·
-  `FID_*_1..30`·`inter_shrn_iscd`·30종목/콜) → probe fail-closed 해제, 장중 그대로 실행 가능.
-- ~~SH-7 판정 모집단 재검토~~ **owner 확정(2026-07-20)**: 전략 신호가 아닌 청산(운영 청산 5종)은
-  승격 표본에서 제외·단 원장엔 기록·판정에서만 구분(이미 구현). 생존 축은 별도 지표로 deferred.
-  상세 = `flow_V2/risk/plan.md` §판정 모집단.
+- Phase 1 RD-3 인수 뒤 2026-07-30 기존 구현 승인 범위로 Phase 2 Research Desk를 진행했다.
+  Phase 2 구현 게이트는 충족했지만 다음 Phase 진입은 대표님 승격 승인 전까지 대기한다.
+- Phase 4 자동매매 consumer, runner 재기동과 cohort ARM은 각각 별도 승인 대상이다.
+- 미장 공식 API 조회·외부 표면 착수는 `PHASES.md`의 별도 승인 트랙을 따른다.
+- 토스 조회 전용 제한 probe는 대표님 승인 아래 완료했다. 전용 `0600` env와 salt, 등록 허용 IP,
+  `accountSeq=1`을 실검증했고 OAuth → accounts → holdings만 호출해 `LIVE` snapshot을 발행했다.
+  당시 반환 포지션은 0개이고 주문 endpoint 호출은 0건이다. 스케줄 설치·자동매매 소비는 계속 별도 승인 대상이다.
 <!-- AIBRAIN-CURSOR:END -->
 
 ## 3. 현행 코드 경계

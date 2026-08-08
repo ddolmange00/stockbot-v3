@@ -2,10 +2,10 @@
 
 > **이 파일의 역할:** 대표님이 확정한 제품 전체 순서와 Phase 승격 조건의 단일 SSOT.
 > 현재 Phase 안의 구체 작업 순서와 완료 정의는 해당 Phase 계획으로 내려보낸다.
-> 현재 실행 Phase는 **Phase 1 — Shadow 자동매매 완성**이며, 상세 실행 큐는
+> 현재 실행 Phase는 **Phase 2 — Research Desk**이며, 상세 실행 큐는
 > [`flow_V2/PLAN.md`](flow_V2/PLAN.md)다.
 >
-> 마지막 사실 대조: 2026-07-19 · branch `main` · HEAD `ae6ea9e`
+> 마지막 사실 대조: 2026-07-30 · branch `session/shadow-kis-dashboard-hardening-20260722`
 
 ## 1. 문서 권위와 읽는 순서
 
@@ -14,7 +14,7 @@ PHASES.md
   제품 전체 순서 · Phase 목표 · 진입/완료/승격 조건
 
 └─ flow_V2/PLAN.md
-   Phase 1 Shadow의 열린 작업 · 우선순위 · 검증 게이트
+   현재 Phase Research 작업의 열린 작업 · 우선순위 · 검증 게이트
 
    └─ flow_V2/<layer>/plan.md
       코드 실사 근거 · 함수·분기표·테스트를 포함한 세부 작업계약
@@ -33,138 +33,131 @@ PHASES.md
 
 | Phase | 목표 | 현재 판정 |
 |---|---|---|
-| **1** | 원하는 매매 시스템을 주문 없는 Shadow로 완성 | **진행 중** |
-| **2** | Shadow의 판단·상태·성과를 그대로 보여주는 증권사급 Dashboard | 대기 · 부분 코드 존재 |
-| **3** | 중요 알림과 이동 중 조회를 제공하는 Telegram 모바일 관제 | 대기 · 알림 기반 일부 존재 |
-| **4** | 실계좌 연결과 주문 전 과정을 실발주 없이 검증하는 Live 환경 | 대기 · 안전 기반 일부 존재 |
-| **5** | 외부 사용자용 Discord 분석·브리핑·스캔 표면 | 후순위 · 기존 부분 구현 동결 |
+| **1** | 스캔·후보·시나리오가 동일 evidence identity로 연결되는 Research 데이터 기반 | **완료** |
+| **2** | 종목분석·차트·워치리스트·브리핑·포지션 분석을 제공하는 Research Desk | **구현 게이트 충족 · 승격 승인 대기** |
+| **3** | 미장·토스 조회와 Web·Telegram·Discord read-only 표면 | 별도 승인 트랙 |
+| **4** | 승인된 시나리오를 소비하는 선택형 Shadow 자동매매·관제 | **의도적 중지 · 별도 승인** |
+| **5** | 실계좌 연결과 주문 전 과정을 실발주 없이 검증하는 Live 환경 | 잠금 |
 | **6** | 검증된 최소 시드 Micro-live | **잠금** |
 | **7** | 재검증을 통과할 때만 단계적으로 증액 | **잠금** |
 
 **승격 원칙:** 일부 코드가 존재한다는 이유로 Phase를 완료 처리하지 않는다. 아래 완료 게이트를
 전부 통과하고 대표님이 다음 단계 진입을 승인해야 상태를 올린다.
 
-## 3. Phase 1 — Shadow 자동매매 완성
+## 3. Phase 1 — Research 데이터 기반
 
 ### 목표
 
-대표님이 원하는 매매 체계를 다음 폐회로로 완성한다.
+자동매매가 나중에 그대로 소비할 수 있는 Research 정본을 다음 폐회로로 완성한다.
 
 ```text
-관찰 → 스캔 → 시나리오 → 진입 판단 → 가상 체결
-     → 포지션 관리 → 청산 → 비용 반영 → 귀인·성과 → 개선
+원천 revision → ScanRunEvidence → CandidateEvidence
+             → ScenarioMatchSet(supported/rejected receipt)
+             → 동일 identity read projection
 ```
 
 ### 현재 검증된 사실
 
-- `trade.infra.runner`가 `TRADE_MODE` 기본값 `shadow`로 실제 가동한다.
-- Shadow는 주문 client를 만들지 않는 구조적 no-order 경로다.
-- 스캔 → 후보 → 시나리오 큐 → Shadow 진입·관리 → 영속 원장의 기본 배선은 존재한다.
-- 부분 구현·평일 실측·운영 신뢰성·성과 승격 기준은 아직 모두 닫히지 않았다.
+- 스캔 → 후보 파일 → 후보×지원 playbook `ScenarioMatchSet` → scenario queue → read-only surface/Desk가
+  동일 scan/candidate/scenario identity를 보존한다.
+- 각 playbook은 독립 strategy lineage·가격 좌표·leg와 confirmation/invalidation/timeout/freshness predicate를
+  가지며 `SUPPORTED` 또는 `REJECTED(reason/evidence)` 하나로 귀결된다.
+- provider 부분 실패는 candidate evidence의 결측·reject receipt로 남고 정상 후보를 빈 목록으로 지우지 않는다.
+- 상주 자동매매 runner는 대표님이 성과·장세·CPU 부하를 이유로 의도적으로 중지했다. Phase 1 인수에는
+  runner 재기동이나 Shadow 포지션 생성이 필요하지 않다.
 
 ### 완료 게이트
 
-- [ ] 대표님이 원하는 전략·진입·관리·청산 범위를 목록화하고 각 항목을 구현/보류/제외로 확정
-- [ ] 모든 필수 전략이 `관찰 → 시나리오 → 진입 → 관리 → 청산 → 측정`으로 실제 관통
-- [ ] 매수·미진입·추가매수·부분청산·완전청산의 이유와 입력 provenance 영속
-- [ ] 세금·수수료·슬리피지와 갭 체결을 반영한 net 성과
-- [ ] 재시작·손상 상태·stale data·프로세스 hard-death의 복구 및 탐지
-- [ ] Shadow와 향후 Live가 공유하는 판단 계약의 parity 검증
-- [ ] 평일 장중 probe와 미배선 provider를 소유 작업으로 닫음
-- [ ] 시장 국면별 최소 표본·net expectancy·MDD·연속손실·집중도 기준을 사전에 고정
-- [ ] 정해진 관측기간 동안 무인 가동 안정성과 위 성과 기준을 통과
+- [x] 모든 scan run과 candidate에 불변 ID, PIT cutoff, source revision·health·coverage·결측·reject 사유 영속
+- [x] 같은 run의 후보와 화면 projection이 동일 `candidate_evidence_id`를 보존
+- [x] 모든 후보×지원 playbook이 `SUPPORTED(scenario_id)` 또는 `REJECTED(reason/evidence)` 하나로 귀결
+- [x] scenario가 strategy version, machine confirmation/invalidation/timeout, entry/stop/target, leg와
+  freshness requirement를 가져 향후 자동매매가 UI 파싱 없이 소비 가능
+- [x] stale·broken·offline·unsupported를 구분하고 일부 source 실패가 정상 섹션을 빈 값으로 덮지 않음
+- [x] one-shot scan 또는 오프라인 fixture로 `AUTOMATION OFF` 끝→끝 재현
+- [x] Desk와 향후 bot consumer의 evidence identity parity 계약 테스트
 
 상세 작업·현재 우선순위는 [`flow_V2/PLAN.md`](flow_V2/PLAN.md)만 갱신한다.
 
-## 4. Phase 2 — 증권사급 Dashboard
+## 4. Phase 2 — Research Desk와 Workstation 확장
 
 ### 목표
 
-봇이 실제로 판단하고 기록한 정본을 그대로 보여주는 1인 운영 관제실을 만든다. Dashboard가
-별도 분석·판단을 만들면 안 된다.
+대표님이 후보를 빠르게 검토하고 종목을 깊게 분석해 시나리오와 워치리스트를 관리하는 1인 Research
+Workstation을 만든다. CLI·Web·향후 bot은 Phase 1 정본을 다시 계산하지 않는다.
 
 ### 완료 게이트
 
-- [ ] 계좌·포지션·손익·시나리오·후보·종목분석·판단 타임라인 제공
-- [ ] 날짜·종목·전략·시장 국면별 검색과 과거 거래 재생
-- [ ] “왜 샀나 / 왜 안 샀나 / 왜 더 샀나 / 왜 팔았나”를 같은 원장에서 연결
-- [ ] 화면 수치와 snapshot/ledger를 자동 대조하고 stale·broken·offline을 구분
-- [ ] 시스템 프로세스·데이터·브로커·알림 건강 상태 제공
-- [ ] STOCKBOT Dashboard 상주 실행·재시작·healthcheck 운영 배선
-- [ ] localhost 접근통제·Host 검증·민감정보 redaction·보안 회귀 테스트
-- [ ] 실제 브라우저에서 주요 화면과 오류 상태 시각 검증
+- [x] 후보 목록의 빠른 종목요약과 `[D]` 전체 종목분석 6개 local tab
+- [x] 기업·재무제표·공시·뉴스·가격·수급·차트의 source/as-of/revision/health 제공
+- [x] 별도 시나리오 화면과 워치리스트 등록·제거·메모의 durable request/receipt
+- [x] `PREMARKET/INTRADAY/POSTMARKET` 독립 브리핑과 장중 이력
+- [x] 보유·가상·외부 수동 포지션을 소유권별로 분리한 비실행 Position Review 오프라인 계약
+- [x] AUTO OFF에서 후보→분석→시나리오→워치리스트 왕복과 재시작 멱등 검증
+- [x] 최소·일반·와이드 터미널과 stale·partial·broken·offline 시각 검증
 
-현재 `dashboard/` read-only API와 화면 코드는 있으나 STOCKBOT 상주 Dashboard는 운영 배선되지 않았다.
+현재 Research 데이터·Desk·브리핑과 ownership별 Position Review의 끝→끝 오프라인 인수는 완료됐다.
+동일 종목의 `BOT_SHADOW`와 `MANUAL_EXTERNAL`을 독립 position ID·가격·원 시나리오·authority로 투영하는
+통합 fixture와 목록/상세 캡처가 이 게이트를 닫는다. 토스 OpenAPI 1.2.5 기반 GET-only client, 계좌
+redaction, `external_broker_snapshot.v1`, 별도 one-shot producer와 credential-free Desk refresh는 Phase 3
+사전 구현일 뿐이다. 공식 OAuth env·등록 IP를 사용한 실제 holdings probe, stale 전환과 운영 채택은 아래
+Phase 3 게이트이며 Phase 2 오프라인 Workstation 완료 조건이 아니다. 실제 snapshot이 없을 때는 계속
+`NOT_WIRED`를 정상 상태로 유지한다.
 
-## 5. Phase 3 — Telegram 모바일 관제
+## 5. Phase 3 — 별도 어댑터와 read-only 표면
 
 ### 목표
 
-이동 중에는 중요한 사건을 즉시 받고, 필요한 현황을 조회한다. 초기 Telegram은 조회·알림 전용이며
-주문·취소·kill 해제 권한을 갖지 않는다.
+KR Research Desk 인수를 앞당기지 않는 별도 트랙으로 미장, 토스 수동포지션 조회, Web·Telegram·Discord
+표면을 연결한다. 모든 표면은 Phase 1~2 정본의 adapter이며 새 신호·주문 경로를 만들지 않는다.
 
 ### 완료 게이트
 
-- [ ] 진입·추가매수·부분청산·완전청산 알림
-- [ ] kill·data stale·상태 손상·주문 불일치·프로세스 사망/복구 알림
-- [ ] `/status`, `/positions`, `/today`, `/scan`, `/symbol`, `/alerts`, `/health` 조회
-- [ ] durable 기록 선행 → bounded 비동기 전송 → 실패 재시도 → 성공 후 dedup
-- [ ] active mode·boot ID·PID를 확인하는 외부 watchdog 운영 배선
-- [ ] 메시지에서 토큰·계좌·민감 경로가 노출되지 않는 회귀 테스트
+- [ ] `us_flow/plan.md` 소유 미장 세션·달력·시세·비용·데이터 adapter
+- [ ] 토스 공식 Open API의 accounts/holdings GET-only 격리 snapshot과 `MANUAL_EXTERNAL` ownership
+- [ ] Web·Telegram·Discord가 동일 analysis/scenario/briefing identity를 읽는 renderer 구조
+- [ ] 계좌·토큰·내부 경로 redaction과 주문·취소·kill 해제 경로 구조적 금지
 
-현재 비동기 notifier와 일부 critical fan-out은 존재하지만 조회형 봇과 외부 watchdog 운영은 미완성이다.
+각 트랙은 대표님 별도 승인 전 착수하지 않는다.
 
-## 6. Phase 4 — Live 환경 무발주 검증
+## 6. Phase 4 — 선택형 Shadow 자동매매 consumer
 
 ### 목표
 
-운영자는 env에서 모드를 명확히 선택하고, 시스템은 실계좌·실잔고·주문 전 과정을 검증하되
-`live_dry_run`에서는 주문 제출 능력을 구조적으로 갖지 않는다.
+Phase 1~2에서 승인된 `scenario_id/revision` cohort만 기존 RiskGate·Shadow 실행 경로에 연결한다.
+자동매매는 Research 데이터를 재계산하거나 UI snapshot을 파싱하지 않는다.
 
-```text
-shadow → live_dry_run → micro_live → scale_live
-```
+### 완료 게이트
 
-`live_dry_run`은 아직 구현된 모드가 아니라 이 Phase의 산출물이다. 현재 runner는 `shadow|live`만 허용한다.
+- [ ] `ApprovedScenarioManifest`가 scan run, scenario revisions, evidence identity와 expiry를 pin
+- [ ] 같은 종목 복수 시나리오의 `FIRST_VALID_WINS` 원자적 claim과 결정적 tie-break
+- [ ] 포지션은 하나의 `originating_scenario_id/revision`에 귀속하고 형제 좌표로 관리하지 않음
+- [ ] confirmation 부족·execution block·invalidation·expiry를 분리해 fail-closed
+- [ ] 봇 OFF가 신규진입 DISARM과 기존 포지션 MANAGE_ONLY를 분리
+- [ ] 재기동·손상·stale·hard-death 복구와 판단·거부·effect 영속
+- [ ] 대표님이 cohort를 명시 승인하기 전 주문 없는 상태 유지
+
+## 7. Phase 5 — Live 환경 무발주 검증
+
+### 목표
+
+`shadow → live_dry_run → micro_live → scale_live` 순서에서 `live_dry_run`을 구조적 no-order로 검증한다.
 
 ### 완료 게이트
 
 - [ ] `shadow / live_dry_run / live` 모드·쓰기 파티션·부트 가드 계약
-- [ ] live-dry-run에서 실잔고·주문가능현금·보유·미체결·체결·취소 조회
-- [ ] 주문 제출 client를 만들지 않고 `would_submit` intent만 영속
-- [ ] Shadow 결정과 would-submit의 입력·수량·가격·거절 사유 parity
-- [ ] prod 주문별 조회 → OSM reconcile → durable sidecar → 재시작 복원
-- [ ] 부분체결·응답유실·중복응답·재시작·unknown 주문 fail-closed 검증
-- [ ] kill 발동 시 모든 미체결 BUY 취소·취소확인·불명확 상태 동결
-- [ ] 주문가능현금과 미체결 예약금을 반영한 buying-power gate
-- [ ] prod TR ID·필수 필드·조회·취소 응답을 owner-gated probe로 확인하고 fixture 고정
-- [ ] env 전환 전 자동 preflight와 명확한 rollback 절차
+- [ ] 실잔고·주문가능현금·보유·미체결·체결·취소 조회와 would-submit intent 영속
+- [ ] 주문 제출 client 부재와 Shadow/would-submit 입력·수량·가격·거절 사유 parity
+- [ ] 부분체결·응답유실·중복응답·재시작·unknown 주문 fail-closed
+- [ ] env 전환 전 자동 preflight와 명확한 rollback
 
-Phase 4가 끝나도 실발주는 자동으로 열리지 않는다.
-
-## 7. Phase 5 — Discord 외부 사용자 표면
-
-### 목표
-
-Dashboard·Telegram이 검증한 같은 분석 정본을 외부 사용자가 보기 좋은 형태로 제공한다. Discord 안에
-새 분석 로직이나 브로커 제어 로직을 만들지 않는다.
-
-### 완료 게이트
-
-- [ ] 종목분석·장전/장마감 브리핑·스캔·축약 포지션·사후 회고
-- [ ] Dashboard/Telegram과 동일한 정본을 읽는 renderer/adapter 구조
-- [ ] 계좌·실현손익·내부 경로 등 공개 금지 필드 제거
-- [ ] guild/channel/user/role allowlist와 명령별 cooldown
-- [ ] 일반 사용자 기능과 operator 기능 권한 분리
-- [ ] 주문·취소·kill 해제 등 브로커 제어 경로 구조적 금지
-
-현재 Discord 코드와 데몬은 일부 존재하지만 기능 확장은 Phase 5까지 동결한다.
+Phase 5가 끝나도 실발주는 자동으로 열리지 않는다.
 
 ## 8. Phase 6–7 — 자본 승격
 
 ### Micro-live 진입 조건
 
-- [ ] Phase 1–4 전부 완료
+- [ ] Phase 1–5 전부 완료
 - [ ] 사전에 고정한 Shadow 표본·시장 국면·net 성과·MDD 기준 통과
 - [ ] 장기 무인운영·복구·알림·reconcile 기준 통과
 - [ ] live-dry-run parity 기준 통과
@@ -179,7 +172,7 @@ Dashboard·Telegram이 검증한 같은 분석 정본을 외부 사용자가 보
 ## 9. 변경 규칙
 
 - 전체 순서·Phase 완료 게이트 변경: `PHASES.md`
-- Phase 1 열린 작업·순서 변경: `flow_V2/PLAN.md`
+- Phase 1 Research 데이터 열린 작업·순서 변경: `flow_V2/PLAN.md`
 - 계층 세부 설계·실사 근거: 해당 `flow_V2/<layer>/plan.md`
 - 구현 완료 사실: 해당 `README.md`
 - 완료 로그·폐기된 계획: 압축 인덱스 `docs/phases_archive.md` 또는 git 이력

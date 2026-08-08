@@ -1,14 +1,17 @@
 """KIS 펀더 fetch + assemble → Piotroski/SUE 입력 (T6, probe 검증 필드)."""
 from __future__ import annotations
 
+import pytest
 from trade.observe.providers.kis_fundamentals import (
     FINANCE_ENDPOINTS,
     assemble_snapshot,
     eps_series_annual,
     fetch_fundamentals,
+    normalize_kis_financial_periods,
     parse_finance_rows,
     piotroski_inputs,
 )
+from trade.shared.contracts.company_analysis import StatementScope
 from trade.strategy.signals.fundamentals.piotroski import compute_piotroski_f_score
 
 
@@ -139,3 +142,41 @@ def test_to_float_handles_commas_and_blanks():
     s = assemble_snapshot(bl, "202512")
     assert s.total_assets == 1234567.0
     assert s.capital_stock is None       # blank → None
+
+
+def test_normalize_kis_financials_requires_explicit_unit_and_scope_metadata():
+    periods = normalize_kis_financial_periods(
+        _by_label(),
+        currency="KRW",
+        unit=1_000_000,
+        statement_scope=StatementScope.UNKNOWN,
+        source_revision="kis:005930",
+    )
+
+    assert [item.period for item in periods] == ["2025FY", "2024FY"]
+    latest = periods[0]
+    assert latest.currency == "KRW"
+    assert latest.unit == 1_000_000
+    assert latest.statement_scope is StatementScope.UNKNOWN
+    assert latest.revenue == 5000.0
+    assert latest.operating_profit == 120.0
+    assert latest.net_income == 100.0
+    assert latest.total_assets == 10000.0
+    assert latest.capital_stock == 1000.0
+    assert latest.eps == 3500.0
+    assert latest.revenue_yoy_pct == 25.0
+    assert latest.operating_profit_yoy_pct == pytest.approx(33.3333333333)
+    assert latest.net_income_yoy_pct == 25.0
+    assert latest.coverage == pytest.approx(13 / 17)
+    assert latest.proxy_fields == ()
+
+
+def test_normalize_kis_financials_does_not_guess_missing_unit():
+    with pytest.raises(ValueError):
+        normalize_kis_financial_periods(
+            _by_label(),
+            currency="KRW",
+            unit=0,
+            statement_scope=StatementScope.UNKNOWN,
+            source_revision="kis:005930",
+        )

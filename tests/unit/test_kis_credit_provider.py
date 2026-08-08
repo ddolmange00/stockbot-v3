@@ -1,8 +1,11 @@
 """KisCreditBalanceProvider — 신용잔고 라이브 provider 결정론 테스트.
 
-네트워크 0: fake KIS 클라이언트(query) 주입. probe-verified 필드(whol_loan_gvrt·deal_date,
+네트워크 0: fake KIS 클라이언트(query) 주입. probe-verified 필드(whol_loan_rmnd_stcn·deal_date,
 most-recent-first list)로 파싱·정렬(오름차순)·fail-soft(KisApiError/KisAuthError → None)·
 honest-None(빈/단일/비list output)·거래일 캐시를 검증.
+
+2026-08-02 재probe: magnitude 가 ``whol_loan_gvrt``(공여율=유량)에서 ``whol_loan_rmnd_stcn``
+(융자 잔고 주식수=저량)으로 교체됐다 — 근거는 provider 모듈 docstring 의 3일치 검산.
 """
 from __future__ import annotations
 
@@ -13,9 +16,9 @@ from trade.shared.kis.client import KisApiError
 from trade.strategy.signals.flow_signals.credit_balance import compute_credit_balance_signal
 
 
-def _row(deal_date: str, gvrt: str):
+def _row(deal_date: str, balance: str):
     # probe-verified key names (strings, most-recent-first ordering by caller).
-    return {"deal_date": deal_date, "whol_loan_gvrt": gvrt, "stck_prpr": "10000"}
+    return {"deal_date": deal_date, "whol_loan_rmnd_stcn": balance, "stck_prpr": "10000"}
 
 
 class _FakeClient:
@@ -68,8 +71,8 @@ def test_non_list_output_is_none():
     assert prov.get_credit_balances("005930", "2026-06-05") is None
 
 
-def test_rows_with_non_numeric_ratio_dropped():
-    # one parseable + one junk ratio → only 1 usable → None (drop% needs 2)
+def test_rows_with_non_numeric_balance_dropped():
+    # one parseable + one junk balance → only 1 usable → None (drop% needs 2)
     payload = {"output": [_row("20260605", "1.0"), _row("20260604", "")]}
     prov = KisCreditBalanceProvider(_FakeClient(payload))
     assert prov.get_credit_balances("005930", "2026-06-05") is None

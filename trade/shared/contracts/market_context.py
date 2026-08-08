@@ -54,6 +54,8 @@ class BoardContext:
     volatility_state: str | None = None  # calm | normal | elevated | panic
     breadth_state: str | None = None  # broad_strength|narrow_strength|broad_weakness|washout_rebound
     kr_flow_state: str | None = None  # foreign_accum | foreign_distrib | neutral
+    flow_asof_session: str | None = None  # latest completed investor-flow session (YYYY-MM-DD)
+    flow_source: str | None = None  # actual board provider selected for this series (kis|krx)
     sector_leaders: tuple[str, ...] = ()
     rotation_regime: str | None = None  # rotating | stable
     theme_hot: tuple[ThemeHeat, ...] = ()
@@ -115,6 +117,9 @@ class MarketContext:
                 for mk in ("trend_metrics", "vol_metrics", "flow_metrics"):
                     if bd.get(mk) is None:
                         bd.pop(mk, None)
+                for key in ("flow_asof_session", "flow_source"):
+                    if bd.get(key) is None:
+                        bd.pop(key, None)
         # SH-8.16: blank_reason 은 None(정상 산출)일 때 생략 → breadth-only/정상 case byte-identical.
         if d.get("blank_reason") is None:
             d.pop("blank_reason", None)
@@ -149,6 +154,8 @@ _BOARD_SCALAR_FIELDS = (
     "volatility_state",
     "breadth_state",
     "kr_flow_state",
+    "flow_asof_session",
+    "flow_source",
     "rotation_regime",
     "composite_regime",
     "posture",

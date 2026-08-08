@@ -41,6 +41,8 @@ def test_round_trip_full():
             volatility_state="normal",
             breadth_state="broad_strength",
             kr_flow_state="foreign_accum",
+            flow_asof_session="2026-06-19",
+            flow_source="kis",
             sector_leaders=("반도체", "2차전지"),
             rotation_regime="rotating",
             theme_hot=(ThemeHeat("AI", turnover_hhi=0.31, breadth_up_pct=0.7, leader="삼성전자"),),

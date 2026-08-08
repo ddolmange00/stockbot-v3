@@ -370,9 +370,9 @@ def test_tick_protect_wires_threshold_from_stale_params():
 
 # ════════════════════ shadow 파리티 (F-7: 규칙이 갈리면 prior 가 live 를 예측 못 한다) ════════════════════
 
-_SH_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_SH_FRESH = "2026-06-27T00:59:58+00:00"   # 2s 전
-_SH_STALE = "2026-06-27T00:55:00+00:00"   # 300s 전
+_SH_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_SH_FRESH = "2026-06-26T00:59:58+00:00"   # 2s 전
+_SH_STALE = "2026-06-26T00:55:00+00:00"   # 300s 전
 _SH_SYM = "005930"
 _SH_PB = "INTRADAY_ORB"
 _SH_STRAT = "S01_orb"
@@ -397,7 +397,7 @@ def _sh_book(tmp_path, *, max_snapshot_age_sec: float | None = 120.0):
     )
 
     book = ShadowBook(
-        tmp_path, run_id="counterfactual-20260627010000-ab12",
+        tmp_path, run_id="counterfactual-20260626010000-ab12",
         max_snapshot_age_sec=max_snapshot_age_sec, age_now_fn=lambda: _SH_NOW,
     )
     cand = CandidateItem(
@@ -667,4 +667,4 @@ def test_f7_shadow_book_rejects_bad_grace(tmp_path):
     from trade.infra.runtime.shadow_lifecycle import ShadowBook
 
     with _pytest.raises(ValueError):
-        ShadowBook(tmp_path, run_id="counterfactual-20260627010000-ab12", unpriced_grace_sec=0.0)
+        ShadowBook(tmp_path, run_id="counterfactual-20260626010000-ab12", unpriced_grace_sec=0.0)

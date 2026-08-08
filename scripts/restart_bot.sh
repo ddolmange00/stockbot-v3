@@ -18,13 +18,15 @@
 #  • env 비밀값을 출력/로깅하지 않는다 — 파일 **경로**만 인자로 전달.
 #
 # ── 관리 대상 ────────────────────────────────────────────────────────────────
-#  discord 봇 + trade 러너(단일). 재부팅(로그인) 자동 시동 = launchd com.stockbot.v3.boot
-#  (RunAtLoad 1회·KeepAlive 없음). 수동 start/stop/force 는 그대로 이 스크립트.
+#  discord 봇 + trade 러너(단일). 로그인 자동 시동(launchd com.stockbot.v3.boot)은 대표님 지시로
+#  2026-08-03 해제됨(plist → .disabled) — 러너 기동 경로 = 데스크 ON 토글(/api/control/bot) 또는
+#  이 스크립트 수동 실행뿐. 수동 start/stop/force 는 그대로 이 스크립트.
 #
 # 사용:
 #   bash scripts/restart_bot.sh [start]      # 데몬 시작(기본)
 #   bash scripts/restart_bot.sh --force      # 기존 종료 후 재시작
-#   bash scripts/restart_bot.sh --stop
+#   bash scripts/restart_bot.sh --stop                # 런처 기동분 전체 종료
+#   bash scripts/restart_bot.sh stop trade_runner     # 그 데몬만 종료(데스크 자동매매 OFF 가 사용)
 #   bash scripts/restart_bot.sh --status
 #   bash scripts/restart_bot.sh scan [premarket|intraday|measurement]  # on-demand 수동 스캔
 #
@@ -177,6 +179,25 @@ start_all() {
   echo "  라이브 전환: env/trade.env 에서 KIS_ENV=prod + ENABLE_TRADING=true + CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND (이 스크립트가 키를 못 바꿈)."
 }
 
+stop_one() {  # name → 그 데몬만 종료(PID 원장 대상). 다른 데몬은 시그널조차 받지 않는다.
+  local name="$1" pf pid
+  case " $ALL_NAMES " in
+    *" $name "*) ;;
+    *) echo "❌ 알 수 없는 데몬: $name  (대상: $ALL_NAMES)"; exit 2 ;;
+  esac
+  echo "🛑 $name 종료 중...(런처 PID 원장 대상 — 다른 데몬 무접촉)"
+  pf="$(pidfile "$name")"
+  if [ ! -f "$pf" ]; then
+    echo "ℹ️  $name: PID 파일 없음(이미 정지했거나 런처 밖에서 기동). 잔여는 'sweep' 확인."
+    echo "✅ 종료 완료"
+    return 0
+  fi
+  pid="$(cat "$pf" 2>/dev/null || true)"
+  _terminate "$name" "$pid"
+  rm -f "$pf"
+  echo "✅ 종료 완료"
+}
+
 stop_all() {
   echo "🛑 봇 종료 중...(런처가 띄운 PID 파일 대상만 — 무관 프로세스 보호)"
   shopt -s nullglob 2>/dev/null || true
@@ -233,7 +254,8 @@ STOCKBOT V3 봇 런처 (S4-6c2 단일 러너)
   bash scripts/restart_bot.sh [start]     데몬 시작(기본)
   bash scripts/restart_bot.sh --force     기존 종료 후 재시작
   bash scripts/restart_bot.sh restart     동일
-  bash scripts/restart_bot.sh --stop      런처 기동분 종료(SIGINT→SIGKILL, PID 파일 대상)
+  bash scripts/restart_bot.sh --stop      런처 기동분 **전체** 종료(SIGINT→SIGKILL, PID 파일 대상)
+  bash scripts/restart_bot.sh stop NAME   그 데몬만 종료(discord_bot | trade_runner) — 나머지 무접촉
   bash scripts/restart_bot.sh sweep       ⚠️ 전역 동일-모듈 강제정리(PID 파일 외·무인 세션 포함)
   bash scripts/restart_bot.sh --status    상태 조회
   bash scripts/restart_bot.sh scan MODE   on-demand 수동 스캔(premarket|intraday|measurement)
@@ -256,7 +278,8 @@ case "$cmd" in
   start|--start)     start_all ;;
   --force|force)     stop_all; echo; start_all ;;
   restart|--restart) stop_all; echo; start_all ;;
-  stop|--stop)       stop_all ;;
+  stop|--stop)       shift || true
+                     if [ -n "${1:-}" ]; then stop_one "$1"; else stop_all; fi ;;
   sweep|--sweep)     sweep_orphans ;;
   status|--status)   status ;;
   scan)              shift || true; run_scan "${1:-premarket}" ;;

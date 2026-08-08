@@ -1,6 +1,7 @@
 """S4-6b ④-1: candidate → 시나리오 큐 좌표 변환 + enqueue→재로드 handoff 테스트."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -11,6 +12,8 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.contracts.instrument_evidence import CandidateEvidence
+from trade.strategy.scenario_matcher import build_scenario_match_set
 
 _PULLBACK_PB = "INTRADAY_PULLBACK_RETEST"   # PULLBACK archetype
 _BREAKOUT_PB = "INTRADAY_ORB"               # BREAKOUT archetype
@@ -71,6 +74,48 @@ def test_s4_summary_always_emitted_on_clean_scan(caplog):
     assert rec.skipped_by_reason == {}
     assert rec.intake_by_playbook[_PULLBACK_PB] == {"converted": 1, "skipped": 0}
     assert rec.intake_by_playbook[_BREAKOUT_PB] == {"converted": 1, "skipped": 0}
+
+
+def test_match_set_intake_carries_all_supported_playbooks_with_stable_ids(caplog):
+    evidence = CandidateEvidence(
+        candidate_id="scan-1:A",
+        scan_run_id="scan-1",
+        symbol="A",
+        market="KR",
+        selection_rank=1,
+        display_rank=1,
+        origin="UNIVERSE_SCAN",
+        pit_cutoff="2026-07-11T00:00:00+00:00",
+        feature_revision="git:test",
+        bar_revision="krx:A:2026-07-10",
+    )
+    item = replace(
+        _cand("A", playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"), style="SWING"),
+        key_levels=KeyLevels(
+            support=90.0, support_zone_lo=88.0, support_zone_hi=92.0,
+            support_zone_count=2, resistance=110.0, prior_high=120.0, prior_low=80.0,
+        ),
+        atr_at_scan=5.0,
+        capture_price=100.0,
+        candidate_evidence=evidence,
+    )
+    match_set = build_scenario_match_set(
+        item, expires_at="2026-07-12T00:00:00+00:00", strategy_revision="git:test"
+    )
+    assert match_set is not None
+    item = replace(item, scenario_match_set=match_set)
+
+    with caplog.at_level("INFO"):
+        records = scenarios_from_candidates([item], trading_date="2026-07-11")
+
+    supported = [outcome for outcome in match_set.outcomes if outcome.status == "SUPPORTED"]
+    assert [record.playbook for record in records] == [outcome.playbook for outcome in supported]
+    assert [record.scenario_id for record in records] == [outcome.scenario_id for outcome in supported]
+    summary = next(record for record in caplog.records if record.msg == "scenario_intake_summary")
+    assert summary.candidates == 1
+    assert summary.scenario_attempts == 2
+    assert summary.converted == 2
+    assert summary.skipped_total == 0
 
 
 def test_s4_intake_by_playbook_breakdown(caplog):

@@ -12,7 +12,8 @@ export 스키마로 교체·표면 무중단). ``write_candidate_file`` 은 파�
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from trade.learn.thesis_store import ThesisRecord, WatchlistStore
@@ -33,6 +34,7 @@ from trade.shared.contracts.candidate_schema import (
     Provenance,
     parse_candidate_file,
 )
+from trade.shared.contracts.instrument_evidence import CandidateEvidence, ScanRunEvidence
 from trade.shared.contracts.scanner_models import RankedCandidate
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.logging import get_logger
@@ -42,6 +44,7 @@ from trade.strategy.labels import derive_entry_strategy_v0
 from trade.strategy.ranking.candidate_ranker import _refine_entry_strategy_trendline
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.ranking.thesis_classifier import classify_thesis
+from trade.strategy.scenario_matcher import build_scenario_match_set
 from trade.strategy.scenario_template import resolve_scenario_template
 from trade.strategy.strategy_spec import resolve_strategy, select_primary_playbook
 from trade.strategy.trade_plan import place_dynamic_ladder
@@ -100,6 +103,8 @@ def write_candidate_file(
     market_context: dict | None = None,
     news_digest: list[dict] | None = None,
     thesis_store: WatchlistStore | None = None,
+    scan_run_evidence: ScanRunEvidence | None = None,
+    candidate_evidence_by_symbol: Mapping[str, CandidateEvidence] | None = None,
 ) -> CandidateWriteResult:
     """Build CandidateFile and atomic-write to output_dir.
 
@@ -162,6 +167,28 @@ def write_candidate_file(
 
     if run_id is None:
         run_id = new_run_id()
+    if scan_run_evidence is not None and scan_run_evidence.scan_run_id != run_id:
+        raise CandidateWriterError("scan_run_evidence.scan_run_id must match writer run_id")
+    if candidate_evidence_by_symbol:
+        attached: list[CandidateItem] = []
+        for display_rank, item in enumerate(items, start=1):
+            evidence = candidate_evidence_by_symbol.get(item.symbol)
+            if evidence is None:
+                raise CandidateWriterError(
+                    f"candidate evidence missing for written symbol {item.symbol!r}"
+                )
+            if evidence.scan_run_id != run_id or evidence.symbol != item.symbol:
+                raise CandidateWriterError(
+                    f"candidate evidence identity mismatch for {item.symbol!r}"
+                )
+            attached.append(replace(
+                item,
+                candidate_evidence=replace(evidence, display_rank=display_rank),
+            ))
+        items = attached
+    if scan_run_evidence is not None and scan_run_evidence.candidate_count != len(items):
+        # quarantine/backfill/가산 seed가 반영된 파일의 실제 기록 수가 정본이다.
+        scan_run_evidence = replace(scan_run_evidence, candidate_count=len(items))
     provenance = Provenance(
         run_id=run_id,
         generator=_GENERATOR,
@@ -173,6 +200,21 @@ def write_candidate_file(
     )
 
     file_expires_at = candidate_expires_at(trading_date, expires_hours_from_open)
+    strategy_revision = (
+        scan_run_evidence.generator_revision
+        if scan_run_evidence is not None else f"git:{current_git_sha() or 'unavailable'}"
+    )
+    items = [
+        replace(
+            item,
+            scenario_match_set=build_scenario_match_set(
+                item,
+                expires_at=file_expires_at,
+                strategy_revision=strategy_revision,
+            ),
+        )
+        for item in items
+    ]
     candidate_file = CandidateFile(
         schema_version=SCHEMA_VERSION,
         trading_date=trading_date,
@@ -184,6 +226,7 @@ def write_candidate_file(
         candidates=tuple(items),
         provenance=provenance,
         scan_profile=scan_profile,
+        scan_run_evidence=scan_run_evidence,
     )
 
     filename = f"{market}_{scan_mode}_{trading_date}.json"

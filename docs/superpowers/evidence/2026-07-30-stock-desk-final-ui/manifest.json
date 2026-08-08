@@ -1,0 +1,201 @@
+{
+  "schema": "stock_desk_capture_manifest.v1",
+  "captured_at_utc": "2026-07-31T04:33:00.753423+00:00",
+  "source_snapshot": "/Users/ljm/STOCKBOT_V3/data/observe/surface_snapshot.json",
+  "source_snapshot_sha256": "8e7468cef077c79a5da7155924d13b0eaf396dbdd4f0ead065515646464c3ca7",
+  "source_snapshot_bytes": 266614,
+  "desk_status": "STALE",
+  "desk_detail": "마지막 snapshot이 79180초 전입니다.",
+  "captures": [
+    {
+      "page": "HOME",
+      "width": 80,
+      "height": 24,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "home-80x24.txt",
+      "sha256": "6bd0923474a8062b20b62e423a26bde69770caa6d8e13080563eff388eab23bf"
+    },
+    {
+      "page": "HOME",
+      "width": 120,
+      "height": 32,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "home-120x32.txt",
+      "sha256": "a9dd716fae716bce5905c1f14cb97a4486077c605ed819183c07d241072f9f1e"
+    },
+    {
+      "page": "HOME",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "home-160x42.txt",
+      "sha256": "f42a6f4cb718fc6f0a4bd99754f9f11e21e58818deeeabfdb4d211c66fba1573"
+    },
+    {
+      "page": "DISCOVER",
+      "width": 80,
+      "height": 24,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "discover-80x24.txt",
+      "sha256": "098bc5be2496658affd80a59da09abcf3520222ac9676414215ff3c3dd67bc43"
+    },
+    {
+      "page": "DISCOVER",
+      "width": 120,
+      "height": 32,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "discover-120x32.txt",
+      "sha256": "1a7816ad099d2e2e759ceef85a07271d3470043115961aeeb5ce3e258b77a0f8"
+    },
+    {
+      "page": "DISCOVER",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "discover-160x42.txt",
+      "sha256": "d6caf30dd20a5627cdf073970b37e8729b5a0278bda092605cd045197134176a"
+    },
+    {
+      "page": "WATCHLIST",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "watchlist-160x42.txt",
+      "sha256": "8c715f85a25a7b5680e4016298acd3049573ff17ca6dfad0bc84a02ed67543a6"
+    },
+    {
+      "page": "AUTO",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "auto-160x42.txt",
+      "sha256": "7adf46859dd951056c39a099012b5a5caaa0e8ee39eb261584f1b9e3bd531d28"
+    },
+    {
+      "page": "POSITIONS",
+      "width": 80,
+      "height": 24,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": 1,
+      "file": "positions-tab1-80x24.txt",
+      "sha256": "0f9b5f3343714a0dfd84a4494d26e41f1293f83a5275063946a06b0bdd4f5a9f"
+    },
+    {
+      "page": "POSITIONS",
+      "width": 120,
+      "height": 32,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": 1,
+      "file": "positions-tab1-120x32.txt",
+      "sha256": "36f26f81dfc26c0018d331ac0631eab04ff5a9dba9c41c273427f4c2401dcbb1"
+    },
+    {
+      "page": "POSITIONS",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": 1,
+      "file": "positions-tab1-160x42.txt",
+      "sha256": "75a48a42210eaa2cff8269af44944c5f6714462051a61217580a765a2c9d2c14"
+    },
+    {
+      "page": "POSITIONS",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": 2,
+      "file": "positions-tab2-160x42.txt",
+      "sha256": "d4872b073e9c72de88e3301a2120395ddace7b2a8d614c719685917b0b747615"
+    },
+    {
+      "page": "POSITIONS",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": 3,
+      "file": "positions-tab3-160x42.txt",
+      "sha256": "ff94318a86942d24b91f3bae3c55b5c7179f6a8942d52d830e9589bd015598b0"
+    },
+    {
+      "page": "POSITIONS",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": 4,
+      "file": "positions-tab4-160x42.txt",
+      "sha256": "b158921025cc8c5c5b19d808f3f86f7f8205ed52863176c904caaeeff2715063"
+    },
+    {
+      "page": "SYSTEM",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "system-160x42.txt",
+      "sha256": "dcf6a6cf8c408c8d13567b4e2b51c9298b492ed31b1ee7f412205d2383a1764a"
+    },
+    {
+      "page": "BRIEFING",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": null,
+      "local_tab": null,
+      "file": "briefing-160x42.txt",
+      "sha256": "38fef49367f99817f0d74afecf346030a9cd421d7284b34b3ef7a2d82976819d"
+    },
+    {
+      "page": "HOME",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": "TOOLS",
+      "local_tab": null,
+      "file": "home-0-TOOLS-160x42.txt",
+      "sha256": "46178c717a42cd2fd356388dadc2b63131c84c259ca3cea87bc735533fe76484"
+    },
+    {
+      "page": "DISCOVER",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": "OPERATION",
+      "local_tab": null,
+      "file": "discover-0-OPERATION-160x42.txt",
+      "sha256": "8ac76dcf83bd3c71d534b3157bb3d296c99638bdc087c87dbc037cb0ea0fbc4b"
+    },
+    {
+      "page": "DISCOVER",
+      "width": 160,
+      "height": 42,
+      "selected_index": 0,
+      "detail_mode": "COMPANY_ANALYSIS",
+      "local_tab": null,
+      "file": "discover-0-COMPANY_ANALYSIS-160x42.txt",
+      "sha256": "3233b6fae079bc1ef0cd471bd6049742005d6a4ced03ae32477a79d63c800b97"
+    }
+  ]
+}

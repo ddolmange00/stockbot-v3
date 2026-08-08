@@ -39,6 +39,12 @@ logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://finnhub.io/api/v1"
 _TIMEOUT_SEC = 10.0
+# 연간 재무 스냅샷 깊이 — series.annual 은 통화 중립 비율만이라(SU-2) EPS 추세를 몇 년 보여주는
+# 용도. 절대 금액·분기 정본은 SEC(SU-3). 3년이면 EPS 방향이 읽히고 표가 넘치지 않는다.
+_ANNUAL_MAX_YEARS = 3
+# ⚠️ 토큰 전달 = query ``token`` 파라미터(``_default_fetch``). httpx INFO 싱크는 요청 URL 을 찍으므로
+# 그대로 두면 **키가 로그에 남는다** — 이 클라이언트를 쓰는 프로세스는 httpx 로거를 WARNING 으로
+# 낮춰야 한다(scripts/analyze_stock.py 이미 조치 · us_market_brief 소비 경로 동일).
 
 # 전일 미장 컨텍스트용 ETF 프록시 (data_apis.md §1 — 지수 직접은 무료 불가·KIS 소관).
 # 라벨은 소비자 표시용 정직 표기(QQQ = 나스닥100 ≠ 나스닥 종합).
@@ -75,13 +81,95 @@ class UsQuote:
 
 @dataclass(frozen=True)
 class UsNewsItem:
-    """Finnhub ``/news`` 1건 — 헤드라인만(감성 라벨 없음·해석은 소비자)."""
+    """Finnhub ``/news`` · ``/company-news`` 1건 — 헤드라인만(감성 라벨 없음·해석은 소비자).
+
+    시장 전체 뉴스와 종목 뉴스는 응답 형상이 같다(실측 2026-08-05 probe: 두 엔드포인트 모두
+    ``headline``/``source``/``datetime``/``url``/``summary`` 키) — 그래서 :func:`parse_news`
+    하나가 둘 다 파싱한다.
+    """
 
     headline: str
     source: str
     ts_epoch: int
     url: str
     summary: str
+
+
+@dataclass(frozen=True)
+class UsAnnualFinancial:
+    """``/stock/metric`` ``series.annual`` 한 회계연도 — 통화 중립 비율만(절대 금액은 무료 부재).
+
+    Finnhub 무료 series.annual 은 매출/이익의 **절대 금액을 주지 않는다**(실측 2026-08-05: eps·
+    roa·grossMargin·currentRatio 등 비율/주당값만). 그래서 여기 담는 값은 전부 통화 중립이라
+    재무 탭이 원화 포맷터로 렌더해도 자릿수가 틀리지 않는다(절대 금액 축은 SEC EDGAR·SU-3).
+    비율은 Finnhub 가 **분수**(netMargin 0.2692)로 주므로 소비자가 ×100 한다.
+    """
+
+    fiscal_year: int
+    period_end: str            # YYYY-MM-DD (회계연도 종료일)
+    eps: float | None
+    roa: float | None          # 분수(0.xx)
+    gross_margin: float | None  # 분수(0.xx)
+
+
+@dataclass(frozen=True)
+class UsBasicFinancials:
+    """``/stock/metric?metric=all`` 요약 — 밸류에이션 비율 + 연간 스냅샷(실측 2026-08-05 probe).
+
+    ``market_cap_musd`` = Finnhub ``marketCapitalization`` 로 **백만 달러 단위**다(AAPL 4,518,066.5 =
+    $4.518T) — 달러 절대값이 필요한 소비자는 ×1e6 한다. ``pe_ttm``/``pb_annual``/``eps_ttm`` 은
+    Finnhub 가 미리 계산해 준 비율이라 소비자가 자체 재계산하지 않고 그대로 스탬프한다(단위 재조정
+    landmine 회피 · KIS pbr 처방과 반대: KIS 는 산출 근거 불명이라 직수입 금지였으나 Finnhub 는
+    표준 TTM/연간 정의가 문서로 고정).
+    """
+
+    symbol: str
+    pe_ttm: float | None
+    pe_annual: float | None
+    pb_annual: float | None
+    eps_ttm: float | None
+    eps_annual: float | None
+    market_cap_musd: float | None   # 백만 달러(raw Finnhub)
+    week52_high: float | None
+    week52_low: float | None
+    annual: tuple[UsAnnualFinancial, ...]  # 최신 회계연도부터(NEWEST-FIRST)
+
+
+@dataclass(frozen=True)
+class UsCompanyProfile:
+    """``/stock/profile2`` — 회사 메타(실측 2026-08-05 probe). 사업 개요의 최소 축.
+
+    ``share_outstanding`` 은 **백만 주 단위**(AAPL 14,687.36). ``market_cap_musd`` 도 백만 달러.
+    사업 본문(10-K Item 1)은 SEC(SU-3b) 소관 — 여기서는 산업/거래소/IPO/웹 메타만.
+    """
+
+    symbol: str
+    name: str
+    exchange: str
+    industry: str
+    market_cap_musd: float | None
+    weburl: str
+    ipo: str
+    country: str
+    currency: str
+    share_outstanding: float | None  # 백만 주
+
+
+@dataclass(frozen=True)
+class UsRecommendation:
+    """``/stock/recommendation`` 한 달치 애널리스트 의견 **집계 카운트**(실측 2026-08-05 probe).
+
+    무료 티어는 **증권사별 개별 의견·목표가를 주지 않는다**(``/stock/price-target`` 는 403 프리미엄).
+    집계 5분류 카운트만 있으므로 국장 컨센서스(증권사별 목표가 원장)보다 밀도가 낮다 — 소비 표면은
+    그 사실을 라벨로 정직 표기한다.
+    """
+
+    period: str            # YYYY-MM-DD (집계 월)
+    strong_buy: int
+    buy: int
+    hold: int
+    sell: int
+    strong_sell: int
 
 
 def _finite_pos(v: Any) -> float | None:
@@ -150,6 +238,113 @@ def parse_news(payload: Any, *, limit: int = 20) -> list[UsNewsItem]:
         if len(out) >= limit:
             break
     return out
+
+
+def _nonneg_int(v: Any) -> int:
+    """카운트 필드 → 0 이상 정수(결측/음수/비수치 = 0). 애널리스트 카운트는 음수가 없다."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return 0
+    return n if n >= 0 else 0
+
+
+def parse_basic_financials(symbol: str, payload: Any) -> UsBasicFinancials | None:
+    """``/stock/metric?metric=all`` → 밸류 비율 + 연간 스냅샷. metric dict 부재 → None(fail-soft).
+
+    ``series.annual`` 은 지표별 시계열 목록이라 **period 로 조인**해 회계연도 행을 만든다(eps 가
+    있는 연도만 채택 — 비어 있는 유령 연도 방지). 최신 회계연도부터 최대 ``_ANNUAL_MAX_YEARS`` 개.
+    """
+    if not isinstance(payload, dict):
+        return None
+    metric = payload.get("metric")
+    if not isinstance(metric, dict):
+        return None
+    annual_rows: dict[str, dict[str, float | None]] = {}
+    series = payload.get("series")
+    annual_series = series.get("annual") if isinstance(series, dict) else None
+    if isinstance(annual_series, dict):
+        for key, contract_field in (("eps", "eps"), ("roa", "roa"), ("grossMargin", "gross_margin")):
+            rows = annual_series.get(key)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                period = str(row.get("period") or "").strip()
+                if len(period) < 4 or not period[:4].isdigit():
+                    continue
+                annual_rows.setdefault(period, {})[contract_field] = _finite(row.get("v"))
+    annual: list[UsAnnualFinancial] = []
+    for period in sorted(annual_rows, reverse=True):
+        fields = annual_rows[period]
+        if fields.get("eps") is None:  # eps 없는 연도는 스냅샷 근거가 없으니 버린다
+            continue
+        annual.append(UsAnnualFinancial(
+            fiscal_year=int(period[:4]),
+            period_end=period,
+            eps=fields.get("eps"),
+            roa=fields.get("roa"),
+            gross_margin=fields.get("gross_margin"),
+        ))
+        if len(annual) >= _ANNUAL_MAX_YEARS:
+            break
+    return UsBasicFinancials(
+        symbol=symbol,
+        pe_ttm=_finite(metric.get("peTTM")),
+        pe_annual=_finite(metric.get("peAnnual")),
+        pb_annual=_finite_pos(metric.get("pbAnnual")),
+        eps_ttm=_finite(metric.get("epsTTM")),
+        eps_annual=_finite(metric.get("epsAnnual")),
+        market_cap_musd=_finite_pos(metric.get("marketCapitalization")),
+        week52_high=_finite_pos(metric.get("52WeekHigh")),
+        week52_low=_finite_pos(metric.get("52WeekLow")),
+        annual=tuple(annual),
+    )
+
+
+def parse_company_profile(symbol: str, payload: Any) -> UsCompanyProfile | None:
+    """``/stock/profile2`` → 회사 메타. 이름 결측(미지 심볼은 빈 dict) → None(fail-soft)."""
+    if not isinstance(payload, dict):
+        return None
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        return None
+    return UsCompanyProfile(
+        symbol=symbol,
+        name=name,
+        exchange=str(payload.get("exchange") or "").strip(),
+        industry=str(payload.get("finnhubIndustry") or "").strip(),
+        market_cap_musd=_finite_pos(payload.get("marketCapitalization")),
+        weburl=str(payload.get("weburl") or "").strip(),
+        ipo=str(payload.get("ipo") or "").strip(),
+        country=str(payload.get("country") or "").strip(),
+        currency=str(payload.get("currency") or "").strip(),
+        share_outstanding=_finite_pos(payload.get("shareOutstanding")),
+    )
+
+
+def parse_recommendation_trends(payload: Any, *, limit: int = 6) -> list[UsRecommendation]:
+    """``/stock/recommendation`` → 집계 카운트 목록(최신 월부터). 손상 행 skip(fail-soft)."""
+    if not isinstance(payload, list):
+        return []
+    rows: list[UsRecommendation] = []
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        period = str(row.get("period") or "").strip()
+        if len(period) < 7 or not period[:4].isdigit():
+            continue
+        rows.append(UsRecommendation(
+            period=period,
+            strong_buy=_nonneg_int(row.get("strongBuy")),
+            buy=_nonneg_int(row.get("buy")),
+            hold=_nonneg_int(row.get("hold")),
+            sell=_nonneg_int(row.get("sell")),
+            strong_sell=_nonneg_int(row.get("strongSell")),
+        ))
+    rows.sort(key=lambda r: r.period, reverse=True)  # NEWEST-FIRST
+    return rows[:limit]
 
 
 # fetch 주입 시그니처: (path, params) -> parsed JSON. 기본 = httpx GET(토큰은 params 로).
@@ -245,13 +440,66 @@ class FinnhubClient:
             return []
         return parse_news(payload, limit=limit)
 
+    def fetch_basic_financials(self, symbol: str) -> UsBasicFinancials | None:
+        """``/stock/metric?metric=all`` (무료·실측 2026-08-05). 실패/미지 심볼 → None(fail-soft)."""
+        try:
+            payload = self._fetch("/stock/metric", {"symbol": symbol, "metric": "all"})
+        except Exception as exc:
+            logger.warning("finnhub basic_financials fetch failed for %s: %s", symbol, exc)
+            return None
+        return parse_basic_financials(symbol, payload)
+
+    def fetch_company_profile(self, symbol: str) -> UsCompanyProfile | None:
+        """``/stock/profile2`` (무료·실측 2026-08-05). 실패/미지 심볼 → None(fail-soft)."""
+        try:
+            payload = self._fetch("/stock/profile2", {"symbol": symbol})
+        except Exception as exc:
+            logger.warning("finnhub profile2 fetch failed for %s: %s", symbol, exc)
+            return None
+        return parse_company_profile(symbol, payload)
+
+    def fetch_company_news(
+        self, symbol: str, *, from_date: str, to_date: str, limit: int = 20,
+    ) -> list[UsNewsItem]:
+        """``/company-news?symbol=&from=&to=`` (무료·실측 2026-08-05). 실패 → [](fail-soft).
+
+        응답 형상은 시장 뉴스(``/news``)와 같아 :func:`parse_news` 를 공유한다. 날짜 = YYYY-MM-DD.
+        """
+        try:
+            payload = self._fetch(
+                "/company-news", {"symbol": symbol, "from": from_date, "to": to_date}
+            )
+        except Exception as exc:
+            logger.warning("finnhub company_news fetch failed for %s: %s", symbol, exc)
+            return []
+        return parse_news(payload, limit=limit)
+
+    def fetch_recommendation_trends(self, symbol: str) -> list[UsRecommendation]:
+        """``/stock/recommendation`` 집계 카운트(무료·실측 2026-08-05). 실패 → [](fail-soft).
+
+        ⚠️ ``/stock/price-target`` 는 무료 티어 403(프리미엄·실측) — 목표가 축은 UNSUPPORTED.
+        """
+        try:
+            payload = self._fetch("/stock/recommendation", {"symbol": symbol})
+        except Exception as exc:
+            logger.warning("finnhub recommendation fetch failed for %s: %s", symbol, exc)
+            return []
+        return parse_recommendation_trends(payload)
+
 
 __all__ = [
     "US_INDEX_PROXIES",
     "US_SECTOR_ETFS",
     "FinnhubClient",
+    "UsAnnualFinancial",
+    "UsBasicFinancials",
+    "UsCompanyProfile",
     "UsNewsItem",
     "UsQuote",
+    "UsRecommendation",
+    "parse_basic_financials",
+    "parse_company_profile",
     "parse_news",
     "parse_quote",
+    "parse_recommendation_trends",
 ]

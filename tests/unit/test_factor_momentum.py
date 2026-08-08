@@ -22,6 +22,7 @@ from trade.strategy.signals.factors.factor_momentum import (
     _rolling_beta,
     compute_dynamic_momentum_map,
     compute_dynamic_momentum_value,
+    compute_market_risk,
     compute_residual_momentum_map,
     compute_residual_momentum_value,
 )
@@ -429,3 +430,59 @@ def test_enrich_factor_momentum_provider_none_is_empty():
         )
         == []
     )
+
+
+# ---------------------------------------------------------------------------
+# market risk (per-symbol 베타·변동성 — 리포트 투영용)
+# ---------------------------------------------------------------------------
+
+
+def _series_from_returns(returns: list[float], start: float = 100.0) -> list[float]:
+    closes = [start]
+    for r in returns:
+        closes.append(closes[-1] * (1.0 + r))
+    return closes
+
+
+def test_market_risk_recovers_an_exact_beta():
+    # 종목 수익률 = 2 x 지수 수익률 → 베타 2.0, 잔차 변동성 0.
+    index_returns = [0.01 if i % 2 else -0.008 for i in range(80)]
+    market = _series_from_returns(index_returns)
+    stock = _series_from_returns([2.0 * r for r in index_returns])
+
+    signal = compute_market_risk(stock, market)
+
+    assert signal is not None
+    assert signal.beta == pytest.approx(2.0, rel=1e-6)
+    assert signal.window_days == 60
+    assert signal.sample == 60
+    assert signal.residual_vol_annual == pytest.approx(0.0, abs=1e-9)
+    assert signal.realized_vol_annual > 0.0
+
+
+def test_market_risk_needs_enough_observations():
+    index_returns = [0.01, -0.01] * 10          # 20 수익률 < min_obs(30)
+    market = _series_from_returns(index_returns)
+    stock = _series_from_returns([1.5 * r for r in index_returns])
+
+    assert compute_market_risk(stock, market) is None
+
+
+def test_market_risk_refuses_a_flat_benchmark():
+    # var(x) = 0 → 베타는 정의되지 않는다. 0 이나 1 로 강등하지 않는다(원칙 D).
+    market = [2500.0] * 100
+    stock = _series_from_returns([0.01 if i % 2 else -0.01 for i in range(99)])
+
+    assert compute_market_risk(stock, market) is None
+
+
+def test_market_risk_skips_non_finite_return_pairs():
+    index_returns = [0.01 if i % 2 else -0.008 for i in range(80)]
+    market = _series_from_returns(index_returns)
+    stock = _series_from_returns([2.0 * r for r in index_returns])
+    stock[-40] = 0.0    # 0 종가 → 인접 수익률 2개가 NaN/비유한
+
+    signal = compute_market_risk(stock, market)
+
+    assert signal is not None
+    assert signal.sample < signal.window_days      # 오염 표본만 빠지고 나머지는 산다

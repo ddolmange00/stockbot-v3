@@ -76,7 +76,7 @@ _CASES: tuple[tuple[str, str, str, str, dict[str, str], tuple[str, ...]], ...] =
         ("output",),
     ),
     (
-        "종목별 투자자(수급)", "krx_investor_flow / supply_flow",
+        "종목별 투자자(수급)", "kis_supply_short_providers / supply_flow",
         "FHKST01010900", "/uapi/domestic-stock/v1/quotations/inquire-investor",
         {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": "005930"},
         ("output",),

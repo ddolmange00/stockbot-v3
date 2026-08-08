@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import (
@@ -34,6 +34,7 @@ from trade.shared.contracts.candidate_schema import (
     Provenance,
     parse_candidate_file,
 )
+from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import ET
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.provenance import current_git_sha, hostname, new_run_id
@@ -64,12 +65,24 @@ class UsCandidateInput:
     #                                       the sector provider is absent/blank for this symbol
 
 
-def us_expires_at(trading_date: str) -> str:
-    """Candidate validity end = 20:00 ET of the trading date (after-hours close — the
-    last instant the day's observation is actionable). ET-anchored on purpose: the shared
+def us_expires_at(trading_date: str, *, scan_mode: str = "PREMARKET") -> str:
+    """Return the market-calendar validity boundary for one US scan.
+
+    PREMARKET/INTRADAY observations expire at 20:00 ET that day. CLOSE observations are made
+    after the regular close for the *next* trading session, so they expire at 20:00 ET of that
+    next NYSE trading day (weekends, holidays and declared ad-hoc closures skipped). ET anchoring
+    is deliberate: the shared
     ``candidate_expires_at`` counts hours from UTC midnight (a KR-friendly anchor whose
     docstring says callers override per market) and would drift ±1h across DST."""
-    base = datetime.strptime(trading_date, "%Y-%m-%d").replace(tzinfo=ET)
+    observed_date = datetime.strptime(trading_date, "%Y-%m-%d").date()
+    if str(scan_mode).strip().upper() == "CLOSE":
+        calendar = UsTradingCalendar()
+        observed_date += timedelta(days=1)
+        while not calendar.is_trading_day(observed_date):
+            observed_date += timedelta(days=1)
+    base = datetime(
+        observed_date.year, observed_date.month, observed_date.day, tzinfo=ET,
+    )
     return base.replace(hour=20, minute=0, second=0, microsecond=0).isoformat()
 
 
@@ -143,7 +156,7 @@ def write_us_candidate_file(
         market="US",
         scan_mode=scan_mode,
         created_at_utc=utc_now_iso(),
-        expires_at=us_expires_at(trading_date),
+        expires_at=us_expires_at(trading_date, scan_mode=scan_mode),
         data_quality=data_quality,
         candidates=items,
         provenance=Provenance(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from trade.manage.models import (
+    ManageAlternative,
     ManageContext,
     ManageParams,
     ManageResult,
@@ -14,6 +15,7 @@ from trade.manage.position_manager import PositionManager
 from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, SizingResult
 
 __all__ = [
+    "ManageAlternative",
     "ManageContext",
     "ManageParams",
     "ManageResult",

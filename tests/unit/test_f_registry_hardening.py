@@ -165,7 +165,13 @@ def test_breadth_real_session_still_computes():
 
 def _credit_payload(dates_newest_first: list[str]) -> dict:
     # KIS output = most-recent-first (probe-verified); _parse_days reverses to ascending.
-    return {"output": [{"deal_date": d, "whol_loan_gvrt": "1.0"} for d in dates_newest_first]}
+    # magnitude = 융자 잔고 주식수(whol_loan_rmnd_stcn) — 2026-08-02 재probe 로 gvrt 가 공여율
+    # 임이 확정돼 잔고 필드로 교체됐다(kis_credit_provider 모듈 docstring 검산 참조).
+    return {
+        "output": [
+            {"deal_date": d, "whol_loan_rmnd_stcn": "1000"} for d in dates_newest_first
+        ]
+    }
 
 
 def test_credit_future_dated_rows_dropped_on_replay():

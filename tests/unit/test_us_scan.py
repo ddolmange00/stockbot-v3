@@ -95,6 +95,19 @@ def _sector_map(rows):
 
 
 class TestRunUsScanE2E:
+    def test_closed_nontrading_day_uses_latest_completed_session_date(self, tmp_path):
+        """토요일 catch-up이 토요일 날짜 후보를 쓰면 완료봉과 파일 날짜가 갈라진다."""
+        saturday = datetime(2026, 7, 11, 14, 0, tzinfo=UTC)
+        summary = run_us_scan(
+            _config(), now=saturday, output_dir=tmp_path,
+            load_universe=lambda: _universe(("MOMO", "NASDAQ", False)),
+            fetch_bars=lambda _symbols: _bulk({"MOMO": _uptrend()}),
+            calendar=_CAL,
+        )
+        assert summary.trading_date == "2026-07-10"
+        assert (tmp_path / "US_CLOSE_2026-07-10.json").exists()
+        assert not (tmp_path / "US_CLOSE_2026-07-11.json").exists()
+
     def test_full_funnel_writes_valid_candidate_file(self, tmp_path):
         universe = _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False))
         bulk = _bulk({"MOMO": _uptrend(), "FLAT": _flat()})
@@ -282,3 +295,16 @@ class TestUsExpiresAt:
 
     def test_winter_offset(self):
         assert us_expires_at("2026-01-15").endswith("-05:00")
+
+    def test_close_scan_survives_until_the_next_trading_day_after_hours_close(self):
+        # Friday close candidates are observations for Monday, not candidates that expire before
+        # they can reach the next regular session.
+        assert us_expires_at("2026-07-10", scan_mode="CLOSE") == (
+            "2026-07-13T20:00:00-04:00"
+        )
+
+    def test_close_scan_skips_the_observed_independence_day_holiday(self):
+        # 2026-07-03 is the observed closure for Saturday July 4.
+        assert us_expires_at("2026-07-02", scan_mode="CLOSE") == (
+            "2026-07-06T20:00:00-04:00"
+        )

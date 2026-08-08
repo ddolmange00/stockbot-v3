@@ -12,6 +12,7 @@ import pytest
 from trade.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
+    is_kr_manage_session,
     market_trading_date,
 )
 
@@ -159,6 +160,62 @@ def test_calendar_not_queried_on_weekend():
     assert cal.seen == []
 
 
+# --- is_kr_manage_session (SH-10, 2026-08-03 자정 오청산 수리) -------------------------------
+# 관리·청산·bars_held 집계는 거래소에 체결이 존재할 수 있는 창(거래일 09:00-15:40 KST)에서만.
+# 실사고 재현: 일요일 자정 직후(월요일 00:01 KST) 동결 가격 틱이 유령 거래일을 가산해
+# TIME_STOP 을 오발화시켰다 — 이 창 밖은 전부 False 여야 한다.
+
+
+def test_manage_session_midnight_incident_time_is_closed():
+    # 실사고 시각: 2026-08-03(월) 00:01 KST — 평일이지만 세션 밖 = False (자정 오청산 차단).
+    assert is_kr_manage_session(_kst(2026, 8, 3, 0, 1)) is False
+
+
+def test_manage_session_weekend_closed():
+    assert is_kr_manage_session(_kst(2026, 5, 30, 12, 0)) is False  # 토
+    assert is_kr_manage_session(_kst(2026, 5, 31, 12, 0)) is False  # 일
+
+
+def test_manage_session_window_boundaries():
+    # [09:00, 15:40): 개장 전 False · 09:00 True · 15:39 True(마감 print 관측 마진) · 15:40 False.
+    assert is_kr_manage_session(_kst(2026, 5, 27, 8, 59)) is False
+    assert is_kr_manage_session(_kst(2026, 5, 27, 9, 0)) is True
+    assert is_kr_manage_session(_kst(2026, 5, 27, 15, 39)) is True
+    assert is_kr_manage_session(_kst(2026, 5, 27, 15, 40)) is False
+
+
+def test_manage_session_covers_closing_auction_unlike_entry_gate():
+    # 15:20-15:30 마감 동시호가: 진입 게이트는 닫혀도 관리 창은 열려 있다(보호 스톱은 세션 내 무게이트).
+    t = _kst(2026, 5, 27, 15, 25)
+    assert is_kr_continuous_session(t) is False
+    assert is_kr_manage_session(t) is True
+
+
+def test_manage_session_is_superset_of_entry_gate():
+    # 불변식: 진입 창 ⊂ 관리 창 — 관리 창이 닫히면 진입 창도 반드시 닫혀 있어, _run_shadow_step
+    # 조기 반환이 진입 의미론을 바꾸지 않는다. 대표 시각 격자로 검증.
+    for h in range(0, 24):
+        for m in (0, 15, 30, 45):
+            t = _kst(2026, 5, 27, h, m)
+            if is_kr_continuous_session(t):
+                assert is_kr_manage_session(t) is True
+
+
+def test_manage_session_holiday_calendar_closes():
+    cal = _StubCalendar(False)
+    assert is_kr_manage_session(_kst(2026, 5, 27, 12, 0), calendar=cal) is False
+    assert cal.seen == ["20260527"]
+
+
+def test_manage_session_calendar_unknown_falls_back_to_weekday_only():
+    assert is_kr_manage_session(_kst(2026, 5, 27, 12, 0), calendar=_StubCalendar(None)) is True
+
+
+def test_manage_session_naive_datetime_raises():
+    with pytest.raises(ValueError):
+        is_kr_manage_session(datetime(2026, 5, 27, 12, 0))
+
+
 # --- is_expired: fail-safe in every input mode (Codex safety audit CRITICAL) ---
 # is_expired gates ENTRY only; it is called per-tick inside order_tick AFTER the protective-SELL
 # pass, so any raise here would crash the loop and freeze trailing stops. It must therefore NEVER
@@ -203,3 +260,30 @@ def test_is_expired_naive_now_does_not_raise():
 def test_is_expired_default_now_returns_bool():
     # default (now=None -> utc_now) branch: a long-past expiry is always expired, no wall-clock flake.
     assert is_expired("2000-01-01T00:00:00+00:00") is True
+
+
+# --- CompositeTradingDayCalendar (SH-10 B1: KIS 모름 → XKRX 폴백 합성) ------------------------
+
+
+def test_composite_calendar_primary_verdict_wins():
+    from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar
+    c = CompositeTradingDayCalendar(_StubCalendar(False), _StubCalendar(True))
+    assert c.is_open_day("20260527") is False  # 1차 확정(휴장)이 2차를 가린다
+
+
+def test_composite_calendar_unknown_falls_to_secondary():
+    from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar
+    c = CompositeTradingDayCalendar(_StubCalendar(None), _StubCalendar(False))
+    assert c.is_open_day("20260527") is False  # 1차 모름 → 2차 확정 휴장
+
+
+def test_composite_calendar_exception_degrades_to_unknown():
+    from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar
+
+    class _Boom:
+        def is_open_day(self, d):
+            raise RuntimeError("calendar down")
+
+    assert CompositeTradingDayCalendar(_Boom(), _StubCalendar(True)).is_open_day("20260527") is True
+    assert CompositeTradingDayCalendar(_Boom(), _StubCalendar(None)).is_open_day("20260527") is None
+    assert CompositeTradingDayCalendar(None, None).is_open_day("20260527") is None

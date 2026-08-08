@@ -13,6 +13,7 @@ venv/
 
 # Env files — examples are committed, actuals are not
 env/*.env
+env/*.salt
 !env/*.example
 .env
 

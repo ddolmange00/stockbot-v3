@@ -27,9 +27,9 @@ from trade.shared.quant.risk_sizer import SizingParams
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 
-_TS = "2026-06-27T01:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260627010000-ab12"
+_TS = "2026-06-26T01:00:00+00:00"
+_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260626010000-ab12"
 
 
 def _cand(

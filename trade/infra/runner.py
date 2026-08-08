@@ -25,6 +25,11 @@ Because scan and trade share ONE process, they share ONE DATA_STATE_DIR — the
 scenario-queue handoff needs no cross-process file coordination.
 
 Boot guard (TraderEnvGuard) runs FIRST and fail-closes the process on a bad env.
+
+세션 인지 절전(owner 2026-08-01): 이 프로세스의 데몬들은 ``trade.infra.runtime.idle_policy`` 의 국면
+판정으로 **주기만** 조절한다 — 장이 닫혀 시세가 고정된 동안 같은 일을 초 단위로 반복하지 않게
+(표면 export 10s→60s · 해석 브리핑은 KR·US 둘 다 닫힌 국면에서만 로컬 LLM 재생성 보류). 기능·산출물
+제거는 0이고, 스캔 슬롯 스케줄러와 워치 요청 소비는 절전 대상이 아니다(각각 평일 게이트·조작 반응성).
 """
 from __future__ import annotations
 
@@ -36,11 +41,18 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
+from trade.infra.runtime.idle_policy import (
+    IdleModeLogger,
+    IdlePlan,
+    load_idle_policy,
+    xkrx_calendar_or_none,
+)
 from trade.infra.runtime.shadow_lifecycle import load_shadow_sizing_context
 from trade.shared.market_session import KST as _KST  # O-6: 리터럴 재선언 금지(SSOT)
+from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import (
     Settings,
     TraderEnvGuard,
@@ -97,6 +109,95 @@ _SCANNER_THREAD_RESTART_WINDOW_SEC = 300.0
 # S6-A(D4): 표면 export 데몬 주기 기본(초). env ``SURFACE_EXPORT_SEC`` 로 조정.
 _DEFAULT_SURFACE_EXPORT_SEC = 10.0
 
+# ── 세션 인지 절전(owner 2026-08-01, idle_policy) 데몬 주기 ──────────────────────────────────
+# 장이 닫혀 있는 동안 **주기만** 늘린다(기능 제거 0 — 산출물은 계속 나가고 마지막 값이 유지된다).
+# 표면 export 절전 주기: 표면 liveness 판정 임계(surface_export._HEARTBEAT_ALIVE_MAX_AGE_SEC = 90s)
+# 보다 짧게 잡아, 절전 중에도 대시보드가 봇을 '죽음'으로 오판하지 않게 한다.
+_IDLE_SURFACE_EXPORT_SEC = 60.0
+# 해석 브리핑 절전 폴 주기. 이 국면(KR·US 모두 닫힘)에서는 재생성 자체를 건너뛰므로(마지막 브리핑
+# 유지) 폴은 경계 감지용이며, 경계가 가까우면 idle_policy 가 이 값을 그때까지로 단축한다.
+_IDLE_INTERPRETATION_SEC = 300.0
+
+
+def _resolve_equity_curve_paths(settings: Settings) -> tuple[Path, Path, str] | None:
+    """KP-2 자본곡선 기록 좌표 (shadow_book 경로, 원장 경로, 모드). shadow 모드가 아니면 None.
+
+    이 producer 의 소스는 **ShadowBook**(counterfactual 파티션)이다. live 모드의 회계는
+    RuntimeStateStore 소관이라 소스 자체가 달라 여기서 기록하지 않는다 — live 자본곡선은 별도
+    producer 가 필요하며 아직 없다(KP-2 범위 밖·미구현). 파티션은 observe 루프가 boot 하는 것과
+    같은 ``RunMode.COUNTERFACTUAL``(observe_loop.main) 이고, learning 루트는 표면·소비자와 같은
+    env 해석 SSOT(``resolve_learning_dir``)를 쓴다.
+    """
+    from trade.infra.runtime.run_mode import RunMode, resolve_partition
+    from trade.shared.paths import (
+        DATA_LEDGER_DIR,
+        DATA_STATE_DIR,
+        equity_curve_path,
+        resolve_learning_dir,
+        shadow_book_path,
+    )
+
+    if (settings.get("TRADE_MODE", "shadow") or "shadow").strip().lower() != "shadow":
+        return None
+    partition = resolve_partition(
+        RunMode.COUNTERFACTUAL,
+        state_root=settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR,
+        log_root=settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR,
+    )
+    mode = RunMode.COUNTERFACTUAL.value
+    return (
+        shadow_book_path(partition.log_dir),
+        equity_curve_path(resolve_learning_dir(settings), mode=mode),
+        mode,
+    )
+
+
+def _resolve_core_rebalance_paths(settings: Settings) -> tuple[Path, Path, Path, Path, str] | None:
+    """KP-3d core 리밸런스 좌표 (ledger 루트, shadow_book, state 루트, 마커 디렉토리, 모드).
+
+    자본곡선과 **같은 파티션**(counterfactual)을 쓴다 — core 체결 원장·목표 원장·shadow book 이 전부
+    ``<DATA_LEDGER_DIR>/<mode>/`` 에 있어야 대조가 성립하기 때문이다. shadow 모드가 아니면 None
+    (live 파티션의 회계 소스는 RuntimeStateStore 라 이 집행기의 입력 계약과 다르다).
+
+    마커 디렉토리는 스캔 슬롯과 같은 ``scan_markers_dir`` 다 — "그날 이미 끝난 일을 재기동해도 다시
+    하지 않는다"는 규약이 두 곳으로 갈리지 않게(``_ScanScheduler._done_marker`` 형제).
+    """
+    from trade.infra.runtime.run_mode import RunMode, resolve_partition
+    from trade.shared.paths import (
+        DATA_LEDGER_DIR,
+        DATA_STATE_DIR,
+        resolve_state_dir,
+        scan_markers_dir,
+        shadow_book_path,
+    )
+
+    if (settings.get("TRADE_MODE", "shadow") or "shadow").strip().lower() != "shadow":
+        return None
+    ledger_root = Path(settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR)
+    partition = resolve_partition(
+        RunMode.COUNTERFACTUAL,
+        state_root=settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR,
+        log_root=ledger_root,
+    )
+    state_root = resolve_state_dir(settings)
+    return (
+        ledger_root,
+        shadow_book_path(partition.log_dir),
+        state_root,
+        scan_markers_dir(state_root),
+        RunMode.COUNTERFACTUAL.value,
+    )
+
+
+def _shadow_nominal_equity_or_none(settings: Settings) -> float | None:
+    """자본곡선의 명목자본(분모) — shadow 사이징 SSOT. 실패 = None(행을 만들지 않는다·날조 금지)."""
+    try:
+        equity = load_shadow_sizing_context(settings).account_equity
+    except Exception as exc:
+        log.warning("equity_curve_base_unavailable", extra={"error": repr(exc)[:200]})
+        return None
+    return equity if equity > 0.0 else None
+
 
 def _prepare_scan_dependencies(settings: Settings) -> None:
     """Load/authenticate pykrx on the main thread before worker threads can import it."""
@@ -133,41 +234,80 @@ class _SurfaceExportScheduler:
     로그만 남기고 다음 주기에 재시도한다 — export 실패가 tick/스캔을 절대 차단하지 않는다. 반복 실패는
     ``_log_failsoft_failure`` 로 최초 + 매 ``_FAILURE_REWARN_EVERY`` 회마다 warning(연속 카운트 포함), 그
     사이는 debug — 지속 실패가 최초 1회 후 관측에서 소실되지 않게(무한 스팸도 아님).
+
+    세션 인지 절전(``idle_plan_fn``): 장이 닫힌 동안 주기를 ``_IDLE_SURFACE_EXPORT_SEC`` 로 늘린다.
+    **export 를 멈추지 않는다** — 스냅샷은 계속 나가고(대시보드 liveness 유지) 실시간 지수·미장 축은
+    각자의 TTL 캐시가 마지막 포착값과 그 관측시각을 그대로 싣는다(장마감 값 = 정직한 나이 노출).
+
+    KP-2(2026-08-02): 같은 데몬이 **일별 시가평가 자본곡선 원장**도 남긴다(``_record_equity_once``).
+    별도 스레드를 늘리지 않은 이유 = 이 데몬이 이미 "봇 상태를 주기적으로 읽어 파일로 떨어뜨리는"
+    자리이고, 기록 자체는 shadow_book 1회 읽기 + 스로틀된 원장 write 라 비용이 export 보다 훨씬 작다.
+    export 와 **try 를 분리**해 한쪽 실패가 다른 쪽을 막지 않는다. 주문·리스크·kill 경로 무접촉.
+
+    KP-3d(2026-08-04): **core 리밸런스 집행**도 같은 데몬이 돌린다(``_core_rebalance_once``). 새 스레드를
+    만들지 않은 이유 = ①거래일 1회 실행이라 전용 주기가 필요 없고(게이트 통과 실패는 마커 stat 1번),
+    ②입력이 자본곡선 기록과 **같은 소스**(shadow book·명목자본)라 같은 자리에서 읽는 것이 자연스럽고,
+    ③스레드를 늘리면 ``expected_threads`` 감시 계약까지 늘어난다. 실행 순서는 **집행 → 자본 기록**이라
+    오늘 산 core 가 같은 틱의 자본 행에 반영된다. 세 블록 전부 try 가 분리돼 있고 core 집행기 자체가
+    never-raises 계약이다. **실주문 0**(``trade.execute`` 무접촉 — core_rebalance 모듈 docstring).
     """
 
-    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        stop: threading.Event,
+        idle_plan_fn: Callable[[datetime], IdlePlan] | None = None,
+    ) -> None:
         self._settings = settings
         self._stop = stop
         self._period = max(1.0, settings.get_float("SURFACE_EXPORT_SEC", _DEFAULT_SURFACE_EXPORT_SEC))
+        self._idle_period = max(self._period, _IDLE_SURFACE_EXPORT_SEC)
+        self._idle_plan_fn = idle_plan_fn
+        self._idle_log = IdleModeLogger("surface-export", log)
         self._fail_count = 0
+        self._equity_fail_count = 0
+        self._equity_paths = _resolve_equity_curve_paths(settings)
+        self._equity_base_krw = _shadow_nominal_equity_or_none(settings)
+        # KP-3d: core 리밸런스 좌표(shadow 모드만). 자본곡선과 같은 파티션을 쓴다.
+        self._core_paths = _resolve_core_rebalance_paths(settings)
+        self._core_fail_count = 0
+        # KR 휴장 캘린더(XKRX·런타임 KRX 호출 0). import/구성 실패 = None → 요일-only 폴백.
+        self._kr_calendar = xkrx_calendar_or_none()
+
+    def _next_wait(self) -> float:
+        """다음 export 까지 대기(초). 절전 미배선(None) = 기존 주기 그대로."""
+        if self._idle_plan_fn is None:
+            return self._period
+        try:
+            plan = self._idle_plan_fn(datetime.now(UTC))
+            wait = plan.wait_seconds(active=self._period, idle=self._idle_period)
+        except Exception as exc:  # 절전 판정 실패가 export 데몬을 죽이면 안 된다(사유는 남긴다)
+            log.warning("idle_plan_failed", extra={"component": "surface-export", "error": repr(exc)})
+            return self._period
+        self._idle_log.observe(plan, tick_seconds=wait)
+        return wait
 
     def _export_once(self) -> None:
         from trade.infra.surface_export import export_surface_snapshot
 
         try:
-            # 전일 미국장 브리핑(owner 2026-07-19): KST 일 캐시 갱신 — 같은 날 = 파일 읽기만(fetch 0),
-            # 날짜 변경 시에만 Finnhub 4콜. refresh 는 절대 raise 하지 않으나(자체 fail-soft) export
-            # 무중단 계약을 이중으로 지키기 위해 이 try 안에 둔다. 키 부재 = no-op(honest blank 유지).
-            from trade.shared.paths import candidates_dir, resolve_state_dir
-            from us_trade.observe.us_market_brief import refresh_us_market_brief
+            # Runner와 app-only worker가 같은 surface contract를 쓰므로 pre-refresh도 한 진입점만
+            # 사용한다. US brief·KR earnings·완료 지수 캐시→market context 순서를 공통 서비스가 소유.
+            from trade.application.refresh_desk_market_data import refresh_desk_market_data
+            from trade.observe.providers.kr_earnings_calendar import symbols_from_latest_candidates
+            from trade.shared.paths import candidates_dir, resolve_observe_dir, resolve_state_dir
 
-            refresh_us_market_brief(
-                self._settings.get("FINNHUB_API_KEY", "") or None,
-                resolve_state_dir(self._settings),
-                fred_api_key=self._settings.get("FRED_API_KEY", "") or None,
-            )
-            # KR-EC(owner 스크래핑 채택 2026-07-19): 국장 실적 캘린더 일 캐시 — DART 패턴 역산(L3)
-            # + 법정기한 폴백(L4). same-day = fetch 0·키/후보 부재 = 구 캐시 유지(fail-soft·무중단).
-            from trade.observe.providers.kr_earnings_calendar import (
-                refresh_kr_earnings_calendar,
-                symbols_from_latest_candidates,
-            )
-            from trade.shared.paths import resolve_observe_dir
-
-            refresh_kr_earnings_calendar(
-                self._settings.get("DART_API_KEY", "") or None,
-                symbols_from_latest_candidates(candidates_dir(resolve_observe_dir(self._settings))),
-                resolve_state_dir(self._settings),
+            state_dir = resolve_state_dir(self._settings)
+            refresh_desk_market_data(
+                self._settings,
+                state_dir=state_dir,
+                earnings_symbols=self._earnings_symbols(
+                    symbols_from_latest_candidates(
+                        candidates_dir(resolve_observe_dir(self._settings))
+                    )
+                ),
+                now=datetime.now(UTC),
             )
             export_surface_snapshot(self._settings)
             self._fail_count = 0
@@ -180,45 +320,238 @@ class _SurfaceExportScheduler:
                 error=exc,
             )
 
+    def _earnings_symbols(self, candidate_symbols: list[str]) -> list[str]:
+        """실적 캘린더 대상 = **보유(satellite+core)·목표 먼저**, 그 뒤 후보(§KP ④ 데이터 전제).
+
+        후보 파일만 넣으면 스캔에서 빠진 보유·목표 종목의 실적일을 영원히 모른다 — 정작 실적일
+        강제 재평가가 필요한 것은 그 종목들이다(§KP ④ "보유 종목 실적발표일 강제 재평가"). 소비자가
+        상한(``kr_earnings_calendar._MAX_SYMBOLS``)에서 **앞부터** 자르므로 순서가 곧 우선순위다.
+
+        shadow 모드가 아니거나 원장 판독이 실패하면 후보 목록 그대로(판독기 자체가 never-raises).
+        """
+        if self._core_paths is None:
+            return candidate_symbols
+        from trade.infra.runtime.core_rebalance import held_and_target_symbols
+
+        ledger_root, _book_path, _state_root, _marker_dir, mode = self._core_paths
+        priority = held_and_target_symbols(mode=mode, ledger_dir=ledger_root)
+        if not priority:
+            return candidate_symbols
+        seen = set(priority)
+        return [*priority, *(s for s in candidate_symbols if s not in seen)]
+
+    def _core_rebalance_once(self) -> None:
+        """KP-3d: 목표 대비 드리프트 → 제안 → **actionable 만** core 원장에 반사실 체결로 기록.
+
+        집행기 자체가 never-raises 계약이라 정상 경로에서 예외가 나올 수 없지만, import 실패 같은
+        경계 사고까지 흡수하려고 try 를 둔다(export/자본기록/매매 틱 무접촉 — fail-soft).
+        게이트(세션·거래일 1회)와 fail-closed 판정은 전부 집행기 소관이라 여기서 판정하지 않는다.
+
+        **실주문 0**: 이 경로는 ``trade.execute``·KIS order client 를 부르지 않는다.
+        """
+        if self._core_paths is None:
+            return
+        from trade.infra.runtime.core_rebalance import STATUS_EXECUTED, run_core_rebalance_once
+        from trade.shared.paths import resolve_learning_dir
+
+        ledger_root, book_path, state_root, marker_dir, mode = self._core_paths
+        try:
+            result = run_core_rebalance_once(
+                mode=mode,
+                ledger_dir=ledger_root,
+                book_path=book_path,
+                state_dir=state_root,
+                learning_dir=resolve_learning_dir(self._settings),
+                marker_dir=marker_dir,
+                equity_base_krw=self._nominal_equity(),
+                now=datetime.now(UTC),
+                calendar=self._kr_calendar,
+            )
+            self._core_fail_count = 0
+        except Exception as exc:      # never-raises 계약이 깨져도 데몬은 살아 있어야 한다
+            self._core_fail_count += 1
+            _log_failsoft_failure(
+                self._core_fail_count,
+                warn_key="core_rebalance_tick_failed",
+                debug_key="core_rebalance_tick_failed_again",
+                error=exc,
+            )
+            return
+        if result.status == STATUS_EXECUTED:
+            log.info(
+                "core_rebalance_filled",
+                extra={
+                    "trade_date": result.trade_date,
+                    "fills": len(result.fills),
+                    "symbols": [f.symbol for f in result.fills],
+                },
+            )
+
+    def _record_equity_once(self) -> None:
+        """KP-2: 현재 ShadowBook(+ core 원장) 상태로 오늘의 시가평가 자본 1행을 남긴다(스로틀 내장).
+
+        producer 가 소스 결손(book 부재/손상·명목자본 미확보)을 **행 미생성 + 사유**로 처리하므로
+        여기서 판정하지 않는다. 어떤 예외도 export/트레이드 틱으로 전파되지 않는다(fail-soft).
+
+        KP-3d: core 보유·라이브 마크는 **여기서 판독해 주입**한다(producer 는 원장을 직접 읽지 않는다 —
+        경로 해석을 이 자리가 이미 갖고 있고, 같은 틱에서 집행기가 읽은 파일을 두 번 읽지 않기
+        위해서다). core 를 **못 읽으면**(손상·저널 유실 의심) producer 가 행을 쓰지 않는다 —
+        satellite 손상 규약과 대칭이며, 0 으로 적어 자본을 과소계상하지 않는다.
+        """
+        if self._equity_paths is None:
+            return
+        from trade.learn.measurement.equity_curve import record_equity_point
+
+        book_path, curve_path, mode = self._equity_paths
+        try:
+            core_book, core_marks, core_blocked = self._core_accounting_inputs(mode)
+            result = record_equity_point(
+                book_path=book_path,
+                curve_path=curve_path,
+                mode=mode,
+                equity_base_krw=self._nominal_equity(),
+                now=datetime.now(UTC),
+                core_book=core_book,
+                core_marks=core_marks,
+                core_blocked_reason=core_blocked,
+            )
+            self._equity_fail_count = 0
+        except Exception as exc:      # 원장 기록 실패가 표면 export·매매를 절대 막지 않는다
+            self._equity_fail_count += 1
+            _log_failsoft_failure(
+                self._equity_fail_count,
+                warn_key="equity_curve_record_failed",
+                debug_key="equity_curve_record_failed_again",
+                error=exc,
+            )
+            return
+        if result.status == "SKIPPED":
+            # 소스가 없어 못 쓴 것은 조용한 no-op 이 아니라 관측 대상이다(왜 곡선이 안 자라는지).
+            log.debug("equity_curve_skipped", extra={"reason": result.reason})
+
+    def _nominal_equity(self) -> float | None:
+        """명목자본(shadow 사이징 SSOT) — **lazy 재해소**.
+
+        부팅 시 1회만 읽으면(구 거동) env·사이징 소스가 그때 잠깐 못 읽힌 경우 프로세스 수명 내내
+        ``None`` 으로 굳어 자본곡선도 core 집행도 영영 안 돈다(재기동이 유일한 복구). 값이 잡히면
+        캐시하고, 못 잡았으면 다음 틱에 다시 시도한다 — 성공 후에는 파일을 다시 읽지 않는다.
+        """
+        if self._equity_base_krw is None:
+            self._equity_base_krw = _shadow_nominal_equity_or_none(self._settings)
+        return self._equity_base_krw
+
+    def _core_accounting_inputs(self, mode: str):
+        """(core 보유, 신선한 라이브 마크, 차단 사유) — 자본곡선 회계 입력.
+
+        차단 사유가 있으면 producer 가 **행을 쓰지 않는다**(core 를 모르는 채 0 으로 적지 않는다).
+        뒤처진 스냅샷 같은 **비차단** 사유는 값과 함께 경고 로그로만 남긴다.
+        """
+        if self._core_paths is None:
+            return None, {}, None
+        from trade.infra.runtime.core_rebalance import load_core_book_for_accounting
+        from trade.shared.contracts.core_book import read_live_marks
+
+        ledger_root, _book_path, state_root, _marker_dir, _mode = self._core_paths
+        read = load_core_book_for_accounting(mode=mode, ledger_dir=ledger_root)
+        if read.reason is not None:
+            log.warning(
+                "core_book_accounting_degraded",
+                extra={"reason": read.reason[:300], "blocked": read.blocked},
+            )
+        if read.blocked:
+            return None, {}, read.reason
+        marks = read_live_marks(state_root, now=datetime.now(UTC))
+        return read.book, {s: m.price_krw for s, m in marks.items() if not m.stale}, None
+
     def run(self) -> None:
+        # 기동 직후 1회 즉시 export(절전 국면이어도 현재 상태 스냅샷을 먼저 확보) → 이후 국면별 주기.
         while not self._stop.is_set():
             self._export_once()
-            self._stop.wait(self._period)
+            # 🔴 순서 고정: export → **자본 기록** → core 집행.
+            # 자본 기록이 먼저인 이유 = 회전율 캡의 분모가 **그 달 첫 자본곡선 행**이라, 매달 첫
+            # 거래일에 집행이 먼저 돌면 그 행이 아직 없어 캡 판정이 UNKNOWN(감축 전면 보류)이 된다.
+            # 기록을 먼저 하면 같은 틱에서 분모가 확보된다. 반대 대가 = 오늘 체결이 자본 행에 반영되는
+            # 시점이 **다음 기록 틱**(10~60초 뒤)으로 밀리는 것뿐이고, 그 사이 화면은 core 카드가
+            # 원장 직독으로 이미 보여준다(자본 행의 지연은 관측 해상도 문제, 캡 오판은 규칙 붕괴).
+            self._record_equity_once()
+            self._core_rebalance_once()
+            self._stop.wait(self._next_wait())
 
 
 class _InterpretationScheduler:
     """해석 브리핑 데몬(owner 2026-07-19) — 스냅샷 fingerprint 가 바뀌면 로컬 LLM(Ollama) 해석 1회.
 
     Fail-soft by construction: refresh_interpretation_brief 는 절대 raise 하지 않는다(자체 방어) +
-    daemon 스레드라 trade tick 무접촉. LLM = Advisor(표시 전용·매매 결정 무접촉). 주기 60s 폴이지만
+    daemon 스레드라 trade tick 무접촉. LLM = Advisor(표시 전용·매매 결정 무접촉). 세션 중 주기 60s 폴이고
     fingerprint 캐시라 실제 생성은 스캔/미장 데이터 갱신 시에만(로컬 LLM — API 비용 0).
     env: INTERPRETATION_BRIEF_ENABLED(기본 true)·INTERPRETATION_MODEL(기본 =
     interpretation_brief._DEFAULT_MODEL SSOT — owner 승격 2026-07-19 후 qwen2.5:14b).
+
+    세션 인지 절전(``idle_plan_fn``, owner 2026-08-01): **KR·US 가 둘 다 닫힌 국면에서만** 재생성을
+    건너뛴다(``IdlePlan.skip_interpretation``). 근거 = fingerprint 에 실시간 미장 축의 관측시각(분)이
+    들어 있어, 장이 다 닫혀 값이 안 움직여도 TTL 재조회 스탬프만으로 지문이 바뀌어 14b 로컬 LLM 이
+    5분마다 재생성됐다(2026-08-01 토요일 밤 실측). skip 은 **삭제가 아니라 보류**다 — 마지막 브리핑
+    파일은 그대로 남아 표면이 계속 읽는다. 미장이 열려 있으면(us_only) 사실이 실제로 움직이므로
+    재생성을 유지한다. 기동 직후 1회는 국면과 무관하게 수행(현재 상태 확보 후 절전 진입).
     """
 
-    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        stop: threading.Event,
+        idle_plan_fn: Callable[[datetime], IdlePlan] | None = None,
+    ) -> None:
         self._settings = settings
         self._stop = stop
         self._period = 60.0
+        self._idle_period = max(self._period, _IDLE_INTERPRETATION_SEC)
+        self._idle_plan_fn = idle_plan_fn
+        self._idle_log = IdleModeLogger("interpretation", log)
+        self._ran_once = False
 
     def _once(self) -> None:
         from trade.observe.market_context.interpretation_brief import (
             _DEFAULT_MODEL,
             refresh_interpretation_brief,
         )
-        from trade.shared.paths import resolve_observe_dir, resolve_state_dir
+        from trade.shared.paths import (
+            resolve_knowledge_dir,
+            resolve_observe_dir,
+            resolve_state_dir,
+        )
 
         refresh_interpretation_brief(
             resolve_state_dir(self._settings),
             resolve_observe_dir(self._settings),  # O-1: env 해석 SSOT(리터럴 재해석 금지)
             # O-트랙: 모델 기본값 = interpretation_brief._DEFAULT_MODEL 단일 소스(리터럴 드리프트 방지).
             model=self._settings.get("INTERPRETATION_MODEL", _DEFAULT_MODEL) or _DEFAULT_MODEL,
+            # KN-2: 축적 지식을 해석 입력 자료로 넣는다(워커가 쓰는 것과 **같은 해석기** — 갈리면
+            # 쌓아도 판단에 안 들어간다). 지식 0건이면 자료 블록 자체가 없다.
+            knowledge_root=resolve_knowledge_dir(self._settings),
         )
 
     def run(self) -> None:
         while not self._stop.is_set():
-            self._once()
-            self._stop.wait(self._period)
+            wait, skip = self._period, False
+            if self._idle_plan_fn is not None:
+                try:
+                    plan = self._idle_plan_fn(datetime.now(UTC))
+                    wait = plan.wait_seconds(active=self._period, idle=self._idle_period)
+                    # 기동 직후 1회는 항상 수행 — 그 다음부터 '둘 다 닫힘'에서만 재생성 보류.
+                    skip = plan.skip_interpretation and self._ran_once
+                except Exception as exc:  # 절전 판정 실패 = 기존 주기로 폴백(데몬 유지·사유 기록)
+                    wait, skip = self._period, False
+                    log.warning(
+                        "idle_plan_failed",
+                        extra={"component": "interpretation", "error": repr(exc)},
+                    )
+                else:
+                    self._idle_log.observe(plan, tick_seconds=wait)
+            if not skip:
+                self._once()
+            self._ran_once = True
+            self._stop.wait(wait)
 
 
 class _MarketContextFallbackScheduler:
@@ -287,10 +620,16 @@ class _WatchlistIntakeScheduler:
         self._period = max(1.0, settings.get_float("WATCHLIST_INTAKE_SEC", _DEFAULT_WATCHLIST_INTAKE_SEC))
 
     def run(self) -> None:
-        from trade.infra.surface_intake import consume_watchlist_requests
+        from trade.infra.surface_intake import (
+            consume_scenario_evaluation_requests,
+            consume_watchlist_requests,
+        )
 
         while not self._stop.is_set():
             consume_watchlist_requests(self._state_dir)  # never raises (best-effort side-channel)
+            consume_scenario_evaluation_requests(
+                self._state_dir, now=datetime.now().astimezone()
+            )
             self._stop.wait(self._period)
 
 
@@ -401,13 +740,43 @@ class _ScanScheduler:
     def _done_marker(self, key: str, today: str) -> Path:
         return self._marker_dir / f"scan.{key}.{today}.done"
 
+    def _slot_status_path(self, key: str, today: str) -> Path:
+        return self._marker_dir / f"scan.{key}.{today}.status.json"
+
+    def _record_slot_status(
+        self, key: str, today: str, *, status: str, now: datetime,
+        marker_status: str, tries: int, error_type: str | None = None,
+        alert_requested: bool = False,
+    ) -> None:
+        try:
+            write_json(self._slot_status_path(key, today), {
+                "schema": "scan_slot_status.v1",
+                "slot": key,
+                "trading_date": today,
+                "status": status,
+                "marker_status": marker_status,
+                "tries": tries,
+                "updated_at_utc": now.astimezone(UTC).isoformat(),
+                "error_type": error_type,
+                "alert_requested": alert_requested,
+            })
+        except Exception as exc:
+            # 관측 영수증 실패가 스캔/매매 스레드를 죽이면 안 된다. 실패 자체는 로그로 loud하게 남긴다.
+            log.error(
+                "scan_slot_status_write_failed",
+                extra={"slot": key, "error": type(exc).__name__},
+            )
+
     def _cleanup_old_markers(self, today: str) -> None:
-        for f in self._marker_dir.glob("scan.*.done"):
-            parts = f.name.split(".")
-            # scan.<key>.<YYYYMMDD>.done
-            if len(parts) >= 4 and parts[-2] != today:
-                with contextlib.suppress(OSError):
-                    f.unlink()
+        # KP-3d: core 리밸런스 마커도 같은 디렉토리에 살고 같은 ``<...>.<YYYYMMDD>.done`` 형태다 —
+        # 여기서 쓸지 않으면 그 파일만 무한히 쌓인다(마커 계약은 같은데 청소만 빠지는 비대칭).
+        for pattern in ("scan.*.done", "core_rebalance.*.done"):
+            for f in self._marker_dir.glob(pattern):
+                parts = f.name.split(".")
+                # scan.<key>.<YYYYMMDD>.done · core_rebalance.<YYYYMMDD>.done
+                if len(parts) >= 3 and parts[-2] != today:
+                    with contextlib.suppress(OSError):
+                        f.unlink()
 
     # -- one slot ---------------------------------------------------------------
     def _maybe_scan(self, key: str, mode: str, start: int, expiry: int, now: datetime) -> bool:
@@ -427,6 +796,10 @@ class _ScanScheduler:
             return False
         if now_hm > expiry:  # window elapsed -> mark done, never burst a backlog scan
             done.touch()
+            self._record_slot_status(
+                key, today, status="missing_marker", now=now,
+                marker_status="window_elapsed_without_scan", tries=self._tries.get(key, 0),
+            )
             log.info("scan_slot_window_elapsed", extra={"slot": key, "window": f"{start}-{expiry}"})
             return False
         log.info("scan_slot_trigger", extra={"slot": key, "mode": mode})
@@ -436,6 +809,12 @@ class _ScanScheduler:
             n = self._tries.get(key, 0) + 1
             self._tries[key] = n
             log.error("scan_slot_failed", extra={"slot": key, "try": n, "error": repr(exc)})
+            self._record_slot_status(
+                key, today, status=("gave_up" if n >= _MAX_SCAN_TRIES else "retrying"),
+                now=now, marker_status="missing_marker", tries=n,
+                error_type=type(exc).__name__,
+                alert_requested=(n >= _MAX_SCAN_TRIES and self._alert is not None),
+            )
             if n >= _MAX_SCAN_TRIES:
                 # NO done-marker on give-up: it is in-memory only so a process restart re-tries.
                 # A recoverable cause (missing KRX creds, KRX reset) must not skip the slot all day.
@@ -458,6 +837,10 @@ class _ScanScheduler:
             return True
         done.touch()
         self._tries.pop(key, None)
+        self._record_slot_status(
+            key, today, status="completed", now=now,
+            marker_status="completed", tries=1,
+        )
         log.info("scan_slot_done", extra={"slot": key})
         return True
 
@@ -631,9 +1014,18 @@ def main(argv: list[str] | None = None) -> None:
     if not args.no_scan:
         _prepare_scan_dependencies(settings)
 
+    # 세션 인지 절전(owner 2026-08-01 "24시간 계속 뭔가를 시킬필요가 없을거같아"): 데몬 주기를
+    # 국면(KR 세션/미장/전부 닫힘)에 맞춘다. KR 휴장 판정은 load_idle_policy 가 XKRX 캘린더
+    # (exchange-calendars, 대표님 승인 2026-08-02 — 런타임 KRX 호출 0)로 자동 보강하고, import
+    # 실패 시 요일+시각 폴백. 정본 세션 판정은 여전히 KIS trading_calendar(관측 루프 주입).
+    # wake 시각 = 스캔 슬롯 시작(_SCAN_SLOTS 단일 소스) — 절전 대기가 슬롯 경계를 건너뛰지 않게.
+    idle_plan_fn = load_idle_policy(
+        settings, wake_hhmm_kst=tuple(start for _key, _mode, start, _expiry in _SCAN_SLOTS),
+    )
+
     # S6-A(D4): surface export daemon (shadow/live 공통) — durable 소스에서 표면 스냅샷을 주기 export.
     # Fail-soft: export 스레드의 어떤 실패도 trade tick 을 차단하지 않는다(자체 try/except + daemon).
-    surface_exporter = _SurfaceExportScheduler(settings, stop=stop)
+    surface_exporter = _SurfaceExportScheduler(settings, stop=stop, idle_plan_fn=idle_plan_fn)
     surface_thread = threading.Thread(
         target=surface_exporter.run, name="surface-export", daemon=True
     )
@@ -648,7 +1040,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # 해석 브리핑 데몬(owner 2026-07-19) — 로컬 LLM Advisor(표시 전용·fingerprint 캐시·fail-soft).
     if settings.get_bool("INTERPRETATION_BRIEF_ENABLED", True):
-        interpreter = _InterpretationScheduler(settings, stop=stop)
+        interpreter = _InterpretationScheduler(settings, stop=stop, idle_plan_fn=idle_plan_fn)
         threading.Thread(target=interpreter.run, name="interpretation", daemon=True).start()
 
     # S6-B2: keyless 표면의 수동 워치리스트 등록/제거 요청 마커 소비 데몬(fail-soft·큐레이션만·매매 무접촉).
@@ -708,6 +1100,7 @@ def main(argv: list[str] | None = None) -> None:
         scan_thread.start()
 
     from trade.infra.runtime.runtime_manifest import (
+        build_runtime_identity,
         mark_runtime_stopped,
         process_started_at_utc,
         write_runtime_running,
@@ -734,6 +1127,7 @@ def main(argv: list[str] | None = None) -> None:
         process_started_at_utc=process_started_at,
         expected_loops=(("observe",) if mode == "shadow" else ("order",)),
         expected_threads=tuple(expected_threads),
+        identity=build_runtime_identity(settings),
         now_utc=manifest_started_at,
     )
 

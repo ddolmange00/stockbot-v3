@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import io
 import json
+import logging as _logging
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.fundamentals.dart_disclosure import (
     DartSeverityParams,
@@ -24,6 +26,10 @@ from trade.strategy.signals.fundamentals.dart_disclosure import (
     DisclosureRecord,
     assess_recent_disclosures,
 )
+
+# DART URL 쿼리스트링에 crtfc_key 가 그대로 들어간다 — httpx 요청 라인 INFO 로깅을 모듈 차원에서
+# 음소거(어떤 진입점이 import 해도 커버 · memory feedback-http-client-secret-leak: authed 모듈서 음소거).
+_logging.getLogger("httpx").setLevel(_logging.WARNING)
 
 log = get_logger(__name__)
 
@@ -37,6 +43,7 @@ _LIST_URL = f"{_BASE_URL}/list.json"
 _STATUS_OK = "000"
 _STATUS_NO_DATA = "013"
 _RCEPT_DT_LEN = 8   # YYYYMMDD
+_RCEPT_NO_LEN = 14
 
 
 class DartApiError(Exception):
@@ -49,6 +56,12 @@ def _valid_rcept_dt(raw: object) -> str:
     날짜 불명을 빈 문자열로 명시화 = 하류 recency 게이트가 garbage 날짜를 '최근'으로 오인하지 않게."""
     s = str(raw or "").strip()
     return s if (len(s) == _RCEPT_DT_LEN and s.isdigit()) else ""
+
+
+def _valid_rcept_no(raw: object) -> str:
+    """rcept_no → 공개 DART 14자리 접수번호만 보존, 나머지는 provenance 불명."""
+    value = str(raw or "").strip()
+    return value if len(value) == _RCEPT_NO_LEN and value.isdigit() else ""
 
 
 def parse_corp_code_zip(zip_bytes: bytes) -> dict[str, str]:
@@ -181,7 +194,11 @@ def parse_disclosure_list(payload: dict) -> list[DisclosureRecord]:
             continue
         nm = str(it.get("report_nm") or "").strip()
         if nm:
-            out.append(DisclosureRecord(report_nm=nm, rcept_dt=_valid_rcept_dt(it.get("rcept_dt"))))
+            out.append(DisclosureRecord(
+                report_nm=nm,
+                rcept_dt=_valid_rcept_dt(it.get("rcept_dt")),
+                rcept_no=_valid_rcept_no(it.get("rcept_no")),
+            ))
     return out
 
 
@@ -190,6 +207,47 @@ def fetch_corp_code_map(
 ) -> dict[str, str]:
     """corpCode.xml ZIP 다운로드 → {stock_code: corp_code}. get_bytes(url, params)→ZIP bytes 주입."""
     return parse_corp_code_zip(get_bytes(_CORPCODE_URL, {"crtfc_key": api_key}))
+
+
+def load_dart_corp_code_map(
+    get_bytes: Callable[[str, dict[str, str]], bytes],
+    api_key: str,
+    cache_path: str | Path,
+    today_yyyymmdd: str,
+) -> dict[str, str]:
+    """Load the listed-company mapping from a daily cache or fetch it once.
+
+    캐시에서 받아들이는 조건은 **fetch 가 만들어 내는 것과 같아야 한다**: 6자리 종목코드(영숫자) +
+    8자리 corp_code. 예전에는 캐시 판독만 ``isdigit()`` 을 요구해, KRX 신 코드체계의 영문 포함
+    코드(실측 ``0013V0``·``0017J0``)가 **fetch 직후에는 있고 캐시 히트에서는 사라지는** 비대칭이
+    있었다(2026-08-04 SC-3 실측: 같은 스크립트의 커버리지가 96↔97 로 흔들림). 같은 함수가 캐시
+    상태에 따라 다른 맵을 돌려주면 그것을 소비하는 산출물이 비결정적이 된다.
+
+    잘못된 날짜·손상 캐시·빈 매핑은 공식 ZIP 재조회를 부르고, 못 쓸 조회 결과는 정직한 빈 매핑으로
+    남으며 성공한 하루로 캐시되지 않는다.
+    """
+    if len(today_yyyymmdd) != 8 or not today_yyyymmdd.isdigit():
+        raise ValueError("today_yyyymmdd must be YYYYMMDD")
+    cached = read_json_or_none(cache_path)
+    if isinstance(cached, dict) and cached.get("date") == today_yyyymmdd:
+        raw_mapping = cached.get("mapping")
+        if isinstance(raw_mapping, dict):
+            mapping = {
+                symbol: corp_code
+                for symbol, corp_code in raw_mapping.items()
+                if isinstance(symbol, str)
+                and len(symbol) == 6
+                and symbol.isalnum()
+                and isinstance(corp_code, str)
+                and len(corp_code) == 8
+                and corp_code.isdigit()
+            }
+            if mapping:
+                return mapping
+    mapping = fetch_corp_code_map(get_bytes, api_key)
+    if mapping:
+        write_json(cache_path, {"date": today_yyyymmdd, "mapping": mapping})
+    return mapping
 
 
 def fetch_disclosure_list(
@@ -205,6 +263,77 @@ def fetch_disclosure_list(
         "bgn_de": bgn_de, "end_de": end_de, "page_count": "100",
     })
     return parse_disclosure_list(payload)
+
+
+def load_disclosure_list_cached(
+    get_json: Callable[[str, dict[str, str]], dict],
+    api_key: str,
+    corp_code: str,
+    bgn_de: str,
+    end_de: str,
+    cache_path: str | Path,
+) -> list[DisclosureRecord]:
+    """Cache one exact corp/date disclosure query, including verified empty results."""
+    if not isinstance(api_key, str) or not api_key.strip():
+        raise ValueError("api_key is required")
+    if len(corp_code) != 8 or not corp_code.isdigit():
+        raise ValueError("corp_code must be eight digits")
+    for value, name in ((bgn_de, "bgn_de"), (end_de, "end_de")):
+        if len(value) != 8 or not value.isdigit():
+            raise ValueError(f"{name} must be YYYYMMDD")
+    if bgn_de > end_de:
+        raise ValueError("bgn_de cannot exceed end_de")
+
+    cached = read_json_or_none(cache_path)
+    if (
+        isinstance(cached, dict)
+        and cached.get("corp_code") == corp_code
+        and cached.get("bgn_de") == bgn_de
+        and cached.get("end_de") == end_de
+        and isinstance(cached.get("records"), list)
+    ):
+        records: list[DisclosureRecord] = []
+        valid = True
+        for raw in cached["records"]:
+            if not isinstance(raw, dict):
+                valid = False
+                break
+            report_name = raw.get("report_nm")
+            receipt_date = raw.get("rcept_dt", "")
+            receipt_no = raw.get("rcept_no", "")
+            if (
+                not isinstance(report_name, str)
+                or not report_name.strip()
+                or not isinstance(receipt_date, str)
+                or not isinstance(receipt_no, str)
+                or receipt_date not in {"", _valid_rcept_dt(receipt_date)}
+                or receipt_no not in {"", _valid_rcept_no(receipt_no)}
+            ):
+                valid = False
+                break
+            records.append(DisclosureRecord(
+                report_nm=report_name.strip(),
+                rcept_dt=receipt_date,
+                rcept_no=receipt_no,
+            ))
+        if valid:
+            return records
+
+    records = fetch_disclosure_list(get_json, api_key, corp_code, bgn_de, end_de)
+    write_json(cache_path, {
+        "corp_code": corp_code,
+        "bgn_de": bgn_de,
+        "end_de": end_de,
+        "records": [
+            {
+                "report_nm": item.report_nm,
+                "rcept_dt": item.rcept_dt,
+                "rcept_no": item.rcept_no,
+            }
+            for item in records
+        ],
+    })
+    return records
 
 
 class DartDisclosureProvider:

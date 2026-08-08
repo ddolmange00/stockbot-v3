@@ -1,6 +1,7 @@
 """market_context_builder (flow/03 Slice C) — breadth → MarketContext 구조화."""
 
 import datetime
+from typing import ClassVar
 
 from trade.observe.market_context.krx_index_history import save_cache
 from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
@@ -155,13 +156,16 @@ def _flow_days(foreign_last: float = 1000.0, n: int = 20) -> list[InvestorFlowDa
 
 
 def test_flow_days_fill_kr_flow_state():
-    mc = build_market_context(_snap("STRONG"), "d", "t", kospi_flow_days=_flow_days())
+    mc = build_market_context(
+        _snap("STRONG"), "d", "t", kospi_flow_days=_flow_days(),
+        kospi_flow_source="kis",
+    )
     assert mc.kospi.kr_flow_state == "foreign_accum"
     assert mc.kospi.foreign_net_z20 is not None and mc.kospi.foreign_net_z20 > 1.0
     assert mc.kospi.flow_metrics is not None
-    assert mc.data_sources.get("investor_flow") == (
-        "kis_market_investor(FHPTJ04040000) / krx_investor_flow 폴백"
-    )
+    assert mc.kospi.flow_asof_session == "2024-01-20"
+    assert mc.kospi.flow_source == "kis"
+    assert mc.data_sources.get("investor_flow") == "kis_market_investor(FHPTJ04040000)"
     assert mc.kosdaq.kr_flow_state is None  # kosdaq flow 미제공 → None
     # round-trip (raw provenance 보존)
     assert MarketContext.from_dict(mc.to_dict()) == mc
@@ -240,12 +244,57 @@ def test_refresh_market_context_cache_fallback_computes_from_cache(tmp_path):
     assert result["kosdaq_bar_count"] == 266
     assert result["source_fingerprint"]
     assert result["computed_at_utc"]
+    # 화면 기준일은 실행한 달력 날짜가 아니라 실제 입력의 최신 완료봉이어야 한다.
+    from trade.observe.market_context.krx_index_history import load_cache
+    from trade.shared.paths import index_history_cache_path
+
+    newest = max(load_cache(index_history_cache_path("KOSPI", tmp_path)))
+    assert result["asof_session"] == datetime.datetime.strptime(newest, "%Y%m%d").date().isoformat()
     # 파일이 실제로 영속됐고 표면이 그대로 읽을 수 있다(surface_export._load_market_context_cache_fallback).
     # JSON 왕복은 tuple(sector_leaders/theme_hot 빈 튜플)을 list 로 바꾸므로 같은 왕복을 거쳐 비교.
     import json
 
     on_disk = read_json_or_none(market_context_fallback_path(tmp_path))
     assert on_disk == json.loads(json.dumps(result))
+
+
+def test_refresh_market_context_cache_fallback_includes_board_investor_flow(tmp_path):
+    """스캔이 없어도 공통 refresh가 board provider의 KIS 시장 수급을 같은 정본에 싣는다."""
+    bars = tuple(_index_bars(n=270))
+    last = bars[-1].date
+    flows = tuple(
+        InvestorFlowDay(
+            date=(datetime.datetime.strptime(last, "%Y%m%d").date()
+                  - datetime.timedelta(days=19 - i)).strftime("%Y%m%d"),
+            foreign_net=(1000.0 if i == 19 else 0.0),
+            inst_net=0.0,
+        )
+        for i in range(20)
+    )
+
+    class _BoardProvider:
+        provenance: ClassVar[dict[str, str]] = {"KOSPI": "kis", "KOSDAQ": "kis"}
+        blank_reasons: ClassVar[dict[str, str]] = {}
+
+        def get_index_bars(self, _board):
+            return bars
+
+        def get_investor_flow(self, _board):
+            return flows
+
+    result = refresh_market_context_cache_fallback(
+        tmp_path, board_context_provider=_BoardProvider(),
+    )
+
+    assert result["kospi"]["kr_flow_state"] == "foreign_accum"
+    assert result["kospi"]["flow_source"] == "kis"
+    assert result["kospi"]["flow_asof_session"] == datetime.datetime.strptime(
+        last, "%Y%m%d",
+    ).date().isoformat()
+    assert result["data_sources"]["investor_flow"] == (
+        "kis_market_investor(FHPTJ04040000)"
+    )
+    assert "flow:" in result["source_fingerprint"]
 
 
 def test_refresh_market_context_cache_fallback_below_min_bars_honest_none_state(tmp_path):

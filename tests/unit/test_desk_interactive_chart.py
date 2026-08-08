@@ -1,0 +1,102 @@
+from pathlib import Path
+
+_HTML = Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+
+
+def test_analysis_chart_uses_lightweight_charts_instead_of_static_canvas() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "lightweight-charts" in html
+    assert 'id="tvChart"' in html
+    assert 'id="cvChart"' not in html
+    assert "LightweightCharts.createChart" in html
+    assert "addCandlestickSeries" in html
+    assert "addHistogramSeries" in html
+    assert "handleScroll" in html and "handleScale" in html
+
+
+def test_analysis_chart_preserves_overlays_and_consumes_guarded_live_bars() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "assembleLevels" in html and "assemblePlan" in html and "assembleAvgLines" in html
+    assert "createPriceLine" in html
+    assert "/api/stock/chart/live" in html
+    assert ".update(" in html
+    assert "freshness==='LIVE'" in html
+    assert "complete" in html
+
+
+def test_each_minute_button_requests_its_exact_persisted_interval_and_revision() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "var dataTF=minuteTF(_chartTF)?_chartTF:'1d'" in html
+    assert "ms2.intraday_bar_revisions" in html
+    assert "intradayPins[_chartTF]" in html
+    assert "&interval='+encodeURIComponent(dataTF)" in html
+    assert "var merged=_lwcBaseCandles.slice()" in html
+    assert "_chartTF==='15m'?_lwcBaseCandles.slice():[]" not in html
+
+
+def test_chart_offers_one_five_fifteen_minute_and_visual_only_tradingview_reference() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    for token in ("['1m','1분']", "['5m','5분']", "['15m','15분']"):
+        assert token in html
+    assert "TradingView 참고" in html
+    assert "표시 전용" in html
+
+
+def test_selecting_a_stock_always_requests_a_fresh_analysis() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "function openAnalysis(code, skipAutoRefresh)" in html
+    assert "if(!skipAutoRefresh) requestAnalysis(code)" in html
+    assert "if(!an) requestAnalysis(code)" not in html
+    assert "최신 데이터 갱신 중" in html
+
+
+def test_analysis_polling_waits_for_the_exact_new_job_receipt() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "pollAnalysis(code, d.request_id, 0)" in html
+    assert "function pollAnalysis(code, requestId, tries)" in html
+    assert "jobs[i].request_id===requestId" in html
+    assert "job.status==='SUCCEEDED'" in html
+    assert "job.status==='FAILED'" in html
+    assert "latest.analysis_id===job.analysis_id" in html
+    assert "latest.revision===job.analysis_revision" not in html
+    assert "openAnalysis(code, true)" in html
+
+
+def test_quote_header_renders_only_active_session_and_latest_regular_close() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    for label in ("데이", "프리", "정규", "애프터", "전일 종가 대비", "전일 종가"):
+        assert label in html
+    assert "renderSessionQuoteLadder" not in html
+    assert "activeQuoteChangePct" in html
+    assert "quoteBasisClose" in html
+    head = html[html.index("function openAnalysis(code, skipAutoRefresh)"):]
+    head = head[:head.index("var actions=")]
+    assert "분석 시점" not in head
+    assert "ms.price" not in head
+    assert "전일 종가 미확보" in html
+
+
+def test_chart_prior_close_prefers_live_quote_over_stale_scan_key_levels() -> None:
+    """스캔 prior_close 는 스캔일 기준이라 헤더 전일종가와 어긋날 수 있다 — 라이브 시세 분모 우선."""
+    html = _HTML.read_text(encoding="utf-8")
+    start = html.index("function assembleLevels")
+    body = html[start:start + 3500]
+    assert "quoteBasisClose(q)" in body
+    assert "시세 전일종가" in body
+    # 전일 기준은 스캔 단독 경로가 아니라 공통 우선순위 블록에서 붙인다.
+    assert "lv(kl.prior_close,'전일종가'" not in body
+    assert "lv(priorClose,'전일종가'" in body
+
+
+def test_quote_header_refreshes_faster_than_marker_ttl() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "_quoteRefreshTimer" in html
+    assert "}, 5000);" in html
+    assert "}, 30000);" in html  # marker TTL renewal remains independent
+
+
+def test_live_chart_asof_is_replaced_not_appended_forever() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "_chartBaseAsOfText" in html
+    assert "asEl.textContent=_chartBaseAsOfText+' · WS '" in html
+    assert "asEl.textContent=(asEl.textContent||'')+' · WS '" not in html

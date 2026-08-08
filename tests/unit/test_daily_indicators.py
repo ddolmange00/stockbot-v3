@@ -1,9 +1,16 @@
 """Tests for pure ATR(14)/average-volume math (trade.shared.indicators.daily_indicators)."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
-from trade.shared.indicators import avg_volume, wilder_atr, wilder_rsi
+from trade.shared.indicators import (
+    avg_volume,
+    bollinger_bands,
+    simple_moving_average,
+    wilder_atr,
+    wilder_rsi,
+)
 
 
 @dataclass(frozen=True)
@@ -112,3 +119,44 @@ def test_wilder_rsi_fast_period_2():
     rsi2 = wilder_rsi(closes, period=2)
     assert rsi2 is not None
     assert rsi2 < 30.0
+
+
+def test_simple_moving_average_trailing_mean():
+    # Only the trailing `window` closes count; earlier ones are ignored.
+    assert simple_moving_average([1.0, 2.0, 3.0, 10.0, 20.0, 30.0], 3) == 20.0
+
+
+def test_simple_moving_average_insufficient_none():
+    assert simple_moving_average([1.0, 2.0], 3) is None
+
+
+def test_simple_moving_average_nonfinite_in_window_none():
+    assert simple_moving_average([1.0, 2.0, float("inf")], 3) is None
+
+
+def test_simple_moving_average_earlier_nonfinite_ignored():
+    # A non-finite close OUTSIDE the trailing window must not poison the result.
+    assert simple_moving_average([float("nan"), 4.0, 6.0], 2) == 5.0
+
+
+def test_bollinger_bands_known_value():
+    lower, mid, upper = bollinger_bands([2.0, 4.0, 6.0], window=3, num_std=2.0)
+    # mid = 4, population std = sqrt(8/3)
+    assert mid == 4.0
+    std = math.sqrt(8.0 / 3.0)
+    assert math.isclose(upper, 4.0 + 2.0 * std)
+    assert math.isclose(lower, 4.0 - 2.0 * std)
+    assert lower <= mid <= upper
+
+
+def test_bollinger_bands_flat_series_collapses_to_price():
+    # Zero variance -> all three bands equal the price (a real bound, not fabricated width).
+    assert bollinger_bands([5.0, 5.0, 5.0], window=3, num_std=2.0) == (5.0, 5.0, 5.0)
+
+
+def test_bollinger_bands_insufficient_none():
+    assert bollinger_bands([2.0, 4.0], window=3) is None
+
+
+def test_bollinger_bands_nonfinite_none():
+    assert bollinger_bands([2.0, 4.0, float("nan")], window=3) is None

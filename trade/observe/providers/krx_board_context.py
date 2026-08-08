@@ -4,33 +4,33 @@ Wires real inputs into ``build_market_context``'s board sub-states (trend / vola
 the previously dormant builder is driven live. Everything here is a SOFT cohort / provenance axis —
 zero ranking weight, no gate (flow/03 §0, trade-inert). Sources (SH-8.16, owner 2026-07-22 *"그것도
 kis로 바꿔"* — pykrx/MDC 로그인 스크래핑이 SH-8.5·SH-8.11 에서 코스닥을 통째로 결손시킨 그 시각
-KIS 는 정상 반환했다 → **KIS 1차 · KRX 폴백**):
+KIS 는 정상 반환했다 → **수급은 RD-8.9 이후 KIS 단일 소스**):
 
-- **index daily bars**: SH-8.11 이 이미 KIS 1차·KRX 폴백으로 백필해 디스크에 유지하는 지수 history
+- **index daily bars**: SH-8.11 이 이미 KIS 1차·KRX **Open API**(공식·인증키·pykrx 아님) 폴백으로
+  백필해 디스크에 유지하는 지수 history
   캐시(``index_history_cache_path(board)``·regime feed 가 warm 유지)를 **그대로 읽는다**(재fetch 0 —
   백필/재시도/폴백은 SH-8.11 소관, 여기서 재구현하지 않는다·이원화 0). ``cache_to_bars`` 로 시간
   오름차순 ``DailyBar`` 를 얻어 완료봉(<= anchor)만 남긴다.
-- **market investor flow**: KIS 시장 전체 순매수(``FHPTJ04040000``·``fetch_kis_market_investor_flow``)를
-  1차로, 빈 결과/실패면 board 단위로 pykrx ``get_market_trading_value_by_date``(``fetch_investor_flow``)
-  로 폴백한다. ⚠️ 단위가 다르다(KIS=순매수 **수량** / pykrx=순매수 **거래대금 원**) — 소비자
+- **market investor flow**: KIS 시장 전체 순매수(``FHPTJ04040000``·``fetch_kis_market_investor_flow``)
+  **단일 소스**. 구 pykrx ``get_market_trading_value_by_date`` board 폴백은 RD-8.9 에서 제거했다
+  (KRX 공지 2026-06-01 비공식 라이브러리 금지 — 폴백은 켜지는 순간이 위반이다). 소비자
   ``compute_kr_flow_state`` 는 20일 z-score(절대임계 없음·시리즈 내 상대크기만)로 state 를 가르므로
-  **한 board 시계열을 한 소스에서만** 채우면 state 는 불변이다. 두 소스를 한 시계열에 섞으면 스케일
-  점프로 오염되므로 **board 단위로만** 폴백한다(kis_market_investor_flow.py docstring).
+  한 board 시계열을 한 소스에서만 채우는 계약은 그대로다. 실패/빈 결과 = ``None`` + ``blank_reasons``
+  (정직 실패 — 대체 소스 없음).
 
 Discipline (mirrors KrxMarketBreadthProvider):
 - **look-ahead gate**: anchored to ``latest_completed_date``; the index series drops any bar newer than
   it and the flow window ends there (completed sessions only — no forming bar into the regime math).
 - **one call per board per kind**: lazy + cached for the scan's lifetime. Index bars are a cache READ
-  (no network); flow is ONE KIS call per board (≤300 rows arrive at once) with a KRX fallback call only
-  when KIS is empty.
+  (no network); flow is ONE KIS call per board (≤300 rows arrive at once).
 - **fail-soft, NOT silent**: any fetch raising / empty → ``None`` for that input (builder leaves the
   sub-state ``None``, honest). A board-context failure NEVER aborts the scan (원칙 G). But **레짐 사망을
-  조용히 통과시키지 않는다**(SH-8.16 req #1): 두 소스가 다 죽어 축을 못 만들면 그 사유를
+  조용히 통과시키지 않는다**(SH-8.16 req #1): 소스가 죽어 축을 못 만들면 그 사유를
   ``blank_reasons`` 에 남긴다(빈 껍데기가 아니라 "왜 비었는지"). 관측/테스트가 이를 읽는다.
 
 Pure-ish: no network at import; the index/flow fetch callables are injectable so unit tests run with no
 I/O. A shared read-only KIS quote client (계좌 필드 없음·주문 불가) drives the live flow fetcher — 가동
-중 러너와 같은 토큰/스로틀을 공유(새 클라이언트 생성 금지). 부재면 KRX 단독으로 강등(fail-soft).
+중 러너와 같은 토큰/스로틀을 공유(새 클라이언트 생성 금지). 부재면 flow 축 omit(대체 소스 없음).
 """
 from __future__ import annotations
 
@@ -38,7 +38,6 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 
 from trade.observe.providers.kis_market_investor_flow import fetch_kis_market_investor_flow
-from trade.observe.providers.krx_investor_flow import fetch_investor_flow
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
@@ -86,13 +85,12 @@ class KrxBoardContextProvider:
         state_dir=None,
         index_bars_fetch: IndexBarsFetch | None = None,
         kis_flow_fetch: FlowFetch | None = None,
-        krx_flow_fetch: FlowFetch | None = None,
     ) -> None:
         """latest_completed_date = YYYYMMDD of the most recent COMPLETED session (look-ahead anchor).
 
-        ``kis_client`` = 공유 read-only quote client(계좌 없음·주문 불가). 부재면 flow 는 KRX 단독.
+        ``kis_client`` = 공유 read-only quote client(계좌 없음·주문 불가). 부재면 flow 축 omit.
         ``state_dir`` = 지수 캐시 루트(미지정 = 기본 — regime feed 가 쓰는 경로와 동일).
-        ``index_bars_fetch``/``kis_flow_fetch``/``krx_flow_fetch`` 주입 시 네트워크·디스크 없이 테스트.
+        ``index_bars_fetch``/``kis_flow_fetch`` 주입 시 네트워크·디스크 없이 테스트.
         """
         if not (isinstance(latest_completed_date, str) and len(latest_completed_date) == 8
                 and latest_completed_date.isdigit()):
@@ -111,9 +109,6 @@ class KrxBoardContextProvider:
         self._kis_flow_fetch: FlowFetch = (
             kis_flow_fetch if kis_flow_fetch is not None else self._default_kis_flow_fetch
         )
-        self._krx_flow_fetch: FlowFetch = (
-            krx_flow_fetch if krx_flow_fetch is not None else _default_krx_flow_fetch
-        )
         self._index_cache: dict[str, Sequence[DailyBar] | None] = {}
         self._flow_cache: dict[str, Sequence[InvestorFlowDay] | None] = {}
         self._provenance: dict[str, str] = {}
@@ -122,7 +117,7 @@ class KrxBoardContextProvider:
     # ── observability (SH-8.16 req #1: 조용한 폴백 금지) ────────────────────────────────
     @property
     def provenance(self) -> dict[str, str]:
-        """``{board: "kis"|"krx"}`` — 이 스캔에서 각 board 수급이 실제로 어디서 왔는지."""
+        """``{board: "kis"}`` — 이 스캔에서 각 board 수급이 실제로 어디서 왔는지(현재 소스 1종)."""
         return dict(self._provenance)
 
     @property
@@ -184,7 +179,7 @@ class KrxBoardContextProvider:
         self._blank_reasons.pop(f"{board}_index", None)
         return completed
 
-    # ── investor flow (KIS 1차 · KRX 폴백 · board 단위 전환) ────────────────────────────
+    # ── investor flow (KIS 단일 소스 · board 단위) ─────────────────────────────────────
     def get_investor_flow(self, board: str) -> Sequence[InvestorFlowDay] | None:
         if board in self._flow_cache:
             return self._flow_cache[board]
@@ -202,21 +197,14 @@ class KrxBoardContextProvider:
             self._provenance[board] = "kis"
             self._blank_reasons.pop(f"{board}_flow", None)
             return kis_days
-        # KIS 빈 결과/실패 → board 단위로 KRX 폴백(시리즈 혼합 금지 — 단위가 달라 z-score 오염).
-        krx_days, krx_err = self._try_flow(self._krx_flow_fetch, board, start, end)
-        if krx_days:
-            self._provenance[board] = "krx"
-            self._blank_reasons.pop(f"{board}_flow", None)
-            log.debug("board_context: %s flow fell back to KRX", board)
-            return krx_days
+        # 폴백 없음(RD-8.9: pykrx board 폴백 제거) → 정직 실패. 축을 만들지 않고 사유를 남긴다.
         self._provenance.pop(board, None)
         self._blank_reasons[f"{board}_flow"] = (
-            f"KIS 빈 결과({kis_err or 'no rows'}) 이후 KRX 폴백도 빈 결과({krx_err or 'no rows'}) "
-            "— kr_flow sub-state omitted"
+            f"KIS 수급 빈 결과({kis_err or 'no rows'}) — 대체 소스 없음 · kr_flow sub-state omitted"
         )
         log.warning(
-            "board_context: %s investor flow empty on BOTH KIS and KRX@%s — kr_flow sub-state omitted",
-            board, self._latest,
+            "board_context: %s investor flow empty on KIS@%s (no fallback source) — "
+            "kr_flow sub-state omitted", board, self._latest,
         )
         return None
 
@@ -230,11 +218,6 @@ class KrxBoardContextProvider:
             return None, type(exc).__name__
         completed = tuple(d for d in days if d.date <= self._latest)
         return (completed if completed else None), None
-
-
-def _default_krx_flow_fetch(board: str, start: str, end: str) -> list[InvestorFlowDay]:
-    """pykrx 시장 전체 순매수(순매수 거래대금·원) — KIS 실패 시 board 단위 폴백. authed KRX 선행."""
-    return fetch_investor_flow(board, start, end)
 
 
 __all__ = ["KrxBoardContextProvider"]

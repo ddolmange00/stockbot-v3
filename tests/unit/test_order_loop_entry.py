@@ -831,6 +831,7 @@ def test_fill_on_next_tick_builds_managed_position(tmp_path):
     assert pos.current_stop < pos.entry_price   # W2: stop below the fill
     built = [fr for fr in r2.fill_rows if fr.symbol == TARGET and fr.built]
     assert len(built) == 1
+    assert pos.journal_trade_id == built[0].osm_order_id
     # tick 2 must NOT re-enter the now-managed symbol.
     assert TARGET not in r2.submissions
 

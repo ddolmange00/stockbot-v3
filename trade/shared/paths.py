@@ -13,58 +13,128 @@ env 오버라이드 관례: 이 모듈은 **기본 상대경로 상수 + 조립 
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Protocol
 
 __all__ = [
+    "ANALYSIS_JOBS_DIRNAME",
+    "BROKER_REPORTS_DIRNAME",
     "CANDIDATES_DIRNAME",
+    "CHART_SERIES_DIRNAME",
+    "COMPANY_ANALYSIS_DIRNAME",
     "CONTROL_REQUESTS_DIRNAME",
+    "CORE_BOOK_FILENAME",
+    "CORE_FILLS_FILENAME",
+    "CORE_REBALANCE_STATUS_FILENAME",
+    "CORE_SCREEN_DIRNAME",
+    "CORE_SCREEN_FORWARD_FILENAME",
     "DASHBOARD_CACHE_DIRNAME",
+    "DATA_INBOX_DIR",
+    "DATA_KNOWLEDGE_DIR",
     "DATA_LEARNING_DIR",
     "DATA_LEDGER_DIR",
     "DATA_OBSERVE_DIR",
     "DATA_ROOT",
     "DATA_STATE_DIR",
+    "DESK_LEDGER_DIR_ENV",
+    "DESK_STATE_DIR_ENV",
     "ENTRY_DENY_LOG_FILENAME",
     "ENTRY_PAUSE_FILENAME",
     "EOD_REVIEW_DIRNAME",
+    "EQUITY_CURVE_DIRNAME",
+    "EXTERNAL_BROKER_SNAPSHOT_FILENAME",
+    "EXTERNAL_BROKER_SYNC_RECEIPTS_DIRNAME",
+    "EXTERNAL_POSITION_ANNOTATIONS_FILENAME",
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
     "IMPROVEMENT_DIRNAME",
+    "INBOX_PROCESSED_DIRNAME",
+    "INBOX_REPORTS_DIRNAME",
     "INTAKE_SUMMARY_FILENAME",
     "KIS_SECTOR_MASTER_FILENAME",
     "KIS_SECTOR_NAMES_FILENAME",
+    "MANUAL_POSITIONS_FILENAME",
+    "MARKET_BRIEFS_DIRNAME",
     "MARKET_CONTEXT_FALLBACK_FILENAME",
     "MARKS_FILENAME",
     "MEASUREMENT_CANDIDATES_DIRNAME",
     "MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME",
     "MEASUREMENT_REJECT_RECORDS_DIRNAME",
     "MEASUREMENT_WATCHLIST_THESIS_DIRNAME",
+    "PORTFOLIO_ADMISSION_JOBS_DIRNAME",
+    "PORTFOLIO_EVENTS_FILENAME",
+    "PORTFOLIO_TARGETS_FILENAME",
+    "POSITION_ADVICE_DIRNAME",
+    "QUOTE_POLL_FILENAME",
+    "QUOTE_WATCH_DIRNAME",
     "REJECT_RECORDS_DIRNAME",
     "SCAN_MARKERS_DIRNAME",
     "SCAN_REQUESTS_DIRNAME",
+    "SCENARIO_EVALUATIONS_DIRNAME",
+    "SCENARIO_EVALUATION_JOBS_DIRNAME",
     "SCENARIO_QUEUE_FILENAME",
+    "SECTOR_FLOW_SNAPSHOT_FILENAME_TMPL",
     "SECTOR_RS_SNAPSHOT_FILENAME_TMPL",
+    "SHADOW_BOOK_FILENAME",
+    "STRATEGY_PROPOSALS_DIRNAME",
+    "SURFACE_COMMAND_RECEIPTS_DIRNAME",
     "SURFACE_SNAPSHOT_FILENAME",
+    "US_UNIVERSE_MASTER_FILENAME",
     "VERDICT_REPORTS_DIRNAME",
     "WATCHLIST_REQUESTS_DIRNAME",
     "WATCHLIST_STATE_FILENAME",
     "WATCHLIST_THESIS_DIRNAME",
     "WATCH_MARKS_FILENAME",
+    "analysis_job_path",
+    "analysis_jobs_dir",
+    "broker_report_path",
+    "broker_report_symbol_dir",
+    "broker_reports_dir",
     "candidates_dir",
+    "chart_series_dir",
+    "chart_series_path",
+    "chart_series_revision_dir",
+    "chart_series_revision_path",
+    "company_analysis_dir",
+    "company_analysis_path",
     "control_requests_dir",
+    "core_book_path",
+    "core_fills_path",
+    "core_rebalance_status_path",
+    "core_screen_deep_dir",
+    "core_screen_deep_snapshot_path",
+    "core_screen_dir",
+    "core_screen_forward_path",
+    "core_screen_snapshot_path",
     "dashboard_cache_dir",
     "entry_deny_log_path",
     "entry_pause_path",
     "eod_review_dir",
+    "equity_curve_dir",
+    "equity_curve_path",
+    "external_broker_snapshot_path",
+    "external_broker_sync_attempt_receipts_dir",
+    "external_broker_sync_event_receipts_dir",
+    "external_broker_sync_receipts_dir",
+    "external_position_annotations_path",
     "factor_snapshots_dir",
     "first5m_volume_dir",
     "improvement_dir",
+    "inbox_reports_dir",
+    "inbox_reports_processed_dir",
     "index_history_cache_path",
     "intake_summary_path",
     "kis_sector_master_cache_path",
     "kis_sector_names_cache_path",
+    "kis_value_master_cache_path",
+    "knowledge_dir",
+    "knowledge_item_path",
+    "knowledge_kind_dir",
     "krx_supply_short_cache_dir",
+    "live_chart_bars_path",
+    "manual_positions_path",
+    "market_briefs_dir",
     "market_context_fallback_path",
     "market_ohlcv_cache_dir",
     "marks_path",
@@ -72,13 +142,38 @@ __all__ = [
     "measurement_factor_snapshots_dir",
     "measurement_reject_records_dir",
     "measurement_watchlist_thesis_dir",
+    "portfolio_admission_job_path",
+    "portfolio_admission_jobs_dir",
+    "portfolio_events_path",
+    "portfolio_targets_path",
+    "position_advice_dir",
+    "position_advice_path",
+    "quote_poll_path",
+    "quote_watch_dir",
     "reject_records_dir",
+    "resolve_desk_ledger_dir",
+    "resolve_desk_state_dir",
+    "resolve_inbox_dir",
+    "resolve_knowledge_dir",
+    "resolve_learning_dir",
     "resolve_state_dir",
     "scan_markers_dir",
     "scan_requests_dir",
+    "scenario_evaluation_job_path",
+    "scenario_evaluation_jobs_dir",
+    "scenario_evaluation_path",
+    "scenario_evaluations_dir",
     "scenario_queue_path",
+    "sector_flow_snapshot_path",
     "sector_rs_snapshot_path",
+    "shadow_book_path",
+    "strategy_proposal_path",
+    "strategy_proposals_dir",
+    "surface_command_receipt_path",
+    "surface_command_receipts_dir",
     "surface_snapshot_path",
+    "us_cik_map_cache_path",
+    "us_universe_master_cache_path",
     "verdict_reports_dir",
     "watch_marks_path",
     "watchlist_path",
@@ -92,6 +187,14 @@ DATA_STATE_DIR = "data/state"        # 시나리오 큐·워치리스트·북 (�
 DATA_LEDGER_DIR = "data/ledger"      # 체결·포지션·realized 원장
 DATA_LEARNING_DIR = "data/learning"  # thesis·측정·forward 학습 저널
 DATA_OBSERVE_DIR = "data/observe"    # 스캔 산출·reject·factor 관측
+# owner 가 직접 넣는 **입력물** 루트(2026-08-05 증권사 리포트 인박스). 4계층과 성격이 다르다 —
+# state/ledger/learning/observe 는 전부 봇이 만든 산출물이고 여기 파일은 **사람이 넣은 원본 자산**
+# 이라 봇이 지우지 않는다(처리 후 ``processed/`` 로 이동만). 소비 산출물은 4계층(observe)에 쓴다.
+DATA_INBOX_DIR = "data/inbox"
+# KN-2 지식 베이스(축적된 금융 지식 — advisor 프롬프트 주입 재료). 4계층과 다른 자리인 이유:
+# 이것은 스캔 산출(observe)도 원장(ledger)도 아니고 **문서에서 파생돼 계속 쌓이는 참조 자산**이며,
+# 성장 시계열(KN-3 시각화)의 소스다. 계약 SSOT = trade/shared/contracts/knowledge_item.py.
+DATA_KNOWLEDGE_DIR = "data/knowledge"
 
 WATCHLIST_STATE_FILENAME = "watchlist.json"
 # 진입 전 시나리오 큐(crash-only 내부 영속). candidate 파일경계(shared/candidates/*.json)를 대체하는
@@ -101,17 +204,34 @@ SCENARIO_QUEUE_FILENAME = "scenario_queue.json"
 # 라이브 시세 마크맵(symbol→{price,at}). observe 루프가 매 패스 영속(fail-soft), surface_export 가 읽어
 # 시나리오/워치리스트 행에 current_price 조인 → 대시보드 표시. 봇 off 시 stale/부재 = 정직한 blank(원칙 A·D).
 MARKS_FILENAME = "marks.json"
+# QL(2026-08-05) 데스크 시세 폴 산출 + "보는 중" 마커. **러너의 marks.json 과 다른 파일**인 이유:
+# marks 는 러너 observe 루프가 매매 판단용으로 쌓는 값이고 이것은 **러너가 꺼져 있어도** 조회 화면이
+# 현재가를 보여주기 위해 워커가 만드는 표시용 산출이다(생산자·수명·소비자가 전부 다르다).
+QUOTE_POLL_FILENAME = "quote_poll.json"
+QUOTE_WATCH_DIRNAME = "quote_watch"
+LIVE_CHART_BARS_FILENAME = "live_chart_bars.json"
 
 # S6-A(D4) 운영표면 export 스냅샷. 러너가 durable 소스(워치리스트·시나리오 큐·포지션/성과·후보)에서
 # 주기적으로 1개 JSON 을 export 하고, 운영표면(대시보드/discord/telegram)이 이 파일만 직독한다 — 코어
 # 미기동(봇 off)에도 렌더. observe 산출 계층(data/observe/)에 두어 스캔 관측물과 동거(crypto
 # crypto_dashboard_state 패턴 = 코어가 주기 스냅샷 1개 export → 웹앱은 그 파일만 read).
 SURFACE_SNAPSHOT_FILENAME = "surface_snapshot.json"
+EXTERNAL_BROKER_SNAPSHOT_FILENAME = "external_broker_snapshot.json"
+EXTERNAL_BROKER_SYNC_RECEIPTS_DIRNAME = "external_broker_sync_receipts"
+EXTERNAL_POSITION_ANNOTATIONS_FILENAME = "external_position_annotations.json"
+# 운영자가 화면에서 직접 입력한 보유(평단·수량·선택 stop/target) 원장. symbol 키의 **로컬 lane**으로,
+# 브로커가 관측한 EXTERNAL_BROKER_SNAPSHOT(Toss position_id 체계)과 섞이지 않는다 — 여기 기록은
+# 사람이 타이핑한 값이고 체결 증거가 아니다. 소비 = 대응 판정(review_manual_position, 조언 전용).
+MANUAL_POSITIONS_FILENAME = "manual_positions.json"
+# 보유 종목 1건에 대한 로컬 LLM 조언 캐시(symbol 파일 1개·입력 지문이 같으면 재호출 0).
+# 조언은 ADVISORY_ONLY 이고 주문 경로가 읽지 않는다 — 표시·기록 전용 산출물이라 state 계층에 둔다.
+POSITION_ADVICE_DIRNAME = "position_advice"
 
 # 섹터 RS 스냅샷(대시보드 섹터 우세 보드). 스캐너가 매 스캔 이미 계산하고 버리던 per-sector RS 맵
 # (trade/shared/quant/sector_rs.py)을 producer-측에서 영속 — 표면은 읽기만(재계산 0). surface_snapshot 동거.
 # 파일명은 market 네임스페이스(검수 L1 — KR/US 스캔이 같은 observe 루트를 쓸 때 last-writer-wins 차단).
 SECTOR_RS_SNAPSHOT_FILENAME_TMPL = "sector_rs_snapshot_{market}.json"
+SECTOR_FLOW_SNAPSHOT_FILENAME_TMPL = "sector_flow_snapshot_{market}.json"
 
 # W6-S4 후보→시나리오 전환 요약(scenario_intake_summary.v1). scenario_intake 가 매 스캔 산출하던 전환
 # 퍼널(후보 수·시나리오 적재 수·skip 사유 분포·entry2 소스 분포)을 로그로만 emit 하던 것을 durable 로도
@@ -142,14 +262,42 @@ SCAN_MARKERS_DIRNAME = "scan_markers"
 
 # ── data/observe/ 서브디렉토리 (스캔 산출·관측물) ──────────────────────────────
 CANDIDATES_DIRNAME = "candidates"                # candidate.v1 파일(스캔 상위 후보·표면 export 소스)
+ANALYSIS_JOBS_DIRNAME = "analysis_jobs"          # Desk ANALYZE_SYMBOL request + terminal receipt
+# KP-3b 편입/제거 요청 + terminal receipt(analysis_jobs 형제). 데스크는 이 마커만 쓰고 목표 원장
+# (data/ledger/<mode>/)에는 절대 쓰지 않는다 — 원장 쓰기는 worker 단일 writer 소관(2-writer TOCTOU 차단).
+PORTFOLIO_ADMISSION_JOBS_DIRNAME = "portfolio_admission_jobs"
+CHART_SERIES_DIRNAME = "chart_series"            # 판단에 사용한 symbol별 typed OHLCV 최신 revision
+SURFACE_COMMAND_RECEIPTS_DIRNAME = "surface_command_receipts"
+SCENARIO_EVALUATIONS_DIRNAME = "scenario_evaluations"
+SCENARIO_EVALUATION_JOBS_DIRNAME = "scenario_evaluation_jobs"
+MARKET_BRIEFS_DIRNAME = "market_briefs"
+COMPANY_ANALYSIS_DIRNAME = "company_analysis"    # symbol별 immutable CompanyAnalysis 최신 revision
 REJECT_RECORDS_DIRNAME = "reject_records"        # 거래 코호트 reject jsonl(forward-IC substrate)
 FACTOR_SNAPSHOTS_DIRNAME = "factor_snapshots"    # 거래 코호트 per-factor 스냅샷 jsonl
 FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL warm-up)
 DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시(ticker 한글명 등)
+CORE_SCREEN_DIRNAME = "core_screen"              # SC-2 횡단면 core 편입 후보 스크린(per-date 스냅샷)
+CORE_SCREEN_DEEP_DIRNAME = "core_screen_deep"    # SC-3 2층 DART 정본 재무 심화(per-date 스냅샷)
 MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 캐시(RS/factor 백엔드)
 KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
+# 증권사 리포트 처리 결과(2026-08-05). ``broker_reports/<종목코드|UNMATCHED>/<파일sha256>.json`` —
+# 계약 SSOT = trade/shared/contracts/broker_report.py. 스캔 산출과 같은 관측 계층에 두는 이유:
+# 사람이 넣은 **원본**은 인박스(data/inbox/)에 남고, 여기 있는 것은 봇이 뽑아낸 파생 관측물이다.
+BROKER_REPORTS_DIRNAME = "broker_reports"
+# KN-1 전략 제안(외부 자료에서 추출한 매매 전략 후보). **원장이 아니라 제안 기록**이라 목표·체결
+# 원장의 단일 writer 규율 밖이다 — 워커는 새 파일을 만들기만 하고(해시 이름 = 중복 생성 0), 데스크는
+# 이미 있는 파일의 status 만 바꾼다(같은 필드를 두 프로세스가 쓰지 않는다).
+# 계약 SSOT = trade/shared/contracts/strategy_proposal.py.
+STRATEGY_PROPOSALS_DIRNAME = "strategy_proposals"
 KIS_SECTOR_MASTER_FILENAME = "kis_sector_master.json"  # SH-8.15 종목→업종코드(KIS 마스터·일 캐시)
 KIS_SECTOR_NAMES_FILENAME = "kis_sector_names.json"    # SH-8.15 업종코드→한글명(KIS TR 스윕·일 캐시)
+KIS_VALUE_MASTER_FILENAME = "kis_value_master.json"    # SC-1② 전 유니버스 밸류(같은 마스터 zip 파생)
+US_UNIVERSE_MASTER_FILENAME = "us_universe_master.json"  # SU-1 미장 티커→회사명(NASDAQ 심볼 디렉터리)
+US_CIK_MAP_FILENAME = "us_cik_map.json"  # SU-3 미장 티커→SEC CIK(company_tickers.json 파생·일 캐시)
+
+# ── data/inbox/ 서브디렉토리 (owner 가 직접 넣는 원본 자산) ────────────────────
+INBOX_REPORTS_DIRNAME = "reports"        # 증권사 리포트 PDF 를 드롭하는 자리(데스크 업로드도 여기)
+INBOX_PROCESSED_DIRNAME = "processed"    # 처리 끝난 원본. **삭제하지 않는다** — owner 자산이다.
 
 # ── data/learning/ 서브디렉토리 (thesis·측정·forward 학습) ─────────────────────
 WATCHLIST_THESIS_DIRNAME = "watchlist_thesis"                        # durable 워치리스트 thesis 층(스캐너-private)
@@ -160,6 +308,30 @@ MEASUREMENT_WATCHLIST_THESIS_DIRNAME = "measurement_watchlist_thesis"  # 측정 
 VERDICT_REPORTS_DIRNAME = "verdict_reports"                        # EOD forward-measurement 리포트(over-filter/tag-lift)
 IMPROVEMENT_DIRNAME = "improvement"                                # improvement_loop promotion 기록(DSR/PBO 캘리브 증거)
 EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장마감 로컬 LLM 매매 회고 브리핑(dated)
+EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
+CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
+
+# ShadowBook D7 영속 파일명. **writer SSOT = ``trade/infra/runtime/shadow_lifecycle._BOOK_FILENAME``**
+# 이고 이 상수는 그 파일을 읽는 소비자(자본곡선 producer 등)가 경로를 조립하기 위한 리졸버다 —
+# 값이 갈리면 ``tests/unit/test_equity_curve.py`` 의 drift lock 이 잡는다(구 사본:
+# surface_export.SHADOW_BOOK_FILENAME · dashboard.shadow_perf_reader._SHADOW_BOOK_FILENAME).
+SHADOW_BOOK_FILENAME = "shadow_book.json"
+
+# KP-2b 포트폴리오 목표 원장(mode 파티션 = data/ledger/<mode>/). 저널이 SSOT 이고 targets 스냅샷은
+# 그 파생 투영이다 — 계약·판독기 SSOT = trade/shared/contracts/portfolio_ledger.py.
+PORTFOLIO_TARGETS_FILENAME = "portfolio_targets.json"
+PORTFOLIO_EVENTS_FILENAME = "portfolio_events.jsonl"
+
+# KP-3d core 전용 체결 원장(같은 mode 파티션). ``core_fills.jsonl`` 이 append-only SSOT 이고
+# ``core_book.json`` 은 그것을 재생한 파생 스냅샷이다(portfolio_events↔portfolio_targets 와 같은 관계).
+# **shadow book 과 별도 원장인 이유**: ``Position`` 계약은 stop 을 필수로 요구하는데(trade/manage/
+# models.py) 설계 §KP ⑦ 은 core 종목별 스탑을 금지한다(Kaminski-Lo) — 계약이 양립하지 않는다.
+# 계약·판독기 SSOT = trade/shared/contracts/core_book.py.
+CORE_FILLS_FILENAME = "core_fills.jsonl"
+CORE_BOOK_FILENAME = "core_book.json"
+# core 리밸런스 1회 실행 영수증(마지막 plan·노출 거버너·집행/스킵 사유). 원장이 아니라 **관측**이라
+# 소비자(데스크)가 "오늘 왜 샀나/왜 안 샀나"를 읽는 자리다 — 값 판정에 쓰지 않는다.
+CORE_REBALANCE_STATUS_FILENAME = "core_rebalance_status.json"
 
 
 class _SettingsGet(Protocol):
@@ -179,6 +351,16 @@ def resolve_state_dir(settings: _SettingsGet) -> Path:
     return Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR)
 
 
+def resolve_learning_dir(settings: _SettingsGet) -> Path:
+    """env ``DATA_LEARNING_DIR`` 오버라이드를 계층 루트 :data:`DATA_LEARNING_DIR` 로 해석(SSOT 헬퍼).
+
+    :func:`resolve_state_dir`·:func:`resolve_observe_dir` 와 동일 계약 — 빈문자/None → 기본 상수
+    (cwd-상대 ``Path("")`` split-brain 차단). 자본곡선 원장의 writer(러너 훅)와 reader(레이스 보드)가
+    같은 해석을 쓰도록 이 함수가 유일 지점이다.
+    """
+    return Path(settings.get("DATA_LEARNING_DIR", DATA_LEARNING_DIR) or DATA_LEARNING_DIR)
+
+
 def resolve_observe_dir(settings: _SettingsGet) -> Path:
     """env ``DATA_OBSERVE_DIR`` 오버라이드를 계층 루트 :data:`DATA_OBSERVE_DIR` 로 해석(SSOT 헬퍼).
 
@@ -188,6 +370,25 @@ def resolve_observe_dir(settings: _SettingsGet) -> Path:
     났다 — env 해석은 이 함수가 유일 지점이며 소비처는 리터럴 재해석하지 않는다.
     """
     return Path(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR)
+
+
+# 데스크 계열 프로세스(대시보드·분석/편입 워커)가 쓰는 env 키. 코어의 ``DATA_*`` 키와 **다른**
+# 네임스페이스라 한 자리에 모은다 — 두 프로세스가 각자 리터럴로 읽으면 한쪽만 오버라이드를 적용해
+# 서로 다른 원장을 본다(워커가 쓴 목표를 데스크가 못 읽는 split-brain). KP-3b 에서 실제로 그 위험이
+# 생겼다: 데스크가 job 을 쓰고 워커가 그것을 읽어 원장에 적용하므로 **두 프로세스의 경로가 같아야만**
+# 기능이 성립한다(계약 테스트 = tests/unit/test_portfolio_admission_jobs.py 의 경로 정합 절).
+DESK_STATE_DIR_ENV = "DASHBOARD_STATE_DIR"
+DESK_LEDGER_DIR_ENV = "DASHBOARD_LOG_DIR"
+
+
+def resolve_desk_state_dir(settings: _SettingsGet) -> Path:
+    """데스크 계열 state 루트(``DASHBOARD_STATE_DIR`` → 기본 :data:`DATA_STATE_DIR`)."""
+    return Path(settings.get(DESK_STATE_DIR_ENV, DATA_STATE_DIR) or DATA_STATE_DIR)
+
+
+def resolve_desk_ledger_dir(settings: _SettingsGet) -> Path:
+    """데스크 계열 ledger 루트(``DASHBOARD_LOG_DIR`` → 기본 :data:`DATA_LEDGER_DIR`)."""
+    return Path(settings.get(DESK_LEDGER_DIR_ENV, DATA_LEDGER_DIR) or DATA_LEDGER_DIR)
 
 
 def _under(root: str | Path | None, default_const: str, subdir: str) -> Path:
@@ -205,9 +406,309 @@ def scan_markers_dir(state_dir: str | Path | None = None) -> Path:
     return _under(state_dir, DATA_STATE_DIR, SCAN_MARKERS_DIRNAME)
 
 
+def external_broker_snapshot_path(state_dir: str | Path | None = None) -> Path:
+    """Credential-isolated Toss producer output consumed by read-only surfaces."""
+    return _under(state_dir, DATA_STATE_DIR, EXTERNAL_BROKER_SNAPSHOT_FILENAME)
+
+
+def external_broker_sync_receipts_dir(ledger_dir: str | Path | None = None) -> Path:
+    return _under(ledger_dir, DATA_LEDGER_DIR, EXTERNAL_BROKER_SYNC_RECEIPTS_DIRNAME)
+
+
+def external_broker_sync_event_receipts_dir(ledger_dir: str | Path | None = None) -> Path:
+    return external_broker_sync_receipts_dir(ledger_dir) / "events"
+
+
+def external_broker_sync_attempt_receipts_dir(ledger_dir: str | Path | None = None) -> Path:
+    return external_broker_sync_receipts_dir(ledger_dir) / "attempts"
+
+
+def external_position_annotations_path(state_dir: str | Path | None = None) -> Path:
+    """Operator-authored thesis/levels for advisory-only external position review."""
+    return _under(state_dir, DATA_STATE_DIR, EXTERNAL_POSITION_ANNOTATIONS_FILENAME)
+
+
+def manual_positions_path(state_dir: str | Path | None = None) -> Path:
+    """Operator-typed holdings (평단·수량) keyed by symbol; never a broker execution record."""
+    return _under(state_dir, DATA_STATE_DIR, MANUAL_POSITIONS_FILENAME)
+
+
+def position_advice_dir(state_dir: str | Path | None = None) -> Path:
+    """보유 종목 LLM 조언 캐시 디렉토리(symbol 당 파일 1개)."""
+    return _under(state_dir, DATA_STATE_DIR, POSITION_ADVICE_DIRNAME)
+
+
+def position_advice_path(state_dir: str | Path | None, symbol: str) -> Path:
+    """Return traversal-safe ``position_advice/<SYMBOL>.json``(대문자 정규화 = 저장소 키와 동일)."""
+    normalized = str(symbol).strip().upper()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", normalized) is None:
+        raise ValueError(f"unsafe position advice symbol: {symbol!r}")
+    return position_advice_dir(state_dir) / f"{normalized}.json"
+
+
 def candidates_dir(observe_dir: str | Path | None = None) -> Path:
     """스캔 candidate.v1 산출 디렉토리(``data/observe/candidates``). observe_dir 미지정 시 기본."""
     return _under(observe_dir, DATA_OBSERVE_DIR, CANDIDATES_DIRNAME)
+
+
+def resolve_inbox_dir(settings: _SettingsGet) -> Path:
+    """env ``DATA_INBOX_DIR`` 오버라이드를 :data:`DATA_INBOX_DIR` 로 해석(SSOT 헬퍼).
+
+    인박스는 **두 프로세스가 반대 방향으로** 쓰는 유일한 자리다 — 데스크가 업로드를 넣고(write)
+    분석 워커가 그것을 빼 간다(drain). 둘이 각자 리터럴을 들면 업로드한 PDF 를 워커가 영영 못 봐
+    "업로드했는데 아무 일도 안 일어남"이 된다(KP-3b job 경로와 같은 계열의 split-brain).
+    """
+    return Path(settings.get("DATA_INBOX_DIR", DATA_INBOX_DIR) or DATA_INBOX_DIR)
+
+
+def inbox_reports_dir(inbox_dir: str | Path | None = None) -> Path:
+    """증권사 리포트 PDF 드롭 디렉토리(``data/inbox/reports``)."""
+    return _under(inbox_dir, DATA_INBOX_DIR, INBOX_REPORTS_DIRNAME)
+
+
+def inbox_reports_processed_dir(inbox_dir: str | Path | None = None) -> Path:
+    """처리 끝난 원 PDF 보관 디렉토리(``data/inbox/reports/processed``).
+
+    드레인은 :func:`inbox_reports_dir` 를 **비재귀**로 훑으므로 이 하위 디렉토리는 재처리되지 않는다.
+    """
+    return inbox_reports_dir(inbox_dir) / INBOX_PROCESSED_DIRNAME
+
+
+def broker_reports_dir(observe_dir: str | Path | None = None) -> Path:
+    """증권사 리포트 처리 결과 루트(``data/observe/broker_reports``)."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, BROKER_REPORTS_DIRNAME)
+
+
+def broker_report_symbol_dir(
+    observe_dir: str | Path | None, storage_symbol: str,
+) -> Path:
+    """Return traversal-safe ``broker_reports/<6자리코드|UNMATCHED>``."""
+    normalized = str(storage_symbol).strip().upper()
+    if re.fullmatch(r"\d{6}|UNMATCHED", normalized) is None:
+        raise ValueError(f"unsafe broker report symbol dir: {storage_symbol!r}")
+    return broker_reports_dir(observe_dir) / normalized
+
+
+def broker_report_path(
+    observe_dir: str | Path | None, storage_symbol: str, file_sha256: str,
+) -> Path:
+    """Return traversal-safe ``broker_reports/<symbol|UNMATCHED>/<sha256>.json``.
+
+    파일명이 내용 해시라 같은 PDF 를 다시 드롭해도 같은 자리에 떨어진다(디듀프 키 = 저장 키).
+    """
+    digest = str(file_sha256).strip().lower()
+    if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise ValueError(f"unsafe broker report digest: {file_sha256!r}")
+    return broker_report_symbol_dir(observe_dir, storage_symbol) / f"{digest}.json"
+
+
+def resolve_knowledge_dir(settings: _SettingsGet) -> Path:
+    """env ``DATA_KNOWLEDGE_DIR`` 오버라이드를 :data:`DATA_KNOWLEDGE_DIR` 로 해석(SSOT 헬퍼).
+
+    지식은 **두 프로세스가 함께 본다** — 워커가 쓰고(리포트/제안 처리 시), 러너의 해석 브리핑과
+    데스크의 조언·현황 카드가 읽는다. 해석기가 갈리면 "쌓았는데 판단에 안 들어가는" 상태가 된다.
+    """
+    return Path(settings.get("DATA_KNOWLEDGE_DIR", DATA_KNOWLEDGE_DIR) or DATA_KNOWLEDGE_DIR)
+
+
+def knowledge_dir(knowledge_root: str | Path | None = None) -> Path:
+    """지식 베이스 루트(``data/knowledge``)."""
+    return Path(knowledge_root) if knowledge_root is not None else Path(DATA_KNOWLEDGE_DIR)
+
+
+def knowledge_kind_dir(knowledge_root: str | Path | None, kind: str) -> Path:
+    """Return traversal-safe ``knowledge/<KIND>``(대문자 라틴+밑줄만)."""
+    normalized = str(kind).strip().upper()
+    if re.fullmatch(r"[A-Z_]{3,32}", normalized) is None:
+        raise ValueError(f"unsafe knowledge kind: {kind!r}")
+    return knowledge_dir(knowledge_root) / normalized
+
+
+def knowledge_item_path(
+    knowledge_root: str | Path | None, kind: str, item_id: str,
+) -> Path:
+    """Return traversal-safe ``knowledge/<KIND>/<item_id>.json``(id = hex 해시)."""
+    normalized = str(item_id).strip().lower()
+    if re.fullmatch(r"[0-9a-f]{16,64}", normalized) is None:
+        raise ValueError(f"unsafe knowledge item id: {item_id!r}")
+    return knowledge_kind_dir(knowledge_root, kind) / f"{normalized}.json"
+
+
+def quote_poll_path(state_dir: str | Path | None = None) -> Path:
+    """데스크 시세 폴 산출(``data/state/quote_poll.json``)."""
+    return _under(state_dir, DATA_STATE_DIR, QUOTE_POLL_FILENAME)
+
+
+def quote_watch_dir(state_dir: str | Path | None = None) -> Path:
+    """"보는 중" 마커 디렉토리(``data/state/quote_watch``) — 데스크가 쓰고 워커가 읽는다."""
+    return _under(state_dir, DATA_STATE_DIR, QUOTE_WATCH_DIRNAME)
+
+
+def live_chart_bars_path(state_dir: str | Path | None = None) -> Path:
+    """분석 워커가 쓰고 keyless 데스크가 읽는 KR/US 실시간 1분봉 스냅샷."""
+    return _under(state_dir, DATA_STATE_DIR, LIVE_CHART_BARS_FILENAME)
+
+
+def strategy_proposals_dir(observe_dir: str | Path | None = None) -> Path:
+    """KN-1 전략 제안 디렉토리(``data/observe/strategy_proposals``)."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, STRATEGY_PROPOSALS_DIRNAME)
+
+
+def strategy_proposal_path(observe_dir: str | Path | None, proposal_id: str) -> Path:
+    """Return traversal-safe ``strategy_proposals/<proposal_id>.json``(id = hex 해시)."""
+    normalized = str(proposal_id).strip().lower()
+    if re.fullmatch(r"[0-9a-f]{16,64}", normalized) is None:
+        raise ValueError(f"unsafe strategy proposal id: {proposal_id!r}")
+    return strategy_proposals_dir(observe_dir) / f"{normalized}.json"
+
+
+def analysis_jobs_dir(state_dir: str | Path | None = None) -> Path:
+    """Typed ANALYZE_SYMBOL request/receipt jobs owned by the external analysis worker."""
+    return _under(state_dir, DATA_STATE_DIR, ANALYSIS_JOBS_DIRNAME)
+
+
+def analysis_job_path(state_dir: str | Path | None, request_id: str) -> Path:
+    """Return traversal-safe ``analysis_jobs/<request_id>.json``."""
+    normalized = str(request_id).strip()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", normalized) is None:
+        raise ValueError(f"unsafe analysis request_id: {request_id!r}")
+    return analysis_jobs_dir(state_dir) / f"{normalized}.json"
+
+
+def portfolio_admission_jobs_dir(state_dir: str | Path | None = None) -> Path:
+    """KP-3b 편입/제거 job 디렉토리(:func:`analysis_jobs_dir` 형제 · state 계층).
+
+    job 은 **요청 마커**라 러너 내부 상태(state)에 살고, 그 job 이 적용한 결과(목표 스냅샷·사건
+    저널)는 원장 계층(``data/ledger/<mode>/``)에 산다 — 요청과 원장을 같은 자리에 두면 어느 쪽이
+    사실인지 흐려진다.
+    """
+    return _under(state_dir, DATA_STATE_DIR, PORTFOLIO_ADMISSION_JOBS_DIRNAME)
+
+
+def portfolio_admission_job_path(state_dir: str | Path | None, request_id: str) -> Path:
+    """Return traversal-safe ``portfolio_admission_jobs/<request_id>.json``."""
+    normalized = str(request_id).strip()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", normalized) is None:
+        raise ValueError(f"unsafe portfolio admission request_id: {request_id!r}")
+    return portfolio_admission_jobs_dir(state_dir) / f"{normalized}.json"
+
+
+def chart_series_dir(observe_dir: str | Path | None = None) -> Path:
+    """종목별 ChartSeries 최신 revision 디렉토리."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, CHART_SERIES_DIRNAME)
+
+
+def surface_command_receipts_dir(state_dir: str | Path | None = None) -> Path:
+    """Desk command request/terminal receipt ledger directory."""
+    return _under(state_dir, DATA_STATE_DIR, SURFACE_COMMAND_RECEIPTS_DIRNAME)
+
+
+def scenario_evaluations_dir(state_dir: str | Path | None = None) -> Path:
+    """Operator-created scenario evaluation requests; never order requests."""
+    return _under(state_dir, DATA_STATE_DIR, SCENARIO_EVALUATIONS_DIRNAME)
+
+
+def scenario_evaluation_path(state_dir: str | Path | None, request_id: str) -> Path:
+    """Return traversal-safe ``scenario_evaluations/<request_id>.json``."""
+    normalized = str(request_id).strip()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", normalized) is None:
+        raise ValueError(f"unsafe scenario evaluation request_id: {request_id!r}")
+    return scenario_evaluations_dir(state_dir) / f"{normalized}.json"
+
+
+def scenario_evaluation_jobs_dir(state_dir: str | Path | None = None) -> Path:
+    """Explicit EVALUATE_SCENARIOS request and terminal receipt directory."""
+    return _under(state_dir, DATA_STATE_DIR, SCENARIO_EVALUATION_JOBS_DIRNAME)
+
+
+def scenario_evaluation_job_path(state_dir: str | Path | None, request_id: str) -> Path:
+    """Return traversal-safe ``scenario_evaluation_jobs/<request_id>.json``."""
+    normalized = str(request_id).strip()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", normalized) is None:
+        raise ValueError(f"unsafe scenario evaluation job request_id: {request_id!r}")
+    return scenario_evaluation_jobs_dir(state_dir) / f"{normalized}.json"
+
+
+def market_briefs_dir(state_dir: str | Path | None = None) -> Path:
+    """Immutable PREMARKET/INTRADAY/POSTMARKET brief documents."""
+    return _under(state_dir, DATA_STATE_DIR, MARKET_BRIEFS_DIRNAME)
+
+
+def surface_command_receipt_path(
+    state_dir: str | Path | None,
+    request_id: str,
+) -> Path:
+    """Return traversal-safe ``surface_command_receipts/<request_id>.json``."""
+    normalized = str(request_id).strip()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", normalized) is None:
+        raise ValueError(f"unsafe surface request_id: {request_id!r}")
+    return surface_command_receipts_dir(state_dir) / f"{normalized}.json"
+
+
+def chart_series_revision_dir(observe_dir: str | Path | None = None) -> Path:
+    """후보·시나리오·포지션이 pin한 ChartSeries 불변 revision 디렉토리."""
+    return chart_series_dir(observe_dir) / "by_id"
+
+
+def chart_series_revision_path(
+    observe_dir: str | Path | None,
+    bar_set_id: str,
+) -> Path:
+    """Return a traversal-safe immutable ``by_id/<bar_set_id>.json`` path."""
+    normalized_id = str(bar_set_id).strip()
+    if (
+        not normalized_id.startswith("bars_")
+        or re.fullmatch(r"bars_[A-Fa-f0-9]{24}", normalized_id) is None
+    ):
+        raise ValueError(f"unsafe chart bar_set_id: {bar_set_id!r}")
+    return chart_series_revision_dir(observe_dir) / f"{normalized_id}.json"
+
+
+def chart_series_path(
+    observe_dir: str | Path | None,
+    market: str,
+    symbol: str,
+    interval: str,
+) -> Path:
+    """Return a traversal-safe ``<market>_<symbol>_<interval>.json`` chart path."""
+    normalized_market = str(market).upper()
+    normalized_symbol = str(symbol).strip()
+    normalized_interval = str(interval).strip()
+    if normalized_market not in {"KR", "US", "CRYPTO"}:
+        raise ValueError(f"unsupported chart market: {market!r}")
+    for value, name in ((normalized_symbol, "symbol"), (normalized_interval, "interval")):
+        if (
+            not value or value.startswith(".")
+            or re.fullmatch(r"[A-Za-z0-9_-]+", value) is None
+        ):
+            raise ValueError(f"unsafe chart {name}: {value!r}")
+    return chart_series_dir(observe_dir) / (
+        f"{normalized_market}_{normalized_symbol}_{normalized_interval}.json"
+    )
+
+
+def company_analysis_dir(observe_dir: str | Path | None = None) -> Path:
+    """종목별 CompanyAnalysis 최신 revision 디렉토리."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, COMPANY_ANALYSIS_DIRNAME)
+
+
+def company_analysis_path(
+    observe_dir: str | Path | None,
+    market: str,
+    symbol: str,
+) -> Path:
+    """Return a traversal-safe ``<market>_<symbol>.json`` analysis path."""
+    normalized_market = str(market).upper()
+    normalized_symbol = str(symbol).strip()
+    if normalized_market not in {"KR", "US", "CRYPTO"}:
+        raise ValueError(f"unsupported analysis market: {market!r}")
+    if (
+        not normalized_symbol
+        or normalized_symbol.startswith(".")
+        or re.fullmatch(r"[A-Za-z0-9._-]+", normalized_symbol) is None
+    ):
+        raise ValueError(f"unsafe analysis symbol: {symbol!r}")
+    return company_analysis_dir(observe_dir) / f"{normalized_market}_{normalized_symbol}.json"
 
 
 def reject_records_dir(observe_dir: str | Path | None = None) -> Path:
@@ -237,6 +738,58 @@ def first5m_volume_dir(observe_dir: str | Path | None = None) -> Path:
 def dashboard_cache_dir(observe_dir: str | Path | None = None) -> Path:
     """대시보드 런타임 캐시 디렉토리(``data/observe/dashboard_cache``). observe_dir 미지정 시 기본."""
     return _under(observe_dir, DATA_OBSERVE_DIR, DASHBOARD_CACHE_DIRNAME)
+
+
+def core_screen_dir(observe_dir: str | Path | None = None) -> Path:
+    """SC-2 횡단면 core 편입 후보 스크린 디렉토리(``data/observe/core_screen``). 미지정 시 기본.
+
+    per-date 스냅샷(:func:`core_screen_snapshot_path`)이 쌓이는 자리다 — 하루치를 덮어쓰지 않고
+    날짜별로 남기는 이유는 forward 측정(``core_screen_forward``)이 **과거 등재일**을 판정 기준으로
+    쓰기 때문이다(스냅샷을 지우면 그날의 forward 근거가 함께 사라진다).
+    """
+    return _under(observe_dir, DATA_OBSERVE_DIR, CORE_SCREEN_DIRNAME)
+
+
+def core_screen_snapshot_path(
+    observe_dir: str | Path | None = None, *, market: str = "KR", trading_date: str
+) -> Path:
+    """per-date core 스크린 스냅샷 경로(``<observe>/core_screen/<market>_<YYYY-MM-DD>.json``).
+
+    파일명 규약은 candidate/verdict 산출물(``KR_<date>``)과 같다 — 날짜 정렬이 곧 파일 정렬이라
+    최신본 선택이 glob+sort 로 끝난다.
+    """
+    return core_screen_dir(observe_dir) / f"{market}_{trading_date}.json"
+
+
+def core_screen_deep_dir(observe_dir: str | Path | None = None) -> Path:
+    """SC-3 2층 심화 스냅샷 디렉토리(``data/observe/core_screen_deep``). 미지정 시 계층 기본.
+
+    1층(:func:`core_screen_dir`)과 **같은 계층에 나란히** 둔다 — 2층은 1층 스냅샷을 덮어쓰지 않고
+    그날의 상위 N 만 DART 정본 재무로 다시 잰 별도 산출물이라, 두 파일을 같은 거래일 키로 짝지어
+    읽는다(소비자 = 데스크 카드·forward 측정). 1층 파일이 그대로 남아 있어야 "정본화 전후"가
+    화면에서 대조된다.
+    """
+    return _under(observe_dir, DATA_OBSERVE_DIR, CORE_SCREEN_DEEP_DIRNAME)
+
+
+def core_screen_deep_snapshot_path(
+    observe_dir: str | Path | None = None, *, market: str = "KR", trading_date: str
+) -> Path:
+    """per-date 2층 심화 스냅샷 경로(``<observe>/core_screen_deep/<market>_<YYYY-MM-DD>.json``).
+
+    파일명 규약을 1층과 동일하게 두는 이유 = 같은 거래일 키로 두 층을 짝지어 판독하기 위해서다.
+    """
+    return core_screen_deep_dir(observe_dir) / f"{market}_{trading_date}.json"
+
+
+def core_screen_forward_path(learning_dir: str | Path | None = None) -> Path:
+    """SC-2 core 스크린 forward 측정 리포트 경로(``data/learning/core_screen_forward.json``).
+
+    측정물이라 observe 가 아니라 learning 계층이다(verdict_reports 형제). 파일 하나에 전 등재일의
+    판정을 모아 두는 이유는 이 리포트가 **스냅샷 + 일봉 캐시에서 전량 재생되는 파생물**이기
+    때문이다 — 원장이 아니므로 매 실행에서 통째로 다시 쓰는 것이 안전하다(부분 상태 없음).
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, CORE_SCREEN_FORWARD_FILENAME)
 
 
 def watchlist_thesis_dir(learning_dir: str | Path | None = None) -> Path:
@@ -272,6 +825,96 @@ def verdict_reports_dir(learning_dir: str | Path | None = None) -> Path:
 def improvement_dir(learning_dir: str | Path | None = None) -> Path:
     """improvement_loop promotion 기록 디렉토리(``data/learning/improvement``). learning_dir 미지정 시 기본."""
     return _under(learning_dir, DATA_LEARNING_DIR, IMPROVEMENT_DIRNAME)
+
+
+def equity_curve_dir(learning_dir: str | Path | None = None) -> Path:
+    """KP-2 일별 시가평가 자본곡선 원장 디렉토리(``data/learning/equity_curve``).
+
+    ``verdict_reports_dir``/``eod_review_dir`` 동형 규약(learning 계층 산출물). learning_dir 미지정 시 기본.
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, EQUITY_CURVE_DIRNAME)
+
+
+def _safe_mode_component(mode: str, *, label: str) -> str:
+    """run 파티션 모드를 경로 1컴포넌트로 정규화(traversal-safe). 위반은 fail-loud.
+
+    ``mode`` = :class:`RunMode` 의 value(``counterfactual``/``live``). 파일명으로 쓰든 디렉토리로
+    쓰든 같은 규칙이라 이 함수가 유일 지점이다(:func:`analysis_job_path` 동형 검증).
+    """
+    normalized = str(mode).strip()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", normalized) is None:
+        raise ValueError(f"unsafe {label} mode: {mode!r}")
+    return normalized
+
+
+def equity_curve_path(learning_dir: str | Path | None = None, *, mode: str) -> Path:
+    """모드별 자본곡선 원장 파일(``equity_curve/<mode>.json``).
+
+    ``mode`` = run 파티션 모드 값(``counterfactual``/``live`` — :class:`RunMode` 의 value). 파티션이
+    물리적으로 분리된 원장(``data/ledger/<mode>/``)에서 나온 회계를 하나의 파일에 섞지 않는다.
+    """
+    return equity_curve_dir(learning_dir) / f"{_safe_mode_component(mode, label='equity curve')}.json"
+
+
+def portfolio_targets_path(ledger_dir: str | Path | None = None, *, mode: str) -> Path:
+    """KP-2b 목표비중 스냅샷(``data/ledger/<mode>/portfolio_targets.json``).
+
+    ``mode`` 는 파일명이 아니라 **파티션 디렉토리**다(shadow_book·trade_events 형제 위치) — 목표는
+    그 파티션의 회계와 같은 자리에 있어야 대조가 성립한다. ``ledger_dir`` 미지정 시 계층 기본.
+    """
+    return (
+        _under(ledger_dir, DATA_LEDGER_DIR, _safe_mode_component(mode, label="portfolio ledger"))
+        / PORTFOLIO_TARGETS_FILENAME
+    )
+
+
+def portfolio_events_path(ledger_dir: str | Path | None = None, *, mode: str) -> Path:
+    """KP-2b 목표 사건 저널(``data/ledger/<mode>/portfolio_events.jsonl``) — append-only SSOT."""
+    return (
+        _under(ledger_dir, DATA_LEDGER_DIR, _safe_mode_component(mode, label="portfolio ledger"))
+        / PORTFOLIO_EVENTS_FILENAME
+    )
+
+
+def core_fills_path(ledger_dir: str | Path | None = None, *, mode: str) -> Path:
+    """KP-3d core 체결 저널(``data/ledger/<mode>/core_fills.jsonl``) — append-only SSOT.
+
+    ``portfolio_events_path`` 동형 규약(같은 파티션 디렉토리) — core 체결은 그 파티션의 목표·회계와
+    같은 자리에 있어야 대조가 성립한다.
+    """
+    return (
+        _under(ledger_dir, DATA_LEDGER_DIR, _safe_mode_component(mode, label="core book"))
+        / CORE_FILLS_FILENAME
+    )
+
+
+def core_book_path(ledger_dir: str | Path | None = None, *, mode: str) -> Path:
+    """KP-3d core 보유 스냅샷(``data/ledger/<mode>/core_book.json``) — 저널의 파생 투영."""
+    return (
+        _under(ledger_dir, DATA_LEDGER_DIR, _safe_mode_component(mode, label="core book"))
+        / CORE_BOOK_FILENAME
+    )
+
+
+def core_rebalance_status_path(ledger_dir: str | Path | None = None, *, mode: str) -> Path:
+    """KP-3d core 리밸런스 실행 영수증(``data/ledger/<mode>/core_rebalance_status.json``).
+
+    원장이 아니라 **마지막 1회 실행의 관측**이다(덮어쓰기·atomic). 데스크가 노출 거버너 상태와
+    집행/스킵 사유를 읽는 자리이며, 어떤 회계 판정도 이 파일을 근거로 하지 않는다.
+    """
+    return (
+        _under(ledger_dir, DATA_LEDGER_DIR, _safe_mode_component(mode, label="core book"))
+        / CORE_REBALANCE_STATUS_FILENAME
+    )
+
+
+def shadow_book_path(log_dir: str | Path) -> Path:
+    """ShadowBook D7 영속 파일 경로(``<mode 파티션 log_dir>/shadow_book.json``).
+
+    ``log_dir`` = 이미 해소된 mode 파티션(``resolve_partition(...).log_dir``) — 계층 루트를 이 함수가
+    다시 풀지 않는다(:func:`entry_deny_log_path` 동형 규약).
+    """
+    return Path(log_dir) / SHADOW_BOOK_FILENAME
 
 
 def eod_review_dir(learning_dir: str | Path | None = None) -> Path:
@@ -353,6 +996,39 @@ def kis_sector_names_cache_path(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / KIS_SECTOR_NAMES_FILENAME
+
+
+def kis_value_master_cache_path(state_dir: str | Path | None = None) -> Path:
+    """SC-1② 전 유니버스 밸류 스냅샷 경로(시총·E/P·S/P·OP/P·B/P·ROE — KIS 마스터 파생·일 단위 갱신).
+
+    :func:`kis_sector_master_cache_path` 와 **같은 zip 한 번의 다운로드**에서 나온다(별도 소스가
+    아니다). 업종 캐시는 업종 축만 담으므로 이 파일이 밸류의 SSOT 이고, stale 이면 러너가 마스터
+    zip 을 다시 받아 재생성한다(무인증 정적 파일 = rate-limit 비용 0).
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / KIS_VALUE_MASTER_FILENAME
+
+
+def us_universe_master_cache_path(state_dir: str | Path | None = None) -> Path:
+    """SU-1 미장 검색 유니버스 마스터 경로(NASDAQ 심볼 디렉터리 파싱 결과·일 단위 갱신).
+
+    KR 의 :func:`kis_sector_master_cache_path` 와 같은 자리·같은 규약이다 — 자격증명 없는 정적
+    파일에서 producer(분석 워커)가 만들고, keyless 대시보드(``dashboard.universe_reader``)가
+    읽기만 한다. 부재는 "US 검색 미준비"라는 사실이지 오류가 아니다(사유와 함께 빈 결과).
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / US_UNIVERSE_MASTER_FILENAME
+
+
+def us_cik_map_cache_path(state_dir: str | Path | None = None) -> Path:
+    """SU-3 미장 티커→SEC CIK 맵 경로(``www.sec.gov/files/company_tickers.json`` 파싱·일 갱신).
+
+    :func:`us_universe_master_cache_path` 와 같은 자리·같은 규약이다 — 자격증명 없는 공개 정적
+    파일에서 분석 워커가 만들고 읽는다. SEC companyfacts 는 CIK(10자리 zero-pad)로만 조회되므로
+    티커→CIK 변환이 재무 배선의 진입점이다. 부재는 "SEC 맵 미준비"라는 사실이지 오류가 아니다.
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / US_CIK_MAP_FILENAME
 
 
 def watchlist_path(state_dir: str | Path | None = None) -> Path:
@@ -446,3 +1122,11 @@ def sector_rs_snapshot_path(
     """
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     return root / SECTOR_RS_SNAPSHOT_FILENAME_TMPL.format(market=market)
+
+
+def sector_flow_snapshot_path(
+    observe_dir: str | Path | None = None, *, market: str = "KR"
+) -> Path:
+    """섹터 자금흐름 스냅샷 경로(sector_flow.v1 — EOD 배치 산출, sector_rs 동형 market 분리)."""
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / SECTOR_FLOW_SNAPSHOT_FILENAME_TMPL.format(market=market)

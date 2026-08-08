@@ -84,6 +84,7 @@ from trade.manage.exit_forecast import (
     compute_exit_forecast,
 )
 from trade.manage.models import (
+    ManageAlternative,
     ManageContext,
     ManageParams,
     ManageResult,
@@ -147,6 +148,7 @@ class PositionManager:
         # 반환에 부착한다(17개 exit 사이트 무수정). per-call 리셋이라 이전 호출 trace 누출 불가.
         # 결정 로직은 이 필드를 절대 읽지 않는다(관측 부산물 — decider 순수성은 결정 입력 기준 유지).
         self._fc_trace: dict[str, Any] | None = None
+        self._decision_trace: list[ManageAlternative] = []
         need_fc = (
             p.winner_conviction_modulated
             or p.pyramid_conviction_gated
@@ -258,6 +260,10 @@ class PositionManager:
                 new_stop=position.current_stop, new_qty=0, new_high=new_high,
                 new_state=PositionState.EXITED, last_price=price,
             )
+        self._reject(
+            "protective_stop", PositionAction.FULL_EXIT, "price_above_stop",
+            last_price=price, current_stop=position.current_stop,
+        )
 
         # 3.4 M-3 giveback (이익보호 청산) — BETWEEN the protective stop (3) and the arm/TP ladder.
         # State-agnostic (INITIAL_RISK 포함): 최대유리이탈(MFE)이 giveback_arm_r R 이상 도달했고(=진짜로
@@ -276,6 +282,16 @@ class PositionManager:
                     new_stop=position.current_stop, new_qty=0, new_high=new_high,
                     new_state=PositionState.EXITED, last_price=price,
                 )
+            self._reject(
+                "giveback", PositionAction.FULL_EXIT, "giveback_threshold_not_met",
+                mfe_r=round(gb_mfe_r, 6), giveback_fraction=round(gb_frac, 6),
+                arm_r=p.giveback_arm_r, threshold=eff_gb_frac,
+            )
+        else:
+            self._reject(
+                "giveback", PositionAction.FULL_EXIT, "no_positive_excursion",
+                high_water=new_high, entry_price=entry,
+            )
 
         # 3.42 #6 역신호 청산 — giveback 후·arm 전. EXIT lean ∧ structure 붕괴 ∧ 패자만.
         # 승자 soft-exit 금지(mfe >= thr 차단).
@@ -299,6 +315,12 @@ class PositionManager:
                 new_stop=position.current_stop, new_qty=0, new_high=new_high,
                 new_state=PositionState.EXITED, last_price=price,
             )
+        self._reject(
+            "reverse_signal", PositionAction.FULL_EXIT, "reverse_signal_gate_not_met",
+            lean=lean.value, mfe_r=round(mfe_r_now, 6),
+            structure_broken=structure_broken, n_axes=n_axes,
+            enabled=p.reverse_signal_enabled,
+        )
 
         # 3.43 M-U8 structure_lo raise-only — 지지 위 홀드 시 stop 을 structure **아래**로 상향.
         # INITIAL_RISK ∧ price < tp1 만(TP1/부분익절 선점 금지·사다리 관리 구간).
@@ -323,6 +345,11 @@ class PositionManager:
                     new_qty=position.qty_open, new_high=new_high,
                     new_state=position.state, last_price=price,
                 )
+        self._reject(
+            "structure_protection", PositionAction.TRAIL, "structure_raise_gate_not_met",
+            enabled=p.structure_lo_raise_enabled, state=position.state.value,
+            structure_lo=position.structure_lo, last_price=price, tp1_price=tp1_price,
+        )
 
         # 3.45 M-9 부분 손절(리스크 축소) — giveback(3.4)와 arm(3.5) 사이. 미실현 손실 상태(price < entry)에서
         # 가격이 entry→stop 거리(=R)의 risk_cut_trigger_frac 이상 침투했으면 잔량의 risk_cut_frac 을 1회 부분
@@ -350,6 +377,11 @@ class PositionManager:
                     new_stop=position.current_stop, new_qty=new_qty, new_high=new_high,
                     new_state=state, last_price=price,
                 )
+        self._reject(
+            "risk_reduction", PositionAction.PARTIAL_EXIT, "risk_cut_gate_not_met",
+            enabled=p.risk_cut_enabled, state=position.state.value,
+            risk_cut_done=position.risk_cut_done, last_price=price, entry_price=entry,
+        )
 
         # 3.5 R2-c arm breakeven (pre-TP1 giveback protection) — INITIAL_RISK only, BETWEEN the
         # protective check and the TP1 ladder. Once the current-tick-inclusive MFE reaches arm_r R,
@@ -371,6 +403,11 @@ class PositionManager:
                     new_qty=position.qty_open, new_high=new_high,
                     new_state=PositionState.INITIAL_RISK, last_price=price,
                 )
+        self._reject(
+            "breakeven_protection", PositionAction.TRAIL, "breakeven_raise_gate_not_met",
+            state=position.state.value, last_price=price, tp1_price=tp1_price,
+            current_stop=position.current_stop,
+        )
 
         # 4. TP1: partial out + raise stop to breakeven (#16/#17 eff_tp* 사용).
         if position.state == PositionState.INITIAL_RISK:
@@ -386,6 +423,11 @@ class PositionManager:
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
                         last_price=price,
                     )
+            self._reject(
+                "tp1", PositionAction.PARTIAL_EXIT,
+                "target_not_reached" if price < tp1_price else "exit_qty_below_one",
+                last_price=price, target_price=tp1_price,
+            )
 
         # 5. TP2: partial out + begin trailing -> RUNNER
         elif position.state == PositionState.TP1_LOCKED:
@@ -405,6 +447,11 @@ class PositionManager:
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
                         last_price=price,
                     )
+            self._reject(
+                "tp2", PositionAction.PARTIAL_EXIT,
+                "target_not_reached" if price < tp2_price else "exit_qty_below_one",
+                last_price=price, target_price=tp2_price,
+            )
 
         # 6. RUNNER: trail the stop up (#8: ADD lean 이면 보류 가능 — danger zone 제외)
         # M-L3: 확정 higher-low(ctx.live_swing_low) 구조항을 fixed-R·chandelier 와 max-결합(raise-only
@@ -447,6 +494,11 @@ class PositionManager:
                         new_state=PositionState.RUNNER,
                         last_price=price,
                     )
+            self._reject(
+                "runner_trail", PositionAction.TRAIL,
+                "raise_deferred" if candidate > position.current_stop else "stop_not_raiseable",
+                candidate_stop=candidate, current_stop=position.current_stop,
+            )
 
         # 6.5 M-4 피라미딩(불타기, add-to-winner) — AFTER trail(6), 최하위 HOLD/time-stop 직전. 신규 매수
         # 제안일 뿐(집행은 shadow lifecycle; live 는 no-op) — EXIT/submit 무접촉·순수 유지. 트리거 3조건
@@ -488,6 +540,11 @@ class PositionManager:
                 new_qty=position.qty_open, new_high=new_high, new_state=position.state,
                 last_price=price, new_style="SWING", new_strategy_id=swing_sid,
             )
+        self._reject(
+            "promote_to_swing", PositionAction.PROMOTE_TO_SWING, "promotion_gate_not_met",
+            enabled=p.promote_to_swing_enabled, mfe_r=round(mfe_r_now, 6),
+            bars_held=ctx.bars_held, style_at_entry=position.style_at_entry,
+        )
 
         # 6.7 P-RS 재시나리오 — #20 승격과 무관. 재진입 0·stop 무변.
         # 단타/당일 → 당일 구조(day/vwap/ORB/분봉 스윙) · 스윙 → 완료 일봉 패턴.
@@ -552,6 +609,10 @@ class PositionManager:
                         last_price=price, new_strategy_id=_remap_sid,
                     )
                 # PATTERN_FAILED: v1 강제청산 안 함(관측·후속 역신호 결합). fall-through.
+        self._reject(
+            "rescenario", PositionAction.RESCENARIO, "rescenario_change_not_available",
+            enabled=p.rescenario_enabled,
+        )
 
         # 7. nothing fired. LOWEST precedence: M-7 time-stop (dead money).
         if ctx.bars_held is not None:
@@ -569,6 +630,11 @@ class PositionManager:
                     new_stop=position.current_stop, new_qty=0, new_high=new_high,
                     new_state=PositionState.EXITED, last_price=price,
                 )
+            self._reject(
+                "time_stop", PositionAction.FULL_EXIT, "time_stop_gate_not_met",
+                bars_held=ctx.bars_held, mfe_r=round(ts_mfe_r, 6),
+                stall_bars=eff_stall, min_mfe_r=p.time_stop_min_mfe_r,
+            )
 
         # nothing fired -> hold (carry forward, high-water may have ticked up)
         return self._result(
@@ -577,6 +643,20 @@ class PositionManager:
             new_qty=position.qty_open, new_high=new_high, new_state=position.state,
             last_price=price,
         )
+
+    def _reject(
+        self,
+        decision_key: str,
+        proposed_action: PositionAction,
+        rejection_reason: str,
+        **facts: Any,
+    ) -> None:
+        self._decision_trace.append(ManageAlternative(
+            decision_key=decision_key,
+            proposed_action=proposed_action,
+            rejection_reason=rejection_reason,
+            facts=facts,
+        ))
 
     def _maybe_pyramid(
         self, position: Position, price: float, new_high: float, r: float, p: ManageParams,
@@ -592,21 +672,34 @@ class PositionManager:
         """
         # 조건 ③ 깊이 상한(max_adds==0 이면 항상 False = 기능 off). 먼저 평가(cheap·조기 탈출).
         if position.pyramid_count >= p.pyramid_max_adds:
+            self._reject(
+                "pyramid", PositionAction.ADD, "max_adds_reached",
+                pyramid_count=position.pyramid_count, max_adds=p.pyramid_max_adds,
+            )
             return None
         # D-2(owner 승인·Advisor veto — architecture 명시 허용 역할): LLM 해석이 명확한 시장 위험을
         # 판정한 날(add_caution)엔 불타기 제안만 보류(veto-only — 청산/스탑/TP 무접촉·위험 감소 단방향).
         # False/미배선 = 기존 byte-identical. 로그로 관측(shadow 에서 veto 적중률 측정 → 유지/폐기).
         if p.interpretation_add_veto_enabled and ctx.interpretation_add_caution:
             log.info("pyramid_add_vetoed_by_interpretation", extra={"symbol": position.symbol})
+            self._reject("pyramid", PositionAction.ADD, "interpretation_veto")
             return None
         # 조건 ① 신고가 갱신(이번 틱이 직전 고점 초과 = 확인된 강세). new_high = max(high_water, price)
         # 이므로 price > high_water 와 동치(new_high > high_water). ==(동일 고점 재터치)는 강세 아님 → skip.
         if not (price > position.high_water_price):
+            self._reject(
+                "pyramid", PositionAction.ADD, "no_new_high",
+                last_price=price, previous_high=position.high_water_price,
+            )
             return None
         # 조건 ② MFE >= arm_r(BE 확보 가능 = 손실 중 추가 구조 차단). new_high >= entry(Position 계약)이라
         # mfe_r >= 0. r > 0(Position 계약).
         mfe_r = (new_high - position.entry_price) / r
         if mfe_r < p.pyramid_arm_r:
+            self._reject(
+                "pyramid", PositionAction.ADD, "insufficient_mfe",
+                mfe_r=round(mfe_r, 6), arm_r=p.pyramid_arm_r,
+            )
             return None
         # 조건 ④ conviction 게이트(M-4·prior-first 2026-07-14): 신고가·MFE 만으로 불타기 금지 — 다축
         # conviction(exit_forecast: 구조+모멘텀+거래량+레짐)이 ADD lean 일 때만 추가한다(승자 continuation
@@ -616,6 +709,10 @@ class PositionManager:
         # lean 은 manage() 가 need_fc(pyramid_conviction_gated 포함)로 계산해 전달 — 재호출 시와
         # 동일 입력(position/ctx 무변이)이라 byte-identical.
         if p.pyramid_conviction_gated and lean is not ForecastLean.ADD:
+            self._reject(
+                "pyramid", PositionAction.ADD, "conviction_not_add",
+                lean=lean.value,
+            )
             return None
         # add_qty = max(1, floor(직전 leg x ratio)). 직전 leg = 초기 qty(첫 추가) 또는 last_add_qty(이후).
         prev_leg_qty = position.qty_initial if position.pyramid_count == 0 else position.last_add_qty
@@ -625,11 +722,19 @@ class PositionManager:
         # 총-1R 고정 스탑(raise-only). new_avg <= current_stop 이면 psr<=0 → 추가 시 Position 계약 위반 →
         # no-ADD(honest). 트레일 러너가 평단 위로 스탑을 올린 극단 케이스만 해당(대부분 미도달).
         if new_avg <= position.current_stop:
+            self._reject(
+                "pyramid", PositionAction.ADD, "new_average_not_above_stop",
+                new_average=new_avg, current_stop=position.current_stop,
+            )
             return None
         new_stop = pyramid_new_stop(new_avg, position.total_1r_krw, new_qty, position.current_stop)
         # 방어: new_stop >= new_avg(psr<=0)면 no-ADD. pyramid_new_stop 은 raise_only 라 current_stop 이
         # new_avg 이상이면 발생 가능(위 가드가 이미 차단하나 defense-in-depth).
         if new_stop >= new_avg:
+            self._reject(
+                "pyramid", PositionAction.ADD, "new_stop_not_below_average",
+                new_stop=new_stop, new_average=new_avg,
+            )
             return None
         return self._result(
             position, PositionAction.ADD, reason="pyramid_add",
@@ -676,6 +781,7 @@ class PositionManager:
             new_structure_lo=new_structure_lo,
             # 슬라이스 D: 실소비 forecast attribution 부착(표시 전용·전 분기 공통 — per-call 리셋).
             forecast_trace=self._fc_trace,
+            reviewed_alternatives=tuple(self._decision_trace),
         )
         # 관측성(감사 S3): position_action 로그에 이 틱의 관측가를 병기 → "미상승(high_water 정체) vs
         # stale(피드 결손)" 사후 구분. ManageResult 스키마는 확장하지 않는다(순수 decider 계약 불변) —

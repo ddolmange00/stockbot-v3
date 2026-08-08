@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from trade.application.chart_series_store import ChartSeriesStore
 from trade.infra.scan_runner import build_live_provider, run_scan_once
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.paths import candidates_dir, measurement_candidates_dir
@@ -348,6 +349,26 @@ def test_run_scan_once_threads_daily_history_provider(tmp_path: Path):
     data = read_json(rep.path)
     votes = data["candidates"][0]["engine_votes"]
     assert "VCP_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY" in votes
+
+
+def test_run_scan_once_threads_chart_store_for_exact_daily_history_identity(tmp_path: Path):
+    history = (
+        DailyBar("20260528", 9800, 10000, 9700, 9900, 800_000),
+        DailyBar("20260529", 9900, 10100, 9800, 10000, 1_000_000),
+    )
+    store = ChartSeriesStore(tmp_path / "observe")
+    rep = run_scan_once(
+        _FakeProvider({"005930": _bar("005930")}),
+        market="KR", scan_mode="PREMARKET", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "candidates", reject_dir=tmp_path / "rejects",
+        daily_history_provider=_FakeDailyHistoryProvider({"005930": history}),
+        chart_series_store=store,
+    )
+
+    series = store.load("KR", "005930", "1d")
+    assert series is not None
+    candidate = read_json(rep.path)["candidates"][0]["candidate_evidence"]
+    assert candidate["bar_revision"] == series.bar_set_id
 
 
 def test_run_scan_once_expected_bar_date_prevents_weekend_stale(tmp_path: Path):
@@ -984,6 +1005,49 @@ def test_late_bulk_failover_uses_fallback_anchor_for_data_quality(tmp_path: Path
     assert read_json(report.path)["data_quality"]["provider"] == "krx_kis_fallback"
 
 
+def test_execute_live_scan_wires_chart_store_under_observe_root(tmp_path: Path, monkeypatch):
+    import trade.infra.scan_orchestration as sr
+
+    observe_root = tmp_path / "observe"
+    settings = Settings(
+        {"DATA_OBSERVE_DIR": str(observe_root), "DATA_STATE_DIR": str(tmp_path / "state")},
+        "test",
+    )
+    history = (
+        DailyBar("20260717", 9800, 10000, 9700, 9900, 800_000),
+        DailyBar("20260718", 9900, 10100, 9800, 10000, 1_000_000),
+    )
+
+    class _Provider:
+        name = "verified_daily"
+        capabilities = frozenset({"daily_bars", "daily_history"})
+        latest_completed_date = "2026-07-18"
+
+        def probe_latest_snapshot(self):
+            return None
+
+        def get_universe_bars(self, market, trading_date):
+            return {"005930": _bar("005930", trading_date="2026-07-18")}
+
+        def get_daily_history(self, symbol, trading_date):
+            return history
+
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _Provider())
+    monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: None)
+    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_news_provider", lambda _s: None)
+    monkeypatch.setattr(sr, "build_status_provider", lambda *_a, **_kw: None)
+
+    report = sr.execute_live_scan(
+        settings, capture_rejects=False, now_iso="2026-07-20T01:00:00+00:00"
+    )
+
+    series = ChartSeriesStore(observe_root).load("KR", "005930", "1d")
+    assert series is not None
+    candidate = read_json(report.path)["candidates"][0]["candidate_evidence"]
+    assert candidate["bar_revision"] == series.bar_set_id
+
+
 def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, monkeypatch):
     """PREMARKET_DAILY + 완료 세션 존재 → build_rs_rating_provider가 anchor와 함께 호출된다."""
     import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
@@ -1260,6 +1324,26 @@ def test_soft_providers_share_injected_quote_client(tmp_path: Path):
     assert sr.build_status_provider(empty) is None
 
 
+def test_fundamentals_builder_wraps_kis_with_pit_dart_bundle(tmp_path: Path):
+    import trade.infra.scan_runner as sr
+    from trade.observe.providers.dart_piotroski_provider import DartPiotroskiProvider
+
+    class _StubClient:
+        def query(self, **kw):
+            return {}
+
+    settings = Settings({
+        "DART_API_KEY": "secret",
+        "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+    }, "test")
+
+    provider = sr.build_fundamentals_provider(
+        settings, client=_StubClient(), as_of_yyyymmdd="20260730"
+    )
+
+    assert isinstance(provider, DartPiotroskiProvider)
+
+
 # --------------------------------------------------------------------------
 # S2-c: 워치리스트 스토어/정책 러너 배선 (production 활성)
 # --------------------------------------------------------------------------
@@ -1489,12 +1573,15 @@ class _StubQuoteClient:
         return self._payloads.get(tr_id, {})
 
 
-def test_build_supply_flow_provider_puts_kis_first_and_keeps_krx_fallback(tmp_path: Path):
-    """프로덕션 빌더가 KIS 1차 provider 를 조립하고, 그 provider 가 KIS TR 을 실제로 호출한다."""
+def test_build_supply_flow_provider_is_kis_only(tmp_path: Path):
+    """프로덕션 빌더가 KIS 단일 provider 를 조립하고, 그 provider 가 KIS TR 을 실제로 호출한다.
+
+    RD-8.9: pykrx 폴백을 제거했으므로 조립 결과에 KRX 경로가 남아 있으면 안 된다.
+    """
     from trade.observe.orchestration.live_providers import build_supply_flow_provider
     from trade.observe.providers.kis_supply_short_providers import (
         INVESTOR_TR_ID,
-        KisThenKrxSupplyFlowProvider,
+        KisSupplyFlowProvider,
     )
 
     client = _StubQuoteClient({
@@ -1507,23 +1594,22 @@ def test_build_supply_flow_provider_puts_kis_first_and_keeps_krx_fallback(tmp_pa
 
     provider = build_supply_flow_provider(settings, client=client)
 
-    assert isinstance(provider, KisThenKrxSupplyFlowProvider)
+    assert isinstance(provider, KisSupplyFlowProvider)
     rows = provider.get_investor_flows("005930", TDATE)
-    assert [tr for tr, _ in client.calls] == [INVESTOR_TR_ID]   # KIS 가 먼저 불렸다
+    assert [tr for tr, _ in client.calls] == [INVESTOR_TR_ID]   # 유일 소스 = KIS
     assert [r.foreign_net for r in rows] == [1000.0]
-    assert provider.provenance["005930"] == "kis"               # 계보가 KIS 로 남는다
-    assert provider.blank_reasons == {}
+    peeked = provider.peek_investor_flows("005930", TDATE)
+    assert peeked is not None and peeked[1] == "kis"            # 계보가 KIS 로 남는다
 
 
-def test_build_supply_flow_provider_degrades_to_krx_without_kis_credentials(tmp_path: Path):
-    """KIS 자격증명 부재 = KRX 단독 fail-soft 강등(이중화 유지 · 구 거동 회귀 0)."""
+def test_build_supply_flow_provider_omits_without_kis_credentials(tmp_path: Path):
+    """KIS 자격증명 부재 = provider None(정직 실패) — pykrx 폴백으로 몰래 강등하지 않는다."""
     from trade.observe.orchestration.live_providers import build_supply_flow_provider
-    from trade.observe.providers.krx_supply_short_providers import KrxSupplyFlowProvider
 
     provider = build_supply_flow_provider(
         Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"), client=None
     )
-    assert isinstance(provider, KrxSupplyFlowProvider)
+    assert provider is None
 
 
 def test_krx_flow_providers_thread_kis_client_and_keep_short_on_krx(tmp_path: Path):
@@ -1533,29 +1619,34 @@ def test_krx_flow_providers_thread_kis_client_and_keep_short_on_krx(tmp_path: Pa
     'compute_short_signal 의 급감=커버=스퀴즈' 해석이 조용히 거짓이 된다.
     """
     from trade.infra import scan_orchestration
-    from trade.observe.providers.kis_supply_short_providers import (
-        KisThenKrxSupplyFlowProvider,
-    )
+    from trade.observe.providers.kis_supply_short_providers import KisSupplyFlowProvider
     from trade.observe.providers.krx_supply_short_providers import KrxShortInterestProvider
 
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
     supply, short = scan_orchestration._build_krx_flow_providers(
         settings, krx_authenticated=True, client=_StubQuoteClient()
     )
-    assert isinstance(supply, KisThenKrxSupplyFlowProvider)
+    assert isinstance(supply, KisSupplyFlowProvider)
     assert isinstance(short, KrxShortInterestProvider)
 
     # KRX 로그인 실패해도 KIS 가 있으면 수급은 살아남는다(SH-8.12 의 존재 이유). 잔고는 KRX 전용이라 None.
     supply2, short2 = scan_orchestration._build_krx_flow_providers(
         settings, krx_authenticated=False, client=_StubQuoteClient()
     )
-    assert isinstance(supply2, KisThenKrxSupplyFlowProvider)
+    assert isinstance(supply2, KisSupplyFlowProvider)
     assert short2 is None
 
     # 둘 다 없으면 구 거동 그대로 omit.
     assert scan_orchestration._build_krx_flow_providers(
         settings, krx_authenticated=False, client=None
     ) == (None, None)
+
+    # KRX 인증만 있고 KIS client 가 없으면 수급은 omit(pykrx 폴백 부활 금지 · RD-8.9).
+    supply3, short3 = scan_orchestration._build_krx_flow_providers(
+        settings, krx_authenticated=True, client=None
+    )
+    assert supply3 is None
+    assert isinstance(short3, KrxShortInterestProvider)
 
 
 def test_realtime_rank_seed_is_intraday_only_and_uses_shared_client():

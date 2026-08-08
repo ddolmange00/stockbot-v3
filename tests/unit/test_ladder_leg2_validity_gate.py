@@ -57,13 +57,13 @@ from trade.shared.utils.env_loader import Settings
 from tests.unit import _live_keys as _lk
 
 PROD_URL = "https://openapi.koreainvestment.com:9443"
-NOW = "2026-06-27T01:00:00+00:00"
+NOW = "2026-06-26T01:00:00+00:00"
 ACCT = "12345678"
 SYM = "005930"
 _FRI = datetime(2026, 6, 26, 5, 0, tzinfo=UTC)  # 금요일 14:00 KST — 연속세션
 _TRADING_DATE = "2026-06-26"
 _EQ = 20_000_000.0
-_RUN_ID = "counterfactual-20260627010000-ab12"
+_RUN_ID = "counterfactual-20260626010000-ab12"
 
 # 좌표(기존 사다리 픽스처와 동일): leg1=75000 > leg2=72000 > plan_stop=71200. pre-touch 밴드=(72000,75000).
 _LEG1, _LEG2, _PLAN_STOP = 75000.0, 72000.0, 71200.0

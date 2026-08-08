@@ -176,7 +176,9 @@ class NaverNewsProvider:
     ⚠️ 종목명 검색은 노이즈를 포함할 수 있다(시황 기사에 언급된 대형주, 동명 회사 등).
     예측력은 reject_tracker forward verdict로 측정 — family_scores 비워 측정 전 랭킹 무영향.
 
-    ticker_name_fn: 티커→종목명(기본 lazy pykrx get_market_ticker_name). 테스트 주입형.
+    ticker_name_fn: 티커→종목명. **필수 주입**(RD-8.9) — 라이브 조립은 KIS 종목 마스터 캐시
+        기반 lookup 을 넣는다(``live_providers.build_news_provider``). 미주입이면 이름 해소
+        불가로 기사 0건(fail-soft) — 값을 지어내지 않는다.
     fetch_fn: fetch_naver_news로 위임(무네트워크 테스트).
     """
 
@@ -210,26 +212,27 @@ class NaverNewsProvider:
         self._longer_cache.clear()
 
     def _resolve_name(self, symbol: str) -> str | None:
-        """티커 → 종목명(캐시). 조회 실패/빈 결과 → None(캐시).
+        """티커 → 종목명(캐시). 미주입·조회 실패·빈 결과 → None(캐시).
 
-        pykrx import + 조회 호출 전체를 try로 감싼다(fail-soft): pykrx import 자체가
-        실패하거나(예: 환경 의존), 조회가 예외를 던져도 None으로 강등 — 스캔은 계속.
+        조회 호출 전체를 try로 감싼다(fail-soft): 주입된 lookup 이 예외를 던져도 None 으로
+        강등 — 스캔은 계속한다.
         """
         if symbol in self._name_cache:
             return self._name_cache[symbol]
         name: str | None
+        fn = self._ticker_name_fn
+        if fn is None:
+            log.warning("naver_news: ticker_name_fn 미주입 — %s 뉴스 조회 omit", symbol)
+            self._name_cache[symbol] = None
+            return None
         try:
-            fn = self._ticker_name_fn
-            if fn is None:
-                from pykrx import stock
-                fn = stock.get_market_ticker_name
             raw = fn(symbol)
         except Exception as exc:
             log.warning("naver_news: ticker name lookup failed for %s: %s", symbol, exc)
             raw = None
-        # isinstance를 truthiness보다 먼저: pykrx get_market_ticker_name은 미존재 티커에
-        # 예외가 아니라 빈 DataFrame을 반환(라이브 실측) → `not <DataFrame>`은 ambiguous
-        # ValueError. str이 아니면 즉시 None(빈 문자열 포함). 이 순서가 fail-soft 보장.
+        # isinstance를 truthiness보다 먼저: lookup 구현이 미존재 티커에 예외가 아니라 빈
+        # DataFrame 같은 truthiness-ambiguous 객체를 돌려줄 수 있다(구 pykrx 실측) →
+        # `not <DataFrame>`은 ambiguous ValueError. str이 아니면 즉시 None(빈 문자열 포함).
         if not isinstance(raw, str) or not raw:
             name = None
         else:

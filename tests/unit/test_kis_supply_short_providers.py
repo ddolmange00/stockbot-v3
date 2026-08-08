@@ -16,21 +16,14 @@ from trade.observe.providers.kis_supply_short_providers import (
     KisShortSaleVolumeProvider,
     KisSupplyFlowProvider,
     KisSupplyShortParseError,
-    KisThenKrxSupplyFlowProvider,
     ShortSaleDay,
-    build_kis_krx_supply_flow_provider,
     fetch_kis_investor_flow,
     fetch_kis_short_sale,
     parse_kis_investor_flow,
     parse_kis_short_sale,
 )
-from trade.observe.providers.krx_supply_short_providers import KrxSupplyFlowProvider
-from trade.shared.kis.client import KisApiError
 from trade.strategy.signals.enrich.flow import SupplyFlowProvider
-from trade.strategy.signals.flow_signals.supply_flow import (
-    InvestorFlowDay,
-    compute_supply_flow_signal,
-)
+from trade.strategy.signals.flow_signals.supply_flow import compute_supply_flow_signal
 
 
 def _investor_row(date: str, frgn: str, orgn: str) -> dict[str, str]:
@@ -242,8 +235,8 @@ def test_kis_supply_provider_caches_within_scan(tmp_path):
     assert len(client.calls) == 1
 
 
-def test_kis_supply_provider_cache_file_does_not_collide_with_krx(tmp_path):
-    """같은 디렉터리를 써도 prefix 가 달라 서로 덮어쓰지 않는다(factory docstring 계약)."""
+def test_kis_supply_provider_writes_its_own_cache_prefix(tmp_path):
+    """캐시 prefix 는 소스별로 분리돼 있다 — 같은 디렉터리를 다른 provider 와 공유해도 안전."""
     shared = tmp_path / "supply"
     KisSupplyFlowProvider(shared, _FakeClient(_investor_payload())).get_investor_flows(
         "005930", "20260721"
@@ -268,116 +261,27 @@ def test_kis_short_sale_provider_is_not_a_short_interest_seam(tmp_path):
     assert not hasattr(provider, "get_short_balances")
 
 
-# --- KIS 1차 · KRX 폴백 -------------------------------------------------------
+# --- KIS 단일 소스 (RD-8.9: pykrx 폴백 삭제) ----------------------------------
 
 
-class _StubKrxSupply:
-    def __init__(self, rows: list[InvestorFlowDay]) -> None:
-        self._rows = rows
-        self.calls = 0
-        self.had_systemic_failure = False
-        self.failure_summary = "0 consecutive failures"
-
-    def get_investor_flows(self, symbol: str, trading_date: str):
-        self.calls += 1
-        return list(self._rows)
-
-
-_KRX_ROWS = [InvestorFlowDay(date="20260721", foreign_net=1.0, inst_net=2.0)]
-
-
-def test_fallback_prefers_kis_and_never_calls_krx(tmp_path):
-    krx = _StubKrxSupply(_KRX_ROWS)
-    provider = build_kis_krx_supply_flow_provider(
-        tmp_path / "supply", _FakeClient(_investor_payload()), krx
-    )
-
-    days = provider.get_investor_flows("005930", "20260721")
-
-    assert krx.calls == 0
-    assert provider.provenance == {"005930": "kis"}
-    assert days[-1].foreign_net == 500751.0
-
-
-def test_fallback_uses_krx_when_kis_empty(tmp_path):
-    krx = _StubKrxSupply(_KRX_ROWS)
-    provider = build_kis_krx_supply_flow_provider(
-        tmp_path / "supply", _FakeClient(_investor_payload([])), krx
-    )
-
-    days = provider.get_investor_flows("005930", "20260721")
-
-    assert list(days) == _KRX_ROWS
-    assert provider.provenance == {"005930": "krx"}
-    assert provider.blank_reasons == {}
-
-
-def test_fallback_uses_krx_when_kis_api_errors(tmp_path):
-    krx = _StubKrxSupply(_KRX_ROWS)
-    provider = build_kis_krx_supply_flow_provider(
-        tmp_path / "supply", _FakeClient(KisApiError("EGW00201 rate limit")), krx
-    )
-
-    assert list(provider.get_investor_flows("005930", "20260721")) == _KRX_ROWS
-    assert provider.provenance == {"005930": "krx"}
-
-
-def test_fallback_records_blank_reason_when_both_sources_empty(tmp_path):
-    """조용한 폴백 금지 — 두 소스 다 비면 사유 문자열이 남는다."""
-    krx = _StubKrxSupply([])
-    provider = build_kis_krx_supply_flow_provider(
-        tmp_path / "supply", _FakeClient(_investor_payload([])), krx
+def test_kis_supply_provider_is_the_only_source_and_reports_empty_honestly(tmp_path):
+    """폴백이 없다 — KIS 가 비면 빈 결과 + breaker 계수(조용한 대체 소스 없음)."""
+    provider = KisSupplyFlowProvider(
+        tmp_path / "supply", _FakeClient(_investor_payload([])), max_consecutive_failures=1
     )
 
     assert provider.get_investor_flows("005930", "20260721") == []
-    assert provider.provenance == {}
-    assert "005930" in provider.blank_reasons
-    assert "KRX" in provider.blank_reasons["005930"]
+    assert provider.had_systemic_failure is True
+    assert provider.peek_investor_flows("005930", "20260721") is None
 
 
-def test_fallback_series_is_never_mixed_across_sources(tmp_path):
-    """한 심볼의 시계열은 한 소스에서만 온다(단위가 달라 섞으면 가속 판정이 오염된다)."""
-    krx = _StubKrxSupply(_KRX_ROWS)
-    provider = build_kis_krx_supply_flow_provider(
-        tmp_path / "supply", _FakeClient(_investor_payload()), krx
-    )
-
-    days = provider.get_investor_flows("005930", "20260721")
-
-    assert _KRX_ROWS[0] not in days
-    assert {d.date for d in days} == {"20260716", "20260720", "20260721"}
-
-
-def test_fallback_satisfies_supply_flow_seam(tmp_path):
-    provider = build_kis_krx_supply_flow_provider(
-        tmp_path / "supply", _FakeClient(_investor_payload()), _StubKrxSupply(_KRX_ROWS)
-    )
-
-    assert isinstance(provider, SupplyFlowProvider)
-
-
-def test_fallback_systemic_failure_needs_both_sources_down(tmp_path):
-    krx = _StubKrxSupply(_KRX_ROWS)
-    kis = KisSupplyFlowProvider(
-        tmp_path / "supply", _FakeClient(_investor_payload([])), max_consecutive_failures=1
-    )
-    provider = KisThenKrxSupplyFlowProvider(kis, krx)
+def test_kis_supply_peek_reports_kis_source_after_enrichment(tmp_path):
+    provider = KisSupplyFlowProvider(tmp_path / "supply", _FakeClient(_investor_payload()))
     provider.get_investor_flows("005930", "20260721")
 
-    assert kis.had_systemic_failure is True
-    assert provider.had_systemic_failure is False  # KRX 가 살아있으므로 스캔은 정상
+    peeked = provider.peek_investor_flows("005930", "20260721")
 
-    krx.had_systemic_failure = True
-    assert provider.had_systemic_failure is True
-
-
-def test_krx_supply_provider_still_works_after_base_class_rename(tmp_path):
-    """기반 클래스 rename(_KrxDailySeriesProvider → DailySeriesProvider) 회귀 가드."""
-    import pandas as pd
-
-    frame = pd.DataFrame(
-        {"외국인합계": [1.0], "기관합계": [2.0]}, index=[pd.Timestamp("2026-07-21")]
-    )
-    provider = KrxSupplyFlowProvider(tmp_path / "krx", fetch_fn=lambda *_: frame)
-
-    assert provider.get_investor_flows("005930", "20260721")
+    assert peeked is not None
+    rows, source = peeked
+    assert source == "kis"
+    assert {row.date for row in rows} == {"20260716", "20260720", "20260721"}

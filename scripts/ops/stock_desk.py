@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""STOCK DESK 로컬 백엔드 보장 기동 — 네이티브 앱(desktop/StockDesk.app)이 로드할 서버.
+
+앱 실행 1회로 아래 둘을 **보장 기동**한다(이미 떠 있으면 no-op).
+  ① `dashboard.app`(uvicorn :9101) — read-only 표면. data/ 파일만 읽고 KIS 키·주문 경로가 없다.
+  ② 워커(`scripts/ops/stock_analysis_worker.py`) — 계정없는 quote + DART 연구 기능 **+ keyless
+     요청 드레인**(포트폴리오 편입/제거 = 목표 원장 단일 writer · 워치리스트 추가/삭제 ·
+     증권사 리포트 인박스[로컬 PDF]). 자격증명이 없어도 뜬다(라이브 분석만 건너뛴다 — KP-3b CR-3).
+
+🔴 트레이드 러너(자동매매·데이터 봇)는 **앱 기동에 포함되지 않는다** — 대표님 2026-08-03 지시:
+"앱 켜면 그냥 자동매매 배선 없이 그냥 나머지 기능들만 돌아가면서 내가 자동매매 앱에서 on 누르면
+그제서야 자동매매 시작하게 하라고 섀도우로. 컴터 터질라하고 아직 자동매매 그렇게 안필요하고
+배선만 되기만 하면 된다". 이는 구 2026-08-01 지시("앱 실행할때에는 봇을 자동으로 돌려")의 **명시
+개정**이며, 러너 수명의 소유권은 데스크 화면 ON/OFF 토글(`POST /api/control/bot`)로 이관됐다.
+
+`--with-runner` 는 그 구 동작을 보존한 **명시 opt-in**(장시간 데이터 수집을 앱 기동에 묶고 싶을
+때만)이고, 켤 때의 안전 계약 4개는 그대로다(기계 검증 = `tests/unit/test_process_boundary.py::
+test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher`).
+  1. **위임 1곳**: 러너 기동은 공식 런처(`scripts/restart_bot.sh`) 호출 한 곳뿐이다. 이 파일은 러너
+     모듈을 직접 spawn 하지 않는다 — PID 원장(`.run/trade_runner.pid`)·중복 spawn 거부·즉사 감지·
+     로그 로테이션은 전부 그 런처가 소유한다(이중 기동은 그쪽 2중 방어까지 통과해야 가능 = 불가).
+  2. **신규 진입 기본 OFF**: 진입 정지 상태 파일이 없으면 `active=true`(진입 잠금)로 최초 1회
+     배타 생성하고, 이미 있으면 값이 무엇이든 건드리지 않는다(운영자의 마지막 선택 보존 — 앱
+     재실행이 ON 을 끄지 않는다). 잠금을 걸지 못하면 러너를 띄우지 않는다.
+  3. **무접촉**: 주문 개방 env·비상 정지 스위치·launchd 를 읽지도 쓰지도 않는다(경로 자체가 없다).
+  4. **종료 경로 없음**: 이 파일은 러너를 죽이지 않는다(앱 종료 ≠ 봇 종료). 러너 정지는 데스크
+     토글이 공식 런처에 위임한다 — 이 파일에는 종료 경로가 없다.
+
+실행:
+  python3 scripts/ops/stock_desk.py --ensure                # 서버·분석 워커만(앱이 호출 — 러너 없음)
+  python3 scripts/ops/stock_desk.py --ensure --with-runner  # 데이터 봇까지 함께(명시 opt-in)
+  python3 scripts/ops/stock_desk.py                         # 서버 포그라운드 기동(로그 직접 보기)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+try:  # canonical 호출(.venv 3.11)은 UTC alias — 시스템 python3(≤3.10) 직접 실행도 죽지 않게 호환
+    from datetime import UTC
+except ImportError:  # pragma: no cover — py<3.11
+    from datetime import timezone as _timezone
+
+    UTC = _timezone.utc  # noqa: UP017
+
+_REPO = Path(__file__).resolve().parents[2]
+if str(_REPO) not in sys.path:  # 경로 SSOT(trade.shared.paths) 재사용 — 리터럴 복제 금지
+    sys.path.insert(0, str(_REPO))
+
+from trade.shared.paths import entry_pause_path  # noqa: E402
+
+_HOST = "127.0.0.1"
+_DEFAULT_PORT = 9101  # dashboard.app DEFAULT_PORT 와 동일(SSOT — env DASHBOARD_PORT 오버라이드)
+_READY_TIMEOUT_S = 20.0
+_LOG_PATH = _REPO / "data" / "observe" / "stock_desk_server.log"
+_WORKER_LOG = _REPO / "data" / "observe" / "stock_analysis_worker.log"
+_WORKER_SCRIPT = "scripts/ops/stock_analysis_worker.py"
+_TRADE_ENV = _REPO / "env" / "trade.env"  # 분석 워커·러너 자격증명 — 값 미접근(경로만 전달)
+
+# ── 데이터 봇(트레이드 러너) opt-in 기동 상수(`--with-runner` 전용) ────────────────
+_RUNNER_LAUNCHER = "scripts/restart_bot.sh"  # 공식 런처 = 러너 수명 단일 소유자(위임 대상)
+_RUNNER_PIDFILE = _REPO / ".run" / "trade_runner.pid"  # 그 런처가 쓰는 PID 원장(생사 판정 1차 출처)
+_RUNNER_MODULE = "trade.infra.runner"  # ps 신원 토큰 — spawn 아님(런처 _module_for_name 과 동일 기준)
+_RUNNER_ENSURE_LOG = _REPO / "data" / "observe" / "stock_desk_runner_ensure.log"
+_PROBE_TIMEOUT_S = 5.0
+
+# 진입 정지 기본값 = 잠금(True). `--with-runner` 로 봇을 띄울 때도 운영자가 화면에서 ON 을 누르기
+# 전까지 신규 진입은 잠겨 있어야 한다(파일 계약 = trade/risk/kill_switch.py read_pause_active).
+_PAUSE_DEFAULT_ACTIVE = True
+_PAUSE_DEFAULT_REASON = "auto: app-start default OFF"
+
+# 러너 보장 기동 결정(순수 판정 — 부작용은 호출부).
+_RUNNER_ALIVE = "already_running"
+_RUNNER_START = "start"
+_RUNNER_SKIP_DISABLED = "skip_disabled"
+_RUNNER_SKIP_NO_ENV = "skip_no_trade_env"
+_RUNNER_SKIP_NO_PAUSE_LOCK = "skip_pause_default_unavailable"
+
+
+def _port() -> int:
+    raw = os.environ.get("DASHBOARD_PORT", "")
+    if raw.strip().isdigit():
+        return int(raw.strip())
+    return _DEFAULT_PORT
+
+
+def _is_listening(port: int, timeout: float = 0.4) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        return sock.connect_ex((_HOST, port)) == 0
+
+
+def _python() -> str:
+    venv_python = _REPO / ".venv" / "bin" / "python"
+    return str(venv_python) if venv_python.exists() else sys.executable
+
+
+def _start_detached(port: int) -> None:
+    """dashboard.app 을 분리 프로세스로 기동(앱 셸이 죽어도 서버 유지). 표면 = 주문 능력 0."""
+    _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env.setdefault("DASHBOARD_PORT", str(port))
+    log = open(_LOG_PATH, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
+    log.write(f"\n=== stock_desk server start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+    subprocess.Popen(
+        [_python(), "-m", "dashboard.app"],
+        cwd=str(_REPO), env=env, stdout=log, stderr=log,
+        stdin=subprocess.DEVNULL, start_new_session=True,
+    )
+
+
+def _wait_ready(port: int, timeout: float = _READY_TIMEOUT_S) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _is_listening(port):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _worker_running() -> bool:
+    try:
+        out = subprocess.run(
+            ["/usr/bin/pgrep", "-f", _WORKER_SCRIPT],
+            capture_output=True, text=True, timeout=5,
+        )
+        return out.returncode == 0 and out.stdout.strip() != ""
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _ensure_worker() -> None:
+    """워커(연구 기능 + keyless 요청 드레인)를 자동 기동 — 자동매매와 무관하고 주문 경로가 없다.
+
+    🔴 **자격증명 유무로 기동을 막지 않는다**(2026-08-04 KP-3b 수리 · CR-3): 이 워커는 라이브
+    분석(quote+DART, creds 필요) **외에** creds 가 전혀 필요 없는 드레인 둘을 소유한다 —
+    포트폴리오 편입/제거(목표 원장 단일 writer)와 워치리스트 추가/삭제. 구 코드는 ``env/trade.env``
+    가 없으면 워커 자체를 안 띄웠고, 그러면 그 두 요청이 **영원히 PENDING** 으로 남아 사용자에게는
+    버튼이 먹통으로 보였다(요청은 저장되는데 아무도 적용하지 않는다). creds 부재는 워커 안에서
+    분석 드레인만 건너뛰는 것으로 처리하고(``_analysis_creds_present``), 여기서는 그 사실만 고지한다.
+
+    이중 기동은 pgrep 선검사 + 워커 자신의 ``flock`` 배타 락(2중)이 막는다 — pgrep 이 OSError 로
+    실패해 False 를 돌려줘도 두 번째 프로세스는 락을 못 잡고 즉시 종료한다.
+    """
+    if _worker_running():
+        print("analysis worker already running")
+        return
+    if not _TRADE_ENV.exists():
+        print("analysis worker: trade env(자격증명) 없음 → 라이브 종목분석은 불가하지만 "
+              "편입/제거·워치리스트 드레인을 위해 기동합니다", file=sys.stderr)
+    _WORKER_LOG.parent.mkdir(parents=True, exist_ok=True)
+    log = open(_WORKER_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
+    log.write(f"\n=== analysis worker start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+    subprocess.Popen(
+        [_python(), _WORKER_SCRIPT],
+        cwd=str(_REPO), stdout=log, stderr=log,
+        stdin=subprocess.DEVNULL, start_new_session=True,
+    )
+    print("analysis worker started (read-only · quote+DART · portfolio admissions · no order)")
+
+
+# ── 데이터 봇(트레이드 러너) opt-in 기동 ──────────────────────────────────────────
+@dataclass(frozen=True)
+class RunnerDecision:
+    """러너 보장 기동 판정 결과. ``action`` = 위 ``_RUNNER_*`` 상수 중 하나."""
+
+    action: str
+    message: str
+    problem: bool = False  # True 면 stderr(사유를 정직하게 노출) — 데스크 자체는 계속 뜬다
+
+
+def decide_runner_action(
+    *,
+    runner_enabled: bool,
+    runner_alive: bool,
+    trade_env_exists: bool,
+    pause_default_locked: bool,
+) -> RunnerDecision:
+    """러너를 띄울지 순수 판정(부작용 0 — 프로세스·파일 접근 없음).
+
+    순서에 의미가 있다: ①``--with-runner`` 미지정(=기본)은 어떤 판정보다 앞선다 ②살아있으면
+    무조건 no-op (이중 기동 금지 — 위임 런처의 2중 방어보다 먼저 우리가 멈춘다) ③자격증명
+    부재는 러너만 건너뛴다(데스크는 계속 뜬다) ④진입 잠금 기본값을 세우지 못했으면 띄우지
+    않는다 (잠금 없이 봇을 켜는 것보다 안 켜는 쪽이 안전 방향).
+    """
+    if not runner_enabled:
+        return RunnerDecision(
+            _RUNNER_SKIP_DISABLED,
+            "trade runner not started (기본 — 데스크 화면의 자동매매 ON 이 기동한다)",
+        )
+    if runner_alive:
+        return RunnerDecision(_RUNNER_ALIVE, "trade runner already running")
+    if not trade_env_exists:
+        return RunnerDecision(
+            _RUNNER_SKIP_NO_ENV,
+            "trade runner NOT started — trade env(자격증명) 없음 → 실시간 데이터 수집 불가",
+            problem=True,
+        )
+    if not pause_default_locked:
+        return RunnerDecision(
+            _RUNNER_SKIP_NO_PAUSE_LOCK,
+            "trade runner NOT started — 진입 정지 기본값을 세우지 못했다(잠금 없이 기동하지 않음)",
+            problem=True,
+        )
+    return RunnerDecision(_RUNNER_START, "starting trade runner via " + _RUNNER_LAUNCHER)
+
+
+def read_pid(pidfile: Path) -> int | None:
+    """PID 원장 판독 — 부재·비정형·읽기 실패는 전부 None(지어내지 않는다)."""
+    try:
+        raw = pidfile.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    try:
+        pid = int(raw)
+    except ValueError:
+        return None
+    return pid if pid > 0 else None
+
+
+def command_is_runner(command: str | None) -> bool:
+    """ps 커맨드라인이 정말 러너인가(PID 재사용·탈취 방어 — 런처 ``_pid_ours`` 와 동일 기준)."""
+    return bool(command) and _RUNNER_MODULE in (command or "")
+
+
+def runner_alive(
+    pidfile: Path,
+    trade_env: Path,
+    *,
+    ps_lookup: Callable[[int], str | None] | None = None,
+    pgrep_lookup: Callable[[Path], bool] | None = None,
+) -> bool:
+    """러너 생사 판정 — 공식 런처 ``is_running`` + 중복 spawn 거부와 같은 2단 기준.
+
+    ① PID 원장의 PID 가 살아 있고 그 argv 가 러너인가(``/bin/ps`` — 죽은 PID 는 행이 없다).
+    ② PID 파일이 유실된 경우까지 잡는 2차 확인(``pgrep -f "<module> --env-file <env>"``).
+    두 조회 모두 주입 가능(테스트는 실제 프로세스를 띄우지 않는다).
+    """
+    ps_lookup = ps_lookup or _ps_command
+    pgrep_lookup = pgrep_lookup or _pgrep_runner
+    pid = read_pid(pidfile)
+    if pid is not None and command_is_runner(ps_lookup(pid)):
+        return True
+    return pgrep_lookup(trade_env)
+
+
+def ensure_entry_pause_default(path: Path, *, now_iso: str | None = None) -> str:
+    """진입 정지 파일이 **없을 때만** 기본 OFF(active=true)로 생성. 반환 = created | preserved.
+
+    배타 생성(임시파일 완전 기록 → ``os.link``)이라 ①대시보드 토글과 경합해도 기존 파일을 덮지
+    않고 ②reader 가 부분 파일을 보지 않는다. 손상 파일도 '존재'이므로 건드리지 않는다(손상은
+    리더가 보수적으로 paused 로 읽고 화면에 드러난다).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        return "preserved"
+    payload = {
+        "active": _PAUSE_DEFAULT_ACTIVE,
+        "reason": _PAUSE_DEFAULT_REASON,
+        "at": now_iso or datetime.now(UTC).isoformat(),
+    }
+    tmp = path.with_name(f"{path.name}.desk-init.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.link(tmp, path)
+        except FileExistsError:  # 경합 — 상대가 먼저 만들었다. 덮지 않는다.
+            return "preserved"
+    finally:
+        tmp.unlink(missing_ok=True)
+    return "created"
+
+
+def _trade_env() -> Path:
+    """러너 자격증명 파일 경로 — 공식 런처와 같은 해석(``TRADE_ENV`` 오버라이드 → 기본)."""
+    raw = os.environ.get("TRADE_ENV", "").strip()
+    return Path(raw) if raw else _TRADE_ENV
+
+
+def _ps_command(pid: int) -> str | None:
+    """PID 의 커맨드라인(조회 전용·고정 실행파일·shell=False). 죽었거나 조회 실패면 None."""
+    try:
+        out = subprocess.run(
+            ["/bin/ps", "-p", str(int(pid)), "-o", "command="],
+            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def _pgrep_runner(trade_env: Path) -> bool:
+    """PID 원장이 유실된 경우의 2차 확인 — 공식 런처의 중복 spawn 거부와 동일 패턴(조회 전용)."""
+    pattern = f"{_RUNNER_MODULE} --env-file {trade_env}"
+    try:
+        out = subprocess.run(
+            ["/usr/bin/pgrep", "-f", pattern],
+            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and out.stdout.strip() != ""
+
+
+def _append_ensure_log(text: str) -> None:
+    """판정 사유를 durable 로그에 남긴다 — 앱(.app)에서 띄우면 stdout 이 어디에도 보이지 않으므로,
+    "왜 봇이 안 떴나"를 화면 밖에서도 확인할 수 있어야 한다(조용한 실패 금지)."""
+    try:
+        _RUNNER_ENSURE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(_RUNNER_ENSURE_LOG, "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+    except OSError as exc:  # 로그 실패가 기동 판정을 죽이지 않는다(사유는 stderr 로)
+        print(f"runner ensure log write failed: {exc!r}", file=sys.stderr)
+
+
+def _delegate_runner_start(trade_env: Path) -> None:
+    """공식 런처에 기동을 위임(분리 세션·비대기 — 앱 로딩을 막지 않는다).
+
+    ``DISCORD_ENV`` 를 파일이 아닌 경로로 주면 그 런처는 discord 표면을 건너뛴다(문서화된 동작:
+    "env 파일 없음 → 건너뜀"). 이 경로가 보장하는 것은 **데이터 봇**이고, 외부 표면(discord
+    게이트웨이 접속·브리핑 발송)은 대표님이 별도로 켜는 채널이라 여기서 띄우지 않는다.
+    """
+    _RUNNER_ENSURE_LOG.parent.mkdir(parents=True, exist_ok=True)
+    log = open(_RUNNER_ENSURE_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
+    log.write(f"\n=== runner ensure {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+    env = dict(os.environ)
+    env["TRADE_ENV"] = str(trade_env)
+    env["DISCORD_ENV"] = os.devnull  # 표면은 이 경로에서 기동하지 않는다(위 도크스트링)
+    subprocess.Popen(
+        ["/bin/bash", _RUNNER_LAUNCHER, "start"],
+        cwd=str(_REPO), env=env, stdout=log, stderr=log,
+        stdin=subprocess.DEVNULL, start_new_session=True,
+    )
+
+
+def _ensure_runner(*, enabled: bool) -> RunnerDecision:
+    """데이터 봇 opt-in 기동(`--with-runner`). 실패해도 데스크는 계속 뜬다(반환값은 보고·테스트용)."""
+    if not enabled:
+        decision = decide_runner_action(
+            runner_enabled=False, runner_alive=False,
+            trade_env_exists=False, pause_default_locked=False,
+        )
+        print(decision.message)
+        return decision
+
+    trade_env = _trade_env()
+    pause_file = _REPO / entry_pause_path()  # 상대 기본이면 저장소 기준, 절대 오버라이드면 그대로
+    try:
+        pause_state = ensure_entry_pause_default(pause_file)
+        pause_locked = True
+    except OSError as exc:
+        print(f"entry pause default write failed: {exc!r}", file=sys.stderr)
+        pause_state, pause_locked = "failed", False
+
+    decision = decide_runner_action(
+        runner_enabled=True,
+        runner_alive=runner_alive(_RUNNER_PIDFILE, trade_env),
+        trade_env_exists=trade_env.is_file(),
+        pause_default_locked=pause_locked,
+    )
+    if pause_state == "created":
+        print(f"entry pause default written (신규 진입 잠금 · 자동매매 OFF): {pause_file}")
+    elif pause_state == "preserved":
+        print(f"entry pause state preserved (운영자의 마지막 선택 유지): {pause_file}")
+    print(decision.message, file=sys.stderr if decision.problem else sys.stdout)
+    _append_ensure_log(f"pause={pause_state} decision={decision.action} — {decision.message}")
+    if decision.action == _RUNNER_START:
+        _delegate_runner_start(trade_env)
+        print(f"runner start delegated — 결과 로그: {_RUNNER_ENSURE_LOG}")
+    return decision
+
+
+def ensure(port: int, *, with_runner: bool = False) -> int:
+    """데스크 서버 + 분석 워커 보장 기동. 러너는 명시 opt-in 일 때만(기본 = 미기동)."""
+    if _is_listening(port):
+        print(f"stock desk server already up on {_HOST}:{port}")
+    else:
+        print(f"starting stock desk server on {_HOST}:{port} (read-only)…")
+        _start_detached(port)
+        if not _wait_ready(port):
+            print(f"server did not become ready within {_READY_TIMEOUT_S:.0f}s — see {_LOG_PATH}",
+                  file=sys.stderr)
+            return 1
+        print(f"ready: http://{_HOST}:{port}/desk")
+    _ensure_worker()  # 연구 기능(분석) — 계정없는 quote + DART
+    _ensure_runner(enabled=with_runner)  # 데이터 봇 — 기본 미기동(화면 ON 토글이 소유)
+    return 0
+
+
+def foreground(port: int) -> int:
+    env = dict(os.environ)
+    env.setdefault("DASHBOARD_PORT", str(port))
+    return subprocess.call([_python(), "-m", "dashboard.app"], cwd=str(_REPO), env=env)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(
+        description="STOCK DESK 로컬 백엔드 보장 기동(자동매매 러너는 화면 ON 토글이 소유)")
+    p.add_argument("--ensure", action="store_true",
+                   help="이미 떠 있으면 즉시 종료, 없으면 백그라운드 기동 후 준비 대기")
+    p.add_argument("--with-runner", action="store_true",
+                   help="데이터 봇(트레이드 러너)까지 함께 보장 기동(명시 opt-in — 신규 진입은 잠금)")
+    p.add_argument("--no-runner", action="store_true",
+                   help="하위호환 no-op — 러너 미기동이 이제 기본값이다(구 호출부 보호용)")
+    args = p.parse_args(argv)
+    port = _port()
+    # 하위호환: 구 호출부의 `--no-runner` 는 기본값과 같은 뜻이라 무시한다. 두 플래그가 함께
+    # 오면 안전 방향(미기동)이 이긴다 — 의도가 상충할 때 봇을 켜지 않는 쪽이 보수적이다.
+    with_runner = args.with_runner and not args.no_runner
+    return ensure(port, with_runner=with_runner) if args.ensure else foreground(port)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -110,18 +110,66 @@ EOD 스크립트(launchd, 읽기 위주) — run_daily_digest · run_eod_verdict
 
 ---
 
-## 2. 표면 경계 (4파일) — [../../trade/infra/](../../trade/infra/)
+## 2. 표면·외부 조회 경계 — [../../trade/infra/](../../trade/infra/)
 
-> keyless 표면(discord)과 KIS 키 보유 러너 사이를 잇는 **유일한 통로**. 코드 import 는 절대 교차하지 않고
-> 파일 경계(요청 마커 / export 스냅샷)만 공유한다(architecture.md 표면 경계 규칙).
+> keyless 표면과 credential 보유 producer/runner 사이에는 코드 capability를 넘기지 않고 파일 경계
+> (요청 마커 / redacted snapshot / receipt)만 공유한다. 토스 조회 producer도 같은 격리 원칙을 따르며
+> Surface는 credentialed client를 import하지 않는다.
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
 | **surface_requests** | 표면→코어 요청 마커 프리미티브 — `write_request`(payload → `<UTC초정밀>-<uuid8>.json` atomic write, 파일명 사전순=시각순) / `consume_requests`(시각순 drain, 손상·핸들러 실패 마커도 **삭제**해 poison-loop 방지 = best-effort-once). 디렉터리 경계만 공유(코어 로직 import 0) | S6-B2 | [surface_requests.py:1](../../trade/infra/surface_requests.py)·[25](../../trade/infra/surface_requests.py)(`write_request`)·[37](../../trade/infra/surface_requests.py)(`consume_requests`) |
 | **surface_intake** | 요청 마커 → 코어 집행 — 러너 스레드가 주기 호출해 워치리스트 등록/제거(`WatchlistCurationStore`, source="manual")를 적용, 절대 raise 하지 않음(fail-soft). `CURATION_WRITE_LOCK` 으로 스캔스레드↔intake스레드 lost-update 레이스 직렬화(S6 검수 F1 수정) | S6-B2 | [surface_intake.py:1](../../trade/infra/surface_intake.py) |
-| **surface_export** | 코어→표면 export 스냅샷 생산 — durable 소스(watchlist/scenario/position/candidate/heartbeat/kill-switch)에서 **읽기 전용** 1 JSON(`data/observe/surface_snapshot.json`)을 durable write. `honest-blank`(정상 0건) vs `broken-blank`(읽기 실패) 를 필드 규율로 구분(원칙 D). 화이트리스트 필드만 투영해 계좌번호/앱키/토큰 구조적 누출 불가(redaction 테스트 강제). 봇 OFF 에도 렌더(consumer 는 core 무접촉) | S6-A/D4(crypto_dashboard_state 패턴 승계) | [surface_export.py:1](../../trade/infra/surface_export.py)·[580](../../trade/infra/surface_export.py)(`build_surface_snapshot`)·[619](../../trade/infra/surface_export.py)(`export_surface_snapshot`) |
+| **surface_export** | 코어→표면 export 스냅샷 생산. candidate evidence와 full `ScenarioMatchSet`, per-symbol `CompanyAnalysis`의 동일-revision Quick/Full view, durable `EVALUATE_SCENARIOS` job/result를 투영한다. watchlist 현재 레코드의 정확한 등록·제거 날짜/사유/provenance는 가격 없는 lifecycle event로 보존한다. board별 수급은 실제 provider와 완료-session anchor가 함께 있을 때만 `market_flows`로 내고 결손은 `UNSUPPORTED`다. one-shot export는 새 `MarketBrief`를 archive한 뒤 같은 atomic output에 갱신 catalog를 포함하고, brief source digest는 embedded archive를 제외해 자기참조하지 않는다. malformed row/file은 sibling을 지우지 않고 `BROKEN`으로 격리하며 `capture_price`는 현재가로 위장하지 않고 `scan_price`+기준시각으로 낸다. 평가 worker의 one-shot refresh는 network enrichment를 비활성화한다. state 루트 해석은 `resolve_state_dir` SSOT 한 지점이며(리터럴 재해석 0 — `tests/unit/test_paths.py` 가 소스 수준으로 잠근다), 스냅샷은 실제로 해석한 계층 루트·cwd·entrypoint·pid를 `producer_roots`로 각인하고 "state 계층 전 섹션 0 + observe 계층 실데이터"를 `state_layer_anomaly`와 warning 로그로 낸다(SC-0 재발 가드 — 경로 오해석을 "0건(정상)"으로 강등하지 않는다) | S6-A/D4 + Phase 1~2 Research parity + SC-0 | [surface_export.py](../../trade/infra/surface_export.py) |
 | **notify** | 채널중립 operator-alert 코어 — `make_alert_sink` 가 CRITICAL 로그 + durable JSONL append + optional `notify` callable fan-out(텔레그램은 표면층에서 주입, 여기선 transport 0). **durable-before-notify**(durable write 가 먼저 — 느린/실패한 notifier 가 durable 기록 비용을 못 물림). never-raise(alert 부수경로가 매매 루프를 죽이면 안 됨) | S6-B2(telegram 표면에서 분리) | [notify.py:1](../../trade/infra/notify.py)·[21](../../trade/infra/notify.py)(`make_alert_sink`) |
 | **delivery_receipt** | operator-facing 메시지의 ENQUEUED/SENT/FAILED terminal 결과를 message_id와 함께 append-only JSONL로 영속 | SH-6.4 | [delivery_receipt.py](../../trade/infra/delivery_receipt.py) |
+| **external_position_annotations** | `MANUAL_EXTERNAL` 포지션의 operator thesis·strategy·stop·target·horizon을 broker와 분리된 atomic local SSOT로 저장한다. UPSERT/REMOVE request ID·actor·timezone을 history로 보존하고 중복 ID의 다른 payload나 손상 history는 fail-loud한다. Surface는 손상을 정상 미주석으로 강등하지 않고 `ANNOTATION_STORE_BROKEN`·`REVIEW/BLOCKED`로 투영한다 | P3-B offline preflight | [external_position_annotations.py](../../trade/infra/external_position_annotations.py) |
+
+전용 토스 producer [sync_toss_positions.py](../../scripts/sync_toss_positions.py)는 `0600` env·salt와 OAuth 키 두
+개만 읽는 별도 one-shot이며 runner·surface·주문 모듈을 import하지 않는다. 성공·실패 attempt receipt와 마지막
+snapshot 보존을 담당한다. [refresh_stock_desk.py](../../scripts/refresh_stock_desk.py)는 자격증명·네트워크 없이
+snapshot과 annotation을 Surface에 재투영한다. 두 실행 파일의 존재는 실계좌 probe·스케줄 운영 채택을 뜻하지
+않는다. 허용되지 않은 HTTP capability 관측은 typed `TossIsolationViolation` 실패 receipt와 redacted CLI
+JSON으로 닫힌다. 전용 secret file은 same-fd `O_NOFOLLOW`·regular-file·`0600`·current-owner·size 검증 뒤
+파싱하고, output write target을 네트워크 전에 probe한다. attempt는 `STARTED`, commit 직전 snapshot/event
+identity를 가진 `COMMITTING`, terminal 상태 순으로 atomic 교체한다. 금지 endpoint는 event/snapshot 쓰기 전
+precommit guard가 막으며, 최종 receipt 갱신 실패 시 `COMMITTING`을 보존해 commit 여부를 재조정할 수 있다.
+`--contract-check`의 `CONTRACT_READY`는 이 local file/process contract만 뜻하고 OAuth·등록 IP·live holdings
+준비 완료를 뜻하지 않는다.
+
+실제 제한 probe 명령과 수용 증거 순서는
+[완성형 Workstation 계획 작업 12](../../docs/superpowers/plans/2026-07-30-stock-desk-complete-workstation.md)의
+“승인 후 제한 probe 순서”만 따른다. 2026-07-30 대표님 승인 아래 전용 두 키·salt·`accountSeq=1`·등록 IP를
+실검증했고 token/accounts/holdings one-shot과 credential-free Desk 재투영을 완료했다. 당시 holdings는 0개,
+주문 endpoint 호출은 0건이었다. 이 성공은 스케줄 설치·자동매매 소비 승인을 뜻하지 않는다.
+
+2026-08-01 curses Desk(`surface/desk/**`)를 삭제하고 Desk 표면을 웹 하나로 단일화했다. canonical 실행은
+[ops/stock_desk.py](../../scripts/ops/stock_desk.py)이며 read-only `dashboard.app`(:9101)·분석 워커를 띄운다.
+**2026-08-03 KP-4.6 으로 앱 기동과 자동매매를 분리했다**(구 서술 "앱이 트레이드 러너를 보장 기동하고
+entry_pause 부재 시 OFF 파일을 생성하며 토글은 entry_pause 만 제어한다"는 폐기 — owner "앱 켜면 자동매매
+배선 없이 나머지 기능만"): `--ensure` 기본은 **러너 미기동**이고(`--with-runner` 가 구 동작), 데스크 토글
+`POST /api/control/bot` 이 진입 스위치 **+ 러너 프로세스 수명**을 함께 소유한다(ON=런처 `start` 위임 후
+성공 시에만 진입 개방 · OFF=진입 잠금 뒤 `stop trade_runner` 위임). 수명 조작은 공식 런처 argv 2개뿐이고
+대시보드가 러너를 직접 spawn 하거나 시그널을 보내지 않는다. 구 TUI의 `[M]` 주석 입력은
+[operator_commands.py](../../trade/application/operator_commands.py)로 이관해 웹 라우트
+`POST /api/position/annotation`이 호출한다. 주석은 로컬 원장에만 쓰고, Surface의 PositionReview 갱신은
+[refresh_stock_desk.py](../../scripts/refresh_stock_desk.py) 또는 runner의 재투영이 담당한다. 재투영은
+stale Surface의 `loop_running`을 writer 증거로 쓰지 않고 canonical snapshot `flock`을 nonblocking으로 잡은
+뒤 현재 heartbeat를 확인하며, active writer가 있으면 defer한다. runner는 같은 lock의 blocking writer다.
+대시보드는 Toss/order capability와 프로세스 시그널 능력을 갖지 않는다(`tests/unit/test_process_boundary.py`
+의 웹 Desk 가드 4종이 기계 강제).
+
+**데이터 상태 2축 분리(2026-08-04 KP-4.5⑥)**: `dashboard/surface_reader.py`의 `data_status`는 **파일 판독
+결과**(부재 offline / 손상 broken / 판독OK live)일 뿐 데이터가 신선하다는 뜻이 아니다 — 봇이 며칠 멈춰도
+파일은 멀쩡히 읽히므로 화면이 그 값을 "데이터 live"로 쓰면 낡은 스냅샷을 실시간이라 말한다. 그래서 같은
+리더가 `data_freshness`(LIVE / FALLBACK / DEGRADED / STALE · 파일 문제면 OFFLINE / BROKEN)를 추가로 싣고
+표시 권위는 그쪽이다. 판정 입력은 전부 스냅샷 실필드다 — `generated_at_utc` 나이(임계 5분 = producer
+export 주기 10s 장중·60s 절전의 5회 연속 결번), producer가 쓴 `section_health`, 그리고 폴백 마커
+(`kr_earnings.rows[].basis != statutory` · `benchmark_race.series[].basis == US_CLOSE_USD_UNCONVERTED` ·
+`watchlist.rows[].current_price_stale`). `UNSUPPORTED`는 고장이 아니라 능력 사실이라 목록·사유에만 싣고
+등급을 내리지 않는다(등급에 넣으면 상시 DEGRADED로 굳어 신호가 죽는다). `GET /api/alerts`는 같은 스냅샷
+에서 **판정 가능한 위험만** 만든다(kill switch · `producer_roots.state_layer_anomaly` · 신선도 등급 ·
+BROKEN 구획 · 폴백 사용 · 진입 잠금) — 브로커 연결·주문 지연처럼 소스 없는 알림은 만들지 않는다.
 
 **소비처 실측**: `make_alert_sink` ← [observe_loop.py:2166](../../trade/infra/runtime/observe_loop.py)·
 [order_loop.py:6011](../../trade/infra/runtime/order_loop.py). `consume_requests`(scan) ←
@@ -147,6 +195,39 @@ EOD 스크립트(launchd, 읽기 위주) — run_daily_digest · run_eod_verdict
 현재 경로 검증 `grep "shared/"` → 0).
 
 ---
+
+### QL — 데스크 시세 폴 루프 (2026-08-05 구현)
+
+owner: *"종목들 현재시세·어제 장마감 대비 몇퍼 움직였는지 안 나오네"* + *"검색해서 나온 한 종목은
+그 시간 실시간으로."*  **왜 없었나**: 현재가의 유일한 생산자가 러너의 ``marks.json`` 이었고 러너는
+꺼져 있다(owner 의도). 조회 기능은 자동매매와 무관해야 하므로(KP-4.6) **분석 워커**가 만든다.
+
+```
+data/state/quote_watch/<KR|US>_<코드>.json   ← 데스크가 분석 화면 여는 동안 30초마다 재발행(TTL 2분)
+        ↓ 워커 틱마다 값싼 시계 검사
+①활성 조회 7초(장중)/60초(장외)  ②기본 60초: 보유(core+shadow)∪목표∪관심 상한 50
+        ↓ KIS inquire-price(FHKST01010100) — 계정없는 quote 키(주문·잔고 구조적 불가)
+data/state/quote_poll.json  → surface mark overlay + GET /api/quotes → 분석 헤더·관심종목·포폴 목표 표
+```
+
+- 코드: [../../trade/application/quote_poll.py](../../trade/application/quote_poll.py)(폴·파싱·투영) ·
+  [../../scripts/ops/stock_analysis_worker.py](../../scripts/ops/stock_analysis_worker.py)
+  `_drain_quote_poll` · [../../dashboard/app.py](../../dashboard/app.py) `/api/quotes`·`/api/quote_watch`.
+- **KR 값은 응답 필드 그대로**: `stck_prpr`·`prdy_vrss`·`prdy_ctrt`, 부호는 `prdy_vrss_sign`
+  으로 확정한다(원본이 절대값을 담아도 안전 — `kis_index_realtime`·`night_market` 과 같은 규약).
+  기준가 `stck_sdpr` 교차검산이 어긋나면 **값을 고치지 않고 플래그**만 남긴다(응답이 권위).
+  필드는 2026-08-05 라이브 probe(`scripts/probe_kis_price_band.py` · 80필드)로 확인했다.
+- **콜 예산**: 기본 폴 상한 50(초과분은 사유 기록) · 활성 조회 종목은 기본 폴에서 제외(중복 콜 0) ·
+  장외에는 기본 폴 0 · 화면을 닫으면 마커 TTL 만료로 고빈도 폴이 자동 종료된다.
+- **정직 규약**: 부분 갱신(못 받은 종목의 옛 값을 지우지 않는다) · 행마다 나이(age_sec)와
+  STALE(3×주기 초과). US는 거래소 캘린더와 조기폐장으로 DAY/PRE/REGULAR/AFTER/CLOSED를 판정하고
+  현재 phase 가격 하나와 최근 완료 정규장 종가만 노출한다. 확장장 등락률은 검증된 정규장 종가 대비이며,
+  종가를 못 구하면 퍼센트를 만들지 않는다. 시세가 없으면 기존 폴백을 쓰되 basis와 나이를 함께 표시한다.
+- **실측(2026-08-05 장중)**: 20건 중 19건 2.5초 · 활성 조회 연속 갱신 7.1초(체감 실시간) ·
+  검산 불일치 0. 실가동이 잡은 결함 1건: shadow book 의 키는 **포지션 id**(`439960|S10_...`)라
+  그대로 폴하면 KIS 가 `rt_cd=2 OPSQ2002` 로 거절한다 → `positions[*].position.symbol` 로 수리.
+- **경계**: 시세 TR 만 호출(주문·잔고 클라이언트 생성 0) · 러너·kill·env 무접촉 · 대시보드는 여전히
+  KIS 를 부르지 않는다(마커만 쓰고 산출을 읽는다). REST 한계 정직 — 틱 단위 실시간은 러너 웹소켓 소관.
 
 ## 잔여 — 현행 계획
 

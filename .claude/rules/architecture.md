@@ -86,6 +86,10 @@ surface/{discord,telegram} · dashboard/    data/ 4계층 (state·ledger·learni
    learn 판독층만 소비, 실행 로직 금지)
 ```
 
+- `data/inbox/`(2026-08-05 신설)는 위 4계층과 **성격이 다른 입력 자리**다: 4계층은 전부 봇 산출물이고
+  인박스는 **owner 가 넣은 원본 자산**(증권사 리포트 PDF)이라 봇이 지우지 않는다(처리 후
+  `processed/` 이동만). 파생 산출물은 계속 4계층(`data/observe/broker_reports/`)에 쓴다 —
+  경로 SSOT 는 동일하게 `trade/shared/paths.py`.
 - trade 코어 ↛ surface.discord (러너는 headless 가동 가능해야 함).
 - surface ↛ trade.{execute,risk,infra.runtime,infra.runner,infra.scan_runner} (무주문능력 floor).
 - "기저 의존 0"의 정확한 의미 = **프로젝트-내 상위 레이어 비의존**(trade/shared는 코어·표면을 절대

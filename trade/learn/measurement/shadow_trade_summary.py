@@ -15,14 +15,19 @@ counterfactual 파티션에 기록) → :func:`build_closed_trades`(멱등 페�
 
 ``load_shadow_closed_trades``/``gross_pnl``/``gross_r``/``entry_date`` 는 dashboard 의
 :class:`~dashboard.shadow_perf_reader.ShadowPerfReader` 가 재사용(단일 소스) — 이 모듈이 SSOT.
+
+KP-2(2026-08-02): **일별 실현 시리즈**도 여기로 승격했다(:func:`daily_realized_series`) — 대시보드
+P&L 그래프와 레이스 보드의 봇 실현 자본곡선이 같은 집계를 각자 들고 있던 이원화를 닫는다.
 """
 from __future__ import annotations
 
 import json
 import math
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.learn.exit_attribution.closed_trade_builder import (
@@ -131,6 +136,70 @@ def exit_date(t: ClosedTrade) -> str | None:
     if not isinstance(ts, str) or len(ts) < 10:
         return None
     return ts[:10]
+
+
+@dataclass(frozen=True)
+class DailyRealizedPoint:
+    """청산일 1일의 실현 손익 + 그날까지의 누적(gross·net 병행)."""
+
+    date: str
+    realized_gross_krw: float
+    cumulative_gross_krw: float
+    realized_net_krw: float | None
+    cumulative_net_krw: float | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "date": self.date,
+            "realized_gross_krw": self.realized_gross_krw,
+            "cumulative_gross_krw": self.cumulative_gross_krw,
+            "realized_net_krw": self.realized_net_krw,
+            "cumulative_net_krw": self.cumulative_net_krw,
+        }
+
+
+def daily_realized_series(
+    closed: Sequence[ClosedTrade], *, net_available: bool = False
+) -> list[DailyRealizedPoint]:
+    """청산일별 실현 손익 + 누적 시계열(오름차순). **일별 실현 시리즈의 SSOT**.
+
+    소비자: 대시보드 P&L 그래프(``ShadowPerfReader._pnl_series``)와 레이스 보드의 봇 실현 자본곡선
+    (``benchmark_race.bot_realized_levels``) — 같은 사실을 두 벌로 집계하던 것을 이 함수로 단일화한다.
+
+    · 귀속일 = :func:`exit_date`(청산 결정일). 청산일을 못 읽는 구형 레코드는 **제외**한다 —
+      진입일로 추정하면 스윙 손익이 잘못된 날짜에 붙는다(호출자가 그 수를 따로 세어 사유로 남긴다).
+    · gross 산출 불가 레코드도 제외(집계 대상은 :func:`gross_pnl` 이 값을 주는 청산뿐).
+    · net 계열은 ``net_available`` (= 집계 대상 전부가 net 을 가짐)일 때만 채운다. 스코프별 재판정이
+      아니라 호출자의 단일 게이트를 받는다 — 부분 net 을 전체 net 으로 오표시하지 않기 위해서다.
+    · 반올림 2자리(KRW) — 두 소비자가 같은 숫자를 보도록 이 함수가 자릿수까지 소유한다.
+    """
+    by_day_gross: dict[str, float] = defaultdict(float)
+    by_day_net: dict[str, float] = defaultdict(float)
+    for t in closed:
+        day = exit_date(t)
+        gross = gross_pnl(t)
+        if day is None or gross is None:
+            continue
+        by_day_gross[day] += gross
+        value = net_pnl(t)
+        if value is not None:
+            by_day_net[day] += value
+    cumulative_gross = 0.0
+    cumulative_net = 0.0
+    out: list[DailyRealizedPoint] = []
+    for day in sorted(by_day_gross):
+        cumulative_gross += by_day_gross[day]
+        cumulative_net += by_day_net[day]
+        out.append(
+            DailyRealizedPoint(
+                date=day,
+                realized_gross_krw=round(by_day_gross[day], 2),
+                cumulative_gross_krw=round(cumulative_gross, 2),
+                realized_net_krw=round(by_day_net[day], 2) if net_available else None,
+                cumulative_net_krw=round(cumulative_net, 2) if net_available else None,
+            )
+        )
+    return out
 
 
 @dataclass(frozen=True)
@@ -269,8 +338,10 @@ def mfe_mae_summary(trades: list[ClosedTrade]) -> dict[str, float | int | None]:
 
 
 __all__ = [
+    "DailyRealizedPoint",
     "ShadowTradeSummary",
     "StrategyBucket",
+    "daily_realized_series",
     "entry_date",
     "exit_date",
     "exit_reason_distribution",

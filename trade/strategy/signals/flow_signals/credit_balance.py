@@ -19,14 +19,15 @@ V3 규율(설계서 §0):
 핵심 지표 = 신용잔고 magnitude 의 전일 대비 변화율.
   drop_pct = (prev - current) / prev   (+ = 잔고 급감=청산압력 해소, - = 잔고 증가)
 
-⚠️ V2와의 차이(원칙 A·G, Codex MAJOR): V2 는 **절대 융자잔고금액**(whol_loan_rmnd_amt)으로
-drop% 를 쟀다. V3 라이브 어댑터(kis_credit_provider)는 그 절대금액 필드를 probe 로 검증하지
-못해(추정 금지), probe-검증된 **융자 잔고율**(whol_loan_gvrt)을 magnitude 로 쓴다. 잔고율은
-방향성(잔고율 급감 ↔ deleveraging)은 V2 thesis 와 동행하나, 분모(시총/상장주식수) 변화가
-섞여 **절대금액 drop% 와 수치가 동일하지는 않다**(faithful proxy, not identical series). 따라서
-Track2 forward verdict 는 이 태그를 'credit balance RATIO drop' cohort 로 측정한다 — 절대금액
-drop 으로 오버클레임하지 않는다. 순수 함수는 magnitude 가 무엇이든(잔고율이든 금액이든) 한
-시계열 안에서 단위가 일관되기만 하면 sign·상대크기로 drop% 를 측정한다(어댑터의 계약).
+⚠️ magnitude 선택(2026-08-02 재probe 로 정정): V2 는 **절대 융자잔고금액**(whol_loan_rmnd_amt)으로
+drop% 를 쟀고, V3 는 한동안 ``whol_loan_gvrt`` 를 "잔고율"로 오인해 magnitude 로 썼다. 실측
+산술로 ``gvrt`` 는 **공여율(신규 신용매수/거래량 = 유량)** 임이 확정돼(kis_credit_provider
+모듈 docstring 의 3일치 검산), 라이브 어댑터는 **융자 잔고 주식수**(whol_loan_rmnd_stcn)를
+magnitude 로 쓴다. 금액이 아니라 주식수인 이유: 금액은 주가 하락만으로도 줄어 "잔고 급감"이
+가짜로 발화한다(급락일이 곧 신호가 되는 역효과). 주식수는 가격과 무관한 순수 저량이다.
+따라서 Track2 forward verdict 는 이 태그를 'credit balance SHARE-COUNT drop' cohort 로 측정한다.
+순수 함수는 magnitude 가 무엇이든(주식수든 금액이든) 한 시계열 안에서 단위가 일관되기만 하면
+sign·상대크기로 drop% 를 측정한다(어댑터의 계약).
 
 데이터소스 무관: CreditBalanceDay 시퀀스를 받는 순수 함수. 라이브 어댑터(KIS
 daily-credit-balance, TR FHPST04760000)는 kis_credit_provider.py.
@@ -40,15 +41,15 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class CreditBalanceDay:
-    """하루치 신용(융자)잔고. balance = 잔고 magnitude(금액 또는 잔고율, 부호 양수 가정).
+    """하루치 신용(융자)잔고. balance = 잔고 magnitude(주식수 또는 금액, 부호 양수 가정).
 
-    어댑터는 한 시계열 안에서 동일 단위를 채운다(잔고율 whol_loan_gvrt 또는 잔고금액).
+    어댑터는 한 시계열 안에서 동일 단위를 채운다(라이브=잔고 주식수 whol_loan_rmnd_stcn).
     drop% 판정은 비율(prev 대비 current)만 보므로 단위가 일관되면 결과 불변.
     date = YYYYMMDD.
     """
 
     date: str
-    balance: float  # 신용잔고 magnitude (라이브=잔고율 whol_loan_gvrt, V2=절대 잔고금액)
+    balance: float  # 신용잔고 magnitude (라이브=잔고 주식수 whol_loan_rmnd_stcn, V2=절대 잔고금액)
 
 
 @dataclass(frozen=True)

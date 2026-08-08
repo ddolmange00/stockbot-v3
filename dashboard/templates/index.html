@@ -521,7 +521,7 @@
     <div id="live" class="tab">
       <!-- 오퍼레이터 콘솔(슬라이스 2A): 캔들+봇 레벨선 / 진입 대기 큐 — 전부 봇 산출 투영·조작 없음 -->
       <section>
-        <h2>🎛 오퍼레이터 콘솔 <span class="hint muted">일봉(pykrx) + 봇 레벨선(시나리오·실행SL) · 현재가 = 표면 스냅샷 · read-only</span></h2>
+        <h2>🎛 오퍼레이터 콘솔 <span class="hint muted">일봉(표면 스냅샷 ChartSeries) + 봇 레벨선(시나리오·실행SL) · 현재가 = 표면 스냅샷 · read-only</span></h2>
         <div class="body">
           <div id="lcKpis" class="kpistrip" style="border-bottom:0;padding-bottom:0;margin-bottom:12px"></div>
           <!-- 조작 패널(슬라이스 B): kill·pause = 상태 파일 직접 write · 청산 = 요청 마커(집행 = 러너).
@@ -572,9 +572,9 @@
         <h2>🧠 AI Reasoning — 진입 근거 <span class="hint muted">왜 진입했나(scan-time 동결 provenance)·셋업·시나리오 계획·결과(최근 50)</span></h2>
         <div class="body"><div id="spReasoning"></div></div>
       </section>
-      <!-- 진입 위치 차트 (S6b·일봉 pykrx + 진입/청산 마커) -->
+      <!-- 진입 위치 차트 (S6b·표면 스냅샷 일봉 + 진입/청산 마커) -->
       <section>
-        <h2>📍 진입 위치 차트 <span class="hint muted">일봉(pykrx·무인증) + 반사실 진입(▲)/청산(▼) 마커</span>
+        <h2>📍 진입 위치 차트 <span class="hint muted">일봉(표면 스냅샷 ChartSeries) + 반사실 진입(▲)/청산(▼) 마커</span>
           <select id="scChartSymbol" class="ctrl" style="margin-left:8px"></select>
         </h2>
         <div class="body">
@@ -954,16 +954,58 @@
       });
     });
 
-    // ── 주식 진입 위치 캔들차트 (S6b·Lightweight Charts·pykrx 일봉 + 반사실 진입/청산 마커
+    // ── 주식 진입 위치 캔들차트 (Lightweight Charts·공통 ChartSeries + 반사실 진입/청산 마커
     //     + 봇 관리 레벨선: 진입가·현재 손절(current_stop_krw)·시나리오 목표 — 전부 봇 산출값 투영·표시측 발명 0) ──
     let scChart = null, scSeries = null, scSymbol = null, scLoading = false, scPriceLines = [];
     const cssTok = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+    const deskChartParams = new URLSearchParams(window.location.search);
+    const deskChartPin = deskChartParams.get("desk_chart") === "1" ? {
+      symbol: deskChartParams.get("symbol"),
+      barSetId: deskChartParams.get("bar_set_id"),
+      workspaceId: deskChartParams.get("workspace_id"),
+      candidateId: deskChartParams.get("candidate_id"),
+      matchSetId: deskChartParams.get("match_set_id"),
+      scenarioId: deskChartParams.get("scenario_id"),
+      scenarioRevision: deskChartParams.get("scenario_revision"),
+      positionId: deskChartParams.get("position_id"),
+    } : null;
     function scTradeSymbols() {
       const p = latestShadowPerf || {};
       const set = new Set();
       (p.open_positions || []).forEach(o => { if (o.symbol) set.add(o.symbol); });
       (p.closed_feed || []).forEach(c => { if (c.symbol) set.add(c.symbol); });
       return [...set].sort();
+    }
+    function chartIdentity(surface, symbol, context = null, requireContext = false) {
+      const root = surface || {}, workspaces = ((root.instrument_workspaces || {}).items || []);
+      const barSetId = context && context.symbol === symbol ? context.bar_revision : null;
+      if (!barSetId) return null;
+      const positionId = context.position_id || context.trade_id || context.run_id || null;
+      let scenarioId = context.scenario_id || context.originating_scenario_id || null;
+      let scenarioRevision = context.scenario_revision || context.originating_scenario_revision || null;
+      const workspace = workspaces.find(w => {
+        if (!w || w.symbol !== symbol || !w.chart_ref || w.chart_ref.bar_set_id !== barSetId) return false;
+        if (positionId) {
+          const pref = (w.position_refs || []).find(p => p && p.position_id === positionId && p.link_status === "PINNED");
+          if (!pref) return false;
+          scenarioId = pref.originating_scenario_id;
+          scenarioRevision = pref.originating_scenario_revision;
+        }
+        if (scenarioId || scenarioRevision) return (w.scenario_refs || []).some(s =>
+          s && s.scenario_id === scenarioId && s.scenario_revision === scenarioRevision);
+        return !requireContext;
+      });
+      if (!workspace) return null;
+      return { barSetId, workspaceId: workspace.workspace_id, scenarioId, scenarioRevision, positionId };
+    }
+    function chartIdentityQuery(symbol, identity) {
+      const q = new URLSearchParams({ symbol, bar_set_id: identity.barSetId, workspace_id: identity.workspaceId });
+      if (identity.scenarioId) q.set("scenario_id", identity.scenarioId);
+      if (identity.scenarioRevision) q.set("scenario_revision", identity.scenarioRevision);
+      if (identity.positionId) q.set("position_id", identity.positionId);
+      if (identity.candidateId) q.set("candidate_id", identity.candidateId);
+      if (identity.matchSetId) q.set("match_set_id", identity.matchSetId);
+      return q.toString();
     }
     function ensureScChart() {
       if (scChart || typeof LightweightCharts === "undefined") return;
@@ -1001,10 +1043,18 @@
       try {
         ensureScChart();
         let d;
-        try { d = await getJSON(`/api/stock/chart?symbol=${encodeURIComponent(scSymbol)}`); }
+        const surfacePosition = (((latestScan || {}).positions || {}).rows || [])
+          .find(r => r && r.symbol === scSymbol);
+        const identity = chartIdentity(latestScan, scSymbol, surfacePosition, true);
+        if (!identity) {
+          $("scChartEmpty").innerHTML = '<div class="empty">선택 종목의 동일 bar_set_id 차트 정본 없음</div>';
+          if (scSeries) { scSeries.setData([]); scSeries.setMarkers([]); }
+          return;
+        }
+        try { d = await getJSON(`/api/stock/chart?${chartIdentityQuery(scSymbol, identity)}`); }
         catch (e) { $("scChartEmpty").innerHTML = '<div class="offline-note">차트 데이터 fetch 실패</div>'; return; }
         if (!d.candles || !d.candles.length) {
-          $("scChartEmpty").innerHTML = `<div class="empty">일봉 적재 중(${esc(d.source||"")}) — pykrx 백그라운드 조회 후 갱신(10s)</div>`;
+          $("scChartEmpty").innerHTML = `<div class="empty">동일 차트 정본 없음(${esc(d.error||d.source||"")})</div>`;
           if (scSeries) { scSeries.setData([]); scSeries.setMarkers([]); }
           return;
         }
@@ -1076,13 +1126,26 @@
       const scen = surface.scenarios || {};
       const rows = [...(scen.entered || []), ...(scen.watching || [])];
       const bySym = new Map();
-      pos.forEach(p => { if (p.symbol && !bySym.has(p.symbol)) bySym.set(p.symbol, { symbol: p.symbol, name: p.name || p.symbol, pos: p }); });
+      pos.forEach(p => {
+        if (!p.symbol || bySym.has(p.symbol)) return;
+        const exactScenario = rows.find(r => r && r.symbol === p.symbol
+          && r.scenario_id === p.originating_scenario_id
+          && r.scenario_revision === p.originating_scenario_revision
+          && r.bar_revision === p.bar_revision);
+        bySym.set(p.symbol, { symbol: p.symbol, name: p.name || p.symbol, pos: p, scen: exactScenario || null });
+      });
       rows.forEach(r => {
         if (!r.symbol) return;
         const it = bySym.get(r.symbol) || { symbol: r.symbol, name: r.name || r.symbol };
+        if (it.pos) return;
         if (!it.scen || (LC_STATE_PRI[r.state] ?? 9) < (LC_STATE_PRI[it.scen.state] ?? 9)) it.scen = r;
         bySym.set(r.symbol, it);
       });
+      if (deskChartPin && deskChartPin.symbol && !bySym.has(deskChartPin.symbol)) {
+        bySym.set(deskChartPin.symbol, {
+          symbol: deskChartPin.symbol, name: deskChartPin.symbol, pinned: true,
+        });
+      }
       return [...bySym.values()];
     }
     async function lcRenderChart() {
@@ -1097,10 +1160,21 @@
       try {
         ensureLcChart();
         let d;
-        try { d = await getJSON(`/api/stock/chart?symbol=${encodeURIComponent(lcSymbol)}`); }
+        const chartContext = it.pos || it.scen || null;
+        const identity = (
+          deskChartPin && deskChartPin.symbol === lcSymbol
+          ? deskChartPin
+          : chartIdentity(lcSurface, lcSymbol, chartContext, true)
+        );
+        if (!identity) {
+          $("lcChartEmpty").innerHTML = '<div class="empty">선택 종목의 동일 bar_set_id 차트 정본 없음</div>';
+          if (lcSeries) lcSeries.setData([]);
+          return;
+        }
+        try { d = await getJSON(`/api/stock/chart?${chartIdentityQuery(lcSymbol, identity)}`); }
         catch (e) { $("lcChartEmpty").innerHTML = '<div class="offline-note">차트 데이터 fetch 실패</div>'; return; }
         if (!d.candles || !d.candles.length) {
-          $("lcChartEmpty").innerHTML = `<div class="empty">일봉 적재 중(${esc(d.source||"")}) — pykrx 백그라운드 조회 후 갱신(10s)</div>`;
+          $("lcChartEmpty").innerHTML = `<div class="empty">동일 차트 정본 없음(${esc(d.error||d.source||"")})</div>`;
           if (lcSeries) lcSeries.setData([]);
           return;
         }
@@ -1115,12 +1189,22 @@
           lcLines.push(lcSeries.createPriceLine({ price: px, color, lineWidth: 1,
             lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title }));
         };
-        const p = it.pos, s = it.scen;
-        if (p) { add(p.entry_price, "#3ecf8e", "진입"); add(p.active_sl, "#4d90f0", "실행SL"); }
+        const p = (d.overlays || {}).position, s = (d.overlays || {}).scenario;
+        const researchScenarios = (d.overlays || {}).scenarios || [];
+        if (p) {
+          add(p.actual_avg_entry ?? p.entry_price, "#3ecf8e", "진입");
+          add(p.current_stop ?? p.active_sl, "#4d90f0", "실행SL");
+        }
         if (s) {
           add(s.entry1, "#3ecf8e", p ? "시나리오 1차" : "1차 진입"); add(s.entry2, "#2f9e6e", "2차");
           add(s.stop, "#4d90f0", p ? "계획 손절" : "손절"); add(s.target, "#f6b73c", "목표");
         }
+        researchScenarios.forEach((item, index) => {
+          const suffix = researchScenarios.length > 1 ? ` ${index + 1}` : "";
+          add(item.entry, "#3ecf8e", `연구진입${suffix}`);
+          add(item.stop, "#4d90f0", `연구무효${suffix}`);
+          add(item.target, "#f6b73c", `연구목표${suffix}`);
+        });
         const cur = (p && p.current_price != null) ? p.current_price : (s ? s.current_price : null);
         add(cur, "#8b96aa", "현재(스냅샷)");
         lcChart.timeScale().fitContent();
@@ -1129,8 +1213,8 @@
         const lv = (color, label, v) => v == null ? "" : `<span class="lv" style="color:${color}"><i></i>${label} <b class="num">${w(v)}</b></span>`;
         $("lcLegend").innerHTML = [
           s ? scenStateBadge(s.state) : (p ? `<span class="badge st-entered">보유 ${esc(p.position_state || "")}</span>` : ""),
-          lv("#3ecf8e", p ? "진입" : "1차", p ? p.entry_price : (s ? s.entry1 : null)),
-          lv("#4d90f0", p ? "실행SL" : "손절", p ? p.active_sl : (s ? s.stop : null)),
+          lv("#3ecf8e", p ? "진입" : "1차", p ? (p.actual_avg_entry ?? p.entry_price) : (s ? s.entry1 : null)),
+          lv("#4d90f0", p ? "실행SL" : "손절", p ? (p.current_stop ?? p.active_sl) : (s ? s.stop : null)),
           lv("#f6b73c", "목표", s ? s.target : null),
           lv("#8b96aa", "현재", cur),
           (p && p.r_now != null) ? `<span><b class="${cls(p.r_now)} num">${num(p.r_now, 2)}R</b></span>` : "",
@@ -1214,7 +1298,11 @@
         if (lcSeries) lcSeries.setData([]);
         return;
       }
-      if (!lcSymbol || !items.some(i => i.symbol === lcSymbol)) lcSymbol = items[0].symbol;
+      if (deskChartPin && deskChartPin.symbol && items.some(i => i.symbol === deskChartPin.symbol)) {
+        lcSymbol = deskChartPin.symbol;
+      } else if (!lcSymbol || !items.some(i => i.symbol === lcSymbol)) {
+        lcSymbol = items[0].symbol;
+      }
       // 심볼 탭 압축(46개 3줄 방지): 기본 = 보유 + 발화임박 + 선택 심볼만. 나머지는 "+N" 토글로 접기.
       const hot = i => i.pos || i.symbol === lcSymbol
         || (i.scen && ["TRIGGERED", "IN_BAND", "RETEST_ARMED"].includes(i.scen.state));

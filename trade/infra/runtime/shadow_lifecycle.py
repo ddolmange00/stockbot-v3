@@ -108,6 +108,7 @@ from trade.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
+from trade.shared.market_session import TradingDayCalendar
 from trade.shared.quant.cost_model import (
     DEFAULT_KR_COST,
     KrCostModel,
@@ -135,7 +136,12 @@ from trade.shared.utils.atomic_json import (
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.policy_lineage import PolicyLineage
-from trade.shared.utils.time_utils import market_trading_date, utc_now
+from trade.shared.utils.time_utils import (
+    is_kr_manage_session,
+    market_trading_date,
+    parse_iso_or_none,
+    utc_now,
+)
 from trade.strategy.entry_gate import resolve_entry_gate
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.strategy.strategy_spec import (
@@ -442,9 +448,12 @@ class ShadowPosition:
     # S0D-D1: 선제 손절 상태(연속 이탈 streak·breach 수·직전 below). priced 틱마다 전이. D7 영속(재시작
     # 시 conservative 재축적). structure_lo 는 position.structure_lo(진입 동결).
     anticipatory: AnticipatoryState = field(default_factory=AnticipatoryState)
-    # M-7 time-stop: 이 포지션이 관측된 서로 다른 KR trading_date 집합(priced 틱마다 add). bars_held =
-    # len(seen)-1(진입일=bar 0). look-ahead-free(과거·현재 관측만)·캘린더 불요(주말/휴일=미관측이라 자연
-    # 제외). D7 영속(재시작 시 세션 카운트 보존). 구 book(필드 부재) 복원 = 빈 set → 첫 priced 틱부터 재축적.
+    # M-7 time-stop: 이 포지션이 관측된 서로 다른 KR trading_date 집합. bars_held = len(seen)-1(진입일
+    # =bar 0). look-ahead-free(과거·현재 관측만). ⚠️ "주말/휴일=미관측이라 자연 제외"라는 구 가정은
+    # 러너 상시 가동(2026-08-01 앱=봇)에서 깨졌다 — 닫힌 장에도 동결 가격이 finite 로 관측돼 달력
+    # 자정마다 유령 거래일이 가산됐다(SH-10 자정 오청산 실사고). 지금은 consider_manage_key 의
+    # is_kr_manage_session 게이트(+ 휴장 달력)가 실세션 관측만 add 를 보장한다. D7 영속(재시작 시
+    # 세션 카운트 보존). 구 book(필드 부재) 복원 = 빈 set → 첫 priced 틱부터 재축적.
     seen_trading_dates: set[str] = field(default_factory=set)
     # M-6 news-invalidation: 악재 공시 verdict 가 발동했으나 그 패스가 unpriced(가격 결손)라 청산을 집행
     # 못 한 경우의 pending 마커(악재 categories). 다음 priced 패스가 flush(FULL_EXIT). D7 영속(재시작
@@ -623,6 +632,7 @@ class ShadowBook:
         close_confirm_params: CloseConfirmParams | None = None,
         dynamic_placement_enabled: bool = True,
         policy_lineage: PolicyLineage | None = None,
+        trading_calendar: TradingDayCalendar | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -636,6 +646,8 @@ class ShadowBook:
         self._writer = TradeJournalWriter(log_dir, session_date=session_date)
         self._run_id = run_id
         self._policy_lineage = policy_lineage
+        # SH-10: 관리·청산 세션 게이트용 휴장 달력(observe main 이 KrTradingCalendar 주입·None=요일-only).
+        self._trading_calendar = trading_calendar
         self._risk_budget_krw = float(risk_budget_krw)
         # D2 KR 비용모델: realized_net = gross - commission(양측) - 증권거래세(매도). slippage 미차감
         #   (paper 이중계상 차단·shadow size-aware는 봇-가동 후 원칙G). default = 검증된 2026 요율(DEFAULT_KR_COST).
@@ -986,6 +998,51 @@ class ShadowBook:
             return f"rr_too_low {rr:.2f} < {cap:.2f} (style={style or 'DAY-default'})"
         return None
 
+    def _core_committed_krw(self) -> tuple[float, str | None]:
+        """core(장기 적립) 보유가 점유한 자본(원) + 판정 불가 사유. **never raises.**
+
+        core 는 shadow book 밖 전용 원장(``core_fills.jsonl``)에 살지만 **같은 자본**을 쓴다 —
+        gross 노출 캡이 그것을 빼고 세면 합산 노출이 캡 위로 샌다(core 50% + 단타 100% = 150%).
+
+        반환 규약(보수화 방향):
+          · 파일 부재(도입 전·보유 0) → ``(0.0, None)`` — 기존 거동과 byte-identical.
+          · 판독 성공 → ``(취득원가 합, None)``. **평가액이 아니라 취득원가**를 쓰는 이유 = 이 게이트의
+            나머지 항(``pending_limits``·미체결 leg)도 약정 금액 기준이고, 마크 조회를 여기서 하면
+            관리 틱마다 파일 I/O 가 하나 더 늘기 때문이다. 상승분은 ``eq_now`` 분모에 이미 반영돼
+            있어 비율이 그만큼 보수적으로(작게) 나오지 않는다 — 방향은 안전한 쪽이다.
+          · 손상·저널 유실 의심 → ``(0.0, 사유)`` — 호출자가 그 틱 신규 진입을 보류한다(fail-closed).
+        """
+        mode = self._mode_value()
+        if mode is None:
+            # log_dir 이 mode 파티션이 아니다(테스트 tmp 디렉토리 등) = **core 원장이 존재할 수 없는
+            # 자리**다. "판정 불가"가 아니라 "core 노출 0"이 사실이므로 기존 거동을 그대로 둔다
+            # (프로덕션 log_dir 은 언제나 ``resolve_partition`` 산출이라 여기 오지 않는다).
+            return 0.0, None
+        try:
+            from trade.infra.runtime.core_rebalance import load_core_book_for_accounting
+
+            read = load_core_book_for_accounting(
+                mode=mode, ledger_dir=Path(self._log_dir).parent
+            )
+        except Exception as exc:      # 판독기 자체 사고 — 관리 틱을 죽이지 않되 사유는 남긴다
+            log.warning("core_exposure_read_failed", extra={"error": repr(exc)[:200]})
+            return 0.0, f"core 원장 판독 실패({type(exc).__name__})"
+        if read.blocked:
+            return 0.0, read.reason or "core 원장 판독 불가"
+        if read.book is None:
+            return 0.0, None          # 파일 부재 = 첫 체결 전(정상) — core 노출 0 이 사실이다
+        return read.book.cost_basis_krw, None
+
+    def _mode_value(self) -> str | None:
+        """이 book 이 사는 파티션 모드(디렉토리 이름 = ``RunMode`` 값). 파티션이 아니면 None.
+
+        core 원장은 shadow book 과 **같은 파티션 디렉토리**에 산다(``<ledger>/<mode>/core_fills.jsonl``).
+        """
+        from trade.shared.contracts.core_book import CORE_BOOK_MODES
+
+        name = Path(self._log_dir).name
+        return name if name in CORE_BOOK_MODES else None
+
     def _open_risk_committed_krw(self) -> float:
         """포트폴리오 committed 총-R (R2-b 집계 SSOT — heat gate 와 C3 allocator 미러가 공유):
         보유 per_share_risk*qty_open + 무장 resting limit R + 사다리 미체결 leg R."""
@@ -1159,6 +1216,19 @@ class ShadowBook:
                 for sp_plan in self.plans.values()
                 for leg in sp_plan.plan.pending_legs()
             )
+            # KP-3d: **core(장기 적립) 보유도 같은 자본을 점유한다**. core 는 별도 원장에 살지만
+            # ``eq_now`` 분모는 이미 그 미실현을 담고 있어(자본곡선 규약), core 를 committed 에서
+            # 빼면 단타 gross 가 core 몫만큼 과소 계상돼 **합산 노출이 캡을 넘는다**(적대검수 재현:
+            # core 50% + 단타 100% = 150%). 이 가산은 **보수화 전용**이다 — committed 가 커지므로
+            # 새로 차단되는 경우는 core 보유가 실제로 있을 때뿐이고, core 가 없으면 값이 0 이라
+            # 기존 거동과 byte-identical 하다.
+            core_value, core_reason = self._core_committed_krw()
+            if core_reason is not None:
+                # core 노출을 **모르는** 상태(원장 손상·저널 유실 의심)에서는 합산 캡을 판정할 수
+                # 없다 → 그 틱 신규 진입 보류(fail-closed). 파일 부재(도입 전·보유 0)는 0 이므로
+                # 여기 오지 않는다 — 상시 정지가 되는 경로가 아니다.
+                return f"core exposure unknown — {core_reason}"
+            committed += core_value
             projected_pct = (committed + entry_notional_krw) / eq_now * 100.0
             if gross_exposure_breached(projected_pct, self._max_gross_exposure_pct):
                 return (
@@ -1286,6 +1356,14 @@ class ShadowBook:
             setup_playbook if setup_playbook is not None
             else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
         )
+        selected_scenario = next((
+            outcome for outcome in (
+                candidate.scenario_match_set.outcomes
+                if candidate.scenario_match_set is not None else ()
+            )
+            if outcome.playbook == primary and outcome.status.value == "SUPPORTED"
+        ), None)
+        candidate_evidence = candidate.candidate_evidence
         return {
             "symbol": candidate.symbol,
             "candidate_types": list(candidate.candidate_types),
@@ -1298,6 +1376,16 @@ class ShadowBook:
             "scenario_entry": candidate.scenario_entry,
             "scenario_stop": candidate.scenario_stop,
             "scenario_target": candidate.scenario_target,
+            "originating_scenario_id": (
+                selected_scenario.scenario_id if selected_scenario is not None else None
+            ),
+            "originating_scenario_revision": (
+                selected_scenario.revision if selected_scenario is not None else None
+            ),
+            "bar_revision": (
+                candidate_evidence.bar_revision
+                if selected_scenario is not None and candidate_evidence is not None else None
+            ),
             # S01-Q3: ORB 기하 원천(진입 시점 동결·look-ahead-safe). orb_range_pct/vs_orb15 파생 입력.
             "orb_high": candidate.key_levels.orb_high,
             "orb_low": candidate.key_levels.orb_low,
@@ -2938,6 +3026,17 @@ class ShadowBook:
                 style_at_entry=entry_style_label(_strat.strategy_id),  # #20
                 orb_low=_orb_lo_f,  # P-RS-day-b: provenance ORB 동결
                 orb_high=_orb_hi_f,
+                originating_scenario_id=(
+                    str(prov["originating_scenario_id"])
+                    if prov.get("originating_scenario_id") is not None else None
+                ),
+                originating_scenario_revision=(
+                    str(prov["originating_scenario_revision"])
+                    if prov.get("originating_scenario_revision") is not None else None
+                ),
+                bar_revision=(
+                    str(prov["bar_revision"]) if prov.get("bar_revision") is not None else None
+                ),
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
             log.warning("shadow_entry_build_skip", extra={"symbol": sym, "error": repr(exc)})
@@ -3022,6 +3121,9 @@ class ShadowBook:
             "style_at_entry": pos.style_at_entry,  # #20: DAY/SWING(승격 상태 보존)
             "orb_low": pos.orb_low,  # P-RS-day-b
             "orb_high": pos.orb_high,
+            "originating_scenario_id": pos.originating_scenario_id,
+            "originating_scenario_revision": pos.originating_scenario_revision,
+            "bar_revision": pos.bar_revision,
         }
 
     @staticmethod
@@ -3066,6 +3168,15 @@ class ShadowBook:
             ),
             orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
             orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
+            originating_scenario_id=(
+                str(d["originating_scenario_id"])
+                if d.get("originating_scenario_id") is not None else None
+            ),
+            originating_scenario_revision=(
+                str(d["originating_scenario_revision"])
+                if d.get("originating_scenario_revision") is not None else None
+            ),
+            bar_revision=(str(d["bar_revision"]) if d.get("bar_revision") is not None else None),
         )
 
     def _persist(self) -> None:
@@ -3637,6 +3748,10 @@ class ShadowBook:
         # 시각(관측 tick 부재·trade_events writer 는 boot 날짜 파티션 바인딩). snapshot 부재 → slippage
         # flat(blind·강제 evict 는 라이브 호가 없음). finally 로 좀비 잔존 차단(emit 도중 예외가 나도
         # book 에 evict 대상이 남지 않게 = 만석 좀비 재발 방지).
+        # SH-10 C2(safety 감사): 이 evict 는 "장외 체결 0" 불변식의 **유일한 의도된 예외**다 —
+        # 부팅 시각 무관하게 legacy 고아(전략 미상) 포지션을 합성 체결로 정리한다(EVICTED_NO_STRATEGY
+        # = ALPHA_EXCLUDED → 측정 무오염). 장외 재시작이면 장외 합성 체결이 원장에 남지만, 대상이
+        # 복원 불가능한 고아뿐이라 허용한다(정상 포지션은 이 경로에 절대 오지 않는다).
         for _ev_sym, _ev_sp, _ev_price in _evict_queue:
             self.positions[_ev_sym] = _ev_sp
             try:
@@ -3682,7 +3797,18 @@ class ShadowBook:
         emit(가산): stop 상향 시 STOP_MOVED · 청산(PARTIAL/FULL) 시 EXIT_SIGNAL + exit FILL · 완전청산 시
         TRADE_CLOSED + ClosedOutcome(gross·net/cost=D2). 완전청산 = ``new_qty_open <= 0`` (FULL_EXIT 또는
         PARTIAL 이 잔량을 비운 경우 둘 다 포착).
+
+        SH-10 세션 게이트(2026-08-03 자정 오청산 실사고): 장이 완전히 닫힌 시간(주말·휴장일·야간)에는
+        어떤 관리판정·체결·bars_held 집계도 하지 않고 즉시 반환한다. 닫힌 장에서 체결을 만들면
+        실계좌가 절대 못 하는 거래를 날조한다(439960·332570 이 달력 자정마다 +1 되는 유령 거래일로
+        TIME_STOP 오발화·자정 합성 체결). 게이트 배치의 정확한 사실: 프로덕션 호출자는
+        _run_shadow_step(step 전체 조기 반환)이 유일하고, book 레벨 게이트는 **이 메서드에만** 있다
+        (bars_held 집계·time_stop 의 유일 경로 = 사고 경로 최후 방어). 다른 consider_*(stale/eod/
+        close_confirm/pending/plan/operator 등)는 호출자 게이트만 의지한다 — 새 호출자를 만들면
+        관리 창 게이트를 함께 통과시켜라.
         """
+        if not is_kr_manage_session(now, calendar=self._trading_calendar):
+            return
         self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
         sp = self.positions.get(key)
         if sp is None:
@@ -3704,7 +3830,8 @@ class ShadowBook:
         sp.blind_since = None  # F-7: unpriced 에피소드 종료(경과가 이어붙지 않음)
         sp.last_seen_price = price
         # M-7 time-stop: 이 priced 관측의 KR trading_date 를 세션 집합에 add → bars_held = 완료 세션 수(진입일
-        # =bar 0). finite 관측(실제 세션)만 카운트 — non-finite 는 manage 가 어차피 HOLD 라 bars_held=None 전달
+        # =bar 0). SH-10: 위 세션 게이트 통과 후라 이 날짜는 항상 실제 개장 세션의 관측일이다(달력 자정·주말
+        # 유령 거래일 가산 불가). non-finite 는 manage 가 어차피 HOLD 라 bars_held=None 전달
         # (compute_time_stop 이 REASON_NO_HOLDING_DATA HOLD). look-ahead-free: 과거·현재 관측만.
         bars_held: int | None = None
         if snapshot.has_finite_price():
@@ -3784,6 +3911,26 @@ class ShadowBook:
             ),
         )
         ts = now.isoformat()
+        # 관리 판단 자체를 주문/체결과 독립된 가산 이벤트로 보존한다. 코어의 exact payload를 사용하며
+        # shadow 표면에서 탈락 사유를 재구성하지 않는다. event identity는 코어 평가시각까지 포함해
+        # 같은 거래의 서로 다른 HOLD 틱이 dedup으로 소실되지 않게 한다.
+        self._emit(TradeEvent(
+            event_id=make_event_id(
+                "shadow_manage_decision", sp.trade_id, result.evaluated_at_utc,
+                result.exit_qty, result.new_stop_loss,
+                f"{result.action.value}:{result.reason}",
+            ),
+            event_type=TradeEventType.MANAGE_DECISION,
+            trade_id=sp.trade_id,
+            ts=result.evaluated_at_utc,
+            payload={
+                "symbol": symbol,
+                "evaluated_at_utc": result.evaluated_at_utc,
+                "decision": result.to_dict()["decision"],
+                "priced": snapshot.has_finite_price(),
+                "snapshot_age_sec": _age_sec,
+            },
+        ))
         # 슬라이스 D(표시 전용): 이 판정이 실소비한 forecast attribution 을 포지션에 스탬프(대시보드
         # reasoning trace 소스·재계산 0). trace 미산출(전 conviction off) = 기존 값 유지 안 함 — None
         # 으로 정직 갱신(stale 사고과정 표시 방지). 아래 분기들이 포지션을 청산해도 무해(레코드 소멸).
@@ -4047,8 +4194,10 @@ class ShadowBook:
             self._emit(
                 TradeEvent(
                     event_id=make_event_id(
-                        "shadow_trade_closed", sp.trade_id, "close", sp.closed_qty_sum, None, "",
-                    ),  # 2.6-⑤ 가격-독립(trade 당 1 close·replay 시 같은 id→dedup)
+                        "shadow_trade_closed", sp.trade_id, f"close:{sp.exit_leg_seq}",
+                        sp.closed_qty_sum, None, "",
+                    ),  # 2.6-⑤ 가격-독립·replay 시 같은 leg→같은 id→dedup. SH-10 E2: leg 포함 —
+                    # void(CORRECTION) 후 재청산이 옛 id 를 재생성해 영구 OPEN 조립되는 충돌 차단
                     event_type=TradeEventType.TRADE_CLOSED,
                     trade_id=sp.trade_id,
                     ts=ts,
@@ -4216,8 +4365,9 @@ class ShadowBook:
             self._emit(
                 TradeEvent(
                     event_id=make_event_id(
-                        "shadow_trade_closed", sp.trade_id, "close", sp.closed_qty_sum, None, ""
-                    ),
+                        "shadow_trade_closed", sp.trade_id, f"close:{sp.exit_leg_seq}",
+                        sp.closed_qty_sum, None, ""
+                    ),  # SH-10 E2: leg 포함(void 후 재청산 id 충돌 차단·아래 close 사이트와 동형)
                     event_type=TradeEventType.TRADE_CLOSED,
                     trade_id=sp.trade_id,
                     ts=ts,
@@ -4289,6 +4439,29 @@ class ShadowBook:
             key, sp, exit_price=last, reason=ExitReason.DATA_STALE_FORCED_EXIT, now=now,
         )
 
+    # ------------------------------------------------------------- SH-10 S2: 관리 창 전이 인지(blind 재앵커)
+    # class-level 기본(None=미관측) — note_manage_window 호출 시 인스턴스 속성으로 전환(기존 __init__ 무수정).
+    _manage_window_was_open: bool | None = None
+
+    def note_manage_window(self, is_open: bool, now: datetime) -> None:
+        """관리 창(거래일 09:00-15:40) 상태를 매 패스 통지받아 **닫힘→열림 전이**에서 blind 에피소드를
+        재앵커한다(SH-10 적대검수 S2 수리). 장외에는 stale 판정이 아예 돌지 않아 ``blind_since`` 가
+        동결되는데, 재개장 첫 패스가 그 벽시계 경과(주말 최대 ~65h)를 세션-blind 로 읽으면 관측 0건
+        상태에서 직전 세션 종가로 DATA_STALE_FORCED_EXIT 를 날조한다 — 전이 시 에피소드 시작점을
+        지금으로 옮겨 **세션 내 경과만** 판정에 들어가게 한다(grace 는 세션 시간 기준으로 보존).
+        prev None(재시작 직후)도 전이로 취급 = 재시작 후 fresh grace(보수 방향·D7 blind_since 영속과 정합)."""
+        prev = self._manage_window_was_open
+        self._manage_window_was_open = is_open
+        if not is_open or prev is True:
+            return
+        changed = False
+        for sp in self.positions.values():
+            if sp.blind_since is not None:
+                sp.blind_since = now.isoformat()
+                changed = True
+        if changed:
+            self._persist()
+
     # ------------------------------------------------------------- 조작 레이어 B+: 운영자 진입 pause(증량 포함)
     # class-level 기본(False) — set_entry_paused 호출 시 인스턴스 속성으로 전환(기존 __init__ 무수정).
     _entry_paused: bool = False
@@ -4358,11 +4531,25 @@ class ShadowBook:
         유지); unpriced 는 다음 priced 패스(stale-protection 백스톱). pending = 가격-독립 reap(15:19 후
         신규 체결 없음). 스윙/이벤트(eod_flatten=False)·strategy_id 미상(구 포지션)은 무접촉.
 
-        stale-protection 선례 동형(루프 레벨·시각 판정). 컷오프 미도달이면 즉시 return(무비용 fast-path).
-        **per-symbol 격리**(Q2 검수 S3): 한 종목의 청산/reap 예외가 나머지 sweep 을 막지 않게 개별 try
-        (flow/10/plan/03 §5.4 격리 계약 — manage/pending 루프와 동형)."""
-        if not eod_flatten_due(now, self._eod_params):
-            return
+        stale-protection 선례 동형(루프 레벨·시각 판정). **per-symbol 격리**(Q2 검수 S3): 한 종목의
+        청산/reap 예외가 나머지 sweep 을 막지 않게 개별 try(flow/10/plan/03 §5.4 격리 계약).
+
+        SH-10 A1(safety 감사): 관리 창 게이트 도입으로 flatten 유효 창이 [15:19, 15:40) 20분으로
+        좁아졌다 — 그 창에 러너가 못 돌면(재시작·크래시) 종전의 "그날 안에 반드시 정리" 보증이
+        깨져 단타가 오버나이트로 이월된다(관리 원칙 7 위반). 보강 = **이월 catch-up**: 진입
+        trading_date 가 오늘보다 과거인 eod 대상 포지션은 컷오프 전이라도 다음 세션 첫 priced
+        패스에서 그 세션 실가격으로 정리한다(live 운영자가 개장 시장가로 정리하는 것과 동형)."""
+        due_today = eod_flatten_due(now, self._eod_params)
+        today = market_trading_date("KR", now)
+
+        def _carried_over(sp: ShadowPosition) -> bool:
+            d = parse_iso_or_none(sp.entry_decision_ts)
+            return d is not None and market_trading_date("KR", d) < today
+
+        if not due_today and not any(
+            _carried_over(sp) for sp in self.positions.values()
+        ):
+            return  # 컷오프 전 + 이월 없음 = 무비용 fast-path(종전 거동)
         # 포지션: eod 대상 + priced → 강제 완전청산. list()로 스냅(청산이 dict pop). per-symbol 격리.
         # F2: 순회 변수 = 복합키. book 조회는 key, snapshots 조회는 bare symbol(_symbol_of).
         for key in list(self.positions):
@@ -4376,6 +4563,8 @@ class ShadowBook:
                     style_at_entry=sp.position.style_at_entry,  # #20 승격 → EOD 면제
                 ):
                     continue
+                if not (due_today or _carried_over(sp)):
+                    continue  # 오늘 진입분은 컷오프(15:19)까지 정상 관리
                 snap = snapshots.get(sym)
                 if snap is None or not snap.has_finite_price():
                     continue  # unpriced — 다음 priced 패스(stale-protection 백스톱)
@@ -4728,8 +4917,9 @@ class ShadowBook:
         self._emit(
             TradeEvent(
                 event_id=make_event_id(
-                    "shadow_trade_closed", sp.trade_id, "close", sp.closed_qty_sum, None, "",
-                ),  # 2.6-⑤ 가격-독립
+                    "shadow_trade_closed", sp.trade_id, f"close:{sp.exit_leg_seq}",
+                    sp.closed_qty_sum, None, "",
+                ),  # 2.6-⑤ 가격-독립. SH-10 E2: leg 포함(void 후 재청산 id 충돌 차단)
                 event_type=TradeEventType.TRADE_CLOSED,
                 trade_id=sp.trade_id,
                 ts=ts,

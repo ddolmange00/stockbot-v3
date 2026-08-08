@@ -1,7 +1,7 @@
-"""KrxBoardContextProvider — SH-8.11 KIS 지수 캐시 재사용 + KIS 1차 수급(KRX 폴백) (SH-8.16).
+"""KrxBoardContextProvider — SH-8.11 KIS 지수 캐시 재사용 + KIS 단일 수급 (SH-8.16 · RD-8.9).
 
-fetch 콜러블 주입으로 무네트워크 검증: 지수 캐시 read(완료봉 필터·look-ahead), 수급 KIS 1차·KRX
-폴백(board 단위 전환), fail-soft + blank_reasons(레짐 사망 비침묵), lazy 1콜 캐시.
+fetch 콜러블 주입으로 무네트워크 검증: 지수 캐시 read(완료봉 필터·look-ahead), 수급 KIS 단일 소스
+(pykrx 폴백 삭제), fail-soft + blank_reasons(레짐 사망 비침묵), lazy 1콜 캐시.
 """
 from datetime import datetime, timedelta
 
@@ -118,7 +118,7 @@ def test_index_stale_series_still_returned_no_reason():
     assert "KOSPI_index" not in p.blank_reasons
 
 
-# ── investor flow (KIS 1차 · KRX 폴백) ────────────────────────────────────────
+# ── investor flow (KIS 단일 소스 · RD-8.9 에서 pykrx 폴백 삭제) ───────────────
 
 def test_flow_kis_primary_used_and_window():
     kis_calls = []
@@ -127,10 +127,7 @@ def test_flow_kis_primary_used_and_window():
         kis_calls.append((board, start, end))
         return [_flow("20260530")]
 
-    def fake_krx(board, start, end):
-        raise AssertionError("KRX must not be called when KIS returns rows")
-
-    p = KrxBoardContextProvider(_LATEST, kis_flow_fetch=fake_kis, krx_flow_fetch=fake_krx)
+    p = KrxBoardContextProvider(_LATEST, kis_flow_fetch=fake_kis)
     assert p.get_investor_flow("KOSPI") == (_flow("20260530"),)
     assert p.provenance["KOSPI"] == "kis"
 
@@ -139,43 +136,31 @@ def test_flow_kis_primary_used_and_window():
     assert kis_calls[0] == ("KOSPI", expected_start, _LATEST)
 
 
-def test_flow_falls_back_to_krx_when_kis_empty():
-    def fake_krx(board, start, end):
-        return [_flow("20260530")]
+def test_flow_empty_kis_has_no_fallback_and_reports_reason():
+    """RD-8.9: pykrx 폴백 삭제 — KIS 가 비면 대체 호출 없이 사유를 남기고 축을 omit."""
+    p = KrxBoardContextProvider(_LATEST, kis_flow_fetch=lambda b, s, e: [])
 
-    p = KrxBoardContextProvider(
-        _LATEST, kis_flow_fetch=lambda b, s, e: [], krx_flow_fetch=fake_krx
-    )
-    assert p.get_investor_flow("KOSPI") == (_flow("20260530"),)
-    assert p.provenance["KOSPI"] == "krx"  # board 단위 폴백(시리즈 혼합 없음)
+    assert p.get_investor_flow("KOSPI") is None
+    assert "KOSPI_flow" in p.blank_reasons
+    assert "대체 소스 없음" in p.blank_reasons["KOSPI_flow"]
+    assert "KOSPI" not in p.provenance
 
 
-def test_flow_falls_back_to_krx_when_kis_raises():
+def test_flow_kis_exception_is_reported_not_swallowed():
     def boom(board, start, end):
         raise RuntimeError("kis auth fail")
 
-    p = KrxBoardContextProvider(
-        _LATEST, kis_flow_fetch=boom, krx_flow_fetch=lambda b, s, e: [_flow("20260530")]
-    )
-    assert p.get_investor_flow("KOSPI") == (_flow("20260530"),)
-    assert p.provenance["KOSPI"] == "krx"
+    p = KrxBoardContextProvider(_LATEST, kis_flow_fetch=boom)
 
-
-def test_flow_both_sources_empty_none_with_reason():
-    # SH-8.16 핵심: 두 소스 다 죽으면 껍데기(None 침묵)가 아니라 사유를 남긴다.
-    p = KrxBoardContextProvider(
-        _LATEST, kis_flow_fetch=lambda b, s, e: [], krx_flow_fetch=lambda b, s, e: []
-    )
     assert p.get_investor_flow("KOSPI") is None
-    assert "KOSPI_flow" in p.blank_reasons
-    assert "KOSPI" not in p.provenance
+    assert "RuntimeError" in p.blank_reasons["KOSPI_flow"]
 
 
 def test_flow_drops_future_days():
     def fake_kis(board, start, end):
         return [_flow("20260529"), _flow("20260601"), _flow("20260603")]
 
-    p = KrxBoardContextProvider(_LATEST, kis_flow_fetch=fake_kis, krx_flow_fetch=lambda b, s, e: [])
+    p = KrxBoardContextProvider(_LATEST, kis_flow_fetch=fake_kis)
     days = p.get_investor_flow("KOSPI")
     assert [d.date for d in days] == ["20260529", "20260601"]
 
@@ -183,7 +168,7 @@ def test_flow_drops_future_days():
 def test_flow_unknown_board_none_no_fetch():
     calls = []
     p = KrxBoardContextProvider(
-        _LATEST, kis_flow_fetch=lambda b, s, e: calls.append(1) or [], krx_flow_fetch=lambda b, s, e: []
+        _LATEST, kis_flow_fetch=lambda b, s, e: calls.append(1) or []
     )
     assert p.get_investor_flow("KONEX") is None
     assert calls == []
@@ -196,14 +181,14 @@ def test_flow_cached_one_call_per_board():
         calls.append(board)
         return [_flow("20260530")]
 
-    p = KrxBoardContextProvider(_LATEST, kis_flow_fetch=fake_kis, krx_flow_fetch=lambda b, s, e: [])
+    p = KrxBoardContextProvider(_LATEST, kis_flow_fetch=fake_kis)
     p.get_investor_flow("KOSDAQ")
     p.get_investor_flow("KOSDAQ")
     assert calls == ["KOSDAQ"]
 
 
-def test_no_kis_client_uses_krx_only():
-    # kis_client=None → 기본 KIS fetch 는 빈 결과 → KRX 폴백(자격증명 부재 fail-soft 강등).
-    p = KrxBoardContextProvider(_LATEST, krx_flow_fetch=lambda b, s, e: [_flow("20260530")])
-    assert p.get_investor_flow("KOSPI") == (_flow("20260530"),)
-    assert p.provenance["KOSPI"] == "krx"
+def test_no_kis_client_omits_flow_axis():
+    # kis_client=None → 기본 KIS fetch 가 빈 결과 → 폴백 없음 → 축 omit + 사유(정직 실패).
+    p = KrxBoardContextProvider(_LATEST)
+    assert p.get_investor_flow("KOSPI") is None
+    assert "KOSPI_flow" in p.blank_reasons

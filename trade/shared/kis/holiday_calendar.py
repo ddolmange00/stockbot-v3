@@ -153,3 +153,28 @@ class KrTradingCalendar:
 
 def _valid_yyyymmdd(s: str) -> bool:
     return isinstance(s, str) and len(s) == 8 and s.isdigit()
+
+
+class CompositeTradingDayCalendar:
+    """복수 달력 합성 — 앞선 달력의 **확정 verdict(True/False)** 승, 모름(None)·조회 예외는 다음
+    달력으로 폴백. 전부 모름이면 None(소비자의 요일-only fallback 유지).
+
+    SH-10 B1(safety 감사): KIS CTCA0903R 는 paper 키에서 영구 None(EGW02006)이라 "모름=요일 폴백"
+    구멍이 평일 공휴일에 그대로 남는다 — 관리 게이트가 공휴일 동결가 위에서 도는 사고 클래스의
+    잔재. XKRX 로컬 달력(exchange-calendars·런타임 KRX 호출 0)을 2차로 합성해 그 구멍을 좁힌다.
+    정본은 여전히 1차(KIS) — XKRX 는 1차가 모를 때만 발화하고, XKRX 조회 예외(범위 밖 날짜 등)는
+    모름으로 강등된다(달력 결함이 관리 게이트를 죽이지 않는다).
+    """
+
+    def __init__(self, *calendars: object) -> None:
+        self._cals = [c for c in calendars if c is not None]
+
+    def is_open_day(self, yyyymmdd: str) -> bool | None:
+        for cal in self._cals:
+            try:
+                verdict = cal.is_open_day(yyyymmdd)  # type: ignore[attr-defined]
+            except Exception:  # 개별 달력 실패 = 모름 → 다음 달력(합성 자체는 절대 raise 안 함)
+                verdict = None
+            if verdict is not None:
+                return bool(verdict)
+        return None

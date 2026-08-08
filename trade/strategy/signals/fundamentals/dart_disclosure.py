@@ -112,6 +112,7 @@ class DisclosureClassification:
 class DisclosureRecord:
     report_nm: str
     rcept_dt: str = ""       # YYYYMMDD (공시 접수일)
+    rcept_no: str = ""       # DART 원문 접수번호(종목분석 provenance; 구 호출은 빈 값 호환)
 
 
 @dataclass(frozen=True)

@@ -15,10 +15,11 @@ Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
   US_SCAN_EXCLUDE_ETF    default true   (개별주 셋업 시스템 — hard ETF flag from the listing files)
   US_SCAN_YF_PERIOD      default 2y     (history depth — >=252 sessions for 12-1 momentum)
   US_SCAN_YF_BATCH       default 200    (yfinance tickers per download call — probe-measured ~8s/200)
-Scheduling (launchd com.stockbot.us.*) is a later slice — this is manual/cron-invocable.
+앱 워커가 PRE/AFTER 슬롯에서 이 one-shot을 호출한다. CLI 수동 실행도 같은 잠금을 공유한다.
 """
 from __future__ import annotations
 
+import fcntl
 import logging
 import os
 import sys
@@ -37,7 +38,7 @@ from us_trade.observe.providers.us_sector_provider import load_us_sectors
 from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
 from us_trade.observe.us_scout import UsScoutThresholds
-from us_trade.paths import US_DATA_OBSERVE_DIR
+from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,14 @@ def main(argv: list[str] | None = None) -> int:
     now = datetime.now(tz=UTC)
 
     observe_root = Path(settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR)
+    state_root = Path(settings.get("US_DATA_STATE_DIR", US_DATA_STATE_DIR) or US_DATA_STATE_DIR)
+    state_root.mkdir(parents=True, exist_ok=True)
+    lock_handle = (state_root / ".us_scan.lock").open("a+")
+    try:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("[us-scan] another scan is already running — skip duplicate")
+        return 0
     output_dir = observe_root / "candidates"
     universe_cache = observe_root / "universe"
     today_yyyymmdd = market_trading_date("US", now).replace("-", "")

@@ -185,6 +185,35 @@ def test_full_lifecycle_round_trip(tmp_path):
     assert t.alpha_eligible is True  # trailing stop = setup edge 대상
 
 
+def test_manage_decision_event_preserves_selected_and_rejected_options(tmp_path):
+    sink = TradeJournalSink(tmp_path)
+    sink.trade_id_by_symbol[SYM] = ENTRY_OID
+    decision = {
+        "selected_action": "hold",
+        "selected_reason": "hold",
+        "reviewed_alternatives": [{
+            "decision_key": "protective_stop",
+            "proposed_action": "full_exit",
+            "rejection_reason": "price_above_stop",
+            "facts": {"last_price": 70050.0, "current_stop": 69000.0},
+        }],
+    }
+    row = ManageEvalRow(
+        symbol=SYM, action="hold", reason="hold", would_exit=False, exit_qty=0,
+        new_stop_loss=69000.0, priced=True, evaluated_at_utc=T_RAISE.isoformat(),
+        decision=decision,
+    )
+
+    sink.observe_protect(
+        _fake_rt([], {}), {SYM: _position()}, {SYM: row}, {}, {SYM: 69000.0}, T_RAISE,
+    )
+
+    event = next(e for e in _read_events(tmp_path)
+                 if e.event_type is TradeEventType.MANAGE_DECISION)
+    assert event.trade_id == ENTRY_OID
+    assert event.payload["decision"] == decision
+    assert event.payload["evaluated_at_utc"] == T_RAISE.isoformat()
+
 def test_protective_stop_classified_when_never_raised(tmp_path):
     """stop 한 번도 raise 안 됨(current==initial) → PROTECTIVE_STOP_HIT(trailing 아님)."""
     sink = TradeJournalSink(tmp_path)

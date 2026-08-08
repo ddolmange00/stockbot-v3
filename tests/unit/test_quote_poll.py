@@ -1,0 +1,410 @@
+"""시세 폴 루프(QL) 테스트 — 워커가 러너 없이 데스크 시세를 채우는 경로.
+
+잠그는 불변식:
+  · **응답 필드 그대로**: 등락·등락률은 KIS 값이고 우리가 계산하지 않는다. 부호는 ``prdy_vrss_sign``
+    으로 확정한다(원본이 절대값을 담아도 안전).
+  · **날조 0**: 현재가 없으면 행을 만들지 않고, 기준가 계산과 어긋나면 값을 고치지 않고 플래그만.
+  · **2단 폴**: 장외에는 기본 폴 0(콜 낭비 0) · "보는 중" 마커는 TTL 로 자동 만료.
+  · **부분 갱신**: 이번에 못 받은 종목의 옛 값을 지우지 않는다(화면이 "N분 전"이라 말할 수 있게).
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import trade.application.quote_poll as quote_poll
+from trade.application.quote_poll import (
+    ACTIVE_INTERVAL_SEC,
+    BASE_INTERVAL_SEC,
+    MAX_TARGETS,
+    QuoteTarget,
+    collect_targets,
+    fetch_kr_quote,
+    is_us_regular_session,
+    load_active_watches,
+    next_due,
+    parse_kr_quote,
+    poll_once,
+    quotes_snapshot,
+    read_quotes,
+    stale_after_sec,
+    write_watch_marker,
+)
+from trade.shared.paths import quote_poll_path, quote_watch_dir
+
+_OPEN = datetime(2026, 8, 5, 1, 30, tzinfo=UTC)    # 10:30 KST 수요일 = 장중
+_CLOSED = datetime(2026, 8, 5, 20, 0, tzinfo=UTC)  # 05:00 KST 목요일 = 장외
+_ISO = "2026-08-05T01:30:00+00:00"
+
+
+def _output(**over) -> dict:
+    base = {
+        "stck_prpr": "246000", "prdy_vrss": "3500", "prdy_vrss_sign": "2",
+        "prdy_ctrt": "1.44", "stck_sdpr": "242500",
+    }
+    base.update(over)
+    return base
+
+
+class _Client:
+    """계정 없는 quote 클라이언트 대역 — 호출 인자를 기록한다(주문 경로 부재 확인 포함)."""
+
+    def __init__(self, outputs: dict[str, dict] | None = None, fail: set[str] = frozenset()):
+        self.calls: list[dict] = []
+        self._outputs = outputs or {}
+        self._fail = fail
+
+        class _Cfg:
+            tr_ids = type("T", (), {"price": "FHKST01010100"})()
+
+        self.config = _Cfg()
+
+    def query(self, *, tr_id, path, params):
+        symbol = params["FID_INPUT_ISCD"]
+        self.calls.append({
+            "tr_id": tr_id, "path": path, "symbol": symbol,
+            "market_div": params["FID_COND_MRKT_DIV_CODE"],
+        })
+        if symbol in self._fail:
+            raise RuntimeError("KIS 오류")
+        return {"output": self._outputs.get(symbol, _output())}
+
+
+# ── 파싱 ─────────────────────────────────────────────────────────────────────
+
+
+def test_change_fields_come_from_the_response_not_our_math():
+    quote = parse_kr_quote("005930", _output(), session="REGULAR", now_iso=_ISO)
+    assert (quote.price, quote.change, quote.change_pct) == (246000.0, 3500.0, 1.44)
+    assert quote.prev_close == 242500.0
+    assert quote.currency == "KRW"
+    assert quote.consistency_flag is None
+
+
+def test_sign_code_decides_direction_even_if_the_magnitude_is_absolute():
+    """실측 규약(형제 파서와 동일): 원본이 절대값을 담아도 부호 코드가 방향을 정한다."""
+    down = parse_kr_quote(
+        "005930", _output(stck_prpr="239000", prdy_vrss="3500", prdy_vrss_sign="5",
+                          prdy_ctrt="1.44", stck_sdpr="242500"),
+        session="REGULAR", now_iso=_ISO,
+    )
+    assert (down.change, down.change_pct) == (-3500.0, -1.44)
+    flat = parse_kr_quote(
+        "005930", _output(prdy_vrss="0", prdy_vrss_sign="3", prdy_ctrt="0"),
+        session="REGULAR", now_iso=_ISO,
+    )
+    assert (flat.change, flat.change_pct) == (0.0, 0.0)
+
+
+def test_unknown_sign_discards_the_value_instead_of_calling_it_zero():
+    quote = parse_kr_quote(
+        "005930", _output(prdy_vrss_sign="9"), session="REGULAR", now_iso=_ISO,
+    )
+    assert quote.price == 246000.0
+    assert quote.change is None and quote.change_pct is None
+
+
+def test_missing_price_yields_no_row():
+    assert parse_kr_quote("005930", {"stck_prpr": "0"}, session="REGULAR", now_iso=_ISO) is None
+    assert parse_kr_quote("005930", {}, session="REGULAR", now_iso=_ISO) is None
+
+
+def test_inconsistent_percent_is_flagged_but_the_response_value_is_kept():
+    """응답이 권위 — 어긋남은 고치지 않고 말한다(권리락 등 실제 사유가 있을 수 있다)."""
+    quote = parse_kr_quote(
+        "005930", _output(prdy_ctrt="9.99"), session="REGULAR", now_iso=_ISO,
+    )
+    assert quote.change_pct == 9.99
+    assert "어긋남" in quote.consistency_flag
+
+
+def test_fetch_uses_the_price_tr_and_survives_an_api_error():
+    client = _Client(fail={"000660"})
+    ok = fetch_kr_quote(client, "005930", session="REGULAR", now_iso=_ISO)
+    assert ok.symbol == "005930"
+    assert client.calls[0]["tr_id"] == "FHKST01010100"
+    assert client.calls[0]["path"].endswith("/quotations/inquire-price")
+    assert fetch_kr_quote(client, "000660", session="REGULAR", now_iso=_ISO) is None
+
+
+def test_kr_quote_uses_unified_krx_nxt_market_code():
+    client = _Client()
+    quote = fetch_kr_quote(client, "005930", session="REGULAR", now_iso=_ISO)
+    assert quote is not None
+    assert client.calls[0]["market_div"] == "UN"
+    assert quote.source == "kis_inquire_price_unified_krx_nxt"
+
+
+def test_kr_unified_quote_labels_verified_nxt_activity_but_not_a_static_close():
+    nxt = parse_kr_quote(
+        "005930", _output(acml_vol="823", stck_oprc="241500"),
+        session="OFF_HOURS", now_iso="2026-08-05T23:00:05+00:00",  # 08:00 KST
+    )
+    assert nxt.session == "NXT"
+    assert nxt.session_prices == {"NXT": 246000.0}
+    # NXT(장전 포함) 정석: 직전 완료 정규장 종가(= stck_sdpr 전일 종가) 대비 %.
+    assert nxt.regular_close == 242500.0
+    assert nxt.session_change_pct == pytest.approx((246000.0 / 242500.0 - 1.0) * 100.0)
+    closed = parse_kr_quote(
+        "005930", _output(acml_vol="0", stck_oprc="0"),
+        session="OFF_HOURS", now_iso="2026-08-05T23:00:05+00:00",
+    )
+    assert closed.session == "OFF_HOURS"
+    assert closed.session_prices == {"CLOSE": 246000.0}
+    # 정적 장외 종가는 그 자체가 완료 정규장 종가. 세션 등락은 없다.
+    assert closed.regular_close == 246000.0
+    assert closed.session_change_pct is None
+
+
+def test_kr_nxt_without_base_price_does_not_invent_session_change():
+    """전일 종가(기준가) 없으면 등락%를 지어내지 않는다 — 화면이 '미확보'로 말하게 둔다."""
+    nxt = parse_kr_quote(
+        "282330",
+        _output(
+            stck_prpr="141100", prdy_vrss="7600", prdy_ctrt="5.69",
+            stck_sdpr="", acml_vol="1200", stck_oprc="140000",
+        ),
+        session="OFF_HOURS", now_iso="2026-08-06T23:21:00+00:00",  # 08:21 KST
+    )
+    assert nxt is not None
+    assert nxt.session == "NXT"
+    assert nxt.regular_close is None
+    assert nxt.session_change_pct is None
+    assert nxt.prev_close is None
+
+
+@pytest.mark.parametrize("session,last", [("DAY", 311.11), ("PRE", 309.18), ("AFTER", 312.92)])
+def test_us_extended_session_change_always_uses_latest_regular_close(session, last):
+    current = type("T", (), {
+        # KIS diff/rate의 기준가가 세션마다 달라도 표시용 세션 등락률의 기준은 정규장 종가다.
+        "last": last, "diff": 3.54, "rate": 1.14, "session": session,
+        "session_prices": {"REGULAR": 312.93}, "regular_close": 312.93,
+    })()
+    from trade.application.quote_poll import fetch_us_quote_row
+    quote = fetch_us_quote_row(
+        lambda _symbol: current, "AAPL", session=session, now_iso=_ISO,
+        prior={"session_prices": {"AFTER": 999.0}, "regular_close": 999.0},
+    )
+    assert quote.session == session
+    assert quote.session_prices == {"REGULAR": 312.93, session: last}
+    assert quote.regular_close == 312.93
+    assert quote.session_change_pct == pytest.approx((last / 312.93 - 1.0) * 100.0)
+
+
+def test_us_regular_quote_does_not_turn_the_moving_price_into_a_completed_close():
+    current = type("T", (), {
+        "last": 315.10, "diff": 2.17, "rate": 0.69, "session": "REGULAR",
+        "regular_close": 312.93, "session_prices": {"REGULAR": 312.93},
+    })()
+    from trade.application.quote_poll import fetch_us_quote_row
+
+    quote = fetch_us_quote_row(lambda _symbol: current, "AAPL", session="REGULAR", now_iso=_ISO)
+
+    assert quote.price == 315.10
+    assert quote.regular_close == 312.93
+    assert quote.change_pct == 0.69
+
+
+def test_us_extended_quote_without_verified_regular_close_has_no_change_percent():
+    current = type("T", (), {
+        # diff/rate/base의 세션별 기준 의미는 검증되지 않았으므로 정규장 종가 대용으로 쓰지 않는다.
+        "last": 311.20, "diff": 1.20, "rate": 0.39, "session": "PRE",
+        "regular_close": None, "session_prices": {"PRE": 311.20},
+    })()
+    from trade.application.quote_poll import fetch_us_quote_row
+
+    quote = fetch_us_quote_row(lambda _symbol: current, "AAPL", session="PRE", now_iso=_ISO)
+
+    assert quote.regular_close is None
+    assert quote.session_change_pct is None
+
+
+def test_us_quote_does_not_mix_an_old_session_ladder_into_a_new_observation():
+    current = type("T", (), {
+        "last": 311.20, "diff": 1.20, "rate": 0.39, "session": "PRE",
+        "regular_close": 309.75,
+        "session_prices": {"REGULAR": 309.75, "PRE": 311.20},
+    })()
+    from trade.application.quote_poll import fetch_us_quote_row
+
+    quote = fetch_us_quote_row(
+        lambda _symbol: current, "AAPL", session="PRE", now_iso=_ISO,
+        prior={"session_prices": {"DAY": 300.0, "AFTER": 305.0}, "regular_close": 305.0},
+    )
+
+    assert quote.session_prices == {"REGULAR": 309.75, "PRE": 311.20}
+
+
+# ── 대상 선정 ────────────────────────────────────────────────────────────────
+
+
+def test_targets_are_deduped_and_prioritised_holdings_first():
+    kept, reasons = collect_targets(
+        holdings=["005930"], targets=["005930", "000660"], watchlist=["035720"],
+    )
+    assert [item.symbol for item in kept] == ["005930", "000660", "035720"]
+    assert kept[0].source == "HOLDING"      # 같은 종목이면 더 높은 우선순위가 이긴다
+    assert reasons == []
+
+
+def test_over_the_cap_is_reported_not_silently_dropped():
+    watch = [f"{index:06d}" for index in range(MAX_TARGETS + 5)]
+    kept, reasons = collect_targets(watchlist=watch)
+    assert len(kept) == MAX_TARGETS
+    assert reasons and "상한" in reasons[0]
+
+
+def test_active_view_symbols_do_not_consume_the_base_budget():
+    kept, _ = collect_targets(
+        watchlist=["005930", "000660"], active=[QuoteTarget("005930", "KR", "ACTIVE_VIEW")],
+    )
+    assert [item.symbol for item in kept] == ["000660"]
+
+
+# ── "보는 중" 마커 ───────────────────────────────────────────────────────────
+
+
+def test_watch_marker_is_one_file_per_symbol_and_expires(tmp_path):
+    write_watch_marker(tmp_path, "005930", "KR", now=_OPEN)
+    write_watch_marker(tmp_path, "005930", "KR", now=_OPEN)     # 재발행 = TTL 연장
+    assert len(list(quote_watch_dir(tmp_path).glob("*.json"))) == 1
+    assert [item.symbol for item in load_active_watches(tmp_path, now=_OPEN)] == ["005930"]
+    # 화면을 닫으면(재발행 중단) TTL 만료 → 대상에서 빠지고 마커도 지워진다.
+    later = _OPEN + timedelta(seconds=300)
+    assert load_active_watches(tmp_path, now=later) == []
+    assert list(quote_watch_dir(tmp_path).glob("*.json")) == []
+
+
+def test_watch_marker_rejects_unsafe_targets(tmp_path):
+    for symbol, market in (("../etc", "KR"), ("005930", "XX"), ("", "KR")):
+        with pytest.raises(ValueError):
+            write_watch_marker(tmp_path, symbol, market)
+
+
+# ── 폴 ───────────────────────────────────────────────────────────────────────
+
+
+def test_poll_writes_quotes_and_records_the_session(tmp_path):
+    client = _Client()
+    result = poll_once(
+        state_dir=tmp_path, kr_client=client, holdings=["005930"], watchlist=["000660"],
+        now=_OPEN,
+    )
+    assert (result.fetched, result.kr_session) == (2, True)
+    document = read_quotes(tmp_path)
+    assert document["quotes"]["KR_005930"]["change_pct"] == 1.44
+    assert document["quotes"]["KR_005930"]["poll_source"] == "HOLDING"
+    assert document["session"]["kr_open"] is True
+    assert quote_poll_path(tmp_path).is_file()
+
+
+def test_off_hours_skips_the_base_poll_with_a_reason(tmp_path):
+    client = _Client()
+    result = poll_once(
+        state_dir=tmp_path, kr_client=client, watchlist=["005930"], now=_CLOSED,
+    )
+    assert (result.fetched, result.attempted) == (0, 0)
+    assert client.calls == []                      # 장외 = 콜 0
+    assert any("장외" in reason for reason in result.skipped_reasons)
+
+
+def test_off_hours_still_refreshes_a_watched_symbol_and_labels_it(tmp_path):
+    """야간에 보는 화면이 텅 비지 않게 — 단 값에 '장외'를 각인한다."""
+    write_watch_marker(tmp_path, "005930", "KR", now=_CLOSED)
+    client = _Client()
+    result = poll_once(state_dir=tmp_path, kr_client=client, now=_CLOSED)
+    assert result.fetched == 1
+    row = read_quotes(tmp_path)["quotes"]["KR_005930"]
+    assert row["session"] == "OFF_HOURS"
+    assert row["poll_source"] == "ACTIVE_VIEW"
+
+
+def test_partial_failure_keeps_the_previous_value(tmp_path):
+    poll_once(state_dir=tmp_path, kr_client=_Client(), watchlist=["005930"], now=_OPEN)
+    first = read_quotes(tmp_path)["quotes"]["KR_005930"]
+    later = _OPEN + timedelta(minutes=1)
+    poll_once(
+        state_dir=tmp_path, kr_client=_Client(fail={"005930"}), watchlist=["005930"], now=later,
+    )
+    kept = read_quotes(tmp_path)["quotes"]["KR_005930"]
+    assert kept["asof_utc"] == first["asof_utc"]     # 지우지 않고 그대로 둔다(나이는 화면이 판정)
+
+
+def test_throttle_hook_runs_before_every_call(tmp_path):
+    ticks: list[int] = []
+    poll_once(
+        state_dir=tmp_path, kr_client=_Client(), watchlist=["005930", "000660"], now=_OPEN,
+        throttle_fn=lambda: ticks.append(1),
+    )
+    assert len(ticks) == 2
+
+
+# ── 신선도 투영 ──────────────────────────────────────────────────────────────
+
+
+def test_snapshot_marks_stale_by_the_interval_that_produced_the_value(tmp_path):
+    write_watch_marker(tmp_path, "005930", "KR", now=_OPEN)
+    poll_once(state_dir=tmp_path, kr_client=_Client(), watchlist=["000660"], now=_OPEN)
+    # 활성 조회 값은 7초 주기라 30초면 낡았고, 기본 폴 값(60초 주기)은 아직 신선하다.
+    snapshot = quotes_snapshot(tmp_path, now=_OPEN + timedelta(seconds=30))
+    assert snapshot["quotes"]["KR_005930"]["stale"] is True
+    assert snapshot["quotes"]["KR_000660"]["stale"] is False
+    assert snapshot["quotes"]["KR_000660"]["age_sec"] == 30.0
+
+
+def test_quote_marks_snapshot_exposes_only_valid_kr_marks(tmp_path):
+    """surface 보강용 projection은 US·이상치 행을 섞지 않는다."""
+    poll_once(state_dir=tmp_path, kr_client=_Client(), watchlist=["005930"], now=_OPEN)
+    document = read_quotes(tmp_path)
+    document["quotes"]["US_AAPL"] = {
+        **document["quotes"]["KR_005930"],
+        "symbol": "AAPL",
+        "market": "US",
+        "price": 220.0,
+    }
+    document["quotes"]["KR_000660"] = {
+        **document["quotes"]["KR_005930"],
+        "symbol": "000660",
+        "price": -1.0,
+    }
+    from trade.shared.utils.atomic_json import write_json
+    write_json(quote_poll_path(tmp_path), document)
+
+    marks = quote_poll.quote_marks_snapshot(
+        tmp_path, now=_OPEN + timedelta(seconds=30),
+    )
+
+    assert set(marks) == {"005930"}
+    assert marks["005930"] == {
+        "price": 246000.0,
+        "asof": _ISO,
+        "age_minutes": 0.5,
+        "stale": False,
+        "source": "quote_poll",
+    }
+
+
+def test_empty_snapshot_says_why(tmp_path):
+    body = quotes_snapshot(tmp_path)
+    assert body["quotes"] == {}
+    assert "워커" in body["blank_reason"]
+
+
+def test_stale_threshold_matches_the_producing_interval():
+    assert stale_after_sec("ACTIVE_VIEW") == ACTIVE_INTERVAL_SEC * 3
+    assert stale_after_sec("WATCHLIST") == BASE_INTERVAL_SEC * 3
+
+
+def test_due_check_is_a_cheap_clock_comparison():
+    assert next_due(None, 60.0, monotonic=10.0) is True
+    assert next_due(10.0, 60.0, monotonic=40.0) is False
+    assert next_due(10.0, 60.0, monotonic=71.0) is True
+
+
+def test_us_session_window_uses_the_exchange_calendar_and_early_close():
+    assert is_us_regular_session(datetime(2026, 8, 5, 14, 0, tzinfo=UTC)) is True    # 10:00 ET 수
+    assert is_us_regular_session(datetime(2026, 8, 5, 21, 30, tzinfo=UTC)) is False  # 17:30 ET
+    assert is_us_regular_session(datetime(2026, 8, 8, 14, 0, tzinfo=UTC)) is False   # 토요일
+    assert is_us_regular_session(datetime(2026, 7, 3, 14, 0, tzinfo=UTC)) is False   # 독립기념일 대체휴장
+    assert is_us_regular_session(datetime(2026, 11, 27, 17, 59, tzinfo=UTC)) is True  # 12:59 ET 조기폐장 직전
+    assert is_us_regular_session(datetime(2026, 11, 27, 18, 0, tzinfo=UTC)) is False  # 13:00 ET 조기폐장

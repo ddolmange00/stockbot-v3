@@ -1,0 +1,330 @@
+"""STOCK DESK 런처의 러너 기동 결정 로직(2026-08-03 대표님 개정 지시 반영).
+
+지시: "앱 켜면 그냥 자동매매 배선 없이 그냥 나머지 기능들만 돌아가면서 내가 자동매매 앱에서 on
+누르면 그제서야 자동매매 시작하게 하라고 섀도우로." → **앱 기동(`--ensure`)은 러너를 띄우지
+않는다.** 러너 수명은 데스크 화면 토글(`POST /api/control/bot`)이 소유한다.
+
+구 2026-08-01 동작(앱 기동 = 데이터 봇 자동 기동)은 `--with-runner` 명시 opt-in 으로 보존했고,
+켤 때의 계약은 그대로다: ①러너가 죽어 있으면 공식 런처에 기동 위임 ②이미 살아 있으면 절대 두 번
+띄우지 않음 ③신규 진입은 기본 잠금.
+
+이 테스트는 **프로세스를 하나도 띄우지 않는다** — 생사 조회·기동 위임은 전부 주입/차단하고,
+결정 로직과 파일 계약만 검증한다. 실기동 확인은 사람이 한다.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_LAUNCHER = _REPO_ROOT / "scripts" / "ops" / "stock_desk.py"
+
+
+def _load_launcher():
+    spec = importlib.util.spec_from_file_location("stock_desk_launcher_under_test", _LAUNCHER)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def desk():
+    return _load_launcher()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_processes(monkeypatch, desk):
+    """어떤 테스트도 실제 프로세스를 띄우거나 조회하지 못하게 봉인(회귀 시 즉시 red)."""
+    def _boom(*args, **kwargs):  # pragma: no cover - 실행되면 그 자체가 실패
+        raise AssertionError(f"test spawned a real process: {args!r}")
+
+    monkeypatch.setattr(desk.subprocess, "Popen", _boom)
+    monkeypatch.setattr(desk.subprocess, "run", _boom)
+
+
+# ── 결정 테이블(순수 판정) ─────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("enabled", "alive", "env_ok", "pause_locked", "expected_attr"),
+    [
+        (False, False, True, True, "_RUNNER_SKIP_DISABLED"),   # 기본(러너 미기동)이 최우선
+        (False, True, True, True, "_RUNNER_SKIP_DISABLED"),
+        (True, True, True, True, "_RUNNER_ALIVE"),             # 이중 기동 금지
+        (True, True, False, False, "_RUNNER_ALIVE"),           # 살아있으면 다른 사유보다 앞선다
+        (True, False, False, True, "_RUNNER_SKIP_NO_ENV"),     # 자격증명 부재 = 러너만 skip
+        (True, False, True, False, "_RUNNER_SKIP_NO_PAUSE_LOCK"),  # 잠금 못 걸면 기동 안 함
+        (True, False, True, True, "_RUNNER_START"),
+    ],
+)
+def test_runner_decision_table(desk, enabled, alive, env_ok, pause_locked, expected_attr):
+    decision = desk.decide_runner_action(
+        runner_enabled=enabled, runner_alive=alive,
+        trade_env_exists=env_ok, pause_default_locked=pause_locked,
+    )
+    assert decision.action == getattr(desk, expected_attr)
+
+
+def test_only_start_decision_is_not_a_problem_and_skips_are_reported(desk):
+    start = desk.decide_runner_action(
+        runner_enabled=True, runner_alive=False, trade_env_exists=True, pause_default_locked=True)
+    no_env = desk.decide_runner_action(
+        runner_enabled=True, runner_alive=False, trade_env_exists=False, pause_default_locked=True)
+    no_lock = desk.decide_runner_action(
+        runner_enabled=True, runner_alive=False, trade_env_exists=True, pause_default_locked=False)
+    assert not start.problem and desk._RUNNER_LAUNCHER in start.message
+    assert no_env.problem and no_lock.problem  # 조용한 실패 금지 — 사유를 stderr 로 낸다
+
+
+# ── 러너 생사 판정(공식 런처와 동일 2단 기준) ────────────────────────────────────
+def test_read_pid_rejects_missing_garbage_and_nonpositive(desk, tmp_path):
+    assert desk.read_pid(tmp_path / "absent.pid") is None
+    garbage = tmp_path / "garbage.pid"
+    garbage.write_text("not-a-pid\n", encoding="utf-8")
+    assert desk.read_pid(garbage) is None
+    zero = tmp_path / "zero.pid"
+    zero.write_text("0", encoding="utf-8")
+    assert desk.read_pid(zero) is None
+    ok = tmp_path / "ok.pid"
+    ok.write_text(" 4321 \n", encoding="utf-8")
+    assert desk.read_pid(ok) == 4321
+
+
+def test_command_is_runner_requires_the_runner_module_token(desk):
+    assert desk.command_is_runner("/x/python -m trade.infra.runner --env-file /e/trade.env")
+    assert not desk.command_is_runner("/x/python -m dashboard.app")
+    assert not desk.command_is_runner(None)
+    assert not desk.command_is_runner("")
+
+
+def test_runner_alive_accepts_live_pidfile_without_pgrep(desk, tmp_path):
+    pidfile = tmp_path / "trade_runner.pid"
+    pidfile.write_text("1234", encoding="utf-8")
+    pgrep_calls = []
+    alive = desk.runner_alive(
+        pidfile, tmp_path / "trade.env",
+        ps_lookup=lambda pid: f"python -m {desk._RUNNER_MODULE} --env-file /e" if pid == 1234 else None,
+        pgrep_lookup=lambda env: pgrep_calls.append(env) or True,
+    )
+    assert alive is True
+    assert pgrep_calls == []  # pidfile 로 확정되면 2차 조회를 하지 않는다
+
+
+def test_runner_alive_rejects_reused_pid_then_falls_back_to_pgrep(desk, tmp_path):
+    pidfile = tmp_path / "trade_runner.pid"
+    pidfile.write_text("1234", encoding="utf-8")
+    # PID 는 살아있지만 다른 프로그램(PID 재사용) → 러너 아님 → pgrep 2차 확인
+    assert desk.runner_alive(
+        pidfile, tmp_path / "trade.env",
+        ps_lookup=lambda pid: "/usr/bin/vim notes.txt",
+        pgrep_lookup=lambda env: False,
+    ) is False
+    assert desk.runner_alive(
+        pidfile, tmp_path / "trade.env",
+        ps_lookup=lambda pid: "/usr/bin/vim notes.txt",
+        pgrep_lookup=lambda env: True,
+    ) is True
+
+
+def test_runner_alive_without_pidfile_still_detects_a_running_runner(desk, tmp_path):
+    """PID 원장이 유실돼도 프로세스가 살아있으면 no-op — 이중 기동은 어떤 경우에도 금지."""
+    seen = []
+    assert desk.runner_alive(
+        tmp_path / "absent.pid", tmp_path / "trade.env",
+        ps_lookup=lambda pid: pytest.fail("dead pidfile must not be probed"),
+        pgrep_lookup=lambda env: seen.append(env) or True,
+    ) is True
+    assert seen == [tmp_path / "trade.env"]
+
+
+# ── entry_pause 기본 OFF(최초 생성만·기존 보존) ──────────────────────────────────
+def test_entry_pause_default_is_created_locked_when_absent(desk, tmp_path):
+    path = tmp_path / "state" / "entry_pause.json"
+    assert desk.ensure_entry_pause_default(path, now_iso="2026-08-01T00:00:00+00:00") == "created"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload == {
+        "active": True,  # 신규 진입 잠금 = 자동매매 OFF
+        "reason": "auto: app-start default OFF",
+        "at": "2026-08-01T00:00:00+00:00",
+    }
+    assert not list(path.parent.glob("*.tmp"))  # 임시파일 잔여 0
+
+
+def test_entry_pause_existing_operator_choice_is_never_touched(desk, tmp_path):
+    """운영자가 켜둔 ON(active=false)을 앱 재실행이 끄면 안 된다 — 마지막 선택 보존."""
+    path = tmp_path / "entry_pause.json"
+    original = '{\n  "active": false,\n  "reason": "operator:dashboard",\n  "at": "x"\n}\n'
+    path.write_text(original, encoding="utf-8")
+    assert desk.ensure_entry_pause_default(path) == "preserved"
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_entry_pause_corrupt_file_is_preserved_not_overwritten(desk, tmp_path):
+    """손상 파일도 '존재'다. 리더가 보수적으로 정지로 읽고 화면에 드러내는 게 계약이라 덮지 않는다."""
+    path = tmp_path / "entry_pause.json"
+    path.write_text("{not json", encoding="utf-8")
+    assert desk.ensure_entry_pause_default(path) == "preserved"
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_entry_pause_creation_is_race_free_even_if_the_existence_check_misses(
+    desk, tmp_path, monkeypatch,
+):
+    """경합 시나리오: 존재 확인 직후 대시보드 토글이 파일을 만든 경우(=확인이 False 로 보이는 경우)
+    에도 배타 생성이 기존 파일을 덮지 않는다 — 빠른 확인이 아니라 생성 방식이 진짜 보호막이다."""
+    path = tmp_path / "entry_pause.json"
+    path.write_text('{"active": false}', encoding="utf-8")
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    assert desk.ensure_entry_pause_default(path) == "preserved"
+    assert path.read_text(encoding="utf-8") == '{"active": false}'
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_entry_pause_default_is_idempotent(desk, tmp_path):
+    path = tmp_path / "entry_pause.json"
+    assert desk.ensure_entry_pause_default(path, now_iso="2026-08-01T00:00:00+00:00") == "created"
+    first = path.read_text(encoding="utf-8")
+    assert desk.ensure_entry_pause_default(path, now_iso="2026-08-01T09:99:99+00:00") == "preserved"
+    assert path.read_text(encoding="utf-8") == first
+
+
+# ── 보장 기동 흐름(부작용 주입 — 프로세스 0) ──────────────────────────────────────
+@pytest.fixture
+def runner_harness(monkeypatch, desk, tmp_path):
+    """`_ensure_runner` 를 tmp 저장소 위에서 돌리기 위한 배선(생사 조회·기동 위임 주입)."""
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    monkeypatch.setattr(desk, "_RUNNER_PIDFILE", tmp_path / ".run" / "trade_runner.pid")
+    monkeypatch.setattr(desk, "_RUNNER_ENSURE_LOG", tmp_path / "runner_ensure.log")  # 저장소 미접촉
+    trade_env = tmp_path / "env" / "trade.env"
+    monkeypatch.setattr(desk, "_trade_env", lambda: trade_env)
+    delegated: list[Path] = []
+    monkeypatch.setattr(desk, "_delegate_runner_start", lambda env: delegated.append(env))
+    state = {"alive": False}
+    monkeypatch.setattr(desk, "runner_alive", lambda pidfile, env, **kw: state["alive"])
+    return {
+        "trade_env": trade_env,
+        "delegated": delegated,
+        "state": state,
+        "pause": tmp_path / "data" / "state" / "entry_pause.json",
+    }
+
+
+def _write_trade_env(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# fixture — 값 없음\n", encoding="utf-8")
+
+
+def test_ensure_runner_starts_the_runner_and_locks_entries_first(desk, runner_harness):
+    _write_trade_env(runner_harness["trade_env"])
+    decision = desk._ensure_runner(enabled=True)
+    assert decision.action == desk._RUNNER_START
+    assert runner_harness["delegated"] == [runner_harness["trade_env"]]
+    payload = json.loads(runner_harness["pause"].read_text(encoding="utf-8"))
+    assert payload["active"] is True and payload["reason"] == "auto: app-start default OFF"
+
+
+def test_ensure_runner_is_a_noop_when_the_runner_is_already_running(desk, runner_harness):
+    _write_trade_env(runner_harness["trade_env"])
+    runner_harness["state"]["alive"] = True
+    decision = desk._ensure_runner(enabled=True)
+    assert decision.action == desk._RUNNER_ALIVE
+    assert runner_harness["delegated"] == []
+
+
+def test_ensure_runner_skips_gracefully_without_trade_env(desk, runner_harness, capsys):
+    decision = desk._ensure_runner(enabled=True)
+    assert decision.action == desk._RUNNER_SKIP_NO_ENV
+    assert runner_harness["delegated"] == []
+    assert "trade env" in capsys.readouterr().err  # 조용히 넘어가지 않는다
+    # 앱(.app)에서는 stdout/stderr 가 보이지 않으므로 사유가 durable 로그에도 남아야 한다.
+    assert desk._RUNNER_SKIP_NO_ENV in desk._RUNNER_ENSURE_LOG.read_text(encoding="utf-8")
+
+
+def test_ensure_runner_does_not_start_when_the_entry_lock_cannot_be_written(
+    desk, runner_harness, monkeypatch,
+):
+    _write_trade_env(runner_harness["trade_env"])
+    monkeypatch.setattr(desk, "ensure_entry_pause_default", lambda *a, **k: (_ for _ in ()).throw(
+        OSError("read-only state dir")))
+    decision = desk._ensure_runner(enabled=True)
+    assert decision.action == desk._RUNNER_SKIP_NO_PAUSE_LOCK
+    assert runner_harness["delegated"] == []
+
+
+def test_default_run_touches_neither_the_runner_nor_the_pause_file(desk, runner_harness):
+    """기본 경로(러너 비활성)는 봇을 띄우지도, 진입 스위치를 만지지도 않는다 — 앱 기동은 순수하게
+    데스크만 올린다(owner 2026-08-03). 진입 스위치의 소유자는 화면 토글 하나뿐이다."""
+    _write_trade_env(runner_harness["trade_env"])
+    decision = desk._ensure_runner(enabled=False)
+    assert decision.action == desk._RUNNER_SKIP_DISABLED
+    assert runner_harness["delegated"] == []
+    assert not runner_harness["pause"].exists()
+
+
+def test_ensure_runner_preserves_an_existing_pause_state_on_app_restart(desk, runner_harness):
+    """앱 재실행이 운영자의 ON 을 끄지 않는다(진입 잠금은 최초 부재일 때만 생성)."""
+    _write_trade_env(runner_harness["trade_env"])
+    runner_harness["pause"].parent.mkdir(parents=True, exist_ok=True)
+    runner_harness["pause"].write_text('{"active": false, "reason": "operator"}', encoding="utf-8")
+    assert desk._ensure_runner(enabled=True).action == desk._RUNNER_START
+    assert json.loads(runner_harness["pause"].read_text(encoding="utf-8"))["active"] is False
+
+
+# ── 위임 형태(공식 런처 1곳·표면 미기동·주문 env 무접촉) ────────────────────────────
+def test_delegation_calls_the_official_launcher_without_touching_order_env(
+    desk, monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(desk, "_RUNNER_ENSURE_LOG", tmp_path / "runner_ensure.log")
+    captured = {}
+
+    def _fake_popen(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(desk.subprocess, "Popen", _fake_popen)
+    desk._delegate_runner_start(tmp_path / "env" / "trade.env")
+
+    assert captured["argv"] == ["/bin/bash", "scripts/restart_bot.sh", "start"]
+    assert captured["kwargs"]["start_new_session"] is True  # 앱을 꺼도 봇은 산다
+    # 위임이 손대는 env 는 정확히 2개(경로 지정 + 표면 미기동)다. 주문 개방·모드·계좌 키는
+    # operator 소유(env/trade.env)이며 이 경로가 만들지도 바꾸지도 않는다.
+    env = captured["kwargs"]["env"]
+    mutated = {k: v for k, v in env.items() if os.environ.get(k) != v}
+    assert mutated == {
+        "TRADE_ENV": str(tmp_path / "env" / "trade.env"),
+        "DISCORD_ENV": "/dev/null",
+    }
+
+
+def test_app_entry_path_does_not_start_the_runner_by_default(desk, monkeypatch):
+    """앱이 부르는 `--ensure` 기본 경로는 러너 기동을 **비활성**으로 배선한다(owner 2026-08-03).
+
+    데스크 서버·분석 워커는 그대로 보장하고, 러너 스위치만 꺼진 채로 전달되는지 고정한다 —
+    이 인자가 True 로 되돌아가면 앱 실행이 다시 봇을 띄운다(지시 위반)."""
+    monkeypatch.setattr(desk, "_is_listening", lambda port, timeout=0.4: True)
+    worker_calls = []
+    monkeypatch.setattr(desk, "_ensure_worker", lambda: worker_calls.append(True))
+    seen = []
+    monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: seen.append(enabled))
+    assert desk.ensure(9101) == 0
+    assert desk.ensure(9101, with_runner=True) == 0
+    assert seen == [False, True]
+    assert worker_calls == [True, True]  # 분석 워커는 두 경로 모두에서 계속 보장된다
+
+
+def test_cli_flags_map_to_the_runner_switch(desk, monkeypatch):
+    """`--ensure` = 러너 없음(기본) · `--with-runner` = opt-in · `--no-runner` = 하위호환 no-op."""
+    seen = []
+    monkeypatch.setattr(desk, "ensure", lambda port, *, with_runner=False: seen.append(with_runner) or 0)
+    assert desk.main(["--ensure"]) == 0
+    assert desk.main(["--ensure", "--with-runner"]) == 0
+    assert desk.main(["--ensure", "--no-runner"]) == 0
+    # 의도 상충(둘 다 지정)은 안전 방향(미기동)이 이긴다.
+    assert desk.main(["--ensure", "--with-runner", "--no-runner"]) == 0
+    assert seen == [False, True, False, False]

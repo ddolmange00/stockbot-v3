@@ -21,6 +21,12 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
+from trade.shared.contracts.company_analysis import (
+    FINANCIAL_METRIC_FIELDS,
+    PERIOD_BASIS_ANNUAL,
+    FinancialPeriod,
+    StatementScope,
+)
 from trade.strategy.signals.fundamentals.piotroski import FundamentalsSnapshot
 
 # (label, TR_ID, endpoint) — probe 검증값(V2 production과 동일)
@@ -128,6 +134,89 @@ def eps_series_annual(by_label: dict[str, dict[str, dict]]) -> list[float]:
         else:
             break                                 # 연도 gap → 중단(왜곡 방지)
     return out
+
+
+def _yoy(current: float | None, prior: float | None) -> float | None:
+    """Return a comparable YoY percent only when the prior base is positive."""
+    if current is None or prior is None or prior <= 0:
+        return None
+    return (current - prior) / prior * 100.0
+
+
+def normalize_kis_financial_periods(
+    by_label: dict[str, dict[str, dict]],
+    *,
+    currency: str,
+    unit: int,
+    statement_scope: StatementScope,
+    source_revision: str,
+) -> tuple[FinancialPeriod, ...]:
+    """Normalize verified KIS annual fields without guessing provider metadata.
+
+    KIS response rows used by the scanner do not carry a verified currency/unit or
+    consolidated/separate marker.  Callers must therefore supply those values from a
+    separately verified provider contract.  Unknown scope is explicit; unit zero or a
+    blank currency/revision is rejected instead of silently assuming KRW or raw won.
+    """
+    if not isinstance(currency, str) or not currency.strip():
+        raise ValueError("currency must be explicitly supplied")
+    if isinstance(unit, bool) or not isinstance(unit, int) or unit <= 0:
+        raise ValueError("unit must be explicitly supplied as a positive integer")
+    if not isinstance(statement_scope, StatementScope):
+        raise ValueError("statement_scope must be explicitly supplied")
+    if not isinstance(source_revision, str) or not source_revision.strip():
+        raise ValueError("source_revision must be explicitly supplied")
+
+    periods = _annual_periods(by_label)
+    normalized: list[FinancialPeriod] = []
+    for index, yymm in enumerate(periods):
+        current = assemble_snapshot(by_label, yymm)
+        prior = None
+        if index + 1 < len(periods):
+            prior_yymm = periods[index + 1]
+            try:
+                adjacent = int(yymm[:4]) - int(prior_yymm[:4]) == 1
+            except ValueError:
+                adjacent = False
+            if adjacent:
+                prior = assemble_snapshot(by_label, prior_yymm)
+        values = {
+            "revenue": current.sales,
+            "operating_profit": current.operating_profit,
+            "net_income": current.net_income,
+            "total_assets": current.total_assets,
+            "capital_stock": current.capital_stock,
+            "eps": _to_float(by_label.get("financial-ratio", {}).get(yymm, {}).get("eps")),
+            "roa_pct": current.roa_pct,
+            "debt_ratio_pct": current.debt_ratio,
+            "current_ratio_pct": current.current_ratio,
+            "gross_margin_pct": current.gross_margin_rate,
+            "revenue_yoy_pct": _yoy(current.sales, prior.sales if prior else None),
+            "operating_profit_yoy_pct": _yoy(
+                current.operating_profit, prior.operating_profit if prior else None
+            ),
+            "net_income_yoy_pct": _yoy(current.net_income, prior.net_income if prior else None),
+        }
+        coverage = sum(values.get(name) is not None for name in FINANCIAL_METRIC_FIELDS) / len(
+            FINANCIAL_METRIC_FIELDS
+        )
+        normalized.append(FinancialPeriod(
+            period=f"{yymm[:4]}FY",
+            period_type="ANNUAL",
+            fiscal_year=int(yymm[:4]),
+            fiscal_quarter=None,
+            statement_scope=statement_scope,
+            currency=currency,
+            unit=unit,
+            source_revision=f"{source_revision}:{yymm}",
+            coverage=coverage,
+            proxy_fields=(),
+            # KIS 재무는 연간 cadence 라 손익·현금흐름 모두 사업연도 12개월이다(SC-4 basis 각인).
+            income_basis=PERIOD_BASIS_ANNUAL,
+            cash_flow_basis=PERIOD_BASIS_ANNUAL,
+            **values,
+        ))
+    return tuple(normalized)
 
 
 class KisFundamentalsProvider:

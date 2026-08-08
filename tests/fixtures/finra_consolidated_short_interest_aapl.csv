@@ -1,0 +1,4 @@
+settlementDate,symbolCode,issueName,marketClassCode,currentShortPositionQuantity,previousShortPositionQuantity,changePreviousNumber,changePercent,averageDailyVolumeQuantity,daysToCoverQuantity,revisionFlag
+2026-01-15,AAPL,APPLE INC,NMS,120000000,118000000,2000000,1.6949,45000000,2.67,
+2026-01-30,AAPL,APPLE INC,NMS,121500000,120000000,1500000,1.25,47000000,2.59,
+2026-01-30,MSFT,MICROSOFT CORP,NMS,50000000,49000000,1000000,2.0408,20000000,2.5,

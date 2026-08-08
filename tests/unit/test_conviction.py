@@ -205,11 +205,11 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
     from trade.learn.exit_attribution import trade_event_partition_paths
     from trade.shared.contracts.feed_models import PriceSnapshot
 
-    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
     meta = {"grade": "C", "score": 0, "risk_multiplier": 0.5,
             "inputs": {"confluence": 0, "rvol": 0, "trend": 0, "extension": 0, "regime": 0}}
-    book = ShadowBook(tmp_path, run_id="counterfactual-20260627010000-conv")
+    book = ShadowBook(tmp_path, run_id="counterfactual-20260626010000-conv")
     assert book.consider_entry(
         _cand(), snap, would_trigger=True, now=now, risk_multiplier=0.5, conviction=meta,
     )
@@ -343,12 +343,12 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
     from trade.shared.quant.risk_sizer import SizingParams
     from trade.shared.utils.time_utils import market_trading_date
 
-    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
 
     def _book(sub):
         return ShadowBook(
-            tmp_path / sub, run_id="counterfactual-20260627010000-szr",
+            tmp_path / sub, run_id="counterfactual-20260626010000-szr",
             sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
         )
 
@@ -378,7 +378,7 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     from trade.shared.quant.risk_sizer import SizingParams
     from trade.shared.utils.time_utils import market_trading_date
 
-    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
@@ -389,9 +389,9 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
         market_cap_krw=5.0e11,
         scenario_entry=72000.0, scenario_stop=68000.0, scenario_target=80000.0,
     )
-    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
     book = ShadowBook(
-        tmp_path, run_id="counterfactual-20260627010000-struct",
+        tmp_path, run_id="counterfactual-20260626010000-struct",
         sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
     )
     # observe 가 resolve_stop_source_level 로 계산해 넘기는 값 = orb_low = 70000.

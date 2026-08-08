@@ -8,17 +8,11 @@ from pathlib import Path
 
 import pandas as pd
 from trade.observe.providers.krx_supply_short_providers import (
+    DailySeriesProvider,
     KrxShortInterestProvider,
-    KrxSupplyFlowProvider,
 )
-from trade.strategy.signals.enrich.flow import ShortInterestProvider, SupplyFlowProvider
-
-
-def _investor_frame() -> pd.DataFrame:
-    return pd.DataFrame(
-        {"외국인합계": [100.0, 200.0, 300.0], "기관합계": [50.0, 100.0, 150.0]},
-        index=pd.to_datetime(["2026-07-16", "2026-07-17", "2026-07-20"]),
-    )
+from trade.strategy.signals.enrich.flow import ShortInterestProvider
+from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay
 
 
 def _short_frame() -> pd.DataFrame:
@@ -28,11 +22,29 @@ def _short_frame() -> pd.DataFrame:
     )
 
 
-def test_krx_providers_satisfy_runtime_protocols(tmp_path) -> None:
-    supply = KrxSupplyFlowProvider(tmp_path / "supply", fetch_fn=lambda *_: _investor_frame())
+class _DefaultWindowProvider(DailySeriesProvider[ShortBalanceDay]):
+    """기본 lookback(=수급 창)을 쓰는 소스중립 더블.
+
+    RD-8.9 로 ``KrxSupplyFlowProvider``(pykrx 수급 폴백)를 삭제한 뒤, 기반 클래스의 **기본 창**을
+    쓰는 프로덕션 서브클래스가 이 파일에 남아 있지 않다. 공시 지연이 다른 두 창(수급 기본 vs
+    공매도 확장)의 대조 계약은 계속 지켜야 하므로 더블로 고정한다.
+    """
+
+    name = "default_window_probe"
+    capabilities = frozenset({"probe"})
+    _cache_prefix = "KR_default_window_probe"
+    _failure_event = "default_window_probe"
+
+    def _fetch(self, symbol: str, start: str, end: str):
+        return self._fetch_fn(start, end, symbol) if self._fetch_fn else ()
+
+    def _deserialize(self, row: dict) -> ShortBalanceDay:
+        return ShortBalanceDay(**row)
+
+
+def test_krx_short_provider_satisfies_runtime_protocol(tmp_path) -> None:
     short = KrxShortInterestProvider(tmp_path / "short", fetch_fn=lambda *_: _short_frame())
 
-    assert isinstance(supply, SupplyFlowProvider)
     assert isinstance(short, ShortInterestProvider)
 
 
@@ -41,14 +53,14 @@ def test_fake_fetch_fn_runs_existing_parser_and_preserves_actual_data_date(tmp_p
 
     def fetch(fromdate: str, todate: str, ticker: str):
         seen.append((fromdate, todate, ticker))
-        return _investor_frame()
+        return _short_frame()
 
-    provider = KrxSupplyFlowProvider(tmp_path, fetch_fn=fetch)
-    rows = provider.get_investor_flows("005930", "20260721")
+    provider = KrxShortInterestProvider(tmp_path, fetch_fn=fetch)
+    rows = provider.get_short_balances("005930", "20260721")
 
-    assert seen == [("20260707", "20260721", "005930")]
-    assert [row.date for row in rows] == ["20260716", "20260717", "20260720"]
-    assert rows[-1].foreign_net == 300.0
+    assert seen == [("20260626", "20260721", "005930")]
+    assert [row.date for row in rows] == ["20260713", "20260720"]
+    assert rows[-1].short_ratio_pct == 1.0
 
 
 def test_memory_and_disk_daily_cache_avoid_same_day_refetch(tmp_path) -> None:
@@ -76,18 +88,18 @@ def test_individual_failure_skips_and_consecutive_failures_trip_once(tmp_path, c
         calls += 1
         raise RuntimeError("MDC unavailable")
 
-    provider = KrxSupplyFlowProvider(
+    provider = KrxShortInterestProvider(
         tmp_path, fetch_fn=broken, max_consecutive_failures=2
     )
     with caplog.at_level("DEBUG"):
-        assert provider.get_investor_flows("A", "20260721") == []
-        assert provider.get_investor_flows("B", "20260721") == []
-        assert provider.get_investor_flows("C", "20260721") == []
+        assert provider.get_short_balances("A", "20260721") == []
+        assert provider.get_short_balances("B", "20260721") == []
+        assert provider.get_short_balances("C", "20260721") == []
 
     assert calls == 2
     assert provider.had_systemic_failure is True
-    assert sum("krx_supply_flow_systemic_failure" in r.message for r in caplog.records) == 1
-    assert sum("krx_supply_flow_symbol_skipped" in r.message for r in caplog.records) == 2
+    assert sum("krx_short_interest_systemic_failure" in r.message for r in caplog.records) == 1
+    assert sum("krx_short_interest_symbol_skipped" in r.message for r in caplog.records) == 2
 
 
 def test_empty_response_is_not_cached_and_counts_as_failure(tmp_path) -> None:
@@ -96,7 +108,7 @@ def test_empty_response_is_not_cached_and_counts_as_failure(tmp_path) -> None:
     이 테스트는 구 계약(`test_valid_empty_result_is_cached_without_tripping_breaker`)을 대체한다.
     구 테스트는 "빈 결과를 캐시하고 breaker 를 걸지 않는다"를 계약으로 박아놨는데, 그것이 정확히
     결함이었다 — 파서 계약상 KRX 의 지배적 실패 형태가 **예외가 아니라 빈 프레임**이기 때문이다
-    (krx_investor_flow.py:100). 빈 응답을 성공 처리하면 ①breaker 무력화 ②일 캐시 오염(KRX 복구
+    (krx_short_interest.py). 빈 응답을 성공 처리하면 ①breaker 무력화 ②일 캐시 오염(KRX 복구
     후에도 그날 내내 빈 값 서빙) ③넷 타임아웃 반복으로 스캔 지연 폭증 이 동시에 일어난다.
 
     정상적으로 데이터가 없는 종목(신규상장·거래정지)도 실패로 세는 것은 의도된 보수 선택이다 —
@@ -135,10 +147,10 @@ def test_short_provider_uses_wider_window_for_publication_lag(tmp_path) -> None:
 
     def capture(fromdate, _todate, _ticker):  # 파서 계약: fetch_fn(fromdate, todate, ticker)
         seen.append(fromdate)
-        return pd.DataFrame()
+        return pd.DataFrame()  # 빈 응답 = 실패 경로(창 계산만 검증)
 
     KrxShortInterestProvider(tmp_path, fetch_fn=capture).get_short_balances("A", "20260721")
-    KrxSupplyFlowProvider(tmp_path, fetch_fn=capture).get_investor_flows("A", "20260721")
+    _DefaultWindowProvider(tmp_path, fetch_fn=capture)._get("A", "20260721")
 
     assert _SHORT_LOOKBACK_CALENDAR_DAYS > _SUPPLY_LOOKBACK_CALENDAR_DAYS
     assert seen[0] < seen[1], "공매도 조회 창이 수급보다 넓지 않음(공시 지연 미반영)"
@@ -153,29 +165,29 @@ def test_same_key_concurrent_requests_fetch_once(tmp_path) -> None:
         with count_lock:
             calls += 1
         time.sleep(0.05)
-        return _investor_frame()
+        return _short_frame()
 
-    provider = KrxSupplyFlowProvider(tmp_path, fetch_fn=slow)
+    provider = KrxShortInterestProvider(tmp_path, fetch_fn=slow)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: provider.get_investor_flows("A", "20260721"), range(2)))
+        results = list(pool.map(lambda _: provider.get_short_balances("A", "20260721"), range(2)))
 
     assert all(results)
     assert calls == 1
 
 
 def test_old_cache_version_is_replaced_not_relabelled(tmp_path) -> None:
-    path = tmp_path / "KR_supply_flow_20260721.json"
+    path = tmp_path / "KR_short_interest_20260721.json"
     tmp_path.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps({
             "version": 0,
-            "bars": {"OLD": [{"date": "19990101", "foreign_net": 1.0, "inst_net": 1.0}]},
+            "bars": {"OLD": [{"date": "19990101", "short_ratio_pct": 1.0, "balance_qty": 1.0}]},
         }),
         encoding="utf-8",
     )
-    provider = KrxSupplyFlowProvider(tmp_path, fetch_fn=lambda *_: _investor_frame())
+    provider = KrxShortInterestProvider(tmp_path, fetch_fn=lambda *_: _short_frame())
 
-    assert provider.get_investor_flows("NEW", "20260721")
+    assert provider.get_short_balances("NEW", "20260721")
     stored = json.loads(path.read_text(encoding="utf-8"))
 
     assert stored["version"] == 1
@@ -201,23 +213,23 @@ def test_disk_write_failure_keeps_fetched_rows_and_memory_cache(tmp_path, monkey
 
 
 def test_non_dict_or_malformed_cache_is_refetched_and_repaired(tmp_path) -> None:
-    path = tmp_path / "KR_supply_flow_20260721.json"
+    path = tmp_path / "KR_short_interest_20260721.json"
     tmp_path.mkdir(parents=True, exist_ok=True)
     calls = 0
 
     def fetch(*_args):
         nonlocal calls
         calls += 1
-        return _investor_frame()
+        return _short_frame()
 
     path.write_text("[]", encoding="utf-8")
-    assert KrxSupplyFlowProvider(tmp_path, fetch_fn=fetch).get_investor_flows("A", "20260721")
+    assert KrxShortInterestProvider(tmp_path, fetch_fn=fetch).get_short_balances("A", "20260721")
 
     path.write_text(
-        json.dumps({"version": 1, "bars": {"B": [{"not": "a flow row"}]}}),
+        json.dumps({"version": 1, "bars": {"B": [{"not": "a short row"}]}}),
         encoding="utf-8",
     )
-    assert KrxSupplyFlowProvider(tmp_path, fetch_fn=fetch).get_investor_flows("B", "20260721")
+    assert KrxShortInterestProvider(tmp_path, fetch_fn=fetch).get_short_balances("B", "20260721")
     assert calls == 2
 
 

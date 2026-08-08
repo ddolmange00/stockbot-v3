@@ -129,3 +129,50 @@ def wilder_rsi(closes: Sequence[float], period: int = 14) -> float | None:
         return 100.0 if avg_gain > 0.0 else 50.0  # no losses -> 100; flat -> neutral
     rsi = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
     return rsi if math.isfinite(rsi) else None
+
+
+def simple_moving_average(closes: Sequence[float], window: int) -> float | None:
+    """Mean of the trailing `window` closes (the current SMA value).
+
+    Same honest-None contract as the other gates: returns None when there are fewer
+    than `window` closes, when any close in the window is non-finite, or when the mean
+    is non-finite/non-positive (a price average must be a real positive price). KR chart
+    convention uses the 5/20/60/120/240-day averages; the caller picks the window.
+    """
+    if window < 1 or len(closes) < window:
+        return None
+    tail = closes[-window:]
+    if not all(math.isfinite(c) for c in tail):
+        return None
+    mean = sum(tail) / window
+    if not math.isfinite(mean) or mean <= 0.0:
+        return None
+    return mean
+
+
+def bollinger_bands(
+    closes: Sequence[float], window: int = 20, num_std: float = 2.0
+) -> tuple[float, float, float] | None:
+    """Bollinger Bands (Bollinger 1992) over `closes`: returns (lower, mid, upper).
+
+    ``mid`` is the ``window``-period SMA and the bands are ``num_std`` population
+    standard deviations away. Returns None when there are fewer than ``window`` closes,
+    when any close in the window is non-finite, or when the result is non-finite — never
+    a fabricated band on insufficient data. Population std (n divisor) matches the
+    classic definition. This is band math only; the squeeze-breakout detector keeps its
+    own bandwidth-percentile logic and is out of this function's scope.
+    """
+    if window < 1 or not math.isfinite(num_std) or num_std < 0 or len(closes) < window:
+        return None
+    tail = closes[-window:]
+    if not all(math.isfinite(c) for c in tail):
+        return None
+    mid = sum(tail) / window
+    variance = sum((c - mid) ** 2 for c in tail) / window
+    if not math.isfinite(mid) or not math.isfinite(variance) or variance < 0.0:
+        return None
+    std = math.sqrt(variance)
+    lower, upper = mid - num_std * std, mid + num_std * std
+    if not (math.isfinite(lower) and math.isfinite(mid) and math.isfinite(upper)):
+        return None
+    return (lower, mid, upper)

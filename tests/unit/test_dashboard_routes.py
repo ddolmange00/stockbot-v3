@@ -9,6 +9,11 @@ derivation, and the read-only guarantee (no write routes -> POST yields 405).
 """
 from __future__ import annotations
 
+import json
+import os
+import re
+import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -126,15 +131,118 @@ class TestOffline:
         assert r.status_code == 200
         assert "STOCKBOT V3" in r.text
 
+    def test_index_chart_requests_pin_bar_set_id_and_do_not_describe_pykrx_fetch(self, client):
+        text = client.get("/").text
+
+        assert "bar_set_id" in text
+        assert "workspace_id" in text
+        assert "scenario_revision" in text
+        assert '(d.overlays || {}).position' in text
+        assert "pykrx 백그라운드" not in text
+
     def test_stock_chart_offline_non_code(self, client):
         r = client.get("/api/stock/chart?symbol=ABC")
         assert r.status_code == 200
         d = r.json()
         assert d["symbol"] == "ABC" and d["available"] is False and d["candles"] == []
+        assert d["error"] == "BAR_SET_ID_REQUIRED"
 
 
 # --- populated snapshot: renders even when the bot is OFF (통점 e) ------------
 class TestPopulated:
+    def test_stock_chart_route_requires_and_returns_exact_surface_bar_set(
+        self, client, snapshot_path
+    ):
+        from tests.unit.test_chart_series import _series
+
+        series = _series().to_dict()
+        write_json(snapshot_path, _surface_doc(
+            chart_series={"status": "VALID", "count": 1, "items": [series], "errors": []}
+        ))
+
+        missing = client.get("/api/stock/chart?symbol=005930").json()
+        exact = client.get(
+            f"/api/stock/chart?symbol=005930&bar_set_id={series['bar_set_id']}"
+        ).json()
+
+        assert missing["error"] == "BAR_SET_ID_REQUIRED"
+        assert exact["available"] is True
+        assert exact["bar_set_id"] == series["bar_set_id"]
+        assert exact["candles"][-1]["time"] == "2026-07-29"
+
+    def test_stock_chart_route_loads_exact_dense_minute_revision_from_store(
+        self, dirs, snapshot_path, tmp_path
+    ):
+        from trade.application.build_chart_series import build_intraday_chart_series
+        from trade.application.chart_series_store import ChartSeriesStore
+
+        from tests.unit.test_chart_series import _intraday_bars
+
+        observe_dir = tmp_path / "observe"
+        series = build_intraday_chart_series(
+            symbol="005930", market="KR", interval="1m", adjusted=False,
+            timezone="Asia/Seoul", session="KRX_INTRADAY",
+            source="kis_daily_minute_history", as_of="2026-07-31T06:40:00+00:00",
+            gap_count=None, bars=_intraday_bars(),
+        )
+        ChartSeriesStore(observe_dir).save(series)
+        # Dense 1m은 compact surface에 중복 투영되지 않는다. exact immutable revision을
+        # API가 store에서 직접 읽어야만 이 요청이 성공한다.
+        write_json(snapshot_path, _surface_doc(
+            chart_series={"status": "EMPTY", "count": 0, "items": [], "errors": []}
+        ))
+        state_dir, log_dir = dirs
+        client = TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            observe_dir=observe_dir,
+        ))
+
+        exact = client.get(
+            f"/api/stock/chart?symbol=005930&interval=1m&bar_set_id={series.bar_set_id}"
+        ).json()
+
+        assert exact["available"] is True
+        assert exact["bar_set_id"] == series.bar_set_id
+        assert exact["interval"] == "1m"
+        assert exact["candles"][-1]["timestamp"] is not None
+
+    def test_stock_chart_route_validates_full_overlay_identity(self, client, snapshot_path):
+        from tests.unit.test_chart_series import _series
+        from tests.unit.test_stock_chart_reader import _exact_overlay_snapshot
+
+        series = _series().to_dict()
+        write_json(snapshot_path, _surface_doc(**_exact_overlay_snapshot(series)))
+        query = (
+            f"symbol=005930&bar_set_id={series['bar_set_id']}&workspace_id=workspace-1"
+            "&scenario_id=scenario-1&scenario_revision=scenario.rev1&position_id=trade-1"
+        )
+
+        exact = client.get(f"/api/stock/chart?{query}").json()
+        sibling = client.get(
+            f"/api/stock/chart?{query.replace('scenario-1', 'scenario-sibling')}"
+        ).json()
+
+        assert exact["identity_status"] == "EXACT"
+        assert exact["overlays"]["position"]["position_id"] == "trade-1"
+        assert sibling["available"] is False
+        assert sibling["error"] == "POSITION_SCENARIO_IDENTITY_MISMATCH"
+
+    def test_stock_chart_route_replays_exact_candidate_match_set(self, client, snapshot_path):
+        from tests.unit.test_chart_series import _series
+        from tests.unit.test_stock_chart_reader import _exact_overlay_snapshot
+
+        series = _series().to_dict()
+        write_json(snapshot_path, _surface_doc(**_exact_overlay_snapshot(series)))
+        query = (
+            f"symbol=005930&bar_set_id={series['bar_set_id']}&workspace_id=workspace-1"
+            "&candidate_id=scan-1%3A005930&match_set_id=match-set-1"
+        )
+
+        exact = client.get(f"/api/stock/chart?{query}").json()
+
+        assert exact["identity_status"] == "EXACT"
+        assert len(exact["overlays"]["scenarios"]) == 2
+
     def test_status_reflects_snapshot(self, client, snapshot_path):
         write_json(snapshot_path, _surface_doc())
         snap = client.get("/api/surface").json()
@@ -210,19 +318,146 @@ class TestCorruptResilience:
 
 
 # --- alert derivation --------------------------------------------------------
+def _fresh_surface_doc(**over: Any) -> dict[str, Any]:
+    """``_surface_doc`` 을 **방금 생성된** 스냅샷으로(신선도 판정이 STALE 로 떨어지지 않게).
+
+    기본 픽스처의 ``generated_at_utc`` 는 2026-06-15 고정이라 KP-4.5⑥ 신선도 판정에서는 언제나
+    STALE 이다(그게 맞는 판정이다 — 그 문서는 실제로 과거다). '지금 살아 있는 봇' 상황을 재현하려면
+    시각을 현재로 둬야 한다."""
+    doc = _surface_doc(**over)
+    doc["generated_at_utc"] = datetime.now(tz=UTC).isoformat()
+    return doc
+
+
+def _with_section_health(doc: dict[str, Any]) -> dict[str, Any]:
+    """구획 등급 색인을 실제 producer 와 같은 규칙으로 채운다(reader 는 이 색인을 **읽기만** 한다).
+
+    등급 판정 SSOT = ``trade.infra.surface_export._section_health`` 이고 리더가 재계산하면 두 곳이
+    갈린다 — 그래서 테스트도 producer 함수를 그대로 불러 색인을 만든다(픽스처가 손으로 등급을
+    지어내면 계약이 아니라 상상을 검증하게 된다)."""
+    from trade.infra.surface_export import _section_health as producer_health
+
+    index: dict[str, str] = {}
+    for name, section in doc.items():
+        if name in {"schema_version", "generated_at_utc", "producer_roots"} or not isinstance(
+            section, dict
+        ):
+            continue
+        index[name] = producer_health(section)[0]
+    doc["section_health"] = index
+    return doc
+
+
 class TestAlerts:
+    """KP-4.4: 알림은 스냅샷에서 **실제로 읽히는 필드** 1:1 대응만 만든다(없는 사실 금지)."""
+
     def test_no_alerts_when_clean(self, client, snapshot_path):
-        write_json(snapshot_path, _surface_doc())
+        write_json(snapshot_path, _fresh_surface_doc())
         assert client.get("/api/alerts").json() == []
 
     def test_kill_switch_alert(self, client, snapshot_path):
-        doc = _surface_doc()
+        doc = _fresh_surface_doc()
         doc["system"]["kill_switch_active"] = True
         doc["system"]["kill_switch_reason"] = "daily_loss_limit"
         write_json(snapshot_path, doc)
         alerts = client.get("/api/alerts").json()
         assert [a["code"] for a in alerts] == ["KILL_SWITCH_ON"]
         assert alerts[0]["detail"] == "daily_loss_limit"
+
+    def test_stale_snapshot_raises_a_data_alert(self, client, snapshot_path):
+        """봇이 멈춰 스냅샷이 낡으면 화면이 조용히 '정상'을 말하지 않는다(구 결함의 알림 축)."""
+        write_json(snapshot_path, _surface_doc())  # 2026-06-15 고정 = 실제로 과거
+        alerts = client.get("/api/alerts").json()
+        assert [a["code"] for a in alerts] == ["DATA_STALE"]
+        assert "경과" in alerts[0]["detail"]
+
+    def test_missing_snapshot_is_offline_not_silence(self, client):
+        alerts = client.get("/api/alerts").json()
+        assert [a["code"] for a in alerts] == ["DATA_OFFLINE"]
+
+    def test_broken_section_and_fallback_and_pause_are_reported(self, client, snapshot_path):
+        """구획 손상·대체 소스 사용·진입 잠금 — 전부 스냅샷 실필드에서 나온다."""
+        doc = _fresh_surface_doc()
+        doc["system"]["entry_paused"] = True
+        doc["system"]["entry_pause_reason"] = "operator:dashboard"
+        doc["producer_roots"] = {"state_layer_anomaly": "state 계층 0건인데 observe 는 실데이터"}
+        doc["market_flows"] = {"status": "BROKEN", "rows": [], "blank_reason": None,
+                               "error": "수급 provider 실패"}
+        doc["kr_earnings"] = {"rows": [{"symbol": "005930", "date": "2026-08-20",
+                                        "basis": "pattern"}], "kst_date": "2026-08-05"}
+        write_json(snapshot_path, _with_section_health(doc))
+        alerts = client.get("/api/alerts").json()
+        codes = [a["code"] for a in alerts]
+        assert "STATE_LAYER_ANOMALY" in codes
+        assert "SECTION_BROKEN:market_flows" in codes
+        assert "FALLBACK_IN_USE:kr_earnings" in codes
+        assert "ENTRY_PAUSED" in codes
+        by_code = {a["code"]: a for a in alerts}
+        assert by_code["SECTION_BROKEN:market_flows"]["detail"] == "수급 provider 실패"
+        assert "추정" in by_code["FALLBACK_IN_USE:kr_earnings"]["detail"]
+        assert by_code["STATE_LAYER_ANOMALY"]["severity"] == "critical"
+
+    def test_alerts_are_not_fabricated_for_absent_sources(self, client, snapshot_path):
+        """브로커 연결·주문 지연처럼 스냅샷에 소스가 없는 축은 만들지 않는다(원칙 A)."""
+        write_json(snapshot_path, _fresh_surface_doc())
+        codes = {a["code"] for a in client.get("/api/alerts").json()}
+        assert not any(c.startswith("BROKER") or c.startswith("ORDER_LATENCY") for c in codes)
+
+
+class TestDataFreshness:
+    """KP-4.5⑥: 파일 판독 결과(data_status)와 데이터 신선도(4단)를 분리해 말한다."""
+
+    def test_fresh_snapshot_is_live(self, client, snapshot_path):
+        write_json(snapshot_path, _fresh_surface_doc())
+        body = client.get("/api/surface").json()
+        assert body["data_status"] == "live"
+        assert body["data_freshness"]["level"] == "LIVE"
+        assert body["data_freshness"]["age_minutes"] is not None
+
+    def test_old_snapshot_is_stale_even_though_the_file_reads_fine(self, client, snapshot_path):
+        """구 결함의 정본 재현: 파일이 멀쩡히 읽힌다고 데이터가 살아 있는 것이 아니다."""
+        write_json(snapshot_path, _surface_doc())
+        body = client.get("/api/surface").json()
+        assert body["data_status"] == "live"           # 판독은 정상
+        assert body["data_freshness"]["level"] == "STALE"  # 데이터는 과거
+        assert body["data_freshness"]["age_minutes"] > 60
+
+    def test_broken_section_degrades_a_fresh_snapshot(self, client, snapshot_path):
+        doc = _fresh_surface_doc()
+        doc["market_flows"] = {"status": "BROKEN", "rows": [], "blank_reason": None,
+                               "error": "수급 provider 실패"}
+        write_json(snapshot_path, _with_section_health(doc))
+        fresh = client.get("/api/surface").json()["data_freshness"]
+        assert fresh["level"] == "DEGRADED"
+        assert fresh["broken_sections"] == ["market_flows"]
+
+    def test_fallback_in_use_is_named_not_hidden(self, client, snapshot_path):
+        doc = _fresh_surface_doc()
+        doc["watchlist"]["rows"][0]["current_price"] = 70000.0
+        doc["watchlist"]["rows"][0]["current_price_stale"] = True
+        doc["watchlist"]["rows"][0]["current_price_age_min"] = 2500.0
+        write_json(snapshot_path, doc)
+        fresh = client.get("/api/surface").json()["data_freshness"]
+        assert fresh["level"] == "FALLBACK"
+        assert fresh["fallbacks"][0]["section"] == "watchlist"
+        assert "마지막 관측값" in fresh["fallbacks"][0]["detail"]
+
+    def test_unsupported_sections_are_listed_but_do_not_set_the_level(self, client, snapshot_path):
+        """UNSUPPORTED 는 능력 사실이지 고장이 아니다 — 등급에 넣으면 상시 DEGRADED 로 굳어 신호가 죽는다."""
+        doc = _fresh_surface_doc()
+        doc["macro_kr"] = {"status": "NOT_CONFIGURED", "indicators": [], "derived": {},
+                           "blank_reason": "BOK_API_KEY 미설정"}
+        write_json(snapshot_path, _with_section_health(doc))
+        fresh = client.get("/api/surface").json()["data_freshness"]
+        assert fresh["level"] == "LIVE"
+        assert "macro_kr" in fresh["unsupported_sections"]
+        assert "macro_kr" in fresh["reason"]
+
+    def test_missing_and_broken_snapshots_get_their_own_levels(self, client, snapshot_path):
+        assert client.get("/api/surface").json()["data_freshness"]["level"] == "OFFLINE"
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        snapshot_path.write_text("{not json", encoding="utf-8")
+        assert client.get("/api/surface").json()["data_freshness"]["level"] == "BROKEN"
 
 
 # --- read-only guarantee -----------------------------------------------------
@@ -359,6 +594,1315 @@ class TestCohort:
         assert client.post("/api/cohort").status_code == 405
 
 
+# ── KP-4.3 성과 심화 (/api/shadow_perf 의 비용 분해·종목 기여·비율) ─────────────────────
+class TestShadowPerfDepth:
+    """포트폴리오 화면의 심화 성과 블록이 라우트를 통해 실제로 나오는지 — 화면 소비 키 계약.
+
+    reader 단위 검증은 tests/unit/test_shadow_perf_reader.py 가 하고, 여기서는 **라우트 payload 에
+    키가 존재하고 offline 에서도 뼈대가 유지되는지**(화면 형상 drift 방지)를 잠근다.
+    """
+
+    def _closed_trade(self, log_dir: Path) -> None:
+        """반사실 라이프사이클을 실제로 돌려 청산 1건을 남긴다(픽스처 날조 대신 producer 경유)."""
+        from datetime import UTC, datetime
+
+        from trade.infra.runtime.shadow_lifecycle import ShadowBook
+        from trade.shared.contracts.candidate_schema import (
+            CandidateItem,
+            EngineFamilyScores,
+            KeyLevels,
+        )
+        from trade.shared.contracts.feed_models import PriceSnapshot
+
+        part = log_dir / "counterfactual"
+        part.mkdir(parents=True, exist_ok=True)
+        book = ShadowBook(part, run_id="counterfactual-20260626010000-ab12",
+                          max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        cand = CandidateItem(
+            symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+            swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+            engine_family_scores=EngineFamilyScores(liquidity=90.0),
+            allowed_playbooks=("INTRADAY_ORB",),
+            key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+            activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=70000.0,
+        )
+        now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
+        ts = "2026-06-26T01:00:00+00:00"
+        book.consider_entry(cand, PriceSnapshot(symbol="005930", ts_iso=ts, price=72000.0),
+                            would_trigger=True, now=now)
+        book.consider_manage("005930", PriceSnapshot(symbol="005930", ts_iso=ts, price=69000.0),
+                             now=now)
+
+    def test_offline_keeps_the_depth_skeleton(self, client):
+        body = client.get("/api/shadow_perf").json()
+        assert body["available"] is False
+        assert body["by_symbol"] == []
+        assert body["cost_breakdown"]["rows"] == []
+        assert body["cost_breakdown"]["blank_reason"]           # 0 원이 아니라 사유
+        assert body["risk_ratios"]["n"] == 0
+        assert body["risk_ratios"]["deflated_sharpe"] is None
+        assert body["risk_ratios"]["deflated_sharpe_blank_reason"]
+
+    def test_closed_trade_surfaces_costs_symbols_and_ratios(self, dirs, client):
+        _, log_dir = dirs
+        self._closed_trade(log_dir)
+        body = client.get("/api/shadow_perf").json()
+        assert body["available"] is True
+        cb = body["cost_breakdown"]
+        assert cb["complete"] is True and cb["identity_ok"] is True
+        assert cb["cost_total_krw"] > 0.0
+        assert cb["slippage_krw"] is None and cb["slippage_blank_reason"]
+        rows = body["by_symbol"]
+        assert [r["symbol"] for r in rows] == ["005930"]
+        assert rows[0]["contribution_krw"] == rows[0]["total_net_krw"]
+        rr = body["risk_ratios"]
+        assert rr["n"] == 1 and rr["thin_sample"] is True and rr["basis"] == "PER_TRADE_R"
+        assert rr["calmar_r"] is not None
+
+
+# ── KP-4.2 운용 계기판 (/api/portfolio) ────────────────────────────────────────────────
+def _equity_ledger_doc() -> dict[str, Any]:
+    """실물 원장(``data/learning/equity_curve/counterfactual.json``) 형상 그대로의 3일 픽스처.
+
+    값은 검산이 쉬운 숫자로 고정했다: 기초 1,000만 · 8/1 고점(1,005만) · 8/2 저점(990만) · 8/3 1,000만.
+    항등식(기초 + 실현 + 미실현 = 자본)이 매 행에서 성립한다 — 이 항등식이 깨지면 reader 의
+    ``identity_ok`` 가 False 를 내야 한다(그 경로는 별도 테스트).
+    """
+    def day(date: str, realized: float, unrealized: float, cost: float, count: int) -> dict:
+        return {
+            "date": date, "mode": "counterfactual", "basis": "MARK_TO_MARKET_EQUITY",
+            "equity_krw": 10_000_000.0 + realized + unrealized,
+            "equity_base_krw": 10_000_000.0,
+            "realized_net_total_krw": realized,
+            "open_positions_value_krw": cost + unrealized,
+            "unrealized_pnl_krw": unrealized,
+            "cost_basis_krw": cost,
+            "position_count": count, "unmarked_position_count": 0,
+            "mark_asof": f"{date}T06:00:00+00:00", "intraday": False,
+            "recorded_at_utc": f"{date}T06:30:00+00:00",
+        }
+
+    return {
+        "schema": "equity_curve.v1", "mode": "counterfactual",
+        "basis": "MARK_TO_MARKET_EQUITY", "updated_at_utc": "2026-08-03T06:30:00+00:00",
+        "days": {
+            "2026-08-01": day("2026-08-01", 0.0, 50_000.0, 1_000_000.0, 1),
+            "2026-08-02": day("2026-08-02", -100_000.0, 0.0, 0.0, 0),
+            "2026-08-03": day("2026-08-03", -100_000.0, 100_000.0, 1_000_000.0, 1),
+        },
+    }
+
+
+def _position_row(symbol: str, *, qty: int, entry: float, current: float | None) -> dict[str, Any]:
+    """표면 스냅샷 positions.rows 1행(생산자 ``_position_view_dict`` 형상의 소비 필드만)."""
+    return {
+        "trade_id": f"counterfactual-{symbol}", "symbol": symbol,
+        "entry_price": entry, "actual_avg_entry": entry, "current_price": current,
+        "qty_open": qty, "qty_initial": qty, "strategy_id": "S04_swing_breakout",
+        "ownership": "BOT_SHADOW", "execution_authority": "SHADOW_ONLY",
+    }
+
+
+class TestPortfolioRoute:
+    """KP-4.2: 자본곡선 원장 + 표면 보유행 → NAV·성분분해·집중도(재계산 0·결손 정직)."""
+
+    @pytest.fixture
+    def curve_path(self, tmp_path):
+        return tmp_path / "learning" / "equity_curve" / "counterfactual.json"
+
+    def _client(self, dirs, snapshot_path, curve_path):
+        state_dir, log_dir = dirs
+        # KP-5c: 리뷰 카드가 SC-2 스크린 스냅샷을 읽으므로 observe 루트도 **격리**한다 —
+        # 기본값(data/observe)이면 테스트가 실데이터에 의존한다.
+        return TestClient(create_app(
+            state_dir, log_dir,
+            surface_snapshot_path=snapshot_path, equity_curve_path=curve_path,
+            observe_dir=Path(curve_path).parents[2] / "observe",
+        ))
+
+    def test_missing_ledger_is_missing_not_zero(self, dirs, snapshot_path, curve_path):
+        body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+        assert body["status"] == "MISSING" and body["available"] is False
+        assert body["error"] is None and body["blank_reason"]
+        # 0 으로 강등하지 않는다 — 값은 None, 사유는 문자열.
+        assert body["nav"]["equity_krw"] is None and body["nav"]["total_pnl_krw"] is None
+        assert body["curve"]["points"] == [] and body["curve"]["blank_reason"]
+        assert body["nav_bridge"]["rows"] == [] and body["nav_bridge"]["blank_reason"]
+
+    def test_broken_ledger_is_broken_not_crash(self, dirs, snapshot_path, curve_path):
+        curve_path.parent.mkdir(parents=True, exist_ok=True)
+        curve_path.write_text("{corrupt", encoding="utf-8")
+
+        body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+        assert body["status"] == "BROKEN" and body["available"] is False
+        assert body["error"] and body["curve"]["points"] == []
+
+    def test_live_ledger_projects_nav_curve_and_bridge(self, dirs, snapshot_path, curve_path):
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [_position_row("005930", qty=10, entry=100_000.0, current=110_000.0)],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+            "as_of": "2026-08-03T06:31:00+00:00",
+        }
+        write_json(snapshot_path, doc)
+
+        body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+        nav, curve = body["nav"], body["curve"]
+
+        assert body["status"] == "LIVE" and body["available"] is True
+        assert body["basis"] == "MARK_TO_MARKET_EQUITY"
+        # 최신 행 = 8/3(1,000만). 총손익 0 · 보유 110만 · 현금성 890만 · 노출 11%.
+        assert nav["date"] == "2026-08-03" and nav["equity_krw"] == 10_000_000.0
+        assert nav["total_pnl_krw"] == 0.0 and nav["total_return_pct"] == 0.0
+        assert nav["open_positions_value_krw"] == 1_100_000.0
+        assert nav["cash_krw"] == 8_900_000.0 and nav["exposure_pct"] == 11.0
+        assert nav["identity_ok"] is True
+        # 드로다운은 8/1 고점(1,005만) 대비 — 원장 자체 고점이지 book HWM 이 아니다.
+        assert nav["curve_peak_equity_krw"] == 10_050_000.0
+        assert nav["curve_peak_date"] == "2026-08-01"
+        assert nav["drawdown_from_curve_peak_pct"] == pytest.approx(-0.4975, abs=1e-4)
+        assert curve["max_drawdown_pct"] == pytest.approx(-1.4925, abs=1e-4)
+        assert [p["date"] for p in curve["points"]] == ["2026-08-01", "2026-08-02", "2026-08-03"]
+        assert curve["points"][1]["drawdown_pct"] == pytest.approx(-1.4925, abs=1e-4)
+        # 성분분해 = 기초 → 실현 → 미실현 → 기말(입출금 축 없음 — 0 행을 만들지 않는다).
+        bridge = [(r["label"], r["amount_krw"], r["kind"]) for r in body["nav_bridge"]["rows"]]
+        assert [k for _, _, k in bridge] == ["OPENING", "DELTA", "DELTA", "CLOSING"]
+        assert [v for _, v, _ in bridge] == [10_000_000.0, -100_000.0, 100_000.0, 10_000_000.0]
+        assert "입출금" in body["nav_bridge"]["note"]
+
+    def test_sample_gate_matches_the_race_board_promotion_threshold(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """표본 하한은 레이스 보드 MTM 승격 게이트와 **같은 상수**여야 한다(임계 이원화 금지)."""
+        from trade.observe.providers.benchmark_race import MIN_MARK_TO_MARKET_DAYS
+
+        write_json(curve_path, _equity_ledger_doc())
+        body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+        assert body["curve"]["min_days_for_full_basis"] == MIN_MARK_TO_MARKET_DAYS
+        assert body["curve"]["n_days"] == 3
+        assert body["curve"]["accumulating"] is (MIN_MARK_TO_MARKET_DAYS > 3)
+
+    def test_concentration_weights_hhi_and_effective_positions(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [
+                _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+                _position_row("000660", qty=5, entry=50_000.0, current=60_000.0),
+            ],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+
+        conc = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["concentration"]
+        rows = {r["symbol"]: r for r in conc["rows"]}
+
+        # 평가액 110만 + 30만 = 140만. 자본 비중은 자본(1,000만) 기준, HHI 는 투자분 기준.
+        assert conc["market_value_total_krw"] == 1_400_000.0
+        assert rows["005930"]["market_value_krw"] == 1_100_000.0
+        assert rows["005930"]["weight_pct"] == 11.0
+        assert rows["005930"]["invested_weight_pct"] == pytest.approx(78.5714, abs=1e-3)
+        assert rows["000660"]["weight_pct"] == 3.0
+        assert conc["top1_weight_pct"] == 11.0 and conc["top3_weight_pct"] == 14.0
+        assert conc["hhi"] == pytest.approx(0.6633, abs=1e-3)
+        assert conc["hhi_basis"] == "INVESTED"
+        assert conc["effective_positions"] == pytest.approx(1.51, abs=0.01)
+        # 스냅샷 합계(140만) vs 원장 보유가치(110만) 괴리를 숨기지 않는다.
+        assert conc["value_divergence_pct"] == pytest.approx(27.2727, abs=1e-3)
+        assert any("stale" in note for note in conc["notes"])
+
+    def test_single_position_is_hhi_one_and_one_effective_position(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """보유 1건이면 HHI=1·유효 1종목 — 소표본을 무의미하게 왜곡하지 않고 정의 그대로 낸다."""
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [_position_row("005930", qty=10, entry=100_000.0, current=110_000.0)],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+
+        conc = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["concentration"]
+
+        assert conc["hhi"] == 1.0 and conc["effective_positions"] == 1.0
+        assert conc["rows"][0]["invested_weight_pct"] == 100.0
+        assert conc["value_divergence_pct"] == 0.0 and conc["notes"] == []
+
+    def test_empty_positions_keep_the_curve_and_state_the_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [], "book_source": "shadow_book", "error": None,
+            "blank_reason": "관리 중 포지션 0건(정상 — 진입 전/청산 완료).",
+        }
+        write_json(snapshot_path, doc)
+
+        body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+        conc = body["concentration"]
+
+        assert body["status"] == "LIVE" and body["nav"]["equity_krw"] == 10_000_000.0
+        assert conc["rows"] == [] and conc["position_count"] == 0
+        assert conc["hhi"] is None and conc["effective_positions"] is None
+        assert conc["blank_reason"] and conc["error"] is None
+        # 원장은 보유 1건이라고 말한다 — 두 소스의 불일치를 note 로 드러낸다.
+        assert any("스냅샷" in note for note in conc["notes"])
+
+    def test_unmarked_position_is_valued_at_cost_and_labelled(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """현재가 관측이 없으면 취득가로 평가하되 그 사실을 각인한다(마크가 있는 척 금지)."""
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [_position_row("005930", qty=10, entry=100_000.0, current=None)],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+
+        conc = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["concentration"]
+
+        assert conc["rows"][0]["price_basis"] == "COST"
+        assert conc["rows"][0]["market_value_krw"] == 1_000_000.0
+        assert conc["unpriced_count"] == 0
+
+    def test_offline_snapshot_still_serves_the_ledger(self, dirs, snapshot_path, curve_path):
+        """봇 export 가 없어도 자본곡선은 보인다 — 스냅샷 결손은 집중도 사유로만 나타난다."""
+        write_json(curve_path, _equity_ledger_doc())
+
+        body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+        assert body["status"] == "LIVE" and body["nav"]["equity_krw"] == 10_000_000.0
+        assert body["snapshot"]["data_status"] == "offline"
+        assert body["snapshot"]["book_peak_equity_krw"] is None
+        assert body["nav"]["drawdown_from_book_peak_pct"] is None
+        assert body["concentration"]["rows"] == [] and body["concentration"]["blank_reason"]
+
+    def test_reader_consumes_the_producer_output_verbatim(self, dirs, snapshot_path, curve_path):
+        """producer(``trade.learn.measurement.equity_curve``)가 실제로 쓴 파일을 그대로 읽는다.
+
+        픽스처가 아니라 생산자 writer 로 만든 원장을 소비해 producer→consumer 계약을 고정한다
+        (§3-O: 생산자만 만들고 소비 배선이 끊기는 클래스의 회귀 방지).
+        """
+        from trade.learn.measurement.equity_curve import (
+            BASIS_MARK_TO_MARKET_EQUITY,
+            EquityPoint,
+            write_equity_curve,
+        )
+
+        point = EquityPoint(
+            date="2026-08-03", mode="counterfactual", basis=BASIS_MARK_TO_MARKET_EQUITY,
+            equity_krw=10_000_000.0, equity_base_krw=10_000_000.0,
+            realized_net_total_krw=-100_000.0, open_positions_value_krw=1_100_000.0,
+            unrealized_pnl_krw=100_000.0, cost_basis_krw=1_000_000.0,
+            position_count=1, unmarked_position_count=0,
+            mark_asof="2026-08-03T06:00:00+00:00", intraday=True,
+            recorded_at_utc="2026-08-03T06:30:00+00:00",
+        )
+        curve_path.parent.mkdir(parents=True, exist_ok=True)
+        write_equity_curve(curve_path, (point,), mode="counterfactual")
+
+        body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+        assert body["status"] == "LIVE"
+        assert body["basis"] == BASIS_MARK_TO_MARKET_EQUITY
+        assert body["nav"]["equity_krw"] == 10_000_000.0 and body["nav"]["intraday"] is True
+        assert body["curve"]["n_days"] == 1
+
+    def test_book_peak_drives_the_second_drawdown_axis(self, dirs, snapshot_path, curve_path):
+        """표면 ``performance.peak_equity_krw``(book HWM)는 두 번째 낙폭 축으로 실제 소비된다."""
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["performance"] = {**doc["performance"], "peak_equity_krw": 12_500_000.0}
+        write_json(snapshot_path, doc)
+
+        body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+        assert body["snapshot"]["book_peak_equity_krw"] == 12_500_000.0
+        assert body["nav"]["book_peak_equity_krw"] == 12_500_000.0
+        assert body["nav"]["drawdown_from_book_peak_pct"] == -20.0
+
+    def test_post_rejected(self, dirs, snapshot_path, curve_path):
+        assert self._client(dirs, snapshot_path, curve_path).post(
+            "/api/portfolio").status_code == 405
+
+
+# ── KP-3a 드리프트 4열 + 정합 센서 + 집중도 원장 직소비 ────────────────────────────────
+def _book_doc(*positions: tuple[str, float, int, float | None], realized: float) -> dict[str, Any]:
+    """``shadow_book.json`` 형상(``shadow_lifecycle._serialize_position`` 산출 계약의 소비 필드).
+
+    positions 원소 = ``(symbol, entry_price, qty_open, last_seen_price | None)``.
+    """
+    return {
+        "version": 1,
+        "positions": {
+            f"{symbol}|S04_swing_breakout": {
+                "position": {"symbol": symbol, "entry_price": entry, "qty_open": qty},
+                "last_seen_price": mark,
+            }
+            for symbol, entry, qty, mark in positions
+        },
+        "equity": {"realized_net_total_krw": realized},
+    }
+
+
+def _targets_doc(*weights: tuple[str, float], revision: int = 1) -> dict[str, Any]:
+    """KP-2b 계약 타입으로 만든 목표 스냅샷 dict(화면이 읽을 실제 형상 — 손으로 짜지 않는다)."""
+    from trade.shared.contracts.portfolio_ledger import (
+        PortfolioAdmission,
+        PortfolioTarget,
+        PortfolioTargetSet,
+    )
+
+    admission = PortfolioAdmission(
+        source="COMPANY_ANALYSIS", asof_utc="2026-08-03T01:00:00+00:00",
+        analysis_revision="rev-2026-08-03T01:00:00Z",
+    )
+    return PortfolioTargetSet(
+        revision=revision, asof_utc="2026-08-03T02:00:00+00:00", mode="counterfactual",
+        targets=tuple(
+            PortfolioTarget(
+                symbol=symbol, sleeve="CORE", target_weight_frac=weight, admission=admission,
+                added_date="2026-08-03", reason_codes=("core_accumulation",),
+            )
+            for symbol, weight in weights
+        ),
+    ).to_dict()
+
+
+def _ledger_doc_with_weights() -> dict[str, Any]:
+    """KP-2b 이후 행 = ``position_weights`` 를 들고 있는 원장(사다리 ① 단을 태우는 픽스처)."""
+    doc = _equity_ledger_doc()
+    doc["days"]["2026-08-03"]["position_weights"] = [["005930", 1_100_000.0, 0.11]]
+    return doc
+
+
+class TestPortfolioDriftAndReconcile:
+    """KP-3a: 목표 원장(스냅샷+저널) 직독 → 드리프트 4열·정합 센서·집중도 분자 재배선.
+
+    러너 off 에서도 성립해야 한다 — 모든 소스가 파일이고 이 reader 는 아무것도 쓰지 않는다.
+    """
+
+    @pytest.fixture
+    def curve_path(self, tmp_path):
+        return tmp_path / "learning" / "equity_curve" / "counterfactual.json"
+
+    def _client(self, dirs, snapshot_path, curve_path):
+        state_dir, log_dir = dirs
+        # KP-5c: 리뷰 카드가 SC-2 스크린 스냅샷을 읽으므로 observe 루트도 **격리**한다 —
+        # 기본값(data/observe)이면 테스트가 실데이터에 의존한다.
+        return TestClient(create_app(
+            state_dir, log_dir,
+            surface_snapshot_path=snapshot_path, equity_curve_path=curve_path,
+            observe_dir=Path(curve_path).parents[2] / "observe",
+        ))
+
+    def _partition(self, dirs) -> Path:
+        _state_dir, log_dir = dirs
+        part = Path(log_dir) / "counterfactual"
+        part.mkdir(parents=True, exist_ok=True)
+        return part
+
+    def _body(self, dirs, snapshot_path, curve_path):
+        return self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+    # ---------------------------------------------------------------- 목표 결손·손상 정직
+    def test_missing_targets_say_waiting_for_admission_not_an_empty_table(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """목표 미설정은 정상 초기 상태다 — 표를 숨기지 말고 왜 비었는지 말한다."""
+        write_json(curve_path, _equity_ledger_doc())
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        drift = body["drift"]
+
+        assert drift["status"] == "MISSING" and drift["rows"] == []
+        assert "편입 대기" in drift["blank_reason"] and drift["error"] is None
+        # 목표도 저널도 없다 = 정합은 MATCH(아무것도 안 한 상태를 결함으로 울리지 않는다).
+        assert body["targets_reconcile"]["status"] == "MATCH"
+        assert body["targets_reconcile"]["targets_status"] == "MISSING"
+
+    def test_a_corrupt_target_ledger_is_never_downgraded_to_no_targets(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        (self._partition(dirs) / "portfolio_targets.json").write_text("{corrupt", encoding="utf-8")
+
+        body = self._body(dirs, snapshot_path, curve_path)
+
+        assert body["drift"]["status"] == "UNREADABLE"
+        assert body["drift"]["error"] and "손상" in body["drift"]["error"]
+        # 손상은 판정 불가지 "이상 없음"이 아니다.
+        assert body["targets_reconcile"]["status"] == "UNKNOWN"
+
+    def test_capital_unknown_states_the_reason_instead_of_a_zero_weight_table(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """목표는 있는데 자본곡선 원장이 없다 = 비중 분모 부재 — 0% 표를 그리지 않는다."""
+        write_json(self._partition(dirs) / "portfolio_targets.json", _targets_doc(("005930", 0.04)))
+
+        drift = self._body(dirs, snapshot_path, curve_path)["drift"]
+
+        assert drift["status"] == "PRESENT" and drift["rows"] == []
+        assert "총자본을 알 수 없어" in drift["blank_reason"]
+        assert drift["equity_krw"] is None
+
+    # ---------------------------------------------------------------- 드리프트 4열
+    def test_drift_projects_the_desk_four_column_standard_from_real_ledgers(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """목표 스냅샷 + book(실보유) + 자본곡선 → 목표% | 현재% | 드리프트 | 상태."""
+        write_json(curve_path, _equity_ledger_doc())
+        part = self._partition(dirs)
+        write_json(part / "portfolio_targets.json", _targets_doc(("005930", 0.04), ("000660", 0.06)))
+        write_json(
+            part / "shadow_book.json",
+            _book_doc(("005930", 100_000.0, 10, 110_000.0), realized=-100_000.0),
+        )
+
+        drift = self._body(dirs, snapshot_path, curve_path)["drift"]
+        rows = {r["symbol"]: r for r in drift["rows"]}
+
+        assert drift["status"] == "PRESENT" and drift["revision"] == 1
+        assert drift["equity_krw"] == 10_000_000.0
+        assert drift["holdings_source"] == "SHADOW_BOOK_INMEMORY"
+        assert drift["band"] == {"abs_pp": 5.0, "rel_frac": 0.25}
+        # 보유 110만 / 자본 1,000만 = 11% vs 목표 4% → +7%p, 상대밴드 1%p 초과.
+        held = rows["005930"]
+        assert held["target_frac"] == 0.04 and held["current_frac"] == 0.11
+        assert held["drift_pp"] == pytest.approx(7.0) and held["band_pp"] == pytest.approx(1.0)
+        assert held["status"] == "BAND_EXCEEDED" and held["exceeds_band"] is True
+        assert held["sleeve"] == "CORE"
+        # 목표만 있고 한 주도 없는 종목 = 최대 언더웨이트(적립 루프의 1순위) — 표에서 사라지면 안 된다.
+        not_held = rows["000660"]
+        assert not_held["status"] == "NOT_HELD" and not_held["current_frac"] == 0.0
+        assert not_held["drift_pp"] == pytest.approx(-6.0) and not_held["exceeds_band"] is True
+        assert drift["summary"]["band_exceeded"] == 2 and drift["summary"]["not_held"] == 1
+
+    def test_a_holding_without_a_target_is_shown_as_untargeted(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        part = self._partition(dirs)
+        write_json(part / "portfolio_targets.json", _targets_doc(("005930", 0.04)))
+        write_json(
+            part / "shadow_book.json",
+            _book_doc(("035720", 50_000.0, 4, 60_000.0), realized=-100_000.0),
+        )
+
+        rows = {r["symbol"]: r for r in self._body(dirs, snapshot_path, curve_path)["drift"]["rows"]}
+
+        assert rows["035720"]["status"] == "UNTARGETED" and rows["035720"]["sleeve"] is None
+        assert rows["005930"]["status"] == "NOT_HELD"
+
+    # ---------------------------------------------------------------- 정합 센서(라우트 관통)
+    def test_the_reconcile_sensor_surfaces_a_snapshot_that_lags_the_journal(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """저널(SSOT)에 편입 사건이 있는데 스냅샷에 없다 — 화면이 그 사실을 말해야 한다."""
+        from trade.shared.contracts.portfolio_ledger import (
+            EVENT_TARGET_ADD,
+            PortfolioAdmission,
+            PortfolioLedgerEvent,
+            append_ledger_event,
+        )
+
+        write_json(curve_path, _equity_ledger_doc())
+        _state_dir, log_dir = dirs
+        write_json(self._partition(dirs) / "portfolio_targets.json", _targets_doc(("005930", 0.04)))
+        append_ledger_event(
+            PortfolioLedgerEvent(
+                kind=EVENT_TARGET_ADD, symbol="005930", mode="counterfactual", revision=1,
+                asof_utc="2026-08-03T02:00:00+00:00", reason_codes=("core_accumulation",),
+                weight_after_frac=0.04,
+                admission=PortfolioAdmission(
+                    source="COMPANY_ANALYSIS", asof_utc="2026-08-03T01:00:00+00:00",
+                    analysis_revision="rev-1",
+                ),
+            ),
+            ledger_dir=log_dir,
+        )
+        append_ledger_event(
+            PortfolioLedgerEvent(
+                kind=EVENT_TARGET_ADD, symbol="000660", mode="counterfactual", revision=2,
+                asof_utc="2026-08-03T03:00:00+00:00", reason_codes=("core_accumulation",),
+                weight_after_frac=0.04,
+                admission=PortfolioAdmission(
+                    source="COMPANY_ANALYSIS", asof_utc="2026-08-03T01:00:00+00:00",
+                    analysis_revision="rev-2",
+                ),
+            ),
+            ledger_dir=log_dir,
+        )
+
+        sensor = self._body(dirs, snapshot_path, curve_path)["targets_reconcile"]
+
+        assert sensor["status"] == "GAP"
+        assert sensor["missing_from_snapshot"] == ["000660"]
+        assert sensor["snapshot_revision"] == 1 and sensor["journal_max_revision"] == 2
+        assert "따라오지 않았다" in sensor["note"]
+
+    # ---------------------------------------------------------------- 집중도 분자 3단 사다리
+    def test_concentration_prefers_the_persisted_decomposition_over_the_snapshot(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """사다리 ①: 원장 최신행의 ``position_weights`` 가 있으면 그것이 분자다(재계산 0)."""
+        write_json(curve_path, _ledger_doc_with_weights())
+        doc = _surface_doc()
+        doc["positions"] = {
+            # 스냅샷은 다른 종목을 말한다 — 어느 쪽이 이겼는지 확인하기 위한 대조군.
+            "rows": [_position_row("035720", qty=1, entry=1_000.0, current=1_000.0)],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+
+        conc = self._body(dirs, snapshot_path, curve_path)["concentration"]
+
+        assert conc["source"] == "EQUITY_LEDGER_ROW"
+        assert [r["symbol"] for r in conc["rows"]] == ["005930"]
+        assert conc["rows"][0]["market_value_krw"] == 1_100_000.0
+        assert conc["rows"][0]["weight_pct"] == 11.0
+        # 스냅샷 합계는 별도로 남고 괴리 진단도 그대로 산다(조용한 불일치 금지).
+        assert conc["snapshot_value_total_krw"] == 1_000.0
+        assert conc["value_divergence_pct"] == pytest.approx(-99.909, abs=1e-2)
+
+    def test_concentration_computes_from_the_book_when_the_row_predates_the_field(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """사다리 ②: 구 행(분해 필드 부재)이면 producer 함수쌍으로 book 에서 즉석 산출한다."""
+        write_json(curve_path, _equity_ledger_doc())     # position_weights 없는 구 행
+        write_json(
+            self._partition(dirs) / "shadow_book.json",
+            _book_doc(("005930", 100_000.0, 10, 110_000.0), realized=-100_000.0),
+        )
+
+        conc = self._body(dirs, snapshot_path, curve_path)["concentration"]
+
+        assert conc["source"] == "SHADOW_BOOK_INMEMORY"
+        assert conc["equity_krw"] == 10_000_000.0
+        row = conc["rows"][0]
+        assert row["symbol"] == "005930" and row["market_value_krw"] == 1_100_000.0
+        # 표면 export 가 없어도 수량·단가를 book 이 알고 있다 — 빈칸으로 남기지 않는다.
+        assert row["quantity"] == 10 and row["price_krw"] == 110_000.0
+        assert row["price_basis"] == "MARK"
+        assert any("인메모리" in note for note in conc["notes"])
+
+    def test_concentration_falls_back_to_the_snapshot_and_says_why(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """사다리 ③: 구 행 + book 부재 = 표면 스냅샷이 분자다 — 그 사실을 라벨로 남긴다."""
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [_position_row("005930", qty=10, entry=100_000.0, current=110_000.0)],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+
+        conc = self._body(dirs, snapshot_path, curve_path)["concentration"]
+
+        assert conc["source"] == "SURFACE_SNAPSHOT"
+        assert conc["rows"][0]["market_value_krw"] == 1_100_000.0
+        assert conc["value_divergence_pct"] == 0.0
+
+    def test_the_book_valuation_matches_the_producer_fallback_for_unmarked_holdings(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """마크가 없으면 취득가 평가 — producer 의 ``last_seen→entry`` 규약과 **같은 값**."""
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(
+            self._partition(dirs) / "shadow_book.json",
+            _book_doc(("005930", 100_000.0, 10, None), realized=-100_000.0),
+        )
+
+        conc = self._body(dirs, snapshot_path, curve_path)["concentration"]
+        row = conc["rows"][0]
+
+        assert conc["source"] == "SHADOW_BOOK_INMEMORY"
+        assert row["market_value_krw"] == 1_000_000.0 and row["price_basis"] == "COST"
+        assert row["price_krw"] == 100_000.0
+
+    def test_drift_and_concentration_never_disagree_about_a_holding(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """두 카드가 다른 사다리 단을 밟으면 같은 화면에 두 개의 비중이 뜬다 — 같은 객체를 쓴다."""
+        write_json(curve_path, _equity_ledger_doc())
+        part = self._partition(dirs)
+        write_json(part / "portfolio_targets.json", _targets_doc(("005930", 0.04)))
+        write_json(
+            part / "shadow_book.json",
+            _book_doc(("005930", 100_000.0, 10, 110_000.0), realized=-100_000.0),
+        )
+        doc = _surface_doc()
+        doc["positions"] = {   # 스냅샷은 stale 한 다른 값을 말한다
+            "rows": [_position_row("005930", qty=10, entry=100_000.0, current=200_000.0)],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        drift_row = body["drift"]["rows"][0]
+        conc_row = body["concentration"]["rows"][0]
+
+        assert body["drift"]["holdings_source"] == body["concentration"]["source"]
+        assert drift_row["current_value_krw"] == conc_row["market_value_krw"] == 1_100_000.0
+        assert drift_row["current_frac"] * 100.0 == pytest.approx(conc_row["weight_pct"])
+
+    def test_the_reader_writes_nothing(self, dirs, snapshot_path, curve_path):
+        """읽기 전용 계약 — 계기판 조회가 원장·book 을 건드리면 러너와 경합한다."""
+        write_json(curve_path, _equity_ledger_doc())
+        part = self._partition(dirs)
+        write_json(part / "portfolio_targets.json", _targets_doc(("005930", 0.04)))
+        book_path = part / "shadow_book.json"
+        write_json(book_path, _book_doc(("005930", 100_000.0, 10, 110_000.0), realized=-100_000.0))
+        before = {
+            path: path.read_bytes() for path in (curve_path, part / "portfolio_targets.json", book_path)
+        }
+
+        self._body(dirs, snapshot_path, curve_path)
+
+        assert {path: path.read_bytes() for path in before} == before
+
+
+# KP-5a: 편입 요청은 exit thesis(퇴출 계획) 없이는 400 이다 — 라우트 테스트 공용 계획 body.
+_THESIS_BODY = {
+    "target_price_krw": 92000,
+    "target_action": "TRIM_TO_HALF",
+    "thesis_note": "HBM 증설 사이클 초입 · 산업내 밸류 상위",
+    "invalidation_note": "HBM 수주 취소 또는 영업이익 2개 분기 연속 감소",
+    "review_horizon_days": 90,
+}
+
+
+class TestPortfolioAdmissionRoute:
+    """KP-3b: 편입/제거는 **요청 마커**만 만들고 목표 원장은 워커가 쓴다.
+
+    대시보드가 원장을 직접 쓰면 워커와 2-writer 가 되어 ``save_target_set`` 의 revision 가드가
+    TOCTOU 로 뚫린다(둘 다 rev N 을 읽고 둘 다 rev N+1 을 쓰면 한 쪽 편입이 사라진다). 이 클래스가
+    그 경계(라우트 = job write only · 원장 무접촉)와 정직 표기를 잠근다.
+    """
+
+    @pytest.fixture
+    def curve_path(self, tmp_path):
+        return tmp_path / "learning" / "equity_curve" / "counterfactual.json"
+
+    def _client(self, dirs, snapshot_path, curve_path):
+        state_dir, log_dir = dirs
+        # KP-5c: 리뷰 카드가 SC-2 스크린 스냅샷을 읽으므로 observe 루트도 **격리**한다 —
+        # 기본값(data/observe)이면 테스트가 실데이터에 의존한다.
+        return TestClient(create_app(
+            state_dir, log_dir,
+            surface_snapshot_path=snapshot_path, equity_curve_path=curve_path,
+            observe_dir=Path(curve_path).parents[2] / "observe",
+        ))
+
+    def _partition(self, dirs) -> Path:
+        _state_dir, log_dir = dirs
+        part = Path(log_dir) / "counterfactual"
+        part.mkdir(parents=True, exist_ok=True)
+        return part
+
+    # ------------------------------------------------------------------ 요청 마커
+    def test_admit_writes_only_a_pending_job_marker_never_the_ledger(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        state_dir, log_dir = dirs
+        client = self._client(dirs, snapshot_path, curve_path)
+
+        res = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "exit_thesis": _THESIS_BODY,
+        })
+
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["ok"] is True and payload["status"] == "PENDING"
+        assert payload["kind"] == "ADMIT" and payload["target_weight_frac"] == 0.04
+        assert payload["reason_codes"] == ["core_accumulation"]
+        # 원장 반영이 아직임을 숨기지 않는다.
+        assert payload["ledger_apply"] == "PENDING_WORKER"
+        markers = list((Path(state_dir) / "portfolio_admission_jobs").glob("*.json"))
+        assert len(markers) == 1
+        marker = json.loads(markers[0].read_text(encoding="utf-8"))
+        assert marker["schema_version"] == "portfolio_admission_job.v1"
+        assert marker["analysis_revision"] == "rev-1" and marker["actor"] == "desk"
+        # 목표 원장은 이 라우트가 만들지 않는다(워커 단일 writer).
+        assert not (Path(log_dir) / "counterfactual" / "portfolio_targets.json").exists()
+        assert not (Path(log_dir) / "counterfactual" / "portfolio_events.jsonl").exists()
+
+    def test_remove_requires_a_reason_and_rejects_pnl_inputs(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        client = self._client(dirs, snapshot_path, curve_path)
+
+        no_reason = client.post("/api/portfolio/jobs", json={
+            "kind": "REMOVE", "symbol": "005930",
+        })
+        forbidden = client.post("/api/portfolio/jobs", json={
+            "kind": "REMOVE", "symbol": "005930", "reason_codes": ["pnl_rank"],
+        })
+
+        assert no_reason.status_code == 400 and "사유" in no_reason.json()["error"]
+        assert forbidden.status_code == 400 and "하드 차단" in forbidden.json()["error"]
+
+    @pytest.mark.parametrize("body", [
+        {},                                            # symbol 없음
+        {"symbol": "005930"},                          # kind 없음
+        {"kind": "TRIM", "symbol": "005930"},          # 미지원 kind
+        {"kind": "RETARGET", "symbol": "005930"},      # 재목표인데 새 비중이 없다
+        {"kind": "RETARGET", "symbol": "005930", "target_weight_frac": "0.06"},   # 문자열 비중
+        {"kind": "RETARGET", "symbol": "005930", "target_weight_frac": 0.06},     # 감축 사유·근거 0
+        {"kind": "ADMIT", "symbol": "005930"},         # provenance 없음
+    ])
+    def test_malformed_requests_are_refused_with_a_reason(
+        self, dirs, snapshot_path, curve_path, body,
+    ):
+        res = self._client(dirs, snapshot_path, curve_path).post("/api/portfolio/jobs", json=body)
+
+        assert res.status_code == 400 and res.json()["ok"] is False and res.json()["error"]
+
+    def test_retarget_writes_a_pending_marker_with_the_requested_weight(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """재목표 = 편입 기본비중(4%)에서 벗어나는 유일한 경로 — 요청이 그 값을 들고 온다."""
+        state_dir, log_dir = dirs
+        client = self._client(dirs, snapshot_path, curve_path)
+
+        up = client.post("/api/portfolio/jobs", json={
+            "kind": "RETARGET", "symbol": "005930", "target_weight_frac": 0.06,
+            "analysis_revision": "rev-1",
+        })
+        down = client.post("/api/portfolio/jobs", json={
+            "kind": "RETARGET", "symbol": "000660", "target_weight_frac": 0.02,
+            "reason_codes": ["fundamental_deterioration"],
+        })
+
+        assert up.status_code == 200 and up.json()["kind"] == "RETARGET"
+        assert up.json()["target_weight_frac"] == 0.06
+        # 증액 사유는 화면이 고르지 않는다 — 편입과 같은 기본 라벨을 job 층이 채운다.
+        assert up.json()["reason_codes"] == ["core_accumulation"]
+        assert up.json()["ledger_apply"] == "PENDING_WORKER"
+        assert down.status_code == 200 and down.json()["target_weight_frac"] == 0.02
+        assert down.json()["reason_codes"] == ["fundamental_deterioration"]
+        markers = sorted(
+            (
+                json.loads(path.read_text(encoding="utf-8"))
+                for path in (Path(state_dir) / "portfolio_admission_jobs").glob("*.json")
+            ),
+            key=lambda row: row["symbol"],
+        )
+        assert [row["kind"] for row in markers] == ["RETARGET", "RETARGET"]
+        assert markers[0]["analysis_revision"] is None       # 000660 감축 = 근거 없음
+        assert markers[1]["analysis_revision"] == "rev-1"    # 005930 증액 = 근거 동봉
+        # 원장은 이 라우트가 만들지 않는다(워커 단일 writer).
+        assert not (Path(log_dir) / "counterfactual" / "portfolio_targets.json").exists()
+        assert not (Path(log_dir) / "counterfactual" / "portfolio_events.jsonl").exists()
+
+    def test_a_reduction_cannot_smuggle_a_pnl_reason_or_an_admit_label(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """감축도 매도 결정이다 — 제거와 같은 하드 차단·같은 어휘 경계가 요청 즉시 걸린다."""
+        client = self._client(dirs, snapshot_path, curve_path)
+
+        forbidden = client.post("/api/portfolio/jobs", json={
+            "kind": "RETARGET", "symbol": "005930", "target_weight_frac": 0.02,
+            "reason_codes": ["price_vs_avg_entry"],
+        })
+        wrong_vocab = client.post("/api/portfolio/jobs", json={
+            "kind": "RETARGET", "symbol": "005930", "target_weight_frac": 0.02,
+            "reason_codes": ["core_accumulation"],
+        })
+
+        assert forbidden.status_code == 400 and "하드 차단" in forbidden.json()["error"]
+        assert wrong_vocab.status_code == 400 and "RETARGET 감축" in wrong_vocab.json()["error"]
+
+    def test_admit_cannot_choose_its_own_weight_through_the_route(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """동일가중 규율: 편입 비중은 서버 기본값이고 요청 body 가 그것을 바꾸지 못한다."""
+        res = self._client(dirs, snapshot_path, curve_path).post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "target_weight_frac": 0.09, "exit_thesis": _THESIS_BODY,
+        })
+
+        assert res.status_code == 200 and res.json()["target_weight_frac"] == 0.04
+
+    def test_admit_without_a_plan_is_refused_at_the_route(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """KP-5a: 계획 없는 편입은 요청 마커도 만들어지지 않는다(라우트가 기본값을 지어내지 않는다)."""
+        state_dir, _log_dir = dirs
+        client = self._client(dirs, snapshot_path, curve_path)
+
+        missing = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+        })
+        not_object = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "exit_thesis": "92000원에 절반",
+        })
+        broken = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "exit_thesis": {**_THESIS_BODY, "target_action": "SELL_EVERYTHING"},
+        })
+        no_invalidation = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "exit_thesis": {**_THESIS_BODY, "invalidation_note": "  "},
+        })
+
+        assert missing.status_code == 400 and "exit thesis" in missing.json()["error"]
+        assert not_object.status_code == 400 and "object" in not_object.json()["error"]
+        assert broken.status_code == 400 and "target_action" in broken.json()["error"]
+        assert no_invalidation.status_code == 400
+        assert "invalidation_note" in no_invalidation.json()["error"]
+        assert not list((Path(state_dir) / "portfolio_admission_jobs").glob("*.json"))
+
+        ok = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "exit_thesis": _THESIS_BODY,
+        })
+        assert ok.status_code == 200
+        # 접수된 계획을 그대로 되돌려준다(화면이 자기 입력이 아니라 응답으로 확인한다).
+        assert ok.json()["exit_thesis"]["target_price_krw"] == 92000
+        assert ok.json()["exit_thesis"]["target_action"] == "TRIM_TO_HALF"
+        marker = json.loads(
+            next((Path(state_dir) / "portfolio_admission_jobs").glob("*.json")).read_text("utf-8")
+        )
+        assert marker["exit_thesis"]["invalidation_note"] == _THESIS_BODY["invalidation_note"]
+
+    def test_a_removal_request_cannot_carry_a_plan(self, dirs, snapshot_path, curve_path):
+        """제거는 계획의 종료다 — 계획된 익절은 사유 어휘(thesis_target_reached)로 남는다."""
+        client = self._client(dirs, snapshot_path, curve_path)
+
+        with_plan = client.post("/api/portfolio/jobs", json={
+            "kind": "REMOVE", "symbol": "005930", "reason_codes": ["thesis_target_reached"],
+            "exit_thesis": _THESIS_BODY,
+        })
+        planned_exit = client.post("/api/portfolio/jobs", json={
+            "kind": "REMOVE", "symbol": "005930", "reason_codes": ["thesis_target_reached"],
+        })
+
+        assert with_plan.status_code == 400 and "exit_thesis" in with_plan.json()["error"]
+        assert planned_exit.status_code == 200
+        assert planned_exit.json()["reason_codes"] == ["thesis_target_reached"]
+
+    def test_the_jobs_route_is_write_only(self, dirs, snapshot_path, curve_path):
+        """GET 은 없다 — 상태 조회는 ``/api/portfolio`` 하나(표면이 두 진실을 갖지 않는다)."""
+        assert self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio/jobs").status_code == 405
+
+    # ------------------------------------------------------------------ 목표·요청 투영
+    def test_targets_block_offers_the_contract_removal_vocabulary(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """제거 사유 선택지는 **계약 어휘 전체**다 — 화면이 자기 목록을 들면 원장이 거부할 코드를 권한다."""
+        from trade.shared.contracts.portfolio_ledger import (
+            DEFAULT_CORE_TARGET_WEIGHT_FRAC,
+            REMOVE_REASONS,
+            SINGLE_NAME_ENTRY_CAP_FRAC,
+        )
+
+        targets = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["targets"]
+
+        assert targets["status"] == "MISSING" and targets["rows"] == []
+        assert targets["blank_reason"] and targets["error"] is None
+        assert {item["code"] for item in targets["remove_reason_options"]} == set(REMOVE_REASONS)
+        assert all(item["label"] for item in targets["remove_reason_options"])
+        assert targets["default_admit_weight_frac"] == DEFAULT_CORE_TARGET_WEIGHT_FRAC
+        assert targets["single_name_cap_frac"] == SINGLE_NAME_ENTRY_CAP_FRAC
+
+    def test_targets_block_projects_the_ledger_rows_with_their_provenance(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(
+            self._partition(dirs) / "portfolio_targets.json",
+            _targets_doc(("005930", 0.04), ("000660", 0.06), revision=3),
+        )
+
+        targets = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["targets"]
+
+        assert targets["status"] == "PRESENT" and targets["revision"] == 3
+        assert [row["symbol"] for row in targets["rows"]] == ["000660", "005930"]
+        row = targets["rows"][1]
+        assert row["sleeve"] == "CORE" and row["target_weight_frac"] == 0.04
+        assert row["admission"]["source"] == "COMPANY_ANALYSIS"
+        assert row["admission"]["analysis_revision"] == "rev-2026-08-03T01:00:00Z"
+        assert row["reason_labels"] == ["코어 장기 모아가기"]
+        assert targets["weight_total_frac"] == pytest.approx(0.10)
+
+    def test_targets_block_projects_the_exit_thesis_and_the_distance_to_target(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """KP-5a: 계획을 화면까지 관통 투영하고, 거리·기한을 지어내지 않는다.
+
+        ①계획 있는 목표 = 목표가·행동 라벨·기한 만료일 + **신선한 마크가 있을 때만** 거리
+        ②마크 없는 목표 = 거리 대신 사유 ③계획 없는 구 목표 = 빈칸이 아니라 사유
+        ④입력 어휘·기본값은 계약에서 나온다."""
+        from trade.shared.contracts.portfolio_ledger import (
+            DEFAULT_EXIT_ACTION,
+            DEFAULT_REVIEW_HORIZON_DAYS,
+            EXIT_THESIS_ACTIONS,
+            ExitThesis,
+            PortfolioAdmission,
+            PortfolioTarget,
+            PortfolioTargetSet,
+        )
+        from trade.shared.paths import marks_path
+
+        state_dir, _log_dir = dirs
+        admission = PortfolioAdmission(
+            source="COMPANY_ANALYSIS", asof_utc="2026-08-03T01:00:00+00:00",
+            analysis_revision="rev-1",
+        )
+        planned = PortfolioTarget(
+            symbol="005930", sleeve="CORE", target_weight_frac=0.04, admission=admission,
+            added_date="2026-08-05", reason_codes=("core_accumulation",),
+            exit_thesis=ExitThesis(
+                target_price_krw=92000.0, target_action=DEFAULT_EXIT_ACTION,
+                thesis_note="HBM 증설 사이클", invalidation_note="HBM 수주 취소",
+                review_horizon_days=90,
+            ),
+        )
+        unmarked = PortfolioTarget(
+            symbol="035720", sleeve="CORE", target_weight_frac=0.04, admission=admission,
+            added_date="2026-08-05", reason_codes=("core_accumulation",),
+            exit_thesis=ExitThesis(
+                target_price_krw=60000.0, target_action=DEFAULT_EXIT_ACTION,
+                thesis_note="턴어라운드", invalidation_note="광고 매출 역성장",
+            ),
+        )
+        legacy = PortfolioTarget(
+            symbol="000660", sleeve="CORE", target_weight_frac=0.04, admission=admission,
+            added_date="2026-08-01", reason_codes=("core_accumulation",),
+        )
+        write_json(
+            self._partition(dirs) / "portfolio_targets.json",
+            PortfolioTargetSet(
+                revision=4, asof_utc="2026-08-05T02:00:00+00:00", mode="counterfactual",
+                targets=(planned, unmarked, legacy),
+            ).to_dict(),
+        )
+        write_json(marks_path(state_dir), {"version": 1, "marks": {
+            "005930": {"price": 80000.0, "at": datetime.now(UTC).isoformat()},
+        }})
+
+        targets = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["targets"]
+
+        rows = {row["symbol"]: row for row in targets["rows"]}
+        plan = rows["005930"]["exit_thesis"]
+        assert plan["target_price_krw"] == 92000.0
+        assert plan["target_action"] == DEFAULT_EXIT_ACTION and plan["target_action_label"]
+        assert plan["invalidation_note"] == "HBM 수주 취소"
+        assert plan["price_basis"] == "LIVE_MARK" and plan["price_krw"] == 80000.0
+        assert plan["distance_to_target_pct"] == pytest.approx(15.0)
+        assert plan["review_due_date"] == "2026-11-03"       # 2026-08-05 + 90 달력일
+        assert plan["distance_blank_reason"] is None
+        assert rows["005930"]["exit_thesis_blank_reason"] is None
+
+        # ② 마크 없는 목표 = 거리를 지어내지 않고 사유를 낸다.
+        no_mark = rows["035720"]["exit_thesis"]
+        assert no_mark["distance_to_target_pct"] is None and no_mark["distance_blank_reason"]
+        assert no_mark["price_krw"] is None and no_mark["review_due_date"] is None
+
+        # ③ 계획 없는 구 목표 = 사유(빈칸 금지).
+        assert rows["000660"]["exit_thesis"] is None
+        assert "계획 미기록" in rows["000660"]["exit_thesis_blank_reason"]
+
+        # ④ 입력 어휘·기본값은 계약이 소유한다.
+        assert {item["code"] for item in targets["exit_action_options"]} == set(EXIT_THESIS_ACTIONS)
+        assert all(item["label"] for item in targets["exit_action_options"])
+        assert targets["default_exit_action"] == DEFAULT_EXIT_ACTION
+        assert targets["default_review_horizon_days"] == DEFAULT_REVIEW_HORIZON_DAYS
+
+    def test_a_corrupt_target_ledger_is_not_shown_as_no_targets(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        (self._partition(dirs) / "portfolio_targets.json").write_text("{corrupt", encoding="utf-8")
+
+        targets = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["targets"]
+
+        assert targets["status"] == "UNREADABLE" and targets["error"]
+        assert targets["rows"] == []
+
+    def test_pending_and_failed_requests_are_both_visible(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """실패를 숨기면 사용자는 버튼이 고장난 줄 알고 같은 요청을 반복한다(§3-O⑤)."""
+        from trade.application.portfolio_admission_jobs import (
+            apply_portfolio_admission_job,
+        )
+
+        state_dir, log_dir = dirs
+        client = self._client(dirs, snapshot_path, curve_path)
+        failing = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "exit_thesis": _THESIS_BODY,
+        }).json()["request_id"]
+        # 저장된 분석이 없는 observe 디렉토리 → 워커 적용은 FAILED 로 끝난다(provenance 실존 확인).
+        observe_dir = Path(log_dir).parent / "observe_empty"
+        apply_portfolio_admission_job(
+            state_dir, observe_dir, request_id=failing, ledger_dir=log_dir,
+        )
+        waiting = client.post("/api/portfolio/jobs", json={
+            "kind": "REMOVE", "symbol": "000660", "reason_codes": ["thesis_invalidated"],
+        }).json()["request_id"]
+
+        jobs = client.get("/api/portfolio").json()["pending_jobs"]
+
+        assert [row["request_id"] for row in jobs["rows"]] == [waiting]
+        assert jobs["rows"][0]["kind"] == "REMOVE"
+        assert jobs["failure_count"] == 1
+        failure = jobs["recent_failures"][0]
+        assert failure["request_id"] == failing and "종목분석" in failure["detail"]
+
+    def test_desk_request_then_worker_drain_lands_in_the_targets_and_drift_tables(
+        self, dirs, snapshot_path, curve_path, tmp_path,
+    ):
+        """끝-끝 배선: 데스크 버튼 → job → 워커 드레인 → 목표 원장 → 같은 화면의 두 표.
+
+        요청만 저장되고 화면에 도달하지 않으면 사용자는 버튼이 먹통이라고 읽는다(§3-O 소비자까지가
+        완결). 편입 직후 보유가 0 이므로 드리프트는 **최대 언더웨이트(NOT_HELD)** 여야 한다 — 적립
+        루프가 가장 먼저 사야 할 행이 그것이다."""
+        from trade.application.company_analysis_store import CompanyAnalysisStore
+        from trade.application.portfolio_admission_jobs import (
+            drain_portfolio_admission_jobs,
+        )
+
+        from tests.unit.test_company_analysis import _analysis
+
+        state_dir, log_dir = dirs
+        observe_dir = tmp_path / "observe_store"
+        analysis = _analysis()
+        CompanyAnalysisStore(observe_dir).save(analysis)
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["positions"] = {"rows": [], "book_source": "shadow_book",
+                            "blank_reason": None, "error": None}
+        write_json(snapshot_path, doc)
+        client = self._client(dirs, snapshot_path, curve_path)
+        client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": analysis.identity.symbol,
+            "analysis_revision": analysis.revision, "exit_thesis": _THESIS_BODY,
+        })
+
+        processed = drain_portfolio_admission_jobs(state_dir, observe_dir, ledger_dir=log_dir)
+        body = client.get("/api/portfolio").json()
+
+        assert [job.status.value for job in processed] == ["SUCCEEDED"]
+        targets = body["targets"]
+        assert targets["status"] == "PRESENT" and targets["revision"] == 1
+        assert [row["symbol"] for row in targets["rows"]] == [analysis.identity.symbol]
+        assert targets["rows"][0]["admission"]["analysis_revision"] == analysis.revision
+        assert body["pending_jobs"]["rows"] == []          # 처리 완료 = 대기 목록에서 사라진다
+        drift = body["drift"]
+        assert drift["status"] == "PRESENT"
+        assert [(row["symbol"], row["status"]) for row in drift["rows"]] == [
+            (analysis.identity.symbol, "NOT_HELD")
+        ]
+        assert drift["summary"]["band_exceeded"] == 1     # 목표 4% · 보유 0 = 최대 언더웨이트
+        assert body["targets_reconcile"]["status"] == "MATCH"
+
+    def test_desk_retarget_then_worker_drain_moves_the_weight_in_both_tables(
+        self, dirs, snapshot_path, curve_path, tmp_path,
+    ):
+        """끝-끝 배선: 데스크 비중 변경 → job → 워커 드레인 → 목표 원장 → 목표·드리프트 표.
+
+        요청만 저장되고 화면 숫자가 그대로면 사용자는 버튼이 먹통이라고 읽는다(§3-O 소비자까지가
+        완결). 목표 4% → 6% 는 드리프트 표의 목표 열까지 함께 움직여야 한다."""
+        from trade.application.company_analysis_store import CompanyAnalysisStore
+        from trade.application.portfolio_admission_jobs import (
+            drain_portfolio_admission_jobs,
+        )
+
+        from tests.unit.test_company_analysis import _analysis
+
+        state_dir, log_dir = dirs
+        observe_dir = tmp_path / "observe_store"
+        analysis = _analysis()
+        CompanyAnalysisStore(observe_dir).save(analysis)
+        symbol = analysis.identity.symbol
+        write_json(curve_path, _equity_ledger_doc())
+        doc = _surface_doc()
+        doc["positions"] = {"rows": [], "book_source": "shadow_book",
+                            "blank_reason": None, "error": None}
+        write_json(snapshot_path, doc)
+        client = self._client(dirs, snapshot_path, curve_path)
+        client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": symbol, "analysis_revision": analysis.revision,
+            "exit_thesis": _THESIS_BODY,
+        })
+        drain_portfolio_admission_jobs(state_dir, observe_dir, ledger_dir=log_dir)
+
+        client.post("/api/portfolio/jobs", json={
+            "kind": "RETARGET", "symbol": symbol, "target_weight_frac": 0.06,
+            "analysis_revision": analysis.revision,
+        })
+        processed = drain_portfolio_admission_jobs(state_dir, observe_dir, ledger_dir=log_dir)
+        body = client.get("/api/portfolio").json()
+
+        assert [job.status.value for job in processed] == ["SUCCEEDED"]
+        targets = body["targets"]
+        assert targets["revision"] == 2 and targets["rows"][0]["target_weight_frac"] == 0.06
+        assert targets["rows"][0]["added_date"]          # 편입일은 재목표로 사라지지 않는다
+        assert body["pending_jobs"]["rows"] == []
+        assert [(row["symbol"], row["target_frac"]) for row in body["drift"]["rows"]] == [
+            (symbol, 0.06)
+        ]
+        assert body["targets_reconcile"]["status"] == "MATCH"
+
+    def test_the_targets_block_publishes_the_retarget_input_grid(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """입력 격자(스텝·하한)와 계약 캡을 서버가 내려준다 — 화면이 자기 숫자를 들면 원장이
+        거부할 값을 사용자에게 권한다."""
+        from dashboard.portfolio_reader import (
+            RETARGET_MIN_WEIGHT_FRAC,
+            RETARGET_STEP_FRAC,
+        )
+
+        targets = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["targets"]
+
+        assert targets["retarget_step_frac"] == RETARGET_STEP_FRAC
+        assert targets["retarget_min_weight_frac"] == RETARGET_MIN_WEIGHT_FRAC
+        assert 0.0 < RETARGET_MIN_WEIGHT_FRAC < targets["single_name_cap_frac"]
+
+    def test_a_stalled_running_request_is_surfaced_instead_of_blocking_forever(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """CR-4: 워커가 적용 도중 죽으면 job 은 RUNNING 으로 남는다(자동 재시도 금지 = 중복 사건 방지).
+
+        화면이 그것을 "처리 중"으로만 보여주면 그 종목의 편입/제거가 **영구 봉쇄**된다 — 나이와
+        stalled 플래그를 실어 UI 가 봉쇄를 풀 수 있게 한다."""
+        from trade.application.portfolio_admission_jobs import PortfolioAdmissionJobStore
+
+        state_dir, _log_dir = dirs
+        client = self._client(dirs, snapshot_path, curve_path)
+        request_id = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "exit_thesis": _THESIS_BODY,
+        }).json()["request_id"]
+        # 11분 전에 시작해 아직 RUNNING = 워커가 처리 도중 종료된 상태.
+        started = (datetime.now(UTC) - timedelta(minutes=11)).isoformat()
+        PortfolioAdmissionJobStore(state_dir).start(request_id, started_at=started)
+
+        jobs = client.get("/api/portfolio").json()["pending_jobs"]
+
+        row = jobs["rows"][0]
+        assert row["status"] == "RUNNING" and row["stalled"] is True
+        assert row["age_seconds"] > 600 and row["stall_threshold_seconds"] == 600
+        assert jobs["stalled_count"] == 1
+        assert "멈춰" in jobs["stall_reason"]
+
+    def test_a_long_waiting_pending_request_says_the_worker_may_be_down(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """PENDING 이 오래 묵는 것은 아무도 드레인하지 않는다는 뜻이다(워커 미가동) — 원인이 다르므로
+        RUNNING 잔류와 다른 사유를 낸다."""
+        from trade.application.portfolio_admission_jobs import submit_portfolio_admission
+
+        state_dir, _log_dir = dirs
+        submit_portfolio_admission(
+            state_dir, kind="REMOVE", symbol="005930", actor="desk",
+            reason_codes=("thesis_invalidated",),
+            requested_at=(datetime.now(UTC) - timedelta(hours=2)).isoformat(),
+        )
+
+        jobs = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["pending_jobs"]
+
+        assert jobs["rows"][0]["stalled"] is True
+        assert "워커 미가동" in jobs["stall_reason"]
+
+    def test_the_drift_block_states_when_its_current_column_was_observed(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """F10/F11: "현재%" 의 기준시각·괴리·마크 부재를 드리프트가 직접 말한다(집중도와 같은 등급).
+
+        카드 as-of 를 목표 revision 시각으로 쓰면 화면은 "목표를 정한 시각"을 "보유를 관측한 시각"
+        으로 읽는다 — 두 시각은 다른 자리에 실린다."""
+        # 최신행이 종목별 분해를 들고 있는 원장 = 사다리 ① 단(분자·분모·as-of 전부 원장).
+        write_json(curve_path, _ledger_doc_with_weights())
+        write_json(
+            self._partition(dirs) / "portfolio_targets.json", _targets_doc(("005930", 0.04)),
+        )
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [_position_row("005930", qty=10, entry=100_000.0, current=110_000.0)],
+            "as_of": "2026-08-03T07:00:00+00:00",
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+
+        drift = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["drift"]
+
+        assert drift["targets_asof_utc"] == "2026-08-03T02:00:00+00:00"   # 목표 시각
+        assert drift["holdings_asof"] == "2026-08-03T06:00:00+00:00"      # 보유 마크 시각(원장 행)
+        assert "상한" in drift["holdings_asof_caveat"]
+        assert drift["holdings_asof"] != drift["targets_asof_utc"]
+        assert drift["unmarked_position_count"] == 0
+        # 스냅샷 합계(110만) vs 원장 보유가치(110만) — 같은 계산을 집중도와 공유한다.
+        assert drift["value_divergence_pct"] == pytest.approx(
+            self._client(dirs, snapshot_path, curve_path).get(
+                "/api/portfolio").json()["concentration"]["value_divergence_pct"]
+        )
+
+    def test_the_snapshot_fallback_ladder_says_its_numerator_and_denominator_disagree(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """3단 사다리 = 분자(표면 스냅샷) + 분모(원장). 기준시각이 다르다는 사실을 사유로 말한다(F11③)."""
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [_position_row("005930", qty=10, entry=100_000.0, current=110_000.0)],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+        ledger = _equity_ledger_doc()
+        # 최신행이 구 행(position_weights 없음)이고 book 도 없어 스냅샷 폴백으로 떨어진다.
+        write_json(curve_path, ledger)
+
+        drift = self._client(dirs, snapshot_path, curve_path).get(
+            "/api/portfolio").json()["drift"]
+
+        assert drift["holdings_source"] == "SURFACE_SNAPSHOT"
+        assert "분자" in drift["holdings_note"] and "분모" in drift["holdings_note"]
+
+    def test_reading_the_dashboard_never_applies_a_request(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """조회가 job 을 소비하면 워커 없이 원장이 바뀐다 — reader 는 읽기만 한다."""
+        state_dir, log_dir = dirs
+        client = self._client(dirs, snapshot_path, curve_path)
+        request_id = client.post("/api/portfolio/jobs", json={
+            "kind": "ADMIT", "symbol": "005930", "analysis_revision": "rev-1",
+            "exit_thesis": _THESIS_BODY,
+        }).json()["request_id"]
+        marker = Path(state_dir) / "portfolio_admission_jobs" / f"{request_id}.json"
+        before = marker.read_bytes()
+
+        client.get("/api/portfolio")
+
+        assert marker.read_bytes() == before
+        assert not (Path(log_dir) / "counterfactual" / "portfolio_targets.json").exists()
+
+
 # ── 전략카드/섹터/미장 슬라이스 라우트 (/api/sector_rs · /api/us/scan) ──────────────────
 
 
@@ -400,7 +1944,9 @@ class TestUsScanRoute:
             "schema_version": "candidate.v1", "trading_date": "2026-07-10",
             "market": "US", "scan_mode": "CLOSE",
             "created_at_utc": "2026-07-10T21:00:00+00:00",
-            "expires_at": "2026-07-10T20:00:00-04:00",
+            # 이 테스트는 whitelist 라우팅을 검증한다. 실제 시계에 따라 만료돼 목적과 무관하게
+            # 깨지지 않도록 유효기간 축은 먼 미래로 격리한다(만료 판정은 UsObserveReader 단위 테스트).
+            "expires_at": "2099-07-10T20:00:00-04:00",
             "data_quality": {"status": "OK", "provider": "kis_us", "stale_symbols": []},
             "provenance": {"run_id": "abc123def456", "generator": "us_trade.observe.us_scan"},
             "candidates": [{
@@ -499,6 +2045,19 @@ class TestControlEndpoints:
         assert j["pending_control_requests"] == []
 
 
+    def test_control_state_reports_runner_liveness(self, client, monkeypatch):
+        """GET /api/control 이 봇 프로세스 생사를 함께 낸다 — 화면이 "진입 개방"과 "봇 가동"을
+        따로 표시해야 "정지한 봇에 자동매매 ON" 같은 거짓 상태가 안 생긴다(owner 2026-08-03)."""
+        from dashboard.dev_reader import DevStatusReader
+
+        monkeypatch.setattr(DevStatusReader, "status", lambda self: {"processes": [
+            {"name": "trade_runner", "alive": True}, {"name": "discord_bot", "alive": False},
+        ]})
+        assert client.get("/api/control").json()["runner_alive"] is True
+
+        monkeypatch.setattr(DevStatusReader, "status", lambda self: {"processes": []})
+        assert client.get("/api/control").json()["runner_alive"] is None  # 미상은 지어내지 않는다
+
     def test_control_state_damaged_files_show_conservative(self, client, dirs):
         """safety-audit C-2: 손상 컨트롤 파일 = 러너 fail-safe(동결)와 같은 방향으로 표시 —
         화면 '정지 아님' vs 코어 '동결 중' 모순 차단(거울 정직)."""
@@ -516,6 +2075,175 @@ class TestControlEndpoints:
         # 깨진 JSON 도 동일
         kill_p.write_text("{broken", encoding="utf-8")
         assert client.get("/api/control").json()["kill_active"] is True
+
+
+# --- 자동매매 토글(owner 2026-08-03) — 진입 스위치 + 러너 프로세스 수명 ----------
+# 대시보드가 부를 수 있는 유일한 두 argv(공식 런처 위임). 정적 가드는
+# tests/unit/test_process_boundary.py::test_dashboard_controls_the_runner_only_through_the_official_launcher.
+_LAUNCHER_START_ARGV = ["/bin/bash", "scripts/restart_bot.sh", "start"]
+_LAUNCHER_STOP_ARGV = ["/bin/bash", "scripts/restart_bot.sh", "stop", "trade_runner"]
+
+
+@pytest.fixture
+def bot_desk(dirs, snapshot_path, tmp_path, monkeypatch):
+    """토글 하네스: 실제 프로세스 0(spawn 은 기록만) · 저장소 실파일 무접촉(root = tmp).
+
+    러너 생사는 ``DevStatusReader.status`` 를 주입해 흉내낸다 — 라우트가 그 판정을 쓰는지까지
+    함께 고정된다(화면 배지와 같은 소스여야 버튼과 표시가 어긋나지 않는다)."""
+    from dashboard.dev_reader import DevStatusReader
+
+    state_dir, log_dir = dirs
+    spawns: list[dict] = []
+
+    def _fake_popen(argv, **kwargs):
+        spawns.append({"argv": list(argv), "kwargs": kwargs})
+        return object()
+
+    monkeypatch.setattr(subprocess, "Popen", _fake_popen)
+    alive: dict[str, object] = {"value": False}
+    monkeypatch.setattr(DevStatusReader, "status", lambda self: {"processes": [
+        {"name": "discord_bot", "alive": False},
+        {"name": "trade_runner", "alive": alive["value"]},
+    ]})
+    root = tmp_path / "repo"
+    root.mkdir()
+    client = TestClient(create_app(
+        state_dir, log_dir, surface_snapshot_path=snapshot_path, ops_root=root,
+    ))
+    return {
+        "client": client, "spawns": spawns, "alive": alive, "root": root,
+        "pause": Path(state_dir) / "entry_pause.json",
+        "log": root / "data" / "observe" / "desk_bot_control.log",
+    }
+
+
+class TestBotControlEndpoint:
+    """POST /api/control/bot — ON = 봇 기동 위임 + 진입 개방 · OFF = 진입 잠금 + 봇 정지 위임.
+
+    대표님 2026-08-03: "앱 켜면 그냥 자동매매 배선 없이 ... 내가 자동매매 앱에서 on 누르면
+    그제서야 자동매매 시작". 프로세스 수명 소유자는 여전히 공식 런처 하나이고, 이 라우트는 그
+    런처를 부르기만 한다(직접 spawn·시그널 금지 = test_process_boundary 가 정적으로도 강제)."""
+
+    def test_on_delegates_start_then_opens_entries(self, bot_desk):
+        from trade.risk.kill_switch import read_pause_active
+
+        res = bot_desk["client"].post("/api/control/bot", json={"on": True, "reason": "장중 재개"})
+        body = res.json()
+        spawn = bot_desk["spawns"][0]
+
+        assert res.status_code == 200 and body["ok"] is True
+        assert body["runner"] == "start_delegated" and body["entry"] == "released"
+        # 기동은 비동기라 응답 시점엔 아직 안 떠 있다 — 정직하게 그대로 낸다(위장 금지).
+        assert body["runner_alive"] is False and body["entry_paused"] is False
+        assert "수십 초" in body["note"]
+        assert spawn["argv"] == _LAUNCHER_START_ARGV
+        assert spawn["kwargs"]["cwd"] == str(bot_desk["root"])
+        assert spawn["kwargs"]["start_new_session"] is True   # 서버가 죽어도 봇은 산다
+        assert spawn["kwargs"]["stdin"] is subprocess.DEVNULL
+        # 손대는 env 는 표면 미기동 하나뿐 — 주문 개방·모드·계좌 키는 operator 소유(무접촉).
+        env = spawn["kwargs"]["env"]
+        assert {k: v for k, v in env.items() if os.environ.get(k) != v} == {
+            "DISCORD_ENV": os.devnull,
+        }
+        # 러너 게이트 리더가 그대로 읽는 형식(패리티) + durable 감사 원장
+        assert read_pause_active(bot_desk["pause"]) is False
+        assert "action=on runner=start_delegated entry=released" in bot_desk["log"].read_text(
+            encoding="utf-8")
+
+    def test_on_with_a_running_bot_only_opens_entries(self, bot_desk):
+        from trade.risk.kill_switch import read_pause_active
+
+        bot_desk["alive"]["value"] = True
+        body = bot_desk["client"].post("/api/control/bot", json={"on": True}).json()
+
+        assert body["ok"] is True and body["runner"] == "already_running"
+        assert bot_desk["spawns"] == []          # 이중 기동 시도 자체를 하지 않는다
+        assert body["entry"] == "released" and read_pause_active(bot_desk["pause"]) is False
+
+    def test_off_locks_entries_first_then_delegates_a_scoped_stop(self, bot_desk):
+        from trade.risk.kill_switch import read_pause_active
+
+        bot_desk["alive"]["value"] = True
+        body = bot_desk["client"].post("/api/control/bot", json={"on": False, "reason": "CPU"}).json()
+        spawn = bot_desk["spawns"][0]
+
+        assert body["ok"] is True and body["entry"] == "paused"
+        assert body["runner"] == "stop_delegated"
+        assert read_pause_active(bot_desk["pause"]) is True
+        # 데몬 이름을 지정한 정지만 허용 — 인자 없는 stop 은 discord 표면까지 죽인다.
+        assert spawn["argv"] == _LAUNCHER_STOP_ARGV
+        assert "discord" not in " ".join(spawn["argv"])
+
+    def test_off_with_a_dead_bot_is_idempotent(self, bot_desk):
+        from trade.risk.kill_switch import read_pause_active
+
+        body = bot_desk["client"].post("/api/control/bot", json={"on": False}).json()
+
+        assert body["ok"] is True and body["runner"] == "already_stopped"
+        assert bot_desk["spawns"] == []
+        assert read_pause_active(bot_desk["pause"]) is True
+
+    def test_unknown_liveness_still_delegates_both_ways(self, bot_desk):
+        """생사 미상(ps 조회 실패 등)은 "부르는 쪽"이 안전하다 — 런처가 중복 spawn 을 거부하고
+        PID 없는 stop 을 no-op 로 흡수한다. 모른다고 손을 놓으면 토글이 먹통이 된다."""
+        bot_desk["alive"]["value"] = None
+
+        on = bot_desk["client"].post("/api/control/bot", json={"on": True}).json()
+        off = bot_desk["client"].post("/api/control/bot", json={"on": False}).json()
+
+        assert on["runner"] == "start_delegated" and off["runner"] == "stop_delegated"
+        assert [s["argv"] for s in bot_desk["spawns"]] == [_LAUNCHER_START_ARGV, _LAUNCHER_STOP_ARGV]
+
+    def test_repeated_on_delegates_again_and_stays_idempotent_for_the_operator(self, bot_desk):
+        """연타 = 대시보드가 다시 위임하고, 중복 기동 거부는 런처가 한다(PID 원장 + pgrep 2중 방어).
+        화면 쪽 계약은 "같은 응답을 준다"이다 — 눌러도 아무 일이 없는 것처럼 보이면 안 된다."""
+        first = bot_desk["client"].post("/api/control/bot", json={"on": True}).json()
+        second = bot_desk["client"].post("/api/control/bot", json={"on": True}).json()
+
+        assert first["ok"] is True and second["ok"] is True
+        assert first["runner"] == second["runner"] == "start_delegated"
+        assert [s["argv"] for s in bot_desk["spawns"]] == [_LAUNCHER_START_ARGV, _LAUNCHER_START_ARGV]
+
+    def test_spawn_failure_is_reported_and_leaves_entries_locked(self, bot_desk, monkeypatch):
+        """기동 실패인데 진입만 열어두면, 나중에 다른 경로로 러너가 뜨는 순간 운영자가 켠 적 없는
+        자동매매가 시작된다 — 못 켰으면 스위치도 건드리지 않는다(안전 방향)."""
+        def _boom(argv, **kwargs):
+            raise OSError("bash not found")
+
+        monkeypatch.setattr(subprocess, "Popen", _boom)
+        res = bot_desk["client"].post("/api/control/bot", json={"on": True})
+        body = res.json()
+
+        assert res.status_code == 200 and body["ok"] is False   # UI 가 사유를 그대로 보여준다
+        assert body["runner"] == "start_failed" and body["entry"] == "unchanged"
+        assert "위임 실패" in body["error"]
+        assert not bot_desk["pause"].exists()                    # 진입 스위치 무접촉
+        # 방향을 단정하지 않고 실제 현재 상태를 붙인다(파일 부재 기본값 = 개방).
+        assert "현재 개방 상태입니다" in body["note"] and body["entry_paused"] is False
+        assert "runner=start_failed" in bot_desk["log"].read_text(encoding="utf-8")
+
+    def test_entry_switch_write_failure_is_not_hidden(self, bot_desk, monkeypatch):
+        """러너는 떴는데 잠금 해제에 실패한 상태(= 진입 잠금 유지)를 정직하게 낸다."""
+        import dashboard.app as app_module
+
+        def _boom(path, payload):
+            raise OSError("read-only state dir")
+
+        monkeypatch.setattr(app_module, "write_json", _boom)
+        body = bot_desk["client"].post("/api/control/bot", json={"on": True}).json()
+
+        assert body["ok"] is False and body["runner"] == "start_delegated"
+        assert body["entry"] == "pause_write_failed"
+        assert "진입 스위치 write 실패" in body["error"]
+        assert "바뀌지 않았습니다" in body["note"]
+
+    def test_on_must_be_bool_and_the_route_is_post_only(self, bot_desk):
+        client = bot_desk["client"]
+
+        assert client.post("/api/control/bot", json={}).status_code == 400
+        assert client.post("/api/control/bot", json={"on": "true"}).status_code == 400
+        assert client.get("/api/control/bot").status_code == 405
+        assert bot_desk["spawns"] == [] and not bot_desk["pause"].exists()
 
 
 # --------------------------------------------------------------- 템플릿 JS 구문 게이트(2026-07-20)
@@ -547,3 +2275,2138 @@ def test_dashboard_inline_js_parses():
         path = fh.name
     proc = subprocess.run([node, "--check", path], capture_output=True, text=True)
     assert proc.returncode == 0, f"대시보드 인라인 JS 구문 오류:\n{proc.stderr}"
+
+
+def _js_block_at(src: str, open_brace: int) -> int:
+    """``src[open_brace] == '{'`` 의 짝이 되는 ``}`` 인덱스. 못 닫으면 -1."""
+    depth = 0
+    for i in range(open_brace, len(src)):
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _js_function_body(html: str, name: str) -> str:
+    """desk.html 인라인 JS 에서 ``function <name>(...){...}`` 본문 1개를 중괄호 매칭으로 잘라낸다.
+
+    파일 전체 grep 은 다른 함수의 문자열에 걸려 통과/실패가 둘 다 거짓이 된다 — 검사 단위를 함수
+    본문으로 좁힌다. 함수가 없으면(이름 변경·삭제) 그 자체가 회귀이므로 실패시킨다."""
+    start = html.find(f"\nfunction {name}(")
+    assert start >= 0, f"desk.html 에 {name} 함수가 없다 — 이름이 바뀌었거나 삭제됐다"
+    open_brace = html.find("{", html.find(")", start))
+    end = _js_block_at(html, open_brace)
+    assert end > 0, f"{name} 본문의 중괄호가 닫히지 않는다"
+    return html[open_brace : end + 1]
+
+
+def _js_own_body(html: str, name: str) -> str:
+    """``_js_function_body`` 에서 **중첩 함수 본문을 제거**한 그 함수 자신의 문장들.
+
+    카드 조립 함수 안의 행 헬퍼(``row``·``chip`` 등)가 값 없는 한 행을 건너뛰려고 ``return ''`` 을
+    쓰는 것은 정상이다 — 카드 전체가 사라지는 것과 전혀 다른 사건이라 같은 잣대로 재면 안 된다."""
+    body = _js_function_body(html, name)
+    while True:
+        at = body.find("function", 1)
+        if at < 0:
+            break
+        open_brace = body.find("{", body.find(")", at))
+        end = _js_block_at(body, open_brace) if open_brace > 0 else -1
+        if end < 0:
+            break
+        body = body[:at] + body[end + 1 :]
+    return body
+
+
+# ── STOCK DESK 웹 UI (/desk) — 현행 정본 화면(런처·네이티브 셸이 여는 경로) ────────
+class TestDeskSurface:
+    """새 데스크 UI: 단일 스냅샷(/api/surface)을 클라이언트가 읽어 렌더. 서버는 정적 셸만 —
+    주문·네트워크·쓰기 능력 0(read-only floor). 봇 off 여도 200."""
+
+    def test_desk_renders(self, client):
+        r = client.get("/desk")
+        assert r.status_code == 200
+        assert "STOCK DESK" in r.text
+        assert "/api/surface" in r.text  # 단일 스냅샷 소비 배선
+
+    def test_desk_is_read_only(self, client):
+        html = client.get("/desk").text.lower()
+        assert "<form" not in html
+        assert 'method="post"' not in html
+        assert client.post("/desk").status_code == 405
+
+    def test_desk_renders_populated_snapshot(self, client, snapshot_path):
+        write_json(snapshot_path, _surface_doc())
+        r = client.get("/desk")
+        assert r.status_code == 200
+        # 셸은 정적이고 데이터는 클라이언트가 /api/surface 로 받는다(서버 렌더 아님) — 스냅샷 정상 확인
+        assert client.get("/api/surface").json()["data_status"] == "live"
+
+    def test_desk_portfolio_view_is_wired_to_its_three_routes(self, client):
+        """KP-4.2/4.3: 포트폴리오 화면이 실제로 세 라우트를 소비하는지(§3-O 생산자→소비자 배선).
+
+        라우트만 만들고 화면이 안 부르면 그 데이터는 없는 것과 같다 — 레일 항목·렌더 배선·fetch
+        대상까지 한 번에 고정한다."""
+        html = client.get("/desk").text
+
+        assert 'data-nav="portfolio"' in html          # 좌측 레일 항목
+        assert '<section class="view" id="v-portfolio">' in html
+        assert "portfolio:renderPortfolio" in html     # 뷰 렌더 배선
+        assert "'brief','portfolio'" in html           # 숫자 단축키 순서
+        for route in ("/api/portfolio", "/api/shadow_perf", "/api/cohort"):
+            assert route in html, f"desk 가 {route} 를 소비하지 않는다"
+
+    def test_desk_core_screen_card_is_full_width_not_narrow_rail(self, client):
+        """owner 2026-08-06: 횡단면 스크린을 우측 좁은 레일(340–440px)에 넣으면 종목명이
+        한 글자씩 세로로 깨진다. 카드는 pf-stack 전체 폭에 두고, 9열 표는 dense 최소폭을
+        갖는다(가로 스크롤은 .tbl-wrap 이 담당)."""
+        html = client.get("/desk").text
+        body = _js_function_body(html, "renderPortfolio")
+
+        assert "csCard(_CS)" in body, "포트폴리오가 core 스크린 카드를 그리지 않는다"
+        # 우측 좁은 열 안 배치 금지 — pfCoreCard 다음에 붙이던 구 패턴 재발 차단.
+        assert "pfCoreCard(pf)+\n        csCard(_CS)" not in body
+        assert "pfCoreCard(pf)+csCard(_CS)" not in body
+        # 세로 스택 전체 폭 배치(비대칭 레일 몰아넣기 금지).
+        assert 'class="pf-stack"' in body
+        assert "csCard(_CS)" in body
+        card = _js_function_body(html, "csCard")
+        assert 'class="dense"' in card, "9열 표에 dense 최소폭 클래스가 없다"
+        assert "tag-row" in card, "의심 태그가 칩 단위 wrap 컨테이너 없이 직렬 삽입된다"
+        # 실제 CSS 규칙만 본다(주석에 옛 값 이름이 남아 있어도 규칙 값이 바뀌면 실패).
+        assert "tbody td.l{white-space:normal; word-break:keep-all; overflow-wrap:break-word;}" in html
+        assert "table.dense{min-width:980px;}" in html
+
+    def test_desk_portfolio_layout_uses_horizontal_rows_not_narrow_rail_pile(self, client):
+        """owner 2026-08-06: 운용 카드를 우측 레일에 몰지 않고 1:1 가로 짝(.pf-row)으로 배치.
+
+        비대칭 cols 한 덩어리 세로 스택 → 가운데 빵꾸. half 열에 카드를 쌓으면 옆 칸과
+        높이가 들쭉날쭉해진다. 짝은 목표|드리프트, 리뷰|core, 브리지|비용, 집중도|종목.
+        .pf-row 는 stretch + min-height 로 같은 줄 카드 높이를 맞춘다."""
+        html = client.get("/desk").text
+        body = _js_function_body(html, "renderPortfolio")
+
+        assert 'class="pf-stack"' in body
+        assert 'class="pf-row"' in body
+        # 구 비대칭 몰아넣기 / half 열 세로 스택 — 재발 시 실패.
+        assert "pfBridgeCard(pf)+\n        pfTargetsCard(pf)+\n        pfReviewCard(pf)" not in body
+        assert "pfTargetsCard(pf)+pfReviewCard(pf)" not in body
+        # 1:1 가로 짝.
+        assert "pfTargetsCard(pf)+pfDriftCard(pf)" in body
+        assert "pfReviewCard(pf)+pfCoreCard(pf)" in body
+        assert "pfBridgeCard(pf)+pfCostCard(_PERF)" in body
+        assert "pfConcentrationCard(pf)+pfSymbolCard(_PERF)" in body
+        assert "pfCohortCard(_COH)" in body
+        assert "csCard(_CS)" in body
+        # 동일 높이 규칙(고정 min-height + stretch).
+        assert ".pf-row{display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:stretch;}" in html
+        assert "min-height:320px" in html
+        assert ".pf-stack{display:flex; flex-direction:column; gap:12px;}" in html
+
+    def test_desk_portfolio_view_consumes_the_drift_and_reconcile_blocks(self, client):
+        """KP-3a: ``/api/portfolio`` 의 ``drift``·``targets_reconcile`` 을 화면이 실제로 읽는지.
+
+        생산자(원장 판독·정합 센서)만 만들고 화면이 안 읽으면 그 데이터는 없는 것과 같다
+        (§3-O 생산자→소비자). 4열 정본 키·정합 배지·정직 blank 경로까지 한 번에 고정한다."""
+        html = client.get("/desk").text
+
+        assert "pfDriftCard(pf)" in html, "포트폴리오 레일에 드리프트 카드가 배치되지 않았다"
+        card = _js_function_body(html, "pfDriftCard")
+        assert "pf.drift" in card and "pf.targets_reconcile" in card
+        for key in ("target_frac", "current_frac", "drift_pp", "band_pp", "status", "sleeve"):
+            assert key in card, f"드리프트 카드가 4열 정본 키 {key} 를 소비하지 않는다"
+        assert "blankBlock(" in card, "목표 결손·손상 시 사유를 낼 경로가 없다"
+        assert "return '';" not in _js_own_body(html, "pfDriftCard"), "카드가 사유 없이 사라진다"
+        # 국장 색 관례(빨강↑/파랑↓)는 **등락 전용**이다 — 드리프트 부호는 등락이 아니므로 색을 쓰지 않는다.
+        assert "clsOf(" not in card and "wonSpan(" not in card
+        sensor = _js_function_body(html, "pfReconcileNote")
+        for key in ("missing_from_snapshot", "unexpected_in_snapshot", "journal_anomalies"):
+            assert key in sensor, f"정합 센서 표기가 {key} 를 열거하지 않는다"
+        # 집중도 카드는 분자가 어느 사다리 단에서 왔는지 말해야 한다(비중의 기준 은폐 금지).
+        assert "c.source" in _js_function_body(html, "pfConcentrationCard")
+
+    def test_desk_portfolio_view_can_admit_and_remove_targets(self, client):
+        """KP-3b: 편입/제거 경로가 화면에 실제로 있고, 원장이 아니라 **job 라우트**를 부른다.
+
+        ①목표 카드가 레일에 배치 ②목표 목록·대기 요청·실패 사유를 전부 소비 ③제거 사유 선택지는
+        서버가 내려준 계약 어휘(``remove_reason_options``) ④분석 화면 편입 버튼이 분석 revision 을
+        근거로 실어 보낸다 ⑤사유 없이 카드가 사라지지 않는다."""
+        html = client.get("/desk").text
+
+        assert "pfTargetsCard(pf)" in html, "포트폴리오 레일에 목표 카드가 배치되지 않았다"
+        card = _js_function_body(html, "pfTargetsCard")
+        assert "pf.targets" in card and "pf.pending_jobs" in card
+        for key in ("target_weight_frac", "added_date", "admission", "reason_labels"):
+            assert key in card, f"목표 카드가 {key} 를 소비하지 않는다"
+        assert "remove_reason_options" in card, "제거 사유를 화면이 하드코딩하고 있다(원장 어휘 이탈)"
+        assert "recent_failures" in card, "실패한 요청이 화면에서 사라진다"
+        assert "blankBlock(" in card and "return '';" not in _js_own_body(html, "pfTargetsCard")
+
+        post = _js_function_body(html, "pfPostJob")
+        assert "/api/portfolio/jobs" in post, "편입/제거가 job 라우트를 부르지 않는다"
+        remove = _js_function_body(html, "removeTarget")
+        assert "kind:'REMOVE'" in remove and "reason_codes" in remove
+        assert "if(!reason)" in remove, "사유 없이도 제거 요청이 나간다"
+        # KP-5a 이후 편입은 2단계다: 버튼 = 계획 폼 열기 · 제출 = 요청 생성(계획 동봉).
+        opener = _js_function_body(html, "admitToPortfolio")
+        assert "pfThesisFormHtml(" in opener, "편입 버튼이 계획 폼을 열지 않는다"
+        assert "kind:'ADMIT'" not in opener, "계획을 받기 전에 편입 요청이 나간다"
+        admit = _js_function_body(html, "submitAdmission")
+        assert "kind:'ADMIT'" in admit and "an.revision" in admit
+        assert "exit_thesis" in admit, "편입 요청이 계획을 싣지 않는다"
+        # 분석 화면 액션에 편입 버튼이 배선돼 있고, 편입됨/대기 상태를 구분해 말한다.
+        assert "admitButtonHtml(code, an)" in html
+        button = _js_function_body(html, "admitButtonHtml")
+        assert "편입됨" in button and "대기" in button
+
+    def test_desk_admission_requires_an_exit_thesis_before_it_can_be_submitted(self, client):
+        """KP-5a: 편입 = 계획 작성 → 제출. 계획 없는 편입 경로가 화면에 남아 있지 않다.
+
+        ①분석 화면에 계획 폼 자리와 여는 경로 ②필수 4항목이 폼에 있고 미입력이면 요청을 만들지
+        않는다 ③도달 행동 어휘·기본값·기한 프리필은 **서버 값**(화면 하드코딩 금지) ④목표 표가
+        계획을 표시하고 계획 없는 구 목표는 사유를 낸다 ⑤대기 중 편입 요청의 계획도 보인다."""
+        html = client.get("/desk").text
+
+        # ① 폼 자리 + 여는 경로(+ 화면 재렌더 시 유령 상태로 남지 않는다)
+        assert 'id="pfAdmitForm"' in html, "편입 계획 폼 자리가 분석 화면에 없다"
+        assert "pfCloseThesisForm()" in _js_function_body(html, "openAnalysis")
+        assert "window.submitAdmission=submitAdmission" in html
+        assert "window.pfCloseThesisForm=pfCloseThesisForm" in html
+
+        # ② 필수 4항목 + 미입력 거부(사유와 함께)
+        form = _js_function_body(html, "pfThesisFormHtml")
+        for field in ("axtPrice", "axtAction", "axtThesis", "axtInval", "axtHorizon"):
+            assert field in form, f"계획 폼에 {field} 입력이 없다"
+        reader = _js_function_body(html, "pfReadThesisForm")
+        for guard in ("익절 목표가", "도달 시 행동", "편입 논지", "무효화 조건"):
+            assert guard in reader, f"{guard} 미입력이 사유 없이 통과한다"
+        assert "target_price_krw" in reader and "invalidation_note" in reader
+        submit = _js_function_body(html, "submitAdmission")
+        assert "read.error" in submit, "검증 실패에도 요청이 나간다"
+        assert "pfAdmissionBlocker()" in submit, "판독 불가 원장 위에서도 편입이 나간다"
+
+        # ③ 어휘·기본값·상한은 서버가 내려준 값
+        assert "exit_action_options" in form, "도달 행동 어휘를 화면이 하드코딩했다"
+        assert "default_exit_action" in form, "기본 행동을 화면이 리터럴로 골랐다"
+        assert "default_review_horizon_days" in form and "thesis_note_max_chars" in form
+        assert "TRIM_TO_HALF" not in form and "FULL_EXIT" not in form, (
+            "계약 어휘 리터럴이 화면에 박혀 있다"
+        )
+        assert "blankBlock(" in form, "어휘 결손 시 사유 없이 폼이 사라진다"
+
+        # ④ 목표 표의 계획 열 + 계획 없는 구 목표의 정직 표기
+        card = _js_function_body(html, "pfTargetsCard")
+        assert "pfThesisCell(r)" in card, "목표 표에 퇴출 계획 열이 없다"
+        cell = _js_function_body(html, "pfThesisCell")
+        for key in ("target_price_krw", "distance_to_target_pct", "target_action_label",
+                    "review_due_date", "invalidation_note"):
+            assert key in cell, f"계획 셀이 {key} 를 소비하지 않는다"
+        assert "exit_thesis_blank_reason" in cell, "계획 없는 목표가 빈칸으로 남는다"
+        assert "distance_blank_reason" in cell, "거리 결손 사유를 화면이 버린다"
+
+        # ⑤ 큐에 있는 편입 요청의 계획
+        assert "j.exit_thesis" in card, "대기 중 편입 요청의 계획이 화면에서 사라진다"
+
+    def test_desk_portfolio_view_can_retarget_a_target_weight(self, client):
+        """KP-3b 잔여: 목표 비중 변경(RETARGET)이 화면에 실제로 있고 방향별 근거를 실어 보낸다.
+
+        ①목표 표에 비중 변경 컨트롤(입력 격자는 서버가 내려준 값) ②증액은 저장된 분석 revision 을
+        자동 동봉하고 분석이 없으면 사유와 함께 막는다 ③감축은 원장 어휘의 사유 선택이 필수
+        ④무변화·캡 초과는 요청을 만들지 않는다 ⑤kind 라벨이 한 곳에서 나온다(RETARGET 이 "제거"로
+        보이는 사고 차단)."""
+        html = client.get("/desk").text
+
+        card = _js_function_body(html, "pfTargetsCard")
+        assert "retargetTarget(" in card, "목표 표에 비중 변경 경로가 없다"
+        for key in ("retarget_step_frac", "retarget_min_weight_frac", "single_name_cap_frac"):
+            assert key in card, f"입력 격자가 서버 값 {key} 를 쓰지 않는다(화면 하드코딩)"
+        assert "findAnalysis(" in card and "증액 불가" in card, "분석 부재를 사유 없이 감춘다"
+
+        fn = _js_function_body(html, "retargetTarget")
+        assert "kind:'RETARGET'" in fn and "target_weight_frac" in fn
+        assert "analysis_revision" in fn and "an.revision" in fn, "증액 근거를 안 싣는다"
+        assert "reason_codes" in fn and "감축 사유를 선택" in fn, "사유 없이 감축 요청이 나간다"
+        assert "변경 없는 재목표" in fn, "현재 비중과 같은 값도 요청으로 나간다"
+        assert "단일종목 캡" in fn, "캡 초과를 화면이 그대로 보낸다"
+        assert "pfAdmissionBlocker()" in fn, "판독 불가 원장 위에서도 변경 요청이 나간다"
+        assert "window.retargetTarget=retargetTarget" in html, "onclick 핸들러가 전역에 없다"
+        # 대기 중 요청이 어떤 비중으로 갈지, 그리고 이미 편입된 종목의 대기 요청도 숨기지 않는다.
+        assert "j.target_weight_frac" in card, "대기 중 비중 변경의 요청 값이 화면에서 사라진다"
+        assert "pfJobChip(queued)" in _js_function_body(html, "admitButtonHtml"), (
+            "편입됨 배지가 대기 중 요청을 감춘다"
+        )
+        # kind 라벨 SSOT — 칩·대기 목록·실패 목록·분석 버튼이 각자 문자열을 들지 않는다.
+        assert "'편입':'제거'" not in html, "kind 라벨이 아직 2분기로 하드코딩돼 있다"
+        label = _js_function_body(html, "pfKindLabel")
+        assert "RETARGET" in label and "비중 변경" in label
+
+    def test_desk_admission_ui_never_traps_the_operator_or_trusts_a_broken_ledger(
+        self, client,
+    ):
+        """적대검수 수리분의 화면 계약(CR-4·CR-10·CR-11·NIT).
+
+        ①중단된 요청(stalled)이 버튼을 영구 봉쇄하지 않는다 ②목표 원장 판독 불가를 "편입 가능"으로
+        보여주지 않는다(단 MISSING = 첫 편입 상태는 허용) ③onclick 문자열 주입 차단(esc 가 작은
+        따옴표까지) ④더블클릭 in-flight 가드."""
+        html = client.get("/desk").text
+
+        # ③ esc() 가 ' 를 &#39; 로 — onclick="fn('...')" 자리에 값이 그대로 들어간다.
+        assert "&#39;" in _js_function_body(html, "esc")
+        # ① stalled 를 읽어 봉쇄를 푸는 경로
+        button = _js_function_body(html, "admitButtonHtml")
+        assert "job.stalled" in button and "중단된 요청" in button
+        card = _js_function_body(html, "pfTargetsCard")
+        assert "stall_reason" in card, "중단 의심 사유를 화면이 읽지 않는다"
+        assert "job.stalled" in card, "중단된 요청에서도 제거 UI 를 되돌려주지 않는다"
+        chip = _js_function_body(html, "pfJobChip")
+        assert "워커 미가동 의심" in chip and "age_seconds" in _js_function_body(html, "pfJobAgeText")
+        # ② 판독 불가 봉쇄 — MISSING 은 통과시켜야 첫 편입이 가능하다.
+        blocker = _js_function_body(html, "pfAdmissionBlocker")
+        assert "PRESENT" in blocker and "MISSING" in blocker
+        assert "pfAdmissionBlocker()" in _js_function_body(html, "admitToPortfolio")
+        assert "pfAdmissionBlocker()" in _js_function_body(html, "removeTarget")
+        # ④ 같은 요청 2건이 나가지 않는다
+        assert "_pfJobBusy" in _js_function_body(html, "pfPostJob")
+
+    def test_desk_watchlist_view_shows_and_edits_the_classification(self, client):
+        """SC-5 A: ``classification`` 은 계약에 있는데 데스크가 읽지도 쓰지도 않았다(소비 0).
+
+        ①관심종목 표가 분류를 표시하고 ②셀렉트로 변경 요청을 보내며 ③어휘는 **서버가 내려준 것**
+        ④분류별 필터/그룹 정렬이 있고 ⑤어휘를 못 받은 상태에서 임의 코드를 만들지 않는다."""
+        html = client.get("/desk").text
+
+        watch = _js_function_body(html, "renderWatch")
+        assert "wlClassSelectHtml(r)" in watch, "관심종목 표에 분류 열이 없다"
+        assert "wlFilterChips(all)" in watch, "분류별 필터가 없다"
+        assert "wlClassOrder(" in watch, "분류별 그룹 정렬이 없다"
+        assert "blankBlock(" in watch and "return '';" not in _js_own_body(html, "renderWatch")
+
+        sel = _js_function_body(html, "wlClassSelectHtml")
+        assert "_WLC.options" in sel, "화면이 분류 어휘를 하드코딩하고 있다(계약 어휘 이탈)"
+        assert "setWatchClass(" in sel and "분류 없음" in sel
+        # 어휘 밖 코드(구 레코드)를 셀렉트가 조용히 바꿔치기하지 않는다.
+        assert "known" in sel
+
+        loader = _js_function_body(html, "loadClassifications")
+        assert "/api/watchlist/classifications" in loader
+        assert "loadClassifications();" in _js_function_body(html, "boot")
+        # ⑤ 오류 body 를 어휘로 받아들이면 셀렉트만 조용히 사라지고 사유가 화면에 없다(§3-O②).
+        assert "x.st!==200" in loader and "options instanceof Array" in loader
+        assert "_WLC_ERR" in loader and "_WLC_ERR" in watch
+
+        setter = _js_function_body(html, "setWatchClass")
+        assert "/api/watchlist/classify" in setter
+        assert "refreshSnap" in setter, "낙관적 렌더 — 원장 반영을 확인하지 않는다"
+        assert "window.setWatchClass=setWatchClass" in html
+        assert "window.wlFilter=wlFilter" in html
+
+    def test_desk_core_screen_rows_link_analysis_and_watchlist(self, client):
+        """SC-5 B: 발굴(core 스크린) → 분석 → 편입 동선이 행에서 직결된다.
+
+        ①행에 분석/관심 액션 ②분석 정본 유무를 화면이 구분해 말한다 ③관심 등록이 core 기본
+        분류를 **서버 값으로** 스탬프한다 ④이미 관심이면 중복 등록 버튼 대신 현재 분류를 보여준다
+        ⑤이 카드는 여전히 편입 요청을 만들지 않는다(편입은 분석 화면 KP-3b 하나)."""
+        html = client.get("/desk").text
+
+        assert "csRowActions(r.symbol" in html, "core 스크린 행에 선별 액션이 없다"
+        actions = _js_function_body(html, "csRowActions")
+        assert "findAnalysis(" in actions and "분석 보기" in actions and "분석 요청" in actions
+        assert "findWatch(" in actions, "이미 관심인지 화면이 확인하지 않는다"
+        assert "_WLC&&_WLC.core_screen_default" in actions, "분류 코드를 화면이 하드코딩했다"
+        assert "watchAdd(" in actions and "openAnalysis(" in actions
+        # 편입 경로는 늘어나지 않는다 — 이 카드에서 job 을 만들지 않는다.
+        assert "/api/portfolio/jobs" not in actions and "admitToPortfolio" not in actions
+        add = _js_function_body(html, "watchAdd")
+        assert "body.classification=classification" in add
+        assert "refreshSnap" in add, "등록 반영을 스냅샷으로 확인하지 않는다"
+
+    def test_desk_scan_view_points_at_the_long_horizon_lane(self, client):
+        """SC-5 C: 스캔 후보(단타) 화면이 장기 축의 존재를 말하고 그 자리로 보낸다.
+
+        단타 표 자체는 무변경이고, 배너 숫자는 실제 ``/api/core_screen`` 값이다(결손이면 사유)."""
+        html = client.get("/desk").text
+
+        scan = _js_function_body(html, "renderScan")
+        assert "coreScreenBanner()" in scan, "장기 축 배너가 스캔 화면에 없다"
+        assert "loadCoreScreen()" in scan, "배너가 실데이터 없이 그려진다"
+        banner = _js_function_body(html, "coreScreenBanner")
+        assert "_CS.blank_reason" in banner, "스냅샷 결손을 사유 없이 감춘다"
+        assert "gotoCoreScreen()" in banner
+        goto = _js_function_body(html, "gotoCoreScreen")
+        assert "nav('portfolio')" in goto and "csCardAnchor" in goto
+        assert "'csCardAnchor'" in _js_function_body(html, "csCard"), "스크롤 앵커가 카드에 없다"
+        loader = _js_function_body(html, "loadCoreScreen")
+        assert "/api/core_screen" in loader
+
+    def test_desk_core_screen_card_shows_the_forward_decision_progress(self, client):
+        """SC-5 D: "언제 방향을 말할 수 있나"를 카드 첫 화면이 말한다.
+
+        분자는 등재일 수가 아니라 **월 환산 관측 수**여야 한다(§SC-2 판정 계약 2항 — 겹치는 21일
+        창은 독립이 아니다). 화면이 임계 12를 자기 리터럴로 들지 않고 서버 값을 읽는다."""
+        html = client.get("/desk").text
+
+        assert "csForwardProgressCell(cs.forward)" in html, "판정 진행 셀이 카드에 없다"
+        cell = _js_function_body(html, "csForwardProgressCell")
+        assert "observed_monthly_observations" in cell
+        assert "required_monthly_observations" in cell
+        assert "primary_horizon_days" in cell
+        assert "blank_reason" in cell, "forward 결손을 사유 없이 감춘다"
+
+    def test_desk_drift_card_dates_the_holdings_not_the_targets(self, client):
+        """F10: 카드 as-of = 보유 마크 시각. 목표 revision 시각은 별도 라벨(둘을 한 자리에 쓰지 않는다)."""
+        html = client.get("/desk").text
+        card = _js_function_body(html, "pfDriftCard")
+
+        assert "d.holdings_asof" in card, "카드 as-of 가 여전히 목표 시각이다"
+        assert "targets_asof_utc" in card, "목표 시각 라벨이 없다"
+        assert "holdings_asof_caveat" in card, "마크 시각의 상한 caveat 를 화면이 삼킨다"
+        assert "value_divergence_pct" in card and "unmarked_position_count" in card
+
+    def test_desk_automation_toggle_owns_the_bot_process_lifetime(self, client):
+        """owner 2026-08-03: 앱 기동 ≠ 자동매매. 화면 토글이 봇 수명을 소유하고, 상태는 두 축
+        (봇 프로세스 · 신규 진입)으로 나뉘어 표시된다.
+
+        생산자(``POST /api/control/bot``·``runner_alive``)를 만들어놓고 화면이 옛 엔드포인트를
+        계속 부르면 ON 을 눌러도 봇은 뜨지 않는다(§3-O 생산자→소비자 배선)."""
+        html = client.get("/desk").text
+
+        toggle = _js_function_body(html, "autoToggle")
+        assert "/api/control/bot" in toggle, "토글이 봇 수명 라우트를 부르지 않는다"
+        assert "/api/control/pause" not in toggle, "구 진입-스위치 전용 배선 잔존 = 봇이 안 뜬다"
+        assert "on:" in toggle                      # body 계약 = {on: bool}
+        assert "_autoArm=false" in toggle           # ON 2단 확인 유지
+        assert "runner_alive" in _js_function_body(html, "botAlive")
+        assert "botAlive(" in _js_function_body(html, "renderStatus")
+        assert "botAlive(" in _js_function_body(html, "renderAuto")
+        # 낡은 서술 회귀 금지 — 이제 앱 토글이 봇을 끈다(앱 기동이 봇을 띄우지도 않는다).
+        assert "앱을 꺼도" not in html
+        assert "앱과 독립" not in html
+
+    def test_desk_brief_cards_never_vanish_without_a_reason(self, client):
+        """KP-4.5①: 브리핑 카드 조립 함수가 데이터 결손을 빈 문자열로 지워 없애지 않는다.
+
+        카드가 통째로 사라지면 화면은 "그런 카드는 원래 없다"고 말하고 owner 는 데이터가 죽은 것을
+        볼 방법이 없다(§3-O⑤ 숨김 금지). 조기 ``return ''`` 이 다시 들어오는 회귀를 함수 본문 단위로
+        막는다 — 야간 2종의 시간대 게이트는 renderBrief 의 isNightWindow() 소관이라 카드 안에서
+        시간대를 이유로 사라지는 경로가 있으면 그것도 이 게이트에 걸린다."""
+        html = client.get("/desk").text
+        for fn in (
+            "nightMarketCard", "nightQuotesCard", "raceBoardCard",
+            "calendarCard", "macroCard", "funnelCard",
+        ):
+            assert "return '';" not in _js_own_body(html, fn), f"{fn} 이 사유 없이 카드를 지운다"
+            assert "blankBlock(" in _js_function_body(html, fn), f"{fn} 에 정직 blank 경로가 없다"
+        # 섹터 카드의 sector_flow 하위 블록도 rows=0 이면 사유를 낸다(구 코드는 조용히 지웠다).
+        assert "sf.blank_reason" in _js_function_body(html, "sectorCard")
+
+    def test_desk_report_panels_never_vanish_without_a_reason(self, client):
+        """KP-4.5① 변종(2026-08-04): 종목분석 리포트의 rows=0 무사유 소멸 2곳을 같은 규약으로 잠근다.
+
+        브리핑 카드와 달리 이 둘은 '카드 안의 표'라, 구 코드는 ``return ''``/조용한 if 로 표를 통째로
+        지웠다 — 화면은 "이 종목엔 원래 신용잔고·수급 표가 없다"고 말하게 된다. 사유는 producer 가
+        evidence 에 적어 둔 문자열(``full.section_blank_reasons``)과 등급(``section_health``)에서만
+        온다(화면이 사유를 지어내지 않는다)."""
+        html = client.get("/desk").text
+
+        assert "return '';" not in _js_own_body(html, "creditPanel"), "신용잔고 표가 사유 없이 사라진다"
+        credit = _js_function_body(html, "creditPanel")
+        assert "anlBlankBlock(" in credit and "credit_balance" in credit
+        flows = _js_function_body(html, "flowShortPanels")
+        for key in ("investor_flow", "short_flow"):
+            assert f"anlBlankBlock(f, '{key}'" in flows, f"{key} 결손이 사유 없이 감춰진다"
+        # 사유·등급 판독기는 producer 계약 키를 그대로 읽는다.
+        reason_fn = _js_function_body(html, "anlSectionReason")
+        assert "section_blank_reasons" in reason_fn
+        assert "section_health" in _js_function_body(html, "anlSectionHealth")
+
+    def test_desk_shows_four_level_data_freshness_instead_of_a_binary(self, client):
+        """KP-4.5⑥: 상태바·시스템 화면이 파일 판독 결과가 아니라 **신선도 4단**을 말한다.
+
+        구 코드는 ``data_status``(=파일이 읽혔나)를 그대로 "데이터 live" 로 찍어, 봇이 멈춰 며칠 묵은
+        스냅샷도 실시간이라고 말했다. 등급 판정은 서버(dashboard.surface_reader)가 소유하고 화면은
+        표기만 한다 — 임계를 두 곳에서 세면 배지와 알림이 다른 말을 한다."""
+        html = client.get("/desk").text
+
+        status = _js_function_body(html, "renderStatus")
+        assert "freshBadgeHtml(s)" in status, "상태바가 신선도 배지를 쓰지 않는다"
+        assert "s.data_status" not in status, "상태바가 아직 파일 판독 결과를 데이터 상태로 찍는다"
+        fresh = _js_function_body(html, "freshOf")
+        assert "data_freshness" in fresh
+        for level in ("LIVE", "FALLBACK", "DEGRADED", "STALE", "OFFLINE", "BROKEN"):
+            assert level in html, f"신선도 등급 {level} 이 화면 어휘에 없다"
+        card = _js_function_body(html, "freshnessCard")
+        for key in ("fallbacks", "broken_sections", "stale_sections", "unsupported_sections",
+                    "age_minutes", "reason"):
+            assert key in card, f"신선도 카드가 {key} 를 소비하지 않는다"
+        assert "freshnessCard(s)" in _js_function_body(html, "renderSystem")
+        # 관심종목 '현재가'가 마지막 관측값이면 셀이 그 사실을 말한다(조용한 폴백 금지).
+        tag = _js_function_body(html, "wlPriceStaleTag")
+        assert "current_price_stale" in tag and "current_price_age_min" in tag
+        assert "wlPriceStaleTag(r)" in _js_function_body(html, "renderWatch")
+
+    def test_desk_consumes_the_alerts_route(self, client):
+        """KP-4.4: 생산자만 있고 소비자가 0 이던 ``/api/alerts`` 배선(§3-O)."""
+        html = client.get("/desk").text
+        assert "/api/alerts" in _js_function_body(html, "loadAlerts")
+        card = _js_function_body(html, "alertsCard")
+        for key in ("severity", "code", "detail"):
+            assert key in card, f"알림 카드가 {key} 를 읽지 않는다"
+        # 0건은 "위험 없음"이 아니라 "판정 가능한 범위 안에서 0건"이라고 말한다.
+        assert "판정 범위" in card
+        assert "return '';" not in _js_own_body(html, "alertsCard")
+        assert "alertsCard()" in _js_function_body(html, "renderSystem")
+
+    def test_desk_consumes_the_observation_history_route(self, client):
+        """KP-4.4: '왜 못 샀나' 원장이 화면에 없던 상태를 닫는다(진입 0 인 날의 유일한 설명 축)."""
+        html = client.get("/desk").text
+        assert "/api/observation_history" in _js_function_body(html, "loadObservation")
+        card = _js_function_body(html, "obsCard")
+        for key in ("rows", "reason", "last_decision", "passes", "ever_ready", "available_dates"):
+            assert key in card, f"관찰 이력 카드가 {key} 를 읽지 않는다"
+        assert "blankBlock(" in card and "return '';" not in _js_own_body(html, "obsCard")
+        assert "obsCard()" in _js_function_body(html, "renderAuto")
+        # 오늘 0행이면 누적본 최신일로 1회 재조회하되, **오늘이 아니라는 사실을 말한다**(날짜 은폐 금지).
+        loader = _js_function_body(html, "loadObservation")
+        assert "?date=" in loader and "_obsFallbackTried" in loader
+        assert "오늘 아님" in card and "오늘 값이 아닙니다" in card
+        # 사유 토큰 통역표는 계약 어휘와 같은 값이어야 한다(화면이 새 토큰을 발명하지 않는다).
+        from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
+
+        ko_map = html[html.index("var OBS_REASON_KO="):]
+        ko_map = ko_map[: ko_map.index("};")]
+        for token in ACTIVATION_CONDITIONS:
+            assert f"{token}:" in ko_map, f"활성화 조건 {token} 의 한글 통역이 없다"
+        for token in ("kill_switch_active", "operator_entry_pause", "symbol_blocked",
+                      "external_position"):
+            assert f"{token}:" in ko_map, f"하드 게이트 사유 {token} 의 한글 통역이 없다"
+
+    def test_desk_has_a_us_market_rail_wired_to_its_routes(self, client):
+        """KP-4.4: 북극성이 US +200% 인데 데스크에 미장 축이 0 이던 갭(라우트는 있고 소비자가 없었다)."""
+        html = client.get("/desk").text
+
+        assert 'data-nav="us"' in html and '<section class="view" id="v-us">' in html
+        assert "us:renderUs" in html
+        # 네비 목록에 들어 있는지만 본다 — 이웃 레일의 순서는 불변식이 아니다(KN-3 에서 '지식·자료'
+        # 레일 2개가 사이에 들어오며 리터럴 인접 단언이 깨졌다. 지켜야 할 사실은 "미장이 목록에 있다").
+        nav_list = re.search(r"var NAV = \[([^\]]+)\]", html)
+        assert nav_list is not None and "'us'" in nav_list.group(1), "미장이 단축키·네비 목록에 없다"
+        for route in ("/api/us/scan", "/api/us/shadow_perf"):
+            assert route in _js_function_body(html, "loadUs"), f"미장 화면이 {route} 를 안 부른다"
+        view = _js_function_body(html, "renderUs")
+        for fn in ("usMarketCard(s)", "usContextCard(s)", "usScanCard()", "usPerfCard()"):
+            assert fn in view, f"미장 화면에 {fn} 가 없다"
+        # 표시 전용 — 미장 주문·시나리오 생성 경로가 화면에 생기지 않는다(us_flow 별도 트랙).
+        assert "표시 전용" in view
+        for fn in ("usScanCard", "usPerfCard", "usContextCard", "usMarketCard"):
+            assert "return '';" not in _js_own_body(html, fn), f"{fn} 이 사유 없이 카드를 지운다"
+            assert "blankBlock(" in _js_function_body(html, fn), f"{fn} 에 정직 blank 경로가 없다"
+        # 미국 시장 카드는 브리핑과 **같은 함수 하나**여야 한다(사본이 생기면 두 화면이 갈린다).
+        assert html.count("\nfunction usMarketCard(") == 1
+
+    def test_us_axis_uses_the_western_color_convention(self, client):
+        """미장 = 서양식(상승 초록·하락 빨강). 국장용 pct()/clsOf() 를 쓰면 색이 정반대 뜻이 된다."""
+        html = client.get("/desk").text
+        for fn in ("usMarketCard", "usContextCard", "usScanCard", "usPerfCard"):
+            body = _js_function_body(html, fn)
+            assert "pct(" not in body.replace("usPct(", ""), f"{fn} 이 국장 색 함수 pct() 를 쓴다"
+            assert "clsOf(" not in body, f"{fn} 이 국장 색 함수 clsOf() 를 쓴다"
+        assert "usPct(" in _js_function_body(html, "usMarketCard")
+
+    def test_desk_brief_consumes_kr_earnings_and_live_sector_index(self, client):
+        """KP-4.4: 스냅샷에 실재하는데 화면이 한 번도 안 읽던 두 축의 소비 배선(§3-O 생산자→소비자).
+
+        읽는 키는 실물 스냅샷 계약 그대로다 — kr_earnings.rows[{symbol,date,basis,n_samples}] ·
+        kr_index_live.sectors.rows[{code,name,current,change,change_pct}]."""
+        html = client.get("/desk").text
+        cal = _js_function_body(html, "calendarCard")
+        assert "s.kr_earnings" in cal and "x.basis==='statutory'" in cal
+        assert "krSectorIndexBlock(s)" in _js_function_body(html, "sectorCard")
+        sec = _js_function_body(html, "krSectorIndexBlock")
+        for key in ("(s.kr_index_live||{}).sectors", "change_pct", "fetched_at_utc"):
+            assert key in sec, f"업종지수 블록이 {key} 를 소비하지 않는다"
+
+    def test_desk_consumes_index_change_plausibility_verdict(self, client):
+        """KP-4.4c: 등락률 타당성 판정(producer = kis_index_realtime)의 **소비** 배선.
+
+        생산자만 만들고 화면이 안 읽으면 KPI 스트립·업종 표는 계속 의심값을 사실처럼 띄운다
+        (§3-O 생산자→소비자). 읽는 키는 실물 스냅샷 계약 그대로다 —
+        kr_index_live.{index,kosdaq,sectors}.rows[].{suspect,suspect_reason}."""
+        html = client.get("/desk").text
+
+        strip = _js_function_body(html, "liveIdxCell")
+        assert "row.suspect" in strip and "suspect_reason" in strip
+        assert "검증 실패" in strip
+        # 교차검증으로 재현된 큰 변동은 **수치를 그대로 띄우고** 주석만 단다(과검출 방지).
+        assert "row.plausibility_note" in strip, "재현 확인 주석을 KPI 스트립이 읽지 않는다"
+        assert "liveIdxCell('코스피'" in _js_function_body(html, "briefStrip")
+
+        sec = _js_function_body(html, "krSectorIndexBlock")
+        assert "r.suspect" in sec, "업종 표가 타당성 판정을 읽지 않는다"
+        assert "!r.suspect" in sec, "검증 실패 행이 등락 순위에서 빠지지 않는다"
+        assert "suspect_reason" in sec and "검증 실패" in sec
+        assert "r.plausibility_note" in sec, "업종 표가 재현 확인 주석을 읽지 않는다"
+
+    def test_desk_report_consumes_company_analysis_full_view(self, client, snapshot_path):
+        """헤지펀드급 종목 리포트가 읽는 company_analysis.items[].full 계약이 /api/surface 로 흐른다.
+        데스크 JS 는 이 정확한 키(full.identity/financial_periods/market_snapshot 등)를 소비한다 —
+        producer→소비자 배선 계약(§3-O) 회귀 방지."""
+        from trade.application.company_analysis_store import CompanyAnalysisStore
+        from trade.infra.surface_export import build_company_analysis_section
+
+        from tests.unit.test_company_analysis import _analysis
+
+        store_dir = snapshot_path.parent / "ca"
+        CompanyAnalysisStore(store_dir).save(_analysis())
+        section = build_company_analysis_section(store_dir)
+        write_json(snapshot_path, _surface_doc(company_analysis=section))
+
+        ca = client.get("/api/surface").json()["company_analysis"]
+        assert ca["status"] == "VALID" and ca["count"] == 1
+        full = ca["items"][0]["full"]
+        assert full["identity"]["name"] == "삼성전자"
+        assert full["financial_periods"][0]["eps"] == 5500.0
+        assert full["market_snapshot"]["price"] == 70100.0  # 리포트 PER = price/eps 계산 입력
+
+    def test_quarter_chart_applies_each_financial_period_unit_before_scaling(self, client):
+        """분기 차트와 표가 같은 금액을 본다.
+
+        ``FinancialPeriod`` 값은 ``unit`` 배율을 동반한다. 표만 배율을 적용하고 차트가 원값을
+        쓰면 unit=1_000_000 인 유효한 KR 분석에서 축·막대가 백만 배 작아진다. 함수 본문으로
+        범위를 좁혀 다른 표 렌더러의 ``periodKRW`` 문자열에 기대어 거짓 통과하지 않게 한다.
+        """
+        body = _js_function_body(client.get("/desk").text, "drawQuarterSeries")
+
+        assert "periodKRW(p,p.revenue)" in body
+        assert "periodKRW(p,p.operating_profit)" in body
+        assert "Number(p.revenue)" not in body
+        assert "Number(p.operating_profit)" not in body
+
+    def test_us_flow_and_governance_render_finra_sec_semantics_not_kr_labels(self, client):
+        html = client.get("/desk").text
+        flow = _js_function_body(html, "flowShortPanels")
+        report = _js_function_body(html, "renderAnlTab")
+
+        for token in (
+            "r.short_qty", "r.short_volume_ratio_pct", "r.volume",
+            "FINRA RegSHO", "거래소 전체 공매도량이 아님",
+        ):
+            assert token in flow
+        assert "배선 예정(SU-4b)" not in flow
+
+        assert "PREVIOUS_SEMIMONTHLY_SETTLEMENT" in report
+        assert "직전 반월" in report
+        assert "r.transaction_code" in report
+        assert "r.transaction_price" in report
+        assert "SEC Form 4" in report
+
+    def test_us_ownership_capital_and_credit_render_their_actual_semantics(self, client):
+        html = client.get("/desk").text
+        report = _js_function_body(html, "renderAnlTab")
+        credit = _js_function_body(html, "creditPanel")
+
+        for token in (
+            "institutional_ownership", "13F 분기 보유", "reported_shares",
+            "repurchase_periods", "실제 자사주 매입", "dilution_proxies",
+            "EPS 분모 희석 프록시",
+        ):
+            assert token in report
+        assert "FINRA 시장 전체 aggregate" in credit
+        assert "r.shares_vs_total_pct" in report
+        assert "총수 대비 '+r.dilution_pct" not in report
+
+    def test_us_business_and_disclosures_use_sec_provenance_links(self, client):
+        html = client.get("/desk").text
+        report = _js_function_body(html, "renderAnlTab")
+        disc_card = _js_function_body(html, "discCardHtml")
+
+        assert "b.source_url" in report
+        assert "SEC 10-K Item 1 원문" in report
+        # 공시 카드는 별도 함수(discCardHtml) — 요약 탭 밀도 개편 후에도 provenance 유지.
+        assert "d.source_url" in disc_card
+        assert "d.form_type" in disc_card or "d.form_type" in report
+        assert "mkt==='US'" in report or "mkt!=='US'" in disc_card
+        assert "dart.fss.or.kr" in disc_card  # KR fallback remains, but US selects source_url.
+
+    def test_us_peer_table_is_explicitly_usd_cap_only(self, client):
+        peers = _js_function_body(client.get("/desk").text, "peersBlock")
+
+        assert "p.currency==='USD'" in peers
+        assert "r.market_cap_usd" in peers
+        assert "fmtBigUSD" in peers
+        assert "CAP_ONLY" in peers
+        assert "NASDAQ 동일 산업" in peers
+
+
+def test_desk_inline_js_parses():
+    """desk.html 인라인 JS 파싱 게이트 — index.html 게이트와 동형(JS 깨지면 데스크 전체 백지인데
+    라우트 테스트는 green). node 있으면 실검사, 없으면 skip(없는 검증 표기 금지 — 원칙 G)."""
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node 부재 — desk JS 파싱 검증 미실행(거짓 통과 방지 skip)")
+    html = (Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html").read_text(
+        encoding="utf-8"
+    )
+    blocks = [b for b in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S) if b.strip()]
+    assert blocks, "desk.html 에 인라인 script 블록이 없다 — 셀렉터가 낡았는지 확인"
+    with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as fh:
+        fh.write("\n;\n".join(blocks))
+        path = fh.name
+    proc = subprocess.run([node, "--check", path], capture_output=True, text=True)
+    assert proc.returncode == 0, f"desk.html 인라인 JS 구문 오류:\n{proc.stderr}"
+
+
+class TestWatchlistAddRoute:
+    """POST /api/watchlist/add — 삭제 라우트와 동형의 파일 경계 마커(action:"add" 는
+    trade.infra.surface_intake ADD_WATCHLIST 경로가 소비). 데스크 하트 버튼의 실제 배선."""
+
+    def test_add_writes_marker(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post("/api/watchlist/add", json={"symbol": "005930", "reason": "테스트"})
+        assert res.status_code == 200 and res.json()["ok"] is True
+        markers = list((state_dir / "watchlist_requests").glob("*.json"))
+        assert len(markers) == 1
+        payload = json.loads(markers[0].read_text(encoding="utf-8"))
+        assert payload["action"] == "add" and payload["symbol"] == "005930"
+        assert payload["schema_version"] == "watchlist_request.v1"
+
+    def test_add_requires_symbol(self, client):
+        res = client.post("/api/watchlist/add", json={})
+        assert res.status_code == 400 and res.json()["ok"] is False
+
+
+class TestWatchlistClassificationRoutes:
+    """SC-5: 관심종목 분류 어휘 배급 + 변경 요청.
+
+    계약(``WatchlistRecord.classification``·``set_classification``)은 있었는데 소비자가 0이었다 —
+    화면이 쓰려면 ①어휘를 **서버가** 내려주고(화면 하드코딩 금지) ②변경이 요청 마커로 나가
+    워커가 원장에 써야 한다. 대시보드는 여전히 원장에 직접 쓰지 않는다."""
+
+    def test_vocabulary_comes_from_the_contract(self, client):
+        from trade.shared.contracts.watchlist import (
+            WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+            WATCHLIST_CLASSIFICATIONS,
+        )
+
+        body = client.get("/api/watchlist/classifications").json()
+
+        assert {o["code"] for o in body["options"]} == set(WATCHLIST_CLASSIFICATIONS)
+        assert all(o["label"] for o in body["options"])         # 라벨 없는 코드가 없다
+        assert body["max_length"] == 64                          # 스토어 계약과 같은 상한
+        assert body["core_screen_default"] == WATCHLIST_CLASSIFICATION_CORE_ADMISSION
+        assert client.post("/api/watchlist/classifications").status_code == 405
+
+    def test_classify_writes_a_typed_marker(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post(
+            "/api/watchlist/classify",
+            json={"symbol": "005930", "classification": "theme_tracking"},
+        )
+        assert res.status_code == 200 and res.json()["ok"] is True
+
+        markers = list((state_dir / "watchlist_requests").glob("*.json"))
+        assert len(markers) == 1
+        payload = json.loads(markers[0].read_text(encoding="utf-8"))
+        assert payload["action"] == "SET_WATCHLIST_CLASSIFICATION"
+        assert payload["symbol"] == "005930"
+        assert payload["classification"] == "theme_tracking"
+        assert payload["schema_version"] == "watchlist_request.v1"
+
+    def test_classify_marker_is_applied_by_the_core_consumer(self, client, dirs):
+        """생산자(라우트)→소비자(surface_intake) 관통 — 마커 형식만 맞추고 끝내지 않는다."""
+        from trade.infra.surface_intake import consume_watchlist_requests
+        from trade.shared.paths import watchlist_path
+        from trade.strategy.watchlist import WatchlistCurationStore
+
+        state_dir, _ = dirs
+        client.post("/api/watchlist/add", json={"symbol": "005930"})
+        consume_watchlist_requests(state_dir, on_date="2026-08-04")
+        client.post(
+            "/api/watchlist/classify",
+            json={"symbol": "005930", "classification": "short_term_watch"},
+        )
+
+        assert consume_watchlist_requests(state_dir, on_date="2026-08-04") == 1
+
+        records = WatchlistCurationStore(watchlist_path(state_dir)).load()
+        assert records["005930"].classification == "short_term_watch"
+
+    def test_empty_classification_clears(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post("/api/watchlist/classify", json={"symbol": "005930", "classification": ""})
+
+        assert res.status_code == 200 and res.json()["classification"] is None
+        payload = json.loads(
+            next((state_dir / "watchlist_requests").glob("*.json")).read_text(encoding="utf-8")
+        )
+        assert payload["classification"] is None
+
+    def test_unknown_classification_is_rejected_not_persisted(self, client, dirs):
+        """어휘 밖 코드는 400 — 화면이 임의 문자열을 원장에 밀어 넣으면 분류별 집계가 곧 거짓이 된다."""
+        state_dir, _ = dirs
+        res = client.post(
+            "/api/watchlist/classify", json={"symbol": "005930", "classification": "아무거나"}
+        )
+
+        assert res.status_code == 400 and res.json()["ok"] is False
+        assert "unknown classification" in res.json()["error"]
+        assert not list((state_dir / "watchlist_requests").glob("*.json"))
+
+    def test_classify_requires_symbol(self, client):
+        res = client.post("/api/watchlist/classify", json={"classification": "theme_tracking"})
+        assert res.status_code == 400 and res.json()["ok"] is False
+
+    def test_add_carries_the_classification_stamp_in_one_marker(self, client, dirs):
+        """core 스크린 등록 경로: 등록+분류가 **한 마커**로 나간다(순서 뒤집힘으로 분류가 유실되지 않게)."""
+        state_dir, _ = dirs
+        res = client.post(
+            "/api/watchlist/add",
+            json={"symbol": "005930", "classification": "core_admission_candidate"},
+        )
+        assert res.status_code == 200
+
+        markers = list((state_dir / "watchlist_requests").glob("*.json"))
+        assert len(markers) == 1
+        payload = json.loads(markers[0].read_text(encoding="utf-8"))
+        assert payload["action"] == "add"
+        assert payload["classification"] == "core_admission_candidate"
+
+    def test_add_rejects_an_unknown_classification(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post(
+            "/api/watchlist/add", json={"symbol": "005930", "classification": "core_admission"}
+        )
+
+        assert res.status_code == 400
+        assert not list((state_dir / "watchlist_requests").glob("*.json"))
+
+
+class TestIndicesRoute:
+    """GET /api/indices — KIS 지수 일봉 캐시(index_history_cache_path SSOT) 직독.
+    마지막 완료 거래일 종가 + 등락률 + date(정직 as-of). 부재/손상 = null + blank_reason."""
+
+    def test_indices_from_cache(self, client, dirs):
+        state_dir, _ = dirs
+        (state_dir / "kospi_index_history.json").write_text(json.dumps({
+            "version": 1, "idx_name": "KOSPI", "provenance": {},
+            "bars": {"20260727": [1.0, 2.0, 0.5, 6000.0], "20260728": [1.0, 2.0, 0.5, 6060.0]},
+        }), encoding="utf-8")
+        body = client.get("/api/indices").json()
+        kospi = body["kospi"]
+        assert kospi["close"] == 6060.0 and kospi["prev_close"] == 6000.0
+        assert kospi["date"] == "2026-07-28"
+        assert abs(kospi["change_pct"] - 1.0) < 1e-9
+        # 코스닥 캐시는 없음 → null + 사유(0 위장 금지)
+        assert body["kosdaq"]["close"] is None and body["kosdaq"]["blank_reason"]
+
+    def test_indices_corrupt_cache_is_honest(self, client, dirs):
+        state_dir, _ = dirs
+        (state_dir / "kospi_index_history.json").write_text("{broken", encoding="utf-8")
+        body = client.get("/api/indices").json()
+        assert body["kospi"]["close"] is None and "손상" in body["kospi"]["blank_reason"]
+
+
+class TestExternalPositionAnnotationRoute:
+    """POST /api/position/annotation — 구 curses Desk `[M]` 입력의 웹 이관판(2026-08-01).
+
+    identity 는 클라이언트 입력이 아니라 표면 스냅샷의 MANUAL_EXTERNAL lane 행에서 취한다(봇 보유·
+    미관측 position 에 주석이 붙는 경로 차단). 저장은 로컬 원장 하나뿐이고 브로커·주문 경로는 없다.
+    """
+
+    _POSITION_ID = "external_pos_0123456789abcdef01234567"
+
+    def _write_lane(self, snapshot_path: Path, *, ownership: str = "MANUAL_EXTERNAL") -> None:
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": [], "book_source": "shadow_book", "blank_reason": None, "error": None,
+            "lanes": {
+                "BOT_SHADOW": {"status": "SUPPORTED", "items": []},
+                "MANUAL_EXTERNAL": {
+                    "status": "LIVE",
+                    "items": [{
+                        "position_id": self._POSITION_ID, "trade_id": self._POSITION_ID,
+                        "symbol": "005930", "ownership": ownership,
+                        "execution_authority": "ADVISORY_ONLY",
+                    }],
+                    "blank_reason": None, "error": None,
+                },
+            },
+        }
+        write_json(snapshot_path, doc)
+
+    def test_save_then_delete_round_trips_through_the_local_ledger(
+        self, client, dirs, snapshot_path,
+    ):
+        state_dir, _ = dirs
+        self._write_lane(snapshot_path)
+
+        saved = client.post("/api/position/annotation", json={
+            "position_id": self._POSITION_ID, "symbol": "005930",
+            "thesis": "실적 개선 유지", "strategy_tag": "MANUAL_SWING",
+            "stop": 60000, "target": "80000", "horizon": "2W",
+        })
+        body = saved.json()
+        ledger = json.loads(
+            (state_dir / "external_position_annotations.json").read_text(encoding="utf-8")
+        )
+        record = ledger["records"][self._POSITION_ID]
+
+        assert saved.status_code == 200 and body["ok"] is True
+        assert body["action"] == "UPSERT"
+        assert body["annotation"]["thesis"] == "실적 개선 유지"
+        assert body["snapshot_refresh"] == "PENDING_PRODUCER"
+        assert record["stop"] == "60000" and record["target"] == "80000"
+        assert "order" not in json.dumps(ledger).lower()
+
+        removed = client.post("/api/position/annotation", json={
+            "position_id": self._POSITION_ID, "symbol": "005930", "delete": True,
+        })
+        after = json.loads(
+            (state_dir / "external_position_annotations.json").read_text(encoding="utf-8")
+        )
+
+        assert removed.status_code == 200 and removed.json()["action"] == "REMOVE"
+        assert after["records"] == {}
+
+    def test_unknown_or_bot_owned_position_is_refused_without_writing(
+        self, client, dirs, snapshot_path,
+    ):
+        state_dir, _ = dirs
+        self._write_lane(snapshot_path, ownership="BOT_SHADOW")
+
+        wrong_lane = client.post("/api/position/annotation", json={
+            "position_id": self._POSITION_ID, "symbol": "005930", "thesis": "봇 보유에 주석",
+        })
+        unknown = client.post("/api/position/annotation", json={
+            "position_id": "external_pos_ffffffffffffffffffffffff", "symbol": "005930",
+            "thesis": "미관측 포지션",
+        })
+
+        # lane 행은 존재하나 ownership 이 BOT_SHADOW → producer 계약이 거절(400).
+        assert wrong_lane.status_code == 400 and "MANUAL_EXTERNAL" in wrong_lane.json()["error"]
+        assert unknown.status_code == 404 and unknown.json()["ok"] is False
+        assert not (state_dir / "external_position_annotations.json").exists()
+
+    def test_missing_identity_or_thesis_is_rejected(self, client, dirs, snapshot_path):
+        state_dir, _ = dirs
+        self._write_lane(snapshot_path)
+
+        no_identity = client.post("/api/position/annotation", json={"thesis": "메모"})
+        no_thesis = client.post("/api/position/annotation", json={
+            "position_id": self._POSITION_ID, "symbol": "005930", "stop": 60000,
+        })
+
+        assert no_identity.status_code == 400
+        assert no_thesis.status_code == 400 and "thesis" in no_thesis.json()["error"]
+        assert not (state_dir / "external_position_annotations.json").exists()
+
+    def test_offline_snapshot_reports_the_reason_instead_of_saving(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post("/api/position/annotation", json={
+            "position_id": self._POSITION_ID, "symbol": "005930", "thesis": "메모",
+        })
+
+        assert res.status_code == 404
+        assert res.json()["error"]
+        assert not (state_dir / "external_position_annotations.json").exists()
+
+
+# ── KP-3d core 적립 원장 (/api/portfolio.core) ─────────────────────────────────────────
+class TestPortfolioCoreBlock:
+    """KP-3d: core 체결 원장·보유 스냅샷·리밸런스 영수증 직독(읽기만·재계산 0).
+
+    화면 계약 3가지를 잠근다: ①core 보유가 드리프트·집중도 **분자에 합류** ②노출 거버너 상태가
+    그대로 투영 ③core 원장을 화면이 **쓰지 않는다**(단일 writer = 러너 집행기).
+    """
+
+    @pytest.fixture
+    def curve_path(self, tmp_path):
+        return tmp_path / "learning" / "equity_curve" / "counterfactual.json"
+
+    def _client(self, dirs, snapshot_path, curve_path):
+        state_dir, log_dir = dirs
+        # KP-5c: 리뷰 카드가 SC-2 스크린 스냅샷을 읽으므로 observe 루트도 **격리**한다 —
+        # 기본값(data/observe)이면 테스트가 실데이터에 의존한다.
+        return TestClient(create_app(
+            state_dir, log_dir,
+            surface_snapshot_path=snapshot_path, equity_curve_path=curve_path,
+            observe_dir=Path(curve_path).parents[2] / "observe",
+        ))
+
+    def _body(self, dirs, snapshot_path, curve_path):
+        return self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+    def _partition(self, dirs) -> Path:
+        _state_dir, log_dir = dirs
+        part = Path(log_dir) / "counterfactual"
+        part.mkdir(parents=True, exist_ok=True)
+        return part
+
+    def _write_core_fill(self, dirs, *, symbol="005930", qty=10, price=1_000.0):
+        from trade.shared.contracts.core_book import (
+            SIDE_BUY,
+            CoreFill,
+            append_core_fill,
+            leg_cost_krw,
+        )
+
+        _state_dir, log_dir = dirs
+        fill = CoreFill(
+            symbol=symbol, side=SIDE_BUY, qty=qty, price_krw=price,
+            cost_krw=leg_cost_krw(SIDE_BUY, qty * price),
+            asof_utc="2026-08-04T05:00:00+00:00", trade_date="2026-08-04",
+            reason="underweight_accumulate_to_target", mode="counterfactual",
+        )
+        append_core_fill(fill, ledger_dir=log_dir)
+        return fill
+
+    def test_no_core_ledger_says_waiting_not_broken(self, dirs, snapshot_path, curve_path):
+        write_json(curve_path, _equity_ledger_doc())
+
+        core = self._body(dirs, snapshot_path, curve_path)["core"]
+
+        assert core["status"] in ("MISSING", "PRESENT")
+        assert core["rows"] == [] and core["error"] is None
+        assert core["blank_reason"] and "체결이 아직 없습니다" in core["blank_reason"]
+        assert core["rebalance"]["available"] is False
+        assert core["rebalance"]["blank_reason"]
+
+    def test_core_holdings_are_projected_from_the_journal_without_writing(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """스냅샷이 없고 저널만 있어도 보유를 보여주되 **파일은 만들지 않는다**(단일 writer 보존)."""
+        from trade.shared.contracts.core_book import CORE_BOOK_MISSING, load_core_book
+
+        _state_dir, log_dir = dirs
+        write_json(curve_path, _equity_ledger_doc())
+        fill = self._write_core_fill(dirs)
+
+        core = self._body(dirs, snapshot_path, curve_path)["core"]
+
+        assert core["status"] == "PRESENT"
+        assert [row["symbol"] for row in core["rows"]] == ["005930"]
+        assert core["rows"][0]["quantity"] == 10
+        assert core["rows"][0]["price_basis"] == "COST"       # 라이브 마크 없음 = 취득가 정직 표기
+        assert core["fill_count"] == 1
+        assert core["recent_fills"][0]["symbol"] == fill.symbol
+        assert any("뒤처져" in note for note in core["notes"])
+        # 화면은 원장에 쓰지 않는다.
+        assert load_core_book(mode="counterfactual", ledger_dir=log_dir).status == CORE_BOOK_MISSING
+
+    def test_core_holdings_join_the_drift_numerator(self, dirs, snapshot_path, curve_path):
+        """core 로 산 만큼은 드리프트에서 '보유'로 잡힌다 — 아니면 같은 종목을 또 사라고 말한다."""
+        from trade.shared.contracts.portfolio_ledger import (
+            PortfolioAdmission,
+            PortfolioTarget,
+            PortfolioTargetSet,
+        )
+
+        # 자본곡선 최신행에 종목별 분해가 없으면 reader 는 book+core 인메모리 산출 단으로 내려간다.
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_core_fill(dirs, symbol="005930", qty=100, price=1_000.0)
+        target_set = PortfolioTargetSet(
+            revision=1, asof_utc="2026-08-03T00:00:00+00:00", mode="counterfactual",
+            targets=(PortfolioTarget(
+                symbol="005930", sleeve="CORE", target_weight_frac=0.04,
+                admission=PortfolioAdmission(
+                    source="COMPANY_ANALYSIS", asof_utc="2026-08-03T00:00:00+00:00",
+                    analysis_revision="rev-1",
+                ),
+                added_date="2026-08-03", reason_codes=("core_accumulation",),
+            ),),
+        )
+        write_json(self._partition(dirs) / "portfolio_targets.json", target_set.to_dict())
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        row = next(r for r in body["drift"]["rows"] if r["symbol"] == "005930")
+
+        assert row["current_frac"] > 0.0
+        assert body["drift"]["holdings_source"] in ("SHADOW_BOOK_INMEMORY", "SURFACE_SNAPSHOT")
+
+    def test_governor_receipt_is_projected_verbatim(self, dirs, snapshot_path, curve_path):
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(self._partition(dirs) / "core_rebalance_status.json", {
+            "schema": "core_rebalance_status.v1",
+            "status": "NO_ACTION",
+            "trade_date": "2026-08-04",
+            "reason": "오늘 집행할 actionable 제안이 없다",
+            "governor": {
+                "multiplier": 0.5, "status": "REDUCED", "partial": True,
+                "drawdown_multiplier": None, "trend_multiplier": 0.5,
+                "unknown_axes": ["equity_drawdown"], "reasons": ["지수 추세 하회"],
+            },
+            "governor_sell_down_pending": "보유 축소는 미구현이다",
+            "skipped": [{"symbol": "000660", "action": "BUY", "reason": "no_live_mark",
+                         "reason_text": "라이브 관측가가 없다", "notional_krw": 1000.0}],
+            "journal_errors": [],
+            "fill_count": 0, "tranche_days": 12,
+            "recorded_at_utc": "2026-08-04T02:00:00+00:00",
+        })
+
+        rebalance = self._body(dirs, snapshot_path, curve_path)["core"]["rebalance"]
+
+        assert rebalance["available"] is True
+        assert rebalance["governor"]["multiplier"] == 0.5
+        assert rebalance["governor"]["unknown_axes"] == ["equity_drawdown"]
+        assert rebalance["skipped"][0]["reason"] == "no_live_mark"
+        assert rebalance["governor_sell_down_pending"]
+
+    def test_corrupt_core_snapshot_is_not_downgraded_to_no_holdings(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        (self._partition(dirs) / "core_book.json").write_text("{corrupt", encoding="utf-8")
+
+        core = self._body(dirs, snapshot_path, curve_path)["core"]
+
+        assert core["status"] == "UNREADABLE"
+        assert core["error"] and "손상" in core["error"]
+
+    def test_corrupt_core_journal_is_unreadable_not_missing(self, dirs, snapshot_path, curve_path):
+        """저널 crash-tail 은 **UNREADABLE** 이다 — "체결 없음"(MISSING)으로 내리면 화면이 "아직 안
+        샀다"고 말하는데 실제로는 원장을 못 읽은 것이다(조용한 강등 금지)."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_core_fill(dirs)
+        path = self._partition(dirs) / "core_fills.jsonl"
+        path.write_text(path.read_text(encoding="utf-8") + '{"schema": "core_f', encoding="utf-8")
+
+        core = self._body(dirs, snapshot_path, curve_path)["core"]
+
+        assert core["status"] == "UNREADABLE"
+        assert core["error"] and "판독 불가" in core["error"]
+
+    def test_reverse_journal_mismatch_is_surfaced_as_loss_suspicion(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """스냅샷 기록 수 > 저널 = 저널 유실 의심. 집행이 멈춰 있으므로 화면도 그 사실을 말해야 한다."""
+        from trade.shared.contracts.core_book import (
+            load_core_fills,
+            rebuild_core_book_from_fills,
+            save_core_book,
+        )
+
+        _state_dir, log_dir = dirs
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_core_fill(dirs)
+        save_core_book(
+            rebuild_core_book_from_fills(
+                load_core_fills(mode="counterfactual", ledger_dir=log_dir).fills,
+                mode="counterfactual",
+            ),
+            ledger_dir=log_dir,
+        )
+        (self._partition(dirs) / "core_fills.jsonl").write_text("", encoding="utf-8")
+
+        core = self._body(dirs, snapshot_path, curve_path)["core"]
+
+        assert core["status"] == "UNREADABLE"
+        assert "저널 유실 의심" in (core["error"] or "")
+
+    def test_bucket_weights_flag_a_satellite_overrun(self, dirs, snapshot_path, curve_path):
+        """실보유 버킷 비중 표시 + satellite 가 계약 상한(50%)을 넘으면 경고 플래그."""
+        doc = _equity_ledger_doc()
+        latest = doc["days"]["2026-08-03"]
+        latest["open_positions_value_krw"] = latest["equity_krw"] * 0.7   # 전부 단타
+        latest["core_read_status"] = "PRESENT"
+        write_json(curve_path, doc)
+
+        buckets = self._body(dirs, snapshot_path, curve_path)["buckets"]
+
+        assert buckets["available"] is True
+        assert buckets["core_pct"] == 0.0
+        assert buckets["satellite_pct"] > buckets["satellite_cap_pct"]
+        assert buckets["satellite_over_cap"] is True
+        assert buckets["cash_pct"] == pytest.approx(30.0, abs=0.01)
+
+    def test_ledger_row_ladder_carries_core_without_recomputing(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """사다리 ①(자본곡선 행 분해)에는 core 가 **이미 합류**해 있다 — 화면이 다시 더하지 않는다."""
+        doc = _equity_ledger_doc()
+        latest = doc["days"]["2026-08-03"]
+        latest["position_weights"] = [["005930", 1_100_000.0, 0.11]]
+        latest["core_positions_value_krw"] = 100_000.0
+        latest["core_cost_basis_krw"] = 100_000.0
+        latest["core_position_count"] = 1
+        latest["core_read_status"] = "PRESENT"
+        write_json(curve_path, doc)
+        self._write_core_fill(dirs, symbol="005930", qty=10, price=10_000.0)
+
+        body = self._body(dirs, snapshot_path, curve_path)
+
+        assert body["drift"]["holdings_source"] == "EQUITY_LEDGER_ROW"
+        assert body["nav"]["core_position_count"] == 1
+        assert body["nav"]["core_positions_value_krw"] == 100_000.0
+        # 집중도 분자 = 원장 분해 그대로(1,100,000) — core 를 한 번 더 더하지 않는다.
+        rows = body["concentration"]["rows"]
+        assert [r["market_value_krw"] for r in rows] == [1_100_000.0]
+
+    def test_nav_identity_holds_with_core_realized(self, dirs, snapshot_path, curve_path):
+        """항등식에 core 실현이 포함된다 — 빠지면 트림이 난 날 원장이 자기모순으로 보인다."""
+        doc = _equity_ledger_doc()
+        latest = doc["days"]["2026-08-03"]
+        latest["core_realized_net_krw"] = 50_000.0
+        latest["equity_krw"] = latest["equity_krw"] + 50_000.0
+        latest["core_read_status"] = "PRESENT"
+        write_json(curve_path, doc)
+
+        nav = self._body(dirs, snapshot_path, curve_path)["nav"]
+
+        assert nav["core_realized_net_krw"] == 50_000.0
+        assert nav["identity_ok"] is True
+
+
+class TestPortfolioReviewAndSeedAdvice:
+    """KP-5c/5d: "편입 근거 대비 현재" 리뷰 카드 + 시드 충전 조언.
+
+    이 카드가 잠그는 계약 4가지: ①한 행이 편입 근거·계획·현재 성과·선별 맥락·계획 익절 계보를
+    한 자리에서 답한다 ②결손은 전부 사유다(마크 없는 수익률·스크린 이탈·기한 없음) ③수익률·순위는
+    **표시**이고 집행 입력이 아니다(리뷰 경로는 아무것도 쓰지 않는다) ④시드 조언은 드리프트 표가
+    이미 낸 언더웨이트와 기존 현금 산식만 쓴다(부족분을 새 산식으로 재정의하지 않는다).
+    """
+
+    @pytest.fixture
+    def curve_path(self, tmp_path):
+        return tmp_path / "learning" / "equity_curve" / "counterfactual.json"
+
+    def _client(self, dirs, snapshot_path, curve_path):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir,
+            surface_snapshot_path=snapshot_path, equity_curve_path=curve_path,
+            observe_dir=self._observe(curve_path),
+        ))
+
+    def _observe(self, curve_path) -> Path:
+        return Path(curve_path).parents[2] / "observe"
+
+    def _body(self, dirs, snapshot_path, curve_path):
+        return self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+    def _partition(self, dirs) -> Path:
+        _state_dir, log_dir = dirs
+        part = Path(log_dir) / "counterfactual"
+        part.mkdir(parents=True, exist_ok=True)
+        return part
+
+    # ------------------------------------------------------------------ 픽스처 writer
+    def _target(
+        self,
+        symbol: str,
+        *,
+        weight: float = 0.04,
+        added_date: str = "2026-08-03",
+        thesis: bool = True,
+        target_price: float = 92_000.0,
+        horizon: int | None = 90,
+        revision: str = "rev-2026-08-03T01:00:00Z",
+    ):
+        from trade.shared.contracts.portfolio_ledger import (
+            DEFAULT_EXIT_ACTION,
+            ExitThesis,
+            PortfolioAdmission,
+            PortfolioTarget,
+        )
+
+        return PortfolioTarget(
+            symbol=symbol, sleeve="CORE", target_weight_frac=weight,
+            admission=PortfolioAdmission(
+                source="COMPANY_ANALYSIS", asof_utc="2026-08-03T01:00:00+00:00",
+                analysis_revision=revision,
+            ),
+            added_date=added_date, reason_codes=("core_accumulation",),
+            exit_thesis=(
+                ExitThesis(
+                    target_price_krw=target_price, target_action=DEFAULT_EXIT_ACTION,
+                    thesis_note="HBM 증설 사이클", invalidation_note="HBM 수주 취소",
+                    review_horizon_days=horizon,
+                ) if thesis else None
+            ),
+        )
+
+    def _write_targets(self, dirs, *targets, revision: int = 4) -> None:
+        from trade.shared.contracts.portfolio_ledger import PortfolioTargetSet
+
+        write_json(
+            self._partition(dirs) / "portfolio_targets.json",
+            PortfolioTargetSet(
+                revision=revision, asof_utc="2026-08-05T02:00:00+00:00",
+                mode="counterfactual", targets=tuple(targets),
+            ).to_dict(),
+        )
+
+    def _write_marks(self, dirs, prices: dict[str, float]) -> None:
+        from trade.shared.paths import marks_path
+
+        state_dir, _log_dir = dirs
+        at = datetime.now(UTC).isoformat()
+        write_json(marks_path(state_dir), {
+            "version": 1,
+            "marks": {symbol: {"price": price, "at": at} for symbol, price in prices.items()},
+        })
+
+    def _write_core_fill(
+        self, dirs, *, symbol: str, qty: int, price: float, side=None,
+        reason: str = "underweight_accumulate_to_target", trade_date: str = "2026-08-04",
+        seq: int = 0,
+    ) -> None:
+        from trade.shared.contracts.core_book import (
+            SIDE_BUY,
+            CoreFill,
+            append_core_fill,
+            leg_cost_krw,
+        )
+
+        _state_dir, log_dir = dirs
+        side = side or SIDE_BUY
+        append_core_fill(
+            CoreFill(
+                symbol=symbol, side=side, qty=qty, price_krw=price,
+                cost_krw=leg_cost_krw(side, qty * price),
+                asof_utc=f"{trade_date}T05:00:00+00:00", trade_date=trade_date,
+                reason=reason, mode="counterfactual",
+                fill_id=f"{trade_date}-{symbol}-{seq}",
+            ),
+            ledger_dir=log_dir,
+        )
+
+    def _write_screen(
+        self, curve_path, *, trading_date: str, ranked: tuple[str, ...], excluded: tuple[str, ...] = (),
+    ):
+        """실 producer(``build_core_screen``)로 만든 스크린 스냅샷 — 손으로 짠 dict 가 아니다.
+
+        ``ranked`` 는 앞에 올수록 점수가 높게 들어가고, ``excluded`` 는 축 값이 하나도 없어 producer 가
+        스스로 랭킹에서 빼는(사유 동반) 종목이다.
+        """
+        from trade.shared.contracts.core_screen import save_core_screen_snapshot
+        from trade.strategy.ranking.core_screen import (
+            CoreScreenParams,
+            ScreenInput,
+            build_core_screen,
+        )
+
+        inputs = [
+            ScreenInput(
+                symbol=symbol, name=f"종목{symbol}", board="KOSPI", sector="반도체",
+                sector_code="1011", market_cap_100m=10_000 - i,
+                earnings_yield=0.10 - 0.01 * i, sales_yield=1.0 - 0.1 * i,
+                book_to_price=1.0 - 0.1 * i, roe_pct=20.0 - i,
+                operating_yield=0.10 - 0.01 * i, momentum_12_7=0.20 - 0.01 * i,
+                median_turnover_krw=5e8, close=10_000.0, close_date=trading_date.replace("-", ""),
+            )
+            for i, symbol in enumerate(ranked)
+        ]
+        inputs += [
+            ScreenInput(
+                symbol=symbol, name=f"종목{symbol}", board="KOSPI", sector="반도체",
+                sector_code="1011", median_turnover_krw=5e8, close=10_000.0,
+                close_date=trading_date.replace("-", ""),
+                blank_reasons=("fundamentals_missing",),
+            )
+            for symbol in excluded
+        ]
+        snapshot = build_core_screen(
+            inputs, market="KR", trading_date=trading_date,
+            generated_at_utc=f"{trading_date}T08:00:00+00:00",
+            price_asof=trading_date.replace("-", ""),
+            momentum_window=("20250721", "20251223"),
+            value_asof=trading_date.replace("-", ""),
+            sector_asof=trading_date.replace("-", ""),
+            # 표본 하한을 낮춘다 — 실운영은 2,400여 종목이라 기본값(30)이 맞지만 픽스처를 그 크기로
+            # 만들면 테스트가 producer 성능 시험이 된다(등수 계약은 표본 수와 무관하다).
+            params=CoreScreenParams(top_n=5, min_sector_group=2, min_market_obs=2),
+        )
+        save_core_screen_snapshot(snapshot, observe_dir=self._observe(curve_path))
+        return snapshot
+
+    # ------------------------------------------------------------------ 결손 정직
+    def test_no_targets_says_review_after_admission_not_an_empty_card(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """편입 전이면 리뷰도 시드 조언도 **사유**를 말한다(빈 카드·0원 금지)."""
+        write_json(curve_path, _equity_ledger_doc())
+
+        body = self._body(dirs, snapshot_path, curve_path)
+
+        review, seed = body["review"], body["seed_advice"]
+        assert review["status"] == "MISSING" and review["rows"] == []
+        assert "편입" in review["blank_reason"]
+        assert seed["status"] == "MISSING" and seed["shortfall_krw"] is None
+        assert "편입 후 산출" in seed["blank_reason"]
+
+    def test_a_corrupt_target_ledger_never_becomes_an_empty_review(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        (self._partition(dirs) / "portfolio_targets.json").write_text("{corrupt", encoding="utf-8")
+
+        body = self._body(dirs, snapshot_path, curve_path)
+
+        assert body["review"]["status"] == "UNREADABLE" and body["review"]["error"]
+        assert body["seed_advice"]["status"] == "UNREADABLE"
+        assert body["seed_advice"]["shortfall_krw"] is None
+
+    def test_missing_screen_snapshot_is_a_reason_not_a_fake_rank(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """스크린을 한 번도 안 돌렸으면 순위를 지어내지 않는다 — 무엇을 돌려야 하는지 말한다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930"))
+
+        review = self._body(dirs, snapshot_path, curve_path)["review"]
+
+        assert review["screen"]["status"] == "UNAVAILABLE"
+        assert "run_core_screen" in review["screen"]["blank_reason"]
+        cell = review["rows"][0]["screen"]
+        assert cell["status"] == "UNAVAILABLE" and cell["rank"] is None and cell["blank_reason"]
+
+    # ------------------------------------------------------------------ 리뷰 행 전 요소
+    def test_a_review_row_answers_admission_plan_performance_and_screen_context(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """한 행 = 편입 시점 + 논지·목표 + 현재 성과 + 선별 맥락 + 계획 익절 계보."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930", added_date="2026-08-03"))
+        self._write_core_fill(dirs, symbol="005930", qty=10, price=80_000.0)
+        self._write_marks(dirs, {"005930": 88_000.0})
+        self._write_screen(curve_path, trading_date="2026-08-03", ranked=("005930", "000660"))
+        self._write_screen(curve_path, trading_date="2026-08-04", ranked=("000660", "005930"))
+
+        review = self._body(dirs, snapshot_path, curve_path)["review"]
+        row = review["rows"][0]
+
+        assert review["status"] == "PRESENT" and row["symbol"] == "005930"
+        # ① 편입 시점·근거
+        assert row["added_date"] == "2026-08-03" and row["held_days"] >= 0
+        assert row["admission"]["analysis_revision"] == "rev-2026-08-03T01:00:00Z"
+        assert row["reason_labels"] == ["코어 장기 모아가기"]
+        # ② 계획
+        assert row["exit_thesis"]["target_price_krw"] == 92_000.0
+        assert row["exit_thesis"]["distance_to_target_pct"] == pytest.approx(4.5454, abs=1e-3)
+        # ③ 현재(core 보유 평가 + 취득 대비 수익률 — 평단 80,000 → 마크 88,000 = +10%)
+        pos = row["position"]
+        assert pos["held"] is True and pos["marked"] is True and pos["quantity"] == 10
+        assert pos["price_basis"] == "MARK"
+        assert pos["return_pct"] == pytest.approx(10.0, abs=0.2)
+        assert pos["return_blank_reason"] is None
+        # ④ 선별 맥락: 편입일 1위 → 최신 2위(하락)
+        screen = row["screen"]
+        assert screen["status"] == "RANKED" and screen["rank"] == 2 and screen["total"] == 2
+        assert screen["admitted_rank"] == 1 and screen["admitted_trading_date"] == "2026-08-03"
+        assert screen["rank_delta"] == -1 and screen["direction"] == "DOWN"
+        assert screen["same_snapshot"] is False
+        # ⑤ 계획 익절 계보는 아직 없다(매수만 있었다)
+        assert row["thesis_fills"] == [] and row["thesis_fill_count"] == 0
+        # 표시/집행 경계 문구는 payload 가 소유한다(화면 하드코딩 금지)
+        assert "기계 매도는 계획" in review["display_only_note"]
+
+    def test_a_holding_without_a_fresh_mark_states_the_reason_instead_of_zero_percent(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """마크가 없으면 취득가 평가라 수익률이 구조적으로 0% 다 — 값 대신 사유를 낸다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930"))
+        self._write_core_fill(dirs, symbol="005930", qty=10, price=80_000.0)
+
+        row = self._body(dirs, snapshot_path, curve_path)["review"]["rows"][0]
+
+        pos = row["position"]
+        assert pos["held"] is True and pos["marked"] is False
+        assert pos["price_basis"] == "COST" and pos["return_pct"] is None
+        assert "0%" in pos["return_blank_reason"]
+
+    def test_a_target_with_no_core_holding_says_why_it_is_zero_shares(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930"))
+
+        pos = self._body(dirs, snapshot_path, curve_path)["review"]["rows"][0]["position"]
+
+        assert pos["held"] is False and pos["return_pct"] is None
+        assert "적립" in pos["blank_reason"] and "계획 익절" in pos["blank_reason"]
+
+    def test_a_broken_core_ledger_is_unknown_holding_not_zero_shares(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """core 원장 손상은 "안 샀다"가 아니다 — 보유 미상(held=None)으로 말한다(§D 강등 금지)."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930"))
+        (self._partition(dirs) / "core_fills.jsonl").write_text("{broken\n", encoding="utf-8")
+
+        review = self._body(dirs, snapshot_path, curve_path)["review"]
+        pos = review["rows"][0]["position"]
+
+        assert pos["held"] is None and pos["quantity"] is None
+        assert "0주가 아니라" in pos["blank_reason"]
+        assert review["core_blank_reason"]
+
+    def test_an_overdue_review_horizon_is_flagged_with_elapsed_days(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """재평가 기한 경과는 **며칠 지났는지**까지 말한다(§KP ④ 재구성 분기의 알람)."""
+        write_json(curve_path, _equity_ledger_doc())
+        added = (datetime.now(UTC).date() - timedelta(days=100)).isoformat()
+        self._write_targets(dirs, self._target("005930", added_date=added, horizon=90))
+
+        review = self._body(dirs, snapshot_path, curve_path)["review"]
+        due = review["rows"][0]["review_due"]
+
+        assert due["status"] == "OVERDUE" and due["overdue_days"] >= 9
+        assert "재평가 기한 경과" in due["note"]
+        assert review["overdue_count"] == 1
+
+    def test_a_plan_without_a_horizon_is_unknown_not_on_time(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930", horizon=None))
+
+        due = self._body(dirs, snapshot_path, curve_path)["review"]["rows"][0]["review_due"]
+
+        assert due["status"] == "UNKNOWN" and due["due_date"] is None
+        assert due["overdue_days"] is None and due["days_remaining"] is None
+
+    def test_a_symbol_dropped_from_the_screen_is_shown_with_its_exclusion_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """스크린 이탈은 기회비용 축의 신호다 — 왜 빠졌는지까지 말해야 순위 하락과 구분된다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930"))
+        self._write_screen(
+            curve_path, trading_date="2026-08-04", ranked=("000660", "035720"),
+            excluded=("005930",),
+        )
+
+        review = self._body(dirs, snapshot_path, curve_path)["review"]
+        cell = review["rows"][0]["screen"]
+
+        assert cell["status"] == "DROPPED" and cell["rank"] is None
+        assert cell["exclusion_reasons"] and "스크린 이탈" in cell["blank_reason"]
+        assert review["dropped_count"] == 1
+
+    def test_a_missing_admission_day_snapshot_blocks_comparison_with_a_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930", added_date="2026-07-01"))
+        self._write_screen(curve_path, trading_date="2026-08-04", ranked=("005930", "000660"))
+
+        cell = self._body(dirs, snapshot_path, curve_path)["review"]["rows"][0]["screen"]
+
+        assert cell["status"] == "RANKED" and cell["rank"] == 1
+        assert cell["admitted_rank"] is None and cell["rank_delta"] is None
+        assert "2026-07-01" in cell["admitted_blank_reason"]
+
+    def test_the_same_snapshot_is_not_dressed_up_as_a_rank_move(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """편입 당일이면 비교 대상이 자기 자신이다 — 화살표를 만들지 않는다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930", added_date="2026-08-04"))
+        self._write_screen(curve_path, trading_date="2026-08-04", ranked=("005930", "000660"))
+
+        cell = self._body(dirs, snapshot_path, curve_path)["review"]["rows"][0]["screen"]
+
+        assert cell["same_snapshot"] is True
+        assert cell["rank"] == cell["admitted_rank"] == 1 and cell["rank_delta"] == 0
+
+    def test_plan_exit_fills_are_traced_per_symbol(self, dirs, snapshot_path, curve_path):
+        """계획 익절 계보 = core 저널의 ``thesis_target_reached`` 매도만(적립 트림과 다른 축)."""
+        from trade.shared.contracts.core_book import SIDE_SELL
+
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930"))
+        self._write_core_fill(dirs, symbol="005930", qty=10, price=80_000.0)
+        self._write_core_fill(
+            dirs, symbol="005930", qty=5, price=92_000.0, side=SIDE_SELL,
+            reason="thesis_target_reached", trade_date="2026-08-05",
+        )
+
+        review = self._body(dirs, snapshot_path, curve_path)["review"]
+        row = review["rows"][0]
+
+        assert row["thesis_fill_count"] == 1 and len(row["thesis_fills"]) == 1
+        assert row["thesis_fills"][0]["qty"] == 5
+        assert row["thesis_fills"][0]["reason"] == "thesis_target_reached"
+        assert review["thesis_fill_count"] == 1
+
+    def test_the_review_card_writes_nothing(self, dirs, snapshot_path, curve_path):
+        """리뷰·시드 조언은 읽기 전용이다 — 원장·스크린 바이트가 그대로여야 한다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930"))
+        self._write_core_fill(dirs, symbol="005930", qty=10, price=80_000.0)
+        self._write_screen(curve_path, trading_date="2026-08-04", ranked=("005930", "000660"))
+        part = self._partition(dirs)
+        watched = [
+            curve_path, part / "portfolio_targets.json", part / "core_fills.jsonl",
+            self._observe(curve_path) / "core_screen" / "KR_2026-08-04.json",
+        ]
+        before = {path: path.read_bytes() for path in watched}
+
+        body = self._body(dirs, snapshot_path, curve_path)
+
+        assert body["review"]["status"] == "PRESENT"
+        assert {path: path.read_bytes() for path in watched} == before
+
+    # ------------------------------------------------------------------ KP-5d 시드 충전 조언
+    def test_seed_advice_recommends_a_top_up_when_cash_cannot_fill_the_targets(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """부족분 = 언더웨이트 총액 - 현금. 자본 1,000만 · 목표 밖 보유 950만 → 현금 50만뿐."""
+        doc = _equity_ledger_doc()
+        latest = doc["days"]["2026-08-03"]
+        # 목표 없는 종목이 자본을 거의 다 물고 있는 상태(현금 = 자본 - 보유 = 50만).
+        latest["position_weights"] = [["035720", 9_500_000.0, 0.95]]
+        latest["open_positions_value_krw"] = 9_500_000.0
+        latest["cost_basis_krw"] = 9_400_000.0
+        write_json(curve_path, doc)
+        self._write_targets(
+            dirs,
+            self._target("005930", weight=0.10),
+            self._target("000660", weight=0.10),
+        )
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        seed, drift = body["seed_advice"], body["drift"]
+
+        # 목표 20% = 200만(둘 다 미보유) · 현금 = 1,000만 - 950만 = 50만 → 부족분 150만
+        assert seed["status"] == "PRESENT" and drift["equity_krw"] == 10_000_000.0
+        assert seed["underweight_total_krw"] == pytest.approx(2_000_000.0, abs=1.0)
+        assert seed["underweight_symbol_count"] == 2
+        assert seed["cash_krw"] == pytest.approx(500_000.0, abs=1.0)
+        assert seed["shortfall_krw"] == pytest.approx(1_500_000.0, abs=1.0)
+        assert seed["recommendation"] == "TOP_UP" and "시드 충전 권고" in seed["headline"]
+        assert "다 채우려면" in seed["tranche_note"]
+
+    def test_seed_advice_says_no_top_up_is_needed_when_cash_covers_the_gap(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._write_targets(dirs, self._target("005930", weight=0.04))
+
+        seed = self._body(dirs, snapshot_path, curve_path)["seed_advice"]
+
+        # 목표 4% = 40만 · 보유 0 · 현금 = 자본 - 보유평가 → 충분
+        assert seed["recommendation"] == "SUFFICIENT" and seed["shortfall_krw"] == 0.0
+        assert "충전이 필요하지 않습니다" in seed["headline"]
+
+    def test_seed_advice_reuses_the_drift_rows_not_a_second_formula(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """언더웨이트는 드리프트 표가 낸 행에서만 나온다 — 목표 없는 보유는 분모에 끼지 않는다."""
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(
+            self._partition(dirs) / "shadow_book.json",
+            _book_doc(("035720", 50_000.0, 4, 60_000.0), realized=-100_000.0),
+        )
+        self._write_targets(dirs, self._target("005930", weight=0.10))
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        seed = body["seed_advice"]
+        rows = {r["symbol"]: r for r in body["drift"]["rows"]}
+
+        assert rows["035720"]["status"] == "UNTARGETED"     # 목표 없는 보유
+        # 목표 10% 하나만 언더웨이트로 센다(UNTARGETED 는 target_frac=0 이라 기여 0).
+        # 분모는 드리프트가 쓴 **그 자본**이다 — 카드가 자기 자본을 다시 만들지 않는다.
+        assert seed["underweight_symbol_count"] == 1
+        assert seed["equity_krw"] == body["drift"]["equity_krw"]
+        assert seed["underweight_total_krw"] == pytest.approx(
+            0.10 * body["drift"]["equity_krw"], abs=1.0
+        )
+
+    # ------------------------------------------------------------------ 영수증 thesis_fills 배선
+    def test_the_receipt_plan_exit_fills_reach_the_screen(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """KP-5b 영수증이 쓰는 ``thesis_fills`` 를 화면이 읽는다(생산자만 있고 소비자 0 금지)."""
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(self._partition(dirs) / "core_rebalance_status.json", {
+            "schema": "core_rebalance_status.v1", "status": "EXECUTED",
+            "trade_date": "2026-08-05", "fills": [], "fill_count": 2,
+            "thesis_fills": [{
+                "symbol": "005930", "side": "SELL", "qty": 5, "price_krw": 92_000.0,
+                "cost_krw": 1_000.0, "trade_date": "2026-08-05",
+                "reason": "thesis_target_reached", "target_frac": 0.04, "proposed_frac": 0.02,
+                "note": "thesis 도달 익절(절반 축소)",
+            }],
+            "thesis_fill_count": 1,
+            "skipped": [], "journal_errors": [], "recorded_at_utc": "2026-08-05T05:00:00+00:00",
+        })
+
+        rebalance = self._body(dirs, snapshot_path, curve_path)["core"]["rebalance"]
+
+        assert rebalance["available"] is True and rebalance["thesis_fill_count"] == 1
+        assert rebalance["thesis_fills"][0]["symbol"] == "005930"
+        assert rebalance["thesis_fills"][0]["qty"] == 5
+
+    def test_an_old_receipt_without_plan_exit_fields_is_not_reported_as_zero(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """KP-5b 이전 영수증에는 그 필드가 없다 — 없음(None)과 0건을 구분한다."""
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(self._partition(dirs) / "core_rebalance_status.json", {
+            "schema": "core_rebalance_status.v1", "status": "NO_ACTION",
+            "trade_date": "2026-08-04", "fills": [], "fill_count": 0,
+            "skipped": [], "journal_errors": [], "recorded_at_utc": "2026-08-04T05:00:00+00:00",
+        })
+
+        rebalance = self._body(dirs, snapshot_path, curve_path)["core"]["rebalance"]
+
+        assert rebalance["thesis_fills"] == [] and rebalance["thesis_fill_count"] is None
+
+
+class TestCoreScreenRoute:
+    """SC-2: 장기 편입 후보 스크린 + forward 판정 투영(read-only·결손 정직·편입 경로 아님)."""
+
+    def _client(self, dirs, tmp_path):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir,
+            observe_dir=tmp_path / "observe", learning_dir=tmp_path / "learning",
+        ))
+
+    def _snapshot(self, tmp_path, *, trading_date="2026-08-03"):
+        from trade.shared.contracts.core_screen import save_core_screen_snapshot
+        from trade.strategy.ranking.core_screen import (
+            CoreScreenParams,
+            ScreenInput,
+            build_core_screen,
+        )
+
+        inputs = [
+            ScreenInput(
+                symbol=f"{i:06d}", name=f"종목{i}", board="KOSPI", sector="유통",
+                sector_code="1011", market_cap_100m=1_000 + i,
+                earnings_yield=0.01 * (30 - i), sales_yield=0.1 * (30 - i),
+                book_to_price=0.1 * (30 - i), roe_pct=1.0 * (30 - i),
+                operating_yield=0.01 * (30 - i), momentum_12_7=0.01 * (30 - i),
+                median_turnover_krw=5e8, close=10_000.0, close_date="20260803",
+            )
+            for i in range(30)
+        ]
+        snapshot = build_core_screen(
+            inputs, market="KR", trading_date=trading_date,
+            generated_at_utc="2026-08-04T05:00:00+00:00", price_asof="20260803",
+            momentum_window=("20250721", "20251223"),
+            value_asof="20260804", sector_asof="20260804",
+            params=CoreScreenParams(top_n=5),
+        )
+        save_core_screen_snapshot(snapshot, observe_dir=tmp_path / "observe")
+        return snapshot
+
+    def test_missing_snapshot_is_honest_blank_not_empty_table(self, dirs, tmp_path):
+        body = self._client(dirs, tmp_path).get("/api/core_screen").json()
+
+        assert body["available"] is False and body["status"] == "MISSING"
+        assert "run_core_screen" in body["blank_reason"]
+        assert body["rows"] == []
+        assert body["forward"]["available"] is False
+
+    def test_corrupt_snapshot_is_unreadable_not_missing(self, dirs, tmp_path):
+        target = tmp_path / "observe" / "core_screen" / "KR_2026-08-03.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{broken", encoding="utf-8")
+
+        body = self._client(dirs, tmp_path).get("/api/core_screen").json()
+
+        assert body["status"] == "UNREADABLE"
+        assert body["blank_reason"]
+
+    def test_latest_snapshot_projects_top_rows_with_axis_decomposition(self, dirs, tmp_path):
+        snapshot = self._snapshot(tmp_path)
+
+        body = self._client(dirs, tmp_path).get("/api/core_screen").json()
+
+        assert body["available"] is True
+        assert body["trading_date"] == snapshot.trading_date
+        assert body["ranked_count"] == snapshot.ranked_count
+        assert body["universe_count"] == 30
+        assert len(body["rows"]) == 20  # display 상한(스냅샷은 전 종목 보관)
+        first = body["rows"][0]
+        assert first["rank"] == 1 and first["symbol"] == snapshot.rows[0].symbol
+        assert set(first["family_scores"]) == {"value", "quality_proxy", "momentum"}
+        assert first["axis_percentiles"]["earnings_yield"] is not None
+        assert first["axis_values"]["earnings_yield"] is not None
+        assert first["percentile_basis"] == "SECTOR"
+        assert body["design_weight_covered"] == pytest.approx(0.90)
+        assert body["missing_design_axes"]
+
+    def test_multiple_dates_render_the_latest(self, dirs, tmp_path):
+        self._snapshot(tmp_path, trading_date="2026-07-30")
+        self._snapshot(tmp_path, trading_date="2026-08-03")
+
+        body = self._client(dirs, tmp_path).get("/api/core_screen").json()
+
+        assert body["trading_date"] == "2026-08-03"
+
+    def test_pending_forward_horizons_stay_visible_with_reasons(self, dirs, tmp_path):
+        from trade.learn.measurement.core_screen_forward import (
+            build_forward_report,
+            save_forward_report,
+        )
+
+        snapshot = self._snapshot(tmp_path)
+        report = build_forward_report(
+            [snapshot], calendar=["20260803"], price_lookup=lambda *a: (),
+            generated_at_utc="2026-08-04T05:00:00+00:00", horizons=(5, 21),
+        )
+        save_forward_report(report, learning_dir=tmp_path / "learning")
+
+        forward = self._client(dirs, tmp_path).get("/api/core_screen").json()["forward"]
+
+        assert forward["available"] is True
+        assert [h["horizon_days"] for h in forward["horizons"]] == [5, 21]
+        assert all(h["measured"] is False for h in forward["horizons"])
+        assert all("미도래" in h["pending_reason"] for h in forward["horizons"])
+
+    def test_route_is_read_only(self, dirs, tmp_path):
+        assert self._client(dirs, tmp_path).post("/api/core_screen").status_code == 405
+
+    def _forward_doc(self, tmp_path, evaluations):
+        """판정 진행도 전용 fixture — 측정 완료 리포트를 파일 형상 그대로 놓는다.
+
+        실제 MEASURED 리포트를 만들려면 21거래일 캘린더 + 종목별 가격 lookup 이 필요하다.
+        여기서 재려는 것은 **월 환산 카운트 규칙** 하나이므로, producer 가 쓰는 스키마를 그대로
+        놓고 reader 의 셈만 고정한다(계약 키가 바뀌면 이 테스트가 먼저 깨진다)."""
+        from trade.learn.measurement.core_screen_forward import CORE_SCREEN_FORWARD_SCHEMA
+        from trade.shared.paths import core_screen_forward_path
+
+        path = core_screen_forward_path(tmp_path / "learning")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {
+            "schema": CORE_SCREEN_FORWARD_SCHEMA, "market": "KR",
+            "generated_at_utc": "2026-08-04T05:00:00+00:00",
+            "horizons": [5, 21, 63], "control_size": 50, "calendar_last_date": "20260803",
+            "screen_count": len(evaluations), "measured_cell_count": 0,
+            "evaluations": evaluations,
+        })
+        return path
+
+    def _evaluation(self, screen_date, *, status="MEASURED", rank_ic=0.03, layer="L1"):
+        return {
+            "market": "KR", "screen_date": screen_date,
+            "entry_date": screen_date.replace("-", ""),
+            "cross_section_size": 2289, "ineligible_count": 0, "deep_cross_section_size": 0,
+            "top_symbols": [], "control_symbols": [], "blank_reason": "",
+            "horizons": [{
+                "horizon_days": 21, "status": status, "exit_date": "", "pending_reason": "",
+                "cross_sections": ([] if rank_ic is None else [{
+                    "basis": "NEXT_OPEN_TO_CLOSE", "score_layer": layer, "rank_ic": rank_ic, "n": 2289,
+                }]),
+                "cells": [], "spreads": {},
+            }],
+        }
+
+    def test_forward_progress_counts_months_not_screen_days(self, dirs, tmp_path):
+        """SC-5 D: 진행도 분자 = **월 환산 독립관측**이지 등재일 수가 아니다.
+
+        §SC-2 판정 계약 2항: "겹치는 21일 창은 서로 독립이 아니므로 월 1개 관측으로 환산해 센다."
+        같은 달에 세 번 돌린 스크린을 3으로 세면 축적이 3배로 과대 보고된다."""
+        self._snapshot(tmp_path)
+        self._forward_doc(tmp_path, [
+            self._evaluation("2026-06-01"),
+            self._evaluation("2026-06-15"),
+            self._evaluation("2026-07-01"),
+        ])
+
+        forward = self._client(dirs, tmp_path).get("/api/core_screen").json()["forward"]
+
+        assert forward["screen_count"] == 3
+        assert forward["observed_monthly_observations"] == 2
+        assert forward["observed_months"] == ["2026-06", "2026-07"]
+        assert forward["required_monthly_observations"] == 12
+
+    def test_forward_progress_excludes_pending_and_ic_less_horizons(self, dirs, tmp_path):
+        """미도래(PENDING)와 "측정은 됐으나 primary IC 가 비어 있는" 달은 진행도로 세지 않는다.
+
+        세면 표본 없는 달까지 축적으로 계산돼 "곧 판정 가능"이라는 거짓 진도가 나온다."""
+        self._snapshot(tmp_path)
+        self._forward_doc(tmp_path, [
+            self._evaluation("2026-06-01", status="PENDING"),
+            self._evaluation("2026-07-01", rank_ic=None),
+            self._evaluation("2026-08-01", layer="L2"),      # 2층은 primary 가 아니다
+            self._evaluation("2026-09-01"),
+        ])
+
+        forward = self._client(dirs, tmp_path).get("/api/core_screen").json()["forward"]
+
+        assert forward["observed_months"] == ["2026-09"]
+        assert forward["observed_monthly_observations"] == 1
+
+    def test_forward_progress_is_zero_on_the_real_pending_shape(self, dirs, tmp_path):
+        """스크린을 막 시작한 상태(전 지평 PENDING)의 진행도는 0 — 등재일 1개를 관측으로 세지 않는다."""
+        from trade.learn.measurement.core_screen_forward import (
+            build_forward_report,
+            save_forward_report,
+        )
+
+        snapshot = self._snapshot(tmp_path)
+        save_forward_report(
+            build_forward_report(
+                [snapshot], calendar=["20260803"], price_lookup=lambda *a: (),
+                generated_at_utc="2026-08-04T05:00:00+00:00", horizons=(5, 21),
+            ),
+            learning_dir=tmp_path / "learning",
+        )
+
+        forward = self._client(dirs, tmp_path).get("/api/core_screen").json()["forward"]
+
+        assert forward["screen_count"] == 1
+        assert forward["observed_monthly_observations"] == 0
+        assert forward["observed_months"] == []
+
+    def test_route_exposes_vintage_effective_exposure_and_flags(self, dirs, tmp_path):
+        """검수 F3/F7/F8/F21: 화면이 재무 vintage·실효 노출·의심 태그를 읽을 수 있어야 한다."""
+        self._snapshot(tmp_path)
+
+        body = self._client(dirs, tmp_path).get("/api/core_screen").json()
+
+        assert body["effective_axis_exposure"]["price_yield"] == pytest.approx(0.5833, abs=1e-3)
+        assert body["fiscal_vintage_summary"]
+        assert body["fiscal_vintage_summary"][0]["share_pct"] == 100.0
+        first = body["rows"][0]
+        assert "fiscal_period_end" in first and "months_accumulated" in first
+        assert isinstance(first["flags"], list)
+
+    def test_forward_projection_marks_the_primary_horizon_and_cross_section(
+        self, dirs, tmp_path,
+    ):
+        """검수 F15/F16: 화면 헤드라인이 계약의 primary(+21일·익일시가·전 단면 IC)를 가리킨다."""
+        from trade.learn.measurement.core_screen_forward import (
+            build_forward_report,
+            save_forward_report,
+        )
+
+        snapshot = self._snapshot(tmp_path)
+        report = build_forward_report(
+            [snapshot], calendar=["20260803"], price_lookup=lambda *a: (),
+            generated_at_utc="2026-08-04T05:00:00+00:00", horizons=(5, 21),
+        )
+        save_forward_report(report, learning_dir=tmp_path / "learning")
+
+        forward = self._client(dirs, tmp_path).get("/api/core_screen").json()["forward"]
+
+        assert forward["primary_horizon_days"] == 21
+        assert forward["primary_basis"] == "NEXT_OPEN_TO_CLOSE"
+        assert forward["required_monthly_observations"] == 12
+        primary = [h for h in forward["horizons"] if h["is_primary"]]
+        assert len(primary) == 1 and primary[0]["horizon_days"] == 21
+        assert "cross_section_next_open" in primary[0]
+
+    # ── SC-3: 2층(DART 정본 재무) 병합 ────────────────────────────────────────
+    def _deep(self, tmp_path, snapshot, *, count=5, trading_date=None):
+        """1층 상위 N 을 2층으로 다시 잰 스냅샷 — 순위를 **뒤집어** 병합이 실제로 먹는지 본다."""
+        from trade.shared.contracts.core_screen_deep import (
+            DEEP_ALL_AXES,
+            DEEP_ALL_FAMILIES,
+            DEEP_FLAG_ANNUALIZATION_CORRECTED,
+            TRIGGER_CREATED,
+            CoreScreenDeepRow,
+            CoreScreenDeepSnapshot,
+            DeepAnalysisTrigger,
+            DeepFinancialProvenance,
+            save_core_screen_deep_snapshot,
+        )
+
+        symbols = [row.symbol for row in snapshot.rows[:count]]
+        rows = tuple(
+            CoreScreenDeepRow(
+                symbol=symbol, name=f"종목{symbol}", board="KOSPI", sector="유통",
+                sector_code="1011",
+                composite_score=float(60 + index),   # 1층과 정반대 순서(중위권으로 강등)
+                family_scores=dict.fromkeys(DEEP_ALL_FAMILIES, 50.0),
+                axis_percentiles=dict.fromkeys(DEEP_ALL_AXES, 50.0),
+                axis_values=dict.fromkeys(DEEP_ALL_AXES, 0.1),
+                axis_basis=dict.fromkeys(DEEP_ALL_AXES, "L1_SECTOR"),
+                axis_population=dict.fromkeys(DEEP_ALL_AXES, 30),
+                provenance=DeepFinancialProvenance(
+                    statement_scope="CFS", ttm_method="YTD(2026 11013, 3M) + FY2025 - prior YTD(3M)",
+                    latest_receipt_no="20260515000001", annual_fiscal_year=2025,
+                ),
+                layer1_score=snapshot.rows[index].composite_score,
+                layer1_rank=index + 1,
+                layer1_earnings_yield=2.7, layer1_book_to_price=16.9,
+                controlling_interest_ratio=0.18,
+                flags=(DEEP_FLAG_ANNUALIZATION_CORRECTED,),
+            )
+            for index, symbol in enumerate(symbols)
+        )
+        deep = CoreScreenDeepSnapshot(
+            market="KR", trading_date=trading_date or snapshot.trading_date,
+            generated_at_utc="2026-08-04T06:00:00+00:00", price_asof=snapshot.price_asof,
+            layer1_trading_date=snapshot.trading_date,
+            weights=dict.fromkeys(DEEP_ALL_FAMILIES, 0.25),
+            requested_symbols=tuple(symbols),
+            rows=tuple(sorted(rows, key=lambda r: -r.composite_score)),
+            triggers=(
+                DeepAnalysisTrigger(
+                    symbol=symbols[0], name="종목", state=TRIGGER_CREATED,
+                    reason="durable_analysis_missing", request_id="analyze-1",
+                ),
+            ),
+            budget_calls_used=30, budget_call_cap=100,
+        )
+        save_core_screen_deep_snapshot(deep, observe_dir=tmp_path / "observe")
+        return deep
+
+    def test_deep_layer_merges_and_reorders_rows_with_both_scores_visible(self, dirs, tmp_path):
+        """정본 점수가 있으면 그것으로 다시 세운다 — 1층 순위는 행에 남아 신구가 병기된다."""
+        snapshot = self._snapshot(tmp_path)
+        deep = self._deep(tmp_path, snapshot)
+
+        body = self._client(dirs, tmp_path).get("/api/core_screen").json()
+
+        assert body["deep"]["available"] is True
+        assert body["deep"]["ranked_count"] == deep.ranked_count
+        assert body["deep"]["design_weight_covered"] == pytest.approx(1.0)
+        layers = {row["score_layer"] for row in body["rows"]}
+        assert layers == {"L1", "L2"}
+        # 1층 1위(2층 점수 최하)는 표 상단에서 밀려난다.
+        top_symbols = [row["symbol"] for row in body["rows"][:5]]
+        assert snapshot.rows[0].symbol not in top_symbols
+        merged = {row["symbol"]: row for row in body["rows"]}
+        moved = merged[snapshot.rows[0].symbol]
+        assert moved["score_layer"] == "L2"
+        assert moved["deep"]["layer1_rank"] == 1
+        assert moved["deep"]["layer1_earnings_yield"] == pytest.approx(2.7)
+        assert moved["deep"]["provenance"]["ttm_method"].startswith("YTD(")
+        assert moved["effective_score"] == pytest.approx(moved["deep"]["composite_score"])
+
+    def test_deep_layer_from_another_trading_date_is_not_merged(self, dirs, tmp_path):
+        """어긋난 날짜의 2층을 얹으면 어제 재무로 오늘 순위를 바꾸게 된다 — 사유를 내고 1층만 쓴다."""
+        snapshot = self._snapshot(tmp_path)
+        self._deep(tmp_path, snapshot, trading_date="2026-07-30")
+
+        body = self._client(dirs, tmp_path).get("/api/core_screen").json()
+
+        assert body["deep"]["available"] is False
+        assert "병합하지 않았" in body["deep"]["blank_reason"]
+        assert {row["score_layer"] for row in body["rows"]} == {"L1"}
+        assert body["rows"][0]["symbol"] == snapshot.rows[0].symbol
+
+    def test_missing_deep_layer_is_honest_not_silent(self, dirs, tmp_path):
+        self._snapshot(tmp_path)
+
+        body = self._client(dirs, tmp_path).get("/api/core_screen").json()
+
+        assert body["deep"]["available"] is False
+        assert "run_core_screen_deep" in body["deep"]["blank_reason"]
+        assert all(row["deep"] is None for row in body["rows"])
+
+    def test_auto_analysis_triggers_are_surfaced_with_reasons(self, dirs, tmp_path):
+        snapshot = self._snapshot(tmp_path)
+        self._deep(tmp_path, snapshot)
+
+        deep = self._client(dirs, tmp_path).get("/api/core_screen").json()["deep"]
+
+        assert deep["triggered_count"] == 1
+        assert deep["triggers"][0]["state"] == "CREATED"
+        assert deep["triggers"][0]["reason"] == "durable_analysis_missing"
+
+
+class TestUniverseSearchAndAnalyzeMarket:
+    """SU-1 미장 경로 개방 — 검색이 KR+US 마스터를 합류하고, 분석 요청이 시장을 실어 보낸다.
+
+    두 마스터 다 **디스크 캐시 직독**이다(대시보드는 keyless·무네트워크). 미장 마스터의 producer 는
+    분석 워커(``refresh_us_universe_master``)이고, 여기서는 그 산출 형상만 고정한다.
+    """
+
+    def _us_master(self, state_dir):
+        write_json(state_dir / "us_universe_master.json", {
+            "schema_version": "us_universe_master.v1",
+            "source": "nasdaqtrader_symbol_directory",
+            "source_date": "20260805",
+            "fetched_at_utc": "2026-08-05T09:00:00+00:00",
+            "counts": {"kept": 2},
+            "symbols": [
+                {
+                    "symbol": "AAPL", "name": "Apple Inc. - Common Stock",
+                    "name_ko": "애플", "name_en": "APPLE INC", "exchange": "NASDAQ",
+                },
+                {"symbol": "BRK.A", "name": "Berkshire Hathaway Class A", "exchange": "NYSE"},
+            ],
+        })
+
+    def _kr_master(self, state_dir):
+        write_json(state_dir / "kis_sector_master.json", {
+            "markets": {"KOSPI": {"005930": ["삼성전자", "013"]}},
+        })
+
+    def test_search_merges_both_markets_and_labels_each_row(self, client, dirs):
+        state_dir, _ = dirs
+        self._kr_master(state_dir)
+        self._us_master(state_dir)
+
+        body = client.get("/api/universe/search", params={"q": "AAPL"}).json()
+        rows = body["results"]
+        assert [row["code"] for row in rows] == ["AAPL"]
+        assert rows[0]["analysis_market"] == "US"
+        assert rows[0]["market"] == "NASDAQ"
+        assert body["universe_count"] == 3  # KR 1 + US 2
+
+        kr = client.get("/api/universe/search", params={"q": "005930"}).json()["results"]
+        assert kr[0]["analysis_market"] == "KR" and kr[0]["market"] == "KOSPI"
+
+    def test_us_ticker_search_is_case_insensitive(self, client, dirs):
+        state_dir, _ = dirs
+        self._us_master(state_dir)
+
+        rows = client.get("/api/universe/search", params={"q": "aapl"}).json()["results"]
+        assert [row["code"] for row in rows] == ["AAPL"]
+
+    def test_us_korean_and_english_names_search_the_same_stock(self, client, dirs):
+        state_dir, _ = dirs
+        self._us_master(state_dir)
+
+        for query in ("애플", "Apple", "APPLE INC"):
+            rows = client.get("/api/universe/search", params={"q": query}).json()["results"]
+            assert [row["code"] for row in rows] == ["AAPL"]
+            assert rows[0]["name"] == "애플"
+            assert rows[0]["name_en"] == "APPLE INC"
+
+    def test_missing_us_master_names_the_reason_and_keeps_kr_search(self, client, dirs):
+        state_dir, _ = dirs
+        self._kr_master(state_dir)
+
+        body = client.get("/api/universe/search", params={"q": "AAPL"}).json()
+        assert body["results"] == []
+        assert "us_universe_master.json" in body["blank_reason"]
+        kr = client.get("/api/universe/search", params={"q": "삼성"}).json()["results"]
+        assert [row["code"] for row in kr] == ["005930"]
+
+    def test_analyze_request_carries_the_market_into_the_job(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post(
+            "/api/stock/analyze", json={"symbol": "aapl", "name": "Apple", "market": "US"},
+        )
+        body = res.json()
+        assert res.status_code == 200 and body["ok"] is True
+        assert body["market"] == "US" and body["symbol"] == "AAPL"
+        jobs = list((state_dir / "analysis_jobs").glob("*.json"))
+        assert len(jobs) == 1
+        payload = json.loads(jobs[0].read_text(encoding="utf-8"))
+        assert payload["market"] == "US" and payload["symbol"] == "AAPL"
+
+    def test_analyze_request_defaults_to_kr(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post("/api/stock/analyze", json={"symbol": "005930", "name": "삼성전자"})
+        assert res.json()["market"] == "KR"
+        payload = json.loads(
+            next((state_dir / "analysis_jobs").glob("*.json")).read_text(encoding="utf-8")
+        )
+        assert payload["market"] == "KR"
+
+    def test_market_symbol_mismatch_is_refused_with_the_contract_reason(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post("/api/stock/analyze", json={"symbol": "005930", "market": "US"})
+        assert res.status_code == 400
+        assert "US symbol" in res.json()["error"]
+        assert not list((state_dir / "analysis_jobs").glob("*.json"))

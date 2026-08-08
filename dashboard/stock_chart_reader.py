@@ -1,117 +1,368 @@
-"""진입 위치 차트용 일봉 OHLCV 소스 (대시보드 read-only 보조·S6b).
+"""Read-only adapter from surface ChartSeries to Lightweight Charts candles.
 
-스캐너의 종목명 resolver(``ticker_names.TickerNameResolver``)와 **같은 무인증 공개 소스(pykrx)**를 쓴다 —
-대시보드는 비밀값을 읽지 않으므로(app.py 설계 불변) KIS 앱키 대신 pykrx 일봉을 캔들 소스로 삼는다(시크릿 0).
+The dashboard never fetches market data.  It returns a chart only when the caller supplies the
+exact ``bar_set_id`` already pinned by the selected candidate/scenario/position context.
 
-설계 (대시보드 응답을 절대 막지 않음 — ticker_names 패턴 동형):
-  · 메모리 캐시(프로세스 수명). 일봉은 ``fetched_day`` 로 하루 1회만 갱신(장중 stale 허용 — 일봉 차트라 무해).
-  · 미적재 심볼은 **백그라운드 daemon 스레드**에서 pykrx로 받아 캐시에 채운다. 요청 경로는 캐시만 읽고
-    미적재는 ``pending``(빈 candles·offline-honest) 반환 → pykrx가 느리거나 죽어도 대시보드는 안 막힌다.
-    다음 갱신(10s)에 캔들이 채워져 보인다.
-  · fetch 함수는 주입 가능(테스트는 pykrx 네트워크 없이 mock). 영구 실패 심볼은 cooldown(thread churn 방지).
-  · 날조 금지: 데이터 없으면 빈 candles + available=False(가짜 캔들 생성 안 함).
+``interval`` selects which pinned series of that symbol is meant (``1d`` daily, ``1/5/15m``
+intraday).  It is a *disambiguator*, not a second identity: the ``bar_set_id`` still has to
+match, so asking for ``15m`` with a daily revision is an explicit mismatch error rather than a
+silent fallback to the daily bars.
 """
 from __future__ import annotations
 
-import threading
-import time
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-_CODE_LEN = 6
-_FAIL_COOLDOWN_S = 300.0
-_DEFAULT_DAYS = 160  # 캔들 조회 기간(거래일 ~110)
+from trade.application.chart_series_store import ChartSeriesStore
+from trade.shared.contracts.chart_series import ChartSeriesContractError
 
-Candle = dict[str, float | str]
-FetchFn = Callable[[str, str, str], list[Candle]]
-
-
-def _pykrx_fetch(symbol: str, fromdate: str, todate: str) -> list[Candle]:
-    """pykrx 일봉 → [{time(YYYY-MM-DD), open, high, low, close, volume}]. 실패 시 빈 리스트(fail-soft)."""
-    from pykrx import stock  # lazy: import 자체가 느릴 수 있어 백그라운드에서만
-    df = stock.get_market_ohlcv(fromdate, todate, symbol)
-    if df is None or df.empty:
-        return []
-    out: list[Candle] = []
-    # 컬럼: 시가/고가/저가/종가/거래량 (한글). index = Timestamp.
-    for idx, row in df.iterrows():
-        try:
-            o, h, low, c = float(row["시가"]), float(row["고가"]), float(row["저가"]), float(row["종가"])
-            v = float(row["거래량"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if not (o > 0 and h > 0 and low > 0 and c > 0):
-            continue  # 휴장/결측 봉 skip(날조 금지)
-        date = idx.strftime("%Y-%m-%d") if hasattr(idx, "strftime") else str(idx)[:10]
-        out.append({"time": date, "open": o, "high": h, "low": low, "close": c, "volume": v})
-    out.sort(key=lambda r: r["time"])  # 오름차순(차트 계약)
-    return out
+# 생산자가 실제로 저장하는 시계열 단위만 허용한다. 임의 문자열을 받아 CHART_NOT_FOUND 로
+# 흘리면 오타가 "데이터 없음"으로 보인다.
+SUPPORTED_INTERVALS = ("1d", "1m", "5m", "15m")
+DEFAULT_INTERVAL = "1d"
 
 
 class StockChartReader:
     def __init__(
         self,
         *,
-        fetch_fn: FetchFn | None = None,
-        days: int = _DEFAULT_DAYS,
-        now_fn: Callable[[], datetime] | None = None,
+        snapshot_fn: Callable[[], dict[str, Any]],
+        chart_store: ChartSeriesStore | None = None,
     ) -> None:
-        self._fetch = fetch_fn or _pykrx_fetch
-        self._days = days
-        self._now = now_fn or (lambda: datetime.now(UTC))
-        self._cache: dict[str, list[Candle]] = {}
-        self._fetched_day: dict[str, str] = {}  # symbol -> YYYY-MM-DD(마지막 적재일·일1회 갱신)
-        self._inflight: set[str] = set()
-        self._failed_at: dict[str, float] = {}
-        self._lock = threading.Lock()
+        self._snapshot = snapshot_fn
+        self._chart_store = chart_store
 
-    def candles(self, symbol: str) -> dict[str, object]:
-        """{symbol, candles, available, source}. 미적재면 빈 candles + 백그라운드 적재 트리거(논블로킹)."""
+    def candles(
+        self,
+        symbol: str,
+        *,
+        bar_set_id: str | None = None,
+        interval: str | None = None,
+        workspace_id: str | None = None,
+        candidate_id: str | None = None,
+        match_set_id: str | None = None,
+        scenario_id: str | None = None,
+        scenario_revision: str | None = None,
+        position_id: str | None = None,
+    ) -> dict[str, object]:
         code = str(symbol or "").strip()
-        today = self._now().strftime("%Y-%m-%d")
-        trigger = False
-        out_candles: list[Candle] = []
-        source = "pending"
-        with self._lock:
-            cached = self._cache.get(code)
-            fresh = cached is not None and self._fetched_day.get(code) == today
-            if cached is not None:
-                out_candles = cached
-                source = "cache"
-            now = time.monotonic()
-            if (not fresh and len(code) == _CODE_LEN and code.isdigit()
-                    and code not in self._inflight
-                    and now - self._failed_at.get(code, -1e18) > _FAIL_COOLDOWN_S):
-                self._inflight.add(code)
-                trigger = True
-        if trigger:
-            try:
-                threading.Thread(target=self._fetch_bg, args=(code, today), daemon=True).start()
-            except RuntimeError:
-                with self._lock:
-                    self._inflight.discard(code)
-        return {
+        requested_interval = (interval or DEFAULT_INTERVAL).strip()
+        base: dict[str, object] = {
             "symbol": code,
-            "candles": out_candles,
-            "available": bool(out_candles),
-            "source": source,
+            "bar_set_id": bar_set_id,
+            "interval": requested_interval,
+            "candles": [],
+            "available": False,
+            "source": "chart_series",
+            "visual_reference_only": False,
+            "identity_status": "UNVERIFIED",
+            "context": None,
+            "overlays": {"scenarios": [], "scenario": None, "position": None},
+            "error": None,
         }
-
-    def _fetch_bg(self, code: str, today: str) -> None:
-        fromdate = (self._now() - timedelta(days=self._days)).strftime("%Y%m%d")
-        todate = self._now().strftime("%Y%m%d")
-        candles: list[Candle] = []
+        if requested_interval not in SUPPORTED_INTERVALS:
+            base["error"] = "INTERVAL_UNSUPPORTED"
+            return base
+        if not isinstance(bar_set_id, str) or not bar_set_id.strip():
+            base["error"] = "BAR_SET_ID_REQUIRED"
+            return base
         try:
-            candles = self._fetch(code, fromdate, todate) or []
+            snapshot = self._snapshot()
         except Exception:
-            candles = []
-        with self._lock:
-            if candles:
-                self._cache[code] = candles
-                self._fetched_day[code] = today
-            else:
-                self._failed_at[code] = time.monotonic()
-            self._inflight.discard(code)
+            base["error"] = "SNAPSHOT_UNREADABLE"
+            return base
+        context_requested = any((
+            workspace_id, candidate_id, match_set_id, scenario_id, scenario_revision, position_id,
+        ))
+        if context_requested and not workspace_id:
+            base["error"] = "WORKSPACE_ID_REQUIRED"
+            return base
+        scenario_requested = scenario_id is not None or scenario_revision is not None
+        if scenario_requested and not (scenario_id and scenario_revision):
+            base["error"] = "SCENARIO_IDENTITY_INCOMPLETE"
+            return base
+        candidate_requested = candidate_id is not None or match_set_id is not None
+        if candidate_requested and not (candidate_id and match_set_id):
+            base["error"] = "CANDIDATE_MATCH_IDENTITY_INCOMPLETE"
+            return base
+
+        scenario_cohort: list[dict[str, Any]] = []
+        scenario_overlay = None
+        position_overlay = None
+        if workspace_id is not None:
+            workspaces = _items(snapshot, "instrument_workspaces")
+            workspace = next(
+                (
+                    item for item in workspaces
+                    if item.get("workspace_id") == workspace_id and item.get("symbol") == code
+                ),
+                None,
+            )
+            if workspace is None:
+                base["error"] = "WORKSPACE_IDENTITY_MISMATCH"
+                return base
+            chart_ref = workspace.get("chart_ref")
+            if not isinstance(chart_ref, dict) or chart_ref.get("bar_set_id") != bar_set_id:
+                base["error"] = "WORKSPACE_BAR_IDENTITY_MISMATCH"
+                return base
+            scenario_refs = workspace.get("scenario_refs")
+            scenario_refs = scenario_refs if isinstance(scenario_refs, list) else []
+            scenario_ref = None
+            if candidate_requested:
+                candidate_ref = workspace.get("candidate_ref")
+                if (
+                    not isinstance(candidate_ref, dict)
+                    or candidate_ref.get("candidate_id") != candidate_id
+                    or candidate_ref.get("match_set_id") != match_set_id
+                    or candidate_ref.get("bar_revision") != bar_set_id
+                ):
+                    base["error"] = "CANDIDATE_MATCH_IDENTITY_MISMATCH"
+                    return base
+                candidate_row = next(
+                    (
+                        row for row in _items(snapshot, "candidates")
+                        if row.get("candidate_id") == candidate_id
+                        and row.get("bar_revision") == bar_set_id
+                        and isinstance(row.get("scenario_match_set"), dict)
+                        and row["scenario_match_set"].get("match_set_id") == match_set_id
+                    ),
+                    None,
+                )
+                if candidate_row is None:
+                    base["error"] = "CANDIDATE_MATCH_RECORD_NOT_FOUND"
+                    return base
+                outcomes = candidate_row["scenario_match_set"].get("outcomes")
+                scenario_cohort = [
+                    _research_scenario_overlay(item)
+                    for item in outcomes
+                    if isinstance(item, dict)
+                ] if isinstance(outcomes, list) else []
+            if scenario_requested:
+                scenario_ref = next(
+                    (
+                        item for item in scenario_refs
+                        if isinstance(item, dict)
+                        and item.get("scenario_id") == scenario_id
+                        and item.get("scenario_revision") == scenario_revision
+                    ),
+                    None,
+                )
+                if scenario_ref is None and position_id is None:
+                    base["error"] = "SCENARIO_IDENTITY_MISMATCH"
+                    return base
+            position_ref = None
+            if position_id is not None:
+                position_refs = workspace.get("position_refs")
+                position_refs = position_refs if isinstance(position_refs, list) else []
+                position_ref = next(
+                    (
+                        item for item in position_refs
+                        if isinstance(item, dict) and item.get("position_id") == position_id
+                    ),
+                    None,
+                )
+                if position_ref is None or position_ref.get("link_status") != "PINNED":
+                    base["error"] = "POSITION_IDENTITY_MISMATCH"
+                    return base
+                if (
+                    position_ref.get("bar_revision") != bar_set_id
+                    or position_ref.get("originating_scenario_id") != scenario_id
+                    or position_ref.get("originating_scenario_revision") != scenario_revision
+                ):
+                    base["error"] = "POSITION_SCENARIO_IDENTITY_MISMATCH"
+                    return base
+                if scenario_ref is None:
+                    base["error"] = "POSITION_SCENARIO_IDENTITY_MISMATCH"
+                    return base
+
+            if scenario_ref is not None:
+                scenario_row = next(
+                    (
+                        row for row in _scenario_rows(snapshot)
+                        if row.get("scenario_id") == scenario_id
+                        and row.get("scenario_revision") == scenario_revision
+                        and row.get("bar_revision") == bar_set_id
+                        and (
+                            not scenario_ref.get("request_id")
+                            or row.get("request_id") == scenario_ref.get("request_id")
+                        )
+                    ),
+                    None,
+                )
+                if scenario_row is None:
+                    base["error"] = "SCENARIO_RECORD_NOT_FOUND"
+                    return base
+                scenario_overlay = _scenario_overlay(scenario_row)
+            if position_ref is not None:
+                position_row = next(
+                    (
+                        row for row in _items(snapshot, "positions", key="rows")
+                        if _position_id(row) == position_id
+                        and row.get("bar_revision") == bar_set_id
+                        and row.get("originating_scenario_id") == scenario_id
+                        and row.get("originating_scenario_revision") == scenario_revision
+                    ),
+                    None,
+                )
+                if position_row is None:
+                    base["error"] = "POSITION_RECORD_NOT_FOUND"
+                    return base
+                position_overlay = _position_overlay(position_row)
+            base["identity_status"] = "EXACT"
+            base["context"] = {
+                key: value
+                for key, value in {
+                    "workspace_id": workspace_id,
+                    "candidate_id": candidate_id,
+                    "match_set_id": match_set_id,
+                    "scenario_id": scenario_id,
+                    "scenario_revision": scenario_revision,
+                    "position_id": position_id,
+                }.items()
+                if value is not None
+            }
+            base["overlays"] = {
+                "scenarios": scenario_cohort,
+                "scenario": scenario_overlay,
+                "position": position_overlay,
+            }
+        else:
+            base["identity_status"] = "BAR_ONLY"
+        section = snapshot.get("chart_series") if isinstance(snapshot, dict) else None
+        items = section.get("items") if isinstance(section, dict) else None
+        symbol_items = [
+            item for item in items
+            if isinstance(item, dict)
+            and item.get("symbol") == code
+            and item.get("interval") == requested_interval
+        ] if isinstance(items, list) else []
+        matching = next(
+            (item for item in symbol_items if item.get("bar_set_id") == bar_set_id), None
+        )
+        loaded_from_store = None
+        if matching is None and self._chart_store is not None:
+            try:
+                loaded_from_store = self._chart_store.load_by_id(bar_set_id)
+            except (ChartSeriesContractError, OSError, ValueError):
+                base["error"] = "CHART_UNREADABLE"
+                return base
+            if (
+                loaded_from_store is not None
+                and loaded_from_store.symbol == code
+                and loaded_from_store.interval == requested_interval
+            ):
+                matching = loaded_from_store.to_dict()
+        if matching is None:
+            base["error"] = (
+                "BAR_IDENTITY_MISMATCH"
+                if symbol_items or loaded_from_store is not None else "CHART_NOT_FOUND"
+            )
+            return base
+        raw_bars = matching.get("bars")
+        if not isinstance(raw_bars, list) or not raw_bars:
+            base["error"] = "CHART_EMPTY"
+            return base
+        candles = []
+        timezone_name = matching.get("timezone")
+        try:
+            chart_tz = ZoneInfo(str(timezone_name))
+        except (ZoneInfoNotFoundError, ValueError):
+            chart_tz = None
+        for item in raw_bars:
+            if not isinstance(item, dict):
+                continue
+            candle = {
+                "time": item.get("date"),
+                "open": item.get("open"),
+                "high": item.get("high"),
+                "low": item.get("low"),
+                "close": item.get("close"),
+                "volume": item.get("volume"),
+            }
+            if requested_interval != DEFAULT_INTERVAL and chart_tz is not None:
+                try:
+                    local = datetime.strptime(str(item.get("date")), "%Y-%m-%d %H:%M").replace(
+                        tzinfo=chart_tz
+                    )
+                except ValueError:
+                    pass
+                else:
+                    candle["timestamp"] = int(local.timestamp())
+            candles.append(candle)
+        if not candles:
+            base["error"] = "CHART_EMPTY"
+            return base
+        base.update({
+            "bar_set_id": matching.get("bar_set_id"),
+            "interval": matching.get("interval"),
+            "candles": candles,
+            "available": True,
+            "source": matching.get("source"),
+            "as_of": matching.get("as_of"),
+            "adjusted": matching.get("adjusted"),
+            "gap_count": matching.get("gap_count"),
+            "timezone": timezone_name,
+        })
+        return base
 
 
-__all__ = ["StockChartReader"]
+def _items(snapshot: object, section: str, *, key: str = "items") -> list[dict[str, Any]]:
+    root = snapshot if isinstance(snapshot, dict) else {}
+    block = root.get(section)
+    values = block.get(key) if isinstance(block, dict) else None
+    return [item for item in values if isinstance(item, dict)] if isinstance(values, list) else []
+
+
+def _scenario_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    scenarios = snapshot.get("scenarios")
+    if isinstance(scenarios, dict):
+        for key in ("watching", "entered"):
+            values = scenarios.get(key)
+            if isinstance(values, list):
+                rows.extend(item for item in values if isinstance(item, dict))
+    auto = snapshot.get("auto")
+    lanes = auto.get("lanes") if isinstance(auto, dict) else None
+    if isinstance(lanes, dict):
+        for lane in lanes.values():
+            values = lane.get("items") if isinstance(lane, dict) else None
+            if isinstance(values, list):
+                rows.extend(item for item in values if isinstance(item, dict))
+    return rows
+
+
+def _position_id(row: dict[str, Any]) -> object:
+    return row.get("position_id") or row.get("trade_id") or row.get("run_id")
+
+
+def _project(row: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {key: row[key] for key in keys if key in row}
+
+
+def _scenario_overlay(row: dict[str, Any]) -> dict[str, Any]:
+    return _project(row, (
+        "request_id", "scenario_id", "scenario_revision", "bar_revision", "state", "playbook",
+        "entry", "entry1", "entry2", "entry_band", "stop", "target", "current_price",
+    ))
+
+
+def _position_overlay(row: dict[str, Any]) -> dict[str, Any]:
+    projected = _project(row, (
+        "position_id", "trade_id", "run_id", "bar_revision", "originating_scenario_id",
+        "originating_scenario_revision", "actual_avg_entry", "entry_price", "current_stop",
+        "active_sl", "current_price", "qty", "quantity", "position_state", "state",
+    ))
+    projected["position_id"] = _position_id(row)
+    return projected
+
+
+def _research_scenario_overlay(row: dict[str, Any]) -> dict[str, Any]:
+    return _project(row, (
+        "scenario_id", "revision", "status", "playbook", "entry", "stop", "target", "rr",
+        "valid_until", "rejection_reason",
+    ))
+
+
+__all__ = ["DEFAULT_INTERVAL", "SUPPORTED_INTERVALS", "StockChartReader"]

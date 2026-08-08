@@ -1,0 +1,2366 @@
+"""KP-4.2/KP-3a 포트폴리오 운용 계기판 reader — 원장 직독(read-only·무네트워크·재계산 0).
+
+소스는 파일 4개다(전부 읽기만 — 이 모듈은 아무것도 쓰지 않는다).
+
+  · ``data/learning/equity_curve/<mode>.json`` — KP-2a producer(``trade.learn.measurement.equity_curve``)
+    가 쌓는 일별 **시가평가 자본** 원장(basis=MARK_TO_MARKET_EQUITY). 파싱은 producer 의 로더
+    (:func:`load_equity_curve`)를 그대로 쓴다 — 화면이 자기 규칙으로 다시 읽으면 같은 원장에서 두 진실이
+    나온다(§7-8③ SSOT).
+  · ``data/ledger/<mode>/shadow_book.json`` — 현재 보유. **원장 최신행에 종목별 분해
+    (``position_weights``)가 없을 때만**(KP-2b 이전에 쓰인 구 행) producer 의 같은 함수쌍
+    (:func:`read_shadow_book_equity` → :func:`build_equity_point`)으로 인메모리 산출한다. 새 산식을
+    만들지 않는다 = 이원화 0.
+  · ``data/ledger/<mode>/portfolio_targets.json`` + ``portfolio_events.jsonl`` — KP-2b 목표 원장.
+    드리프트 4열(``목표% | 현재% | 드리프트 | 상태``)과 저널↔스냅샷 정합 센서의 입력.
+  · ``data/state/portfolio_admission_jobs/*.json`` — KP-3b 편입/재목표/제거 요청 마커. **아직 적용되지 않은
+    요청**(PENDING/RUNNING)과 **실패한 요청**(FAILED, 사유 포함)을 화면이 알아야 한다: 목표 표에
+    안 보이는 이유가 "요청이 큐에 있다"인지 "요청이 거부됐다"인지를 구분하지 못하면 사용자는 버튼이
+    먹통이라고 읽는다(§3-O ⑤ 숨김 금지). 이 reader 는 job 도 **읽기만** 한다 — 적용은 워커 소관.
+  · ``data/ledger/<mode>/core_fills.jsonl`` + ``core_book.json`` + ``core_rebalance_status.json`` —
+    KP-3d core(장기 적립) 체결 원장·보유 스냅샷·마지막 실행 영수증(노출 거버너·집행/스킵 사유·
+    **계획 익절 체결** ``thesis_fills``). core 보유는 드리프트·집중도의 **분자에 합류**한다(같은
+    종목이면 satellite 와 합산) — 두 원장을 따로 보여주면 같은 화면에서 종목 비중이 둘로 갈린다.
+  · ``data/observe/core_screen/KR_<date>.json`` — SC-2 횡단면 스크린 스냅샷. KP-5c 리뷰 카드의
+    **선별 맥락**(지금 이 종목이 스크린 몇 위인가 · 편입일 대비 올랐나 내렸나 · 스크린에서
+    빠졌는가)이 여기서 나온다. 전 유니버스 2,400여 행이라 파일당 파싱이 ~80ms 이므로 **경로+mtime
+    키로 파생 순위표만 캐시**한다(15초 폴링에서 같은 파일을 다시 파싱하지 않는다).
+  · 표면 스냅샷(``surface_snapshot.v1``)의 ``positions.rows``·``performance`` — 보유행 메타(수량·단가·
+    전략)와 book HWM(``peak_equity_krw``), 그리고 위 둘이 모두 불가할 때의 마지막 폴백. 스냅샷은
+    ``snapshot_fn`` 으로 **주입**받는다: ``dashboard.surface_reader`` 를 import 하는 파일은
+    ``dashboard/app.py`` 하나여야 한다
+    (tests/unit/test_process_boundary.py::test_web_desk_reads_one_snapshot_through_a_single_reader_owner
+    가 기계 강제 — StockChartReader 와 동형 규약).
+
+정직 규약(날조·강등 금지):
+
+  · 원장 부재 = ``MISSING``(러너가 아직 한 줄도 안 썼다) · 손상 = ``BROKEN``. 어느 쪽도 0·빈 정상으로
+    강등하지 않고 사유를 그대로 싣는다.
+  · 표본이 :data:`MIN_MARK_TO_MARKET_DAYS` 일 미만이면 곡선을 숨기지 않고 "축적 중 N/5일"로 표기한다
+    (임계 SSOT = 레이스 보드 승격 게이트 ``benchmark_race.MIN_MARK_TO_MARKET_DAYS`` — 같은 원장을
+    두 화면이 다른 기준으로 판정하지 않게 상수를 import 한다).
+  · 보유 분자의 출처는 3단 사다리이고 **어느 단을 썼는지 라벨로 관통 표기**한다
+    (:data:`HOLDINGS_SOURCE_LEDGER_ROW` → :data:`HOLDINGS_SOURCE_BOOK` → :data:`HOLDINGS_SOURCE_SNAPSHOT`).
+    표면 스냅샷과 원장의 기준시각이 달라 생기는 **보유가치 괴리**(``value_divergence_pct``)는 어느
+    단을 쓰든 함께 싣는다(조용한 불일치 금지).
+  · 현재가 마크가 없는 보유는 취득가로 평가하고 ``price_basis="COST"`` 로 각인한다 — producer 의
+    ``last_seen→entry`` 폴백과 **같은 값**이며, 마크가 있는 척하지 않는다.
+  · 현금성 = ``equity - 보유평가액`` = 명목자본 + 실현 - 취득원가. 섀도우에는 브로커 예수금이 없으므로
+    이것은 **미투입 명목자본**이지 계좌 잔고가 아니다(라벨로 관통 표기).
+  · 목표 미설정(``MISSING``)은 정상 초기 상태이므로 드리프트 표를 숨기지 않고 "편입 대기"로 말한다.
+    목표 원장 손상(``UNREADABLE``)은 사유를 그대로 싣고 빈 목표로 강등하지 않는다.
+
+경계: 이 모듈은 **주문·제안·체결을 만들지 않는다**(리밸런스 제안 = KP-3c · 집행 = KP-3d 러너).
+드리프트는 "무엇이 목표에서 얼마나 벗어났나"의 관측이고 그 다음 행동은 여기서 결정하지 않는다.
+core 원장도 **읽기만** 한다 — 스냅샷이 저널보다 뒤처져 있으면 저널 재생값을 화면에 쓰되 파일에
+저장하지 않는다(단일 writer = 러너의 집행기).
+
+KP-5c 리뷰 카드의 수익률 표시에 대하여: 매도 입력 하드 차단
+(``portfolio_ledger.FORBIDDEN_REMOVE_INPUTS``)이 금지하는 것은 **집행 입력**이지 표시가 아니다.
+리뷰 카드는 사람이 "편입 근거가 아직 살아 있나"를 판단하는 자리라 취득 대비 수익률을 싣는다
+(§운용 철학 재정의 — owner 가 성과를 본다). 기계 매도는 여전히 계획(``ExitThesis``)의 목표가
+도달만 따르며, 이 payload 의 어떤 필드도 집행기의 입력이 아니다(집행기는 이 파일을 읽지 않는다).
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from trade.application.portfolio_admission_jobs import (
+    PortfolioAdmissionJobError,
+    PortfolioAdmissionJobStatus,
+    PortfolioAdmissionJobStore,
+)
+from trade.learn.measurement.equity_curve import (
+    BASIS_MARK_TO_MARKET_EQUITY,
+    EquityPoint,
+    build_equity_point,
+    load_equity_curve,
+    read_shadow_book_equity,
+)
+from trade.observe.providers.benchmark_race import MIN_MARK_TO_MARKET_DAYS
+from trade.shared.contracts.core_book import (
+    CORE_BOOK_MISSING,
+    CORE_BOOK_UNREADABLE,
+    CoreBook,
+    CoreBookError,
+    CoreFill,
+    core_holdings_value_by_symbol,
+    load_core_book,
+    load_core_fills,
+    merge_position_values,
+    read_live_marks,
+    rebuild_core_book_from_fills,
+)
+from trade.shared.contracts.core_screen import (
+    CORE_SCREEN_PRESENT,
+    core_screen_snapshot_files,
+    read_core_screen_snapshot,
+)
+from trade.shared.contracts.portfolio_ledger import (
+    ADMIT_REASONS,
+    CORE_MIN_TOTAL_FRAC,
+    DEFAULT_CORE_TARGET_WEIGHT_FRAC,
+    DEFAULT_DRIFT_ABS_BAND_PP,
+    DEFAULT_DRIFT_REL_BAND_FRAC,
+    DEFAULT_EXIT_ACTION,
+    DEFAULT_REVIEW_HORIZON_DAYS,
+    DRIFT_BAND_EXCEEDED,
+    DRIFT_IN_BAND,
+    DRIFT_NOT_HELD,
+    DRIFT_UNTARGETED,
+    EXIT_ACTION_FULL_EXIT,
+    EXIT_ACTION_TRIM_TO_HALF,
+    EXIT_THESIS_ACTIONS,
+    LEDGER_MISSING,
+    LEDGER_UNREADABLE,
+    MAX_THESIS_NOTE_CHARS,
+    REASON_THESIS_TARGET_REACHED,
+    REMOVE_REASONS,
+    SINGLE_NAME_ENTRY_CAP_FRAC,
+    TARGETS_RECONCILE_UNKNOWN,
+    ExitThesis,
+    PortfolioLedgerError,
+    compute_drift,
+    load_ledger_events,
+    load_target_set,
+    reconcile_targets_with_journal,
+)
+from trade.shared.market_session import KST
+from trade.shared.paths import (
+    DATA_LEDGER_DIR,
+    DATA_OBSERVE_DIR,
+    DATA_STATE_DIR,
+    core_rebalance_status_path,
+    core_screen_snapshot_path,
+    shadow_book_path,
+)
+from trade.shared.utils.atomic_json import JsonStateRead, read_json_state
+
+PORTFOLIO_SCHEMA = "portfolio_dashboard.v1"
+
+# 원장 판독 결과 코드 — 화면이 "왜 비었나"를 이 값으로 분기한다(빈 카드 소멸 금지).
+STATUS_LIVE = "LIVE"          # 행이 1개 이상 — 계기판 렌더 가능
+STATUS_MISSING = "MISSING"    # 파일 부재 = 첫 기록 전(정상 결손)
+STATUS_BROKEN = "BROKEN"      # 손상/스키마 불일치 = 사문 유실 방지용 명시 오류
+
+# 보유 분자 출처 라벨(3단 사다리). 어느 단을 썼는지 숨기면 화면의 비중이 무엇 기준인지 알 수 없다.
+HOLDINGS_SOURCE_LEDGER_ROW = "EQUITY_LEDGER_ROW"   # 자본곡선 최신행의 종목별 분해(KP-2b 필드)
+HOLDINGS_SOURCE_BOOK = "SHADOW_BOOK_INMEMORY"      # book 직독 + producer 함수로 즉석 산출
+HOLDINGS_SOURCE_SNAPSHOT = "SURFACE_SNAPSHOT"      # 표면 export 보유행 재계산(마지막 폴백)
+
+# core 원장 블록 상태(드리프트 블록과 같은 3분류 + 미가용).
+CORE_STATUS_PRESENT = "PRESENT"
+CORE_STATUS_MISSING = "MISSING"          # 아직 core 체결이 한 건도 없다(정상 초기)
+CORE_STATUS_UNREADABLE = "UNREADABLE"
+CORE_STATUS_UNAVAILABLE = "UNAVAILABLE"
+
+# 화면에 싣는 최근 core 체결 수. 전량을 그리면 원장이 커질수록 payload 가 선형으로 부푼다.
+CORE_RECENT_FILL_LIMIT = 20
+
+# 드리프트 블록 상태 — 목표 원장 판독 결과를 그대로 투영하되, 목표는 있는데 **자본을 몰라**
+# 비중을 낼 수 없는 경우를 따로 구분한다(0·빈 표로 강등 금지).
+DRIFT_STATUS_PRESENT = "PRESENT"
+DRIFT_STATUS_MISSING = "MISSING"
+DRIFT_STATUS_UNREADABLE = "UNREADABLE"
+DRIFT_STATUS_UNAVAILABLE = "UNAVAILABLE"
+
+# 목표 목록·편입 job 블록 상태(드리프트 블록 어휘와 같은 3분류 + 미가용).
+TARGETS_STATUS_PRESENT = DRIFT_STATUS_PRESENT
+TARGETS_STATUS_MISSING = DRIFT_STATUS_MISSING
+TARGETS_STATUS_UNREADABLE = DRIFT_STATUS_UNREADABLE
+TARGETS_STATUS_UNAVAILABLE = DRIFT_STATUS_UNAVAILABLE
+
+# ── KP-5c 리뷰 카드 어휘 ──────────────────────────────────────────────────────────────
+# 리뷰 블록 상태는 목표 블록과 **같은 3분류 + 미가용**을 쓴다(목표 원장이 소스라 다른 어휘를 만들면
+# 같은 결손을 두 카드가 다르게 말한다).
+REVIEW_STATUS_PRESENT = TARGETS_STATUS_PRESENT
+REVIEW_STATUS_MISSING = TARGETS_STATUS_MISSING
+REVIEW_STATUS_UNREADABLE = TARGETS_STATUS_UNREADABLE
+REVIEW_STATUS_UNAVAILABLE = TARGETS_STATUS_UNAVAILABLE
+
+# 재평가 기한 판정 3분류. 기한이 없거나 편입일을 못 읽으면 **UNKNOWN** 이다 — 날짜를 지어내
+# "아직 여유 있음"으로 위장하지 않는다.
+REVIEW_DUE_ON_TIME = "ON_TIME"
+REVIEW_DUE_OVERDUE = "OVERDUE"
+REVIEW_DUE_UNKNOWN = "UNKNOWN"
+
+# 선별 맥락(스크린 순위) 3분류. DROPPED = 최신 스크린 랭킹에 그 종목이 **없다**(제외 사유가 있으면
+# 함께 싣는다) — owner 의 기회비용 축("다른 오르는 종목을 매수할 기회")이 여기서 읽힌다.
+SCREEN_RANKED = "RANKED"
+SCREEN_DROPPED = "DROPPED"
+SCREEN_UNAVAILABLE = "UNAVAILABLE"
+
+# 리뷰 카드가 보는 스크린 시장. 목표 원장이 KR·KRW 전용이므로(KP-2b 계약) 스크린도 KR 하나다 —
+# US 축은 ``us_flow`` 별도 트랙 소관이라 여기서 섞지 않는다.
+REVIEW_SCREEN_MARKET = "KR"
+
+# 스크린 순위 색인 캐시 상한(파일 수). 등재일 스냅샷은 2,400여 행·2MB 라 파싱이 ~80ms 이고 데스크는
+# 15초마다 다시 읽는다 — 경로+mtime 이 같으면 파생 순위표를 재사용한다. 상한은 "최신 1건 + 편입일
+# 몇 건"을 담을 정도면 충분하고, 넘치면 가장 먼저 넣은 것을 버린다(무한 성장 금지).
+_SCREEN_INDEX_CACHE_MAX = 8
+
+# 리뷰 행 1건에 싣는 계획 익절 체결 수 상한. 전량을 실으면 오래 굴린 종목의 payload 가 선형으로
+# 부푼다 — 총 건수(``thesis_fill_count``)는 그대로 싣는다(잘린 사실이 숨지 않는다).
+REVIEW_THESIS_FILL_LIMIT = 10
+
+# 사유 코드 → 화면 라벨(표시 전용). **어휘 자체는 계약이 소유**하고 여기는 그것을 사람이 읽는 말로
+# 옮기기만 한다 — 옵션 목록을 계약의 frozenset 에서 생성하므로(:func:`_reason_options`) 새 코드가
+# 추가되면 라벨이 없어도 코드 그대로 노출된다(조용히 사라지지 않는다).
+REASON_LABELS: dict[str, str] = {
+    # 편입·증액(ADMIT_REASONS)
+    "quality_composite": "퀄리티 종합",
+    "value_composite": "밸류 종합",
+    "momentum_intermediate": "중간 모멘텀(12-7)",
+    "momentum_12_1": "모멘텀(12-1)",
+    "low_asset_growth": "저자산성장",
+    "dividend_tax_qualified": "배당 분리과세 적격",
+    "core_accumulation": "코어 장기 모아가기",
+    "satellite_tactical": "위성 전술 편입",
+    # 제거·감축(REMOVE_REASONS)
+    "fundamental_deterioration": "펀더멘털 훼손",
+    "momentum_bottom_decile": "모멘텀 최하위 십분위",
+    "cluster_cap_exceeded": "클러스터 한도 초과",
+    "liquidity_degraded": "유동성 악화",
+    "data_integrity": "데이터 무결성 결함",
+    "thesis_invalidated": "투자 논거 무효화",
+    "thesis_target_reached": "계획 목표가 도달(계획된 익절)",
+    "tax_threshold_met": "세금 문턱 도달",
+    # 양쪽 공통
+    "owner_directive": "대표님 지시",
+}
+
+# 퇴출 계획의 도달 행동 라벨(표시 전용 — 어휘 SSOT 는 계약 :data:`EXIT_THESIS_ACTIONS`).
+EXIT_ACTION_LABELS: dict[str, str] = {
+    EXIT_ACTION_TRIM_TO_HALF: "절반 축소",
+    EXIT_ACTION_FULL_EXIT: "전량 청산",
+}
+
+# 보유 as-of 의 정직 caveat. producer 의 ``mark_asof`` 는 **shadow_book.json 이 마지막으로 영속된
+# 시각**이지 종목별 시세 관측 시각이 아니다(equity_curve 모듈 §mark_asof) — 즉 "관측은 이보다
+# 오래되지 않았다"는 **상한**이다. 이 문구 없이 시각만 보이면 화면이 그것을 관측 시각으로 읽는다.
+_MARK_ASOF_CAVEAT = (
+    "보유 마크 기준시각 = shadow_book 영속 시각(개별 시세 관측 시각의 상한)입니다."
+)
+
+# 재목표(RETARGET) 입력 격자 — **화면 편의값이지 계약 임계가 아니다**. 계약이 강제하는 것은 상한
+# (:data:`SINGLE_NAME_ENTRY_CAP_FRAC`)과 "0 초과"뿐이고, 그 사이를 0.5%p 단위로 끊는 것은 오타
+# (0.004 를 0.04 로, 0.4% 를 4% 로)를 줄이려는 입력 UI 규칙이다. 기본 편입 비중은 여전히 4% 고정
+# (동일가중 1/25)이며 재목표는 owner 재량 조정 경로다 — 기계가 자동으로 비중을 흔들지 않는다.
+RETARGET_STEP_FRAC = 0.005
+RETARGET_MIN_WEIGHT_FRAC = 0.005
+
+# 편입/제거 요청이 이 시간을 넘겨 진행 중이면 "중단된 요청"으로 본다. 근거는 실측 소요가 아니라
+# **구조**다: 워커 루프는 idle 1.5초 폴링이고 한 요청의 적용은 파일 read/write 몇 번이라 정상이면
+# 초 단위로 끝난다. 10분은 그 정상 범위의 두 자릿수 배수라 "느린 것"과 "죽은 것"을 가른다.
+# 임계를 넘겨도 job 을 자동으로 되돌리지 않는다 — 표시만 바꾸고 판단은 사람이 한다.
+STALLED_JOB_AFTER_SECONDS = 600
+
+# 기초자본 + 실현 + 미실현 = 자본 항등식 허용 오차(KRW). producer 가 소수 4자리로 반올림해 저장하므로
+# 완전 일치가 아니라 근사 일치를 본다. 이 폭을 넘으면 원장이 자기모순이라는 뜻이라 화면에 각인한다.
+_NAV_IDENTITY_TOLERANCE_KRW = 0.05
+
+# 보유가치 괴리 경고 임계(%). 원장 행(러너 기록 시점)과 표면 스냅샷(export 시점)은 기준시각이 달라
+# 소폭 차이는 정상이다. 이 폭을 넘으면 둘 중 하나가 stale 이라는 신호이므로 사유를 붙인다.
+_VALUE_DIVERGENCE_WARN_PCT = 1.0
+
+
+def _finite(value: Any) -> float | None:
+    """유한 float 이면 그 값, 아니면 None(bool·비수치·NaN/inf 는 값이 아니다)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
+
+
+def _pct(numerator: float | None, denominator: float | None) -> float | None:
+    """``numerator/denominator*100`` — 분모가 없거나 0 이면 None(0% 로 위장하지 않는다)."""
+    if numerator is None or denominator is None or denominator == 0.0:
+        return None
+    return round(numerator / denominator * 100.0, 4)
+
+
+def _row_market_value(row: dict[str, Any]) -> tuple[float | None, float | None, int | None, str]:
+    """보유 1행 → (평가금액, 단가, 수량, 단가 basis). 판독 불가면 (None, None, qty, "UNKNOWN").
+
+    단가는 ``current_price``(마크) 우선, 없으면 ``actual_avg_entry``→``entry_price``(취득가) 폴백 —
+    equity_curve producer 의 ``last_seen→entry`` 규약과 같은 사다리다(둘이 다르면 화면 합계와 원장
+    보유가치가 구조적으로 어긋난다).
+    """
+    qty_raw = row.get("qty_open")
+    qty = qty_raw if isinstance(qty_raw, int) and not isinstance(qty_raw, bool) else None
+    mark = _finite(row.get("current_price"))
+    if mark is not None and mark > 0.0:
+        price, basis = mark, "MARK"
+    else:
+        cost = _finite(row.get("actual_avg_entry"))
+        if cost is None or cost <= 0.0:
+            cost = _finite(row.get("entry_price"))
+        price, basis = (cost, "COST") if (cost is not None and cost > 0.0) else (None, "UNKNOWN")
+    if price is None or qty is None or qty <= 0:
+        return None, price, qty, basis
+    return round(price * qty, 2), price, qty, basis
+
+
+def _snapshot_positions(
+    snapshot: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """표면 스냅샷 ``positions.rows`` → (표시행 목록, 종목별 메타 색인).
+
+    표시행은 **거래 단위**(같은 종목이 sleeve 별로 여러 행일 수 있다)이고, 메타 색인은 **종목 단위**다 —
+    원장·book 의 종목별 분해와 조인하려면 후자가 필요하다(포트폴리오 비중은 종목 단위, KP-2b 규약).
+    같은 종목이 여러 행이면 수량은 합산하고, 단가는 마크가 있는 행을 우선한다(같은 종목의 시장가는
+    하나이므로 값 충돌이 아니다). 전략은 중복 없이 이어 붙인다.
+    """
+    section = snapshot.get("positions")
+    section = section if isinstance(section, dict) else {}
+    raw_rows = section.get("rows")
+    raw_rows = raw_rows if isinstance(raw_rows, list) else []
+    rows: list[dict[str, Any]] = []
+    for raw in raw_rows:
+        if not isinstance(raw, dict):
+            continue
+        value, price, qty, basis = _row_market_value(raw)
+        rows.append({
+            "symbol": raw.get("symbol"),
+            "name": raw.get("name") or raw.get("symbol"),
+            "quantity": qty,
+            "price_krw": price,
+            "price_basis": basis,
+            "market_value_krw": value,
+            "strategy_id": raw.get("strategy_id"),
+        })
+    meta: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        symbol = row["symbol"]
+        if not isinstance(symbol, str) or not symbol:
+            continue
+        entry = meta.setdefault(symbol, {
+            "name": row["name"], "quantity": None, "price_krw": None,
+            "price_basis": "UNKNOWN", "strategy_id": None,
+        })
+        if row["quantity"] is not None:
+            entry["quantity"] = (entry["quantity"] or 0) + row["quantity"]
+        if row["price_krw"] is not None and (
+            entry["price_krw"] is None or (
+                entry["price_basis"] != "MARK" and row["price_basis"] == "MARK"
+            )
+        ):
+            entry["price_krw"], entry["price_basis"] = row["price_krw"], row["price_basis"]
+        strategy = row["strategy_id"]
+        if isinstance(strategy, str) and strategy:
+            existing = entry["strategy_id"]
+            if existing is None:
+                entry["strategy_id"] = strategy
+            elif strategy not in existing.split(", "):
+                entry["strategy_id"] = f"{existing}, {strategy}"
+    return rows, meta
+
+
+def _book_meta(
+    positions: tuple[tuple[str, float | None, float, int], ...],
+) -> dict[str, dict[str, Any]]:
+    """book 보유 목록 → 종목별 표시 메타(수량 합·평균단가·단가 basis).
+
+    단가는 ``평가액 / 수량`` 이라 화면의 평가금액과 **구조적으로 일치**한다(같은 종목의 sleeve 별
+    포지션이 취득가가 달라도 표시 단가와 금액이 어긋나지 않는다). basis 는 그 평가가 무엇에 근거했는지
+    그대로 말한다: 전부 마크면 ``MARK`` · 전부 미관측이면 ``COST`` · 섞였으면 ``MIXED``
+    (마크가 있는 척도, 없는 척도 하지 않는다).
+    """
+    grouped: dict[str, list[tuple[float | None, float, int]]] = {}
+    for symbol, mark, entry, qty in positions:
+        grouped.setdefault(symbol, []).append((mark, entry, qty))
+    meta: dict[str, dict[str, Any]] = {}
+    for symbol, items in grouped.items():
+        qty_total = sum(qty for _mark, _entry, qty in items)
+        value = math.fsum((mark if mark is not None else entry) * qty for mark, entry, qty in items)
+        marked = sum(1 for mark, _entry, _qty in items if mark is not None)
+        meta[symbol] = {
+            "quantity": qty_total,
+            "price_krw": round(value / qty_total, 4) if qty_total > 0 else None,
+            "price_basis": (
+                "MARK" if marked == len(items) else ("COST" if marked == 0 else "MIXED")
+            ),
+        }
+    return meta
+
+
+def _drift_summary(rows: tuple[Any, ...]) -> dict[str, Any]:
+    """드리프트 행 → 카드 상단 요약. ``band_exceeded`` 는 status 가 아니라 **플래그**를 센다.
+
+    계약(``DriftRow``)이 ``exceeds_band`` 를 status 와 독립으로 둔 이유가 여기서 살아난다: status 로만
+    세면(``== BAND_EXCEEDED``) **목표는 있는데 한 주도 없는 최대 언더웨이트**(NOT_HELD)가 요약에서
+    사라진다 — 적립 루프가 가장 먼저 사야 할 종목이 바로 그것이다.
+    """
+    return {
+        "row_count": len(rows),
+        "band_exceeded": sum(1 for r in rows if r.exceeds_band),
+        "in_band": sum(1 for r in rows if r.status == DRIFT_IN_BAND),
+        "not_held": sum(1 for r in rows if r.status == DRIFT_NOT_HELD),
+        "untargeted": sum(1 for r in rows if r.status == DRIFT_UNTARGETED),
+        "band_exceeded_held": sum(1 for r in rows if r.status == DRIFT_BAND_EXCEEDED),
+        "target_weight_total_frac": round(math.fsum(r.target_frac for r in rows), 8),
+        "current_weight_total_frac": round(math.fsum(r.current_frac for r in rows), 8),
+    }
+
+
+def _reason_options(codes: frozenset[str]) -> list[dict[str, str]]:
+    """계약 어휘 → ``[{code, label}]``(코드 오름차순). 라벨이 없는 코드는 코드 그대로 노출한다."""
+    return [{"code": code, "label": REASON_LABELS.get(code, code)} for code in sorted(codes)]
+
+
+def _exit_action_options() -> list[dict[str, str]]:
+    """도달 행동 선택지. 어휘는 계약이 소유하고 여기는 라벨만 붙인다(``_reason_options`` 동형)."""
+    return [
+        {"code": code, "label": EXIT_ACTION_LABELS.get(code, code)}
+        for code in sorted(EXIT_THESIS_ACTIONS)
+    ]
+
+
+def _review_due_date(added_date: str | None, horizon_days: int | None) -> str | None:
+    """편입일 + 재평가 기한(달력일) → 기한 만료일. **거래일이 아니라 달력일**이다(휴장 달력 없음).
+
+    산출 불가(편입일 형식 이상·기한 없음)면 ``None`` — 날짜를 지어내지 않는다.
+    """
+    if not isinstance(added_date, str) or horizon_days is None:
+        return None
+    try:
+        base = datetime.strptime(added_date, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return (base + timedelta(days=int(horizon_days))).strftime("%Y-%m-%d")
+
+
+def _target_mark_price(
+    symbol: str,
+    marks: dict[str, float],
+    snapshot_meta: dict[str, dict[str, Any]],
+) -> tuple[float | None, str | None]:
+    """목표·리뷰 카드가 쓰는 **현재가 사다리** — 신선한 라이브 마크 → 표면 스냅샷의 마크 행.
+
+    취득가 폴백은 **쓰지 않는다**: 이 가격이 답하는 질문은 "목표가까지 얼마 남았나"이고 원가로
+    계산한 거리는 그냥 틀린 답이다(core 카드는 평가액을 내야 해서 원가로라도 채우지만 여기는 아니다).
+    두 카드가 각자 사다리를 만들면 같은 payload 안에서 서로 다른 현재가가 나오므로 함수는 하나다.
+    """
+    mark = marks.get(symbol)
+    if mark is not None:
+        return mark, "LIVE_MARK"
+    meta = snapshot_meta.get(symbol) or {}
+    if meta.get("price_basis") == "MARK":
+        return _finite(meta.get("price_krw")), "SNAPSHOT_MARK"
+    return None, None
+
+
+def _calendar_date(value: str | None) -> date | None:
+    """``YYYY-MM-DD`` → date. 형식이 아니면 None(날짜를 지어내지 않는다)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _review_due_state(due_date: str | None, *, today: date) -> dict[str, Any]:
+    """재평가 기한 판정. 경과했으면 **며칠 지났는지**를 말한다(§KP ④ 재구성 분기의 알람).
+
+    기한은 달력일이다(``_review_due_date`` 와 같은 규약 — 휴장 달력이 없다). 기한이 없거나 편입일을
+    못 읽어 만료일이 없으면 :data:`REVIEW_DUE_UNKNOWN` 이고, 그것을 "여유 있음"으로 강등하지 않는다.
+    """
+    due = _calendar_date(due_date)
+    if due is None:
+        return {
+            "status": REVIEW_DUE_UNKNOWN,
+            "due_date": due_date,
+            "overdue_days": None,
+            "days_remaining": None,
+            "note": (
+                "재평가 기한이 계획에 없거나 편입일을 읽을 수 없어 기한을 낼 수 없습니다"
+                "(날짜를 지어내지 않습니다)."
+            ),
+        }
+    elapsed = (today - due).days
+    if elapsed > 0:
+        return {
+            "status": REVIEW_DUE_OVERDUE,
+            "due_date": due_date,
+            "overdue_days": elapsed,
+            "days_remaining": None,
+            "note": (
+                f"재평가 기한 경과 {elapsed}일 — 편입 논지가 아직 유효한지 다시 판단할 때입니다"
+                "(기한 경과 자체는 매도 신호가 아니라 재평가 알람입니다)."
+            ),
+        }
+    return {
+        "status": REVIEW_DUE_ON_TIME,
+        "due_date": due_date,
+        "overdue_days": None,
+        "days_remaining": -elapsed,
+        "note": None,
+    }
+
+
+def _exit_thesis_payload(
+    thesis: ExitThesis | None,
+    *,
+    added_date: str | None = None,
+    price_krw: float | None = None,
+    price_basis: str | None = None,
+) -> dict[str, Any] | None:
+    """퇴출 계획 → 화면 투영(+ 목표가까지 거리). 계획이 없으면 ``None``(호출자가 사유를 붙인다).
+
+    거리(``distance_to_target_pct``)는 **신선한 마크가 있을 때만** 낸다: 취득가·stale 값으로 계산한
+    "목표까지 12%" 는 숫자가 있다는 이유로 신뢰받지만 실제로는 옛 가격이다(§D 강등 금지). 마크가
+    없으면 값 대신 ``distance_blank_reason`` 을 싣는다.
+
+    ⚠️ 이 함수는 **도달 판정을 하지 않는다** — 거리가 0 이하라고 "익절 대상"이라 말하지 않는다.
+    도달 판정·집행은 러너의 장중 집행기(``trade.infra.runtime.core_rebalance``)가 세션 안에서
+    수행하고(KP-5b 배선 완료), 여기는 그 계획을 **관측 표시**할 뿐이다. 화면의 거리와 집행기의
+    판정은 소스가 달라(화면 = 표면 스냅샷 폴백 허용 · 집행기 = 신선·세션내 마크만) 부호가 잠시
+    어긋날 수 있다 — 그때 사실은 집행기 쪽이며 그 결과는 영수증(``core.rebalance``)에 남는다.
+    """
+    if thesis is None:
+        return None
+    distance: float | None = None
+    reason: str | None = None
+    if price_krw is not None and price_krw > 0.0:
+        distance = round((thesis.target_price_krw - price_krw) / price_krw * 100.0, 4)
+    else:
+        reason = "현재가 마크가 없어 목표가까지 거리를 낼 수 없습니다(가격을 지어내지 않습니다)."
+    return {
+        "target_price_krw": thesis.target_price_krw,
+        "target_action": thesis.target_action,
+        "target_action_label": EXIT_ACTION_LABELS.get(
+            thesis.target_action, thesis.target_action
+        ),
+        "thesis_note": thesis.thesis_note,
+        "invalidation_note": thesis.invalidation_note,
+        "review_horizon_days": thesis.review_horizon_days,
+        "review_due_date": _review_due_date(added_date, thesis.review_horizon_days),
+        "price_krw": price_krw,
+        "price_basis": price_basis,
+        "distance_to_target_pct": distance,
+        "distance_blank_reason": reason,
+    }
+
+
+def _age_seconds(stamp: str | None, *, now: datetime) -> float | None:
+    """ISO-8601 스탬프 → 지금까지의 경과 초(음수는 0 으로 접지 않고 그대로 — 시계 어긋남을 숨기지 않는다)."""
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return round((now - parsed).total_seconds(), 3)
+
+
+def _job_row(job: Any, *, now: datetime) -> dict[str, Any]:
+    """편입/재목표/제거 job → 화면 행. 실패 사유(``detail``)를 자르거나 감추지 않는다.
+
+    ``age_seconds``/``stalled`` 를 함께 싣는 이유(CR-4): 워커가 적용 도중 죽으면 job 은 ``RUNNING``
+    으로 영원히 남고(자동 재시도 금지 — 중복 사건 방지), 화면이 그것을 "처리 중"으로만 보여주면
+    그 종목의 편입/재목표/제거 버튼이 **영구히 봉쇄**된다. 나이를 실어 임계를 넘긴 요청을 "중단된 요청"
+    으로 표시하고 버튼을 풀어준다. PENDING 이 오래 묵는 것은 **워커 미가동** 신호다.
+    """
+    reference = job.started_at if job.status.value == "RUNNING" else job.requested_at
+    age = _age_seconds(reference, now=now)
+    return {
+        "request_id": job.request_id,
+        "kind": job.kind.value,
+        "symbol": job.symbol,
+        "sleeve": job.sleeve,
+        "status": job.status.value,
+        "requested_at": job.requested_at,
+        "started_at": job.started_at,
+        "completed_at": job.completed_at,
+        "reason_codes": list(job.reason_codes),
+        "reason_labels": [REASON_LABELS.get(code, code) for code in job.reason_codes],
+        "target_weight_frac": job.target_weight_frac,
+        "analysis_revision": job.analysis_revision,
+        # 대기 중인 요청이 어떤 계획을 들고 있는지 화면이 볼 수 있어야 한다 — 편입은 계획이 필수라
+        # (KP-5a) 그 계획이 큐에만 있고 화면에 없으면 "무엇을 승인한 것인지"가 사라진다. 거리는
+        # 아직 목표가 아니라 요청이므로 계산하지 않는다(편입 후 목표 표가 낸다).
+        "exit_thesis": _exit_thesis_payload(job.exit_thesis),
+        "applied_revision": job.applied_revision,
+        "detail": job.detail,
+        "actor": job.actor,
+        "age_seconds": age,
+        "stall_threshold_seconds": STALLED_JOB_AFTER_SECONDS,
+        "stalled": bool(age is not None and age > STALLED_JOB_AFTER_SECONDS),
+    }
+
+
+def _curve_points(rows: tuple[EquityPoint, ...]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """원장 행 → (곡선 포인트, 요약). 드로다운은 **그 시점까지의 고점** 대비(<=0·look-ahead 없음)."""
+    points: list[dict[str, Any]] = []
+    peak = None
+    peak_date = None
+    for row in rows:
+        if peak is None or row.equity_krw > peak:
+            peak, peak_date = row.equity_krw, row.date
+        drawdown = None if not peak or peak <= 0.0 else round(
+            (row.equity_krw - peak) / peak * 100.0, 4
+        )
+        points.append({
+            "date": row.date,
+            "equity_krw": row.equity_krw,
+            "equity_base_krw": row.equity_base_krw,
+            "return_pct": _pct(row.equity_krw - row.equity_base_krw, row.equity_base_krw),
+            "drawdown_pct": drawdown,
+            "realized_net_total_krw": row.realized_net_total_krw,
+            "unrealized_pnl_krw": row.unrealized_pnl_krw,
+            "open_positions_value_krw": row.open_positions_value_krw,
+            "position_count": row.position_count,
+            "intraday": row.intraday,
+        })
+    drawdowns = [p["drawdown_pct"] for p in points if p["drawdown_pct"] is not None]
+    summary = {
+        "n_days": len(points),
+        "first_date": points[0]["date"] if points else None,
+        "last_date": points[-1]["date"] if points else None,
+        "curve_peak_equity_krw": peak,
+        "curve_peak_date": peak_date,
+        "max_drawdown_pct": min(drawdowns) if drawdowns else None,
+        # 레이스 보드가 실현-누적 곡선을 시가평가 곡선으로 갈아타는 표본 하한과 같은 값(SSOT import).
+        "min_days_for_full_basis": MIN_MARK_TO_MARKET_DAYS,
+        "accumulating": len(points) < MIN_MARK_TO_MARKET_DAYS,
+    }
+    return points, summary
+
+
+class _Holdings:
+    """해소된 보유 분자 한 벌 — 값(종목별 평가액)·분모(자본)·출처·사유를 한 자리에 묶는다.
+
+    드리프트와 집중도가 **같은 객체**를 소비한다: 두 카드가 서로 다른 사다리 단을 밟으면 같은
+    화면에서 "비중 4.4%"와 "비중 0%"가 동시에 뜬다(§7-8③ 소스 이원화).
+
+    ``meta`` = 그 소스가 **직접 아는** 종목별 표시값(수량·단가). book 단에서 채워진다 — 표면 export 가
+    stale 해도 book 은 수량·마크를 들고 있으므로 화면의 수량·단가 칸을 비워둘 이유가 없다(빈칸을
+    사유 없이 남기지 않는다). 비어 있으면 소비자가 스냅샷 메타로 폴백한다.
+
+    ``asof``/``unmarked`` = **이 분자가 언제 기준인가**와 **그중 현재가를 못 본 보유가 몇 건인가**.
+    드리프트 표의 "현재%" 는 목표(as-of = 목표 revision 시각)가 아니라 이 시각 기준이므로, 두 시각을
+    구분해 싣지 않으면 화면이 "목표를 정한 시각"을 "보유를 관측한 시각"으로 읽는다(F10).
+    """
+
+    __slots__ = (
+        "asof", "asof_caveat", "equity_krw", "meta", "reason", "source", "unmarked", "values",
+    )
+
+    def __init__(
+        self,
+        values: dict[str, float],
+        equity_krw: float | None,
+        source: str,
+        reason: str | None = None,
+        meta: dict[str, dict[str, Any]] | None = None,
+        asof: str | None = None,
+        asof_caveat: str | None = None,
+        unmarked: int | None = None,
+    ) -> None:
+        self.values = values
+        self.equity_krw = equity_krw
+        self.source = source
+        self.reason = reason
+        self.meta = meta or {}
+        self.asof = asof
+        self.asof_caveat = asof_caveat
+        self.unmarked = unmarked
+
+
+class _CoreRead:
+    """해소된 core 원장 한 벌(보유 스냅샷·체결 저널·판독 사유). **읽기 결과일 뿐 파일을 쓰지 않았다.**
+
+    ``status`` 는 :data:`CORE_STATUS_PRESENT` 계열이고, ``note`` 는 "스냅샷이 저널보다 뒤처져 재생값을
+    쓴다" 같은 **정직 사유**다(조용히 다른 값을 쓰지 않는다).
+    """
+
+    __slots__ = ("book", "error", "fills", "note", "status")
+
+    def __init__(
+        self,
+        status: str,
+        book: CoreBook | None = None,
+        fills: tuple[CoreFill, ...] = (),
+        note: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        self.status = status
+        self.book = book
+        self.fills = fills
+        self.note = note
+        self.error = error
+
+
+class _ScreenIndex:
+    """스크린 스냅샷 1건에서 뽑은 **파생 순위표**(원본 행은 버린다 — 카드가 쓰는 것은 순위·점수뿐).
+
+    ``ranks`` = 종목 → (순위, 복합점수). 스냅샷 계약이 "행은 복합점수 내림차순 정렬"을 검증하므로
+    (:class:`~trade.shared.contracts.core_screen.CoreScreenSnapshot`) 순위는 행 순서 그대로다 —
+    화면이 다시 정렬해 자기 순위를 만들지 않는다.
+
+    ``excluded`` = 랭킹에서 빠진 종목의 **사유**. "스크린 이탈"만 말하고 왜인지 못 말하면 화면이
+    이탈을 성과 신호로 오독한다(유동성 결손과 순위 하락은 다른 사건이다).
+    """
+
+    __slots__ = ("error", "excluded", "ranks", "status", "total", "trading_date")
+
+    def __init__(
+        self,
+        status: str,
+        *,
+        ranks: dict[str, tuple[int, float]] | None = None,
+        excluded: dict[str, tuple[str, ...]] | None = None,
+        total: int = 0,
+        trading_date: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        self.status = status
+        self.ranks = ranks or {}
+        self.excluded = excluded or {}
+        self.total = total
+        self.trading_date = trading_date
+        self.error = error
+
+
+class PortfolioReader:
+    """자본곡선·목표·shadow/core 원장 + 표면 보유행 → NAV·성분분해·드리프트·정합·집중도(무네트워크·무키)."""
+
+    def __init__(
+        self,
+        curve_path: str | Path,
+        *,
+        snapshot_fn: Callable[[], dict[str, Any]],
+        mode: str = "counterfactual",
+        ledger_dir: str | Path | None = None,
+        state_dir: str | Path | None = None,
+        observe_dir: str | Path | None = None,
+    ) -> None:
+        self._path = Path(curve_path)
+        self._snapshot = snapshot_fn
+        self._mode = mode
+        # ``ledger_dir`` = data/ledger 계층 루트(파티션 상위). 미지정 = paths SSOT 기본 —
+        # ``load_target_set``/``load_ledger_events`` 의 규약과 같은 자리에서 같은 기본값을 쓴다.
+        self._ledger_dir = ledger_dir
+        # KP-3b 편입/재목표/제거 요청 마커는 state 계층에 산다(원장과 다른 계층 — 요청 ≠ 사실).
+        self._state_dir = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+        self._book_path = shadow_book_path(
+            Path(ledger_dir if ledger_dir is not None else DATA_LEDGER_DIR) / mode
+        )
+        # KP-3d core 원장은 목표 원장과 같은 파티션에 있다(경로 해석은 계약 판독기가 소유).
+        self._core_status_path = core_rebalance_status_path(self._ledger_dir, mode=mode)
+        # KP-5c 리뷰 카드의 선별 맥락 소스(SC-2 스크린 스냅샷). 원장이 아니라 관측 계층이라 경로가
+        # 다르다 — CoreScreenReader 와 **같은 디렉토리**를 봐야 두 화면의 순위가 갈리지 않는다.
+        self._observe_dir = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+        # 경로 → (mtime_ns, 파생 순위표). 파일이 바뀌면 자동 무효화된다(내용 해시 불필요 — 스냅샷은
+        # atomic write 라 mtime 이 바뀌지 않는 내용 변경이 없다).
+        self._screen_cache: dict[str, tuple[int, _ScreenIndex]] = {}
+
+    # ------------------------------------------------------------------ public
+    def state(self) -> dict[str, Any]:
+        """계기판 payload. 원장이 없거나 깨져도 같은 키 뼈대를 유지한다(§6 형상 drift 가드)."""
+        snapshot = self._read_snapshot()
+        ledger = load_equity_curve(self._path)
+        if ledger.error is not None:
+            return self._payload(
+                status=STATUS_BROKEN, snapshot=snapshot, error=ledger.error,
+                blank_reason=None, malformed=ledger.malformed,
+            )
+        if not ledger.rows:
+            return self._payload(
+                status=STATUS_MISSING, snapshot=snapshot, error=None, malformed=ledger.malformed,
+                blank_reason=(
+                    "일별 시가평가 자본곡선 원장이 아직 없습니다 — 러너가 한 줄도 기록하지 않은 "
+                    "상태입니다(첫 기록 전)."
+                ),
+            )
+        return self._payload(
+            status=STATUS_LIVE, snapshot=snapshot, error=None, blank_reason=None,
+            malformed=ledger.malformed, rows=ledger.rows,
+        )
+
+    # ------------------------------------------------------------------ internals
+    def _read_snapshot(self) -> dict[str, Any]:
+        """표면 스냅샷 1회 읽기. reader 자체가 fail-soft 지만 주입 함수의 IO 실패까지 흡수한다."""
+        try:
+            snapshot = self._snapshot()
+        except (OSError, ValueError):
+            return {}
+        return snapshot if isinstance(snapshot, dict) else {}
+
+    def _payload(
+        self,
+        *,
+        status: str,
+        snapshot: dict[str, Any],
+        error: str | None,
+        blank_reason: str | None,
+        malformed: int,
+        rows: tuple[EquityPoint, ...] = (),
+    ) -> dict[str, Any]:
+        latest = rows[-1] if rows else None
+        points, curve_summary = _curve_points(rows)
+        performance = snapshot.get("performance")
+        performance = performance if isinstance(performance, dict) else {}
+        book_peak = _finite(performance.get("peak_equity_krw"))
+        snapshot_rows, snapshot_meta = _snapshot_positions(snapshot)
+        positions_section = snapshot.get("positions")
+        positions_section = positions_section if isinstance(positions_section, dict) else {}
+        snapshot_asof = positions_section.get("as_of") or snapshot.get("generated_at_utc")
+        core = self._read_core()
+        # 라이브 마크는 **한 번만** 읽는다: core 카드와 목표 표가 각자 읽으면 같은 payload 안의 두
+        # 카드가 다른 시각의 가격을 쓰게 된다(§7-8③ 소스 이원화 — 같은 화면 두 진실).
+        marks = self._core_marks()
+        holdings = self._holdings(latest, snapshot_rows, snapshot_asof, core)
+        targets_read, event_log, ledger_error = self._read_target_ledger()
+        # 드리프트가 실을 괴리 진단은 집중도 카드와 **같은 계산**이어야 한다(정직성 등급 통일 — F11).
+        ledger_open_value = latest.open_positions_value_krw if latest is not None else None
+        snapshot_total = round(
+            math.fsum(row["market_value_krw"] or 0.0 for row in snapshot_rows), 2
+        )
+        divergence = _pct(
+            (snapshot_total - ledger_open_value) if ledger_open_value is not None else None,
+            ledger_open_value,
+        )
+        # core 카드를 **먼저** 만들어 리뷰 카드가 그 행을 그대로 소비한다: 같은 종목의 평가액·현재가
+        # basis 를 두 카드가 따로 계산하면 "core 카드는 마크, 리뷰 카드는 취득가" 같은 어긋남이 난다.
+        core_block = self._core_block(core, latest, snapshot_meta, marks)
+        drift_block = self._drift(
+            targets_read, holdings, snapshot_meta, ledger_error,
+            value_divergence_pct=divergence,
+        )
+        return {
+            "schema": PORTFOLIO_SCHEMA,
+            "mode": latest.mode if latest is not None and latest.mode else self._mode,
+            "basis": BASIS_MARK_TO_MARKET_EQUITY,
+            "status": status,
+            "available": status == STATUS_LIVE,
+            "blank_reason": blank_reason,
+            "error": error,
+            "malformed_rows": malformed,
+            "source_file": self._path.name,
+            "nav": self._nav(latest, book_peak, curve_summary),
+            "curve": {
+                "points": points,
+                **curve_summary,
+                "blank_reason": (
+                    None if points else (blank_reason or error or "자본곡선 표본 0일.")
+                ),
+            },
+            "nav_bridge": _nav_bridge(latest),
+            "targets": self._targets(targets_read, snapshot_meta, ledger_error, marks),
+            "pending_jobs": self._admission_jobs(),
+            "drift": drift_block,
+            "targets_reconcile": self._targets_reconcile(targets_read, event_log, ledger_error),
+            "concentration": self._concentration(
+                snapshot, latest, holdings, snapshot_rows, snapshot_meta,
+            ),
+            "core": core_block,
+            # KP-5c 편입 근거 대비 성과 리뷰 · KP-5d 시드 충전 조언. 둘 다 위 블록이 이미 해소한
+            # 값만 소비한다(새 원장 판독은 스크린 순위 하나뿐 — 신규 네트워크 호출 0).
+            "review": self._review(
+                targets_read, core_block, core, marks, snapshot_meta, ledger_error,
+                now=datetime.now(UTC),
+            ),
+            "seed_advice": _seed_advice(drift_block, holdings, core_block),
+            "buckets": _bucket_weights(latest, core),
+            "snapshot": {
+                "data_status": snapshot.get("data_status"),
+                "generated_at_utc": snapshot.get("generated_at_utc"),
+                "performance_as_of": performance.get("as_of"),
+                "book_peak_equity_krw": book_peak,
+                "book_source": performance.get("book_source"),
+            },
+        }
+
+    # ------------------------------------------------------- core 원장 판독 (KP-3d · 읽기만)
+    def _read_core(self) -> _CoreRead:
+        """core 보유 스냅샷 + 체결 저널 + 마지막 실행 영수증. **파일을 쓰지 않는다** · never raises.
+
+        스냅샷이 저널보다 뒤처져 있으면(= 러너가 체결 append 직후 죽은 부분 커밋) 저널을 재생한 값을
+        화면에 쓰되 **저장하지 않는다** — 저장은 단일 writer(러너 집행기)의 몫이고, 화면이 그 자리를
+        침범하면 두 writer 가 된다(KP-3b 워커 단일 writer 규율과 같은 이유).
+        """
+        try:
+            snapshot = load_core_book(mode=self._mode, ledger_dir=self._ledger_dir)
+            journal = load_core_fills(mode=self._mode, ledger_dir=self._ledger_dir)
+        except (CoreBookError, OSError, ValueError) as exc:
+            reason = f"core 원장 판독 불가({type(exc).__name__}): {exc}"
+            return _CoreRead(status=CORE_STATUS_UNAVAILABLE, error=reason)
+        if snapshot.status == CORE_BOOK_UNREADABLE:
+            return _CoreRead(status=CORE_STATUS_UNREADABLE, error=snapshot.error)
+
+        book = snapshot.book
+        note: str | None = None
+        if not journal.trustworthy:
+            # 🔴 crash-tail·타 파티션 혼입은 **UNREADABLE** 이다 — 스냅샷이 없을 때 이것을 MISSING
+            # ("체결 없음")으로 내면 화면이 "아직 안 샀다"고 말하는데 실제로는 원장을 못 읽은 것이다.
+            reason = (
+                journal.error
+                or f"core 체결 저널에 판독 불가 줄 {journal.malformed}건·다른 파티션 체결 "
+                   f"{journal.mode_mismatch}건이 있습니다(수리 전까지 집행·재생 보류)."
+            )
+            if book is None:
+                return _CoreRead(
+                    status=CORE_STATUS_UNREADABLE, fills=journal.fills, error=reason
+                )
+            note = f"{reason} 스냅샷 값을 그대로 표시합니다."
+        elif book is not None and book.fill_count > len(journal.fills):
+            # 역방향 불일치 = 저널 유실 의심(append-only 원장은 줄어들 수 없다). 집행기가
+            # fail-closed 로 멈추는 상태이므로 화면도 그 사실을 말해야 한다.
+            return _CoreRead(
+                status=CORE_STATUS_UNREADABLE, book=book, fills=journal.fills,
+                error=(
+                    f"core 보유 스냅샷의 기록 수({book.fill_count})가 체결 저널({len(journal.fills)})"
+                    "보다 큽니다 — **저널 유실 의심**(append-only 원장은 줄어들 수 없습니다). "
+                    "집행은 수리 전까지 멈춰 있습니다."
+                ),
+            )
+        elif journal.fills and (book is None or book.fill_count < len(journal.fills)):
+            try:
+                book = rebuild_core_book_from_fills(journal.fills, mode=self._mode)
+                note = (
+                    "core 보유 스냅샷이 체결 저널보다 뒤처져 저널 재생값을 표시합니다 "
+                    "(저장은 러너 집행기 소관 — 화면은 원장에 쓰지 않습니다)."
+                )
+            except CoreBookError as exc:
+                return _CoreRead(
+                    status=CORE_STATUS_UNREADABLE,
+                    error=f"core 체결 저널 재생 실패({exc}) — 보유를 확정할 수 없습니다.",
+                    fills=journal.fills,
+                )
+        if book is None or (not book.holdings and not journal.fills):
+            return _CoreRead(
+                status=CORE_STATUS_MISSING if snapshot.status == CORE_BOOK_MISSING
+                else CORE_STATUS_PRESENT,
+                book=book,
+                fills=journal.fills,
+                note=note,
+            )
+        return _CoreRead(
+            status=CORE_STATUS_PRESENT, book=book, fills=journal.fills, note=note
+        )
+
+    def _core_marks(self) -> dict[str, float]:
+        """core **몫** 평가에 쓸 신선한 라이브 마크만(나이 판정 SSOT = 계약 판독기).
+
+        stale 마크를 그대로 쓰면 화면이 오래된 가격을 현재가로 표시한다 — 그때는 취득가 폴백이
+        정직하고(``price_basis="COST"``), 그 사실이 ``core_unmarked`` 계수로 남는다.
+
+        ⚠️ 같은 종목의 **satellite 몫**은 여전히 book 의 ``last_seen_price`` 로 평가된다(producer 의
+        ``_core_mark_source`` 와 같은 한계) — 두 몫이 서로 다른 시각의 가격을 쓸 수 있고, 그 사실은
+        집중도 카드의 ``price_basis`` 라벨(MARK/COST/MIXED)이 그대로 드러낸다.
+        """
+        try:
+            marks = read_live_marks(self._state_dir, now=datetime.now(UTC))
+        except (OSError, ValueError):
+            return {}
+        return {symbol: mark.price_krw for symbol, mark in marks.items() if not mark.stale}
+
+    def _core_block(
+        self,
+        core: _CoreRead,
+        latest: EquityPoint | None,
+        snapshot_meta: dict[str, dict[str, Any]],
+        marks: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """core 보유·체결·노출 거버너 카드. 값 판정은 하지 않고 원장·영수증을 투영만 한다.
+
+        ``marks`` 는 호출자가 한 번 읽어 넘긴다(목표 표와 같은 마크 — 같은 화면 두 가격 방지).
+        직접 호출(테스트)에서 생략하면 여기서 읽는다.
+        """
+        marks = self._core_marks() if marks is None else marks
+        values, cost_basis, unmarked = core_holdings_value_by_symbol(core.book, marks)
+        rows: list[dict[str, Any]] = []
+        for holding in (core.book.holdings if core.book is not None else ()):
+            mark = marks.get(holding.symbol)
+            meta = snapshot_meta.get(holding.symbol) or {}
+            rows.append({
+                "symbol": holding.symbol,
+                "name": meta.get("name") or holding.symbol,
+                "quantity": holding.qty,
+                "avg_cost_krw": holding.avg_cost_krw,
+                "price_krw": mark if mark is not None else holding.avg_cost_krw,
+                "price_basis": "MARK" if mark is not None else "COST",
+                "market_value_krw": round(values.get(holding.symbol, 0.0), 2),
+                "cost_basis_krw": round(holding.cost_basis_krw, 2),
+                "unrealized_pnl_krw": round(
+                    values.get(holding.symbol, 0.0) - holding.cost_basis_krw, 2
+                ),
+                "last_fill_date": holding.last_fill_date,
+            })
+        rows.sort(key=lambda r: (r["market_value_krw"] or 0.0), reverse=True)
+        recent = [f.to_dict() for f in core.fills[-CORE_RECENT_FILL_LIMIT:]][::-1]
+        notes = [note for note in (core.note,) if note]
+        if any(row["price_basis"] == "COST" for row in rows):
+            notes.append(
+                "현재가 사다리 = 신선한 라이브 마크(marks.json) → 없으면 취득가. '취득가' 표시가 붙은 "
+                "행은 관측가가 없어 원가로 평가한 것이며, 그 종목의 미실현은 0 으로 나온다(가격을 "
+                "지어내지 않습니다)."
+            )
+        # 자본곡선 최신행이 core 를 아직 안 담았는데 core 보유가 있으면 그 행은 KP-3d 이전에 쓰인
+        # 구 행이다 — NAV·비중이 core 를 빼고 계산됐다는 뜻이라 숨기지 않고 말한다.
+        if rows and latest is not None and latest.core_position_count == 0:
+            notes.append(
+                "자본곡선 최신행에 core 축이 없습니다(KP-3d 이전 행) — 이 카드의 core 보유는 원장에서 "
+                "직접 읽은 값이고, 위 NAV·비중은 러너가 다음 행을 쓸 때 core 를 반영합니다."
+            )
+        return {
+            "status": core.status,
+            "rows": rows,
+            "position_count": len(rows),
+            "market_value_krw": round(math.fsum(values.values()), 2) if values else 0.0,
+            "cost_basis_krw": round(cost_basis, 2),
+            "unrealized_pnl_krw": round(math.fsum(values.values()) - cost_basis, 2)
+            if values else 0.0,
+            "realized_net_krw": core.book.realized_net_krw if core.book is not None else None,
+            "unmarked_count": unmarked,
+            "fill_count": len(core.fills),
+            "recent_fills": recent,
+            "rebalance": self._core_rebalance_status(),
+            "notes": notes,
+            "blank_reason": (
+                None if rows
+                else (
+                    core.error
+                    or ("core 적립 체결이 아직 없습니다 — 목표 편입 후 장중 리밸런스가 첫 체결을 "
+                        "만듭니다." if core.status != CORE_STATUS_UNREADABLE else None)
+                )
+            ),
+            "error": core.error,
+        }
+
+    def _core_rebalance_status(self) -> dict[str, Any]:
+        """마지막 core 리밸런스 실행 영수증(노출 거버너·집행/스킵 사유·계획 익절). 부재 = 아직 안 돌았다.
+
+        ``thesis_fills`` = 그 실행이 집행한 **계획 익절 체결**(KP-5b). ``fills`` 에 이미 포함된
+        부분집합이라 합산하면 이중 계상이지만, 성격이 다른 매도(적립 리밸런스가 아니라 편입 때
+        서명한 계획의 실행)라 화면이 구분해 보여줄 수 있어야 한다 — 영수증이 이 배열을 쓰고 있는데
+        화면이 읽지 않으면 "익절이 돌았는지"를 원장을 직접 열어야만 알 수 있다(§3-O ① 소비자 배선).
+        """
+        blank: dict[str, Any] = {
+            "available": False,
+            "status": None,
+            "trade_date": None,
+            "reason": None,
+            "governor": None,
+            "skipped": [],
+            "thesis_fills": [],
+            "thesis_fill_count": None,
+            "journal_errors": [],
+            "recorded_at_utc": None,
+            "blank_reason": (
+                "core 리밸런스가 아직 실행되지 않았습니다 — 러너가 장중(09:00-15:20 KST)에 하루 한 번 "
+                "평가합니다."
+            ),
+        }
+        raw = read_json_state(self._core_status_path)
+        if raw is JsonStateRead.MISSING:
+            return blank
+        if raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
+            return {
+                **blank,
+                "blank_reason": (
+                    f"core 리밸런스 실행 영수증 판독 불가({self._core_status_path.name})."
+                ),
+            }
+        return {
+            "available": True,
+            "status": raw.get("status"),
+            "trade_date": raw.get("trade_date"),
+            "reason": raw.get("reason"),
+            "governor": raw.get("governor"),
+            "governor_sell_down_pending": raw.get("governor_sell_down_pending"),
+            "skipped": raw.get("skipped") if isinstance(raw.get("skipped"), list) else [],
+            "thesis_fills": (
+                raw.get("thesis_fills") if isinstance(raw.get("thesis_fills"), list) else []
+            ),
+            "thesis_fill_count": raw.get("thesis_fill_count"),
+            "journal_errors": (
+                raw.get("journal_errors") if isinstance(raw.get("journal_errors"), list) else []
+            ),
+            "fill_count": raw.get("fill_count"),
+            "tranche_days": raw.get("tranche_days"),
+            "recorded_at_utc": raw.get("recorded_at_utc"),
+            "blank_reason": None,
+        }
+
+    # ------------------------------------------------------- 보유 분자 3단 사다리 (KP-3a)
+    def _holdings(
+        self,
+        latest: EquityPoint | None,
+        snapshot_rows: list[dict[str, Any]],
+        snapshot_asof: str | None = None,
+        core: _CoreRead | None = None,
+    ) -> _Holdings:
+        """종목별 평가액 + 분모 자본을 한 소스에서 해소한다(드리프트·집중도 공용).
+
+        사다리 순서와 근거:
+          ① **자본곡선 최신행의 ``position_weights``** — 러너가 그 시점에 확정해 영속한 값. 재계산 0.
+             KP-3d 이후 이 분해에는 **core 보유가 이미 합류**해 있다(producer 가 합산한다).
+          ② **shadow_book 인메모리 산출** — 최신행이 KP-2b 이전에 쓰인 **구 행**(분해 필드 부재)일 때.
+             producer 와 **같은 함수쌍**(``read_shadow_book_equity`` → ``build_equity_point``)을 그대로
+             호출하므로 산식이 갈라지지 않는다. core 원장과 라이브 마크도 같은 함수에 주입해 러너와
+             같은 값을 낸다. 명목자본은 원장 최신행에서 가져온다(상수 날조 금지).
+          ③ **표면 스냅샷 보유행** — 위 둘이 불가할 때의 마지막 폴백(봇 off·book 부재). 이 단에서도
+             core 보유를 **같은 합산 함수**(``core_book.merge_position_values``)로 얹는다 — core 가
+             빠지면 드리프트가 "안 산 것"으로 보여 같은 종목을 또 사라고 말한다.
+
+        구 행 판정은 producer 가 정의한 술어 그대로다:
+        ``position_count > 0 and equity_krw > 0 and not position_weights``.
+
+        단마다 **기준시각(as-of)** 도 함께 싣는다(F10): ①②는 마크 시각(``mark_asof``) · ③은 표면
+        export 시각. 이 값이 드리프트 표의 "현재%" 가 언제 기준인지를 말한다.
+        """
+        core_book = core.book if core is not None else None
+        if latest is not None and latest.equity_krw > 0.0:
+            if latest.position_weights:
+                return _Holdings(
+                    {symbol: value for symbol, value, _frac in latest.position_weights},
+                    latest.equity_krw, HOLDINGS_SOURCE_LEDGER_ROW,
+                    asof=latest.mark_asof or latest.recorded_at_utc,
+                    asof_caveat=(
+                        _MARK_ASOF_CAVEAT if latest.mark_asof
+                        else "마크 시각이 없어 원장 기록 시각으로 대체했습니다."
+                    ),
+                    unmarked=latest.unmarked_position_count,
+                )
+            if latest.position_count == 0:
+                # 보유 0 = 분해가 빈 것이 정상(구 행 아님) — 원장 값을 그대로 쓴다.
+                return _Holdings(
+                    {}, latest.equity_krw, HOLDINGS_SOURCE_LEDGER_ROW,
+                    asof=latest.mark_asof or latest.recorded_at_utc,
+                    asof_caveat=(
+                        _MARK_ASOF_CAVEAT if latest.mark_asof
+                        else "마크 시각이 없어 원장 기록 시각으로 대체했습니다."
+                    ),
+                    unmarked=latest.unmarked_position_count,
+                )
+        point, book, reason = self._inmemory_point(latest, core_book)
+        if point is not None and book is not None and point.equity_krw > 0.0:
+            return _Holdings(
+                {symbol: value for symbol, value, _frac in point.position_weights},
+                point.equity_krw, HOLDINGS_SOURCE_BOOK,
+                (
+                    f"자본곡선 최신행에 종목별 분해가 없어(구 행) shadow_book({self._book_path.name})"
+                    "과 core 원장에서 인메모리로 산출했습니다."
+                ),
+                meta=_book_meta(book.positions),
+                asof=point.mark_asof,
+                asof_caveat=_MARK_ASOF_CAVEAT,
+                unmarked=point.unmarked_position_count,
+            )
+        snapshot_values = {
+            str(row["symbol"]): float(row["market_value_krw"])
+            for row in snapshot_rows
+            if row.get("symbol") and row.get("market_value_krw") is not None
+        }
+        core_values, _core_cost, core_unmarked = core_holdings_value_by_symbol(
+            core_book, self._core_marks()
+        )
+        values = merge_position_values(snapshot_values, core_values).total
+        return _Holdings(
+            values,
+            latest.equity_krw if latest is not None else None,
+            HOLDINGS_SOURCE_SNAPSHOT,
+            reason,
+            asof=snapshot_asof,
+            asof_caveat=(
+                "표면 스냅샷 export 시각 기준입니다(원장이 아니라 마지막 export 상태)."
+            ),
+            unmarked=(
+                sum(1 for row in snapshot_rows if row.get("price_basis") != "MARK") + core_unmarked
+            ),
+        )
+
+    def _inmemory_point(self, latest: EquityPoint | None, core_book: CoreBook | None = None):
+        """shadow_book(+ core 원장) 직독 → producer 함수로 현재 시점 자본 행(파일에 쓰지 않는다).
+
+        반환 = ``(EquityPoint | None, ShadowBookEquityRead | None, 사유 | None)``. book 을 함께 돌려주는
+        이유는 표시 메타(수량·마크)가 거기 있기 때문이다 — 값만 받아오고 수량을 스냅샷에서 다시 찾으면
+        표면이 stale 할 때 화면이 사유 없이 빈칸이 된다.
+        """
+        if latest is None:
+            return None, None, (
+                "자본곡선 원장 행이 없어 명목자본을 알 수 없습니다 — book 인메모리 산출 불가"
+                "(명목자본을 상수로 지어내지 않습니다)."
+            )
+        base = _finite(latest.equity_base_krw)
+        if base is None or base <= 0.0:
+            return None, None, "자본곡선 최신행의 명목자본이 유효하지 않아 인메모리 산출을 하지 않습니다."
+        book = read_shadow_book_equity(self._book_path)
+        if book.error is not None:
+            return None, None, book.error
+        try:
+            point = build_equity_point(
+                book, equity_base_krw=base, mode=self._mode, now=datetime.now(UTC),
+                core_book=core_book, core_marks=self._core_marks(),
+            )
+        except (ValueError, OSError) as exc:      # 판독기가 걸러도 화면은 절대 500 이 되면 안 된다
+            return None, None, f"book 인메모리 자본 산출 실패({type(exc).__name__})."
+        return point, book, None
+
+    # ------------------------------------------------------- 목표 원장 (KP-2b 계약 판독기 재사용)
+    def _read_target_ledger(self):
+        """목표 스냅샷 + 사건 저널 판독. mode 가 allowlist 밖이면 계약이 raise 하므로 사유로 흡수한다."""
+        try:
+            return (
+                load_target_set(mode=self._mode, ledger_dir=self._ledger_dir),
+                load_ledger_events(mode=self._mode, ledger_dir=self._ledger_dir),
+                None,
+            )
+        except (PortfolioLedgerError, OSError) as exc:
+            return None, None, f"포트폴리오 목표 원장 판독 불가({type(exc).__name__}): {exc}"
+
+    def _targets(
+        self,
+        targets_read,
+        snapshot_meta: dict[str, dict[str, Any]],
+        ledger_error: str | None,
+        marks: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """현재 목표 목록(편입/재목표/제거 UI 의 소스). 드리프트와 **같은 판독 결과**를 투영한다.
+
+        드리프트 표는 "목표 대비 얼마나 벗어났나"라 보유가 없으면 행이 안 생기지만, 편입/재목표/제거는
+        보유와 무관하게 **목표 그 자체**를 다룬다 — 그래서 별도 블록이 필요하다(같은 원장·같은
+        판독기라 두 표가 다른 목표를 말할 수는 없다).
+
+        ``marks`` = 종목별 **신선한 라이브 마크**(:meth:`_core_marks` 산출을 호출자가 넘긴다 — 같은
+        payload 안에서 core 카드와 목표 표가 다른 시각의 가격을 쓰지 않게 한 번만 읽는다). 퇴출 계획의
+        "목표가까지 거리" 분모이며, 없으면 거리를 내지 않고 사유를 싣는다.
+        """
+        blank: dict[str, Any] = {
+            "status": TARGETS_STATUS_UNAVAILABLE,
+            "rows": [],
+            "revision": None,
+            "asof_utc": None,
+            "mode": self._mode,
+            "weight_total_frac": None,
+            "weight_by_bucket": {},
+            "single_name_cap_frac": SINGLE_NAME_ENTRY_CAP_FRAC,
+            "default_admit_weight_frac": DEFAULT_CORE_TARGET_WEIGHT_FRAC,
+            # 재목표 입력 격자(화면 편의값 — 계약 임계 아님, 상수 주석 참조).
+            "retarget_step_frac": RETARGET_STEP_FRAC,
+            "retarget_min_weight_frac": RETARGET_MIN_WEIGHT_FRAC,
+            # 제거·감축 사유 선택지·표시 라벨은 계약 어휘에서 생성한다(화면이 자기 목록을 들면 원장이
+            # 거부하는 코드를 사용자에게 권하게 된다). 증액 사유는 화면이 고르지 않고 편입과 같은
+            # 기본값(core_accumulation)을 job 층이 채운다 — 대신 근거는 분석 revision 이 진다.
+            "remove_reason_options": _reason_options(REMOVE_REASONS),
+            "admit_reason_options": _reason_options(ADMIT_REASONS),
+            # KP-5a 편입 계획 입력 어휘·격자. 도달 행동은 계약 어휘 그대로이고, 기한 기본값은 화면
+            # **프리필**이지 임계가 아니다(§KP ④ 재구성 분기 = 90 달력일). 길이 상한은 계약과 같은
+            # 값을 내려보내 입력칸이 원장이 거부할 길이를 받지 않게 한다.
+            "exit_action_options": _exit_action_options(),
+            "default_exit_action": DEFAULT_EXIT_ACTION,
+            "default_review_horizon_days": DEFAULT_REVIEW_HORIZON_DAYS,
+            "thesis_note_max_chars": MAX_THESIS_NOTE_CHARS,
+            "blank_reason": None,
+            "error": None,
+        }
+        if ledger_error is not None or targets_read is None:
+            return {**blank, "error": ledger_error, "blank_reason": ledger_error}
+        if targets_read.status == LEDGER_UNREADABLE:
+            return {
+                **blank, "status": TARGETS_STATUS_UNREADABLE,
+                "error": targets_read.error, "blank_reason": targets_read.error,
+            }
+        if targets_read.status == LEDGER_MISSING:
+            return {
+                **blank, "status": TARGETS_STATUS_MISSING,
+                "blank_reason": (
+                    "포트폴리오 목표가 아직 없습니다 — 종목분석 화면에서 편입하면 여기에 쌓입니다."
+                ),
+            }
+        target_set = targets_read.target_set
+        if target_set is None:
+            return {
+                **blank,
+                "blank_reason": (
+                    f"목표 원장 판독 결과가 {targets_read.status} 인데 목표 집합이 비어 있습니다 "
+                    "(판독기 계약 위반)."
+                ),
+            }
+        live_marks = marks or {}
+        rows = []
+        for target in sorted(target_set.targets, key=lambda t: t.symbol):
+            meta = snapshot_meta.get(target.symbol) or {}
+            admission = target.admission
+            # 현재가 사다리 = 신선한 라이브 마크 → 표면 스냅샷의 **마크 행**만(:func:`_target_mark_price`
+            # 가 SSOT — 리뷰 카드도 같은 함수를 쓴다).
+            price, basis = _target_mark_price(target.symbol, live_marks, snapshot_meta)
+            rows.append({
+                "symbol": target.symbol,
+                "name": meta.get("name") or target.symbol,
+                "sleeve": target.sleeve,
+                "capital_bucket": target.capital_bucket,
+                "target_weight_frac": target.target_weight_frac,
+                "added_date": target.added_date,
+                "reason_codes": list(target.reason_codes),
+                "reason_labels": [
+                    REASON_LABELS.get(code, code) for code in target.reason_codes
+                ],
+                "admission": {
+                    "source": admission.source,
+                    "asof_utc": admission.asof_utc,
+                    "analysis_revision": admission.analysis_revision,
+                    "candidate_run_id": admission.candidate_run_id,
+                },
+                "exit_thesis": _exit_thesis_payload(
+                    target.exit_thesis,
+                    added_date=target.added_date,
+                    price_krw=price,
+                    price_basis=basis,
+                ),
+                # 계획 없는 목표(KP-5a 이전 편입)를 빈칸으로 두지 않는다 — 무엇이 없고 어떻게
+                # 채우는지를 말한다(편입 경로가 이제 계획을 의무화하므로 재편입이 그 경로다).
+                "exit_thesis_blank_reason": (
+                    None if target.exit_thesis is not None
+                    else "계획 미기록(KP-5a 이전 편입) — 제거 후 분석 화면에서 재편입하면 "
+                         "목표가·도달 행동·무효화 조건이 함께 원장에 남습니다."
+                ),
+            })
+        return {
+            **blank,
+            "status": TARGETS_STATUS_PRESENT,
+            "rows": rows,
+            "revision": target_set.revision,
+            "asof_utc": target_set.asof_utc,
+            "mode": target_set.mode,
+            "weight_total_frac": round(
+                math.fsum(t.target_weight_frac for t in target_set.targets), 8
+            ),
+            "weight_by_bucket": target_set.weight_by_bucket(),
+            "blank_reason": (
+                None if rows
+                else f"목표 집합(rev {target_set.revision})에 종목이 없습니다 — 편입 대기."
+            ),
+        }
+
+    def _admission_jobs(self) -> dict[str, Any]:
+        """미적용(PENDING/RUNNING) + 실패(FAILED) 편입/재목표/제거 요청. **읽기만** 한다.
+
+        실패를 함께 싣는 이유: 버튼을 눌렀는데 목표 목록에 안 나타나는 이유가 "아직 워커가 안
+        돌았다"인지 "계약이 거부했다"인지를 화면이 구분해야 한다. 실패를 숨기면 사용자는 버튼이
+        고장났다고 읽고 같은 요청을 반복한다(§3-O ⑤).
+        """
+        blank: dict[str, Any] = {
+            "status": TARGETS_STATUS_UNAVAILABLE,
+            "rows": [],
+            "recent_failures": [],
+            "failure_count": 0,
+            "stalled_count": 0,
+            "stall_reason": None,
+            "stall_threshold_seconds": STALLED_JOB_AFTER_SECONDS,
+            "errors": [],
+            "blank_reason": None,
+            "error": None,
+        }
+        try:
+            catalog = PortfolioAdmissionJobStore(self._state_dir).load_all()
+        except (PortfolioAdmissionJobError, OSError, ValueError) as exc:
+            reason = f"편입/재목표/제거 요청 판독 불가({type(exc).__name__}): {exc}"
+            return {**blank, "error": reason, "blank_reason": reason}
+        now = datetime.now(UTC)
+        jobs = [job for job in catalog.jobs if job.mode == self._mode]
+        in_flight = [
+            _job_row(job, now=now) for job in jobs
+            if job.status in (
+                PortfolioAdmissionJobStatus.PENDING, PortfolioAdmissionJobStatus.RUNNING
+            )
+        ]
+        failures = [
+            _job_row(job, now=now) for job in jobs
+            if job.status is PortfolioAdmissionJobStatus.FAILED
+        ]
+        failures.sort(key=lambda row: row["completed_at"] or "", reverse=True)
+        stalled = [row for row in in_flight if row["stalled"]]
+        return {
+            **blank,
+            "status": TARGETS_STATUS_PRESENT,
+            "rows": in_flight,
+            "recent_failures": failures[:5],
+            "failure_count": len(failures),
+            "stalled_count": len(stalled),
+            # 오래 묵은 PENDING = 아무도 드레인하지 않는다는 뜻(워커 미가동). RUNNING 잔류와 원인이
+            # 다르므로 사유를 나눠 싣는다 — 화면이 "기다리세요"만 말하면 사용자는 영원히 기다린다.
+            "stall_reason": (
+                None if not stalled
+                else " · ".join(sorted({
+                    (
+                        f"{row['symbol']} {row['kind']} 요청이 "
+                        f"{int((row['age_seconds'] or 0) // 60)}분째 "
+                        + ("적용 중에 멈춰 있습니다(워커가 처리 도중 종료된 것으로 보입니다 — "
+                           "원장 정합을 확인하세요)" if row["status"] == "RUNNING"
+                           else "대기 중입니다(워커 미가동 의심 — 앱을 재시작하면 워커가 뜹니다)")
+                    )
+                    for row in stalled
+                }))
+            ),
+            "errors": [list(item) for item in catalog.errors],
+            "blank_reason": (
+                None if (in_flight or failures) else "대기 중인 편입/재목표/제거 요청이 없습니다."
+            ),
+        }
+
+    def _drift(
+        self,
+        targets_read,
+        holdings: _Holdings,
+        snapshot_meta: dict[str, dict[str, Any]],
+        ledger_error: str | None,
+        *,
+        value_divergence_pct: float | None = None,
+    ) -> dict[str, Any]:
+        """목표 vs 현재 = 데스크 4열(``목표% | 현재% | 드리프트 | 상태``). 계약 순수함수 위임·주문 0.
+
+        밴드는 KP-2b 계약 기본값(5/25 룰)을 그대로 쓴다 — 화면이 자기 임계를 들면 같은 이탈이
+        카드마다 다르게 판정된다.
+
+        **두 시각을 분리해 싣는다(F10)**: ``targets_asof_utc`` = 목표를 정한 시각 · ``holdings_asof``
+        = "현재%" 의 기준시각. 하나로 합치면 화면이 목표 revision 시각을 보유 관측 시각으로 읽는다.
+        괴리 진단(``value_divergence_pct``)·마크 없는 보유 수·분자 출처도 함께 실어 집중도 카드와
+        **같은 정직성 등급**을 준다(F11) — 같은 숫자를 두 카드가 다른 신뢰도로 말하지 않는다.
+        """
+        holdings_note = holdings.reason
+        if holdings.source == HOLDINGS_SOURCE_SNAPSHOT:
+            # 3단 사다리 = 분자(보유 평가액)는 표면 스냅샷, 분모(총자본)는 자본곡선 원장이다.
+            # 두 소스의 기준시각이 다르므로 비중이 미세하게 어긋날 수 있다 — 그 사실을 말한다(F11③).
+            mixed = (
+                "현재% 의 분자(보유 평가액)는 표면 스냅샷에서, 분모(총자본)는 자본곡선 원장에서 "
+                "왔습니다 — 두 소스의 기준시각이 달라 비중이 어긋날 수 있습니다."
+            )
+            holdings_note = f"{holdings_note} {mixed}" if holdings_note else mixed
+        blank: dict[str, Any] = {
+            "status": DRIFT_STATUS_UNAVAILABLE,
+            "rows": [],
+            "summary": _drift_summary(()),
+            "revision": None,
+            "asof_utc": None,
+            "targets_asof_utc": None,
+            "holdings_asof": holdings.asof,
+            "holdings_asof_caveat": holdings.asof_caveat,
+            "unmarked_position_count": holdings.unmarked,
+            "value_divergence_pct": value_divergence_pct,
+            "equity_krw": holdings.equity_krw,
+            "holdings_source": holdings.source,
+            "holdings_note": holdings_note,
+            "band": {
+                "abs_pp": DEFAULT_DRIFT_ABS_BAND_PP, "rel_frac": DEFAULT_DRIFT_REL_BAND_FRAC,
+            },
+            "blank_reason": None,
+            "error": None,
+        }
+        if ledger_error is not None or targets_read is None:
+            return {**blank, "error": ledger_error, "blank_reason": ledger_error}
+        if targets_read.status == LEDGER_UNREADABLE:
+            return {
+                **blank, "status": DRIFT_STATUS_UNREADABLE,
+                "error": targets_read.error,
+                "blank_reason": targets_read.error,
+            }
+        if targets_read.status == LEDGER_MISSING:
+            return {
+                **blank, "status": DRIFT_STATUS_MISSING,
+                "blank_reason": (
+                    "포트폴리오 목표 미설정 — 편입 대기(KP-3b). 목표가 없으면 드리프트가 정의되지 "
+                    "않습니다(무엇에서 얼마나 벗어났는지가 성립하지 않습니다)."
+                ),
+            }
+        target_set = targets_read.target_set
+        if target_set is None:      # PRESENT 인데 목표가 없다 = 판독기 계약 위반(화면은 500 대신 사유)
+            return {
+                **blank,
+                "blank_reason": (
+                    f"목표 원장 판독 결과가 {targets_read.status} 인데 목표 집합이 비어 있습니다 "
+                    "(판독기 계약 위반)."
+                ),
+            }
+        present = {
+            **blank,
+            "status": DRIFT_STATUS_PRESENT,
+            "revision": target_set.revision,
+            # ``asof_utc`` 는 하위호환 키(= 목표 시각)이고, 이름이 모호해 명시 키를 함께 싣는다.
+            # 화면은 카드 as-of 로 ``holdings_asof`` 를 쓰고 목표 시각은 별도 라벨로 표기한다(F10).
+            "asof_utc": target_set.asof_utc,
+            "targets_asof_utc": target_set.asof_utc,
+        }
+        if holdings.equity_krw is None or holdings.equity_krw <= 0.0:
+            return {
+                **present,
+                "blank_reason": (
+                    "총자본을 알 수 없어 비중을 낼 수 없습니다 — "
+                    + (holdings.reason or "자본곡선 원장 행이 없습니다.")
+                ),
+            }
+        try:
+            rows = compute_drift(target_set, holdings.values, holdings.equity_krw)
+        except PortfolioLedgerError as exc:
+            return {**present, "error": str(exc), "blank_reason": str(exc)}
+        if not rows:
+            # 목표 집합은 있는데 종목이 0개이고 보유도 0 — 드리프트 행이 없는 것이 사실이다(사유 동반).
+            return {
+                **present,
+                "blank_reason": (
+                    f"목표 집합(rev {target_set.revision})에 종목이 없고 보유도 없습니다 — "
+                    "드리프트 행이 만들어질 대상이 아직 없습니다."
+                ),
+            }
+        projected = []
+        for row in rows:
+            meta = snapshot_meta.get(row.symbol) or {}
+            projected.append({**row.to_dict(), "name": meta.get("name") or row.symbol})
+        return {**present, "rows": projected, "summary": _drift_summary(rows)}
+
+    def _targets_reconcile(self, targets_read, event_log, ledger_error: str | None) -> dict[str, Any]:
+        """저널(SSOT) replay ↔ 목표 스냅샷 대조 결과를 그대로 투영(값 수정 0 — 계약 함수 위임)."""
+        if ledger_error is not None or targets_read is None or event_log is None:
+            return {
+                "status": TARGETS_RECONCILE_UNKNOWN,
+                "targets_status": None,
+                "snapshot_revision": None,
+                "journal_max_revision": None,
+                "event_count": 0,
+                "replayed_symbol_count": 0,
+                "missing_from_snapshot": [],
+                "unexpected_in_snapshot": [],
+                "weight_mismatches": [],
+                "journal_anomalies": [],
+                "note": ledger_error or "목표 원장을 읽지 못해 정합을 판정할 수 없습니다.",
+            }
+        return reconcile_targets_with_journal(targets_read, event_log).to_dict()
+
+    # ------------------------------------------------- KP-5c 선별 맥락 (SC-2 스크린 순위 색인)
+    def _read_screen_index(self, path: Path) -> _ScreenIndex:
+        """스크린 스냅샷 1건 → 파생 순위표(경로+mtime 캐시). 부재/손상을 섞지 않는다 · never raises."""
+        try:
+            mtime = path.stat().st_mtime_ns
+        except FileNotFoundError:
+            # 부재는 사유를 **호출자가** 붙인다(최신본 부재와 편입일 스냅샷 부재는 다른 말이다).
+            return _ScreenIndex(SCREEN_UNAVAILABLE)
+        except OSError as exc:
+            return _ScreenIndex(
+                SCREEN_UNAVAILABLE,
+                error=f"스크린 스냅샷 접근 불가({type(exc).__name__}): {path.name}",
+            )
+        cached = self._screen_cache.get(str(path))
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        read = read_core_screen_snapshot(path)
+        if read.status != CORE_SCREEN_PRESENT or read.snapshot is None:
+            index = _ScreenIndex(
+                SCREEN_UNAVAILABLE,
+                error=read.error or f"스크린 스냅샷을 읽을 수 없습니다({path.name}).",
+            )
+        else:
+            snapshot = read.snapshot
+            index = _ScreenIndex(
+                SCREEN_RANKED,
+                # 계약이 "복합점수 내림차순"을 검증하므로 행 순서가 곧 순위다(재정렬 금지).
+                ranks={
+                    row.symbol: (rank, round(row.composite_score, 1))
+                    for rank, row in enumerate(snapshot.rows, start=1)
+                },
+                excluded={
+                    item.symbol: tuple(item.reasons) for item in snapshot.exclusions
+                },
+                total=len(snapshot.rows),
+                trading_date=snapshot.trading_date,
+            )
+        if len(self._screen_cache) >= _SCREEN_INDEX_CACHE_MAX:
+            self._screen_cache.pop(next(iter(self._screen_cache)))
+        self._screen_cache[str(path)] = (mtime, index)
+        return index
+
+    def _latest_screen_index(self) -> _ScreenIndex:
+        """최신 등재일 스크린의 순위 색인. 디렉토리가 비면 사유를 담은 미가용(빈 표 위장 금지)."""
+        try:
+            files = core_screen_snapshot_files(self._observe_dir, market=REVIEW_SCREEN_MARKET)
+        except OSError as exc:
+            return _ScreenIndex(
+                SCREEN_UNAVAILABLE, error=f"스크린 디렉토리 접근 불가({type(exc).__name__})."
+            )
+        if not files:
+            return _ScreenIndex(
+                SCREEN_UNAVAILABLE,
+                error=(
+                    "core 스크린 스냅샷이 아직 없습니다 — "
+                    ".venv/bin/python scripts/run_core_screen.py 로 생성합니다."
+                ),
+            )
+        return self._read_screen_index(files[-1])
+
+    def _screen_cell(
+        self,
+        symbol: str,
+        added_date: str | None,
+        latest: _ScreenIndex,
+        admitted_cache: dict[str, _ScreenIndex],
+    ) -> dict[str, Any]:
+        """"지금 스크린 몇 위인가 + 편입일 대비 어떻게 움직였나" 한 칸.
+
+        owner 의 **기회비용 축**(*"무작정 들고 기다린다는거는 다른 오르는 종목을 매수할 기회가
+        적어진다"*)이 여기서 읽힌다: 편입 당시 상위였던 종목이 지금 몇 위인지, 아예 랭킹에서
+        빠졌는지를 보면 "이 자리를 계속 이 종목에 줄 것인가"가 판단 가능해진다.
+
+        ⚠️ 순위 하락은 **매도 신호가 아니다** — 스크린 점수는 산업내 percentile 의 가중평균(등수)이지
+        기대수익률이 아니고, 기계 매도는 계획(``ExitThesis``) 도달만 따른다. 이 칸은 사람이 읽는다.
+        """
+        cell: dict[str, Any] = {
+            "status": SCREEN_UNAVAILABLE,
+            "rank": None,
+            "score": None,
+            "total": latest.total or None,
+            "trading_date": latest.trading_date,
+            "admitted_rank": None,
+            "admitted_score": None,
+            "admitted_trading_date": None,
+            "admitted_blank_reason": None,
+            "rank_delta": None,
+            "direction": None,
+            "same_snapshot": False,
+            "exclusion_reasons": [],
+            "blank_reason": None,
+        }
+        if latest.status != SCREEN_RANKED:
+            cell["blank_reason"] = latest.error or (
+                "core 스크린 스냅샷이 없어 선별 순위를 낼 수 없습니다."
+            )
+            return cell
+        hit = latest.ranks.get(symbol)
+        if hit is None:
+            cell["status"] = SCREEN_DROPPED
+            cell["exclusion_reasons"] = list(latest.excluded.get(symbol, ()))
+            why = (
+                f" 제외 사유: {', '.join(cell['exclusion_reasons'])}."
+                if cell["exclusion_reasons"] else ""
+            )
+            cell["blank_reason"] = (
+                f"최신 스크린({latest.trading_date} · {latest.total}종목)의 랭킹에 없습니다 — "
+                f"스크린 이탈.{why}"
+            )
+        else:
+            cell["status"] = SCREEN_RANKED
+            cell["rank"], cell["score"] = hit
+
+        # 편입일 스냅샷은 **그날 파일**을 직접 연다(등재일별로 영구 보존되는 forward 측정 근거).
+        if not isinstance(added_date, str) or not added_date:
+            cell["admitted_blank_reason"] = "편입일이 없어 편입 당시 순위를 찾을 수 없습니다."
+            return cell
+        admitted = admitted_cache.get(added_date)
+        if admitted is None:
+            admitted = self._read_screen_index(
+                core_screen_snapshot_path(
+                    self._observe_dir, market=REVIEW_SCREEN_MARKET, trading_date=added_date
+                )
+            )
+            admitted_cache[added_date] = admitted
+        if admitted.status != SCREEN_RANKED:
+            cell["admitted_blank_reason"] = admitted.error or (
+                f"편입일({added_date}) 스크린 스냅샷이 없어 당시 순위와 비교할 수 없습니다"
+                "(그날 스크린을 돌리지 않았거나 보관 전 편입입니다)."
+            )
+            return cell
+        cell["admitted_trading_date"] = admitted.trading_date
+        past = admitted.ranks.get(symbol)
+        if past is None:
+            cell["admitted_blank_reason"] = (
+                f"편입일({added_date}) 스크린 랭킹에 없던 종목입니다 — 스크린 밖 편입"
+                "(분석 화면에서 직접 편입한 경우)."
+            )
+            return cell
+        cell["admitted_rank"], cell["admitted_score"] = past
+        cell["same_snapshot"] = admitted.trading_date == latest.trading_date
+        if cell["rank"] is None:
+            # 스크린 이탈 — 당시 순위는 남기되 화살표는 만들지 않는다(등수가 없으니 차이도 없다).
+            return cell
+        # 순위는 작을수록 좋다 — 델타는 **개선 폭**(양수 = 순위 상승)으로 부호를 맞춘다.
+        delta = cell["admitted_rank"] - cell["rank"]
+        cell["rank_delta"] = delta
+        cell["direction"] = "UP" if delta > 0 else ("DOWN" if delta < 0 else "FLAT")
+        return cell
+
+    # ------------------------------------------------- KP-5c 편입 근거 대비 성과 리뷰 카드
+    def _review(
+        self,
+        targets_read,
+        core_block: dict[str, Any],
+        core: _CoreRead,
+        marks: dict[str, float],
+        snapshot_meta: dict[str, dict[str, Any]],
+        ledger_error: str | None,
+        *,
+        now: datetime,
+    ) -> dict[str, Any]:
+        """종목별 "편입 근거 대비 현재" 행(§운용 철학 재정의 3 — 성과 기반 회전 루프의 read 축).
+
+        owner 발화(원문 — flow_V2/strategy/plan.md §운용 철학 재정의): *"성과를 봐야해 좋은 종목을
+        들고있는지 … 무작정 들고 기다린다는거는 다른 오르는 종목을 매수할 기회가 적어진다는 거니까
+        기회비용을 놓치고 싶지는 않거든."*
+
+        한 행이 답하는 것 5가지: ①언제·무슨 근거로 담았나(편입일·admission·분석 revision)
+        ②무엇을 기대했나(퇴출 계획 — 목표가·무효화 조건·재평가 기한) ③지금 어떤가(core 보유 평가·
+        취득 대비 수익률·목표가까지 거리) ④선별 맥락은 어떻게 변했나(스크린 순위·이탈)
+        ⑤계획이 실제로 집행된 적이 있나(계획 익절 체결 계보).
+
+        결손은 전부 사유를 단다 — 보유가 없으면 "왜 없나", 마크가 없으면 "왜 수익률을 못 내나",
+        스냅샷이 없으면 "무엇을 돌려야 하나"를 말한다(빈칸 금지 · §3-O ⑤).
+
+        **집행 무접촉**: 이 함수는 목표·보유·스크린을 읽기만 하고 어떤 제안·주문·요청도 만들지
+        않는다. 수익률·순위는 **사람이 보는 표시**이며 기계 매도는 계획 도달만 따른다.
+        """
+        today = now.astimezone(KST).date()
+        latest_screen = self._latest_screen_index()
+        blank: dict[str, Any] = {
+            "status": REVIEW_STATUS_UNAVAILABLE,
+            "rows": [],
+            "revision": None,
+            "asof_utc": None,
+            "today": today.isoformat(),
+            "overdue_count": 0,
+            "dropped_count": 0,
+            "thesis_fill_count": 0,
+            "unmarked_count": 0,
+            "core_blank_reason": None,
+            "screen": {
+                "status": latest_screen.status,
+                "trading_date": latest_screen.trading_date,
+                "ranked_count": latest_screen.total or None,
+                "market": REVIEW_SCREEN_MARKET,
+                "blank_reason": (
+                    None if latest_screen.status == SCREEN_RANKED else latest_screen.error
+                ),
+            },
+            # 표시/집행 경계를 payload 안에 박아 화면이 그대로 인용하게 한다(문구가 화면 하드코딩이면
+            # 규약이 바뀔 때 화면만 옛말을 한다).
+            "display_only_note": (
+                "표시용 — 기계 매도는 계획(thesis)의 목표가 도달만 따르고, 이 카드의 수익률·순위는 "
+                "집행 입력이 아닙니다."
+            ),
+            "blank_reason": None,
+            "error": None,
+        }
+        if ledger_error is not None or targets_read is None:
+            return {**blank, "error": ledger_error, "blank_reason": ledger_error}
+        if targets_read.status == LEDGER_UNREADABLE:
+            return {
+                **blank, "status": REVIEW_STATUS_UNREADABLE,
+                "error": targets_read.error, "blank_reason": targets_read.error,
+            }
+        if targets_read.status == LEDGER_MISSING or targets_read.target_set is None:
+            return {
+                **blank, "status": REVIEW_STATUS_MISSING,
+                "blank_reason": (
+                    "편입한 종목이 없어 리뷰할 대상이 없습니다 — 종목분석 화면에서 편입하면 "
+                    "편입 근거와 계획이 여기에 쌓입니다."
+                ),
+            }
+        target_set = targets_read.target_set
+        core_rows = {
+            row["symbol"]: row for row in (core_block.get("rows") or [])
+            if isinstance(row, dict) and isinstance(row.get("symbol"), str)
+        }
+        # core 원장을 못 읽은 상태에서 "보유 0주"라고 말하면 화면이 손상을 적립 전으로 강등한다 —
+        # 계보(``thesis_fills``)도 그때는 부분 판독이므로 카드 층에서 함께 경고한다.
+        core_unreadable = (
+            core_block.get("error")
+            if core.status in (CORE_STATUS_UNREADABLE, CORE_STATUS_UNAVAILABLE) else None
+        )
+        # 계획 익절 계보 = core 체결 저널에서 **계획 사유**로 남은 매도만(리밸런스 트림과 다른 축).
+        thesis_fills: dict[str, list[CoreFill]] = {}
+        for fill in core.fills:
+            if fill.reason == REASON_THESIS_TARGET_REACHED:
+                thesis_fills.setdefault(fill.symbol, []).append(fill)
+        admitted_cache: dict[str, _ScreenIndex] = {}
+        rows: list[dict[str, Any]] = []
+        for target in sorted(target_set.targets, key=lambda t: t.symbol):
+            meta = snapshot_meta.get(target.symbol) or {}
+            price, basis = _target_mark_price(target.symbol, marks, snapshot_meta)
+            thesis = _exit_thesis_payload(
+                target.exit_thesis, added_date=target.added_date,
+                price_krw=price, price_basis=basis,
+            )
+            admission = target.admission
+            added = _calendar_date(target.added_date)
+            symbol_fills = thesis_fills.get(target.symbol, [])
+            rows.append({
+                "symbol": target.symbol,
+                "name": meta.get("name") or target.symbol,
+                "sleeve": target.sleeve,
+                "capital_bucket": target.capital_bucket,
+                "target_weight_frac": target.target_weight_frac,
+                # ① 편입 시점·근거
+                "added_date": target.added_date,
+                "held_days": (today - added).days if added is not None else None,
+                "reason_codes": list(target.reason_codes),
+                "reason_labels": [
+                    REASON_LABELS.get(code, code) for code in target.reason_codes
+                ],
+                "admission": {
+                    "source": admission.source,
+                    "asof_utc": admission.asof_utc,
+                    "analysis_revision": admission.analysis_revision,
+                    "candidate_run_id": admission.candidate_run_id,
+                },
+                # ② 계획(논지·목표가·무효화·기한) + 기한 판정
+                "exit_thesis": thesis,
+                "exit_thesis_blank_reason": (
+                    None if target.exit_thesis is not None
+                    else "계획 미기록(KP-5a 이전 편입) — 제거 후 분석 화면에서 재편입하면 "
+                         "목표가·도달 행동·무효화 조건이 함께 원장에 남습니다."
+                ),
+                "review_due": _review_due_state(
+                    (thesis or {}).get("review_due_date"), today=today
+                ),
+                # ③ 현재 상태(core 몫 — core 카드와 **같은 행**을 소비한다)
+                "position": _review_position(
+                    core_rows.get(target.symbol), core_unreadable=core_unreadable
+                ),
+                # ④ 선별 맥락(기회비용 축)
+                "screen": self._screen_cell(
+                    target.symbol, target.added_date, latest_screen, admitted_cache
+                ),
+                # ⑤ 계획 익절 계보
+                "thesis_fills": [
+                    fill.to_dict() for fill in symbol_fills[-REVIEW_THESIS_FILL_LIMIT:]
+                ][::-1],
+                "thesis_fill_count": len(symbol_fills),
+            })
+        return {
+            **blank,
+            "status": REVIEW_STATUS_PRESENT,
+            "rows": rows,
+            "revision": target_set.revision,
+            "asof_utc": target_set.asof_utc,
+            "overdue_count": sum(
+                1 for row in rows if row["review_due"]["status"] == REVIEW_DUE_OVERDUE
+            ),
+            "dropped_count": sum(
+                1 for row in rows if row["screen"]["status"] == SCREEN_DROPPED
+            ),
+            "thesis_fill_count": sum(row["thesis_fill_count"] for row in rows),
+            "unmarked_count": sum(
+                1 for row in rows
+                if row["position"]["held"] is True and not row["position"]["marked"]
+            ),
+            # 원장 손상은 카드 층에서도 한 번 말한다 — 행마다 사유가 붙어도 "이 표 전체가 미상"이라는
+            # 사실은 헤더에서 읽혀야 한다(행을 다 열어봐야 알게 두지 않는다).
+            "core_blank_reason": core_unreadable,
+            "blank_reason": (
+                None if rows
+                else f"목표 집합(rev {target_set.revision})에 종목이 없습니다 — 편입 대기."
+            ),
+        }
+
+    def _nav(
+        self,
+        latest: EquityPoint | None,
+        book_peak: float | None,
+        curve_summary: dict[str, Any],
+    ) -> dict[str, Any]:
+        """헤더 스트립 값. 원장 행이 없으면 전 필드 None(0 위장 금지)."""
+        if latest is None:
+            return {
+                "date": None, "equity_krw": None, "equity_base_krw": None,
+                "total_pnl_krw": None, "total_return_pct": None,
+                "realized_net_total_krw": None, "unrealized_pnl_krw": None,
+                "open_positions_value_krw": None, "cost_basis_krw": None,
+                "cash_krw": None, "exposure_pct": None,
+                "position_count": None, "unmarked_position_count": None,
+                "core_positions_value_krw": None, "core_cost_basis_krw": None,
+                "core_unrealized_pnl_krw": None, "core_realized_net_krw": None,
+                "core_position_count": None,
+                "intraday": None, "mark_asof": None, "recorded_at_utc": None,
+                "drawdown_from_curve_peak_pct": None, "drawdown_from_book_peak_pct": None,
+                "book_peak_equity_krw": book_peak,
+                "curve_peak_equity_krw": None, "curve_peak_date": None,
+                "max_drawdown_pct": None, "identity_ok": None,
+            }
+        equity = latest.equity_krw
+        base = latest.equity_base_krw
+        cash = round(equity - latest.open_positions_value_krw, 2)
+        curve_peak = _finite(curve_summary.get("curve_peak_equity_krw"))
+        # 항등식에 **core 실현**이 들어가는 이유(KP-3d): equity 는 satellite 실현 + core 실현 +
+        # 미실현(합계)을 다 담는데, core 실현만 별도 필드라(정합 센서가 shadow 스칼라를 그대로 봐야
+        # 한다) 여기서 다시 더해야 좌우가 맞는다. core 도입 전 행은 그 값이 0 이라 결과가 같다.
+        identity_gap = abs(
+            base
+            + latest.realized_net_total_krw
+            + latest.core_realized_net_krw
+            + latest.unrealized_pnl_krw
+            - equity
+        )
+        return {
+            "date": latest.date,
+            "equity_krw": equity,
+            "equity_base_krw": base,
+            "total_pnl_krw": round(equity - base, 2),
+            "total_return_pct": _pct(equity - base, base),
+            "realized_net_total_krw": latest.realized_net_total_krw,
+            "unrealized_pnl_krw": latest.unrealized_pnl_krw,
+            "open_positions_value_krw": latest.open_positions_value_krw,
+            "cost_basis_krw": latest.cost_basis_krw,
+            # 현금성 = 미투입 명목자본(브로커 예수금 아님 — 섀도우엔 계좌 잔고가 없다).
+            "cash_krw": cash,
+            "exposure_pct": _pct(latest.open_positions_value_krw, equity),
+            "position_count": latest.position_count,
+            "unmarked_position_count": latest.unmarked_position_count,
+            # core 축(KP-3d) — 위 집계에 **이미 포함된** 몫의 내역이다(중복 가산 금지).
+            "core_positions_value_krw": latest.core_positions_value_krw,
+            "core_cost_basis_krw": latest.core_cost_basis_krw,
+            "core_unrealized_pnl_krw": latest.core_unrealized_pnl_krw,
+            "core_realized_net_krw": latest.core_realized_net_krw,
+            "core_position_count": latest.core_position_count,
+            "intraday": latest.intraday,
+            "mark_asof": latest.mark_asof,
+            "recorded_at_utc": latest.recorded_at_utc,
+            # 두 고점을 구분해 싣는다: 일별 원장 고점(관측 해상도=하루) vs book HWM(관리 틱 해상도).
+            "drawdown_from_curve_peak_pct": (
+                None if curve_peak is None or curve_peak <= 0.0
+                else round((equity - curve_peak) / curve_peak * 100.0, 4)
+            ),
+            "drawdown_from_book_peak_pct": (
+                None if book_peak is None or book_peak <= 0.0
+                else round((equity - book_peak) / book_peak * 100.0, 4)
+            ),
+            "book_peak_equity_krw": book_peak,
+            "curve_peak_equity_krw": curve_peak,
+            "curve_peak_date": curve_summary.get("curve_peak_date"),
+            "max_drawdown_pct": curve_summary.get("max_drawdown_pct"),
+            # 원장 자기정합(기초+실현+미실현=자본). 어긋나면 화면이 그 사실을 말해야 한다.
+            "identity_ok": identity_gap <= _NAV_IDENTITY_TOLERANCE_KRW,
+        }
+
+    def _concentration(
+        self,
+        snapshot: dict[str, Any],
+        latest: EquityPoint | None,
+        holdings: _Holdings,
+        snapshot_rows: list[dict[str, Any]],
+        snapshot_meta: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        """종목별 비중·Top-N·HHI·유효종목수.
+
+        비중(``weight_pct``)의 분모는 **자본**(현금 포함)이라 노출률과 같은 축에서 읽힌다. HHI 와
+        유효종목수는 관례대로 **투자분 정규화 비중**(보유 합계=100%)으로 낸다 — 그래야 보유 1건이면
+        HHI=1·유효종목수=1 이라는 정의가 성립한다(현금이 섞이면 집중도가 인위적으로 희석된다).
+
+        **KP-3a 재배선**: 분자(평가금액)는 이제 표면 스냅샷 재계산이 아니라 :meth:`_holdings` 가 해소한
+        원장 값이다 — 드리프트 표와 **같은 숫자**를 쓴다(같은 화면에서 두 비중이 갈리지 않는다).
+        스냅샷은 그때 표시 메타(수량·단가·전략)와 **괴리 진단**의 상대편으로만 쓰이고, 원장·book 이
+        둘 다 불가할 때만 분자로 승격한다(그 사실은 ``source`` 라벨로 표기).
+        """
+        section = snapshot.get("positions")
+        section = section if isinstance(section, dict) else {}
+        unpriced = sum(1 for r in snapshot_rows if r["market_value_krw"] is None)
+        snapshot_total = round(
+            math.fsum(r["market_value_krw"] or 0.0 for r in snapshot_rows), 2
+        )
+        # 분모 = 분자와 **같은 소스가 확정한 자본**(사다리 단마다 시점이 다를 수 있다).
+        equity_krw = holdings.equity_krw
+        # 🔴 분자는 **어느 단에서든** ``holdings.values`` 하나다(심볼 단위 합산). 폴백 단에서만
+        # 스냅샷 행을 그대로 쓰던 구 경로는 두 결함이 있었다: ①core 보유가 통째로 빠지고(그 자리에
+        # core 가 이미 있어도 화면은 0 으로 본다) ②같은 종목의 sleeve 별 행이 분리돼 HHI·유효종목수가
+        # 실제보다 분산돼 보인다(집중 위험 과소 표시). 스냅샷은 **표시 메타**(이름·전략·단가)로만 쓴다.
+        rows = []
+        for symbol, value in holdings.values.items():
+            # 소스가 직접 아는 값(book 수량·마크)이 우선, 이름·전략은 스냅샷 메타에서 보완.
+            meta = {**(snapshot_meta.get(symbol) or {}), **(holdings.meta.get(symbol) or {})}
+            rows.append({
+                "symbol": symbol,
+                "name": meta.get("name") or symbol,
+                "quantity": meta.get("quantity"),
+                "price_krw": meta.get("price_krw"),
+                "price_basis": meta.get("price_basis") or "UNKNOWN",
+                "market_value_krw": round(value, 2),
+                "strategy_id": meta.get("strategy_id"),
+                "weight_pct": _pct(value, equity_krw),
+                "invested_weight_pct": None,
+            })
+        total_value = round(math.fsum(r["market_value_krw"] or 0.0 for r in rows), 2)
+        for row in rows:
+            row["invested_weight_pct"] = _pct(row["market_value_krw"], total_value or None)
+        rows.sort(key=lambda r: (r["market_value_krw"] or 0.0), reverse=True)
+        weights = [
+            (r["invested_weight_pct"] or 0.0) / 100.0
+            for r in rows if r["market_value_krw"] is not None
+        ]
+        hhi = round(math.fsum(w * w for w in weights), 6) if weights else None
+        ledger_value = latest.open_positions_value_krw if latest is not None else None
+        # 괴리 진단은 **언제나 표면 스냅샷 합계 vs 원장 보유가치**다(분자를 어디서 가져왔든 두 소스가
+        # 어긋났다는 사실 자체가 신호다 — 원장을 분자로 쓴다고 이 진단을 끄면 stale 이 안 보인다).
+        divergence = _pct(
+            (snapshot_total - ledger_value) if ledger_value is not None else None, ledger_value
+        )
+        notes: list[str] = []
+        if unpriced:
+            notes.append(f"가격·수량을 읽을 수 없는 보유 {unpriced}건은 합계에서 제외했습니다.")
+        if latest is not None and latest.position_count != len(snapshot_rows):
+            notes.append(
+                f"원장 보유 {latest.position_count}건 vs 스냅샷 {len(snapshot_rows)}건 — 기준시각 차이"
+                "(원장 기록 시점 ≠ 표면 export 시점)."
+            )
+        if divergence is not None and abs(divergence) > _VALUE_DIVERGENCE_WARN_PCT:
+            notes.append(
+                f"보유 평가액이 원장 대비 {divergence:+.2f}% 차이 — 둘 중 하나가 stale 입니다."
+            )
+        if holdings.reason and holdings.source != HOLDINGS_SOURCE_SNAPSHOT:
+            notes.append(holdings.reason)
+        return {
+            "rows": rows,
+            "position_count": len(rows),
+            "market_value_total_krw": total_value if rows else 0.0,
+            "snapshot_value_total_krw": snapshot_total,
+            "ledger_open_value_krw": ledger_value,
+            "value_divergence_pct": divergence,
+            # 분자 출처(3단 사다리 중 어느 단). 화면이 "이 비중이 무엇 기준인가"를 말할 수 있어야 한다.
+            "source": holdings.source,
+            "source_note": holdings.reason,
+            "equity_krw": equity_krw,
+            "invested_pct": _pct(total_value, equity_krw),
+            "cash_pct": (
+                None if equity_krw in (None, 0.0)
+                else round(100.0 - (_pct(total_value, equity_krw) or 0.0), 4)
+            ),
+            "top1_weight_pct": rows[0]["weight_pct"] if rows else None,
+            "top3_weight_pct": _pct(
+                round(math.fsum(r["market_value_krw"] or 0.0 for r in rows[:3]), 2), equity_krw
+            ) if rows else None,
+            "hhi": hhi,
+            "hhi_basis": "INVESTED",   # 분모 = 보유 합계(현금 제외)
+            "effective_positions": (
+                round(1.0 / hhi, 2) if hhi is not None and hhi > 0.0 else None
+            ),
+            "unpriced_count": unpriced,
+            "notes": notes,
+            "source_as_of": section.get("as_of"),
+            "blank_reason": (
+                None if rows
+                else (section.get("blank_reason") or holdings.reason or "보유 포지션 0건.")
+            ),
+            "error": section.get("error"),
+        }
+
+
+def _review_position(
+    core_row: dict[str, Any] | None, *, core_unreadable: str | None = None
+) -> dict[str, Any]:
+    """리뷰 행의 "지금 어떤가" 칸 — core 카드 행을 그대로 소비한다(재계산 0 · 두 카드 같은 값).
+
+    **취득 대비 수익률은 신선한 마크가 있을 때만** 낸다: 마크가 없으면 core 카드가 취득가로 평가하고
+    (``price_basis="COST"``) 그때 미실현은 구조적으로 0 이라 수익률이 "0.00%"로 나온다 — 손익이 0 인
+    것과 관측을 못 한 것은 전혀 다른 사실이므로 값 대신 사유를 싣는다(§D 강등 금지).
+
+    보유가 아예 없는 목표(적립 전 · 계획 익절로 전량 청산 후 목표만 남은 상태)도 빈칸이 아니라
+    사유로 말한다 — 그 둘은 "왜 0주인가"가 다르고, 답은 계획 익절 계보(``thesis_fills``)에 있다.
+
+    🔴 ``core_unreadable`` 이 있으면 행이 없는 이유는 "안 샀다"가 **아니라 "못 읽었다"** 이다 —
+    원장 손상을 보유 0 으로 강등하면 화면이 "적립 전"이라 말하는데 실제로는 보유를 모르는 상태다.
+    """
+    if core_row is None:
+        if core_unreadable:
+            return {
+                "held": None,
+                "marked": False,
+                "quantity": None,
+                "avg_cost_krw": None,
+                "price_krw": None,
+                "price_basis": None,
+                "market_value_krw": None,
+                "cost_basis_krw": None,
+                "unrealized_pnl_krw": None,
+                "return_pct": None,
+                "return_blank_reason": None,
+                "last_fill_date": None,
+                "blank_reason": (
+                    f"core 원장을 읽지 못해 보유를 확정할 수 없습니다(0주가 아니라 **미상**입니다): "
+                    f"{core_unreadable}"
+                ),
+            }
+        return {
+            "held": False,
+            "marked": False,
+            "quantity": None,
+            "avg_cost_krw": None,
+            "price_krw": None,
+            "price_basis": None,
+            "market_value_krw": None,
+            "cost_basis_krw": None,
+            "unrealized_pnl_krw": None,
+            "return_pct": None,
+            "return_blank_reason": None,
+            "last_fill_date": None,
+            "blank_reason": (
+                "core 보유가 0주입니다 — 아직 적립이 시작되지 않았거나 계획 익절로 전량 청산됐고 "
+                "목표만 남아 있습니다(아래 계획 익절 계보로 구분됩니다)."
+            ),
+        }
+    marked = core_row.get("price_basis") == "MARK"
+    cost = _finite(core_row.get("cost_basis_krw"))
+    pnl = _finite(core_row.get("unrealized_pnl_krw"))
+    if not marked:
+        return_pct, reason = None, (
+            "신선한 현재가 마크가 없어 취득 대비 수익률을 내지 않습니다 — 취득가로 평가하면 "
+            "수익률이 언제나 0% 로 나와 '손익 없음'과 구분되지 않습니다."
+        )
+    elif cost is None or cost <= 0.0 or pnl is None:
+        return_pct, reason = None, "취득원가를 읽을 수 없어 수익률이 정의되지 않습니다."
+    else:
+        return_pct, reason = round(pnl / cost * 100.0, 4), None
+    return {
+        "held": True,
+        "marked": marked,
+        "quantity": core_row.get("quantity"),
+        "avg_cost_krw": core_row.get("avg_cost_krw"),
+        "price_krw": core_row.get("price_krw"),
+        "price_basis": core_row.get("price_basis"),
+        "market_value_krw": core_row.get("market_value_krw"),
+        "cost_basis_krw": core_row.get("cost_basis_krw"),
+        "unrealized_pnl_krw": core_row.get("unrealized_pnl_krw"),
+        "return_pct": return_pct,
+        "return_blank_reason": reason,
+        "last_fill_date": core_row.get("last_fill_date"),
+        "blank_reason": None,
+    }
+
+
+def _seed_advice(
+    drift: dict[str, Any], holdings: _Holdings, core_block: dict[str, Any]
+) -> dict[str, Any]:
+    """KP-5d 시드 충전 조언 — **목표를 다 채우려면 얼마가 더 필요한가**.
+
+    owner 발화(원문 — flow_V2/strategy/plan.md §운용 철학 재정의): *"익절을 하면 그돈으로 또
+    다른종목 매수하고, 얼마 더 시드 충전해달라 조언도 … 계좌에 넣는 돈은 100프로로 알차게."*
+
+    산식 3줄(전부 이미 해소된 값의 재사용 — 새 판독 0):
+      · **언더웨이트 총액** = Σ max(0, 목표비중 - 현재비중) × 자본. 분자는 드리프트 표가 이미 낸
+        행(``compute_drift`` 산출)이라 화면의 두 표가 서로 다른 부족분을 말하지 않는다.
+      · **가용 현금** = 자본 - 보유평가액(기존 산식 — ``nav.cash_krw``·러너의 ``cash_krw`` 와 같은 자).
+        섀도우에는 브로커 예수금이 없으므로 이것은 **미투입 명목자본**이다.
+      · **부족분** = max(0, 언더웨이트 총액 - 현금).
+
+    ⚠️ 부족분은 **"다 채우려면"** 기준이다 — core 적립은 목표까지 트랜치로 나눠 들어가므로 오늘
+    당장 그 금액이 필요한 것이 아니다. 그 사실을 문구로 함께 싣는다(급하게 읽히면 안 되는 숫자다).
+    이 블록은 조언 텍스트만 만들고 주문·요청·이체를 만들지 않는다.
+    """
+    tranche_days = ((core_block.get("rebalance") or {}).get("tranche_days"))
+    tranche_note = (
+        "core 적립은 목표까지 "
+        + (f"{int(tranche_days)}분할" if isinstance(tranche_days, int) and tranche_days > 0
+           else "여러 날에 걸친 분할")
+        + "로 나눠 들어가므로 이 금액이 오늘 당장 필요한 것은 아닙니다 — '다 채우려면' 기준입니다."
+    )
+    blank: dict[str, Any] = {
+        "status": DRIFT_STATUS_UNAVAILABLE,
+        "underweight_total_krw": None,
+        "underweight_symbol_count": 0,
+        "cash_krw": None,
+        "equity_krw": drift.get("equity_krw"),
+        "shortfall_krw": None,
+        "recommendation": None,
+        "headline": None,
+        "tranche_note": tranche_note,
+        "cash_source": holdings.source,
+        "blank_reason": None,
+    }
+    status = drift.get("status")
+    if status == DRIFT_STATUS_MISSING:
+        return {
+            **blank, "status": DRIFT_STATUS_MISSING,
+            "blank_reason": (
+                "편입한 목표가 없어 부족분을 낼 수 없습니다 — 편입 후 산출됩니다"
+                "(목표가 없으면 '얼마가 모자란가'가 정의되지 않습니다)."
+            ),
+        }
+    if status != DRIFT_STATUS_PRESENT:
+        return {
+            **blank, "status": status or DRIFT_STATUS_UNAVAILABLE,
+            "blank_reason": drift.get("blank_reason") or (
+                "목표 원장을 읽지 못해 부족분을 낼 수 없습니다."
+            ),
+        }
+    equity = _finite(drift.get("equity_krw"))
+    rows = drift.get("rows") or []
+    if equity is None or equity <= 0.0:
+        return {
+            **blank, "status": DRIFT_STATUS_PRESENT,
+            "blank_reason": drift.get("blank_reason") or (
+                "총자본을 알 수 없어 부족분(비중 × 자본)을 낼 수 없습니다."
+            ),
+        }
+    if not rows:
+        return {
+            **blank, "status": DRIFT_STATUS_PRESENT, "equity_krw": equity,
+            "blank_reason": (
+                "목표 집합에 종목이 없습니다 — 편입 후 산출됩니다."
+            ),
+        }
+    gaps = []
+    for row in rows:
+        target_frac = _finite(row.get("target_frac")) or 0.0
+        current_frac = _finite(row.get("current_frac")) or 0.0
+        gap = target_frac - current_frac
+        if gap > 0.0:
+            gaps.append(gap * equity)
+    underweight = round(math.fsum(gaps), 2)
+    invested = math.fsum(holdings.values.values())
+    # 음수 현금은 자본 < 보유평가 라는 뜻이고 그건 원장 자기모순이다 — 0 으로 접되 사유를 남긴다.
+    raw_cash = round(equity - invested, 2)
+    cash = max(0.0, raw_cash)
+    shortfall = round(max(0.0, underweight - cash), 2)
+    if shortfall > 0.0:
+        recommendation, headline = "TOP_UP", (
+            f"시드 충전 권고: {shortfall:,.0f}원(목표 채우기 부족분)"
+        )
+    else:
+        recommendation, headline = "SUFFICIENT", (
+            f"현금 {cash:,.0f}원으로 남은 목표({underweight:,.0f}원)를 다 채울 수 있습니다 — "
+            "지금은 충전이 필요하지 않습니다."
+        )
+    return {
+        **blank,
+        "status": DRIFT_STATUS_PRESENT,
+        "underweight_total_krw": underweight,
+        "underweight_symbol_count": len(gaps),
+        "cash_krw": cash,
+        "equity_krw": equity,
+        "shortfall_krw": shortfall,
+        "recommendation": recommendation,
+        "headline": headline,
+        "blank_reason": (
+            None if raw_cash >= 0.0
+            else f"현금 산식이 음수({raw_cash:,.0f}원)입니다 — 자본보다 보유평가가 큰 상태라 "
+                 "원장이 자기모순입니다(0 원으로 보고 부족분을 계산했습니다)."
+        ),
+    }
+
+
+def _bucket_weights(latest: EquityPoint | None, core: _CoreRead) -> dict[str, Any]:
+    """자본 버킷별 **실보유** 비중(core · satellite · 현금) + satellite 초과 경고.
+
+    KP-2b 계약이 강제하는 것은 **목표** satellite 합 ≤ 50% 뿐이다("core 투자비중 ≥ 50%" 는 적립 루프의
+    진행형 목표라 계약이 검증하지 않는다 — 그쪽 docstring 참조). 그래서 **실보유가 그 선을 넘었는지**는
+    아무도 말해주지 않는 상태였다. 여기서 표시만 한다 — 버킷 강제(단타 사이징 축소)는 리스크 정책
+    변경이라 별도 슬라이스 소관이고, 이 카드는 그 판단에 필요한 사실을 화면에 올릴 뿐이다.
+
+    ⚠️ core 값은 **원장 직독**(``core.book``)이고 satellite 는 ``자본곡선 보유가치 - core`` 다 —
+    자본곡선 최신행이 core 를 아직 안 담은 구 행이면 satellite 가 그만큼 부풀 수 있어, 그 경우
+    ``stale_row`` 로 표기한다(조용한 오차 금지).
+    """
+    blank = {
+        "available": False, "core_pct": None, "satellite_pct": None, "cash_pct": None,
+        "core_value_krw": None, "satellite_value_krw": None, "cash_krw": None,
+        "satellite_cap_pct": round((1.0 - CORE_MIN_TOTAL_FRAC) * 100.0, 2),
+        "satellite_over_cap": False, "stale_row": False,
+        "blank_reason": "자본곡선 행이 없어 버킷 비중을 낼 수 없습니다.",
+    }
+    if latest is None or latest.equity_krw <= 0.0:
+        return blank
+    equity = latest.equity_krw
+    core_value = (
+        math.fsum(h.cost_basis_krw for h in core.book.holdings) if core.book is not None else 0.0
+    )
+    # 원장 행이 core 를 담고 있으면 그 값이 더 정확하다(같은 시점 마크 기준).
+    if latest.core_positions_value_krw:
+        core_value = latest.core_positions_value_krw
+    satellite_value = max(0.0, latest.open_positions_value_krw - core_value)
+    cash = max(0.0, equity - latest.open_positions_value_krw)
+    satellite_pct = _pct(satellite_value, equity) or 0.0
+    cap_pct = round((1.0 - CORE_MIN_TOTAL_FRAC) * 100.0, 2)
+    return {
+        "available": True,
+        "core_pct": _pct(core_value, equity),
+        "satellite_pct": satellite_pct,
+        "cash_pct": _pct(cash, equity),
+        "core_value_krw": round(core_value, 2),
+        "satellite_value_krw": round(satellite_value, 2),
+        "cash_krw": round(cash, 2),
+        "satellite_cap_pct": cap_pct,
+        "satellite_over_cap": satellite_pct > cap_pct,
+        "stale_row": bool(core.book is not None and core.book.holdings)
+        and latest.core_position_count == 0,
+        "blank_reason": None,
+    }
+
+
+def _nav_bridge(latest: EquityPoint | None) -> dict[str, Any]:
+    """기초 → 실현 → 미실현 → 기말(IBKR Change in NAV 축약형).
+
+    입출금 축은 이 원장에 **존재하지 않는다**(섀도우는 입출금 사건이 없다) — 0 짜리 행을 만들어
+    있는 척하지 않고 생략하고, 그 사실을 note 로 남긴다.
+    """
+    if latest is None:
+        return {"rows": [], "note": None, "blank_reason": "자본곡선 행이 없어 성분분해 불가."}
+    rows = [
+        {"label": "기초 자본(명목)", "amount_krw": latest.equity_base_krw, "kind": "OPENING"},
+        {
+            "label": "실현 손익 누적(net)",
+            "amount_krw": latest.realized_net_total_krw,
+            "kind": "DELTA",
+        },
+    ]
+    # core 실현은 **0 이 아닐 때만** 행을 만든다 — 0짜리 행을 상시 두면 아직 일어나지 않은 사건이
+    # 있는 것처럼 읽힌다(입출금 축을 생략하는 것과 같은 규칙).
+    if latest.core_realized_net_krw:
+        rows.append({
+            "label": "core 실현 손익(net)",
+            "amount_krw": latest.core_realized_net_krw,
+            "kind": "DELTA",
+        })
+    rows.append(
+        {"label": "미실현 평가손익", "amount_krw": latest.unrealized_pnl_krw, "kind": "DELTA"}
+    )
+    rows.append(
+        {"label": "현재 자본(시가평가)", "amount_krw": latest.equity_krw, "kind": "CLOSING"}
+    )
+    return {
+        "rows": rows,
+        "note": (
+            "입출금 축은 원장에 없어 생략했습니다(섀도우 계좌는 입출금 사건이 없습니다). "
+            "실현 net 은 청산 시 확정된 수수료·세금이 이미 차감된 값입니다. "
+            "미실현은 단타(satellite)와 core 적립을 합한 값입니다."
+        ),
+        "blank_reason": None,
+    }
+
+
+__all__ = [
+    "CORE_RECENT_FILL_LIMIT",
+    "CORE_STATUS_MISSING",
+    "CORE_STATUS_PRESENT",
+    "CORE_STATUS_UNAVAILABLE",
+    "CORE_STATUS_UNREADABLE",
+    "DRIFT_STATUS_MISSING",
+    "DRIFT_STATUS_PRESENT",
+    "DRIFT_STATUS_UNAVAILABLE",
+    "DRIFT_STATUS_UNREADABLE",
+    "HOLDINGS_SOURCE_BOOK",
+    "HOLDINGS_SOURCE_LEDGER_ROW",
+    "HOLDINGS_SOURCE_SNAPSHOT",
+    "PORTFOLIO_SCHEMA",
+    "REASON_LABELS",
+    "REVIEW_DUE_ON_TIME",
+    "REVIEW_DUE_OVERDUE",
+    "REVIEW_DUE_UNKNOWN",
+    "REVIEW_SCREEN_MARKET",
+    "REVIEW_STATUS_MISSING",
+    "REVIEW_STATUS_PRESENT",
+    "REVIEW_STATUS_UNAVAILABLE",
+    "REVIEW_STATUS_UNREADABLE",
+    "REVIEW_THESIS_FILL_LIMIT",
+    "SCREEN_DROPPED",
+    "SCREEN_RANKED",
+    "SCREEN_UNAVAILABLE",
+    "STATUS_BROKEN",
+    "STATUS_LIVE",
+    "STATUS_MISSING",
+    "TARGETS_STATUS_MISSING",
+    "TARGETS_STATUS_PRESENT",
+    "TARGETS_STATUS_UNAVAILABLE",
+    "TARGETS_STATUS_UNREADABLE",
+    "PortfolioReader",
+]

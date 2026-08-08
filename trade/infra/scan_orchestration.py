@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from trade.application.chart_series_store import ChartSeriesStore
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.infra.runtime.shadow_lifecycle import load_shadow_sizing_context
 from trade.infra.scan_profile_resolver import _holiday_downgraded_profile
@@ -217,18 +218,18 @@ def _build_krx_flow_providers(
     krx_authenticated: bool,
     client: KisReadOnlyClient | None = None,
 ) -> tuple[SupplyFlowProvider | None, ShortInterestProvider | None]:
-    """일별 수급/공매도잔고 provider 조립 — 수급은 **KIS 1차·KRX 폴백**, 공매도잔고는 KRX 전용.
+    """일별 수급/공매도잔고 provider 조립 — 수급은 **KIS 단일**, 공매도잔고는 KRX 전용.
 
-    ``client``(공유 quote client) 주입 시 수급은 KIS 를 1차로 쓰므로 **KRX MDC 로그인이 실패해도
+    ``client``(공유 quote client) 주입 시 수급은 KIS 를 쓰므로 **KRX MDC 로그인이 실패해도
     살아남는다** — SH-8.12 의 존재 이유가 정확히 그것이다(KRX 스크래핑이 죽은 시각에도 KIS 는
-    정상 반환했다). 그래서 두 축의 게이트를 분리한다:
+    정상 반환했다). RD-8.9 에서 pykrx 수급 폴백을 삭제해 두 축의 소스가 완전히 갈라졌다:
 
-    - 수급(``SupplyFlowProvider``): KIS client 또는 KRX 인증 중 **하나라도** 있으면 조립.
+    - 수급(``SupplyFlowProvider``): **KIS client 필수**. 부재면 ``None``(정직 실패 — 대체 소스 없음).
     - 공매도 **잔고**(``ShortInterestProvider``): KRX 인증 필수 — KIS ``daily-short-sale`` 은
       공매도 *거래량*이지 잔고가 아니라 대체재가 아니다(``kis_supply_short_providers`` §②).
       잔고의 유일 소스는 KRX 다.
 
-    둘 다 없으면 ``(None, None)``(구 거동) — 조립해봐야 전 fetch 가 실패해 소음만 남는다.
+    둘 다 없으면 ``(None, None)`` — 조립해봐야 전 fetch 가 실패해 소음만 남는다.
     """
     if not krx_authenticated and client is None:
         return None, None
@@ -402,6 +403,7 @@ def run_scan_once(
     screener_thresholds: ScreenerThresholds | None = None,
     risk_budget_krw: float | None = None,
     account_equity: float | None = None,
+    chart_series_store: ChartSeriesStore | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -488,6 +490,7 @@ def run_scan_once(
         screener_thresholds=screener_thresholds,
         risk_budget_krw=risk_budget_krw,
         account_equity=account_equity,
+        chart_series_store=chart_series_store,
     )
     log.info(
         "scan_runner_done",
@@ -673,7 +676,9 @@ def execute_measurement_scan(
     latest_yyyymmdd = latest_dash.replace("-", "") if latest_dash is not None else None
 
     status_provider = build_status_provider(settings, client=shared_quote)
-    fundamentals_provider = build_fundamentals_provider(settings, client=shared_quote)
+    fundamentals_provider = build_fundamentals_provider(
+        settings, client=shared_quote, as_of_yyyymmdd=latest_yyyymmdd
+    )
     disclosure_provider = (
         build_disclosure_provider(
             settings,
@@ -1127,7 +1132,9 @@ def execute_live_scan(
     # 펀더멘털(Piotroski/SUE, T6): KIS 재무는 연간 cadence·5콜/종목이라 **daily profile 명시 시만**
     # (INTRADAY_HOT 제외 — 매회 과도. legacy profile=None은 보수적으로 omit). launchd는 명시 profile 사용.
     fundamentals_provider = (
-        build_fundamentals_provider(settings, client=shared_quote)
+        build_fundamentals_provider(
+            settings, client=shared_quote, as_of_yyyymmdd=latest_yyyymmdd
+        )
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
         else None
     )
@@ -1154,9 +1161,9 @@ def execute_live_scan(
         else None
     )
 
-    # 수급/공매도잔고: 수급은 **KIS 1차·KRX 폴백**(SH-8.12 배선)이라 위에서 만든 공유 quote client
-    # (P2-5 limiter 공유 — 새 클라이언트를 만들면 앱키 전역 rate-limit 이 프로세스 안에서 단편화된다)
-    # 를 그대로 주입한다. 공매도 **잔고**는 KIS 대체재가 없어 KRX 전용으로 남는다.
+    # 수급/공매도잔고: 수급은 **KIS 단일 소스**(SH-8.12 배선 · RD-8.9 폴백 삭제)라 위에서 만든 공유
+    # quote client(P2-5 limiter 공유 — 새 클라이언트를 만들면 앱키 전역 rate-limit 이 프로세스 안에서
+    # 단편화된다)를 그대로 주입한다. 공매도 **잔고**는 KIS 대체재가 없어 KRX 전용으로 남는다.
     supply_provider, short_provider = (
         _build_krx_flow_providers(
             settings, krx_authenticated=krx_authenticated, client=shared_quote
@@ -1226,6 +1233,7 @@ def execute_live_scan(
     # 계획 투영은 mode-independent shadow nominal SSOT를 쓴다. live equity는 order_loop가 매 tick
     # KIS balance에서 별도 재소싱해 실제 진입 qty를 결정하므로, 이 값은 주문과 무관한 표시/측정용이다.
     plan_sizing = load_shadow_sizing_context(settings)
+    chart_series_store = ChartSeriesStore(output_dir.parent)
 
     if capture_rejects:
         observe_root = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR)
@@ -1274,6 +1282,7 @@ def execute_live_scan(
             screener_thresholds=screener_thresholds,
             risk_budget_krw=plan_sizing.risk_budget_krw,
             account_equity=plan_sizing.account_equity,
+            chart_series_store=chart_series_store,
             **provider_kwargs,
         )
     else:
@@ -1305,6 +1314,7 @@ def execute_live_scan(
             screener_thresholds=screener_thresholds,
             risk_budget_krw=plan_sizing.risk_budget_krw,
             account_equity=plan_sizing.account_equity,
+            chart_series_store=chart_series_store,
             **provider_kwargs,
         )
 
@@ -1409,17 +1419,14 @@ def execute_live_scan(
             },
         )
     # 수급(투자자 순매수) 축의 honesty back-stop (SH-8.12 배선 — 그 전까지 이 축만 빠져 있었다).
-    # provider 가 ``had_systemic_failure`` 를 계산하는데 소비자가 없어, KIS·KRX 두 소스가 **모두**
-    # 전멸해도 candidate 파일이 "수급 태그 없이 정상 스캔"처럼 남았다. 수급은 owner 가 "KR 정밀
-    # 트레이더 핵심 축"으로 지정한 신호축이라 조용한 소실이 특히 비싸다.
-    # KIS 1차·KRX 폴백 합성 provider 는 **둘 다 죽었을 때만** trip 한다(한쪽이 살아있으면 정상 스캔).
-    # ``provenance``/``blank_reasons`` 는 합성 provider 에만 있어 getattr 로 옵셔널 판독한다
-    # (KIS 자격증명 부재 시엔 KRX 단독 provider 가 조립돼 이 두 필드가 없다).
+    # provider 가 ``had_systemic_failure`` 를 계산하는데 소비자가 없어, 소스가 전멸해도 candidate
+    # 파일이 "수급 태그 없이 정상 스캔"처럼 남았다. 수급은 owner 가 "KR 정밀 트레이더 핵심 축"으로
+    # 지정한 신호축이라 조용한 소실이 특히 비싸다. RD-8.9 이후 소스는 KIS 하나뿐이라 KIS 가 죽으면
+    # 곧바로 trip 한다(살려줄 2차 소스 없음). 구 합성 provider 의 ``supply_flow_sources``/
+    # ``blank_symbols`` 필드는 폴백이 사라져 항상 상수라 제거했다 — 상수 필드는 관측이 아니라 소음이다.
     if supply_provider is not None and getattr(
         supply_provider, "had_systemic_failure", False
     ):
-        _blank_reasons = getattr(supply_provider, "blank_reasons", {}) or {}
-        _provenance = getattr(supply_provider, "provenance", {}) or {}
         log.error(
             "supply_flow_systemic_failure",
             extra={
@@ -1427,11 +1434,9 @@ def execute_live_scan(
                 "market": market,
                 "scan_profile": scan_profile,
                 "supply_flow_failures": supply_provider.failure_summary,
-                "supply_flow_sources": sorted(set(_provenance.values())),
-                "supply_flow_blank_symbols": len(_blank_reasons),
                 "detail": (
-                    "every 투자자 순매수 fetch failed on BOTH sources (KIS inquire-investor + KRX "
-                    "fallback) — file has NO supply-flow tags despite being labeled scanned"
+                    "every 투자자 순매수 fetch failed on KIS inquire-investor (sole source) — "
+                    "file has NO supply-flow tags despite being labeled scanned"
                 ),
             },
         )

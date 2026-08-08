@@ -13,6 +13,18 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
+from trade.shared.contracts.instrument_evidence import (
+    CandidateEvidence,
+    EvidenceContractError,
+    ScanRunEvidence,
+    parse_candidate_evidence,
+    parse_scan_run_evidence,
+)
+from trade.shared.contracts.scenario_match import (
+    ScenarioMatchContractError,
+    ScenarioMatchSet,
+    parse_scenario_match_set,
+)
 from trade.shared.contracts.strategy_catalog import derive_playbook_order
 from trade.shared.utils.logging import get_logger
 
@@ -124,9 +136,13 @@ STYLES = frozenset({"DAY", "SWING"})
 # dimension — which independent sleeve(s) MAY act on this candidate. A candidate is routed to a
 # *set* of sleeves (``eligible_sleeves``), so one symbol can be entered by DAY and SWING as
 # separate logical positions (공존, §3-b) and promoted day→swing (§4-E). Position-level (per symbol);
-# the live (symbol x sleeve) ledger is Phase 3 (order-path). Same labels as STYLES today but distinct
-# semantics — kept separate so the two axes can diverge.
-SLEEVES = frozenset({"DAY", "SWING"})
+# the live (symbol x sleeve) ledger is Phase 3 (order-path). The two axes were kept separate so they
+# could diverge — and they now HAVE diverged: STYLES is still {DAY, SWING} while SLEEVES gained CORE.
+# CORE (KP-2b, 2026-08-03) = 장기 모아가기 sleeve. 자본 버킷 분리(CORE vs DAY/SWING=SATELLITE)는
+# ``portfolio_ledger.SLEEVE_CAPITAL_BUCKET`` 이 소유한다. 스캐너는 CORE 를 emit 하지 않는다
+# (``thesis_classifier._derive_eligible_sleeves`` 는 DAY/SWING 만 산출) — CORE 편입 경로는 포트폴리오
+# 원장(목표비중 + 편입 provenance)이지 후보 자동 라우팅이 아니다.
+SLEEVES = frozenset({"DAY", "SWING", "CORE"})
 THESIS_TYPES = frozenset({
     "pullback_to_support_long",
     "breakout_momentum_long",
@@ -508,6 +524,10 @@ class CandidateItem:
     # 결정론 재구성 가능(이원화 회피 — 여기엔 4분류만 스탬프). 소비: 대시보드/측정 provenance + CONFLICT 는
     # scenario_gap_reason=evidence_conflict 로 큐 미적재(선별 deny). additive-optional(None=구파일 byte-동일).
     approach_route: str | None = None
+    # Research identity (RD-1): 사람이 보는 후보와 향후 자동매매가 같은 정본을 참조하게 하는
+    # additive-optional 블록. UI가 rank/ID/revision을 재생성하지 않는다. 구파일은 None.
+    candidate_evidence: CandidateEvidence | None = None
+    scenario_match_set: ScenarioMatchSet | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -596,6 +616,10 @@ class CandidateItem:
         # 접근 라우팅 4분류(W3-5): None(NEUTRAL 미판정 포함) 이면 키 생략(구파일 byte-동일).
         if self.approach_route is not None:
             out["approach_route"] = self.approach_route
+        if self.candidate_evidence is not None:
+            out["candidate_evidence"] = self.candidate_evidence.to_dict()
+        if self.scenario_match_set is not None:
+            out["scenario_match_set"] = self.scenario_match_set.to_dict()
         return out
 
 
@@ -669,6 +693,8 @@ class CandidateFile:
     # trader does NOT branch on it — so it is validated as a string, not enum-locked
     # (keeps this contract decoupled from the scanner-side ScanProfile enum).
     scan_profile: str | None = None
+    # RD-1 scan 실행 정본. 기존 candidate.v1 소비자를 깨지 않는 optional 확장이다.
+    scan_run_evidence: ScanRunEvidence | None = None
 
     def to_dict(self) -> dict[str, Any]:
         doc: dict[str, Any] = {
@@ -685,6 +711,8 @@ class CandidateFile:
             doc["scan_profile"] = self.scan_profile
         if self.provenance is not None:
             doc["provenance"] = self.provenance.to_dict()
+        if self.scan_run_evidence is not None:
+            doc["scan_run_evidence"] = self.scan_run_evidence.to_dict()
         return doc
 
 
@@ -739,6 +767,15 @@ def parse_candidate_file(raw: dict[str, Any]) -> CandidateFile:
     if scan_profile_raw is not None and not isinstance(scan_profile_raw, str):
         raise CandidateSchemaError("scan_profile must be a string when present")
 
+    scan_run_evidence: ScanRunEvidence | None = None
+    if raw.get("scan_run_evidence") is not None:
+        try:
+            scan_run_evidence = parse_scan_run_evidence(raw["scan_run_evidence"])
+        except EvidenceContractError as exc:
+            raise CandidateSchemaError(f"scan_run_evidence invalid: {exc}") from exc
+        if scan_run_evidence.scan_run_id != (provenance.run_id if provenance else None):
+            raise CandidateSchemaError("scan_run_evidence.scan_run_id must match provenance.run_id")
+
     return CandidateFile(
         schema_version=schema_version,
         trading_date=trading_date,
@@ -750,6 +787,7 @@ def parse_candidate_file(raw: dict[str, Any]) -> CandidateFile:
         candidates=candidates,
         provenance=provenance,
         scan_profile=scan_profile_raw,
+        scan_run_evidence=scan_run_evidence,
     )
 
 
@@ -1070,6 +1108,36 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     # 접근 라우팅 4분류(W3-5): 부재 → None(구파일 byte-동일). 화이트리스트 밖은 fail-loud(드리프트 차단).
     approach_route = _opt_enum(raw.get("approach_route"), APPROACH_ROUTES, "approach_route", idx)
 
+    candidate_evidence: CandidateEvidence | None = None
+    if raw.get("candidate_evidence") is not None:
+        try:
+            candidate_evidence = parse_candidate_evidence(raw["candidate_evidence"])
+        except EvidenceContractError as exc:
+            raise CandidateSchemaError(f"candidates[{idx}].candidate_evidence invalid: {exc}") from exc
+        if candidate_evidence.symbol != symbol:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].candidate_evidence.symbol must match candidate symbol"
+            )
+    scenario_match_set: ScenarioMatchSet | None = None
+    if raw.get("scenario_match_set") is not None:
+        try:
+            scenario_match_set = parse_scenario_match_set(raw["scenario_match_set"])
+        except ScenarioMatchContractError as exc:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].scenario_match_set invalid: {exc}"
+            ) from exc
+        if scenario_match_set.symbol != symbol:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].scenario_match_set.symbol must match candidate symbol"
+            )
+        if candidate_evidence is None or (
+            scenario_match_set.candidate_id != candidate_evidence.candidate_id
+            or scenario_match_set.scan_run_id != candidate_evidence.scan_run_id
+        ):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].scenario_match_set identity must match candidate_evidence"
+            )
+
     return CandidateItem(
         symbol=symbol,
         rank=rank,
@@ -1114,6 +1182,8 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         entry_strategy=entry_strategy,
         approach_facts=approach_facts,
         approach_route=approach_route,
+        candidate_evidence=candidate_evidence,
+        scenario_match_set=scenario_match_set,
     )
 
 

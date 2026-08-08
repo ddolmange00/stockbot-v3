@@ -1,6 +1,7 @@
 """펀더멘털 enrichment (Piotroski/SUE soft 태그) 펀넬 배선 (T6)."""
 from __future__ import annotations
 
+from trade.shared.contracts.company_analysis import FinancialPeriod, StatementScope
 from trade.strategy.signals.enrich import (
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
@@ -109,6 +110,59 @@ def test_enrich_fundamentals_with_provider():
 
 def test_enrich_no_provider_empty():
     assert enrich_fundamentals("005930") == []
+
+
+def _dart_period(year: int, *, cfo: float | None, scope=StatementScope.CONSOLIDATED):
+    return FinancialPeriod(
+        period=f"{year}FY", period_type="ANNUAL", fiscal_year=year, fiscal_quarter=None,
+        statement_scope=scope, currency="KRW", unit=1,
+        source_revision=f"dart:r:{year}", coverage=1.0, proxy_fields=(),
+        revenue=5000.0 if year == 2025 else 4000.0,
+        operating_profit=130.0 if year == 2025 else 90.0,
+        net_income=100.0 if year == 2025 else 80.0,
+        total_assets=10000.0 if year == 2025 else 9000.0,
+        capital_stock=1000.0, operating_cash_flow=cfo,
+        roa_pct=8.0 if year == 2025 else 6.0,
+        debt_ratio_pct=40.0 if year == 2025 else 50.0,
+        current_ratio_pct=180.0 if year == 2025 else 150.0,
+        gross_margin_pct=30.0 if year == 2025 else 28.0,
+    )
+
+
+def test_dart_pair_supplies_direct_cfo_without_kis_field_mixing():
+    vote = fundamentals_vote(
+        _strong_by_label(),
+        dart_periods=(_dart_period(2025, cfo=120.0), _dart_period(2024, cfo=70.0)),
+    )
+
+    assert vote is not None
+    assert vote.raw_factors["piotroski_source_dart"] == 1.0
+    assert vote.raw_factors["piotroski_cfo_proxy_used"] == 0.0
+
+
+def test_dart_pair_without_cfo_uses_dart_operating_profit_proxy():
+    vote = fundamentals_vote(
+        _strong_by_label(),
+        dart_periods=(_dart_period(2025, cfo=None), _dart_period(2024, cfo=None)),
+    )
+
+    assert vote is not None
+    assert vote.raw_factors["piotroski_source_dart"] == 1.0
+    assert vote.raw_factors["piotroski_cfo_proxy_used"] == 1.0
+
+
+def test_incompatible_dart_pair_falls_back_to_whole_kis_pair():
+    vote = fundamentals_vote(
+        _strong_by_label(),
+        dart_periods=(
+            _dart_period(2025, cfo=120.0),
+            _dart_period(2023, cfo=70.0, scope=StatementScope.SEPARATE),
+        ),
+    )
+
+    assert vote is not None
+    assert vote.raw_factors["piotroski_source_dart"] == 0.0
+    assert vote.raw_factors["piotroski_cfo_proxy_used"] == 1.0
 
 
 def test_weak_fundamentals_tag():

@@ -10,6 +10,8 @@ from trade.observe.providers.dart_client import (
     DartDisclosureProvider,
     fetch_corp_code_map,
     fetch_disclosure_list,
+    load_dart_corp_code_map,
+    load_disclosure_list_cached,
     parse_corp_code_zip,
     parse_disclosure_list,
 )
@@ -43,12 +45,18 @@ def test_parse_corp_code_bad_zip_is_empty():
 
 def test_parse_disclosure_list_success():
     payload = {"status": "000", "list": [
-        {"report_nm": "주요사항보고서(횡령ㆍ배임혐의발생)", "rcept_dt": "20260605"},
-        {"report_nm": "정기주주총회결과", "rcept_dt": "20260601"},
+        {
+            "report_nm": "주요사항보고서(횡령ㆍ배임혐의발생)",
+            "rcept_dt": "20260605",
+            "rcept_no": "20260605000123",
+        },
+        {"report_nm": "정기주주총회결과", "rcept_dt": "20260601", "rcept_no": ""},
     ]}
     recs = parse_disclosure_list(payload)
     assert [r.report_nm for r in recs] == ["주요사항보고서(횡령ㆍ배임혐의발생)", "정기주주총회결과"]
     assert recs[0].rcept_dt == "20260605"
+    assert recs[0].rcept_no == "20260605000123"
+    assert recs[1].rcept_no == ""
 
 
 def test_parse_disclosure_no_data_status_is_clean_empty():
@@ -99,6 +107,105 @@ def test_fetch_corp_code_via_injection():
     assert m == {"005930": "00126380"}
     assert "corpCode.xml" in captured["url"]
     assert captured["params"]["crtfc_key"] == "KEY"
+
+
+def test_disclosure_list_cache_preserves_empty_and_avoids_repeat_call(tmp_path):
+    calls = 0
+
+    def get_json(_url, _params):
+        nonlocal calls
+        calls += 1
+        return {"status": "013", "message": "no data"}
+
+    cache = tmp_path / "disclosures.json"
+    first = load_disclosure_list_cached(
+        get_json, "KEY", "00126380", "20260501", "20260730", cache
+    )
+    second = load_disclosure_list_cached(
+        get_json, "KEY", "00126380", "20260501", "20260730", cache
+    )
+
+    assert first == second == []
+    assert calls == 1
+
+
+def test_disclosure_list_cache_refetches_when_request_identity_changes(tmp_path):
+    calls = 0
+
+    def get_json(_url, _params):
+        nonlocal calls
+        calls += 1
+        return {"status": "000", "list": [{
+            "report_nm": "정기주주총회결과",
+            "rcept_dt": "20260729",
+            "rcept_no": "20260729000123",
+        }]}
+
+    cache = tmp_path / "disclosures.json"
+    load_disclosure_list_cached(
+        get_json, "KEY", "00126380", "20260501", "20260730", cache
+    )
+    changed = load_disclosure_list_cached(
+        get_json, "KEY", "00126380", "20260502", "20260730", cache
+    )
+
+    assert calls == 2
+    assert changed[0].rcept_no == "20260729000123"
+
+
+def test_load_dart_corp_code_map_uses_daily_atomic_cache(tmp_path):
+    calls = 0
+    payload = _corp_zip([("00126380", "삼성전자", "005930")])
+
+    def get_bytes(_url, _params):
+        nonlocal calls
+        calls += 1
+        return payload
+
+    cache = tmp_path / "corp_codes.json"
+    first = load_dart_corp_code_map(get_bytes, "KEY", cache, "20260730")
+    second = load_dart_corp_code_map(get_bytes, "KEY", cache, "20260730")
+
+    assert first == second == {"005930": "00126380"}
+    assert calls == 1
+
+
+def test_load_dart_corp_code_map_keeps_alphanumeric_krx_codes_across_the_cache(tmp_path):
+    """캐시 히트와 fetch 직후의 매핑이 **같아야** 한다 — 다르면 소비 산출물이 비결정적이 된다.
+
+    실측(2026-08-04): KRX 신 코드체계의 영문 포함 코드(``0013V0``)가 fetch 에는 있고 캐시
+    판독에서는 걸러져, 같은 스크립트의 종목 커버리지가 실행마다 흔들렸다.
+    """
+    calls = 0
+    payload = _corp_zip([("00126380", "삼성전자", "005930"), ("00999999", "삼진식품", "0013V0")])
+
+    def get_bytes(_url, _params):
+        nonlocal calls
+        calls += 1
+        return payload
+
+    cache = tmp_path / "corp_codes.json"
+    fetched = load_dart_corp_code_map(get_bytes, "KEY", cache, "20260804")
+    cached = load_dart_corp_code_map(get_bytes, "KEY", cache, "20260804")
+
+    assert fetched == cached == {"005930": "00126380", "0013V0": "00999999"}
+    assert calls == 1
+
+
+def test_load_dart_corp_code_map_refetches_corrupt_or_wrong_date_cache(tmp_path):
+    cache = tmp_path / "corp_codes.json"
+    cache.write_text('{"date":"20260729","mapping":{"bad":"value"}}')
+    calls = 0
+
+    def get_bytes(_url, _params):
+        nonlocal calls
+        calls += 1
+        return _corp_zip([("00126380", "삼성전자", "005930")])
+
+    assert load_dart_corp_code_map(get_bytes, "KEY", cache, "20260730") == {
+        "005930": "00126380"
+    }
+    assert calls == 1
 
 
 def test_fetch_disclosure_via_injection():

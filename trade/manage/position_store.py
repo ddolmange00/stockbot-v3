@@ -119,6 +119,10 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         # P-RS-day-b: 진입 ORB 동결. 구 파일 부재 = None.
         "orb_low": p.orb_low,
         "orb_high": p.orb_high,
+        "originating_scenario_id": p.originating_scenario_id,
+        "originating_scenario_revision": p.originating_scenario_revision,
+        "bar_revision": p.bar_revision,
+        "journal_trade_id": p.journal_trade_id,
     }
 
 
@@ -161,6 +165,18 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             ),
             orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
             orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
+            originating_scenario_id=(
+                str(d["originating_scenario_id"])
+                if d.get("originating_scenario_id") is not None else None
+            ),
+            originating_scenario_revision=(
+                str(d["originating_scenario_revision"])
+                if d.get("originating_scenario_revision") is not None else None
+            ),
+            bar_revision=(str(d["bar_revision"]) if d.get("bar_revision") is not None else None),
+            journal_trade_id=(
+                str(d["journal_trade_id"]) if d.get("journal_trade_id") is not None else None
+            ),
         )
     except (KeyError, TypeError, ValueError, PositionError) as exc:
         # A persisted position that cannot be reconstructed into a VALID Position is

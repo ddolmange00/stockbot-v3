@@ -1,0 +1,984 @@
+#!/usr/bin/env python3
+"""STOCK DESK 분석 워커 — 사용자가 앱에서 요청한 종목 분석을 라이브로 처리하는 상주 프로세스.
+
+대시보드(keyless)가 `analysis_jobs/` 에 PENDING 마커를 쓰면, 이 워커가 자격증명(KIS_QUOTE_* 시세
+조회 + DART)으로 `scripts/analyze_stock.py --next-pending` 을 돌려 CompanyAnalysis·ChartSeries 를
+영속하고 surface 스냅샷을 refresh 한다 → desk 가 폴링해 실시간 렌더. job 에 각인된 market(KR|US)에
+따라 analyze_stock 이 producer 를 고른다(SU-1 — US 는 같은 계정없는 키로 KIS 해외 시세 TR).
+
+SU-1(2026-08-05): 미장 검색 유니버스 마스터(`data/state/us_universe_master.json`)도 이 워커가 하루
+1회 만든다 — NASDAQ 공개 심볼 디렉터리라 keyless 이고, 데스크 검색이 US 티커를 찾으려면 분석보다
+**먼저** 있어야 한다.
+
+KP-3b(2026-08-04): 포트폴리오 **편입/제거/재목표(RETARGET)** job 도 이 워커가 드레인한다 — 데스크는
+`portfolio_admission_jobs/` 에 요청 마커만 쓰고, 목표 원장(`data/ledger/<mode>/portfolio_targets.json`
++ `portfolio_events.jsonl`)에 실제로 쓰는 프로세스는 **이 워커 하나뿐**이다(단일 writer =
+read-modify-write TOCTOU 구조적 제거). keyless·무네트워크(원장 파일 read/write 만).
+
+2026-08-05: **증권사 리포트 인박스**도 이 워커가 드레인한다 — owner 가 개인 자격으로 받은 리포트
+PDF 를 `data/inbox/reports/` 에 넣거나(데스크 업로드도 같은 자리) 하면, 텍스트 추출(poppler
+`pdftotext`)·종목 매칭(마스터 캐시)·메타/요약(로컬 Ollama)을 거쳐 `data/observe/broker_reports/`
+에 기록으로 남긴다. 크롤링·외부 fetch 0(로컬 파일만) · 원본은 삭제하지 않고 `processed/` 로 이동.
+
+🔴 안전: 이 워커는 **read-only 연구 기능**이다 — analyze_stock 은 계정없는 quote 클라이언트
+(KisQuoteOnlyConfig, 주문/잔고 구조적 불가) + DART 공시만 쓴다. 주문·봇·러너·kill 경로 무접촉.
+포트폴리오 목표 기록도 "무엇을 얼마 비중으로 들고 갈지"의 계획일 뿐 주문이 아니다(집행 = KP-3d).
+"자동매매와 무관한 기능"이라 앱 실행 시 함께 기동한다(대표님 2026-08-01 지시).
+
+폴링: PENDING 이 있으면 즉시 드레인(연속 처리), 없으면 짧게 대기. 한 종목 실패는 그 job 만 FAILED
+로 마킹되고 워커는 계속 돈다(fail-soft).
+
+실행: python3 scripts/ops/stock_analysis_worker.py   (env-file 은 analyze_stock 기본값 사용)
+"""
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import os
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import replace
+from datetime import datetime
+from datetime import time as dt_time
+from pathlib import Path
+from typing import IO
+from zoneinfo import ZoneInfo
+
+_REPO = Path(__file__).resolve().parents[2]
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+
+# 아래 둘 다 keyless(주문·KIS 무관) 드레인이라 runner off 여도 desk 조작이 반영된다.
+#   · 포트폴리오 편입/제거 = 목표 원장 단일 writer(위 KP-3b 절)
+#   · 워치리스트 추가/삭제 = surface 요청 마커 적용
+from trade.application.broker_report_intake import (  # noqa: E402
+    drain_report_inbox,  # owner 가 넣은 증권사 리포트 PDF → 종목별 기록(로컬 파일만 · 네트워크 0)
+    load_symbol_names,
+    pending_upload_count,
+)
+from trade.application.kis_live_chart_stream import (  # noqa: E402
+    KisLiveChartStream,
+    resolve_live_targets,
+)
+from trade.application.portfolio_admission_jobs import (  # noqa: E402
+    PortfolioAdmissionJobStatus,
+    drain_portfolio_admission_jobs,
+)
+from trade.application.quote_poll import (  # noqa: E402
+    ACTIVE_INTERVAL_SEC,  # QL 2단 폴 — 데스크 조회용 현재가·전일대비(자동매매 무관·주문 0)
+    BASE_INTERVAL_SEC,
+    OFF_HOURS_ACTIVE_INTERVAL_SEC,
+    load_active_watches,
+    next_due,
+    poll_once,
+)
+from trade.application.refresh_desk_market_data import (  # noqa: E402
+    refresh_desk_market_data,
+)
+from trade.infra.surface_export import (  # noqa: E402
+    SurfaceWriterActiveError,
+    export_surface_snapshot,
+)
+from trade.infra.surface_intake import consume_watchlist_requests  # noqa: E402
+from trade.observe.providers.kis_quote_feed import build_quote_client  # noqa: E402
+from trade.observe.providers.kis_sector_master import (  # noqa: E402
+    load_master_cache,  # KN-2 섹터 축 해소(업종명 — 추측 0·keyless 디스크 캐시)
+    load_sector_names_cache,
+)
+from trade.observe.providers.kr_earnings_calendar import (  # noqa: E402
+    symbols_from_latest_candidates,
+)
+from trade.shared.contracts.candidate_schema import (  # noqa: E402
+    CandidateSchemaError,
+    parse_candidate_file,
+)
+from trade.shared.contracts.core_book import load_core_book  # noqa: E402
+from trade.shared.contracts.portfolio_ledger import load_target_set  # noqa: E402
+from trade.shared.paths import (  # noqa: E402
+    candidates_dir,
+    kis_sector_master_cache_path,
+    kis_sector_names_cache_path,
+    portfolio_admission_jobs_dir,
+    resolve_desk_ledger_dir,
+    resolve_desk_state_dir,
+    resolve_inbox_dir,
+    resolve_knowledge_dir,
+    resolve_observe_dir,
+    resolve_state_dir,
+    sector_flow_snapshot_path,
+    shadow_book_path,
+    us_universe_master_cache_path,
+    watchlist_path,
+)
+from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
+from trade.shared.us_session import UsSessionPhase  # noqa: E402
+from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
+from trade.shared.utils.env_loader import Settings, load_env  # noqa: E402
+from trade.shared.utils.time_utils import (  # noqa: E402
+    is_expired,
+    is_kr_manage_session,
+    market_trading_date,
+    utc_now,
+)
+from trade.strategy.watchlist import WatchlistCurationStore  # noqa: E402
+
+from us_trade.observe.providers.kis_us_quote_feed import (  # noqa: E402
+    build_us_quote_client,
+    fetch_us_day_trade,
+    fetch_us_minute_history,
+    fetch_us_session_trade,
+)
+from us_trade.observe.providers.nasdaq_universe import (  # noqa: E402
+    refresh_us_universe_master,
+)
+from us_trade.observe.us_market_clock import (  # noqa: E402
+    latest_completed_session as latest_completed_us_session,
+)
+from us_trade.observe.us_market_clock import (  # noqa: E402
+    us_phase,
+)
+from us_trade.paths import (  # noqa: E402
+    US_DATA_OBSERVE_DIR,
+    US_DATA_STATE_DIR,
+)
+
+_IDLE_SLEEP_S = 1.5      # PENDING 없을 때 폴링 간격
+_ERROR_BACKOFF_S = 10.0  # analyze_stock 하드 실패 시 크래시 루프 방지
+_ANALYZE = "scripts/analyze_stock.py"
+# 라이브 분석(quote+DART)에 필요한 자격증명 파일. **없어도 워커는 뜬다** — 분석 드레인만 건너뛰고
+# keyless 드레인(편입/제거·워치리스트)은 계속 돈다(CR-3: creds 부재가 편입 경로를 죽이면 안 된다).
+_ANALYZE_ENV = _REPO / "env" / "trade.env"   # analyze_stock 의 --env-file 기본값과 같은 파일
+# 목표 원장 단일 writer 잠금(프로세스 수명 동안 보유). job 디렉토리 안에 두어 **원장 파티션이
+# 아니라 요청 큐**를 지키는 락임을 경로가 말한다.
+_WRITER_LOCK_NAME = ".worker.lock"
+# 원장 파티션(데스크 화면이 읽는 것과 같은 모드 — shadow 운용의 반사실 파티션).
+_LEDGER_MODE = "counterfactual"
+
+_creds_warned = False
+# QL 폴 상태(프로세스 수명) — 마지막 실행 monotonic 시각과 재사용 quote 클라이언트.
+_quote_client: object | None = None
+_quote_client_failed = False
+_us_quote_client: object | None = None
+_us_quote_client_failed = False
+_us_session_ladder_cache: dict[
+    tuple[str, str, str], tuple[dict[str, float], float | None]
+] = {}
+_last_base_poll: float | None = None
+_last_active_poll: float | None = None
+# 미장 유니버스 마스터를 마지막으로 갱신한 ET 거래일(YYYYMMDD) — 하루 1회 갱신 게이트.
+_us_universe_date: str | None = None
+_live_chart_thread: threading.Thread | None = None
+_surface_enrichment_thread: threading.Thread | None = None
+_sector_flow_thread: threading.Thread | None = None
+_us_scan_thread: threading.Thread | None = None
+_us_universe_retry_after_monotonic = 0.0
+_US_UNIVERSE_ERROR_BACKOFF_S = 300.0
+_US_DISPLAY_CALENDAR = UsTradingCalendar()
+_US_DAY_OPEN_KST = dt_time(10, 0)
+_US_DAY_CLOSE_KST = dt_time(16, 0)
+_SURFACE_ENRICHMENT_SEC = 60.0
+_SECTOR_FLOW_CHECK_SEC = 300.0
+_US_SCAN_CHECK_SEC = 300.0
+# 이미 출력한 리포트 인박스 실패(파일|사유) — 같은 실패를 매 틱 반복 출력하지 않기 위함.
+_report_failures: set[str] = set()
+
+
+def _python() -> str:
+    venv = _REPO / ".venv" / "bin" / "python"
+    return str(venv) if venv.exists() else sys.executable
+
+
+def _settings() -> Settings:
+    """데스크와 **같은** env 해석(.env 있으면 로드, 없으면 기본값). 대시보드 main() 과 동일 규약."""
+    env_path = _REPO / ".env"
+    if env_path.exists():
+        return load_env(env_path)
+    return Settings({}, source="<defaults>")
+
+
+def _surface_settings() -> Settings:
+    """시장판 producer 설정. 분석용 명시 env를 재사용하되 파일이 없으면 keyless 축만 동작한다."""
+    if _ANALYZE_ENV.exists():
+        return load_env(_ANALYZE_ENV)
+    return _settings()
+
+
+def worker_dirs() -> tuple[Path, Path, Path]:
+    """(state, observe, ledger) — **데스크가 쓰는 것과 같은 env 키**로 해소(CR-9).
+
+    데스크(``dashboard.app.main``)는 ``DASHBOARD_STATE_DIR``/``DASHBOARD_LOG_DIR`` 을 읽고 워커가
+    기본 상수만 보면, 오버라이드 환경에서 데스크가 쓴 job 을 워커가 못 찾고(요청 영구 PENDING)
+    워커가 쓴 목표를 데스크가 못 읽는다. 해석기를 ``trade.shared.paths`` 한 자리에 두고 양쪽이
+    그것만 부른다(계약 테스트가 두 경로의 동일성을 잠근다).
+
+    observe 만 ``DATA_OBSERVE_DIR`` 인 이유: 편입 근거로 읽는 CompanyAnalysis 의 **writer** 가
+    ``scripts/analyze_stock.py``(``resolve_observe_dir``)라 그 키를 따라가야 같은 파일을 본다.
+    """
+    settings = _settings()
+    return (
+        resolve_desk_state_dir(settings),
+        resolve_observe_dir(settings),
+        resolve_desk_ledger_dir(settings),
+    )
+
+
+def acquire_single_writer_lock() -> IO[str] | None:
+    """목표 원장 단일 writer 배타 락. 획득하면 파일 핸들(프로세스 수명 유지) · 실패면 None.
+
+    "워커는 하나뿐"이라는 전제를 **문서가 아니라 커널이** 강제한다(CR-2). 두 번째 워커가 뜨면
+    (런처의 pgrep 중복 감지가 OSError 로 실패해 False 를 돌려주는 경로 포함) 여기서 즉시 걸려
+    기동을 포기하므로, read-modify-write 사이클이 겹쳐 편입이 조용히 사라지는 창이 없다.
+    ``flock`` 은 프로세스가 죽으면 커널이 자동 해제하므로 stale lock 청소가 필요 없다.
+    """
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    path = portfolio_admission_jobs_dir(state_dir) / _WRITER_LOCK_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+", encoding="utf-8")  # noqa: SIM115 — 락 수명 = 프로세스 수명
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    handle.seek(0)
+    handle.truncate()
+    handle.write(f"pid={os.getpid()} started={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+    handle.flush()
+    return handle
+
+
+def _drain_watchlist() -> int:
+    """desk 의 관심종목 추가/삭제 요청 마커를 적용(keyless). 적용 건수 반환. 실패는 삼켜 워커 유지."""
+    try:
+        return consume_watchlist_requests()  # DATA_STATE_DIR 기본
+    except Exception as exc:  # 스토어 손상 등 — 다음 tick 재시도
+        print(f"watchlist drain error: {exc!r}", file=sys.stderr)
+        return 0
+
+
+def _drain_portfolio_admissions() -> int:
+    """KP-3b 편입/제거 요청을 목표 원장에 적용(단일 writer). 처리 건수 반환.
+
+    실패한 job 은 사유와 함께 FAILED 로 영속되고 데스크가 그 사유를 렌더하므로 여기서는 요약만
+    찍는다. 드레인 자체가 터져도(원장 손상 등) 워커는 계속 돈다 — 다음 tick 이 재시도한다.
+    surface 스냅샷 재투영은 필요 없다: 데스크의 목표·드리프트 카드는 `/api/portfolio` 가 원장을
+    직독한다(표면 export 경유 아님).
+    """
+    state_dir, observe_dir, ledger_dir = worker_dirs()
+    try:
+        processed = drain_portfolio_admission_jobs(
+            state_dir, observe_dir, ledger_dir=ledger_dir,
+        )
+    except Exception as exc:  # 원장 손상·권한 등 — 다음 tick 재시도
+        print(f"portfolio admission drain error: {exc!r}", file=sys.stderr)
+        return 0
+    for job in processed:
+        if job.status is PortfolioAdmissionJobStatus.SUCCEEDED:
+            print(
+                f"portfolio {job.kind.value} {job.symbol} applied "
+                f"(rev {job.applied_revision} · weight {job.applied_weight_frac})"
+            )
+        else:
+            print(
+                f"portfolio {job.kind.value} {job.symbol} {job.status.value}: {job.detail}",
+                file=sys.stderr,
+            )
+    return len(processed)
+
+
+def _poll_symbols(state_dir, ledger_dir) -> tuple[list[str], list[str], list[str]]:
+    """(보유, 목표, 관심) 심볼 — 전부 디스크 판독이고 실패한 축만 빈 목록이 된다(fail-soft).
+
+    보유는 core 원장(KP-3d)과 shadow book 둘 다 본다: owner 가 화면에서 보는 "내 종목"은 그 둘의
+    합집합이고, 한쪽이 비어도 다른 쪽 시세는 나와야 한다.
+    """
+    holdings: list[str] = []
+    targets: list[str] = []
+    watch: list[str] = []
+    try:
+        book = load_core_book(mode=_LEDGER_MODE, ledger_dir=ledger_dir)
+        if book.book is not None:
+            holdings.extend(position.symbol for position in book.book.positions)
+    except Exception as exc:
+        print(f"quote poll: core book 판독 실패 {exc!r}", file=sys.stderr)
+    try:
+        # shadow_book_path 는 **이미 해소된 mode 파티션**을 받는다(계층 루트를 다시 풀지 않는 규약).
+        raw = read_json_or_none(shadow_book_path(Path(ledger_dir) / _LEDGER_MODE))
+        positions = (raw or {}).get("positions") if isinstance(raw, dict) else None
+        # ⚠️ 이 맵의 **키는 종목코드가 아니라 포지션 id**(``439960|S10_wyckoff_spring``)다.
+        # 2026-08-05 실측: 키를 그대로 폴에 넘겨 KIS 가 `rt_cd=2 OPSQ2002` 로 거절했다.
+        # 종목은 항상 ``positions[*].position.symbol`` 에서만 읽는다.
+        if isinstance(positions, dict):
+            rows = positions.values()
+        elif isinstance(positions, list):
+            rows = positions
+        else:
+            rows = []
+        for row in rows:
+            inner = row.get("position") if isinstance(row, dict) else None
+            symbol = (inner or {}).get("symbol") if isinstance(inner, dict) else None
+            if symbol:
+                holdings.append(str(symbol))
+    except Exception as exc:
+        print(f"quote poll: shadow book 판독 실패 {exc!r}", file=sys.stderr)
+    try:
+        target_set = load_target_set(mode=_LEDGER_MODE, ledger_dir=ledger_dir)
+        if target_set.target_set is not None:
+            targets.extend(row.symbol for row in target_set.target_set.targets)
+    except Exception as exc:
+        print(f"quote poll: 목표 원장 판독 실패 {exc!r}", file=sys.stderr)
+    try:
+        store = WatchlistCurationStore(watchlist_path(state_dir))
+        records = store.load()
+        watch.extend(store.active_symbols(records))
+    except Exception as exc:
+        print(f"quote poll: 워치리스트 판독 실패 {exc!r}", file=sys.stderr)
+    return holdings, targets, watch
+
+
+_universe_cache: frozenset[str] | None = None
+
+
+def _symbol_universe(state_dir) -> frozenset[str]:
+    """KR 종목코드 집합(마스터 캐시 · 프로세스 1회 적재). 실패면 빈 집합 = 실존 검사 비활성."""
+    global _universe_cache
+    if _universe_cache is None:
+        try:
+            _universe_cache = frozenset(load_symbol_names(state_dir))
+        except Exception:
+            _universe_cache = frozenset()
+    return _universe_cache
+
+
+def _quote_client_or_none():
+    """계정없는 시세 클라이언트(1회 생성·재사용). creds 없거나 실패면 None(폴만 건너뛴다)."""
+    global _quote_client, _quote_client_failed
+    if _quote_client is not None or _quote_client_failed:
+        return _quote_client
+    if not _ANALYZE_ENV.exists():
+        _quote_client_failed = True
+        return None
+    try:
+        _quote_client = build_quote_client(load_env(_ANALYZE_ENV))
+    except Exception as exc:  # 키 부재·설정 오류 — 폴만 비활성(워커는 계속 돈다)
+        _quote_client_failed = True
+        print(f"quote poll disabled — 시세 클라이언트 생성 실패: {exc!r}", file=sys.stderr)
+        return None
+    return _quote_client
+
+
+def _us_quote_client_or_none():
+    """Account-less overseas quotations client.  Never exposes order/account methods."""
+    global _us_quote_client, _us_quote_client_failed
+    if _us_quote_client is not None or _us_quote_client_failed:
+        return _us_quote_client
+    if not _ANALYZE_ENV.exists():
+        _us_quote_client_failed = True
+        return None
+    try:
+        _us_quote_client = build_us_quote_client(load_env(_ANALYZE_ENV))
+    except Exception as exc:
+        _us_quote_client_failed = True
+        print(f"US quote poll disabled — 시세 클라이언트 생성 실패: {exc!r}", file=sys.stderr)
+        return None
+    return _us_quote_client
+
+
+def _expected_us_display_session(
+    now: datetime, calendar: UsTradingCalendar = _US_DISPLAY_CALENDAR,
+) -> str:
+    """Return the one session the Desk may call current at ``now``.
+
+    PRE/REGULAR/AFTER use the repository's ET calendar SSOT (holidays and early closes
+    included).  KIS daytime trading is a separate 10:00-16:00 KST venue; it is admitted
+    only on the corresponding US trading date and only when its own provider returns data.
+    """
+    kst = now.astimezone(ZoneInfo("Asia/Seoul"))
+    if (
+        _US_DAY_OPEN_KST <= kst.time().replace(tzinfo=None) < _US_DAY_CLOSE_KST
+        and calendar.is_trading_day(kst.date())
+    ):
+        return "DAY"
+    return us_phase(now, calendar).name
+
+
+def _us_session_ladder(client, trade):
+    """Resolve the active session price and its latest completed regular close.
+
+    The high-frequency path remains one latest-trade call.  Minute history is fetched only
+    on the first visible request for that symbol/date/session and then retained in process
+    memory and the durable quote row.  The session is part of the cache key: a PRE snapshot
+    cannot supply AFTER's denominator because today's regular close did not exist yet.
+    Missing axes stay absent; no price is inferred.
+    """
+    moment = utc_now()
+    et_date = moment.astimezone(ZoneInfo("America/New_York")).strftime("%Y%m%d")
+    active_session = str(trade.session).upper()
+    cache_key = (trade.symbol, et_date, active_session)
+    cached = _us_session_ladder_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    prices: dict[str, float] = {}
+    regular_close: float | None = None
+    try:
+        bars = fetch_us_minute_history(
+            client, trade.symbol, nmin=1, target_bars=1_200, excd=trade.excd,
+            include_prev_day=True, max_pages=10,
+        )
+        regular_by_date: dict[str, float] = {}
+        for bar in bars:
+            try:
+                bar_date = datetime.strptime(bar.date, "%Y%m%d").date()
+            except ValueError:
+                continue
+            regular_end = "130000" if _US_DISPLAY_CALENDAR.is_early_close_day(bar_date) else "160000"
+            if "093000" <= bar.time < regular_end:
+                regular_by_date[bar.date] = bar.close
+        completed = latest_completed_us_session(moment, _US_DISPLAY_CALENDAR)
+        completed_key = completed.strftime("%Y%m%d") if completed is not None else None
+        eligible_regular_dates = (
+            [date for date in regular_by_date if date <= completed_key]
+            if completed_key is not None else []
+        )
+        if eligible_regular_dates:
+            regular_close = regular_by_date[max(eligible_regular_dates)]
+            prices["REGULAR"] = regular_close
+    except Exception as exc:
+        print(f"US session ladder normal history failed {trade.symbol}: {exc!r}", file=sys.stderr)
+    # Do not use today's daily ``clos`` here: live probe showed it moving with after-hours
+    # prints.  If minute history cannot establish a pre-16:00 regular print, the close remains
+    # absent rather than fabricating an after-hours price as the regular-session denominator.
+    _us_session_ladder_cache[cache_key] = (prices, regular_close)
+    return prices, regular_close
+
+
+def _us_quote_fetcher_or_none():
+    client = _us_quote_client_or_none()
+    if client is None:
+        return None
+
+    def fetch(symbol: str):
+        expected = _expected_us_display_session(utc_now(), _US_DISPLAY_CALENDAR)
+        trade = (
+            fetch_us_day_trade(client, symbol)
+            if expected == "DAY" else fetch_us_session_trade(client, symbol)
+        )
+        if trade is None:
+            return None
+        if expected != "CLOSED" and trade.session != expected:
+            # The latest row can still belong to the preceding session when the new one has
+            # not printed yet.  Showing that price under the new wall-clock label is false.
+            return None
+        prices, regular_close = _us_session_ladder(client, trade)
+        if expected == "CLOSED":
+            if regular_close is None:
+                return None
+            return replace(
+                trade, last=regular_close, diff=None, rate=None, session="CLOSED",
+                session_prices={"REGULAR": regular_close}, regular_close=regular_close,
+            )
+        updated = dict(prices)
+        updated[trade.session] = trade.last
+        return replace(trade, session_prices=updated, regular_close=regular_close)
+
+    return fetch
+
+
+def _live_chart_targets(state_dir):
+    """활성 분석 화면 → WS 구독 대상. 미국 거래소는 NASDAQ 공식 유니버스 캐시에서만 해소."""
+    active = load_active_watches(state_dir)
+    try:
+        raw = read_json_or_none(us_universe_master_cache_path(state_dir)) or {}
+    except Exception:
+        raw = {}
+    rows = raw.get("symbols") if isinstance(raw, dict) else []
+    us_exchanges = {
+        str(row.get("symbol") or "").upper(): str(row.get("exchange") or "")
+        for row in rows if isinstance(row, dict) and row.get("symbol")
+    } if isinstance(rows, list) else {}
+    targets, _skipped = resolve_live_targets(active, us_exchanges)
+    return targets
+
+
+def _start_live_chart_stream() -> threading.Thread | None:
+    """KIS 실시간 차트를 daemon thread로 기동. 분석·리포트 루프를 절대 막지 않는다."""
+    global _live_chart_thread
+    if _live_chart_thread is not None and _live_chart_thread.is_alive():
+        return _live_chart_thread
+    client = _quote_client_or_none() or _us_quote_client_or_none()
+    if client is None:
+        return None
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    config = client.config
+    stream = KisLiveChartStream(
+        app_key=config.app_key, app_secret=config.app_secret, env=config.env,
+        state_dir=state_dir, target_provider=lambda: _live_chart_targets(state_dir),
+    )
+    thread = threading.Thread(
+        target=lambda: asyncio.run(stream.run_forever()), name="kis-live-chart", daemon=True,
+    )
+    thread.start()
+    _live_chart_thread = thread
+    return thread
+
+
+def _drain_quote_poll() -> None:
+    """QL 2단 시세 폴 — 주기가 도래한 것만 돈다(매 틱 값싼 시계 검사).
+
+    ①활성 조회(데스크가 보고 있는 종목) = 지원 세션 중 7초 ②기본 폴(보유·목표·관심) = 60초·
+    장외 0. 폴은 짧은 작업이라 리포트 드레인·분석 job 을 굶기지 않는다(둘 다 같은 틱 안에서 돈다).
+    """
+    global _last_base_poll, _last_active_poll
+    client = _quote_client_or_none()
+    us_fetch = _us_quote_fetcher_or_none()
+    if client is None and us_fetch is None:
+        return
+    state_dir, _observe_dir, ledger_dir = worker_dirs()
+    now = time.monotonic()
+    active = load_active_watches(state_dir)
+    active_interval = (
+        ACTIVE_INTERVAL_SEC if is_kr_manage_session() else OFF_HOURS_ACTIVE_INTERVAL_SEC
+    )
+    base_due = next_due(_last_base_poll, BASE_INTERVAL_SEC, monotonic=now)
+    active_due = bool(active) and next_due(_last_active_poll, active_interval, monotonic=now)
+    if not base_due and not active_due:
+        return
+    holdings, targets, watch = ([], [], [])
+    if base_due:
+        holdings, targets, watch = _poll_symbols(state_dir, ledger_dir)
+    try:
+        result = poll_once(
+            state_dir=state_dir, kr_client=client,
+            us_fetch_fn=us_fetch,
+            holdings=holdings, targets=targets, watchlist=watch,
+            include_base=base_due,
+        )
+    except Exception as exc:  # 폴 실패가 워커를 죽이지 않는다
+        print(f"quote poll error: {exc!r}", file=sys.stderr)
+        return
+    if base_due:
+        _last_base_poll = now
+    if active_due:
+        _last_active_poll = now
+    if result.fetched:
+        print(
+            f"quote poll: {result.fetched}/{result.attempted} 갱신"
+            f"(활성 {result.active} · KR장 {'열림' if result.kr_session else '닫힘'})"
+        )
+    for reason in result.skipped_reasons:
+        print(f"quote poll note: {reason}")
+
+
+def _sector_axis(state_dir) -> tuple[dict[str, str], tuple[str, ...]]:
+    """(종목→업종명, 업종명 전체). KIS 마스터·업종명 캐시 직독(keyless·네트워크 0).
+
+    지식의 섹터 축은 **캐시에 실제로 있는 이름**으로만 만든다 — 없으면 빈 맵이고, 그러면 그 리포트는
+    SECTOR_VIEW 가 되지 않는다(이름을 지어내 지식에 박으면 그 오류가 프롬프트까지 간다).
+    """
+    try:
+        names, _f1, _a1 = load_sector_names_cache(kis_sector_names_cache_path(state_dir))
+        markets, _f2, _a2 = load_master_cache(kis_sector_master_cache_path(state_dir))
+    except Exception as exc:  # 캐시 부재·손상 — 섹터 축만 비활성(리포트 처리는 계속)
+        print(f"sector axis unavailable: {exc!r}", file=sys.stderr)
+        return {}, ()
+    by_symbol = {
+        code: names[row.sector_mid]
+        for rows in markets.values()
+        for code, row in rows.items()
+        if row.sector_mid and names.get(row.sector_mid)
+    }
+    return by_symbol, tuple(sorted(set(names.values())))
+
+
+def _drain_broker_reports() -> int:
+    """증권사 리포트 인박스(``data/inbox/reports/``) 드레인 — keyless·네트워크 0. 처리 건수 반환.
+
+    owner 가 직접 받은 리포트 PDF 를 봇이 읽는 유일한 경로다(크롤링 0). 데스크 업로드도 같은
+    인박스에 파일만 떨어뜨리므로 실제 파싱·요약·영속은 여기 한 곳에서만 일어난다(단일 처리자).
+    한 파일의 실패는 그 파일 사유로 남고 워커는 계속 돈다. 요약(로컬 LLM)이 꺼져 있거나 실패해도
+    발췌·메타는 저장된다.
+
+    같은 오류를 매 틱 반복 출력하지 않도록 실패는 (파일, 사유) 단위로 한 번만 찍는다 — 이동조차
+    못 한 파일은 인박스에 남아 다음 틱에 다시 시도된다.
+
+    **틱당 1건**만 처리한다: 요약 1건이 로컬 14b 로 실측 80초라, 여러 장을 한 틱에 몰아 처리하면
+    그 시간 동안 편입/워치/분석 드레인이 멈춰 데스크 버튼이 먹통처럼 보인다(리포트는 급하지 않고
+    편입은 급하다). 남은 파일은 다음 틱이 이어서 처리한다.
+    """
+    settings = _settings()
+    state_dir, observe_dir, _ledger_dir = worker_dirs()
+    inbox_dir = resolve_inbox_dir(settings)
+    # 빈 인박스에서 종목 마스터(수천 행)를 매 틱 파싱하지 않는다 — 먼저 값싼 디렉토리 확인.
+    if pending_upload_count(inbox_dir) == 0:
+        return 0
+    sector_by_symbol, sector_names = _sector_axis(state_dir)
+    try:
+        outcomes = drain_report_inbox(
+            inbox_dir,
+            observe_dir=observe_dir,
+            master_names=load_symbol_names(state_dir),
+            # KN-2: 리포트 요약을 지식으로 자동 축적(재추출 0). 섹터 축은 마스터 캐시로만 해소한다.
+            knowledge_root=resolve_knowledge_dir(settings),
+            sector_by_symbol=sector_by_symbol,
+            sector_names=sector_names,
+            limit=1,
+        )
+    except Exception as exc:  # 인박스 접근 실패 등 — 다음 tick 재시도
+        print(f"broker report drain error: {exc!r}", file=sys.stderr)
+        return 0
+    for outcome in outcomes:
+        if outcome.status == "REGISTERED":
+            report = outcome.report
+            where = (report.storage_symbol if report is not None else "?")
+            print(f"broker report registered {outcome.source_file} → {where}")
+        elif outcome.status == "DUPLICATE":
+            print(f"broker report skipped(중복) {outcome.source_file}")
+        else:
+            key = f"{outcome.source_file}|{outcome.detail}"
+            if key not in _report_failures:
+                _report_failures.add(key)
+                print(
+                    f"broker report FAILED {outcome.source_file}: {outcome.detail}",
+                    file=sys.stderr,
+                )
+    return len(outcomes)
+
+
+def _refresh_snapshot() -> bool:
+    """봇 OFF 데스크의 시장판까지 보강해 재투영한다. 런타임 writer가 살아 있으면 양보한다."""
+    try:
+        settings = _surface_settings()
+        refresh_desk_market_data(
+            settings,
+            state_dir=resolve_state_dir(settings),
+            earnings_symbols=_desk_earnings_symbols(settings),
+        )
+        export_surface_snapshot(
+            settings,
+            allow_network_enrichment=True,
+            archive_market_brief=False,
+            require_inactive_writer=True,
+        )
+    except SurfaceWriterActiveError:
+        return False
+    except Exception as exc:
+        print(f"desk surface enrichment failed: {exc!r}", file=sys.stderr)
+        return False
+    return True
+
+
+def _desk_earnings_symbols(settings: Settings) -> list[str]:
+    """Desk-only earnings refresh population from the same observe root as surface export."""
+    return symbols_from_latest_candidates(
+        candidates_dir(resolve_observe_dir(settings))
+    )
+
+
+def _surface_enrichment_loop() -> None:
+    """자동매매 러너와 독립적으로 시장판을 갱신한다. 실패는 다음 주기에 다시 시도한다."""
+    while True:
+        _refresh_snapshot()
+        time.sleep(_SURFACE_ENRICHMENT_SEC)
+
+
+def _start_surface_enrichment() -> threading.Thread:
+    global _surface_enrichment_thread
+    if _surface_enrichment_thread is not None and _surface_enrichment_thread.is_alive():
+        return _surface_enrichment_thread
+    thread = threading.Thread(
+        target=_surface_enrichment_loop,
+        name="desk-surface-enrichment",
+        daemon=True,
+    )
+    thread.start()
+    _surface_enrichment_thread = thread
+    return thread
+
+
+def _latest_completed_sector_flow_date(now=None) -> str | None:
+    """지수 캐시 거래일 집합에서 최신 완료 KR 세션(YYYY-MM-DD)을 고른다."""
+    from trade.observe.market_context.krx_index_history import load_cache
+    from trade.shared.market_session import latest_completed_session
+    from trade.shared.paths import index_history_cache_path
+
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    dates = set()
+    for board in ("KOSPI", "KOSDAQ"):
+        for raw in load_cache(index_history_cache_path(board, state_dir)):
+            try:
+                dates.add(datetime.strptime(raw, "%Y%m%d").date())
+            except (TypeError, ValueError):
+                continue
+    completed = latest_completed_session(now or utc_now(), dates)
+    return completed.isoformat() if completed is not None else None
+
+
+def _refresh_sector_flow_once() -> bool:
+    """최신 완료세션 업종 수급이 없을 때 read-only EOD producer를 한 번 실행한다."""
+    if not _ANALYZE_ENV.exists():
+        return False
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    data_date = _latest_completed_sector_flow_date()
+    if data_date is None:
+        return False
+    current = read_json_or_none(sector_flow_snapshot_path(observe_dir, market="KR"))
+    if isinstance(current, dict) and current.get("data_date") == data_date:
+        return False
+    proc = subprocess.run(
+        [
+            _python(), "scripts/run_eod_sector_flow.py",
+            "--kis-env-file", str(_ANALYZE_ENV), "--date", data_date,
+        ],
+        cwd=str(_REPO), capture_output=True, text=True,
+    )
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    return proc.returncode == 0
+
+
+def _sector_flow_loop() -> None:
+    """전 유니버스 EOD 수급은 느리므로 시세·surface와 분리된 단일 데몬에서만 실행한다."""
+    while True:
+        try:
+            _refresh_sector_flow_once()
+        except Exception as exc:
+            print(f"sector flow refresh failed: {exc!r}", file=sys.stderr)
+        time.sleep(_SECTOR_FLOW_CHECK_SEC)
+
+
+def _start_sector_flow_refresh() -> threading.Thread:
+    global _sector_flow_thread
+    if _sector_flow_thread is not None and _sector_flow_thread.is_alive():
+        return _sector_flow_thread
+    thread = threading.Thread(
+        target=_sector_flow_loop,
+        name="desk-sector-flow",
+        daemon=True,
+    )
+    thread.start()
+    _sector_flow_thread = thread
+    return thread
+
+
+def _us_auto_scan_slot(now=None, *, calendar=None) -> tuple[str, str] | None:
+    """현재 ET 국면에 필요한 자동 스캔 슬롯(mode, YYYY-MM-DD). REGULAR/휴일은 실행하지 않는다."""
+    moment = now or utc_now()
+    cal = calendar or UsTradingCalendar()
+    trading_date = market_trading_date("US", moment)
+    yyyymmdd = trading_date.replace("-", "")
+    phase = us_phase(moment, cal)
+    if cal.is_open_day(yyyymmdd) is not True:
+        return None
+    if phase is UsSessionPhase.PRE:
+        return ("PREMARKET", trading_date)
+    if phase is UsSessionPhase.AFTER:
+        return ("CLOSE", trading_date)
+    if phase is UsSessionPhase.CLOSED:
+        latest = latest_completed_us_session(moment, cal)
+        if latest is not None and latest.isoformat() == trading_date:
+            return ("CLOSE", trading_date)  # 20:00 ET 이후 같은 거래일 catch-up
+    return None
+
+
+def _valid_us_candidate(
+    path: Path,
+    *,
+    mode: str,
+    trading_date: str,
+    now=None,
+) -> bool:
+    try:
+        raw = read_json_or_none(path)
+        parsed = parse_candidate_file(raw)
+    except (OSError, ValueError, TypeError, CandidateSchemaError):
+        return False
+    return (
+        parsed.market == "US"
+        and parsed.scan_mode == mode
+        and parsed.trading_date == trading_date
+        and not is_expired(parsed.expires_at, now or utc_now())
+    )
+
+
+def _refresh_us_scan_once() -> bool:
+    """PRE/AFTER 슬롯별 전 유니버스 스캔. 유효 산출 확인 뒤에만 done marker를 커밋한다."""
+    slot = _us_auto_scan_slot()
+    if slot is None:
+        return False
+    mode, trading_date = slot
+    settings = _surface_settings()
+    observe_root = Path(
+        settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR
+    )
+    state_root = Path(
+        settings.get("US_DATA_STATE_DIR", US_DATA_STATE_DIR) or US_DATA_STATE_DIR
+    )
+    marker_dir = state_root / "scan_markers"
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    marker = marker_dir / f"us_scan.{mode}.{trading_date}.done"
+    artifact = observe_root / "candidates" / f"US_{mode}_{trading_date}.json"
+    artifact_valid = _valid_us_candidate(
+        artifact, mode=mode, trading_date=trading_date, now=utc_now(),
+    )
+    if marker.is_file() and artifact_valid:
+        return False
+    if artifact_valid:
+        marker.touch()
+        return False
+    proc = subprocess.run(
+        [_python(), "-m", "us_trade.infra.us_scan_runner"],
+        cwd=str(_REPO), capture_output=True, text=True,
+    )
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    if proc.returncode != 0 or not _valid_us_candidate(
+        artifact, mode=mode, trading_date=trading_date, now=utc_now(),
+    ):
+        return False
+    marker.touch()
+    return True
+
+
+def _us_scan_loop() -> None:
+    while True:
+        try:
+            _refresh_us_scan_once()
+        except Exception as exc:
+            print(f"us auto scan failed: {exc!r}", file=sys.stderr)
+        time.sleep(_US_SCAN_CHECK_SEC)
+
+
+def _start_us_auto_scan() -> threading.Thread:
+    global _us_scan_thread
+    if _us_scan_thread is not None and _us_scan_thread.is_alive():
+        return _us_scan_thread
+    thread = threading.Thread(target=_us_scan_loop, name="desk-us-scan", daemon=True)
+    thread.start()
+    _us_scan_thread = thread
+    return thread
+
+
+def _refresh_us_universe() -> None:
+    """미장 검색 유니버스 마스터 일 1회 갱신(SU-1) — keyless(NASDAQ 공개 파일 · KIS/DART 무관).
+
+    데스크 검색이 US 티커를 찾으려면 마스터가 **먼저** 있어야 한다(검색 → 분석 순서라 분석이
+    만들어 주기를 기다릴 수 없다 — 그러면 처음 사용자는 미장 종목을 영영 못 찾는다). 요청 경로가
+    아니라 이 워커가 만드는 이유이기도 하다: 대시보드는 keyless·무네트워크 표면이라 검색 한 번에
+    외부 다운로드를 걸 수 없다.
+
+    같은 날 파일이 이미 있으면 다운로드 0(디스크 확인만). 실패는 삼키고 다음 날 재시도한다 —
+    분석·편입 드레인과 무관한 축이라 워커를 죽이지 않는다.
+    """
+    global _us_universe_date, _us_universe_retry_after_monotonic
+    today_et = market_trading_date("US", utc_now()).replace("-", "")
+    if _us_universe_date == today_et:
+        return
+    if time.monotonic() < _us_universe_retry_after_monotonic:
+        return
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    settings = _settings()
+    cache_root = settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR
+    try:
+        document = refresh_us_universe_master(
+            us_universe_master_cache_path(state_dir),
+            cache_dir=Path(cache_root) / "universe",
+            today_yyyymmdd=today_et,
+        )
+    except Exception as exc:
+        print(f"us universe master refresh failed: {exc!r}", file=sys.stderr)
+        _us_universe_retry_after_monotonic = time.monotonic() + _US_UNIVERSE_ERROR_BACKOFF_S
+        return
+    _us_universe_date = today_et
+    _us_universe_retry_after_monotonic = 0.0
+    print(f"us universe master ready — {len(document.get('symbols') or [])} symbols ({today_et})")
+
+
+def _analysis_creds_present() -> bool:
+    """라이브 분석 자격증명(env/trade.env) 유무. 없으면 **분석 드레인만** 건너뛴다(1회 고지).
+
+    구 동작은 런처가 creds 없으면 워커 자체를 안 띄웠고, 그러면 편입/제거·워치리스트 같은 keyless
+    요청이 영원히 PENDING 으로 남았다(사용자에겐 버튼 먹통) — CR-3.
+    """
+    global _creds_warned
+    if _ANALYZE_ENV.exists():
+        _creds_warned = False
+        return True
+    if not _creds_warned:
+        _creds_warned = True
+        print(
+            f"analysis drain skipped — {_ANALYZE_ENV} 없음(라이브 종목분석 불가). "
+            "편입/제거·워치리스트 드레인은 계속 동작합니다.",
+            file=sys.stderr,
+        )
+    return False
+
+
+def _run_next() -> tuple[int, bool]:
+    """--next-pending 1회 실행. 반환 = (exit_code, did_process). EMPTY 면 did_process=False."""
+    if not _analysis_creds_present():
+        return 0, False
+    proc = subprocess.run(
+        [_python(), _ANALYZE, "--next-pending"],
+        cwd=str(_REPO), capture_output=True, text=True,
+    )
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    did_process = proc.returncode == 0 and '"status": "EMPTY"' not in proc.stdout \
+        and '"status":"EMPTY"' not in proc.stdout
+    return proc.returncode, did_process
+
+
+def main() -> int:
+    lock = acquire_single_writer_lock()
+    if lock is None:
+        print(
+            "worker NOT started — 이미 다른 워커가 목표 원장 단일 writer 락을 쥐고 있습니다"
+            f"({portfolio_admission_jobs_dir(worker_dirs()[0]) / _WRITER_LOCK_NAME}). "
+            "두 워커가 같은 원장을 read-modify-write 하면 편입이 조용히 사라집니다.",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        "stock analysis worker up — analysis_jobs(KR quote+DART · US overseas quote) + "
+        "watchlist requests(keyless) + portfolio admissions(ledger single writer) + "
+        "us universe master(keyless) + broker report inbox(local PDF only) · no order"
+    )
+    _start_live_chart_stream()  # read-only daemon; 실패/미설정이면 REST 폴과 나머지 워커는 계속
+    _start_surface_enrichment()  # 봇 OFF에도 시장판 네트워크 보강; 런타임 writer 생존 시 자동 양보
+    _start_sector_flow_refresh()  # 완료세션 1회·전 유니버스 EOD 수급(느린 호출은 별도 데몬)
+    _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
+    while True:
+        try:
+            _refresh_us_universe()  # 미장 검색 마스터(하루 1회 · keyless · fail-soft)
+            if _drain_watchlist() > 0:  # desk 관심종목 추가/삭제 반영 + 스냅샷 refresh
+                _refresh_snapshot()
+            _drain_portfolio_admissions()  # 목표 원장 = 이 프로세스만 쓴다(KP-3b)
+            # 순서가 규율이다(2026-08-05 교차검수 S2): **빠르고 체감이 큰 것을 앞에**. 리포트
+            # 드레인은 문서 1건에 로컬 LLM 3턴(실측 32~244초)이라 뒤에 두면 그동안 시세가 멈춰
+            # 사용자가 보는 화면이 수 분간 얼어붙는다. 시세 폴은 실측 2.5초라 리포트를 굶기지 않는다.
+            _drain_quote_poll()            # QL 데스크 시세 폴(시세 TR 전용 · 주문 0 · 빠름)
+            _drain_broker_reports()        # owner 리포트 PDF 인박스(keyless · 틱당 1건 · 느림)
+            rc, processed = _run_next()
+        except KeyboardInterrupt:
+            print("worker stopped")
+            return 0
+        except Exception as exc:  # 예기치 못한 실패도 워커를 죽이지 않는다
+            print(f"worker error (backoff): {exc!r}", file=sys.stderr)
+            time.sleep(_ERROR_BACKOFF_S)
+            continue
+        if rc != 0:
+            time.sleep(_ERROR_BACKOFF_S)  # analyze_stock 하드 실패 → 백오프
+        elif not processed:
+            time.sleep(_IDLE_SLEEP_S)      # PENDING 없음 → 짧게 대기
+        # processed 면 즉시 다음 job 드레인(대기 없음)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
