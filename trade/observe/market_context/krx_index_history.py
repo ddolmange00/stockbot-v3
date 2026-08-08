@@ -59,9 +59,9 @@ _KIS_INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartpr
 # ISCD 매핑(원칙A 실측) — 0001=코스피(2026-06-03 paper probe 확정·trade/shared/kis/config.py 동일 근거)
 # · 1001=코스닥(2026-07-22 실측 확정·probe_kis_domestic_futures.py --index, rt_cd=0 · 5행).
 _KIS_INDEX_ISCD: dict[str, str] = {"KOSPI": "0001", "KOSDAQ": "1001"}
-# 1콜당 반환 행수 상한 미확인(kospi_regime_feed.py "KIS ~100봉" 우려) → 보수적 청크로 상한을 넘겨도
-# 다음 청크가 이어받아 유실 없음(honest chunking).
-KIS_RANGE_CHUNK_CAL_DAYS = 120
+# 이 PC의 실응답은 요청 기간과 무관하게 최신 약 50행에서 잘린다. 120일 창을 쓰면 잘린 앞부분을
+# 비거래일 None으로 오인해 영구 고착한다. 최악의 평일 밀도에서도 50행 미만인 45일 창으로 제한한다.
+KIS_RANGE_CHUNK_CAL_DAYS = 45
 
 # 최근 미고착 자동복구 창(거래일 단위·SH-8.5). 실패든(재시도 대상 자동 포함) 정당부재든 최근 구간은
 # 항상 재확인 — 비용 상한은 max_fetch_per_call 과 동일 규모(하루 최대 ~N콜·무시 가능). env 로 재정의
@@ -279,7 +279,7 @@ def build_kis_index_fetch_one(
     date 요청이 들어오면 [date, min(date+range_chunk_cal_days, max_date)] 창을 1콜로 가져와 그 구간의
     모든 캘린더일을 한 번에 판정·메모이즈(거래일=파싱된 봉·비거래일=정상응답 안에 부재=None·
     전체실패=``FetchFailed``)한다. 이후 같은 창 안 날짜는 재콜 없이 즉시 반환 —
-    ``refresh_cache`` 가 오래된→최신 순회하므로 264+ 거래일 백필도 수 콜(≈400/120)로 끝난다.
+    ``refresh_cache`` 가 오래된→최신 순회하므로 264+ 거래일 백필도 약 9콜로 끝난다.
     """
     iscd = _KIS_INDEX_ISCD.get(market)
     if iscd is None:

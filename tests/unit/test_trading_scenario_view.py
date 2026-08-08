@@ -46,6 +46,8 @@ def test_scenario_view_preserves_machine_predicates_without_order_inference() ->
     assert view["unmet_confirmation_predicates"] == ["volume_confirmed"]
     assert view["invalidation_predicates"] == ["support_lost"]
     assert view["automation_status"] == "NOT_ARMED"
+    assert view["playbook"] == "breakout"
+    assert view["strategy_id"] is None  # 과거/알 수 없는 어휘는 뷰를 깨지 않고 명시한다
     assert view["evidence_revisions"] == {
         "evidence_set_id": "evidence-1",
         "bar_revision": "bars.rev1",
@@ -53,6 +55,15 @@ def test_scenario_view_preserves_machine_predicates_without_order_inference() ->
     }
     assert "order_status" not in view
     assert "risk_gate_status" not in view
+
+
+def test_scenario_view_derives_strategy_identity_from_catalog() -> None:
+    view = build_trading_scenario_view(
+        replace(_request(), playbook="SWING_TREND_FOLLOW"), analysis=_analysis()
+    ).to_dict()
+
+    assert view["playbook"] == "SWING_TREND_FOLLOW"
+    assert view["strategy_id"] == "S06_trend_follow"
 
 
 def test_scenario_view_rejects_analysis_identity_mismatch() -> None:

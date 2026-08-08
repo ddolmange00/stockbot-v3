@@ -282,23 +282,25 @@ def test_delegation_calls_the_official_launcher_without_touching_order_env(
     monkeypatch.setattr(desk, "_RUNNER_ENSURE_LOG", tmp_path / "runner_ensure.log")
     captured = {}
 
-    def _fake_popen(argv, **kwargs):
+    def _fake_spawn(argv, **kwargs):
         captured["argv"] = argv
         captured["kwargs"] = kwargs
         return object()
 
-    monkeypatch.setattr(desk.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(desk, "spawn_detached", _fake_spawn)
     desk._delegate_runner_start(tmp_path / "env" / "trade.env")
 
-    assert captured["argv"] == ["/bin/bash", "scripts/restart_bot.sh", "start"]
-    assert captured["kwargs"]["start_new_session"] is True  # 앱을 꺼도 봇은 산다
+    # cross-platform: python + scripts/restart_bot.py start (venv interpreter resolved at runtime)
+    assert len(captured["argv"]) == 3
+    assert captured["argv"][1].endswith("restart_bot.py") or "restart_bot.py" in captured["argv"][1]
+    assert captured["argv"][2] == "start"
     # 위임이 손대는 env 는 정확히 2개(경로 지정 + 표면 미기동)다. 주문 개방·모드·계좌 키는
     # operator 소유(env/trade.env)이며 이 경로가 만들지도 바꾸지도 않는다.
     env = captured["kwargs"]["env"]
     mutated = {k: v for k, v in env.items() if os.environ.get(k) != v}
     assert mutated == {
         "TRADE_ENV": str(tmp_path / "env" / "trade.env"),
-        "DISCORD_ENV": "/dev/null",
+        "DISCORD_ENV": os.devnull,
     }
 
 
@@ -309,13 +311,30 @@ def test_app_entry_path_does_not_start_the_runner_by_default(desk, monkeypatch):
     이 인자가 True 로 되돌아가면 앱 실행이 다시 봇을 띄운다(지시 위반)."""
     monkeypatch.setattr(desk, "_is_listening", lambda port, timeout=0.4: True)
     worker_calls = []
-    monkeypatch.setattr(desk, "_ensure_worker", lambda: worker_calls.append(True))
+    monkeypatch.setattr(desk, "_ensure_worker", lambda: worker_calls.append(True) or True)
     seen = []
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: seen.append(enabled))
     assert desk.ensure(9101) == 0
     assert desk.ensure(9101, with_runner=True) == 0
     assert seen == [False, True]
     assert worker_calls == [True, True]  # 분석 워커는 두 경로 모두에서 계속 보장된다
+
+
+def test_worker_immediate_death_is_reported_as_ensure_failure(desk, monkeypatch, tmp_path, capsys):
+    worker_log = tmp_path / "worker.log"
+    worker_log.write_text("Traceback: startup failed — probe\n", encoding="utf-8")
+    monkeypatch.setattr(desk, "_worker_running", lambda: False)
+    monkeypatch.setattr(desk, "_WORKER_LOG", worker_log)
+    monkeypatch.setattr(desk, "_TRADE_ENV", tmp_path / "missing.env")
+    monkeypatch.setattr(desk, "_WORKER_HEALTH_WAIT_S", 0.0)
+    monkeypatch.setattr(desk.time, "sleep", lambda _seconds: None)
+    dead = type("DeadProcess", (), {"returncode": 1, "poll": lambda self: 1})()
+    monkeypatch.setattr(desk, "spawn_detached", lambda *args, **kwargs: dead)
+
+    assert desk._ensure_worker() is False
+    error = capsys.readouterr().err
+    assert "exited during startup" in error
+    assert "startup failed — probe" in error
 
 
 def test_cli_flags_map_to_the_runner_switch(desk, monkeypatch):

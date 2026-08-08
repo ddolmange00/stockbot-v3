@@ -213,19 +213,15 @@ def test_manifest_halted_scanner_is_surfaced_while_process_is_alive(tmp_path):
 
 
 def test_os_pid_reuse_with_different_start_time_is_not_alive(tmp_path, monkeypatch):
-    from subprocess import CompletedProcess
-
+    from trade.infra.runtime import runtime_manifest
     from trade.infra.runtime import runtime_watchdog as mod
 
     manifest = _running(tmp_path)
-    monkeypatch.setattr(mod.os, "kill", lambda _pid, _sig: None)
-
-    def fake_run(args, **_kwargs):
-        if "command=" in args:
-            return CompletedProcess(args, 0, stdout=".venv/bin/python -m trade.infra.runner\n")
-        return CompletedProcess(args, 0, stdout="Tue Jul 21 12:00:00 2026\n")
-
-    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(mod, "process_alive", lambda _pid: True)
+    monkeypatch.setattr(mod, "process_cmdline", lambda _pid: "python -m trade.infra.runner")
+    monkeypatch.setattr(
+        runtime_manifest, "process_started_at_utc", lambda _pid: "2026-07-21T03:00:00+00:00"
+    )
     assert mod._process_identity_alive(manifest) is False
 
 

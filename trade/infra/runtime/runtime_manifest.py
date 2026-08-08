@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime
 from pathlib import Path
 
 from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none, write_json
+from trade.shared.utils.process_probe import process_started_at_utc as _process_started_at_utc
 from trade.shared.utils.time_utils import utc_now_iso
 
 SCHEMA = "active_runtime.v2"
@@ -78,28 +77,7 @@ def build_runtime_identity(settings, root: str | Path | None = None) -> RuntimeI
 
 def process_started_at_utc(pid: int) -> str | None:
     """Read the OS process start identity so a reused PID is never accepted."""
-    if pid < 1:
-        return None
-    try:
-        completed = subprocess.run(
-            ["/bin/ps", "-p", str(pid), "-o", "lstart="],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=3.0,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    raw = completed.stdout.strip()
-    if completed.returncode != 0 or not raw:
-        return None
-    try:
-        local_start = datetime.strptime(raw, "%a %b %d %H:%M:%S %Y").replace(
-            tzinfo=datetime.now().astimezone().tzinfo
-        )
-    except ValueError:
-        return None
-    return local_start.astimezone(UTC).isoformat()
+    return _process_started_at_utc(pid)
 
 
 @dataclass(frozen=True)

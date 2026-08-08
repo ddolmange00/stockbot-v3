@@ -33,9 +33,7 @@ PDF 를 `data/inbox/reports/` 에 넣거나(데스크 업로드도 같은 자리
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import os
-import subprocess
 import sys
 import threading
 import time
@@ -53,6 +51,7 @@ if str(_REPO) not in sys.path:
 # 아래 둘 다 keyless(주문·KIS 무관) 드레인이라 runner off 여도 desk 조작이 반영된다.
 #   · 포트폴리오 편입/제거 = 목표 원장 단일 writer(위 KP-3b 절)
 #   · 워치리스트 추가/삭제 = surface 요청 마커 적용
+from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore  # noqa: E402
 from trade.application.broker_report_intake import (  # noqa: E402
     drain_report_inbox,  # owner 가 넣은 증권사 리포트 PDF → 종목별 기록(로컬 파일만 · 네트워크 0)
     load_symbol_names,
@@ -116,6 +115,11 @@ from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
 from trade.shared.us_session import UsSessionPhase  # noqa: E402
 from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
 from trade.shared.utils.env_loader import Settings, load_env  # noqa: E402
+from trade.shared.utils.process_probe import (  # noqa: E402
+    configure_utf8_stdio,
+    repo_python,
+    run_without_console,
+)
 from trade.shared.utils.time_utils import (  # noqa: E402
     is_expired,
     is_kr_manage_session,
@@ -171,7 +175,9 @@ _last_active_poll: float | None = None
 _us_universe_date: str | None = None
 _live_chart_thread: threading.Thread | None = None
 _surface_enrichment_thread: threading.Thread | None = None
+_interpretation_thread: threading.Thread | None = None
 _sector_flow_thread: threading.Thread | None = None
+_kr_scan_thread: threading.Thread | None = None
 _us_scan_thread: threading.Thread | None = None
 _us_universe_retry_after_monotonic = 0.0
 _US_UNIVERSE_ERROR_BACKOFF_S = 300.0
@@ -179,15 +185,16 @@ _US_DISPLAY_CALENDAR = UsTradingCalendar()
 _US_DAY_OPEN_KST = dt_time(10, 0)
 _US_DAY_CLOSE_KST = dt_time(16, 0)
 _SURFACE_ENRICHMENT_SEC = 60.0
+_INTERPRETATION_CHECK_SEC = 60.0
 _SECTOR_FLOW_CHECK_SEC = 300.0
+_KR_SCAN_CHECK_SEC = 300.0
 _US_SCAN_CHECK_SEC = 300.0
 # 이미 출력한 리포트 인박스 실패(파일|사유) — 같은 실패를 매 틱 반복 출력하지 않기 위함.
 _report_failures: set[str] = set()
 
 
 def _python() -> str:
-    venv = _REPO / ".venv" / "bin" / "python"
-    return str(venv) if venv.exists() else sys.executable
+    return repo_python(_REPO, fallback=sys.executable)
 
 
 def _settings() -> Settings:
@@ -228,17 +235,18 @@ def acquire_single_writer_lock() -> IO[str] | None:
     """목표 원장 단일 writer 배타 락. 획득하면 파일 핸들(프로세스 수명 유지) · 실패면 None.
 
     "워커는 하나뿐"이라는 전제를 **문서가 아니라 커널이** 강제한다(CR-2). 두 번째 워커가 뜨면
-    (런처의 pgrep 중복 감지가 OSError 로 실패해 False 를 돌려주는 경로 포함) 여기서 즉시 걸려
+    (런처의 cmdline 중복 감지가 실패해 False 를 돌려주는 경로 포함) 여기서 즉시 걸려
     기동을 포기하므로, read-modify-write 사이클이 겹쳐 편입이 조용히 사라지는 창이 없다.
-    ``flock`` 은 프로세스가 죽으면 커널이 자동 해제하므로 stale lock 청소가 필요 없다.
+    락은 프로세스가 죽으면 OS 가 자동 해제하므로 stale lock 청소가 필요 없다
+    (POSIX fcntl · Windows msvcrt — ``trade.shared.utils.file_lock``).
     """
+    from trade.shared.utils.file_lock import try_lock_exclusive
+
     state_dir, _observe_dir, _ledger_dir = worker_dirs()
     path = portfolio_admission_jobs_dir(state_dir) / _WRITER_LOCK_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(path, "a+", encoding="utf-8")  # noqa: SIM115 — 락 수명 = 프로세스 수명
-    try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    if not try_lock_exclusive(handle, nonblocking=True):
         handle.close()
         return None
     handle.seek(0)
@@ -657,7 +665,9 @@ def _refresh_snapshot() -> bool:
         export_surface_snapshot(
             settings,
             allow_network_enrichment=True,
-            archive_market_brief=False,
+            # Research Desk owns factual briefing persistence even while the trading runner is OFF.
+            # The store deduplicates by snapshot identity; active runner writers are still yielded to.
+            archive_market_brief=True,
             require_inactive_writer=True,
         )
     except SurfaceWriterActiveError:
@@ -696,6 +706,53 @@ def _start_surface_enrichment() -> threading.Thread:
     return thread
 
 
+def _refresh_interpretation_once() -> bool:
+    """Generate the display-only local Advisor brief independently of the trading runner."""
+    settings = _surface_settings()
+    if not settings.get_bool("INTERPRETATION_BRIEF_ENABLED", True):
+        return False
+    from trade.observe.market_context.interpretation_brief import (
+        _DEFAULT_MODEL,
+        refresh_interpretation_brief,
+    )
+
+    result = refresh_interpretation_brief(
+        resolve_state_dir(settings),
+        resolve_observe_dir(settings),
+        model=settings.get("INTERPRETATION_MODEL", _DEFAULT_MODEL) or _DEFAULT_MODEL,
+        knowledge_root=resolve_knowledge_dir(settings),
+    )
+    if result is None:
+        return False
+    # Project the newly persisted interpretation.  If a runtime writer became active meanwhile,
+    # _refresh_snapshot yields and the next normal runtime export will pick up the same file.
+    _refresh_snapshot()
+    return True
+
+
+def _interpretation_loop() -> None:
+    while True:
+        try:
+            _refresh_interpretation_once()
+        except Exception as exc:
+            print(f"desk interpretation refresh failed: {exc!r}", file=sys.stderr)
+        time.sleep(_INTERPRETATION_CHECK_SEC)
+
+
+def _start_interpretation_refresh() -> threading.Thread:
+    global _interpretation_thread
+    if _interpretation_thread is not None and _interpretation_thread.is_alive():
+        return _interpretation_thread
+    thread = threading.Thread(
+        target=_interpretation_loop,
+        name="desk-interpretation",
+        daemon=True,
+    )
+    thread.start()
+    _interpretation_thread = thread
+    return thread
+
+
 def _latest_completed_sector_flow_date(now=None) -> str | None:
     """지수 캐시 거래일 집합에서 최신 완료 KR 세션(YYYY-MM-DD)을 고른다."""
     from trade.observe.market_context.krx_index_history import load_cache
@@ -705,7 +762,12 @@ def _latest_completed_sector_flow_date(now=None) -> str | None:
     state_dir, _observe_dir, _ledger_dir = worker_dirs()
     dates = set()
     for board in ("KOSPI", "KOSDAQ"):
-        for raw in load_cache(index_history_cache_path(board, state_dir)):
+        for raw, ohlc in load_cache(index_history_cache_path(board, state_dir)).items():
+            if ohlc is None:
+                # Cache keys also contain confirmed weekends/holidays.  Treating those markers as
+                # completed sessions makes the EOD producer request (and endlessly retry) a date
+                # on which every security correctly has zero flow rows.
+                continue
             try:
                 dates.add(datetime.strptime(raw, "%Y%m%d").date())
             except (TypeError, ValueError):
@@ -725,7 +787,7 @@ def _refresh_sector_flow_once() -> bool:
     current = read_json_or_none(sector_flow_snapshot_path(observe_dir, market="KR"))
     if isinstance(current, dict) and current.get("data_date") == data_date:
         return False
-    proc = subprocess.run(
+    proc = run_without_console(
         [
             _python(), "scripts/run_eod_sector_flow.py",
             "--kis-env-file", str(_ANALYZE_ENV), "--date", data_date,
@@ -760,6 +822,95 @@ def _start_sector_flow_refresh() -> threading.Thread:
     )
     thread.start()
     _sector_flow_thread = thread
+    return thread
+
+
+def _kr_research_scan_slot(now=None) -> tuple[str, str, str] | None:
+    """Return the safe weekday research slot (mode, profile, trading date)."""
+    moment = now or utc_now()
+    kst = moment.astimezone(ZoneInfo("Asia/Seoul"))
+    if kst.weekday() >= 5:
+        return None
+    hhmm = kst.hour * 100 + kst.minute
+    if 630 <= hhmm < 900:
+        return ("PREMARKET", "premarket_daily", kst.date().isoformat())
+    if 906 <= hhmm < 1520:
+        return ("INTRADAY", "intraday_hot", kst.date().isoformat())
+    if 1535 <= hhmm < 2000:
+        return ("CLOSE", "close_review", kst.date().isoformat())
+    return None
+
+
+def _valid_kr_candidate(path: Path, *, mode: str, trading_date: str) -> bool:
+    try:
+        parsed = parse_candidate_file(read_json_or_none(path))
+    except (OSError, ValueError, TypeError, CandidateSchemaError):
+        return False
+    return (
+        parsed.market == "KR"
+        and parsed.scan_mode == mode
+        and parsed.trading_date == trading_date
+        and not is_expired(parsed.expires_at, utc_now())
+    )
+
+
+def _refresh_kr_research_scan_once() -> bool:
+    """Produce one read-only research scan when the order runner is absent."""
+    slot = _kr_research_scan_slot()
+    if slot is None or not _ANALYZE_ENV.exists():
+        return False
+    mode, profile, trading_date = slot
+    settings = _surface_settings()
+    from trade.infra.scan_runner import _runner_is_live
+
+    if _runner_is_live(settings) is not None:
+        return False
+    artifact = candidates_dir(resolve_observe_dir(settings)) / f"KR_{mode}_{trading_date}.json"
+    if _valid_kr_candidate(artifact, mode=mode, trading_date=trading_date):
+        return False
+    proc = run_without_console(
+        [
+            _python(), "-m", "trade.infra.scan_runner",
+            "--env-file", str(_ANALYZE_ENV),
+            "--market", "KR",
+            "--scan-mode", mode,
+            "--profile", profile,
+            "--log-json",
+        ],
+        cwd=str(_REPO), capture_output=True, text=True,
+    )
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    if proc.returncode != 0 or not _valid_kr_candidate(
+        artifact, mode=mode, trading_date=trading_date,
+    ):
+        return False
+    _refresh_snapshot()
+    return True
+
+
+def _kr_research_scan_loop() -> None:
+    while True:
+        try:
+            _refresh_kr_research_scan_once()
+        except Exception as exc:
+            print(f"KR research scan failed: {exc!r}", file=sys.stderr)
+        time.sleep(_KR_SCAN_CHECK_SEC)
+
+
+def _start_kr_research_scan() -> threading.Thread:
+    global _kr_scan_thread
+    if _kr_scan_thread is not None and _kr_scan_thread.is_alive():
+        return _kr_scan_thread
+    thread = threading.Thread(
+        target=_kr_research_scan_loop,
+        name="desk-kr-research-scan",
+        daemon=True,
+    )
+    thread.start()
+    _kr_scan_thread = thread
     return thread
 
 
@@ -828,7 +979,7 @@ def _refresh_us_scan_once() -> bool:
     if artifact_valid:
         marker.touch()
         return False
-    proc = subprocess.run(
+    proc = run_without_console(
         [_python(), "-m", "us_trade.infra.us_scan_runner"],
         cwd=str(_REPO), capture_output=True, text=True,
     )
@@ -922,7 +1073,14 @@ def _run_next() -> tuple[int, bool]:
     """--next-pending 1회 실행. 반환 = (exit_code, did_process). EMPTY 면 did_process=False."""
     if not _analysis_creds_present():
         return 0, False
-    proc = subprocess.run(
+    # Starting a fresh interpreter imports the full KR/US analysis stack.  The old idle loop paid
+    # that cost every 1.5 seconds merely for the child to discover an empty directory.  Check the
+    # same durable job store in-process first; a request arriving just after this read is picked up
+    # on the next bounded poll, while an idle Desk creates no child processes at all.
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    if not AnalyzeSymbolJobStore(state_dir).pending():
+        return 0, False
+    proc = run_without_console(
         [_python(), _ANALYZE, "--next-pending"],
         cwd=str(_REPO), capture_output=True, text=True,
     )
@@ -936,6 +1094,7 @@ def _run_next() -> tuple[int, bool]:
 
 
 def main() -> int:
+    configure_utf8_stdio()
     lock = acquire_single_writer_lock()
     if lock is None:
         print(
@@ -952,7 +1111,9 @@ def main() -> int:
     )
     _start_live_chart_stream()  # read-only daemon; 실패/미설정이면 REST 폴과 나머지 워커는 계속
     _start_surface_enrichment()  # 봇 OFF에도 시장판 네트워크 보강; 런타임 writer 생존 시 자동 양보
+    _start_interpretation_refresh()  # 봇 OFF에도 로컬 Ollama Advisor 브리핑 생성(주문 0)
     _start_sector_flow_refresh()  # 완료세션 1회·전 유니버스 EOD 수급(느린 호출은 별도 데몬)
+    _start_kr_research_scan()  # runner OFF일 때도 평일 슬롯별 KR 연구 스캔(주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     while True:
         try:

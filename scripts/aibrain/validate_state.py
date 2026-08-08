@@ -27,6 +27,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]   # scripts/aibrain/<this> → STOCKBOT_V3
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from trade.shared.utils.process_probe import configure_utf8_stdio  # noqa: E402
+
 BRAIN = ROOT / "aibrain"
 BACKLOG = BRAIN / "state" / "backlog"
 LOCK = BRAIN / "state" / "locks" / "project.lock"
@@ -436,6 +441,7 @@ def _check_status_cursor_cap() -> list[str]:
 
 
 def main() -> int:
+    configure_utf8_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("--fix-status", action="store_true")
     ap.add_argument("--quiet", action="store_true")

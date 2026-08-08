@@ -8,6 +8,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from trade.application.nominate_candidate import ScenarioEvaluationRequest
+from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
+
+_STRATEGY_ID_BY_PLAYBOOK = {
+    playbook: row.strategy_id
+    for row in STRATEGY_CATALOG
+    for playbook in row.playbooks
+}
 
 
 class TradingScenarioViewError(ValueError):
@@ -20,6 +27,8 @@ class TradingScenarioView:
     request_id: str
     symbol: str
     scenario_id: str
+    playbook: str
+    strategy_id: str | None
     scenario_revision: str
     analysis_id: str
     analysis_revision: str
@@ -43,6 +52,8 @@ class TradingScenarioView:
             "request_id": self.request_id,
             "symbol": self.symbol,
             "scenario_id": self.scenario_id,
+            "playbook": self.playbook,
+            "strategy_id": self.strategy_id,
             "scenario_revision": self.scenario_revision,
             "analysis_id": self.analysis_id,
             "analysis_revision": self.analysis_revision,
@@ -128,6 +139,8 @@ def build_trading_scenario_view(
         request_id=request.request_id,
         symbol=request.symbol,
         scenario_id=request.scenario_id,
+        playbook=request.playbook,
+        strategy_id=_STRATEGY_ID_BY_PLAYBOOK.get(request.playbook),
         scenario_revision=request.scenario_revision,
         analysis_id=request.analysis_id,
         analysis_revision=request.analysis_revision,

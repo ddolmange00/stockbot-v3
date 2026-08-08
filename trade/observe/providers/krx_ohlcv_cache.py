@@ -20,7 +20,6 @@ look-ahead 안전: 완료 세션만 캐시·제공(런타임 anchor=이전 완�
 """
 from __future__ import annotations
 
-import fcntl
 import math
 import threading
 import time
@@ -33,6 +32,7 @@ from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow, fetch_ohlcv_by_t
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.market_session import KST as _KST  # O-6: 리터럴 재선언 금지(SSOT)
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -177,7 +177,7 @@ class MarketOhlcvCache:
         self._dir.mkdir(parents=True, exist_ok=True)
         lock_path = self._dir / f".{self._prefix}_{date}.lock"
         with lock_path.open("a", encoding="utf-8") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try_lock_exclusive(lock_file, nonblocking=False)
             try:
                 path = self._date_file(date)
                 if path.exists() and not overwrite:
@@ -185,7 +185,7 @@ class MarketOhlcvCache:
                 write_json(path, {"version": _CACHE_VERSION, "bars": bars})
                 return True
             finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                unlock(lock_file)
 
     def store_snapshots(
         self,

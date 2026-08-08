@@ -18,12 +18,14 @@ import socket
 import subprocess
 import uuid
 
+from trade.shared.utils.process_probe import run_without_console
+
 
 class _Unset:
     """Sentinel — git sha not yet looked up (distinct from 'looked up, None')."""
 
 
-_git_sha_cache: str | None | _Unset = _Unset()
+_git_sha_cache: str | _Unset | None = _Unset()
 
 
 def new_run_id() -> str:
@@ -41,7 +43,7 @@ def current_git_sha() -> str | None:
         return _git_sha_cache
 
     try:
-        result = subprocess.run(
+        result = run_without_console(
             ["git", "rev-parse", "--short", "HEAD"],
             capture_output=True,
             text=True,

@@ -1168,12 +1168,10 @@ def test_concurrent_appends_never_interleave_a_line(tmp_path):
 
 def test_append_still_works_when_the_lock_cannot_be_taken(tmp_path, monkeypatch):
     """락을 못 걸어도 **사실은 기록한다** — 락은 손상 확률 축소 장치이지 계약의 전제가 아니다."""
-    import fcntl
-
     def _no_lock(*_args, **_kwargs):
         raise OSError("flock unsupported on this filesystem")
 
-    monkeypatch.setattr(fcntl, "flock", _no_lock, raising=True)
+    monkeypatch.setattr(pl, "try_lock_exclusive", _no_lock, raising=True)
     pl.append_ledger_event(
         pl.PortfolioLedgerEvent(
             kind=pl.EVENT_REBALANCE_RECORD, symbol="005930", mode=_MODE, revision=1,

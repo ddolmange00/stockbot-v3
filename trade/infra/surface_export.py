@@ -32,7 +32,6 @@ read-only — 주문/리스크/정책 변경 0. export 전용.
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import math
@@ -1924,7 +1923,11 @@ def _read_market_context(
         }
 
     if mc:
-        blank_reason = None
+        # The fallback producer can have a real payload (bar counts/provenance) while still lacking
+        # the 264 completed bars required for a regime label.  Preserve that explicit reason instead
+        # of turning a partially populated object into a silent collection of null regime fields.
+        raw_reason = mc.get("blank_reason")
+        blank_reason = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
     elif doc is None:
         blank_reason = (
             "최신 스캔 후보 파일 없음 — 지수 캐시 폴백도 미가용(재기동 직후 264봉 미만이거나 계산 대기)."
@@ -3870,7 +3873,7 @@ def _read_interpretation(state_dir: Path) -> dict[str, Any]:
     blank = {"market_thesis": None, "us_impact_on_kr": None, "news_notes": [],
              "kr_news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
              "kst_date": None,
-             "blank_reason": "해석 브리핑 없음 — Ollama 미가동/스캔 전(Advisor 표시 전용)"}
+             "blank_reason": "해석 브리핑 없음 — 연구 데이터 생성/Advisor 갱신 전(표시 전용)"}
     if not isinstance(raw, dict):
         return blank
 
@@ -4715,18 +4718,17 @@ def surface_snapshot_lock_path(destination: str | Path) -> Path:
 
 @contextmanager
 def _surface_snapshot_write_lock(destination: Path, *, blocking: bool):
+    from trade.shared.utils.file_lock import try_lock_exclusive, unlock
+
     lock_path = surface_snapshot_lock_path(destination)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as lock_file:
-        operation = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
-        try:
-            fcntl.flock(lock_file.fileno(), operation)
-        except BlockingIOError as exc:
-            raise SurfaceWriterActiveError("surface snapshot writer lock is held") from exc
+        if not try_lock_exclusive(lock_file, nonblocking=not blocking):
+            raise SurfaceWriterActiveError("surface snapshot writer lock is held")
         try:
             yield
         finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            unlock(lock_file)
 
 
 def _surface_writer_is_live(settings: Any, *, now: datetime) -> bool:

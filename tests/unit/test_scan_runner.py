@@ -1148,7 +1148,7 @@ def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path
     assert not candidates_dir(tmp_path / "observe").exists()  # 거래 dir 미접촉(누수 0)
     import json as _json
 
-    payload = _json.loads(written[0].read_text())
+    payload = _json.loads(written[0].read_text(encoding="utf-8"))
     assert payload["scan_profile"] == "measurement_close"     # 측정 코호트 식별자
 
 

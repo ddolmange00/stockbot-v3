@@ -11,10 +11,14 @@ import json
 import math
 import os
 import tempfile
+import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+_IS_WINDOWS = os.name == "nt"
 
 
 def _drop_non_finite(obj: Any) -> Any:
@@ -93,6 +97,7 @@ def write_json(path: str | Path, data: dict[str, Any], *, indent: int = 2) -> No
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
 
+    tmp_path: str | None = None
     try:
         fd, tmp_path = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
         try:
@@ -104,9 +109,25 @@ def write_json(path: str | Path, data: dict[str, Any], *, indent: int = 2) -> No
         except Exception:
             os.unlink(tmp_path)
             raise
-        os.replace(tmp_path, dest)
+        # Windows readers, antivirus and indexers can briefly hold the destination without delete
+        # sharing.  A one-shot replace then leaves the Desk on an old snapshot even though the
+        # complete temp file is ready.  Retry only this transient permission class, for <0.4s total;
+        # other I/O failures remain fail-loud.
+        for attempt in range(6):
+            try:
+                os.replace(tmp_path, dest)
+                tmp_path = None
+                break
+            except PermissionError:
+                if not _IS_WINDOWS or attempt == 5:
+                    raise
+                time.sleep(0.01 * (2 ** attempt))
     except OSError as exc:
         raise AtomicWriteError(f"atomic write failed for {dest}: {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            with suppress(OSError):
+                os.unlink(tmp_path)
 
 
 def read_json(path: str | Path) -> dict[str, Any]:

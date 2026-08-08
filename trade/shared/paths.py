@@ -39,6 +39,7 @@ __all__ = [
     "DATA_STATE_DIR",
     "DESK_LEDGER_DIR_ENV",
     "DESK_STATE_DIR_ENV",
+    "DESK_TRADER_ADVICE_FILENAME",
     "ENTRY_DENY_LOG_FILENAME",
     "ENTRY_PAUSE_FILENAME",
     "EOD_REVIEW_DIRNAME",
@@ -108,6 +109,7 @@ __all__ = [
     "core_screen_forward_path",
     "core_screen_snapshot_path",
     "dashboard_cache_dir",
+    "desk_trader_advice_path",
     "entry_deny_log_path",
     "entry_pause_path",
     "eod_review_dir",
@@ -226,6 +228,8 @@ MANUAL_POSITIONS_FILENAME = "manual_positions.json"
 # 보유 종목 1건에 대한 로컬 LLM 조언 캐시(symbol 파일 1개·입력 지문이 같으면 재호출 0).
 # 조언은 ADVISORY_ONLY 이고 주문 경로가 읽지 않는다 — 표시·기록 전용 산출물이라 state 계층에 둔다.
 POSITION_ADVICE_DIRNAME = "position_advice"
+# 데스크 전체 LLM 트레이더 조언 캐시. 파생 표시물이며 주문/시나리오 원장이 읽지 않는다.
+DESK_TRADER_ADVICE_FILENAME = "desk_trader_advice.json"
 
 # 섹터 RS 스냅샷(대시보드 섹터 우세 보드). 스캐너가 매 스캔 이미 계산하고 버리던 per-sector RS 맵
 # (trade/shared/quant/sector_rs.py)을 producer-측에서 영속 — 표면은 읽기만(재계산 0). surface_snapshot 동거.
@@ -444,6 +448,11 @@ def position_advice_path(state_dir: str | Path | None, symbol: str) -> Path:
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", normalized) is None:
         raise ValueError(f"unsafe position advice symbol: {symbol!r}")
     return position_advice_dir(state_dir) / f"{normalized}.json"
+
+
+def desk_trader_advice_path(state_dir: str | Path | None = None) -> Path:
+    """Read-only 데스크 트레이더 조언의 단일 파생 캐시 경로."""
+    return _under(state_dir, DATA_STATE_DIR, DESK_TRADER_ADVICE_FILENAME)
 
 
 def candidates_dir(observe_dir: str | Path | None = None) -> Path:

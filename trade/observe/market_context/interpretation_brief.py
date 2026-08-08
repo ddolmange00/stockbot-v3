@@ -32,6 +32,7 @@ from trade.application.knowledge_base import (  # KN-2 지식 주입(입력 자�
     search_knowledge,
 )
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -289,8 +290,15 @@ def refresh_interpretation_brief(
     🔴 주입은 **입력 자료까지**다. 출력 스키마·검증(:func:`_validate`)·소비 축(severity·add_caution)은
     무변경이고, 지식이 늘어도 브리핑이 새 권한을 얻지 않는다.
     """
+    lock_file = None
     try:
-        out_path = Path(state_dir) / INTERPRETATION_FILENAME
+        state_root = Path(state_dir)
+        state_root.mkdir(parents=True, exist_ok=True)
+        out_path = state_root / INTERPRETATION_FILENAME
+        lock_file = (state_root / ".interpretation_brief.lock").open("a+", encoding="utf-8")
+        if not try_lock_exclusive(lock_file, nonblocking=True):
+            cached = read_json_or_none(out_path)
+            return cached if isinstance(cached, dict) else None
         snap = read_json_or_none(Path(observe_dir) / "surface_snapshot.json")
         if not isinstance(snap, dict):
             return read_json_or_none(out_path) if out_path.exists() else None
@@ -326,6 +334,10 @@ def refresh_interpretation_brief(
             return cached if isinstance(cached, dict) else None
         except Exception:
             return None
+    finally:
+        if lock_file is not None:
+            unlock(lock_file)
+            lock_file.close()
 
 
 # D-1 소비 로더: interpretation_brief.json → {symbol: severity[0,1]} (mtime 캐시·fail-soft {}).

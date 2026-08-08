@@ -40,7 +40,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import math
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -121,13 +120,11 @@ def _pgrep_runner_module(_trade_env: Path) -> bool:
     살아 있다고 본다(fail-closed — 모르면 고치지 않는다).
     """
     try:
-        out = subprocess.run(
-            ["/usr/bin/pgrep", "-f", _desk()._RUNNER_MODULE],
-            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S, check=False,
-        )
-    except (OSError, subprocess.SubprocessError, RuntimeError):
+        from trade.shared.utils.process_probe import any_cmdline_contains
+
+        return any_cmdline_contains(_desk()._RUNNER_MODULE)
+    except (OSError, RuntimeError):
         return True
-    return out.returncode == 0 and out.stdout.strip() != ""
 
 
 def runner_is_alive() -> bool:

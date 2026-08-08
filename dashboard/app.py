@@ -8,7 +8,7 @@
   - manual_exit = control_requests/ 요청 마커(write_request) — 집행 권위·검증은 러너 소관.
   - 자동매매 ON/OFF(``POST /api/control/bot``, owner 2026-08-03 "앱에서 on 누르면 그제서야
     자동매매 시작") = 진입 스위치 + **러너 프로세스 수명**. 수명 조작은 공식 런처
-    (``scripts/restart_bot.sh start`` / ``stop trade_runner``) 위임 2곳뿐이고, 러너 모듈을 직접
+    (``scripts/restart_bot.py start`` / ``stop trade_runner``) 위임 2곳뿐이고, 러너 모듈을 직접
     spawn 하거나 시그널을 보내지 않는다 — PID 원장·중복 spawn 거부·즉사 감지·graceful 종료는
     전부 그 런처가 소유한다. env 파일 값은 읽지 않는다(런처가 자기 기본값을 쓴다).
   - 로컬 원장 write(주문 무관): 수동 보유 평단(manual_positions.json) · 토스 수동 포지션 주석
@@ -39,7 +39,6 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
-import subprocess
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -56,6 +55,10 @@ from trade.application.broker_report_intake import (
     save_inbox_upload,  # 인박스에 PDF 만 저장 — 파싱·요약은 워커 소관(네트워크 0)
 )
 from trade.application.chart_series_store import ChartSeriesStore
+from trade.application.desk_trader_advisor import (
+    TraderAdviceUnavailable,
+    generate_trader_advice,
+)
 from trade.application.knowledge_base import (
     knowledge_summary,  # KN-2 지식 현황(read-only · 축적 시계열은 KN-3 이 소비)
 )
@@ -182,12 +185,25 @@ MANUAL_PRICE_STALE_AFTER_SECONDS = 900
 # 대시보드는 러너를 직접 spawn/kill 하지 않는다. 수명 소유자는 공식 런처 하나뿐이고, 여기서는
 # 그 런처의 두 argv 만 부른다(기계 강제 = tests/unit/test_process_boundary.py::
 # test_dashboard_controls_the_runner_only_through_the_official_launcher).
-_BOT_LAUNCHER = "scripts/restart_bot.sh"
+# Windows/macOS/Linux 공통 SSOT = scripts/restart_bot.py (구 .sh 는 macOS 호환 래퍼로 유지).
+_BOT_LAUNCHER = "scripts/restart_bot.py"
 _BOT_RUNNER_DAEMON = "trade_runner"  # 데몬 이름 — stop 은 이 하나만(discord 표면 무접촉)
-_BOT_LAUNCHER_START = ["/bin/bash", _BOT_LAUNCHER, "start"]
-_BOT_LAUNCHER_STOP = ["/bin/bash", _BOT_LAUNCHER, "stop", _BOT_RUNNER_DAEMON]
+# 정적 가드가 List 리터럴을 스캔한다 — sys.executable 자리 표시는 런타임에 교체한다.
+_BOT_LAUNCHER_START = ["python", _BOT_LAUNCHER, "start"]
+_BOT_LAUNCHER_STOP = ["python", _BOT_LAUNCHER, "stop", _BOT_RUNNER_DAEMON]
 # 자동매매 토글 감사 원장 + 위임 프로세스의 출력(append-only·data/observe 계층 SSOT).
 _BOT_CONTROL_LOG_NAME = "desk_bot_control.log"
+
+
+def _resolved_bot_launcher_argv(template: list[str]) -> list[str]:
+    """Replace the leading ``python`` token with the repo venv interpreter."""
+    from trade.shared.utils.process_probe import repo_python
+
+    root = Path(__file__).resolve().parents[1]
+    py = repo_python(root)
+    if not template:
+        return template
+    return [py, *template[1:]]
 
 
 def _decimal_or_none(value: object) -> Decimal | None:
@@ -435,6 +451,7 @@ def create_app(
     knowledge_root: str | Path = DATA_KNOWLEDGE_DIR,
     ops_root: str | Path | None = None,
     position_advice_fn=None,
+    trader_advice_fn=None,
     thesis_draft_fn=None,
 ) -> FastAPI:
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
@@ -506,6 +523,9 @@ def create_app(
     # plan.md/PHASES.md 손기록 비참조).
     progress = ProgressReader(_repo_root)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
+    # 버튼을 눌렀을 때만 실행되는 읽기 전용 데스크 조언기. 생성 결과는 표시 캐시만 쓰며
+    # 시나리오 큐·RiskGate·Execution 경로에 쓰기/import가 없다.
+    trader_advise = trader_advice_fn or generate_trader_advice
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
     app.add_middleware(
@@ -563,6 +583,26 @@ def create_app(
     def surface_state() -> JSONResponse:
         """운영표면 단일 스냅샷 전체(시스템/성과/포지션/시나리오/워치리스트/후보). 봇 off=마지막 스냅샷."""
         return JSONResponse(surface.state())
+
+    @app.post("/api/desk/trader-advice")
+    def desk_trader_advice(body: dict) -> JSONResponse:
+        """현재 surface 전체 → 카탈로그 일치 시나리오만 논평하는 ADVISORY_ONLY 산출."""
+        try:
+            advice, cached = trader_advise(
+                surface.state(), state_dir=state_dir, force=body.get("force") is True,
+            )
+        except (OSError, ValueError) as exc:
+            return JSONResponse({"ok": False, "error_code": "SURFACE_INVALID",
+                                 "error": str(exc)[:400]}, status_code=500)
+        except TraderAdviceUnavailable as exc:
+            return JSONResponse({"ok": False, "error_code": "ADVISOR_UNAVAILABLE",
+                                 "error": str(exc)[:400]}, status_code=502)
+        return JSONResponse({
+            "ok": True, "execution_authority": "ADVISORY_ONLY",
+            "advice": advice, "cached": cached,
+            "generated_at": advice.get("generated_at_utc"), "model": advice.get("model"),
+            "elapsed_sec": advice.get("elapsed_sec"),
+        })
 
     # W0(2026-07-18): 구 섹션별 라우트 6종(/api/status·watchlist·positions·scenarios·scan·sector_rs)
     # 제거 — 프론트 호출 전무(감사 실측: index.html API 맵에 부재·grep 0건)였고, 전부 /api/surface
@@ -843,14 +883,16 @@ def create_app(
         이 경로가 소유하는 것은 트레이드 러너 하나이고 외부 표면은 대표님이 따로 켠다. 그 외 env 는
         건드리지 않는다: 주문 개방·모드·계좌 키는 operator 소유(env/trade.env)이고 대시보드는 그
         파일을 읽지도 않는다(런처가 자기 기본 경로를 쓴다)."""
+        from trade.shared.utils.process_probe import spawn_detached
+
         env = dict(os.environ)
         env["DISCORD_ENV"] = os.devnull
+        resolved = _resolved_bot_launcher_argv(argv)
         try:
             _bot_control_log.parent.mkdir(parents=True, exist_ok=True)
             with open(_bot_control_log, "ab", buffering=0) as log:
-                subprocess.Popen(
-                    argv, cwd=str(_repo_root), env=env,
-                    stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                spawn_detached(
+                    resolved, cwd=_repo_root, env=env, stdout=log, stderr=log,
                 )
         except OSError as exc:
             return f"공식 런처 위임 실패: {exc!r}"

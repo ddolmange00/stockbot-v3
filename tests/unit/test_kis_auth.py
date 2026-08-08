@@ -5,6 +5,8 @@ expiry/cooldown. No real network, no real credentials.
 """
 from __future__ import annotations
 
+import json
+import os
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -120,8 +122,10 @@ def test_persisted_token_cache_is_0600(tmp_path):
 
     캐시 파일엔 access_token(Bearer 비밀)이 들어간다 — group/other 가 읽으면 계정 탈취.
     _persist_cache → write_json(mkstemp 0600) 경로를 E2E 로 잠근다(atomic_json 회귀와 이중 방어)."""
-    import os
     import stat
+
+    if os.name == "nt":
+        pytest.skip("Windows ACLs do not expose POSIX 0600 mode bits")
 
     clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
     cache = tmp_path / "kis_token.paper.fp.json"
@@ -240,8 +244,6 @@ def test_non_object_token_body_raises_kisautherror():
 
 def _write_cache(cache, token, expires_at, app_key="k" * 36, app_secret="s" * 180):
     """A valid cache file as another process's KisTokenManager would persist it."""
-    import json
-
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps({
         "fingerprint": _fingerprint(app_key, app_secret),
@@ -384,14 +386,14 @@ def test_force_reissues_when_cache_holds_same_rejected_token(tmp_path):
 def test_lock_timeout_degrades_to_unlocked_issue(tmp_path):
     """A waiter that cannot acquire the issuance lock within lock_timeout_sec proceeds WITHOUT
     it (pre-fix uncoordinated behavior) — the protective loop must never deadlock on the lock."""
-    import fcntl as fcntl_mod
+    from trade.shared.utils.file_lock import try_lock_exclusive
 
     cache = tmp_path / "tok.json"
     lock_path = tmp_path / "tok.json.lock"
-    lock_path.write_text("")
-    held = open(lock_path)  # noqa: SIM115 - intentionally held across the call
+    lock_path.write_text("", encoding="utf-8")
+    held = open(lock_path, "a+", encoding="utf-8")  # noqa: SIM115 - held across the call
     try:
-        fcntl_mod.flock(held.fileno(), fcntl_mod.LOCK_EX)  # simulate a stuck holder
+        assert try_lock_exclusive(held, nonblocking=False)  # simulate a stuck holder
         clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
         transport, calls = _transport([_ok_body(token="t-unlocked")])
         with httpx.Client(transport=transport) as http:
@@ -405,12 +407,15 @@ def test_lock_timeout_degrades_to_unlocked_issue(tmp_path):
         held.close()
 
 
-def test_no_flock_platform_degrades_to_unlocked_issue(tmp_path, monkeypatch):
-    """Non-POSIX platforms (no fcntl) skip the lock entirely — issuance still works, identical
-    to the pre-fix uncoordinated behavior (Codex F: pin the _HAS_FLOCK=False degrade)."""
+def test_lock_backend_failure_degrades_to_unlocked_issue(tmp_path, monkeypatch):
+    """An unavailable OS lock backend still degrades to uncoordinated issuance."""
     import trade.shared.kis.auth as auth_mod
 
-    monkeypatch.setattr(auth_mod, "_HAS_FLOCK", False)
+    monkeypatch.setattr(
+        auth_mod,
+        "try_lock_exclusive",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("lock unavailable")),
+    )
     cache = tmp_path / "tok.json"
     clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
     transport, calls = _transport([_ok_body(token="t-noflock")])

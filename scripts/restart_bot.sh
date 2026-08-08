@@ -32,8 +32,13 @@
 #
 set -euo pipefail
 
-ROOT="/Users/ljm/STOCKBOT_V3"
+# Repo root = parent of scripts/ (portable; no hard-coded machine path).
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"
+# Prefer cross-platform Python launcher when available (Windows · macOS · Linux SSOT).
+if [ -x "$PY" ] && [ -f "$ROOT/scripts/restart_bot.py" ]; then
+  exec "$PY" "$ROOT/scripts/restart_bot.py" "$@"
+fi
 DISCORD_ENV="${DISCORD_ENV:-$ROOT/env/discord.env}"
 TRADE_ENV="${TRADE_ENV:-$ROOT/env/trade.env}"
 RUN_DIR="$ROOT/.run"

@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import dataclasses
-import fcntl
 import json
 import os
 import threading
@@ -55,6 +54,7 @@ from trade.shared.paths import (
 )
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings
+from trade.shared.utils.file_lock import try_lock_exclusive
 from trade.strategy.watchlist import (
     WatchlistCurationStore,
     add_registration,
@@ -2591,7 +2591,7 @@ def test_surface_export_archives_structured_brief_independent_of_llm(tmp_path, m
 
     (brief,) = MarketBriefStore(tmp_path / "state").catalog("2026-07-30").briefs
     assert brief.kind is BriefKind.PREMARKET
-    persisted = json.loads(output.read_text())
+    persisted = json.loads(output.read_text(encoding="utf-8"))
     projected = persisted["market_briefs"]["kinds"]["PREMARKET"]
     assert projected["status"] == "PRODUCED"
     assert projected["items"][0]["briefing_id"] == brief.briefing_id
@@ -2647,7 +2647,7 @@ def test_local_surface_refresh_refuses_held_cross_process_writer_lock(tmp_path) 
     lock_path = surface_export.surface_snapshot_lock_path(destination)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert try_lock_exclusive(lock_file, nonblocking=True)
         with pytest.raises(surface_export.SurfaceWriterActiveError):
             surface_export.export_surface_snapshot(
                 _settings(tmp_path),
@@ -3403,7 +3403,7 @@ def test_build_surface_snapshot_can_refresh_durable_desk_without_network_enrichm
         dest=tmp_path / "durable_only_surface.json",
         allow_network_enrichment=False,
     )
-    persisted = json.loads(path.read_text())
+    persisted = json.loads(path.read_text(encoding="utf-8"))
     assert persisted["kr_index_live"]["status"] == "NOT_REQUESTED"
 
 

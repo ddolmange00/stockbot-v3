@@ -2080,8 +2080,20 @@ class TestControlEndpoints:
 # --- 자동매매 토글(owner 2026-08-03) — 진입 스위치 + 러너 프로세스 수명 ----------
 # 대시보드가 부를 수 있는 유일한 두 argv(공식 런처 위임). 정적 가드는
 # tests/unit/test_process_boundary.py::test_dashboard_controls_the_runner_only_through_the_official_launcher.
-_LAUNCHER_START_ARGV = ["/bin/bash", "scripts/restart_bot.sh", "start"]
-_LAUNCHER_STOP_ARGV = ["/bin/bash", "scripts/restart_bot.sh", "stop", "trade_runner"]
+_LAUNCHER_START_ARGV = ["python", "scripts/restart_bot.py", "start"]
+_LAUNCHER_STOP_ARGV = ["python", "scripts/restart_bot.py", "stop", "trade_runner"]
+
+
+def _assert_launcher_argv(actual: list, template: list) -> None:
+    """Runtime replaces leading ``python`` with the venv interpreter — compare the tail."""
+    assert list(actual[1:]) == list(template[1:])
+    assert actual and actual[0]  # resolved interpreter path
+
+
+def _assert_detached_kwargs(kwargs: dict) -> None:
+    """POSIX uses start_new_session; Windows uses creationflags — either is detached."""
+    assert kwargs.get("stdin") is subprocess.DEVNULL
+    assert kwargs.get("start_new_session") is True or kwargs.get("creationflags")
 
 
 @pytest.fixture
@@ -2136,15 +2148,18 @@ class TestBotControlEndpoint:
         # 기동은 비동기라 응답 시점엔 아직 안 떠 있다 — 정직하게 그대로 낸다(위장 금지).
         assert body["runner_alive"] is False and body["entry_paused"] is False
         assert "수십 초" in body["note"]
-        assert spawn["argv"] == _LAUNCHER_START_ARGV
+        _assert_launcher_argv(spawn["argv"], _LAUNCHER_START_ARGV)
         assert spawn["kwargs"]["cwd"] == str(bot_desk["root"])
-        assert spawn["kwargs"]["start_new_session"] is True   # 서버가 죽어도 봇은 산다
-        assert spawn["kwargs"]["stdin"] is subprocess.DEVNULL
-        # 손대는 env 는 표면 미기동 하나뿐 — 주문 개방·모드·계좌 키는 operator 소유(무접촉).
+        _assert_detached_kwargs(spawn["kwargs"])  # 서버가 죽어도 봇은 산다
+        # 앱 설정으로 손대는 env 는 표면 미기동 하나뿐이다. 공용 프로세스 실행기는 Windows
+        # 코드페이지와 무관한 로그 계약을 위해 PYTHONIOENCODING만 추가한다.
+        # 주문 개방·모드·계좌 키는 operator 소유(무접촉).
         env = spawn["kwargs"]["env"]
-        assert {k: v for k, v in env.items() if os.environ.get(k) != v} == {
-            "DISCORD_ENV": os.devnull,
-        }
+        assert env["PYTHONIOENCODING"] == "utf-8"
+        assert {
+            k: v for k, v in env.items()
+            if k != "PYTHONIOENCODING" and os.environ.get(k) != v
+        } == {"DISCORD_ENV": os.devnull}
         # 러너 게이트 리더가 그대로 읽는 형식(패리티) + durable 감사 원장
         assert read_pause_active(bot_desk["pause"]) is False
         assert "action=on runner=start_delegated entry=released" in bot_desk["log"].read_text(
@@ -2171,7 +2186,7 @@ class TestBotControlEndpoint:
         assert body["runner"] == "stop_delegated"
         assert read_pause_active(bot_desk["pause"]) is True
         # 데몬 이름을 지정한 정지만 허용 — 인자 없는 stop 은 discord 표면까지 죽인다.
-        assert spawn["argv"] == _LAUNCHER_STOP_ARGV
+        _assert_launcher_argv(spawn["argv"], _LAUNCHER_STOP_ARGV)
         assert "discord" not in " ".join(spawn["argv"])
 
     def test_off_with_a_dead_bot_is_idempotent(self, bot_desk):
@@ -2192,17 +2207,20 @@ class TestBotControlEndpoint:
         off = bot_desk["client"].post("/api/control/bot", json={"on": False}).json()
 
         assert on["runner"] == "start_delegated" and off["runner"] == "stop_delegated"
-        assert [s["argv"] for s in bot_desk["spawns"]] == [_LAUNCHER_START_ARGV, _LAUNCHER_STOP_ARGV]
+        _assert_launcher_argv(bot_desk["spawns"][0]["argv"], _LAUNCHER_START_ARGV)
+        _assert_launcher_argv(bot_desk["spawns"][1]["argv"], _LAUNCHER_STOP_ARGV)
 
     def test_repeated_on_delegates_again_and_stays_idempotent_for_the_operator(self, bot_desk):
-        """연타 = 대시보드가 다시 위임하고, 중복 기동 거부는 런처가 한다(PID 원장 + pgrep 2중 방어).
+        """연타 = 대시보드가 다시 위임하고, 중복 기동 거부는 런처가 한다(PID 원장 + cmdline 2중 방어).
         화면 쪽 계약은 "같은 응답을 준다"이다 — 눌러도 아무 일이 없는 것처럼 보이면 안 된다."""
         first = bot_desk["client"].post("/api/control/bot", json={"on": True}).json()
         second = bot_desk["client"].post("/api/control/bot", json={"on": True}).json()
 
         assert first["ok"] is True and second["ok"] is True
         assert first["runner"] == second["runner"] == "start_delegated"
-        assert [s["argv"] for s in bot_desk["spawns"]] == [_LAUNCHER_START_ARGV, _LAUNCHER_START_ARGV]
+        assert len(bot_desk["spawns"]) == 2
+        _assert_launcher_argv(bot_desk["spawns"][0]["argv"], _LAUNCHER_START_ARGV)
+        _assert_launcher_argv(bot_desk["spawns"][1]["argv"], _LAUNCHER_START_ARGV)
 
     def test_spawn_failure_is_reported_and_leaves_entries_locked(self, bot_desk, monkeypatch):
         """기동 실패인데 진입만 열어두면, 나중에 다른 경로로 러너가 뜨는 순간 운영자가 켠 적 없는
@@ -2360,7 +2378,7 @@ class TestDeskSurface:
             assert route in html, f"desk 가 {route} 를 소비하지 않는다"
 
     def test_desk_core_screen_card_is_full_width_not_narrow_rail(self, client):
-        """owner 2026-08-06: 횡단면 스크린을 우측 좁은 레일(340–440px)에 넣으면 종목명이
+        """owner 2026-08-06: 횡단면 스크린을 우측 좁은 레일(340-440px)에 넣으면 종목명이
         한 글자씩 세로로 깨진다. 카드는 pf-stack 전체 폭에 두고, 9열 표는 dense 최소폭을
         갖는다(가로 스크롤은 .tbl-wrap 이 담당)."""
         html = client.get("/desk").text

@@ -384,7 +384,7 @@ def test_build_kis_index_fetch_one_never_exceeds_max_date():
         return {"output2": []}
 
     client = _FakeKisClient(respond)
-    # range_chunk_cal_days 기본(120)이면 20260701+120일 = 훨씬 미래 → max_date=20260705 로 반드시 캡핑.
+    # range_chunk_cal_days 기본(45)이면 20260701+45일 = 미래 → max_date=20260705 로 반드시 캡핑.
     fetch_one = build_kis_index_fetch_one(client, market="KOSPI", max_date="20260705")
     assert fetch_one("20260701") is None
     assert len(client.calls) == 1

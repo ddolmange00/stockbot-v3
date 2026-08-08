@@ -33,9 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     src = build_krx_regime_bar_source(
         settings, cache_path=cache_path, market=args.market,
         idx_name=_IDX_NAME[args.market], max_fetch_per_call=None,
+        # Bulk warmup also repairs old None markers produced by a truncated KIS response window.
+        retry_window_trading_days=400,
     )
     if src is None:
-        print(f"[{args.market}] KRX_OPENAPI_KEY 미설정 — warmup 불가(env/discord.env 확인)")
+        print(f"[{args.market}] KRX_OPENAPI_KEY 미설정 — warmup 불가(env/trade.env 확인)")
         return 1
 
     td = market_trading_date("KR", datetime.now(UTC)).replace("-", "")

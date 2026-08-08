@@ -18,7 +18,7 @@ from trade.shared.utils.env_loader import (
 
 def _write_env(tmp_path, lines: list[str]) -> Path:
     p = tmp_path / "test.env"
-    p.write_text("\n".join(lines) + "\n")
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return p
 
 

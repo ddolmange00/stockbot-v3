@@ -31,7 +31,9 @@ def _snapshot(created="2026-07-19T00:00:00+00:00") -> dict:
 def _write_snap(tmp_path, snap):
     obs = tmp_path / "observe"
     obs.mkdir(exist_ok=True)
-    (obs / "surface_snapshot.json").write_text(json.dumps(snap, ensure_ascii=False))
+    (obs / "surface_snapshot.json").write_text(
+        json.dumps(snap, ensure_ascii=False), encoding="utf-8"
+    )
     return obs
 
 
@@ -96,7 +98,7 @@ def test_surface_export_projects_interpretation(tmp_path):
         "news_notes": [{"headline": "h", "why_matters": "w", "kr_impact": "k", "extra": "DROP"}],
         "kr_news_notes": [{"title": "t", "implication": "i"}],
         "caveats": "c", "model": "qwen2.5:7b", "generated_at_utc": "x", "kst_date": "2026-07-19",
-    }, ensure_ascii=False))
+    }, ensure_ascii=False), encoding="utf-8")
     sec = surface_export._read_interpretation(tmp_path)
     assert sec["market_thesis"] == "해석A" and sec["news_notes"][0]["kr_impact"] == "k"
     assert "extra" not in json.dumps(sec)

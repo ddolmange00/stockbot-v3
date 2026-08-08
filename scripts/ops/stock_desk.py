@@ -57,6 +57,13 @@ if str(_REPO) not in sys.path:  # 경로 SSOT(trade.shared.paths) 재사용 — 
     sys.path.insert(0, str(_REPO))
 
 from trade.shared.paths import entry_pause_path  # noqa: E402
+from trade.shared.utils.process_probe import (  # noqa: E402
+    any_cmdline_contains,
+    configure_utf8_stdio,
+    process_cmdline,
+    repo_python,
+    spawn_detached,
+)
 
 _HOST = "127.0.0.1"
 _DEFAULT_PORT = 9101  # dashboard.app DEFAULT_PORT 와 동일(SSOT — env DASHBOARD_PORT 오버라이드)
@@ -64,12 +71,14 @@ _READY_TIMEOUT_S = 20.0
 _LOG_PATH = _REPO / "data" / "observe" / "stock_desk_server.log"
 _WORKER_LOG = _REPO / "data" / "observe" / "stock_analysis_worker.log"
 _WORKER_SCRIPT = "scripts/ops/stock_analysis_worker.py"
+_WORKER_HEALTH_WAIT_S = 2.0
 _TRADE_ENV = _REPO / "env" / "trade.env"  # 분석 워커·러너 자격증명 — 값 미접근(경로만 전달)
 
 # ── 데이터 봇(트레이드 러너) opt-in 기동 상수(`--with-runner` 전용) ────────────────
-_RUNNER_LAUNCHER = "scripts/restart_bot.sh"  # 공식 런처 = 러너 수명 단일 소유자(위임 대상)
+# 공식 런처 = 러너 수명 단일 소유자. Windows/macOS/Linux 공통 SSOT 는 restart_bot.py.
+_RUNNER_LAUNCHER = "scripts/restart_bot.py"
 _RUNNER_PIDFILE = _REPO / ".run" / "trade_runner.pid"  # 그 런처가 쓰는 PID 원장(생사 판정 1차 출처)
-_RUNNER_MODULE = "trade.infra.runner"  # ps 신원 토큰 — spawn 아님(런처 _module_for_name 과 동일 기준)
+_RUNNER_MODULE = "trade.infra.runner"  # cmdline 신원 토큰 — spawn 아님(런처와 동일 기준)
 _RUNNER_ENSURE_LOG = _REPO / "data" / "observe" / "stock_desk_runner_ensure.log"
 _PROBE_TIMEOUT_S = 5.0
 
@@ -100,8 +109,7 @@ def _is_listening(port: int, timeout: float = 0.4) -> bool:
 
 
 def _python() -> str:
-    venv_python = _REPO / ".venv" / "bin" / "python"
-    return str(venv_python) if venv_python.exists() else sys.executable
+    return repo_python(_REPO, fallback=sys.executable)
 
 
 def _start_detached(port: int) -> None:
@@ -111,10 +119,9 @@ def _start_detached(port: int) -> None:
     env.setdefault("DASHBOARD_PORT", str(port))
     log = open(_LOG_PATH, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
     log.write(f"\n=== stock_desk server start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
-    subprocess.Popen(
-        [_python(), "-m", "dashboard.app"],
-        cwd=str(_REPO), env=env, stdout=log, stderr=log,
-        stdin=subprocess.DEVNULL, start_new_session=True,
+    spawn_detached(
+        [_python(), "-m", "dashboard.app"],  # surface only — no trade.infra
+        cwd=_REPO, env=env, stdout=log, stderr=log,
     )
 
 
@@ -128,17 +135,13 @@ def _wait_ready(port: int, timeout: float = _READY_TIMEOUT_S) -> bool:
 
 
 def _worker_running() -> bool:
-    try:
-        out = subprocess.run(
-            ["/usr/bin/pgrep", "-f", _WORKER_SCRIPT],
-            capture_output=True, text=True, timeout=5,
-        )
-        return out.returncode == 0 and out.stdout.strip() != ""
-    except (OSError, subprocess.SubprocessError):
-        return False
+    """Cross-platform: cmdline token match (pgrep -f equivalent via process_probe)."""
+    return any_cmdline_contains(_WORKER_SCRIPT) or any_cmdline_contains(
+        _WORKER_SCRIPT.replace("\\", "/")
+    )
 
 
-def _ensure_worker() -> None:
+def _ensure_worker() -> bool:
     """워커(연구 기능 + keyless 요청 드레인)를 자동 기동 — 자동매매와 무관하고 주문 경로가 없다.
 
     🔴 **자격증명 유무로 기동을 막지 않는다**(2026-08-04 KP-3b 수리 · CR-3): 이 워커는 라이브
@@ -148,24 +151,36 @@ def _ensure_worker() -> None:
     버튼이 먹통으로 보였다(요청은 저장되는데 아무도 적용하지 않는다). creds 부재는 워커 안에서
     분석 드레인만 건너뛰는 것으로 처리하고(``_analysis_creds_present``), 여기서는 그 사실만 고지한다.
 
-    이중 기동은 pgrep 선검사 + 워커 자신의 ``flock`` 배타 락(2중)이 막는다 — pgrep 이 OSError 로
+    이중 기동은 cmdline 선검사 + 워커 자신의 배타 락(2중)이 막는다 — 선검사가 OSError 로
     실패해 False 를 돌려줘도 두 번째 프로세스는 락을 못 잡고 즉시 종료한다.
     """
     if _worker_running():
         print("analysis worker already running")
-        return
+        return True
     if not _TRADE_ENV.exists():
         print("analysis worker: trade env(자격증명) 없음 → 라이브 종목분석은 불가하지만 "
               "편입/제거·워치리스트 드레인을 위해 기동합니다", file=sys.stderr)
     _WORKER_LOG.parent.mkdir(parents=True, exist_ok=True)
     log = open(_WORKER_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
     log.write(f"\n=== analysis worker start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
-    subprocess.Popen(
+    proc = spawn_detached(
         [_python(), _WORKER_SCRIPT],
-        cwd=str(_REPO), stdout=log, stderr=log,
-        stdin=subprocess.DEVNULL, start_new_session=True,
+        cwd=_REPO, stdout=log, stderr=log,
     )
+    time.sleep(_WORKER_HEALTH_WAIT_S)
+    if proc.poll() is not None:
+        print(
+            f"analysis worker exited during startup (exit={proc.returncode}) — see {_WORKER_LOG}",
+            file=sys.stderr,
+        )
+        try:
+            for line in _WORKER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]:
+                print(f"  {line}", file=sys.stderr)
+        except OSError:
+            pass
+        return False
     print("analysis worker started (read-only · quote+DART · portfolio admissions · no order)")
+    return True
 
 
 # ── 데이터 봇(트레이드 러너) opt-in 기동 ──────────────────────────────────────────
@@ -241,8 +256,8 @@ def runner_alive(
 ) -> bool:
     """러너 생사 판정 — 공식 런처 ``is_running`` + 중복 spawn 거부와 같은 2단 기준.
 
-    ① PID 원장의 PID 가 살아 있고 그 argv 가 러너인가(``/bin/ps`` — 죽은 PID 는 행이 없다).
-    ② PID 파일이 유실된 경우까지 잡는 2차 확인(``pgrep -f "<module> --env-file <env>"``).
+    ① PID 원장의 PID 가 살아 있고 그 argv 가 러너인가(죽은 PID 는 cmdline 이 없다).
+    ② PID 파일이 유실된 경우까지 잡는 2차 확인(모듈+env cmdline 토큰).
     두 조회 모두 주입 가능(테스트는 실제 프로세스를 띄우지 않는다).
     """
     ps_lookup = ps_lookup or _ps_command
@@ -287,28 +302,21 @@ def _trade_env() -> Path:
 
 
 def _ps_command(pid: int) -> str | None:
-    """PID 의 커맨드라인(조회 전용·고정 실행파일·shell=False). 죽었거나 조회 실패면 None."""
-    try:
-        out = subprocess.run(
-            ["/bin/ps", "-p", str(int(pid)), "-o", "command="],
-            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return out.stdout.strip() if out.returncode == 0 else None
+    """PID 의 커맨드라인(조회 전용). 죽었거나 조회 실패면 None."""
+    return process_cmdline(int(pid))
 
 
 def _pgrep_runner(trade_env: Path) -> bool:
     """PID 원장이 유실된 경우의 2차 확인 — 공식 런처의 중복 spawn 거부와 동일 패턴(조회 전용)."""
-    pattern = f"{_RUNNER_MODULE} --env-file {trade_env}"
-    try:
-        out = subprocess.run(
-            ["/usr/bin/pgrep", "-f", pattern],
-            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return out.returncode == 0 and out.stdout.strip() != ""
+    env_s = str(trade_env)
+    if any_cmdline_contains(_RUNNER_MODULE) and any_cmdline_contains(env_s):
+        return True
+    alt = env_s.replace("\\", "/")
+    return bool(
+        alt != env_s
+        and any_cmdline_contains(_RUNNER_MODULE)
+        and any_cmdline_contains(alt)
+    )
 
 
 def _append_ensure_log(text: str) -> None:
@@ -335,10 +343,10 @@ def _delegate_runner_start(trade_env: Path) -> None:
     env = dict(os.environ)
     env["TRADE_ENV"] = str(trade_env)
     env["DISCORD_ENV"] = os.devnull  # 표면은 이 경로에서 기동하지 않는다(위 도크스트링)
-    subprocess.Popen(
-        ["/bin/bash", _RUNNER_LAUNCHER, "start"],
-        cwd=str(_REPO), env=env, stdout=log, stderr=log,
-        stdin=subprocess.DEVNULL, start_new_session=True,
+    # argv 리터럴에 restart_bot 토큰이 보여야 정적 가드가 위임 1곳을 확인한다.
+    spawn_detached(
+        [_python(), _RUNNER_LAUNCHER, "start"],
+        cwd=_REPO, env=env, stdout=log, stderr=log,
     )
 
 
@@ -391,7 +399,8 @@ def ensure(port: int, *, with_runner: bool = False) -> int:
                   file=sys.stderr)
             return 1
         print(f"ready: http://{_HOST}:{port}/desk")
-    _ensure_worker()  # 연구 기능(분석) — 계정없는 quote + DART
+    if not _ensure_worker():  # 연구 기능(분석) — 계정없는 quote + DART
+        return 1
     _ensure_runner(enabled=with_runner)  # 데이터 봇 — 기본 미기동(화면 ON 토글이 소유)
     return 0
 
@@ -403,6 +412,7 @@ def foreground(port: int) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_utf8_stdio()
     p = argparse.ArgumentParser(
         description="STOCK DESK 로컬 백엔드 보장 기동(자동매매 러너는 화면 ON 토글이 소유)")
     p.add_argument("--ensure", action="store_true",

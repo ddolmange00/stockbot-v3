@@ -10,8 +10,8 @@
 
 식별 규율(오인 방지):
   - 대시보드 자기 자신 = ``os.getpid()`` — 자기 PID 는 추정할 필요가 없는 1차 출처다.
-  - 러너 = 런처가 쓴 ``.run/trade_runner.pid``(``scripts/restart_bot.sh`` 소유) 1차 출처.
-    ps 전역 이름 매칭으로 찾지 않는다 — 다른 프로젝트의 동명 프로세스를 오인한다.
+  - 러너 = 런처가 쓴 ``.run/trade_runner.pid``(``scripts/restart_bot.py`` 소유) 1차 출처.
+    프로세스 전역 이름만으로 채택하지 않는다 — 다른 프로젝트의 동명 프로세스를 오인한다.
   - pidfile 의 PID 가 살아 있어도 argv 가 해당 모듈이 아니면 채택하지 않는다(PID 재사용 방어).
   - 어느 단계든 확인 실패는 ``None`` + 사유 문자열이다. 모르는 것을 정상으로 강등하지 않는다.
 """
@@ -70,14 +70,77 @@ def _sensitive_name(raw: str) -> bool:
 
 
 def _run_command(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """고정 실행파일·shell=False·2초 제한의 조회 전용 명령 경계."""
+    """고정 실행파일·shell=False·2초 제한의 조회 전용 명령 경계.
+
+    Windows에는 ``ps``/``lsof``가 없으므로 기존 내부 argv 계약을 psutil로 에뮬레이션한다.
+    """
+    if os.name == "nt" and argv and argv[0] == "/bin/ps":
+        return _windows_ps(argv)
+    if os.name == "nt" and argv and argv[0] == "/usr/sbin/lsof":
+        return _windows_lsof(argv)
     return subprocess.run(
         argv, capture_output=True, text=True, timeout=2.0, check=False,
     )
 
 
+def _completed(
+    argv: list[str], returncode: int, stdout: str = "", stderr: str = ""
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
+
+
+def _windows_ps(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    import psutil
+
+    if "-axo" in argv:
+        rows: list[str] = []
+        for proc in psutil.process_iter(attrs=["pid", "cmdline"]):
+            try:
+                parts = proc.info.get("cmdline") or []
+                if parts:
+                    rows.append(f"{int(proc.info['pid'])} {' '.join(parts)}")
+            except (psutil.Error, KeyError, TypeError, ValueError):
+                continue
+        return _completed(argv, 0, "\n".join(rows) + ("\n" if rows else ""))
+    try:
+        pid = int(argv[argv.index("-p") + 1])
+        proc = psutil.Process(pid)
+    except (ValueError, IndexError, psutil.Error):
+        return _completed(argv, 1)
+    if "command=" in argv:
+        try:
+            return _completed(argv, 0, " ".join(proc.cmdline()) + "\n")
+        except psutil.Error:
+            return _completed(argv, 1)
+    try:
+        started = datetime.fromtimestamp(proc.create_time(), tz=UTC)
+    except psutil.Error:
+        return _completed(argv, 1)
+    elapsed = max(0, int((datetime.now(UTC) - started).total_seconds()))
+    days, rem = divmod(elapsed, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, seconds = divmod(rem, 60)
+    etime = (
+        f"{days}-{hours:02d}:{minutes:02d}:{seconds:02d}"
+        if days
+        else f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    )
+    return _completed(argv, 0, f"{etime} {started.isoformat()}\n")
+
+
+def _windows_lsof(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    import psutil
+
+    try:
+        pid = int(argv[argv.index("-p") + 1])
+        cwd = psutil.Process(pid).cwd()
+    except (ValueError, IndexError, psutil.Error):
+        return _completed(argv, 1)
+    return _completed(argv, 0, f"p{pid}\nfcwd\nn{cwd}\n")
+
+
 def _proc_uptime(pid: int) -> dict[str, Any]:
-    """PID 기동시각·경과시간. CRYPTO_PROJECT의 검증된 고정 argv 패턴 이식."""
+    """PID 기동시각·경과시간. 플랫폼 호환 조회 경계를 통한다."""
     out: dict[str, Any] = {
         "etime": None, "started_at": None, "liveness": "UNKNOWN", "error": None,
     }
@@ -89,7 +152,7 @@ def _proc_uptime(pid: int) -> dict[str, Any]:
     line = (res.stdout or "").strip()
     if not line:
         out["liveness"] = "DEAD"
-        out["error"] = "ps 출력 없음(프로세스 없음)"
+        out["error"] = "프로세스 조회 결과 없음"
         return out
     parts = line.split(None, 1)
     out["etime"] = parts[0] if parts else None
@@ -101,7 +164,7 @@ def _proc_uptime(pid: int) -> dict[str, Any]:
 def _argv_summary(command: str, *, limit: int = 240) -> str:
     """argv를 짧게 표시하되 토큰성 플래그 값은 노출하지 않는다."""
     try:
-        parts = shlex.split(command)
+        parts = shlex.split(command, posix=os.name != "nt")
     except ValueError:
         parts = command.split()
     safe: list[str] = []
@@ -127,7 +190,7 @@ def _argv_summary(command: str, *, limit: int = 240) -> str:
 def _has_module(command: str, module: str) -> bool:
     """단순 문자열 언급이 아니라 Python ``-m <module>`` 실행 argv만 채택한다."""
     try:
-        parts = shlex.split(command)
+        parts = shlex.split(command, posix=os.name != "nt")
     except ValueError:
         parts = command.split()
     return any(parts[i] == "-m" and parts[i + 1] == module for i in range(len(parts) - 1))
@@ -162,6 +225,7 @@ class OpsReader:
 
     def _ownership(self, command: str, cwd: str | None) -> dict[str, Any]:
         root = str(self._root)
+        root_norm = root.replace("\\", "/").casefold()
         cwd_match = False
         if cwd:
             try:
@@ -169,10 +233,14 @@ class OpsReader:
             except OSError:
                 cwd_match = False
         try:
-            tokens = shlex.split(command)
+            tokens = shlex.split(command, posix=os.name != "nt")
         except ValueError:
             tokens = command.split()
-        argv_match = any(token == root or token.startswith(f"{root}/") for token in tokens)
+        argv_match = any(
+            (norm := token.strip("\"'").replace("\\", "/").casefold()) == root_norm
+            or norm.startswith(f"{root_norm}/")
+            for token in tokens
+        )
         evidence = []
         if cwd_match:
             evidence.append("cwd")
@@ -194,7 +262,7 @@ class OpsReader:
         try:
             res = _run_command(["/bin/ps", "-axo", "pid=,command="])
             if res.returncode != 0:
-                raise OSError((res.stderr or "ps 조회 실패").strip())
+                raise OSError((res.stderr or "프로세스 조회 실패").strip())
         except (OSError, subprocess.SubprocessError) as exc:
             return {
                 "available": False, "reason": str(exc), "roles": roles,
@@ -448,7 +516,7 @@ class OpsReader:
         return (res.stdout or "").strip() or None
 
     def _pidfile_pid(self, name: str) -> tuple[int | None, str | None]:
-        """런처(``scripts/restart_bot.sh``)가 쓴 ``.run/<name>.pid`` 직독 = 1차 출처."""
+        """런처(``scripts/restart_bot.py``)가 쓴 ``.run/<name>.pid`` 직독 = 1차 출처."""
         path = self._run_dir / f"{name}.pid"
         try:
             return int(path.read_text(encoding="utf-8").strip()), None
@@ -480,7 +548,7 @@ class OpsReader:
                     except OSError:
                         continue
                     if newest_mtime is None or mtime > newest_mtime:
-                        newest_mtime, newest_file = mtime, str(path.relative_to(self._root))
+                        newest_mtime, newest_file = mtime, path.relative_to(self._root).as_posix()
         reason = None
         if not trees:
             reason = "감시 대상 소스 트리 미정의"
@@ -593,7 +661,7 @@ class OpsReader:
                 ),
                 self._runtime_row(
                     "trade_runner", pid=runner_pid, module="trade.infra.runner",
-                    pid_source=".run/trade_runner.pid — 런처(restart_bot.sh) 기록",
+                    pid_source=".run/trade_runner.pid — 런처(restart_bot.py) 기록",
                     pid_error=runner_error,
                 ),
             ],

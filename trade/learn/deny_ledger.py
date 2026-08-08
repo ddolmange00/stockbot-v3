@@ -22,7 +22,6 @@ forward 연계(reject_tracker.forward 처럼 거절 후보의 사후 outcome 을
 """
 from __future__ import annotations
 
-import fcntl
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +30,7 @@ from typing import Any
 
 from trade.shared.paths import entry_deny_log_path
 from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
+from trade.shared.utils.file_lock import try_lock_exclusive
 from trade.shared.utils.log_partition import append_dated_jsonl
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now_iso
@@ -202,7 +202,7 @@ class DenyLedger:
             lock_path = _health_lock_path(self._base_dir)
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             with lock_path.open("a", encoding="utf-8") as lock_file:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try_lock_exclusive(lock_file, nonblocking=False)
                 disk = read_deny_ledger_health(self._base_dir)
                 if disk.tracking_status in ("TRACKED", "BROKEN"):
                     self._health = disk
@@ -226,7 +226,7 @@ class DenyLedger:
             lock_path = _health_lock_path(self._base_dir)
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             with lock_path.open("a", encoding="utf-8") as lock_file:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try_lock_exclusive(lock_file, nonblocking=False)
                 disk = read_deny_ledger_health(self._base_dir)
                 health_path = _health_path(self._base_dir)
                 if disk.tracking_status not in ("TRACKED", "BROKEN"):

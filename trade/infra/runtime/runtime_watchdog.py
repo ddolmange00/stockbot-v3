@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
-import os
 import signal
 import subprocess
 import sys
@@ -28,7 +26,14 @@ from trade.infra.runtime.runtime_manifest import (
 from trade.shared.paths import resolve_state_dir
 from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none, write_json
 from trade.shared.utils.env_loader import load_env
+from trade.shared.utils.file_lock import try_lock_exclusive
 from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.process_probe import (
+    process_alive,
+    process_cmdline,
+    repo_python,
+    terminate_pid,
+)
 from trade.shared.utils.time_utils import utc_now
 
 log = get_logger(__name__)
@@ -235,18 +240,10 @@ def run_watchdog_once(
 def _process_identity_alive(manifest: RuntimeManifest) -> bool:
     from trade.infra.runtime.runtime_manifest import process_started_at_utc
 
-    try:
-        os.kill(manifest.pid, 0)
-        command = subprocess.run(
-            ["/bin/ps", "-p", str(manifest.pid), "-o", "command="],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=3.0,
-        )
-    except (OSError, subprocess.SubprocessError):
+    if not process_alive(manifest.pid):
         return False
-    if command.returncode != 0 or "trade.infra.runner" not in command.stdout:
+    command = process_cmdline(manifest.pid) or ""
+    if "trade.infra.runner" not in command:
         return False
     observed_start = process_started_at_utc(manifest.pid)
     try:
@@ -277,7 +274,7 @@ def _restart_runtime_and_verify(
     previous = manifest_reader(state_root)
     previous_boot_id = previous.boot_id if previous is not None else None
     completed = command_runner(
-        ["/bin/bash", str(root_path / "scripts/restart_bot.sh"), "start"],
+        [repo_python(root_path), str(root_path / "scripts/restart_bot.py"), "start"],
         cwd=root_path,
         check=False,
         timeout=30.0,
@@ -296,11 +293,15 @@ def _restart_runtime_and_verify(
     return False
 
 
+def _graceful_terminate(pid: int, _signal_number: int) -> None:
+    terminate_pid(pid, force=False)
+
+
 def _stop_runtime_and_verify(
     manifest: RuntimeManifest,
     *,
     identity_alive: Callable[[RuntimeManifest], bool] = _process_identity_alive,
-    signal_sender: Callable[[int, int], None] = os.kill,
+    signal_sender: Callable[[int, int], None] = _graceful_terminate,
     sleep_fn: Callable[[float], None] = time.sleep,
     verify_attempts: int = 40,
     verify_interval_sec: float = 0.25,
@@ -380,9 +381,7 @@ def main(argv: list[str] | None = None) -> None:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     root = Path(__file__).resolve().parents[3]
     with lock_path.open("a+", encoding="utf-8") as lock:
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not try_lock_exclusive(lock, nonblocking=True):
             log.info("runtime_watchdog_already_running")
             return
 

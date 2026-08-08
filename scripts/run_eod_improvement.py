@@ -2,10 +2,12 @@
 """장마감 후 누적 PREMARKET 후보로 improvement loop를 실행하는 얇은 EOD 래퍼."""
 from __future__ import annotations
 
+import _thread
 import argparse
 import signal
 import socket
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -94,14 +96,23 @@ def main(argv: list[str] | None = None) -> int:
         core_argv.extend(["--kis-env-file", args.kis_env_file])
     prior_timeout = socket.getdefaulttimeout()
     prior_requests_request = requests.sessions.Session.request
-    prior_handler = signal.getsignal(signal.SIGALRM)
-    prior_timer = signal.getitimer(signal.ITIMER_REAL)
+    has_posix_timer = all(
+        hasattr(signal, name) for name in ("SIGALRM", "ITIMER_REAL", "getitimer", "setitimer")
+    )
+    prior_handler = signal.getsignal(signal.SIGALRM) if has_posix_timer else None
+    prior_timer = signal.getitimer(signal.ITIMER_REAL) if has_posix_timer else (0.0, 0.0)
     started = time.monotonic()
+    deadline_expired = threading.Event()
+    deadline_timer: threading.Timer | None = None
 
     def _deadline_reached(_signum, _frame):
         raise _RuntimeDeadlineExceeded(
             f"EOD improvement exceeded {args.max_runtime_sec:.0f}s"
         )
+
+    def _interrupt_for_deadline() -> None:
+        deadline_expired.set()
+        _thread.interrupt_main()
 
     def _bounded_requests_request(session, method, url, **kwargs):
         if kwargs.get("timeout") is None:
@@ -110,20 +121,33 @@ def main(argv: list[str] | None = None) -> int:
 
     socket.setdefaulttimeout(args.network_timeout_sec)
     requests.sessions.Session.request = _bounded_requests_request
-    signal.signal(signal.SIGALRM, _deadline_reached)
-    signal.setitimer(signal.ITIMER_REAL, args.max_runtime_sec)
     try:
+        if has_posix_timer:
+            signal.signal(signal.SIGALRM, _deadline_reached)
+            signal.setitimer(signal.ITIMER_REAL, args.max_runtime_sec)
+        else:
+            deadline_timer = threading.Timer(args.max_runtime_sec, _interrupt_for_deadline)
+            deadline_timer.daemon = True
+            deadline_timer.start()
         try:
             return improvement_main(core_argv)
         except _RuntimeDeadlineExceeded as exc:
             print(str(exc))
             return 1
+        except KeyboardInterrupt:
+            if not deadline_expired.is_set():
+                raise
+            print(f"EOD improvement exceeded {args.max_runtime_sec:.0f}s")
+            return 1
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0.0)
-        signal.signal(signal.SIGALRM, prior_handler)
-        if prior_timer[0] > 0:
-            remaining = max(1e-6, prior_timer[0] - (time.monotonic() - started))
-            signal.setitimer(signal.ITIMER_REAL, remaining, prior_timer[1])
+        if has_posix_timer:
+            signal.setitimer(signal.ITIMER_REAL, 0.0)
+            signal.signal(signal.SIGALRM, prior_handler)
+            if prior_timer[0] > 0:
+                remaining = max(1e-6, prior_timer[0] - (time.monotonic() - started))
+                signal.setitimer(signal.ITIMER_REAL, remaining, prior_timer[1])
+        elif deadline_timer is not None:
+            deadline_timer.cancel()
         socket.setdefaulttimeout(prior_timeout)
         requests.sessions.Session.request = prior_requests_request
 

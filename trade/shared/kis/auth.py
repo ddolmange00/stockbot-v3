@@ -20,7 +20,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
-import os
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -30,14 +29,8 @@ import httpx
 
 from trade.shared.kis.config import KisConfig
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.time_utils import utc_now
-
-try:  # POSIX advisory lock for the cross-process issuance single-flight (darwin/linux).
-    import fcntl
-
-    _HAS_FLOCK = True
-except ImportError:  # pragma: no cover - non-POSIX fallback: degrade to uncoordinated issuance
-    _HAS_FLOCK = False
 
 # Mute HTTP client loggers — their INFO/DEBUG records embed the request URL and
 # can leak the token-issuance payload. Authenticated modules own this muting.
@@ -176,43 +169,44 @@ class KisTokenManager:
                     return self._access_token  # type: ignore[return-value]
         return self._issue(now, force=force)
 
-    def _try_lock(self) -> int | None:
-        """Acquire the issuance flock (bounded). None = proceed UNLOCKED (degrade, never deadlock).
+    def _try_lock(self):
+        """Acquire the cross-platform issuance lock (bounded). None = proceed unlocked.
 
         flock is released by the OS when the holder's fd closes — including on crash — so there
         is no stale-lock state. A waiter that outlives ``lock_timeout_sec`` proceeds without the
         lock (the pre-fix uncoordinated behavior): the protective loop must never deadlock on a
         token-cache lock file."""
-        if not _HAS_FLOCK or self._cache_path is None:
+        if self._cache_path is None:
             return None
         lock_path = Path(f"{self._cache_path}.lock")
         try:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            handle = lock_path.open("a+", encoding="utf-8")
         except OSError:
             return None  # unlockable path -> degrade to uncoordinated issuance
         deadline = time.monotonic() + self._lock_timeout
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fd
+                if try_lock_exclusive(handle, nonblocking=True):
+                    return handle
             except OSError:
-                if time.monotonic() >= deadline:
-                    os.close(fd)
-                    logger.warning("kis token issuance lock timeout — proceeding unlocked")
-                    return None
-                self._sleep_fn(_LOCK_POLL_SEC)
+                pass
+            if time.monotonic() >= deadline:
+                handle.close()
+                logger.warning("kis token issuance lock timeout — proceeding unlocked")
+                return None
+            self._sleep_fn(_LOCK_POLL_SEC)
 
     @staticmethod
-    def _release_lock(fd: int | None) -> None:
-        if fd is None:
+    def _release_lock(handle) -> None:
+        if handle is None:
             return
         # unlock/close failures are harmless — closing the fd releases the flock anyway,
         # and on process death the OS does it for us (no stale-lock state possible).
         with contextlib.suppress(OSError):
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            unlock(handle)
         with contextlib.suppress(OSError):
-            os.close(fd)
+            handle.close()
 
     # -- internals -------------------------------------------------------------
 

@@ -1,10 +1,10 @@
 """운영/개발 상태 reader — 러너 PID 생사 + 로그 테일 (read-only·localhost 전용).
 
 owner 2026-07-19: "어떤 PID 에서 가동 중인지 + 실시간 터미널 로그를 보는 개발 페이지".
-소스 = scripts/restart_bot.sh 가 관리하는 실물: ``.run/<name>.pid`` + ``logs/<name>.log``.
+소스 = scripts/restart_bot.py 가 관리하는 실물: ``.run/<name>.pid`` + ``logs/<name>.log``.
 표시 전용(프로세스 제어 0 — start/stop 은 스크립트 소관·웹에서 조작 불가 = 안전 경계).
 
-- 생사 판정 = os.kill(pid, 0) + ps command 에 모듈 토큰 존재(restart_bot 의 stale-PID
+- 생사 판정 = process alive + cmdline 에 모듈 토큰 존재(restart_bot 의 stale-PID
   재사용 방어 미러 — PID 재사용을 "가동 중"으로 오표시하지 않음).
 - 로그 테일 = 화이트리스트 이름만(경로 주입 차단), 파일 끝에서 역방향 seek(대형 로그 안전).
 - 시크릿 방어(defense-in-depth): 로그는 설계상 시크릿-세이프(httpx 로거 음소거 등)지만
@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
-# restart_bot.sh DAEMONS 미러(name → ps 식별 모듈 토큰). 화이트리스트 = 경로 주입 차단 SSOT.
+from trade.shared.utils.process_probe import process_alive, process_cmdline
+
+# restart_bot DAEMONS 미러(name → cmdline 식별 모듈 토큰). 화이트리스트 = 경로 주입 차단 SSOT.
 _DAEMONS: dict[str, str] = {
     "trade_runner": "trade.infra.runner",
     "discord_bot": "surface.discord.main",
@@ -36,6 +38,15 @@ def _redact(line: str) -> str:
     return _REDACT.sub(lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}***", line)
 
 
+def _format_uptime(started_at_epoch: float, *, now_epoch: float | None = None) -> str:
+    elapsed = max(0, int((time.time() if now_epoch is None else now_epoch) - started_at_epoch))
+    days, remainder = divmod(elapsed, 86_400)
+    hours, remainder = divmod(remainder, 3_600)
+    minutes, seconds = divmod(remainder, 60)
+    clock = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    return f"{days}-{clock}" if days else clock
+
+
 class DevStatusReader:
     """`.run/*.pid` + `logs/*.log` 직독(read-only). root = 프로젝트 루트."""
 
@@ -45,37 +56,27 @@ class DevStatusReader:
         self._log_dir = self._root / "logs"
 
     # ------------------------------------------------------------------ helpers
-    def _ps_field(self, pid: int, field: str) -> str | None:
-        try:
-            out = subprocess.run(
-                ["ps", "-p", str(pid), "-o", f"{field}="],
-                capture_output=True, text=True, timeout=2.0, check=False,
-            )
-            s = out.stdout.strip()
-            return s or None
-        except Exception:
-            return None
-
     def _proc_row(self, name: str, module: str) -> dict[str, Any]:
         pf = self._run_dir / f"{name}.pid"
         pid: int | None = None
         try:
-            pid = int(pf.read_text().strip())
+            pid = int(pf.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
             pid = None
         alive = False
         cmd = None
         etime = None
-        if pid is not None:
-            try:
-                os.kill(pid, 0)
-                cmd = self._ps_field(pid, "command")
-                # stale-PID 재사용 방어(restart_bot 미러): 살아있어도 우리 모듈이 아니면 not-ours.
-                alive = bool(cmd and module in cmd)
-                if alive:
-                    etime = self._ps_field(pid, "etime")
-            except (ProcessLookupError, PermissionError):
-                alive = False
+        if pid is not None and process_alive(pid):
+            cmd = process_cmdline(pid)
+            # stale-PID 재사용 방어(restart_bot 미러): 살아있어도 우리 모듈이 아니면 not-ours.
+            alive = bool(cmd and module in cmd)
+            if alive:
+                try:
+                    import psutil
+
+                    etime = _format_uptime(psutil.Process(pid).create_time())
+                except Exception:
+                    etime = None
         logf = self._log_dir / f"{name}.log"
         try:
             st = logf.stat()

@@ -19,17 +19,9 @@ _IDENTITY = RuntimeIdentity(
 
 
 def test_process_started_at_utc_reads_os_identity(monkeypatch):
-    from subprocess import CompletedProcess
-
     from trade.infra.runtime import runtime_manifest as mod
 
-    monkeypatch.setattr(
-        mod.subprocess,
-        "run",
-        lambda *_args, **_kwargs: CompletedProcess(
-            args=[], returncode=0, stdout="Tue Jul 21 11:00:00 2026\n", stderr=""
-        ),
-    )
+    monkeypatch.setattr(mod, "_process_started_at_utc", lambda _pid: "2026-07-21T02:00:00+00:00")
 
     value = mod.process_started_at_utc(123)
     assert value is not None

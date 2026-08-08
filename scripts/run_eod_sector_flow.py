@@ -18,7 +18,6 @@ snapshot atomic write. launchd plist 활성화·실제 라이브 실행은 대�
 from __future__ import annotations
 
 import argparse
-import fcntl
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -37,6 +36,7 @@ from trade.observe.providers.kis_sector_master import KisSectorTaxonomy  # noqa:
 from trade.shared.market_session import KST as _KST  # noqa: E402
 from trade.shared.paths import sector_flow_snapshot_path  # noqa: E402
 from trade.shared.utils.atomic_json import write_json  # noqa: E402
+from trade.shared.utils.file_lock import try_lock_exclusive  # noqa: E402
 from trade.shared.utils.time_utils import market_trading_date  # noqa: E402
 from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay  # noqa: E402
 
@@ -123,9 +123,8 @@ def main(argv: list[str] | None = None) -> int:
     state_dir = resolve_state_dir(settings)
     state_dir.mkdir(parents=True, exist_ok=True)
     lock_handle = (state_dir / ".sector_flow_refresh.lock").open("a+")
-    try:
-        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    if not try_lock_exclusive(lock_handle, nonblocking=True):
+        lock_handle.close()
         print("sector_flow refresh already running — skip duplicate. exit 0")
         return 0
     taxonomy = load_or_build_taxonomy(

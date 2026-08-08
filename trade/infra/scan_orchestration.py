@@ -12,6 +12,7 @@ import socket
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,7 @@ from trade.shared.paths import (
 )
 from trade.shared.utils.atomic_json import append_jsonl, write_json
 from trade.shared.utils.env_loader import Settings
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.log_partition import dated_log_filename
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import new_run_id
@@ -372,7 +374,7 @@ def run_scan_once(
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
     status_provider: StockStatusProvider | None = None,
-    expected_bar_date: str | None | Callable[[], str | None] = None,
+    expected_bar_date: str | Callable[[], str | None] | None = None,
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
@@ -830,6 +832,23 @@ def _export_sector_rs_snapshot(
         log.warning("sector_rs snapshot export failed (scan unaffected): %s", exc)
 
 
+def _serialized_live_scan(func):
+    @wraps(func)
+    def wrapped(settings: Settings, *args, **kwargs):
+        state_root = resolve_state_dir(settings)
+        state_root.mkdir(parents=True, exist_ok=True)
+        with (state_root / ".scan_execution.lock").open("a+", encoding="utf-8") as lock_file:
+            if not try_lock_exclusive(lock_file, nonblocking=True):
+                raise RuntimeError("another KR scan is already running")
+            try:
+                return func(settings, *args, **kwargs)
+            finally:
+                unlock(lock_file)
+
+    return wrapped
+
+
+@_serialized_live_scan
 def execute_live_scan(
     settings: Settings,
     *,

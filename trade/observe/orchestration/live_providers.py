@@ -762,6 +762,7 @@ def build_krx_regime_bar_source(
     idx_name: str = "코스피",
     max_fetch_per_call: int | None = None,
     client: KisReadOnlyClient | None = None,
+    retry_window_trading_days: int | None = None,
 ):
     """지수 일봉 백필 bar_source(KospiRegimeFeed 주입용·I4b·§14 — SH-8.11 이후 **KIS 1차·KRX 폴백**).
 
@@ -780,9 +781,10 @@ def build_krx_regime_bar_source(
         log.warning("regime: KRX_OPENAPI_KEY 부재 — KRX regime bar_source omit(KIS/inert 폴백)")
         return None
 
-    retry_window_trading_days = settings.get_int(
-        "KRX_INDEX_RETRY_WINDOW_TRADING_DAYS", RECENT_RETRY_TRADING_DAYS_DEFAULT
-    )
+    if retry_window_trading_days is None:
+        retry_window_trading_days = settings.get_int(
+            "KRX_INDEX_RETRY_WINDOW_TRADING_DAYS", RECENT_RETRY_TRADING_DAYS_DEFAULT
+        )
 
     def _get_json(url: str, params: dict[str, str], headers: dict[str, str]) -> dict:
         return httpx.get(url, params=params, headers=headers, timeout=30.0).json()

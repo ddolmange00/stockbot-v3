@@ -16,6 +16,7 @@ from __future__ import annotations
 import inspect
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from trade.application import portfolio_admission_jobs as paj
@@ -1159,7 +1160,9 @@ def test_the_worker_loop_calls_the_admission_drain_every_tick(monkeypatch) -> No
     for starter in (
         "_start_live_chart_stream",
         "_start_surface_enrichment",
+        "_start_interpretation_refresh",
         "_start_sector_flow_refresh",
+        "_start_kr_research_scan",
         "_start_us_auto_scan",
     ):
         monkeypatch.setattr(worker, starter, lambda: None)
@@ -1182,10 +1185,43 @@ def test_the_analysis_drain_is_skipped_without_credentials_but_the_worker_keeps_
     worker = _worker_module()
     spawned: list[list[str]] = []
     monkeypatch.setattr(worker, "_ANALYZE_ENV", tmp_path / "absent.env")
-    monkeypatch.setattr(worker.subprocess, "run", lambda *a, **k: spawned.append(a))
+    monkeypatch.setattr(worker, "run_without_console", lambda *a, **k: spawned.append(a))
 
     assert worker._run_next() == (0, False)
     assert spawned == []          # 자격증명 없이 analyze_stock 을 부르지 않는다(무의미한 실패 방지)
+
+
+def test_idle_analysis_drain_does_not_spawn_a_python_process(tmp_path, monkeypatch) -> None:
+    """PENDING 0건인 평상시에는 무거운 analyze_stock interpreter를 매 tick 만들지 않는다."""
+    worker = _worker_module()
+    monkeypatch.setattr(worker, "_analysis_creds_present", lambda: True)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: (tmp_path, tmp_path / "o", tmp_path / "l"))
+    monkeypatch.setattr(
+        worker,
+        "run_without_console",
+        lambda *args, **kwargs: pytest.fail("idle queue must not spawn analyze_stock"),
+    )
+
+    assert worker._run_next() == (0, False)
+
+
+def test_pending_analysis_drain_still_spawns_exactly_once(tmp_path, monkeypatch) -> None:
+    worker = _worker_module()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(worker, "_analysis_creds_present", lambda: True)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: (tmp_path, tmp_path / "o", tmp_path / "l"))
+    monkeypatch.setattr(worker.AnalyzeSymbolJobStore, "pending", lambda self: (object(),))
+    monkeypatch.setattr(
+        worker,
+        "run_without_console",
+        lambda argv, **kwargs: (
+            calls.append(argv)
+            or SimpleNamespace(returncode=0, stdout='{"status":"SUCCEEDED"}\n', stderr="")
+        ),
+    )
+
+    assert worker._run_next() == (0, True)
+    assert calls == [[worker._python(), worker._ANALYZE, "--next-pending"]]
 
 
 def test_the_worker_and_the_desk_resolve_the_same_directories(monkeypatch) -> None:

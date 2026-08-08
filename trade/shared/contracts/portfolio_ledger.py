@@ -56,7 +56,6 @@ append 와 스냅샷 save 사이의 크래시 창이 다음 요청에서 스스�
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import logging
 import math
@@ -76,6 +75,7 @@ from trade.shared.utils.atomic_json import (
     read_json_state,
     write_json,
 )
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.time_utils import market_trading_date
 
 
@@ -1106,7 +1106,9 @@ def append_ledger_event(
     REMOVE)와 러너의 core 집행기(REBALANCE_RECORD). 같은 파일에 두 append 가 겹치면 한 줄이 다른 줄
     가운데로 끼어들어 **둘 다** 깨질 수 있고, 그 손상은 ``load_ledger_events`` 가 "파일 중간 손상"으로
     전량 신뢰 불가 판정하는 상태다(수리 전까지 편입·집행이 모두 멈춘다). 그래서 write 구간만
-    advisory ``flock`` 으로 직렬화한다 — 락을 **파일 자체**에 걸어 두 writer 가 같은 자물쇠를 본다.
+    advisory OS lock 으로 직렬화한다. Windows ``msvcrt`` 는 빈 파일을 잠그려면 잠금 바이트를
+    실제로 써야 하므로, 데이터 저널 자체가 아니라 같은 이름의 ``.lock`` sidecar 를 잠근다. 모든
+    writer 가 이 helper 를 공유하므로 플랫폼과 무관하게 같은 자물쇠를 본다.
 
     락 실패는 **집행을 막지 않는다**: ``flock`` 미지원 파일시스템(일부 네트워크 마운트)에서 예외가
     나면 락 없이 append 한다(경고 로그). 락은 손상 확률을 줄이는 장치이지 계약의 전제가 아니다 —
@@ -1122,7 +1124,7 @@ def append_ledger_event(
 
 @contextmanager
 def journal_write_lock(path: Path) -> Iterator[None]:
-    """append-only 저널 write 구간의 advisory 배타 락(``fcntl.flock``). 락 실패 = 락 없이 진행.
+    """append-only 저널 write 구간의 cross-platform advisory lock. 락 실패 = 락 없이 진행.
 
     **공용 helper**: 이 원장(``portfolio_events``)과 core 체결 원장(``core_fills``)이 같은 것을 쓴다 —
     두 파일 다 여러 프로세스가 append 할 수 있고, 겹친 append 가 한 줄을 반으로 가르면 판독기가
@@ -1131,15 +1133,17 @@ def journal_write_lock(path: Path) -> Iterator[None]:
     (``append_jsonl`` 의 집) 으로 올리는 것이 제자리다.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
     handle = None
     try:
-        handle = path.open("a", encoding="utf-8")
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        handle = lock_path.open("a", encoding="utf-8")
+        if not try_lock_exclusive(handle, nonblocking=False):
+            raise OSError("journal lock not acquired")
     except OSError as exc:
         # 락을 못 걸어도 append 는 한다(사실 기록 > 손상 확률 축소). 사유는 남긴다.
         logging.getLogger(__name__).warning(
             "portfolio_journal_lock_unavailable",
-            extra={"path": str(path), "error": f"{type(exc).__name__}: {exc}"},
+            extra={"path": str(lock_path), "error": f"{type(exc).__name__}: {exc}"},
         )
         if handle is not None:
             with contextlib.suppress(OSError):
@@ -1150,7 +1154,7 @@ def journal_write_lock(path: Path) -> Iterator[None]:
     finally:
         if handle is not None:
             with contextlib.suppress(OSError):
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                unlock(handle)
             with contextlib.suppress(OSError):
                 handle.close()
 

@@ -48,7 +48,7 @@ def test_worker_surface_refresh_requests_network_and_yields_to_runtime_writer(
         settings,
         {
             "allow_network_enrichment": True,
-            "archive_market_brief": False,
+            "archive_market_brief": True,
             "require_inactive_writer": True,
         },
     )]
@@ -111,8 +111,8 @@ def test_sector_flow_refresh_runs_once_for_latest_completed_session(monkeypatch,
     monkeypatch.setattr(worker, "worker_dirs", lambda: (state, observe, tmp_path / "ledger"))
     monkeypatch.setattr(worker, "_latest_completed_sector_flow_date", lambda *_args: "2026-08-05")
     monkeypatch.setattr(
-        worker.subprocess,
-        "run",
+        worker,
+        "run_without_console",
         lambda command, **_kwargs: (
             calls.append(command)
             or SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
@@ -132,6 +132,38 @@ def test_sector_flow_refresh_runs_once_for_latest_completed_session(monkeypatch,
     })
     assert worker._refresh_sector_flow_once() is False
     assert len(calls) == 1
+
+
+def test_sector_flow_date_ignores_weekend_none_markers(monkeypatch, tmp_path) -> None:
+    worker = _worker_module()
+    state = tmp_path / "state"
+    from trade.observe.market_context.krx_index_history import save_cache
+    from trade.shared.paths import index_history_cache_path
+
+    monkeypatch.setattr(worker, "worker_dirs", lambda: (state, tmp_path / "observe", tmp_path / "ledger"))
+    state.mkdir()
+    for board in ("KOSPI", "KOSDAQ"):
+        save_cache(
+            index_history_cache_path(board, state),
+            {"20260807": [1.0, 2.0, 0.5, 1.5], "20260808": None},
+            idx_name=board,
+        )
+
+    assert worker._latest_completed_sector_flow_date(
+        datetime(2026, 8, 9, 1, tzinfo=UTC)
+    ) == "2026-08-07"
+
+
+def test_kr_research_scan_slots_skip_weekends_and_match_weekday_phases() -> None:
+    worker = _worker_module()
+
+    assert worker._kr_research_scan_slot(datetime(2026, 8, 9, 0, tzinfo=UTC)) is None
+    assert worker._kr_research_scan_slot(datetime(2026, 8, 10, 0, 10, tzinfo=UTC)) == (
+        "INTRADAY", "intraday_hot", "2026-08-10",
+    )
+    assert worker._kr_research_scan_slot(datetime(2026, 8, 10, 6, 40, tzinfo=UTC)) == (
+        "CLOSE", "close_review", "2026-08-10",
+    )
 
 
 def test_us_auto_scan_marks_done_only_after_valid_candidate_artifact(monkeypatch, tmp_path) -> None:
@@ -156,7 +188,7 @@ def test_us_auto_scan_marks_done_only_after_valid_candidate_artifact(monkeypatch
         valid["value"] = True
         return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
 
-    monkeypatch.setattr(worker.subprocess, "run", _run)
+    monkeypatch.setattr(worker, "run_without_console", _run)
 
     assert worker._refresh_us_scan_once() is True
     assert calls == [[worker._python(), "-m", "us_trade.infra.us_scan_runner"]]
@@ -188,8 +220,8 @@ def test_us_auto_scan_repairs_an_expired_artifact_even_when_a_done_marker_exists
     )
     monkeypatch.setattr(worker, "_valid_us_candidate", lambda *_args, **_kwargs: next(validity))
     monkeypatch.setattr(
-        worker.subprocess,
-        "run",
+        worker,
+        "run_without_console",
         lambda command, **_kwargs: (
             calls.append(command)
             or SimpleNamespace(returncode=0, stdout="repaired\n", stderr="")

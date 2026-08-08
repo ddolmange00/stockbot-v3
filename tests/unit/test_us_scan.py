@@ -123,7 +123,7 @@ class TestRunUsScanE2E:
 
         dest = tmp_path / "US_CLOSE_2026-07-10.json"
         assert str(dest) == summary.output_path and dest.exists()
-        cf = parse_candidate_file(json.loads(dest.read_text()))
+        cf = parse_candidate_file(json.loads(dest.read_text(encoding="utf-8")))
         assert cf.market == "US" and cf.scan_mode == "CLOSE"
         assert cf.data_quality.provider == "yfinance"
         assert cf.provenance is not None and cf.provenance.run_id == summary.run_id
@@ -143,7 +143,7 @@ class TestRunUsScanE2E:
         summary = _run(universe, bulk, output_dir=tmp_path)
 
         assert summary.drop_reasons["quality:stale_tail"] == 1
-        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert cf.data_quality.status == "WARN"
         assert cf.data_quality.stale_symbols == ("HALT",)
 
@@ -170,7 +170,7 @@ class TestRunUsScanE2E:
         bulk = _bulk({"FLAT": _flat()})
         summary = _run(universe, bulk, output_dir=tmp_path)
         assert summary.universe_size == 1 and summary.written == 0
-        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert cf.candidates == ()
 
     def test_zero_quality_bars_aborts_without_overwriting(self, tmp_path):
@@ -198,7 +198,7 @@ class TestRunUsScanE2E:
         bulk = _bulk({"BRK-A": _uptrend(step=1.03)})  # bars keyed by yf_symbol
         summary = _run(universe, bulk, output_dir=tmp_path)
         assert summary.written == 1
-        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert cf.candidates[0].symbol == "BRK.A"  # listing form, not yf form
 
     def test_empty_universe_aborts_without_writing(self, tmp_path):
@@ -214,7 +214,7 @@ class TestRunUsScanE2E:
         bulk = _bulk({"MOMO": _uptrend()}, failed_batches=1)
         summary = _run(universe, bulk, output_dir=tmp_path)
         assert summary.drop_reasons["yf_failed_batches"] == 1
-        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert cf.data_quality.status == "WARN"
 
 
@@ -238,7 +238,7 @@ class TestSectorRsWiring:
         summary = _run(universe, bulk, output_dir=tmp_path, load_sectors=lambda: smap)
         assert summary.sector_counts.get("rs_sectors_ranked") == 3
         assert summary.sector_counts.get("rs_members") == 9
-        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert cf.candidates, "expected typed candidates"
         # every written candidate carries its USD market cap (currency-explicit) …
         assert all(c.market_cap_usd is not None for c in cf.candidates)
@@ -259,7 +259,7 @@ class TestSectorRsWiring:
         smap = _sector_map([(f"S{i}", ["X", "Y"][i // 3], 1e9) for i in range(6)])
         summary = _run(universe, bulk, output_dir=tmp_path, load_sectors=lambda: smap)
         assert summary.sector_counts.get("rs_members") == 6
-        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert cf.candidates
         assert all(
             all(v.get("engine") != "US_SECTOR_RS" for v in c.engine_votes)
@@ -277,14 +277,14 @@ class TestSectorRsWiring:
         summary = _run(universe, bulk, output_dir=tmp_path, load_sectors=boom)
         assert summary.drop_reasons["sector_rs_unavailable"] == 1
         assert summary.written > 0  # scan completed regardless
-        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert all(c.market_cap_usd is None for c in cf.candidates)  # no provider → no cap
 
     def test_no_provider_leaves_cap_absent(self, tmp_path):
         universe = _universe(("MOMO", "NASDAQ", False))
         summary = _run(universe, _bulk({"MOMO": _uptrend()}), output_dir=tmp_path)
         assert summary.sector_counts == {}
-        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text()))
+        cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert cf.candidates[0].market_cap_usd is None
 
 

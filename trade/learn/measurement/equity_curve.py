@@ -85,7 +85,6 @@ CORRECTION 은 builder 가 supersede)에서 net 합계를 내어 book 스칼라�
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import math
 import re
 from collections.abc import Iterator, Mapping
@@ -106,6 +105,7 @@ from trade.shared.contracts.core_book import (
 from trade.shared.contracts.trade_journal import TradeStatus
 from trade.shared.market_session import KR_SESSION_COMPLETE, KST
 from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date
 
@@ -1008,7 +1008,8 @@ def equity_curve_write_lock(curve_path: str | Path) -> Iterator[None]:
     handle = None
     try:
         handle = lock_path.open("a", encoding="utf-8")
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if not try_lock_exclusive(handle, nonblocking=False):
+            raise OSError("equity curve lock not acquired")
     except OSError as exc:
         log.warning(
             "equity_curve_lock_unavailable",
@@ -1023,7 +1024,7 @@ def equity_curve_write_lock(curve_path: str | Path) -> Iterator[None]:
     finally:
         if handle is not None:
             with contextlib.suppress(OSError):
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                unlock(handle)
             with contextlib.suppress(OSError):
                 handle.close()
 

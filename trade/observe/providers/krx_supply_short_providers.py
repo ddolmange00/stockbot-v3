@@ -15,7 +15,6 @@ provider 들도 같은 기반을 재사용한다(이원화 0).
 """
 from __future__ import annotations
 
-import fcntl
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
@@ -25,6 +24,7 @@ from typing import Any, Generic, TypeVar
 
 from trade.observe.providers.krx_short_interest import fetch_short_balance
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay
 
@@ -129,7 +129,8 @@ class DailySeriesProvider(Generic[T]):
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         lock_path = self.cache_dir / f".{self._cache_prefix}_{trading_date}.lock"
         with lock_path.open("a", encoding="utf-8") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            if not try_lock_exclusive(lock_file, nonblocking=False):
+                raise OSError(f"cache lock not acquired: {lock_path}")
             try:
                 path = self._date_file(trading_date)
                 try:
@@ -144,7 +145,7 @@ class DailySeriesProvider(Generic[T]):
                 bars[symbol] = [asdict(row) for row in rows]
                 write_json(path, {"version": _CACHE_VERSION, "bars": bars})
             finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                unlock(lock_file)
 
     def _record_failure(self, symbol: str, exc: Exception | None = None) -> None:
         self._consecutive_failures += 1
@@ -186,7 +187,8 @@ class DailySeriesProvider(Generic[T]):
                 return self._get_locked(symbol, normalized)
             with process_lock:
                 try:
-                    fcntl.flock(process_lock.fileno(), fcntl.LOCK_EX)
+                    if not try_lock_exclusive(process_lock, nonblocking=False):
+                        raise OSError("cache process lock not acquired")
                 except OSError as exc:
                     log.debug(
                         "%s_cache_lock_unavailable",
@@ -198,7 +200,7 @@ class DailySeriesProvider(Generic[T]):
                     return self._get_locked(symbol, normalized)
                 finally:
                     try:
-                        fcntl.flock(process_lock.fileno(), fcntl.LOCK_UN)
+                        unlock(process_lock)
                     except OSError as exc:
                         log.debug(
                             "%s_cache_unlock_failed",

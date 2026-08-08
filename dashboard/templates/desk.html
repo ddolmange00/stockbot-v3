@@ -1115,10 +1115,10 @@ function judgeCard(s, weekend){
     return '<div class="judge" style="margin-bottom:12px">'+
       '<div class="eyebrow" style="margin:0 0 7px">오늘의 요약'+(weekend?' · 주말 — 간밤 미국장 중심':'')+'</div>'+
       lines.map(function(l){ return '<div class="line" style="font-size:var(--fs-base);font-weight:500;padding:2px 0">'+l+'</div>'; }).join('')+
-      '<div class="meta">저장된 사실만 서술(LLM 해석 브리핑 미생성 — 러너 가동 시 생성)</div></div>';
+      '<div class="meta">저장된 사실만 서술(Advisor 해석 갱신 대기)</div></div>';
   }
   return '<div class="judge" style="margin-bottom:12px"><div class="eyebrow" style="margin:0 0 7px">오늘의 시황 판정</div>'+
-    '<div class="line" style="color:var(--text-2)">시황 해석이 아직 없습니다 — '+esc(it.blank_reason||'해석 브리핑 미생성(러너 가동 시 채워짐)')+'</div></div>';
+    '<div class="line" style="color:var(--text-2)">시황 해석이 아직 없습니다 — '+esc(it.blank_reason||'연구 데이터·Advisor 갱신 대기')+'</div></div>';
 }
 function fmtBriefTime(iso){ try{ var d=new Date(iso); if(isNaN(d.getTime())) return esc(String(iso||'')); return d.toLocaleString('ko-KR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}); }catch(e){ return esc(String(iso||'')); } }
 // 브리핑 사실 → 한줄 서술 합성(지어내지 않고 값만 서술)
@@ -1217,7 +1217,7 @@ function nightQuotesCard(s){
                  '야간 시세 없음'));
   }
   function row(r, kindLabel){
-    var chg=(r.change_pct!=null)?pct(r.change_pct):'<span class="note" style="margin:0">'+esc(r.blank_reason==='NO_LOCAL_CLOSE'?'종가 없음 — [분석] 1회 실행 시 자동':(r.blank_reason||'—'))+'</span>';
+    var chg=(r.change_pct!=null)?pct(r.change_pct):'<span class="note" style="margin:0">'+esc(r.status==='NO_LOCAL_CLOSE'?'종가 없음 — 종목 분석 1회 후 자동':(r.blank_reason||'—'))+'</span>';
     return '<div style="display:flex;gap:8px;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--hairline)">'+
       '<span style="flex:1"><b>'+esc(r.name||r.symbol)+'</b> <span class="tag" style="padding:1px 6px">'+esc(kindLabel)+'</span></span>'+
       '<span class="num" style="font-weight:650">'+fmtNum(r.perp_krw!=null?Math.round(r.perp_krw):(r.gdr_krw!=null?Math.round(r.gdr_krw):null))+'원</span>'+chg+
@@ -1462,12 +1462,12 @@ function briefTab(k, btn){
       }).join('');
     } else {
       var mc2=(sec.missing_capabilities||[]).join(' · ');
-      factHtml='<div class="note" style="margin:0">'+esc(sec.health==='EMPTY'?'해당 데이터 미생성(러너 가동 시 채워짐)':(mc2||'—'))+'</div>';
+      factHtml='<div class="note" style="margin:0">'+esc(sec.health==='EMPTY'?'해당 연구 데이터가 아직 생성되지 않았습니다.':(mc2||'—'))+'</div>';
     }
     return '<div class="card t2" style="margin-top:10px"><div class="ph" style="margin-bottom:6px"><span class="t">'+esc(koName)+'</span><span class="hbadge '+esc(sec.health||'')+'">'+esc(sec.health||'')+'</span></div>'+factHtml+'</div>';
   }).join('');
   el.innerHTML=header+body+
-    '<div class="srcnote" style="margin-top:12px">각 섹션 health 와 source_snapshot_id 로 사실 출처 고정. 저장된 사실만 설명하며 주문·시나리오를 생성하지 않습니다. 장중·장마감은 러너 가동 시 생성됩니다.</div>';
+    '<div class="srcnote" style="margin-top:12px">각 섹션 health 와 source_snapshot_id 로 사실 출처 고정. 저장된 사실만 설명하며 주문을 생성하지 않습니다. 장중·장마감 브리핑은 해당 스캔 산출 후 생성됩니다.</div>';
 }
 // ── 우측 컬럼 ──
 function topCandidatesCard(s){
@@ -5011,7 +5011,8 @@ function renderQuoteHeader(code){
 // 원칙: **실배선만 실선**이다. 아직 안 붙은 축(미장 시세 폴 등)은 회색 점선 + "예정" 라벨로
 // 그리되 있는 척하지 않는다. 노드 수치는 전부 기존 API 재사용이고, 값이 없으면 0 과 사유를 쓴다
 // (구조도 자체는 항상 그려진다 — 데이터가 없다고 화면이 사라지면 무엇이 비었는지도 안 보인다).
-var _BRAIN={knowledge:null, proposals:null, screen:null, portfolio:null, reports:null, busy:false};
+var _BRAIN={knowledge:null, proposals:null, screen:null, portfolio:null, reports:null,
+  traderAdvice:null, traderBusy:false, busy:false};
 function loadBrain(){
   if(_BRAIN.busy) return Promise.resolve();
   _BRAIN.busy=true;
@@ -5198,12 +5199,61 @@ function brainSpecCard(){
     '<p class="note">업그레이드 수치는 2026-07-21 로컬 벤치 기록 인용이며 이 화면이 재측정한 값이 아닙니다.</p>';
   return cardT('','두뇌 스펙 · 업그레이드 경로','', body);
 }
+function requestTraderAdvice(force){
+  if(_BRAIN.traderBusy) return;
+  _BRAIN.traderBusy=true;
+  renderBrain(SNAP||{});
+  fetch('/api/desk/trader-advice', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({force:force===true})
+  }).then(function(r){ return r.json().then(function(d){ return {ok:r.ok, body:d}; }); })
+    .then(function(res){
+      _BRAIN.traderAdvice=res.body;
+      _BRAIN.traderBusy=false;
+      if(curView==='brain') renderBrain(SNAP||{});
+    }).catch(function(e){
+      _BRAIN.traderAdvice={ok:false,error:'트레이더 조언 요청 실패: '+String(e)};
+      _BRAIN.traderBusy=false;
+      if(curView==='brain') renderBrain(SNAP||{});
+    });
+}
+function traderAdviceCard(){
+  var result=_BRAIN.traderAdvice;
+  var btn='<button class="btn gold sm" type="button" '+(_BRAIN.traderBusy?'disabled':'')+
+    ' onclick="requestTraderAdvice('+(result&&result.ok?'true':'false')+')">'+
+    (_BRAIN.traderBusy?'두뇌 판단 중…':(result&&result.ok?'↻ 다시 판단':'▶ 현재 데이터로 판단'))+'</button>';
+  if(_BRAIN.traderBusy)
+    return cardT('','AI 트레이더','명시 실행 · 주문 권한 0',btn+
+      '<p class="note">표면 데이터와 카탈로그 일치 시나리오를 묶어 로컬 LLM이 읽는 중입니다.</p>');
+  if(!result)
+    return cardT('','AI 트레이더','ADVISORY_ONLY',btn+
+      '<p class="note">버튼을 눌러야만 실행됩니다. 새로고침은 LLM을 호출하지 않습니다. '+
+      '새 시나리오를 만들거나 주문·RiskGate를 건드리지 않습니다.</p>');
+  if(!result.ok)
+    return cardT('','AI 트레이더','실패를 숨기지 않음',btn+
+      '<p class="note" style="color:var(--danger)">'+esc(result.error||result.error_code||'조언 생성 실패')+'</p>');
+  var a=result.advice||{}, opp=a.opportunities||[];
+  var body='<div style="display:flex;justify-content:space-between;gap:10px;align-items:center">'+btn+
+    '<span class="badge"><span class="dot"></span>'+esc(a.desk_stance||'WAIT')+'</span></div>'+
+    '<p style="margin:10px 0 6px"><b>'+esc(a.headline||'판단 없음')+'</b></p>'+
+    (opp.length? '<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th class="l">전략</th>'+
+      '<th>판단</th><th>확신</th><th class="l">근거</th></tr></thead><tbody>'+opp.map(function(o){
+        return '<tr><td class="l">'+esc(nm(o.symbol)||o.symbol)+'</td><td class="l">'+
+          esc(o.strategy_id)+'<div class="note" style="margin:0">'+esc(o.playbook)+'</div></td><td>'+esc(o.action)+
+          '</td><td class="num">'+esc(o.conviction)+'/5</td><td class="l">'+esc((o.rationale||[]).join(' · '))+'</td></tr>';
+      }).join('')+'</tbody></table></div>' : '<p class="note">선택된 기회 없음 — '+
+        esc((a.data_gaps||[]).join(' · ')||a.reason_code||'WAIT')+'</p>')+
+    '<p class="note">'+(result.cached?'같은 입력 캐시 · ':'새 판단 · ')+
+      esc(a.generated_at_utc||result.generated_at||'')+' · 권한 '+esc(a.execution_authority||'ADVISORY_ONLY')+'</p>';
+  return cardT('','AI 트레이더','카탈로그·시나리오 식별자 검증',body);
+}
 function renderBrain(s){
   if(_BRAIN.knowledge===null && !_BRAIN.busy){ loadBrain(); }
   var head=sectionHead('AI 두뇌','무엇을 읽어 무엇을 알고 어디에 쓰는가 — 실배선만 그립니다');
   $('v-brain').innerHTML=head+brainMapCard()+
     '<div class="cols" style="margin-top:12px"><div class="col">'+brainGrowthCard()+'</div>'+
     '<div class="col">'+brainFeedCard()+'</div></div>'+
+    '<div style="margin-top:12px">'+traderAdviceCard()+'</div>'+
     '<div style="margin-top:12px">'+brainSpecCard()+'</div>';
   drawBrainGrowth('brainGrowth', ((_BRAIN.knowledge||{}).growth)||[], 0);
 }

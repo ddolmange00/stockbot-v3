@@ -5,7 +5,9 @@ import stat
 import threading
 
 import pytest
+from trade.shared.utils import atomic_json
 from trade.shared.utils.atomic_json import (
+    AtomicWriteError,
     JsonStateRead,
     append_jsonl,
     read_json,
@@ -27,6 +29,7 @@ class TestWriteReadJson:
         result = read_json(dest)
         assert result == data
 
+    @pytest.mark.skipif(os.name == "nt", reason="Windows ACLs do not expose POSIX 0600 mode bits")
     def test_written_file_is_0600_secret_at_rest(self, tmp_path):
         """SH-6.5: write_json 산출물은 0600(소유자 전용)이어야 한다.
 
@@ -40,6 +43,7 @@ class TestWriteReadJson:
         assert mode == 0o600, f"expected 0600, got {oct(mode)}"
         assert not (mode & (stat.S_IRGRP | stat.S_IROTH | stat.S_IWGRP | stat.S_IWOTH))
 
+    @pytest.mark.skipif(os.name == "nt", reason="Windows ACLs do not expose POSIX 0600 mode bits")
     def test_overwrite_preserves_0600(self, tmp_path):
         """덮어쓰기(os.replace)도 0600 유지 — 재발급 때마다 권한이 느슨해지지 않는다."""
         dest = tmp_path / "secret.json"
@@ -90,6 +94,50 @@ class TestWriteReadJson:
         write_json(dest, {"a": 1})
         content = dest.read_text()
         assert "\n" in content  # pretty-printed
+
+    def test_windows_transient_replace_permission_is_retried(self, tmp_path, monkeypatch):
+        dest = tmp_path / "retry.json"
+        real_replace = atomic_json.os.replace
+        calls = []
+        sleeps = []
+
+        def flaky_replace(source, target):
+            calls.append((source, target))
+            if len(calls) < 3:
+                raise PermissionError("temporarily held by a Windows reader")
+            real_replace(source, target)
+
+        monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_json.os, "replace", flaky_replace)
+        monkeypatch.setattr(atomic_json.time, "sleep", sleeps.append)
+
+        write_json(dest, {"status": "complete"})
+
+        assert read_json(dest) == {"status": "complete"}
+        assert len(calls) == 3
+        assert sleeps == [0.01, 0.02]
+        assert list(tmp_path.glob("*.tmp")) == []
+
+    def test_windows_replace_retry_exhaustion_is_loud_and_cleans_temp(
+        self, tmp_path, monkeypatch,
+    ):
+        dest = tmp_path / "blocked.json"
+        calls = []
+
+        def always_blocked(source, target):
+            calls.append((source, target))
+            raise PermissionError("destination remains locked")
+
+        monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_json.os, "replace", always_blocked)
+        monkeypatch.setattr(atomic_json.time, "sleep", lambda _seconds: None)
+
+        with pytest.raises(AtomicWriteError, match="destination remains locked"):
+            write_json(dest, {"status": "blocked"})
+
+        assert len(calls) == 6
+        assert not dest.exists()
+        assert list(tmp_path.glob("*.tmp")) == []
 
 
 # ---------------------------------------------------------------------------

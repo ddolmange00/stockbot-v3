@@ -119,7 +119,7 @@ def test_trade_core_never_imports_discord_surface():
         hits = [m for m in _imported_modules(py)
                 if m == "surface.discord" or m.startswith("surface.discord.")]
         if hits:
-            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, (
         f"trade core must not import the separate keyless discord surface (headless boundary): {offenders}"
     )
@@ -131,7 +131,7 @@ def test_discord_surface_holds_no_order_capability():
         hits = [m for m in _imported_modules(py)
                 if any(m == p or m.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)]
         if hits:
-            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, (
         f"keyless discord surface must not import the order path (trade.execute / trade.risk): {offenders}"
     )
@@ -144,7 +144,7 @@ def test_dashboard_holds_no_order_capability():
         hits = [m for m in _imported_modules(py)
                 if any(m == p or m.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)]
         if hits:
-            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, (
         f"read-only dashboard must not import the order path: {offenders}"
     )
@@ -157,7 +157,7 @@ def test_telegram_sink_holds_no_runtime_order_capability():
         hits = [m for m in _imported_modules(py, runtime_only=True)
                 if any(m == p or m.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)]
         if hits:
-            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, (
         f"telegram sink must not runtime-import the order path (TYPE_CHECKING-only allowed): {offenders}"
     )
@@ -174,7 +174,7 @@ def test_operator_surfaces_hold_no_toss_credential_or_client_capability():
                 or module.startswith(_TOSS_CAPABILITY_PREFIX + ".")
             ]
             if hits:
-                offenders[str(py.relative_to(_REPO_ROOT))] = hits
+                offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"operator surfaces must read only the redacted Toss snapshot: {offenders}"
 
 
@@ -195,7 +195,7 @@ def test_order_and_position_management_graphs_cannot_import_toss_adapter():
                 or module.startswith(_TOSS_CAPABILITY_PREFIX + ".")
             ]
             if hits:
-                offenders[str(py.relative_to(_REPO_ROOT))] = hits
+                offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"execution graph must not import the Toss adapter: {offenders}"
     runner = _REPO_ROOT / "trade" / "infra" / "runner.py"
     runner_hits = [
@@ -216,7 +216,7 @@ def test_toss_adapter_holds_no_order_or_risk_imports():
             or module == "trade.risk" or module.startswith("trade.risk.")
         ]
         if hits:
-            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"Toss read adapter must contain no order/risk dependency: {offenders}"
 
 
@@ -250,23 +250,28 @@ def _docstrings(tree: ast.AST) -> set[int]:
 
 
 def _spawn_calls(tree: ast.AST) -> list[list[ast.expr]]:
-    """``subprocess.{Popen,run,call}`` 호출의 argv 리스트 원소들(첫 인자가 리스트 리터럴인 것만).
+    """Spawn argv list elements from ``subprocess.{Popen,run,call}`` or ``spawn_detached``.
 
-    ``/bin/ps``·``/usr/bin/pgrep`` 처럼 **조회만 하는 고정 실행파일**은 제외한다 — 그 둘은 어떤
-    코드도 시작시키지 못하므로 러너 토큰을 인자로 써도 기동 능력이 아니다(생사 판정에 필요).
+    Query-only fixed binaries (``/bin/ps`` · ``/usr/bin/pgrep``) are excluded — they cannot
+    start code, so runner tokens in their argv are not spawn capability.
+    ``spawn_detached`` is the cross-platform SSOT used by stock_desk / dashboard on Windows.
     """
     query_only = {"/bin/ps", "/usr/bin/pgrep"}
     spawns: list[list[ast.expr]] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-            continue
-        owner = node.func.value
-        if not isinstance(owner, ast.Name) or owner.id != "subprocess":
-            continue
-        if node.func.attr not in {"Popen", "run", "call"} or not node.args:
+        if not isinstance(node, ast.Call) or not node.args:
             continue
         argv = node.args[0]
         if not isinstance(argv, ast.List):
+            continue
+        is_subprocess = (
+            isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "subprocess"
+            and node.func.attr in {"Popen", "run", "call"}
+        )
+        is_detached = isinstance(node.func, ast.Name) and node.func.id == "spawn_detached"
+        if not (is_subprocess or is_detached):
             continue
         head = argv.elts[0] if argv.elts else None
         if isinstance(head, ast.Constant) and head.value in query_only:
@@ -282,7 +287,7 @@ def test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher():
     미기동 — 그 배선은 ``tests/unit/test_stock_desk_launcher.py`` 가 고정한다). 구 자동 기동은
     ``--with-runner`` opt-in 으로만 남았고, **그 경로가 안전한 형태인지**를 여기서 기계 검증한다.
 
-      ① 러너 기동은 공식 런처(``scripts/restart_bot.sh``) 위임 **딱 1곳**. 러너 모듈을 직접 spawn
+      ① 러너 기동은 공식 런처(``scripts/restart_bot.py``) 위임 **딱 1곳**. 러너 모듈을 직접 spawn
          하지 않는다 — PID 원장·중복 spawn 거부·즉사 감지가 그 런처에 있어야 이중 기동이 막힌다.
       ② 신규 진입 기본값 = **잠금**(``_PAUSE_DEFAULT_ACTIVE is True``). opt-in 으로 봇을 켜도
          자동매매는 운영자가 화면에서 켤 때까지 꺼져 있다.
@@ -333,7 +338,7 @@ def test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher():
                for text in argv)
     ]
     assert not direct_runner, (
-        f"runner must start via scripts/restart_bot.sh only, never spawned directly: {direct_runner}"
+        f"runner must start via scripts/restart_bot.py only, never spawned directly: {direct_runner}"
     )
     delegations = [argv for argv in spawns if any("restart_bot" in text for text in argv)]
     assert len(delegations) == 1, (
@@ -428,14 +433,14 @@ def test_dashboard_controls_the_runner_only_through_the_official_launcher():
          ``test_web_desk_cannot_signal_processes_or_run_a_shell`` 가 별도로 강제).
     """
     allowed_launcher_argvs = [
-        ["/bin/bash", "scripts/restart_bot.sh", "start"],
-        ["/bin/bash", "scripts/restart_bot.sh", "stop", "trade_runner"],
+        ["python", "scripts/restart_bot.py", "start"],
+        ["python", "scripts/restart_bot.py", "stop", "trade_runner"],
     ]
     literals: dict[str, list[list[str]]] = {}
     for py in _DASHBOARD_ROOT.rglob("*.py"):
         found = _string_list_literals(ast.parse(py.read_text(encoding="utf-8"), filename=str(py)))
         if found:
-            literals[str(py.relative_to(_REPO_ROOT))] = found
+            literals[py.relative_to(_REPO_ROOT).as_posix()] = found
 
     direct_runner = {
         path: [argv for argv in argvs
@@ -450,7 +455,7 @@ def test_dashboard_controls_the_runner_only_through_the_official_launcher():
 
     delegations = [argv for argvs in literals.values() for argv in argvs
                    if any("restart_bot" in text for text in argv)]
-    assert delegations, "guard drift: the dashboard no longer delegates to scripts/restart_bot.sh"
+    assert delegations, "guard drift: the dashboard no longer delegates to scripts/restart_bot.py"
     unexpected = [argv for argv in delegations if argv not in allowed_launcher_argvs]
     assert not unexpected, (
         f"dashboard may only call the launcher as start / stop trade_runner: {unexpected}"
@@ -475,7 +480,7 @@ def test_trade_core_imports_no_operator_surface_except_the_telegram_sink():
             and not (module == "surface.telegram" or module.startswith("surface.telegram."))
         ]
         if hits:
-            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"trade core must not import an operator surface process: {offenders}"
 
 
@@ -498,9 +503,9 @@ def test_web_desk_reads_one_snapshot_through_a_single_reader_owner():
             )
         ]
         if hits:
-            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
         if "dashboard.surface_reader" in modules:
-            reader_owners.append(str(py.relative_to(_REPO_ROOT)))
+            reader_owners.append(py.relative_to(_REPO_ROOT).as_posix())
     assert not offenders, f"web desk must project, not run scans or mutate the queue: {offenders}"
     assert reader_owners == ["dashboard/app.py"]
 
@@ -508,9 +513,9 @@ def test_web_desk_reads_one_snapshot_through_a_single_reader_owner():
 def test_web_desk_cannot_signal_processes_or_run_a_shell():
     """구 ``surface/desk`` process-control 가드의 웹 이관판.
 
-    대시보드는 운영 페이지 때문에 ``/bin/ps``·``git`` 같은 조회 명령을 띄우지만, **프로세스에 실제
-    시그널을 보내거나 셸을 여는 능력**은 가지면 안 된다. 생사 확인용 ``os.kill(pid, 0)``(시그널 0 =
-    전송 없음)만 허용하고, 진짜 시그널·``os.system``·``exec``/``spawn``·``import signal`` 은 금지.
+    대시보드는 운영 페이지 때문에 ``git`` 같은 조회 명령을 띄우지만, **프로세스에 실제 시그널을
+    보내거나 셸을 여는 능력**은 가지면 안 된다. 생사 확인은 공통 read-only
+    ``process_probe`` 에 위임하고, 진짜 시그널·``os.system``·``exec``/``spawn``·``import signal`` 은 금지.
     """
     forbidden_os_calls = {"killpg", "system", "abort", "fork", "forkpty"}
     offenders: dict[str, list[str]] = {}
@@ -518,6 +523,9 @@ def test_web_desk_cannot_signal_processes_or_run_a_shell():
     for py in _DASHBOARD_ROOT.rglob("*.py"):
         tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
         hits: list[str] = []
+        modules = _imported_modules(py)
+        if "trade.shared.utils.process_probe" in modules:
+            liveness_probes += 1
         if any(module == "signal" for module in _imported_modules(py)):
             hits.append("import signal")
         for node in ast.walk(tree):
@@ -540,10 +548,10 @@ def test_web_desk_cannot_signal_processes_or_run_a_shell():
                 else:
                     hits.append("os.kill with a real signal")
         if hits:
-            offenders[str(py.relative_to(_REPO_ROOT))] = hits
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"web desk must not signal or shell out: {offenders}"
     assert liveness_probes >= 1, (
-        "guard drift: expected the known os.kill(pid, 0) liveness probe in dashboard/dev_reader.py"
+        "guard drift: expected a dashboard reader to use the cross-platform process_probe"
     )
 
 
@@ -657,7 +665,7 @@ def test_keyless_surfaces_gain_no_new_transitive_order_capability():
                 if any(module == p or module.startswith(p + ".") for p in forbidden)
             ]
             if hits:
-                reached[str(py.relative_to(_REPO_ROOT))] = hits
+                reached[py.relative_to(_REPO_ROOT).as_posix()] = hits
     new = {path: chains for path, chains in reached.items()
            if path not in _KNOWN_TRANSITIVE_ORDER_REACH}
     assert not new, f"표면 파일이 새로 전이 order-path 능력을 얻었다: {new}"

@@ -6,6 +6,7 @@ import signal
 import socket
 from pathlib import Path
 
+import pytest
 import requests
 
 from dashboard.improvement_reader import ImprovementReader
@@ -135,6 +136,7 @@ def test_script_injects_timeout_into_requests_even_when_library_omits_it(
     assert observed == [17.0]
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="POSIX timer-specific assertion")
 def test_script_arms_and_restores_total_runtime_deadline(tmp_path, monkeypatch):
     mod = _load_script()
     monkeypatch.setattr(mod, "_REPO", tmp_path)
@@ -156,6 +158,7 @@ def test_script_arms_and_restores_total_runtime_deadline(tmp_path, monkeypatch):
     assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="POSIX signal-specific assertion")
 def test_total_deadline_cannot_be_swallowed_by_nested_exception_handler(
     tmp_path, monkeypatch, capsys,
 ):

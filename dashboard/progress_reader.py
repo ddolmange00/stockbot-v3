@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from trade.shared.market_session import KR_SESSION_COMPLETE, KST
+from trade.shared.utils.process_probe import run_without_console
 from trade.shared.utils.time_utils import parse_iso_or_none
 
 _TTL_SECONDS = 60.0
@@ -582,13 +583,13 @@ class ProgressReader:
         latest_mtime, latest_path = dated[0]
         return {
             "file_count": len(candidates),
-            "latest_file": str(latest_path.relative_to(self._root)),
+            "latest_file": latest_path.relative_to(self._root).as_posix(),
             "latest_mtime_epoch": latest_mtime,
         }
 
     def _last_commit(self, dirs: tuple[str, ...]) -> dict[str, str | None] | None:
         try:
-            res = subprocess.run(
+            res = run_without_console(
                 ["git", "log", "-1", "--date=iso-strict", "--format=%ad|%s", "--", *dirs],
                 cwd=self._root, capture_output=True, text=True, timeout=5.0, check=False,
             )
@@ -664,7 +665,7 @@ class ProgressReader:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
-            rel = str(path.relative_to(self._root))
+            rel = path.relative_to(self._root).as_posix()
             for i, line in enumerate(lines, start=1):
                 m = _TOP_LEVEL_DEF_RE.match(line)
                 if not m:
@@ -689,7 +690,7 @@ class ProgressReader:
                     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
                 except OSError:
                     continue
-                rel = str(path.relative_to(self._root))
+                rel = path.relative_to(self._root).as_posix()
                 for i, line in enumerate(lines, start=1):
                     if any(kw in line for kw in _CONFESSION_KEYWORDS):
                         hits.append({"file": rel, "line": i, "text": line.strip()[:240]})

@@ -68,12 +68,17 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from trade.observe.feed.kis_daily_records import (
+    DAILY_CHART_PATH,
+    build_daily_chart_params,
+    fetch_daily_history,
+)
 from trade.shared.kis.order_records import _to_float
 from trade.shared.market_session import KST
 from trade.shared.paths import chart_series_path, company_analysis_path
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.logging import get_logger
-from trade.shared.utils.time_utils import utc_now, utc_now_iso
+from trade.shared.utils.time_utils import is_kr_manage_session, utc_now, utc_now_iso
 
 log = get_logger(__name__)
 
@@ -579,6 +584,40 @@ def resolve_regular_close(
     return None
 
 
+def fetch_kis_regular_close(client: Any, symbol: str, *, now: datetime) -> RegularClose | None:
+    """Fetch one completed daily close through the account-less KIS quote client."""
+    end = now.astimezone(KST).strftime("%Y%m%d")
+    start = (now.astimezone(KST) - timedelta(days=14)).strftime("%Y%m%d")
+
+    def fetch_page(page_start: str, page_end: str) -> dict:
+        return client.query(
+            tr_id=client.config.tr_ids.daily_chart,
+            path=DAILY_CHART_PATH,
+            params=build_daily_chart_params(
+                symbol,
+                start_yyyymmdd=page_start,
+                end_yyyymmdd=page_end,
+            ),
+        )
+
+    bars = fetch_daily_history(
+        fetch_page,
+        start_yyyymmdd=start,
+        end_yyyymmdd=end,
+        target_bars=1,
+        max_pages=1,
+    )
+    if not bars:
+        return None
+    bar = bars[-1]
+    return RegularClose(
+        symbol=symbol,
+        close_krw=bar.close,
+        close_date=f"{bar.date[:4]}-{bar.date[4:6]}-{bar.date[6:8]}",
+        source="kis_daily_history",
+    )
+
+
 # ══════════════════════════════════════════════════════════════════════════════════════
 # 5. 행 조립
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -959,6 +998,9 @@ class NightMarketProvider:
         kis_futures_fetch: (
             Callable[[Any, FuturesContract], NightFuturesQuote | None] | None
         ) = None,
+        regular_close_fetch: (
+            Callable[[Any, str, datetime], RegularClose | None] | None
+        ) = None,
         observe_dir: str | Path | None = None,
         instruments: Sequence[TokenizedInstrument] = TOKENIZED_INSTRUMENTS,
         gdr_instruments: Sequence[GdrInstrument] = GDR_INSTRUMENTS,
@@ -972,6 +1014,7 @@ class NightMarketProvider:
         self._kis_futures_fetch = (
             kis_futures_fetch if kis_futures_fetch is not None else fetch_kis_night_futures
         )
+        self._regular_close_fetch = regular_close_fetch
         self._observe_dir = observe_dir
         self._instruments = tuple(instruments)
         self._gdr_instruments = tuple(gdr_instruments)
@@ -982,6 +1025,7 @@ class NightMarketProvider:
         self._last_hyperliquid: dict[str, VenueMark] = {}
         self._last_yahoo: dict[str, dict[str, Any]] = {}
         self._last_futures: NightFuturesQuote | None = None
+        self._last_closes: dict[str, RegularClose] = {}
 
     # -- 축별 fetch(각각 total wrapper — 한 축의 실패가 스냅샷을 죽이지 않는다) ------------
     def _marks(self) -> tuple[dict[str, VenueMark], dict[str, VenueMark]]:
@@ -1081,9 +1125,31 @@ class NightMarketProvider:
         wanted = dict.fromkeys(
             [i.symbol for i in self._instruments] + [g.symbol for g in self._gdr_instruments]
         )
-        closes: dict[str, RegularClose | None] = {
-            symbol: resolve_regular_close(self._observe_dir, symbol) for symbol in wanted
-        }
+        closes: dict[str, RegularClose | None] = {}
+        for symbol in wanted:
+            close = resolve_regular_close(self._observe_dir, symbol)
+            if close is None:
+                close = self._last_closes.get(symbol)
+            if (
+                close is None
+                and self._kis_client is not None
+                and not is_kr_manage_session(moment)
+            ):
+                try:
+                    fetch = self._regular_close_fetch
+                    close = (
+                        fetch(self._kis_client, symbol, moment)
+                        if fetch is not None
+                        else fetch_kis_regular_close(self._kis_client, symbol, now=moment)
+                    )
+                except Exception as exc:
+                    log.debug(
+                        "night_regular_close_fetch_failed",
+                        extra={"symbol": symbol, "error": repr(exc)[:120]},
+                    )
+            if close is not None:
+                self._last_closes[symbol] = close
+            closes[symbol] = close
         tokenized = build_tokenized_rows(
             self._instruments, binance=binance, hyperliquid=hyperliquid,
             closes=closes, usdkrw=usdkrw,
@@ -1156,6 +1222,7 @@ __all__ = [
     "fetch_binance_marks",
     "fetch_hyperliquid_marks",
     "fetch_kis_night_futures",
+    "fetch_kis_regular_close",
     "near_month_futures_code",
     "near_month_futures_contract",
     "night_session_state",

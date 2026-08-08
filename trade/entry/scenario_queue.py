@@ -75,16 +75,10 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.paths import scenario_queue_path
 from trade.shared.utils.atomic_json import read_json, write_json
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import is_expired
 from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
-
-try:
-    import fcntl  # POSIX cross-process file lock (crypto scenario_queue / pullback_queue 패턴)
-
-    _HAS_FCNTL = True
-except ImportError:  # pragma: no cover - non-POSIX
-    _HAS_FCNTL = False
 
 log = get_logger(__name__)
 
@@ -720,36 +714,36 @@ class ScenarioQueueStore:
     # ── locking ────────────────────────────────────────────────────────────────
     @contextmanager
     def _guard(self):
-        """cross-process fcntl 락 — 러너(enqueue)·워처(advance) 동시 실행 lost-update 차단.
+        """cross-platform process lock — 러너(enqueue)·워처(advance) 동시 실행 lost-update 차단.
 
         os.open fd 방식(trade/shared/kis/auth.py 동형) — 잠금 불가 경로면 uncoordinated 로 degrade
         (전역 RLock 은 항상 프로세스-내 직렬화 보장)."""
         with self._lock:
-            fd: int | None = None
-            if _HAS_FCNTL:
-                try:
-                    self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-                    fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-                    fcntl.flock(fd, fcntl.LOCK_EX)
-                except OSError as exc:
-                    if fd is not None:
-                        with contextlib.suppress(OSError):
-                            os.close(fd)
-                    fd = None  # degrade to in-process lock only
-                    if not self._lock_degraded_warned:
-                        log.warning(
-                            "scenario_queue_flock_degraded",
-                            extra={"lock_path": str(self.lock_path), "error": str(exc)[:200]},
-                        )
-                        self._lock_degraded_warned = True
+            lock_file = None
+            try:
+                self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+                lock_file = self.lock_path.open("a+", encoding="utf-8")
+                if not try_lock_exclusive(lock_file, nonblocking=False):
+                    raise OSError("scenario queue lock not acquired")
+            except OSError as exc:
+                if lock_file is not None:
+                    with contextlib.suppress(OSError):
+                        lock_file.close()
+                lock_file = None  # degrade to in-process lock only
+                if not self._lock_degraded_warned:
+                    log.warning(
+                        "scenario_queue_lock_degraded",
+                        extra={"lock_path": str(self.lock_path), "error": str(exc)[:200]},
+                    )
+                    self._lock_degraded_warned = True
             try:
                 yield
             finally:
-                if fd is not None:
+                if lock_file is not None:
                     with contextlib.suppress(OSError):
-                        fcntl.flock(fd, fcntl.LOCK_UN)
+                        unlock(lock_file)
                     with contextlib.suppress(OSError):
-                        os.close(fd)
+                        lock_file.close()
 
     # ── persistence (per-record isolation / whole-file fail-loud) ───────────────
     def _read(self) -> _StoreData:

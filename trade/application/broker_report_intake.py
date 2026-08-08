@@ -74,6 +74,7 @@ from trade.shared.utils.atomic_json import (
     read_json_or_none,
     write_json,
 )
+from trade.shared.utils.process_probe import run_without_console
 from trade.shared.utils.text_hygiene import injection_reason  # 오염 검출 SSOT(전 경로 공용)
 from trade.shared.utils.time_utils import utc_now_iso
 
@@ -124,7 +125,7 @@ def extract_pdf_text(path: str | Path) -> ExtractedText:
             "PDF 텍스트 추출기 없음 — 시스템에 poppler pdftotext 가 설치돼 있지 않습니다.",
         )
     try:
-        proc = subprocess.run(
+        proc = run_without_console(
             [binary, "-layout", "-enc", "UTF-8", str(path), "-"],
             capture_output=True, timeout=_PDFTOTEXT_TIMEOUT_SEC,
         )
@@ -689,9 +690,7 @@ def process_report_file(
         extractor=extracted.extractor,
         summary=summary,
         summary_blank_reason=summary_reason,
-        processed_relpath=str(
-            destination.relative_to(inbox_reports_dir(inbox_dir))
-        ),
+        processed_relpath=destination.relative_to(inbox_reports_dir(inbox_dir)).as_posix(),
         doc_kind=doc_kind.kind,
         doc_kind_reason=doc_kind.reason,
         strategy_proposal_ids=tuple(item.proposal_id for item in proposals),

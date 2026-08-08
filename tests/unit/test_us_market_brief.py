@@ -40,7 +40,7 @@ def test_refresh_fetches_once_per_kst_day(tmp_path, monkeypatch):
     b2 = refresh_us_market_brief("k", tmp_path, now=_NOW)
     assert len(calls) == n_first and b2["kst_date"] == "2026-07-19"
     # 파일 영속 확인
-    disk = json.loads((tmp_path / US_MARKET_BRIEF_FILENAME).read_text())
+    disk = json.loads((tmp_path / US_MARKET_BRIEF_FILENAME).read_text(encoding="utf-8"))
     assert disk["kst_date"] == "2026-07-19"
 
 
@@ -93,6 +93,13 @@ def test_surface_export_us_market_absent_is_honest_blank(tmp_path):
 
 
 # ── DevStatusReader ────────────────────────────────────────────────────────────
+def test_dev_reader_formats_process_elapsed_time_instead_of_epoch() -> None:
+    from dashboard.dev_reader import _format_uptime
+
+    assert _format_uptime(1_000.0, now_epoch=4_661.0) == "01:01:01"
+    assert _format_uptime(1_000.0, now_epoch=91_061.0) == "1-01:01:01"
+
+
 def test_dev_reader_status_and_tail(tmp_path):
     from dashboard.dev_reader import DevStatusReader
     (tmp_path / ".run").mkdir()

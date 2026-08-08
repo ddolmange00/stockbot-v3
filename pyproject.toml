@@ -58,6 +58,19 @@ dev = [
     "ruff>=0.4",
     "mypy>=1.10",
 ]
+# Windows STOCK DESK shell + zoneinfo IANA data (Windows has no system tz db)
+desktop = [
+    "pywebview>=5.0",
+    "tzdata>=2024.1",
+    "Pillow>=10.0",
+    "pyinstaller>=6.0",
+]
+
+# Explicit package discovery — avoid flat-layout collision with logs/aibrain/desktop/…
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["trade*", "us_trade*", "dashboard*", "surface*"]
+exclude = ["tests*", "logs*", "aibrain*", "desktop*", "flow_V2*", "us_flow*", "scripts*", "data*", "docs*"]
 
 # ── Pytest ──────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]

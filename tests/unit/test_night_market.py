@@ -548,6 +548,22 @@ def test_provider_snapshot_end_to_end(tmp_path):
     assert snap.fear_greed.available_count == 5
 
 
+def test_provider_fetches_and_caches_missing_regular_closes_off_hours(tmp_path):
+    calls = []
+
+    def regular_close(_client, symbol, _moment):
+        calls.append(symbol)
+        return nm.RegularClose(symbol, 100000.0, "2026-08-07", "kis_daily_history")
+
+    provider = _provider(tmp_path, regular_close_fetch=regular_close)
+    first = provider.snapshot(now=_SUNDAY_KST.astimezone(UTC))
+    second = provider.snapshot(now=_SUNDAY_KST.astimezone(UTC))
+
+    assert all(row.status == nm.STATUS_OK for row in first.tokenized)
+    assert all(row.status == nm.STATUS_OK for row in second.tokenized)
+    assert calls == ["005930", "000660", "005380"]
+
+
 def test_provider_isolates_each_axis_failure(tmp_path):
     """한 축이 터져도 나머지 축은 산다 — 야간 카드가 통째로 비지 않는다."""
     _write_chart(tmp_path, "005930", date="2026-07-31", close=262500.0)

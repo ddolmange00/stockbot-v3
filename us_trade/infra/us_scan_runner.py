@@ -19,7 +19,6 @@ Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
 """
 from __future__ import annotations
 
-import fcntl
 import logging
 import os
 import sys
@@ -28,6 +27,7 @@ from pathlib import Path
 
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from trade.shared.utils.file_lock import try_lock_exclusive
 from trade.shared.utils.time_utils import market_trading_date
 
 from us_trade.observe.providers.nasdaq_universe import (
@@ -98,9 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     state_root = Path(settings.get("US_DATA_STATE_DIR", US_DATA_STATE_DIR) or US_DATA_STATE_DIR)
     state_root.mkdir(parents=True, exist_ok=True)
     lock_handle = (state_root / ".us_scan.lock").open("a+")
-    try:
-        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    if not try_lock_exclusive(lock_handle, nonblocking=True):
+        lock_handle.close()
         print("[us-scan] another scan is already running — skip duplicate")
         return 0
     output_dir = observe_root / "candidates"

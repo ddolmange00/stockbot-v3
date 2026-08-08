@@ -22,7 +22,7 @@ _SPEC.loader.exec_module(_MOD)
 
 def _write(tmp_path: Path, body: str) -> str:
     p = tmp_path / "probe.env"
-    p.write_text(body)
+    p.write_text(body, encoding="utf-8")
     return str(p)
 
 
@@ -55,7 +55,10 @@ def test_값_안의_KEY_문자열은_거짓양성이_아니다(tmp_path):
 
 
 def test_주석과_빈줄은_무시한다(tmp_path):
-    env = _write(tmp_path, "# KOSDAQ_INDEX_ISCD=1001 은 예시 주석\n\nKIS_ENV=paper\n")
+    env = _write(
+        tmp_path,
+        "# KOSDAQ_INDEX_ISCD=1001 은 예시 주석 — UTF-8 Windows 감사\n\nKIS_ENV=paper\n",
+    )
 
     assert _MOD.audit(env) == 0
 

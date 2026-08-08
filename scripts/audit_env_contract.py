@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from trade.shared.utils.env_loader import load_env
+from trade.shared.utils.process_probe import configure_utf8_stdio
 
 # 줄머리 키 = 실제로 파서가 잡아야 하는 선언. 줄 중간 키 = 앞 값에 먹혔거나 URL 쿼리스트링
 # 같은 값의 일부일 수 있으므로 **구분해서** 판정한다(구분 없이 세면 거짓 양성이 섞인다).
@@ -40,7 +41,7 @@ def audit(env_path: str) -> int:
     declared: list[tuple[str, int]] = []      # 줄머리 선언 = 파싱돼야 마땅한 것
     multi: list[tuple[int, str, list[str]]] = []   # (행, 줄머리키, 뒤에 먹힌 키들)
 
-    for lineno, raw in enumerate(path.read_text().splitlines(), 1):
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -88,6 +89,7 @@ def audit(env_path: str) -> int:
 
 
 def main() -> int:
+    configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="env 선언 키가 실제로 파싱되는지 감사(값 미출력)")
     ap.add_argument("--env-file", default="env/trade.env")
     return audit(ap.parse_args().env_file)
