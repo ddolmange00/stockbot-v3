@@ -267,6 +267,15 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
   customs·ecos 모듈 음소거 수리(클래스 전수 스캔·dart는 기존 보유). **owner: data.go.kr 키 재발급 권고**
   (노출 키 폐기 — 재발급 후 env 교체만, 코드 무변경). 잠재(§3-J): 윤년 2월 슬롯 토큰(01~29 vs 01~28)
   불일치 시 그 구간 YoY만 정직하게 빔 — 2028-02 실확인.
+- [x] **RD-8.15 장전 LLM 트레이더 제안 계층 + US Desk 운용 표면 (2026-08-09)**:
+  예약 PREMARKET 스캔 성공 뒤 최신 surface를 고정해 로컬 LLM이 카탈로그에 이미 존재하는 exact
+  `scenario_id/symbol/strategy_id/playbook`만 선별하고, 진입대·손절·목표·유효기한·evidence revision을
+  `premarket_trader_plan.v1`에 각인한다. 산출 권한은 `PROPOSAL_ONLY`, `eligible_for_live=false`,
+  `order_calls=0`; 스캔 완료 마커를 먼저 기록하므로 LLM 실패가 스캔 성공이나 결정론적 매매 루프를
+  취소하지 않는다. US 관심종목은 `data/us/state`, US 연구 포트폴리오는 USD 전용
+  `data/us/ledger/portfolio_targets.json`과 단일-writer job으로 분리했고, exact US CompanyAnalysis
+  revision 없이는 편입·증액을 거부한다. Desk 검색/분석에서 US 관심·편입·재목표·제거와 USD 목표가를
+  조작할 수 있다. **미장 실주문 자동 편입은 미구현/잠금**이며 U5/U6 게이트를 우회하지 않는다.
 
 ### KP — 포트폴리오 운용 트랙 (대표님 방향 확정 2026-08-02 · 봇 이름 확정 대기)
 

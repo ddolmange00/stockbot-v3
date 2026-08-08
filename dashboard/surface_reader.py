@@ -451,10 +451,18 @@ def _data_freshness(raw: dict[str, Any], *, now: datetime | None = None) -> dict
 class SurfaceReader:
     """표면 스냅샷을 read-only 로 읽어 섹션별 투영. 부재/손상 → honest offline/broken(무raise·무날조)."""
 
-    def __init__(self, snapshot_path: str | Path, name_resolver: Any = None) -> None:
+    def __init__(
+        self,
+        snapshot_path: str | Path,
+        name_resolver: Any = None,
+        us_watchlist_path: str | Path | None = None,
+    ) -> None:
         self._path = Path(snapshot_path)
         # name_resolver: 코드→한글명(TickerNameResolver). None 이면 미해결(테스트=네트워크 회피, name=코드).
         self._names = name_resolver
+        self._us_watchlist_path = (
+            Path(us_watchlist_path) if us_watchlist_path is not None else None
+        )
 
     def state(self) -> dict[str, Any]:
         """표면 스냅샷 전체(섹션별 name 조인). 부재=offline·손상/구스키마=broken."""
@@ -482,8 +490,51 @@ class SurfaceReader:
         # 표시 권위인 4단 판정을 함께 싣는다(모듈 도크스트링 · KP-4.5⑥).
         raw["data_status"] = "live"
         raw["data_freshness"] = _data_freshness(raw)
+        self._merge_us_watchlist(raw)
         self._enrich_names(raw)
         return raw
+
+    def _merge_us_watchlist(self, snap: dict[str, Any]) -> None:
+        """Merge the separately partitioned US curation ledger into the Desk projection only.
+
+        The KR scanner continues to consume only its KR store.  Market identity is added at this
+        read-only seam so an identical ticker string can never be mistaken for a KR membership.
+        """
+        path = self._us_watchlist_path
+        if path is None:
+            return
+        section = snap.get("watchlist")
+        if not isinstance(section, dict):
+            return
+        try:
+            doc = read_json_or_none(path)
+        except (OSError, ValueError) as exc:
+            section["us_error"] = f"US watchlist unreadable: {exc}"[:300]
+            return
+        if doc is None:
+            section["us_blank_reason"] = "US 관심종목 0건(정상)."
+            return
+        if not isinstance(doc, dict) or doc.get("version") != 1:
+            section["us_error"] = "US watchlist schema mismatch"
+            return
+        records = doc.get("records")
+        if not isinstance(records, dict):
+            section["us_error"] = "US watchlist records are not an object"
+            return
+        rows = section.get("rows")
+        if not isinstance(rows, list):
+            rows = []
+            section["rows"] = rows
+        for symbol, record in records.items():
+            if not isinstance(symbol, str) or not isinstance(record, dict):
+                section["us_error"] = "US watchlist contains an invalid record"
+                return
+            row = dict(record)
+            row["symbol"] = symbol
+            row["market"] = "US"
+            rows.append(row)
+        section["count"] = len(rows)
+        section["us_blank_reason"] = None if records else "US 관심종목 0건(정상)."
 
     # ── 섹션 접근자(app.py 라우트가 호출) ─────────────────────────────────────────
     def section(self, key: str) -> dict[str, Any]:

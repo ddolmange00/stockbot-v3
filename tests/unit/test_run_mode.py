@@ -7,6 +7,7 @@ branch of the boot guard and the mode-stamped run_id round-trip.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from trade.infra.runtime.run_mode import (
@@ -90,7 +91,7 @@ def test_secure_fresh_creates_sentinels(tmp_path):
     for d in (part.state_dir, part.log_dir):
         sentinel = d / SENTINEL_NAME
         assert sentinel.exists()
-        assert json.loads(sentinel.read_text())["mode"] == "paper"
+        assert json.loads(sentinel.read_text(encoding="utf-8"))["mode"] == "paper"
 
 
 def test_secure_idempotent_matching_mode(tmp_path):
@@ -151,6 +152,7 @@ def test_secure_sentinel_missing_mode_field(tmp_path):
         ModePartitionGuard.secure(part, now_iso=NOW)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX symlink creation")
 def test_secure_symlinked_partition_dir_refused(tmp_path):
     # A symlinked partition dir could redirect one mode into another's tree.
     real = tmp_path / "elsewhere_paper"
@@ -162,6 +164,7 @@ def test_secure_symlinked_partition_dir_refused(tmp_path):
         ModePartitionGuard.secure(part, now_iso=NOW)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX symlink creation")
 def test_secure_symlinked_sentinel_refused(tmp_path):
     part = _partition(tmp_path, RunMode.PAPER)
     part.state_dir.mkdir(parents=True)

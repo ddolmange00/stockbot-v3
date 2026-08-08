@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 from trade.application.desk_trader_advisor import (
+    build_premarket_trader_plan,
     build_trader_fact_sheet,
+    generate_premarket_trader_plan,
     generate_trader_advice,
     validate_trader_advice,
 )
@@ -112,6 +114,38 @@ def test_valid_advice_is_cached_by_complete_fact_sheet(tmp_path) -> None:
     assert first["execution_authority"] == "ADVISORY_ONLY"
     assert first["order_calls"] == 0
     assert second["source_fingerprint"] == first["source_fingerprint"]
+
+
+def test_premarket_plan_pins_exact_coordinates_and_remains_ineligible_for_live(tmp_path) -> None:
+    snapshot = _snapshot(_scenario(evidence_revisions={"candidate": "cand-r1"}))
+    advice = {
+        **_valid_output(),
+        "generated_at_utc": "2026-08-09T01:01:00+00:00",
+        "source_fingerprint": "source-fp",
+        "model": "test-model",
+    }
+
+    plan = build_premarket_trader_plan(snapshot, advice)
+
+    selected = plan["selected_exact_scenarios"][0]
+    assert selected["scenario_id"] == "sc-1"
+    assert selected["entry_band"] == [70000, 71000]
+    assert selected["stop"] == 68000 and selected["target"] == 76000
+    assert selected["evidence_revisions"] == {"candidate": "cand-r1"}
+    assert plan["execution_authority"] == "PROPOSAL_ONLY"
+    assert plan["eligible_for_live"] is False and plan["order_calls"] == 0
+
+
+def test_premarket_plan_is_durable_but_never_creates_an_arm_or_order(tmp_path) -> None:
+    plan, cached = generate_premarket_trader_plan(
+        _snapshot(_scenario()), state_dir=tmp_path, model="test-model",
+        generate_fn=lambda *_: _valid_output(),
+    )
+
+    assert cached is False and plan["selected_exact_scenarios"][0]["scenario_id"] == "sc-1"
+    files = {path.name for path in tmp_path.iterdir()}
+    assert files == {"desk_trader_advice.json", "premarket_trader_plan.json"}
+    assert not list(tmp_path.glob("*arm*"))
 
 
 def test_dashboard_route_is_explicit_post_and_passes_current_surface(tmp_path) -> None:

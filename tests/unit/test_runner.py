@@ -210,6 +210,36 @@ def test_slot_triggers_in_window_and_marks_done(tmp_path):
     assert calls == ["PREMARKET"]
 
 
+def test_successful_premarket_scan_runs_proposal_callback_after_done_marker(tmp_path):
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    callback_observations = []
+    sched = runner._ScanScheduler(
+        settings,
+        stop=threading.Event(),
+        post_premarket=lambda: callback_observations.append(
+            sched._done_marker("premarket", "20260601").exists()
+        ),
+    )
+    sched._run_scan = lambda _mode: None  # type: ignore[method-assign]
+
+    assert sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 0)) is True
+    assert callback_observations == [True]
+
+
+def test_premarket_plan_failure_does_not_erase_successful_scan(tmp_path, caplog):
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    sched = runner._ScanScheduler(
+        settings,
+        stop=threading.Event(),
+        post_premarket=lambda: (_ for _ in ()).throw(RuntimeError("ollama down")),
+    )
+    sched._run_scan = lambda _mode: None  # type: ignore[method-assign]
+
+    assert sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 0)) is True
+    assert sched._done_marker("premarket", "20260601").exists()
+    assert any(record.msg == "premarket_trader_plan_failed" for record in caplog.records)
+
+
 def test_slot_not_yet_due_before_start(tmp_path):
     sched, calls = _scheduler(tmp_path)
     assert sched._maybe_scan("orb0906", "INTRADAY", 906, 1000, _at(9, 0)) is False

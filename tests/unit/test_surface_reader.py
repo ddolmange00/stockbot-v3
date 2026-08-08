@@ -92,6 +92,29 @@ def test_live_passthrough(tmp_path):
     assert snap["scenarios"]["watching"][0]["symbol"] == "000660"
 
 
+def test_us_watchlist_is_merged_with_explicit_market_identity(tmp_path):
+    snapshot = tmp_path / "surface.json"
+    us_watchlist = tmp_path / "us" / "state" / "watchlist.json"
+    write_json(snapshot, _doc())
+    write_json(us_watchlist, {
+        "version": 1,
+        "records": {
+            "TSLA": {
+                "symbol": "TSLA", "registered_at": "2026-08-09",
+                "registration_source": "manual", "registration_reason": "desk",
+                "last_seen": "2026-08-09", "active": True,
+            },
+        },
+    })
+
+    snap = SurfaceReader(snapshot, us_watchlist_path=us_watchlist).state()
+
+    assert [(row["symbol"], row.get("market", "KR")) for row in snap["watchlist"]["rows"]] == [
+        ("005930", "KR"), ("TSLA", "US"),
+    ]
+    assert snap["watchlist"]["count"] == 2
+
+
 def test_section_accessor(tmp_path):
     p = tmp_path / "s.json"
     write_json(p, _doc())

@@ -311,7 +311,7 @@ def _settings(tmp_path):
 
 
 def _runtime(tmp_path, price_holder):
-    bal = json.loads((_FIX / "inquire_balance_with_holding.json").read_text())
+    bal = json.loads((_FIX / "inquire_balance_with_holding.json").read_text(encoding="utf-8"))
 
     def handler(req: httpx.Request) -> httpx.Response:
         p = req.url.path
@@ -336,7 +336,7 @@ def _events(log_dir: Path) -> list[dict]:
     # D4: ShadowBook 가 now(KST)로 날짜파티션 회전 → span-glob 으로 전 파티션 읽기.
     out: list[dict] = []
     for path in trade_event_partition_paths(log_dir):
-        out += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     return out
 
 
@@ -751,7 +751,7 @@ def test_drain_operator_exits_uses_fresh_snapshot(tmp_path):
     _drain_operator_exits(req_dir, book, SimpleNamespace(feed=_FreshFeed()), _NOW)
     assert not _has_pos(book, "000660")           # 집행됨(마커 소비)
     assert list(req_dir.glob("*.json")) == []
-    evs = [ln for p in tmp_path.glob("trade_events*.jsonl") for ln in p.read_text().splitlines()]
+    evs = [ln for p in tmp_path.glob("trade_events*.jsonl") for ln in p.read_text(encoding="utf-8").splitlines()]
     fills = [_json.loads(ln) for ln in evs if '"FILL"' in ln]
     exit_fill = [f for f in fills if f["payload"].get("side") == "LONG" and f["ts"]][-1]
     # 체결가 = 신선 폴가(76000) 기반(슬리피지 차감 가능) — 낡은 last_seen(72000) 아님.

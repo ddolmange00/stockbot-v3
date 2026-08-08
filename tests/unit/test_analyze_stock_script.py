@@ -161,7 +161,7 @@ def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_netw
         "https://opendart.fss.or.kr/api/corpCode.xml",
         "https://opendart.fss.or.kr/api/document.xml",
     ]
-    surface = json.loads(Path(receipt["surface_snapshot"]).read_text())
+    surface = json.loads(Path(receipt["surface_snapshot"]).read_text(encoding="utf-8"))
     assert surface["company_analysis"]["items"][0]["symbol"] == "005930"
     assert surface["company_analysis"]["items"][0]["full"]["identity"]["sector"] == "전기·전자"
     supply = surface["company_analysis"]["items"][0]["full"]["supply_snapshot"]
@@ -334,7 +334,7 @@ def test_run_job_once_uses_same_producer_and_closes_receipt(tmp_path) -> None:
     assert result.analysis_id
     assert result.evidence_set_id
     assert AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id) == result
-    surface = json.loads(Path(result.surface_snapshot or "").read_text())
+    surface = json.loads(Path(result.surface_snapshot or "").read_text(encoding="utf-8"))
     assert surface["analysis_jobs"]["items"][0]["status"] == "SUCCEEDED"
 
 
@@ -373,7 +373,7 @@ def test_run_job_once_persists_redacted_failure_before_reraising(tmp_path) -> No
     assert failed is not None
     assert failed.status is AnalyzeSymbolJobStatus.FAILED
     assert "super-secret" not in (failed.detail or "")
-    surface = json.loads((tmp_path / "observe" / "surface_snapshot.json").read_text())
+    surface = json.loads((tmp_path / "observe" / "surface_snapshot.json").read_text(encoding="utf-8"))
     assert surface["analysis_jobs"]["items"][0]["status"] == "FAILED"
 
 

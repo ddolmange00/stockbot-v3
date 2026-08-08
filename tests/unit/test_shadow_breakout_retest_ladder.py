@@ -372,7 +372,7 @@ def _settings(tmp_path):
 
 
 def _runtime(tmp_path):
-    bal = json.loads((_FIX / "inquire_balance_with_holding.json").read_text())
+    bal = json.loads((_FIX / "inquire_balance_with_holding.json").read_text(encoding="utf-8"))
 
     def handler(req: httpx.Request) -> httpx.Response:
         p = req.url.path

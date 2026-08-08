@@ -137,7 +137,7 @@ class TestWriteCandidateFile:
             candidate_evidence_by_symbol={"005930": candidate_evidence},
         )
 
-        parsed = parse_candidate_file(json.loads(result.path.read_text()))
+        parsed = parse_candidate_file(json.loads(result.path.read_text(encoding="utf-8")))
         assert parsed.scan_run_evidence == scan_evidence
         assert parsed.candidates[0].candidate_evidence == candidate_evidence
         match_set = parsed.candidates[0].scenario_match_set
@@ -159,7 +159,7 @@ class TestWriteCandidateFile:
         path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         candidate_file = parse_candidate_file(raw)  # must not raise
         assert candidate_file.schema_version == "candidate.v1"
         assert len(candidate_file.candidates) == 2
@@ -169,7 +169,7 @@ class TestWriteCandidateFile:
         path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path, top_n=5
         )
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert len(raw["candidates"]) == 5
 
     def test_rank_preserved(self, tmp_path):
@@ -177,7 +177,7 @@ class TestWriteCandidateFile:
         path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert raw["candidates"][0]["symbol"] == "005930"
         assert raw["candidates"][0]["rank"] == 1
         assert raw["candidates"][1]["rank"] == 2
@@ -194,7 +194,7 @@ class TestWriteCandidateFile:
         path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", dq, tmp_path
         )
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert raw["data_quality"]["status"] == "WARN"
         assert "TEST" in raw["data_quality"]["stale_symbols"]
 
@@ -203,7 +203,7 @@ class TestWriteCandidateFile:
         path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         forbidden = {"action", "buy", "sell", "order_side", "trade_eligible"}
         for field in forbidden:
             assert field not in raw
@@ -221,7 +221,7 @@ class TestWriteCandidateFile:
         path = _write_path(
             [], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert raw["candidates"] == []
 
 
@@ -231,7 +231,7 @@ class TestProvenanceStamp:
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
             _DQ_OK, tmp_path, run_id="trace999",
         )
-        cf = parse_candidate_file(json.loads(path.read_text()))
+        cf = parse_candidate_file(json.loads(path.read_text(encoding="utf-8")))
         assert cf.provenance is not None
         assert cf.provenance.run_id == "trace999"
         assert cf.provenance.generator == "trade.infra.scan_runner"
@@ -241,7 +241,7 @@ class TestProvenanceStamp:
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
             _DQ_OK, tmp_path,
         )
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert "provenance" in raw
         # auto-generated short run_id (uuid4 hex[:12])
         assert len(raw["provenance"]["run_id"]) == 12
@@ -252,7 +252,7 @@ class TestProvenanceStamp:
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
             _DQ_OK, tmp_path, run_id="t1",
         )
-        prov = json.loads(path.read_text())["provenance"]
+        prov = json.loads(path.read_text(encoding="utf-8"))["provenance"]
         forbidden = {"action", "buy", "sell", "order_side", "trade_eligible"}
         assert forbidden.isdisjoint(prov.keys())
 
@@ -264,7 +264,7 @@ class TestProvenanceStamp:
             _DQ_OK, tmp_path, scan_profile="nxt_after",
         )
         assert path.name == "KR_CLOSE_2026-05-29.json"  # filename unchanged (scan_mode)
-        cf = parse_candidate_file(json.loads(path.read_text()))
+        cf = parse_candidate_file(json.loads(path.read_text(encoding="utf-8")))
         assert cf.scan_profile == "nxt_after"  # but profile identity is in the file
 
     def test_scan_profile_omitted_when_none(self, tmp_path):
@@ -272,7 +272,7 @@ class TestProvenanceStamp:
         path = _write_path(
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path,
         )
-        assert "scan_profile" not in json.loads(path.read_text())
+        assert "scan_profile" not in json.loads(path.read_text(encoding="utf-8"))
 
 
 class TestWhitelistQuarantine:
@@ -283,7 +283,7 @@ class TestWhitelistQuarantine:
         bad = _make_ranked("BAD", 2)
         bad.allowed_playbooks = ["NOT_A_REAL_PLAYBOOK"]  # 화이트리스트 위반
         write_candidate_file([good, bad], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text(encoding="utf-8"))
         symbols = {c["symbol"] for c in data["candidates"]}
         assert "GOOD" in symbols
         assert "BAD" not in symbols  # 조용한 drop 아닌 quarantine
@@ -293,7 +293,7 @@ class TestWhitelistQuarantine:
         bad = _make_ranked("BAD", 2)
         bad.risk_flags = ["made_up_flag"]  # risk control 침묵 약화 방지 → 후보 제외
         write_candidate_file([good, bad], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text(encoding="utf-8"))
         assert {c["symbol"] for c in data["candidates"]} == {"GOOD"}
 
     def test_quarantine_fills_top_n_from_next_ranked(self, tmp_path):
@@ -302,7 +302,7 @@ class TestWhitelistQuarantine:
         r2.activation_conditions = ["bogus_condition"]  # quarantine
         r3 = _make_ranked("R3", 3)
         write_candidate_file([r1, r2, r3], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2)
-        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text(encoding="utf-8"))
         # top_n=2: R2 quarantine → R1,R3로 채움
         assert {c["symbol"] for c in data["candidates"]} == {"R1", "R3"}
 
@@ -312,7 +312,7 @@ class TestWhitelistQuarantine:
         r.activation_conditions = ["level_respect", "rvol_confirm"]
         r.risk_flags = ["low_liquidity"]
         write_candidate_file([r], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text(encoding="utf-8"))
         c = data["candidates"][0]
         assert c["allowed_playbooks"] == ["SWING_BREAKOUT"]
         assert set(c["activation_required"]) == {"level_respect", "rvol_confirm"}
@@ -324,7 +324,7 @@ class TestS5EntryStrategyAlignment:
 
     def _entry_strategy(self, tmp_path, r) -> str | None:
         write_candidate_file([r], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text(encoding="utf-8"))
         return data["candidates"][0].get("entry_strategy")
 
     def test_screener_primary_realigned_to_underlay_playbook(self, tmp_path):
@@ -365,7 +365,7 @@ class TestPlaybookLevels:
         ranked.allowed_playbooks = ["SWING_PULLBACK_BUY"]
         ranked.playbook_levels = {"SWING_PULLBACK_BUY": {"support": 74800.0}}
         path = _write_path(ranked := [ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         pl = raw["candidates"][0]["playbook_levels"]["SWING_PULLBACK_BUY"]
         assert pl == {"support": 74800.0}
         # 짝 레벨엔 bar 백필 없음(prior_high/vwap 미주입 = thesis 순수성), flat엔 백필 존재
@@ -383,7 +383,7 @@ class TestPlaybookLevels:
             "SWING_BREAKOUT": {"resistance": 76000.0},
         }
         path = _write_path([ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert list(raw["candidates"][0]["playbook_levels"]) == ["SWING_PULLBACK_BUY"]
 
 
@@ -395,7 +395,7 @@ class TestMarketCapStamping:
     def test_bar_market_cap_stamped_on_item(self, tmp_path):
         ranked = _make_ranked("005930", 1)  # _make_bar default cap = 500조
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        cf = parse_candidate_file(json.loads(path.read_text()))
+        cf = parse_candidate_file(json.loads(path.read_text(encoding="utf-8")))
         assert cf.candidates[0].market_cap_krw == 500_000_000_000_000
 
     def test_invalid_bar_cap_omitted_as_none(self, tmp_path):
@@ -403,7 +403,7 @@ class TestMarketCapStamping:
         ranked = _make_ranked("005930", 1)
         ranked.scored.classified.scout.bar.market_cap_krw = 0.0
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert "market_cap_krw" not in raw["candidates"][0]
         assert parse_candidate_file(raw).candidates[0].market_cap_krw is None
 
@@ -411,7 +411,7 @@ class TestMarketCapStamping:
         # DASH-2b: 스캔 순간 bar의 close/volume이 후보에 포착 사실값으로 스탬프된다.
         ranked = _make_ranked("005930", 1)  # _make_bar default close=75500, volume=2_000_000
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        item = parse_candidate_file(json.loads(path.read_text(encoding="utf-8"))).candidates[0]
         assert item.capture_price == 75500.0
         assert item.capture_volume == 2_000_000
 
@@ -420,14 +420,14 @@ class TestMarketCapStamping:
         ranked = _make_ranked("035720", 1)
         ranked.scored.classified.scout.bar.board = "KOSDAQ"
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        item = parse_candidate_file(json.loads(path.read_text(encoding="utf-8"))).candidates[0]
         assert item.board == "KOSDAQ"
 
     def test_board_absent_omitted_byte_identical(self, tmp_path):
         # board 미상(테스트 bar 기본 = None)은 파일에서 omit(구파일 byte-동일).
         ranked = _make_ranked("005930", 1)  # _make_bar default board=None
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert "board" not in raw["candidates"][0]
         assert parse_candidate_file(raw).candidates[0].board is None
 
@@ -436,7 +436,7 @@ class TestMarketCapStamping:
         ranked = _make_ranked("005930", 1)
         ranked.scored.classified.scout.bar.board = "NASDAQ"
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text(encoding="utf-8"))
         assert "board" not in raw["candidates"][0]
         assert parse_candidate_file(raw).candidates[0].board is None
 
@@ -463,7 +463,7 @@ class TestConfluenceZonePropagation:
     def test_both_zones_survive_to_file(self, tmp_path):
         ranked = self._ranked_with_zones("005930")
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        kl = parse_candidate_file(json.loads(path.read_text())).candidates[0].key_levels
+        kl = parse_candidate_file(json.loads(path.read_text(encoding="utf-8"))).candidates[0].key_levels
         assert (kl.support_zone_lo, kl.support_zone_hi, kl.support_zone_count) == (74000.0, 74600.0, 2)
         assert (kl.resistance_zone_lo, kl.resistance_zone_hi, kl.resistance_zone_count) == (
             76200.0, 76900.0, 3)
@@ -476,7 +476,7 @@ class TestConfluenceZonePropagation:
         # zone 미stamp 후보(기본 _make_ranked) → 파일 key_levels에 zone 키 미출현(byte-동일).
         ranked = _make_ranked("005930", 1)
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        kl = json.loads(path.read_text())["candidates"][0]["key_levels"]
+        kl = json.loads(path.read_text(encoding="utf-8"))["candidates"][0]["key_levels"]
         assert "support_zone_lo" not in kl
         assert "resistance_zone_lo" not in kl
         assert "supply_zone_lo" not in kl
@@ -503,7 +503,7 @@ class TestMultiTfLevelPropagation:
         base = _make_ranked("005930", 1)
         ranked = dataclasses.replace(base, key_levels={"support": 74500.0, **self._MTF})
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        kl = parse_candidate_file(json.loads(path.read_text())).candidates[0].key_levels
+        kl = parse_candidate_file(json.loads(path.read_text(encoding="utf-8"))).candidates[0].key_levels
         assert (kl.weekly_support, kl.weekly_resistance) == (71000.0, 79000.0)
         assert (kl.ma_support, kl.ma_resistance) == (74800.0, 76100.0)
         assert (kl.fib_support, kl.fib_resistance) == (74200.0, 77500.0)
@@ -513,7 +513,7 @@ class TestMultiTfLevelPropagation:
     def test_no_namespaced_keys_when_absent(self, tmp_path):
         ranked = _make_ranked("005930", 1)
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        kl = json.loads(path.read_text())["candidates"][0]["key_levels"]
+        kl = json.loads(path.read_text(encoding="utf-8"))["candidates"][0]["key_levels"]
         for key in self._MTF:
             assert key not in kl
 
@@ -529,7 +529,7 @@ class TestWriteResultCount:
             ranked, "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
         )
         assert result.written_count == 2
-        data = json.loads(result.path.read_text())
+        data = json.loads(result.path.read_text(encoding="utf-8"))
         assert len(data["candidates"]) == result.written_count
 
     def test_written_count_lt_estimate_on_quarantine_thin_ranked(self, tmp_path):
@@ -542,7 +542,7 @@ class TestWriteResultCount:
         )
         assert result.written_count == 1
         assert result.written_count < min(2, 2)  # pre-write accepted 추정보다 적음
-        data = json.loads(result.path.read_text())
+        data = json.loads(result.path.read_text(encoding="utf-8"))
         assert len(data["candidates"]) == result.written_count  # 계약: count==파일 후보 수
         assert {c["symbol"] for c in data["candidates"]} == {"R1"}
 
@@ -557,7 +557,7 @@ class TestWriteResultCount:
             [r1, r2, r3], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
         )
         assert result.written_symbols == ("R1", "R3")   # 위치 [:2]=(R1,R2) 아님
-        data = json.loads(result.path.read_text())
+        data = json.loads(result.path.read_text(encoding="utf-8"))
         assert tuple(c["symbol"] for c in data["candidates"]) == result.written_symbols
 
 
@@ -586,7 +586,7 @@ class TestWatchlistSeedRidesOutsideTopN:
         result = write_candidate_file(
             [*universe, *seed], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
         )
-        data = json.loads(result.path.read_text())
+        data = json.loads(result.path.read_text(encoding="utf-8"))
         syms = {c["symbol"] for c in data["candidates"]}
         assert syms == {"U0", "U1", "SEED0"}          # seed 포함 3건(top_n=2 밖 가산)
         assert result.written_count == 3
@@ -598,7 +598,7 @@ class TestWatchlistSeedRidesOutsideTopN:
         result = write_candidate_file(
             [*universe, *seed], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
         )
-        data = json.loads(result.path.read_text())
+        data = json.loads(result.path.read_text(encoding="utf-8"))
         syms = {c["symbol"] for c in data["candidates"]}
         assert syms == {"U0", "U1", "SEED0"}          # U2 절단(universe top_n=2), seed 잔존
 
@@ -634,7 +634,7 @@ class TestStructuralScenarioAndLadder:
     def test_generic_scenario_filled_for_playbookless_candidate(self, tmp_path):
         ranked = self._ranked_with_supports("005930")
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        item = parse_candidate_file(json.loads(path.read_text(encoding="utf-8"))).candidates[0]
         assert item.allowed_playbooks == ()            # playbook 없음(진입 격리 대상)
         assert item.scenario_basis == "structure_generic"
         assert item.scenario_entry is not None and item.scenario_entry <= 75500.0
@@ -647,7 +647,7 @@ class TestStructuralScenarioAndLadder:
 
         ranked = self._ranked_with_supports("005930")
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        item = parse_candidate_file(json.loads(path.read_text(encoding="utf-8"))).candidates[0]
         assert item.ladder_leg1 is not None and item.ladder_leg2 is not None
         assert item.ladder_leg1 > item.ladder_leg2  # strict 내림차순(place_dynamic_ladder 불변식)
         # 동일 입력으로 트레이더 순수함수 직접 호출 → 동일 좌표(anchor = scenario_entry).
@@ -670,7 +670,7 @@ class TestStructuralScenarioAndLadder:
         generic 경로가 백필된 레벨까지 정확히 소비함을 실증(멀티TF 병합 SSOT)."""
         ranked = _make_ranked("005930", 1)  # key_levels={"support": 74500.0}
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        item = parse_candidate_file(json.loads(path.read_text(encoding="utf-8"))).candidates[0]
         assert item.scenario_basis == "structure_generic"
         assert item.scenario_entry is not None and item.scenario_entry <= 75500.0
         assert item.scenario_target is not None and item.scenario_target > item.scenario_entry
@@ -699,7 +699,7 @@ class TestStructuralScenarioAndLadder:
         scored = dataclasses.replace(base.scored, classified=classified)
         ranked = dataclasses.replace(base, scored=scored, key_levels={"support": 75000.0})
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
-        raw = json.loads(path.read_text())["candidates"][0]
+        raw = json.loads(path.read_text(encoding="utf-8"))["candidates"][0]
         assert "ladder_leg1" not in raw
         assert "ladder_leg2" not in raw and "ladder_leg_source" not in raw
 

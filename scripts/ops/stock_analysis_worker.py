@@ -96,6 +96,8 @@ from trade.shared.contracts.candidate_schema import (  # noqa: E402
 from trade.shared.contracts.core_book import load_core_book  # noqa: E402
 from trade.shared.contracts.portfolio_ledger import load_target_set  # noqa: E402
 from trade.shared.paths import (  # noqa: E402
+    DATA_LEDGER_DIR,
+    DATA_STATE_DIR,
     candidates_dir,
     kis_sector_master_cache_path,
     kis_sector_names_cache_path,
@@ -145,8 +147,13 @@ from us_trade.observe.us_market_clock import (  # noqa: E402
     us_phase,
 )
 from us_trade.paths import (  # noqa: E402
+    US_DATA_LEDGER_DIR,
     US_DATA_OBSERVE_DIR,
     US_DATA_STATE_DIR,
+)
+from us_trade.strategy.us_portfolio import (  # noqa: E402
+    UsPortfolioJobStatus,
+    drain_us_portfolio_jobs,
 )
 
 _IDLE_SLEEP_S = 1.5      # PENDING 없을 때 폴링 간격
@@ -232,6 +239,23 @@ def worker_dirs() -> tuple[Path, Path, Path]:
     )
 
 
+def worker_us_dirs() -> tuple[Path, Path, Path]:
+    """(US state, shared analysis observe, US ledger) with the Desk's exact overrides."""
+    settings = _settings()
+    kr_state, observe, kr_ledger = worker_dirs()
+    state = Path(
+        settings.get("US_DASHBOARD_STATE_DIR", US_DATA_STATE_DIR) or US_DATA_STATE_DIR
+    )
+    ledger = Path(
+        settings.get("US_DASHBOARD_LEDGER_DIR", US_DATA_LEDGER_DIR) or US_DATA_LEDGER_DIR
+    )
+    if kr_state != Path(DATA_STATE_DIR) and state == Path(US_DATA_STATE_DIR):
+        state = kr_state.parent / "us" / "state"
+    if kr_ledger != Path(DATA_LEDGER_DIR) and ledger == Path(US_DATA_LEDGER_DIR):
+        ledger = kr_ledger.parent / "us" / "ledger"
+    return state, observe, ledger
+
+
 def acquire_single_writer_lock() -> IO[str] | None:
     """목표 원장 단일 writer 배타 락. 획득하면 파일 핸들(프로세스 수명 유지) · 실패면 None.
 
@@ -258,9 +282,13 @@ def acquire_single_writer_lock() -> IO[str] | None:
 
 
 def _drain_watchlist() -> int:
-    """desk 의 관심종목 추가/삭제 요청 마커를 적용(keyless). 적용 건수 반환. 실패는 삼켜 워커 유지."""
+    """KR/US 관심종목 요청을 시장별 격리 원장에 적용. 실패는 삼켜 워커를 유지한다."""
     try:
-        return consume_watchlist_requests()  # DATA_STATE_DIR 기본
+        kr_state, _observe_dir, _ledger_dir = worker_dirs()
+        us_state, _us_observe_dir, _us_ledger_dir = worker_us_dirs()
+        kr_count = consume_watchlist_requests(kr_state)
+        us_count = consume_watchlist_requests(us_state, market="US")
+        return kr_count + us_count
     except Exception as exc:  # 스토어 손상 등 — 다음 tick 재시도
         print(f"watchlist drain error: {exc!r}", file=sys.stderr)
         return 0
@@ -275,14 +303,22 @@ def _drain_portfolio_admissions() -> int:
     직독한다(표면 export 경유 아님).
     """
     state_dir, observe_dir, ledger_dir = worker_dirs()
+    us_state_dir, us_observe_dir, us_ledger_dir = worker_us_dirs()
     try:
-        processed = drain_portfolio_admission_jobs(
+        kr_processed = drain_portfolio_admission_jobs(
             state_dir, observe_dir, ledger_dir=ledger_dir,
         )
     except Exception as exc:  # 원장 손상·권한 등 — 다음 tick 재시도
         print(f"portfolio admission drain error: {exc!r}", file=sys.stderr)
-        return 0
-    for job in processed:
+        kr_processed = ()
+    try:
+        us_processed = drain_us_portfolio_jobs(
+            us_state_dir, us_observe_dir, us_ledger_dir,
+        )
+    except Exception as exc:
+        print(f"US portfolio admission drain error: {exc!r}", file=sys.stderr)
+        us_processed = ()
+    for job in kr_processed:
         if job.status is PortfolioAdmissionJobStatus.SUCCEEDED:
             print(
                 f"portfolio {job.kind.value} {job.symbol} applied "
@@ -293,7 +329,18 @@ def _drain_portfolio_admissions() -> int:
                 f"portfolio {job.kind.value} {job.symbol} {job.status.value}: {job.detail}",
                 file=sys.stderr,
             )
-    return len(processed)
+    for job in us_processed:
+        if job.status is UsPortfolioJobStatus.SUCCEEDED:
+            print(
+                f"US portfolio {job.kind.value} {job.symbol} applied "
+                f"(rev {job.applied_revision} · weight {job.target_weight_frac})"
+            )
+        else:
+            print(
+                f"US portfolio {job.kind.value} {job.symbol} {job.status.value}: {job.detail}",
+                file=sys.stderr,
+            )
+    return len(kr_processed) + len(us_processed)
 
 
 def _poll_symbols(state_dir, ledger_dir) -> tuple[list[str], list[str], list[str]]:

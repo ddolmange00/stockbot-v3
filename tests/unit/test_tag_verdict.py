@@ -337,7 +337,7 @@ def test_load_day_breadth_maps_forward_date_to_scan_regime(tmp_path):
     _write_candidates(f1, trading_date="2026-06-04",
                       candidates=[{"symbol": "A", "engine_votes": []}])
     # provenance 에 market_regime 주입(라벨 = caller-sourced 계약).
-    doc = json.loads(f1.read_text())
+    doc = json.loads(f1.read_text(encoding="utf-8"))
     doc["provenance"]["market_regime"] = "HEALTHY"
     f1.write_text(json.dumps(doc))
     f2 = tmp_path / "KR_PREMARKET_2026-06-05.json"

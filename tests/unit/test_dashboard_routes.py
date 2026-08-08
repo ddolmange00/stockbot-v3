@@ -2504,7 +2504,7 @@ class TestDeskSurface:
         assert "target_price_krw" in reader and "invalidation_note" in reader
         submit = _js_function_body(html, "submitAdmission")
         assert "read.error" in submit, "검증 실패에도 요청이 나간다"
-        assert "pfAdmissionBlocker()" in submit, "판독 불가 원장 위에서도 편입이 나간다"
+        assert "pfAdmissionBlocker(code)" in submit, "시장별 판독 불가 원장 위에서도 편입이 나간다"
 
         # ③ 어휘·기본값·상한은 서버가 내려준 값
         assert "exit_action_options" in form, "도달 행동 어휘를 화면이 하드코딩했다"
@@ -2549,7 +2549,7 @@ class TestDeskSurface:
         assert "reason_codes" in fn and "감축 사유를 선택" in fn, "사유 없이 감축 요청이 나간다"
         assert "변경 없는 재목표" in fn, "현재 비중과 같은 값도 요청으로 나간다"
         assert "단일종목 캡" in fn, "캡 초과를 화면이 그대로 보낸다"
-        assert "pfAdmissionBlocker()" in fn, "판독 불가 원장 위에서도 변경 요청이 나간다"
+        assert "pfAdmissionBlocker(symbol)" in fn, "시장별 판독 불가 원장 위에서도 변경 요청이 나간다"
         assert "window.retargetTarget=retargetTarget" in html, "onclick 핸들러가 전역에 없다"
         # 대기 중 요청이 어떤 비중으로 갈지, 그리고 이미 편입된 종목의 대기 요청도 숨기지 않는다.
         assert "j.target_weight_frac" in card, "대기 중 비중 변경의 요청 값이 화면에서 사라진다"
@@ -2584,8 +2584,8 @@ class TestDeskSurface:
         # ② 판독 불가 봉쇄 — MISSING 은 통과시켜야 첫 편입이 가능하다.
         blocker = _js_function_body(html, "pfAdmissionBlocker")
         assert "PRESENT" in blocker and "MISSING" in blocker
-        assert "pfAdmissionBlocker()" in _js_function_body(html, "admitToPortfolio")
-        assert "pfAdmissionBlocker()" in _js_function_body(html, "removeTarget")
+        assert "pfAdmissionBlocker(code)" in _js_function_body(html, "admitToPortfolio")
+        assert "pfAdmissionBlocker(symbol)" in _js_function_body(html, "removeTarget")
         # ④ 같은 요청 2건이 나가지 않는다
         assert "_pfJobBusy" in _js_function_body(html, "pfPostJob")
 
@@ -2998,6 +2998,64 @@ class TestWatchlistAddRoute:
     def test_add_requires_symbol(self, client):
         res = client.post("/api/watchlist/add", json={})
         assert res.status_code == 400 and res.json()["ok"] is False
+
+    def test_us_add_uses_isolated_us_request_partition(self, client, dirs):
+        state_dir, _ = dirs
+
+        res = client.post(
+            "/api/watchlist/add",
+            json={"symbol": "TSLA", "market": "US", "reason": "미장 추적"},
+        )
+
+        assert res.status_code == 200 and res.json()["market"] == "US"
+        assert not list((state_dir / "watchlist_requests").glob("*.json"))
+        marker = next((state_dir.parent / "us" / "state" / "watchlist_requests").glob("*.json"))
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+        assert payload["symbol"] == "TSLA" and payload["market"] == "US"
+
+        from trade.infra.surface_intake import consume_watchlist_requests
+        from trade.shared.paths import watchlist_path
+        from trade.strategy.watchlist import WatchlistCurationStore
+
+        us_state = state_dir.parent / "us" / "state"
+        assert consume_watchlist_requests(us_state, market="US", on_date="2026-08-09") == 1
+        records = WatchlistCurationStore(watchlist_path(us_state)).load()
+        assert records["TSLA"].active is True
+
+
+def test_us_portfolio_job_uses_usd_and_isolated_queue(client, dirs):
+    state_dir, _ = dirs
+
+    res = client.post("/api/portfolio/jobs", json={
+        "market": "US",
+        "kind": "ADMIT",
+        "symbol": "AAPL",
+        "analysis_revision": "us-rev-1",
+        "exit_thesis": {
+            "target_price_usd": 245.0,
+            "target_action": "TRIM_HALF",
+            "thesis_note": "liquid breakout",
+            "invalidation_note": "guidance cut",
+            "review_horizon_days": 20,
+        },
+    })
+
+    body = res.json()
+    assert res.status_code == 200 and body["ok"] is True
+    assert body["market"] == "US" and body["currency"] == "USD"
+    assert body["execution_authority"] == "NONE"
+    assert not list((state_dir / "portfolio_admission_jobs").glob("*.json"))
+    marker = next(
+        (state_dir.parent / "us" / "state" / "portfolio_admission_jobs").glob("*.json")
+    )
+    payload = json.loads(marker.read_text(encoding="utf-8"))
+    assert payload["exit_thesis"]["target_price_usd"] == 245.0
+    assert "target_price_krw" not in payload["exit_thesis"]
+
+    portfolio = client.get("/api/portfolio").json()
+    assert portfolio["us_targets"]["market"] == "US"
+    assert portfolio["us_targets"]["currency"] == "USD"
+    assert portfolio["us_targets"]["execution_authority"] == "NONE"
 
 
 class TestWatchlistClassificationRoutes:

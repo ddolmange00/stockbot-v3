@@ -67,7 +67,7 @@ def test_watchlist_command_keeps_exact_registration_provenance_in_receipt_and_ma
     )
 
     assert receipt.registration_provenance == provenance
-    marker = json.loads(next(watchlist_requests_dir(state).glob("*.json")).read_text())
+    marker = json.loads(next(watchlist_requests_dir(state).glob("*.json")).read_text(encoding="utf-8"))
     assert marker["registration_provenance"] == provenance.to_dict()
 
 

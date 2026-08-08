@@ -79,7 +79,7 @@ def test_journal_trade_id_round_trip_and_legacy_default(tmp_path):
     store.save(RuntimeState(positions={"000660": current}, declared_external=frozenset()))
     assert store.load().positions["000660"].journal_trade_id == "entry-order-1"
 
-    raw = json.loads(store.path.read_text())
+    raw = json.loads(store.path.read_text(encoding="utf-8"))
     del raw["positions"]["000660"]["journal_trade_id"]
     store.path.write_text(json.dumps(raw))
     assert store.load().positions["000660"].journal_trade_id is None
@@ -275,7 +275,7 @@ def test_corrupt_position_row_fails_loud(tmp_path):
     store = RuntimeStateStore(tmp_path)
     store.save(RuntimeState(positions={"000660": _position()}, declared_external=frozenset()))
     # tamper: widen the stop above entry -> Position.__post_init__ would reject -> StateStoreError
-    raw = json.loads(store.path.read_text())
+    raw = json.loads(store.path.read_text(encoding="utf-8"))
     raw["positions"]["000660"]["initial_stop"] = 99999.0
     store.path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(StateStoreError):
@@ -290,7 +290,7 @@ def test_position_identity_reconstructed_from_row_ignores_json_key(tmp_path):
     """
     store = RuntimeStateStore(tmp_path)
     store.save(RuntimeState(positions={"000660": _position()}, declared_external=frozenset()))
-    raw = json.loads(store.path.read_text())
+    raw = json.loads(store.path.read_text(encoding="utf-8"))
     raw["positions"]["999999"] = raw["positions"].pop("000660")  # tamper the JSON key only
     store.path.write_text(json.dumps(raw), encoding="utf-8")
     loaded = store.load()

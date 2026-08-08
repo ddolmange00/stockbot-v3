@@ -109,7 +109,7 @@ def _parse_detected_tags_by_file() -> dict[str, set[str]]:
     for f in sorted(adir.glob("*.py")):
         if f.name.startswith("_"):
             continue
-        src = f.read_text()
+        src = f.read_text(encoding="utf-8")
         tags: set[str] = set()
         for node in ast.walk(ast.parse(src)):
             prefix = _breakout_prefix(node) if isinstance(node, ast.Call) else None

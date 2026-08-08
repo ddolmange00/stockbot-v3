@@ -100,7 +100,7 @@ def test_eod_flattens_day_strategy_position(tmp_path):
     # SESSION_FORCED_FLAT·alpha_eligible 유지 확인
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     closed = next(e for e in events if e["event_type"] == "TRADE_CLOSED")
     assert closed["payload"]["exit_reason"] == "SESSION_FORCED_FLAT"
 
@@ -145,7 +145,7 @@ def test_eod_lower_limit_lock_keeps_position_and_defers_fill(tmp_path):
     assert _has_pos(book, "005930")
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len([e for e in events if e["event_type"] == "FILL"]) == 1
     assert not any(e["event_type"] == "TRADE_CLOSED" for e in events)
 
@@ -189,7 +189,7 @@ def test_eod_flatten_spread_aware_slippage(tmp_path):
     assert not _has_pos(book, "005930")
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     # FILL 2개(진입 ~72000↑·청산 <71000). 청산 = 최저가 fill: 매도 체결가 < 관측가(71000)
     # → spread-aware slippage(half-spread+taker) 적용 확인.
     fill_prices = [e["payload"]["price_krw"] for e in events if e["event_type"] == "FILL"]
@@ -213,7 +213,7 @@ def test_eod_carryover_day_position_flattened_next_session(tmp_path):
     assert _has_pos(book, "000660")       # 스윙 무접촉
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     closed = [e for e in events if e["event_type"] == "TRADE_CLOSED"]
     assert closed and closed[-1]["payload"]["exit_reason"] == "SESSION_FORCED_FLAT"
 

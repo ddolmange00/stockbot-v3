@@ -169,7 +169,7 @@ def test_restore_old_symbol_keyed_book_no_loss(tmp_path):
     에서 복합키를 재구성해 무손실 복원해야 한다(재시작 내구성·D7)."""
     book1 = _entered(tmp_path)  # 신 포맷 생성
     path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     # 저장은 신 포맷(복합키) — 저장된 키 확인.
     assert make_position_key("005930", "S01_orb") in data["positions"]
     rec = data["positions"][make_position_key("005930", "S01_orb")]
@@ -206,7 +206,7 @@ def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
     assert book1.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
                                 would_trigger=True, now=_NOW) is True
     path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     # 레거시 시뮬: 000660 을 구 symbol-키 + strategy_id None 으로.
     k660 = make_position_key("000660", "S01_orb")
     rec = data["positions"][k660]

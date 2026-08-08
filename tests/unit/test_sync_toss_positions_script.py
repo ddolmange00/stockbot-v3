@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,6 +20,11 @@ from trade.integrations.toss.read_only_client import TossApiError, TossAuthError
 from trade.shared.utils.atomic_json import read_json, write_json
 
 from tests.unit.test_toss_read_only_client import _fixture
+
+requires_posix_secret_files = pytest.mark.skipif(
+    os.name != "posix",
+    reason="Toss credential isolation requires POSIX 0600/ownership semantics",
+)
 
 
 def _secure(path: Path, content: str) -> Path:
@@ -39,6 +45,7 @@ def _config(tmp_path: Path) -> TossSyncProcessConfig:
     )
 
 
+@requires_posix_secret_files
 def test_config_requires_dedicated_0600_env_and_rejects_legacy_or_order_keys(tmp_path) -> None:
     env_file = _secure(
         tmp_path / "toss.env",
@@ -80,6 +87,7 @@ def test_config_requires_dedicated_0600_env_and_rejects_legacy_or_order_keys(tmp
         )
 
 
+@requires_posix_secret_files
 def test_config_rejects_symlinked_secret_files_even_when_target_is_0600(tmp_path) -> None:
     real_env = _secure(
         tmp_path / "real-toss.env",
@@ -103,6 +111,7 @@ def test_config_rejects_symlinked_secret_files_even_when_target_is_0600(tmp_path
         )
 
 
+@requires_posix_secret_files
 def test_config_rejects_nonregular_or_foreign_owned_secret_files(
     tmp_path, monkeypatch,
 ) -> None:
@@ -402,6 +411,7 @@ def test_success_receipt_finalize_failure_leaves_reconcilable_committing_receipt
     assert len(list(config.event_receipts_dir.glob("*.json"))) == 1
 
 
+@requires_posix_secret_files
 def test_contract_check_main_performs_no_network_and_prints_no_secret(tmp_path, capsys) -> None:
     env_file = _secure(
         tmp_path / "toss.env",
@@ -422,6 +432,7 @@ def test_contract_check_main_performs_no_network_and_prints_no_secret(tmp_path, 
     assert "client-secret-value" not in output
 
 
+@requires_posix_secret_files
 def test_contract_check_rejects_unwritable_output_shape_before_network(
     tmp_path, capsys, monkeypatch,
 ) -> None:
@@ -452,6 +463,7 @@ def test_contract_check_rejects_unwritable_output_shape_before_network(
     assert "client-secret-value" not in json.dumps(output)
 
 
+@requires_posix_secret_files
 def test_contract_check_rejects_symlinked_output_directory(tmp_path, capsys) -> None:
     env_file = _secure(
         tmp_path / "toss.env",
@@ -475,6 +487,7 @@ def test_contract_check_rejects_symlinked_output_directory(tmp_path, capsys) -> 
     assert output["failure_kind"] == "ValueError"
 
 
+@requires_posix_secret_files
 def test_main_returns_redacted_json_for_malformed_dedicated_env(tmp_path, capsys) -> None:
     env_file = _secure(tmp_path / "toss.env", "BROKEN-LINE-WITHOUT-EQUALS\n")
     salt_file = _secure(tmp_path / "salt", "0123456789abcdef0123456789abcdef")
@@ -493,6 +506,7 @@ def test_main_returns_redacted_json_for_malformed_dedicated_env(tmp_path, capsys
     }
 
 
+@requires_posix_secret_files
 def test_main_parses_arguments_once(tmp_path, capsys, monkeypatch) -> None:
     env_file = _secure(
         tmp_path / "toss.env",
@@ -519,6 +533,7 @@ def test_main_parses_arguments_once(tmp_path, capsys, monkeypatch) -> None:
     assert calls == 1
 
 
+@requires_posix_secret_files
 def test_main_returns_redacted_json_for_isolation_violation(tmp_path, capsys, monkeypatch) -> None:
     env_file = _secure(
         tmp_path / "toss.env",

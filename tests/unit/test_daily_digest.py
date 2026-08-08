@@ -97,7 +97,7 @@ def test_daily_digest_reports_current_open_positions_alongside_today_closes(tmp_
     # 원장에만 ENTRY가 남고 shadow_book에는 없는 구 orphan은 현재 오픈으로
     # 세면 안 된다. 실운영 2026-07-22: 원장 OPEN 8 vs book 관리 3.
     event_path = next(log_dir.glob("trade_events-*.jsonl"))
-    rows = [json.loads(line) for line in event_path.read_text().splitlines()]
+    rows = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
     source = next(row for row in reversed(rows) if row["event_type"] == "ENTRY_SNAPSHOT")
     orphan = json.loads(json.dumps(source))
     orphan["event_id"] = "orphan-entry-only"

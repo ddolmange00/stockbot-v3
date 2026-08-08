@@ -255,7 +255,7 @@ def test_coexisting_book_persist_restore_roundtrip(tmp_path):
     day_tid = book1.positions[day_key].trade_id
     swing_tid = book1.positions[swing_key].trade_id
     # 저장 JSON 이 2 복합키를 담았나
-    data = json.loads((tmp_path / _BOOK_FILE).read_text())
+    data = json.loads((tmp_path / _BOOK_FILE).read_text(encoding="utf-8"))
     assert day_key in data["positions"]
     assert swing_key in data["positions"]
     # 재시작 복원 무손실

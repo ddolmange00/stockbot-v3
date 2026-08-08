@@ -92,7 +92,7 @@ class TestWriteReadJson:
     def test_indent_default(self, tmp_path):
         dest = tmp_path / "pretty.json"
         write_json(dest, {"a": 1})
-        content = dest.read_text()
+        content = dest.read_text(encoding="utf-8")
         assert "\n" in content  # pretty-printed
 
     def test_windows_transient_replace_permission_is_retried(self, tmp_path, monkeypatch):

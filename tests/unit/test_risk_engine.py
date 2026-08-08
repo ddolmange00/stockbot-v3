@@ -627,7 +627,7 @@ def test_kill_switch_activate(tmp_path: Path):
     ks = KillSwitch(tmp_path / "ks.json")
     ks.activate("daily loss limit reached")
     assert ks.is_active() is True
-    data = json.loads((tmp_path / "ks.json").read_text())
+    data = json.loads((tmp_path / "ks.json").read_text(encoding="utf-8"))
     assert data["active"] is True
     assert data["reason"] == "daily loss limit reached"
 
@@ -636,7 +636,7 @@ def test_kill_switch_activate_idempotent(tmp_path: Path):
     ks = KillSwitch(tmp_path / "ks.json")
     ks.activate("first")
     ks.activate("second")
-    data = json.loads((tmp_path / "ks.json").read_text())
+    data = json.loads((tmp_path / "ks.json").read_text(encoding="utf-8"))
     assert data["reason"] == "first"
 
 

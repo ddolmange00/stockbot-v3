@@ -217,7 +217,7 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
     assert pos.qty_initial == 25 and pos.initial_stop == 70000.0  # stop 기하 불변
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
     conv = snap_ev["payload"]["feature_snapshot"]["conviction"]
     assert conv["grade"] == "C" and conv["risk_multiplier"] == 0.5
@@ -404,7 +404,7 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     # provenance 측정축
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
     assert snap_ev["payload"]["feature_snapshot"]["stop_basis"] == "structure"
 

@@ -520,7 +520,7 @@ def _events(tmp_path) -> list[dict]:
     from trade.learn.exit_attribution import trade_event_partition_paths
     out: list[dict] = []
     for path in trade_event_partition_paths(tmp_path):
-        out += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     return out
 
 

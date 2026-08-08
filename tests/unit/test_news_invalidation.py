@@ -269,7 +269,7 @@ def _entered(tmp_path, **book_kwargs) -> ShadowBook:
 def _events(tmp_path) -> list[dict]:
     out: list[dict] = []
     for path in trade_event_partition_paths(tmp_path):
-        out += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     return out
 
 
@@ -288,7 +288,7 @@ def test_shadow_full_exit_on_malaise_disclosure(tmp_path):
     assert exit_signals[0]["payload"]["news_categories"] == ["delisting"]
     assert closed[0]["payload"]["exit_reason"] == ExitReason.NEWS_INVALIDATION.value
     # 영속 book 도 비워짐(좀비 재생성 금지)
-    assert json.loads((tmp_path / _BOOK_FILE).read_text())["positions"] == {}
+    assert json.loads((tmp_path / _BOOK_FILE).read_text(encoding="utf-8"))["positions"] == {}
 
 
 def test_shadow_no_exit_on_clean_or_no_data(tmp_path):
@@ -342,7 +342,7 @@ def test_shadow_legacy_book_without_field_restores_none(tmp_path):
     """구 book(news_exit_pending 키 부재) 복원 = None(하위호환)."""
     _entered(tmp_path)
     path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     del data["positions"][_jk("005930")]["news_exit_pending"]
     path.write_text(json.dumps(data), encoding="utf-8")
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)

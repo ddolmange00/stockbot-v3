@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from scripts.probe_kis_live_chart_quality import measure_series
@@ -16,7 +17,7 @@ def test_quality_probe_runs_as_a_repository_cli(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     result = subprocess.run(
-        [str(_REPO / ".venv/bin/python"), "scripts/probe_kis_live_chart_quality.py",
+        [sys.executable, "scripts/probe_kis_live_chart_quality.py",
          "--state-dir", str(tmp_path), "--market", "US", "--symbol", "AAPL"],
         cwd=_REPO,
         capture_output=True,

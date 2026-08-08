@@ -88,7 +88,7 @@ def test_writer_appends_good_availability_only_for_current_manifest(tmp_path):
     writer(1, hb.RUNNING)
     rows = []
     for path in tmp_path.glob("availability-*.jsonl"):
-        rows.extend(json.loads(line) for line in path.read_text().splitlines())
+        rows.extend(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines())
     assert [row["state"] for row in rows] == ["GOOD", "GOOD"]
     assert [row["seq"] for row in rows] == [1, 2]
     assert all(row["boot_id"] == "boot-a" for row in rows)
@@ -129,7 +129,7 @@ def test_writer_rejects_availability_inputs_owned_by_previous_boot(tmp_path):
 
     hb.make_heartbeat_writer(tmp_path, "observe", env="paper")(0, hb.RUNNING)
 
-    row = json.loads(next(tmp_path.glob("availability-*.jsonl")).read_text().splitlines()[-1])
+    row = json.loads(next(tmp_path.glob("availability-*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])
     assert row["boot_id"] == "boot-new"
     assert row["inputs"] == {}
     assert row["state"] == "UNKNOWN"
@@ -259,7 +259,7 @@ def test_check_send_failure_still_writes_marker(tmp_path):
     assert res.alerted is True                       # did not crash
     marker = hc._marker_path(tmp_path, "order")
     assert marker.exists()                           # 시도 사실은 기록
-    assert json.loads(marker.read_text())["sent"] is False
+    assert json.loads(marker.read_text(encoding="utf-8"))["sent"] is False
 
 
 def test_failed_send_is_retried_next_run(tmp_path):
@@ -284,13 +284,13 @@ def test_failed_send_is_retried_next_run(tmp_path):
 
     r1 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
     assert r1.alerted is True and len(sends) == 1
-    assert json.loads(hc._marker_path(tmp_path, "order").read_text())["sent"] is False
+    assert json.loads(hc._marker_path(tmp_path, "order").read_text(encoding="utf-8"))["sent"] is False
 
     # 봇이 여전히 죽어 있어 heartbeat(frozen)는 그대로 — 재시도되어야 한다.
     r2 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
     assert len(sends) == 2, "전송 실패분이 dedup 돼 재시도되지 않았다(봇 사망 알림 영구 누락)"
     assert r2.alerted is True
-    assert json.loads(hc._marker_path(tmp_path, "order").read_text())["sent"] is True
+    assert json.loads(hc._marker_path(tmp_path, "order").read_text(encoding="utf-8"))["sent"] is True
 
     # 성공한 뒤에는 같은 에피소드를 반복 전송하지 않는다(스팸 방지는 유지).
     r3 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)

@@ -154,6 +154,12 @@ from dashboard.us_shadow_perf_reader import (
     DEFAULT_US_STATE_DIR,
     UsShadowPerfReader,
 )
+from us_trade.strategy.us_portfolio import (
+    UsExitThesis,
+    UsPortfolioError,
+    submit_us_portfolio_job,
+    us_portfolio_state,
+)
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
 # All persisted dirs resolve via trade.shared.paths (D5 SSOT — data/ 4계층); env overrides below.
@@ -454,6 +460,15 @@ def create_app(
     trader_advice_fn=None,
     thesis_draft_fn=None,
 ) -> FastAPI:
+    # Test/alternate roots must never fall back to the repository's real US state partition.
+    # Production passes the canonical ``data/state`` and therefore keeps ``data/us/state``;
+    # an injected sibling root gets an equally isolated ``<parent>/us/state`` default.
+    resolved_us_state_dir = Path(us_state_dir)
+    if Path(state_dir) != Path(DATA_STATE_DIR) and str(us_state_dir) == str(DEFAULT_US_STATE_DIR):
+        resolved_us_state_dir = Path(state_dir).parent / "us" / "state"
+    resolved_us_ledger_dir = Path(us_ledger_dir)
+    if Path(log_dir) != Path(DATA_LEDGER_DIR) and str(us_ledger_dir) == str(DEFAULT_US_LEDGER_DIR):
+        resolved_us_ledger_dir = Path(log_dir).parent / "us" / "ledger"
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
     # 전 종목 검색(스캔 후보 아님) — kis_sector_master.json 캐시 직독(keyless).
@@ -471,7 +486,11 @@ def create_app(
     cohort = CohortReader(log_dir, mode="counterfactual")
     # S6-B1(통점 e): 운영표면 단일 스냅샷 직독 — 시스템/포지션/성과/워치리스트/시나리오/후보를 트레이드 러너의
     # surface_snapshot.json 에서 읽는다(구 loop dashboard.json·candidate glob 대체). 봇 off 에도 마지막 스냅샷 렌더.
-    surface = SurfaceReader(surface_snapshot_path, name_resolver=name_resolver)
+    surface = SurfaceReader(
+        surface_snapshot_path,
+        name_resolver=name_resolver,
+        us_watchlist_path=resolved_us_state_dir / "watchlist.json",
+    )
     # Phase 2 RD-4.4: 독립 pykrx 조회를 제거했다. 웹 차트도 surface snapshot의 ChartSeries를 읽고
     # 선택 context가 pin한 exact bar_set_id가 일치할 때만 캔들을 반환한다.
     # Surface keeps the compact daily/legacy chart set; dense 1m/5m revisions stay in the
@@ -506,7 +525,9 @@ def create_app(
     us_observe = UsObserveReader(us_candidates_dir)
     # 미장(US) shadow 실매매 성과 — US counterfactual trade_events(net_usd) + us_shadow_book(오픈·running
     # realized). 국장 ShadowPerfReader 미러(통화=USD·net 반영). read-only·us_trade 미import·offline-honest.
-    us_shadow_perf = UsShadowPerfReader(us_ledger_dir, us_state_dir, mode="counterfactual")
+    us_shadow_perf = UsShadowPerfReader(
+        resolved_us_ledger_dir, resolved_us_state_dir, mode="counterfactual"
+    )
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
@@ -643,7 +664,11 @@ def create_app(
         소스 = KP-2a 자본곡선 원장(``data/learning/equity_curve/<mode>.json``) + 표면 스냅샷의
         ``positions.rows``/``performance``. 재계산 0(원장 값 passthrough)이고, 원장 부재는
         ``MISSING``·손상은 ``BROKEN`` 으로 정직 반환한다(0 위장·빈 정상 위장 금지)."""
-        return JSONResponse(portfolio.state())
+        body = portfolio.state()
+        body["us_targets"] = us_portfolio_state(
+            resolved_us_state_dir, resolved_us_ledger_dir
+        )
+        return JSONResponse(body)
 
     @app.get("/api/core_screen")
     def core_screen_state() -> JSONResponse:
@@ -1021,17 +1046,22 @@ def create_app(
         + 스냅샷 refresh. 발주 경로 무접촉. request_id 미부여(untyped) = receipt 없이 즉시 적용."""
         symbol = str(body.get("symbol") or "").strip()
         reason = str(body.get("reason") or "desk 수동 삭제").strip()
+        market = str(body.get("market") or "KR").strip().upper()
         if not symbol:
             return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
-        marker = write_request(watchlist_requests_dir(state_dir), {
+        if market not in {"KR", "US"}:
+            return JSONResponse({"ok": False, "error": "market must be KR or US"}, status_code=400)
+        request_root = state_dir if market == "KR" else resolved_us_state_dir
+        marker = write_request(watchlist_requests_dir(request_root), {
             "schema_version": "watchlist_request.v1",
             "action": "remove",
             "symbol": symbol,
+            "market": market,
             "reason": f"operator:desk — {reason}",
             "requested_at_utc": datetime.now(UTC).isoformat(),
             "source": "desk",
         })
-        return JSONResponse({"ok": True, "marker": marker.name})
+        return JSONResponse({"ok": True, "marker": marker.name, "market": market})
 
     def _validated_classification(body: dict) -> tuple[str | None, str | None]:
         """요청 body 의 분류 코드 → (정규화 코드 또는 None, 오류 사유 또는 None).
@@ -1074,20 +1104,26 @@ def create_app(
         소비자 = ``trade.infra.surface_intake`` 의 ``SET_WATCHLIST_CLASSIFICATION`` 경로
         (``set_classification`` → 활성 멤버만·64자 계약). 빈 값은 분류 해제다. 발주 경로 무접촉."""
         symbol = str(body.get("symbol") or "").strip()
+        market = str(body.get("market") or "KR").strip().upper()
         if not symbol:
             return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        if market not in {"KR", "US"}:
+            return JSONResponse({"ok": False, "error": "market must be KR or US"}, status_code=400)
         classification, error = _validated_classification(body)
         if error:
             return JSONResponse({"ok": False, "error": error}, status_code=400)
-        marker = write_request(watchlist_requests_dir(state_dir), {
+        request_root = state_dir if market == "KR" else resolved_us_state_dir
+        marker = write_request(watchlist_requests_dir(request_root), {
             "schema_version": "watchlist_request.v1",
             "action": "SET_WATCHLIST_CLASSIFICATION",
             "symbol": symbol,
+            "market": market,
             "classification": classification,
             "requested_at_utc": datetime.now(UTC).isoformat(),
             "source": "desk",
         })
-        return JSONResponse({"ok": True, "marker": marker.name, "classification": classification})
+        return JSONResponse({"ok": True, "marker": marker.name, "classification": classification,
+                             "market": market})
 
     @app.post("/api/watchlist/add")
     def watchlist_add(body: dict) -> JSONResponse:
@@ -1098,21 +1134,27 @@ def create_app(
         "장기 편입 후보"로 스탬프되는 경로다. 이미 분류가 있는 레코드는 덮지 않는다(소비자 규율)."""
         symbol = str(body.get("symbol") or "").strip()
         reason = str(body.get("reason") or "desk 수동 등록").strip()
+        market = str(body.get("market") or "KR").strip().upper()
         if not symbol:
             return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        if market not in {"KR", "US"}:
+            return JSONResponse({"ok": False, "error": "market must be KR or US"}, status_code=400)
         classification, error = _validated_classification(body)
         if error:
             return JSONResponse({"ok": False, "error": error}, status_code=400)
-        marker = write_request(watchlist_requests_dir(state_dir), {
+        request_root = state_dir if market == "KR" else resolved_us_state_dir
+        marker = write_request(watchlist_requests_dir(request_root), {
             "schema_version": "watchlist_request.v1",
             "action": "add",
             "symbol": symbol,
+            "market": market,
             "reason": f"operator:desk — {reason}",
             "classification": classification,
             "requested_at_utc": datetime.now(UTC).isoformat(),
             "source": "desk",
         })
-        return JSONResponse({"ok": True, "marker": marker.name, "classification": classification})
+        return JSONResponse({"ok": True, "marker": marker.name, "classification": classification,
+                             "market": market})
 
     @app.get("/api/indices")
     def indices() -> JSONResponse:
@@ -1674,9 +1716,12 @@ def create_app(
         실제 방향과의 대조는 원장을 읽는 워커가 한다.
         """
         symbol = str(body.get("symbol") or "").strip()
+        market = str(body.get("market") or "KR").strip().upper()
         kind = str(body.get("kind") or "").strip().upper()
         if not symbol:
             return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        if market not in {"KR", "US"}:
+            return JSONResponse({"ok": False, "error": "market must be KR or US"}, status_code=400)
         if kind not in {"ADMIT", "RETARGET", "REMOVE"}:
             return JSONResponse(
                 {"ok": False, "error": "kind must be ADMIT, RETARGET or REMOVE"},
@@ -1706,6 +1751,48 @@ def create_app(
                 )
             weight = float(raw_weight)
         raw_thesis = body.get("exit_thesis")
+        if market == "US":
+            us_thesis: UsExitThesis | None = None
+            if raw_thesis is not None:
+                if not isinstance(raw_thesis, dict):
+                    return JSONResponse(
+                        {"ok": False, "error": "exit_thesis must be an object"}, status_code=400,
+                    )
+                try:
+                    us_thesis = UsExitThesis.from_dict(raw_thesis)
+                except UsPortfolioError as exc:
+                    return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+            try:
+                job = submit_us_portfolio_job(
+                    resolved_us_state_dir,
+                    kind=kind,
+                    symbol=symbol,
+                    analysis_revision=None if revision is None else str(revision),
+                    reason_codes=reasons or (),
+                    target_weight_frac=weight,
+                    exit_thesis=us_thesis,
+                )
+            except (UsPortfolioError, ValueError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc)[:300]}, status_code=400)
+            except OSError as exc:
+                return JSONResponse(
+                    {"ok": False, "error": f"US 요청 마커 write 실패: {exc}"[:200]},
+                    status_code=500,
+                )
+            return JSONResponse({
+                "ok": True,
+                "market": "US",
+                "currency": "USD",
+                "request_id": job.request_id,
+                "kind": job.kind.value,
+                "symbol": job.symbol,
+                "status": job.status.value,
+                "target_weight_frac": job.target_weight_frac,
+                "reason_codes": list(job.reason_codes),
+                "exit_thesis": None if job.exit_thesis is None else job.exit_thesis.to_dict(),
+                "ledger_apply": "PENDING_WORKER",
+                "execution_authority": "NONE",
+            })
         thesis: ExitThesis | None = None
         if raw_thesis is not None:
             if not isinstance(raw_thesis, dict):

@@ -16,9 +16,9 @@ _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 def test_13f_full_corpus_replays_amendments_and_never_calls_holdings_flow() -> None:
     snapshot = build_institutional_ownership(
-        submission_text=(_FIXTURES / "sec_13f_submission.tsv").read_text(),
-        coverpage_text=(_FIXTURES / "sec_13f_coverpage.tsv").read_text(),
-        infotable_text=(_FIXTURES / "sec_13f_infotable.tsv").read_text(),
+        submission_text=(_FIXTURES / "sec_13f_submission.tsv").read_text(encoding="utf-8"),
+        coverpage_text=(_FIXTURES / "sec_13f_coverpage.tsv").read_text(encoding="utf-8"),
+        infotable_text=(_FIXTURES / "sec_13f_infotable.tsv").read_text(encoding="utf-8"),
         cusip="037833100",
         pit_cutoff="2026-05-31T23:59:59+00:00",
         source_revision="sec13f_fixture",

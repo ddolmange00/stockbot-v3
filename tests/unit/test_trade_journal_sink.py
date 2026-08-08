@@ -91,7 +91,7 @@ def _read_events(log_dir) -> list[TradeEvent]:
     path = log_dir / "trade_events.jsonl"
     if not path.exists():
         return []
-    return [TradeEvent.from_dict(json.loads(line)) for line in path.read_text().splitlines() if line]
+    return [TradeEvent.from_dict(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def test_live_entry_builder_stamps_policy_lineage(tmp_path) -> None:

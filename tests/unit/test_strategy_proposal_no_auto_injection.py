@@ -80,7 +80,7 @@ def test_only_declared_modules_touch_strategy_proposals():
     for path in _python_files():
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         if _imported_modules(tree) & set(_PROPOSAL_MODULES):
-            consumers.add(str(path.relative_to(_REPO)))
+            consumers.add(path.relative_to(_REPO).as_posix())
     assert consumers == _ALLOWED_CONSUMERS, (
         "전략 제안 소비자가 바뀌었습니다. 자동 주입이 아닌지 확인하고 목록을 갱신하세요: "
         f"추가 {sorted(consumers - _ALLOWED_CONSUMERS)} · 사라짐 "
@@ -92,7 +92,7 @@ def test_order_path_never_imports_strategy_proposals():
     """제안은 관측·표시 계층에서 끝난다 — 주문·리스크·진입·관리 경로가 읽지 않는다."""
     offenders: list[str] = []
     for path in _python_files():
-        rel = str(path.relative_to(_REPO))
+        rel = path.relative_to(_REPO).as_posix()
         if not rel.startswith(_ORDER_PATH_PREFIXES):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

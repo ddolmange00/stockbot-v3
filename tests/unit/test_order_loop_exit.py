@@ -1664,7 +1664,7 @@ def test_journal_sink_does_not_change_order_path(tmp_path):
     assert paths
     kinds = [
         json.loads(line)["event_type"]
-        for p in paths for line in p.read_text().splitlines() if line
+        for p in paths for line in p.read_text(encoding="utf-8").splitlines() if line
     ]
     assert "EXIT_SIGNAL" in kinds
 
@@ -1723,7 +1723,7 @@ def test_journal_trade_closed_through_order_tick(tmp_path):
     events = [
         json.loads(line)
         for p in trade_event_partition_paths(tmp_path / "journal")
-        for line in p.read_text().splitlines() if line
+        for line in p.read_text(encoding="utf-8").splitlines() if line
     ]  # D4: order_tick 이 trading_date 날짜파티션으로 bind
     closed = [e for e in events if e["event_type"] == "TRADE_CLOSED"]
     assert len(closed) == 1

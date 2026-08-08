@@ -28,7 +28,7 @@ def _fill(t: DynamicThresholdTracker, values: list[float]) -> None:
 def test_record_writes_metric_and_value(tmp_path: Path):
     t = _tracker(tmp_path)
     t.record(2.5, symbol="005930", trading_date="2026-05-29")
-    rec = json.loads((tmp_path / "rvol_log.jsonl").read_text().strip())
+    rec = json.loads((tmp_path / "rvol_log.jsonl").read_text(encoding="utf-8").strip())
     assert rec["metric"] == "rvol"
     assert rec["value"] == 2.5
     assert rec["symbol"] == "005930"

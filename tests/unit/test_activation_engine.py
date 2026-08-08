@@ -206,7 +206,7 @@ def _rvol_log_lines(tmp_path: Path) -> list[dict]:
 
     out: list[dict] = []
     for p in sorted(tmp_path.glob("rvol*.jsonl")):
-        out.extend(_json.loads(ln) for ln in p.read_text().splitlines() if ln.strip())
+        out.extend(_json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip())
     return out
 
 

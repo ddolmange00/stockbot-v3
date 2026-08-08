@@ -447,7 +447,7 @@ def test_malformed_line_skipped(tmp_path):
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     # 손상 라인 추가 → honest-skip(전체 죽지 않음). D4: book 이 날짜파티션으로 회전했으므로 실제 파티션 파일에 추가.
     path = trade_event_partition_paths(log_dir)[0]
-    path.write_text(path.read_text() + "{not valid json\n", encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8") + "{not valid json\n", encoding="utf-8")
     st = _reader(tmp_path).state()
     assert st["kpis"]["n_closed"] == 1  # 정상 trade 그대로
 
@@ -491,7 +491,7 @@ def test_corrupt_line_in_dated_partition_tolerated(tmp_path):
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     path = log_dir / "trade_events-2026-06-26.jsonl"
-    path.write_text(path.read_text() + "{not valid json\n", encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8") + "{not valid json\n", encoding="utf-8")
     st = _reader(tmp_path).state()  # raise 하지 않음
     assert st["kpis"]["n_closed"] == 1
 

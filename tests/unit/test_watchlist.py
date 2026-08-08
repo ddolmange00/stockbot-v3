@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from trade.learn.thesis_tracker import DEFAULT_BLOCK_RISK_TAGS, DEFAULT_MATURATION_TAGS
 from trade.observe.orchestration.scan_orchestrator import _update_watchlist_curation
@@ -44,7 +46,7 @@ _BLOCK = next(iter(DEFAULT_BLOCK_RISK_TAGS))          # "DISCLOSURE_BLOCK_RISK"
 
 
 def test_watchlist_path_default_root():
-    assert str(watchlist_path()) == f"{DATA_STATE_DIR}/watchlist.json"
+    assert watchlist_path() == Path(DATA_STATE_DIR) / "watchlist.json"
 
 
 def test_watchlist_path_override_root(tmp_path):

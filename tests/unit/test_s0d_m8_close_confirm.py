@@ -108,7 +108,7 @@ def _enter(book, symbol, playbook, now=_ENTRY_NOW, structure_stop=68000.0):
 def _closed_events(tmp_path):
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     return events
 
 

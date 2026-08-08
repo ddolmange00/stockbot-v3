@@ -237,7 +237,7 @@ def test_reloader_surfaces_evicted_count(tmp_path):
     path = tmp_path / "scenario_queue.json"
     store = ScenarioQueueStore(path)
     good = store.enqueue(scenarios_from_candidates([_holding_candidate("000660")])[0], now=_NOW)
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     raw["records"].append({"symbol": "BAD", "playbook": "p"})   # missing entry1/stop → deser evict
     path.write_text(json.dumps(raw))
 

@@ -285,7 +285,7 @@ class TestJournalRoundTrip:
                       trading_date=_DATE, excd="NAS")
         book.on_quote("NVDA", sc.target + 1.0, now_iso=_NOW_ISO, trading_date=_DATE)
         assert journal.path.name == f"trade_events-{_DATE}.jsonl"
-        lines = [json.loads(x) for x in journal.path.read_text().splitlines()]
+        lines = [json.loads(x) for x in journal.path.read_text(encoding="utf-8").splitlines()]
         assert len(lines) == 3  # ENTRY_SNAPSHOT + FILL + TRADE_CLOSED
         # KR-side 리더가 그대로 소비(us_trade 아닌 KR 프로세스 소관 — 경계 무관): CLOSED 1건 복원
         trades = load_shadow_closed_trades(tmp_path)
@@ -303,7 +303,7 @@ class TestJournalRoundTrip:
                         ts=_NOW_ISO, payload={})
         assert journal.emit(ev) is True
         assert journal.emit(ev) is False
-        assert len(journal.path.read_text().splitlines()) == 1
+        assert len(journal.path.read_text(encoding="utf-8").splitlines()) == 1
 
 
 def test_market_from_excd_mapping():

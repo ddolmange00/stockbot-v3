@@ -230,7 +230,7 @@ def _unlink(path: Path) -> None:
 
 
 def consume_watchlist_requests(
-    state_dir: str | Path | None = None, *, on_date: str | None = None
+    state_dir: str | Path | None = None, *, on_date: str | None = None, market: str = "KR"
 ) -> int:
     """Apply markers in order and delete only after effect + terminal receipt are durable.
 
@@ -242,6 +242,10 @@ def consume_watchlist_requests(
     전체 load→변형→save 사이클은 :data:`~trade.strategy.watchlist.CURATION_WRITE_LOCK` 안에서 수행 —
     같은 프로세스의 스캔 스레드(스캔 후 자동 큐레이션)와의 lost-update 방지.
     """
+    normalized_market = str(market).strip().upper()
+    if normalized_market not in {"KR", "US"}:
+        log.error("watchlist_intake_market_invalid", extra={"market": market})
+        return 0
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     store = WatchlistCurationStore(watchlist_path(root))
     receipt_store = SurfaceCommandReceiptStore(root)
@@ -252,7 +256,7 @@ def consume_watchlist_requests(
         except WatchlistStoreError as exc:
             log.warning("watchlist_intake_store_unloadable", extra={"error": repr(exc)})
             return 0
-        trading_date = on_date or market_trading_date("KR")
+        trading_date = on_date or market_trading_date(normalized_market)
         try:
             markers = sorted(path for path in requests_dir.glob("*.json") if path.is_file())
         except OSError as exc:

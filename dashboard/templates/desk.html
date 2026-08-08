@@ -632,9 +632,10 @@ function findPositions(code){
   var rows=((SNAP&&SNAP.positions)||{}).rows||[]; return rows.filter(function(r){ return r.symbol===code; });
 }
 // 활성 관심종목 레코드(없으면 null) — "이미 관심에 있나"를 화면이 지어내지 않고 스냅샷으로 답한다.
-function findWatch(code){
+function findWatch(code, market){
   var rows=((SNAP&&SNAP.watchlist)||{}).rows||[];
-  for(var i=0;i<rows.length;i++) if(rows[i].symbol===code && rows[i].active!==false) return rows[i];
+  var wanted=market||marketOf(code);
+  for(var i=0;i<rows.length;i++) if(rows[i].symbol===code && (rows[i].market||'KR')===wanted && rows[i].active!==false) return rows[i];
   return null;
 }
 // 전 종목 code→이름 맵
@@ -1934,13 +1935,15 @@ function pfBridgeCard(pf){
 function pfKindLabel(kind){
   return kind==='ADMIT'? '편입' : (kind==='RETARGET'? '비중 변경' : '제거');
 }
-function pfTargetOf(symbol){
-  var rows=((_PF||{}).targets||{}).rows||[];
+function pfTargetOf(symbol, market){
+  market=market||marketOf(symbol);
+  var rows=market==='US'? (((_PF||{}).us_targets||{}).rows||[]) : (((_PF||{}).targets||{}).rows||[]);
   for(var i=0;i<rows.length;i++) if(rows[i].symbol===symbol) return rows[i];
   return null;
 }
-function pfJobFor(symbol){
-  var rows=((_PF||{}).pending_jobs||{}).rows||[];
+function pfJobFor(symbol, market){
+  market=market||marketOf(symbol);
+  var rows=market==='US'? (((_PF||{}).us_targets||{}).pending_jobs||[]) : (((_PF||{}).pending_jobs||{}).rows||[]);
   for(var i=0;i<rows.length;i++) if(rows[i].symbol===symbol) return rows[i];
   return null;
 }
@@ -1948,7 +1951,7 @@ function pfJobFor(symbol){
 // 실패하고(중복 편입 거부) 사용자는 실패 사유를 보게 된다. 응답이 올 때까지 같은 키를 막는다.
 var _pfJobBusy={};
 function pfPostJob(payload, okMsg){
-  var key=(payload.kind||'')+':'+(payload.symbol||'');
+  var key=(payload.market||'KR')+':'+(payload.kind||'')+':'+(payload.symbol||'');
   if(_pfJobBusy[key]){ toast('이미 처리 중인 요청입니다'); return Promise.resolve(null); }
   _pfJobBusy[key]=true;
   return fetch('/api/portfolio/jobs',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -2054,7 +2057,9 @@ function requestThesisDraft(code){
 // 어휘·기본값·길이 상한은 전부 **서버가 내려준 값**이다 — 화면이 자기 목록을 들면 원장이 거부할
 // 값을 사용자에게 권하게 된다(제거 사유 셀렉트와 같은 규율).
 var _pfThesisCode=null;      // 폼이 열려 있는 종목(닫히면 null)
-function pfThesisCfg(){ return (_PF||{}).targets||{}; }
+function pfThesisCfg(code){
+  return marketOf(code)==='US'? ((_PF||{}).us_targets||{}) : ((_PF||{}).targets||{});
+}
 function pfCloseThesisForm(){
   _pfThesisCode=null;
   var el=$('pfAdmitForm'); if(el) el.innerHTML='';
@@ -2065,8 +2070,9 @@ function pfThesisRefHtml(code, an){
   var px=(ms.price!=null&&isFinite(Number(ms.price)))? Number(ms.price) : null;
   var cs=null, rows=((_CS||{}).rows)||[];
   for(var i=0;i<rows.length;i++) if(rows[i].symbol===code){ cs=rows[i]; break; }
+  var unit=marketOf(code)==='US'? '달러' : '원';
   return '<div class="note" style="margin:0 0 8px">참고 · 현재가 '+
-    (px!=null? '<span class="num">'+fmtNum(px)+'</span>원'+(ms.price_as_of?' ('+esc(String(ms.price_as_of).slice(0,16))+')':'') : '—(분석 정본에 현재가 없음)')+
+    (px!=null? '<span class="num">'+fmtNum(px)+'</span>'+unit+(ms.price_as_of?' ('+esc(String(ms.price_as_of).slice(0,16))+')':'') : '—(분석 정본에 현재가 없음)')+
     (cs? ' · 스크린 점수 <span class="num">'+esc(String(cs.effective_score))+'</span>'+
          (cs.score_layer? ' ('+esc(cs.score_layer==='L2'?'2층 정본재무':'1층')+')' : '')+
          (cs.rank!=null? ' · 랭크 '+fmtNum(cs.rank):'')
@@ -2089,7 +2095,8 @@ function pfThesisHint(){
     (up<=0? ' <span style="color:var(--warn)">(현재가 이하 — 계획인지 확인하세요)</span>':'');
 }
 function pfThesisFormHtml(code, an){
-  var cfg=pfThesisCfg();
+  var cfg=pfThesisCfg(code);
+  var isUs=marketOf(code)==='US';
   var opts=cfg.exit_action_options||[];
   if(!opts.length){
     return '<div class="card t1"><div class="ph"><span class="t">편입 계획</span></div>'+
@@ -2104,9 +2111,10 @@ function pfThesisFormHtml(code, an){
     esc(name)+' <span class="code">'+esc(code)+'</span></span><span class="as">rev '+esc(an.revision||'')+'</span></div>'+
     pfThesisRefHtml(code, an)+
     // QP: 목표가 후보 칩(클릭 = 입력란 채움) · AI 초안 버튼. 둘 다 제안이며 제출과 분리돼 있다.
-    '<div id="axtChips" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 8px"></div>'+
+    '<div id="axtChips" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 8px">'+
+      (isUs?'<span class="note" style="margin:0">미장 목표가는 USD로 직접 입력합니다.</span>':'')+'</div>'+
     '<div style="display:grid;grid-template-columns:1fr 1fr 2fr 2fr 1fr;gap:8px">'+
-    '<div class="field"><label>익절 목표가(원) *</label><input id="axtPrice" inputmode="decimal" oninput="pfThesisHint()" placeholder="예: 92000"></div>'+
+    '<div class="field"><label>익절 목표가('+(isUs?'달러':'원')+') *</label><input id="axtPrice" inputmode="decimal" oninput="pfThesisHint()" placeholder="'+(isUs?'예: 380.00':'예: 92000')+'"></div>'+
     '<div class="field"><label>도달 시 행동 *</label><select id="axtAction" class="sel">'+
       opts.map(function(o){ return '<option value="'+esc(o.code)+'"'+(o.code===dflt?' selected':'')+'>'+esc(o.label)+'</option>'; }).join('')+
     '</select></div>'+
@@ -2118,7 +2126,7 @@ function pfThesisFormHtml(code, an){
       esc(horizon!=null?String(horizon):'')+'" placeholder="선택"></div>'+
     '</div>'+
     '<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
-      '<button class="btn ghost sm" type="button" onclick="requestThesisDraft(\''+esc(code)+'\')">✎ AI 초안</button>'+
+      (isUs?'':'<button class="btn ghost sm" type="button" onclick="requestThesisDraft(\''+esc(code)+'\')">✎ AI 초안</button>')+
       '<span id="axtDraft"></span></div>'+
     '<div style="display:flex;gap:8px;margin-top:10px">'+
       '<button class="btn gold sm" type="button" onclick="submitAdmission(\''+esc(code)+'\')">◐ 이 계획으로 편입</button>'+
@@ -2130,7 +2138,7 @@ function pfThesisFormHtml(code, an){
 }
 // 폼 입력 → 계약 형상. 필수 미입력은 **사유와 함께 거부**하고 요청을 만들지 않는다(서버가 어차피
 // 거부하지만, 화면을 떠난 뒤 실패 목록에서 알게 하지 않는다).
-function pfReadThesisForm(){
+function pfReadThesisForm(code){
   var price=Number((($('axtPrice')||{}).value||'').trim());
   if(!isFinite(price)||price<=0) return {error:'익절 목표가를 입력하세요(0보다 큰 숫자)'};
   var action=(($('axtAction')||{}).value||'').trim();
@@ -2139,7 +2147,8 @@ function pfReadThesisForm(){
   if(!thesis) return {error:'편입 논지 요약을 적으세요 — 근거 없는 계획은 계획이 아닙니다'};
   var inval=(($('axtInval')||{}).value||'').trim();
   if(!inval) return {error:'논리 무효화 조건을 적으세요 — 무엇이 깨지면 파는지가 계획의 절반입니다'};
-  var out={target_price_krw:price, target_action:action, thesis_note:thesis, invalidation_note:inval};
+  var out={target_action:action, thesis_note:thesis, invalidation_note:inval};
+  out[marketOf(code)==='US'?'target_price_usd':'target_price_krw']=price;
   var raw=(($('axtHorizon')||{}).value||'').trim();
   if(raw){
     var days=Number(raw);
@@ -2152,31 +2161,31 @@ function pfReadThesisForm(){
 function submitAdmission(code){
   var an=findAnalysis(code);
   if(!an||!an.revision){ toast('분석 정본이 없어 편입할 수 없습니다 — 먼저 분석을 실행하세요'); return; }
-  var block=pfAdmissionBlocker();
+  var block=pfAdmissionBlocker(code);
   if(block){ toast(block); return; }
-  var read=pfReadThesisForm();
+  var read=pfReadThesisForm(code);
   if(read.error){ toast(read.error); return; }
   pfCloseThesisForm();
-  pfPostJob({kind:'ADMIT', symbol:code, analysis_revision:an.revision, exit_thesis:read.thesis},
+  pfPostJob({market:marketOf(code), kind:'ADMIT', symbol:code, analysis_revision:an.revision, exit_thesis:read.thesis},
             code+' 편입 요청 — 워커가 목표 원장에 계획과 함께 기록합니다');
 }
 function admitToPortfolio(code){
   var an=findAnalysis(code);
   if(!an||!an.revision){ toast('분석 정본이 없어 편입할 수 없습니다 — 먼저 분석을 실행하세요'); return; }
-  var block=pfAdmissionBlocker();
+  var block=pfAdmissionBlocker(code);
   if(block){ toast(block); return; }
   var host=$('pfAdmitForm');
   if(!host){ toast('편입 계획 입력 자리를 찾지 못했습니다 — 종목 화면에서 다시 시도하세요'); return; }
   _pfThesisCode=code;
   host.innerHTML=pfThesisFormHtml(code, an);
-  loadPrefill(code);   // 칩만 즉시 조회(가벼움) — AI 초안은 버튼을 눌러야 돈다
+  if(marketOf(code)!=='US') loadPrefill(code); // KR 프리필만 정본화됨; US 값은 USD 직접 입력
   var first=$('axtPrice'); if(first&&first.focus) first.focus();
 }
 // 목표 원장을 **읽지 못한 상태**에서는 편입을 막는다(CR-11): UNREADABLE/판정불가를 "편입 가능"으로
 // 보여주면 사용자는 이미 있는 목표를 다시 편입하려 하고, 그 요청은 워커에서 거부돼 실패로만 남는다.
 // MISSING(아직 목표 없음)은 정상 초기 상태라 **막지 않는다** — 첫 편입이 그 상태에서 일어난다.
-function pfAdmissionBlocker(){
-  var t=(_PF||{}).targets||{};
+function pfAdmissionBlocker(code){
+  var t=marketOf(code)==='US'? ((_PF||{}).us_targets||{}) : ((_PF||{}).targets||{});
   if(t.status==='PRESENT' || t.status==='MISSING') return null;
   return '목표 원장을 읽지 못해 편입할 수 없습니다 — '+(t.blank_reason||t.error||'사유 미상');
 }
@@ -2184,7 +2193,7 @@ function removeTarget(symbol){
   var sel=$('rmreason-'+symbol);
   var reason=sel? sel.value : '';
   if(!reason){ toast('제거 사유를 선택하세요 — 사유 없는 제거는 원장에 남길 수 없습니다'); return; }
-  var block=pfAdmissionBlocker();
+  var block=pfAdmissionBlocker(symbol);
   if(block){ toast(block); return; }
   if(typeof confirm==='function' && !confirm(symbol+' 목표를 제거할까요? (사유: '+(sel.options[sel.selectedIndex]||{}).text+')')) return;
   pfPostJob({kind:'REMOVE', symbol:symbol, reason_codes:[reason]},
@@ -2197,7 +2206,7 @@ function removeTarget(symbol){
 function retargetTarget(symbol){
   var t=pfTargetOf(symbol);
   if(!t){ toast('목표 목록에 없는 종목입니다 — 새로고침 후 다시 시도하세요'); return; }
-  var block=pfAdmissionBlocker();
+  var block=pfAdmissionBlocker(symbol);
   if(block){ toast(block); return; }
   var input=$('rtw-'+symbol);
   var pct=input? Number(String(input.value).trim()) : NaN;
@@ -2386,6 +2395,53 @@ function pfTargetsCard(pf){
     '목표를 1/N 으로 재정규화하지는 않는다. '+
     '이 화면은 요청만 만들고 원장에 쓰는 것은 워커 하나다 — 여기서 주문은 만들어지지 않는다.</p>';
   return cardT('','포트폴리오 목표 — 편입 종목', t.asof_utc||'', body);
+}
+
+function retargetUsTarget(symbol){
+  var t=pfTargetOf(symbol,'US');
+  if(!t){ toast('미장 목표 목록에 없는 종목입니다'); return; }
+  var input=$('us-rtw-'+symbol), pct=input?Number(String(input.value).trim()):NaN;
+  if(!isFinite(pct)||pct<=0){ toast('새 목표비중(%)을 입력하세요'); return; }
+  var frac=Number((pct/100).toFixed(6)), cur=Number(t.target_weight_frac);
+  var cap=Number(((_PF||{}).us_targets||{}).single_name_cap_frac);
+  if(isFinite(cap)&&frac>cap+1e-9){ toast('미장 단일종목 캡 '+(cap*100).toFixed(0)+'%를 넘습니다'); return; }
+  if(Math.abs(frac-cur)<1e-9){ toast('현재 목표비중과 같습니다'); return; }
+  var payload={market:'US',kind:'RETARGET',symbol:symbol,target_weight_frac:frac};
+  if(frac>cur){
+    var an=findAnalysis(symbol);
+    if(!an||!an.revision){ toast('증액에는 저장된 미장 분석 정본이 필요합니다'); return; }
+    payload.analysis_revision=an.revision;
+  } else payload.reason_codes=['OWNER_REDUCE'];
+  if(typeof confirm==='function'&&!confirm(symbol+' 목표비중을 '+(cur*100).toFixed(2)+'% → '+pct.toFixed(2)+'%로 바꿀까요?')) return;
+  pfPostJob(payload,symbol+' 미장 비중 변경 요청을 기록했습니다');
+}
+function removeUsTarget(symbol){
+  if(typeof confirm==='function'&&!confirm(symbol+' 미장 연구 목표를 제거할까요?')) return;
+  pfPostJob({market:'US',kind:'REMOVE',symbol:symbol,reason_codes:['OWNER_REMOVE']},
+            symbol+' 미장 목표 제거 요청을 기록했습니다');
+}
+function pfUsTargetsCard(pf){
+  var t=(pf&&pf.us_targets)||{}, rows=t.rows||[], pend=t.pending_jobs||[], fails=t.recent_failures||[];
+  var head='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:9px">'+
+    '<span class="hbadge '+esc(t.status||'MISSING')+'">'+esc(t.status||'MISSING')+'</span>'+
+    '<span class="chip">US 목표 '+fmtNum(rows.length)+'종목</span>'+
+    (t.weight_total_frac!=null?'<span class="chip">합 '+(Number(t.weight_total_frac)*100).toFixed(2)+'%</span>':'')+
+    (pend.length?'<span class="tag">대기 '+fmtNum(pend.length)+'건</span>':'')+'</div>';
+  var body=head;
+  if(!rows.length) body+=blankBlock({blank_reason:'미장 분석 화면에서 포폴 편입을 누르면 USD 연구 목표로 기록됩니다.',error:t.error,health:t.status},'미장 목표 미설정');
+  else body+='<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th>목표%</th><th>USD 목표가</th><th class="l">분석 revision</th><th class="l">조정</th></tr></thead><tbody>'+
+    rows.map(function(r){ var x=r.exit_thesis||{}, busy=!!pfJobFor(r.symbol,'US'); return '<tr>'+
+      '<td class="l clickable" onclick="openAnalysis(\''+esc(r.symbol)+'\')"><b>'+esc(r.symbol)+'</b></td>'+
+      '<td class="num">'+(Number(r.target_weight_frac)*100).toFixed(2)+'%</td>'+
+      '<td class="num">$'+fmtNum(x.target_price_usd)+'</td><td class="l"><span class="code">'+esc(r.analysis_revision||'—')+'</span></td>'+
+      '<td class="l">'+(busy?pfJobChip(pfJobFor(r.symbol,'US')):
+        '<input id="us-rtw-'+esc(r.symbol)+'" class="wgt" type="number" value="'+(Number(r.target_weight_frac)*100).toFixed(2)+'"> '+
+        '<button class="btn ghost sm" type="button" onclick="retargetUsTarget(\''+esc(r.symbol)+'\')">변경</button> '+
+        '<button class="btn ghost sm" type="button" onclick="removeUsTarget(\''+esc(r.symbol)+'\')">제거</button>')+'</td></tr>'; }).join('')+
+    '</tbody></table></div>';
+  if(fails.length) body+='<p class="note" style="color:var(--err)">최근 실패: '+fails.map(function(j){return esc(j.symbol)+' '+esc(j.kind)+' — '+esc(j.detail||'');}).join('<br>')+'</p>';
+  body+='<p class="note">KRW 원장과 분리된 USD 연구 목표입니다. 이 목록과 요청에는 주문 권한이 없으며 실제 미장 주문으로 자동 변환되지 않습니다.</p>';
+  return cardT('','미장 포트폴리오 목표 — USD','',body);
 }
 
 // ── c-2. 드리프트 — 목표 vs 현재(KP-3a) ───────────────────────────────────────
@@ -3423,6 +3479,7 @@ function renderPortfolio(s){
     '<div class="pf-stack">'+
       pfCurveCard(pf)+
       '<div class="pf-row">'+pfTargetsCard(pf)+pfDriftCard(pf)+'</div>'+
+      pfUsTargetsCard(pf)+
       '<div class="pf-row">'+pfReviewCard(pf)+pfCoreCard(pf)+'</div>'+
       '<div class="pf-row">'+pfBridgeCard(pf)+pfCostCard(_PERF)+'</div>'+
       pfPerfCards(_PERF, pf)+
@@ -3571,7 +3628,8 @@ function renderScan(s){
 // 스탬프된다. 소비자는 기존 분류를 덮지 않으므로(backfill) 하트를 다시 눌러도 손으로 바꾼 분류가
 // 되돌아가지 않는다.
 function watchAdd(code, classification, reason){
-  var body={symbol:code, reason:reason||'desk 수동 등록'};
+  var market=marketOf(code);
+  var body={symbol:code, market:market, reason:reason||'desk 수동 등록'};
   if(classification) body.classification=classification;
   fetch('/api/watchlist/add', {method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)})
@@ -3589,10 +3647,10 @@ function watchAdd(code, classification, reason){
 }
 // 분류 변경 — 별도 요청 마커(action:"SET_WATCHLIST_CLASSIFICATION"). 낙관적 렌더 금지:
 // 원장에 쓰는 것은 워커 하나뿐이라, 응답이 ok 여도 스냅샷을 다시 읽어 실제 반영을 본다.
-function setWatchClass(code, sel){
+function setWatchClass(code, sel, market){
   var value=sel? String(sel.value||'') : '';
   fetch('/api/watchlist/classify', {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({symbol:code, classification:value})})
+    body:JSON.stringify({symbol:code, market:market||marketOf(code), classification:value})})
    .then(function(r){ return r.json().then(function(d){ return {st:r.status, d:d}; }); })
    .then(function(x){
       if(x.d&&x.d.ok) toast(code+' 분류 → '+(value?wlClassLabel(value):'분류 없음')+' 요청 — 워커가 반영합니다');
@@ -3600,9 +3658,9 @@ function setWatchClass(code, sel){
       setTimeout(refreshSnap, 1800);
    }).catch(function(){ toast('분류 변경 요청 실패(네트워크)'); });
 }
-function removeWatch(code){
+function removeWatch(code, market){
   if(typeof confirm==='function' && !confirm(code+' 를 관심종목에서 삭제할까요?')) return;
-  fetch('/api/watchlist/remove', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({symbol:code, reason:'desk 수동 삭제'})})
+  fetch('/api/watchlist/remove', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({symbol:code, market:market||marketOf(code), reason:'desk 수동 삭제'})})
    .then(function(r){ return r.json(); }).then(function(d){
       if(d.ok){ toast(code+' 삭제 요청됨 — 곧 반영됩니다'); setTimeout(refreshSnap, 1800); }
       else toast('삭제 실패: '+(d.error||''));
@@ -3631,7 +3689,7 @@ function wlClassSelectHtml(r){
   // 어휘 밖 코드(구 레코드·다른 표면이 넣은 값)를 셀렉트에서 지우면 화면이 그 값을 조용히
   // 바꿔치기한다 — 코드 그대로 한 항목을 만들어 현재 값을 보존한다.
   if(cur && !known) opts+='<option value="'+esc(cur)+'" selected>'+esc(cur)+'</option>';
-  return '<select class="sel" onchange="event.stopPropagation();setWatchClass(\''+esc(r.symbol)+'\', this)" onclick="event.stopPropagation()">'+
+  return '<select class="sel" onchange="event.stopPropagation();setWatchClass(\''+esc(r.symbol)+'\', this, \''+esc(r.market||'KR')+'\')" onclick="event.stopPropagation()">'+
     '<option value=""'+(cur?'':' selected')+'>분류 없음</option>'+opts+'</select>';
 }
 function wlFilterChips(rows){
@@ -3675,7 +3733,7 @@ function renderWatch(s){
     body+=blankBlock({blank_reason:'이 분류에 해당하는 관심종목이 없습니다(필터 해제로 전체를 봅니다).'},'해당 분류 0건');
   } else {
     body+='<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th class="l">분류</th><th class="l">등록 근거</th><th class="l">출처</th><th>현재가</th><th class="l">등록일</th><th></th></tr></thead><tbody>'+
-      rows.map(function(r){ return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol)+'\')"><td class="l"><span class="sym">'+esc(r.name||r.symbol)+'<span class="code">'+esc(r.symbol)+'</span></span></td><td class="l">'+wlClassSelectHtml(r)+'</td><td class="l">'+translateReason(r.registration_reason)+'</td><td class="l">'+(r.registration_source==='auto'?'자동':esc(r.registration_source||'—'))+'</td><td class="num '+clsOf(r.change_pct)+'">'+(quoteCellHtml(r.symbol,'KR')||((r.current_price!=null?fmtNum(r.current_price):'—')+wlPriceStaleTag(r)))+'</td><td class="l">'+esc(r.registered_at||'—')+'</td><td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\')" style="font-size:18px">×</button></td></tr>'; }).join('')+
+      rows.map(function(r){ var m=r.market||'KR'; return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol)+'\')"><td class="l"><span class="sym">'+esc(r.name||r.symbol)+'<span class="code">'+esc(r.symbol)+' · '+esc(m)+'</span></span></td><td class="l">'+wlClassSelectHtml(r)+'</td><td class="l">'+translateReason(r.registration_reason)+'</td><td class="l">'+(r.registration_source==='auto'?'자동':esc(r.registration_source||'—'))+'</td><td class="num '+clsOf(r.change_pct)+'">'+(quoteCellHtml(r.symbol,m)||((r.current_price!=null?fmtPrice(r.current_price,m):'—')+wlPriceStaleTag(r)))+'</td><td class="l">'+esc(r.registered_at||'—')+'</td><td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\', \''+esc(m)+'\')" style="font-size:18px">×</button></td></tr>'; }).join('')+
       '</tbody></table></div>';
   }
   body+='<p class="note">분류는 운영자가 정하는 라벨이고 랭킹·진입·주문에 주입되지 않습니다(표시·선별 전용). '+
@@ -5281,8 +5339,9 @@ function traderAdviceCard(){
       '<p class="note">표면 데이터와 카탈로그 일치 시나리오를 묶어 로컬 LLM이 읽는 중입니다.</p>');
   if(!result)
     return cardT('','AI 트레이더','ADVISORY_ONLY',btn+
-      '<p class="note">버튼을 눌러야만 실행됩니다. 새로고침은 LLM을 호출하지 않습니다. '+
-      '새 시나리오를 만들거나 주문·RiskGate를 건드리지 않습니다.</p>');
+      '<p class="note">예약 장전 스캔 성공 뒤 exact 시나리오 계획이 자동 생성됩니다. 이 버튼은 현재 '+
+      '표면으로 캐시된 판단을 불러오거나 다시 생성합니다. 새로고침만으로는 LLM을 호출하지 않으며, '+
+      '새 시나리오·주문·RiskGate를 건드리지 않습니다.</p>');
   if(!result.ok)
     return cardT('','AI 트레이더','실패를 숨기지 않음',btn+
       '<p class="note" style="color:var(--danger)">'+esc(result.error||result.error_code||'조언 생성 실패')+'</p>');
@@ -6396,11 +6455,6 @@ function renderAnlTab(k, an, cand){
 //   ①편입됨(목표 비중 표기) ②요청 대기/처리 중 ③편입 가능 ④분석 정본 없음(비활성 + 사유)
 // 목표·요청 상태의 소스는 /api/portfolio 이므로, 이 화면에서 아직 안 받았으면 한 번 받아온다.
 function admitButtonHtml(code, an){
-  // 목표 원장은 KR·KRW 전용이다(portfolio_admission_jobs 계약이 non-KR 을 거부한다). 미장 분석
-  // 화면에 편입 버튼을 두면 눌러도 실패 job 만 남는다 — 누를 수 없는 이유를 먼저 말한다(§3-J).
-  if(marketOf(code)==='US')
-    return '<span class="tag" title="포트폴리오 목표 원장이 KRW 기준입니다 — 미장 편입은 별도 트랙(us_flow) 소관">'+
-      '미장 — 포폴 편입 미지원</span>';
   if(_PF===null){
     if(!_pfBusy) loadPortfolio().then(function(){
       if(curView==='analysis'&&_curAnalysisCode===code) openAnalysis(code);
@@ -6427,7 +6481,7 @@ function admitButtonHtml(code, an){
     ? '<span class="chip closed" title="워커가 처리 도중 종료됐거나 미가동입니다">'+
       esc(job.status==='RUNNING'?'중단된 요청 — 수동 확인 필요':'워커 미가동 의심')+'</span>' : '';
   // 목표 원장 판독 불가(UNREADABLE 등)를 "편입 가능"으로 보여주지 않는다(CR-11).
-  var blocked=pfAdmissionBlocker();
+  var blocked=pfAdmissionBlocker(code);
   if(blocked)
     return stalledNote+'<button class="btn sm" type="button" disabled title="'+esc(blocked)+'">◐ 포폴 편입</button>';
   if(!an||!an.revision)
@@ -6450,11 +6504,7 @@ function openAnalysis(code, skipAutoRefresh){
     '<div id="anlQuote"></div>'+
     '</div>';
   var actions=
-    // 관심종목 원장도 국장 큐레이션 축이다(마크·브리핑·스캔 소비자가 전부 KR) — 미장 종목을
-    // 넣으면 그 표에서 값 없는 행으로 남는다. 지금은 분석까지가 미장 경로다(SU-1).
-    (mkt==='US'
-      ? '<span class="tag" title="관심종목 원장은 국장 큐레이션 축입니다 — 미장 관심 등록은 후속 트랙">미장 — 관심 등록 미지원</span>'
-      : '<button class="heart" id="h-'+esc(code)+'" type="button" title="관심 등록" style="font-size:18px" onclick="watchAdd(\''+esc(code)+'\')">♡</button>')+
+    '<button class="heart" id="h-'+esc(code)+'" type="button" title="관심 등록" style="font-size:18px" onclick="watchAdd(\''+esc(code)+'\')">♡</button>'+
     admitButtonHtml(code, an)+
     (an?'<span class="note" id="anlRefreshState" style="margin:0">'+(busy?'최신 데이터 갱신 중…':'')+'</span><button class="btn sm" type="button" onclick="requestAnalysis(\''+esc(code)+'\')">↻ 재분석</button>'
        :'<button class="btn gold sm" type="button" onclick="requestAnalysis(\''+esc(code)+'\')">'+(busy?'분석 중…':'▶ 지금 분석')+'</button>');

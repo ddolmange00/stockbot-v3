@@ -19,7 +19,7 @@ import httpx
 
 from trade.observe.market_context.interpretation_brief import _DEFAULT_MODEL, _OLLAMA_URL
 from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
-from trade.shared.paths import desk_trader_advice_path
+from trade.shared.paths import desk_trader_advice_path, premarket_trader_plan_path
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.text_hygiene import injection_reason
 from trade.shared.utils.time_utils import utc_now_iso
@@ -152,10 +152,14 @@ def build_trader_fact_sheet(snapshot: Mapping[str, Any]) -> TraderFactSheet:
     return TraderFactSheet(facts=facts, allowed=allowed)
 
 
-SYSTEM_PROMPT = """당신은 자동매매 데스크의 시니어 트레이더 어드바이저다. 입력 JSON은 읽기 전용 사실
-시트다. 시장·수급·후보·보유·전략 카탈로그를 함께 보되, opportunities에는 supported_scenarios에 있는
-scenario_id/symbol/strategy_id/playbook 조합만 그대로 인용하라. 새 전략이나 시나리오를 만들지 마라.
-주문·수량·시장가 지시를 쓰지 말고 RiskGate 우회도 제안하지 마라. 데이터가 약하면 WAIT를 택한다.
+SYSTEM_PROMPT = """당신은 공격적 단타·스윙을 담당하는 자동매매 데스크의 시니어 트레이더 어드바이저다.
+목표는 유명 투자자보다 낫다고 주장하는 것이 아니라, 손실 생존성을 보존하며 검증 가능한 위험조정 복리를
+높이는 것이다. 입력 JSON은 읽기 전용 사실 시트다. 장전 후보, 간밤 미국장, 뉴스, 거시지표, 시장·섹터·수급,
+현재 보유와 집중도를 함께 비교하고 기회비용까지 반영해 우선순위를 정하라. 공격적이라는 말은 포지션 수를
+늘리는 뜻이 아니라 근거가 겹치는 기회에만 선택적으로 집중한다는 뜻이다. opportunities에는
+supported_scenarios에 있는 scenario_id/symbol/strategy_id/playbook 조합만 그대로 인용하라. 새 전략이나
+시나리오를 만들지 마라. 주문·수량·시장가 지시를 쓰지 말고 RiskGate 우회도 제안하지 마라. 데이터가 약하거나
+시나리오 좌표가 불완전하면 WAIT를 택한다.
 출력은 한국어 JSON 객체 하나다:
 {"desk_stance":"WAIT|SELECTIVE|RISK_OFF|MANAGE_ONLY","headline":"한 문장",
 "market_context":["1~5개"],"opportunities":[{"scenario_id":"...","symbol":"...",
@@ -301,8 +305,87 @@ def generate_trader_advice(
     return advice, False
 
 
+def build_premarket_trader_plan(
+    snapshot: Mapping[str, Any], advice: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Pin an LLM opinion to existing exact scenarios without granting execution authority."""
+    sheet = build_trader_fact_sheet(snapshot)
+    supported = {
+        str(row.get("scenario_id")): row
+        for row in sheet.facts["supported_scenarios"]
+        if isinstance(row, Mapping)
+    }
+    selected: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    for opinion in advice.get("opportunities", []):
+        if not isinstance(opinion, Mapping):
+            continue
+        scenario_id = str(opinion.get("scenario_id") or "")
+        pinned = supported.get(scenario_id)
+        if pinned is None:
+            raise TraderAdviceUnavailable("advice references a scenario absent from its source snapshot")
+        row = {
+            "scenario_id": scenario_id,
+            "symbol": pinned.get("symbol"),
+            "strategy_id": pinned.get("strategy_id"),
+            "playbook": pinned.get("playbook"),
+            "entry_band": pinned.get("entry_band"),
+            "stop": pinned.get("stop"),
+            "target": pinned.get("target"),
+            "valid_until": pinned.get("valid_until"),
+            "evidence_revisions": pinned.get("evidence_revisions"),
+            "action": opinion.get("action"),
+            "conviction": opinion.get("conviction"),
+            "rationale": opinion.get("rationale"),
+            "counter_evidence": opinion.get("counter_evidence"),
+            "trigger": opinion.get("trigger"),
+            "invalidation": opinion.get("invalidation"),
+        }
+        (rejected if opinion.get("action") == "AVOID" else selected).append(row)
+    source_fingerprint = advice.get("source_fingerprint")
+    if not source_fingerprint:
+        raw = json.dumps(
+            {"snapshot": sheet.facts, "advice": dict(advice)},
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        )
+        source_fingerprint = hashlib.sha256(raw.encode()).hexdigest()
+    return {
+        "schema": "premarket_trader_plan.v1",
+        "generated_at_utc": advice.get("generated_at_utc") or utc_now_iso(),
+        "source_snapshot_id": snapshot.get("snapshot_id") or snapshot.get("generated_at_utc"),
+        "source_fingerprint": source_fingerprint,
+        "prompt_revision": PROMPT_REVISION,
+        "model": advice.get("model"),
+        "desk_stance": advice.get("desk_stance"),
+        "headline": advice.get("headline"),
+        "market_context": advice.get("market_context", []),
+        "selected_exact_scenarios": selected,
+        "avoided_exact_scenarios": rejected,
+        "risks": advice.get("risks", []),
+        "data_gaps": advice.get("data_gaps", []),
+        "execution_authority": "PROPOSAL_ONLY",
+        "eligible_for_live": False,
+        "next_gate": "EXACT_SCENARIO_ARM_AND_DETERMINISTIC_RISK_GATE",
+        "order_calls": 0,
+    }
+
+
+def generate_premarket_trader_plan(
+    snapshot: Mapping[str, Any], *, state_dir: str | Path | None = None,
+    model: str | None = None, force: bool = False, generate_fn=None,
+) -> tuple[dict[str, Any], bool]:
+    """Generate advice and durably publish its exact-scenario, proposal-only plan."""
+    advice, cached = generate_trader_advice(
+        snapshot, state_dir=state_dir, model=model, force=force, generate_fn=generate_fn,
+    )
+    plan = build_premarket_trader_plan(snapshot, advice)
+    write_json(premarket_trader_plan_path(state_dir), plan)
+    return plan, cached
+
+
 __all__ = [
     "PROMPT_REVISION", "SYSTEM_PROMPT", "TraderAdviceUnavailable", "TraderFactSheet",
-    "build_trader_fact_sheet", "generate_trader_advice", "resolve_model",
+    "build_premarket_trader_plan", "build_trader_fact_sheet", "generate_premarket_trader_plan",
+    "generate_trader_advice", "resolve_model",
     "validate_trader_advice",
 ]

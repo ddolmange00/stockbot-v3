@@ -197,7 +197,7 @@ def test_order_and_manage_paths_never_import_knowledge():
         if not base.is_dir():
             continue
         for path in base.rglob("*.py"):
-            rel = str(path.relative_to(_REPO))
+            rel = path.relative_to(_REPO).as_posix()
             if not rel.startswith(_ORDER_PATH_PREFIXES):
                 continue
             if _imported(path) & _KNOWLEDGE_MODULES:
@@ -226,7 +226,7 @@ def test_knowledge_consumers_are_a_declared_set():
             if "__pycache__" in path.parts:
                 continue
             if _imported(path) & _KNOWLEDGE_MODULES:
-                consumers.add(str(path.relative_to(_REPO)))
+                consumers.add(path.relative_to(_REPO).as_posix())
     # 워커는 경로 해석만 하고 지식 모듈을 직접 import 하지 않을 수도 있다(허용 — 부분집합 검사).
     assert consumers <= expected | {"scripts/ops/stock_analysis_worker.py"}, (
         f"등재되지 않은 지식 소비자: {sorted(consumers - expected)}"

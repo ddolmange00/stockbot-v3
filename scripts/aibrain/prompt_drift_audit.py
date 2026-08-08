@@ -92,7 +92,7 @@ def referenced_modules(repo_root: Path) -> list[tuple[str, str]]:
     seen: set[tuple[str, str]] = set()
     for pat in _SCAN_GLOBS:
         for f in sorted(repo_root.glob(pat)):
-            rel = str(f.relative_to(repo_root))
+            rel = f.relative_to(repo_root).as_posix()
             text = f.read_text(encoding="utf-8")
             for m in _MODULE_RE.finditer(text):
                 # 앞 문자가 경로/모듈 구분자면 더 긴 토큰의 꼬리(외부/중첩 참조) → 스킵
@@ -113,7 +113,7 @@ def referenced_paths(repo_root: Path) -> list[tuple[str, str]]:
     seen: set[tuple[str, str]] = set()
     for pat in _SCAN_GLOBS:
         for f in sorted(repo_root.glob(pat)):
-            rel = str(f.relative_to(repo_root))
+            rel = f.relative_to(repo_root).as_posix()
             text = f.read_text(encoding="utf-8")
             for m in _PATH_RE.finditer(text):
                 # skip absolute/home-anchored refs (``/...``, ``~/...``): the char right before the

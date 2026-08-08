@@ -196,7 +196,7 @@ def test_shadow_entry_stamps_strategy_id_and_persists(tmp_path):
     # ENTRY_SNAPSHOT provenance 에도 스탬프
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
     assert snap_ev["payload"]["feature_snapshot"]["strategy_id"] == "S01_orb"
     # D7 왕복: 새 book 복원 후에도 strategy_id 보존
@@ -228,7 +228,7 @@ def test_shadow_entry_swing_multi_playbook_stamps_swing_strategy(tmp_path):
     assert pos.strategy_id == "S04_swing_breakout"
     events = []
     for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
     # setup_archetype·feature_snapshot.strategy_id 둘 다 동결 primary 기준
     assert snap_ev["payload"]["setup_archetype"] == "SWING_BREAKOUT"

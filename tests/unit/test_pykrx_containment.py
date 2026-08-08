@@ -55,7 +55,7 @@ def _python_files() -> list[Path]:
 
 def test_pykrx_importers_are_frozen_to_the_documented_allowlist() -> None:
     found = {
-        str(path.relative_to(_ROOT))
+        path.relative_to(_ROOT).as_posix()
         for path in _python_files()
         if _IMPORT_RE.search(path.read_text(encoding="utf-8"))
     }
@@ -69,7 +69,7 @@ def test_pykrx_importers_are_frozen_to_the_documented_allowlist() -> None:
 def test_dashboard_surface_never_imports_pykrx() -> None:
     """표면(대시보드·디스코드)은 네트워크 데이터 소스를 직접 만지지 않는다 — 스냅샷/캐시 직독만."""
     offenders = [
-        str(path.relative_to(_ROOT))
+        path.relative_to(_ROOT).as_posix()
         for path in _python_files()
         if path.parts[len(_ROOT.parts)] in {"dashboard", "surface"}
         and _IMPORT_RE.search(path.read_text(encoding="utf-8"))

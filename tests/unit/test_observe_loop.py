@@ -82,7 +82,7 @@ def build_observe_runtime(runtime, **kwargs):
     return _real_build_observe_runtime(runtime, **kwargs)
 
 def _balance_fixture() -> dict:
-    return json.loads((_FIXTURES / "inquire_balance_with_holding.json").read_text())
+    return json.loads((_FIXTURES / "inquire_balance_with_holding.json").read_text(encoding="utf-8"))
 
 
 def _candidate(symbol: str = "000660", *, orb_high: float = 72000.0) -> CandidateItem:

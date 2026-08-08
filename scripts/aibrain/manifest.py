@@ -21,7 +21,11 @@ MANIFEST = ENGINE / "MANIFEST.sha256"
 
 
 def _hash(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+    # Git may materialize tracked text as CRLF on Windows and LF on macOS/Linux.
+    # The manifest protects semantic file content, not checkout-specific newline
+    # bytes; hashing raw bytes made every protected file look tampered on Windows.
+    payload = p.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _engine_files() -> list[Path]:
@@ -37,12 +41,12 @@ def _engine_files() -> list[Path]:
 def generate() -> None:
     lines = [f"{_hash(f)}  {f.name}" for f in _engine_files()]
     MANIFEST.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"✅ MANIFEST 생성: {len(lines)} engine 파일 → {MANIFEST}")
+    print(f"OK MANIFEST 생성: {len(lines)} engine 파일 -> {MANIFEST}")
 
 
 def verify() -> int:
     if not MANIFEST.exists():
-        print("❌ MANIFEST.sha256 없음 — --generate 먼저")
+        print("ERROR MANIFEST.sha256 없음 — --generate 먼저")
         return 1
     expected = {}
     for line in MANIFEST.read_text(encoding="utf-8").splitlines():
@@ -60,11 +64,11 @@ def verify() -> int:
         if name not in expected:
             errs.append(f"미등록: {name} (engine 에 있으나 MANIFEST 에 없음)")
     if errs:
-        print(f"❌ 엔진 무결성 위반 {len(errs)}건 (sync 표류 가능):")
+        print(f"ERROR 엔진 무결성 위반 {len(errs)}건 (sync 표류 가능):")
         for e in errs:
             print(f"  - {e}")
         return 1
-    print(f"✅ 엔진 무결성 OK ({len(current)} 파일 MANIFEST 일치)")
+    print(f"OK 엔진 무결성 ({len(current)} 파일 MANIFEST 일치)")
     return 0
 
 

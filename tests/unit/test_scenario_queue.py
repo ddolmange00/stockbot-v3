@@ -590,7 +590,7 @@ def test_per_record_corrupt_isolation(tmp_path):
     store = ScenarioQueueStore(path)
     good = store.enqueue(_pullback_record(symbol="G00001"), data_quality="OK", now=_NOW)
     # inject a corrupt record dict alongside the good one
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     raw["records"].append({"symbol": "BAD", "playbook": "p"})   # missing entry1/stop → deser fails
     path.write_text(json.dumps(raw))
     survivors = ScenarioQueueStore(path).active_records()
@@ -626,7 +626,7 @@ def test_incoherent_record_evicted_on_read(tmp_path):
     store = ScenarioQueueStore(path)
     good = store.enqueue(_pullback_record(symbol="G00001"), data_quality="OK", now=_NOW)
     # TRIGGERED (pre-position) with a fire marker = incoherent → per-record evict at deser.
-    raw = json.loads(path.read_text())
+    raw = json.loads(path.read_text(encoding="utf-8"))
     bad = good.to_dict()
     bad["symbol"] = "BAD001"
     bad["scenario_id"] = "bad-id"

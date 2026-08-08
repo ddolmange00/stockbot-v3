@@ -256,7 +256,7 @@ def test_legacy_state_without_seen_dates_loads_and_reaccumulates(tmp_path):
     legacy = RuntimeState(positions={}, declared_external=frozenset())
     store.save(legacy)
 
-    raw = json.loads(store.path.read_text())
+    raw = json.loads(store.path.read_text(encoding="utf-8"))
     raw.pop("seen_trading_dates", None)  # simulate a pre-slice writer
     store.path.write_text(json.dumps(raw))
 

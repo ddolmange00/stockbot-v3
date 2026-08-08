@@ -185,7 +185,7 @@ class TestRunUsScanE2E:
         assert summary.quality_passed == 0 and summary.written == 0
         assert summary.output_path is None
         assert summary.drop_reasons["no_quality_bars_abort"] == 1
-        assert prior.read_text() == '{"good": "prior scan"}'  # prior file untouched
+        assert prior.read_text(encoding="utf-8") == '{"good": "prior scan"}'  # prior file untouched
 
     def test_class_share_keying_yf_symbol_differs_from_listing_symbol(self, tmp_path):
         # keying pin: bars are fetched by yf_symbol (BRK-A) but the candidate carries the

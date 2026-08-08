@@ -718,10 +718,12 @@ class _ScanScheduler:
         *,
         stop: threading.Event,
         alert: Callable[[str], object] | None = None,
+        post_premarket: Callable[[], object] | None = None,
     ) -> None:
         self._settings = settings
         self._stop = stop
         self._alert = alert
+        self._post_premarket = post_premarket
         from trade.shared.paths import resolve_state_dir, scan_markers_dir, scan_requests_dir
 
         state_root = resolve_state_dir(settings)
@@ -842,6 +844,22 @@ class _ScanScheduler:
             marker_status="completed", tries=1,
         )
         log.info("scan_slot_done", extra={"slot": key})
+        if mode == "PREMARKET" and self._post_premarket is not None:
+            try:
+                self._post_premarket()
+            except Exception as exc:
+                # The scan is already durably complete. LLM failure must remain visible but may
+                # neither erase the scan receipt nor propagate into the deterministic trade loop.
+                log.error(
+                    "premarket_trader_plan_failed",
+                    extra={"slot": key, "error": f"{type(exc).__name__}: {exc}"[:400]},
+                )
+                if self._alert is not None:
+                    with contextlib.suppress(Exception):
+                        self._alert(
+                            f"장전 LLM 계획 생성 실패({key}): {type(exc).__name__}. "
+                            "스캔은 완료됐고 신규 계획만 생성되지 않았습니다."
+                        )
         return True
 
     def _run_scan(self, mode: str) -> None:
@@ -971,6 +989,33 @@ def _run_live(env_file: str) -> None:
     order_loop.main(["--env-file", env_file, "--log-json"])
 
 
+def _publish_premarket_trader_plan(settings: Settings) -> None:
+    """Refresh the post-scan surface and publish an LLM proposal with zero order authority."""
+    from trade.application.desk_trader_advisor import generate_premarket_trader_plan
+    from trade.infra.surface_export import export_surface_snapshot
+    from trade.shared.paths import resolve_state_dir
+    from trade.shared.utils.atomic_json import read_json_or_none
+
+    snapshot_path = export_surface_snapshot(settings, allow_network_enrichment=False)
+    snapshot = read_json_or_none(snapshot_path)
+    if not isinstance(snapshot, dict):
+        raise RuntimeError("post-scan surface snapshot is unreadable")
+    plan, cached = generate_premarket_trader_plan(
+        snapshot,
+        state_dir=resolve_state_dir(settings),
+        force=True,
+    )
+    log.info(
+        "premarket_trader_plan_published",
+        extra={
+            "stance": plan.get("desk_stance"),
+            "selected": len(plan.get("selected_exact_scenarios") or []),
+            "cached": cached,
+            "execution_authority": plan.get("execution_authority"),
+        },
+    )
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="trade.infra.runner",
@@ -1096,6 +1141,9 @@ def main(argv: list[str] | None = None) -> None:
     # 스레드를 먼저 띄우면 부팅 직후 실패가 로그에만 남는 race가 생긴다.
     if not args.no_scan:
         scheduler = _ScanScheduler(settings, stop=stop, alert=alert)
+        # Assigned after construction so alternate scheduler implementations used by boot probes
+        # keep the long-standing constructor contract.
+        scheduler._post_premarket = lambda: _publish_premarket_trader_plan(settings)
         scan_thread = threading.Thread(target=scheduler.run, name="scan", daemon=True)
         scan_thread.start()
 

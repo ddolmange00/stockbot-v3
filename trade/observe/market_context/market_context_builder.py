@@ -56,7 +56,7 @@ _BREADTH_STATE = {
 _N_SUB_STATES = 7
 
 
-_FLOW_CACHE: dict[str, tuple[float, dict]] = {}
+_FLOW_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
 
 
 def load_board_flow_state(snapshot_path, board: str = "kospi") -> str | None:
@@ -73,12 +73,16 @@ def load_board_flow_state(snapshot_path, board: str = "kospi") -> str | None:
         from trade.shared.utils.atomic_json import read_json_or_none
 
         pth = _P(snapshot_path)
-        mtime = pth.stat().st_mtime
+        stat = pth.stat()
+        # Windows can preserve the same coarse ``st_mtime`` across two immediate atomic/test
+        # rewrites.  Nanosecond timestamp + size prevents returning a cached valid snapshot after
+        # the file was replaced by a corrupt/different payload in the same clock tick.
+        identity = (stat.st_mtime_ns, stat.st_size)
         key = str(pth)
         hit = _FLOW_CACHE.get(key)
-        if hit is None or hit[0] != mtime:
+        if hit is None or hit[0] != identity:
             raw = read_json_or_none(pth)
-            _FLOW_CACHE[key] = (mtime, raw if isinstance(raw, dict) else {})
+            _FLOW_CACHE[key] = (identity, raw if isinstance(raw, dict) else {})
         snap = _FLOW_CACHE[key][1]
         mc = (snap.get("candidates") or {}).get("market_context") or {}
         fs = (mc.get(board) or {}).get("kr_flow_state")

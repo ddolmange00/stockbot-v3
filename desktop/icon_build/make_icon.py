@@ -105,7 +105,7 @@ def _smooth_polyline(pts: list[tuple[float, float]], steps: int = 48) -> list[tu
                 + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2
                 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3
             )
-            out.append((int(round(x)), int(round(y))))
+            out.append((round(x), round(y)))
     return out
 
 

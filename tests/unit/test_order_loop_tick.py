@@ -571,7 +571,7 @@ def test_run_order_loop_auto_kill_on_daily_loss_breach(tmp_path):
     assert reports[0].gate_decisions["000660"].allowed is True   # tick 1: kill not yet tripped
     assert reports[1].gate_decisions["000660"].allowed is False  # tick 2: auto-tripped → entry frozen
     assert "kill_switch_active" in reports[1].gate_decisions["000660"].reasons
-    data = json.loads(ks.read_text())
+    data = json.loads(ks.read_text(encoding="utf-8"))
     assert data["active"] is True
     assert data["reason"].startswith("auto:daily_loss_breach")
 
@@ -608,7 +608,7 @@ def test_run_order_loop_auto_kill_idempotent(tmp_path):
         account_equity=0.0, daily_pnl_pct=-3.0, max_ticks=1,
         sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
     )
-    first = json.loads(ks.read_text())
+    first = json.loads(ks.read_text(encoding="utf-8"))
     assert first["active"] is True
     # a second run re-breaches while the file is already ACTIVE → activate returns early, no re-write
     runtime2, rt2 = _rt(tmp_path, price=72600.0)
@@ -618,7 +618,7 @@ def test_run_order_loop_auto_kill_idempotent(tmp_path):
         account_equity=0.0, daily_pnl_pct=-3.0, max_ticks=1,
         sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
     )
-    second = json.loads(ks.read_text())
+    second = json.loads(ks.read_text(encoding="utf-8"))
     assert second["activated_at"] == first["activated_at"]  # unchanged = not re-written
 
 
@@ -644,7 +644,7 @@ def test_run_order_loop_auto_kill_on_drawdown_breach(tmp_path):
     assert reports[0].dd_breached is True
     assert reports[0].daily_loss_breached is False
     assert reports[1].gate_decisions["000660"].allowed is False  # auto-tripped next tick
-    data = json.loads(ks.read_text())
+    data = json.loads(ks.read_text(encoding="utf-8"))
     assert data["active"] is True
     assert data["reason"].startswith("auto:drawdown_breach")
 
@@ -863,7 +863,7 @@ def test_make_alert_writes_durable_log_and_degrades(tmp_path):
     alert = _make_alert(log_path)
     alert("naked inventory 005930")
     # D4: 알림은 날짜파티션(alerts-<date>.jsonl)에 자기-라우팅 → span 으로 읽기.
-    body = "".join(p.read_text() for p in dated_log_partition_paths(tmp_path, "alerts"))
+    body = "".join(p.read_text(encoding="utf-8") for p in dated_log_partition_paths(tmp_path, "alerts"))
     assert "naked inventory 005930" in body
 
     # a path whose PARENT cannot be created (parent is an existing file) must NOT raise
@@ -879,7 +879,7 @@ def test_make_alert_fans_out_to_notify(tmp_path):
     alert = _make_alert(tmp_path / "alerts.jsonl", notify=lambda m: sent.append(m) or True)
     alert("daily loss limit breached")
     assert sent == ["daily loss limit breached"]
-    body = "".join(p.read_text() for p in dated_log_partition_paths(tmp_path, "alerts"))
+    body = "".join(p.read_text(encoding="utf-8") for p in dated_log_partition_paths(tmp_path, "alerts"))
     assert "daily loss limit breached" in body
 
 

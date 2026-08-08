@@ -122,7 +122,7 @@ def _events(tmp_path) -> list[dict]:
     # D4: ShadowBook 가 now(KST)로 날짜파티션 회전하므로 span-glob 으로 전 파티션 읽기.
     out: list[dict] = []
     for path in trade_event_partition_paths(tmp_path):
-        out += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     return out
 
 
@@ -147,7 +147,7 @@ def test_shadow_position_pins_exact_originating_scenario_and_bar_revision(tmp_pa
     assert pos.originating_scenario_id == "scenario-1"
     assert pos.originating_scenario_revision == "scenario.rev1"
     assert pos.bar_revision == "bars_aaaaaaaaaaaaaaaaaaaaaaaa"
-    persisted = json.loads((tmp_path / "shadow_book.json").read_text())
+    persisted = json.loads((tmp_path / "shadow_book.json").read_text(encoding="utf-8"))
     persisted_position = next(iter(persisted["positions"].values()))["position"]
     assert persisted_position["originating_scenario_id"] == "scenario-1"
     assert pos.initial_stop == 70000.0
@@ -835,7 +835,7 @@ def test_d7_persist_after_entry(tmp_path):
     book = _entered(tmp_path)
     path = tmp_path / _BOOK_FILE
     assert path.exists()
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     rec = data["positions"][_jk("005930")]
     assert rec["trade_id"] == _pos(book, "005930").trade_id
     assert rec["position"]["entry_price"] == 72000.0
@@ -871,7 +871,7 @@ def test_d7_restored_position_closes_with_original_trade_id(tmp_path):
     assert ct.outcome is not None and ct.outcome.closed_qty == 50
     # 청산 후 book 비고, 영속 파일도 비어야(재시작 시 좀비 재생성 금지)
     assert not _has_pos(book2, "005930")
-    assert json.loads((tmp_path / _BOOK_FILE).read_text())["positions"] == {}
+    assert json.loads((tmp_path / _BOOK_FILE).read_text(encoding="utf-8"))["positions"] == {}
 
 
 def test_d7_restore_preserves_high_water(tmp_path):
@@ -887,7 +887,7 @@ def test_d7_restore_preserves_high_water(tmp_path):
 def test_d7_persist_includes_low_water(tmp_path):
     """W6-S1b: 직렬화에 low_water_price 포함(진입 직후 = 진입가 초기 극값)."""
     _entered(tmp_path)
-    rec = json.loads((tmp_path / _BOOK_FILE).read_text())["positions"][_jk("005930")]
+    rec = json.loads((tmp_path / _BOOK_FILE).read_text(encoding="utf-8"))["positions"][_jk("005930")]
     assert "low_water_price" in rec["position"]
     assert rec["position"]["low_water_price"] == 72000.0  # M-excursions init = entry_price
 
@@ -906,7 +906,7 @@ def test_d7_restore_low_water_absent_is_none(tmp_path):
     """W6-S1b 하위호환: 구 레코드(low_water_price 키 부재) 복원 → None(미추적·crash 금지)."""
     _entered(tmp_path)
     path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     del data["positions"][_jk("005930")]["position"]["low_water_price"]  # 구 파일 시뮬
     path.write_text(json.dumps(data), encoding="utf-8")
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
@@ -978,7 +978,7 @@ def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
     assert book1.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
                                 would_trigger=True, now=_NOW) is True
     path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     # 레거시 시뮬: 000660 의 strategy_id 를 None 으로(P1 스탬프 이전 상태 재현)
     assert data["positions"][_jk("000660")]["position"]["strategy_id"] is not None  # 스탬프 확인
     data["positions"][_jk("000660")]["position"]["strategy_id"] = None
@@ -1007,7 +1007,7 @@ def test_restore_evict_emits_trade_closed_no_orphan(tmp_path):
     entry_tid = _pos(book1, "005930").trade_id
     # 레거시 시뮬: strategy_id 를 None 으로(P1 스탬프 이전 좀비 재현) + last_seen_price 주입
     path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     data["positions"][_jk("005930")]["position"]["strategy_id"] = None
     data["positions"][_jk("005930")]["last_seen_price"] = 71000.0  # evict 체결가 소스(관측가)
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -1045,7 +1045,7 @@ def test_restore_evict_accrues_after_equity_restore_and_persists_full_book(tmp_p
     assert book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
                                 would_trigger=True, now=_NOW) is True
     path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     data["positions"][_jk("000660")]["position"]["strategy_id"] = None   # 좀비화
     data["positions"][_jk("000660")]["last_seen_price"] = 71000.0        # 손실 evict(체결가 관측가)
     data["equity"]["realized_net_total_krw"] = 5000.0               # 복원될 게이트 회계 base
@@ -1055,7 +1055,7 @@ def test_restore_evict_accrues_after_equity_restore_and_persists_full_book(tmp_p
     # ① accrue 가 복원 base 위에 가산(손실 evict → base 미만). 구 결함이면 정확히 base(5000.0).
     assert book2._realized_net_total_krw < 5000.0
     # ② evict 가 유발한 persist 가 완전-복원 book 을 씀: 정상 포지션·최종 equity 포함.
-    data2 = json.loads(path.read_text())
+    data2 = json.loads(path.read_text(encoding="utf-8"))
     assert _jk("005930") in data2["positions"]        # 구 결함이면 mid-loop persist 로 누락
     assert _jk("000660") not in data2["positions"]    # evict 잔존 0(bare 000660 도 부재)
     assert "000660" not in data2["positions"]         # evict 임시 bare 키도 persist 잔존 0
@@ -1067,7 +1067,7 @@ def test_restore_evict_uses_entry_price_when_no_last_seen(tmp_path):
     book1 = _book(tmp_path)
     book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
     path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     data["positions"][_jk("005930")]["position"]["strategy_id"] = None
     data["positions"][_jk("005930")]["last_seen_price"] = None  # 관측가 부재
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -1308,7 +1308,7 @@ def test_corrupt_pending_limit_skipped_on_restore(tmp_path):
         _pullback_cand("000001"), _snap("000001", price=73000.0), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
-    raw = _json.loads((tmp_path / _BOOK_FILE).read_text())
+    raw = _json.loads((tmp_path / _BOOK_FILE).read_text(encoding="utf-8"))
     # F2: pending 복합키 = SWING_PULLBACK_BUY → S03s_pullback_swing.
     raw["pending_limits"][_jk("000001", "S03s_pullback_swing")]["limit_price"] = 65000.0  # < stop → 손상
     (tmp_path / _BOOK_FILE).write_text(_json.dumps(raw))
@@ -2404,7 +2404,7 @@ class TestPersistRecoveryFailSafe:
         """5차 검수 BLOCKER-1: pending-limit 체결 경로(매 패스 호출)가 helper 를 안 거치고 리터럴
         `< 3` 을 직접 봐서, 저장이 복구돼도 pending 이 영원히 체결되지 않았다."""
         sl = self._sl()
-        src = pathlib.Path(sl.__file__).read_text()
+        src = pathlib.Path(sl.__file__).read_text(encoding="utf-8")
         assert "book_persist_consecutive_failures < 3" not in src, (
             "degraded 판정이 helper 를 우회하는 리터럴 비교가 남아 있다(자기복구 미적용 경로)"
         )
