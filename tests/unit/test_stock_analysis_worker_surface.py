@@ -119,6 +119,212 @@ def test_surface_enrichment_loop_refreshes_immediately_before_first_wait(monkeyp
     assert calls == ["refresh", "sleep"]
 
 
+def _filing_digest_fixture(tmp_path, receipts: int):
+    """관측 루트에 KR 분석 1건(실계약) + 원문 캐시 N건을 심는다(네트워크 0)."""
+    from dataclasses import replace
+
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from trade.application.filing_digest import document_fingerprint
+    from trade.shared.contracts.company_analysis import DisclosureFact
+
+    from tests.unit.test_company_analysis import _analysis
+
+    observe = tmp_path / "observe"
+    cache_dir = observe / "dart_analysis_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    disclosures = []
+    for index in range(receipts):
+        receipt = f"2026081200{index:04d}"
+        html = f"<html><body><p>공시 본문 {index} 입니다.</p></body></html>"
+        write_json(cache_dir / f"doc_html_{receipt}.json", {
+            "receipt_no": receipt,
+            "parser_revision": "test",
+            "source_sha256": "0" * 64,
+            "html": html,
+        })
+        disclosures.append(DisclosureFact(
+            receipt_no=receipt,
+            title=f"공시 {index}",
+            filed_at="2026-08-12T00:00:00+09:00",
+            risk_level="INFO",
+            source_revision=f"dart:disclosure:{receipt}:{document_fingerprint(html)}",
+            document_status="PARSED",
+        ))
+    base = _analysis()
+    evidence = replace(
+        base.evidence,
+        sections=tuple(
+            replace(
+                section,
+                member_revisions=tuple(item.source_revision for item in disclosures),
+            ) if section.section == "disclosures" else section
+            for section in base.evidence.sections
+        ),
+    )
+    analysis = replace(base, evidence=evidence, disclosures=tuple(disclosures))
+    assert analysis.identity.market == "KR"
+    CompanyAnalysisStore(observe).save(analysis)
+    dirs = (tmp_path / "state", observe, tmp_path / "ledger")
+    return dirs, cache_dir
+
+
+def test_filing_digest_slot_caps_the_local_llm_work_per_cycle(monkeypatch, tmp_path) -> None:
+    worker = _worker_module()
+    dirs, cache_dir = _filing_digest_fixture(tmp_path, receipts=5)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    calls: list[str] = []
+
+    def fake_produce(**kwargs):
+        calls.append(kwargs["receipt_no"])
+        assert Path(kwargs["document_cache_dir"]) == cache_dir
+        assert kwargs["document_html"]
+        return {"status": "PRODUCED", "reject_reason": None}
+
+    monkeypatch.setattr(worker, "produce_filing_digest", fake_produce)
+    monkeypatch.setattr(
+        worker, "filing_digest_status", lambda *_args, **_kwargs: None,
+    )
+
+    assert worker._refresh_filing_digest_once() is True
+    assert len(calls) == 3  # 사이클당 상한 — 나머지는 다음 주기가 이어서 처리한다
+    assert len(set(calls)) == 3
+
+
+def test_filing_digest_slot_skips_receipts_that_already_have_a_verdict(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    dirs, _cache_dir = _filing_digest_fixture(tmp_path, receipts=2)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    monkeypatch.setattr(
+        worker, "filing_digest_status", lambda *_args, **_kwargs: "REJECTED",
+    )
+    monkeypatch.setattr(
+        worker, "produce_filing_digest",
+        lambda **_kwargs: pytest.fail("이미 판정된 원문을 다시 요약하면 안 된다"),
+    )
+
+    assert worker._refresh_filing_digest_once() is False
+
+
+def test_filing_digest_slot_still_reads_a_receipt_merged_with_structured_risk(
+    monkeypatch, tmp_path,
+) -> None:
+    """구조화 사실이 합쳐지면 지문이 source_revision 중간으로 들어간다 — 그래도 요약 대상이다."""
+    from dataclasses import replace
+
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+
+    dirs, _cache_dir = _filing_digest_fixture(tmp_path, receipts=1)
+    store = CompanyAnalysisStore(dirs[1])
+    analysis = store.load("KR", "005930")
+    merged = replace(
+        analysis.disclosures[0],
+        source_revision=(
+            f"{analysis.disclosures[0].source_revision}"
+            "+dart:structured:capital_increase:20260812000000:abcd123456"
+        ),
+    )
+    section = next(
+        item for item in analysis.evidence.sections if item.section == "disclosures"
+    )
+    evidence = replace(
+        analysis.evidence,
+        sections=tuple(
+            replace(item, member_revisions=(merged.source_revision,))
+            if item is section else item
+            for item in analysis.evidence.sections
+        ),
+    )
+    store.save(replace(analysis, evidence=evidence, disclosures=(merged,)))
+
+    worker = _worker_module()
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    monkeypatch.setattr(worker, "filing_digest_status", lambda *_args, **_kwargs: None)
+    calls: list[str] = []
+    monkeypatch.setattr(worker, "produce_filing_digest", lambda **kwargs: (
+        calls.append(kwargs["receipt_no"])
+        or {"status": "PRODUCED", "reject_reason": None}
+    ))
+
+    assert worker._refresh_filing_digest_once() is True
+    assert calls == ["20260812000000"]
+
+
+def test_filing_digest_slot_stops_the_cycle_when_the_local_llm_is_down(
+    monkeypatch, tmp_path, capsys,
+) -> None:
+    worker = _worker_module()
+    dirs, _cache_dir = _filing_digest_fixture(tmp_path, receipts=3)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    monkeypatch.setattr(
+        worker, "filing_digest_status", lambda *_args, **_kwargs: None,
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(worker, "produce_filing_digest", lambda **kwargs: (
+        calls.append(kwargs["receipt_no"])
+        or {
+            "status": "REJECTED",
+            "reject_reason": f"{worker.TRANSPORT_REJECT_PREFIX}ConnectError",
+        }
+    ))
+
+    assert worker._refresh_filing_digest_once() is False
+    assert len(calls) == 1  # 로컬 LLM 이 죽었으면 남은 공시로 실패를 확대하지 않는다
+    assert "로컬 LLM 미응답" in capsys.readouterr().err
+
+
+def test_filing_digest_slot_ignores_a_document_the_analysis_did_not_pin(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    dirs, cache_dir = _filing_digest_fixture(tmp_path, receipts=1)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    monkeypatch.setattr(
+        worker, "filing_digest_status", lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        worker, "produce_filing_digest",
+        lambda **_kwargs: pytest.fail("다른 원문 위에서 요약을 만들면 안 된다"),
+    )
+    cached_path = next(cache_dir.glob("doc_html_*.json"))
+    write_json(cached_path, {
+        "receipt_no": cached_path.stem.removeprefix("doc_html_"),
+        "parser_revision": "test",
+        "source_sha256": "0" * 64,
+        "html": "<html><body><p>정정된 다른 원문입니다.</p></body></html>",
+    })
+
+    assert worker._refresh_filing_digest_once() is False
+
+
+def test_worker_starts_one_daemon_filing_digest_thread(monkeypatch) -> None:
+    worker = _worker_module()
+    created = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            created.append(self)
+
+        def is_alive(self):
+            return self.started
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(worker.threading, "Thread", FakeThread)
+
+    first = worker._start_filing_digest()
+    second = worker._start_filing_digest()
+
+    assert first is second
+    assert len(created) == 1
+    assert created[0].kwargs["daemon"] is True
+    assert created[0].kwargs["name"] == "desk-filing-digest"
+
+
 def test_sector_flow_refresh_runs_once_for_latest_completed_session(monkeypatch, tmp_path) -> None:
     worker = _worker_module()
     env_file = tmp_path / "trade.env"

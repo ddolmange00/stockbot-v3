@@ -7,6 +7,10 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+from trade.application.filing_digest import (
+    document_fingerprint,  # source_revision 꼬리와 같은 원문 지문 산식(SSOT)
+    load_filing_digest,
+)
 from trade.application.filing_intelligence import (
     build_filing_findings,
     filing_analysis_lenses,
@@ -275,8 +279,20 @@ def build_dart_disclosures_load(
                 filing_items.append("metric:document_fetch_failed")
                 document_status = "FETCH_FAILED"
         source_revision = f"dart:disclosure:{record.rcept_no}"
-        if document_html:
-            source_revision += ":" + hashlib.sha256(document_html.encode()).hexdigest()[:16]
+        doc_fingerprint = document_fingerprint(document_html) if document_html else None
+        if doc_fingerprint is not None:
+            source_revision += ":" + doc_fingerprint
+        # DK-3: 원문 다이제스트는 **캐시 조회만** 한다 — 분석 경로에서 로컬 LLM 을 부르면 종목
+        # 하나에 공시 수만큼 수십 초가 붙는다. 생산은 별도 워커 슬롯 소관이고, 여기서는 같은
+        # 원문 지문·모델·프롬프트로 이미 만들어진 것만 붙인다(없으면 None 인 채 정상 진행).
+        llm_digest = (
+            load_filing_digest(
+                document_cache_dir, record.rcept_no,
+                source_doc_fingerprint=doc_fingerprint,
+            )
+            if doc_fingerprint is not None and document_cache_dir is not None
+            else None
+        )
         filed_at = (
             f"{record.rcept_dt[:4]}-{record.rcept_dt[4:6]}-"
             f"{record.rcept_dt[6:8]}T00:00:00+09:00"
@@ -294,6 +310,7 @@ def build_dart_disclosures_load(
             document_status=document_status,
             analysis_lenses=lenses,
             findings=findings,
+            llm_digest=llm_digest,
         ))
     if structured is not None:
         by_receipt = {fact.receipt_no: index for index, fact in enumerate(facts)}
@@ -325,6 +342,8 @@ def build_dart_disclosures_load(
                     f"{structured_fact.filed_date[:4]}-{structured_fact.filed_date[4:6]}-"
                     f"{structured_fact.filed_date[6:8]}T00:00:00+09:00"
                 )
+                # 구조화(API) 사실만 있는 receipt 다 — document.xml 원문이 없으므로 DK-3
+                # 다이제스트를 붙이지 않는다(읽은 원문이 없는 요약은 만들지 않는다).
                 facts.append(DisclosureFact(
                     receipt_no=structured_fact.receipt_no,
                     title=structured_fact.title,

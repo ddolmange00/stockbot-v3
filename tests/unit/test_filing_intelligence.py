@@ -53,6 +53,55 @@ def test_capsule_reports_selected_and_omitted_finding_coverage() -> None:
     assert capsule["filings"][0]["findings"][0]["source_locator"]
 
 
+def test_capsule_projects_a_bounded_llm_digest_and_counts_digested_filings() -> None:
+    """DK-3: 원문 다이제스트는 요약·키워드만 bounded 로 실린다(판정 축 불개입)."""
+    capsule = build_filing_capsule(
+        [
+            {
+                "receipt_no": "20260812000123",
+                "form_type": "CATALYST",
+                "filed_at": "2026-08-12T00:00:00+09:00",
+                "risk_level": "CAUTION",
+                "document_status": "PARSED",
+                "findings": [],
+                "filing_items": ["kind:CATALYST"],
+                "llm_digest": {
+                    "summary": "요약" * 400,
+                    "keywords": [f"키워드{index}" for index in range(12)],
+                    "model": "qwen2.5:14b",
+                    "prompt_revision": "filing_digest.v1",
+                    "source_doc_fingerprint": "0123456789abcdef",
+                    "created_at": "2026-08-16T02:00:00+00:00",
+                },
+            },
+            {
+                "receipt_no": "20260811000001",
+                "form_type": "ROUTINE",
+                "filed_at": "2026-08-11T00:00:00+09:00",
+                "risk_level": "INFO",
+                "document_status": "PARSED",
+                "findings": [],
+                "filing_items": ["kind:ROUTINE"],
+            },
+        ],
+        as_of="2026-08-13T00:00:00+00:00",
+    )
+
+    digested = capsule["filings"][0]["llm_digest"]
+    assert len(digested["summary"]) == 300
+    assert len(digested["keywords"]) == 8
+    assert set(digested) == {"summary", "keywords"}
+    assert "llm_digest" not in capsule["filings"][1]
+    assert capsule["coverage"]["digested_filings"] == 1
+    assert capsule["deterministic_gate"]["hard_block"] is False
+
+
+def test_capsule_without_usable_filings_still_reports_zero_digested() -> None:
+    capsule = build_filing_capsule([], as_of="2026-08-13T00:00:00+00:00")
+
+    assert capsule["coverage"]["digested_filings"] == 0
+
+
 def test_long_block_excerpt_keeps_the_phrase_that_triggered_the_finding() -> None:
     text = ("ordinary operating background " * 35) + (
         "Management identified substantial doubt about the company's ability to continue "

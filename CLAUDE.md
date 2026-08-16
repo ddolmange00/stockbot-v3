@@ -75,6 +75,12 @@ one-shot export(분석 job 6개 호출부)가 시장판 축을 blank 로 되돌�
 (후보 거래일 ≠ 세션 날짜면 skip) + **수급 근본수리**(FHPTJ04040000 = 앵커 TR 인데 구간 호출로
 1행만 남던 것 — 공식 명세 확정·양쪽 end 앵커 정정·probe 실측 42행/board, 20일 z-score 창 충족).
 잔여 = 분봉 심도(콜예산 재설계 동반)·EVALUATE_SCENARIOS 드레인(inert). 상세 = `flow_V2/PLAN.md` DK 항.
+**DK-3① 공시 LLM 다이제스트 코드 완료(2026-08-16, coder 구현 + lead 재검수)**: 원문 캐시→로컬 LLM
+요약·키워드 생산자(`filing_digest.py` — Schema 강제·finding_id enum 바인딩·절단 검출·오염 전체폐기·
+멱등 캐시·전송 실패 비캐시 재시도), `DisclosureFact.llm_digest` additive 계약, 로더 캐시-only 부착
+(분석 경로 LLM 0), capsule 투영(소비자 7곳 수혜), 워커 300s 슬롯(3건/사이클·DART/KIS 무접촉).
+전수 pytest(15,085 nodeids) exit 0·ruff 클린. 미검증 = 실 Ollama 가동(실모델 통과율·대형 원문 토큰
+실측 — 다음 워커 실가동에서 `filing digest produced/rejected` 로그 확인)·데스크 화면 노출(DK-4).
 
 **(보류 — 러너 재기동 승인 시 유효) 월요일 실데이터 실행 커서(코드 통과와 분리, 실측 전 미확인):**
 

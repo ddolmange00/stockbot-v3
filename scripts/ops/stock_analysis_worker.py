@@ -20,6 +20,11 @@ PDF 를 `data/inbox/reports/` 에 넣거나(데스크 업로드도 같은 자리
 `pdftotext`)·종목 매칭(마스터 캐시)·메타/요약(로컬 Ollama)을 거쳐 `data/observe/broker_reports/`
 에 기록으로 남긴다. 크롤링·외부 fetch 0(로컬 파일만) · 원본은 삭제하지 않고 `processed/` 로 이동.
 
+DK-3(2026-08-16): **DART 공시 원문 다이제스트**도 이 워커의 데몬 슬롯이 만든다 — 분석이 이미
+받아둔 원문 캐시(`data/observe/dart_analysis_cache/doc_html_*.json`)를 로컬 Ollama 가 읽어
+요약·키워드를 같은 디렉터리(`llm_digest_*.json`)에 남긴다. DART·KIS 호출 0(캐시만 읽음) ·
+사이클당 3건 · 산출은 표시/프롬프트용 서술이며 risk_level·차단 사유 같은 판정 축에 관여하지 않는다.
+
 🔴 안전: 이 워커는 **read-only 연구 기능**이다 — analyze_stock 은 계정없는 quote 클라이언트
 (KisQuoteOnlyConfig, 주문/잔고 구조적 불가) + DART 공시만 쓴다. 주문·봇·러너·kill 경로 무접촉.
 포트폴리오 목표 기록도 "무엇을 얼마 비중으로 들고 갈지"의 계획일 뿐 주문이 아니다(집행 = KP-3d).
@@ -54,6 +59,14 @@ from trade.application.broker_report_intake import (  # noqa: E402
     drain_report_inbox,  # owner 가 넣은 증권사 리포트 PDF → 종목별 기록(로컬 파일만 · 네트워크 0)
     load_symbol_names,
     pending_upload_count,
+)
+from trade.application.company_analysis_store import CompanyAnalysisStore  # noqa: E402
+from trade.application.filing_digest import (  # noqa: E402
+    # DK-3: 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(공시 API 콜 0 · 판정 권한 0)
+    TRANSPORT_REJECT_PREFIX,
+    document_fingerprint,
+    filing_digest_status,
+    produce_filing_digest,
 )
 from trade.application.kis_live_chart_stream import (  # noqa: E402
     KisLiveChartStream,
@@ -203,6 +216,7 @@ _sector_flow_thread: threading.Thread | None = None
 _us_bulk_refresh_thread: threading.Thread | None = None
 _kr_scan_thread: threading.Thread | None = None
 _us_scan_thread: threading.Thread | None = None
+_filing_digest_thread: threading.Thread | None = None
 _us_universe_retry_after_monotonic = 0.0
 _US_UNIVERSE_ERROR_BACKOFF_S = 300.0
 _US_DISPLAY_CALENDAR = UsTradingCalendar()
@@ -212,6 +226,9 @@ _SECTOR_FLOW_CHECK_SEC = 300.0
 _US_BULK_REFRESH_CHECK_SEC = 3600.0
 _KR_SCAN_CHECK_SEC = 300.0
 _US_SCAN_CHECK_SEC = 300.0
+_FILING_DIGEST_CHECK_SEC = 300.0
+# 사이클당 요약 건수 상한(로컬 14b 1건 = 수십 초). 남은 공시는 다음 주기가 이어서 처리한다.
+_FILING_DIGEST_PER_CYCLE = 3
 # 이미 출력한 리포트 인박스 실패(파일|사유) — 같은 실패를 매 틱 반복 출력하지 않기 위함.
 _report_failures: set[str] = set()
 
@@ -1054,6 +1071,107 @@ def _start_sector_flow_refresh() -> threading.Thread:
     return thread
 
 
+def _cached_document_html(path: Path) -> str | None:
+    """캐시된 DART 원문 HTML. 파일 부재·손상은 None(다음 주기 재시도) — 워커를 죽이지 않는다."""
+    try:
+        cached = read_json_or_none(path)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cached, dict):
+        return None
+    html = cached.get("html")
+    return html if isinstance(html, str) and html.strip() else None
+
+
+def _refresh_filing_digest_once(limit: int = _FILING_DIGEST_PER_CYCLE) -> bool:
+    """DK-3: 이미 캐시된 DART 공시 원문을 로컬 LLM 이 읽어 요약·키워드를 만든다.
+
+    **DART·KIS 무접촉** — 원문은 분석이 이미 받아둔 ``doc_html_*.json`` 만 읽는다(공시 API 콜 0).
+    사이클당 최대 ``limit`` 건만 처리한다: 14b 요약 1건이 수십 초라, 몰아 처리하면 그동안 다른
+    데스크 슬롯이 굶는다. 로컬 LLM 이 응답하지 않으면 그 사이클을 즉시 접고(캐시 오염 0) 다음
+    주기에 다시 시도한다.
+    """
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    cache_dir = observe_dir / "dart_analysis_cache"
+    if not cache_dir.exists():
+        return False
+    catalog = CompanyAnalysisStore(observe_dir).load_all()
+    produced = 0
+    seen: set[str] = set()
+    for analysis in catalog.analyses:
+        # KR 전용: 원문 캐시(document.xml)와 14자리 접수번호는 DART 계약이다. 미장 SEC 공시는
+        # 원문 캐시 자체가 다른 경로라 여기서 다루지 않는다(US 는 별도 슬라이스 소관).
+        if analysis.identity.market != "KR":
+            continue
+        for fact in analysis.disclosures:
+            if produced >= max(0, limit):
+                return produced > 0
+            if fact.document_status != "PARSED" or fact.receipt_no in seen:
+                continue
+            seen.add(fact.receipt_no)
+            html = _cached_document_html(cache_dir / f"doc_html_{fact.receipt_no}.json")
+            if html is None:
+                continue
+            fingerprint = document_fingerprint(html)
+            # 분석이 pin 한 원문과 캐시 파일 내용이 같은지 확인한다(다른 원문 위에서 만든 요약을
+            # 그 공시에 붙이지 않는다). 구조화 사실이 합쳐진 receipt 는 source_revision 이
+            # ``…:<지문>+dart:structured:…`` 라 꼬리 비교로는 못 맞춘다 — 정확한 조각을 찾는다.
+            if f"dart:disclosure:{fact.receipt_no}:{fingerprint}" not in fact.source_revision:
+                continue
+            if filing_digest_status(
+                cache_dir, fact.receipt_no, source_doc_fingerprint=fingerprint,
+            ) is not None:
+                continue
+            record = produce_filing_digest(
+                receipt_no=fact.receipt_no,
+                document_html=html,
+                title=fact.title,
+                findings=fact.findings,
+                document_cache_dir=cache_dir,
+            )
+            produced += 1
+            reason = str(record.get("reject_reason") or "")
+            if reason.startswith(TRANSPORT_REJECT_PREFIX):
+                print(
+                    f"filing digest 보류(로컬 LLM 미응답) {fact.receipt_no}: {reason}",
+                    file=sys.stderr,
+                )
+                return False
+            if record.get("status") == "PRODUCED":
+                print(
+                    f"filing digest produced {analysis.identity.symbol} {fact.receipt_no}"
+                )
+            else:
+                print(
+                    f"filing digest rejected {fact.receipt_no}: {reason}", file=sys.stderr,
+                )
+    return produced > 0
+
+
+def _filing_digest_loop() -> None:
+    """공시 요약은 느린 로컬 LLM 작업이라 시세·분석 드레인과 분리된 단일 데몬에서만 돈다."""
+    while True:
+        try:
+            _refresh_filing_digest_once()
+        except Exception as exc:
+            print(f"filing digest refresh failed: {exc!r}", file=sys.stderr)
+        time.sleep(_FILING_DIGEST_CHECK_SEC)
+
+
+def _start_filing_digest() -> threading.Thread:
+    global _filing_digest_thread
+    if _filing_digest_thread is not None and _filing_digest_thread.is_alive():
+        return _filing_digest_thread
+    thread = threading.Thread(
+        target=_filing_digest_loop,
+        name="desk-filing-digest",
+        daemon=True,
+    )
+    thread.start()
+    _filing_digest_thread = thread
+    return thread
+
+
 def _refresh_us_research_bulk_once(now: datetime | None = None) -> bool:
     """Refresh SEC FTD/N-PORT at most once per UTC day without blocking analysis jobs.
 
@@ -1465,6 +1583,7 @@ def main() -> int:
     _start_us_research_bulk_refresh()  # SEC FTD/N-PORT 하루 1회·기존 immutable 세대 재사용
     _start_kr_research_scan()  # runner OFF일 때도 평일 슬롯별 KR 연구 스캔(주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
+    _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
     while True:
         try:
             _refresh_us_universe()  # 미장 검색 마스터(하루 1회 · keyless · fail-soft)

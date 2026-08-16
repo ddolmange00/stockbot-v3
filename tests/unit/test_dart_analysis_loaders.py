@@ -239,6 +239,91 @@ def test_dart_disclosure_loader_reads_non_metric_document_with_sector_lenses(tmp
     assert fact.summary_line and fact.findings[0].finding_id in fact.summary_line
 
 
+def _document_get_bytes(html: str):
+    def get_bytes(_url: str, params: dict[str, str]) -> bytes:
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr(f"{params['rcept_no']}.xml", html.encode("utf-8"))
+        return buf.getvalue()
+
+    return get_bytes
+
+
+def test_dart_disclosure_loader_attaches_a_cached_llm_digest(tmp_path) -> None:
+    """DK-3: 분석 경로는 **캐시 조회만** 한다 — 같은 원문 지문일 때만 붙는다(LLM 호출 0)."""
+    from trade.application.filing_digest import produce_filing_digest
+
+    html = (
+        "<html><body><p>회사는 삼성디스플레이와 공급계약을 체결하였습니다.</p></body></html>"
+    )
+    record = produce_filing_digest(
+        receipt_no="20260730000999",
+        document_html=html,
+        title="단일판매ㆍ공급계약체결",
+        document_cache_dir=tmp_path,
+        chat_fn=lambda _model, _messages, _schema: {
+            "message": {"content": (
+                '{"summary": "삼성디스플레이와 공급계약을 체결했습니다.",'
+                ' "keywords": ["공급계약", "삼성디스플레이"]}'
+            )},
+            "prompt_eval_count": 900,
+        },
+    )
+    assert record["status"] == "PRODUCED"
+
+    load = build_dart_disclosures_load(
+        _request(),
+        records=(DisclosureRecord(
+            "단일판매ㆍ공급계약체결", "20260730", "20260730000999",
+        ),),
+        dart_get_bytes=_document_get_bytes(html),
+        dart_api_key="test-key",
+        document_cache_dir=str(tmp_path),
+    )
+    fact = load.payload[0]
+
+    assert fact.document_status == "PARSED"
+    assert fact.llm_digest is not None
+    assert fact.llm_digest.keywords == ("공급계약", "삼성디스플레이")
+    assert fact.source_revision.endswith(fact.llm_digest.source_doc_fingerprint)
+    # 판정 축은 다이제스트와 무관하게 남는다(LLM = Advisor).
+    assert fact.deterministic_block_reasons == ()
+
+
+def test_dart_disclosure_loader_skips_a_digest_made_from_another_document(
+    tmp_path,
+) -> None:
+    from trade.application.filing_digest import produce_filing_digest
+
+    produce_filing_digest(
+        receipt_no="20260730000999",
+        document_html="<html><body><p>구 원문 내용입니다.</p></body></html>",
+        title="단일판매ㆍ공급계약체결",
+        document_cache_dir=tmp_path,
+        chat_fn=lambda _model, _messages, _schema: {
+            "message": {"content": '{"summary": "구 요약입니다.", "keywords": ["구원문"]}'},
+            "prompt_eval_count": 900,
+        },
+    )
+    revised = "<html><body><p>정정된 원문 내용입니다.</p></body></html>"
+
+    load = build_dart_disclosures_load(
+        _request(),
+        records=(DisclosureRecord(
+            "단일판매ㆍ공급계약체결", "20260730", "20260730000999",
+        ),),
+        dart_get_bytes=_document_get_bytes(revised),
+        dart_api_key="test-key",
+        document_cache_dir=str(tmp_path),
+    )
+
+    assert load.payload[0].document_status == "PARSED"
+    assert load.payload[0].llm_digest is None
+
+
 def test_dart_disclosure_loader_sorts_bio_catalyst_before_routine() -> None:
     load = build_dart_disclosures_load(
         _request(),

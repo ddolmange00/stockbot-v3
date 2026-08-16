@@ -456,6 +456,21 @@ def findings_summary(findings: tuple[FilingFinding, ...], *, limit: int = 3) -> 
     )
 
 
+def _digest_projection(raw: Any) -> dict[str, Any] | None:
+    """공시 다이제스트 → 프롬프트/화면용 bounded 투영. 값이 없으면 키 자체를 만들지 않는다."""
+    if not isinstance(raw, Mapping):
+        return None
+    summary = str(raw.get("summary") or "").strip()[:300]
+    keywords = [
+        str(word).strip()[:40]
+        for word in (raw.get("keywords") or ())
+        if str(word).strip()
+    ][:8]
+    if not summary and not keywords:
+        return None
+    return {"summary": summary, "keywords": keywords}
+
+
 def build_filing_capsule(
     disclosures: Sequence[Mapping[str, Any]],
     *,
@@ -503,6 +518,7 @@ def build_filing_capsule(
                 "included_category_counts": {},
                 "included_importance_counts": {},
                 "included_evidence_basis_counts": {},
+                "digested_filings": 0,
                 "selection": "no_substantive_filing_evidence",
             },
             "status": "NO_FILINGS" if not rows else "NO_USABLE_FILING_EVIDENCE",
@@ -517,6 +533,7 @@ def build_filing_capsule(
         if isinstance(row.get("findings") or (), (list, tuple))
     )
     included_finding_count = 0
+    digested_filings = 0
     category_counts: dict[str, int] = {}
     importance_counts: dict[str, int] = {}
     evidence_basis_counts: dict[str, int] = {}
@@ -586,6 +603,12 @@ def build_filing_capsule(
             "summary_line": row.get("summary_line"),
             "source_url": row.get("source_url"),
         }
+        # DK-3 원문 다이제스트(서술 전용). 판정은 계속 finding·deterministic gate 가 소유하고,
+        # 여기서는 사람이 원문을 훑는 요약·키워드만 bounded 로 싣는다.
+        projected_digest = _digest_projection(row.get("llm_digest"))
+        if projected_digest is not None:
+            item["llm_digest"] = projected_digest
+            digested_filings += 1
         items.append(item)
     return {
         "coverage": {
@@ -601,6 +624,7 @@ def build_filing_capsule(
             "included_category_counts": category_counts,
             "included_importance_counts": importance_counts,
             "included_evidence_basis_counts": evidence_basis_counts,
+            "digested_filings": digested_filings,
             "selection": "risk_then_recency; per_filing_category_diversity_then_severity",
         },
         "analysis_lenses": lenses,

@@ -1338,12 +1338,16 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   후보만** `lookback_days=1,100` override 로 깊게 재조회해 차트 기록(§G 신호 드리프트 금지·pykrx
   1콜/종목·스캔당 +~100콜, `_CHART_HISTORY_LOOKBACK_DAYS`) ④US 일봉 750→1,000봉(11콜, max_pages 13).
   잔여 ⑤분봉 세션 확장(콜예산 계약 재설계 동반)·주봉/월봉은 1d 리샘플이라 자동 수혜(추가 작업 0).
-- [ ] **DK-3 공시·LLM 최적화:** ①DART 원문 캐시(2,100파일 118MB — 현재 LLM 소비 0)→로컬 LLM
-  다이제스트 생산자(KN-0 검증 요약패턴+`finding_id` 인용 강제) → `DisclosureFact.llm_digest`로
-  filing capsule 소비자 7곳 자동 수혜 ②본문 fetch 예산 시간순 12건→`risk_level`/`filing_items` 선별
-  ③desk/us trader·brief 계열 `format:"json"`→JSON Schema 강제(리서치·포지션조언과 동형)
-  ④프롬프트 투영 재배분(핵심 필드 앞/뒤 배치·서술형 120자 절단 완화·US `_compact` 250자 완화) —
-  효과 판정은 shadow 3-arm 실측으로만.
+- [~] **DK-3 공시·LLM 최적화(① 코드 완료 2026-08-16):** ①DART 원문 캐시→로컬 LLM 다이제스트
+  **구현 완료** — `trade/application/filing_digest.py`(JSON Schema 강제·finding_id 실목록 enum
+  바인딩·`prompt_eval_count` 절단 검출·전 필드 오염검사 전체폐기·멱등 캐시 `llm_digest_*.json`·
+  전송 실패는 비캐시 재시도), `DisclosureFact.llm_digest` 계약(additive·구 revision 호환), 로더
+  캐시-only 부착(분석 경로 LLM 0), capsule bounded 투영(`digested_filings` 카운트 — 소비자 7곳
+  자동 수혜), 워커 300s 슬롯(사이클 3건·DART/KIS 무접촉·fail-soft). **잔여(①)**: 실 Ollama 가동
+  검증(실모델 스키마 통과율·대형 원문 `prompt_eval_count` 실측)·데스크 화면 노출(DK-4 소관).
+  ②본문 fetch 예산 시간순 12건→`risk_level`/`filing_items` 선별 ③desk/us trader·brief 계열
+  `format:"json"`→JSON Schema 강제(리서치·포지션조언과 동형) ④프롬프트 투영 재배분(핵심 필드
+  앞/뒤 배치·서술형 120자 절단 완화·US `_compact` 250자 완화) — 효과 판정은 shadow 3-arm 실측으로만.
 - [ ] **DK-4 UI 위계·정보구조:** ①`cardT()` heading 승격(88카드 제목 위계 역전 해소) ②포맷터 SSOT
   (지표별 자릿수 표 — `toFixed` 직접 호출 197건 흡수·`+`부호 통일) ③색 3축 분리(가격방향/시스템상태/
   계획선)+부호·화살표 중복 인코딩(색 단독 의존 금지) ④sticky 표 헤더·단축키 `0`/`-` 수리

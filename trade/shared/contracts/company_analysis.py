@@ -494,6 +494,89 @@ class FilingFinding:
 
 
 @dataclass(frozen=True)
+class FilingDigest:
+    """공시 원문을 로컬 LLM 이 읽어 만든 **서술 메타데이터**(DK-3).
+
+    권한 경계: 이 값은 사람이 원문을 빨리 훑기 위한 요약·키워드일 뿐이다. ``risk_level``·
+    ``deterministic_block_reasons``·``findings`` 같은 **판정 축을 만들거나 덮지 않는다**
+    (LLM = Advisor 불변). 소비자는 표시·프롬프트 투영에만 쓴다.
+
+    ``source_doc_fingerprint`` 는 요약이 읽은 원문의 신원(sha256 앞 16)이라, 원문이 바뀌면
+    옛 요약이 새 공시에 붙지 않는다. ``model``·``prompt_revision`` 도 같은 이유로 함께 각인한다.
+    """
+
+    summary: str
+    keywords: tuple[str, ...]
+    model: str
+    prompt_revision: str
+    source_doc_fingerprint: str
+    created_at: str
+    cited_finding_ids: tuple[str, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        _text(self.summary, "filing digest summary")
+        if len(self.summary) > 600:
+            raise CompanyAnalysisContractError("filing digest summary must be <= 600 chars")
+        if not isinstance(self.keywords, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in self.keywords
+        ):
+            raise CompanyAnalysisContractError("filing digest keywords must be a text tuple")
+        if not 1 <= len(self.keywords) <= 8:
+            raise CompanyAnalysisContractError("filing digest keywords must hold 1..8 items")
+        if any(len(item) > 40 for item in self.keywords):
+            raise CompanyAnalysisContractError("filing digest keyword must be <= 40 chars")
+        if len(set(self.keywords)) != len(self.keywords):
+            raise CompanyAnalysisContractError("filing digest keywords must be unique")
+        if not isinstance(self.cited_finding_ids, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in self.cited_finding_ids
+        ):
+            raise CompanyAnalysisContractError(
+                "filing digest cited_finding_ids must be a text tuple"
+            )
+        if len(set(self.cited_finding_ids)) != len(self.cited_finding_ids):
+            raise CompanyAnalysisContractError("filing digest cited_finding_ids must be unique")
+        _text(self.model, "filing digest model")
+        _text(self.prompt_revision, "filing digest prompt_revision")
+        _text(self.source_doc_fingerprint, "filing digest source_doc_fingerprint")
+        _iso(self.created_at, "filing digest created_at")
+
+    def to_dict(self) -> dict[str, Any]:
+        doc: dict[str, Any] = {
+            "summary": self.summary,
+            "keywords": list(self.keywords),
+            "model": self.model,
+            "prompt_revision": self.prompt_revision,
+            "source_doc_fingerprint": self.source_doc_fingerprint,
+            "created_at": self.created_at,
+        }
+        if self.cited_finding_ids:
+            doc["cited_finding_ids"] = list(self.cited_finding_ids)
+        return doc
+
+    @classmethod
+    def from_dict(cls, raw: object) -> FilingDigest:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("filing digest must be an object")
+        return cls(
+            summary=raw.get("summary"),
+            keywords=(
+                tuple(raw.get("keywords", ()))
+                if isinstance(raw.get("keywords", ()), list)
+                else raw.get("keywords", ())
+            ),
+            model=raw.get("model"),
+            prompt_revision=raw.get("prompt_revision"),
+            source_doc_fingerprint=raw.get("source_doc_fingerprint"),
+            created_at=raw.get("created_at"),
+            cited_finding_ids=(
+                tuple(raw.get("cited_finding_ids", ()))
+                if isinstance(raw.get("cited_finding_ids", ()), list)
+                else raw.get("cited_finding_ids", ())
+            ),
+        )
+
+
+@dataclass(frozen=True)
 class DisclosureFact:
     receipt_no: str
     title: str
@@ -509,6 +592,8 @@ class DisclosureFact:
     analysis_lenses: tuple[str, ...] = field(default_factory=tuple)
     findings: tuple[FilingFinding, ...] = field(default_factory=tuple)
     deterministic_block_reasons: tuple[str, ...] = field(default_factory=tuple)
+    # DK-3: 원문을 읽은 로컬 LLM 다이제스트(서술 전용 · 판정 축 무관). 구 revision 은 키가 없다.
+    llm_digest: FilingDigest | None = None
 
     def __post_init__(self) -> None:
         _text(self.receipt_no, "receipt_no")
@@ -559,6 +644,8 @@ class DisclosureFact:
             raise CompanyAnalysisContractError(
                 "deterministic_block_reasons must be unique"
             )
+        if self.llm_digest is not None and not isinstance(self.llm_digest, FilingDigest):
+            raise CompanyAnalysisContractError("llm_digest must be a FilingDigest")
 
     def to_dict(self) -> dict[str, Any]:
         doc: dict[str, Any] = {
@@ -586,6 +673,8 @@ class DisclosureFact:
             doc["deterministic_block_reasons"] = list(
                 self.deterministic_block_reasons
             )
+        if self.llm_digest is not None:
+            doc["llm_digest"] = self.llm_digest.to_dict()
         return doc
 
     @classmethod
@@ -618,6 +707,12 @@ class DisclosureFact:
                 tuple(raw.get("deterministic_block_reasons", ()))
                 if isinstance(raw.get("deterministic_block_reasons", ()), list)
                 else raw.get("deterministic_block_reasons", ())
+            ),
+            # 키 부재(구 revision) = 다이제스트 없음. 있으면 계약으로 파싱해 형태를 검증한다.
+            llm_digest=(
+                FilingDigest.from_dict(raw["llm_digest"])
+                if raw.get("llm_digest") is not None
+                else None
             ),
         )
 

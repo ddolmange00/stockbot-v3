@@ -18,6 +18,7 @@ from trade.shared.contracts.company_analysis import (
     DilutionEvent,
     DisclosureFact,
     DrawdownFromHigh,
+    FilingDigest,
     FilingFinding,
     FinancialPeriod,
     GovernanceEvents,
@@ -1826,3 +1827,90 @@ def test_us_filing_provenance_round_trips_without_weakening_dart_receipts() -> N
     assert AnalysisFact(
         text="DART fact", source_revision="dart:x", receipt_no="20260730000123"
     ).receipt_no == "20260730000123"
+
+
+def _digest(**overrides) -> FilingDigest:
+    fields = {
+        "summary": "삼성디스플레이와 450억원 규모 공급계약을 체결했습니다.",
+        "keywords": ("공급계약", "45,000백만원"),
+        "model": "qwen2.5:14b",
+        "prompt_revision": "filing_digest.v1",
+        "source_doc_fingerprint": "0123456789abcdef",
+        "created_at": "2026-08-16T02:00:00+00:00",
+        "cited_finding_ids": ("F-000123-aabbccddee",),
+    }
+    fields.update(overrides)
+    return FilingDigest(**fields)
+
+
+def test_filing_digest_round_trips_inside_a_disclosure() -> None:
+    digest = _digest()
+    disclosure = DisclosureFact(
+        receipt_no="20260812000123",
+        title="단일판매ㆍ공급계약체결",
+        filed_at="2026-08-12T00:00:00+09:00",
+        risk_level="INFO",
+        source_revision="dart:disclosure:20260812000123:0123456789abcdef",
+        document_status="PARSED",
+        llm_digest=digest,
+    )
+
+    assert FilingDigest.from_dict(digest.to_dict()) == digest
+    assert DisclosureFact.from_dict(disclosure.to_dict()) == disclosure
+    assert disclosure.to_dict()["llm_digest"]["keywords"] == ["공급계약", "45,000백만원"]
+
+
+def test_disclosure_without_a_digest_omits_the_key_and_parses_old_records() -> None:
+    """구 revision 저장본에는 ``llm_digest`` 키 자체가 없다 — 부재가 정상이어야 한다."""
+    disclosure = DisclosureFact(
+        receipt_no="20260812000123",
+        title="정기보고서 제출",
+        filed_at="2026-08-12T00:00:00+09:00",
+        risk_level="INFO",
+        source_revision="dart:disclosure:20260812000123",
+    )
+
+    assert "llm_digest" not in disclosure.to_dict()
+    assert DisclosureFact.from_dict({
+        "receipt_no": "20260812000123",
+        "title": "정기보고서 제출",
+        "filed_at": "2026-08-12T00:00:00+09:00",
+        "risk_level": "INFO",
+        "source_revision": "dart:disclosure:20260812000123",
+    }).llm_digest is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"summary": "  "}, "summary must be a non-empty string"),
+        ({"summary": "가" * 601}, "summary must be <= 600 chars"),
+        ({"keywords": ()}, "keywords must hold 1..8 items"),
+        ({"keywords": tuple(f"kw{index}" for index in range(9))}, "1..8 items"),
+        ({"keywords": ("가" * 41,)}, "keyword must be <= 40 chars"),
+        ({"keywords": ("공급계약", "공급계약")}, "keywords must be unique"),
+        ({"keywords": ("공급계약", "")}, "keywords must be a text tuple"),
+        (
+            {"cited_finding_ids": ("F-1", "F-1")},
+            "cited_finding_ids must be unique",
+        ),
+        ({"created_at": "16/08/2026"}, "created_at must be ISO-8601"),
+        ({"created_at": "2026-08-16T02:00:00"}, "created_at must include timezone"),
+        ({"model": ""}, "model must be a non-empty string"),
+    ],
+)
+def test_filing_digest_rejects_malformed_values(overrides, message) -> None:
+    with pytest.raises(CompanyAnalysisContractError, match=message):
+        _digest(**overrides)
+
+
+def test_disclosure_rejects_a_digest_that_is_not_the_contract_type() -> None:
+    with pytest.raises(CompanyAnalysisContractError, match="llm_digest must be"):
+        DisclosureFact(
+            receipt_no="20260812000123",
+            title="단일판매ㆍ공급계약체결",
+            filed_at="2026-08-12T00:00:00+09:00",
+            risk_level="INFO",
+            source_revision="dart:disclosure:20260812000123",
+            llm_digest={"summary": "dict 는 계약이 아니다"},
+        )
