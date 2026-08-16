@@ -989,40 +989,66 @@ def _run_live(env_file: str) -> None:
     order_loop.main(["--env-file", env_file, "--log-json"])
 
 
-def _publish_premarket_trader_plan(settings: Settings) -> None:
+def _publish_premarket_trader_plan(
+    settings: Settings, *, force_model: bool = True,
+) -> object:
     """Publish the LLM proposal, then its exact revision-pinned Shadow-only allow-list."""
     from trade.application.desk_trader_advisor import generate_premarket_trader_plan
+    from trade.application.operator_commands import submit_llm_watchlist_proposals
+    from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
     from trade.infra.runtime.shadow_approval import (
         deactivate_shadow_manifest,
         publish_approved_shadow_manifest,
     )
     from trade.infra.surface_export import export_surface_snapshot
-    from trade.shared.paths import resolve_state_dir
+    from trade.shared.paths import resolve_observe_dir, resolve_state_dir
     from trade.shared.utils.atomic_json import read_json_or_none
 
-    snapshot_path = export_surface_snapshot(settings, allow_network_enrichment=False)
-    snapshot = read_json_or_none(snapshot_path)
-    if not isinstance(snapshot, dict):
-        raise RuntimeError("post-scan surface snapshot is unreadable")
     state_dir = resolve_state_dir(settings)
+    observe_dir = resolve_observe_dir(settings)
+    now = datetime.now(UTC)
+    preparation = None
     try:
+        preparation = prepare_shadow_evaluations(
+            state_dir,
+            observe_dir,
+            completed_at=now.isoformat(),
+        )
+        snapshot_path = export_surface_snapshot(settings, allow_network_enrichment=False)
+        snapshot = read_json_or_none(snapshot_path)
+        if not isinstance(snapshot, dict):
+            raise RuntimeError("post-scan surface snapshot is unreadable")
         plan, cached = generate_premarket_trader_plan(
             snapshot,
             state_dir=state_dir,
-            force=True,
+            force=force_model,
         )
         manifest = publish_approved_shadow_manifest(
             plan,
             state_dir=state_dir,
-            now=datetime.now(UTC),
+            now=now,
         )
     except Exception as exc:
         deactivate_shadow_manifest(
             state_dir,
-            now=datetime.now(UTC),
+            now=now,
             reason=f"{type(exc).__name__}: {exc}",
         )
         raise
+    watch_receipts = ()
+    try:
+        watch_receipts = submit_llm_watchlist_proposals(
+            state_dir,
+            manifest=manifest,
+            created_at=str(manifest.get("generated_at_utc") or now.isoformat()),
+        )
+    except Exception as exc:
+        # 관심종목 제안은 승인 manifest보다 하위 표면 효과다. receipt 실패가 이미 검증된
+        # Shadow 실행 allow-list를 취소하거나 매매 경로를 넓혀서는 안 된다.
+        log.error(
+            "llm_watchlist_proposal_failed",
+            extra={"error": f"{type(exc).__name__}: {exc}"[:500]},
+        )
     log.info(
         "premarket_trader_plan_published",
         extra={
@@ -1032,8 +1058,186 @@ def _publish_premarket_trader_plan(settings: Settings) -> None:
             "execution_authority": plan.get("execution_authority"),
             "shadow_manifest_id": manifest.get("manifest_id"),
             "shadow_approved": len(manifest.get("scenarios") or []),
+            "watchlist_proposals": len(watch_receipts),
+            "preparation": preparation.to_dict() if preparation is not None else None,
         },
     )
+    return preparation
+
+
+class _PremarketPlanPublisher:
+    """Stop-aware retry loop for the async analysis -> LLM plan publication closure.
+
+    The scan callback only sets an event.  Provider/LLM work runs on this daemon so a slow
+    CompanyAnalysis worker can never hold the scan scheduler.  Retry calls use ``force_model=False``:
+    an unchanged fact-sheet hits the advisor cache, while newly arrived exact analysis changes the
+    fingerprint and naturally triggers a fresh model review.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        stop: threading.Event,
+        publish: Callable[..., object] = _publish_premarket_trader_plan,
+        retry_seconds: float | None = None,
+        max_wait_seconds: float | None = None,
+    ) -> None:
+        self._settings = settings
+        self._stop = stop
+        self._publish = publish
+        self._requested = threading.Event()
+        self._retry_seconds = (
+            settings.get_float("SHADOW_LLM_PLAN_RETRY_SEC", 30.0)
+            if retry_seconds is None else float(retry_seconds)
+        )
+        self._max_wait_seconds = (
+            settings.get_float("SHADOW_LLM_PLAN_MAX_WAIT_SEC", 21_600.0)
+            if max_wait_seconds is None else float(max_wait_seconds)
+        )
+        if self._retry_seconds <= 0 or self._max_wait_seconds <= 0:
+            raise ValueError("Shadow LLM plan retry and max-wait seconds must be positive")
+
+    def request(self) -> None:
+        self._requested.set()
+
+    def run(self) -> None:
+        while not self._stop.is_set():
+            if not self._requested.wait(timeout=1.0):
+                continue
+            self._requested.clear()
+            deadline = time.monotonic() + self._max_wait_seconds
+            force_model = True
+            failure_count = 0
+            while not self._stop.is_set():
+                report = None
+                try:
+                    report = self._publish(
+                        self._settings,
+                        force_model=force_model,
+                    )
+                    failure_count = 0
+                except Exception as exc:
+                    failure_count += 1
+                    _log_failsoft_failure(
+                        failure_count,
+                        warn_key="premarket_plan_retry_failed",
+                        debug_key="premarket_plan_retry_still_failed",
+                        error=exc,
+                    )
+                force_model = False
+                retryable = getattr(report, "retryable_candidates", None)
+                if report is not None and retryable == 0:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    log.warning(
+                        "premarket_plan_retry_deadline",
+                        extra={"retryable_candidates": retryable},
+                    )
+                    break
+                if self._stop.wait(timeout=min(self._retry_seconds, remaining)):
+                    return
+                if self._requested.is_set():
+                    self._requested.clear()
+                    deadline = time.monotonic() + self._max_wait_seconds
+
+
+class _UsShadowPlanScheduler:
+    """US candidate/analysis closure; isolated from the quote-driven US books."""
+
+    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        self._settings = settings
+        self._stop = stop
+        self._interval = settings.get_float("US_SHADOW_PLAN_RETRY_SEC", 30.0)
+        if self._interval <= 0:
+            raise ValueError("US_SHADOW_PLAN_RETRY_SEC must be positive")
+
+    def run(self) -> None:
+        from trade.shared.paths import resolve_observe_dir, resolve_state_dir
+        from us_trade.application.us_trader_advisor import produce_us_shadow_plan
+        from us_trade.entry.us_scenario import UsShadowSizing
+        from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
+
+        failure_count = 0
+        while not self._stop.is_set():
+            try:
+                report = produce_us_shadow_plan(
+                    shared_state_dir=resolve_state_dir(self._settings),
+                    shared_observe_dir=resolve_observe_dir(self._settings),
+                    us_state_dir=Path(
+                        self._settings.get("US_DATA_STATE_DIR", US_DATA_STATE_DIR)
+                        or US_DATA_STATE_DIR
+                    ),
+                    us_observe_dir=Path(
+                        self._settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR)
+                        or US_DATA_OBSERVE_DIR
+                    ),
+                    now=datetime.now(UTC),
+                    sizing=UsShadowSizing(
+                        equity_usd=self._settings.get_float(
+                            "US_SHADOW_EQUITY_USD", 100_000.0
+                        ),
+                        risk_per_trade_pct=self._settings.get_float(
+                            "US_SHADOW_RISK_PCT", 0.5
+                        ),
+                        max_position_pct=self._settings.get_float(
+                            "US_SHADOW_MAX_POSITION_PCT", 20.0
+                        ),
+                    ),
+                    model=(
+                        self._settings.get("US_DESK_TRADER_MODEL")
+                        or self._settings.get("INTERPRETATION_MODEL")
+                    ),
+                )
+                failure_count = 0
+                log.info(
+                    "us_shadow_plan_published",
+                    extra={
+                        "cached": report.cached,
+                        "candidates": report.candidates_considered,
+                        "eligible": report.eligible_candidates,
+                        "analysis_pending": report.pending_analysis_candidates,
+                        "selected": len(report.manifest.get("scenarios") or []),
+                    },
+                )
+            except Exception as exc:
+                failure_count += 1
+                _log_failsoft_failure(
+                    failure_count,
+                    warn_key="us_shadow_plan_failed",
+                    debug_key="us_shadow_plan_still_failed",
+                    error=exc,
+                )
+            if self._stop.wait(self._interval):
+                return
+
+
+class _UsShadowRuntimeScheduler:
+    """Crash-restarting owner for the US selected/comparison quote loop."""
+
+    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        self._settings = settings
+        self._stop = stop
+
+    def run(self) -> None:
+        from us_trade.infra.us_shadow_runner import run_loop
+
+        failure_count = 0
+        while not self._stop.is_set():
+            try:
+                run_loop(self._settings, stop=self._stop)
+                return
+            except Exception as exc:
+                failure_count += 1
+                _log_failsoft_failure(
+                    failure_count,
+                    warn_key="us_shadow_runtime_failed",
+                    debug_key="us_shadow_runtime_still_failed",
+                    error=exc,
+                )
+                if self._stop.wait(min(30.0, float(2 ** min(failure_count - 1, 5)))):
+                    return
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -1157,13 +1361,35 @@ def main(argv: list[str] | None = None) -> None:
         logger=log,
     )
 
+    # US Shadow is a separate capital track.  The LLM producer and quote books are isolated so a
+    # slow local-model call cannot pause exits/marks in selected, baseline, or not-selected books.
+    if mode == "shadow":
+        us_plan_scheduler = _UsShadowPlanScheduler(settings, stop=stop)
+        threading.Thread(
+            target=us_plan_scheduler.run,
+            name="us-shadow-plan",
+            daemon=True,
+        ).start()
+        us_runtime_scheduler = _UsShadowRuntimeScheduler(settings, stop=stop)
+        threading.Thread(
+            target=us_runtime_scheduler.run,
+            name="us-shadow",
+            daemon=True,
+        ).start()
+
     # 스캔러는 3회 give-up을 운영자 알림으로 올려야 한다. 알림 sink 조립 전에
     # 스레드를 먼저 띄우면 부팅 직후 실패가 로그에만 남는 race가 생긴다.
     if not args.no_scan:
+        premarket_publisher = _PremarketPlanPublisher(settings, stop=stop)
+        threading.Thread(
+            target=premarket_publisher.run,
+            name="premarket-plan",
+            daemon=True,
+        ).start()
         scheduler = _ScanScheduler(settings, stop=stop, alert=alert)
         # Assigned after construction so alternate scheduler implementations used by boot probes
         # keep the long-standing constructor contract.
-        scheduler._post_premarket = lambda: _publish_premarket_trader_plan(settings)
+        scheduler._post_premarket = premarket_publisher.request
         scan_thread = threading.Thread(target=scheduler.run, name="scan", daemon=True)
         scan_thread.start()
 
@@ -1177,8 +1403,10 @@ def main(argv: list[str] | None = None) -> None:
     from trade.shared.utils.time_utils import utc_now_iso
 
     expected_threads = ["surface-export", "watchlist-intake"]
+    if mode == "shadow":
+        expected_threads.extend(("us-shadow-plan", "us-shadow"))
     if not args.no_scan:
-        expected_threads.append("scan")
+        expected_threads.extend(("scan", "premarket-plan"))
     if settings.get_bool("INTERPRETATION_BRIEF_ENABLED", True):
         expected_threads.append("interpretation")
     if settings.get_bool("REINTAKE_ENABLED", True):

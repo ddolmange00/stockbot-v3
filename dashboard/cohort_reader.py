@@ -30,12 +30,14 @@ from trade.learn.exit_attribution.cohort_report import (
 )
 
 # 리포트가 노출하는 코호트 축(생산자 build_cohort_report 의 키) → 화면 라벨. situation_regime 은 표본이
-# 가장 희박한 복합축이라 4-축 표에서 제외(setup·grade·situation·regimexside 만 — 측정 탭 초점 유지).
+# 가장 희박한 복합축이라 표에서 제외한다. LLM 축은 증분가치 판정의 필수 감사 표면이므로 passthrough 한다.
 _AXIS_KEYS: tuple[tuple[str, str], ...] = (
     ("setup", "cohorts"),
     ("grade", "grade_cohorts"),
     ("situation", "situation_cohorts"),
     ("regime_side", "regime_side_cohorts"),
+    ("llm_arm", "llm_arm_cohorts"),
+    ("llm_lineage", "llm_lineage_cohorts"),
 )
 
 
@@ -95,6 +97,29 @@ def _summary(doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _llm_comparison(doc: dict[str, Any]) -> dict[str, Any]:
+    """생산자 비교 판정을 재계산하지 않고 안전한 표시 형상으로만 투영한다."""
+    raw = doc.get("llm_comparison")
+    if not isinstance(raw, dict):
+        return {}
+    coverage = raw.get("coverage")
+    warnings = raw.get("warnings")
+    trial_ids = raw.get("policy_trial_ids")
+    return {
+        "coverage": dict(coverage) if isinstance(coverage, dict) else {},
+        "comparison_ready": raw.get("comparison_ready")
+        if isinstance(raw.get("comparison_ready"), bool)
+        else False,
+        "policy_trial_ids": [str(x) for x in trial_ids]
+        if isinstance(trial_ids, list)
+        else [],
+        "warnings": [str(x) for x in warnings]
+        if isinstance(warnings, list)
+        else [],
+        "note": raw.get("note") if isinstance(raw.get("note"), str) else None,
+    }
+
+
 def _empty_axes() -> dict[str, list[dict[str, Any]]]:
     return {name: [] for name, _ in _AXIS_KEYS}
 
@@ -128,6 +153,7 @@ class CohortReader:
             "version": None,
             "summary": {},
             "axes": _empty_axes(),
+            "llm_comparison": {},
             "blank_reason": "cohort 리포트 없음(정상 — EOD 측정 미실행).",
             "error": None,
         }
@@ -143,6 +169,7 @@ class CohortReader:
             "version": None,
             "summary": {},
             "axes": _empty_axes(),
+            "llm_comparison": {},
             "blank_reason": None,
             "error": error[:300],
         }
@@ -176,6 +203,7 @@ class CohortReader:
             "version": version,
             "summary": _summary(doc),
             "axes": axes,
+            "llm_comparison": _llm_comparison(doc),
             "blank_reason": (
                 None if any(axes.values()) else "cohort 셀 0건(청산 표본 부족 — EOD 누적 전)."
             ),

@@ -106,11 +106,12 @@
 | **krx_breadth_provider** | 전-시장 완료세션 스냅샷 → MarketBreadthSnapshot 1/scan(scan-level context) | 순수 compute_market_breadth 에 라이브 KRX 배선 | [krx_breadth_provider.py:66](../../trade/observe/providers/krx_breadth_provider.py) |
 | **krx_board_context** | KOSPI/KOSDAQ 인덱스 봉(KIS 캐시 read) + 시장 투자자 flow(**KIS `FHPTJ04040000` 단일**) → build_market_context board 서브상태 배선 | soft cohort·zero weight. RD-8.9: pykrx board 폴백 삭제 → 빈 결과 = `blank_reasons` 사유 + 축 omit | [krx_board_context.py:71](../../trade/observe/providers/krx_board_context.py) |
 
-### 2-3. 뉴스·공시 (2파일)
+### 2-3. 뉴스·공시
 | 파일 | 뭘 하나 (원리) | 자료조사 근거(probe) | file:line |
 |---|---|---|---|
 | **naver_news** | 종목명/티커 뉴스 검색 → NewsArticleRow(velocity·theme 키워드 원료). 티커→종목명은 **KIS 마스터 캐시 lookup 주입**(RD-8.9 — 구 pykrx 기본값 삭제, 미해소면 조회 omit) | GET openapi.naver.com/v1/search/news·2026-06-02 probe(005930) | [naver_news.py:40](../../trade/observe/providers/naver_news.py) |
-| **dart_client** | corp_code 매핑(ZIP 캐시) + 공시검색 표제 → 부정공시 판정 입력 | opendart.fss.or.kr/api·crtfc_key·순수 zipfile/ElementTree 파서 | [dart_client.py:131](../../trade/observe/providers/dart_client.py) |
+| **dart_client** | corp_code 매핑 + 최근 450일 공시목록 1회 → 90일 표제 위험과 최신 사업보고서 감사상태를 함께 판정. 구조화 endpoint 미확인은 CLEAR가 아닌 PARTIAL/WARN | list.json·corpCode.xml + `dart_structured_risk` | [dart_client.py](../../trade/observe/providers/dart_client.py) |
+| **dart_structured_risk** (2026-08-12) | `accnutAdtorNmNdAdtOpinion` 감사의견 + 온디맨드 `dfOcr`·`ctrcvsBgrq`·`bsnSp`·`dsRsOcr`. PIT receipt 필터·정확 요청 캐시·COMPLETE/PARTIAL 영수증 | OpenDART DS002/DS005 공식 필드 | [dart_structured_risk.py](../../trade/observe/providers/dart_structured_risk.py) |
 | **kr_earnings_calendar** | 국장 실적 예정일 추정(KST 일 캐시) — DART 과거 실적공시 패턴 역산(L3·연차/분기 버킷 중앙값·기한 클램프)+법정기한 폴백(L4)·estimated 정직 라벨. 소비 = export `kr_earnings`+불타기 보류 채널(`load_kr_earnings_soon`·pattern 만) | dart_client 재사용·일 1배치(후보 60 상한·same-day 0콜·fail-soft 구캐시) | [kr_earnings_calendar.py](../../trade/observe/providers/kr_earnings_calendar.py) |
 | **dart_deep_financials** (SC-3 2026-08-04) | core 스크린 **상위 N 만** 정본 재무로 — TTM(당기 누적+직전 사업연도−전년 동기 누적)·지배주주지분·연간 자산성장 + 어느 공시/계정에서 왔는지. 콜 예산 유한(소진 = `DeepBudgetExhausted` → 부분 수집 + 사유)·as-of 이후 접수 공시 배제 | fnlttSinglAcntAll 기간 basis 실측 확정(캐시 분기보고서 48건 전수: IS/CIS `thstrm_add_amount`=누적 · CF `thstrm_amount`=누적 · BS=분기말) → 종목당 분기 1콜+연간 1콜 | [dart_deep_financials.py](../../trade/observe/providers/dart_deep_financials.py) |
 
@@ -200,7 +201,22 @@ provider **전수가 아니라 대표**다 — 실측 2026-08-04 기준 `trade/o
 
 ---
 
-## 8. 잔여·미해결
+## 8. RD-8.18 스캔 정합성 보완 (2026-08-09)
+
+- 장전 daily 후보의 `realtime_seed`는 실제 websocket/minute 관측으로 대체하지 않고 seed 출처·기준시각을
+  명시한다. 장중 scout가 fresh snapshot을 결합할 때만 realtime provenance로 승격하며, 결손은 기존 daily
+  값으로 조용히 위장하지 않는다.
+- opening gap은 당일 open 대 `prior_close`로만 계산한다. current/capture price 대 prior close를 gap으로
+  재명명하는 경로를 제거했고, `prior_close` 결손 시 GAP 후보를 만들지 않는다.
+- 후보 타입이 비면 모멘텀 타입을 기본 주입하지 않는다. 데이터 coverage가 낮은 family score는 50점 쪽으로
+  shrink하고, top-N은 family cap을 적용해 단일 momentum 군집이 워치리스트를 독점하지 못하게 한다.
+- EOD 값만 있는 US 스카우트는 완료봉 RVOL·수익률을 `EVENT_DRIVEN` 관찰 후보로만 내며 GAP_FOLLOW와
+  INTRADAY_MOMENTUM을 생성하지 않는다. 해당 시드도 actual opening/intraday capability 전까지
+  `OBSERVATION_ONLY`다.
+
+---
+
+## 9. 잔여·미해결
 
 현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
 

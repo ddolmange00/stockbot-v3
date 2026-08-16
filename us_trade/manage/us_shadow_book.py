@@ -31,10 +31,12 @@ from trade.shared.contracts.trade_journal import (
     Market,
     TradeEvent,
     TradeEventType,
+    TradeFill,
     TradeSide,
 )
 from trade.shared.quant.limit_reaper import decide_plan_invalidation
-from trade.shared.quant.us_cost_model import UsCostModel, realized_net_usd
+from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
+from trade.shared.quant.us_cost_model import UsCostModel, realized_costs_usd, realized_net_usd
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 
@@ -43,6 +45,7 @@ from us_trade.entry.us_scenario import UsScenario
 log = get_logger(__name__)
 
 _EXCD_TO_MARKET = {"NAS": Market.NASDAQ, "NYS": Market.NYSE, "AMS": Market.AMEX}
+_US_FILL_MODEL_REVISION = "us_last_touch_counterfactual.v2"
 
 EmitFn = Callable[[TradeEvent], Any]
 
@@ -66,13 +69,16 @@ class UsPendingLeg:
     target: float
     time_stop_sessions: int
     trading_date: str       # 시나리오 유효 거래일(지나면 reap — 후보 파일 D-day 계약 동형)
+    plan_target_qty: int = 0
+    plan_total_risk_usd: float = 0.0
+    approval_lineage: dict[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> UsPendingLeg:
-        return cls(**{k: d[k] for k in cls.__dataclass_fields__})
+        return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
 
 
 @dataclass
@@ -96,6 +102,12 @@ class UsShadowPosition:
     mae_price: float = 0.0   # 보유 중 최저 관측가
     last_price: float = 0.0            # 마지막 관측가(stale 강제청산의 mark — 날조 아닌 최종 실측)
     last_quote_trading_date: str = ""  # 마지막 관측 거래일(무시세 stale 판정 축 — 검수 F4)
+    entry_arrival_price: float | None = None
+    entry_arrival_notional: float = 0.0
+    entry_filled_qty: int = 0
+    initial_risk_per_share: float | None = None
+    target_qty: int | None = None
+    approval_lineage: dict[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -189,6 +201,7 @@ class UsShadowBook:
         *,
         max_gross_notional_usd: float | None = None,
         max_aggregate_risk_usd: float | None = None,
+        approval_lineage_by_symbol: dict[str, dict[str, object]] | None = None,
     ) -> int:
         """새 시나리오의 PENDING legs 등록. skip 사유 = ①같은 심볼 busy(심볼당 한 계획)
         ②포트폴리오 거버너(검수 F1): 등록 후 gross notional / 집계 at-risk 가 cap 을 넘으면
@@ -230,6 +243,11 @@ class UsShadowBook:
                         target=sc.target,
                         time_stop_sessions=sc.time_stop_sessions,
                         trading_date=sc.trading_date,
+                        plan_target_qty=sc.plan.total_qty(),
+                        plan_total_risk_usd=sc.plan.total_risk_krw(),
+                        approval_lineage=dict(
+                            (approval_lineage_by_symbol or {}).get(sc.symbol, {})
+                        ),
                     )
                 )
             busy.add(sc.symbol)
@@ -262,7 +280,12 @@ class UsShadowBook:
                 continue
             mark = pos.last_price if pos.last_price > 0 else pos.avg_price
             self._close(
-                pos, exit_price=mark, reason=ExitReason.DATA_STALE_FORCED_EXIT, now_iso=now_iso
+                pos,
+                arrival_price=mark,
+                reason=ExitReason.DATA_STALE_FORCED_EXIT,
+                now_iso=now_iso,
+                market_exit=True,
+                execution_condition="STALE_FORCED_MARKET_EXIT",
             )
             closed.append(pos.symbol)
         return closed
@@ -316,7 +339,10 @@ class UsShadowBook:
         #    fills_enabled=False(시간외) 면 진입 평가 전체 skip(검수 S2 — off-session leg 체결 차단).
         for p in [p for p in self.pending if p.symbol == symbol] if fills_enabled else []:
             if last <= p.price:
-                self._fill_leg(p, now_iso=now_iso, trading_date=trading_date, excd=excd)
+                self._fill_leg(
+                    p, observed_last=last, now_iso=now_iso,
+                    trading_date=trading_date, excd=excd,
+                )
                 self.pending.remove(p)
                 report.fills.append(f"{symbol} leg{p.leg_index}@{p.price}")
 
@@ -328,28 +354,116 @@ class UsShadowBook:
             pos.last_price = last
             pos.last_quote_trading_date = trading_date
             if last <= pos.stop:
-                self._close(pos, exit_price=last, reason=ExitReason.PROTECTIVE_STOP_HIT
-                            if pos.stop <= pos.initial_stop else ExitReason.TRAILING_STOP_HIT,
-                            now_iso=now_iso)
+                self._close(
+                    pos,
+                    arrival_price=last,
+                    reason=(
+                        ExitReason.PROTECTIVE_STOP_HIT
+                        if pos.stop <= pos.initial_stop else ExitReason.TRAILING_STOP_HIT
+                    ),
+                    now_iso=now_iso,
+                    market_exit=True,
+                    execution_condition="STOP_MARKET_EXIT",
+                )
                 report.exits.append(f"{symbol} stop@{last}")
             elif last >= pos.target:
-                self._close(pos, exit_price=pos.target, reason=ExitReason.TAKE_PROFIT,
-                            now_iso=now_iso)
+                self._close(
+                    pos,
+                    arrival_price=last,
+                    fill_price=pos.target,
+                    reason=ExitReason.TAKE_PROFIT,
+                    now_iso=now_iso,
+                    market_exit=False,
+                    execution_condition="TARGET_LIMIT_FILL",
+                )
                 report.exits.append(f"{symbol} target@{pos.target}")
             elif sessions_held_fn is not None:
                 held = sessions_held_fn(pos.entry_trading_date, trading_date)
                 if held >= pos.time_stop_sessions:
-                    self._close(pos, exit_price=last, reason=ExitReason.TIME_STOP, now_iso=now_iso)
+                    self._close(
+                        pos,
+                        arrival_price=last,
+                        reason=ExitReason.TIME_STOP,
+                        now_iso=now_iso,
+                        market_exit=True,
+                        execution_condition="TIME_STOP_MARKET_EXIT",
+                    )
                     report.exits.append(f"{symbol} time_stop@{last}")
         return report
 
     # ── 내부: 체결/청산 + 원장 emit ──────────────────────────────────────────────
+    def _fill_provenance(
+        self,
+        *,
+        observed_price: float,
+        fill_price: float,
+        qty: int,
+        now_iso: str,
+        execution_side: str,
+        execution_condition: str,
+        trigger_price: float | None,
+        gap_through: bool,
+        market_fill: bool,
+    ) -> dict[str, object]:
+        is_buy = execution_side == "BUY"
+        adverse = fill_price - observed_price if is_buy else observed_price - fill_price
+        notional = fill_price * qty
+        commission = notional * self._cost.commission_rate_pct / 100.0
+        sec_fee = 0.0 if is_buy else notional * self._cost.sec_fee_rate_pct / 100.0
+        taf = (
+            0.0
+            if is_buy
+            else min(qty * self._cost.taf_per_share_usd, self._cost.taf_cap_per_trade_usd)
+        )
+        return {
+            "fill_model_revision": _US_FILL_MODEL_REVISION,
+            "quote_as_of": now_iso,
+            "quote_timestamp_basis": "POLL_OBSERVATION_TIME",
+            "observed_price_usd": observed_price,
+            "bid_usd": None,
+            "ask_usd": None,
+            "best_bid_qty": None,
+            "best_ask_qty": None,
+            "requested_qty": qty,
+            "filled_qty": qty,
+            "unfilled_qty": 0,
+            "fill_outcome": "FULL_UNKNOWN_DEPTH",
+            "execution_condition": execution_condition,
+            "trigger_price_usd": trigger_price,
+            "gap_through": gap_through,
+            "depth_fidelity": "LAST_ONLY_UNKNOWN_DEPTH",
+            "partial_fill_capability": "UNSUPPORTED_NO_L1",
+            "latency_assumption_ms": None,
+            "latency_basis": "UNMEASURED_POLL_TO_SYNTHETIC_FILL",
+            "market_fill": market_fill,
+            "adverse_slippage_per_share_usd": adverse,
+            "adverse_slippage_total_usd": adverse * qty,
+            "commission_rate_pct": self._cost.commission_rate_pct,
+            "sec_fee_rate_pct": 0.0 if is_buy else self._cost.sec_fee_rate_pct,
+            "taf_per_share_usd": 0.0 if is_buy else self._cost.taf_per_share_usd,
+            "modeled_commission_usd": commission,
+            "modeled_sec_fee_usd": sec_fee,
+            "modeled_taf_usd": taf,
+        }
+
     def _fill_leg(
-        self, leg: UsPendingLeg, *, now_iso: str, trading_date: str, excd: str | None
+        self,
+        leg: UsPendingLeg,
+        *,
+        observed_last: float,
+        now_iso: str,
+        trading_date: str,
+        excd: str | None,
     ) -> None:
         pos = self.positions.get(leg.symbol)
         if pos is None:
             trade_id = uuid.uuid4().hex[:12]
+            target_qty = leg.plan_target_qty if leg.plan_target_qty > 0 else leg.qty
+            initial_risk_per_share = (
+                leg.plan_total_risk_usd / target_qty
+                if leg.plan_total_risk_usd > 0.0 and target_qty > 0
+                else leg.price - leg.plan_stop
+            )
             pos = UsShadowPosition(
                 trade_id=trade_id,
                 symbol=leg.symbol,
@@ -366,6 +480,14 @@ class UsShadowBook:
                 market=market_from_excd(excd).value,
                 mfe_price=leg.price,
                 mae_price=leg.price,
+                last_price=observed_last,
+                last_quote_trading_date=trading_date,
+                entry_arrival_price=observed_last,
+                entry_arrival_notional=observed_last * leg.qty,
+                entry_filled_qty=leg.qty,
+                initial_risk_per_share=initial_risk_per_share,
+                target_qty=target_qty,
+                approval_lineage=dict(leg.approval_lineage),
             )
             self.positions[leg.symbol] = pos
             snapshot = EntrySnapshot(
@@ -374,13 +496,18 @@ class UsShadowBook:
                 market=market_from_excd(excd),
                 side=TradeSide.LONG,
                 entry_decision_ts=now_iso,
-                target_qty=leg.qty,
+                target_qty=target_qty,
                 entry_avg_fill_price_krw=leg.price,          # USD (모듈 docstring 통화 규약)
                 initial_stop_price_krw=leg.plan_stop,
-                initial_risk_per_share_krw=leg.price - leg.plan_stop,
+                initial_risk_per_share_krw=initial_risk_per_share,
                 setup_archetype=leg.playbook,
                 strategy_id=leg.strategy_id,
-                feature_snapshot={"plan_id": leg.plan_id, "leg_index": leg.leg_index},
+                entry_arrival_price_krw=observed_last,
+                feature_snapshot={
+                    "plan_id": leg.plan_id,
+                    "leg_index": leg.leg_index,
+                    "llm_selection": dict(leg.approval_lineage),
+                },
             )
             self._emit(TradeEvent(
                 event_id=f"{trade_id}:entry",
@@ -393,29 +520,131 @@ class UsShadowBook:
             new_qty = pos.qty + leg.qty
             pos.avg_price = (pos.avg_price * pos.qty + leg.price * leg.qty) / new_qty
             pos.qty = new_qty
+            pos.entry_arrival_notional += observed_last * leg.qty
+            pos.entry_filled_qty += leg.qty
+            pos.entry_arrival_price = pos.entry_arrival_notional / pos.entry_filled_qty
         self._emit(TradeEvent(
             event_id=f"{pos.trade_id}:fill:leg{leg.leg_index}",
             event_type=TradeEventType.FILL,
             trade_id=pos.trade_id,
             ts=now_iso,
             payload={
-                "symbol": leg.symbol, "price": leg.price, "qty": leg.qty,
+                **TradeFill(
+                    side=TradeSide.LONG,
+                    qty=leg.qty,
+                    price_krw=leg.price,
+                    ts=now_iso,
+                    fill_id=f"{pos.trade_id}:entry:leg{leg.leg_index}",
+                    tranche_id=leg.leg_index,
+                ).to_dict(),
+                "symbol": leg.symbol,
                 "leg_index": leg.leg_index, "plan_id": leg.plan_id,
+                **self._fill_provenance(
+                    observed_price=observed_last,
+                    fill_price=leg.price,
+                    qty=leg.qty,
+                    now_iso=now_iso,
+                    execution_side="BUY",
+                    execution_condition="LIMIT_TOUCH",
+                    trigger_price=leg.price,
+                    gap_through=observed_last < leg.price,
+                    market_fill=False,
+                ),
             },
         ))
 
     def _close(
-        self, pos: UsShadowPosition, *, exit_price: float, reason: ExitReason, now_iso: str
+        self,
+        pos: UsShadowPosition,
+        *,
+        arrival_price: float,
+        reason: ExitReason,
+        now_iso: str,
+        market_exit: bool,
+        execution_condition: str,
+        fill_price: float | None = None,
     ) -> None:
+        exit_price = (
+            fill_price
+            if fill_price is not None
+            else arrival_price * (1.0 - self._cost.slippage_bps / 10_000.0)
+            if market_exit
+            else arrival_price
+        )
         net = realized_net_usd(pos.avg_price, exit_price, pos.qty, self._cost)
         self.realized_net_usd_total += net
+        commission, sec_fee, taf = realized_costs_usd(
+            pos.avg_price, exit_price, pos.qty, self._cost
+        )
+        risk_per_share = pos.initial_risk_per_share or (pos.avg_price - pos.initial_stop)
+        pnl = compute_pnl_attribution(
+            target_qty=max(pos.target_qty or pos.qty, pos.qty),
+            closed_qty=pos.qty,
+            entry_avg_fill_price=pos.avg_price,
+            exit_avg_fill_price=exit_price,
+            entry_arrival_price=pos.entry_arrival_price,
+            exit_arrival_price=arrival_price,
+            commission_krw=commission,
+            securities_transaction_tax_krw=sec_fee + taf,
+            agriculture_surtax_krw=0.0,
+            initial_risk_per_share_krw=risk_per_share,
+        )
+        mfe_move = max(0.0, pos.mfe_price - pos.avg_price)
+        mae_move = min(0.0, pos.mae_price - pos.avg_price)
+        excursions = Excursions(
+            mfe_pct=mfe_move / pos.avg_price * 100.0,
+            mae_pct=mae_move / pos.avg_price * 100.0,
+            mfe_r=mfe_move / risk_per_share if risk_per_share > 0.0 else None,
+            mae_r=mae_move / risk_per_share if risk_per_share > 0.0 else None,
+            mfe_bar=-1,
+            mae_bar=-1,
+        )
+        self._emit(TradeEvent(
+            event_id=f"{pos.trade_id}:exit-fill",
+            event_type=TradeEventType.FILL,
+            trade_id=pos.trade_id,
+            ts=now_iso,
+            payload={
+                **TradeFill(
+                    side=TradeSide.LONG,
+                    qty=pos.qty,
+                    price_krw=exit_price,
+                    ts=now_iso,
+                    fill_id=f"{pos.trade_id}:exit",
+                ).to_dict(),
+                "symbol": pos.symbol,
+                **self._fill_provenance(
+                    observed_price=arrival_price,
+                    fill_price=exit_price,
+                    qty=pos.qty,
+                    now_iso=now_iso,
+                    execution_side="SELL",
+                    execution_condition=execution_condition,
+                    trigger_price=(pos.target if reason is ExitReason.TAKE_PROFIT else pos.stop),
+                    gap_through=(
+                        arrival_price < pos.stop
+                        if reason in {
+                            ExitReason.PROTECTIVE_STOP_HIT,
+                            ExitReason.TRAILING_STOP_HIT,
+                        }
+                        else arrival_price > pos.target
+                        if reason is ExitReason.TAKE_PROFIT
+                        else False
+                    ),
+                    market_fill=market_exit,
+                ),
+            },
+        ))
         outcome = ClosedOutcome(
             exit_reason=reason,
             exit_tier=ExitTier.FINAL,
             closed_qty=pos.qty,
             exit_decision_ts=now_iso,
             exit_avg_fill_price_krw=exit_price,   # USD (통화 규약)
+            exit_arrival_price_krw=arrival_price,
             final_stop_price_krw=pos.stop,
+            excursions=excursions,
+            pnl=pnl,
         )
         self._emit(TradeEvent(
             event_id=f"{pos.trade_id}:closed",

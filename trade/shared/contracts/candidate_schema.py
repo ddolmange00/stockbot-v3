@@ -864,8 +864,8 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     swing_score = _req_score(raw, "swing_context_score", prefix=f"candidates[{idx}]")
 
     ct_raw = raw.get("candidate_types", [])
-    if not isinstance(ct_raw, list) or not ct_raw:
-        raise CandidateSchemaError(f"candidates[{idx}].candidate_types must be non-empty list")
+    if not isinstance(ct_raw, list):
+        raise CandidateSchemaError(f"candidates[{idx}].candidate_types must be list")
     for ct in ct_raw:
         if ct not in CANDIDATE_TYPES:
             raise CandidateSchemaError(

@@ -19,6 +19,7 @@ from trade.application.quote_poll import (
     MAX_TARGETS,
     QuoteTarget,
     collect_targets,
+    expected_kr_display_session,
     fetch_kr_quote,
     is_us_regular_session,
     load_active_watches,
@@ -247,6 +248,22 @@ def test_targets_are_deduped_and_prioritised_holdings_first():
     assert reasons == []
 
 
+def test_targets_keep_kr_and_us_market_identity_independently():
+    kept, reasons = collect_targets(
+        holdings=["005930"],
+        us_holdings=["INHD"],
+        us_targets=["INHD", "AAPL"],
+        us_watchlist=["AAPL"],
+    )
+
+    assert [(item.market, item.symbol, item.source) for item in kept] == [
+        ("KR", "005930", "HOLDING"),
+        ("US", "INHD", "HOLDING"),
+        ("US", "AAPL", "TARGET"),
+    ]
+    assert reasons == []
+
+
 def test_over_the_cap_is_reported_not_silently_dropped():
     watch = [f"{index:06d}" for index in range(MAX_TARGETS + 5)]
     kept, reasons = collect_targets(watchlist=watch)
@@ -315,8 +332,84 @@ def test_off_hours_still_refreshes_a_watched_symbol_and_labels_it(tmp_path):
     result = poll_once(state_dir=tmp_path, kr_client=client, now=_CLOSED)
     assert result.fetched == 1
     row = read_quotes(tmp_path)["quotes"]["KR_005930"]
-    assert row["session"] == "OFF_HOURS"
+    assert row["session"] == "CLOSED"
+    assert row["status"] == "CLOSE"
     assert row["poll_source"] == "ACTIVE_VIEW"
+
+
+def test_kr_display_phase_includes_nxt_until_20_without_changing_order_gate():
+    assert expected_kr_display_session(datetime(2026, 8, 11, 23, 0, tzinfo=UTC)) == "NXT"
+    assert expected_kr_display_session(datetime(2026, 8, 11, 23, 50, tzinfo=UTC)) == "CLOSED"
+    assert expected_kr_display_session(datetime(2026, 8, 12, 6, 39, tzinfo=UTC)) == "REGULAR"
+    assert expected_kr_display_session(datetime(2026, 8, 12, 6, 40, tzinfo=UTC)) == "NXT"
+    assert expected_kr_display_session(datetime(2026, 8, 12, 10, 59, tzinfo=UTC)) == "NXT"
+    assert expected_kr_display_session(datetime(2026, 8, 12, 11, 0, tzinfo=UTC)) == "CLOSED"
+
+
+def test_nxt_base_poll_and_close_preserve_same_day_session_receipts(tmp_path):
+    regular_at = datetime(2026, 8, 12, 6, 0, tzinfo=UTC)  # 15:00 KST
+    nxt_at = datetime(2026, 8, 12, 8, 0, tzinfo=UTC)      # 17:00 KST
+    closed_at = datetime(2026, 8, 12, 11, 10, tzinfo=UTC) # 20:10 KST
+    regular_client = _Client(outputs={"439090": _output(
+        stck_prpr="19600", stck_sdpr="19300", prdy_vrss="300", prdy_ctrt="1.55",
+    )})
+    poll_once(
+        state_dir=tmp_path, kr_client=regular_client, holdings=["439090"], now=regular_at,
+    )
+    nxt_client = _Client(outputs={"439090": _output(
+        stck_prpr="18010", stck_sdpr="19300", prdy_vrss="1290", prdy_ctrt="6.68",
+        prdy_vrss_sign="5", acml_vol="2000", stck_oprc="19500",
+    )})
+    result = poll_once(
+        state_dir=tmp_path, kr_client=nxt_client, holdings=["439090"], now=nxt_at,
+    )
+    assert result.kr_session is True and result.fetched == 1
+    nxt = read_quotes(tmp_path)["quotes"]["KR_439090"]
+    assert nxt["session"] == "NXT" and nxt["price"] == 18010
+    assert nxt_client.calls[0]["market_div"] == "NX"
+    assert nxt["regular_close"] == 19600
+    assert nxt["session_prices"] == {"NXT": 18010, "REGULAR": 19600}
+
+    # Base targets stop polling at 20:00.  The read projection must still close the last verified
+    # 19:xx NXT receipt; it cannot require an active-view marker or a lucky post-close API call.
+    projected_without_close_poll = quotes_snapshot(tmp_path, now=closed_at)["quotes"]["KR_439090"]
+    assert projected_without_close_poll["session"] == "NXT_CLOSE"
+    assert projected_without_close_poll["price"] == 18010
+    assert projected_without_close_poll["stale"] is False
+
+    write_watch_marker(tmp_path, "439090", "KR", now=closed_at)
+    close_client = _Client(outputs={"439090": _output(
+        stck_prpr="19600", stck_sdpr="19300", acml_vol="0", stck_oprc="0",
+    )})
+    poll_once(state_dir=tmp_path, kr_client=close_client, now=closed_at)
+    closed = quotes_snapshot(tmp_path, now=closed_at)["quotes"]["KR_439090"]
+    assert closed["session"] == "NXT_CLOSE" and closed["status"] == "CLOSE"
+    assert closed["price"] == 18010 and closed["regular_close"] == 19600
+    assert closed["stale"] is False
+
+
+def test_nxt_unavailable_minor_stock_keeps_krx_close_as_typed_reference(tmp_path):
+    class VenueClient(_Client):
+        def query(self, *, tr_id, path, params):
+            self.calls.append({
+                "tr_id": tr_id, "path": path, "symbol": params["FID_INPUT_ISCD"],
+                "market_div": params["FID_COND_MRKT_DIV_CODE"],
+            })
+            if params["FID_COND_MRKT_DIV_CODE"] == "NX":
+                return {"output": {"stck_prpr": "0"}}
+            return {"output": _output(
+                stck_prpr="19600", stck_sdpr="19300", acml_vol="1000", stck_oprc="19400",
+            )}
+
+    at = datetime(2026, 8, 12, 8, 0, tzinfo=UTC)
+    poll_once(state_dir=tmp_path, kr_client=VenueClient(), holdings=["439090"], now=at)
+    document = read_quotes(tmp_path)
+    row = document["quotes"]["KR_439090"]
+
+    assert row["price"] == 19600 and row["session"] == "NXT_REFERENCE"
+    assert row["status"] == "REFERENCE"
+    assert document["failures"]["KR_439090"]["code"] == "NO_USABLE_QUOTE"
+    assert quotes_snapshot(tmp_path, now=at)["quotes"]["KR_439090"]["stale"] is True
 
 
 def test_partial_failure_keeps_the_previous_value(tmp_path):
@@ -328,6 +421,94 @@ def test_partial_failure_keeps_the_previous_value(tmp_path):
     )
     kept = read_quotes(tmp_path)["quotes"]["KR_005930"]
     assert kept["asof_utc"] == first["asof_utc"]     # 지우지 않고 그대로 둔다(나이는 화면이 판정)
+    failure = read_quotes(tmp_path)["failures"]["KR_005930"]
+    assert failure["code"] == "NO_USABLE_QUOTE"
+
+
+def test_us_missing_active_trade_persists_a_reason_instead_of_only_a_blank(tmp_path):
+    write_watch_marker(tmp_path, "INHD", "US", now=_CLOSED)
+    result = poll_once(
+        state_dir=tmp_path, us_fetch_fn=lambda _symbol: None, now=_CLOSED,
+    )
+
+    assert result.attempted == 1 and result.fetched == 0
+    failure = read_quotes(tmp_path)["failures"]["US_INHD"]
+    assert failure["code"] == "NO_TRADE_THIS_SESSION"
+    assert failure["expected_session"] == "AFTER"
+
+
+def test_us_base_watchlist_polls_after_hours_without_polling_closed_kr_base(tmp_path):
+    live = type("AfterQuote", (), {
+        "last": 6.18,
+        "base": 6.0,
+        "diff": 0.18,
+        "rate": 3.0,
+        "session": "AFTER",
+        "expected_session": "AFTER",
+        "status": "LIVE",
+        "session_prices": {"AFTER": 6.18},
+        "regular_close": 6.05,
+        "source": "kis_overseas_session_trade",
+    })()
+    client = _Client()
+    calls: list[str] = []
+
+    result = poll_once(
+        state_dir=tmp_path,
+        kr_client=client,
+        us_fetch_fn=lambda symbol: calls.append(symbol) or live,
+        watchlist=["005930"],
+        us_watchlist=["INHD"],
+        now=_CLOSED,
+    )
+
+    assert result.fetched == 1 and result.us_session is True
+    assert calls == ["INHD"]
+    assert client.calls == []
+    document = read_quotes(tmp_path)
+    assert document["quotes"]["US_INHD"]["session"] == "AFTER"
+    assert document["session"]["us_phase"] == "AFTER"
+    assert document["session"]["us_quote_active"] is True
+    assert any("KR 기본 폴" in reason for reason in result.skipped_reasons)
+
+
+def test_us_close_reference_keeps_price_and_failure_receipt(tmp_path):
+    write_watch_marker(tmp_path, "INHD", "US", now=_CLOSED)
+    reference = type("Reference", (), {
+        "last": 6.63, "base": 6.40, "diff": 0.23, "rate": 3.59,
+        "session": "CLOSED_REFERENCE", "expected_session": "AFTER",
+        "status": "REFERENCE", "failure_code": "NO_TRADE_THIS_SESSION",
+        "failure_reason": "expected AFTER, provider returned no trade",
+        "session_prices": {"CLOSE": 6.63}, "regular_close": 6.63,
+        "source": "kis_overseas_quote_close_reference",
+    })()
+
+    result = poll_once(
+        state_dir=tmp_path, us_fetch_fn=lambda _symbol: reference, now=_CLOSED,
+    )
+
+    assert result.fetched == 1
+    document = read_quotes(tmp_path)
+    assert document["quotes"]["US_INHD"]["status"] == "REFERENCE"
+    assert document["failures"]["US_INHD"]["code"] == "NO_TRADE_THIS_SESSION"
+
+
+def test_us_unsupported_venue_is_a_typed_failure_not_a_generic_missing_price(tmp_path):
+    write_watch_marker(tmp_path, "TEST", "US", now=_CLOSED)
+    unavailable = type("Unavailable", (), {
+        "last": None, "expected_session": "AFTER", "status": "UNAVAILABLE",
+        "failure_code": "UNSUPPORTED_VENUE",
+        "failure_reason": "ARCA 종목은 현재 provider 범위 밖입니다.",
+        "source": "kis_overseas_quote",
+    })()
+
+    poll_once(
+        state_dir=tmp_path, us_fetch_fn=lambda _symbol: unavailable, now=_CLOSED,
+    )
+
+    failure = read_quotes(tmp_path)["failures"]["US_TEST"]
+    assert failure["code"] == "UNSUPPORTED_VENUE"
+    assert "ARCA" in failure["detail"]
 
 
 def test_throttle_hook_runs_before_every_call(tmp_path):
@@ -350,6 +531,15 @@ def test_snapshot_marks_stale_by_the_interval_that_produced_the_value(tmp_path):
     assert snapshot["quotes"]["KR_005930"]["stale"] is True
     assert snapshot["quotes"]["KR_000660"]["stale"] is False
     assert snapshot["quotes"]["KR_000660"]["age_sec"] == 30.0
+
+
+def test_us_microcap_and_large_move_are_visible_with_warning_not_invalid():
+    low = quote_poll._validity({"market": "US", "price": 0.75, "change_pct": 5.0})
+    mover = quote_poll._validity({"market": "US", "price": 6.63, "change_pct": 55.0})
+
+    assert low["valid"] is True
+    assert mover["valid"] is True
+    assert "공시" in mover["warning_reason"]
 
 
 def test_quote_marks_snapshot_exposes_only_valid_kr_marks(tmp_path):

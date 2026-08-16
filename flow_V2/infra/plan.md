@@ -89,7 +89,59 @@ ABSENT 로 깎이는 반대 방향 오류**가 난다. → ①체크포인트는
   `scripts/`에 S7 청산 게이트로 배선하고 "dead code 0" 를 선언이 아닌 툴 산출로 집행. aibrain
   `ksimback/tech-debt-skill`(무라이선스 → 레시피만, 코드 재사용 금지).
 
-## 완료 조건
+## P3-C — 토스 조회 데스크 로드 (2026-08-14 설계, 2026-08-14 배선)
+
+상위 큐: [`../PLAN.md`](../PLAN.md) P3-C. 기존 P3-B GET-only holdings 클라이언트를 확장한다.
+자동매매·실주문·대시보드 키 주입이 아니다.
+
+### 문제
+
+대표님은 앱을 켤 때 토스 보유가 보이고, 매매 기록과 기간별 수익률·성장·성향 분석을 원한다.
+현재는 holdings one-shot과 `[7] 내 계좌` 껍데기만 있다. `stock_desk.py --ensure`는 토스를 부르지
+않는다. 공식 명세 1.2.14에는 주·월·년 NAV API가 없다.
+
+### 성공 조건
+
+1. 앱 기동 후 키와 허용 IP가 있으면 `MANUAL_EXTERNAL` lane에 실보유가 뜬다. 없으면 `NOT_WIRED`.
+2. 체결된 주문(FILLED·부분체결)이 로컬 원장에 남고 화면에서 날짜순으로 읽힌다.
+3. 일 손익은 holdings `dailyProfitLoss`를 쓰고, 주·월·년은 로컬 표본 구간만 계산한다.
+4. 주문 POST/DELETE 호출 0. 대시보드 프로세스에 토스 시크릿 0.
+5. “왜 샀는지”는 토스가 아니라 데스크 분석·논지·[M] 주석 조인이다. 없으면 UNKNOWN.
+
+### 금지
+
+- `POST /api/v1/orders` · modify · cancel · conditional-orders 전부
+- 대시보드/워커에 토스 OAuth 주입
+- 입출금을 0으로 채운 가짜 자산곡선
+- 시장 테이프 `GET /api/v1/trades`를 내 체결로 표시
+- 섀도우 book과 토스 체결을 한 원장에 합산
+
+### 선택지
+
+| 안 | 내용 | 장점 | 단점 |
+|---|---|---|---|
+| A | 기동 1회 only | 단순 | 장중 토스 매수가 안 보임(대표님 기각) |
+| B | 기동 + 최신화 버튼 + 장중 폴러(격리 프로세스) | 키 경계 유지, 장중 감지 | 토스 프로세스 하나 추가 |
+| C | 대시보드가 직접 토스 호출 | 구현 짧음 | 키리스 표면 파괴 |
+
+권장: **B**. launchd 상주는 아직 아님. 폴러는 데스크와 수명을 같이 한다.
+
+### C1~C4 작업계약
+
+- **C1** `scripts/sync_toss_positions.py`를 `--ensure` 직후 한 번. 실패는 receipt만. 이어서
+  `refresh_stock_desk.py` credential-free 재투영. env 부재는 정상 `NOT_WIRED`.
+  화면 현재가·손익은 KIS `quote_poll`이 토스 보유 심볼을 HOLDING으로 폴한 값. 토스 90초는
+  수량·평단·현금. `[7] 보유 맞추기`는 수량 동기화.
+- **C2** allowlist에 `GET /orders`, `GET /orders/{id}`, `GET /buying-power`만 추가.
+  CLOSED는 100건 cursor로 걷고 주문 id 단위 멱등 저장. 화면은 보유 테이블 + 현금 + 체결 목록.
+- **C3** 성공 sync마다 일별 요약 표본(`totalPurchaseAmount`·`marketValue`·`profitLoss`·
+  `dailyProfitLoss`·`cashBuyingPower`). 성장 곡선은 표본 점. 주/월/년 창은 표본이 그 창을
+  덮을 때만 숫자, 아니면 `INSUFFICIENT`.
+- **C4** 첫 SWING 연구점수를 매수 영수증에 동결하고, 이후 분석은 현재 점수로만 병기.
+  분석/논지가 첫 관측 이전이면 `PLANNED`, 장중 급변은 근거 없이 `IMPULSIVE`로 쓰지 않고
+  `UNKNOWN`. 물타기는 INCREASED. LLM은 그 영수증을 문장으로만.
+
+### 완료 조건
 
 프로세스 내부 heartbeat가 아니라 외부 관측으로 생존을 판정하고, 장애 복구가 무한 재시작·중복 작업·
 stale 상태 위장을 만들지 않아야 한다. 가용성 비율은 세션표 분모 위에서 증명된 구간만 분자로 세며,

@@ -16,11 +16,17 @@ from trade.entry.conviction import ConvictionParams
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.observe_loop import (
     EntryEvalRow,
+    ShadowComparisonRuntime,
     _run_shadow_step,
     build_observe_runtime,
     observe_once,
 )
 from trade.infra.runtime.run_mode import RunMode
+from trade.infra.runtime.shadow_approval import (
+    ShadowApprovalGate,
+    ShadowComparisonGate,
+    build_approved_shadow_manifest,
+)
 from trade.infra.runtime.shadow_lifecycle import ShadowBook, make_position_key
 from trade.learn.exit_attribution import build_closed_trades, trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import (
@@ -30,9 +36,23 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.contracts.trade_journal import TradeEvent
+from trade.shared.paths import shadow_approval_manifest_path, shadow_comparison_book_dir
+from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
+from .test_shadow_approval import (
+    NOW as _APPROVAL_NOW,
+)
+from .test_shadow_approval import (
+    _evaluation as _approval_evaluation,
+)
+from .test_shadow_approval import (
+    _plan as _approval_plan,
+)
+from .test_shadow_approval import (
+    _record as _approval_record,
+)
 from .test_shadow_lifecycle import _cand_with_lineage
 
 NOW = "2026-05-29T06:00:00+00:00"
@@ -163,6 +183,35 @@ def test_shadow_approval_claim_commits_only_after_book_establishes_exposure(tmp_
 
     assert _has_pos(book, "005930")
     assert gate.finalized == [(token, True)]
+
+
+def test_committed_comparison_scenario_cannot_reenter_after_close(tmp_path):
+    state_root = tmp_path / "state"
+    manifest = build_approved_shadow_manifest(
+        _approval_plan(),
+        records=[_approval_record()], evaluations=[_approval_evaluation()], now=_APPROVAL_NOW,
+    )
+    write_json(shadow_approval_manifest_path(state_root), manifest)
+    arm_dir = tmp_path / "baseline"
+    gate = ShadowComparisonGate(
+        state_root, arm="DETERMINISTIC_BASELINE", claims_dir=arm_dir,
+    )
+    book = _book(arm_dir)
+    candidate = _cand_with_lineage()
+
+    _run_shadow_step(
+        book, [candidate], {"005930": _ev("005930")},
+        {"005930": _snap("005930", price=72000.0)}, _APPROVAL_NOW,
+        approval_gate=gate,
+    )
+    assert book.has_symbol("005930")
+    _run_shadow_step(
+        book, [candidate], {"005930": _ev("005930")},
+        {"005930": _snap("005930", price=69000.0)}, _APPROVAL_NOW,
+        approval_gate=gate,
+    )
+
+    assert not book.has_symbol("005930")
 
 
 def test_step_invalidation_vetoes_entry(tmp_path):
@@ -342,6 +391,32 @@ def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
     assert len(provider.calls) == 1
 
 
+def test_comparison_books_share_one_stateful_news_assessment_per_symbol(tmp_path):
+    from trade.manage.news_invalidation import NewsDisclosureMonitor
+    from trade.strategy.signals.fundamentals.dart_disclosure import assess_recent_disclosures
+
+    first = _book(tmp_path / "first")
+    second = _book(tmp_path / "second")
+    for book in (first, second):
+        book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW)
+    provider = _NewsProvider(assess_recent_disclosures([], as_of="20260629"))
+    monitor = NewsDisclosureMonitor(
+        provider=provider, kst_date_fn=lambda _n: "20260629", interval_sec=300.0,
+    )
+    shared: dict = {}
+
+    _run_shadow_step(
+        first, [], {}, {"000660": _snap()}, _NOW,
+        news_monitor=monitor, news_cache=shared, prune_news_monitor=False,
+    )
+    _run_shadow_step(
+        second, [], {}, {"000660": _snap()}, _NOW,
+        news_monitor=monitor, news_cache=shared, prune_news_monitor=False,
+    )
+
+    assert len(provider.calls) == 1
+
+
 # ============================================================ (B) observe_once E2E
 _PRICE_HI = {"rt_cd": "0", "output": {"stck_prpr": "72600", "wghn_avrg_stck_prc": "72500",
              "stck_hgpr": "73000", "stck_lwpr": "72000", "acml_vol": "1000000"}}
@@ -430,6 +505,66 @@ def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):
     assert ct.outcome is not None
     assert ct.outcome.exit_reason.value == "PROTECTIVE_STOP_HIT"
     assert ct.outcome.closed_qty == ct.entry.target_qty  # 전량 청산
+
+
+def test_observe_once_runs_abstained_baseline_and_not_selected_with_independent_books(tmp_path):
+    """LLM 기권일에도 두 비교 book은 같은 dry-run/snapshot으로 진입하고 서로 claim·자본을 공유하지 않는다."""
+    candidate = _cand_with_lineage()
+    manifest = build_approved_shadow_manifest(
+        _approval_plan(stance="RISK_OFF"),
+        records=[_approval_record()],
+        evaluations=[_approval_evaluation()],
+        now=_APPROVAL_NOW,
+    )
+    state_root = tmp_path / "state"
+    write_json(shadow_approval_manifest_path(state_root), manifest)
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    selected_book = ShadowBook(
+        rt.partition.log_dir, run_id=rt.run_id,
+        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+    )
+    comparison: list[ShadowComparisonRuntime] = []
+    for arm in ("DETERMINISTIC_BASELINE", "ELIGIBLE_NOT_SELECTED"):
+        arm_dir = shadow_comparison_book_dir(rt.partition.log_dir, arm)
+        comparison.append(ShadowComparisonRuntime(
+            arm=ShadowComparisonGate(state_root, arm=arm, claims_dir=arm_dir).arm,
+            book=ShadowBook(
+                arm_dir, run_id=f"{rt.run_id}-{arm.lower()}",
+                max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+            ),
+            approval_gate=ShadowComparisonGate(state_root, arm=arm, claims_dir=arm_dir),
+        ))
+
+    with http:
+        obs = build_observe_runtime(rt, indicators=_FakeIndicators(rvol=2.0))
+        report = observe_once(
+            rt,
+            obs,
+            candidates=[candidate],
+            shadow_book=selected_book,
+            shadow_comparison_books=comparison,
+            shadow_approval_gate=ShadowApprovalGate(state_root),
+            now=_APPROVAL_NOW,
+        )
+
+    assert report.orders_submitted == 0
+    assert not selected_book.has_symbol("005930")
+    assert all(item.book.has_symbol("005930") for item in comparison)
+    assert comparison[0].book._book_path != comparison[1].book._book_path
+    for item in comparison:
+        events = _events(item.book._book_path.parent)
+        entry = next(event for event in events if event["event_type"] == "ENTRY_SNAPSHOT")
+        assert entry["payload"]["feature_snapshot"]["llm_selection"]["cohort"] == item.arm.value
+        assert item.book._book_path.exists()
+
+    restarted = ShadowBook(
+        comparison[0].book._book_path.parent,
+        run_id=f"{rt.run_id}-restart",
+        max_stop_pct_day=0.49,
+        max_stop_pct_swing=0.49,
+    )
+    assert restarted.has_symbol("005930")
 
 
 def test_observe_once_notify_transition_emits_on_shadow_fill(tmp_path):
@@ -770,6 +905,40 @@ def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
         # 후보에서 000660 을 뺀 채(빈 후보) observe_once → plan 심볼이 여전히 폴링됨.
         report = observe_once(rt, obs, candidates=[], shadow_book=book, now=_NOW)
     assert "000660" in report.snapshots  # force-poll(후보 아님에도 fresh price 확보)
+
+
+def test_observe_once_force_polls_comparison_book_position(tmp_path):
+    from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
+
+    class _UnusedGate:
+        def reserve(self, identity, *, now):
+            raise AssertionError("no candidate entry expected")
+
+        def finalize(self, reservation, *, established):
+            raise AssertionError("no candidate entry expected")
+
+    rt, http = _runtime(tmp_path, [_PRICE_HI])
+    arm_dir = shadow_comparison_book_dir(
+        rt.partition.log_dir, "DETERMINISTIC_BASELINE",
+    )
+    book = ShadowBook(
+        arm_dir, run_id=f"{rt.run_id}-baseline",
+        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+    )
+    book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW)
+    comparison = ShadowComparisonRuntime(
+        arm=ShadowComparisonArm.DETERMINISTIC_BASELINE,
+        book=book,
+        approval_gate=_UnusedGate(),
+    )
+
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(
+            rt, obs, candidates=[], shadow_comparison_books=[comparison], now=_NOW,
+        )
+
+    assert "000660" in report.snapshots
 
 
 def test_drain_operator_exits_uses_fresh_snapshot(tmp_path):

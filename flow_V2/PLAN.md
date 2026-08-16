@@ -161,6 +161,41 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
 - [ ] 대표님 승인 아래 전용 OAuth env·등록 IP를 확인하고 제한 holdings probe, stale 전환, 주문 endpoint 0건,
   스케줄 설치·운영 채택을 실증한다. 이 항목 전에는 Phase 3 완료나 live 연결로 판정하지 않는다.
 
+### P3-C — 토스 조회 데스크 로드 · 주문내역 · 로컬 성과/성향 (자동매매 아님)
+
+> 2026-08-14 조사. 공식 명세 [OpenAPI 1.2.14](https://openapi.tossinvest.com/openapi-docs/latest/openapi.json)
+> · [overview](https://openapi.tossinvest.com/openapi-docs/overview.md). 상세 계약 =
+> [`infra/plan.md`](infra/plan.md) P3-C.
+
+대표님 의도: 앱을 켜면 토스 보유가 로드되고, 매매 기록·일/주/월/년 수익률·성장 곡선·성향/충동
+판정을 본다. **주문 생성·정정·취소·조건주문은 금지.** 섀도우 자동매매와 계좌를 섞지 않는다.
+
+**공식 API가 주는 것 (계좌 컨텍스트)**
+
+- `GET /api/v1/accounts` · `GET /api/v1/holdings` — 이미 클라이언트 있음. 현재 보유, 평가금액,
+  누적손익, **당일 손익만**.
+- `GET /api/v1/orders?status=OPEN|CLOSED` · `GET /api/v1/orders/{orderId}` — **매매 기록의 정본**.
+  CLOSED는 from/to·cursor 페이징, 체결수량·평균가·수수료·세금·filledAt.
+- `GET /api/v1/buying-power` · `sellable-quantity` · `commissions` — 현금 매수가능·매도가능·수수료.
+
+**공식 API가 안 주는 것**
+
+- 입출금/현금원장, 주·월·년 수익률 시계열, NAV 히스토리, “왜 샀는지”.
+- `GET /api/v1/trades`는 **시장 체결 테이프**이지 내 주문 내역이 아니다.
+
+**권장 구현 순서 (2026-08-14 대표님 정정: 기동 1회만이면 장중 매수가 안 보임)**
+
+- [x] **C0 정책:** 대시보드에 토스 키 금지. POST/DELETE 주문 금지. 국장+미장 한 목록.
+      가용 현금 = `buying-power`. 주·월·년은 오늘부터 로컬 축적. 종목 정본은 분석 캐시,
+      실시간만 다시 읽는다. 매수 점수는 첫 관측 시 동결.
+- [x] **C1** 격리 폴러: 기동 + 장중 ~90초 + `[7] 보유 맞추기` 마커. 키 없으면 NOT_WIRED.
+      NEW/INCREASED → 분석 job. 화면 현재가·수익률은 KIS `quote_poll`(보유 60초, 내 계좌 화면 7초).
+      토스 폴은 수량·평단·현금 정본.
+- [x] **C2** `buying-power` + GET `/orders` OPEN/CLOSED. 보유 카드 + 체결 목록. POST/수정/취소 0.
+- [x] **C3** 성공 sync마다 일별 표본. 주/월/년은 표본이 창 시작일과 오늘을 덮을 때만, 아니면 INSUFFICIENT.
+- [x] **C4** 매수 SWING 점수 첫 분석에서 동결 + 현재 점수 병기 + 물타기/손익 국면 칩(`ADVISORY_ONLY`).
+      스타일은 분석/논지가 매수 이전이면 PLANNED, 아니면 UNKNOWN(급변 추정 금지).
+
 ### RD-8 — 데스크 실사용 심화 웨이브 (대표님 직접 지시 2026-08-01~02)
 
 > 목표(owner 발화): *"진짜 하나의 데스크탑 프로그램처럼"* · *"raoni보다 훨씬 디테일하게 종목 정보 최대한
@@ -329,6 +364,254 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
   묶음으로 실행하고 `ruff check`, import smoke, `git diff --check`,
   `.venv\\Scripts\\python.exe scripts/aibrain/validate_state.py`를 통과시킨 뒤
   `aibrain/state/STATUS.md`의 실행 커서를 2026-08-09 사실로 갱신한다.
+
+### RD-8.18 — 월요일 Shadow 정합성 마감 Implementation Plan (2026-08-09)
+
+> **For agentic workers:** 이 계획은 `/executing-plans`로 태스크 단위 실행한다. 구현 주체는 lead이며,
+> 실주문·env·비밀·kill·프로세스 재기동·commit/push는 범위 밖이다.
+>
+> **Goal:** KR/US 스캔→CompanyAnalysis→시나리오 평가→LLM→revision 고정 Shadow 승인→성과귀인을
+> 하나의 fail-closed 폐회로로 만들고, 월요일에는 외부 데이터 발화만 확인하면 되게 한다.
+>
+> **Architecture:** 계산·시나리오·리스크는 결정론 코어가 소유하고 LLM은 exact supported scenario의
+> WATCH/AVOID만 선택한다. 당일 신호가 없는 전략은 이름을 정직하게 EOD로 교정하거나 관찰 전용으로
+> 강등하며, 결측은 악재로 날조하지 않되 신뢰도를 neutral 쪽으로 shrink한다.
+
+#### Task 1 — 분석-aware LLM fact projection
+
+**Files:** `trade/application/desk_trader_advisor.py`, `tests/unit/test_desk_trader_advisor.py`
+
+**Interfaces:** `build_trader_fact_sheet(snapshot) -> TraderFactSheet`는 각 supported scenario의 symbol과
+exact analysis identity를 조인한 `analysis_evidence`를 생산한다. 포함 축은 identity/revision/section health,
+financials, valuation, Piotroski, technicals, ownership/dilution, news/catalyst, missing capabilities이며
+`chart_series|bars|raw|content`는 제외한다.
+
+- [x] 실제 surface 형태의 중첩 CompanyAnalysis fixture를 넣고 quick/full/context 핵심 값이 fact sheet에
+  non-null로 남으며 다른 종목 분석이 scenario에 섞이지 않는 실패 테스트를 추가한다.
+- [x] generic depth 절단 대신 명시적 allowlist projection과 행/문자 제한을 구현한다.
+- [x] 직렬화된 prompt가 `_NUM_CTX` 예산을 넘으면 LLM 호출 전 fail-closed/WAIT가 되는 경계 테스트를 추가한다.
+- [x] `.venv\\Scripts\\python.exe -m pytest -q tests/unit/test_desk_trader_advisor.py`를 통과시킨다.
+
+#### Task 2 — 후보→분석→평가→nomination 생산 폐회로
+
+**Files:** `trade/application/evaluate_scenarios_jobs.py`, `trade/application/nominate_candidate.py`,
+`trade/infra/runner.py`, 필요 시 단일 책임 glue `trade/application/prepare_shadow_evaluations.py`,
+`tests/unit/test_runner.py`, `tests/unit/test_nominate_candidate.py`, 신규 glue 단위테스트.
+
+**Interfaces:** `prepare_shadow_evaluations(state_dir, observe_dir, *, completed_at) -> PreparationReport`는
+최신 unexpired candidate evidence를 candidate_id로 순회하고, 같은 symbol/market/bar revision의
+CompanyAnalysis만 사용해 match set을 평가한 뒤 각 SUPPORTED scenario를 정확히 한 번 nomination한다.
+분석 부재/stale/mismatch는 reason count로 남기고 synthetic analysis/level을 만들지 않는다.
+
+- [x] candidate는 있으나 analysis 없음, analysis bar mismatch, supported 2개, 재실행 멱등 fixture를 작성한다.
+- [x] 기존 `submit_scenario_evaluation`→`run_scenario_evaluation_job`→`nominate_candidate`를 재사용하는
+  orchestration을 구현하고 새 저장 형식을 만들지 않는다.
+- [x] PREMARKET scan 뒤 surface export/LLM 전 orchestration을 호출하며 실패 시 승인 manifest를
+  비활성화하고 스캔 완료 자체는 보존한다.
+- [x] 06:30→08:30 revision 교체 시 구 evaluation이 새 candidate에 재사용되지 않는 테스트를 추가한다.
+- [x] 관련 nomination/evaluation/runner 테스트를 통과시킨다.
+
+#### Task 3 — KR 당일 발견·타입·결측 신뢰도 정합화
+
+**Files:** `trade/observe/orchestration/scan_orchestrator.py`,
+`trade/observe/classify/candidate_type_classifier.py`, `trade/observe/gates/cheap_scout_runner.py`,
+`trade/strategy/ranking/candidate_ranker.py`, 관련 scanner/ranker 테스트.
+
+**Interfaces:** realtime rank symbol은 universe 통과 여부가 아니라 scout 통과 여부를 기준으로 별도 seed
+lane에 합류한다. gap fact는 `open/prior_close-1`과 prior-range 밖 gap을 분리하고, 무타입은 momentum으로
+위장하지 않는다. `EvidenceReliability(available_families, expected_families, health)`는 관측 점수를 50으로
+shrink한 별도 selection score를 제공한다.
+
+- [x] universe에는 있으나 scout를 탈락한 HOT 종목이 REALTIME_SEED 후보가 되는 실패 테스트를 추가한다.
+- [x] 정상 scout이면서 realtime rank인 종목은 중복 후보 없이 provenance만 함께 갖게 구현한다.
+- [x] prior-close 기반 gap, range-gap, 무타입 honest-empty 테스트를 추가한다.
+- [x] 한 신호 100점 후보가 다축 충분근거 후보를 무조건 압도하지 않는 reliability shrinkage 테스트를 추가한다.
+- [x] intraday/swing/event family별 selection score와 최소 quota가 generic top-N을 대체하되 candidate 파일의
+  기존 context 필드는 하위호환 투영으로 유지되게 한다.
+- [x] scanner/ranking/grant/firewall 회귀를 통과시킨다.
+
+#### Task 4 — US EOD/당일 의미 교정과 Shadow 승인 parity
+
+**Files:** `us_trade/observe/us_scout.py`, `us_trade/observe/us_scan.py`,
+`us_trade/strategy/us_catalog.py`, `us_trade/entry/us_scenario.py`,
+`us_trade/infra/us_shadow_runner.py`, US 관련 테스트.
+
+**Interfaces:** completed-session return/RVOL은 `EOD_CONTINUATION` 계열로만 소비한다. 실제 premarket/open/
+time-adjusted volume capability가 없는 후보는 `GAP_FOLLOW`·`INTRADAY_MOMENTUM`을 얻지 못한다. US Shadow
+등록도 exact analysis/scenario approval이 없으면 observation-only이며 KR manifest를 재사용하지 않는
+US 전용 authority contract를 사용한다.
+
+- [x] 전일 +2% 종가수익이 GAP_FOLLOW가 되지 않고 전일 RVOL이 INTRADAY로 등록되지 않는 실패 테스트를 쓴다.
+- [x] EOD trend/52w/sector score와 event score를 분리하고 strategy별 top-k를 적용한다.
+- [x] IPO/short-history 결측 점수를 neutral shrink하며 split/reverse-split 의심 bar는 gap strategy에서 제외한다.
+- [x] 실제 당일 provider가 없으면 US-S01/US-S04를 관찰 전용으로 강등하고 US-S02 EOD swing만 유지한다.
+- [x] US Shadow direct candidate registration을 exact approval gate 뒤로 옮기고 기존 book 복구/성과 읽기는 보존한다.
+- [x] US scout/scan/scenario/book/perf 회귀를 통과시킨다.
+
+#### Task 5 — 추가 전략을 기존 데이터에 정직하게 배선
+
+**Files:** 기존 `trade/strategy/ranking/screeners.py`, `trade/strategy/engine_registry.py`,
+`trade/strategy/strategy_spec.py`, `trade/shared/contracts/strategy_catalog.py`와 provider 원천; 신규 파일은
+기존 분류로 표현할 수 없는 순수 detector 한 개당 하나만 허용한다.
+
+**Interfaces:** 신규 축은 ①actual opening gap+catalyst ②time-adjusted RVOL+sustained order flow
+③earnings surprise persistence/revision ④5/20/60 sector breadth leader ⑤quality momentum
+⑥corporate-action risk다. producer 없는 축은 `UNSUPPORTED` capability로 남고 playbook을 부여하지 않는다.
+
+- [x] 기존 58 engine/15 screener와 중복 여부를 registry·alias·test에서 먼저 판정한다.
+- [x] 이미 수집되는 CompanyAnalysis/분봉/공시/섹터 facts만으로 계산 가능한 detector를 순수 함수로 추가한다.
+- [x] 각 detector는 detection, non-detection, missing-data, look-ahead cutoff 테스트를 갖는다.
+- [x] Buffett CORE, ARK INNOVATION, Burry CONTRARIAN은 단타 context score에 합치지 않고 별도 sleeve/watch
+  classification으로만 투영하며 short order capability는 추가하지 않는다.
+- [x] strategy catalog/matrix/grant reconstruction/firewall 전수 테스트를 통과시킨다.
+
+#### Task 6 — Shadow 체결·비용·LLM 귀인 완결
+
+**Files:** `trade/infra/runtime/shadow_lifecycle.py`, `trade/shared/contracts/trade_journal.py`,
+`trade/learn/measurement/shadow_trade_summary.py`, `trade/learn/exit_attribution/`, 관련 테스트·surface projection.
+
+**Interfaces:** 모든 shadow fill은 `fill_model_revision`, quote as-of, bid/ask/available qty, latency assumption,
+touch/gap-through/partial/no-fill, fees/tax/slippage를 provenance로 남긴다. LLM-selected, deterministic-baseline,
+eligible-not-selected 세 코호트가 같은 candidate set에서 비교 가능해야 한다.
+
+- [x] gap-through·부분체결·상하한가 반대호가 소멸·stale quote·재시작 fixture를 추가한다.
+- [x] 보수 fill price와 비용을 net-R에 반영하고 gross/net denominator parity를 고정한다.
+- [x] LLM model/prompt/fact fingerprint와 선택 여부를 ENTRY_SNAPSHOT에 동결한다.
+- [x] MFE/MAE·exit reason·strategy/regime/LLM cohort 리포트와 multiple-trial 경고를 투영한다.
+- [x] exact universe fingerprint를 승인 매니페스트에 봉인하고 `DETERMINISTIC_BASELINE`(전체 적격군)과
+  `ELIGIBLE_NOT_SELECTED`(exact LLM 비선택분)을 각각 별도 claim·book·run ID·자본/리스크 상태로 병행한다.
+  세 book은 같은 pass의 candidate/evaluation/snapshot/news를 소비하되 비교 arm은 운영 큐 fire/handoff,
+  운영 알림, 기본 성과 reader를 변경하지 않는다. EOD cohort만 두 arm 원장을 명시적으로 opt-in span한다.
+- [x] SH-4/SH-5/SH-7 관련 테스트와 promotion report 회귀를 통과시킨다.
+
+**현재 상태(2026-08-09):** 세 arm 실행 폐회로가 완성됐다. 비교 book은
+`counterfactual/comparison_arms/{deterministic_baseline,eligible_not_selected}`에 격리되고 재시작 시 각자
+복구된다. `comparison_ready`는 코드 존재가 아니라 각 arm의 적격 **청산 표본**이 최소치에 도달할 때만 true다.
+따라서 월요일부터 원장은 쌓이지만 표본부족 경고가 사라지기 전 LLM 증분가치 판정·promotion은 계속 금지한다.
+
+#### Task 7 — 완료 게이트·월요일 체크포인트
+
+- [x] 변경 파일 단위 테스트→관련 통합 묶음→가능한 전체 pytest 순서로 실행한다.
+- [x] `ruff check`, import smoke, `scripts/aibrain/validate_state.py`, `git diff --check`를 실행한다.
+- [x] `_compact`류 깊이 절단, 생산자 없는 소비자, EOD값의 intraday 오명, direct Shadow 등록 변종을
+  저장소 전체에서 전수 검색하고 true positive를 수리한다.
+- [x] `aibrain/CHECKS.md` 관련 게이트와 문서/코드 drift를 확인한다.
+- [x] 월요일 실데이터 전용 미확인 항목을 06:30/08:30/09:06/장마감 funnel count와 provider 발화로 제한해
+  `aibrain/state/STATUS.md` 실행 커서에 남긴다. 실측 전에는 완료로 표시하지 않는다.
+
+### RD-8.19 — 전후보 LLM 심사·지연 분석 재발행·관심종목 receipt Implementation Plan (2026-08-09)
+
+> **For agentic workers:** 이 계획은 `/executing-plans`(이 데크)로 태스크 단위 실행한다. Steps use
+> checkbox (`- [ ]`) syntax for tracking. 구현 주체는 lead — 기계적 반복 작업만 `coder` 위임하며,
+> 서브에이전트는 탐색·검증·병렬 기계작업만 수행한다.
+
+**Goal:** 모든 최신 KR 후보의 exact 분석 완료를 추적해 LLM 계획을 자동 재발행하고, 한 호출당 12개
+시나리오 제한을 지키면서 전 후보를 심사한 뒤 승인된 WATCH를 durable 관심종목 제안·receipt로 남긴다.
+
+**Architecture:** 스캔 스레드는 완료 직후 publisher에 신호만 보내고, 별도 daemon publisher가 부분 계획을
+즉시 발행한 뒤 미완 분석이 있으면 bounded retry한다. Advisor는 exact 시나리오를 결정적 12개 batch로
+나눠 전부 검증하고 fail-closed로 합치며, 승인 manifest의 SELECTIVE+WATCH만 기존 typed command receipt
+폐회로를 통해 `registration_source=auto` 관심종목으로 적용한다.
+
+**Tech Stack:** Python 3.13, dataclass, local Ollama JSON mode, atomic JSON stores, pytest, Ruff.
+
+#### Task 1 — 분석 지연을 기다리는 비차단 재발행 publisher
+
+**Files:** `trade/application/prepare_shadow_evaluations.py`, `trade/infra/runner.py`,
+`tests/unit/test_prepare_shadow_evaluations.py`, `tests/unit/test_runner.py`
+
+**Interfaces:**
+
+```python
+PreparationReport.retryable_candidates: int
+_publish_premarket_trader_plan(settings: Settings, *, force_model: bool) -> PreparationReport
+_PremarketPlanPublisher.request() -> None
+_PremarketPlanPublisher.run() -> None
+```
+
+- [x] exact analysis가 없거나 bar revision이 다른 KR 후보를 `retryable_candidates`로 집계하는 실패 테스트를 쓴다.
+- [x] 첫 발행은 즉시 수행하고, 미완 후보가 있으면 stop-aware wait 후 `force_model=False`로 재발행하며,
+  완료·deadline·stop에서 끝나는 scheduler 테스트를 쓴다.
+- [x] scan callback을 직접 LLM 호출 대신 publisher `request()`로 바꾸고 scan 스레드 비차단을 검증한다.
+- [x] `.venv\Scripts\python.exe -m pytest tests/unit/test_prepare_shadow_evaluations.py tests/unit/test_runner.py -q`
+  에서 전부 PASS를 확인한다.
+
+#### Task 2 — 12개 batch 전수 LLM 심사
+
+**Files:** `trade/application/desk_trader_advisor.py`, `tests/unit/test_desk_trader_advisor.py`
+
+**Interfaces:**
+
+```python
+build_trader_fact_sheets(snapshot: Mapping[str, Any]) -> tuple[TraderFactSheet, ...]
+generate_trader_advice(...) -> tuple[dict[str, Any], bool]
+```
+
+- [x] exact supported scenario 25개 fixture가 `12/12/1` 세 batch로 갈리고 scenario ID가 중복·누락 없이
+  한 번씩만 나타나는 실패 테스트를 쓴다.
+- [x] 각 batch가 자기 symbol의 CompanyAnalysis만 받고 각각 48KB 이하인지 검증한다.
+- [x] 한 batch라도 출력 계약이 깨지면 전체 발행을 거부하고, 성공 시 원래 scenario 순서로 opportunities,
+  risks, data gaps를 결정적으로 합치는 테스트를 쓴다.
+- [x] aggregate fact/model/prompt fingerprint와 batch coverage(`batch_count`, `evaluated_scenario_count`)를
+  계획 lineage에 고정하고 캐시 멱등을 검증한다.
+- [x] `.venv\Scripts\python.exe -m pytest tests/unit/test_desk_trader_advisor.py -q`를 통과시킨다.
+
+#### Task 3 — LLM WATCH 관심종목 제안·receipt
+
+**Files:** `trade/application/operator_commands.py`, `trade/infra/surface_intake.py`,
+`trade/infra/runner.py`, `tests/unit/test_operator_commands.py`, `tests/unit/test_surface_intake.py`,
+`tests/unit/test_runner.py`
+
+**Interfaces:**
+
+```python
+LLM_WATCHLIST_ACTOR = "llm_shadow_plan"
+submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[SurfaceCommandReceipt, ...]
+```
+
+- [x] manifest의 exact SELECTIVE+WATCH 시나리오를 symbol별 최초 priority 하나로 축약하고
+  `llm-watch-<manifest+symbol hash>` PENDING receipt를 먼저 쓰는 실패 테스트를 추가한다.
+- [x] receipt provenance에 candidate/scan/bar/scenario revision을 고정하고 `action_state=setup_wait`,
+  `registration_source=auto`로 적용하되 기존 manual/core 레코드를 덮지 않는 intake 테스트를 추가한다.
+- [x] WAIT/AVOID/MANAGE, inactive manifest, 동일 manifest 재발행은 새 membership effect를 만들지 않음을 검증한다.
+- [x] manifest 발행 뒤 proposal 생성 실패는 Shadow 승인을 취소하지 않고 loud log와 receipt 부재로 남기며,
+  주문·RiskGate import가 생기지 않았음을 검증한다.
+- [x] 관련 operator/intake/runner 테스트를 통과시킨다.
+
+#### Task 4 — KR 완료 게이트
+
+**Files:** `flow_V2/strategy/README.md`, `flow_V2/infra/README.md`, `aibrain/state/STATUS.md`, `CLAUDE.md`
+
+- [x] 분석 없음→job 제출→부분 WAIT→분석 완료→전 batch SELECTIVE→manifest→PENDING/APPLIED receipt→
+  3-book 진입까지 한 offline 통합 fixture로 검증한다.
+- [x] targeted pytest, 전체 pytest, Ruff, import smoke, aibrain validation, `git diff --check`를 순서대로 실행한다.
+- [x] 실행하지 않은 월요일 provider 발화·LLM latency·실체결은 `미확인`으로 유지한다.
+
+### RD-8.20 — AUTO OFF 독립 기업 리서치 (2026-08-12)
+
+- [x] 보유 포지션·후보 membership·Shadow 상태 없이 exact KR/US `CompanyAnalysis`만으로 bounded
+  research fact sheet를 만드는 독립 advisor를 추가한다.
+- [x] 재무·밸류·기술·수급·공시 finding·투자 sleeve·횡단면과 데이터 결손을 고정 스키마로 주고,
+  알 수 없는 finding 인용과 deterministic filing hard block 완화를 거부한다.
+- [x] analysis/content/model/prompt/knowledge fingerprint 캐시와 `RESEARCH_ONLY`·live/order 권한 0을
+  영속하고 동일 analysis revision의 중복 LLM 호출을 막는다.
+- [x] 데스크가 exact 분석 job 완료를 확인한 뒤 브리핑을 자동 생성하고 deterministic sleeve와 LLM
+  투자·반대 논지, 6축 연구점수, 공시·촉매·위험·모니터링을 함께 표시한다.
+- [x] KR/US 공통 계약, 비후보/무보유 route, 분석 부재 fail-loud, cache revision, UI exact-ID 대기를
+  회귀 테스트로 고정한다.
+
+### RD-8.21 — 자본제약 동적 보유 액션 조언 (2026-08-12)
+
+- [x] KR/US 수동 보유 입력에 총 운용시드와 추가투자 가능 현금을 additive하게 저장하고, 구 레코드는
+  읽되 새 LLM 조언은 자본 맥락·최신 CompanyAnalysis·현재가가 모두 없으면 fail-loud 한다.
+- [x] 현재가·시나리오·유효 지지/저항별 25/50/100% 현금 투입과 25/50% 축소·전량 정리 후보의 수량,
+  거래금액, 새 평단, 남은 현금, 변경 후 비중을 결정적으로 계산한다.
+- [x] LLM은 기업·공시·밸류·기술·추세·수급·시장 맥락을 대조해 물타기/불타기/홀딩/대기/축소/익절/
+  손절/청산/계획 재구축 중 하나를 고르되, 거래 행동은 호환되는 case ID 밖 수량을 만들지 못하게 한다.
+- [x] 손익과 익절/손절 라벨·legacy verdict와 주행동의 모순, 알 수 없는 공시 finding 인용,
+  deterministic filing hard block 또는 자본 입력 모순 상태의 추가 노출을 검증기에서 거부한다.
+- [x] 화면은 실제 market을 저장하고 KRW/USD 통화로 입력·선택 액션을 표시하며, 결과는
+  `ADVISORY_ONLY`로만 노출하고 주문 경로와 연결하지 않는다.
 
 ### KP — 포트폴리오 운용 트랙 (대표님 방향 확정 2026-08-02 · 봇 이름 확정 대기)
 
@@ -607,7 +890,7 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
   - [x] **KN-2 지식 베이스+advisor 주입 (2026-08-05 구현)**: `data/knowledge/<kind>/<해시>.json`
     (`knowledge_item.v1` — SYMBOL_THESIS·SECTOR_VIEW·STRATEGY_NOTE). **자동 유입 = 재사용**(LLM 추가
     호출 0): KN-0 리포트 요약 → 종목 논지(섹터는 KIS 마스터로 해소·추측 0) · KN-1 제안 → 전략 노트
-    (채택 여부 무관). **주입 지점 2곳(실측 후 배선)**: ①`position_advisor`(보유 조언 — 그 종목·섹터
+    (채택 여부 무관). **초기 주입 지점 2곳(실측 후 배선)**: ①`position_advisor`(보유 조언 — 그 종목·섹터
     지식) ②`interpretation_brief`(해석 브리핑 — 시장 수준이라 최신순. 이 브리핑의 `add_caution` 이
     `position_manager` 불타기 보류로 소비되는 **실제 판단 경로**다). 상위 3건·발행일 최신 우선·총
     2,500자 상한·**격리 자료 블록**(사용자 payload 한 키 — 시스템 프롬프트 무접촉)·**0건이면 블록
@@ -618,10 +901,16 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
     데스크 = `GET /api/knowledge` + 시스템 레일 "지식 베이스" 미니 카드(건수·커버 종목·최근 학습 피드).
     실스모크: 리포트·전략 PDF 재드롭 → 지식 4건 자동 축적 → 005930 조언 프롬프트에 자료 블록 3건
     (1,027자) 주입 확인 · 오염(지시문·한자) fixture 등록 거부 확인.
+    이후 `company_research_advisor`와 사람 확정 전용 `thesis_draft`도 같은 격리 계약으로 추가됐다.
     **실가동에서 잡은 결함 2건 수리** — ①전략 자료가 SYMBOL_THESIS 로 새어 남의 종목 논지가 될 뻔
     (doc_kind 게이트 추가) ②한국어 부분문자열 오배정("백**테스**트"→종목 '테스' 095610)으로 문서가
     남의 종목에 등록됨(낱말 경계 요구 — KN-0 매처 근본 수리). 잔여: 러너 실가동 주입 관측(러너 미가동)·
     KN-3 성장 시각화·advisor 응답 품질 변화 측정(표본 축적 후).
+  - [x] **KN-2b 로컬 하이브리드 검색 승격 (2026-08-13)**: canonical JSON 위에 재생성 가능한
+    SQLite FTS5(BM25) + 로컬 `qwen3-embedding:0.6b` dense cache를 만들고 RRF로 결합한다. 종목·섹터·
+    kind 필터와 오염 검사를 검색 전에 강제하며 후보≤3은 임베딩 호출 0, 호출 뒤 모델 즉시 unload다.
+    실물 3건 index/embedding/RRF 관통, 단위 fixture는 남의 종목 pre-filter·index count·dense cache를
+    검증했다. 정형 시세·재무·수급은 vector 대상이 아니며 exact fact sheet를 유지한다.
   - [x] **QL 시세 폴 루프 (2026-08-05 구현 · owner "현재시세·전일 대비 %가 안 나오네" + "검색한 한
     종목은 그 시간 실시간으로")**: 분석 워커가 계정없는 시세 키로 2단 폴
     (`trade/application/quote_poll.py`) — ①기본 60초: 보유(core+shadow)∪목표∪관심, 상한 50
@@ -816,13 +1105,18 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
     다음 NYSE 거래일 20:00 ET까지 유효하며, 만료된 후보와 done marker 조합은 자동 재생성한다. 실가동
     복구 스캔은 6,164종목→봉 6,160→quality 5,933→liquidity 2,570→typed 1,175→후보 25였고,
     yfinance stale 196·누락 4 때문에 품질은 정직하게 WARN으로 남겼다(`run_id=0055d07b2512`).
-  - [ ] **SU-6 미장 종목분석 심화 (2026-08-06 설계 잠금 · 미구현)**: 빈칸(일별 투자자·종목 신용)을
+  - [x] **SU-6a 미장 종목분석 포지셔닝 α (2026-08-13 구현·실데이터 검증)**: 빈칸(일별 투자자·종목 신용)을
     KR 등가로 위조하지 않고, **미국 포지셔닝 축**을 두껍게 해 분석 밀도를 올린다. 세부 계약 =
     `us_flow/observe/plan.md` §SU-6. **α(신규 API 신청 0)**: Short pressure 카드 · 13F QoQ 보유 변화
     (flow 사칭 금지) · Form4 90일 요약 · 13D/G 이벤트 · Finnhub 실적 헤더 · 데스크 수급탭→포지셔닝 UX.
-    **β(보유 키 소비)**: surprise 이력 · peer 밸류 · sector 상대 · FRED/AV 매크로 1줄 · 키 유효성 probe.
+    α는 SEC 13F 공식 최신 두 filing-window 자동 발견·immutable 병합, 양 분기 제출기관만의 QoQ,
+    FINRA short pressure, Form 4 90일·13D/G, Finnhub 종목필터 120일 실적 캘린더, US 전용 포지셔닝
+    화면까지 완료했다. AAPL=`13F 2026-03-31 vs 2025-12-31`, 비교가능 8,596기관·coverage 97.33%·
+    -207,596,028주(-2.56%), 다음 실적 2026-10-28 AMC, 주문 0. 005930 실재분석도 전 수급축 LIVE·주문 0.
+    **β(미착수·보유 키 소비)**: surprise 이력 · peer 밸류 · sector 상대 · FRED/AV 매크로 1줄 · 키 유효성 probe.
     **γ(owner 유료 게이트)**: stock-loan·options·SIP/목표가 premium — multi-session 측정·운용 병목 후에만.
-    정직 한계 유지: `investor_flow`/`credit_balance` UNSUPPORTED. 스캔 yfinance WARN은 SU-6d 분리 큐.
+    정직 한계 유지: `investor_flow`/`credit_balance` UNSUPPORTED, 13F 종목 연결은 structured 13D/G에서
+    단일 CUSIP을 정본 확정한 경우만 LIVE. 스캔 yfinance WARN은 SU-6d 분리 큐.
 - [ ] **KP-5 성과 기반 회전 루프 (owner 운용 철학 재정의 2026-08-04 — 설계 = strategy/plan.md
   §운용 철학 재정의)**: "무조건 홀딩 기각 — 공격적 회전". ①**sell-down 기각 종결 반영 완료**
   (거버너 = 매수 스로틀 전용 확정 — 코드·테스트·화면 문구 확정형 전환) ②~~core 편입 시 **exit

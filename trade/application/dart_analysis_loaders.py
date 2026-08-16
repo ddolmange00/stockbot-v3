@@ -3,8 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
+from trade.application.filing_intelligence import (
+    build_filing_findings,
+    filing_analysis_lenses,
+    findings_summary,
+)
 from trade.application.produce_company_analysis import CompanyAnalysisRequest, SectionLoad
 from trade.observe.providers.dart_client import DartApiError
 from trade.observe.providers.dart_company_fundamentals import (
@@ -16,15 +23,18 @@ from trade.observe.providers.dart_company_fundamentals import (
     resolve_quarterly_cash_flow_basis,
 )
 from trade.observe.providers.dart_document_metrics import (
-    load_preliminary_earnings_cached,
-    load_supply_contract_cached,
+    load_document_html_cached,
+    parse_preliminary_earnings_html,
+    parse_supply_contract_html,
     title_wants_earnings_metrics,
     title_wants_supply_metrics,
 )
+from trade.observe.providers.dart_structured_risk import DartStructuredRiskLoad
 from trade.shared.contracts.company_analysis import (
     AnalysisFact,
     CompanyIdentity,
     DisclosureFact,
+    FilingFinding,
     FinancialPeriod,
 )
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
@@ -191,12 +201,13 @@ def build_dart_disclosures_load(
     dart_api_key: str | None = None,
     document_cache_dir: str | None = None,
     max_document_fetches: int = 12,
+    structured: DartStructuredRiskLoad | None = None,
 ) -> SectionLoad[tuple[DisclosureFact, ...]]:
     """공시 목록 → DisclosureFact.
 
     ``sector`` 가 있으면 KIS 업종 포커스로 정렬·why 태그를 붙인다(요약 탭 주목 큐용).
-    공급계약·잠정실적은 OpenDART **document.xml** 원문에서 숫자를 붙인다
-    (전용 JSON typed endpoint 부재 — 2026-08-07 probe). ``dart_get_bytes`` 없으면 표제만.
+    OpenDART **document.xml** 원문을 bounded finding으로 읽고, 공급계약·잠정실적은 같은
+    문서에서 typed 숫자도 붙인다. ``dart_get_bytes`` 없으면 metadata-only receipt를 남긴다.
     """
     facts: list[DisclosureFact] = []
     doc_budget = max(0, int(max_document_fetches))
@@ -223,30 +234,37 @@ def build_dart_disclosures_load(
         )
         summary_line = enriched.summary_line
         filing_items = list(enriched.filing_items)
-        # 원문 숫자(공급계약·잠정실적) — 예산 내에서만 document.xml 호출
+        document_status = "NOT_REQUESTED"
+        document_html = ""
+        findings = ()
+        lenses = filing_analysis_lenses(sector, None)
+        # 원문·숫자(공급계약·잠정실적) — 한 receipt당 한 번만 document.xml을 캐시 조회한다.
         if can_fetch_docs and doc_budget > 0:
             try:
+                document_html = load_document_html_cached(
+                    dart_get_bytes, dart_api_key, record.rcept_no,
+                    Path(document_cache_dir) / f"doc_html_{record.rcept_no}.json",
+                )
+                doc_budget -= 1
+                document_status = "PARSED" if document_html else "FETCH_FAILED"
+                findings = build_filing_findings(
+                    # Keep the cached XHTML structure.  The shared extractor preserves section
+                    # headings and table rows before selecting bounded evidence; stripping tags
+                    # here used to fuse labels, values and negations into one untraceable line.
+                    document_html, receipt_no=record.rcept_no, sector=sector,
+                )
+                finding_summary = findings_summary(findings)
+                if finding_summary:
+                    summary_line = finding_summary
                 if title_wants_supply_metrics(record.report_nm):
-                    supply = load_supply_contract_cached(
-                        dart_get_bytes,
-                        dart_api_key,
-                        record.rcept_no,
-                        document_cache_dir,
-                    )
-                    doc_budget -= 1
+                    supply = parse_supply_contract_html(document_html)
                     if supply is not None:
                         summary_line = supply.summary_line()
                         for tag in supply.filing_tags():
                             if tag not in filing_items:
                                 filing_items.append(tag)
                 elif title_wants_earnings_metrics(record.report_nm):
-                    earnings = load_preliminary_earnings_cached(
-                        dart_get_bytes,
-                        dart_api_key,
-                        record.rcept_no,
-                        document_cache_dir,
-                    )
-                    doc_budget -= 1
+                    earnings = parse_preliminary_earnings_html(document_html)
                     if earnings is not None:
                         summary_line = earnings.summary_line()
                         for tag in earnings.filing_tags():
@@ -255,7 +273,10 @@ def build_dart_disclosures_load(
             except (DartApiError, OSError, ValueError, TypeError, KeyError, UnicodeError):
                 # 문서 실패는 표제 분류를 죽이지 않는다(정직: 숫자 없이 표제만).
                 filing_items.append("metric:document_fetch_failed")
+                document_status = "FETCH_FAILED"
         source_revision = f"dart:disclosure:{record.rcept_no}"
+        if document_html:
+            source_revision += ":" + hashlib.sha256(document_html.encode()).hexdigest()[:16]
         filed_at = (
             f"{record.rcept_dt[:4]}-{record.rcept_dt[4:6]}-"
             f"{record.rcept_dt[6:8]}T00:00:00+09:00"
@@ -270,7 +291,86 @@ def build_dart_disclosures_load(
             filing_items=tuple(filing_items),
             source_url=dart_viewer_url(record.rcept_no),
             summary_line=summary_line,
+            document_status=document_status,
+            analysis_lenses=lenses,
+            findings=findings,
         ))
+    if structured is not None:
+        by_receipt = {fact.receipt_no: index for index, fact in enumerate(facts)}
+        risk_rank = {"CRITICAL": 4, "RISK": 3, "CAUTION": 2, "INFO": 1}
+        for structured_fact in structured.facts:
+            digest = hashlib.sha256(
+                (
+                    f"{structured_fact.receipt_no}|{structured_fact.endpoint}|"
+                    f"{structured_fact.summary}"
+                ).encode()
+            ).hexdigest()[:10]
+            finding = FilingFinding(
+                finding_id=f"F-{structured_fact.receipt_no[-6:]}-{digest}",
+                category=structured_fact.category,
+                importance="CRITICAL" if structured_fact.block_entry else (
+                    "HIGH" if structured_fact.risk_level == "CAUTION" else "INFO"
+                ),
+                text=structured_fact.summary,
+                filing_item=structured_fact.endpoint,
+                evidence_basis="STRUCTURED",
+            )
+            revision = (
+                f"dart:structured:{structured_fact.endpoint}:"
+                f"{structured_fact.receipt_no}:{digest}"
+            )
+            existing_index = by_receipt.get(structured_fact.receipt_no)
+            if existing_index is None:
+                filed_at = (
+                    f"{structured_fact.filed_date[:4]}-{structured_fact.filed_date[4:6]}-"
+                    f"{structured_fact.filed_date[6:8]}T00:00:00+09:00"
+                )
+                facts.append(DisclosureFact(
+                    receipt_no=structured_fact.receipt_no,
+                    title=structured_fact.title,
+                    filed_at=filed_at,
+                    risk_level=structured_fact.risk_level,
+                    source_revision=revision,
+                    form_type="STRUCTURED",
+                    filing_items=structured_fact.filing_items,
+                    source_url=dart_viewer_url(structured_fact.receipt_no),
+                    summary_line=structured_fact.summary,
+                    document_status="STRUCTURED",
+                    analysis_lenses=filing_analysis_lenses(sector, None),
+                    findings=(finding,),
+                    deterministic_block_reasons=(
+                        (structured_fact.category,) if structured_fact.block_entry else ()
+                    ),
+                ))
+                by_receipt[structured_fact.receipt_no] = len(facts) - 1
+                continue
+            current = facts[existing_index]
+            merged_risk = max(
+                (current.risk_level, structured_fact.risk_level),
+                key=lambda value: risk_rank[value],
+            )
+            facts[existing_index] = replace(
+                current,
+                risk_level=merged_risk,
+                source_revision=f"{current.source_revision}+{revision}",
+                filing_items=tuple(dict.fromkeys((
+                    *current.filing_items, *structured_fact.filing_items,
+                ))),
+                summary_line=(
+                    structured_fact.summary
+                    if structured_fact.block_entry or not current.summary_line
+                    else f"{current.summary_line} | {structured_fact.summary}"
+                )[:1200],
+                document_status=(
+                    current.document_status
+                    if current.document_status == "PARSED" else "STRUCTURED"
+                ),
+                findings=tuple(dict.fromkeys((*current.findings, finding))),
+                deterministic_block_reasons=tuple(dict.fromkeys((
+                    *current.deterministic_block_reasons,
+                    *((structured_fact.category,) if structured_fact.block_entry else ()),
+                ))),
+            )
     # 섹터 가중 정렬 — 같은 창 안에서는 위험·섹터 핵심이 앞에 온다.
     facts.sort(
         key=lambda fact: sort_enriched_key(
@@ -297,6 +397,14 @@ def build_dart_disclosures_load(
         )
     )
     members = tuple(fact.source_revision for fact in facts)
+    structured_receipt = (
+        {
+            "statuses": structured.source_statuses,
+            "errors": structured.errors,
+            "evaluation_status": structured.evaluation_status,
+        }
+        if structured is not None else None
+    )
     revision = _digest(
         "dart_disclosure_manifest",
         {
@@ -304,17 +412,36 @@ def build_dart_disclosures_load(
             "pit_cutoff": request.pit_cutoff,
             "sector": sector or "",
             "members": members,
+            "structured": structured_receipt,
         },
     )
+    structured_count = len(structured.source_statuses) if structured is not None else 0
+    coverage = (
+        (1.0 + structured.coverage * structured_count) / (1 + structured_count)
+        if structured is not None else 1.0
+    )
+    structured_blank = None
+    if structured is not None and structured.evaluation_status == "PARTIAL":
+        status_text = ", ".join(
+            f"{endpoint}={status}" for endpoint, status in structured.source_statuses
+            if status not in {"OK", "NO_DATA"}
+        )
+        structured_blank = (
+            "구조화 공시 일부 미확인: " + (status_text or "unknown")
+        )[:700]
     return SectionLoad(
         evidence=SourceEvidence(
-            source="opendart_disclosure_list",
+            source=(
+                "opendart_disclosure_list+structured_endpoints"
+                if structured is not None else "opendart_disclosure_list"
+            ),
             section="disclosures",
             revision=revision,
             member_revisions=members,
             as_of=request.pit_cutoff,
             health=EvidenceHealth.LIVE,
-            coverage=1.0,
+            coverage=coverage,
+            blank_reason=structured_blank,
         ),
         payload=tuple(facts),
     )

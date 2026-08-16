@@ -746,7 +746,15 @@ def build_disclosure_provider(
     def _get_json(url: str, params: dict[str, str]) -> dict:
         return httpx.get(url, params=params, timeout=30.0).json()
 
-    inner = DartDisclosureProvider(key, get_bytes=_get_bytes, get_json=_get_json)
+    from trade.shared.paths import resolve_observe_dir
+
+    inner = DartDisclosureProvider(
+        key,
+        get_bytes=_get_bytes,
+        get_json=_get_json,
+        cache_dir=resolve_observe_dir(settings) / "dart_analysis_cache",
+        history_lookback_days=max(450, lookback_days),
+    )
     end_de = scan_yyyymmdd if scan_yyyymmdd is not None else as_of_yyyymmdd
     bgn_de = (
         datetime.strptime(end_de, "%Y%m%d").date() - timedelta(days=lookback_days)

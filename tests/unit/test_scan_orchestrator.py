@@ -1430,7 +1430,7 @@ def test_reject_context_stamps_isolation_keys(tmp_path: Path):
              now_iso=NOW_ISO, reject_sink=sink)
     assert len(captured) == 1
     ctx = captured[0].reject_context
-    assert ctx["selection_policy"] == "quality_scout_v1"
+    assert ctx["selection_policy"] == "quality_scout_reliability_v2"
     assert ctx["scan_mode"] == "PREMARKET"
     assert ctx["git_sha"]  # 비어있지 않음(코드버전 각인)
 
@@ -1503,7 +1503,7 @@ def test_factor_snapshot_captures_full_ranked(tmp_path: Path):
     assert sorted(s.rank for s in captured) == list(range(1, len(captured) + 1))  # 1..N 연속
     for s in captured:
         assert s.run_id == rep.run_id
-        assert s.selection_policy == "quality_scout_v1"
+        assert s.selection_policy == "quality_scout_reliability_v2"
         assert 0.0 <= s.scout_score <= 100.0
         assert s.asof == NOW_ISO  # forward window 기준점 = now_iso(hidden-clock 금지)
 
@@ -1633,6 +1633,8 @@ def test_factor_snapshot_to_dict_omits_none_signals():
 from trade.observe.providers.krx_universe import UniverseParams  # noqa: E402
 from trade.shared.paths import watchlist_path  # noqa: E402
 from trade.strategy.watchlist import (  # noqa: E402
+    REALTIME_RANK_OBSERVED_TAG,
+    REALTIME_SEED_TAG,
     WATCHLIST_SEED_TAG,
     WatchlistCurationStore,
     WatchlistPolicy,
@@ -1762,6 +1764,53 @@ def test_seed_bypasses_scout_threshold(tmp_path: Path):
     rep = run_scan(provider, "KR", "CLOSE", TDATE, tmp_path, watchlist_store=store)
     syms = {c["symbol"] for c in read_json(rep.path)["candidates"]}
     assert "QUIET" in syms   # 저 RVOL seed 도 감시 위해 합류
+
+
+def test_realtime_seed_rescues_universe_symbol_that_failed_scout(tmp_path: Path):
+    """완료봉 universe 통과 후 scout 탈락한 장중 hot symbol도 실시간 seed로 재합류한다."""
+    provider = FakeProvider({
+        "BIG": _bar("BIG"),
+        # 유동성 universe는 통과하지만 RVOL/구조 scout는 탈락한다.
+        "HOT": _bar(
+            "HOT", rvol=0.5, prior_high=None, prior_low=None, vwap=None,
+            open=10000.0, high=10100.0, low=9900.0, close=10000.0,
+        ),
+    })
+    snapshots: list[FactorSnapshot] = []
+    rep = run_scan(
+        provider,
+        "KR",
+        "INTRADAY",
+        TDATE,
+        tmp_path,
+        realtime_seed_symbols=frozenset({"HOT"}),
+        now_iso=NOW_ISO,
+        factor_snapshot_sink=snapshots.append,
+    )
+    rows = read_json(rep.path)["candidates"]
+    hot = [row for row in rows if row["symbol"] == "HOT"]
+    assert len(hot) == 1
+    assert REALTIME_SEED_TAG in hot[0]["engine_votes"]
+    # seed 구제 후보는 universe-origin 랭킹/팩터 모집단을 오염시키지 않는다.
+    assert {snap.symbol for snap in snapshots} == {"BIG"}
+
+
+def test_normal_scout_realtime_rank_adds_observed_provenance_without_seed_semantics(
+    tmp_path: Path,
+):
+    rep = run_scan(
+        FakeProvider({"BIG": _bar("BIG")}),
+        "KR",
+        "INTRADAY",
+        TDATE,
+        tmp_path,
+        realtime_seed_symbols=frozenset({"BIG"}),
+    )
+    rows = [row for row in read_json(rep.path)["candidates"] if row["symbol"] == "BIG"]
+    assert len(rows) == 1
+    assert REALTIME_RANK_OBSERVED_TAG in rows[0]["engine_votes"]
+    assert REALTIME_SEED_TAG not in rows[0]["engine_votes"]
+    assert rows[0]["candidate_evidence"]["origin"] == "UNIVERSE_SCAN"
 
 
 def test_seed_absent_from_raw_is_honest_skipped(tmp_path: Path):

@@ -15,6 +15,7 @@ single web Desk: they were never TUI logic, only the keyless request producers b
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -32,13 +33,74 @@ from trade.infra.surface_command_receipts import (
     SurfaceCommandReceiptStore,
 )
 from trade.infra.surface_requests import write_request
-from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
+from trade.shared.contracts.watchlist import (
+    LLM_WATCHLIST_ACTOR,
+    LLM_WATCHLIST_REQUEST_PREFIX,
+    WATCHLIST_ACTION_SETUP_WAIT,
+    WatchlistRegistrationProvenance,
+)
 from trade.shared.paths import external_position_annotations_path, watchlist_requests_dir
 from trade.shared.utils.time_utils import utc_now_iso
 
 # 주석 입력 총량 상한(문자). 한 요청이 원장을 무한히 키우지 못하게 하는 방어선이며, 구 TUI 의
 # 한 줄 입력 상한과 같은 예산을 구조화 필드 합계에 적용한다.
 ANNOTATION_INPUT_MAX_CHARS = 1000
+
+
+def submit_llm_watchlist_proposals(
+    state_dir: str | Path,
+    *,
+    manifest: dict[str, Any],
+    created_at: str,
+) -> tuple[SurfaceCommandReceipt, ...]:
+    """Turn exact manifest WATCH rows into idempotent proposal receipts, never membership writes."""
+    if not isinstance(manifest, dict) or manifest.get("active") is not True:
+        return ()
+    manifest_id = str(manifest.get("manifest_id") or "").strip()
+    if not manifest_id:
+        raise ValueError("active Shadow manifest requires manifest_id")
+    rows = manifest.get("scenarios")
+    if not isinstance(rows, list):
+        raise ValueError("active Shadow manifest scenarios must be a list")
+    model = str(manifest.get("source_model") or "unknown")[:100]
+    receipts: list[SurfaceCommandReceipt] = []
+    seen_symbols: set[str] = set()
+    for row in sorted(
+        (item for item in rows if isinstance(item, dict)),
+        key=lambda item: int(item.get("priority") or 1_000_000),
+    ):
+        symbol = str(row.get("symbol") or "").strip()
+        if not symbol or symbol in seen_symbols:
+            continue
+        seen_symbols.add(symbol)
+        provenance = WatchlistRegistrationProvenance(
+            source_context="AUTO",
+            symbol=symbol,
+            market="KR",
+            candidate_id=row.get("candidate_id"),
+            scan_run_id=row.get("scan_run_id"),
+            bar_revision=row.get("bar_revision"),
+            scenario_id=row.get("scenario_id"),
+            scenario_revision=row.get("scenario_revision"),
+        )
+        digest = hashlib.sha256(f"{manifest_id}|{symbol}".encode()).hexdigest()[:24]
+        conviction = row.get("conviction")
+        reason = (
+            f"LLM WATCH proposal | manifest={manifest_id} | model={model} | "
+            f"conviction={conviction}"
+        )[:500]
+        receipts.append(submit_watchlist_command(
+            state_dir,
+            action=CommandAction.ADD_WATCHLIST,
+            symbol=symbol,
+            actor=LLM_WATCHLIST_ACTOR,
+            reason=reason,
+            action_state=WATCHLIST_ACTION_SETUP_WAIT,
+            registration_provenance=provenance,
+            request_id=f"{LLM_WATCHLIST_REQUEST_PREFIX}{digest}",
+            created_at=created_at,
+        ))
+    return tuple(receipts)
 
 
 def submit_watchlist_command(
@@ -184,5 +246,6 @@ def submit_external_position_annotation(
 __all__ = [
     "ANNOTATION_INPUT_MAX_CHARS",
     "submit_external_position_annotation",
+    "submit_llm_watchlist_proposals",
     "submit_watchlist_command",
 ]

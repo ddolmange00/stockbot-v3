@@ -25,6 +25,8 @@ def _fake_ps(
     fail_scan: bool = False,
     dead_uptime: set[int] | None = None,
     unknown_uptime: set[int] | None = None,
+    parents: dict[int, int] | None = None,
+    ports: dict[int, list[int]] | None = None,
 ):
     """rows=(pid, argv, cwd, etime, lstart). 실제 ps/pgrep 호출은 전혀 하지 않는다."""
     by_pid = {pid: (argv, cwd, etime, lstart) for pid, argv, cwd, etime, lstart in rows}
@@ -41,6 +43,8 @@ def _fake_ps(
             if pid not in by_pid or pid in (dead_uptime or set()):
                 return _cp(returncode=1)
             row = by_pid[pid]
+            if argv[-1] == "command=":
+                return _cp(f"{row[0]}\n")
             return _cp(f"{row[2]} {row[3]}\n")
         if argv[:2] == ["/usr/sbin/lsof", "-a"]:
             pid = int(argv[3])
@@ -49,15 +53,27 @@ def _fake_ps(
         raise AssertionError(f"unexpected command: {argv}")
 
     monkeypatch.setattr("dashboard.ops_reader._run_command", run)
+    monkeypatch.setattr(
+        "dashboard.ops_reader._proc_parent_pid", lambda pid: (parents or {}).get(pid)
+    )
+    monkeypatch.setattr(
+        "dashboard.ops_reader._proc_listen_ports", lambda pid: (ports or {}).get(pid, [])
+    )
 
 
-def _reader(tmp_path: Path, monkeypatch, rows, *, fail_scan: bool = False):
+def _reader(
+    tmp_path: Path, monkeypatch, rows, *, fail_scan: bool = False,
+    self_pid: int | None = None, parents: dict[int, int] | None = None,
+    ports: dict[int, list[int]] | None = None,
+):
     from dashboard.ops_reader import OpsReader
 
-    _fake_ps(monkeypatch, rows, fail_scan=fail_scan)
+    _fake_ps(monkeypatch, rows, fail_scan=fail_scan, parents=parents, ports=ports)
     state = tmp_path / "state"
     state.mkdir()
-    return OpsReader(tmp_path, state_dir=state, now_fn=lambda: NOW), state
+    return OpsReader(
+        tmp_path, state_dir=state, now_fn=lambda: NOW, self_pid=self_pid
+    ), state
 
 
 def test_dead_pid_heartbeat_is_corrected_to_dead(tmp_path, monkeypatch):
@@ -86,6 +102,80 @@ def test_duplicate_processes_include_every_instance(tmp_path, monkeypatch):
     assert dashboard["duplicate"] is True
     assert [p["pid"] for p in dashboard["processes"]] == [6138, 26673]
     assert all(p["ownership"]["matched"] for p in dashboard["processes"])
+
+
+def test_windows_venv_parent_child_is_one_instance_and_residual_server_is_found(
+    tmp_path, monkeypatch
+):
+    current = (
+        f"{tmp_path}/.venv/Scripts/python.exe -m dashboard.app"
+    )
+    residual = (
+        f'{tmp_path}/.venv/Scripts/python.exe -c "import uvicorn; '
+        'from dashboard.app import create_app; uvicorn.run(create_app(), port=9127)"'
+    )
+    worker = f"{tmp_path}/.venv/Scripts/pythonw.exe scripts/ops/stock_analysis_worker.py"
+    rows = [
+        (100, current, str(tmp_path), "10:00", "Tue Jul 21 08:50:00 2026"),
+        (101, current, str(tmp_path), "10:00", "Tue Jul 21 08:50:00 2026"),
+        (200, residual, str(tmp_path), "03:00", "Tue Jul 21 08:57:00 2026"),
+        (201, residual, str(tmp_path), "03:00", "Tue Jul 21 08:57:00 2026"),
+        (300, worker, str(tmp_path), "09:59", "Tue Jul 21 08:50:01 2026"),
+    ]
+    reader, _ = _reader(
+        tmp_path, monkeypatch, rows, self_pid=101,
+        parents={101: 100, 201: 200}, ports={101: [9101], 201: [9127]},
+    )
+
+    data = reader.snapshot()
+    by_role = {row["role"]: row for row in data["processes"]["roles"]}
+    dashboards = by_role["dashboard"]
+
+    assert dashboards["instance_count"] == 2
+    assert dashboards["duplicate"] is True
+    assert [row["member_pids"] for row in dashboards["instances"]] == [
+        [100, 101], [200, 201],
+    ]
+    assert dashboards["instances"][0]["current"] is True
+    assert dashboards["instances"][0]["residual"] is False
+    assert dashboards["instances"][1]["residual"] is True
+    assert by_role["analysis_worker"]["instance_count"] == 1
+    worker_runtime = next(
+        row for row in data["runtime"]["rows"] if row["role"] == "analysis_worker"
+    )
+    assert worker_runtime["pid"] == 300
+    assert worker_runtime["alive"] is True
+    assert data["diagnosis"]["status"] == "CRITICAL"
+    assert any(
+        issue["code"] == "RESIDUAL_DASHBOARD"
+        and "9127" in issue["detail"]
+        for issue in data["diagnosis"]["issues"]
+    )
+
+
+def test_single_windows_venv_chain_is_not_a_duplicate(tmp_path, monkeypatch):
+    command = f"{tmp_path}/.venv/Scripts/python.exe -m dashboard.app"
+    worker = f"{tmp_path}/.venv/Scripts/pythonw.exe scripts/ops/stock_analysis_worker.py"
+    rows = [
+        (10, command, str(tmp_path), "01:00", "Tue Jul 21 08:59:00 2026"),
+        (11, command, str(tmp_path), "01:00", "Tue Jul 21 08:59:00 2026"),
+        (12, worker, str(tmp_path), "00:59", "Tue Jul 21 08:59:01 2026"),
+    ]
+    reader, _ = _reader(
+        tmp_path, monkeypatch, rows, self_pid=11, parents={11: 10}, ports={11: [9101]},
+    )
+
+    data = reader.snapshot()
+    dashboard = next(
+        row for row in data["processes"]["roles"] if row["role"] == "dashboard"
+    )
+
+    assert dashboard["instance_count"] == 1
+    assert dashboard["duplicate"] is False
+    assert not any(
+        issue["code"] == "RESIDUAL_DASHBOARD"
+        for issue in data["diagnosis"]["issues"]
+    )
 
 
 def test_stale_pidfile_is_explicit(tmp_path, monkeypatch):
@@ -152,8 +242,11 @@ def test_ops_api_response_schema(tmp_path, monkeypatch):
     body = response.json()
 
     assert response.status_code == 200
-    assert body["schema_version"] == "ops_status.v1"
-    assert set(body) >= {"generated_at_utc", "processes", "pidfiles", "heartbeats", "runner_boot", "launchd"}
+    assert body["schema_version"] == "ops_status.v2"
+    assert set(body) >= {
+        "generated_at_utc", "processes", "pidfiles", "heartbeats", "runtime",
+        "runner_boot", "launchd", "diagnosis",
+    }
     for section in ("processes", "pidfiles", "heartbeats", "runner_boot", "launchd"):
         assert "available" in body[section]
         assert "reason" in body[section]
@@ -437,7 +530,7 @@ def test_api_ops_serves_runtime_pid_and_freshness(tmp_path):
     rows = {row["role"]: row for row in runtime["rows"]}
 
     assert runtime["available"] is True
-    assert {"dashboard", "trade_runner"} == set(rows)
+    assert {"dashboard", "analysis_worker", "trade_runner"} == set(rows)
     dash = rows["dashboard"]
     assert dash["pid"] == os.getpid()          # 대시보드 자기 PID 가 화면까지 나간다
     assert dash["started_at_utc"] is not None

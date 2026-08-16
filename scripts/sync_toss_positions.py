@@ -8,6 +8,7 @@ surface, Discord, or dashboard code.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -25,6 +26,10 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from trade.integrations.toss.account_ledger import (  # noqa: E402
+    pull_toss_order_history,
+    upsert_toss_orders,
+)
 from trade.integrations.toss.read_only_client import (  # noqa: E402
     TossApiError,
     TossAuthError,
@@ -42,7 +47,10 @@ from trade.shared.utils.env_loader import EnvLoadError, parse_env_text  # noqa: 
 
 _ALLOWED_ENV_KEYS = frozenset({"TOSS_CLIENT_ID", "TOSS_CLIENT_SECRET"})
 _SAFE_ATTEMPT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-_AUTHORIZED_PATHS = frozenset({"/oauth2/token", "/api/v1/accounts", "/api/v1/holdings"})
+_AUTHORIZED_PATHS = frozenset({
+    "/oauth2/token", "/api/v1/accounts", "/api/v1/holdings", "/api/v1/buying-power",
+    "/api/v1/orders",
+})
 
 
 class TossIsolationViolation(RuntimeError):
@@ -95,11 +103,12 @@ def _read_private_file(
             raise ValueError(f"{label} must be a regular file")
         if (metadata.st_dev, metadata.st_ino) != (before.st_dev, before.st_ino):
             raise ValueError(f"{label} changed during secure open")
-        mode = stat.S_IMODE(metadata.st_mode)
-        if mode != 0o600:
-            raise PermissionError(f"{label} must have mode 0600")
-        if metadata.st_uid != os.getuid():
-            raise PermissionError(f"{label} must be owned by the current user")
+        if os.name == "posix":
+            mode = stat.S_IMODE(metadata.st_mode)
+            if mode != 0o600:
+                raise PermissionError(f"{label} must have mode 0600")
+            if metadata.st_uid != os.getuid():
+                raise PermissionError(f"{label} must be owned by the current user")
         with os.fdopen(descriptor, "rb", closefd=True) as file_obj:
             descriptor = -1
             payload = file_obj.read(max_bytes + 1)
@@ -271,6 +280,11 @@ def run_sync_once(
             precommit_guard=require_authorized_requests,
             precommit_hook=write_committing_attempt,
         ).run(observed_at=started)
+        with contextlib.suppress(TossApiError, TossAuthError, OSError, ValueError, TypeError):
+            upsert_toss_orders(
+                Path(config.snapshot_path).parent,
+                pull_toss_order_history(client, config.account_seq),
+            )
         unauthorized_calls = _unauthorized_call_count(requests)
         if unauthorized_calls:
             raise TossIsolationViolation(

@@ -61,6 +61,7 @@ from trade.shared.contracts.broker_report import (
     parse_broker_report,
 )
 from trade.shared.contracts.strategy_proposal import StrategyProposal
+from trade.shared.local_llm import DEFAULT_LOCAL_LLM_CONTEXT_TOKENS
 from trade.shared.paths import (
     broker_report_path,
     broker_reports_dir,
@@ -87,7 +88,7 @@ _PDF_MAGIC = b"%PDF-"
 # 다른 종목코드·다른 증권사명·다른 목표주가가 잔뜩 섞인다 — 거기까지 긁으면 값이 오염된다.
 _HEAD_CHARS = 1500
 _SUMMARY_INPUT_CHARS = 5000   # 로컬 LLM 입력 본문 상한(컨텍스트 창 8192 안에 들어가는 크기)
-_NUM_CTX = 8192
+_NUM_CTX = DEFAULT_LOCAL_LLM_CONTEXT_TOKENS
 _CTX_ALERT_RATIO = 0.9
 _LLM_TIMEOUT_SEC = 300.0      # 로컬 14b 생성 여유. 워커 틱을 오래 붙잡지 않도록 조언 경로(600s)보다 짧다.
 _PDFTOTEXT_TIMEOUT_SEC = 60.0

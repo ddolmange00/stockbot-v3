@@ -28,6 +28,7 @@ from trade.shared.contracts.company_analysis import (
     ShortFlowSeries,
     ShortInterestSnapshot,
     SupplySnapshot,
+    UpcomingEarningsEvent,
     ValuationSnapshot,
 )
 from trade.shared.contracts.instrument_evidence import (
@@ -35,6 +36,7 @@ from trade.shared.contracts.instrument_evidence import (
     InstrumentEvidence,
     SourceEvidence,
 )
+from trade.shared.contracts.us_research import UsResearchSnapshot
 
 T = TypeVar("T")
 _USABLE = frozenset({EvidenceHealth.LIVE, EvidenceHealth.STALE})
@@ -97,6 +99,10 @@ CreditBalanceLoader = Callable[[CompanyAnalysisRequest], SectionLoad[CreditBalan
 InstitutionalOwnershipLoader = Callable[
     [CompanyAnalysisRequest], SectionLoad[InstitutionalOwnershipSnapshot]
 ]
+UpcomingEarningsLoader = Callable[
+    [CompanyAnalysisRequest], SectionLoad[UpcomingEarningsEvent]
+]
+UsResearchLoader = Callable[[CompanyAnalysisRequest], SectionLoad[UsResearchSnapshot]]
 
 
 def _unsupported(section: str, reason: str | None = None) -> SourceEvidence:
@@ -221,6 +227,8 @@ def produce_company_analysis(
     governance_loader: GovernanceLoader | None = None,
     credit_balance_loader: CreditBalanceLoader | None = None,
     institutional_ownership_loader: InstitutionalOwnershipLoader | None = None,
+    upcoming_earnings_loader: UpcomingEarningsLoader | None = None,
+    us_research_loader: UsResearchLoader | None = None,
     benchmark_label: str | None = None,
     benchmark_closes: dict[str, float] | None = None,
     valuation_builder: (
@@ -390,6 +398,20 @@ def produce_company_analysis(
             institutional_ownership_loader, request, section="institutional_ownership",
             payload_type=InstitutionalOwnershipSnapshot,
         )
+    upcoming_earnings = None
+    upcoming_earnings_evidence = None
+    if upcoming_earnings_loader is not None:
+        upcoming_earnings, upcoming_earnings_evidence = _load_payload_section(
+            upcoming_earnings_loader, request, section="earnings_event",
+            payload_type=UpcomingEarningsEvent,
+        )
+    us_research = None
+    us_research_evidence = None
+    if us_research_loader is not None:
+        us_research, us_research_evidence = _load_payload_section(
+            us_research_loader, request, section="us_research",
+            payload_type=UsResearchSnapshot,
+        )
 
     sections = (
         identity_evidence,
@@ -407,6 +429,8 @@ def produce_company_analysis(
         governance_evidence,
         credit_balance_evidence,
         *((institutional_ownership_evidence,) if institutional_ownership_evidence else ()),
+        *((upcoming_earnings_evidence,) if upcoming_earnings_evidence else ()),
+        *((us_research_evidence,) if us_research_evidence else ()),
     )
     evidence = InstrumentEvidence(
         evidence_set_id=_evidence_id(request, sections),
@@ -434,6 +458,8 @@ def produce_company_analysis(
         governance=governance,
         credit_balance=credit_balance,
         institutional_ownership=institutional_ownership,
+        upcoming_earnings=upcoming_earnings,
+        us_research=us_research,
         benchmark_label=benchmark_label,
         benchmark_closes=benchmark_closes,
         valuation_builder=valuation_builder,

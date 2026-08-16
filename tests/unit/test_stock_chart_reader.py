@@ -1,11 +1,13 @@
 """Dashboard chart reader consumes the same exported ChartSeries identity."""
 from __future__ import annotations
 
-from trade.application.build_chart_series import build_intraday_chart_series
+from dataclasses import replace
+
+from trade.application.build_chart_series import build_chart_series, build_intraday_chart_series
 from trade.application.chart_series_store import ChartSeriesStore
 
 from dashboard.stock_chart_reader import StockChartReader
-from tests.unit.test_chart_series import _intraday_bars, _intraday_series, _series
+from tests.unit.test_chart_series import _bars, _intraday_bars, _intraday_series, _series
 
 
 def _minute_series(interval: str):
@@ -30,6 +32,42 @@ def test_reads_canonical_chart_from_surface_snapshot_by_exact_bar_set_id():
     assert out["source"] == "kis_daily_history"
     assert out["visual_reference_only"] is False
     assert out["candles"][-1]["time"] == "2026-07-29"
+
+
+def test_latest_chart_uses_atomic_store_pointer_without_changing_decision_revision(tmp_path):
+    pinned = _series()
+    latest = build_chart_series(
+        symbol="005930", market="KR", interval="1d", adjusted=False,
+        timezone="Asia/Seoul", session="KRX_REGULAR", source="kis_daily_history",
+        as_of="2026-07-30T06:30:00+00:00", gap_count=0,
+        bars=(*_bars(), replace(_bars()[-1], date="20260730", open=71800,
+                               high=72500, low=71500, close=72300)),
+    )
+    store = ChartSeriesStore(tmp_path)
+    store.save(pinned)
+    store.save(latest)
+    reader = StockChartReader(snapshot_fn=lambda: {}, chart_store=store)
+
+    out = reader.latest_candles(
+        "005930", market="KR", decision_bar_set_id=pinned.bar_set_id,
+    )
+
+    assert out["available"] is True
+    assert out["identity_status"] == "DISPLAY_LATEST"
+    assert out["visual_reference_only"] is True
+    assert out["decision_bar_set_id"] == pinned.bar_set_id
+    assert out["bar_set_id"] == latest.bar_set_id
+    assert out["is_newer_than_decision"] is True
+    assert out["candles"][-1]["time"] == "2026-07-30"
+
+
+def test_latest_chart_fails_honestly_for_unsupported_market(tmp_path):
+    out = StockChartReader(
+        snapshot_fn=lambda: {}, chart_store=ChartSeriesStore(tmp_path),
+    ).latest_candles("005930", market="JP")
+
+    assert out["available"] is False
+    assert out["error"] == "MARKET_UNSUPPORTED"
 
 
 def test_intraday_chart_exposes_timezone_aware_epoch_for_live_bar_merge():

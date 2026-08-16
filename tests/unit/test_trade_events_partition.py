@@ -40,6 +40,7 @@ from trade.shared.contracts.trade_journal import (
     TradeStatus,
     make_event_id,
 )
+from trade.shared.paths import shadow_comparison_book_dir
 from trade.shared.quant.trade_attribution import PnlAttribution
 
 from ._shadow_keys import _has_pos
@@ -177,6 +178,30 @@ def test_span_corrupt_line_raises(tmp_path: Path):
 def test_span_empty_dir_returns_empty(tmp_path: Path):
     events, malformed = read_trade_events_span(tmp_path)
     assert events == [] and malformed == 0
+
+
+def test_comparison_arm_events_are_opt_in_and_known_arms_only(tmp_path: Path):
+    TradeJournalWriter(tmp_path).emit(
+        _entry_ev("selected", "INTRADAY_ORB", "2026-06-29T01:00:00Z")
+    )
+    for arm, trade_id in (
+        ("DETERMINISTIC_BASELINE", "baseline"),
+        ("ELIGIBLE_NOT_SELECTED", "not-selected"),
+    ):
+        TradeJournalWriter(shadow_comparison_book_dir(tmp_path, arm)).emit(
+            _entry_ev(trade_id, "INTRADAY_ORB", "2026-06-29T01:00:00Z")
+        )
+    TradeJournalWriter(tmp_path / "comparison_arms" / "unknown").emit(
+        _entry_ev("unknown", "INTRADAY_ORB", "2026-06-29T01:00:00Z")
+    )
+
+    operational, _ = read_trade_events_span(tmp_path)
+    experiment, _ = read_trade_events_span(tmp_path, include_comparison_arms=True)
+
+    assert [event.trade_id for event in operational] == ["selected"]
+    assert [event.trade_id for event in experiment] == [
+        "selected", "baseline", "not-selected",
+    ]
 
 
 # ----------------------------------------------------------------------------- cross-day pairing (핵심)

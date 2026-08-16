@@ -65,7 +65,82 @@ launchd com.stockbot.us.*                 ← KR과 분리 스케줄
 | **U4 코드 존재** | shadow 매매 | 독립 `UsShadowBook`·US 시나리오/전략·shadow runner | 성과 폐회로·무인 운영 잔여 |
 | **U5 substrate 존재** | 주문경로 | US KIS client·OSM·fill reconcile·churn·cash ledger·kill·order runner | probe·재시작 복원·운영 검증 잔여 |
 | **U6 잠금** | 실자본 검토 | shadow 성과 + 점화 체크리스트 US판 | owner 게이트 |
-| **SU-6 설계** | 미장 종목분석 심화 | 포지셔닝 카드화(α)·보유키 확대(β)·유료 γ. 세부=`us_flow/observe/plan.md` §SU-6 · 큐=`flow_V2/PLAN.md` | owner α 승인 |
+| **SU-6 α ✅** | 미장 종목분석 심화 | 포지셔닝 카드화·13F QoQ·Form4/13D/G·실적 이벤트 완료. 보유키 확대(β)·유료 γ는 미착수. 세부=`us_flow/observe/plan.md` §SU-6 · 사실=`us_flow/observe/README.md` | β 별도 우선순위 · γ owner 승인 |
+| **SU-7 🟨** | 무료 정본 7축 확장 | 7축 수집·DB·LLM·US Desk·공식 bulk 실적재·AAPL/PFE 실분석 완료. 세부=`us_flow/observe/plan.md` §SU-7 | Grok 외부검수만 Browser Bridge 연결 대기 |
+
+### U4.1 — US LLM producer·독립 비교 book Implementation Plan (2026-08-09)
+
+> **For agentic workers:** 이 계획은 `/executing-plans`(이 데크)로 태스크 단위 실행한다. Steps use
+> checkbox (`- [ ]`) syntax for tracking. 구현 주체는 lead — 기계적 반복 작업만 `coder` 위임하며,
+> 서브에이전트는 탐색·검증·병렬 기계작업만 수행한다.
+
+**Goal:** 최신 US 후보와 공유 US CompanyAnalysis를 exact join해 local LLM 승인 manifest를 자동 발행하고,
+LLM_SELECTED/DETERMINISTIC_BASELINE/ELIGIBLE_NOT_SELECTED를 동일 시세·독립 자본으로 병행한다.
+
+**Architecture:** US candidate root(`data/us/observe`)와 shared CompanyAnalysis root(`data/observe`)를 명시적으로
+분리한다. Advisor는 executable seed가 있는 전 후보를 12개씩 심사하며, 하나의 atomic manifest에 selected와
+exact comparison universe를 함께 봉인한다. US tick은 후보·시세를 한 번만 읽어 세 book에 fan-out하고
+관심종목 effect는 운영 selected book만 소유한다.
+
+**Tech Stack:** Python 3.13, local Ollama, existing `UsShadowBook`, shared comparison arm contract, pytest.
+
+#### Task 1 — US fact sheet·plan producer
+
+**Files:** Create `us_trade/application/us_trader_advisor.py`; modify
+`us_trade/infra/us_shadow_approval.py`, `tests/unit/test_us_shadow_approval.py`; create
+`tests/unit/test_us_trader_advisor.py`.
+
+**Interfaces:**
+
+```python
+prepare_us_shadow_plan(settings: Settings, *, now: datetime, generate_fn=None) -> UsPlanReport
+deactivate_us_shadow_approval(state_dir, *, now: datetime, reason: str) -> dict[str, Any]
+```
+
+- [x] 최신 unexpired US candidate만 읽고 executable seed·LIVE analysis가 있는 행과 분석 대기 행을 분리한다.
+- [x] 분석이 없으면 shared `data/state/analysis_jobs`에 symbol/candidate 기반 멱등 US job을 제출하며,
+  shared `data/observe/company_analysis` 결과만 승인 입력으로 읽는다.
+- [x] 25개 eligible fixture를 12/12/1 batch로 전수 심사하고 candidate/scan/bar, analysis revision/PIT,
+  strategy/scenario/sizing/expiry를 plan에 고정한다.
+- [x] 모델 실패·계약 위반·manifest 검증 실패 시 이전 승인을 inactive manifest로 교체한다.
+- [x] advisor/approval 단위 테스트를 통과시킨다.
+
+#### Task 2 — US selected/baseline/non-selected 독립 실행
+
+**Files:** `us_trade/infra/us_shadow_approval.py`, `us_trade/infra/us_shadow_runner.py`,
+`tests/unit/test_us_shadow_approval.py`, `tests/unit/test_us_shadow_book.py`.
+
+**Interfaces:**
+
+```python
+class UsShadowComparisonGate:
+    def authorize(self, identity: UsShadowApprovalIdentity, *, now: datetime) -> str | None: ...
+    def selection_lineage(self, identity: UsShadowApprovalIdentity, *, now: datetime) -> dict[str, object] | None: ...
+
+@dataclass(frozen=True)
+class UsShadowComparisonRuntime:
+    arm: ShadowComparisonArm
+    book: UsShadowBook
+    approval_gate: UsShadowApprovalGateProtocol
+```
+
+- [x] manifest exact universe fingerprint와 두 comparison arm의 complement/order/tamper/expiry 테스트를 쓴다.
+- [x] 한 candidate parse와 한 quote poll 결과를 세 book에 fan-out하고 각 book의 pending/position/cash proxy/
+  journal 경로가 독립임을 검증한다.
+- [x] LLM 전부 기권 시 selected=0, baseline>0, non-selected=baseline이고 비교 book 장애가 다른 book을
+  막지 않는지 검증한다.
+- [x] 관심종목 promotion/removal은 selected 운영 book에서만 발생하고 비교 arm은 effect 0임을 검증한다.
+
+#### Task 3 — 단일 runner 배선·완료 게이트
+
+**Files:** `trade/infra/runner.py`, `us_trade/infra/us_shadow_runner.py`, `us_flow/README.md`,
+`aibrain/state/STATUS.md`, `CLAUDE.md`, `tests/unit/test_runner.py`.
+
+- [x] `TRADE_MODE=shadow`에서 stop-aware US shadow daemon을 하나만 시작하고 live mode·dry-dispatch에서는
+  시작하지 않는 테스트를 추가한다.
+- [x] closed session idle, 재시작 book 복구, producer retry, quote 1회, order call 0을 통합 검증한다.
+- [x] KR/US targeted pytest→전체 pytest→Ruff→import smoke→aibrain→diff check를 통과시킨다.
+- [x] live 주문·env·프로세스 재기동·commit/push는 수행하지 않는다.
 
 ## §3-b. U1 잔여 (검수 latent 귀속 — 2026-07-12 quant-reviewer MERGE-OK·S0~S2 0)
 
@@ -81,6 +156,75 @@ launchd com.stockbot.us.*                 ← KR과 분리 스케줄
 US-S01 gap-up continuation · US-S02 52w-high pullback · US-S03 ORB(개장 22:30 KST) · US-S04 volume
 surge(어닝 D-3 제외) · US-S05 PEAD(Finnhub SUE) — 전부 KR StrategySpec/카탈로그 동형 레지스트리
 (firewall pin 동커밋). 후순위: insider buy·13F·WSB buzz(데이터 신뢰도 재검증 후).
+
+## §4-b. SEC 공시 활용 축 (외부 조사 2026-08-12 · KR 대응 = `flow_V2/strategy/plan.md` SH-DISC)
+
+현재 소비 = `data.sec.gov`의 `companyfacts`·`companyconcept`·`submissions`, 13F-HR, Form 3/4/5,
+`company_tickers.json`, EDGAR Archives. 갭은 **이벤트 층의 해상도**다.
+
+**1순위 — 미분해 상태의 정보 손실**
+
+- **구현 완료(2026-08-12): 8-K 32개 Item을 전수 등록했다.** `submissions.items`를 정규화하고,
+  primary document·첨부에서 Item별 최장 본문 구간을 분리한다. metadata는 Item 존재만, BODY finding은
+  해당 본문 내용만 증명하도록 근거 basis를 분리했다. `1.03`·`3.01`·`4.02`는 최근 90일 객관적
+  hard block이며, LLM 심사는 계속 받되 selected/baseline/not-selected 세 book에서는 모두 제외된다.
+
+  **현행 item 전수 = 32개 / 9개 섹션**(SEC 공식 CDI `Exchange Act Form 8-K` + `form8-k.pdf` 대조,
+  2026-08-12). ⚠️ 널리 인용되는 "22개"는 **2004년 규정(Release 33-8400) 시점** 수치다 — 이후
+  `1.04`(Mine Safety) · `1.05`(Material Cybersecurity Incidents, 2023 신설) 등이 추가됐다.
+
+  | 섹션 | item |
+  |---|---|
+  | 1 · 사업·영업 | 1.01 Material Definitive Agreement 체결 · 1.02 동 해지 · **1.03 Bankruptcy or Receivership** · 1.04 Mine Safety · 1.05 Material Cybersecurity Incidents |
+  | 2 · 재무 | 2.01 자산 취득·처분 완료 · **2.02 Results of Operations** · 2.03 직접 채무·부외 의무 발생 · 2.04 채무 가속·증가 트리거 · 2.05 Exit/Disposal 비용 · 2.06 Material Impairments |
+  | 3 · 증권·거래시장 | **3.01 Notice of Delisting / 상장유지기준 미달** · 3.02 미등록 지분증권 매각 · **3.03 증권보유자 권리의 중대 변경** |
+  | 4 · 회계·재무제표 | **4.01 Changes in Certifying Accountant** · **4.02 Non-Reliance on Previously Issued FS** |
+  | 5 · 거버넌스 | 5.01 Changes in Control · **5.02 이사·주요임원 사임/선임·보수약정** · 5.03 정관 개정·회계연도 변경 · 5.04 종업원플랜 거래 일시정지 · 5.05 윤리강령 개정·면제 · 5.06 Shell Company 지위 변경 · 5.07 주주총회 표결 결과 · 5.08 주주제안 마감 |
+  | 6 · ABS 전용 | 6.01 · 6.02 · 6.03 · 6.04 · 6.05 (유니버스 무관) |
+  | 7 · Reg FD | 7.01 Regulation FD Disclosure |
+  | 8 · 기타 | 8.01 Other Events |
+  | 9 · 첨부 | 9.01 Financial Statements and Exhibits |
+
+  **실제 제출 빈도**(edgar.tools 집계, 분기 기준 — 2차 출처·`미검증`): 9.01 ~20,100 · 2.02 ~9,400 ·
+  7.01 ~6,000 · 8.01 ~5,200 · 5.07 ~4,400 · 5.02 ~3,400. 즉 **파싱 우선순위는 빈도가 아니라
+  정보량으로 잡아야 한다** — 최다 빈도인 9.01은 첨부 목록이라 신호가 없다.
+
+  **실증(Lerman·Livnat, 2005-2006 표본)**: item 수가 늘수록 abnormal volume 급증(1개 61% → 5개 이상
+  **190%**). 평균 abnormal volume 62%(event)/56%(filing)/60%(사이), volatility 2.8/2.5/2.7.
+  최고 변동성 3종 = **1.03 Bankruptcy** · **3.03 권리 중대변경** · **2.02 Results of Operations**.
+  당시 22개 중 **7개 item이 filing date 거래량 > event date이고 그 7개 전부 filing date 음(-) 수익률**
+  = 경영진이 악재를 미리 흘리지 않는다는 증거. 일부 item은 **30~90일 post-filing drift** 잔존.
+  8-K로 공시되는 **Wells Notice**는 3일 CAR **-4.5%**(후속 소송 동반 시, Griffin·Sun 2016).
+
+  ⚠️ **item별 개별 부호·크기는 여전히 `미확인`** — Lerman·Livnat 원문 PDF 2종(archive.nyu.edu ·
+  pages.stern.nyu.edu)이 WebFetch·exa 양쪽에서 바이너리 파싱 실패했고, SEC 원문은 WebFetch UA를
+  403으로 차단한다(exa는 통과). 확보한 것은 **집계 통계와 최고/최저 변동성 item 지목까지**다.
+  item별 표(Table 3~5)는 논문 접근 경로를 새로 찾아야 한다.
+
+  **KR 대응 관계** — 4.01 ↔ `adtServcCnclsSttus` · 4.02 ↔ 정정공시/`accnutAdtorNmNdAdtOpinion` ·
+  1.03 ↔ `ctrcvsBgrq`/`dfOcr` · 3.01 ↔ 관리종목·상폐 공시 · 5.01 ↔ `hyslrChgSttus` · 2.06 ↔ 손상차손.
+- **NT 10-K / Form 12b-25(지연 제출).** 평균 CAR **-1.03%**, **사유 미기재가 최악 -1.44%**,
+  재무곤경 사유 **-2.11%**, ICSOX(내부통제) 사유 -1.28%. 내부통제 중요취약 기업의 **50.9%가 10-K
+  지연**. 핵심은 발생 여부가 아니라 **사유 텍스트 분류**다(boilerplate/미기재 → 음, 정당 사유 → 양).
+  공매도 잔고가 NT 제출에 **선행 증가**(Dai et al. JCF 2021)라 short interest와 결합 가치.
+
+**2순위 — 관측 전용(측정 후 가중)**
+
+- `SC 13D` — 공시 창(-20,+20) abnormal return **+7~8%, 반전 없음**(Brav et al. FAJ 64(6);
+  Bessler et al. 2001-2016 전수). 단 **초과수익 대부분이 공시 전 실현**되고 trigger day(5% 돌파일)가
+  실제 사건이다. 지분율이 횡단면 최강 예측변수.
+- `SC 13G` — 같은 5% 임계지만 **단순투자 목적이라 13D와 신호 성격이 반대**. 구분 없이 묶으면 오염.
+- `Form 4` — 보유 중이나 **routine/opportunistic 분류 없음**(분류에 3년 이력 필요).
+- `S-1`/`424B` — 424B의 **cautionary tone 증가 → 이후 낮은 abnormal return**, 할인율과 양의 관계.
+
+**진입 설계에 대한 함의(비타협)**
+
+8-K·13D 모두 **가격 발견의 대부분이 filing 이전에 끝난다**(기관은 event date, 개인은 filing date에
+반응 — Zhi Da et al.). 따라서 **filing을 진입 트리거로 삼는 설계는 구조적으로 늦다.** US 공시의
+자리는 진입 트리거가 아니라 **①리스크 차단 ②일부 item의 30~90일 post-filing drift**다.
+
+미확인 = 현행 8-K **32개** item 각각의 개별 기대수익 부호·크기는 미대조(실증이 지목한 고정보 item만 열거).
+펀드·파생·규제 전용 폼은 유니버스 무관으로 제외.
 
 ## §5. 열린 결정 (owner)
 

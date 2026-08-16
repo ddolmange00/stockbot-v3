@@ -797,6 +797,35 @@ def normalize_sec_financials(
     return tuple(periods)
 
 
+def sec_financial_period_end(
+    facts: SecCompanyFacts, *, fiscal_year: int, fiscal_quarter: int | None,
+) -> date | None:
+    """Resolve the filing end date with the same fiscal calendar used by financial normalization."""
+    anchors = (
+        _merged_facts(facts.us_gaap, _REVENUE_TAGS, _UNIT_USD),
+        _merged_facts(facts.us_gaap, _NET_INCOME_TAGS, _UNIT_USD),
+        _merged_facts(facts.us_gaap, _OCF_TAGS, _UNIT_USD),
+    )
+    fye_month = _fye_month(*anchors)
+    if fye_month is None:
+        return None
+    candidates: list[SecFact] = []
+    for rows in anchors:
+        for row in rows:
+            duration = row.duration_days
+            if duration is None or _fiscal_year(row.end, fye_month) != fiscal_year:
+                continue
+            if fiscal_quarter is None:
+                if _ANNUAL_MIN <= duration <= _ANNUAL_MAX and row.end.month == fye_month:
+                    candidates.append(row)
+            elif (
+                _QUARTER_MIN <= duration <= _QUARTER_MAX
+                and _fiscal_quarter(row.end, fye_month) == fiscal_quarter
+            ):
+                candidates.append(row)
+    return max((row.end for row in candidates), default=None)
+
+
 # ── 클라이언트 (티커→CIK 캐시 · companyfacts) ─────────────────────────────────────
 
 class SecEdgarClient:
@@ -915,4 +944,5 @@ __all__ = [
     "normalize_sec_capital_observations",
     "normalize_sec_financials",
     "parse_company_facts",
+    "sec_financial_period_end",
 ]

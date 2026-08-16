@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
+from datetime import time as dt_time
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -57,6 +58,7 @@ from trade.observe.providers.dart_company_fundamentals import (
     load_full_financial_report_cached,
 )
 from trade.observe.providers.dart_governance_events import load_governance_events
+from trade.observe.providers.dart_structured_risk import load_dart_structured_risk
 from trade.observe.providers.kis_research_axes import (
     CREDIT_BALANCE_TR_ID,
     LOAN_TRANS_TR_ID,
@@ -92,6 +94,8 @@ from trade.shared.contracts.company_analysis import (
     build_consensus_snapshot,
 )
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+from trade.shared.paths import display_extended_chart_path
+from trade.shared.utils.atomic_json import write_json
 from trade.strategy.ranking.sector_peers import (
     SectorPeerStanding,
     build_sector_peer_standing,
@@ -125,6 +129,9 @@ _SHORT_FLOW_LOOKBACK_DAYS = 180
 # (3~5년) 안쪽 발행을 잡는 최소 창이다 — 미상환 CB 는 지금도 희석 압력이라 최근 1년만 보면
 # 놓친다. 내부자·5% 축은 API 가 기간 파라미터를 받지 않아 이 창과 무관하게 최신 N건이다.
 _GOVERNANCE_LOOKBACK_DAYS = 1095
+# 최신 감사의견 상태는 90일 공시창보다 오래 지속된다. 최근 정기보고서를 찾기 위한 장기 목록은
+# 종목당 한 번만 받고, 표제/이벤트 표시창은 기존 90일을 유지한다.
+_DISCLOSURE_STATE_LOOKBACK_DAYS = 450
 
 # 장중 1·5·15분봉(RD-8.8): KIS 일자지정 1분봉을 한 번 받아 세 시간축을 로컬 합성한다.
 # 깊이 5 거래일 = 1콜 120행 × 4콜/일 = **20콜**. 시간축 수가 늘어도 공급자 콜은 늘지 않으며,
@@ -134,6 +141,8 @@ _INTRADAY_INTERVALS: tuple[tuple[str, int], ...] = (("1m", 1), ("5m", 5), ("15m"
 _INTRADAY_SESSION_DAYS = 5
 # 하루 ≈ 382행 / 120행 = 3.2 → 4콜. 경계 여유 1.
 _INTRADAY_PAGES_PER_DATE = 5
+_NXT_PAGES_PER_DATE = 4
+_NXT_MORNING_CLOSE, _NXT_AFTER_OPEN = dt_time(8, 50), dt_time(15, 40)
 
 # 우선주 종목명 규칙: 보통주명 + (숫자)우(B/C). 실측 예 — 삼성전자→삼성전자우 · 현대차→현대차2우B ·
 # 한화→한화3우B. 코드 규칙은 앞 5자리 공유(005930/005935 · 000880/00088K)라 이름과 코드 두 축을
@@ -371,13 +380,32 @@ def produce_kr_company_analysis(
     def disclosure_loader(inner: CompanyAnalysisRequest):
         end = now_kst.strftime("%Y%m%d")
         begin = (now_kst - timedelta(days=disclosure_lookback_days)).strftime("%Y%m%d")
+        history_begin = (
+            now_kst - timedelta(days=max(
+                disclosure_lookback_days, _DISCLOSURE_STATE_LOOKBACK_DAYS,
+            ))
+        ).strftime("%Y%m%d")
         records = load_disclosure_list_cached(
             dart_get_json,
             dart_api_key,
             corp_code,
-            begin,
+            history_begin,
             end,
-            cache_root / f"disclosures_{corp_code}_{begin}_{end}.json",
+            cache_root / f"disclosures_{corp_code}_{history_begin}_{end}.json",
+        )
+        recent_records = tuple(
+            record for record in records
+            if not record.rcept_dt or begin <= record.rcept_dt <= end
+        )
+        structured = load_dart_structured_risk(
+            dart_get_json,
+            dart_api_key,
+            corp_code,
+            records,
+            begin=begin,
+            as_of=end,
+            include_events=True,
+            cache_dir=cache_root,
         )
         # 섹터 포커스는 KIS taxonomy 표기(전기·전자·제약 등). 없으면 general 가중.
         sector_name: str | None = None
@@ -387,11 +415,12 @@ def produce_kr_company_analysis(
                 sector_name = row.sector
         return build_dart_disclosures_load(
             inner,
-            records=tuple(records),
+            records=recent_records,
             sector=sector_name,
             dart_get_bytes=dart_get_bytes,
             dart_api_key=dart_api_key,
             document_cache_dir=str(cache_root),
+            structured=structured,
         )
 
     def business_loader(inner: CompanyAnalysisRequest):
@@ -560,6 +589,71 @@ def produce_kr_company_analysis(
                 ),
             )
 
+        def refresh_nxt_display_bars() -> None:
+            """Persist today's official NXT minute bars without contaminating decision series."""
+            query_date = cutoff_kst.strftime("%Y%m%d")
+
+            def fetch_nxt_page(date: str, anchor: str) -> dict:
+                return quote_client.query(
+                    tr_id=DAILY_MINUTE_CHART_TR_ID,
+                    path=DAILY_MINUTE_CHART_PATH,
+                    params=build_daily_minute_chart_params(
+                        inner.symbol,
+                        date_yyyymmdd=date,
+                        anchor_hhmmss=anchor,
+                        market_div="NX",
+                        include_past="N",
+                    ),
+                )
+
+            try:
+                raw_nxt = fetch_daily_minute_history(
+                    fetch_nxt_page,
+                    dates=[query_date],
+                    anchor_hhmmss="200000",
+                    stop_at_hhmmss="080000",
+                    max_pages_per_date=_NXT_PAGES_PER_DATE,
+                )
+                completed = resample_minute_bars(raw_nxt, minutes=1, now=cutoff_kst)
+                nxt_bars = [
+                    bar for bar in completed
+                    if (
+                        bar.timestamp.time().replace(tzinfo=None) < _NXT_MORNING_CLOSE
+                        or bar.timestamp.time().replace(tzinfo=None) >= _NXT_AFTER_OPEN
+                    )
+                ]
+                if not nxt_bars:
+                    return
+                write_json(display_extended_chart_path(
+                    chart_store.observe_dir, "KR", inner.symbol,
+                ), {
+                    "schema_version": "display_extended_chart.v1",
+                    "market": "KR",
+                    "symbol": inner.symbol,
+                    "interval": "1m",
+                    "timezone": "Asia/Seoul",
+                    "source": "kis_daily_minute_history_nxt",
+                    "as_of_utc": inner.pit_cutoff,
+                    "bars": [
+                        {
+                            "time": bar.timestamp.isoformat(),
+                            "open": bar.open,
+                            "high": bar.high,
+                            "low": bar.low,
+                            "close": bar.close,
+                            "volume": bar.volume,
+                            "session": "NXT",
+                            "complete": True,
+                        }
+                        for bar in nxt_bars
+                    ],
+                })
+            except Exception as exc:
+                logger.warning(
+                    "kis NXT display history for %s failed: %r; decision chart kept",
+                    inner.symbol, exc,
+                )
+
         try:
             minute_bars = fetch_daily_minute_history(
                 fetch_minute_page,
@@ -589,6 +683,7 @@ def produce_kr_company_analysis(
                 )
             for series in series_by_interval.values():
                 chart_store.save(series)
+            refresh_nxt_display_bars()
         except Exception as exc:
             logger.warning(
                 "kis intraday(1m/5m/15m) series for %s failed: %r; daily series kept",

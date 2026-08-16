@@ -46,6 +46,7 @@ def _scout(
     level_proximity_score: float = 30.0,
     prior_high: float | None = None,
     prior_low: float | None = None,
+    prior_close: float | None = None,
     vwap: float | None = None,
     open_: float = 75000.0,
     close: float = 75500.0,
@@ -65,6 +66,7 @@ def _scout(
         rvol=rvol,
         prior_high=prior_high,
         prior_low=prior_low,
+        prior_close=prior_close,
         vwap=vwap,
     )
     return ScoutResult(
@@ -104,9 +106,23 @@ class TestClassify:
         assert "INTRADAY_VWAP" not in result.candidate_types
 
     def test_gap_up_adds_gap_follow(self):
-        # open >> prior_high/low midpoint by >1%
-        result = classify(_scout(open_=77000.0, prior_high=75500.0, prior_low=74500.0))
+        # actual prior-close gap >1% and open above the prior range
+        result = classify(_scout(
+            open_=77000.0, prior_high=75500.0, prior_low=74500.0, prior_close=75000.0
+        ))
         assert "GAP_FOLLOW" in result.candidate_types
+
+    def test_wide_prior_range_midpoint_difference_is_not_a_gap(self):
+        result = classify(_scout(
+            open_=75500.0, prior_high=90000.0, prior_low=60000.0, prior_close=75000.0
+        ))
+        assert "GAP_FOLLOW" not in result.candidate_types
+
+    def test_missing_prior_close_does_not_infer_gap_from_range_midpoint(self):
+        result = classify(_scout(
+            open_=77000.0, prior_high=75500.0, prior_low=74500.0, prior_close=None
+        ))
+        assert "GAP_FOLLOW" not in result.candidate_types
 
     def test_near_prior_high_adds_swing_breakout(self):
         # close within 0.5 ATR of prior_high
@@ -117,10 +133,9 @@ class TestClassify:
         result = classify(_scout(level_proximity_score=70.0, prior_low=74000.0))
         assert "SWING_PULLBACK" in result.candidate_types
 
-    def test_fallback_when_no_type_matched(self):
-        # Low RVOL forces fallback
+    def test_no_type_matched_is_honestly_untyped(self):
         result = classify(_scout(rvol=0.5, level_proximity_score=0.0))
-        assert result.candidate_types == ["INTRADAY_MOMENTUM"]
+        assert result.candidate_types == []
 
     def test_no_duplicate_types(self):
         result = classify(_scout(rvol=2.5))

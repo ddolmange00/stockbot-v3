@@ -75,3 +75,24 @@ def test_extract_document_html_from_zip_bytes() -> None:
         zf.writestr("20260101000001.xml", body)
     html = extract_document_html(buf.getvalue(), receipt_no="20260101000001")
     assert "계약금액" in html
+
+
+def test_receipt_named_primary_document_wins_over_larger_attachment() -> None:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "20260101000001.xml",
+            "<html><body>주요사항보고서 계약금액 50억원</body></html>",
+        )
+        zf.writestr(
+            "audit_attachment.xml",
+            "<html><body>첨부 감사자료 " + ("반복 " * 500) + "</body></html>",
+        )
+
+    html = extract_document_html(buf.getvalue(), receipt_no="20260101000001")
+
+    assert "계약금액 50억원" in html
+    assert "첨부 감사자료" not in html

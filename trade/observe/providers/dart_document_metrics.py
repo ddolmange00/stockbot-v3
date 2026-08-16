@@ -24,7 +24,7 @@ from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
 _BASE_URL = "https://opendart.fss.or.kr/api"
 _DOCUMENT_URL = f"{_BASE_URL}/document.xml"
-_PARSER_REVISION = "dart_document_metrics.v1"
+_PARSER_REVISION = "dart_document_metrics.v2.primary_receipt_first"
 _NO_DATA = frozenset({"013", "014"})
 
 _TR_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.IGNORECASE | re.DOTALL)
@@ -64,7 +64,7 @@ def extract_document_html(
     max_uncompressed_bytes: int = 20_000_000,
     max_files: int = 30,
 ) -> str:
-    """document.xml 응답 ZIP → 본문 HTML/XML 문자열(가장 큰 후보 1개)."""
+    """document.xml ZIP → primary HTML/XML, preferring the receipt-named document."""
     if len(receipt_no) != 14 or not receipt_no.isdigit():
         raise ValueError("receipt_no must be fourteen digits")
     if not isinstance(payload, bytes) or not payload:
@@ -83,19 +83,26 @@ def extract_document_html(
                 raise DartApiError("DART document archive file count exceeds limit")
             if sum(info.file_size for info in infos) > max_uncompressed_bytes:
                 raise DartApiError("DART document uncompressed size exceeds limit")
-            candidates: list[str] = []
+            candidates: list[tuple[int, int, str]] = []
             for info in infos:
                 path = PurePosixPath(info.filename)
                 if path.is_absolute() or ".." in path.parts:
                     raise DartApiError("DART document archive contains unsafe path")
                 if info.is_dir() or path.suffix.lower() not in {".xml", ".html", ".htm"}:
                     continue
-                candidates.append(_decode(archive.read(info)))
+                document = _decode(archive.read(info))
+                name = path.name.lower()
+                stem = path.stem.lower()
+                receipt = receipt_no.lower()
+                priority = 3 if stem == receipt else 2 if receipt in name else 1
+                candidates.append((priority, len(document), document))
     except (zipfile.BadZipFile, OSError, KeyError) as exc:
         raise DartApiError(f"DART document archive is unreadable: {exc}") from exc
     if not candidates:
         return ""
-    return max(candidates, key=len)
+    # Attachments can be larger than the submitted primary document.  Size is a tie-breaker only;
+    # otherwise a large audit/report attachment can replace the actual event filing body.
+    return max(candidates, key=lambda item: (item[0], item[1]))[2]
 
 
 def _parse_number(raw: str | None) -> float | None:

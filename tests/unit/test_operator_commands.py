@@ -7,14 +7,20 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.application.operator_commands import submit_watchlist_command
+from trade.application.operator_commands import (
+    submit_llm_watchlist_proposals,
+    submit_watchlist_command,
+)
 from trade.infra.surface_command_receipts import (
     CommandAction,
     CommandReceiptError,
     CommandReceiptStatus,
     SurfaceCommandReceiptStore,
 )
-from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
+from trade.shared.contracts.watchlist import (
+    LLM_WATCHLIST_ACTOR,
+    WatchlistRegistrationProvenance,
+)
 from trade.shared.paths import watchlist_requests_dir
 
 
@@ -37,6 +43,56 @@ def test_desk_command_persists_pending_before_writing_marker(tmp_path) -> None:
     markers = list(watchlist_requests_dir(state).glob("*.json"))
     assert len(markers) == 1
     assert json.loads(markers[0].read_text(encoding="utf-8"))["request_id"] == "req-001"
+
+
+def test_llm_watch_manifest_creates_one_idempotent_typed_proposal_per_symbol(tmp_path) -> None:
+    state = tmp_path / "state"
+    manifest = {
+        "active": True,
+        "manifest_id": "shadow-manifest-1",
+        "source_model": "qwen-test",
+        "scenarios": [
+            {
+                "priority": 1, "symbol": "005930", "candidate_id": "cand-1",
+                "scan_run_id": "scan-1", "bar_revision": "bars-1",
+                "scenario_id": "sc-1", "scenario_revision": "sc.rev1", "conviction": 4,
+            },
+            {
+                "priority": 2, "symbol": "005930", "candidate_id": "cand-1",
+                "scan_run_id": "scan-1", "bar_revision": "bars-1",
+                "scenario_id": "sc-2", "scenario_revision": "sc.rev2", "conviction": 3,
+            },
+            {
+                "priority": 3, "symbol": "000660", "candidate_id": "cand-2",
+                "scan_run_id": "scan-2", "bar_revision": "bars-2",
+                "scenario_id": "sc-3", "scenario_revision": "sc.rev3", "conviction": 5,
+            },
+        ],
+    }
+
+    first = submit_llm_watchlist_proposals(
+        state, manifest=manifest, created_at="2026-08-09T01:00:00+00:00",
+    )
+    second = submit_llm_watchlist_proposals(
+        state, manifest=manifest, created_at="2026-08-09T01:00:00+00:00",
+    )
+
+    assert second == first and len(first) == 2
+    assert {receipt.symbol for receipt in first} == {"005930", "000660"}
+    assert all(receipt.actor == LLM_WATCHLIST_ACTOR for receipt in first)
+    assert all(receipt.request_id.startswith("llm-watch-") for receipt in first)
+    assert all(receipt.action_state == "setup_wait" for receipt in first)
+    assert first[0].registration_provenance.source_context == "AUTO"
+    assert first[0].registration_provenance.scenario_id == "sc-1"
+    assert len(list(watchlist_requests_dir(state).glob("*.json"))) == 2
+
+
+def test_inactive_llm_manifest_never_creates_a_watchlist_proposal(tmp_path) -> None:
+    assert submit_llm_watchlist_proposals(
+        tmp_path / "state",
+        manifest={"active": False, "manifest_id": "inactive", "scenarios": []},
+        created_at="2026-08-09T01:00:00+00:00",
+    ) == ()
 
 
 def test_action_state_command_round_trips_in_receipt_and_marker(tmp_path) -> None:

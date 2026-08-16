@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 import pytest
+from trade.application.analyze_symbol import build_full_analysis_view
 from trade.application.chart_series_store import ChartSeriesStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.application.produce_company_analysis import CompanyAnalysisRequest
@@ -27,6 +28,11 @@ from trade.shared.contracts.company_analysis import (
     MajorHolderChange,
 )
 from trade.shared.contracts.instrument_evidence import EvidenceHealth
+from trade.shared.contracts.us_research import (
+    UsResearchComponent,
+    UsResearchMetric,
+    UsResearchRecord,
+)
 
 from us_trade.observe.providers.finnhub_client import (
     UsAnnualFinancial,
@@ -169,6 +175,57 @@ def _section(analysis, name):
     return next(item for item in analysis.evidence.sections if item.section == name)
 
 
+class _FakeOfficialSectorClient:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def fetch_component(self, **_kwargs) -> UsResearchComponent:
+        self.calls += 1
+        return UsResearchComponent(
+            key="sector_official", label="섹터 공식 데이터", source="official",
+            cadence="daily", health="LIVE", as_of=_NOW.isoformat(), revision="sector-rev",
+            records=(UsResearchRecord(
+                record_id="official:1", kind="CLINICAL_TRIAL", title="Trial",
+                period="2026-07-30", source_url="https://clinicaltrials.gov/study/NCT00000001",
+                metrics=(UsResearchMetric("status", "상태", "RECRUITING"),),
+            ),), coverage=1.0,
+        )
+
+
+def test_us_research_bundle_pins_sector_component_and_all_axis_receipts(tmp_path) -> None:
+    official = _FakeOfficialSectorClient()
+    analysis = _produce(
+        tmp_path, _FakeUsQuoteClient(), official_sector_client=official,
+        company_name="Acme", sector="Healthcare", industry="Biotechnology",
+    )
+
+    assert official.calls == 1
+    assert analysis.us_research is not None
+    assert len(analysis.us_research.components) == 7
+    sector = next(row for row in analysis.us_research.components if row.key == "sector_official")
+    assert sector.revision == "sector-rev" and len(sector.records) == 1
+    evidence = _section(analysis, "us_research")
+    assert "sector-rev" in evidence.member_revisions
+
+
+def test_current_sector_api_is_not_backdated_into_historical_pit(tmp_path) -> None:
+    official = _FakeOfficialSectorClient()
+    request = CompanyAnalysisRequest(
+        symbol="AAPL", market="US", fallback_name="AAPL",
+        pit_cutoff=(_NOW - timedelta(minutes=10)).isoformat(), generator_revision="test.v1",
+    )
+    analysis = produce_us_company_analysis(
+        request, company_store=CompanyAnalysisStore(tmp_path),
+        chart_store=ChartSeriesStore(tmp_path), quote_client=_FakeUsQuoteClient(),
+        now=_NOW, official_sector_client=official, company_name="Acme",
+        sector="Healthcare", industry="Biotechnology", intraday_target_bars=240,
+    )
+
+    assert official.calls == 0
+    assert analysis.us_research is None
+    assert _section(analysis, "us_research").health == EvidenceHealth.UNSUPPORTED
+
+
 def test_us_producer_pages_daily_history_into_one_us_chart_identity(tmp_path) -> None:
     client = _FakeUsQuoteClient()
     analysis = _produce(tmp_path, client)
@@ -184,9 +241,53 @@ def test_us_producer_pages_daily_history_into_one_us_chart_identity(tmp_path) ->
     )
     assert analysis.market_snapshot.bar_revision == series.bar_set_id
     assert analysis.market_snapshot.price == pytest.approx(213.55)
+    assert analysis.market_snapshot.price_status == "REFERENCE"
+    assert analysis.market_snapshot.price_session == "CLOSED_REFERENCE"
+    assert analysis.market_snapshot.expected_session == "AFTER"
+
+
+def test_us_producer_uses_the_verified_active_session_trade(tmp_path) -> None:
+    class SessionClient(_FakeUsQuoteClient):
+        def query(self, *, tr_id: str, path: str, params: dict[str, str]):
+            if path.endswith("quotations/inquire-ccnl"):
+                return {"rt_cd": "0", "output2": [{
+                    "mtyp": "3", "last": "214.33", "diff": "0.78", "rate": "0.37",
+                    "evol": "25", "tvol": "50000025", "khms": "163000",
+                }]}
+            return super().query(tr_id=tr_id, path=path, params=params)
+
+    client = SessionClient()
+    analysis = _produce(tmp_path, client, intraday_target_bars=1_200)
+    snapshot = analysis.market_snapshot
+
+    assert snapshot.price == pytest.approx(214.33)
+    assert snapshot.price_session == "AFTER"
+    assert snapshot.expected_session == "AFTER"
+    assert snapshot.price_status == "LIVE"
+    assert snapshot.price_source == "kis_overseas_session_trade"
+    assert snapshot.regular_close is not None
     # 페이징은 8콜(750/100)이면 충분하고, 거래소는 현재가가 정한 하나로 고정된다.
     assert len(client.daily_cursors) == 8
     assert set(client.exchanges) == {"NAS"}
+
+
+def test_us_minor_symbol_analysis_survives_when_price_endpoint_is_empty_but_session_trades(tmp_path) -> None:
+    class SessionOnlyClient(_FakeUsQuoteClient):
+        def query(self, *, tr_id: str, path: str, params: dict[str, str]):
+            if path.endswith("quotations/inquire-ccnl"):
+                return {"rt_cd": "0", "output2": [{
+                    "mtyp": "3", "last": "6.18", "diff": "-0.45", "rate": "-6.79",
+                    "evol": "126", "tvol": "126", "khms": "195800",
+                }]}
+            if path.endswith("quotations/price"):
+                return {"rt_cd": "0", "output": {}}
+            return super().query(tr_id=tr_id, path=path, params=params)
+
+    analysis = _produce(tmp_path, SessionOnlyClient(), intraday_target_bars=1_200)
+
+    assert analysis.market_snapshot.price == pytest.approx(6.18)
+    assert analysis.market_snapshot.price_session == "AFTER"
+    assert analysis.market_snapshot.price_status == "LIVE"
 
 
 def test_us_producer_derives_technicals_and_levels_from_pinned_bars(tmp_path) -> None:
@@ -484,10 +585,10 @@ _FUTURE_TS = int(datetime(2026, 7, 31, 12, 0, tzinfo=UTC).timestamp())  # PIT �
 
 
 class _FakeFinnhubClient:
-    """finnhub_client 스텁 — 4 메서드만 구현(producer 가 부르는 것). 축별 None/[] 주입 가능."""
+    """finnhub_client 스텁 — producer가 소비하는 무료 축을 고정한다."""
 
     def __init__(self, *, financials="default", profile="default",
-                 news="default", recommendations="default") -> None:
+                 news="default", recommendations="default", earnings="default") -> None:
         self._financials = (
             UsBasicFinancials(
                 symbol="AAPL", pe_ttm=35.0, pe_annual=28.0, pb_annual=12.5,
@@ -519,6 +620,16 @@ class _FakeFinnhubClient:
                               hold=15, sell=2, strong_sell=0)]
             if recommendations == "default" else recommendations
         )
+        self._earnings = (
+            [{
+                "date": "2026-08-06", "symbol": "AAPL", "hour": "amc",
+                "eps_estimate": 1.42, "revenue_estimate": 89_000_000_000,
+            }, {
+                "date": "2026-08-05", "symbol": "MSFT", "hour": "amc",
+                "eps_estimate": 3.1, "revenue_estimate": None,
+            }]
+            if earnings == "default" else earnings
+        )
 
     def fetch_basic_financials(self, symbol):
         return self._financials
@@ -531,6 +642,14 @@ class _FakeFinnhubClient:
 
     def fetch_recommendation_trends(self, symbol):
         return self._recommendations
+
+    def fetch_earnings_calendar(
+        self, *, from_date, to_date, symbol=None, limit=40, raise_on_error=False,
+    ):
+        assert from_date == "2026-07-30" and to_date == "2026-11-27"
+        assert symbol == "AAPL"
+        assert raise_on_error is True
+        return self._earnings[:limit]
 
 
 def test_us_producer_wires_finnhub_news_business_consensus(tmp_path) -> None:
@@ -552,9 +671,82 @@ def test_us_producer_wires_finnhub_news_business_consensus(tmp_path) -> None:
     assert [r.period for r in consensus.recommendations] == ["2026-07-01", "2026-06-01"]
     assert consensus.recommendations[0].buy == 24
     assert consensus.target_price_avg is None
+    assert analysis.upcoming_earnings is not None
+    assert analysis.upcoming_earnings.event_date == "2026-08-06"
+    assert analysis.upcoming_earnings.hour == "amc"
+    assert analysis.upcoming_earnings.eps_estimate == pytest.approx(1.42)
+    assert _section(analysis, "earnings_event").source == "finnhub_earnings_calendar"
     # 저장→재적재 roundtrip(계약이 opinions 없는 컨센서스를 직렬화·역직렬화한다).
     reloaded = CompanyAnalysisStore(tmp_path).load("US", "AAPL")
     assert reloaded.consensus.recommendations[0].strong_buy == 13
+    assert reloaded.upcoming_earnings == analysis.upcoming_earnings
+    assert build_full_analysis_view(reloaded).to_dict()["upcoming_earnings"][
+        "event_date"
+    ] == "2026-08-06"
+
+
+def test_us_producer_does_not_backdate_current_earnings_calendar(tmp_path) -> None:
+    historical = CompanyAnalysisRequest(
+        symbol="AAPL", market="US", fallback_name="AAPL",
+        pit_cutoff=(_NOW - timedelta(days=30)).isoformat(),
+        generator_revision="test.historical.v1",
+    )
+
+    analysis = produce_us_company_analysis(
+        historical,
+        company_store=CompanyAnalysisStore(tmp_path),
+        chart_store=ChartSeriesStore(tmp_path),
+        quote_client=_FakeUsQuoteClient(),
+        finnhub_client=_FakeFinnhubClient(),
+        now=_NOW,
+        intraday_target_bars=240,
+    )
+
+    assert analysis.upcoming_earnings is None
+    evidence = _section(analysis, "earnings_event")
+    assert evidence.health is EvidenceHealth.UNSUPPORTED
+    assert "historical/future PIT" in (evidence.blank_reason or "")
+
+
+class _FailingEarningsFinnhubClient(_FakeFinnhubClient):
+    def fetch_earnings_calendar(self, **kwargs):
+        raise RuntimeError("calendar transport failed")
+
+
+def test_us_producer_distinguishes_earnings_failure_empty_and_missing_key(tmp_path) -> None:
+    broken = _produce(
+        tmp_path / "broken", _FakeUsQuoteClient(),
+        finnhub_client=_FailingEarningsFinnhubClient(),
+    )
+    empty = _produce(
+        tmp_path / "empty", _FakeUsQuoteClient(),
+        finnhub_client=_FakeFinnhubClient(earnings=[]),
+    )
+    no_key = _produce(tmp_path / "no-key", _FakeUsQuoteClient())
+
+    assert _section(broken, "earnings_event").health is EvidenceHealth.BROKEN
+    assert _section(empty, "earnings_event").health is EvidenceHealth.UNSUPPORTED
+    no_key_evidence = _section(no_key, "earnings_event")
+    assert no_key_evidence.health is EvidenceHealth.UNSUPPORTED
+    assert "키가 미주입" in (no_key_evidence.blank_reason or "")
+    assert "earnings_event" in no_key.missing_capabilities
+
+
+def test_us_producer_skips_a_same_day_bmo_that_already_ended(tmp_path) -> None:
+    earnings = [
+        {"date": "2026-07-30", "symbol": "AAPL", "hour": "bmo",
+         "eps_estimate": 9.99, "revenue_estimate": None},
+        {"date": "2026-08-06", "symbol": "AAPL", "hour": "amc",
+         "eps_estimate": 1.42, "revenue_estimate": 89_000_000_000},
+    ]
+
+    analysis = _produce(
+        tmp_path, _FakeUsQuoteClient(),
+        finnhub_client=_FakeFinnhubClient(earnings=earnings),
+    )
+
+    assert analysis.upcoming_earnings is not None
+    assert analysis.upcoming_earnings.event_date == "2026-08-06"
 
 
 def test_us_producer_keeps_sec_priority_and_no_finnhub_pbr(tmp_path) -> None:
@@ -678,7 +870,8 @@ class _FakeSecFilingClient:
             source_url="https://www.sec.gov/Archives/aapl-20250927.htm",
         ),)
 
-    def fetch_disclosures(self, cik: int, *, pit_cutoff: str, limit: int = 20):
+    def fetch_disclosures(self, cik: int, *, pit_cutoff: str, limit: int = 20, **kwargs):
+        assert {"sector", "industry", "market_cap_usd"} <= set(kwargs)
         assert cik == _AAPL_CIK and pit_cutoff == _request().pit_cutoff and limit > 0
         return (DisclosureFact(
             receipt_no="0000320193-26-000018",
@@ -699,7 +892,7 @@ def test_us_producer_uses_sec_business_and_disclosures_as_primary_sources(tmp_pa
     assert analysis.business_facts[0].form_type == "10-K"
     assert analysis.disclosures[0].form_type == "8-K"
     assert _section(analysis, "business").source == "sec_10k_item1"
-    assert _section(analysis, "disclosures").source == "sec_submissions"
+    assert _section(analysis, "disclosures").source == "sec_submissions+filing_documents"
     assert _section(analysis, "business").health is EvidenceHealth.LIVE
     assert _section(analysis, "disclosures").health is EvidenceHealth.LIVE
 

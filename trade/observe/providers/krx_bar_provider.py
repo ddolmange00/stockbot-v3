@@ -358,6 +358,7 @@ class KrxBarProvider:
             rvol=rvol,
             prior_high=prior.high,
             prior_low=prior.low,
+            prior_close=prior.close,
             vwap=None,            # KRX 일봉엔 장중 VWAP 없음(intraday=KIS, A-2-5)
             premarket_high=None,
             premarket_low=None,

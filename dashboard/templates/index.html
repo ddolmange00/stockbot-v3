@@ -1846,6 +1846,7 @@
     const _COHORT_AXES = [
       ["setup", "셋업(setup)"], ["grade", "확신등급(grade)"],
       ["situation", "국면(situation)"], ["regime_side", "레짐×방향"],
+      ["llm_arm", "LLM 비교 arm"], ["llm_lineage", "LLM 모델·프롬프트·facts 계보"],
     ];
     function renderCohort(d) {
       const el = $("cohortPanel"); if (!el) return;
@@ -1874,6 +1875,17 @@
         { key: "net_r_total", label: "누적 net-R", num: true, render: rMul },
       ];
       let html = "";
+      const lc = d.llm_comparison || {};
+      if (Object.keys(lc).length) {
+        const cov = lc.coverage || {};
+        const ready = lc.comparison_ready === true;
+        html += `<div class="subhead">LLM 증분가치 비교</div>`
+          + `<div class="rq-hint ${ready ? "ok" : "warn"}">`
+          + `${ready ? "비교 표본 충족" : "비교 불가·판정 금지"} · selected ${fmt(cov.LLM_SELECTED || 0)}`
+          + ` / baseline ${fmt(cov.DETERMINISTIC_BASELINE || 0)}`
+          + ` / non-selected ${fmt(cov.ELIGIBLE_NOT_SELECTED || 0)}`
+          + `${(lc.warnings || []).length ? ` · ${esc(lc.warnings.join(", "))}` : ""}</div>`;
+      }
       for (const [key, label] of _COHORT_AXES) {
         const rows = axes[key] || [];
         html += `<div class="subhead">${esc(label)}</div>`;

@@ -66,6 +66,19 @@ def _v2_doc():
         "regime_side_cohorts": [
             _annotated(_cohort_row("regime=RISK_ON|side=LONG", n=6, win_rate=0.4, expectancy_r=0.05, net_r_total=0.3), insufficient=True),
         ],
+        "llm_arm_cohorts": [
+            _annotated(_cohort_row("LLM_SELECTED", n=4, win_rate=0.5, expectancy_r=0.1, net_r_total=0.4), insufficient=True),
+        ],
+        "llm_lineage_cohorts": [
+            _annotated(_cohort_row("model=gpt-x|prompt=p1|facts=f1", n=4, win_rate=0.5, expectancy_r=0.1, net_r_total=0.4), insufficient=True),
+        ],
+        "llm_comparison": {
+            "coverage": {"LLM_SELECTED": 4, "DETERMINISTIC_BASELINE": 0, "ELIGIBLE_NOT_SELECTED": 0},
+            "comparison_ready": False,
+            "policy_trial_ids": ["trial-a"],
+            "warnings": ["LLM_COUNTERFACTUAL_COMPARISON_NOT_AVAILABLE"],
+            "note": "실행된 arm만 집계",
+        },
         "situation_regime_cohorts": [],
     }
 
@@ -84,7 +97,11 @@ def test_offline_when_no_report(tmp_path):
     assert st["data_status"] == "offline"
     assert st["error"] is None
     assert st["blank_reason"]
-    assert st["axes"] == {"setup": [], "grade": [], "situation": [], "regime_side": []}
+    assert st["axes"] == {
+        "setup": [], "grade": [], "situation": [], "regime_side": [],
+        "llm_arm": [], "llm_lineage": [],
+    }
+    assert st["llm_comparison"] == {}
 
 
 def test_v2_report_projects_axes_and_sparse(tmp_path):
@@ -95,7 +112,7 @@ def test_v2_report_projects_axes_and_sparse(tmp_path):
     assert st["asof_session"] == "2026-07-17"
     assert st["summary"]["closed_trades"] == 7
     axes = st["axes"]
-    assert {"setup", "grade", "situation", "regime_side"} == set(axes)
+    assert {"setup", "grade", "situation", "regime_side", "llm_arm", "llm_lineage"} == set(axes)
     # setup 축 투영
     (setup,) = axes["setup"]
     assert setup["label"] == "SWING_BREAKOUT"
@@ -111,6 +128,11 @@ def test_v2_report_projects_axes_and_sparse(tmp_path):
     assert by["breakout"]["sample_note"] is None
     assert by["pullback"]["sparse"] is True
     assert "판정 보류" in by["pullback"]["sample_note"]
+    assert axes["llm_arm"][0]["label"] == "LLM_SELECTED"
+    assert axes["llm_lineage"][0]["label"] == "model=gpt-x|prompt=p1|facts=f1"
+    assert st["llm_comparison"]["comparison_ready"] is False
+    assert st["llm_comparison"]["coverage"]["DETERMINISTIC_BASELINE"] == 0
+    assert st["llm_comparison"]["warnings"] == ["LLM_COUNTERFACTUAL_COMPARISON_NOT_AVAILABLE"]
 
 
 def test_old_version_is_broken(tmp_path):
@@ -123,7 +145,10 @@ def test_old_version_is_broken(tmp_path):
     assert st["available"] is False
     assert st["data_status"] == "broken"
     assert "구버전" in st["error"]
-    assert st["axes"] == {"setup": [], "grade": [], "situation": [], "regime_side": []}
+    assert st["axes"] == {
+        "setup": [], "grade": [], "situation": [], "regime_side": [],
+        "llm_arm": [], "llm_lineage": [],
+    }
 
 
 def test_corrupt_json_is_broken_not_raise(tmp_path):

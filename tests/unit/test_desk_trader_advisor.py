@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from trade.application.desk_trader_advisor import (
+    TraderAdviceUnavailable,
     build_premarket_trader_plan,
     build_trader_fact_sheet,
+    build_trader_fact_sheets,
     generate_premarket_trader_plan,
     generate_trader_advice,
     validate_trader_advice,
@@ -59,9 +62,35 @@ def _valid_output() -> dict:
     }
 
 
+def _batch_output(facts: dict, *, stance: str = "SELECTIVE") -> dict:
+    rows = []
+    for scenario in facts["supported_scenarios"]:
+        rows.append({
+            "scenario_id": scenario["scenario_id"],
+            "symbol": scenario["symbol"],
+            "strategy_id": scenario["strategy_id"],
+            "playbook": scenario["playbook"],
+            "action": "WATCH",
+            "conviction": 3,
+            "rationale": ["배치 내 exact 시나리오를 검토했습니다."],
+            "counter_evidence": ["확인 조건이 남았습니다."],
+            "trigger": "입력에 고정된 진입 조건 확인",
+            "invalidation": "입력에 고정된 무효화 조건",
+        })
+    return {
+        "desk_stance": stance,
+        "headline": "배치 전체를 검토했습니다.",
+        "market_context": ["시장 국면을 함께 반영했습니다."],
+        "opportunities": rows,
+        "risks": ["확인 전 추격 위험"],
+        "data_gaps": [],
+    }
+
+
 def test_fact_sheet_accepts_only_catalog_consistent_scenarios_and_covers_sections() -> None:
     sheet = build_trader_fact_sheet(_snapshot(
-        _scenario(), _scenario(scenario_id="bad", strategy_id="S01_orb")
+        _scenario(), _scenario(scenario_id="bad", strategy_id="S01_orb"),
+        _scenario(scenario_id="terminal", evaluation_state="INVALIDATED"),
     ))
 
     assert list(sheet.allowed) == ["sc-1"]
@@ -69,8 +98,101 @@ def test_fact_sheet_accepts_only_catalog_consistent_scenarios_and_covers_section
         "mode": "ADVISORY_ONLY", "may_create_scenario": False,
         "may_place_order": False, "may_bypass_risk_gate": False,
     }
+    capabilities = {row["axis"]: row for row in sheet.facts["strategy_research_capabilities"]}
+    assert capabilities["quality_momentum"]["status"] == "SUPPORTED"
+    assert capabilities["time_adjusted_rvol_plus_sustained_order_flow"]["status"] == "UNSUPPORTED"
     covered = {row["section"] for row in sheet.facts["data_coverage"]}
     assert {"system", "performance", "interpretation", "candidates"} <= covered
+
+
+def test_fact_sheet_projects_only_supported_symbols_company_analysis_without_depth_nulls() -> None:
+    snapshot = _snapshot(_scenario())
+    snapshot["company_analysis"] = {
+        "status": "VALID",
+        "count": 2,
+        "items": [
+            {
+                "symbol": "000660", "market": "KR", "analysis_id": "analysis-other",
+                "revision": "analysis.other", "quick": {"business_summary": "제외 대상"},
+                "full": {}, "context": {},
+            },
+            {
+                "symbol": "005930", "market": "KR", "analysis_id": "analysis-selected",
+                "revision": "analysis.rev1", "evidence_set_id": "evidence-set-1",
+                "quick": {
+                    "identity": {"symbol": "005930", "market": "KR", "name": "삼성전자"},
+                    "business_summary": "반도체와 세트 사업",
+                    "latest_financial": {
+                        "period": "2025", "metrics": {"revenue": 100.0, "operating_income": 12.0},
+                    },
+                    "market_snapshot": {"price": 70_000, "bar_revision": "bars.rev1"},
+                    "valuation": {"per": 12.0, "pbr": 1.2},
+                    "section_health": [["fundamentals", "LIVE"]],
+                    "missing_capabilities": [],
+                },
+                "full": {
+                    "disclosures": [{
+                        "receipt_no": "20260730000123", "form_type": "주요사항",
+                        "filed_at": "2026-07-30T00:00:00+09:00", "risk_level": "CAUTION",
+                        "document_status": "PARSED", "title": "공급계약 체결",
+                        "analysis_lenses": ["계약 금액·지급방향"],
+                        "findings": [{
+                            "finding_id": "F-000123-acde123456", "category": "contract",
+                            "importance": "HIGH", "text": "계약금액은 50억원입니다.",
+                        }],
+                    }],
+                    "technicals": {"rsi14": 55.0, "nested": {"risk": {"atr_pct": 2.1}}},
+                    "consensus": {"target_price_avg": 90_000, "opinions": [{"opinion": "BUY"}]},
+                    "piotroski": {"score": 8},
+                    "investment_sleeves": [{
+                        "sleeve": "BUFFETT_CORE", "status": "RESEARCH_WATCH",
+                        "authority": "WATCH_ONLY", "short_capability": False,
+                    }],
+                    "horizon_decision_scores": {
+                        "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
+                        "scores": {"INTRADAY": {"status": "INSUFFICIENT_DATA"}},
+                    },
+                    "section_health": [["fundamentals", "LIVE"]],
+                    "section_blank_reasons": [],
+                    "missing_capabilities": [],
+                },
+                "context": {"peers": {"rows": [{"symbol": "000660", "rank": 2}]},
+                            "screen": {"rank": 1}, "flow": {"sector_rs": 72.0}},
+            },
+        ],
+    }
+
+    analyses = build_trader_fact_sheet(snapshot).facts["company_analysis"]["items"]
+
+    assert [row["symbol"] for row in analyses] == ["005930"]
+    assert analyses[0]["quick"]["latest_financial"]["metrics"]["revenue"] == 100.0
+    assert analyses[0]["research"]["technicals"]["nested"]["risk"]["atr_pct"] == 2.1
+    assert analyses[0]["research"]["investment_sleeves"][0]["authority"] == "WATCH_ONLY"
+    assert analyses[0]["research"]["horizon_decision_scores"]["aggregation_rule"] == (
+        "NO_CROSS_HORIZON_OVERALL_SCORE"
+    )
+    assert analyses[0]["context"]["peers"]["rows"][0]["symbol"] == "000660"
+    filing = analyses[0]["filing_intelligence"]
+    assert filing["coverage"]["total_filings"] == 1
+    assert filing["filings"][0]["findings"][0]["finding_id"] == "F-000123-acde123456"
+
+
+def test_prompt_budget_fails_closed_before_calling_llm(tmp_path) -> None:
+    snapshot = _snapshot(_scenario())
+    huge = "가" * 500
+    snapshot["system"] = {f"field_{index}": huge for index in range(20)}
+    for section in ("interpretation", "market_briefs", "kr_index_live", "kr_night_live",
+                    "us_market", "sector_rs", "sector_flow", "benchmark_race", "macro_kr",
+                    "customs_trade", "kr_earnings"):
+        snapshot[section] = {f"field_{index}": huge for index in range(20)}
+    calls = []
+
+    with pytest.raises(TraderAdviceUnavailable, match="프롬프트 예산"):
+        generate_trader_advice(
+            snapshot, state_dir=tmp_path, generate_fn=lambda *_: calls.append(True)
+        )
+
+    assert calls == []
 
 
 def test_validator_rejects_a_hallucinated_or_identity_swapped_scenario() -> None:
@@ -79,9 +201,12 @@ def test_validator_rejects_a_hallucinated_or_identity_swapped_scenario() -> None
     unknown["opportunities"][0]["scenario_id"] = "invented"
     swapped = _valid_output()
     swapped["opportunities"][0]["strategy_id"] = "S01_orb"
+    fake_filing = _valid_output()
+    fake_filing["opportunities"][0]["rationale"] = ["[F-invented-123] 공시 근거"]
 
     assert validate_trader_advice(unknown, sheet) is None
     assert validate_trader_advice(swapped, sheet) is None
+    assert validate_trader_advice(fake_filing, sheet) is None
 
 
 def test_no_supported_scenario_returns_wait_without_calling_llm_or_writing(tmp_path) -> None:
@@ -116,6 +241,55 @@ def test_valid_advice_is_cached_by_complete_fact_sheet(tmp_path) -> None:
     assert first["execution_authority"] == "ADVISORY_ONLY"
     assert first["order_calls"] == 0
     assert second["source_fingerprint"] == first["source_fingerprint"]
+
+
+def test_all_scenarios_are_reviewed_in_twelve_item_llm_batches(tmp_path) -> None:
+    scenarios = tuple(
+        _scenario(scenario_id=f"sc-{index:02d}", candidate_id=f"candidate-{index:02d}")
+        for index in range(25)
+    )
+    snapshot = _snapshot(*scenarios)
+    calls: list[list[str]] = []
+
+    def generate(_model, facts):
+        calls.append([row["scenario_id"] for row in facts["supported_scenarios"]])
+        return _batch_output(facts)
+
+    sheets = build_trader_fact_sheets(snapshot)
+    advice, cached = generate_trader_advice(
+        snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
+    )
+    plan = build_premarket_trader_plan(snapshot, advice)
+
+    assert [len(sheet.allowed) for sheet in sheets] == [12, 12, 1]
+    assert [len(batch) for batch in calls] == [12, 12, 1]
+    assert len({scenario_id for batch in calls for scenario_id in batch}) == 25
+    assert cached is False
+    assert advice["batch_count"] == 3 and advice["evaluated_scenario_count"] == 25
+    assert len(advice["opportunities"]) == 25
+    assert len(plan["selected_exact_scenarios"]) == 25
+    assert plan["batch_count"] == 3 and plan["evaluated_scenario_count"] == 25
+
+
+def test_one_invalid_batch_aborts_the_whole_plan_without_partial_cache(tmp_path) -> None:
+    snapshot = _snapshot(*(
+        _scenario(scenario_id=f"sc-{index:02d}") for index in range(13)
+    ))
+    calls: list[int] = []
+
+    def generate(_model, facts):
+        calls.append(len(facts["supported_scenarios"]))
+        if len(facts["supported_scenarios"]) == 1:
+            return {"desk_stance": "SELECTIVE", "headline": "불완전", "opportunities": []}
+        return _batch_output(facts)
+
+    with pytest.raises(TraderAdviceUnavailable, match="2/2 배치"):
+        generate_trader_advice(
+            snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
+        )
+
+    assert calls == [12, 1, 1]
+    assert not (tmp_path / "desk_trader_advice.json").exists()
 
 
 def test_premarket_plan_pins_exact_coordinates_and_remains_ineligible_for_live(tmp_path) -> None:

@@ -140,6 +140,38 @@ class UsSessionTrade:
     regular_close: float | None = None
 
 
+@dataclass(frozen=True)
+class UsDisplayQuote:
+    """Desk/analysis quote with explicit session and fallback provenance."""
+
+    symbol: str
+    excd: str
+    last: float
+    diff: float | None
+    rate: float | None
+    session: str
+    session_prices: dict[str, float] | None = None
+    regular_close: float | None = None
+    status: str = "LIVE"
+    expected_session: str | None = None
+    failure_code: str | None = None
+    failure_reason: str | None = None
+    provider_asof: str | None = None
+    source: str = "kis_overseas_session_trade"
+
+
+@dataclass(frozen=True)
+class UsQuoteUnavailable:
+    """Provider failure sentinel consumed by the quote-poll receipt layer."""
+
+    symbol: str
+    expected_session: str
+    failure_code: str
+    failure_reason: str
+    source: str = "kis_overseas_quote"
+    status: str = "UNAVAILABLE"
+
+
 def _f(raw: object) -> float | None:
     try:
         return float(str(raw))

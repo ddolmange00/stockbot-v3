@@ -28,6 +28,8 @@ Phase 1에서는 Shadow가 이미 만든 사실과 위험 사건을 손실 없�
 ## 후속 Phase로 넘기는 작업
 
 - Phase 2: 거래 재생, 종목분석, deny/decision timeline, 브라우저 QA, dashboard 운영 배선
+- P3-C: `[7] 내 계좌`가 토스 holdings+주문내역+로컬 성장곡선을 읽는다. 키는 데스크에 넣지 않고
+  isolated sync 산출만 직독한다. 계약은 [`../infra/plan.md`](../infra/plan.md) P3-C.
 - Phase 3: Telegram `/status`·`/positions`·`/today` 등 조회형 봇과 외부 watchdog
 - Phase 5: Discord 종목분석·브리핑·스캔·외부 사용자 권한
 

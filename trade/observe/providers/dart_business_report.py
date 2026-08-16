@@ -17,6 +17,7 @@ _BASE_URL = "https://opendart.fss.or.kr/api"
 _LIST_URL = f"{_BASE_URL}/list.json"
 _DOCUMENT_URL = f"{_BASE_URL}/document.xml"
 _PARSER_REVISION = "dart_business_text.v1"
+_REPORT_SELECTOR_REVISION = "dart_business_report_selector.v3"
 _NO_DATA = frozenset({"013", "014"})
 _TITLE_RE = re.compile(r"<TITLE\b[^>]*>(.*?)</TITLE\s*>", re.IGNORECASE | re.DOTALL)
 _PARAGRAPH_RE = re.compile(r"<P\b[^>]*>(.*?)</P\s*>", re.IGNORECASE | re.DOTALL)
@@ -169,6 +170,11 @@ def parse_latest_business_report_receipt(payload: object) -> str | None:
         received = str(row.get("rcept_dt") or "")
         if detail not in {None, "", "A001"} or "사업보고서" not in name:
             continue
+        # ``[첨부정정]`` 접수건은 보고서 본문이 아니라 첨부파일만 고친 공시다. OpenDART 목록에는
+        # A001 사업보고서로 잡히지만 document.xml 은 status=014(파일 없음)를 반환할 수 있다
+        # (경동나비엔 20260403000835 실측). 본문을 고친 ``[기재정정]``은 제외하지 않는다.
+        if name.lstrip().startswith("[첨부"):
+            continue
         if len(receipt) == 14 and receipt.isdigit() and len(received) == 8 and received.isdigit():
             candidates.append((received, receipt))
     return max(candidates, default=("", ""))[1] or None
@@ -190,7 +196,12 @@ def load_latest_business_report_receipt_cached(
     end = _date(end_date, "end_date")
     if begin > end:
         raise ValueError("begin_date cannot exceed end_date")
-    request = {"corp_code": corp_code, "begin_date": begin, "end_date": end}
+    request = {
+        "corp_code": corp_code,
+        "begin_date": begin,
+        "end_date": end,
+        "selector_revision": _REPORT_SELECTOR_REVISION,
+    }
     cached = read_json_or_none(cache_path)
     if isinstance(cached, dict) and cached.get("request") == request:
         receipt = cached.get("receipt_no")
@@ -201,7 +212,9 @@ def load_latest_business_report_receipt_cached(
         "corp_code": corp_code,
         "bgn_de": begin,
         "end_de": end,
-        "last_reprt_at": "Y",
+        # 정정 이력을 숨기면 최신 ``[첨부정정]``을 제외한 뒤 같은 사업연도의 원문 접수건까지
+        # 사라진다. 전체 이력을 받아 첨부 전용 건만 selector에서 제외한다.
+        "last_reprt_at": "N",
         "pblntf_detail_ty": "A001",
         "page_count": "100",
     })
@@ -225,17 +238,22 @@ def load_business_document_cached(
         and cached.get("receipt_no") == receipt
         and cached.get("parser_revision") == _PARSER_REVISION
         and isinstance(cached.get("sentences"), list)
+        and bool(cached["sentences"])
         and all(isinstance(item, str) and item.strip() for item in cached["sentences"])
     ):
         return tuple(cached["sentences"])
     payload = get_bytes(_DOCUMENT_URL, {"crtfc_key": api_key, "rcept_no": receipt})
     sentences = parse_business_document_zip(payload, receipt_no=receipt)
-    write_json(cache_path, {
-        "receipt_no": receipt,
-        "parser_revision": _PARSER_REVISION,
-        "source_sha256": hashlib.sha256(payload).hexdigest(),
-        "sentences": list(sentences),
-    })
+    # status=013/014 또는 아직 지원하지 않는 문서 구조를 빈 성공으로 영구 캐시하면, 원문이 늦게
+    # 게시되거나 파서가 개선돼도 같은 접수번호가 다시 조회되지 않는다. 검증된 문장만 immutable
+    # cache로 승격하고 빈 결과는 다음 사용자 재분석에서 공식 원문을 다시 확인한다.
+    if sentences:
+        write_json(cache_path, {
+            "receipt_no": receipt,
+            "parser_revision": _PARSER_REVISION,
+            "source_sha256": hashlib.sha256(payload).hexdigest(),
+            "sentences": list(sentences),
+        })
     return sentences
 
 

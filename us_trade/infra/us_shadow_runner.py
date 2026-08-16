@@ -21,21 +21,25 @@ from __future__ import annotations
 
 import logging
 import sys
-import time
+import threading
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import parse_candidate_file
+from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
 from trade.shared.contracts.watchlist import (
     WATCHLIST_ACTION_MONITOR,
     WATCHLIST_ACTION_SETUP_WAIT,
 )
-from trade.shared.paths import watchlist_path
+from trade.shared.paths import DATA_OBSERVE_DIR, shadow_comparison_book_dir, watchlist_path
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
-from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
+from trade.shared.utils.time_utils import market_trading_date
 from trade.shared.watchlist import (
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
@@ -48,17 +52,33 @@ from trade.shared.watchlist import (
 
 from us_trade.entry.us_scenario import UsShadowSizing, build_us_scenarios
 from us_trade.infra.us_scan_runner import env_float, env_int, resolve_env_file
+from us_trade.infra.us_shadow_approval import (
+    UsAnalysisIdentity,
+    UsShadowApprovalError,
+    UsShadowApprovalGate,
+    UsShadowApprovalIdentity,
+    UsShadowComparisonGate,
+    load_us_analysis_identity,
+)
 from us_trade.manage.us_shadow_book import UsPendingLeg, UsShadowBook
 from us_trade.manage.us_trade_journal import UsTradeJournalWriter, us_counterfactual_dir
 from us_trade.observe.providers.kis_us_quote_feed import build_us_quote_client, fetch_us_quote
 from us_trade.observe.us_market_clock import us_phase
 from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
+from us_trade.strategy.us_catalog import match_seed
 
 logger = logging.getLogger(__name__)
 
 US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"
 US_WATCHLIST_STALE_DAYS = 5
 US_WATCHLIST_RETENTION_DAYS = 30
+
+
+@dataclass(frozen=True)
+class UsShadowComparisonRuntime:
+    arm: ShadowComparisonArm
+    book: UsShadowBook
+    approval_gate: UsShadowComparisonGate
 
 
 def _latest_candidate_file(candidates_dir: Path) -> Path | None:
@@ -208,6 +228,29 @@ def _curate_scenario_watchlist(
     return {"promoted": promoted, "removed": removed, "failed": 0}
 
 
+def _approved_candidates(
+    eligible: list[tuple[object, UsShadowApprovalIdentity]],
+    *,
+    gate: object,
+    now: datetime,
+) -> tuple[list[object], dict[str, dict[str, object]], Counter[str]]:
+    approved: list[object] = []
+    lineage: dict[str, dict[str, object]] = {}
+    reasons: Counter[str] = Counter()
+    for candidate, identity in eligible:
+        reason = gate.authorize(identity, now=now)
+        if reason is not None:
+            reasons[reason] += 1
+            continue
+        selection = gate.selection_lineage(identity, now=now)
+        if selection is None:
+            reasons["us_approval_lineage_missing"] += 1
+            continue
+        approved.append(candidate)
+        lineage[identity.symbol] = selection
+    return approved, lineage, reasons
+
+
 def run_tick(
     client,
     calendar: UsTradingCalendar,
@@ -215,13 +258,19 @@ def run_tick(
     settings: Settings,
     *,
     now: datetime,
+    approval_gate: UsShadowApprovalGate | None = None,
+    analysis_identity_loader: Callable[
+        [str | Path, str], UsAnalysisIdentity | None
+    ] = load_us_analysis_identity,
+    comparison_runtimes: tuple[UsShadowComparisonRuntime, ...] = (),
 ) -> dict:
     """1 tick: (필요 시) 시나리오 등록 → 만료 reap → 활성 심볼 폴링 → fill/manage → persist."""
     trading_date = market_trading_date("US", now)
     phase = us_phase(now, calendar)
-    now_iso = utc_now_iso()
+    now_iso = now.astimezone(UTC).isoformat()
     summary: dict = {"trading_date": trading_date, "phase": str(phase),
                      "registered": 0, "fills": [], "exits": [], "reaped": [],
+                     "approval_gaps": {}, "comparison": {},
                      "watchlist": {"promoted": 0, "removed": 0, "failed": 0}}
 
     # D-day 만료 pending 정리(전 세션 계획은 재무장하지 않음 — 후보 파일 expiry 계약 동형)
@@ -230,10 +279,25 @@ def run_tick(
         if leg.trading_date != trading_date and leg.symbol not in book.positions
     ]
     summary["reaped"].extend(book.reap_expired_pending(trading_date))
+    for runtime in comparison_runtimes:
+        summary["comparison"][runtime.arm.value] = {
+            "registered": 0, "fills": [], "exits": [], "reaped": [],
+            "approval_gaps": {}, "failed": 0,
+        }
+        try:
+            summary["comparison"][runtime.arm.value]["reaped"].extend(
+                runtime.book.reap_expired_pending(trading_date)
+            )
+        except Exception as exc:
+            summary["comparison"][runtime.arm.value]["failed"] += 1
+            logger.warning("us_shadow comparison reap failed arm=%s: %s", runtime.arm, exc)
 
     # 시나리오 등록 — 오늘 거래일 후보 파일이 있을 때만(과거 파일로 오늘 계획 금지·look-ahead 아님:
     # 후보는 완료봉 기반 사전 계획이라 당일 장중 등록이 정당)
     observe_root = Path(settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR)
+    analysis_root = Path(
+        settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR
+    )
     latest = _latest_candidate_file(observe_root / "candidates")
     if latest is not None:
         try:
@@ -249,8 +313,38 @@ def run_tick(
                 risk_per_trade_pct=env_float(settings, "US_SHADOW_RISK_PCT", 0.5),
                 max_position_pct=env_float(settings, "US_SHADOW_MAX_POSITION_PCT", 20.0),
             )
+            gate = approval_gate or UsShadowApprovalGate(book.path.parent)
+            eligible: list[tuple[object, UsShadowApprovalIdentity]] = []
+            identity_reasons: Counter[str] = Counter()
+            for candidate in cf.candidates:
+                seed = match_seed(candidate.candidate_types)
+                if seed is None:
+                    identity_reasons["observation_only_or_no_shadow_seed"] += 1
+                    continue
+                analysis = analysis_identity_loader(analysis_root, candidate.symbol)
+                if analysis is None:
+                    identity_reasons["exact_us_analysis_missing"] += 1
+                    continue
+                try:
+                    identity = UsShadowApprovalIdentity.from_facts(
+                        candidate,
+                        seed,
+                        analysis,
+                        sizing,
+                        trading_date=trading_date,
+                        valid_until=cf.expires_at,
+                    )
+                except UsShadowApprovalError:
+                    identity_reasons["us_approval_identity_invalid"] += 1
+                    continue
+                eligible.append((candidate, identity))
+            approved_candidates, approval_lineage_by_symbol, approval_reasons = (
+                _approved_candidates(eligible, gate=gate, now=now)
+            )
+            approval_reasons.update(identity_reasons)
+            summary["approval_gaps"] = dict(sorted(approval_reasons.items()))
             scenarios, gaps = build_us_scenarios(
-                list(cf.candidates),
+                approved_candidates,
                 sizing=sizing,
                 trading_date=trading_date,
                 now_iso=now_iso,
@@ -266,9 +360,44 @@ def run_tick(
                 * env_float(settings, "US_SHADOW_MAX_GROSS_PCT", 100.0) / 100.0,
                 max_aggregate_risk_usd=equity
                 * env_float(settings, "US_SHADOW_MAX_OPEN_RISK_PCT", 2.0) / 100.0,
+                approval_lineage_by_symbol=approval_lineage_by_symbol,
             )
             summary["scenario_gaps"] = {g.reason: sum(1 for x in gaps if x.reason == g.reason)
                                         for g in gaps}
+
+            for runtime in comparison_runtimes:
+                arm_summary = summary["comparison"][runtime.arm.value]
+                try:
+                    arm_candidates, arm_lineage, arm_reasons = _approved_candidates(
+                        eligible, gate=runtime.approval_gate, now=now,
+                    )
+                    arm_reasons.update(identity_reasons)
+                    arm_summary["approval_gaps"] = dict(sorted(arm_reasons.items()))
+                    arm_scenarios, arm_gaps = build_us_scenarios(
+                        arm_candidates,
+                        sizing=sizing,
+                        trading_date=trading_date,
+                        now_iso=now_iso,
+                        max_scenarios=env_int(settings, "US_SHADOW_MAX_SCENARIOS", 10),
+                    )
+                    arm_summary["registered"] = runtime.book.register_scenarios(
+                        arm_scenarios,
+                        max_gross_notional_usd=equity
+                        * env_float(settings, "US_SHADOW_MAX_GROSS_PCT", 100.0) / 100.0,
+                        max_aggregate_risk_usd=equity
+                        * env_float(settings, "US_SHADOW_MAX_OPEN_RISK_PCT", 2.0) / 100.0,
+                        approval_lineage_by_symbol=arm_lineage,
+                    )
+                    arm_summary["scenario_gaps"] = {
+                        gap.reason: sum(1 for item in arm_gaps if item.reason == gap.reason)
+                        for gap in arm_gaps
+                    }
+                except Exception as exc:
+                    arm_summary["failed"] += 1
+                    logger.warning(
+                        "us_shadow comparison registration failed arm=%s: %s",
+                        runtime.arm, exc,
+                    )
 
     # stale 포지션 강제청산(검수 F4): N 세션 무시세(거래정지/상폐) = 마지막 실측가 청산·태깅 —
     # 패자가 장부에서 조용히 증발하는 생존편향 sink 차단.
@@ -280,27 +409,69 @@ def run_tick(
         now_iso=now_iso,
     )
     summary["exits"].extend(f"{s} stale_forced" for s in stale_closed)
+    for runtime in comparison_runtimes:
+        arm_summary = summary["comparison"][runtime.arm.value]
+        try:
+            closed = runtime.book.force_close_stale(
+                current_trading_date=trading_date,
+                sessions_since_fn=held_fn,
+                max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
+                now_iso=now_iso,
+            )
+            arm_summary["exits"].extend(f"{symbol} stale_forced" for symbol in closed)
+        except Exception as exc:
+            arm_summary["failed"] += 1
+            logger.warning("us_shadow comparison stale-close failed arm=%s: %s", runtime.arm, exc)
 
     # 활성 심볼 폴링 — 진입 fill 은 REGULAR 세션만(fills_enabled — 검수 S2), 청산 평가는 항상.
     fills_enabled = phase is UsSessionPhase.REGULAR
-    active = sorted({p.symbol for p in book.pending} | set(book.positions))
+    active_by_book: dict[str, set[str]] = {
+        "LLM_SELECTED": {p.symbol for p in book.pending} | set(book.positions),
+        **{
+            runtime.arm.value: {p.symbol for p in runtime.book.pending}
+            | set(runtime.book.positions)
+            for runtime in comparison_runtimes
+        },
+    }
+    active = sorted(set().union(*active_by_book.values())) if active_by_book else []
     invalidated_symbols: set[str] = set()
     for symbol in active:
-        if not fills_enabled and symbol not in book.positions:
-            continue  # pending-only 심볼은 시간외 폴링 자체가 무의미(콜 절약) — 정합성은 플래그가 보장
+        if not fills_enabled and not any(
+            symbol in owned_book.positions
+            for owned_book in (book, *(runtime.book for runtime in comparison_runtimes))
+        ):
+            continue
         quote = fetch_us_quote(client, symbol)
         if quote is None:
             continue
-        report = book.on_quote(
-            symbol, quote.last,
-            now_iso=now_iso, trading_date=trading_date,
-            sessions_held_fn=held_fn, excd=quote.excd,
-            fills_enabled=fills_enabled,
-        )
-        summary["fills"].extend(report.fills)
-        summary["exits"].extend(report.exits)
-        summary["reaped"].extend(report.reaped)
-        invalidated_symbols.update(report.invalidated_symbols)
+        if symbol in active_by_book["LLM_SELECTED"]:
+            report = book.on_quote(
+                symbol, quote.last,
+                now_iso=now_iso, trading_date=trading_date,
+                sessions_held_fn=held_fn, excd=quote.excd,
+                fills_enabled=fills_enabled,
+            )
+            summary["fills"].extend(report.fills)
+            summary["exits"].extend(report.exits)
+            summary["reaped"].extend(report.reaped)
+            invalidated_symbols.update(report.invalidated_symbols)
+        for runtime in comparison_runtimes:
+            if symbol not in active_by_book[runtime.arm.value]:
+                continue
+            arm_summary = summary["comparison"][runtime.arm.value]
+            try:
+                report = runtime.book.on_quote(
+                    symbol, quote.last,
+                    now_iso=now_iso, trading_date=trading_date,
+                    sessions_held_fn=held_fn, excd=quote.excd,
+                    fills_enabled=fills_enabled,
+                )
+                arm_summary["fills"].extend(report.fills)
+                arm_summary["exits"].extend(report.exits)
+                arm_summary["reaped"].extend(report.reaped)
+            except Exception as exc:
+                arm_summary["failed"] += 1
+                logger.warning("us_shadow comparison quote failed arm=%s: %s", runtime.arm, exc)
     summary["watchlist"] = _curate_scenario_watchlist(
         book,
         expired_unfilled=expired_unfilled,
@@ -308,6 +479,12 @@ def run_tick(
         trading_date=trading_date,
     )
     book.persist()
+    for runtime in comparison_runtimes:
+        try:
+            runtime.book.persist()
+        except Exception as exc:
+            summary["comparison"][runtime.arm.value]["failed"] += 1
+            logger.warning("us_shadow comparison persist failed arm=%s: %s", runtime.arm, exc)
     return summary
 
 
@@ -318,6 +495,11 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = load_env(resolve_env_file())
     TraderEnvGuard.check(settings)
+    return run_loop(settings, stop=threading.Event(), once=not loop)
+
+
+def run_loop(settings: Settings, *, stop: threading.Event, once: bool = False) -> int:
+    """Stop-aware US Shadow runtime used by the unified trade runner and standalone CLI."""
     client = build_us_quote_client(settings)
     calendar = UsTradingCalendar()
 
@@ -329,19 +511,46 @@ def main(argv: list[str] | None = None) -> int:
         session_date=market_trading_date("US", now),
     )
     book = UsShadowBook(state_root / US_SHADOW_BOOK_FILENAME, emit=journal.emit)
+    comparison_runtimes = tuple(
+        UsShadowComparisonRuntime(
+            arm=arm,
+            book=UsShadowBook(
+                shadow_comparison_book_dir(state_root, arm.value)
+                / US_SHADOW_BOOK_FILENAME,
+                emit=UsTradeJournalWriter(
+                    shadow_comparison_book_dir(
+                        us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
+                        arm.value,
+                    ),
+                    session_date=market_trading_date("US", now),
+                ).emit,
+            ),
+            approval_gate=UsShadowComparisonGate(state_root, arm),
+        )
+        for arm in ShadowComparisonArm
+    )
 
     poll_sec = env_float(settings, "US_SHADOW_POLL_SEC", 10.0)
-    while True:
-        summary = run_tick(client, calendar, book, settings, now=datetime.now(tz=UTC))
+    while not stop.is_set():
+        summary = run_tick(
+            client,
+            calendar,
+            book,
+            settings,
+            now=datetime.now(tz=UTC),
+            comparison_runtimes=comparison_runtimes,
+        )
         print(
             f"[us-shadow] {summary['trading_date']} phase={summary['phase']} "
             f"registered={summary['registered']} pending={len(book.pending)} "
             f"open={len(book.positions)} fills={summary['fills']} exits={summary['exits']} "
             f"reaped={summary['reaped']} net_total=${book.realized_net_usd_total:,.2f}"
         )
-        if not loop:
+        if once:
             return 0
-        time.sleep(poll_sec)
+        if stop.wait(poll_sec):
+            break
+    return 0
 
 
 if __name__ == "__main__":

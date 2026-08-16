@@ -18,6 +18,7 @@ from trade.shared.contracts.company_analysis import (
     DilutionEvent,
     DisclosureFact,
     DrawdownFromHigh,
+    FilingFinding,
     FinancialPeriod,
     GovernanceEvents,
     InsiderTrade,
@@ -1812,6 +1813,12 @@ def test_us_filing_provenance_round_trips_without_weakening_dart_receipts() -> N
             "https://www.sec.gov/Archives/edgar/data/320193/"
             "000032019326000018/aapl-20260730.htm"
         ),
+        document_status="PARSED",
+        analysis_lenses=("유동성·계속기업", "희석"),
+        findings=(FilingFinding(
+            finding_id="F-000018-acde123456", category="liquidity",
+            importance="HIGH", text="Cash and cash equivalents were $8 million.",
+        ),),
     )
 
     assert AnalysisFact.from_dict(business.to_dict()) == business

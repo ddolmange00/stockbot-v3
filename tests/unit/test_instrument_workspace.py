@@ -135,10 +135,45 @@ def test_workspace_rejects_same_symbol_revision_mismatches_instead_of_guessing()
     codes = {item["code"] for item in section["errors"]}
     assert codes == {
         "CHART_REVISION_MISSING",
-        "CANDIDATE_BAR_MISMATCH",
         "SCENARIO_EVIDENCE_MISMATCH",
         "POSITION_SCENARIO_MISMATCH",
     }
+    assert section["warnings"] == [{
+        "symbol": "005930",
+        "code": "CANDIDATE_NOT_PINNED",
+        "detail": "latest candidate does not pin analysis bar bars_111111111111111111111111",
+    }]
+
+
+def test_newer_manual_analysis_does_not_mark_an_old_candidate_as_corruption() -> None:
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[{
+            "symbol": "005930", "market": "KR",
+            "bar_set_id": "bars_111111111111111111111111",
+        }],
+        candidate_rows=[_candidate(bar_revision="bars_222222222222222222222222")],
+        watchlist_rows=[], scenario_rows=[], position_rows=[],
+    )
+
+    assert section["status"] == "VALID"
+    assert section["errors"] == []
+    assert section["items"][0]["candidate_ref"] is None
+    assert section["warnings"][0]["code"] == "CANDIDATE_NOT_PINNED"
+
+
+def test_duplicate_exact_revision_candidates_remain_a_real_integrity_error() -> None:
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()], chart_items=[],
+        candidate_rows=[_candidate(), _candidate()],
+        watchlist_rows=[], scenario_rows=[], position_rows=[],
+    )
+
+    assert section["status"] == "PARTIAL"
+    assert {item["code"] for item in section["errors"]} == {
+        "CHART_REVISION_MISSING", "CANDIDATE_REVISION_AMBIGUOUS",
+    }
+    assert section["warnings"] == []
 
 
 def test_manual_external_position_is_kept_as_unlinked_overlay_not_bot_lineage() -> None:

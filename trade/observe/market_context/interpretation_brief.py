@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +29,14 @@ import httpx
 
 from trade.application.knowledge_base import (  # KN-2 지식 주입(입력 자료까지 · 출력 스키마 무변경)
     attach_knowledge,
+    investment_knowledge_query,
     knowledge_fingerprint,
     search_knowledge,
+)
+from trade.shared.local_llm import (
+    DEFAULT_LOCAL_LLM_CONTEXT_TOKENS,
+    DEFAULT_LOCAL_LLM_MODEL,
+    OLLAMA_CHAT_URL,
 )
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.file_lock import try_lock_exclusive, unlock
@@ -38,14 +45,15 @@ from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 logger = logging.getLogger(__name__)
 
 INTERPRETATION_FILENAME = "interpretation_brief.json"
-_DEFAULT_MODEL = "qwen2.5:14b"  # owner 승격(2026-07-19) — 한국어 품질↑·실측 단독 47s(짧은 JSON·로드 포함).
+_DEFAULT_MODEL = DEFAULT_LOCAL_LLM_MODEL  # owner 승격(2026-07-19) — 한국어 품질↑·실측 단독 47s.
                                 # 폴백 = env INTERPRETATION_MODEL=qwen2.5:7b(구 기본·설치 유지). ⚠️ 14b 는
                                 # 타 모델과 동시 상주 시 16GB 스왑(실측 7분+) — ollama 에 이 모델만 상주 전제.
-_OLLAMA_URL = "http://localhost:11434/api/chat"
+_OLLAMA_URL = OLLAMA_CHAT_URL
 _TIMEOUT_SEC = 900.0            # 로컬 LLM 생성 여유(데몬 스레드 전용 — 매매 틱 무접촉·실측 7B 3분+ →
                                 # 14b 승격에 맞춰 margin 확장. 표시 전용이라 늦음 = 구 브리핑 유지일 뿐)
 _MAX_FIELD = 700                # 필드당 클램프(폭주 방지)
 _MAX_NOTES = 5                  # 입력·출력 다이어트(로컬 LLM 생성 시간 실측 보정 — 뉴스 상위 5)
+_LIVE_REFRESH_MIN_SEC = 15 * 60  # live timestamp만 바뀐 경우 GPU 독점 방지; scan/지식 변경은 즉시
 
 _SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스트다. 아래 JSON 의 '사실'만 사용해
 한국 주식 데이트레이딩 데스크용 해석을 쓴다. 규칙(위반 시 출력 폐기):
@@ -172,6 +180,29 @@ def _fingerprint(snap: dict[str, Any], kst_date: str) -> str:
     return f"{kst_date}|{cand.get('created_at_utc')}|{us.get('kst_date')}|{live_at}"
 
 
+def _structural_fingerprint(
+    snap: dict[str, Any], kst_date: str, knowledge_key: str,
+) -> str:
+    """Fingerprint inputs that warrant an immediate refresh rather than a live-only cooldown."""
+    cand = snap.get("candidates") or {}
+    us = snap.get("us_market") or {}
+    return f"{kst_date}|{cand.get('created_at_utc')}|{us.get('kst_date')}|{knowledge_key}"
+
+
+def _inside_live_refresh_cooldown(cached: dict[str, Any]) -> bool:
+    raw = cached.get("generated_at_utc")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        generated = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if generated.tzinfo is None or generated.utcoffset() is None:
+        return False
+    age = (datetime.now(UTC) - generated.astimezone(UTC)).total_seconds()
+    return 0 <= age < _LIVE_REFRESH_MIN_SEC
+
+
 def _clip(v: Any, n: int = _MAX_FIELD) -> str | None:
     return str(v)[:n] if isinstance(v, str) and v.strip() else None
 
@@ -261,12 +292,15 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
         ],
         "format": "json",
         "stream": False,
-        "options": {"temperature": 0.2, "num_ctx": 8192},
+        "options": {"temperature": 0.2, "num_ctx": DEFAULT_LOCAL_LLM_CONTEXT_TOKENS},
     }, timeout=_TIMEOUT_SEC)
     resp.raise_for_status()
     body = resp.json()
     prompt_tokens = body.get("prompt_eval_count")
-    if isinstance(prompt_tokens, int) and prompt_tokens > 8192 * 0.9:
+    if (
+        isinstance(prompt_tokens, int)
+        and prompt_tokens > DEFAULT_LOCAL_LLM_CONTEXT_TOKENS * 0.9
+    ):
         raise ValueError(f"ollama context near-truncation: prompt_eval_count={prompt_tokens}")
     return json.loads(body["message"]["content"])
 
@@ -303,11 +337,27 @@ def refresh_interpretation_brief(
         if not isinstance(snap, dict):
             return read_json_or_none(out_path) if out_path.exists() else None
         kst_date = market_trading_date("KR", now)
-        knowledge = search_knowledge(knowledge_root)
-        fp = f"{_fingerprint(snap, kst_date)}|{knowledge_fingerprint(knowledge)}"
+        knowledge = search_knowledge(
+            knowledge_root,
+            semantic_query=investment_knowledge_query(
+                None, focus="시장 레짐 수급 리스크와 현재 스캔 후보 해석",
+            ),
+        )
+        knowledge_key = knowledge_fingerprint(knowledge)
+        fp = f"{_fingerprint(snap, kst_date)}|{knowledge_key}"
+        structural_fp = _structural_fingerprint(snap, kst_date, knowledge_key)
         cached = read_json_or_none(out_path)
         if isinstance(cached, dict) and cached.get("source_fingerprint") == fp:
             return cached  # 같은 사실 = 재생성 0
+        if (
+            isinstance(cached, dict)
+            and cached.get("structural_fingerprint") == structural_fp
+            and _inside_live_refresh_cooldown(cached)
+        ):
+            # 60~90초마다 바뀌는 live 관측시각만으로 20~180초짜리 14B 호출을 연속 실행하면
+            # 수동 기업/포지션 분석이 Ollama 큐에서 굶는다. 구조/스캔/지식 변경은 위 지문이 달라져
+            # 즉시 통과하고, live-only 변화만 15분에 한 번 묶어 해석한다.
+            return cached
         facts = _facts_from_snapshot(snap)
         if facts is None:
             return cached if isinstance(cached, dict) else None
@@ -322,6 +372,7 @@ def refresh_interpretation_brief(
             "generated_at_utc": utc_now_iso(),
             "model": model,
             "source_fingerprint": fp,
+            "structural_fingerprint": structural_fp,
         })
         write_json(out_path, brief)
         logger.info("interpretation_brief: 재생성(model=%s notes=%d/%d)",

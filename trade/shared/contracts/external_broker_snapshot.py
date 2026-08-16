@@ -394,6 +394,59 @@ class ExternalPosition:
 
 
 @dataclass(frozen=True)
+class ExternalBrokerCash:
+    """Official cash buying-power. Missing USD is None, never a silent 0."""
+
+    krw: Decimal
+    usd: Decimal | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"krw": str(self.krw), "usd": _decimal_text(self.usd)}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ExternalBrokerCash:
+        doc = _object(raw, "cash")
+        return cls(
+            krw=_decimal(doc.get("krw"), "cash.krw"),
+            usd=_decimal(doc.get("usd"), "cash.usd", nullable=True),
+        )
+
+
+@dataclass(frozen=True)
+class ExternalBrokerTotals:
+    """Holdings overview in KRW terms as Toss already converted them."""
+
+    purchase_krw: Decimal
+    market_krw: Decimal
+    pnl_krw: Decimal
+    pnl_rate: Decimal
+    daily_pnl_krw: Decimal
+    daily_pnl_rate: Decimal
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "purchase_krw": str(self.purchase_krw),
+            "market_krw": str(self.market_krw),
+            "pnl_krw": str(self.pnl_krw),
+            "pnl_rate": str(self.pnl_rate),
+            "daily_pnl_krw": str(self.daily_pnl_krw),
+            "daily_pnl_rate": str(self.daily_pnl_rate),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ExternalBrokerTotals:
+        doc = _object(raw, "totals")
+        return cls(
+            purchase_krw=_decimal(doc.get("purchase_krw"), "totals.purchase_krw"),
+            market_krw=_decimal(doc.get("market_krw"), "totals.market_krw"),
+            pnl_krw=_decimal(doc.get("pnl_krw"), "totals.pnl_krw"),
+            pnl_rate=_decimal(doc.get("pnl_rate"), "totals.pnl_rate"),
+            daily_pnl_krw=_decimal(doc.get("daily_pnl_krw"), "totals.daily_pnl_krw"),
+            daily_pnl_rate=_decimal(doc.get("daily_pnl_rate"), "totals.daily_pnl_rate"),
+        )
+
+
+@dataclass(frozen=True)
 class ExternalBrokerSnapshot:
     schema_version: str
     snapshot_id: str
@@ -402,6 +455,8 @@ class ExternalBrokerSnapshot:
     observed_at: str
     status: str
     positions: tuple[ExternalPosition, ...]
+    cash: ExternalBrokerCash | None = None
+    totals: ExternalBrokerTotals | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != "external_broker_snapshot.v1":
@@ -415,7 +470,7 @@ class ExternalBrokerSnapshot:
             raise ExternalBrokerContractError("new external snapshot status must be LIVE")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema_version": self.schema_version,
             "snapshot_id": self.snapshot_id,
             "broker": self.broker,
@@ -424,6 +479,11 @@ class ExternalBrokerSnapshot:
             "status": self.status,
             "positions": [position.to_dict() for position in self.positions],
         }
+        if self.cash is not None:
+            payload["cash"] = self.cash.to_dict()
+        if self.totals is not None:
+            payload["totals"] = self.totals.to_dict()
+        return payload
 
     @classmethod
     def from_dict(cls, raw: object) -> ExternalBrokerSnapshot:
@@ -431,6 +491,8 @@ class ExternalBrokerSnapshot:
         positions = doc.get("positions")
         if not isinstance(positions, list):
             raise ExternalBrokerContractError("positions must be an array")
+        cash_raw = doc.get("cash")
+        totals_raw = doc.get("totals")
         return cls(
             schema_version=_text(doc.get("schema_version"), "schema_version"),
             snapshot_id=_text(doc.get("snapshot_id"), "snapshot_id"),
@@ -439,6 +501,10 @@ class ExternalBrokerSnapshot:
             observed_at=_text(doc.get("observed_at"), "observed_at"),
             status=_text(doc.get("status"), "status"),
             positions=tuple(ExternalPosition.from_dict(item) for item in positions),
+            cash=None if cash_raw is None else ExternalBrokerCash.from_dict(cash_raw),
+            totals=(
+                None if totals_raw is None else ExternalBrokerTotals.from_dict(totals_raw)
+            ),
         )
 
 

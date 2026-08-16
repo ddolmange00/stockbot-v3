@@ -11,7 +11,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import trade.strategy.watchlist as wl
-from trade.application.operator_commands import submit_watchlist_command
+from trade.application.operator_commands import (
+    submit_llm_watchlist_proposals,
+    submit_watchlist_command,
+)
 from trade.infra.surface_command_receipts import (
     CommandAction,
     CommandReceiptStatus,
@@ -40,6 +43,31 @@ def test_intake_add_marker_registers_manual(tmp_path: Path) -> None:
     assert rec.registration_source == "manual"
     assert rec.registered_at == "2026-06-15"   # on_date reflected
     assert "지지선" in rec.registration_reason
+
+
+def test_intake_applies_exact_llm_watch_receipt_as_auto_registration(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    submit_llm_watchlist_proposals(
+        state,
+        manifest={
+            "active": True,
+            "manifest_id": "shadow-manifest-1",
+            "source_model": "qwen-test",
+            "scenarios": [{
+                "priority": 1, "symbol": "005930", "candidate_id": "cand-1",
+                "scan_run_id": "scan-1", "bar_revision": "bars-1",
+                "scenario_id": "sc-1", "scenario_revision": "sc.rev1", "conviction": 4,
+            }],
+        },
+        created_at="2026-08-09T01:00:00+00:00",
+    )
+
+    assert consume_watchlist_requests(state, on_date="2026-08-09") == 1
+    record = _load(state)["005930"]
+    assert record.registration_source == "auto"
+    assert record.action_state == "setup_wait"
+    assert record.registration_provenance.source_context == "AUTO"
+    assert record.registration_provenance.scenario_id == "sc-1"
 
 
 def test_intake_add_marker_stamps_classification_in_one_save(tmp_path: Path) -> None:

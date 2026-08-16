@@ -107,6 +107,13 @@ def test_full_view_projects_research_axes_to_desk() -> None:
     assert payload["investor_flow"]["rows"][0]["pension_net_qty"] == 1_179_147.0
     assert payload["short_flow"]["loan_rows"][0]["balance_qty"] == 94_663_584.0
     assert payload["short_flow"]["sale_rows"][0]["short_volume_ratio_pct"] == 2.91
+    assert {row["sleeve"] for row in payload["investment_sleeves"]} == {
+        "BUFFETT_CORE", "ARK_INNOVATION", "BURRY_CONTRARIAN",
+    }
+    assert all(row["authority"] == "WATCH_ONLY" for row in payload["investment_sleeves"])
+    scores = payload["horizon_decision_scores"]
+    assert scores["aggregation_rule"] == "NO_CROSS_HORIZON_OVERALL_SCORE"
+    assert set(scores["scores"]) == {"INTRADAY", "SWING", "LONG_TERM"}
 
 
 def test_full_view_keeps_research_axes_absent_for_older_revisions() -> None:

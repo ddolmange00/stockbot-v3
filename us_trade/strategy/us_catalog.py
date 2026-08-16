@@ -31,6 +31,7 @@ class UsStrategySeed:
     stop_buffer_range: float         # stop = anchor - buffer*R1 (구조 하단 아래 버퍼)
     target_r: float                  # 목표 = entry + target_r * (entry - stop)  (R 배수)
     time_stop_sessions: int          # 보유 세션 상한(미도달 dead-money 청산)
+    authority: str = "SHADOW_ELIGIBLE"  # SHADOW_ELIGIBLE | OBSERVATION_ONLY
     # 손절/무효화 앵커(검수 F5 — 전제와 센서 정합): "prior_low"(기본 — 구조 하단) 또는
     # "prior_high"(갭 유지 전제 — 전일 고가 아래 = 갭 메움 진행 = thesis 사망. 갭이 얕아 사다리가
     # 앵커 아래로 내려가면 시나리오 자체가 성립하지 않는다 = 죽은 전제 가격대 매수 구조 차단).
@@ -53,6 +54,8 @@ class UsStrategySeed:
             raise ValueError(f"{self.strategy_id}: target_r/time_stop_sessions must be > 0")
         if self.stop_anchor not in ("prior_low", "prior_high"):
             raise ValueError(f"{self.strategy_id}: unknown stop_anchor {self.stop_anchor!r}")
+        if self.authority not in {"SHADOW_ELIGIBLE", "OBSERVATION_ONLY"}:
+            raise ValueError(f"{self.strategy_id}: unknown authority {self.authority!r}")
 
 
 # 우선순위 순 레지스트리(첫 매칭 채택 — 한 후보 = 한 시드·v1 단일 sleeve).
@@ -69,6 +72,7 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         stop_buffer_range=0.2,
         target_r=2.0,            # 비대칭(잃을 때 1R·벌 때 2R) — §1 페이오프 방향 prior
         time_stop_sessions=2,
+        authority="OBSERVATION_ONLY",
         # 갭 유지 전제: 무효화 = 전일 고가(갭 하단) 이탈 — 갭이 레인지 대비 얕으면(사다리가 앵커
         # 아래) 시나리오 미성립 = "갭 메워진 가격대 물타기"(F5) 구조 차단.
         stop_anchor="prior_high",
@@ -82,6 +86,7 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         stop_buffer_range=0.2,
         target_r=2.0,
         time_stop_sessions=2,
+        authority="OBSERVATION_ONLY",
     ),
     UsStrategySeed(
         strategy_id="US-S02_52W_HIGH_PULLBACK",
@@ -96,10 +101,15 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
 )
 
 
-def match_seed(candidate_types: tuple[str, ...] | list[str]) -> UsStrategySeed | None:
-    """첫 매칭 시드(레지스트리 우선순위). 무매칭 = None(후보가 곧 진입 대상은 아님 — honest)."""
+def match_seed(
+    candidate_types: tuple[str, ...] | list[str], *, shadow_eligible_only: bool = True,
+) -> UsStrategySeed | None:
+    """첫 매칭 시드. 기본은 Shadow 권한이 있는 시드만 반환한다."""
     types = set(candidate_types or ())
     for seed in US_STRATEGY_SEEDS:
-        if types & seed.match_types:
+        if (
+            types & seed.match_types
+            and (not shadow_eligible_only or seed.authority == "SHADOW_ELIGIBLE")
+        ):
             return seed
     return None

@@ -27,6 +27,8 @@ class BarData:
 
     prior_high: float | None = None
     prior_low: float | None = None
+    # 전일 종가. 갭은 open-vs-prior_close로 판정해야 하며 prior range midpoint 대체는 금지한다.
+    prior_close: float | None = None
     vwap: float | None = None
     premarket_high: float | None = None
     premarket_low: float | None = None

@@ -1,0 +1,616 @@
+"""Independent company research brief: facts, evidence validation, cache and Desk route."""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import date, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from trade.application import company_research_advisor
+from trade.application.analyze_symbol_jobs import submit_analyze_symbol
+from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.application.company_research_advisor import (
+    _MAX_FACT_BYTES,
+    PROMPT_REVISION,
+    build_company_research_facts,
+    generate_company_research_advice,
+    validate_company_research_advice,
+)
+from trade.shared.contracts.company_analysis import FilingFinding
+from trade.shared.paths import company_research_advice_path
+
+from dashboard.app import _company_research_context, create_app
+from tests.unit.test_company_analysis import _analysis_with_research_axes
+
+_FINDING_ID = "F-000123-research01"
+_FINDING_TEXT = "회사는 장기 공급계약을 체결했고 해지권 조건을 공시했다."
+
+
+def test_us_research_budget_tightening_preserves_all_component_axes() -> None:
+    components = [
+        {
+            "key": f"axis_{index}", "label": f"축 {index}", "source": "official",
+            "cadence": "daily", "health": "LIVE", "records": [
+                {
+                    "record_id": f"row-{index}", "kind": "FACT", "title": "fact",
+                    "period": "2026-08-13", "source_url": "https://www.sec.gov/example",
+                    "metrics": [{"key": "value", "label": "값", "value": index}],
+                },
+            ],
+        }
+        for index in range(7)
+    ]
+    tightened = company_research_advisor._tighten_optional_section(
+        "official_us_research",
+        {"observed_at": "2026-08-13T00:00:00+00:00", "source_revision": "rev", "components": components},
+    )
+    assert [row["key"] for row in tightened["components"]] == [f"axis_{index}" for index in range(7)]
+    assert all(row["records_coverage"]["included_rows"] == 1 for row in tightened["components"])
+
+
+def _analysis():
+    base = _analysis_with_research_axes()
+    disclosure = replace(
+        base.disclosures[0],
+        document_status="PARSED",
+        analysis_lenses=("유동성", "계약의 금액과 해지권"),
+        findings=(FilingFinding(
+            finding_id=_FINDING_ID,
+            category="contract",
+            importance="HIGH",
+            text=_FINDING_TEXT,
+            evidence_basis="BODY",
+        ),),
+    )
+    return replace(base, disclosures=(disclosure,))
+
+
+def _valid_output() -> dict:
+    style = {
+        "stance": "MIXED",
+        "rationale": ["현금흐름과 성장 프록시를 함께 확인했다."],
+        "blockers": ["지속 가능한 경쟁우위 데이터가 없다."],
+    }
+    return {
+        "stance": "WATCH",
+        "conviction": 3,
+        "time_horizon": "MULTI_HORIZON",
+        "headline": "[005930 · 삼성전자] 재무 생존력은 양호하지만 가격과 촉매의 추가 확인이 필요하다.",
+        "executive_summary": [
+            "현금흐름과 재무 질은 관측됐다.",
+            "밸류에이션과 가격 타이밍은 혼합 신호다.",
+            f"공급계약의 해지권 조건을 확인해야 한다 [{_FINDING_ID}].",
+        ],
+        "scorecard": {
+            "quality": 72, "valuation": 58, "growth": 61,
+            "momentum_timing": 55, "catalyst": 63, "risk_resilience": 68,
+        },
+        "investment_thesis": ["잉여현금흐름이 양수다.", "재무 질 프록시가 견조하다."],
+        "bear_case": ["경쟁우위의 지속성을 입증할 자료가 없다.", "촉매가 가격에 반영됐을 수 있다."],
+        "variant_perception": "명시적 기대치 데이터가 없어 시장과의 인식 차이는 아직 확정할 수 없다.",
+        "style_views": {
+            "BUFFETT_CORE": style,
+            "ARK_INNOVATION": style,
+            "BURRY_CONTRARIAN": style,
+        },
+        "filing_read": [{
+            "finding_id": _FINDING_ID,
+            "analysis": "공급계약 해지권 조건을 후속 확인한다.",
+        }],
+        "catalysts": ["다음 실적과 계약 이행 공시"],
+        "risks": ["계약 이행 불확실성", "가격 모멘텀 약화"],
+        "monitoring_plan": ["다음 분기 현금흐름", "계약 변경·해지 공시"],
+        "data_gaps": ["경제적 해자 근거", "시장 기대치 시계열"],
+    }
+
+
+def test_fact_sheet_is_position_and_shadow_independent_and_pit_pinned() -> None:
+    analysis = _analysis()
+
+    facts = build_company_research_facts(
+        analysis,
+        context={"company_context": {"peers": {"available": False}}},
+    )
+
+    assert facts["analysis_lineage"]["analysis_id"] == analysis.analysis_id
+    assert facts["analysis_lineage"]["pit_cutoff"] == analysis.pit_cutoff
+    assert {row["sleeve"] for row in facts["investment_sleeves"]} == {
+        "BUFFETT_CORE", "ARK_INNOVATION", "BURRY_CONTRARIAN",
+    }
+    serialized = json.dumps(facts, ensure_ascii=False)
+    assert _FINDING_ID in serialized
+    assert "shadow_book" not in serialized and "position" not in serialized.lower()
+    assert facts["authority"] == {
+        "mode": "RESEARCH_ONLY",
+        "may_place_order": False,
+        "may_create_scenario": False,
+        "may_override_risk_gate": False,
+    }
+
+
+def test_us_company_analysis_uses_the_same_position_free_contract() -> None:
+    base = _analysis()
+    us = replace(
+        base,
+        analysis_id="analysis-AAPL-1",
+        identity=replace(
+            base.identity, symbol="AAPL", market="US", name="Apple Inc.", corp_code=None,
+        ),
+        evidence=replace(base.evidence, symbol="AAPL", market="US"),
+    )
+
+    facts = build_company_research_facts(us)
+
+    assert facts["identity"]["market"] == "US"
+    assert facts["identity"]["symbol"] == "AAPL"
+    assert facts["authority"]["mode"] == "RESEARCH_ONLY"
+
+
+def test_large_filing_set_is_bounded_without_duplicate_inventory() -> None:
+    base = _analysis()
+    disclosures = tuple(
+        replace(
+            base.disclosures[0],
+            receipt_no=f"0001493152-26-{index:06d}",
+            title=("중요 공시 제목 " * 20) + str(index),
+            findings=tuple(
+                FilingFinding(
+                    finding_id=f"F-{index:06d}-{finding_index}",
+                    category="contract",
+                    importance="HIGH",
+                    text=("계약·유동성·희석 조건을 본문에서 확인했다. " * 30),
+                    evidence_basis="BODY",
+                )
+                for finding_index in range(4)
+            ),
+        )
+        for index in range(20)
+    )
+
+    facts = build_company_research_facts(replace(base, disclosures=disclosures))
+    encoded = json.dumps(facts, ensure_ascii=False, separators=(",", ":")).encode()
+    capsule = facts["filing_intelligence"]
+
+    assert len(encoded) <= _MAX_FACT_BYTES
+    assert "filing_inventory" not in facts
+    assert capsule["coverage"]["total_filings"] == 20
+    assert capsule["coverage"]["included_filings"] == 5
+    assert capsule["coverage"]["omitted_by_prompt_budget"] == 15
+    assert capsule["coverage"]["unusable_filings"] == 0
+    assert all(len(row["findings"]) <= 2 for row in capsule["filings"])
+
+
+def test_wide_kr_flow_history_keeps_latest_rows_window_sums_and_coverage() -> None:
+    base = _analysis()
+    assert base.investor_flow is not None and base.short_flow is not None
+    start = date(2026, 1, 1)
+    investor_rows = tuple(
+        replace(
+            base.investor_flow.rows[0],
+            date=(start + timedelta(days=index)).isoformat(),
+            foreign_net_qty=float(index + 1),
+            institution_net_qty=float((index + 1) * 2),
+        )
+        for index in range(30)
+    )
+    sale_rows = tuple(
+        replace(
+            base.short_flow.sale_rows[0],
+            date=(start + timedelta(days=index)).isoformat(),
+            short_qty=float(index + 1),
+        )
+        for index in range(100)
+    )
+    loan_rows = tuple(
+        replace(
+            base.short_flow.loan_rows[0],
+            date=(start + timedelta(days=index)).isoformat(),
+            balance_qty=float(index + 1),
+        )
+        for index in range(100)
+    )
+    analysis = replace(
+        base,
+        investor_flow=replace(base.investor_flow, rows=investor_rows),
+        short_flow=replace(base.short_flow, sale_rows=sale_rows, loan_rows=loan_rows),
+    )
+
+    facts = build_company_research_facts(analysis)
+    flows = facts["market_flows"]
+
+    assert len(json.dumps(facts, ensure_ascii=False, separators=(",", ":")).encode()) \
+        <= _MAX_FACT_BYTES
+    assert flows["investor_flow"]["rows_coverage"] == {
+        "total_rows": 30,
+        "included_rows": 3,
+        "omitted_rows": 27,
+        "selection": "most_recent_by_date",
+    }
+    assert [row["date"] for row in flows["investor_flow"]["rows"]] == [
+        "2026-01-30", "2026-01-29", "2026-01-28",
+    ]
+    assert flows["investor_flow"]["window_net_sums"]["20d"]["sums"][
+        "foreign_net_qty"
+    ] == 410.0
+    assert flows["short_flow"]["sale_rows_coverage"]["total_rows"] == 100
+    assert flows["short_flow"]["loan_rows_coverage"]["omitted_rows"] == 97
+
+
+def test_global_budget_fallback_is_audited_and_preserves_subject_company() -> None:
+    context = {
+        "company_context": {
+            "schema_version": "analysis_context.v1",
+            "symbol": "005930",
+            "peers": {
+                "symbol": "005930",
+                "available": True,
+                "sector": "전기·전자",
+                "rows": [
+                    {"symbol": "000660", "name": "SK하이닉스", "rank": 1, "is_self": False},
+                    {"symbol": "035420", "name": "NAVER", "rank": 2, "is_self": False},
+                    {"symbol": "005930", "name": "삼성전자", "rank": 3, "is_self": True},
+                ],
+            },
+            "flow": {
+                "sector": "전기·전자",
+                "theme_peers": [{"symbol": str(index), "name": "동종사" * 50}
+                                for index in range(20)],
+                "sector_candidates": [{"symbol": str(index), "name": "후보" * 50}
+                                      for index in range(20)],
+            },
+        },
+        "candidate_context": {
+            "symbol": "005930",
+            "scenario_match_set": [{"unsupported_execution_blob": "x" * 10_000}],
+        },
+        "market_context": {
+            f"regime_{index}": [{f"field_{field}": "시장" * 200 for field in range(30)}
+                                for _ in range(20)]
+            for index in range(6)
+        },
+    }
+    facts = build_company_research_facts(_analysis(), context=context)
+    projected = facts["cross_section_and_market_context"]
+    peer_rows = projected["company_context"]["peers"]["rows"]
+    serialized = json.dumps(facts, ensure_ascii=False, separators=(",", ":")).encode()
+
+    assert len(serialized) <= _MAX_FACT_BYTES
+    assert any(row.get("symbol") == "005930" for row in peer_rows)
+    assert "scenario_match_set" not in serialized.decode("utf-8")
+    assert facts["prompt_budget"]["contract"] == "company_research_prompt_budget.v1"
+    assert facts["prompt_budget"]["final_bytes"] == len(serialized)
+
+
+def test_token_budget_projection_fits_korean_heavy_optional_data_without_losing_core() -> None:
+    facts = build_company_research_facts(_analysis())
+    # UTF-8 bytes are not model tokens: this stays under the legacy 48 KB contract but Korean-heavy
+    # text cannot fit the 22,528-token request once schema and output reserve are included.
+    facts["news"] = [{"headline": "공시위험성장가치" * 1_400, "source": "test"}]
+    before_bytes = company_research_advisor._json_bytes(facts)
+    protected = {
+        key: facts[key]
+        for key in (
+            "analysis_lineage", "identity", "financial_periods", "filing_intelligence",
+            "horizon_decision_scores", "authority",
+        )
+    }
+
+    projected, _messages, _schema, receipt = (
+        company_research_advisor._fit_company_prompt_budget(
+            facts, phase="test_llm_token_budget",
+        )
+    )
+
+    assert before_bytes <= _MAX_FACT_BYTES
+    assert receipt["estimated_prompt_tokens"] <= receipt["safe_available_prompt_tokens"]
+    assert all(projected[key] == value for key, value in protected.items())
+    assert any(
+        row["phase"] == "test_llm_token_budget" and row["section"] == "news"
+        for row in projected["prompt_budget"]["compactions"]
+    )
+
+
+def test_output_contract_keeps_qualitative_profile_separate_from_horizon_scores() -> None:
+    facts = build_company_research_facts(_analysis())
+
+    advice = validate_company_research_advice(_valid_output(), facts)
+    bad = _valid_output()
+    bad["filing_read"] = ["존재하지 않는 공시 근거 [F-UNKNOWN-1]"]
+    omitted = {**_valid_output(), "filing_read": []}
+
+    assert advice is not None
+    assert advice["overall_score"] == 62.8
+    assert advice["qualitative_profile_score"] == 62.8
+    assert advice["score_authority"] == (
+        "LLM_QUALITATIVE_PROFILE_NOT_HORIZON_OR_TRADING_SCORE"
+    )
+    assert advice["horizon_decision_scores"]["aggregation_rule"] == (
+        "NO_CROSS_HORIZON_OVERALL_SCORE"
+    )
+    assert advice["cited_finding_ids"] == [_FINDING_ID]
+    assert validate_company_research_advice(bad, facts) is None
+    assert validate_company_research_advice(omitted, facts) is None
+    assert f"원문: {_FINDING_TEXT}" in advice["filing_read"][0]
+    assert "LLM 해석:" in advice["filing_read"][0]
+
+
+def test_output_contract_rejects_wrong_company_or_non_korean_headline() -> None:
+    facts = build_company_research_facts(_analysis())
+    wrong_symbol = {**_valid_output(), "headline": "[AAPL] 다른 회사를 분석했다."}
+    english = {**_valid_output(), "headline": "[005930 · 삼성전자] unrelated market news"}
+
+    assert validate_company_research_advice(wrong_symbol, facts) is None
+    assert validate_company_research_advice(english, facts) is None
+
+
+def test_output_contract_rejects_a_known_other_sector_label() -> None:
+    facts = build_company_research_facts(_analysis(), context={
+        "subject_contract": {
+            "symbol": "005930", "name": "삼성전자", "sector": "반도체",
+            "forbidden_sector_labels": ["전기·전자", "화학"],
+        },
+    })
+    wrong = _valid_output()
+    wrong["executive_summary"] = ["이 회사를 화학 섹터 종목으로 해석했다."]
+
+    assert validate_company_research_advice(wrong, facts) is None
+
+
+def test_llm_cannot_soften_a_current_deterministic_filing_block() -> None:
+    analysis = _analysis()
+    blocked = replace(
+        analysis,
+        disclosures=(replace(
+            analysis.disclosures[0],
+            deterministic_block_reasons=("material_delisting_risk",),
+        ),),
+    )
+    facts = build_company_research_facts(blocked)
+    unsafe = _valid_output()
+    safe = {**_valid_output(), "stance": "AVOID"}
+
+    assert facts["filing_intelligence"]["deterministic_gate"]["hard_block"] is True
+    assert validate_company_research_advice(unsafe, facts) is None
+    assert validate_company_research_advice(safe, facts) is not None
+
+
+def test_same_exact_analysis_reuses_cache_and_new_analysis_id_regenerates(tmp_path) -> None:
+    calls: list[str] = []
+
+    def generate(model, facts):
+        calls.append(facts["analysis_lineage"]["analysis_id"])
+        return _valid_output()
+
+    analysis = _analysis()
+    kwargs = {
+        "state_dir": tmp_path,
+        "knowledge_root": tmp_path / "knowledge",
+        "generate_fn": generate,
+    }
+    first, first_cached = generate_company_research_advice(analysis, **kwargs)
+    _second, second_cached = generate_company_research_advice(analysis, **kwargs)
+    revised = replace(analysis, analysis_id="analysis-005930-2")
+    third, third_cached = generate_company_research_advice(revised, **kwargs)
+
+    assert (first_cached, second_cached, third_cached) == (False, True, False)
+    assert calls == [analysis.analysis_id, revised.analysis_id]
+    assert first["execution_authority"] == third["execution_authority"] == "RESEARCH_ONLY"
+    assert first["eligible_for_live"] is False and first["order_calls"] == 0
+    stored = json.loads(
+        company_research_advice_path(tmp_path, "KR", "005930").read_text(encoding="utf-8")
+    )
+    assert stored["source_analysis_id"] == revised.analysis_id
+    assert stored["source_fingerprint"].startswith(PROMPT_REVISION + "|")
+
+
+def test_malformed_first_output_gets_exact_validation_feedback_on_retry(tmp_path) -> None:
+    calls: list[dict] = []
+
+    def generate(model, facts):
+        calls.append(facts)
+        if len(calls) == 1:
+            return {
+                **_valid_output(),
+                "scorecard": {**_valid_output()["scorecard"], "quality": 101},
+                "filing_read": ["공시상 위험을 확인했다 [F-INVENTED-1]"],
+            }
+        return _valid_output()
+
+    advice, cached = generate_company_research_advice(
+        _analysis(), state_dir=tmp_path, knowledge_root=tmp_path / "knowledge",
+        generate_fn=generate,
+    )
+
+    assert cached is False and advice["stance"] == "WATCH"
+    assert "이전_출력_검증_실패" not in calls[0]
+    feedback = calls[1]["이전_출력_검증_실패"]["수정할_항목"]
+    assert any("quality" in row for row in feedback)
+    assert any("F-INVENTED-1" in row for row in feedback)
+    assert len(json.dumps(calls[1], ensure_ascii=False, separators=(",", ":")).encode()) \
+        <= _MAX_FACT_BYTES
+    assert advice["generation_notes"][0].startswith("1회차 출력 검증 실패:")
+
+
+def test_ollama_call_uses_json_schema_not_syntax_only_json(monkeypatch) -> None:
+    seen = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {"content": json.dumps(_valid_output(), ensure_ascii=False)},
+                "prompt_eval_count": 5000,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(company_research_advisor.httpx, "post", fake_post)
+    raw = company_research_advisor._default_generate(
+        "qwen2.5:14b", build_company_research_facts(_analysis()),
+    )
+
+    assert seen["format"]["type"] == "object"
+    assert set(seen["format"]["required"]) >= {"stance", "scorecard", "style_views"}
+    filing_schema = seen["format"]["properties"]["filing_read"]
+    assert filing_schema["minItems"] == 1
+    assert filing_schema["items"]["properties"]["finding_id"]["enum"] == [_FINDING_ID]
+    assert seen["options"]["num_ctx"] == 20480
+    assert "$columns" in seen["messages"][1]["content"]
+    assert "headline은 반드시 정확히 [005930 · 삼성전자]" in seen["messages"][1]["content"]
+    assert _FINDING_ID in seen["messages"][1]["content"]
+    assert raw["stance"] == "WATCH"
+
+
+def test_desk_route_reads_non_candidate_analysis_without_shadow_or_holding(tmp_path) -> None:
+    state_dir = tmp_path / "state"
+    log_dir = tmp_path / "ledger"
+    observe_dir = tmp_path / "observe"
+    analysis = _analysis()
+    CompanyAnalysisStore(observe_dir).save(analysis)
+    seen = {}
+
+    def research(received, **kwargs):
+        seen["analysis"] = received
+        seen["kwargs"] = kwargs
+        return {
+            **_valid_output(),
+            "source_analysis_id": received.analysis_id,
+            "execution_authority": "RESEARCH_ONLY",
+            "fact_sheet": {"audit": True},
+        }, False
+
+    client = TestClient(create_app(
+        state_dir,
+        log_dir,
+        observe_dir=observe_dir,
+        surface_snapshot_path=tmp_path / "missing_surface.json",
+        knowledge_root=tmp_path / "knowledge",
+        company_research_fn=research,
+    ))
+
+    response = client.post("/api/stock/research", json={"symbol": "005930", "market": "KR"})
+    body = response.json()
+
+    assert response.status_code == 200 and body["ok"] is True
+    assert body["execution_authority"] == "RESEARCH_ONLY"
+    assert "fact_sheet" not in body["advice"]
+    assert seen["analysis"].analysis_id == analysis.analysis_id
+    assert seen["kwargs"]["context"]["candidate_context"] is None
+    assert seen["kwargs"]["decision_packet"]["analysis_lineage"]["analysis_id"] == (
+        analysis.analysis_id
+    )
+    assert seen["kwargs"]["force"] is False
+
+
+def test_desk_route_waits_for_exact_analysis_job_before_calling_llm(tmp_path) -> None:
+    state_dir = tmp_path / "state"
+    observe_dir = tmp_path / "observe"
+    analysis = _analysis()
+    CompanyAnalysisStore(observe_dir).save(analysis)
+    job = submit_analyze_symbol(
+        state_dir, symbol="005930", fallback_name="삼성전자", actor="desk", market="KR",
+    )
+    calls = []
+
+    def research(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("pending analysis must not reach the LLM")
+
+    client = TestClient(create_app(
+        state_dir,
+        tmp_path / "ledger",
+        observe_dir=observe_dir,
+        surface_snapshot_path=tmp_path / "missing_surface.json",
+        company_research_fn=research,
+    ))
+    response = client.post("/api/stock/research", json={
+        "symbol": "005930",
+        "market": "KR",
+        "analysis_request_id": job.request_id,
+        "expected_analysis_id": analysis.analysis_id,
+    })
+
+    assert response.status_code == 425
+    assert response.json()["error_code"] == "ANALYSIS_PENDING"
+    assert response.json()["retryable"] is True
+    assert calls == []
+
+
+def test_desk_route_requires_a_real_analysis_instead_of_synthesizing_one(tmp_path) -> None:
+    client = TestClient(create_app(
+        tmp_path / "state",
+        tmp_path / "ledger",
+        observe_dir=tmp_path / "observe",
+        surface_snapshot_path=tmp_path / "missing_surface.json",
+    ))
+
+    response = client.post("/api/stock/research", json={"symbol": "AAPL", "market": "US"})
+
+    assert response.status_code == 409
+    assert response.json()["error_code"] == "ANALYSIS_REQUIRED"
+
+
+def test_research_context_excludes_unrelated_market_news_and_earnings() -> None:
+    context = _company_research_context({
+        "us_market": {
+            "quotes": [{"symbol": "SPY", "change_pct": -1.0}],
+            "news": [{"headline": "Unrelated company headline"}],
+            "earnings": [{"symbol": "OTHER", "eps_estimate": 1.0}],
+            "econ_calendar": [{"name": "CPI"}],
+            "sectors_live": {"rows": [{"symbol": "XLB", "change_pct": 0.2}]},
+        },
+    }, "INHD", "US")
+
+    regime = context["market_context"]["us_market_regime"]
+    assert regime["quotes"][0]["symbol"] == "SPY"
+    assert "sectors_live" not in regime
+    assert "news" not in regime and "earnings" not in regime and "econ_calendar" not in regime
+
+
+def test_research_context_pins_subject_identity_price_and_removes_other_kr_sectors() -> None:
+    context = _company_research_context({
+        "data_status": "live",
+        "company_analysis": {"items": [{
+            "symbol": "439090", "market": "KR",
+            "full": {
+                "identity": {
+                    "symbol": "439090", "name": "마녀공장", "market": "KR",
+                    "sector": "화학", "industry": "화장품",
+                },
+                "market_snapshot": {"price": 19600, "price_as_of": "2026-08-12T06:30:00+00:00"},
+            },
+        }]},
+        "sector_rs": {"sectors": [
+            {"sector": "전기·전자", "rs": 99}, {"sector": "화학", "rs": 55},
+        ]},
+        "kr_night_live": {"tokenized": {"rows": [{"name": "삼성전자"}]}, "usdkrw": 1400},
+    }, "439090", "KR")
+
+    assert {
+        key: context["subject_contract"][key]
+        for key in ("symbol", "name", "market", "sector", "industry")
+    } == {
+        "symbol": "439090", "name": "마녀공장", "market": "KR",
+        "sector": "화학", "industry": "화장품",
+    }
+    assert context["subject_contract"]["forbidden_sector_labels"] == ["전기·전자"]
+    assert context["market_context"]["sector_rs"]["sectors"] == [
+        {"sector": "화학", "rs": 55},
+    ]
+    assert "tokenized" not in context["market_context"]["kr_night_live"]
+
+
+def test_desk_ui_auto_generates_research_only_after_exact_analysis_arrives() -> None:
+    html = (
+        Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+    ).read_text(encoding="utf-8")
+
+    assert "보유·Shadow 불필요 · RESEARCH_ONLY" in html
+    assert "requestCompanyResearch(code, false)" in html
+    assert "latest.analysis_id===job.analysis_id" in html
+    assert "LLM_RESEARCH_ONLY_NOT_TRADING_SCORE" not in html  # server owns the authority token

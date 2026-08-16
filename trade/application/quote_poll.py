@@ -24,9 +24,10 @@ owner 2026-08-05: *"종목들 현재시세·어제 장마감 대비 몇퍼 움�
 ``session_change_pct`` 를 따로 싣는다. 장중 REGULAR 의 ``change_pct`` 와 같은 분모지만, 화면이
 "정규장 종가 대비" 라고 말할 수 있게 필드를 명시한다. 기준가가 없으면 분모·% 를 비운다(날조 0).
 
-**장외**: 세션 밖에서는 기본 폴을 돌리지 않는다(콜 0). 단 "보는 중" 종목은 고빈도로 갱신해
-프리·NXT 가 비지 않게 한다. NXT 활동이 확인되면 ``session="NXT"`` + 전일 종가 대비, 없으면
-``session="OFF_HOURS"`` 정적 종가로 말한다.
+**장외**: 시장별 지원 세션 밖에서는 그 시장의 기본 폴을 돌리지 않는다(콜 0). 미장은 DAY·PRE·
+REGULAR·AFTER, 국장은 표시 전용으로 NXT(08:00~08:50·15:40~20:00)까지 지원한다. 이는 주문/manage
+게이트와 독립이다. NXT 체결이 확인되지 않으면 ``NXT_REFERENCE``, 20시 뒤 같은 거래일의 마지막
+검증 NXT 가격은 ``NXT_CLOSE``로 보존해 정규장 종가가 새 현재가처럼 덮어쓰지 못하게 한다.
 
 🔴 주문 경계: 이 모듈은 시세 TR 만 호출한다. 주문·잔고 클라이언트를 만들지 않고, 러너·kill·env 를
 건드리지 않는다.
@@ -35,8 +36,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Container, Iterable, Sequence
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
 from datetime import time as dt_time
 from pathlib import Path
 from typing import Any
@@ -87,8 +88,10 @@ _SIGN_DOWN = frozenset({"4", "5"})
 # 우선순위(상한 초과 시 남기는 순서) — 돈이 걸린 것부터.
 _PRIORITY = {"HOLDING": 0, "TARGET": 1, "WATCHLIST": 2}
 _KR_TZ = ZoneInfo("Asia/Seoul")
-_NXT_OPEN, _NXT_CLOSE = dt_time(8, 0), dt_time(20, 0)
+_NXT_OPEN, _NXT_PRE_CLOSE, _NXT_CLOSE = dt_time(8, 0), dt_time(8, 50), dt_time(20, 0)
+_KR_REGULAR_OPEN, _KR_REGULAR_MANAGE_CLOSE = dt_time(9, 0), dt_time(15, 40)
 _US_CALENDAR = UsTradingCalendar()
+_US_DAY_OPEN_KST, _US_DAY_CLOSE_KST = dt_time(10, 0), dt_time(16, 0)
 
 
 @dataclass(frozen=True)
@@ -118,8 +121,14 @@ class Quote:
     source: str                   # 어떤 TR 에서 왔는지(진위 추적)
     consistency_flag: str | None = None  # 응답 %와 기준가 계산이 어긋날 때만
     session_prices: dict[str, float] = field(default_factory=dict)
+    # A price ladder without observation dates silently joins yesterday's NXT with today's KRX.
+    # Keep one receipt per session so a transition/restart can retain only same-trading-day facts.
+    session_observed_at: dict[str, str] = field(default_factory=dict)
     regular_close: float | None = None
     session_change_pct: float | None = None
+    status: str = "LIVE"
+    expected_session: str | None = None
+    provider_asof: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -129,9 +138,41 @@ class Quote:
             "asof_utc": self.asof_utc, "session": self.session, "source": self.source,
             "consistency_flag": self.consistency_flag,
             "session_prices": dict(self.session_prices),
+            "session_observed_at": dict(self.session_observed_at),
             "regular_close": self.regular_close,
             "session_change_pct": self.session_change_pct,
+            "status": self.status,
+            "expected_session": self.expected_session,
+            "provider_asof": self.provider_asof,
         }
+
+
+@dataclass(frozen=True)
+class QuoteFailure:
+    symbol: str
+    market: str
+    code: str
+    detail: str
+    expected_session: str
+    asof_utc: str
+    source: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "symbol": self.symbol,
+            "market": self.market,
+            "code": self.code,
+            "detail": self.detail,
+            "expected_session": self.expected_session,
+            "asof_utc": self.asof_utc,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True)
+class QuoteFetchOutcome:
+    quote: Quote | None
+    failure: QuoteFailure | None = None
 
 
 def is_us_regular_session(now: datetime | None = None) -> bool:
@@ -148,6 +189,52 @@ def is_us_regular_session(now: datetime | None = None) -> bool:
         is_trading_day=trading_day,
         early_close=_US_CALENDAR.is_early_close_day(et_now.date()),
     ) is UsSessionPhase.REGULAR
+
+
+def expected_us_display_session(
+    now: datetime, calendar: UsTradingCalendar = _US_CALENDAR,
+) -> str:
+    """Return the only US session that may be labelled current at ``now``.
+
+    KIS daytime trading is a distinct 10:00-16:00 KST venue. PRE/REGULAR/AFTER/CLOSED
+    come from the shared ET calendar, including holidays and early closes.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must include timezone")
+    kst = now.astimezone(_KR_TZ)
+    if (
+        _US_DAY_OPEN_KST <= kst.time().replace(tzinfo=None) < _US_DAY_CLOSE_KST
+        and calendar.is_trading_day(kst.date())
+    ):
+        return "DAY"
+    et_now = now.astimezone(ET)
+    return us_session_phase(
+        now,
+        is_trading_day=calendar.is_trading_day(et_now.date()),
+        early_close=calendar.is_early_close_day(et_now.date()),
+    ).name
+
+
+def expected_kr_display_session(now: datetime) -> str:
+    """Display quote phase for KR, independent from the 09:00-15:40 order gate.
+
+    NXT PRE is observable 08:00-08:50 and AFTER 15:40-20:00.  During the shared main
+    market window, the unified REGULAR quote remains the display authority.
+    This function must never be reused as an order/manage authorization predicate.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must include timezone")
+    local = now.astimezone(_KR_TZ)
+    if local.weekday() >= 5:
+        return "CLOSED"
+    clock = local.time().replace(tzinfo=None)
+    if _NXT_OPEN <= clock < _NXT_PRE_CLOSE:
+        return "NXT"
+    if _KR_REGULAR_OPEN <= clock < _KR_REGULAR_MANAGE_CLOSE:
+        return "REGULAR"
+    if _KR_REGULAR_MANAGE_CLOSE <= clock < _NXT_CLOSE:
+        return "NXT"
+    return "CLOSED"
 
 
 def _number(raw: Any) -> float | None:
@@ -187,20 +274,31 @@ def parse_kr_quote(symbol: str, output: dict[str, Any], *, session: str, now_iso
     change_pct = _signed(_number(output.get("prdy_ctrt")), sign)
     prev_close = _number(output.get("stck_sdpr"))
     flag = _consistency_flag(price, prev_close, change_pct)
-    actual_session = session
-    if session == "OFF_HOURS":
+    requested_session = str(session or "CLOSED").upper()
+    actual_session = requested_session
+    traded = (_number(output.get("acml_vol")) or 0) > 0
+    opened = (_number(output.get("stck_oprc")) or 0) > 0
+    # Backwards-compatible OFF_HOURS probing still verifies actual NXT activity.  New callers pass
+    # the explicit display phase.  In an NXT window with no NXT print, the unified board value is a
+    # reference close, never a live NXT price.
+    if requested_session == "OFF_HOURS":
         try:
             local = datetime.fromisoformat(now_iso).astimezone(_KR_TZ)
         except ValueError:
             local = None
-        traded = (_number(output.get("acml_vol")) or 0) > 0
-        opened = (_number(output.get("stck_oprc")) or 0) > 0
         if (
             local is not None and local.weekday() < 5
-            and _NXT_OPEN <= local.time().replace(tzinfo=None) < _NXT_CLOSE
+            and (
+                _NXT_OPEN <= local.time().replace(tzinfo=None) < _NXT_PRE_CLOSE
+                or _KR_REGULAR_MANAGE_CLOSE <= local.time().replace(tzinfo=None) < _NXT_CLOSE
+            )
             and traded and opened
         ):
             actual_session = "NXT"
+    elif requested_session == "NXT" and not (traded and opened):
+        actual_session = "NXT_REFERENCE"
+    elif requested_session == "CLOSED":
+        actual_session = "CLOSED"
     price_key = "REGULAR" if actual_session == "REGULAR" else (
         "NXT" if actual_session == "NXT" else "CLOSE"
     )
@@ -223,13 +321,20 @@ def parse_kr_quote(symbol: str, output: dict[str, Any], *, session: str, now_iso
         # OFF_HOURS: 정적 종가. 세션 등락은 없다.
         regular_close = price
         session_change_pct = None
+    status = (
+        "LIVE" if actual_session in {"REGULAR", "NXT"}
+        else ("CLOSE" if actual_session == "CLOSED" else "REFERENCE")
+    )
     return Quote(
         symbol=symbol, market="KR", price=price, prev_close=prev_close, change=change,
         change_pct=change_pct, currency="KRW", asof_utc=now_iso, session=actual_session,
         source="kis_inquire_price_unified_krx_nxt", consistency_flag=flag,
         session_prices={price_key: price},
+        session_observed_at={price_key: now_iso},
         regular_close=regular_close,
         session_change_pct=session_change_pct,
+        status=status,
+        expected_session=requested_session,
     )
 
 
@@ -251,13 +356,15 @@ def _consistency_flag(
     )
 
 
-def fetch_kr_quote(client: Any, symbol: str, *, session: str, now_iso: str) -> Quote | None:
+def fetch_kr_quote(
+    client: Any, symbol: str, *, session: str, now_iso: str, market_div: str = _KR_MARKET_DIV,
+) -> Quote | None:
     """국내 1종목 현재가(계정없는 quote 클라이언트). 실패는 None(로그) — 폴 전체를 죽이지 않는다."""
     try:
         payload = client.query(
             tr_id=client.config.tr_ids.price,
             path=_KR_PRICE_PATH,
-            params={"FID_COND_MRKT_DIV_CODE": _KR_MARKET_DIV, "FID_INPUT_ISCD": symbol},
+            params={"FID_COND_MRKT_DIV_CODE": market_div, "FID_INPUT_ISCD": symbol},
         )
     except Exception as exc:
         logger.info("quote poll KR %s failed: %r", symbol, exc)
@@ -265,31 +372,208 @@ def fetch_kr_quote(client: Any, symbol: str, *, session: str, now_iso: str) -> Q
     output = payload.get("output") if isinstance(payload, dict) else None
     if not isinstance(output, dict):
         return None
-    return parse_kr_quote(symbol, output, session=session, now_iso=now_iso)
+    quote = parse_kr_quote(symbol, output, session=session, now_iso=now_iso)
+    if quote is None or market_div == _KR_MARKET_DIV:
+        return quote
+    return replace(
+        quote,
+        source=(
+            "kis_inquire_price_nxt" if market_div == "NX"
+            else "kis_inquire_price_krx_regular"
+        ),
+    )
 
 
-def fetch_us_quote_row(
+def _has_kr_session_receipt(row: object, key: str, expected_date: date) -> bool:
+    if not isinstance(row, dict):
+        return False
+    receipts = row.get("session_observed_at")
+    prices = row.get("session_prices")
+    return (
+        isinstance(receipts, dict) and isinstance(prices, dict)
+        and _number(prices.get(key)) is not None
+        and _kst_date(receipts.get(key)) == expected_date
+    )
+
+
+def _kst_date(raw: object) -> date | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    return stamp.astimezone(_KR_TZ).date()
+
+
+def _previous_weekday(value: date) -> date:
+    result = value - timedelta(days=1)
+    while result.weekday() >= 5:
+        result -= timedelta(days=1)
+    return result
+
+
+def _latest_completed_kr_date(moment: datetime) -> date:
+    """Latest date whose NXT window is complete under the display-session convention."""
+    local = moment.astimezone(_KR_TZ)
+    if local.weekday() >= 5:
+        result = local.date()
+        while result.weekday() >= 5:
+            result -= timedelta(days=1)
+        return result
+    clock = local.time().replace(tzinfo=None)
+    if _NXT_PRE_CLOSE <= clock < _KR_REGULAR_OPEN or clock >= _NXT_CLOSE:
+        return local.date()
+    return _previous_weekday(local.date())
+
+
+def _project_verified_kr_nxt_close(
+    row: dict[str, Any], *, moment: datetime, expected_session: str,
+) -> dict[str, Any]:
+    """Turn the last verified NXT tick into a close receipt even when no 20:00 poll ran.
+
+    Base holdings stop polling when the display session closes.  Therefore a 19:59 row can remain
+    labelled ``LIVE/NXT`` forever unless the user happens to keep that symbol active.  Poll time is
+    not required to close a receipt: its venue observation timestamp proves which trading date the
+    NXT value belongs to.
+    """
+    if expected_session != "CLOSED" or str(row.get("session") or "").upper() != "NXT":
+        return row
+    completed_date = _latest_completed_kr_date(moment)
+    prices = row.get("session_prices")
+    receipts = row.get("session_observed_at")
+    if not isinstance(prices, dict) or not isinstance(receipts, dict):
+        return row
+    nxt_price = _number(prices.get("NXT"))
+    observed = receipts.get("NXT")
+    if nxt_price is None or nxt_price <= 0 or _kst_date(observed) != completed_date:
+        return row
+    result = dict(row)
+    regular = _number(prices.get("REGULAR"))
+    result.update({
+        "price": nxt_price,
+        "asof_utc": str(observed),
+        "session": "NXT_CLOSE",
+        "status": "CLOSE",
+        "expected_session": "CLOSED",
+        "regular_close": regular,
+        "session_change_pct": (
+            (nxt_price / regular - 1.0) * 100.0
+            if regular is not None and regular > 0 else None
+        ),
+    })
+    return result
+
+
+def _merge_kr_session_history(
+    row: dict[str, Any], prior: dict[str, Any] | None, *, moment: datetime,
+) -> dict[str, Any]:
+    """Join only date-addressable KR session prices and preserve the completed NXT close.
+
+    KIS unified ``inquire-price`` can revert to a static regular close after NXT.  Poll time is not
+    trade time, so blindly replacing the prior row made the Desk report that static close as a new
+    live price.  This projection retains a verified NXT print only when its receipt belongs to the
+    relevant trading date; old undated cache rows are deliberately not carried.
+    """
+    result = dict(row)
+    if not isinstance(prior, dict):
+        return result
+    prior_prices = prior.get("session_prices")
+    prior_receipts = prior.get("session_observed_at")
+    if not isinstance(prior_prices, dict) or not isinstance(prior_receipts, dict):
+        return result
+
+    local_date = moment.astimezone(_KR_TZ).date()
+    expected = str(result.get("expected_session") or result.get("session") or "").upper()
+    current_prices = dict(result.get("session_prices") or {})
+    current_receipts = dict(result.get("session_observed_at") or {})
+
+    def carry(key: str, expected_date: date) -> bool:
+        value = _number(prior_prices.get(key))
+        observed = prior_receipts.get(key)
+        if value is None or value <= 0 or _kst_date(observed) != expected_date:
+            return False
+        current_prices[key] = value
+        current_receipts[key] = str(observed)
+        return True
+
+    if expected == "NXT":
+        if carry("REGULAR", local_date):
+            result["regular_close"] = current_prices["REGULAR"]
+            if str(result.get("session") or "").upper() == "NXT":
+                result["session_change_pct"] = (
+                    float(result["price"]) / current_prices["REGULAR"] - 1.0
+                ) * 100.0
+    elif expected == "CLOSED":
+        completed_date = _latest_completed_kr_date(moment)
+        carried_nxt = carry("NXT", completed_date)
+        carry("REGULAR", completed_date)
+        if carried_nxt:
+            result.update({
+                "price": current_prices["NXT"],
+                "asof_utc": current_receipts["NXT"],
+                "session": "NXT_CLOSE",
+                "status": "CLOSE",
+            })
+            regular = _number(current_prices.get("REGULAR"))
+            result["regular_close"] = regular
+            result["session_change_pct"] = (
+                (current_prices["NXT"] / regular - 1.0) * 100.0
+                if regular is not None and regular > 0 else None
+            )
+        else:
+            result["session"] = "CLOSED"
+            result["status"] = "CLOSE"
+
+    result["session_prices"] = current_prices
+    result["session_observed_at"] = current_receipts
+    return result
+
+
+def fetch_us_quote_outcome(
     fetch_fn: Callable[[str], Any] | None, symbol: str, *, session: str, now_iso: str,
     prior: dict[str, Any] | None = None,
-) -> Quote | None:
+) -> QuoteFetchOutcome:
     """미장 1종목 — ``us_trade`` 의 기존 ``fetch_us_quote``(HHDFS00000300) 산출을 그대로 옮긴다.
 
     필드(``last``·``base``·``diff``·``rate``)는 그 모듈이 이미 실측·파싱한 것이라 여기서 다시
     해석하지 않는다(사본 금지). ``fetch_fn`` 미주입 = 미장 폴 비활성.
     """
     if fetch_fn is None:
-        return None
+        return QuoteFetchOutcome(None, QuoteFailure(
+            symbol, "US", "PROVIDER_DISABLED", "미장 시세 provider가 기동되지 않았습니다.",
+            session, now_iso, "quote_poll",
+        ))
     try:
         quote = fetch_fn(symbol)
     except Exception as exc:
         logger.info("quote poll US %s failed: %r", symbol, exc)
-        return None
+        return QuoteFetchOutcome(None, QuoteFailure(
+            symbol, "US", "PROVIDER_ERROR", f"시세 provider 오류({type(exc).__name__})",
+            session, now_iso, "kis_overseas_quote",
+        ))
     if quote is None:
-        return None
+        return QuoteFetchOutcome(None, QuoteFailure(
+            symbol, "US", "NO_TRADE_THIS_SESSION",
+            "현재 세션에서 검증 가능한 체결 또는 기준 가격을 받지 못했습니다.",
+            session, now_iso, "kis_overseas_quote",
+        ))
     last = _number(getattr(quote, "last", None))
     if last is None or last <= 0:
-        return None
+        failure_code = str(getattr(quote, "failure_code", "") or "INVALID_QUOTE").upper()
+        failure_reason = str(
+            getattr(quote, "failure_reason", "") or "provider 현재가가 없거나 0 이하입니다."
+        )
+        return QuoteFetchOutcome(None, QuoteFailure(
+            symbol, "US", failure_code, failure_reason,
+            str(getattr(quote, "expected_session", None) or session), now_iso,
+            str(getattr(quote, "source", None) or "kis_overseas_quote"),
+        ))
     actual_session = str(getattr(quote, "session", None) or session).upper()
+    expected_session = str(getattr(quote, "expected_session", None) or session).upper()
+    status = str(getattr(quote, "status", None) or "LIVE").upper()
     change = _number(getattr(quote, "diff", None))
     base = _number(getattr(quote, "base", None))
     if (base is None or base <= 0) and change is not None:
@@ -313,16 +597,40 @@ def fetch_us_quote_row(
     # 재사용하지 않는다. 정규장만 공식 전일 대비 값을 그대로 보존한다.
     if actual_session in {"DAY", "PRE", "AFTER"} and regular_close is not None:
         session_change_pct = (last / regular_close - 1.0) * 100.0
-    return Quote(
+    row = Quote(
         symbol=symbol, market="US", price=last, prev_close=base,
         change=change,
         change_pct=_number(getattr(quote, "rate", None)),
         currency="USD", asof_utc=now_iso, session=actual_session,
-        source=("kis_overseas_day_minute" if actual_session == "DAY"
-                else "kis_overseas_session_trade"),
+        source=str(getattr(quote, "source", None) or (
+            "kis_overseas_day_minute" if actual_session == "DAY"
+            else "kis_overseas_session_trade"
+        )),
         session_prices=prices, regular_close=regular_close,
         session_change_pct=session_change_pct,
+        status=status, expected_session=expected_session,
+        provider_asof=(str(getattr(quote, "provider_asof", "") or "") or None),
     )
+    failure_code = str(getattr(quote, "failure_code", "") or "").upper()
+    failure_reason = str(getattr(quote, "failure_reason", "") or "").strip()
+    failure = None
+    if status != "LIVE" or failure_code:
+        failure = QuoteFailure(
+            symbol, "US", failure_code or status,
+            failure_reason or "현재 세션 체결 대신 명시된 기준 가격을 표시합니다.",
+            expected_session, now_iso, row.source,
+        )
+    return QuoteFetchOutcome(row, failure)
+
+
+def fetch_us_quote_row(
+    fetch_fn: Callable[[str], Any] | None, symbol: str, *, session: str, now_iso: str,
+    prior: dict[str, Any] | None = None,
+) -> Quote | None:
+    """Backward-compatible quote-only projection."""
+    return fetch_us_quote_outcome(
+        fetch_fn, symbol, session=session, now_iso=now_iso, prior=prior,
+    ).quote
 
 
 # ── "보는 중" 마커 ───────────────────────────────────────────────────────────
@@ -413,6 +721,9 @@ def collect_targets(
     holdings: Iterable[str] = (),
     targets: Iterable[str] = (),
     watchlist: Iterable[str] = (),
+    us_holdings: Iterable[str] = (),
+    us_targets: Iterable[str] = (),
+    us_watchlist: Iterable[str] = (),
     active: Sequence[QuoteTarget] = (),
     limit: int = MAX_TARGETS,
 ) -> tuple[list[QuoteTarget], list[str]]:
@@ -422,12 +733,20 @@ def collect_targets(
     "보는 중" 종목은 별도 고빈도 폴이라 여기 상한을 소비하지 않는다.
     """
     ordered: dict[tuple[str, str], QuoteTarget] = {}
-    for source, symbols in (("HOLDING", holdings), ("TARGET", targets), ("WATCHLIST", watchlist)):
+    market_sources = (
+        ("KR", "HOLDING", holdings),
+        ("KR", "TARGET", targets),
+        ("KR", "WATCHLIST", watchlist),
+        ("US", "HOLDING", us_holdings),
+        ("US", "TARGET", us_targets),
+        ("US", "WATCHLIST", us_watchlist),
+    )
+    for market, source, symbols in market_sources:
         for raw in symbols:
             code = str(raw or "").strip().upper()
             if not code:
                 continue
-            item = QuoteTarget(code, "KR", source)
+            item = QuoteTarget(code, market, source)
             current = ordered.get(item.key)
             if current is None or _PRIORITY[source] < _PRIORITY.get(current.source, 9):
                 ordered[item.key] = item
@@ -466,6 +785,9 @@ def poll_once(
     holdings: Iterable[str] = (),
     targets: Iterable[str] = (),
     watchlist: Iterable[str] = (),
+    us_holdings: Iterable[str] = (),
+    us_targets: Iterable[str] = (),
+    us_watchlist: Iterable[str] = (),
     include_base: bool = True,
     known_symbols: Container[str] | None = None,
     now: datetime | None = None,
@@ -480,49 +802,151 @@ def poll_once(
     moment = now or utc_now()
     now_iso = moment.isoformat()
     kr_open = is_kr_manage_session(moment)
+    kr_phase = expected_kr_display_session(moment)
+    kr_quote_active = kr_phase in {"REGULAR", "NXT"}
     us_open = is_us_regular_session(moment)
+    us_expected_session = expected_us_display_session(moment)
+    us_quote_active = us_expected_session in {"DAY", "PRE", "REGULAR", "AFTER"}
     active = load_active_watches(state_dir, now=moment, known_symbols=known_symbols)
+
+    # ``Iterable`` 계약에는 generator도 포함된다. 세션별 필터 판정에서 한 번 소비한 뒤 실제 폴 대상이
+    # 사라지지 않도록 1회 물질화한다.
+    holdings = tuple(holdings)
+    targets = tuple(targets)
+    watchlist = tuple(watchlist)
+    us_holdings = tuple(us_holdings)
+    us_targets = tuple(us_targets)
+    us_watchlist = tuple(us_watchlist)
 
     selected: list[QuoteTarget] = list(active)
     reasons: list[str] = []
-    if include_base and (kr_open or us_open):
+    kr_base_requested = any((holdings, targets, watchlist))
+    us_base_requested = any((us_holdings, us_targets, us_watchlist))
+    if include_base and (kr_quote_active or us_quote_active):
         base_targets, base_reasons = collect_targets(
-            holdings=holdings, targets=targets, watchlist=watchlist, active=active,
+            holdings=holdings if kr_quote_active else (),
+            targets=targets if kr_quote_active else (),
+            watchlist=watchlist if kr_quote_active else (),
+            us_holdings=us_holdings if us_quote_active else (),
+            us_targets=us_targets if us_quote_active else (),
+            us_watchlist=us_watchlist if us_quote_active else (),
+            active=active,
         )
         selected.extend(base_targets)
         reasons.extend(base_reasons)
-    elif include_base:
-        reasons.append("장외 시간이라 기본 폴을 돌리지 않았습니다(활성 조회 종목만 갱신).")
+    if include_base and kr_base_requested and not kr_quote_active:
+        reasons.append("KR 장외(지원 세션 밖)라 KR 기본 폴을 돌리지 않았습니다.")
+    if include_base and us_base_requested and not us_quote_active:
+        reasons.append(
+            f"US 지원 세션 밖({us_expected_session})이라 US 기본 폴을 돌리지 않았습니다."
+        )
+    if include_base and not selected and not reasons:
+        reasons.append("지원 세션의 기본 폴 대상이 없습니다(활성 조회 종목만 갱신).")
 
     existing = read_quotes(state_dir)
     quotes: dict[str, dict[str, Any]] = dict(existing.get("quotes") or {})
+    failures: dict[str, dict[str, Any]] = dict(existing.get("failures") or {})
     fetched = 0
     for item in selected:
-        session = "REGULAR" if (item.market == "KR" and kr_open) or (
-            item.market == "US" and us_open
-        ) else "OFF_HOURS"
+        session = (
+            us_expected_session
+            if item.market == "US"
+            else kr_phase
+        )
         if throttle_fn is not None:
             throttle_fn()
-        quote = (
-            fetch_kr_quote(kr_client, item.symbol, session=session, now_iso=now_iso)
-            if item.market == "KR" and kr_client is not None
-            else fetch_us_quote_row(
+        failure: QuoteFailure | None = None
+        prior_row = quotes.get(f"{item.market}_{item.symbol}")
+        regular_seed: dict[str, Any] | None = None
+        if item.market == "KR":
+            if kr_client is None:
+                quote = None
+                failure = QuoteFailure(
+                    item.symbol, "KR", "PROVIDER_DISABLED",
+                    "국내 시세 provider가 기동되지 않았습니다.",
+                    session, now_iso, "kis_inquire_price_unified_krx_nxt",
+                )
+            else:
+                local = moment.astimezone(_KR_TZ)
+                post_regular_nxt = (
+                    session == "NXT"
+                    and local.time().replace(tzinfo=None) >= _KR_REGULAR_MANAGE_CLOSE
+                )
+                if post_regular_nxt and not _has_kr_session_receipt(
+                    prior_row, "REGULAR", local.date(),
+                ):
+                    regular = fetch_kr_quote(
+                        kr_client, item.symbol, session="REGULAR", now_iso=now_iso,
+                        market_div="J",
+                    )
+                    if regular is not None:
+                        regular_seed = _merge_kr_session_history(
+                            regular.to_dict(), prior_row, moment=moment,
+                        )
+                    if throttle_fn is not None:
+                        throttle_fn()
+                quote = fetch_kr_quote(
+                    kr_client, item.symbol, session=session, now_iso=now_iso,
+                    market_div=("NX" if session == "NXT" else _KR_MARKET_DIV),
+                )
+                if quote is None:
+                    failure = QuoteFailure(
+                        item.symbol, "KR", "NO_USABLE_QUOTE",
+                        "KIS 통합시세에서 검증 가능한 가격을 받지 못했습니다.",
+                        session, now_iso, "kis_inquire_price_unified_krx_nxt",
+                    )
+        else:
+            outcome = fetch_us_quote_outcome(
                 us_fetch_fn, item.symbol, session=session, now_iso=now_iso,
                 prior=quotes.get(f"{item.market}_{item.symbol}"),
             )
-        )
+            quote, failure = outcome.quote, outcome.failure
+        key = f"{item.market}_{item.symbol}"
+        if failure is not None:
+            failures[key] = failure.to_dict()
+        else:
+            failures.pop(key, None)
+        if quote is None and regular_seed is not None and session == "NXT":
+            # NXT-unlisted/illiquid symbols still have a valid completed KRX close.  Surface it as
+            # an explicit reference (never LIVE) with the NXT failure receipt beside it.
+            reference = {
+                **regular_seed,
+                "price": regular_seed.get("session_prices", {}).get(
+                    "REGULAR", regular_seed.get("price"),
+                ),
+                "session": "NXT_REFERENCE",
+                "status": "REFERENCE",
+                "expected_session": "NXT",
+                "session_change_pct": None,
+                "source": "kis_inquire_price_krx_regular",
+                "poll_source": item.source,
+            }
+            quotes[key] = reference
+            fetched += 1
+            continue
         if quote is None:
             continue
         row = quote.to_dict()
+        if item.market == "KR":
+            row = _merge_kr_session_history(
+                row, regular_seed or prior_row, moment=moment,
+            )
         row["poll_source"] = item.source
-        quotes[f"{item.market}_{item.symbol}"] = row
+        quotes[key] = row
         fetched += 1
 
     write_json(quote_poll_path(state_dir), {
         "schema_version": QUOTE_POLL_SCHEMA_VERSION,
         "generated_at_utc": now_iso,
         "producer": "stock_analysis_worker.quote_poll",
-        "session": {"kr_open": kr_open, "us_open": us_open},
+        "session": {
+            "kr_open": kr_open,
+            "kr_phase": kr_phase,
+            "kr_quote_active": kr_quote_active,
+            "us_open": us_open,
+            "us_phase": us_expected_session,
+            "us_quote_active": us_quote_active,
+        },
         "poll": {
             "attempted": len(selected), "fetched": fetched, "active_view": len(active),
             "base_interval_sec": BASE_INTERVAL_SEC, "active_interval_sec": ACTIVE_INTERVAL_SEC,
@@ -530,10 +954,11 @@ def poll_once(
             "skipped_reasons": reasons,
         },
         "quotes": quotes,
+        "failures": failures,
     })
     return QuotePollResult(
         fetched=fetched, attempted=len(selected), active=len(active),
-        skipped_reasons=tuple(reasons), kr_session=kr_open, us_session=us_open,
+        skipped_reasons=tuple(reasons), kr_session=kr_quote_active, us_session=us_quote_active,
     )
 
 
@@ -568,6 +993,15 @@ def quotes_snapshot(
     for key, row in (document.get("quotes") or {}).items():
         if not isinstance(row, dict):
             continue
+        market = str(row.get("market") or "").upper()
+        expected_now = (
+            expected_kr_display_session(moment)
+            if market == "KR" else expected_us_display_session(moment)
+        )
+        if market == "KR":
+            row = _project_verified_kr_nxt_close(
+                dict(row), moment=moment, expected_session=expected_now,
+            )
         asof = str(row.get("asof_utc") or "")
         age: float | None = None
         try:
@@ -580,14 +1014,33 @@ def quotes_snapshot(
         interval = (
             ACTIVE_INTERVAL_SEC if row.get("poll_source") == "ACTIVE_VIEW" else BASE_INTERVAL_SEC
         )
+        session = str(row.get("session") or "").upper()
+        status = str(row.get("status") or "UNKNOWN").upper()
+        closed_session = session in {
+            "CLOSED", "CLOSED_REFERENCE", "OFF_HOURS", "NXT_CLOSE",
+        }
+        if age is None:
+            stale = True
+        elif expected_now == "CLOSED" and closed_session and status in {
+            "CLOSE", "REFERENCE", "LIVE",
+        }:
+            # A close is not a live tick, but it is the correct latest decision reference through
+            # nights/weekends.  It expires after four days rather than every 21/180 seconds.
+            stale = age > 4 * 24 * 60 * 60
+        elif status != "LIVE":
+            stale = True
+        else:
+            stale = age > interval * STALE_MULTIPLIER or session != expected_now
         rows[key] = {
             **row,
             "age_sec": None if age is None else round(age, 1),
-            "stale": True if age is None else age > interval * STALE_MULTIPLIER,
+            "stale": stale,
+            "display_expected_session": expected_now,
             **_validity(row),
         }
     return {
         "quotes": rows,
+        "failures": document.get("failures") or {},
         "session": document.get("session") or {},
         "poll": document.get("poll") or {},
         "generated_at_utc": document.get("generated_at_utc"),
@@ -638,17 +1091,27 @@ def _validity(row: dict[str, Any]) -> dict[str, Any]:
     change_pct = row.get("change_pct")
     if not isinstance(price, (int, float)) or isinstance(price, bool):
         return {"valid": False, "invalid_reason": "현재가가 숫자가 아닙니다"}
-    if not (MIN_PRICE <= float(price) <= MAX_PRICE):
+    market = str(row.get("market") or "KR").upper()
+    if float(price) <= 0 or (market != "US" and not (MIN_PRICE <= float(price) <= MAX_PRICE)):
         return {"valid": False,
                 "invalid_reason": f"현재가 {price:g} 가 정상 대역을 벗어났습니다"}
     if (isinstance(change_pct, (int, float)) and not isinstance(change_pct, bool)
             and abs(float(change_pct)) > MAX_ABS_CHANGE_PCT):
+        if market == "US":
+            return {
+                "valid": True,
+                "invalid_reason": None,
+                "warning_reason": (
+                    f"전일 대비 {change_pct:+.2f}% — 미장 급등락·기업행사 가능성을 "
+                    "공시와 기준가로 재확인해야 합니다"
+                ),
+            }
         return {"valid": False,
                 "invalid_reason": (
-                    f"전일 대비 {change_pct:+.2f}% 가 일일 변동 한도(±30%)를 크게 벗어났습니다 "
+                    f"전일 대비 {change_pct:+.2f}% 가 KRX 일일 변동 한도(±30%)를 크게 벗어났습니다 "
                     "— 기준가·파싱 오류 의심이라 후보에서 제외합니다"
                 )}
-    return {"valid": True, "invalid_reason": None}
+    return {"valid": True, "invalid_reason": None, "warning_reason": None}
 
 
 def next_due(last_run: float | None, interval_sec: float, *, monotonic: float) -> bool:
@@ -673,10 +1136,14 @@ __all__ = [
     "STALE_MULTIPLIER",
     "WATCH_TTL_SEC",
     "Quote",
+    "QuoteFailure",
+    "QuoteFetchOutcome",
     "QuotePollResult",
     "QuoteTarget",
     "collect_targets",
+    "expected_us_display_session",
     "fetch_kr_quote",
+    "fetch_us_quote_outcome",
     "fetch_us_quote_row",
     "is_us_regular_session",
     "load_active_watches",

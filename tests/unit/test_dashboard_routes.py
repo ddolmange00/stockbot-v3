@@ -126,18 +126,17 @@ class TestOffline:
         cand = snap["candidates"]
         assert cand["count"] == 0 and cand["error"] is None and cand["blank_reason"]
 
-    def test_index_renders_offline(self, client):
+    def test_root_serves_desk_shell_offline(self, client):
+        """index.html 은퇴(2026-08-16) — `/` 와 `/desk` 는 같은 데스크 셸을 서빙한다."""
         r = client.get("/")
         assert r.status_code == 200
-        assert "STOCKBOT V3" in r.text
+        assert "STOCK DESK" in r.text
+        assert r.text == client.get("/desk").text
 
-    def test_index_chart_requests_pin_bar_set_id_and_do_not_describe_pykrx_fetch(self, client):
+    def test_root_chart_requests_pin_bar_set_id_and_do_not_describe_pykrx_fetch(self, client):
         text = client.get("/").text
 
         assert "bar_set_id" in text
-        assert "workspace_id" in text
-        assert "scenario_revision" in text
-        assert '(d.overlays || {}).position' in text
         assert "pykrx 백그라운드" not in text
 
     def test_stock_chart_offline_non_code(self, client):
@@ -205,6 +204,32 @@ class TestPopulated:
         assert exact["bar_set_id"] == series.bar_set_id
         assert exact["interval"] == "1m"
         assert exact["candles"][-1]["timestamp"] is not None
+
+    def test_stock_chart_latest_route_reads_latest_pointer_for_display(
+        self, dirs, snapshot_path, tmp_path
+    ):
+        from trade.application.chart_series_store import ChartSeriesStore
+
+        from tests.unit.test_chart_series import _series
+
+        observe_dir = tmp_path / "observe"
+        series = _series()
+        ChartSeriesStore(observe_dir).save(series)
+        state_dir, log_dir = dirs
+        client = TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            observe_dir=observe_dir,
+        ))
+
+        latest = client.get(
+            "/api/stock/chart/latest?market=KR&symbol=005930"
+            "&decision_bar_set_id=older-bars"
+        ).json()
+
+        assert latest["available"] is True
+        assert latest["identity_status"] == "DISPLAY_LATEST"
+        assert latest["bar_set_id"] == series.bar_set_id
+        assert latest["decision_bar_set_id"] == "older-bars"
 
     def test_stock_chart_route_validates_full_overlay_identity(self, client, snapshot_path):
         from tests.unit.test_chart_series import _series
@@ -460,9 +485,108 @@ class TestDataFreshness:
         assert client.get("/api/surface").json()["data_freshness"]["level"] == "BROKEN"
 
 
+_TOSS_LIVE_BROKER_SNAPSHOT = {
+    "schema_version": "external_broker_snapshot.v1",
+    "snapshot_id": "external_snapshot_0123456789abcdef01234567",
+    "broker": "TOSS",
+    "account_id": "toss_acct_0123456789abcdef01234567",
+    "observed_at": "2026-08-14T13:01:54+00:00",
+    "status": "LIVE",
+    "positions": [],
+    "cash": {"krw": "0", "usd": "0"},
+    "totals": {
+        "purchase_krw": "0", "market_krw": "0", "pnl_krw": "0",
+        "pnl_rate": "0", "daily_pnl_krw": "0", "daily_pnl_rate": "0",
+    },
+}
+
+
+class TestTossLaneOverlay:
+    """Desk holds the surface lock; GET /api/surface re-reads the isolated broker file."""
+
+    def test_live_broker_file_replaces_not_wired_lane(self, client, dirs, snapshot_path):
+        from trade.shared.paths import external_broker_snapshot_path
+
+        write_json(snapshot_path, _surface_doc(positions={
+            "rows": [], "book_source": "shadow_book", "blank_reason": None, "error": None,
+            "lanes": {
+                "BOT_SHADOW": {"status": "SUPPORTED", "items": []},
+                "MANUAL_EXTERNAL": {
+                    "status": "NOT_WIRED", "items": [],
+                    "blank_reason": "토스 수동포지션 snapshot이 아직 발행되지 않았습니다.",
+                    "error": None,
+                },
+            },
+        }))
+        live = dict(_TOSS_LIVE_BROKER_SNAPSHOT)
+        live["observed_at"] = datetime.now(UTC).isoformat()
+        write_json(external_broker_snapshot_path(dirs[0]), live)
+
+        lane = client.get("/api/surface").json()["positions"]["lanes"]["MANUAL_EXTERNAL"]
+        assert lane["status"] == "LIVE"
+        assert lane["items"] == []
+        assert lane["source_snapshot_id"] == _TOSS_LIVE_BROKER_SNAPSHOT["snapshot_id"]
+        assert lane["cash"] == {"krw": "0", "usd": "0"}
+        assert "pnl_windows" in lane
+
+    def test_quote_poll_reprices_toss_row(self, client, dirs, snapshot_path):
+        from trade.shared.paths import external_broker_snapshot_path, quote_poll_path
+
+        write_json(snapshot_path, _surface_doc())
+        live = dict(_TOSS_LIVE_BROKER_SNAPSHOT)
+        live["observed_at"] = datetime.now(UTC).isoformat()
+        live["positions"] = [{
+            "position_id": "external_pos_0123456789abcdef01234567",
+            "symbol": "005930", "name": "삼성전자", "market": "KR", "currency": "KRW",
+            "quantity": "10", "current_price": "70000", "actual_avg_entry": "65000",
+            "market_value": {"purchase_amount": "650000", "amount": "700000",
+                             "amount_after_cost": "699800"},
+            "profit_loss": {"amount": "50000", "amount_after_cost": "49800",
+                            "rate": "0.0769", "rate_after_cost": "0.0766"},
+            "daily_profit_loss": {"amount": "1000", "rate": "0.01"},
+            "cost": {"commission": "200", "tax": None},
+            "ownership": "MANUAL_EXTERNAL", "execution_authority": "ADVISORY_ONLY",
+        }]
+        write_json(external_broker_snapshot_path(dirs[0]), live)
+        write_json(quote_poll_path(dirs[0]), {
+            "schema_version": "quote_poll.v1",
+            "quotes": {
+                "KR_005930": {
+                    "symbol": "005930", "market": "KR", "price": 80000,
+                    "prev_close": 79000, "valid": True, "stale": False,
+                    "asof_utc": datetime.now(UTC).isoformat(),
+                    "session": "REGULAR", "status": "LIVE",
+                    "poll_source": "HOLDING",
+                },
+            },
+        })
+        row = client.get("/api/surface").json()["positions"]["lanes"]["MANUAL_EXTERNAL"]["items"][0]
+        assert row["current_price"] == "80000"
+        assert str(row["_price_source"]).startswith("quote_poll")
+
+    def test_missing_broker_file_keeps_exported_lane(self, client, snapshot_path):
+        write_json(snapshot_path, _surface_doc(positions={
+            "rows": [], "book_source": "shadow_book", "blank_reason": None, "error": None,
+            "lanes": {
+                "BOT_SHADOW": {"status": "SUPPORTED", "items": []},
+                "MANUAL_EXTERNAL": {
+                    "status": "LIVE",
+                    "items": [{
+                        "position_id": "external_pos_0123456789abcdef01234567",
+                        "symbol": "005930", "ownership": "MANUAL_EXTERNAL",
+                    }],
+                    "blank_reason": None, "error": None,
+                },
+            },
+        }))
+        lane = client.get("/api/surface").json()["positions"]["lanes"]["MANUAL_EXTERNAL"]
+        assert lane["status"] == "LIVE"
+        assert lane["items"][0]["symbol"] == "005930"
+
+
 # --- read-only guarantee -----------------------------------------------------
 class TestReadOnly:
-    @pytest.mark.parametrize("path", ["/api/surface", "/api/alerts", "/api/shadow_perf", "/"])
+    @pytest.mark.parametrize("path", ["/api/surface", "/api/alerts", "/api/shadow_perf", "/", "/atlas"])
     def test_post_is_rejected(self, client, path):
         assert client.post(path).status_code == 405
 
@@ -2349,6 +2473,48 @@ class TestDeskSurface:
         assert r.status_code == 200
         assert "STOCK DESK" in r.text
         assert "/api/surface" in r.text  # 단일 스냅샷 소비 배선
+        assert 'href="/atlas"' in r.text
+        assert "function requestTossRefresh(" in r.text
+        assert "/api/account/toss_refresh" in r.text
+
+    def test_toss_refresh_writes_keyless_marker(self, client, dirs):
+        state_dir, _ = dirs
+        res = client.post("/api/account/toss_refresh", json={})
+        assert res.status_code == 200 and res.json()["ok"] is True
+        markers = list((state_dir / "toss_refresh_requests").glob("*.json"))
+        assert len(markers) == 1
+        assert "TOSS_REFRESH" in markers[0].read_text(encoding="utf-8")
+
+    def test_atlas_renders_core_loops_and_data_paths(self, client):
+        r = client.get("/atlas")
+        assert r.status_code == 200
+        html = r.text
+        assert "시스템 지도" in html
+        for heading in ("브리핑", "종목 분석", "포트폴리오", "섀도우", "데이터는 어디에", "실시간은 어떻게", "LLM은 어디에"):
+            assert heading in html, heading
+        for path in (
+            "surface_snapshot.json",
+            "data/state/quote_poll.json",
+            "data/observe/company_analysis/",
+            "company_research_advisor",
+            "sync_toss_positions.py",
+        ):
+            assert path in html, path
+        assert "qwen2.5:14b" in html
+        assert "RESEARCH_ONLY" in html
+        assert "LOCKED" in html
+        assert "<form" not in html.lower()
+
+    def test_desk_surfaces_process_diagnosis_in_current_system_view(self, client):
+        html = client.get("/desk").text
+
+        assert "/api/ops" in html
+        assert "function opsProcessCard()" in html
+        assert "PID 실행 체인" in html
+        assert "RESIDUAL_DASHBOARD" not in html  # 판정 코드는 서버 응답에서만 온다
+        assert "opsProcessCard()" in _js_function_body(html, "renderSystem")
+        assert "_OPS=d;" in html
+        assert "esc(opDiag.status||'UNKNOWN')" in html
 
     def test_desk_is_read_only(self, client):
         html = client.get("/desk").text.lower()
@@ -2929,6 +3095,14 @@ class TestDeskSurface:
         assert full["financial_periods"][0]["eps"] == 5500.0
         assert full["market_snapshot"]["price"] == 70100.0  # 리포트 PER = price/eps 계산 입력
 
+    def test_desk_explains_non_meaningful_per_instead_of_calling_it_uncomputed(self, client):
+        report = _js_function_body(client.get("/desk").text, "renderAnlTab")
+
+        assert "Number(val.eps)<=0" in report
+        assert "N/M" in report
+        assert "PER 의미 없음" in report
+        assert "가격 또는 EPS 근거 부족" in report
+
     def test_quarter_chart_applies_each_financial_period_unit_before_scaling(self, client):
         """분기 차트와 표가 같은 금액을 본다.
 
@@ -2988,6 +3162,54 @@ class TestDeskSurface:
         assert "d.form_type" in disc_card or "d.form_type" in report
         assert "mkt==='US'" in report or "mkt!=='US'" in disc_card
         assert "dart.fss.or.kr" in disc_card  # KR fallback remains, but US selects source_url.
+
+    def test_kr_supply_summary_reads_supply_snapshot_with_explicit_unit_conversion(self, client):
+        html = client.get("/desk").text
+        report = _js_function_body(html, "renderAnlTab")
+        converter = _js_function_body(html, "supplyNetKRW")
+
+        assert "supplyNetKRW(sup,'foreign_net_buy')" in report
+        assert "supplyNetKRW(sup,'institution_net_buy')" in report
+        assert "ms.foreign_net_buy_krw" not in report
+        assert "ms.institution_net_buy_krw" not in report
+        assert "supply.source_unit==='KIS_TR_PBMN'" in converter
+        assert "value*1000000" in converter
+        assert "supply.source_unit==='KRW'" in converter
+        assert "return null" in converter
+
+    def test_us_price_tab_is_positioning_not_fabricated_kr_flow(self, client):
+        html = client.get("/desk").text
+        tabs = _js_function_body(html, "anlTabsHtml")
+        report = _js_function_body(html, "renderAnlTab")
+        positioning = _js_function_body(html, "usPositioningPanel")
+
+        assert "가격·포지셔닝" in tabs
+        assert "if(pmkt==='US')" in report
+        assert "usPositioningPanel(f)" in report
+        assert "분기 보유 변화" in positioning
+        assert "비교가능 제출기관" in positioning
+        assert "공개시장 P/S" in positioning
+        assert "다음 실적" in positioning
+        assert "일별 외국인·기관 순매수" not in positioning
+        assert "신용잔고" not in positioning
+        assert "investor_flow" not in positioning
+        assert "credit_balance" not in positioning
+
+        evidence = _js_function_body(html, "renderAnlTab")
+        assert "structuralAbsence={ownership:true,investor_flow:true,credit_balance:true}" in evidence
+        assert "structuralAbsence[row[0]]&&row[1]==='UNSUPPORTED'" in evidence
+        assert "!structuralAbsence[key]" in evidence
+
+    def test_us_research_tab_hides_empty_or_unsupported_components(self, client):
+        html = client.get("/desk").text
+        panel = _js_function_body(html, "usResearchPanel")
+
+        assert "['deep','심층 데이터']" in html
+        assert "c.health==='LIVE'||c.health==='STALE'" in panel
+        assert "Array.isArray(c.records)&&c.records.length" in panel
+        assert "research-grid" in panel
+        assert "값이 없어 카드를 만들지 않았습니다" in panel
+        assert "상태·사유는 근거·품질 탭에 보존됩니다" in panel
 
     def test_us_peer_table_is_explicitly_usd_cap_only(self, client):
         peers = _js_function_body(client.get("/desk").text, "peersBlock")

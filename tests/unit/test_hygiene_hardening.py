@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from typing import ClassVar
+
 import pytest
 from trade.application.broker_report_intake import (
     _first_date,
@@ -114,11 +116,18 @@ def test_clean_summary_still_passes():
 
 class _Sheet:
     checked_pcts: tuple = ()
+    action_cases: tuple = ()
+    facts: ClassVar[dict] = {
+        "공시_인텔리전스": {"filings": [], "deterministic_gate": {"hard_block": False}},
+    }
 
 
 def _advice(**over) -> dict:
     base = {
-        "verdict": "HOLD", "conviction": 3, "headline": "보유 유지",
+        "verdict": "HOLD", "primary_action": "HOLD", "action_case_id": None,
+        "thesis_direction": "NEUTRAL",
+        "action_rationale": ["가격 추세가 확정되지 않았다", "자본을 추가 투입할 근거가 약하다"],
+        "conviction": 3, "headline": "보유 유지",
         "position_math": ["본전까지 +7.7%", "목표 도달 시 +12%", "손절 시 -10%"],
         "strategy": ["지지선 확인", "분할 대응", "손절 유지"],
         "averaging_down": {"stance": "NO", "reasoning": "추세가 확인되지 않아 추가 매수 보류"},

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 # 라우트가 같은 상한을 봐야 한다 — 리터럴을 두 곳에 두면 한쪽만 늘려 저장이 조용히 거부된다.
 WATCHLIST_CLASSIFICATION_MAX_LEN = 64
 WATCHLIST_ACTION_STATE_MAX_LEN = 64
+LLM_WATCHLIST_ACTOR = "llm_shadow_plan"
+LLM_WATCHLIST_REQUEST_PREFIX = "llm-watch-"
 
 # ``classification`` 은 **기업 투자 가설**만 소유한다. 매매 행동을 같은 필드에 넣으면 코어 종목을
 # 익절 후 재진입 대기로 바꾸는 순간 코어 가설이 사라진다. 현재 행동은 아래 ``action_state`` 축이다.
@@ -136,6 +138,8 @@ class WatchlistRegistrationProvenance:
 
 
 __all__ = [
+    "LLM_WATCHLIST_ACTOR",
+    "LLM_WATCHLIST_REQUEST_PREFIX",
     "WATCHLIST_ACTION_ACCUMULATING",
     "WATCHLIST_ACTION_HOLDING",
     "WATCHLIST_ACTION_MONITOR",

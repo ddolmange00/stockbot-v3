@@ -529,8 +529,8 @@ class TestStructuralErrors:
     def test_empty_candidate_types(self):
         raw = _sample()
         raw["candidates"][0]["candidate_types"] = []
-        with pytest.raises(CandidateSchemaError, match="candidate_types"):
-            parse_candidate_file(raw)
+        parsed = parse_candidate_file(raw)
+        assert parsed.candidates[0].candidate_types == ()
 
     def test_missing_trading_date(self):
         raw = _sample()

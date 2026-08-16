@@ -94,6 +94,27 @@ def test_holdings_parse_every_decimal_string_losslessly_and_preserve_enums() -> 
     assert overview.profit_loss.rate == Decimal("0.15160000000000000001")
 
 
+def test_list_orders_is_get_only_and_requires_status() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={
+            "result": {"orders": [], "nextCursor": None, "hasNext": False},
+        })
+
+    client, http, _ = _client(handler)
+    with http:
+        page = client.list_orders(1, status="CLOSED")
+        with pytest.raises(ValueError, match="OPEN or CLOSED"):
+            client.list_orders(1, status="ALL")
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/api/v1/orders"
+    assert "status=CLOSED" in str(seen[0].url)
+    assert seen[0].headers["X-Tossinvest-Account"] == "1"
+    assert page["result"]["hasNext"] is False
+
+
 def test_client_sends_only_required_headers_for_accounts_and_holdings() -> None:
     seen: list[httpx.Request] = []
     fixture = _fixture()["examples"]
@@ -132,17 +153,22 @@ def test_transport_rejects_non_get_and_unknown_path_before_network() -> None:
         with pytest.raises(ValueError, match="GET only"):
             transport.request("POST", "/api/v1/accounts")
         with pytest.raises(ValueError, match="not allowlisted"):
-            transport.request("GET", "/api/v1/orders")
+            transport.request("GET", "/api/v1/orders/abc/cancel")
+        with pytest.raises(ValueError, match="GET only"):
+            transport.request("POST", "/api/v1/orders")
     assert calls == 0
 
 
-def test_client_public_surface_contains_no_order_method() -> None:
+def test_client_public_surface_is_get_only_history() -> None:
     public_methods = {
         name
         for name, member in inspect.getmembers(TossReadOnlyClient, inspect.isfunction)
         if not name.startswith("_")
     }
-    assert public_methods == {"accounts", "holdings"}
+    assert public_methods == {"accounts", "holdings", "buying_power", "list_orders"}
+    assert "create" not in public_methods
+    assert "cancel" not in public_methods
+    assert "modify" not in public_methods
 
 
 def test_429_uses_retry_after_then_succeeds() -> None:

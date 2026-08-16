@@ -135,6 +135,22 @@ def test_mixed_or_unstamped_policy_cohort_cannot_promote(tmp_path):
     assert rep.overall == "INSUFFICIENT"
 
 
+def test_multiple_trial_ids_under_same_policy_version_cannot_promote(tmp_path):
+    base = _base_trade(tmp_path)
+    specs = [(0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8) for i in range(30)]
+    trades = _cohort(base, specs)
+    trades[0] = dc.replace(
+        trades[0], entry=dc.replace(trades[0].entry, policy_trial_id="trial-b")
+    )
+
+    rep = build_promotion_report(trades, availability=_PASSING_AVAILABILITY)
+
+    criterion = next(c for c in rep.criteria if c.name == "정책 계보")
+    assert criterion.verdict == "INSUFFICIENT"
+    assert "trials=2" in criterion.note
+    assert rep.overall == "INSUFFICIENT"
+
+
 def test_missing_availability_can_never_promote_otherwise_healthy_cohort(tmp_path):
     base = _base_trade(tmp_path)
     specs = [(0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8) for i in range(30)]

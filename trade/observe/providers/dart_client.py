@@ -16,13 +16,16 @@ import logging as _logging
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 
+from trade.observe.providers.dart_structured_risk import load_dart_structured_risk
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.fundamentals.dart_disclosure import (
     DartSeverityParams,
     DisclosureAssessment,
+    DisclosureClassification,
     DisclosureRecord,
     assess_recent_disclosures,
 )
@@ -362,11 +365,17 @@ class DartDisclosureProvider:
         get_json: Callable[[str, dict[str, str]], dict],
         *,
         params: DartSeverityParams | None = None,
+        cache_dir: str | Path | None = None,
+        history_lookback_days: int = 450,
     ) -> None:
         self._key = api_key
         self._get_bytes = get_bytes
         self._get_json = get_json
         self._params = params or DartSeverityParams()
+        self._cache_dir = Path(cache_dir) if cache_dir is not None else None
+        if history_lookback_days < self._params.max_age_days:
+            raise ValueError("history_lookback_days cannot be shorter than max_age_days")
+        self._history_lookback_days = int(history_lookback_days)
         self._corp_map: dict[str, str] | None = None   # 비어있지 않은 성공 맵만 캐시
         self._map_attempts = 0
 
@@ -396,7 +405,57 @@ class DartDisclosureProvider:
         if not corp:
             return None   # 매핑 실패/비상장 → omit(honest)
         try:
-            recs = fetch_disclosure_list(self._get_json, self._key, corp, bgn_de, end_de)
+            history_begin = (
+                datetime.strptime(end_de, "%Y%m%d").date()
+                - timedelta(days=self._history_lookback_days)
+            ).strftime("%Y%m%d")
+            query_begin = min(bgn_de, history_begin)
+            if self._cache_dir is None:
+                recs = fetch_disclosure_list(
+                    self._get_json, self._key, corp, query_begin, end_de
+                )
+            else:
+                recs = load_disclosure_list_cached(
+                    self._get_json, self._key, corp, query_begin, end_de,
+                    self._cache_dir / f"disclosures_{corp}_{query_begin}_{end_de}.json",
+                )
         except Exception:
             return None   # 조회 실패 → fail-soft
-        return assess_recent_disclosures(recs, self._params, as_of=end_de)
+        base = assess_recent_disclosures(recs, self._params, as_of=end_de)
+        structured = load_dart_structured_risk(
+            self._get_json,
+            self._key,
+            corp,
+            recs,
+            begin=bgn_de,
+            as_of=end_de,
+            include_events=False,
+            cache_dir=self._cache_dir,
+        )
+        classifications = [
+            DisclosureClassification(
+                category=fact.category,
+                severity=fact.severity,
+                matched_keyword=fact.endpoint,
+                block_entry=fact.block_entry,
+                warn=fact.severity <= self._params.warn_threshold,
+            )
+            for fact in structured.facts
+            if fact.severity < 0
+        ]
+        candidates = [item for item in (base.worst, *classifications) if item is not None]
+        worst = min(candidates, key=lambda item: item.severity) if candidates else None
+        return DisclosureAssessment(
+            block_entry=bool(worst and worst.block_entry),
+            min_severity=worst.severity if worst is not None else 0,
+            n_filings=base.n_filings,
+            worst=worst,
+            categories=sorted({*base.categories, *(item.category for item in classifications)}),
+            best_positive=base.best_positive,
+            max_severity=base.max_severity,
+            evaluation_status=structured.evaluation_status,
+            structured_sources=tuple(
+                f"{endpoint}:{status}" for endpoint, status in structured.source_statuses
+            ),
+            structured_errors=structured.errors,
+        )

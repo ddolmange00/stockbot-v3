@@ -9,6 +9,8 @@ Isolation rules:
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -53,10 +55,38 @@ def _guard_real_surface_snapshot():
     (mtime 이 아니라 내용 비교 — 동일 내용 재기록은 무해하므로 통과.)
     """
     snap = Path("data/observe/surface_snapshot.json")
-    before = snap.read_bytes() if snap.exists() else None
+
+    def _read_bytes() -> bytes | None:
+        """Atomic-replace writers can briefly deny a Windows reader; never blame the test for it."""
+        for attempt in range(10):
+            try:
+                return snap.read_bytes() if snap.exists() else None
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.01)
+        return None  # pragma: no cover - loop always returns or raises
+
+    before = _read_bytes()
     yield
-    after = snap.read_bytes() if snap.exists() else None
-    assert before == after, (
+    after = _read_bytes()
+    if before == after:
+        return
+
+    # A real Desk/analysis worker may legitimately replace the snapshot while a long pytest run is
+    # in progress.  The snapshot self-identifies its writer.  Only this pytest process writing the
+    # canonical destination is a test-isolation violation; an external producer update is not.
+    try:
+        after_doc = json.loads(after) if after is not None else None
+        writer_pid = (
+            after_doc.get("producer_roots", {}).get("pid")
+            if isinstance(after_doc, dict)
+            and isinstance(after_doc.get("producer_roots"), dict)
+            else None
+        )
+    except (TypeError, ValueError):
+        writer_pid = None
+    assert isinstance(writer_pid, int) and writer_pid != os.getpid(), (
         "test rewrote the REAL data/observe/surface_snapshot.json — point "
         "DATA_OBSERVE_DIR (and DATA_STATE_DIR/DATA_LEARNING_DIR) at tmp_path; "
         "runner/surface-export 를 부르는 테스트는 4개 data 루트를 전부 격리해야 한다"

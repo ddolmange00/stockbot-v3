@@ -191,3 +191,68 @@ def test_client_company_news_reuses_news_parser():
         "AAPL", from_date="2026-07-01", to_date="2026-08-01"
     )
     assert [i.headline for i in items] == ["Apple earnings beat"]
+
+
+def test_client_earnings_calendar_filters_at_source_by_symbol():
+    def fake(path, params):
+        assert path == "/calendar/earnings"
+        assert params == {
+            "from": "2026-08-13", "to": "2026-12-11", "symbol": "AAPL",
+        }
+        return {"earningsCalendar": [{
+            "date": "2026-10-28", "symbol": "AAPL", "hour": "amc",
+            "epsEstimate": 2.019, "revenueEstimate": 115_064_400_597,
+            "epsActual": 999,  # whitelist 밖 실제값은 미래 이벤트 계약에 섞지 않는다.
+        }]}
+
+    rows = FinnhubClient("k", fetch_fn=fake).fetch_earnings_calendar(
+        from_date="2026-08-13", to_date="2026-12-11", symbol="aapl",
+    )
+
+    assert rows == [{
+        "date": "2026-10-28", "symbol": "AAPL", "hour": "amc",
+        "eps_estimate": 2.019, "revenue_estimate": 115_064_400_597.0,
+    }]
+
+
+def test_client_earnings_calendar_strict_mode_preserves_provider_failure():
+    def boom(path, params):
+        raise RuntimeError("transport down")
+
+    client = FinnhubClient("k", fetch_fn=boom)
+    assert client.fetch_earnings_calendar(
+        from_date="2026-08-13", to_date="2026-12-11",
+    ) == []
+    with pytest.raises(RuntimeError, match="transport down"):
+        client.fetch_earnings_calendar(
+            from_date="2026-08-13", to_date="2026-12-11",
+            raise_on_error=True,
+        )
+
+    malformed = FinnhubClient(
+        "k", fetch_fn=lambda path, params: {"earningsCalendar": [
+            {"date": "", "symbol": "AAPL"},
+            {"date": "2026-08-20"},
+            "oops",
+        ]},
+    )
+    with pytest.raises(ValueError, match="3 malformed rows"):
+        malformed.fetch_earnings_calendar(
+            from_date="2026-08-13", to_date="2026-12-11",
+            raise_on_error=True,
+        )
+
+
+def test_client_earnings_history_keeps_actuals_and_announcement_date():
+    client = FinnhubClient("k", fetch_fn=lambda path, params: {"earningsCalendar": [{
+        "date": "2026-07-31", "symbol": "AAPL", "hour": "amc", "quarter": 3,
+        "year": 2026, "epsActual": 1.57, "epsEstimate": 1.43,
+        "revenueActual": 94_000_000_000, "revenueEstimate": 89_000_000_000,
+    }]})
+    rows = client.fetch_earnings_history(
+        symbol="AAPL", from_date="2025-01-01", to_date="2026-08-12",
+        raise_on_error=True,
+    )
+    assert rows[0]["date"] == "2026-07-31"
+    assert rows[0]["eps_actual"] == 1.57
+    assert rows[0]["revenue_estimate"] == 89_000_000_000.0

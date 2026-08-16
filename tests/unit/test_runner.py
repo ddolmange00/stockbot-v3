@@ -149,7 +149,11 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
             halt_reason="test crash storm",
         )
 
-    monkeypatch.setattr(runner.threading.Thread, "start", lambda self: None)
+    monkeypatch.setattr(
+        runner.threading.Thread,
+        "start",
+        lambda self: captured.setdefault("threads", []).append(self.name),
+    )
     monkeypatch.setattr(runner, "_ScanScheduler", FakeScanScheduler)
     monkeypatch.setattr(runner, "_prepare_scan_dependencies", lambda _settings: None)
     monkeypatch.setattr(
@@ -171,6 +175,12 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
     assert captured["telegram_timeout"] == 4.0
     assert captured["flush_timeout"] == 10.0
     assert captured["scan_alert"] is captured["alert_sink"]
+    if mode == "shadow":
+        assert captured["threads"].count("us-shadow-plan") == 1
+        assert captured["threads"].count("us-shadow") == 1
+    else:
+        assert "us-shadow-plan" not in captured["threads"]
+        assert "us-shadow" not in captured["threads"]
     manifest = read_runtime_manifest(tmp_path / "state")
     assert manifest is not None and manifest.desired_state == DESIRED_RUNNING
     exit_record = next(record for record in caplog.records if record.msg == "runner_supervisor_exit")
@@ -241,7 +251,11 @@ def test_premarket_plan_failure_does_not_erase_successful_scan(tmp_path, caplog)
 
 
 def test_premarket_publisher_connects_plan_to_shadow_manifest(tmp_path, monkeypatch):
-    from trade.application import desk_trader_advisor
+    from trade.application import (
+        desk_trader_advisor,
+        operator_commands,
+        prepare_shadow_evaluations,
+    )
     from trade.infra import surface_export
     from trade.infra.runtime import shadow_approval
     from trade.shared.utils.atomic_json import write_json
@@ -255,6 +269,23 @@ def test_premarket_publisher_connects_plan_to_shadow_manifest(tmp_path, monkeypa
         "eligible_for_live": False, "order_calls": 0,
     }
     captured = []
+    watch_proposals = []
+    prepared = []
+    monkeypatch.setattr(
+        prepare_shadow_evaluations,
+        "prepare_shadow_evaluations",
+        lambda state_dir, observe_dir, **kwargs: prepared.append(
+            (state_dir, observe_dir, kwargs)
+        ) or type("Report", (), {
+            "retryable_candidates": 0,
+            "to_dict": lambda self: {"candidates_considered": 0},
+        })(),
+    )
+    monkeypatch.setattr(
+        operator_commands,
+        "submit_llm_watchlist_proposals",
+        lambda *args, **kwargs: watch_proposals.append((args, kwargs)) or (),
+    )
     monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda *_a, **_k: snapshot_path)
     monkeypatch.setattr(
         desk_trader_advisor, "generate_premarket_trader_plan",
@@ -267,13 +298,120 @@ def test_premarket_publisher_connects_plan_to_shadow_manifest(tmp_path, monkeypa
         },
     )
 
-    runner._publish_premarket_trader_plan(
-        Settings({"DATA_STATE_DIR": str(state)}, "test")
+    report = runner._publish_premarket_trader_plan(
+        Settings({
+            "DATA_STATE_DIR": str(state),
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        }, "test")
     )
 
+    assert prepared[0][0] == state
+    assert prepared[0][1] == tmp_path / "observe"
+    assert prepared[0][2]["completed_at"]
     assert captured[0][0] is plan
     assert captured[0][1]["state_dir"] == state
     assert captured[0][1]["now"].tzinfo is not None
+    assert watch_proposals[0][0] == (state,)
+    assert watch_proposals[0][1]["manifest"]["manifest_id"] == "shadow-approval-1"
+    assert report.retryable_candidates == 0
+
+
+def test_premarket_retry_publisher_reissues_after_late_analysis_without_blocking_scan(
+    tmp_path,
+) -> None:
+    stop = threading.Event()
+    calls: list[bool] = []
+
+    class Report:
+        def __init__(self, pending: int):
+            self.retryable_candidates = pending
+
+    def publish(_settings, *, force_model):
+        calls.append(force_model)
+        if len(calls) == 2:
+            stop.set()
+            return Report(0)
+        return Report(1)
+
+    publisher = runner._PremarketPlanPublisher(
+        Settings({}, "test"),
+        stop=stop,
+        publish=publish,
+        retry_seconds=0.01,
+        max_wait_seconds=5.0,
+    )
+
+    publisher.request()
+    publisher.run()
+
+    assert calls == [True, False]
+
+
+def test_premarket_retry_publisher_retries_transient_publication_failure(tmp_path) -> None:
+    stop = threading.Event()
+    calls = 0
+
+    class Report:
+        retryable_candidates = 0
+
+    def publish(_settings, *, force_model):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("surface race")
+        stop.set()
+        return Report()
+
+    publisher = runner._PremarketPlanPublisher(
+        Settings({}, "test"),
+        stop=stop,
+        publish=publish,
+        retry_seconds=0.01,
+        max_wait_seconds=5.0,
+    )
+
+    publisher.request()
+    publisher.run()
+
+    assert calls == 2
+
+
+def test_us_shadow_plan_scheduler_retries_and_uses_explicit_shared_and_us_roots(
+    tmp_path, monkeypatch,
+) -> None:
+    from us_trade.application import us_trader_advisor
+
+    stop = threading.Event()
+    calls: list[dict[str, object]] = []
+
+    def produce(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 2:
+            stop.set()
+        return type("Report", (), {
+            "cached": len(calls) > 1,
+            "candidates_considered": 1,
+            "eligible_candidates": 1,
+            "pending_analysis_candidates": 0,
+            "manifest": {"scenarios": []},
+        })()
+
+    monkeypatch.setattr(us_trader_advisor, "produce_us_shadow_plan", produce)
+    scheduler = runner._UsShadowPlanScheduler(Settings({
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        "US_DATA_STATE_DIR": str(tmp_path / "us-state"),
+        "US_DATA_OBSERVE_DIR": str(tmp_path / "us-observe"),
+        "US_SHADOW_PLAN_RETRY_SEC": "0.001",
+    }, "test"), stop=stop)
+
+    scheduler.run()
+
+    assert len(calls) == 2
+    assert calls[0]["shared_state_dir"] == tmp_path / "state"
+    assert calls[0]["shared_observe_dir"] == tmp_path / "observe"
+    assert calls[0]["us_state_dir"] == tmp_path / "us-state"
+    assert calls[0]["us_observe_dir"] == tmp_path / "us-observe"
 
 
 def test_premarket_publisher_revokes_old_shadow_approval_on_failure(tmp_path, monkeypatch):
@@ -297,11 +435,42 @@ def test_premarket_publisher_revokes_old_shadow_approval_on_failure(tmp_path, mo
 
     with pytest.raises(RuntimeError, match="ollama down"):
         runner._publish_premarket_trader_plan(
-            Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+            Settings({
+                "DATA_STATE_DIR": str(tmp_path / "state"),
+                "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            }, "test")
         )
 
     assert revoked
     assert "RuntimeError: ollama down" in revoked[0][1]["reason"]
+
+
+def test_premarket_publisher_revokes_old_shadow_approval_when_preparation_fails(
+    tmp_path, monkeypatch,
+):
+    from trade.application import prepare_shadow_evaluations
+    from trade.infra.runtime import shadow_approval
+
+    revoked = []
+    monkeypatch.setattr(
+        prepare_shadow_evaluations,
+        "prepare_shadow_evaluations",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("evaluation store broken")),
+    )
+    monkeypatch.setattr(
+        shadow_approval,
+        "deactivate_shadow_manifest",
+        lambda *args, **kwargs: revoked.append((args, kwargs)),
+    )
+
+    with pytest.raises(RuntimeError, match="evaluation store broken"):
+        runner._publish_premarket_trader_plan(Settings({
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        }, "test"))
+
+    assert revoked
+    assert "evaluation store broken" in revoked[0][1]["reason"]
 
 
 def test_slot_not_yet_due_before_start(tmp_path):

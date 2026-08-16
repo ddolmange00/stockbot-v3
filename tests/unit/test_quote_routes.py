@@ -8,7 +8,11 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 from trade.application.quote_poll import poll_once, write_watch_marker
-from trade.shared.paths import live_chart_bars_path, quote_watch_dir
+from trade.shared.paths import (
+    display_extended_chart_path,
+    live_chart_bars_path,
+    quote_watch_dir,
+)
 from trade.shared.utils.atomic_json import write_json
 
 from dashboard.app import create_app
@@ -90,6 +94,37 @@ def test_live_chart_route_reads_worker_snapshot_and_filters_exact_identity(env):
     assert body["available"] is True and body["series"]["symbol"] == "AAPL"
     assert body["series"]["freshness"] == "STALE"
     assert client.get("/api/stock/chart/live?market=KR&symbol=AAPL").json()["error"] == "SERIES_NOT_FOUND"
+
+
+def test_live_chart_route_recomputes_frozen_freshness_and_merges_nxt_history(env):
+    client, state = env
+    observe = state.parent / "observe"
+    write_json(live_chart_bars_path(state), {
+        "schema_version": "live_chart_bars.v1",
+        "generated_at_utc": "2020-01-01T00:00:00+00:00",
+        "series": [{
+            "market": "KR", "symbol": "439090", "interval": "1m", "freshness": "LIVE",
+            "as_of_utc": "2020-01-01T00:00:00+00:00",
+            "bars": [{"time": "2020-01-01T15:41:00+09:00", "open": 18100,
+                      "high": 18100, "low": 18100, "close": 18100, "volume": 1,
+                      "session": "NXT", "complete": False}],
+        }],
+    })
+    write_json(display_extended_chart_path(observe, "KR", "439090"), {
+        "schema_version": "display_extended_chart.v1", "market": "KR", "symbol": "439090",
+        "interval": "1m", "source": "kis_daily_minute_history_nxt",
+        "as_of_utc": "2020-01-01T07:00:00+00:00",
+        "bars": [{"time": "2020-01-01T15:40:00+09:00", "open": 18200,
+                  "high": 18200, "low": 18000, "close": 18150, "volume": 20,
+                  "session": "NXT", "complete": True}],
+    })
+
+    row = client.get("/api/stock/chart/live?market=KR&symbol=439090").json()["series"]
+    assert row["freshness"] == "STALE"
+    assert row["bar_count"] == 2
+    assert [bar["time"] for bar in row["bars"]] == [
+        "2020-01-01T15:40:00+09:00", "2020-01-01T15:41:00+09:00",
+    ]
 
 
 def test_live_chart_route_is_honest_for_missing_or_corrupt_worker_state(env):

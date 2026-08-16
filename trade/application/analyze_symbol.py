@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.application.horizon_scoring import build_horizon_decision_scores
 from trade.shared.contracts.company_analysis import (
     AnalysisFact,
     CompanyAnalysis,
@@ -23,7 +24,13 @@ from trade.shared.contracts.company_analysis import (
     ShortInterestSnapshot,
     SupplySnapshot,
     TechnicalSnapshot,
+    UpcomingEarningsEvent,
     ValuationSnapshot,
+)
+from trade.shared.contracts.us_research import UsResearchSnapshot
+from trade.strategy.ranking.investment_sleeves import (
+    InvestmentSleeveAssessment,
+    classify_investment_sleeves,
 )
 
 
@@ -90,6 +97,14 @@ class FullAnalysisView:
     governance: GovernanceEvents | None = None
     credit_balance: CreditBalanceSeries | None = None
     institutional_ownership: InstitutionalOwnershipSnapshot | None = None
+    upcoming_earnings: UpcomingEarningsEvent | None = None
+    us_research: UsResearchSnapshot | None = None
+    # 유명 투자자 이름을 매매권한으로 쓰지 않는 연구용 분류. 분석 PIT/revision에 고정되고
+    # WATCH_ONLY라 scenario/playbook/context score 어느 것도 만들지 않는다.
+    investment_sleeves: tuple[InvestmentSleeveAssessment, ...] = field(default_factory=tuple)
+    # 분석 정본만으로 산출하는 기간별 연구 점수. 장중 신선 시세가 없는 이 투영에서는 INTRADAY가
+    # INSUFFICIENT_DATA일 수 있으며, LLM/화면이 이를 임의의 중립 점수로 바꾸면 안 된다.
+    horizon_decision_scores: dict[str, object] = field(default_factory=dict)
     # (구획, 사유) — 값이 없는 구획이 **왜** 비었는지. section_health 는 등급만 주므로 화면이
     # "표가 왜 사라졌나"를 말하려면 이 축이 필요하다(additive: 옛 저장본은 빈 튜플로 그대로 투영).
     section_blank_reasons: tuple[tuple[str, str], ...] = field(default_factory=tuple)
@@ -133,6 +148,12 @@ class FullAnalysisView:
                 self.institutional_ownership.to_dict()
                 if self.institutional_ownership else None
             ),
+            "upcoming_earnings": (
+                self.upcoming_earnings.to_dict() if self.upcoming_earnings else None
+            ),
+            "us_research": self.us_research.to_dict() if self.us_research else None,
+            "investment_sleeves": [item.to_dict() for item in self.investment_sleeves],
+            "horizon_decision_scores": self.horizon_decision_scores,
             "section_health": [list(item) for item in self.section_health],
             "section_blank_reasons": [list(item) for item in self.section_blank_reasons],
             "missing_capabilities": list(self.missing_capabilities),
@@ -230,5 +251,13 @@ def build_full_analysis_view(analysis: CompanyAnalysis) -> FullAnalysisView:
         governance=analysis.governance,
         credit_balance=analysis.credit_balance,
         institutional_ownership=analysis.institutional_ownership,
+        upcoming_earnings=analysis.upcoming_earnings,
+        us_research=analysis.us_research,
+        investment_sleeves=classify_investment_sleeves(
+            analysis, decision_cutoff=analysis.pit_cutoff,
+        ),
+        horizon_decision_scores=build_horizon_decision_scores(
+            analysis, decision_cutoff=analysis.pit_cutoff,
+        ),
         section_blank_reasons=_section_blank_reasons(analysis),
     )

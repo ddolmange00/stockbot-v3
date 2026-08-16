@@ -17,7 +17,7 @@ from trade.shared.contracts.watchlist import (
     WATCHLIST_ACTION_SETUP_WAIT,
     WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
 )
-from trade.shared.paths import watchlist_path
+from trade.shared.paths import external_broker_snapshot_path, watchlist_path
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.watchlist import (
     WatchlistCurationStore,
@@ -172,6 +172,101 @@ def test_sector_flow_date_ignores_weekend_none_markers(monkeypatch, tmp_path) ->
     assert worker._latest_completed_sector_flow_date(
         datetime(2026, 8, 9, 1, tzinfo=UTC)
     ) == "2026-08-07"
+
+
+def test_us_research_bulk_refresh_is_daily_and_uses_worker_observe_root(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    observe = tmp_path / "observe"
+    calls: list[tuple[list[str], dict]] = []
+    monkeypatch.setattr(
+        worker, "worker_dirs", lambda: (tmp_path / "state", observe, tmp_path / "ledger"),
+    )
+    monkeypatch.setattr(
+        worker,
+        "run_without_console",
+        lambda command, **kwargs: (
+            calls.append((command, kwargs))
+            or SimpleNamespace(returncode=0, stdout="", stderr="")
+        ),
+    )
+    now = datetime(2026, 8, 13, 1, tzinfo=UTC)
+
+    assert worker._refresh_us_research_bulk_once(now) is True
+    assert worker._refresh_us_research_bulk_once(now) is False
+    assert [call[0][1] for call in calls] == [
+        "scripts/ingest_sec_ftd.py", "scripts/ingest_sec_nport.py",
+    ]
+    assert calls[0][0][-1] == str(observe / "sec_ftd")
+    assert calls[1][0][-1] == str(observe / "sec_nport")
+    assert all(call[1]["timeout"] == 3600 for call in calls)
+    stamp = (observe / "us_research_bulk_refresh.json").read_text(encoding="utf-8")
+    assert '"refresh_date":"2026-08-13"' in stamp.replace(" ", "").replace("\n", "")
+
+    restarted = _worker_module()
+    monkeypatch.setattr(
+        restarted,
+        "worker_dirs",
+        lambda: (tmp_path / "state", observe, tmp_path / "ledger"),
+    )
+    monkeypatch.setattr(
+        restarted,
+        "run_without_console",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("reran")),
+    )
+    assert restarted._refresh_us_research_bulk_once(now) is False
+
+
+def test_worker_starts_one_daemon_us_research_bulk_thread(monkeypatch) -> None:
+    worker = _worker_module()
+    created = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            created.append(self)
+
+        def is_alive(self):
+            return self.started
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(worker.threading, "Thread", FakeThread)
+
+    first = worker._start_us_research_bulk_refresh()
+    second = worker._start_us_research_bulk_refresh()
+
+    assert first is second
+    assert len(created) == 1
+    assert created[0].started is True
+    assert created[0].kwargs["daemon"] is True
+    assert created[0].kwargs["name"] == "desk-us-research-bulk"
+
+
+def test_us_research_bulk_failure_is_not_marked_complete(monkeypatch, tmp_path) -> None:
+    worker = _worker_module()
+    calls = 0
+
+    def fail(_command, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(returncode=1, stdout="", stderr="provider unavailable")
+
+    monkeypatch.setattr(
+        worker,
+        "worker_dirs",
+        lambda: (tmp_path / "state", tmp_path / "observe", tmp_path / "ledger"),
+    )
+    monkeypatch.setattr(worker, "run_without_console", fail)
+    now = datetime(2026, 8, 13, 1, tzinfo=UTC)
+
+    assert worker._refresh_us_research_bulk_once(now) is False
+    assert worker._refresh_us_research_bulk_once(now) is False
+    assert calls == 2
+    assert not (tmp_path / "observe" / "us_research_bulk_refresh.json").exists()
 
 
 def test_kr_research_scan_slots_skip_weekends_and_match_weekday_phases() -> None:
@@ -375,7 +470,7 @@ def test_quote_poll_wires_the_us_session_fetcher_and_keeps_active_views_at_seven
     monkeypatch.setattr(worker, "_us_quote_fetcher_or_none", lambda: us_fetch)
     monkeypatch.setattr(worker, "worker_dirs", lambda: (tmp_path, tmp_path, tmp_path))
     monkeypatch.setattr(worker, "load_active_watches", lambda _state: [object()])
-    monkeypatch.setattr(worker, "_poll_symbols", lambda *_args: ([], [], []))
+    monkeypatch.setattr(worker, "_poll_symbols", lambda *_args: worker._QuotePollSymbols())
     monkeypatch.setattr(worker.time, "monotonic", lambda: 100.0)
     worker._last_base_poll = None
     worker._last_active_poll = None
@@ -392,6 +487,76 @@ def test_quote_poll_wires_the_us_session_fetcher_and_keeps_active_views_at_seven
 
     assert captured["us_fetch_fn"] is us_fetch
     assert worker.OFF_HOURS_ACTIVE_INTERVAL_SEC == worker.ACTIVE_INTERVAL_SEC == 7.0
+
+
+def test_quote_poll_symbols_read_us_partition_portfolio_watchlist_and_all_shadow_books(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    kr_state = tmp_path / "kr" / "state"
+    kr_ledger = tmp_path / "kr" / "ledger"
+    us_state = tmp_path / "us" / "state"
+    us_ledger = tmp_path / "us" / "ledger"
+
+    monkeypatch.setattr(worker, "worker_us_dirs", lambda: (us_state, tmp_path / "observe", us_ledger))
+    monkeypatch.setattr(worker, "load_core_book", lambda **_kwargs: SimpleNamespace(book=None))
+    monkeypatch.setattr(
+        worker, "load_target_set", lambda **_kwargs: SimpleNamespace(target_set=None),
+    )
+    monkeypatch.setattr(
+        worker,
+        "load_us_portfolio",
+        lambda _ledger: {"targets": [{"symbol": "AAPL"}]},
+    )
+
+    kr_store = WatchlistCurationStore(watchlist_path(kr_state))
+    kr_store.save(add_registration(
+        {}, "005930", "manual", "KR", on_date="2026-08-05",
+    ))
+    us_store = WatchlistCurationStore(watchlist_path(us_state))
+    us_store.save(add_registration(
+        {}, "INHD", "manual", "US", on_date="2026-08-05",
+    ))
+
+    def book(path: Path, *, position: str, pending: str) -> None:
+        write_json(path, {
+            "schema_version": "us_shadow_book.v1",
+            "positions": {position: {"symbol": position}},
+            "pending": [{"symbol": pending}],
+            "realized_net_usd_total": 0.0,
+        })
+
+    book(us_state / "us_shadow_book.json", position="MSFT", pending="NVDA")
+    comparison = list(worker.ShadowComparisonArm)
+    book(
+        worker.shadow_comparison_book_dir(us_state, comparison[0].value)
+        / "us_shadow_book.json",
+        position="AMD",
+        pending="PLTR",
+    )
+    book(
+        worker.shadow_comparison_book_dir(us_state, comparison[1].value)
+        / "us_shadow_book.json",
+        position="TSLA",
+        pending="META",
+    )
+
+    write_json(external_broker_snapshot_path(kr_state), {
+        "schema_version": "external_broker_snapshot.v1",
+        "positions": [
+            {"symbol": "000660", "market": "KR"},
+            {"symbol": "AAPL", "market": "US"},
+        ],
+    })
+
+    symbols = worker._poll_symbols(kr_state, kr_ledger)
+
+    assert symbols.kr_watchlist == ("005930",)
+    assert "000660" in symbols.kr_holdings
+    assert "AAPL" in symbols.us_holdings
+    assert symbols.us_watchlist == ("INHD",)
+    assert set(symbols.us_holdings) == {"MSFT", "AMD", "TSLA", "AAPL"}
+    assert symbols.us_targets == ("AAPL", "NVDA", "PLTR", "META")
 
 
 def test_after_hours_regular_close_ignores_the_moving_partial_daily_bar(monkeypatch) -> None:

@@ -4,6 +4,7 @@ This module has no broker or order capability.  It converts an LLM proposal into
 an exact deterministic allow-list and is consumed only before ShadowBook creates
 new counterfactual exposure.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -14,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from trade.application.nominate_candidate import (
     EvaluationRequestState,
@@ -24,6 +25,11 @@ from trade.application.nominate_candidate import (
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioRecord
 from trade.shared.contracts.candidate_schema import CandidateItem
 from trade.shared.contracts.scenario_match import ScenarioMatchStatus
+from trade.shared.contracts.shadow_comparison import (
+    LLM_SELECTED_COHORT,
+    ShadowComparisonArm,
+    shadow_comparison_arm,
+)
 from trade.shared.paths import (
     scenario_queue_path,
     shadow_approval_claims_path,
@@ -35,6 +41,7 @@ from trade.strategy.strategy_spec import resolve_strategy
 
 MANIFEST_SCHEMA = "approved_shadow_scenario_manifest.v1"
 CLAIMS_SCHEMA = "shadow_scenario_claims.v1"
+COMPARISON_SCHEMA = "shadow_selection_comparison.v1"
 
 
 class ShadowApprovalError(ValueError):
@@ -78,8 +85,15 @@ class ShadowScenarioIdentity:
 
     def __post_init__(self) -> None:
         for field in (
-            "scenario_id", "scenario_revision", "candidate_id", "scan_run_id",
-            "match_set_id", "symbol", "playbook", "strategy_id", "bar_revision",
+            "scenario_id",
+            "scenario_revision",
+            "candidate_id",
+            "scan_run_id",
+            "match_set_id",
+            "symbol",
+            "playbook",
+            "strategy_id",
+            "bar_revision",
         ):
             _text(getattr(self, field), field)
         normalized = _aware(self.valid_until, "valid_until").isoformat()
@@ -101,15 +115,28 @@ class ShadowScenarioIdentity:
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ShadowScenarioIdentity:
-        return cls(**{field: _text(raw.get(field), field) for field in (
-            "scenario_id", "scenario_revision", "candidate_id", "scan_run_id",
-            "match_set_id", "symbol", "playbook", "strategy_id", "bar_revision",
-            "valid_until",
-        )})
+        return cls(
+            **{
+                field: _text(raw.get(field), field)
+                for field in (
+                    "scenario_id",
+                    "scenario_revision",
+                    "candidate_id",
+                    "scan_run_id",
+                    "match_set_id",
+                    "symbol",
+                    "playbook",
+                    "strategy_id",
+                    "bar_revision",
+                    "valid_until",
+                )
+            }
+        )
 
 
 def shadow_identity_for_candidate(
-    candidate: CandidateItem, playbook: str,
+    candidate: CandidateItem,
+    playbook: str,
 ) -> ShadowScenarioIdentity:
     """Read the exact lineage embedded by the scanner; never synthesize an ID."""
     evidence = candidate.candidate_evidence
@@ -123,7 +150,8 @@ def shadow_identity_for_candidate(
     ):
         raise ShadowApprovalError("candidate and match-set identity mismatch")
     matches = [
-        outcome for outcome in match_set.outcomes
+        outcome
+        for outcome in match_set.outcomes
         if outcome.playbook == playbook and outcome.status is ScenarioMatchStatus.SUPPORTED
     ]
     if len(matches) != 1:
@@ -175,8 +203,14 @@ def _evaluation_identity(evaluation: ScenarioEvaluationRequest) -> dict[str, str
     return {
         field: _text(getattr(evaluation, field), field)
         for field in (
-            "scenario_id", "scenario_revision", "candidate_id", "scan_run_id",
-            "match_set_id", "symbol", "playbook", "bar_revision",
+            "scenario_id",
+            "scenario_revision",
+            "candidate_id",
+            "scan_run_id",
+            "match_set_id",
+            "symbol",
+            "playbook",
+            "bar_revision",
         )
     }
 
@@ -186,9 +220,148 @@ def _canonical_id(payload: Mapping[str, Any]) -> str:
     return "shadow-approval-" + hashlib.sha256(encoded.encode()).hexdigest()[:24]
 
 
+def _comparison_universe(
+    records: Sequence[ScenarioRecord],
+    evaluations: Sequence[ScenarioEvaluationRequest],
+    *,
+    now_utc: datetime,
+) -> tuple[list[dict[str, Any]], list[datetime], dict[str, int]]:
+    """Build the exact deterministic universe without weakening selected-arm validation.
+
+    A malformed non-selected row must not revoke a valid LLM selection. It is excluded with an explicit
+    reason count, while every included row is pinned to one queue record and one current evaluation.
+    """
+    record_map: dict[str, list[ScenarioRecord]] = {}
+    for record in records:
+        record_map.setdefault(str(record.scenario_id), []).append(record)
+    evaluation_map: dict[str, list[ScenarioEvaluationRequest]] = {}
+    for evaluation in evaluations:
+        evaluation_map.setdefault(str(evaluation.scenario_id), []).append(evaluation)
+
+    rows: list[dict[str, Any]] = []
+    expiries: list[datetime] = []
+    excluded: dict[str, int] = {}
+
+    def _exclude(reason: str, count: int = 1) -> None:
+        excluded[reason] = excluded.get(reason, 0) + count
+
+    for scenario_id in sorted(record_map):
+        matching_records = record_map[scenario_id]
+        if len(matching_records) != 1:
+            _exclude("QUEUE_IDENTITY_COUNT_MISMATCH", len(matching_records))
+            continue
+        record = matching_records[0]
+        try:
+            identity = _record_identity(record)
+            record_expiry = _aware(record.expires_at, "queue expires_at")
+        except ShadowApprovalError:
+            _exclude("QUEUE_IDENTITY_INVALID")
+            continue
+        if now_utc >= record_expiry:
+            _exclude("QUEUE_EXPIRED")
+            continue
+
+        matching_evaluations = evaluation_map.get(scenario_id, [])
+        if len(matching_evaluations) != 1:
+            _exclude("EVALUATION_IDENTITY_COUNT_MISMATCH")
+            continue
+        evaluation = matching_evaluations[0]
+        if _state_value(evaluation.state) not in {
+            EvaluationRequestState.WATCHING.value,
+            EvaluationRequestState.READY.value,
+        }:
+            _exclude("EVALUATION_STATE_INELIGIBLE")
+            continue
+        expected_eval = {key: value for key, value in identity.items() if key != "strategy_id"}
+        try:
+            if _evaluation_identity(evaluation) != expected_eval:
+                _exclude("EVALUATION_IDENTITY_MISMATCH")
+                continue
+            evaluation_expiry = _aware(evaluation.valid_until, "evaluation valid_until")
+            evidence_set_id = _text(evaluation.evidence_set_id, "evidence_set_id")
+        except ShadowApprovalError:
+            _exclude("EVALUATION_IDENTITY_INVALID")
+            continue
+        if now_utc >= evaluation_expiry:
+            _exclude("EVALUATION_EXPIRED")
+            continue
+        rank = getattr(record.candidate_view, "rank", None)
+        if not isinstance(rank, int) or isinstance(rank, bool) or rank < 1:
+            _exclude("CANDIDATE_RANK_INVALID")
+            continue
+        rows.append(
+            {
+                **identity,
+                "valid_until": evaluation_expiry.isoformat(),
+                "queue_expires_at": record_expiry.isoformat(),
+                "evidence_set_id": evidence_set_id,
+                "candidate_rank": rank,
+            }
+        )
+        expiries.extend((record_expiry, evaluation_expiry))
+
+    rows.sort(
+        key=lambda row: (
+            row["candidate_rank"],
+            row["symbol"],
+            row["playbook"],
+            row["scenario_id"],
+        )
+    )
+    return rows, expiries, dict(sorted(excluded.items()))
+
+
+def _comparison_manifest(
+    eligible_rows: Sequence[Mapping[str, Any]],
+    *,
+    selected_scenario_ids: set[str],
+    excluded_reasons: Mapping[str, int],
+) -> dict[str, Any]:
+    canonical_rows = [dict(row) for row in eligible_rows]
+    encoded = json.dumps(
+        canonical_rows,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    universe_fingerprint = "shadow-universe-" + hashlib.sha256(encoded.encode()).hexdigest()[:24]
+    baseline_rows = [dict(row) for row in canonical_rows]
+    not_selected_rows = [
+        dict(row) for row in canonical_rows if row["scenario_id"] not in selected_scenario_ids
+    ]
+
+    def _arm(rows: list[dict[str, Any]], rule: str) -> dict[str, Any]:
+        return {
+            "active": bool(rows),
+            "selection_rule": rule,
+            "scenarios": [{**row, "priority": priority} for priority, row in enumerate(rows, 1)],
+        }
+
+    return {
+        "schema": COMPARISON_SCHEMA,
+        "universe_fingerprint": universe_fingerprint,
+        "eligible_count": len(canonical_rows),
+        "excluded_count": sum(excluded_reasons.values()),
+        "excluded_reasons": dict(excluded_reasons),
+        "arms": {
+            ShadowComparisonArm.DETERMINISTIC_BASELINE.value: _arm(
+                baseline_rows,
+                "candidate_rank_asc_then_symbol_playbook_scenario.v1",
+            ),
+            ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value: _arm(
+                not_selected_rows,
+                "eligible_universe_minus_exact_llm_selection.v1",
+            ),
+        },
+    }
+
+
 def build_approved_shadow_manifest(
-    plan: Mapping[str, Any], *, records: Sequence[ScenarioRecord],
-    evaluations: Sequence[ScenarioEvaluationRequest], now: datetime,
+    plan: Mapping[str, Any],
+    *,
+    records: Sequence[ScenarioRecord],
+    evaluations: Sequence[ScenarioEvaluationRequest],
+    now: datetime,
 ) -> dict[str, Any]:
     """Prove a proposal against the exact current queue/evaluation lineage."""
     if now.tzinfo is None:
@@ -261,7 +434,8 @@ def build_approved_shadow_manifest(
         }:
             raise ShadowApprovalError("scenario evaluation state is not WATCHING or READY")
         expected_eval = {
-            key: value for key, value in identity.to_dict().items()
+            key: value
+            for key, value in identity.to_dict().items()
             if key not in {"strategy_id", "valid_until"}
         }
         if _evaluation_identity(evaluation) != expected_eval:
@@ -279,17 +453,30 @@ def build_approved_shadow_manifest(
             or revisions.get("scenario_revision") != identity.scenario_revision
         ):
             raise ShadowApprovalError("evidence revision mismatch")
-        scenarios.append({
-            **identity.to_dict(),
-            "evidence_set_id": evaluation.evidence_set_id,
-            "priority": priority,
-            "conviction": conviction,
-        })
+        scenarios.append(
+            {
+                **identity.to_dict(),
+                "evidence_set_id": evaluation.evidence_set_id,
+                "priority": priority,
+                "conviction": conviction,
+            }
+        )
         expiries.extend((identity_expiry, record_expiry))
 
-    generated = _aware(
-        plan.get("generated_at_utc") or now_utc.isoformat(), "generated_at_utc"
+    eligible_rows, _comparison_expiries, comparison_excluded = _comparison_universe(
+        records,
+        evaluations,
+        now_utc=now_utc,
     )
+    eligible_scenario_ids = {str(row["scenario_id"]) for row in eligible_rows}
+    if not seen.issubset(eligible_scenario_ids):
+        raise ShadowApprovalError("selected scenario is outside the exact comparison universe")
+    comparison = _comparison_manifest(
+        eligible_rows,
+        selected_scenario_ids=seen,
+        excluded_reasons=comparison_excluded,
+    )
+    generated = _aware(plan.get("generated_at_utc") or now_utc.isoformat(), "generated_at_utc")
     if generated > now_utc + timedelta(minutes=5):
         raise ShadowApprovalError("premarket plan generation time is in the future")
     if now_utc - generated > timedelta(hours=24):
@@ -300,12 +487,20 @@ def build_approved_shadow_manifest(
         "schema": MANIFEST_SCHEMA,
         "generated_at_utc": generated_iso,
         "source_plan_fingerprint": _text(plan.get("source_fingerprint"), "source_fingerprint"),
+        "source_fact_fingerprint": _text(
+            plan.get("facts_fingerprint") or plan.get("source_fingerprint"),
+            "facts_fingerprint",
+        ),
         "source_snapshot_id": _text(plan.get("source_snapshot_id"), "source_snapshot_id"),
         "source_prompt_revision": _text(plan.get("prompt_revision"), "prompt_revision"),
+        "source_model": (
+            _text(plan.get("model"), "model") if scenarios or eligible_rows else plan.get("model")
+        ),
         "desk_stance": stance,
         "active": active,
         "expires_at": (min(expiries).isoformat() if expiries else generated_iso),
         "scenarios": scenarios,
+        "comparison": comparison,
         "execution_authority": "SHADOW_ONLY",
         "eligible_for_live": False,
         "order_calls": 0,
@@ -315,7 +510,10 @@ def build_approved_shadow_manifest(
 
 
 def publish_approved_shadow_manifest(
-    plan: Mapping[str, Any], *, state_dir: str | Path, now: datetime,
+    plan: Mapping[str, Any],
+    *,
+    state_dir: str | Path,
+    now: datetime,
 ) -> dict[str, Any]:
     """Load the current ledgers, validate, then atomically replace the Shadow allow-list."""
     root = Path(state_dir)
@@ -324,14 +522,20 @@ def publish_approved_shadow_manifest(
     if catalog.errors:
         raise ShadowApprovalError("scenario evaluation ledger contains unreadable records")
     manifest = build_approved_shadow_manifest(
-        plan, records=records, evaluations=catalog.requests, now=now,
+        plan,
+        records=records,
+        evaluations=catalog.requests,
+        now=now,
     )
     write_json(shadow_approval_manifest_path(root), manifest)
     return manifest
 
 
 def deactivate_shadow_manifest(
-    state_dir: str | Path, *, now: datetime, reason: str,
+    state_dir: str | Path,
+    *,
+    now: datetime,
+    reason: str,
 ) -> dict[str, Any]:
     """Atomically revoke stale approval after plan generation or validation failure."""
     if now.tzinfo is None:
@@ -341,12 +545,19 @@ def deactivate_shadow_manifest(
         "schema": MANIFEST_SCHEMA,
         "generated_at_utc": generated,
         "source_plan_fingerprint": None,
+        "source_fact_fingerprint": None,
         "source_snapshot_id": None,
         "source_prompt_revision": None,
+        "source_model": None,
         "desk_stance": "WAIT",
         "active": False,
         "expires_at": generated,
         "scenarios": [],
+        "comparison": _comparison_manifest(
+            [],
+            selected_scenario_ids=set(),
+            excluded_reasons={"MANIFEST_DEACTIVATED": 1},
+        ),
         "deactivation_reason": _text(reason, "reason")[:300],
         "execution_authority": "SHADOW_ONLY",
         "eligible_for_live": False,
@@ -362,55 +573,104 @@ class ShadowReservation:
     manifest_id: str
     identity: ShadowScenarioIdentity
     claim_token: str
+    selection_lineage: Mapping[str, object]
     already_committed: bool = False
+
+
+class ShadowEntryApprovalGate(Protocol):
+    """Entry-side contract shared by the operational and isolated comparison gates."""
+
+    def reserve(
+        self,
+        identity: ShadowScenarioIdentity,
+        *,
+        now: datetime,
+    ) -> ShadowReservation | None: ...
+
+    def finalize(self, reservation: ShadowReservation, *, established: bool) -> None: ...
+
+
+def _read_valid_manifest(
+    path: Path,
+    now: datetime,
+    *,
+    require_selected_active: bool,
+    enforce_top_expiry: bool = True,
+) -> dict[str, Any] | None:
+    if now.tzinfo is None:
+        return None
+    raw = read_json_state(path)
+    if raw in (JsonStateRead.MISSING, JsonStateRead.UNREADABLE) or not isinstance(raw, dict):
+        return None
+    if (
+        raw.get("schema") != MANIFEST_SCHEMA
+        or (require_selected_active and raw.get("active") is not True)
+        or raw.get("execution_authority") != "SHADOW_ONLY"
+        or raw.get("eligible_for_live") is not False
+        or raw.get("order_calls") != 0
+    ):
+        return None
+    manifest_id = raw.get("manifest_id")
+    if not isinstance(manifest_id, str):
+        return None
+    canonical_body = {key: value for key, value in raw.items() if key != "manifest_id"}
+    if _canonical_id(canonical_body) != manifest_id:
+        return None
+    try:
+        if enforce_top_expiry and now.astimezone(UTC) >= _aware(raw.get("expires_at"), "expires_at"):
+            return None
+    except ShadowApprovalError:
+        return None
+    return raw
 
 
 class ShadowApprovalGate:
     """Fail-closed reader and durable symbol-level claim writer for one state root."""
 
-    def __init__(self, state_dir: str | Path) -> None:
+    def __init__(self, state_dir: str | Path, *, claims_path: str | Path | None = None) -> None:
         self._manifest_path = shadow_approval_manifest_path(state_dir)
-        self._claims_path = shadow_approval_claims_path(state_dir)
+        self._claims_path = (
+            Path(claims_path) if claims_path is not None else shadow_approval_claims_path(state_dir)
+        )
         self._lock_path = self._claims_path.with_suffix(self._claims_path.suffix + ".lock")
 
     def _manifest_entry(
-        self, identity: ShadowScenarioIdentity, now: datetime,
+        self,
+        identity: ShadowScenarioIdentity,
+        now: datetime,
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        if now.tzinfo is None:
-            return None
-        raw = read_json_state(self._manifest_path)
-        if raw in (JsonStateRead.MISSING, JsonStateRead.UNREADABLE) or not isinstance(raw, dict):
-            return None
-        if (
-            raw.get("schema") != MANIFEST_SCHEMA
-            or raw.get("active") is not True
-            or raw.get("execution_authority") != "SHADOW_ONLY"
-            or raw.get("eligible_for_live") is not False
-            or raw.get("order_calls") != 0
-        ):
-            return None
-        manifest_id = raw.get("manifest_id")
-        if not isinstance(manifest_id, str):
-            return None
-        canonical_body = {key: value for key, value in raw.items() if key != "manifest_id"}
-        if _canonical_id(canonical_body) != manifest_id:
-            return None
-        try:
-            if now.astimezone(UTC) >= _aware(raw.get("expires_at"), "expires_at"):
-                return None
-        except ShadowApprovalError:
+        raw = _read_valid_manifest(self._manifest_path, now, require_selected_active=True)
+        if raw is None:
             return None
         rows = raw.get("scenarios")
         if not isinstance(rows, list):
             return None
         matches = [
-            row for row in rows
+            row
+            for row in rows
             if isinstance(row, dict)
             and all(row.get(key) == value for key, value in identity.to_dict().items())
         ]
         if len(matches) != 1:
             return None
         return raw, matches[0]
+
+    def _selection_lineage(
+        self,
+        manifest: Mapping[str, Any],
+        entry: Mapping[str, Any],
+    ) -> dict[str, object]:
+        return {
+            "cohort": LLM_SELECTED_COHORT,
+            "manifest_id": manifest["manifest_id"],
+            "model": manifest.get("source_model"),
+            "prompt_revision": manifest.get("source_prompt_revision"),
+            "fact_fingerprint": manifest.get("source_fact_fingerprint"),
+            "plan_fingerprint": manifest.get("source_plan_fingerprint"),
+            "snapshot_id": manifest.get("source_snapshot_id"),
+            "selection_priority": entry.get("priority"),
+            "selection_conviction": entry.get("conviction"),
+        }
 
     @contextlib.contextmanager
     def _claim_lock(self):
@@ -440,12 +700,21 @@ class ShadowApprovalGate:
                     handle.close()
 
     def reserve(
-        self, identity: ShadowScenarioIdentity, *, now: datetime,
+        self,
+        identity: ShadowScenarioIdentity,
+        *,
+        now: datetime,
     ) -> ShadowReservation | None:
         approved = self._manifest_entry(identity, now)
         if approved is None:
             return None
         manifest, entry = approved
+        selection_lineage = self._selection_lineage(manifest, entry)
+        if any(
+            selection_lineage.get(key) in (None, "")
+            for key in ("model", "prompt_revision", "fact_fingerprint", "plan_fingerprint")
+        ):
+            return None
         with self._claim_lock() as lock:
             if lock is None:
                 return None
@@ -493,8 +762,10 @@ class ShadowApprovalGate:
                     if not token:
                         return None
                     return ShadowReservation(
-                        manifest_id=str(manifest["manifest_id"]), identity=identity,
+                        manifest_id=str(manifest["manifest_id"]),
+                        identity=identity,
                         claim_token=token,
+                        selection_lineage=selection_lineage,
                         already_committed=existing.get("status") == "COMMITTED",
                     )
             token = "claim-" + uuid.uuid4().hex
@@ -511,7 +782,10 @@ class ShadowApprovalGate:
             except OSError:
                 return None
             return ShadowReservation(
-                manifest_id=str(manifest["manifest_id"]), identity=identity, claim_token=token,
+                manifest_id=str(manifest["manifest_id"]),
+                identity=identity,
+                claim_token=token,
+                selection_lineage=selection_lineage,
             )
 
     def finalize(self, reservation: ShadowReservation, *, established: bool) -> None:
@@ -541,9 +815,106 @@ class ShadowApprovalGate:
                 return
 
 
+class ShadowComparisonGate(ShadowApprovalGate):
+    """Exact arm allow-list with a claim ledger isolated from the operational selected book."""
+
+    def __init__(
+        self,
+        state_dir: str | Path,
+        *,
+        arm: str | ShadowComparisonArm,
+        claims_dir: str | Path,
+    ) -> None:
+        self.arm = shadow_comparison_arm(arm)
+        super().__init__(
+            state_dir,
+            claims_path=Path(claims_dir) / shadow_approval_claims_path().name,
+        )
+
+    def _manifest_entry(
+        self,
+        identity: ShadowScenarioIdentity,
+        now: datetime,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        raw = _read_valid_manifest(
+            self._manifest_path,
+            now,
+            require_selected_active=False,
+            enforce_top_expiry=False,
+        )
+        if raw is None:
+            return None
+        try:
+            generated = _aware(raw.get("generated_at_utc"), "generated_at_utc")
+        except ShadowApprovalError:
+            return None
+        if now.astimezone(UTC) - generated > timedelta(hours=24):
+            return None
+        comparison = raw.get("comparison")
+        if not isinstance(comparison, dict) or comparison.get("schema") != COMPARISON_SCHEMA:
+            return None
+        universe_fingerprint = comparison.get("universe_fingerprint")
+        arms = comparison.get("arms")
+        if not isinstance(universe_fingerprint, str) or not isinstance(arms, dict):
+            return None
+        arm_doc = arms.get(self.arm.value)
+        if not isinstance(arm_doc, dict) or arm_doc.get("active") is not True:
+            return None
+        rows = arm_doc.get("scenarios")
+        if not isinstance(rows, list):
+            return None
+        matches = [
+            row
+            for row in rows
+            if isinstance(row, dict)
+            and all(row.get(key) == value for key, value in identity.to_dict().items())
+        ]
+        if len(matches) != 1:
+            return None
+        try:
+            if any(
+                now.astimezone(UTC) >= _aware(matches[0].get(field), field)
+                for field in ("valid_until", "queue_expires_at")
+            ):
+                return None
+        except ShadowApprovalError:
+            return None
+        return raw, matches[0]
+
+    def _selection_lineage(
+        self,
+        manifest: Mapping[str, Any],
+        entry: Mapping[str, Any],
+    ) -> dict[str, object]:
+        comparison = manifest["comparison"]
+        arm_doc = comparison["arms"][self.arm.value]
+        return {
+            "cohort": self.arm.value,
+            "manifest_id": manifest["manifest_id"],
+            "model": manifest.get("source_model"),
+            "prompt_revision": manifest.get("source_prompt_revision"),
+            "fact_fingerprint": manifest.get("source_fact_fingerprint"),
+            "plan_fingerprint": manifest.get("source_plan_fingerprint"),
+            "snapshot_id": manifest.get("source_snapshot_id"),
+            "universe_fingerprint": comparison.get("universe_fingerprint"),
+            "selection_rule": arm_doc.get("selection_rule"),
+            "selection_priority": entry.get("priority"),
+            "candidate_rank": entry.get("candidate_rank"),
+        }
+
+
 __all__ = [
-    "CLAIMS_SCHEMA", "MANIFEST_SCHEMA", "ShadowApprovalError", "ShadowApprovalGate",
-    "ShadowReservation", "ShadowScenarioIdentity", "build_approved_shadow_manifest",
-    "deactivate_shadow_manifest", "publish_approved_shadow_manifest",
+    "CLAIMS_SCHEMA",
+    "COMPARISON_SCHEMA",
+    "MANIFEST_SCHEMA",
+    "ShadowApprovalError",
+    "ShadowApprovalGate",
+    "ShadowComparisonGate",
+    "ShadowEntryApprovalGate",
+    "ShadowReservation",
+    "ShadowScenarioIdentity",
+    "build_approved_shadow_manifest",
+    "deactivate_shadow_manifest",
+    "publish_approved_shadow_manifest",
     "shadow_identity_for_candidate",
 ]

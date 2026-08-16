@@ -293,14 +293,63 @@ def build_promotion_report(
         for trade in closed
         if not isinstance(trade.entry.policy_version, str) or not trade.entry.policy_version
     )
-    policy_ok = bool(closed) and len(policy_versions) == 1 and policy_unstamped == 0
+    policy_trial_ids = {
+        trade.entry.policy_trial_id
+        for trade in closed
+        if isinstance(trade.entry.policy_trial_id, str) and trade.entry.policy_trial_id
+    }
+    policy_trial_unstamped = sum(
+        1
+        for trade in closed
+        if not isinstance(trade.entry.policy_trial_id, str) or not trade.entry.policy_trial_id
+    )
+    policy_ok = (
+        bool(closed)
+        and len(policy_versions) == 1
+        and len(policy_trial_ids) == 1
+        and policy_unstamped == 0
+        and policy_trial_unstamped == 0
+    )
     criteria.append(CriterionResult(
         "정책 계보",
         len(policy_versions) if closed else None,
-        "exactly 1 policy_version and unstamped=0",
+        "exactly 1 policy_version + 1 trial_id and unstamped=0",
         PASS if policy_ok else INSUFFICIENT,
-        f"versions={len(policy_versions)}; unstamped={policy_unstamped}",
+        (
+            f"versions={len(policy_versions)}; trials={len(policy_trial_ids)}; "
+            f"unstamped={policy_unstamped}; trial_unstamped={policy_trial_unstamped}"
+        ),
     ))
+
+    llm_rows = [
+        trade.entry.feature_snapshot.get("llm_selection") for trade in closed
+        if isinstance(trade.entry.feature_snapshot.get("llm_selection"), dict)
+    ]
+    if llm_rows:
+        llm_lineages: set[tuple[object, object, object]] = set()
+        llm_incomplete = 0
+        for row in llm_rows:
+            assert isinstance(row, dict)
+            lineage = (
+                row.get("model"), row.get("prompt_revision"), row.get("fact_fingerprint")
+            )
+            if row.get("cohort") != "LLM_SELECTED" or any(
+                not isinstance(value, str) or not value for value in lineage
+            ):
+                llm_incomplete += 1
+            else:
+                llm_lineages.add(lineage)
+        llm_ok = len(llm_rows) == len(closed) and len(llm_lineages) == 1 and llm_incomplete == 0
+        criteria.append(CriterionResult(
+            "LLM 선택 계보",
+            len(llm_lineages),
+            "all closed stamped and exactly 1 model/prompt/fact lineage",
+            PASS if llm_ok else INSUFFICIENT,
+            (
+                f"stamped={len(llm_rows)}/{len(closed)}; lineages={len(llm_lineages)}; "
+                f"incomplete={llm_incomplete}"
+            ),
+        ))
 
     integrity_reasons: list[str] = []
     if integrity is not None:

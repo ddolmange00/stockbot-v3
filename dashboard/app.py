@@ -36,6 +36,7 @@ and no StaticFiles/aiofiles dependency.
 """
 from __future__ import annotations
 
+import contextlib
 import hmac
 import os
 import secrets
@@ -47,6 +48,9 @@ from fastapi import FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from trade.application.analyze_symbol_jobs import (
+    AnalyzeSymbolJobError,
+    AnalyzeSymbolJobStatus,
+    AnalyzeSymbolJobStore,
     submit_analyze_symbol,  # keyless PENDING 마커 write(자격증명 워커가 처리 — 대시보드는 KIS 무접촉)
 )
 from trade.application.broker_report_intake import (
@@ -55,6 +59,15 @@ from trade.application.broker_report_intake import (
     save_inbox_upload,  # 인박스에 PDF 만 저장 — 파싱·요약은 워커 소관(네트워크 0)
 )
 from trade.application.chart_series_store import ChartSeriesStore
+from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.application.company_decision_packet import (
+    build_company_decision_packet,
+    persist_company_decision_packet,
+)
+from trade.application.company_research_advisor import (
+    CompanyResearchAdviceUnavailable,
+    generate_company_research_advice,
+)
 from trade.application.desk_trader_advisor import (
     TraderAdviceUnavailable,
     generate_trader_advice,
@@ -62,6 +75,7 @@ from trade.application.desk_trader_advisor import (
 from trade.application.knowledge_base import (
     knowledge_summary,  # KN-2 지식 현황(read-only · 축적 시계열은 KN-3 이 소비)
 )
+from trade.application.live_chart_bars import project_live_series_freshness
 from trade.application.operator_commands import (
     submit_external_position_annotation,  # MANUAL_EXTERNAL 주석 producer(keyless·브로커 무접촉)
 )
@@ -72,9 +86,11 @@ from trade.application.portfolio_admission_jobs import (
 from trade.application.position_advisor import (
     PositionAdviceUnavailable,  # 조언 생성 실패는 사유와 함께 502(빈 조언 위장 금지)
     generate_position_advice,  # 로컬 LLM 조언 producer(ADVISORY_ONLY·주문 무접촉)
+    position_capital_receipt,
 )
 from trade.application.quote_poll import (
     quotes_snapshot,  # QL 시세 판독(워커 산출 직독 · 대시보드는 KIS 무접촉)
+    stale_after_sec,  # QL 폴 종류별 freshness SSOT
     write_watch_marker,  # "보는 중" 마커 write(파일 하나 · 네트워크 0)
 )
 from trade.application.review_external_position import (
@@ -90,9 +106,21 @@ from trade.application.thesis_draft import (
     generate_thesis_draft,  # QP 편입 논지·무효화 초안(제안 · 자동 제출 경로 없음)
 )
 from trade.infra.manual_positions import ManualPosition, ManualPositionStore
+from trade.infra.surface_export import (
+    attach_external_position_reviews,
+    build_external_positions_lane,
+)
 from trade.infra.surface_requests import (
     write_request,  # 파일 경계 프리미티브(경계 허용 — discord 동형)
 )
+from trade.integrations.toss.account_ledger import (
+    apply_live_quotes_to_lane,
+    build_order_history_view,
+    freeze_pending_buy_scores,
+    load_toss_orders,
+    summarize_pnl_windows,
+)
+from trade.shared.contracts.company_analysis import CompanyAnalysisContractError
 from trade.shared.contracts.portfolio_ledger import (
     ExitThesis,  # KP-5a 편입 계획 계약(목표가·도달 행동·무효화 조건·논지) — 검증은 계약이 소유
     PortfolioLedgerError,  # 계획 계약 위반 = 400(사유 원문 그대로)
@@ -110,8 +138,10 @@ from trade.shared.paths import (
     DATA_STATE_DIR,
     candidates_dir,
     control_requests_dir,
+    display_extended_chart_path,
     entry_pause_path,
     equity_curve_path,
+    external_broker_snapshot_path,
     improvement_dir,
     index_history_cache_path,
     live_chart_bars_path,
@@ -121,6 +151,7 @@ from trade.shared.paths import (
     resolve_learning_dir,
     resolve_observe_dir,
     scenario_queue_path,
+    toss_refresh_requests_dir,
     verdict_reports_dir,
     watchlist_requests_dir,
 )
@@ -182,12 +213,12 @@ DEFAULT_EQUITY_CURVE_PATH = str(equity_curve_path(mode="counterfactual"))
 # S6-B1: the trade runner's ONE surface export (surface_snapshot.v1). The dashboard reads THIS file
 # directly (no loop dashboard.json, no candidate glob) so panels render even when the bot is OFF.
 DEFAULT_SURFACE_SNAPSHOT = "data/observe/surface_snapshot.json"
-_TEMPLATE = Path(__file__).parent / "templates" / "index.html"
-# 새 데스크 웹 UI(승인 목업 정본). /api/surface 단일 스냅샷을 읽어 렌더(무네트워크·조회 전용).
-# 검증 후 / 로 컷오버 예정 — index.html 은 그때 은퇴한다(§9② 전면 교체, 관측-병행 아님).
+# 데스크 웹 UI 정본 — `/` 와 `/desk` 가 같은 셸을 서빙한다(구 index.html 은 대표님 승인
+# 2026-08-16 으로 은퇴·컷오버 완료). /api/surface 단일 스냅샷을 읽어 렌더(무네트워크·조회 전용).
 _DESK_TEMPLATE = Path(__file__).parent / "templates" / "desk.html"
 _DEV_TEMPLATE = Path(__file__).parent / "templates" / "dev.html"
 _PROGRESS_TEMPLATE = Path(__file__).parent / "templates" / "progress.html"
+_ATLAS_TEMPLATE = Path(__file__).parent / "templates" / "atlas.html"
 # 수동 보유 판정이 쓰는 로컬 시세의 신선도 경계(초). 소스가 일봉/분석 스냅샷이라 장중 15분을 넘으면
 # "지금 값"으로 볼 수 없다 — 임계를 넘겨도 값을 숨기지 않고 stale 사실과 나이를 함께 반환한다.
 MANUAL_PRICE_STALE_AFTER_SECONDS = 900
@@ -239,17 +270,56 @@ def resolve_local_price(
     symbol: str,
     *,
     market: str = "KR",
+    quote_snapshot: dict | None = None,
     now: datetime | None = None,
     stale_after_seconds: int = MANUAL_PRICE_STALE_AFTER_SECONDS,
 ) -> dict:
     """Last locally known price for *symbol* — snapshot files only (the dashboard has no KIS key).
 
-    Order: the analysis ``market_snapshot`` (quick, then full) that the desk report already shows,
-    then the pinned ``ChartSeries``' last close.  Both carry their own as_of, and the age is
-    reported instead of being hidden: an old price is returned **with** ``stale=True`` rather than
-    replaced by a blank, because "마지막으로 아는 값 + 그 값의 나이"가 빈칸보다 정직하다.
+    Order: a valid fresh ``quote_poll`` row (including US PRE/REGULAR/AFTER), or an explicit
+    ``NXT_REFERENCE`` receipt that says no NXT trade; then the analysis ``market_snapshot`` and
+    pinned ``ChartSeries`` last close.  Other stale quotes remain the final fallback instead of
+    hiding the last known value.  Every source carries its own as-of receipt.
     """
     now = now or datetime.now(UTC)
+    normalized_market = market.strip().upper()
+    normalized_symbol = symbol.strip().upper()
+    quote_candidate: dict | None = None
+    quotes = quote_snapshot.get("quotes") if isinstance(quote_snapshot, dict) else None
+    row = (
+        quotes.get(f"{normalized_market}_{normalized_symbol}")
+        if isinstance(quotes, dict) else None
+    )
+    if isinstance(row, dict) and row.get("valid") is True:
+        quote_price = _decimal_or_none(row.get("price"))
+        if quote_price is not None:
+            status = str(row.get("status") or "UNKNOWN").upper()
+            # ``quotes_snapshot`` owns session-aware freshness.  A verified NXT_CLOSE is not a
+            # live tick but is still the newest valid decision reference after 20:00; forcing every
+            # non-LIVE status stale here made the older CompanyAnalysis close win instead.
+            stale = bool(row.get("stale"))
+            quote_candidate = {
+                "value": str(quote_price),
+                "as_of": row.get("asof_utc"),
+                "source": f"quote_poll.{row.get('source') or 'unknown'}",
+                "stale": stale,
+                "age_seconds": row.get("age_sec"),
+                "stale_after_seconds": stale_after_sec(row.get("poll_source")),
+                "session": row.get("session"),
+                "expected_session": row.get("expected_session"),
+                "status": status,
+                "currency": row.get("currency"),
+                "regular_close": row.get("regular_close"),
+                "session_change_pct": row.get("session_change_pct"),
+                "session_prices": row.get("session_prices"),
+                "session_observed_at": row.get("session_observed_at"),
+                "blank_reason": (
+                    None if not stale
+                    else f"{status} 참고값 — 현재 세션 체결가로 간주하지 않습니다."
+                ),
+            }
+            if not stale or str(row.get("session") or "").upper() == "NXT_REFERENCE":
+                return quote_candidate
     for item in _snapshot_items(snapshot, "company_analysis"):
         if not _symbol_matches(item, symbol, market):
             continue
@@ -274,6 +344,8 @@ def resolve_local_price(
             return _price_payload(
                 price, item.get("as_of"), "chart_series.last_close", now, stale_after_seconds,
             )
+    if quote_candidate is not None:
+        return quote_candidate
     return {
         "value": None, "as_of": None, "source": None, "stale": True,
         "age_seconds": None, "stale_after_seconds": stale_after_seconds,
@@ -310,6 +382,133 @@ def _analysis_full_view(snapshot: dict, symbol: str, market: str = "KR") -> dict
         if isinstance(view, dict):
             return view
     return None
+
+
+def _company_research_context(
+    snapshot: dict,
+    symbol: str,
+    market: str,
+    *,
+    quote_snapshot: dict | None = None,
+    price_receipt: dict | None = None,
+    identity_override: dict | None = None,
+    fallback_price_receipt: dict | None = None,
+) -> dict:
+    """One-company cross-section/market facts shared with the independent research advisor.
+
+    CompanyAnalysis remains the immutable company SSOT.  This additive block carries only current
+    surface context that legitimately changes without re-analysing the company; absent sections stay
+    absent instead of being inferred from the ticker shape or another market.
+    """
+    company_context = None
+    full_view = None
+    for item in _snapshot_items(snapshot, "company_analysis"):
+        if _symbol_matches(item, symbol, market):
+            value = item.get("context")
+            company_context = value if isinstance(value, dict) else None
+            value = item.get("full")
+            full_view = value if isinstance(value, dict) else None
+            break
+    identity = identity_override or (
+        full_view.get("identity") if isinstance(full_view, dict) else None
+    )
+    identity = identity if isinstance(identity, dict) else {}
+    normalized_market = market.upper()
+    receipt = price_receipt or resolve_local_price(
+        snapshot, symbol, market=normalized_market, quote_snapshot=quote_snapshot,
+    )
+    if receipt.get("value") is None and isinstance(fallback_price_receipt, dict):
+        receipt = fallback_price_receipt
+    subject_sector = str(identity.get("sector") or "").strip()
+    forbidden_sector_labels: set[str] = set()
+    subject_contract = {
+        "symbol": str(identity.get("symbol") or symbol).strip().upper(),
+        "name": identity.get("name"),
+        "market": str(identity.get("market") or normalized_market).strip().upper(),
+        "sector": identity.get("sector"),
+        "industry": identity.get("industry"),
+        "price_receipt": receipt,
+        "authority": (
+            "이 블록의 종목·회사명·시장·섹터와 price_receipt가 이번 판단의 권위다. "
+            "시장 횡단면의 다른 업종·종목으로 바꾸어 해석하지 않는다."
+        ),
+    }
+    candidate = None
+    if market.upper() == "KR":
+        for item in _snapshot_items(snapshot, "candidates"):
+            if str(item.get("symbol") or "").upper() == symbol.upper():
+                candidate = item
+                break
+    # Broad news/earnings feeds are not company evidence.  Live INHD verification showed a 14b
+    # model writing its entire company brief about Ukraine/Iran and Cardinal Health because the
+    # old ``us_market`` blob contained those unrelated headlines.  Keep only quantitative regime
+    # coordinates here; company news/filings already come from the point-in-time CompanyAnalysis.
+    if normalized_market == "US":
+        us_market = snapshot.get("us_market")
+        us_market = us_market if isinstance(us_market, dict) else {}
+        regime_keys = (
+            "quotes", "futures_live", "index_live", "kst_date",
+            "fetched_at_utc", "blank_reason",
+        )
+        market_context = {
+            "us_market_regime": {key: us_market.get(key) for key in regime_keys if key in us_market}
+        }
+    else:
+        # Free-form interpretation/market_briefs and market-wide event inventories are deliberately
+        # excluded for the same reason.  These rows express index/sector/macro coordinates only.
+        market_context: dict[str, object] = {}
+        for key in ("kr_index_live", "kr_night_live", "sector_rs", "sector_flow", "macro_kr"):
+            raw = snapshot.get(key)
+            if not isinstance(raw, dict):
+                continue
+            value = dict(raw)
+            if key == "kr_index_live":
+                # The broad sector leaderboard is not evidence about this company.  Keep index
+                # coordinates only; exact-sector evidence lives in company_context.flow.
+                broad = value.pop("sectors", None)
+                broad_rows = broad.get("rows") if isinstance(broad, dict) else broad
+                if isinstance(broad_rows, list):
+                    for row in broad_rows:
+                        if isinstance(row, dict):
+                            label = str(
+                                row.get("sector") or row.get("name")
+                                or row.get("sector_name") or row.get("업종") or ""
+                            ).strip()
+                            if label and label != subject_sector:
+                                forbidden_sector_labels.add(label)
+            elif key == "kr_night_live":
+                # Tokenized/GDR tables contain other issuers and caused subject substitution.
+                value.pop("tokenized", None)
+                value.pop("gdr", None)
+            elif key in {"sector_rs", "sector_flow"}:
+                rows = value.get("sectors")
+                if isinstance(rows, list):
+                    def is_subject_sector(row: object) -> bool:
+                        if not isinstance(row, dict) or not subject_sector:
+                            return False
+                        names = (
+                            row.get("sector"), row.get("name"), row.get("sector_name"),
+                            row.get("업종"),
+                        )
+                        return any(str(name or "").strip() == subject_sector for name in names)
+                    for row in rows:
+                        if isinstance(row, dict):
+                            label = str(
+                                row.get("sector") or row.get("name")
+                                or row.get("sector_name") or row.get("업종") or ""
+                            ).strip()
+                            if label and label != subject_sector:
+                                forbidden_sector_labels.add(label)
+                    value["sectors"] = [row for row in rows if is_subject_sector(row)]
+            market_context[key] = value
+    subject_contract["forbidden_sector_labels"] = sorted(forbidden_sector_labels)[:40]
+    return {
+        "subject_contract": subject_contract,
+        "price_receipt": receipt,
+        "company_context": company_context,
+        "candidate_context": candidate,
+        "market_context": market_context,
+    }
 
 
 def _candidate_key_levels(snapshot: dict, symbol: str, market: str = "KR") -> dict | None:
@@ -464,6 +663,7 @@ def create_app(
     position_advice_fn=None,
     trader_advice_fn=None,
     thesis_draft_fn=None,
+    company_research_fn=None,
 ) -> FastAPI:
     # Test/alternate roots must never fall back to the repository's real US state partition.
     # Production passes the canonical ``data/state`` and therefore keeps ``data/us/state``;
@@ -534,6 +734,8 @@ def create_app(
     us_shadow_perf = UsShadowPerfReader(
         resolved_us_ledger_dir, resolved_us_state_dir, mode="counterfactual"
     )
+    company_analyses = CompanyAnalysisStore(observe_dir)
+    analysis_jobs = AnalyzeSymbolJobStore(state_dir)
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
@@ -553,6 +755,83 @@ def create_app(
     # 버튼을 눌렀을 때만 실행되는 읽기 전용 데스크 조언기. 생성 결과는 표시 캐시만 쓰며
     # 시나리오 큐·RiskGate·Execution 경로에 쓰기/import가 없다.
     trader_advise = trader_advice_fn or generate_trader_advice
+    company_research = company_research_fn or generate_company_research_advice
+
+    def _analysis_dependency_guard(
+        body: dict,
+        *,
+        symbol: str,
+        market: str,
+        current_analysis_id: str | None,
+    ) -> JSONResponse | None:
+        """Close the async analysis→LLM race with exact request/revision receipts."""
+        request_id = str(body.get("analysis_request_id") or "").strip()
+        expected_id = str(body.get("expected_analysis_id") or "").strip()
+        if expected_id and expected_id != str(current_analysis_id or ""):
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_REVISION_MISMATCH",
+                "error": "요청한 종목분석 revision과 현재 정본이 다릅니다. 최신 분석 완료를 기다립니다.",
+                "expected_analysis_id": expected_id,
+                "current_analysis_id": current_analysis_id,
+                "retryable": True,
+                "retry_after_ms": 1500,
+            }, status_code=409)
+        if not request_id:
+            return None
+        try:
+            job = analysis_jobs.load(request_id)
+        except (AnalyzeSymbolJobError, OSError, ValueError) as exc:
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_JOB_UNREADABLE",
+                "error": f"분석 job 영수증을 읽지 못했습니다: {exc}"[:300],
+                "retryable": False,
+            }, status_code=409)
+        if job is None:
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_JOB_NOT_FOUND",
+                "error": "분석 job 영수증이 없습니다. 종목분석을 다시 실행하십시오.",
+                "retryable": False,
+            }, status_code=409)
+        if job.symbol.upper() != symbol.upper() or job.market.upper() != market.upper():
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_JOB_SUBJECT_MISMATCH",
+                "error": "분석 job의 종목/시장과 LLM 요청 대상이 다릅니다.",
+                "retryable": False,
+            }, status_code=409)
+        if job.status in {AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING}:
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_PENDING",
+                "error": "최신 종목분석이 아직 완료되지 않았습니다. 완료 즉시 자동 재시도합니다.",
+                "request_id": request_id,
+                "job_status": job.status.value,
+                "retryable": True,
+                "retry_after_ms": 1500,
+            }, status_code=425)
+        if job.status is AnalyzeSymbolJobStatus.FAILED:
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_FAILED",
+                "error": f"종목분석 실패: {job.detail or '원인 미상'}"[:300],
+                "request_id": request_id,
+                "retryable": False,
+            }, status_code=409)
+        if job.analysis_id != current_analysis_id:
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_PROPAGATING",
+                "error": "분석 job은 끝났지만 새 revision이 아직 정본에 반영 중입니다.",
+                "request_id": request_id,
+                "job_analysis_id": job.analysis_id,
+                "current_analysis_id": current_analysis_id,
+                "retryable": True,
+                "retry_after_ms": 1000,
+            }, status_code=409)
+        return None
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
     app.add_middleware(
@@ -565,7 +844,8 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
-        return HTMLResponse(_TEMPLATE.read_text(encoding="utf-8"))
+        """`/` 도 데스크 셸을 서빙한다 — 구 index.html 은퇴(대표님 승인 2026-08-16) 컷오버."""
+        return HTMLResponse(_DESK_TEMPLATE.read_text(encoding="utf-8"))
 
     @app.get("/desk", response_class=HTMLResponse)
     def desk() -> HTMLResponse:
@@ -573,10 +853,15 @@ def create_app(
         /api/surface 로 읽어 렌더하고, 서버는 정적 셸만 서빙한다(주문·네트워크·쓰기 능력 0).
 
         정본 근거 = 런처·네이티브 셸이 이 경로를 연다(scripts/ops/stock_desk.py 의 ready URL ·
-        desktop/StockDeskShell.swift 의 DESK_URL). 구 화면 `/`(index.html) 은퇴 여부는 owner 결정
-        대기이며 두 라우트는 현재 함께 서빙된다.
+        desktop/StockDeskShell.swift 의 DESK_URL). 구 화면 index.html 은 은퇴했고 `/` 는 같은
+        데스크 셸로 컷오버됐다.
         """
         return HTMLResponse(_DESK_TEMPLATE.read_text(encoding="utf-8"))
+
+    @app.get("/atlas", response_class=HTMLResponse)
+    def atlas() -> HTMLResponse:
+        """시스템 지도 — 브리핑·분석·포폴·섀도우·저장·LLM의 코드 경로 미러. 주문·쓰기 능력 0."""
+        return HTMLResponse(_ATLAS_TEMPLATE.read_text(encoding="utf-8"))
 
     @app.get("/dev", response_class=HTMLResponse)
     def dev_page() -> HTMLResponse:
@@ -606,10 +891,69 @@ def create_app(
         """계층별 실증 + 결함 후보 + 계측 완결성(read-only·60s TTL 캐시)."""
         return JSONResponse(progress.report())
 
+    def _surface_usdkrw(payload: dict) -> tuple[Decimal | None, str | None]:
+        """Live USD/KRW already on the snapshot. Dashboard never fetches FX itself."""
+        night = payload.get("kr_night_live")
+        if isinstance(night, dict):
+            raw = night.get("usdkrw")
+            if not isinstance(raw, bool) and isinstance(raw, (int, float)) and raw > 0:
+                return Decimal(str(raw)), "kr_night_live"
+        macro = payload.get("macro_kr")
+        indicators = macro.get("indicators") if isinstance(macro, dict) else None
+        if isinstance(indicators, list):
+            for row in indicators:
+                if not isinstance(row, dict) or row.get("key") != "usdkrw":
+                    continue
+                try:
+                    value = Decimal(str(row.get("value")))
+                except (InvalidOperation, ArithmeticError, TypeError, ValueError):
+                    continue
+                if value.is_finite() and value > 0:
+                    return value, "macro_kr.usdkrw"
+        return None, None
+
+    def _overlay_live_toss_lane(payload: dict) -> dict:
+        """Desk keeps the surface lock, so Toss poller cannot rewrite it.
+
+        Re-read the isolated broker file on every surface GET.  No Toss credentials.
+        Missing file leaves the exported lane unchanged so tests and offline
+        snapshots are not forced to NOT_WIRED.
+        """
+        snapshot_path = external_broker_snapshot_path(state_dir)
+        if not snapshot_path.is_file():
+            return payload
+        positions = payload.get("positions")
+        if not isinstance(positions, dict):
+            return payload
+        lanes = positions.get("lanes")
+        if not isinstance(lanes, dict):
+            lanes = {}
+            positions["lanes"] = lanes
+        lane = build_external_positions_lane(snapshot_path, now=datetime.now(UTC))
+        apply_live_quotes_to_lane(lane, quotes_snapshot(state_dir))
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            freeze_pending_buy_scores(state_dir, observe_dir=observe_dir)
+        attach_external_position_reviews(
+            lane, state_dir=state_dir, observe_dir=observe_dir,
+        )
+        lane["pnl_windows"] = summarize_pnl_windows(learning_dir)
+        usdkrw, fx_source = _surface_usdkrw(payload)
+        history = build_order_history_view(load_toss_orders(state_dir), usdkrw=usdkrw)
+        history["fx_source"] = fx_source
+        lane["usdkrw"] = history.get("usdkrw")
+        lane["fx_source"] = fx_source
+        lane["order_history"] = history
+        lane["orders"] = (history.get("periods") or {}).get("all", {}).get("items") or []
+        lanes["MANUAL_EXTERNAL"] = lane
+        return payload
+
     @app.get("/api/surface")
     def surface_state() -> JSONResponse:
         """운영표면 단일 스냅샷 전체(시스템/성과/포지션/시나리오/워치리스트/후보). 봇 off=마지막 스냅샷."""
-        return JSONResponse(surface.state())
+        payload = surface.state()
+        if isinstance(payload, dict) and payload.get("schema_version") == "surface_snapshot.v1":
+            return JSONResponse(_overlay_live_toss_lane(payload))
+        return JSONResponse(payload)
 
     @app.post("/api/desk/trader-advice")
     def desk_trader_advice(body: dict) -> JSONResponse:
@@ -716,6 +1060,26 @@ def create_app(
             position_id=position_id,
         ))
 
+    @app.get("/api/stock/chart/latest")
+    def latest_stock_chart_data(
+        symbol: str,
+        market: str,
+        interval: str | None = None,
+        decision_bar_set_id: str | None = None,
+    ) -> JSONResponse:
+        """Return the latest durable chart pointer for display only.
+
+        Candidate/analysis/scenario identities remain pinned to their immutable revision.  This
+        route exists only so the desk does not mistake an old decision revision for the newest
+        collected candle series.
+        """
+        return JSONResponse(stock_chart.latest_candles(
+            symbol,
+            market=market,
+            interval=interval,
+            decision_bar_set_id=decision_bar_set_id,
+        ))
+
     @app.get("/api/stock/chart/live")
     def stock_chart_live(symbol: str, market: str = "KR") -> JSONResponse:
         """분석 워커의 KR/US 실시간 1분봉을 exact market+symbol로 판독한다.
@@ -725,19 +1089,56 @@ def create_app(
         """
         raw = read_json_state(live_chart_bars_path(state_dir))
         base = {"available": False, "series": None}
-        if raw is JsonStateRead.MISSING:
-            return JSONResponse({**base, "error": "LIVE_STATE_MISSING"})
-        if raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
+        if raw is JsonStateRead.UNREADABLE:
             return JSONResponse({**base, "error": "LIVE_STATE_UNREADABLE"})
         board = str(market).strip().upper()
         code = str(symbol).strip().upper()
-        rows = raw.get("series")
+        if board not in {"KR", "US"}:
+            return JSONResponse({**base, "error": "SERIES_NOT_FOUND"})
+        rows = raw.get("series") if isinstance(raw, dict) else None
         rows = rows if isinstance(rows, list) else []
         row = next((item for item in rows if isinstance(item, dict)
                     and item.get("market") == board and item.get("symbol") == code), None)
-        if row is None:
-            return JSONResponse({**base, "error": "SERIES_NOT_FOUND"})
-        return JSONResponse({"available": True, "series": row, "error": None})
+        live_row = (
+            project_live_series_freshness(row, now=datetime.now(UTC))
+            if isinstance(row, dict) else None
+        )
+
+        # On-demand analysis stores official NXT minute history in an observe-layer display file.
+        # It is deliberately separate from KRX decision ChartSeries, so indicators/order evidence
+        # cannot be polluted by an extended-session print.
+        extended = read_json_state(display_extended_chart_path(observe_dir, board, code))
+        extended_row = (
+            extended
+            if isinstance(extended, dict)
+            and extended.get("schema_version") == "display_extended_chart.v1"
+            and extended.get("market") == board and extended.get("symbol") == code
+            else None
+        )
+        if live_row is None and extended_row is None:
+            return JSONResponse({
+                **base,
+                "error": "LIVE_STATE_MISSING" if raw is JsonStateRead.MISSING else "SERIES_NOT_FOUND",
+            })
+        combined = dict(live_row or {
+            "market": board, "symbol": code, "interval": "1m",
+            "source": extended_row.get("source") if extended_row else "unknown",
+            "as_of_utc": extended_row.get("as_of_utc") if extended_row else None,
+            "freshness": "HISTORICAL", "age_sec": None,
+        })
+        by_time: dict[str, dict] = {}
+        if extended_row is not None:
+            for item in extended_row.get("bars") or []:
+                if isinstance(item, dict) and isinstance(item.get("time"), str):
+                    by_time[item["time"]] = item
+        if live_row is not None:
+            for item in live_row.get("bars") or []:
+                if isinstance(item, dict) and isinstance(item.get("time"), str):
+                    by_time[item["time"]] = item
+        combined["bars"] = [by_time[key] for key in sorted(by_time)]
+        combined["bar_count"] = len(combined["bars"])
+        combined["history_source"] = extended_row.get("source") if extended_row else None
+        return JSONResponse({"available": True, "series": combined, "error": None})
 
     @app.get("/api/observation_history")
     def observation_history(date: str | None = None) -> JSONResponse:
@@ -1257,7 +1658,8 @@ def create_app(
 
     # ── 수동 보유 입력 → 대응 판정(RD 데스크) — 로컬 파일 경계·주문 능력 0 ──────────────
     # 저장은 data/state/manual_positions.json(symbol 키), 판정은 trade.application 의 공용 결정표.
-    # 시세는 표면 스냅샷(company_analysis / chart_series)만 읽는다 — 대시보드는 무키라 KIS 호출 불가.
+    # 시세는 워커의 quote_poll(PRE/정규/AFTER 포함)과 표면 스냅샷만 읽는다. 대시보드가 KIS 를
+    # 직접 호출하지 않는 무키 경계는 유지하고, 워커가 검증·영속한 최신 세션 시세를 우선한다.
     manual_positions = ManualPositionStore(manual_positions_path(state_dir))
     # LLM 조언 생성기(로컬 Ollama). 주입점을 둔 이유는 테스트가 모델 없이 라우트 계약을 고정하기
     # 위함이고, 기본값은 실제 producer 다 — 대시보드는 여전히 무키이며 주문 능력이 없다.
@@ -1301,26 +1703,42 @@ def create_app(
 
         판정과 조언이 서로 다른 시점의 스냅샷·가격·시나리오를 보면 화면의 두 패널이 다른 진실을
         말하게 된다 — 두 라우트가 같은 함수를 부르게 해 그 분기를 구조적으로 없앤다.
-        반환 = ``(holding, review, price, scenario_reference, analysis_full)`` · 미보유 = ``None``.
+        반환 = ``(holding, review, price, scenario_reference, analysis_full, advice_context)`` ·
+        미보유 = ``None``.
         """
         holding = manual_positions.get(symbol)
         if holding is None:
             return None
         snapshot = surface.state()
-        price = resolve_local_price(snapshot, holding.symbol, market=holding.market)
+        price = resolve_local_price(
+            snapshot,
+            holding.symbol,
+            market=holding.market,
+            quote_snapshot=quotes_snapshot(state_dir),
+        )
         scenario_reference = _manual_scenario_reference(holding.symbol)
+        key_levels = _candidate_key_levels(snapshot, holding.symbol, holding.market)
+        technicals = _analysis_technicals(snapshot, holding.symbol, holding.market)
         review = review_manual_position(
             holding,
             current_price=_decimal_or_none(price["value"]),
             price_as_of=price["as_of"],
             price_source=price["source"],
             price_stale=bool(price["stale"]),
-            key_levels=_candidate_key_levels(snapshot, holding.symbol, holding.market),
-            technicals=_analysis_technicals(snapshot, holding.symbol, holding.market),
+            key_levels=key_levels,
+            technicals=technicals,
             scenarios=scenario_reference["rows"],
         )
         analysis = _analysis_full_view(snapshot, holding.symbol, holding.market)
-        return holding, review, price, scenario_reference, analysis
+        advice_context = _company_research_context(
+            snapshot, holding.symbol, holding.market, price_receipt=price,
+        )
+        advice_context.update({
+            "effective_key_levels": key_levels,
+            "analysis_technicals": technicals,
+            "price_receipt": price,
+        })
+        return holding, review, price, scenario_reference, analysis, advice_context
 
     def _manual_number(value: object, name: str) -> str | None:
         """JSON 숫자/문자열을 무손실 decimal 문자열로 정규화(검증은 저장소 계약이 단독 수행)."""
@@ -1334,9 +1752,22 @@ def create_app(
             return value.strip() or None
         raise ValueError(f"{name} must be a number")
 
+    @app.post("/api/account/toss_refresh")
+    def toss_refresh() -> JSONResponse:
+        """Ask the isolated Toss poller to sync now. No secrets, no order path."""
+        marker = write_request(
+            toss_refresh_requests_dir(state_dir),
+            {"kind": "TOSS_REFRESH", "requested_at": datetime.now(UTC).isoformat()},
+        )
+        return JSONResponse({
+            "ok": True,
+            "marker": marker.name,
+            "execution_authority": "ADVISORY_ONLY",
+        })
+
     @app.post("/api/position/manual")
     def manual_position_save(body: dict) -> JSONResponse:
-        """평단·수량 저장/갱신/삭제. 삭제 = ``delete: true`` 또는 **전 필드가 빈 값**.
+        """평단·수량·자본 맥락 저장/갱신/삭제. 삭제 = ``delete: true`` 또는 **전 필드가 빈 값**.
 
         레코드는 통째로 교체한다(부분 갱신 없음). 그래서 평단·수량이 비었는데 stop/target/메모만
         온 요청은 삭제로 해석하지 않고 400 으로 거절한다 — 손절만 고치려던 입력이 보유 기록을
@@ -1351,9 +1782,11 @@ def create_app(
             quantity = _manual_number(body.get("quantity"), "quantity")
             stop = _manual_number(body.get("stop"), "stop")
             target = _manual_number(body.get("target"), "target")
+            capital_base = _manual_number(body.get("capital_base"), "capital_base")
+            available_cash = _manual_number(body.get("available_cash"), "available_cash")
             note = str(body.get("note") or "").strip()
             if body.get("delete") is True or not any(
-                (avg_entry, quantity, stop, target, note)
+                (avg_entry, quantity, stop, target, capital_base, available_cash, note)
             ):
                 removed = manual_positions.remove(symbol)
                 return JSONResponse({"ok": True, "action": "DELETED", "symbol": symbol,
@@ -1372,10 +1805,25 @@ def create_app(
                 "target": target,
                 "note": note or None,
                 "updated_at": datetime.now(UTC).isoformat(),
+                "capital_base": capital_base,
+                "available_cash": available_cash,
             })
             manual_positions.put(position)
         except (OSError, ValueError) as exc:
-            return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=400)
+            raw_error = str(exc)
+            translated = {
+                "available_cash cannot exceed capital_base": (
+                    "가용 현금은 현금을 포함한 현재 총 운용자산보다 클 수 없습니다. "
+                    "두 값의 기준 통화를 확인하십시오."
+                ),
+                "capital_base and available_cash must be provided together": (
+                    "현재 총 운용자산과 가용 현금은 함께 입력해야 합니다."
+                ),
+            }.get(raw_error)
+            payload = {"ok": False, "error": (translated or raw_error)[:200]}
+            if translated:
+                payload["error_code"] = "CAPITAL_CONTEXT_INVALID"
+            return JSONResponse(payload, status_code=400)
         return JSONResponse({"ok": True, "action": "SAVED", "symbol": position.symbol,
                              "holding": position.to_dict()})
 
@@ -1400,7 +1848,7 @@ def create_app(
         if bundle is None:
             return JSONResponse({"ok": False, "error": "NO_MANUAL_POSITION", "symbol": symbol},
                                 status_code=404)
-        holding, review, price, scenario_reference, _analysis = bundle
+        holding, review, price, scenario_reference, _analysis, _context = bundle
         payload = review.to_dict()
         scenario_reference["adopted"] = payload["plan"]["method"] == "SCENARIO"
         return JSONResponse({
@@ -1421,7 +1869,8 @@ def create_app(
         """저장된 보유 1건 → 월가 포지션 데스크급 LLM 조언(자문 전용·주문 능력 0).
 
         같은 판정 입력(``/review`` 와 **한 경로**)을 사실 시트로 조립해 로컬 Ollama 에 넘기고,
-        고정 JSON 스키마로 돌아온 조언을 독트린 표기(내용 삭제 0 — ⚠ doctrine_notes)·수치 대조까지 통과시킨 뒤 반환한다.
+        고정 JSON 스키마로 돌아온 조언을 자본제약 case ID·공시 근거·독트린 표기·수치 대조까지
+        검증한 뒤 반환한다.
         입력 지문이 같으면 재호출 없이 캐시를 돌려준다(``force: true`` 로 강제 재생성).
 
         모델이 죽어 있거나 두 번 연속 스키마를 못 맞추면 **빈 조언을 만들어 정상인 척하지 않고**
@@ -1438,13 +1887,86 @@ def create_app(
         if bundle is None:
             return JSONResponse({"ok": False, "error": "NO_MANUAL_POSITION", "symbol": symbol},
                                 status_code=404)
-        holding, review, _price, scenario_reference, analysis = bundle
+        holding, review, _price, scenario_reference, analysis, advice_context = bundle
+        if holding.capital_base is None or holding.available_cash is None:
+            return JSONResponse({
+                "ok": False,
+                "symbol": holding.symbol,
+                "error_code": "CAPITAL_CONTEXT_REQUIRED",
+                "error": "총 운용시드와 추가투자 가능한 가용 현금을 먼저 입력해야 합니다.",
+            }, status_code=409)
+        if analysis is None:
+            return JSONResponse({
+                "ok": False,
+                "symbol": holding.symbol,
+                "error_code": "ANALYSIS_REQUIRED",
+                "error": "최신 종목분석이 완료된 뒤 액션 조언을 요청하십시오.",
+            }, status_code=409)
+        current_analysis_id = str(analysis.get("analysis_id") or "")
+        dependency_error = _analysis_dependency_guard(
+            body,
+            symbol=holding.symbol,
+            market=holding.market,
+            current_analysis_id=current_analysis_id or None,
+        )
+        if dependency_error is not None:
+            return dependency_error
+        if review.current_price is None:
+            return JSONResponse({
+                "ok": False,
+                "symbol": holding.symbol,
+                "error_code": "PRICE_REQUIRED",
+                "error": "현재가가 없어 수량·현금·포지션 비중을 계산할 수 없습니다.",
+            }, status_code=409)
+        capital_receipt = position_capital_receipt(holding, review.current_price)
+        if capital_receipt["consistent"] is False:
+            currency = capital_receipt["currency"]
+            return JSONResponse({
+                "ok": False,
+                "symbol": holding.symbol,
+                "error_code": "CAPITAL_CONTEXT_INCONSISTENT",
+                "error": (
+                    f"총 운용자산({capital_receipt['capital_base']} {currency})이 현재 보유 평가액"
+                    f"({capital_receipt['position_value']} {currency})과 가용 현금"
+                    f"({capital_receipt['available_cash']} {currency})의 합보다 작습니다. "
+                    f"최소 {capital_receipt['minimum_capital']} {currency} 이상으로 입력하십시오."
+                ),
+                "capital_receipt": capital_receipt,
+            }, status_code=409)
+        decision_packet = None
+        try:
+            durable_analysis = company_analyses.load(holding.market, holding.symbol)
+            if durable_analysis is not None and durable_analysis.analysis_id == current_analysis_id:
+                decision_packet = build_company_decision_packet(
+                    durable_analysis, context=advice_context,
+                )
+                persist_company_decision_packet(decision_packet, state_dir=state_dir)
+            elif position_advice_fn is None:
+                return JSONResponse({
+                    "ok": False,
+                    "symbol": holding.symbol,
+                    "error_code": "ANALYSIS_SOURCE_MISMATCH",
+                    "error": "화면 분석과 CompanyAnalysis 정본이 일치하지 않습니다. 재분석 완료 후 자동 재시도하십시오.",
+                    "current_analysis_id": current_analysis_id or None,
+                    "durable_analysis_id": (
+                        durable_analysis.analysis_id if durable_analysis is not None else None
+                    ),
+                }, status_code=409)
+        except (CompanyAnalysisContractError, OSError, ValueError) as exc:
+            return JSONResponse({
+                "ok": False,
+                "symbol": holding.symbol,
+                "error_code": "DECISION_PACKET_UNAVAILABLE",
+                "error": f"공통 기업 판단 패킷 생성 실패: {exc}"[:400],
+            }, status_code=500)
         try:
             advice, cached = advise(
                 holding,
                 review,
                 analysis=analysis,
                 scenarios=scenario_reference["rows"],
+                context=advice_context,
+                decision_packet=decision_packet,
                 state_dir=state_dir,
                 # KN-2: 이 종목·섹터의 축적 지식이 조언 프롬프트의 자료 블록으로 들어간다(0건이면
                 # 블록 없음). 조언의 허용 어휘·권한은 그대로다 — 지식은 근거일 뿐 권한이 아니다.
@@ -1460,6 +1982,10 @@ def create_app(
             "ok": True,
             "symbol": holding.symbol,
             "lane": "MANUAL_LOCAL",
+            "decision_packet_id": (
+                decision_packet.get("packet_id")
+                if isinstance(decision_packet, dict) else None
+            ),
             "execution_authority": "ADVISORY_ONLY",
             "advice": advice,
             "cached": cached,
@@ -1562,6 +2088,113 @@ def create_app(
             return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=400)
         return JSONResponse({"ok": True, "request_id": job.request_id, "symbol": job.symbol,
                              "market": job.market, "status": job.status.value})
+
+    @app.post("/api/stock/research")
+    def stock_research(body: dict) -> JSONResponse:
+        """Exact CompanyAnalysis → independent hedge-fund-style research brief.
+
+        This route requires neither a holding nor Shadow/runner state.  It reads the durable company
+        revision produced by ``ANALYZE_SYMBOL``, adds current read-only surface context and relevant
+        local knowledge, then calls the local LLM under a fixed research-only schema.  The result is
+        cached by analysis/content fingerprint and is never consumed by an order path.
+        """
+        symbol = str(body.get("symbol") or "").strip().upper()
+        market = str(body.get("market") or "KR").strip().upper()
+        if not symbol:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        if market not in {"KR", "US"}:
+            return JSONResponse(
+                {"ok": False, "error": "market must be KR or US"}, status_code=400,
+            )
+        try:
+            analysis = company_analyses.load(market, symbol)
+        except (CompanyAnalysisContractError, OSError, ValueError) as exc:
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_UNREADABLE",
+                "error": f"종목분석 정본 판독 실패: {exc}"[:400],
+            }, status_code=500)
+        if analysis is None:
+            return JSONResponse({
+                "ok": False,
+                "error_code": "ANALYSIS_REQUIRED",
+                "error": "먼저 종목분석을 완료해야 리서치 브리핑을 만들 수 있습니다.",
+                "symbol": symbol,
+                "market": market,
+            }, status_code=409)
+        dependency_error = _analysis_dependency_guard(
+            body,
+            symbol=symbol,
+            market=market,
+            current_analysis_id=analysis.analysis_id,
+        )
+        if dependency_error is not None:
+            return dependency_error
+        snapshot = surface.state()
+        quote_state = quotes_snapshot(state_dir)
+        analysis_price_receipt = (
+            {
+                "value": str(analysis.market_snapshot.price),
+                "as_of": analysis.market_snapshot.price_as_of,
+                "source": "company_analysis.market_snapshot",
+                "stale": True,
+                "status": "ANALYSIS_SNAPSHOT",
+                "session": None,
+                "blank_reason": "세션 시세 미확보 — 분석 시점 가격 참고값",
+            }
+            if analysis.market_snapshot is not None else None
+        )
+        research_context = _company_research_context(
+            snapshot, symbol, market, quote_snapshot=quote_state,
+            identity_override={
+                "symbol": analysis.identity.symbol,
+                "name": analysis.identity.name,
+                "market": analysis.identity.market,
+                "sector": analysis.identity.sector,
+                "industry": analysis.identity.industry,
+            },
+            fallback_price_receipt=analysis_price_receipt,
+        )
+        try:
+            decision_packet = build_company_decision_packet(
+                analysis, context=research_context,
+            )
+            persist_company_decision_packet(decision_packet, state_dir=state_dir)
+            advice, cached = company_research(
+                analysis,
+                context=research_context,
+                decision_packet=decision_packet,
+                state_dir=state_dir,
+                knowledge_root=knowledge_root,
+                force=body.get("force") is True,
+            )
+        except (CompanyResearchAdviceUnavailable, OSError, ValueError) as exc:
+            return JSONResponse({
+                "ok": False,
+                "error_code": "RESEARCH_ADVISOR_UNAVAILABLE",
+                "error": str(exc)[:500],
+                "symbol": symbol,
+                "market": market,
+            }, status_code=502)
+        # Full fact sheet remains in the durable audit cache; the browser only needs the briefing.
+        public_advice = {key: value for key, value in advice.items() if key != "fact_sheet"}
+        public_advice.setdefault(
+            "horizon_decision_scores",
+            decision_packet["company_facts"].get("horizon_decision_scores"),
+        )
+        public_advice.setdefault("decision_packet_id", decision_packet["packet_id"])
+        return JSONResponse({
+            "ok": True,
+            "symbol": symbol,
+            "market": market,
+            "cached": cached,
+            "execution_authority": "RESEARCH_ONLY",
+            "decision_packet_id": decision_packet["packet_id"],
+            "horizon_decision_scores": decision_packet["company_facts"].get(
+                "horizon_decision_scores"
+            ),
+            "advice": public_advice,
+        })
 
     @app.get("/api/reports")
     def broker_report_list(symbol: str = "") -> JSONResponse:

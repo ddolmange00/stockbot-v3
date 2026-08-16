@@ -10,19 +10,22 @@ import re
 import shutil
 import sqlite3
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from trade.shared.contracts.company_analysis import (
+    InstitutionalManagerChange,
     InstitutionalManagerHolding,
     InstitutionalOwnershipSnapshot,
 )
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
-SEC13F_INDEX_SCHEMA = "sec13f_index_manifest.v1"
-SEC13F_PARSER_REVISION = "sec13f_full_index.v1"
+SEC13F_INDEX_SCHEMA = "sec13f_index_manifest.v2"
+SEC13F_PARSER_REVISION = "sec13f_full_index.v2.1"
+_SUPPORTED_INDEX_SCHEMAS = frozenset({"sec13f_index_manifest.v1", SEC13F_INDEX_SCHEMA})
 _CUSIP_RE = re.compile(r"^[A-Z0-9]{9}$")
 
 
@@ -53,19 +56,18 @@ def build_institutional_ownership(
     cutoff = datetime.fromisoformat(pit_cutoff.replace("Z", "+00:00")).astimezone(UTC)
     target = str(cusip).strip().upper()
     covers = {row.get("ACCESSION_NUMBER", ""): row for row in _rows(coverpage_text)}
-    submissions = []
+    submissions: list[tuple[date, date, dict[str, str]]] = []
     for row in _rows(submission_text):
         filed = _sec_date(row.get("FILING_DATE", ""))
         period = _sec_date(row.get("PERIODOFREPORT", ""))
         form = row.get("SUBMISSIONTYPE", "").strip().upper()
-        if filed is None or period is None or filed > cutoff.date() or form not in {"13F-HR", "13F-HR/A"}:
+        # SEC bulk exposes only FILING_DATE, not acceptance timestamp.  Same-day rows are withheld
+        # until the next UTC date so an intraday historical PIT can never see a later amendment.
+        if filed is None or period is None or filed >= cutoff.date() or form not in {"13F-HR", "13F-HR/A"}:
             continue
         submissions.append((period, filed, row))
     if not submissions:
         raise ValueError("13F corpus has no PIT-eligible holdings submissions")
-    report_period = max(period for period, _filed, _row in submissions)
-    eligible = [item for item in submissions if item[0] == report_period]
-
     holdings: dict[str, tuple[float, float]] = {}
     for row in _rows(infotable_text):
         if row.get("CUSIP", "").strip().upper() != target:
@@ -79,8 +81,14 @@ def build_institutional_ownership(
             prior = holdings.get(accession, (0.0, 0.0))
             holdings[accession] = (prior[0] + shares, prior[1] + value)
 
-    states: dict[int, tuple[str, float, float]] = {}
-    for _period, _filed, row in sorted(eligible, key=lambda item: (item[1], item[2].get("ACCESSION_NUMBER", ""))):
+    states_by_period: dict[date, dict[int, tuple[str, float, float]]] = {}
+    filings_by_period: dict[date, list[date]] = {}
+    for period, filed, row in sorted(
+        submissions,
+        key=lambda item: (
+            item[0], item[1], item[2].get("ACCESSION_NUMBER", ""),
+        ),
+    ):
         accession = row.get("ACCESSION_NUMBER", "")
         try:
             manager_cik = int(row.get("CIK", ""))
@@ -89,19 +97,69 @@ def build_institutional_ownership(
         cover = covers.get(accession, {})
         name = cover.get("FILINGMANAGER_NAME", "").strip() or f"CIK {manager_cik}"
         shares, value = holdings.get(accession, (0.0, 0.0))
+        period_states = states_by_period.setdefault(period, {})
+        filings_by_period.setdefault(period, []).append(filed)
         amendment = cover.get("AMENDMENTTYPE", "").strip().upper()
-        if row.get("SUBMISSIONTYPE", "").strip().upper() == "13F-HR/A" and amendment == "NEW HOLDINGS":
-            old = states.get(manager_cik, (name, 0.0, 0.0))
-            states[manager_cik] = (name, old[1] + shares, old[2] + value)
+        if (
+            row.get("SUBMISSIONTYPE", "").strip().upper() == "13F-HR/A"
+            and amendment == "NEW HOLDINGS"
+        ):
+            old = period_states.get(manager_cik, (name, 0.0, 0.0))
+            period_states[manager_cik] = (name, old[1] + shares, old[2] + value)
         else:  # initial and RESTATEMENT both establish the complete state
-            states[manager_cik] = (name, shares, value)
+            period_states[manager_cik] = (name, shares, value)
+
+    # A filing-window archive can contain early rows for a new quarter.  A quarter is not eligible
+    # until the statutory 45-day filing window plus a small weekend/holiday grace has elapsed;
+    # otherwise the first filer would make every not-yet-filed manager look absent.
+    periods = sorted(
+        period for period in states_by_period
+        if cutoff.date() >= period + timedelta(days=48)
+    )
+    if not periods:
+        raise ValueError("13F corpus has no completed report period at the PIT cutoff")
+    report_period = periods[-1]
+    previous_period = periods[-2] if len(periods) >= 2 else None
+    states = states_by_period[report_period]
     managers = tuple(sorted((
         InstitutionalManagerHolding(
             manager_cik=cik, manager_name=name,
             reported_shares=shares, reported_value_usd=value,
         ) for cik, (name, shares, value) in states.items() if shares > 0
     ), key=lambda row: row.reported_shares, reverse=True))
-    published = max(filed for _period, filed, _row in eligible)
+    published = max(filings_by_period[report_period]) + timedelta(days=1)
+    previous_states = states_by_period.get(previous_period, {})
+    previous_managers = tuple(
+        state for state in previous_states.values() if state[1] > 0
+    )
+    comparable_ciks = set(states) & set(previous_states)
+    changes: list[InstitutionalManagerChange] = []
+    for cik in comparable_ciks:
+        current_name, current_shares, _current_value = states[cik]
+        previous_name, previous_shares, _previous_value = previous_states[cik]
+        change = current_shares - previous_shares
+        if math.isclose(change, 0.0, rel_tol=0.0, abs_tol=1e-9):
+            continue
+        status = (
+            "NEW" if previous_shares == 0 and current_shares > 0
+            else "EXITED" if previous_shares > 0 and current_shares == 0
+            else "INCREASED" if change > 0
+            else "REDUCED"
+        )
+        changes.append(InstitutionalManagerChange(
+            manager_cik=cik,
+            manager_name=current_name or previous_name,
+            current_shares=current_shares,
+            previous_shares=previous_shares,
+            shares_change=change,
+            shares_change_pct=(
+                change / previous_shares * 100.0 if previous_shares > 0 else None
+            ),
+            status=status,
+        ))
+    comparable_current = sum(states[cik][1] for cik in comparable_ciks)
+    comparable_previous = sum(previous_states[cik][1] for cik in comparable_ciks)
+    comparable_change = comparable_current - comparable_previous
     return InstitutionalOwnershipSnapshot(
         report_period=report_period.isoformat(),
         published_through=datetime.combine(published, datetime.min.time(), tzinfo=UTC).isoformat(),
@@ -111,8 +169,40 @@ def build_institutional_ownership(
         top_managers=managers[:20],
         quality_note=(
             "SEC Form 13F as-filed quarterly holdings; amendments replayed. "
-            "Reported value can contain filer unit errors and is not a trade-flow measure."
+            "Quarter-over-quarter changes use only managers that filed both report periods. "
+            "Bulk filing-date PIT is conservative: same-day filings become usable next UTC day. "
+            "Reported value can contain filer errors and is not a trade-flow measure."
         ),
+        previous_report_period=(previous_period.isoformat() if previous_period else None),
+        previous_published_through=(
+            datetime.combine(
+                max(filings_by_period[previous_period]) + timedelta(days=1),
+                datetime.min.time(), tzinfo=UTC,
+            ).isoformat()
+            if previous_period else None
+        ),
+        previous_manager_count=(len(previous_managers) if previous_period else None),
+        comparison_manager_count=(len(comparable_ciks) if previous_period else None),
+        comparison_coverage_pct=(
+            len(comparable_ciks) / len(previous_states) * 100.0
+            if previous_states else None
+        ),
+        comparable_current_shares=(comparable_current if previous_period else None),
+        comparable_previous_shares=(comparable_previous if previous_period else None),
+        comparable_shares_change=(comparable_change if previous_period else None),
+        comparable_shares_change_pct=(
+            comparable_change / comparable_previous * 100.0
+            if previous_period and comparable_previous > 0 else None
+        ),
+        top_increases=tuple(sorted(
+            (row for row in changes if row.shares_change > 0),
+            key=lambda row: row.shares_change,
+            reverse=True,
+        )[:20]),
+        top_decreases=tuple(sorted(
+            (row for row in changes if row.shares_change < 0),
+            key=lambda row: row.shares_change,
+        )[:20]),
     )
 
 
@@ -144,7 +234,7 @@ def _dict_tsv(rows: list[dict[str, object]], fields: tuple[str, ...]) -> str:
     return output.getvalue()
 
 
-def _build_index_database(source_zip: Path, database: Path) -> dict[str, Any]:
+def _build_single_index_database(source_zip: Path, database: Path) -> dict[str, Any]:
     """ZIP을 한 번 스트리밍해 전 CUSIP holdings index를 만든다."""
     member_hashes: dict[str, str] = {}
     rejected = {
@@ -293,6 +383,11 @@ def _build_index_database(source_zip: Path, database: Path) -> dict[str, Any]:
             latest_period = connection.execute(
                 "SELECT MAX(report_period) FROM submissions"
             ).fetchone()[0]
+            report_periods = [
+                str(row[0]) for row in connection.execute(
+                    "SELECT DISTINCT report_period FROM submissions ORDER BY report_period"
+                )
+            ]
             submission_count = int(connection.execute(
                 "SELECT COUNT(*) FROM submissions"
             ).fetchone()[0])
@@ -305,23 +400,153 @@ def _build_index_database(source_zip: Path, database: Path) -> dict[str, Any]:
         "cusip_count": cusip_count,
         "submission_count": submission_count,
         "latest_report_period": latest_period,
+        "report_periods": report_periods,
     }
 
 
+def _build_index_database(source_zips: tuple[Path, ...], database: Path) -> dict[str, Any]:
+    """Build one query index from one or more non-overlapping official filing windows."""
+    if not source_zips:
+        raise ValueError("at least one SEC 13F source ZIP is required")
+    source_counts: list[dict[str, Any]] = []
+    temporary_databases: list[Path] = []
+    try:
+        for index, source in enumerate(source_zips):
+            source_database = database.parent / f"sec13f-source-{index}.sqlite3"
+            temporary_databases.append(source_database)
+            source_counts.append(_build_single_index_database(source, source_database))
+        shutil.copyfile(temporary_databases[0], database)
+        duplicate_accessions = 0
+        connection = sqlite3.connect(database)
+        try:
+            for source_database in temporary_databases[1:]:
+                connection.execute("ATTACH DATABASE ? AS incoming", (str(source_database),))
+                try:
+                    overlap = int(connection.execute(
+                        "SELECT COUNT(*) FROM incoming.submissions i "
+                        "JOIN main.submissions m ON m.accession = i.accession"
+                    ).fetchone()[0])
+                    duplicate_accessions += overlap
+                    if overlap:
+                        raise RuntimeError(
+                            "SEC 13F source ZIPs overlap by accession; refusing first-wins merge"
+                        )
+                    connection.execute(
+                        "CREATE TEMP TABLE new_accessions AS "
+                        "SELECT i.accession FROM incoming.submissions i "
+                        "LEFT JOIN main.submissions m ON m.accession = i.accession "
+                        "WHERE m.accession IS NULL"
+                    )
+                    connection.execute(
+                        "INSERT INTO main.submissions "
+                        "SELECT i.* FROM incoming.submissions i "
+                        "JOIN new_accessions n ON n.accession = i.accession"
+                    )
+                    connection.execute(
+                        "INSERT INTO main.holdings "
+                        "SELECT h.* FROM incoming.holdings h "
+                        "JOIN new_accessions n ON n.accession = h.accession"
+                    )
+                    connection.execute("DROP TABLE new_accessions")
+                    connection.commit()
+                finally:
+                    connection.execute("DETACH DATABASE incoming")
+            connection.execute("ANALYZE")
+            connection.commit()
+            holding_count = int(connection.execute(
+                "SELECT COUNT(*) FROM holdings"
+            ).fetchone()[0])
+            cusip_count = int(connection.execute(
+                "SELECT COUNT(DISTINCT cusip) FROM holdings"
+            ).fetchone()[0])
+            submission_count = int(connection.execute(
+                "SELECT COUNT(*) FROM submissions"
+            ).fetchone()[0])
+            report_periods = [
+                str(row[0]) for row in connection.execute(
+                    "SELECT DISTINCT report_period FROM submissions ORDER BY report_period"
+                )
+            ]
+        finally:
+            connection.close()
+        rejected: dict[str, int] = {}
+        for counts in source_counts:
+            for key, value in counts["reject_counts"].items():
+                rejected[key] = rejected.get(key, 0) + int(value)
+        return {
+            "member_sha256": (
+                source_counts[0]["member_sha256"] if len(source_counts) == 1 else {
+                    f"source_{index}:{member}": digest
+                    for index, counts in enumerate(source_counts)
+                    for member, digest in counts["member_sha256"].items()
+                }
+            ),
+            "source_member_sha256": [
+                counts["member_sha256"] for counts in source_counts
+            ],
+            "reject_counts": rejected,
+            "duplicate_accession_count": duplicate_accessions,
+            "holding_row_count": holding_count,
+            "cusip_count": cusip_count,
+            "submission_count": submission_count,
+            "latest_report_period": report_periods[-1] if report_periods else None,
+            "report_periods": report_periods,
+        }
+    finally:
+        for temporary_database in temporary_databases:
+            if temporary_database.exists():
+                temporary_database.unlink()
+
+
 def build_sec13f_index(
-    source_zip: str | Path,
+    source_zip: str | Path | Sequence[str | Path],
     cache_dir: str | Path,
     *,
-    source_url: str | None = None,
-    source_sha256: str | None = None,
+    source_url: str | Sequence[str | None] | None = None,
+    source_sha256: str | Sequence[str | None] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """공식 bulk ZIP 전체를 immutable generation으로 만들고 current manifest를 원자 교체한다."""
-    source = Path(source_zip).resolve()
+    raw_sources = (
+        (source_zip,) if isinstance(source_zip, (str, Path)) else tuple(source_zip)
+    )
+    sources = tuple(Path(source).resolve() for source in raw_sources)
+    if not sources:
+        raise ValueError("at least one SEC 13F source ZIP is required")
+
+    def _aligned(
+        value: str | Sequence[str | None] | None,
+        *,
+        name: str,
+    ) -> tuple[str | None, ...]:
+        if value is None:
+            return (None,) * len(sources)
+        if isinstance(value, str):
+            if len(sources) != 1:
+                raise ValueError(f"{name} must have one value per source ZIP")
+            return (value,)
+        values = tuple(value)
+        if len(values) != len(sources):
+            raise ValueError(f"{name} must have one value per source ZIP")
+        return values
+
+    source_urls = _aligned(source_url, name="source_url")
+    requested_digests = _aligned(source_sha256, name="source_sha256")
+    source_digests = tuple(
+        requested or _sha256_file(source)
+        for source, requested in zip(sources, requested_digests, strict=True)
+    )
+    ordered_sources = sorted(
+        zip(sources, source_urls, source_digests, strict=True),
+        key=lambda item: (item[2], str(item[0])),
+    )
+    sources = tuple(item[0] for item in ordered_sources)
+    source_urls = tuple(item[1] for item in ordered_sources)
+    source_digests = tuple(item[2] for item in ordered_sources)
+    combined = hashlib.sha256("|".join(source_digests).encode()).hexdigest()
     root = Path(cache_dir)
     root.mkdir(parents=True, exist_ok=True)
-    source_digest = source_sha256 or _sha256_file(source)
-    generation = f"{SEC13F_PARSER_REVISION}-{source_digest[:24]}"
+    generation = f"{SEC13F_PARSER_REVISION}-{combined[:24]}"
     generations = root / "generations"
     final_dir = generations / generation
     generation_manifest_path = final_dir / "generation_manifest.json"
@@ -334,21 +559,41 @@ def build_sec13f_index(
         temp_dir.mkdir(parents=True)
         try:
             database = temp_dir / "sec13f.sqlite3"
-            counts = _build_index_database(source, database)
+            counts = _build_index_database(sources, database)
             generated_at = (now or datetime.now(UTC)).astimezone(UTC).isoformat()
+            source_docs = [
+                {
+                    "source_path": str(source),
+                    "source_url": url,
+                    "source_sha256": digest,
+                    "source_size_bytes": source.stat().st_size,
+                    "member_sha256": counts["source_member_sha256"][index],
+                }
+                for index, (source, url, digest) in enumerate(
+                    zip(sources, source_urls, source_digests, strict=True)
+                )
+            ]
             manifest = {
                 "schema_version": SEC13F_INDEX_SCHEMA,
                 "parser_revision": SEC13F_PARSER_REVISION,
-                "source_path": str(source),
-                "source_url": source_url,
-                "source_sha256": source_digest,
-                "source_size_bytes": source.stat().st_size,
+                "source_count": len(sources),
+                "source_bundle_sha256": combined,
+                "source_bundle_size_bytes": sum(
+                    source.stat().st_size for source in sources
+                ),
+                "sources": source_docs,
                 "database_sha256": _sha256_file(database),
                 "database_file": "sec13f.sqlite3",
                 "generation": generation,
                 "generated_at_utc": generated_at,
-                "source_revision": f"sec13f_{source_digest[:24]}",
+                "source_revision": f"sec13f_{combined[:24]}",
                 **counts,
+                **({
+                    "source_path": str(sources[0]),
+                    "source_url": source_urls[0],
+                    "source_sha256": source_digests[0],
+                    "source_size_bytes": sources[0].stat().st_size,
+                } if len(sources) == 1 else {}),
             }
             write_json(temp_dir / "generation_manifest.json", manifest)
             try:
@@ -388,12 +633,12 @@ def _snapshot_from_index(
         )]
         if not submission_rows:
             return None
-        accessions = [row["accession"] for row in submission_rows]
-        placeholders = ",".join("?" for _ in accessions)
         holding_rows = [dict(row) for row in connection.execute(
-            f"SELECT accession, cusip, issuer_name, title_class, shares, value_usd "
-            f"FROM holdings WHERE cusip = ? AND accession IN ({placeholders})",
-            (cusip, *accessions),
+            "SELECT h.accession, h.cusip, h.issuer_name, h.title_class, "
+            "h.shares, h.value_usd FROM holdings h "
+            "JOIN submissions s ON s.accession = h.accession "
+            "WHERE h.cusip = ? AND s.filing_date <= ?",
+            (cusip, cutoff.date().isoformat()),
         )]
     finally:
         connection.close()
@@ -448,7 +693,10 @@ class Sec13FCacheClient:
     ) -> InstitutionalOwnershipSnapshot | None:
         target = _canonical_cusip(cusip)
         manifest = read_json_or_none(self.cache_dir / "_index_manifest.json")
-        if isinstance(manifest, dict) and manifest.get("schema_version") == SEC13F_INDEX_SCHEMA:
+        if (
+            isinstance(manifest, dict)
+            and manifest.get("schema_version") in _SUPPORTED_INDEX_SCHEMAS
+        ):
             relative = manifest.get("database_path")
             if not isinstance(relative, str) or not relative:
                 raise ValueError("SEC 13F index manifest database_path missing")

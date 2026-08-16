@@ -1,0 +1,318 @@
+"""Conservative preflight accounting for local LLM context windows."""
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from trade.shared.local_llm import DEFAULT_LOCAL_LLM_CONTEXT_TOKENS
+
+DEFAULT_MIN_CONTEXT_TOKENS = DEFAULT_LOCAL_LLM_CONTEXT_TOKENS
+# The 12 GB GPU keeps the common 20,480-token window on GPU.  A measured 22,528-token ceiling is
+# reserved for the largest losslessly compacted company packets; native 32K spills heavily to CPU.
+DEFAULT_MAX_CONTEXT_TOKENS = DEFAULT_LOCAL_LLM_CONTEXT_TOKENS + 2_048
+DEFAULT_CONTEXT_STEP_TOKENS = 2_048
+DEFAULT_SAFETY_MARGIN_TOKENS = 512
+TOKEN_ESTIMATE_CALIBRATION = 1.65
+MIN_EXACT_TO_RAW_ESTIMATE_RATIO = 0.85
+TABULAR_JSON_READER_INSTRUCTION = (
+    "\n\n압축 JSON: $columns와 $rows를 위치별로 대응하고 $index는 행 키다. "
+    "행·값은 생략되지 않았다."
+)
+
+_TABLE_COLUMNS = "$columns"
+_TABLE_ROWS = "$rows"
+_TABLE_INDEX = "$index"
+_RESERVED_TABLE_KEYS = frozenset({_TABLE_COLUMNS, _TABLE_ROWS, _TABLE_INDEX})
+
+
+class PromptBudgetExceeded(RuntimeError):
+    """The complete prompt plus reserved answer cannot fit the declared context window."""
+
+
+class PromptEvaluationMismatch(RuntimeError):
+    """Ollama did not prove that it evaluated the complete preflighted prompt."""
+
+
+def estimate_tokens(text: str) -> int:
+    """Estimate mixed Korean/ASCII tokens without pretending to be the model tokenizer.
+
+    ASCII JSON is roughly four characters per token; Korean text is charged one token per code
+    point.  The estimate is deliberately conservative and is followed by Ollama's exact
+    ``prompt_eval_count`` check after generation.
+    """
+    ascii_chars = sum(1 for char in text if ord(char) < 128)
+    non_ascii_chars = len(text) - ascii_chars
+    return math.ceil(ascii_chars / 4.0 + non_ascii_chars)
+
+
+def _json_size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
+def _reject_reserved_table_keys(value: Any) -> None:
+    if isinstance(value, Mapping):
+        collision = _RESERVED_TABLE_KEYS.intersection(value)
+        if collision:
+            raise ValueError(
+                "LLM 표 압축 예약 키가 원본 사실 시트에 있습니다: "
+                + ", ".join(sorted(collision))
+            )
+        for child in value.values():
+            _reject_reserved_table_keys(child)
+    elif isinstance(value, list):
+        for child in value:
+            _reject_reserved_table_keys(child)
+
+
+def compact_tabular_json(value: Any) -> Any:
+    """Losslessly column-pack repetitive JSON records before sending them to the LLM.
+
+    Only records with identical key sets are packed, so a missing field remains distinct from an
+    explicit JSON null.  A candidate representation is used only when it is smaller.  The durable
+    fact sheet and fingerprints continue to use the original object; this is a transport encoding.
+    """
+    _reject_reserved_table_keys(value)
+
+    def _pack(current: Any) -> Any:
+        if isinstance(current, list):
+            items = [_pack(child) for child in current]
+            if items and all(isinstance(child, dict) for child in items):
+                columns = list(items[0])
+                if all(set(child) == set(columns) for child in items):
+                    candidate = {
+                        _TABLE_COLUMNS: columns,
+                        _TABLE_ROWS: [
+                            [child[column] for column in columns] for child in items
+                        ],
+                    }
+                    if _json_size(candidate) < _json_size(items):
+                        return candidate
+            return items
+        if isinstance(current, Mapping):
+            packed = {key: _pack(child) for key, child in current.items()}
+            records = list(packed.values())
+            if records and all(isinstance(child, dict) for child in records):
+                columns = list(records[0])
+                if all(set(child) == set(columns) for child in records):
+                    candidate = {
+                        _TABLE_INDEX: list(packed),
+                        _TABLE_COLUMNS: columns,
+                        _TABLE_ROWS: [
+                            [child[column] for column in columns] for child in records
+                        ],
+                    }
+                    if _json_size(candidate) < _json_size(packed):
+                        return candidate
+            return packed
+        return current
+
+    return _pack(value)
+
+
+def expand_tabular_json(value: Any) -> Any:
+    """Reverse :func:`compact_tabular_json`; primarily an audit and regression-test helper."""
+    if isinstance(value, list):
+        return [expand_tabular_json(child) for child in value]
+    if not isinstance(value, Mapping):
+        return value
+    keys = set(value)
+    if keys == {_TABLE_COLUMNS, _TABLE_ROWS}:
+        columns = value[_TABLE_COLUMNS]
+        rows = value[_TABLE_ROWS]
+        if not isinstance(columns, list) or not isinstance(rows, list):
+            raise ValueError("손상된 LLM 표 압축 payload")
+        return [
+            {
+                str(column): expand_tabular_json(cell)
+                for column, cell in zip(columns, row, strict=True)
+            }
+            for row in rows
+        ]
+    if keys == {_TABLE_INDEX, _TABLE_COLUMNS, _TABLE_ROWS}:
+        index = value[_TABLE_INDEX]
+        columns = value[_TABLE_COLUMNS]
+        rows = value[_TABLE_ROWS]
+        if not all(isinstance(part, list) for part in (index, columns, rows)):
+            raise ValueError("손상된 LLM 인덱스 표 압축 payload")
+        if len(index) != len(rows):
+            raise ValueError("LLM 인덱스 표의 index/row 길이가 다릅니다")
+        return {
+            str(key): {
+                str(column): expand_tabular_json(cell)
+                for column, cell in zip(columns, row, strict=True)
+            }
+            for key, row in zip(index, rows, strict=True)
+        }
+    return {key: expand_tabular_json(child) for key, child in value.items()}
+
+
+def compact_llm_json(value: Any) -> str:
+    """Return the compact, lossless JSON transport form used by local LLM callers."""
+    return json.dumps(
+        compact_tabular_json(value), ensure_ascii=False, separators=(",", ":"),
+    )
+
+
+def prompt_budget_receipt(
+    messages: Sequence[dict[str, Any]],
+    *,
+    num_ctx: int,
+    reserved_output_tokens: int,
+    output_schema: object | None = None,
+    safety_margin_tokens: int = 0,
+) -> dict[str, int | str]:
+    text = "\n".join(str(message.get("content") or "") for message in messages)
+    message_tokens = estimate_tokens(text)
+    schema_tokens = (
+        estimate_tokens(json.dumps(
+            output_schema, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ))
+        if output_schema is not None else 0
+    )
+    raw_estimated = message_tokens + schema_tokens
+    # Qwen 2.5 14B measured 23,923 prompt tokens for a request the language-agnostic estimator
+    # counted as 14,957.  Calibrate the preflight instead of relying on Ollama's silently truncated
+    # post-call count.  The separate margin remains for prompt-template/version drift.
+    estimated = math.ceil(raw_estimated * TOKEN_ESTIMATE_CALIBRATION)
+    available = num_ctx - reserved_output_tokens
+    return {
+        "contract": "local_llm_prompt_preflight.v4.calibrated_lossless_tabular",
+        "estimated_message_tokens": message_tokens,
+        "estimated_schema_tokens": schema_tokens,
+        "raw_estimated_prompt_tokens": raw_estimated,
+        "estimated_prompt_tokens": estimated,
+        "num_ctx": num_ctx,
+        "reserved_output_tokens": reserved_output_tokens,
+        "safety_margin_tokens": safety_margin_tokens,
+        "available_prompt_tokens": available,
+        "safe_available_prompt_tokens": available - safety_margin_tokens,
+    }
+
+
+def require_prompt_budget(
+    messages: Sequence[dict[str, Any]],
+    *,
+    num_ctx: int,
+    reserved_output_tokens: int,
+    output_schema: object | None = None,
+    safety_margin_tokens: int = 0,
+) -> dict[str, int | str]:
+    receipt = prompt_budget_receipt(
+        messages, num_ctx=num_ctx, reserved_output_tokens=reserved_output_tokens,
+        output_schema=output_schema, safety_margin_tokens=safety_margin_tokens,
+    )
+    estimated = int(receipt["estimated_prompt_tokens"])
+    available = int(receipt["safe_available_prompt_tokens"])
+    if available <= 0 or estimated > available:
+        raise PromptBudgetExceeded(
+            "LLM 프롬프트 추정 토큰이 응답 예약분을 제외한 컨텍스트를 초과했습니다 "
+            f"({estimated} > {available}; num_ctx={num_ctx}, "
+            f"reserved_output={reserved_output_tokens})"
+        )
+    return receipt
+
+
+def require_complete_prompt_evaluation(
+    receipt: Mapping[str, int | str], prompt_eval_count: Any,
+) -> int:
+    """Reject responses when Ollama cannot prove the whole preflighted prompt was evaluated."""
+    if (
+        isinstance(prompt_eval_count, bool)
+        or not isinstance(prompt_eval_count, int)
+        or prompt_eval_count <= 0
+    ):
+        raise PromptEvaluationMismatch(
+            "Ollama 응답에 유효한 prompt_eval_count가 없어 입력 무절단을 증명할 수 없습니다"
+        )
+    raw_estimated = int(receipt["raw_estimated_prompt_tokens"])
+    minimum_expected = math.floor(raw_estimated * MIN_EXACT_TO_RAW_ESTIMATE_RATIO)
+    if prompt_eval_count < minimum_expected:
+        raise PromptEvaluationMismatch(
+            "Ollama가 사전 계산보다 현저히 적은 프롬프트만 평가했습니다 — "
+            f"조용한 입력 절단 의심({prompt_eval_count} < {minimum_expected})"
+        )
+    safe_available = int(receipt["safe_available_prompt_tokens"])
+    if prompt_eval_count > safe_available:
+        raise PromptEvaluationMismatch(
+            f"정확한 프롬프트 {prompt_eval_count} 토큰이 컨텍스트 창의 안전 한도 "
+            f"{safe_available}를 넘었습니다 — 절단 위험 응답을 폐기합니다"
+        )
+    return prompt_eval_count
+
+
+def plan_prompt_budget(
+    messages: Sequence[dict[str, Any]],
+    *,
+    reserved_output_tokens: int,
+    output_schema: object | None = None,
+    min_num_ctx: int = DEFAULT_MIN_CONTEXT_TOKENS,
+    max_num_ctx: int = DEFAULT_MAX_CONTEXT_TOKENS,
+    context_step_tokens: int = DEFAULT_CONTEXT_STEP_TOKENS,
+    safety_margin_tokens: int = DEFAULT_SAFETY_MARGIN_TOKENS,
+) -> dict[str, int | str]:
+    """Validate the complete request and select the configured runtime context.
+
+    The old callers checked only message text against a fixed 8K window even though their fact
+    contracts allowed 48 KB.  Korean UTF-8 bytes and model tokens are not interchangeable, and a
+    structured-output JSON schema is additional request material.  This planner accounts for both,
+    reserves answer space and a conservative estimation margin.  The default min/max are both the
+    measured 20,480-token fast path, with a measured 22,528-token ceiling for a losslessly packed
+    full company sheet.  Native 32K is prohibitively slow on the installed 12GB GPU. Explicit
+    bounds remain available for alternate-model deployments.
+    """
+    for name, value in (
+        ("reserved_output_tokens", reserved_output_tokens),
+        ("min_num_ctx", min_num_ctx),
+        ("max_num_ctx", max_num_ctx),
+        ("context_step_tokens", context_step_tokens),
+        ("safety_margin_tokens", safety_margin_tokens),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+    if min_num_ctx <= 0 or max_num_ctx < min_num_ctx or context_step_tokens <= 0:
+        raise ValueError("invalid local LLM context window bounds")
+
+    maximum = prompt_budget_receipt(
+        messages,
+        num_ctx=max_num_ctx,
+        reserved_output_tokens=reserved_output_tokens,
+        output_schema=output_schema,
+        safety_margin_tokens=safety_margin_tokens,
+    )
+    estimated = int(maximum["estimated_prompt_tokens"])
+    required = estimated + reserved_output_tokens + safety_margin_tokens
+    if required > max_num_ctx:
+        raise PromptBudgetExceeded(
+            "LLM 전체 요청이 구성된 최대 컨텍스트를 초과했습니다 "
+            f"(prompt={estimated}, schema={maximum['estimated_schema_tokens']}, "
+            f"reserved_output={reserved_output_tokens}, safety={safety_margin_tokens}, "
+            f"required={required} > max_num_ctx={max_num_ctx})"
+        )
+    selected = max(
+        min_num_ctx,
+        math.ceil(required / context_step_tokens) * context_step_tokens,
+    )
+    return require_prompt_budget(
+        messages,
+        num_ctx=selected,
+        reserved_output_tokens=reserved_output_tokens,
+        output_schema=output_schema,
+        safety_margin_tokens=safety_margin_tokens,
+    )
+
+
+__all__ = [
+    "TABULAR_JSON_READER_INSTRUCTION",
+    "PromptBudgetExceeded",
+    "PromptEvaluationMismatch",
+    "compact_llm_json",
+    "compact_tabular_json",
+    "estimate_tokens",
+    "expand_tabular_json",
+    "plan_prompt_budget",
+    "prompt_budget_receipt",
+    "require_complete_prompt_evaluation",
+    "require_prompt_budget",
+]

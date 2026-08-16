@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KAIVROS — 시스템 지도</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e1218'/%3E%3Crect x='8.5' y='6' width='1' height='20' fill='%23d4a94a'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --font-ui: "Inter", "Segoe UI Variable Text", "Pretendard", -apple-system, "Apple SD Gothic Neo", system-ui, sans-serif;
+    --font-num: "Geist Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
+    --fs-xs: 11px; --fs-sm: 12px; --fs-base: 13px; --fs-md: 15px; --fs-lg: 18px; --fs-xl: 21px;
+    --bg-app: #09090b; --bg-surface: #18181b; --bg-surface-2: #242427; --bg-surface-3: #111113; --bg-rail: #0d0d0f;
+    --border: #29292e; --border-strong: #3f3f46; --hairline: rgba(255,255,255,0.075);
+    --text: #fafafa; --text-2: #a1a1aa; --text-3: #71717a;
+    --accent: #d6b36a; --accent-soft: #292313; --accent-line: #b99854;
+    --ok: #46b98a; --ok-soft:#0f2019; --warn: #e0a23a; --warn-soft: #2a2110; --err: #e0703f;
+    --llm: #8b7cf6; --llm-soft: #1c1833;
+    --radius: 14px; color-scheme: dark;
+  }
+  :root[data-theme="light"]{
+    --bg-app:#f4f6f9;--bg-surface:#fff;--bg-surface-2:#eef1f6;--bg-surface-3:#f6f8fb;--bg-rail:#eef1f5;
+    --border:#d8dde5;--border-strong:#c3cad4;--hairline:rgba(20,28,40,0.09);
+    --text:#171b23;--text-2:rgba(30,38,52,0.66);--text-3:rgba(30,38,52,0.4);
+    --accent:#a6791f;--accent-soft:#f2e7cc;--accent-line:#cba648;
+    --ok:#2f8f6b;--ok-soft:#e2f2ec;--warn:#c2760f;--warn-soft:#fbeed3;--err:#b5471c;
+    --llm:#5b4fd1;--llm-soft:#ece9ff; color-scheme: light;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg-app);color:var(--text);font-family:var(--font-ui);font-size:var(--fs-base);line-height:1.55;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .app{display:flex;flex-direction:column;height:100vh}
+  .titlebar{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:14px;padding:0 18px;
+    background:color-mix(in srgb,var(--bg-surface-3) 92%,transparent);border-bottom:1px solid var(--border)}
+  .title-name{font-size:var(--fs-sm);font-weight:650;letter-spacing:.08em;color:var(--text-2)}
+  .title-name b{color:var(--accent);font-weight:750}
+  .titlebar .spacer{flex:1}
+  .theme-btn{border:1px solid var(--border);background:var(--bg-surface);color:var(--text-2);border-radius:9px;font-size:var(--fs-xs);padding:6px 10px;cursor:pointer}
+  .theme-btn:hover{color:var(--text);text-decoration:none}
+  a.theme-btn{display:inline-flex;align-items:center}
+  .body{flex:1;display:flex;min-height:0}
+  .toc{flex:0 0 208px;background:var(--bg-rail);border-right:1px solid var(--border);padding:14px 11px;overflow-y:auto}
+  .toc .group{font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--text-3);padding:11px 10px 5px}
+  .toc a{display:block;color:var(--text-2);padding:7px 10px;border-radius:10px;font-size:var(--fs-sm)}
+  .toc a:hover,.toc a.active{background:var(--bg-surface);color:var(--text);text-decoration:none}
+  .main{flex:1;min-width:0;overflow-y:auto;padding:24px 28px 72px}
+  .wrap{max-width:1100px;margin:0 auto}
+  h1{font-size:var(--fs-xl);margin:0 0 6px;font-weight:680;letter-spacing:-.012em}
+  h2{font-size:17px;margin:36px 0 10px;font-weight:680}
+  h3{font-size:14px;margin:22px 0 8px;font-weight:650}
+  .sub{color:var(--text-2);font-size:var(--fs-sm);margin:0 0 16px}
+  .note{color:var(--text-3);font-size:var(--fs-xs);margin:8px 0 0}
+  .card{background:var(--bg-surface);border:1px solid var(--hairline);border-radius:var(--radius);padding:16px 18px;margin:12px 0}
+  .chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;border:1px solid var(--border-strong);color:var(--text-2);white-space:nowrap}
+  .chip.live{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--border));background:var(--ok-soft)}
+  .chip.worker{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,var(--border));background:var(--accent-soft)}
+  .chip.off{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,var(--border));background:var(--warn-soft)}
+  .chip.dormant{color:var(--text-3)}
+  .chip.llm{color:var(--llm);border-color:color-mix(in srgb,var(--llm) 40%,var(--border));background:var(--llm-soft)}
+  .chip.lock{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,var(--border))}
+  .legend{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 18px}
+  .flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:10px 0}
+  .node{flex:1 1 140px;min-width:120px;background:var(--bg-surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+  .node b{display:block;font-size:12px}
+  .node span{display:block;color:var(--text-3);font-size:11px;margin-top:4px}
+  .arrow{align-self:center;color:var(--accent-line);font-size:16px;flex:0 0 auto}
+  table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--hairline);vertical-align:top}
+  th{color:var(--text-3);font-weight:620;font-size:11px}
+  code,.path{font-family:var(--font-num);font-size:11px;color:var(--text-2)}
+  details{border:1px solid var(--hairline);border-radius:10px;padding:8px 12px;margin:8px 0;background:var(--bg-surface-3)}
+  summary{cursor:pointer;font-weight:620}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media (max-width:860px){.toc{display:none}.grid2{grid-template-columns:1fr}.main{padding:18px 14px 64px}}
+  .callout{border-left:3px solid var(--accent-line);padding:8px 12px;background:var(--accent-soft);border-radius:0 10px 10px 0;margin:12px 0;font-size:var(--fs-sm)}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <span class="title-name">KAIV<b>ROS</b></span>
+    <span class="sub" style="margin:0">시스템 지도 · 코드 대조 2026-08-14</span>
+    <span class="spacer"></span>
+    <a class="theme-btn" href="/desk">← 데스크</a>
+    <button class="theme-btn" id="themeBtn" type="button">테마</button>
+  </div>
+  <div class="body">
+    <nav class="toc" id="toc">
+      <div class="group">보기</div>
+      <a href="#overview">한 장</a>
+      <a href="#processes">프로세스</a>
+      <div class="group">핵심</div>
+      <a href="#brief">브리핑</a>
+      <a href="#analysis">종목 분석</a>
+      <a href="#portfolio">포트폴리오 · 토스</a>
+      <a href="#shadow">섀도우 자동매매</a>
+      <div class="group">기반</div>
+      <a href="#data">데이터 저장</a>
+      <a href="#realtime">실시간</a>
+      <a href="#llm">LLM 위치</a>
+      <a href="#dormant">안 도는 것</a>
+    </nav>
+    <div class="main">
+      <div class="wrap">
+        <h1>이 시스템이 실제로 하는 일</h1>
+        <p class="sub">문서 의도가 아니라 현재 코드·저장 경로·프로세스 경계다. 숫자는 이 페이지가 지어내지 않는다. 상태 배지는 코드 기본값과 승인 기록 기준이다.</p>
+        <div class="legend">
+          <span class="chip live">LIVE 데스크가 씀</span>
+          <span class="chip worker">WORKER 분석 워커</span>
+          <span class="chip llm">LLM 로컬 14b</span>
+          <span class="chip off">RUNNER-OFF 봇 꺼짐</span>
+          <span class="chip dormant">DORMANT 코드만</span>
+          <span class="chip lock">LOCKED 실주문</span>
+        </div>
+        <div class="callout">대표님이 말한 핵심은 넷이다. <b>브리핑 · 종목 분석 · 포트폴리오(토스) · 섀도우</b>. 그 아래 스캔·시나리오·지식·측정은 이 넷을 먹이는 공급망이다. 공급망이 화면보다 커진 것이 무겁게 느껴지는 이유다.</div>
+
+        <h2 id="overview">한 장으로 본 흐름</h2>
+        <div class="card">
+          <div class="flow">
+            <div class="node"><b>1. 수집</b><span>KIS 시세 · DART/SEC · 봉 · 수급 · 인박스 PDF</span></div>
+            <span class="arrow">→</span>
+            <div class="node"><b>2. 사실 원장</b><span>CompanyAnalysis · ChartSeries · snapshot · quote_poll</span></div>
+            <span class="arrow">→</span>
+            <div class="node"><b>3. 사람 화면</b><span>브리핑 · 검색/분석 · 포폴 · 관심</span></div>
+            <span class="arrow">→</span>
+            <div class="node"><b>4. 선택 실행</b><span>섀도우 승인 → 반사실 체결. 실주문은 잠김</span></div>
+          </div>
+          <p class="note">LLM은 2→3 사이에만 앉는다. 사실 원장을 만들지 않고, 주문을 내지 않는다.</p>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <h3 style="margin-top:0">사람 하루 (러너 꺼져 있어도)</h3>
+            <p>앱 기동 = 데스크 + 분석 워커. 러너는 기본 미기동(<code>stock_desk.py --ensure</code>).</p>
+            <ol>
+              <li>브리핑: 마지막 <code>surface_snapshot.json</code> + 시세 폴</li>
+              <li>종목검색 → 분석 요청 마커 → 워커가 CompanyAnalysis</li>
+              <li>리서치 버튼 → 로컬 LLM 브리핑 캐시</li>
+              <li>편입 폼 → 목표 원장(주문 아님)</li>
+              <li>토스: 별도 one-shot 스크립트. 스케줄 미설치</li>
+            </ol>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">봇 ON 하루 (섀도우)</h3>
+            <p>데스크 토글이 러너 수명과 진입 스위치를 같이 연다. 주문 클라이언트는 섀도우에서 호출되지 않는다.</p>
+            <ol>
+              <li>스캔 → 후보 파일 → 시나리오 큐</li>
+              <li>장전 LLM 계획(12개씩) → 승인 manifest</li>
+              <li>observe_loop가 호가/체결 가능 수량으로 반사실 fill</li>
+              <li>관리·청산 → ledger trade_events</li>
+              <li>장마감 측정·회고는 배치. 표본 부족이면 승격 금지</li>
+            </ol>
+          </div>
+        </div>
+
+        <h2 id="processes">누가 도나</h2>
+        <div class="card">
+          <table>
+            <thead><tr><th>프로세스</th><th>진입점</th><th>키</th><th>하는 일</th><th>지금</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>데스크</td>
+                <td><code>dashboard.app</code> · <code>/desk</code></td>
+                <td>무키</td>
+                <td>스냅샷·원장 직독. 쓰기는 요청 마커만. 주문 import 0</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>분석 워커</td>
+                <td><code>scripts/ops/stock_analysis_worker.py</code></td>
+                <td>KIS_QUOTE_* (계좌 필드 없음) + DART</td>
+                <td>분석 job · 시세 폴 · 실시간 분봉 WS · 포폴 원장 write · 리포트 인박스</td>
+                <td><span class="chip worker">WORKER</span></td>
+              </tr>
+              <tr>
+                <td>트레이드 러너</td>
+                <td><code>trade.infra.runner</code></td>
+                <td>KIS 전체</td>
+                <td>스캔 · 섀도우 체결 · 관리 · surface export · 장전 LLM 계획</td>
+                <td><span class="chip off">기본 OFF</span></td>
+              </tr>
+              <tr>
+                <td>토스 동기화</td>
+                <td><code>scripts/sync_toss_positions.py</code></td>
+                <td>전용 0600 env · GET-only</td>
+                <td>accounts/holdings 조회 → 외부 브로커 스냅샷. 주문 endpoint 금지</td>
+                <td><span class="chip dormant">수동 one-shot</span></td>
+              </tr>
+              <tr>
+                <td>Discord</td>
+                <td><code>surface.discord.main</code></td>
+                <td>무키 강제</td>
+                <td>표시·브리핑. 스캔/워치는 마커만</td>
+                <td><span class="chip dormant">별도 표면</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="note">구 화면 index.html은 은퇴했다(대표님 승인 2026-08-16). <code>/</code>와 <code>/desk</code> 모두 데스크 셸을 서빙한다.</p>
+        </div>
+
+        <h2 id="brief">1. 브리핑</h2>
+        <p class="sub">화면은 숫자를 다시 계산하지 않는다. 러너(또는 마지막 export)가 만든 스냅샷을 투영한다.</p>
+        <div class="flow">
+          <div class="node"><b>provider / 스캔</b><span>지수·뉴스·수급·후보</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>surface_export</b><span>surface_snapshot.v1 1파일</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>build_market_brief</b><span>장전/장중/장마감 결정론 섹션</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>desk renderBrief</b><span>/api/surface 직독</span></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">두 층이 겹쳐 있다</h3>
+          <table>
+            <thead><tr><th>층</th><th>모듈</th><th>LLM</th><th>저장</th><th>언제 갱신</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>사실 브리핑</td>
+                <td><code>trade/application/build_market_brief.py</code></td>
+                <td>없음. 스냅샷 필드 조립</td>
+                <td>스냅샷 안 <code>market_briefs.kinds.{PREMARKET,INTRADAY,POSTMARKET}</code></td>
+                <td>export 때. 봇 OFF면 마지막 파일</td>
+              </tr>
+              <tr>
+                <td>해석 브리핑</td>
+                <td><code>trade/observe/market_context/interpretation_brief.py</code></td>
+                <td><span class="chip llm">qwen2.5:14b</span> fail-soft. 뉴스 제목 환각 시 전체 폐기</td>
+                <td><code>data/state/interpretation_brief.json</code></td>
+                <td>러너 데몬. 스캔/지식 바뀌면 1회, live 시각만 바뀌면 15분 쿨다운</td>
+              </tr>
+              <tr>
+                <td>장마감 회고</td>
+                <td><code>trade/learn/measurement/eod_review_brief.py</code></td>
+                <td><span class="chip llm">14b</span> 청산 0건이면 호출 자체를 안 함</td>
+                <td>EOD 배치 산출</td>
+                <td><code>scripts/run_eod_review.py</code>. 러너 OFF·청산 없으면 빈 카드가 정상</td>
+              </tr>
+              <tr>
+                <td>Discord /brief</td>
+                <td><code>surface/discord/brief_writer.py</code></td>
+                <td>짧은 설명만, 실패해도 7섹션 브리핑은 완결</td>
+                <td>후보 파일 직독</td>
+                <td>데스크 브리핑과 다른 계약. 일상 정본 아님</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>데스크 브리핑 카드가 실제로 읽는 것: 국면 해석, 미장/국장 보드, 후보 상위, 관심 미니, 섹터, 매크로, 수급, 퍼널, 캘린더. 값이 없으면 카드를 지우지 않고 <code>blank_reason</code>을 남긴다.</p>
+          <details>
+            <summary>해석 LLM이 봇에 미치는 영향 (주문 아님)</summary>
+            <p><code>add_caution</code>·뉴스 severity·섹터 힌트는 러너가 불타기 보류/강등에 소비할 수 있다. 최종 주문권은 Risk/Policy. 러너가 꺼져 있으면 이 소비 경로도 같이 멈춘다. 화면 문장만 남는 것과 집행 게이트는 다르다.</p>
+          </details>
+        </div>
+
+        <h2 id="analysis">2. 종목 분석</h2>
+        <p class="sub">검색은 유니버스 인덱스 조회다. 분석은 워커가 자격증명으로 사실 원장을 만들고, LLM은 그 위에 리서치 문장만 얹는다.</p>
+        <div class="flow">
+          <div class="node"><b>검색</b><span>/api/universe/search</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>ANALYZE job</b><span>data/state/analysis_jobs/</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>워커</b><span>analyze_stock → KR/US producer</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>원장</b><span>CompanyAnalysis + ChartSeries</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>리서치 LLM</b><span>버튼. 같은 revision은 캐시</span></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">사람 클릭 경로</h3>
+          <ol>
+            <li>데스크 <code>POST /api/stock/analyze</code>가 PENDING 마커만 쓴다. 대시보드는 KIS를 부르지 않는다.</li>
+            <li>워커가 <code>scripts/analyze_stock.py --next-pending</code>을 실행한다. KR은 DART·KIS·수급, US는 SEC·Finnhub·KIS 해외시세.</li>
+            <li>결과: <code>data/observe/company_analysis/KR_005930.json</code> (최신 revision) + <code>data/observe/chart_series/KR_005930_1d.json</code> 등.</li>
+            <li>화면 탭(재무·사업·수급·차트…)은 이 원장의 Quick/Full view다. 결정론. LLM 없음.</li>
+            <li>리서치 버튼 <code>POST /api/stock/research</code>가 공통 판단 패킷을 만든 뒤 <code>generate_company_research_advice</code>를 호출한다. 사실 시트 48KB 캡, 출력 JSON 스키마, 권한 <code>RESEARCH_ONLY</code>.</li>
+          </ol>
+          <h3>자동 트리거</h3>
+          <p><code>core_screen_analysis_trigger</code>가 스크린 상위 종목에 분석 job을 넣을 수 있다. 스캔 후보의 <code>EVALUATE_SCENARIOS</code> job은 분석 revision + 후보 identity가 있을 때만 시나리오 좌표를 만든다. 근거 없으면 <code>REJECTED</code>를 영속하고 좌표를 만들지 않는다.</p>
+          <h3>저장</h3>
+          <table>
+            <thead><tr><th>산출</th><th>경로</th><th>누가 씀</th><th>누가 읽음</th></tr></thead>
+            <tbody>
+              <tr><td>분석 정본</td><td><code>data/observe/company_analysis/&lt;MKT&gt;_&lt;SYM&gt;.json</code></td><td>워커</td><td>데스크, 리서치, 시나리오 평가</td></tr>
+              <tr><td>차트 정본</td><td><code>data/observe/chart_series/&lt;MKT&gt;_&lt;SYM&gt;_&lt;interval&gt;.json</code></td><td>워커</td><td>/api/stock/chart · latest</td></tr>
+              <tr><td>판단 패킷</td><td><code>data/state/company_decision_packets/</code></td><td>데스크 리서치 요청</td><td>리서치·보유 조언 공통 사실</td></tr>
+              <tr><td>리서치 캐시</td><td><code>data/state/company_research_advice/&lt;MKT&gt;_&lt;SYM&gt;.json</code></td><td>로컬 LLM</td><td>같은 fingerprint면 재호출 0</td></tr>
+              <tr><td>시나리오 평가</td><td><code>data/observe/scenario_evaluations/</code></td><td>평가 job</td><td>스캔/관심/섀도우 승인</td></tr>
+            </tbody>
+          </table>
+          <p class="note">차트 화면은 판단 revision을 바꾸지 않는다. 표시만 최신 ChartSeries + 정규장 WS 부분봉을 합성한다.</p>
+        </div>
+
+        <h2 id="portfolio">3. 포트폴리오 · 토스</h2>
+        <p class="sub">목표는 계획 원장이다. 토스 스냅샷은 조회다. 둘 다 주문이 아니다.</p>
+        <div class="grid2">
+          <div class="card">
+            <h3 style="margin-top:0">사람 편입 루프</h3>
+            <ol>
+              <li>분석 화면에서 목표가·논지·무효화를 넣는다. 초안 버튼만 LLM(<code>thesis_draft</code>, 영속 0).</li>
+              <li><code>POST /api/portfolio/jobs</code>가 <code>portfolio_admission_jobs/</code> 마커만 쓴다.</li>
+              <li>워커 혼자 <code>data/ledger/&lt;mode&gt;/portfolio_targets.json</code>과 <code>portfolio_events.jsonl</code>을 쓴다. 2-writer 금지.</li>
+              <li>봇 ON이면 목표 대비 드리프트 → 제안 → 섀도우 체결 → equity 수렴. 봇 OFF면 목표만 남는다.</li>
+              <li>RETARGET은 같은 job 경로. 보유 조언(<code>position_advisor</code>)은 요청 시 LLM, <code>ADVISORY_ONLY</code>.</li>
+            </ol>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">토스 · 수동 보유</h3>
+            <p>세 lane이 섞이지 않는다.</p>
+            <table>
+              <thead><tr><th>lane</th><th>파일</th><th>의미</th></tr></thead>
+              <tbody>
+                <tr><td>토스 관측</td><td><code>data/state/external_broker_snapshot.json</code></td><td>브로커가 본 잔고. GET holdings only</td></tr>
+                <tr><td>토스 주석</td><td><code>external_position_annotations.json</code></td><td>사람이 붙인 논지. 브로커와 분리</td></tr>
+                <tr><td>손입력 보유</td><td><code>manual_positions.json</code></td><td>평단·수량 주장. 체결 증거 아님</td></tr>
+              </tbody>
+            </table>
+            <p>토스 producer는 runner/surface/주문 모듈을 import하지 않는다. 2026-07-30 제한 probe는 holdings 0·주문 0. <b>스케줄 설치와 자동매매 소비는 미승인</b>이라 일상 동기화는 코드만 있다.</p>
+          </div>
+        </div>
+        <div class="card">
+          <p>화면 소스: <code>/api/portfolio</code>(NAV·목표), <code>/api/shadow_perf</code>(반사실 성과), <code>/api/cohort</code>(EOD net-R), <code>/api/core_screen</code>(장기 스크린 — 편입 버튼이 아님).</p>
+          <p>Position Review는 같은 종목이어도 <code>BOT_SHADOW</code>와 <code>MANUAL_EXTERNAL</code>을 다른 position id·권한으로 보여 준다. 수동 상세는 시나리오를 합성하지 않는다.</p>
+        </div>
+
+        <h2 id="shadow">4. 섀도우 자동매매</h2>
+        <p class="sub">반사실 원장이다. 호가와 체결 가능 수량으로 fill을 기록하고, 증권사 주문 API는 부르지 않는다. 실주문은 3중 게이트 + kill + risk + execute 한 곳으로 잠겨 있다.</p>
+        <div class="flow">
+          <div class="node"><b>스캔</b><span>universe → quality → scout → specialist → rank</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>후보 파일</b><span>data/observe/candidates/</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>시나리오 큐</b><span>playbook+entry+stop 없으면 미적재</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>장전 LLM 계획</b><span>12개 batch · 승인 manifest</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>observe fill</b><span>quote age · partial · gap</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>관리 · 청산</b><span>고정 계획-R · net-R</span></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">승인 게이트</h3>
+          <p><code>trade/infra/runtime/shadow_approval.py</code>는 LLM 제안을 현재 exact 시나리오와 대조해 allow-list만 만든다. 브로커 능력 0. 승인 없는 entry 0이 계약이다.</p>
+          <p>비교 book 세 갈래(코드 배선됨, 러너 ON일 때만 돈다):</p>
+          <ul>
+            <li><code>LLM_SELECTED</code> — 모델이 고른 군</li>
+            <li><code>DETERMINISTIC_BASELINE</code> — 규칙 적격 전체</li>
+            <li><code>ELIGIBLE_NOT_SELECTED</code> — 적격인데 모델이 안 고른 군</li>
+          </ul>
+          <p>세 book은 candidate/quote를 공유하고 state/journal/자본은 격리한다. 적격 청산 표본이 부족하면 <code>comparison_ready=false</code>이고 LLM 증분가치 판정·승격은 금지다.</p>
+          <p>US는 <code>us_trade/</code> 별도 러너·book. 데스크 미장 탭은 표시 전용이다.</p>
+          <details>
+            <summary>스캔 라벨과 진입 권한은 다르다</summary>
+            <p>SCREENER_* 15종은 왜 뽑혔는지 표시·측정용이고 단독으로 큐에 못 들어간다. 진입은 playbook grant + 좌표가 있을 때만. 검색식 이름을 매수 신호로 읽으면 허수 시나리오가 된다.</p>
+          </details>
+        </div>
+
+        <h2 id="data">데이터는 어디에 쌓이나</h2>
+        <p class="sub">경로 SSOT는 <code>trade/shared/paths.py</code> 한 곳. 계층 루트만 env로 옮긴다.</p>
+        <div class="card">
+          <table>
+            <thead><tr><th>계층</th><th>기본 경로</th><th>성격</th><th>대표 파일</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>state</td>
+                <td><code>data/state</code></td>
+                <td>재기동 복구 내부 상태</td>
+                <td>scenario_queue.json · watchlist.json · quote_poll.json · live_chart_bars.json · 리서치/조언 캐시 · 승인 manifest · jobs</td>
+              </tr>
+              <tr>
+                <td>ledger</td>
+                <td><code>data/ledger</code></td>
+                <td>돈/포지션 원장</td>
+                <td>mode 파티션 trade_events · shadow book · portfolio_targets · equity_curve · 토스 sync receipt</td>
+              </tr>
+              <tr>
+                <td>learning</td>
+                <td><code>data/learning</code></td>
+                <td>측정·학습. 매매 틱 비소비</td>
+                <td>cohort · improvement · watchlist thesis · reject</td>
+              </tr>
+              <tr>
+                <td>observe</td>
+                <td><code>data/observe</code></td>
+                <td>스캔·분석·표면 export</td>
+                <td>surface_snapshot.json · candidates/ · company_analysis/ · chart_series/ · broker_reports/</td>
+              </tr>
+              <tr>
+                <td>inbox</td>
+                <td><code>data/inbox</code></td>
+                <td>사람이 넣은 원본. 봇이 삭제 금지</td>
+                <td>reports/*.pdf → 처리 후 processed/ 이동</td>
+              </tr>
+              <tr>
+                <td>knowledge</td>
+                <td><code>data/knowledge</code></td>
+                <td>문서에서 쌓인 참조 자산</td>
+                <td>종목 thesis · 섹터 view · 전략 note</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="note">원자 기록은 <code>write_json</code>. 손상 파일은 빈 상태로 강등하지 않고 BROKEN으로 올린다.</p>
+        </div>
+
+        <h2 id="realtime">실시간은 어떻게 들어오나</h2>
+        <div class="card">
+          <p>러너의 <code>marks.json</code>과 워커의 <code>quote_poll.json</code>은 다른 파일이다. 러너가 꺼져도 조회 화면이 현재가를 보여 주려고 갈라 놓았다.</p>
+          <table>
+            <thead><tr><th>스트림</th><th>주기</th><th>저장</th><th>호출</th><th>한계</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>조회 시세 폴</td>
+                <td>관심/포폴/보유 60초. 보는 중 종목 7초. 동시 고빈도 최대 5</td>
+                <td><code>data/state/quote_poll.json</code>. 마커는 <code>quote_watch/</code></td>
+                <td>워커가 KIS 시세 TR만. 화면은 <code>/api/quotes</code> + surface overlay</td>
+                <td>REST라 틱이 아니다. 3×주기 넘으면 STALE. ±40% 이상이면 INVALID 플래그(값은 고치지 않음)</td>
+              </tr>
+              <tr>
+                <td>정규장 체결 WS</td>
+                <td>구독 대상(보는 중) 체결 프레임</td>
+                <td><code>data/state/live_chart_bars.json</code> 부분봉</td>
+                <td>워커 <code>kis_live_chart_stream</code> → <code>live_chart_bars</code>. 데스크 <code>/api/stock/chart/live</code></td>
+                <td>판단 ChartSeries와 분리. 화면 합성 전용</td>
+              </tr>
+              <tr>
+                <td>완료 분봉/일봉</td>
+                <td>분석·리프레시 때</td>
+                <td><code>data/observe/chart_series/</code></td>
+                <td>exact revision. latest 라우트가 최신 표시본</td>
+                <td>미완료봉을 과거 feature로 쓰지 않음</td>
+              </tr>
+              <tr>
+                <td>러너 마크</td>
+                <td>observe 패스</td>
+                <td><code>data/state/marks.json</code></td>
+                <td>섀도우 판단용</td>
+                <td>러너 OFF면 stale/공백이 정상</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>확장장 변화율은 직전 완료 정규장 종가 대비다. NXT는 별도 세션 라벨. 장중 same-clock RVOL·실제 opening gap 결합 검출기는 capability가 없어 <code>UNSUPPORTED</code>로 남긴다. 없는 값을 0으로 채우지 않는다.</p>
+        </div>
+
+        <h2 id="llm">LLM은 어디에 붙나</h2>
+        <p class="sub">기본 모델은 전부 로컬 <code>qwen2.5:14b</code>(<code>trade/shared/local_llm.py</code>). 주문권 0. 환경변수로 모델명만 갈 수 있고, 지금 클라우드 어댑터는 없다.</p>
+        <div class="card">
+          <table>
+            <thead><tr><th>호출</th><th>트리거</th><th>권한</th><th>캐시</th><th>화면</th><th>상태</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>종목 리서치<br><code>company_research_advisor</code></td>
+                <td>분석 화면 버튼</td>
+                <td>RESEARCH_ONLY</td>
+                <td>종목 파일 · fingerprint</td>
+                <td>분석 리서치 카드</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>해석 브리핑<br><code>interpretation_brief</code></td>
+                <td>러너 데몬</td>
+                <td>문장 + 불타기 주의 플래그</td>
+                <td>interpretation_brief.json</td>
+                <td>브리핑 국면</td>
+                <td><span class="chip off">러너 필요</span></td>
+              </tr>
+              <tr>
+                <td>장전 트레이더<br><code>desk_trader_advisor</code></td>
+                <td>러너 장전 / 두뇌 버튼</td>
+                <td>ADVISORY. 12개씩. SELECTIVE+WATCH만 관심 제안</td>
+                <td>premarket_trader_plan · desk_trader_advice</td>
+                <td>자동매매·두뇌</td>
+                <td><span class="chip off">러너 또는 버튼</span></td>
+              </tr>
+              <tr>
+                <td>US 트레이더<br><code>us_trader_advisor</code></td>
+                <td>US 섀도우 러너</td>
+                <td>동일 12-batch</td>
+                <td>US plan</td>
+                <td>미장 탭 간접</td>
+                <td><span class="chip off">US 러너</span></td>
+              </tr>
+              <tr>
+                <td>보유 조언<br><code>position_advisor</code></td>
+                <td>포지션 상세 버튼</td>
+                <td>ADVISORY_ONLY</td>
+                <td>position_advice/&lt;SYM&gt;.json</td>
+                <td>포폴/계좌</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>편입 초안<br><code>thesis_draft</code></td>
+                <td>폼 버튼</td>
+                <td>텍스트만. 자동 제출 없음</td>
+                <td>없음</td>
+                <td>편입 폼</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>리포트 요약<br><code>broker_report_intake</code></td>
+                <td>워커가 인박스 drain</td>
+                <td>요약·종목 매칭</td>
+                <td>observe/broker_reports</td>
+                <td>자료실</td>
+                <td><span class="chip worker">WORKER</span></td>
+              </tr>
+              <tr>
+                <td>전략 추출<br><code>strategy_extraction</code></td>
+                <td>전략 자료 처리</td>
+                <td>카탈로그 대조 제안. 사람 채택</td>
+                <td>strategy_proposals</td>
+                <td>시스템 → 전략 제안</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>장마감 회고<br><code>eod_review_brief</code></td>
+                <td>EOD 스크립트</td>
+                <td>표시 전용</td>
+                <td>EOD 산출</td>
+                <td>있으면 브리핑/측정</td>
+                <td><span class="chip dormant">배치</span></td>
+              </tr>
+              <tr>
+                <td>임베딩<br><code>knowledge_index</code></td>
+                <td>지식 검색</td>
+                <td>검색만. 생성 아님</td>
+                <td>로컬 qwen3-embedding:0.6b</td>
+                <td>간접</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>Discord advisor</td>
+                <td>/brief</td>
+                <td>2~3문장 fail-soft</td>
+                <td>없음</td>
+                <td>Discord</td>
+                <td><span class="chip dormant">별도 표면</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p>하루 한두 번 종목을 여는 사용이면 리서치·초안·보유 조언이 실제 체감 LLM이다. 장전 12개 심사와 해석 브리핑은 러너를 켜야 자동으로 돈다. 14b 품질에 만족한다면 클라우드로 갈 이유가 비용이 아니라 속도(종목당 실측 약 3분)뿐이다.</p>
+        </div>
+
+        <h2 id="dormant">구현돼 있으나 안 쓰이거나 꺼져 있는 것</h2>
+        <div class="card">
+          <p>없는 척하지 않는다. 다만 “파일 있음 = 운영 중”도 아니다.</p>
+          <table>
+            <thead><tr><th>항목</th><th>판정</th><th>근거</th></tr></thead>
+            <tbody>
+              <tr><td>트레이드 러너</td><td>기본 OFF. 섀도우·장전 LLM·해석 데몬·marks가 같이 멈춤</td><td>앱 기동과 자동매매 분리(2026-08-03). 토글로만 점화</td></tr>
+              <tr><td>토스 스케줄</td><td>코드·제한 probe는 있음. 상주 동기화 없음</td><td>스케줄 설치 미승인. 일상은 스냅샷이 비어 있을 수 있음</td></tr>
+              <tr><td>실주문 Live</td><td><span class="chip lock">LOCKED</span></td><td>ENABLE_TRADING ∧ CONFIRM_LIVE_TRADING ∧ prod. Phase 게이트+승인 전 금지</td></tr>
+              <tr><td>구 대시보드 <code>/</code></td><td>아직 살아 있음. 정본 아님</td><td>은퇴 owner 결정 대기</td></tr>
+              <tr><td>Discord / Telegram</td><td>코드 완비. 데스크가 일상 정본</td><td>무키 표면·알림 sink. 프로세스 없으면 미사용</td></tr>
+              <tr><td>US 섀도우 러너</td><td>별도 트랙. KR 러너와 자동 동반 기동 아님</td><td><code>us_flow/plan.md</code> 보류·별도 승인</td></tr>
+              <tr><td>SCREENER 15종</td><td>표시·측정만. 진입 권한 0</td><td>설계. 무거워 보이는 주원인 중 하나</td></tr>
+              <tr><td>장중 RVOL / opening-gap 결합</td><td>UNSUPPORTED가 완료 상태</td><td>producer 없음. 모델이 일봉 RVOL을 장중으로 읽지 못하게 능력표를 같이 줌</td></tr>
+              <tr><td>이벤트 캘린더 일부</td><td>소스 부재면 빈 카드</td><td>날조 금지</td></tr>
+              <tr><td>전략 제안 파이프</td><td>추출까지는 됨. 채택 전에는 코드 불변</td><td>사람이 시스템 화면에서 채택/기각</td></tr>
+              <tr><td>EOD cohort / improvement</td><td>배치 안 돌리면 측정 탭이 비는 것이 정상</td><td>launchd/수동 스크립트</td></tr>
+              <tr><td>비교 book 성과</td><td>배선됨. 표본 전엔 판정 금지</td><td><code>comparison_ready=false</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout">
+          보완을 고를 때 질문 세 개. ①대표님이 하루 한두 번 쓰는 넷(브리핑·분석·포폴·관심)이 깨지나. ②러너를 안 켜도 그 넷이 도나(지금은 되게 만들어 둠). ③LLM을 키우는 문제가 품질인가 대기시간인가. 품질이면 14b 유지. 대기면 그 한 호출만 클라우드로 빼도 되고, 하루 한두 종이면 월 비용은 커피 한 잔 아래다.
+        </div>
+        <p class="note">이 페이지는 2026-08-14 코드 대조 미러다. 경로·호출이 바뀌면 같은 커밋에서 여기를 고친다. 권위 문서: <code>PHASES.md</code> · <code>flow_V2/PLAN.md</code> · 각 계층 README · <code>trade/shared/paths.py</code>.</p>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var key='kaivros-theme';
+  var root=document.documentElement;
+  try{ if(localStorage.getItem(key)==='light') root.setAttribute('data-theme','light'); }catch(e){}
+  var btn=document.getElementById('themeBtn');
+  if(btn) btn.onclick=function(){
+    var next=root.getAttribute('data-theme')==='light'?'dark':'light';
+    if(next==='light') root.setAttribute('data-theme','light'); else root.removeAttribute('data-theme');
+    try{ localStorage.setItem(key, next==='light'?'light':'dark'); }catch(e){}
+  };
+  var links=[].slice.call(document.querySelectorAll('.toc a'));
+  var main=document.querySelector('.main');
+  function mark(){
+    var y=main.scrollTop||0;
+    var current=links[0];
+    links.forEach(function(a){
+      var id=a.getAttribute('href').slice(1);
+      var el=document.getElementById(id);
+      if(el && el.offsetTop-90<=y) current=a;
+    });
+    links.forEach(function(a){ a.classList.toggle('active', a===current); });
+  }
+  links.forEach(function(a){
+    a.addEventListener('click', function(ev){
+      ev.preventDefault();
+      var el=document.getElementById(a.getAttribute('href').slice(1));
+      if(el) main.scrollTo({top: Math.max(0, el.offsetTop-18), behavior:'smooth'});
+    });
+  });
+  main.addEventListener('scroll', mark);
+  mark();
+})();
+</script>
+</body>
+</html>

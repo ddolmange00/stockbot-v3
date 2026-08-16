@@ -77,6 +77,21 @@ def test_latest_business_report_receipt_requires_official_a001_identity() -> Non
         parse_latest_business_report_receipt({"status": "020", "message": "limit"})
 
 
+def test_latest_business_report_ignores_attachment_only_correction() -> None:
+    payload = {
+        "status": "000", "message": "정상", "list": [
+            {"report_nm": "[첨부정정]사업보고서 (2025.12)",
+             "rcept_no": "20260403000835", "rcept_dt": "20260403",
+             "pblntf_detail_ty": "A001"},
+            {"report_nm": "사업보고서 (2025.12)",
+             "rcept_no": "20260318001570", "rcept_dt": "20260318",
+             "pblntf_detail_ty": "A001"},
+        ],
+    }
+
+    assert parse_latest_business_report_receipt(payload) == "20260318001570"
+
+
 def test_business_report_list_and_document_caches_avoid_repeat_network(tmp_path) -> None:
     json_calls = []
     byte_calls = []
@@ -111,5 +126,26 @@ def test_business_report_list_and_document_caches_avoid_repeat_network(tmp_path)
     assert first == second == ("당사는 반도체 제품을 생산합니다.",)
     assert len(json_calls) == len(byte_calls) == 1
     assert json_calls[0][1]["pblntf_detail_ty"] == "A001"
-    assert json_calls[0][1]["last_reprt_at"] == "Y"
+    assert json_calls[0][1]["last_reprt_at"] == "N"
     assert byte_calls[0][1]["rcept_no"] == _RECEIPT
+
+
+def test_empty_business_document_result_is_retried_instead_of_cached(tmp_path) -> None:
+    calls = []
+    responses = [
+        b'<?xml version="1.0"?><result><status>014</status>'
+        b'<message>file missing</message></result>',
+        _document_zip("당사는 생활환경 에너지 제품을 생산합니다."),
+    ]
+
+    def get_bytes(url, params):
+        calls.append((url, params))
+        return responses.pop(0)
+
+    cache_path = tmp_path / "business_document.json"
+    first = load_business_document_cached(get_bytes, "secret", _RECEIPT, cache_path)
+    second = load_business_document_cached(get_bytes, "secret", _RECEIPT, cache_path)
+
+    assert first == ()
+    assert second == ("당사는 생활환경 에너지 제품을 생산합니다.",)
+    assert len(calls) == 2

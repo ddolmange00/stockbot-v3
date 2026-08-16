@@ -232,6 +232,33 @@ def test_provider_blocks_on_negative_disclosure():
     assert a.worst is not None and a.worst.category == "delisting"
 
 
+def test_provider_keeps_latest_annual_audit_opinion_as_state_beyond_title_window():
+    zb = _corp_zip([("00126380", "테스트", "005930")])
+
+    def get_json(url, _params):
+        if url.endswith("list.json"):
+            return {"status": "000", "list": [{
+                "report_nm": "사업보고서 (2025.12)",
+                "rcept_dt": "20260331",
+                "rcept_no": "20260331000123",
+            }]}
+        if url.endswith("accnutAdtorNmNdAdtOpinion.json"):
+            return {"status": "000", "list": [{
+                "rcept_no": "20260331000123", "bsns_year": "2025",
+                "adtor": "테스트회계법인", "adt_opinion": "의견거절",
+            }]}
+        raise AssertionError(url)
+
+    assessment = DartDisclosureProvider(
+        "KEY", get_bytes=lambda _url, _params: zb, get_json=get_json,
+    ).get_assessment("005930", bgn_de="20260514", end_de="20260812")
+
+    assert assessment is not None
+    assert assessment.n_filings == 0  # 90일 title feed에서는 stale
+    assert assessment.block_entry is True  # 최신 annual audit state는 계속 유효
+    assert assessment.worst is not None and assessment.worst.category == "audit_opinion"
+
+
 def test_provider_unknown_ticker_is_none():
     prov = DartDisclosureProvider(
         "KEY",

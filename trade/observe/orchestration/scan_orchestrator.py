@@ -95,7 +95,11 @@ from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
 from trade.shared.utils.time_utils import utc_now_iso
 from trade.strategy.engine_registry import EngineToggleConfig
-from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY, rank
+from trade.strategy.ranking.candidate_ranker import (
+    SELECTION_POLICY,
+    prioritize_family_balanced_candidates,
+    rank,
+)
 from trade.strategy.ranking.screeners import ScreenerThresholds
 from trade.strategy.signals.enrich import (
     BrokerFlowProvider,
@@ -123,6 +127,7 @@ from trade.strategy.signals.route.specialist_runner import run_all_specialists
 from trade.strategy.signals.specialists.swing_measurement import swing_measurement_vote
 from trade.strategy.watchlist import (
     CURATION_WRITE_LOCK,
+    REALTIME_RANK_OBSERVED_TAG,
     REALTIME_SEED_TAG,
     WATCHLIST_SEED_TAG,
     WatchlistCurationStore,
@@ -394,6 +399,7 @@ def run_scan(
                 expected_bar_date=resolved_expected_bar_date,
                 status_provider=status_provider,
                 realtime_symbols=realtime_seed_symbols or frozenset(),
+                existing_scout_symbols=frozenset(sc.symbol for sc in scouts),
             )
             seed_symbol_set = seed_watchlist_symbols | seed_realtime_symbols
         except Exception as exc:  # seed 는 파생 감시 층 — 절대 후보 산출 abort 금지(fail-soft)
@@ -548,6 +554,8 @@ def run_scan(
                 votes.append(_realtime_seed_vote())
             scored_seed.append(ScoredCandidate(classified=classified, specialist_votes=votes))
         else:
+            if realtime_seed_symbols and sc.symbol in realtime_seed_symbols:
+                votes.append(_realtime_rank_observed_vote())
             scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
     # A1: cross-symbol 테마 멤버십 → per-candidate cohort 태그 주입(rank 전 = SCREENER_THEME_LEADER 가
@@ -695,13 +703,14 @@ def run_scan(
     # ``ranked`` 불변). seed rank 는 universe 다음 번호로 재부여(중복 rank 방지). universe 가 항상 앞
     # 위치라 writer 가 top_n 을 채울 때 universe 선택은 seed 유무와 무관하게 동일(측정 written set byte-
     # identical). seed 없으면 ranked_for_write == ranked(byte-identical).
+    prioritized_ranked = prioritize_family_balanced_candidates(ranked, top_n)
     if scored_seed:
         ranked_seed = rank(scored_seed, screener_thresholds=screener_thresholds)
         for i, rc in enumerate(ranked_seed):
             rc.rank = len(ranked) + i + 1
-        ranked_for_write = [*ranked, *ranked_seed]
+        ranked_for_write = [*prioritized_ranked, *ranked_seed]
     else:
-        ranked_for_write = ranked
+        ranked_for_write = prioritized_ranked
 
     scan_completed_at = now_iso or utc_now_iso()
     pit_cutoff = now_iso or scan_completed_at
@@ -1512,6 +1521,20 @@ def _realtime_seed_vote() -> SpecialistVote:
     )
 
 
+def _realtime_rank_observed_vote() -> SpecialistVote:
+    """정상 scout 후보가 실시간 순위에도 포착됐다는 계보만 부착(선정점수/seed semantics 무관)."""
+    return SpecialistVote(
+        engine_name="realtime_rank_observed",
+        family_scores={},
+        votes=[REALTIME_RANK_OBSERVED_TAG],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+        raw_factors={},
+    )
+
+
 def _prepare_seed_scouts(
     store: WatchlistCurationStore | None,
     *,
@@ -1522,6 +1545,7 @@ def _prepare_seed_scouts(
     expected_bar_date: str | None,
     status_provider: StockStatusProvider | None,
     realtime_symbols: frozenset[str] = frozenset(),
+    existing_scout_symbols: frozenset[str] = frozenset(),
 ) -> tuple[list[ScoutResult], frozenset[str], frozenset[str]]:
     """universe 탈락분 중 **감시할 이유가 있는 심볼**을 seed scout 로 준비(S2-c·통점 b).
 
@@ -1535,7 +1559,7 @@ def _prepare_seed_scouts(
     걸린 심볼은 양쪽 집합에 모두 들어가고 태그도 둘 다 붙는다(사실 그대로 — 어느 하나를 지우면
     계보가 거짓이 된다).
 
-    파이프라인: seed 후보 심볼 → universe 이미 통과분 제외 → raw 스냅샷 조인(부재 = honest-skip
+    파이프라인: seed 후보 심볼 → 정상 scout 이미 통과분 제외 → raw 스냅샷 조인(부재 = honest-skip
     로그) → quality gate(corrupt/stale 손상 데이터로 시나리오 산출 금지) → scout 스코어링
     (**임계 없음** min_rvol=0/min_score=0 — 오늘 hotness 무관 감시가 목적이므로 점수만 산출하고
     게이트하지 않음) → 거래불가 HARD 제외(거래정지/관리·universe 동형).
@@ -1551,8 +1575,14 @@ def _prepare_seed_scouts(
         watchlist_wanted = frozenset(store.active_symbols(store.load()))
     seed_extra: dict[str, BarData] = {}
     for sym in sorted(watchlist_wanted | realtime_symbols):
-        if sym in universe:
-            continue  # 이미 정상 펀넬 통과(중복 처리 방지)
+        if sym in existing_scout_symbols:
+            continue  # 이미 정상 scout 통과(중복 처리·seed 계보 참칭 방지)
+        # 워치리스트 seed는 기존 계약대로 universe 필터 탈락분만 구제한다. 실시간 순위 seed는
+        # 완료봉 universe를 통과했더라도 scout 임계에서 탈락한 장중 hot symbol을 구제해야 한다.
+        needs_watchlist_seed = sym in watchlist_wanted and sym not in universe
+        needs_realtime_seed = sym in realtime_symbols
+        if not (needs_watchlist_seed or needs_realtime_seed):
+            continue
         bar = raw.get(sym)
         if bar is None:
             # honest-skip: raw 스냅샷에 없음(상장폐지·데이터 결손·정지·순위 TR 에만 있는 신규상장)

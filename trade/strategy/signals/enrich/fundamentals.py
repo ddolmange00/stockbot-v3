@@ -236,6 +236,10 @@ def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote |
         risk_flags = ["disclosure_block"]
     elif assessment.worst is not None and assessment.worst.warn:
         tag = TAG_DISCLOSURE_WARN_RISK
+    elif assessment.evaluation_status == "PARTIAL":
+        # title list가 깨끗해도 최신 감사의견 구조화 endpoint가 실패/미확인이면 CLEAR가 아니다.
+        # 실행 차단까지 승격하지는 않되 측정·LLM에 결손을 드러내는 보수 경고로 남긴다.
+        tag = TAG_DISCLOSURE_WARN_RISK
     else:
         # 평가됨 + 부정공시 없음 = DISCLOSURE_CLEAR(provenance). 종전 omit은 미평가(provider 미배선/
         # DART 키 부재)와 구분 불가 → 우량 cohort가 'BLOCK 부재=깨끗'으로 오염(차단공시 종목 오분류).

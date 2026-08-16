@@ -190,7 +190,7 @@ class KisLiveChartStream:
         self._env = env
         self._state_dir = state_dir
         self._targets = target_provider
-        self._book = LiveChartBook()
+        self._book = LiveChartBook.restore(state_dir)
 
     @property
     def _rest_base(self) -> str:

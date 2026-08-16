@@ -567,17 +567,112 @@ yfinance stale/누락: 후보 스캔 WARN 개선 트랙. 분석 심화와 **큐 
 
 ## 10. 체크리스트 (구현 시 갱신)
 
-- [ ] SU-6a1 Short pressure 카드
-- [ ] SU-6a2 13F QoQ (분기 보유 변화)
-- [ ] SU-6a3 Form4 90일 요약
-- [ ] SU-6a4 13D/G 이벤트 카드
-- [ ] SU-6a5 실적 이벤트 헤더
-- [ ] SU-6a6 포지셔닝 UX (US)
-- [ ] 위조 금지 테스트
-- [ ] AAPL 실스모크 + KR 무회귀
-- [ ] README 구현 사실 반영
+- [x] SU-6a1 Short pressure 카드
+- [x] SU-6a2 13F QoQ (분기 보유 변화)
+- [x] SU-6a3 Form4 90일 요약
+- [x] SU-6a4 13D/G 이벤트 카드
+- [x] SU-6a5 실적 이벤트 헤더
+- [x] SU-6a6 포지셔닝 UX (US)
+- [x] 위조 금지 테스트
+- [x] AAPL 실스모크 + KR 무회귀
+- [x] README 구현 사실 반영
 - [ ] SU-6b (별도 승인/우선순위)
 - [ ] SU-6c γ 게이트 (owner)
 - [ ] SU-6d 스캔 WARN (분리 큐)
 
 **판정**: 본 절 = 설계 잠금. 구현 착수는 `flow_V2/PLAN.md` SU-6 체크 진행 + 대표님 α 승인 후.
+
+
+# SU-7 미국 기업 리서치 7축 무료 정본 확장 — 구현 계약
+> 승인: 2026-08-13 KST · 최신 N-PORT 약 420MB 로컬 적재 포함 · read-only
+
+## 0. 목적과 경계
+
+SEC·ClinicalTrials.gov·openFDA·USAspending와 보유 Finnhub 무료 키에서 아래 7축을 수집해
+`CompanyAnalysisStore → surface snapshot → Stock Desk → company research LLM`의 기존 단일
+분석 revision에 고정한다. KR 계약·주문·Shadow·env/비밀·운영 프로세스는 건드리지 않는다.
+
+1. SEC XBRL 자본배분·이익의 질
+2. SEC S-3/424B5/144/10b5-1 희석·공급 이벤트
+3. SEC inline XBRL 사업부·지역·제품 축 사실
+4. Finnhub 과거 실적 surprise + 저장 일봉 1/5/20 거래일 반응
+5. SEC Fails-to-Deliver 잔고
+6. ClinicalTrials.gov/openFDA/USAspending 섹터 정본
+7. SEC Form N-PORT 등록펀드 보유
+
+`investor_flow`·`credit_balance`를 위 데이터로 채우지 않는다. FTD는 short sale 증거가 아니고,
+N-PORT는 월말 보유 공개이지 매매 유량이 아니다. 값 없는 component는 본문 UI에서 숨기고 Evidence
+상태에만 사유를 남긴다.
+
+## 1. 계약과 데이터 흐름
+
+신규 additive 계약은 `trade/shared/contracts/us_research.py`의 다음 구조로 고정한다.
+
+```python
+UsResearchMetric(key, label, value, unit=None)
+UsResearchRecord(record_id, kind, title, period, source_url, metrics=(), note=None)
+UsResearchComponent(key, label, source, cadence, health, as_of, revision,
+                    records=(), blank_reason=None, coverage=None)
+UsResearchSnapshot(observed_at, source_revision, components)
+```
+
+`CompanyAnalysis.us_research`는 optional이다. 성공 component revision 전부와 component 상태를 정렬해
+composite `source_revision`을 만들고 `SourceEvidence(section="us_research")`가 composite와 member
+revision을 pin한다. 옛 JSON은 `None`으로 파싱된다. producer는 component별 예외를 격리하되 최소 한
+축도 LIVE/STALE이 아니면 `SectionUnavailable`로 끝낸다.
+
+## 2. 원천별 구현
+
+| 축 | 구현/정규화 | 실패·PIT 경계 |
+|---|---|---|
+| capital_quality | 기존 `SecCompanyFacts`의 revenue, net income, OCF, R&D, SBC, capex, dividends, repurchases, diluted shares를 같은 기간으로 조인 | filing date가 PIT 이후인 fact 제외; 없는 비율 미방출 |
+| equity_supply | `SecSubmissionsClient`로 S-1/S-3/424B/144를 PIT 필터, primary document의 exact field/문구만 추출 | ATM/10b5-1은 문서에 실제 표식이 있을 때만 라벨 |
+| segment_facts | 최근 10-K/10-Q inline XBRL의 context explicitMember + revenue/operating-income fact를 결합 | dimension 없는 회사전체 값 제외; 수치/기간 파싱 실패 행 제외 |
+| earnings_history | Finnhub calendar의 과거 발표일·실제/예상치와 기존 완료 일봉을 결합 | 발표시각 불명은 다음 거래일부터, BMO는 당일, AMC는 다음 거래일부터 반응 계산 |
+| fails_to_deliver | SEC 공식 목록의 최신 24개 반월 ZIP을 host/path 검증 후 immutable SQLite generation에 스트리밍 | FTD=누적 잔고, 일일 신규량/불법 공매 증거로 표현 금지 |
+| sector_official | 헬스케어는 CT.gov sponsor + openFDA sponsor, 산업/방산은 USAspending recipient exact-normalized match | 이름 매치가 불명확하면 행 미방출; 타 섹터는 정상 비적용 |
+| fund_holdings | SEC 공식 목록의 최신 N-PORT ZIP 1개를 host/path 검증 후 필요한 5개 TSV만 immutable SQLite generation에 스트리밍 | 최신 public report만, ticker exact identifier 우선; 매수/매도 추정 금지 |
+
+N-PORT·FTD 적재기는 `scripts/ingest_sec_nport.py`, `scripts/ingest_sec_ftd.py`로 둔다. 다운로드는
+임시 파일→SHA-256→고정 원본명→generation DB→원자적 current manifest 순서다. ZIP을 디렉터리에
+풀지 않는다. 같은 공식 파일명이 이미 있으면 로컬 원본과 content-addressed generation을 재사용하고,
+SEC의 동일 파일명 정정 게시를 반영할 때만 `--force-download`를 명시한다. 파서는 소스 ZIP 주입을
+지원해 네트워크 없는 fixture 검증이 가능해야 한다.
+상주 Stock Desk worker는 이 두 적재기를 분석 job과 분리된 daemon에서 UTC 날짜당 1회 실행한다.
+성공일은 observe 매니페스트에 원자적으로 남겨 worker 재시작 뒤에도 중복 실행하지 않는다. 실패한
+날짜는 완료 처리하지 않고 매시간 재시도해 다음 종목 분석이 낡은 세대에 고정되지 않게 한다.
+
+## 3. 소비 표면
+
+- `build_full_analysis_view`가 `us_research`를 그대로 투영한다.
+- `build_company_research_facts`는 component별 최신/중요 행과 전체·포함 개수를 명시하며 원문 filing
+  body나 대용량 보유행은 프롬프트에 넣지 않는다.
+- Stock Desk US 상세에 `기업 심층 데이터` 영역을 추가한다. availability 요약, compact metric 카드,
+  출처 링크, as-of/cadence/주의문을 표시하고 빈 component 카드는 생성하지 않는다.
+- shadcn create의 시각 원칙만 기존 monolithic HTML/CSS에 적용한다: 제한된 색상 토큰, 조밀한 card,
+  일관된 badge, 명확한 typography hierarchy. React/Tailwind 신규 런타임은 도입하지 않는다.
+
+## 4. 검증 명령
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q tests/unit/test_us_research_contract.py tests/unit/test_sec_research.py tests/unit/test_sec_ftd.py tests/unit/test_sec_nport.py tests/unit/test_official_sector_data.py tests/unit/test_finnhub_client.py tests/unit/test_produce_us_company_analysis.py tests/unit/test_company_analysis.py tests/unit/test_analyze_symbol.py tests/unit/test_company_research_advisor.py tests/unit/test_dashboard_routes.py
+.venv\Scripts\python.exe scripts/ingest_sec_ftd.py --output-dir data/observe/sec_ftd
+.venv\Scripts\python.exe scripts/ingest_sec_nport.py --output-dir data/observe/sec_nport
+.venv\Scripts\python.exe scripts/analyze_stock.py --market US --symbol AAPL
+git diff --check
+```
+
+실데이터 검증은 AAPL과 섹터 게이트 대상 1종목을 사용하되 주문 호출 0을 확인한다. 외부 Grok에는
+관련 diff·계약·테스트 결과만 전달하고 env·키·회사 외 사용자 데이터는 전달하지 않는다. 지적은
+재현 가능한 항목만 반영한 뒤 같은 영향 테스트를 다시 실행한다.
+
+## 5. 완료 체크
+
+- [x] 7축 계약/공급자/적재기
+- [x] CompanyAnalysis 저장·파싱·surface 투영
+- [x] LLM bounded 사실 시트
+- [x] US Desk 심층 데이터 UI
+- [x] FTD/N-PORT 공식 최신 세대 실제 적재
+- [x] AAPL 및 섹터 종목 실분석
+- [ ] Grok 독립 검수·반례 보완
+- [x] 영향 테스트·diff check

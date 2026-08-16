@@ -60,6 +60,7 @@ from trade.application.produce_company_analysis import (
     SectionUnavailable,
     produce_company_analysis,
 )
+from trade.application.quote_poll import expected_us_display_session
 from trade.observe.feed.kis_daily_minute_records import resample_minute_bars
 from trade.observe.market_data.kis_minute_records import MinuteBar
 from trade.shared.contracts.chart_series import ChartSeries
@@ -73,31 +74,54 @@ from trade.shared.contracts.company_analysis import (
     ShortFlowSeries,
     ShortInterestSnapshot,
     ShortSaleRow,
+    UpcomingEarningsEvent,
     ValuationSnapshot,
     compute_valuation,
 )
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+from trade.shared.contracts.us_research import US_RESEARCH_COMPONENT_KEYS, UsResearchComponent
+from trade.shared.us_calendar import UsTradingCalendar
+from us_trade.application.us_research_bundle import (
+    build_earnings_history_component,
+    build_us_research_snapshot,
+    unavailable_component,
+)
 from us_trade.observe.providers.finnhub_client import FinnhubClient, UsBasicFinancials
 from us_trade.observe.providers.finra_short import FinraShortClient
 from us_trade.observe.providers.kis_us_quote_feed import (
     fetch_us_daily_history,
+    fetch_us_day_trade,
     fetch_us_minute_history,
     fetch_us_quote,
+    fetch_us_session_trade,
 )
+from us_trade.observe.providers.official_sector_data import OfficialSectorDataClient
 from us_trade.observe.providers.sec_13f import Sec13FCacheClient
 from us_trade.observe.providers.sec_company_filing import SecCompanyFilingClient
 from us_trade.observe.providers.sec_edgar_client import (
     SecEdgarClient,
+    fetch_sec_document,
     latest_book_value_inputs,
     normalize_sec_capital_observations,
     normalize_sec_financials,
 )
 from us_trade.observe.providers.sec_form4 import SecForm4Client
+from us_trade.observe.providers.sec_ftd import SecFtdCacheClient
+from us_trade.observe.providers.sec_nport import SecNportCacheClient
+from us_trade.observe.providers.sec_research import (
+    build_capital_quality_component,
+    build_equity_supply_component,
+    build_segment_component,
+    filter_companyfacts_pit,
+)
 from us_trade.observe.providers.sec_schedule13 import SecSchedule13Client
+from us_trade.observe.providers.sec_submissions import SecSubmissionsClient
+from us_trade.observe.us_market_clock import latest_completed_session
 
 logger = logging.getLogger(__name__)
 
 _ET = ZoneInfo("America/New_York")
+_US_CALENDAR = UsTradingCalendar()
 
 # 일봉 이력 깊이 — KR 분석과 같은 750 거래일(≈3년): 주/월봉 리샘플 원료이자 장기 레벨·매물대의
 # 관측창이다. 해외 일봉 TR 은 1콜 ~100행(probe 실측)이라 750봉 = 8콜. 온디맨드 분석 전용.
@@ -155,6 +179,8 @@ _FINNHUB_MISSING: dict[str, str] = {
     "news": "뉴스는 Finnhub company-news 로 배선(SU-2) — 이 실행에 Finnhub 키가 미주입.",
     "consensus": "컨센서스는 Finnhub 의견 집계로 배선(SU-2 · 목표가는 무료 부재) — 이 실행에 "
                  "Finnhub 키가 미주입.",
+    "earnings_event": "다음 실적은 Finnhub 무료 earnings calendar로 배선 — 이 실행에 "
+                      "Finnhub 키가 미주입.",
 }
 
 # Finnhub 종목 뉴스·컨센서스 조회 창(일). 뉴스는 최근 소식, 컨센서스는 월별 집계라 반년이면 추세가 잡힌다.
@@ -192,6 +218,36 @@ def _positive(value: object) -> float | None:
     return number if math.isfinite(number) and number > 0 else None
 
 
+def _number_or_none(value: object) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _earnings_event_is_upcoming(
+    row: dict[str, object], *, cutoff_et: datetime,
+) -> bool:
+    """Use a same-day event only while its coarse BMO/AMC window is still ahead."""
+    try:
+        event_date = datetime.fromisoformat(str(row.get("date") or "")).date()
+    except ValueError:
+        return False
+    if event_date > cutoff_et.date():
+        return True
+    if event_date < cutoff_et.date():
+        return False
+    minute = cutoff_et.hour * 60 + cutoff_et.minute
+    hour = str(row.get("hour") or "").strip().lower()
+    if hour == "bmo":
+        return minute < 9 * 60 + 30
+    if hour == "amc":
+        return minute < 16 * 60
+    # DMH/unknown has no timestamp capable of proving that a same-day release is still ahead.
+    return False
+
+
 def produce_us_company_analysis(
     request: CompanyAnalysisRequest,
     *,
@@ -206,6 +262,10 @@ def produce_us_company_analysis(
     schedule13_client: SecSchedule13Client | None = None,
     sec13f_client: Sec13FCacheClient | None = None,
     sec_filing_client: SecCompanyFilingClient | None = None,
+    sec_submissions_client: SecSubmissionsClient | None = None,
+    sec_ftd_client: SecFtdCacheClient | None = None,
+    sec_nport_client: SecNportCacheClient | None = None,
+    official_sector_client: OfficialSectorDataClient | None = None,
     company_name: str | None = None,
     exchange: str | None = None,
     sector: str | None = None,
@@ -275,7 +335,9 @@ def produce_us_company_analysis(
             ),
         )
 
-    def _load_intraday(inner: CompanyAnalysisRequest) -> tuple[dict[str, ChartSeries], str | None]:
+    def _load_intraday(
+        inner: CompanyAnalysisRequest,
+    ) -> tuple[dict[str, ChartSeries], str | None, tuple[Any, ...]]:
         """1분봉 페이징 → 1·5·15분 ChartSeries 저장. 반환 = (series map, 실패사유).
 
         분봉은 일봉의 **보강**이다 — 여기서 무슨 일이 나든 일봉과 price_bars 섹션은 살아남고
@@ -290,7 +352,7 @@ def produce_us_company_analysis(
                 max_pages=_INTRADAY_MAX_PAGES,
             )
             if not raw:
-                return {}, "분봉: KIS 해외 1분봉 응답 없음"
+                return {}, "분봉: KIS 해외 1분봉 응답 없음", ()
             minute_bars = [
                 MinuteBar(
                     timestamp=datetime.strptime(
@@ -309,7 +371,7 @@ def produce_us_company_analysis(
                     minute_bars, minutes=minutes, now=cutoff_et
                 )
                 if not resampled:
-                    return {}, f"분봉: 완료된 {minutes}분 구간 없음"
+                    return {}, f"분봉: 완료된 {minutes}분 구간 없음", tuple(raw)
                 series_by_interval[interval] = build_intraday_chart_series(
                     symbol=inner.symbol,
                     market="US",
@@ -329,8 +391,21 @@ def produce_us_company_analysis(
                 "us intraday(1m/5m/15m) series for %s failed: %r; daily series kept",
                 inner.symbol, exc,
             )
-            return {}, f"분봉(1m/5m/15m) 수집 실패({type(exc).__name__})"
-        return series_by_interval, None
+            return {}, f"분봉(1m/5m/15m) 수집 실패({type(exc).__name__})", ()
+        return series_by_interval, None, tuple(raw)
+
+    def _regular_close(raw_minutes: tuple[Any, ...]) -> float | None:
+        completed = latest_completed_session(cutoff, _US_CALENDAR)
+        if completed is None:
+            return None
+        target = completed.strftime("%Y%m%d")
+        end = "130000" if _US_CALENDAR.is_early_close_day(completed) else "160000"
+        eligible = [
+            bar for bar in raw_minutes
+            if getattr(bar, "date", None) == target
+            and "093000" <= str(getattr(bar, "time", "")) < end
+        ]
+        return float(eligible[-1].close) if eligible else None
 
     def load_market(inner: CompanyAnalysisRequest) -> SectionLoad[MarketSnapshot]:
         cached_error = market_cache.get("error")
@@ -340,16 +415,30 @@ def produce_us_company_analysis(
         if isinstance(cached, SectionLoad):
             return cached
         try:
+            expected_session = expected_us_display_session(cutoff, _US_CALENDAR)
+            try:
+                session_trade = (
+                    fetch_us_day_trade(quote_client, inner.symbol)
+                    if expected_session == "DAY"
+                    else fetch_us_session_trade(quote_client, inner.symbol)
+                )
+            except Exception as exc:
+                logger.warning("US session quote %s failed: %r", inner.symbol, exc)
+                session_trade = None
             quote = fetch_us_quote(quote_client, inner.symbol)
-            if quote is None:
+            venue = (
+                session_trade.excd if session_trade is not None
+                else (quote.excd if quote is not None else None)
+            )
+            if venue is None:
                 raise RuntimeError(
-                    "KIS overseas quote returned no usable price on NAS/NYS/AMS"
+                    "KIS overseas session/quote returned no usable venue on NAS/NYS/AMS"
                 )
             bars = tuple(fetch_us_daily_history(
                 quote_client,
                 inner.symbol,
                 target_bars=daily_target_bars,
-                excd=quote.excd,  # 현재가가 응답한 거래소로 고정(페이지마다 재탐색 금지)
+                excd=venue,  # 세션/현재가가 응답한 거래소로 고정(페이지마다 재탐색 금지)
                 max_pages=_DAILY_MAX_PAGES,
             ))
             if not bars:
@@ -367,9 +456,46 @@ def produce_us_company_analysis(
                 bars=bars,
             )
             chart_store.save(series)
-            intraday, intraday_blank = _load_intraday(inner)
+            intraday, intraday_blank, raw_minutes = _load_intraday(inner)
+            regular_close = _regular_close(raw_minutes)
+            completed = latest_completed_session(cutoff, _US_CALENDAR)
+            completed_key = completed.strftime("%Y%m%d") if completed is not None else None
+            completed_bars = [
+                bar for bar in bars if completed_key is not None and bar.date <= completed_key
+            ]
+            daily_reference = completed_bars[-1].close if completed_bars else None
+            price = (
+                quote.last if quote is not None
+                else (regular_close if regular_close is not None else daily_reference)
+            )
+            if price is None:
+                raise RuntimeError("KIS overseas quote had no live or completed-close reference")
+            price_session = "CLOSED_REFERENCE"
+            price_status = "REFERENCE"
+            price_source = (
+                "kis_overseas_quote_close_reference" if quote is not None
+                else ("kis_us_minute_regular_close" if regular_close is not None
+                      else "kis_us_daily_completed_close")
+            )
+            if (
+                session_trade is not None
+                and expected_session != "CLOSED"
+                and session_trade.session == expected_session
+            ):
+                price = session_trade.last
+                price_session = session_trade.session
+                price_status = "LIVE"
+                price_source = (
+                    "kis_overseas_day_minute" if expected_session == "DAY"
+                    else "kis_overseas_session_trade"
+                )
+            elif expected_session == "CLOSED" and regular_close is not None:
+                price = regular_close
+                price_session = "CLOSED"
+                price_status = "CLOSE"
+                price_source = "kis_us_minute_regular_close"
             quote_revision = "us_quote_" + hashlib.sha256(
-                f"{inner.symbol}|{quote.excd}|{inner.pit_cutoff}|{quote.last}".encode()
+                f"{inner.symbol}|{venue}|{inner.pit_cutoff}|{price}|{price_session}".encode()
             ).hexdigest()[:24]
             members = (
                 series.bar_set_id,
@@ -395,7 +521,7 @@ def produce_us_company_analysis(
                     blank_reason=intraday_blank,
                 ),
                 payload=MarketSnapshot(
-                    price=quote.last,
+                    price=price,
                     price_as_of=inner.pit_cutoff,
                     bar_revision=series.bar_set_id,
                     intraday_bar_revision=(
@@ -411,6 +537,11 @@ def produce_us_company_analysis(
                     ),
                     # 미장 시세는 달러 — BPS/PBR 통화 게이트(재무 통화 == 가격 통화)의 기준.
                     price_currency="USD",
+                    price_session=price_session,
+                    expected_session=expected_session,
+                    price_status=price_status,
+                    price_source=price_source,
+                    regular_close=regular_close,
                     # 주식수/액면/참고 PBR 은 KIS 해외 현재가 응답에 없다 — 지어내지 않는다.
                     # BPS/PBR 은 SEC 정본(자기자본·주식수)에서 _valuation_builder 가 산출한다(SU-4).
                 ),
@@ -868,7 +999,8 @@ def produce_us_company_analysis(
         if cik is None:
             raise SectionUnavailable(f"SEC 티커→CIK 맵에 {inner.symbol} 없음.")
         facts = sec_filing_client.fetch_disclosures(
-            cik, pit_cutoff=inner.pit_cutoff, limit=20
+            cik, pit_cutoff=inner.pit_cutoff, limit=20,
+            sector=sector, industry=industry, market_cap_usd=market_cap_usd,
         )
         members = tuple(fact.source_revision for fact in facts)
         revision = "sec_disclosures_manifest_" + hashlib.sha256(
@@ -876,10 +1008,16 @@ def produce_us_company_analysis(
         ).hexdigest()[:24]
         return SectionLoad(
             evidence=SourceEvidence(
-                source="sec_submissions", section="disclosures", revision=revision,
+                source="sec_submissions+filing_documents", section="disclosures", revision=revision,
                 member_revisions=members, as_of=inner.pit_cutoff,
                 health=EvidenceHealth.LIVE, coverage=1.0,
-                blank_reason=None if facts else "조회 범위에 PIT-valid SEC 공시가 없음.",
+                blank_reason=(
+                    None if facts and all(fact.document_status == "PARSED" for fact in facts)
+                    else (
+                        "일부 SEC 공시는 본문/첨부 fetch 실패 또는 문서 예산 초과로 metadata만 포함."
+                        if facts else "조회 범위에 PIT-valid SEC 공시가 없음."
+                    )
+                ),
             ),
             payload=facts,
         )
@@ -899,6 +1037,191 @@ def produce_us_company_analysis(
         return build_finnhub_consensus_load(
             inner, trends=tuple(trends),
             window_start=start.isoformat(), window_end=end.isoformat(),
+        )
+
+    def upcoming_earnings_loader(inner: CompanyAnalysisRequest):
+        observation_lag = (
+            now.astimezone(cutoff.tzinfo) - cutoff
+        ).total_seconds()
+        if observation_lag < 0 or observation_lag > 300:
+            raise SectionUnavailable(
+                "Finnhub 실적 캘린더는 현재 스냅샷만 제공하므로 historical/future PIT에 "
+                "현재 응답을 과거 관측값처럼 붙이지 않음."
+            )
+        start = cutoff_et.date()
+        end = start + timedelta(days=120)
+        rows = finnhub_client.fetch_earnings_calendar(
+            from_date=start.isoformat(), to_date=end.isoformat(),
+            symbol=inner.symbol, limit=40, raise_on_error=True,
+        )
+        matches = sorted(
+            (
+                row for row in rows
+                if str(row.get("symbol") or "").strip().upper() == inner.symbol
+                and _earnings_event_is_upcoming(row, cutoff_et=cutoff_et)
+                and str(row.get("date") or "") <= end.isoformat()
+            ),
+            key=lambda row: str(row.get("date") or ""),
+        )
+        if not matches:
+            raise SectionUnavailable(
+                f"Finnhub 무료 실적 캘린더 {start.isoformat()}~{end.isoformat()}에 "
+                f"{inner.symbol} 예정 행이 없음."
+            )
+        row = matches[0]
+        hour = str(row.get("hour") or "").strip().lower() or None
+        if hour not in {None, "bmo", "amc", "dmh"}:
+            hour = None
+        eps_estimate = _number_or_none(row.get("eps_estimate"))
+        revenue_estimate = _number_or_none(row.get("revenue_estimate"))
+        revision = "finnhub_earnings_" + hashlib.sha256(
+            (
+                f"{inner.symbol}|{row.get('date')}|{hour}|{eps_estimate}|"
+                f"{revenue_estimate}|{inner.pit_cutoff}"
+            ).encode()
+        ).hexdigest()[:24]
+        return SectionLoad(
+            evidence=SourceEvidence(
+                source="finnhub_earnings_calendar", section="earnings_event",
+                revision=revision, member_revisions=(revision,),
+                as_of=inner.pit_cutoff, health=EvidenceHealth.LIVE, coverage=1.0,
+            ),
+            payload=UpcomingEarningsEvent(
+                event_date=str(row["date"]), hour=hour,
+                eps_estimate=eps_estimate, revenue_estimate=revenue_estimate,
+                observed_at=inner.pit_cutoff, source_revision=revision,
+            ),
+        )
+
+    def us_research_loader(inner: CompanyAnalysisRequest):
+        """Collect seven independent free-source components into one revision-pinned snapshot."""
+        components: list[UsResearchComponent] = []
+
+        def collect(key: str, loader) -> None:
+            try:
+                component = loader()
+                if not isinstance(component, UsResearchComponent) or component.key != key:
+                    raise ValueError(f"{key} component contract mismatch")
+            except (FileNotFoundError, SectionUnavailable) as exc:
+                component = unavailable_component(key, str(exc))
+            except Exception as exc:
+                logger.warning("US research component %s failed: %r", key, exc)
+                component = unavailable_component(
+                    key, f"{key} provider failed ({type(exc).__name__})", broken=True,
+                )
+            components.append(component)
+
+        def capital_quality():
+            if sec_client is None:
+                raise SectionUnavailable("SEC EDGAR client가 이 실행에 미주입되었습니다.")
+            cik = sec_client.cik_for(inner.symbol)
+            if cik is None:
+                raise SectionUnavailable(f"SEC 티커→CIK 맵에 {inner.symbol} 없음.")
+            current_facts = sec_cache.get("facts") or sec_client.fetch_companyfacts(cik)
+            if current_facts is None:
+                raise SectionUnavailable("SEC companyfacts 응답이 없습니다.")
+            facts = filter_companyfacts_pit(current_facts, inner.pit_cutoff)
+            periods = normalize_sec_financials(facts)
+            if not periods:
+                raise SectionUnavailable("PIT 이전 정규화 재무 기간이 없습니다.")
+            return build_capital_quality_component(facts, periods, observed_at=inner.pit_cutoff)
+
+        def equity_supply():
+            if sec_client is None or sec_submissions_client is None:
+                raise SectionUnavailable("SEC submissions/CIK client가 미주입되었습니다.")
+            cik = sec_client.cik_for(inner.symbol)
+            if cik is None:
+                raise SectionUnavailable(f"SEC 티커→CIK 맵에 {inner.symbol} 없음.")
+            return build_equity_supply_component(
+                sec_submissions_client, cik=cik, pit_cutoff=inner.pit_cutoff,
+                fetch_bytes=fetch_sec_document,
+            )
+
+        def segment_facts():
+            if sec_client is None or sec_submissions_client is None:
+                raise SectionUnavailable("SEC submissions/CIK client가 미주입되었습니다.")
+            cik = sec_client.cik_for(inner.symbol)
+            if cik is None:
+                raise SectionUnavailable(f"SEC 티커→CIK 맵에 {inner.symbol} 없음.")
+            return build_segment_component(
+                sec_submissions_client, cik=cik, pit_cutoff=inner.pit_cutoff,
+                fetch_bytes=fetch_sec_document,
+            )
+
+        def earnings_history():
+            if finnhub_client is None:
+                raise SectionUnavailable("FINNHUB_API_KEY가 없어 과거 실적 캘린더를 조회하지 않습니다.")
+            lag = (now.astimezone(cutoff.tzinfo) - cutoff).total_seconds()
+            if lag < 0 or lag > 300:
+                raise SectionUnavailable("현재 Finnhub 응답을 historical/future PIT에 소급하지 않습니다.")
+            market = load_market(inner)
+            if market.chart_series is None:
+                raise SectionUnavailable("실적 후 반응을 계산할 pin 일봉이 없습니다.")
+            end = cutoff_et.date() - timedelta(days=1)
+            start = end - timedelta(days=550)
+            rows = finnhub_client.fetch_earnings_history(
+                symbol=inner.symbol, from_date=start.isoformat(), to_date=end.isoformat(),
+                limit=12, raise_on_error=True,
+            )
+            return build_earnings_history_component(
+                rows, chart_series=market.chart_series, observed_at=inner.pit_cutoff,
+            )
+
+        def ftd():
+            if sec_ftd_client is None:
+                raise SectionUnavailable("SEC FTD 로컬 세대가 이 실행에 미주입되었습니다.")
+            return sec_ftd_client.fetch_component(inner.symbol, pit_cutoff=inner.pit_cutoff)
+
+        def sector_data():
+            if official_sector_client is None:
+                raise SectionUnavailable("미국 섹터 공식 API client가 미주입되었습니다.")
+            lag = (now.astimezone(cutoff.tzinfo) - cutoff).total_seconds()
+            if lag < 0 or lag > 300:
+                raise SectionUnavailable(
+                    "현재 섹터 공식 API 응답을 historical/future PIT에 소급하지 않습니다."
+                )
+            return official_sector_client.fetch_component(
+                company_name=company_name or inner.fallback_name,
+                sector=sector, industry=industry, pit_cutoff=inner.pit_cutoff,
+            )
+
+        def fund_holdings():
+            if sec_nport_client is None:
+                raise SectionUnavailable("SEC N-PORT 로컬 세대가 이 실행에 미주입되었습니다.")
+            holders = governance_cache.get("major_holders")
+            cusips = {
+                row.cusip for row in holders or ()
+                if isinstance(row.cusip, str) and row.cusip.strip()
+            }
+            return sec_nport_client.fetch_component(
+                inner.symbol, pit_cutoff=inner.pit_cutoff,
+                cusip=(next(iter(cusips)) if len(cusips) == 1 else None),
+            )
+
+        for key, loader in (
+            ("capital_quality", capital_quality), ("equity_supply", equity_supply),
+            ("segment_facts", segment_facts), ("earnings_history", earnings_history),
+            ("fails_to_deliver", ftd), ("sector_official", sector_data),
+            ("fund_holdings", fund_holdings),
+        ):
+            collect(key, loader)
+        usable = [component for component in components if component.health in {"LIVE", "STALE"}]
+        if not usable:
+            raise SectionUnavailable("7개 미국 심층 데이터 component가 모두 사용 불가합니다.")
+        snapshot = build_us_research_snapshot(components, observed_at=inner.pit_cutoff)
+        member_revisions = tuple(dict.fromkeys(
+            component.revision for component in usable if component.revision is not None
+        ))
+        missing = [component.label for component in components if component.health not in {"LIVE", "STALE"}]
+        return SectionLoad(
+            evidence=SourceEvidence(
+                source="sec+finnhub+us_official_research_bundle", section="us_research",
+                revision=snapshot.source_revision, member_revisions=member_revisions,
+                as_of=inner.pit_cutoff, health=EvidenceHealth.LIVE,
+                coverage=len(usable) / len(US_RESEARCH_COMPONENT_KEYS),
+                blank_reason=("미사용 component: " + ", ".join(missing) if missing else None),
+            ),
+            payload=snapshot,
         )
 
     planned = {
@@ -941,6 +1264,18 @@ def produce_us_company_analysis(
         institutional_ownership_loader=(
             institutional_ownership_loader
             if sec13f_client is not None else None
+        ),
+        upcoming_earnings_loader=(
+            upcoming_earnings_loader
+            if has_finnhub else _planned_loader(_FINNHUB_MISSING["earnings_event"])
+        ),
+        us_research_loader=(
+            us_research_loader
+            if any((
+                sec_client, sec_submissions_client, finnhub_client, sec_ftd_client,
+                sec_nport_client, official_sector_client,
+            ))
+            else None
         ),
         # 벤치마크(베타·잔차변동성)는 US 지수 일봉 캐시가 생긴 뒤 붙인다 — 코스피 캐시를 붙이면
         # 미국 종목을 한국 지수에 회귀시킨 값이 되어 근사가 아니라 오염이다.

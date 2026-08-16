@@ -3,15 +3,41 @@
 > 사람이 읽는 현재 실행 커서다. 계획 본문과 완료 로그를 복제하지 않는다.
 > backlog 표는 SSOT가 아니라 `scripts/aibrain/validate_state.py --fix-status`가 생성하는 view다.
 
-현재: **[2026-08-09 — RD-8.17 revision 고정 LLM Shadow 승인 매니페스트 구현 완료.]** 장전
-`premarket_trader_plan.v1`의 `SELECTIVE + WATCH`만 현재 scenario queue/evaluation의
-candidate·scan·match-set·scenario·bar/evidence revision과 exact 대조해
-`approved_shadow_scenario_manifest.v1`로 원자 발행한다. 권한은 `SHADOW_ONLY`,
-`eligible_for_live=false`, `order_calls=0`이다. missing/corrupt/stale/tamper 또는 장전 LLM·검증 실패는
-inactive 매니페스트로 신규 Shadow 노출을 fail-closed한다. ShadowBook 변경 전에 durable symbol claim을
-선점해 `FIRST_VALID_WINS`와 재시작 멱등을 보존하고 생성 실패 때만 해제한다. 수동
-`entry_arm_cohort`와 live order loop는 그대로 유지했다. runner/env/프로세스/실주문은 변경·재기동하지
-않았다. 다음 실행은 월요일 하루 Shadow 운용 검증이다.
+현재: **[2026-08-09 — RD-8.19/US U4.1 전후보 LLM·독립 비교 book·최신 차트 코드 완료, 실데이터 검증 대기.]**
+KR scan→exact CompanyAnalysis→scenario evaluation→nomination→장전 LLM fact sheet→exact 승인→Shadow entry를
+폐회로로 연결했다. 미완 분석은 별도 publisher가 30초 기본 주기로 exact 완료까지 재발행하고, LLM은 호출당
+12개 제한을 지키며 전 후보를 batch 심사한다. `SELECTIVE+WATCH`는 exact candidate/scan/bar/scenario 계보를
+가진 typed 제안 receipt를 거쳐 `setup_wait` 관심종목으로 적용된다. LLM 입력은 분석 revision을 명시 투영하고
+48KB를 넘으면 fail-closed하며 model·prompt·fact/plan fingerprint를 승인과 `ENTRY_SNAPSHOT`에 동결한다.
+Buffett/ARK/Burry 분류는 `WATCH_ONLY`이고 전략 점수·scenario·short 권한은 0이다.
+KR/US Shadow fill은 quote/last 시점·체결 가능 수량·partial/no-fill·gap-through·비용·slippage·latency 측정
+한계를 기록하고, 고정 계획-R 분모의 net-R·implementation shortfall·MFE/MAE·exit reason을 청산 원장과
+LLM cohort로 투영한다. KR LLM 비교는 exact universe를 봉인한 뒤 baseline 전체 적격군과 LLM 비선택군을
+각각 독립 claim·book·자본으로 같은 observe pass에서 병행하며, 운영 큐/알림/기본 성과 원장과 격리한다.
+US도 exact CompanyAnalysis→12개 batch LLM plan producer와 LLM_SELECTED/DETERMINISTIC_BASELINE/
+ELIGIBLE_NOT_SELECTED 독립 자본 book을 루트 Shadow 러너에 배선했다. 세 book은 candidate parse·quote를
+공유하되 state/journal/approval/effect를 격리한다. 완료 일봉 RVOL은 EOD 관찰로만 남고 GAP/INTRADAY 시드는
+capability 전까지 `OBSERVATION_ONLY`다. 종목 차트는 판단 revision을 그대로 보존하면서 화면만 atomic latest
+ChartSeries와 정규장 WS 부분봉을 합성하고, 호버에 거래소 현지 날짜·시간·OHLCV를 표시한다. 전수 pytest
+14,858 nodeids 수집·exit 0, Ruff·import smoke·JS parse 통과. runner/env/프로세스/실주문은 변경·재기동하지 않았다.
+
+**월요일 실데이터 전용 실행 커서(코드 통과와 분리, 실측 전 미확인):**
+
+- **06:30** — scan funnel의 universe→bar→quality→typed→ranked→candidate 수, family별 채택 수,
+  `realtime_seed`/coverage/reliability와 자동 분석 준비의 exact/pending/reject 사유를 기록한다.
+- **08:30** — `premarket_trader_plan`과 승인 manifest의 active 여부, selected 수, comparison eligible/excluded 수,
+  universe fingerprint, 두 arm 멤버십, model·prompt revision·fact/plan fingerprint, prompt bytes,
+  candidate/scenario exact join 실패 사유를 대조한다.
+- **09:06** — 첫 5분 provider 발화, fresh realtime 승격 수, FULL/PARTIAL/NO_FILL 시도 수, quote age/fidelity,
+  승인 없는 entry 0건과 order call 0건을 확인한다. 실제 opening gap·same-clock RVOL·지속 수급은 producer가
+  없으면 계속 `UNSUPPORTED`로 기록한다.
+- **장마감** — selected/baseline/non-selected 각 book의 청산/미청산 수, gross/net-R, 비용·implementation
+  shortfall, MFE/MAE, exit reason, strategy/regime/LLM lineage cohort와 multiple-trial 경고를 확인한다.
+  세 arm 구현 여부와 무관하게 적격 청산 표본이 부족해 `comparison_ready=false`인 동안 LLM 증분가치
+  판정·promotion은 금지한다.
+- **US 다음 세션** — US plan의 pending/evaluated/selected 수와 12개 batch coverage, 세 book의 독립
+  state/journal/capital, candidate당 quote 1회 fan-out, last-only fill fidelity를 대조한다. EOD 후보가
+  GAP_FOLLOW/INTRADAY_MOMENTUM으로 승격되지 않는지도 별도 확인한다.
 
 ## 과거 누적 상태
 

@@ -230,6 +230,14 @@ data/state/quote_poll.json  → surface mark overlay + GET /api/quotes → 분�
 - **경계**: 시세 TR 만 호출(주문·잔고 클라이언트 생성 0) · 러너·kill·env 무접촉 · 대시보드는 여전히
   KIS 를 부르지 않는다(마커만 쓰고 산출을 읽는다). REST 한계 정직 — 틱 단위 실시간은 러너 웹소켓 소관.
 
+### RD-8.19/US U4.1 Shadow LLM 런타임 폐회로 (2026-08-09)
+
+KR 장전 스캔 callback은 LLM을 직접 기다리지 않고 `premarket-plan` daemon에 신호만 보낸다. daemon은
+exact 분석 대기 후보가 0이 되거나 bounded deadline/stop에 도달할 때까지 30초 기본 주기로 재발행하며,
+새 분석 revision은 fact fingerprint 변경으로 자동 재심사된다. Shadow 모드의 루트 러너는 별도
+`us-shadow-plan` 생산자와 `us-shadow` quote/book 루프를 각각 하나만 소유한다. 두 US 스레드는 live mode와
+dry-dispatch에서 시작하지 않으며 실주문 client·kill·env를 변경하지 않는다.
+
 ## 잔여 — 현행 계획
 
 현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.

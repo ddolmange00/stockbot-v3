@@ -79,6 +79,10 @@ def _error(errors: list[dict[str, str]], symbol: str, code: str, detail: str) ->
     errors.append({"symbol": symbol, "code": code, "detail": detail[:300]})
 
 
+def _warning(warnings: list[dict[str, str]], symbol: str, code: str, detail: str) -> None:
+    warnings.append({"symbol": symbol, "code": code, "detail": detail[:300]})
+
+
 def _workspace_id(payload: dict[str, object]) -> str:
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return "workspace_" + hashlib.sha256(encoded.encode()).hexdigest()[:24]
@@ -100,6 +104,7 @@ def build_instrument_workspace_section(
     scenarios = tuple(row for row in scenario_rows if isinstance(row, dict))
     positions = tuple(row for row in position_rows if isinstance(row, dict))
     errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
     workspaces: list[InstrumentWorkspace] = []
 
     for analysis in analysis_items:
@@ -158,10 +163,20 @@ def build_instrument_workspace_section(
             if candidate_ref["candidate_id"] is None or candidate_ref["scan_run_id"] is None:
                 candidate_ref = None
                 _error(errors, symbol, "CANDIDATE_IDENTITY_MISSING", "exact-bar candidate lacks identity")
-        elif same_symbol_candidates:
+        elif len(exact_candidates) > 1:
             _error(
-                errors, symbol, "CANDIDATE_BAR_MISMATCH",
-                f"no unique candidate pins analysis bar {bar_revision or 'MISSING'}",
+                errors, symbol, "CANDIDATE_REVISION_AMBIGUOUS",
+                f"multiple candidates pin analysis bar {bar_revision or 'MISSING'}",
+            )
+        elif same_symbol_candidates:
+            # A CompanyAnalysis can be refreshed manually long after the scanner produced its
+            # candidate.  Same symbol + a different immutable bar revision is therefore normal
+            # temporal coexistence, not damaged lineage.  Keep the strict no-fallback contract by
+            # leaving candidate_ref empty, but expose the non-link as a warning so the section
+            # health does not claim that otherwise valid research data is corrupt.
+            _warning(
+                warnings, symbol, "CANDIDATE_NOT_PINNED",
+                f"latest candidate does not pin analysis bar {bar_revision or 'MISSING'}",
             )
 
         active_memberships = [
@@ -294,6 +309,7 @@ def build_instrument_workspace_section(
         "count": len(workspaces),
         "items": [item.to_dict() for item in workspaces],
         "errors": errors,
+        "warnings": warnings,
         "blank_reason": "저장된 종목분석 없음." if not workspaces and not errors else None,
     }
 

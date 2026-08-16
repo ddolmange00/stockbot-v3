@@ -43,13 +43,14 @@ from trade.shared.contracts.strategy_proposal import (
     StrategyProposal,
     more_novel,
 )
+from trade.shared.local_llm import DEFAULT_LOCAL_LLM_CONTEXT_TOKENS
 from trade.shared.utils.text_hygiene import injection_reason
 from trade.shared.utils.time_utils import utc_now_iso
 from trade.strategy.catalog_match import catalog_digest, match_catalog
 
 logger = logging.getLogger(__name__)
 
-_NUM_CTX = 8192
+_NUM_CTX = DEFAULT_LOCAL_LLM_CONTEXT_TOKENS
 _CTX_ALERT_RATIO = 0.9
 _TIMEOUT_SEC = 300.0
 _DOC_INPUT_CHARS = 6000      # 분류·추출에 넣는 본문 상한(컨텍스트 창 안)

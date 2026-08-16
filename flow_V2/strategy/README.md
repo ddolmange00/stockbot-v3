@@ -131,7 +131,7 @@ overnight 문헌·배치2 5종(2026-07-12) = 기존 emit 태그 AND-조합(수�
 | sector_rs / rs_rating | 섹터·종목 상대강도(cross-sectional) |
 | factor_momentum | 잔차 팩터 모멘텀(시장·섹터 제거) |
 | fundamentals | Piotroski F-score / SUE 어닝 서프라이즈 |
-| dart_disclosure | DART 공시 리스크(상폐/횡령 BLOCK·증자 WARN) |
+| dart_disclosure | DART 90일 표제 위험 + 최신 구조화 감사의견. 상폐/횡령/의견거절·부적정·한정 BLOCK, 증자·구조화 미확인 WARN |
 | credit_balance | 신용잔고 급감(반대매매 압력 해소) |
 
 ---
@@ -449,18 +449,21 @@ owner 목적: *"자료들을 계속 학습하면서 로컬 AI의 금융 지식�
 ```
 KN-0 리포트 요약 ─┐                                  ┌→ position_advisor(보유 조언) — 그 종목·섹터
 KN-1 전략 제안  ─┴→ data/knowledge/<kind>/<해시>.json ┤
-                    (요약 재사용 · LLM 추가 호출 0)    └→ interpretation_brief(해석) — 시장 수준 최신순
-                                                        상위 3건 · 발행일 최신 · 총 2,500자 · 격리 블록
+                    (JSON 정본)                         └→ 메타 필터→FTS5 BM25+Qwen dense→RRF
+                          ↓                                 상위 3건 · 총 2,500자 · 격리 블록
+                    knowledge_index.sqlite3
+                    (재생성 가능 검색 캐시)
 ```
 
 - 코드: [contracts/knowledge_item.py](../../trade/shared/contracts/knowledge_item.py)(계약) ·
   [application/knowledge_base.py](../../trade/application/knowledge_base.py)(축적·검색·주입 블록) ·
+  [application/knowledge_index.py](../../trade/application/knowledge_index.py)(SQLite FTS5·로컬 임베딩·RRF) ·
   [utils/text_hygiene.py](../../trade/shared/utils/text_hygiene.py)(오염 검출 SSOT — KN-1 과 공용) ·
   주입 지점 = [position_advisor.py](../../trade/application/position_advisor.py) ·
   [interpretation_brief.py](../../trade/observe/market_context/interpretation_brief.py).
-- **주입 지점을 이 둘로 고른 근거(실측)**: 코어에서 LLM 산출이 실제 판단에 닿는 경로는 해석 브리핑
-  (`add_caution` → `position_manager` 불타기 보류 · severity → 뉴스 가중)과 보유 조언 둘뿐이다.
-  `surface/discord/llm/ollama_advisor.py` 는 표면 요약이라 대상이 아니다.
+- **주입 지점**: `position_advisor`·`interpretation_brief`의 기존 판단 경로에 더해 AUTO OFF 기업 리서치와
+  사람이 확정하는 편입 논지 초안도 같은 검색·격리 계약을 쓴다. `surface/discord/llm/ollama_advisor.py`는
+  표면 요약이라 대상이 아니며, 실행·리스크 계층은 지식 모듈을 import하지 못하도록 AST 테스트가 잠근다.
 - 🔴 **안전 불변**: 주입은 **사용자 payload 의 자료 블록 한 키**까지다. 시스템 프롬프트·출력 스키마·
   허용 어휘(`_VERDICTS`)·검증기는 무변경이고, 지식이 늘어도 advisor 는 주문을 내지 못한다. 지식
   0건이면 블록 자체를 넣지 않는다(빈 블록 = 토큰 낭비 + 혼란). 기계 강제 =
@@ -471,10 +474,17 @@ KN-1 전략 제안  ─┴→ data/knowledge/<kind>/<해시>.json ┤
   뻔했다 → 종목/섹터 지식은 `COMPANY_REPORT` 에서만 만든다 ②한국어 부분문자열 오배정 —
   "백**테스**트"가 종목 `테스`(095610)로 잡혀 전략 문서가 그 종목 리포트로 등록됐다 → 종목명 매칭에
   **낱말 경계**(양옆이 한글 음절이 아님)를 요구(KN-0 매처 근본 수리 · 놓치면 UNMATCHED + 사유).
-- **정직 한계**: ①러너가 미가동이라 해석 브리핑 주입은 단위 테스트·프롬프트 스냅샷까지만 확인했다
-  ②지식이 조언 품질을 실제로 올렸는지는 **측정 전**이다(표본 축적 후 판단) ③SECTOR_VIEW 는 산업
-  자료의 업종명이 마스터 캐시 어휘와 정확히 일치할 때만 생긴다 ④검색은 축(종목/섹터) + 최신순이고
-  의미 유사도 검색이 아니다.
+- **2026-08-13 검색 계층 승격**: JSON은 정본으로 유지하고 SQLite는 언제든 재구축 가능한 파생 캐시다.
+  먼저 symbol/sector/kind 권한 필터와 오염 검사를 적용한 뒤 FTS5 BM25와 로컬
+  `qwen3-embedding:0.6b` dense 순위를 RRF로 결합한다. 후보가 상위 N 이하면 벡터 호출 자체를 생략하고,
+  호출할 때도 `keep_alive=0`으로 즉시 언로드해 14B 분석 모델과 VRAM을 다투지 않는다. 벡터 실패는
+  기록하고 BM25/최신순으로 강등한다. 별도 Qdrant 서버는 현재 단일 앱·소규모 corpus에 과한 운영 계층이라
+  채택하지 않았다. 근거 = SQLite FTS5 공식 BM25·external-content 계약, Qdrant/LanceDB 공식 hybrid RRF,
+  Qwen3 Embedding 공식 multilingual/instruction-aware 모델 카드.
+- **정직 한계**: ①지식이 조언 품질을 실제로 올렸는지는 **측정 전**이다(표본 축적 후 retrieval recall과
+  답변 인용 적중률 필요) ②SECTOR_VIEW 는 산업 자료의 업종명이 마스터 캐시 어휘와 정확히 일치할 때만
+  생긴다 ③시세·재무·수급·점수는 검색 DB에 넣지 않고 구조화 정본을 전량 전달한다. 벡터 유사도로 숫자를
+  선택하면 누락·시점 혼합이 생기므로 비정형 참고 지식에만 hybrid retrieval을 사용한다.
 
 ### QP — 편입 폼 AI 프리필 (2026-08-05 구현)
 
@@ -513,17 +523,20 @@ owner: *"지식이 성장하는거도 보이게·뇌구조 시각화·계속 최
 있어서 주제가 애매해"* + 우쏠림 스크린샷.
 
 ```
-레일 [AI 두뇌]  구조도(SVG) · 성장 곡선(canvas) · 최근 학습 10건 · 두뇌 스펙
+레일 [지도]     지식 주입 구조도(SVG) · 성장 곡선 · 학습 피드 · /atlas 입구
 레일 [자료실]   전역 업로드 → 처리 피드 → 종류별 목록(종목/전략/미분류)
 종목 분석 화면  리포트 섹션 = 조회 전용(업로드 제거 → 자료실 링크)
+GET /atlas      브리핑·분석·포폴·섀도우·저장·실시간·LLM·미사용의 코드 경로 미러
 ```
 
 - **구조도가 SVG 인 이유**: 노드 라벨이 많아 텍스트 선명도가 중요하고, 무엇보다 **렌더 결과를 구조로
   단언**할 수 있다(캔버스는 픽셀이라 "노드가 겹치지 않는다"를 테스트가 못 본다 — 실제로 rect 좌표
   교차 검사로 겹침 0 을 검증한다). 성장 곡선은 값의 추이라 기존 canvas 관례를 그대로 쓴다.
-- **있는 척 0**: 실배선만 실선이고 미배선(미장 시세·지식 축)은 회색 점선 + "예정" 라벨이다. 노드
-  수치는 전부 기존 API 실값이며, 값이 없으면 0 과 사유를 쓰되 **구조도 자체는 항상 그려진다**
-  (데이터가 없다고 그림이 사라지면 무엇이 비었는지도 안 보인다).
+- **있는 척 0**: 실배선만 실선이다. 미장 시세·지식은 SU-2/3/4 이후 실선이고, 실주문 Live만
+  회색 점선 + "예정"이다. 노드 수치는 전부 기존 API 실값이며, 값이 없으면 0 과 사유를 쓰되
+  **구조도 자체는 항상 그려진다**(데이터가 없다고 그림이 사라지면 무엇이 비었는지도 안 보인다).
+- **전체 파이프라인**: 지식 구조도는 주입 축만 그린다. 브리핑·종목분석·포폴/토스·섀도우·data 4계층·
+  시세 폴/WS·LLM 호출 표는 `GET /atlas`(`dashboard/templates/atlas.html`)가 코드 경로 미러로 담당한다.
 - **자료실로 업로드를 모은 근거**: 문서의 종류·대상 종목은 **본문이 정하지** 업로드 위치가 정하지
   않는다. 종목 화면마다 업로드가 있으면 "이 종목 자료를 여기 넣어야 하나"라는 없는 규칙이 생긴다.
 - **우쏠림 수리 = 클래스 수리**: CSS 한 자리(`td.num` tabular+nowrap · `td.l` wrap · `tr.rowsub`)
@@ -560,6 +573,109 @@ codex+grok 모델-독립 REFUTE 결과 **S0 0건**(주문 권한 돌파 없음)�
   판단 프롬프트에 들어간다 — 비용이 비대칭이라 재현율을 택했다(정상 매매 어휘 6종 과탐 0 실측).
 - 회귀 잠금 = `tests/unit/test_hygiene_hardening.py`(우회 10종 전수 + 경로별 대칭 + 상한·경계·이상치).
 
+## RD-8.18 연구 sleeve·전략 능력 경계 (2026-08-09)
+
+`CompanyAnalysis`의 같은 PIT revision으로 Buffett CORE, ARK INNOVATION, Burry CONTRARIAN 세 연구 sleeve를
+분류한다. 점수는 이미 존재하는 재무·밸류·기술·지배구조 사실의 투명한 충족률이며 `WATCH_ONLY`,
+`short_capability=false`다. durable moat·R&D/product adoption·TAM/unit economics·borrow availability 등 없는
+능력은 `missing_capabilities`로 남기고 추정하지 않는다. sleeve 결과는 분석/LLM 연구 사실로만 보이며
+candidate context score, scenario, playbook, 주문 권한을 만들지 않는다.
+
+LLM fact sheet에는 actual gap+catalyst, time-adjusted RVOL+지속 수급, surprise persistence, sector breadth,
+quality momentum, corporate-action risk의 `SUPPORTED/PARTIAL/UNSUPPORTED` 능력표를 함께 준다. 따라서 모델이
+완료 일봉 RVOL을 장중 RVOL로, 단일 RS를 5/20/60 breadth로 재해석할 근거를 주지 않는다.
+
+### RD-8.19 전 후보 LLM 심사·WATCH 제안 (2026-08-09)
+
+`desk_trader_advisor.build_trader_fact_sheets`는 exact supported scenario 전량을 결정적 순서로 12개씩
+나누며, 25개 fixture에서 12/12/1 전수 coverage를 검증한다. 각 batch가 모든 입력 시나리오를 정확히 한
+번 판정하지 않으면 전체 계획을 발행하지 않는다. 성공 시 batch/fact/model/prompt fingerprint와 평가 수를
+계획·승인에 고정한다. `SELECTIVE+WATCH`만 typed `llm-watch-*` 제안 receipt가 되며 candidate/scan/bar/
+scenario revision 불일치, inactive manifest, 중복 발행은 관심종목 effect를 만들지 않는다.
+
+### RD-8.20 AUTO OFF 독립 기업 리서치 (2026-08-12)
+
+종목 검색의 분석 경로는 Shadow book·보유 포지션·후보 membership을 요구하지 않는다. 데스크가 제출한
+`ANALYZE_SYMBOL` job으로 KR/US exact `CompanyAnalysis`를 먼저 만들고, 독립
+`company_research_advisor`가 그 PIT revision의 재무·밸류·기술·수급·공시 finding·투자 sleeve와 현재
+횡단면 맥락만 bounded fact sheet로 조립한다. 원시 봉과 공시 원문은 컨텍스트 절단을 피하려고 제외하며,
+대신 계산된 기술지표와 evidence-addressable `[finding_id]`를 사용한다. 결손·본문 미수집은 그대로
+`data_gaps`에 남기고 deterministic filing hard block은 LLM이 완화할 수 없다. 공시 20건의 coverage와
+상태 집계는 전부 보존하되 프롬프트에는 우선순위 5건×2 findings만 싣고, 같은 공시의 별도 metadata
+inventory는 중복 제거한다. 최종 지식 첨부 뒤에도 48,000 bytes를 넘으면 LLM을 호출하지 않고 실패한다.
+48KB는 저장 projection의 상한일 뿐 토큰 적합성 증거가 아니다. LLM 전송은 반복 record를
+`$columns/$rows` 표로 **가역 압축**하고, 전체 메시지·출력 schema·응답 reserve까지 실제 사전 계산한다.
+초과하면 CompanyAnalysis·결정 패킷 원장은 보존한 채 선택적 전송 projection만 단계적으로 좁히고 각 축소를
+`prompt_budget.compactions`에 기록한다. 신원·lineage·재무·공시 finding/gate·기간별 점수는 축소 대상이
+아니다. 출력 계약은 Ollama JSON Schema 한 곳을 권위로 삼아 시스템 프롬프트와의 중복 직렬화를 제거한다.
+정본·지문·검증기는 원래 객체를 사용한다. 2026-08-13 실패 재현에서 20,480 창은 같은 요청을
+`prompt_eval_count=10,242`까지만 조용히 잘랐고, 32K 전체는 23,923토큰이지만 12GB VRAM을 넘어
+321초·3.1tok/s로 CPU offload됐다. 따라서 혼합어 추정치를 실측 1.65배로 보정하고 출력 2,000+안전 512를
+예약해 보통 20,480, 전체 기업 packet만 22,528로 한 단계 확장한다. 전 투자 사실을 보존한 전송은
+18,818토큰, 전체 생성 172.5초, 스키마·공시 인용 검증 통과를 실측했다. 사후 count가 추정치보다
+비정상적으로 작아도 silent truncation으로 폐기한다. 2026-08-14 `KR_289080` 실패 패킷은 구 계약에서
+`20,437+1,800+512=22,749`로 22,528을 넘었으나, 중복 계약 제거와 출력 상한 조정 후 투자 사실 축소 없이
+`19,474+2,000+512=21,986`으로 사전검사를 통과했다. 출력 배열 수를 schema로 제한해 상세도를 유지하면서
+무한 장문으로 인한 JSON 미종료를 막는다.
+
+출력은 quality/valuation/growth/timing/catalyst/risk 6축, 투자·반대 논지, variant perception,
+Buffett/ARK/Burry 독립 관점, 공시 판독, 촉매·위험·모니터링을 갖는 고정 JSON이다. exact analysis/content/
+model/prompt/knowledge fingerprint로 캐시하고 동일 revision은 재호출하지 않는다. 권한은
+`RESEARCH_ONLY`, `eligible_for_live=false`, `order_calls=0`으로 고정하며 scenario·RiskGate·주문 소비자가
+이 캐시를 읽지 않는다. 자동 후보는 별도 실행 계약을 유지하되 같은 exact `CompanyAnalysis`와 공시
+intelligence·sleeve를 기존 deterministic/LLM 채점 입력으로 사용한다.
+
+### RD-8.21 자본제약 동적 보유 액션 조언 (2026-08-12)
+
+수동 보유 조언은 더 이상 평단·수량과 broad HOLD/REDUCE/EXIT만 보지 않는다. KR/US 공통으로 현금을
+포함한 현재 총 운용자산과 그중 실제 추가투자 가능 현금을 받고, 현재가·시나리오·유효 지지/저항
+가격마다 현금 25/50/100%를
+투입하는 정수 주 후보와 25/50% 축소·전량 정리 후보를 만든다. 수량·거래금액·새 평단·남은 현금·변경
+후 비중은 시스템이 계산하고 LLM은 기업·공시·밸류·기술·수급·시장 맥락을 모두 읽은 뒤 호환되는
+`case_id`만 선택한다. 따라서 결론은 동적이지만 산수와 자본 한도는 모델이 발명할 수 없다.
+
+현재가는 워커가 영속한 exact market/symbol `quote_poll`의 유효 LIVE 값을 우선 사용하므로 US
+프리마켓·정규장·애프터마켓도 액션 판정에 들어간다. 세션 시세가 없거나 stale이면 분석 시점 가격과
+일봉 종가를 순서대로 사용하고 source/as-of/stale receipt를 화면과 LLM 사실 시트에 함께 남긴다.
+
+주행동은 `AVERAGE_DOWN/PYRAMID/HOLD/WAIT_FOR_LEVEL/TRIM/TAKE_PROFIT/STOP_LOSS/EXIT/REBUILD_PLAN`이다.
+손실 실현 후보에는 `TAKE_PROFIT` 호환성을 주지 않고, 공시 finding ID 위조와 최신 deterministic filing
+hard block 상태의 추가 노출은 검증 단계에서 폐기한다. 분석 revision·가격·시나리오·자본·시장 문맥은
+캐시 지문에 포함된다. 산출 권한은 `ADVISORY_ONLY`이고 주문 consumer는 없다.
+
+총 운용자산은 현재 보유 평가액과 가용현금을 포함하는 값이므로 `현재가×수량+가용현금`보다 작을 수 없다.
+이 불변식을 UI와 API에서 LLM 호출 전에 검증하고 최소 필요 총자산을 receipt로 돌려준다. LLM은 세부
+`primary_action`만 선택하고 broad `verdict`는 서버가 일대일로 파생한다. 같은 뜻의 두 필드를 모델에
+중복 생성시키며 불일치 재호출을 유발하던 경로는 제거했다.
+
+### RD-8.22 공통 판단 패킷·기간별 독립 점수 (2026-08-13)
+
+기업 리서치와 보유 액션 조언은 같은 exact `CompanyAnalysis`에서
+`company_decision_packet.v1`을 한 번 조립한다. 패킷은 분석/PIT/가격 lineage, 전체 기업 사실,
+공시 coverage·선정 receipt, 섹션별 hash·bytes·count를 영속하고 content hash를 `packet_id`로 쓴다.
+기업 리서치는 전체 사실을, 포지션 LLM은 같은 패킷의 명시적 projection을 읽는다. projection에서 제외된
+원시 시계열·상세 축은 `omitted_sections`와 원본 패킷에 남으므로 조용한 데이터 절단이나 서로 다른 사실
+재조립을 허용하지 않는다. 입력 예산은 출력 reserve를 먼저 떼고 사전 추정·Ollama 실제 prompt count를
+모두 검사하며, 일반 호출은 20,480을 유지하고 lossless-packed 전체 packet만 22,528까지 확장한다. 출력
+JSON schema 자체도 입력 토큰으로 계산하므로 fixture만 통과하고 실종목에서 초과하는 단위 불일치를
+허용하지 않는다.
+
+시장 해석 브리핑은 스캔·거래일·지식 지문 변경 시 즉시 갱신하되, 60~90초마다 달라지는 live 관측시각만
+바뀐 경우 15분 단위로 합친다. 14B 해석 호출이 연속 실행되어 수동 기업·포지션 분석을 Ollama 큐에서
+굶기는 경로를 막되 구조적 시장 입력 변화는 지연시키지 않는다.
+
+`horizon_decision_scores.v1`은 단타(`INTRADAY`), 스윙(`SWING`), 중장기·가치(`LONG_TERM`)를 서로 다른
+축·최소 coverage·적격 gate로 계산하며 하나의 종합점수로 합치지 않는다. 신선한 세션 가격·유동성·장중
+타이밍이 없으면 단타 점수를 내지 않고, NXT/시간외 검증 가격이 정규장 기준보다 4%/8% 이상 급락하면
+단타·스윙 점수에 결정적 cap을 적용한다. 음수 PER/PBR은 저평가로 보상하지 않고, Piotroski 저coverage,
+산업별 부채 해석, 최근 희석·refix·공시 hard gate도 별도 처리한다. 점수·grade·coverage·gate·cap과 전체
+축 근거는 패킷에 보존하며 LLM의 질적 프로필 점수가 이를 덮어쓸 수 없다.
+
+공시 원문은 HTML을 한 줄 평문으로 먼저 뭉개지 않고 제목·표 행·본문 블록과 source locator를 보존한 뒤
+extractive finding으로 만든다. 긴 블록은 실제 위험 문구 주변을 절단하고, 부정·해소 문구와 위험 문구를
+구분하며, category 다양성을 먼저 확보한다. 전체/포함/예산제외/본문미수집 건수와 evidence-basis 분포를
+coverage receipt로 남긴다. DART ZIP은 접수 문서명이 지목한 본문을 큰 첨부파일보다 우선한다.
+
 ## 부록 — 코드 SSOT 지도
 | 층 | 파일 | 역할 |
 |---|---|---|
@@ -573,11 +689,17 @@ codex+grok 모델-독립 REFUTE 결과 **S0 0건**(주문 권한 돌파 없음)�
 | 2층 정본 재무 수집 | [observe/providers/dart_deep_financials.py](../../trade/observe/providers/dart_deep_financials.py) | DART TTM·지배주주지분·자산성장(콜 예산 유한·point-in-time) |
 | 동종 시총 순위 | [ranking/sector_peers.py](../../trade/strategy/ranking/sector_peers.py) | 밸류+업종 마스터로 산업내 시총 순위·상위 동료 비교표(순수·0콜) |
 | 분석 횡단면 맥락 | [../application/analysis_context.py](../../trade/application/analysis_context.py) | 종목분석 화면의 peers/screen/flow 3축(표면 export 가 매번 재조립·읽기 전용) |
+| 연구 sleeve 분류 | [ranking/investment_sleeves.py](../../trade/strategy/ranking/investment_sleeves.py) | Buffett/ARK/Burry 관점의 PIT·WATCH_ONLY 분류(매매권한·short 0) |
+| 독립 기업 리서치 | [../application/company_research_advisor.py](../../trade/application/company_research_advisor.py) | 보유·Shadow 비의존 exact CompanyAnalysis → 근거 검증 LLM 브리핑(RESEARCH_ONLY) |
+| 공통 기업 판단 패킷 | [../application/company_decision_packet.py](../../trade/application/company_decision_packet.py) | 기업 리서치·포지션 조언이 공유하는 full facts, projection, hash·coverage receipt |
+| 기간별 독립 점수 | [../application/horizon_scoring.py](../../trade/application/horizon_scoring.py) | 단타·스윙·중장기 별도 축·coverage·gate·cap; cross-horizon 종합점수 금지 |
+| 보유 액션 조언 | [../application/position_advisor.py](../../trade/application/position_advisor.py) | 보유·자본·exact CompanyAnalysis → 결정적 액션 case 중 LLM 선택(ADVISORY_ONLY) |
 | 증권사 리포트 인박스 | [../application/broker_report_intake.py](../../trade/application/broker_report_intake.py) | owner 로컬 PDF → 문서 종류 분류·종목 매칭·메타·로컬 LLM 요약(크롤링 0·주문 비연결) |
 | 전략 후보 추출 | [../application/strategy_extraction.py](../../trade/application/strategy_extraction.py) | 전략 자료 → 후보 5건 이내 + 주입 방어(지시·비밀·한자 폐기) · 구현 경로 0 |
 | 전략 카탈로그 대조 | [catalog_match.py](../../trade/strategy/catalog_match.py) | 개념 축 26개 → 실존 엔진/검색식/playbook 지목 · EXISTS/VARIANT/NOVEL(신규 쪽 보수) |
 | 편입 프리필 | [../../dashboard/thesis_prefill.py](../../dashboard/thesis_prefill.py) | 목표가 후보 칩(컨센서스·리포트·저항·참조) — 제안 전용·자동 제출 0 |
 | 편입 논지 초안 | [../application/thesis_draft.py](../../trade/application/thesis_draft.py) | 로컬 LLM 논지·무효화 초안(KN-2 지식 자료·오염 방어 재사용) |
 | 지식 베이스 | [../application/knowledge_base.py](../../trade/application/knowledge_base.py) | 리포트·제안 요약 축적 + 관련 지식 상위 N건 → advisor 프롬프트 격리 자료 블록(권한 무변경) |
+| 하이브리드 지식 인덱스 | [../application/knowledge_index.py](../../trade/application/knowledge_index.py) | JSON 정본 파생 SQLite FTS5 BM25 + Qwen3 dense + RRF · 메타필터 선행 · GPU 즉시 언로드 |
 | 외부 텍스트 위생 | [../shared/utils/text_hygiene.py](../../trade/shared/utils/text_hygiene.py) | 주입 문구·비밀/경로·한자 검출 SSOT(KN-1 추출 · KN-2 지식 공용) |
 | 진입 트리거 해석 | [../entry/watch/watcher.py](../../trade/entry/watch/watcher.py) | 라벨+좌표 → 시장가/지정가/대기(C1a·C1b) |

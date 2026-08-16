@@ -1,6 +1,7 @@
-"""Rank scored candidates by 質(day/swing prior)·타이밍(scout) 결합 (selection_policy=quality_scout_v1).
+"""Rank scored candidates by 質(day/swing prior)·타이밍(scout) 결합.
 
-랭킹 근거 = `selection_policy=quality_scout_v1` = day/swing 質 점수(research.md §3~4 이론 prior)를
+랭킹 근거 = `selection_policy=quality_scout_reliability_v2` = day/swing 質 점수(research.md §3~4
+이론 prior)를 결측 coverage만큼 중립(50)으로 수축한 뒤
 타이밍 scout_score(RVOL+레벨근접·실측)와 **equal-weight 결합**(각각 횡단면 rank pct → available-mean·§13).
 과거 _CONTEXT_WEIGHTS curve-fit 가중합은 폐기됐고(임의 family_scores + 검증 안 된 가중치가 랭킹·
 reject rank_quota 동시 오염), **aggregate family_scores(8-family)는 여전히 랭킹 무소비** — 質은 raw_factors
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from trade.learn.measurement.reject_tracker.models import resolve_turnover_krw
 from trade.levels.producers.level_confluence import compute_level_confluence
@@ -84,7 +86,27 @@ from trade.strategy.signals.specialists.trend_state import TrendState
 log = get_logger(__name__)
 
 # 랭킹 selection policy 식별자(provenance 메타 — prior-first 재설계 시 교체 대상).
-SELECTION_POLICY = "quality_scout_v1"
+SELECTION_POLICY = "quality_scout_reliability_v2"
+
+
+@dataclass(frozen=True)
+class EvidenceReliability:
+    """Availability metadata used to temper, not fabricate, an observed quality score."""
+
+    available_families: int
+    expected_families: int
+    health: str
+
+    @classmethod
+    def from_counts(cls, available: int, expected: int) -> EvidenceReliability:
+        if expected <= 0 or available < 0 or available > expected:
+            raise ValueError("invalid evidence family counts")
+        health = "MISSING" if available == 0 else "COMPLETE" if available == expected else "PARTIAL"
+        return cls(available_families=available, expected_families=expected, health=health)
+
+    @property
+    def coverage(self) -> float:
+        return self.available_families / self.expected_families
 
 # day profile prior v2 (§4 equal-within-family·부호/카테고리). 크기 균등 = v2 시점의 보수 prior
 # (cardinal 가중은 prior-first: 이론 prior 로 채우고 shadow 성과로 조정). day는 횡단면 mid-rank(linear monotone)
@@ -484,6 +506,93 @@ def rank(
     return ranked
 
 
+_SELECTION_FAMILIES: tuple[str, ...] = ("intraday", "swing", "event")
+
+
+def prioritize_family_balanced_candidates(
+    ranked: list[RankedCandidate], top_n: int,
+) -> list[RankedCandidate]:
+    """Put a family-balanced selected prefix ahead of the untouched remainder.
+
+    At least one distinct candidate from every available intraday/swing/event family is reserved
+    when the slot count permits. Remaining slots use each candidate's best family-specific score;
+    ``context_score`` is blended in so reliability shrinkage remains part of selection. Original
+    ``rank`` and context display fields are not rewritten.
+    """
+    if top_n <= 0 or not ranked:
+        return list(ranked)
+    limit = min(top_n, len(ranked))
+    by_family = {
+        family: sorted(
+            (r for r in ranked if family in _candidate_selection_families(r)),
+            key=lambda r: (-_family_selection_score(r, family), r.rank),
+        )
+        for family in _SELECTION_FAMILIES
+    }
+    available_families = [family for family in _SELECTION_FAMILIES if by_family[family]]
+    selected_symbols: set[str] = set()
+    selected: list[RankedCandidate] = []
+
+    if limit >= len(available_families):
+        for family in available_families:
+            # A multi-family candidate already selected satisfies this family's minimum quota.
+            if any(family in _candidate_selection_families(r) for r in selected):
+                continue
+            pick = next(
+                (r for r in by_family[family] if _ranked_symbol(r) not in selected_symbols),
+                None,
+            )
+            if pick is not None:
+                selected.append(pick)
+                selected_symbols.add(_ranked_symbol(pick))
+
+    remaining = sorted(
+        (r for r in ranked if _ranked_symbol(r) not in selected_symbols),
+        key=lambda r: (-_best_family_selection_score(r), r.rank),
+    )
+    for candidate in remaining:
+        if len(selected) >= limit:
+            break
+        selected.append(candidate)
+        selected_symbols.add(_ranked_symbol(candidate))
+    selected.sort(key=lambda r: (-_best_family_selection_score(r), r.rank))
+    unselected = [r for r in ranked if _ranked_symbol(r) not in selected_symbols]
+    return [*selected, *unselected]
+
+
+def _ranked_symbol(candidate: RankedCandidate) -> str:
+    return candidate.scored.classified.scout.symbol
+
+
+def _candidate_selection_families(candidate: RankedCandidate) -> frozenset[str]:
+    types = set(candidate.scored.classified.candidate_types)
+    families: set[str] = set()
+    if types & {"INTRADAY_MOMENTUM", "INTRADAY_ORB", "INTRADAY_VWAP", "GAP_FOLLOW"}:
+        families.add("intraday")
+    if types & {"SWING_BREAKOUT", "SWING_PULLBACK", "SWING_TREND"}:
+        families.add("swing")
+    if "EVENT_DRIVEN" in types:
+        families.add("event")
+    return frozenset(families)
+
+
+def _family_selection_score(candidate: RankedCandidate, family: str) -> float:
+    if family == "intraday":
+        raw = candidate.intraday_potential_score
+    elif family in {"swing", "event"}:
+        raw = candidate.swing_context_score
+    else:
+        raw = candidate.context_score
+    return (raw + candidate.context_score) / 2.0
+
+
+def _best_family_selection_score(candidate: RankedCandidate) -> float:
+    families = _candidate_selection_families(candidate)
+    if not families:
+        return candidate.context_score
+    return max(_family_selection_score(candidate, family) for family in families)
+
+
 def to_signals(ranked: list[RankedCandidate], as_of: str) -> list[Signal]:
     """랭킹 산출을 A2 Signal 계약(conviction[-1,1]+thesis+abstain+date-as-of)으로 투영(표준화
     레이어·trade-inert). 재스케일만 — 새 가중치/prior 상수 0(signal_contract.project_signal·D3-5).
@@ -527,7 +636,14 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
     # 3. day profile 결합(available-weight 재정규화·coverage<0.6 → None)
     day = combine_profile(day_normalized, DAY_PROFILE)
     # 4. swing: family 2-level 합성(family 내 available-mean → family 간 available-mean·§10/§156).
-    swing = _swing_family_scores(raw_by_sym)
+    swing, swing_reliability = _swing_family_scores(raw_by_sym)
+    day_reliability = {
+        sym: EvidenceReliability.from_counts(
+            sum(day_normalized[f].get(sym) is not None for f in DAY_PROFILE),
+            len(DAY_PROFILE),
+        )
+        for sym in raw_by_sym
+    }
     # 5. score 주입(None → scout fallback·float 계약) + 質(day/swing available-mean·실 prior만) 수집
     quality_by_sym: dict[str, float | None] = {}
     scout_by_sym: dict[str, float | None] = {}
@@ -538,8 +654,11 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
         s = swing.get(sym)
         r.intraday_potential_score = round(d if d is not None else scout, 2)
         r.swing_context_score = round(s if s is not None else scout, 2)
-        # 質 = day/swing available-mean(둘 중 실 prior만·None 제외·둘 다 None이면 None=질 부재).
-        quals = [x for x in (d, s) if x is not None]
+        # 質 랭킹에는 coverage reliability를 적용한다. raw 표시 점수는 위에서 그대로 보존하되,
+        # 단일 family 100이 5개 독립 family 100과 같은 확신으로 취급되지 않게 중립 50으로 수축한다.
+        reliable_day = _shrink_toward_neutral(d, day_reliability[sym])
+        reliable_swing = _shrink_toward_neutral(s, swing_reliability[sym])
+        quals = [x for x in (reliable_day, reliable_swing) if x is not None]
         quality_by_sym[sym] = sum(quals) / len(quals) if quals else None
         scout_by_sym[sym] = scout
     # 6. 質·타이밍 결합 → context_score(정렬 키). prior-first(대표님 2026-07-02): 이론 prior로 산출된
@@ -557,7 +676,9 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
         r.context_score = round(sum(parts) / len(parts), 2) if parts else round(scout, 2)
 
 
-def _swing_family_scores(raw_by_sym: dict[str, dict[str, float]]) -> dict[str, float | None]:
+def _swing_family_scores(
+    raw_by_sym: dict[str, dict[str, float]],
+) -> tuple[dict[str, float | None], dict[str, EvidenceReliability]]:
     """swing family 2-level 합성(§10/§156). family 내 available factor band score의 mean → family 간
     available family score의 mean. equal-within-family·equal-across-family(sign-only·과적합 0). 가용
     factor/family 전무 → None(scout fallback). 횡단면 rank 아님 = per-candidate band/ordinal scorer.
@@ -567,6 +688,7 @@ def _swing_family_scores(raw_by_sym: dict[str, dict[str, float]]) -> dict[str, f
     family 단위 available-mean은 신호 1개라도 그 family의 적합도를 정직히 반영.
     """
     out: dict[str, float | None] = {}
+    reliability: dict[str, EvidenceReliability] = {}
     for sym, raw in raw_by_sym.items():
         fam_scores: list[float] = []
         for scorers in SWING_FAMILIES.values():
@@ -574,7 +696,17 @@ def _swing_family_scores(raw_by_sym: dict[str, dict[str, float]]) -> dict[str, f
             if factor_scores:
                 fam_scores.append(sum(factor_scores) / len(factor_scores))
         out[sym] = sum(fam_scores) / len(fam_scores) if fam_scores else None
-    return out
+        reliability[sym] = EvidenceReliability.from_counts(len(fam_scores), len(SWING_FAMILIES))
+    return out, reliability
+
+
+def _shrink_toward_neutral(
+    score: float | None, reliability: EvidenceReliability,
+) -> float | None:
+    """Shrink an available 0-100 score toward neutral by independent-family coverage."""
+    if score is None:
+        return None
+    return 50.0 + (score - 50.0) * reliability.coverage
 
 
 def _tag_value_cohorts(votes: list[str], candidate: ScoredCandidate, bar) -> None:

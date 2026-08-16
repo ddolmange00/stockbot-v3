@@ -1,4 +1,4 @@
-"""Operator-typed manual holdings (평단·수량) for advisory-only position review.
+"""Operator-typed manual holdings and capital context for advisory-only position review.
 
 This is a **separate lane** from :mod:`trade.infra.external_position_annotations` /
 ``external_broker_snapshot``:
@@ -62,6 +62,21 @@ def _required_decimal(value: object, name: str) -> Decimal:
     return parsed
 
 
+def _optional_nonnegative_decimal(value: object, name: str) -> Decimal | None:
+    """Parse optional decimal text that may be zero but never negative/non-finite."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a decimal string")
+    try:
+        parsed = Decimal(value)
+    except ArithmeticError as exc:
+        raise ValueError(f"{name} must be a decimal string") from exc
+    if not parsed.is_finite() or parsed < 0:
+        raise ValueError(f"{name} must be finite and non-negative")
+    return parsed
+
+
 @dataclass(frozen=True)
 class ManualPosition:
     """One symbol's hand-entered holding.  Advisory input only — it grants no execution power."""
@@ -74,6 +89,10 @@ class ManualPosition:
     target: Decimal | None
     note: str | None
     updated_at: str
+    # Account-level context for capital-aware advice.  Optional only for v1 records written before
+    # this additive contract; the LLM advice route requires both before generating a new brief.
+    capital_base: Decimal | None = None
+    available_cash: Decimal | None = None
 
     def __post_init__(self) -> None:
         if self.symbol != normalize_symbol(self.symbol):
@@ -91,6 +110,23 @@ class ManualPosition:
                 raise ValueError(f"{name} must be a finite positive Decimal")
         if self.note is not None:
             _non_empty(self.note, "note")
+        if (self.capital_base is None) != (self.available_cash is None):
+            raise ValueError("capital_base and available_cash must be provided together")
+        if self.capital_base is not None:
+            if (
+                not isinstance(self.capital_base, Decimal)
+                or not self.capital_base.is_finite()
+                or self.capital_base <= 0
+            ):
+                raise ValueError("capital_base must be a finite positive Decimal")
+            if (
+                not isinstance(self.available_cash, Decimal)
+                or not self.available_cash.is_finite()
+                or self.available_cash < 0
+            ):
+                raise ValueError("available_cash must be a finite non-negative Decimal")
+            if self.available_cash > self.capital_base:
+                raise ValueError("available_cash cannot exceed capital_base")
         _aware_iso(self.updated_at)
 
     def to_dict(self) -> dict[str, Any]:
@@ -103,6 +139,12 @@ class ManualPosition:
             "target": None if self.target is None else str(self.target),
             "note": self.note,
             "updated_at": self.updated_at,
+            "capital_base": (
+                None if self.capital_base is None else str(self.capital_base)
+            ),
+            "available_cash": (
+                None if self.available_cash is None else str(self.available_cash)
+            ),
         }
 
     @classmethod
@@ -118,6 +160,10 @@ class ManualPosition:
             target=_decimal(raw.get("target"), "target"),
             note=raw.get("note"),
             updated_at=_aware_iso(raw.get("updated_at")),
+            capital_base=_decimal(raw.get("capital_base"), "capital_base"),
+            available_cash=_optional_nonnegative_decimal(
+                raw.get("available_cash"), "available_cash",
+            ),
         )
 
 

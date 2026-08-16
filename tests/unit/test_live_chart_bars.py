@@ -99,3 +99,23 @@ def test_snapshot_exposes_source_age_and_stale_state() -> None:
     assert fresh["freshness"] == "LIVE" and fresh["age_sec"] == 14
     assert stale["freshness"] == "STALE" and stale["age_sec"] == 16
     assert stale["source"] == "kis_ws"
+
+
+def test_restart_restores_session_bars_and_default_depth_exceeds_old_480_cap(tmp_path) -> None:
+    book = LiveChartBook()
+    start = datetime(2026, 8, 5, 0, 0, tzinfo=UTC)  # 09:00 KST
+    for index in range(600):
+        # Two regular sessions exercise retention beyond the old one-session 480-bar cap.
+        day, minute = divmod(index, 300)
+        at = start + timedelta(days=day, minutes=minute)
+        assert book.ingest(_tick(
+            "KR", "005930", at, 70_000 + index, size=1, session="REGULAR",
+            event_id=f"regular-{index}",
+        )).accepted
+    end = start + timedelta(days=1, minutes=300)
+    book.save(tmp_path, now=end)
+
+    restored = LiveChartBook.restore(tmp_path)
+    bars = restored.snapshot(now=end)["series"][0]["bars"]
+    assert len(bars) == 600
+    assert bars[0]["close"] == 70_000 and bars[-1]["close"] == 70_599

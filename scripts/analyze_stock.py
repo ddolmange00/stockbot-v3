@@ -83,6 +83,7 @@ from trade.shared.paths import (  # noqa: E402
     kis_value_master_cache_path,
     resolve_observe_dir,
     resolve_state_dir,
+    surface_snapshot_path,
     us_cik_map_cache_path,
     us_universe_master_cache_path,
 )
@@ -101,12 +102,15 @@ from us_trade.observe.providers.kis_us_quote_feed import (  # noqa: E402
 from us_trade.observe.providers.nasdaq_universe import (  # noqa: E402
     refresh_us_universe_master,
 )
+from us_trade.observe.providers.official_sector_data import OfficialSectorDataClient  # noqa: E402
 from us_trade.observe.providers.sec_13f import Sec13FCacheClient  # noqa: E402
 from us_trade.observe.providers.sec_company_filing import (  # noqa: E402
     SecCompanyFilingClient,
 )
 from us_trade.observe.providers.sec_edgar_client import SecEdgarClient  # noqa: E402
 from us_trade.observe.providers.sec_form4 import SecForm4Client  # noqa: E402
+from us_trade.observe.providers.sec_ftd import SecFtdCacheClient  # noqa: E402
+from us_trade.observe.providers.sec_nport import SecNportCacheClient  # noqa: E402
 from us_trade.observe.providers.sec_schedule13 import SecSchedule13Client  # noqa: E402
 from us_trade.observe.providers.sec_submissions import SecSubmissionsClient  # noqa: E402
 from us_trade.observe.providers.us_sector_provider import load_us_sectors  # noqa: E402
@@ -336,6 +340,7 @@ def analyze_once(
     now: datetime | None = None,
     candidate_pin: CandidateAnalysisPin | None = None,
     short_provider: Any = _AUTO_SHORT_PROVIDER,
+    project_surface: bool = True,
 ) -> dict[str, object]:
     """Fetch, persist, and project one symbol through the formal CompanyAnalysis contract."""
     normalized_symbol = _symbol(symbol)
@@ -413,10 +418,14 @@ def analyze_once(
         pinned_supply=(candidate_pin.supply_snapshot if candidate_pin is not None else None),
         short_provider=effective_short_provider,
     )
-    snapshot = export_surface_snapshot(
-        settings,
-        now=current,
-        allow_network_enrichment=False,
+    snapshot = (
+        export_surface_snapshot(
+            settings,
+            now=current,
+            allow_network_enrichment=False,
+        )
+        if project_surface
+        else surface_snapshot_path(observe_dir)
     )
     section_health = {
         section.section: section.health.value for section in analysis.evidence.sections
@@ -444,6 +453,7 @@ def analyze_us_once(
     fallback_name: str,
     quote_client: Any,
     now: datetime | None = None,
+    project_surface: bool = True,
 ) -> dict[str, object]:
     """SU-1 미장 1종목 분석 — 계정 없는 KIS 해외 시세 + 무키 NASDAQ 캐시. 주문 경로 무접촉."""
     normalized_symbol = _symbol(symbol, "US")
@@ -469,6 +479,9 @@ def analyze_us_once(
     schedule13_client = SecSchedule13Client(submissions_client=submissions_client)
     sec_filing_client = SecCompanyFilingClient(submissions_client)
     sec13f_client = Sec13FCacheClient(observe_dir / "sec_13f")
+    sec_ftd_client = SecFtdCacheClient(observe_dir / "sec_ftd")
+    sec_nport_client = SecNportCacheClient(observe_dir / "sec_nport")
+    official_sector_client = OfficialSectorDataClient()
     # Finnhub 무료 티어(SU-2) — 뉴스·사업(프로필)·컨센서스(의견 집계) + SEC 부재 시 재무/PBR 폴백.
     # 키 부재 = None(fail-soft, 그 축들은 사유 있는 UNSUPPORTED). httpx INFO 는 모듈 상단에서 음소거해
     # query 토큰이 로그에 남지 않는다(finnhub_client 는 token 을 query 로 보냄).
@@ -486,10 +499,18 @@ def analyze_us_once(
         schedule13_client=schedule13_client,
         sec13f_client=sec13f_client,
         sec_filing_client=sec_filing_client,
+        sec_submissions_client=submissions_client,
+        sec_ftd_client=sec_ftd_client,
+        sec_nport_client=sec_nport_client,
+        official_sector_client=official_sector_client,
         now=current,
         **_us_profile(settings, normalized_symbol, now=current),
     )
-    snapshot = export_surface_snapshot(settings, now=current, allow_network_enrichment=False)
+    snapshot = (
+        export_surface_snapshot(settings, now=current, allow_network_enrichment=False)
+        if project_surface
+        else surface_snapshot_path(observe_dir)
+    )
     return {
         "schema_version": "stock_analysis_receipt.v1",
         "status": "SUCCEEDED",
@@ -537,6 +558,7 @@ def run_job_once(
                 fallback_name=job.fallback_name,
                 quote_client=quote_client,
                 now=current,
+                project_surface=False,
             )
         else:
             receipt = analyze_once(
@@ -548,12 +570,16 @@ def run_job_once(
                 dart_get_json=dart_get_json,
                 now=current,
                 candidate_pin=job.candidate_pin,
+                project_surface=False,
             )
     except Exception as exc:
         store.fail(
             request_id,
             completed_at=datetime.now(UTC).isoformat(),
-            detail=f"{type(exc).__name__}: analysis provider failed; inspect worker stderr",
+            detail=(
+                f"ANALYSIS_FAILED: {type(exc).__name__}; "
+                "analysis generation or persistence stopped before completion"
+            ),
         )
         try:
             export_surface_snapshot(
@@ -576,13 +602,22 @@ def run_job_once(
         evidence_set_id=str(receipt["evidence_set_id"]),
         surface_snapshot=str(receipt["surface_snapshot"]),
     )
-    # The first refresh occurs inside analyze_once while the job is RUNNING. Refresh once more
-    # after the terminal receipt so the Desk never remains stuck displaying RUNNING.
-    export_surface_snapshot(
-        settings,
-        now=current,
-        allow_network_enrichment=False,
-    )
+    # Project exactly once, after the durable terminal receipt.  Projection is a view refresh,
+    # not an analysis provider: a transient writer/disk failure must not rewrite a successfully
+    # persisted CompanyAnalysis as a failed analysis job.  The worker's periodic refresh retries
+    # this projection from durable stores.
+    try:
+        export_surface_snapshot(
+            settings,
+            now=current,
+            allow_network_enrichment=False,
+        )
+    except Exception as refresh_exc:
+        print(
+            f"analysis receipt SUCCEEDED, but surface projection failed: "
+            f"{type(refresh_exc).__name__}",
+            file=sys.stderr,
+        )
     return succeeded
 
 

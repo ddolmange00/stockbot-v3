@@ -6,6 +6,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
+from us_trade.observe.providers.sec_8k_items import normalize_8k_items
 from us_trade.observe.providers.sec_edgar_client import fetch_sec_document
 
 _SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
@@ -86,9 +87,7 @@ def parse_sec_filings(
             report_date=_date(reported),
             form=form_text,
             primary_document=document_text,
-            items=tuple(
-                part.strip() for part in str(items or "").split(",") if part.strip()
-            ),
+            items=normalize_8k_items(items),
             archive_url=_ARCHIVE_URL.format(
                 cik=int(cik), accession=accession_path, document=document_text
             ),

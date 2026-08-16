@@ -31,6 +31,7 @@ from trade.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
+from trade.shared.paths import shadow_comparison_book_dir
 from trade.shared.quant.trade_attribution import PnlAttribution
 
 # ----------------------------------------------------------------------------- event fixtures
@@ -274,6 +275,8 @@ def _entry_ev_strat(
     market_regime: str | None = None,
     setup: str | None = "INTRADAY_ORB",
     ts: str = "2026-06-29T00:00:00Z",
+    llm_selection: dict[str, object] | None = None,
+    policy_trial_id: str | None = None,
 ) -> TradeEvent:
     """strategy_id + (선택) market_regime feature 를 실은 ENTRY_SNAPSHOT (W5-L1 축 데이터)."""
     fs: dict[str, object] = {}
@@ -281,6 +284,8 @@ def _entry_ev_strat(
         fs["market_regime"] = market_regime
     if strategy_id is not None:
         fs["strategy_id"] = strategy_id  # 생산자 병존 스탬프 (1급 필드도 병행)
+    if llm_selection is not None:
+        fs["llm_selection"] = dict(llm_selection)
     snap = EntrySnapshot(
         trade_id=trade_id,
         symbol="005930",
@@ -294,6 +299,7 @@ def _entry_ev_strat(
         setup_archetype=setup,
         strategy_id=strategy_id,
         feature_snapshot=fs,
+        policy_trial_id=policy_trial_id,
     )
     return TradeEvent(
         event_id=make_event_id("entry", trade_id, None, 10, 10000.0, ts),
@@ -411,6 +417,52 @@ def test_report_empty_events_has_situation_axes_empty():
     assert rep["situation_cohorts"] == []
     assert rep["regime_side_cohorts"] == []
     assert rep["situation_regime_cohorts"] == []
+    assert rep["llm_arm_cohorts"] == []
+    assert rep["llm_lineage_cohorts"] == []
+    assert rep["llm_comparison"]["comparison_ready"] is False
+
+
+def test_llm_selected_cohort_is_attributed_by_exact_model_prompt_and_facts():
+    lineage = {
+        "cohort": "LLM_SELECTED",
+        "model": "qwen-test",
+        "prompt_revision": "desk-trader.v3",
+        "fact_fingerprint": "facts-abc",
+    }
+    events = [
+        _entry_ev_strat(
+            "llm1", strategy_id="S01_orb", llm_selection=lineage,
+            policy_trial_id="trial-a",
+        ),
+        _closed_ev("llm1", 1.25),
+    ]
+
+    rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
+
+    assert rep["llm_arm_cohorts"][0]["setup_archetype"] == "LLM_SELECTED"
+    assert rep["llm_arm_cohorts"][0]["expectancy_r"] == pytest.approx(1.25)
+    key = rep["llm_lineage_cohorts"][0]["setup_archetype"]
+    assert key == "model=qwen-test|prompt=desk-trader.v3|facts=facts-abc"
+    assert rep["llm_comparison"]["coverage"] == {
+        "LLM_SELECTED": 1,
+        "DETERMINISTIC_BASELINE": 0,
+        "ELIGIBLE_NOT_SELECTED": 0,
+    }
+    assert "LLM_COUNTERFACTUAL_COMPARISON_NOT_AVAILABLE" in rep["llm_comparison"]["warnings"]
+
+
+def test_cohort_report_warns_when_multiple_policy_trials_are_mixed():
+    events: list[TradeEvent] = []
+    for trade_id, trial in (("a", "trial-a"), ("b", "trial-b")):
+        events += [
+            _entry_ev_strat(trade_id, strategy_id="S01_orb", policy_trial_id=trial),
+            _closed_ev(trade_id, 0.5),
+        ]
+
+    rep = build_cohort_report(events, **_META)
+
+    assert rep["llm_comparison"]["policy_trial_ids"] == ["trial-a", "trial-b"]
+    assert "MULTIPLE_POLICY_TRIALS_MIXED" in rep["llm_comparison"]["warnings"]
 
 
 # ----------------------------------------------------------------------------- launchd 래퍼 (script)
@@ -448,6 +500,33 @@ def test_script_writes_report_for_counterfactual(tmp_path: Path):
     assert report["mode"] == "counterfactual"
     assert report["summary"]["eligible_trades"] == 1
     assert report["cohorts"][0]["setup_archetype"] == "INTRADAY_ORB"
+
+
+def test_script_reads_comparison_arm_when_operational_journal_is_empty(tmp_path: Path):
+    mod = _load_script()
+    log_root = tmp_path / "logs"
+    log_dir = log_root / "counterfactual"
+    arm_dir = shadow_comparison_book_dir(log_dir, "DETERMINISTIC_BASELINE")
+    writer = TradeJournalWriter(arm_dir)
+    writer.emit(_entry_ev_strat(
+        "baseline-only", strategy_id="S01_orb",
+        llm_selection={"cohort": "DETERMINISTIC_BASELINE"},
+    ))
+    writer.emit(_closed_ev("baseline-only", 1.0))
+
+    rc = mod.main([
+        "--mode", "counterfactual",
+        "--date", "2026-06-29",
+        "--log-root", str(log_root),
+        "--state-root", str(tmp_path / "state"),
+    ])
+
+    assert rc == 0
+    report = json.loads(
+        (log_dir / "cohort_report_2026-06-29.json").read_text(encoding="utf-8")
+    )
+    assert report["summary"]["eligible_trades"] == 1
+    assert report["llm_comparison"]["coverage"]["DETERMINISTIC_BASELINE"] == 1
 
 
 def test_script_noop_when_no_trade_events(tmp_path: Path):

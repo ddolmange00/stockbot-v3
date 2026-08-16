@@ -1,10 +1,12 @@
 """Strictly allowlisted Toss Securities account/holdings GET client.
 
 Token acquisition is deliberately injected.  This module neither reads process
-environment variables nor exposes any order endpoint.
+environment variables nor exposes create/modify/cancel order endpoints.
+GET /orders is history only.
 """
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from threading import Lock
@@ -20,8 +22,19 @@ from trade.shared.contracts.external_broker_snapshot import (
 _BASE_URL = "https://openapi.tossinvest.com"
 _ACCOUNTS_PATH = "/api/v1/accounts"
 _HOLDINGS_PATH = "/api/v1/holdings"
-_ALLOWED_PATHS = frozenset({_ACCOUNTS_PATH, _HOLDINGS_PATH})
-_DOCUMENTED_INTERVAL_SECONDS = {_ACCOUNTS_PATH: 1.0, _HOLDINGS_PATH: 0.2}
+_BUYING_POWER_PATH = "/api/v1/buying-power"
+_ORDERS_PATH = "/api/v1/orders"
+_ORDER_ID_PATH = re.compile(r"^/api/v1/orders/[A-Za-z0-9_-]{1,128}$")
+_ALLOWED_PATHS = frozenset({
+    _ACCOUNTS_PATH, _HOLDINGS_PATH, _BUYING_POWER_PATH, _ORDERS_PATH,
+})
+_DOCUMENTED_INTERVAL_SECONDS = {
+    _ACCOUNTS_PATH: 1.0, _HOLDINGS_PATH: 0.2, _BUYING_POWER_PATH: 0.2,
+    _ORDERS_PATH: 0.2,
+}
+_ACCOUNT_SCOPED = frozenset({_HOLDINGS_PATH, _BUYING_POWER_PATH, _ORDERS_PATH})
+_ORDER_STATUSES = frozenset({"OPEN", "CLOSED"})
+_BUYING_POWER_CURRENCIES = frozenset({"KRW", "USD"})
 
 
 class TossAuthError(Exception):
@@ -210,7 +223,9 @@ class TossReadOnlyTransport:
             limit = float(response.headers.get("X-RateLimit-Limit", ""))
         except ValueError:
             limit = 0.0
-        interval = 1.0 / limit if limit > 0 else _DOCUMENTED_INTERVAL_SECONDS[path]
+        interval = 1.0 / limit if limit > 0 else _DOCUMENTED_INTERVAL_SECONDS.get(
+            path if path in _DOCUMENTED_INTERVAL_SECONDS else _ORDERS_PATH, 1.0,
+        )
         delay = interval
         try:
             remaining = int(response.headers.get("X-RateLimit-Remaining", ""))
@@ -233,14 +248,18 @@ class TossReadOnlyTransport:
         normalized_method = method.upper()
         if normalized_method != "GET":
             raise ValueError("Toss read-only transport is GET only")
-        if path not in _ALLOWED_PATHS:
+        if path not in _ALLOWED_PATHS and _ORDER_ID_PATH.fullmatch(path) is None:
             raise ValueError(f"Toss path is not allowlisted: {path}")
-        if path == _HOLDINGS_PATH and (
+        if (path in _ACCOUNT_SCOPED or _ORDER_ID_PATH.fullmatch(path)) and (
             isinstance(account_seq, bool) or not isinstance(account_seq, int)
         ):
-            raise ValueError("holdings requires integer account_seq")
+            raise ValueError(f"{path} requires integer account_seq")
         if path == _ACCOUNTS_PATH and account_seq is not None:
             raise ValueError("accounts must not send X-Tossinvest-Account")
+        if path == _BUYING_POWER_PATH:
+            currency = (params or {}).get("currency")
+            if currency not in _BUYING_POWER_CURRENCIES:
+                raise ValueError("buying-power requires currency KRW or USD")
 
         self._throttle(path)
         force_refresh = False
@@ -324,3 +343,46 @@ class TossReadOnlyClient:
             "GET", _HOLDINGS_PATH, account_seq=account_seq
         )
         return TossHoldingsOverview.from_api_response(payload)
+
+    def buying_power(self, account_seq: int, currency: str) -> str:
+        """Return the official cash buying-power decimal string. Never invent 0."""
+        payload = self._transport.request(
+            "GET",
+            _BUYING_POWER_PATH,
+            account_seq=account_seq,
+            params={"currency": str(currency).strip().upper()},
+        )
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise TossApiError(
+                http_status=200, code="malformed-response", request_id=None,
+            )
+        cash = result.get("cashBuyingPower")
+        if not isinstance(cash, str) or not cash:
+            raise TossApiError(
+                http_status=200, code="malformed-response", request_id=None,
+            )
+        return cash
+
+    def list_orders(
+        self,
+        account_seq: int,
+        *,
+        status: str,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """GET order history. Create/modify/cancel stay structurally impossible."""
+        group = str(status).strip().upper()
+        if group not in _ORDER_STATUSES:
+            raise ValueError("orders status must be OPEN or CLOSED")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("orders limit must be a positive integer")
+        params = {"status": group, "limit": str(min(limit, 100))}
+        if cursor is not None:
+            if not isinstance(cursor, str) or not cursor:
+                raise ValueError("orders cursor must be a non-empty string")
+            params["cursor"] = cursor
+        return self._transport.request(
+            "GET", _ORDERS_PATH, account_seq=account_seq, params=params,
+        )

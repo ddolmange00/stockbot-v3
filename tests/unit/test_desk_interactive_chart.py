@@ -20,7 +20,9 @@ def test_analysis_chart_preserves_overlays_and_consumes_guarded_live_bars() -> N
     assert "createPriceLine" in html
     assert "/api/stock/chart/live" in html
     assert ".update(" in html
-    assert "freshness==='LIVE'" in html
+    assert "d.series.freshness" in html
+    assert "_liveChartSignature" in html
+    assert "canIncrement" in html
     assert "complete" in html
 
 
@@ -30,8 +32,37 @@ def test_each_minute_button_requests_its_exact_persisted_interval_and_revision()
     assert "ms2.intraday_bar_revisions" in html
     assert "intradayPins[_chartTF]" in html
     assert "&interval='+encodeURIComponent(dataTF)" in html
-    assert "var merged=_lwcBaseCandles.slice()" in html
+    assert "mergeChartCandles(_lwcBaseCandles,live)" in html
     assert "_chartTF==='15m'?_lwcBaseCandles.slice():[]" not in html
+
+
+def test_chart_uses_latest_durable_pointer_and_keeps_decision_revision_separate() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "/api/stock/chart/latest?market=" in html
+    assert "decision_bar_set_id" in html
+    assert "is_newer_than_decision" in html
+    assert "최신 표시봉(판단 revision과 분리)" in html
+    assert "function exactFallback" in html
+
+
+def test_daily_weekly_and_monthly_charts_append_new_regular_session_partial_bar() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert "function resampleLiveDaily" in html
+    assert "session||'REGULAR'" in html
+    assert "String(c.time)>lastDurable" in html
+    assert "resampleCandles(mergeChartCandles(_lwcSourceCandles,live),_chartTF)" in html
+    assert "if(!minuteTF(_chartTF)" not in html
+
+
+def test_chart_hover_shows_exchange_local_date_time_and_ohlcv() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    assert 'id="cvTooltip"' in html
+    assert "subscribeCrosshairMove" in html
+    assert "if(tip) tip.style.display='none'" in html
+    assert "typeof param.time==='string'" in html
+    assert "lwcFormatInTz(param.time,exchangeTz" in html
+    for label in ("시 ", " 고 ", " 저 ", " 종 ", "거래량"):
+        assert label in html
 
 
 def test_chart_offers_one_five_fifteen_minute_and_visual_only_tradingview_reference() -> None:
@@ -123,5 +154,5 @@ def test_quote_header_refreshes_faster_than_marker_ttl() -> None:
 def test_live_chart_asof_is_replaced_not_appended_forever() -> None:
     html = _HTML.read_text(encoding="utf-8")
     assert "_chartBaseAsOfText" in html
-    assert "asEl.textContent=_chartBaseAsOfText+' · WS '" in html
+    assert "asEl.textContent=_chartBaseAsOfText+' · 확장/실시간 '" in html
     assert "asEl.textContent=(asEl.textContent||'')+' · WS '" not in html

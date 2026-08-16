@@ -38,11 +38,13 @@ from trade.shared.contracts.company_analysis import (
     ShortInterestSnapshot,
     SupplySnapshot,
     TechnicalSnapshot,
+    UpcomingEarningsEvent,
     ValuationSnapshot,
     compute_technicals,
     compute_valuation,
 )
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, InstrumentEvidence
+from trade.shared.contracts.us_research import UsResearchSnapshot
 from trade.strategy.signals.enrich.fundamentals import (
     dart_piotroski_gate,
     piotroski_snapshot_from_period,
@@ -275,6 +277,8 @@ def build_company_analysis(
     governance: GovernanceEvents | None = None,
     credit_balance: CreditBalanceSeries | None = None,
     institutional_ownership: InstitutionalOwnershipSnapshot | None = None,
+    upcoming_earnings: UpcomingEarningsEvent | None = None,
+    us_research: UsResearchSnapshot | None = None,
     benchmark_label: str | None = None,
     benchmark_closes: Mapping[str, float] | None = None,
     missing_capabilities: tuple[str, ...] = (),
@@ -379,6 +383,8 @@ def build_company_analysis(
         "institutional_ownership": (
             institutional_ownership.to_dict() if institutional_ownership else None
         ),
+        "upcoming_earnings": upcoming_earnings.to_dict() if upcoming_earnings else None,
+        "us_research": us_research.to_dict() if us_research else None,
         "missing_capabilities": list(missing),
     }
     encoded = json.dumps(
@@ -411,5 +417,7 @@ def build_company_analysis(
         governance=governance,
         credit_balance=credit_balance,
         institutional_ownership=institutional_ownership,
+        upcoming_earnings=upcoming_earnings,
+        us_research=us_research,
         missing_capabilities=missing,
     )

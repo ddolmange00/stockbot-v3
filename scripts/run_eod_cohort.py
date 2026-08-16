@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     date_str = args.date or datetime.now(_KST).strftime("%Y-%m-%d")
     partition = resolve_partition(mode, state_root=args.state_root, log_root=args.log_root)
     # D4: legacy 단일 + 날짜파티션 span. 전체 누적 원장 집계(swing CLOSE 가 다른 날 ENTRY 와 cross-file 페어링).
-    paths = trade_event_partition_paths(partition.log_dir)
+    paths = trade_event_partition_paths(partition.log_dir, include_comparison_arms=True)
 
     if not paths:
         print(
@@ -79,7 +79,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    events, malformed = read_trade_events_span(partition.log_dir)
+    events, malformed = read_trade_events_span(
+        partition.log_dir, include_comparison_arms=True,
+    )
     report = build_cohort_report(
         events,
         mode=mode.value,

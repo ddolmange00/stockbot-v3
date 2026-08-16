@@ -6,11 +6,11 @@ sessions by us_gates before this module sees them):
   momentum_12_1   risk-adjusted 12-1 momentum (Kakushadze-Serur 2018 eq.269: mean daily
                   return / daily return std over the t-252..t-21 formation window, the
                   academic 12-1 skip-month convention). US 1급 팩터 (research §4).
-  rvol_20         last completed day's volume / prior-20-day average volume.
+  rvol_20         last completed day's volume / prior-20-day average volume (EOD only).
   high_52w_prox   last close / 252-day high (1.0 = at the high). 52w-high leadership axis.
   vol_126         126-day daily-return std (LOWER is better — low-volatility anomaly,
                   Ang 2006 · Baker-Bradley-Wurgler 2011). Rank is inverted.
-  gap_pct         as-of-scan change % (screener 'rate') — activity/continuation axis.
+  completed_return_pct  last completed session close-to-close return (EOD continuation only).
 
 Combine = per-signal cross-sectional percentile (0-100) → weighted mean over AVAILABLE
 signals only. ABSENT signal = neutral omission (excluded from numerator AND denominator)
@@ -38,7 +38,7 @@ FAMILY_WEIGHTS: dict[str, float] = {
     #                     Pedersen 2013). CONTEXT 축(종목 절대신호와 직교) → 대형주 편향 완화:
     #                     강섹터의 소형주가 약섹터의 대형주보다 위로. U3c. prior-first: ordinal 중=1.0,
     #                     shadow cohort net-R가 사후 보정 (day/swing 공통 context).
-    "event": 0.5,       # gap/change — 보조 (gap-continuation prior, V2 계열)
+    "eod_continuation": 0.5,  # 완료봉 수익률 — EOD 보조축(당일 gap으로 해석 금지)
     "liquidity": 0.5,   # ADV — 보조 (질서 유지·알파 주장 아님)
 }
 
@@ -54,8 +54,9 @@ class UsScoutThresholds:
 
     trend_pctile: float = 70.0     # momentum percentile → SWING_TREND
     high_prox: float = 0.95        # 52w proximity (raw ratio) → SWING_BREAKOUT
-    rvol: float = 2.0              # raw RVOL → INTRADAY_MOMENTUM (V2 volume-surge 계열 prior)
-    gap_pct: float = 2.0           # raw change % → GAP_FOLLOW (V2 gap-up continuation prior)
+    eod_rvol: float = 2.0          # 완료 세션 RVOL EOD event corroboration
+    eod_return_pct: float = 2.0    # 완료 세션 close-to-close continuation
+    corporate_action_abs_return_pct: float = 40.0  # split/reverse-split 의심 컷(관찰 제외)
 
 
 @dataclass(frozen=True)
@@ -68,10 +69,17 @@ class UsSignalSet:
     rvol_20: float | None
     high_52w_prox: float | None
     vol_126: float | None
-    gap_pct: float | None
+    completed_return_pct: float | None
+    corporate_action_suspected: bool = False
 
 
-def compute_signals(symbol: str, bars: tuple[DailyBar, ...], *, gap_pct: float | None) -> UsSignalSet:
+def compute_signals(
+    symbol: str,
+    bars: tuple[DailyBar, ...],
+    *,
+    completed_return_pct: float | None,
+    corporate_action_suspected: bool = False,
+) -> UsSignalSet:
     """Pure signal math over COMPLETED bars (ascending). Honest-None on short history."""
     closes = [b.close for b in bars]
     momentum: float | None = None
@@ -104,7 +112,8 @@ def compute_signals(symbol: str, bars: tuple[DailyBar, ...], *, gap_pct: float |
         rvol_20=rvol,
         high_52w_prox=prox,
         vol_126=vol126,
-        gap_pct=gap_pct,
+        completed_return_pct=completed_return_pct,
+        corporate_action_suspected=corporate_action_suspected,
     )
 
 
@@ -164,10 +173,13 @@ class UsScoutResult:
     context_score: float
     intraday_score: float
     swing_score: float
+    event_score: float
     candidate_types: tuple[str, ...]
     family_pctiles: dict = field(default_factory=dict)  # family -> 0-100 (absent omitted)
     votes: tuple = ()                                    # provenance dicts (opaque contract)
     signals: UsSignalSet | None = None
+    evidence_health: str = "MISSING"
+    risk_flags: tuple[str, ...] = ()
 
 
 def score_cross_section(
@@ -195,7 +207,9 @@ def score_cross_section(
         "risk": percentile_ranks(
             [None if s.vol_126 is None else -s.vol_126 for s in signal_sets]
         ),
-        "event": percentile_ranks([s.gap_pct for s in signal_sets]),
+        "eod_continuation": percentile_ranks(
+            [s.completed_return_pct for s in signal_sets]
+        ),
         "liquidity": percentile_ranks([adv_usd.get(sym) for sym in syms]),
     }
     results: list[UsScoutResult] = []
@@ -208,24 +222,40 @@ def score_cross_section(
         srs = srs_pctiles.get(sset.symbol)
         if srs is not None:  # already 0-100 (sector-level percentile) — direct, not re-ranked
             fams["sector_rs"] = srs
-        context = _weighted_mean(fams, FAMILY_WEIGHTS)
-        intraday = _weighted_mean(
-            {f: v for f, v in fams.items() if f in ("volume", "event")},
-            {"volume": 1.0, "event": 1.0},
+        expected_context = 7 if sector_rs_pctiles is not None else 6
+        context_coverage = len(fams) / expected_context
+        context = _shrink_toward_neutral(
+            _weighted_mean(fams, FAMILY_WEIGHTS), context_coverage
         )
-        swing = _weighted_mean(
+        # 완료봉만으로는 intraday edge를 주장할 수 없다. 별도 당일 provider가 생길 때까지 neutral.
+        intraday = 50.0
+        swing_fams = {
+            f: v for f, v in fams.items() if f in ("trend", "level", "risk", "sector_rs")
+        }
+        expected_swing = 4 if sector_rs_pctiles is not None else 3
+        swing = _shrink_toward_neutral(_weighted_mean(
             {f: v for f, v in fams.items() if f in ("trend", "level", "risk", "sector_rs")},
             FAMILY_WEIGHTS,
+        ), len(swing_fams) / expected_swing)
+        event_fams = {
+            f: v for f, v in fams.items() if f in ("volume", "eod_continuation")
+        }
+        event = _shrink_toward_neutral(
+            _weighted_mean(event_fams, FAMILY_WEIGHTS), len(event_fams) / 2.0
         )
         types = _derive_types(sset, fams, thresholds)
         votes = tuple(
             {"engine": eng, "family": fam, "pctile": round(fams[fam], 2), "raw": raw}
             for eng, fam, raw in (
                 ("US_MOMENTUM_12_1", "trend", sset.momentum_12_1),
-                ("US_RVOL_20", "volume", sset.rvol_20),
+                ("US_COMPLETED_RVOL_20", "volume", sset.rvol_20),
                 ("US_52W_HIGH_PROX", "level", sset.high_52w_prox),
                 ("US_LOW_VOL_126", "risk", sset.vol_126),
-                ("US_GAP", "event", sset.gap_pct),
+                (
+                    "US_COMPLETED_RETURN",
+                    "eod_continuation",
+                    sset.completed_return_pct,
+                ),
             )
             if fam in fams and raw is not None
         )
@@ -241,10 +271,19 @@ def score_cross_section(
                 context_score=context,
                 intraday_score=intraday,
                 swing_score=swing,
+                event_score=event,
                 candidate_types=types,
                 family_pctiles=fams,
                 votes=votes,
                 signals=sset,
+                evidence_health=(
+                    "COMPLETE" if context_coverage == 1.0
+                    else "PARTIAL" if context_coverage > 0.0 else "MISSING"
+                ),
+                risk_flags=(
+                    ("corporate_action_suspected",)
+                    if sset.corporate_action_suspected else ()
+                ),
             )
         )
     return results
@@ -260,6 +299,11 @@ def _weighted_mean(fams: dict, weights: dict) -> float:
         num += w * pct
         den += w
     return num / den if den > 0 else 50.0
+
+
+def _shrink_toward_neutral(score: float, coverage: float) -> float:
+    bounded = min(1.0, max(0.0, coverage))
+    return 50.0 + (score - 50.0) * bounded
 
 
 def _derive_types(
@@ -281,8 +325,14 @@ def _derive_types(
         and trend_pct >= 50.0
     ):
         types.append("SWING_BREAKOUT")
-    if sset.rvol_20 is not None and sset.rvol_20 >= thresholds.rvol:
-        types.append("INTRADAY_MOMENTUM")
-    if sset.gap_pct is not None and sset.gap_pct >= thresholds.gap_pct:
-        types.append("GAP_FOLLOW")
+    # 완료봉 RVOL/수익률은 당일 gap이나 intraday momentum이 아니다. 두 EOD 사실이 함께 강할 때만
+    # EVENT_DRIVEN 관찰 후보로 남기며, 실제 US-S01/S04 시드는 별도 당일 capability 전까지 비활성이다.
+    if (
+        not sset.corporate_action_suspected
+        and sset.rvol_20 is not None
+        and sset.rvol_20 >= thresholds.eod_rvol
+        and sset.completed_return_pct is not None
+        and sset.completed_return_pct >= thresholds.eod_return_pct
+    ):
+        types.append("EVENT_DRIVEN")
     return tuple(types)

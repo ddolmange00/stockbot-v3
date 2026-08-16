@@ -56,6 +56,23 @@ def _flat(n=300, level=20.0) -> dict[str, float]:
     return dict.fromkeys(_trading_dates(n), float(level))
 
 
+def _eod_event_bars(level: float = 20.0) -> tuple[DailyBar, ...]:
+    dates = _trading_dates(30)
+    rows = [
+        DailyBar(
+            date=d, open=level, high=level * 1.01, low=level * 0.99,
+            close=level, volume=1_000_000.0,
+        )
+        for d in dates[:-1]
+    ]
+    close = level * 1.03
+    rows.append(DailyBar(
+        date=dates[-1], open=level * 1.01, high=close * 1.01, low=level,
+        close=close, volume=3_000_000.0,
+    ))
+    return tuple(rows)
+
+
 def _universe(*rows) -> NasdaqUniverse:
     """rows = (symbol, exchange, is_etf)."""
     syms = tuple(
@@ -95,6 +112,57 @@ def _sector_map(rows):
 
 
 class TestRunUsScanE2E:
+    def test_completed_session_jump_is_eod_event_not_gap_or_intraday(self, tmp_path):
+        universe = _universe(("EV", "NASDAQ", False))
+        bulk = BulkBarsResult(
+            bars={"EV": _eod_event_bars()}, requested=1, returned=1,
+            empty_symbols=(), failed_batches=0,
+        )
+        summary = _run(universe, bulk, output_dir=tmp_path)
+        assert summary.written == 1
+        cf = parse_candidate_file(json.loads(
+            (tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")
+        ))
+        item = cf.candidates[0]
+        assert item.candidate_types == ("EVENT_DRIVEN",)
+        assert "GAP_FOLLOW" not in item.candidate_types
+        assert "INTRADAY_MOMENTUM" not in item.candidate_types
+        assert item.intraday_potential_score == 50.0
+
+    def test_strategy_specific_top_k_keeps_one_swing_and_one_eod_event(self, tmp_path):
+        universe = _universe(
+            ("SW1", "NASDAQ", False), ("SW2", "NASDAQ", False),
+            ("EV1", "NYSE", False), ("EV2", "NYSE", False),
+        )
+        bulk = BulkBarsResult(
+            bars={
+                "SW1": _bars(_uptrend(start=10.0)),
+                "SW2": _bars(_uptrend(start=11.0)),
+                "EV1": _eod_event_bars(20.0),
+                "EV2": _eod_event_bars(30.0),
+            },
+            requested=4,
+            returned=4,
+            empty_symbols=(),
+            failed_batches=0,
+        )
+        config = UsScanConfig(
+            thresholds=UsScoutThresholds(trend_pctile=0.0),
+            top_n=2,
+            swing_top_n=1,
+            event_top_n=1,
+            min_adv_usd=1.0,
+            min_price_usd=1.0,
+        )
+        summary = _run(universe, bulk, config=config, output_dir=tmp_path)
+        assert summary.written == 2
+        cf = parse_candidate_file(json.loads(
+            (tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")
+        ))
+        type_sets = [set(item.candidate_types) for item in cf.candidates]
+        assert sum("EVENT_DRIVEN" in types for types in type_sets) == 1
+        assert sum(bool({"SWING_TREND", "SWING_BREAKOUT"} & types) for types in type_sets) == 1
+
     def test_closed_nontrading_day_uses_latest_completed_session_date(self, tmp_path):
         """토요일 catch-up이 토요일 날짜 후보를 쓰면 완료봉과 파일 날짜가 갈라진다."""
         saturday = datetime(2026, 7, 11, 14, 0, tzinfo=UTC)
@@ -130,11 +198,16 @@ class TestRunUsScanE2E:
         item = cf.candidates[0]
         assert item.symbol == "MOMO" and item.rank == 1
         assert item.candidate_types  # a setup story exists
+        assert "GAP_FOLLOW" not in item.candidate_types
+        assert "INTRADAY_MOMENTUM" not in item.candidate_types
         assert item.allowed_playbooks == ()          # U4 seeds own the playbook claim
         assert item.market_cap_krw is None           # USD는 KRW 필드에 절대 미주입
         assert item.key_levels.prior_high is not None
         assert item.key_levels.resistance is not None  # 252-bar history present
         assert item.capture_price is not None
+        assert item.candidate_evidence is not None
+        assert item.candidate_evidence.origin == "US_EOD_SCAN"
+        assert "opening_price" in item.candidate_evidence.missing_capabilities
 
     def test_stale_symbol_dropped_and_flagged(self, tmp_path):
         stale = dict.fromkeys(_trading_dates(250, end=date(2026, 6, 1)), 15.0)
@@ -148,10 +221,16 @@ class TestRunUsScanE2E:
         assert cf.data_quality.stale_symbols == ("HALT",)
 
     def test_top_n_cut_is_counted_not_silent(self, tmp_path):
-        # 3 symbols each gapping +3% on the last bar (absolute GAP_FOLLOW), top_n=2 → 1 falls off
+        # 세 종목 모두 EOD swing 자격을 강제하고 top_n=2 → 1개 cut을 명시 계수한다.
         rows = [(f"S{i}", "NASDAQ", False) for i in range(3)]
         bars = {f"S{i}": _uptrend(start=10.0 + i, step=1.03) for i in range(3)}
-        summary = _run(_universe(*rows), _bulk(bars), config=_config(top_n=2), output_dir=tmp_path)
+        config = UsScanConfig(
+            thresholds=UsScoutThresholds(trend_pctile=0.0),
+            top_n=2,
+            min_adv_usd=1.0,
+            min_price_usd=1.0,
+        )
+        summary = _run(_universe(*rows), _bulk(bars), config=config, output_dir=tmp_path)
         assert summary.typed == 3 and summary.written == 2
         assert summary.drop_reasons["top_n_cut"] == 1
 

@@ -19,11 +19,12 @@ partial/lagging bar can never feed momentum/RVOL math.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import DataQuality
@@ -72,12 +73,24 @@ class UsScanConfig:
     universe: UsUniverseParams = field(default_factory=UsUniverseParams)
     thresholds: UsScoutThresholds = field(default_factory=UsScoutThresholds)
     top_n: int = 25          # candidate pass width (wide net — research §1)
+    swing_top_n: int = 20    # EOD trend/52w/sector sleeve cap
+    event_top_n: int = 5     # completed-session continuation observation cap
     min_adv_usd: float = 10e6
     min_price_usd: float = 1.0
     # sector-RS return horizon (U3c): the per-symbol N-session total return that feeds each
     # sector's cap-weighted RS. 21 sessions (~1 month) = the standard sector-rotation momentum
     # window (Asness-Moskowitz-Pedersen 2013) — a 1-day return is too noisy to rank sectors.
     sector_rs_horizon_days: int = 21
+
+    def __post_init__(self) -> None:
+        for name in ("top_n", "swing_top_n", "event_top_n", "sector_rs_horizon_days"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"UsScanConfig.{name} must be a positive integer")
+        for name in ("min_adv_usd", "min_price_usd"):
+            value = getattr(self, name)
+            if not isinstance(value, (int, float)) or value <= 0:
+                raise ValueError(f"UsScanConfig.{name} must be > 0")
 
 
 @dataclass
@@ -101,12 +114,36 @@ class UsScanSummary:
     drop_reasons: Counter = field(default_factory=Counter)
 
 
-def _gap_pct_from_bars(bars: tuple[DailyBar, ...]) -> float | None:
-    """Last completed session's return % — the EOD analogue of the intraday screener 'rate'
-    (event/continuation axis). None on <2 bars (absent-neutral, never a penalty)."""
+def _completed_return_pct(bars: tuple[DailyBar, ...]) -> float | None:
+    """Last completed session close-to-close return; never an opening-gap fact."""
     if len(bars) < 2 or bars[-2].close <= 0:
         return None
     return (bars[-1].close / bars[-2].close - 1.0) * 100.0
+
+
+def _bar_revision(symbol: str, bar: DailyBar) -> str:
+    payload = (
+        f"{symbol}|{bar.date}|{bar.open}|{bar.high}|{bar.low}|{bar.close}|{bar.volume}"
+    )
+    return "us-eod-yf-" + hashlib.sha256(payload.encode()).hexdigest()[:24]
+
+
+def _select_strategy_top_k(results, config: UsScanConfig):
+    """Select EOD swing and completed-session event cohorts with independent caps."""
+    swing_types = {"SWING_TREND", "SWING_BREAKOUT"}
+    swing = sorted(
+        (r for r in results if swing_types & set(r.candidate_types)),
+        key=lambda r: (-r.swing_score, -r.context_score, r.symbol),
+    )[: config.swing_top_n]
+    event = sorted(
+        (r for r in results if "EVENT_DRIVEN" in r.candidate_types),
+        key=lambda r: (-r.event_score, -r.context_score, r.symbol),
+    )[: config.event_top_n]
+    selected_by_symbol = {r.symbol: r for r in (*swing, *event)}
+    return sorted(
+        selected_by_symbol.values(),
+        key=lambda r: (-r.context_score, r.symbol),
+    )[: config.top_n]
 
 
 def _return_pct_nday(bars: tuple[DailyBar, ...], n: int) -> float | None:
@@ -232,9 +269,17 @@ def run_us_scan(
             continue
         summary.liquidity_passed += 1
         adv_map[sym.symbol] = liquidity.adv20_usd or 0.0
-        signal_sets.append(
-            compute_signals(sym.symbol, quality.bars, gap_pct=_gap_pct_from_bars(quality.bars))
-        )
+        completed_return = _completed_return_pct(quality.bars)
+        signal_sets.append(compute_signals(
+            sym.symbol,
+            quality.bars,
+            completed_return_pct=completed_return,
+            corporate_action_suspected=(
+                completed_return is not None
+                and abs(completed_return)
+                >= config.thresholds.corporate_action_abs_return_pct
+            ),
+        ))
         ret_n = _return_pct_nday(quality.bars, config.sector_rs_horizon_days)
         if ret_n is not None:
             ret_by_symbol[sym.symbol] = ret_n
@@ -242,6 +287,7 @@ def run_us_scan(
         meta[sym.symbol] = {
             "capture_price": last_bar.close,
             "capture_volume": int(last_bar.volume),
+            "bar_revision": _bar_revision(sym.symbol, last_bar),
             "prior_high": last_bar.high,
             "prior_low": last_bar.low,
             "resistance_52w": (
@@ -284,8 +330,7 @@ def run_us_scan(
     typed = [r for r in results if r.candidate_types]
     summary.typed = len(typed)
     summary.drop_reasons["untyped_no_setup"] += len(results) - len(typed)
-    typed.sort(key=lambda r: (-r.context_score, r.symbol))
-    selected = typed[: config.top_n]
+    selected = _select_strategy_top_k(typed, config)
     if len(typed) > len(selected):
         summary.drop_reasons["top_n_cut"] += len(typed) - len(selected)
 
@@ -304,6 +349,7 @@ def run_us_scan(
             result=r,
             capture_price=meta[r.symbol]["capture_price"],
             capture_volume=meta[r.symbol]["capture_volume"],
+            bar_revision=meta[r.symbol]["bar_revision"],
             prior_high=meta[r.symbol]["prior_high"],
             prior_low=meta[r.symbol]["prior_low"],
             resistance_52w=meta[r.symbol]["resistance_52w"],
@@ -317,6 +363,7 @@ def run_us_scan(
         trading_date=summary.trading_date,
         scan_mode=summary.scan_mode,
         data_quality=data_quality,
+        pit_cutoff=now.astimezone(UTC).isoformat(),
     )
     summary.written = len(inputs)
     summary.output_path = str(dest)

@@ -17,7 +17,12 @@ from trade.shared.contracts.scanner_models import (
     SpecialistVote,
 )
 from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
-from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY, rank
+from trade.strategy.ranking.candidate_ranker import (
+    SELECTION_POLICY,
+    prioritize_family_balanced_candidates,
+    rank,
+)
+from trade.strategy.signals.enrich.flow import TAG_SUPPLY_STREAK
 from trade.strategy.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_BUYBACK,
@@ -141,8 +146,38 @@ def test_score_fields_all_equal_scout_score():
     assert r.swing_context_score == 55.0
 
 
-def test_selection_policy_identifier_is_quality_scout_v1():
-    assert SELECTION_POLICY == "quality_scout_v1"
+def test_selection_policy_identifier_is_reliability_v2():
+    assert SELECTION_POLICY == "quality_scout_reliability_v2"
+
+
+def test_family_balanced_selection_reserves_intraday_swing_and_event() -> None:
+    candidates = [
+        _scored("I1", 95.0, []),
+        _scored("I2", 90.0, []),
+        _scored("I3", 85.0, []),
+        _scored("SW", 30.0, []),
+        _scored("EV", 20.0, []),
+    ]
+    candidates[3].classified.candidate_types = ["SWING_PULLBACK"]
+    candidates[4].classified.candidate_types = ["EVENT_DRIVEN"]
+    ranked = rank(candidates)
+    prioritized = prioritize_family_balanced_candidates(ranked, top_n=3)
+    selected_types = {
+        t
+        for candidate in prioritized[:3]
+        for t in candidate.scored.classified.candidate_types
+    }
+    assert "INTRADAY_MOMENTUM" in selected_types
+    assert "SWING_PULLBACK" in selected_types
+    assert "EVENT_DRIVEN" in selected_types
+    # 하위호환 표시 필드와 원본 selection rank는 selector가 다시 쓰지 않는다.
+    by_symbol_before = {
+        r.scored.classified.scout.symbol: (r.rank, r.context_score) for r in ranked
+    }
+    assert all(
+        (r.rank, r.context_score) == by_symbol_before[r.scored.classified.scout.symbol]
+        for r in prioritized
+    )
 
 
 def test_route_does_not_emit_stub_type_engines():
@@ -801,6 +836,34 @@ def _swing_raw_vote(**raw: float) -> SpecialistVote:
     return SpecialistVote(
         engine_name="swing_measurement", family_scores={}, votes=[], key_levels={},
         activation_conditions=[], risk_flags=[], allowed_playbooks=[], raw_factors=raw,
+    )
+
+
+def test_swing_quality_reliability_rewards_multi_family_confirmation():
+    """표시 swing=100은 유지하되 랭킹 확신은 독립 family coverage에 비례해야 한다."""
+    single = [
+        _scored(f"S{i:02d}", 50.0, [_swing_raw_vote(connors_rsi=10.0)])
+        for i in range(18)
+    ]
+    confirming_tags = (
+        TAG_SUPPORT_ZONE_RECLAIM,
+        TAG_FUND_QUALITY_STRONG,
+        TAG_SUPPLY_STREAK,
+        TAG_DISCLOSURE_BUYBACK,
+    )
+    multi = [
+        _scored(
+            f"M{i:02d}",
+            50.0,
+            [_swing_raw_vote(connors_rsi=10.0), *[_disclosure_vote(t) for t in confirming_tags]],
+        )
+        for i in range(17)
+    ]
+    ranked = rank(single + multi)
+    by_symbol = {r.scored.classified.scout.symbol: r for r in ranked}
+    assert all(r.swing_context_score == 100.0 for r in ranked)
+    assert min(by_symbol[f"M{i:02d}"].context_score for i in range(17)) > max(
+        by_symbol[f"S{i:02d}"].context_score for i in range(18)
     )
 
 

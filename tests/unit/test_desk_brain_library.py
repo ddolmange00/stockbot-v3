@@ -125,8 +125,11 @@ def test_new_rails_have_a_view_and_a_render_function():
     assert "brain:renderBrain" in dispatch and "library:renderLibrary" in dispatch
     for fn in ("function renderBrain(", "function renderLibrary(",
                "function brainMapCard(", "function brainGrowthCard(",
-               "function brainFeedCard(", "function brainSpecCard("):
+               "function brainFeedCard(", "function brainSpecCard(",
+               "function atlasIntroCard("):
         assert fn in _DESK, f"{fn} 정의 없음"
+    assert 'href="/atlas"' in _DESK
+    assert "전체 파이프라인 열기" in _DESK
 
 
 def test_existing_cards_are_not_removed():
@@ -137,11 +140,16 @@ def test_existing_cards_are_not_removed():
 
 
 def test_brain_map_marks_unwired_axes_as_planned():
-    """미배선은 회색 점선 + '예정' — 있는 척 금지."""
+    """미배선은 회색 점선 + '예정' — 있는 척 금지. 미장 시세는 SU 이후 실선."""
     assert "'planned'" in _DESK
     assert "stroke-dasharray" in _DESK
     assert "예정" in _DESK
     assert "실선 = 실제 배선 · 점선 = 예정" in _DESK
+    map_fn = _DESK[_DESK.index("function brainMapCard("):]
+    map_fn = map_fn[:map_fn.index("\nfunction ")]
+    assert "실주문 Live" in map_fn and "planned" in map_fn
+    assert "미장 시세·지식" in map_fn
+    assert "미배선" not in map_fn
 
 
 def test_analysis_screen_upload_moved_to_the_library():

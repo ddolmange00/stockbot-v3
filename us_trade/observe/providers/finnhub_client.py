@@ -398,28 +398,39 @@ class FinnhubClient:
         return out
 
     def fetch_earnings_calendar(
-        self, *, from_date: str, to_date: str, limit: int = 40,
+        self, *, from_date: str, to_date: str, symbol: str | None = None,
+        limit: int = 40, raise_on_error: bool = False,
     ) -> list[dict]:
-        """미장 실적 캘린더(무료 티어 — OpenAPI spec freeTier 명시·조사 2026-07-19). 실패 = [](fail-soft).
+        """미장 실적 캘린더. 시장 브리핑은 fail-soft, PIT 분석은 strict를 선택한다.
 
         반환 행 = {date, symbol, hour(amc/bmo/dmh), eps_estimate, revenue_estimate}(화이트리스트).
         hour 가 "오늘 밤 발표 → 내일 국장 갭" 컨텍스트의 핵심 축. 날짜 = YYYY-MM-DD.
         """
         try:
-            payload = self._fetch("/calendar/earnings", {"from": from_date, "to": to_date})
+            params = {"from": from_date, "to": to_date}
+            if symbol:
+                params["symbol"] = symbol.strip().upper()
+            payload = self._fetch("/calendar/earnings", params)
         except Exception as exc:
             logger.warning("finnhub earnings calendar fetch failed: %s", exc)
+            if raise_on_error:
+                raise
             return []
         rows = payload.get("earningsCalendar") if isinstance(payload, dict) else None
         if not isinstance(rows, list):
+            if raise_on_error:
+                raise ValueError("Finnhub earnings calendar response has no row array")
             return []
         out: list[dict] = []
+        malformed_count = 0
         for r in rows:
             if not isinstance(r, dict):
+                malformed_count += 1
                 continue
             date = str(r.get("date") or "").strip()
             symbol = str(r.get("symbol") or "").strip()
             if not date or not symbol:
+                malformed_count += 1
                 continue
             out.append({
                 "date": date, "symbol": symbol,
@@ -429,7 +440,62 @@ class FinnhubClient:
             })
             if len(out) >= limit:
                 break
+        if raise_on_error and malformed_count:
+            raise ValueError(
+                f"Finnhub earnings calendar contained {malformed_count} malformed rows"
+            )
         return out
+
+    def fetch_earnings_history(
+        self, *, symbol: str, from_date: str, to_date: str, limit: int = 12,
+        raise_on_error: bool = False,
+    ) -> list[dict]:
+        """Past dated earnings events with actual/estimate values for reaction analysis.
+
+        ``period`` from the separate company-earnings endpoint is a fiscal-period end, not an
+        announcement date.  Reactions therefore use the calendar endpoint's explicit ``date``.
+        """
+        try:
+            payload = self._fetch(
+                "/calendar/earnings",
+                {"from": from_date, "to": to_date, "symbol": symbol.strip().upper()},
+            )
+        except Exception as exc:
+            logger.warning("finnhub earnings history fetch failed for %s: %s", symbol, exc)
+            if raise_on_error:
+                raise
+            return []
+        rows = payload.get("earningsCalendar") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            if raise_on_error:
+                raise ValueError("Finnhub earnings history response has no row array")
+            return []
+        out: list[dict] = []
+        malformed = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                malformed += 1
+                continue
+            event_date = str(row.get("date") or "").strip()
+            event_symbol = str(row.get("symbol") or "").strip().upper()
+            if not event_date or event_symbol != symbol.strip().upper():
+                malformed += 1
+                continue
+            out.append({
+                "date": event_date,
+                "symbol": event_symbol,
+                "hour": str(row.get("hour") or "").strip().lower() or None,
+                "quarter": row.get("quarter") if isinstance(row.get("quarter"), int) else None,
+                "year": row.get("year") if isinstance(row.get("year"), int) else None,
+                "eps_actual": _finite(row.get("epsActual")),
+                "eps_estimate": _finite(row.get("epsEstimate")),
+                "revenue_actual": _finite(row.get("revenueActual")),
+                "revenue_estimate": _finite(row.get("revenueEstimate")),
+            })
+        if raise_on_error and malformed:
+            raise ValueError(f"Finnhub earnings history contained {malformed} malformed rows")
+        out.sort(key=lambda row: str(row["date"]), reverse=True)
+        return out[:limit]
 
     def fetch_market_news(self, *, category: str = "general", limit: int = 20) -> list[UsNewsItem]:
         """시장 전체 뉴스 헤드라인(무료·매크로 촉매 원천). 실패 → [](fail-soft)."""

@@ -25,6 +25,10 @@ from trade.infra.surface_command_receipts import (
     SurfaceCommandReceipt,
     SurfaceCommandReceiptStore,
 )
+from trade.shared.contracts.watchlist import (
+    LLM_WATCHLIST_ACTOR,
+    LLM_WATCHLIST_REQUEST_PREFIX,
+)
 from trade.shared.paths import (
     DATA_STATE_DIR,
     scenario_queue_path,
@@ -50,6 +54,24 @@ log = get_logger(__name__)
 
 _MANUAL_SOURCE = "manual"
 _VALID_ACTIONS = ("add", "remove")
+
+
+def _registration_source(payload: dict) -> str:
+    if not payload.get("request_id"):
+        return _MANUAL_SOURCE
+    receipt = SurfaceCommandReceipt.from_dict(payload)
+    provenance = receipt.registration_provenance
+    if (
+        receipt.action is CommandAction.ADD_WATCHLIST
+        and receipt.actor == LLM_WATCHLIST_ACTOR
+        and receipt.request_id.startswith(LLM_WATCHLIST_REQUEST_PREFIX)
+        and provenance is not None
+        and provenance.source_context == "AUTO"
+        and provenance.candidate_id is not None
+        and provenance.scenario_id is not None
+    ):
+        return "auto"
+    return _MANUAL_SOURCE
 
 
 def _queue_revision(path: Path) -> str:
@@ -176,7 +198,7 @@ def _apply_one(
         updated = add_registration(
             records,
             symbol,
-            _MANUAL_SOURCE,
+            _registration_source(payload),
             reason or "manual surface request",
             on_date=on_date,
             registration_provenance=(

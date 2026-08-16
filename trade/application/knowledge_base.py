@@ -19,10 +19,18 @@ owner 목적: *"자료들을 계속 학습하면서 로컬 AI의 금융 지식�
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from trade.application.knowledge_index import (
+    EmbeddingProvider,
+    OllamaEmbeddingProvider,
+    hybrid_rank_knowledge,
+    knowledge_index_status,
+    sync_knowledge_index,
+)
 from trade.shared.contracts.broker_report import DOC_KIND_COMPANY_REPORT, BrokerReport
 from trade.shared.contracts.knowledge_item import (
     CONTENT_MAX_CHARS,
@@ -61,6 +69,23 @@ REFERENCE_NOTICE = (
 REFERENCE_BLOCK_KEY = "참고_자료"
 
 
+def investment_knowledge_query(
+    symbol: str | None,
+    *,
+    name: str | None = None,
+    sector: str | None = None,
+    focus: str | None = None,
+) -> str:
+    """Build the stable retrieval intent shared by research/position/thesis advisers."""
+    subject = " ".join(
+        value.strip() for value in (symbol or "", name or "", sector or "") if value.strip()
+    )
+    return (
+        f"{subject} {focus or ''} 사업 경쟁우위 성장 현금흐름 재무건전성 밸류에이션 "
+        "자본배분 공시 리스크 촉매 단타 스윙 중장기"
+    ).strip()
+
+
 # ── 축적 ─────────────────────────────────────────────────────────────────────
 
 
@@ -85,6 +110,13 @@ def register_knowledge(
         write_json(path, item.to_dict())
     except OSError as exc:
         return None, f"지식 저장 실패: {exc}"[:200]
+    try:
+        # Indexing is derived and cannot veto a successfully written canonical item.  Keeping it
+        # current at ingestion means the app can show retrieval health before the next adviser run.
+        indexed_items, _broken = load_all(knowledge_root)
+        sync_knowledge_index(indexed_items, knowledge_root=knowledge_root)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        logger.warning("knowledge item stored but search index refresh failed: %s", exc)
     return item, None
 
 
@@ -236,14 +268,23 @@ def search_knowledge(
     kinds: Sequence[str] = KNOWLEDGE_KINDS,
     limit: int = DEFAULT_TOP_N,
     char_budget: int = DEFAULT_CHAR_BUDGET,
+    semantic_query: str | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
 ) -> list[KnowledgeItem]:
-    """관련 지식 상위 N건(발행일 최신 우선 · 총 길이 상한). 2차 오염 확인을 통과한 것만.
+    """관련 지식 상위 N건(메타 필터→하이브리드 검색→길이 상한).
 
     ``symbol``/``sector`` 를 주면 그 축의 지식만 남긴다(종목 지식은 그 종목, 섹터 지식은 그 섹터,
     전략 지식은 축이 없으므로 항상 후보). 아무 것도 주지 않으면 최신순 전체가 후보다(시장 수준
-    프롬프트용).
+    프롬프트용). 후보가 prompt limit보다 많고 ``semantic_query``가 있으면 SQLite FTS5 BM25와
+    로컬 Qwen dense embedding을 RRF로 합친다. 구조화 축 필터와 오염 검사는 검색보다 먼저다.
     """
     rows, _broken = load_all(knowledge_root, kinds=kinds)
+    try:
+        # The JSON documents remain canonical.  Keeping the derived FTS index synchronized even
+        # for a three-item corpus makes its health visible before semantic ranking becomes useful.
+        sync_knowledge_index(rows, knowledge_root=knowledge_root)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        logger.warning("knowledge search index synchronization failed: %s", exc)
     code = (symbol or "").strip().upper() or None
     sector_name = (sector or "").strip() or None
 
@@ -272,6 +313,38 @@ def search_knowledge(
                 notes_used += 1
             limited.append(item)
         candidates = limited
+
+    query = (semantic_query or "").strip()
+    if query and len(candidates) > max(0, limit):
+        # A symbol/sector-specific thesis remains stronger authority than a global strategy note.
+        # Hybrid relevance ranks only within that authority tier; it may not promote a generic note
+        # above company evidence merely because the wording is similar.
+        groups = (
+            [item for item in candidates if item.kind != KNOWLEDGE_KIND_STRATEGY_NOTE],
+            [item for item in candidates if item.kind == KNOWLEDGE_KIND_STRATEGY_NOTE],
+        ) if code or sector_name else (candidates,)
+        provider = embedding_provider or OllamaEmbeddingProvider()
+        reranked: list[KnowledgeItem] = []
+        by_id = {item.item_id: item for item in candidates}
+        try:
+            for group in groups:
+                if not group:
+                    continue
+                ranked_ids, receipt = hybrid_rank_knowledge(
+                    group, query, knowledge_root=knowledge_root, corpus_items=rows,
+                    limit=len(group), embedding_provider=provider,
+                )
+                if receipt.get("embedding_error"):
+                    logger.warning(
+                        "knowledge dense retrieval degraded to %s: %s",
+                        receipt.get("mode"), receipt["embedding_error"],
+                    )
+                reranked.extend(by_id[item_id] for item_id in ranked_ids)
+            candidates = reranked
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            logger.warning(
+                "knowledge hybrid index unavailable; keeping deterministic recency order: %s", exc,
+            )
 
     chosen: list[KnowledgeItem] = []
     used = 0
@@ -366,8 +439,12 @@ def growth_series(items: Sequence[KnowledgeItem]) -> list[dict[str, Any]]:
 def knowledge_summary(
     knowledge_root: str | Path | None = None, *, recent: int = 10,
 ) -> dict[str, Any]:
-    """kind 별 건수·커버 종목/섹터 수·최근 등록 N건 + 성장 시계열. read-only."""
+    """Return counts/recent/growth and refresh only the rebuildable search cache."""
     rows, broken = load_all(knowledge_root)
+    try:
+        sync_knowledge_index(rows, knowledge_root=knowledge_root)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        logger.warning("knowledge status index synchronization failed: %s", exc)
     by_kind = dict.fromkeys(KNOWLEDGE_KINDS, 0)
     symbols: set[str] = set()
     sectors: set[str] = set()
@@ -408,6 +485,7 @@ def knowledge_summary(
         "first_registered_at": min((item.registered_at for item in rows), default=None),
         "broken": broken,
         "root": str(knowledge_dir(knowledge_root)),
+        "retrieval_index": knowledge_index_status(knowledge_root),
     }
 
 

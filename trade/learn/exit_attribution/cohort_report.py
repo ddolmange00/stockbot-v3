@@ -20,7 +20,9 @@ from pathlib import Path
 
 from trade.learn.exit_attribution.closed_trade_builder import build_closed_trades
 from trade.learn.exit_attribution.journal_writer import TRADE_EVENTS_STEM
+from trade.shared.contracts.shadow_comparison import SHADOW_COMPARISON_ARMS
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
+from trade.shared.paths import shadow_comparison_book_dir
 from trade.shared.quant.trade_journal_cohort import CohortStats, build_cohort_stats
 from trade.shared.utils.atomic_json import read_jsonl
 from trade.shared.utils.log_partition import dated_log_partition_paths
@@ -75,7 +77,9 @@ def summarize_leg_firing(trades: Sequence[ClosedTrade]) -> dict:
     }
 
 
-def trade_event_partition_paths(log_dir: str | Path) -> list[Path]:
+def trade_event_partition_paths(
+    log_dir: str | Path, *, include_comparison_arms: bool = False,
+) -> list[Path]:
     """파티션 디렉토리의 trade_events 파일들 — legacy 단일 + 날짜파티션, 결정론 정렬(D4-S1 span).
 
     전환-안전 span: legacy ``trade_events.jsonl``(날짜파티션 前 누적) + ``trade_events-YYYY-MM-DD.jsonl``
@@ -84,10 +88,15 @@ def trade_event_partition_paths(log_dir: str | Path) -> list[Path]:
     ⚠️ 압축(.gz·D4-S3)은 미포함(raw-only reader) — legacy + 활성/닫힌-미압축 날짜로 충분(압축은 reader 별도 후속).
     공통 ``dated_log_partition_paths`` 위임(전 로그 클래스 1소스).
     """
-    return dated_log_partition_paths(log_dir, TRADE_EVENTS_STEM)
+    roots = [Path(log_dir)]
+    if include_comparison_arms:
+        roots.extend(shadow_comparison_book_dir(log_dir, arm.value) for arm in SHADOW_COMPARISON_ARMS)
+    return [path for root in roots for path in dated_log_partition_paths(root, TRADE_EVENTS_STEM)]
 
 
-def read_trade_events_span(log_dir: str | Path) -> tuple[list[TradeEvent], int]:
+def read_trade_events_span(
+    log_dir: str | Path, *, include_comparison_arms: bool = False,
+) -> tuple[list[TradeEvent], int]:
     """파티션 디렉토리의 모든 trade_events 파티션을 span-read → (TradeEvent[], malformed_skipped).
 
     legacy 단일 + 날짜파티션(D4). 연결 순서 = :func:`trade_event_partition_paths`(결정론). 파일별 malformed
@@ -95,7 +104,9 @@ def read_trade_events_span(log_dir: str | Path) -> tuple[list[TradeEvent], int]:
     """
     events: list[TradeEvent] = []
     malformed = 0
-    for path in trade_event_partition_paths(log_dir):
+    for path in trade_event_partition_paths(
+        log_dir, include_comparison_arms=include_comparison_arms,
+    ):
         ev, m = read_trade_events(path)
         events.extend(ev)
         malformed += m
@@ -174,6 +185,30 @@ def _situation_regime_key(t: ClosedTrade) -> str | None:
     return f"situation={situation}|regime={regime}"
 
 
+def _llm_arm_of(t: ClosedTrade) -> str | None:
+    """ENTRY_SNAPSHOT의 명시 LLM 비교 arm. 실행하지 않은 비교군은 절대 추정하지 않는다."""
+    raw = t.entry.feature_snapshot.get("llm_selection")
+    if not isinstance(raw, dict):
+        return None
+    cohort = raw.get("cohort")
+    return cohort if isinstance(cohort, str) and cohort else None
+
+
+def _llm_lineage_key(t: ClosedTrade) -> str | None:
+    """LLM_SELECTED 거래를 모델·프롬프트·fact fingerprint 단위로 귀속한다."""
+    raw = t.entry.feature_snapshot.get("llm_selection")
+    if not isinstance(raw, dict) or raw.get("cohort") != "LLM_SELECTED":
+        return None
+    fields = {
+        "model": raw.get("model"),
+        "prompt": raw.get("prompt_revision"),
+        "facts": raw.get("fact_fingerprint"),
+    }
+    if any(not isinstance(value, str) or not value for value in fields.values()):
+        return None
+    return "|".join(f"{key}={value}" for key, value in fields.items())
+
+
 def _annotate_sparse(cohorts: Sequence[CohortStats]) -> list[dict]:
     """CohortStats[] → to_dict[] + sparse-cell 표본 부족 플래그/노트(W5-L1·no-promote).
 
@@ -230,11 +265,38 @@ def build_cohort_report(
     situation_regime_cohorts = build_cohort_stats(
         trades, shrinkage_k=shrinkage_k, key_fn=_situation_regime_key
     )
+    llm_arm_cohorts = build_cohort_stats(
+        trades, shrinkage_k=shrinkage_k, key_fn=_llm_arm_of
+    )
+    llm_lineage_cohorts = build_cohort_stats(
+        trades, shrinkage_k=shrinkage_k, key_fn=_llm_lineage_key
+    )
 
     closed = sum(1 for t in trades if t.status is TradeStatus.CLOSED)
     open_count = sum(1 for t in trades if t.status is TradeStatus.OPEN)
     # eligible = cohort 입력 자격 통과 trade 수 = Σ cohort.n (setup ∧ realized_r ∧ alpha_eligible).
     eligible = sum(c.n for c in cohorts)
+    arm_counts = {c.setup_archetype: c.n for c in llm_arm_cohorts}
+    comparison_coverage = {
+        arm: arm_counts.get(arm, 0)
+        for arm in ("LLM_SELECTED", "DETERMINISTIC_BASELINE", "ELIGIBLE_NOT_SELECTED")
+    }
+    policy_trial_ids = sorted({
+        t.entry.policy_trial_id for t in trades
+        if isinstance(t.entry.policy_trial_id, str) and t.entry.policy_trial_id
+    })
+    warnings: list[str] = []
+    if comparison_coverage["LLM_SELECTED"] < SITUATION_COHORT_MIN_N:
+        warnings.append("LLM_SELECTED_SAMPLE_INSUFFICIENT")
+    if any(
+        comparison_coverage[arm] == 0
+        for arm in ("DETERMINISTIC_BASELINE", "ELIGIBLE_NOT_SELECTED")
+    ):
+        warnings.append("LLM_COUNTERFACTUAL_COMPARISON_NOT_AVAILABLE")
+    if len(policy_trial_ids) > 1:
+        warnings.append("MULTIPLE_POLICY_TRIALS_MIXED")
+    if len(llm_lineage_cohorts) > 1:
+        warnings.append("MULTIPLE_LLM_LINEAGES_MIXED")
 
     return {
         "generator": "cohort_report",
@@ -258,6 +320,21 @@ def build_cohort_report(
         "cohorts": [c.to_dict() for c in cohorts],
         "grade_cohorts": [c.to_dict() for c in grade_cohorts],
         "strategy_cohorts": [c.to_dict() for c in strategy_cohorts],
+        "llm_arm_cohorts": _annotate_sparse(llm_arm_cohorts),
+        "llm_lineage_cohorts": _annotate_sparse(llm_lineage_cohorts),
+        "llm_comparison": {
+            "coverage": comparison_coverage,
+            "comparison_ready": all(
+                comparison_coverage[arm] >= SITUATION_COHORT_MIN_N
+                for arm in comparison_coverage
+            ),
+            "policy_trial_ids": policy_trial_ids,
+            "warnings": warnings,
+            "note": (
+                "실제로 기록된 비교 arm만 집계합니다. 미실행 baseline/non-selected 거래의 성과는 "
+                "0이나 추정치로 만들지 않습니다."
+            ),
+        },
         # W5-L1: 층화 귀속 축(additive·sparse no-promote·honest-skip).
         "situation_cohorts": _annotate_sparse(situation_cohorts),
         "regime_side_cohorts": _annotate_sparse(regime_side_cohorts),

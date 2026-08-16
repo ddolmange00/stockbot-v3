@@ -37,11 +37,9 @@ import os
 import sys
 import threading
 import time
-from dataclasses import replace
 from datetime import date, datetime
-from datetime import time as dt_time
 from pathlib import Path
-from typing import IO
+from typing import IO, NamedTuple
 from zoneinfo import ZoneInfo
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -69,6 +67,7 @@ from trade.application.quote_poll import (  # noqa: E402
     ACTIVE_INTERVAL_SEC,  # QL 2단 폴 — 데스크 조회용 현재가·전일대비(자동매매 무관·주문 0)
     BASE_INTERVAL_SEC,
     OFF_HOURS_ACTIVE_INTERVAL_SEC,
+    expected_us_display_session,
     load_active_watches,
     next_due,
     poll_once,
@@ -95,10 +94,14 @@ from trade.shared.contracts.candidate_schema import (  # noqa: E402
 )
 from trade.shared.contracts.core_book import load_core_book  # noqa: E402
 from trade.shared.contracts.portfolio_ledger import load_target_set  # noqa: E402
+from trade.shared.contracts.shadow_comparison import (  # noqa: E402
+    ShadowComparisonArm,
+)
 from trade.shared.paths import (  # noqa: E402
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
     candidates_dir,
+    external_broker_snapshot_path,
     kis_sector_master_cache_path,
     kis_sector_names_cache_path,
     portfolio_admission_jobs_dir,
@@ -110,12 +113,13 @@ from trade.shared.paths import (  # noqa: E402
     resolve_state_dir,
     sector_flow_snapshot_path,
     shadow_book_path,
+    shadow_comparison_book_dir,
     us_universe_master_cache_path,
     watchlist_path,
 )
 from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
 from trade.shared.us_session import UsSessionPhase  # noqa: E402
-from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
+from trade.shared.utils.atomic_json import read_json_or_none, write_json  # noqa: E402
 from trade.shared.utils.env_loader import Settings, load_env  # noqa: E402
 from trade.shared.utils.process_probe import (  # noqa: E402
     configure_utf8_stdio,
@@ -139,6 +143,8 @@ from trade.strategy.watchlist import (  # noqa: E402
 )
 
 from us_trade.observe.providers.kis_us_quote_feed import (  # noqa: E402
+    UsDisplayQuote,
+    UsQuoteUnavailable,
     build_us_quote_client,
     fetch_us_day_trade,
     fetch_us_minute_history,
@@ -162,6 +168,7 @@ from us_trade.paths import (  # noqa: E402
 from us_trade.strategy.us_portfolio import (  # noqa: E402
     UsPortfolioJobStatus,
     drain_us_portfolio_jobs,
+    load_us_portfolio,
 )
 
 _IDLE_SLEEP_S = 1.5      # PENDING 없을 때 폴링 간격
@@ -193,20 +200,31 @@ _live_chart_thread: threading.Thread | None = None
 _surface_enrichment_thread: threading.Thread | None = None
 _interpretation_thread: threading.Thread | None = None
 _sector_flow_thread: threading.Thread | None = None
+_us_bulk_refresh_thread: threading.Thread | None = None
 _kr_scan_thread: threading.Thread | None = None
 _us_scan_thread: threading.Thread | None = None
 _us_universe_retry_after_monotonic = 0.0
 _US_UNIVERSE_ERROR_BACKOFF_S = 300.0
 _US_DISPLAY_CALENDAR = UsTradingCalendar()
-_US_DAY_OPEN_KST = dt_time(10, 0)
-_US_DAY_CLOSE_KST = dt_time(16, 0)
 _SURFACE_ENRICHMENT_SEC = 60.0
 _INTERPRETATION_CHECK_SEC = 60.0
 _SECTOR_FLOW_CHECK_SEC = 300.0
+_US_BULK_REFRESH_CHECK_SEC = 3600.0
 _KR_SCAN_CHECK_SEC = 300.0
 _US_SCAN_CHECK_SEC = 300.0
 # 이미 출력한 리포트 인박스 실패(파일|사유) — 같은 실패를 매 틱 반복 출력하지 않기 위함.
 _report_failures: set[str] = set()
+
+
+class _QuotePollSymbols(NamedTuple):
+    """시장 정체성을 잃지 않은 기본 시세 폴 대상 묶음."""
+
+    kr_holdings: tuple[str, ...] = ()
+    kr_targets: tuple[str, ...] = ()
+    kr_watchlist: tuple[str, ...] = ()
+    us_holdings: tuple[str, ...] = ()
+    us_targets: tuple[str, ...] = ()
+    us_watchlist: tuple[str, ...] = ()
 
 
 def _python() -> str:
@@ -351,19 +369,51 @@ def _drain_portfolio_admissions() -> int:
     return len(kr_processed) + len(us_processed)
 
 
-def _poll_symbols(state_dir, ledger_dir) -> tuple[list[str], list[str], list[str]]:
-    """(보유, 목표, 관심) 심볼 — 전부 디스크 판독이고 실패한 축만 빈 목록이 된다(fail-soft).
+def _us_shadow_quote_symbols(path: Path) -> tuple[list[str], list[str]]:
+    """US shadow 원장 1개에서 (오픈 보유, 대기 목표) 심볼을 읽는다.
+
+    책을 인스턴스화하지 않는 read-only projection이다. 원장 손상은 호출자가 축별로 보고하고 다른
+    저장소 판독을 계속한다.
+    """
+    raw = read_json_or_none(path)
+    if raw is None:
+        return [], []
+    if not isinstance(raw, dict) or raw.get("schema_version") != "us_shadow_book.v1":
+        raise ValueError(f"unsupported US shadow book shape: {path}")
+    positions = raw.get("positions")
+    pending = raw.get("pending")
+    if not isinstance(positions, dict) or not isinstance(pending, list):
+        raise ValueError(f"invalid US shadow book collections: {path}")
+    holdings = [
+        str(row["symbol"])
+        for row in positions.values()
+        if isinstance(row, dict) and isinstance(row.get("symbol"), str) and row["symbol"]
+    ]
+    targets = [
+        str(row["symbol"])
+        for row in pending
+        if isinstance(row, dict) and isinstance(row.get("symbol"), str) and row["symbol"]
+    ]
+    return holdings, targets
+
+
+def _poll_symbols(state_dir, ledger_dir) -> _QuotePollSymbols:
+    """시장별 (보유, 목표, 관심) — 전부 디스크 판독, 실패한 축만 빈 목록(fail-soft).
 
     보유는 core 원장(KP-3d)과 shadow book 둘 다 본다: owner 가 화면에서 보는 "내 종목"은 그 둘의
-    합집합이고, 한쪽이 비어도 다른 쪽 시세는 나와야 한다.
+    합집합이고, 한쪽이 비어도 다른 쪽 시세는 나와야 한다. US는 별도 portfolio/watchlist/state
+    파티션과 LLM_SELECTED + 두 독립 비교 book을 읽어 KR 시세 경로로 잘못 보내지 않는다.
     """
-    holdings: list[str] = []
-    targets: list[str] = []
-    watch: list[str] = []
+    kr_holdings: list[str] = []
+    kr_targets: list[str] = []
+    kr_watch: list[str] = []
+    us_holdings: list[str] = []
+    us_targets: list[str] = []
+    us_watch: list[str] = []
     try:
         book = load_core_book(mode=_LEDGER_MODE, ledger_dir=ledger_dir)
         if book.book is not None:
-            holdings.extend(position.symbol for position in book.book.positions)
+            kr_holdings.extend(position.symbol for position in book.book.positions)
     except Exception as exc:
         print(f"quote poll: core book 판독 실패 {exc!r}", file=sys.stderr)
     try:
@@ -383,22 +433,78 @@ def _poll_symbols(state_dir, ledger_dir) -> tuple[list[str], list[str], list[str
             inner = row.get("position") if isinstance(row, dict) else None
             symbol = (inner or {}).get("symbol") if isinstance(inner, dict) else None
             if symbol:
-                holdings.append(str(symbol))
+                kr_holdings.append(str(symbol))
     except Exception as exc:
         print(f"quote poll: shadow book 판독 실패 {exc!r}", file=sys.stderr)
     try:
         target_set = load_target_set(mode=_LEDGER_MODE, ledger_dir=ledger_dir)
         if target_set.target_set is not None:
-            targets.extend(row.symbol for row in target_set.target_set.targets)
+            kr_targets.extend(row.symbol for row in target_set.target_set.targets)
     except Exception as exc:
         print(f"quote poll: 목표 원장 판독 실패 {exc!r}", file=sys.stderr)
     try:
         store = WatchlistCurationStore(watchlist_path(state_dir))
         records = store.load()
-        watch.extend(store.active_symbols(records))
+        kr_watch.extend(store.active_symbols(records))
     except Exception as exc:
-        print(f"quote poll: 워치리스트 판독 실패 {exc!r}", file=sys.stderr)
-    return holdings, targets, watch
+        print(f"quote poll: KR 워치리스트 판독 실패 {exc!r}", file=sys.stderr)
+    try:
+        toss = read_json_or_none(external_broker_snapshot_path(state_dir))
+        for row in (toss or {}).get("positions") or []:
+            if not isinstance(row, dict) or not isinstance(row.get("symbol"), str):
+                continue
+            symbol = row["symbol"].strip()
+            if not symbol:
+                continue
+            market = str(row.get("market") or "").strip().upper()
+            if market == "US":
+                us_holdings.append(symbol)
+            else:
+                kr_holdings.append(symbol)
+    except Exception as exc:
+        print(f"quote poll: toss snapshot 판독 실패 {exc!r}", file=sys.stderr)
+
+    us_state_dir, _us_observe_dir, us_ledger_dir = worker_us_dirs()
+    try:
+        portfolio = load_us_portfolio(us_ledger_dir)
+        us_targets.extend(
+            str(row["symbol"])
+            for row in portfolio["targets"]
+            if isinstance(row, dict) and isinstance(row.get("symbol"), str) and row["symbol"]
+        )
+    except Exception as exc:
+        print(f"quote poll: US 목표 원장 판독 실패 {exc!r}", file=sys.stderr)
+    try:
+        store = WatchlistCurationStore(watchlist_path(us_state_dir))
+        records = store.load()
+        us_watch.extend(store.active_symbols(records))
+    except Exception as exc:
+        print(f"quote poll: US 워치리스트 판독 실패 {exc!r}", file=sys.stderr)
+
+    us_books = [("LLM_SELECTED", Path(us_state_dir) / "us_shadow_book.json")]
+    us_books.extend(
+        (
+            arm.value,
+            shadow_comparison_book_dir(us_state_dir, arm.value) / "us_shadow_book.json",
+        )
+        for arm in ShadowComparisonArm
+    )
+    for label, path in us_books:
+        try:
+            open_symbols, pending_symbols = _us_shadow_quote_symbols(path)
+            us_holdings.extend(open_symbols)
+            us_targets.extend(pending_symbols)
+        except Exception as exc:
+            print(f"quote poll: US {label} book 판독 실패 {exc!r}", file=sys.stderr)
+
+    return _QuotePollSymbols(
+        kr_holdings=tuple(kr_holdings),
+        kr_targets=tuple(kr_targets),
+        kr_watchlist=tuple(kr_watch),
+        us_holdings=tuple(us_holdings),
+        us_targets=tuple(us_targets),
+        us_watchlist=tuple(us_watch),
+    )
 
 
 _universe_cache: frozenset[str] | None = None
@@ -452,19 +558,8 @@ def _us_quote_client_or_none():
 def _expected_us_display_session(
     now: datetime, calendar: UsTradingCalendar = _US_DISPLAY_CALENDAR,
 ) -> str:
-    """Return the one session the Desk may call current at ``now``.
-
-    PRE/REGULAR/AFTER use the repository's ET calendar SSOT (holidays and early closes
-    included).  KIS daytime trading is a separate 10:00-16:00 KST venue; it is admitted
-    only on the corresponding US trading date and only when its own provider returns data.
-    """
-    kst = now.astimezone(ZoneInfo("Asia/Seoul"))
-    if (
-        _US_DAY_OPEN_KST <= kst.time().replace(tzinfo=None) < _US_DAY_CLOSE_KST
-        and calendar.is_trading_day(kst.date())
-    ):
-        return "DAY"
-    return us_phase(now, calendar).name
+    """Compatibility wrapper around the shared Desk/analysis session decision."""
+    return expected_us_display_session(now, calendar)
 
 
 def _us_session_ladder(client, trade):
@@ -526,17 +621,60 @@ def _us_quote_fetcher_or_none():
         return None
 
     def fetch(symbol: str):
-        expected = _expected_us_display_session(utc_now(), _US_DISPLAY_CALENDAR)
+        observed_at = utc_now()
+        expected = _expected_us_display_session(observed_at, _US_DISPLAY_CALENDAR)
         trade = (
             fetch_us_day_trade(client, symbol)
             if expected == "DAY" else fetch_us_session_trade(client, symbol)
         )
-        if trade is None:
-            return None
-        if expected != "CLOSED" and trade.session != expected:
+        mismatch = trade is not None and expected != "CLOSED" and trade.session != expected
+        if trade is None or mismatch:
             # The latest row can still belong to the preceding session when the new one has
-            # not printed yet.  Showing that price under the new wall-clock label is false.
-            return None
+            # not printed yet. Keep it out of the active-session label, but retain an official
+            # close reference when available and attach a machine-readable failure receipt.
+            try:
+                official = fetch_us_quote(
+                    client, symbol,
+                    excd=(getattr(trade, "excd", None) if trade is not None else None),
+                )
+            except Exception:
+                official = None
+            if official is None:
+                state_dir, _observe_dir, _ledger_dir = worker_dirs()
+                try:
+                    universe = read_json_or_none(us_universe_master_cache_path(state_dir)) or {}
+                except Exception:
+                    universe = {}
+                rows = universe.get("symbols") if isinstance(universe, dict) else []
+                exchange = next((
+                    str(row.get("exchange") or "").upper()
+                    for row in rows if isinstance(row, dict)
+                    and str(row.get("symbol") or "").upper() == symbol.upper()
+                ), "") if isinstance(rows, list) else ""
+                if exchange and exchange not in {"NASDAQ", "NYSE", "AMEX"}:
+                    return UsQuoteUnavailable(
+                        symbol=symbol.upper(), expected_session=expected,
+                        failure_code="UNSUPPORTED_VENUE",
+                        failure_reason=(
+                            f"{exchange} 종목은 현재 KIS NAS/NYS/AMS 시세 범위 밖입니다. "
+                            "가격을 다른 거래소 값으로 대체하지 않았습니다."
+                        ),
+                    )
+                return None
+            observed = getattr(trade, "session", None)
+            reason = (
+                f"expected {expected}, provider returned {observed}"
+                if observed else f"expected {expected}, provider returned no trade"
+            )
+            return UsDisplayQuote(
+                symbol=official.symbol, excd=official.excd, last=official.last,
+                diff=official.diff, rate=official.rate, session="CLOSED_REFERENCE",
+                session_prices={"CLOSE": official.last}, regular_close=official.last,
+                status="REFERENCE", expected_session=expected,
+                failure_code=("SESSION_MISMATCH" if mismatch else "NO_TRADE_THIS_SESSION"),
+                failure_reason=reason,
+                source="kis_overseas_quote_close_reference",
+            )
         prices, regular_close = _us_session_ladder(client, trade)
         if expected == "CLOSED":
             if regular_close is None:
@@ -558,13 +696,23 @@ def _us_quote_fetcher_or_none():
                 if change is not None and previous_close > 0
                 else None
             )
-            return replace(
-                trade, last=regular_close, diff=change, rate=change_pct, session="CLOSED",
+            return UsDisplayQuote(
+                symbol=trade.symbol, excd=trade.excd, last=regular_close,
+                diff=change, rate=change_pct, session="CLOSED",
                 session_prices=dict(prices), regular_close=regular_close,
+                status="CLOSE", expected_session=expected,
+                source="kis_us_minute_regular_close",
             )
         updated = dict(prices)
         updated[trade.session] = trade.last
-        return replace(trade, session_prices=updated, regular_close=regular_close)
+        return UsDisplayQuote(
+            symbol=trade.symbol, excd=trade.excd, last=trade.last,
+            diff=trade.diff, rate=trade.rate, session=trade.session,
+            session_prices=updated, regular_close=regular_close,
+            status="LIVE", expected_session=expected,
+            source=("kis_overseas_day_minute" if expected == "DAY"
+                    else "kis_overseas_session_trade"),
+        )
 
     return fetch
 
@@ -611,7 +759,7 @@ def _drain_quote_poll() -> None:
     """QL 2단 시세 폴 — 주기가 도래한 것만 돈다(매 틱 값싼 시계 검사).
 
     ①활성 조회(데스크가 보고 있는 종목) = 지원 세션 중 7초 ②기본 폴(보유·목표·관심) = 60초·
-    장외 0. 폴은 짧은 작업이라 리포트 드레인·분석 job 을 굶기지 않는다(둘 다 같은 틱 안에서 돈다).
+    KRX+NXT 표시 세션(08:00~08:50·09:00~20:00)에서 동작, 그 밖은 0. 주문/manage 게이트와는 독립이다.
     """
     global _last_base_poll, _last_active_poll
     client = _quote_client_or_none()
@@ -628,14 +776,19 @@ def _drain_quote_poll() -> None:
     active_due = bool(active) and next_due(_last_active_poll, active_interval, monotonic=now)
     if not base_due and not active_due:
         return
-    holdings, targets, watch = ([], [], [])
+    symbols = _QuotePollSymbols()
     if base_due:
-        holdings, targets, watch = _poll_symbols(state_dir, ledger_dir)
+        symbols = _poll_symbols(state_dir, ledger_dir)
     try:
         result = poll_once(
             state_dir=state_dir, kr_client=client,
             us_fetch_fn=us_fetch,
-            holdings=holdings, targets=targets, watchlist=watch,
+            holdings=symbols.kr_holdings,
+            targets=symbols.kr_targets,
+            watchlist=symbols.kr_watchlist,
+            us_holdings=symbols.us_holdings,
+            us_targets=symbols.us_targets,
+            us_watchlist=symbols.us_watchlist,
             include_base=base_due,
         )
     except Exception as exc:  # 폴 실패가 워커를 죽이지 않는다
@@ -648,7 +801,7 @@ def _drain_quote_poll() -> None:
     if result.fetched:
         print(
             f"quote poll: {result.fetched}/{result.attempted} 갱신"
-            f"(활성 {result.active} · KR장 {'열림' if result.kr_session else '닫힘'})"
+            f"(활성 {result.active} · KR시세 {'지원 세션' if result.kr_session else '장외'})"
         )
     for reason in result.skipped_reasons:
         print(f"quote poll note: {reason}")
@@ -898,6 +1051,64 @@ def _start_sector_flow_refresh() -> threading.Thread:
     )
     thread.start()
     _sector_flow_thread = thread
+    return thread
+
+
+def _refresh_us_research_bulk_once(now: datetime | None = None) -> bool:
+    """Refresh SEC FTD/N-PORT at most once per UTC day without blocking analysis jobs.
+
+    Each ingest script validates the official catalog host/path and reuses an existing archive and
+    immutable generation.  A failed child leaves the day unmarked so the daemon retries later.
+    """
+    refresh_date = (now or utc_now()).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "us_research_bulk_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    commands = (
+        [_python(), "scripts/ingest_sec_ftd.py", "--output-dir", str(observe_dir / "sec_ftd")],
+        [_python(), "scripts/ingest_sec_nport.py", "--output-dir", str(observe_dir / "sec_nport")],
+    )
+    for command in commands:
+        proc = run_without_console(
+            command, cwd=str(_REPO), capture_output=True, text=True, timeout=3600,
+        )
+        if proc.stdout:
+            print(proc.stdout, end="")
+        if proc.stderr:
+            print(proc.stderr, end="", file=sys.stderr)
+        if proc.returncode != 0:
+            return False
+    write_json(stamp_path, {
+        "schema_version": "us_research_bulk_refresh.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+    })
+    return True
+
+
+def _us_research_bulk_loop() -> None:
+    """Keep slow public bulk refreshes isolated from quote and analysis job latency."""
+    while True:
+        try:
+            _refresh_us_research_bulk_once()
+        except Exception as exc:
+            print(f"US research bulk refresh failed: {exc!r}", file=sys.stderr)
+        time.sleep(_US_BULK_REFRESH_CHECK_SEC)
+
+
+def _start_us_research_bulk_refresh() -> threading.Thread:
+    global _us_bulk_refresh_thread
+    if _us_bulk_refresh_thread is not None and _us_bulk_refresh_thread.is_alive():
+        return _us_bulk_refresh_thread
+    thread = threading.Thread(
+        target=_us_research_bulk_loop,
+        name="desk-us-research-bulk",
+        daemon=True,
+    )
+    thread.start()
+    _us_bulk_refresh_thread = thread
     return thread
 
 
@@ -1251,6 +1462,7 @@ def main() -> int:
     _start_surface_enrichment()  # 봇 OFF에도 시장판 네트워크 보강; 런타임 writer 생존 시 자동 양보
     _start_interpretation_refresh()  # 봇 OFF에도 로컬 Ollama Advisor 브리핑 생성(주문 0)
     _start_sector_flow_refresh()  # 완료세션 1회·전 유니버스 EOD 수급(느린 호출은 별도 데몬)
+    _start_us_research_bulk_refresh()  # SEC FTD/N-PORT 하루 1회·기존 immutable 세대 재사용
     _start_kr_research_scan()  # runner OFF일 때도 평일 슬롯별 KR 연구 스캔(주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     while True:

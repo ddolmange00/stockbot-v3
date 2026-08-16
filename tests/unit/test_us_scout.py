@@ -29,12 +29,12 @@ def _bars(closes, volumes=None, highs=None):
 
 class TestComputeSignals:
     def test_momentum_absent_on_short_history(self):
-        s = compute_signals("X", _bars([10.0] * 100), gap_pct=None)
+        s = compute_signals("X", _bars([10.0] * 100), completed_return_pct=None)
         assert s.momentum_12_1 is None and s.high_52w_prox is None
 
     def test_momentum_positive_for_uptrend(self):
         closes = [10.0 * (1.005 ** i) for i in range(300)]
-        s = compute_signals("X", _bars(closes), gap_pct=None)
+        s = compute_signals("X", _bars(closes), completed_return_pct=None)
         assert s.momentum_12_1 is not None and s.momentum_12_1 > 0
 
     def test_momentum_skips_recent_month(self):
@@ -42,30 +42,30 @@ class TestComputeSignals:
         # 12-1 window (t-252..t-21) never sees the crash — momentum stays ~0 (the tiny
         # oscillation ratio), never deeply negative.
         closes = [10.0 + 0.01 * (i % 2) for i in range(279)] + [5.0] * 21
-        s = compute_signals("X", _bars(closes), gap_pct=None)
+        s = compute_signals("X", _bars(closes), completed_return_pct=None)
         assert s.momentum_12_1 is not None
         assert abs(s.momentum_12_1) < 0.1  # crash would push it far below -1
 
     def test_rvol_ratio(self):
         vols = [1000.0] * 29 + [3000.0]  # last day 3x the prior-20 average
         closes = [10.0] * 30
-        s = compute_signals("X", _bars(closes, volumes=vols), gap_pct=None)
+        s = compute_signals("X", _bars(closes, volumes=vols), completed_return_pct=None)
         assert s.rvol_20 is not None and math.isclose(s.rvol_20, 3.0)
 
     def test_52w_proximity_at_high(self):
         closes = list(range(1, 301))
         closes = [float(c) for c in closes]
         highs = list(closes)  # high == close so the last close IS the 252d high
-        s = compute_signals("X", _bars(closes, highs=highs), gap_pct=None)
+        s = compute_signals("X", _bars(closes, highs=highs), completed_return_pct=None)
         assert s.high_52w_prox is not None and math.isclose(s.high_52w_prox, 1.0)
 
     def test_lowvol_absent_below_window(self):
-        s = compute_signals("X", _bars([10.0, 10.1] * 30), gap_pct=None)
+        s = compute_signals("X", _bars([10.0, 10.1] * 30), completed_return_pct=None)
         assert s.vol_126 is None  # 60 bars < 127
 
-    def test_gap_passthrough(self):
-        s = compute_signals("X", _bars([10.0] * 30), gap_pct=2.5)
-        assert s.gap_pct == 2.5
+    def test_completed_return_passthrough(self):
+        s = compute_signals("X", _bars([10.0] * 30), completed_return_pct=2.5)
+        assert s.completed_return_pct == 2.5
 
 
 class TestPercentileRanks:
@@ -105,11 +105,11 @@ class TestScoreCrossSection:
     def _sets(self):
         return [
             UsSignalSet("MOMO", momentum_12_1=0.2, rvol_20=1.0, high_52w_prox=0.8,
-                        vol_126=0.02, gap_pct=0.0),
+                        vol_126=0.02, completed_return_pct=0.0),
             UsSignalSet("FLAT", momentum_12_1=0.0, rvol_20=1.0, high_52w_prox=0.5,
-                        vol_126=0.02, gap_pct=0.0),
+                        vol_126=0.02, completed_return_pct=0.0),
             UsSignalSet("NEWB", momentum_12_1=None, rvol_20=3.0, high_52w_prox=None,
-                        vol_126=None, gap_pct=4.0),
+                        vol_126=None, completed_return_pct=4.0),
         ]
 
     def test_momentum_leader_outranks_flat(self):
@@ -131,9 +131,10 @@ class TestScoreCrossSection:
         results = {r.symbol: r for r in score_cross_section(
             self._sets(), {}, thresholds=UsScoutThresholds()
         )}
-        # NEWB: rvol 3.0 >= 2.0 and gap 4.0 >= 2.0
-        assert "INTRADAY_MOMENTUM" in results["NEWB"].candidate_types
-        assert "GAP_FOLLOW" in results["NEWB"].candidate_types
+        # 완료봉 RVOL+수익률은 EOD 관찰만 생성하며 당일 gap/intraday로 위장하지 않는다.
+        assert results["NEWB"].candidate_types == ("EVENT_DRIVEN",)
+        assert "INTRADAY_MOMENTUM" not in results["NEWB"].candidate_types
+        assert "GAP_FOLLOW" not in results["NEWB"].candidate_types
         # MOMO: top momentum percentile (100 >= 70) → SWING_TREND
         assert "SWING_TREND" in results["MOMO"].candidate_types
         # FLAT: no setup story → untyped (not a candidate)
@@ -144,7 +145,20 @@ class TestScoreCrossSection:
             self._sets(), {}, thresholds=UsScoutThresholds()
         )}
         engines = {v["engine"] for v in results["NEWB"].votes}
-        assert engines == {"US_RVOL_20", "US_GAP"}
+        assert engines == {"US_COMPLETED_RVOL_20", "US_COMPLETED_RETURN"}
+
+    def test_corporate_action_suspect_cannot_emit_eod_event(self):
+        [result] = score_cross_section(
+            [UsSignalSet(
+                "SPLT", momentum_12_1=None, rvol_20=5.0, high_52w_prox=None,
+                vol_126=None, completed_return_pct=50.0,
+                corporate_action_suspected=True,
+            )],
+            {},
+            thresholds=UsScoutThresholds(),
+        )
+        assert "EVENT_DRIVEN" not in result.candidate_types
+        assert result.risk_flags == ("corporate_action_suspected",)
 
 
 class TestSectorRsFamily:
@@ -154,9 +168,9 @@ class TestSectorRsFamily:
     def _sets(self):
         return [
             UsSignalSet("A", momentum_12_1=0.1, rvol_20=1.0, high_52w_prox=0.8,
-                        vol_126=0.02, gap_pct=0.0),
+                        vol_126=0.02, completed_return_pct=0.0),
             UsSignalSet("B", momentum_12_1=0.1, rvol_20=1.0, high_52w_prox=0.8,
-                        vol_126=0.02, gap_pct=0.0),
+                        vol_126=0.02, completed_return_pct=0.0),
         ]
 
     def test_absent_provider_is_byte_identical(self):
@@ -170,8 +184,8 @@ class TestSectorRsFamily:
         for r in (*base, *none, *empty):
             assert "sector_rs" not in r.family_pctiles
             assert all(v["engine"] != "US_SECTOR_RS" for v in r.votes)
-        assert [r.context_score for r in base] == [r.context_score for r in none] == \
-               [r.context_score for r in empty]
+        assert [r.context_score for r in base] == [r.context_score for r in none]
+        assert all(r.evidence_health == "PARTIAL" for r in empty)
 
     def test_strong_sector_lifts_context_and_swing(self):
         # A and B are otherwise IDENTICAL signals — only the sector RS differs. The strong-sector
@@ -187,12 +201,12 @@ class TestSectorRsFamily:
     def test_pctile_folded_directly_not_reranked(self):
         # a lone symbol with sector_rs 80 keeps 80 (NOT re-percentiled to 50 as a 1-member rank).
         one = [UsSignalSet("A", momentum_12_1=None, rvol_20=None, high_52w_prox=None,
-                           vol_126=None, gap_pct=None)]
+                           vol_126=None, completed_return_pct=None)]
         results = score_cross_section(
             one, {}, thresholds=UsScoutThresholds(), sector_rs_pctiles={"A": 80.0}
         )
         assert results[0].family_pctiles["sector_rs"] == 80.0
-        assert results[0].context_score == 80.0  # only family present → weighted mean = 80
+        assert 50.0 < results[0].context_score < 80.0  # 1/7 coverage → neutral shrink
 
     def test_provenance_vote_emitted(self):
         results = score_cross_section(

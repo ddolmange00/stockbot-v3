@@ -40,6 +40,8 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -60,18 +62,31 @@ from trade.shared.paths import entry_pause_path  # noqa: E402
 from trade.shared.utils.process_probe import (  # noqa: E402
     any_cmdline_contains,
     configure_utf8_stdio,
+    pids_with_token,
+    process_alive,
     process_cmdline,
+    process_started_at_utc,
     repo_python,
     spawn_detached,
+    terminate_pid,
 )
 
 _HOST = "127.0.0.1"
 _DEFAULT_PORT = 9101  # dashboard.app DEFAULT_PORT 와 동일(SSOT — env DASHBOARD_PORT 오버라이드)
 _READY_TIMEOUT_S = 20.0
+_LOCAL_STATUS_TIMEOUT_S = 2.0
+_DASHBOARD_STOP_TIMEOUT_S = 5.0
 _LOG_PATH = _REPO / "data" / "observe" / "stock_desk_server.log"
 _WORKER_LOG = _REPO / "data" / "observe" / "stock_analysis_worker.log"
 _WORKER_SCRIPT = "scripts/ops/stock_analysis_worker.py"
+_TOSS_POLLER_SCRIPT = "scripts/ops/toss_position_poller.py"
+_TOSS_POLLER_LOG = _REPO / "data" / "observe" / "toss_position_poller.log"
+_DEFAULT_TOSS_ENV = _REPO / "env" / "toss.env"
+_DEFAULT_TOSS_SALT = _REPO / "env" / "toss.salt"
 _WORKER_HEALTH_WAIT_S = 2.0
+_WORKER_STOP_TIMEOUT_S = 5.0
+_WORKER_CODE_ROOTS = ("trade", "us_trade")
+_DASHBOARD_CODE_ROOTS = ("dashboard", "trade", "us_trade")
 _TRADE_ENV = _REPO / "env" / "trade.env"  # 분석 워커·러너 자격증명 — 값 미접근(경로만 전달)
 
 # ── 데이터 봇(트레이드 러너) opt-in 기동 상수(`--with-runner` 전용) ────────────────
@@ -108,6 +123,107 @@ def _is_listening(port: int, timeout: float = 0.4) -> bool:
         return sock.connect_ex((_HOST, port)) == 0
 
 
+@dataclass(frozen=True)
+class DashboardRuntimeStatus:
+    """Identity and code freshness self-reported by the server currently owning the Desk port."""
+
+    pid: int | None
+    stale: bool | None
+    owned_root: bool
+    reason: str | None = None
+
+
+def _local_json(port: int, path: str) -> dict | None:
+    """Read one localhost JSON endpoint.  No external host, state write or credential access."""
+    try:
+        request = urllib.request.Request(
+            f"http://{_HOST}:{port}{path}", headers={"Accept": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=_LOCAL_STATUS_TIMEOUT_S) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        return payload if isinstance(payload, dict) else None
+    except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError):
+        return None
+
+
+def _dashboard_runtime_status(port: int) -> DashboardRuntimeStatus:
+    """Compare the exact local port owner's OS start time with the checkout source mtimes.
+
+    Port-open alone is not readiness: a detached server can stay alive after source changes while
+    ``desk.html`` is served fresh from disk, producing a new-looking UI over an old API process.
+    The light ``/api/dev/status`` root proves checkout ownership.  PID and start time come directly
+    from the process listening on the requested localhost port, because ``/api/ops`` performs a full
+    process/heartbeat scan and can exceed the launcher's bounded status timeout.  Unknown or
+    ambiguous identity always fails closed (never terminate an arbitrary process on the same port).
+    """
+    dev = _local_json(port, "/api/dev/status")
+    root_text = dev.get("root") if isinstance(dev, dict) else None
+    try:
+        owned_root = isinstance(root_text, str) and Path(root_text).resolve() == _REPO.resolve()
+    except OSError:
+        owned_root = False
+    if not owned_root:
+        return DashboardRuntimeStatus(
+            None, None, False,
+            "9101 서버의 저장소 소유권을 확인하지 못해 자동 재기동하지 않습니다.",
+        )
+    listeners = _dashboard_listener_pids(port)
+    if len(listeners) != 1:
+        return DashboardRuntimeStatus(
+            None, None, True,
+            f"이 저장소의 dashboard.app 포트 소유 PID를 하나로 확정하지 못했습니다({listeners}).",
+        )
+    pid = listeners[0]
+    raw_started = process_started_at_utc(pid)
+    newest_mtime, newest_file = _newest_dashboard_source()
+    if raw_started is None or newest_mtime is None:
+        return DashboardRuntimeStatus(
+            pid, None, True, "대시보드 OS 기동시각 또는 소스 수정시각을 확인하지 못했습니다.",
+        )
+    try:
+        started_epoch = datetime.fromisoformat(raw_started.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return DashboardRuntimeStatus(pid, None, True, f"대시보드 기동시각 형식 오류({raw_started!r}).")
+    stale = newest_mtime > started_epoch
+    reason = None
+    if stale:
+        behind = datetime.fromtimestamp(newest_mtime, UTC) - datetime.fromtimestamp(
+            started_epoch, UTC,
+        )
+        reason = f"기동 후 {newest_file} 소스가 바뀌었습니다(기동보다 {behind} 나중)."
+    return DashboardRuntimeStatus(pid, stale, True, reason)
+
+
+def _stop_stale_dashboard(status: DashboardRuntimeStatus, port: int) -> bool:
+    """Stop only the exact stale ``dashboard.app`` process that self-reported on our local port."""
+    pid = status.pid
+    if not status.owned_root or status.stale is not True or pid is None:
+        return False
+    command = process_cmdline(pid) or ""
+    if "dashboard.app" not in command:
+        print(
+            f"stale dashboard PID {pid} identity mismatch — no signal (cmd={command[:160]!r})",
+            file=sys.stderr,
+        )
+        return False
+    print(f"stale stock desk server detected (PID={pid}) — loading current code")
+    terminate_pid(pid, force=False)
+    deadline = time.monotonic() + _DASHBOARD_STOP_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if not process_alive(pid) and not _is_listening(port):
+            return True
+        time.sleep(0.1)
+    # Re-check identity immediately before escalation; a reused PID must never receive a signal.
+    if process_alive(pid) and "dashboard.app" in (process_cmdline(pid) or ""):
+        terminate_pid(pid, force=True)
+    deadline = time.monotonic() + _DASHBOARD_STOP_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if not _is_listening(port):
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def _python() -> str:
     return repo_python(_REPO, fallback=sys.executable)
 
@@ -134,11 +250,180 @@ def _wait_ready(port: int, timeout: float = _READY_TIMEOUT_S) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class WorkerRuntimeStatus:
+    """Exact checkout ownership and code freshness for the long-lived research worker."""
+
+    running: bool
+    pids: tuple[int, ...] = ()
+    stale: bool | None = None
+    owned_root: bool = False
+    reason: str | None = None
+
+
 def _worker_running() -> bool:
     """Cross-platform: cmdline token match (pgrep -f equivalent via process_probe)."""
-    return any_cmdline_contains(_WORKER_SCRIPT) or any_cmdline_contains(
-        _WORKER_SCRIPT.replace("\\", "/")
+    return any(any_cmdline_contains(token) for token in _worker_identity_tokens())
+
+
+def _worker_identity_tokens() -> tuple[str, ...]:
+    """Relative worker argv in POSIX and Windows separator forms (deduplicated)."""
+    return tuple(dict.fromkeys((
+        _WORKER_SCRIPT,
+        _WORKER_SCRIPT.replace("\\", "/"),
+        _WORKER_SCRIPT.replace("/", "\\"),
+    )))
+
+
+def _process_cwd(pid: int) -> Path | None:
+    """Best-effort cwd used only to avoid signalling a worker from another checkout."""
+    try:
+        import psutil
+
+        return Path(psutil.Process(pid).cwd()).resolve()
+    except Exception:
+        return None
+
+
+def _process_listen_ports(pid: int) -> tuple[int, ...]:
+    """Read-only TCP LISTEN ports for one process; access denial stays an honest blank."""
+    try:
+        import psutil
+
+        rows = psutil.Process(pid).net_connections(kind="tcp")
+        return tuple(sorted({
+            int(row.laddr.port)
+            for row in rows
+            if row.status == psutil.CONN_LISTEN and row.laddr
+        }))
+    except Exception:
+        return ()
+
+
+def _dashboard_listener_pids(port: int) -> tuple[int, ...]:
+    """Exact ``dashboard.app`` listeners owned by this checkout, excluding venv proxy parents."""
+    candidates = set(pids_with_token("dashboard.app"))
+    return tuple(sorted(
+        pid for pid in candidates
+        if _process_cwd(pid) == _REPO.resolve()
+        and "dashboard.app" in (process_cmdline(pid) or "")
+        and port in _process_listen_ports(pid)
+    ))
+
+
+def _newest_source(
+    roots: tuple[str, ...], *, suffixes: tuple[str, ...],
+) -> tuple[float | None, str | None]:
+    newest_mtime: float | None = None
+    newest_file: str | None = None
+    for root in (_REPO / name for name in roots):
+        paths = (root,) if root.is_file() else root.rglob("*") if root.is_dir() else ()
+        for path in paths:
+            if not path.is_file() or path.suffix not in suffixes:
+                continue
+            if "__pycache__" in path.parts or any(part.startswith(".") for part in path.parts):
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
+            if newest_mtime is None or mtime > newest_mtime:
+                newest_mtime = mtime
+                try:
+                    newest_file = path.relative_to(_REPO).as_posix()
+                except ValueError:
+                    newest_file = str(path)
+    return newest_mtime, newest_file
+
+
+def _newest_dashboard_source() -> tuple[float | None, str | None]:
+    return _newest_source(_DASHBOARD_CODE_ROOTS, suffixes=(".py", ".html"))
+
+
+def _newest_worker_source() -> tuple[float | None, str | None]:
+    """Newest Python source imported by the worker (cache/build trees excluded)."""
+    return _newest_source(
+        (_WORKER_SCRIPT, *_WORKER_CODE_ROOTS), suffixes=(".py",),
     )
+
+
+def _worker_runtime_status() -> WorkerRuntimeStatus:
+    """Identify this checkout's worker and compare OS start time with source mtimes."""
+    candidates = sorted({
+        pid
+        for token in _worker_identity_tokens()
+        for pid in pids_with_token(token)
+    })
+    if not candidates:
+        return WorkerRuntimeStatus(False)
+    owned = tuple(pid for pid in candidates if _process_cwd(pid) == _REPO.resolve())
+    if not owned:
+        return WorkerRuntimeStatus(
+            True, tuple(candidates), None, False,
+            "분석 워커 명령은 보이지만 이 저장소 소유권을 확인하지 못했습니다.",
+        )
+    started_epochs: list[float] = []
+    for pid in owned:
+        raw = process_started_at_utc(pid)
+        if not raw:
+            continue
+        try:
+            stamp = datetime.fromisoformat(raw)
+            started_epochs.append(stamp.timestamp())
+        except ValueError:
+            continue
+    newest_mtime, newest_file = _newest_worker_source()
+    if not started_epochs or newest_mtime is None:
+        return WorkerRuntimeStatus(
+            True, owned, None, True,
+            "분석 워커 기동시각 또는 소스 수정시각을 확인하지 못했습니다.",
+        )
+    # A Windows venv redirector and its real interpreter form one chain.  The oldest member is the
+    # conservative import boundary: if source is newer than it, restart the whole exact chain.
+    stale = newest_mtime > min(started_epochs)
+    reason = (
+        f"기동 후 {newest_file} 소스가 바뀌었습니다."
+        if stale else None
+    )
+    return WorkerRuntimeStatus(True, owned, stale, True, reason)
+
+
+def _stop_stale_worker(status: WorkerRuntimeStatus) -> bool:
+    """Stop only the stale worker chain proven to belong to this checkout."""
+    if not status.running or status.stale is not True or not status.owned_root or not status.pids:
+        return False
+    targets: list[int] = []
+    for pid in status.pids:
+        command = (process_cmdline(pid) or "").replace("\\", "/")
+        if _WORKER_SCRIPT.replace("\\", "/") not in command or _process_cwd(pid) != _REPO.resolve():
+            print(
+                f"stale analysis worker PID {pid} identity mismatch — no signal",
+                file=sys.stderr,
+            )
+            return False
+        targets.append(pid)
+    print(f"stale analysis worker detected (PID={','.join(map(str, targets))}) — loading current code")
+    for pid in targets:
+        terminate_pid(pid, force=False)
+    deadline = time.monotonic() + _WORKER_STOP_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if all(not process_alive(pid) for pid in targets):
+            return True
+        time.sleep(0.1)
+    for pid in targets:
+        command = (process_cmdline(pid) or "").replace("\\", "/")
+        if (
+            process_alive(pid)
+            and _WORKER_SCRIPT.replace("\\", "/") in command
+            and _process_cwd(pid) == _REPO.resolve()
+        ):
+            terminate_pid(pid, force=True)
+    deadline = time.monotonic() + _WORKER_STOP_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if all(not process_alive(pid) for pid in targets):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def _ensure_worker() -> bool:
@@ -155,8 +440,20 @@ def _ensure_worker() -> bool:
     실패해 False 를 돌려줘도 두 번째 프로세스는 락을 못 잡고 즉시 종료한다.
     """
     if _worker_running():
-        print("analysis worker already running")
-        return True
+        runtime = _worker_runtime_status()
+        if not runtime.running:
+            pass  # 선검사 직후 종료된 경합 — 아래에서 새 워커를 기동한다.
+        elif runtime.stale is True:
+            if not _stop_stale_worker(runtime):
+                print(
+                    "stale analysis worker could not be safely stopped — see app System status",
+                    file=sys.stderr,
+                )
+                return False
+        else:
+            suffix = f" — {runtime.reason}" if runtime.stale is None and runtime.reason else ""
+            print(f"analysis worker already running{suffix}")
+            return True
     if not _TRADE_ENV.exists():
         print("analysis worker: trade env(자격증명) 없음 → 라이브 종목분석은 불가하지만 "
               "편입/제거·워치리스트 드레인을 위해 기동합니다", file=sys.stderr)
@@ -164,7 +461,7 @@ def _ensure_worker() -> bool:
     log = open(_WORKER_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
     log.write(f"\n=== analysis worker start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
     proc = spawn_detached(
-        [_python(), _WORKER_SCRIPT],
+        [_python(), str((_REPO / _WORKER_SCRIPT).resolve())],
         cwd=_REPO, stdout=log, stderr=log,
     )
     time.sleep(_WORKER_HEALTH_WAIT_S)
@@ -180,6 +477,54 @@ def _ensure_worker() -> bool:
             pass
         return False
     print("analysis worker started (read-only · quote+DART · portfolio admissions · no order)")
+    return True
+
+
+def _toss_poller_identity_tokens() -> tuple[str, ...]:
+    return (
+        "scripts/ops/toss_position_poller.py",
+        str(Path("scripts/ops/toss_position_poller.py")),
+    )
+
+
+def _toss_poller_running() -> bool:
+    return any(any_cmdline_contains(token) for token in _toss_poller_identity_tokens())
+
+
+def _toss_credentials_ready() -> bool:
+    return _DEFAULT_TOSS_ENV.is_file() and _DEFAULT_TOSS_SALT.is_file()
+
+
+def _ensure_toss_poller() -> bool:
+    """Start the isolated Toss poller only when dedicated 0600 files already exist."""
+    if not _toss_credentials_ready():
+        print("toss poller: env/toss.env 또는 salt 없음 → 내 계좌는 NOT_WIRED")
+        return True
+    if _toss_poller_running():
+        print("toss poller already running")
+        return True
+    _TOSS_POLLER_LOG.parent.mkdir(parents=True, exist_ok=True)
+    log = _TOSS_POLLER_LOG.open("ab")
+    log.write(f"\n=== toss poller start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+    proc = spawn_detached(
+        [
+            _python(), str(_REPO / _TOSS_POLLER_SCRIPT),
+            "--env-file", str(_DEFAULT_TOSS_ENV),
+            "--salt-file", str(_DEFAULT_TOSS_SALT),
+            "--account-seq", "1",
+        ],
+        cwd=str(_REPO),
+        stdout=log,
+        stderr=log,
+    )
+    time.sleep(0.4)
+    if proc.poll() is not None:
+        print(
+            f"toss poller exited during startup (exit={proc.returncode}) — see {_TOSS_POLLER_LOG}",
+            file=sys.stderr,
+        )
+        return False
+    print("toss poller started (GET-only holdings · no order)")
     return True
 
 
@@ -389,7 +734,20 @@ def _ensure_runner(*, enabled: bool) -> RunnerDecision:
 
 def ensure(port: int, *, with_runner: bool = False) -> int:
     """데스크 서버 + 분석 워커 보장 기동. 러너는 명시 opt-in 일 때만(기본 = 미기동)."""
-    if _is_listening(port):
+    listening = _is_listening(port)
+    if listening:
+        runtime = _dashboard_runtime_status(port)
+        if runtime.stale is True:
+            if not _stop_stale_dashboard(runtime, port):
+                print(
+                    "stale stock desk server could not be safely stopped — see app System status",
+                    file=sys.stderr,
+                )
+                return 1
+            listening = False
+        elif runtime.stale is None:
+            print(f"stock desk code freshness unknown — {runtime.reason}", file=sys.stderr)
+    if listening:
         print(f"stock desk server already up on {_HOST}:{port}")
     else:
         print(f"starting stock desk server on {_HOST}:{port} (read-only)…")
@@ -401,6 +759,7 @@ def ensure(port: int, *, with_runner: bool = False) -> int:
         print(f"ready: http://{_HOST}:{port}/desk")
     if not _ensure_worker():  # 연구 기능(분석) — 계정없는 quote + DART
         return 1
+    _ensure_toss_poller()  # 토스 조회 폴러 — 키 파일 없으면 no-op
     _ensure_runner(enabled=with_runner)  # 데이터 봇 — 기본 미기동(화면 ON 토글이 소유)
     return 0
 

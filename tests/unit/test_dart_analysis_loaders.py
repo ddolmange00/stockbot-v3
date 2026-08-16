@@ -206,6 +206,37 @@ def test_dart_disclosure_loader_attaches_supply_metrics_from_document() -> None:
     assert fact.summary_line and "공급계약" in fact.summary_line
     assert any(t.startswith("amount_krw:4500000000") for t in fact.filing_items)
     assert any(t.startswith("sales_ratio_pct:5.59") for t in fact.filing_items)
+    assert fact.document_status == "PARSED"
+
+
+def test_dart_disclosure_loader_reads_non_metric_document_with_sector_lenses(tmp_path) -> None:
+    def get_bytes(_url: str, params: dict[str, str]) -> bytes:
+        import io
+        import zipfile
+
+        html = """
+        <html><body><p>임상시험의 일차 유효성 평가변수 결과를 확인했으며 환자 등록은 계속됩니다.</p>
+        <p>회사는 유동성 확보를 위해 전환사채 발행을 결정하였고 특수관계자가 참여합니다.</p></body></html>
+        """
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr(f"{params['rcept_no']}.xml", html.encode("utf-8"))
+        return buf.getvalue()
+
+    load = build_dart_disclosures_load(
+        _request(), sector="제약",
+        records=(DisclosureRecord(
+            "투자판단관련주요경영사항", "20260730", "20260730000999",
+        ),),
+        dart_get_bytes=get_bytes, dart_api_key="test-key",
+        document_cache_dir=str(tmp_path),
+    )
+    fact = load.payload[0]
+
+    assert fact.document_status == "PARSED"
+    assert any("임상" in lens for lens in fact.analysis_lenses)
+    assert {item.category for item in fact.findings} >= {"clinical", "dilution"}
+    assert fact.summary_line and fact.findings[0].finding_id in fact.summary_line
 
 
 def test_dart_disclosure_loader_sorts_bio_catalyst_before_routine() -> None:

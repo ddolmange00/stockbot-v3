@@ -41,12 +41,13 @@ from trade.learn.exit_attribution.journal_writer import trade_events_filename
 from trade.learn.measurement.shadow_trade_summary import gross_pnl, net_pnl, net_r
 from trade.observe.market_context.interpretation_brief import _DEFAULT_MODEL
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
+from trade.shared.local_llm import DEFAULT_LOCAL_LLM_CONTEXT_TOKENS, OLLAMA_CHAT_URL
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 
 logger = logging.getLogger(__name__)
 
-_OLLAMA_URL = "http://localhost:11434/api/chat"
+_OLLAMA_URL = OLLAMA_CHAT_URL
 _TIMEOUT_SEC = 900.0  # interpretation_brief 동형(로컬 LLM·데몬 아닌 배치 스크립트라 여유 그대로)
 _MAX_FIELD = 700
 _MAX_ASKS = 6
@@ -293,7 +294,7 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
         ],
         "format": "json",
         "stream": False,
-        "options": {"temperature": 0.2},
+        "options": {"temperature": 0.2, "num_ctx": DEFAULT_LOCAL_LLM_CONTEXT_TOKENS},
     }, timeout=_TIMEOUT_SEC)
     resp.raise_for_status()
     return json.loads(resp.json()["message"]["content"])

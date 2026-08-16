@@ -24,7 +24,7 @@ HOOK_PATHS = ROOT / ".claude" / "hooks" / "guard_protected_paths.py"
 def _run(script: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(script), *args],
-        capture_output=True, text=True, cwd=str(ROOT), check=False,
+        capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), check=False,
     )
 
 
@@ -87,7 +87,7 @@ def test_root_wrappers_are_thin_delegators():
 def _hook_denies(script: Path, payload: dict) -> bool:
     r = subprocess.run(
         [sys.executable, str(script)], input=json.dumps(payload),
-        capture_output=True, text=True, cwd=str(ROOT), check=False,
+        capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), check=False,
     )
     return '"permissionDecision": "deny"' in r.stdout
 

@@ -412,7 +412,8 @@ def evaluate_scenario_job(
     ))
 
 
-def _analysis_document(analysis: Any) -> dict[str, Any]:
+def build_analysis_evaluation_document(analysis: Any) -> dict[str, Any]:
+    """Project one stored analysis into the exact identity contract used by evaluation."""
     market = analysis.market_snapshot.to_dict() if analysis.market_snapshot is not None else None
     return {
         "symbol": analysis.identity.symbol,
@@ -501,7 +502,7 @@ def run_scenario_evaluation_job(
     return evaluate_scenario_job(
         state_dir,
         request_id=request_id,
-        analysis=_analysis_document(analysis),
+        analysis=build_analysis_evaluation_document(analysis),
         candidate=candidate,
         expires_at=expires_at,
         strategy_revision=strategy_revision,
@@ -515,6 +516,7 @@ __all__ = [
     "ScenarioEvaluationJobError",
     "ScenarioEvaluationJobStatus",
     "ScenarioEvaluationJobStore",
+    "build_analysis_evaluation_document",
     "evaluate_scenario_job",
     "run_scenario_evaluation_job",
     "submit_scenario_evaluation",

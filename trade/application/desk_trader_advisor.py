@@ -9,14 +9,24 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from trade.application.filing_intelligence import build_filing_capsule
+from trade.application.horizon_scoring import summarize_horizon_decision_scores
+from trade.application.llm_prompt_budget import (
+    TABULAR_JSON_READER_INSTRUCTION,
+    PromptBudgetExceeded,
+    compact_llm_json,
+    plan_prompt_budget,
+    require_complete_prompt_evaluation,
+)
 from trade.observe.market_context.interpretation_brief import _DEFAULT_MODEL, _OLLAMA_URL
 from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
 from trade.shared.paths import desk_trader_advice_path, premarket_trader_plan_path
@@ -25,14 +35,52 @@ from trade.shared.utils.text_hygiene import injection_reason
 from trade.shared.utils.time_utils import utc_now_iso
 
 _TIMEOUT_SEC = 600.0
-_NUM_CTX = 8192
+_RESERVED_OUTPUT_TOKENS = 3_000
+_MAX_FACT_SHEET_BYTES = 48_000
 _MAX_SCENARIOS = 12
 _MAX_ROWS = 8
 _ACTIONS = frozenset({"WATCH", "AVOID", "MANAGE"})
 _STANCES = frozenset({"WAIT", "SELECTIVE", "RISK_OFF", "MANAGE_ONLY"})
+_ACTIVE_SCENARIO_STATES = frozenset({"REQUESTED", "WATCHING", "READY"})
 _STRATEGY_ID_BY_PLAYBOOK = {
     playbook: row.strategy_id for row in STRATEGY_CATALOG for playbook in row.playbooks
 }
+_FINDING_REF_RE = re.compile(r"\[(F-[A-Za-z0-9-]+)\]")
+
+# Strategy-research capability truth.  This is shown to the LLM so it cannot reinterpret a daily
+# proxy as an intraday fact.  PARTIAL means a real subset exists, not permission to fill the rest.
+_STRATEGY_RESEARCH_CAPABILITIES = (
+    {
+        "axis": "actual_opening_gap_plus_catalyst", "status": "PARTIAL",
+        "available": ["open_vs_prior_close", "prior_range_gap", "pit_fenced_news_catalyst"],
+        "missing": ["single_combined_forward_validated_detector"],
+    },
+    {
+        "axis": "time_adjusted_rvol_plus_sustained_order_flow", "status": "UNSUPPORTED",
+        "available": ["first_5m_volume_observation", "point_in_time_execution_strength"],
+        "missing": ["same_clock_historical_volume_baseline", "sustained_order_flow_series"],
+    },
+    {
+        "axis": "earnings_surprise_persistence_revision", "status": "PARTIAL",
+        "available": ["sue_premium", "earnings_surprise_drift_screener"],
+        "missing": ["multi_report_estimate_revision_history"],
+    },
+    {
+        "axis": "sector_breadth_5_20_60", "status": "UNSUPPORTED",
+        "available": ["single_horizon_sector_relative_strength"],
+        "missing": ["breadth_5d", "breadth_20d", "breadth_60d"],
+    },
+    {
+        "axis": "quality_momentum", "status": "SUPPORTED",
+        "available": ["piotroski", "trend_template", "relative_strength", "quality_screeners"],
+        "missing": [],
+    },
+    {
+        "axis": "corporate_action_risk", "status": "PARTIAL",
+        "available": ["dart_dilution_warnings", "catastrophic_price_gap_guard"],
+        "missing": ["official_complete_corporate_action_calendar"],
+    },
+)
 
 
 class TraderAdviceUnavailable(RuntimeError):
@@ -55,21 +103,133 @@ def _rows(section: Any, *keys: str) -> list[dict[str, Any]]:
     return []
 
 
-def _compact(value: Any, *, depth: int = 0) -> Any:
-    """프롬프트가 700KB 스냅샷 원문으로 비대해지지 않게 구조와 최신 표본만 보존한다."""
-    if depth >= 4:
-        return None
+def _compact(
+    value: Any, *, depth: int = 0, max_depth: int = 6,
+    max_rows: int = _MAX_ROWS, max_fields: int = 20, string_limit: int = 500,
+) -> Any:
+    """Bound a prompt projection without silently turning deep scalar facts into ``None``."""
+    if isinstance(value, str):
+        return value[:string_limit]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if depth >= max_depth:
+        return "TRUNCATED_AT_PROMPT_BOUNDARY"
     if isinstance(value, Mapping):
         return {
-            str(key): _compact(child, depth=depth + 1)
-            for key, child in list(value.items())[:20]
+            str(key): _compact(
+                child, depth=depth + 1, max_depth=max_depth, max_rows=max_rows,
+                max_fields=max_fields, string_limit=string_limit,
+            )
+            for key, child in list(value.items())[:max_fields]
             if key not in {"chart_series", "bars", "raw", "content"}
         }
     if isinstance(value, list):
-        return [_compact(child, depth=depth + 1) for child in value[:_MAX_ROWS]]
-    if isinstance(value, str):
-        return value[:500]
+        return [
+            _compact(
+                child, depth=depth + 1, max_depth=max_depth, max_rows=max_rows,
+                max_fields=max_fields, string_limit=string_limit,
+            )
+            for child in value[:max_rows]
+        ]
     return value
+
+
+_ANALYSIS_RESEARCH_KEYS = (
+    "business_facts", "financial_periods", "supply_snapshot",
+    "short_interest", "news", "technicals", "consensus", "investor_flow",
+    "short_flow", "derived_metrics", "piotroski", "governance", "credit_balance",
+    "institutional_ownership", "section_health", "section_blank_reasons",
+    "investment_sleeves", "horizon_decision_scores", "missing_capabilities",
+)
+
+
+def _project_company_analysis(
+    section: Any, *, supported_symbols: set[str],
+) -> dict[str, Any]:
+    """Project only analyses that can inform an exact supported scenario.
+
+    The surface section contains every durable analysis and can exceed hundreds of kilobytes per
+    company.  The advisor instead gets an explicit, revision-pinned allowlist and bounded samples
+    of high-volume series.  Missing analyses remain visible as coverage facts.
+    """
+    source = section if isinstance(section, Mapping) else {}
+    dense = len(supported_symbols) > 1
+    crowded = len(supported_symbols) > 2
+    research_keys = (
+        (
+            *(() if crowded else ("supply_snapshot", "short_interest")),
+            "news", "technicals", "consensus", "derived_metrics", "piotroski",
+            "investment_sleeves", "horizon_decision_scores",
+            "section_health", "section_blank_reasons", "missing_capabilities",
+        )
+        if dense else _ANALYSIS_RESEARCH_KEYS
+    )
+    selected: list[dict[str, Any]] = []
+    found: set[str] = set()
+    for item in _rows(source, "items"):
+        symbol = str(item.get("symbol") or "").strip()
+        if not symbol or symbol not in supported_symbols or symbol in found:
+            continue
+        quick = item.get("quick") if isinstance(item.get("quick"), Mapping) else {}
+        full = item.get("full") if isinstance(item.get("full"), Mapping) else {}
+        context = item.get("context") if isinstance(item.get("context"), Mapping) else {}
+        selected.append({
+            "symbol": symbol,
+            "market": item.get("market"),
+            "analysis_id": item.get("analysis_id") or quick.get("analysis_id"),
+            "revision": item.get("revision") or quick.get("revision"),
+            "evidence_set_id": item.get("evidence_set_id") or quick.get("evidence_set_id"),
+            "pit_cutoff": quick.get("pit_cutoff"),
+            "quick": {
+                key: _compact(quick.get(key), max_depth=7, max_rows=3, max_fields=24)
+                for key in (
+                    "identity", "business_summary", "latest_financial", "market_snapshot",
+                    "valuation", "section_health", "missing_capabilities",
+                )
+            },
+            "research": {
+                key: _compact(
+                    (
+                        summarize_horizon_decision_scores(full.get(key))
+                        if key == "horizon_decision_scores" else full.get(key)
+                    ), max_depth=6, max_rows=(3 if key == "news" else 1),
+                    max_fields=18,
+                    string_limit=300,
+                )
+                for key in research_keys
+            },
+            "filing_intelligence": build_filing_capsule(
+                full.get("disclosures") if isinstance(full.get("disclosures"), list) else (),
+                max_filings=3, max_findings_per_filing=2,
+                as_of=quick.get("pit_cutoff"),
+            ),
+            "context": _compact(
+                (
+                    {"flow": context.get("flow")} if crowded
+                    else ({key: context.get(key) for key in ("screen", "flow")} if dense else context)
+                ),
+                max_depth=7, max_rows=3, max_fields=24, string_limit=300,
+            ),
+        })
+        found.add(symbol)
+    return {
+        "status": source.get("status"),
+        "requested_symbols": sorted(supported_symbols),
+        "count": len(selected),
+        "items": selected,
+        "missing_symbols": sorted(supported_symbols - found),
+        "errors": _compact(source.get("errors"), max_rows=3),
+        "blank_reason": source.get("blank_reason"),
+    }
+
+
+def _enforce_prompt_budget(facts: Mapping[str, Any]) -> None:
+    payload = json.dumps(facts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(payload) > _MAX_FACT_SHEET_BYTES:
+        raise TraderAdviceUnavailable(
+            "LLM 사실 시트가 프롬프트 예산을 초과했습니다 "
+            f"({len(payload)} > {_MAX_FACT_SHEET_BYTES} bytes)"
+        )
 
 
 def _section_inventory(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -91,18 +251,37 @@ def _section_inventory(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def build_trader_fact_sheet(snapshot: Mapping[str, Any]) -> TraderFactSheet:
-    if not isinstance(snapshot, Mapping):
-        raise ValueError("surface snapshot must be an object")
-    allowed: dict[str, tuple[str, str, str]] = {}
+def _supported_scenario_rows(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
     scenarios: list[dict[str, Any]] = []
-    for row in _rows(snapshot.get("trading_scenario_views"), "items")[:_MAX_SCENARIOS]:
+    seen: set[str] = set()
+    for row in _rows(snapshot.get("trading_scenario_views"), "items"):
         scenario_id = str(row.get("scenario_id") or "").strip()
         symbol = str(row.get("symbol") or "").strip()
         playbook = str(row.get("playbook") or "").strip()
         strategy_id = str(row.get("strategy_id") or "").strip()
-        if not scenario_id or not symbol or _STRATEGY_ID_BY_PLAYBOOK.get(playbook) != strategy_id:
+        if (
+            not scenario_id
+            or scenario_id in seen
+            or not symbol
+            or str(row.get("evaluation_state") or "") not in _ACTIVE_SCENARIO_STATES
+            or _STRATEGY_ID_BY_PLAYBOOK.get(playbook) != strategy_id
+        ):
             continue
+        seen.add(scenario_id)
+        scenarios.append(row)
+    return scenarios
+
+
+def _build_trader_fact_sheet(
+    snapshot: Mapping[str, Any], scenario_rows: Sequence[Mapping[str, Any]],
+) -> TraderFactSheet:
+    allowed: dict[str, tuple[str, str, str]] = {}
+    scenarios: list[dict[str, Any]] = []
+    for row in scenario_rows:
+        scenario_id = str(row.get("scenario_id") or "").strip()
+        symbol = str(row.get("symbol") or "").strip()
+        playbook = str(row.get("playbook") or "").strip()
+        strategy_id = str(row.get("strategy_id") or "").strip()
         allowed[scenario_id] = (symbol, strategy_id, playbook)
         scenarios.append({key: _compact(row.get(key)) for key in (
             "scenario_id", "candidate_id", "scan_run_id", "match_set_id", "symbol",
@@ -112,6 +291,10 @@ def build_trader_fact_sheet(snapshot: Mapping[str, Any]) -> TraderFactSheet:
             "invalidation_predicates", "evidence_revisions",
         )})
 
+    supported_symbols = {identity[0] for identity in allowed.values()}
+    dense = len(supported_symbols) > 1
+    crowded = len(supported_symbols) > 2
+    context_rows, context_fields = ((1, 8 if crowded else 10) if dense else (2, 12))
     strategy_catalog = [
         {"strategy_id": row.strategy_id, "playbooks": list(row.playbooks), "producer": row.producer}
         for row in STRATEGY_CATALOG
@@ -122,35 +305,81 @@ def build_trader_fact_sheet(snapshot: Mapping[str, Any]) -> TraderFactSheet:
             "generated_at_utc": snapshot.get("generated_at_utc"),
         },
         "data_coverage": _section_inventory(snapshot),
-        "system": _compact(snapshot.get("system")),
+        "system": _compact(
+            snapshot.get("system"), max_depth=5, max_rows=3, max_fields=14,
+            string_limit=300,
+        ),
         "market": {
-            key: _compact(snapshot.get(key)) for key in (
+            key: _compact(
+                snapshot.get(key), max_depth=5, max_rows=context_rows,
+                max_fields=context_fields,
+                string_limit=300,
+            ) for key in (
                 "interpretation", "market_briefs", "kr_index_live", "kr_night_live",
                 "us_market", "sector_rs", "sector_flow", "benchmark_race", "macro_kr",
                 "customs_trade", "kr_earnings",
             )
         },
         "portfolio": {
-            "performance": _compact(snapshot.get("performance")),
-            "positions": _compact(snapshot.get("positions")),
+            "performance": _compact(
+                snapshot.get("performance"), max_depth=5, max_rows=3, max_fields=14,
+                string_limit=300,
+            ),
+            "positions": _compact(
+                snapshot.get("positions"), max_depth=5, max_rows=8, max_fields=14,
+                string_limit=300,
+            ),
         },
         "operational_context": {
-            key: _compact(snapshot.get(key)) for key in (
+            key: _compact(
+                snapshot.get(key), max_depth=5, max_rows=context_rows,
+                max_fields=context_fields,
+                string_limit=300,
+            ) for key in (
                 "watchlist", "auto", "market_flows", "analysis_jobs",
                 "scenario_evaluation_jobs", "instrument_workspaces",
             )
         },
-        "candidate_context": _compact(snapshot.get("candidates")),
-        "company_analysis": _compact(snapshot.get("company_analysis")),
-        "scenario_queue_context": _compact(snapshot.get("scenarios")),
+        "candidate_context": _compact(
+            snapshot.get("candidates"), max_depth=5, max_rows=4, max_fields=14,
+            string_limit=300,
+        ),
+        "company_analysis": _project_company_analysis(
+            snapshot.get("company_analysis"), supported_symbols=supported_symbols,
+        ),
+        "scenario_queue_context": _compact(
+            snapshot.get("scenarios"), max_depth=5, max_rows=4, max_fields=14,
+            string_limit=300,
+        ),
         "supported_scenarios": scenarios,
         "strategy_catalog": strategy_catalog,
+        "strategy_research_capabilities": list(_STRATEGY_RESEARCH_CAPABILITIES),
         "authority": {
             "mode": "ADVISORY_ONLY", "may_create_scenario": False,
             "may_place_order": False, "may_bypass_risk_gate": False,
         },
     }
+    if allowed:
+        _enforce_prompt_budget(facts)
     return TraderFactSheet(facts=facts, allowed=allowed)
+
+
+def build_trader_fact_sheets(snapshot: Mapping[str, Any]) -> tuple[TraderFactSheet, ...]:
+    """Build exhaustive LLM batches while keeping the 12-scenario per-call safety bound."""
+    if not isinstance(snapshot, Mapping):
+        raise ValueError("surface snapshot must be an object")
+    rows = _supported_scenario_rows(snapshot)
+    if not rows:
+        return (_build_trader_fact_sheet(snapshot, ()),)
+    return tuple(
+        _build_trader_fact_sheet(snapshot, rows[index:index + _MAX_SCENARIOS])
+        for index in range(0, len(rows), _MAX_SCENARIOS)
+    )
+
+
+def build_trader_fact_sheet(snapshot: Mapping[str, Any]) -> TraderFactSheet:
+    """Backward-compatible first batch; exhaustive callers use ``build_trader_fact_sheets``."""
+    return build_trader_fact_sheets(snapshot)[0]
 
 
 SYSTEM_PROMPT = """당신은 공격적 단타·스윙을 담당하는 자동매매 데스크의 시니어 트레이더 어드바이저다.
@@ -158,16 +387,23 @@ SYSTEM_PROMPT = """당신은 공격적 단타·스윙을 담당하는 자동매�
 높이는 것이다. 입력 JSON은 읽기 전용 사실 시트다. 장전 후보, 간밤 미국장, 뉴스, 거시지표, 시장·섹터·수급,
 현재 보유와 집중도를 함께 비교하고 기회비용까지 반영해 우선순위를 정하라. 공격적이라는 말은 포지션 수를
 늘리는 뜻이 아니라 근거가 겹치는 기회에만 선택적으로 집중한다는 뜻이다. opportunities에는
-supported_scenarios에 있는 scenario_id/symbol/strategy_id/playbook 조합만 그대로 인용하라. 새 전략이나
+supported_scenarios의 모든 항목을 정확히 한 번씩 WATCH/AVOID/MANAGE로 판정하고,
+scenario_id/symbol/strategy_id/playbook 조합을 그대로 인용하라. 새 전략이나
 시나리오를 만들지 마라. 주문·수량·시장가 지시를 쓰지 말고 RiskGate 우회도 제안하지 마라. 데이터가 약하거나
-시나리오 좌표가 불완전하면 WAIT를 택한다.
+시나리오 좌표가 불완전하면 WAIT를 택한다. investment_sleeves는 WATCH_ONLY 연구 분류이며 진입 근거로
+단독 사용하지 마라. horizon_decision_scores는 단타·스윙·중장기 독립 연구 점수이며 합산·평균하거나
+INSUFFICIENT_DATA를 중립 점수로 바꾸지 마라. strategy_research_capabilities가
+PARTIAL/UNSUPPORTED인 축은 존재하는 하위 사실만
+논평하고 결손을 추정으로 채우지 마라. filing_intelligence의 공시를 근거로 쓰면 rationale에
+[finding_id]를 명시하라. METADATA 근거는 Item/공시의 존재만 증명하고, BODY/STRUCTURED 근거만
+그 finding text의 내용을 증명한다. FETCH_FAILED/NOT_REQUESTED는 본문을 읽은 것으로 간주하지 마라.
 출력은 한국어 JSON 객체 하나다:
 {"desk_stance":"WAIT|SELECTIVE|RISK_OFF|MANAGE_ONLY","headline":"한 문장",
 "market_context":["1~5개"],"opportunities":[{"scenario_id":"...","symbol":"...",
 "strategy_id":"...","playbook":"...","action":"WATCH|AVOID|MANAGE","conviction":1,
 "rationale":["근거"],"counter_evidence":["반대 근거"],"trigger":"입력 좌표/조건",
 "invalidation":"입력 무효화 조건"}],"risks":["위험"],"data_gaps":["결손"]}"""
-PROMPT_REVISION = "desk_trader_advisor.v1." + hashlib.sha1(
+PROMPT_REVISION = "desk_trader_advisor.v2." + hashlib.sha1(
     SYSTEM_PROMPT.encode("utf-8")
 ).hexdigest()[:8]
 
@@ -185,6 +421,29 @@ def _text_list(value: Any, limit: int = 8) -> list[str]:
     return [text for item in value[:limit] if (text := _text(item))]
 
 
+def _finding_ids(value: Any) -> set[str]:
+    if isinstance(value, Mapping):
+        found = {str(value["finding_id"])} if isinstance(value.get("finding_id"), str) else set()
+        for child in value.values():
+            found.update(_finding_ids(child))
+        return found
+    if isinstance(value, list):
+        found: set[str] = set()
+        for child in value:
+            found.update(_finding_ids(child))
+        return found
+    return set()
+
+
+def _known_findings_by_symbol(sheet: TraderFactSheet) -> dict[str, set[str]]:
+    company = sheet.facts.get("company_analysis")
+    items = company.get("items") if isinstance(company, Mapping) else []
+    return {
+        str(item.get("symbol")): _finding_ids(item.get("filing_intelligence"))
+        for item in items if isinstance(item, Mapping) and item.get("symbol")
+    } if isinstance(items, list) else {}
+
+
 def validate_trader_advice(raw: Any, sheet: TraderFactSheet) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
         return None
@@ -193,6 +452,7 @@ def validate_trader_advice(raw: Any, sheet: TraderFactSheet) -> dict[str, Any] |
     if stance not in _STANCES or headline is None:
         return None
     opportunities: list[dict[str, Any]] = []
+    known_findings = _known_findings_by_symbol(sheet)
     seen: set[str] = set()
     raw_opportunities = raw.get("opportunities")
     if not isinstance(raw_opportunities, list):
@@ -211,10 +471,14 @@ def validate_trader_advice(raw: Any, sheet: TraderFactSheet) -> dict[str, Any] |
         action = str(row.get("action") or "").upper()
         conviction = row.get("conviction")
         rationale = _text_list(row.get("rationale"))
+        cited = {match for text in rationale for match in _FINDING_REF_RE.findall(text)}
         trigger, invalidation = _text(row.get("trigger")), _text(row.get("invalidation"))
         if action not in _ACTIONS or not isinstance(conviction, int) or isinstance(conviction, bool):
             return None
-        if not 1 <= conviction <= 5 or not rationale or trigger is None or invalidation is None:
+        if (
+            not 1 <= conviction <= 5 or not rationale or trigger is None or invalidation is None
+            or not cited.issubset(known_findings.get(symbol, set()))
+        ):
             return None
         seen.add(scenario_id)
         opportunities.append({
@@ -223,6 +487,8 @@ def validate_trader_advice(raw: Any, sheet: TraderFactSheet) -> dict[str, Any] |
             "rationale": rationale, "counter_evidence": _text_list(row.get("counter_evidence")),
             "trigger": trigger, "invalidation": invalidation,
         })
+    if seen != set(sheet.allowed) or len(raw_opportunities) != len(sheet.allowed):
+        return None
     return {
         "desk_stance": stance, "headline": headline,
         "market_context": _text_list(raw.get("market_context"), 5),
@@ -238,20 +504,92 @@ def resolve_model(model: str | None = None) -> str:
 
 
 def _default_generate(model: str, facts: dict[str, Any]) -> Any:
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": compact_llm_json(facts) + TABULAR_JSON_READER_INSTRUCTION,
+        },
+    ]
+    budget = plan_prompt_budget(
+        messages, reserved_output_tokens=_RESERVED_OUTPUT_TOKENS,
+    )
+    num_ctx = int(budget["num_ctx"])
     response = httpx.post(_OLLAMA_URL, json={
         "model": model,
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT},
-                     {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}],
+        "messages": messages,
         "format": "json", "stream": False,
-        "options": {"temperature": 0.15, "num_ctx": _NUM_CTX},
+        "options": {
+            "temperature": 0.15, "num_ctx": num_ctx,
+            "num_predict": _RESERVED_OUTPUT_TOKENS,
+        },
     }, timeout=_TIMEOUT_SEC)
     response.raise_for_status()
-    return json.loads(response.json()["message"]["content"])
+    body = response.json()
+    require_complete_prompt_evaluation(budget, body.get("prompt_eval_count"))
+    return json.loads(body["message"]["content"])
 
 
-def _fingerprint(sheet: TraderFactSheet, model: str) -> str:
+def _facts_digest(facts: Any) -> str:
+    payload = json.dumps(facts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _fingerprint(sheets: Sequence[TraderFactSheet], model: str) -> str:
+    facts = [sheet.facts for sheet in sheets]
+    digest = _facts_digest(facts[0] if len(facts) == 1 else facts)
+    return f"{PROMPT_REVISION}|{model}|{digest}"
+
+
+def _batch_fingerprint(sheet: TraderFactSheet, model: str) -> str:
     payload = json.dumps(sheet.facts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return f"{PROMPT_REVISION}|{model}|{hashlib.sha256(payload.encode()).hexdigest()}"
+
+
+def _unique_texts(rows: Sequence[Mapping[str, Any]], key: str, limit: int) -> list[str]:
+    values: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        for value in row.get(key, []):
+            if isinstance(value, str) and value not in seen:
+                seen.add(value)
+                values.append(value)
+                if len(values) >= limit:
+                    return values
+    return values
+
+
+def _merge_batch_advice(
+    rows: Sequence[Mapping[str, Any]], sheets: Sequence[TraderFactSheet],
+) -> dict[str, Any]:
+    stance_priority = {"SELECTIVE": 0, "WAIT": 1, "MANAGE_ONLY": 2, "RISK_OFF": 3}
+    stance = max(
+        (str(row["desk_stance"]) for row in rows),
+        key=lambda value: stance_priority[value],
+    )
+    headlines = list(dict.fromkeys(str(row["headline"]) for row in rows))
+    headline = headlines[0] if len(headlines) == 1 else (
+        f"{len(rows)}개 배치 종합: " + " / ".join(headlines)
+    )[:500]
+    opinions = {
+        str(opinion["scenario_id"]): dict(opinion)
+        for row in rows
+        for opinion in row.get("opportunities", [])
+        if isinstance(opinion, Mapping)
+    }
+    scenario_order = [scenario_id for sheet in sheets for scenario_id in sheet.allowed]
+    if set(opinions) != set(scenario_order):
+        raise TraderAdviceUnavailable("LLM 배치 병합 중 시나리오 심사 범위가 불완전합니다")
+    return {
+        "desk_stance": stance,
+        "headline": headline,
+        "market_context": _unique_texts(rows, "market_context", 5),
+        "opportunities": [opinions[scenario_id] for scenario_id in scenario_order],
+        "risks": _unique_texts(rows, "risks", 8),
+        "data_gaps": _unique_texts(rows, "data_gaps", 8),
+        "execution_authority": "ADVISORY_ONLY",
+        "order_calls": 0,
+    }
 
 
 def generate_trader_advice(
@@ -259,18 +597,21 @@ def generate_trader_advice(
     model: str | None = None, force: bool = False, generate_fn=None,
 ) -> tuple[dict[str, Any], bool]:
     """전체 표면 조언을 생성한다. 지원 시나리오가 없으면 LLM 호출 없이 정직한 WAIT."""
-    sheet = build_trader_fact_sheet(snapshot)
+    sheets = build_trader_fact_sheets(snapshot)
     resolved_model = resolve_model(model)
-    if not sheet.allowed:
+    if not sheets[0].allowed:
         return ({
             "desk_stance": "WAIT", "headline": "검증된 매매 시나리오가 없어 신규 판단을 보류합니다.",
             "market_context": [], "opportunities": [], "risks": [],
             "data_gaps": ["NO_SUPPORTED_SCENARIO"], "reason_code": "NO_SUPPORTED_SCENARIO",
             "execution_authority": "ADVISORY_ONLY", "model": None,
             "order_calls": 0,
+            "batch_count": 0, "evaluated_scenario_count": 0,
+            "source_batch_fingerprints": [],
             "generated_at_utc": utc_now_iso(), "source_snapshot_id": snapshot.get("generated_at_utc"),
         }, False)
-    fingerprint = _fingerprint(sheet, resolved_model)
+    fingerprint = _fingerprint(sheets, resolved_model)
+    batch_fingerprints = [_batch_fingerprint(sheet, resolved_model) for sheet in sheets]
     path = desk_trader_advice_path(state_dir)
     if not force:
         try:
@@ -281,26 +622,36 @@ def generate_trader_advice(
             return cached, True
     generate = generate_fn or _default_generate
     started = time.monotonic()
-    errors: list[str] = []
-    advice = None
-    for attempt in (1, 2):
-        try:
-            advice = validate_trader_advice(generate(resolved_model, sheet.facts), sheet)
-        except Exception as exc:
-            errors.append(f"{attempt}회차 {type(exc).__name__}: {exc}"[:300])
-        if advice is not None:
-            break
-        errors.append(f"{attempt}회차 출력 계약 불일치")
-    if advice is None:
-        raise TraderAdviceUnavailable(
-            f"로컬 LLM({resolved_model}) 트레이더 조언 생성 실패 — " + " / ".join(errors)
-        )
+    batch_advice: list[dict[str, Any]] = []
+    for batch_index, sheet in enumerate(sheets, start=1):
+        errors: list[str] = []
+        advice = None
+        for attempt in (1, 2):
+            try:
+                advice = validate_trader_advice(generate(resolved_model, sheet.facts), sheet)
+            except Exception as exc:
+                errors.append(f"{attempt}회차 {type(exc).__name__}: {exc}"[:300])
+                if isinstance(exc, PromptBudgetExceeded):
+                    break
+            if advice is not None:
+                break
+            errors.append(f"{attempt}회차 출력 계약 불일치")
+        if advice is None:
+            raise TraderAdviceUnavailable(
+                f"로컬 LLM({resolved_model}) {batch_index}/{len(sheets)} 배치 조언 생성 실패 — "
+                + " / ".join(errors)
+            )
+        batch_advice.append(advice)
+    advice = _merge_batch_advice(batch_advice, sheets)
     advice.update({
         "model": resolved_model, "generated_at_utc": utc_now_iso(),
         "elapsed_sec": round(time.monotonic() - started, 2),
         "source_fingerprint": fingerprint,
+        "source_batch_fingerprints": batch_fingerprints,
+        "batch_count": len(sheets),
+        "evaluated_scenario_count": sum(len(sheet.allowed) for sheet in sheets),
         "source_snapshot_id": snapshot.get("generated_at_utc"),
-        "data_coverage": sheet.facts["data_coverage"],
+        "data_coverage": sheets[0].facts["data_coverage"],
     })
     write_json(path, advice)
     return advice, False
@@ -310,9 +661,10 @@ def build_premarket_trader_plan(
     snapshot: Mapping[str, Any], advice: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Pin an LLM opinion to existing exact scenarios without granting execution authority."""
-    sheet = build_trader_fact_sheet(snapshot)
+    sheets = build_trader_fact_sheets(snapshot)
     supported = {
         str(row.get("scenario_id")): row
+        for sheet in sheets
         for row in sheet.facts["supported_scenarios"]
         if isinstance(row, Mapping)
     }
@@ -350,7 +702,7 @@ def build_premarket_trader_plan(
     source_fingerprint = advice.get("source_fingerprint")
     if not source_fingerprint:
         raw = json.dumps(
-            {"snapshot": sheet.facts, "advice": dict(advice)},
+            {"snapshot": [sheet.facts for sheet in sheets], "advice": dict(advice)},
             ensure_ascii=False, sort_keys=True, separators=(",", ":"),
         )
         source_fingerprint = hashlib.sha256(raw.encode()).hexdigest()
@@ -359,6 +711,15 @@ def build_premarket_trader_plan(
         "generated_at_utc": advice.get("generated_at_utc") or utc_now_iso(),
         "source_snapshot_id": snapshot.get("snapshot_id") or snapshot.get("generated_at_utc"),
         "source_fingerprint": source_fingerprint,
+        "source_batch_fingerprints": list(advice.get("source_batch_fingerprints") or []),
+        "batch_count": advice.get("batch_count", len(sheets) if supported else 0),
+        "evaluated_scenario_count": advice.get(
+            "evaluated_scenario_count", len(supported),
+        ),
+        # 모델/프롬프트와 분리된 사실 입력 해시. source_fingerprint는
+        # ``prompt_revision|model|facts_sha256`` 전체 계보이고, 이 필드는 동일 사실셋을
+        # 모델/프롬프트 cohort와 독립 비교하기 위한 명시 축이다.
+        "facts_fingerprint": str(source_fingerprint).rsplit("|", 1)[-1],
         "prompt_revision": PROMPT_REVISION,
         "model": advice.get("model"),
         "desk_stance": advice.get("desk_stance"),
@@ -390,7 +751,8 @@ def generate_premarket_trader_plan(
 
 __all__ = [
     "PROMPT_REVISION", "SYSTEM_PROMPT", "TraderAdviceUnavailable", "TraderFactSheet",
-    "build_premarket_trader_plan", "build_trader_fact_sheet", "generate_premarket_trader_plan",
+    "build_premarket_trader_plan", "build_trader_fact_sheet", "build_trader_fact_sheets",
+    "generate_premarket_trader_plan",
     "generate_trader_advice", "resolve_model",
     "validate_trader_advice",
 ]

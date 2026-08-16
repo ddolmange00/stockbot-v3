@@ -24,7 +24,7 @@ class ClassifierParams:
 
     rvol_momentum_min: float = 2.0     # RVOL >= 2x → momentum candidate
     rvol_orb_min: float = 1.5          # RVOL >= 1.5x → ORB candidate
-    gap_pct_threshold: float = 0.01    # 1% gap from prior range midpoint
+    gap_pct_threshold: float = 0.01    # 1% open gap from the actual prior close
     rvol_event_min: float = 5.0        # RVOL >= 5x → likely event/news
     level_proximity_min: float = 50.0  # scout level_proximity_score for SWING_PULLBACK
     vwap_tolerance_pct: float = 0.005  # close within this of VWAP → INTRADAY_VWAP
@@ -67,7 +67,15 @@ def classify(scout: ScoutResult, params: ClassifierParams | None = None) -> Clas
     bar = scout.bar
     types: list[str] = []
 
-    gap_pct = _estimate_gap_pct(bar)
+    gap_pct, range_gap_pct = _gap_facts(bar)
+    # close gap과 전일 range 이탈을 동시에 요구한다. 전일 변동폭이 넓은 종목의 midpoint 차이를
+    # 갭으로 오인하지 않고, 전일 종가/범위가 없으면 추정값을 날조하지 않는다.
+    is_gap_follow = (
+        gap_pct is not None
+        and abs(gap_pct) >= p.gap_pct_threshold
+        and range_gap_pct is not None
+        and range_gap_pct != 0.0
+    )
     is_near_level = scout.level_proximity_score >= p.level_proximity_min
 
     # EVENT_DRIVEN on very high RVOL. Classification is additive: a bar can also pick up
@@ -75,10 +83,10 @@ def classify(scout: ScoutResult, params: ClassifierParams | None = None) -> Clas
     if bar.rvol >= p.rvol_event_min:
         types.append("EVENT_DRIVEN")
 
-    if abs(gap_pct) >= p.gap_pct_threshold:
+    if is_gap_follow:
         types.append("GAP_FOLLOW")
 
-    if bar.rvol >= p.rvol_momentum_min and abs(gap_pct) < p.gap_pct_threshold:
+    if bar.rvol >= p.rvol_momentum_min and not is_gap_follow:
         types.append("INTRADAY_MOMENTUM")
 
     if bar.rvol >= p.rvol_orb_min:
@@ -94,9 +102,6 @@ def classify(scout: ScoutResult, params: ClassifierParams | None = None) -> Clas
     if is_near_level and bar.prior_low is not None:
         types.append("SWING_PULLBACK")
 
-    if not types:
-        types.append("INTRADAY_MOMENTUM")
-
     # Dedup, then order by the DECLARED priority (candidate_types[0] = primary type for downstream
     # activation/scheduling/label). Was incidental CODE order; CANDIDATE_TYPE_ORDER makes [0] a
     # declared, vote-order-independent choice (F 등록부 항목 'F13-c'). Unknown types (shouldn't occur —
@@ -106,13 +111,36 @@ def classify(scout: ScoutResult, params: ClassifierParams | None = None) -> Clas
     return ClassifiedCandidate(scout=scout, candidate_types=deduped)
 
 
-def _estimate_gap_pct(bar: BarData) -> float:
-    if bar.prior_high is None or bar.prior_low is None:
-        return 0.0
-    prior_mid = (bar.prior_high + bar.prior_low) / 2.0
-    if prior_mid <= 0:
-        return 0.0
-    return (bar.open - prior_mid) / prior_mid
+def _gap_facts(bar: BarData) -> tuple[float | None, float | None]:
+    """Return (open-vs-prior-close gap, open-vs-prior-range gap).
+
+    ``None`` means unavailable/invalid, never "zero gap". A range gap is 0 only when the
+    open is genuinely inside the valid prior range. This distinction keeps missing facts
+    from masquerading as evidence against a gap.
+    """
+    prior_close = bar.prior_close
+    close_gap = (
+        (bar.open - prior_close) / prior_close
+        if prior_close is not None and math.isfinite(prior_close) and prior_close > 0
+        else None
+    )
+    prior_high = bar.prior_high
+    prior_low = bar.prior_low
+    if (
+        prior_high is None
+        or prior_low is None
+        or not math.isfinite(prior_high)
+        or not math.isfinite(prior_low)
+        or prior_high <= 0
+        or prior_low <= 0
+        or prior_low > prior_high
+    ):
+        return close_gap, None
+    if bar.open > prior_high:
+        return close_gap, (bar.open - prior_high) / prior_high
+    if bar.open < prior_low:
+        return close_gap, (bar.open - prior_low) / prior_low
+    return close_gap, 0.0
 
 
 def _near_vwap(close: float, vwap: float, tolerance_pct: float) -> bool:

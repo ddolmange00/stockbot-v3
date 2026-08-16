@@ -1,4 +1,4 @@
-"""Read-only adapter from surface ChartSeries to Lightweight Charts candles.
+"""Read-only adapter from durable ChartSeries to Lightweight Charts candles.
 
 The dashboard never fetches market data.  It returns a chart only when the caller supplies the
 exact ``bar_set_id`` already pinned by the selected candidate/scenario/position context.
@@ -7,7 +7,12 @@ exact ``bar_set_id`` already pinned by the selected candidate/scenario/position 
 intraday).  It is a *disambiguator*, not a second identity: the ``bar_set_id`` still has to
 match, so asking for ``15m`` with a daily revision is an explicit mismatch error rather than a
 silent fallback to the daily bars.
+
+The exact endpoint remains the audit/replay surface.  ``latest_candles`` is a separate display-only
+projection over the store's atomic latest pointer so a newer collected revision can be shown without
+changing the candidate, analysis, scenario, or order identity that was pinned earlier.
 """
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -33,6 +38,61 @@ class StockChartReader:
     ) -> None:
         self._snapshot = snapshot_fn
         self._chart_store = chart_store
+
+    def latest_candles(
+        self,
+        symbol: str,
+        *,
+        market: str,
+        interval: str | None = None,
+        decision_bar_set_id: str | None = None,
+    ) -> dict[str, object]:
+        """Return the atomic latest series for display, never as decision evidence."""
+        code = str(symbol or "").strip().upper()
+        board = str(market or "").strip().upper()
+        requested_interval = (interval or DEFAULT_INTERVAL).strip()
+        base: dict[str, object] = {
+            "symbol": code,
+            "market": board,
+            "bar_set_id": None,
+            "decision_bar_set_id": decision_bar_set_id,
+            "is_newer_than_decision": None,
+            "interval": requested_interval,
+            "candles": [],
+            "available": False,
+            "source": "chart_series_latest",
+            "visual_reference_only": True,
+            "identity_status": "DISPLAY_LATEST",
+            "context": None,
+            "overlays": {"scenarios": [], "scenario": None, "position": None},
+            "error": None,
+        }
+        if board not in {"KR", "US"}:
+            base["error"] = "MARKET_UNSUPPORTED"
+            return base
+        if requested_interval not in SUPPORTED_INTERVALS:
+            base["error"] = "INTERVAL_UNSUPPORTED"
+            return base
+        if self._chart_store is None:
+            base["error"] = "CHART_STORE_UNAVAILABLE"
+            return base
+        try:
+            series = self._chart_store.load(board, code, requested_interval)
+        except (ChartSeriesContractError, OSError, ValueError):
+            base["error"] = "CHART_UNREADABLE"
+            return base
+        if series is None:
+            base["error"] = "CHART_NOT_FOUND"
+            return base
+        if series.market != board or series.symbol != code or series.interval != requested_interval:
+            base["error"] = "LATEST_POINTER_IDENTITY_MISMATCH"
+            return base
+        base["is_newer_than_decision"] = (
+            series.bar_set_id != decision_bar_set_id
+            if isinstance(decision_bar_set_id, str) and decision_bar_set_id
+            else None
+        )
+        return _project_series(base, series.to_dict(), requested_interval)
 
     def candles(
         self,
@@ -73,9 +133,16 @@ class StockChartReader:
         except Exception:
             base["error"] = "SNAPSHOT_UNREADABLE"
             return base
-        context_requested = any((
-            workspace_id, candidate_id, match_set_id, scenario_id, scenario_revision, position_id,
-        ))
+        context_requested = any(
+            (
+                workspace_id,
+                candidate_id,
+                match_set_id,
+                scenario_id,
+                scenario_revision,
+                position_id,
+            )
+        )
         if context_requested and not workspace_id:
             base["error"] = "WORKSPACE_ID_REQUIRED"
             return base
@@ -95,7 +162,8 @@ class StockChartReader:
             workspaces = _items(snapshot, "instrument_workspaces")
             workspace = next(
                 (
-                    item for item in workspaces
+                    item
+                    for item in workspaces
                     if item.get("workspace_id") == workspace_id and item.get("symbol") == code
                 ),
                 None,
@@ -122,7 +190,8 @@ class StockChartReader:
                     return base
                 candidate_row = next(
                     (
-                        row for row in _items(snapshot, "candidates")
+                        row
+                        for row in _items(snapshot, "candidates")
                         if row.get("candidate_id") == candidate_id
                         and row.get("bar_revision") == bar_set_id
                         and isinstance(row.get("scenario_match_set"), dict)
@@ -134,15 +203,20 @@ class StockChartReader:
                     base["error"] = "CANDIDATE_MATCH_RECORD_NOT_FOUND"
                     return base
                 outcomes = candidate_row["scenario_match_set"].get("outcomes")
-                scenario_cohort = [
-                    _research_scenario_overlay(item)
-                    for item in outcomes
-                    if isinstance(item, dict)
-                ] if isinstance(outcomes, list) else []
+                scenario_cohort = (
+                    [
+                        _research_scenario_overlay(item)
+                        for item in outcomes
+                        if isinstance(item, dict)
+                    ]
+                    if isinstance(outcomes, list)
+                    else []
+                )
             if scenario_requested:
                 scenario_ref = next(
                     (
-                        item for item in scenario_refs
+                        item
+                        for item in scenario_refs
                         if isinstance(item, dict)
                         and item.get("scenario_id") == scenario_id
                         and item.get("scenario_revision") == scenario_revision
@@ -158,7 +232,8 @@ class StockChartReader:
                 position_refs = position_refs if isinstance(position_refs, list) else []
                 position_ref = next(
                     (
-                        item for item in position_refs
+                        item
+                        for item in position_refs
                         if isinstance(item, dict) and item.get("position_id") == position_id
                     ),
                     None,
@@ -180,7 +255,8 @@ class StockChartReader:
             if scenario_ref is not None:
                 scenario_row = next(
                     (
-                        row for row in _scenario_rows(snapshot)
+                        row
+                        for row in _scenario_rows(snapshot)
                         if row.get("scenario_id") == scenario_id
                         and row.get("scenario_revision") == scenario_revision
                         and row.get("bar_revision") == bar_set_id
@@ -198,7 +274,8 @@ class StockChartReader:
             if position_ref is not None:
                 position_row = next(
                     (
-                        row for row in _items(snapshot, "positions", key="rows")
+                        row
+                        for row in _items(snapshot, "positions", key="rows")
                         if _position_id(row) == position_id
                         and row.get("bar_revision") == bar_set_id
                         and row.get("originating_scenario_id") == scenario_id
@@ -232,12 +309,17 @@ class StockChartReader:
             base["identity_status"] = "BAR_ONLY"
         section = snapshot.get("chart_series") if isinstance(snapshot, dict) else None
         items = section.get("items") if isinstance(section, dict) else None
-        symbol_items = [
-            item for item in items
-            if isinstance(item, dict)
-            and item.get("symbol") == code
-            and item.get("interval") == requested_interval
-        ] if isinstance(items, list) else []
+        symbol_items = (
+            [
+                item
+                for item in items
+                if isinstance(item, dict)
+                and item.get("symbol") == code
+                and item.get("interval") == requested_interval
+            ]
+            if isinstance(items, list)
+            else []
+        )
         matching = next(
             (item for item in symbol_items if item.get("bar_set_id") == bar_set_id), None
         )
@@ -257,44 +339,54 @@ class StockChartReader:
         if matching is None:
             base["error"] = (
                 "BAR_IDENTITY_MISMATCH"
-                if symbol_items or loaded_from_store is not None else "CHART_NOT_FOUND"
+                if symbol_items or loaded_from_store is not None
+                else "CHART_NOT_FOUND"
             )
             return base
-        raw_bars = matching.get("bars")
-        if not isinstance(raw_bars, list) or not raw_bars:
-            base["error"] = "CHART_EMPTY"
-            return base
-        candles = []
-        timezone_name = matching.get("timezone")
-        try:
-            chart_tz = ZoneInfo(str(timezone_name))
-        except (ZoneInfoNotFoundError, ValueError):
-            chart_tz = None
-        for item in raw_bars:
-            if not isinstance(item, dict):
-                continue
-            candle = {
-                "time": item.get("date"),
-                "open": item.get("open"),
-                "high": item.get("high"),
-                "low": item.get("low"),
-                "close": item.get("close"),
-                "volume": item.get("volume"),
-            }
-            if requested_interval != DEFAULT_INTERVAL and chart_tz is not None:
-                try:
-                    local = datetime.strptime(str(item.get("date")), "%Y-%m-%d %H:%M").replace(
-                        tzinfo=chart_tz
-                    )
-                except ValueError:
-                    pass
-                else:
-                    candle["timestamp"] = int(local.timestamp())
-            candles.append(candle)
-        if not candles:
-            base["error"] = "CHART_EMPTY"
-            return base
-        base.update({
+        return _project_series(base, matching, requested_interval)
+
+
+def _project_series(
+    base: dict[str, object],
+    matching: dict[str, Any],
+    requested_interval: str,
+) -> dict[str, object]:
+    raw_bars = matching.get("bars")
+    if not isinstance(raw_bars, list) or not raw_bars:
+        base["error"] = "CHART_EMPTY"
+        return base
+    candles = []
+    timezone_name = matching.get("timezone")
+    try:
+        chart_tz = ZoneInfo(str(timezone_name))
+    except (ZoneInfoNotFoundError, ValueError):
+        chart_tz = None
+    for item in raw_bars:
+        if not isinstance(item, dict):
+            continue
+        candle = {
+            "time": item.get("date"),
+            "open": item.get("open"),
+            "high": item.get("high"),
+            "low": item.get("low"),
+            "close": item.get("close"),
+            "volume": item.get("volume"),
+        }
+        if requested_interval != DEFAULT_INTERVAL and chart_tz is not None:
+            try:
+                local = datetime.strptime(str(item.get("date")), "%Y-%m-%d %H:%M").replace(
+                    tzinfo=chart_tz
+                )
+            except ValueError:
+                pass
+            else:
+                candle["timestamp"] = int(local.timestamp())
+        candles.append(candle)
+    if not candles:
+        base["error"] = "CHART_EMPTY"
+        return base
+    base.update(
+        {
             "bar_set_id": matching.get("bar_set_id"),
             "interval": matching.get("interval"),
             "candles": candles,
@@ -304,8 +396,9 @@ class StockChartReader:
             "adjusted": matching.get("adjusted"),
             "gap_count": matching.get("gap_count"),
             "timezone": timezone_name,
-        })
-        return base
+        }
+    )
+    return base
 
 
 def _items(snapshot: object, section: str, *, key: str = "items") -> list[dict[str, Any]]:
@@ -342,27 +435,67 @@ def _project(row: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
 
 
 def _scenario_overlay(row: dict[str, Any]) -> dict[str, Any]:
-    return _project(row, (
-        "request_id", "scenario_id", "scenario_revision", "bar_revision", "state", "playbook",
-        "entry", "entry1", "entry2", "entry_band", "stop", "target", "current_price",
-    ))
+    return _project(
+        row,
+        (
+            "request_id",
+            "scenario_id",
+            "scenario_revision",
+            "bar_revision",
+            "state",
+            "playbook",
+            "entry",
+            "entry1",
+            "entry2",
+            "entry_band",
+            "stop",
+            "target",
+            "current_price",
+        ),
+    )
 
 
 def _position_overlay(row: dict[str, Any]) -> dict[str, Any]:
-    projected = _project(row, (
-        "position_id", "trade_id", "run_id", "bar_revision", "originating_scenario_id",
-        "originating_scenario_revision", "actual_avg_entry", "entry_price", "current_stop",
-        "active_sl", "current_price", "qty", "quantity", "position_state", "state",
-    ))
+    projected = _project(
+        row,
+        (
+            "position_id",
+            "trade_id",
+            "run_id",
+            "bar_revision",
+            "originating_scenario_id",
+            "originating_scenario_revision",
+            "actual_avg_entry",
+            "entry_price",
+            "current_stop",
+            "active_sl",
+            "current_price",
+            "qty",
+            "quantity",
+            "position_state",
+            "state",
+        ),
+    )
     projected["position_id"] = _position_id(row)
     return projected
 
 
 def _research_scenario_overlay(row: dict[str, Any]) -> dict[str, Any]:
-    return _project(row, (
-        "scenario_id", "revision", "status", "playbook", "entry", "stop", "target", "rr",
-        "valid_until", "rejection_reason",
-    ))
+    return _project(
+        row,
+        (
+            "scenario_id",
+            "revision",
+            "status",
+            "playbook",
+            "entry",
+            "stop",
+            "target",
+            "rr",
+            "valid_until",
+            "rejection_reason",
+        ),
+    )
 
 
 __all__ = ["DEFAULT_INTERVAL", "SUPPORTED_INTERVALS", "StockChartReader"]

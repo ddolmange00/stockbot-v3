@@ -23,7 +23,7 @@ from trade.application.review_external_position import (
     suggest_position_plan,
 )
 from trade.infra.manual_positions import ManualPosition, ManualPositionStore
-from trade.shared.paths import manual_positions_path, scenario_queue_path
+from trade.shared.paths import manual_positions_path, quote_poll_path, scenario_queue_path
 from trade.shared.utils.atomic_json import write_json
 
 from dashboard.app import create_app, resolve_local_price
@@ -59,6 +59,36 @@ class TestManualPositionStore:
         assert '"quantity": "10"' in raw
         for forbidden in ("order", "account", "side", "submit"):
             assert forbidden not in raw.lower()
+
+    def test_capital_context_round_trips_and_old_records_remain_readable(self, tmp_path):
+        store = ManualPositionStore(tmp_path / "manual_positions.json")
+        capitalized = _position(
+            capital_base=Decimal("100000000"), available_cash=Decimal("25000000"),
+        )
+
+        store.put(capitalized)
+        restored = store.get("005930")
+        legacy = ManualPosition.from_dict(_position().to_dict())
+
+        assert restored == capitalized
+        assert restored.capital_base == Decimal("100000000")
+        assert restored.available_cash == Decimal("25000000")
+        assert legacy.capital_base is None and legacy.available_cash is None
+
+    @pytest.mark.parametrize("capital,cash,match", [
+        ("1000000", None, "provided together"),
+        (None, "0", "provided together"),
+        ("1000000", "1000001", "cannot exceed"),
+        ("1000000", "-1", "non-negative"),
+    ])
+    def test_capital_context_rejects_incomplete_or_impossible_values(
+        self, capital, cash, match,
+    ):
+        payload = _position().to_dict()
+        payload.update({"capital_base": capital, "available_cash": cash})
+
+        with pytest.raises(ValueError, match=match):
+            ManualPosition.from_dict(payload)
 
     def test_update_replaces_same_symbol_and_delete_is_idempotent(self, tmp_path):
         store = ManualPositionStore(tmp_path / "manual_positions.json")
@@ -447,6 +477,88 @@ def _snapshot(**sections) -> dict:
 
 
 class TestLocalPriceResolution:
+    def test_prefers_fresh_valid_us_after_hours_quote_over_analysis_snapshot(self):
+        now = datetime(2026, 8, 12, 0, 34, 10, tzinfo=UTC)
+        snapshot = _snapshot(company_analysis={"items": [{
+            "symbol": "INHD", "market": "US",
+            "full": {"market_snapshot": {
+                "price": 5.81, "price_as_of": "2026-08-11T20:00:00+00:00",
+            }},
+        }]})
+        quote_snapshot = {"quotes": {"US_INHD": {
+            "symbol": "INHD", "market": "US", "price": 6.22, "valid": True,
+            "asof_utc": "2026-08-12T09:34:07+09:00", "age_sec": 3.0,
+            "stale": False, "poll_source": "ACTIVE_VIEW", "session": "AFTER",
+            "expected_session": "AFTER", "status": "LIVE", "currency": "USD",
+            "source": "kis_overseas_session_trade", "regular_close": 6.325,
+        }}}
+
+        price = resolve_local_price(
+            snapshot, "INHD", market="US", quote_snapshot=quote_snapshot, now=now,
+        )
+
+        assert price["value"] == "6.22"
+        assert price["source"] == "quote_poll.kis_overseas_session_trade"
+        assert price["session"] == "AFTER" and price["stale"] is False
+
+    def test_prefers_verified_nxt_close_over_older_regular_analysis_price(self):
+        snapshot = _snapshot(company_analysis={"items": [{
+            "symbol": "439090", "market": "KR",
+            "full": {"market_snapshot": {
+                "price": 19600, "price_as_of": "2026-08-12T06:30:00+00:00",
+            }},
+        }]})
+        quote_snapshot = {"quotes": {"KR_439090": {
+            "symbol": "439090", "market": "KR", "price": 18010, "valid": True,
+            "asof_utc": "2026-08-12T10:59:00+00:00", "age_sec": 660,
+            "stale": False, "poll_source": "HOLDING", "session": "NXT_CLOSE",
+            "expected_session": "CLOSED", "status": "CLOSE", "currency": "KRW",
+            "source": "kis_inquire_price_unified_krx_nxt", "regular_close": 19600,
+            "session_change_pct": -8.1122,
+        }}}
+
+        price = resolve_local_price(
+            snapshot, "439090", market="KR", quote_snapshot=quote_snapshot,
+        )
+
+        assert price["value"] == "18010"
+        assert price["session"] == "NXT_CLOSE" and price["status"] == "CLOSE"
+        assert price["stale"] is False and price["regular_close"] == 19600
+
+    def test_nxt_no_trade_reference_is_not_hidden_by_an_older_analysis_snapshot(self):
+        snapshot = _snapshot(company_analysis={"items": [{
+            "symbol": "439090", "market": "KR",
+            "full": {"market_snapshot": {
+                "price": 19500, "price_as_of": "2026-08-12T06:30:00+00:00",
+            }},
+        }]})
+        quote_snapshot = {"quotes": {"KR_439090": {
+            "price": 19600, "valid": True, "stale": True,
+            "asof_utc": "2026-08-12T08:00:00+00:00", "age_sec": 2,
+            "poll_source": "ACTIVE_VIEW", "session": "NXT_REFERENCE",
+            "expected_session": "NXT", "status": "REFERENCE", "currency": "KRW",
+            "source": "kis_inquire_price_krx_regular", "regular_close": 19600,
+        }}}
+
+        price = resolve_local_price(
+            snapshot, "439090", market="KR", quote_snapshot=quote_snapshot,
+        )
+
+        assert price["value"] == "19600"
+        assert price["session"] == "NXT_REFERENCE" and price["stale"] is True
+
+    def test_invalid_or_wrong_market_quote_is_never_borrowed(self):
+        quotes = {"quotes": {
+            "US_INHD": {"price": 6.22, "valid": False},
+            "KR_INHD": {"price": 9999, "valid": True, "stale": False, "status": "LIVE"},
+        }}
+
+        price = resolve_local_price(
+            _snapshot(), "INHD", market="US", quote_snapshot=quotes,
+        )
+
+        assert price["value"] is None
+
     def test_prefers_company_analysis_market_snapshot_and_reports_age(self):
         now = datetime(2026, 8, 1, 6, 0, tzinfo=UTC)
         snapshot = _snapshot(company_analysis={"items": [{
@@ -590,6 +702,55 @@ class TestManualPositionRoutes:
         assert body["price"]["source"] == "company_analysis.quick.market_snapshot"
         assert body["price"]["stale"] is False and body["price"]["value"] == "72000.0"
         assert body["holding"]["note"] == "실적 개선"
+
+    def test_us_position_is_persisted_as_us_instead_of_being_forced_to_kr(self, client):
+        saved = client.post("/api/position/manual", json={
+            "symbol": "AAPL", "market": "US", "avg_entry": "210.50", "quantity": "4",
+            "capital_base": "50000", "available_cash": "12000",
+        })
+
+        assert saved.status_code == 200
+        assert saved.json()["holding"]["market"] == "US"
+        assert saved.json()["holding"]["capital_base"] == "50000"
+        assert saved.json()["holding"]["available_cash"] == "12000"
+
+    def test_invalid_capital_context_is_explained_in_korean(self, client):
+        response = client.post("/api/position/manual", json={
+            "symbol": "INHD", "market": "US", "avg_entry": "3.50", "quantity": "20",
+            "capital_base": "1000", "available_cash": "2000",
+        })
+
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "CAPITAL_CONTEXT_INVALID"
+        assert "현금을 포함한 현재 총 운용자산" in response.json()["error"]
+
+    def test_us_manual_review_consumes_the_durable_after_hours_quote(self, client, dirs):
+        state_dir, _ = dirs
+        now = datetime.now(UTC)
+        write_json(quote_poll_path(state_dir), {
+            "schema_version": "quote_poll.v1",
+            "generated_at_utc": now.isoformat(),
+            "quotes": {"US_INHD": {
+                "symbol": "INHD", "market": "US", "price": 6.22,
+                "prev_close": 5.81, "change_pct": -6.18, "currency": "USD",
+                "asof_utc": now.isoformat(), "session": "AFTER",
+                "expected_session": "AFTER", "status": "LIVE",
+                "source": "kis_overseas_session_trade", "poll_source": "ACTIVE_VIEW",
+                "regular_close": 6.325,
+            }},
+            "failures": {}, "session": {}, "poll": {},
+        })
+        client.post("/api/position/manual", json={
+            "symbol": "INHD", "market": "US", "avg_entry": "3.50", "quantity": "20",
+        })
+
+        response = client.get("/api/position/manual/review?symbol=INHD")
+        body = response.json()
+
+        assert response.status_code == 200
+        assert body["price"]["value"] == "6.22"
+        assert body["price"]["session"] == "AFTER"
+        assert body["review"]["current_price"] == "6.22"
 
     def test_stop_and_target_are_computed_from_snapshot_data_not_asked_of_the_operator(
         self, client, snapshot_path

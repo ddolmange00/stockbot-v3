@@ -19,7 +19,7 @@ from pathlib import Path
 
 from trade.application import position_advisor as advisor_module
 from trade.application.knowledge_base import REFERENCE_BLOCK_KEY, register_knowledge
-from trade.application.position_advisor import _VERDICTS, advice_fingerprint
+from trade.application.position_advisor import _PRIMARY_ACTIONS, advice_fingerprint
 from trade.application.review_external_position import review_manual_position
 from trade.infra.manual_positions import ManualPosition
 from trade.observe.market_context.interpretation_brief import (
@@ -157,12 +157,13 @@ def test_no_knowledge_means_no_block_at_all(tmp_path):
 
 def test_advisor_output_vocabulary_is_untouched_by_knowledge():
     """지식이 생겨도 조언이 할 수 있는 말의 목록은 그대로다(권한 = 어휘)."""
-    assert _VERDICTS == (
-        "HOLD", "REDUCE", "EXIT", "PARTIAL_EXIT", "HOLD_WITH_TIGHTER_STOP", "REBUILD_PLAN",
+    assert _PRIMARY_ACTIONS == (
+        "AVERAGE_DOWN", "PYRAMID", "HOLD", "WAIT_FOR_LEVEL", "TRIM", "TAKE_PROFIT",
+        "STOP_LOSS", "EXIT", "REBUILD_PLAN",
     )
     # 주문 어휘가 조언 판정에 들어오지 않는다(집행은 여전히 advisor 밖).
     for banned in ("BUY", "SELL", "ORDER", "SUBMIT", "EXECUTE"):
-        assert banned not in _VERDICTS
+        assert banned not in _PRIMARY_ACTIONS
 
 
 def test_output_validators_do_not_know_about_knowledge():
@@ -210,11 +211,14 @@ def test_knowledge_consumers_are_a_declared_set():
     expected = {
         "trade/application/broker_report_intake.py",     # 축적(생산)
         "trade/application/knowledge_base.py",           # 저장소 자신
+        "trade/application/knowledge_index.py",          # 재생성 가능한 FTS5/vector 검색 캐시
         "trade/application/position_advisor.py",         # 주입 지점 1
         "trade/observe/market_context/interpretation_brief.py",  # 주입 지점 2
         # QP(2026-08-05) 편입 계획 초안 — 지식을 **자료**로만 쓰고(같은 격리 블록·오염 방어),
         # 산출은 사람이 고쳐 쓰는 텍스트 초안이다(제출 경로 0 = test_thesis_prefill.py 가 강제).
         "trade/application/thesis_draft.py",             # 주입 지점 3
+        # RD-8.20: exact CompanyAnalysis user fact sheet에만 자료를 붙이는 RESEARCH_ONLY 소비자.
+        "trade/application/company_research_advisor.py",  # 주입 지점 4
         "dashboard/app.py",                              # 현황 표시
     }
     consumers: set[str] = set()

@@ -55,12 +55,73 @@ round-trip 통과). probe 재현 수단 = `scripts/probe_kis_us_pagination.py`.
 Schedule 13D/G 3건, 자사주·희석 proxy 각 8기간, 13F 2026-03-31 6,011 manager·9,359,437,941주를
 durable 산출물에 남겼고 `governance/short/short_flow/institutional_ownership=LIVE`, 주문 호출 0이었다.
 
+## SU-6a 미국 포지셔닝 α (2026-08-13 · 코드·공식 bulk·실데이터 검증)
+
+- `scripts/ingest_sec_13f.py`는 고정 파일명을 버리고 SEC 공식 13F 데이터셋 목록에 실제 게시된 ZIP만
+  종료일순으로 2개 선택한다. 각 ZIP·내부 TSV·병합 SQLite의 SHA-256을 immutable generation manifest에
+  남기며 accession 중복을 제거한다. 현재 세대는 2개 ZIP 189,675,924 bytes, CUSIP 27,303개,
+  보유행 4,959,803개, 중복 accession 0이다.
+- 13F QoQ는 최신 두 `PERIODOFREPORT`의 amendment를 각각 재생한 뒤 **양 분기 모두 제출한 manager CIK**만
+  비교한다. 직전 분기만 제출한 기관을 EXIT로, 최신 분기만 제출한 기관을 NEW로 만들지 않는다.
+  현재 총보유와 비교가능 코호트 총보유·coverage·상위 증가/감소를 별도 계약으로 보존한다.
+- `UpcomingEarningsEvent`는 기존 Finnhub 무료 earnings calendar를 symbol 필터·향후 120일로 조회해
+  날짜/BMO·AMC·DMH/EPS·매출 예상과 관측 revision을 저장한다. 무행·실패는 값 대신 section 사유다.
+- Desk의 US `가격·포지셔닝` 탭은 FINRA short pressure, 13F 분기 보유 변화, Form 4 공개시장 P/S 90일,
+  Schedule 13D/G, 다음 실적을 본문 카드로 표시한다. 미국에 대응 원장이 없는 `ownership`,
+  `investor_flow`, `credit_balance`의 내부 `UNSUPPORTED` 계약은 추정 합성을 막기 위해 보존하되 US
+  화면의 카드·각주·증거표에서는 제거한다. KR 탭은 종전 수급·신용 렌더를 그대로 사용한다.
+- 2026-08-13 AAPL 실분석: 13F `2026-03-31 vs 2025-12-31`, 현재 보유기관 6,011개,
+  비교가능 제출기관 8,596개(직전 제출기관 대비 97.3279%), 비교 코호트 -207,596,028주(-2.5616%),
+  다음 실적 2026-10-28 AMC. `institutional_ownership/earnings_event/FINRA/governance=LIVE`, 주문 호출 0.
+  005930 실분석은 ownership/investor_flow/credit_balance 등 기존 KR 축이 모두 LIVE, 주문 호출 0이었다.
+
+정직한 잔여 경계: 13F는 분기 보유 공시이지 매매 유량이 아니다. 종목↔CUSIP은 PIT-valid structured
+Schedule 13D/G에서 단일 CUSIP을 확정한 경우만 연결하며, 정본 연결이 없으면 이름 유사매칭으로 채우지
+않는다. SEC bulk에는 일중 acceptance timestamp가 없으므로 historical PIT에서 해당 filing은
+`FILING_DATE` 다음 UTC 날짜부터만 사용한다. 이 보수 경계로 같은 날 나중에 제출된 공시의 시간 누출을 막는다.
+
+## SU-7 미국 기업 리서치 7축 (2026-08-13 · 코드·공식 bulk·실데이터 검증)
+
+- `UsResearchSnapshot`은 자본배분·공급 이벤트·segment XBRL·실적 surprise/주가반응·FTD·섹터
+  공식 API·N-PORT의 7개 component를 고정 순서로 저장한다. 각 LIVE/STALE component revision과
+  composite revision은 `SourceEvidence(section="us_research")`에 함께 pin되며, 옛 저장본은 additive
+  optional 필드로 파싱된다.
+- SEC FTD 최신 24개 반월 ZIP을 스트리밍한 현재 세대는 **1,367,184행**, 원본 **31,321,250 bytes**,
+  SQLite **209,838,080 bytes**, content generation `ftd_5761e6893ef1bb609cd3f138`이다. settlement
+  day의 값은 누적 미결제 잔고이며 신규 실패량·공매 원인·불법 공매 증거로 재분류하지 않는다.
+- SEC 2026 Q2 N-PORT ZIP **440,699,889 bytes**를 풀지 않고 5개 관계 TSV만 스트리밍했다. 현재
+  SQLite는 **1,419,837,440 bytes**이고 holdings 5,347,869행·identifiers 6,749,116행이다. 완료
+  publication month와 series별 최신 amendment를 고른 뒤 CUSIP exact를 우선하며, 등록펀드 월말 보유를
+  기관 순매수로 표현하지 않는다. 이전 parser generation도 immutable 감사본으로 보존돼 전체 디렉터리는
+  약 3.19GB다.
+- AAPL 실분석 `analysis_de5c6e012731c491984c5c84`는 적용 가능한 6축이 LIVE다: 자본품질 8기간,
+  Form 144 등 공급 이벤트 18건, product/geography segment XBRL 40건, 실적 이력 1건, FTD 24일,
+  N-PORT 상위 보유 20건. Apple에 비적용인 섹터 API 축은 값 없는 카드로 렌더하지 않는다.
+- PFE 실분석 `analysis_df6d92d2a6f58521e401aae1`은 섹터 축도 LIVE이며 openFDA 19건과
+  ClinicalTrials.gov 책임 스폰서 exact 11건을 저장했다. 거래소 종목명의 `Common Stock`·`Class A`·
+  `Ordinary/ADS` 증권 접미사는 회사명 비교 전에만 제거한다. Lockheed Martin 표본은 USAspending
+  recipient exact 연방 계약 20건을 반환했다.
+- Desk는 US 전용 `심층 데이터` 탭에서 값 있는 component만 responsive card로 표시하고 source link,
+  cadence, as-of, 단위, 해석 주의를 함께 보여준다. LLM 사실 시트는 47KB 계약 안에서 7축 상태와 축별
+  대표행을 모두 유지하며 AAPL 실측 **46,813 bytes**였다. N-PORT·FTD 오독 금지는 시스템 프롬프트에도
+  동일하게 고정했다.
+- 두 bulk 적재기는 공식 파일명이 로컬에 있으면 재다운로드하지 않고 해시 검증과 기존 immutable
+  generation을 재사용한다. SEC가 같은 이름으로 정정 게시한 경우에만 `--force-download`를 사용한다.
+  Stock Desk worker의 별도 daemon이 UTC 날짜당 1회 실행하고 성공일을 원자적 매니페스트에 보존한다.
+  실패 시 날짜를 완료 처리하지 않고 매시간 재시도한다. 따라서 느린 다운로드·색인은 분석 job과
+  시세 폴을 막지 않는다.
+
+Grok 검수는 xAI API 키 부재와 연결된 Chrome/브라우저 세션 부재로 아직 실행되지 않았다. 코드·테스트·
+원천 검증은 완료했지만 이 외부 검수 항목만 대표님 브라우저 연결 후 별도 완료해야 한다.
+
 ## SU-3b 공시·사업·USD 동종 문맥 (2026-08-05 · 코드·실데이터 검증)
 
 - `sec_submissions.py`가 acceptance-time PIT fence, accession archive URL, form/items를 한 번 파싱해
   Form 4·Schedule 13D/G·공시·latest 10-K 탐색에 공유된다.
 - `sec_company_filing.py`는 10-K 목차의 Item 1을 버리고 본문 Item 1→Item 1A 전 구간에서 균등 발췌한다.
-  화면에는 영문 원문과 SEC 링크만 표시하며 자동 요약·번역을 하지 않는다.
+  8-K는 `sec_8k_items.py`의 32개 Item 레지스트리로 분류하고 primary document·첨부에서 Item별 최장
+  본문을 분리한다. metadata Item과 BODY finding은 `evidence_basis`로 구분하며 미등록 Item도 노출한다.
+  화면에는 원문 근거와 SEC 링크를 표시하고 입력에 없는 수치·방향을 만들지 않는다.
 - NASDAQ screener 캐시의 동일 industry에서 양수 USD 시총만 순위화한다. 이는 `CAP_ONLY` 문맥이며
   E/P·ROE·S/P 등 캐시에 없는 비교값은 표시하지 않는다.
 - AAPL `analysis_9ac6d105e684864fec35c33d`: business/disclosures LIVE, 공시 20건, Item 1 발췌 4건,

@@ -18,6 +18,7 @@ from trade.shared.contracts.instrument_evidence import (
     InstrumentEvidence,
     parse_instrument_evidence,
 )
+from trade.shared.contracts.us_research import UsResearchSnapshot
 from trade.shared.indicators import (
     bollinger_bands,
     simple_moving_average,
@@ -50,6 +51,7 @@ _SHARES_BASES = frozenset({"COMMON_LISTED", "SEC_DILUTED_WAVG", "SEC_COMMON_OUTS
 # 가격 통화 축(SU-4). BPS/PBR 은 **재무 통화 == 가격 통화**일 때만 산출한다 — 원화 주가를 달러
 # 자본으로 나누면 숫자는 나오지만 뜻이 없다. KR KIS 국내 시세 = KRW · US KIS/SEC = USD.
 _PRICE_CURRENCIES = frozenset({"KRW", "USD"})
+_PRICE_STATUSES = frozenset({"LIVE", "CLOSE", "REFERENCE"})
 _INTRADAY_PIN_INTERVALS = ("1m", "5m", "15m")
 # 밸류 파생값의 소스 신원(SU-4 provenance). 화면이 "PBR 을 무엇으로 냈나"를 그대로 말한다.
 #   ``self`` = KR KIS 현재가 주식수 + DART 총자본으로 자체 계산(compute_valuation SSOT) ·
@@ -436,6 +438,62 @@ class FinancialPeriod:
 
 
 @dataclass(frozen=True)
+class FilingFinding:
+    finding_id: str
+    category: str
+    importance: str
+    text: str
+    filing_item: str | None = None
+    evidence_basis: str | None = None
+    # Best-effort structural address inside the fetched source (section/table row/block).  This is
+    # not a byte offset: HTML/XHTML normalization changes offsets, while the section+block locator
+    # remains readable in cached audit artifacts.  Legacy records omit it.
+    source_locator: str | None = None
+
+    def __post_init__(self) -> None:
+        _text(self.finding_id, "filing finding_id")
+        if not self.finding_id.startswith("F-"):
+            raise CompanyAnalysisContractError("filing finding_id must start with F-")
+        _text(self.category, "filing finding category")
+        if self.importance not in {"CRITICAL", "HIGH", "MEDIUM", "INFO"}:
+            raise CompanyAnalysisContractError("unknown filing finding importance")
+        _text(self.text, "filing finding text")
+        _optional_text(self.filing_item, "filing finding item")
+        _optional_text(self.source_locator, "filing finding source_locator")
+        if self.evidence_basis is not None and self.evidence_basis not in {
+            "BODY", "METADATA", "STRUCTURED",
+        }:
+            raise CompanyAnalysisContractError("unknown filing finding evidence_basis")
+
+    def to_dict(self) -> dict[str, str]:
+        doc = {
+            "finding_id": self.finding_id,
+            "category": self.category,
+            "importance": self.importance,
+            "text": self.text,
+        }
+        if self.filing_item is not None:
+            doc["filing_item"] = self.filing_item
+        if self.evidence_basis is not None:
+            doc["evidence_basis"] = self.evidence_basis
+        if self.source_locator is not None:
+            doc["source_locator"] = self.source_locator
+        return doc
+
+    @classmethod
+    def from_dict(cls, raw: object) -> FilingFinding:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("filing finding must be an object")
+        return cls(
+            finding_id=raw.get("finding_id"), category=raw.get("category"),
+            importance=raw.get("importance"), text=raw.get("text"),
+            filing_item=raw.get("filing_item"),
+            evidence_basis=raw.get("evidence_basis"),
+            source_locator=raw.get("source_locator"),
+        )
+
+
+@dataclass(frozen=True)
 class DisclosureFact:
     receipt_no: str
     title: str
@@ -447,6 +505,10 @@ class DisclosureFact:
     source_url: str | None = None
     # KR DART: 표제 기반 한 줄 해석(추정 숫자 없음). 구 revision 은 키 자체가 없을 수 있다.
     summary_line: str | None = None
+    document_status: str | None = None
+    analysis_lenses: tuple[str, ...] = field(default_factory=tuple)
+    findings: tuple[FilingFinding, ...] = field(default_factory=tuple)
+    deterministic_block_reasons: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         _text(self.receipt_no, "receipt_no")
@@ -467,6 +529,36 @@ class DisclosureFact:
         ).startswith(("https://", "http://")):
             raise CompanyAnalysisContractError("disclosure source_url must be HTTP(S)")
         _optional_text(self.summary_line, "disclosure summary_line")
+        if self.document_status is not None and self.document_status not in {
+            "PARSED", "STRUCTURED", "METADATA_ONLY", "FETCH_FAILED", "NOT_REQUESTED",
+        }:
+            raise CompanyAnalysisContractError("unknown disclosure document_status")
+        if not isinstance(self.analysis_lenses, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in self.analysis_lenses
+        ):
+            raise CompanyAnalysisContractError("analysis_lenses must be a text tuple")
+        if len(set(self.analysis_lenses)) != len(self.analysis_lenses):
+            raise CompanyAnalysisContractError("analysis_lenses must be unique")
+        if not isinstance(self.findings, tuple) or any(
+            not isinstance(item, FilingFinding) for item in self.findings
+        ):
+            raise CompanyAnalysisContractError("findings must be a FilingFinding tuple")
+        finding_ids = tuple(item.finding_id for item in self.findings)
+        if len(set(finding_ids)) != len(finding_ids):
+            raise CompanyAnalysisContractError("filing finding ids must be unique")
+        if not isinstance(self.deterministic_block_reasons, tuple) or any(
+            not isinstance(item, str) or not item.strip()
+            for item in self.deterministic_block_reasons
+        ):
+            raise CompanyAnalysisContractError(
+                "deterministic_block_reasons must be a text tuple"
+            )
+        if len(set(self.deterministic_block_reasons)) != len(
+            self.deterministic_block_reasons
+        ):
+            raise CompanyAnalysisContractError(
+                "deterministic_block_reasons must be unique"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         doc: dict[str, Any] = {
@@ -484,6 +576,16 @@ class DisclosureFact:
             doc["source_url"] = self.source_url
         if self.summary_line is not None:
             doc["summary_line"] = self.summary_line
+        if self.document_status is not None:
+            doc["document_status"] = self.document_status
+        if self.analysis_lenses:
+            doc["analysis_lenses"] = list(self.analysis_lenses)
+        if self.findings:
+            doc["findings"] = [item.to_dict() for item in self.findings]
+        if self.deterministic_block_reasons:
+            doc["deterministic_block_reasons"] = list(
+                self.deterministic_block_reasons
+            )
         return doc
 
     @classmethod
@@ -502,6 +604,21 @@ class DisclosureFact:
             ),
             source_url=raw.get("source_url"),
             summary_line=raw.get("summary_line"),
+            document_status=raw.get("document_status"),
+            analysis_lenses=(
+                tuple(raw.get("analysis_lenses", ()))
+                if isinstance(raw.get("analysis_lenses", ()), list)
+                else raw.get("analysis_lenses", ())
+            ),
+            findings=tuple(
+                FilingFinding.from_dict(item)
+                for item in raw.get("findings", ())
+            ) if isinstance(raw.get("findings", ()), list) else raw.get("findings", ()),
+            deterministic_block_reasons=(
+                tuple(raw.get("deterministic_block_reasons", ()))
+                if isinstance(raw.get("deterministic_block_reasons", ()), list)
+                else raw.get("deterministic_block_reasons", ())
+            ),
         )
 
 
@@ -549,6 +666,13 @@ class MarketSnapshot:
     # (:func:`compute_valuation`). 구 저장본에는 키가 없어 ``None`` 이며, 그때는 통화 일치를
     # 확인할 수 없으므로 BPS 를 산출하지 않는다(원칙 D — 지어내지 않는다). 값 = KRW | USD.
     price_currency: str | None = None
+    # US session-aware quote provenance. Legacy/KR records omit these additive fields.
+    price_session: str | None = None
+    expected_session: str | None = None
+    price_status: str | None = None
+    price_source: str | None = None
+    provider_asof: str | None = None
+    regular_close: float | None = None
 
     def __post_init__(self) -> None:
         _finite(self.price, "price", positive=True)
@@ -606,6 +730,19 @@ class MarketSnapshot:
             raise CompanyAnalysisContractError(
                 f"price_currency must be one of {sorted(_PRICE_CURRENCIES)}"
             )
+        if self.price_session is not None:
+            _text(self.price_session, "price_session")
+        if self.expected_session is not None:
+            _text(self.expected_session, "expected_session")
+        if self.price_status is not None and self.price_status not in _PRICE_STATUSES:
+            raise CompanyAnalysisContractError(
+                f"price_status must be one of {sorted(_PRICE_STATUSES)}"
+            )
+        if self.price_source is not None:
+            _text(self.price_source, "price_source")
+        if self.provider_asof is not None:
+            _iso(self.provider_asof, "provider_asof")
+        _finite(self.regular_close, "regular_close", positive=True)
         # 주식수와 그 정의는 항상 함께 간다 — 정의 없는 주식수는 소비자가 무엇으로 나눴는지
         # 모른 채 BPS 를 그린다(원칙 D: 근거 없는 값 금지).
         if (self.listed_shares is None) != (self.shares_basis is None):
@@ -634,6 +771,12 @@ class MarketSnapshot:
             "face_value": self.face_value,
             "reference_pbr": self.reference_pbr,
             "price_currency": self.price_currency,
+            "price_session": self.price_session,
+            "expected_session": self.expected_session,
+            "price_status": self.price_status,
+            "price_source": self.price_source,
+            "provider_asof": self.provider_asof,
+            "regular_close": self.regular_close,
         }
 
     @classmethod
@@ -665,6 +808,12 @@ class MarketSnapshot:
             reference_pbr=raw.get("reference_pbr"),
             # 구 저장본에는 키가 없다 — None(통화 미표기)이지 KRW 를 가정하지 않는다.
             price_currency=raw.get("price_currency"),
+            price_session=raw.get("price_session"),
+            expected_session=raw.get("expected_session"),
+            price_status=raw.get("price_status"),
+            price_source=raw.get("price_source"),
+            provider_asof=raw.get("provider_asof"),
+            regular_close=raw.get("regular_close"),
         )
 
 
@@ -3381,6 +3530,75 @@ class InstitutionalManagerHolding:
 
 
 @dataclass(frozen=True)
+class InstitutionalManagerChange:
+    """One manager's comparable 13F position change across two report periods."""
+
+    manager_cik: int
+    manager_name: str
+    current_shares: float
+    previous_shares: float
+    shares_change: float
+    shares_change_pct: float | None
+    status: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.manager_cik, int) or self.manager_cik <= 0:
+            raise CompanyAnalysisContractError(
+                "institutional change manager_cik must be positive"
+            )
+        _text(self.manager_name, "institutional change manager_name")
+        current = _finite(self.current_shares, "institutional change current_shares")
+        previous = _finite(self.previous_shares, "institutional change previous_shares")
+        change = _finite(self.shares_change, "institutional change shares_change")
+        pct = _finite(self.shares_change_pct, "institutional change shares_change_pct")
+        if current is None or previous is None or change is None:
+            raise CompanyAnalysisContractError("institutional change shares are required")
+        if current < 0 or previous < 0:
+            raise CompanyAnalysisContractError(
+                "institutional change position shares must be non-negative"
+            )
+        if not math.isclose(change, current - previous, rel_tol=1e-9, abs_tol=1e-6):
+            raise CompanyAnalysisContractError(
+                "institutional shares_change must equal current minus previous"
+            )
+        if self.status not in {"NEW", "INCREASED", "REDUCED", "EXITED"}:
+            raise CompanyAnalysisContractError("unknown institutional change status")
+        expected = (
+            "NEW" if previous == 0 and current > 0
+            else "EXITED" if previous > 0 and current == 0
+            else "INCREASED" if change > 0
+            else "REDUCED"
+        )
+        if self.status != expected or change == 0:
+            raise CompanyAnalysisContractError(
+                "institutional change status does not match position change"
+            )
+        if previous == 0 and pct is not None:
+            raise CompanyAnalysisContractError(
+                "new institutional positions must not fabricate a percentage change"
+            )
+        if previous > 0:
+            expected_pct = change / previous * 100.0
+            if pct is None or not math.isclose(
+                pct, expected_pct, rel_tol=1e-9, abs_tol=1e-6
+            ):
+                raise CompanyAnalysisContractError(
+                    "institutional shares_change_pct does not match prior shares"
+                )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in self.__dataclass_fields__}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> InstitutionalManagerChange:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError(
+                "institutional manager change must be an object"
+            )
+        return cls(**{name: raw.get(name) for name in cls.__dataclass_fields__})
+
+
+@dataclass(frozen=True)
 class InstitutionalOwnershipSnapshot:
     """Quarterly SEC Form 13F reported holdings; never an investor-flow series."""
 
@@ -3393,6 +3611,18 @@ class InstitutionalOwnershipSnapshot:
     reported_value_usd: float | None = None
     top_managers: tuple[InstitutionalManagerHolding, ...] = field(default_factory=tuple)
     quality_note: str | None = None
+    cadence: str = "QUARTERLY"
+    previous_report_period: str | None = None
+    previous_published_through: str | None = None
+    previous_manager_count: int | None = None
+    comparison_manager_count: int | None = None
+    comparison_coverage_pct: float | None = None
+    comparable_current_shares: float | None = None
+    comparable_previous_shares: float | None = None
+    comparable_shares_change: float | None = None
+    comparable_shares_change_pct: float | None = None
+    top_increases: tuple[InstitutionalManagerChange, ...] = field(default_factory=tuple)
+    top_decreases: tuple[InstitutionalManagerChange, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         _calendar_date(self.report_period, "institutional report_period")
@@ -3412,6 +3642,105 @@ class InstitutionalOwnershipSnapshot:
         ):
             raise CompanyAnalysisContractError("institutional top_managers must be shares-desc")
         _optional_text(self.quality_note, "institutional quality_note")
+        if self.cadence != "QUARTERLY":
+            raise CompanyAnalysisContractError("institutional cadence must be QUARTERLY")
+        if self.previous_report_period is not None:
+            _calendar_date(
+                self.previous_report_period, "institutional previous_report_period"
+            )
+            if self.previous_report_period >= self.report_period:
+                raise CompanyAnalysisContractError(
+                    "institutional previous period must precede current period"
+                )
+        if self.previous_published_through is not None:
+            _iso(
+                self.previous_published_through,
+                "institutional previous_published_through",
+            )
+        for name in (
+            "previous_manager_count", "comparison_manager_count",
+        ):
+            count = getattr(self, name)
+            if count is not None and (not isinstance(count, int) or count < 0):
+                raise CompanyAnalysisContractError(
+                    f"institutional {name} must be a non-negative integer"
+                )
+        coverage = _finite(
+            self.comparison_coverage_pct, "institutional comparison_coverage_pct"
+        )
+        if coverage is not None and not 0 <= coverage <= 100:
+            raise CompanyAnalysisContractError(
+                "institutional comparison coverage must be between 0 and 100"
+            )
+        current_comparable = _finite(
+            self.comparable_current_shares,
+            "institutional comparable_current_shares",
+        )
+        previous_comparable = _finite(
+            self.comparable_previous_shares,
+            "institutional comparable_previous_shares",
+        )
+        comparable_change = _finite(
+            self.comparable_shares_change,
+            "institutional comparable_shares_change",
+        )
+        comparable_pct = _finite(
+            self.comparable_shares_change_pct,
+            "institutional comparable_shares_change_pct",
+        )
+        if any(value is not None for value in (
+            current_comparable, previous_comparable, comparable_change, comparable_pct,
+        )):
+            if current_comparable is None or previous_comparable is None or comparable_change is None:
+                raise CompanyAnalysisContractError(
+                    "institutional comparable totals must be supplied together"
+                )
+            if current_comparable < 0 or previous_comparable < 0:
+                raise CompanyAnalysisContractError(
+                    "institutional comparable totals must be non-negative"
+                )
+            if not math.isclose(
+                comparable_change,
+                current_comparable - previous_comparable,
+                rel_tol=1e-9,
+                abs_tol=1e-6,
+            ):
+                raise CompanyAnalysisContractError(
+                    "institutional comparable change must equal current minus previous"
+                )
+            if previous_comparable == 0 and comparable_pct is not None:
+                raise CompanyAnalysisContractError(
+                    "institutional comparable percentage needs a non-zero prior total"
+                )
+            if previous_comparable > 0 and (
+                comparable_pct is None or not math.isclose(
+                    comparable_pct,
+                    comparable_change / previous_comparable * 100.0,
+                    rel_tol=1e-9,
+                    abs_tol=1e-6,
+                )
+            ):
+                raise CompanyAnalysisContractError(
+                    "institutional comparable percentage does not match totals"
+                )
+        if any(not isinstance(row, InstitutionalManagerChange) for row in (
+            *self.top_increases, *self.top_decreases,
+        )):
+            raise CompanyAnalysisContractError(
+                "institutional top changes have an invalid row"
+            )
+        if any(row.shares_change <= 0 for row in self.top_increases):
+            raise CompanyAnalysisContractError("institutional increases must be positive")
+        if any(row.shares_change >= 0 for row in self.top_decreases):
+            raise CompanyAnalysisContractError("institutional decreases must be negative")
+        if list(self.top_increases) != sorted(
+            self.top_increases, key=lambda row: row.shares_change, reverse=True
+        ):
+            raise CompanyAnalysisContractError("institutional increases must be change-desc")
+        if list(self.top_decreases) != sorted(
+            self.top_decreases, key=lambda row: row.shares_change
+        ):
+            raise CompanyAnalysisContractError("institutional decreases must be change-asc")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -3421,6 +3750,18 @@ class InstitutionalOwnershipSnapshot:
             "reported_value_usd": self.reported_value_usd,
             "top_managers": [row.to_dict() for row in self.top_managers],
             "quality_note": self.quality_note,
+            "cadence": self.cadence,
+            "previous_report_period": self.previous_report_period,
+            "previous_published_through": self.previous_published_through,
+            "previous_manager_count": self.previous_manager_count,
+            "comparison_manager_count": self.comparison_manager_count,
+            "comparison_coverage_pct": self.comparison_coverage_pct,
+            "comparable_current_shares": self.comparable_current_shares,
+            "comparable_previous_shares": self.comparable_previous_shares,
+            "comparable_shares_change": self.comparable_shares_change,
+            "comparable_shares_change_pct": self.comparable_shares_change_pct,
+            "top_increases": [row.to_dict() for row in self.top_increases],
+            "top_decreases": [row.to_dict() for row in self.top_decreases],
         }
 
     @classmethod
@@ -3428,8 +3769,10 @@ class InstitutionalOwnershipSnapshot:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("institutional ownership must be an object")
         rows = raw.get("top_managers") or []
-        if not isinstance(rows, list):
-            raise CompanyAnalysisContractError("institutional top_managers must be an array")
+        increases = raw.get("top_increases") or []
+        decreases = raw.get("top_decreases") or []
+        if not all(isinstance(value, list) for value in (rows, increases, decreases)):
+            raise CompanyAnalysisContractError("institutional manager rows must be arrays")
         return cls(
             report_period=raw.get("report_period"),
             published_through=raw.get("published_through"), cusip=raw.get("cusip"),
@@ -3438,7 +3781,57 @@ class InstitutionalOwnershipSnapshot:
             reported_value_usd=raw.get("reported_value_usd"),
             top_managers=tuple(InstitutionalManagerHolding.from_dict(row) for row in rows),
             quality_note=raw.get("quality_note"),
+            cadence=raw.get("cadence", "QUARTERLY"),
+            previous_report_period=raw.get("previous_report_period"),
+            previous_published_through=raw.get("previous_published_through"),
+            previous_manager_count=raw.get("previous_manager_count"),
+            comparison_manager_count=raw.get("comparison_manager_count"),
+            comparison_coverage_pct=raw.get("comparison_coverage_pct"),
+            comparable_current_shares=raw.get("comparable_current_shares"),
+            comparable_previous_shares=raw.get("comparable_previous_shares"),
+            comparable_shares_change=raw.get("comparable_shares_change"),
+            comparable_shares_change_pct=raw.get("comparable_shares_change_pct"),
+            top_increases=tuple(
+                InstitutionalManagerChange.from_dict(row) for row in increases
+            ),
+            top_decreases=tuple(
+                InstitutionalManagerChange.from_dict(row) for row in decreases
+            ),
         )
+
+
+@dataclass(frozen=True)
+class UpcomingEarningsEvent:
+    """Next known company earnings-calendar event as observed at the analysis PIT."""
+
+    event_date: str
+    observed_at: str
+    source_revision: str
+    hour: str | None = None
+    eps_estimate: float | None = None
+    revenue_estimate: float | None = None
+
+    def __post_init__(self) -> None:
+        _calendar_date(self.event_date, "earnings event_date")
+        _iso(self.observed_at, "earnings observed_at")
+        _text(self.source_revision, "earnings source_revision")
+        if self.hour is not None and self.hour not in {"bmo", "amc", "dmh"}:
+            raise CompanyAnalysisContractError("unknown earnings event hour")
+        for name in ("eps_estimate", "revenue_estimate"):
+            value = _finite(getattr(self, name), f"earnings {name}")
+            if name == "revenue_estimate" and value is not None and value < 0:
+                raise CompanyAnalysisContractError(
+                    "earnings revenue_estimate must be non-negative"
+                )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in self.__dataclass_fields__}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> UpcomingEarningsEvent:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("upcoming earnings must be an object")
+        return cls(**{name: raw.get(name) for name in cls.__dataclass_fields__})
 
 
 @dataclass(frozen=True)
@@ -3469,6 +3862,8 @@ class CompanyAnalysis:
     governance: GovernanceEvents | None = None
     credit_balance: CreditBalanceSeries | None = None
     institutional_ownership: InstitutionalOwnershipSnapshot | None = None
+    upcoming_earnings: UpcomingEarningsEvent | None = None
+    us_research: UsResearchSnapshot | None = None
     missing_capabilities: tuple[str, ...] = field(default_factory=tuple)
     schema_version: str = COMPANY_ANALYSIS_SCHEMA_VERSION
 
@@ -3582,6 +3977,27 @@ class CompanyAnalysis:
                 self.institutional_ownership.source_revision,
                 ("institutional_ownership",), "institutional ownership",
             )
+        if self.upcoming_earnings is not None:
+            _require_revision(
+                self.upcoming_earnings.source_revision,
+                ("earnings_event",),
+                "upcoming earnings",
+            )
+        if self.us_research is not None:
+            if self.identity.market != "US":
+                raise CompanyAnalysisContractError("us_research is valid only for US instruments")
+            _require_revision(
+                self.us_research.source_revision,
+                ("us_research",),
+                "US research snapshot",
+            )
+            for component in self.us_research.components:
+                if component.health in {"LIVE", "STALE"} and component.revision is not None:
+                    _require_revision(
+                        component.revision,
+                        ("us_research",),
+                        f"US research component {component.key}",
+                    )
         if self.derived_metrics is not None:
             _require_revision(
                 self.derived_metrics.source_revision, ("derived_metrics",), "derived metrics"
@@ -3626,6 +4042,10 @@ class CompanyAnalysis:
             "institutional_ownership": (
                 self.institutional_ownership.to_dict() if self.institutional_ownership else None
             ),
+            "upcoming_earnings": (
+                self.upcoming_earnings.to_dict() if self.upcoming_earnings else None
+            ),
+            "us_research": self.us_research.to_dict() if self.us_research else None,
             "missing_capabilities": list(self.missing_capabilities),
         }
 
@@ -3651,6 +4071,8 @@ def parse_company_analysis(raw: object) -> CompanyAnalysis:
     governance_raw = raw.get("governance")
     credit_balance_raw = raw.get("credit_balance")
     institutional_ownership_raw = raw.get("institutional_ownership")
+    upcoming_earnings_raw = raw.get("upcoming_earnings")
+    us_research_raw = raw.get("us_research")
     return CompanyAnalysis(
         schema_version=raw.get("schema_version"),
         analysis_id=raw.get("analysis_id"),
@@ -3697,6 +4119,14 @@ def parse_company_analysis(raw: object) -> CompanyAnalysis:
         institutional_ownership=(
             InstitutionalOwnershipSnapshot.from_dict(institutional_ownership_raw)
             if institutional_ownership_raw is not None else None
+        ),
+        upcoming_earnings=(
+            UpcomingEarningsEvent.from_dict(upcoming_earnings_raw)
+            if upcoming_earnings_raw is not None else None
+        ),
+        us_research=(
+            UsResearchSnapshot.from_dict(us_research_raw)
+            if us_research_raw is not None else None
         ),
         missing_capabilities=tuple(_array(raw, "missing_capabilities")),
     )

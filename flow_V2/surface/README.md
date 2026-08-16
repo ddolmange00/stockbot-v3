@@ -12,6 +12,7 @@
 
 파일 수·줄 수 스냅샷은 유지하지 않는다. 현재 구성은 아래 코드 지도와
 `find surface -type f -name '*.py'` 결과로 확인한다. dashboard는 별도 최상위 모듈이다.
+데스크 정본은 `GET /desk`, 브리핑·분석·포폴·섀도우·저장·LLM의 코드 경로 미러는 `GET /atlas`.
 
 ## 0. 표면 경계 다이어그램 (무키 · 무주문 · 편도)
 
@@ -130,6 +131,62 @@ honest-blank 렌더한다(부재=봇 export 전, 손상=구스키마/깨짐 — 
 
 ---
 
+### RD-8.18 LLM 귀인 표면 (2026-08-09)
+
+`dashboard/cohort_reader.py`는 EOD 리포트의 `llm_arm_cohorts`, `llm_lineage_cohorts`,
+`llm_comparison`을 재계산 없이 직독한다. 측정 탭과 Desk 포트폴리오 카드가 selected/baseline/non-selected
+표본수, model·prompt·facts 계보, multiple-trial/비교불가 경고를 표시한다. 미실행 arm은 빈 셀과
+`비교 불가·판정 금지`로 보이며 가짜 0수익 행을 만들지 않는다.
+
+### RD-8.19 최신 차트 표시 경계 (2026-08-09)
+
+`/api/stock/chart`는 기존처럼 판단·감사용 exact `bar_set_id`만 반환한다. 분석 화면은 별도
+`/api/stock/chart/latest`에서 같은 market/symbol/interval의 atomic latest pointer를 읽고, 응답에
+`decision_bar_set_id`와 `DISPLAY_LATEST`를 함께 남겨 최신 표시봉이 과거 판단 근거로 역주입되지 않게 한다.
+장중에는 worker의 정규장 1분 WS를 일봉 부분봉으로 합성해 일/주/월에도 붙이되 이미 durable 완료된 일봉은
+부분 WS OHLCV로 덮지 않는다. Lightweight Charts crosshair tooltip은 거래소 현지 timezone의 봉 날짜·시간,
+시가·고가·저가·종가·거래량을 표시한다.
+
+### RD-8.20 AUTO OFF 종목 리서치 표면 (2026-08-12)
+
+데스크 종목 선택은 자동매매 상태와 무관하게 exact KR/US `ANALYZE_SYMBOL` job을 제출한다. 완료 job의
+`analysis_id`가 surface의 최신 `CompanyAnalysis`와 일치한 뒤 `/api/stock/research`를 자동 호출하므로,
+과거 revision을 새 분석으로 오인하지 않는다. API는 보유·후보·Shadow를 요구하지 않고 durable
+CompanyAnalysis를 직접 읽으며, 결과 fact sheet는 감사 캐시에만 보존하고 브라우저에는 고정 브리핑만
+보낸다. 화면에는 deterministic WATCH_ONLY sleeve와 LLM 6축 연구점수를 함께 표시하되 둘 다
+`RESEARCH_ONLY`이며 매매점수나 주문 권한으로 표기하지 않는다. 분석 worker/로컬 LLM 실패는 성공처럼
+대체하지 않고 job 사유 또는 `RESEARCH_ADVISOR_UNAVAILABLE`로 드러낸다.
+
+### RD-8.21 보유 액션 조언 표면 (2026-08-12)
+
+`내 평단 대응` 폼은 평단·수량에 더해 시장 통화(KR=KRW, US=USD)의 총 운용시드와 추가투자 가능
+현금을 필수로 받는다. `저장하고 AI 액션 분석`은 네 값을 먼저 원자 저장하고 최신 수동 review를 다시
+읽은 뒤 `/api/position/manual/advice`를 호출한다. API는 자본 맥락·full CompanyAnalysis·현재가가 없으면
+각각 409 사유로 멈추며 과거 조언을 새 판단처럼 표시하지 않는다.
+총 운용시드는 현재 보유 평가액과 현금을 합친 값이므로 `현재가×수량+가용현금` 이상이어야 한다. 화면과
+API가 같은 불변식을 검사해 부족하면 저장·LLM 호출 전에 필요한 최소 총액을 보여준다.
+
+결과 카드는 LLM의 상·중립·하·혼조 방향, 주행동 근거, 선택된 자본제약 case의 가격·수량·거래금액·
+새 평단·비중·남은 현금, 조건부 대응과 무효화 조건을 표시한다. 국장/미장 market을 하드코딩하지 않고
+실제 분석 market을 저장하며 금액은 KRW/USD로 분기한다. 기계 판정 카드는 레벨 상태로만 라벨하고 LLM
+액션처럼 보이지 않게 분리한다. 화면·API 모두 `ADVISORY_ONLY`이며 자동 주문 버튼이나 배선은 없다.
+
+### RD-8.22 분석 완료 폐회로·공통 패킷 표면 (2026-08-13)
+
+기업 브리핑과 포지션 AI 조언은 브라우저가 보유한 요청의 exact `analysis_id`를 API에 제출한다. 분석 job이
+`PENDING/RUNNING`이면 API는 retryable 425, 성공 직후 durable 파일 전파 중이면 retryable 상태를 반환하며,
+화면은 `awaiting_analysis`를 표시하고 같은 요청을 자동 재시도한다. job의 market/symbol 또는 완료
+analysis identity가 다르면 과거 분석으로 진행하지 않는다.
+
+두 API는 exact 분석에서 같은 `company_decision_packet.v1`을 조립·영속한다. 회사 리서치 카드는 LLM의
+질적 프로필과 단타/스윙/중장기·가치 결정점수를 분리해 표시하고, 각 기간의 coverage·gate·cap을 함께
+보인다. 포지션 조언은 공통 패킷의 bounded view와 입력한 평단·수량·총자본·가용현금·결정적 액션 case를
+사용한다. LLM 호출 중에는 단계와 경과시간이 보이고, 예산 초과·분석 실패는 이전 하드코딩 조언으로
+대체하지 않는다. 프롬프트 예산은 사실 시트 bytes가 아니라 메시지·출력 schema·응답 reserve를 합친
+토큰으로 판정한다. 일반 호출은 실측 20,480 fast path를 쓰고, lossless-packed 기업 리서치만 22,528까지
+확장한다. 그 상한도 넘으면 원장 데이터가 아니라 선택적 LLM projection만 receipt와 함께 줄인 뒤 다시
+사전검사하며, 보호된 핵심 근거까지 맞지 않으면 호출 전에 실패시킨다.
+
 ## 5. 잔여 — 제품 단계 귀속
 
 현재 열린 계약은 [plan.md](plan.md)와 제품 순서를 정한 [PHASES.md](../../PHASES.md)가 기준이다.
@@ -154,3 +211,6 @@ honest-blank 렌더한다(부재=봇 export 전, 손상=구스키마/깨짐 — 
 | 무키 가드 | [trade/shared/utils/env_loader.py](../../trade/shared/utils/env_loader.py) (SurfaceEnvGuard·reject_legacy_shared_dirs) | 부트 fail-loud |
 | 경계 테스트 | [tests/unit/test_process_boundary.py](../../tests/unit/test_process_boundary.py) | AST 정적 경계 증명 2종 + vacuous 가드 |
 | dashboard(별도 표면) | [dashboard/surface_reader.py](../../dashboard/surface_reader.py) | surface_snapshot.v1 직독(offline/broken/live) |
+| 독립 종목 리서치 API/UI | [dashboard/app.py](../../dashboard/app.py) · [dashboard/templates/desk.html](../../dashboard/templates/desk.html) | exact 분석 완료 후 자동 브리핑, Shadow·보유 비의존, RESEARCH_ONLY |
+| 수동 보유 액션 API/UI | [dashboard/app.py](../../dashboard/app.py) · [dashboard/templates/desk.html](../../dashboard/templates/desk.html) | 자본·분석·현재가 필수, KR/US 동적 LLM 액션과 결정적 case 표시, ADVISORY_ONLY |
+| 공통 판단 패킷·기간별 점수 | [company_decision_packet.py](../../trade/application/company_decision_packet.py) · [horizon_scoring.py](../../trade/application/horizon_scoring.py) | 두 LLM의 동일 사실 기반과 단타/스윙/중장기 독립 score receipt |

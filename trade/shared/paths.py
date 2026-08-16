@@ -23,6 +23,7 @@ __all__ = [
     "CANDIDATES_DIRNAME",
     "CHART_SERIES_DIRNAME",
     "COMPANY_ANALYSIS_DIRNAME",
+    "COMPANY_DECISION_PACKET_DIRNAME",
     "CONTROL_REQUESTS_DIRNAME",
     "CORE_BOOK_FILENAME",
     "CORE_FILLS_FILENAME",
@@ -40,6 +41,7 @@ __all__ = [
     "DESK_LEDGER_DIR_ENV",
     "DESK_STATE_DIR_ENV",
     "DESK_TRADER_ADVICE_FILENAME",
+    "DISPLAY_EXTENDED_CHART_DIRNAME",
     "ENTRY_DENY_LOG_FILENAME",
     "ENTRY_PAUSE_FILENAME",
     "EOD_REVIEW_DIRNAME",
@@ -81,9 +83,14 @@ __all__ = [
     "SHADOW_APPROVAL_CLAIMS_FILENAME",
     "SHADOW_APPROVAL_MANIFEST_FILENAME",
     "SHADOW_BOOK_FILENAME",
+    "SHADOW_COMPARISON_BOOKS_DIRNAME",
     "STRATEGY_PROPOSALS_DIRNAME",
     "SURFACE_COMMAND_RECEIPTS_DIRNAME",
     "SURFACE_SNAPSHOT_FILENAME",
+    "TOSS_ENTRY_REVIEWS_DIRNAME",
+    "TOSS_ORDERS_DIRNAME",
+    "TOSS_PNL_SAMPLES_DIRNAME",
+    "TOSS_REFRESH_REQUESTS_DIRNAME",
     "US_UNIVERSE_MASTER_FILENAME",
     "VERDICT_REPORTS_DIRNAME",
     "WATCHLIST_REQUESTS_DIRNAME",
@@ -102,6 +109,10 @@ __all__ = [
     "chart_series_revision_path",
     "company_analysis_dir",
     "company_analysis_path",
+    "company_decision_packet_dir",
+    "company_decision_packet_path",
+    "company_research_advice_dir",
+    "company_research_advice_path",
     "control_requests_dir",
     "core_book_path",
     "core_fills_path",
@@ -113,6 +124,7 @@ __all__ = [
     "core_screen_snapshot_path",
     "dashboard_cache_dir",
     "desk_trader_advice_path",
+    "display_extended_chart_path",
     "entry_deny_log_path",
     "entry_pause_path",
     "eod_review_dir",
@@ -175,11 +187,16 @@ __all__ = [
     "shadow_approval_claims_path",
     "shadow_approval_manifest_path",
     "shadow_book_path",
+    "shadow_comparison_book_dir",
     "strategy_proposal_path",
     "strategy_proposals_dir",
     "surface_command_receipt_path",
     "surface_command_receipts_dir",
     "surface_snapshot_path",
+    "toss_entry_reviews_dir",
+    "toss_orders_dir",
+    "toss_pnl_samples_dir",
+    "toss_refresh_requests_dir",
     "us_cik_map_cache_path",
     "us_universe_master_cache_path",
     "verdict_reports_dir",
@@ -218,6 +235,7 @@ MARKS_FILENAME = "marks.json"
 QUOTE_POLL_FILENAME = "quote_poll.json"
 QUOTE_WATCH_DIRNAME = "quote_watch"
 LIVE_CHART_BARS_FILENAME = "live_chart_bars.json"
+DISPLAY_EXTENDED_CHART_DIRNAME = "display_extended_charts"
 
 # S6-A(D4) 운영표면 export 스냅샷. 러너가 durable 소스(워치리스트·시나리오 큐·포지션/성과·후보)에서
 # 주기적으로 1개 JSON 을 export 하고, 운영표면(대시보드/discord/telegram)이 이 파일만 직독한다 — 코어
@@ -234,6 +252,9 @@ MANUAL_POSITIONS_FILENAME = "manual_positions.json"
 # 보유 종목 1건에 대한 로컬 LLM 조언 캐시(symbol 파일 1개·입력 지문이 같으면 재호출 0).
 # 조언은 ADVISORY_ONLY 이고 주문 경로가 읽지 않는다 — 표시·기록 전용 산출물이라 state 계층에 둔다.
 POSITION_ADVICE_DIRNAME = "position_advice"
+# 종목 검색/분석 1건에 대한 독립 LLM 리서치 브리핑 캐시. 보유 포지션이나 Shadow 상태가 없어도
+# CompanyAnalysis revision만 있으면 만들 수 있고, 주문/시나리오 소비자는 읽지 않는다.
+COMPANY_RESEARCH_ADVICE_DIRNAME = "company_research_advice"
 # 데스크 전체 LLM 트레이더 조언 캐시. 파생 표시물이며 주문/시나리오 원장이 읽지 않는다.
 DESK_TRADER_ADVICE_FILENAME = "desk_trader_advice.json"
 PREMARKET_TRADER_PLAN_FILENAME = "premarket_trader_plan.json"
@@ -266,6 +287,10 @@ SCAN_REQUESTS_DIRNAME = "scan_requests"
 # 조작 레이어 B(2026-07-19): 대시보드 조작 요청 마커(집행형 — manual_exit 등). kill/pause 는 마커가
 # 아니라 운영자 상태 파일 직접 write(kill_switch.json·entry_pause.json — 즉시성·러너 재시작 무관).
 CONTROL_REQUESTS_DIRNAME = "control_requests"
+TOSS_REFRESH_REQUESTS_DIRNAME = "toss_refresh_requests"
+TOSS_ENTRY_REVIEWS_DIRNAME = "toss_entry_reviews"
+TOSS_ORDERS_DIRNAME = "toss_orders"
+TOSS_PNL_SAMPLES_DIRNAME = "toss_pnl_samples"
 # 운영자 진입 일시정지 상태 파일(계약·fail-safe 리더 = trade/risk/kill_switch.py read_pause_active).
 ENTRY_PAUSE_FILENAME = "entry_pause.json"
 
@@ -285,6 +310,7 @@ SCENARIO_EVALUATIONS_DIRNAME = "scenario_evaluations"
 SCENARIO_EVALUATION_JOBS_DIRNAME = "scenario_evaluation_jobs"
 MARKET_BRIEFS_DIRNAME = "market_briefs"
 COMPANY_ANALYSIS_DIRNAME = "company_analysis"    # symbol별 immutable CompanyAnalysis 최신 revision
+COMPANY_DECISION_PACKET_DIRNAME = "company_decision_packets"  # 분석 정본+live overlay의 공통 LLM 입력
 REJECT_RECORDS_DIRNAME = "reject_records"        # 거래 코호트 reject jsonl(forward-IC substrate)
 FACTOR_SNAPSHOTS_DIRNAME = "factor_snapshots"    # 거래 코호트 per-factor 스냅샷 jsonl
 FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL warm-up)
@@ -329,6 +355,7 @@ CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크
 # 값이 갈리면 ``tests/unit/test_equity_curve.py`` 의 drift lock 이 잡는다(구 사본:
 # surface_export.SHADOW_BOOK_FILENAME · dashboard.shadow_perf_reader._SHADOW_BOOK_FILENAME).
 SHADOW_BOOK_FILENAME = "shadow_book.json"
+SHADOW_COMPARISON_BOOKS_DIRNAME = "comparison_arms"
 
 # KP-2b 포트폴리오 목표 원장(mode 파티션 = data/ledger/<mode>/). 저널이 SSOT 이고 targets 스냅샷은
 # 그 파생 투영이다 — 계약·판독기 SSOT = trade/shared/contracts/portfolio_ledger.py.
@@ -459,6 +486,46 @@ def position_advice_path(state_dir: str | Path | None, symbol: str) -> Path:
     return position_advice_dir(state_dir) / f"{normalized}.json"
 
 
+def company_research_advice_dir(state_dir: str | Path | None = None) -> Path:
+    """검색 종목 LLM 리서치 브리핑 캐시 디렉토리(시장+심볼당 파일 1개)."""
+    return _under(state_dir, DATA_STATE_DIR, COMPANY_RESEARCH_ADVICE_DIRNAME)
+
+
+def company_decision_packet_dir(state_dir: str | Path | None = None) -> Path:
+    """기업 리서치·포지션 조언이 함께 읽는 감사 가능한 공통 판단 패킷 디렉토리."""
+    return _under(state_dir, DATA_STATE_DIR, COMPANY_DECISION_PACKET_DIRNAME)
+
+
+def company_decision_packet_path(
+    state_dir: str | Path | None, market: str, symbol: str,
+) -> Path:
+    """Return traversal-safe ``company_decision_packets/<MARKET>_<SYMBOL>.json``."""
+    normalized_market = str(market).strip().upper()
+    normalized_symbol = str(symbol).strip().upper()
+    if normalized_market not in {"KR", "US"}:
+        raise ValueError(f"unsupported company decision packet market: {market!r}")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", normalized_symbol) is None:
+        raise ValueError(f"unsafe company decision packet symbol: {symbol!r}")
+    return company_decision_packet_dir(state_dir) / (
+        f"{normalized_market}_{normalized_symbol}.json"
+    )
+
+
+def company_research_advice_path(
+    state_dir: str | Path | None, market: str, symbol: str,
+) -> Path:
+    """Return traversal-safe ``company_research_advice/<MARKET>_<SYMBOL>.json``."""
+    normalized_market = str(market).strip().upper()
+    normalized_symbol = str(symbol).strip().upper()
+    if normalized_market not in {"KR", "US"}:
+        raise ValueError(f"unsupported company research market: {market!r}")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", normalized_symbol) is None:
+        raise ValueError(f"unsafe company research symbol: {symbol!r}")
+    return company_research_advice_dir(state_dir) / (
+        f"{normalized_market}_{normalized_symbol}.json"
+    )
+
+
 def desk_trader_advice_path(state_dir: str | Path | None = None) -> Path:
     """Read-only 데스크 트레이더 조언의 단일 파생 캐시 경로."""
     return _under(state_dir, DATA_STATE_DIR, DESK_TRADER_ADVICE_FILENAME)
@@ -549,6 +616,11 @@ def knowledge_dir(knowledge_root: str | Path | None = None) -> Path:
     return Path(knowledge_root) if knowledge_root is not None else Path(DATA_KNOWLEDGE_DIR)
 
 
+def knowledge_index_path(knowledge_root: str | Path | None = None) -> Path:
+    """Rebuildable SQLite FTS/vector cache over canonical knowledge JSON items."""
+    return knowledge_dir(knowledge_root) / "knowledge_index.sqlite3"
+
+
 def knowledge_kind_dir(knowledge_root: str | Path | None, kind: str) -> Path:
     """Return traversal-safe ``knowledge/<KIND>``(대문자 라틴+밑줄만)."""
     normalized = str(kind).strip().upper()
@@ -580,6 +652,19 @@ def quote_watch_dir(state_dir: str | Path | None = None) -> Path:
 def live_chart_bars_path(state_dir: str | Path | None = None) -> Path:
     """분석 워커가 쓰고 keyless 데스크가 읽는 KR/US 실시간 1분봉 스냅샷."""
     return _under(state_dir, DATA_STATE_DIR, LIVE_CHART_BARS_FILENAME)
+
+
+def display_extended_chart_path(
+    observe_dir: str | Path | None, market: str, symbol: str,
+) -> Path:
+    """Display-only extended-session minute bars, isolated from decision ChartSeries."""
+    board = str(market).strip().upper()
+    code = str(symbol).strip().upper()
+    if board not in {"KR", "US"}:
+        raise ValueError(f"unsupported display chart market: {market!r}")
+    if re.fullmatch(r"[A-Z0-9._-]{1,24}", code) is None:
+        raise ValueError(f"unsafe display chart symbol: {symbol!r}")
+    return _under(observe_dir, DATA_OBSERVE_DIR, DISPLAY_EXTENDED_CHART_DIRNAME) / f"{board}_{code}.json"
 
 
 def strategy_proposals_dir(observe_dir: str | Path | None = None) -> Path:
@@ -950,6 +1035,17 @@ def shadow_book_path(log_dir: str | Path) -> Path:
     return Path(log_dir) / SHADOW_BOOK_FILENAME
 
 
+def shadow_comparison_book_dir(log_dir: str | Path, arm: str) -> Path:
+    """독립 자본 LLM 비교 arm의 격리 원장 디렉토리.
+
+    arm 문자열을 경로 컴포넌트로 직접 쓰지 않고 공유 계약의 고정 slug로 변환해 path traversal과
+    런타임/측정 리더의 이름 드리프트를 함께 막는다.
+    """
+    from trade.shared.contracts.shadow_comparison import shadow_comparison_arm_slug
+
+    return Path(log_dir) / SHADOW_COMPARISON_BOOKS_DIRNAME / shadow_comparison_arm_slug(arm)
+
+
 def eod_review_dir(learning_dir: str | Path | None = None) -> Path:
     """SH-8.3 장마감 로컬 LLM 매매 회고 브리핑 디렉토리(``data/learning/eod_review``).
 
@@ -1103,6 +1199,26 @@ def control_requests_dir(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / CONTROL_REQUESTS_DIRNAME
+
+
+def toss_refresh_requests_dir(state_dir: str | Path | None = None) -> Path:
+    """Desk → isolated Toss poller refresh markers. No credentials travel with the file."""
+    return _under(state_dir, DATA_STATE_DIR, TOSS_REFRESH_REQUESTS_DIRNAME)
+
+
+def toss_entry_reviews_dir(state_dir: str | Path | None = None) -> Path:
+    """Frozen buy-score / scale-in receipts keyed by external position_id."""
+    return _under(state_dir, DATA_STATE_DIR, TOSS_ENTRY_REVIEWS_DIRNAME)
+
+
+def toss_orders_dir(state_dir: str | Path | None = None) -> Path:
+    """Idempotent GET /orders history, one file per Toss orderId."""
+    return _under(state_dir, DATA_STATE_DIR, TOSS_ORDERS_DIRNAME)
+
+
+def toss_pnl_samples_dir(learning_dir: str | Path | None = None) -> Path:
+    """Daily Toss holdings+cash samples used to grow week/month P&L from today."""
+    return _under(learning_dir, DATA_LEARNING_DIR, TOSS_PNL_SAMPLES_DIRNAME)
 
 
 def entry_pause_path(state_dir: str | Path | None = None) -> Path:

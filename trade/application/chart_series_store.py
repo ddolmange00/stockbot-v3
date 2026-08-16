@@ -27,6 +27,11 @@ class ChartSeriesStore:
     def __init__(self, observe_dir: str | Path) -> None:
         self._observe_dir = Path(observe_dir)
 
+    @property
+    def observe_dir(self) -> Path:
+        """Resolved observe root for sibling display-only artifacts."""
+        return self._observe_dir
+
     def save(self, series: ChartSeries) -> Path:
         if not isinstance(series, ChartSeries):
             raise TypeError("series must be ChartSeries")

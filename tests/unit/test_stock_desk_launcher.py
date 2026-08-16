@@ -47,6 +47,14 @@ def _no_real_processes(monkeypatch, desk):
 
     monkeypatch.setattr(desk.subprocess, "Popen", _boom)
     monkeypatch.setattr(desk.subprocess, "run", _boom)
+    monkeypatch.setattr(
+        desk, "_dashboard_runtime_status_impl", desk._dashboard_runtime_status, raising=False,
+    )
+    monkeypatch.setattr(
+        desk,
+        "_dashboard_runtime_status",
+        lambda _port: desk.DashboardRuntimeStatus(123, False, True),
+    )
 
 
 # ── 결정 테이블(순수 판정) ─────────────────────────────────────────────────────
@@ -312,12 +320,100 @@ def test_app_entry_path_does_not_start_the_runner_by_default(desk, monkeypatch):
     monkeypatch.setattr(desk, "_is_listening", lambda port, timeout=0.4: True)
     worker_calls = []
     monkeypatch.setattr(desk, "_ensure_worker", lambda: worker_calls.append(True) or True)
+    monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
     seen = []
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: seen.append(enabled))
     assert desk.ensure(9101) == 0
     assert desk.ensure(9101, with_runner=True) == 0
     assert seen == [False, True]
     assert worker_calls == [True, True]  # 분석 워커는 두 경로 모두에서 계속 보장된다
+
+
+def test_ensure_restarts_only_a_self_reported_stale_dashboard(desk, monkeypatch):
+    listening = iter((True, False))
+    monkeypatch.setattr(desk, "_is_listening", lambda *a, **k: next(listening, True))
+    status = desk.DashboardRuntimeStatus(321, True, True, "기동 후 소스 변경")
+    monkeypatch.setattr(desk, "_dashboard_runtime_status", lambda _port: status)
+    stopped = []
+    monkeypatch.setattr(
+        desk, "_stop_stale_dashboard", lambda value, port: stopped.append((value, port)) or True,
+    )
+    started = []
+    monkeypatch.setattr(desk, "_start_detached", lambda port: started.append(port))
+    monkeypatch.setattr(desk, "_wait_ready", lambda port: True)
+    monkeypatch.setattr(desk, "_ensure_worker", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: None)
+
+    assert desk.ensure(9101) == 0
+    assert stopped == [(status, 9101)]
+    assert started == [9101]
+
+
+def test_dashboard_runtime_status_does_not_depend_on_slow_ops_endpoint(
+    desk, monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    calls = []
+
+    def local_json(_port, path):
+        calls.append(path)
+        if path == "/api/dev/status":
+            return {"root": str(tmp_path)}
+        raise AssertionError("slow /api/ops must not gate restart")
+
+    monkeypatch.setattr(desk, "_local_json", local_json)
+    monkeypatch.setattr(desk, "_dashboard_listener_pids", lambda _port: (4321,))
+    monkeypatch.setattr(
+        desk, "process_started_at_utc", lambda _pid: "2026-08-13T01:00:00+00:00",
+    )
+    monkeypatch.setattr(
+        desk,
+        "_newest_dashboard_source",
+        lambda: (2_000_000_000.0, "trade/application/company_decision_packet.py"),
+    )
+
+    status = desk._dashboard_runtime_status_impl(9101)
+
+    assert calls == ["/api/dev/status"]
+    assert status.pid == 4321 and status.owned_root is True and status.stale is True
+    assert "company_decision_packet.py" in status.reason
+
+
+def test_dashboard_listener_pid_requires_exact_port_command_and_checkout(
+    desk, monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    monkeypatch.setattr(desk, "pids_with_token", lambda _token: [11, 22, 33, 44])
+    monkeypatch.setattr(
+        desk, "_process_cwd",
+        lambda pid: tmp_path.resolve() if pid != 44 else (tmp_path / "foreign").resolve(),
+    )
+    monkeypatch.setattr(
+        desk,
+        "process_cmdline",
+        lambda pid: "python -m dashboard.app" if pid != 33 else "python other.py",
+    )
+    monkeypatch.setattr(
+        desk, "_process_listen_ports", lambda pid: (9101,) if pid in {11, 33, 44} else (9200,),
+    )
+
+    assert desk._dashboard_listener_pids(9101) == (11,)
+
+
+def test_unknown_or_foreign_dashboard_is_never_signalled(desk, monkeypatch):
+    foreign = desk.DashboardRuntimeStatus(None, None, False, "소유권 미확인")
+    monkeypatch.setattr(desk, "_dashboard_runtime_status", lambda _port: foreign)
+    monkeypatch.setattr(desk, "_is_listening", lambda *a, **k: True)
+    monkeypatch.setattr(
+        desk, "_stop_stale_dashboard",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("foreign process signalled")),
+    )
+    monkeypatch.setattr(desk, "_ensure_worker", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: None)
+
+    assert desk.ensure(9101) == 0
 
 
 def test_worker_immediate_death_is_reported_as_ensure_failure(desk, monkeypatch, tmp_path, capsys):
@@ -335,6 +431,86 @@ def test_worker_immediate_death_is_reported_as_ensure_failure(desk, monkeypatch,
     error = capsys.readouterr().err
     assert "exited during startup" in error
     assert "startup failed — probe" in error
+
+
+def test_worker_runtime_status_marks_code_changed_after_boot_as_stale(
+    desk, monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    monkeypatch.setattr(desk, "pids_with_token", lambda _token: [4321])
+    monkeypatch.setattr(desk, "_process_cwd", lambda _pid: tmp_path.resolve())
+    monkeypatch.setattr(
+        desk, "process_started_at_utc", lambda _pid: "2026-08-13T01:00:00+00:00",
+    )
+    monkeypatch.setattr(
+        desk, "_newest_worker_source", lambda: (2_000_000_000.0, "trade/application/quote_poll.py"),
+    )
+
+    status = desk._worker_runtime_status()
+
+    assert status.running is True and status.owned_root is True
+    assert status.pids == (4321,) and status.stale is True
+    assert "quote_poll.py" in status.reason
+
+
+def test_worker_detection_accepts_windows_native_path_separators(desk, monkeypatch):
+    seen = []
+
+    def contains(token):
+        seen.append(token)
+        return token == r"scripts\ops\stock_analysis_worker.py"
+
+    monkeypatch.setattr(desk, "any_cmdline_contains", contains)
+
+    assert desk._worker_running() is True
+    assert "scripts/ops/stock_analysis_worker.py" in seen
+    assert r"scripts\ops\stock_analysis_worker.py" in seen
+
+
+def test_worker_from_another_checkout_is_never_signalled(desk, monkeypatch, tmp_path):
+    foreign = desk.WorkerRuntimeStatus(
+        True, (4321,), True, False, "다른 저장소이거나 소유권 미확인",
+    )
+    monkeypatch.setattr(
+        desk, "terminate_pid",
+        lambda *a, **k: pytest.fail("foreign worker must not be signalled"),
+    )
+
+    assert desk._stop_stale_worker(foreign) is False
+
+
+def test_ensure_worker_replaces_only_a_proven_stale_worker(
+    desk, monkeypatch, tmp_path,
+):
+    worker_log = tmp_path / "worker.log"
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    monkeypatch.setattr(desk, "_WORKER_LOG", worker_log)
+    monkeypatch.setattr(desk, "_TRADE_ENV", tmp_path / "missing.env")
+    monkeypatch.setattr(desk, "_WORKER_HEALTH_WAIT_S", 0.0)
+    monkeypatch.setattr(desk.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(desk, "_worker_running", lambda: True)
+    stale = desk.WorkerRuntimeStatus(True, (4321,), True, True, "source changed")
+    monkeypatch.setattr(desk, "_worker_runtime_status", lambda: stale)
+    stopped = []
+    monkeypatch.setattr(
+        desk, "_stop_stale_worker", lambda value: stopped.append(value) or True,
+    )
+    captured = {}
+    alive = type("AliveProcess", (), {"returncode": None, "poll": lambda self: None})()
+
+    def _spawn(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return alive
+
+    monkeypatch.setattr(desk, "spawn_detached", _spawn)
+
+    assert desk._ensure_worker() is True
+    assert stopped == [stale]
+    assert Path(captured["argv"][1]).is_absolute()
+    assert captured["argv"][1].replace("\\", "/").endswith(
+        "scripts/ops/stock_analysis_worker.py"
+    )
 
 
 def test_cli_flags_map_to_the_runner_switch(desk, monkeypatch):

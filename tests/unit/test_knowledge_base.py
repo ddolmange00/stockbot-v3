@@ -25,6 +25,7 @@ from trade.application.knowledge_base import (
     resolve_sector_name,
     search_knowledge,
 )
+from trade.application.knowledge_index import knowledge_index_status
 from trade.shared.contracts.broker_report import (
     SYMBOL_CONFIDENCE_HIGH,
     SYMBOL_CONFIDENCE_UNMATCHED,
@@ -228,6 +229,51 @@ def test_search_skips_items_polluted_after_registration(tmp_path):
         encoding="utf-8",
     )
     assert search_knowledge(tmp_path, symbol="005930") == []
+
+
+def test_hybrid_search_uses_metadata_before_fts_and_dense_rrf(tmp_path):
+    class FakeEmbeddingProvider:
+        model = "fake-finance-embedding"
+
+        @staticmethod
+        def _vector(text):
+            return [1.0, 0.0] if "현금흐름" in text else [0.0, 1.0]
+
+        def embed_documents(self, texts):
+            return [self._vector(text) for text in texts]
+
+        def embed_query(self, text):
+            return self._vector(text)
+
+    for index in range(5):
+        _item(
+            tmp_path,
+            item_id=f"{index + 1}" * 32,
+            title=("현금흐름 전환" if index == 0 else f"일반 논지 {index}"),
+            content=("영업 현금흐름 흑자 전환" if index == 0 else "제품 성장 관찰"),
+            published_date=f"2026-0{index + 1}-01",
+        )
+    _item(
+        tmp_path, item_id="f" * 32, title="남의 종목 현금흐름", symbol="000660",
+        content="영업 현금흐름 흑자 전환", published_date="2026-08-01",
+    )
+
+    found = search_knowledge(
+        tmp_path,
+        symbol="005930",
+        limit=3,
+        char_budget=10_000,
+        semantic_query="현금흐름 개선",
+        embedding_provider=FakeEmbeddingProvider(),
+    )
+
+    assert found[0].title == "현금흐름 전환"
+    assert all(item.symbol == "005930" for item in found)
+    status = knowledge_index_status(tmp_path)
+    assert status["status"] == "OK"
+    assert status["items"] == 6
+    assert status["embeddings"] == 5
+    assert status["last_search_mode"] == "HYBRID_RRF"
 
 
 # ── 주입 블록 ────────────────────────────────────────────────────────────────

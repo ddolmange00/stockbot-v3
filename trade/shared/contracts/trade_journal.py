@@ -98,6 +98,9 @@ class TradeEventType(StrEnum):
     ORDER_SUBMITTED = "ORDER_SUBMITTED"
     ORDER_ACKED = "ORDER_ACKED"
     FILL = "FILL"
+    # Shadow L1에서 실행 가능 수량 0이 관측된 주문 시도. 실제 체결이 아니며 성과 조립에서 무시하고,
+    # fill-rate/limit-lock 편향 측정에만 사용한다.
+    FILL_ATTEMPT = "FILL_ATTEMPT"
     PARTIAL_FILL = "PARTIAL_FILL"
     # entry BUY terminal(VWAP 확정·flow/10 §2)에서 1회 emit — payload = EntrySnapshot.to_dict().
     # builder(build_closed_trades)가 trade의 진입 동결을 식별하는 계약 이벤트. STATUS "어느 event가

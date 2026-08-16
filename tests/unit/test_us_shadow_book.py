@@ -51,6 +51,8 @@ def _sizing(equity=100_000.0):
 
 def _scenario(symbol="NVDA", types=("SWING_TREND",), **item_kw) -> UsScenario:
     seed = match_seed(list(types))
+    if seed is None:  # observation-only 시드의 geometry/book 단위 테스트용 명시 우회
+        seed = match_seed(list(types), shadow_eligible_only=False)
     assert seed is not None
     out = build_us_scenario(
         _item(symbol=symbol, types=types, **item_kw), seed=seed,
@@ -69,9 +71,14 @@ class TestCatalog:
         assert len(US_STRATEGY_SEEDS) == 3
 
     def test_match_priority_first_wins(self):
-        # GAP_FOLLOW + SWING_TREND 동시 보유 → 레지스트리 앞선 S01 채택
+        # S01은 당일 gap provider 전까지 observation-only라 Shadow 기본 매칭은 S02다.
         seed = match_seed(["SWING_TREND", "GAP_FOLLOW"])
-        assert seed is not None and seed.strategy_id == "US-S01_GAP_CONTINUATION"
+        assert seed is not None and seed.strategy_id == "US-S02_52W_HIGH_PULLBACK"
+        observed = match_seed(
+            ["SWING_TREND", "GAP_FOLLOW"], shadow_eligible_only=False
+        )
+        assert observed is not None and observed.strategy_id == "US-S01_GAP_CONTINUATION"
+        assert observed.authority == "OBSERVATION_ONLY"
 
     def test_no_match_is_none(self):
         assert match_seed(["EVENT_DRIVEN"]) is None
@@ -208,9 +215,16 @@ class TestShadowBook:
         closed = [e for e in events if e.event_type == TradeEventType.TRADE_CLOSED]
         assert len(closed) == 1
         assert closed[0].payload["exit_reason"] == ExitReason.PROTECTIVE_STOP_HIT.value
-        expect_net = realized_net_usd(leg1.trigger_price, stop_px, leg1.qty, UsCostModel())
+        expected_fill = stop_px * (1.0 - UsCostModel().slippage_bps / 10_000.0)
+        expect_net = realized_net_usd(
+            leg1.trigger_price, expected_fill, leg1.qty, UsCostModel()
+        )
         assert abs(closed[0].payload["net_usd"] - expect_net) < 1e-9
         assert abs(book.realized_net_usd_total - expect_net) < 1e-9
+        assert closed[0].payload["pnl"]["realized_net_pnl_krw"] == pytest.approx(expect_net)
+        exit_fill = [e for e in events if e.event_type == TradeEventType.FILL][-1]
+        assert exit_fill.payload["fill_model_revision"] == "us_last_touch_counterfactual.v2"
+        assert exit_fill.payload["execution_condition"] == "STOP_MARKET_EXIT"
 
     def test_target_hit_fills_at_target_take_profit(self, tmp_path):
         events = []
@@ -286,7 +300,7 @@ class TestJournalRoundTrip:
         book.on_quote("NVDA", sc.target + 1.0, now_iso=_NOW_ISO, trading_date=_DATE)
         assert journal.path.name == f"trade_events-{_DATE}.jsonl"
         lines = [json.loads(x) for x in journal.path.read_text(encoding="utf-8").splitlines()]
-        assert len(lines) == 3  # ENTRY_SNAPSHOT + FILL + TRADE_CLOSED
+        assert len(lines) == 4  # ENTRY_SNAPSHOT + entry/exit FILL + TRADE_CLOSED
         # KR-side 리더가 그대로 소비(us_trade 아닌 KR 프로세스 소관 — 경계 무관): CLOSED 1건 복원
         trades = load_shadow_closed_trades(tmp_path)
         assert len(trades) == 1
@@ -294,6 +308,9 @@ class TestJournalRoundTrip:
         assert t.status.value == "CLOSED"
         assert t.entry.market.value == "NASDAQ"
         assert t.entry.strategy_id == "US-S02_52W_HIGH_PULLBACK"
+        assert t.outcome is not None and t.outcome.pnl is not None
+        assert t.outcome.pnl.realized_net_pnl_krw is not None
+        assert t.outcome.excursions is not None
 
     def test_emit_idempotent(self, tmp_path):
         from trade.shared.contracts.trade_journal import TradeEvent
@@ -332,23 +349,47 @@ class TestRunTick:
                 "key_levels": {"prior_high": 102.0, "prior_low": 98.0},
                 "activation_required": [], "risk_flags": [], "engine_votes": [],
                 "capture_price": 100.0,
+                "candidate_evidence": {
+                    "schema_version": "candidate_evidence.v1",
+                    "candidate_id": "us-run-1:NVDA",
+                    "scan_run_id": "us-run-1",
+                    "symbol": "NVDA",
+                    "market": "US",
+                    "selection_rank": 1,
+                    "display_rank": 1,
+                    "origin": "US_EOD_SCAN",
+                    "pit_cutoff": "2026-07-10T18:30:00+00:00",
+                    "feature_revision": "us_eod_reliability_v2",
+                    "bar_revision": "us-eod-bar-1",
+                    "missing_capabilities": [
+                        "premarket_bars", "opening_price", "time_adjusted_volume",
+                    ],
+                    "rejects": [],
+                },
             }],
         }
 
     def test_run_tick_registers_and_fills_in_regular_session(self, tmp_path):
         from datetime import UTC, datetime
 
+        from trade.shared.contracts.candidate_schema import parse_candidate_file
         from trade.shared.us_calendar import UsTradingCalendar
         from trade.shared.utils.atomic_json import write_json
         from trade.shared.utils.env_loader import Settings
 
+        from us_trade.infra.us_shadow_approval import (
+            UsAnalysisIdentity,
+            UsShadowApprovalIdentity,
+            publish_us_shadow_approval,
+        )
         from us_trade.infra.us_shadow_runner import run_tick
 
         # 금요일 2026-07-10 15:00 ET(19:00 UTC) = REGULAR — US trading_date 2026-07-10
         now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
         obs = tmp_path / "observe" / "candidates"
         obs.mkdir(parents=True)
-        write_json(obs / "US_CLOSE_2026-07-10.json", self._candidate_doc("2026-07-10"))
+        doc = self._candidate_doc("2026-07-10")
+        write_json(obs / "US_CLOSE_2026-07-10.json", doc)
 
         class _QuoteStub:
             def query(self, *, tr_id, path, params):
@@ -362,10 +403,68 @@ class TestRunTick:
         settings = Settings({"US_DATA_OBSERVE_DIR": str(tmp_path / "observe")}, source="<test>")
         events = []
         book = UsShadowBook(tmp_path / "book.json", emit=events.append)
-        summary = run_tick(_QuoteStub(), UsTradingCalendar(), book, settings, now=now)
+        analysis = UsAnalysisIdentity(
+            symbol="NVDA", revision="us-analysis-1", bar_revision="us-analysis-bars-1",
+            pit_cutoff="2026-07-10T18:40:00+00:00",
+        )
+        candidate = parse_candidate_file(doc).candidates[0]
+        seed = match_seed(candidate.candidate_types)
+        assert seed is not None
+        publish_us_shadow_approval(
+            [UsShadowApprovalIdentity.from_facts(
+                candidate,
+                seed,
+                analysis,
+                UsShadowSizing(),
+                trading_date="2026-07-10",
+                valid_until=doc["expires_at"],
+            )],
+            state_dir=tmp_path,
+            generated_at=now,
+            source_plan_id="test-us-llm-plan",
+            source_model="us-test-llm",
+            source_prompt_revision="us-desk.v1",
+            source_fact_fingerprint="us-facts-1",
+        )
+        summary = run_tick(
+            _QuoteStub(), UsTradingCalendar(), book, settings, now=now,
+            analysis_identity_loader=lambda _root, _symbol: analysis,
+        )
         assert summary["registered"] == 1
         assert summary["fills"] and book.positions["NVDA"].qty >= 1
+        entry = next(e for e in events if e.event_type == TradeEventType.ENTRY_SNAPSHOT)
+        llm = entry.payload["feature_snapshot"]["llm_selection"]
+        assert llm["model"] == "us-test-llm"
+        assert llm["fact_fingerprint"] == "us-facts-1"
         assert (tmp_path / "book.json").exists()  # persist 됨
+
+    def test_run_tick_without_exact_us_approval_is_observation_only(self, tmp_path):
+        from datetime import UTC, datetime
+
+        from trade.shared.us_calendar import UsTradingCalendar
+        from trade.shared.utils.atomic_json import write_json
+        from trade.shared.utils.env_loader import Settings
+
+        from us_trade.infra.us_shadow_approval import UsAnalysisIdentity
+        from us_trade.infra.us_shadow_runner import run_tick
+
+        now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
+        obs = tmp_path / "observe" / "candidates"
+        obs.mkdir(parents=True)
+        write_json(obs / "US_CLOSE_2026-07-10.json", self._candidate_doc("2026-07-10"))
+        analysis = UsAnalysisIdentity(
+            symbol="NVDA", revision="us-analysis-1", bar_revision="us-analysis-bars-1",
+            pit_cutoff="2026-07-10T18:40:00+00:00",
+        )
+        settings = Settings({"US_DATA_OBSERVE_DIR": str(tmp_path / "observe")}, source="<test>")
+        book = UsShadowBook(tmp_path / "book.json")
+        summary = run_tick(
+            object(), UsTradingCalendar(), book, settings, now=now,
+            analysis_identity_loader=lambda _root, _symbol: analysis,
+        )
+        assert summary["registered"] == 0
+        assert summary["approval_gaps"] == {"approval_manifest_missing": 1}
+        assert not book.pending and not book.positions
 
     def test_run_tick_no_registration_for_stale_candidate_date(self, tmp_path):
         from datetime import UTC, datetime
@@ -583,7 +682,8 @@ class TestReviewFixes:
 
     def test_gap_seed_anchor_binds_thesis(self):
         # strategy F5: S01 stop anchor = prior_high — 얕은 갭은 시나리오 자체가 미성립
-        seed = match_seed(["GAP_FOLLOW"])
+        seed = match_seed(["GAP_FOLLOW"], shadow_eligible_only=False)
+        assert seed is not None
         assert seed.stop_anchor == "prior_high"
         shallow = build_us_scenario(
             _item(types=("GAP_FOLLOW",), capture=102.5, hi=102.0, lo=98.0),

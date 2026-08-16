@@ -92,7 +92,7 @@ cohort/verdict 는 "그 관측이 돈을 벌었나"의 forward 검정. thesis �
 | **first5m_volume** | 09:06 인트라데이 스캔이 intraday-eligible 심볼당 1줄을 `first5m_volume-<date>.jsonl` 로 append(writer-only) — 미래 v2 RVOL(첫5분 14일 warm-up)의 substrate. sink 패턴=factor_snapshot 동형·fail-soft | S01-Q3·trade-inert(원칙 G) | [first5m_volume.py:24](../../trade/learn/measurement/first5m_volume.py) |
 | **observation_history** | per (trading_date, symbol) "그날 왜 진입 못했나" 누적(최종 decision·차단 사유+running count·READY_ENTER 도달 여부·관측 가격범위). 순수 update + atomic per-day JSON store(재시작=disk resume) | DASH-4·owner "왜 못했는지 데이터가 쌓이고"·`WatchlistView` 재사용(단일 소스) | [observation_history.py:111](../../trade/learn/measurement/observation_history.py) |
 | **deny_ledger** | armed-but-denied 진입의 action·reason·playbook·situation·feature 최소 스냅샷을 mode 파티션 JSONL로 기록. 기록 실패가 진입 판단을 막지 않는 fail-soft 측정 sink | SH-3.4·SH-5.2 미진입 정직성 | [deny_ledger.py](../../trade/learn/deny_ledger.py) |
-| **shadow_trade_summary** | shadow(counterfactual) 실매매 성과 요약 SSOT — `/pnl`(D2)·일일 digest(D5)가 같은 로더·집계 소비. gross 전용(비용 D2 미배선→net/R=None·`net_available=False` 명시)·관용 로드(honest-skip·표시 전용) | R7-D2/D5·dashboard `ShadowPerfReader` 재사용(단일 소스·날조 금지) | [shadow_trade_summary.py:101](../../trade/learn/measurement/shadow_trade_summary.py) |
+| **shadow_trade_summary** | shadow(counterfactual) 실매매 성과 요약 SSOT — `/pnl`(D2)·일일 digest(D5)가 같은 로더·집계 소비. 현행 KR/US 신규 청산은 비용·slippage가 반영된 `PnlAttribution`/net-R를 공급하며, 구 레코드나 비용 계보 결손만 `net_available=False`로 정직 표시한다 | R7-D2/D5·dashboard `ShadowPerfReader` 재사용(단일 소스·날조 금지) | [shadow_trade_summary.py:101](../../trade/learn/measurement/shadow_trade_summary.py) |
 | **thesis_cohort** | 멀티데이 워치리스트 thesis(§1 W1/W2)가 forward edge 를 예측하는가 측정(순수 코어) — ThesisRecords + 주입 forward session → per-thesis outcome + feature-bucket lift. family 비움(PromotionRecord=calibration evidence only) | 설계 §4(중심 원칙-G 가설)·MAJOR-6 look-ahead(measure_from 이후 세션만)·net-of-cost/FDR 재사용 | [thesis_cohort.py:211](../../trade/learn/measurement/thesis_cohort.py) |
 | **calibration_report** | 주간 전략 net-R + §9.7 shape 진단(순수·trade-inert) — **evidence-only**: HOLD/REVIEW 판정 라벨만, 자동 조정값 미생성(prior 갱신=owner 가 레지스트리 직접 수정). 재라벨 필터(2026-07-05 이전 복수-playbook 오라벨 표본 분리·혼합 집계 금지) | flow/11 ④·R4 학습 폐회로(system_flow_map §4-A4)·D3 동형 구조·F2 파생 | [calibration_report.py:193](../../trade/learn/measurement/calibration_report.py) |
 | **dynamic_threshold** | generic rolling-percentile 임계(one algorithm·per-metric params) — 고정 절대 임계는 regime-blind, 최근 window percentile 은 regime 과 함께 이동. floor/ceiling 절대 clamp(예: RVOL floor 1.2 로 사장 regime 에서도 최소 상대거래량 강제) | memory feedback-adaptive-thresholds·RiskScoreTracker 일반화·Q2(파라미터 미통일) | [dynamic_threshold.py:45](../../trade/learn/measurement/dynamic_threshold.py) |
@@ -161,7 +161,8 @@ cohort/verdict 는 "그 관측이 돈을 벌었나"의 forward 검정. thesis �
    아니다. `calibration_report` 는 판정 라벨(HOLD/REVIEW)만 내고 자동 flip 하지 않는다([calibration_report.py:193](../../trade/learn/measurement/calibration_report.py)·evidence-only) — 근거 [feedback-kill-measure-first-20260702].
 4. **net-of-cost (gross 부풀림 차단)**: hit 판정은 size-aware 왕복비용(`round_trip_for(turnover)` → `is_missed(cost_pct=)`·
    [models.py:433](../../trade/learn/measurement/reject_tracker/models.py))을 뺀 뒤. turnover 미상=flat fallback(낙관 측정 금지·무날조).
-   shadow 요약은 비용 미배선 구간을 `net_available=False` 로 정직 표기([shadow_trade_summary.py:101](../../trade/learn/measurement/shadow_trade_summary.py)).
+   shadow 요약은 신규 fill의 비용·slippage를 net-R로 소비하고, 비용 미배선 구 레코드만
+   `net_available=False`로 정직 표기([shadow_trade_summary.py:101](../../trade/learn/measurement/shadow_trade_summary.py)).
 5. **표본 하한 + shrinkage (소표본 과적합 차단)**: cohort 기대치는 flat Stein/Bayesian shrinkage —
    `shrunk = (n/(n+k))·mean_r + (k/(n+k))·global_mean`(k=10 기본·[../../trade/shared/quant/trade_journal_cohort.py:190](../../trade/shared/quant/trade_journal_cohort.py)).
    shrinkage 가 identity 인지(단일 코호트→global==mean·대표본 n≫k) `shrinkage_effective` 로 정직 라벨(F4).
@@ -174,7 +175,27 @@ cohort/verdict 는 "그 관측이 돈을 벌었나"의 forward 검정. thesis �
 
 ---
 
-## 6. 잔여·미해결
+## 6. RD-8.18 Shadow 측정 폐회로 (2026-08-09)
+
+- KR counterfactual fill은 `kr_l1_counterfactual.v2` 계보로 quote as-of/age, bid·ask·L1 잔량,
+  요청·체결·미체결 수량, FULL/PARTIAL/NO_FILL, gap-through, 비용·세금·slippage와 측정 불가 latency를
+  사건마다 고정한다. 상·하한가 반대호가 소멸과 L1 0수량은 포지션을 만들지 않는 `FILL_ATTEMPT`다.
+- entry arrival과 exit arrival을 보존해 implementation shortfall을 계산하며, pyramid/ladder 후에도
+  최초 계획의 총 위험금액·목표수량을 R 분모로 고정해 gross/net R의 분모가 변하지 않는다.
+- `ENTRY_SNAPSHOT.feature_snapshot.llm_selection`은 exact 승인 매니페스트의 model·prompt revision·fact/plan
+  fingerprint·trial을 동결한다. cohort는 LLM arm·LLM 계보·multiple-policy-trial을 별도 축으로 내고,
+  대조 arm이 없으면 `comparison_ready=false`와 경고를 내며 0수익을 합성하지 않는다.
+- 승인 매니페스트의 `shadow_selection_comparison.v1`은 같은 queue/evaluation에서 exact universe fingerprint를
+  만들고, baseline 전체 적격군과 LLM 비선택 complement를 고정한다. 두 arm은 운영 selected book과 다른
+  디렉터리·claim·run ID·자본/heat/gross 상태를 소유하며 같은 pass의 시세·entry eval·뉴스 사실만 공유한다.
+  일반 shadow 성과/equity reader는 루트 원장만 읽고, EOD cohort runner만 두 arm 원장을 opt-in 합산한다.
+- promotion 계보는 같은 policy version이라도 trial ID가 둘 이상이면 실패하고, LLM 스탬프 표본은 단일
+  model/prompt/fact 계보가 완전해야 한다. 세 arm 구현과 별개로 각 arm의 적격 청산 표본이 최소치에
+  도달하기 전에는 **LLM 증분가치 승격을 금지**한다.
+
+---
+
+## 7. 잔여·미해결
 
 현재 열린 계약은 [plan.md](plan.md)가 단일 기준이다.
 

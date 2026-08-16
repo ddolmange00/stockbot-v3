@@ -176,6 +176,32 @@ def test_shadow_entry_stamps_policy_lineage(tmp_path):
     assert entries[0]["payload"]["policy_trial_id"] == lineage.trial_id
 
 
+def test_shadow_entry_stamps_exact_llm_selection_lineage(tmp_path):
+    lineage = {
+        "cohort": "LLM_SELECTED",
+        "manifest_id": "shadow-approval-1",
+        "model": "qwen-test",
+        "prompt_revision": "desk-trader.v3",
+        "fact_fingerprint": "facts-abc",
+        "plan_fingerprint": "plan-abc",
+        "snapshot_id": "surface-1",
+        "selection_priority": 1,
+        "selection_conviction": 4,
+    }
+    book = _book(tmp_path)
+
+    assert book.consider_entry(
+        _cand_with_lineage(), _snap(), would_trigger=True, now=_NOW,
+        approval_lineage=lineage,
+    )
+
+    payload = _entry_snapshot_payload(tmp_path)
+    assert payload["feature_snapshot"]["llm_selection"] == lineage
+    persisted = json.loads((tmp_path / "shadow_book.json").read_text(encoding="utf-8"))
+    row = next(iter(persisted["positions"].values()))
+    assert row["entry_arrival_price"] == 72000.0
+
+
 def test_upper_limit_lock_arms_durable_entry_without_claiming_fill(tmp_path):
     book = _book(tmp_path)
     locked = _snap(
@@ -199,6 +225,9 @@ def test_upper_limit_lock_arms_durable_entry_without_claiming_fill(tmp_path):
     restored.consider_pending("005930", locked, now=_NOW + timedelta(seconds=1))
     assert not _has_pos(restored, "005930")
     assert _has_pend(restored, "005930")
+    attempts = [e for e in _events(tmp_path) if e["event_type"] == "FILL_ATTEMPT"]
+    assert attempts[-1]["payload"]["fill_outcome"] == "NO_FILL"
+    assert attempts[-1]["payload"]["fill_fidelity"] == "LOCKED"
 
     restored.consider_pending(
         "005930",
@@ -582,6 +611,10 @@ def test_stop_hit_full_exit_closes_trade(tmp_path):
     # net/R = D2 비용(commission+증권거래세) 차감 후 산출(상세 검증 = test_d2_*)
     assert p["pnl"]["realized_net_pnl_krw"] == pytest.approx(-157957.5)
     assert p["pnl"]["realized_r_multiple"] == pytest.approx(-1.579575)
+    assert p["pnl"]["paper_gross_pnl_krw"] == pytest.approx(-150000.0)
+    assert p["pnl"]["implementation_shortfall_krw"] == pytest.approx(7957.5)
+    assert p["pnl"]["entry_slippage_krw"] == pytest.approx(0.0)
+    assert p["pnl"]["exit_slippage_krw"] == pytest.approx(0.0)
 
 
 def test_lower_limit_lock_defers_exit_without_claiming_fill_and_survives_restart(tmp_path):
@@ -601,6 +634,9 @@ def test_lower_limit_lock_defers_exit_without_claiming_fill_and_survives_restart
     assert _pos(book, "005930").pending_exit is not None
     assert not any(e["event_type"] == "EXIT_SIGNAL" for e in _events(tmp_path))
     assert len([e for e in _events(tmp_path) if e["event_type"] == "FILL"]) == 1
+    attempt = next(e for e in _events(tmp_path) if e["event_type"] == "FILL_ATTEMPT")
+    assert attempt["payload"]["fill_outcome"] == "NO_FILL"
+    assert attempt["payload"]["execution_condition"] == "LOWER_LIMIT_LOCK_NO_FILL"
 
     restored = _book(tmp_path)
     pending = _pos(restored, "005930").pending_exit
@@ -809,6 +845,37 @@ def test_d2_costs_reduce_net_on_winning_trade(tmp_path):
     assert pnl.commission_krw > 0 and pnl.securities_transaction_tax_krw > 0
     assert pnl.realized_net_pnl_krw < pnl.realized_gross_pnl_krw  # 비용만큼 감소
     assert pnl.realized_r_multiple is not None
+
+
+def test_net_and_gross_r_keep_same_frozen_denominator_after_pyramid(tmp_path):
+    """추가매수로 Position의 현재 psr이 바뀌어도 net/gross R은 ENTRY_SNAPSHOT의 고정 1R을 공유한다."""
+    from trade.learn.exit_attribution import build_closed_trades
+    from trade.learn.measurement.shadow_trade_summary import gross_r
+    from trade.shared.contracts.trade_journal import ExitReason, TradeEvent
+
+    book = _entered(tmp_path)  # 최초 1R/주 = 2,000원
+    key = next(iter(book.positions))
+    book._apply_pyramid_add(
+        key, 10, price=74000.0, now=_NOW,
+        snapshot=_snap(price=74000.0, best_ask_qty=100.0),
+    )
+    assert _pos(book, "005930").position.per_share_risk != 2000.0
+    book._force_full_exit(
+        key, _pos(book, "005930"), exit_price=69000.0,
+        reason=ExitReason.PROTECTIVE_STOP_HIT, now=_NOW,
+        snapshot=_snap(price=69000.0, best_bid_qty=100.0),
+    )
+
+    trade = build_closed_trades([TradeEvent.from_dict(e) for e in _events(tmp_path)])[0]
+    assert trade.outcome is not None and trade.outcome.pnl is not None
+    denominator = 2000.0 * trade.outcome.closed_qty
+    assert trade.outcome.pnl.realized_r_multiple == pytest.approx(
+        trade.outcome.pnl.realized_net_pnl_krw / denominator
+    )
+    assert gross_r(trade) == pytest.approx(
+        trade.outcome.pnl.realized_gross_pnl_krw / denominator
+    )
+    assert trade.outcome.pnl.realized_r_multiple < gross_r(trade)
 
 
 def test_d2_custom_cost_model_injected(tmp_path):
@@ -1389,6 +1456,14 @@ def test_pending_limit_l1_partial_fill_is_durable_and_accumulates(tmp_path):
     first_fill = next(e for e in _events(tmp_path) if e["event_type"] == "FILL")
     assert first_fill["payload"]["qty"] == 10
     assert first_fill["payload"]["fill_fidelity"] == "L1_CAPPED"
+    assert first_fill["payload"]["fill_model_revision"] == "kr_l1_counterfactual.v2"
+    assert first_fill["payload"]["quote_as_of"] == _TS
+    assert first_fill["payload"]["requested_qty"] == 50
+    assert first_fill["payload"]["filled_qty"] == 10
+    assert first_fill["payload"]["unfilled_qty"] == 40
+    assert first_fill["payload"]["fill_outcome"] == "PARTIAL"
+    assert first_fill["payload"]["execution_condition"] == "LIMIT_TOUCH"
+    assert first_fill["payload"]["latency_assumption_ms"] is None
 
     restored = ShadowBook(tmp_path, run_id=_RUN_ID_2)
     assert _pos(restored, "005930").position.qty_open == 10
@@ -2526,6 +2601,17 @@ class TestCoreExposureInGrossGate:
         book_after = self._book(partition)
         blocked = book_after._entry_risk_gate_blocked(entry)
 
+        assert blocked is not None and "gross" in blocked
+
+    def test_nested_comparison_book_uses_same_core_exposure(self, tmp_path):
+        partition = self._partition(tmp_path)
+        self._seed_core(tmp_path, qty=200, price=70_000.0)
+        comparison = self._book(
+            partition / "comparison_arms" / "deterministic_baseline",
+        )
+
+        assert comparison._mode_value() == "counterfactual"
+        blocked = comparison._entry_risk_gate_blocked(10_000_000.0)
         assert blocked is not None and "gross" in blocked
 
     def test_unreadable_core_ledger_holds_new_entries(self, tmp_path):

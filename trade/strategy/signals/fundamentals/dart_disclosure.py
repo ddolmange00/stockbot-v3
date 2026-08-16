@@ -128,6 +128,15 @@ class DisclosureAssessment:
     # 태그·불타기 add 촉매)가 소비. worst 와 대칭 — 호재 없으면 None(negation 중화분은 severity 0 이라 제외).
     best_positive: DisclosureClassification | None = None
     max_severity: int = 0             # 가장 긍정 severity(공시 0건·호재 없으면 0)
+    # 구조화 endpoint는 title feed와 별도 실패면을 가진다. PARTIAL을 CLEAR로 오인하지 않도록
+    # 평가 상태와 endpoint 영수증을 assessment 자체에 보존한다(구 positional 생성자 호환을 위해 끝).
+    evaluation_status: str = "COMPLETE"
+    structured_sources: tuple[str, ...] = field(default_factory=tuple)
+    structured_errors: tuple[str, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        if self.evaluation_status not in {"COMPLETE", "PARTIAL"}:
+            raise ValueError("evaluation_status must be COMPLETE or PARTIAL")
 
 
 def classify_disclosure(

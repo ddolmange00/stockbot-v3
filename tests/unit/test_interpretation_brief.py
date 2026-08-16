@@ -69,6 +69,31 @@ def test_generates_validates_and_caches(tmp_path):
     assert len(calls) == 2
 
 
+def test_live_timestamp_only_refresh_is_coalesced_but_scan_change_is_immediate(tmp_path):
+    snap = _snapshot()
+    snap["us_market"]["futures_live"] = {"fetched_at_utc": "2026-07-19T01:00:00Z"}
+    obs = _write_snap(tmp_path, snap)
+    calls = []
+
+    def gen(model, facts):
+        calls.append(model)
+        return {"market_thesis": "정상 해석."}
+
+    first = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    assert first is not None and first["structural_fingerprint"]
+
+    snap["us_market"]["futures_live"]["fetched_at_utc"] = "2026-07-19T01:01:00Z"
+    _write_snap(tmp_path, snap)
+    kept = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    assert kept == first
+    assert len(calls) == 1
+
+    snap["candidates"]["created_at_utc"] = "2026-07-19T02:00:00+00:00"
+    _write_snap(tmp_path, snap)
+    refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
+    assert len(calls) == 2
+
+
 def test_illegal_output_dropped_keeps_old(tmp_path):
     obs = _write_snap(tmp_path, _snapshot())
     ok = refresh_interpretation_brief(tmp_path, obs, now=_NOW,

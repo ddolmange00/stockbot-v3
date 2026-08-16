@@ -86,6 +86,11 @@ from trade.infra.surface_command_receipts import (
     CommandReceiptStatus,
     SurfaceCommandReceiptStore,
 )
+from trade.integrations.toss.account_ledger import (
+    advisory_action_band,
+    classify_entry_style,
+    load_entry_reviews,
+)
 from trade.learn.exit_attribution import build_closed_trades, read_trade_events_span
 from trade.manage.models import Position, PositionState
 from trade.manage.position_store import RuntimeStateStore, StateStoreError
@@ -546,6 +551,8 @@ def build_external_positions_lane(
         "age_seconds": age,
         "error": None,
         "blank_reason": None if items else "토스 수동 포지션 0건.",
+        "cash": None if snapshot.cash is None else snapshot.cash.to_dict(),
+        "totals": None if snapshot.totals is None else snapshot.totals.to_dict(),
     }
 
 
@@ -572,6 +579,7 @@ def attach_external_position_reviews(
         lane["annotation_status"] = "BROKEN"
         lane["annotation_error"] = annotation_error
     analysis_store = CompanyAnalysisStore(observe_dir)
+    entry_reviews = load_entry_reviews(state_dir)
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -643,6 +651,23 @@ def attach_external_position_reviews(
             row["_external_annotation"] = (
                 annotation.to_dict() if annotation is not None else None
             )
+            entry = dict(entry_reviews.get(position.position_id) or {})
+            if entry:
+                entry["entry_style"] = classify_entry_style(
+                    first_seen_at=str(entry.get("first_seen_at") or "") or None,
+                    analysis_pit=None if analysis is None else analysis.pit_cutoff,
+                    has_thesis=annotation is not None and bool(annotation.thesis),
+                )
+            row["_toss_entry"] = entry or None
+            row["_toss_actions"] = advisory_action_band(
+                position.profit_loss.rate,
+                scale_in_count=int((entry or {}).get("scale_in_count") or 0),
+            )
+            if analysis is not None:
+                identity = analysis.identity
+                row["sector"] = identity.sector
+                row["industry"] = identity.industry
+                row["company_name"] = identity.name
             detail.update({
                 "thesis_status": review["annotation_status"],
                 "operator_thesis": annotation.thesis if annotation is not None else None,

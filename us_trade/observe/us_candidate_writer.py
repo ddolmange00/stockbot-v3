@@ -34,6 +34,7 @@ from trade.shared.contracts.candidate_schema import (
     Provenance,
     parse_candidate_file,
 )
+from trade.shared.contracts.instrument_evidence import CandidateEvidence
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import ET
 from trade.shared.utils.atomic_json import write_json
@@ -58,6 +59,7 @@ class UsCandidateInput:
     result: UsScoutResult
     capture_price: float
     capture_volume: int
+    bar_revision: str
     prior_high: float | None = None       # last completed session's high
     prior_low: float | None = None
     resistance_52w: float | None = None   # 252-session high (when history suffices)
@@ -92,7 +94,9 @@ def _clamp_score(value: float) -> float:
     return min(100.0, max(0.0, round(value, 4)))
 
 
-def _to_item(rank: int, inp: UsCandidateInput) -> CandidateItem:
+def _to_item(
+    rank: int, inp: UsCandidateInput, *, run_id: str, pit_cutoff: str,
+) -> CandidateItem:
     r = inp.result
     fams = r.family_pctiles
     return CandidateItem(
@@ -107,7 +111,7 @@ def _to_item(rank: int, inp: UsCandidateInput) -> CandidateItem:
             volume=_clamp_score(fams.get("volume", 0.0)),
             trend=_clamp_score(fams.get("trend", 0.0)),
             level=_clamp_score(fams.get("level", 0.0)),
-            event=_clamp_score(fams.get("event", 0.0)),
+            event=_clamp_score(fams.get("eod_continuation", 0.0)),
             regime=0.0,   # US regime source undecided (전역 research §12-A) — 미배선 정직 0
             risk=_clamp_score(fams.get("risk", 0.0)),
             playbook=0.0,  # US playbook 어휘는 U4 시드 — 미주장
@@ -119,7 +123,7 @@ def _to_item(rank: int, inp: UsCandidateInput) -> CandidateItem:
             resistance=inp.resistance_52w,
         ),
         activation_required=(),
-        risk_flags=(),
+        risk_flags=tuple(r.risk_flags),
         engine_votes=tuple(r.votes),
         capture_price=inp.capture_price if inp.capture_price > 0 else None,
         capture_volume=inp.capture_volume if inp.capture_volume > 0 else None,
@@ -127,6 +131,23 @@ def _to_item(rank: int, inp: UsCandidateInput) -> CandidateItem:
             inp.market_cap_usd
             if inp.market_cap_usd is not None and inp.market_cap_usd > 0
             else None
+        ),
+        candidate_evidence=CandidateEvidence(
+            candidate_id=f"{run_id}:{r.symbol}",
+            scan_run_id=run_id,
+            symbol=r.symbol,
+            market="US",
+            selection_rank=rank,
+            display_rank=rank,
+            origin="US_EOD_SCAN",
+            pit_cutoff=pit_cutoff,
+            feature_revision="us_eod_reliability_v2",
+            bar_revision=inp.bar_revision,
+            missing_capabilities=(
+                "premarket_bars",
+                "opening_price",
+                "time_adjusted_volume",
+            ),
         ),
     )
 
@@ -140,6 +161,7 @@ def write_us_candidate_file(
     data_quality: DataQuality,
     run_id: str | None = None,
     scan_profile: str = "us_scan_v1",
+    pit_cutoff: str | None = None,
 ) -> tuple[Path, str]:
     """Assemble + self-validate + atomically write the US candidate file.
 
@@ -149,7 +171,11 @@ def write_us_candidate_file(
     """
     if run_id is None:
         run_id = new_run_id()
-    items = tuple(_to_item(i + 1, inp) for i, inp in enumerate(inputs))
+    effective_cutoff = pit_cutoff or utc_now_iso()
+    items = tuple(
+        _to_item(i + 1, inp, run_id=run_id, pit_cutoff=effective_cutoff)
+        for i, inp in enumerate(inputs)
+    )
     candidate_file = CandidateFile(
         schema_version=SCHEMA_VERSION,
         trading_date=trading_date,

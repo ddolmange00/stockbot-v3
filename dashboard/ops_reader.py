@@ -30,6 +30,7 @@ from typing import Any
 _ROLES: dict[str, str] = {
     "trade_runner": "trade.infra.runner",
     "dashboard": "dashboard.app",
+    "analysis_worker": "scripts/ops/stock_analysis_worker.py",
     "discord": "surface.discord.main",
 }
 _PIDFILE_ROLES: dict[str, str] = {
@@ -39,8 +40,11 @@ _PIDFILE_ROLES: dict[str, str] = {
 # 역할별 "이 프로세스를 이루는 소스 트리". 기동 이후 이 트리가 바뀌었으면 그 프로세스는 옛 코드다.
 # 대시보드는 템플릿(.html)도 코드다 — 실사고의 /progress 는 라우트+템플릿 동시 추가였다.
 _CODE_TREES: dict[str, tuple[str, ...]] = {
-    "dashboard": ("dashboard",),
+    # dashboard.app imports application/contracts/US portfolio modules at process start.  Watching
+    # only dashboard/ let a fresh HTML template sit on top of stale imported trade Python.
+    "dashboard": ("dashboard", "trade", "us_trade"),
     "trade_runner": ("trade", "surface"),
+    "analysis_worker": ("scripts/ops", "trade/application", "trade/shared"),
 }
 _CODE_SUFFIXES = (".py", ".html")
 _SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
@@ -196,6 +200,70 @@ def _has_module(command: str, module: str) -> bool:
     return any(parts[i] == "-m" and parts[i + 1] == module for i in range(len(parts) - 1))
 
 
+def _python_command(command: str) -> bool:
+    """Only classify Python processes; shell commands may merely mention our module names."""
+    try:
+        parts = shlex.split(command, posix=os.name != "nt")
+    except ValueError:
+        parts = command.split()
+    if not parts:
+        return False
+    executable = Path(parts[0].strip("\"'")).name.casefold()
+    return executable.startswith("python")
+
+
+def _has_script(command: str, script: str) -> bool:
+    if not _python_command(command):
+        return False
+    normalized = command.replace("\\", "/").casefold()
+    return script.replace("\\", "/").casefold() in normalized
+
+
+def _matches_role(command: str, role: str, identity: str) -> bool:
+    """Recognise canonical daemons plus equivalent dashboard/worker launch forms.
+
+    The desktop launcher uses ``python -m dashboard.app``.  Isolated Uvicorn launches can use
+    ``python -c '... from dashboard.app import create_app ...'`` and are exactly the kind of
+    forgotten process this diagnostic must surface.  Ownership is still proven separately by
+    project cwd/argv, so a same-named process from another checkout is not adopted.
+    """
+    if role == "analysis_worker":
+        return _has_script(command, identity)
+    if _has_module(command, identity):
+        return True
+    if role == "dashboard" and _python_command(command):
+        lowered = command.casefold()
+        return "dashboard.app" in lowered and "uvicorn" in lowered
+    return False
+
+
+def _proc_parent_pid(pid: int) -> int | None:
+    """Best-effort parent PID used only to fold Windows venv proxy chains."""
+    try:
+        import psutil
+
+        parent = int(psutil.Process(int(pid)).ppid())
+        return parent if parent > 0 else None
+    except (ValueError, TypeError, psutil.Error):
+        return None
+
+
+def _proc_listen_ports(pid: int) -> list[int]:
+    """Read-only TCP LISTEN ports for one process; access denial remains an honest blank."""
+    try:
+        import psutil
+
+        rows = psutil.Process(int(pid)).net_connections(kind="tcp")
+    except (ValueError, TypeError, psutil.Error):
+        return []
+    ports = {
+        int(conn.laddr.port)
+        for conn in rows
+        if conn.status == psutil.CONN_LISTEN and conn.laddr
+    }
+    return sorted(ports)
+
+
 class OpsReader:
     """서로 독립적인 구획으로 운영 진실을 조립한다. 어떤 쓰기도 수행하지 않는다."""
 
@@ -205,11 +273,13 @@ class OpsReader:
         *,
         state_dir: str | Path,
         now_fn: Callable[[], datetime] | None = None,
+        self_pid: int | None = None,
     ) -> None:
         self._root = Path(root).resolve()
         self._state_dir = Path(state_dir)
         self._run_dir = self._root / ".run"
         self._now = now_fn or (lambda: datetime.now(UTC))
+        self._self_pid = os.getpid() if self_pid is None else int(self_pid)
 
     def _proc_cwd(self, pid: int) -> tuple[str | None, str | None]:
         try:
@@ -277,7 +347,7 @@ class OpsReader:
             observed_pids.add(pid)
             matched_roles = [
                 (role, module) for role, module in _ROLES.items()
-                if _has_module(command, module)
+                if _matches_role(command, role, module)
             ]
             if not matched_roles:
                 continue
@@ -291,9 +361,12 @@ class OpsReader:
                 })
                 continue
             uptime = _proc_uptime(pid)
+            parent_pid = _proc_parent_pid(pid)
+            listen_ports = _proc_listen_ports(pid)
             for role, module in matched_roles:
                 by_role[role]["processes"].append({
                     "pid": pid,
+                    "parent_pid": parent_pid,
                     "alive": True if uptime["liveness"] == "ALIVE" else (
                         False if uptime["liveness"] == "DEAD" else None
                     ),
@@ -303,11 +376,60 @@ class OpsReader:
                     "argv_summary": _argv_summary(command),
                     "module": module,
                     "ownership": ownership,
+                    "listen_ports": listen_ports,
                     "error": uptime["error"],
                 })
         for row in roles:
             row["processes"].sort(key=lambda item: item["pid"])
-            row["duplicate"] = sum(p["liveness"] == "ALIVE" for p in row["processes"]) >= 2
+            by_pid = {proc["pid"]: proc for proc in row["processes"]}
+            groups: dict[int, list[dict[str, Any]]] = {}
+            for proc in row["processes"]:
+                root_pid = proc["pid"]
+                seen = {root_pid}
+                parent = proc.get("parent_pid")
+                while parent in by_pid and parent not in seen:
+                    root_pid = int(parent)
+                    seen.add(root_pid)
+                    parent = by_pid[root_pid].get("parent_pid")
+                proc["instance_id"] = root_pid
+                groups.setdefault(root_pid, []).append(proc)
+            instances: list[dict[str, Any]] = []
+            for instance_id, members in sorted(groups.items()):
+                member_pids = sorted(proc["pid"] for proc in members)
+                current = self._self_pid in member_pids
+                candidates = [proc for proc in members if proc["listen_ports"]]
+                primary = next(
+                    (proc for proc in members if proc["pid"] == self._self_pid),
+                    candidates[-1] if candidates else members[-1],
+                )
+                liveness = (
+                    "ALIVE" if any(proc["liveness"] == "ALIVE" for proc in members)
+                    else "UNKNOWN" if any(proc["liveness"] == "UNKNOWN" for proc in members)
+                    else "DEAD"
+                )
+                ports = sorted({port for proc in members for port in proc["listen_ports"]})
+                for proc in members:
+                    proc["member_pids"] = member_pids
+                    proc["current_instance"] = current
+                instances.append({
+                    "instance_id": instance_id,
+                    "primary_pid": primary["pid"],
+                    "member_pids": member_pids,
+                    "current": current,
+                    "residual": row["role"] == "dashboard" and not current,
+                    "liveness": liveness,
+                    "started_at": primary["started_at"],
+                    "etime": primary["etime"],
+                    "listen_ports": ports,
+                    "argv_summary": primary["argv_summary"],
+                    "ownership": primary["ownership"],
+                })
+            alive_instances = [item for item in instances if item["liveness"] == "ALIVE"]
+            row["instances"] = instances
+            row["instance_count"] = len(alive_instances)
+            # A Windows venv executable may remain as the direct parent of the real interpreter.
+            # That is one launch chain, not two independent app instances.
+            row["duplicate"] = len(alive_instances) >= 2
         return {
             "available": True, "reason": None, "roles": roles,
             "rejected": rejected, "observed_pids": sorted(observed_pids),
@@ -357,7 +479,7 @@ class OpsReader:
                 else:
                     found = False
                 if found is True:
-                    referenced.add(pid)
+                    referenced.update(proc.get("member_pids") or [pid])
                 status = "MATCHED" if found is True else "STALE" if found is False else "UNKNOWN"
             else:
                 status = "UNKNOWN"
@@ -376,6 +498,96 @@ class OpsReader:
             ]
         reason = None if processes["available"] else "프로세스 구획 미확인으로 정합 판정 불가"
         return {"available": True, "reason": reason, "rows": rows, "orphans": orphans}
+
+    def _diagnosis(
+        self, processes: dict[str, Any], runtime: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Small, typed verdict for the current desktop app; detail remains in raw sections."""
+        if not processes.get("available"):
+            return {
+                "status": "UNKNOWN",
+                "summary": "OS 프로세스 조회 실패",
+                "issues": [{
+                    "severity": "WARNING", "code": "PROCESS_SCAN_UNAVAILABLE",
+                    "detail": processes.get("reason") or "프로세스 조회 실패",
+                }],
+            }
+        roles = {row["role"]: row for row in processes.get("roles", [])}
+        issues: list[dict[str, str]] = []
+        dashboard = roles.get("dashboard", {})
+        dashboards = [
+            item for item in dashboard.get("instances", []) if item["liveness"] == "ALIVE"
+        ]
+        current = [item for item in dashboards if item.get("current")]
+        residual = [item for item in dashboards if item.get("residual")]
+        if not current:
+            issues.append({
+                "severity": "WARNING", "code": "CURRENT_DASHBOARD_UNCORRELATED",
+                "detail": "이 응답을 만든 대시보드 PID를 OS 실행 체인과 연결하지 못했습니다.",
+            })
+        if residual:
+            rendered = ", ".join(
+                f"PID {'→'.join(str(pid) for pid in row['member_pids'])}"
+                + (f" (port {','.join(str(p) for p in row['listen_ports'])})"
+                   if row["listen_ports"] else "")
+                for row in residual
+            )
+            issues.append({
+                "severity": "CRITICAL", "code": "RESIDUAL_DASHBOARD",
+                "detail": f"현재 앱 외 대시보드 실행 체인이 남아 있습니다: {rendered}",
+            })
+        workers = [
+            item for item in roles.get("analysis_worker", {}).get("instances", [])
+            if item["liveness"] == "ALIVE"
+        ]
+        if not workers:
+            issues.append({
+                "severity": "WARNING", "code": "ANALYSIS_WORKER_STOPPED",
+                "detail": "종목 분석 워커가 실행 중이지 않습니다.",
+            })
+        elif len(workers) > 1:
+            issues.append({
+                "severity": "CRITICAL", "code": "DUPLICATE_ANALYSIS_WORKER",
+                "detail": f"종목 분석 워커 실행 체인이 {len(workers)}개입니다.",
+            })
+        for role in roles.values():
+            if role.get("duplicate") and role.get("role") != "dashboard":
+                issues.append({
+                    "severity": "CRITICAL", "code": "DUPLICATE_PROCESS",
+                    "detail": f"{role['role']} 실행 체인이 {role['instance_count']}개입니다.",
+                })
+        for row in runtime.get("rows", []):
+            role = row.get("role")
+            if role == "dashboard" and (row.get("code") or {}).get("stale") is True:
+                issues.append({
+                    "severity": "WARNING", "code": "DASHBOARD_CODE_STALE",
+                    "detail": (row.get("code") or {}).get("stale_reason") or "대시보드 재기동 필요",
+                })
+            if role == "analysis_worker" and (row.get("code") or {}).get("stale") is True:
+                issues.append({
+                    "severity": "WARNING", "code": "ANALYSIS_WORKER_CODE_STALE",
+                    "detail": (
+                        (row.get("code") or {}).get("stale_reason")
+                        or "종목 분석 워커 재기동 필요"
+                    ),
+                })
+        status = (
+            "CRITICAL" if any(item["severity"] == "CRITICAL" for item in issues)
+            else "WARNING" if issues else "OK"
+        )
+        summary = {
+            "OK": "프로세스 실행 상태 정상",
+            "WARNING": "확인이 필요한 프로세스 상태가 있습니다",
+            "CRITICAL": "중복·잔존 프로세스가 있습니다",
+        }[status]
+        return {
+            "status": status,
+            "summary": summary,
+            "issues": issues,
+            "dashboard_instances": len(dashboards),
+            "analysis_worker_instances": len(workers),
+            "runner_instances": roles.get("trade_runner", {}).get("instance_count", 0),
+        }
 
 
     def _expected_loops(self) -> dict[str, bool]:
@@ -597,7 +809,7 @@ class OpsReader:
                 command = self._proc_command(pid)
                 if command is None:
                     reason = "ps argv 조회 불가 — 모듈 동일성 미확인"
-                elif _has_module(command, module):
+                elif _matches_role(command, role, module):
                     alive = True
                 else:
                     alive = False
@@ -645,9 +857,28 @@ class OpsReader:
             "code": {**code, "stale": stale, "stale_reason": stale_reason},
         }
 
-    def _runtime(self) -> dict[str, Any]:
-        """대시보드 자기 자신 + 런처 관리 러너의 신원·기동·코드 신선도."""
+    def _runtime(self, processes: dict[str, Any]) -> dict[str, Any]:
+        """대시보드·분석 워커·런처 관리 러너의 신원·기동·코드 신선도."""
         runner_pid, runner_error = self._pidfile_pid("trade_runner")
+        process_roles = {
+            row.get("role"): row for row in processes.get("roles", [])
+            if isinstance(row, dict)
+        }
+        worker_instances = [
+            row for row in process_roles.get("analysis_worker", {}).get("instances", [])
+            if row.get("liveness") == "ALIVE"
+        ]
+        worker_pid: int | None = None
+        worker_error: str | None = None
+        if len(worker_instances) == 1:
+            value = worker_instances[0].get("primary_pid")
+            worker_pid = value if isinstance(value, int) and value > 0 else None
+            if worker_pid is None:
+                worker_error = "분석 워커 PID를 확정하지 못했습니다."
+        elif len(worker_instances) > 1:
+            worker_error = f"분석 워커 실행 체인이 {len(worker_instances)}개라 PID를 확정하지 않습니다."
+        else:
+            worker_error = "실행 중인 분석 워커가 없습니다."
         # 다른 구획과 같은 계약(available/reason/rows). 이 구획은 자기 PID 를 항상 알 수 있으므로
         # 구획 자체는 늘 available 이고, 확인 못 한 것은 **행 단위** reason 으로 내려간다.
         return {
@@ -655,9 +886,15 @@ class OpsReader:
             "reason": None,
             "rows": [
                 self._runtime_row(
-                    "dashboard", pid=os.getpid(), module="dashboard.app",
+                    "dashboard", pid=self._self_pid, module="dashboard.app",
                     pid_source="os.getpid() — 이 응답을 만든 대시보드 프로세스 자신",
                     self_process=True,
+                ),
+                self._runtime_row(
+                    "analysis_worker", pid=worker_pid,
+                    module="scripts/ops/stock_analysis_worker.py",
+                    pid_source="OS 프로세스 스캔 + 프로젝트 cwd/argv 소유권",
+                    pid_error=worker_error,
                 ),
                 self._runtime_row(
                     "trade_runner", pid=runner_pid, module="trade.infra.runner",
@@ -671,13 +908,15 @@ class OpsReader:
         processes = self._processes()
         pidfiles = self._pidfiles(processes)
         heartbeats = self._heartbeats(processes)
+        runtime = self._runtime(processes)
         return {
-            "schema_version": "ops_status.v1",
+            "schema_version": "ops_status.v2",
             "generated_at_utc": self._now().isoformat(),
             "processes": processes,
             "pidfiles": pidfiles,
             "heartbeats": heartbeats,
-            "runtime": self._runtime(),
+            "runtime": runtime,
+            "diagnosis": self._diagnosis(processes, runtime),
             "runner_boot": self._runner_boot(processes, heartbeats),
             "launchd": {
                 "available": False,

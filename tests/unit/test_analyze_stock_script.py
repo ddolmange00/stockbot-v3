@@ -122,12 +122,12 @@ def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_netw
         asof="20260730",
     )
 
-    def get_bytes(url: str, _params: dict[str, str]) -> bytes:
+    def get_bytes(url: str, params: dict[str, str]) -> bytes:
         get_bytes_calls.append(url)
         if url.endswith("corpCode.xml"):
             return _corp_zip()
         if url.endswith("document.xml"):
-            return _business_document_zip("20260331000123")
+            return _business_document_zip(params["rcept_no"])
         raise AssertionError(url)
 
     def get_json(url: str, params: dict[str, str]) -> dict:
@@ -157,8 +157,11 @@ def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_netw
     assert receipt["symbol"] == "005930"
     assert receipt["corp_code"] == "00126380"
     assert receipt["order_calls"] == 0
+    # corp-code 1회 + 사업보고서 본문 1회 + 최근 일반공시 본문 1회. 일반공시를 표제만
+    # 나열하지 않고 분석하는 현재 계약의 bounded 추가 호출이다.
     assert get_bytes_calls == [
         "https://opendart.fss.or.kr/api/corpCode.xml",
+        "https://opendart.fss.or.kr/api/document.xml",
         "https://opendart.fss.or.kr/api/document.xml",
     ]
     surface = json.loads(Path(receipt["surface_snapshot"]).read_text(encoding="utf-8"))
@@ -171,6 +174,9 @@ def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_netw
     assert [item["receipt_no"] for item in business_facts] == [
         "20260331000123", "20260331000123",
     ]
+    disclosures = surface["company_analysis"]["items"][0]["full"]["disclosures"]
+    assert disclosures[0]["receipt_no"] == "20260729000123"
+    assert disclosures[0]["document_status"] == "PARSED"
     (workspace,) = surface["instrument_workspaces"]["items"]
     assert workspace["analysis_ref"]["analysis_id"] == receipt["analysis_id"]
     assert workspace["analysis_ref"]["evidence_set_id"] == receipt["evidence_set_id"]
@@ -373,8 +379,60 @@ def test_run_job_once_persists_redacted_failure_before_reraising(tmp_path) -> No
     assert failed is not None
     assert failed.status is AnalyzeSymbolJobStatus.FAILED
     assert "super-secret" not in (failed.detail or "")
+    assert "analysis provider failed" not in (failed.detail or "")
+    assert (failed.detail or "").startswith("ANALYSIS_FAILED: RuntimeError")
     surface = json.loads((tmp_path / "observe" / "surface_snapshot.json").read_text(encoding="utf-8"))
     assert surface["analysis_jobs"]["items"][0]["status"] == "FAILED"
+
+
+def test_run_job_once_closes_receipt_before_fail_soft_surface_projection(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    settings = Settings(
+        {
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+        },
+        "test",
+    )
+    job = submit_analyze_symbol(
+        tmp_path / "state",
+        symbol="005930",
+        fallback_name="삼성전자",
+        actor="stock_desk",
+        request_id="analysis-job-projection-fail",
+        requested_at="2026-07-30T01:00:00+00:00",
+    )
+    observed: dict[str, object] = {}
+
+    def fake_analyze(_settings, **kwargs):
+        observed.update(kwargs)
+        return {
+            "analysis_id": "analysis-1",
+            "analysis_revision": "revision-1",
+            "evidence_set_id": "evidence-1",
+            "surface_snapshot": str(tmp_path / "observe" / "surface_snapshot.json"),
+        }
+
+    monkeypatch.setattr("scripts.analyze_stock.analyze_once", fake_analyze)
+    monkeypatch.setattr(
+        "scripts.analyze_stock.export_surface_snapshot",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("projection busy")),
+    )
+
+    result = run_job_once(
+        settings,
+        request_id=job.request_id,
+        quote_client=_FakeQuoteClient(),
+        dart_get_bytes=lambda *_args: b"",
+        dart_get_json=lambda *_args: {},
+        now=datetime(2026, 7, 30, 1, 1, tzinfo=UTC),
+    )
+
+    assert observed["project_surface"] is False
+    assert result.status is AnalyzeSymbolJobStatus.SUCCEEDED
+    assert AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id) == result
+    assert "surface projection failed: OSError" in capsys.readouterr().err
 
 
 def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -> None:

@@ -655,6 +655,7 @@ def _run_main_capturing(tmp_path, monkeypatch, **env_extra) -> dict:
         captured["policy_lineage"] = kwargs["shadow_book"]._policy_lineage
         captured["idle_plan_fn"] = kwargs.get("idle_plan_fn")
         captured["idle_tick_sec"] = kwargs.get("idle_tick_sec")
+        captured["shadow_comparison_books"] = kwargs.get("shadow_comparison_books")
 
     monkeypatch.setattr(ol, "build_observe_runtime", _fake_build_observe_runtime)
     monkeypatch.setattr(ol, "run_observe_loop", _fake_run_observe_loop)
@@ -669,6 +670,13 @@ def test_main_passes_with_depth_true_and_default_budget(tmp_path, monkeypatch):
     assert captured["calls_per_tick"] == 8     # default snapshot budget when no env override
     assert captured["policy_lineage"] is not None
     assert captured["policy_lineage"].version.startswith("policy-v1-")
+    comparison = captured["shadow_comparison_books"]
+    assert [item.arm.value for item in comparison] == [
+        "DETERMINISTIC_BASELINE", "ELIGIBLE_NOT_SELECTED",
+    ]
+    assert len({item.book._book_path for item in comparison}) == 2
+    assert all(item.book._risk_budget_krw == comparison[0].book._risk_budget_krw for item in comparison)
+    assert all(item.book._policy_lineage == captured["policy_lineage"] for item in comparison)
 
 
 def test_main_budget_reads_common_key(tmp_path, monkeypatch):

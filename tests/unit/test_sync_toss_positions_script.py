@@ -45,6 +45,24 @@ def _config(tmp_path: Path) -> TossSyncProcessConfig:
     )
 
 
+def test_windows_secret_files_load_without_unix_mode_bits(tmp_path) -> None:
+    if os.name == "posix":
+        pytest.skip("Windows-only secret-file fallback")
+    env_file = tmp_path / "toss.env"
+    salt_file = tmp_path / "salt"
+    env_file.write_text(
+        "TOSS_CLIENT_ID=client-id-secret\nTOSS_CLIENT_SECRET=client-secret-value\n",
+        encoding="utf-8",
+    )
+    salt_file.write_bytes(b"0123456789abcdef0123456789abcdef")
+    config = load_process_config(
+        env_file=env_file, salt_file=salt_file, account_seq=7,
+        state_dir=tmp_path / "state", ledger_dir=tmp_path / "ledger",
+    )
+    assert config.account_seq == 7
+    assert "client-secret-value" not in repr(config)
+
+
 @requires_posix_secret_files
 def test_config_requires_dedicated_0600_env_and_rejects_legacy_or_order_keys(tmp_path) -> None:
     env_file = _secure(
@@ -150,6 +168,14 @@ def test_run_sync_once_calls_only_token_accounts_holdings_and_writes_redacted_at
             })
         if request.url.path == "/api/v1/holdings":
             return httpx.Response(200, json=examples["holdings_success"])
+        if request.url.path == "/api/v1/buying-power":
+            return httpx.Response(200, json={
+                "result": {"currency": "KRW", "cashBuyingPower": "1500000"},
+            })
+        if request.url.path == "/api/v1/orders":
+            return httpx.Response(200, json={
+                "result": {"orders": [], "nextCursor": None, "hasNext": False},
+            })
         raise AssertionError(request.url.path)
 
     config = _config(tmp_path)
@@ -162,11 +188,12 @@ def test_run_sync_once_calls_only_token_accounts_holdings_and_writes_redacted_at
             attempt_id="attempt-success",
         )
 
-    assert calls == [
+    assert calls[0:3] == [
         ("POST", "/oauth2/token"),
         ("GET", "/api/v1/accounts"),
         ("GET", "/api/v1/holdings"),
     ]
+    assert ("GET", "/api/v1/buying-power") in calls
     assert result["status"] == "SUCCEEDED"
     assert result["order_endpoint_calls"] == 0
     stored = read_json(config.snapshot_path)
@@ -176,7 +203,8 @@ def test_run_sync_once_calls_only_token_accounts_holdings_and_writes_redacted_at
         assert f'"{secret}"' not in combined
     assert "accountNo" not in combined and "account_no" not in combined
     assert attempt["status"] == "SUCCEEDED"
-    assert attempt["request_paths"] == ["/oauth2/token", "/api/v1/accounts", "/api/v1/holdings"]
+    assert attempt["request_paths"][:3] == ["/oauth2/token", "/api/v1/accounts", "/api/v1/holdings"]
+    assert "/api/v1/buying-power" in attempt["request_paths"]
 
 
 def test_failed_sync_preserves_last_snapshot_and_writes_redacted_failure_receipt(tmp_path) -> None:
@@ -285,6 +313,10 @@ def test_forbidden_observation_blocks_commit_and_preserves_prior_snapshot(
             })
         if request.url.path == "/api/v1/holdings":
             return httpx.Response(200, json=examples["holdings_success"])
+        if request.url.path == "/api/v1/buying-power":
+            return httpx.Response(200, json={
+                "result": {"currency": "KRW", "cashBuyingPower": "1"},
+            })
         raise AssertionError(request.url.path)
 
     monkeypatch.setattr(
@@ -377,6 +409,14 @@ def test_success_receipt_finalize_failure_leaves_reconcilable_committing_receipt
             })
         if request.url.path == "/api/v1/holdings":
             return httpx.Response(200, json=examples["holdings_success"])
+        if request.url.path == "/api/v1/buying-power":
+            return httpx.Response(200, json={
+                "result": {"currency": "KRW", "cashBuyingPower": "1"},
+            })
+        if request.url.path == "/api/v1/orders":
+            return httpx.Response(200, json={
+                "result": {"orders": [], "nextCursor": None, "hasNext": False},
+            })
         raise AssertionError(request.url.path)
 
     real_write = sync_script.write_json

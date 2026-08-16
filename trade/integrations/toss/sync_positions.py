@@ -10,9 +10,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
+from trade.integrations.toss.read_only_client import TossApiError
 from trade.shared.contracts.external_broker_snapshot import (
+    ExternalBrokerCash,
     ExternalBrokerSnapshot,
     ExternalBrokerSyncReceipt,
+    ExternalBrokerTotals,
     ExternalPosition,
     ExternalPositionEvent,
     TossAccount,
@@ -166,6 +169,20 @@ def _recorded_event_ids(receipts_dir: Path, *, exclude_path: Path) -> frozenset[
     return frozenset(event_ids)
 
 
+def _read_cash(client: TossPositionReader, account_seq: int) -> ExternalBrokerCash | None:
+    """Cash is official buying-power. Missing reader or USD is not invented as 0."""
+    reader = getattr(client, "buying_power", None)
+    if not callable(reader):
+        return None
+    krw = Decimal(str(reader(account_seq, "KRW")))
+    usd: Decimal | None = None
+    try:
+        usd = Decimal(str(reader(account_seq, "USD")))
+    except (TossApiError, ValueError, ArithmeticError, TypeError):
+        usd = None
+    return ExternalBrokerCash(krw=krw, usd=usd)
+
+
 @dataclass(frozen=True)
 class TossSyncResult:
     snapshot: ExternalBrokerSnapshot
@@ -211,10 +228,21 @@ class TossPositionSync:
                 key=lambda item: item.position_id,
             )
         )
+        cash = _read_cash(self._client, self._account_seq)
+        totals = ExternalBrokerTotals(
+            purchase_krw=overview.total_purchase_amount.krw,
+            market_krw=overview.market_value.amount.krw,
+            pnl_krw=overview.profit_loss.amount.krw,
+            pnl_rate=overview.profit_loss.rate,
+            daily_pnl_krw=overview.daily_profit_loss.amount.krw,
+            daily_pnl_rate=overview.daily_profit_loss.rate,
+        )
         identity = {
             "broker": "TOSS",
             "account_id": account_id,
             "positions": [position.to_dict() for position in positions],
+            "cash": None if cash is None else cash.to_dict(),
+            "totals": totals.to_dict(),
         }
         snapshot = ExternalBrokerSnapshot(
             schema_version="external_broker_snapshot.v1",
@@ -224,6 +252,8 @@ class TossPositionSync:
             observed_at=observed_at,
             status="LIVE",
             positions=positions,
+            cash=cash,
+            totals=totals,
         )
         previous = read_json_or_none(self._snapshot_path)
         events = _diff(previous, snapshot)

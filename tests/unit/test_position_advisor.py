@@ -50,6 +50,7 @@ def _position(**changes) -> ManualPosition:
         "symbol": "319400", "market": "KR",
         "avg_entry": Decimal("34000"), "quantity": Decimal("19"),
         "stop": None, "target": None, "note": None, "updated_at": _UPDATED_AT,
+        "capital_base": Decimal("1000000"), "available_cash": Decimal("300000"),
     }
     values.update(changes)
     return ManualPosition(**values)
@@ -125,8 +126,15 @@ def _sheet(**changes):
 def _valid_output() -> dict:
     return {
         "verdict": "REDUCE",
+        "primary_action": "TRIM",
+        "action_case_id": "SELL_TRIM50",
+        "thesis_direction": "BEARISH",
+        "action_rationale": [
+            "목표가가 평단 아래이고 60일선도 회복하지 못했다.",
+            "축소 뒤 현금을 확보해 단일 종목 노출을 낮추는 편이 유리하다.",
+        ],
         "conviction": 4,
-        "headline": "목표 22,050 에 도달해도 평단 대비 -35.15% 로 손실이 확정되는 구조다.",
+        "headline": "[319400] 목표 22,050 에 도달해도 평단 대비 -35.15% 로 손실이 확정되는 구조다.",
         "position_math": [
             "목표 22,050 도달 시 평단 대비 -35.15%",
             "손절 20,000 도달 시 -41.18%",
@@ -167,11 +175,9 @@ class TestFactSheetMath:
         # 19주의 50% = 9.5주 → 9주((646,000+191,700)/28 = 29,917.86)
         assert cases[1]["추가_주수"] == "9" and cases[1]["새_평단"] == "29,917.86"
         assert cases[1]["새_평단까지_필요_상승률"] == "40.46%"
-        # 시뮬레이션 안내문은 물타기를 **말리지 않는다** — 권하려면 이 수치로 계획을 쓰라고 요구한다
-        # (구 "권유가 아니다" 문구가 조언 자체를 위축시키던 것을 대표님 2026-08-02 지시로 교체).
+        # 이 표는 회복 민감도다. 실제 수량 권위는 총 시드·가용 현금으로 계산한 액션 후보에만 있다.
         usage = facts["추가매수_시뮬레이션"]["사용법"]
-        assert "가격·수량 계획" in usage and "계획 없는 물타기" in usage
-        assert "권유가 아니다" not in usage
+        assert "회복 민감도" in usage and "자본제약_액션후보" in usage
 
     def test_scale_in_is_skipped_with_a_reason_when_it_cannot_be_computed(self):
         one_share = _sheet(position=_position(quantity=Decimal("1")))
@@ -206,6 +212,89 @@ class TestFactSheetMath:
         assert facts["기술_지표"] == {} and facts["애널리스트_컨센서스"] is None
         assert facts["데이터_결손"] == ["종목 분석 없음 — [분석] 미실행"]
 
+    def test_capital_cases_are_cash_bounded_and_math_is_owned_by_the_system(self):
+        sheet = _sheet()
+        facts = sheet.facts
+        cases = {case.case_id: case for case in sheet.action_cases}
+
+        assert facts["자본_컨텍스트"] == {
+            "통화": "KRW",
+            "총_운용시드": "1,000,000",
+            "추가투자가능_현금": "300,000",
+            "현재_포지션비중": "40.47%",
+            "가용현금비중": "30.00%",
+            "입력_정합_경고": None,
+            "정합_영수증": {
+                "consistent": True,
+                "capital_base": "1000000",
+                "available_cash": "300000",
+                "position_value": "404700",
+                "minimum_capital": "704700",
+                "currency": "KRW",
+            },
+        }
+        assert cases["BUY_L1_CASH50"].notional == Decimal("149100")
+        assert cases["BUY_L1_CASH50"].cash_after == Decimal("150900")
+        assert cases["BUY_L1_CASH50"].resulting_avg_entry == Decimal("30580.77")
+        assert cases["BUY_L1_CASH100"].notional <= Decimal("300000")
+        assert cases["BUY_L1_CASH100"].cash_after >= 0
+        assert cases["SELL_TRIM50"].quantity_delta == Decimal("-9")
+        assert all(case.cash_after >= 0 for case in sheet.action_cases)
+
+    def test_inconsistent_capital_context_keeps_exit_cases_but_creates_no_add_capacity(self):
+        position = _position(capital_base=Decimal("500000"), available_cash=Decimal("150000"))
+        sheet = build_position_fact_sheet(
+            position, _review(position), analysis=_analysis(), scenarios=_SCENARIOS,
+        )
+
+        assert all(not case.case_id.startswith("BUY_") for case in sheet.action_cases)
+        assert any(case.case_id == "SELL_ALL" for case in sheet.action_cases)
+        assert "추가매수 후보를 만들지 않았다" in sheet.facts["자본_컨텍스트"]["입력_정합_경고"]
+
+    def test_winning_position_gets_pyramid_candidates_instead_of_averaging_labels(self):
+        position = _position(avg_entry=Decimal("18000"))
+        sheet = build_position_fact_sheet(
+            position, _review(position), analysis=_analysis(), scenarios=_SCENARIOS,
+        )
+
+        current_case = next(case for case in sheet.action_cases if case.case_id == "BUY_L1_CASH25")
+        assert current_case.compatible_actions == ("PYRAMID",)
+        assert "TAKE_PROFIT" in next(
+            case for case in sheet.action_cases if case.case_id == "SELL_TRIM50"
+        ).compatible_actions
+        assert "STOP_LOSS" not in next(
+            case for case in sheet.action_cases if case.case_id == "SELL_ALL"
+        ).compatible_actions
+
+    def test_losing_position_cannot_call_a_loss_realization_take_profit(self):
+        cases = {case.case_id: case for case in _sheet().action_cases}
+
+        assert "TAKE_PROFIT" not in cases["SELL_TRIM50"].compatible_actions
+        assert "TAKE_PROFIT" not in cases["SELL_ALL"].compatible_actions
+
+    def test_market_context_and_full_research_axes_reach_the_fact_sheet(self):
+        analysis = {
+            **_analysis(),
+            "business_facts": [{"text": "물류 자동화 사업"}],
+            "governance": {"events": [{"kind": "capital_raise"}]},
+            "investment_sleeves": [{"sleeve": "BUFFETT_CORE", "score": 72}],
+        }
+        context = {"effective_key_levels": {"support": 20500, "resistance": 23000}}
+
+        sheet = build_position_fact_sheet(
+            _position(), _review(), analysis=analysis, scenarios=_SCENARIOS, context=context,
+        )
+        facts = sheet.facts
+
+        assert facts["사업_사실"][0]["text"] == "물류 자동화 사업"
+        assert facts["지배구조_자본이벤트"]["events"][0]["kind"] == "capital_raise"
+        assert facts["투자_관점_sleeves"][0]["score"] == 72
+        assert facts["시장_횡단면_차트맥락"]["effective_key_levels"]["support"] == 20500
+        support_case = next(
+            case for case in sheet.action_cases if case.trigger_price == Decimal("20500")
+        )
+        assert support_case.trigger_basis == "지지선"
+
 
 # --- 출력 검증 · 독트린 표기(드롭 금지) ----------------------------------------
 class TestOutputValidation:
@@ -219,10 +308,99 @@ class TestOutputValidation:
         assert advice["house_rule_filtered"] == []  # 폐기된 드롭 필터 자리(하위호환 빈 배열)
         assert advice["averaging_down"]["stance"] == "NO"
         assert advice["stop_adjustment"].startswith("20,300 위로 타이트하게")
+        assert advice["primary_action"] == "TRIM"
+        assert advice["selected_action_case"]["case_id"] == "SELL_TRIM50"
+
+    def test_known_other_sector_cannot_replace_the_position_subject(self):
+        sheet = build_position_fact_sheet(
+            _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
+            context={"subject_contract": {"forbidden_sector_labels": ["전기·전자"]}},
+        )
+        raw = _valid_output()
+        raw["action_rationale"] = [
+            "전기·전자 섹터 특성상 반등을 기대한다.", raw["action_rationale"][1],
+        ]
+
+        assert validate_advice(raw, sheet) is None
+
+    @pytest.mark.parametrize("primary,case_id", [
+        ("TRIM", "DOES_NOT_EXIST"),
+        ("PYRAMID", "SELL_TRIM50"),
+        ("HOLD", "SELL_TRIM50"),
+    ])
+    def test_model_cannot_invent_or_mismatch_a_capital_action_case(self, primary, case_id):
+        raw = {**_valid_output(), "primary_action": primary, "action_case_id": case_id}
+
+        assert validate_advice(raw, _sheet()) is None
+
+    @pytest.mark.parametrize("primary,legacy_verdict,case_id,derived", [
+        ("EXIT", "HOLD", "SELL_ALL", "EXIT"),
+        ("HOLD", "EXIT", None, "HOLD"),
+        ("TRIM", "EXIT", "SELL_TRIM50", "REDUCE"),
+    ])
+    def test_legacy_verdict_is_ignored_and_derived_from_primary_action(
+        self, primary, legacy_verdict, case_id, derived,
+    ):
+        raw = {
+            **_valid_output(), "primary_action": primary, "verdict": legacy_verdict,
+            "action_case_id": case_id,
+        }
+
+        advice = validate_advice(raw, _sheet())
+
+        assert advice is not None and advice["verdict"] == derived
+
+    def test_hold_requires_no_transaction_case(self):
+        raw = {
+            **_valid_output(), "verdict": "HOLD", "primary_action": "HOLD",
+            "action_case_id": None, "thesis_direction": "NEUTRAL",
+        }
+
+        advice = validate_advice(raw, _sheet())
+
+        assert advice["primary_action"] == "HOLD"
+        assert advice["selected_action_case"] is None
+
+    def test_unknown_filing_citation_is_rejected(self):
+        raw = _valid_output()
+        raw["action_rationale"] = [
+            "공시 본문상 신규 계약이 확인됐다 [F-NOT-REAL].",
+            "가격은 60일선 아래다.",
+        ]
+
+        assert validate_advice(raw, _sheet()) is None
+
+    def test_current_filing_hard_block_cannot_be_overridden_by_add_exposure(self):
+        analysis = {
+            **_analysis(),
+            "pit_cutoff": "2026-08-12T00:00:00+00:00",
+            "disclosures": [{
+                "receipt_no": "202608120001",
+                "filed_at": "2026-08-11T00:00:00+00:00",
+                "form_type": "8-K",
+                "document_status": "STRUCTURED",
+                "deterministic_block_reasons": ["BANKRUPTCY"],
+                "filing_items": ["1.03"],
+            }],
+        }
+        sheet = build_position_fact_sheet(
+            _position(), _review(), analysis=analysis, scenarios=_SCENARIOS,
+        )
+        raw = {
+            **_valid_output(),
+            "verdict": "HOLD",
+            "primary_action": "AVERAGE_DOWN",
+            "action_case_id": "BUY_L1_CASH25",
+            "averaging_down": {
+                "stance": "YES_NOW", "reasoning": "현재가에서 지지가 확인됐다.",
+                "plan": "21,300원에서 3주를 더 사고 새 평단은 시스템 후보를 따른다.",
+            },
+        }
+
+        assert sheet.facts["공시_인텔리전스"]["deterministic_gate"]["hard_block"] is True
+        assert validate_advice(raw, sheet) is None
 
     @pytest.mark.parametrize("mutation", [
-        {"verdict": "BUY_MORE"},                  # enum 밖
-        {"verdict": None},
         {"conviction": 9},                        # 1~5 밖
         {"conviction": "높음"},
         {"headline": ""},
@@ -433,7 +611,7 @@ class TestGenerationAndCache:
         calls = []
 
         def generate(model, facts):
-            calls.append(model)
+            calls.append(facts)
             return {"verdict": "몰라"} if len(calls) == 1 else _valid_output()
 
         advice, cached = generate_position_advice(
@@ -443,9 +621,28 @@ class TestGenerationAndCache:
 
         assert len(calls) == 2 and cached is False
         assert advice["verdict"] == "REDUCE"
-        assert advice["generation_notes"] == [
-            "1회차 출력이 스키마(verdict·확신·물타기 판단)를 만족하지 못했다"
-        ]
+        assert "이전_출력_검증_실패" not in calls[0]
+        feedback = calls[1]["이전_출력_검증_실패"]
+        assert any("primary_action" in row for row in feedback["수정할_항목"])
+        assert advice["generation_notes"][0].startswith("1회차 출력 검증 실패:")
+
+    def test_retry_feedback_lists_the_exact_allowed_case_ids(self, tmp_path):
+        calls = []
+
+        def generate(model, facts):
+            calls.append(facts)
+            if len(calls) == 1:
+                return {**_valid_output(), "action_case_id": "invented_case"}
+            return _valid_output()
+
+        generate_position_advice(
+            _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
+            state_dir=tmp_path, generate_fn=generate,
+        )
+
+        issues = calls[1]["이전_출력_검증_실패"]["수정할_항목"]
+        assert any("허용 ID=" in row and "SELL_TRIM50" in row for row in issues)
+        assert "invented_case" not in calls[1].get("자본제약_액션후보", {})
 
     def test_thin_first_answer_survives_a_dead_retry_with_the_shortfall_disclosed(self, tmp_path):
         """하한 미달이지만 쓸 수 있는 1회차 답을 재시도 실패로 버리지 않는다(미달 사실은 남긴다)."""
@@ -511,6 +708,8 @@ class TestGenerationAndCache:
     @pytest.mark.parametrize("change", [
         {"avg_entry": Decimal("30000")},
         {"quantity": Decimal("20")},
+        {"capital_base": Decimal("1200000")},
+        {"available_cash": Decimal("200000")},
     ])
     def test_position_edits_change_the_fingerprint(self, change):
         base = advice_fingerprint(
@@ -541,10 +740,14 @@ class TestGenerationAndCache:
             _position(), _review(price="21400"), analysis=_analysis(),
             scenarios=_SCENARIOS, model="m",
         )
+        assert base != advice_fingerprint(
+            _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS, model="m",
+            context={"effective_key_levels": {"support": 20000}},
+        )
 
     def test_prompt_revision_tracks_the_prompt_body(self):
         """판 문자열에 프롬프트 digest 가 붙어 있어야 본문 수정이 곧 캐시 무효화가 된다."""
-        assert PROMPT_REVISION.startswith("position_advisor.v3.")
+        assert PROMPT_REVISION.startswith("position_advisor.v7.")
         assert PROMPT_REVISION.endswith(
             hashlib.sha1(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:8]
         )
@@ -605,6 +808,7 @@ class TestOllamaCall:
         def fake_post(url, json=None, timeout=None):  # httpx.post 시그니처 그대로
             seen["options"] = json["options"]
             seen["messages"] = json["messages"]
+            seen["format"] = json["format"]
             return _Response()
 
         monkeypatch.setattr(position_advisor.httpx, "post", fake_post)
@@ -615,12 +819,26 @@ class TestOllamaCall:
 
         raw = position_advisor._default_generate("qwen2.5:14b", _sheet().facts)
 
-        assert seen["options"]["num_ctx"] == 8192  # 기본값에 맡기지 않는다(절단 사고 재발 차단)
+        assert seen["options"]["num_ctx"] == 20480  # 전 호출 동일 창(절단·Ollama 재적재 재발 차단)
         assert seen["messages"][0]["content"] == SYSTEM_PROMPT
+        assert "headline은 반드시 정확히 [319400]" in seen["messages"][1]["content"]
+        assert seen["format"]["type"] == "object"
+        assert set(seen["format"]["required"]) >= {"primary_action", "action_case_id"}
         assert raw["verdict"] == "REDUCE"
 
+    def test_context_window_expands_for_large_realistic_company_packet(self, monkeypatch):
+        seen = self._post(monkeypatch, prompt_eval_count=11_000)
+        facts = {
+            **_sheet().facts,
+            "공통_기업판단_패킷": {"company_facts": "공시·재무·수급 근거" * 750},
+        }
+
+        position_advisor._default_generate("qwen2.5:14b", facts)
+
+        assert seen["options"]["num_ctx"] == 22528
+
     def test_a_prompt_that_fills_the_window_fails_loudly(self, monkeypatch):
-        self._post(monkeypatch, prompt_eval_count=7900)  # 8192 의 90% 초과
+        self._post(monkeypatch, prompt_eval_count=19_000)  # 운영 창의 응답 reserve 침범
 
         with pytest.raises(RuntimeError, match="컨텍스트 창"):
             position_advisor._default_generate("qwen2.5:14b", _sheet().facts)
@@ -652,6 +870,44 @@ class TestDeskConsumerWiring:
 
     def test_desk_no_longer_renders_the_retired_drop_filter(self):
         assert "house_rule_filtered" not in self._desk_html()
+
+    def test_desk_collects_capital_and_uses_the_real_kr_or_us_market(self):
+        html = self._desk_html()
+
+        assert 'id="mpEquity"' in html and 'id="mpCash"' in html
+        assert "현재 총 운용자산" in html and "보유 평가액+현금" in html
+        assert "가용 현금은 현금을 포함한 현재 총 운용자산보다 클 수 없습니다" in html
+        assert "capital_base:equityText" in html and "available_cash:cashText" in html
+        assert "market:marketOf(code)" in html
+        assert "market:'KR'" not in html[html.index("function saveManual"):][:700]
+        assert "ADVICE_PRIMARY_KO" in html
+        assert "ADVICE_DIRECTION_KO" in html and "actionMoney" in html
+        for action in (
+            "AVERAGE_DOWN:", "PYRAMID:", "HOLD:", "TRIM:", "TAKE_PROFIT:",
+            "STOP_LOSS:", "EXIT:",
+        ):
+            assert action in html
+
+    def test_desk_distinguishes_company_research_from_holding_action(self):
+        html = self._desk_html()
+
+        assert "KAIVROS 기업 자체 리서치" in html
+        assert "무포지션 기업 판단" in html
+        assert "내 포지션 AI 액션" in html
+        assert "내 평단·수량·자본에 따른 행동" in html
+        assert "quote_poll." in html and "애프터마켓" in html
+        assert "loadManualReview(code, true)" in html
+        assert "restoreManualInputDraft(draft)" in html
+
+    def test_position_llm_progress_persists_and_deterministic_math_is_collapsed(self):
+        html = self._desk_html()
+
+        assert "AI가 참고하는 시스템 계산 근거 보기" in html
+        assert "기계적 레벨 상태 · LLM 액션 아님" in html
+        assert "로컬 LLM 응답 대기 중" in html and "+elapsed+'초</span>" in html
+        assert "_adviceStatus.phase==='llm'" in html  # 같은 종목 중복 요청 차단
+        assert "AI 최종 판단 실패" in html and "다시 시도" in html
+        assert "저장 후 AI 최종 판단" in html
 
 
 # --- 대시보드 라우트 -----------------------------------------------------------
@@ -700,7 +956,28 @@ class TestAdviceRoute:
     def _save(self, client):
         return client.post("/api/position/manual", json={
             "symbol": "319400", "avg_entry": "34000", "quantity": "19",
+            "capital_base": "1000000", "available_cash": "300000",
         })
+
+    def test_advice_route_rejects_stale_expected_analysis_revision(
+        self, dirs, snapshot_path, tmp_path
+    ):
+        called = []
+
+        def fake(*args, **kwargs):
+            called.append((args, kwargs))
+            raise AssertionError("stale revision must not reach the LLM")
+
+        client = _client(dirs, snapshot_path, tmp_path, advice_fn=fake)
+        assert self._save(client).status_code == 200
+
+        response = client.post("/api/position/manual/advice", json={
+            "symbol": "319400", "expected_analysis_id": "old-analysis-id",
+        })
+
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "ANALYSIS_REVISION_MISMATCH"
+        assert called == []
 
     def test_advice_route_returns_the_generated_plan_with_receipts(
         self, dirs, snapshot_path, tmp_path
@@ -740,6 +1017,71 @@ class TestAdviceRoute:
 
         assert response.status_code == 404
         assert response.json()["error"] == "NO_MANUAL_POSITION"
+
+    def test_advice_requires_capital_context_before_calling_the_model(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        called = False
+
+        def fake(*args, **kwargs):
+            nonlocal called
+            called = True
+            return {}, False
+
+        client = _client(dirs, snapshot_path, tmp_path, advice_fn=fake)
+        client.post("/api/position/manual", json={
+            "symbol": "319400", "avg_entry": "34000", "quantity": "19",
+        })
+
+        response = client.post("/api/position/manual/advice", json={"symbol": "319400"})
+
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "CAPITAL_CONTEXT_REQUIRED"
+        assert called is False
+
+    def test_advice_rejects_impossible_capital_before_calling_the_model(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        called = False
+
+        def fake(*args, **kwargs):
+            nonlocal called
+            called = True
+            return {}, False
+
+        client = _client(dirs, snapshot_path, tmp_path, advice_fn=fake)
+        client.post("/api/position/manual", json={
+            "symbol": "319400", "avg_entry": "34000", "quantity": "19",
+            "capital_base": "1000", "available_cash": "500",
+        })
+
+        response = client.post("/api/position/manual/advice", json={"symbol": "319400"})
+
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "CAPITAL_CONTEXT_INCONSISTENT"
+        assert response.json()["capital_receipt"]["minimum_capital"] == "405200.0"
+        assert called is False
+
+    def test_advice_requires_full_company_analysis_before_calling_the_model(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        client = _client(dirs, snapshot_path, tmp_path, advice_fn=lambda *a, **k: ({}, False))
+        write_json(snapshot_path, {
+            "schema_version": "surface_snapshot.v1",
+            "generated_at_utc": "2026-08-01T22:16:54+00:00",
+            "company_analysis": {"status": "VALID", "count": 1, "items": [{
+                "symbol": "319400", "market": "KR",
+                "quick": {"market_snapshot": {
+                    "price": 21300.0, "price_as_of": "2026-08-01T22:16:54+00:00",
+                }},
+            }]},
+        })
+        self._save(client)
+
+        response = client.post("/api/position/manual/advice", json={"symbol": "319400"})
+
+        assert response.status_code == 409
+        assert response.json()["error_code"] == "ANALYSIS_REQUIRED"
 
     def test_advice_requires_a_symbol(self, dirs, snapshot_path, tmp_path):
         client = _client(dirs, snapshot_path, tmp_path, advice_fn=lambda *a, **k: ({}, False))

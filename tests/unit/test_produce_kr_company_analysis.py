@@ -20,6 +20,8 @@ from trade.observe.providers.kis_sector_master import (
 )
 from trade.shared.contracts.company_analysis import MarketSnapshot, SupplySnapshot
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+from trade.shared.paths import display_extended_chart_path
+from trade.shared.utils.atomic_json import read_json_or_none
 
 
 def _session_minute_labels() -> list[str]:
@@ -60,6 +62,7 @@ class _FakeQuoteClient:
         self.calls: list[str] = []
         self.daily_ranges: list[tuple[str, str]] = []
         self.minute_requests: list[tuple[str, str]] = []
+        self.minute_market_divs: list[str] = []
         self.price_symbols: list[str] = []
         # KIS 가 돌려주는 참고 PBR. 자체 계산(350조/50억주 = BPS 70,000 → 70,100/70,000 = 1.0014)과
         # 거의 같은 값이 기본이고, 교차검증 플래그 시험은 이 값을 바꿔 태운다.
@@ -155,6 +158,7 @@ class _FakeQuoteClient:
         if path.endswith("inquire-time-dailychartprice"):
             date, anchor = params["FID_INPUT_DATE_1"], params["FID_INPUT_HOUR_1"]
             self.minute_requests.append((date, anchor))
+            self.minute_market_divs.append(params["FID_COND_MRKT_DIV_CODE"])
             return {"status": "000", "output2": self._minute_rows(date, anchor)}
         if path.endswith("inquire-investor"):
             return {
@@ -409,7 +413,7 @@ def test_kr_producer_loads_only_verbatim_dart_business_facts_with_receipt(tmp_pa
 
     def get_bytes(url: str, params: dict[str, str]) -> bytes:
         byte_calls.append((url, params))
-        return _business_document_zip(receipt_no)
+        return _business_document_zip(params["rcept_no"])
 
     analysis = produce_kr_company_analysis(
         CompanyAnalysisRequest(
@@ -436,10 +440,18 @@ def test_kr_producer_loads_only_verbatim_dart_business_facts_with_receipt(tmp_pa
     business = analysis.evidence.section("business")
     assert business.health.value == "LIVE"
     assert business.source == "opendart_document"
-    assert byte_calls == [(
-        "https://opendart.fss.or.kr/api/document.xml",
-        {"crtfc_key": "secret", "rcept_no": receipt_no},
-    )]
+    assert byte_calls == [
+        (
+            "https://opendart.fss.or.kr/api/document.xml",
+            {"crtfc_key": "secret", "rcept_no": receipt_no},
+        ),
+        (
+            "https://opendart.fss.or.kr/api/document.xml",
+            {"crtfc_key": "secret", "rcept_no": "20260729000123"},
+        ),
+    ]
+    assert analysis.disclosures[0].receipt_no == "20260729000123"
+    assert analysis.disclosures[0].document_status == "PARSED"
 
 
 def test_kr_producer_loads_pit_safe_naver_news_when_credentials_are_configured(tmp_path) -> None:
@@ -1241,7 +1253,7 @@ def test_kr_analysis_kis_call_budget_is_bounded(tmp_path) -> None:
     assert counts == {
         "inquire-price": 1,
         "inquire-daily-itemchartprice": 8,    # 750봉 / 100행 캡
-        "inquire-time-dailychartprice": 20,   # 1·5·15분봉 공통 원료: 5 거래일 × 120행 캡 4콜
+        "inquire-time-dailychartprice": 24,   # KRX 5일 20콜 + 표시 전용 당일 NXT 최대 4콜
         "inquire-investor": 1,                # ownership 1일 스냅샷(기존)
         "invest-opinion": 1,                  # 컨센서스 원장
         "invest-opbysec": 1,                  # 컨센서스 보강
@@ -1250,7 +1262,9 @@ def test_kr_analysis_kis_call_budget_is_bounded(tmp_path) -> None:
         "daily-loan-trans": 1,                # 대차 시계열
         "daily-credit-balance": 1,            # 신용잔고 시계열(2026-08-02 추가)
     }
-    assert sum(counts.values()) == 36
+    assert sum(counts.values()) == 40
+    assert quote.minute_market_divs.count("J") == 20
+    assert quote.minute_market_divs.count("NX") == 4
     assert sum(counts.values()) - counts["inquire-time-dailychartprice"] <= 22
 
 
@@ -1297,7 +1311,7 @@ def test_kr_analysis_adds_one_call_when_the_decomposed_supply_tr_fails(tmp_path)
 
     counts = collections.Counter(path.rsplit("/", 1)[-1] for path in quote.calls)
     assert counts["inquire-investor"] == 2  # ownership 1 + 3분류 폴백 1
-    assert sum(counts.values()) == 37
+    assert sum(counts.values()) == 41
     assert analysis.investor_flow.decomposed is False
     assert "3분류" in analysis.evidence.section("investor_flow").blank_reason
 
@@ -1380,6 +1394,40 @@ def test_fifteen_minute_series_never_emits_a_bucket_that_ends_after_the_pit(tmp_
     assert [bar.date[11:] for bar in one.bars if bar.date.startswith("2026-07-30")][-1] == "09:59"
     assert [bar.date[11:] for bar in five.bars if bar.date.startswith("2026-07-30")][-1] == "09:55"
     assert analysis.evidence.section("price_bars").blank_reason is None
+
+
+def test_kr_analysis_persists_completed_nxt_bars_as_display_only_history(tmp_path) -> None:
+    quote = _FakeQuoteClient()
+    original_query = quote.query
+
+    def query(*, tr_id: str, path: str, params: dict[str, str]):
+        if (
+            path.endswith("inquire-time-dailychartprice")
+            and params.get("FID_COND_MRKT_DIV_CODE") == "NX"
+        ):
+            quote.calls.append(path)
+            quote.minute_requests.append((params["FID_INPUT_DATE_1"], params["FID_INPUT_HOUR_1"]))
+            quote.minute_market_divs.append("NX")
+            rows = []
+            for minute in range(50):
+                label = f"08{minute:02d}00"
+                rows.append({
+                    "stck_bsop_date": "20260730", "stck_cntg_hour": label,
+                    "stck_oprc": "70000", "stck_hgpr": "70100", "stck_lwpr": "69900",
+                    "stck_prpr": str(70000 + minute), "cntg_vol": "100",
+                })
+            return {"status": "000", "output2": list(reversed(rows))}
+        return original_query(tr_id=tr_id, path=path, params=params)
+
+    quote.query = query
+    _produce(tmp_path, quote)
+
+    saved = read_json_or_none(display_extended_chart_path(tmp_path, "KR", "005930"))
+    assert saved["source"] == "kis_daily_minute_history_nxt"
+    assert len(saved["bars"]) == 50
+    assert saved["bars"][0]["time"].endswith("08:00:00+09:00")
+    assert saved["bars"][-1]["time"].endswith("08:49:00+09:00")
+    assert all(row["session"] == "NXT" and row["complete"] for row in saved["bars"])
 
 
 def test_intraday_failure_keeps_the_daily_series_and_states_the_reason(tmp_path) -> None:

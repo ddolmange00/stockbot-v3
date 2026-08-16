@@ -6,6 +6,7 @@ KIS WebSocket 파서는 검증된 체결만 :class:`TradeTick` 으로 넘긴다.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from pathlib import Path
@@ -13,11 +14,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from trade.shared.paths import live_chart_bars_path
-from trade.shared.utils.atomic_json import write_json
+from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none, write_json
 
 SCHEMA_VERSION = "live_chart_bars.v1"
 _TZ = {"KR": ZoneInfo("Asia/Seoul"), "US": ZoneInfo("America/New_York")}
 _SESSION = {"KR": (time(9, 0), time(15, 30)), "US": (time(9, 30), time(16, 0))}
+_KR_NXT_WINDOWS = ((time(8, 0), time(8, 50)), (time(15, 40), time(20, 0)))
 
 
 @dataclass(frozen=True)
@@ -70,11 +72,88 @@ class _Series:
     event_ids: set[str] = field(default_factory=set)
 
 
+def project_live_series_freshness(
+    raw: dict[str, Any], *, now: datetime, stale_after_seconds: float = 15.0,
+) -> dict[str, Any]:
+    """Recalculate freshness at read time; writer-time LIVE labels must never freeze forever."""
+    row = dict(raw)
+    try:
+        stamp = datetime.fromisoformat(str(row.get("as_of_utc") or ""))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=UTC)
+        age = max(0.0, (now - stamp).total_seconds())
+    except ValueError:
+        age = None
+    row["age_sec"] = None if age is None else round(age, 3)
+    row["freshness"] = (
+        "LIVE" if age is not None and age <= stale_after_seconds else "STALE"
+    )
+    return row
+
+
 class LiveChartBook:
-    def __init__(self, *, stale_after_seconds: float = 15.0, max_bars: int = 480) -> None:
+    def __init__(self, *, stale_after_seconds: float = 15.0, max_bars: int = 2_400) -> None:
         self._series: dict[tuple[str, str], _Series] = {}
         self._stale_after = stale_after_seconds
         self._max_bars = max_bars
+
+    @classmethod
+    def restore(
+        cls, state_dir: str | Path | None = None, *, stale_after_seconds: float = 15.0,
+        max_bars: int = 2_400,
+    ) -> LiveChartBook:
+        """Restore prior verified bars so a worker restart does not reset the visible session."""
+        book = cls(stale_after_seconds=stale_after_seconds, max_bars=max_bars)
+        try:
+            raw = read_json_or_none(live_chart_bars_path(state_dir))
+        except JSON_STATE_READ_ERRORS:
+            return book
+        rows = raw.get("series") if isinstance(raw, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            market = str(row.get("market") or "").upper()
+            symbol = str(row.get("symbol") or "").strip().upper()
+            if market not in _TZ or not symbol:
+                continue
+            parsed: list[LiveMinuteBar] = []
+            for item in row.get("bars") if isinstance(row.get("bars"), list) else []:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    started = datetime.fromisoformat(str(item.get("time") or ""))
+                    if started.tzinfo is None:
+                        continue
+                    values = [float(item[key]) for key in ("open", "high", "low", "close")]
+                    volume = float(item.get("volume") or 0)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not all(math.isfinite(value) for value in (*values, volume)) \
+                        or min(values) <= 0 or volume < 0 \
+                        or values[1] < max(values[0], values[3]) \
+                        or values[2] > min(values[0], values[3]) or values[1] < values[2]:
+                    continue
+                parsed.append(LiveMinuteBar(
+                    started, values[0], values[1], values[2], values[3], volume,
+                    str(item.get("session") or "REGULAR").upper(), bool(item.get("complete")),
+                ))
+            if not parsed:
+                continue
+            parsed = sorted(
+                {bar.started_at.isoformat(): bar for bar in parsed}.values(),
+                key=lambda bar: bar.started_at,
+            )
+            try:
+                last_tick = datetime.fromisoformat(str(row.get("as_of_utc") or ""))
+            except ValueError:
+                last_tick = parsed[-1].started_at
+            if last_tick.tzinfo is None:
+                last_tick = last_tick.replace(tzinfo=_TZ[market])
+            book._series[(market, symbol)] = _Series(
+                market, symbol, str(row.get("source") or "kis_ws"),
+                bars=parsed[-max_bars:], last_tick_at=last_tick,
+            )
+        return book
 
     def ingest(self, tick: TradeTick) -> IngestResult:
         market = str(tick.market).upper()
@@ -94,6 +173,10 @@ class LiveChartBook:
         if local.weekday() >= 5 or not supported:
             return IngestResult(False, "OUTSIDE_SESSION")
         if session == "REGULAR" and not in_regular:
+            return IngestResult(False, "OUTSIDE_SESSION")
+        if market == "KR" and session == "NXT" and not any(
+            start <= local.time().replace(tzinfo=None) < end for start, end in _KR_NXT_WINDOWS
+        ):
             return IngestResult(False, "OUTSIDE_SESSION")
 
         key = (market, symbol)
