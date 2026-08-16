@@ -11,7 +11,10 @@ The funnel downstream of the data source is UNCHANGED and reused verbatim (no du
 §7-8③): us_gates (quality look-ahead cut + liquidity) · us_scout (currency-neutral signals +
 cross-sectional demeaned-rank) · us_candidate_writer (candidate.v1 contract). Providers are
 injected (load_universe / fetch_bars) so tests run fully offline. Funnel counts are first-class
-output: every drop has a reason, every silent yfinance drop is surfaced.
+output: every drop has a reason, every silent yfinance drop is surfaced. Since DK-4 2b those
+counts are also DURABLE — the same ``ScanRunEvidence`` contract KR stamps is written into the
+candidate file (stage counts + provider health + per-stage reject receipts), so the desk can show
+WHY only N candidates survived instead of just N.
 
 Look-ahead discipline: bars are fetched with ~2y history; the quality gate cuts any bar dated after
 the latest COMPLETED US session and requires the newest remaining bar to BE that session, so a
@@ -29,9 +32,16 @@ from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import DataQuality
 from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.instrument_evidence import (
+    EvidenceHealth,
+    RejectEvidence,
+    ScanRunEvidence,
+    SourceEvidence,
+)
 from trade.shared.quant.sector_rs import SectorRsLookup, SectorRsParams
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
+from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import market_trading_date
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsUniverseParams
@@ -42,7 +52,11 @@ from us_trade.observe.providers.us_sector_provider import (
     build_us_sector_members,
 )
 from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
-from us_trade.observe.us_candidate_writer import UsCandidateInput, write_us_candidate_file
+from us_trade.observe.us_candidate_writer import (
+    US_SCAN_PROFILE,
+    UsCandidateInput,
+    write_us_candidate_file,
+)
 from us_trade.observe.us_gates import check_us_bars_quality, check_us_liquidity
 from us_trade.observe.us_market_clock import latest_completed_session, us_phase
 from us_trade.observe.us_scout import (
@@ -112,6 +126,9 @@ class UsScanSummary:
     universe_counts: dict = field(default_factory=dict)
     sector_counts: dict = field(default_factory=dict)   # provider coverage + RS members/ranked
     drop_reasons: Counter = field(default_factory=Counter)
+    # The funnel receipt stamped into the candidate file (None on the abort paths, which write
+    # no file). Same shared contract as KR — see _build_scan_run_evidence.
+    scan_run_evidence: ScanRunEvidence | None = None
 
 
 def _completed_return_pct(bars: tuple[DailyBar, ...]) -> float | None:
@@ -191,6 +208,134 @@ def _build_sector_rs_pctiles(
             continue
         out[m.symbol] = (sig.n_sectors - sig.rank) / (sig.n_sectors - 1) * 100.0
     return out
+
+
+# ── funnel evidence (DK-4 2b) ────────────────────────────────────────────────────────────────
+# The US funnel is stamped into the candidate file with the SAME shared contract as KR
+# (``ScanRunEvidence``) so ONE desk strip renders both markets. Stage mapping (honest, no
+# invented numbers):
+#   universe_count  = listing symbols this pass requested bars for (post ETF/exchange filter)
+#   filtered_count  = symbols that passed BOTH gates (quality look-ahead/staleness + liquidity)
+#                     = ``liquidity_passed``. KR's filtered_count is likewise "survived the
+#                     pre-scoring gates"; the US gates run as one per-symbol pass, and the
+#                     per-stage losses stay individually visible in ``rejects``, so collapsing
+#                     them into one funnel number hides nothing.
+#   scout_count     = scored symbols that carry >=1 candidate type (``typed``) — the US scout
+#                     pass, mirroring KR's scout_symbols.
+#   candidate_count = rows actually written (the writer finalizes it from the file content).
+# Ordering universe >= filtered >= scout is structural here (each stage is a subset of the
+# previous one), which is exactly the contract's invariant.
+_REJECT_STAGE_BY_PREFIX = {"quality": "DATA_QUALITY", "liquidity": "LIQUIDITY"}
+_REJECT_ROUTES: dict[str, tuple[str, str]] = {
+    "bars_missing": ("DATA_QUALITY", "MISSING_BARS"),
+    "untyped_no_setup": ("SCOUT_SCORE", "NOT_PASSED"),
+    "top_n_cut": ("RANKING", "TOP_N_CUT"),
+}
+# us_gates reason heads → the desk's shared reason vocabulary (unknown codes render verbatim).
+_REJECT_REASON_ALIASES = {"stale_tail": "STALE", "short_history": "INSUFFICIENT_HISTORY"}
+# Counters that are NOT per-symbol drops must never become reject counts (unit mixing):
+#   yf_failed_batches    = batches, not symbols (their symbols already land in bars_missing)
+#   sector_rs_unavailable = a provider flag → surfaced as the sector SourceEvidence health
+#   *_abort / empty_*     = paths that return before any file is written
+_NON_SYMBOL_DROP_KEYS = frozenset({
+    "yf_failed_batches",
+    "sector_rs_unavailable",
+    "empty_universe",
+    "no_quality_bars_abort",
+    "no_completed_session_in_window",
+})
+
+
+def _reject_receipts(drop_reasons: Counter) -> tuple[RejectEvidence, ...]:
+    """Per-symbol funnel drops → durable stage/reason receipts (count>0 only, deterministic order)."""
+    receipts: list[RejectEvidence] = []
+    for key, count in sorted(drop_reasons.items()):
+        if count <= 0 or key in _NON_SYMBOL_DROP_KEYS:
+            continue
+        if ":" in key:
+            prefix, _, reason = key.partition(":")
+            stage = _REJECT_STAGE_BY_PREFIX.get(prefix)
+            if stage is None:
+                continue
+            reason_code = _REJECT_REASON_ALIASES.get(reason, reason).upper()
+        else:
+            route = _REJECT_ROUTES.get(key)
+            if route is None:
+                continue
+            stage, reason_code = route
+        receipts.append(RejectEvidence(stage=stage, reason_code=reason_code, count=count))
+    return tuple(receipts)
+
+
+def _build_scan_run_evidence(
+    summary: UsScanSummary,
+    *,
+    run_id: str,
+    pit_cutoff: str,
+    candidate_count: int,
+    data_quality: DataQuality,
+    latest_completed_iso: str,
+    sector_requested: bool,
+    sector_map: UsSectorMap | None,
+) -> ScanRunEvidence:
+    """Assemble the funnel receipt for one written scan pass.
+
+    ``pit_cutoff`` also serves as started_at/completed_at: this pass has ONE injected clock
+    instant (``now``) and inventing a second timestamp from the wall clock would both fake a
+    duration and make reruns non-reproducible (KR does the same when given ``now_iso``)."""
+    git_revision = current_git_sha()
+    # yfinance status is produced as OK / WARN only (WARN = failed batches or stale tails) —
+    # a hard outage aborts the scan before this point, so BROKEN is unreachable here.
+    yf_stale = len(data_quality.stale_symbols)
+    yf_degraded = data_quality.status != "OK"
+    providers = [SourceEvidence(
+        source=data_quality.provider or "yfinance",
+        revision=f"bars:{data_quality.provider or 'yfinance'}:{latest_completed_iso}",
+        as_of=pit_cutoff,
+        health=EvidenceHealth.STALE if yf_degraded else EvidenceHealth.LIVE,
+        # coverage = share of the universe that yielded fresh, usable completed bars; the
+        # stale/missing symbols are exactly what is absent from it.
+        coverage=(
+            summary.quality_passed / summary.universe_size if summary.universe_size else 0.0
+        ),
+        blank_reason=(
+            f"partial bar coverage: stale={yf_stale} missing_bars={summary.bars_empty} "
+            f"failed_batches={summary.drop_reasons.get('yf_failed_batches', 0)}"
+            if yf_degraded else None
+        ),
+    )]
+    if sector_requested:
+        rs_members = summary.sector_counts.get("rs_members", 0)
+        providers.append(SourceEvidence(
+            source="nasdaq_screener",
+            revision=None,
+            as_of=pit_cutoff if sector_map is not None else None,
+            health=EvidenceHealth.LIVE if sector_map is not None else EvidenceHealth.BROKEN,
+            coverage=(
+                (rs_members / summary.liquidity_passed if summary.liquidity_passed else 0.0)
+                if sector_map is not None else None
+            ),
+            blank_reason=(
+                None if sector_map is not None
+                else "sector screener fetch/parse failed — sector RS omitted (fail-soft)"
+            ),
+            error_code=None if sector_map is not None else "US_SECTOR_PROVIDER_UNAVAILABLE",
+        ))
+    return ScanRunEvidence(
+        scan_run_id=run_id,
+        market="US",
+        scan_profile=US_SCAN_PROFILE,
+        pit_cutoff=pit_cutoff,
+        started_at=pit_cutoff,
+        completed_at=pit_cutoff,
+        generator_revision=f"git:{git_revision}" if git_revision else "git:unavailable",
+        universe_count=summary.universe_size,
+        filtered_count=summary.liquidity_passed,
+        scout_count=summary.typed,
+        candidate_count=candidate_count,
+        providers=tuple(providers),
+        rejects=_reject_receipts(summary.drop_reasons),
+    )
 
 
 def run_us_scan(
@@ -357,14 +502,29 @@ def run_us_scan(
         )
         for r in selected
     ]
+    pit_cutoff = now.astimezone(UTC).isoformat()
+    run_id = new_run_id()
+    scan_run_evidence = _build_scan_run_evidence(
+        summary,
+        run_id=run_id,
+        pit_cutoff=pit_cutoff,
+        candidate_count=len(inputs),
+        data_quality=data_quality,
+        latest_completed_iso=latest_completed.isoformat(),
+        sector_requested=load_sectors is not None,
+        sector_map=sector_map,
+    )
     dest, run_id = write_us_candidate_file(
         inputs,
         output_dir=output_dir,
         trading_date=summary.trading_date,
         scan_mode=summary.scan_mode,
         data_quality=data_quality,
-        pit_cutoff=now.astimezone(UTC).isoformat(),
+        run_id=run_id,
+        pit_cutoff=pit_cutoff,
+        scan_run_evidence=scan_run_evidence,
     )
+    summary.scan_run_evidence = scan_run_evidence
     summary.written = len(inputs)
     summary.output_path = str(dest)
     summary.run_id = run_id

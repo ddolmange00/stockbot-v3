@@ -36,6 +36,11 @@ def _offline(reason: str | None, error: str | None) -> dict[str, Any]:
         "items": [],
         "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
         "provenance": {"run_id": None, "generator": None},
+        # 깔때기 근거는 파일이 읽히지 않으면 관측 자체가 없다 — 0 이 아니라 미지원으로 남긴다
+        # (국장 surface_export 의 doc-None 분기와 동형).
+        "scan_run_evidence": None,
+        "scan_evidence_status": "UNSUPPORTED",
+        "scan_evidence_error": None,
         "blank_reason": reason,
         "error": error,
         "expired": False,
@@ -112,6 +117,13 @@ class UsObserveReader:
         dq = doc.get("data_quality") if isinstance(doc.get("data_quality"), dict) else {}
         prov = doc.get("provenance") if isinstance(doc.get("provenance"), dict) else {}
         stale = dq.get("stale_symbols")
+        # 스캔 깔때기 근거 — 생산자(us_scan)가 각인한 계약 블록을 재계산 없이 통과시킨다.
+        # ``parse_candidate_file`` 이 이미 계약·run_id 정합을 검증했으므로(위반이면 파일 자체가
+        # offline) 여기서 남는 경우의 수는 VALID(각인됨) / UNSUPPORTED(구 파일 — 키 부재)뿐이다.
+        scan_evidence = (
+            parsed.scan_run_evidence.to_dict()
+            if parsed.scan_run_evidence is not None else None
+        )
         return {
             "available": not expired,
             "latest_file": latest.name,
@@ -127,6 +139,9 @@ class UsObserveReader:
                 "stale_symbol_count": len(stale) if isinstance(stale, list) else 0,
             },
             "provenance": {"run_id": prov.get("run_id"), "generator": prov.get("generator")},
+            "scan_run_evidence": scan_evidence,
+            "scan_evidence_status": "VALID" if scan_evidence is not None else "UNSUPPORTED",
+            "scan_evidence_error": None,
             "blank_reason": (
                 f"최신 US 후보가 {parsed.expires_at}에 만료됨 — 자동 스캔 갱신 대기."
                 if expired

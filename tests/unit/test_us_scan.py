@@ -10,14 +10,20 @@ from __future__ import annotations
 import json
 from datetime import UTC, date, datetime
 
-from trade.shared.contracts.candidate_schema import parse_candidate_file
+import pytest
+from trade.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
 from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.instrument_evidence import ScanRunEvidence
 from trade.shared.us_calendar import UsTradingCalendar
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsSymbol
 from us_trade.observe.providers.us_sector_provider import UsSectorMap, UsSectorRow
 from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
-from us_trade.observe.us_candidate_writer import us_expires_at
+from us_trade.observe.us_candidate_writer import (
+    UsCandidateWriterError,
+    us_expires_at,
+    write_us_candidate_file,
+)
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
 from us_trade.observe.us_scout import UsScoutThresholds
 
@@ -100,6 +106,23 @@ def _run(universe, bulk, config=None, output_dir=None, load_sectors=None):
         fetch_bars=lambda _syms: bulk,
         load_sectors=load_sectors,
         calendar=_CAL,
+    )
+
+
+def _evidence(run_id: str, *, candidate_count: int) -> ScanRunEvidence:
+    stamp = _NOW.isoformat()
+    return ScanRunEvidence(
+        scan_run_id=run_id,
+        market="US",
+        scan_profile="us_scan_v1",
+        pit_cutoff=stamp,
+        started_at=stamp,
+        completed_at=stamp,
+        generator_revision="git:test",
+        universe_count=10,
+        filtered_count=5,
+        scout_count=2,
+        candidate_count=candidate_count,
     )
 
 
@@ -365,6 +388,165 @@ class TestSectorRsWiring:
         assert summary.sector_counts == {}
         cf = parse_candidate_file(json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")))
         assert cf.candidates[0].market_cap_usd is None
+
+
+class TestScanRunEvidence:
+    """DK-4 2b: the US funnel is stamped into the candidate file with the SHARED KR contract."""
+
+    def test_funnel_counts_are_stamped_and_monotonic(self, tmp_path):
+        # MOMO types, FLAT does not, HALT is stale → every stage loses something.
+        stale = dict.fromkeys(_trading_dates(250, end=date(2026, 6, 1)), 15.0)
+        universe = _universe(
+            ("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False), ("HALT", "NASDAQ", False),
+        )
+        bulk = _bulk({"MOMO": _uptrend(), "FLAT": _flat(), "HALT": stale}, empty=("GONE",))
+        summary = _run(universe, bulk, output_dir=tmp_path)
+
+        cf = parse_candidate_file(json.loads(
+            (tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")
+        ))
+        ev = cf.scan_run_evidence
+        assert ev is not None
+        assert ev.market == "US" and ev.scan_profile == "us_scan_v1"
+        assert ev.scan_run_id == cf.provenance.run_id == summary.run_id
+        assert ev.universe_count == summary.universe_size == 3
+        assert ev.filtered_count == summary.liquidity_passed == 2
+        assert ev.scout_count == summary.typed == 1
+        assert ev.candidate_count == summary.written == len(cf.candidates) == 1
+        assert ev.universe_count >= ev.filtered_count >= ev.scout_count
+        assert ev.pit_cutoff == _NOW.isoformat()
+        assert summary.scan_run_evidence == ev
+
+    def test_stage_drops_become_reject_receipts(self, tmp_path):
+        stale = dict.fromkeys(_trading_dates(250, end=date(2026, 6, 1)), 15.0)
+        universe = _universe(
+            ("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False),
+            ("HALT", "NASDAQ", False), ("PENNY", "NYSE", False),
+        )
+        bulk = _bulk(
+            {"MOMO": _uptrend(), "FLAT": _flat(), "HALT": stale, "PENNY": _flat(level=0.4)},
+            empty=("GONE",), failed_batches=1,
+        )
+        summary = _run(universe, bulk, output_dir=tmp_path)
+        ev = summary.scan_run_evidence
+        receipts = {(r.stage, r.reason_code): r.count for r in ev.rejects}
+
+        assert receipts[("DATA_QUALITY", "STALE")] == 1              # HALT
+        assert receipts[("DATA_QUALITY", "MISSING_BARS")] == 1       # GONE (yfinance dropped it)
+        assert receipts[("LIQUIDITY", "PRICE_BELOW_MIN")] == 1       # PENNY
+        assert receipts[("SCOUT_SCORE", "NOT_PASSED")] == 1          # FLAT typed nothing
+        # batch-level counters must never masquerade as symbol drops (unit mixing)
+        assert summary.drop_reasons["yf_failed_batches"] == 1
+        assert all("BATCH" not in code for _stage, code in receipts)
+        assert all(r.count > 0 for r in ev.rejects)
+
+    def test_top_n_cut_is_a_ranking_receipt(self, tmp_path):
+        rows = [(f"S{i}", "NASDAQ", False) for i in range(3)]
+        bars = {f"S{i}": _uptrend(start=10.0 + i, step=1.03) for i in range(3)}
+        config = UsScanConfig(
+            thresholds=UsScoutThresholds(trend_pctile=0.0),
+            top_n=2, min_adv_usd=1.0, min_price_usd=1.0,
+        )
+        summary = _run(_universe(*rows), _bulk(bars), config=config, output_dir=tmp_path)
+        ev = summary.scan_run_evidence
+        assert ev.scout_count == 3 and ev.candidate_count == 2
+        assert ("RANKING", "TOP_N_CUT", 1) in [
+            (r.stage, r.reason_code, r.count) for r in ev.rejects
+        ]
+
+    def test_stale_provider_is_projected_as_degraded_health_with_coverage(self, tmp_path):
+        stale = dict.fromkeys(_trading_dates(250, end=date(2026, 6, 1)), 15.0)
+        universe = _universe(("MOMO", "NASDAQ", False), ("HALT", "NASDAQ", False))
+        summary = _run(universe, _bulk({"MOMO": _uptrend(), "HALT": stale}), output_dir=tmp_path)
+        yf = summary.scan_run_evidence.providers[0]
+        assert yf.source == "yfinance"
+        assert yf.health.value == "STALE"                 # WARN 파일은 LIVE 라고 말하지 않는다
+        assert yf.coverage == 0.5                         # 2개 중 1개만 신선한 완료봉
+        assert "stale=1" in yf.blank_reason
+        assert yf.revision == "bars:yfinance:2026-07-10"
+
+    def test_healthy_provider_is_live_with_full_coverage(self, tmp_path):
+        summary = _run(
+            _universe(("MOMO", "NASDAQ", False)), _bulk({"MOMO": _uptrend()}), output_dir=tmp_path
+        )
+        yf = summary.scan_run_evidence.providers[0]
+        assert yf.health.value == "LIVE" and yf.coverage == 1.0 and yf.blank_reason is None
+        assert len(summary.scan_run_evidence.providers) == 1  # sector 미주입 = 미주장
+
+    def test_sector_provider_health_is_live_or_broken_not_silent(self, tmp_path):
+        rows = [(f"S{i}", "NASDAQ", False) for i in range(9)]
+        universe = _universe(*rows)
+        bulk = _bulk({f"S{i}": _uptrend() for i in range(9)})
+        smap = _sector_map([(f"S{i}", ["X", "Y", "Z"][i // 3], 1e9 * (i + 1)) for i in range(9)])
+
+        ok = _run(universe, bulk, output_dir=tmp_path, load_sectors=lambda: smap)
+        sector = ok.scan_run_evidence.providers[1]
+        assert sector.source == "nasdaq_screener" and sector.health.value == "LIVE"
+        assert sector.coverage == 1.0
+
+        def boom():
+            raise OSError("cloudflare 403")
+
+        broken_dir = tmp_path / "broken"
+        failed = _run(universe, bulk, output_dir=broken_dir, load_sectors=boom)
+        sector = failed.scan_run_evidence.providers[1]
+        assert sector.health.value == "BROKEN"
+        assert sector.error_code == "US_SECTOR_PROVIDER_UNAVAILABLE"
+
+    def test_reruns_of_the_same_pass_produce_identical_evidence_except_run_id(self, tmp_path):
+        universe = _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False))
+        bulk = _bulk({"MOMO": _uptrend(), "FLAT": _flat()})
+        first = _run(universe, bulk, output_dir=tmp_path).scan_run_evidence.to_dict()
+        second = _run(universe, bulk, output_dir=tmp_path / "again").scan_run_evidence.to_dict()
+        first.pop("scan_run_id")
+        second.pop("scan_run_id")
+        assert first == second
+
+    def test_desk_reader_serves_the_funnel_the_scan_produced(self, tmp_path):
+        """생산자→소비자 결선: 스캔이 각인한 수치를 데스크 리더가 그대로 낸다(키 계약 실검증)."""
+        from dashboard.us_observe_reader import UsObserveReader
+
+        universe = _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False))
+        summary = _run(universe, _bulk({"MOMO": _uptrend(), "FLAT": _flat()}), output_dir=tmp_path)
+        state = UsObserveReader(tmp_path).state(now=_NOW)
+
+        assert state["scan_evidence_status"] == "VALID"
+        assert state["scan_run_evidence"] == summary.scan_run_evidence.to_dict()
+        assert state["scan_run_evidence"]["candidate_count"] == state["count"]
+
+    def test_aborted_scan_stamps_no_evidence(self, tmp_path):
+        summary = _run(NasdaqUniverse(symbols=(), counts={}), _bulk({}), output_dir=tmp_path)
+        assert summary.scan_run_evidence is None  # 파일 자체가 없으므로 근거도 없다
+
+
+class TestUsWriterEvidenceDiscipline:
+    def test_writer_rejects_a_foreign_run_id(self, tmp_path):
+        evidence = _evidence("someone-elses-run", candidate_count=0)
+        with pytest.raises(UsCandidateWriterError, match="scan_run_id"):
+            write_us_candidate_file(
+                [], output_dir=tmp_path, trading_date="2026-07-10", scan_mode="CLOSE",
+                data_quality=DataQuality(status="OK", provider="yfinance", stale_symbols=()),
+                run_id="this-run", scan_run_evidence=evidence,
+            )
+
+    def test_written_row_count_overrides_a_stale_candidate_count(self, tmp_path):
+        evidence = _evidence("this-run", candidate_count=7)  # caller estimate, 0 rows written
+        dest, _ = write_us_candidate_file(
+            [], output_dir=tmp_path, trading_date="2026-07-10", scan_mode="CLOSE",
+            data_quality=DataQuality(status="OK", provider="yfinance", stale_symbols=()),
+            run_id="this-run", scan_run_evidence=evidence,
+        )
+        cf = parse_candidate_file(json.loads(dest.read_text(encoding="utf-8")))
+        assert cf.scan_run_evidence.candidate_count == 0
+
+    def test_omitted_evidence_keeps_the_old_file_shape(self, tmp_path):
+        dest, _ = write_us_candidate_file(
+            [], output_dir=tmp_path, trading_date="2026-07-10", scan_mode="CLOSE",
+            data_quality=DataQuality(status="OK", provider="yfinance", stale_symbols=()),
+        )
+        doc = json.loads(dest.read_text(encoding="utf-8"))
+        assert "scan_run_evidence" not in doc              # 구 파일과 동일 형태
+        assert parse_candidate_file(doc).scan_run_evidence is None
 
 
 class TestUsExpiresAt:

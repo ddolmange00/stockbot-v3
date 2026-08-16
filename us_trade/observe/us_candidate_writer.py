@@ -15,11 +15,17 @@ silent semantic corruption — research §5-E). The USD cap goes in the currency
 ``market_cap_usd`` field (U3c / P-U3-3 resolved — additive, omitted when absent so KR files stay
 byte-identical). ``allowed_playbooks``/``activation_required`` stay empty — U3 makes watch
 candidates only; the US entry-strategy seeds are U4's contract.
+
+Funnel evidence (DK-4 2b): an optional ``scan_run_evidence`` block is stamped with the SAME shared
+contract the KR writer uses (``ScanRunEvidence``) — same keys, same validation, so one desk strip
+renders both markets. The KR writer's two evidence disciplines are inherited verbatim: the
+evidence run_id must equal the file run_id (identity, never a second lineage), and the written
+item count is the authority for ``candidate_count`` (the file content, not the caller's estimate).
 """
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -34,7 +40,7 @@ from trade.shared.contracts.candidate_schema import (
     Provenance,
     parse_candidate_file,
 )
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
+from trade.shared.contracts.instrument_evidence import CandidateEvidence, ScanRunEvidence
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import ET
 from trade.shared.utils.atomic_json import write_json
@@ -46,6 +52,9 @@ from us_trade.observe.us_scout import UsScoutResult
 logger = logging.getLogger(__name__)
 
 _GENERATOR = "us_trade.observe.us_scan"
+# Scan profile identity stamped into BOTH the file and its scan_run_evidence — one literal so the
+# two can never drift (the desk correlates a funnel strip with the file by this tag + run_id).
+US_SCAN_PROFILE = "us_scan_v1"
 
 
 class UsCandidateWriterError(RuntimeError):
@@ -160,22 +169,32 @@ def write_us_candidate_file(
     scan_mode: str,
     data_quality: DataQuality,
     run_id: str | None = None,
-    scan_profile: str = "us_scan_v1",
+    scan_profile: str = US_SCAN_PROFILE,
     pit_cutoff: str | None = None,
+    scan_run_evidence: ScanRunEvidence | None = None,
 ) -> tuple[Path, str]:
     """Assemble + self-validate + atomically write the US candidate file.
 
     ``inputs`` must already be the FINAL ranked selection (typed, sorted, cut) — this
     writer stamps rank by position and does not re-rank (single ranking authority =
     orchestrator). Returns (path, run_id) for log/journal correlation (traceability).
+
+    ``scan_run_evidence`` (optional, DK-4 2b) is the funnel receipt for this pass. Omitted →
+    the file is byte-identical to before (old consumers unaffected, the key simply stays absent).
     """
     if run_id is None:
         run_id = new_run_id()
+    if scan_run_evidence is not None and scan_run_evidence.scan_run_id != run_id:
+        raise UsCandidateWriterError("scan_run_evidence.scan_run_id must match writer run_id")
     effective_cutoff = pit_cutoff or utc_now_iso()
     items = tuple(
         _to_item(i + 1, inp, run_id=run_id, pit_cutoff=effective_cutoff)
         for i, inp in enumerate(inputs)
     )
+    if scan_run_evidence is not None and scan_run_evidence.candidate_count != len(items):
+        # The file's actual content is the authority (KR writer discipline) — a caller estimate
+        # never outranks what was written.
+        scan_run_evidence = replace(scan_run_evidence, candidate_count=len(items))
     candidate_file = CandidateFile(
         schema_version=SCHEMA_VERSION,
         trading_date=trading_date,
@@ -192,6 +211,7 @@ def write_us_candidate_file(
             host=hostname(),
         ),
         scan_profile=scan_profile,
+        scan_run_evidence=scan_run_evidence,
     )
     payload = candidate_file.to_dict()
     try:

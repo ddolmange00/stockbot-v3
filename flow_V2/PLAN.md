@@ -1365,9 +1365,14 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ④**완료** 단축키 `0`/`-` 수리 + sticky 표 헤더(긴 표만 `.tbl-wrap max-height`로 자체 스크롤 —
   "단일 스크롤 소유자" 관례의 의도적 부분 예외, lead 채택) ⑦**KR 완료** 스캔 깔때기 스트립(실화면
   실증: 유니버스 2,590→390→163→후보 116·provider health·탈락 상위) + **공시 LLM 다이제스트 노출**
-  (AI 요약 배지·키워드 pill·finding 인용 칩 — XSS 이스케이프 실증). 잔여(슬라이스 2): ②포맷터
-  SSOT(`toFixed` 197건·`+`부호 통일) ⑤커맨드 팔레트·심볼 연동 ⑥스크리너/관심종목 고정헤더 테이블
-  전환·게이지 금지 ⑦US funnel evidence 영속(KR 동형) · 수급 패널 잠정/확정·외국인 집계 정의 명시 ·
+  (AI 요약 배지·키워드 pill·finding 인용 칩 — XSS 이스케이프 실증). **슬라이스 2 완료(2026-08-16)**:
+  ②포맷터 SSOT — `toFixed` 직행 214→12(잔여 전건 사유 각인: SSOT 본체·SVG/CSS 좌표·원장 payload
+  절단), 지표별 자릿수 표 각인, 방향값 `+`부호 통일(계좌·성장률·YoY 등 9곳), NaN/Infinity 누출
+  35조합 `—` 정직화, node 출력 스냅숏으로 의도치 않은 변화 0 증명(비중 2dp 확정 — 입력 폼 정합)
+  ⑦US funnel evidence 영속 완결 — `ScanRunEvidence` 계약 그대로 재사용(단계 매핑 근거 각인·단위
+  혼합 차단·yfinance stale = provider coverage 투영·구 파일 UNSUPPORTED 정직)·데스크 US 탭 깔때기
+  배선(KR 스트립 재사용·실화면 스모크). 잔여(슬라이스 3): ⑤커맨드 팔레트·심볼 연동 ⑥스크리너/
+  관심종목 고정헤더 테이블 전환·게이지 금지 · 수급 패널 잠정/확정·외국인 집계 정의 명시 ·
   시나리오/포지션 카드의 `손절` 칩이 `--err` 빨강(등락 빨강과 약한 중의성 — 관찰 기록) · 사문
   canvas 엔진(`drawStockChart`)의 구 색상은 부활 시 토큰화.
 - [ ] **DK-5 포트폴리오 구성 축:** `portfolio_allocator`의 예약 자리("sector/correlation은 후속") 확장 —
