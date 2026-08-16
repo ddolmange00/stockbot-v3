@@ -101,6 +101,8 @@ from trade.shared.contracts.core_screen import (
 )
 from trade.shared.contracts.portfolio_ledger import (
     ADMIT_REASONS,
+    CONCENTRATED_NAME_FRAC,
+    CONCENTRATED_TOTAL_CAP_FRAC,
     CORE_MIN_TOTAL_FRAC,
     DEFAULT_CORE_TARGET_WEIGHT_FRAC,
     DEFAULT_DRIFT_ABS_BAND_PP,
@@ -196,6 +198,31 @@ SCREEN_UNAVAILABLE = "UNAVAILABLE"
 # 리뷰 카드가 보는 스크린 시장. 목표 원장이 KR·KRW 전용이므로(KP-2b 계약) 스크린도 KR 하나다 —
 # US 축은 ``us_flow`` 별도 트랙 소관이라 여기서 섞지 않는다.
 REVIEW_SCREEN_MARKET = "KR"
+
+# ── DK-5 구성 제안(ADVISORY_ONLY) 어휘 ────────────────────────────────────────────────
+# 상태 어휘는 위 블록들과 같은 3분류 + 미가용을 쓴다(같은 결손을 카드마다 다르게 말하지 않는다).
+COMPOSITION_STATUS_PRESENT = DRIFT_STATUS_PRESENT
+COMPOSITION_STATUS_MISSING = DRIFT_STATUS_MISSING
+COMPOSITION_STATUS_UNAVAILABLE = DRIFT_STATUS_UNAVAILABLE
+
+# 이 카드의 집행 권한. 문자열을 payload 가 소유해 화면이 자기 라벨을 지어내지 않게 한다 —
+# 편입·비중 확정은 사람이 분석 화면 폼에서 하고, 이 블록의 어떤 필드도 집행기 입력이 아니다.
+COMPOSITION_AUTHORITY = "ADVISORY_ONLY"
+
+# 단일종목 캡 "근접" 판정 = 캡의 이 비율 이상. **표시 관례이지 계약 임계가 아니다**(계약이 아는
+# 것은 캡 하나뿐) — 캡을 이미 넘은 것과 다가가는 것을 화면에서 나누기 위한 눈금이라 payload 에
+# 값을 실어 화면이 자기 눈금을 만들지 않게 한다.
+COMPOSITION_NEAR_CAP_FRAC_OF_CAP = 0.8
+
+# 섹터 노출 관례선(%). **문헌 근거가 아니라 업계 관례다** — 2026-08-16 조사에서 20~25% 대역을
+# 뒷받침하는 1차 측정 근거를 찾지 못했다. 그래서 위반 판정을 만들지 않고 참고선으로만 그리며,
+# 라벨에 "관례 기준, 근거 아님"을 함께 싣는다(임계처럼 읽히면 안 되는 숫자다).
+COMPOSITION_SECTOR_CONVENTION_PCT = (20.0, 25.0)
+
+# 카드 행 상한(payload 선형 성장 방지). 총계·전체 건수는 상한과 무관하게 항상 싣는다.
+COMPOSITION_MAX_SECTOR_ROWS = 8
+COMPOSITION_MAX_DEVIATION_ROWS = 5
+COMPOSITION_MAX_SCREEN_ROWS = 5
 
 # 스크린 순위 색인 캐시 상한(파일 수). 등재일 스냅샷은 2,400여 행·2MB 라 파싱이 ~80ms 이고 데스크는
 # 15초마다 다시 읽는다 — 경로+mtime 이 같으면 파생 순위표를 재사용한다. 상한은 "최신 1건 + 편입일
@@ -834,6 +861,13 @@ class PortfolioReader:
             targets_read, holdings, snapshot_meta, ledger_error,
             value_divergence_pct=divergence,
         )
+        # 스크린 순위도 마크와 같은 규약으로 **한 번만** 읽는다 — 리뷰 카드와 구성 조언 카드가 각자
+        # 읽으면 같은 payload 안의 두 카드가 다른 거래일 스냅샷을 인용할 수 있다(§7-8③).
+        latest_screen = self._latest_screen_index()
+        targets_block = self._targets(targets_read, snapshot_meta, ledger_error, marks)
+        concentration_block = self._concentration(
+            snapshot, latest, holdings, snapshot_rows, snapshot_meta,
+        )
         return {
             "schema": PORTFOLIO_SCHEMA,
             "mode": latest.mode if latest is not None and latest.mode else self._mode,
@@ -853,19 +887,22 @@ class PortfolioReader:
                 ),
             },
             "nav_bridge": _nav_bridge(latest),
-            "targets": self._targets(targets_read, snapshot_meta, ledger_error, marks),
+            "targets": targets_block,
             "pending_jobs": self._admission_jobs(),
             "drift": drift_block,
             "targets_reconcile": self._targets_reconcile(targets_read, event_log, ledger_error),
-            "concentration": self._concentration(
-                snapshot, latest, holdings, snapshot_rows, snapshot_meta,
+            "concentration": concentration_block,
+            # DK-5 구성 조언(ADVISORY_ONLY) — 집중도·목표 블록이 이미 해소한 값만 소비한다
+            # (새 원장 판독 0 · 같은 화면 두 분모 금지).
+            "composition_advice": _composition_advice(
+                concentration_block, targets_block, snapshot, latest_screen,
             ),
             "core": core_block,
             # KP-5c 편입 근거 대비 성과 리뷰 · KP-5d 시드 충전 조언. 둘 다 위 블록이 이미 해소한
-            # 값만 소비한다(새 원장 판독은 스크린 순위 하나뿐 — 신규 네트워크 호출 0).
+            # 값만 소비한다(스크린 순위는 위에서 한 번 읽어 주입 — 신규 네트워크 호출 0).
             "review": self._review(
                 targets_read, core_block, core, marks, snapshot_meta, ledger_error,
-                now=datetime.now(UTC),
+                latest_screen, now=datetime.now(UTC),
             ),
             "seed_advice": _seed_advice(drift_block, holdings, core_block),
             "buckets": _bucket_weights(latest, core),
@@ -1693,6 +1730,7 @@ class PortfolioReader:
         marks: dict[str, float],
         snapshot_meta: dict[str, dict[str, Any]],
         ledger_error: str | None,
+        latest_screen: _ScreenIndex,
         *,
         now: datetime,
     ) -> dict[str, Any]:
@@ -1714,7 +1752,6 @@ class PortfolioReader:
         않는다. 수익률·순위는 **사람이 보는 표시**이며 기계 매도는 계획 도달만 따른다.
         """
         today = now.astimezone(KST).date()
-        latest_screen = self._latest_screen_index()
         blank: dict[str, Any] = {
             "status": REVIEW_STATUS_UNAVAILABLE,
             "rows": [],
@@ -2239,6 +2276,301 @@ def _seed_advice(
     }
 
 
+def _sector_by_symbol(snapshot: dict[str, Any]) -> dict[str, str]:
+    """종목 → 섹터 색인. 소스는 표면 스냅샷 하나이고 **추정하지 않는다**(없으면 그냥 없다).
+
+    두 자리에서 읽는다(둘 다 같은 상류 = 분석 identity — ``surface_export`` 는 수동 lane 행에
+    identity.sector 를 그대로 복사한다): ①보유 행 자체의 ``sector`` ②``company_analysis`` 항목의
+    ``quick.identity.sector``. 쌍둥이 구현이 LLM 사실시트
+    (:func:`trade.application.desk_trader_advisor._sector_by_symbol`)에 있고 두 산출이 같아야 한다 —
+    ``tests/unit/test_dashboard_routes.py`` 가 같은 스냅샷으로 두 결과를 대조해 잠근다(계층이 달라
+    한쪽을 import 할 수 없으므로 테스트가 이원화 가드다).
+    """
+    index: dict[str, str] = {}
+
+    def _put(symbol: Any, sector: Any) -> None:
+        if not isinstance(symbol, str) or not symbol.strip():
+            return
+        if not isinstance(sector, str) or not sector.strip():
+            return
+        index.setdefault(symbol.strip(), sector.strip()[:40])
+
+    def _items(section: Any, key: str) -> list[dict[str, Any]]:
+        if not isinstance(section, dict) or not isinstance(section.get(key), list):
+            return []
+        return [row for row in section[key] if isinstance(row, dict)]
+
+    section = snapshot.get("positions")
+    section = section if isinstance(section, dict) else {}
+    for row in _items(section, "rows"):
+        _put(row.get("symbol"), row.get("sector"))
+    lanes = section.get("lanes")
+    if isinstance(lanes, dict):
+        for lane in lanes.values():
+            for row in _items(lane, "items"):
+                _put(row.get("symbol"), row.get("sector"))
+    for item in _items(snapshot.get("company_analysis"), "items"):
+        quick = item.get("quick") if isinstance(item.get("quick"), dict) else {}
+        identity = quick.get("identity") if isinstance(quick.get("identity"), dict) else {}
+        _put(item.get("symbol"), identity.get("sector"))
+    return index
+
+
+def _composition_advice(
+    concentration: dict[str, Any],
+    targets: dict[str, Any],
+    snapshot: dict[str, Any],
+    screen: _ScreenIndex,
+) -> dict[str, Any]:
+    """DK-5 구성 조언 — **제약 관측 + 등가중 참고선**(ADVISORY_ONLY · 주문·집행 무접촉).
+
+    이 블록이 답하는 것은 "무엇을 얼마씩 사라"가 아니라 **"지금 구성이 어디에 쏠려 있고, 같은
+    예산을 등가중으로 나눴다면 어디가 얼마나 다른가"** 하나다. 확정은 사람이 분석 화면 편입 폼에서
+    한다(이 payload 의 어떤 필드도 집행기·job 층의 입력이 아니다).
+
+    **기대수익 추정을 하지 않는다**: 평균수익 추정에 기반한 최적 가중(mean-variance)은 추정오차가
+    분산·공분산 오차보다 한 자릿수 크게 지배해 표본외에서 1/N 을 못 이긴다(DeMiguel·Garlappi·Uppal
+    2009 — 등가중이 기본값인 이유). 그래서 여기 산출은 ①계약 캡 관측 ②등가중 편차 두 축뿐이다.
+
+    임계 SSOT = 계약 상수(:mod:`trade.shared.contracts.portfolio_ledger`). 단, **섹터 20~25% 는
+    계약도 문헌도 아니고 업계 관례**라 위반 판정을 만들지 않고 참고선으로만 그린다.
+
+    분모는 :meth:`PortfolioReader._concentration` 이 이미 해소한 **자본 기준 비중**(``weight_pct``)이다
+    — 같은 화면의 두 카드가 다른 분모를 쓰지 않는다(집중도 카드가 SSOT · 재계산 0).
+    """
+    cap_pct = round(SINGLE_NAME_ENTRY_CAP_FRAC * 100.0, 4)
+    near_pct = round(cap_pct * COMPOSITION_NEAR_CAP_FRAC_OF_CAP, 4)
+    concentrated_pct = round(CONCENTRATED_NAME_FRAC * 100.0, 4)
+    concentrated_cap_pct = round(CONCENTRATED_TOTAL_CAP_FRAC * 100.0, 4)
+    rows = [
+        row for row in (concentration.get("rows") or [])
+        if isinstance(row, dict) and _finite(row.get("weight_pct")) is not None
+    ]
+    held_symbols = {
+        str(row.get("symbol")) for row in (concentration.get("rows") or [])
+        if isinstance(row, dict) and isinstance(row.get("symbol"), str)
+    }
+    target_rows = [
+        row for row in (targets.get("rows") or [])
+        if isinstance(row, dict) and _finite(row.get("target_weight_frac")) is not None
+    ]
+    target_symbols = {str(row.get("symbol")) for row in target_rows}
+
+    constraints: dict[str, Any] = {
+        "single_name_cap_pct": cap_pct,
+        "near_cap_pct": near_pct,
+        "near_frac_of_cap": COMPOSITION_NEAR_CAP_FRAC_OF_CAP,
+        "over_cap_rows": [],
+        "near_cap_rows": [],
+        "concentrated_name_threshold_pct": concentrated_pct,
+        "concentrated_total_cap_pct": concentrated_cap_pct,
+        "concentrated_sum_pct": None,
+        "concentrated_symbol_count": 0,
+        "concentrated_over_cap": False,
+        "hhi": concentration.get("hhi"),
+        "effective_positions": concentration.get("effective_positions"),
+        "contract_note": (
+            f"단일 {cap_pct:g}% 캡과 5/10/40(>{concentrated_pct:g}% 종목 합 ≤ "
+            f"{concentrated_cap_pct:g}%)은 목표 원장 계약이 **목표비중**에 강제하는 값입니다. "
+            "이 표는 **실보유** 비중이라 계약의 강제 대상이 아니며 관측입니다 — 평가익으로 자란 "
+            "비중을 기계가 강제로 팔지 않습니다."
+        ),
+        "blank_reason": (
+            None if rows
+            else (concentration.get("blank_reason") or "자본 기준 비중을 낼 수 없어 제약을 관측할 수 없습니다.")
+        ),
+    }
+    if rows:
+        ordered = sorted(rows, key=lambda row: _finite(row["weight_pct"]) or 0.0, reverse=True)
+        for row in ordered:
+            weight = _finite(row["weight_pct"]) or 0.0
+            cell = {
+                "symbol": row.get("symbol"),
+                "name": row.get("name") or row.get("symbol"),
+                "weight_pct": round(weight, 4),
+                "over_cap_pp": round(weight - cap_pct, 4),
+            }
+            if weight > cap_pct:
+                constraints["over_cap_rows"].append(cell)
+            elif weight >= near_pct:
+                constraints["near_cap_rows"].append(cell)
+        concentrated_sum = math.fsum(
+            _finite(row["weight_pct"]) or 0.0 for row in ordered
+            if (_finite(row["weight_pct"]) or 0.0) > concentrated_pct
+        )
+        constraints.update({
+            "concentrated_sum_pct": round(concentrated_sum, 4),
+            "concentrated_symbol_count": sum(
+                1 for row in ordered if (_finite(row["weight_pct"]) or 0.0) > concentrated_pct
+            ),
+            "concentrated_over_cap": concentrated_sum > concentrated_cap_pct,
+        })
+
+    sector_index = _sector_by_symbol(snapshot)
+    by_sector: dict[str, list[float]] = {}
+    unknown_symbols: list[str] = []
+    unknown_weight = 0.0
+    for row in rows:
+        symbol = str(row.get("symbol") or "")
+        weight = _finite(row["weight_pct"]) or 0.0
+        sector = sector_index.get(symbol)
+        if sector is None:
+            unknown_symbols.append(symbol)
+            unknown_weight += weight
+            continue
+        by_sector.setdefault(sector, []).append(weight)
+    sector_rows = sorted(
+        (
+            {
+                "sector": sector,
+                "weight_pct": round(math.fsum(items), 4),
+                "symbol_count": len(items),
+            }
+            for sector, items in by_sector.items()
+        ),
+        key=lambda row: row["weight_pct"], reverse=True,
+    )
+    sectors = {
+        "rows": sector_rows[:COMPOSITION_MAX_SECTOR_ROWS],
+        "sector_count": len(sector_rows),
+        "known_symbol_count": len(rows) - len(unknown_symbols),
+        "unknown_symbol_count": len(unknown_symbols),
+        "unknown_weight_pct": round(unknown_weight, 4) if unknown_symbols else None,
+        "convention_low_pct": COMPOSITION_SECTOR_CONVENTION_PCT[0],
+        "convention_high_pct": COMPOSITION_SECTOR_CONVENTION_PCT[1],
+        "convention_note": (
+            f"섹터 {COMPOSITION_SECTOR_CONVENTION_PCT[0]:g}~"
+            f"{COMPOSITION_SECTOR_CONVENTION_PCT[1]:g}% 선은 **업계 관례이지 측정 근거가 아닙니다** "
+            "— 위반 판정을 만들지 않고 참고선으로만 표시합니다."
+        ),
+        "blank_reason": (
+            None if sector_rows
+            else (
+                "보유 종목의 섹터를 하나도 알 수 없습니다 — 해당 종목의 CompanyAnalysis 가 표면 "
+                "스냅샷에 없습니다(섹터를 추정하지 않습니다)."
+                if rows else "자본 기준 비중이 없어 섹터 노출을 낼 수 없습니다."
+            )
+        ),
+    }
+    if unknown_symbols and sector_rows:
+        sectors["unknown_note"] = (
+            f"섹터 미상 {len(unknown_symbols)}종목(비중 합 {unknown_weight:.2f}%)은 아래 표에서 "
+            "빠져 있습니다 — 분석을 생성하면 채워집니다."
+        )
+
+    if target_rows:
+        budget = math.fsum(_finite(row["target_weight_frac"]) or 0.0 for row in target_rows)
+        equal_frac = budget / len(target_rows)
+        deviations = sorted(
+            (
+                {
+                    "symbol": row.get("symbol"),
+                    "name": row.get("name") or row.get("symbol"),
+                    "target_weight_frac": _finite(row["target_weight_frac"]),
+                    "equal_weight_frac": round(equal_frac, 8),
+                    "deviation_pp": round(
+                        ((_finite(row["target_weight_frac"]) or 0.0) - equal_frac) * 100.0, 4
+                    ),
+                }
+                for row in target_rows
+            ),
+            key=lambda row: abs(row["deviation_pp"]), reverse=True,
+        )
+        equal_weight = {
+            "mode": "VS_TARGETS",
+            "target_count": len(target_rows),
+            "target_budget_frac": round(budget, 8),
+            "equal_weight_frac": round(equal_frac, 8),
+            "rows": deviations[:COMPOSITION_MAX_DEVIATION_ROWS],
+            # 이름 그대로 **절댓값**이다(부호를 섞으면 "최대 이탈"이 음수로 나와 오독된다).
+            "max_abs_deviation_pp": (
+                round(abs(deviations[0]["deviation_pp"]), 4) if deviations else None
+            ),
+            "note": (
+                f"현 목표 예산({budget * 100.0:.2f}%)을 {len(target_rows)}종목에 **똑같이** 나눴다면 "
+                f"1종목 {equal_frac * 100.0:.2f}% 입니다. 편차는 관측이며 재분배 요청을 만들지 "
+                "않습니다(재목표는 사람이 목표 표에서 확정합니다)."
+            ),
+            "blank_reason": None,
+        }
+    else:
+        equal_weight = {
+            "mode": "REFERENCE_LINE",
+            "target_count": 0,
+            "target_budget_frac": None,
+            "equal_weight_frac": DEFAULT_CORE_TARGET_WEIGHT_FRAC,
+            "rows": [],
+            "max_abs_deviation_pp": None,
+            "note": (
+                f"목표가 없어 편입 기본값 {DEFAULT_CORE_TARGET_WEIGHT_FRAC * 100.0:.0f}%"
+                f"(= 1/{round(1.0 / DEFAULT_CORE_TARGET_WEIGHT_FRAC)} 동일가중)를 참고선으로 "
+                "표시합니다 — 편입하면 현 목표 대비 편차로 바뀝니다."
+            ),
+            "blank_reason": (
+                targets.get("blank_reason")
+                or "편입한 목표가 없어 등가중 편차를 낼 수 없습니다."
+            ),
+        }
+
+    screen_rows = []
+    if screen.status == SCREEN_RANKED:
+        for symbol, (rank, score) in sorted(screen.ranks.items(), key=lambda item: item[1][0]):
+            if symbol in held_symbols or symbol in target_symbols:
+                continue
+            screen_rows.append({"symbol": symbol, "rank": rank, "score": score})
+            if len(screen_rows) >= COMPOSITION_MAX_SCREEN_ROWS:
+                break
+    if screen_rows:
+        screen_blank = None
+    elif screen.status == SCREEN_RANKED:
+        screen_blank = "최신 스크린 상위가 모두 이미 보유·목표에 있습니다."
+    else:
+        screen_blank = screen.error or "core 스크린 스냅샷 부재 — 벌크 백필 후 생성됩니다."
+    screen_block = {
+        "status": screen.status,
+        "trading_date": screen.trading_date,
+        "ranked_count": screen.total or None,
+        "market": REVIEW_SCREEN_MARKET,
+        "rows": screen_rows,
+        "note": (
+            "스크린 점수는 산업내 percentile 의 가중평균(등수)이지 기대수익률이 아닙니다 — "
+            "편입 후보 참고이지 매수 신호가 아닙니다."
+        ),
+        "blank_reason": screen_blank,
+    }
+
+    status = (
+        COMPOSITION_STATUS_PRESENT if (rows or target_rows)
+        else COMPOSITION_STATUS_MISSING
+    )
+    return {
+        "status": status,
+        "execution_authority": COMPOSITION_AUTHORITY,
+        "advisory_note": (
+            "ADVISORY_ONLY — 주문·집행과 무관한 관측입니다. 편입·비중 확정은 분석 화면 편입 폼에서 "
+            "사람이 합니다."
+        ),
+        "basis": "CAPITAL",
+        "basis_note": (
+            "비중 분모 = 현재 자본(현금 포함) — 집중도 카드와 **같은 값**입니다(재계산 0)."
+        ),
+        "equity_krw": concentration.get("equity_krw"),
+        "position_count": len(rows),
+        "method_note": (
+            "기대수익 추정·최적화를 하지 않습니다(평균수익 추정오차가 표본외에서 1/N 을 못 이깁니다 "
+            "— DeMiguel·Garlappi·Uppal 2009). 산출은 제약 관측과 등가중 편차 둘뿐입니다."
+        ),
+        "constraints": constraints,
+        "sectors": sectors,
+        "equal_weight": equal_weight,
+        "screen": screen_block,
+        "blank_reason": (
+            None if status == COMPOSITION_STATUS_PRESENT
+            else "보유도 목표도 없어 구성 조언을 낼 수 없습니다 — 편입 후 산출됩니다."
+        ),
+    }
+
+
 def _bucket_weights(latest: EquityPoint | None, core: _CoreRead) -> dict[str, Any]:
     """자본 버킷별 **실보유** 비중(core · satellite · 현금) + satellite 초과 경고.
 
@@ -2329,6 +2661,12 @@ def _nav_bridge(latest: EquityPoint | None) -> dict[str, Any]:
 
 
 __all__ = [
+    "COMPOSITION_AUTHORITY",
+    "COMPOSITION_NEAR_CAP_FRAC_OF_CAP",
+    "COMPOSITION_SECTOR_CONVENTION_PCT",
+    "COMPOSITION_STATUS_MISSING",
+    "COMPOSITION_STATUS_PRESENT",
+    "COMPOSITION_STATUS_UNAVAILABLE",
     "CORE_RECENT_FILL_LIMIT",
     "CORE_STATUS_MISSING",
     "CORE_STATUS_PRESENT",

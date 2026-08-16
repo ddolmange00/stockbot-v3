@@ -3529,6 +3529,121 @@ function pfConcentrationCard(pf){
   return cardT('','집중도 — 종목별 비중', c.source_as_of||'', body);
 }
 
+// ── d-2. 구성 조언(DK-5 · ADVISORY_ONLY) ─────────────────────────────────────
+// 집중도 카드가 "지금 어떤가"라면 이 카드는 "무엇에 쏠려 있고 같은 예산을 등가중으로 나눴다면
+// 어디가 다른가"다. **주문·요청을 만들지 않는다** — 편입·재목표는 사람이 폼에서 확정한다.
+// 숫자·문구는 전부 서버 산출이고 화면은 임계·기준선을 만들지 않는다(캡·관례선 값도 payload 소유).
+// 게이지·도넛을 쓰지 않는다: 섹터 막대는 자본 대비 비중 그 자체(0~100 축)이고 값은 옆 숫자가 말한다.
+function pfCompRow(r, cap){
+  return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol||'')+'\')">'+
+    '<td class="l"><span class="sym">'+esc(r.name||r.symbol||'')+
+      '<span class="code">'+esc(r.symbol||'')+'</span></span></td>'+
+    '<td class="num">'+fmtPct(r.weight_pct)+'</td>'+
+    '<td class="num">'+pfDriftPp(r.over_cap_pp)+'</td>'+
+    '<td class="l">'+(r.weight_pct>cap? '<span class="chip closed">캡 초과</span>'
+                                      : '<span class="tag">캡 근접</span>')+'</td></tr>';
+}
+function pfCompConstraints(k){
+  if(k.blank_reason) return '<p class="note">제약 관측 — '+esc(k.blank_reason)+'</p>';
+  var over=k.over_cap_rows||[], near=k.near_cap_rows||[];
+  var head='<div class="cellgrid" style="grid-template-columns:repeat(4,1fr);margin-bottom:9px">'+
+    '<div class="c"><div class="k">HHI</div><div class="v">'+fmtRatio(k.hhi,3)+'</div>'+
+      '<div class="foot">투자분 기준</div></div>'+
+    '<div class="c"><div class="k">유효 종목수</div><div class="v">'+fmtRatio(k.effective_positions)+'</div>'+
+      '<div class="foot">1 / HHI</div></div>'+
+    '<div class="c"><div class="k">단일 캡 '+fmtPct(k.single_name_cap_pct,{digits:0})+'</div>'+
+      '<div class="v">'+fmtNum(over.length)+'종목 초과</div>'+
+      '<div class="foot">근접('+fmtPct(k.near_cap_pct,{digits:0})+'~) '+fmtNum(near.length)+'종목</div></div>'+
+    '<div class="c"><div class="k">&gt;'+fmtPct(k.concentrated_name_threshold_pct,{digits:0})+' 합계</div>'+
+      '<div class="v">'+fmtPct(k.concentrated_sum_pct)+
+        (k.concentrated_over_cap?' <span class="chip closed">관례 상한 초과</span>':'')+'</div>'+
+      '<div class="foot">'+fmtNum(k.concentrated_symbol_count)+'종목 · 5/10/40 앵커 '+
+        fmtPct(k.concentrated_total_cap_pct,{digits:0})+'</div></div></div>';
+  var rows=over.concat(near);
+  var table=rows.length
+    ? '<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th>자본 비중</th>'+
+      '<th>캡 대비</th><th class="l">관측</th></tr></thead><tbody>'+
+      rows.map(function(r){ return pfCompRow(r, k.single_name_cap_pct); }).join('')+
+      '</tbody></table></div>'
+    : '<p class="note">단일 캡 '+fmtPct(k.single_name_cap_pct,{digits:0})+
+      ' 초과·근접 종목이 없습니다.</p>';
+  // 계약 문구는 payload 소유 — 실보유가 강제 대상이 아니라는 사실을 표 바로 아래에서 말한다.
+  return head+table+'<p class="note">'+esc(k.contract_note||'')+'</p>';
+}
+function pfCompSectors(s){
+  if(!(s.rows||[]).length) return '<p class="note">섹터 노출 — '+esc(s.blank_reason||'산출 불가.')+'</p>';
+  // 막대는 **자본 대비 비중 그 자체**(0~100 축)다 — 최대값 정규화를 쓰면 20% 섹터가 꽉 찬 막대로
+  // 보여 "다 찼다"는 없는 사실이 생긴다. 짧은 막대는 실제로 작은 노출이라는 뜻이다.
+  var body='<div class="tbl-wrap"><table><thead><tr><th class="l">섹터</th><th>자본 비중</th>'+
+    '<th class="l">자본 대비</th><th>종목수</th></tr></thead><tbody>'+
+    s.rows.map(function(r){
+      return '<tr><td class="l">'+esc(r.sector||'')+'</td>'+
+        '<td class="num">'+fmtPct(r.weight_pct)+'</td>'+
+        '<td class="l">'+csBar(r.weight_pct, 'var(--accent)')+'</td>'+
+        '<td class="num">'+fmtNum(r.symbol_count)+'</td></tr>';
+    }).join('')+'</tbody></table></div>';
+  if(s.unknown_note) body+='<p class="note">'+esc(s.unknown_note)+'</p>';
+  // 잘린 행은 잘렸다고 말한다 — 상한만 그리고 침묵하면 화면이 "섹터가 이게 다"라고 거짓말한다.
+  if((s.sector_count||0)>s.rows.length){
+    body+='<p class="note">섹터 '+fmtNum(s.sector_count)+'개 중 상위 '+fmtNum(s.rows.length)+
+      '개만 표시했다(나머지는 비중이 더 작다).</p>';
+  }
+  body+='<p class="note">막대 = 자본 대비 비중(전체 100% 축)이고 값은 옆 숫자다. '+
+    esc(s.convention_note||'')+'</p>';
+  return body;
+}
+function pfCompEqualWeight(e){
+  if(e.mode!=='VS_TARGETS'){
+    return '<p class="note">등가중 참고선 '+fmtWeightPct(e.equal_weight_frac)+' — '+
+      esc(e.note||'')+(e.blank_reason? ' '+esc(e.blank_reason):'')+'</p>';
+  }
+  var rows=e.rows||[];
+  var body='<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th>현 목표</th>'+
+    '<th>등가중</th><th>편차</th></tr></thead><tbody>'+
+    rows.map(function(r){
+      return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol||'')+'\')">'+
+        '<td class="l"><span class="sym">'+esc(r.name||r.symbol||'')+
+          '<span class="code">'+esc(r.symbol||'')+'</span></span></td>'+
+        '<td class="num">'+fmtWeightPct(r.target_weight_frac)+'</td>'+
+        '<td class="num">'+fmtWeightPct(r.equal_weight_frac)+'</td>'+
+        '<td class="num">'+pfDriftPp(r.deviation_pp)+'</td></tr>';
+    }).join('')+'</tbody></table></div>';
+  if((e.target_count||0)>rows.length){
+    body+='<p class="note">목표 '+fmtNum(e.target_count)+'종목 중 편차 상위 '+fmtNum(rows.length)+
+      '개만 표시했다.</p>';
+  }
+  return body+'<p class="note">'+esc(e.note||'')+'</p>';
+}
+function pfCompScreen(sc){
+  if(!(sc.rows||[]).length){
+    return '<p class="note">편입 후보(스크린 상위) — '+esc(sc.blank_reason||'산출 불가.')+'</p>';
+  }
+  return '<p class="note">편입 후보 — '+esc(sc.trading_date||'')+' 스크린 상위 중 미보유·미목표: '+
+    sc.rows.map(function(r){
+      // .clickable 은 tbody tr 에만 걸리는 규칙이라(CSS §274) 칩에는 커서를 직접 준다.
+      return '<span class="tag" style="cursor:pointer" onclick="openAnalysis(\''+esc(r.symbol||'')+'\')">'+
+        fmtNum(r.rank)+'위 '+esc(r.symbol||'')+' ('+fmtScore(r.score)+')</span>';
+    }).join(' ')+'</p><p class="note">'+esc(sc.note||'')+'</p>';
+}
+function pfCompositionCard(pf){
+  var a=(pf&&pf.composition_advice)||{};
+  // 권한 라벨은 payload 가 소유한다(화면이 자기 말로 "조언 전용"이라 쓰면 규약이 바뀔 때 옛말을 한다).
+  // cardT 는 제목을 esc 하므로 배지는 본문 첫 줄에 둔다.
+  var badge='<div style="margin-bottom:6px"><span class="tag">'+
+    esc(a.execution_authority||'ADVISORY_ONLY')+'</span></div>';
+  if(a.status!=='PRESENT'){
+    return cardT('','구성 조언 — 제약 관측·등가중', '',
+      badge+blankBlock({blank_reason:a.blank_reason, health:a.status},'구성 조언 없음'));
+  }
+  var body=badge+'<p class="note" style="color:var(--warn)">'+esc(a.advisory_note||'')+'</p>'+
+    pfCompConstraints(a.constraints||{})+
+    '<div style="margin-top:9px">'+pfCompSectors(a.sectors||{})+'</div>'+
+    '<div style="margin-top:9px">'+pfCompEqualWeight(a.equal_weight||{})+'</div>'+
+    pfCompScreen(a.screen||{})+
+    '<p class="note">'+esc(a.basis_note||'')+' '+esc(a.method_note||'')+'</p>';
+  return cardT('','구성 조언 — 제약 관측·등가중', '', body);
+}
+
 // ── e. 성과(청산 기준 — /api/shadow_perf) ────────────────────────────────────
 // 같은 화면에 "실현 누적"이 두 소스로 뜬다: NAV·자본곡선 = ShadowBook 영속 스칼라, 이 카드 = 청산
 // 저널(trade_events) 집계. 둘이 어긋나면 어느 한쪽으로 위장하지 않고 차이를 그대로 표기한다.
@@ -3798,6 +3913,7 @@ function renderPortfolio(s){
       pfPerfCards(_PERF, pf)+
       pfMonthlyCard(_PERF)+
       '<div class="pf-row">'+pfConcentrationCard(pf)+pfSymbolCard(_PERF)+'</div>'+
+      pfCompositionCard(pf)+
       pfCohortCard(_COH)+
       csCard(_CS)+
     '</div>'+

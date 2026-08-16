@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -28,6 +29,11 @@ from trade.application.llm_prompt_budget import (
     require_complete_prompt_evaluation,
 )
 from trade.observe.market_context.interpretation_brief import _DEFAULT_MODEL, _OLLAMA_URL
+from trade.shared.contracts.portfolio_ledger import (
+    CONCENTRATED_NAME_FRAC,
+    CONCENTRATED_TOTAL_CAP_FRAC,
+    SINGLE_NAME_ENTRY_CAP_FRAC,
+)
 from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
 from trade.shared.paths import desk_trader_advice_path, premarket_trader_plan_path
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
@@ -251,6 +257,230 @@ def _section_inventory(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+# ── 포트폴리오 집중도 사실(DK-5 슬라이스 1) ─────────────────────────────────────────────
+# 시스템 프롬프트는 "현재 보유와 집중도를 함께 비교하라"고 지시하는데 사실 시트는 보유 **행**만
+# 줬다 — 지시가 요구하는 입력이 없으면 모델은 행 8개를 눈대중해 비중을 지어내거나 그 축을 통째로
+# 버린다. 아래 순수 함수가 그 계산을 서버에서 확정해 넣는다(모델은 읽기만 한다).
+_CONCENTRATION_SECTOR_ROWS = 6      # 섹터 행 상한(프롬프트 예산 — 총계·미상 수는 항상 동반)
+_CONCENTRATION_CAP_ROWS = 5         # 캡 관측 종목 행 상한
+
+
+def _finite(value: Any) -> float | None:
+    """유한 float 이면 그 값, 아니면 None(bool·비수치·NaN/inf 는 값이 아니다)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
+
+
+def _position_row_value(row: Mapping[str, Any]) -> float | None:
+    """보유 1행 → 평가금액. 수량·가격을 못 읽으면 None(0 으로 강등하지 않는다).
+
+    단가 사다리는 대시보드 판독기(:func:`dashboard.portfolio_reader._row_market_value`)·
+    equity_curve producer 와 **같은 규약**이다: ``current_price``(마크) → ``actual_avg_entry`` →
+    ``entry_price``(취득가). 다른 사다리를 쓰면 같은 보유가 화면과 LLM 에서 다른 크기로 보인다.
+    """
+    qty = row.get("qty_open")
+    if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:
+        return None
+    mark = _finite(row.get("current_price"))
+    if mark is not None and mark > 0.0:
+        price = mark
+    else:
+        cost = _finite(row.get("actual_avg_entry"))
+        if cost is None or cost <= 0.0:
+            cost = _finite(row.get("entry_price"))
+        price = cost if (cost is not None and cost > 0.0) else None
+    return None if price is None else round(price * qty, 2)
+
+
+def _sector_by_symbol(snapshot: Mapping[str, Any]) -> dict[str, str]:
+    """종목 → 섹터 색인. 소스는 표면 스냅샷 하나이고 **추정하지 않는다**(없으면 그냥 없다).
+
+    두 자리에서 읽는다(둘 다 같은 상류 = 분석 identity — ``surface_export`` 는 수동 lane 행에
+    identity.sector 를 그대로 복사한다): ①보유 행 자체의 ``sector`` ②``company_analysis`` 항목의
+    ``quick.identity.sector``. 쌍둥이 구현이 대시보드
+    (:func:`dashboard.portfolio_reader._sector_by_symbol`)에 있고 두 산출이 같아야 한다 —
+    ``tests/unit/test_dashboard_routes.py`` 가 같은 스냅샷으로 두 결과를 대조해 잠근다.
+    """
+    index: dict[str, str] = {}
+
+    def _put(symbol: Any, sector: Any) -> None:
+        if not isinstance(symbol, str) or not symbol.strip():
+            return
+        if not isinstance(sector, str) or not sector.strip():
+            return
+        index.setdefault(symbol.strip(), sector.strip()[:40])
+
+    section = snapshot.get("positions")
+    section = section if isinstance(section, Mapping) else {}
+    for row in _rows(section, "rows"):
+        _put(row.get("symbol"), row.get("sector"))
+    lanes = section.get("lanes")
+    if isinstance(lanes, Mapping):
+        for lane in lanes.values():
+            for row in _rows(lane, "items"):
+                _put(row.get("symbol"), row.get("sector"))
+    analysis = snapshot.get("company_analysis")
+    for item in _rows(analysis if isinstance(analysis, Mapping) else {}, "items"):
+        quick = item.get("quick") if isinstance(item.get("quick"), Mapping) else {}
+        identity = quick.get("identity") if isinstance(quick.get("identity"), Mapping) else {}
+        _put(item.get("symbol"), identity.get("sector"))
+    return index
+
+
+def build_portfolio_concentration(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """보유 행 → 집중도·섹터 노출 사실 블록(순수 함수 · 프롬프트 예산 안에서 bounded).
+
+    **분모는 투자분(보유 평가액 합계)뿐이다.** 표면 스냅샷에는 현재 자본(NAV)이 없으므로
+    (``performance`` 는 peak 만 들고 있다) 자본 기준 비중은 여기서 낼 수 없다. 현금 ≥ 0 이므로
+    투자분 비중은 자본 기준 비중의 **상한**이다 — 그래서 계약 캡(단일 10% · UCITS 5/10/40)과의
+    비교는 "위반"이 아니라 **상한 관측**으로만 싣는다: 여기서 안 걸리면 자본 기준으로도 안 걸리고,
+    여기서 걸려도 자본 기준 위반은 증명되지 않는다. 이 비대칭을 라벨로 명시해 모델이 관측을
+    판정으로 승격하지 못하게 한다.
+
+    임계는 계약 상수를 그대로 인용한다(:mod:`trade.shared.contracts.portfolio_ledger`) — 조언 층이
+    자기 임계를 들면 같은 집중이 화면과 LLM 에서 다르게 판정된다.
+
+    범위: ``positions.rows`` = 봇 shadow 보유다. 수동 외부(토스) lane 은 별도 원장이라 합산하지
+    않고 **건수만** 실어 빠졌다는 사실을 보이게 한다(조용한 누락 금지).
+    """
+    section = snapshot.get("positions")
+    section = section if isinstance(section, Mapping) else {}
+    rows = _rows(section, "rows")
+    lanes = section.get("lanes") if isinstance(section.get("lanes"), Mapping) else {}
+    manual = lanes.get("MANUAL_EXTERNAL") if isinstance(lanes, Mapping) else None
+    cap_pct = round(SINGLE_NAME_ENTRY_CAP_FRAC * 100.0, 4)
+    block: dict[str, Any] = {
+        "basis": "INVESTED_ONLY",
+        "basis_note": (
+            "분모 = 보유 평가액 합계(현금 제외). 스냅샷에 현재 자본(NAV)이 없어 자본 기준 비중은 "
+            "산출 불가이며, 아래 값은 자본 기준 비중의 상한이다."
+        ),
+        "scope": "BOT_SHADOW_POSITIONS",
+        "position_count": len(rows),
+        "valued_count": 0,
+        "unvalued_count": 0,
+        "market_value_total_krw": None,
+        "top1_invested_pct": None,
+        "top3_invested_pct": None,
+        "hhi": None,
+        "effective_positions": None,
+        "single_name_cap_pct": cap_pct,
+        "cap_observation": [],
+        "cap_observation_count": 0,     # 행은 상한까지만 싣되 **건수는 전량**(잘린 사실 은폐 금지)
+        "cap_note": (
+            f"단일 {cap_pct:g}%·UCITS 5/10/40 은 목표 원장 계약이 목표비중(자본 기준)에 강제하는 "
+            "값이다. 아래는 실보유의 투자분 기준 상한 관측이라 위반으로 단정하지 마라."
+        ),
+        "concentrated_name_threshold_pct": round(CONCENTRATED_NAME_FRAC * 100.0, 4),
+        "concentrated_total_cap_pct": round(CONCENTRATED_TOTAL_CAP_FRAC * 100.0, 4),
+        "concentrated_sum_invested_pct": None,
+        "concentrated_symbol_count": 0,
+        "sectors": [],
+        "sector_count": 0,              # 행 상한과 무관한 전체 섹터 수
+        "sector_known_symbol_count": 0,
+        "sector_unknown_symbol_count": 0,
+        "manual_external_position_count": (
+            len(_rows(manual, "items")) if isinstance(manual, Mapping) else None
+        ),
+        "blank_reason": None,
+    }
+    if block["manual_external_position_count"]:
+        # 0 건이면 문장을 싣지 않는다(프롬프트 예산 — 없는 사실에 바이트를 쓰지 않는다).
+        block["manual_external_note"] = (
+            "수동 외부(토스) 보유는 별도 원장이라 위 합계에 포함되지 않는다."
+        )
+    if not rows:
+        block["blank_reason"] = (
+            section.get("blank_reason")
+            if isinstance(section.get("blank_reason"), str) and section.get("blank_reason")
+            else "보유 0건 — 집중도 관측 대상이 없습니다."
+        )
+        return block
+
+    values: dict[str, float] = {}
+    unvalued = 0
+    for row in rows:
+        symbol = str(row.get("symbol") or "").strip()
+        value = _position_row_value(row) if symbol else None
+        if value is None:
+            unvalued += 1
+            continue
+        values[symbol] = values.get(symbol, 0.0) + value
+    block["valued_count"] = len(values)
+    block["unvalued_count"] = unvalued
+    total = round(math.fsum(values.values()), 2)
+    if not values or total <= 0.0:
+        block["blank_reason"] = (
+            f"보유 {len(rows)}건의 수량·가격을 읽을 수 없어 비중을 낼 수 없습니다"
+            "(0% 표로 강등하지 않습니다)."
+        )
+        return block
+
+    weights = sorted(
+        ((symbol, value / total) for symbol, value in values.items()),
+        key=lambda item: item[1], reverse=True,
+    )
+    hhi = math.fsum(weight * weight for _symbol, weight in weights)
+    block.update({
+        "market_value_total_krw": total,
+        "top1_invested_pct": round(weights[0][1] * 100.0, 2),
+        "top3_invested_pct": round(
+            math.fsum(weight for _symbol, weight in weights[:3]) * 100.0, 2
+        ),
+        "hhi": round(hhi, 6),
+        "effective_positions": round(1.0 / hhi, 2) if hhi > 0.0 else None,
+        "cap_observation": [
+            {"symbol": symbol, "invested_pct": round(weight * 100.0, 2)}
+            for symbol, weight in weights
+            if weight >= SINGLE_NAME_ENTRY_CAP_FRAC
+        ][:_CONCENTRATION_CAP_ROWS],
+        "cap_observation_count": sum(
+            1 for _symbol, weight in weights if weight >= SINGLE_NAME_ENTRY_CAP_FRAC
+        ),
+        "concentrated_sum_invested_pct": round(math.fsum(
+            weight for _symbol, weight in weights if weight > CONCENTRATED_NAME_FRAC
+        ) * 100.0, 2),
+        "concentrated_symbol_count": sum(
+            1 for _symbol, weight in weights if weight > CONCENTRATED_NAME_FRAC
+        ),
+    })
+
+    sector_index = _sector_by_symbol(snapshot)
+    by_sector: dict[str, list[float]] = {}
+    unknown = 0
+    for symbol, weight in weights:
+        sector = sector_index.get(symbol)
+        if sector is None:
+            unknown += 1
+            continue
+        by_sector.setdefault(sector, []).append(weight)
+    sector_rows = sorted(
+        (
+            {
+                "sector": sector,
+                "invested_pct": round(math.fsum(items) * 100.0, 2),
+                "symbol_count": len(items),
+            }
+            for sector, items in by_sector.items()
+        ),
+        key=lambda row: row["invested_pct"], reverse=True,
+    )
+    block.update({
+        "sectors": sector_rows[:_CONCENTRATION_SECTOR_ROWS],
+        "sector_count": len(sector_rows),
+        "sector_known_symbol_count": len(weights) - unknown,
+        "sector_unknown_symbol_count": unknown,
+    })
+    if unknown:
+        block["sector_blank_reason"] = (
+            f"섹터 미상 {unknown}종목 — 해당 종목의 CompanyAnalysis identity 가 스냅샷에 없습니다"
+            "(섹터를 추정하지 않습니다)."
+        )
+    return block
+
+
 def _supported_scenario_rows(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
     scenarios: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -329,6 +559,9 @@ def _build_trader_fact_sheet(
                 snapshot.get("positions"), max_depth=5, max_rows=8, max_fields=14,
                 string_limit=300,
             ),
+            # 보유 **행**만으로는 "집중도를 비교하라"는 지시를 이행할 수 없다(모델이 눈대중 합산을
+            # 하거나 그 축을 버린다) — 서버가 확정한 비중·HHI·섹터 노출을 함께 준다.
+            "concentration": build_portfolio_concentration(snapshot),
         },
         "operational_context": {
             key: _compact(
@@ -394,7 +627,9 @@ scenario_id/symbol/strategy_id/playbook 조합을 그대로 인용하라. 새 �
 단독 사용하지 마라. horizon_decision_scores는 단타·스윙·중장기 독립 연구 점수이며 합산·평균하거나
 INSUFFICIENT_DATA를 중립 점수로 바꾸지 마라. strategy_research_capabilities가
 PARTIAL/UNSUPPORTED인 축은 존재하는 하위 사실만
-논평하고 결손을 추정으로 채우지 마라. filing_intelligence의 공시를 근거로 쓰면 rationale에
+논평하고 결손을 추정으로 채우지 마라. portfolio.concentration은 투자분(현금 제외) 기준이라 자본 기준
+비중의 상한이다 — 캡 초과를 위반으로 단정하지 말고 관측으로만 인용하고, 목표비중·수량·금액 배분을
+제시하지 마라(포트폴리오 구성 확정은 사람이 폼에서 한다). filing_intelligence의 공시를 근거로 쓰면 rationale에
 [finding_id]를 명시하라. METADATA 근거는 Item/공시의 존재만 증명하고, BODY/STRUCTURED 근거만
 그 finding text의 내용을 증명한다. FETCH_FAILED/NOT_REQUESTED는 본문을 읽은 것으로 간주하지 마라.
 출력은 한국어 JSON 객체 하나다:
@@ -407,7 +642,10 @@ PARTIAL/UNSUPPORTED인 축은 존재하는 하위 사실만
 # ``format`` is now a per-batch JSON Schema instead of ``"json"``, and the transport orders the
 # fact sheet by decision relevance.  The approval manifest freezes this revision, so a request
 # contract change has to be visible in the lineage rather than hidden behind an unchanged hash.
-PROMPT_REVISION = "desk_trader_advisor.v3." + hashlib.sha1(
+# v3 -> v4 (DK-5): the fact sheet now carries ``portfolio.concentration`` (server-computed weights,
+# HHI, contract-cap observations, sector exposure) and the prompt states its invested-only basis.
+# The input contract changed, so the lineage moves even though the batching/schema did not.
+PROMPT_REVISION = "desk_trader_advisor.v4." + hashlib.sha1(
     SYSTEM_PROMPT.encode("utf-8")
 ).hexdigest()[:8]
 
@@ -859,6 +1097,7 @@ def generate_premarket_trader_plan(
 
 __all__ = [
     "PROMPT_REVISION", "SYSTEM_PROMPT", "TraderAdviceUnavailable", "TraderFactSheet",
+    "build_portfolio_concentration",
     "build_premarket_trader_plan", "build_trader_fact_sheet", "build_trader_fact_sheets",
     "generate_premarket_trader_plan",
     "generate_trader_advice", "output_schema_for", "prompt_ordered_facts", "resolve_model",

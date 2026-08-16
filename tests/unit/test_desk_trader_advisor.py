@@ -401,7 +401,157 @@ def test_prompt_orders_decision_coordinates_first_without_moving_the_fingerprint
 
 
 def test_prompt_revision_declares_the_schema_bound_request_contract() -> None:
-    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v3.")
+    # v4 = 사실 시트 입력 계약 변경(portfolio.concentration 신설). 승인 manifest 가 이 revision 을
+    # 동결하므로 입력이 바뀌면 계보가 움직여야 한다(같은 해시 뒤에 숨지 않는다).
+    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v4.")
+
+
+# ── DK-5: 집중도·섹터 사실 공급(프롬프트 지시-입력 불일치 수리) ─────────────────────────
+def _held(symbol: str, *, qty: int, entry: float, current: float | None) -> dict:
+    """표면 스냅샷 positions.rows 1행(생산자 ``_position_view_dict`` 의 소비 필드만)."""
+    return {
+        "trade_id": f"counterfactual-{symbol}", "symbol": symbol,
+        "entry_price": entry, "actual_avg_entry": entry, "current_price": current,
+        "qty_open": qty, "qty_initial": qty, "strategy_id": "S04_swing_breakout",
+        "ownership": "BOT_SHADOW", "execution_authority": "SHADOW_ONLY",
+    }
+
+
+def test_concentration_is_invested_basis_with_hhi_and_cap_observation() -> None:
+    block = desk_trader_advisor.build_portfolio_concentration({
+        "positions": {"rows": [
+            _held("005930", qty=10, entry=100_000.0, current=110_000.0),   # 110만
+            _held("000660", qty=5, entry=50_000.0, current=60_000.0),      # 30만
+        ]},
+    })
+
+    assert block["basis"] == "INVESTED_ONLY" and "상한" in block["basis_note"]
+    assert block["market_value_total_krw"] == 1_400_000.0
+    assert block["position_count"] == 2 and block["valued_count"] == 2
+    assert block["top1_invested_pct"] == pytest.approx(78.57, abs=0.01)
+    assert block["top3_invested_pct"] == 100.0
+    assert block["hhi"] == pytest.approx(0.6633, abs=1e-3)
+    assert block["effective_positions"] == pytest.approx(1.51, abs=0.01)
+    # 임계는 계약 상수 그대로(조언 층이 자기 임계를 만들지 않는다).
+    assert block["single_name_cap_pct"] == 10.0
+    assert block["concentrated_name_threshold_pct"] == 5.0
+    assert block["concentrated_total_cap_pct"] == 40.0
+    assert [row["symbol"] for row in block["cap_observation"]] == ["005930", "000660"]
+    assert block["cap_observation_count"] == 2
+    assert block["concentrated_symbol_count"] == 2
+    assert block["concentrated_sum_invested_pct"] == 100.0
+    # 관측을 위반으로 승격하지 못하게 하는 라벨이 블록 안에 있어야 한다.
+    assert "단정하지 마라" in block["cap_note"]
+
+
+def test_concentration_of_a_single_holding_is_hhi_one() -> None:
+    block = desk_trader_advisor.build_portfolio_concentration({
+        "positions": {"rows": [_held("005930", qty=10, entry=100_000.0, current=110_000.0)]},
+    })
+
+    assert block["hhi"] == 1.0 and block["effective_positions"] == 1.0
+    assert block["top1_invested_pct"] == 100.0
+
+
+def test_concentration_states_the_reason_instead_of_a_zero_table() -> None:
+    empty = desk_trader_advisor.build_portfolio_concentration({
+        "positions": {"rows": [], "blank_reason": "반사실(shadow) 보유 0건(정상 — 진입 전/청산 완료)."},
+    })
+    assert empty["blank_reason"] == "반사실(shadow) 보유 0건(정상 — 진입 전/청산 완료)."
+    assert empty["hhi"] is None and empty["market_value_total_krw"] is None
+
+    missing = desk_trader_advisor.build_portfolio_concentration({})
+    assert missing["blank_reason"] and missing["position_count"] == 0
+
+    # 수량·가격을 못 읽는 행은 0 으로 강등하지 않고 사유를 낸다.
+    unreadable = desk_trader_advisor.build_portfolio_concentration({
+        "positions": {"rows": [
+            {"symbol": "005930", "qty_open": None, "entry_price": None, "current_price": None},
+        ]},
+    })
+    assert unreadable["unvalued_count"] == 1 and unreadable["valued_count"] == 0
+    assert unreadable["hhi"] is None and "읽을 수 없어" in unreadable["blank_reason"]
+
+    # 음수·NaN 수량은 값이 아니다(방어 — 비중이 음수가 되지 않는다).
+    negative = desk_trader_advisor.build_portfolio_concentration({
+        "positions": {"rows": [
+            _held("005930", qty=-3, entry=100_000.0, current=110_000.0),
+            _held("000660", qty=5, entry=50_000.0, current=60_000.0),
+        ]},
+    })
+    assert negative["unvalued_count"] == 1 and negative["top1_invested_pct"] == 100.0
+
+
+def test_bounded_rows_still_report_the_full_counts() -> None:
+    """행은 프롬프트 예산까지만 싣되 **건수는 전량**이다(잘린 사실을 숨기지 않는다)."""
+    block = desk_trader_advisor.build_portfolio_concentration({
+        "positions": {"rows": [
+            _held(f"00{index}", qty=1, entry=100_000.0, current=100_000.0)
+            for index in range(8)
+        ]},
+        "company_analysis": {"items": [
+            {"symbol": f"00{index}", "quick": {"identity": {"sector": f"섹터{index}"}}}
+            for index in range(8)
+        ]},
+    })
+
+    # 8종목 등가중 = 각 12.5% → 전원이 캡·5% 초과. 행은 상한, 건수는 8.
+    assert len(block["cap_observation"]) == 5 and block["cap_observation_count"] == 8
+    assert len(block["sectors"]) == 6 and block["sector_count"] == 8
+    assert block["sector_known_symbol_count"] == 8
+    assert block["concentrated_symbol_count"] == 8
+    payload = json.dumps(block, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(payload) <= 2_000, len(payload)
+
+
+def test_sector_exposure_never_guesses_and_counts_the_unknown() -> None:
+    block = desk_trader_advisor.build_portfolio_concentration({
+        "positions": {
+            "rows": [
+                _held("005930", qty=10, entry=100_000.0, current=110_000.0),
+                _held("000660", qty=5, entry=50_000.0, current=60_000.0),
+            ],
+            "lanes": {"MANUAL_EXTERNAL": {"items": [{"symbol": "035720", "sector": "서비스업"}]}},
+        },
+        "company_analysis": {"items": [
+            {"symbol": "005930", "quick": {"identity": {"sector": "전기전자"}}},
+        ]},
+    })
+
+    assert block["sectors"] == [
+        {"sector": "전기전자", "invested_pct": pytest.approx(78.57, abs=0.01), "symbol_count": 1},
+    ]
+    assert block["sector_known_symbol_count"] == 1
+    assert block["sector_unknown_symbol_count"] == 1
+    assert "추정하지 않습니다" in block["sector_blank_reason"]
+    # 수동 외부 보유는 합계에 섞지 않되 빠졌다는 사실을 숨기지 않는다.
+    assert block["manual_external_position_count"] == 1
+    assert "포함되지 않는다" in block["manual_external_note"]
+
+
+def test_fact_sheet_carries_the_concentration_the_prompt_asks_for() -> None:
+    """프롬프트가 "보유와 집중도를 비교하라"고 지시하면 그 입력이 실제로 실려야 한다(§3-O 배선)."""
+    snapshot = _snapshot(_scenario())
+    snapshot["positions"] = {
+        "rows": [
+            _held("005930", qty=10, entry=100_000.0, current=110_000.0),
+            _held("000660", qty=5, entry=50_000.0, current=60_000.0),
+        ],
+        "book_source": "shadow_book", "blank_reason": None, "error": None,
+    }
+    sheet = build_trader_fact_sheet(snapshot)
+    block = sheet.facts["portfolio"]["concentration"]
+
+    assert block == desk_trader_advisor.build_portfolio_concentration(snapshot)
+    assert block["hhi"] is not None
+    # 시스템 프롬프트가 이 블록의 기준(투자분 상한)을 명시해야 모델이 위반으로 오독하지 않는다.
+    assert "portfolio.concentration" in desk_trader_advisor.SYSTEM_PROMPT
+    assert "상한" in desk_trader_advisor.SYSTEM_PROMPT
+    # 프롬프트 예산: 블록은 bounded 여야 한다(사실 시트 48KB 한도의 극히 일부).
+    payload = json.dumps(block, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(payload) <= 2_000, len(payload)
+    # 48KB fail-closed 경로는 그대로다(블록이 예산 검사를 우회하지 않는다).
+    assert desk_trader_advisor._MAX_FACT_SHEET_BYTES == 48_000
 
 
 def test_dashboard_route_is_explicit_post_and_passes_current_surface(tmp_path) -> None:

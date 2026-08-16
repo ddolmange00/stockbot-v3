@@ -1399,6 +1399,239 @@ class TestPortfolioDriftAndReconcile:
         assert {path: path.read_bytes() for path in before} == before
 
 
+class TestPortfolioCompositionAdvice:
+    """DK-5: 구성 조언(제약 관측 + 등가중 편차) — ADVISORY_ONLY · 주문·요청 0.
+
+    입력은 이미 해소된 블록(집중도·목표)과 표면 스냅샷·스크린 스냅샷뿐이다. 이 카드가 새 원장을
+    읽거나 사이징·주문 경로를 건드리면 안 된다.
+    """
+
+    @pytest.fixture
+    def curve_path(self, tmp_path):
+        return tmp_path / "learning" / "equity_curve" / "counterfactual.json"
+
+    def _client(self, dirs, snapshot_path, curve_path):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir,
+            surface_snapshot_path=snapshot_path, equity_curve_path=curve_path,
+            observe_dir=Path(curve_path).parents[2] / "observe",
+        ))
+
+    def _partition(self, dirs) -> Path:
+        _state_dir, log_dir = dirs
+        part = Path(log_dir) / "counterfactual"
+        part.mkdir(parents=True, exist_ok=True)
+        return part
+
+    def _body(self, dirs, snapshot_path, curve_path):
+        return self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+    def _with_holdings(self, snapshot_path, *rows, analyses=()):
+        doc = _surface_doc()
+        doc["positions"] = {
+            "rows": list(rows), "book_source": "shadow_book",
+            "blank_reason": None, "error": None,
+        }
+        if analyses:
+            doc["company_analysis"] = {"status": "VALID", "items": [
+                {"symbol": symbol, "quick": {"identity": {"sector": sector}}}
+                for symbol, sector in analyses
+            ]}
+        write_json(snapshot_path, doc)
+        return doc
+
+    # ------------------------------------------------------------------ 결손 정직
+    def test_no_holdings_and_no_targets_says_why_instead_of_an_empty_card(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+
+        advice = self._body(dirs, snapshot_path, curve_path)["composition_advice"]
+
+        assert advice["status"] == "MISSING" and advice["blank_reason"]
+        assert advice["execution_authority"] == "ADVISORY_ONLY"
+
+    def test_targets_without_holdings_still_compare_against_equal_weight(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """보유 전이라도 목표가 있으면 등가중 편차는 정의된다(빈 카드로 접지 않는다)."""
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(
+            self._partition(dirs) / "portfolio_targets.json",
+            _targets_doc(("005930", 0.10), ("000660", 0.02)),
+        )
+
+        advice = self._body(dirs, snapshot_path, curve_path)["composition_advice"]
+        equal = advice["equal_weight"]
+
+        assert advice["status"] == "PRESENT"
+        # 예산 12% 를 2종목에 등가중 = 6% → 편차 +4%p / -4%p.
+        assert equal["mode"] == "VS_TARGETS" and equal["target_count"] == 2
+        assert equal["equal_weight_frac"] == pytest.approx(0.06)
+        assert equal["target_budget_frac"] == pytest.approx(0.12)
+        deviations = {row["symbol"]: row["deviation_pp"] for row in equal["rows"]}
+        assert deviations["005930"] == pytest.approx(4.0)
+        assert deviations["000660"] == pytest.approx(-4.0)
+        assert equal["max_abs_deviation_pp"] == pytest.approx(4.0)
+        # 보유가 없으면 제약 관측은 사유를 낸다(0% 표를 그리지 않는다).
+        assert advice["constraints"]["blank_reason"]
+
+    def test_without_targets_the_equal_weight_line_is_the_admission_default(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+
+        from trade.shared.contracts.portfolio_ledger import DEFAULT_CORE_TARGET_WEIGHT_FRAC
+
+        equal = self._body(dirs, snapshot_path, curve_path)["composition_advice"]["equal_weight"]
+
+        assert equal["mode"] == "REFERENCE_LINE" and equal["rows"] == []
+        assert equal["equal_weight_frac"] == DEFAULT_CORE_TARGET_WEIGHT_FRAC
+        assert equal["blank_reason"]
+
+    # ------------------------------------------------------------------ 제약 관측
+    def test_constraints_observe_the_contract_caps_on_capital_weights(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """자본 1,000만 · 005930 110만(11% — 캡 초과) · 000660 85만(8.5% — 근접)."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            _position_row("000660", qty=10, entry=85_000.0, current=85_000.0),
+        )
+
+        advice = self._body(dirs, snapshot_path, curve_path)["composition_advice"]
+        k = advice["constraints"]
+
+        assert advice["status"] == "PRESENT" and advice["basis"] == "CAPITAL"
+        assert k["single_name_cap_pct"] == 10.0 and k["near_cap_pct"] == 8.0
+        assert [row["symbol"] for row in k["over_cap_rows"]] == ["005930"]
+        assert k["over_cap_rows"][0]["over_cap_pp"] == pytest.approx(1.0)
+        assert [row["symbol"] for row in k["near_cap_rows"]] == ["000660"]
+        # UCITS 5/10/40 관측: 5% 초과 종목 합 19.5% ≤ 40%.
+        assert k["concentrated_symbol_count"] == 2
+        assert k["concentrated_sum_pct"] == pytest.approx(19.5)
+        assert k["concentrated_over_cap"] is False
+        assert k["concentrated_total_cap_pct"] == 40.0
+        # 실보유는 계약의 강제 대상이 아니라는 사실을 카드가 말해야 한다(관측→판정 승격 금지).
+        assert "관측" in k["contract_note"]
+        # 집중도 카드와 **같은 값**을 쓴다(재계산 0 · 같은 화면 두 분모 금지).
+        body = self._body(dirs, snapshot_path, curve_path)
+        assert k["hhi"] == body["concentration"]["hhi"]
+        assert k["effective_positions"] == body["concentration"]["effective_positions"]
+        assert advice["equity_krw"] == body["concentration"]["equity_krw"]
+
+    def test_sector_exposure_is_a_convention_line_not_a_threshold(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            _position_row("000660", qty=10, entry=85_000.0, current=85_000.0),
+            analyses=(("005930", "전기전자"),),
+        )
+
+        sectors = self._body(dirs, snapshot_path, curve_path)["composition_advice"]["sectors"]
+
+        assert sectors["rows"] == [
+            {"sector": "전기전자", "weight_pct": pytest.approx(11.0), "symbol_count": 1},
+        ]
+        assert sectors["sector_count"] == 1        # 행 상한과 무관한 전체 수(잘린 사실 은폐 금지)
+        assert sectors["unknown_symbol_count"] == 1
+        assert sectors["unknown_weight_pct"] == pytest.approx(8.5)
+        assert sectors["convention_low_pct"] == 20.0 and sectors["convention_high_pct"] == 25.0
+        assert "관례" in sectors["convention_note"] and "근거가 아닙니다" in sectors["convention_note"]
+        assert sectors["unknown_note"] and "추정" not in sectors["rows"][0]["sector"]
+
+    def test_missing_analysis_leaves_the_sector_axis_blank_with_a_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+
+        sectors = self._body(dirs, snapshot_path, curve_path)["composition_advice"]["sectors"]
+
+        assert sectors["rows"] == [] and sectors["unknown_symbol_count"] == 1
+        assert "추정하지 않습니다" in sectors["blank_reason"]
+
+    def test_screen_candidates_state_the_backfill_reason_when_absent(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+
+        screen = self._body(dirs, snapshot_path, curve_path)["composition_advice"]["screen"]
+
+        assert screen["rows"] == [] and screen["status"] == "UNAVAILABLE"
+        assert screen["blank_reason"] and "스크린" in screen["blank_reason"]
+
+    # ------------------------------------------------------------------ 경계
+    def test_the_card_creates_no_order_or_admission_request(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """조언은 파일을 만들지 않는다 — 편입 job 큐·원장이 그대로여야 한다."""
+        state_dir, _log_dir = dirs
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(self._partition(dirs) / "portfolio_targets.json", _targets_doc(("005930", 0.04)))
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+        before = sorted(p.name for p in state_dir.rglob("*"))
+
+        advice = self._body(dirs, snapshot_path, curve_path)["composition_advice"]
+
+        assert sorted(p.name for p in state_dir.rglob("*")) == before
+        assert advice["execution_authority"] == "ADVISORY_ONLY"
+        assert "사람이 합니다" in advice["advisory_note"]
+        # 기대수익 추정·최적화를 하지 않는다는 사실을 payload 가 스스로 말한다.
+        assert "1/N" in advice["method_note"]
+
+    def test_the_two_sector_joins_agree(self, snapshot_path):
+        """대시보드와 LLM 사실시트의 섹터 색인은 **같은 스냅샷에서 같은 답**을 내야 한다.
+
+        계층이 달라(dashboard ↛ trade.application 조언 모듈) 한쪽이 다른 쪽을 import 할 수 없으므로
+        이 대조가 이원화 가드다 — 한쪽만 고치면 여기서 red 가 난다.
+        """
+        from trade.application import desk_trader_advisor
+
+        from dashboard.portfolio_reader import _sector_by_symbol
+
+        snapshot = {
+            "positions": {
+                "rows": [
+                    {"symbol": "005930", "sector": "전기전자"},
+                    {"symbol": "000660"},
+                    {"symbol": ""},
+                ],
+                "lanes": {"MANUAL_EXTERNAL": {"items": [
+                    {"symbol": "035720", "sector": "서비스업"},
+                    {"symbol": "051910", "sector": "   "},
+                ]}},
+            },
+            "company_analysis": {"items": [
+                {"symbol": "000660", "quick": {"identity": {"sector": "반도체"}}},
+                {"symbol": "005930", "quick": {"identity": {"sector": "다른값"}}},
+                {"symbol": "207940", "quick": {"identity": {}}},
+            ]},
+        }
+
+        assert _sector_by_symbol(snapshot) == desk_trader_advisor._sector_by_symbol(snapshot)
+        # 행에 이미 있는 섹터가 이기고(먼저 본 것), 공백·미상은 채워 넣지 않는다.
+        assert _sector_by_symbol(snapshot) == {
+            "005930": "전기전자", "000660": "반도체", "035720": "서비스업",
+        }
+
+
 # KP-5a: 편입 요청은 exit thesis(퇴출 계획) 없이는 400 이다 — 라우트 테스트 공용 계획 body.
 _THESIS_BODY = {
     "target_price_krw": 92000,
@@ -2584,6 +2817,40 @@ class TestDeskSurface:
             assert key in sensor, f"정합 센서 표기가 {key} 를 열거하지 않는다"
         # 집중도 카드는 분자가 어느 사다리 단에서 왔는지 말해야 한다(비중의 기준 은폐 금지).
         assert "c.source" in _js_function_body(html, "pfConcentrationCard")
+
+    def test_desk_portfolio_view_consumes_the_composition_advice_block(self, client):
+        """DK-5: ``composition_advice`` 생산자를 화면이 실제로 읽는지(§3-O 생산자→소비자).
+
+        읽는 키가 실제로 생산되는지는 위 reader 테스트가 잠그고, 여기서는 **소비 배선**과
+        표시 규약(권한 라벨·게이지 금지·포맷터 SSOT)을 고정한다."""
+        html = client.get("/desk").text
+
+        assert "pfCompositionCard(pf)" in _js_function_body(html, "renderPortfolio")
+        card = _js_function_body(html, "pfCompositionCard")
+        assert "pf.composition_advice" in card
+        assert "execution_authority" in card and "advisory_note" in card
+        assert "blankBlock(" in card, "구성 조언 결손 시 사유를 낼 경로가 없다"
+        assert "return '';" not in _js_own_body(html, "pfCompositionCard"), "카드가 사유 없이 사라진다"
+        # 하위 블록이 payload 의 사유·문구를 그대로 인용한다(화면이 자기 임계·문구를 만들지 않는다).
+        for name, keys in (
+            ("pfCompConstraints", ("over_cap_rows", "near_cap_rows", "concentrated_sum_pct",
+                                   "single_name_cap_pct", "contract_note", "blank_reason")),
+            ("pfCompSectors", ("convention_note", "weight_pct", "blank_reason")),
+            ("pfCompEqualWeight", ("equal_weight_frac", "deviation_pp", "mode", "blank_reason")),
+            ("pfCompScreen", ("rank", "score", "blank_reason")),
+        ):
+            body = _js_function_body(html, name)
+            for key in keys:
+                assert key in body, f"{name} 이 {key} 를 소비하지 않는다"
+        # 관례선·캡 수치를 화면이 하드코딩하면 계약이 바뀔 때 화면만 옛말을 한다.
+        for literal in ("20~25", "0.8", "40%'"):
+            assert literal not in _js_own_body(html, "pfCompSectors"), literal
+        # 표기 SSOT: 새 숫자는 포맷터를 통과한다(toFixed 직행 금지 — csBar 의 CSS 폭은 예외).
+        for name in ("pfCompConstraints", "pfCompSectors", "pfCompEqualWeight", "pfCompScreen"):
+            assert "toFixed(" not in _js_function_body(html, name), name
+        # 게이지·도넛 금지(owner 표시 규약) — 막대는 기존 csBar 하나를 재사용한다.
+        assert "csBar(" in _js_function_body(html, "pfCompSectors")
+        assert "conic-gradient" not in card and "canvas" not in card
 
     def test_desk_portfolio_view_can_admit_and_remove_targets(self, client):
         """KP-3b: 편입/제거 경로가 화면에 실제로 있고, 원장이 아니라 **job 라우트**를 부른다.
@@ -5120,3 +5387,114 @@ JSON.stringify({ok:krFlowBlock({market_flows:valid}), blank:krFlowBlock({market_
         assert "12345" not in ok and "98765" not in ok      # 주식수를 원처럼 내지 않는다
         assert "표시할 수 없음" in out["blank"] and "FHPTJ04040000" in out["blank"]
         assert "status 미상" in out["missing"]              # 섹션 자체 부재도 사유로 표시
+
+
+class TestDeskCompositionAdviceRender:
+    """DK-5 구성 조언 카드 런타임 검증 — **reader 가 실제로 낸 payload** 를 node 에서 렌더한다.
+
+    문자열 검사(위 TestDeskSurface)는 "읽는 키를 적었나"만 본다. 여기서는 생산자 산출을 그대로
+    먹여 값·권한 라벨·빈 경로가 화면 문자열로 실제 나오는지 본다(§3-O ②: 읽는 키가 실제로
+    생산되는지를 뮤테이션 없이 확인하는 계약 테스트).
+    """
+
+    def _payload(self, *, held: bool, targets: bool, sector: bool) -> dict:
+        from dashboard.portfolio_reader import _composition_advice, _ScreenIndex
+
+        rows = [
+            {"symbol": "005930", "name": "삼성전자", "market_value_krw": 1_100_000.0,
+             "weight_pct": 11.0, "invested_weight_pct": 56.4, "price_basis": "MARK",
+             "quantity": 10, "price_krw": 110_000.0, "strategy_id": None},
+            {"symbol": "000660", "name": "SK하이닉스", "market_value_krw": 850_000.0,
+             "weight_pct": 8.5, "invested_weight_pct": 43.6, "price_basis": "MARK",
+             "quantity": 10, "price_krw": 85_000.0, "strategy_id": None},
+        ] if held else []
+        concentration = {
+            "rows": rows, "hhi": 0.508 if held else None,
+            "effective_positions": 1.97 if held else None,
+            "equity_krw": 10_000_000.0,
+            "blank_reason": None if held else "보유 포지션 0건.",
+        }
+        target_block = {
+            "rows": [
+                {"symbol": "005930", "name": "삼성전자", "target_weight_frac": 0.10},
+                {"symbol": "000660", "name": "SK하이닉스", "target_weight_frac": 0.02},
+            ] if targets else [],
+            "blank_reason": None if targets else "포트폴리오 목표가 아직 없습니다.",
+        }
+        snapshot = {"company_analysis": {"items": [
+            {"symbol": "005930", "quick": {"identity": {"sector": "전기전자"}}},
+        ]}} if sector else {}
+        return _composition_advice(
+            concentration, target_block, snapshot, _ScreenIndex("UNAVAILABLE", error="스냅샷 없음"),
+        )
+
+    def test_card_renders_the_reader_payload_in_node_vm(self, tmp_path):
+        import shutil
+
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node 부재 — 구성 조언 카드 런타임 검증 미실행(거짓 통과 방지 skip)")
+
+        html = _desk_html()
+        pieces = [
+            _js_function_src(html, name) for name in (
+                "esc", "fmtDec", "fmtPct", "fmtFracPct", "fmtWeightPct", "fmtRatio",
+                "fmtNum", "fmtScore", "fmtPctl", "cardT", "blankBlock", "csBar",
+                "pfDriftPp", "pfCompRow", "pfCompConstraints", "pfCompSectors",
+                "pfCompEqualWeight", "pfCompScreen", "pfCompositionCard",
+            )
+        ]
+        case = (
+            "JSON.stringify({"
+            "full:pfCompositionCard({composition_advice:PAYLOAD_FULL}),"
+            "blank:pfCompositionCard({composition_advice:PAYLOAD_BLANK}),"
+            "missing:pfCompositionCard({})});"
+        )
+        src = tmp_path / "desk_composition_case.js"
+        src.write_text(
+            "\n".join(pieces)
+            + "\nvar PAYLOAD_FULL=" + json.dumps(
+                self._payload(held=True, targets=True, sector=True), ensure_ascii=False
+            ) + ";\n"
+            + "var PAYLOAD_BLANK=" + json.dumps(
+                self._payload(held=False, targets=False, sector=False), ensure_ascii=False
+            ) + ";\n" + case,
+            encoding="utf-8",
+        )
+        driver = tmp_path / "run_composition_vm.js"
+        driver.write_text(
+            "const vm=require('vm'), fs=require('fs');\n"
+            "const res=vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'), "
+            "vm.createContext({}), {filename:'desk_composition.js'});\n"
+            "process.stdout.write(String(res));\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, str(driver), str(src)], capture_output=True, text=True, encoding="utf-8",
+        )
+        assert proc.returncode == 0, f"구성 조언 카드 실행 실패:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        full = out["full"]
+        assert "ADVISORY_ONLY" in full and "사람이 합니다" in full
+        assert "구성 조언" in full
+        # 제약 관측: 11% = 캡 초과 · 8.5% = 근접 · 5% 초과 합 19.50%.
+        assert "11.00%" in full and "캡 초과" in full
+        assert "8.50%" in full and "캡 근접" in full
+        assert "+1.00%p" in full            # 캡 대비 초과폭
+        assert "19.50%" in full             # UCITS 관측 합
+        assert "0.508" in full and "1.97" in full   # HHI · 유효 종목수
+        # 섹터: 알려진 1건 + 미상 1건은 사유로 남는다(추정 금지).
+        assert "전기전자" in full and "섹터 미상 1종목" in full
+        assert "관례" in full and "근거가 아닙니다" in full
+        # 등가중: 예산 12% ÷ 2 = 6% → +4.00%p / -4.00%p.
+        assert "6.00%" in full and "+4.00%p" in full and "-4.00%p" in full
+        # 스크린 스냅샷 부재는 접지 않고 사유로 말한다.
+        assert "스냅샷 없음" in full
+        # 기대수익 추정 금지 각인이 화면까지 관통한다.
+        assert "1/N" in full
+
+        assert "구성 조언 없음" in out["blank"] and "편입 후 산출" in out["blank"]
+        assert "ADVISORY_ONLY" in out["blank"]
+        # 섹션 자체가 없어도 카드가 사라지지 않는다(빈 화면 금지).
+        assert "구성 조언 없음" in out["missing"] and "ADVISORY_ONLY" in out["missing"]

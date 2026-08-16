@@ -1380,10 +1380,16 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   수급 라벨) 통과. 잔여(슬라이스 4): ⑥스크리너/관심종목 고정헤더 테이블 전환·게이지 금지 검증 ·
   시나리오/포지션 카드의 `손절` 칩이 `--err` 빨강(등락 빨강과 약한 중의성 — 관찰 기록) · 사문
   canvas 엔진(`drawStockChart`)의 구 색상은 부활 시 토큰화.
-- [ ] **DK-5 포트폴리오 구성 축:** `portfolio_allocator`의 예약 자리("sector/correlation은 후속") 확장 —
-  섹터 노출 캡(20~25%는 관례임을 각인)·UCITS 5/10/40 이식·조합 제안 카드(ADVISORY_ONLY·등가중/
-  역변동성 기본·평균추정 최적화 금지)·trader 사실시트에 계산된 집중도/섹터 노출 공급(프롬프트
-  지시-입력 불일치 수리). 전제 = 벌크 백필 복원(SC 스크린 모멘텀 축 데이터 실물화).
+- [~] **DK-5 포트폴리오 구성 축(슬라이스 1 완료 2026-08-16 — 조언·표시 계층):** ①**완료** trader
+  사실시트에 서버 확정 집중도 블록(top1/top3·HHI·유효종목수·단일캡/5-10-40 **상한 관측**·섹터 노출 —
+  NAV 부재로 분모=INVESTED_ONLY 를 각인하고 "위반 단정 금지"를 프롬프트에 명시, 임계는
+  portfolio_ledger 계약 직접 import·PROMPT_REVISION v4) — 지시-입력 불일치 실재 확인·수리
+  ②**완료** 구성 제안 카드(ADVISORY_ONLY — reader 파생·주문/원장 쓰기 0 테스트 잠금): 제약 관측·
+  등가중 편차(1/N 근거 각인·평균추정 최적화 금지)·섹터 노출(20~25% 관례 라벨)·스크린 미보유 상위.
+  잔여: ⓐ섹터 조인 쌍둥이(advisor/reader 2벌 — 대조 테스트로 잠금, 계약 모듈 승격은 lead 판정)
+  ⓑ수동 외부(토스) lane 합산 여부(원장 통합 판단) ⓒ실 LLM 응답 실측 ⓓ**allocator 사이징 캡은
+  자동매매 트랙 재개 시 forward 측정과 함께**(§G — owner "데스크 먼저" 순서 정합). 스크린 상위
+  축 실물화 전제 = 벌크 백필 복원(KRX 장애 대기 중).
 - [ ] **DK-6 Windows exe 셸:** 서버+WebView2 단일 실행파일(더블클릭→데스크 완결). DK-1 완료 전제.
   macOS `desktop/StockDeskShell.swift`와 동등 계약(정본 URL `/desk`).
 - [x] **DK-0 index.html 은퇴(2026-08-16 대표님 승인):** `/` 데스크 셸 컷오버+구 대시보드·사문 proto
