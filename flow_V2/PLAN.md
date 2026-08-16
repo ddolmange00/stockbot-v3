@@ -1390,8 +1390,13 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ⓑ수동 외부(토스) lane 합산 여부(원장 통합 판단) ⓒ실 LLM 응답 실측 ⓓ**allocator 사이징 캡은
   자동매매 트랙 재개 시 forward 측정과 함께**(§G — owner "데스크 먼저" 순서 정합). 스크린 상위
   축 실물화 전제 = 벌크 백필 복원(KRX 장애 대기 중).
-- [ ] **DK-6 Windows exe 셸:** 서버+WebView2 단일 실행파일(더블클릭→데스크 완결). DK-1 완료 전제.
-  macOS `desktop/StockDeskShell.swift`와 동등 계약(정본 URL `/desk`).
+- [x] **DK-6 Windows exe 셸(2026-08-16 실물 확인 — 체크박스 드리프트 정정):** 이미 구현 완료
+  상태였다 — `desktop/stock_desk_windows.py`(pywebview 셸·PyInstaller frozen 대응) +
+  `desktop/dist/STOCK-DESK.exe`(13.9MB·2026-08-09 빌드 실존) + `StockDesk.bat`(EXE 우선 더블클릭) +
+  `Setup-Windows.ps1`/`Build-StockDesk.ps1`/`WINDOWS.md` 완비. venv 에 pywebview 미설치는 EXE
+  경로엔 무관(frozen 내장 — 소스 폴백 실행 시에만 Setup 필요). 셸 코드는 localhost 를 로드할
+  뿐이라 오늘 변경으로 재빌드 불필요. lead 가 중복 구현(--open-window·별도 cmd)을 만들었다가
+  실물 발견 즉시 원복(원칙 3). 잔여 없음 — EXE 실행 검증은 owner 더블클릭 1회로 충분.
 - [x] **DK-0 index.html 은퇴(2026-08-16 대표님 승인):** `/` 데스크 셸 컷오버+구 대시보드·사문 proto
   2종 삭제. checkpoint 커밋이 최종 상태를 이력 보존(0045d943·후속 커밋).
 

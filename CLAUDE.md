@@ -98,7 +98,14 @@ health 전용이던 market_flows 를 상황판·브리핑에 배선]·집계 기
 **DK-5 슬라이스 1 완료(2026-08-16)**: trader 사실시트에 서버 확정 집중도 블록(INVESTED_ONLY 분모
 각인·위반 단정 금지·계약 임계 직접 import·PROMPT_REVISION v4 — 지시-입력 불일치 실재 확인·수리) +
 구성 제안 카드(ADVISORY_ONLY·등가중 1/N 근거 각인·주문/원장 쓰기 0 테스트 잠금·구 API 하위호환
-실화면 확인). allocator 사이징 캡은 자동매매 트랙으로 명시 분리(§G). 다음 = DK-6 Windows 셸. ⚠ 데스크 서버는 구 코드로 가동 중(화면 자체
+실화면 확인). allocator 사이징 캡은 자동매매 트랙으로 명시 분리(§G).
+**DK-6 = 이미 구현 완료로 판명(체크박스 드리프트 정정)**: `STOCK-DESK.exe`(13.9MB·8/9 빌드)·
+pywebview 셸·StockDesk.bat·Setup/Build 스크립트·WINDOWS.md 실존 — lead 중복 구현 시도분은 발견
+즉시 원복. **데스크 재기동 완료(공식 ensure — stale 서버·워커 자동 교체)**: 오늘 DK-1~5 서버측
+코드 전부 실가동 진입. 실가동 실측 = `composition_advice` API 탑재(ADVISORY_ONLY·원장 부재 MISSING
+정직) · **공시 LLM 다이제스트 66건 전건 PRODUCED·REJECTED 0**(실 qwen2.5:14b 스키마·enum 인용
+100% 통과·300s 주기 생산 지속 — DK-3 "실 Ollama 미검증" 잔여 해소). 화면 다이제스트 노출은 신규
+분석 revision 부터(로더 부착 설계대로). ⚠ 데스크 서버는 구 코드로 가동 중(화면 자체
 경고 배너 표시) — 재기동 시 신 코드 반영(재기동은 owner 앱 재실행 또는 승인).
 
 **(보류 — 러너 재기동 승인 시 유효) 월요일 실데이터 실행 커서(코드 통과와 분리, 실측 전 미확인):**
