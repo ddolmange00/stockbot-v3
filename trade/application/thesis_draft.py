@@ -86,6 +86,18 @@ class ThesisDraftUnavailable(RuntimeError):
     """초안을 만들지 못했다(모델 미가동·스키마 위반·오염). 사유는 메시지에 담긴다."""
 
 
+# DK-3③(2026-08-16): format:"json"(구문만) → 스키마 강제 — 사후 검증은 2중 방어로 유지.
+_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["thesis", "invalidation"],
+    "properties": {
+        "thesis": {"type": "string", "minLength": 1},
+        "invalidation": {"type": "string", "minLength": 1},
+    },
+    "additionalProperties": False,
+}
+
+
 def _chat_json(model: str, facts: dict[str, Any]) -> Any:
     response = httpx.post(_OLLAMA_URL, json={
         "model": model,
@@ -93,7 +105,7 @@ def _chat_json(model: str, facts: dict[str, Any]) -> Any:
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
         ],
-        "format": "json",
+        "format": _OUTPUT_SCHEMA,
         "stream": False,
         "options": {"temperature": 0.2, "num_ctx": _NUM_CTX},
     }, timeout=_TIMEOUT_SEC)

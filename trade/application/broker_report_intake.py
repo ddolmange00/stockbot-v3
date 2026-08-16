@@ -416,8 +416,25 @@ _SUMMARY_SYSTEM_PROMPT = """당신은 한국 주식 리서치 리포트를 읽�
 {"thesis": "...", "target_basis": "..." 또는 null, "risks": ["...", "..."]}"""
 
 
+# ``format: "json"`` 은 문법만 보장한다 — 프롬프트가 요구한 키·타입은 보장하지 않는다. 아래
+# 스키마는 :func:`_validate_summary` 가 받아들이는 구조 그대로다(thesis 필수 문자열 · target_basis
+# 는 근거 없으면 null · risks 최대 3개). 주입 오염 판정은 스키마로 표현할 수 없으므로 사후 검증이
+# 계속 소유한다 — 스키마는 1차 방어일 뿐이다.
+_SCHEMA_STRING = {"type": "string", "minLength": 1}
+_SUMMARY_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["thesis", "target_basis", "risks"],
+    "properties": {
+        "thesis": _SCHEMA_STRING,
+        "target_basis": {"anyOf": [_SCHEMA_STRING, {"type": "null"}]},
+        "risks": {"type": "array", "items": _SCHEMA_STRING, "maxItems": 3},
+    },
+    "additionalProperties": False,
+}
+
+
 def _default_summarize(model: str, facts: dict[str, Any]) -> Any:
-    """Ollama ``/api/chat``(format=json·저온·컨텍스트 명시) — 형제 경로와 동일 관례.
+    """Ollama ``/api/chat``(format=JSON Schema·저온·컨텍스트 명시) — 형제 경로와 동일 관례.
 
     ``num_ctx`` 를 명시하고 ``prompt_eval_count`` 로 절단을 검출한다: 창을 넘겨 잘린 본문 위에서
     만들어진 그럴듯한 요약이 정상인 척 저장되는 것이 가장 나쁜 결과다(조용한 폴백 금지).
@@ -428,7 +445,7 @@ def _default_summarize(model: str, facts: dict[str, Any]) -> Any:
             {"role": "system", "content": _SUMMARY_SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
         ],
-        "format": "json",
+        "format": _SUMMARY_OUTPUT_SCHEMA,
         "stream": False,
         "options": {"temperature": 0.2, "num_ctx": _NUM_CTX},
     }, timeout=_LLM_TIMEOUT_SEC)

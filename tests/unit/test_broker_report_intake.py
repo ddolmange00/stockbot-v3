@@ -313,6 +313,42 @@ def test_summary_schema_violation_is_discarded_with_a_reason():
     assert "스키마" in reason
 
 
+def test_summary_ollama_call_uses_json_schema_not_syntax_only_json(monkeypatch):
+    from trade.application import broker_report_intake
+
+    seen: dict = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {"content": json.dumps({
+                    "thesis": "HBM 증설로 이익 개선", "target_basis": None, "risks": [],
+                }, ensure_ascii=False)},
+                "prompt_eval_count": 1000,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(broker_report_intake.httpx, "post", fake_post)
+    summary, reason = summarize_report_text(
+        "본문", facts={}, now_iso="2026-08-05T00:00:00+00:00",
+    )
+
+    schema = seen["format"]
+    assert schema["type"] == "object"
+    assert set(schema["required"]) == {"thesis", "target_basis", "risks"}
+    assert schema["properties"]["thesis"] == {"type": "string", "minLength": 1}
+    # 목표가 근거가 본문에 없으면 null 이 계약이라 스키마도 null 을 허용해야 한다.
+    assert schema["properties"]["target_basis"]["anyOf"][1] == {"type": "null"}
+    assert schema["properties"]["risks"]["maxItems"] == 3
+    assert reason is None and summary.target_basis is None
+
+
 def test_summary_call_failure_never_blocks_registration():
     def boom(_model, _facts):
         raise ConnectionError("connection refused")

@@ -324,6 +324,141 @@ def test_dart_disclosure_loader_skips_a_digest_made_from_another_document(
     assert load.payload[0].llm_digest is None
 
 
+def _counting_get_bytes(html: str, seen: list[str]):
+    """document.xml 요청 receipt 를 기록하는 fetcher(예산 배분 대상 검증용)."""
+
+    def get_bytes(_url: str, params: dict[str, str]) -> bytes:
+        import io
+        import zipfile
+
+        seen.append(params["rcept_no"])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr(f"{params['rcept_no']}.xml", html.encode("utf-8"))
+        return buf.getvalue()
+
+    return get_bytes
+
+
+_PLAIN_DOC_HTML = "<html><body><p>원문 본문입니다.</p></body></html>"
+
+
+def test_dart_disclosure_loader_spends_document_budget_on_risk_not_recency(
+    tmp_path,
+) -> None:
+    """DK-3②: 예산 1건이면 최신 INFO 가 아니라 오래된 CRITICAL 원문을 읽는다."""
+    seen: list[str] = []
+    load = build_dart_disclosures_load(
+        _request(),
+        records=(
+            DisclosureRecord(
+                "임원ㆍ주요주주특정증권등소유상황보고서",  # INFO, 최신
+                "20260730",
+                "20260730000001",
+            ),
+            DisclosureRecord(
+                "주요사항보고서(횡령ㆍ배임혐의발생)",  # CRITICAL, 오래됨
+                "20260610",
+                "20260610000002",
+            ),
+        ),
+        dart_get_bytes=_counting_get_bytes(_PLAIN_DOC_HTML, seen),
+        dart_api_key="test-key",
+        document_cache_dir=str(tmp_path),
+        max_document_fetches=1,
+    )
+    by_receipt = {fact.receipt_no: fact for fact in load.payload}
+
+    assert seen == ["20260610000002"]
+    assert by_receipt["20260610000002"].risk_level == "CRITICAL"
+    assert by_receipt["20260610000002"].document_status == "PARSED"
+    assert by_receipt["20260730000001"].document_status == "NOT_REQUESTED"
+
+
+def test_dart_disclosure_loader_prefers_recent_filing_within_the_same_risk_level(
+    tmp_path,
+) -> None:
+    seen: list[str] = []
+    build_dart_disclosures_load(
+        _request(),
+        records=(
+            DisclosureRecord(
+                "주요사항보고서(횡령ㆍ배임혐의발생)",
+                "20260610",
+                "20260610000002",
+            ),
+            DisclosureRecord(
+                "주요사항보고서(횡령ㆍ배임혐의발생)",
+                "20260722",
+                "20260722000003",
+            ),
+        ),
+        dart_get_bytes=_counting_get_bytes(_PLAIN_DOC_HTML, seen),
+        dart_api_key="test-key",
+        document_cache_dir=str(tmp_path),
+        max_document_fetches=1,
+    )
+
+    assert seen == ["20260722000003"]
+
+
+def _budget_records() -> tuple[DisclosureRecord, ...]:
+    return (
+        DisclosureRecord(
+            "임원ㆍ주요주주특정증권등소유상황보고서", "20260730", "20260730000001",
+        ),
+        DisclosureRecord(
+            "주요사항보고서(횡령ㆍ배임혐의발생)", "20260610", "20260610000002",
+        ),
+        DisclosureRecord(
+            "기업설명회(IR)개최(안내공시)", "20260701", "20260701000004",
+        ),
+    )
+
+
+def test_dart_disclosure_loader_reads_every_filing_when_budget_exceeds_records(
+    tmp_path,
+) -> None:
+    seen: list[str] = []
+    load = build_dart_disclosures_load(
+        _request(),
+        records=_budget_records(),
+        dart_get_bytes=_counting_get_bytes(_PLAIN_DOC_HTML, seen),
+        dart_api_key="test-key",
+        document_cache_dir=str(tmp_path),
+        max_document_fetches=12,
+    )
+
+    assert sorted(seen) == [
+        "20260610000002", "20260701000004", "20260730000001",
+    ]
+    assert {fact.document_status for fact in load.payload} == {"PARSED"}
+
+
+def test_dart_disclosure_loader_keeps_fact_order_independent_of_budget(
+    tmp_path,
+) -> None:
+    """선별은 원문 예산만 바꾼다 — facts 정렬·순서는 예산과 무관하게 같다."""
+    orders = []
+    for index, budget in enumerate((1, 12)):
+        seen: list[str] = []
+        load = build_dart_disclosures_load(
+            _request(),
+            records=_budget_records(),
+            dart_get_bytes=_counting_get_bytes(_PLAIN_DOC_HTML, seen),
+            dart_api_key="test-key",
+            document_cache_dir=str(tmp_path / f"budget_{index}"),
+            max_document_fetches=budget,
+        )
+        orders.append([fact.receipt_no for fact in load.payload])
+        assert len(seen) == min(budget, len(_budget_records()))
+
+    assert orders[0] == orders[1]
+    assert sorted(orders[0]) == [
+        "20260610000002", "20260701000004", "20260730000001",
+    ]
+
+
 def test_dart_disclosure_loader_sorts_bio_catalyst_before_routine() -> None:
     load = build_dart_disclosures_load(
         _request(),

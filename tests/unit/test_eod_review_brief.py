@@ -98,6 +98,50 @@ def test_generates_review_and_caches_fingerprint(tmp_path):
     assert len(calls) == 1
 
 
+def test_ollama_call_uses_json_schema_not_syntax_only_json(tmp_path, monkeypatch):
+    from trade.learn.measurement import eod_review_brief
+
+    ledger = _partition_with_one_loss(tmp_path)
+    vdir = _verdict_dir(tmp_path, _VERDICT)
+    seen: dict = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"message": {"content": json.dumps({
+                "today_review": "오늘 1건 손절(005930).",
+                "self_critique": "사이징이 컸다.",
+                "owner_asks": [{"area": "전략", "what": "손절폭", "evidence": "net_r 손실",
+                                "severity": 0.4}],
+                "caveats": "표본 1건.",
+            }, ensure_ascii=False)}}
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(eod_review_brief.httpx, "post", fake_post)
+    brief = refresh_eod_review_brief(
+        tmp_path / "eod_review", ledger / "counterfactual", vdir,
+        date_str=_DATE, generate_fn=eod_review_brief._default_generate,
+    )
+
+    schema = seen["format"]
+    assert schema["type"] == "object"
+    assert set(schema["required"]) == {
+        "today_review", "self_critique", "owner_asks", "caveats",
+    }
+    ask = schema["properties"]["owner_asks"]
+    assert ask["maxItems"] == 6
+    assert ask["items"]["properties"]["area"]["enum"] == ["데이터", "운영", "전략", "코드"]
+    assert ask["items"]["properties"]["severity"] == {
+        "type": "number", "minimum": 0.0, "maximum": 1.0,
+    }
+    assert brief is not None and brief["owner_asks"][0]["area"] == "전략"
+
+
 def test_zero_closed_trades_is_honest_blank_no_llm_call(tmp_path):
     ledger = tmp_path / "ledger"
     (ledger / "counterfactual").mkdir(parents=True)

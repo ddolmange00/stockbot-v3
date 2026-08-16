@@ -47,10 +47,17 @@ from trade.strategy.signals.fundamentals.dart_disclosure import (
     classify_disclosure,
 )
 from trade.strategy.signals.fundamentals.dart_disclosure_enrich import (
+    EnrichedDisclosure,
     dart_viewer_url,
     enrich_disclosure_title,
     sort_enriched_key,
 )
+
+# 공시 위험도 순위 — 원문 fetch 예산 배분과 구조화 사실 병합이 함께 쓰는 파일 내 SSOT.
+# 같은 표가 ``filing_intelligence.build_filing_capsule`` 의 프롬프트 투영 정렬에도 있다(모듈
+# 지역 변수라 import 할 수 없다). 값이 갈리면 예산·화면·프롬프트가 서로 다른 위험도를 보게
+# 되므로 한쪽을 고치면 다른 쪽도 함께 고친다.
+_RISK_RANK = {"CRITICAL": 4, "RISK": 3, "CAUTION": 2, "INFO": 1}
 
 
 def _digest(prefix: str, value: object) -> str:
@@ -212,6 +219,16 @@ def build_dart_disclosures_load(
     ``sector`` 가 있으면 KIS 업종 포커스로 정렬·why 태그를 붙인다(요약 탭 주목 큐용).
     OpenDART **document.xml** 원문을 bounded finding으로 읽고, 공급계약·잠정실적은 같은
     문서에서 typed 숫자도 붙인다. ``dart_get_bytes`` 없으면 metadata-only receipt를 남긴다.
+
+    DK-3②: ``max_document_fetches`` 예산은 **위험도 우선**으로 배분한다. 사전 패스가 전
+    레코드의 표제 위험도(``classify_disclosure`` → ``enrich_disclosure_title`` — fetch 전에
+    이미 확정된 값)를 보고 ``(위험도 rank, rcept_dt, rcept_no)`` 내림차순 상위
+    ``max_document_fetches`` 건의 receipt 집합을 정하고, 본 루프는 **원래 순서 그대로** 돌되
+    그 집합에 든 receipt만 원문을 읽는다. 선별에서 빠진 레코드는 ``NOT_REQUESTED`` 다.
+    구 구현은 레코드 순회 순서(최신순)대로 예산을 소진해 공시가 많은 종목(005930 실측 —
+    100건 중 PARSED 12건이 전부 최근 6일치)에서 더 오래됐지만 위험한 CRITICAL/RISK 공시의
+    원문이 영구히 안 읽혔다. 콜 계약(레코드당 최대 1 doc fetch·총 ``max_document_fetches``)은
+    그대로다.
     """
     facts: list[DisclosureFact] = []
     doc_budget = max(0, int(max_document_fetches))
@@ -222,6 +239,8 @@ def build_dart_disclosures_load(
         and document_cache_dir is not None
         and doc_budget > 0
     )
+    # 사전 패스 ①: 유효 레코드를 표제 분류까지 정규화한다(순서 보존).
+    prepared: list[tuple[DisclosureRecord, EnrichedDisclosure]] = []
     for record in records:
         if (
             len(record.rcept_no) != 14
@@ -230,12 +249,30 @@ def build_dart_disclosures_load(
             or not record.rcept_dt.isdigit()
         ):
             continue
-        classification = classify_disclosure(record.report_nm)
-        enriched = enrich_disclosure_title(
-            record.report_nm,
-            sector=sector,
-            classification=classification,
-        )
+        prepared.append((
+            record,
+            enrich_disclosure_title(
+                record.report_nm,
+                sector=sector,
+                classification=classify_disclosure(record.report_nm),
+            ),
+        ))
+    # 사전 패스 ②: 원문 예산을 위험도 우선으로 배분한다(같은 급이면 최신 접수일 우선).
+    fetch_receipts: set[str] = set()
+    if can_fetch_docs:
+        fetch_receipts = {
+            item[0].rcept_no
+            for item in sorted(
+                prepared,
+                key=lambda item: (
+                    _RISK_RANK.get(item[1].risk_level, 0),
+                    item[0].rcept_dt,
+                    item[0].rcept_no,
+                ),
+                reverse=True,
+            )[:doc_budget]
+        }
+    for record, enriched in prepared:
         summary_line = enriched.summary_line
         filing_items = list(enriched.filing_items)
         document_status = "NOT_REQUESTED"
@@ -243,13 +280,14 @@ def build_dart_disclosures_load(
         findings = ()
         lenses = filing_analysis_lenses(sector, None)
         # 원문·숫자(공급계약·잠정실적) — 한 receipt당 한 번만 document.xml을 캐시 조회한다.
-        if can_fetch_docs and doc_budget > 0:
+        if record.rcept_no in fetch_receipts:
+            # 같은 receipt 가 목록에 두 번 들어와도 원문 요청은 한 번뿐이다(콜 예산 상한 보존).
+            fetch_receipts.discard(record.rcept_no)
             try:
                 document_html = load_document_html_cached(
                     dart_get_bytes, dart_api_key, record.rcept_no,
                     Path(document_cache_dir) / f"doc_html_{record.rcept_no}.json",
                 )
-                doc_budget -= 1
                 document_status = "PARSED" if document_html else "FETCH_FAILED"
                 findings = build_filing_findings(
                     # Keep the cached XHTML structure.  The shared extractor preserves section
@@ -314,7 +352,6 @@ def build_dart_disclosures_load(
         ))
     if structured is not None:
         by_receipt = {fact.receipt_no: index for index, fact in enumerate(facts)}
-        risk_rank = {"CRITICAL": 4, "RISK": 3, "CAUTION": 2, "INFO": 1}
         for structured_fact in structured.facts:
             digest = hashlib.sha256(
                 (
@@ -366,7 +403,7 @@ def build_dart_disclosures_load(
             current = facts[existing_index]
             merged_risk = max(
                 (current.risk_level, structured_fact.risk_level),
-                key=lambda value: risk_rank[value],
+                key=lambda value: _RISK_RANK[value],
             )
             facts[existing_index] = replace(
                 current,

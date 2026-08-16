@@ -714,7 +714,13 @@ def _tighten_optional_section(section: str, value: Any) -> Any:
             "source_revision": research.get("source_revision"),
             "components": tightened_components,
         }
-    return _compact(value, max_depth=4, max_rows=2, max_fields=10, string_limit=120)
+    # 120자 절단은 한국어 사업설명 한 문장도 담지 못해 실물에서 문장이 중간에 끊겼다("…기업입니").
+    # 360자는 한 문단을 보존하면서도 아래 예산 루프의 축소 효과를 유지한다. 서술형인
+    # ``business_facts`` 만 행 수를 3으로 두어 사업 항목이 두 줄로 소멸하지 않게 한다.
+    return _compact(
+        value, max_depth=4, max_rows=(3 if section == "business_facts" else 2),
+        max_fields=10, string_limit=360,
+    )
 
 
 def _minimal_subject_context(value: Any, *, original_bytes: int) -> dict[str, Any]:
@@ -791,9 +797,17 @@ def _fit_fact_budget(
     # Administrative health detail and broad context are the first prompt projection candidates.
     # Company/business facts and the three deterministic investment sleeves carry more decision
     # value, so they are retained until every lower-value optional block has already been narrowed.
+    #
+    # Order change (DK-3): ``news`` moved from third to seventh.  It used to be narrowed before
+    # every numeric block, so the qualitative half of the sheet (news, then business_facts) was
+    # already cut while wide numeric tables were still intact.  Narrative blocks now yield last:
+    #   before: data_quality, cross_section, news, official_us_research, market_flows,
+    #           ownership_and_capital, consensus, business_facts, investment_sleeves
+    #   after : data_quality, cross_section, official_us_research, market_flows,
+    #           ownership_and_capital, consensus, news, business_facts, investment_sleeves
     optional_order = (
-        "data_quality", "cross_section_and_market_context", "news", "official_us_research",
-        "market_flows", "ownership_and_capital", "consensus", "business_facts",
+        "data_quality", "cross_section_and_market_context", "official_us_research",
+        "market_flows", "ownership_and_capital", "consensus", "news", "business_facts",
         "investment_sleeves",
     )
     for section in optional_order:

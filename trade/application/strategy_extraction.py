@@ -65,15 +65,23 @@ _MAX_PROPOSALS = 5
 # ── 공통 LLM 호출(한 턴 = 한 가지 일) ────────────────────────────────────────
 
 
-def _chat_json(model: str, system_prompt: str, payload: dict[str, Any]) -> Any:
-    """Ollama ``/api/chat``(format=json·저온·컨텍스트 명시) 1턴. 절단은 실패로 만든다."""
+def _chat_json(
+    model: str, system_prompt: str, payload: dict[str, Any],
+    output_schema: dict[str, Any] | None = None,
+) -> Any:
+    """Ollama ``/api/chat``(JSON Schema 강제·저온·컨텍스트 명시) 1턴. 절단은 실패로 만든다.
+
+    DK-3③(2026-08-16): ``format:"json"``(구문만 보장) → 프롬프트별 JSON Schema 강제로 상향 —
+    desk/us trader·brief 계열과 같은 클래스 수리. 주입 fake(``generate_fn``)의 3-인자 계약은
+    불변이고, 스키마는 기본 경로 래퍼가 프롬프트별로 물린다.
+    """
     response = httpx.post(_OLLAMA_URL, json={
         "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ],
-        "format": "json",
+        "format": output_schema if output_schema is not None else "json",
         "stream": False,
         "options": {"temperature": 0.1, "num_ctx": _NUM_CTX},
     }, timeout=_TIMEOUT_SEC)
@@ -126,6 +134,64 @@ _VERDICT_PROMPT = _ISOLATION + (
     '출력 스키마: {"verdicts": [{"name": "후보 이름", '
     '"verdict": "EXISTS|VARIANT|NOVEL", "note": "한 문장"}]}'
 )
+
+# DK-3③: 프롬프트별 출력 스키마 — 사후 검증(어휘 밖 무시·injection_reason)은 그대로 2중 방어다.
+_CLASSIFY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["doc_kind", "reason"],
+    "properties": {
+        "doc_kind": {
+            "type": "string",
+            "enum": [DOC_KIND_COMPANY_REPORT, DOC_KIND_STRATEGY_MATERIAL, DOC_KIND_UNKNOWN],
+        },
+        "reason": {"type": "string"},
+    },
+    "additionalProperties": False,
+}
+_EXTRACT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["strategies"],
+    "properties": {
+        "strategies": {
+            "type": "array",
+            "maxItems": _MAX_PROPOSALS,
+            "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "entry_logic": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    "exit_logic": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    "rationale": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    "required_data": {"type": "array", "items": {"type": "string"}},
+                    "source_excerpt": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    "additionalProperties": False,
+}
+_VERDICT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["verdicts"],
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "verdict"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["EXISTS", "VARIANT", "NOVEL"]},
+                    "note": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    },
+    "additionalProperties": False,
+}
 
 
 # ── 1턴: 문서 종류 분류 ──────────────────────────────────────────────────────
@@ -181,7 +247,9 @@ def classify_doc_kind(
     if not llm_enabled or not body:
         return DocKindDecision(machine, signals, machine)
 
-    generate = generate_fn if generate_fn is not None else _chat_json
+    generate = generate_fn if generate_fn is not None else (
+        lambda m, s, p: _chat_json(m, s, p, output_schema=_CLASSIFY_SCHEMA)
+    )
     try:
         raw = generate(model, _CLASSIFY_PROMPT, {"자료": (text or "")[:_DOC_INPUT_CHARS]})
     except Exception as exc:
@@ -252,7 +320,9 @@ def extract_strategy_proposals(
     대조를 거치고, LLM 보조 대조는 **신규 방향으로만** 판정을 움직인다.
     """
     now = now_iso or utc_now_iso()
-    generate = generate_fn if generate_fn is not None else _chat_json
+    generate = generate_fn if generate_fn is not None else (
+        lambda m, s, p: _chat_json(m, s, p, output_schema=_EXTRACT_SCHEMA)
+    )
     try:
         raw = generate(model, _EXTRACT_PROMPT, {"자료": text[:_DOC_INPUT_CHARS]})
     except Exception as exc:
@@ -326,7 +396,12 @@ def extract_strategy_proposals(
     if proposals and llm_verdict_enabled:
         proposals = _apply_llm_verdicts(
             proposals, model=model,
-            generate_fn=verdict_fn if verdict_fn is not None else generate,
+            # 주입 fake 가 없으면 verdict 전용 스키마로 부른다 — 위의 extract 래퍼(generate)를
+            # 그대로 물려주면 verdict 턴이 extract 스키마에 구속되는 오배선이 된다(DK-3③).
+            generate_fn=verdict_fn if verdict_fn is not None else (
+                generate if generate_fn is not None
+                else (lambda m, s, p: _chat_json(m, s, p, output_schema=_VERDICT_SCHEMA))
+            ),
         )
     reason = " · ".join(dropped)[:400] if dropped else None
     if not proposals:

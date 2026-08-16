@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from trade.application import company_research_advisor
 from trade.application.analyze_symbol_jobs import submit_analyze_symbol
@@ -47,6 +48,69 @@ def test_us_research_budget_tightening_preserves_all_component_axes() -> None:
     )
     assert [row["key"] for row in tightened["components"]] == [f"axis_{index}" for index in range(7)]
     assert all(row["records_coverage"]["included_rows"] == 1 for row in tightened["components"])
+
+
+def test_narrative_optional_sections_keep_three_rows_and_whole_sentences() -> None:
+    rows = [{"항목": "이 회사는 " + "반도체 소재를 공급하는 " * 40 + "기업입니다."} for _ in range(4)]
+
+    business = company_research_advisor._tighten_optional_section("business_facts", rows)
+    other = company_research_advisor._tighten_optional_section("consensus", rows)
+
+    # 120자 절단은 한국어 한 문장도 못 담아 실물에서 "…기업입니"로 끊겼다.
+    assert len(business) == 3 and len(business[0]["항목"]) == 360
+    assert len(other) == 2 and len(other[0]["항목"]) == 360
+
+
+def test_numeric_optional_blocks_are_narrowed_before_narrative_news() -> None:
+    consensus = [
+        {"metric": f"PER_{index}", "value": index, "note": "추정치 " * 40}
+        for index in range(20)
+    ]
+    news = [
+        {"headline": "장문 뉴스 제목 " * 40, "summary": "본문 요약 " * 60}
+        for _ in range(6)
+    ]
+    base = {
+        "analysis_lineage": {"analysis_id": "a-1", "revision": "r-1"},
+        # 축소 순서상 consensus 앞에 오는 블록은 이미 좁아 더 줄지 않는다.
+        "data_quality": {"sections": []},
+        "cross_section_and_market_context": {},
+        "official_us_research": {},
+        "market_flows": {"status": "OK"},
+        "ownership_and_capital": {"status": "OK"},
+        "consensus": consensus,
+        "news": news,
+    }
+    narrowed_consensus_only = {
+        **base,
+        "consensus": company_research_advisor._tighten_optional_section("consensus", consensus),
+    }
+    target = company_research_advisor._json_bytes(narrowed_consensus_only) + 600
+    assert target < company_research_advisor._json_bytes(base)
+
+    fitted = company_research_advisor._fit_fact_budget(
+        base, target_bytes=target, phase="test_projection_order",
+    )
+
+    # news 는 서술형이라 수치 블록(consensus)이 먼저 좁혀진 뒤에야 후보가 된다.
+    assert [row["section"] for row in fitted["prompt_budget"]["compactions"]] == ["consensus"]
+    assert fitted["news"] == news
+    assert fitted["analysis_lineage"] == base["analysis_lineage"]
+
+
+def test_wider_projection_still_fails_closed_when_the_protected_core_cannot_fit() -> None:
+    with pytest.raises(
+        company_research_advisor.CompanyResearchAdviceUnavailable, match="프롬프트 예산",
+    ):
+        company_research_advisor._fit_fact_budget(
+            {
+                "analysis_lineage": {"analysis_id": "a-1", "revision": "r-1"},
+                "identity": {"symbol": "005930", "name": "삼성전자"},
+                "news": [{"headline": "뉴스 " * 200}],
+            },
+            target_bytes=64,
+            phase="test_fail_closed",
+        )
 
 
 def _analysis():

@@ -403,9 +403,104 @@ PARTIAL/UNSUPPORTED인 축은 존재하는 하위 사실만
 "strategy_id":"...","playbook":"...","action":"WATCH|AVOID|MANAGE","conviction":1,
 "rationale":["근거"],"counter_evidence":["반대 근거"],"trigger":"입력 좌표/조건",
 "invalidation":"입력 무효화 조건"}],"risks":["위험"],"data_gaps":["결손"]}"""
-PROMPT_REVISION = "desk_trader_advisor.v2." + hashlib.sha1(
+# v2 -> v3 (DK-3): the request contract changed even though the system prompt text did not.
+# ``format`` is now a per-batch JSON Schema instead of ``"json"``, and the transport orders the
+# fact sheet by decision relevance.  The approval manifest freezes this revision, so a request
+# contract change has to be visible in the lineage rather than hidden behind an unchanged hash.
+PROMPT_REVISION = "desk_trader_advisor.v3." + hashlib.sha1(
     SYSTEM_PROMPT.encode("utf-8")
 ).hexdigest()[:8]
+
+# ``format: "json"`` only guarantees syntactically valid JSON.  The company research advisor's
+# live probe recorded a local model answering with an entirely different object under syntax-only
+# JSON, so this call constrains generation with a JSON Schema whose scenario identifiers are enum
+# bound to the batch actually being reviewed.  ``validate_trader_advice`` below keeps ownership of
+# evidence semantics (finding-ID membership, exhaustive coverage, injection hygiene): the schema is
+# the first of two defences, never a replacement for the second.
+_SCHEMA_STRING = {"type": "string", "minLength": 1}
+_SCHEMA_STRINGS = {"type": "array", "items": _SCHEMA_STRING}
+
+
+def _schema_enum(rows: Sequence[Mapping[str, Any]], key: str) -> list[str]:
+    return sorted({
+        value for row in rows
+        if isinstance(value := row.get(key), str) and value
+    })
+
+
+def output_schema_for(facts: Mapping[str, Any]) -> dict[str, Any]:
+    """Build the batch-exact output schema; identifiers are enum-bound to this fact sheet."""
+    rows = [
+        row for row in (facts.get("supported_scenarios") or [])
+        if isinstance(row, Mapping)
+    ]
+    scenario_ids = _schema_enum(rows, "scenario_id")
+    opportunity = {
+        "type": "object",
+        "required": [
+            "scenario_id", "symbol", "strategy_id", "playbook", "action", "conviction",
+            "rationale", "counter_evidence", "trigger", "invalidation",
+        ],
+        "properties": {
+            "scenario_id": {"type": "string", "enum": scenario_ids},
+            "symbol": {"type": "string", "enum": _schema_enum(rows, "symbol")},
+            "strategy_id": {"type": "string", "enum": _schema_enum(rows, "strategy_id")},
+            "playbook": {"type": "string", "enum": _schema_enum(rows, "playbook")},
+            "action": {"type": "string", "enum": sorted(_ACTIONS)},
+            "conviction": {"type": "integer", "minimum": 1, "maximum": 5},
+            "rationale": {**_SCHEMA_STRINGS, "minItems": 1, "maxItems": 8},
+            "counter_evidence": {**_SCHEMA_STRINGS, "maxItems": 8},
+            "trigger": _SCHEMA_STRING,
+            "invalidation": _SCHEMA_STRING,
+        },
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "required": [
+            "desk_stance", "headline", "market_context", "opportunities", "risks", "data_gaps",
+        ],
+        "properties": {
+            "desk_stance": {"type": "string", "enum": sorted(_STANCES)},
+            "headline": _SCHEMA_STRING,
+            "market_context": {**_SCHEMA_STRINGS, "maxItems": 5},
+            # The validator demands exactly one verdict per supported scenario, so the schema
+            # pins the array length instead of leaving coverage to instruction following.
+            "opportunities": (
+                {
+                    "type": "array", "items": opportunity,
+                    "minItems": len(scenario_ids), "maxItems": len(scenario_ids),
+                }
+                if scenario_ids
+                else {"type": "array", "items": _SCHEMA_STRING, "maxItems": 0}
+            ),
+            "risks": {**_SCHEMA_STRINGS, "maxItems": 8},
+            "data_gaps": {**_SCHEMA_STRINGS, "maxItems": 8},
+        },
+        "additionalProperties": False,
+    }
+
+
+# "Lost in the Middle" (Liu et al., 2023): long-context recall is best at the start and end of the
+# input.  The durable fact sheet keeps its producer order and the fingerprints below hash the
+# canonical ``sort_keys`` form, so this ordering is a transport concern only: entry/stop/target
+# coordinates and the analysed company facts lead, the standing authority and capability
+# constraints close, and the tabular reader instruction stays after the JSON.
+_PROMPT_LEAD_KEYS = (
+    "supported_scenarios", "company_analysis", "candidate_context", "strategy_catalog",
+)
+_PROMPT_TAIL_KEYS = ("strategy_research_capabilities", "authority")
+
+
+def prompt_ordered_facts(facts: Mapping[str, Any]) -> dict[str, Any]:
+    """Reorder the transport projection by decision relevance without dropping any key."""
+    lead = {key: facts[key] for key in _PROMPT_LEAD_KEYS if key in facts}
+    tail = {key: facts[key] for key in _PROMPT_TAIL_KEYS if key in facts}
+    middle = {
+        key: value for key, value in facts.items()
+        if key not in lead and key not in tail
+    }
+    return {**lead, **middle, **tail}
 
 
 def _text(value: Any, limit: int = 500) -> str | None:
@@ -504,21 +599,28 @@ def resolve_model(model: str | None = None) -> str:
 
 
 def _default_generate(model: str, facts: dict[str, Any]) -> Any:
+    output_schema = output_schema_for(facts)
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {
             "role": "user",
-            "content": compact_llm_json(facts) + TABULAR_JSON_READER_INSTRUCTION,
+            "content": (
+                compact_llm_json(prompt_ordered_facts(facts))
+                + TABULAR_JSON_READER_INSTRUCTION
+            ),
         },
     ]
+    # The schema is request material, so it is preflighted with the messages instead of being
+    # spent silently out of the answer reservation.
     budget = plan_prompt_budget(
         messages, reserved_output_tokens=_RESERVED_OUTPUT_TOKENS,
+        output_schema=output_schema,
     )
     num_ctx = int(budget["num_ctx"])
     response = httpx.post(_OLLAMA_URL, json={
         "model": model,
         "messages": messages,
-        "format": "json", "stream": False,
+        "format": output_schema, "stream": False,
         "options": {
             "temperature": 0.15, "num_ctx": num_ctx,
             "num_predict": _RESERVED_OUTPUT_TOKENS,
@@ -531,6 +633,12 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
 
 
 def _facts_digest(facts: Any) -> str:
+    """Hash the canonical (key-sorted) fact sheet, never the prompt bytes.
+
+    ``prompt_ordered_facts`` may reorder the transport projection for recall; the approval and
+    comparison lineage must stay stable across such transport changes, so both fingerprints below
+    are computed from the sorted form of the durable sheet.
+    """
     payload = json.dumps(facts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -753,6 +861,6 @@ __all__ = [
     "PROMPT_REVISION", "SYSTEM_PROMPT", "TraderAdviceUnavailable", "TraderFactSheet",
     "build_premarket_trader_plan", "build_trader_fact_sheet", "build_trader_fact_sheets",
     "generate_premarket_trader_plan",
-    "generate_trader_advice", "resolve_model",
+    "generate_trader_advice", "output_schema_for", "prompt_ordered_facts", "resolve_model",
     "validate_trader_advice",
 ]

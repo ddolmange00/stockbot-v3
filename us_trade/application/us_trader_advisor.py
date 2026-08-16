@@ -66,7 +66,11 @@ deterministic_gate.hard_block=true면 반드시 AVOID하라. FETCH_FAILED/NOT_RE
 "decisions":[{"scenario_revision":"...","symbol":"...","action":"SELECT|AVOID",
 "conviction":1,"rationale":["근거"],"counter_evidence":["반대근거"]}],
 "risks":["위험"],"data_gaps":["결손"]}"""
-US_PROMPT_REVISION = "us_trader_advisor.v3." + hashlib.sha1(
+# v3 -> v4 (DK-3): the prompt text is unchanged but the request contract is not.  ``format`` is now
+# a per-batch JSON Schema instead of ``"json"``, and the candidate/analysis projection below keeps
+# more rows and longer strings.  The US shadow approval manifest freezes ``source_prompt_revision``,
+# so this change has to be visible in the lineage rather than hidden behind an unchanged hash.
+US_PROMPT_REVISION = "us_trader_advisor.v4." + hashlib.sha1(
     US_PROMPT.encode()
 ).hexdigest()[:8]
 
@@ -111,25 +115,41 @@ def _plan_integrity(plan: Mapping[str, Any]) -> str:
     return _digest({key: value for key, value in plan.items() if key != "plan_integrity"})
 
 
-def _compact(value: Any, *, depth: int = 0, max_rows: int = 1) -> Any:
+_MAX_ROWS = 3
+_STRING_LIMIT = 520
+
+
+def _compact(
+    value: Any, *, depth: int = 0, max_rows: int = _MAX_ROWS,
+    string_limit: int = _STRING_LIMIT,
+) -> Any:
+    """Bound the prompt projection at the KR company-research advisor's row/string budget.
+
+    The former defaults (1 row, 250 characters) collapsed multi-row evidence to a single row and
+    cut narrative facts — a four-item 10-K Item 1 excerpt arrived as one truncated sentence.  The
+    per-batch byte contract in :func:`_fact_batches` is unchanged and still fails closed, so the
+    wider projection costs batch density, not the budget guarantee.
+    """
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return value[:250]
+        return value[:string_limit]
     if depth >= 6:
         return "TRUNCATED_AT_PROMPT_BOUNDARY"
     if isinstance(value, Mapping):
         return {
-            str(key): _compact(child, depth=depth + 1, max_rows=max_rows)
+            str(key): _compact(
+                child, depth=depth + 1, max_rows=max_rows, string_limit=string_limit,
+            )
             for key, child in list(value.items())[:32]
             if key not in {"bars", "chart_series", "raw", "content"}
         }
     if isinstance(value, (list, tuple)):
         return [
-            _compact(child, depth=depth + 1, max_rows=max_rows)
+            _compact(child, depth=depth + 1, max_rows=max_rows, string_limit=string_limit)
             for child in list(value)[:max_rows]
         ]
-    return str(value)[:250]
+    return str(value)[:string_limit]
 
 
 def _latest_candidate_file(root: Path, *, now: datetime) -> CandidateFile | None:
@@ -422,7 +442,73 @@ def _validate(raw: Any, facts: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
+# ``format: "json"`` only guarantees syntactically valid JSON, not this contract.  The schema is
+# rebuilt per batch so ``scenario_revision``/``symbol`` are enum-bound to the exact identities being
+# reviewed; :func:`_validate` still owns the semantics the schema cannot express (one decision per
+# eligible identity, finding-ID membership, injection hygiene).
+_SCHEMA_STRING = {"type": "string", "minLength": 1}
+_SCHEMA_STRINGS = {"type": "array", "items": _SCHEMA_STRING}
+
+
+def output_schema_for(facts: Mapping[str, Any]) -> dict[str, Any]:
+    rows = [
+        row for row in (facts.get("review_scenarios") or []) if isinstance(row, Mapping)
+    ]
+    identities = [
+        row["identity"] for row in rows if isinstance(row.get("identity"), Mapping)
+    ]
+    revisions = sorted({
+        value for identity in identities
+        if isinstance(value := identity.get("scenario_revision"), str) and value
+    })
+    symbols = sorted({
+        value for identity in identities
+        if isinstance(value := identity.get("symbol"), str) and value
+    })
+    decision = {
+        "type": "object",
+        "required": [
+            "scenario_revision", "symbol", "action", "conviction",
+            "rationale", "counter_evidence",
+        ],
+        "properties": {
+            "scenario_revision": {"type": "string", "enum": revisions},
+            "symbol": {"type": "string", "enum": symbols},
+            "action": {"type": "string", "enum": ["AVOID", "SELECT"]},
+            "conviction": {"type": "integer", "minimum": 1, "maximum": 5},
+            "rationale": {**_SCHEMA_STRINGS, "minItems": 1, "maxItems": 8},
+            "counter_evidence": {**_SCHEMA_STRINGS, "maxItems": 8},
+        },
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "required": [
+            "desk_stance", "headline", "market_context", "decisions", "risks", "data_gaps",
+        ],
+        "properties": {
+            "desk_stance": {"type": "string", "enum": ["RISK_OFF", "SELECTIVE", "WAIT"]},
+            "headline": _SCHEMA_STRING,
+            "market_context": {**_SCHEMA_STRINGS, "maxItems": 5},
+            # ``_validate`` rejects any batch that is not judged exactly once per identity, so the
+            # array length is pinned instead of being left to instruction following.
+            "decisions": (
+                {
+                    "type": "array", "items": decision,
+                    "minItems": len(revisions), "maxItems": len(revisions),
+                }
+                if revisions
+                else {"type": "array", "items": _SCHEMA_STRING, "maxItems": 0}
+            ),
+            "risks": {**_SCHEMA_STRINGS, "maxItems": 8},
+            "data_gaps": {**_SCHEMA_STRINGS, "maxItems": 8},
+        },
+        "additionalProperties": False,
+    }
+
+
 def _default_generate(model: str, facts: dict[str, Any]) -> Any:
+    output_schema = output_schema_for(facts)
     messages = [
         {"role": "system", "content": US_PROMPT},
         {
@@ -432,12 +518,13 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
     ]
     budget = plan_prompt_budget(
         messages, reserved_output_tokens=_RESERVED_OUTPUT_TOKENS,
+        output_schema=output_schema,
     )
     num_ctx = int(budget["num_ctx"])
     response = httpx.post(OLLAMA_CHAT_URL, json={
         "model": model,
         "messages": messages,
-        "format": "json", "stream": False,
+        "format": output_schema, "stream": False,
         "options": {
             "temperature": 0.15, "num_ctx": num_ctx,
             "num_predict": _RESERVED_OUTPUT_TOKENS,
@@ -702,5 +789,6 @@ def produce_us_shadow_plan(
 
 __all__ = [
     "US_ADVICE_FILENAME", "US_PLAN_FILENAME", "US_PLAN_SCHEMA", "US_PROMPT_REVISION",
-    "UsPlanProductionReport", "UsTraderAdviceUnavailable", "produce_us_shadow_plan",
+    "UsPlanProductionReport", "UsTraderAdviceUnavailable", "output_schema_for",
+    "produce_us_shadow_plan",
 ]

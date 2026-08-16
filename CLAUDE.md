@@ -81,6 +81,12 @@ one-shot export(분석 job 6개 호출부)가 시장판 축을 blank 로 되돌�
 (분석 경로 LLM 0), capsule 투영(소비자 7곳 수혜), 워커 300s 슬롯(3건/사이클·DART/KIS 무접촉).
 전수 pytest(15,085 nodeids) exit 0·ruff 클린. 미검증 = 실 Ollama 가동(실모델 통과율·대형 원문 토큰
 실측 — 다음 워커 실가동에서 `filing digest produced/rejected` 로그 확인)·데스크 화면 노출(DK-4).
+**DK-3②③④ 완료(2026-08-16, coder 2팀 병렬 + lead 클래스 완결·재검수)**: ②공시 본문 예산 위험도
+우선 선별(시간순 절단 폐지·총 시도 ≤12 확정) ③LLM 출력 Schema 강제 전 호출부 통일(trader 계열
+enum 바인딩·건수 고정 + brief/report/전략추출/논지초안까지 클래스 전수 — 사후 검증 2중 방어 유지·
+prompt revision bump desk v3/us v4·실 Ollama 6스키마 수용 probe) ④투영 재배분(서술형 360자·US
+_compact 520자/3행·desk 시트 중요필드 우선 직렬화·fingerprint canonical 불변 테스트 고정).
+잔여 실측 = 헤드룸 타이트 배치 fail-closed 빈도·US 배치 수·revision bump 후 첫 캐시 재생성.
 
 **(보류 — 러너 재기동 승인 시 유효) 월요일 실데이터 실행 커서(코드 통과와 분리, 실측 전 미확인):**
 

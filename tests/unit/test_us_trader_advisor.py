@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -11,6 +12,7 @@ from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
 from tests.unit.test_company_analysis import _analysis as _base_analysis
 from tests.unit.test_us_shadow_book import TestRunTick
+from us_trade.application import us_trader_advisor
 from us_trade.application.us_trader_advisor import US_PLAN_FILENAME, produce_us_shadow_plan
 
 _NOW = datetime(2026, 7, 30, 19, 0, tzinfo=UTC)
@@ -258,6 +260,78 @@ def test_deterministic_filing_block_is_reviewed_but_excluded_from_every_book(tmp
         ShadowComparisonArm.DETERMINISTIC_BASELINE.value
     ]
     assert [row["symbol"] for row in baseline["scenarios"]] == ["AAAAB"]
+
+
+def test_ollama_call_binds_a_batch_exact_json_schema_not_syntax_only_json(
+    tmp_path, monkeypatch,
+) -> None:
+    shared_observe = tmp_path / "shared-observe"
+    us_observe = tmp_path / "us-observe"
+    doc = _candidate_doc(2)
+    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
+    for index, row in enumerate(doc["candidates"]):
+        _save_analysis(shared_observe, row["symbol"], index)
+    seen: dict = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {
+                    "content": json.dumps(
+                        _batch_output(seen["facts"]), ensure_ascii=False,
+                    ),
+                },
+                "prompt_eval_count": 4000,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    def transport(model, facts):
+        seen["facts"] = facts
+        return us_trader_advisor._default_generate(model, facts)
+
+    monkeypatch.setattr(us_trader_advisor.httpx, "post", fake_post)
+    report = produce_us_shadow_plan(
+        shared_state_dir=tmp_path / "shared-state",
+        shared_observe_dir=shared_observe,
+        us_state_dir=tmp_path / "us-state",
+        us_observe_dir=us_observe,
+        now=_NOW,
+        model="test-model",
+        generate_fn=transport,
+    )
+
+    schema = seen["format"]
+    revisions = sorted(
+        row["identity"]["scenario_revision"] for row in seen["facts"]["review_scenarios"]
+    )
+    assert schema["type"] == "object"
+    assert set(schema["required"]) == {
+        "desk_stance", "headline", "market_context", "decisions", "risks", "data_gaps",
+    }
+    decisions = schema["properties"]["decisions"]
+    assert decisions["minItems"] == decisions["maxItems"] == 2
+    assert decisions["items"]["properties"]["scenario_revision"]["enum"] == revisions
+    assert decisions["items"]["properties"]["symbol"]["enum"] == ["AAAAA", "AAAAB"]
+    assert decisions["items"]["properties"]["action"]["enum"] == ["AVOID", "SELECT"]
+    assert report.plan["prompt_revision"].startswith("us_trader_advisor.v4.")
+    assert report.plan["evaluated_scenario_count"] == 2
+    assert report.manifest["source_prompt_revision"] == report.plan["prompt_revision"]
+
+
+def test_prompt_projection_keeps_multiple_rows_and_long_narrative_facts() -> None:
+    long_text = "미" * 900
+    projected = us_trader_advisor._compact({
+        "rows": [{"text": long_text}, {"text": "두번째"}, {"text": "세번째"}, {"text": "네번째"}],
+    })
+
+    assert len(projected["rows"]) == 3
+    assert len(projected["rows"][0]["text"]) == 520
 
 
 def test_tampered_cached_plan_is_regenerated_before_publish(tmp_path) -> None:

@@ -207,6 +207,78 @@ def _clip(v: Any, n: int = _MAX_FIELD) -> str | None:
     return str(v)[:n] if isinstance(v, str) and v.strip() else None
 
 
+# ``format: "json"`` 은 **문법만** 보장한다 — 키 이름·enum·헤드라인 멤버십은 보장하지 않는다.
+# 아래 스키마는 :func:`_validate` 가 받아들이는 구조를 그대로 옮겨 생성 자체를 구속하고, 뉴스
+# 제목·섹터명은 **이 호출의 입력 풀**로 enum 바인딩한다(풀이 비면 해당 배열을 0개로 잠근다).
+# 사후 검증(`_validate`)은 그대로 유지된다 — 스키마는 1차 방어이고 환각·오염 판정 권한은 계속
+# 검증기가 갖는다(접두 매칭·symbol 바인딩·severity 범위).
+_SCHEMA_STRING = {"type": "string", "minLength": 1}
+
+
+def _enum_array(pool: list[str], *, item: dict[str, Any], max_items: int) -> dict[str, Any]:
+    if not pool:
+        return {"type": "array", "items": _SCHEMA_STRING, "maxItems": 0}
+    return {"type": "array", "items": item, "maxItems": max_items}
+
+
+def output_schema_for(facts: dict[str, Any]) -> dict[str, Any]:
+    """입력 사실에 enum 바인딩된 출력 스키마(호출 시점 조립 — 뉴스 풀이 호출마다 다르다)."""
+    us_heads = sorted({
+        str(n.get("headline")) for n in (facts.get("전일_미장") or {}).get("뉴스") or []
+        if isinstance(n, dict) and n.get("headline")
+    })
+    kr_titles = sorted({
+        str(r.get("title")) for r in facts.get("국장_봇_실참조_뉴스") or []
+        if isinstance(r, dict) and r.get("title")
+    })
+    sectors = sorted({
+        str(name) for name in facts.get("국장_섹터명단") or [] if name
+    })
+    return {
+        "type": "object",
+        "required": [
+            "market_thesis", "us_impact_on_kr", "news_notes", "kr_news_notes",
+            "caveats", "add_caution", "kr_sector_hints",
+        ],
+        "properties": {
+            "market_thesis": _SCHEMA_STRING,
+            "us_impact_on_kr": _SCHEMA_STRING,
+            "news_notes": _enum_array(us_heads, max_items=_MAX_NOTES, item={
+                "type": "object",
+                "required": ["headline", "why_matters", "kr_impact"],
+                "properties": {
+                    "headline": {"type": "string", "enum": us_heads},
+                    "why_matters": _SCHEMA_STRING,
+                    "kr_impact": _SCHEMA_STRING,
+                },
+                "additionalProperties": False,
+            }),
+            "kr_news_notes": _enum_array(kr_titles, max_items=_MAX_NOTES, item={
+                "type": "object",
+                "required": ["title", "implication", "severity"],
+                "properties": {
+                    "title": {"type": "string", "enum": kr_titles},
+                    "implication": _SCHEMA_STRING,
+                    "severity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                },
+                "additionalProperties": False,
+            }),
+            "caveats": _SCHEMA_STRING,
+            "add_caution": {"type": "boolean"},
+            "kr_sector_hints": _enum_array(sectors, max_items=4, item={
+                "type": "object",
+                "required": ["sector", "direction"],
+                "properties": {
+                    "sector": {"type": "string", "enum": sectors},
+                    "direction": {"type": "string", "enum": ["강세", "약세"]},
+                },
+                "additionalProperties": False,
+            }),
+        },
+        "additionalProperties": False,
+    }
+
+
 def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
     """LLM 출력 스키마 검증 + 환각 뉴스 차단. 불일치 = None(전체 드롭 — 부분 신뢰 금지)."""
     if not isinstance(raw, dict):
@@ -277,7 +349,7 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _default_generate(model: str, facts: dict[str, Any]) -> Any:
-    """Ollama /api/chat (format=json·저온). 실패는 caller 가 잡는다.
+    """Ollama /api/chat (format=JSON Schema·저온). 실패는 caller 가 잡는다.
 
     num_ctx 명시 + 절단 감지 = position_advisor 와 동일 결함 계열 수리(2026-08-02 실측:
     num_ctx 미지정 시 기본 창을 넘는 입력이 **조용히 잘리고** 모델이 잘린 근거 위에서 그럴듯한
@@ -290,7 +362,7 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
         ],
-        "format": "json",
+        "format": output_schema_for(facts),
         "stream": False,
         "options": {"temperature": 0.2, "num_ctx": DEFAULT_LOCAL_LLM_CONTEXT_TOKENS},
     }, timeout=_TIMEOUT_SEC)
@@ -467,4 +539,4 @@ def load_add_caution(path: str | Path | None) -> bool:
     return _load_brief_cached(path).get("add_caution") is True
 
 
-__all__ = ["INTERPRETATION_FILENAME", "compute_morning_sector_caution", "load_add_caution", "load_caution_sectors", "load_severity_map", "refresh_interpretation_brief"]
+__all__ = ["INTERPRETATION_FILENAME", "compute_morning_sector_caution", "load_add_caution", "load_caution_sectors", "load_severity_map", "output_schema_for", "refresh_interpretation_brief"]

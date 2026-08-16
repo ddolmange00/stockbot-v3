@@ -1345,9 +1345,18 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   캐시-only 부착(분석 경로 LLM 0), capsule bounded 투영(`digested_filings` 카운트 — 소비자 7곳
   자동 수혜), 워커 300s 슬롯(사이클 3건·DART/KIS 무접촉·fail-soft). **잔여(①)**: 실 Ollama 가동
   검증(실모델 스키마 통과율·대형 원문 `prompt_eval_count` 실측)·데스크 화면 노출(DK-4 소관).
-  ②본문 fetch 예산 시간순 12건→`risk_level`/`filing_items` 선별 ③desk/us trader·brief 계열
-  `format:"json"`→JSON Schema 강제(리서치·포지션조언과 동형) ④프롬프트 투영 재배분(핵심 필드
-  앞/뒤 배치·서술형 120자 절단 완화·US `_compact` 250자 완화) — 효과 판정은 shadow 3-arm 실측으로만.
+  ②**완료(2026-08-16)** — 본문 fetch 예산을 시간순 절단→위험도 우선 선별(CRITICAL>RISK>CAUTION>INFO·
+  동급은 최신순, 총 시도 ≤12 확정·facts 순서 불변·판별력 있는 회귀 테스트 4건). 한계 명시 = 표제
+  기반 위험도라 표제 중립·본문 위험 공시는 여전히 예산 밖 가능. ③**완료(2026-08-16)** — LLM 출력
+  Schema 강제를 전 호출부로 통일: desk trader(시나리오/심볼/전략 enum·건수 고정)·us trader·
+  interpretation(헤드라인/섹터 enum)·eod review·broker report(+ 잔여 클래스 lead 직접 완결:
+  strategy_extraction 3프롬프트·thesis_draft). 사후 검증은 전부 2중 방어로 유지, prompt revision
+  bump(desk v3·us v4 — 승인 계보 라벨 관통 확인), 실 Ollama probe 6스키마 수용·enum 구속 실측.
+  ④**완료(2026-08-16)** — 서술형 절단 120→360자·business_facts 3행·news 를 tighten 후순위로,
+  US `_compact` 1행/250자→3행/520자(KR 동급), desk 사실시트 프롬프트 직렬화를 중요 필드
+  우선(시나리오·시세 앞/지시 뒤)으로 재배열하되 fingerprint 는 canonical(sort_keys) 산식 불변
+  (테스트로 고정). 효과 판정은 shadow 3-arm 실측으로만(단정 금지). 잔여 실측 = 헤드룸 타이트
+  배치의 PromptBudgetExceeded 빈도·US 배치 수 증가·revision bump 후 첫 실행 캐시 재생성 1회.
 - [ ] **DK-4 UI 위계·정보구조:** ①`cardT()` heading 승격(88카드 제목 위계 역전 해소) ②포맷터 SSOT
   (지표별 자릿수 표 — `toFixed` 직접 호출 197건 흡수·`+`부호 통일) ③색 3축 분리(가격방향/시스템상태/
   계획선)+부호·화살표 중복 인코딩(색 단독 의존 금지) ④sticky 표 헤더·단축키 `0`/`-` 수리

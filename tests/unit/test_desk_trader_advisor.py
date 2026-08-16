@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
+from trade.application import desk_trader_advisor
 from trade.application.desk_trader_advisor import (
     TraderAdviceUnavailable,
     build_premarket_trader_plan,
@@ -326,6 +329,79 @@ def test_premarket_plan_is_durable_but_never_creates_an_arm_or_order(tmp_path) -
     files = {path.name for path in tmp_path.iterdir()}
     assert files == {"desk_trader_advice.json", "premarket_trader_plan.json"}
     assert not list(tmp_path.glob("*arm*"))
+
+
+def test_ollama_call_binds_a_batch_exact_json_schema_not_syntax_only_json(monkeypatch) -> None:
+    sheets = build_trader_fact_sheets(_snapshot(
+        _scenario(), _scenario(scenario_id="sc-2", symbol="000660"),
+    ))
+    facts = sheets[0].facts
+    seen: dict = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {
+                    "content": json.dumps(_batch_output(facts), ensure_ascii=False),
+                },
+                "prompt_eval_count": 4000,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(desk_trader_advisor.httpx, "post", fake_post)
+    raw = desk_trader_advisor._default_generate("qwen2.5:14b", facts)
+
+    schema = seen["format"]
+    assert schema["type"] == "object"
+    assert set(schema["required"]) == {
+        "desk_stance", "headline", "market_context", "opportunities", "risks", "data_gaps",
+    }
+    opportunities = schema["properties"]["opportunities"]
+    assert opportunities["minItems"] == opportunities["maxItems"] == len(sheets[0].allowed)
+    item = opportunities["items"]["properties"]
+    assert item["scenario_id"]["enum"] == sorted(sheets[0].allowed)
+    assert item["symbol"]["enum"] == ["000660", "005930"]
+    assert item["action"]["enum"] == ["AVOID", "MANAGE", "WATCH"]
+    assert schema["properties"]["desk_stance"]["enum"] == [
+        "MANAGE_ONLY", "RISK_OFF", "SELECTIVE", "WAIT",
+    ]
+    assert validate_trader_advice(raw, sheets[0]) is not None
+
+
+def test_empty_batch_schema_locks_opportunities_to_zero_items() -> None:
+    schema = desk_trader_advisor.output_schema_for(build_trader_fact_sheet(_snapshot()).facts)
+
+    assert schema["properties"]["opportunities"]["maxItems"] == 0
+    assert "minItems" not in schema["properties"]["opportunities"]
+
+
+def test_prompt_orders_decision_coordinates_first_without_moving_the_fingerprint() -> None:
+    snapshot = _snapshot(_scenario())
+    sheet = build_trader_fact_sheet(snapshot)
+    ordered = desk_trader_advisor.prompt_ordered_facts(sheet.facts)
+
+    assert list(ordered)[:4] == [
+        "supported_scenarios", "company_analysis", "candidate_context", "strategy_catalog",
+    ]
+    assert list(ordered)[-2:] == ["strategy_research_capabilities", "authority"]
+    assert set(ordered) == set(sheet.facts)
+    assert ordered == sheet.facts  # 순서만 다르고 내용은 동일(누락 0)
+    # 프롬프트 직렬화 순서는 승인 계보에 영향을 주지 않는다(canonical sort_keys 해시).
+    assert desk_trader_advisor._facts_digest(ordered) == \
+        desk_trader_advisor._facts_digest(sheet.facts)
+    assert desk_trader_advisor._batch_fingerprint(sheet, "test-model").endswith(
+        desk_trader_advisor._facts_digest(sheet.facts)
+    )
+
+
+def test_prompt_revision_declares_the_schema_bound_request_contract() -> None:
+    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v3.")
 
 
 def test_dashboard_route_is_explicit_post_and_passes_current_surface(tmp_path) -> None:

@@ -284,15 +284,46 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+# ``format: "json"`` 은 문법만 보장한다 — 키 이름도 area enum 도 보장하지 않는다. 아래 스키마는
+# :func:`_validate` 가 받아들이는 구조 그대로이며, area 는 `_VALID_AREAS` 로 enum 바인딩한다.
+# 종목코드 환각 차단은 스키마로 표현할 수 없으므로 사후 검증이 계속 소유한다(이중 방어).
+_SCHEMA_STRING = {"type": "string", "minLength": 1}
+_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["today_review", "self_critique", "owner_asks", "caveats"],
+    "properties": {
+        "today_review": _SCHEMA_STRING,
+        "self_critique": _SCHEMA_STRING,
+        "owner_asks": {
+            "type": "array",
+            "maxItems": _MAX_ASKS,
+            "items": {
+                "type": "object",
+                "required": ["area", "what", "evidence", "severity"],
+                "properties": {
+                    "area": {"type": "string", "enum": sorted(_VALID_AREAS)},
+                    "what": _SCHEMA_STRING,
+                    "evidence": _SCHEMA_STRING,
+                    "severity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                },
+                "additionalProperties": False,
+            },
+        },
+        "caveats": _SCHEMA_STRING,
+    },
+    "additionalProperties": False,
+}
+
+
 def _default_generate(model: str, facts: dict[str, Any]) -> Any:
-    """Ollama /api/chat(format=json·저온). 실패는 caller 가 잡는다(interpretation_brief 동형)."""
+    """Ollama /api/chat(format=JSON Schema·저온). 실패는 caller 가 잡는다(형제 경로 동형)."""
     resp = httpx.post(_OLLAMA_URL, json={
         "model": model,
         "messages": [
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
         ],
-        "format": "json",
+        "format": _OUTPUT_SCHEMA,
         "stream": False,
         "options": {"temperature": 0.2, "num_ctx": DEFAULT_LOCAL_LLM_CONTEXT_TOKENS},
     }, timeout=_TIMEOUT_SEC)

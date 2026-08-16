@@ -214,6 +214,61 @@ def test_compute_morning_sector_caution_branches():
                                           caution_sectors=cs, sector_rs_lookup=None) is False
 
 
+def test_ollama_call_binds_input_pools_as_json_schema_enums(tmp_path, monkeypatch):
+    from trade.observe.market_context import interpretation_brief
+
+    snap = _snapshot()
+    snap["sector_rs"] = {"sectors": [{"sector": "에너지"}, {"sector": "은행"}]}
+    obs = _write_snap(tmp_path, snap)
+    seen: dict = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {"content": json.dumps({
+                    "market_thesis": "t.", "us_impact_on_kr": "u.",
+                    "news_notes": [], "kr_news_notes": [], "caveats": "c.",
+                    "add_caution": False, "kr_sector_hints": [],
+                }, ensure_ascii=False)},
+                "prompt_eval_count": 3000,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(interpretation_brief.httpx, "post", fake_post)
+    brief = refresh_interpretation_brief(
+        tmp_path, obs, now=_NOW, generate_fn=interpretation_brief._default_generate,
+    )
+
+    schema = seen["format"]
+    assert schema["type"] == "object"
+    assert schema["properties"]["news_notes"]["items"]["properties"]["headline"]["enum"] == [
+        "Iran hits Gulf states after strikes",
+    ]
+    assert schema["properties"]["kr_news_notes"]["items"]["properties"]["title"]["enum"] == [
+        "삼성전자 신규 수주",
+    ]
+    assert schema["properties"]["kr_sector_hints"]["items"]["properties"]["sector"]["enum"] == [
+        "에너지", "은행",
+    ]
+    assert schema["properties"]["add_caution"] == {"type": "boolean"}
+    assert brief is not None and brief["market_thesis"] == "t."
+
+
+def test_schema_locks_empty_pools_to_zero_items():
+    from trade.observe.market_context.interpretation_brief import output_schema_for
+
+    schema = output_schema_for({})
+
+    for key in ("news_notes", "kr_news_notes", "kr_sector_hints"):
+        assert schema["properties"][key]["maxItems"] == 0
+
+
 def test_ambiguous_title_prefix_dropped(tmp_path):
     # safety-audit R1 봉합: 40자 접두 공유 제목 2개 → 모호 = 드롭(오바인딩 차단)·정확 일치는 통과.
     shared = "[특징주] 반도체 관련주 일제히 강세 지속되며 상승 흐름 이어가" # 40자+ 공유 접두
