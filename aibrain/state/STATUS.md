@@ -3,25 +3,24 @@
 > 사람이 읽는 현재 실행 커서다. 계획 본문과 완료 로그를 복제하지 않는다.
 > backlog 표는 SSOT가 아니라 `scripts/aibrain/validate_state.py --fix-status`가 생성하는 view다.
 
-현재: **[2026-08-09 — RD-8.19/US U4.1 전후보 LLM·독립 비교 book·최신 차트 코드 완료, 실데이터 검증 대기.]**
-KR scan→exact CompanyAnalysis→scenario evaluation→nomination→장전 LLM fact sheet→exact 승인→Shadow entry를
-폐회로로 연결했다. 미완 분석은 별도 publisher가 30초 기본 주기로 exact 완료까지 재발행하고, LLM은 호출당
-12개 제한을 지키며 전 후보를 batch 심사한다. `SELECTIVE+WATCH`는 exact candidate/scan/bar/scenario 계보를
-가진 typed 제안 receipt를 거쳐 `setup_wait` 관심종목으로 적용된다. LLM 입력은 분석 revision을 명시 투영하고
-48KB를 넘으면 fail-closed하며 model·prompt·fact/plan fingerprint를 승인과 `ENTRY_SNAPSHOT`에 동결한다.
-Buffett/ARK/Burry 분류는 `WATCH_ONLY`이고 전략 점수·scenario·short 권한은 0이다.
-KR/US Shadow fill은 quote/last 시점·체결 가능 수량·partial/no-fill·gap-through·비용·slippage·latency 측정
-한계를 기록하고, 고정 계획-R 분모의 net-R·implementation shortfall·MFE/MAE·exit reason을 청산 원장과
-LLM cohort로 투영한다. KR LLM 비교는 exact universe를 봉인한 뒤 baseline 전체 적격군과 LLM 비선택군을
-각각 독립 claim·book·자본으로 같은 observe pass에서 병행하며, 운영 큐/알림/기본 성과 원장과 격리한다.
-US도 exact CompanyAnalysis→12개 batch LLM plan producer와 LLM_SELECTED/DETERMINISTIC_BASELINE/
-ELIGIBLE_NOT_SELECTED 독립 자본 book을 루트 Shadow 러너에 배선했다. 세 book은 candidate parse·quote를
-공유하되 state/journal/approval/effect를 격리한다. 완료 일봉 RVOL은 EOD 관찰로만 남고 GAP/INTRADAY 시드는
-capability 전까지 `OBSERVATION_ONLY`다. 종목 차트는 판단 revision을 그대로 보존하면서 화면만 atomic latest
-ChartSeries와 정규장 WS 부분봉을 합성하고, 호버에 거래소 현지 날짜·시간·OHLCV를 표시한다. 전수 pytest
-14,858 nodeids 수집·exit 0, Ruff·import smoke·JS parse 통과. runner/env/프로세스/실주문은 변경·재기동하지 않았다.
+현재: **[2026-08-16 — 대표님 방향 재정의: 데스크 단독 완결(DK 트랙) 최우선 + 전수 진단 5팀 완료 + index.html 은퇴 집행.]**
+방향(owner 발화 기준): 러너를 켜지 않아도 데스크 앱 기동만으로 브리핑·종목분석·포폴 등 전 축이 자동
+최신화되는 "증권데스크 완벽 구현"이 목표다. 자동매매는 백테스트·스캔전략·시나리오 검증 완전 통과 후
+별도 트랙으로만 진행한다. 실행 큐 = `flow_V2/PLAN.md` §2 **DK-1~DK-6**(단독 데이터 플레인 ∥ 봉 정합·깊이
+→ 공시·LLM → UI 위계 → 포폴 구성 축 → Windows exe 셸).
+진단 확정 사실(5팀 전수 + lead 실코드 재검증): ①봉 부족의 근본 = 스캔이 latest ChartSeries를 283봉
+KRX 시리즈로 덮어씀(분석 10종목 중 8종목 회귀·adjusted 무수정/수정 이원화 동반) ②DART 원문 캐시
+2,100파일 118MB의 LLM 소비 0(원문→LLM 한 구간만 미배선) ③LLM 프롬프트 헤드룸 실측 216토큰·출력 스키마
+강제 비대칭(리서치/포지션=Schema vs 트레이더 플랜=json 모드) ④desk.html 7,836줄 위계 붕괴(카드 제목
+11px<본문 13px·`toFixed` 직접 호출 197건·색 문법 모순) ⑤포트폴리오 구성 축(섹터 캡·상관·조합 제안)
+미구현 — `portfolio_allocator`가 스스로 "후속" 각인 ⑥`market_ohlcv_history` 실물 14거래일뿐(과거 "620일
+백필 완료" 기록과 불일치·삭제 주체 미확인) ⑦2026 거래세 0.20%는 이미 코드 반영 확인(`cost_model.py:56`).
+집행: 체크포인트 커밋 `0045d943`(미커밋 142파일 +15.5k줄 전량 보존) → index.html·사문 proto 2종 삭제
+커밋, `/` 데스크 셸 컷오버(영향 pytest exit 0·ruff 통과·활성 참조 0). KRX 벌크 백필은 승인대로
+재실행했으나 KRX 정보데이터시스템 자체 장애(일요일·로그인 API 비-JSON)로 대기 — 2시간 간격 자동 재시도
+(최대 6회) 백그라운드 가동 중, 종목별 Naver 백엔드는 정상. 러너/env/실주문은 변경하지 않았다.
 
-**월요일 실데이터 전용 실행 커서(코드 통과와 분리, 실측 전 미확인):**
+**(보류 — 러너 재기동 승인 시 유효) 월요일 실데이터 실행 커서(코드 통과와 분리, 실측 전 미확인):**
 
 - **06:30** — scan funnel의 universe→bar→quality→typed→ranked→candidate 수, family별 채택 수,
   `realtime_seed`/coverage/reliability와 자동 분석 준비의 exact/pending/reject 사유를 기록한다.

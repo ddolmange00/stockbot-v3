@@ -1310,6 +1310,44 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
     2단 확인이 완화) ⓒ기동 후 즉사 시 UI 사유 미노출(로그에만 — desk_bot_control.log·trade_runner.log)
     ⓓ실제 앱 ON 클릭 실기동 스모크 미실행(러너 기동 = owner 행위).
 
+### DK — 데스크 단독 완결 트랙 (대표님 방향 재정의 2026-08-16 — 최우선)
+
+> Owner 발화(그대로): "자동매매 러너를 내가 실행을 안시켜도 기본적으로 이 데스크 앱을 켜기만 해도
+> 모든 기능이 되면 좋겠어. 자동매매는 별도로 키고. … 지금은 진짜 그냥 데스크 앱처럼 브리핑, 종목분석,
+> 포폴 등등 그런 증권데스크 시스템을 완벽하게 구현하는 게 목표." 자동매매는 백테스트·스캔전략·시나리오
+> 검증 완전 통과 후 별도 트랙. 근거 = 2026-08-16 전수 진단(봉/UI/LLM/파이프라인/외부조사 5팀, 세션 기록).
+
+- [ ] **DK-1 데스크 단독 데이터 플레인:** 러너 전용이던 주기 생산(시세 pre-refresh enrichment·
+  `kr_index_live`·야간 시세·매크로·수출입·수급·MarketBrief 발행)을 `stock_analysis_worker` 슬롯으로
+  이관한다. 완료 = 러너 OFF에서 데스크 기동만으로 스냅샷 전 축 fresh(현재 `NOT_REQUESTED` 5축 해소),
+  blank_reason에 "one-shot did not request network enrichment"류 사유 0.
+- [ ] **DK-2 봉 정합·깊이:** ①스캔이 latest ChartSeries를 283봉 KRX 시리즈로 되돌리는 덮어쓰기 차단
+  (`chart_series_store.save` 정책 — 실측: 분석 10종목 중 8종목 회귀) ②같은 파일의 adjusted 이원화
+  (분석 무수정 vs 스캔 수정주가) 판정·일원화 ③스캔 일봉 `history_lookback_days` 420→약 1,100
+  캘린더일(pykrx 콜 수 불변) ④US 일봉 750→1,000(`analyze_stock.py` 인자 경로) ⑤분봉 세션 확장은
+  콜예산 계약 테스트 갱신과 함께 별도 슬라이스. 검증 = 분석→스캔 순서 후 latest 750봉·adjusted
+  불변 회귀 테스트.
+- [ ] **DK-3 공시·LLM 최적화:** ①DART 원문 캐시(2,100파일 118MB — 현재 LLM 소비 0)→로컬 LLM
+  다이제스트 생산자(KN-0 검증 요약패턴+`finding_id` 인용 강제) → `DisclosureFact.llm_digest`로
+  filing capsule 소비자 7곳 자동 수혜 ②본문 fetch 예산 시간순 12건→`risk_level`/`filing_items` 선별
+  ③desk/us trader·brief 계열 `format:"json"`→JSON Schema 강제(리서치·포지션조언과 동형)
+  ④프롬프트 투영 재배분(핵심 필드 앞/뒤 배치·서술형 120자 절단 완화·US `_compact` 250자 완화) —
+  효과 판정은 shadow 3-arm 실측으로만.
+- [ ] **DK-4 UI 위계·정보구조:** ①`cardT()` heading 승격(88카드 제목 위계 역전 해소) ②포맷터 SSOT
+  (지표별 자릿수 표 — `toFixed` 직접 호출 197건 흡수·`+`부호 통일) ③색 3축 분리(가격방향/시스템상태/
+  계획선)+부호·화살표 중복 인코딩(색 단독 의존 금지) ④sticky 표 헤더·단축키 `0`/`-` 수리
+  ⑤커맨드 팔레트(종목+화면 점프)와 심볼 연동(전 패널 추종+패널별 핀) ⑥스크리너·관심종목은 고정헤더
+  테이블(카드 그리드 금지)·게이지류 금지 ⑦스캔 funnel 카드(스냅샷에 실림·화면 소비자 0)·US funnel
+  evidence 영속(KR과 동형). 수급 패널은 잠정/확정 상태·외국인 집계 정의를 명시한다.
+- [ ] **DK-5 포트폴리오 구성 축:** `portfolio_allocator`의 예약 자리("sector/correlation은 후속") 확장 —
+  섹터 노출 캡(20~25%는 관례임을 각인)·UCITS 5/10/40 이식·조합 제안 카드(ADVISORY_ONLY·등가중/
+  역변동성 기본·평균추정 최적화 금지)·trader 사실시트에 계산된 집중도/섹터 노출 공급(프롬프트
+  지시-입력 불일치 수리). 전제 = 벌크 백필 복원(SC 스크린 모멘텀 축 데이터 실물화).
+- [ ] **DK-6 Windows exe 셸:** 서버+WebView2 단일 실행파일(더블클릭→데스크 완결). DK-1 완료 전제.
+  macOS `desktop/StockDeskShell.swift`와 동등 계약(정본 URL `/desk`).
+- [x] **DK-0 index.html 은퇴(2026-08-16 대표님 승인):** `/` 데스크 셸 컷오버+구 대시보드·사문 proto
+  2종 삭제. checkpoint 커밋이 최종 상태를 이력 보존(0045d943·후속 커밋).
+
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
 아래 SH-1~SH-9는 삭제하거나 완료로 위장하지 않는다. 기존 Shadow 안전·전략·체결·성과 작업계약으로
@@ -2166,12 +2204,12 @@ finite 로 응답 ②bars_held 원천(seen_trading_dates)이 달력 날짜라 �
 
 ## 4. 현재 착수 순서
 
-1. **Phase 2 Research Desk 승격 승인 대기** — 구현 게이트와 오프라인 인수 증거는 충족했으며 전체 회귀와
-   독립 검수 뒤 대표님이 다음 Phase 진입 여부를 결정한다.
-2. **다음 승인 경계 유지** — 인수 뒤에도 Phase 3 실연결과 Phase 4 자동매매 consumer·runner 재기동은 대표님 별도 승인 전
-   시작하지 않는다.
+1. **DK 트랙(데스크 단독 완결) 최우선** — 대표님 방향 재정의(2026-08-16). 순서 = DK-1(단독 데이터
+   플레인) ∥ DK-2(봉 정합·깊이) → DK-3(공시·LLM) → DK-4(UI) → DK-5(포폴 구성) → DK-6(exe 셸).
+2. **다음 승인 경계 유지** — Phase 4 자동매매 consumer·runner 재기동·cohort ARM은 백테스트·스캔전략·
+   시나리오 검증 완전 통과와 대표님 별도 승인 전 시작하지 않는다.
 
-Phase 4 Shadow backlog, 자동매매 재기동, live 주문, AI·미장·토스 표면은 현재 순서를 앞지르지 않는다.
+Phase 4 Shadow backlog, 자동매매 재기동, live 주문, 토스 표면은 DK 트랙을 앞지르지 않는다.
 
 ## 5. 세부 문서 책임
 
