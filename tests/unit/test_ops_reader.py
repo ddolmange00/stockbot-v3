@@ -315,13 +315,6 @@ def test_argv_summary_masks_broad_secret_names():
     assert "/Users/ljm/STOCKBOT_V3/env/trade.env" in out
 
 
-def test_ops_ui_invalidates_stale_cache_and_surfaces_heartbeat_failure():
-    html = (ROOT / "dashboard" / "templates" / "index.html").read_text(encoding="utf-8")
-
-    assert "if (byPath[API.ops] !== undefined) latestOps = byPath[API.ops];" in html
-    assert "if (!hbSec.available)" in html
-
-
 def test_per_pid_ps_failure_stays_unknown_and_does_not_count_duplicate(tmp_path, monkeypatch):
     from dashboard.ops_reader import OpsReader
 

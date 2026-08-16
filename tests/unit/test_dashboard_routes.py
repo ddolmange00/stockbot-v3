@@ -2388,35 +2388,8 @@ class TestBotControlEndpoint:
         assert bot_desk["spawns"] == [] and not bot_desk["pause"].exists()
 
 
-# --------------------------------------------------------------- 템플릿 JS 구문 게이트(2026-07-20)
-def test_dashboard_inline_js_parses():
-    """index.html 인라인 JS 가 파싱되는지 — 구문 오류 = 대시보드 전체 백지인데 pytest 는 green.
-
-    이 저장소의 대시보드 로직은 대부분 템플릿 안 인라인 JS(2천여 줄)에 있는데, 라우트 테스트는
-    서버측 JSON 만 본다. 즉 JS 를 깨뜨려도 전 테스트가 통과한다 — 2026-07-20 세션에서 인라인 JS 를
-    세 번 편집하며 이 사각을 확인했다. node 가 있으면 실제 파서로 검사하고, 없으면 skip 한다
-    (없는 검증을 했다고 표기하지 않는다 — 원칙 G).
-    """
-    import shutil
-    import subprocess
-    import tempfile
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node 부재 — JS 파싱 검증 미실행(거짓 통과 방지용 skip)")
-
-    import re
-    html = (Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "index.html").read_text(
-        encoding="utf-8"
-    )
-    blocks = [b for b in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S) if b.strip()]
-    assert blocks, "index.html 에 인라인 script 블록이 없다 — 셀렉터가 낡았는지 확인"
-
-    with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as fh:
-        fh.write("\n;\n".join(blocks))
-        path = fh.name
-    proc = subprocess.run([node, "--check", path], capture_output=True, text=True)
-    assert proc.returncode == 0, f"대시보드 인라인 JS 구문 오류:\n{proc.stderr}"
+# index.html 인라인 JS 게이트는 index.html 은퇴(2026-08-16)와 함께 제거 —
+# 데스크 셸의 동형 게이트는 아래 test_desk_inline_js_parses 가 담당한다.
 
 
 def _js_block_at(src: str, open_brace: int) -> int:
@@ -3222,8 +3195,8 @@ class TestDeskSurface:
 
 
 def test_desk_inline_js_parses():
-    """desk.html 인라인 JS 파싱 게이트 — index.html 게이트와 동형(JS 깨지면 데스크 전체 백지인데
-    라우트 테스트는 green). node 있으면 실검사, 없으면 skip(없는 검증 표기 금지 — 원칙 G)."""
+    """desk.html 인라인 JS 파싱 게이트(JS 깨지면 데스크 전체 백지인데 라우트 테스트는 green).
+    node 있으면 실검사, 없으면 skip(없는 검증 표기 금지 — 원칙 G)."""
     import re
     import shutil
     import subprocess
