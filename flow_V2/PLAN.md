@@ -1357,12 +1357,19 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   우선(시나리오·시세 앞/지시 뒤)으로 재배열하되 fingerprint 는 canonical(sort_keys) 산식 불변
   (테스트로 고정). 효과 판정은 shadow 3-arm 실측으로만(단정 금지). 잔여 실측 = 헤드룸 타이트
   배치의 PromptBudgetExceeded 빈도·US 배치 수 증가·revision bump 후 첫 실행 캐시 재생성 1회.
-- [ ] **DK-4 UI 위계·정보구조:** ①`cardT()` heading 승격(88카드 제목 위계 역전 해소) ②포맷터 SSOT
-  (지표별 자릿수 표 — `toFixed` 직접 호출 197건 흡수·`+`부호 통일) ③색 3축 분리(가격방향/시스템상태/
-  계획선)+부호·화살표 중복 인코딩(색 단독 의존 금지) ④sticky 표 헤더·단축키 `0`/`-` 수리
-  ⑤커맨드 팔레트(종목+화면 점프)와 심볼 연동(전 패널 추종+패널별 핀) ⑥스크리너·관심종목은 고정헤더
-  테이블(카드 그리드 금지)·게이지류 금지 ⑦스캔 funnel 카드(스냅샷에 실림·화면 소비자 0)·US funnel
-  evidence 영속(KR과 동형). 수급 패널은 잠정/확정 상태·외국인 집계 정의를 명시한다.
+- [~] **DK-4 UI 위계·정보구조(슬라이스 1 완료 2026-08-16):** ①**완료** `cardT()` 위계 복구 —
+  `.ph .t` 13px/semibold/`--text` + `role="heading"`(수기 헤더 13곳 포함), 실화면 접근성 트리
+  heading 노출 확인 ③**완료** 색 3축 분리 — `--plan-entry/-stop/-target`·`--level-sup/-res/-neutral`
+  토큰 신설(다크/라이트)·`_theme()` getComputedStyle 판독기化·차트 계획선/레벨 하드코딩 hex 전면
+  토큰화·범례에 진입/손절/목표 항목(색 비의존)·brain 성장곡선 축 라벨 미표시 결함 부수 수리
+  ④**완료** 단축키 `0`/`-` 수리 + sticky 표 헤더(긴 표만 `.tbl-wrap max-height`로 자체 스크롤 —
+  "단일 스크롤 소유자" 관례의 의도적 부분 예외, lead 채택) ⑦**KR 완료** 스캔 깔때기 스트립(실화면
+  실증: 유니버스 2,590→390→163→후보 116·provider health·탈락 상위) + **공시 LLM 다이제스트 노출**
+  (AI 요약 배지·키워드 pill·finding 인용 칩 — XSS 이스케이프 실증). 잔여(슬라이스 2): ②포맷터
+  SSOT(`toFixed` 197건·`+`부호 통일) ⑤커맨드 팔레트·심볼 연동 ⑥스크리너/관심종목 고정헤더 테이블
+  전환·게이지 금지 ⑦US funnel evidence 영속(KR 동형) · 수급 패널 잠정/확정·외국인 집계 정의 명시 ·
+  시나리오/포지션 카드의 `손절` 칩이 `--err` 빨강(등락 빨강과 약한 중의성 — 관찰 기록) · 사문
+  canvas 엔진(`drawStockChart`)의 구 색상은 부활 시 토큰화.
 - [ ] **DK-5 포트폴리오 구성 축:** `portfolio_allocator`의 예약 자리("sector/correlation은 후속") 확장 —
   섹터 노출 캡(20~25%는 관례임을 각인)·UCITS 5/10/40 이식·조합 제안 카드(ADVISORY_ONLY·등가중/
   역변동성 기본·평균추정 최적화 금지)·trader 사실시트에 계산된 집중도/섹터 노출 공급(프롬프트

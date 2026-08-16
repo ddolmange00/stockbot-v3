@@ -34,6 +34,12 @@
     --up: #ff5b52; --up-soft: #2a1512; --down: #5b92ff; --down-soft: #101d33; --flat: #8a93a3;
     --ok: #46b98a; --ok-soft:#0f2019; --warn: #e0a23a; --warn-soft: #2a2110; --err: #e0703f; --err-soft: #2a160e;
     --track: #27272a;
+    /* 차트 색 3축 분리 — ①가격 방향(--up 빨강/--down 파랑, 국장 관례) ②매매 계획(진입·손절·목표)
+       ③구조 레벨(지지·저항). 계획선을 빨강/초록으로 그리면 같은 차트에서 빨강이 "상승"과 "손절"을
+       동시에 뜻해 문법이 무너진다. 계획선은 가격축과 hue 를 분리(금색·자홍·청록)하고, 레벨은
+       채도를 낮춘 중성색으로 뒤로 물린다. 색 단독 의존 금지(WCAG 1.4.1) — 선 라벨·범례 텍스트 병기. */
+    --plan-entry:#e0b65c; --plan-stop:#e879f9; --plan-target:#2dd4bf;
+    --level-res:#a9a0c9; --level-sup:#8fb0a2; --level-neutral:#9aa4b2;
     --radius: 14px;
     color-scheme: dark;
   }
@@ -42,6 +48,8 @@
     --text:#171b23;--text-2:rgba(30,38,52,0.66);--text-3:rgba(30,38,52,0.4);
     --accent:#a6791f;--accent-soft:#f2e7cc;--accent-line:#cba648;--up:#d8382e;--up-soft:#fbe9e7;--down:#2560d8;--down-soft:#e6edfc;
     --flat:#6b7280;--ok:#2f8f6b;--ok-soft:#e2f2ec;--warn:#c2760f;--warn-soft:#fbeed3;--err:#b5471c;--err-soft:#f8e2d6;--track:#e4e8ee;
+    --plan-entry:#a6791f;--plan-stop:#a21caf;--plan-target:#0d8f86;
+    --level-res:#6b6394;--level-sup:#4a7a66;--level-neutral:#5f6b7a;
     color-scheme: light;}
   * { box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; } /* 문서 스크롤 차단 — 스크롤 소유자는 .main 하나 */
@@ -130,7 +138,10 @@
   .card.t3{padding:8px 11px; background:var(--bg-surface-3);}
   .card + .card{margin-top:12px;}
   .ph{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;}
-  .ph .t{font-size:var(--fs-xs); font-weight:700; letter-spacing:.09em; text-transform:uppercase; color:var(--text-2);}
+  /* 카드 제목은 본문보다 위계가 높아야 한다 — 구 값(11px·회색)은 13px 흰 본문보다 작고 흐려
+     88개 카드 전부에서 제목이 본문에 눌렸다. 크기(13px)·굵기(600)·색(--text)으로 되돌린다.
+     대문자 변환·자간은 유지(라벨 성격 보존), .ph 의 간격·구분은 불변. */
+  .ph .t{font-size:var(--fs-base); font-weight:600; letter-spacing:.09em; text-transform:uppercase; color:var(--text);}
   .ph .as{font-size:10px; color:var(--text-3); font-family:var(--font-num); white-space:nowrap;}
   .eyebrow{font-size:10px; font-weight:700; letter-spacing:.11em; text-transform:uppercase; color:var(--text-3); margin-bottom:8px;}
   .note{font-size:var(--fs-xs); color:var(--text-3); margin-top:9px; line-height:1.55;}
@@ -164,7 +175,9 @@
     flex:1 1 auto; display:flex; flex-direction:column; justify-content:center;
     box-sizing:border-box; min-height:140px;
   }
-  .pf-row > .card .tbl-wrap{flex:0 0 auto;}
+  /* 포트폴리오 짝 카드는 **카드 본문**이 이미 스크롤 주인이다 — 표에 또 상한을 주면 스크롤이
+     두 겹이 된다. 여기서는 표 상한을 해제한다(대신 이 카드 안에서는 thead sticky 가 무효). */
+  .pf-row > .card .tbl-wrap{flex:0 0 auto; max-height:none;}
   @media (max-width:1100px){
     .cols, .cols.half{grid-template-columns:1fr;}
     .pf-row{grid-template-columns:1fr;}
@@ -228,7 +241,12 @@
   .kv dd.num, .kv dd .num{font-variant-numeric:tabular-nums;}
 
   /* tables — t2 카드 안에서 borderless 지향 */
-  .tbl-wrap{overflow-x:auto; border:1px solid var(--hairline); border-radius:10px; background:var(--bg-surface);}
+  /* 표 헤더 고정(sticky) 전제: sticky 는 **가장 가까운 스크롤 컨테이너** 기준이라, overflow-x:auto
+     인 .tbl-wrap 은 (한 축이 auto 면 다른 축도 auto 로 계산되어) 이미 스크롤 컨테이너다 —
+     세로로 스크롤될 여지가 없으면 thead sticky 는 선언만 있고 아무 효과가 없다. 그래서 화면보다
+     긴 표에만 세로 상한을 줘 표 자체가 스크롤 주인이 되게 한다. 짧은 표는 상한에 닿지 않으므로
+     지금과 동일하게 페이지(.main)와 함께 움직인다. */
+  .tbl-wrap{overflow-x:auto; max-height:calc(100vh - 200px); border:1px solid var(--hairline); border-radius:10px; background:var(--bg-surface);}
   /* 우쏠림 수리(owner 스크린샷 2026-08-05): 수치 열은 폭이 흔들리지 않게 tabular + nowrap 으로
      고정하고, 긴 문장은 **자기 줄에서 wrap** 시킨다. 문장과 숫자가 한 행에서 폭을 다투면 숫자가
      오른쪽으로 밀려 잘린다 — 한 자리에서 고쳐 데스크 전 표에 같이 적용된다.
@@ -244,8 +262,11 @@
   table{width:100%; border-collapse:collapse; font-size:var(--fs-base);}
   /* 횡단면 스크린 등 9열 밀집 표 — 부모 폭이 좁아도 열을 찌그러뜨리지 않고 가로 스크롤 */
   table.dense{min-width:980px;}
+  /* 열 이름은 긴 목록을 훑는 동안 사라지면 안 된다. border-collapse 표의 경계선은 셀이 아니라
+     표가 그려서 sticky 상태에서 함께 붙지 않으므로 inset box-shadow 로 같은 자리에 선을 남긴다. */
   thead th{text-align:right; font-size:var(--fs-xs); font-weight:650; color:var(--text-3); padding:6px 12px;
-    border-bottom:1px solid var(--border); white-space:nowrap;}
+    border-bottom:1px solid var(--border); white-space:nowrap;
+    position:sticky; top:0; z-index:2; background:var(--bg-surface); box-shadow:inset 0 -1px 0 var(--border);}
   thead th:first-child, tbody td:first-child, thead th.l, tbody td.l{text-align:left;}
   tbody td{padding:5px 12px; border-bottom:1px solid var(--hairline); text-align:right; white-space:nowrap;
     font-variant-numeric:tabular-nums;}
@@ -258,6 +279,19 @@
   /* 종목 셀의 의심 태그 묶음 — 글자 wrap 이 아니라 칩 단위로만 줄바꿈 */
   .tag-row{display:flex; flex-wrap:wrap; gap:3px; margin-top:3px; align-items:center;}
   .tag-row .tag{margin-left:0;}
+  /* 공시 원문 LLM 다이제스트(DK-3) — 서술 전용 보조 블록. 다이제스트가 없는 공시는 이 블록
+     자체를 만들지 않는다(빈 자리·"요약 없음" 라벨 금지). */
+  .digest{margin-top:6px; padding:7px 9px; border:1px solid var(--hairline);
+    border-left:2px solid var(--accent-line); border-radius:8px; background:var(--bg-surface-3);}
+  .digest .dsum{font-size:var(--fs-xs); color:var(--text-2); line-height:1.55; white-space:normal;
+    word-break:keep-all; overflow-wrap:break-word; margin-top:4px;}
+  .digest .dkw{display:flex; flex-wrap:wrap; gap:4px; margin-top:5px;}
+  .digest .dkw .tag{font-size:10px; padding:1px 6px;}
+  /* 스캔 깔때기 스트립 — 생산자 scan_run_evidence 의 단계 수치. 숫자·화살표 텍스트만(차트·게이지 없음). */
+  .funnel{display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin:0 0 12px;}
+  .funnel .fs{font-family:var(--font-num); font-variant-numeric:tabular-nums; font-size:var(--fs-sm); white-space:nowrap;}
+  .funnel .fs b{font-weight:700;}
+  .funnel .arw{color:var(--text-3);}
   .heart{border:none; background:none; font-size:15px; line-height:1; color:var(--text-3); padding:0;}
   .heart.on{color:var(--up);}
 
@@ -473,9 +507,11 @@ function blankBlock(sec, fallbackTitle){
 function sectionHead(title, sub, right){
   return '<div class="screen-head"><div><h1>'+esc(title)+'</h1>'+(sub?'<div class="sub">'+sub+'</div>':'')+'</div>'+(right?'<div class="right">'+right+'</div>':'')+'</div>';
 }
+// 카드 제목 = 화면 제목(h1) 아래 2단계 제목이다. 실제 <h2> 로 바꾸면 브라우저 기본 여백·굵기가
+// 88개 카드 레이아웃에 파급되므로, 시각은 CSS(.ph .t)로 세우고 의미만 ARIA 로 노출한다.
 function cardT(tier, title, asof, bodyHtml, bodyId){
   return '<div class="card'+(tier?' '+tier:'')+'">'+
-    (title?'<div class="ph"><span class="t">'+esc(title)+'</span>'+(asof?'<span class="as">'+esc(asof)+'</span>':'')+'</div>':'')+
+    (title?'<div class="ph"><span class="t" role="heading" aria-level="2">'+esc(title)+'</span>'+(asof?'<span class="as">'+esc(asof)+'</span>':'')+'</div>':'')+
     '<div'+(bodyId?' id="'+bodyId+'"':'')+'>'+bodyHtml+'</div></div>';
 }
 // KRW 대금 → 조/억 표기
@@ -732,11 +768,40 @@ function loadClassifications(){
 // 크립토 데스크 검증 패턴 이식: 우측 라벨 거터·근접 레벨 병합·y축 레벨 확장·
 // 라벨 충돌 push-down·매물대/존 음영 밴드·현재가 점선. 국장 색(상승 빨강/하락 파랑).
 var _cvLast = null;   // 마지막 draw 인자(리사이즈 재렌더용)
-function _theme(){ var d=document.documentElement.getAttribute('data-theme')!=='light';
-  return d ? {bg:'#18181b', grid:'rgba(255,255,255,0.05)', txt:'#71717a', txtStrong:'#fafafa',
-              up:'#ff5b52', dn:'#5b92ff', cur:'rgba(242,244,248,0.9)'}
-           : {bg:'#ffffff', grid:'rgba(20,28,40,0.07)', txt:'rgba(30,38,52,0.45)', txtStrong:'#171b23',
-              up:'#d8382e', dn:'#2560d8', cur:'rgba(23,27,35,0.85)'}; }
+// 차트 색은 CSS 토큰이 SSOT 다 — JS 에서 hex 를 다시 선언하면 테마 전환·색 개편이 두 곳으로
+// 갈라진다(구 _theme 은 6개 값을 JS 에 재선언했고, 계획선·레벨은 호출부에 하드코딩돼 있었다).
+// getComputedStyle 로 토큰을 읽고, 토큰을 못 읽는 환경에서만 기존 값으로 폴백한다.
+function _cssVar(name, fallback){
+  try{
+    var v=getComputedStyle(document.documentElement).getPropertyValue(name);
+    v=v?String(v).trim():'';
+    return v||fallback;
+  }catch(e){ return fallback; }
+}
+function _theme(){
+  var d=document.documentElement.getAttribute('data-theme')!=='light';
+  return {
+    bg:        _cssVar('--bg-surface',   d?'#18181b':'#ffffff'),
+    grid:      d?'rgba(255,255,255,0.05)':'rgba(20,28,40,0.07)',
+    txt:       _cssVar('--text-3',       d?'#71717a':'rgba(30,38,52,0.45)'),
+    txtStrong: _cssVar('--text',         d?'#fafafa':'#171b23'),
+    up:        _cssVar('--up',           d?'#ff5b52':'#d8382e'),
+    dn:        _cssVar('--down',         d?'#5b92ff':'#2560d8'),
+    cur:       d?'rgba(242,244,248,0.9)':'rgba(23,27,35,0.85)',
+    // drawBrainGrowth 가 예전부터 읽던 두 키 — 구 _theme 에는 없어서 th.dim 이 undefined 였고,
+    // canvas fillStyle 에 undefined 를 넣으면 무시돼 기본 검정으로 글자를 그렸다(다크 배경에서
+    // 사실상 안 보임). 토큰으로 실제 값을 준다.
+    accent:    _cssVar('--accent',       d?'#d6b36a':'#a6791f'),
+    dim:       _cssVar('--text-3',       d?'#71717a':'rgba(30,38,52,0.4)'),
+    // 매매 계획축(가격 방향과 hue 분리) · 구조 레벨축(중성 저채도)
+    planEntry:    _cssVar('--plan-entry',    d?'#e0b65c':'#a6791f'),
+    planStop:     _cssVar('--plan-stop',     d?'#e879f9':'#a21caf'),
+    planTarget:   _cssVar('--plan-target',   d?'#2dd4bf':'#0d8f86'),
+    levelRes:     _cssVar('--level-res',     d?'#a9a0c9':'#6b6394'),
+    levelSup:     _cssVar('--level-sup',     d?'#8fb0a2':'#4a7a66'),
+    levelNeutral: _cssVar('--level-neutral', d?'#9aa4b2':'#5f6b7a')
+  };
+}
 function _sma(closes, n){
   var out=new Array(closes.length).fill(null); var sum=0;
   for(var i=0;i<closes.length;i++){ sum+=closes[i]; if(i>=n) sum-=closes[i-n]; if(i>=n-1) out[i]=sum/n; }
@@ -1023,10 +1088,13 @@ function drawInteractiveChart(containerId, data){
   destroyInteractiveChart();
   var market=data.market||'KR', dark=document.documentElement.getAttribute('data-theme')!=='light';
   var exchangeTz=chartExchangeTz(data);
-  var up=market==='US'?'#35b779':_theme().up, dn=market==='US'?'#e25555':_theme().dn;
+  var th=_theme();
+  // 캔들만 시장 관례를 따른다(국장 빨강↑·파랑↓ / 미장 초록↑·빨강↓). 계획선·레벨선은 아래에서
+  // 별도 축(--plan-*, --level-*)으로 그려 "빨강=상승"과 "빨강=손절"이 한 화면에서 겹치지 않게 한다.
+  var up=market==='US'?'#35b779':th.up, dn=market==='US'?'#e25555':th.dn;
   _lwcChart=LightweightCharts.createChart(el,{autoSize:true,
     layout:{background:{color:'transparent'},textColor:dark?'rgba(228,233,242,.55)':'rgba(30,38,52,.55)'},
-    grid:{vertLines:{color:_theme().grid},horzLines:{color:_theme().grid}},
+    grid:{vertLines:{color:th.grid},horzLines:{color:th.grid}},
     rightPriceScale:{borderColor:dark?'#3f3f46':'#d8dce3'},
     localization:{
       locale:'ko-KR',
@@ -1067,13 +1135,14 @@ function drawInteractiveChart(containerId, data){
       if(pts.length){var s=_lwcChart.addLineSeries({color:m.color,lineWidth:1,priceLineVisible:false,lastValueVisible:false});s.setData(pts);_lwcExtra.push(s);}
     });
   }
+  // title 은 선 위에 그대로 그려진다 — 색을 못 구분해도 '진입1/손절/목표/저항' 글자로 읽힌다(WCAG 1.4.1).
   function priceLine(price,title,color,style){ if(price==null||!isFinite(+price))return;
-    _lwcPriceLines.push(_lwcCandle.createPriceLine({price:+price,title:title||'',color:color||'#9aa4b2',lineWidth:1,
+    _lwcPriceLines.push(_lwcCandle.createPriceLine({price:+price,title:title||'',color:color||th.levelNeutral,lineWidth:1,
       lineStyle:style==null?LightweightCharts.LineStyle.Dashed:style,axisLabelVisible:true})); }
-  if(!data.opts||data.opts.levels!==false)(data.levels||[]).forEach(function(l){priceLine(l.price,l.label,l.side==='res'?'#e36b67':(l.side==='sup'?'#4fbd8b':'#9aa4b2'));});
+  if(!data.opts||data.opts.levels!==false)(data.levels||[]).forEach(function(l){priceLine(l.price,l.label,l.side==='res'?th.levelRes:(l.side==='sup'?th.levelSup:th.levelNeutral));});
   if(!data.opts||data.opts.zones!==false)(data.zones||[]).forEach(function(z){priceLine(z.lo,(z.label||'존')+' 하단','#b58f3c');priceLine(z.hi,(z.label||'존')+' 상단','#b58f3c');});
-  var p=data.plan; if(p){priceLine(p.entry1,'진입1','#e0b65c');priceLine(p.entry2,'진입2','#cba64f');priceLine(p.stop,'손절','#e25555',LightweightCharts.LineStyle.Solid);priceLine(p.target,'목표','#35b779',LightweightCharts.LineStyle.Solid);}
-  (data.avgLines||[]).forEach(function(a){priceLine(a.price,a.label||'평단',a.color||'#f2f4f8');});
+  var p=data.plan; if(p){priceLine(p.entry1,'진입1',th.planEntry);priceLine(p.entry2,'진입2',th.planEntry);priceLine(p.stop,'손절',th.planStop,LightweightCharts.LineStyle.Solid);priceLine(p.target,'목표',th.planTarget,LightweightCharts.LineStyle.Solid);}
+  (data.avgLines||[]).forEach(function(a){priceLine(a.price,a.label||'평단',a.color||th.txtStrong);});
   var tip=$('cvTooltip');
   if(tip){
     _lwcChart.subscribeCrosshairMove(function(param){
@@ -1297,7 +1366,7 @@ function nightMarketCard(s){
   } else {
     gauge='<div style="flex:0 0 200px" class="note">공포·탐욕 산출 불가 — '+esc((fg.blank_reason)||'재료 없음')+'</div>';
   }
-  return '<div class="card t1"><div class="ph"><span class="t">지금 시장 — 야간</span><span class="as">'+esc(String(n.fetched_at_utc||'').slice(11,16))+' UTC</span></div>'+
+  return '<div class="card t1"><div class="ph"><span class="t" role="heading" aria-level="2">지금 시장 — 야간</span><span class="as">'+esc(String(n.fetched_at_utc||'').slice(11,16))+' UTC</span></div>'+
     '<div style="display:flex;gap:18px;flex-wrap:wrap">'+fut+gauge+'</div></div>';
 }
 function nightQuotesCard(s){
@@ -1433,7 +1502,7 @@ function raceBoardCard(s){
         :'봇 곡선 = 청산 실현손익 누적(시가평가 아님 — 보유 중 미실현 미반영'+(bot.n_closed_trades!=null?' · 표본 '+bot.n_closed_trades+'건':'')+').')
       +' 벤치마크 = 일별 종가. 버핏=BRK-B · 캐시우드=ARKK.</p>'
     : '<p class="note">벤치마크 = 일별 종가. 버핏=BRK-B · 캐시우드=ARKK.</p>';
-  return '<div class="card t1"><div class="ph"><span class="t">수익률 레이스 — '+esc(bot.name||'우리 봇')+' vs 월가</span><span class="as">기준 '+esc(br.anchor_date||'')+'=100</span></div>'+
+  return '<div class="card t1"><div class="ph"><span class="t" role="heading" aria-level="2">수익률 레이스 — '+esc(bot.name||'우리 봇')+' vs 월가</span><span class="as">기준 '+esc(br.anchor_date||'')+'=100</span></div>'+
     chartHtml+
     '<div class="tbl-wrap" style="margin-top:9px"><table style="min-width:0"><thead><tr><th class="l"></th><th>1M</th><th>3M</th><th>1Y</th><th>연환산</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
     (bot.blank_reason?'<p class="note">'+esc(bot.blank_reason)+'</p>':'')+
@@ -1530,7 +1599,7 @@ function briefFactValue(v){
 function briefReportCard(s){
   var mb=s.market_briefs||{}; var kinds=mb.kinds||{};
   function kbtn(k,label){ var st=(kinds[k]||{}).status||'—'; return '<button class="subtab'+(k===_briefKind?' active':'')+'" type="button" onclick="briefTab(\''+k+'\',this)">'+label+' <span class="hbadge '+esc(st)+'" style="margin-left:4px">'+esc(st)+'</span></button>'; }
-  return '<div class="card t1"><div class="ph"><span class="t">브리핑 리포트</span><span class="as">'+esc(mb.session_date||'')+'</span></div>'+
+  return '<div class="card t1"><div class="ph"><span class="t" role="heading" aria-level="2">브리핑 리포트</span><span class="as">'+esc(mb.session_date||'')+'</span></div>'+
     '<div class="subtabs" style="margin-bottom:11px">'+kbtn('PREMARKET','장전')+kbtn('INTRADAY','장중')+kbtn('POSTMARKET','장마감')+'</div>'+
     '<div id="briefBody"></div></div>';
 }
@@ -1557,7 +1626,7 @@ function briefTab(k, btn){
       var mc2=(sec.missing_capabilities||[]).join(' · ');
       factHtml='<div class="note" style="margin:0">'+esc(sec.health==='EMPTY'?'해당 연구 데이터가 아직 생성되지 않았습니다.':(mc2||'—'))+'</div>';
     }
-    return '<div class="card t2" style="margin-top:10px"><div class="ph" style="margin-bottom:6px"><span class="t">'+esc(koName)+'</span><span class="hbadge '+esc(sec.health||'')+'">'+esc(sec.health||'')+'</span></div>'+factHtml+'</div>';
+    return '<div class="card t2" style="margin-top:10px"><div class="ph" style="margin-bottom:6px"><span class="t" role="heading" aria-level="2">'+esc(koName)+'</span><span class="hbadge '+esc(sec.health||'')+'">'+esc(sec.health||'')+'</span></div>'+factHtml+'</div>';
   }).join('');
   el.innerHTML=header+body+
     '<div class="srcnote" style="margin-top:12px">각 섹션 health 와 source_snapshot_id 로 사실 출처 고정. 저장된 사실만 설명하며 주문을 생성하지 않습니다. 장중·장마감 브리핑은 해당 스캔 산출 후 생성됩니다.</div>';
@@ -2186,7 +2255,7 @@ function pfThesisFormHtml(code, an){
   var isUs=marketOf(code)==='US';
   var opts=cfg.exit_action_options||[];
   if(!opts.length){
-    return '<div class="card t1"><div class="ph"><span class="t">편입 계획</span></div>'+
+    return '<div class="card t1"><div class="ph"><span class="t" role="heading" aria-level="2">편입 계획</span></div>'+
       blankBlock({blank_reason:'도달 행동 어휘를 서버에서 받지 못했습니다 — 새로고침 후 다시 시도하세요.',
                   error:cfg.error}, '편입 계획 입력 불가')+'</div>';
   }
@@ -2194,7 +2263,7 @@ function pfThesisFormHtml(code, an){
   var maxLen=cfg.thesis_note_max_chars;
   var horizon=cfg.default_review_horizon_days;
   var name=_names[code]||code;
-  return '<div class="card t1" style="margin:0 0 12px"><div class="ph"><span class="t">편입 계획 — '+
+  return '<div class="card t1" style="margin:0 0 12px"><div class="ph"><span class="t" role="heading" aria-level="2">편입 계획 — '+
     esc(name)+' <span class="code">'+esc(code)+'</span></span><span class="as">rev '+esc(an.revision||'')+'</span></div>'+
     pfThesisRefHtml(code, an)+
     // QP: 목표가 후보 칩(클릭 = 입력란 채움) · AI 초안 버튼. 둘 다 제안이며 제출과 분리돼 있다.
@@ -3741,6 +3810,45 @@ function usScanRowsHtml(items){
       '<td class="l">'+(watched?'<span class="hbadge '+(watched.registration_source==='auto'?'LIVE':'PRESENT')+'">'+(watched.registration_source==='auto'?'자동 선별':'직접 등록')+'</span>':'—')+'</td></tr>';
   }).join('');
 }
+// 스캔 깔때기 — 생산자가 이미 실어 보낸 candidates.scan_run_evidence(universe→filtered→scout→
+// candidate 단계 수·provider·탈락 receipt)를 그대로 투영한다. 후보 수만 보면 "왜 이만큼만
+// 남았나"를 알 수 없다. 구 스냅샷은 키 자체가 없으므로 스트립을 만들지 않고, 계약 위반은
+// 사유를 정직 표기한다(조용한 폴백 금지).
+var SCAN_STAGE_KO={UNIVERSE_FILTER:'유니버스 필터', DATA_QUALITY:'데이터 품질', LIQUIDITY:'유동성',
+  SCOUT_SCORE:'스카웃 점수', SPECIALIST:'전문 엔진', RANKING:'랭킹'};
+var SCAN_REASON_KO={NOT_PASSED:'기준 미달', STALE:'데이터 낡음', MISSING_BARS:'봉 없음',
+  INSUFFICIENT_HISTORY:'이력 부족'};
+function scanFunnelHtml(cand){
+  var st=cand&&cand.scan_evidence_status, ev=cand&&cand.scan_run_evidence;
+  if(!ev){
+    if(st==='BROKEN')
+      return '<div class="card t3 funnel"><span class="hbadge BROKEN">BROKEN</span>'+
+        '<span class="note" style="margin:0">스캔 깔때기 근거가 계약을 위반해 표시하지 않습니다 — '+
+        esc(String((cand&&cand.scan_evidence_error)||'사유 미상'))+'</span></div>';
+    return '';
+  }
+  function step(k,v){ return '<span class="fs">'+esc(k)+' <b>'+fmtNum(v)+'</b></span>'; }
+  var arrow='<span class="arw">→</span>';
+  var chain=[step('유니버스',ev.universe_count), step('품질·유동성',ev.filtered_count),
+             step('스카웃',ev.scout_count), step('후보',ev.candidate_count)].join(arrow);
+  var provs=(ev.providers||[]).slice(0,3).map(function(p){
+    return '<span class="hbadge '+esc(p.health||'')+'" title="'+
+      esc('as-of '+(p.as_of||'—')+(p.coverage!=null?' · coverage '+p.coverage:''))+'">'+
+      esc(p.source||'source')+' '+esc(p.health||'')+'</span>';
+  }).join(' ');
+  var rj=(ev.rejects||[]).slice().sort(function(a,b){ return (b.count||0)-(a.count||0); }).slice(0,2)
+    .map(function(r){
+      return '<span class="fs">'+esc(SCAN_STAGE_KO[r.stage]||prettyToken(r.stage))+' · '+
+        esc(SCAN_REASON_KO[r.reason_code]||prettyToken(r.reason_code))+' <b>'+fmtNum(r.count)+'</b></span>';
+    }).join('<span class="arw">·</span>');
+  return '<div class="card t3 funnel">'+
+    '<span class="note" style="margin:0;font-weight:700">스캔 깔때기</span>'+chain+
+    (provs?'<span style="display:inline-flex;gap:4px;align-items:center">'+provs+'</span>':'')+
+    (rj?'<span class="note" style="margin:0">탈락 상위</span>'+rj:'')+
+    '<span style="flex:1"></span>'+
+    '<span class="note" style="margin:0">'+esc(ev.scan_profile||'')+' · run '+
+    esc(String(ev.scan_run_id||'').slice(0,12))+'</span></div>';
+}
 function renderScan(s){
   var cand=s.candidates||{};
   var items=(cand.items||cand.top||[]);
@@ -3760,8 +3868,8 @@ function renderScan(s){
       '스캔 후보는 곧 관심종목이 아닙니다. 시나리오까지 통과했지만 장중 좋은 진입가가 오지 않아 미체결 종료된 종목만 자동으로 “좋은 자리 대기”에 승격됩니다.</p>';
     return;
   }
-  if(!items.length){ $('v-scan').innerHTML=head+tabs+coreScreenBanner()+blankBlock(cand,'국장 후보 없음'); return; }
-  $('v-scan').innerHTML=head+tabs+coreScreenBanner()+
+  if(!items.length){ $('v-scan').innerHTML=head+tabs+coreScreenBanner()+scanFunnelHtml(cand)+blankBlock(cand,'국장 후보 없음'); return; }
+  $('v-scan').innerHTML=head+tabs+coreScreenBanner()+scanFunnelHtml(cand)+
     '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th class="l">순위·종목</th><th>적합도</th><th class="l">스캔 전략</th><th class="l">진입 전략</th><th>지지</th><th>저항</th><th>매물대</th><th class="l">시장</th></tr></thead>'+
     '<tbody>'+candRowsHtml(items)+'</tbody></table></div>'+
     '<p class="note">'+esc(cand.latest_file||'')+' · '+fmtNum(cand.count||0)+'건 · '+esc(cand.freshness||'')+'. 2단 라벨(스캔=왜 뽑혔나 · 진입=유력 전략) + 주요 레벨. '+
@@ -4377,7 +4485,7 @@ function renderTossOrderHistory(lane){
 function editAnnot(i){
   var it=_acctItems[i]; if(!it) return;
   var d=it.detail||{};
-  $('annotEditor').innerHTML='<div class="card t1"><div class="ph"><span class="t">[M] 주석 — '+esc(nm(it.symbol)||it.symbol)+'</span><span class="as">'+esc(it.position_id||'')+'</span></div>'+
+  $('annotEditor').innerHTML='<div class="card t1"><div class="ph"><span class="t" role="heading" aria-level="2">[M] 주석 — '+esc(nm(it.symbol)||it.symbol)+'</span><span class="as">'+esc(it.position_id||'')+'</span></div>'+
     '<div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr;gap:8px">'+
     '<div class="field"><label>투자 논지 *</label><input id="axThesis" value="'+esc(d.operator_thesis||'')+'"></div>'+
     '<div class="field"><label>전략 태그</label><input id="axTag" value="'+esc(d.operator_strategy_tag||'')+'"></div>'+
@@ -4952,24 +5060,28 @@ function assemblePlan(code){
 }
 function assembleAvgLines(code){
   var out=[];
+  // 평단·손절·목표는 **매매 계획축** 색을 쓴다 — 구 값(빨강 손절·초록 목표)은 국장 캔들의
+  // 빨강↑·파랑↓ 와 같은 화면에서 뜻이 충돌했다. 라벨 문자열이 색과 별개로 뜻을 말한다.
+  var th=_theme();
   findPositions(code).forEach(function(p){
     var e=p.actual_avg_entry!=null?p.actual_avg_entry:p.entry_price;
-    if(e!=null) out.push({price:+e, label:'봇 평단', color:'rgba(224,182,92,0.95)'});
-    if(p.active_sl!=null) out.push({price:+p.active_sl, label:'봇 stop', color:'rgba(255,110,100,0.8)'});
+    if(e!=null) out.push({price:+e, label:'봇 평단', color:th.planEntry});
+    if(p.active_sl!=null) out.push({price:+p.active_sl, label:'봇 stop', color:th.planStop});
   });
   if(_manualReview && _manualReview.symbol===code && _manualReview.holding){
     var mh=_manualReview.holding, mrv=_manualReview.review||{};
     if(mh.avg_entry!=null) out.push({price:+mh.avg_entry, label:'내 평단'});
     // 판정에 쓰인(effective) 손절·목표 — 시나리오가 있으면 assemblePlan 이 이미 그리므로 중복 방지
     if(!findScenarios(code).length){
-      var dark2=document.documentElement.getAttribute('data-theme')!=='light';
-      if(mrv.stop!=null) out.push({price:+mrv.stop, label:mh.stop?'손절(직접)':'손절(봇)', color:dark2?'#ff6e64':'#d8382e'});
-      if(mrv.target!=null) out.push({price:+mrv.target, label:mh.target?'목표(직접)':'목표(봇)', color:dark2?'#4fce9c':'#2f8f6b'});
+      if(mrv.stop!=null) out.push({price:+mrv.stop, label:mh.stop?'손절(직접)':'손절(봇)', color:th.planStop});
+      if(mrv.target!=null) out.push({price:+mrv.target, label:mh.target?'목표(직접)':'목표(봇)', color:th.planTarget});
     }
   }
   return out;
 }
-function chartLegendHtml(asm){
+// 범례는 색 3축(가격 방향 · 매매 계획 · 구조 레벨)을 글자로도 말한다 — 색만으로 구분하지
+// 않게 하는 자리다(WCAG 1.4.1). 계획선은 실제로 그려진 좌표가 있을 때만 넣는다.
+function chartLegendHtml(asm, plan){
   var items=[
     '<span class="li"><span class="sw" style="border-color:#e8d28a"></span>MA5</span>',
     '<span class="li"><span class="sw" style="border-color:#e0b65c"></span>MA20</span>',
@@ -4977,8 +5089,14 @@ function chartLegendHtml(asm){
     '<span class="li"><span class="sw" style="border-color:#b48ae8"></span>MA120</span>'];
   if(asm.zones.some(function(z){return z.label&&z.label.indexOf('매물대')===0;}))
     items.push('<span class="li"><span class="sw band" style="background:rgba(224,162,58,0.35)"></span>매물대</span>');
-  items.push('<span class="li"><span class="sw dash" style="border-color:rgba(255,138,128,0.9)"></span>저항</span>');
-  items.push('<span class="li"><span class="sw dash" style="border-color:rgba(127,214,173,0.9)"></span>지지</span>');
+  items.push('<span class="li"><span class="sw dash" style="border-color:var(--level-res)"></span>저항</span>');
+  items.push('<span class="li"><span class="sw dash" style="border-color:var(--level-sup)"></span>지지</span>');
+  if(plan){
+    if(plan.entry1!=null||plan.entry2!=null)
+      items.push('<span class="li"><span class="sw dash" style="border-color:var(--plan-entry)"></span>진입</span>');
+    if(plan.stop!=null) items.push('<span class="li"><span class="sw" style="border-color:var(--plan-stop)"></span>손절</span>');
+    if(plan.target!=null) items.push('<span class="li"><span class="sw" style="border-color:var(--plan-target)"></span>목표</span>');
+  }
   if(asm.src) items.push('<span class="li" style="margin-left:auto">출처: '+esc(asm.src)+'</span>');
   return items.join('');
 }
@@ -5085,7 +5203,7 @@ function renderAnalysisChart(code){
   function draw(cd){
     var tcd=minuteTF(dataTF)?cd:resampleCandles(cd, _chartTF);
     var asm=assembleLevels(code, cand, an);
-    var lg=$('chartLegend'); if(lg) lg.innerHTML=chartLegendHtml(asm);
+    var lg=$('chartLegend'); if(lg) lg.innerHTML=chartLegendHtml(asm, assemblePlan(code));
     var asEl=$('chartAsOf');
     if(asEl){
       var srcTxt;
@@ -5522,7 +5640,7 @@ function adviceHtml(d){
   if((a.math_mismatch||[]).length) flags+='<p class="note" style="color:var(--warn)">수치 대조 불일치 플래그: '+esc(a.math_mismatch.join(' · '))+'</p>';
   if((a.schema_shortfall||[]).length) flags+='<p class="note">모델 답변 미달: '+esc(a.schema_shortfall.join(' · '))+'</p>';
   return '<div class="card t3" style="border-left:3px solid var(--accent-line)">'+
-    '<div class="ph" style="margin-bottom:7px"><span class="t">🏛 KAIVROS 내 포지션 액션</span><span class="as">'+esc(a.model||'')+' · '+(d.elapsed_sec!=null?Number(d.elapsed_sec).toFixed(0)+'s':'')+(d.cached?' · 캐시':'')+'</span></div>'+
+    '<div class="ph" style="margin-bottom:7px"><span class="t" role="heading" aria-level="2">🏛 KAIVROS 내 포지션 액션</span><span class="as">'+esc(a.model||'')+' · '+(d.elapsed_sec!=null?Number(d.elapsed_sec).toFixed(0)+'s':'')+(d.cached?' · 캐시':'')+'</span></div>'+
     '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'+
       '<span class="decision-pill '+(ADVICE_PRIMARY_PILL[primary]||'REVIEW')+'">'+esc(ADVICE_PRIMARY_KO[primary]||ADVICE_VERDICT_KO[v]||primary)+'</span>'+
       '<span class="tag">'+esc(ADVICE_DIRECTION_KO[a.thesis_direction]||a.thesis_direction||'—')+'</span>'+
@@ -6235,7 +6353,7 @@ function libDocRow(r){
 function renderLibrary(s){
   if(_LIB===null && !_libBusy) loadLibrary();
   var head=sectionHead('자료실','아무 PDF나 올리면 AI 가 종류(종목 리포트·전략 자료)를 분류합니다 — 크롤링 0 · 원문 로컬 보관');
-  var upload='<div class="card"><div class="ph"><span class="t">자료 올리기</span><span class="as">최대 20MB · PDF</span></div>'+
+  var upload='<div class="card"><div class="ph"><span class="t" role="heading" aria-level="2">자료 올리기</span><span class="as">최대 20MB · PDF</span></div>'+
     '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
     '<input type="file" id="libFile" accept="application/pdf,.pdf" style="display:none" onchange="uploadLibraryFile(this)">'+
     '<button class="btn gold sm" type="button" onclick="var f=$(\'libFile\'); if(f) f.click()">⬆ PDF 업로드</button>'+
@@ -6264,7 +6382,7 @@ function renderLibrary(s){
       ((d.broken||[]).length? '<p class="note" style="color:var(--err)">판독 실패: '+(d.broken||[]).map(esc).join(' · ')+'</p>':'');
   }
   $('v-library').innerHTML=head+upload+'<div class="card" style="margin-top:12px">'+
-    '<div class="ph"><span class="t">처리된 자료</span><span class="as">'+
+    '<div class="ph"><span class="t" role="heading" aria-level="2">처리된 자료</span><span class="as">'+
     esc((d&&d.inbox_dir)||'')+'</span></div>'+body+
     '<p class="note">원문 PDF 는 대표님 로컬에만 있고(재배포 0), 여기 보이는 것은 봇이 뽑아낸 사실입니다. '+
     '전략 자료에서 뽑힌 후보는 <b>시스템 → 전략 제안</b> 카드에서 채택/기각합니다.</p></div>';
@@ -6388,11 +6506,30 @@ function discCardHtml(d, mkt, opts){
       esc(x.category||'finding')+' · '+esc(x.importance||'')+'</b> — '+esc(x.text||'')+'</div>';
   }).join('')+'</div>':'';
   var lenses=(d.analysis_lenses||[]).slice(0, opts.detail?12:0);
+  // DK-3 원문 LLM 다이제스트(서술 전용 · 판정 축 아님). 구 revision·미생산 공시는 키 자체가
+  // 없으므로 아무것도 덧붙이지 않는다(없음 라벨·빈 자리 금지). 값은 전부 esc() 를 통과한다.
+  var dg=d.llm_digest, digestHtml='';
+  if(dg && (dg.summary || (dg.keywords||[]).length)){
+    var sum=String(dg.summary||'');
+    if(sum.length>300) sum=sum.slice(0,300)+'…';
+    var kw=(dg.keywords||[]).slice(0,8).map(function(k){ return '<span class="tag">'+esc(String(k))+'</span>'; }).join('');
+    var dtip='모델 '+(dg.model||'미상')+
+      (dg.prompt_revision?' · 프롬프트 '+dg.prompt_revision:'')+
+      (dg.created_at?' · 생성 '+String(dg.created_at).slice(0,16):'');
+    var cites=(dg.cited_finding_ids||[]).slice(0,6);
+    digestHtml='<div class="digest">'+
+      '<span class="tag" style="color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,var(--border))" title="'+esc(dtip)+'">AI 요약</span>'+
+      (cites.length?'<span class="tag" style="color:var(--text-3);margin-left:4px" title="이 요약이 인용한 본문 finding ID">근거 '+esc(cites.join('·'))+'</span>':'')+
+      (sum?'<div class="dsum">'+esc(sum)+'</div>':'')+
+      (kw?'<div class="dkw">'+kw+'</div>':'')+
+      '</div>';
+  }
   var body='<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">'+chips+
     '<span class="note" style="margin:0">'+esc(String(d.filed_at||'').slice(0,10))+'</span></div>'+
     '<div style="font-size:var(--fs-sm);line-height:1.45">'+title+'</div>'+
     (line?'<div class="note" style="margin:4px 0 0;color:var(--text-2)">'+esc(line)+'</div>':'')+
     findingsHtml+
+    digestHtml+
     (lenses.length?'<div class="note" style="margin:5px 0 0">분석 렌즈: '+esc(lenses.join(' · '))+'</div>':'')+
     (opts.detail && why && why!==line?'<div class="note" style="margin:3px 0 0">이 섹터에서: '+esc(why)+'</div>':'')+
     (opts.detail && d.receipt_no?'<div class="note" style="margin:3px 0 0">접수 '+esc(d.receipt_no)+'</div>':'');
@@ -7565,7 +7702,7 @@ function companyResearchCard(code, an){
   var key=researchKey(code,marketOf(code)); var saved=_companyResearch[key];
   var same=saved&&saved.advice&&saved.advice.source_analysis_id===an.analysis_id;
   var body=same?researchAdviceHtml(saved.advice,saved.cached):'<div class="note">최신 CompanyAnalysis 완료 뒤 로컬 LLM이 투자 논지·반대 논지·공시·촉매·위험을 자동 종합합니다.</div>';
-  return '<div class="card t1" style="margin-top:12px"><div class="ph"><span class="t">🏛 KAIVROS 기업 자체 리서치</span>'+
+  return '<div class="card t1" style="margin-top:12px"><div class="ph"><span class="t" role="heading" aria-level="2">🏛 KAIVROS 기업 자체 리서치</span>'+
     '<span class="as">무포지션 기업 판단 · 보유·Shadow 불필요 · RESEARCH_ONLY</span></div>'+
     '<p class="note" style="margin:0 0 10px">이 회사 자체가 투자 검토·관심종목 후보인지 판단합니다. 내 평단·수량·자본에 따른 행동은 오른쪽의 <b>내 포지션 AI 액션</b>에서 별도로 판단합니다.</p>'+investmentSleevesHtml(an)+
     '<div id="companyResearchBody" style="margin-top:12px">'+body+'</div>'+
@@ -7634,8 +7771,8 @@ function openAnalysis(code, skipAutoRefresh){
     '<div id="cvWrap"><div id="tvChart"></div><div id="cvTooltip" class="cv-tip" role="status"></div></div><div id="tvRefWrap" aria-label="TradingView 표시 전용 참고 차트"></div>'+
     '<div id="cvBlank"></div><div class="chart-legend" id="chartLegend"></div></div>';
   var reportCard=an
-    ? '<div class="card t1" style="margin-top:12px"><div class="ph"><span class="t">종목 리포트</span><span class="as">rev '+esc(an.revision||'')+'</span></div>'+anlTabsHtml()+'</div>'
-    : '<div class="card t1" style="margin-top:12px" id="anlBusy"><div class="ph"><span class="t">종목 리포트</span><span class="as">라이브</span></div>'+
+    ? '<div class="card t1" style="margin-top:12px"><div class="ph"><span class="t" role="heading" aria-level="2">종목 리포트</span><span class="as">rev '+esc(an.revision||'')+'</span></div>'+anlTabsHtml()+'</div>'
+    : '<div class="card t1" style="margin-top:12px" id="anlBusy"><div class="ph"><span class="t" role="heading" aria-level="2">종목 리포트</span><span class="as">라이브</span></div>'+
       '<p class="note" style="margin:0">'+(busy
         ? esc(name)+' 회사·재무·공시·차트·기술지표를 라이브로 조회하고 있습니다… (KIS + DART, 수 초 소요)'
         : esc(name)+' 분석을 시작합니다…')+'</p></div>';
@@ -7828,7 +7965,11 @@ $('gsearch').addEventListener('keydown', function(e){ if(e.key!=='Enter') return
 document.addEventListener('keydown', function(e){
   if(e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')) return;
   if(e.key==='Escape'&&curView==='analysis'){ nav(lastList); return; }
-  var i=parseInt(e.key,10); if(i>=1&&i<=NAV.length) nav(NAV[i-1]);
+  var i=parseInt(e.key,10); if(i>=1&&i<=9&&i<=NAV.length){ nav(NAV[i-1]); return; }
+  // 레일 배지에 적힌 그대로 10·11번째 화면을 연다. parseInt 는 '0' 을 0(=위 조건 탈락),
+  // '-' 를 NaN 으로 만들어 자료실·미장 단축키가 배지에만 있고 동작하지 않았다.
+  if(e.key==='0'&&NAV.length>=10){ nav(NAV[9]); return; }
+  if(e.key==='-'&&NAV.length>=11){ nav(NAV[10]); }
 });
 boot();
 </script>
