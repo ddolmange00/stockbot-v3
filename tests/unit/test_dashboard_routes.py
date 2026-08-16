@@ -4756,3 +4756,367 @@ class TestUniverseSearchAndAnalyzeMarket:
         assert res.status_code == 400
         assert "US symbol" in res.json()["error"]
         assert not list((state_dir / "analysis_jobs").glob("*.json"))
+
+
+# ── DK-4 슬라이스 3: 커맨드 팔레트 · 최근 종목 동선 · 수급 표기 ─────────────────
+_DESK_HTML_PATH = Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+
+
+def _desk_html() -> str:
+    return _DESK_HTML_PATH.read_text(encoding="utf-8")
+
+
+def _js_block_containing(html: str, needle: str) -> str:
+    """``needle`` 이 든 인라인 script 블록 1개. 팔레트 검증을 그 블록으로 좁힌다."""
+    blocks = [b for b in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S) if needle in b]
+    assert len(blocks) == 1, f"{needle!r} 를 담은 script 블록이 {len(blocks)}개 — 셀렉터/구조 확인"
+    return blocks[0]
+
+
+def _js_function_src(html: str, name: str) -> str:
+    """``function <name>(...){...}`` 선언 전문(본문만 주는 ``_js_function_body`` 와 달리 실행 가능)."""
+    start = html.find(f"\nfunction {name}(")
+    assert start >= 0, f"desk.html 에 {name} 함수가 없다"
+    header_end = html.find("{", html.find(")", start))
+    return html[start + 1 : header_end] + _js_function_body(html, name)
+
+
+# 팔레트 런타임 검증용 스텁 — 브라우저 없이 node vm 안에서 이 블록만 실제로 실행한다.
+# 데스크의 다른 블록(차트·스냅샷 렌더)은 넣지 않는다: 팔레트가 밖에서 무엇을 부르는지
+# (nav · openAnalysis · universeSearch · rememberUniverseRow) 를 스텁으로 고정해 그 계약을 잠근다.
+_PALETTE_VM_STUBS = """
+var window={};
+var _names={}, _mkts={};
+var navCalls=[], openCalls=[], searchCalls=[];
+function nav(v){ navCalls.push(v); }
+function openAnalysis(c){ openCalls.push(c); }
+function esc(s){ return String(s==null?'':s); }
+function rememberUniverseRow(row){
+  if(!row||!row.code) return;
+  _names[row.code]=row.name; _mkts[row.code]=(row.analysis_market==='US')?'US':'KR';
+}
+var UNIVERSE_ROWS=[{code:'005930',name:'삼성전자',market:'KOSPI',analysis_market:'KR'}];
+function universeSearch(q,limit){
+  searchCalls.push([q,limit]);
+  var d={results:UNIVERSE_ROWS};
+  return {then:function(f){ f(d); return {catch:function(){ return this; }}; }};
+}
+var _store={};
+var localStorage={
+  getItem:function(k){ return Object.prototype.hasOwnProperty.call(_store,k)?_store[k]:null; },
+  setItem:function(k,v){ _store[k]=String(v); }
+};
+function _el(id){ return {id:id, hidden:true, value:'', innerHTML:'', focused:false, attrs:{}, events:{},
+  focus:function(){ this.focused=true; },
+  setAttribute:function(k,v){ this.attrs[k]=v; },
+  addEventListener:function(t,f){ (this.events[t]=this.events[t]||[]).push(f); }}; }
+var _els={palette:_el('palette'), palInput:_el('palInput'), palList:_el('palList'),
+          recentChips:_el('recentChips')};
+function $(id){ return _els[id]||null; }
+var document={ events:{},
+  addEventListener:function(t,f){ (this.events[t]=this.events[t]||[]).push(f); },
+  getElementById:function(id){ return _els[id]||null; } };
+function fireKey(k, opts){
+  opts=opts||{};
+  var e={key:k, target:opts.target||{}, ctrlKey:!!opts.ctrlKey, metaKey:!!opts.metaKey,
+         altKey:false, prevented:false, preventDefault:function(){ this.prevented=true; }};
+  (document.events.keydown||[]).forEach(function(f){ f(e); });
+  return e;
+}
+"""
+
+# 실행 시나리오 — 열기/닫기 · 화면 필터 · Enter 실행 · 종목 검색 · 최근 원장 저장·복원·상한.
+# 디바운스 타이머는 기다리지 않고 palSearchSymbols 를 직접 부른다(타이밍이 아니라 경로 검증).
+_PALETTE_VM_CASE = """
+var out={};
+out.closedInitially=$('palette').hidden;
+fireKey('k',{ctrlKey:true, target:{tagName:'INPUT'}});
+fireKey('/',{target:{tagName:'TEXTAREA'}});
+out.blockedWhileTyping=$('palette').hidden;
+var ev=fireKey('k',{ctrlKey:true, target:{tagName:'BODY'}});
+out.openedHidden=$('palette').hidden;
+out.openedPrevented=ev.prevented;
+out.inputFocused=$('palInput').focused;
+out.emptyItems=_palItems.map(function(i){ return i.kind+':'+(i.view||i.code); });
+palQuery('스캔');
+out.filteredViews=_palItems.map(function(i){ return i.view; });
+fireKey('Enter',{target:{tagName:'INPUT', id:'palInput'}});
+out.navCalls=navCalls.slice();
+out.closedAfterExec=$('palette').hidden;
+out.palIsOpen=palIsOpen();
+openPalette();
+palQuery('삼성');
+palSearchSymbols('삼성', _palSeq);
+out.searchCalls=searchCalls.slice();
+out.symbolCodes=_palItems.filter(function(i){ return i.kind==='symbol'; }).map(function(i){ return i.code; });
+var si=-1; for(var i=0;i<_palItems.length;i++){ if(_palItems[i].kind==='symbol'){ si=i; break; } }
+palExec(si);
+out.openCalls=openCalls.slice();
+out.rememberedName=_names['005930']||null;
+deskRecentPush('005930','삼성전자','KR');
+deskRecentPush('AAPL','애플','US');
+out.stored=JSON.parse(_store['desk_recent_symbols']||'null');
+out.chipHtml=$('recentChips').innerHTML;
+openPalette();
+out.recentFirst=_palItems.slice(0,2).map(function(i){ return i.code; });
+fireKey('ArrowDown',{target:{tagName:'INPUT', id:'palInput'}});
+out.idxAfterDown=_palIdx;
+fireKey('ArrowUp',{target:{tagName:'INPUT', id:'palInput'}});
+fireKey('ArrowUp',{target:{tagName:'INPUT', id:'palInput'}});
+out.idxWraps=_palIdx;
+fireKey('Escape',{target:{tagName:'INPUT', id:'palInput'}});
+out.closedAfterEsc=$('palette').hidden;
+['A1','A2','A3','A4','A5','A6'].forEach(function(c){ deskRecentPush(c,c,'KR'); });
+out.capped=JSON.parse(_store['desk_recent_symbols']).map(function(x){ return x.code; });
+JSON.stringify(out);
+"""
+
+
+class TestDeskCommandPalette:
+    """Ctrl+K / '/' 커맨드 팔레트 — 화면 11개 + 종목 검색을 한 입력에서 연다.
+
+    데스크에는 이미 숫자 단축키(레일)와 상단 종목 검색창이 따로 있었고 둘을 잇는 입구가 없었다.
+    팔레트는 **새 데이터원을 만들지 않는다** — 화면은 NAV/NAV_LABEL, 종목은 종목검색 화면과 같은
+    ``universeSearch()`` 하나를 부른다. 이 클래스는 그 재사용과 키 소유권 계약을 잠근다.
+    """
+
+    def test_rail_labels_and_nav_label_table_do_not_drift(self):
+        """레일 버튼 라벨 = NAV_LABEL 값. 어긋나면 같은 화면이 두 이름으로 불린다."""
+        html = _desk_html()
+        rail = re.findall(
+            r'<button class="navitem[^"]*" data-nav="(\w+)" type="button">'
+            r'<span class="glyph">[^<]*</span><span>([^<]+)</span><span class="k">([^<]*)</span>',
+            html,
+        )
+        assert len(rail) == 11, f"레일 항목 수 {len(rail)} — NAV 와 함께 갱신됐는지 확인"
+
+        table_src = re.search(r"var NAV_LABEL = \{(.*?)\};", html, re.S).group(1)
+        table = dict(re.findall(r"(\w+):'([^']+)'", table_src))
+        assert {view: label for view, label, _ in rail} == table
+
+        nav_src = re.search(r"var NAV = \[(.*?)\];", html).group(1)
+        order = re.findall(r"'([a-z]+)'", nav_src)
+        assert [view for view, _, _ in rail] == order
+        # 배지 키 = 단축키 핸들러 규칙(1~9 · 0 = 10번째 · '-' = 11번째)과 같은 SSOT
+        expected_keys = [str(i + 1) for i in range(9)] + ["0", "-"]
+        assert [key for _, _, key in rail] == expected_keys
+
+    def test_palette_markup_is_a_labelled_dialog_with_a_listbox(self):
+        html = _desk_html()
+        markup = re.search(r'<div class="pal" id="palette".*?</div>\n</div>', html, re.S).group(0)
+        assert 'role="dialog"' in markup and 'aria-modal="true"' in markup
+        assert 'aria-label="커맨드 팔레트"' in markup
+        assert 'id="palInput"' in markup and 'aria-label="화면 이동·종목 검색 커맨드 입력"' in markup
+        assert 'id="palList"' in markup and 'role="listbox"' in markup
+        assert "hidden" in markup                       # 기본 닫힘
+        block = _js_block_containing(html, "function openPalette(")
+        assert 'role="option"' in block and "aria-selected=" in block
+        assert "aria-activedescendant" in block
+
+    def test_palette_layer_sits_above_toast_and_below_splash(self):
+        """z-index 는 기존 체계 위 — 새 축을 만들지 않는다(툴팁 5 · toast 60 · splash 200)."""
+        html = _desk_html()
+        pal = re.search(r"\.pal\{[^}]*z-index:(\d+)", html).group(1)
+        toast = re.search(r"\.toast\{[^}]*z-index:(\d+)", html).group(1)
+        splash = re.search(r"\.splash\{[^}]*z-index:(\d+)", html).group(1)
+        assert int(toast) < int(pal) < int(splash)
+
+    def test_palette_reuses_the_existing_search_and_open_paths(self):
+        """새 API·사본 금지: 팔레트 블록은 fetch 를 직접 부르지 않고 기존 함수만 쓴다."""
+        html = _desk_html()
+        block = _js_block_containing(html, "function openPalette(")
+        assert "universeSearch(" in block and "openAnalysis(" in block and "nav(it.view)" in block
+        assert "fetch(" not in block and "/api/" not in block
+        assert "http://" not in block and "https://" not in block
+        # 종목검색 화면도 같은 함수를 부른다(라우트 문자열은 universeSearch 한 곳에만 있다)
+        search_src = _js_function_body(html, "doUniverseSearch")
+        assert "universeSearch(q, 30)" in search_src and "fetch(" not in search_src
+        assert html.count("/api/universe/search") == 1
+
+    def test_palette_owns_keys_while_open_and_restores_screen_shortcuts(self):
+        html = _desk_html()
+        block = _js_block_containing(html, "function openPalette(")
+        assert "if(palIsOpen()) return;" in html            # 기존 화면 단축키 핸들러의 양보
+        # 팔레트 키 처리는 document 한 곳(입력에도 달면 ↑↓ 이 두 번 먹는다)
+        assert block.count("addEventListener('keydown'") == 1
+        assert "t.tagName==='INPUT'||t.tagName==='TEXTAREA'" in block   # 입력 중 발동 금지
+        assert "e.key==='k'||e.key==='K'" in block and "e.key==='/'" in block
+
+    def test_recent_symbols_use_one_ledger_for_chips_and_palette(self):
+        html = _desk_html()
+        block = _js_block_containing(html, "function openPalette(")
+        assert block.count("PAL_RECENT_KEY='desk_recent_symbols'") == 1
+        assert html.count("desk_recent_symbols") == 1        # 원장 키는 한 자리
+        assert "PAL_RECENT_MAX=5" in block
+        assert 'id="recentChips"' in html and "function renderRecentChips(" in block
+        assert "deskRecentPush(code, name, mkt);" in _js_function_body(html, "openAnalysis")
+        assert "@media (max-width:1180px){ .recent-chips{display:none;} }" in html
+
+    def test_palette_shortcut_hint_rides_the_existing_rail_note(self):
+        html = _desk_html()
+        note = re.search(r'id="railNote">([^<]+)<', html).group(1)
+        assert "Ctrl+K" in note and "팔레트" in note
+
+    def test_palette_behaviour_in_node_vm(self, tmp_path):
+        """스텁 DOM/localStorage 위에서 팔레트 블록을 실제로 실행한다(브라우저 없이).
+
+        문자열 검사만으로는 "열림/닫힘·필터·Enter 실행·최근 저장"이 실제로 동작하는지 알 수 없다.
+        node 부재면 skip(없는 검증을 통과로 적지 않는다 — 원칙 G)."""
+        import shutil
+
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node 부재 — 팔레트 런타임 검증 미실행(거짓 통과 방지 skip)")
+
+        html = _desk_html()
+        block = _js_block_containing(html, "function openPalette(")
+        nav_src = re.search(r"var NAV = \[.*?\];", html, re.S).group(0)
+        label_src = re.search(r"var NAV_LABEL = \{.*?\};", html, re.S).group(0)
+        keyhint_src = re.search(r"function navKeyHint\(i\)\{[^\n]*\}", html).group(0)
+
+        prelude = (
+            nav_src + "\n" + label_src + "\n" + keyhint_src + "\n"
+            + _PALETTE_VM_STUBS
+        )
+        src = tmp_path / "desk_palette_case.js"
+        src.write_text(prelude + "\n;\n" + block + "\n;\n" + _PALETTE_VM_CASE, encoding="utf-8")
+        driver = tmp_path / "run_vm.js"
+        driver.write_text(
+            "const vm=require('vm'), fs=require('fs');\n"
+            "const src=fs.readFileSync(process.argv[2],'utf8');\n"
+            "const sandbox={setTimeout, clearTimeout, console};\n"
+            "const res=vm.runInNewContext(src, vm.createContext(sandbox), "
+            "{filename:'desk_palette.js'});\n"
+            "process.stdout.write(String(res));\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, str(driver), str(src)], capture_output=True, text=True, encoding="utf-8",
+        )
+        assert proc.returncode == 0, f"팔레트 런타임 실패:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        assert out["closedInitially"] is True
+        assert out["blockedWhileTyping"] is True          # 입력 포커스 중엔 발동 금지
+        assert out["openedHidden"] is False and out["openedPrevented"] is True
+        assert out["inputFocused"] is True
+        # 빈 입력 = 최근(아직 없음) + 화면 11개
+        assert out["emptyItems"] == [
+            f"screen:{v}"
+            for v in [
+                "brief", "portfolio", "search", "scan", "watch", "auto",
+                "account", "system", "brain", "library", "us",
+            ]
+        ]
+        assert out["filteredViews"] == ["scan"]           # 한글 라벨 부분일치
+        assert out["navCalls"] == ["scan"]                # Enter = 그 화면으로 이동
+        assert out["closedAfterExec"] is True and out["palIsOpen"] is False
+        assert out["searchCalls"] == [["삼성", 8]]        # 기존 검색 함수 재사용
+        assert out["symbolCodes"] == ["005930"]
+        assert out["openCalls"] == ["005930"]             # 종목 = 기존 분석 열기 경로
+        assert out["rememberedName"] == "삼성전자"        # 검색 결과의 이름·시장을 기억
+        assert [r["code"] for r in out["stored"]] == ["AAPL", "005930"]
+        assert "AAPL" in out["chipHtml"] and "삼성전자" in out["chipHtml"]
+        assert out["recentFirst"] == ["AAPL", "005930"]   # 빈 입력에 최근 항목 우선
+        assert out["idxAfterDown"] == 1 and out["idxWraps"] == 12
+        assert out["closedAfterEsc"] is True
+        assert out["capped"] == ["A6", "A5", "A4", "A3", "A2"]   # 최근 5개만 유지
+
+
+class TestDeskMarketFlowHonesty:
+    """시장 수급 표기 — 무표기 숫자는 오독을 만든다(잠정/확정 · 외국인 정의 2종 · 대금 vs 수량).
+
+    화면이 읽는 원장은 KIS 시장 투자자 순매수(FHPTJ04040000) 완료 거래일 시계열 하나이고,
+    상태는 외국인 순매수 20일 z-score 분류다. 그 사실과 as-of 거래일을 값 옆에 붙인다.
+    """
+
+    def test_flow_rows_carry_state_asof_and_source(self):
+        body = _js_function_body(_desk_html(), "krFlowRowsHtml")
+        assert "r.flow_asof_session" in body and "기준 " in body
+        assert "r.source" in body
+        assert "KR_FLOW_STATE_KO" in body and "foreign_net_z20" in body
+
+    def test_basis_label_states_the_daily_confirmed_contract(self):
+        html = _desk_html()
+        note = re.search(r"var KR_FLOW_BASIS_NOTE=(.*?);\n", html, re.S).group(1)
+        assert "FHPTJ04040000" in note and "일별·확정" in note
+        assert "장중 잠정치 아님" in note
+        assert "z-score" in note and "금액 아님" in note
+        # 외국인 집계 정의는 KIS 응답에 없다 — 확인한 것만 말한다
+        assert "미확인" in note
+
+    def test_krw_labelled_share_count_fields_are_not_rendered_as_money(self):
+        """foreign_cum{5,20}_krw 는 이름과 달리 주식수다(provider docstring 실측) — 표시 금지."""
+        html = _desk_html()
+        assert "foreign_cum5_krw" not in html and "foreign_cum20_krw" not in html
+
+    def test_board_card_and_brief_share_one_flow_renderer(self):
+        html = _desk_html()
+        assert "body+krFlowBlock(s)" in _js_function_body(html, "krBoardCard")
+        brief = _js_function_body(html, "briefFactValue")
+        assert "krFlowRowsHtml(v)" in brief and "KR_FLOW_BASIS_NOTE" in brief
+        assert "market_flows:'시장 수급 (일별·확정)'" in html
+
+    def test_missing_flow_shows_the_reason_not_an_empty_panel(self):
+        body = _js_function_body(_desk_html(), "krFlowBlock")
+        assert "mf.blank_reason" in body and "mf.status" in body
+        assert "KR_FLOW_BASIS_NOTE" in body
+
+    def test_flow_block_renders_the_fields_the_producer_actually_emits(self, tmp_path):
+        """생산자 계약(``build_market_flows_section``)의 실제 키로 렌더러를 돌린다.
+
+        읽는 키가 실제로 생산되는지를 문자열 검사로는 알 수 없다 — 같은 payload 모양을 node 에서
+        통과시켜 as-of 거래일·집계 기준이 화면 문자열에 실제로 실리는지 본다."""
+        import shutil
+
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node 부재 — 수급 렌더러 런타임 검증 미실행(거짓 통과 방지 skip)")
+
+        html = _desk_html()
+        pieces = [
+            re.search(r"var KR_FLOW_STATE_KO=\{.*?\};", html, re.S).group(0),
+            re.search(r"var KR_FLOW_BASIS_NOTE=.*?;\n", html, re.S).group(0),
+            _js_function_src(html, "krFlowRowsHtml"),
+            _js_function_src(html, "krFlowBlock"),
+        ]
+        stubs = """
+function esc(s){ return String(s==null?'':s); }
+function fmtDec(v,d,o){ o=o||{}; var n=Number(v); return (o.signed&&n>0?'+':'')+n.toFixed(d); }
+"""
+        case = """
+var valid={status:'VALID', rows:[
+  {board:'KOSPI', state:'foreign_distrib', flow_asof_session:'2026-08-14', source:'kis',
+   foreign_net_z20:-1.83, inst_net_z20:0.4, foreign_cum5_krw:-12345, foreign_cum20_krw:-98765},
+  {board:'KOSDAQ', state:'neutral', flow_asof_session:'2026-08-14', source:'kis',
+   foreign_net_z20:0.12, inst_net_z20:null, foreign_cum5_krw:1, foreign_cum20_krw:2}],
+  as_of:'2026-08-14'};
+var unsupported={status:'UNSUPPORTED', rows:[],
+  blank_reason:'투자자 수급 provider 또는 board별 실제 as-of 거래일이 없어 현재 수급으로 표시할 수 없음.'};
+JSON.stringify({ok:krFlowBlock({market_flows:valid}), blank:krFlowBlock({market_flows:unsupported}),
+                missing:krFlowBlock({})});
+"""
+        src = tmp_path / "desk_flow_case.js"
+        src.write_text("\n".join(pieces) + stubs + case, encoding="utf-8")
+        driver = tmp_path / "run_flow_vm.js"
+        driver.write_text(
+            "const vm=require('vm'), fs=require('fs');\n"
+            "const res=vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'), "
+            "vm.createContext({}), {filename:'desk_flow.js'});\n"
+            "process.stdout.write(String(res));\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, str(driver), str(src)], capture_output=True, text=True, encoding="utf-8",
+        )
+        assert proc.returncode == 0, f"수급 렌더러 실행 실패:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        ok = out["ok"]
+        assert "KOSPI" in ok and "외국인 순매도 우위" in ok and "KOSDAQ" in ok and "중립" in ok
+        assert "기준 2026-08-14" in ok                     # as-of 거래일
+        assert "z -1.83" in ok                             # 무차원 z(금액 아님)
+        assert "FHPTJ04040000" in ok and "일별·확정" in ok  # 집계 기준
+        assert "12345" not in ok and "98765" not in ok      # 주식수를 원처럼 내지 않는다
+        assert "표시할 수 없음" in out["blank"] and "FHPTJ04040000" in out["blank"]
+        assert "status 미상" in out["missing"]              # 섹션 자체 부재도 사유로 표시

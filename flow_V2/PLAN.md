@@ -1371,8 +1371,13 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   35조합 `—` 정직화, node 출력 스냅숏으로 의도치 않은 변화 0 증명(비중 2dp 확정 — 입력 폼 정합)
   ⑦US funnel evidence 영속 완결 — `ScanRunEvidence` 계약 그대로 재사용(단계 매핑 근거 각인·단위
   혼합 차단·yfinance stale = provider coverage 투영·구 파일 UNSUPPORTED 정직)·데스크 US 탭 깔때기
-  배선(KR 스트립 재사용·실화면 스모크). 잔여(슬라이스 3): ⑤커맨드 팔레트·심볼 연동 ⑥스크리너/
-  관심종목 고정헤더 테이블 전환·게이지 금지 · 수급 패널 잠정/확정·외국인 집계 정의 명시 ·
+  배선(KR 스트립 재사용·실화면 스모크). **슬라이스 3 완료(2026-08-16)**: ⑤커맨드 팔레트(Ctrl+K —
+  화면 11개+종목 검색 재사용·최근 5종목 localStorage 원장 공유·상단바 최근 칩·뮤테이션 실효 테스트
+  7종) + **수급 사용자 표면 렌더러 신설**(결손 발견 — market_flows 가 시스템 health 에만 있었음):
+  국내 상황판+브리핑 자금흐름에 z-score 상태·as-of 거래일·집계 기준 라벨(TR 명시·"장중 잠정치
+  아님"·외국인 집계 정의는 KIS 응답 미명시라 **미확인 표기**), `foreign_cum*_krw` 라벨 결함(값=
+  주식수)은 표시 차단+테스트 잠금(생산자 필드명 수리는 별건). 실화면 스모크(팔레트 열림/필터/Esc·
+  수급 라벨) 통과. 잔여(슬라이스 4): ⑥스크리너/관심종목 고정헤더 테이블 전환·게이지 금지 검증 ·
   시나리오/포지션 카드의 `손절` 칩이 `--err` 빨강(등락 빨강과 약한 중의성 — 관찰 기록) · 사문
   canvas 엔진(`drawStockChart`)의 구 색상은 부활 시 토큰화.
 - [ ] **DK-5 포트폴리오 구성 축:** `portfolio_allocator`의 예약 자리("sector/correlation은 후속") 확장 —

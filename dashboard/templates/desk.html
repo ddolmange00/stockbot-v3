@@ -396,6 +396,38 @@
   .toast{position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--bg-surface-2); color:var(--text);
     border:1px solid var(--border-strong); font-size:var(--fs-sm); font-weight:600; padding:10px 16px; border-radius:9px; z-index:60;
     box-shadow:0 12px 30px -12px rgba(0,0,0,.6); max-width:80%;}
+
+  /* 커맨드 팔레트(Ctrl+K · /) — 화면 11개와 종목 검색을 한 입력에서 연다.
+     z-index 는 기존 체계 위: 툴팁 5 · toast 60 · 팔레트 150 · splash 200(부팅 화면이 항상 최상단). */
+  .pal{position:fixed; inset:0; z-index:150; display:flex; align-items:flex-start; justify-content:center;
+    padding-top:11vh; background:color-mix(in srgb,var(--bg-app) 66%,transparent);}
+  .pal[hidden]{display:none;}
+  .pal-box{width:min(620px,92vw); background:var(--bg-surface); border:1px solid var(--border-strong);
+    border-radius:12px; box-shadow:0 24px 60px -20px rgba(0,0,0,.7); overflow:hidden;}
+  .pal-in{display:flex; align-items:center; gap:9px; padding:12px 14px; border-bottom:1px solid var(--border);}
+  .pal-in .ic{color:var(--text-3);}
+  .pal-in input{flex:1; min-width:0; border:none; background:transparent; color:var(--text);
+    font-size:var(--fs-md); outline:none;}
+  .pal-list{max-height:52vh; overflow-y:auto; padding:5px 0;}
+  .pal-group{font-size:10px; font-weight:700; letter-spacing:.12em; text-transform:uppercase;
+    color:var(--text-3); padding:9px 14px 4px;}
+  .pal-opt{display:flex; align-items:center; gap:10px; width:100%; text-align:left; border:1px solid transparent;
+    background:transparent; color:var(--text-2); font-size:var(--fs-base); padding:8px 14px;}
+  .pal-opt .glyph{width:15px; text-align:center; opacity:.85;}
+  .pal-opt .nm{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .pal-opt .k{font-family:var(--font-num); font-size:10px; color:var(--text-3);}
+  .pal-opt:hover{background:var(--bg-surface-2); color:var(--text);}
+  .pal-opt[aria-selected="true"]{background:var(--bg-surface-2); color:var(--text); border-color:var(--border);}
+  .pal-empty{padding:10px 14px; color:var(--text-3); font-size:var(--fs-sm);}
+  .pal-foot{border-top:1px solid var(--border); padding:7px 14px; font-size:var(--fs-xs); color:var(--text-3);}
+  /* 최근 본 종목 칩(상단바) — 팔레트 최근 항목과 같은 localStorage 원장을 읽는다.
+     좁은 폭에서는 검색창 자리를 뺏지 않도록 숨긴다(레이아웃 침범 최소). */
+  .recent-chips{display:flex; align-items:center; gap:6px; min-width:0;}
+  .recent-chip{border:1px solid var(--border); background:var(--bg-surface); color:var(--text-2);
+    border-radius:999px; font-size:var(--fs-xs); padding:4px 9px; white-space:nowrap;}
+  .recent-chip:hover{color:var(--text); border-color:var(--border-strong);}
+  .recent-chip .code{font-family:var(--font-num); color:var(--text-3); margin-left:5px;}
+  @media (max-width:1180px){ .recent-chips{display:none;} }
 </style>
 </head>
 <body>
@@ -410,6 +442,7 @@
   <div class="titlebar">
     <span class="title-name">KAIV<b>ROS</b></span>
     <div class="gsearch"><span class="ic">⌕</span><input id="gsearch" placeholder="종목 검색 (코드·이름)" autocomplete="off"></div>
+    <span class="recent-chips" id="recentChips" aria-label="최근 본 종목"></span>
     <span class="spacer"></span>
     <a class="theme-btn" href="/atlas">시스템 지도</a>
     <button class="theme-btn" id="themeBtn" type="button">◐ 테마</button>
@@ -439,7 +472,7 @@
       <div class="group-label">미장</div>
       <button class="navitem" data-nav="us" type="button"><span class="glyph">▦</span><span>미장</span><span class="k">-</span></button>
       <div style="flex:1"></div>
-      <div class="note" style="padding:0 10px 6px" id="railNote">surface_snapshot 직독 · 조회 전용</div>
+      <div class="note" style="padding:0 10px 6px" id="railNote">Ctrl+K 팔레트 (화면·종목 검색) · surface_snapshot 직독 · 조회 전용</div>
     </nav>
 
     <div class="main" id="main">
@@ -459,12 +492,30 @@
   </div>
 </div>
 
+<div class="pal" id="palette" role="dialog" aria-modal="true" aria-label="커맨드 팔레트" hidden>
+  <div class="pal-box">
+    <div class="pal-in"><span class="ic" aria-hidden="true">⌘</span>
+      <input id="palInput" type="text" autocomplete="off" role="combobox" aria-expanded="true"
+        aria-controls="palList" aria-label="화면 이동·종목 검색 커맨드 입력"
+        placeholder="화면 이름 또는 종목 (예: 스캔, 삼성전자, AAPL)"></div>
+    <div class="pal-list" id="palList" role="listbox" aria-label="팔레트 결과"></div>
+    <div class="pal-foot">↑↓ 선택 · Enter 실행 · Esc 닫기</div>
+  </div>
+</div>
+
 <script>
 "use strict";
 // ---- state / helpers ----
 var SNAP = null;          // /api/surface 스냅샷 (단일 데이터원)
 var IDX = null;           // /api/indices (국내 지수 일봉 최신 — keyless 파일 직독)
 var NAV = ['brief','portfolio','search','scan','watch','auto','account','system','brain','library','us'];
+// 화면 이름 — 레일 버튼 라벨과 **같은 문자열**이어야 한다(커맨드 팔레트가 이 표로 화면을 검색한다).
+// 한 화면이 레일에선 "스캔 후보", 팔레트에선 다른 이름으로 뜨면 사용자는 둘을 다른 화면으로 읽는다.
+// 드리프트는 테스트가 막는다(tests/unit/test_dashboard_routes.py::TestDeskCommandPalette).
+var NAV_LABEL = {brief:'브리핑', portfolio:'포트폴리오', search:'종목검색', scan:'스캔 후보', watch:'관심종목',
+                 auto:'자동매매', account:'내 계좌', system:'시스템', brain:'지도', library:'자료실', us:'미장'};
+// 레일 배지·단축키 핸들러와 같은 규칙(1~9 · 0 = 10번째 · '-' = 11번째). 표시용 힌트 SSOT.
+function navKeyHint(i){ return i<9 ? String(i+1) : (i===9 ? '0' : (i===10 ? '-' : '')); }
 var lastList = 'scan';    // 분석 화면 ← 돌아갈 목록
 var curView = 'brief';
 function $(id){ return document.getElementById(id); }
@@ -1591,6 +1642,42 @@ function usMarketCard(s, weekend){
     }).join('') : '';
   return cardT('t1', weekend?'미국 시장 (간밤 마감 — 주말 메인)':'미국 시장', um.as_of||um.kst_date||'', body+newsHtml, 'usMktBody');
 }
+// ── 시장 수급(market_flows) 표기 ─────────────────────────────────────────────
+// 라벨 없는 수급 숫자는 오독을 만든다(장중 잠정치·확정치, 외국인 정의 2종, 대금 vs 수량이 전부
+// 같은 "수급"으로 불린다). 이 화면이 읽는 것은 **KIS 시장 투자자 순매수 TR FHPTJ04040000** 의
+// 완료 거래일 일별 시계열 하나이고(trade/observe/providers/kis_market_investor_flow.py ·
+// board_context 가 anchor 이하 완료일만 남긴다), 상태는 외국인 순매수 **20일 z-score** 분류다
+// (foreign_accum/foreign_distrib/neutral · 절대 임계 없음).
+// ⚠️ 같은 원장의 foreign_cum{5,20}_krw 는 이름과 달리 **주식수**를 담는다(provider docstring 실측
+// 확정 — 구 pykrx 소스는 대금이었다). 금액으로 읽히므로 이 화면은 그 두 필드를 표시하지 않는다.
+var KR_FLOW_STATE_KO={foreign_accum:'외국인 순매수 우위', foreign_distrib:'외국인 순매도 우위', neutral:'중립'};
+var KR_FLOW_BASIS_NOTE='집계 기준 — KIS 시장 투자자 순매수(TR FHPTJ04040000) 완료 거래일 일별·확정 시계열'+
+  ' · 장중 잠정치 아님 · 상태는 외국인 순매수 20일 z-score 분류(금액 아님).'+
+  ' 외국인 집계 정의(거래소 기준 / 매매한도 기준)는 KIS 응답에 명시되지 않아 미확인.';
+function krFlowRowsHtml(rows){
+  return (rows||[]).map(function(r){
+    var st=KR_FLOW_STATE_KO[r.state]||r.state||'—';
+    var z=(r.foreign_net_z20!=null)?' <span class="num">z '+fmtDec(r.foreign_net_z20,2,{signed:true})+'</span>':'';
+    return '<div style="display:flex;gap:8px;align-items:baseline;padding:3px 0">'+
+      '<span style="min-width:56px;color:var(--text-2);font-size:var(--fs-sm)">'+esc(r.board||'—')+'</span>'+
+      '<span style="flex:1;font-size:var(--fs-sm)">'+esc(st)+z+'</span>'+
+      '<span class="note" style="margin:0">기준 '+esc(r.flow_asof_session||'—')+' · '+esc(r.source||'출처 미기재')+'</span></div>';
+  }).join('');
+}
+// 수급 블록 — 값이 없으면 사유를 그 자리에 남긴다(빈칸·숨김 금지).
+function krFlowBlock(s){
+  var mf=(s&&s.market_flows)||{};
+  var rows=mf.rows||[];
+  var head='<div style="border-top:1px solid var(--hairline);margin-top:9px;padding-top:8px">'+
+    '<div class="note" style="margin:0 0 4px">시장 수급 (일별·확정)</div>';
+  if(!rows.length){
+    return head+'<div class="note" style="margin:0">'+
+      esc(mf.blank_reason||mf.error||('시장 수급 행 없음(status '+(mf.status||'미상')+').'))+'</div>'+
+      '<div class="note" style="margin:4px 0 0">'+esc(KR_FLOW_BASIS_NOTE)+'</div></div>';
+  }
+  return head+krFlowRowsHtml(rows)+
+    '<div class="note" style="margin:4px 0 0">'+esc(KR_FLOW_BASIS_NOTE)+'</div></div>';
+}
 function krBoardCard(s){
   var mc=((s.candidates||{}).market_context)||{};
   var kospi=mc.kospi, kosdaq=mc.kosdaq;
@@ -1599,7 +1686,7 @@ function krBoardCard(s){
        (mc.market_regime?'<div class="rr"><span class="rl">종합 레짐</span><div class="rbar"><i style="width:50%;background:var(--warn)"></i></div><span class="rv">'+esc(mc.market_regime)+'</span></div>':'')+
        '</div><p class="note">as-of '+esc(mc.asof_session||mc.computed_at_utc||'—')+' · 레짐은 완료세션 기준</p>')
     : blankBlock(s.candidates, '시장 맥락 없음');
-  return cardT('', '국내 상황판', mc.asof_session||'', body);
+  return cardT('', '국내 상황판', mc.asof_session||'', body+krFlowBlock(s));
 }
 // ── 브리핑 리포트(장전/장중/장마감 subtabs) ──
 var BRIEF_SECTION_KO = {
@@ -1610,6 +1697,7 @@ var BRIEF_SECTION_KO = {
   watchlist_results:'관심 결과', next_session_carry:'다음 세션 이월'
 };
 var BRIEF_FACT_KO = {
+  market_flows:'시장 수급 (일별·확정)',
   top_candidates:'상위 후보', new_candidates:'신규 후보', dropped_candidates:'탈락 후보',
   triggered:'발화', approaching:'진입 접근', invalidated:'무효', watchlist:'관심종목',
   us_close:'미국장 종가', previous_us_close:'미국장 마감', overnight_news:'간밤 뉴스',
@@ -1624,6 +1712,11 @@ function briefFactValue(v){
       return '<div style="display:flex;flex-wrap:wrap;gap:6px 20px">'+v.map(function(x){
         return '<span style="display:inline-flex;gap:7px;align-items:baseline"><span style="color:var(--text-2)">'+esc(x.label||x.symbol)+'</span><b class="num">'+(x.current!=null?fmtNum(x.current):'')+'</b>'+pct(x.change_pct)+'</span>';
       }).join('')+'</div>';
+    }
+    // 시장 수급 행(market_flows)은 "2건" 으로 세지 않는다 — 상태·as-of 거래일·집계 기준을 함께
+    // 낸다(국내 상황판과 같은 렌더러 하나 · 사본 금지).
+    if(f0 && f0.board && f0.flow_asof_session!==undefined){
+      return krFlowRowsHtml(v)+'<div class="note" style="margin:4px 0 0">'+esc(KR_FLOW_BASIS_NOTE)+'</div>';
     }
     if(f0 && f0.headline){
       return v.slice(0,6).map(function(x){
@@ -3746,11 +3839,23 @@ function renderSearch(s){
   inp.addEventListener('input', function(){ var q=this.value; clearTimeout(timer); timer=setTimeout(function(){ doUniverseSearch(q); },160); });
   inp.focus();
 }
+// 유니버스 검색 1차 소스 — 종목검색 화면과 커맨드 팔레트가 **같은 함수·같은 라우트**를 쓴다
+// (사본·새 API 0). 반환은 {results:[{code,name,name_en,market,analysis_market}], universe_count, blank_reason}.
+function universeSearch(q, limit){
+  return fetch('/api/universe/search?q='+encodeURIComponent(q)+'&limit='+(limit||30))
+    .then(function(r){ return r.json(); });
+}
+// 검색 결과 1행이 실어 준 이름·분석시장을 기억한다(티커 모양으로 추측하지 않는다).
+function rememberUniverseRow(row){
+  if(!row||!row.code) return;
+  _names[row.code]=row.name;
+  _mkts[row.code]=(row.analysis_market==='US')?'US':'KR';
+}
 function doUniverseSearch(q){
   q=(q||'').trim();
   var box=$('uniResults'); if(!box) return;
   if(!q){ box.innerHTML='<p class="note">종목명이나 코드를 입력하세요.</p>'; return; }
-  fetch('/api/universe/search?q='+encodeURIComponent(q)+'&limit=30').then(function(r){return r.json();}).then(function(d){
+  universeSearch(q, 30).then(function(d){
     var rs=d.results||[]; _uniResults=rs;
     if(!rs.length){ box.innerHTML='<p class="note">'+esc(d.blank_reason||'일치 종목 없음')+'</p>'; return; }
     box.innerHTML='<div class="tbl-wrap"><table><thead><tr><th class="l">시장</th><th class="l">코드</th><th class="l">종목명</th><th class="l">보드</th><th></th></tr></thead><tbody>'+
@@ -3766,11 +3871,7 @@ function doUniverseSearch(q){
   }).catch(function(e){ box.innerHTML='<p class="note">검색 실패: '+esc(String(e))+'</p>'; });
 }
 function pickUniverse(code){
-  for(var i=0;i<_uniResults.length;i++){ if(_uniResults[i].code===code){
-    _names[code]=_uniResults[i].name;
-    // 분석 요청의 시장 축은 **검색 결과가 준 값**이다(티커 모양으로 추측하지 않는다).
-    _mkts[code]=(_uniResults[i].analysis_market==='US')?'US':'KR';
-    break; } }
+  for(var i=0;i<_uniResults.length;i++){ if(_uniResults[i].code===code){ rememberUniverseRow(_uniResults[i]); break; } }
   openAnalysis(code);
 }
 // 이 종목의 분석 시장 — 이미 저장된 분석(권위) > 검색이 실어 준 값 > KR 기본.
@@ -7813,6 +7914,8 @@ function openAnalysis(code, skipAutoRefresh){
   var ms=an&&((an.full||an.quick||{}).market_snapshot)||{};
   var busy=_analyzing[code];
   var mkt=marketOf(code);
+  // 최근 본 종목 원장(상단바 칩 · 팔레트 최근 항목이 같은 원장을 읽는다).
+  deskRecentPush(code, name, mkt);
   var head='<button class="btn ghost sm" type="button" onclick="nav(lastList)" style="margin-bottom:8px">← 목록</button>'+
     '<div class="anl-head"><span class="nm">'+esc(name)+'</span><span class="cd">'+esc(code)+
       (mkt==='US'?' · US'+(anIdt.corp_class?' '+esc(anIdt.corp_class):''):(cand&&cand.board?' · '+esc(cand.board):''))+'</span>'+
@@ -8021,6 +8124,9 @@ $('gsearch').addEventListener('keydown', function(e){ if(e.key!=='Enter') return
   nav('search'); var inp=$('uniSearchIn'); if(inp){ inp.value=q; inp.focus(); } doUniverseSearch(q);
 });
 document.addEventListener('keydown', function(e){
+  // 팔레트가 열려 있으면 키 소유자는 팔레트다(닫히면 아래 화면 단축키로 원복). 오버레이 뒤의
+  // 배경을 키로 갈아치우는 것을 막는다 — 입력에 포커스가 없을 때도 마찬가지.
+  if(palIsOpen()) return;
   if(e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')) return;
   if(e.key==='Escape'&&curView==='analysis'){ nav(lastList); return; }
   var i=parseInt(e.key,10); if(i>=1&&i<=9&&i<=NAV.length){ nav(NAV[i-1]); return; }
@@ -8030,6 +8136,183 @@ document.addEventListener('keydown', function(e){
   if(e.key==='-'&&NAV.length>=11){ nav(NAV[10]); }
 });
 boot();
+</script>
+<script>
+"use strict";
+// ═══ 커맨드 팔레트 + 최근 본 종목 원장 (DK-4) ═════════════════════════════════
+// 화면 11개(레일 단축키 1~9·0·-)와 종목 검색이 서로 다른 입구에 흩어져 있으면 "지금 보고 싶은 것"이
+// 화면인지 종목인지에 따라 손이 다른 데로 간다. 여기서는 입력 하나(Ctrl+K · /)로 둘 다 연다.
+//   · 화면 = NAV/NAV_LABEL(레일과 같은 SSOT) 부분일치
+//   · 종목 = 종목검색 화면과 **같은** universeSearch() 하나(새 API·사본 0 · 150ms 디바운스)
+//   · 최근 = openAnalysis 가 적립하는 localStorage 원장 하나를 팔레트와 상단바 칩이 함께 읽는다
+// 키 소유권: 열려 있는 동안은 팔레트가 키를 갖고(앞 블록 document 핸들러가 palIsOpen() 으로 양보),
+// 닫으면 기존 단축키(1~9·0·-·Esc)가 그대로 원복된다.
+var PAL_RECENT_KEY='desk_recent_symbols', PAL_RECENT_MAX=5;
+var _palOpen=false, _palItems=[], _palIdx=0, _palTimer=null, _palSeq=0, _palNote='';
+
+// ── 최근 본 종목 원장(localStorage) ────────────────────────────────────────────
+// 저장소가 막혀 있거나(사생활 모드) 값이 깨졌으면 빈 목록으로 낮춘다 — 화면을 죽이지 않는다.
+function palRecentLoad(){
+  var raw=null;
+  try{ raw=localStorage.getItem(PAL_RECENT_KEY); }catch(e){ return []; }
+  var arr=null;
+  try{ arr=JSON.parse(raw||'[]'); }catch(e){ return []; }
+  if(!Array.isArray(arr)) return [];
+  return arr.filter(function(x){ return x&&x.code; }).slice(0,PAL_RECENT_MAX).map(function(x){
+    return {code:String(x.code), name:String(x.name||x.code), market:(x.market==='US')?'US':'KR'};
+  });
+}
+function palRecentSave(list){
+  try{ localStorage.setItem(PAL_RECENT_KEY, JSON.stringify(list.slice(0,PAL_RECENT_MAX))); }catch(e){}
+}
+function deskRecentPush(code, name, market){
+  if(!code) return;
+  var list=palRecentLoad().filter(function(x){ return x.code!==String(code); });
+  list.unshift({code:String(code), name:String(name||code), market:(market==='US')?'US':'KR'});
+  palRecentSave(list);
+  renderRecentChips();
+}
+function renderRecentChips(){
+  var box=$('recentChips'); if(!box) return;
+  box.innerHTML=palRecentLoad().map(function(r){
+    return '<button class="recent-chip" type="button" title="'+esc(r.name)+' 분석 열기" '+
+      'onclick="openRecentSymbol(\''+esc(r.code)+'\')">'+esc(r.name)+
+      '<span class="code">'+esc(r.code)+'</span></button>';
+  }).join('');
+}
+// 칩·팔레트 최근 항목의 재진입 경로 = 기존 openAnalysis 하나(분석 시장은 원장이 기억한 값).
+function openRecentSymbol(code){
+  var list=palRecentLoad();
+  for(var i=0;i<list.length;i++){
+    if(list[i].code===code){ rememberUniverseRow({code:code, name:list[i].name, analysis_market:list[i].market}); break; }
+  }
+  openAnalysis(code);
+}
+
+// ── 결과 조립 ────────────────────────────────────────────────────────────────
+function palScreenItems(q){
+  var s=String(q||'').trim().toLowerCase();
+  var out=[];
+  for(var i=0;i<NAV.length;i++){
+    var v=NAV[i], label=NAV_LABEL[v]||v;
+    if(s && label.toLowerCase().indexOf(s)<0 && v.indexOf(s)<0) continue;
+    out.push({kind:'screen', view:v, label:label, key:navKeyHint(i)});
+  }
+  return out;
+}
+function palRecentItems(){
+  return palRecentLoad().map(function(r){
+    return {kind:'symbol', code:r.code, name:r.name, market:r.market, recent:true};
+  });
+}
+function palApply(items, note){
+  _palItems=items||[];
+  _palNote=note||'';
+  if(_palIdx>=_palItems.length) _palIdx=_palItems.length?_palItems.length-1:0;
+  palPaint();
+}
+function palPaint(){
+  var list=$('palList'); if(!list) return;
+  var html='', group=null;
+  for(var i=0;i<_palItems.length;i++){
+    var it=_palItems[i];
+    var g=(it.kind==='screen')?'화면':(it.recent?'최근 본 종목':'종목');
+    if(g!==group){ html+='<div class="pal-group">'+esc(g)+'</div>'; group=g; }
+    var right=(it.kind==='screen')
+      ? '<span class="k">'+esc(it.key)+'</span>'
+      : '<span class="k">'+esc(it.code)+' · '+esc(it.market||'KR')+'</span>';
+    html+='<button class="pal-opt" type="button" role="option" id="pal-opt-'+i+'" '+
+      'aria-selected="'+((i===_palIdx)?'true':'false')+'" onclick="palExec('+i+')">'+
+      '<span class="glyph" aria-hidden="true">'+((it.kind==='screen')?'▤':'⌕')+'</span>'+
+      '<span class="nm">'+esc((it.kind==='screen')?it.label:(it.name||it.code))+'</span>'+right+'</button>';
+  }
+  if(!html) html='<div class="pal-empty">'+esc(_palNote||'일치 항목 없음')+'</div>';
+  else if(_palNote) html+='<div class="pal-empty">'+esc(_palNote)+'</div>';
+  list.innerHTML=html;
+  var inp=$('palInput');
+  if(inp&&inp.setAttribute) inp.setAttribute('aria-activedescendant', _palItems.length?('pal-opt-'+_palIdx):'');
+}
+// 빈 입력 = 최근 종목 + 전체 화면. 입력이 있으면 화면은 즉시 좁히고 종목만 디바운스로 뒤따른다.
+function palQuery(q){
+  var s=String(q||'').trim();
+  _palIdx=0;
+  clearTimeout(_palTimer);
+  _palSeq++;                       // 진행 중이던 응답 무효화 — 늦게 온 결과가 새 입력을 덮지 않는다
+  if(!s){ palApply(palRecentItems().concat(palScreenItems('')), ''); return; }
+  palApply(palScreenItems(s), '종목 검색 중…');
+  var seq=_palSeq;
+  _palTimer=setTimeout(function(){ palSearchSymbols(s, seq); }, 150);
+}
+function palSearchSymbols(q, seq){
+  universeSearch(q, 8).then(function(d){
+    if(!_palOpen||seq!==_palSeq) return;
+    var rows=(d&&d.results)||[];
+    palApply(palScreenItems(q).concat(rows.map(function(r){
+      return {kind:'symbol', code:r.code, name:r.name, market:(r.analysis_market==='US')?'US':'KR', row:r};
+    })), rows.length?'':((d&&d.blank_reason)||'일치 종목 없음'));
+  }).catch(function(e){
+    if(!_palOpen||seq!==_palSeq) return;
+    palApply(palScreenItems(q), '종목 검색 실패: '+String(e));
+  });
+}
+
+// ── 열기·닫기·실행 ───────────────────────────────────────────────────────────
+function palIsOpen(){ return _palOpen; }
+function palMove(d){
+  if(!_palItems.length) return;
+  _palIdx=(_palIdx+d+_palItems.length)%_palItems.length;
+  palPaint();
+}
+function palExec(i){
+  var it=_palItems[i]; if(!it) return;
+  closePalette();
+  if(it.kind==='screen'){ nav(it.view); return; }
+  rememberUniverseRow(it.row||{code:it.code, name:it.name, analysis_market:it.market});
+  openAnalysis(it.code);
+}
+function openPalette(){
+  var box=$('palette'); if(!box) return;
+  _palOpen=true;
+  box.hidden=false;
+  var inp=$('palInput');
+  if(inp) inp.value='';
+  palQuery('');
+  if(inp&&inp.focus) inp.focus();
+}
+function closePalette(){
+  var box=$('palette'); if(box) box.hidden=true;
+  // 숨긴 요소에 포커스를 남기지 않는다(포커스가 보이지 않는 곳에 갇히면 키가 어디로 가는지 모른다).
+  var inp=$('palInput'); if(inp&&inp.blur) inp.blur();
+  _palOpen=false; _palItems=[]; _palIdx=0; _palNote='';
+  clearTimeout(_palTimer);
+  _palSeq++;
+}
+window.palExec=palExec; window.openRecentSymbol=openRecentSymbol;
+window.openPalette=openPalette; window.closePalette=closePalette;
+
+(function palWire(){
+  var inp=$('palInput');
+  if(inp&&inp.addEventListener) inp.addEventListener('input', function(){ palQuery(this.value); });
+  var box=$('palette');
+  // 백드롭(오버레이 자신)을 눌렀을 때만 닫는다 — 상자 안 클릭은 통과.
+  if(box&&box.addEventListener) box.addEventListener('mousedown', function(e){ if(e.target===box) closePalette(); });
+  // 팔레트 키는 document 한 곳에서만 처리한다(입력에도 리스너를 달면 ↑↓ 이 두 번 먹는다).
+  document.addEventListener('keydown', function(e){
+    if(_palOpen){
+      if(e.key==='Escape'){ e.preventDefault(); closePalette(); return; }
+      if(e.key==='ArrowDown'){ e.preventDefault(); palMove(1); return; }
+      if(e.key==='ArrowUp'){ e.preventDefault(); palMove(-1); return; }
+      if(e.key==='Enter'){ e.preventDefault(); palExec(_palIdx); return; }
+      return;
+    }
+    var t=e.target||{};
+    // 입력·편집 중에는 발동하지 않는다(검색창에 '/' 를 치는 것이 팔레트를 열면 안 된다).
+    if(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.isContentEditable===true) return;
+    if((e.ctrlKey||e.metaKey)&&(e.key==='k'||e.key==='K')){ e.preventDefault(); openPalette(); return; }
+    if(e.key==='/'&&!e.ctrlKey&&!e.metaKey&&!e.altKey){ e.preventDefault(); openPalette(); }
+  });
+  renderRecentChips();
+})();
 </script>
 </body>
 </html>
