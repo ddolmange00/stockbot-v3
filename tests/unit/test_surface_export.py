@@ -2602,6 +2602,40 @@ def test_surface_export_archives_structured_brief_independent_of_llm(tmp_path, m
     assert rebuilt.source_snapshot_ids[0] == brief.source_snapshot_ids[0]
 
 
+def test_surface_export_skips_brief_when_scan_content_is_from_another_session(tmp_path, monkeypatch):
+    """DK-1 회귀: 비거래일/새벽에 남아 있는 전 거래일 스캔 산출로 오늘 자 브리핑을 짓지 않는다.
+
+    실사고(2026-08-16 일요일): 금요일(08-14) CLOSE 후보 파일의 scan_mode 로 session_date=08-16
+    POSTMARKET 브리핑이 발행됐다. 계약 = candidates.trading_date ≠ 현재 세션 날짜면 발행 skip.
+    """
+    from trade.application.market_brief_store import MarketBriefStore
+
+    from tests.unit.test_market_brief import _snapshot
+
+    snap = _snapshot()  # generated 2026-07-30(수) 세션
+    snap["candidates"]["scan_mode"] = "CLOSE"
+    snap["candidates"]["trading_date"] = "2026-07-28"  # 다른 세션의 산출물
+    monkeypatch.setattr(
+        surface_export,
+        "build_surface_snapshot",
+        lambda settings, now=None, allow_network_enrichment=True: snap,
+    )
+
+    surface_export.export_surface_snapshot(
+        _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
+    )
+
+    assert MarketBriefStore(tmp_path / "state").catalog("2026-07-30").briefs == ()
+
+    # 같은 세션 산출물이면 발행된다(게이트가 과차단이 아님을 함께 고정).
+    snap["candidates"]["trading_date"] = "2026-07-30"
+    surface_export.export_surface_snapshot(
+        _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
+    )
+    (brief,) = MarketBriefStore(tmp_path / "state").catalog("2026-07-30").briefs
+    assert brief.kind is BriefKind.POSTMARKET
+
+
 def test_surface_export_can_reproject_without_creating_market_brief(tmp_path, monkeypatch):
     from trade.application.market_brief_store import MarketBriefStore
 
@@ -3405,6 +3439,60 @@ def test_build_surface_snapshot_can_refresh_durable_desk_without_network_enrichm
     )
     persisted = json.loads(path.read_text(encoding="utf-8"))
     assert persisted["kr_index_live"]["status"] == "NOT_REQUESTED"
+
+
+def test_non_enrich_export_carries_prior_observed_network_axes(tmp_path, monkeypatch):
+    """DK-1 회귀: one-shot(비-enrich) export 가 직전 스냅샷의 관측 축을 blank 로 되돌리지 않는다.
+
+    실사고(2026-08-16 진단): 분석 job 의 export_surface_snapshot(allow_network_enrichment=False)
+    이 워커가 방금 enrich 한 kr_index_live 등 5축을 NOT_REQUESTED 로 재작성해 데스크 시장판이
+    분석 1건마다 최대 60초 blank 였다. 계약 = 관측 축은 원본 fetched_at 그대로 승계, 직전 값이
+    없는 축만 기존 honest blank.
+    """
+    from trade.shared.paths import surface_snapshot_path
+
+    settings = _settings(tmp_path)
+    observe_dir = tmp_path / "observe"
+    observe_dir.mkdir(parents=True, exist_ok=True)
+    prior = {
+        "schema_version": "surface_snapshot.v1",
+        "us_market": {
+            "futures_live": {"status": "OBSERVED", "rows": [{"symbol": "ES=F"}],
+                             "fetched_at_utc": "2026-07-30T00:55:00+00:00"},
+        },
+        "kr_index_live": {"status": "LIVE", "index": {"rows": [{"code": "0001"}]},
+                          "fetched_at_utc": "2026-07-30T00:59:00+00:00"},
+        # macro_kr 는 직전에도 NOT_REQUESTED — 승계 대상이 아님을 함께 고정.
+        "macro_kr": {"status": "NOT_REQUESTED", "rows": [], "fetched_at_utc": None,
+                     "blank_reason": "one-shot durable surface refresh did not request network enrichment"},
+    }
+    surface_snapshot_path(observe_dir).parent.mkdir(parents=True, exist_ok=True)
+    surface_snapshot_path(observe_dir).write_text(
+        json.dumps(prior, ensure_ascii=False), encoding="utf-8"
+    )
+
+    def forbidden(*args, **kwargs):  # 비-enrich 계약: 네트워크 producer 호출 0 은 그대로 유지
+        raise AssertionError("network producer must not be called")
+
+    monkeypatch.setattr(surface_export, "_us_futures_live", forbidden)
+    monkeypatch.setattr(surface_export, "_us_realtime_live", forbidden)
+    monkeypatch.setattr(surface_export, "_kr_index_live", forbidden)
+    monkeypatch.setattr(surface_export, "_kr_night_live", forbidden)
+
+    snapshot = surface_export.build_surface_snapshot(
+        settings,
+        now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
+        allow_network_enrichment=False,
+    )
+
+    # 관측 축은 원본 그대로 승계(값·fetched_at 불변 — 신선도 판정은 소비자 몫).
+    assert snapshot["kr_index_live"]["status"] == "LIVE"
+    assert snapshot["kr_index_live"]["fetched_at_utc"] == "2026-07-30T00:59:00+00:00"
+    assert snapshot["us_market"]["futures_live"]["status"] == "OBSERVED"
+    # 직전에 없던/NOT_REQUESTED 축은 기존과 동일한 honest blank.
+    assert snapshot["macro_kr"]["status"] == "NOT_REQUESTED"
+    assert snapshot["kr_night_live"]["status"] == "NOT_REQUESTED"
+    assert snapshot["us_market"]["index_live"]["status"] == "NOT_REQUESTED"
 
 
 def test_dashboard_reader_passes_kr_index_live_through(tmp_path):

@@ -27,8 +27,11 @@ _TOP_DIRS = (
 )
 # a path token = <top-dir>/<rest>. The regex always STARTS at a top-dir, so the leading char is part
 # of the path (e.g. the dot of ``.claude``) — only TRAILING markup is stripped, never leading.
+# ``-`` 도 lookbehind 에 포함한다(2026-08-16 오탐 수리): 하이픈으로 붙은 토큰은 더 큰 이름의
+# 꼬리다 — 외부 URL ``.../openapi-docs/latest/openapi.json`` 의 ``docs/...`` 부분 문자열이
+# 저장소 경로로 오인되던 실사고.
 _PATH_RE = re.compile(
-    r"(?<![\w./])(?:" + "|".join(re.escape(d) for d in _TOP_DIRS) + r")/[\w./*{}§:,\-]+"
+    r"(?<![\w./-])(?:" + "|".join(re.escape(d) for d in _TOP_DIRS) + r")/[\w./*{}§:,\-]+"
 )
 # trailing chars that are punctuation/markup, never part of a real path (rstrip-only). CJK fullwidth
 # brackets/middot are intentional — prompts are Korean and wrap paths in them.

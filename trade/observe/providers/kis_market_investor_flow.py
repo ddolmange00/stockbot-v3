@@ -132,8 +132,15 @@ def fetch_kis_market_investor_flow(
 ) -> list[InvestorFlowDay]:
     """KIS 시장 전체 투자자 순매수 1콜 → ``[start, end]`` 구간 ``InvestorFlowDay``(오름차순).
 
-    board = ``"KOSPI"`` | ``"KOSDAQ"``. start/end = YYYYMMDD. 300행이 한 번에 오므로 스캔당 board별
-    1콜이면 충분하다(board_context 가 스캔 생애주기 캐시). 파싱 후 창으로 한 번 더 자른다(방어적).
+    board = ``"KOSPI"`` | ``"KOSDAQ"``. start/end = YYYYMMDD. 스캔당 board별 1콜이면 충분하다
+    (board_context 가 스캔 생애주기 캐시). 파싱 후 ``[start, end]`` 창으로 자른다(방어적).
+
+    ⚠️ 이 TR(FHPTJ04040000)은 **구간 조회가 아니다** — 공식 명세(open-trading-api examples_llm
+    inquire_investor_daily_by_market): ``FID_INPUT_DATE_2`` 는 "입력 날짜1과 **동일날짜** 입력"이고,
+    응답은 앵커 날짜에서 **과거 방향** 일별 시계열이다. 과거 실사고(DK-1 2026-08-16 진단):
+    DATE_1=start(60일 전)·DATE_2=end 로 구간처럼 보내 앵커가 과거에 잡혔고, window 필터가
+    앵커 당일 1행만 남겨 ``kr_flow_state`` z-score(20일 창)가 영구 None 이었다. 그래서 두 날짜
+    모두 ``end``(최신 완료 거래일)로 보낸다.
     """
     params = _BOARD_PARAMS.get(board)
     if params is None:
@@ -145,7 +152,7 @@ def fetch_kis_market_investor_flow(
         params={
             "FID_COND_MRKT_DIV_CODE": _MARKET_DIV,
             "FID_INPUT_ISCD": iscd,
-            "FID_INPUT_DATE_1": start,
+            "FID_INPUT_DATE_1": end,
             "FID_INPUT_ISCD_1": iscd1,
             "FID_INPUT_DATE_2": end,
             "FID_INPUT_ISCD_2": iscd2,

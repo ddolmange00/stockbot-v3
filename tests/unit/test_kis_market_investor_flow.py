@@ -69,6 +69,7 @@ class _FakeClient:
 def test_fetch_maps_board_params_and_windows():
     rows = [
         {"stck_bsop_date": "20260721", "frgn_ntby_qty": "1", "orgn_ntby_qty": "1"},
+        {"stck_bsop_date": "20260715", "frgn_ntby_qty": "1", "orgn_ntby_qty": "1"},
         {"stck_bsop_date": "20260701", "frgn_ntby_qty": "1", "orgn_ntby_qty": "1"},  # < start → dropped
     ]
     client = _FakeClient(_payload(rows))
@@ -78,9 +79,12 @@ def test_fetch_maps_board_params_and_windows():
     assert params["FID_INPUT_ISCD"] == "1001"      # KOSDAQ
     assert params["FID_INPUT_ISCD_1"] == "KSQ"
     assert params["FID_INPUT_ISCD_2"] == "1001"
-    assert params["FID_INPUT_DATE_1"] == "20260710"
+    # 공식 명세(DK-1 근본수리): FHPTJ04040000 은 구간 조회가 아니라 앵커(과거방향) TR —
+    # DATE_1/DATE_2 모두 end(최신)로 보내야 최신부터의 시계열이 온다. 구간처럼 보내면
+    # 앵커가 start 에 잡혀 window 필터 후 1행만 남는 실사고가 재현된다.
+    assert params["FID_INPUT_DATE_1"] == "20260721"
     assert params["FID_INPUT_DATE_2"] == "20260721"
-    assert [d.date for d in out] == ["20260721"]  # window-clipped
+    assert [d.date for d in out] == ["20260715", "20260721"]  # window-clipped, ascending
 
 
 def test_fetch_unknown_board_raises():

@@ -1317,16 +1317,27 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
 > 포폴 등등 그런 증권데스크 시스템을 완벽하게 구현하는 게 목표." 자동매매는 백테스트·스캔전략·시나리오
 > 검증 완전 통과 후 별도 트랙. 근거 = 2026-08-16 전수 진단(봉/UI/LLM/파이프라인/외부조사 5팀, 세션 기록).
 
-- [ ] **DK-1 데스크 단독 데이터 플레인:** 러너 전용이던 주기 생산(시세 pre-refresh enrichment·
-  `kr_index_live`·야간 시세·매크로·수출입·수급·MarketBrief 발행)을 `stock_analysis_worker` 슬롯으로
-  이관한다. 완료 = 러너 OFF에서 데스크 기동만으로 스냅샷 전 축 fresh(현재 `NOT_REQUESTED` 5축 해소),
-  blank_reason에 "one-shot did not request network enrichment"류 사유 0.
-- [ ] **DK-2 봉 정합·깊이:** ①스캔이 latest ChartSeries를 283봉 KRX 시리즈로 되돌리는 덮어쓰기 차단
-  (`chart_series_store.save` 정책 — 실측: 분석 10종목 중 8종목 회귀) ②같은 파일의 adjusted 이원화
-  (분석 무수정 vs 스캔 수정주가) 판정·일원화 ③스캔 일봉 `history_lookback_days` 420→약 1,100
-  캘린더일(pykrx 콜 수 불변) ④US 일봉 750→1,000(`analyze_stock.py` 인자 경로) ⑤분봉 세션 확장은
-  콜예산 계약 테스트 갱신과 함께 별도 슬라이스. 검증 = 분석→스캔 순서 후 latest 750봉·adjusted
-  불변 회귀 테스트.
+- [~] **DK-1 데스크 단독 데이터 플레인:** 2026-08-16 배선 조사로 전제 정정 — enrichment 5축과
+  MarketBrief 발행은 **이미 워커 소유**(SU-5, `stock_analysis_worker` 60s enrichment 슬롯, 러너 OFF
+  실측 LIVE/OBSERVED). 실결함 = 비-enrich one-shot export(분석 job 6개 호출부)가 워커가 방금 enrich 한
+  축을 `NOT_REQUESTED` blank 로 되돌림 → **수리 완료**: `build_surface_snapshot` 비-enrich 경로가 직전
+  스냅샷의 관측 축을 원본 fetched_at 그대로 승계(없으면 기존 honest blank — `_prior_network_axes`,
+  회귀 테스트 `test_non_enrich_export_carries_prior_observed_network_axes`). 같은 날 후속 수리 2건:
+  ①브리핑 오발행 게이트 — `candidates.trading_date ≠` 현재 세션 날짜면 발행 skip(비거래일·월요일
+  새벽의 전 거래일 산출 오발행 차단, 회귀 테스트 = surface export의 stale-scan-content skip 테스트)
+  ②`market_flows` 수급 근본수리 — FHPTJ04040000 은 구간 조회가 아니라 앵커 TR(공식 명세
+  "DATE_2=날짜1과 동일날짜")인데 구간처럼 호출해 1행만 남던 것 → 양쪽 `end` 앵커로 정정,
+  read-only probe 실측 KOSPI/KOSDAQ 각 42행(20일 z-score 창 충족 —
+  `scripts/probe_kis_investor_flow.py`). 화면 반영은 다음 스캔 실가동에서 확인. 잔여: desk-only `EVALUATE_SCENARIOS`
+  job 드레인 자동 호출자 0(현재 job 디렉터리 부재로 inert — 실수요 발생 시 워커 슬롯 추가).
+- [~] **DK-2 봉 정합·깊이(2026-08-16 ①~④ 완료):** ①latest downgrade 가드 — 새 시리즈 봉 수가
+  기존의 1/2 미만이면 latest 보존·revision 만 영속(`ChartSeriesStore.save`, 경고 로그, 회귀 테스트
+  2건) ②adjusted 이원화는 **라벨 버그로 판명** — KIS 공식 명세로 FHKST03010100 `FID_ORG_ADJ_PRC`
+  "0:수정주가 1:원주가" 확정(일자별시세와 반대), 분석 일봉도 이미 수정주가였음 → `adjusted=True`
+  정정(양 writer 기준 동일) ③스캔 차트 deep 재조회 — funnel 신호 입력(420일)은 불변, **랭킹 통과
+  후보만** `lookback_days=1,100` override 로 깊게 재조회해 차트 기록(§G 신호 드리프트 금지·pykrx
+  1콜/종목·스캔당 +~100콜, `_CHART_HISTORY_LOOKBACK_DAYS`) ④US 일봉 750→1,000봉(11콜, max_pages 13).
+  잔여 ⑤분봉 세션 확장(콜예산 계약 재설계 동반)·주봉/월봉은 1d 리샘플이라 자동 수혜(추가 작업 0).
 - [ ] **DK-3 공시·LLM 최적화:** ①DART 원문 캐시(2,100파일 118MB — 현재 LLM 소비 0)→로컬 LLM
   다이제스트 생산자(KN-0 검증 요약패턴+`finding_id` 인용 강제) → `DisclosureFact.llm_digest`로
   filing capsule 소비자 7곳 자동 수혜 ②본문 fetch 예산 시간순 12건→`risk_level`/`filing_items` 선별

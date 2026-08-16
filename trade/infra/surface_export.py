@@ -74,6 +74,11 @@ from trade.application.nominate_candidate import ScenarioEvaluationStore
 from trade.application.quote_poll import quote_marks_snapshot
 from trade.application.review_external_position import review_external_position
 from trade.application.run_experiment import ExperimentStore
+from trade.application.toss_account_ledger import (
+    advisory_action_band,
+    classify_entry_style,
+    load_entry_reviews,
+)
 from trade.entry.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
 from trade.infra.external_position_annotations import ExternalPositionAnnotationStore
@@ -85,11 +90,6 @@ from trade.infra.runtime.runtime_manifest import read_runtime_manifest
 from trade.infra.surface_command_receipts import (
     CommandReceiptStatus,
     SurfaceCommandReceiptStore,
-)
-from trade.integrations.toss.account_ledger import (
-    advisory_action_band,
-    classify_entry_style,
-    load_entry_reviews,
 )
 from trade.learn.exit_attribution import build_closed_trades, read_trade_events_span
 from trade.manage.models import Position, PositionState
@@ -4019,6 +4019,35 @@ def _build_producer_roots(
     }
 
 
+def _carryable_axis(axis: Any) -> bool:
+    """직전 스냅샷 축이 '관측된 사실'인지 — NOT_REQUESTED blank 는 승계 대상이 아니다."""
+    return isinstance(axis, dict) and axis.get("status") != "NOT_REQUESTED"
+
+
+def _prior_network_axes(settings: Any) -> dict[str, Any]:
+    """직전 surface 스냅샷에서 network-enrichment 소유 축을 읽는다(DK-1 승계용).
+
+    비-enrich writer 가 워커/러너의 최신 관측을 blank 로 되돌리지 않도록, 관측된 축만
+    원본 그대로 돌려준다. read-only·fail-soft: 파일 부재/손상/스키마 상이 → {} —
+    호출부는 기존과 동일한 honest NOT_REQUESTED blank 로 진행한다.
+    """
+    raw = read_json_state(surface_snapshot_path(resolve_observe_dir(settings)))
+    if raw is JsonStateRead.MISSING or raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+    us_market = raw.get("us_market")
+    if isinstance(us_market, dict):
+        for key in ("futures_live", "index_live", "sectors_live"):
+            axis = us_market.get(key)
+            if _carryable_axis(axis):
+                out[f"us:{key}"] = axis
+    for key in ("kr_index_live", "kr_night_live", "benchmark_race", "macro_kr", "customs_trade"):
+        axis = raw.get(key)
+        if _carryable_axis(axis):
+            out[key] = axis
+    return out
+
+
 def build_surface_snapshot(
     settings: Any,
     *,
@@ -4244,6 +4273,12 @@ def build_surface_snapshot(
         # 관세청 순별 수출입(4데이터셋 · 12시간 TTL). 키가 없으면 네트워크 0으로 NOT_CONFIGURED 만 낸다.
         customs_trade_network = _customs_trade_live(settings)
     else:
+        # DK-1(2026-08-16): 비-enrich writer(분석 job/one-shot 스크립트 export)가 워커·러너가
+        # 방금 enrich 한 시장판 축을 blank 로 되돌리던 결함 수리 — 직전 스냅샷의 관측을 원본
+        # fetched_at_utc 그대로 승계한다(이 프로세스의 네트워크 0 계약은 불변). 직전 값이
+        # 없거나 그 축이 관측이 아니면 기존과 동일한 honest NOT_REQUESTED blank 를 낸다
+        # (승계 실패를 숨기지 않는다 — 신선도 판정은 소비자가 fetched_at_utc 로 한다).
+        carried = _prior_network_axes(settings)
         not_requested = {
             "status": "NOT_REQUESTED",
             "rows": [],
@@ -4252,9 +4287,9 @@ def build_surface_snapshot(
             "blank_reason": "one-shot durable surface refresh did not request network enrichment",
         }
         us_network = {
-            "futures_live": dict(not_requested),
-            "index_live": dict(not_requested),
-            "sectors_live": dict(not_requested),
+            "futures_live": carried.get("us:futures_live") or dict(not_requested),
+            "index_live": carried.get("us:index_live") or dict(not_requested),
+            "sectors_live": carried.get("us:sectors_live") or dict(not_requested),
         }
         kr_blank = {
             "rows": [],
@@ -4262,25 +4297,25 @@ def build_surface_snapshot(
             "source": None,
             "blank_reason": "one-shot durable surface refresh did not request network enrichment",
         }
-        kr_network = {
+        kr_network = carried.get("kr_index_live") or {
             "status": "NOT_REQUESTED",
             "index": dict(kr_blank),
             "kosdaq": dict(kr_blank),
             "sectors": dict(kr_blank),
         }
-        kr_night_network = _kr_night_blank(
+        kr_night_network = carried.get("kr_night_live") or _kr_night_blank(
             "one-shot durable surface refresh did not request network enrichment",
             status="NOT_REQUESTED",
         )
-        benchmark_race_network = _benchmark_race_blank(
+        benchmark_race_network = carried.get("benchmark_race") or _benchmark_race_blank(
             "one-shot durable surface refresh did not request network enrichment",
             status="NOT_REQUESTED",
         )
-        macro_kr_network = _macro_kr_blank(
+        macro_kr_network = carried.get("macro_kr") or _macro_kr_blank(
             "one-shot durable surface refresh did not request network enrichment",
             status="NOT_REQUESTED",
         )
-        customs_trade_network = _customs_trade_blank(
+        customs_trade_network = carried.get("customs_trade") or _customs_trade_blank(
             "one-shot durable surface refresh did not request network enrichment",
             status="NOT_REQUESTED",
         )
@@ -4805,7 +4840,29 @@ def _export_surface_snapshot_unlocked(
         "CLOSE": BriefKind.POSTMARKET,
     }.get(scan_mode)
     cutoff = _parse_iso(snapshot.get("generated_at_utc"))
-    if archive_market_brief and brief_kind is not None and cutoff is not None:
+    # DK-1(2026-08-16): 브리핑 kind 는 "마지막 스캔 산출의 mode"라서, 스캔의 거래일이 현재
+    # 세션 날짜와 다르면(주말/휴일·월요일 새벽의 금요일 CLOSE 파일) 그 내용으로 오늘 자
+    # 브리핑을 짓는 오발행이 된다 — 거래일 불일치 시 발행을 건너뛴다(실사고: 일요일에
+    # 금요일 CLOSE 후보로 session_date=2026-08-16 POSTMARKET 발행). trading_date 필드가
+    # 없는 구 스냅샷은 게이트하지 않는다(불일치의 양성 증거가 있을 때만 차단).
+    candidates_trading_date = (
+        snapshot_candidates.get("trading_date") if isinstance(snapshot_candidates, dict) else None
+    )
+    stale_scan_content = (
+        isinstance(candidates_trading_date, str)
+        and cutoff is not None
+        and candidates_trading_date != market_trading_date("KR", cutoff)
+    )
+    if stale_scan_content and archive_market_brief and brief_kind is not None:
+        log.info(
+            "market_brief_skipped_stale_scan_content",
+            extra={
+                "kind": brief_kind.value,
+                "candidates_trading_date": candidates_trading_date,
+                "session_date": market_trading_date("KR", cutoff) if cutoff else None,
+            },
+        )
+    if archive_market_brief and brief_kind is not None and cutoff is not None and not stale_scan_content:
         state_root = resolve_state_dir(settings)
         try:
             MarketBriefStore(state_root).append(
