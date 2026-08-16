@@ -145,6 +145,13 @@ log = get_logger(__name__)
 
 ExpectedBarDate = str | None | Callable[[], str | None]
 
+# DK-2: 차트 표시용 일봉 심도(캘린더일 ≈ 750거래일 = 분석 경로와 동급). funnel 신호 입력
+# (provider 기본 history_lookback_days=420)과 분리해 **랭킹 통과 후보만** 깊게 재조회한다 —
+# 기본 lookback 을 올리면 스카우트/레벨 점수의 입력이 전 종목에서 드리프트하므로(§G 측정
+# 없는 파라미터 변경 금지) 표시 심도는 이 상수로만 확장한다. pykrx per-symbol 1콜이라
+# 스캔당 추가 콜 = 랭킹 후보 수(~100)뿐.
+_CHART_HISTORY_LOOKBACK_DAYS = 1_100
+
 # reject_tracker 배선 = short-circuit(서브에이전트 합의, 2026-05-31). 첫 BLOCK에서 정지,
 # 하류는 NOT_EVALUATED. over-filter 1차 진단(게이트별 MISSED 분포)에 충분. evaluate-all은
 # 라이브 측정이 특정 soft 게이트 병목을 지목할 때 recorder 플래그로 0-스키마-변경 확장(E2).
@@ -779,6 +786,26 @@ def run_scan(
         history = ranked_item.scored.classified.completed_daily_history
         chart_series = None
         if chart_series_store is not None and history:
+            # DK-2 표시용 deep 재조회: funnel history(420일≈283봉)로 차트를 쓰면 분석 750봉
+            # latest 가 얕아진다(실사고 — 10종목 중 8종목 회귀). provider 가 lookback override
+            # 를 지원하면 깊게 다시 받고, 미지원(TypeError)/실패는 funnel history 폴백 —
+            # 얕은 폴백이 깊은 latest 를 덮는 건 ChartSeriesStore.save 가드가 막는다.
+            chart_bars = history
+            if daily_history_provider is not None:
+                try:
+                    deep = daily_history_provider.get_daily_history(
+                        symbol, trading_date, lookback_days=_CHART_HISTORY_LOOKBACK_DAYS
+                    )
+                except TypeError:
+                    deep = None  # provider 가 lookback override 미지원(옵션 능력)
+                except Exception as exc:  # per-symbol 실패 격리 — 스캔 중단 금지
+                    deep = None
+                    log.warning(
+                        "chart_deep_history_failed",
+                        extra={"symbol": symbol, "error_type": type(exc).__name__},
+                    )
+                if deep is not None and len(deep) > len(chart_bars):
+                    chart_bars = deep
             chart_series = build_chart_series(
                 symbol=symbol,
                 market=market,
@@ -789,7 +816,7 @@ def run_scan(
                 source=f"{provider.name}_daily_history",
                 as_of=pit_cutoff,
                 gap_count=None,
-                bars=history,
+                bars=chart_bars,
             )
             chart_series_by_symbol[symbol] = chart_series
         votes = frozenset(ranked_item.engine_votes)

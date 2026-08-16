@@ -746,7 +746,11 @@ def produce_kr_company_analysis(
                 symbol=inner.symbol,
                 market="KR",
                 interval="1d",
-                adjusted=False,
+                # FHKST03010100 의 FID_ORG_ADJ_PRC 는 "0:수정주가 1:원주가"(KIS 공식
+                # open-trading-api examples_llm 명세 — 일자별시세 FHKST01010400 의
+                # "0:미반영 1:반영"과 반대). 기본 "0" 요청 = 수정주가이므로 True 가 사실
+                # (구 False 는 라벨 오기 — DK-2 2026-08-16 정정, 스캔 KRX 수정주가와 동일 기준).
+                adjusted=True,
                 timezone="Asia/Seoul",
                 session="KRX_AS_OF",
                 source="kis_daily_history",

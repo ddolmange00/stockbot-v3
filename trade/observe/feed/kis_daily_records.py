@@ -121,6 +121,10 @@ def build_daily_chart_params(
 
     ``period_div`` D/W/M/Y selects daily/weekly/monthly/yearly aggregation server-side;
     V3 fetches D and resamples locally so every timeframe shares one bar provenance.
+
+    ``adjusted_price``(FID_ORG_ADJ_PRC): 이 TR(FHKST03010100)은 **"0:수정주가 1:원주가"**다
+    (KIS 공식 open-trading-api examples_llm/inquire_daily_itemchartprice 명세). 일자별시세
+    FHKST01010400 의 "0:수정주가미반영 1:반영"과 **반대**이니 혼동 금지 — 기본 "0" = 수정주가.
     """
     return {
         "FID_COND_MRKT_DIV_CODE": market_div,

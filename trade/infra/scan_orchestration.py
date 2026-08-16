@@ -174,9 +174,11 @@ class _KrxFirstFailoverProvider:
                 raise
             return self._switch(exc).get_universe_bars(market, trading_date)
 
-    def get_daily_history(self, symbol: str, trading_date: str):
+    def get_daily_history(self, symbol: str, trading_date: str, **kwargs):
+        # **kwargs = DK-2 lookback override 관통(krx provider 가 지원). fallback provider 가
+        # 미지원이면 TypeError 가 호출부(scan_orchestrator)로 올라가 funnel history 폴백된다.
         history_fn = getattr(self._active, "get_daily_history", None)
-        return history_fn(symbol, trading_date) if callable(history_fn) else None
+        return history_fn(symbol, trading_date, **kwargs) if callable(history_fn) else None
 
 
 def _select_daily_provider(

@@ -218,6 +218,30 @@ def test_get_daily_history_empty_returns_none():
     assert prov.get_daily_history("ZZZ", "2026-02-02") is None
 
 
+def test_get_daily_history_lookback_override_widens_start_only_when_asked():
+    """DK-2: 차트용 deep 재조회(lookback_days)는 시작일만 넓히고, 기본(funnel) 호출은 불변."""
+    starts: list[str] = []
+
+    def capture_history(start, end, ticker):
+        starts.append(start)
+        return tuple(DailyBar(d, 100, 101, 99, 100, 1000) for d in _sessions(24))
+
+    prov = KrxBarProvider(
+        "KR", today_yyyymmdd=TODAY, min_latest_session_tickers=1,
+        sleep_fn=lambda s: None, by_ticker_fn=lambda d, m: {},
+        history_fn=capture_history, calendar_fn=lambda s, e: _sessions(24),
+        now_fn=_now_intraday,
+    )
+
+    assert prov.get_daily_history("AAA", "2026-02-02") is not None
+    assert prov.get_daily_history("AAA", "2026-02-02", lookback_days=1_100) is not None
+
+    default_start, deep_start = starts
+    base = datetime.strptime(TODAY, "%Y%m%d")
+    assert default_start == (base - timedelta(days=420)).strftime("%Y%m%d")
+    assert deep_start == (base - timedelta(days=1_100)).strftime("%Y%m%d")
+
+
 # -- SCAN-3: post-close includes today's final bar --------------------------- #
 
 def test_post_close_universe_includes_today():

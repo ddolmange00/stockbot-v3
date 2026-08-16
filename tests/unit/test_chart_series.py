@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -103,6 +103,53 @@ def test_chart_series_store_load_ids_is_exact_and_reports_missing(tmp_path) -> N
 
     assert catalog.series == (series,)
     assert catalog.errors == ((missing_id, "missing revision"),)
+
+
+# ── DK-2 latest downgrade 가드 ───────────────────────────────────────────────
+def _daily_series(bar_count: int, *, as_of: str, source: str = "kis_daily_history"):
+    base = datetime(2023, 1, 2)
+    bars: list[DailyBar] = []
+    day = base
+    while len(bars) < bar_count:
+        if day.weekday() < 5:
+            px = 70000.0 + len(bars)
+            bars.append(
+                DailyBar(day.strftime("%Y%m%d"), px, px + 500, px - 500, px + 100, 1_000_000)
+            )
+        day += timedelta(days=1)
+    return build_chart_series(
+        symbol="005930", market="KR", interval="1d", adjusted=True,
+        timezone="Asia/Seoul", session="KRX_REGULAR", source=source,
+        as_of=as_of, gap_count=0, bars=tuple(bars),
+    )
+
+
+def test_store_blocks_latest_downgrade_but_keeps_revision(tmp_path) -> None:
+    """DK-2 실사고 회귀: 283봉 스캔 시리즈가 750봉 분석 latest 를 덮지 못한다(revision 은 영속)."""
+    store = ChartSeriesStore(tmp_path)
+    deep = _daily_series(750, as_of="2026-08-14T06:30:00+00:00")
+    shallow = _daily_series(283, as_of="2026-08-16T00:07:00+00:00", source="krx_daily_history")
+
+    store.save(deep)
+    store.save(shallow)
+
+    assert store.load("KR", "005930", "1d") == deep, "1/2 미만 봉 수는 latest 를 덮지 못한다"
+    assert store.load_by_id(shallow.bar_set_id) == shallow  # revision 은 항상 durably archived
+
+
+def test_store_allows_deeper_and_comparable_replacements(tmp_path) -> None:
+    """얕음→깊음 업그레이드와 동급 심도(1/2 이상)의 최신 갱신은 그대로 교체된다."""
+    store = ChartSeriesStore(tmp_path)
+    shallow = _daily_series(283, as_of="2026-08-14T06:30:00+00:00", source="krx_daily_history")
+    deep = _daily_series(750, as_of="2026-08-14T07:00:00+00:00")
+    refreshed = _daily_series(740, as_of="2026-08-16T00:07:00+00:00", source="krx_daily_history")
+
+    store.save(shallow)
+    store.save(deep)
+    assert store.load("KR", "005930", "1d") == deep
+
+    store.save(refreshed)
+    assert store.load("KR", "005930", "1d") == refreshed
 
 
 def test_chart_bar_rejects_impossible_ohlc() -> None:

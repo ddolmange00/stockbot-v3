@@ -139,6 +139,49 @@ def test_scan_persists_exact_specialist_history_as_candidate_chart_identity(tmp_
     assert [bar.date for bar in series.bars] == ["2026-05-28", "2026-05-29"]
 
 
+def test_scan_chart_write_deep_refetches_history_without_changing_funnel_input(tmp_path: Path):
+    """DK-2: 차트 기록은 lookback override 로 깊게 재조회하되 funnel(신호) 입력은 기본 호출 그대로."""
+    funnel_history = (
+        DailyBar("20260528", 9800, 10000, 9700, 9900, 800_000),
+        DailyBar("20260529", 9900, 10100, 9800, 10000, 1_000_000),
+    )
+    deep_history = (
+        DailyBar("20260525", 9500, 9700, 9400, 9600, 700_000),
+        DailyBar("20260526", 9600, 9800, 9500, 9700, 750_000),
+        DailyBar("20260527", 9700, 9900, 9600, 9800, 760_000),
+        *funnel_history,
+    )
+
+    class _DeepHistory:
+        def __init__(self) -> None:
+            self.lookbacks: list[int | None] = []
+
+        def get_daily_history(self, symbol: str, trading_date: str, *, lookback_days=None):
+            self.lookbacks.append(lookback_days)
+            return deep_history if lookback_days is not None else funnel_history
+
+    history_provider = _DeepHistory()
+    chart_store = ChartSeriesStore(tmp_path / "observe")
+    rep = run_scan(
+        FakeProvider({"005930": _bar("005930")}),
+        "KR", "PREMARKET", TDATE, tmp_path / "candidates",
+        run_id="scan-chart-deep", scan_profile="premarket_daily",
+        now_iso="2026-06-01T00:00:00+00:00",
+        daily_history_provider=history_provider,
+        chart_series_store=chart_store,
+    )
+
+    series = chart_store.load("KR", "005930", "1d")
+    assert series is not None
+    assert len(series.bars) == len(deep_history), "차트는 deep 재조회 시계열로 기록된다"
+    # funnel 은 기본 lookback(None), 차트 기록만 1,100 override 로 호출됐다.
+    assert None in history_provider.lookbacks
+    assert 1_100 in history_provider.lookbacks
+    # candidate identity 는 실제 기록된(깊은) 시리즈를 가리킨다.
+    candidate = read_json(rep.path)["candidates"][0]["candidate_evidence"]
+    assert candidate["bar_revision"] == series.bar_set_id
+
+
 def test_automation_off_scan_to_surface_keeps_every_scenario_identity(tmp_path: Path):
     """스캔 → candidate 파일 → surface candidates 섹션까지 identity 무손실.
 

@@ -234,7 +234,7 @@ def test_us_producer_pages_daily_history_into_one_us_chart_identity(tmp_path) ->
     assert series is not None
     assert series.market == "US" and series.timezone == "America/New_York"
     assert series.adjusted is True and series.interval == "1d"
-    assert len(series.bars) == 750, "일봉 목표 깊이(750)까지 BYMD 커서로 페이징해야 한다"
+    assert len(series.bars) == 1_000, "일봉 목표 깊이(1,000)까지 BYMD 커서로 페이징해야 한다"
     dates = [bar.date for bar in series.bars]
     assert dates == sorted(dates) and len(set(dates)) == len(dates), (
         "경계 중복행(커서 일자 재반환)이 시계열에 남으면 안 된다"
@@ -266,8 +266,9 @@ def test_us_producer_uses_the_verified_active_session_trade(tmp_path) -> None:
     assert snapshot.price_status == "LIVE"
     assert snapshot.price_source == "kis_overseas_session_trade"
     assert snapshot.regular_close is not None
-    # 페이징은 8콜(750/100)이면 충분하고, 거래소는 현재가가 정한 하나로 고정된다.
-    assert len(client.daily_cursors) == 8
+    # 페이징: 경계 중복(커서 일자 1행 재반환)으로 페이지당 순증 ~99행 → 1,000봉 = 11콜.
+    # 거래소는 현재가가 정한 하나로 고정된다.
+    assert len(client.daily_cursors) == 11
     assert set(client.exchanges) == {"NAS"}
 
 
@@ -302,7 +303,7 @@ def test_us_producer_derives_technicals_and_levels_from_pinned_bars(tmp_path) ->
     assert technicals.prior_high is not None
     assert technicals.supply_bucket in {"HEAVY", "LIGHT", "CLEAR"}
     drawdown = analysis.derived_metrics.drawdown
-    assert drawdown is not None and drawdown.lookback_bars == 750
+    assert drawdown is not None and drawdown.lookback_bars == 1_000
 
 
 def test_us_producer_builds_one_five_fifteen_minute_series_from_one_minute_pages(tmp_path) -> None:

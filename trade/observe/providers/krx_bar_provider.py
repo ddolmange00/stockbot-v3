@@ -368,16 +368,24 @@ class KrxBarProvider:
 
     # ---- daily history (A-0 specialist) ------------------------------------ #
 
-    def get_daily_history(self, symbol: str, trading_date: str) -> tuple[DailyBar, ...] | None:
+    def get_daily_history(
+        self, symbol: str, trading_date: str, *, lookback_days: int | None = None
+    ) -> tuple[DailyBar, ...] | None:
         """완료 일봉 history(수정주가, 오늘 partial 제외). 비어있으면 None(NO_DAILY_HISTORY).
 
         per-symbol transient 실패는 재시도 후에도 실패 시 None(전체 scan 중단보다 안전 —
         그 종목만 NO_DAILY_HISTORY로 정직 처리, Codex MAJOR-4). 데이터 자체가 비어도 None.
+
+        ``lookback_days``(DK-2): 차트 기록용 deep 재조회 override(캘린더일). None = funnel
+        기본 ``history_lookback_days`` — 기본값을 올리면 스카우트/레벨 신호 입력이
+        드리프트하므로(§G 측정 없는 파라미터 변경 금지) 표시용 심도는 이 override 로만 쓴다.
+        pykrx per-symbol history 는 기간과 무관하게 1콜이라 콜 수는 같다.
         """
         cutoff = self._cutoff()  # SCAN-3: 15:30 후 오늘 포함, 그 전 어제까지 (universe와 동일 기준)
         if cutoff is None:
             return None
-        start = (datetime.strptime(self._today, "%Y%m%d") - timedelta(days=self._history_lookback)).strftime("%Y%m%d")
+        lookback = self._history_lookback if lookback_days is None else int(lookback_days)
+        start = (datetime.strptime(self._today, "%Y%m%d") - timedelta(days=lookback)).strftime("%Y%m%d")
         try:
             bars = self._with_retry(f"history:{symbol}", lambda: self._history(start, self._today, symbol))
         except Exception:
