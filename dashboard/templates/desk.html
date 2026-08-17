@@ -213,9 +213,12 @@
   .blank .br{font-size:var(--fs-sm); color:var(--text-2);}
   .blank .bc{font-size:10px; font-family:var(--font-num); color:var(--text-3); margin-top:8px;}
   .hbadge{font-size:10px; font-weight:700; padding:2px 7px; border-radius:5px; letter-spacing:.03em;}
-  .hbadge.LIVE,.hbadge.VALID,.hbadge.OK,.hbadge.PRODUCED,.hbadge.SUPPORTED,.hbadge.MATCH,.hbadge.PRESENT{background:var(--ok-soft); color:var(--ok);}
-  .hbadge.STALE,.hbadge.PARTIAL,.hbadge.recent,.hbadge.NOT_REQUESTED,.hbadge.UNKNOWN,.hbadge.MISSING,.hbadge.UNAVAILABLE,.hbadge.FALLBACK{background:var(--warn-soft); color:var(--warn);}
-  .hbadge.BROKEN,.hbadge.UNSUPPORTED,.hbadge.NOT_WIRED,.hbadge.OFFLINE,.hbadge.EMPTY,.hbadge.NOT_PRODUCED,.hbadge.GAP,.hbadge.UNREADABLE,.hbadge.DEGRADED{background:var(--err-soft); color:var(--err);}
+  .hbadge.LIVE,.hbadge.VALID,.hbadge.OK,.hbadge.PRODUCED,.hbadge.SUPPORTED,.hbadge.MATCH,.hbadge.PRESENT,.hbadge.SUCCEEDED{background:var(--ok-soft); color:var(--ok);}
+  /* NON_TRADING = "그 날짜는 확정 휴장" 이라는 상태 사실(캘린더). 오류도 판정도 아니라 위 warn 줄. */
+  .hbadge.STALE,.hbadge.PARTIAL,.hbadge.recent,.hbadge.NOT_REQUESTED,.hbadge.UNKNOWN,.hbadge.MISSING,.hbadge.UNAVAILABLE,.hbadge.FALLBACK,.hbadge.PENDING,.hbadge.NON_TRADING{background:var(--warn-soft); color:var(--warn);}
+  /* 판정축(--ok/--err) — 시나리오 평가의 REJECTED/FAILED 는 "근거 부족"이라는 판정이지 가격 방향이
+     아니다(색 3축 분리). 지지=SUPPORTED/SUCCEEDED 는 위 ok 줄. */
+  .hbadge.BROKEN,.hbadge.UNSUPPORTED,.hbadge.NOT_WIRED,.hbadge.OFFLINE,.hbadge.EMPTY,.hbadge.NOT_PRODUCED,.hbadge.GAP,.hbadge.UNREADABLE,.hbadge.DEGRADED,.hbadge.REJECTED,.hbadge.FAILED{background:var(--err-soft); color:var(--err);}
 
   /* 한줄 판정(judge) — 브리핑 랜딩 히어로 */
   .judge{background:var(--bg-surface); border:1px solid var(--hairline); border-left:3px solid var(--accent-line);
@@ -1378,12 +1381,17 @@ function judgeCard(s, weekend){
       (it.us_impact_on_kr?'<div style="font-size:var(--fs-sm);color:var(--text-2);margin-top:7px;max-width:72ch">'+esc(it.us_impact_on_kr)+'</div>':'')+
       '<div class="meta">'+esc(meta.join(' · '))+'</div></div>';
   }
-  var pm=(((s.market_briefs||{}).kinds||{}).PREMARKET)||{};
+  var mb=s.market_briefs||{};
+  var pm=((mb.kinds||{}).PREMARKET)||{};
   var lines=[];
   if(pm.status==='PRODUCED'&&(pm.items||[]).length) lines=narrativeLines(pm.items[0]);
   if(lines.length){
+    // 휴장 세션 사실 병기(검열·숨김 없음) — 생산자 additive 키(non_trading_session), 배지·문구는
+    // briefReportCard 와 동일 폐쇄형(BRIEF_NON_TRADING_KO). 구 스냅샷(키 부재)은 아무것도 안 그린다.
+    var holidayBadge=(mb.non_trading_session===true)
+      ?' <span class="hbadge NON_TRADING">'+esc(BRIEF_NON_TRADING_KO)+'</span>':'';
     return '<div class="judge" style="margin-bottom:12px">'+
-      '<div class="eyebrow" style="margin:0 0 7px">오늘의 요약'+(weekend?' · 주말 — 간밤 미국장 중심':'')+'</div>'+
+      '<div class="eyebrow" style="margin:0 0 7px">오늘의 요약'+(weekend?' · 주말 — 간밤 미국장 중심':'')+holidayBadge+'</div>'+
       lines.map(function(l){ return '<div class="line" style="font-size:var(--fs-base);font-weight:500;padding:2px 0">'+l+'</div>'; }).join('')+
       '<div class="meta">저장된 사실만 서술(Advisor 해석 갱신 대기)</div></div>';
   }
@@ -1746,11 +1754,28 @@ function briefFactValue(v){
   }
   return esc(String(v));
 }
+// 휴장 표식 폐쇄형 어휘(2026-08-17). 판정은 전부 생산자 소관이다 —
+// `trade/infra/surface_export.py::build_market_briefs_section` 가 확정 휴장만 true 로 주고
+// 모름·캘린더 미가용·조회실패는 false 다. 화면은 그 사실을 옮기기만 하고 스스로 날짜를 판정하지 않는다.
+var BRIEF_NON_TRADING_KO='휴장일';                  // 선택 세션이 확정 휴장(캘린더 사실)
+var BRIEF_NON_TRADING_HIST_KO='휴장일(발행 이력)';  // 휴장인데 브리핑이 남아 있는 이력 날짜
 function briefReportCard(s){
   var mb=s.market_briefs||{}; var kinds=mb.kinds||{};
   function kbtn(k,label){ var st=(kinds[k]||{}).status||'—'; return '<button class="subtab'+(k===_briefKind?' active':'')+'" type="button" onclick="briefTab(\''+k+'\',this)">'+label+' <span class="hbadge '+esc(st)+'" style="margin-left:4px">'+esc(st)+'</span></button>'; }
-  return '<div class="card t1"><div class="ph"><span class="t" role="heading" aria-level="2">브리핑 리포트</span><span class="as">'+esc(mb.session_date||'')+'</span></div>'+
+  // 2026-08-17 대체공휴일에 브리핑 4건이 오발행됐다(발행 게이트로 재발 차단 · 파일은 원장 보존).
+  // 그것이 이력에서 정상 세션처럼 보이지 않도록 **사실만** 덧붙인다 — 본문·건수는 그대로 보인다
+  // (숨김·검열 금지). 두 키는 additive 라 구 스냅샷에서는 아무 것도 그리지 않는다.
+  var ntBadge=(mb.non_trading_session===true)
+    ? '<span class="hbadge NON_TRADING">'+BRIEF_NON_TRADING_KO+'</span>' : '';
+  var ntDays=Array.isArray(mb.non_trading_dates)? mb.non_trading_dates : [];
+  var ntHist=ntDays.length
+    ? '<div class="tag-row" style="margin:0 0 9px"><span class="note" style="margin:0">이력 휴장일 발행</span>'+
+      ntDays.map(function(d){ return '<span class="hbadge NON_TRADING">'+esc(d)+' '+BRIEF_NON_TRADING_HIST_KO+'</span>'; }).join('')+'</div>'
+    : '';
+  return '<div class="card t1"><div class="ph"><span class="t" role="heading" aria-level="2">브리핑 리포트</span>'+
+    '<span style="display:flex;align-items:center;gap:6px"><span class="as">'+esc(mb.session_date||'')+'</span>'+ntBadge+'</span></div>'+
     '<div class="subtabs" style="margin-bottom:11px">'+kbtn('PREMARKET','장전')+kbtn('INTRADAY','장중')+kbtn('POSTMARKET','장마감')+'</div>'+
+    ntHist+
     '<div id="briefBody"></div></div>';
 }
 var _briefKind='PREMARKET';
@@ -5565,6 +5590,212 @@ function scenarioCards(code){
   return cardT('', '매매 시나리오', scns.length+'건 · 차트에 표시됨', cards+'<p class="note">봇 시나리오 큐 직독(표시 전용). 첫 시나리오의 진입·손절·목표가 차트 오버레이로 그려집니다.</p>');
 }
 
+// ── 시나리오 평가(EVALUATE_SCENARIOS) 요청·결과 ─────────────────────────────────
+// 폐회로: [시나리오 평가] 클릭 → POST /api/stock/evaluate_scenarios(서버가 **저장 분석 정본**에서
+// identity 를 각인 · 근거 없으면 job 을 만들지 않고 400) → 워커 슬롯 `desk-scenario-evaluations`
+// 가 무네트워크로 판정(300s 주기) → 표면 스냅샷 `scenario_evaluation_jobs` 섹션 → 아래 카드.
+// 화면은 아무 것도 판정하지 않는다 — 좌표·기각 사유·결손 근거는 전부 서버 산출을 그대로 옮긴다.
+// 이 판정은 **관측·연구용**이다: 데스크 요청(request_id `evaluate-desk-*`)은 시나리오 큐(진입
+// 권위)도, shadow 후보 지명(`auto-evaluate-*` 만 읽는 prepare_shadow_evaluations)도 소비하지 않는다.
+var _scnEvalBusy={};   // 심볼별 요청 진행 — 같은 종목 이중 POST 차단
+var _scnEvalNote={};   // 심볼별 마지막 영수증 문구(분석 화면 재조립 후에도 살아 있어야 한다)
+// 폐쇄형 어휘 → 한글. **서버 계약에 실재하는 코드만** 적는다(dashboard/app.py 평가 라우트 ·
+// trade/application/evaluate_scenarios_jobs.py · trade/strategy/scenario_matcher.py).
+// 매핑에 없는 코드는 숨기지 않고 원문 그대로 낸다 — 화면이 서버보다 많이 아는 척하지 않는다.
+var SCN_EVAL_ERROR_KO={
+  SYMBOL_REQUIRED:'종목 코드가 비어 있습니다.',
+  MARKET_UNSUPPORTED:'지원하지 않는 시장입니다(KR·US 만).',
+  ANALYSIS_REQUIRED:'저장 분석이 없습니다. 먼저 분석을 실행하십시오.',
+  ANALYSIS_UNREADABLE:'저장 분석 정본을 읽지 못했습니다.',
+  BAR_REVISION_MISSING:'저장 분석에 봉 identity 가 없습니다 — 재분석 후 다시 요청하십시오.',
+  ANALYSIS_IDENTITY_MISMATCH:'화면이 든 분석 revision 이 정본과 다릅니다 — 재분석 후 다시 요청하십시오.',
+  CANDIDATE_IDENTITY_INCOMPLETE:'스캔 후보 근거가 반쪽입니다 — 후보 ID 와 스캔 실행 ID 는 함께 실려야 합니다.',
+  CANDIDATE_MARKET_UNSUPPORTED:'미장 후보 근거는 아직 배선되지 않았습니다(US 후보는 별도 관측 루트).',
+  REQUEST_ID_COLLISION:'같은 요청 id 에 다른 근거의 평가가 이미 있습니다.',
+  EVALUATION_JOB_UNREADABLE:'기존 평가 요청 파일을 읽지 못했습니다.',
+  EVALUATION_JOB_REJECTED:'평가 요청이 job 계약 위반으로 거부됐습니다.',
+  EVALUATION_JOB_WRITE_FAILED:'평가 요청 저장(write)에 실패했습니다.'
+};
+var SCN_EVAL_STATUS_KO={PENDING:'판정 대기', SUCCEEDED:'판정 완료',
+                        REJECTED:'근거 부족으로 기각', FAILED:'판정 실패'};
+var SCN_EVAL_MATCH_KO={SUPPORTED:'지지', REJECTED:'기각'};
+var SCN_EVAL_MISSING_KO={
+  company_analysis:'저장 분석 부재', exact_analysis_identity:'분석 identity 불일치',
+  exact_bar_identity:'봉 identity·가격 health 불일치', exact_candidate_identity:'지정한 스캔 후보 근거 불일치',
+  candidate_evidence:'스캔 후보 근거 없음', allowed_playbooks:'허용 플레이북 없음',
+  key_levels:'핵심 레벨 없음', unexpired_candidate_evidence:'후보 근거 만료',
+  scenario_match_set:'matcher 판정 산출 실패'
+};
+var SCN_EVAL_REJECT_KO={
+  unregistered_playbook:'미등록 플레이북', evidence_conflict:'근거 충돌',
+  no_entry_or_stop_coords:'진입·손절 좌표 없음', no_setup_no_price:'셋업·가격 없음',
+  no_support_zone:'지지 존 없음', no_entry_level:'진입 레벨 없음', no_stop_level:'손절 레벨 없음',
+  degenerate_entry:'진입가가 유효 호가로 남지 않음', stale_breakout:'이미 달린 뒤(돌파 임계 초과)',
+  entry_unreachable:'진입 레벨이 도달 지평 밖', rr_below_floor:'R:R 하한 미달'
+};
+// 대기 안내는 **실제 생산자 주기**를 그대로 말한다(지어낸 시간 금지):
+// 워커 슬롯 300s(scripts/ops/stock_analysis_worker.py `_EVALUATE_SCENARIOS_CHECK_SEC`) +
+// 스냅샷 enrichment 60s + 이 페이지 폴링 15s.
+var SCN_EVAL_PENDING_KO='워커가 최대 5분 주기로 판정하고(무네트워크) 표면 스냅샷은 60초 주기로 실어 '+
+  '줍니다 — 최대 6분쯤 걸립니다. 이 화면을 열어 두면 도착 즉시 갱신됩니다.';
+function scnEvalToken(token, map){
+  var raw=String(token==null?'':token);
+  if(!raw) return '—';
+  return map[raw]? map[raw]+'('+raw+')' : raw;   // 한글 병기 — 원문 토큰을 지우지 않는다
+}
+function scnEvalTokens(list, map){
+  list=list||[];
+  var out=[];
+  for(var i=0;i<list.length;i++) out.push(scnEvalToken(list[i], map));
+  return out.join(' · ');
+}
+// 이 종목의 평가 요청들(최신 순). 심볼+시장으로 고른다 — 같은 티커 문자열이 KR/US 양쪽에 있어도
+// 남의 판정을 이 종목 카드에 붙이지 않는다.
+function scnEvalJobsFor(code){
+  var items=(((SNAP||{}).scenario_evaluation_jobs||{}).items)||[];
+  var market=marketOf(code), mine=[];
+  for(var i=0;i<items.length;i++){
+    var it=items[i]||{};
+    if(it.symbol===code && (it.market||'KR')===market) mine.push(it);
+  }
+  mine.sort(function(a,b){
+    var x=String(a.requested_at||''), y=String(b.requested_at||'');
+    return x<y?1:(x>y?-1:0);
+  });
+  return mine;
+}
+// 화면이 지금 보여 주는 **그 후보**만 근거로 싣는다(서버는 종목으로 후보를 조인하지 않는다).
+// 근거가 없으면 아예 싣지 않는다 — 워커가 `candidate_evidence` 결손을 사유로 기각한다.
+function scnEvalCandidatePin(code){
+  if(marketOf(code)!=='KR') return null;          // 미장 후보는 별도 관측 루트(서버 400)
+  var cand=findCandidate(code);
+  if(!cand || !cand.candidate_id || !cand.scan_run_id) return null;
+  if(cand.evidence_status && cand.evidence_status!=='VALID') return null;
+  return {candidate_id:String(cand.candidate_id), scan_run_id:String(cand.scan_run_id)};
+}
+function scnEvalOutcomeHtml(o){
+  o=o||{};
+  var st=String(o.status||'');
+  var ko=SCN_EVAL_MATCH_KO[st]||'';
+  var head='<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'+
+    '<span class="tag lead">'+esc(prettyToken(o.playbook||''))+'</span>'+
+    '<span class="hbadge '+esc(st)+'">'+esc(st)+(ko?' · '+ko:'')+'</span>'+
+    (o.template_id?'<span class="tag">'+esc(o.template_id)+'</span>':'')+
+    (o.valid_until?'<span class="note" style="margin:0 0 0 auto">만료 '+esc(String(o.valid_until).slice(5,16))+'</span>':'')+
+    '</div>';
+  // 좌표는 매매 계획축(--plan-*) 색만 쓴다 — 매매 시나리오 카드와 같은 문법(DK-4 색 3축 분리).
+  var body=(st==='SUPPORTED')
+    ? '<div class="scn-grid">'+
+        '<div class="g"><div class="k">진입</div><div class="v" style="color:var(--plan-entry)">'+fmtPx(o.entry)+'</div></div>'+
+        '<div class="g"><div class="k">손절</div><div class="v" style="color:var(--plan-stop)">'+fmtPx(o.stop)+'</div></div>'+
+        '<div class="g"><div class="k">목표</div><div class="v" style="color:var(--plan-target)">'+fmtPx(o.target)+'</div></div>'+
+        '<div class="g"><div class="k">R:R</div><div class="v">'+fmtRatio(o.rr)+'</div></div>'+
+      '</div>'
+    : '<div class="note" style="margin-top:6px;color:var(--warn)">기각 사유 '+
+      esc(scnEvalToken(o.rejection_reason, SCN_EVAL_REJECT_KO))+'</div>';
+  return '<div class="scn-card" style="margin-top:8px">'+head+body+'</div>';
+}
+// 결과 카드 — **요청이 있을 때만** 그린다. 요청 전에는 빈 카드도 "없음" 라벨도 만들지 않는다.
+function scenarioEvaluationCard(code){
+  var jobs=scnEvalJobsFor(code);
+  if(!jobs.length) return '';
+  var j=jobs[0], st=String(j.status||'');
+  var outcomes=((j.match_set||{}).outcomes)||[];
+  var supported=0;
+  for(var i=0;i<outcomes.length;i++) if(outcomes[i] && outcomes[i].status==='SUPPORTED') supported++;
+  var body='<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'+
+    '<span class="hbadge '+esc(st)+'">'+esc(st)+'</span>'+
+    '<span class="tag">'+esc(SCN_EVAL_STATUS_KO[st]||'상태 미상')+'</span>'+
+    (j.candidate_id?'<span class="tag" title="'+esc('스캔 실행 '+(j.scan_run_id||'—'))+'">후보 근거 '+esc(j.candidate_id)+'</span>':'')+
+    '<span class="note" style="margin:0 0 0 auto">요청 '+esc(fmtAgo(j.requested_at))+'</span></div>';
+  if(st==='PENDING') body+='<p class="note">'+SCN_EVAL_PENDING_KO+'</p>';
+  // 손상 job 은 sibling 별로 격리돼 items 에서 빠진다 — 그 사실을 카드 안에서 말한다(조용한 결번
+  // 금지). 어느 종목 것인지는 파일이 깨져 확인되지 않으므로 종목을 지어내지 않는다.
+  var errs=((((SNAP||{}).scenario_evaluation_jobs)||{}).errors)||[];
+  if(errs.length)
+    body+='<div class="note" style="color:var(--err)">판독 불가 평가 요청 '+fmtNum(errs.length)+
+      '건(파일 손상) — 어느 종목 요청인지는 파일에서 확인되지 않습니다.</div>';
+  if(outcomes.length){
+    body+=outcomes.map(scnEvalOutcomeHtml).join('')+
+      '<p class="note">플레이북 '+fmtNum(outcomes.length)+'건 중 지지 '+fmtNum(supported)+'건 · 판정 '+
+      esc(String(j.completed_at||'').slice(0,19))+'</p>';
+  }
+  if((j.missing_capabilities||[]).length)
+    body+='<div class="note" style="color:var(--warn)">결손 근거 '+
+      esc(scnEvalTokens(j.missing_capabilities, SCN_EVAL_MISSING_KO))+'</div>';
+  if(j.detail) body+='<div class="note">판정 상세 '+esc(j.detail)+'</div>';
+  if(!j.candidate_id)
+    body+='<p class="note">이 요청에는 스캔 후보 근거가 실리지 않았습니다(오늘 스캔 후보에 없는 종목) — '+
+      '시나리오 좌표는 후보 근거(허용 플레이북·핵심 레벨)가 있어야 만들어집니다.</p>';
+  body+='<p class="note">관측·연구용 판정입니다 — 매수 신호가 아니며, 자동 진입(시나리오 큐)과 shadow '+
+    '후보 지명은 이 데스크 요청을 읽지 않습니다. 판정은 저장 분석과 영속 후보 파일만 읽어 워커가 냅니다.</p>'+
+    '<p class="note">요청 id '+esc(String(j.request_id||'—'))+' · 분석 '+esc(String(j.analysis_id||'—'))+
+    ' · 봉 '+esc(String(j.bar_revision||'—'))+'</p>';
+  return cardT('', '시나리오 평가', jobs.length>1?'최신 1건 · 이 종목 요청 '+fmtNum(jobs.length)+'건':'최신 1건',
+               body, 'scnEvalBody');
+}
+// 스냅샷이 갱신되면(15초 페이지 폴링) 이 자리만 다시 그린다 — 분석 화면 전체 재조립은 입력·차트를
+// 건드리므로 하지 않는다. 항목이 없으면 빈 문자열이라 카드 자체가 사라진다.
+function scnEvalRefresh(code){
+  if(!$('scnEvalHost')) return;
+  flashSet('scnEvalHost', scenarioEvaluationCard(code));
+}
+function scnEvalSetNote(code, text, isErr){
+  _scnEvalNote[code]={text:text, err:!!isErr};
+  var el=$('anlEvalState');
+  if(el && _curAnalysisCode===code){
+    el.textContent=text;                       // 문자열 그대로(HTML 파싱 없음)
+    el.style.color=isErr?'var(--err)':'';
+  }
+}
+function scnEvalErrorText(d, status){
+  d=d||{};
+  var code=String(d.error_code||'');
+  var known=SCN_EVAL_ERROR_KO[code];
+  return '평가 요청 실패(HTTP '+status+(code?' · '+code:'')+') — '+(known||String(d.error||'사유 미상'));
+}
+function requestScenarioEvaluation(code){
+  if(_scnEvalBusy[code]) return;
+  _scnEvalBusy[code]=true;
+  var btn=$('anlEvalBtn'); if(btn) btn.disabled=true;
+  scnEvalSetNote(code, '평가 요청 전송 중…', false);
+  var payload={symbol:code, market:marketOf(code)};
+  var pin=scnEvalCandidatePin(code);
+  if(pin){ payload.candidate_id=pin.candidate_id; payload.scan_run_id=pin.scan_run_id; }
+  fetch('/api/stock/evaluate_scenarios',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payload)})
+   .then(function(r){ return r.json().then(function(d){ return {st:r.status, d:d}; }); })
+   .then(function(x){
+      _scnEvalBusy[code]=false;
+      var b=$('anlEvalBtn'); if(b) b.disabled=false;
+      var d=x.d||{};
+      if(!d.ok){ scnEvalSetNote(code, scnEvalErrorText(d, x.st), true); return; }
+      var pending=(d.evaluation==='PENDING_WORKER');
+      scnEvalSetNote(code,
+        (d.reused?'기존 평가 재사용':'평가 요청 저장')+' · 요청 '+String(d.request_id||'')+' · '+
+        (pending?'판정 대기(워커 처리 전)':'판정 완료 — 아래 결과 카드'), false);
+      // 낙관적 렌더 금지: job 을 쓰고 판정하는 것은 서버·워커다 — 스냅샷을 다시 읽어 실제 상태를 그린다.
+      setTimeout(refreshSnap, 1200);
+   })
+   .catch(function(){
+      _scnEvalBusy[code]=false;
+      var b=$('anlEvalBtn'); if(b) b.disabled=false;
+      scnEvalSetNote(code, '평가 요청 실패(네트워크)', true);
+   });
+}
+// 평가 버튼 — 저장 분석 정본이 있어야 서버가 근거를 각인한다(없으면 400 ANALYSIS_REQUIRED).
+// 그래서 분석 전에는 **비활성 + 사유**로 낸다: 누르면 반드시 실패하는 버튼을 활성으로 두지 않는다.
+function scnEvalButtonHtml(code, an){
+  var note=_scnEvalNote[code];
+  var noteHtml='<span class="note" id="anlEvalState" style="margin:0'+
+    (note&&note.err?';color:var(--err)':'')+'">'+esc(note?note.text:'')+'</span>';
+  if(!an || !an.analysis_id)
+    return noteHtml+'<button class="btn sm" type="button" disabled '+
+      'title="저장 분석 정본이 있어야 시나리오 평가 근거가 만들어집니다">◇ 시나리오 평가</button>';
+  return noteHtml+'<button class="btn sm" id="anlEvalBtn" type="button"'+(_scnEvalBusy[code]?' disabled':'')+
+    ' onclick="requestScenarioEvaluation(\''+esc(code)+'\')">◇ 시나리오 평가</button>';
+}
+
 // ── 평단 대응 카드 (POST /api/position/manual · GET /api/position/manual/review) ──
 // 판정·사유·출처는 내부 코드가 아니라 사용자 언어(한국어 행동 지시문)로 번역해 표시한다.
 var DECISION_KO = {
@@ -8049,7 +8280,8 @@ function openAnalysis(code, skipAutoRefresh){
     '<button class="heart" id="h-'+esc(code)+'" type="button" title="관심 등록" style="font-size:18px" onclick="watchAdd(\''+esc(code)+'\')">♡</button>'+
     admitButtonHtml(code, an)+
     (an?'<span class="note" id="anlRefreshState" style="margin:0">'+(busy?'최신 데이터 갱신 중…':'')+'</span><button class="btn sm" type="button" onclick="requestAnalysis(\''+esc(code)+'\')">↻ 재분석</button>'
-       :'<button class="btn gold sm" type="button" onclick="requestAnalysis(\''+esc(code)+'\')">'+(busy?'분석 중…':'▶ 지금 분석')+'</button>');
+       :'<button class="btn gold sm" type="button" onclick="requestAnalysis(\''+esc(code)+'\')">'+(busy?'분석 중…':'▶ 지금 분석')+'</button>')+
+    scnEvalButtonHtml(code, an);
   var chartCard='<div class="chart-card"><div class="chart-top"><span id="chartTFSlot" style="display:flex;gap:4px"></span>'+
     '<span style="width:1px;height:16px;background:var(--hairline)"></span>'+
     '<span id="chartToggles" style="display:flex;gap:5px"></span><button class="ctoggle" type="button" onclick="toggleTradingViewRef(\''+esc(code)+'\')">TradingView 참고</button><span class="as" id="chartAsOf"></span></div>'+
@@ -8069,7 +8301,9 @@ function openAnalysis(code, skipAutoRefresh){
     '<div id="pfAdmitForm"></div>'+
     '<div class="cols">'+
       '<div class="col">'+chartCard+(an?companyResearchCard(code,an):'')+reportCard+'</div>'+
-      '<div class="col">'+levelSummaryCard(code, cand, an)+scenarioCards(code)+manualCardShell(code)+
+      '<div class="col">'+levelSummaryCard(code, cand, an)+scenarioCards(code)+
+        // 평가 요청이 있을 때만 카드가 들어오는 자리(없으면 빈 div — 빈 카드를 그리지 않는다).
+        '<div id="scnEvalHost">'+scenarioEvaluationCard(code)+'</div>'+manualCardShell(code)+
         brokerReportCardShell(code)+'</div>'+
     '</div>';
   navTo('analysis');
@@ -8186,6 +8420,9 @@ function renderAll(s){
   SNAP=s;
   renderStatus(s);
   if(curView!=='analysis' && RENDER_FNS[curView]) RENDER_FNS[curView](s);
+  // 분석 화면은 통째로 다시 그리지 않는다(입력·차트 보호). 다만 워커가 뒤늦게 내는 시나리오 평가
+  // 판정은 이 자리에서만 갱신해 준다 — 요청해 놓고 화면이 영영 그대로인 상태를 만들지 않는다.
+  if(curView==='analysis' && _curAnalysisCode) scnEvalRefresh(_curAnalysisCode);
 }
 function refreshSnap(){
   loadQuotes();   // QL: 표들이 같은 시세 스냅샷을 보도록 갱신과 함께 받아 둔다

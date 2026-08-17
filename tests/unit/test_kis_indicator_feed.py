@@ -284,6 +284,79 @@ def test_session_elapsed_frac_unknown_calendar_falls_back():
         http.close()
 
 
+def test_get_rvol_passes_the_injected_calendar_so_a_holiday_is_not_normalized():
+    """DK-7 잔여: ``calendar`` 인자는 있었지만 유일 호출부(get_rvol)가 미주입 = dead 게이트였다.
+
+    휴장 평일 장중 시각에는 "세션 경과분"이라는 개념이 없는데도 그 분수로 나눠 RVOL 을 최대
+    1/floor(=20배)까지 부풀렸다. 확정 휴장이면 정규화를 끄고 raw 비율을 낸다(주말과 동일 취급).
+    """
+    now = datetime(2026, 5, 29, 3, 15, tzinfo=UTC)  # KST 12:15 = 세션 절반(정규화 시 2.0)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    cal = _StubCalendar(False)
+    feed, http = _feed(transport, now=now, calendar=cal)
+    try:
+        assert feed.get_rvol("005930", today_volume=2000.0) == 1.0  # raw (정규화 없음)
+        assert cal.seen == ["20260529"]
+    finally:
+        http.close()
+
+
+def test_get_rvol_normalizes_on_a_confirmed_open_day():
+    """개장 확정일은 기존 정규화 그대로 — 게이트가 과차단이 아님을 같은 자리에서 고정."""
+    now = datetime(2026, 5, 29, 3, 15, tzinfo=UTC)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now, calendar=_StubCalendar(True))
+    try:
+        assert feed.get_rvol("005930", today_volume=2000.0) == 2.0  # 1.0 / 0.5
+    finally:
+        http.close()
+
+
+def test_get_rvol_keeps_normalizing_when_the_calendar_is_unknown_or_broken():
+    """모름(None)·미주입·조회예외는 기존 요일-only 동작(날조 0 · 캘린더 결함이 지표를 죽이지 않음)."""
+    now = datetime(2026, 5, 29, 3, 15, tzinfo=UTC)
+
+    class _RaisingCalendar:
+        def is_open_day(self, yyyymmdd: str):
+            raise RuntimeError("date out of calendar bounds")
+
+    for calendar in (None, _StubCalendar(None), _RaisingCalendar()):
+        transport, _ = _router(daily=_daily_payload(_COMPLETED))
+        feed, http = _feed(transport, now=now, calendar=calendar)
+        try:
+            assert feed.get_rvol("005930", today_volume=2000.0) == 2.0
+        finally:
+            http.close()
+
+
+def test_live_runtimes_wire_a_trading_day_calendar_into_the_indicator_feed():
+    """소비자 배선 회귀 락: 러너 두 조립 지점이 합성 캘린더를 피드에 실제로 넘긴다.
+
+    생산자(파라미터)만 만들고 호출부를 배선하지 않은 것이 이 결함의 정체였으므로, 배선 자체를
+    정적으로 고정한다(라이브 KIS 조립을 테스트에서 돌릴 수 없어 AST 로 확인).
+    """
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "trade" / "infra" / "runtime"
+    for name in ("observe_loop.py", "order_loop.py"):
+        tree = ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "KisIndicatorFeed"
+        ]
+        assert calls, f"{name}: KisIndicatorFeed 조립 지점이 사라졌다(가드 드리프트)"
+        for call in calls:
+            keywords = {kw.arg: kw.value for kw in call.keywords}
+            assert "calendar" in keywords, f"{name}: 지표 피드에 거래일 캘린더 미주입"
+            assert isinstance(keywords["calendar"], ast.Name)
+            assert keywords["calendar"].id == "trading_calendar", (
+                f"{name}: 새 캘린더를 만들지 말고 프로세스가 이미 구성한 것을 넘긴다"
+            )
+
+
 def test_session_normalize_weekend_is_raw():
     # Saturday 12:00 KST -> no normalization -> raw 1.0
     now = datetime(2026, 5, 30, 3, 0, tzinfo=UTC)

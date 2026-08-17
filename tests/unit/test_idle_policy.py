@@ -246,7 +246,12 @@ def test_first_observation_in_active_phase_logs_nothing(caplog):
 
 
 class TestXkrxHolidayCalendar:
-    """XKRX 어댑터 — 런타임 KRX 무접촉·실패 시 None(요일 폴백 유지)."""
+    """XKRX 어댑터 — 런타임 KRX 무접촉·실패 시 None(요일 폴백 유지).
+
+    구현은 2026-08-17 에 ``trade.shared.kr_calendar`` 로 이관했다(기저 계층 — 시세 폴 표시 세션도
+    같은 사실을 물어야 하는데 그쪽은 ``trade.infra.runtime`` 을 import 할 수 없다). 여기서 계속
+    idle_policy 경유로 부르는 것은 **그 경로가 살아 있는지**(구 소비자 무회귀)까지 함께 잠그기 위함이다.
+    """
 
     def test_known_holiday_weekday_and_weekend(self):
         from trade.infra.runtime.idle_policy import xkrx_calendar_or_none

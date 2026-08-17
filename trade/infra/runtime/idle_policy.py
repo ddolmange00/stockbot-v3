@@ -14,6 +14,9 @@ owner 2026-08-01: *"어차피 변동성은 평일에 나오니까 주말에는 �
     :class:`trade.shared.us_calendar.UsTradingCalendar`(규칙 계산·네트워크 0)
 공휴일 = KR 은 주입된 캘린더(:class:`trade.shared.kis.holiday_calendar.KrTradingCalendar` — KIS 조회·
 day-cached·미주입/모름이면 요일 폴백), US 는 규칙 캘린더. **모름을 휴장으로 날조하지 않는다**(원칙 A).
+KR 로컬 달력 어댑터(:func:`trade.shared.kr_calendar.xkrx_calendar_or_none`)는 2026-08-17 에 기저 계층으로
+이관했다 — 같은 사실을 시세 폴 표시 세션도 물어야 하는데 그쪽은 ``trade.infra.runtime`` 을 import 할 수
+없기 때문이다(무주문 표면 전이 가드). 여기서는 그것을 import 해 그대로 쓴다(구현 1벌).
 
 세 국면(phase):
   ``kr_active``   KR 세션 창(평일 08:00-15:40 KST) — 현행 케이던스 그대로. 절전 발동 0.
@@ -34,6 +37,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
+from trade.shared.kr_calendar import xkrx_calendar_or_none
 from trade.shared.market_session import KST, SessionPhase, TradingDayCalendar, session_phase
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import ET, UsSessionPhase, us_session_phase
@@ -220,38 +224,6 @@ def resolve_idle_plan(
 def clamp_idle_tick(value: float, *, floor: float = 0.0) -> float:
     """절전 tick 을 [max(MIN, floor), MAX] 로 클램프(오타 env 가 케이던스를 망가뜨리지 않게)."""
     return max(max(MIN_IDLE_TICK_SEC, floor), min(MAX_IDLE_TICK_SEC, float(value)))
-
-
-class XkrxHolidayCalendar:
-    """exchange_calendars XKRX 기반 KR 휴장 판정 — 런타임 KRX 호출 0(패키지 내장 데이터+음력 규칙).
-
-    러너 데몬(표면 export·해석)은 KIS client 가 없어 요일 폴백뿐이었다(공휴일 미인지 — 문서화된
-    한계). 대표님 승인(2026-08-02)으로 exchange-calendars 를 채택해 이 갭을 메운다. 오판 방향은
-    안전하다: 신규 지정 공휴일이 릴리스에 늦게 반영되면 '개장일'로 보고 폴링을 조금 더 할 뿐이고
-    (실측: 4.13.2 에 2026-06-03 지방선거 미반영), 개장일을 휴장으로 오판하는 방향은 공휴일이
-    제거되는 일이 없어 구조상 희박하다. 정본 세션 판정(관측 루프)은 여전히 KIS trading_calendar.
-    """
-
-    def __init__(self, cal: object) -> None:
-        self._cal = cal
-
-    def is_open_day(self, yyyymmdd: str) -> bool:
-        iso = f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:]}"
-        return bool(self._cal.is_session(iso))  # type: ignore[attr-defined]
-
-
-def xkrx_calendar_or_none() -> TradingDayCalendar | None:
-    """XKRX 캘린더 어댑터 — import/구성 실패는 None(소비자는 기존 요일 폴백 유지, fail-soft)."""
-    try:
-        import exchange_calendars as xcals
-
-        return XkrxHolidayCalendar(xcals.get_calendar("XKRX"))
-    except Exception as exc:
-        log.info(
-            "xkrx_calendar_unavailable",
-            extra={"error": type(exc).__name__, "detail": str(exc)[:120]},
-        )
-        return None
 
 
 def load_idle_policy(

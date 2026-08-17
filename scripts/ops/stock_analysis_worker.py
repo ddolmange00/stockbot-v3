@@ -1349,8 +1349,9 @@ def _kr_research_scan_slot(now=None) -> tuple[str, str, str] | None:
     여기서 먼저 슬롯을 닫으면 "슬롯이 기대하는 mode ≠ 강등이 낸 mode" 불일치 자체가 생기지 않아
     그 재스폰 루프가 사라진다. ⚠️ 두 게이트의 **캘린더 소스는 다르다** — F13-f 는 스캔 프로세스의
     quote client 로 KIS ``CTCA0903R``(``KrTradingCalendar``, paper 키면 EGW02006 로 영구 모름)을
-    보고, 이쪽은 XKRX 로컬 달력(네트워크 0)을 본다. 따라서 "XKRX 는 모름인데 KIS 는 휴장 확정"인
-    조합(= XKRX 패키지 부재 환경)에서는 옛 재스폰 루프가 그대로 남는다.
+    보고, 이쪽은 XKRX 로컬 달력(네트워크 0)을 본다. "XKRX 는 모름인데 KIS 는 휴장 확정"인 조합
+    (= XKRX 패키지 부재 환경)에서는 이 게이트가 슬롯을 열어 주지만, 그때의 강등 산출은
+    :func:`_existing_kr_candidate` 가 유효로 수용하므로 재스폰 루프는 그 경로에서도 닫혀 있다.
 
     ``is False``(확정 휴장)만 차단한다 — ``None``(캘린더 미가용/모름)이면 기존 요일 폴백을 그대로
     쓴다. 미장 슬롯(:func:`_us_auto_scan_slot`)의 ``is not True`` 보다 **의도적으로 관대**하다:
@@ -1393,6 +1394,36 @@ def _valid_kr_candidate(path: Path, *, mode: str, trading_date: str) -> bool:
     )
 
 
+# 슬롯이 기대하는 mode → 스캔 쪽 **휴장 강등**이 대신 낼 수 있는 mode.
+# 근거(1차 출처 재확인): ``trade.infra.scan_profile_resolver._holiday_downgraded_profile`` 은
+# ``INTRADAY_HOT`` 하나만 ``CLOSE_REVIEW`` 로 낮춘다(그 외 profile 은 그대로 반환). legacy scan_mode
+# 접기(``trade.observe.scan_profile``)에서 INTRADAY_HOT→"INTRADAY" · CLOSE_REVIEW→"CLOSE" 이므로
+# 강등 산출 파일명은 ``KR_CLOSE_<거래일>.json`` 이다. 따라서 이 표는 INTRADAY 한 줄뿐이며
+# **PREMARKET 슬롯은 CLOSE 를 수용하지 않는다**(강등 규칙이 없는 자리까지 넓히면 장전 슬롯이 전날
+# 리뷰 산출로 만족돼 진짜 장전 스캔이 사라진다).
+_KR_HOLIDAY_DOWNGRADED_SCAN_MODE = {"INTRADAY": "CLOSE"}
+
+
+def _existing_kr_candidate(
+    observe_dir, *, mode: str, trading_date: str,
+) -> Path | None:
+    """슬롯을 만족하는 **유효 산출 파일**(강등 산출 포함). 없으면 None.
+
+    DK-7 잔여 봉합: 워커 슬롯 게이트는 XKRX 를 보고 스캔 쪽 F13-f 강등은 KIS ``CTCA0903R`` 을 봐서
+    소스가 다르다. "XKRX 모름 ∧ KIS 휴장 확정"(= XKRX 패키지 부재 환경)에서는 슬롯이 INTRADAY 로
+    열리는데 스캔은 정당하게 ``KR_CLOSE_*`` 를 낸다 — 옛 검사는 ``KR_INTRADAY_*`` 만 찾아 산출을
+    영원히 못 보고 **매 주기 재스폰**했다. 강등은 오류가 아니라 정당한 산출이므로 그것으로도
+    슬롯을 만족시킨다(스캔은 한 번만 돌고 루프가 사라진다).
+    """
+    for candidate_mode in (mode, _KR_HOLIDAY_DOWNGRADED_SCAN_MODE.get(mode)):
+        if candidate_mode is None:
+            continue
+        path = candidates_dir(observe_dir) / f"KR_{candidate_mode}_{trading_date}.json"
+        if _valid_kr_candidate(path, mode=candidate_mode, trading_date=trading_date):
+            return path
+    return None
+
+
 def _refresh_kr_research_scan_once() -> bool:
     """Produce one read-only research scan when the order runner is absent."""
     slot = _kr_research_scan_slot()
@@ -1404,8 +1435,8 @@ def _refresh_kr_research_scan_once() -> bool:
 
     if _runner_is_live(settings) is not None:
         return False
-    artifact = candidates_dir(resolve_observe_dir(settings)) / f"KR_{mode}_{trading_date}.json"
-    if _valid_kr_candidate(artifact, mode=mode, trading_date=trading_date):
+    observe_dir = resolve_observe_dir(settings)
+    if _existing_kr_candidate(observe_dir, mode=mode, trading_date=trading_date) is not None:
         return False
     proc = run_without_console(
         [
@@ -1422,9 +1453,9 @@ def _refresh_kr_research_scan_once() -> bool:
         print(proc.stdout, end="")
     if proc.stderr:
         print(proc.stderr, end="", file=sys.stderr)
-    if proc.returncode != 0 or not _valid_kr_candidate(
-        artifact, mode=mode, trading_date=trading_date,
-    ):
+    if proc.returncode != 0 or _existing_kr_candidate(
+        observe_dir, mode=mode, trading_date=trading_date,
+    ) is None:
         return False
     _refresh_snapshot()
     return True

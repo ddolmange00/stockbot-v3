@@ -5827,3 +5827,438 @@ class TestDeskPlanCoordinatesUsePlanColorAxis:
             assert token in theme, f"_theme() 이 {token} 을 읽지 않는다"
         legend = _js_function_body(html, "chartLegendHtml")
         assert "var(--plan-stop)" in legend and "var(--plan-target)" in legend
+
+
+# ── DK-1 폐회로 UI: 시나리오 평가 요청 버튼 · 결과 카드 ─────────────────────────────
+# 서버측(라우트 · 워커 슬롯 · 표면 섹션)은 이미 배선돼 있었고 **화면만** 없었다. 여기서 잠그는
+# 것은 "화면이 그 계약을 실제로 소비하는가" 하나다: ①버튼이 그 라우트를 부르고 ②카드가 표면
+# ``scenario_evaluation_jobs`` 섹션을 읽고 ③서버 문자열이 전부 ``esc()`` 를 지나며 ④거부 코드
+# 어휘가 라우트와 어긋나지 않는다. ③④는 문자열 검사로 끝내지 않고 **생산자가 실제로 만든 job
+# payload** 를 node 에서 렌더해 확인한다(§3-O② 읽는 키가 실제로 생산되는가).
+
+
+def _route_src(name: str) -> str:
+    """``dashboard/app.py`` 의 라우트 함수 1개. 어휘 대조를 그 함수로 좁힌다."""
+    src = (Path(__file__).resolve().parents[2] / "dashboard" / "app.py").read_text(
+        encoding="utf-8",
+    )
+    start = src.find(f"\n    def {name}(")
+    assert start >= 0, f"dashboard/app.py 에 {name} 라우트가 없다 — 이름이 바뀌었는지 확인"
+    end = src.find("\n    @app.", start)
+    assert end > start, f"{name} 라우트의 끝을 찾지 못했다"
+    return src[start:end]
+
+
+def _desk_src_between(start_marker: str, end_marker: str) -> str:
+    """desk.html 원문 구간 1개(함수가 아닌 ``var`` 선언 묶음을 그대로 실행하려고 쓴다)."""
+    html = _desk_html()
+    a = html.find(start_marker)
+    b = html.find(end_marker, a)
+    assert a >= 0 and b > a, f"desk.html 에서 {start_marker!r}~{end_marker!r} 구간을 찾지 못했다"
+    return html[a:b]
+
+
+def _scenario_evaluation_jobs() -> list[dict]:
+    """PENDING · REJECTED · SUCCEEDED 세 job 을 **생산자 계약으로** 만들어 표면 items 형상으로 낸다.
+
+    표면 섹션의 항목은 ``ScenarioEvaluationJob.to_dict()`` 그대로다(surface_export
+    ``build_scenario_evaluation_jobs_section``). 손으로 dict 를 적으면 키가 바뀌어도 테스트가
+    green 이라 계약이 아니라 기대만 잠근다 — 그래서 실제 job 계약과 matcher 산출을 쓴다.
+    """
+    import tempfile
+
+    from trade.application.evaluate_scenarios_jobs import (
+        evaluate_scenario_job,
+        submit_scenario_evaluation,
+    )
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
+    from tests.unit.test_scenario_matcher import _candidate
+
+    analysis = {
+        "symbol": "005930", "market": "KR", "analysis_id": "analysis-1",
+        "revision": "analysis-rev-1", "evidence_set_id": "evidence-1",
+        "quick": {
+            "market_snapshot": {"bar_revision": "krx:005930:2026-07-29"},
+            "section_health": [["price_bars", "LIVE"]],
+        },
+    }
+    candidate = _candidate(
+        key_levels=KeyLevels(
+            support=90.0, support_zone_lo=88.0, support_zone_hi=92.0, support_zone_count=2,
+            resistance=110.0, prior_high=120.0, prior_low=80.0,
+        ),
+        playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
+    )
+    evidence = candidate.candidate_evidence
+    assert evidence is not None
+    common = {
+        "actor": "desk", "symbol": "005930", "analysis_id": "analysis-1",
+        "analysis_revision": "analysis-rev-1", "evidence_set_id": "evidence-1",
+        "bar_revision": "krx:005930:2026-07-29",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        pending = submit_scenario_evaluation(
+            tmp, requested_at="2026-07-30T01:00:00+00:00",
+            request_id="evaluate-desk-pending", **common,
+        )
+        rejected = evaluate_scenario_job(
+            tmp,
+            request_id=submit_scenario_evaluation(
+                tmp, requested_at="2026-07-30T02:00:00+00:00",
+                request_id="evaluate-desk-rejected", **common,
+            ).request_id,
+            analysis=analysis, candidate=None, expires_at="2026-07-31T00:00:00+00:00",
+            strategy_revision="git:test", completed_at="2026-07-30T02:01:00+00:00",
+        )
+        succeeded = evaluate_scenario_job(
+            tmp,
+            request_id=submit_scenario_evaluation(
+                tmp, requested_at="2026-07-30T03:00:00+00:00",
+                request_id="evaluate-desk-succeeded", candidate_id=evidence.candidate_id,
+                scan_run_id=evidence.scan_run_id, **common,
+            ).request_id,
+            analysis=analysis, candidate=candidate, expires_at="2026-07-31T00:00:00+00:00",
+            strategy_revision="git:test", completed_at="2026-07-30T03:01:00+00:00",
+        )
+    return [job.to_dict() for job in (pending, rejected, succeeded)]
+
+
+class TestDeskScenarioEvaluationClosedLoop:
+    """DK-1 잔여: ``EVALUATE_SCENARIOS`` 요청 버튼과 판정 결과 카드의 화면 배선."""
+
+    def test_analysis_view_wires_the_button_card_and_snapshot_refresh(self):
+        html = _desk_html()
+        opened = _js_own_body(html, "openAnalysis")
+
+        # 버튼은 분석 화면 액션 줄, 카드는 오른쪽 열의 전용 자리(스냅샷 갱신 때 이 자리만 다시 그린다).
+        assert "scnEvalButtonHtml(code, an)" in opened
+        assert '<div id="scnEvalHost">' in opened and "scenarioEvaluationCard(code)" in opened
+        # 버튼 → 라우트. 경로·메서드·시장이 실제로 실린다.
+        request = _js_function_body(html, "requestScenarioEvaluation")
+        assert "'/api/stock/evaluate_scenarios'" in request
+        assert "method:'POST'" in request and "marketOf(code)" in request
+        assert 'onclick="requestScenarioEvaluation(' in _js_function_body(html, "scnEvalButtonHtml")
+        # 카드 → 표면 섹션(생산자 섹션 이름을 그대로 읽는다).
+        assert "scenario_evaluation_jobs" in _js_function_body(html, "scnEvalJobsFor")
+        # 판정은 최대 6분 뒤에 온다 — 15초 페이지 폴링이 이 자리를 다시 그려야 폐회로가 닫힌다.
+        assert "scnEvalRefresh(_curAnalysisCode)" in _js_function_body(html, "renderAll")
+        assert "flashSet('scnEvalHost'" in _js_function_body(html, "scnEvalRefresh")
+
+    def test_failure_paths_are_shown_not_swallowed(self):
+        request = _js_function_body(_desk_html(), "requestScenarioEvaluation")
+
+        # 실패를 조용히 삼키지 않는다: 응답 실패·네트워크 실패 둘 다 사유를 남긴다.
+        assert "scnEvalErrorText(d, x.st)" in request
+        assert "'평가 요청 실패(네트워크)'" in request
+        assert "catch(function(){" in request
+        # 낙관적 렌더 금지 — 판정·영속은 서버·워커 소관이라 스냅샷을 다시 읽는다.
+        assert "setTimeout(refreshSnap" in request
+
+    def test_rejection_vocabulary_matches_the_route_contract(self):
+        """화면의 폐쇄형 한글 사유가 라우트 ``error_code`` 어휘와 어긋나면 사용자는 원인을 못 읽는다."""
+        html = _desk_html()
+        codes = set(re.findall(r'"error_code": "([A-Z_]+)"', _route_src("stock_evaluate_scenarios")))
+        assert codes, "라우트에서 error_code 를 찾지 못했다 — 계약 표기가 바뀌었는지 확인"
+
+        vocab = _desk_src_between("var SCN_EVAL_ERROR_KO={", "var SCN_EVAL_STATUS_KO=")
+        for code in sorted(codes):
+            assert code in vocab, f"desk 가 거부 코드 {code} 의 한글 사유를 갖고 있지 않다"
+        # 매핑에 없는 코드도 숨기지 않는다(서버 원문 + HTTP 상태를 그대로 낸다).
+        error_text = _js_function_body(html, "scnEvalErrorText")
+        assert "SCN_EVAL_ERROR_KO[code]" in error_text
+        assert "d.error" in error_text and "HTTP " in error_text
+        # 표기 SSOT: 새 숫자도 포맷터를 지난다(toFixed 직행 금지 — DK-4 슬라이스 2 계약).
+        for name in ("scenarioEvaluationCard", "scnEvalOutcomeHtml", "scnEvalButtonHtml"):
+            assert "toFixed(" not in _js_function_body(html, name), name
+
+    def test_card_renders_real_durable_jobs_in_node_vm(self, tmp_path):
+        """생산자가 만든 job payload 를 그대로 렌더한다 — 값·한글 병기·빈 경로·XSS 를 실행으로 본다."""
+        import shutil
+
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node 부재 — 시나리오 평가 카드 런타임 검증 미실행(거짓 통과 방지 skip)")
+
+        html = _desk_html()
+        pending, rejected, succeeded = _scenario_evaluation_jobs()
+        assert (pending["status"], rejected["status"], succeeded["status"]) == (
+            "PENDING", "REJECTED", "SUCCEEDED",
+        )
+        outcomes = succeeded["match_set"]["outcomes"]
+        supported = [row for row in outcomes if row["status"] == "SUPPORTED"]
+        assert supported, "matcher 산출에 SUPPORTED 가 없다 — fixture 가 좌표 경로를 안 태운다"
+        # 서버가 낸 문자열에 마크업이 섞여도 화면이 그것을 실행하지 않아야 한다.
+        rejected = dict(rejected, detail="<script>alert(1)</script> & 근거 없음")
+
+        pieces = [_desk_src_between("var _scnEvalBusy={}", "function scnEvalToken(")]
+        pieces += [
+            _js_function_src(html, name) for name in (
+                "esc", "fmtDec", "fmtPct", "fmtRatio", "fmtNum", "fmtPx", "fmtAgo", "cardT",
+                "scnEvalToken", "scnEvalTokens", "scnEvalJobsFor", "scnEvalCandidatePin",
+                "scnEvalOutcomeHtml", "scenarioEvaluationCard", "scnEvalButtonHtml",
+                "scnEvalErrorText",
+            )
+        ]
+        stubs = (
+            "var _curAnalysisCode=null;\n"
+            "var MARKETS={AAPL:'US'};\n"
+            "function prettyToken(t){ return String(t||'').replace(/_/g,' '); }\n"
+            "function marketOf(code){ return MARKETS[code]||'KR'; }\n"
+            "function findCandidate(code){ var it=((SNAP.candidates||{}).items)||[];\n"
+            "  for(var i=0;i<it.length;i++){ if(it[i].symbol===code) return it[i]; } return null; }\n"
+        )
+        case = (
+            "SNAP={scenario_evaluation_jobs:{items:JOBS}, candidates:{items:[{symbol:'005930',"
+            "candidate_id:'scan-1:005930', scan_run_id:'scan-1', evidence_status:'VALID'},"
+            "{symbol:'AAPL', candidate_id:'us-1:AAPL', scan_run_id:'us-1', evidence_status:'VALID'},"
+            "{symbol:'000660', candidate_id:'scan-1:000660', scan_run_id:'scan-1',"
+            " evidence_status:'STALE'}]}};\n"
+            "var out={};\n"
+            "out.otherSymbol=scenarioEvaluationCard('000660');\n"
+            "var usTwin=JSON.parse(JSON.stringify(JOBS[0]));\n"
+            "usTwin.market='US'; usTwin.request_id='evaluate-desk-us-twin';\n"
+            "SNAP.scenario_evaluation_jobs.items=[usTwin];\n"
+            "out.usTwinOnKrScreen=scenarioEvaluationCard('005930');\n"
+            "out.pinUs=JSON.stringify(scnEvalCandidatePin('AAPL'));\n"
+            "out.pinStaleEvidence=JSON.stringify(scnEvalCandidatePin('000660'));\n"
+            "SNAP.scenario_evaluation_jobs.items=[JOBS[0]];\n"
+            "out.pending=scenarioEvaluationCard('005930');\n"
+            "SNAP.scenario_evaluation_jobs.items=[JOBS[1]];\n"
+            "out.rejected=scenarioEvaluationCard('005930');\n"
+            "SNAP.scenario_evaluation_jobs.items=[JOBS[2]];\n"
+            "out.succeeded=scenarioEvaluationCard('005930');\n"
+            "SNAP.scenario_evaluation_jobs.items=JOBS;\n"
+            "out.latest=scenarioEvaluationCard('005930');\n"
+            "SNAP.scenario_evaluation_jobs={items:[JOBS[0]], errors:[{file:'evaluate-desk-x.json',"
+            "error:'corrupt scenario evaluation job'}]};\n"
+            "out.damaged=scenarioEvaluationCard('005930');\n"
+            "SNAP.scenario_evaluation_jobs.items=[];\n"
+            "out.empty=scenarioEvaluationCard('005930');\n"
+            "SNAP.scenario_evaluation_jobs={};\n"
+            "out.sectionMissing=scenarioEvaluationCard('005930');\n"
+            "out.pin=JSON.stringify(scnEvalCandidatePin('005930'));\n"
+            "out.button=scnEvalButtonHtml('005930',{analysis_id:'analysis-1'});\n"
+            "out.buttonNoAnalysis=scnEvalButtonHtml('005930',null);\n"
+            "out.errorKnown=scnEvalErrorText({error_code:'ANALYSIS_REQUIRED',error:'raw'},400);\n"
+            "out.errorUnknown=scnEvalErrorText({error_code:'NEW_CODE',error:'서버 원문'},500);\n"
+            "JSON.stringify(out);\n"
+        )
+        src = tmp_path / "desk_scenario_evaluation_case.js"
+        src.write_text(
+            "\n".join(pieces) + "\n" + stubs
+            + "var JOBS=" + json.dumps([pending, rejected, succeeded], ensure_ascii=False) + ";\n"
+            + case,
+            encoding="utf-8",
+        )
+        driver = tmp_path / "run_scenario_evaluation_vm.js"
+        driver.write_text(
+            "const vm=require('vm'), fs=require('fs');\n"
+            "const res=vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'), "
+            "vm.createContext({}), {filename:'desk_scenario_evaluation.js'});\n"
+            "process.stdout.write(String(res));\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, str(driver), str(src)], capture_output=True, text=True, encoding="utf-8",
+        )
+        assert proc.returncode == 0, f"시나리오 평가 카드 실행 실패:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        # ① 요청이 없으면 아무것도 그리지 않는다(빈 카드·"없음" 라벨 금지). 섹션에 손상 파일이
+        #    있어도 요청 없는 종목에 카드를 만들어 내지 않는다.
+        assert out["empty"] == "" and out["sectionMissing"] == "" and out["otherSymbol"] == ""
+        # ①-b 손상된 sibling job 은 items 에서 빠진다 — 그 결번을 카드가 조용히 넘기지 않는다.
+        assert "판독 불가 평가 요청 1건" in out["damaged"]
+        assert "판독 불가" not in out["pending"]
+        # ② 대기 상태를 정직하게 말한다(워커 주기를 숨기지 않는다).
+        assert "PENDING" in out["pending"] and "판정 대기" in out["pending"]
+        assert "5분" in out["pending"] and "60초" in out["pending"]
+        assert "evaluate-desk-pending" in out["pending"]
+        # ③ 기각 = 결손 근거를 한글 병기로(원문 토큰 보존).
+        assert "REJECTED" in out["rejected"] and "근거 부족으로 기각" in out["rejected"]
+        for token, korean in (
+            ("candidate_evidence", "스캔 후보 근거 없음"),
+            ("allowed_playbooks", "허용 플레이북 없음"),
+            ("key_levels", "핵심 레벨 없음"),
+        ):
+            assert f"{korean}({token})" in out["rejected"], token
+        # ④ XSS: 서버 문자열은 esc() 를 지나 텍스트로만 남는다.
+        assert "<script>alert(1)</script>" not in out["rejected"]
+        assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; 근거 없음" in out["rejected"]
+        # ⑤ 판정 성공 = 플레이북별 SUPPORTED/REJECTED 와 좌표(포맷터 통과·계획축 색).
+        assert "SUCCEEDED" in out["succeeded"] and "SUPPORTED · 지지" in out["succeeded"]
+        assert (
+            f"플레이북 {len(outcomes)}건 중 지지 {len(supported)}건" in out["succeeded"]
+        )
+        for row in supported:
+            assert f'color:var(--plan-entry)">{row["entry"]:,.0f}' in out["succeeded"]
+            assert f'color:var(--plan-stop)">{row["stop"]:,.0f}' in out["succeeded"]
+        # 목표·R:R 이 없는 플레이북은 0 으로 강등하지 않고 dash 로 남는다(§D 데이터 정직성).
+        assert any(row["target"] is None for row in supported)
+        assert 'color:var(--plan-target)">—' in out["succeeded"]
+        assert "scan-1:005930" in out["succeeded"]   # 화면이 pin 한 후보 근거를 그대로 표시
+        # ⑥ 매수 신호가 아니라는 계약을 화면이 말한다.
+        assert "매수 신호가 아니며" in out["succeeded"]
+        # ⑦ 여러 요청이 있으면 최신 1건 + 총 건수(과거 요청을 조용히 지우지 않는다).
+        assert "이 종목 요청 3건" in out["latest"] and "evaluate-desk-succeeded" in out["latest"]
+        # ⑧ 후보 근거 pin 은 화면이 보고 있는 그 후보에서만 나온다. 미장 후보(서버 400)와 근거가
+        #    VALID 가 아닌 후보는 싣지 않는다 — 영구 REJECTED 가 될 요청을 만들지 않는다.
+        assert json.loads(out["pin"]) == {
+            "candidate_id": "scan-1:005930", "scan_run_id": "scan-1",
+        }
+        assert json.loads(out["pinUs"]) is None
+        assert json.loads(out["pinStaleEvidence"]) is None
+        # ⑧-b 같은 티커의 다른 시장 판정을 이 종목 카드에 붙이지 않는다.
+        assert out["usTwinOnKrScreen"] == ""
+        # ⑨ 분석 정본이 없으면 누르면 반드시 실패할 버튼을 활성으로 두지 않는다.
+        assert "onclick=\"requestScenarioEvaluation('005930')\"" in out["button"]
+        assert "disabled" in out["buttonNoAnalysis"] and "저장 분석 정본" in out["buttonNoAnalysis"]
+        # ⑩ 거부 사유는 한글, 미등록 코드는 서버 원문 그대로.
+        assert "저장 분석이 없습니다" in out["errorKnown"] and "400" in out["errorKnown"]
+        assert "NEW_CODE" in out["errorUnknown"] and "서버 원문" in out["errorUnknown"]
+
+
+# ── DK-7 휴장일 표식 — 브리핑 카드가 생산자 2키를 화면 사실로 옮긴다 ─────────────────
+def _brief_sections(tmp_path, monkeypatch) -> tuple[dict, dict]:
+    """``build_market_briefs_section`` **생산자 산출 그대로** 두 섹션(휴장 세션 · 정상 세션).
+
+    손으로 dict 를 적으면 생산자가 키를 바꿔도 화면 테스트가 green 이라 계약이 아니라 기대만
+    잠근다 — 그래서 실제 원장(``MarketBriefStore``)과 실제 섹션 빌더를 태운다. 캘린더만 주입해
+    실 XKRX 구성(수 초)과 달력 개정에 흔들리지 않게 한다.
+    """
+    from trade.application.market_brief_store import MarketBriefStore
+    from trade.infra import surface_export
+    from trade.shared.contracts.market_brief import BriefKind
+
+    from tests.unit.test_market_brief import _snapshot
+    from tests.unit.test_surface_export import _FakeKrHolidayCalendar
+
+    store = MarketBriefStore(tmp_path)
+    store.append(_snapshot(), BriefKind.PREMARKET, session_date="2026-08-17")  # 휴장일 오발행
+    store.append(
+        _snapshot(generated="2026-08-18T02:10:00+00:00"),
+        BriefKind.INTRADAY,
+        session_date="2026-08-18",
+    )
+    monkeypatch.setattr(
+        surface_export,
+        "_kr_holiday_calendar_or_none",
+        lambda: _FakeKrHolidayCalendar({"20260817": False, "20260818": True}),
+    )
+    holiday = surface_export.build_market_briefs_section(tmp_path, session_date="2026-08-17")
+    trading = surface_export.build_market_briefs_section(tmp_path, session_date="2026-08-18")
+    # 생산자 계약 앵커 — 화면이 읽는 그 두 키가 실제로 나온다(키 이름이 바뀌면 여기서 먼저 깨진다).
+    assert holiday["non_trading_session"] is True
+    assert holiday["non_trading_dates"] == ["2026-08-17"]
+    assert trading["non_trading_session"] is False
+    assert trading["non_trading_dates"] == ["2026-08-17"]
+    return holiday, trading
+
+
+class TestDeskMarksNonTradingBriefSessions:
+    """2026-08-17 대체공휴일에 브리핑 4건이 오발행됐다(발행 게이트로 재발 차단 · 파일은 원장 보존).
+
+    화면 몫은 하나다 — 그 이력이 정상 세션처럼 보이지 않게 **사실을 덧붙이는 것**. 본문을 지우거나
+    접지 않는다(숨김은 해결이 아니다). 두 키는 additive 라 구 스냅샷에서는 아무 것도 그리지 않는다.
+    """
+
+    def test_card_reads_both_producer_keys_and_never_censors_the_body(self):
+        html = _desk_html()
+        body = _js_function_body(html, "briefReportCard")
+
+        # 화면은 스스로 날짜를 판정하지 않는다 — 생산자 두 키만 읽는다.
+        assert "mb.non_trading_session===true" in body
+        assert "Array.isArray(mb.non_trading_dates)" in body, "배열 아님(구 스냅샷)을 가드해야 한다"
+        # 표식은 헤더·이력 줄에만 붙는다. 본문 렌더(briefTab)는 휴장 여부를 아예 모른다 =
+        # 어떤 브리핑도 숨기거나 걸러내지 않는다.
+        assert "non_trading" not in _js_function_body(html, "briefTab")
+        # 날짜는 반드시 esc() 를 지난다(스냅샷 문자열을 마크업으로 실행하지 않는다).
+        assert "esc(d)+' '+BRIEF_NON_TRADING_HIST_KO" in body
+
+    def test_labels_are_closed_form_and_reuse_the_health_color_axis(self):
+        html = _desk_html()
+
+        # 폐쇄형 어휘 2개 — 데이터로 문장을 합성하지 않는다.
+        assert html.count("var BRIEF_NON_TRADING_KO='휴장일';") == 1
+        assert html.count("var BRIEF_NON_TRADING_HIST_KO='휴장일(발행 이력)';") == 1
+        # 색은 기존 health 축의 warn 그룹 하나뿐 — 새 색 문법을 만들지 않는다(DK-4 색 3축 분리).
+        warn = re.search(r"\n  (\.hbadge\.STALE[^{]*)\{background:var\(--warn-soft\)", html)
+        assert warn, "hbadge warn 규칙을 찾지 못했다 — 선택자가 바뀌었는지 확인"
+        assert ".hbadge.NON_TRADING" in warn.group(1)
+        assert html.count(".hbadge.NON_TRADING") == 1, "같은 토큰이 두 색 그룹에 들어가 있다"
+
+    def test_card_renders_the_real_producer_section_in_node_vm(
+        self, tmp_path, monkeypatch,
+    ):
+        """생산자 산출을 그대로 렌더한다 — 표식 · 본문 보존 · 구 스냅샷 무해 · XSS 를 실행으로 본다."""
+        import shutil
+
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node 부재 — 휴장 표식 런타임 검증 미실행(거짓 통과 방지 skip)")
+
+        html = _desk_html()
+        holiday, trading = _brief_sections(tmp_path, monkeypatch)
+        # 구 스냅샷(=두 키가 없던 시절) 형상. 값 조작이 아니라 키 부재를 그대로 만든다.
+        legacy = {k: v for k, v in holiday.items() if not k.startswith("non_trading")}
+        # 스냅샷 문자열에 마크업이 섞여도 화면이 그것을 실행하지 않아야 한다.
+        hostile = dict(holiday, non_trading_dates=["<script>alert(1)</script>"])
+
+        pieces = [
+            _desk_src_between("// 휴장 표식 폐쇄형 어휘", "function briefReportCard("),
+            _js_function_src(html, "esc"),
+            _js_function_src(html, "briefReportCard"),
+        ]
+        case = (
+            "var _briefKind='PREMARKET';\n"
+            "var out={};\n"
+            "out.holiday=briefReportCard({market_briefs:HOLIDAY});\n"
+            "out.trading=briefReportCard({market_briefs:TRADING});\n"
+            "out.legacy=briefReportCard({market_briefs:LEGACY});\n"
+            "out.hostile=briefReportCard({market_briefs:HOSTILE});\n"
+            "out.sectionMissing=briefReportCard({});\n"
+            "JSON.stringify(out);\n"
+        )
+        src = tmp_path / "desk_non_trading_case.js"
+        src.write_text(
+            "\n".join(pieces) + "\n"
+            + "var HOLIDAY=" + json.dumps(holiday, ensure_ascii=False) + ";\n"
+            + "var TRADING=" + json.dumps(trading, ensure_ascii=False) + ";\n"
+            + "var LEGACY=" + json.dumps(legacy, ensure_ascii=False) + ";\n"
+            + "var HOSTILE=" + json.dumps(hostile, ensure_ascii=False) + ";\n"
+            + case,
+            encoding="utf-8",
+        )
+        driver = tmp_path / "run_non_trading_vm.js"
+        driver.write_text(
+            "const vm=require('vm'), fs=require('fs');\n"
+            "const res=vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'), "
+            "vm.createContext({}), {filename:'desk_non_trading.js'});\n"
+            "process.stdout.write(String(res));\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, str(driver), str(src)], capture_output=True, text=True, encoding="utf-8",
+        )
+        assert proc.returncode == 0, f"휴장 표식 렌더 실행 실패:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        badge = '<span class="hbadge NON_TRADING">휴장일</span>'
+        # ① 선택 세션이 확정 휴장 → 세션 날짜 옆 헤더 표식.
+        assert badge in out["holiday"]
+        assert "2026-08-17" in out["holiday"]
+        # ② 이력 날짜 목록 — 그 날짜에 같은 표식(정상 세션을 보고 있을 때도 이력은 계속 표식된다).
+        assert '<span class="hbadge NON_TRADING">2026-08-17 휴장일(발행 이력)</span>' in out["holiday"]
+        assert "이력 휴장일 발행" in out["holiday"] and "이력 휴장일 발행" in out["trading"]
+        # ③ 정상 세션에는 헤더 표식이 없다(모든 날짜를 휴장으로 칠하지 않는다).
+        assert badge not in out["trading"] and "2026-08-18" in out["trading"]
+        # ④ 본문·건수는 그대로다 — 오발행 이력을 숨기지 않고 사실만 덧붙인다.
+        assert "PRODUCED" in out["holiday"] and '<div id="briefBody">' in out["holiday"]
+        # ⑤ 구 스냅샷(키 부재)·섹션 자체 부재에서는 아무 것도 그리지 않는다(additive 하위호환).
+        assert "NON_TRADING" not in out["legacy"] and "휴장" not in out["legacy"]
+        assert "NON_TRADING" not in out["sectionMissing"]
+        assert '<div id="briefBody">' in out["legacy"]   # 카드 자체는 그대로 산다
+        # ⑥ XSS: 스냅샷 문자열은 esc() 를 지나 텍스트로만 남는다.
+        assert "<script>alert(1)</script>" not in out["hostile"]
+        assert "&lt;script&gt;alert(1)&lt;/script&gt; 휴장일(발행 이력)" in out["hostile"]

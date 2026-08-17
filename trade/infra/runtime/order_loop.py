@@ -680,7 +680,11 @@ def build_order_runtime(
             # Live order runtime — build the live rvol/atr feed. Lazy import keeps it
             # out of the module's default import graph.
             from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
-            indicators = KisIndicatorFeed(quote_or_main_client, alert=alert)
+            # calendar: 위에서 만든 합성 캘린더(KIS 1차 + XKRX 폴백)를 재사용 — RVOL 세션 정규화가
+            # 확정 휴장일을 인지한다(DK-7 잔여: 미주입이면 요일-only 라 휴장 평일에 부풀린 RVOL).
+            indicators = KisIndicatorFeed(
+                quote_or_main_client, alert=alert, calendar=trading_calendar,
+            )
         live_feed_built = indicators is not None and not isinstance(indicators, NullIndicatorFeed)
     # KospiRegimeState cohort LABEL (observability axis, NOT a gate after the kospi_trend_ok
     # removal): pair the regime feed with a freshly-built LIVE indicator feed so the

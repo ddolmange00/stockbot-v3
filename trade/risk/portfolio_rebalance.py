@@ -308,7 +308,8 @@ def last_weekdays_of_month(
     """그 달의 **마지막 ``count`` 개 거래일**을 오름차순으로. ``count=0`` 이면 빈 tuple.
 
     ``calendar`` 를 주면 KR 휴장일까지 반영한다(러너가 XKRX 어댑터를 공급 —
-    ``idle_policy.xkrx_calendar_or_none``). 미주입이면 **주말만 제외하는 근사**이고, 공휴일이 말일에
+    ``trade.shared.kr_calendar.xkrx_calendar_or_none``, 2026-08-17 이관 전 이름은 ``idle_policy``
+    경유였고 그 경로도 여전히 같은 객체를 가리킨다). 미주입이면 **주말만 제외하는 근사**이고, 공휴일이 말일에
     걸리면 실제 마지막 거래일보다 창이 하루 이틀 어긋난다(:data:`MONTH_END_CALENDAR_NOTE`) —
     그 사실을 숨기지 않고 plan 의 notes 로 함께 내보낸다.
     """

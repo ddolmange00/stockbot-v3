@@ -26,8 +26,10 @@ owner 2026-08-05: *"종목들 현재시세·어제 장마감 대비 몇퍼 움�
 
 **장외**: 시장별 지원 세션 밖에서는 그 시장의 기본 폴을 돌리지 않는다(콜 0). 미장은 DAY·PRE·
 REGULAR·AFTER, 국장은 표시 전용으로 NXT(08:00~08:50·15:40~20:00)까지 지원한다. 이는 주문/manage
-게이트와 독립이다. NXT 체결이 확인되지 않으면 ``NXT_REFERENCE``, 20시 뒤 같은 거래일의 마지막
-검증 NXT 가격은 ``NXT_CLOSE``로 보존해 정규장 종가가 새 현재가처럼 덮어쓰지 못하게 한다.
+게이트와 독립이다. **휴장일**(XKRX 확정)은 요일과 무관하게 국장 세션이 ``CLOSED`` 다 — 폴 0이고
+"최근 완료 거래일"도 그날을 건너뛴다(DK-7·2026-08-17 실사고). 캘린더가 모름이면 기존 요일 동작이다.
+NXT 체결이 확인되지 않으면 ``NXT_REFERENCE``, 20시 뒤 같은 거래일의 마지막 검증 NXT 가격은
+``NXT_CLOSE``로 보존해 정규장 종가가 새 현재가처럼 덮어쓰지 못하게 한다.
 
 🔴 주문 경계: 이 모듈은 시세 TR 만 호출한다. 주문·잔고 클라이언트를 만들지 않고, 러너·kill·env 를
 건드리지 않는다.
@@ -43,6 +45,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from trade.shared.kr_calendar import xkrx_calendar_or_none
 from trade.shared.paths import (
     quote_poll_path,
     quote_watch_dir,
@@ -92,6 +95,14 @@ _NXT_OPEN, _NXT_PRE_CLOSE, _NXT_CLOSE = dt_time(8, 0), dt_time(8, 50), dt_time(2
 _KR_REGULAR_OPEN, _KR_REGULAR_MANAGE_CLOSE = dt_time(9, 0), dt_time(15, 40)
 _US_CALENDAR = UsTradingCalendar()
 _US_DAY_OPEN_KST, _US_DAY_CLOSE_KST = dt_time(10, 0), dt_time(16, 0)
+# KR 확정 휴장 캘린더는 **지연 구성**한다(:func:`_kr_holiday_calendar_or_none`) — import 시점에 만들면
+# 이 모듈을 읽는 표면(데스크 판독)까지 XKRX 세션 계산만큼 느려진다. ``_built`` 플래그가 "아직 안 만듦"과
+# "만들었는데 미가용(None)"을 구분해, 패키지가 없는 환경에서 매 폴·매 판독마다 재시도하지 않는다.
+_kr_holiday_calendar: Any = None
+_kr_holiday_calendar_built = False
+# 직전 개장일 역행 상한(일). 국내 최장 연휴(추석·설 + 주말)를 넉넉히 덮는다. 캘린더가 고장 나
+# 모든 날을 휴장이라 답해도 무한 루프가 되지 않게 하는 안전판이며, 초과하면 요일 폴백으로 답한다.
+_MAX_PREVIOUS_TRADING_DAY_LOOKBACK = 14
 
 
 @dataclass(frozen=True)
@@ -215,17 +226,60 @@ def expected_us_display_session(
     ).name
 
 
+def _kr_holiday_calendar_or_none() -> Any:
+    """XKRX 휴장 캘린더(지연 구성·프로세스당 1회 재사용). 미가용이면 ``None`` = 모름.
+
+    첫 구성은 XKRX 세션 테이블 계산이라 수 초가 걸리고 이후 조회는 메모리 lookup 이라, 7초·60초
+    주기 폴과 매 화면 판독이 매번 재구성하지 않도록 memoize 한다. 구성 실패(패키지 부재·데이터
+    손상)는 ``None`` 이며 소비자는 기존 요일 폴백을 유지한다(원칙 A: 모름을 휴장으로 날조하지 않는다).
+    """
+    global _kr_holiday_calendar, _kr_holiday_calendar_built
+    if not _kr_holiday_calendar_built:
+        _kr_holiday_calendar = xkrx_calendar_or_none()
+        _kr_holiday_calendar_built = True
+    return _kr_holiday_calendar
+
+
+def _kr_confirmed_holiday(value: date) -> bool:
+    """``value`` 가 **확정 휴장일**이면 True. 모름·미가용·조회실패는 False(요일 폴백 유지).
+
+    ``is_open_day`` 가 ``False`` 를 준 경우만 차단한다 — 워커 스캔 슬롯·브리핑 발행 게이트(DK-7)와
+    같은 관례로, ``None``(모름)을 휴장으로 승격하지 않는다. 조회 예외도 흡수한다: XKRX 세션 범위는
+    구성 시점 기준 ±1년이라 장수 프로세스가 경계를 넘으면 ``DateOutOfBounds`` 가 나는데, 전파시키면
+    시세 폴 자체가 침묵 정지한다(휴장 판정 하나 때문에 시세 화면을 잃지 않는다).
+    """
+    calendar = _kr_holiday_calendar_or_none()
+    if calendar is None:
+        return False
+    try:
+        return calendar.is_open_day(value.strftime("%Y%m%d")) is False
+    except Exception as exc:
+        logger.info("KR holiday calendar lookup failed for %s: %r", value.isoformat(), exc)
+        return False
+
+
+def _is_kr_non_trading_day(value: date) -> bool:
+    """주말 또는 **확정 휴장일**. 모름은 거래일로 본다(날조 0)."""
+    return value.weekday() >= 5 or _kr_confirmed_holiday(value)
+
+
 def expected_kr_display_session(now: datetime) -> str:
     """Display quote phase for KR, independent from the 09:00-15:40 order gate.
 
     NXT PRE is observable 08:00-08:50 and AFTER 15:40-20:00.  During the shared main
     market window, the unified REGULAR quote remains the display authority.
     This function must never be reused as an order/manage authorization predicate.
+
+    휴장 게이트(DK-7 잔여 — 2026-08-17 광복절 대체공휴일 실사고): 요일만 보던 이 함수가 휴장 평일에
+    REGULAR/NXT 를 반환해 ①``poll_once`` 가 종일 KIS 시세를 폴하고(실측: 50건씩 반복) ②받은 값이
+    ``LIVE``/``REGULAR`` 로 라벨돼 화면이 장중인 것처럼 보였다. 확정 휴장이면 ``CLOSED`` 다 —
+    ``CLOSED`` 는 이미 "기본 폴 비활성 + 종가 참조" 계약이라 새 상태를 만들지 않는다.
+    ``is False``(확정)만 차단하고 모름·캘린더 미가용은 기존 요일 동작을 그대로 둔다.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must include timezone")
     local = now.astimezone(_KR_TZ)
-    if local.weekday() >= 5:
+    if _is_kr_non_trading_day(local.date()):
         return "CLOSED"
     clock = local.time().replace(tzinfo=None)
     if _NXT_OPEN <= clock < _NXT_PRE_CLOSE:
@@ -280,14 +334,15 @@ def parse_kr_quote(symbol: str, output: dict[str, Any], *, session: str, now_iso
     opened = (_number(output.get("stck_oprc")) or 0) > 0
     # Backwards-compatible OFF_HOURS probing still verifies actual NXT activity.  New callers pass
     # the explicit display phase.  In an NXT window with no NXT print, the unified board value is a
-    # reference close, never a live NXT price.
+    # reference close, never a live NXT price.  거래일 판정은 ``expected_kr_display_session`` 과 같은
+    # 술어를 쓴다(확정 휴장 평일에는 NXT 로 승격하지 않는다 — DK-7 클래스 일관).
     if requested_session == "OFF_HOURS":
         try:
             local = datetime.fromisoformat(now_iso).astimezone(_KR_TZ)
         except ValueError:
             local = None
         if (
-            local is not None and local.weekday() < 5
+            local is not None and not _is_kr_non_trading_day(local.date())
             and (
                 _NXT_OPEN <= local.time().replace(tzinfo=None) < _NXT_PRE_CLOSE
                 or _KR_REGULAR_MANAGE_CLOSE <= local.time().replace(tzinfo=None) < _NXT_CLOSE
@@ -408,25 +463,44 @@ def _kst_date(raw: object) -> date | None:
     return stamp.astimezone(_KR_TZ).date()
 
 
-def _previous_weekday(value: date) -> date:
+def _previous_trading_day(value: date) -> date:
+    """``value`` 직전의 개장일 — 주말과 **확정 휴장일**을 건너뛴다(모름이면 거래일로 본다).
+
+    캘린더가 모름이면 직전 평일을 낸다(요일-only 이던 옛 거동과 동일). 역행은
+    :data:`_MAX_PREVIOUS_TRADING_DAY_LOOKBACK` 일로 bound 한다 — 캘린더가 고장 나 모든 날을 휴장이라
+    답해도 무한 루프가 되지 않게. 상한을 넘기면 요일 기준 직전 평일로 정직하게 되돌아간다.
+    """
     result = value - timedelta(days=1)
-    while result.weekday() >= 5:
+    for _ in range(_MAX_PREVIOUS_TRADING_DAY_LOOKBACK):
+        if not _is_kr_non_trading_day(result):
+            return result
         result -= timedelta(days=1)
-    return result
+    fallback = value - timedelta(days=1)
+    while fallback.weekday() >= 5:
+        fallback -= timedelta(days=1)
+    logger.warning(
+        "KR trading-day lookback exhausted from %s — falling back to the previous weekday %s",
+        value.isoformat(), fallback.isoformat(),
+    )
+    return fallback
 
 
 def _latest_completed_kr_date(moment: datetime) -> date:
-    """Latest date whose NXT window is complete under the display-session convention."""
+    """Latest **trading** date whose NXT window is complete under the display-session convention.
+
+    휴장 게이트(DK-7 잔여 — 2026-08-17 실사고): 옛 구현은 요일만 봐서 휴장 평일 20:00 이후에 그
+    휴장일 자신을 "최근 완료 거래일"로 답했다. 이 값은 NXT 종가 영수증의 날짜 대조에 쓰이므로
+    (:func:`_project_verified_kr_nxt_close` · :func:`_merge_kr_session_history`), **비거래일 날짜로
+    각인된 종가**가 화면의 마지막 결정 기준이 될 수 있었다. 확정 휴장일이면 직전 개장일로 내려간다.
+    """
     local = moment.astimezone(_KR_TZ)
-    if local.weekday() >= 5:
-        result = local.date()
-        while result.weekday() >= 5:
-            result -= timedelta(days=1)
-        return result
+    today = local.date()
+    if _is_kr_non_trading_day(today):
+        return _previous_trading_day(today)
     clock = local.time().replace(tzinfo=None)
     if _NXT_PRE_CLOSE <= clock < _KR_REGULAR_OPEN or clock >= _NXT_CLOSE:
-        return local.date()
-    return _previous_weekday(local.date())
+        return today
+    return _previous_trading_day(today)
 
 
 def _project_verified_kr_nxt_close(

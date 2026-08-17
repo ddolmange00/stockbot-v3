@@ -839,6 +839,130 @@ def test_kr_research_scan_slot_reads_the_real_exchange_calendar_on_the_2026_08_1
     )
 
 
+def _write_kr_candidate_file(path: Path, *, scan_mode: str, trading_date: str) -> None:
+    """유효(미만료) KR 후보 파일 1개. 만료 시각은 실행 시각과 무관하게 미래로 고정한다."""
+    write_json(path, CandidateFile(
+        schema_version=SCHEMA_VERSION,
+        trading_date=trading_date,
+        market="KR",
+        scan_mode=scan_mode,
+        created_at_utc=f"{trading_date}T00:10:00+00:00",
+        expires_at="2099-01-01T00:00:00+00:00",
+        data_quality=DataQuality(status="OK", provider="test"),
+        candidates=(),
+    ).to_dict())
+
+
+def _kr_scan_harness(worker, monkeypatch, tmp_path, *, slot):
+    """``_refresh_kr_research_scan_once`` 를 무네트워크로 돌리는 최소 배선(스폰 argv 기록)."""
+    observe = tmp_path / "observe"
+    settings = worker.Settings({"DATA_OBSERVE_DIR": str(observe)}, "test")
+    spawns: list[list[str]] = []
+    analyze_env = tmp_path / "analyze.env"
+    analyze_env.write_text("", encoding="utf-8")
+
+    import trade.infra.scan_runner as scan_runner
+
+    monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
+    monkeypatch.setattr(worker, "_kr_research_scan_slot", lambda *_a, **_k: slot)
+    monkeypatch.setattr(worker, "_ANALYZE_ENV", analyze_env)
+    monkeypatch.setattr(scan_runner, "_runner_is_live", lambda _settings: None)
+    monkeypatch.setattr(worker, "_refresh_snapshot", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        worker, "run_without_console",
+        lambda command, **_kwargs: (
+            spawns.append(command) or SimpleNamespace(returncode=0, stdout="", stderr="")
+        ),
+    )
+    return worker.candidates_dir(observe), spawns
+
+
+def test_kr_research_scan_accepts_the_holiday_downgraded_artifact_instead_of_respawning(
+    monkeypatch, tmp_path,
+) -> None:
+    """DK-7 잔여: INTRADAY 슬롯이 열린 채 스캔이 F13-f 강등 산출(``KR_CLOSE_*``)을 낸 경우.
+
+    실사고 사슬은 "슬롯은 INTRADAY 를 기대 · 강등은 CLOSE 를 냄 → 산출을 못 찾아 매 주기 재스폰"
+    이었다(10:45·11:40 실측). 강등은 오류가 아니라 정당한 산출이므로 슬롯을 만족시켜야 한다.
+    """
+    worker = _worker_module()
+    candidates, spawns = _kr_scan_harness(
+        worker, monkeypatch, tmp_path, slot=("INTRADAY", "intraday_hot", "2026-08-17"),
+    )
+    candidates.mkdir(parents=True, exist_ok=True)
+    _write_kr_candidate_file(
+        candidates / "KR_CLOSE_2026-08-17.json", scan_mode="CLOSE", trading_date="2026-08-17",
+    )
+
+    assert worker._refresh_kr_research_scan_once() is False
+    assert spawns == []  # 재스폰 0 — 루프가 닫혔다
+
+
+def test_kr_research_scan_premarket_slot_does_not_accept_a_close_artifact(
+    monkeypatch, tmp_path,
+) -> None:
+    """강등 규칙이 없는 슬롯까지 넓히지 않는다 — F13-f 는 INTRADAY_HOT→CLOSE_REVIEW 하나뿐.
+
+    PREMARKET 이 CLOSE 산출로 만족되면 전날 리뷰 파일 때문에 진짜 장전 스캔이 사라진다.
+    """
+    worker = _worker_module()
+    candidates, spawns = _kr_scan_harness(
+        worker, monkeypatch, tmp_path, slot=("PREMARKET", "premarket_daily", "2026-08-18"),
+    )
+    candidates.mkdir(parents=True, exist_ok=True)
+    _write_kr_candidate_file(
+        candidates / "KR_CLOSE_2026-08-18.json", scan_mode="CLOSE", trading_date="2026-08-18",
+    )
+
+    assert worker._refresh_kr_research_scan_once() is False  # 스폰했으나 기대 산출이 없다
+    assert [command[3] for command in spawns] == ["--env-file"]  # 정확히 1회 스폰
+    assert spawns[0][spawns[0].index("--scan-mode") + 1] == "PREMARKET"
+
+
+def test_kr_research_scan_still_produces_when_the_expected_artifact_is_absent(
+    monkeypatch, tmp_path,
+) -> None:
+    """게이트가 과차단이 아님: 산출이 없으면 스폰하고, 기대 mode 산출이 나오면 성공 처리한다."""
+    worker = _worker_module()
+    candidates, spawns = _kr_scan_harness(
+        worker, monkeypatch, tmp_path, slot=("INTRADAY", "intraday_hot", "2026-08-18"),
+    )
+
+    def _spawn(command, **_kwargs):
+        spawns.append(command)
+        candidates.mkdir(parents=True, exist_ok=True)
+        _write_kr_candidate_file(
+            candidates / "KR_INTRADAY_2026-08-18.json",
+            scan_mode="INTRADAY", trading_date="2026-08-18",
+        )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(worker, "run_without_console", _spawn)
+
+    assert worker._refresh_kr_research_scan_once() is True
+    assert len(spawns) == 1
+    assert worker._refresh_kr_research_scan_once() is False  # 2회차는 산출 재사용
+    assert len(spawns) == 1
+
+
+def test_kr_holiday_downgrade_table_matches_the_scan_side_rule() -> None:
+    """강등 표는 스캔 쪽 1차 출처와 같아야 한다(둘이 갈라지면 재스폰 루프가 되살아난다)."""
+    from trade.infra.scan_profile_resolver import _holiday_downgraded_profile
+    from trade.observe.scan_profile import policy_for
+    from trade.shared.market_session import ScanProfile
+
+    worker = _worker_module()
+    downgraded = {
+        policy_for(profile).legacy_scan_mode: policy_for(
+            _holiday_downgraded_profile(profile, "2026-08-17", lambda _d: False)
+        ).legacy_scan_mode
+        for profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.INTRADAY_HOT, ScanProfile.CLOSE_REVIEW)
+    }
+    assert {
+        mode: target for mode, target in downgraded.items() if target != mode
+    } == worker._KR_HOLIDAY_DOWNGRADED_SCAN_MODE
+
+
 def test_us_auto_scan_marks_done_only_after_valid_candidate_artifact(monkeypatch, tmp_path) -> None:
     worker = _worker_module()
     us_observe = tmp_path / "us-observe"

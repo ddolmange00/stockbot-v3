@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 import trade.application.quote_poll as quote_poll
@@ -344,6 +344,209 @@ def test_kr_display_phase_includes_nxt_until_20_without_changing_order_gate():
     assert expected_kr_display_session(datetime(2026, 8, 12, 6, 40, tzinfo=UTC)) == "NXT"
     assert expected_kr_display_session(datetime(2026, 8, 12, 10, 59, tzinfo=UTC)) == "NXT"
     assert expected_kr_display_session(datetime(2026, 8, 12, 11, 0, tzinfo=UTC)) == "CLOSED"
+
+
+# ── 휴장일(DK-7 잔여) ────────────────────────────────────────────────────────
+# 2026-08-17 = 광복절(토) 대체공휴일. 실사고: 요일만 보던 표시 세션이 휴장 평일에 REGULAR/NXT 를
+# 내서 ①종일 KIS 시세를 폴하고 ②그 값이 LIVE/REGULAR 로 라벨됐다. "최근 완료 거래일"도 요일만 봐서
+# 휴장일이 NXT 종가 영수증의 날짜로 각인될 수 있었다.
+_KR_HOLIDAY_NOON = datetime(2026, 8, 17, 3, 0, tzinfo=UTC)   # KST 12:00(월·휴장)
+_KR_OPEN_NOON = datetime(2026, 8, 18, 3, 0, tzinfo=UTC)      # KST 12:00(화·개장)
+
+
+class _FakeKrCalendar:
+    """주입용 거래일 캘린더 — 날짜별 ``is_open_day`` 판정을 고정한다(실 XKRX 의존 제거)."""
+
+    def __init__(self, verdicts: dict[str, bool | None], *, raises: bool = False) -> None:
+        self._verdicts = verdicts
+        self._raises = raises
+        self.asked: list[str] = []
+
+    def is_open_day(self, yyyymmdd: str) -> bool | None:
+        self.asked.append(yyyymmdd)
+        if self._raises:
+            raise RuntimeError("date out of calendar bounds")
+        return self._verdicts.get(yyyymmdd)
+
+
+def _use_calendar(monkeypatch, calendar) -> None:
+    monkeypatch.setattr(quote_poll, "_kr_holiday_calendar_or_none", lambda: calendar)
+
+
+def test_kr_display_session_is_closed_on_a_confirmed_exchange_holiday(monkeypatch):
+    """휴장 평일은 시각과 무관하게 CLOSED — 개장 평일은 기존 판정 그대로(과차단 아님)."""
+    calendar = _FakeKrCalendar({"20260817": False, "20260818": True})
+    _use_calendar(monkeypatch, calendar)
+
+    assert expected_kr_display_session(datetime(2026, 8, 16, 23, 30, tzinfo=UTC)) == "CLOSED"  # 08:30
+    assert expected_kr_display_session(_KR_HOLIDAY_NOON) == "CLOSED"                           # 12:00
+    assert expected_kr_display_session(datetime(2026, 8, 17, 9, 0, tzinfo=UTC)) == "CLOSED"    # 18:00
+    assert expected_kr_display_session(datetime(2026, 8, 17, 23, 30, tzinfo=UTC)) == "NXT"     # 8/18 08:30
+    assert expected_kr_display_session(_KR_OPEN_NOON) == "REGULAR"
+    assert calendar.asked == ["20260817"] * 3 + ["20260818"] * 2
+
+
+@pytest.mark.parametrize(
+    "calendar_factory",
+    [
+        pytest.param(lambda: _FakeKrCalendar({"20260817": None}), id="unknown"),
+        pytest.param(lambda: None, id="calendar-unavailable"),
+        pytest.param(lambda: _FakeKrCalendar({}, raises=True), id="lookup-raises"),
+    ],
+)
+def test_kr_display_session_keeps_the_weekday_fallback_when_the_day_is_not_confirmed_closed(
+    monkeypatch, calendar_factory,
+):
+    """``is False``(확정 휴장)만 차단한다 — 모름·미가용·조회예외는 기존 요일 동작(날조 0).
+
+    조회 예외까지 흡수하는 이유: XKRX 세션 범위는 구성 시점 기준 ±1년이라 장수 프로세스가 경계를
+    넘으면 ``DateOutOfBounds`` 가 나는데, 전파시키면 시세 폴·화면 판독이 통째로 죽는다.
+    """
+    _use_calendar(monkeypatch, calendar_factory())
+    assert expected_kr_display_session(_KR_HOLIDAY_NOON) == "REGULAR"
+
+
+def test_base_kr_poll_makes_no_call_on_a_confirmed_holiday(tmp_path, monkeypatch):
+    """휴장 종일 폴 낭비 차단 — 실사고 당일 50건씩 반복 폴하던 자리(콜 0 + 사유 각인)."""
+    _use_calendar(monkeypatch, _FakeKrCalendar({"20260817": False, "20260818": True}))
+
+    client = _Client()
+    result = poll_once(
+        state_dir=tmp_path, kr_client=client, holdings=["005930"], now=_KR_HOLIDAY_NOON,
+    )
+    assert (result.fetched, result.attempted) == (0, 0)
+    assert client.calls == []
+    assert result.kr_session is False
+    assert any("장외" in reason for reason in result.skipped_reasons)
+
+    open_client = _Client()
+    open_result = poll_once(
+        state_dir=tmp_path, kr_client=open_client, holdings=["005930"], now=_KR_OPEN_NOON,
+    )
+    assert open_result.fetched == 1 and open_result.kr_session is True
+    assert [call["symbol"] for call in open_client.calls] == ["005930"]
+    assert read_quotes(tmp_path)["quotes"]["KR_005930"]["session"] == "REGULAR"
+
+
+def test_latest_completed_kr_date_skips_a_confirmed_holiday(monkeypatch):
+    """"최근 완료 거래일"이 비거래일을 가리키지 않는다 — 모름이면 기존 직전 평일."""
+    _use_calendar(
+        monkeypatch, _FakeKrCalendar({"20260817": False, "20260814": True, "20260818": True}),
+    )
+    # 휴장일 20:10 — 옛 구현은 "오늘(휴장일)"을 완료 거래일이라 답했다.
+    assert quote_poll._latest_completed_kr_date(
+        datetime(2026, 8, 17, 11, 10, tzinfo=UTC)
+    ) == date(2026, 8, 14)
+    # 휴장 다음 거래일 07:00 — 옛 구현은 "직전 평일 = 휴장일"을 답했다.
+    assert quote_poll._latest_completed_kr_date(
+        datetime(2026, 8, 17, 22, 0, tzinfo=UTC)
+    ) == date(2026, 8, 14)
+    # 개장 평일 20:10 = 오늘(회귀 없음).
+    assert quote_poll._latest_completed_kr_date(
+        datetime(2026, 8, 18, 11, 10, tzinfo=UTC)
+    ) == date(2026, 8, 18)
+
+    _use_calendar(monkeypatch, None)  # 캘린더 미가용 = 모름 → 기존 요일 동작
+    assert quote_poll._latest_completed_kr_date(
+        datetime(2026, 8, 17, 22, 0, tzinfo=UTC)
+    ) == date(2026, 8, 17)
+
+
+def test_nxt_close_receipt_survives_a_holiday_instead_of_being_dated_to_it(tmp_path, monkeypatch):
+    """휴장을 건너뛴 직전 개장일 영수증이 화면의 마지막 결정 기준으로 남는다.
+
+    금요일(8/14) NXT 종가를 받은 뒤 휴장(8/17)을 지나 다음 거래일 새벽에 화면을 열면, 완료 거래일이
+    8/14 여야 그 영수증이 승계된다. 옛 요일-only 구현은 완료일을 8/17(휴장)로 계산해 ①진짜 종가를
+    승계하지 못하고 ②휴장일에 관측된 값이 있으면 그것을 "완료 세션 종가"로 각인했다.
+    """
+    _use_calendar(
+        monkeypatch,
+        _FakeKrCalendar({"20260814": True, "20260817": False, "20260818": True}),
+    )
+    regular_at = datetime(2026, 8, 14, 6, 0, tzinfo=UTC)   # 금 15:00 KST
+    nxt_at = datetime(2026, 8, 14, 8, 0, tzinfo=UTC)       # 금 17:00 KST
+    after_holiday = datetime(2026, 8, 17, 22, 0, tzinfo=UTC)  # 화(8/18) 07:00 KST
+
+    poll_once(
+        state_dir=tmp_path, holdings=["439090"], now=regular_at,
+        kr_client=_Client(outputs={"439090": _output(
+            stck_prpr="19600", stck_sdpr="19300", prdy_vrss="300", prdy_ctrt="1.55",
+        )}),
+    )
+    poll_once(
+        state_dir=tmp_path, holdings=["439090"], now=nxt_at,
+        kr_client=_Client(outputs={"439090": _output(
+            stck_prpr="18010", stck_sdpr="19300", prdy_vrss="1290", prdy_ctrt="6.68",
+            prdy_vrss_sign="5", acml_vol="2000", stck_oprc="19500",
+        )}),
+    )
+
+    projected = quotes_snapshot(tmp_path, now=after_holiday)["quotes"]["KR_439090"]
+    assert projected["session"] == "NXT_CLOSE"
+    assert projected["price"] == 18010
+    assert projected["regular_close"] == 19600
+
+
+def test_a_tick_observed_on_a_holiday_is_never_promoted_to_a_completed_session_close(
+    tmp_path, monkeypatch,
+):
+    """이미 원장에 남은 휴장일 관측(실사고 당일 폴 산출)을 "완료 거래일 종가"로 승격하지 않는다."""
+    from trade.shared.utils.atomic_json import write_json
+
+    write_json(quote_poll_path(tmp_path), {
+        "schema_version": quote_poll.QUOTE_POLL_SCHEMA_VERSION,
+        "quotes": {"KR_439090": {
+            "symbol": "439090", "market": "KR", "price": 18010.0, "prev_close": 19300.0,
+            "change": -1290.0, "change_pct": -6.68, "currency": "KRW",
+            "asof_utc": "2026-08-17T08:00:00+00:00", "session": "NXT",
+            "source": "kis_inquire_price_nxt", "status": "LIVE",
+            "session_prices": {"NXT": 18010.0, "REGULAR": 19600.0},
+            "session_observed_at": {
+                "NXT": "2026-08-17T08:00:00+00:00",     # 휴장일 17:00 KST 관측
+                "REGULAR": "2026-08-17T06:00:00+00:00",
+            },
+            "regular_close": 19600.0, "expected_session": "NXT",
+        }},
+        "failures": {},
+    })
+    _use_calendar(
+        monkeypatch, _FakeKrCalendar({"20260814": True, "20260817": False, "20260818": True}),
+    )
+
+    projected = quotes_snapshot(
+        tmp_path, now=datetime(2026, 8, 17, 11, 10, tzinfo=UTC),  # 휴장일 20:10 KST
+    )["quotes"]["KR_439090"]
+    assert projected["session"] == "NXT"        # 종가로 승격되지 않는다(NXT_CLOSE 아님)
+    assert projected["stale"] is True           # 표시 세션은 CLOSED 인데 행은 NXT = 낡음
+    assert projected["display_expected_session"] == "CLOSED"
+
+
+def test_quote_poll_reads_the_real_exchange_calendar_on_the_2026_08_17_holiday():
+    """회귀 앵커: 주입 없이 **실 XKRX** 로도 대체공휴일이 닫히고 다음 거래일은 열린다."""
+    assert quote_poll._kr_holiday_calendar_or_none() is not None  # 의존성 부재면 배선 회귀
+    assert expected_kr_display_session(_KR_HOLIDAY_NOON) == "CLOSED"
+    assert expected_kr_display_session(_KR_OPEN_NOON) == "REGULAR"
+    assert quote_poll._latest_completed_kr_date(
+        datetime(2026, 8, 17, 22, 0, tzinfo=UTC)  # 8/18 07:00 KST
+    ) == date(2026, 8, 14)
+
+
+def test_kr_holiday_calendar_is_constructed_once_per_process_even_when_unavailable(monkeypatch):
+    """XKRX 구성은 첫 호출에 수 초 — 7초 주기 폴·매 화면 판독이 매번 재구성하면 안 된다."""
+    builds = {"n": 0}
+
+    def _build():
+        builds["n"] += 1
+        return None
+
+    monkeypatch.setattr(quote_poll, "xkrx_calendar_or_none", _build)
+    monkeypatch.setattr(quote_poll, "_kr_holiday_calendar", None)
+    monkeypatch.setattr(quote_poll, "_kr_holiday_calendar_built", False)
+
+    assert quote_poll._kr_holiday_calendar_or_none() is None
+    assert quote_poll._kr_holiday_calendar_or_none() is None
+    assert builds["n"] == 1
+    assert quote_poll._kr_confirmed_holiday(date(2026, 8, 17)) is False
 
 
 def test_nxt_base_poll_and_close_preserve_same_day_session_receipts(tmp_path):

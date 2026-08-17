@@ -2740,6 +2740,82 @@ def test_surface_export_still_publishes_when_the_trading_day_is_not_confirmed_cl
     assert brief.kind is BriefKind.POSTMARKET
 
 
+def test_market_briefs_section_marks_a_confirmed_non_trading_session(tmp_path, monkeypatch):
+    """이미 원장에 남은 **휴장일 오발행**을 이력에서 정상 세션처럼 보이지 않게 한다(additive).
+
+    발행 게이트는 앞으로를 막지만 2026-08-17 실물 4건은 원장에 남는다(삭제 금지). 소비자가 구분할
+    수 있도록 선택 날짜와 이력 날짜에 확정 휴장 여부를 실어 준다 — 기존 키는 하나도 바꾸지 않는다.
+    """
+    from trade.application.market_brief_store import MarketBriefStore
+
+    from tests.unit.test_market_brief import _snapshot
+
+    store = MarketBriefStore(tmp_path)
+    store.append(_snapshot(), BriefKind.PREMARKET, session_date="2026-08-17")  # 휴장일 오발행
+    store.append(
+        _snapshot(generated="2026-08-18T02:10:00+00:00"),
+        BriefKind.INTRADAY,
+        session_date="2026-08-18",
+    )
+    monkeypatch.setattr(
+        surface_export,
+        "_kr_holiday_calendar_or_none",
+        lambda: _FakeKrHolidayCalendar({"20260817": False, "20260818": True}),
+    )
+
+    holiday = surface_export.build_market_briefs_section(tmp_path, session_date="2026-08-17")
+    assert holiday["non_trading_session"] is True
+    assert holiday["non_trading_dates"] == ["2026-08-17"]
+    assert holiday["kinds"]["PREMARKET"]["status"] == "PRODUCED"  # 사실은 그대로 보존
+    assert holiday["status"] == "VALID"
+    assert sorted(holiday["available_dates"]) == ["2026-08-17", "2026-08-18"]
+
+    trading = surface_export.build_market_briefs_section(tmp_path, session_date="2026-08-18")
+    assert trading["non_trading_session"] is False
+    assert trading["non_trading_dates"] == ["2026-08-17"]  # 이력의 그 날짜는 계속 표식
+
+
+@pytest.mark.parametrize(
+    "calendar_factory",
+    [
+        pytest.param(lambda: _FakeKrHolidayCalendar({"20260817": None}), id="unknown"),
+        pytest.param(lambda: None, id="calendar-unavailable"),
+        pytest.param(lambda: _FakeKrHolidayCalendar({}, raises=True), id="lookup-raises"),
+    ],
+)
+def test_market_briefs_section_does_not_fabricate_a_non_trading_flag(
+    tmp_path, monkeypatch, calendar_factory,
+):
+    """모름·미가용·조회예외는 False — 확정 휴장(``is False``)만 True 다(날조 0)."""
+    from trade.application.market_brief_store import MarketBriefStore
+
+    from tests.unit.test_market_brief import _snapshot
+
+    MarketBriefStore(tmp_path).append(
+        _snapshot(), BriefKind.PREMARKET, session_date="2026-08-17",
+    )
+    monkeypatch.setattr(surface_export, "_kr_holiday_calendar_or_none", calendar_factory)
+
+    section = surface_export.build_market_briefs_section(tmp_path, session_date="2026-08-17")
+    assert section["non_trading_session"] is False
+    assert section["non_trading_dates"] == []
+
+
+def test_market_briefs_section_reads_the_real_exchange_calendar_for_2026_08_17(tmp_path):
+    """회귀 앵커: 주입 없이 **실 XKRX** 로도 광복절 대체공휴일이 비거래일로 표시된다."""
+    from trade.application.market_brief_store import MarketBriefStore
+
+    from tests.unit.test_market_brief import _snapshot
+
+    MarketBriefStore(tmp_path).append(
+        _snapshot(), BriefKind.PREMARKET, session_date="2026-08-17",
+    )
+
+    section = surface_export.build_market_briefs_section(tmp_path, session_date="2026-08-17")
+    assert section["non_trading_session"] is True
+    assert section["non_trading_dates"] == ["2026-08-17"]
+
+
 def test_surface_export_holiday_calendar_is_constructed_once_per_process(monkeypatch):
     """XKRX 구성은 첫 호출에 수 초 — 60초 주기 export 가 매번 재구성하면 안 된다(미가용도 1회)."""
     builds = {"n": 0}

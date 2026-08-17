@@ -881,6 +881,21 @@ def build_observe_runtime(
             else None
         )
     )
+    # 2.6-① shadow session/holiday gate: 거래일 캘린더(KIS CTCA0903R·거래일당 1회 lazy fetch·day-cached) —
+    # order_loop 과 동일(order_loop.py:380). observe main() opt-in. None=time-only 게이트(휴장 캘린더 미적용).
+    # SH-10 B1: KIS 가 모름(paper 키 EGW02006 영구 None)일 때 XKRX 로컬 달력으로 폴백하는 합성 —
+    # 평일 공휴일에 관리 게이트가 동결가 위에서 도는 잔여 구멍 봉합(정본은 여전히 KIS 1차).
+    # 구성 순서: 아래 지표 피드가 이 캘린더를 **주입받아야** RVOL 세션 정규화가 휴장을 인지하므로
+    # (DK-7 잔여) 피드 조립보다 먼저 만든다.
+    if enable_holiday_calendar:
+        from trade.infra.runtime.idle_policy import xkrx_calendar_or_none
+
+        trading_calendar = CompositeTradingDayCalendar(
+            KrTradingCalendar(quote_client or client),
+            xkrx_calendar_or_none(),
+        )
+    else:
+        trading_calendar = None
     # D0-S4: live rvol producer for the dry-run so observe's would_trigger matches the order loop.
     # Injected feed (tests) wins; else opt-in builds a live feed on the quote client (rvol = live
     # volume / day-cached KIS daily-bar baseline, 1 daily fetch / symbol / day — the snapshot's volume
@@ -898,22 +913,10 @@ def build_observe_runtime(
             # quote 미구성(quote_client=None) 시 피드가 main 키(client)로 폴백 — read-only 시세 호출이나
             # main 키의 rate 예산을 공유한다(quote-split 격리 없음). 현 prod env 는 KIS_QUOTE_* 구성됨(격리
             # 정상); 미구성 prod 가동 시 지표 fetch 가 main rate 를 소비한다는 점만 명시(W7 item7·코드 무변경).
-            indicators = KisIndicatorFeed(quote_client or client)
+            # calendar: 위 합성 캘린더 재사용(미구성이면 None = 요일-only, 기존 거동 그대로).
+            indicators = KisIndicatorFeed(quote_client or client, calendar=trading_calendar)
         else:
             indicators = NullIndicatorFeed()
-    # 2.6-① shadow session/holiday gate: 거래일 캘린더(KIS CTCA0903R·거래일당 1회 lazy fetch·day-cached) —
-    # order_loop 과 동일(order_loop.py:380). observe main() opt-in. None=time-only 게이트(휴장 캘린더 미적용).
-    # SH-10 B1: KIS 가 모름(paper 키 EGW02006 영구 None)일 때 XKRX 로컬 달력으로 폴백하는 합성 —
-    # 평일 공휴일에 관리 게이트가 동결가 위에서 도는 잔여 구멍 봉합(정본은 여전히 KIS 1차).
-    if enable_holiday_calendar:
-        from trade.infra.runtime.idle_policy import xkrx_calendar_or_none
-
-        trading_calendar = CompositeTradingDayCalendar(
-            KrTradingCalendar(quote_client or client),
-            xkrx_calendar_or_none(),
-        )
-    else:
-        trading_calendar = None
     return ObserveRuntime(
         client=client,
         feed=feed,

@@ -4540,12 +4540,23 @@ def build_market_briefs_section(
     *,
     session_date: str,
 ) -> dict[str, Any]:
-    """Project only requested-date briefs while exposing last-success metadata separately."""
+    """Project only requested-date briefs while exposing last-success metadata separately.
+
+    ``non_trading_session`` / ``non_trading_dates`` (2026-08-17 추가·additive): 그 날짜가 **확정
+    휴장일**인지 표시한다. 발행 게이트(:func:`_export_surface_snapshot_unlocked`)는 앞으로의 오발행을
+    막지만, 게이트 이전에 이미 영속된 브리핑(광복절 대체공휴일 실물 4건 — PREMARKET 1·POSTMARKET 3)은
+    원장에 그대로 남는다(삭제 금지). 그것이 이력에서 정상 세션처럼 보이지 않도록 **소비자가 구분할
+    수 있는 사실**을 같이 싣는다. 기존 키는 하나도 바꾸지 않는다(형태 변경 0 · 추가만).
+    판정은 발행 게이트와 **같은 술어**(:func:`_kr_confirmed_non_trading_session`)를 쓴다 —
+    확정 휴장만 True 이고 모름·캘린더 미가용·조회실패는 False(날조 0).
+    """
     try:
         catalog = MarketBriefStore(state_dir).catalog()
     except OSError as exc:
         return {
             "status": "BROKEN", "session_date": session_date, "kinds": {},
+            "non_trading_session": _kr_confirmed_non_trading_session(session_date),
+            "non_trading_dates": [],
             "errors": [{"file": "<catalog>", "error": str(exc)[:300]}],
         }
     kinds: dict[str, Any] = {}
@@ -4587,6 +4598,12 @@ def build_market_briefs_section(
         "session_date": session_date,
         "kinds": kinds,
         "available_dates": available_dates,
+        # 이력에 남은 오발행을 소비자가 표시할 수 있게 하는 사실 축(additive). 선택 날짜 1건 +
+        # 이력 날짜 전수 — 화면은 이 목록으로 해당 날짜 묶음에 "비거래일" 표식을 붙일 수 있다.
+        "non_trading_session": _kr_confirmed_non_trading_session(session_date),
+        "non_trading_dates": [
+            day for day in available_dates if _kr_confirmed_non_trading_session(day)
+        ],
         "history": brief_history,
         "errors": errors,
         "blank_reason": "선택 거래일 브리핑 미생성." if status == "EMPTY" else None,

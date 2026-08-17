@@ -131,6 +131,7 @@ class KisIndicatorFeed:
         fail_alert_threshold: int = _FAIL_ALERT_THRESHOLD,
         fail_global_gate_s: float = _GLOBAL_FAIL_GATE_S,
         alert: Callable[[str], None] | None = None,
+        calendar: TradingDayCalendar | None = None,
     ) -> None:
         self._client = client
         self._now_fn = now_fn
@@ -144,6 +145,10 @@ class KisIndicatorFeed:
         self._fail_global_gate_s = fail_global_gate_s
         self._fail_gate_until: datetime | None = None  # feed-wide, set on any failed fetch
         self._alert = alert
+        # 거래일 캘린더(선택) — RVOL 세션 정규화가 확정 휴장일을 인지하게 한다. 미주입(None)이면
+        # 요일-only 폴백으로 기존 거동과 byte-identical. 러너는 이미 구성해 둔 합성 캘린더
+        # (KIS CTCA0903R 1차 + XKRX 로컬 폴백)를 그대로 넘긴다 — 캘린더를 여기서 새로 만들지 않는다.
+        self._calendar = calendar
         self._tr_daily = client.config.tr_ids.daily_chart
         self._tr_price = client.config.tr_ids.price
         self._cache: dict[tuple[str, str], _Baseline] = {}
@@ -297,7 +302,10 @@ class KisIndicatorFeed:
             return None
         rvol = vol / baseline.avg_volume
         if self._session_normalize:
-            frac = self._session_elapsed_frac()
+            # 생성자에서 받은 거래일 캘린더를 그대로 넘긴다(DK-7 잔여): 이 인자가 비어 있던 동안
+            # ``_session_elapsed_frac`` 의 휴장 분기는 도달 불가한 dead 게이트였고, 휴장 평일
+            # 09:00-15:30 에도 "세션 경과분"으로 나눠 RVOL 을 최대 20배(1/floor)까지 부풀렸다.
+            frac = self._session_elapsed_frac(calendar=self._calendar)
             if frac is not None:  # in-session: convert partial volume to a full-day pace
                 rvol = rvol / max(_ELAPSED_FRAC_FLOOR, frac)
         return rvol if math.isfinite(rvol) else None
@@ -313,12 +321,19 @@ class KisIndicatorFeed:
 
         ``calendar`` (default None = 요일-only, byte-identical): 제공 시 확정 휴장일(is_open_day
         False)이면 None. is_open_day None(모름)은 기존 요일-only 동작으로 fallback(날조 금지).
+        호출부(:meth:`get_rvol`)는 생성자에서 받은 캘린더를 넘긴다 — 미주입이면 여전히 요일-only.
+        조회 예외는 모름과 동급으로 흡수한다: 이 경로는 진입 게이트(activation RVOL 밴드)에 있어
+        캘린더 결함이 예외로 전파되면 지표 하나 때문에 틱이 죽는다(honest-None 규율과 동형).
         """
         now_kst = self._now_fn().astimezone(_KST)
         if now_kst.weekday() >= 5:  # weekend
             return None
-        if calendar is not None and calendar.is_open_day(now_kst.strftime("%Y%m%d")) is False:
-            return None
+        if calendar is not None:
+            try:
+                if calendar.is_open_day(now_kst.strftime("%Y%m%d")) is False:
+                    return None
+            except Exception as exc:  # fail-soft: 캘린더 결함이 RVOL 을 죽이지 않는다
+                logger.warning("trading_day_calendar_lookup_failed: %r", exc)
         if not (_SESSION_OPEN <= now_kst.time() < _SESSION_CLOSE):
             return None
         # Minutes since the regular-session open (_SESSION_OPEN = KR_CONTINUOUS_OPEN SSOT, not a
