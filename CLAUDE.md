@@ -66,10 +66,18 @@ PHASES.md
 합산 보류 판정(실보유 ATOM 1주 — 실익 없음) ⑥공시 다이제스트 화면 폐회로 실증(088350 AI 요약 배지
 3건 실렌더). 검증 = **전수 pytest 15,191 노드 · 코드 원인 실패 0**(유일 5건 = test_scan_runner 의
 실 lock 미격리 — 살아있는 scan_runner 점유가 원인, 격리 CWD 재실행 73건 전건 통과로 확증·SC-0 동형
-격리 결함으로 별건 등재) · ruff 전체 클린. KRX 벌크 백필은 로그인 장애 지속(279/621·재시도 루프
-90분×8 가동 중). 잔여 큐 = EVALUATE_SCENARIOS UI 배선 → 휴장일 잔여 인스턴스(quote_poll·표시
-정직화) → 매매복기 코칭·chart_series retention·테스트 격리. 데스크 서버는 23:00(8/16) 기동 코드로
-가동 중 — 오늘 py 변경 반영은 재기동 필요(owner 앱 재실행 또는 승인), desk.html 은 직독이라 즉시 반영.
+격리 결함으로 별건 등재) · ruff 전체 클린.
+**2차·3차 마감(2026-08-17 밤~08-18 새벽 — 잔여 큐 전량 종결)**: ⑦EVALUATE_SCENARIOS 화면 UI
+(평가 버튼·결과 카드·오류 정직 표기 — 실화면 404 경로 실증) ⑧휴장일 잔여 일괄(quote_poll 휴장
+폴 0·직전 개장일 산출·강등 산출 수용으로 재스폰 봉합·RVOL dead 게이트 해소·브리핑 non_trading
+additive+화면 배지·XKRX 어댑터 trade/shared/kr_calendar 기저 이관) ⑨chart_series by_id retention
+스윕(실 dry-run 7,137 중 삭제 0 = 전부 참조/최근 정직 — `--apply` 편입은 owner 판단) ⑩test_scan_runner
+실 lock 격리 + conftest tripwire(전수 pytest 환경 5건 소멸) ⑪매매복기 코칭 1차(P3-C C5 — 체결 71건
+× 계획 identity 조인 3분류·행동 증거 2종·UNKNOWN 강등 금지 실측 각인). 커밋 = bfedfbd4·5f43bab3·
+7a6e1ff1·57b82b16(+docs 4건). KRX 백필 = 00:30 가용 창에서 +102(281→381/세션 415·결측 132는
+2025-09~2026-03 연속 구간 — KRX 부분 가용, 결측-0 게이트 루프 재장전 가동 중). **잔여 = 실가동
+실측 1건뿐**(8/18 화 개장 — 데스크 서버·워커가 8/16 23:00 구 코드로 가동 중이라 owner 앱 재실행
+또는 재기동 승인 필요, desk.html 은 직독 즉시 반영).
 
 ## 직전 커서(2026-08-16)
 
