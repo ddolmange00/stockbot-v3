@@ -1354,8 +1354,12 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   분석당 +32%), TR id `TrIds.daily_minute_chart` SSOT 승격(모듈 리터럴 삭제), 액면분할 기준검사
   `_matches_daily_price_basis`(이력 승계가 없앤 자기치유 대체 — 5% 임계·근거 없으면 미폐기). 1·5·15분
   전부 같은 1분 원천 리샘플이라 콜 증가 0. 잔여 = 실가동 심도 도달 확인(동일 종목 6회 분석)·US 분봉
-  (일자지정 해외 TR 명세 미확정·별건)·`chart_series/by_id` 341MB retention 부재(기존 결함 — 확장으로
-  증폭·별건). 주봉/월봉은 1d 리샘플이라 자동 수혜(추가 작업 0).
+  (일자지정 해외 TR 명세 미확정·별건). ~~`chart_series/by_id` retention 부재~~ → **수리 완료
+  (2026-08-18)**: run_retention 에 by_id 스윕 신설(보존 = latest bar_set_id + 분석 bar_revision pin
+  전수 + mtime 14일 이내·모름=보존·기본 dry-run). 실 dry-run 7,137 revision 중 삭제 0(전부 참조/최근
+  — 정직·14일 경과분부터 삭제 대상화). `--apply` 상시 실행 편입은 owner 판단. 같은 커밋에
+  test_scan_runner 실 lock 미격리(SC-0 동형)도 tmp 격리 + conftest tripwire 로 수리 — 전수 pytest 의
+  환경 원인 5건 소멸. 주봉/월봉은 1d 리샘플이라 자동 수혜(추가 작업 0).
 - [~] **DK-3 공시·LLM 최적화(① 코드 완료 2026-08-16):** ①DART 원문 캐시→로컬 LLM 다이제스트
   **구현 완료** — `trade/application/filing_digest.py`(JSON Schema 강제·finding_id 실목록 enum
   바인딩·`prompt_eval_count` 절단 검출·전 필드 오염검사 전체폐기·멱등 캐시 `llm_digest_*.json`·
