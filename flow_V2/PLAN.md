@@ -1328,8 +1328,14 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ②`market_flows` 수급 근본수리 — FHPTJ04040000 은 구간 조회가 아니라 앵커 TR(공식 명세
   "DATE_2=날짜1과 동일날짜")인데 구간처럼 호출해 1행만 남던 것 → 양쪽 `end` 앵커로 정정,
   read-only probe 실측 KOSPI/KOSDAQ 각 42행(20일 z-score 창 충족 —
-  `scripts/probe_kis_investor_flow.py`). 화면 반영은 다음 스캔 실가동에서 확인. 잔여: desk-only `EVALUATE_SCENARIOS`
-  job 드레인 자동 호출자 0(현재 job 디렉터리 부재로 inert — 실수요 발생 시 워커 슬롯 추가).
+  `scripts/probe_kis_investor_flow.py`). 화면 반영은 다음 스캔 실가동에서 확인(2026-08-17 재probe
+  300행·수급 z20 실산출 확인). **EVALUATE_SCENARIOS 폐회로 서버측 배선 완료(2026-08-17)** —
+  `POST /api/stock/evaluate_scenarios`(저장 분석 정본 identity 각인·`identity_source=STORED_ANALYSIS`·
+  멱등 request_id=`evaluate-desk-<sha256[:24]>`·근거 없으면 job 미생성 400 fail-closed) + 워커
+  `desk-scenario-evaluations` 슬롯(300s·5건/사이클·무네트워크 — CLI 와 동일 계약) + 표면
+  `scenario_evaluation_jobs` 섹션은 기존 export 가 자동 투영. Windows 대소문자 함정(소문자 요청 시
+  영구 REJECTED) 자가 적발·정본 각인으로 수리. 잔여: 화면 UI 배선(평가 버튼·결과 카드 — desk.html
+  grep 0건)·요청 직후 1회 즉시 드레인(체감 지연 ~6분 단축).
 - [~] **DK-2 봉 정합·깊이(2026-08-16 ①~④ 완료):** ①latest downgrade 가드 — 새 시리즈 봉 수가
   기존의 1/2 미만이면 latest 보존·revision 만 영속(`ChartSeriesStore.save`, 경고 로그, 회귀 테스트
   2건) ②adjusted 이원화는 **라벨 버그로 판명** — KIS 공식 명세로 FHKST03010100 `FID_ORG_ADJ_PRC`
@@ -1337,7 +1343,15 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   정정(양 writer 기준 동일) ③스캔 차트 deep 재조회 — funnel 신호 입력(420일)은 불변, **랭킹 통과
   후보만** `lookback_days=1,100` override 로 깊게 재조회해 차트 기록(§G 신호 드리프트 금지·pykrx
   1콜/종목·스캔당 +~100콜, `_CHART_HISTORY_LOOKBACK_DAYS`) ④US 일봉 750→1,000봉(11콜, max_pages 13).
-  잔여 ⑤분봉 세션 확장(콜예산 계약 재설계 동반)·주봉/월봉은 1d 리샘플이라 자동 수혜(추가 작업 0).
+  ⑤**완료(2026-08-17)** 분봉 세션 확장 — 전제 정정: FHKST03010230 페이저는
+  `trade/observe/feed/kis_daily_minute_records.py`(2026-08-02 실측)에 이미 실존, 실결손은 창 5세션
+  고정·전량 재조회·예산 미명시 3건 → 결측 세션만 백필(갱신 2 + 백필 3)×5페이지 = **25콜 상한/분석**
+  (통상 20콜 — 구와 동일 콜로 심도 5→20세션 누적), 보관 = 15m 20세션·5m 10·1m 5(디스크 산식 각인·
+  분석당 +32%), TR id `TrIds.daily_minute_chart` SSOT 승격(모듈 리터럴 삭제), 액면분할 기준검사
+  `_matches_daily_price_basis`(이력 승계가 없앤 자기치유 대체 — 5% 임계·근거 없으면 미폐기). 1·5·15분
+  전부 같은 1분 원천 리샘플이라 콜 증가 0. 잔여 = 실가동 심도 도달 확인(동일 종목 6회 분석)·US 분봉
+  (일자지정 해외 TR 명세 미확정·별건)·`chart_series/by_id` 341MB retention 부재(기존 결함 — 확장으로
+  증폭·별건). 주봉/월봉은 1d 리샘플이라 자동 수혜(추가 작업 0).
 - [~] **DK-3 공시·LLM 최적화(① 코드 완료 2026-08-16):** ①DART 원문 캐시→로컬 LLM 다이제스트
   **구현 완료** — `trade/application/filing_digest.py`(JSON Schema 강제·finding_id 실목록 enum
   바인딩·`prompt_eval_count` 절단 검출·전 필드 오염검사 전체폐기·멱등 캐시 `llm_digest_*.json`·
@@ -1377,19 +1391,30 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   국내 상황판+브리핑 자금흐름에 z-score 상태·as-of 거래일·집계 기준 라벨(TR 명시·"장중 잠정치
   아님"·외국인 집계 정의는 KIS 응답 미명시라 **미확인 표기**), `foreign_cum*_krw` 라벨 결함(값=
   주식수)은 표시 차단+테스트 잠금(생산자 필드명 수리는 별건). 실화면 스모크(팔레트 열림/필터/Esc·
-  수급 라벨) 통과. 잔여(슬라이스 4): ⑥스크리너/관심종목 고정헤더 테이블 전환·게이지 금지 검증 ·
-  시나리오/포지션 카드의 `손절` 칩이 `--err` 빨강(등락 빨강과 약한 중의성 — 관찰 기록) · 사문
-  canvas 엔진(`drawStockChart`)의 구 색상은 부활 시 토큰화.
+  수급 라벨) 통과. **슬라이스 4 완료(2026-08-17)**: ⑥고정헤더·게이지는 **표기-실물 드리프트로
+  판명**(DK-6 계열) — 슬라이스 1 의 `.tbl-wrap` 패턴이 이미 전 표 55/55 를 커버(래퍼 밖 표 0)했고
+  게이지는 11각도 전수 0건(공포·탐욕도 이름만 gauge·실렌더는 수평축 관례 준수) → 회귀 잠금 16건
+  (뮤테이션 15/15 CAUGHT — 1차 뮤테이션이 격자형 마크업 미검사 결함을 자가 적발·수리)으로 전환.
+  `손절` 칩 중의성은 **계획축 클래스로 승격 수리** — 손절 `--err`→`--plan-stop` 2곳 + 같은 축 위반
+  목표 `--ok`→`--plan-target` 2곳(과교정 회피: 손익·판정·의견 계열 `--err` 40곳/`--ok` 17곳 전수
+  판독 후 유지). 실화면 판독 실증(`--plan-stop` #e879f9 ≠ `--err` #e0703f·plan축 3회 실사용·
+  sticky 실효). 사문 canvas 엔진(`drawStockChart`)은 순환 참조 도달 불가 재확인 — 부활 시 토큰화.
 - [~] **DK-5 포트폴리오 구성 축(슬라이스 1 완료 2026-08-16 — 조언·표시 계층):** ①**완료** trader
   사실시트에 서버 확정 집중도 블록(top1/top3·HHI·유효종목수·단일캡/5-10-40 **상한 관측**·섹터 노출 —
   NAV 부재로 분모=INVESTED_ONLY 를 각인하고 "위반 단정 금지"를 프롬프트에 명시, 임계는
   portfolio_ledger 계약 직접 import·PROMPT_REVISION v4) — 지시-입력 불일치 실재 확인·수리
   ②**완료** 구성 제안 카드(ADVISORY_ONLY — reader 파생·주문/원장 쓰기 0 테스트 잠금): 제약 관측·
   등가중 편차(1/N 근거 각인·평균추정 최적화 금지)·섹터 노출(20~25% 관례 라벨)·스크린 미보유 상위.
-  잔여: ⓐ섹터 조인 쌍둥이(advisor/reader 2벌 — 대조 테스트로 잠금, 계약 모듈 승격은 lead 판정)
-  ⓑ수동 외부(토스) lane 합산 여부(원장 통합 판단) ⓒ실 LLM 응답 실측 ⓓ**allocator 사이징 캡은
-  자동매매 트랙 재개 시 forward 측정과 함께**(§G — owner "데스크 먼저" 순서 정합). 스크린 상위
-  축 실물화 전제 = 벌크 백필 복원(KRX 장애 대기 중).
+  ⓐ**완료(2026-08-17)** 섹터 조인 SSOT 승격 — `portfolio_ledger.sector_by_symbol` 단일 구현(양
+  소비처가 이미 import 하던 모듈이라 새 의존 엣지 0), 대조 테스트→SSOT 실효 테스트(`is` 동일 함수
+  객체·3소스·뮤테이션 2회 실증). **같은 클래스 후속 승격(2026-08-17)**: 단가 사다리 2벌도
+  `portfolio_ledger.position_row_market_value`(4-튜플·basis)로 승격 — 항등 20,016케이스 mismatch 0·
+  advisor 는 `[0]` 소비. equity_curve 는 입력이 원장 객체라 설계상 미통합(상호참조 각인 유지).
+  ⓑ**보류 판정(2026-08-17)** 토스 lane 합산 — 현 실보유 ATOM 1주뿐이라 실익 없음(owner 확인 항목·
+  규모 확대 시 재검토, 현행 = 색인만 반영·투자분 합계 제외를 테스트로 잠금) ⓒ실 LLM 응답 실측(잔여)
+  ⓓ**allocator 사이징 캡은 자동매매 트랙 재개 시 forward 측정과 함께**(§G — owner "데스크 먼저"
+  순서 정합). 스크린 상위 축 실물화 전제 = 벌크 백필 복원(KRX 장애 대기 중 — 2026-08-17 휴장일에도
+  로그인 API 비-JSON 지속, 279/621·재시도 루프 90분×8 가동).
 - [x] **DK-6 Windows exe 셸(2026-08-16 실물 확인 — 체크박스 드리프트 정정):** 이미 구현 완료
   상태였다 — `desktop/stock_desk_windows.py`(pywebview 셸·PyInstaller frozen 대응) +
   `desktop/dist/STOCK-DESK.exe`(13.9MB·2026-08-09 빌드 실존) + `StockDesk.bat`(EXE 우선 더블클릭) +
@@ -1399,6 +1424,23 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   실물 발견 즉시 원복(원칙 3). 잔여 없음 — EXE 실행 검증은 owner 더블클릭 1회로 충분.
 - [x] **DK-0 index.html 은퇴(2026-08-16 대표님 승인):** `/` 데스크 셸 컷오버+구 대시보드·사문 proto
   2종 삭제. checkpoint 커밋이 최종 상태를 이력 보존(0045d943·후속 커밋).
+- [~] **DK-7 휴장일 세션 오인 클래스(2026-08-17 실사고 적발·핵심 수리):** 2026-08-17 = 광복절(토)
+  대체공휴일(XKRX 실측 8/15 F·8/17 F·8/18 T)인데 시스템 내 휴장 인지가 이원화돼 있었다 — 스캔
+  강등(F13-f·KIS CTCA0903R)은 휴장을 알고 CLOSE_REVIEW 로 정확히 낮췄지만, 워커 KR 슬롯과
+  `market_trading_date`(순수 달력 날짜)는 요일만 봤다. 실사고 사슬: ①워커가 휴장 평일에 INTRADAY
+  슬롯 판정→scan_runner 스폰 ②강등 산출 `KR_CLOSE_2026-08-17.json` 이 슬롯 기대(`KR_INTRADAY_*`)와
+  불일치→**매 주기 재스폰 루프**(10:45·11:40 실측) ③후보 trading_date 와 브리핑 session_date 가 같은
+  오류원이라 stale 게이트 통과→휴장일 세션으로 **PREMARKET 1 + POSTMARKET 3 오발행**(07:18/09:55/
+  10:46/11:41 실물·장중에 장마감 브리핑). **핵심 수리 완료**: 워커 KR 슬롯에 XKRX 게이트(`is False`
+  확정 휴장만 차단·모름은 요일 폴백 — US 슬롯 `is not True` 보다 의도적으로 관대: XKRX 부재 환경에서
+  자동 스캔 전멸 방지·F13-f 관례 동일) + 브리핑 발행 직전 2중 방어(`market_brief_skipped_non_trading_
+  session`) + 뮤테이션 3건 실효 증명. ⚠️두 게이트의 캘린더 소스는 서로 다름을 각인(F13-f=KIS
+  CTCA0903R·신규 게이트=XKRX 로컬). 오발행 4건은 원장 보존(삭제 금지 — 8/18 세션부터 자연 이탈).
+  잔여(같은 클래스 전수 grep): quote_poll `expected_kr_display_session`·`_previous_weekday`(휴장
+  종일 폴 낭비·LIVE 라벨 오표기·NXT 영수증 비거래일 각인 가능) · 오발행 이력의 desk PRODUCED 표시
+  정직화 · XKRX 모름∧KIS 휴장확정 조합의 루프 잔존(`_valid_kr_candidate` 강등 산출 수용으로 봉합) ·
+  `kis_indicator_feed:300` calendar 미주입 dead 게이트. inert 판정 3곳(live_chart_bars·equity_curve·
+  intraday_signals 호출부 0)은 제외.
 
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
