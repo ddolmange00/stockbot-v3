@@ -28,9 +28,16 @@ additive+화면 배지·XKRX 어댑터 trade/shared/kr_calendar 기저 이관) �
 실 lock 격리 + conftest tripwire(전수 pytest 환경 5건 소멸) ⑪매매복기 코칭 1차(P3-C C5 — 체결 71건
 × 계획 identity 조인 3분류·행동 증거 2종·UNKNOWN 강등 금지 실측 각인). 커밋 = bfedfbd4·5f43bab3·
 7a6e1ff1·57b82b16(+docs 4건). KRX 백필 = 00:30 가용 창에서 +102(281→381/세션 415·결측 132는
-2025-09~2026-03 연속 구간 — KRX 부분 가용, 결측-0 게이트 루프 재장전 가동 중). **잔여 = 실가동
-실측 1건뿐**(8/18 화 개장 — 데스크 서버·워커가 8/16 23:00 구 코드로 가동 중이라 owner 앱 재실행
-또는 재기동 승인 필요, desk.html 은 직독 즉시 반영).
+2025-09~2026-03 연속 구간 — KRX 부분 가용, 결측-0 게이트 루프 재장전 가동 중).
+**신 코드 재기동 확인 + 의도적 종료(2026-08-18 01:2x — owner 지시)**: 공식 ensure 로 재기동해
+신 코드 스모크 전 항목 통과 — ①`POST /api/stock/evaluate_scenarios` 실 job 생성(정본 identity
+각인) → **워커 드레인 terminal(REJECTED — 후보 pin 없는 요청의 설계된 정직 기각) 실증 = 폐회로
+전 구간 실가동 관통** ②`plan_review` 실데이터 투영(0/1/70 — 실측 일치) ③brief `non_trading` 키
+실존(개장일 False 정확). 확인 후 **owner 지시로 데스크 서버·워커·토스 폴러 전부 종료**(크립토
+작업 리소스 우선 — stockbot pythonw 0·포트 9101 해제). retention `--apply` 는 owner 승인으로
+워커 데일리 슬롯 편입(desk-retention-apply — 다음 데스크 기동부터 자동). KRX 백필 루프(경량
+CLI·시간당 1회)만 백그라운드 지속. **잔여 = 장중 실가동 실측 1건**(다음 데스크 기동 시 — 신
+코드는 검증 완료 상태로 대기).
 
 ## 직전 커서(2026-08-16)
 
