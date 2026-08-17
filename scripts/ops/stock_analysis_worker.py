@@ -253,6 +253,7 @@ _EVALUATE_SCENARIOS_CHECK_SEC = 300.0
 # 사이클당 판정 건수 상한. 1건은 파일 read + 순수 matcher 라 빠르지만, 후보 근거 해소가 관측
 # 루트의 candidate 파일을 전수 훑으므로 큐가 밀려도 한 사이클이 길어지지 않게 묶어 둔다.
 _EVALUATE_SCENARIOS_PER_CYCLE = 5
+_RETENTION_CHECK_SEC = 3600.0  # 하루 1회 게이트는 날짜 스탬프가 소유 — 이 주기는 재시도 간격일 뿐
 # 이미 출력한 리포트 인박스 실패(파일|사유) — 같은 실패를 매 틱 반복 출력하지 않기 위함.
 _report_failures: set[str] = set()
 
@@ -1308,6 +1309,65 @@ def _us_research_bulk_loop() -> None:
         time.sleep(_US_BULK_REFRESH_CHECK_SEC)
 
 
+def _run_retention_once(now: datetime | None = None) -> bool:
+    """retention 배치(``scripts/run_retention.py --apply``)를 KST 날짜당 1회 실행한다.
+
+    owner 승인(2026-08-18)으로 ``--apply`` 상시 편입 — 스크립트 자체가 3중 안전을 갖는다:
+    ①삭제 판정은 "확정 미참조 ∧ 임계 초과"만(모름=보존) ②.done 마커로 같은 날 재실행 no-op
+    ③READ 외 네트워크·KIS·주문 무접촉. 실패한 날은 스탬프를 남기지 않아 다음 주기가 재시도한다
+    (SEC bulk 슬롯과 같은 관례). 스탬프 날짜는 KST — retention 의 파티션 판정도 KST 거래일 기준.
+    """
+    refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "retention_apply_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    proc = run_without_console(
+        [_python(), "scripts/run_retention.py", "--apply"],
+        cwd=str(_REPO), capture_output=True, text=True, timeout=1800,
+    )
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    if proc.returncode != 0:
+        return False
+    write_json(stamp_path, {
+        "schema_version": "retention_apply_refresh.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+    })
+    return True
+
+
+def _retention_loop() -> None:
+    """디스크 정리는 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다."""
+    while True:
+        try:
+            _run_retention_once()
+        except Exception as exc:
+            print(f"retention apply failed: {exc!r}", file=sys.stderr)
+        time.sleep(_RETENTION_CHECK_SEC)
+
+
+_retention_thread: threading.Thread | None = None
+
+
+def _start_retention() -> threading.Thread:
+    global _retention_thread
+    if _retention_thread is not None and _retention_thread.is_alive():
+        return _retention_thread
+    thread = threading.Thread(
+        target=_retention_loop,
+        name="desk-retention-apply",
+        daemon=True,
+    )
+    thread.start()
+    _retention_thread = thread
+    return thread
+
+
 def _start_us_research_bulk_refresh() -> threading.Thread:
     global _us_bulk_refresh_thread
     if _us_bulk_refresh_thread is not None and _us_bulk_refresh_thread.is_alive():
@@ -1746,6 +1806,7 @@ def main() -> int:
     _start_interpretation_refresh()  # 봇 OFF에도 로컬 Ollama Advisor 브리핑 생성(주문 0)
     _start_sector_flow_refresh()  # 완료세션 1회·전 유니버스 EOD 수급(느린 호출은 별도 데몬)
     _start_us_research_bulk_refresh()  # SEC FTD/N-PORT 하루 1회·기존 immutable 세대 재사용
+    _start_retention()  # 디스크 retention --apply KST 하루 1회(owner 승인 2026-08-18 · 3중 안전)
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
