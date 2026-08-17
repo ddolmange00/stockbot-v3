@@ -195,6 +195,23 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
 - [x] **C3** 성공 sync마다 일별 표본. 주/월/년은 표본이 창 시작일과 오늘을 덮을 때만, 아니면 INSUFFICIENT.
 - [x] **C4** 매수 SWING 점수 첫 분석에서 동결 + 현재 점수 병기 + 물타기/손익 국면 칩(`ADVISORY_ONLY`).
       스타일은 분석/논지가 매수 이전이면 PLANNED, 아니면 UNKNOWN(급변 추정 금지).
+- [x] **C5 매매복기 코칭 1차 슬라이스** (설계 2.21.8 잔여 갭 · 2026-08-18): 체결 1건 × 당시 저장된
+      계획 근거를 exact identity 로 조인하는 판독 전용 producer
+      (`trade/application/trade_plan_review.py` — 쓰기 0·네트워크 0). 3분류 =
+      `PLANNED`(그 시장 세션 날짜의 후보 파일 `candidate_id`+`scan_run_id` 또는 시나리오 큐
+      `scenario_id` 실존) / `UNPLANNED`(근거는 있는데 그 종목이 없음 = 화면 `계획 근거 미확인`) /
+      `UNKNOWN`(그날 근거 산출 자체가 없음 — 미계획으로 강등 금지). 세션 날짜는 시장별 거래소
+      시간대(KR=Asia/Seoul · US=America/New_York)라 22:30 이후 미장 체결이 하루 뒤 파일을 찾지
+      않는다. 행동 증거는 검증 가능한 2종만: `CHASE_BUY`(당일 일봉 시가 대비 +3% 이상 매수) ·
+      `HELD_BELOW_STOP`(시나리오 stop 아래 종가 뒤 매도 없음) — 근거 일봉이 없으면
+      `UNSUPPORTED`(0%·CLEAR 강등 금지), 성격 서술 없이 집계 카운트만. 투영 = 토스 lane 하위
+      `plan_review`(additive · `order_history`/`orders` 무변경), 화면 = 내 계좌 `체결 기록` 아래
+      `계획 준수 복기` 소절(집계 배지 + 행별 판정·근거 id·행동 증거 태그).
+      실데이터 실측(2026-08-18 · 체결 71건 판독, 쓰기 0): PLANNED 0 / UNPLANNED 1(ATOM
+      2026-08-14 — 그날 미장 후보 25종에 없음) / UNKNOWN 70(당시 후보 산출 미보존).
+      추격매수 판정 = 매수 41건 중 2건만 판정 가능(둘 다 CLEAR)·39건 `UNSUPPORTED`(일봉 미보존).
+      잔여 = 과거 체결 구간의 후보·시나리오 산출이 없어 표본이 거의 UNKNOWN 이다 —
+      판정률은 앞으로의 체결이 쌓여야 오른다(코드가 아니라 데이터 축적 문제).
 
 ### RD-8 — 데스크 실사용 심화 웨이브 (대표님 직접 지시 2026-08-01~02)
 
