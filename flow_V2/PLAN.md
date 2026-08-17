@@ -1334,8 +1334,12 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   멱등 request_id=`evaluate-desk-<sha256[:24]>`·근거 없으면 job 미생성 400 fail-closed) + 워커
   `desk-scenario-evaluations` 슬롯(300s·5건/사이클·무네트워크 — CLI 와 동일 계약) + 표면
   `scenario_evaluation_jobs` 섹션은 기존 export 가 자동 투영. Windows 대소문자 함정(소문자 요청 시
-  영구 REJECTED) 자가 적발·정본 각인으로 수리. 잔여: 화면 UI 배선(평가 버튼·결과 카드 — desk.html
-  grep 0건)·요청 직후 1회 즉시 드레인(체감 지연 ~6분 단축).
+  영구 REJECTED) 자가 적발·정본 각인으로 수리. **화면 UI 배선 완료(2026-08-17)** — 분석 화면
+  `시나리오 평가` 버튼(저장 분석 없으면 비활성+사유 툴팁)·결과 카드(요청 있는 종목만 렌더·
+  PENDING/SUCCEEDED/REJECTED 배지·플레이북별 SUPPORTED/REJECTED·계획축 색·결손 한글 병기·"매수
+  신호 아님" 각인·오류 코드별 한글 사유 — 삼킴 없음), 뮤테이션 14건 실효·실화면 스모크(404 정직
+  표기 실증). 잔여: 요청 직후 1회 즉시 드레인(선택 개선 — 화면이 최대 ~6분 지연을 정직 안내)·실
+  job 렌더 실측(서버 재기동+실가동).
 - [~] **DK-2 봉 정합·깊이(2026-08-16 ①~④ 완료):** ①latest downgrade 가드 — 새 시리즈 봉 수가
   기존의 1/2 미만이면 latest 보존·revision 만 영속(`ChartSeriesStore.save`, 경고 로그, 회귀 테스트
   2건) ②adjusted 이원화는 **라벨 버그로 판명** — KIS 공식 명세로 FHKST03010100 `FID_ORG_ADJ_PRC`
@@ -1436,11 +1440,18 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   자동 스캔 전멸 방지·F13-f 관례 동일) + 브리핑 발행 직전 2중 방어(`market_brief_skipped_non_trading_
   session`) + 뮤테이션 3건 실효 증명. ⚠️두 게이트의 캘린더 소스는 서로 다름을 각인(F13-f=KIS
   CTCA0903R·신규 게이트=XKRX 로컬). 오발행 4건은 원장 보존(삭제 금지 — 8/18 세션부터 자연 이탈).
-  잔여(같은 클래스 전수 grep): quote_poll `expected_kr_display_session`·`_previous_weekday`(휴장
-  종일 폴 낭비·LIVE 라벨 오표기·NXT 영수증 비거래일 각인 가능) · 오발행 이력의 desk PRODUCED 표시
-  정직화 · XKRX 모름∧KIS 휴장확정 조합의 루프 잔존(`_valid_kr_candidate` 강등 산출 수용으로 봉합) ·
-  `kis_indicator_feed:300` calendar 미주입 dead 게이트. inert 판정 3곳(live_chart_bars·equity_curve·
-  intraday_signals 호출부 0)은 제외.
+  **잔여 인스턴스 일괄 수리 완료(2026-08-17 2차)**: ①quote_poll 휴장 게이트(확정 휴장 = 표시 세션
+  `CLOSED`·KR 폴 0·OFF_HOURS 분기 동일 술어 통일) ②`_previous_trading_day`(확정 휴장 스킵 — NXT
+  종가 영수증 비거래일 각인 차단) ③워커 INTRADAY 슬롯이 강등 산출(`KR_CLOSE_*`)도 유효 수용
+  (XKRX 모름∧KIS 휴장확정 조합의 재스폰 루프 봉합 — PREMARKET 은 미수용, F13-f 단방향 1차출처
+  재확인) ④`kis_indicator_feed` calendar 생성자 주입 + observe/order_loop 배선(dead 게이트 해소 —
+  확정 휴장일 RVOL 정규화 off = 보수화 방향·러너 OFF 라 현재 inert) ⑤브리핑 섹션 additive
+  `non_trading_session`/`non_trading_dates` + desk 소비(세션 헤더·이력 칩·오늘의 요약 히어로 배지
+  — 검열 없이 사실 병기, 뮤테이션 실효). 구조: XKRX 어댑터를 `trade/shared/kr_calendar.py` 로 기저
+  이관(표면 전이 가드 제약 — 기존 소비자 5곳 무변경 재export). 미수리 각인: toss_position_poller
+  주말 판정(휴장일 read-only 폴 낭비뿐·저위험) · `sessionChip` 상단 칩은 "선택일 캘린더 사실" 생산자
+  키 부재로 무표시(오발행 있던 날만 표시 가능한 반쪽 데이터 — 별도 additive 키 슬라이스) · inert
+  판정 3곳(live_chart_bars·equity_curve·intraday_signals 호출부 0)은 제외.
 
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
