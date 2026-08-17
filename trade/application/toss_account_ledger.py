@@ -194,7 +194,12 @@ def load_entry_reviews(state_dir: str | Path) -> dict[str, dict[str, Any]]:
     return rows
 
 
-def _decimal(value: object) -> Decimal | None:
+def parse_decimal(value: object) -> Decimal | None:
+    """주문 원장 값(문자열 Decimal) → :class:`Decimal`. 판독 불가·비유한은 ``None``(0 강등 금지).
+
+    복기 계층(:mod:`trade.application.trade_plan_review`)도 같은 원장 행을 읽으므로 이 파서를
+    공유한다 — 사본을 두면 같은 문자열이 두 규칙으로 해석된다.
+    """
     if value is None or isinstance(value, bool):
         return None
     try:
@@ -220,9 +225,9 @@ def apply_live_quotes_to_lane(lane: dict[str, Any], quotes: dict[str, Any] | Non
         market = str(item.get("market") or "KR").strip().upper()
         symbol = str(item.get("symbol") or "").strip().upper()
         quote = rows.get(f"{market}_{symbol}")
-        price = _decimal((quote or {}).get("price")) if isinstance(quote, dict) else None
-        qty = _decimal(item.get("quantity"))
-        avg = _decimal(item.get("actual_avg_entry"))
+        price = parse_decimal((quote or {}).get("price")) if isinstance(quote, dict) else None
+        qty = parse_decimal(item.get("quantity"))
+        avg = parse_decimal(item.get("actual_avg_entry"))
         usable = (
             isinstance(quote, dict)
             and quote.get("valid") is True
@@ -241,7 +246,7 @@ def apply_live_quotes_to_lane(lane: dict[str, Any], quotes: dict[str, Any] | Non
         pnl = market_value - purchase
         rate = (pnl / purchase) if purchase != 0 else Decimal("0")
         cost = item.get("cost") if isinstance(item.get("cost"), dict) else {}
-        commission = _decimal(cost.get("commission")) or Decimal("0")
+        commission = parse_decimal(cost.get("commission")) or Decimal("0")
         after_cost = market_value - commission
         after_pnl = after_cost - purchase
         after_rate = (after_pnl / purchase) if purchase != 0 else Decimal("0")
@@ -258,7 +263,7 @@ def apply_live_quotes_to_lane(lane: dict[str, Any], quotes: dict[str, Any] | Non
             "rate": str(rate),
             "rate_after_cost": str(after_rate),
         }
-        prev = _decimal(quote.get("prev_close"))
+        prev = parse_decimal(quote.get("prev_close"))
         if prev is not None and prev > 0:
             daily = (price - prev) * qty
             item["daily_profit_loss"] = {
@@ -278,10 +283,10 @@ def apply_live_quotes_to_lane(lane: dict[str, Any], quotes: dict[str, Any] | Non
     if live and kr_items and all(
         str(item.get("_price_source") or "").startswith("quote_poll") for item in kr_items
     ):
-        purchase = sum((_decimal((item.get("market_value") or {}).get("purchase_amount")) or Decimal("0")) for item in kr_items)
-        market_krw = sum((_decimal((item.get("market_value") or {}).get("amount")) or Decimal("0")) for item in kr_items)
+        purchase = sum((parse_decimal((item.get("market_value") or {}).get("purchase_amount")) or Decimal("0")) for item in kr_items)
+        market_krw = sum((parse_decimal((item.get("market_value") or {}).get("amount")) or Decimal("0")) for item in kr_items)
         pnl = market_krw - purchase
-        daily = sum((_decimal((item.get("daily_profit_loss") or {}).get("amount")) or Decimal("0")) for item in kr_items)
+        daily = sum((parse_decimal((item.get("daily_profit_loss") or {}).get("amount")) or Decimal("0")) for item in kr_items)
         totals = lane.get("totals") if isinstance(lane.get("totals"), dict) else {}
         lane["totals"] = {
             **totals,
@@ -431,8 +436,8 @@ def summarize_pnl_windows(
                 "return_rate": None, "start_market_krw": None, "end_market_krw": None,
                 "blank_reason": "표본이 창 시작일과 오늘을 모두 덮지 않습니다.",
             }
-        start_mv = _decimal((first.get("totals") or {}).get("market_krw"))
-        end_mv = _decimal((last.get("totals") or {}).get("market_krw"))
+        start_mv = parse_decimal((first.get("totals") or {}).get("market_krw"))
+        end_mv = parse_decimal((last.get("totals") or {}).get("market_krw"))
         if start_mv is None or end_mv is None or start_mv == 0:
             return {
                 "window": name, "status": "INSUFFICIENT",
@@ -522,7 +527,12 @@ def load_toss_orders(state_dir: str | Path, *, limit: int = 500) -> list[dict[st
     return rows[: max(0, limit)]
 
 
-def _order_stamp(row: dict[str, Any]) -> datetime | None:
+def order_stamp(row: dict[str, Any]) -> datetime | None:
+    """체결 시각(``filled_at`` 우선, 없으면 ``ordered_at``). tz 없는 값은 KST 로 읽는다.
+
+    기간 버킷·성장 곡선·복기 세션 날짜가 **같은 시각 해석**을 써야 화면의 같은 행이 같은 날짜로
+    묶인다 — 그래서 여기 하나만 둔다.
+    """
     raw = row.get("filled_at") or row.get("ordered_at")
     if not isinstance(raw, str) or not raw:
         return None
@@ -536,9 +546,9 @@ def _order_stamp(row: dict[str, Any]) -> datetime | None:
 
 
 def _filled_qty(row: dict[str, Any]) -> Decimal | None:
-    qty = _decimal(row.get("filled_quantity"))
+    qty = parse_decimal(row.get("filled_quantity"))
     if (qty is None or qty <= 0) and str(row.get("status") or "") == "FILLED":
-        qty = _decimal(row.get("quantity"))
+        qty = parse_decimal(row.get("quantity"))
     if qty is None or qty <= 0:
         return None
     return qty
@@ -550,7 +560,7 @@ def annotate_realized_order_pnl(orders: list[dict[str, Any]]) -> list[dict[str, 
     chronological = sorted(
         orders,
         key=lambda row: (
-            _order_stamp(row) or datetime.min.replace(tzinfo=UTC),
+            order_stamp(row) or datetime.min.replace(tzinfo=UTC),
             str(row.get("order_id") or ""),
         ),
     )
@@ -560,7 +570,7 @@ def annotate_realized_order_pnl(orders: list[dict[str, Any]]) -> list[dict[str, 
         out["realized_pnl"] = None
         out["realized_status"] = "NOT_APPLICABLE"
         qty = _filled_qty(row)
-        price = _decimal(row.get("average_filled_price") or row.get("price"))
+        price = parse_decimal(row.get("average_filled_price") or row.get("price"))
         side = str(row.get("side") or "").upper()
         symbol = str(row.get("symbol") or "")
         currency = str(row.get("currency") or "")
@@ -568,8 +578,8 @@ def annotate_realized_order_pnl(orders: list[dict[str, Any]]) -> list[dict[str, 
             annotated[str(row.get("order_id"))] = out
             continue
         key = (symbol, currency)
-        commission = _decimal(row.get("commission")) or Decimal("0")
-        tax = _decimal(row.get("tax")) or Decimal("0")
+        commission = parse_decimal(row.get("commission")) or Decimal("0")
+        tax = parse_decimal(row.get("tax")) or Decimal("0")
         if side == "BUY":
             lots.setdefault(key, []).append({
                 "qty": qty, "price": price, "fee": commission + tax,
@@ -667,13 +677,13 @@ def build_realized_growth(
     daily_native: dict[str, dict[str, Decimal]] = {}
     first: date | None = None
     for row in orders:
-        stamp = _order_stamp(row)
+        stamp = order_stamp(row)
         if stamp is None:
             continue
         day = stamp.astimezone(_KST).date()
         if first is None or day < first:
             first = day
-        pnl = _decimal(row.get("realized_pnl"))
+        pnl = parse_decimal(row.get("realized_pnl"))
         if pnl is None:
             continue
         ccy = str(row.get("currency") or "UNKNOWN")
@@ -765,7 +775,7 @@ def _summarize_orders(
     for row in rows:
         if row.get("realized_status") == "UNMATCHED":
             unmatched += 1
-        pnl = _decimal(row.get("realized_pnl"))
+        pnl = parse_decimal(row.get("realized_pnl"))
         if pnl is None:
             continue
         realized_count += 1
@@ -790,14 +800,14 @@ def build_order_history_view(
 ) -> dict[str, Any]:
     """Period-bucketed fills, FIFO totals, and growth from the first fill."""
     today = as_of or datetime.now(_KST).date()
-    fx = _decimal(usdkrw)
+    fx = parse_decimal(usdkrw)
     annotated = annotate_realized_order_pnl(orders)
     buckets = {
         "today": [], "week": [], "month": [], "year": [], "earlier": [], "all": [],
     }
     months: dict[str, list[dict[str, Any]]] = {}
     for row in annotated:
-        stamp = _order_stamp(row)
+        stamp = order_stamp(row)
         if _filled_qty(row) is None:
             continue
         row = dict(row)
@@ -892,6 +902,8 @@ __all__ = [
     "freeze_pending_buy_scores",
     "load_entry_reviews",
     "load_toss_orders",
+    "order_stamp",
+    "parse_decimal",
     "parse_toss_order",
     "pull_toss_order_history",
     "summarize_pnl_windows",

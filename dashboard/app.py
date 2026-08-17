@@ -119,6 +119,12 @@ from trade.application.toss_account_ledger import (
     load_toss_orders,
     summarize_pnl_windows,
 )
+from trade.application.trade_plan_review import (
+    SCHEMA_VERSION as PLAN_REVIEW_SCHEMA_VERSION,  # 실패 폴백도 같은 계약 이름으로 낸다
+)
+from trade.application.trade_plan_review import (
+    build_plan_review,  # 체결×당시 계획 근거 exact 조인(판독 전용 — 쓰기·네트워크 0)
+)
 from trade.infra.manual_positions import ManualPosition, ManualPositionStore
 from trade.infra.surface_export import (
     attach_external_position_reviews,
@@ -693,6 +699,15 @@ def create_app(
     resolved_us_ledger_dir = Path(us_ledger_dir)
     if Path(log_dir) != Path(DATA_LEDGER_DIR) and str(us_ledger_dir) == str(DEFAULT_US_LEDGER_DIR):
         resolved_us_ledger_dir = Path(log_dir).parent / "us" / "ledger"
+    # 미장 후보 루트도 같은 격리를 받는다: 대체 root 로 띄운 앱(테스트·샌드박스)이 리포의 실제
+    # US 후보 파일을 읽으면 매매복기 판정(PLANNED/UNPLANNED)이 주입 fixture 가 아니라 실산출에
+    # 좌우된다 — 두 미장 파티션(state·ledger)과 같은 규칙으로 형제 경로에 가둔다.
+    resolved_us_candidates_dir = Path(us_candidates_dir)
+    if (
+        Path(state_dir) != Path(DATA_STATE_DIR)
+        and str(us_candidates_dir) == str(DEFAULT_US_CANDIDATES_DIR)
+    ):
+        resolved_us_candidates_dir = Path(state_dir).parent / "us" / "observe" / "candidates"
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
     # 전 종목 검색(스캔 후보 아님) — kis_sector_master.json 캐시 직독(keyless).
@@ -747,7 +762,7 @@ def create_app(
     observation = ObservationReader(state_dir, name_resolver=name_resolver)
     # 미장(US) 후보 직독(앱 워커 PRE/AFTER 자동 스캔 산출 — US 표면 export 는 U4+):
     # read-only·offline-honest.
-    us_observe = UsObserveReader(us_candidates_dir)
+    us_observe = UsObserveReader(resolved_us_candidates_dir)
     # 미장(US) shadow 실매매 성과 — US counterfactual trade_events(net_usd) + us_shadow_book(오픈·running
     # realized). 국장 ShadowPerfReader 미러(통화=USD·net 반영). read-only·us_trade 미import·offline-honest.
     us_shadow_perf = UsShadowPerfReader(
@@ -963,6 +978,24 @@ def create_app(
         lane["fx_source"] = fx_source
         lane["order_history"] = history
         lane["orders"] = (history.get("periods") or {}).get("all", {}).get("items") or []
+        # 매매복기(설계 2.21.8): 같은 체결 목록을 당시 저장된 계획 근거(후보·시나리오·브리핑)와
+        # exact identity 로 조인한다. additive — 기존 order_history/orders 키는 건드리지 않는다.
+        # 판독 전용이라 실패해도 계좌 화면 자체는 살려야 한다(원장·시세 축이 복기와 독립).
+        try:
+            lane["plan_review"] = build_plan_review(
+                lane["orders"],
+                state_dir=state_dir,
+                observe_dir=observe_dir,
+                us_candidates_dir=resolved_us_candidates_dir,
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            lane["plan_review"] = {
+                "schema_version": PLAN_REVIEW_SCHEMA_VERSION,
+                "fill_count": 0, "counts": {}, "behavior_counts": {},
+                "behavior_unsupported": {}, "rows": [],
+                "evidence_errors": (), "briefing_present_count": 0,
+                "blank_reason": f"계획 준수 복기를 만들지 못했습니다: {exc}"[:300],
+            }
         lanes["MANUAL_EXTERNAL"] = lane
         return payload
 

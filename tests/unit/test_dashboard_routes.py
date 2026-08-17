@@ -584,6 +584,110 @@ class TestTossLaneOverlay:
         assert lane["items"][0]["symbol"] == "005930"
 
 
+class TestTossPlanReviewProjection:
+    """매매복기(설계 2.21.8)는 같은 lane 에 **additive** 로 붙는다 — 기존 체결 축은 불변."""
+
+    def _client(self, dirs, snapshot_path, tmp_path):
+        state_dir, log_dir = dirs
+        # 후보·일봉 근거 루트를 격리한다 — 기본값(data/observe)이면 판정이 실산출에 좌우된다.
+        return TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            observe_dir=tmp_path / "observe",
+        ))
+
+    def _seed(self, dirs, snapshot_path, tmp_path):
+        from trade.application.toss_account_ledger import upsert_toss_orders
+        from trade.shared.paths import candidates_dir, external_broker_snapshot_path
+
+        from tests.unit.test_trade_plan_review import _raw, _write_candidate_file
+
+        write_json(snapshot_path, _surface_doc())
+        live = dict(_TOSS_LIVE_BROKER_SNAPSHOT)
+        live["observed_at"] = datetime.now(UTC).isoformat()
+        write_json(external_broker_snapshot_path(dirs[0]), live)
+        _write_candidate_file(
+            candidates_dir(tmp_path / "observe"), market="KR", scan_mode="PREMARKET",
+            trading_date="2026-08-14", symbol="005930",
+            candidate_id="scan-14:005930", scan_run_id="scan-14",
+        )
+        upsert_toss_orders(dirs[0], [
+            _raw("planned", "005930", "BUY", price="70000", at="2026-08-14T10:00:00+09:00"),
+            _raw("unplanned", "000660", "BUY", price="50000", at="2026-08-14T10:05:00+09:00"),
+            _raw("unknown", "005930", "SELL", price="71000", at="2026-08-13T10:00:00+09:00"),
+        ])
+
+    def test_lane_carries_plan_review_without_touching_existing_keys(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        self._seed(dirs, snapshot_path, tmp_path)
+        client = self._client(dirs, snapshot_path, tmp_path)
+
+        lane = client.get("/api/surface").json()["positions"]["lanes"]["MANUAL_EXTERNAL"]
+        review = lane["plan_review"]
+
+        assert review["schema_version"] == "toss_plan_review.v1"
+        assert review["counts"] == {"PLANNED": 1, "UNPLANNED": 1, "UNKNOWN": 1}
+        # 체결 기록 축과 같은 목록을 본다 — 두 소절의 건수가 갈리면 화면이 서로를 반박한다.
+        assert review["fill_count"] == len(lane["orders"]) == 3
+        assert {row["order_id"] for row in review["rows"]} == {
+            row["order_id"] for row in lane["orders"]
+        }
+        # additive: 기존 체결·성장 축은 그대로다.
+        assert lane["order_history"]["schema_version"] == "toss_order_history.v1"
+        assert lane["order_history"]["growth"]["status"] in {"READY", "EMPTY", "INSUFFICIENT"}
+        assert "pnl_windows" in lane and lane["usdkrw"] == lane["order_history"]["usdkrw"]
+
+    def test_planned_row_pins_the_exact_candidate_identity(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        self._seed(dirs, snapshot_path, tmp_path)
+        client = self._client(dirs, snapshot_path, tmp_path)
+
+        rows = client.get("/api/surface").json()[
+            "positions"]["lanes"]["MANUAL_EXTERNAL"]["plan_review"]["rows"]
+        planned = [row for row in rows if row["verdict"] == "PLANNED"]
+
+        assert len(planned) == 1
+        assert planned[0]["candidate_id"] == "scan-14:005930"
+        assert planned[0]["scan_run_id"] == "scan-14"
+        assert planned[0]["candidate_source"] == "KR_PREMARKET_2026-08-14.json"
+
+    def test_us_fill_resolves_against_the_isolated_sibling_candidate_root(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        """대체 root 앱은 리포의 실제 미장 후보가 아니라 형제 파티션을 읽는다.
+
+        격리가 없으면 fixture 가 아니라 그날 실제로 스캔된 종목이 판정을 좌우한다(SC-0 동형).
+        """
+        from trade.application.toss_account_ledger import upsert_toss_orders
+        from trade.shared.paths import external_broker_snapshot_path
+
+        from tests.unit.test_trade_plan_review import _raw, _write_candidate_file
+
+        state_dir, _ = dirs
+        write_json(snapshot_path, _surface_doc())
+        live = dict(_TOSS_LIVE_BROKER_SNAPSHOT)
+        live["observed_at"] = datetime.now(UTC).isoformat()
+        write_json(external_broker_snapshot_path(state_dir), live)
+        _write_candidate_file(
+            Path(state_dir).parent / "us" / "observe" / "candidates",
+            market="US", scan_mode="CLOSE", trading_date="2026-08-14", symbol="ATOM",
+            candidate_id="isolated-us:ATOM", scan_run_id="isolated-us",
+        )
+        upsert_toss_orders(state_dir, [_raw(
+            "us1", "ATOM", "BUY", price="5.59", currency="USD",
+            at="2026-08-14T22:50:00+09:00",
+        )])
+
+        rows = self._client(dirs, snapshot_path, tmp_path).get("/api/surface").json()[
+            "positions"]["lanes"]["MANUAL_EXTERNAL"]["plan_review"]["rows"]
+
+        assert len(rows) == 1 and rows[0]["market"] == "US"
+        assert rows[0]["session_date"] == "2026-08-14"
+        assert rows[0]["verdict"] == "PLANNED"
+        assert rows[0]["candidate_id"] == "isolated-us:ATOM"
+
+
 # --- read-only guarantee -----------------------------------------------------
 class TestReadOnly:
     @pytest.mark.parametrize("path", ["/api/surface", "/api/alerts", "/api/shadow_perf", "/", "/atlas"])
@@ -6262,3 +6366,148 @@ class TestDeskMarksNonTradingBriefSessions:
         # ⑥ XSS: 스냅샷 문자열은 esc() 를 지나 텍스트로만 남는다.
         assert "<script>alert(1)</script>" not in out["hostile"]
         assert "&lt;script&gt;alert(1)&lt;/script&gt; 휴장일(발행 이력)" in out["hostile"]
+
+
+class TestDeskPlanReviewSection:
+    """계획 준수 복기 소절(설계 2.21.8) — 화면 계약과 실제 렌더."""
+
+    def test_section_is_wired_into_both_account_render_paths(self):
+        html = _desk_html()
+        account = _js_function_body(html, "renderAccount")
+
+        # 보유 0건 분기와 보유 표 분기 **둘 다** — 한쪽만 배선하면 빈 계좌에서 소절이 사라진다.
+        assert account.count("renderTossPlanReview(lane)") == 2
+        # 체결 기록 축 아래에 붙는다(설계: 그 축 아래 소절).
+        assert account.index("renderTossOrderHistory(lane)") < account.index(
+            "renderTossPlanReview(lane)"
+        )
+
+    def test_closed_korean_dictionary_separates_unplanned_from_unknown(self):
+        html = _desk_html()
+
+        assert "var _PLAN_VERDICT_KO={PLANNED:'계획 내', UNPLANNED:'계획 근거 미확인'" in html
+        # 설계가 지정한 문구를 그대로 쓴다.
+        assert "계획 근거 미확인" in html
+        # 두 판정이 같은 문구를 쓰면 "모름"이 "미계획"으로 읽힌다.
+        assert "UNKNOWN:'그날 계획 산출 없음'" in html
+        section = _js_function_body(html, "renderTossPlanReview")
+        # 게이지 없음(수치+텍스트만) · 포맷터 SSOT 사용 · toFixed 직접 호출 없음.
+        assert "gauge" not in section and "toFixed" not in section
+        assert "fmtNum(" in section and "fmtFracPct(" in section
+        # 임계는 화면이 다시 적지 않고 생산자 값을 쓴다(이원화 차단).
+        assert "pr.thresholds" in section and "3%" not in section
+
+    def test_section_renders_the_real_producer_payload_in_node_vm(self, tmp_path):
+        """생산자 산출을 그대로 렌더한다 — 3분류 표기 · 근거 각인 · 빈 데이터 무렌더 · XSS."""
+        import shutil
+
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node 부재 — 복기 소절 런타임 검증 미실행(거짓 통과 방지 skip)")
+
+        from datetime import date
+
+        from trade.application.toss_account_ledger import (
+            build_order_history_view,
+            parse_toss_order,
+        )
+        from trade.application.trade_plan_review import build_plan_review
+        from trade.shared.paths import candidates_dir
+
+        from tests.unit.test_trade_plan_review import (
+            _daily,
+            _raw,
+            _write_candidate_file,
+        )
+
+        observe = tmp_path / "observe"
+        _write_candidate_file(
+            candidates_dir(observe), market="KR", scan_mode="PREMARKET",
+            trading_date="2026-08-14", symbol="005930",
+            candidate_id="scan-14:005930", scan_run_id="scan-14",
+        )
+        _daily(observe, market="KR", symbol="005930", bars=(("2026-08-14", 70000.0, 73000.0),))
+        raws = [
+            _raw("planned", "005930", "BUY", price="72500", at="2026-08-14T10:00:00+09:00"),
+            _raw("unplanned", "000660", "BUY", price="50000", at="2026-08-14T10:05:00+09:00"),
+            _raw("unknown", "005930", "SELL", price="71000", at="2026-08-13T10:00:00+09:00"),
+        ]
+        view = build_order_history_view(
+            [parse_toss_order(row) for row in raws], as_of=date(2026, 8, 20),
+        )
+        review = build_plan_review(
+            view["periods"]["all"]["items"],
+            state_dir=tmp_path / "state", observe_dir=observe,
+            us_candidates_dir=None, as_of=date(2026, 8, 20),
+        )
+        assert review["counts"] == {"PLANNED": 1, "UNPLANNED": 1, "UNKNOWN": 1}
+        assert review["behavior_counts"]["CHASE_BUY"] == 1
+
+        hostile = json.loads(json.dumps(review))
+        hostile["rows"][0]["verdict"] = "<script>alert(1)</script>"
+        hostile["rows"][0]["candidate_id"] = "<img src=x onerror=alert(2)>"
+
+        html = _desk_html()
+        pieces = [
+            "var _TOSS_PLAN_OPEN=true;",
+            "function nm(code){ return code; }",
+            _desk_src_between("// 계획 준수 복기 폐쇄형 사전", "var _TOSS_HISTORY_OPEN"),
+            _js_function_src(html, "esc"),
+            _js_function_src(html, "fmtDec"),
+            _js_function_src(html, "fmtPct"),
+            _js_function_src(html, "fmtFracPct"),
+            _js_function_src(html, "fmtNum"),
+            _js_function_src(html, "planKo"),
+            _js_function_src(html, "planBehaviorTag"),
+            _js_function_src(html, "planEvidenceCell"),
+            _js_function_src(html, "renderTossPlanReview"),
+        ]
+        case = (
+            "var out={};\n"
+            "out.full=renderTossPlanReview({plan_review:REVIEW});\n"
+            "out.hostile=renderTossPlanReview({plan_review:HOSTILE});\n"
+            "out.noKey=renderTossPlanReview({});\n"
+            "out.empty=renderTossPlanReview({plan_review:EMPTY});\n"
+            "JSON.stringify(out);\n"
+        )
+        src = tmp_path / "desk_plan_review_case.js"
+        src.write_text(
+            "\n".join(pieces) + "\n"
+            + "var REVIEW=" + json.dumps(review, ensure_ascii=False) + ";\n"
+            + "var HOSTILE=" + json.dumps(hostile, ensure_ascii=False) + ";\n"
+            + "var EMPTY=" + json.dumps(
+                dict(review, rows=[], fill_count=0, blank_reason=None), ensure_ascii=False,
+            ) + ";\n"
+            + case,
+            encoding="utf-8",
+        )
+        driver = tmp_path / "run_plan_review_vm.js"
+        driver.write_text(
+            "const vm=require('vm'), fs=require('fs');\n"
+            "const res=vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'), "
+            "vm.createContext({}), {filename:'desk_plan_review.js'});\n"
+            "process.stdout.write(String(res));\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, str(driver), str(src)], capture_output=True, text=True, encoding="utf-8",
+        )
+        assert proc.returncode == 0, f"복기 소절 렌더 실행 실패:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        full = out["full"]
+        # ① 세 판정 문구가 모두 화면에 있고 서로 다르다.
+        assert "계획 내" in full and "계획 근거 미확인" in full and "그날 계획 산출 없음" in full
+        # ② PLANNED 행은 그 파일에서 읽은 실제 id 를 각인해 보여준다.
+        assert "scan-14:005930" in full and "scan-14" in full
+        # ③ 행동 증거는 판정 + 근거 수치를 title 로 동봉한다(성격 서술 없음).
+        assert "추격매수 후보 · 해당" in full and "시가 70,000" in full
+        # 집계 칸은 항상 있지만, stop 없는 건에는 행 태그를 붙이지 않는다.
+        assert "손절선 이탈 후 보유</div>" in full
+        assert "손절선 이탈 후 보유 · " not in full
+        # ④ 데이터가 없으면 소절 자체를 그리지 않는다.
+        assert out["noKey"] == "" and out["empty"] == ""
+        # ⑤ XSS: 스냅샷 문자열은 esc() 를 지나 텍스트로만 남는다.
+        assert "<script>alert(1)</script>" not in out["hostile"]
+        assert "<img src=x onerror=alert(2)>" not in out["hostile"]
+        assert "알 수 없는 상태" in out["hostile"]  # 미등록 판정값은 한글을 지어내지 않는다
