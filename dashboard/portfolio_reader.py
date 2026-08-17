@@ -43,7 +43,9 @@
     표면 스냅샷과 원장의 기준시각이 달라 생기는 **보유가치 괴리**(``value_divergence_pct``)는 어느
     단을 쓰든 함께 싣는다(조용한 불일치 금지).
   · 현재가 마크가 없는 보유는 취득가로 평가하고 ``price_basis="COST"`` 로 각인한다 — producer 의
-    ``last_seen→entry`` 폴백과 **같은 값**이며, 마크가 있는 척하지 않는다.
+    ``last_seen→entry`` 폴백과 **같은 값**이며, 마크가 있는 척하지 않는다. 그 사다리·라벨의 단일
+    구현은 계약 모듈(:func:`trade.shared.contracts.portfolio_ledger.position_row_market_value`)이고
+    LLM 사실시트도 같은 함수를 부른다(DK-5 ⓑ — 화면과 LLM 이 같은 보유를 다른 크기로 보지 않는다).
   · 현금성 = ``equity - 보유평가액`` = 명목자본 + 실현 - 취득원가. 섀도우에는 브로커 예수금이 없으므로
     이것은 **미투입 명목자본**이지 계좌 잔고가 아니다(라벨로 관통 표기).
   · 목표 미설정(``MISSING``)은 정상 초기 상태이므로 드리프트 표를 숨기지 않고 "편입 대기"로 말한다.
@@ -128,7 +130,9 @@ from trade.shared.contracts.portfolio_ledger import (
     compute_drift,
     load_ledger_events,
     load_target_set,
+    position_row_market_value,
     reconcile_targets_with_journal,
+    sector_by_symbol,
 )
 from trade.shared.market_session import KST
 from trade.shared.paths import (
@@ -309,32 +313,15 @@ def _pct(numerator: float | None, denominator: float | None) -> float | None:
     return round(numerator / denominator * 100.0, 4)
 
 
-def _row_market_value(row: dict[str, Any]) -> tuple[float | None, float | None, int | None, str]:
-    """보유 1행 → (평가금액, 단가, 수량, 단가 basis). 판독 불가면 (None, None, qty, "UNKNOWN").
-
-    단가는 ``current_price``(마크) 우선, 없으면 ``actual_avg_entry``→``entry_price``(취득가) 폴백 —
-    equity_curve producer 의 ``last_seen→entry`` 규약과 같은 사다리다(둘이 다르면 화면 합계와 원장
-    보유가치가 구조적으로 어긋난다).
-    """
-    qty_raw = row.get("qty_open")
-    qty = qty_raw if isinstance(qty_raw, int) and not isinstance(qty_raw, bool) else None
-    mark = _finite(row.get("current_price"))
-    if mark is not None and mark > 0.0:
-        price, basis = mark, "MARK"
-    else:
-        cost = _finite(row.get("actual_avg_entry"))
-        if cost is None or cost <= 0.0:
-            cost = _finite(row.get("entry_price"))
-        price, basis = (cost, "COST") if (cost is not None and cost > 0.0) else (None, "UNKNOWN")
-    if price is None or qty is None or qty <= 0:
-        return None, price, qty, basis
-    return round(price * qty, 2), price, qty, basis
-
-
 def _snapshot_positions(
     snapshot: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """표면 스냅샷 ``positions.rows`` → (표시행 목록, 종목별 메타 색인).
+
+    행 1건의 평가는 계약 모듈의 단일 구현
+    (:func:`~trade.shared.contracts.portfolio_ledger.position_row_market_value`)이 한다 — 단가 사다리
+    (마크→취득가)와 basis 라벨이 화면과 LLM 사실시트에서 갈라지면 같은 보유가 두 크기로 보인다
+    (DK-5 ⓑ 2026-08-17 승격 · 구 로컬 ``_row_market_value``).
 
     표시행은 **거래 단위**(같은 종목이 sleeve 별로 여러 행일 수 있다)이고, 메타 색인은 **종목 단위**다 —
     원장·book 의 종목별 분해와 조인하려면 후자가 필요하다(포트폴리오 비중은 종목 단위, KP-2b 규약).
@@ -349,7 +336,7 @@ def _snapshot_positions(
     for raw in raw_rows:
         if not isinstance(raw, dict):
             continue
-        value, price, qty, basis = _row_market_value(raw)
+        value, price, qty, basis = position_row_market_value(raw)
         rows.append({
             "symbol": raw.get("symbol"),
             "name": raw.get("name") or raw.get("symbol"),
@@ -2276,46 +2263,6 @@ def _seed_advice(
     }
 
 
-def _sector_by_symbol(snapshot: dict[str, Any]) -> dict[str, str]:
-    """종목 → 섹터 색인. 소스는 표면 스냅샷 하나이고 **추정하지 않는다**(없으면 그냥 없다).
-
-    두 자리에서 읽는다(둘 다 같은 상류 = 분석 identity — ``surface_export`` 는 수동 lane 행에
-    identity.sector 를 그대로 복사한다): ①보유 행 자체의 ``sector`` ②``company_analysis`` 항목의
-    ``quick.identity.sector``. 쌍둥이 구현이 LLM 사실시트
-    (:func:`trade.application.desk_trader_advisor._sector_by_symbol`)에 있고 두 산출이 같아야 한다 —
-    ``tests/unit/test_dashboard_routes.py`` 가 같은 스냅샷으로 두 결과를 대조해 잠근다(계층이 달라
-    한쪽을 import 할 수 없으므로 테스트가 이원화 가드다).
-    """
-    index: dict[str, str] = {}
-
-    def _put(symbol: Any, sector: Any) -> None:
-        if not isinstance(symbol, str) or not symbol.strip():
-            return
-        if not isinstance(sector, str) or not sector.strip():
-            return
-        index.setdefault(symbol.strip(), sector.strip()[:40])
-
-    def _items(section: Any, key: str) -> list[dict[str, Any]]:
-        if not isinstance(section, dict) or not isinstance(section.get(key), list):
-            return []
-        return [row for row in section[key] if isinstance(row, dict)]
-
-    section = snapshot.get("positions")
-    section = section if isinstance(section, dict) else {}
-    for row in _items(section, "rows"):
-        _put(row.get("symbol"), row.get("sector"))
-    lanes = section.get("lanes")
-    if isinstance(lanes, dict):
-        for lane in lanes.values():
-            for row in _items(lane, "items"):
-                _put(row.get("symbol"), row.get("sector"))
-    for item in _items(snapshot.get("company_analysis"), "items"):
-        quick = item.get("quick") if isinstance(item.get("quick"), dict) else {}
-        identity = quick.get("identity") if isinstance(quick.get("identity"), dict) else {}
-        _put(item.get("symbol"), identity.get("sector"))
-    return index
-
-
 def _composition_advice(
     concentration: dict[str, Any],
     targets: dict[str, Any],
@@ -2332,8 +2279,10 @@ def _composition_advice(
     분산·공분산 오차보다 한 자릿수 크게 지배해 표본외에서 1/N 을 못 이긴다(DeMiguel·Garlappi·Uppal
     2009 — 등가중이 기본값인 이유). 그래서 여기 산출은 ①계약 캡 관측 ②등가중 편차 두 축뿐이다.
 
-    임계 SSOT = 계약 상수(:mod:`trade.shared.contracts.portfolio_ledger`). 단, **섹터 20~25% 는
-    계약도 문헌도 아니고 업계 관례**라 위반 판정을 만들지 않고 참고선으로만 그린다.
+    임계 SSOT = 계약 상수(:mod:`trade.shared.contracts.portfolio_ledger`)이고, 종목→섹터 조인도 같은
+    계약 모듈의 :func:`~trade.shared.contracts.portfolio_ledger.sector_by_symbol` 단일 구현이다(DK-5 ⓐ
+    2026-08-17 — 구 대시보드/LLM 두 벌 구현 승격). 단, **섹터 20~25% 는 계약도 문헌도 아니고 업계
+    관례**라 위반 판정을 만들지 않고 참고선으로만 그린다.
 
     분모는 :meth:`PortfolioReader._concentration` 이 이미 해소한 **자본 기준 비중**(``weight_pct``)이다
     — 같은 화면의 두 카드가 다른 분모를 쓰지 않는다(집중도 카드가 SSOT · 재계산 0).
@@ -2406,7 +2355,7 @@ def _composition_advice(
             "concentrated_over_cap": concentrated_sum > concentrated_cap_pct,
         })
 
-    sector_index = _sector_by_symbol(snapshot)
+    sector_index = sector_by_symbol(snapshot)
     by_sector: dict[str, list[float]] = {}
     unknown_symbols: list[str] = []
     unknown_weight = 0.0

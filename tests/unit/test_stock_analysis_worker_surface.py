@@ -325,6 +325,262 @@ def test_worker_starts_one_daemon_filing_digest_thread(monkeypatch) -> None:
     assert created[0].kwargs["name"] == "desk-filing-digest"
 
 
+def _scenario_evaluation_fixture(tmp_path):
+    """관측 루트에 분석 1건(price_bars LIVE)을 심고 (state, observe, ledger) 를 돌려준다.
+
+    데스크 평가 요청은 **저장 분석 정본**을 근거로만 만들어진다(D-047). 여기서는 그 정본만 심고,
+    후보 근거는 일부러 두지 않는다 — 근거 없는 요청이 좌표를 합성하지 않고 durable ``REJECTED``
+    로 끝나는 것이 이 슬롯의 계약이기 때문이다.
+    """
+    from dataclasses import replace
+
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+
+    from tests.unit.test_company_analysis import _analysis
+
+    base = _analysis()
+    analysis = replace(
+        base,
+        evidence=replace(
+            base.evidence,
+            sections=tuple(
+                replace(section, section="price_bars")
+                if section.section == "price_supply"
+                else section
+                for section in base.evidence.sections
+            ),
+        ),
+    )
+    observe = tmp_path / "observe"
+    CompanyAnalysisStore(observe).save(analysis)
+    return (tmp_path / "state", observe, tmp_path / "ledger"), analysis
+
+
+def _submit_desk_evaluation(state_dir, analysis, *, request_id: str):
+    from trade.application.evaluate_scenarios_jobs import submit_scenario_evaluation
+
+    assert analysis.market_snapshot is not None
+    return submit_scenario_evaluation(
+        state_dir,
+        symbol=analysis.identity.symbol,
+        actor="desk",
+        market=analysis.identity.market,
+        analysis_id=analysis.analysis_id,
+        analysis_revision=analysis.revision,
+        evidence_set_id=analysis.evidence.evidence_set_id,
+        bar_revision=analysis.market_snapshot.bar_revision,
+        requested_at="2026-08-17T01:00:00+00:00",
+        request_id=request_id,
+    )
+
+
+def test_scenario_evaluation_slot_drains_desk_requests_to_a_terminal_receipt(
+    monkeypatch, tmp_path,
+) -> None:
+    """PENDING 요청 → 워커 슬롯 1회 → durable 판정. 근거 없으면 좌표 대신 REJECTED 를 남긴다."""
+    from trade.application.evaluate_scenarios_jobs import (
+        ScenarioEvaluationJobStatus,
+        ScenarioEvaluationJobStore,
+    )
+
+    worker = _worker_module()
+    dirs, analysis = _scenario_evaluation_fixture(tmp_path)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    _submit_desk_evaluation(dirs[0], analysis, request_id="evaluate-desk-drain")
+
+    assert worker._drain_scenario_evaluations_once() == 1
+
+    stored = ScenarioEvaluationJobStore(dirs[0]).load("evaluate-desk-drain")
+    assert stored is not None
+    assert stored.status is ScenarioEvaluationJobStatus.REJECTED
+    assert stored.match_set is None  # 근거 없이 좌표를 만들지 않는다
+    assert stored.missing_capabilities == (
+        "candidate_evidence", "allowed_playbooks", "key_levels",
+    )
+    assert stored.completed_at is not None
+    # 같은 슬롯을 다시 돌려도 terminal job 은 다시 처리되지 않는다(PENDING 만 드레인).
+    assert worker._drain_scenario_evaluations_once() == 0
+
+
+def test_scenario_evaluation_slot_runs_the_matcher_for_pinned_candidate_evidence(
+    monkeypatch, tmp_path,
+) -> None:
+    """후보 근거가 exact 하게 pin 되면 같은 matcher 가 돌아 SUCCEEDED 좌표가 영속된다."""
+    from trade.application.evaluate_scenarios_jobs import (
+        ScenarioEvaluationJobStatus,
+        ScenarioEvaluationJobStore,
+        submit_scenario_evaluation,
+    )
+    from trade.shared.paths import candidates_dir
+
+    from tests.unit.test_scenario_matcher import _candidate
+
+    worker = _worker_module()
+    dirs, analysis = _scenario_evaluation_fixture(tmp_path)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    candidate = _candidate(
+        key_levels=KeyLevels(
+            support=90.0, support_zone_lo=88.0, support_zone_hi=92.0, support_zone_count=2,
+            resistance=110.0, prior_high=120.0, prior_low=80.0,
+        ),
+        playbooks=("SWING_BREAKOUT",),
+    )
+    evidence = candidate.candidate_evidence
+    assert evidence is not None and analysis.market_snapshot is not None
+    write_json(candidates_dir(dirs[1]) / "KR_PREMARKET_2026-07-30.json", CandidateFile(
+        schema_version=SCHEMA_VERSION,
+        trading_date="2026-07-30",
+        market="KR",
+        scan_mode="PREMARKET",
+        created_at_utc="2026-07-30T00:00:00+00:00",
+        expires_at="2126-07-31T00:00:00+00:00",
+        data_quality=DataQuality(status="OK", provider="fixture"),
+        candidates=(candidate,),
+    ).to_dict())
+    submit_scenario_evaluation(
+        dirs[0],
+        symbol=analysis.identity.symbol,
+        actor="desk",
+        market=analysis.identity.market,
+        analysis_id=analysis.analysis_id,
+        analysis_revision=analysis.revision,
+        evidence_set_id=analysis.evidence.evidence_set_id,
+        bar_revision=analysis.market_snapshot.bar_revision,
+        candidate_id=evidence.candidate_id,
+        scan_run_id=evidence.scan_run_id,
+        requested_at="2026-08-17T01:00:00+00:00",
+        request_id="evaluate-desk-candidate",
+    )
+
+    assert worker._drain_scenario_evaluations_once() == 1
+
+    stored = ScenarioEvaluationJobStore(dirs[0]).load("evaluate-desk-candidate")
+    assert stored is not None
+    assert stored.status is ScenarioEvaluationJobStatus.SUCCEEDED
+    assert stored.match_set is not None
+    assert stored.match_set.candidate_id == evidence.candidate_id
+
+
+def test_scenario_evaluation_slot_caps_work_per_cycle(monkeypatch, tmp_path) -> None:
+    from trade.application.evaluate_scenarios_jobs import ScenarioEvaluationJobStore
+
+    worker = _worker_module()
+    dirs, analysis = _scenario_evaluation_fixture(tmp_path)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    for index in range(3):
+        _submit_desk_evaluation(dirs[0], analysis, request_id=f"evaluate-desk-cap{index}")
+
+    assert worker._drain_scenario_evaluations_once(limit=2) == 2
+    # 남은 요청은 사라지지 않고 다음 주기가 이어서 처리한다.
+    assert len(ScenarioEvaluationJobStore(dirs[0]).pending()) == 1
+    assert worker._drain_scenario_evaluations_once(limit=2) == 1
+
+
+def test_scenario_evaluation_slot_keeps_draining_after_one_job_fails(
+    monkeypatch, tmp_path,
+) -> None:
+    """한 job 의 실패가 큐와 워커를 죽이지 않는다(fail-soft)."""
+    worker = _worker_module()
+    dirs, analysis = _scenario_evaluation_fixture(tmp_path)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    _submit_desk_evaluation(dirs[0], analysis, request_id="evaluate-desk-a-broken")
+    _submit_desk_evaluation(dirs[0], analysis, request_id="evaluate-desk-b-healthy")
+    real_run = worker.run_scenario_evaluation_job
+
+    def flaky(state_dir, observe_dir, *, request_id, completed_at):
+        if request_id == "evaluate-desk-a-broken":
+            raise OSError("job store unavailable")
+        return real_run(
+            state_dir, observe_dir, request_id=request_id, completed_at=completed_at,
+        )
+
+    monkeypatch.setattr(worker, "run_scenario_evaluation_job", flaky)
+
+    assert worker._drain_scenario_evaluations_once() == 1
+
+
+def test_scenario_evaluation_slot_makes_no_network_or_order_calls(monkeypatch, tmp_path) -> None:
+    """슬롯 계약 = 무네트워크. 판정 경로가 KIS/DART/표면 export 를 부르면 실패한다."""
+    worker = _worker_module()
+    dirs, analysis = _scenario_evaluation_fixture(tmp_path)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    monkeypatch.setattr(
+        worker, "_refresh_snapshot",
+        lambda: pytest.fail("평가 슬롯은 표면 export 를 직접 돌리지 않는다(60초 주기 소관)"),
+    )
+    monkeypatch.setattr(
+        worker, "build_quote_client",
+        lambda *_a, **_k: pytest.fail("평가 슬롯은 KIS 시세 클라이언트를 만들지 않는다"),
+    )
+    monkeypatch.setattr(
+        worker, "run_without_console",
+        lambda *_a, **_k: pytest.fail("평가 슬롯은 외부 프로세스를 띄우지 않는다"),
+    )
+    _submit_desk_evaluation(dirs[0], analysis, request_id="evaluate-desk-nonetwork")
+
+    assert worker._drain_scenario_evaluations_once() == 1
+
+
+def test_worker_starts_one_daemon_scenario_evaluation_thread(monkeypatch) -> None:
+    worker = _worker_module()
+    created = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            created.append(self)
+
+        def is_alive(self):
+            return self.started
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(worker.threading, "Thread", FakeThread)
+
+    first = worker._start_scenario_evaluations()
+    second = worker._start_scenario_evaluations()
+
+    assert first is second
+    assert len(created) == 1
+    assert created[0].kwargs["daemon"] is True
+    assert created[0].kwargs["name"] == "desk-scenario-evaluations"
+
+
+def test_desk_evaluation_request_lands_in_the_queue_the_worker_drains(monkeypatch, tmp_path) -> None:
+    """폐회로: 데스크 POST 가 쓴 요청을 **같은 루트**에서 워커가 집어 판정한다(CR-9 경로 분기 잠금)."""
+    from fastapi.testclient import TestClient
+
+    from dashboard.app import create_app
+
+    worker = _worker_module()
+    dirs, analysis = _scenario_evaluation_fixture(tmp_path)
+    state_dir, observe_dir, ledger_dir = dirs
+    state_dir.mkdir(parents=True, exist_ok=True)
+    ledger_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
+    client = TestClient(create_app(
+        state_dir, ledger_dir,
+        surface_snapshot_path=observe_dir / "surface_snapshot.json",
+        observe_dir=observe_dir, inbox_dir=tmp_path / "inbox",
+        knowledge_root=tmp_path / "knowledge",
+    ))
+
+    submitted = client.post(
+        "/api/stock/evaluate_scenarios", json={"symbol": analysis.identity.symbol},
+    ).json()
+    assert submitted["status"] == "PENDING"
+
+    assert worker._drain_scenario_evaluations_once() == 1
+
+    from trade.application.evaluate_scenarios_jobs import ScenarioEvaluationJobStore
+
+    stored = ScenarioEvaluationJobStore(state_dir).load(submitted["request_id"])
+    assert stored is not None and stored.status.value == "REJECTED"
+    assert stored.actor == "desk"
+
+
 def test_sector_flow_refresh_runs_once_for_latest_completed_session(monkeypatch, tmp_path) -> None:
     worker = _worker_module()
     env_file = tmp_path / "trade.env"
@@ -484,6 +740,102 @@ def test_kr_research_scan_slots_skip_weekends_and_match_weekday_phases() -> None
     )
     assert worker._kr_research_scan_slot(datetime(2026, 8, 10, 6, 40, tzinfo=UTC)) == (
         "CLOSE", "close_review", "2026-08-10",
+    )
+
+
+class _FakeKrCalendar:
+    """주입용 거래일 캘린더 — 날짜별 ``is_open_day`` 판정을 고정한다(실 XKRX 의존 제거)."""
+
+    def __init__(self, verdicts: dict[str, bool | None], *, raises: bool = False) -> None:
+        self._verdicts = verdicts
+        self._raises = raises
+        self.asked: list[str] = []
+
+    def is_open_day(self, yyyymmdd: str) -> bool | None:
+        self.asked.append(yyyymmdd)
+        if self._raises:
+            raise RuntimeError("date out of calendar bounds")
+        return self._verdicts.get(yyyymmdd)
+
+
+# KST 2026-08-17(월) 12:00 = 광복절 대체공휴일 장중 시각 / 2026-08-18(화) 12:00 = 개장 평일.
+_KR_HOLIDAY_NOON = datetime(2026, 8, 17, 3, 0, tzinfo=UTC)
+_KR_OPEN_NOON = datetime(2026, 8, 18, 3, 0, tzinfo=UTC)
+
+
+def test_kr_research_scan_slot_closes_every_slot_on_a_confirmed_exchange_holiday(monkeypatch) -> None:
+    """2026-08-17 실사고 회귀: 휴장 평일에는 세 슬롯 모두 열리지 않는다.
+
+    슬롯이 열리면 scan_runner 가 F13-f 로 INTRADAY_HOT→CLOSE_REVIEW 강등해 ``KR_CLOSE_*.json`` 을
+    내는데, 호출부(:func:`_refresh_kr_research_scan_once`)는 ``KR_INTRADAY_*.json`` 을 기다리므로
+    산출을 영원히 못 찾고 매 주기 재스폰한다(휴장일 내내 스캔 무한 반복). 슬롯을 먼저 닫아
+    그 불일치 자체를 만들지 않는다.
+    """
+    worker = _worker_module()
+    calendar = _FakeKrCalendar({"20260817": False, "20260818": True})
+    monkeypatch.setattr(worker, "_kr_holiday_calendar_or_none", lambda: calendar)
+
+    assert worker._kr_research_scan_slot(datetime(2026, 8, 16, 22, 0, tzinfo=UTC)) is None  # 07:00 PRE
+    assert worker._kr_research_scan_slot(_KR_HOLIDAY_NOON) is None                          # 12:00 INTRA
+    assert worker._kr_research_scan_slot(datetime(2026, 8, 17, 8, 0, tzinfo=UTC)) is None    # 17:00 CLOSE
+    # 개장 평일은 기존 동작 그대로(게이트가 과차단이 아님).
+    assert worker._kr_research_scan_slot(_KR_OPEN_NOON) == (
+        "INTRADAY", "intraday_hot", "2026-08-18",
+    )
+    assert calendar.asked == ["20260817", "20260817", "20260817", "20260818"]
+
+
+def test_kr_research_scan_slot_keeps_the_weekday_fallback_when_the_holiday_is_unknown(
+    monkeypatch,
+) -> None:
+    """``is False``(확정 휴장)만 차단한다 — 모름·미가용·조회예외는 기존 요일 폴백을 유지한다.
+
+    미장 슬롯의 ``is not True`` 보다 관대한 것이 의도다: XKRX 패키지가 없는 환경에서 KR 자동
+    스캔 전체가 조용히 죽으면 안 된다(F13-f 강등·``is_kr_continuous_session`` 과 같은 관례).
+    """
+    worker = _worker_module()
+    expected = ("INTRADAY", "intraday_hot", "2026-08-17")
+
+    monkeypatch.setattr(
+        worker, "_kr_holiday_calendar_or_none", lambda: _FakeKrCalendar({"20260817": None}),
+    )
+    assert worker._kr_research_scan_slot(_KR_HOLIDAY_NOON) == expected
+
+    monkeypatch.setattr(worker, "_kr_holiday_calendar_or_none", lambda: None)  # 캘린더 미가용
+    assert worker._kr_research_scan_slot(_KR_HOLIDAY_NOON) == expected
+
+    monkeypatch.setattr(  # 범위 밖 조회 예외(XKRX 세션 범위 = 구성 시점 ±1년) = 모름과 동급
+        worker, "_kr_holiday_calendar_or_none", lambda: _FakeKrCalendar({}, raises=True),
+    )
+    assert worker._kr_research_scan_slot(_KR_HOLIDAY_NOON) == expected
+
+
+def test_kr_holiday_calendar_is_constructed_once_per_process_even_when_unavailable(
+    monkeypatch,
+) -> None:
+    """XKRX 구성은 첫 호출에 수 초 걸린다 — 5분 주기 슬롯 판정이 매번 재구성하면 안 된다."""
+    worker = _worker_module()
+    builds = {"n": 0}
+
+    def _build():
+        builds["n"] += 1
+        return None
+
+    monkeypatch.setattr(worker, "xkrx_calendar_or_none", _build)
+
+    assert worker._kr_holiday_calendar_or_none() is None
+    assert worker._kr_holiday_calendar_or_none() is None
+    assert builds["n"] == 1
+
+
+def test_kr_research_scan_slot_reads_the_real_exchange_calendar_on_the_2026_08_17_holiday() -> None:
+    """회귀 앵커: 주입 없이 **실 XKRX** 로도 광복절 대체공휴일이 닫히고 다음 거래일은 열린다."""
+    worker = _worker_module()
+
+    assert worker._kr_holiday_calendar_or_none() is not None  # 의존성 부재면 배선 회귀
+    assert worker._kr_research_scan_slot(_KR_HOLIDAY_NOON) is None
+    assert worker._kr_research_scan_slot(_KR_OPEN_NOON) == (
+        "INTRADAY", "intraday_hot", "2026-08-18",
     )
 
 

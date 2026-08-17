@@ -17,6 +17,27 @@
 않는다 · 현금 도착 적립을 돌리지 않는다. 여기 있는 것은 계약 타입·영속·순수 계산 함수뿐이고
 주문 경로를 import 하지 않는다(``trade/shared`` 기저 규약 — 상위 레이어 비의존).
 
+## 표면 스냅샷 판독기들이 왜 여기 사는가 (DK-5 ⓐⓑ · 2026-08-17)
+
+파일 맨 아래 두 함수는 이 원장 파일이 아니라 **표면 스냅샷**을 읽는다:
+
+  · :func:`sector_by_symbol`          종목 → 섹터 색인(집중도의 **분류 축**)
+  · :func:`position_row_market_value` 보유 1행 → 평가금액·단가·수량·단가 basis(집중도의 **분자**)
+
+그런데도 여기 사는 이유는 둘의 소비 목적이 같은 **섹터 노출·집중도 축**이고, 그 축의 임계 상수
+(:data:`SINGLE_NAME_ENTRY_CAP_FRAC`·:data:`CONCENTRATED_NAME_FRAC`·
+:data:`CONCENTRATED_TOTAL_CAP_FRAC`)가 이 모듈에 있기 때문이다 — 임계와 판독이 한 계약에 모여야
+"같은 보유가 화면과 LLM 에서 다르게 판정"되지 않는다. 특히 단가 사다리는 한 단만 갈라져도 같은
+보유가 두 표면에서 **다른 크기**가 되어 비중·HHI·캡 관측이 통째로 어긋난다. 같은 관례가 이미
+:func:`trade.shared.contracts.core_book.read_live_marks` 에 있다(자기 원장이 아닌 ``marks.json`` 을
+읽되 집행·회계·표시가 같은 값을 보게 하려고 계약 안에 둔다).
+
+소비자는 :mod:`dashboard.portfolio_reader`(화면)와 :mod:`trade.application.desk_trader_advisor`
+(LLM 사실시트) 둘이고, 2026-08-16 까지 두 판독기 모두 각 계층에 **두 벌씩** 있었다(테스트 대조가
+이원화 가드였다). ⚠️ ``equity_curve`` producer 는 같은 단가 사다리를 걷지만 여기로 합치지 않는다 —
+입력이 표면 행이 아니라 **원장 객체**(position dict + record ``last_seen_price``)라 필드 이름부터
+다르다. 규약 동일성은 양쪽 docstring 의 상호참조로 각인한다.
+
 ## 원장 구조 (저널 = SSOT · 스냅샷 = 파생)
 
   · ``portfolio_events.jsonl`` = append-only 사건 저널. 편입·제거·재목표·리밸런스가 일어난 **사실**
@@ -1768,6 +1789,124 @@ def reconcile_targets_with_journal(
     )
 
 
+# ── 표면 스냅샷 판독: 종목 → 섹터 색인 (DK-5 ⓐ SSOT) ──────────────────────────────────
+# 섹터 라벨 상한. 화면 카드 행과 LLM 사실시트 행이 같은 길이로 잘려야 한다(한쪽만 길면 같은 섹터가
+# 두 표면에서 다른 문자열이 되어 눈으로도 기계로도 대조가 깨진다).
+SECTOR_LABEL_MAX_LEN = 40
+
+
+def _snapshot_rows(section: Any, key: str) -> list[Mapping[str, Any]]:
+    """스냅샷 하위 절의 행 리스트. 절·값·행이 계약 모양이 아니면 빈 리스트(추측해 채우지 않는다)."""
+    if not isinstance(section, Mapping):
+        return []
+    value = section.get(key)
+    if not isinstance(value, list):
+        return []
+    return [row for row in value if isinstance(row, Mapping)]
+
+
+def sector_by_symbol(snapshot: Mapping[str, Any]) -> dict[str, str]:
+    """표면 스냅샷 → ``{종목: 섹터}`` 색인. 소스는 스냅샷 하나이고 **추정하지 않는다**(없으면 없다).
+
+    세 자리에서 읽는다(셋 다 같은 상류 = 분석 identity — ``surface_export`` 는 수동 lane 행에
+    ``identity.sector`` 를 그대로 복사한다):
+
+      ① ``positions.rows[].sector`` — 봇 shadow 보유 행
+      ② ``positions.lanes.<lane>.items[].sector`` — 수동 외부(토스) 등 별도 lane 행
+      ③ ``company_analysis.items[].quick.identity.sector`` — 분석 산출
+
+    **먼저 본 값이 이긴다**(``setdefault``): 보유 행의 섹터가 분석 항목보다 앞선다. 빈 문자열·공백·
+    비문자열은 색인에 넣지 않는다 — 모르는 종목은 색인에서 빠지고, 소비자가 그 수를 "미상"으로
+    표시한다(0·빈 섹터로 강등 금지).
+
+    **SSOT (DK-5 ⓐ · 2026-08-17)**: 소비자는 둘이다 —
+    :meth:`dashboard.portfolio_reader.PortfolioReader._concentration` 계열(집중도·구성 제안 카드)과
+    :func:`trade.application.desk_trader_advisor.build_portfolio_concentration`(LLM 사실시트).
+    2026-08-16 까지 두 벌 구현이 각 계층에 있었고 테스트 대조가 이원화 가드였다. 이제 이 함수가
+    유일 구현이라 같은 스냅샷은 화면과 LLM 에서 **정의상** 같은 섹터 노출을 낸다.
+    """
+    index: dict[str, str] = {}
+
+    def _put(symbol: Any, sector: Any) -> None:
+        if not isinstance(symbol, str) or not symbol.strip():
+            return
+        if not isinstance(sector, str) or not sector.strip():
+            return
+        index.setdefault(symbol.strip(), sector.strip()[:SECTOR_LABEL_MAX_LEN])
+
+    section = snapshot.get("positions")
+    section = section if isinstance(section, Mapping) else {}
+    for row in _snapshot_rows(section, "rows"):
+        _put(row.get("symbol"), row.get("sector"))
+    lanes = section.get("lanes")
+    if isinstance(lanes, Mapping):
+        for lane in lanes.values():
+            for row in _snapshot_rows(lane, "items"):
+                _put(row.get("symbol"), row.get("sector"))
+    for item in _snapshot_rows(snapshot.get("company_analysis"), "items"):
+        quick = item.get("quick") if isinstance(item.get("quick"), Mapping) else {}
+        identity = quick.get("identity") if isinstance(quick.get("identity"), Mapping) else {}
+        _put(item.get("symbol"), identity.get("sector"))
+    return index
+
+
+# ── 표면 스냅샷 판독: 보유 1행 → 평가금액·단가 사다리 (DK-5 ⓑ SSOT) ────────────────────
+
+def _finite_or_none(value: Any) -> float | None:
+    """유한 float 이면 그 값, 아니면 None(bool·비수치·NaN/inf 는 값이 아니다).
+
+    §0 의 fail-loud 검증기(:func:`_number`)와 **다른 층**이다: 저기 입력은 우리가 쓴 계약 필드라
+    무효값이면 원장이 깨진 것이고, 여기 입력은 **표면 스냅샷 행**이라 한 종목의 결측이 화면 전체를
+    죽이면 안 된다. 그래서 예외 대신 None 을 내고, 그 사실은 basis 라벨이 말한다(0 강등 아님).
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
+
+
+def position_row_market_value(
+    row: Mapping[str, Any],
+) -> tuple[float | None, float | None, int | None, str]:
+    """보유 1행 → (평가금액, 단가, 수량, 단가 basis). 판독 불가면 (None, 단가, 수량, basis).
+
+    단가 사다리는 ``current_price``(마크) 우선, 없으면 ``actual_avg_entry`` → ``entry_price``
+    (취득가) 폴백이다 — ``trade.learn.measurement.equity_curve`` producer 의 ``last_seen→entry``
+    규약과 **같은 사다리**다(둘이 다르면 화면 합계와 원장 보유가치가 구조적으로 어긋난다). 그
+    producer 는 입력이 원장 객체라 이 함수로 합치지 않고 규약만 같이 간다(모듈 docstring 참조).
+
+    basis 3분류(값이 무엇에 근거했는지 항상 동반 — "마크가 있는 척" 금지):
+      · ``"MARK"``     현재가 마크로 평가했다
+      · ``"COST"``     마크가 없어 취득가로 평가했다
+      · ``"UNKNOWN"``  가격 자체를 못 읽었다(평가금액도 None)
+
+    **평가금액만 None 이고 나머지는 그대로 낸다**: 수량이 비정상(정수 아님·0 이하)이거나 가격이
+    없으면 곱을 만들 수 없지만, 읽어낸 단가·수량·basis 는 소비자가 "왜 못 냈나"를 표시하는 재료다
+    (0·빈 값으로 강등 금지 — 원칙 D).
+
+    **SSOT (DK-5 ⓑ · 2026-08-17)**: 소비자는 둘이다 —
+    :func:`dashboard.portfolio_reader._snapshot_positions`(화면 보유행·집중도·구성 제안)와
+    :func:`trade.application.desk_trader_advisor.build_portfolio_concentration`(LLM 사실시트).
+    2026-08-16 까지 두 벌 구현이 각 계층에 있었고(대시보드 = 4-튜플 · 조언 층 = 평가금액 스칼라)
+    같은 사다리를 각자 걸었다. 이제 이 함수가 유일 구현이라 같은 보유는 화면과 LLM 에서 **정의상**
+    같은 크기다. 조언 층은 4-튜플의 첫 값(평가금액)만 소비하며, 그 값은 구 스칼라 구현과 전
+    분기에서 동일하다(수량 비정상·가격 결측 → 둘 다 None).
+    """
+    qty_raw = row.get("qty_open")
+    qty = qty_raw if isinstance(qty_raw, int) and not isinstance(qty_raw, bool) else None
+    mark = _finite_or_none(row.get("current_price"))
+    if mark is not None and mark > 0.0:
+        price, basis = mark, "MARK"
+    else:
+        cost = _finite_or_none(row.get("actual_avg_entry"))
+        if cost is None or cost <= 0.0:
+            cost = _finite_or_none(row.get("entry_price"))
+        price, basis = (cost, "COST") if (cost is not None and cost > 0.0) else (None, "UNKNOWN")
+    if price is None or qty is None or qty <= 0:
+        return None, price, qty, basis
+    return round(price * qty, 2), price, qty, basis
+
+
 __all__ = [
     "ADMISSION_SOURCES",
     "ADMIT_REASONS",
@@ -1807,6 +1946,7 @@ __all__ = [
     "REASON_THESIS_TARGET_REACHED",
     "REMOVE_REASONS",
     "SATELLITE_DEFAULT_FRAC",
+    "SECTOR_LABEL_MAX_LEN",
     "SINGLE_NAME_ENTRY_CAP_FRAC",
     "SLEEVE_CAPITAL_BUCKET",
     "TARGETS_RECONCILE_GAP",
@@ -1828,7 +1968,9 @@ __all__ = [
     "journal_write_lock",
     "load_ledger_events",
     "load_target_set",
+    "position_row_market_value",
     "rebuild_target_set_from_journal",
     "reconcile_targets_with_journal",
     "save_target_set",
+    "sector_by_symbol",
 ]

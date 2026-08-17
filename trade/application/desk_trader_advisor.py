@@ -33,6 +33,8 @@ from trade.shared.contracts.portfolio_ledger import (
     CONCENTRATED_NAME_FRAC,
     CONCENTRATED_TOTAL_CAP_FRAC,
     SINGLE_NAME_ENTRY_CAP_FRAC,
+    position_row_market_value,
+    sector_by_symbol,
 )
 from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
 from trade.shared.paths import desk_trader_advice_path, premarket_trader_plan_path
@@ -265,70 +267,6 @@ _CONCENTRATION_SECTOR_ROWS = 6      # 섹터 행 상한(프롬프트 예산 — 
 _CONCENTRATION_CAP_ROWS = 5         # 캡 관측 종목 행 상한
 
 
-def _finite(value: Any) -> float | None:
-    """유한 float 이면 그 값, 아니면 None(bool·비수치·NaN/inf 는 값이 아니다)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    out = float(value)
-    return out if math.isfinite(out) else None
-
-
-def _position_row_value(row: Mapping[str, Any]) -> float | None:
-    """보유 1행 → 평가금액. 수량·가격을 못 읽으면 None(0 으로 강등하지 않는다).
-
-    단가 사다리는 대시보드 판독기(:func:`dashboard.portfolio_reader._row_market_value`)·
-    equity_curve producer 와 **같은 규약**이다: ``current_price``(마크) → ``actual_avg_entry`` →
-    ``entry_price``(취득가). 다른 사다리를 쓰면 같은 보유가 화면과 LLM 에서 다른 크기로 보인다.
-    """
-    qty = row.get("qty_open")
-    if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:
-        return None
-    mark = _finite(row.get("current_price"))
-    if mark is not None and mark > 0.0:
-        price = mark
-    else:
-        cost = _finite(row.get("actual_avg_entry"))
-        if cost is None or cost <= 0.0:
-            cost = _finite(row.get("entry_price"))
-        price = cost if (cost is not None and cost > 0.0) else None
-    return None if price is None else round(price * qty, 2)
-
-
-def _sector_by_symbol(snapshot: Mapping[str, Any]) -> dict[str, str]:
-    """종목 → 섹터 색인. 소스는 표면 스냅샷 하나이고 **추정하지 않는다**(없으면 그냥 없다).
-
-    두 자리에서 읽는다(둘 다 같은 상류 = 분석 identity — ``surface_export`` 는 수동 lane 행에
-    identity.sector 를 그대로 복사한다): ①보유 행 자체의 ``sector`` ②``company_analysis`` 항목의
-    ``quick.identity.sector``. 쌍둥이 구현이 대시보드
-    (:func:`dashboard.portfolio_reader._sector_by_symbol`)에 있고 두 산출이 같아야 한다 —
-    ``tests/unit/test_dashboard_routes.py`` 가 같은 스냅샷으로 두 결과를 대조해 잠근다.
-    """
-    index: dict[str, str] = {}
-
-    def _put(symbol: Any, sector: Any) -> None:
-        if not isinstance(symbol, str) or not symbol.strip():
-            return
-        if not isinstance(sector, str) or not sector.strip():
-            return
-        index.setdefault(symbol.strip(), sector.strip()[:40])
-
-    section = snapshot.get("positions")
-    section = section if isinstance(section, Mapping) else {}
-    for row in _rows(section, "rows"):
-        _put(row.get("symbol"), row.get("sector"))
-    lanes = section.get("lanes")
-    if isinstance(lanes, Mapping):
-        for lane in lanes.values():
-            for row in _rows(lane, "items"):
-                _put(row.get("symbol"), row.get("sector"))
-    analysis = snapshot.get("company_analysis")
-    for item in _rows(analysis if isinstance(analysis, Mapping) else {}, "items"):
-        quick = item.get("quick") if isinstance(item.get("quick"), Mapping) else {}
-        identity = quick.get("identity") if isinstance(quick.get("identity"), Mapping) else {}
-        _put(item.get("symbol"), identity.get("sector"))
-    return index
-
-
 def build_portfolio_concentration(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     """보유 행 → 집중도·섹터 노출 사실 블록(순수 함수 · 프롬프트 예산 안에서 bounded).
 
@@ -339,8 +277,14 @@ def build_portfolio_concentration(snapshot: Mapping[str, Any]) -> dict[str, Any]
     여기서 걸려도 자본 기준 위반은 증명되지 않는다. 이 비대칭을 라벨로 명시해 모델이 관측을
     판정으로 승격하지 못하게 한다.
 
-    임계는 계약 상수를 그대로 인용한다(:mod:`trade.shared.contracts.portfolio_ledger`) — 조언 층이
-    자기 임계를 들면 같은 집중이 화면과 LLM 에서 다르게 판정된다.
+    임계도 섹터 조인도 **보유 1행 평가**도 계약 모듈을 그대로 인용한다
+    (:mod:`trade.shared.contracts.portfolio_ledger` 의 캡 상수 +
+    :func:`~trade.shared.contracts.portfolio_ledger.sector_by_symbol` +
+    :func:`~trade.shared.contracts.portfolio_ledger.position_row_market_value`) — 조언 층이 자기
+    임계·자기 조인·자기 단가 사다리를 들면 같은 집중이 화면과 LLM 에서 다르게 판정된다. 섹터 색인
+    (DK-5 ⓐ)과 단가 사다리(DK-5 ⓑ)는 2026-08-17 까지 대시보드와 이 파일에 두 벌이었고 지금은 계약
+    모듈 단일 구현이다. 여기서 쓰는 것은 그 4-튜플의 **평가금액 하나**이고, 나머지 3개(단가·수량·
+    basis)는 화면 표시용이라 사실시트에 싣지 않는다(프롬프트 예산).
 
     범위: ``positions.rows`` = 봇 shadow 보유다. 수동 외부(토스) lane 은 별도 원장이라 합산하지
     않고 **건수만** 실어 빠졌다는 사실을 보이게 한다(조용한 누락 금지).
@@ -403,7 +347,8 @@ def build_portfolio_concentration(snapshot: Mapping[str, Any]) -> dict[str, Any]
     unvalued = 0
     for row in rows:
         symbol = str(row.get("symbol") or "").strip()
-        value = _position_row_value(row) if symbol else None
+        # 4-튜플 중 평가금액만 쓴다(구 스칼라 구현과 전 분기 동치 — 수량 비정상·가격 결측 → None).
+        value = position_row_market_value(row)[0] if symbol else None
         if value is None:
             unvalued += 1
             continue
@@ -447,7 +392,7 @@ def build_portfolio_concentration(snapshot: Mapping[str, Any]) -> dict[str, Any]
         ),
     })
 
-    sector_index = _sector_by_symbol(snapshot)
+    sector_index = sector_by_symbol(snapshot)
     by_sector: dict[str, list[float]] = {}
     unknown = 0
     for symbol, weight in weights:

@@ -34,10 +34,13 @@
     --up: #ff5b52; --up-soft: #2a1512; --down: #5b92ff; --down-soft: #101d33; --flat: #8a93a3;
     --ok: #46b98a; --ok-soft:#0f2019; --warn: #e0a23a; --warn-soft: #2a2110; --err: #e0703f; --err-soft: #2a160e;
     --track: #27272a;
-    /* 차트 색 3축 분리 — ①가격 방향(--up 빨강/--down 파랑, 국장 관례) ②매매 계획(진입·손절·목표)
+    /* 색 3축 분리 — ①가격 방향(--up 빨강/--down 파랑, 국장 관례) ②매매 계획(진입·손절·목표)
        ③구조 레벨(지지·저항). 계획선을 빨강/초록으로 그리면 같은 차트에서 빨강이 "상승"과 "손절"을
        동시에 뜻해 문법이 무너진다. 계획선은 가격축과 hue 를 분리(금색·자홍·청록)하고, 레벨은
-       채도를 낮춘 중성색으로 뒤로 물린다. 색 단독 의존 금지(WCAG 1.4.1) — 선 라벨·범례 텍스트 병기. */
+       채도를 낮춘 중성색으로 뒤로 물린다. 색 단독 의존 금지(WCAG 1.4.1) — 선 라벨·범례 텍스트 병기.
+       **차트 전용이 아니다**: 시나리오 카드 좌표·계획 칩 등 계획 좌표를 내는 모든 표면이 같은
+       토큰을 쓴다(DK-4 슬라이스 4 — --err/--ok 로 그리던 손절·목표 칩 4곳을 여기로 통일).
+       --err/--ok 는 계속 손익·판정·시스템 상태축이며 계획 좌표에 쓰지 않는다. */
     --plan-entry:#e0b65c; --plan-stop:#e879f9; --plan-target:#2dd4bf;
     --level-res:#a9a0c9; --level-sup:#8fb0a2; --level-neutral:#9aa4b2;
     --radius: 14px;
@@ -5545,11 +5548,15 @@ function scenarioCards(code){
         (r.archetype?'<span class="tag">'+esc(r.archetype)+'</span>':'')+
         '<span class="tag">'+esc(r.state||'')+'</span>'+
         '<span class="note" style="margin:0 0 0 auto">'+esc(r.trading_date||'')+(r.expires_at?' · 만료 '+esc(String(r.expires_at).slice(5,16)):'')+'</span></div>'+
+      // 좌표는 **매매 계획축**(--plan-*) 색만 쓴다 — 구 값(손절 --err 빨강·목표 --ok 초록)은
+      // 같은 화면의 등락 빨강(--up)·시스템 정상 초록(--ok)과 뜻이 겹쳤다(색 3축 분리, DK-4③).
+      // 차트 오버레이(assembleAvgLines·chartLegendHtml)가 이미 같은 토큰을 쓰므로 표와 차트가
+      // 같은 좌표를 같은 색으로 말한다. 라벨 글자('손절'/'목표')가 색과 무관하게 뜻을 낸다.
       '<div class="scn-grid">'+
         '<div class="g"><div class="k">진입1</div><div class="v">'+fmtPx(r.entry1)+'</div></div>'+
         '<div class="g"><div class="k">진입2</div><div class="v">'+fmtPx(r.entry2)+'</div></div>'+
-        '<div class="g"><div class="k">손절</div><div class="v" style="color:var(--err)">'+fmtPx(r.stop)+'</div></div>'+
-        '<div class="g"><div class="k">목표</div><div class="v" style="color:var(--ok)">'+fmtPx(r.target)+(rr?' <span class="note" style="margin:0">R:R '+rr+'</span>':'')+'</div></div>'+
+        '<div class="g"><div class="k">손절</div><div class="v" style="color:var(--plan-stop)">'+fmtPx(r.stop)+'</div></div>'+
+        '<div class="g"><div class="k">목표</div><div class="v" style="color:var(--plan-target)">'+fmtPx(r.target)+(rr?' <span class="note" style="margin:0">R:R '+rr+'</span>':'')+'</div></div>'+
       '</div>'+
       ((r.zone_lo!=null&&r.zone_hi!=null)?'<div class="note" style="margin-top:6px">진입 존 '+fmtPx(r.zone_lo)+' ~ '+fmtPx(r.zone_hi)+'</div>':'')+
       (r.scenario_gap_reason?'<div class="note" style="margin-top:4px">'+esc(r.scenario_gap_reason)+'</div>':'')+
@@ -5738,8 +5745,9 @@ function renderManualBody(code, err){
     if(plan){
       var METHOD_KO={SCENARIO:'봇 시나리오 좌표', STRUCTURE:'차트 구조 기반', ATR_FALLBACK:'변동성(ATR) 기준', UNAVAILABLE:'산출 불가'};
       var rows2=[];
-      if(plan.stop!=null) rows2.push('<div style="display:flex;gap:8px;align-items:baseline;padding:2px 0"><span class="tag" style="color:var(--err)">손절'+(h.stop?'(직접 지정)':'')+'</span><b class="num">'+fmtNum(h.stop?Number(h.stop):Number(plan.stop))+'</b><span class="note" style="margin:0">'+esc(h.stop?('봇 제안 '+fmtNum(Number(plan.stop))+' — '+(plan.stop_basis||'')):(plan.stop_basis||plan.stop_source||''))+'</span></div>');
-      if(plan.target!=null) rows2.push('<div style="display:flex;gap:8px;align-items:baseline;padding:2px 0"><span class="tag" style="color:var(--ok)">목표'+(h.target?'(직접 지정)':'')+'</span><b class="num">'+fmtNum(h.target?Number(h.target):Number(plan.target))+'</b><span class="note" style="margin:0">'+esc(h.target?('봇 제안 '+fmtNum(Number(plan.target))+' — '+(plan.target_basis||'')):(plan.target_basis||plan.target_source||''))+'</span></div>');
+      // 계획 좌표 칩도 매매 계획축(--plan-*) — 아래 손익·판정 문구의 --err/--ok 와 축이 다르다.
+      if(plan.stop!=null) rows2.push('<div style="display:flex;gap:8px;align-items:baseline;padding:2px 0"><span class="tag" style="color:var(--plan-stop)">손절'+(h.stop?'(직접 지정)':'')+'</span><b class="num">'+fmtNum(h.stop?Number(h.stop):Number(plan.stop))+'</b><span class="note" style="margin:0">'+esc(h.stop?('봇 제안 '+fmtNum(Number(plan.stop))+' — '+(plan.stop_basis||'')):(plan.stop_basis||plan.stop_source||''))+'</span></div>');
+      if(plan.target!=null) rows2.push('<div style="display:flex;gap:8px;align-items:baseline;padding:2px 0"><span class="tag" style="color:var(--plan-target)">목표'+(h.target?'(직접 지정)':'')+'</span><b class="num">'+fmtNum(h.target?Number(h.target):Number(plan.target))+'</b><span class="note" style="margin:0">'+esc(h.target?('봇 제안 '+fmtNum(Number(plan.target))+' — '+(plan.target_basis||'')):(plan.target_basis||plan.target_source||''))+'</span></div>');
       var noteRows=(plan.notes||[]).map(function(n2){ return '<div style="display:flex;gap:7px;padding:2px 0;font-size:var(--fs-xs);color:var(--text-3)"><span>·</span><span>'+esc(n2)+'</span></div>'; }).join('');
       planHtml='<div style="margin-top:10px;background:var(--bg-surface-3);border-radius:8px;padding:9px 11px">'+
         '<div class="note" style="margin:0 0 5px">봇 산출 계획 — '+esc(METHOD_KO[plan.method]||plan.method)+(plan.rr!=null?' · 손익비 '+esc(plan.rr)+':1':'')+'</div>'+

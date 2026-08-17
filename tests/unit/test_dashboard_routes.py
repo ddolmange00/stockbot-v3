@@ -1596,40 +1596,201 @@ class TestPortfolioCompositionAdvice:
         # 기대수익 추정·최적화를 하지 않는다는 사실을 payload 가 스스로 말한다.
         assert "1/N" in advice["method_note"]
 
-    def test_the_two_sector_joins_agree(self, snapshot_path):
-        """대시보드와 LLM 사실시트의 섹터 색인은 **같은 스냅샷에서 같은 답**을 내야 한다.
+    def test_one_sector_join_serves_both_consumers(self):
+        """DK-5 ⓐ: 종목→섹터 조인은 **계약 모듈 단일 구현**이고 두 소비처가 그것을 그대로 부른다.
 
-        계층이 달라(dashboard ↛ trade.application 조언 모듈) 한쪽이 다른 쪽을 import 할 수 없으므로
-        이 대조가 이원화 가드다 — 한쪽만 고치면 여기서 red 가 난다.
+        2026-08-16 까지 같은 로직이 대시보드 판독기와 LLM 사실시트에 **두 벌** 있었고 이 테스트는 두
+        산출을 대조하는 이원화 가드였다. 2026-08-17 승격
+        (:func:`trade.shared.contracts.portfolio_ledger.sector_by_symbol`) 후에는 대조할 두 벌이
+        없으므로 검증 목적을 바꾼다 — 삭제하지 않는 이유는 승격이 **실효**인지가 여전히 회귀 대상이기
+        때문이다.
+
+          ① **재분기 차단** — 두 소비 모듈이 계약 모듈의 *같은 함수 객체*를 들고 있다(어느 층에
+             로컬 재구현이 다시 생기면 여기서 red).
+          ② **동작 고정** — 3소스(보유 행 ``sector`` · 수동 lane ``items[].sector`` · 분석
+             ``quick.identity.sector``)와 우선순위·정직 결측·라벨 상한을 기대 출력으로 박는다.
+          ③ **소비 실효** — 같은 스냅샷에서 LLM 사실시트의 섹터 노출이 그 색인과 일치한다(대시보드
+             end-to-end 는 ``test_sector_exposure_is_a_convention_line_not_a_threshold`` 소관).
         """
         from trade.application import desk_trader_advisor
+        from trade.shared.contracts.portfolio_ledger import (
+            SECTOR_LABEL_MAX_LEN,
+            sector_by_symbol,
+        )
 
-        from dashboard.portfolio_reader import _sector_by_symbol
+        from dashboard import portfolio_reader
 
+        # ① 소비처 둘 다 계약 모듈의 그 함수다(이름만 같은 사본이면 identity 가 깨진다).
+        assert portfolio_reader.sector_by_symbol is sector_by_symbol
+        assert desk_trader_advisor.sector_by_symbol is sector_by_symbol
+
+        long_label = "가" * (SECTOR_LABEL_MAX_LEN + 5)
         snapshot = {
             "positions": {
                 "rows": [
-                    {"symbol": "005930", "sector": "전기전자"},
-                    {"symbol": "000660"},
-                    {"symbol": ""},
+                    # 보유 행이 섹터를 들고 있다(분석의 "다른값"보다 먼저 본 값이 이긴다).
+                    {"symbol": "005930", "sector": "전기전자",
+                     "qty_open": 10, "current_price": 100_000.0},
+                    # 행에는 없고 분석 identity 에서 온다.
+                    {"symbol": "000660", "qty_open": 10, "current_price": 100_000.0},
+                    # 라벨 상한 초과는 잘라서 두 표면이 같은 문자열을 본다.
+                    {"symbol": "066570", "sector": long_label,
+                     "qty_open": 10, "current_price": 50_000.0},
+                    {"symbol": ""},  # 빈 종목코드는 색인에 넣지 않는다.
                 ],
                 "lanes": {"MANUAL_EXTERNAL": {"items": [
                     {"symbol": "035720", "sector": "서비스업"},
-                    {"symbol": "051910", "sector": "   "},
+                    {"symbol": "051910", "sector": "   "},  # 공백 섹터 = 미상(추정 금지)
                 ]}},
             },
             "company_analysis": {"items": [
                 {"symbol": "000660", "quick": {"identity": {"sector": "반도체"}}},
                 {"symbol": "005930", "quick": {"identity": {"sector": "다른값"}}},
-                {"symbol": "207940", "quick": {"identity": {}}},
+                {"symbol": "207940", "quick": {"identity": {}}},  # 섹터 없는 분석
             ]},
         }
 
-        assert _sector_by_symbol(snapshot) == desk_trader_advisor._sector_by_symbol(snapshot)
-        # 행에 이미 있는 섹터가 이기고(먼저 본 것), 공백·미상은 채워 넣지 않는다.
-        assert _sector_by_symbol(snapshot) == {
-            "005930": "전기전자", "000660": "반도체", "035720": "서비스업",
+        # ② 3소스 + 우선순위 + 공백/결측 정직 + 라벨 상한.
+        assert sector_by_symbol(snapshot) == {
+            "005930": "전기전자",                       # 보유 행 소스(분석보다 우선)
+            "000660": "반도체",                         # 분석 identity 소스
+            "035720": "서비스업",                       # 수동 lane 소스
+            "066570": "가" * SECTOR_LABEL_MAX_LEN,      # 상한 절단
         }
+
+        # ③ LLM 사실시트가 그 색인으로 섹터 노출을 만든다. 수동 lane(035720)은 별도 원장이라
+        #    색인에는 있어도 투자분 합계에는 들어가지 않는다 — 그 경계까지 함께 고정한다.
+        block = desk_trader_advisor.build_portfolio_concentration(snapshot)
+        assert {row["sector"]: (row["invested_pct"], row["symbol_count"])
+                for row in block["sectors"]} == {
+            "전기전자": (40.0, 1), "반도체": (40.0, 1), "가" * SECTOR_LABEL_MAX_LEN: (20.0, 1),
+        }
+        assert block["sector_unknown_symbol_count"] == 0
+        assert "035720" not in {row["symbol"] for row in block["cap_observation"]}
+
+    def test_one_price_ladder_serves_both_consumers(
+        self, dirs, snapshot_path, curve_path, monkeypatch,
+    ):
+        """DK-5 ⓑ: 보유 1행 평가(단가 사다리)도 **계약 모듈 단일 구현**이고 두 소비처가 그것을 부른다.
+
+        2026-08-16 까지 같은 사다리(``current_price`` → ``actual_avg_entry`` → ``entry_price``)가 두
+        벌이었다 — 대시보드 판독기는 4-튜플(평가금액·단가·수량·basis), LLM 사실시트는 평가금액
+        스칼라. 2026-08-17 승격
+        (:func:`trade.shared.contracts.portfolio_ledger.position_row_market_value`) 후 잠그는 축은 위
+        섹터 테스트와 같은 셋이다.
+
+          ① **재분기 차단** — 두 소비 모듈이 계약 모듈의 *같은 함수 객체*를 들고 있고 구 로컬
+             이름(``_row_market_value``·``_position_row_value``)이 되살아나지 않았다.
+          ② **동작 고정** — 사다리 순서·basis 라벨·결측 정직을 기대 출력으로 박는다. 곱을 만들 수
+             없을 때 None 이 되는 것은 **평가금액뿐**이고 단가·수량·basis 는 계속 나온다(0 강등 금지).
+          ③ **소비 실효** — 사다리를 뒤집으면 화면 카드와 LLM 사실시트가 **함께** 바뀐다(한쪽만
+             움직이면 어딘가에 사본이 남았다는 뜻). 뮤테이션은 그 자리에서 복원한다.
+        """
+        from trade.application import desk_trader_advisor
+        from trade.shared.contracts.portfolio_ledger import position_row_market_value
+
+        from dashboard import portfolio_reader
+
+        # ① 소비처 둘 다 계약 모듈의 그 함수다 + 구 로컬 구현이 되돌아오지 않았다.
+        assert portfolio_reader.position_row_market_value is position_row_market_value
+        assert desk_trader_advisor.position_row_market_value is position_row_market_value
+        assert not hasattr(portfolio_reader, "_row_market_value")
+        assert not hasattr(desk_trader_advisor, "_position_row_value")
+
+        # ② 분기표: (라벨, 행, 기대 4-튜플). 마크가 **양수 유한**일 때만 MARK 이고 그 밖은 취득가
+        #    사다리로 내려간다 — 그 경계(0·NaN·inf·비수치)를 전부 고정한다.
+        cases: list[tuple[str, dict[str, Any], tuple[Any, Any, Any, str]]] = [
+            ("마크 우선(취득가가 있어도 마크가 이긴다)",
+             {"qty_open": 10, "current_price": 110_000.0,
+              "actual_avg_entry": 100_000.0, "entry_price": 90_000.0},
+             (1_100_000.0, 110_000.0, 10, "MARK")),
+            ("마크 결측 → 실평단",
+             {"qty_open": 10, "current_price": None,
+              "actual_avg_entry": 100_000.0, "entry_price": 90_000.0},
+             (1_000_000.0, 100_000.0, 10, "COST")),
+            ("마크 0 → 실평단(0 은 시세가 아니다)",
+             {"qty_open": 10, "current_price": 0.0,
+              "actual_avg_entry": 100_000.0, "entry_price": 90_000.0},
+             (1_000_000.0, 100_000.0, 10, "COST")),
+            ("마크 NaN → 실평단(NaN 을 값으로 취급하지 않는다)",
+             {"qty_open": 10, "current_price": float("nan"),
+              "actual_avg_entry": 100_000.0, "entry_price": 90_000.0},
+             (1_000_000.0, 100_000.0, 10, "COST")),
+            ("마크 inf → 실평단",
+             {"qty_open": 10, "current_price": float("inf"),
+              "actual_avg_entry": 100_000.0, "entry_price": 90_000.0},
+             (1_000_000.0, 100_000.0, 10, "COST")),
+            ("마크 비수치 → 실평단",
+             {"qty_open": 10, "current_price": "110000",
+              "actual_avg_entry": 100_000.0, "entry_price": 90_000.0},
+             (1_000_000.0, 100_000.0, 10, "COST")),
+            ("실평단 0 → 진입가(사다리 3단째)",
+             {"qty_open": 10, "actual_avg_entry": 0.0, "entry_price": 90_000.0},
+             (900_000.0, 90_000.0, 10, "COST")),
+            ("가격 전무 → UNKNOWN(0 원으로 강등하지 않는다)",
+             {"qty_open": 10},
+             (None, None, 10, "UNKNOWN")),
+            ("수량 0 → 평가금액만 None, 단가·수량·basis 는 그대로",
+             {"qty_open": 0, "current_price": 110_000.0},
+             (None, 110_000.0, 0, "MARK")),
+            ("수량 음수 → 같은 규약(부호를 곱해 음의 평가액을 만들지 않는다)",
+             {"qty_open": -3, "current_price": 110_000.0},
+             (None, 110_000.0, -3, "MARK")),
+            ("수량 bool → 수량 아님(True 를 1주로 읽지 않는다)",
+             {"qty_open": True, "current_price": 110_000.0},
+             (None, 110_000.0, None, "MARK")),
+            ("수량 float → 수량 아님(주식은 정수 단위)",
+             {"qty_open": 10.0, "current_price": 110_000.0},
+             (None, 110_000.0, None, "MARK")),
+            ("반올림은 원 단위 소수 2자리",
+             {"qty_open": 3, "current_price": 1_234.567},
+             (3_703.7, 1_234.567, 3, "MARK")),
+        ]
+        for label, row, expected in cases:
+            assert position_row_market_value(row) == expected, label
+
+        # ②-b LLM 사실시트가 그 4-튜플의 **평가금액만** 소비해도 구 스칼라 구현과 의미가 같다:
+        #     수량 비정상 행은 값이 아니라 ``unvalued`` 로 세어진다(0 원 보유로 위장 금지).
+        block = desk_trader_advisor.build_portfolio_concentration({"positions": {"rows": [
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            _position_row("000660", qty=0, entry=85_000.0, current=85_000.0),
+            _position_row("035720", qty=10, entry=0.0, current=None),
+        ]}})
+        assert block["valued_count"] == 1 and block["unvalued_count"] == 2
+        assert block["market_value_total_krw"] == 1_100_000.0
+
+        # ③ 뮤테이션 = 사다리 두 단을 맞바꾼다(마크 자리에 취득가). 승격이 실효면 두 표면이 함께
+        #    110만 → 100만 으로 움직인다.
+        write_json(curve_path, _equity_ledger_doc())
+        doc = self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+
+        def _price_ladder_reversed(row):
+            swapped = dict(row)
+            swapped["current_price"] = row.get("actual_avg_entry")
+            swapped["actual_avg_entry"] = row.get("current_price")
+            return position_row_market_value(swapped)
+
+        def _both_surfaces() -> tuple[float | None, float | None]:
+            return (
+                desk_trader_advisor.build_portfolio_concentration(doc)["market_value_total_krw"],
+                self._body(dirs, snapshot_path, curve_path)["concentration"]["rows"][0][
+                    "market_value_krw"
+                ],
+            )
+
+        assert _both_surfaces() == (1_100_000.0, 1_100_000.0)      # 뮤테이션 전
+        monkeypatch.setattr(
+            desk_trader_advisor, "position_row_market_value", _price_ladder_reversed,
+        )
+        monkeypatch.setattr(
+            portfolio_reader, "position_row_market_value", _price_ladder_reversed,
+        )
+        assert _both_surfaces() == (1_000_000.0, 1_000_000.0)      # 둘 다 함께 움직인다
+        monkeypatch.undo()
+        assert _both_surfaces() == (1_100_000.0, 1_100_000.0)      # 복원
 
 
 # KP-5a: 편입 요청은 exit thesis(퇴출 계획) 없이는 400 이다 — 라우트 테스트 공용 계획 body.
@@ -5498,3 +5659,171 @@ class TestDeskCompositionAdviceRender:
         assert "ADVISORY_ONLY" in out["blank"]
         # 섹션 자체가 없어도 카드가 사라지지 않는다(빈 화면 금지).
         assert "구성 조언 없음" in out["missing"] and "ADVISORY_ONLY" in out["missing"]
+
+
+# ── DK-4 슬라이스 4: 고정헤더 목록 표 · 게이지 금지 · 계획 좌표 색축 ────────────────
+# 이 세 건은 "이미 그렇게 돼 있다"가 답인 항목이 섞여 있다(전수 스캔으로 확인). 확인만 하고
+# 지나가면 다음 편집이 조용히 되돌린다 — 그래서 사실이 아니라 **불변식**으로 잠근다.
+
+
+def _css_rule_body(html: str, selector_line: str) -> str:
+    """``\\n  <selector>{ ... }`` 규칙 1개의 본문. 선택자를 줄머리까지 앵커해
+    같은 이름을 포함하는 하위 override(예: ``.pf-row > .card .tbl-wrap``)와 섞이지 않게 한다."""
+    m = re.search(r"\n  " + re.escape(selector_line) + r"\{([^}]*)\}", html)
+    assert m, f"desk.html 에 CSS 규칙 {selector_line!r} 이 없다 — 선택자가 바뀌었는지 확인"
+    return m.group(1)
+
+
+class TestDeskListTablesKeepHeadersPinned:
+    """DK-4⑥ 앞단 — 스크리너·관심종목은 '고정헤더 테이블'이어야 한다(카드 그리드 금지).
+
+    슬라이스 1이 ``.tbl-wrap`` 한 자리에 세로 상한을 주고 ``thead th`` 를 sticky 로 바꾸면서
+    두 화면은 이미 요건을 충족한 상태였다(2026-08-17 전수 확인: 표 55개 전부 래퍼 안).
+    남은 위험은 '충족했다'가 아니라 '앞으로 깨진다'다 — 새 표를 래퍼 없이 붙이거나
+    상한/ sticky 선언을 지우면 헤더가 조용히 사라진다. 아래가 그 회귀를 실패로 만든다."""
+
+    def test_pinned_header_pattern_exists_as_one_rule_pair(self):
+        html = _desk_html()
+        wrap = _css_rule_body(html, ".tbl-wrap")
+        # 세로 상한이 없으면 래퍼가 세로로 스크롤될 여지가 없어 sticky 선언이 무효가 된다.
+        assert "max-height:calc(" in wrap, f".tbl-wrap 세로 상한이 사라졌다: {wrap}"
+        assert "overflow-x:auto" in wrap, wrap
+
+        head = _css_rule_body(html, "thead th")
+        assert "position:sticky" in head and "top:0" in head, head
+        # 투명 헤더는 스크롤된 행이 비쳐 읽을 수 없게 된다.
+        assert "background:var(" in head, head
+        # border-collapse 표는 경계선을 셀이 아니라 표가 그려서 sticky 상태에서 함께 붙지 않는다.
+        assert "box-shadow:inset" in head, head
+
+    def test_every_desk_table_sits_inside_the_pinned_wrapper(self):
+        """클래스 잠금(§3-K) — 지목된 2개만이 아니라 desk 의 모든 표가 같은 래퍼를 쓴다.
+
+        래퍼 밖 표는 헤더 고정도, 가로 스크롤도, 테두리도 못 받는다."""
+        html = _desk_html()
+        total = len(re.findall(r"<table", html))
+        wrapped = len(re.findall(r'class="tbl-wrap"[^<>]*><table', html))
+        assert total > 0
+        assert wrapped == total, (
+            f"{total - wrapped}개 표가 .tbl-wrap 밖에 있다 — 헤더 고정이 그 표에서만 죽는다"
+        )
+
+    def test_screener_and_watchlist_render_rows_as_a_table_not_a_card_grid(self):
+        html = _desk_html()
+        for name in ("csCard", "renderWatch"):
+            body = _js_function_body(html, name)
+            assert 'class="tbl-wrap"><table' in body, f"{name} 표가 고정헤더 래퍼 밖이다"
+            assert "<thead>" in body and "<tr" in body and "<td" in body, (
+                f"{name} 이 목록을 표가 아닌 다른 형태로 그린다(카드 그리드 금지)"
+            )
+        # 9열 밀집 표는 좁은 부모에서 열을 찌그러뜨리지 않고 래퍼가 가로 스크롤을 맡는다.
+        assert 'class="tbl-wrap"><table class="dense"' in _js_function_body(html, "csCard")
+
+    def test_screener_card_is_not_placed_in_a_paired_row_that_disables_pinning(self):
+        """``.pf-row > .card .tbl-wrap`` 은 상한을 해제한다(그 카드에선 본문이 스크롤 주인).
+
+        그래서 짝 줄에 들어간 표는 헤더가 고정되지 않는다 — 긴 스크리너 표를 거기 넣으면
+        이 슬라이스가 되돌아간다."""
+        html = _desk_html()
+        assert "max-height:none" in _css_rule_body(html, ".pf-row > .card .tbl-wrap")
+        body = _js_function_body(html, "renderPortfolio")
+        paired = re.findall(r"'<div class=\"pf-row\">'\+(.+?)\+'</div>'", body)
+        assert paired, "renderPortfolio 의 .pf-row 배치를 못 찾았다 — 셀렉터가 낡았다"
+        for segment in paired:
+            assert "csCard" not in segment, f"스크리너가 짝 줄에 들어가 헤더 고정이 죽는다: {segment}"
+
+
+class TestDeskHasNoGaugeRenderings:
+    """DK-4⑥ 뒷단 — 게이지·도넛·원형 프로그레스 금지(owner 표시 규약).
+
+    관례는 '숫자 + 수평 막대'다(``csBar``·``.regime .rbar``·공포탐욕 스트립). 원형 표시는
+    같은 픽셀로 더 적은 정보를 주고 축이 없어 값을 못 읽힌다. 2026-08-17 전수 스캔 결과
+    렌더링 0건 — 아래는 그 0 을 유지시키는 잠금이다."""
+
+    def test_no_circular_gauge_primitive_is_used(self):
+        html = _desk_html()
+        for token in ("conic-gradient", "<circle", "<ellipse", "<meter", "<progress",
+                      "doughnut", "radial-progress"):
+            assert token not in html, f"게이지·도넛 프리미티브 {token!r} 가 desk 에 들어왔다"
+
+    def test_canvas_arcs_are_only_full_circle_point_markers(self):
+        """부분 호(arc)는 게이지 바늘·링의 서명이다. 데이터 점 마커는 항상 완전한 원.
+
+        인자에 ``px(i)`` 처럼 중첩 괄호가 들어오므로 정규식이 아니라 깊이 계수로 잘라낸다."""
+        html = _desk_html()
+        arcs = []
+        for m in re.finditer(r"\.arc\(", html):
+            depth, i = 1, m.end()
+            while depth and i < len(html):
+                depth += {"(": 1, ")": -1}.get(html[i], 0)
+                i += 1
+            arcs.append(html[m.end() : i - 1])
+        assert arcs, "arc 호출을 못 찾았다 — 셀렉터가 낡았는지 확인(0 이면 이 잠금이 무의미)"
+        for args in arcs:
+            tail = args.replace(" ", "").split(",")[-2:]
+            assert tail == ["0", "Math.PI*2"], f"부분 호 발견(게이지 의심): .arc({args})"
+
+    def test_fear_greed_uses_a_horizontal_scale_not_a_dial(self):
+        """이름만 '게이지'인 자리 — 실제 렌더는 숫자 + 수평 그라디언트 축 + 위치 마커다."""
+        body = _js_function_body(_desk_html(), "nightMarketCard")
+        assert "linear-gradient(90deg" in body, "공포·탐욕 축이 수평 막대가 아니다"
+        assert "conic-gradient" not in body and "rotate(" not in body
+
+
+class TestDeskPlanCoordinatesUsePlanColorAxis:
+    """DK-4③ 색 3축 분리의 잔여 — 계획 좌표(진입·손절·목표)는 ``--plan-*`` 만 쓴다.
+
+    ``--err`` 는 등락/손익 축과 같은 계열의 빨강이고 ``--ok`` 는 시스템 정상 초록이다.
+    손절을 ``--err`` 로, 목표를 ``--ok`` 로 그리면 한 화면에서 같은 색이 '손실'과 '손절선',
+    '정상'과 '목표가'를 동시에 뜻해 문법이 무너진다. 손익 값(-2.3%)은 계속 ``--err`` 가 맞다 —
+    잠그는 것은 **계획 좌표**뿐이다."""
+
+    def test_plan_tokens_exist_in_both_themes(self):
+        html = _desk_html()
+        dark = html.split(":root {", 1)[1].split("color-scheme: dark;", 1)[0]
+        light = html.split(':root[data-theme="light"]{', 1)[1].split("color-scheme: light;}", 1)[0]
+        for token in ("--plan-entry:", "--plan-stop:", "--plan-target:"):
+            assert token in dark, f"다크 테마에 {token} 이 없다"
+            assert token in light, f"라이트 테마에 {token} 이 없다 — 라이트에서 색이 상속된다"
+
+    def test_scenario_card_coordinates_use_the_plan_axis(self):
+        body = _js_function_body(_desk_html(), "scenarioCards")
+        assert "color:var(--plan-stop)" in body and "color:var(--plan-target)" in body
+        # 시나리오 카드에는 손익·상태 값이 없다 — 등락/상태 축이 들어올 자리가 아니다.
+        assert "var(--err)" not in body and "var(--ok)" not in body, body
+
+    def test_manual_review_plan_chips_use_the_plan_axis(self):
+        body = _js_function_body(_desk_html(), "renderManualBody")
+        assert 'color:var(--plan-stop)">손절' in body
+        assert 'color:var(--plan-target)">목표' in body
+
+    def test_no_surface_paints_a_plan_coordinate_with_the_pnl_or_state_axis(self):
+        """클래스 잠금 — 지목된 2곳이 아니라 desk 가 쓰는 두 마크업 형태 전부에 적용한다.
+
+        ①칩/태그형: ``style="color:var(X)">손절`` (색이 라벨 앞)
+        ②좌표 격자형: ``>손절</div><div class="v" style="color:var(X)">`` (색이 라벨 뒤)
+        둘 다 X 는 ``--plan-*`` 여야 한다. 손익 값·판정 문구는 이 패턴에 걸리지 않으므로
+        ``-2.3%`` 류가 ``--err`` 를 계속 쓰는 것은 막지 않는다(과교정 방지)."""
+        html = _desk_html()
+        labels = ("진입1", "진입2", "진입", "손절", "목표")
+        allowed = ("--plan-entry", "--plan-stop", "--plan-target")
+
+        for label in labels:
+            for m in re.finditer(r'color:var\((--[a-z-]+)\)">' + re.escape(label), html):
+                assert m.group(1) in allowed, (
+                    f"계획 좌표 칩 '{label}' 이 계획축 밖 색 {m.group(1)} 을 쓴다"
+                )
+            pattern = r">" + re.escape(label) + r"</div><div class=\"v\"[^>]*color:var\((--[a-z-]+)\)"
+            for m in re.finditer(pattern, html):
+                assert m.group(1) in allowed, (
+                    f"계획 좌표 격자 '{label}' 이 계획축 밖 색 {m.group(1)} 을 쓴다"
+                )
+
+    def test_chart_overlay_and_tables_share_the_same_plan_tokens(self):
+        """표와 차트가 같은 좌표를 다른 색으로 말하면 3축 분리가 화면 단위로 깨진다."""
+        html = _desk_html()
+        theme = _js_function_body(html, "_theme")
+        for token in ("--plan-entry", "--plan-stop", "--plan-target"):
+            assert token in theme, f"_theme() 이 {token} 을 읽지 않는다"
+        legend = _js_function_body(html, "chartLegendHtml")
+        assert "var(--plan-stop)" in legend and "var(--plan-target)" in legend

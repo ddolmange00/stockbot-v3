@@ -25,6 +25,12 @@ DK-3(2026-08-16): **DART 공시 원문 다이제스트**도 이 워커의 데몬
 요약·키워드를 같은 디렉터리(`llm_digest_*.json`)에 남긴다. DART·KIS 호출 0(캐시만 읽음) ·
 사이클당 3건 · 산출은 표시/프롬프트용 서술이며 risk_level·차단 사유 같은 판정 축에 관여하지 않는다.
 
+DK-1(2026-08-17): **데스크 EVALUATE_SCENARIOS 요청**도 이 워커의 데몬 슬롯이 드레인한다 — 데스크
+(`POST /api/stock/evaluate_scenarios`)가 `scenario_evaluation_jobs/` 에 PENDING 마커를 쓰면, 저장
+분석과 영속 후보 파일만 읽어 같은 matcher 를 돌리고 결과(또는 근거 부족 `REJECTED`)를 그 job 에
+영속한다. 네트워크·주문 호출 0이며 시나리오 큐(진입 권위)에는 쓰지 않는다 — 결과는 표면
+`scenario_evaluation_jobs` 섹션으로만 나간다.
+
 🔴 안전: 이 워커는 **read-only 연구 기능**이다 — analyze_stock 은 계정없는 quote 클라이언트
 (KisQuoteOnlyConfig, 주문/잔고 구조적 불가) + DART 공시만 쓴다. 주문·봇·러너·kill 경로 무접촉.
 포트폴리오 목표 기록도 "무엇을 얼마 비중으로 들고 갈지"의 계획일 뿐 주문이 아니다(집행 = KP-3d).
@@ -61,6 +67,13 @@ from trade.application.broker_report_intake import (  # noqa: E402
     pending_upload_count,
 )
 from trade.application.company_analysis_store import CompanyAnalysisStore  # noqa: E402
+from trade.application.evaluate_scenarios_jobs import (  # noqa: E402
+    # 데스크가 남긴 EVALUATE_SCENARIOS 요청 판정(저장 분석·후보 파일만 읽음 · 네트워크 0 · 주문 0)
+    ScenarioEvaluationJobError,
+    ScenarioEvaluationJobStatus,
+    ScenarioEvaluationJobStore,
+    run_scenario_evaluation_job,
+)
 from trade.application.filing_digest import (  # noqa: E402
     # DK-3: 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(공시 API 콜 0 · 판정 권한 0)
     TRANSPORT_REJECT_PREFIX,
@@ -88,6 +101,7 @@ from trade.application.quote_poll import (  # noqa: E402
 from trade.application.refresh_desk_market_data import (  # noqa: E402
     refresh_desk_market_data,
 )
+from trade.infra.runtime.idle_policy import xkrx_calendar_or_none  # noqa: E402
 from trade.infra.surface_export import (  # noqa: E402
     SurfaceWriterActiveError,
     export_surface_snapshot,
@@ -217,9 +231,15 @@ _us_bulk_refresh_thread: threading.Thread | None = None
 _kr_scan_thread: threading.Thread | None = None
 _us_scan_thread: threading.Thread | None = None
 _filing_digest_thread: threading.Thread | None = None
+_evaluate_scenarios_thread: threading.Thread | None = None
 _us_universe_retry_after_monotonic = 0.0
 _US_UNIVERSE_ERROR_BACKOFF_S = 300.0
 _US_DISPLAY_CALENDAR = UsTradingCalendar()
+# KR 확정 휴장 캘린더는 **지연 구성**한다(_kr_holiday_calendar_or_none) — import 시점에 만들면
+# 워커 기동이 XKRX 세션 계산만큼 늦어진다. ``_built`` 플래그로 "아직 안 만듦"과 "만들었는데
+# 미가용(None)"을 구분해, 미가용 환경에서 매 주기 재시도하지 않는다.
+_kr_holiday_calendar: object | None = None
+_kr_holiday_calendar_built = False
 _SURFACE_ENRICHMENT_SEC = 60.0
 _INTERPRETATION_CHECK_SEC = 60.0
 _SECTOR_FLOW_CHECK_SEC = 300.0
@@ -229,6 +249,10 @@ _US_SCAN_CHECK_SEC = 300.0
 _FILING_DIGEST_CHECK_SEC = 300.0
 # 사이클당 요약 건수 상한(로컬 14b 1건 = 수십 초). 남은 공시는 다음 주기가 이어서 처리한다.
 _FILING_DIGEST_PER_CYCLE = 3
+_EVALUATE_SCENARIOS_CHECK_SEC = 300.0
+# 사이클당 판정 건수 상한. 1건은 파일 read + 순수 matcher 라 빠르지만, 후보 근거 해소가 관측
+# 루트의 candidate 파일을 전수 훑으므로 큐가 밀려도 한 사이클이 길어지지 않게 묶어 둔다.
+_EVALUATE_SCENARIOS_PER_CYCLE = 5
 # 이미 출력한 리포트 인박스 실패(파일|사유) — 같은 실패를 매 틱 반복 출력하지 않기 위함.
 _report_failures: set[str] = set()
 
@@ -1172,6 +1196,74 @@ def _start_filing_digest() -> threading.Thread:
     return thread
 
 
+def _drain_scenario_evaluations_once(limit: int = _EVALUATE_SCENARIOS_PER_CYCLE) -> int:
+    """DK-1: 데스크가 남긴 ``EVALUATE_SCENARIOS`` PENDING 요청을 판정한다. 처리 건수 반환.
+
+    **무네트워크·무주문** — ``run_scenario_evaluation_job`` 은 저장 분석(CompanyAnalysis)과 영속
+    후보 파일만 읽고 같은 matcher 를 돌린다(KIS·DART·Ollama 콜 0). CLI
+    ``scripts/evaluate_scenarios.py --next-pending`` 과 **같은 계약**이며, 다른 점은 한 사이클에
+    ``limit`` 건까지 이어서 처리하고 표면 재투영을 여기서 하지 않는다는 것뿐이다 — 스냅샷의
+    ``scenario_evaluation_jobs`` 섹션은 60초 enrichment 주기(``_refresh_snapshot``)가 job 디렉터리를
+    다시 읽어 그대로 실어 준다(중복 export 금지).
+
+    ``state_dir`` 은 데스크가 요청을 **쓰는** 그 루트다(``worker_dirs`` = ``DASHBOARD_STATE_DIR``
+    해석 — 한쪽만 오버라이드되면 요청이 영구 PENDING 이 된다). 한 job 의 실패는 그 job 만 건너뛰고
+    나머지 큐와 워커는 계속 돈다(fail-soft). 근거 부족은 실패가 아니라 job 계약이 영속하는
+    ``REJECTED`` 판정이다 — 좌표를 합성하지 않는다.
+    """
+    state_dir, observe_dir, _ledger_dir = worker_dirs()
+    pending = ScenarioEvaluationJobStore(state_dir).pending()
+    processed = 0
+    for job in pending[: max(0, limit)]:
+        try:
+            result = run_scenario_evaluation_job(
+                state_dir,
+                observe_dir,
+                request_id=job.request_id,
+                completed_at=utc_now().isoformat(),
+            )
+        except (OSError, ScenarioEvaluationJobError, TypeError, ValueError) as exc:
+            print(
+                f"scenario evaluation failed {job.request_id}: {exc!r}", file=sys.stderr,
+            )
+            continue
+        processed += 1
+        if result.status is ScenarioEvaluationJobStatus.SUCCEEDED:
+            print(f"scenario evaluation SUCCEEDED {result.symbol} {result.request_id}")
+        else:
+            print(
+                f"scenario evaluation {result.status.value} {result.symbol} "
+                f"{result.request_id}: {result.detail or ''} "
+                f"{'/'.join(result.missing_capabilities)}".strip(),
+                file=sys.stderr,
+            )
+    return processed
+
+
+def _scenario_evaluation_loop() -> None:
+    """데스크 평가 요청 드레인은 시세·분석 드레인과 분리된 단일 데몬에서만 돈다."""
+    while True:
+        try:
+            _drain_scenario_evaluations_once()
+        except Exception as exc:
+            print(f"scenario evaluation drain failed: {exc!r}", file=sys.stderr)
+        time.sleep(_EVALUATE_SCENARIOS_CHECK_SEC)
+
+
+def _start_scenario_evaluations() -> threading.Thread:
+    global _evaluate_scenarios_thread
+    if _evaluate_scenarios_thread is not None and _evaluate_scenarios_thread.is_alive():
+        return _evaluate_scenarios_thread
+    thread = threading.Thread(
+        target=_scenario_evaluation_loop,
+        name="desk-scenario-evaluations",
+        daemon=True,
+    )
+    thread.start()
+    _evaluate_scenarios_thread = thread
+    return thread
+
+
 def _refresh_us_research_bulk_once(now: datetime | None = None) -> bool:
     """Refresh SEC FTD/N-PORT at most once per UTC day without blocking analysis jobs.
 
@@ -1230,12 +1322,54 @@ def _start_us_research_bulk_refresh() -> threading.Thread:
     return thread
 
 
+def _kr_holiday_calendar_or_none():
+    """KR 확정 휴장 판정용 XKRX 캘린더 — **프로세스당 1회만** 구성하고 재사용한다.
+
+    첫 구성은 XKRX 세션 테이블 계산이라 수 초가 걸리고(실측 ~10s) 이후 조회는 메모리 lookup 이라,
+    5분 주기 스캔 슬롯 판정이 매번 재구성하지 않도록 여기서 memoize 한다. 구성 실패(패키지 부재·
+    데이터 손상)는 ``None`` = **모름**이며 소비자는 기존 요일 폴백을 유지한다(fail-soft — 원칙 A:
+    모름을 휴장으로 날조하지 않는다).
+    """
+    global _kr_holiday_calendar, _kr_holiday_calendar_built
+    if not _kr_holiday_calendar_built:
+        _kr_holiday_calendar = xkrx_calendar_or_none()
+        _kr_holiday_calendar_built = True
+    return _kr_holiday_calendar
+
+
 def _kr_research_scan_slot(now=None) -> tuple[str, str, str] | None:
-    """Return the safe weekday research slot (mode, profile, trading date)."""
+    """Return the safe weekday research slot (mode, profile, trading date).
+
+    휴장 게이트(2026-08-17 광복절 대체공휴일 실사고): 요일만 보던 이 슬롯이 **휴장 평일**에도
+    INTRADAY 를 반환해 scan_runner 를 스폰했다. scan_runner 쪽 F13-f 강등
+    (``trade.infra.scan_profile_resolver._holiday_downgraded_profile``)은 정상 동작해 INTRADAY_HOT →
+    CLOSE_REVIEW 로 낮춰 ``KR_CLOSE_<날짜>.json`` 을 냈지만, 이 함수의 호출부
+    (:func:`_refresh_kr_research_scan_once`)는 ``KR_INTRADAY_<날짜>.json`` 을 기대하므로
+    (:func:`_valid_kr_candidate`) 산출을 영원히 못 찾고 **매 주기 재스폰**했다(실측 10:45·11:40).
+    여기서 먼저 슬롯을 닫으면 "슬롯이 기대하는 mode ≠ 강등이 낸 mode" 불일치 자체가 생기지 않아
+    그 재스폰 루프가 사라진다. ⚠️ 두 게이트의 **캘린더 소스는 다르다** — F13-f 는 스캔 프로세스의
+    quote client 로 KIS ``CTCA0903R``(``KrTradingCalendar``, paper 키면 EGW02006 로 영구 모름)을
+    보고, 이쪽은 XKRX 로컬 달력(네트워크 0)을 본다. 따라서 "XKRX 는 모름인데 KIS 는 휴장 확정"인
+    조합(= XKRX 패키지 부재 환경)에서는 옛 재스폰 루프가 그대로 남는다.
+
+    ``is False``(확정 휴장)만 차단한다 — ``None``(캘린더 미가용/모름)이면 기존 요일 폴백을 그대로
+    쓴다. 미장 슬롯(:func:`_us_auto_scan_slot`)의 ``is not True`` 보다 **의도적으로 관대**하다:
+    US 는 규칙 계산 캘린더라 항상 답이 있지만 KR 은 XKRX 패키지 가용성에 달려 있어, 엄격하게 잡으면
+    패키지가 없는 환경에서 KR 자동 스캔 전체가 조용히 죽는다(F13-f·``is_kr_continuous_session`` 과
+    같은 관례). 조회 예외도 모름과 동급으로 흡수한다 — XKRX 세션 범위는 구성 시점 기준 ±1년이라
+    장수 프로세스가 그 경계를 넘으면 ``DateOutOfBounds`` 가 나는데, 전파시키면 스캔이 침묵 정지한다.
+    """
     moment = now or utc_now()
     kst = moment.astimezone(ZoneInfo("Asia/Seoul"))
     if kst.weekday() >= 5:
         return None
+    calendar = _kr_holiday_calendar_or_none()
+    if calendar is not None:
+        try:
+            if calendar.is_open_day(kst.strftime("%Y%m%d")) is False:
+                return None
+        except Exception as exc:
+            print(f"KR holiday calendar lookup failed: {exc!r}", file=sys.stderr)
     hhmm = kst.hour * 100 + kst.minute
     if 630 <= hhmm < 900:
         return ("PREMARKET", "premarket_daily", kst.date().isoformat())
@@ -1581,9 +1715,10 @@ def main() -> int:
     _start_interpretation_refresh()  # 봇 OFF에도 로컬 Ollama Advisor 브리핑 생성(주문 0)
     _start_sector_flow_refresh()  # 완료세션 1회·전 유니버스 EOD 수급(느린 호출은 별도 데몬)
     _start_us_research_bulk_refresh()  # SEC FTD/N-PORT 하루 1회·기존 immutable 세대 재사용
-    _start_kr_research_scan()  # runner OFF일 때도 평일 슬롯별 KR 연구 스캔(주문 0)
+    _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
+    _start_scenario_evaluations()  # 데스크 EVALUATE_SCENARIOS 요청 판정(무네트워크 · 주문 0)
     while True:
         try:
             _refresh_us_universe()  # 미장 검색 마스터(하루 1회 · keyless · fail-soft)

@@ -3,14 +3,26 @@ from __future__ import annotations
 import collections
 import io
 import zipfile
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from trade.application.chart_series_store import ChartSeriesStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.application.produce_company_analysis import CompanyAnalysisRequest, SectionLoad
-from trade.application.produce_kr_company_analysis import produce_kr_company_analysis
+from trade.application.produce_kr_company_analysis import (
+    _INTRADAY_BACKFILL_SESSIONS,
+    _INTRADAY_PAGES_PER_DATE,
+    _INTRADAY_REFRESH_SESSIONS,
+    _matches_daily_price_basis,
+    _merge_intraday_bars,
+    _plan_intraday_fetch,
+    _stored_intraday_bars,
+    produce_kr_company_analysis,
+)
+from trade.observe.market_data.kis_minute_records import MinuteBar
 from trade.observe.providers.kis_sector_master import (
     KisSectorRow,
     KisSectorTaxonomy,
@@ -57,12 +69,15 @@ class _FakeQuoteClient:
 
     def __init__(self) -> None:
         self.config = SimpleNamespace(
-            tr_ids=SimpleNamespace(price="PRICE", daily_chart="DAILY")
+            tr_ids=SimpleNamespace(
+                price="PRICE", daily_chart="DAILY", daily_minute_chart="DAILY_MINUTE",
+            )
         )
         self.calls: list[str] = []
         self.daily_ranges: list[tuple[str, str]] = []
         self.minute_requests: list[tuple[str, str]] = []
         self.minute_market_divs: list[str] = []
+        self.minute_tr_ids: list[str] = []
         self.price_symbols: list[str] = []
         # KIS 가 돌려주는 참고 PBR. 자체 계산(350조/50억주 = BPS 70,000 → 70,100/70,000 = 1.0014)과
         # 거의 같은 값이 기본이고, 교차검증 플래그 시험은 이 값을 바꿔 태운다.
@@ -159,6 +174,7 @@ class _FakeQuoteClient:
             date, anchor = params["FID_INPUT_DATE_1"], params["FID_INPUT_HOUR_1"]
             self.minute_requests.append((date, anchor))
             self.minute_market_divs.append(params["FID_COND_MRKT_DIV_CODE"])
+            self.minute_tr_ids.append(tr_id)
             return {"status": "000", "output2": self._minute_rows(date, anchor)}
         if path.endswith("inquire-investor"):
             return {
@@ -1428,6 +1444,230 @@ def test_kr_analysis_persists_completed_nxt_bars_as_display_only_history(tmp_pat
     assert saved["bars"][0]["time"].endswith("08:00:00+09:00")
     assert saved["bars"][-1]["time"].endswith("08:49:00+09:00")
     assert all(row["session"] == "NXT" and row["complete"] for row in saved["bars"])
+
+
+def _minute_dates(quote: _FakeQuoteClient) -> list[str]:
+    """이번 실행이 KRX(J) 분봉을 요청한 거래일(중복 앵커 제거 · 최신순)."""
+    return sorted(
+        {
+            date for (date, _anchor), div
+            in zip(quote.minute_requests, quote.minute_market_divs, strict=True)
+            if div == "J"
+        },
+        reverse=True,
+    )
+
+
+def test_intraday_fetch_uses_the_tr_id_from_the_broker_config(tmp_path) -> None:
+    """TR_ID 는 모듈 리터럴이 아니라 ``TrIds.daily_minute_chart`` 에서 온다(SSOT 1곳)."""
+    quote = _FakeQuoteClient()
+
+    _produce(tmp_path, quote)
+
+    assert set(quote.minute_tr_ids) == {"DAILY_MINUTE"}
+    assert quote.config.tr_ids.daily_minute_chart == "DAILY_MINUTE"
+
+
+def test_intraday_backfill_only_fetches_sessions_the_store_lacks(tmp_path) -> None:
+    """DK-2⑤ 콜예산 계약: 저장된 과거 세션은 다시 받지 않고 결측 세션만 최신순으로 메운다.
+
+    구 구현은 매 분석이 최근 5세션을 전량 재조회해 심도가 5세션에 갇혔다. 이제 같은 예산으로
+    분석을 반복할수록 5·15분봉 심도가 목표 세션까지 쌓인다.
+    """
+    first = _FakeQuoteClient()
+    _produce(tmp_path, first)
+    second = _FakeQuoteClient()
+    _produce(tmp_path, second)
+
+    # 1회차 = 갱신 2 + 백필 3 (빈 저장소라 최신 5세션).
+    assert _minute_dates(first) == [
+        "20260730", "20260729", "20260728", "20260727", "20260724",
+    ]
+    # 2회차 = 갱신 2(항상) + **결측** 3세션. 이미 받은 07-28/27/24 는 다시 부르지 않는다.
+    assert _minute_dates(second) == [
+        "20260730", "20260729", "20260723", "20260722", "20260721",
+    ]
+
+    store = ChartSeriesStore(tmp_path)
+    fifteen = {bar.date[:10] for bar in store.load("KR", "005930", "15m").bars}
+    five = {bar.date[:10] for bar in store.load("KR", "005930", "5m").bars}
+    # 8세션은 5m(10)·15m(20) 두 보관 상한 아래라 두 축이 같은 심도를 갖는다.
+    assert fifteen == five == {
+        "2026-07-21", "2026-07-22", "2026-07-23", "2026-07-24",
+        "2026-07-27", "2026-07-28", "2026-07-29", "2026-07-30",
+    }, "받아 둔 세션이 병합으로 승계된다(재조회 없이 심도가 쌓인다)"
+    # 1분봉은 보관 계약대로 최근 5세션만 남는다(파일 크기 상한 — 심도는 5·15분이 맡는다).
+    assert {bar.date[:10] for bar in store.load("KR", "005930", "1m").bars} == {
+        "2026-07-24", "2026-07-27", "2026-07-28", "2026-07-29", "2026-07-30",
+    }
+
+
+def test_intraday_depth_accretes_to_the_retention_contract_inside_the_call_budget(
+    tmp_path,
+) -> None:
+    """콜 예산은 매 분석 (갱신+백필)×페이지 이하로 고정이고, 심도는 반복하며 보관 상한까지 쌓인다."""
+    budget_sessions = _INTRADAY_REFRESH_SESSIONS + _INTRADAY_BACKFILL_SESSIONS
+    store = ChartSeriesStore(tmp_path)
+    depths: list[int] = []
+    krx_calls: list[int] = []
+
+    for _ in range(7):
+        quote = _FakeQuoteClient()
+        _produce(tmp_path, quote)
+        assert len(_minute_dates(quote)) <= budget_sessions
+        krx_calls.append(quote.minute_market_divs.count("J"))
+        assert krx_calls[-1] <= budget_sessions * _INTRADAY_PAGES_PER_DATE
+        depths.append(len({bar.date[:10] for bar in store.load("KR", "005930", "15m").bars}))
+
+    # 매 분석 3세션씩 메워 20세션(15분봉 보관 상한)에서 멈춘다.
+    assert depths == [5, 8, 11, 14, 17, 20, 20]
+    # 세션 5개 × 실측 4페이지(382행/120행) = 20콜. 창이 다 차면 갱신 2세션만 = 8콜.
+    assert krx_calls == [20, 20, 20, 20, 20, 20, 8]
+    # 시간축별 보관 상한(파일 크기 계약)이 실제로 트림한다.
+    assert len({bar.date[:10] for bar in store.load("KR", "005930", "5m").bars}) == 10
+    assert len({bar.date[:10] for bar in store.load("KR", "005930", "1m").bars}) == 5
+
+
+def test_repeated_analysis_grows_the_intraday_latest_without_tripping_the_downgrade_guard(
+    tmp_path,
+) -> None:
+    """DK-2③ 가드와의 정합: 병합 결과는 항상 기존 latest 이상이라 포인터가 계속 전진한다."""
+    store = ChartSeriesStore(tmp_path)
+
+    _produce(tmp_path, _FakeQuoteClient())
+    first = store.load("KR", "005930", "15m")
+    _produce(tmp_path, _FakeQuoteClient())
+    second = store.load("KR", "005930", "15m")
+
+    assert len(second.bars) > len(first.bars)          # 심도 증가
+    assert second.bar_set_id != first.bar_set_id       # latest 포인터가 실제로 교체됐다
+    assert store.load_by_id(first.bar_set_id) is not None  # 구 revision 은 그대로 보존
+    assert second.bars[-1].date.startswith("2026-07-30")   # 최근 끝은 그대로 최신 세션
+
+
+class _SplitAdjustedQuoteClient(_FakeQuoteClient):
+    """액면분할 직후 상태: 일봉(수정주가)은 1/10 로 재산출되고 분봉(원주가)은 새 기준으로만 온다."""
+
+    def _minute_rows(self, date: str, anchor: str) -> list[dict[str, str]]:
+        rows = super()._minute_rows(date, anchor)
+        for row in rows:
+            for key in ("stck_oprc", "stck_hgpr", "stck_lwpr", "stck_prpr"):
+                row[key] = str(int(row[key]) // 10)
+        return rows
+
+    def _daily_rows(self, start: str, end: str) -> list[dict[str, str]]:
+        rows = super()._daily_rows(start, end)
+        for row in rows:
+            for key in ("stck_oprc", "stck_hgpr", "stck_lwpr", "stck_clpr"):
+                row[key] = str(int(row[key]) // 10)
+        return rows
+
+
+def test_history_on_an_old_price_basis_is_dropped_instead_of_merged(tmp_path) -> None:
+    """분할·병합이 창 안에서 일어나면 옛 기준 봉을 승계하지 않고 새 기준으로 다시 세운다.
+
+    구 구현은 매 분석이 창 전체를 재조회해 저절로 갈아탔다 — 이력을 승계하는 순간 그 자기치유가
+    사라지므로(§3-J) 일봉(수정주가) 대조로 같은 성질을 유지한다.
+    """
+    store = ChartSeriesStore(tmp_path)
+    _produce(tmp_path, _FakeQuoteClient())
+    assert max(bar.close for bar in store.load("KR", "005930", "15m").bars) > 60_000
+
+    split = _SplitAdjustedQuoteClient()
+    _produce(tmp_path, split)
+
+    after = store.load("KR", "005930", "15m")
+    assert max(bar.close for bar in after.bars) < 10_000, "옛 기준 봉이 남으면 차트에 10배 절벽"
+    # 이력을 버렸으므로 covered 도 비고 → 이번 조회가 최신 5세션을 **연속으로** 다시 채운다.
+    assert _minute_dates(split) == [
+        "20260730", "20260729", "20260728", "20260727", "20260724",
+    ]
+    assert {bar.date[:10] for bar in after.bars} == {
+        "2026-07-24", "2026-07-27", "2026-07-28", "2026-07-29", "2026-07-30",
+    }
+
+
+def test_plan_keeps_refreshing_the_newest_sessions_and_backfills_only_gaps() -> None:
+    dates = [f"2026073{index}" for index in range(1, 9)]  # 20260731 .. 20260738(합성)
+
+    fresh = _plan_intraday_fetch(dates, covered=set())
+    assert fresh == ["20260738", "20260737", "20260736", "20260735", "20260734"]
+
+    # 최신 2세션은 저장돼 있어도 다시 받는다(당일 진행 중 · 장중 실행분의 부분 세션 완성).
+    partial = _plan_intraday_fetch(dates, covered={"20260738", "20260737", "20260736"})
+    assert partial[:_INTRADAY_REFRESH_SESSIONS] == ["20260738", "20260737"]
+    assert "20260736" not in partial[_INTRADAY_REFRESH_SESSIONS:]
+    assert partial[_INTRADAY_REFRESH_SESSIONS:] == ["20260735", "20260734", "20260733"]
+
+    # 전부 저장돼 있으면 갱신 2세션만 — 예산이 남아도 없는 것을 만들어 부르지 않는다.
+    assert _plan_intraday_fetch(dates, covered=set(dates)) == ["20260738", "20260737"]
+    # 백필은 상한을 넘지 않는다.
+    assert len(fresh) == _INTRADAY_REFRESH_SESSIONS + _INTRADAY_BACKFILL_SESSIONS
+
+
+def _kst_minute(day: int, hour: int, minute: int, *, close: float, volume: float) -> MinuteBar:
+    return MinuteBar(
+        timestamp=datetime(2026, 7, day, hour, minute, tzinfo=ZoneInfo("Asia/Seoul")),
+        open=close - 5, high=close + 10, low=close - 10, close=close, volume=volume,
+    )
+
+
+def test_merge_lets_the_refetched_bar_win_and_keeps_only_the_recent_sessions() -> None:
+    stored = [
+        _kst_minute(28, 9, 0, close=100, volume=1),
+        _kst_minute(29, 9, 0, close=200, volume=2),
+        _kst_minute(30, 9, 0, close=300, volume=3),   # 장중 실행분(부분) — 다시 받아 갱신된다
+    ]
+    fetched = [
+        _kst_minute(30, 9, 0, close=333, volume=9),
+        _kst_minute(30, 9, 1, close=334, volume=9),
+    ]
+
+    merged = _merge_intraday_bars(stored, fetched, keep_sessions=3)
+
+    stamps = [bar.timestamp for bar in merged]
+    assert stamps == sorted(stamps) and len(stamps) == len(set(stamps))
+    assert [bar.close for bar in merged] == [100, 200, 333, 334]  # 재조회분이 이긴다
+
+    # 트림 단위는 봉이 아니라 **거래일**이다(최근 2세션 = 07-29·07-30).
+    trimmed = _merge_intraday_bars(stored, fetched, keep_sessions=2)
+    assert {bar.timestamp.day for bar in trimmed} == {29, 30}
+    with pytest.raises(ValueError):
+        _merge_intraday_bars(stored, fetched, keep_sessions=0)
+
+
+def test_price_basis_check_reads_the_oldest_session_close_against_the_daily_bar() -> None:
+    stored = [
+        _kst_minute(28, 15, 15, close=1000, volume=1),
+        _kst_minute(28, 15, 30, close=1010, volume=1),   # 가장 오래된 세션의 마지막 봉 = 종가
+        _kst_minute(29, 15, 30, close=2000, volume=1),
+    ]
+
+    assert _matches_daily_price_basis(stored, {"20260728": 1010.0}) is True
+    assert _matches_daily_price_basis(stored, {"20260728": 1050.0}) is True    # 3.8% — 임계 안
+    assert _matches_daily_price_basis(stored, {"20260728": 10100.0}) is False  # 10:1 분할
+    assert _matches_daily_price_basis(stored, {"20260728": 1250.0}) is False   # 20% 무상증자
+    # 판정 근거가 없으면 이력을 버리지 않는다.
+    assert _matches_daily_price_basis(stored, {}) is True
+    assert _matches_daily_price_basis(stored, {"20260728": 0.0}) is True
+    assert _matches_daily_price_basis([], {"20260728": 1010.0}) is True
+
+
+def test_stored_series_round_trips_into_merge_input(tmp_path) -> None:
+    """저장 라벨(YYYY-MM-DD HH:MM) → 거래소 로컬 시각 왕복이 항등이어야 승계가 성립한다."""
+    _produce(tmp_path, _FakeQuoteClient())
+    series = ChartSeriesStore(tmp_path).load("KR", "005930", "15m")
+
+    bars = _stored_intraday_bars(series)
+
+    assert len(bars) == len(series.bars)
+    assert [bar.timestamp.strftime("%Y-%m-%d %H:%M") for bar in bars] == [
+        bar.date for bar in series.bars
+    ]
+    assert all(bar.timestamp.tzinfo is not None for bar in bars)
+    assert _stored_intraday_bars(None) == []
+    # 읽을 수 없는 타임존은 시각을 지어내지 않고 승계를 포기한다(이번 조회분만 쓴다).
+    assert _stored_intraday_bars(replace(series, timezone="Mars/Olympus")) == []
 
 
 def test_intraday_failure_keeps_the_daily_series_and_states_the_reason(tmp_path) -> None:

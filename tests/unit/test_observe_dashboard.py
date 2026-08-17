@@ -3,9 +3,19 @@
 The observe loop produces per-candidate judgment (activation/watcher/gate) but only LOGGED it,
 leaving the dashboard's '트레이딩 루프 실시간' panel blank. This bridge maps a pass onto the existing
 DashboardState contract so the live panel shows decision/state/unmet/blocks per candidate.
+
+DK-1(2026-08-17): 데스크 표면의 ``POST /api/stock/evaluate_scenarios`` 요청 계약도 여기서 잠근다
+(파일 끝 절) — 같은 '관측 → 데스크 표면' 축이고, 라우트 전용 파일을 새로 만들지 않는다.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
+from fastapi.testclient import TestClient
+from trade.application.evaluate_scenarios_jobs import (
+    ScenarioEvaluationJobStatus,
+    ScenarioEvaluationJobStore,
+)
 from trade.execute.entry_freeze_gate import GateDecision
 from trade.execute.position_ownership import classify_holdings
 from trade.infra.runtime.observe_loop import (
@@ -26,6 +36,9 @@ from trade.shared.contracts.dashboard_state import (
     WatchlistView,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.paths import scenario_evaluation_jobs_dir
+
+from dashboard.app import create_app
 
 _TS = "2026-06-11T06:00:00+00:00"
 
@@ -501,3 +514,138 @@ def test_show_all_cache_keeps_good_snapshot_when_fresh_unpriced():
     assert "A" in merged.entry_evals                       # cached eval persists
     assert merged.snapshots["A"] is not None               # cached good price NOT blanked by fresh None
     assert merged.snapshots["A"].price == 1000.0
+
+
+# ── DK-1: 데스크 EVALUATE_SCENARIOS 요청 라우트 ────────────────────────────────────
+# 데스크(keyless)는 요청 마커 하나만 쓴다 — matcher 실행·판정은 워커 슬롯 소관이고
+# (tests/unit/test_stock_analysis_worker_surface.py), 근거 없는 좌표 합성은 여기서 400 으로 막는다.
+
+
+def _evaluation_client(tmp_path):
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+
+    from tests.unit.test_company_analysis import _analysis
+
+    base = _analysis()
+    analysis = replace(
+        base,
+        evidence=replace(
+            base.evidence,
+            sections=tuple(
+                replace(section, section="price_bars")
+                if section.section == "price_supply"
+                else section
+                for section in base.evidence.sections
+            ),
+        ),
+    )
+    state_dir, ledger_dir, observe_dir = (
+        tmp_path / "state", tmp_path / "ledger", tmp_path / "observe",
+    )
+    for path in (state_dir, ledger_dir, observe_dir):
+        path.mkdir(parents=True, exist_ok=True)
+    CompanyAnalysisStore(observe_dir).save(analysis)
+    client = TestClient(create_app(
+        state_dir, ledger_dir,
+        surface_snapshot_path=observe_dir / "surface_snapshot.json",
+        observe_dir=observe_dir, inbox_dir=tmp_path / "inbox",
+        knowledge_root=tmp_path / "knowledge",
+    ))
+    return client, state_dir, analysis
+
+
+def test_evaluate_scenarios_route_persists_one_pending_job_with_server_pinned_identity(tmp_path):
+    client, state_dir, analysis = _evaluation_client(tmp_path)
+
+    response = client.post("/api/stock/evaluate_scenarios", json={"symbol": "005930"})
+    body = response.json()
+
+    assert (response.status_code, body["ok"], body["status"]) == (200, True, "PENDING")
+    assert body["identity_source"] == "STORED_ANALYSIS"  # 화면 입력이 아니라 정본에서 각인
+    assert body["evaluation"] == "PENDING_WORKER"        # 판정 전이라는 사실을 숨기지 않는다
+    assert (body["analysis_id"], body["analysis_revision"]) == (
+        analysis.analysis_id, analysis.revision,
+    )
+    assert body["evidence_set_id"] == analysis.evidence.evidence_set_id
+    assert analysis.market_snapshot is not None
+    assert body["bar_revision"] == analysis.market_snapshot.bar_revision
+    assert (body["candidate_id"], body["scan_run_id"]) == (None, None)
+    job = ScenarioEvaluationJobStore(state_dir).load(body["request_id"])
+    assert job is not None and job.status is ScenarioEvaluationJobStatus.PENDING
+    assert job.actor == "desk" and job.market == "KR"
+
+
+def test_evaluate_scenarios_route_creates_no_job_without_a_stored_analysis(tmp_path):
+    """분석 identity 가 없으면 400 — 근거 없는 평가 좌표를 만들지 않는다(D-047)."""
+    client, state_dir, _analysis = _evaluation_client(tmp_path)
+
+    response = client.post("/api/stock/evaluate_scenarios", json={"symbol": "000660"})
+    body = response.json()
+
+    assert (response.status_code, body["ok"]) == (400, False)
+    assert body["error_code"] == "ANALYSIS_REQUIRED"
+    assert not scenario_evaluation_jobs_dir(state_dir).exists()
+
+
+def test_evaluate_scenarios_route_rejects_incomplete_or_stale_identity_without_a_job(tmp_path):
+    client, state_dir, analysis = _evaluation_client(tmp_path)
+
+    no_symbol = client.post("/api/stock/evaluate_scenarios", json={})
+    assert (no_symbol.status_code, no_symbol.json()["error_code"]) == (400, "SYMBOL_REQUIRED")
+    half_candidate = client.post("/api/stock/evaluate_scenarios", json={
+        "symbol": "005930", "candidate_id": "cand-1",
+    })
+    assert (half_candidate.status_code, half_candidate.json()["error_code"]) == (
+        400, "CANDIDATE_IDENTITY_INCOMPLETE",
+    )
+    # 미장 후보는 별도 관측 루트라 여기서 pin 하면 영원히 REJECTED 가 된다 — 만들지 않는다.
+    us_candidate = client.post("/api/stock/evaluate_scenarios", json={
+        "symbol": "AAPL", "market": "US", "candidate_id": "c-1", "scan_run_id": "r-1",
+    })
+    assert (us_candidate.status_code, us_candidate.json()["error_code"]) == (
+        400, "CANDIDATE_MARKET_UNSUPPORTED",
+    )
+    stale_pin = client.post("/api/stock/evaluate_scenarios", json={
+        "symbol": "005930", "analysis_revision": "company_analysis.v1:git:old",
+    })
+    stale_body = stale_pin.json()
+    assert (stale_pin.status_code, stale_body["error_code"]) == (
+        409, "ANALYSIS_IDENTITY_MISMATCH",
+    )
+    assert stale_body["mismatched_fields"] == ["analysis_revision"]
+    assert stale_body["current"]["analysis_revision"] == analysis.revision
+    assert not scenario_evaluation_jobs_dir(state_dir).exists()
+
+
+def test_evaluate_scenarios_route_pins_the_stored_symbol_not_the_request_casing(tmp_path):
+    """소문자 요청도 정본 심볼로 각인한다 — 워커의 exact identity 대조를 통과해야 한다."""
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+
+    client, state_dir, kr_analysis = _evaluation_client(tmp_path)
+    us_analysis = replace(
+        kr_analysis,
+        analysis_id="analysis-AAPL-1",
+        identity=replace(kr_analysis.identity, symbol="AAPL", market="US"),
+        evidence=replace(kr_analysis.evidence, symbol="AAPL", market="US"),
+    )
+    CompanyAnalysisStore(tmp_path / "observe").save(us_analysis)
+
+    body = client.post(
+        "/api/stock/evaluate_scenarios", json={"symbol": "aapl", "market": "us"},
+    ).json()
+
+    assert (body["ok"], body["symbol"], body["market"]) == (True, "AAPL", "US")
+    job = ScenarioEvaluationJobStore(state_dir).load(body["request_id"])
+    assert job is not None and (job.symbol, job.market) == ("AAPL", "US")
+
+
+def test_evaluate_scenarios_route_folds_repeat_requests_into_one_job(tmp_path):
+    """같은 분석 identity 재요청은 job 을 늘리지 않고 같은 영수증을 돌려준다(멱등)."""
+    client, state_dir, _analysis = _evaluation_client(tmp_path)
+
+    first = client.post("/api/stock/evaluate_scenarios", json={"symbol": "005930"}).json()
+    second = client.post("/api/stock/evaluate_scenarios", json={"symbol": "005930"}).json()
+
+    assert first["request_id"] == second["request_id"]
+    assert (first["reused"], second["reused"]) == (False, True)
+    assert len(list(scenario_evaluation_jobs_dir(state_dir).glob("*.json"))) == 1

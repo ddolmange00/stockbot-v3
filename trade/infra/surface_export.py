@@ -84,7 +84,11 @@ from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
 from trade.infra.external_position_annotations import ExternalPositionAnnotationStore
 from trade.infra.runtime.control_requests import RuntimeControlStore
 from trade.infra.runtime.heartbeat import heartbeat_age_seconds, read_heartbeat
-from trade.infra.runtime.idle_policy import kr_session_open, us_session_open
+from trade.infra.runtime.idle_policy import (
+    kr_session_open,
+    us_session_open,
+    xkrx_calendar_or_none,
+)
 from trade.infra.runtime.run_mode import RunMode, resolve_partition
 from trade.infra.runtime.runtime_manifest import read_runtime_manifest
 from trade.infra.surface_command_receipts import (
@@ -4803,6 +4807,43 @@ def _surface_writer_is_live(settings: Any, *, now: datetime) -> bool:
     ).get("loop_running") is True
 
 
+# 브리핑 발행 게이트가 쓰는 KR 확정 휴장 캘린더 — **프로세스당 1회만** 구성하고 재사용한다(첫
+# 구성은 XKRX 세션 테이블 계산이라 수 초, 이후는 메모리 lookup). ``_built`` 플래그가 "아직 안 만듦"과
+# "만들었는데 미가용(None)"을 구분해, 패키지가 없는 환경에서 매 export 마다 재시도하지 않는다.
+_kr_holiday_calendar: Any = None
+_kr_holiday_calendar_built = False
+
+
+def _kr_holiday_calendar_or_none() -> Any:
+    """XKRX 휴장 캘린더(지연 구성·재사용). 미가용이면 ``None`` = 모름(게이트 없이 기존 동작)."""
+    global _kr_holiday_calendar, _kr_holiday_calendar_built
+    if not _kr_holiday_calendar_built:
+        _kr_holiday_calendar = xkrx_calendar_or_none()
+        _kr_holiday_calendar_built = True
+    return _kr_holiday_calendar
+
+
+def _kr_confirmed_non_trading_session(session_date: str) -> bool:
+    """``session_date``(YYYY-MM-DD)가 **확정 휴장일**이면 True. 모름·미가용·조회실패는 False.
+
+    ``is_open_day`` 가 ``False`` 를 준 경우만 차단한다 — ``None``(모름)이나 캘린더 미가용은 기존
+    동작을 그대로 둔다(원칙 A: 모름을 휴장으로 날조하지 않는다). 조회 예외도 흡수한다: XKRX 세션
+    범위는 구성 시점 기준 ±1년이라 장수 프로세스가 경계를 넘으면 ``DateOutOfBounds`` 가 나는데,
+    전파시키면 표면 export 전체가 죽는다(브리핑 한 건 때문에 스냅샷을 잃지 않는다).
+    """
+    calendar = _kr_holiday_calendar_or_none()
+    if calendar is None:
+        return False
+    try:
+        return calendar.is_open_day(session_date.replace("-", "")) is False
+    except Exception as exc:
+        log.warning(
+            "market_brief_calendar_check_failed",
+            extra={"session_date": session_date, "error": repr(exc)[:200]},
+        )
+        return False
+
+
 def _export_surface_snapshot_unlocked(
     settings: Any,
     *,
@@ -4862,7 +4903,32 @@ def _export_surface_snapshot_unlocked(
                 "session_date": market_trading_date("KR", cutoff) if cutoff else None,
             },
         )
-    if archive_market_brief and brief_kind is not None and cutoff is not None and not stale_scan_content:
+    # 2026-08-17(광복절 대체공휴일) 실사고 2중 방어: 위 stale 게이트는 "후보의 거래일 ≠ 세션 날짜"만
+    # 본다. **휴장 평일**에는 스캔이 실제로 그날 날짜로 돌아 산출을 내므로(워커 슬롯이 요일만 봤다 —
+    # scripts/ops/stock_analysis_worker._kr_research_scan_slot) 두 날짜가 같아 stale 게이트를 통과하고,
+    # 순수 달력 날짜인 ``market_trading_date`` 가 휴장일을 세션으로 오인해 브리핑이 발행됐다(실물:
+    # PREMARKET 1 + POSTMARKET 3건). 슬롯 게이트가 원천이고 이것은 발행 직전 마지막 방어다 — 스캔
+    # 산출이 어디서 왔든 확정 휴장일에는 그 날짜의 세션 브리핑을 짓지 않는다.
+    session_date = market_trading_date("KR", cutoff) if cutoff is not None else None
+    non_trading_session = (
+        archive_market_brief
+        and brief_kind is not None
+        and session_date is not None
+        and not stale_scan_content  # skip 사유는 하나만 남긴다(위 stale 로그가 이미 설명)
+        and _kr_confirmed_non_trading_session(session_date)
+    )
+    if non_trading_session:
+        log.info(
+            "market_brief_skipped_non_trading_session",
+            extra={"kind": brief_kind.value, "session_date": session_date},
+        )
+    if (
+        archive_market_brief
+        and brief_kind is not None
+        and cutoff is not None
+        and not stale_scan_content
+        and not non_trading_session
+    ):
         state_root = resolve_state_dir(settings)
         try:
             MarketBriefStore(state_root).append(

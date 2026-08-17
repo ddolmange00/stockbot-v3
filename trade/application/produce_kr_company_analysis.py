@@ -5,7 +5,7 @@ import hashlib
 import logging
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from datetime import time as dt_time
@@ -36,7 +36,6 @@ from trade.application.produce_company_analysis import (
 )
 from trade.observe.feed.kis_daily_minute_records import (
     DAILY_MINUTE_CHART_PATH,
-    DAILY_MINUTE_CHART_TR_ID,
     build_daily_minute_chart_params,
     fetch_daily_minute_history,
     resample_minute_bars,
@@ -46,6 +45,7 @@ from trade.observe.feed.kis_daily_records import (
     build_daily_chart_params,
     fetch_daily_history,
 )
+from trade.observe.market_data.kis_minute_records import MinuteBar
 from trade.observe.providers.dart_business_report import (
     load_business_document_cached,
     load_latest_business_report_receipt_cached,
@@ -78,7 +78,7 @@ from trade.observe.providers.kis_supply_short_providers import (
     fetch_kis_investor_flow,
 )
 from trade.observe.providers.naver_news import FetchFn, fetch_naver_news
-from trade.shared.contracts.chart_series import ChartSeries
+from trade.shared.contracts.chart_series import ChartSeries, ChartSeriesContractError
 from trade.shared.contracts.company_analysis import (
     CompanyAnalysis,
     CreditBalanceSeries,
@@ -133,14 +133,36 @@ _GOVERNANCE_LOOKBACK_DAYS = 1095
 # 종목당 한 번만 받고, 표제/이벤트 표시창은 기존 90일을 유지한다.
 _DISCLOSURE_STATE_LOOKBACK_DAYS = 450
 
-# 장중 1·5·15분봉(RD-8.8): KIS 일자지정 1분봉을 한 번 받아 세 시간축을 로컬 합성한다.
-# 깊이 5 거래일 = 1콜 120행 × 4콜/일 = **20콜**. 시간축 수가 늘어도 공급자 콜은 늘지 않으며,
-# 더 깊게 가면(10일=40콜) 분석 1건 콜 예산이 배로 뛴다 — 예산은 계약 테스트로 고정한다.
-_INTRADAY_INTERVAL = "15m"
-_INTRADAY_INTERVALS: tuple[tuple[str, int], ...] = (("1m", 1), ("5m", 5), ("15m", 15))
-_INTRADAY_SESSION_DAYS = 5
+# 장중 1·5·15분봉(RD-8.8 → DK-2⑤): KIS 일자지정 1분봉(``TrIds.daily_minute_chart``)을 받아
+# 세 시간축을 로컬 합성한다. 당일분봉 TR 은 최근 세션만 주므로 과거 심도는 이 경로가 유일하다.
+#
+# **콜 예산 계약**(분석 1건 · KIS rate-limit 은 앱키 단위 프로세스 전역이라 상한을 상수로 못박는다):
+#
+#     (갱신 _INTRADAY_REFRESH_SESSIONS + 백필 _INTRADAY_BACKFILL_SESSIONS) × _INTRADAY_PAGES_PER_DATE
+#     = (2 + 3) × 5 = **최대 25콜/분석** (실측 4페이지/세션이므로 통상 20콜)
+#
+# 구 구현은 매 분석이 최근 5세션을 **전량** 재조회해 같은 20콜을 쓰면서도 심도가 5세션에 갇혔다.
+# 이제 이미 저장된 세션은 다시 받지 않으므로(``_plan_intraday_fetch``) 같은 예산으로 분석을
+# 반복할수록 심도가 목표까지 쌓인다(5세션 → 20세션까지 6회). 예산은 계약 테스트로 고정한다.
+_INTRADAY_REFRESH_SESSIONS = 2   # 최신 2세션은 항상 재조회 — 당일은 진행 중이고, 장중에 돌린
+                                 # 분석이 남긴 전일 세션은 장 마감까지의 봉이 빠져 있을 수 있다.
+_INTRADAY_BACKFILL_SESSIONS = 3  # 한 분석이 새로 메우는 과거 결측 세션 수(예산의 나머지).
 # 하루 ≈ 382행 / 120행 = 3.2 → 4콜. 경계 여유 1.
 _INTRADAY_PAGES_PER_DATE = 5
+
+# (라벨, 분, 보관 세션 수). 보관 세션 = 그 시간축의 시리즈가 들고 있는 거래일 수 = 파일 크기 상한.
+# 심도를 시간축마다 다르게 주는 이유는 **디스크**다. 2026-08-17 실측(000660): 봉당 180B ·
+# 5세션 기준 1m 1,905봉 332KB · 5m 385봉 67KB · 15m 135봉 24KB. 분석 1건은 latest + 불변
+# revision 사본 2벌을 쓰는데 chart_series revision 은 retention 대상이 아니다(실측 by_id 341MB).
+# 그래서 다주(多週) 장중 구조를 읽는 15분봉에 심도를 몰아주고(20세션 ≈ 96KB), 5분봉은 2주
+# (10세션 ≈ 134KB), 1분봉은 현행 5세션을 유지한다 → 분석당 영속 바이트 423KB→560KB(+32%).
+# 세 축 모두 같은 1분 원천에서 합성되므로 심도가 늘어도 공급자 콜은 늘지 않는다.
+_INTRADAY_INTERVAL = "15m"
+_INTRADAY_INTERVALS: tuple[tuple[str, int, int], ...] = (
+    ("1m", 1, 5), ("5m", 5, 10), ("15m", 15, 20),
+)
+# 조회 대상 거래일 창 = 가장 깊은 시간축의 보관 세션 수.
+_INTRADAY_TARGET_SESSIONS = max(sessions for _label, _minutes, sessions in _INTRADAY_INTERVALS)
 _NXT_PAGES_PER_DATE = 4
 _NXT_MORNING_CLOSE, _NXT_AFTER_OPEN = dt_time(8, 50), dt_time(15, 40)
 
@@ -179,6 +201,114 @@ def _optional_positive_number(value: object) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) and number > 0 else None
+
+
+def _covered_intraday_sessions(history: Iterable[Sequence[MinuteBar]]) -> set[str]:
+    """승계 가능한 이력이 이미 담고 있는 거래일(``YYYYMMDD``).
+
+    시간축들의 **합집합**을 쓴다. 1분봉은 보관 세션이 더 짧아(``_INTRADAY_INTERVALS``) 과거
+    세션이 먼저 잘려나가므로, 1분봉만 기준으로 삼으면 이미 받아 둔 세션을 매 분석 다시 받는다
+    (예산 낭비 + 깊은 백필이 영원히 밀린다).
+    """
+    covered: set[str] = set()
+    for bars in history:
+        covered.update(bar.timestamp.strftime("%Y%m%d") for bar in bars)
+    return covered
+
+
+def _matches_daily_price_basis(
+    stored: Sequence[MinuteBar], daily_close: dict[str, float], *, tolerance: float = 0.05
+) -> bool:
+    """저장된 장중 이력이 **지금의 일봉과 같은 가격 기준**인가(액면분할·병합·무상증자 감지).
+
+    분봉은 원주가로 저장되고(``adjusted=False``) 일봉은 KIS 수정주가라(DK-2②), 보관 창 안에서
+    주식수 변경 사건이 일어나면 **사건 이전** 세션의 분봉만 옛 기준으로 남는다. 구 구현은 매
+    분석이 창 전체를 재조회해 저절로 새 기준으로 갈아탔는데, 이력을 승계하는 순간 그 자기치유가
+    사라진다 — 이 검사가 그 자리를 대신한다(§3-J: 병합이 만든 새 결합을 그 자리에서 막는다).
+
+    가장 오래된 저장 세션 하나만 본다 — 사건 이전 세션은 전부 어긋나므로 그중 가장 오래된
+    것이 반드시 걸린다. 그 세션 마지막 봉의 종가(정상 세션이면 15:30 종가단일가 = 그날 종가)를
+    같은 날 일봉 종가와 비교한다: 사건이 없으면 같은 체결가라 오차가 사실상 0, 2:1 분할이면
+    50%, 20% 무상증자면 16.7% 어긋난다. 5% 임계가 그 사이를 가른다.
+
+    판정 근거가 없으면(그날 일봉 부재·종가 비양수) **참**으로 둔다 — 근거 없이 이력을 버리지 않는다.
+    """
+    if not stored:
+        return True
+    oldest_date = min(bar.timestamp.date() for bar in stored)
+    session = [bar for bar in stored if bar.timestamp.date() == oldest_date]
+    reference = daily_close.get(oldest_date.strftime("%Y%m%d"))
+    if reference is None or reference <= 0:
+        return True
+    last_close = max(session, key=lambda bar: bar.timestamp).close
+    return abs(last_close - reference) / reference <= tolerance
+
+
+def _plan_intraday_fetch(session_dates: Sequence[str], covered: set[str]) -> list[str]:
+    """이번 분석이 조회할 거래일(최신순) — 콜 예산 계약의 집행 지점.
+
+    * 최신 ``_INTRADAY_REFRESH_SESSIONS`` 세션은 저장 여부와 무관하게 **항상** 다시 받는다
+      (당일은 진행 중이고, 장중에 돌린 분석이 남긴 전일 세션은 마감까지의 봉이 빠져 있다).
+    * 그 아래로는 저장본에 **없는** 세션만 최신순으로 최대 ``_INTRADAY_BACKFILL_SESSIONS`` 개.
+
+    남는 한계(정직 표기): 세션이 한 번 저장되면 그 뒤로는 "받은 것"으로 본다. 장중 실행분이
+    남긴 부분 세션은 다음 날 갱신 창(위 2세션) 안에서 완성되지만, 이틀 이상 분석이 없으면
+    부분인 채로 남는다(봉이 사라지지는 않는다 — 깊이만 덜 찬다).
+    """
+    newest_first = sorted({str(value).strip() for value in session_dates}, reverse=True)
+    refresh = newest_first[:_INTRADAY_REFRESH_SESSIONS]
+    backfill = [
+        date for date in newest_first[_INTRADAY_REFRESH_SESSIONS:] if date not in covered
+    ]
+    return refresh + backfill[:_INTRADAY_BACKFILL_SESSIONS]
+
+
+def _stored_intraday_bars(series: ChartSeries | None) -> list[MinuteBar]:
+    """저장된 장중 시리즈를 다시 봉 객체로 — 이번에 받지 않은 과거 세션의 보존 입력.
+
+    라벨(``YYYY-MM-DD HH:MM``)은 시리즈의 ``timezone`` 이 소유하는 거래소 로컬 시각이라
+    그 tz 로 되읽는다(KRX 는 DST 가 없어 라벨→시각→라벨 왕복이 항등). 라벨/타임존이
+    읽히지 않으면 병합 입력을 비우고 이번 조회분만 쓴다(조용히 시각을 지어내지 않는다).
+    """
+    if series is None:
+        return []
+    try:
+        # ZoneInfo: 미등록 키=ZoneInfoNotFoundError(KeyError) · 형식 위반=ValueError · tzdata I/O=OSError.
+        tz = ZoneInfo(series.timezone)
+    except (KeyError, ValueError, OSError):
+        logger.warning(
+            "stored intraday series %s %s has unusable timezone %r; merging without history",
+            series.symbol, series.interval, series.timezone,
+        )
+        return []
+    bars: list[MinuteBar] = []
+    for bar in series.bars:
+        try:
+            stamp = datetime.strptime(bar.date, "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+        except ValueError:
+            continue  # 일봉 라벨이 장중 슬롯에 들어온 경우 — 계약상 불가하지만 지어내지 않는다
+        bars.append(MinuteBar(
+            timestamp=stamp, open=bar.open, high=bar.high, low=bar.low,
+            close=bar.close, volume=bar.volume,
+        ))
+    return bars
+
+
+def _merge_intraday_bars(
+    stored: Sequence[MinuteBar], fetched: Sequence[MinuteBar], *, keep_sessions: int
+) -> list[MinuteBar]:
+    """저장본 + 이번 조회분 → 시간순 병합 후 최근 ``keep_sessions`` 거래일만 남긴다.
+
+    같은 시각은 **이번 조회분이 이긴다** — 부분 세션을 다시 받아 완성하는 것이 재조회의
+    목적이라 옛 봉이 새 봉을 이기면 갱신 자체가 무의미해진다. 보관 세션 트림은 파일 크기
+    상한(시간축별 계약)이자 latest 포인터가 무한히 커지지 않게 하는 지점이다.
+    """
+    if keep_sessions < 1:
+        raise ValueError(f"keep_sessions must be >= 1, got {keep_sessions}")
+    merged = {bar.timestamp: bar for bar in stored}
+    merged.update({bar.timestamp: bar for bar in fetched})
+    keep = set(sorted({stamp.date() for stamp in merged}, reverse=True)[:keep_sessions])
+    return [merged[stamp] for stamp in sorted(merged) if stamp.date() in keep]
 
 
 def _accountless(client: Any) -> None:
@@ -570,19 +700,52 @@ def produce_kr_company_analysis(
         """최근 거래일들의 1분 원천 → 1·5·15분 ChartSeries를 한 번에 저장한다.
 
         거래일 목록은 **이미 받아 둔 일봉의 마지막 N개 날짜**에서 온다(추가 콜 0 · 휴장일을
-        고를 수 없음 — 달력으로 역산하면 공휴일에 빈 응답을 받아 콜을 버린다).
+        고를 수 없음 — 달력으로 역산하면 공휴일에 빈 응답을 받아 콜을 버린다). 저장소에 별도의
+        거래일 달력을 두지 않는 이유가 이것이다 — 일봉 응답 자체가 실측 거래일 원장이다.
+
+        조회 대상은 그 창 전체가 아니라 ``_plan_intraday_fetch`` 가 고른 세션뿐이다(갱신 2 +
+        결측 백필 3). 이미 저장된 과거 세션은 다시 받지 않고 **병합**으로 승계하므로 심도는
+        분석을 반복할수록 쌓이고 콜 예산은 매번 같다. 승계 전에 옛 이력이 지금 일봉과 같은
+        가격 기준인지 확인한다(``_matches_daily_price_basis`` — 분할·병합 뒤 옛 기준 봉 차단).
 
         실패 격리: 분봉은 일봉의 **보강**이다. 여기서 무슨 일이 나든 일봉 시계열과 price_bars
         섹션은 살아남고, 실패 사유만 evidence.blank_reason 으로 표면에 노출한다(§O-② 조용한
         폴백 금지 — 빈 15분 차트를 '거래 없음'처럼 보이게 두지 않는다).
         """
-        dates = [bar.date for bar in daily_bars[-_INTRADAY_SESSION_DAYS:]]
+        dates = [bar.date for bar in daily_bars[-_INTRADAY_TARGET_SESSIONS:]]
         if not dates:
             return {}, "분봉: 일봉 날짜가 없어 장중 조회 기준일을 정할 수 없음"
 
+        daily_close = {bar.date: bar.close for bar in daily_bars}
+        history_by_interval: dict[str, list[MinuteBar]] = {}
+        for interval, _minutes, _sessions in _INTRADAY_INTERVALS:
+            try:
+                stored = chart_store.load("KR", inner.symbol, interval)
+            except (ChartSeriesContractError, ValueError) as exc:
+                # 손상된 저장본은 승계 입력에서만 빼고(이번 조회분으로 새로 쓴다) 분석은 계속한다.
+                logger.warning(
+                    "stored %s intraday series for %s unreadable: %r; rebuilding from this fetch",
+                    interval, inner.symbol, exc,
+                )
+                stored = None
+            history = _stored_intraday_bars(stored)
+            if not _matches_daily_price_basis(history, daily_close):
+                logger.warning(
+                    "stored %s intraday history for %s is on a different price basis than the "
+                    "adjusted daily series (corporate action in window); rebuilding from this fetch",
+                    interval, inner.symbol,
+                )
+                history = []
+            history_by_interval[interval] = history
+        # 기준 불일치로 버린 이력은 covered 에서도 빠진다 — 그래야 이번 조회가 그 구간을 다시
+        # 채워 구멍 없는 최신 연속 구간이 된다(승계 판정 → 계획 순서가 뒤바뀌면 안 되는 이유).
+        fetch_dates = _plan_intraday_fetch(
+            dates, _covered_intraday_sessions(history_by_interval.values())
+        )
+
         def fetch_minute_page(date: str, anchor: str) -> dict:
             return quote_client.query(
-                tr_id=DAILY_MINUTE_CHART_TR_ID,
+                tr_id=quote_client.config.tr_ids.daily_minute_chart,
                 path=DAILY_MINUTE_CHART_PATH,
                 params=build_daily_minute_chart_params(
                     inner.symbol, date_yyyymmdd=date, anchor_hhmmss=anchor
@@ -595,7 +758,7 @@ def produce_kr_company_analysis(
 
             def fetch_nxt_page(date: str, anchor: str) -> dict:
                 return quote_client.query(
-                    tr_id=DAILY_MINUTE_CHART_TR_ID,
+                    tr_id=quote_client.config.tr_ids.daily_minute_chart,
                     path=DAILY_MINUTE_CHART_PATH,
                     params=build_daily_minute_chart_params(
                         inner.symbol,
@@ -657,18 +820,25 @@ def produce_kr_company_analysis(
         try:
             minute_bars = fetch_daily_minute_history(
                 fetch_minute_page,
-                dates=dates,
+                dates=fetch_dates,
                 max_pages_per_date=_INTRADAY_PAGES_PER_DATE,
             )
             # 완료 구간 판정 기준은 달력 현재가 아니라 이 분석의 PIT 커토프다(같은 revision 안에서
             # 봉과 커토프가 어긋나지 않는다).
             series_by_interval: dict[str, ChartSeries] = {}
-            for interval, minutes in _INTRADAY_INTERVALS:
+            for interval, minutes, sessions in _INTRADAY_INTERVALS:
                 resampled = resample_minute_bars(
                     minute_bars, minutes=minutes, now=cutoff_kst
                 )
                 if not resampled:
+                    # 이번 조회가 한 구간도 못 만들었으면 저장본을 as_of 만 바꿔 다시 쓰지 않는다
+                    # (받지 못한 것을 새로 받은 것처럼 보이게 하지 않는다 — 기존 latest 는 그대로).
                     return {}, f"분봉: 완료된 {minutes}분 구간 없음"
+                merged = _merge_intraday_bars(
+                    history_by_interval.get(interval, []),
+                    resampled,
+                    keep_sessions=sessions,
+                )
                 series_by_interval[interval] = build_intraday_chart_series(
                     symbol=inner.symbol,
                     market="KR",
@@ -679,7 +849,7 @@ def produce_kr_company_analysis(
                     source="kis_daily_minute_history",
                     as_of=inner.pit_cutoff,
                     gap_count=None,
-                    bars=resampled,
+                    bars=merged,
                 )
             for series in series_by_interval.values():
                 chart_store.save(series)
@@ -768,7 +938,7 @@ def produce_kr_company_analysis(
                 quote_revision,
                 *(
                     intraday[interval].bar_set_id
-                    for interval, _minutes in _INTRADAY_INTERVALS
+                    for interval, _minutes, _sessions in _INTRADAY_INTERVALS
                     if interval in intraday
                 ),
             )
@@ -801,7 +971,8 @@ def produce_kr_company_analysis(
                     ),
                     intraday_bar_revisions=tuple(
                         (interval, intraday[interval].bar_set_id)
-                        for interval, _minutes in _INTRADAY_INTERVALS if interval in intraday
+                        for interval, _minutes, _sessions in _INTRADAY_INTERVALS
+                        if interval in intraday
                     ),
                     listed_shares=listed_shares,
                     # lstn_stcn 은 **보통주** 상장주식수다(우선주 미포함) — 정의를 값과 함께 실어

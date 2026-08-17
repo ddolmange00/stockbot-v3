@@ -2636,6 +2636,128 @@ def test_surface_export_skips_brief_when_scan_content_is_from_another_session(tm
     assert brief.kind is BriefKind.POSTMARKET
 
 
+class _FakeKrHolidayCalendar:
+    """주입용 거래일 캘린더 — 날짜별 ``is_open_day`` 판정을 고정한다(실 XKRX 의존 제거)."""
+
+    def __init__(self, verdicts: dict[str, bool | None], *, raises: bool = False) -> None:
+        self._verdicts = verdicts
+        self._raises = raises
+        self.asked: list[str] = []
+
+    def is_open_day(self, yyyymmdd: str) -> bool | None:
+        self.asked.append(yyyymmdd)
+        if self._raises:
+            raise RuntimeError("date out of calendar bounds")
+        return self._verdicts.get(yyyymmdd)
+
+
+def _holiday_snapshot(trading_date: str, *, generated: str):
+    from tests.unit.test_market_brief import _snapshot
+
+    snap = _snapshot(generated=generated)
+    snap["candidates"]["scan_mode"] = "CLOSE"
+    snap["candidates"]["trading_date"] = trading_date  # 같은 날짜 = 위 stale 게이트는 통과한다
+    return snap
+
+
+def test_surface_export_skips_brief_on_a_confirmed_non_trading_session(tmp_path, monkeypatch, caplog):
+    """2026-08-17(광복절 대체공휴일) 회귀: 휴장일 세션 브리핑은 발행하지 않는다.
+
+    앞의 stale 게이트는 "후보 거래일 ≠ 세션 날짜"만 본다. 휴장 평일에는 스캔이 실제로 그날 날짜로
+    돌아 산출을 내므로 두 날짜가 같아 그 게이트를 통과하고, 순수 달력 날짜인 ``market_trading_date``
+    가 휴장일을 세션으로 오인해 발행됐다(실물 PREMARKET 1 + POSTMARKET 3건). 발행 직전 캘린더로
+    한 번 더 막는다.
+    """
+    import logging
+
+    from trade.application.market_brief_store import MarketBriefStore
+
+    snap = _holiday_snapshot("2026-08-17", generated="2026-08-17T00:10:00+00:00")  # KST 09:10
+    calendar = _FakeKrHolidayCalendar({"20260817": False, "20260818": True})
+    monkeypatch.setattr(
+        surface_export,
+        "build_surface_snapshot",
+        lambda settings, now=None, allow_network_enrichment=True: snap,
+    )
+    monkeypatch.setattr(surface_export, "_kr_holiday_calendar_or_none", lambda: calendar)
+
+    with caplog.at_level(logging.INFO, logger="trade.infra.surface_export"):
+        surface_export.export_surface_snapshot(
+            _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
+        )
+
+    assert MarketBriefStore(tmp_path / "state").catalog("2026-08-17").briefs == ()
+    skips = [r for r in caplog.records if r.getMessage() == "market_brief_skipped_non_trading_session"]
+    assert [r.session_date for r in skips] == ["2026-08-17"]
+    assert [r.kind for r in skips] == [BriefKind.POSTMARKET.value]
+    assert calendar.asked == ["20260817"]
+
+    # 다음 거래일(개장 확정)은 그대로 발행된다 — 게이트가 과차단이 아님을 같은 캘린더로 고정.
+    open_snap = _holiday_snapshot("2026-08-18", generated="2026-08-18T00:10:00+00:00")
+    monkeypatch.setattr(
+        surface_export,
+        "build_surface_snapshot",
+        lambda settings, now=None, allow_network_enrichment=True: open_snap,
+    )
+    surface_export.export_surface_snapshot(
+        _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
+    )
+    (brief,) = MarketBriefStore(tmp_path / "state").catalog("2026-08-18").briefs
+    assert brief.kind is BriefKind.POSTMARKET
+
+
+@pytest.mark.parametrize(
+    "calendar_factory",
+    [
+        pytest.param(lambda: _FakeKrHolidayCalendar({"20260817": None}), id="unknown"),
+        pytest.param(lambda: None, id="calendar-unavailable"),
+        pytest.param(lambda: _FakeKrHolidayCalendar({}, raises=True), id="lookup-raises"),
+    ],
+)
+def test_surface_export_still_publishes_when_the_trading_day_is_not_confirmed_closed(
+    tmp_path, monkeypatch, calendar_factory,
+):
+    """확정 휴장(``is False``)만 차단한다 — 모름·미가용·조회예외는 기존 발행 동작을 유지한다.
+
+    조회 예외까지 흡수하는 이유: XKRX 세션 범위는 구성 시점 기준 ±1년이라 장수 프로세스가 경계를
+    넘으면 ``DateOutOfBounds`` 가 나는데, 전파시키면 브리핑 한 건 때문에 표면 스냅샷 전체를 잃는다.
+    """
+    from trade.application.market_brief_store import MarketBriefStore
+
+    snap = _holiday_snapshot("2026-08-17", generated="2026-08-17T00:10:00+00:00")
+    monkeypatch.setattr(
+        surface_export,
+        "build_surface_snapshot",
+        lambda settings, now=None, allow_network_enrichment=True: snap,
+    )
+    monkeypatch.setattr(surface_export, "_kr_holiday_calendar_or_none", calendar_factory)
+
+    surface_export.export_surface_snapshot(
+        _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
+    )
+
+    (brief,) = MarketBriefStore(tmp_path / "state").catalog("2026-08-17").briefs
+    assert brief.kind is BriefKind.POSTMARKET
+
+
+def test_surface_export_holiday_calendar_is_constructed_once_per_process(monkeypatch):
+    """XKRX 구성은 첫 호출에 수 초 — 60초 주기 export 가 매번 재구성하면 안 된다(미가용도 1회)."""
+    builds = {"n": 0}
+
+    def _build():
+        builds["n"] += 1
+        return None
+
+    monkeypatch.setattr(surface_export, "xkrx_calendar_or_none", _build)
+    monkeypatch.setattr(surface_export, "_kr_holiday_calendar", None)
+    monkeypatch.setattr(surface_export, "_kr_holiday_calendar_built", False)
+
+    assert surface_export._kr_holiday_calendar_or_none() is None
+    assert surface_export._kr_holiday_calendar_or_none() is None
+    assert builds["n"] == 1
+    assert surface_export._kr_confirmed_non_trading_session("2026-08-17") is False
+
+
 def test_surface_export_can_reproject_without_creating_market_brief(tmp_path, monkeypatch):
     from trade.application.market_brief_store import MarketBriefStore
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 from trade.shared.kis.config import (
     PAPER_TR_IDS,
+    PROD_TR_IDS,
     KisConfigError,
     from_settings,
 )
@@ -123,6 +124,9 @@ def test_from_quote_settings_no_account_ok():
     # quote-relevant TR_IDs present (reused PAPER_TR_IDS)
     assert cfg.tr_ids.price == "FHKST01010100"
     assert cfg.tr_ids.minute_chart == "FHKST03010200"
+    # 일자지정 분봉(과거 세션 심도의 유일한 경로) — FH* 시세 id 는 paper/prod 공용이다.
+    assert cfg.tr_ids.daily_minute_chart == "FHKST03010230"
+    assert PROD_TR_IDS.daily_minute_chart == PAPER_TR_IDS.daily_minute_chart
     # structurally has what auth/transport/query read, and NO account field
     assert hasattr(cfg, "app_key") and hasattr(cfg, "base_url")
     assert not hasattr(cfg, "account_no")

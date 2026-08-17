@@ -52,6 +52,7 @@ class TrIds:
     balance: str         # inquire-balance (주식잔고)
     daily_chart: str     # inquire-daily-itemchartprice (일봉 OHLCV — ATR/RVOL baseline)
     minute_chart: str    # inquire-time-itemchartprice (분봉 OHLCV — forward verdict / ORB·VWAP)
+    daily_minute_chart: str  # inquire-time-dailychartprice (일자지정 분봉 — 과거 세션 심도)
     index_chart: str     # inquire-daily-indexchartprice (지수 일봉 — KOSPI regime / kospi_trend_ok)
     daily_ccld: str      # inquire-daily-ccld (체결/미체결)
     order_buy: str       # order-cash buy
@@ -68,6 +69,10 @@ PAPER_TR_IDS = TrIds(
     balance="VTTC8434R",
     daily_chart="FHKST03010100",
     minute_chart="FHKST03010200",
+    # 일자지정 분봉. 당일분봉 TR(FHKST03010200)은 최근 거래일 세션만 주므로(공식 명세
+    # "전일자 분봉 미제공") 과거 세션 심도는 이 TR 이 유일한 경로다. 2026-08-02 read-only
+    # probe 로 라이브 확정(1콜 120행·NEWEST-FIRST·요청일 지정), 2026-08-17 재확인.
+    daily_minute_chart="FHKST03010230",
     index_chart="FHKUP03500100",  # 2026-06-03 paper probe 라이브 확정(KOSPI 0001 rt_cd=0)
     daily_ccld="VTTC0081R",
     order_buy="VTTC0802U",
@@ -86,6 +91,7 @@ PROD_TR_IDS = TrIds(
     balance="TTTC8434R",       # inquire-balance (V2 catalog: VTTC8434R<->TTTC8434R, exact pair)
     daily_chart=PAPER_TR_IDS.daily_chart,
     minute_chart=PAPER_TR_IDS.minute_chart,
+    daily_minute_chart=PAPER_TR_IDS.daily_minute_chart,
     index_chart=PAPER_TR_IDS.index_chart,
     daily_ccld="TTTC0081R",    # inquire-daily-ccld (official KIS domestic-stock sample)
     order_buy="TTTC0802U",     # order-cash buy (V->T convention)

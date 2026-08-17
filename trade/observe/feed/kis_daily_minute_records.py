@@ -39,7 +39,9 @@ from trade.observe.market_data.kis_minute_records import (
 
 logger = logging.getLogger(__name__)
 
-DAILY_MINUTE_CHART_TR_ID = "FHKST03010230"
+# TR_ID 는 env 별 사실이라 브로커 설정이 소유한다(``TrIds.daily_minute_chart`` —
+# 당일분봉 파서가 ``TrIds.minute_chart`` 를 다루는 방식과 같다). 여기서 리터럴을 다시
+# 선언하면 두 SSOT 가 갈라진다.
 DAILY_MINUTE_CHART_PATH = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice"
 # 1콜 최대 레코드 — 2026-08-02 실측. 페이징 계획(콜 예산)의 근거 상수이지 응답 검증용이 아니다.
 DAILY_MINUTE_PAGE_MAX_ROWS = 120
@@ -250,7 +252,6 @@ def resample_minute_bars(
 
 __all__ = [
     "DAILY_MINUTE_CHART_PATH",
-    "DAILY_MINUTE_CHART_TR_ID",
     "DAILY_MINUTE_PAGE_MAX_ROWS",
     "build_daily_minute_chart_params",
     "fetch_daily_minute_history",

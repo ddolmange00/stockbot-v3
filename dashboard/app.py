@@ -37,7 +37,9 @@ and no StaticFiles/aiofiles dependency.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import hmac
+import json
 import os
 import secrets
 from datetime import UTC, datetime
@@ -71,6 +73,11 @@ from trade.application.company_research_advisor import (
 from trade.application.desk_trader_advisor import (
     TraderAdviceUnavailable,
     generate_trader_advice,
+)
+from trade.application.evaluate_scenarios_jobs import (
+    ScenarioEvaluationJobError,  # 요청 계약 위반 = 400(사유 원문 그대로)
+    ScenarioEvaluationJobStore,  # 같은 identity 재요청 판정(멱등) — 판독만
+    submit_scenario_evaluation,  # PENDING 마커 write(matcher 실행은 워커 슬롯 소관 · 네트워크 0)
 )
 from trade.application.knowledge_base import (
     knowledge_summary,  # KN-2 지식 현황(read-only · 축적 시계열은 KN-3 이 소비)
@@ -642,6 +649,18 @@ def derive_alerts(snapshot: dict) -> list[dict[str, str]]:
             "detail": str(system.get("entry_pause_reason") or "신규 진입 잠금"),
         })
     return alerts
+
+
+def _scenario_evaluation_request_id(identity: dict[str, str | None]) -> str:
+    """같은 분석·후보 identity 재요청이 **같은 job 파일**로 접히도록 만드는 결정적 request_id.
+
+    무작위 uuid 를 쓰면 버튼을 두 번 누를 때마다 PENDING job 이 하나씩 쌓이고, 워커가 같은 판정을
+    반복해 화면에 중복 영수증이 남는다. identity 가 바뀌면(새 분석 revision·다른 후보) id 도 바뀌어
+    **새 평가**가 되는 것이 이 파생의 핵심이다. 원문 값에는 콜론·슬래시가 섞이므로
+    (``krx:005930:2026-07-29``) 경로 계약(``[A-Za-z0-9][A-Za-z0-9_-]{0,127}``)에 맞게 해시한다.
+    """
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"evaluate-desk-{hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:24]}"
 
 
 def create_app(
@@ -2088,6 +2107,173 @@ def create_app(
             return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=400)
         return JSONResponse({"ok": True, "request_id": job.request_id, "symbol": job.symbol,
                              "market": job.market, "status": job.status.value})
+
+    @app.post("/api/stock/evaluate_scenarios")
+    def stock_evaluate_scenarios(body: dict) -> JSONResponse:
+        """저장 분석 정본 → durable ``EVALUATE_SCENARIOS`` **요청**(PENDING 마커 하나 · keyless).
+
+        판정(matcher 실행)은 여기서 하지 않는다 — 워커 슬롯
+        (``scripts/ops/stock_analysis_worker.py`` ``_drain_scenario_evaluations_once``)이 무네트워크로
+        처리하고 결과를 같은 job 파일에 영속한다. 결과 판독은 표면 스냅샷
+        ``scenario_evaluation_jobs`` 섹션(``/api/surface``)이다. 발주 경로·시나리오 큐 무접촉.
+
+        **identity 는 서버가 저장 분석 정본에서 읽어 각인한다**(응답 ``identity_source`` =
+        ``STORED_ANALYSIS``). 화면이 보낸 pin(``analysis_id``/``analysis_revision``/
+        ``evidence_set_id``/``bar_revision``)이 있으면 **검증만** 하고(불일치 = 409), 없으면 저장
+        분석 값을 쓴다 — 화면이 옛 revision 을 들고 있는 채로 새 분석 위에 평가가 얹히는 경합을
+        막는다. 분석이 아직 없거나 봉 identity 가 없으면 **job 을 만들지 않고 400**: 근거 없는
+        좌표 합성 금지가 이 job 계약의 존재 이유다(D-047).
+
+        후보 근거(``candidate_id``+``scan_run_id``)는 **화면이 명시할 때만** 실린다. 서버가 종목으로
+        후보를 조인하지 않는다(같은 종목의 다른 스캔 근거가 붙는 것을 구조적으로 차단 —
+        ``_find_exact_candidate`` 도 같은 규율). 후보 근거가 없으면 job 은 만들어지되 워커가
+        ``REJECTED``(``candidate_evidence``/``allowed_playbooks``/``key_levels``)를 영속한다.
+        """
+        # 심볼은 정본 파일명 어휘(대문자)로 맞춰 찾는다 — 소문자로 조회하면 대소문자 구분
+        # 파일시스템에서 "분석 없음"이 되고, 그 문자열이 job 에 각인되면 워커가 저장 분석과
+        # identity 불일치로 REJECTED 를 남긴다. 최종 각인 값은 아래에서 정본 identity 로 덮는다.
+        symbol = str(body.get("symbol") or "").strip().upper()
+        market = str(body.get("market") or "KR").strip().upper()
+        if not symbol:
+            return JSONResponse({
+                "ok": False, "error_code": "SYMBOL_REQUIRED", "error": "symbol required",
+            }, status_code=400)
+        if market not in {"KR", "US"}:
+            return JSONResponse({
+                "ok": False, "error_code": "MARKET_UNSUPPORTED",
+                "error": "market must be KR or US",
+            }, status_code=400)
+        candidate_id = str(body.get("candidate_id") or "").strip() or None
+        scan_run_id = str(body.get("scan_run_id") or "").strip() or None
+        if (candidate_id is None) != (scan_run_id is None):
+            return JSONResponse({
+                "ok": False, "error_code": "CANDIDATE_IDENTITY_INCOMPLETE",
+                "error": "candidate_id 와 scan_run_id 는 함께 보내야 합니다 — 한쪽만으로는 "
+                         "어떤 스캔 근거인지 확정되지 않습니다.",
+            }, status_code=400)
+        if candidate_id is not None and market != "KR":
+            # 후보 근거 해소는 KR 관측 루트(candidates_dir(observe_dir))만 훑는다. 미장 후보는
+            # 별도 루트(data/us/observe/candidates)라 여기서 pin 하면 영원히 REJECTED 가 된다.
+            return JSONResponse({
+                "ok": False, "error_code": "CANDIDATE_MARKET_UNSUPPORTED",
+                "error": "미장 후보 근거 pin 은 아직 배선되지 않았습니다(US 후보는 별도 관측 루트).",
+            }, status_code=400)
+        try:
+            analysis = company_analyses.load(market, symbol)
+        except (CompanyAnalysisContractError, OSError, ValueError) as exc:
+            return JSONResponse({
+                "ok": False, "error_code": "ANALYSIS_UNREADABLE",
+                "error": f"종목분석 정본 판독 실패: {exc}"[:400],
+            }, status_code=500)
+        if analysis is None:
+            return JSONResponse({
+                "ok": False, "error_code": "ANALYSIS_REQUIRED",
+                "error": "저장된 종목분석이 없어 시나리오 평가 근거를 만들 수 없습니다. "
+                         "종목분석을 먼저 실행하십시오.",
+                "symbol": symbol, "market": market,
+            }, status_code=400)
+        if analysis.market_snapshot is None:
+            return JSONResponse({
+                "ok": False, "error_code": "BAR_REVISION_MISSING",
+                "error": "저장된 분석에 봉 identity(market_snapshot.bar_revision)가 없어 "
+                         "평가 요청을 만들 수 없습니다.",
+                "symbol": symbol, "market": market,
+                "analysis_id": analysis.analysis_id,
+            }, status_code=400)
+        identity = {
+            "analysis_id": analysis.analysis_id,
+            "analysis_revision": analysis.revision,
+            "evidence_set_id": analysis.evidence.evidence_set_id,
+            "bar_revision": analysis.market_snapshot.bar_revision,
+        }
+        mismatched = sorted(
+            key for key, current in identity.items()
+            if str(body.get(key) or "").strip() not in {"", current}
+        )
+        if mismatched:
+            return JSONResponse({
+                "ok": False, "error_code": "ANALYSIS_IDENTITY_MISMATCH",
+                "error": "요청이 pin 한 분석 identity 가 현재 정본과 다릅니다. 최신 분석으로 "
+                         "다시 요청하십시오.",
+                "mismatched_fields": mismatched,
+                "current": identity,
+                "retryable": True,
+            }, status_code=409)
+        expected = {
+            # 저장 분석이 각인한 **정본** 심볼·시장으로 job 을 만든다. 요청 문자열을 그대로 쓰면
+            # 표기가 조금만 달라도 워커가 ``exact_analysis_identity`` 불일치로 REJECTED 를 남긴다.
+            "symbol": analysis.identity.symbol, "market": analysis.identity.market,
+            **identity,
+            "candidate_id": candidate_id, "scan_run_id": scan_run_id,
+        }
+        request_id = _scenario_evaluation_request_id(expected)
+        store = ScenarioEvaluationJobStore(state_dir)
+        try:
+            existing = store.load(request_id)
+        except (ScenarioEvaluationJobError, OSError, ValueError) as exc:
+            return JSONResponse({
+                "ok": False, "error_code": "EVALUATION_JOB_UNREADABLE",
+                "error": f"기존 평가 요청 판독 실패: {exc}"[:300], "request_id": request_id,
+            }, status_code=500)
+        if existing is not None:
+            actual = {
+                "symbol": existing.symbol, "market": existing.market,
+                "analysis_id": existing.analysis_id,
+                "analysis_revision": existing.analysis_revision,
+                "evidence_set_id": existing.evidence_set_id,
+                "bar_revision": existing.bar_revision,
+                "candidate_id": existing.candidate_id, "scan_run_id": existing.scan_run_id,
+            }
+            if actual != expected:
+                # 해시 충돌 등으로 다른 요청 위에 덮어쓰는 경로를 구조적으로 막는다(영수증 위조 금지).
+                return JSONResponse({
+                    "ok": False, "error_code": "REQUEST_ID_COLLISION",
+                    "error": "같은 request_id 에 다른 identity 의 평가 요청이 이미 있습니다.",
+                    "request_id": request_id,
+                }, status_code=409)
+            job, reused = existing, True
+        else:
+            try:
+                job = submit_scenario_evaluation(
+                    state_dir,
+                    symbol=expected["symbol"],
+                    actor="desk",
+                    market=expected["market"],
+                    candidate_id=candidate_id,
+                    scan_run_id=scan_run_id,
+                    requested_at=datetime.now(UTC).isoformat(),
+                    request_id=request_id,
+                    **identity,
+                )
+            except (ScenarioEvaluationJobError, TypeError, ValueError) as exc:
+                return JSONResponse({
+                    "ok": False, "error_code": "EVALUATION_JOB_REJECTED",
+                    "error": str(exc)[:300], "request_id": request_id,
+                }, status_code=400)
+            except OSError as exc:
+                return JSONResponse({
+                    "ok": False, "error_code": "EVALUATION_JOB_WRITE_FAILED",
+                    "error": f"평가 요청 write 실패: {exc}"[:300], "request_id": request_id,
+                }, status_code=500)
+            reused = False
+        return JSONResponse({
+            "ok": True,
+            "request_id": job.request_id,
+            "status": job.status.value,
+            "symbol": job.symbol,
+            "market": job.market,
+            **identity,
+            "candidate_id": job.candidate_id,
+            "scan_run_id": job.scan_run_id,
+            # 화면이 "내가 보낸 값으로 평가됐다"고 오해하지 않도록 identity 출처를 각인한다.
+            "identity_source": "STORED_ANALYSIS",
+            # 같은 identity 재요청은 새 job 을 만들지 않고 기존 영수증을 그대로 돌려준다.
+            "reused": reused,
+            "detail": job.detail,
+            "missing_capabilities": list(job.missing_capabilities),
+            # 판정은 워커 슬롯 소관 — "저장됐지만 아직 판정 전"을 숨기지 않는다.
+            "evaluation": "PENDING_WORKER" if job.status.value == "PENDING" else "COMPLETED",
+        })
 
     @app.post("/api/stock/research")
     def stock_research(body: dict) -> JSONResponse:
