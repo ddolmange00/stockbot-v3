@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,63 @@ def _guard_real_surface_snapshot():
         "DATA_OBSERVE_DIR (and DATA_STATE_DIR/DATA_LEARNING_DIR) at tmp_path; "
         "runner/surface-export 를 부르는 테스트는 4개 data 루트를 전부 격리해야 한다"
     )
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _guard_real_data_file_locks():
+    """Fail loudly if a test takes a file lock inside the REAL ``data/`` tree (실사고 2026-08-17).
+
+    ``tests/unit/test_scan_runner.py`` 의 5건이 ``Settings({}, "test")`` 로 ``execute_live_scan`` 을
+    불러, 직렬화 락이 ``trade.shared.paths.resolve_state_dir`` 의 **상대** 기본값(``data/state``)을
+    타고 실 저장소 ``data/state/.scan_execution.lock`` 으로 떨어졌다. 데스크 워커가 스폰한 진짜
+    스캔이 그 락을 쥔 동안 전수 pytest 가 ``RuntimeError: another KR scan is already running`` 으로
+    실패했다(코드 결함이 아니라 테스트가 실 저장소 상태에 결합된 것).
+
+    위의 스냅샷 tripwire 는 **사후 바이트 비교**라 이 클래스를 구조적으로 못 잡는다 — 락 획득은
+    파일 내용도 mtime 도 바꾸지 않는다. 그래서 획득 시점에 가로채, 락 대상이 실 ``data/`` 아래면
+    그 테스트 이름으로 즉시 실패시킨다(스캔 락뿐 아니라 surface_snapshot·토큰캐시·원장 락 등
+    같은 계열 전부 — 어느 계층이든 실 원장 락은 테스트 격리 위반이다).
+
+    구현 주: 소비자 12개 모듈이 ``from ... import try_lock_exclusive`` 로 **심볼을 바인딩**하므로
+    정의 모듈만 패치하면 이미 import 된 모듈은 원본을 계속 부른다. 세션 시작 시 한 번 정의 모듈 +
+    바인딩된 모듈 전부를 교체하고(수집이 끝난 뒤라 그 시점 sys.modules 가 전부 잡힌다), 이후
+    새로 import 되는 모듈은 패치된 정의 모듈에서 심볼을 가져간다.
+    """
+    from trade.shared.utils import file_lock as _file_lock
+
+    real_data_root = Path("data").resolve()
+    original = _file_lock.try_lock_exclusive
+
+    def _guarded(handle, *, nonblocking: bool = True) -> bool:
+        name = getattr(handle, "name", None)
+        if isinstance(name, str) and name:
+            try:
+                target = Path(name).resolve()
+            except (OSError, ValueError):
+                target = None
+            if target is not None and real_data_root in target.parents:
+                # pytest.fail 은 BaseException 파생이라 프로덕션의 fail-soft ``except Exception``
+                # 이 삼키지 못한다(AssertionError 였다면 조용히 흡수돼 tripwire 가 무력해진다).
+                pytest.fail(
+                    f"test locked the REAL {target} — point DATA_STATE_DIR/DATA_OBSERVE_DIR/"
+                    "DATA_LEARNING_DIR at tmp_path 로 격리하라(실 러너·워커와 락 경합해 "
+                    "테스트가 실 저장소 상태에 좌우된다)",
+                    pytrace=False,
+                )
+        return original(handle, nonblocking=nonblocking)
+
+    bound = [
+        module
+        for module in list(sys.modules.values())
+        if getattr(module, "try_lock_exclusive", None) is original
+    ]
+    for module in bound:
+        module.try_lock_exclusive = _guarded
+    _file_lock.try_lock_exclusive = _guarded
+    yield
+    for module in bound:
+        module.try_lock_exclusive = original
+    _file_lock.try_lock_exclusive = original
 
 
 # ---------------------------------------------------------------------------

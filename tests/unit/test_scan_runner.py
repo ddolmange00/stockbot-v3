@@ -43,6 +43,29 @@ class _FakeProvider:
         return self._bars
 
 
+def _isolated_settings(tmp_path: Path, **overrides: str) -> Settings:
+    """data 4계층 루트를 tmp 에 고정한 Settings — 실 저장소 ``data/`` 접촉 0(테스트 격리 SSOT).
+
+    ``Settings({}, "test")`` 처럼 루트를 비우면 ``trade.shared.paths`` 리졸버가 **상대** 기본값
+    (``data/state``·``data/observe``·``data/learning``)을 CWD 기준으로 해석해 실 저장소 원장을
+    가리킨다. 2026-08-17 실사고: ``execute_live_scan`` 의 직렬화 락
+    (``scan_orchestration._serialized_live_scan`` → ``resolve_state_dir(settings)/.scan_execution.lock``)이
+    실 ``data/state/.scan_execution.lock`` 으로 떨어져, 데스크 워커가 스폰한 **진짜 스캔**이 락을
+    쥔 동안 전수 pytest 5건이 ``RuntimeError: another KR scan is already running`` 으로 실패했다
+    (테스트가 실 저장소 상태에 결합된 것이지 코드 결함이 아니었다).
+
+    라이브 스캔·측정 스캔·경로 소비 provider 를 태우는 테스트는 이 헬퍼로 Settings 를 만든다.
+    개별 키가 더 필요하면 ``**overrides`` 로 얹는다(같은 키를 주면 그 값이 이긴다).
+    """
+    values: dict[str, str] = {
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        "DATA_LEARNING_DIR": str(tmp_path / "learning"),
+    }
+    values.update(overrides)
+    return Settings(values, "test")
+
+
 def test_measurement_scan_leak_guard_rejects_prod_candidates_dir(tmp_path: Path):
     # M-INTAKE 누수 방지(fail-closed): 측정 스캔이 트레이더-소비 candidates dir로 쓰는 것을 차단.
     from trade.infra.scan_runner import run_measurement_scan_once
@@ -107,7 +130,7 @@ def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
     from trade.observe.scan_profile import ScanProfileUnavailable
     from trade.shared.market_session import ScanProfile
 
-    settings = Settings({"DATA_OBSERVE_DIR": str(tmp_path / "c")}, "test")
+    settings = _isolated_settings(tmp_path)
     with pytest.raises(ScanProfileUnavailable) as exc:
         execute_live_scan(settings, profile=ScanProfile.NXT_AFTER)
     assert "slice B" in str(exc.value)
@@ -549,7 +572,7 @@ def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
     from trade.shared.market_session import ScanProfile
 
     out = candidates_dir(tmp_path / "observe")
-    settings = Settings({"DATA_OBSERVE_DIR": str(tmp_path / "observe")}, "test")
+    settings = _isolated_settings(tmp_path)
 
     class _FakeKrx:
         capabilities = frozenset()
@@ -649,11 +672,12 @@ def test_build_disclosure_provider_none_without_key():
     assert build_disclosure_provider(Settings({}, "test"), as_of_yyyymmdd="20260605") is None
 
 
-def test_build_disclosure_provider_scan_time_anchor(monkeypatch):
+def test_build_disclosure_provider_scan_time_anchor(tmp_path: Path, monkeypatch):
     # F 등록부 항목 'F' (DART risk as-of scan-time): scan_yyyymmdd가 주입되면 검색 윈도우 end가 완료봉이
     # 아니라 scan-time으로 앵커링(주말/장전 접수 공시 fail-open 폐쇄). 미주입 시 as_of로 폴백(레거시).
+    # DART 키가 있으면 provider 가 observe 루트 아래 dart_analysis_cache 를 들고 다니므로 tmp 격리.
     p = build_disclosure_provider(
-        Settings({"DART_API_KEY": "k"}, "test"),
+        _isolated_settings(tmp_path, DART_API_KEY="k"),
         as_of_yyyymmdd="20260605",       # 금요일 완료봉
         scan_yyyymmdd="20260608",        # 월요일 스캔 시각
         lookback_days=90,
@@ -663,7 +687,8 @@ def test_build_disclosure_provider_scan_time_anchor(monkeypatch):
     assert p.bgn_de == "20260310"        # 20260608 - 90d
 
     legacy = build_disclosure_provider(
-        Settings({"DART_API_KEY": "k"}, "test"), as_of_yyyymmdd="20260605", lookback_days=90,
+        _isolated_settings(tmp_path, DART_API_KEY="k"),
+        as_of_yyyymmdd="20260605", lookback_days=90,
     )
     assert legacy is not None and legacy.end_de == "20260605"  # 폴백=기존 동작
 
@@ -703,10 +728,10 @@ def test_daily_profile_never_downgraded_even_on_holiday():
     ) is ScanProfile.PREMARKET_DAILY
 
 
-def test_build_disclosure_provider_window_and_delegation(monkeypatch):
+def test_build_disclosure_provider_window_and_delegation(tmp_path: Path, monkeypatch):
     # 90일 윈도우 baked-in + get_disclosure_risk → get_assessment 위임 검증(무네트워크)
     p = build_disclosure_provider(
-        Settings({"DART_API_KEY": "k"}, "test"),
+        _isolated_settings(tmp_path, DART_API_KEY="k"),
         as_of_yyyymmdd="20260605",
         lookback_days=90,
     )
@@ -1214,7 +1239,7 @@ def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
     import trade.infra.scan_runner as sr
 
     calls: dict[str, object] = {}
-    monkeypatch.setattr(sr, "load_env", lambda p: Settings({}, "test"))
+    monkeypatch.setattr(sr, "load_env", lambda p: _isolated_settings(tmp_path))
     monkeypatch.setattr(sr.TraderEnvGuard, "check", staticmethod(lambda s: None))
     monkeypatch.setattr(sr, "_runner_is_live", lambda s: None)  # 러너 미가동(테스트 결정성)
     monkeypatch.setattr(
@@ -1429,7 +1454,7 @@ def test_export_sector_rs_snapshot_noop_without_accessor(tmp_path):
 # KRX MDC 로그인 배선 (2026-07-21 실사고 회귀 락)
 # --------------------------------------------------------------------------- #
 
-def test_execute_live_scan_installs_krx_mdc_session(monkeypatch):
+def test_execute_live_scan_installs_krx_mdc_session(tmp_path: Path, monkeypatch):
     """스캔 조립이 KRX MDC 로그인을 **반드시** 시도해야 한다.
 
     실사고: `authenticate_krx` 는 2026-05-31 부터 존재했으나 호출부가 verdict/replay 계열뿐이고
@@ -1448,11 +1473,11 @@ def test_execute_live_scan_installs_krx_mdc_session(monkeypatch):
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-after-auth")),
     )
     with pytest.raises(RuntimeError, match="stop-after-auth"):
-        scan_orchestration.execute_live_scan(Settings({}, "test"))
+        scan_orchestration.execute_live_scan(_isolated_settings(tmp_path))
     assert called, "스캔 조립이 KRX MDC 로그인을 시도하지 않음 — 캘린더·시총·수급이 익명으로 죽는다"
 
 
-def test_execute_measurement_scan_installs_krx_mdc_session(monkeypatch):
+def test_execute_measurement_scan_installs_krx_mdc_session(tmp_path: Path, monkeypatch):
     """측정 슬롯도 provider 조립 전에 KRX MDC 세션을 설치해야 한다."""
     from trade.infra import scan_orchestration
 
@@ -1466,11 +1491,11 @@ def test_execute_measurement_scan_installs_krx_mdc_session(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="stop-after-auth"):
-        scan_orchestration.execute_measurement_scan(Settings({}, "test"))
+        scan_orchestration.execute_measurement_scan(_isolated_settings(tmp_path))
     assert called, "측정 스캔이 provider 조립 전에 KRX MDC 로그인을 시도하지 않음"
 
 
-def test_execute_live_scan_survives_krx_login_failure(monkeypatch):
+def test_execute_live_scan_survives_krx_login_failure(tmp_path: Path, monkeypatch):
     """로그인 실패는 스캔을 죽이지 않는다(fail-soft) — OHLCV(naver 백엔드)와 KIS 폴백이 남는다.
     단 조용히 넘어가면 안 되므로 경고 경로를 탄다."""
     from trade.infra import scan_orchestration
@@ -1486,7 +1511,7 @@ def test_execute_live_scan_survives_krx_login_failure(monkeypatch):
     )
     # KrxAuthError 가 새어나오지 않고 그 다음 단계까지 진행돼야 한다.
     with pytest.raises(RuntimeError, match="stop-after-auth"):
-        scan_orchestration.execute_live_scan(Settings({}, "test"))
+        scan_orchestration.execute_live_scan(_isolated_settings(tmp_path))
 
 
 def test_krx_login_failure_keeps_supply_short_providers_none(monkeypatch):
@@ -1527,7 +1552,7 @@ def test_execute_live_scan_threads_failed_auth_to_daily_provider_builder(tmp_pat
         raise RuntimeError("stop-after-provider-selection")
 
     monkeypatch.setattr(scan_orchestration, "_build_live_bar_provider", stop)
-    settings = Settings({"DATA_OBSERVE_DIR": str(tmp_path)}, "test")
+    settings = _isolated_settings(tmp_path)
 
     with pytest.raises(RuntimeError, match="stop-after-provider-selection"):
         scan_orchestration.execute_live_scan(settings)

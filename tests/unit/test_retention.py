@@ -6,7 +6,9 @@ dry-run 기본·멱등(.gz/.done). 순수 planner 는 결정론·I/O 무접촉.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import importlib.util
+import json
 import os
 import time
 from datetime import date
@@ -404,3 +406,198 @@ def test_runtime_logs_prune_dry_run_no_delete(tmp_path: Path):
     rc = mod.main(_prune_args(tmp_path, logs_dir, "--runtime-logs-keep-days", "14"))
     assert rc == 0
     assert old_out.exists()  # dry-run 은 삭제 안 함
+
+
+# ------------------------------------------------- chart_series by_id revision 스윕 (무한 증식 차단)
+# 실측(2026-08-17): data/observe/chart_series/by_id 7,137파일 445MB·9일치(≈55MB/일)로 어떤 retention 도
+# 대상으로 삼지 않던 구멍. 삭제는 **확정 미참조 ∧ 임계 초과** 동시 충족만 — 아래 테스트가 그 계약을 잠근다.
+# 참조 수집은 필드명이 아니라 값의 모양(bars_<24hex>)이라 새 pin 필드가 생겨도 누락(=오삭제)되지 않는다.
+
+
+def _bar_id(seed: str) -> str:
+    """테스트용 bar_set_id — 실제 산식과 같은 모양(bars_ + 24 hex)."""
+    return "bars_" + hashlib.sha256(seed.encode()).hexdigest()[:24]
+
+
+def _write_json(path: Path, doc: object) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def _make_revision(data_root: Path, bar_id: str, *, days_old_mtime: int) -> Path:
+    """by_id/bars_<hex>.json revision 사본 + mtime 조작."""
+    path = _write_json(
+        data_root / "observe" / "chart_series" / "by_id" / f"{bar_id}.json",
+        {"bar_set_id": bar_id, "symbol": "005930", "interval": "1d", "bars": [{"c": 1}]},
+    )
+    ts = time.time() - days_old_mtime * 86400
+    os.utime(path, (ts, ts))
+    return path
+
+
+def _make_latest(data_root: Path, name: str, bar_id: str) -> Path:
+    """latest 포인터(가드 ③ 충족용) — 자기 bar_set_id 를 든다."""
+    return _write_json(
+        data_root / "observe" / "chart_series" / name,
+        {"bar_set_id": bar_id, "symbol": "005930", "interval": "1d", "bars": []},
+    )
+
+
+def _sweep_args(tmp_path: Path, *extra: str) -> list[str]:
+    # --today 미지정 = 실제 오늘(KST) → days_old_mtime(실제 now 기준)과 정합(_prune_args 동형).
+    # --state-root 의 상위(tmp_path)가 data 루트 → 스윕은 tmp 안에 구조적으로 갇힌다(실 데이터 미접촉).
+    return [
+        "--mode", "counterfactual",
+        "--log-root", str(tmp_path / "logs"), "--state-root", str(tmp_path / "state"),
+        "--runtime-logs-dir", str(tmp_path / "rtlogs"), *extra,
+    ]
+
+
+def test_chart_sweep_keeps_referenced_revision_even_when_ancient(tmp_path: Path):
+    """①참조된 revision 은 임계를 아무리 넘겨도 보존(분석 정본 pin)."""
+    mod = _load_script()
+    pinned, orphan = _bar_id("pinned"), _bar_id("orphan")
+    pinned_path = _make_revision(tmp_path, pinned, days_old_mtime=400)
+    orphan_path = _make_revision(tmp_path, orphan, days_old_mtime=400)
+    _make_latest(tmp_path, "KR_005930_1d.json", _bar_id("latest-other"))
+    _write_json(
+        tmp_path / "observe" / "company_analysis" / "KR_005930.json",
+        {"market_snapshot": {"bar_revision": pinned}},
+    )
+    rc = mod.main(_sweep_args(tmp_path, "--apply"))
+    assert rc == 0
+    assert pinned_path.exists()       # 분석이 pin 한 정본 보존
+    assert not orphan_path.exists()   # 대조군: 미참조·임계 초과는 삭제(스윕이 실제로 돌았다는 증거)
+
+
+def test_chart_sweep_deletes_unreferenced_past_threshold(tmp_path: Path, capsys):
+    """②미참조 ∧ 임계 초과 = 삭제. 요약 줄에 건수·용량·보존 사유별 카운트가 남는다."""
+    mod = _load_script()
+    gone = _make_revision(tmp_path, _bar_id("gone"), days_old_mtime=30)
+    _make_latest(tmp_path, "KR_005930_1d.json", _bar_id("latest-other"))
+    rc = mod.main(_sweep_args(tmp_path, "--apply"))
+    assert rc == 0
+    assert not gone.exists()
+    out = capsys.readouterr().out
+    assert "chart-revision sweep APPLY" in out
+    assert "keep_referenced=0 keep_recent=0 deleted=1" in out
+
+
+def test_chart_sweep_keeps_recent_unreferenced_revision(tmp_path: Path):
+    """③임계(기본 14일) 이내는 참조 여부와 무관하게 보존 — 스캔→삭제 레이스 방어."""
+    mod = _load_script()
+    fresh = _make_revision(tmp_path, _bar_id("fresh"), days_old_mtime=3)
+    old = _make_revision(tmp_path, _bar_id("old"), days_old_mtime=30)
+    _make_latest(tmp_path, "KR_005930_1d.json", _bar_id("latest-other"))
+    rc = mod.main(_sweep_args(tmp_path, "--apply"))
+    assert rc == 0
+    assert fresh.exists()   # 미참조여도 임계 이내 = 보존
+    assert not old.exists()
+
+
+def test_chart_sweep_blocked_by_corrupt_reference_doc(tmp_path: Path, capsys):
+    """④참조 문서가 손상되면 pin 을 전량 봤다는 보장이 없다 → 스윕 전체 중단(모름이면 보존)."""
+    mod = _load_script()
+    old = _make_revision(tmp_path, _bar_id("old"), days_old_mtime=30)
+    _make_latest(tmp_path, "KR_005930_1d.json", _bar_id("latest-other"))
+    analysis = tmp_path / "observe" / "company_analysis" / "KR_005930.json"
+    analysis.parent.mkdir(parents=True, exist_ok=True)
+    analysis.write_text('{"market_snapshot": {"bar_revision": "bars_', encoding="utf-8")  # 절단
+    rc = mod.main(_sweep_args(tmp_path, "--apply"))
+    assert rc == 0                 # 배치는 실패시키지 않는다(다른 클래스는 계속 돈다)
+    assert old.exists()            # 삭제 0 — 손상 문서의 pin 을 모르므로 전체 보존
+    out = capsys.readouterr().out
+    assert "BLOCKED" in out and "판독불가 참조 문서 1건" in out
+
+
+def test_chart_sweep_dry_run_touches_nothing(tmp_path: Path, capsys):
+    """⑤기본은 dry-run — 삭제 대상만 출력하고 파일은 그대로."""
+    mod = _load_script()
+    old = _make_revision(tmp_path, _bar_id("old"), days_old_mtime=30)
+    _make_latest(tmp_path, "KR_005930_1d.json", _bar_id("latest-other"))
+    rc = mod.main(_sweep_args(tmp_path))  # --apply 없음
+    assert rc == 0
+    assert old.exists()
+    out = capsys.readouterr().out
+    assert "[DRY-RUN] DELETE-BARS" in out
+    assert "chart-revision sweep DRY-RUN" in out and "deleted=1" in out
+
+
+def test_chart_sweep_blocked_when_no_latest_pointers(tmp_path: Path, capsys):
+    """가드③ — revision 은 있는데 latest 포인터가 0개면 스캔 범위가 의심스럽다 → 삭제 0."""
+    mod = _load_script()
+    old = _make_revision(tmp_path, _bar_id("old"), days_old_mtime=30)
+    rc = mod.main(_sweep_args(tmp_path, "--apply"))
+    assert rc == 0
+    assert old.exists()
+    assert "BLOCKED" in capsys.readouterr().out
+
+
+def test_chart_sweep_rejects_negative_keep_days(tmp_path: Path):
+    """음수 임계 = 레이스 방어 소멸 → 배치 자체를 거부(fail-closed)."""
+    mod = _load_script()
+    assert mod.main(_sweep_args(tmp_path, "--chart-revision-keep-days", "-1", "--apply")) == 2
+
+
+@pytest.mark.parametrize(
+    ("rel", "doc"),
+    [
+        # latest 포인터 자신 — 다른 종목/시간축 latest 가 그 revision 을 계속 연다.
+        ("observe/chart_series/KR_000660_15m.json", {"bar_set_id": "%ID%", "bars": []}),
+        # 분석 정본: 실측 pin 필드는 9종 — 그중 필드명이 서로 다른 3종을 대표로 잠근다.
+        ("observe/company_analysis/KR_005930.json", {"technicals": {"bar_revision": "%ID%"}}),
+        ("observe/company_analysis/US_AAPL.json", {"valuation": {"price_revision": "%ID%"}}),
+        (
+            "observe/company_analysis/KR_000660.json",
+            {"market_snapshot": {"intraday_bar_revisions": {"5m": "%ID%"}}},
+        ),
+        # 후보 파일 evidence + 시나리오 매치 evidence_keys(리스트 원소 pin).
+        (
+            "observe/candidates/KR_CLOSE_2026-08-14.json",
+            {"candidates": [{"candidate_evidence": {"bar_revision": "%ID%"}}]},
+        ),
+        (
+            "observe/candidates/KR_PREMARKET_2026-08-14.json",
+            {"candidates": [{"scenario_match_set": {"outcomes": [{"evidence_keys": ["%ID%"]}]}}]},
+        ),
+        # 데스크 read-model — 지금 화면이 여는 revision.
+        ("observe/surface_snapshot.json", {"chart_series": {"items": [{"bar_set_id": "%ID%"}]}}),
+        # state 계층: 시나리오 큐·워치리스트·중첩 브리핑·모드 파티션 포지션 원장·EVALUATE_SCENARIOS job.
+        (
+            "state/scenario_queue.json",
+            {"records": [{"candidate_view": {"candidate_evidence": {"bar_revision": "%ID%"}}}]},
+        ),
+        ("state/watchlist.json", {"records": {"005930": {"registration_provenance":
+                                                         {"bar_revision": "%ID%"}}}}),
+        (
+            "state/market_briefs/2026-08-14/POSTMARKET/0001_brief_a.json",
+            {"sections": [{"facts": [{"value": [{"bar_revision": "%ID%"}]}]}]},
+        ),
+        ("state/counterfactual/runtime_state.json",
+         {"positions": {"005930": {"bar_revision": "%ID%"}}}),
+        ("state/scenario_evaluation_jobs/req-1.json", {"bar_revision": "%ID%"}),
+        # ledger·learning 계층(현재 pin 0건이나 계층 자체가 durable 참조원 — 미래 결합 차단).
+        ("ledger/counterfactual/exit_notes.json", {"rows": [{"bar_revision": "%ID%"}]}),
+        ("learning/forward_journal.json", {"entries": [{"bar_revision": "%ID%"}]}),
+        # 필드명 열거 회귀 방지: **아무도 모르는 새 필드**여도 값 모양이면 보존된다.
+        ("state/company_decision_packets/KR_005930.json",
+         {"future_field_nobody_enumerated": {"deep": ["%ID%"]}}),
+    ],
+)
+def test_chart_sweep_reference_source_coverage(tmp_path: Path, rel: str, doc: dict):
+    """보존 집합의 참조 소스 전수 잠금 — 어느 한 소스라도 스캔에서 빠지면 그 revision 이 삭제된다.
+
+    각 케이스는 pin 을 그 소스 **한 곳에만** 두고, 같은 조건의 미참조 revision(대조군)이 삭제되는지도
+    함께 확인한다(스윕이 통째로 막혀 '보존'된 게 아님을 증명)."""
+    mod = _load_script()
+    kept_id, control_id = _bar_id(f"kept-{rel}"), _bar_id(f"control-{rel}")
+    kept = _make_revision(tmp_path, kept_id, days_old_mtime=90)
+    control = _make_revision(tmp_path, control_id, days_old_mtime=90)
+    _make_latest(tmp_path, "KR_000001_1d.json", _bar_id("latest-other"))  # 가드③ 충족
+    _write_json(tmp_path / rel, json.loads(json.dumps(doc).replace("%ID%", kept_id)))
+
+    rc = mod.main(_sweep_args(tmp_path, "--apply"))
+    assert rc == 0
+    assert kept.exists(), f"{rel} 의 pin 이 보존 집합에서 빠졌다 — 정본 오삭제"
+    assert not control.exists(), "대조군이 남았다 = 스윕이 돌지 않음(테스트가 무효)"
