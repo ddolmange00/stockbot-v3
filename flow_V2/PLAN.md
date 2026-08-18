@@ -1438,8 +1438,13 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ⓑ**보류 판정(2026-08-17)** 토스 lane 합산 — 현 실보유 ATOM 1주뿐이라 실익 없음(owner 확인 항목·
   규모 확대 시 재검토, 현행 = 색인만 반영·투자분 합계 제외를 테스트로 잠금) ⓒ실 LLM 응답 실측(잔여)
   ⓓ**allocator 사이징 캡은 자동매매 트랙 재개 시 forward 측정과 함께**(§G — owner "데스크 먼저"
-  순서 정합). 스크린 상위 축 실물화 전제 = 벌크 백필 복원(KRX 장애 대기 중 — 2026-08-17 휴장일에도
-  로그인 API 비-JSON 지속, 279/621·재시도 루프 90분×8 가동).
+  순서 정합). 스크린 상위 축 실물화 전제 = 벌크 백필 복원 — 2026-08-18 현재 381/415 세션
+  (00:30 가용 창에서 +102 후 KRX 서버측 장애 재개 — raw probe 로 에러페이지 HTML 확정·간헐
+  회복형). 백필 재시도는 워커 `desk-kr-ohlcv-backfill` 데일리 슬롯이 소유(세션 감시 제거·복구 시
+  자동 완주). **예비 카드(장애 장기화 시만)**: KIS 종목축 백필 — FHKST03010100(100봉/콜)으로
+  유니버스 ~2,700종목 × 2콜 ≈ 5,400콜 1회 배치로 결측 132세션 대체 가능(캐시에 종목축 백엔드
+  추가 필요·유량 관리 동반). 토스 candles 는 allowlist 보안 계약 확장이 필요해 KIS 대비 우위 없음.
+  스캔·분석의 종목별 봉은 이미 KIS/Naver 폴백으로 KRX 무관 가동 중.
 - [x] **DK-6 Windows exe 셸(2026-08-16 실물 확인 — 체크박스 드리프트 정정):** 이미 구현 완료
   상태였다 — `desktop/stock_desk_windows.py`(pywebview 셸·PyInstaller frozen 대응) +
   `desktop/dist/STOCK-DESK.exe`(13.9MB·2026-08-09 빌드 실존) + `StockDesk.bat`(EXE 우선 더블클릭) +
