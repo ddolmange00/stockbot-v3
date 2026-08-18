@@ -1351,6 +1351,69 @@ def _retention_loop() -> None:
         time.sleep(_RETENTION_CHECK_SEC)
 
 
+def _run_kr_ohlcv_backfill_once(now: datetime | None = None) -> bool:
+    """KR 전시장 OHLCV 벌크 백필(krx_ohlcv_cache CLI)을 KST 날짜당 1회 성공까지 재시도한다.
+
+    2026-08 KRX 정보데이터시스템 장애(로그인이 에러페이지 HTML 반환 — 간헐 회복형)로 백필이
+    세션 종속 감시 루프에 매달리던 것을 워커 소유로 이관(owner 2026-08-18 "세션 감시 없이").
+    CLI 는 결측 날짜만 fetch 하는 멱등이라 반복 실행이 안전하고, KRX 미복구면 로그인에서 즉시
+    exit 1(콜 1회 비용) → 미스탬프 → 다음 주기 재시도. 성공(exit 0)한 날만 스탬프를 남긴다 —
+    같은 날 재실행 no-op(retention 슬롯과 동일 관례). read-only(KRX_ID/PW 로그인·시세 조회만).
+    """
+    refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "kr_ohlcv_backfill_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    if not _ANALYZE_ENV.exists():
+        return False
+    proc = run_without_console(
+        [_python(), "-m", "trade.observe.providers.krx_ohlcv_cache",
+         "--env-file", str(_ANALYZE_ENV), "--log-json"],
+        cwd=str(_REPO), capture_output=True, text=True, timeout=1800,
+    )
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    if proc.returncode != 0:
+        return False  # KRX 장애 지속 — 스탬프 없이 다음 주기 재시도
+    write_json(stamp_path, {
+        "schema_version": "kr_ohlcv_backfill_refresh.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+    })
+    return True
+
+
+def _kr_ohlcv_backfill_loop() -> None:
+    """벌크 백필(수백 콜 가능)은 저지연 축과 분리된 단일 데몬에서만 돈다."""
+    while True:
+        try:
+            _run_kr_ohlcv_backfill_once()
+        except Exception as exc:
+            print(f"KR ohlcv backfill failed: {exc!r}", file=sys.stderr)
+        time.sleep(_RETENTION_CHECK_SEC)
+
+
+_kr_ohlcv_backfill_thread: threading.Thread | None = None
+
+
+def _start_kr_ohlcv_backfill() -> threading.Thread:
+    global _kr_ohlcv_backfill_thread
+    if _kr_ohlcv_backfill_thread is not None and _kr_ohlcv_backfill_thread.is_alive():
+        return _kr_ohlcv_backfill_thread
+    thread = threading.Thread(
+        target=_kr_ohlcv_backfill_loop,
+        name="desk-kr-ohlcv-backfill",
+        daemon=True,
+    )
+    thread.start()
+    _kr_ohlcv_backfill_thread = thread
+    return thread
+
+
 _retention_thread: threading.Thread | None = None
 
 
@@ -1807,6 +1870,7 @@ def main() -> int:
     _start_sector_flow_refresh()  # 완료세션 1회·전 유니버스 EOD 수급(느린 호출은 별도 데몬)
     _start_us_research_bulk_refresh()  # SEC FTD/N-PORT 하루 1회·기존 immutable 세대 재사용
     _start_retention()  # 디스크 retention --apply KST 하루 1회(owner 승인 2026-08-18 · 3중 안전)
+    _start_kr_ohlcv_backfill()  # KR 전시장 OHLCV 결측 백필 — KRX 복구 시 자동 완주(세션 감시 대체)
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
