@@ -1479,6 +1479,41 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   키 부재로 무표시(오발행 있던 날만 표시 가능한 반쪽 데이터 — 별도 additive 키 슬라이스) · inert
   판정 3곳(live_chart_bars·equity_curve·intraday_signals 호출부 0)은 제외.
 
+- [~] **DK-8 외부 컨텍스트 신호층(2026-08-23 구현·커밋 — 문서 부재였던 실물 각인):** 차트 밖 맥락
+  (거시·수급·공시·리포트·공인 발언)을 PIT 결정 피처로 묶어 데스크 표면에 올리는 계층. 실물은
+  2026-08-23 00:04~00:24 에 구현됐으나 **어떤 계획 문서에도 없었다** — 저장소 md 138 개 전수 검색에서
+  신규 모듈 17 종 중 15 종이 0 건(잔여 2 종 `fnspace`·`discover_broker_reports` 만 flow_V2 README).
+  본 항목이 그 드리프트를 닫는다. 커밋 = `334ef337`(86 files, +11280/-324) · `07b59fc9`(README 2).
+  구성 ①판단 계층 4: `decision_feature_bundle`(PIT 외부 결정 피처 + 명시적 authority firewall) ·
+  `external_context_judgment`(증거 결속 LLM 판단) · `external_context_policy` · `signal_scorecard_store`
+  (불변 신호 발행 + exact-session 결과 정산) ②`desk_source_health_store`(교차 프로세스 refresh lease +
+  durable 소스 헬스) ③provider 12: `market_flow_analysis` · `stock_ownership_radar` ·
+  `stock_whale_positions`(Hyperliquid HIP-3 공개 read-only) · `macro_interpretation` ·
+  `official_macro_releases` · `naver_report_discovery`→`discover_broker_reports`(공식 발행처 PDF 한정·
+  검색결과 페이지 크롤링 0·주문 비연결) · `fnspace_consensus`(KIS 컨센서스 빈 결과에만 대체) ·
+  `watchlist_disclosure_feed` · `public_figure_feed` · `open_gap_forecast` · `linked_ideas` ·
+  `tokenized_markets` ④표면 반영: `surface_export` · `dashboard/surface_reader` · `desk.html` ·
+  `atlas.html` · `stock_desk_windows` ⑤`config/`: `external_context_policy` · `linked_asset_registry` ·
+  `public_figure_sources`. **권한 경계**: 초기 정책 = shadow-only 관측(`min_entry_coverage` 0.75 ·
+  `llm_max_abs_delta` 10.0), config 에 *"not approved for paper or live entry"* 각인 — 진입 결정에
+  미관여. `linked_asset_registry` 초기 relation 은 `DISABLED_NO_PRIMARY_EVIDENCE`.
+  **검증(2026-08-23 실측)**: 변경·신규 대응 테스트 37 파일 pytest exit 0 · 자격증명 스캔 88 파일 적출
+  5 건 전부 더미 픽스처(실키 0) · 라이브 `data/state/desk_source_health.json` 소스 9 = OK 7
+  (`stock_ownership` rows=60 age=9s · `kr_market_news` rows=23 · `public_figures` rows=4 ·
+  `kr_market_context`/`kr_earnings`/`us_market_brief`/`official_macro`) · EMPTY 1(`linked_ideas` — 위
+  registry 비활성이라 설계대로) · UNAVAILABLE 1(`open_gap_forecast`).
+  **잔여(미완 — 신호를 채점할 표본이 0)**: ①`signal_scorecard_store` 표본 **0 건** — `data/` 에
+  scorecard 산출물 부재. 발행은 하는데 **적중 여부를 쌓는 생산자가 없어** 진입 승격 판정의 근거가
+  영원히 비어 있는 구조. ②`open_gap_forecast` = `UNAVAILABLE_NO_APPROVED_MODEL`, blank_reason =
+  "60 개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다"(`refresh_desk_market_data.py`
+  `refresh_open_gap_forecast` — honest blank 설계는 정상). 갭 표본 생산자도 부재(`open_gap` 참조 5 곳
+  전부 소비자·provider 자신, `data/learning/` = equity_curve·toss_pnl_samples·watchlist_thesis 뿐).
+  ③**해소 경로 = 대기 아닌 백필**: `data/state/market_ohlcv_history` 내용 있는 파일 **417**
+  (`KR_20241203.json` ~ `KR_20260821.json`, 각 261KB)로 요구치 60 의 7 배가 이미 디스크에 있다.
+  시가 갭은 전일 종가→당일 시가라 과거 데이터로 소급 산출 가능하므로 3 개월 축적 대기가 아니라
+  즉시 백필 대상이다. ①②는 같은 뿌리(채점 표본 부재)의 두 인스턴스이며 ③이 공통 해소 경로다.
+
+
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
 아래 SH-1~SH-9는 삭제하거나 완료로 위장하지 않는다. 기존 Shadow 안전·전략·체결·성과 작업계약으로
