@@ -694,7 +694,7 @@ coverage receipt로 남긴다. DART ZIP은 접수 문서명이 지목한 본문�
 | 공통 기업 판단 패킷 | [../application/company_decision_packet.py](../../trade/application/company_decision_packet.py) | 기업 리서치·포지션 조언이 공유하는 full facts, projection, hash·coverage receipt |
 | 기간별 독립 점수 | [../application/horizon_scoring.py](../../trade/application/horizon_scoring.py) | 단타·스윙·중장기 별도 축·coverage·gate·cap; cross-horizon 종합점수 금지 |
 | 보유 액션 조언 | [../application/position_advisor.py](../../trade/application/position_advisor.py) | 보유·자본·exact CompanyAnalysis → 결정적 액션 case 중 LLM 선택(ADVISORY_ONLY) |
-| 증권사 리포트 인박스 | [../application/broker_report_intake.py](../../trade/application/broker_report_intake.py) | owner 로컬 PDF → 문서 종류 분류·종목 매칭·메타·로컬 LLM 요약(크롤링 0·주문 비연결) |
+| 증권사 리포트 인박스 | [../application/broker_report_intake.py](../../trade/application/broker_report_intake.py) · [discover_broker_reports.py](../../trade/application/discover_broker_reports.py) | owner 로컬 PDF 또는 Naver Search가 찾은 허용된 공식 발행처 PDF → 같은 intake로 종목·발행일·목표가·의견 추출. 개별 리포트로만 저장하고 KIS/FnSpace 컨센서스에는 합산하지 않음(검색 결과 페이지 크롤링 0·주문 비연결) |
 | 전략 후보 추출 | [../application/strategy_extraction.py](../../trade/application/strategy_extraction.py) | 전략 자료 → 후보 5건 이내 + 주입 방어(지시·비밀·한자 폐기) · 구현 경로 0 |
 | 전략 카탈로그 대조 | [catalog_match.py](../../trade/strategy/catalog_match.py) | 개념 축 26개 → 실존 엔진/검색식/playbook 지목 · EXISTS/VARIANT/NOVEL(신규 쪽 보수) |
 | 편입 프리필 | [../../dashboard/thesis_prefill.py](../../dashboard/thesis_prefill.py) | 목표가 후보 칩(컨센서스·리포트·저항·참조) — 제안 전용·자동 제출 0 |

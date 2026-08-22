@@ -237,7 +237,7 @@ provider **전수가 아니라 대표**다 — 실측 2026-08-04 기준 `trade/o
 | 후보 분류 | [classify/candidate_type_classifier.py](../../trade/observe/classify/candidate_type_classifier.py) | CANDIDATE_TYPES(activation 구동) |
 | 기저 봉 | [market_data/](../../trade/observe/market_data/) | MinuteBar·리샘플 (DailyBar·세션캘린더는 2026-07-12 shared로 이동) |
 | 라이브 루프 feed | [feed/](../../trade/observe/feed/) | PriceSnapshot·IndicatorFeed(trade/entry 소비) |
-| 외부 데이터소스 | [providers/](../../trade/observe/providers/) | KIS/KRX/Naver/DART와 CompanyAnalysis용 KIS 5종·OpenDART 회사/전체재무 순수 정규화·cache |
+| 외부 데이터소스 | [providers/](../../trade/observe/providers/) | KIS/KRX/Naver/DART와 CompanyAnalysis용 KIS 5종·OpenDART 회사/전체재무 정규화·cache. KIS 컨센서스 빈 결과에만 FnSpace 유료 집계 대체(`FNSPACE_API_KEY`), Naver 웹검색은 공식 발행처 PDF 발견에만 사용 |
 | 시장맥락 | [market_context/](../../trade/observe/market_context/) | board/breadth/regime/sector/theme(soft cohort) |
 | 실행정책 | [scan_profile.py](../../trade/observe/scan_profile.py) | profile별 필요데이터·capability 게이팅 |
 | **위임(strategy)** | [../../trade/strategy/signals/route/engine_router.py](../../trade/strategy/signals/route/engine_router.py) · [../../trade/strategy/ranking/family_score_aggregator.py](../../trade/strategy/ranking/family_score_aggregator.py) · [../../trade/strategy/ranking/candidate_ranker.py](../../trade/strategy/ranking/candidate_ranker.py) | 엔진 vote·family 점수·랭킹(observe 밖·§ strategy README) |
