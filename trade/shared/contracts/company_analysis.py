@@ -1357,6 +1357,9 @@ class ConsensusSnapshot:
     # 집계 카운트만 준다(목표가 API 403). 둘은 별 축이며, 미장 스냅샷은 ``opinions=()`` 로 두고 이
     # 축만 채운다 — 그래서 한쪽만 있어도 유효한 스냅샷이다(아래 검증에서 둘 다 비면 거부).
     recommendations: tuple[RecommendationTrend, ...] = field(default_factory=tuple)
+    # FnSpace 같은 유료 공급자가 주는 **집계값**. 증권사별 행이 없으므로 opinions 를 꾸며내지
+    # 않고 원점수를 이 축에 그대로 둔다. 구 저장본에는 키가 없어 None 이다.
+    aggregate_opinion_score: float | None = None
 
     def __post_init__(self) -> None:
         _iso(self.as_of, "consensus as_of")
@@ -1375,9 +1378,15 @@ class ConsensusSnapshot:
             raise CompanyAnalysisContractError(
                 "consensus recommendations must be a RecommendationTrend tuple"
             )
-        if not self.opinions and not self.recommendations:
+        if (
+            not self.opinions
+            and not self.recommendations
+            and self.aggregate_opinion_score is None
+            and self.target_price_avg is None
+        ):
             raise CompanyAnalysisContractError(
-                "consensus snapshot requires at least one opinion or recommendation trend"
+                "consensus snapshot requires at least one opinion or recommendation trend "
+                "or aggregate consensus data"
             )
         dates = [item.date for item in self.opinions]
         if dates != sorted(dates, reverse=True):
@@ -1407,6 +1416,7 @@ class ConsensusSnapshot:
             "target_price_avg", "target_price_median", "target_price_high", "target_price_low",
         ):
             _finite(getattr(self, name), f"consensus {name}", positive=True)
+        _finite(self.aggregate_opinion_score, "consensus aggregate_opinion_score")
         if (
             self.target_price_low is not None
             and self.target_price_high is not None
@@ -1446,6 +1456,7 @@ class ConsensusSnapshot:
             "targets_stale": self.targets_stale,
             "recency_window_days": self.recency_window_days,
             "recommendations": [item.to_dict() for item in self.recommendations],
+            "aggregate_opinion_score": self.aggregate_opinion_score,
         }
 
     @classmethod
@@ -1482,6 +1493,7 @@ class ConsensusSnapshot:
             recommendations=tuple(
                 RecommendationTrend.from_dict(item) for item in recommendations
             ),
+            aggregate_opinion_score=raw.get("aggregate_opinion_score"),
         )
 
 

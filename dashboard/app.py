@@ -128,6 +128,7 @@ from trade.application.trade_plan_review import (
 from trade.infra.manual_positions import ManualPosition, ManualPositionStore
 from trade.infra.surface_export import (
     attach_external_position_reviews,
+    build_desk_surface_projection,
     build_external_positions_lane,
 )
 from trade.infra.surface_requests import (
@@ -151,6 +152,8 @@ from trade.shared.paths import (
     DATA_STATE_DIR,
     candidates_dir,
     control_requests_dir,
+    company_research_advice_path,
+    desk_surface_snapshot_path,
     display_extended_chart_path,
     entry_pause_path,
     equity_curve_path,
@@ -730,6 +733,11 @@ def create_app(
         name_resolver=name_resolver,
         us_watchlist_path=resolved_us_state_dir / "watchlist.json",
     )
+    desk_surface = SurfaceReader(
+        desk_surface_snapshot_path(Path(surface_snapshot_path).parent),
+        name_resolver=name_resolver,
+        us_watchlist_path=resolved_us_state_dir / "watchlist.json",
+    )
     # Phase 2 RD-4.4: 독립 pykrx 조회를 제거했다. 웹 차트도 surface snapshot의 ChartSeries를 읽고
     # 선택 context가 pin한 exact bar_set_id가 일치할 때만 캔들을 반환한다.
     # Surface keeps the compact daily/legacy chart set; dense 1m/5m revisions stay in the
@@ -1005,6 +1013,20 @@ def create_app(
         payload = surface.state()
         if isinstance(payload, dict) and payload.get("schema_version") == "surface_snapshot.v1":
             return JSONResponse(_overlay_live_toss_lane(payload))
+        return JSONResponse(payload)
+
+    @app.get("/api/desk/surface")
+    def desk_surface_state() -> JSONResponse:
+        """Desk boot projection; dense charts/history remain available through dedicated readers."""
+        payload = desk_surface.state()
+        if isinstance(payload, dict) and payload.get("data_status") == "live":
+            return JSONResponse(_overlay_live_toss_lane(payload))
+        # Upgrade-safe fallback while an older producer has not written the sidecar yet.
+        full = surface.state()
+        if isinstance(full, dict) and full.get("schema_version") == "surface_snapshot.v1":
+            return JSONResponse(
+                build_desk_surface_projection(_overlay_live_toss_lane(full))
+            )
         return JSONResponse(payload)
 
     @app.post("/api/desk/trader-advice")
@@ -2306,6 +2328,44 @@ def create_app(
             "missing_capabilities": list(job.missing_capabilities),
             # 판정은 워커 슬롯 소관 — "저장됐지만 아직 판정 전"을 숨기지 않는다.
             "evaluation": "PENDING_WORKER" if job.status.value == "PENDING" else "COMPLETED",
+        })
+
+    @app.get("/api/stock/research/cached")
+    def stock_research_cached(symbol: str = "", market: str = "KR") -> JSONResponse:
+        """Return last-good research immediately, marking an analysis mismatch as stale."""
+        normalized_symbol = str(symbol or "").strip().upper()
+        normalized_market = str(market or "KR").strip().upper()
+        if not normalized_symbol or normalized_market not in {"KR", "US"}:
+            return JSONResponse({"ok": False, "error": "valid symbol and market required"}, status_code=400)
+        try:
+            analysis = company_analyses.load(normalized_market, normalized_symbol)
+            cached = read_json_or_none(company_research_advice_path(
+                state_dir, normalized_market, normalized_symbol,
+            ))
+        except (CompanyAnalysisContractError, OSError, ValueError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)[:400]}, status_code=500)
+        if (
+            analysis is None
+            or not isinstance(cached, dict)
+            or cached.get("execution_authority") != "RESEARCH_ONLY"
+        ):
+            return JSONResponse({
+                "ok": False,
+                "error_code": "CURRENT_RESEARCH_CACHE_MISS",
+                "symbol": normalized_symbol,
+                "market": normalized_market,
+            }, status_code=404)
+        stale = cached.get("source_analysis_id") != analysis.analysis_id
+        public_advice = {key: value for key, value in cached.items() if key != "fact_sheet"}
+        return JSONResponse({
+            "ok": True,
+            "symbol": normalized_symbol,
+            "market": normalized_market,
+            "cached": True,
+            "stale": stale,
+            "current_analysis_id": analysis.analysis_id,
+            "execution_authority": "RESEARCH_ONLY",
+            "advice": public_advice,
         })
 
     @app.post("/api/stock/research")

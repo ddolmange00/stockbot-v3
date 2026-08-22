@@ -194,7 +194,7 @@ def _section_health(analysis: CompanyAnalysis) -> tuple[tuple[str, str], ...]:
 def _section_blank_reasons(analysis: CompanyAnalysis) -> tuple[tuple[str, str], ...]:
     """(구획, 왜 비었나) — producer 가 이미 evidence 에 적어 둔 사유의 투영(새 판정 0).
 
-    ``_section_health`` 는 등급(LIVE/STALE/UNSUPPORTED/BROKEN)만 내보내서, 화면이 "이 표가 왜
+    ``_section_health`` 는 등급(LIVE/STALE/EMPTY/UNSUPPORTED/BROKEN)만 내보내서, 화면이 "이 표가 왜
     비었나"를 말할 수 없었다 — 그래서 리포트의 수급·공매도·신용잔고 블록이 rows=0 이면 **사유 없이
     통째로 사라졌다**(KP-4.5① 변종). 등급만으로는 "provider 미배선"과 "조회 실패"와 "정상인데
     데이터가 없음"이 구분되지 않는다. 사유 문자열은 이미 SourceEvidence.blank_reason 에 있으므로

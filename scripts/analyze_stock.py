@@ -41,6 +41,9 @@ from trade.application.analyze_symbol_jobs import (  # noqa: E402
 )
 from trade.application.chart_series_store import ChartSeriesStore  # noqa: E402
 from trade.application.company_analysis_store import CompanyAnalysisStore  # noqa: E402
+from trade.application.discover_broker_reports import (  # noqa: E402
+    discover_and_intake_naver_reports,
+)
 from trade.application.produce_company_analysis import (  # noqa: E402
     CompanyAnalysisRequest,
     SectionLoad,
@@ -81,6 +84,7 @@ from trade.shared.market_freshness import MARK_STALE_AFTER_SECONDS  # noqa: E402
 from trade.shared.paths import (  # noqa: E402
     index_history_cache_path,
     kis_value_master_cache_path,
+    resolve_inbox_dir,
     resolve_observe_dir,
     resolve_state_dir,
     surface_snapshot_path,
@@ -148,6 +152,7 @@ def _isolated_settings(settings: Settings, output_dir: str | Path) -> _SettingsO
             "DATA_STATE_DIR": str(root / "state"),
             "DATA_LEDGER_DIR": str(root / "ledger"),
             "DATA_OBSERVE_DIR": str(root / "observe"),
+            "DATA_INBOX_DIR": str(root / "inbox"),
             "DATA_LEARNING_DIR": str(root / "learning"),
         },
     )
@@ -341,6 +346,7 @@ def analyze_once(
     candidate_pin: CandidateAnalysisPin | None = None,
     short_provider: Any = _AUTO_SHORT_PROVIDER,
     project_surface: bool = True,
+    report_discovery_fn: Any | None = None,
 ) -> dict[str, object]:
     """Fetch, persist, and project one symbol through the formal CompanyAnalysis contract."""
     normalized_symbol = _symbol(symbol)
@@ -403,6 +409,7 @@ def analyze_once(
         market_loader=pinned_market_loader,
         naver_client_id=settings.get("NAVER_CLIENT_ID") or None,
         naver_client_secret=settings.get("NAVER_CLIENT_SECRET") or None,
+        fnspace_api_key=settings.get("FNSPACE_API_KEY") or None,
         sector_taxonomy=sector_taxonomy,
         value_snapshot=_load_cached_value_snapshot(settings),
         benchmark_label=benchmark_label,
@@ -427,10 +434,30 @@ def analyze_once(
         if project_surface
         else surface_snapshot_path(observe_dir)
     )
+    discovery_receipt: dict[str, object] | None = None
+    consensus_evidence = next(
+        (section for section in analysis.evidence.sections if section.section == "consensus"), None
+    )
+    kis_empty = consensus_evidence is not None and (
+        consensus_evidence.health is EvidenceHealth.EMPTY
+        or "FnGuide FnSpace" in consensus_evidence.source
+    )
+    if kis_empty and report_discovery_fn is not None:
+        try:
+            outcomes = report_discovery_fn(normalized_symbol, analysis.identity.name)
+            discovery_receipt = {
+                "status": "SUCCEEDED",
+                "found": len(outcomes),
+                "registered": sum(item.status == "REGISTERED" for item in outcomes),
+                "duplicates": sum(item.status == "DUPLICATE" for item in outcomes),
+            }
+        except Exception as exc:
+            # PDF 발견은 별도 advisory 축이다. 장애가 이미 영속된 공식 분석을 실패로 뒤집지 않는다.
+            discovery_receipt = {"status": "FAILED", "reason": type(exc).__name__}
     section_health = {
         section.section: section.health.value for section in analysis.evidence.sections
     }
-    return {
+    receipt = {
         "schema_version": "stock_analysis_receipt.v1",
         "status": "SUCCEEDED",
         "symbol": normalized_symbol,
@@ -444,6 +471,9 @@ def analyze_once(
         "surface_snapshot": str(snapshot),
         "order_calls": 0,
     }
+    if discovery_receipt is not None:
+        receipt["broker_report_discovery"] = discovery_receipt
+    return receipt
 
 
 def analyze_us_once(
@@ -537,6 +567,7 @@ def run_job_once(
     dart_get_bytes: Any,
     dart_get_json: Any,
     now: datetime | None = None,
+    report_discovery_fn: Any | None = None,
 ) -> AnalyzeSymbolJob:
     """Consume one durable job and close its receipt around the same one-shot producer."""
     current = (now or datetime.now(UTC)).astimezone(UTC)
@@ -571,6 +602,7 @@ def run_job_once(
                 now=current,
                 candidate_pin=job.candidate_pin,
                 project_surface=False,
+                report_discovery_fn=report_discovery_fn,
             )
     except Exception as exc:
         store.fail(
@@ -628,6 +660,26 @@ def _job_requires_quote_client(job: AnalyzeSymbolJob) -> bool:
     return job.candidate_pin is None
 
 
+def _naver_report_discovery(settings: Settings | _SettingsOverlay):
+    client_id = settings.get("NAVER_CLIENT_ID") or ""
+    client_secret = settings.get("NAVER_CLIENT_SECRET") or ""
+    if not client_id or not client_secret:
+        return None
+
+    def discover(symbol: str, company_name: str):
+        return discover_and_intake_naver_reports(
+            symbol,
+            company_name,
+            client_id=client_id,
+            client_secret=client_secret,
+            inbox_dir=resolve_inbox_dir(settings),
+            observe_dir=resolve_observe_dir(settings),
+            master_names={symbol: company_name},
+        )
+
+    return discover
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="DART + account-less KIS one-symbol STOCK DESK analysis (KR or US)"
@@ -664,6 +716,7 @@ def main(argv: list[str] | None = None) -> int:
     analysis_settings = (
         _isolated_settings(settings, args.output_dir) if args.output_dir else settings
     )
+    report_discovery = _naver_report_discovery(analysis_settings)
     request_id = args.request_id
     selected_job: AnalyzeSymbolJob | None = None
     if args.next_pending:
@@ -721,6 +774,7 @@ def main(argv: list[str] | None = None) -> int:
                 quote_client=quote_client,
                 dart_get_bytes=get_bytes,
                 dart_get_json=get_json,
+                report_discovery_fn=report_discovery,
             ).to_dict()
         elif effective_market == "US":
             assert symbol is not None
@@ -739,6 +793,7 @@ def main(argv: list[str] | None = None) -> int:
                 quote_client=quote_client,
                 dart_get_bytes=get_bytes,
                 dart_get_json=get_json,
+                report_discovery_fn=report_discovery,
             )
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0

@@ -607,6 +607,20 @@ class TestOutputValidation:
 
 # --- 생성·재시도·캐시 ---------------------------------------------------------
 class TestGenerationAndCache:
+    def test_english_headline_reuses_same_output_korean_position_rationale(self, tmp_path):
+        raw = {**_valid_output(), "headline": "[319400] Reduce exposure at the next rebound."}
+
+        advice, cached = generate_position_advice(
+            _position(), _review(), analysis=_analysis(), scenarios=_SCENARIOS,
+            state_dir=tmp_path, generate_fn=lambda _model, _facts: raw,
+        )
+
+        assert cached is False
+        assert advice["headline"] == (
+            "[319400] 목표가가 평단 아래이고 60일선도 회복하지 못했다."
+        )
+        assert any("영문 headline" in note for note in advice["generation_notes"])
+
     def test_second_attempt_recovers_from_a_malformed_first_response(self, tmp_path):
         calls = []
 
@@ -891,7 +905,8 @@ class TestDeskConsumerWiring:
     def test_desk_distinguishes_company_research_from_holding_action(self):
         html = self._desk_html()
 
-        assert "KAIVROS 기업 자체 리서치" in html
+        assert "['research','카이브로스 리서치'],['sum','요약']" in html
+        assert "companyResearchTabHtml" in html
         assert "무포지션 기업 판단" in html
         assert "내 포지션 AI 액션" in html
         assert "내 평단·수량·자본에 따른 행동" in html

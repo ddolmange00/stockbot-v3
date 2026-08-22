@@ -1034,6 +1034,21 @@ def test_consensus_snapshot_rejects_empty_opinions_and_recommendations() -> None
         )
 
 
+def test_aggregate_consensus_roundtrips_without_fake_individual_opinions() -> None:
+    snapshot = ConsensusSnapshot(
+        as_of="2026-08-18T00:00:00+00:00", source_revision="fnspace_x",
+        window_start="2025-08-18", window_end="2026-08-18", opinions=(),
+        sources=("FnGuide FnSpace Consensus1Api",), latest_date="2026-08-18",
+        firm_count=22, target_price_sample=20, target_price_avg=99_000,
+        target_firm_count=20, target_latest_date="2026-08-18",
+        target_oldest_date="2026-08-18", targets_stale=False,
+        recency_window_days=180, aggregate_opinion_score=4.2,
+    )
+    restored = ConsensusSnapshot.from_dict(snapshot.to_dict())
+    assert restored == snapshot
+    assert restored.opinions == ()
+
+
 def test_recommendation_trend_must_be_newest_first_and_nonnegative() -> None:
     with pytest.raises(CompanyAnalysisContractError, match="newest-first"):
         ConsensusSnapshot(

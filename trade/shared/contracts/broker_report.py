@@ -3,9 +3,10 @@
 대표님 2026-08-05 지시: 증권사 리포트(KB·DB 등)를 **owner 가 개인 자격으로 다운로드**해 앱에 넣으면
 봇이 읽어 매매 참고로 쓴다. 그래서 이 계약은 두 가지를 구조로 못박는다.
 
-* **수집 경로 0** — 이 계약을 만드는 producer(:mod:`trade.application.broker_report_intake`)는 로컬
-  파일만 읽는다. 크롤링·외부 fetch 는 없고 원문 재배포도 없다(원 PDF 는 owner 자산이라 삭제하지
-  않고 ``processed/`` 로 옮길 뿐이다).
+* **intake 네트워크 0** — 이 계약을 만드는 producer(:mod:`trade.application.broker_report_intake`)
+  는 로컬 파일만 읽는다. 원문은 수동 업로드이거나 Naver Search 발견기가 공식 발행처에서 검증해
+  내려받은 PDF이며, 검색 결과 페이지를 크롤링하거나 원문을 재배포하지 않는다. PDF는 삭제하지 않고
+  ``processed/`` 로 옮긴다.
 * **추출 실패는 실패로 남는다** — 종목·증권사·발행일·목표주가·투자의견은 전부 Optional 이고, 값이
   없으면 짝이 되는 ``*_blank_reason`` 에 사유가 남는다. PDF 레이아웃은 증권사마다 달라 확신이 없는
   값을 지어내는 순간 그 숫자가 매매 참고로 쓰인다(§3-A·§3-D 데이터 정직성).
@@ -18,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 BROKER_REPORT_SCHEMA_VERSION = "broker_report.v1"
 
@@ -84,6 +86,9 @@ class BrokerReportSummary:
     risks: tuple[str, ...]
     model: str
     generated_at: str
+    key_points: tuple[str, ...] = ()
+    keywords: tuple[str, ...] = ()
+    key_metrics: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -92,6 +97,9 @@ class BrokerReportSummary:
             "risks": list(self.risks),
             "model": self.model,
             "generated_at": self.generated_at,
+            "key_points": list(self.key_points),
+            "keywords": list(self.keywords),
+            "key_metrics": list(self.key_metrics),
         }
 
     @classmethod
@@ -104,12 +112,23 @@ class BrokerReportSummary:
         risks = tuple(
             item.strip() for item in risks_raw if isinstance(item, str) and item.strip()
         )
+        def text_tuple(key: str, limit: int) -> tuple[str, ...]:
+            values = raw.get(key) or []
+            if not isinstance(values, (list, tuple)):
+                raise BrokerReportContractError(f"summary.{key} must be an array")
+            return tuple(
+                item.strip() for item in values
+                if isinstance(item, str) and item.strip()
+            )[:limit]
         return cls(
             thesis=_req_str(raw.get("thesis"), "summary.thesis"),
             target_basis=_opt_str(raw.get("target_basis"), "summary.target_basis"),
             risks=risks,
             model=_req_str(raw.get("model"), "summary.model"),
             generated_at=_req_str(raw.get("generated_at"), "summary.generated_at"),
+            key_points=text_tuple("key_points", 5),
+            keywords=text_tuple("keywords", 8),
+            key_metrics=text_tuple("key_metrics", 5),
         )
 
 
@@ -141,6 +160,8 @@ class BrokerReport:
     summary: BrokerReportSummary | None = None
     summary_blank_reason: str | None = None
     processed_relpath: str | None = None      # 원 PDF 를 옮긴 위치(인박스 루트 상대)
+    source_url: str | None = None             # 자동 발견 원문 URL(수동 업로드는 None)
+    discovery_source: str | None = None       # 예: NAVER_SEARCH_WEBKR
     # KN-1 문서 종류 분류. 기본이 ``UNKNOWN`` 인 이유: 분류 이전(KN-0) revision 을 종목 리포트라고
     # 단정하지 않기 위해서다 — 그 기록들은 "분류하지 않았다"가 사실이다.
     doc_kind: str = DOC_KIND_UNKNOWN
@@ -173,6 +194,10 @@ class BrokerReport:
             raise BrokerReportContractError(
                 f"doc_kind must be one of {sorted(DOC_KINDS)}: {self.doc_kind!r}"
             )
+        if self.source_url is not None:
+            parsed = urlsplit(self.source_url)
+            if parsed.scheme != "https" or not parsed.hostname:
+                raise BrokerReportContractError("source_url must be an absolute HTTPS URL")
 
     @property
     def storage_symbol(self) -> str:
@@ -206,6 +231,8 @@ class BrokerReport:
             "summary": None if self.summary is None else self.summary.to_dict(),
             "summary_blank_reason": self.summary_blank_reason,
             "processed_relpath": self.processed_relpath,
+            "source_url": self.source_url,
+            "discovery_source": self.discovery_source,
             "doc_kind": self.doc_kind,
             "doc_kind_reason": self.doc_kind_reason,
             "strategy_proposal_ids": list(self.strategy_proposal_ids),
@@ -268,6 +295,8 @@ def parse_broker_report(raw: Any) -> BrokerReport:
         summary=None if summary_raw is None else BrokerReportSummary.from_dict(summary_raw),
         summary_blank_reason=_opt_str(raw.get("summary_blank_reason"), "summary_blank_reason"),
         processed_relpath=_opt_str(raw.get("processed_relpath"), "processed_relpath"),
+        source_url=_opt_str(raw.get("source_url"), "source_url", limit=2000),
+        discovery_source=_opt_str(raw.get("discovery_source"), "discovery_source", limit=64),
         # 구 revision(분류 이전)은 doc_kind 가 없다 → UNKNOWN("분류하지 않았다"는 사실).
         doc_kind=_opt_str(raw.get("doc_kind"), "doc_kind", limit=32) or DOC_KIND_UNKNOWN,
         doc_kind_reason=_opt_str(raw.get("doc_kind_reason"), "doc_kind_reason"),

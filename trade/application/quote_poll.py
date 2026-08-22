@@ -9,8 +9,9 @@ owner 2026-08-05: *"종목들 현재시세·어제 장마감 대비 몇퍼 움�
 자체가 없어 주문·잔고가 구조적으로 불가)만 쓴다.
 
 **2단 폴**:
-  · 기본 :data:`BASE_INTERVAL_SEC` (60초) — 관심종목 + 포폴 목표 + 보유(core/shadow). 상한
-    :data:`MAX_TARGETS` (50). 초과분은 버리는 것이 아니라 **사유와 함께 기록**한다.
+  · 기본 :data:`BASE_INTERVAL_SEC` (15초) — 관심종목 + 포폴 목표 + 보유(core/shadow). 국내
+    관심종목은 KIS 멀티시세(30종목/호출)로 전수 갱신하며, 비정상 폭증 방지 상한
+    :data:`MAX_TARGETS` (500)을 넘는 경우만 **사유와 함께 기록**한다.
   · 활성 조회 :data:`ACTIVE_INTERVAL_SEC` (7초) — 데스크가 분석 화면에서 남긴 "보는 중" 마커의
     종목만. 화면을 닫으면 마커가 TTL(:data:`WATCH_TTL_SEC`, 2분)로 만료돼 자동 복귀한다
     (비열람 종목에 고빈도 콜을 쓰지 않는다).
@@ -66,11 +67,11 @@ logger = logging.getLogger(__name__)
 
 QUOTE_POLL_SCHEMA_VERSION = "quote_poll.v1"
 
-BASE_INTERVAL_SEC = 60.0     # 기본 폴 주기(관심·목표·보유)
+BASE_INTERVAL_SEC = 15.0     # 기본 폴 주기(관심·목표·보유 · KR은 30종목 배치)
 ACTIVE_INTERVAL_SEC = 7.0    # "보는 중" 종목 주기(체감 실시간 — REST 한계 정직)
 OFF_HOURS_ACTIVE_INTERVAL_SEC = 7.0   # 프리·애프터·NXT도 활성 종목은 체감 실시간
 WATCH_TTL_SEC = 120.0        # "보는 중" 마커 수명(데스크가 30초마다 재발행)
-MAX_TARGETS = 50             # 기본 폴 1회 대상 상한(rate limit 보수)
+MAX_TARGETS = 500            # 비정상 원장 폭증 안전 상한(정상 관심종목은 전수 폴)
 # 동시 고빈도 대상 상한(2026-08-05 교차검수 S2). 데스크는 화면 하나만 보는데 마커가 쌓이면
 # 7초 주기 × N 으로 콜이 곱해진다 — 최신 요청 5건까지만 고빈도로 돌린다.
 MAX_ACTIVE_WATCHES = 5
@@ -84,6 +85,13 @@ MAX_PRICE = 100_000_000.0
 
 _KR_PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 _KR_MARKET_DIV = "UN"  # KIS official unified KRX+NXT quote board
+_KR_BULK_TR_ID = "FHKST11300006"
+_KR_BULK_PATH = "/uapi/domestic-stock/v1/quotations/intstock-multprice"
+_KR_BULK_MAX_SYMBOLS = 30
+_KR_BULK_KRX_MARKET_DIV = "J"
+# 소수 종목은 기존 단건 TR이 더 단순하다. 3종목부터 멀티시세를 사용하면 전수 관심종목을
+# 30개씩 묶으면서 활성 조회 1건의 세션 사다리 계약은 그대로 유지할 수 있다.
+_KR_BULK_MIN_SYMBOLS = 3
 # 부호 코드(전 KIS 시세 TR 공통) — 형제 파서와 같은 집합. 미지 코드는 값 폐기(0 강등 금지).
 _SIGN_UP = frozenset({"1", "2"})
 _SIGN_FLAT = frozenset({"3"})
@@ -226,10 +234,35 @@ def expected_us_display_session(
     ).name
 
 
+_US_SESSION_LABEL_KO = {
+    "DAY": "주간거래",
+    "PRE": "프리마켓",
+    "REGULAR": "정규장",
+    "AFTER": "애프터마켓",
+    "CLOSED": "장 마감",
+}
+
+
+def us_no_current_session_trade_reason(expected: str, observed: str | None = None) -> str:
+    """Describe an active US session that has not printed a trade yet.
+
+    KIS ``inquire-ccnl`` returns the latest available trade, so the provider-owned session
+    can legitimately remain on the preceding session until the first current-session print.
+    """
+    expected_label = _US_SESSION_LABEL_KO.get(expected, expected)
+    if observed:
+        observed_label = _US_SESSION_LABEL_KO.get(observed, observed)
+        return (
+            f"{expected_label} 신규 체결 없음 · 마지막 확인 체결은 {observed_label}입니다. "
+            "전일 정규장 종가를 참고값으로 표시합니다."
+        )
+    return f"{expected_label} 신규 체결 없음 · 전일 정규장 종가를 참고값으로 표시합니다."
+
+
 def _kr_holiday_calendar_or_none() -> Any:
     """XKRX 휴장 캘린더(지연 구성·프로세스당 1회 재사용). 미가용이면 ``None`` = 모름.
 
-    첫 구성은 XKRX 세션 테이블 계산이라 수 초가 걸리고 이후 조회는 메모리 lookup 이라, 7초·60초
+    첫 구성은 XKRX 세션 테이블 계산이라 수 초가 걸리고 이후 조회는 메모리 lookup 이라, 7초·15초
     주기 폴과 매 화면 판독이 매번 재구성하지 않도록 memoize 한다. 구성 실패(패키지 부재·데이터
     손상)는 ``None`` 이며 소비자는 기존 요일 폴백을 유지한다(원칙 A: 모름을 휴장으로 날조하지 않는다).
     """
@@ -437,6 +470,89 @@ def fetch_kr_quote(
             else "kis_inquire_price_krx_regular"
         ),
     )
+
+
+def fetch_kr_quotes_bulk(
+    client: Any,
+    symbols: Sequence[str],
+    *,
+    session: str,
+    now_iso: str,
+    market_div: str = _KR_BULK_KRX_MARKET_DIV,
+) -> dict[str, QuoteFetchOutcome]:
+    """국내 멀티시세 1배치(최대 30종목) → 요청 심볼별 명시적 성공/실패.
+
+    KIS 공식 ``FHKST11300006`` 응답은 단건 시세와 필드명이 다르다. 2026-08-21 읽기 전용
+    실응답으로 ``inter_shrn_iscd``·``inter2_prpr``·``inter2_prdy_clpr``·``prdy_ctrt``를
+    확인했고, 여기서 단건 파서의 입력 형상으로 **이름만 매핑**한다. 값·등락률은 재계산하지 않는다.
+    일부 행 누락도 배치 전체 성공으로 숨기지 않고 해당 심볼의 failure receipt로 남긴다.
+    """
+    requested = tuple(dict.fromkeys(
+        str(symbol or "").strip().upper() for symbol in symbols if str(symbol or "").strip()
+    ))
+    if not requested:
+        return {}
+    if len(requested) > _KR_BULK_MAX_SYMBOLS:
+        raise ValueError(f"KR bulk quote supports at most {_KR_BULK_MAX_SYMBOLS} symbols")
+    params: dict[str, str] = {}
+    for index, symbol in enumerate(requested, start=1):
+        params[f"FID_COND_MRKT_DIV_CODE_{index}"] = market_div
+        params[f"FID_INPUT_ISCD_{index}"] = symbol
+    try:
+        payload = client.query(
+            tr_id=_KR_BULK_TR_ID,
+            path=_KR_BULK_PATH,
+            params=params,
+        )
+    except Exception as exc:
+        logger.info("quote poll KR bulk failed (%d symbols): %r", len(requested), exc)
+        return {
+            symbol: QuoteFetchOutcome(None, QuoteFailure(
+                symbol, "KR", "PROVIDER_ERROR",
+                f"KIS 멀티시세 오류({type(exc).__name__})",
+                session, now_iso, "kis_intstock_multprice",
+            ))
+            for symbol in requested
+        }
+    raw_rows = payload.get("output") if isinstance(payload, dict) else None
+    rows = raw_rows if isinstance(raw_rows, list) else []
+    parsed: dict[str, Quote] = {}
+    requested_set = set(requested)
+    for raw in rows:
+        if not isinstance(raw, dict):
+            continue
+        symbol = str(raw.get("inter_shrn_iscd") or "").strip().upper()
+        if symbol not in requested_set:
+            continue
+        normalized = {
+            "stck_prpr": raw.get("inter2_prpr"),
+            "prdy_vrss": raw.get("inter2_prdy_vrss"),
+            "prdy_vrss_sign": raw.get("prdy_vrss_sign"),
+            "prdy_ctrt": raw.get("prdy_ctrt"),
+            "stck_sdpr": raw.get("inter2_prdy_clpr") or raw.get("inter2_sdpr"),
+            "stck_oprc": raw.get("inter2_oprc"),
+            "acml_vol": raw.get("acml_vol"),
+        }
+        quote = parse_kr_quote(symbol, normalized, session=session, now_iso=now_iso)
+        if quote is not None:
+            parsed[symbol] = replace(
+                quote,
+                source=(
+                    "kis_intstock_multprice_nxt"
+                    if market_div == "NX" else "kis_intstock_multprice_unified_krx_nxt"
+                ),
+            )
+    return {
+        symbol: (
+            QuoteFetchOutcome(parsed[symbol]) if symbol in parsed
+            else QuoteFetchOutcome(None, QuoteFailure(
+                symbol, "KR", "NO_USABLE_QUOTE",
+                "KIS 멀티시세 응답에서 해당 종목의 검증 가능한 가격을 받지 못했습니다.",
+                session, now_iso, "kis_intstock_multprice",
+            ))
+        )
+        for symbol in requested
+    }
 
 
 def _has_kr_session_receipt(row: object, key: str, expected_date: date) -> bool:
@@ -920,6 +1036,27 @@ def poll_once(
     existing = read_quotes(state_dir)
     quotes: dict[str, dict[str, Any]] = dict(existing.get("quotes") or {})
     failures: dict[str, dict[str, Any]] = dict(existing.get("failures") or {})
+    bulk_kr_items = [
+        item for item in selected
+        if item.market == "KR" and item.source != "ACTIVE_VIEW"
+    ]
+    bulk_outcomes: dict[str, QuoteFetchOutcome] = {}
+    kr_bulk_batches = 0
+    if kr_client is not None and len(bulk_kr_items) >= _KR_BULK_MIN_SYMBOLS:
+        market_div = "NX" if kr_phase == "NXT" else _KR_BULK_KRX_MARKET_DIV
+        for offset in range(0, len(bulk_kr_items), _KR_BULK_MAX_SYMBOLS):
+            batch = bulk_kr_items[offset:offset + _KR_BULK_MAX_SYMBOLS]
+            if throttle_fn is not None:
+                throttle_fn()
+            bulk_outcomes.update(fetch_kr_quotes_bulk(
+                kr_client,
+                [item.symbol for item in batch],
+                session=kr_phase,
+                now_iso=now_iso,
+                market_div=market_div,
+            ))
+            kr_bulk_batches += 1
+    bulk_kr_keys = {item.key for item in bulk_kr_items} if bulk_outcomes else set()
     fetched = 0
     for item in selected:
         session = (
@@ -927,13 +1064,16 @@ def poll_once(
             if item.market == "US"
             else kr_phase
         )
-        if throttle_fn is not None:
+        if throttle_fn is not None and item.key not in bulk_kr_keys:
             throttle_fn()
         failure: QuoteFailure | None = None
         prior_row = quotes.get(f"{item.market}_{item.symbol}")
         regular_seed: dict[str, Any] | None = None
         if item.market == "KR":
-            if kr_client is None:
+            if item.key in bulk_kr_keys:
+                outcome = bulk_outcomes[item.symbol]
+                quote, failure = outcome.quote, outcome.failure
+            elif kr_client is None:
                 quote = None
                 failure = QuoteFailure(
                     item.symbol, "KR", "PROVIDER_DISABLED",
@@ -980,17 +1120,40 @@ def poll_once(
             failures[key] = failure.to_dict()
         else:
             failures.pop(key, None)
+        if (
+            quote is None
+            and regular_seed is None
+            and item.market == "KR"
+            and session == "NXT"
+            and _has_kr_session_receipt(
+                prior_row, "REGULAR", moment.astimezone(_KR_TZ).date(),
+            )
+        ):
+            # NXT 멀티시세는 거래대상이 아닌 종목을 응답에서 생략한다. 이때 당일 정규장 영수증이
+            # 있는데도 옛 ``LIVE/REGULAR`` 행을 그대로 두면 화면은 이를 "N분 전 시세"라고
+            # 오해한다. 값은 보존하되 타입을 NXT 미체결 참조값으로 명시한다.
+            regular_seed = dict(prior_row)
         if quote is None and regular_seed is not None and session == "NXT":
             # NXT-unlisted/illiquid symbols still have a valid completed KRX close.  Surface it as
             # an explicit reference (never LIVE) with the NXT failure receipt beside it.
+            regular_prices = regular_seed.get("session_prices", {})
+            regular_receipts = regular_seed.get("session_observed_at", {})
+            regular_price = (
+                regular_prices.get("REGULAR", regular_seed.get("price"))
+                if isinstance(regular_prices, dict) else regular_seed.get("price")
+            )
+            regular_observed_at = (
+                regular_receipts.get("REGULAR", regular_seed.get("asof_utc"))
+                if isinstance(regular_receipts, dict) else regular_seed.get("asof_utc")
+            )
             reference = {
                 **regular_seed,
-                "price": regular_seed.get("session_prices", {}).get(
-                    "REGULAR", regular_seed.get("price"),
-                ),
+                "price": regular_price,
+                "asof_utc": regular_observed_at,
                 "session": "NXT_REFERENCE",
                 "status": "REFERENCE",
                 "expected_session": "NXT",
+                "regular_close": regular_price,
                 "session_change_pct": None,
                 "source": "kis_inquire_price_krx_regular",
                 "poll_source": item.source,
@@ -1024,6 +1187,8 @@ def poll_once(
         "poll": {
             "attempted": len(selected), "fetched": fetched, "active_view": len(active),
             "base_interval_sec": BASE_INTERVAL_SEC, "active_interval_sec": ACTIVE_INTERVAL_SEC,
+            "kr_bulk_batches": kr_bulk_batches,
+            "kr_bulk_batch_size": _KR_BULK_MAX_SYMBOLS,
             "stale_multiplier": STALE_MULTIPLIER,
             "skipped_reasons": reasons,
         },
@@ -1059,7 +1224,7 @@ def quotes_snapshot(
     """화면용 투영 — 각 행에 나이(초)와 STALE 여부를 붙인다(신선도 판정 SSOT).
 
     판정 기준은 그 값이 **어느 폴에서 왔는지**를 따른다: 활성 조회 값은 7초 주기라 21초면 낡았고,
-    기본 폴 값은 60초 주기라 180초까지는 정상이다.
+    기본 폴 값은 15초 주기라 45초까지는 정상이다.
     """
     document = read_quotes(state_dir)
     moment = now or utc_now()
@@ -1112,9 +1277,37 @@ def quotes_snapshot(
             "display_expected_session": expected_now,
             **_validity(row),
         }
+    # 구 워커는 새 세션의 첫 체결 전 최신 행이 직전 세션이면 SESSION_MISMATCH 로 기록했다.
+    # 현재 세션과 행의 expected_session 이 같은 경우에만 읽기 투영에서 정상 무체결로 교정한다.
+    # 디스크 영수증은 보존하며, 새 워커의 다음 폴이 같은 계약으로 자연스럽게 덮어쓴다.
+    failures: dict[str, Any] = {}
+    for key, failure in (document.get("failures") or {}).items():
+        if not isinstance(failure, dict):
+            continue
+        projected = dict(failure)
+        row = rows.get(key)
+        if (
+            isinstance(row, dict)
+            and str(row.get("market") or "").upper() == "US"
+            and str(row.get("session") or "").upper() == "CLOSED_REFERENCE"
+            and str(row.get("expected_session") or "").upper()
+            == str(row.get("display_expected_session") or "").upper()
+            and str(projected.get("code") or "").upper() == "SESSION_MISMATCH"
+        ):
+            expected = str(row.get("expected_session") or "").upper()
+            detail = str(projected.get("detail") or "")
+            observed = None
+            marker = "provider returned "
+            if marker in detail:
+                candidate = detail.rsplit(marker, 1)[-1].strip().upper()
+                if candidate and candidate != "NO TRADE":
+                    observed = candidate
+            projected["code"] = "NO_TRADE_THIS_SESSION"
+            projected["detail"] = us_no_current_session_trade_reason(expected, observed)
+        failures[key] = projected
     return {
         "quotes": rows,
-        "failures": document.get("failures") or {},
+        "failures": failures,
         "session": document.get("session") or {},
         "poll": document.get("poll") or {},
         "generated_at_utc": document.get("generated_at_utc"),
@@ -1217,6 +1410,7 @@ __all__ = [
     "collect_targets",
     "expected_us_display_session",
     "fetch_kr_quote",
+    "fetch_kr_quotes_bulk",
     "fetch_us_quote_outcome",
     "fetch_us_quote_row",
     "is_us_regular_session",

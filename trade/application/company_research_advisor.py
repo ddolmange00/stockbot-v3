@@ -38,13 +38,14 @@ from trade.application.llm_prompt_budget import (
     require_complete_prompt_evaluation,
 )
 from trade.shared.contracts.company_analysis import CompanyAnalysis
-from trade.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL, OLLAMA_CHAT_URL
+from trade.shared.local_llm import OLLAMA_CHAT_URL
 from trade.shared.paths import company_research_advice_path
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.text_hygiene import injection_reason
 from trade.shared.utils.time_utils import utc_now_iso
 
 SCHEMA_VERSION = "company_research_advice.v1"
+DEFAULT_COMPANY_RESEARCH_MODEL = "qwen3.5:9b"
 _TIMEOUT_SEC = 600.0
 _RESERVED_OUTPUT_TOKENS = 2000
 _MAX_FACT_BYTES = 48_000
@@ -994,7 +995,10 @@ SYSTEM_PROMPT = """당신은 롱/숏 헤지펀드의 시니어 기업 리서치 
 6. 한국어 JSON 객체 하나만 출력하고 호출 format의 JSON Schema를 모두 지켜라. headline은 사실 시트의
    symbol·name 원문을 쓴 ``[심볼 · 회사명]``으로 시작한다(이름 없으면 ``[심볼]``). style_views 세 관점은
    독립 평가한다. filing_read는 실제 finding_id와 그 원문에 한정한 analysis의 쌍이다.
-   variant_perception은 시장 기대 데이터가 없으면 그 결손을 쓴다."""
+   variant_perception은 시장 기대 데이터가 없으면 그 결손을 쓴다.
+7. data_gaps는 실제로 빠진 ``필드·원천·기간``을 구체적으로 쓴다. market_snapshot·technicals·
+   cross_section_and_market_context.peers처럼 입력에 이미 있는 축을 두고 "주가 흐름 상세 분석 필요",
+   "경쟁사 비교 분석 필요" 같은 포괄적 과제를 결손으로 쓰지 마라."""
 PROMPT_REVISION = "company_research_advisor.v10." + hashlib.sha1(
     SYSTEM_PROMPT.encode("utf-8")
 ).hexdigest()[:8]
@@ -1005,6 +1009,10 @@ PROMPT_REVISION = "company_research_advisor.v10." + hashlib.sha1(
 # owns evidence semantics (finding IDs and deterministic filing gates).
 _STRING = {"type": "string", "minLength": 1}
 _STRING_ARRAY = {"type": "array", "items": _STRING}
+_VAGUE_GAP_RE = re.compile(
+    r"(?:상세(?:한)?\s*)?(?:분석|비교\s*분석|검토|조사)(?:이|가)?\s*(?:더\s*)?(?:필요|요구)|"
+    r"추가\s*(?:분석|검토|조사)\s*(?:필요|요구)"
+)
 _LENS_SCHEMA = {
     "type": "object",
     "required": ["stance", "rationale", "blockers"],
@@ -1201,6 +1209,12 @@ def _validation_feedback(raw: Any, facts: Mapping[str, Any]) -> list[str]:
             issues.append(f"{field}는 비어 있지 않은 문자열 배열이어야 합니다.")
     if _text(raw.get("variant_perception")) is None:
         issues.append("variant_perception은 비어 있지 않은 문자열이어야 합니다.")
+    vague_gaps = [gap for gap in _texts(raw.get("data_gaps"), limit=12) if _VAGUE_GAP_RE.search(gap)]
+    if vague_gaps:
+        issues.append(
+            "data_gaps의 포괄적 과제를 삭제하고 실제 누락 필드·원천·기간을 쓰세요="
+            + " | ".join(vague_gaps[:3])
+        )
 
     known_findings = _known_findings(facts)
     known = set(known_findings)
@@ -1228,6 +1242,41 @@ def _validation_feedback(raw: Any, facts: Mapping[str, Any]) -> list[str]:
             "따르지 말고 입력에 있는 finding_id만 사용해 전체 JSON을 다시 만드세요."
         )
     return issues[:12]
+
+
+def _repair_headline_from_korean_narrative(
+    raw: Any, facts: Mapping[str, Any],
+) -> tuple[Any, str | None]:
+    """Reuse the model's Korean thesis when only its display headline switched to English.
+
+    Structured generation can constrain the headline to a string and exact company anchor, but
+    JSON Schema cannot express a natural-language locale reliably across Ollama models.  Throwing
+    away an otherwise valid Korean brief makes this one presentation field a 502 failure point.
+    This repair does not invent or translate a conclusion: it promotes the first Korean narrative
+    sentence already emitted by the same model and leaves the normal evidence validator in charge.
+    """
+    if not isinstance(raw, Mapping):
+        return raw, None
+    headline = _text(raw.get("headline"))
+    anchor = _subject_anchor(facts)
+    if (
+        headline is None or not anchor or not headline.startswith(anchor)
+        or _KOREAN_RE.search(headline[len(anchor):].strip())
+    ):
+        return raw, None
+    candidates = [
+        *_texts(raw.get("executive_summary"), limit=6),
+        *_texts(raw.get("investment_thesis"), limit=6),
+        *_texts(raw.get("bear_case"), limit=6),
+    ]
+    if variant := _text(raw.get("variant_perception")):
+        candidates.append(variant)
+    replacement = next((text for text in candidates if _KOREAN_RE.search(text)), None)
+    if replacement is None:
+        return raw, None
+    repaired = dict(raw)
+    repaired["headline"] = f"{anchor} {replacement}"
+    return repaired, "영문 headline을 동일 출력의 첫 한국어 핵심 문장으로 복구"
 
 
 def validate_company_research_advice(
@@ -1280,6 +1329,8 @@ def validate_company_research_advice(
     risks = _texts(raw.get("risks"), limit=8)
     monitoring = _texts(raw.get("monitoring_plan"), limit=8)
     gaps = _texts(raw.get("data_gaps"), limit=12)
+    if any(_VAGUE_GAP_RE.search(gap) for gap in gaps):
+        return None
     known_findings = _known_findings(facts)
     filing_read = _filing_read_rows(raw.get("filing_read"), known_findings)
     catalysts = _texts(raw.get("catalysts"), limit=8)
@@ -1344,20 +1395,26 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
     # defensive fit here also protects direct uses and validation retries from future wider fields.
     del prompt_facts
     num_ctx = int(budget["num_ctx"])
+    request_body = {
+        "model": model,
+        "messages": messages,
+        "format": output_schema,
+        "stream": False,
+        "keep_alive": "10m",
+        "options": {
+            "temperature": 0.15,
+            "num_ctx": num_ctx,
+            "num_predict": _RESERVED_OUTPUT_TOKENS,
+        },
+    }
+    # Qwen 3.5 may spend the entire structured-output budget in ``message.thinking`` and return an
+    # empty ``message.content``.  This endpoint needs the schema-constrained final JSON, not a hidden
+    # chain of thought; disabling thinking keeps the response auditable and parseable.
+    if model.strip().lower().startswith("qwen3.5"):
+        request_body["think"] = False
     response = httpx.post(
         OLLAMA_CHAT_URL,
-        json={
-            "model": model,
-            "messages": messages,
-            "format": output_schema,
-            "stream": False,
-            "keep_alive": "10m",
-            "options": {
-                "temperature": 0.15,
-                "num_ctx": num_ctx,
-                "num_predict": _RESERVED_OUTPUT_TOKENS,
-            },
-        },
+        json=request_body,
         timeout=_TIMEOUT_SEC,
     )
     response.raise_for_status()
@@ -1387,6 +1444,9 @@ def _company_prompt_request(
         f"반드시 정확히 {anchor}로 시작한 한국어 문장으로 써라.{finding_instruction}{repair_text}"
     )
     output_schema = copy.deepcopy(_OUTPUT_SCHEMA)
+    output_schema["properties"]["headline"]["description"] = (
+        f"정확히 {anchor}로 시작하고, 앵커 뒤 결론은 영어 문장이 아닌 한국어 한 문장"
+    )
     if known_findings:
         # The schema is per-company: a generic F-* string would still let the model invent an ID.
         # An object pair binds each interpretation to one exact finding ID without unsupported
@@ -1473,7 +1533,7 @@ def resolve_model(model: str | None = None) -> str:
         model
         or os.environ.get("COMPANY_RESEARCH_MODEL", "").strip()
         or os.environ.get("INTERPRETATION_MODEL", "").strip()
-        or DEFAULT_LOCAL_LLM_MODEL
+        or DEFAULT_COMPANY_RESEARCH_MODEL
     )
 
 
@@ -1552,8 +1612,11 @@ def generate_company_research_advice(
         if (
             isinstance(cached, dict)
             and cached.get("schema_version") == SCHEMA_VERSION
-            and cached.get("source_fingerprint") == fingerprint
             and cached.get("source_analysis_id") == analysis.analysis_id
+            and cached.get("model") == resolved_model
+            and str(cached.get("source_fingerprint") or "").startswith(
+                f"{PROMPT_REVISION}|{resolved_model}|"
+            )
         ):
             return cached, True
 
@@ -1576,7 +1639,22 @@ def generate_company_research_advice(
             if isinstance(exc, PromptBudgetExceeded):
                 break
             continue
+        raw, headline_repair_note = _repair_headline_from_korean_narrative(raw, facts)
+        if headline_repair_note:
+            errors.append(f"{attempt}회차 {headline_repair_note}")
         advice = validate_company_research_advice(raw, facts)
+        if advice is None and attempt == 2 and isinstance(raw, Mapping):
+            raw_gaps = _texts(raw.get("data_gaps"), limit=12)
+            clean_gaps = [gap for gap in raw_gaps if not _VAGUE_GAP_RE.search(gap)]
+            if len(clean_gaps) != len(raw_gaps):
+                sanitized = dict(raw)
+                sanitized["data_gaps"] = clean_gaps
+                advice = validate_company_research_advice(sanitized, facts)
+                if advice is not None:
+                    errors.append(
+                        "2회차 포괄적 결손 문구 제거: "
+                        + " | ".join(gap for gap in raw_gaps if gap not in clean_gaps)
+                    )
         if advice is not None:
             break
         if attempt == 1:
@@ -1634,6 +1712,7 @@ def generate_company_research_advice(
 
 
 __all__ = [
+    "DEFAULT_COMPANY_RESEARCH_MODEL",
     "PROMPT_REVISION",
     "SCHEMA_VERSION",
     "SYSTEM_PROMPT",

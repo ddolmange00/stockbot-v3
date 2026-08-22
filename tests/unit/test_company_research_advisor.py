@@ -169,6 +169,50 @@ def _valid_output() -> dict:
     }
 
 
+def test_vague_data_gap_is_rejected_when_it_only_requests_more_analysis() -> None:
+    facts = build_company_research_facts(_analysis())
+    raw = _valid_output()
+    raw["data_gaps"] = [
+        "Apple의 주가 흐름과 거래량에 대한 상세한 분석이 필요합니다.",
+        "Apple의 주요 경쟁사와의 비교 분석이 필요합니다.",
+    ]
+
+    assert validate_company_research_advice(raw, facts) is None
+    feedback = company_research_advisor._validation_feedback(raw, facts)
+    assert any("실제 누락 필드" in item for item in feedback)
+
+
+def test_generation_salvages_valid_brief_after_model_repeats_only_vague_gaps(tmp_path) -> None:
+    raw = _valid_output()
+    raw["data_gaps"] = [
+        "Apple의 주가 흐름과 거래량에 대한 상세한 분석이 필요합니다.",
+        "Apple의 주요 경쟁사와의 비교 분석이 필요합니다.",
+    ]
+
+    advice, cached = generate_company_research_advice(
+        _analysis(), state_dir=tmp_path, knowledge_root=tmp_path / "knowledge",
+        generate_fn=lambda _model, _facts: raw,
+    )
+
+    assert cached is False
+    assert advice["data_gaps"] == []
+    assert any("포괄적 결손 문구 제거" in note for note in advice["generation_notes"])
+
+
+def test_company_research_defaults_to_recent_local_model(monkeypatch) -> None:
+    monkeypatch.delenv("COMPANY_RESEARCH_MODEL", raising=False)
+    monkeypatch.delenv("INTERPRETATION_MODEL", raising=False)
+    assert company_research_advisor.resolve_model() == "qwen3.5:9b"
+
+
+def test_concrete_missing_source_period_remains_a_valid_data_gap() -> None:
+    facts = build_company_research_facts(_analysis())
+    raw = _valid_output()
+    raw["data_gaps"] = ["2026년 2분기 경쟁사별 영업이익률 원천 필드가 입력에 없습니다."]
+
+    assert validate_company_research_advice(raw, facts) is not None
+
+
 def test_fact_sheet_is_position_and_shadow_independent_and_pit_pinned() -> None:
     analysis = _analysis()
 
@@ -408,6 +452,23 @@ def test_output_contract_rejects_wrong_company_or_non_korean_headline() -> None:
     assert validate_company_research_advice(english, facts) is None
 
 
+def test_generation_repairs_english_headline_from_same_korean_brief(tmp_path) -> None:
+    raw = {
+        **_valid_output(),
+        "headline": "[005930 · 삼성전자] Strong cash flow but valuation needs review.",
+    }
+
+    advice, cached = generate_company_research_advice(
+        _analysis(), state_dir=tmp_path, knowledge_root=tmp_path / "knowledge",
+        generate_fn=lambda _model, _facts: raw,
+    )
+
+    assert cached is False
+    assert advice["headline"] == "[005930 · 삼성전자] 현금흐름과 재무 질은 관측됐다."
+    assert advice["headline"] != raw["headline"]
+    assert any("영문 headline" in note for note in advice["generation_notes"])
+
+
 def test_output_contract_rejects_a_known_other_sector_label() -> None:
     facts = build_company_research_facts(_analysis(), context={
         "subject_contract": {
@@ -466,6 +527,34 @@ def test_same_exact_analysis_reuses_cache_and_new_analysis_id_regenerates(tmp_pa
     )
     assert stored["source_analysis_id"] == revised.analysis_id
     assert stored["source_fingerprint"].startswith(PROMPT_REVISION + "|")
+
+
+def test_same_analysis_reuses_long_form_cache_when_only_live_quote_changes(tmp_path) -> None:
+    calls = []
+
+    def generate(_model, facts):
+        calls.append(facts["cross_section_and_market_context"]["price_receipt"])
+        return _valid_output()
+
+    analysis = _analysis()
+    common = {
+        "state_dir": tmp_path,
+        "knowledge_root": tmp_path / "knowledge",
+        "generate_fn": generate,
+    }
+    _first, first_cached = generate_company_research_advice(
+        analysis,
+        context={"price_receipt": {"value": "70000", "as_of": "2026-08-20T06:00:00+00:00"}},
+        **common,
+    )
+    _second, second_cached = generate_company_research_advice(
+        analysis,
+        context={"price_receipt": {"value": "70100", "as_of": "2026-08-20T06:00:05+00:00"}},
+        **common,
+    )
+
+    assert (first_cached, second_cached) == (False, True)
+    assert len(calls) == 1
 
 
 def test_malformed_first_output_gets_exact_validation_feedback_on_retry(tmp_path) -> None:
@@ -530,6 +619,31 @@ def test_ollama_call_uses_json_schema_not_syntax_only_json(monkeypatch) -> None:
     assert raw["stance"] == "WATCH"
 
 
+def test_qwen35_disables_hidden_thinking_for_structured_output(monkeypatch) -> None:
+    seen = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {"content": json.dumps(_valid_output(), ensure_ascii=False)},
+                "prompt_eval_count": 5000,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(company_research_advisor.httpx, "post", fake_post)
+    company_research_advisor._default_generate(
+        "qwen3.5:9b", build_company_research_facts(_analysis()),
+    )
+
+    assert seen["think"] is False
+
+
 def test_desk_route_reads_non_candidate_analysis_without_shadow_or_holding(tmp_path) -> None:
     state_dir = tmp_path / "state"
     log_dir = tmp_path / "ledger"
@@ -569,6 +683,65 @@ def test_desk_route_reads_non_candidate_analysis_without_shadow_or_holding(tmp_p
         analysis.analysis_id
     )
     assert seen["kwargs"]["force"] is False
+
+
+def test_desk_cached_research_route_returns_exact_analysis_without_fact_sheet(tmp_path) -> None:
+    state_dir = tmp_path / "state"
+    observe_dir = tmp_path / "observe"
+    analysis = _analysis()
+    CompanyAnalysisStore(observe_dir).save(analysis)
+    path = company_research_advice_path(state_dir, "KR", "005930")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "source_analysis_id": analysis.analysis_id,
+        "execution_authority": "RESEARCH_ONLY",
+        "headline": "[005930 · 삼성전자] 저장된 AI 요약",
+        "fact_sheet": {"private": True},
+    }, ensure_ascii=False), encoding="utf-8")
+    client = TestClient(create_app(
+        state_dir,
+        tmp_path / "ledger",
+        observe_dir=observe_dir,
+        surface_snapshot_path=tmp_path / "missing_surface.json",
+    ))
+
+    response = client.get("/api/stock/research/cached?symbol=005930&market=KR")
+    body = response.json()
+
+    assert response.status_code == 200 and body["cached"] is True
+    assert body["stale"] is False
+    assert body["advice"]["headline"].endswith("저장된 AI 요약")
+    assert "fact_sheet" not in body["advice"]
+
+
+def test_desk_cached_research_route_marks_prior_analysis_without_hiding_it(tmp_path) -> None:
+    state_dir = tmp_path / "state"
+    observe_dir = tmp_path / "observe"
+    analysis = _analysis()
+    CompanyAnalysisStore(observe_dir).save(analysis)
+    path = company_research_advice_path(state_dir, "KR", "005930")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "source_analysis_id": "analysis_prior_revision",
+        "execution_authority": "RESEARCH_ONLY",
+        "headline": "이전 분석 기준 요약",
+        "fact_sheet": {"private": True},
+    }, ensure_ascii=False), encoding="utf-8")
+    client = TestClient(create_app(
+        state_dir,
+        tmp_path / "ledger",
+        observe_dir=observe_dir,
+        surface_snapshot_path=tmp_path / "missing_surface.json",
+    ))
+
+    response = client.get("/api/stock/research/cached?symbol=005930&market=KR")
+    body = response.json()
+
+    assert response.status_code == 200 and body["cached"] is True
+    assert body["stale"] is True
+    assert body["current_analysis_id"] == analysis.analysis_id
+    assert body["advice"]["headline"] == "이전 분석 기준 요약"
+    assert "fact_sheet" not in body["advice"]
 
 
 def test_desk_route_waits_for_exact_analysis_job_before_calling_llm(tmp_path) -> None:
@@ -674,7 +847,7 @@ def test_desk_ui_auto_generates_research_only_after_exact_analysis_arrives() -> 
         Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
     ).read_text(encoding="utf-8")
 
-    assert "보유·Shadow 불필요 · RESEARCH_ONLY" in html
-    assert "requestCompanyResearch(code, false)" in html
+    assert "보유·Shadow 불필요</span><span>RESEARCH_ONLY" in html
+    assert "requestCompanyResearch(code,false)" in html
     assert "latest.analysis_id===job.analysis_id" in html
     assert "LLM_RESEARCH_ONLY_NOT_TRADING_SCORE" not in html  # server owns the authority token

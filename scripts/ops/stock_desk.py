@@ -85,7 +85,15 @@ _DEFAULT_TOSS_ENV = _REPO / "env" / "toss.env"
 _DEFAULT_TOSS_SALT = _REPO / "env" / "toss.salt"
 _WORKER_HEALTH_WAIT_S = 2.0
 _WORKER_STOP_TIMEOUT_S = 5.0
+_TOSS_POLLER_STOP_TIMEOUT_S = 5.0
 _WORKER_CODE_ROOTS = ("trade", "us_trade")
+_TOSS_POLLER_CODE_ROOTS = (
+    _TOSS_POLLER_SCRIPT,
+    "scripts/refresh_stock_desk.py",
+    "scripts/sync_toss_positions.py",
+    "trade",
+    "us_trade",
+)
 _DASHBOARD_CODE_ROOTS = ("dashboard", "trade", "us_trade")
 _TRADE_ENV = _REPO / "env" / "trade.env"  # 분석 워커·러너 자격증명 — 값 미접근(경로만 전달)
 
@@ -481,10 +489,11 @@ def _ensure_worker() -> bool:
 
 
 def _toss_poller_identity_tokens() -> tuple[str, ...]:
-    return (
-        "scripts/ops/toss_position_poller.py",
-        str(Path("scripts/ops/toss_position_poller.py")),
-    )
+    return tuple(dict.fromkeys((
+        _TOSS_POLLER_SCRIPT,
+        _TOSS_POLLER_SCRIPT.replace("\\", "/"),
+        _TOSS_POLLER_SCRIPT.replace("/", "\\"),
+    )))
 
 
 def _toss_poller_running() -> bool:
@@ -495,14 +504,112 @@ def _toss_credentials_ready() -> bool:
     return _DEFAULT_TOSS_ENV.is_file() and _DEFAULT_TOSS_SALT.is_file()
 
 
+@dataclass(frozen=True)
+class TossPollerRuntimeStatus:
+    """Exact checkout ownership and source freshness for the long-lived Toss poller."""
+
+    running: bool
+    pids: tuple[int, ...] = ()
+    stale: bool | None = None
+    owned_root: bool = False
+    reason: str | None = None
+
+
+def _newest_toss_poller_source() -> tuple[float | None, str | None]:
+    """Newest Python source imported by the poller, including the surface writer."""
+    return _newest_source(_TOSS_POLLER_CODE_ROOTS, suffixes=(".py",))
+
+
+def _toss_poller_runtime_status() -> TossPollerRuntimeStatus:
+    """Identify this checkout's poller and compare its start time with imported source mtimes."""
+    candidates = sorted({
+        pid
+        for token in _toss_poller_identity_tokens()
+        for pid in pids_with_token(token)
+    })
+    if not candidates:
+        return TossPollerRuntimeStatus(False)
+    owned = tuple(pid for pid in candidates if _process_cwd(pid) == _REPO.resolve())
+    if not owned:
+        return TossPollerRuntimeStatus(
+            True, tuple(candidates), None, False,
+            "토스 폴러 명령은 보이지만 이 저장소 소유권을 확인하지 못했습니다.",
+        )
+    started_epochs: list[float] = []
+    for pid in owned:
+        raw = process_started_at_utc(pid)
+        if not raw:
+            continue
+        try:
+            started_epochs.append(datetime.fromisoformat(raw).timestamp())
+        except ValueError:
+            continue
+    newest_mtime, newest_file = _newest_toss_poller_source()
+    if not started_epochs or newest_mtime is None:
+        return TossPollerRuntimeStatus(
+            True, owned, None, True,
+            "토스 폴러 기동시각 또는 소스 수정시각을 확인하지 못했습니다.",
+        )
+    stale = newest_mtime > min(started_epochs)
+    reason = f"기동 후 {newest_file} 소스가 바뀌었습니다." if stale else None
+    return TossPollerRuntimeStatus(True, owned, stale, True, reason)
+
+
+def _stop_stale_toss_poller(status: TossPollerRuntimeStatus) -> bool:
+    """Stop only a stale poller chain proven to belong to this checkout."""
+    if not status.running or status.stale is not True or not status.owned_root or not status.pids:
+        return False
+    script_token = _TOSS_POLLER_SCRIPT.replace("\\", "/")
+    targets: list[int] = []
+    for pid in status.pids:
+        command = (process_cmdline(pid) or "").replace("\\", "/")
+        if script_token not in command or _process_cwd(pid) != _REPO.resolve():
+            print(
+                f"stale Toss poller PID {pid} identity mismatch — no signal",
+                file=sys.stderr,
+            )
+            return False
+        targets.append(pid)
+    print(f"stale toss poller detected (PID={','.join(map(str, targets))}) — loading current code")
+    for pid in targets:
+        terminate_pid(pid, force=False)
+    deadline = time.monotonic() + _TOSS_POLLER_STOP_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if all(not process_alive(pid) for pid in targets):
+            return True
+        time.sleep(0.1)
+    for pid in targets:
+        command = (process_cmdline(pid) or "").replace("\\", "/")
+        if process_alive(pid) and script_token in command and _process_cwd(pid) == _REPO.resolve():
+            terminate_pid(pid, force=True)
+    deadline = time.monotonic() + _TOSS_POLLER_STOP_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if all(not process_alive(pid) for pid in targets):
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def _ensure_toss_poller() -> bool:
     """Start the isolated Toss poller only when dedicated 0600 files already exist."""
     if not _toss_credentials_ready():
         print("toss poller: env/toss.env 또는 salt 없음 → 내 계좌는 NOT_WIRED")
         return True
     if _toss_poller_running():
-        print("toss poller already running")
-        return True
+        runtime = _toss_poller_runtime_status()
+        if not runtime.running:
+            pass
+        elif runtime.stale is True:
+            if not _stop_stale_toss_poller(runtime):
+                print(
+                    "stale Toss poller could not be safely stopped — see app System status",
+                    file=sys.stderr,
+                )
+                return False
+        else:
+            suffix = f" — {runtime.reason}" if runtime.stale is None and runtime.reason else ""
+            print(f"toss poller already running{suffix}")
+            return True
     _TOSS_POLLER_LOG.parent.mkdir(parents=True, exist_ok=True)
     log = _TOSS_POLLER_LOG.open("ab")
     log.write(f"\n=== toss poller start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())

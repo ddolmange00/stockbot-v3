@@ -24,8 +24,14 @@ decider 는 이미 등급-사이징된 qty 를 그대로 낸다(등급=사이즈
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import StrEnum
 
+from trade.application.decision_feature_bundle import (
+    DecisionFeatureBundle,
+    FeatureAuthority,
+    evaluate_eligibility,
+)
 from trade.entry.activation.models import ActivationResult
 from trade.entry.conviction import ConvictionGrade
 from trade.risk.models import RiskResult
@@ -39,6 +45,85 @@ from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now_iso
 
 log = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class ExternalContextEntryDecision:
+    allowed: bool
+    applied_to_entry: bool
+    counterfactual_allowed: bool
+    size_multiplier: float
+    reason_codes: tuple[str, ...]
+    bundle_id: str
+    policy_version: str
+
+
+@dataclass(frozen=True)
+class ExternalContextExitDecision:
+    allowed: bool
+    reason_codes: tuple[str, ...]
+
+
+def decide_external_context_entry(
+    bundle: DecisionFeatureBundle,
+    *,
+    mode: str,
+    invalidated: bool = False,
+    expected_symbol: str | None = None,
+    expected_market: str | None = None,
+    expected_bundle_id: str | None = None,
+) -> ExternalContextEntryDecision:
+    """Return a shrink-only external-context decision without changing baseline entry authority."""
+    identity_mismatch = (
+        (expected_symbol is not None and expected_symbol.upper() != bundle.symbol)
+        or (expected_market is not None and expected_market.upper() != bundle.market)
+        or (expected_bundle_id is not None and expected_bundle_id != bundle.bundle_id)
+    )
+    eligibility = evaluate_eligibility(bundle)
+    counterfactual = eligibility.rank and not invalidated and not identity_mismatch
+    normalized_mode = mode.strip().lower()
+    applied = (
+        (normalized_mode == "live" and bundle.authority is FeatureAuthority.LIVE_DECISION)
+        or (
+            normalized_mode in {"paper", "shadow"}
+            and bundle.authority in {
+                FeatureAuthority.PAPER_DECISION, FeatureAuthority.LIVE_DECISION,
+            }
+        )
+    )
+    reasons = list(eligibility.reason_codes)
+    if identity_mismatch:
+        reasons.append("BUNDLE_IDENTITY_MISMATCH")
+    if invalidated:
+        reasons.append("EXTERNAL_CONTEXT_INVALIDATED")
+    if not applied:
+        reasons.append("EXTERNAL_CONTEXT_NOT_APPLIED")
+    if applied and bundle.aggregate_score is not None and bundle.aggregate_score < 50:
+        multiplier = max(0.0, min(1.0, 0.5 + bundle.aggregate_score / 100.0))
+    else:
+        multiplier = 1.0
+    # Non-applied context is informational and cannot veto or expand the baseline decision.
+    allowed = not (applied and (invalidated or identity_mismatch or not eligibility.entry))
+    return ExternalContextEntryDecision(
+        allowed=allowed,
+        applied_to_entry=applied,
+        counterfactual_allowed=counterfactual,
+        size_multiplier=multiplier,
+        reason_codes=tuple(dict.fromkeys(reasons)),
+        bundle_id=bundle.bundle_id,
+        policy_version=bundle.policy_version,
+    )
+
+
+def evaluate_exit_with_external_context(
+    _decision: ExternalContextEntryDecision,
+    *,
+    protective_exit: bool,
+) -> ExternalContextExitDecision:
+    """External context can never block a protective exit."""
+    if protective_exit:
+        return ExternalContextExitDecision(True, ("PROTECTIVE_EXIT_INVARIANT",))
+    return ExternalContextExitDecision(True, ("EXTERNAL_CONTEXT_NO_EXIT_AUTHORITY",))
 
 
 class TriggerIntent(StrEnum):

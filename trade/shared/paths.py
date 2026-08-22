@@ -86,6 +86,7 @@ __all__ = [
     "SHADOW_COMPARISON_BOOKS_DIRNAME",
     "STRATEGY_PROPOSALS_DIRNAME",
     "SURFACE_COMMAND_RECEIPTS_DIRNAME",
+    "DESK_SURFACE_SNAPSHOT_FILENAME",
     "SURFACE_SNAPSHOT_FILENAME",
     "TOSS_ENTRY_REVIEWS_DIRNAME",
     "TOSS_ORDERS_DIRNAME",
@@ -94,6 +95,7 @@ __all__ = [
     "US_UNIVERSE_MASTER_FILENAME",
     "VERDICT_REPORTS_DIRNAME",
     "WATCHLIST_REQUESTS_DIRNAME",
+    "WATCHLIST_DISCLOSURES_FILENAME",
     "WATCHLIST_STATE_FILENAME",
     "WATCHLIST_THESIS_DIRNAME",
     "WATCH_MARKS_FILENAME",
@@ -113,6 +115,7 @@ __all__ = [
     "company_decision_packet_path",
     "company_research_advice_dir",
     "company_research_advice_path",
+    "desk_surface_snapshot_path",
     "control_requests_dir",
     "core_book_path",
     "core_fills_path",
@@ -202,6 +205,7 @@ __all__ = [
     "verdict_reports_dir",
     "watch_marks_path",
     "watchlist_path",
+    "watchlist_disclosures_path",
     "watchlist_requests_dir",
     "watchlist_thesis_dir",
 ]
@@ -242,6 +246,8 @@ DISPLAY_EXTENDED_CHART_DIRNAME = "display_extended_charts"
 # 미기동(봇 off)에도 렌더. observe 산출 계층(data/observe/)에 두어 스캔 관측물과 동거(crypto
 # crypto_dashboard_state 패턴 = 코어가 주기 스냅샷 1개 export → 웹앱은 그 파일만 read).
 SURFACE_SNAPSHOT_FILENAME = "surface_snapshot.json"
+DESK_SURFACE_SNAPSHOT_FILENAME = "surface_desk_snapshot.json"
+WATCHLIST_DISCLOSURES_FILENAME = "watchlist_disclosures.json"
 EXTERNAL_BROKER_SNAPSHOT_FILENAME = "external_broker_snapshot.json"
 EXTERNAL_BROKER_SYNC_RECEIPTS_DIRNAME = "external_broker_sync_receipts"
 EXTERNAL_POSITION_ANNOTATIONS_FILENAME = "external_position_annotations.json"
@@ -1239,6 +1245,18 @@ def surface_snapshot_path(observe_dir: str | Path | None = None) -> Path:
     """
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     return root / SURFACE_SNAPSHOT_FILENAME
+
+
+def desk_surface_snapshot_path(observe_dir: str | Path | None = None) -> Path:
+    """Browser boot projection stored beside :func:`surface_snapshot_path`."""
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / DESK_SURFACE_SNAPSHOT_FILENAME
+
+
+def watchlist_disclosures_path(observe_dir: str | Path | None = None) -> Path:
+    """Fast OpenDART/SEC receipt feed for active Desk watchlist symbols."""
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / WATCHLIST_DISCLOSURES_FILENAME
 
 
 def intake_summary_path(observe_dir: str | Path | None = None) -> Path:

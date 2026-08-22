@@ -81,10 +81,14 @@ def watchlist_action_state_max_length() -> int:
 _EXPECTED_SCHEMA = "surface_snapshot.v1"
 
 _SECTION_KEYS = (
-    "system", "performance", "positions", "scenarios", "watchlist", "candidates", "sector_rs",
-    "sector_flow", "market_flows",
-    "intake_funnel", "us_market", "kr_earnings", "interpretation", "kr_index_live",
-    "kr_night_live", "benchmark_race", "macro_kr", "customs_trade",
+    "system", "performance", "positions", "scenarios", "watchlist", "candidates",
+    "briefing_session", "sector_rs", "sector_flow", "market_flows",
+    "intake_funnel", "us_market", "kr_market_news", "macro_release_analysis", "public_figure_posts",
+    "source_health", "open_gap_forecast", "linked_ideas", "watchlist_disclosures",
+    "kr_earnings", "interpretation", "kr_index_live",
+    "kr_night_live", "tokenized_markets", "external_position_consensus",
+    "market_flow_analysis",
+    "stock_ownership_radar", "benchmark_race", "macro_kr", "customs_trade",
     "experiments", "explanations", "instrument_workspaces", "trading_scenario_views",
     "scenario_evaluation_jobs",
 )
@@ -179,6 +183,11 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
         "scenario_result_events": [],
         "watchlist_transition_events": [],
         "watchlist": {"rows": [], "transition_events": [], **section},
+        "briefing_session": {
+            "schema": "briefing_session.v1", "status": "UNAVAILABLE",
+            "session_date": None, "basis": None, "anchor_dates": {},
+            "source_dates": {}, "stale_sources": [], **section,
+        },
         "market_flows": {"status": "UNSUPPORTED", "rows": [], **section},
         "candidates": {
             "latest_file": None,
@@ -217,6 +226,8 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
         "interpretation": {
             "market_thesis": None, "us_impact_on_kr": None, "news_notes": [],
             "kr_news_notes": [], "caveats": None, "model": None,
+            "ownership_summary": None, "flow_summary": None,
+            "external_products_summary": None,
             "generated_at_utc": None, "kst_date": None,
             **section,
         },
@@ -263,6 +274,111 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "usdkrw": None,
             "usdkrw_blank_reason": reason or None,
             "fetched_at_utc": None,
+            **section,
+        },
+        "kr_market_news": {
+            "schema": "kr_market_news.v1",
+            "status": "EMPTY",
+            "rows": [],
+            "generated_at_utc": None,
+            "source": None,
+            **section,
+        },
+        "watchlist_disclosures": {
+            "schema": "watchlist_disclosures.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "rows": [],
+            "recent_24h_count": 0,
+            "new_in_this_poll": 0,
+            "watchlist_coverage": {},
+            "source_status": {},
+            **section,
+        },
+        "macro_release_analysis": {
+            "schema": "macro_release_analysis.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "rows": [],
+            **section,
+        },
+        "public_figure_posts": {
+            "schema": "public_figure_posts.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "rows": [],
+            **section,
+        },
+        "source_health": {
+            "schema": "desk_source_health.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "rows": [],
+            **section,
+        },
+        "open_gap_forecast": {
+            "schema": "open_gap_forecast.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "rows": [],
+            "forecast_pct": None,
+            "interval_low": None,
+            "interval_high": None,
+            "prob_gap_up": None,
+            "authority": "OBSERVE_ONLY",
+            **section,
+        },
+        "linked_ideas": {
+            "schema": "linked_ideas.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "rows": [],
+            **section,
+        },
+        "tokenized_markets": {
+            "schema": "tokenized_markets.v1",
+            "status": "EMPTY",
+            "as_of": None,
+            "source": "Bybit public market API",
+            "rows": [],
+            "counts": {"BYBIT_XSTOCK_SPOT": 0, "BYBIT_TRADFI_PERP": 0},
+            "errors": [],
+            **section,
+        },
+        "market_flow_analysis": {
+            "schema": "market_flow_analysis.v1",
+            "status": "EMPTY",
+            "data_date": None,
+            "source_unit": None,
+            "rows": [],
+            "highlights": [],
+            "headline": None,
+            "blank_reason": "surface snapshot 없음",
+            "authority": "CONTEXT_ONLY",
+            **section,
+        },
+        "external_position_consensus": {
+            "schema": "external_position_consensus.v1",
+            "status": "EMPTY",
+            "as_of": None,
+            "source": "Hyperliquid public leaderboard + xyz clearinghouseState",
+            "source_type": "HL_HIP3_PERP",
+            "rows": [],
+            "registered_symbols": [],
+            "unmapped_symbols": [],
+            "attempted_wallets": 0,
+            "successful_wallets": 0,
+            "errors": [],
+            "blank_reason": "surface snapshot 없음",
+            "disclaimer": "주식 연동 perp 포지션 프록시이며 원주 주주 거래가 아닙니다.",
+            **section,
+        },
+        "stock_ownership_radar": {
+            "schema": "stock_ownership_radar.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "rows": [],
+            "registered_symbols": [],
             **section,
         },
         # 벤치마크 레이스(2026-08-02): producer _benchmark_race_blank 형상 미러(§6 drift 가드).
@@ -580,6 +696,8 @@ class SurfaceReader:
             _add_symbol(symbols, row)
         for row in _rows(snap.get("candidates"), "items"):
             _add_symbol(symbols, row)
+        for row in _rows(snap.get("stock_ownership_radar"), "rows"):
+            _add_symbol(symbols, row)
         for key in ("watching", "entered"):
             for row in _rows(snap.get("scenarios"), key):
                 _add_symbol(symbols, row)
@@ -589,6 +707,7 @@ class SurfaceReader:
         for sec_key, row_key in (
             ("positions", "rows"), ("watchlist", "rows"), ("candidates", "top"),
             ("candidates", "items"),
+            ("stock_ownership_radar", "rows"),
             ("scenarios", "watching"), ("scenarios", "entered"),
         ):
             for row in _rows(snap.get(sec_key), row_key):

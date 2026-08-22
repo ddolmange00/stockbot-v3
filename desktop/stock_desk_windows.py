@@ -11,10 +11,14 @@ Double-click entry: desktop/StockDesk.bat (created by Setup-Windows.ps1).
 from __future__ import annotations
 
 import os
+import json
 import subprocess
 import sys
 import threading
+import time
 import traceback
+import urllib.error
+import urllib.request
 import webbrowser
 from datetime import UTC, datetime
 from pathlib import Path
@@ -111,6 +115,43 @@ def ensure_desk() -> tuple[bool, str]:
     return True, detail.strip()
 
 
+def _backend_ready(timeout: float = 1.5) -> bool:
+    """Prove that this checkout's read-only dashboard is serving the local Desk port.
+
+    ``stock_desk.py --ensure`` also starts the analysis worker.  A worker startup failure therefore
+    returns a non-zero exit even when the dashboard itself is already ready.  The native shell must
+    not turn that auxiliary-service failure into the misleading "backend connection failed" page.
+    """
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{_PORT}/api/dev/status",
+            headers={"Accept": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        reported_root = payload.get("root") if isinstance(payload, dict) else None
+        return isinstance(reported_root, str) and Path(reported_root).resolve() == _REPO.resolve()
+    except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError):
+        return False
+
+
+def _wait_for_backend(timeout: float = 8.0, interval: float = 0.25) -> bool:
+    """Allow a detached dashboard a short grace period after the launcher has returned."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if _backend_ready():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(interval)
+
+
+def _ensure_backend_for_shell() -> tuple[bool, str]:
+    """Return Desk readiness independently from optional analysis-worker readiness."""
+    ok, detail = ensure_desk()
+    return (True, detail) if ok or _wait_for_backend() else (False, detail)
+
+
 def _frame_value(frame, *names: str) -> int | None:
     for name in names:
         value = getattr(frame, name, None)
@@ -167,6 +208,19 @@ PowerShell: <code>.\\.venv\\Scripts\\python.exe scripts\\ops\\stock_desk.py --en
 </div></div></body></html>"""
 
 
+def _loading_html() -> str:
+    """Neutral startup surface; backend failure language is reserved for an actual failure."""
+    return """<!DOCTYPE html>
+<html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
+background:#0e1218;color:#e7eaf0;font:14px 'Segoe UI',sans-serif">
+<div style="text-align:center;max-width:560px;padding:32px">
+<div style="font-size:20px;font-weight:700;color:#d4a94a;margin-bottom:12px">STOCK DESK</div>
+<div style="color:#99a3b3;line-height:1.7">데스크를 준비하고 있습니다.<br>
+백엔드와 분석 워커의 상태를 확인한 뒤 화면을 엽니다.</div>
+<div style="margin-top:18px;font-size:12px;color:#6b7484">첫 실행이나 재기동은 잠시 걸릴 수 있습니다.</div>
+</div></body></html>"""
+
+
 class _DesktopApi:
     """Native-only bridge for links that request a separate browser window."""
 
@@ -206,7 +260,7 @@ def main() -> int:
     screen, (x, y, width, height, min_size) = _initial_window_geometry(webview)
     window = webview.create_window(
         _TITLE,
-        html=_failure_html("백엔드 기동 중…"),
+        html=_loading_html(),
         js_api=_DesktopApi(),
         width=width,
         height=height,
@@ -219,7 +273,7 @@ def main() -> int:
     )
 
     def _boot() -> None:
-        ok, detail = ensure_desk()
+        ok, detail = _ensure_backend_for_shell()
         try:
             if ok:
                 window.load_url(_DESK_URL)

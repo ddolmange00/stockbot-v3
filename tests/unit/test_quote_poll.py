@@ -71,6 +71,38 @@ class _Client:
         return {"output": self._outputs.get(symbol, _output())}
 
 
+class _BulkClient(_Client):
+    """30종목 멀티시세 대역 — 요청된 서로 다른 심볼을 모두 돌려준다."""
+
+    def query(self, *, tr_id, path, params):
+        if path != quote_poll._KR_BULK_PATH:
+            return super().query(tr_id=tr_id, path=path, params=params)
+        symbols = [
+            params[f"FID_INPUT_ISCD_{index}"]
+            for index in range(1, quote_poll._KR_BULK_MAX_SYMBOLS + 1)
+            if f"FID_INPUT_ISCD_{index}" in params
+        ]
+        self.calls.append({
+            "tr_id": tr_id,
+            "path": path,
+            "symbols": symbols,
+            "market_divs": {
+                params[f"FID_COND_MRKT_DIV_CODE_{index}"]
+                for index in range(1, len(symbols) + 1)
+            },
+        })
+        return {"output": [{
+            "inter_shrn_iscd": symbol,
+            "inter2_prpr": "246000",
+            "inter2_prdy_vrss": "3500",
+            "prdy_vrss_sign": "2",
+            "prdy_ctrt": "1.44",
+            "inter2_prdy_clpr": "242500",
+            "inter2_oprc": "243000",
+            "acml_vol": "1000",
+        } for symbol in symbols]}
+
+
 # ── 파싱 ─────────────────────────────────────────────────────────────────────
 
 
@@ -313,6 +345,31 @@ def test_poll_writes_quotes_and_records_the_session(tmp_path):
     assert document["quotes"]["KR_005930"]["poll_source"] == "HOLDING"
     assert document["session"]["kr_open"] is True
     assert quote_poll_path(tmp_path).is_file()
+
+
+def test_large_watchlist_is_fully_polled_in_thirty_symbol_batches(tmp_path):
+    symbols = [f"{index:06d}" for index in range(171)]
+    client = _BulkClient()
+    throttle_ticks: list[int] = []
+
+    result = poll_once(
+        state_dir=tmp_path,
+        kr_client=client,
+        watchlist=symbols,
+        now=_OPEN,
+        throttle_fn=lambda: throttle_ticks.append(1),
+    )
+
+    document = read_quotes(tmp_path)
+    assert (result.attempted, result.fetched) == (171, 171)
+    assert len(document["quotes"]) == 171
+    assert len(client.calls) == 6
+    assert [len(call["symbols"]) for call in client.calls] == [30, 30, 30, 30, 30, 21]
+    assert all(call["market_divs"] == {"J"} for call in client.calls)
+    assert len(throttle_ticks) == 6
+    assert document["poll"]["kr_bulk_batches"] == 6
+    assert document["poll"]["skipped_reasons"] == []
+    assert all(row["poll_source"] == "WATCHLIST" for row in document["quotes"].values())
 
 
 def test_off_hours_skips_the_base_poll_with_a_reason(tmp_path):
@@ -615,6 +672,41 @@ def test_nxt_unavailable_minor_stock_keeps_krx_close_as_typed_reference(tmp_path
     assert quotes_snapshot(tmp_path, now=at)["quotes"]["KR_439090"]["stale"] is True
 
 
+def test_nxt_bulk_omission_projects_same_day_regular_close_as_typed_reference(tmp_path):
+    """NXT 미지원 종목 누락을 옛 LIVE/REGULAR 행으로 남겨 'N분 전 시세'라 부르지 않는다."""
+    symbols = ["000001", "000002", "000003"]
+    regular_at = datetime(2026, 8, 12, 6, 30, tzinfo=UTC)  # 15:30 KST
+    nxt_at = datetime(2026, 8, 12, 8, 0, tzinfo=UTC)       # 17:00 KST
+    poll_once(
+        state_dir=tmp_path, kr_client=_BulkClient(), watchlist=symbols, now=regular_at,
+    )
+
+    class PartialNxtBulkClient(_BulkClient):
+        def query(self, *, tr_id, path, params):
+            payload = super().query(tr_id=tr_id, path=path, params=params)
+            if path == quote_poll._KR_BULK_PATH and params["FID_COND_MRKT_DIV_CODE_1"] == "NX":
+                payload["output"] = [
+                    row for row in payload["output"]
+                    if row["inter_shrn_iscd"] == symbols[0]
+                ]
+            return payload
+
+    poll_once(
+        state_dir=tmp_path, kr_client=PartialNxtBulkClient(), watchlist=symbols, now=nxt_at,
+    )
+    document = read_quotes(tmp_path)
+    reference = document["quotes"]["KR_000002"]
+
+    assert reference["price"] == 246000
+    assert reference["regular_close"] == 246000
+    assert reference["asof_utc"] == regular_at.isoformat()
+    assert reference["session"] == "NXT_REFERENCE"
+    assert reference["status"] == "REFERENCE"
+    assert reference["change_pct"] == 1.44
+    assert document["failures"]["KR_000002"]["code"] == "NO_USABLE_QUOTE"
+    assert quotes_snapshot(tmp_path, now=nxt_at)["quotes"]["KR_000002"]["stale"] is True
+
+
 def test_partial_failure_keeps_the_previous_value(tmp_path):
     poll_once(state_dir=tmp_path, kr_client=_Client(), watchlist=["005930"], now=_OPEN)
     first = read_quotes(tmp_path)["quotes"]["KR_005930"]
@@ -696,6 +788,29 @@ def test_us_close_reference_keeps_price_and_failure_receipt(tmp_path):
     assert document["failures"]["US_INHD"]["code"] == "NO_TRADE_THIS_SESSION"
 
 
+def test_snapshot_reclassifies_legacy_session_mismatch_without_rewriting_receipt(tmp_path):
+    write_watch_marker(tmp_path, "PAA", "US", now=_CLOSED)
+    legacy_reference = type("Reference", (), {
+        "last": 24.59, "base": 24.59, "diff": 0.0, "rate": 0.0,
+        "session": "CLOSED_REFERENCE", "expected_session": "AFTER",
+        "status": "REFERENCE", "failure_code": "SESSION_MISMATCH",
+        "failure_reason": "expected AFTER, provider returned REGULAR",
+        "session_prices": {"CLOSE": 24.59}, "regular_close": 24.59,
+        "source": "kis_overseas_quote_close_reference",
+    })()
+    poll_once(
+        state_dir=tmp_path, us_fetch_fn=lambda _symbol: legacy_reference, now=_CLOSED,
+    )
+
+    persisted = read_quotes(tmp_path)["failures"]["US_PAA"]
+    projected = quotes_snapshot(tmp_path, now=_CLOSED)["failures"]["US_PAA"]
+
+    assert persisted["code"] == "SESSION_MISMATCH"
+    assert projected["code"] == "NO_TRADE_THIS_SESSION"
+    assert "애프터마켓 신규 체결 없음" in projected["detail"]
+    assert "마지막 확인 체결은 정규장" in projected["detail"]
+
+
 def test_us_unsupported_venue_is_a_typed_failure_not_a_generic_missing_price(tmp_path):
     write_watch_marker(tmp_path, "TEST", "US", now=_CLOSED)
     unavailable = type("Unavailable", (), {
@@ -729,7 +844,7 @@ def test_throttle_hook_runs_before_every_call(tmp_path):
 def test_snapshot_marks_stale_by_the_interval_that_produced_the_value(tmp_path):
     write_watch_marker(tmp_path, "005930", "KR", now=_OPEN)
     poll_once(state_dir=tmp_path, kr_client=_Client(), watchlist=["000660"], now=_OPEN)
-    # 활성 조회 값은 7초 주기라 30초면 낡았고, 기본 폴 값(60초 주기)은 아직 신선하다.
+    # 활성 조회 값은 7초 주기라 30초면 낡았고, 기본 폴 값(15초 주기)은 45초까지 신선하다.
     snapshot = quotes_snapshot(tmp_path, now=_OPEN + timedelta(seconds=30))
     assert snapshot["quotes"]["KR_005930"]["stale"] is True
     assert snapshot["quotes"]["KR_000660"]["stale"] is False

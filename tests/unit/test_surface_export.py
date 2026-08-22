@@ -48,6 +48,7 @@ from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
 from trade.shared.paths import (
     candidates_dir,
     external_position_annotations_path,
+    index_history_cache_path,
     scenario_queue_path,
     surface_snapshot_path,
     watchlist_path,
@@ -76,6 +77,29 @@ def test_surface_generated_at_uses_injected_snapshot_cutoff(tmp_path):
     )
 
     assert snapshot["generated_at_utc"] == _NOW.isoformat()
+
+
+def test_surface_projects_broad_kr_market_news_with_source_time(tmp_path):
+    write_json(tmp_path / "kr_market_news.json", {
+        "schema": "kr_market_news.v1",
+        "status": "PARTIAL",
+        "generated_at_utc": "2026-08-23T00:20:00+00:00",
+        "source": "Naver News Search API",
+        "failed_topics": ["RATES"],
+        "rows": [{
+            "market": "KR", "topic": "FX", "title": "원달러 환율 변동 확대",
+            "url": "https://news.example.com/fx",
+            "published_at": "2026-08-23T09:15:00+09:00",
+            "source": "Naver News Search",
+        }],
+    })
+
+    section = surface_export._read_kr_market_news(tmp_path)
+
+    assert section["status"] == "PARTIAL"
+    assert section["generated_at_utc"] == "2026-08-23T00:20:00+00:00"
+    assert section["rows"][0]["topic"] == "FX"
+    assert section["rows"][0]["published_at"].endswith("+09:00")
 
 
 def test_surface_snapshot_has_stable_identity_and_uniform_section_envelopes(
@@ -2636,6 +2660,43 @@ def test_surface_export_skips_brief_when_scan_content_is_from_another_session(tm
     assert brief.kind is BriefKind.POSTMARKET
 
 
+def test_surface_export_uses_briefing_session_for_stale_scan_gate(
+    tmp_path, monkeypatch, caplog,
+):
+    """장마감 다음 날 실행돼도 브리핑 발행·로그의 기준일은 완결 세션 날짜를 따른다."""
+    import logging
+
+    from trade.application.market_brief_store import MarketBriefStore
+
+    from tests.unit.test_market_brief import _snapshot
+
+    snap = _snapshot(generated="2026-08-20T20:10:00+00:00")  # KST 08-21 05:10
+    snap["candidates"]["scan_mode"] = "CLOSE"
+    snap["candidates"]["trading_date"] = "2026-08-18"
+    snap["briefing_session"] = {
+        "session_date": "2026-08-20",
+        "basis": "LATEST_COMPLETED_KR_SESSION",
+    }
+    monkeypatch.setattr(
+        surface_export,
+        "build_surface_snapshot",
+        lambda settings, now=None, allow_network_enrichment=True: snap,
+    )
+
+    with caplog.at_level(logging.INFO, logger="trade.infra.surface_export"):
+        surface_export.export_surface_snapshot(
+            _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
+        )
+
+    assert MarketBriefStore(tmp_path / "state").catalog("2026-08-20").briefs == ()
+    skips = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "market_brief_skipped_stale_scan_content"
+    ]
+    assert [record.session_date for record in skips] == ["2026-08-20"]
+
+
 class _FakeKrHolidayCalendar:
     """주입용 거래일 캘린더 — 날짜별 ``is_open_day`` 판정을 고정한다(실 XKRX 의존 제거)."""
 
@@ -3693,6 +3754,54 @@ def test_non_enrich_export_carries_prior_observed_network_axes(tmp_path, monkeyp
     assert snapshot["us_market"]["index_live"]["status"] == "NOT_REQUESTED"
 
 
+def test_non_enrich_export_repairs_carried_nxt_premarket_zero_index(tmp_path, monkeypatch):
+    """분석 job의 무네트워크 재투영도 08:00 KIS 0% 리셋을 화면에 재고정하지 않는다."""
+    settings = _settings(tmp_path)
+    observe_dir = tmp_path / "observe"
+    state_dir = _state_dir(tmp_path)
+    observe_dir.mkdir(parents=True, exist_ok=True)
+    zero_block = {
+        "rows": [{
+            "code": "0001", "name": "종합", "current": 6852.58,
+            "change": 0.0, "change_pct": 0.0,
+        }],
+        "fetched_at_utc": "2026-08-21T08:05:00+09:00",
+        "source": "kis",
+        "blank_reason": None,
+    }
+    zero_kq = {
+        **zero_block,
+        "rows": [{
+            "code": "", "name": "코스닥 종합", "current": 840.89,
+            "change": 0.0, "change_pct": 0.0,
+        }],
+    }
+    write_json(surface_snapshot_path(observe_dir), {
+        "schema_version": "surface_snapshot.v1",
+        "kr_index_live": {
+            "status": "LIVE", "index": zero_block, "kosdaq": zero_kq,
+            "sectors": zero_block,
+        },
+    })
+    for market, bars in (
+        ("KOSPI", {"20260819": [6471.17] * 4, "20260820": [6852.58] * 4}),
+        ("KOSDAQ", {"20260819": [824.46] * 4, "20260820": [840.89] * 4}),
+    ):
+        write_json(index_history_cache_path(market, state_dir), {
+            "version": 1, "idx_name": market, "bars": bars,
+        })
+    preopen = datetime(2026, 8, 21, 8, 5, tzinfo=_KST_TZ)
+    monkeypatch.setattr(surface_export, "utc_now", lambda: preopen)
+
+    snapshot = surface_export.build_surface_snapshot(
+        settings, now=preopen, allow_network_enrichment=False,
+    )
+
+    assert snapshot["kr_index_live"]["index"]["rows"][0]["change_pct"] == 5.89
+    assert snapshot["kr_index_live"]["kosdaq"]["rows"][0]["change_pct"] == 1.99
+    assert snapshot["kr_index_live"]["sectors"]["rows"] == []
+
+
 def test_dashboard_reader_passes_kr_index_live_through(tmp_path):
     """대시보드 판독층이 섹션을 통과시킨다 — 화이트리스트 누락 시 화면에서 조용히 사라진다."""
     from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
@@ -4012,6 +4121,170 @@ def test_kr_index_live_holds_last_capture_off_session(tmp_path, monkeypatch):
     assert len(provider.calls) == after_first                   # 재조회 0
     assert held == first                                        # 값·관측시각 유지
     assert held["index"]["fetched_at_utc"] is not None           # 나이는 계속 노출된다
+
+
+def test_kr_index_live_reconciles_new_completed_bar_inside_off_session_ttl(
+    tmp_path, monkeypatch,
+):
+    """일봉 coordinator가 뒤늦게 최신 봉을 붙여도 30분 quote TTL이 전일 화면을 고정하지 않는다."""
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    zero = _index_snapshot(_quote("0001", "종합", 6852.58, change=0.0, change_pct=0.0))
+    zero_kq = _index_snapshot(
+        _quote("", "코스닥 종합", 840.89, change=0.0, change_pct=0.0)
+    )
+    provider = _StubIndexProvider(zero, zero_kq, zero)
+    monkeypatch.setattr(surface_export, "_kr_index_provider", provider)
+    monkeypatch.setitem(surface_export._kr_index_cache, "at_mono", None)
+    monkeypatch.setitem(surface_export._kr_index_cache, "section", None)
+    for market, bars in (
+        ("KOSPI", {"20260819": [6471.17] * 4, "20260820": [6852.58] * 4}),
+        ("KOSDAQ", {"20260819": [824.46] * 4, "20260820": [840.89] * 4}),
+    ):
+        write_json(index_history_cache_path(market, _state_dir(tmp_path)), {
+            "version": 1, "idx_name": market, "bars": bars,
+        })
+
+    first = surface_export._kr_index_live(_settings(tmp_path))
+    calls = len(provider.calls)
+    assert first["index"]["data_date"] == "2026-08-20"
+
+    for market, bars in (
+        ("KOSPI", {"20260819": [6471.17] * 4, "20260820": [6852.58] * 4,
+                   "20260821": [6912.95] * 4}),
+        ("KOSDAQ", {"20260819": [824.46] * 4, "20260820": [840.89] * 4,
+                    "20260821": [801.94] * 4}),
+    ):
+        write_json(index_history_cache_path(market, _state_dir(tmp_path)), {
+            "version": 1, "idx_name": market, "bars": bars,
+        })
+
+    held = surface_export._kr_index_live(_settings(tmp_path))
+    assert len(provider.calls) == calls  # KIS 재조회 없이 로컬 완료봉만 재조립
+    assert held["index"]["data_date"] == "2026-08-21"
+    assert held["index"]["rows"][0]["change_pct"] == 0.88
+    assert held["kosdaq"]["data_date"] == "2026-08-21"
+    assert held["kosdaq"]["rows"][0]["change_pct"] == -4.63
+
+
+def test_kr_index_live_repairs_off_session_all_zero_reset_from_completed_bars(
+    tmp_path, monkeypatch,
+):
+    """새벽 KIS 0% 초기화가 전일 장마감 등락률을 덮어쓰지 않는다."""
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    zero = _index_snapshot(_quote("0001", "종합", 6852.58, change=0.0, change_pct=0.0))
+    zero_kq = _index_snapshot(
+        _quote("", "코스닥 종합", 840.89, change=0.0, change_pct=0.0)
+    )
+    provider = _StubIndexProvider(zero, zero_kq, zero)
+    for market, bars in (
+        ("KOSPI", {"20260819": [6471.17] * 4, "20260820": [6852.58] * 4}),
+        ("KOSDAQ", {"20260819": [824.46] * 4, "20260820": [840.89] * 4}),
+    ):
+        write_json(index_history_cache_path(market, _state_dir(tmp_path)), {
+            "version": 1,
+            "idx_name": market,
+            "bars": bars,
+        })
+
+    section = surface_export._kr_index_live(
+        _settings(tmp_path), provider=provider, prior={"index": zero, "kosdaq": zero_kq, "sectors": zero}
+    )
+
+    assert section["index"]["rows"][0]["change_pct"] == 5.89
+    assert section["kosdaq"]["rows"][0]["change_pct"] == 1.99
+    assert section["index"]["data_date"] == "2026-08-20"
+    assert section["index"]["basis"] == "COMPLETED_DAILY_BAR"
+    assert section["sectors"]["rows"] == []
+    assert "0 초기화" in section["sectors"]["blank_reason"]
+
+
+def test_kr_index_live_uses_completed_daily_bar_off_session_even_if_provider_moves(
+    tmp_path, monkeypatch,
+):
+    """휴장 중 KIS 비정규 응답은 완료 일봉보다 우선할 수 없다."""
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    odd = _index_snapshot(_quote("0001", "종합", 6912.95, change=60.37, change_pct=0.88))
+    odd_kq = _index_snapshot(
+        _quote("", "코스닥 종합", 801.94, change=-38.95, change_pct=-4.63)
+    )
+    provider = _StubIndexProvider(odd, odd_kq, odd)
+    for market, bars in (
+        ("KOSPI", {"20260820": [6852.58] * 4, "20260821": [6907.58] * 4}),
+        ("KOSDAQ", {"20260820": [840.89] * 4, "20260821": [847.62] * 4}),
+    ):
+        write_json(index_history_cache_path(market, _state_dir(tmp_path)), {
+            "version": 1,
+            "idx_name": market,
+            "bars": bars,
+        })
+
+    section = surface_export._kr_index_live(_settings(tmp_path), provider=provider)
+
+    assert section["index"]["rows"][0]["current"] == 6907.58
+    assert section["kosdaq"]["rows"][0]["current"] == 847.62
+    assert section["index"]["data_date"] == "2026-08-21"
+    assert section["index"]["basis"] == "COMPLETED_DAILY_BAR"
+
+
+def test_kr_index_live_repairs_nxt_premarket_zero_reset_from_completed_bars(
+    tmp_path, monkeypatch,
+):
+    """08:00 NXT는 활성 창이지만 KRX 지수는 개장 전이므로 0%를 전일 등락으로 오인하지 않는다."""
+    monkeypatch.setattr(
+        surface_export, "utc_now",
+        lambda: datetime(2026, 8, 21, 8, 5, tzinfo=_KST_TZ),
+    )
+    zero = _index_snapshot(_quote("0001", "종합", 6852.58, change=0.0, change_pct=0.0))
+    zero_kq = _index_snapshot(
+        _quote("", "코스닥 종합", 840.89, change=0.0, change_pct=0.0)
+    )
+    provider = _StubIndexProvider(zero, zero_kq, zero)
+    for market, bars in (
+        ("KOSPI", {"20260819": [6471.17] * 4, "20260820": [6852.58] * 4}),
+        ("KOSDAQ", {"20260819": [824.46] * 4, "20260820": [840.89] * 4}),
+    ):
+        write_json(index_history_cache_path(market, _state_dir(tmp_path)), {
+            "version": 1,
+            "idx_name": market,
+            "bars": bars,
+        })
+
+    section = surface_export._kr_index_live(
+        _settings(tmp_path), provider=provider,
+        prior={"index": zero, "kosdaq": zero_kq, "sectors": zero},
+    )
+
+    assert section["index"]["rows"][0]["change_pct"] == 5.89
+    assert section["kosdaq"]["rows"][0]["change_pct"] == 1.99
+    assert section["sectors"]["rows"] == []
+
+
+def test_kr_index_live_keeps_same_close_meaningful_sector_capture_on_zero_reset(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    zero = _index_snapshot(_quote("0001", "종합", 6852.58, change=0.0, change_pct=0.0))
+    provider = _StubIndexProvider(zero, zero, zero)
+    prior_sector = {
+        "rows": [{
+            "code": "0001", "name": "종합", "current": 6852.58,
+            "change": 381.41, "change_pct": 5.89,
+        }, {
+            "code": "0013", "name": "전기·전자", "current": 110356.78,
+            "change": 9291.79, "change_pct": 9.19,
+        }],
+        "fetched_at_utc": "2026-08-20T06:30:00+00:00",
+        "source": "kis",
+        "blank_reason": None,
+    }
+
+    section = surface_export._kr_index_live(
+        _settings(tmp_path), provider=provider,
+        prior={"index": zero, "kosdaq": zero, "sectors": prior_sector},
+    )
+
+    assert section["sectors"]["rows"][1]["change_pct"] == 9.19
+    assert section["sectors"]["basis"] == "LAST_MEANINGFUL_CAPTURE"
 
 
 def test_us_realtime_holds_last_capture_when_us_is_closed(tmp_path, monkeypatch):
@@ -4836,3 +5109,30 @@ def test_yahoo_daily_fetch_isolates_one_failed_symbol(monkeypatch):
 
     assert set(out) == {"BRK-B", "^GSPC"}       # 실패 심볼은 키 누락으로 표현(빈 dict 위장 아님)
     assert out["BRK-B"]["chart"]["result"][0]["meta"]["symbol"] == "BRK-B"
+def test_briefing_session_uses_latest_completed_anchor_and_preserves_stale_source_dates() -> None:
+    from trade.infra.surface_export import build_briefing_session_section
+
+    section = build_briefing_session_section(
+        candidates={
+            "trading_date": "2026-08-18",
+            "market_context": {"asof_session": "2026-08-20"},
+        },
+        market_flows={"as_of": "2026-08-20"},
+        sector_flow={"data_date": "2026-08-20"},
+        sector_rs={"ref_date": "20260821"},
+        intake_funnel={"trading_date": "2026-08-18"},
+    )
+
+    assert section["session_date"] == "2026-08-21"
+    assert section["basis"] == "LATEST_COMPLETED_KR_SESSION"
+    assert section["source_dates"] == {
+        "candidate_scan": "2026-08-18",
+        "intake_funnel": "2026-08-18",
+        "market_context": "2026-08-20",
+        "market_flows": "2026-08-20",
+        "sector_flow": "2026-08-20",
+        "sector_rs": "2026-08-21",
+    }
+    assert {row["section"] for row in section["stale_sources"]} == {
+        "candidate_scan", "intake_funnel", "market_context", "market_flows", "sector_flow",
+    }

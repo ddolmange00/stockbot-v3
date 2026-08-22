@@ -1039,7 +1039,7 @@ def test_kr_producer_can_use_exact_pinned_market_loader_without_kis(tmp_path) ->
     assert quote.calls == []
 
 
-def test_kr_producer_marks_verified_missing_financials_unsupported_and_keeps_other_sections(
+def test_kr_producer_marks_verified_missing_financials_empty_and_keeps_other_sections(
     tmp_path,
 ) -> None:
     def no_financials(url: str, params: dict[str, str]) -> dict:
@@ -1063,7 +1063,8 @@ def test_kr_producer_marks_verified_missing_financials_unsupported_and_keeps_oth
     )
 
     assert analysis.financial_periods == ()
-    assert analysis.evidence.section("fundamentals").health.value == "UNSUPPORTED"
+    assert analysis.evidence.section("fundamentals").health.value == "EMPTY"
+    assert "fundamentals" not in analysis.missing_capabilities
     assert analysis.identity.name == "삼성전자"
     assert analysis.disclosures
     assert analysis.market_snapshot is not None
@@ -1226,6 +1227,64 @@ def test_kr_producer_isolates_each_research_axis_failure(tmp_path) -> None:
     assert "대차" in analysis.evidence.section("short_flow").blank_reason
     assert analysis.investor_flow is not None
     assert analysis.market_snapshot is not None
+
+
+def test_kr_producer_marks_successful_empty_consensus_as_empty_not_unsupported(tmp_path) -> None:
+    quote = _FakeQuoteClient()
+    original_query = quote.query
+
+    def query(*, tr_id: str, path: str, params: dict[str, str]):
+        if path.endswith(("invest-opinion", "invest-opbysec")):
+            return {"rt_cd": "0", "msg_cd": "MCA00000", "output": []}
+        return original_query(tr_id=tr_id, path=path, params=params)
+
+    quote.query = query
+    analysis = _produce(tmp_path, quote)
+
+    evidence = analysis.evidence.section("consensus")
+    assert analysis.consensus is None
+    assert evidence.health is EvidenceHealth.EMPTY
+    assert evidence.blank_reason == "KIS 공식 투자의견 최근 1년 조회 결과 데이터 없음"
+    assert "consensus" not in analysis.missing_capabilities
+
+
+def test_kr_producer_uses_fnspace_aggregate_only_when_kis_is_empty(tmp_path) -> None:
+    quote = _FakeQuoteClient()
+    original_query = quote.query
+
+    def query(*, tr_id: str, path: str, params: dict[str, str]):
+        if path.endswith(("invest-opinion", "invest-opbysec")):
+            return {"rt_cd": "0", "msg_cd": "MCA00000", "output": []}
+        return original_query(tr_id=tr_id, path=path, params=params)
+
+    quote.query = query
+    analysis = _produce(
+        tmp_path, quote, fnspace_api_key="paid-key",
+        fnspace_fetch_fn=lambda _url, _params: {
+            "success": "true", "dataset": [{"DATA": [{
+                "DT": "2026-07-30", "E610100": 4.1, "E612500": 99000,
+                "E610500": 22, "E610560": 20,
+            }]}],
+        },
+    )
+
+    assert analysis.consensus is not None
+    assert analysis.consensus.opinions == ()
+    assert analysis.consensus.target_price_avg == 99_000
+    assert analysis.consensus.aggregate_opinion_score == 4.1
+    assert analysis.evidence.section("consensus").source.startswith("FnGuide FnSpace")
+
+
+def test_kr_producer_never_calls_fnspace_when_kis_has_consensus(tmp_path) -> None:
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("FnSpace must not run while KIS has rows")
+
+    analysis = _produce(
+        tmp_path, _FakeQuoteClient(), fnspace_api_key="paid-key", fnspace_fetch_fn=forbidden,
+    )
+    assert analysis.consensus is not None
+    assert analysis.consensus.opinions
+    assert analysis.evidence.section("consensus").source == "FHKST663300C0+FHKST663400C0"
 
 
 def test_kr_producer_marks_research_axes_unsupported_without_a_quote_client(tmp_path) -> None:

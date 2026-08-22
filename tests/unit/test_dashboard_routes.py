@@ -2936,17 +2936,43 @@ def _js_own_body(html: str, name: str) -> str:
 
 # ── STOCK DESK 웹 UI (/desk) — 현행 정본 화면(런처·네이티브 셸이 여는 경로) ────────
 class TestDeskSurface:
-    """새 데스크 UI: 단일 스냅샷(/api/surface)을 클라이언트가 읽어 렌더. 서버는 정적 셸만 —
+    """새 데스크 UI: 경량 투영(/api/desk/surface)을 읽고 정본은 /api/surface가 보존한다. —
     주문·네트워크·쓰기 능력 0(read-only floor). 봇 off 여도 200."""
 
     def test_desk_renders(self, client):
         r = client.get("/desk")
         assert r.status_code == 200
         assert "STOCK DESK" in r.text
-        assert "/api/surface" in r.text  # 단일 스냅샷 소비 배선
+        assert "/api/desk/surface" in r.text  # 차트·이력 제외 경량 부팅 투영
         assert 'href="/atlas"' in r.text
         assert "function requestTossRefresh(" in r.text
         assert "/api/account/toss_refresh" in r.text
+
+    def test_desk_surface_omits_dense_chart_and_brief_history_only(self, client, snapshot_path):
+        chart = {"bar_set_id": "bars-1", "symbol": "005930", "candles": [{"close": 1}]}
+        current = {"brief_id": "brief-current", "session_date": "2026-06-15"}
+        historical = {"brief_id": "brief-old", "session_date": "2026-06-14"}
+        write_json(snapshot_path, _surface_doc(
+            chart_series={"status": "VALID", "count": 1, "items": [chart]},
+            market_briefs={
+                "status": "VALID",
+                "kinds": {"PREMARKET": {"status": "PRODUCED", "items": [current]}},
+                "available_dates": ["2026-06-14", "2026-06-15"],
+                "history": {"2026-06-14": {"PREMARKET": [historical]}},
+            },
+        ))
+
+        full = client.get("/api/surface").json()
+        desk = client.get("/api/desk/surface").json()
+
+        assert full["chart_series"]["items"] == [chart]
+        assert full["market_briefs"]["history"]
+        assert desk["chart_series"]["items"] == []
+        assert desk["chart_series"]["omitted_item_count"] == 1
+        assert desk["chart_series"]["delivery"] == "LAZY_STOCK_CHART_API"
+        assert desk["market_briefs"]["kinds"]["PREMARKET"]["items"] == [current]
+        assert desk["market_briefs"]["history"] == {}
+        assert desk["market_briefs"]["omitted_history_date_count"] == 1
 
     def test_toss_refresh_writes_keyless_marker(self, client, dirs):
         state_dir, _ = dirs

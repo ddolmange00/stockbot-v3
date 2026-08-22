@@ -46,6 +46,10 @@ class SectionUnavailable(RuntimeError):
     """Official source verified that one optional analysis section is unavailable."""
 
 
+class SectionNoData(RuntimeError):
+    """Configured official source responded successfully but had no usable rows."""
+
+
 @dataclass(frozen=True)
 class CompanyAnalysisRequest:
     symbol: str
@@ -116,6 +120,17 @@ def _unsupported(section: str, reason: str | None = None) -> SourceEvidence:
     )
 
 
+def _empty(section: str, reason: str) -> SourceEvidence:
+    return SourceEvidence(
+        source=f"{section}_provider",
+        section=section,
+        revision=None,
+        as_of=None,
+        health=EvidenceHealth.EMPTY,
+        blank_reason=reason,
+    )
+
+
 def _broken(section: str, source: str) -> SourceEvidence:
     return SourceEvidence(
         source=source,
@@ -164,6 +179,8 @@ def _load_tuple_section(
         return (), _unsupported(section)
     try:
         raw_load = loader(request)
+    except SectionNoData as exc:
+        return (), _empty(section, str(exc))
     except SectionUnavailable as exc:
         return (), _unsupported(section, str(exc))
     except Exception:
@@ -194,6 +211,8 @@ def _load_payload_section(
         return None, _unsupported(section)
     try:
         raw_load = loader(request)
+    except SectionNoData as exc:
+        return None, _empty(section, str(exc))
     except SectionUnavailable as exc:
         return None, _unsupported(section, str(exc))
     except Exception:
@@ -245,6 +264,11 @@ def produce_company_analysis(
     """
     try:
         raw_identity_load = identity_loader(request)
+    except SectionNoData as exc:
+        identity = CompanyIdentity(
+            symbol=request.symbol, market=request.market, name=request.fallback_name
+        )
+        identity_evidence = _empty("identity", str(exc))
     except SectionUnavailable as exc:
         identity = CompanyIdentity(
             symbol=request.symbol, market=request.market, name=request.fallback_name
@@ -268,6 +292,8 @@ def produce_company_analysis(
     else:
         try:
             raw_fundamentals_load = fundamentals_loader(request)
+        except SectionNoData as exc:
+            fundamentals_evidence = _empty("fundamentals", str(exc))
         except SectionUnavailable as exc:
             fundamentals_evidence = _unsupported("fundamentals", str(exc))
         except Exception:
@@ -294,6 +320,8 @@ def produce_company_analysis(
     else:
         try:
             raw_market_load = market_loader(request)
+        except SectionNoData as exc:
+            market_evidence = _empty("price_bars", str(exc))
         except SectionUnavailable as exc:
             market_evidence = _unsupported("price_bars", str(exc))
         except Exception:
@@ -332,6 +360,8 @@ def produce_company_analysis(
     else:
         try:
             raw_supply_load = supply_loader(request)
+        except SectionNoData as exc:
+            supply_evidence = _empty("ownership", str(exc))
         except SectionUnavailable as exc:
             supply_evidence = _unsupported("ownership", str(exc))
         except Exception:
@@ -355,6 +385,8 @@ def produce_company_analysis(
     else:
         try:
             raw_short_load = short_loader(request)
+        except SectionNoData as exc:
+            short_evidence = _empty("short", str(exc))
         except SectionUnavailable as exc:
             short_evidence = _unsupported("short", str(exc))
         except Exception:
@@ -469,6 +501,6 @@ def produce_company_analysis(
 
 
 __all__ = [
-    "CompanyAnalysisRequest", "SectionLoad", "SectionUnavailable",
+    "CompanyAnalysisRequest", "SectionLoad", "SectionNoData", "SectionUnavailable",
     "produce_company_analysis",
 ]

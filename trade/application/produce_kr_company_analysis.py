@@ -31,6 +31,7 @@ from trade.application.produce_company_analysis import (
     CompanyAnalysisRequest,
     MarketLoader,
     SectionLoad,
+    SectionNoData,
     SectionUnavailable,
     produce_company_analysis,
 )
@@ -59,6 +60,12 @@ from trade.observe.providers.dart_company_fundamentals import (
 )
 from trade.observe.providers.dart_governance_events import load_governance_events
 from trade.observe.providers.dart_structured_risk import load_dart_structured_risk
+from trade.observe.providers.fnspace_consensus import (
+    FetchFn as FnSpaceFetchFn,
+)
+from trade.observe.providers.fnspace_consensus import (
+    fetch_fnspace_consensus,
+)
 from trade.observe.providers.kis_research_axes import (
     CREDIT_BALANCE_TR_ID,
     LOAN_TRANS_TR_ID,
@@ -81,6 +88,7 @@ from trade.observe.providers.naver_news import FetchFn, fetch_naver_news
 from trade.shared.contracts.chart_series import ChartSeries, ChartSeriesContractError
 from trade.shared.contracts.company_analysis import (
     CompanyAnalysis,
+    ConsensusSnapshot,
     CreditBalanceSeries,
     DerivedMetrics,
     GovernanceEvents,
@@ -337,6 +345,8 @@ def produce_kr_company_analysis(
     naver_client_id: str | None = None,
     naver_client_secret: str | None = None,
     naver_fetch_fn: FetchFn | None = None,
+    fnspace_api_key: str | None = None,
+    fnspace_fetch_fn: FnSpaceFetchFn | None = None,
     sector_taxonomy: KisSectorTaxonomy | None = None,
     # SC-4: 동종(중분류) 시총 순위의 모집단. 이미 디스크에 있는 밸류 마스터 스냅샷을 그대로
     # 받는다(추가 조회 0콜). 없으면 순위만 사유와 함께 비고 나머지 파생 지표는 그대로 산출된다.
@@ -412,7 +422,7 @@ def produce_kr_company_analysis(
     def identity_loader(inner: CompanyAnalysisRequest):
         profile = company_profile()
         if profile is None:
-            raise SectionUnavailable("OpenDART company profile returned no data")
+            raise SectionNoData("OpenDART 회사 개황 조회 결과 데이터 없음")
         base = build_dart_identity_load(inner, profile=profile, corp_code=corp_code)
         identity = base.payload
         members = [base.evidence.revision or ""]
@@ -504,7 +514,7 @@ def produce_kr_company_analysis(
                     reports.append(report)
                     quarterly_seen += 1
         if not reports:
-            raise SectionUnavailable("OpenDART returned no annual or quarterly financial report")
+            raise SectionNoData("OpenDART 연간·분기 재무보고서 조회 결과 데이터 없음")
         return build_dart_fundamentals_load(inner, reports=tuple(reports), unit=1)
 
     def disclosure_loader(inner: CompanyAnalysisRequest):
@@ -568,7 +578,7 @@ def produce_kr_company_analysis(
             cache_root / f"business_report_{corp_code}_{begin}_{end}.json",
         )
         if receipt_no is None:
-            raise SectionUnavailable("OpenDART returned no annual business report")
+            raise SectionNoData("OpenDART 사업보고서 조회 결과 데이터 없음")
         sentences = load_business_document_cached(
             dart_get_bytes,
             dart_api_key,
@@ -576,7 +586,7 @@ def produce_kr_company_analysis(
             cache_root / f"business_document_{receipt_no}.json",
         )
         if not sentences:
-            raise SectionUnavailable("OpenDART annual report has no verified business text")
+            raise SectionNoData("OpenDART 사업보고서에서 검증 가능한 사업 본문 데이터 없음")
         return build_dart_business_load(
             inner, receipt_no=receipt_no, sentences=sentences
         )
@@ -598,12 +608,12 @@ def produce_kr_company_analysis(
         start = (cutoff_kst - timedelta(days=45)).strftime("%Y%m%d")
         rows = fetch_kis_investor_flow(quote_client, inner.symbol, start, end)
         if not rows:
-            raise SectionUnavailable("KIS investor flow returned no rows")
+            raise SectionNoData("KIS 투자자 수급 조회 결과 데이터 없음")
         latest = rows[-1]
         foreign = latest.foreign_net if math.isfinite(latest.foreign_net) else None
         institution = latest.inst_net if math.isfinite(latest.inst_net) else None
         if foreign is None and institution is None:
-            raise SectionUnavailable("KIS investor flow latest row has no net values")
+            raise SectionNoData("KIS 최신 투자자 수급 행에 유효 순매수 데이터 없음")
         data_date = (
             f"{latest.date[:4]}-{latest.date[4:6]}-{latest.date[6:8]}"
         )
@@ -657,7 +667,7 @@ def produce_kr_company_analysis(
         ))
         signal = compute_short_signal(days)  # 정본 계산 재사용(스캐너와 동일 계산식)
         if signal.current_ratio_pct is None or signal.data_as_of is None:
-            raise SectionUnavailable("KRX short balance returned insufficient data")
+            raise SectionNoData("KRX 공매도 잔고 조회 결과 유효 데이터 없음")
         d = signal.data_as_of  # YYYYMMDD
         data_date = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
         revision = "krx_short_" + hashlib.sha256(
@@ -1035,8 +1045,72 @@ def produce_kr_company_analysis(
         opinions, sources, cap_reached = fetch_consensus_opinions(
             quote_client, inner.symbol, start, end
         )
+        if not opinions and fnspace_api_key:
+            points = fetch_fnspace_consensus(
+                inner.symbol, start, end, api_key=fnspace_api_key,
+                fetch_fn=fnspace_fetch_fn,
+            )
+            if points:
+                latest = next(
+                    (item for item in points if item.opinion_score is not None), points[0]
+                )
+                target_point = next(
+                    (item for item in points if item.target_price_krw is not None), None
+                )
+                target_gap_days = (
+                    (
+                        cutoff_kst.date()
+                        - datetime.strptime(target_point.date, "%Y-%m-%d").date()
+                    ).days
+                    if target_point is not None
+                    else None
+                )
+                stale = None if target_gap_days is None else target_gap_days > 180
+                target = (
+                    target_point.target_price_krw
+                    if target_point is not None and not stale
+                    else None
+                )
+                revision = "fnspace_consensus_" + hashlib.sha256(
+                    (
+                        f"{inner.symbol}|{start}|{end}|{latest.date}|"
+                        f"{latest.opinion_score}|{target}|{latest.opinion_firm_count}|"
+                        f"{target_point.target_firm_count if target_point else None}"
+                    ).encode()
+                ).hexdigest()[:24]
+                snapshot = ConsensusSnapshot(
+                    as_of=inner.pit_cutoff,
+                    source_revision=revision,
+                    window_start=f"{start[:4]}-{start[4:6]}-{start[6:8]}",
+                    window_end=f"{end[:4]}-{end[4:6]}-{end[6:8]}",
+                    sources=("FnGuide FnSpace Consensus1Api",),
+                    latest_date=latest.date,
+                    firm_count=latest.opinion_firm_count or 0,
+                    target_price_sample=(target_point.target_firm_count or 0) if target_point else 0,
+                    target_price_avg=target,
+                    target_firm_count=target_point.target_firm_count if target_point else 0,
+                    target_latest_date=target_point.date if target_point else None,
+                    target_oldest_date=target_point.date if target_point else None,
+                    targets_stale=stale,
+                    recency_window_days=180,
+                    aggregate_opinion_score=latest.opinion_score,
+                )
+                return SectionLoad(
+                    evidence=SourceEvidence(
+                        source="FnGuide FnSpace Consensus1Api (KIS empty fallback)",
+                        section="consensus",
+                        revision=revision,
+                        as_of=inner.pit_cutoff,
+                        health=EvidenceHealth.STALE if stale else EvidenceHealth.LIVE,
+                        coverage=1.0,
+                    ),
+                    payload=snapshot,
+                )
         if not opinions:
-            raise SectionUnavailable("KIS investment opinion returned no rows")
+            reason = "KIS 공식 투자의견 최근 1년 조회 결과 데이터 없음"
+            if fnspace_api_key:
+                reason += " · FnSpace도 데이터 없음"
+            raise SectionNoData(reason)
         revision = "kis_consensus_" + hashlib.sha256(
             (
                 f"{inner.symbol}|{start}|{end}|{len(opinions)}|"
@@ -1080,7 +1154,7 @@ def produce_kr_company_analysis(
             quote_client, inner.symbol, last_trading_date(inner)
         )
         if not rows:
-            raise SectionUnavailable("KIS investor trade series returned no rows")
+            raise SectionNoData("KIS 투자자 매매 시계열 조회 결과 데이터 없음")
         revision = "kis_investor_flow_" + hashlib.sha256(
             (
                 f"{inner.symbol}|{source_tr}|{rows[0].date}|{rows[-1].date}|"
@@ -1122,7 +1196,7 @@ def produce_kr_company_analysis(
             loan_rows = ()
             loan_error = f"KIS 대차거래 조회 실패({type(exc).__name__})"
         if not sale_rows and not loan_rows:
-            raise SectionUnavailable("KIS short sale and loan series returned no rows")
+            raise SectionNoData("KIS 공매도·대차 시계열 조회 결과 데이터 없음")
         sources = tuple(
             name
             for name, rows in ((SHORT_SALE_TR_ID, sale_rows), (LOAN_TRANS_TR_ID, loan_rows))
@@ -1221,7 +1295,7 @@ def produce_kr_company_analysis(
         settlement_date = last_trading_date(inner)
         rows = tuple(fetch_credit_balances(quote_client, inner.symbol, settlement_date))
         if not rows:
-            raise SectionUnavailable("KIS daily credit balance returned no rows")
+            raise SectionNoData("KIS 일별 신용잔고 조회 결과 데이터 없음")
         revision = "kis_credit_" + hashlib.sha256(
             (
                 f"{inner.symbol}|{settlement_date}|{len(rows)}|{rows[-1].date}|"
@@ -1387,7 +1461,7 @@ def produce_kr_company_analysis(
             market_cap = pinned_market_cap
         price = market_load.payload.price
         if series is None or not series.bars:
-            raise SectionUnavailable("파생 지표 계산에 필요한 일봉 시계열이 없음")
+            raise SectionNoData("파생 지표 계산에 필요한 일봉 시계열 데이터 없음")
 
         blank_reasons: list[tuple[str, str]] = []
         drawdown = compute_drawdown_from_high(series, price)

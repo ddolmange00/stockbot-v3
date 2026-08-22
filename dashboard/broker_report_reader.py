@@ -26,6 +26,35 @@ from trade.shared.paths import (
 from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none
 
 
+def project_research_item(source: dict[str, Any]) -> dict[str, Any]:
+    """Project a document into the license-safe ``research_lounge.v1`` row contract."""
+    license_name = str(source.get("license") or "LOCAL_ONLY").upper()
+    summary = source.get("summary") if isinstance(source.get("summary"), dict) else None
+    row = {
+        "title": source.get("title") or source.get("source_file"),
+        "source_type": source.get("source_type") or "LOCAL_BROKER_REPORT",
+        "publisher": source.get("publisher") or source.get("broker"),
+        "published_at": source.get("published_at") or source.get("published_date"),
+        "symbols": source.get("symbols") or ([source["symbol"]] if source.get("symbol") else []),
+        "themes": source.get("themes") or [],
+        "source_url": source.get("source_url"),
+        "local_document_id": source.get("local_document_id") or source.get("file_sha256"),
+        "excerpt": None if license_name == "LOCAL_ONLY" else source.get("excerpt"),
+        "summary": summary.get("thesis") if summary else source.get("summary_text"),
+        "key_points": summary.get("key_points") if summary else [],
+        "keywords": summary.get("keywords") if summary else [],
+        "key_metrics": summary.get("key_metrics") if summary else [],
+        "risks": summary.get("risks") if summary else [],
+        "target_basis": summary.get("target_basis") if summary else None,
+        "summary_model": summary.get("model") if summary else source.get("summary_model"),
+        "summary_created_at": (
+            summary.get("generated_at") if summary else source.get("summary_created_at")
+        ),
+        "license": license_name,
+    }
+    return row
+
+
 class BrokerReportReader:
     def __init__(self, observe_dir: str | Path, inbox_dir: str | Path) -> None:
         self._observe_dir = Path(observe_dir)
@@ -139,6 +168,11 @@ class BrokerReportReader:
             "count": len(rows),
             "counts": counts,
             "items": rows[:max(1, limit)],
+            "research_lounge": {
+                "schema": "research_lounge.v1",
+                "status": "OBSERVED" if rows else "EMPTY",
+                "rows": [project_research_item(row) for row in rows[:max(1, limit)]],
+            },
             "broken": broken,
             "inbox_pending": self.inbox_pending(),
             "inbox_dir": str(inbox_reports_dir(self._inbox_dir)),
@@ -160,4 +194,4 @@ class BrokerReportReader:
         return out
 
 
-__all__ = ["BrokerReportReader"]
+__all__ = ["BrokerReportReader", "project_research_item"]

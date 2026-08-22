@@ -223,6 +223,9 @@ class AnalysisContextSources:
     candidate_rows: tuple[Mapping[str, Any], ...] = ()
     news_digest: tuple[Mapping[str, Any], ...] = ()
     candidate_trading_date: str = ""
+    # External context remains a separately versioned bundle.  It is additive and must not replace
+    # this module's research/advisory-only peers, screen, or flow facts.
+    external_context_by_symbol: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     # 파생 색인(생성 시 1회) — 종목 수만큼 반복 스캔하지 않기 위한 것이지 새 사실이 아니다.
     def screen_index(self) -> dict[str, tuple[int, CoreScreenRow]]:
@@ -642,6 +645,7 @@ def build_analysis_context(
         "peers": peers,
         "screen": screen,
         "flow": _flow_block(symbol, sources, sector, sector_code),
+        "external_context": dict(sources.external_context_by_symbol.get(symbol) or {}) or None,
     }
 
 

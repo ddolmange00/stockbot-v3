@@ -513,6 +513,66 @@ def test_ensure_worker_replaces_only_a_proven_stale_worker(
     )
 
 
+def test_toss_poller_runtime_status_marks_surface_writer_change_as_stale(
+    desk, monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    monkeypatch.setattr(desk, "pids_with_token", lambda _token: [9876])
+    monkeypatch.setattr(desk, "_process_cwd", lambda _pid: tmp_path.resolve())
+    monkeypatch.setattr(
+        desk, "process_started_at_utc", lambda _pid: "2026-08-20T01:00:00+00:00",
+    )
+    monkeypatch.setattr(
+        desk,
+        "_newest_toss_poller_source",
+        lambda: (2_000_000_000.0, "trade/infra/surface_export.py"),
+    )
+
+    status = desk._toss_poller_runtime_status()
+
+    assert status.running is True and status.owned_root is True
+    assert status.pids == (9876,) and status.stale is True
+    assert "surface_export.py" in status.reason
+
+
+def test_ensure_toss_poller_replaces_only_a_proven_stale_poller(
+    desk, monkeypatch, tmp_path,
+):
+    poller_log = tmp_path / "toss-poller.log"
+    toss_env = tmp_path / "toss.env"
+    toss_salt = tmp_path / "toss.salt"
+    toss_env.write_text("present", encoding="utf-8")
+    toss_salt.write_text("present", encoding="utf-8")
+    monkeypatch.setattr(desk, "_REPO", tmp_path)
+    monkeypatch.setattr(desk, "_TOSS_POLLER_LOG", poller_log)
+    monkeypatch.setattr(desk, "_DEFAULT_TOSS_ENV", toss_env)
+    monkeypatch.setattr(desk, "_DEFAULT_TOSS_SALT", toss_salt)
+    monkeypatch.setattr(desk.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(desk, "_toss_poller_running", lambda: True)
+    stale = desk.TossPollerRuntimeStatus(True, (9876,), True, True, "source changed")
+    monkeypatch.setattr(desk, "_toss_poller_runtime_status", lambda: stale)
+    stopped = []
+    monkeypatch.setattr(
+        desk, "_stop_stale_toss_poller", lambda value: stopped.append(value) or True,
+    )
+    captured = {}
+    alive = type("AliveProcess", (), {"returncode": None, "poll": lambda self: None})()
+
+    def _spawn(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return alive
+
+    monkeypatch.setattr(desk, "spawn_detached", _spawn)
+
+    assert desk._ensure_toss_poller() is True
+    assert stopped == [stale]
+    assert Path(captured["argv"][1]).is_absolute()
+    assert captured["argv"][1].replace("\\", "/").endswith(
+        "scripts/ops/toss_position_poller.py"
+    )
+
+
 def test_cli_flags_map_to_the_runner_switch(desk, monkeypatch):
     """`--ensure` = 러너 없음(기본) · `--with-runner` = opt-in · `--no-runner` = 하위호환 no-op."""
     seen = []

@@ -18,7 +18,9 @@ read-modify-write TOCTOU 구조적 제거). keyless·무네트워크(원장 파�
 2026-08-05: **증권사 리포트 인박스**도 이 워커가 드레인한다 — owner 가 개인 자격으로 받은 리포트
 PDF 를 `data/inbox/reports/` 에 넣거나(데스크 업로드도 같은 자리) 하면, 텍스트 추출(poppler
 `pdftotext`)·종목 매칭(마스터 캐시)·메타/요약(로컬 Ollama)을 거쳐 `data/observe/broker_reports/`
-에 기록으로 남긴다. 크롤링·외부 fetch 0(로컬 파일만) · 원본은 삭제하지 않고 `processed/` 로 이동.
+에 기록으로 남긴다. KIS 컨센서스가 빈 분석은 analyze_stock 자식이 Naver Search로 공식 발행처의
+직접 PDF를 발견·검증해 같은 intake에 넘긴다(검색 결과 페이지 크롤링 0). 원본은 삭제하지 않고
+`processed/` 로 이동하며 PDF 값은 KIS 컨센서스와 합산하지 않는다.
 
 DK-3(2026-08-16): **DART 공시 원문 다이제스트**도 이 워커의 데몬 슬롯이 만든다 — 분석이 이미
 받아둔 원문 캐시(`data/observe/dart_analysis_cache/doc_html_*.json`)를 로컬 Ollama 가 읽어
@@ -48,10 +50,12 @@ import os
 import sys
 import threading
 import time
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import IO, NamedTuple
 from zoneinfo import ZoneInfo
+
+import httpx
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
@@ -63,6 +67,7 @@ if str(_REPO) not in sys.path:
 from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore  # noqa: E402
 from trade.application.broker_report_intake import (  # noqa: E402
     drain_report_inbox,  # owner 가 넣은 증권사 리포트 PDF → 종목별 기록(로컬 파일만 · 네트워크 0)
+    enrich_one_report_summary,
     load_symbol_names,
     pending_upload_count,
 )
@@ -97,6 +102,11 @@ from trade.application.quote_poll import (  # noqa: E402
     load_active_watches,
     next_due,
     poll_once,
+    us_no_current_session_trade_reason,
+)
+from trade.application.watchlist_disclosure_feed import (  # noqa: E402
+    POLL_INTERVAL_SECONDS as WATCHLIST_DISCLOSURE_POLL_SECONDS,
+    refresh_watchlist_disclosures,
 )
 from trade.application.refresh_desk_market_data import (  # noqa: E402
     refresh_desk_market_data,
@@ -124,6 +134,7 @@ from trade.shared.contracts.portfolio_ledger import load_target_set  # noqa: E40
 from trade.shared.contracts.shadow_comparison import (  # noqa: E402
     ShadowComparisonArm,
 )
+from trade.shared.contracts.company_analysis import FilingFinding  # noqa: E402
 from trade.shared.paths import (  # noqa: E402
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
@@ -142,6 +153,8 @@ from trade.shared.paths import (  # noqa: E402
     shadow_book_path,
     shadow_comparison_book_dir,
     us_universe_master_cache_path,
+    us_cik_map_cache_path,
+    watchlist_disclosures_path,
     watchlist_path,
 )
 from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
@@ -181,6 +194,8 @@ from us_trade.observe.providers.kis_us_quote_feed import (  # noqa: E402
 from us_trade.observe.providers.nasdaq_universe import (  # noqa: E402
     refresh_us_universe_master,
 )
+from us_trade.observe.providers.sec_edgar_client import SecEdgarClient  # noqa: E402
+from us_trade.observe.providers.sec_submissions import SecSubmissionsClient  # noqa: E402
 from us_trade.observe.us_market_clock import (  # noqa: E402
     latest_completed_session as latest_completed_us_session,
 )
@@ -231,6 +246,7 @@ _us_bulk_refresh_thread: threading.Thread | None = None
 _kr_scan_thread: threading.Thread | None = None
 _us_scan_thread: threading.Thread | None = None
 _filing_digest_thread: threading.Thread | None = None
+_watchlist_disclosure_thread: threading.Thread | None = None
 _evaluate_scenarios_thread: threading.Thread | None = None
 _us_universe_retry_after_monotonic = 0.0
 _US_UNIVERSE_ERROR_BACKOFF_S = 300.0
@@ -246,9 +262,10 @@ _SECTOR_FLOW_CHECK_SEC = 300.0
 _US_BULK_REFRESH_CHECK_SEC = 3600.0
 _KR_SCAN_CHECK_SEC = 300.0
 _US_SCAN_CHECK_SEC = 300.0
-_FILING_DIGEST_CHECK_SEC = 300.0
+_FILING_DIGEST_CHECK_SEC = 60.0
 # 사이클당 요약 건수 상한(로컬 14b 1건 = 수십 초). 남은 공시는 다음 주기가 이어서 처리한다.
 _FILING_DIGEST_PER_CYCLE = 3
+_WATCHLIST_DISCLOSURE_CHECK_SEC = float(WATCHLIST_DISCLOSURE_POLL_SECONDS)
 _EVALUATE_SCENARIOS_CHECK_SEC = 300.0
 # 사이클당 판정 건수 상한. 1건은 파일 read + 순수 matcher 라 빠르지만, 후보 근거 해소가 관측
 # 루트의 candidate 파일을 전수 훑으므로 큐가 밀려도 한 사이클이 길어지지 않게 묶어 둔다.
@@ -669,8 +686,10 @@ def _us_quote_fetcher_or_none():
             fetch_us_day_trade(client, symbol)
             if expected == "DAY" else fetch_us_session_trade(client, symbol)
         )
-        mismatch = trade is not None and expected != "CLOSED" and trade.session != expected
-        if trade is None or mismatch:
+        prior_session_trade = (
+            trade is not None and expected != "CLOSED" and trade.session != expected
+        )
+        if trade is None or prior_session_trade:
             # The latest row can still belong to the preceding session when the new one has
             # not printed yet. Keep it out of the active-session label, but retain an official
             # close reference when available and attach a machine-readable failure receipt.
@@ -704,17 +723,13 @@ def _us_quote_fetcher_or_none():
                     )
                 return None
             observed = getattr(trade, "session", None)
-            reason = (
-                f"expected {expected}, provider returned {observed}"
-                if observed else f"expected {expected}, provider returned no trade"
-            )
             return UsDisplayQuote(
                 symbol=official.symbol, excd=official.excd, last=official.last,
                 diff=official.diff, rate=official.rate, session="CLOSED_REFERENCE",
                 session_prices={"CLOSE": official.last}, regular_close=official.last,
                 status="REFERENCE", expected_session=expected,
-                failure_code=("SESSION_MISMATCH" if mismatch else "NO_TRADE_THIS_SESSION"),
-                failure_reason=reason,
+                failure_code="NO_TRADE_THIS_SESSION",
+                failure_reason=us_no_current_session_trade_reason(expected, observed),
                 source="kis_overseas_quote_close_reference",
             )
         prices, regular_close = _us_session_ladder(client, trade)
@@ -800,7 +815,7 @@ def _start_live_chart_stream() -> threading.Thread | None:
 def _drain_quote_poll() -> None:
     """QL 2단 시세 폴 — 주기가 도래한 것만 돈다(매 틱 값싼 시계 검사).
 
-    ①활성 조회(데스크가 보고 있는 종목) = 지원 세션 중 7초 ②기본 폴(보유·목표·관심) = 60초·
+    ①활성 조회(데스크가 보고 있는 종목) = 지원 세션 중 7초 ②기본 폴(보유·목표·관심) = 15초·
     KRX+NXT 표시 세션(08:00~08:50·09:00~20:00)에서 동작, 그 밖은 0. 주문/manage 게이트와는 독립이다.
     """
     global _last_base_poll, _last_active_poll
@@ -890,7 +905,24 @@ def _drain_broker_reports() -> int:
     inbox_dir = resolve_inbox_dir(settings)
     # 빈 인박스에서 종목 마스터(수천 행)를 매 틱 파싱하지 않는다 — 먼저 값싼 디렉토리 확인.
     if pending_upload_count(inbox_dir) == 0:
-        return 0
+        try:
+            enriched = enrich_one_report_summary(
+                observe_dir=observe_dir,
+                inbox_dir=inbox_dir,
+            )
+        except Exception as exc:
+            print(f"broker report summary backfill error: {exc!r}", file=sys.stderr)
+            return 0
+        if enriched is None:
+            return 0
+        if enriched.status == "REGISTERED":
+            print(f"broker report summary enriched {enriched.source_file}")
+        else:
+            print(
+                f"broker report summary backfill FAILED {enriched.source_file}: {enriched.detail}",
+                file=sys.stderr,
+            )
+        return 1
     sector_by_symbol, sector_names = _sector_axis(state_dir)
     try:
         outcomes = drain_report_inbox(
@@ -1096,6 +1128,129 @@ def _start_sector_flow_refresh() -> threading.Thread:
     return thread
 
 
+def _active_disclosure_watchlist_rows() -> list[dict[str, object]]:
+    """Load the two market-partitioned watchlists without mutating either store."""
+    kr_state, _observe_dir, _ledger_dir = worker_dirs()
+    us_state, _us_observe_dir, _us_ledger_dir = worker_us_dirs()
+    try:
+        kr_names = load_symbol_names(kr_state)
+    except Exception:
+        kr_names = {}
+    rows: list[dict[str, object]] = []
+    for market, state_dir, names in (
+        ("KR", kr_state, kr_names),
+        ("US", us_state, {}),
+    ):
+        try:
+            records = WatchlistCurationStore(watchlist_path(state_dir)).load()
+        except Exception as exc:
+            print(f"{market} 공시 감시 관심종목 판독 실패: {exc!r}", file=sys.stderr)
+            continue
+        for record in records.values():
+            if not record.active:
+                continue
+            rows.append({
+                "symbol": record.symbol,
+                "name": names.get(record.symbol, record.symbol),
+                "market": market,
+                "active": True,
+            })
+    return rows
+
+
+def _sec_watchlist_fetcher(now: datetime):
+    """Build one-cycle SEC clients so issuer payload caching has a bounded lifetime."""
+    us_state, _observe_dir, _ledger_dir = worker_us_dirs()
+    edgar = SecEdgarClient(
+        cik_map_path=us_cik_map_cache_path(us_state), now=now.astimezone(UTC),
+    )
+    submissions = SecSubmissionsClient()
+
+    def fetch(symbol: str, pit_cutoff: str) -> list[dict[str, object]]:
+        cik = edgar.cik_for(symbol)
+        if cik is None:
+            raise LookupError(f"SEC CIK mapping missing for {symbol}")
+        filings = submissions.fetch_filings(cik, pit_cutoff=pit_cutoff, limit=30)
+        return [{
+            "accession_number": item.accession_number,
+            "filed_date": item.filed_date,
+            "accepted_at": item.accepted_at,
+            "report_date": item.report_date,
+            "form": item.form,
+            "primary_document": item.primary_document,
+            "items": list(item.items),
+            "archive_url": item.archive_url,
+        } for item in filings]
+
+    return fetch
+
+
+def _refresh_watchlist_disclosures_once(now: datetime | None = None) -> bool:
+    """Refresh fast watchlist receipts; OpenDART/SEC are read-only and order-incapable."""
+    stamp = now or datetime.now(UTC)
+    settings = _surface_settings()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    watch_rows = _active_disclosure_watchlist_rows()
+    dart_key = (settings.get("DART_API_KEY") or "").strip()
+    sec_fetch = _sec_watchlist_fetcher(stamp) if any(
+        row.get("market") == "US" for row in watch_rows
+    ) else None
+    with httpx.Client(timeout=30.0) as http:
+        def get_json(url: str, params: dict[str, str]) -> dict[str, object]:
+            response = http.get(url, params=params)
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise RuntimeError("OpenDART response is not an object")
+            return payload
+
+        def get_bytes(url: str, params: dict[str, str]) -> bytes:
+            response = http.get(url, params=params)
+            response.raise_for_status()
+            return response.content
+
+        record = refresh_watchlist_disclosures(
+            watchlist_rows=watch_rows,
+            output_path=watchlist_disclosures_path(observe_dir),
+            document_cache_dir=observe_dir / "dart_analysis_cache",
+            dart_api_key=dart_key or None,
+            dart_get_json=get_json if dart_key else None,
+            dart_get_bytes=get_bytes if dart_key else None,
+            sec_fetch_filings=sec_fetch,
+            now=stamp,
+        )
+    _refresh_snapshot()
+    print(
+        "watchlist disclosures "
+        f"status={record.get('status')} rows={len(record.get('rows') or [])} "
+        f"new={record.get('new_in_this_poll')} docs={record.get('document_fetches')}"
+    )
+    return record.get("status") in {"LIVE", "EMPTY", "PARTIAL"}
+
+
+def _watchlist_disclosure_loop() -> None:
+    while True:
+        try:
+            _refresh_watchlist_disclosures_once()
+        except Exception as exc:
+            print(f"watchlist disclosure refresh failed: {exc!r}", file=sys.stderr)
+        time.sleep(_WATCHLIST_DISCLOSURE_CHECK_SEC)
+
+
+def _start_watchlist_disclosures() -> threading.Thread:
+    global _watchlist_disclosure_thread
+    if _watchlist_disclosure_thread is not None and _watchlist_disclosure_thread.is_alive():
+        return _watchlist_disclosure_thread
+    thread = threading.Thread(
+        target=_watchlist_disclosure_loop,
+        name="desk-watchlist-disclosures",
+        daemon=True,
+    )
+    thread.start()
+    _watchlist_disclosure_thread = thread
+    return thread
+
+
 def _cached_document_html(path: Path) -> str | None:
     """캐시된 DART 원문 HTML. 파일 부재·손상은 None(다음 주기 재시도) — 워커를 죽이지 않는다."""
     try:
@@ -1123,6 +1278,52 @@ def _refresh_filing_digest_once(limit: int = _FILING_DIGEST_PER_CYCLE) -> bool:
     catalog = CompanyAnalysisStore(observe_dir).load_all()
     produced = 0
     seen: set[str] = set()
+    # Fast watchlist feed first: these are the operator's newest receipts.  The collector already
+    # fetched and fingerprinted only bounded important documents; this loop remains DART-call free.
+    feed = read_json_or_none(watchlist_disclosures_path(observe_dir))
+    feed_rows = feed.get("rows") if isinstance(feed, dict) else []
+    for row in feed_rows if isinstance(feed_rows, list) else []:
+        if produced >= max(0, limit):
+            return produced > 0
+        if not isinstance(row, dict) or row.get("source") != "OpenDART":
+            continue
+        receipt = str(row.get("receipt_no") or "")
+        expected_fingerprint = str(row.get("source_doc_fingerprint") or "")
+        if row.get("document_status") != "PARSED" or receipt in seen or not expected_fingerprint:
+            continue
+        seen.add(receipt)
+        html = _cached_document_html(cache_dir / f"doc_html_{receipt}.json")
+        if html is None or document_fingerprint(html) != expected_fingerprint:
+            continue
+        if filing_digest_status(
+            cache_dir, receipt, source_doc_fingerprint=expected_fingerprint,
+        ) is not None:
+            continue
+        findings: list[FilingFinding] = []
+        for raw_finding in row.get("findings") or []:
+            try:
+                findings.append(FilingFinding.from_dict(raw_finding))
+            except Exception:
+                continue
+        record = produce_filing_digest(
+            receipt_no=receipt,
+            document_html=html,
+            title=str(row.get("title") or "OpenDART 공시"),
+            findings=tuple(findings),
+            document_cache_dir=cache_dir,
+        )
+        produced += 1
+        reason = str(record.get("reject_reason") or "")
+        if reason.startswith(TRANSPORT_REJECT_PREFIX):
+            print(
+                f"filing digest 보류(로컬 LLM 미응답) {receipt}: {reason}",
+                file=sys.stderr,
+            )
+            return False
+        if record.get("status") == "PRODUCED":
+            print(f"filing digest produced {row.get('symbol')} {receipt}")
+        else:
+            print(f"filing digest rejected {receipt}: {reason}", file=sys.stderr)
     for analysis in catalog.analyses:
         # KR 전용: 원문 캐시(document.xml)와 14자리 접수번호는 DART 계약이다. 미장 SEC 공시는
         # 원문 캐시 자체가 다른 경로라 여기서 다루지 않는다(US 는 별도 슬라이스 소관).
@@ -1862,7 +2063,8 @@ def main() -> int:
     print(
         "stock analysis worker up — analysis_jobs(KR quote+DART · US overseas quote) + "
         "watchlist requests(keyless) + portfolio admissions(ledger single writer) + "
-        "us universe master(keyless) + broker report inbox(local PDF only) · no order"
+        "watchlist filings(OpenDART/SEC) + us universe master(keyless) + "
+        "broker report intake(manual/Naver official PDF) · no order"
     )
     _start_live_chart_stream()  # read-only daemon; 실패/미설정이면 REST 폴과 나머지 워커는 계속
     _start_surface_enrichment()  # 봇 OFF에도 시장판 네트워크 보강; 런타임 writer 생존 시 자동 양보
@@ -1873,6 +2075,7 @@ def main() -> int:
     _start_kr_ohlcv_backfill()  # KR 전시장 OHLCV 결측 백필 — KRX 복구 시 자동 완주(세션 감시 대체)
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
+    _start_watchlist_disclosures()  # 관심종목 OpenDART/SEC 최신 접수 5분 감시 + 중요 원문 캐시
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
     _start_scenario_evaluations()  # 데스크 EVALUATE_SCENARIOS 요청 판정(무네트워크 · 주문 0)
     while True:

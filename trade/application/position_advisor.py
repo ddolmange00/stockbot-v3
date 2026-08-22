@@ -1028,7 +1028,10 @@ _OUTPUT_SCHEMA: dict[str, Any] = {
         },
         "action_rationale": {**_SCHEMA_STRINGS, "minItems": 2, "maxItems": 5},
         "conviction": {"type": "integer", "minimum": 1, "maximum": 5},
-        "headline": _SCHEMA_STRING,
+        "headline": {
+            **_SCHEMA_STRING,
+            "description": "정확한 [종목코드]로 시작하고 앵커 뒤 결론은 한국어 한 문장",
+        },
         "position_math": {
             **_SCHEMA_STRINGS, "minItems": _MIN_POSITION_MATH, "maxItems": 5,
         },
@@ -1386,6 +1389,35 @@ def _validation_feedback(raw: Any, sheet: PositionFactSheet) -> list[str]:
     return issues[:12]
 
 
+def _repair_headline_from_korean_position_narrative(
+    raw: Any, sheet: PositionFactSheet,
+) -> tuple[Any, str | None]:
+    """Promote the model's own Korean rationale when only its headline switched locale."""
+    if not isinstance(raw, Mapping):
+        return raw, None
+    headline = _clip(raw.get("headline"))
+    symbol = _sheet_subject_symbol(sheet)
+    anchor = f"[{symbol}]" if symbol else ""
+    if (
+        headline is None or not anchor or not headline.upper().startswith(anchor)
+        or _KOREAN_RE.search(headline[len(anchor):].strip())
+    ):
+        return raw, None
+    candidates = [
+        *_string_list(raw.get("action_rationale")),
+        *_string_list(raw.get("position_math")),
+        *_string_list(raw.get("strategy")),
+    ]
+    if invalidation := _clip(raw.get("invalidation")):
+        candidates.append(invalidation)
+    replacement = next((text for text in candidates if _KOREAN_RE.search(text)), None)
+    if replacement is None:
+        return raw, None
+    repaired = dict(raw)
+    repaired["headline"] = f"{anchor} {replacement}"
+    return repaired, "영문 headline을 동일 출력의 첫 한국어 포지션 근거로 복구"
+
+
 def validate_advice(
     raw: Any, sheet: PositionFactSheet, *, strict: bool = True
 ) -> dict[str, Any] | None:
@@ -1720,6 +1752,11 @@ def generate_position_advice(
             if isinstance(exc, PromptBudgetExceeded):
                 break
             continue
+        raw, headline_repair_note = _repair_headline_from_korean_position_narrative(
+            raw, sheet,
+        )
+        if headline_repair_note:
+            notes.append(f"{attempt}회차 {headline_repair_note}")
         advice = validate_advice(raw, sheet, strict=attempt == 1)
         if advice is not None:
             break

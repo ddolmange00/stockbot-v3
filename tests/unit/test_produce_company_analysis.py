@@ -7,6 +7,7 @@ from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.application.produce_company_analysis import (
     CompanyAnalysisRequest,
     SectionLoad,
+    SectionNoData,
     SectionUnavailable,
     produce_company_analysis,
 )
@@ -472,6 +473,27 @@ def test_producer_distinguishes_verified_unavailable_section_from_provider_failu
     evidence = analysis.evidence.section("fundamentals")
     assert evidence.health is EvidenceHealth.UNSUPPORTED
     assert evidence.blank_reason == "official API returned no annual report"
+    assert analysis.financial_periods == ()
+
+
+def test_producer_distinguishes_verified_empty_section_from_unsupported_capability(tmp_path) -> None:
+    def empty(_request: CompanyAnalysisRequest):
+        raise SectionNoData("official API 조회 결과 데이터 없음")
+
+    analysis = produce_company_analysis(
+        CompanyAnalysisRequest(
+            symbol="005930", market="KR", fallback_name="삼성전자",
+            pit_cutoff="2026-07-30T00:00:00+00:00", generator_revision="git:test",
+        ),
+        store=CompanyAnalysisStore(tmp_path),
+        identity_loader=_IdentityLoader(),
+        fundamentals_loader=empty,
+    )
+
+    evidence = analysis.evidence.section("fundamentals")
+    assert evidence.health is EvidenceHealth.EMPTY
+    assert evidence.blank_reason == "official API 조회 결과 데이터 없음"
+    assert "fundamentals" not in analysis.missing_capabilities
     assert analysis.financial_periods == ()
 
 

@@ -24,6 +24,7 @@ from trade.application.broker_report_intake import (
     _opinion,
     _target_price,
     drain_report_inbox,
+    enrich_one_report_summary,
     extract_pdf_text,
     match_symbol,
     process_report_file,
@@ -102,6 +103,8 @@ def test_contract_roundtrip_preserves_every_reason_field():
         published_date="2026-08-05", target_price_krw=92000, opinion="매수",
         title="삼성전자 기업분석", text_excerpt="본문", full_text_chars=4,
         summary_blank_reason="로컬 LLM 미가동", processed_relpath="processed/x__aaaa.pdf",
+        source_url="https://www.kirs.or.kr/report.pdf",
+        discovery_source="NAVER_SEARCH_WEBKR",
     )
     restored = parse_broker_report(json.loads(json.dumps(report.to_dict())))
     assert restored == report
@@ -141,6 +144,10 @@ def test_contract_rejects_bad_digest_and_symbol_shape():
     with pytest.raises(BrokerReportContractError):
         BrokerReport(source_file="a.pdf", file_sha256=_DIGEST, registered_at="t",
                      symbol="AAPL", symbol_confidence=SYMBOL_CONFIDENCE_HIGH)
+    with pytest.raises(BrokerReportContractError, match="HTTPS"):
+        BrokerReport(source_file="a.pdf", file_sha256=_DIGEST, registered_at="t",
+                     symbol="005930", symbol_confidence=SYMBOL_CONFIDENCE_HIGH,
+                     source_url="http://example.com/a.pdf")
 
 
 def test_storage_paths_reject_traversal_input():
@@ -290,6 +297,28 @@ def test_pdftotext_failure_is_a_reason_not_an_exception(tmp_path):
     assert extracted.blank_reason
 
 
+def test_blank_text_layer_uses_local_ocr_fallback(monkeypatch, tmp_path):
+    from trade.application import broker_report_intake
+
+    path = tmp_path / "scan.pdf"
+    path.write_bytes(b"%PDF-1.4\nscan")
+
+    class Proc:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    monkeypatch.setattr(broker_report_intake, "pdftotext_binary", lambda: "pdftotext")
+    monkeypatch.setattr(broker_report_intake, "run_without_console", lambda *a, **k: Proc())
+    extracted = extract_pdf_text(
+        path,
+        ocr_fn=lambda _path: ExtractedText("OCR로 읽은 매출 10조원", "glm-ocr:test", None),
+    )
+
+    assert extracted.text == "OCR로 읽은 매출 10조원"
+    assert extracted.extractor == "glm-ocr:test"
+
+
 # ── 요약(로컬 LLM) ───────────────────────────────────────────────────────────
 
 
@@ -401,6 +430,35 @@ def test_reprocessing_the_same_content_is_deduped(dirs):
     assert len(records) == 1
     # 중복이어도 원본은 보관된다(삭제 0)
     assert len(list(inbox_reports_processed_dir(inbox).iterdir())) == 2
+
+
+def test_disabled_summary_is_backfilled_in_place_with_korean_document_fields(dirs):
+    inbox, observe = dirs
+    first = process_report_file(
+        _drop(inbox, "research.pdf"), observe_dir=observe, inbox_dir=inbox,
+        master_names=_MASTER, extract_fn=_text_fn("삼성전자(005930) 리포트 본문"),
+        llm_enabled=False,
+    )
+    assert first.report is not None and first.report.summary is None
+
+    outcome = enrich_one_report_summary(
+        observe_dir=observe, inbox_dir=inbox,
+        extract_fn=_text_fn("삼성전자(005930) 매출 10조원, 영업이익 개선"),
+        summarize_fn=lambda _model, _facts: {
+            "thesis": "영업이익 개선이 핵심입니다.", "target_basis": None,
+            "risks": ["수요 둔화"], "key_points": ["매출 성장"],
+            "keywords": ["삼성전자", "영업이익"], "key_metrics": ["매출 10조원"],
+        },
+        now_iso="2026-08-21T00:00:00+00:00",
+    )
+
+    assert outcome is not None and outcome.status == "REGISTERED"
+    stored = parse_broker_report(json.loads(
+        broker_report_path(observe, "005930", first.report.file_sha256).read_text(encoding="utf-8")
+    ))
+    assert stored.summary is not None
+    assert stored.summary.keywords == ("삼성전자", "영업이익")
+    assert stored.summary.key_metrics == ("매출 10조원",)
 
 
 def test_non_pdf_file_is_registered_with_an_honest_reason(dirs):

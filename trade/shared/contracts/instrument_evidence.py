@@ -26,6 +26,7 @@ class EvidenceContractError(ValueError):
 class EvidenceHealth(StrEnum):
     LIVE = "LIVE"
     STALE = "STALE"
+    EMPTY = "EMPTY"
     BROKEN = "BROKEN"
     OFFLINE = "OFFLINE"
     UNSUPPORTED = "UNSUPPORTED"
@@ -111,7 +112,12 @@ class SourceEvidence:
         if self.health is EvidenceHealth.LIVE and self.as_of is None:
             raise EvidenceContractError("LIVE source evidence requires as_of")
         if (
-            self.health in {EvidenceHealth.BROKEN, EvidenceHealth.OFFLINE, EvidenceHealth.UNSUPPORTED}
+            self.health in {
+                EvidenceHealth.EMPTY,
+                EvidenceHealth.BROKEN,
+                EvidenceHealth.OFFLINE,
+                EvidenceHealth.UNSUPPORTED,
+            }
             and self.blank_reason is None
             and self.error_code is None
         ):

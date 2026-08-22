@@ -9,7 +9,7 @@ owner 2026-07-19: "지수·뉴스 띡띡 나열이 아니라 왜/어디에/무�
 
 - **입력 = surface_snapshot.json 그대로**(러너 자신이 export 한 사실 — 대시보드가 보는 것과 동일
   원천 = 거울 정합·해석이 화면에 없는 사실을 참조할 수 없음): market_context(레짐·posture)·
-  us_market(지수·섹터·뉴스)·news_digest(봇 실참조 국장 뉴스)·candidates 상위.
+  us_market(지수·섹터·뉴스)·국장 시장 영향 뉴스·news_digest(봇 실참조 종목 뉴스)·candidates 상위.
 - **LLM = Advisor only**(architecture.md): 해석·설명문 생성만. 매매 결정 무접촉(집행 게이트 아님).
   출력은 JSON 스키마 검증 + **입력에 없는 헤드라인 발명 차단**(news_note 는 입력 헤드라인과 매칭될
   때만 채택 — 환각 뉴스 드롭). illegal 출력 = 전체 드롭 + 로그(부분 신뢰 금지).
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,13 +54,18 @@ _TIMEOUT_SEC = 900.0            # 로컬 LLM 생성 여유(데몬 스레드 전�
                                 # 14b 승격에 맞춰 margin 확장. 표시 전용이라 늦음 = 구 브리핑 유지일 뿐)
 _MAX_FIELD = 700                # 필드당 클램프(폭주 방지)
 _MAX_NOTES = 5                  # 입력·출력 다이어트(로컬 LLM 생성 시간 실측 보정 — 뉴스 상위 5)
+_MAX_KR_NOTES = 8               # 종목 3 + 시장 3 + 저장 종목분석 2의 균형 풀
 _LIVE_REFRESH_MIN_SEC = 15 * 60  # live timestamp만 바뀐 경우 GPU 독점 방지; scan/지식 변경은 즉시
+_BRIEF_CONTRACT_REVISION = "desk-explain-market-news-v5"
 
 _SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스트다. 아래 JSON 의 '사실'만 사용해
 한국 주식 데이트레이딩 데스크용 해석을 쓴다. 규칙(위반 시 출력 폐기):
 1. 입력에 없는 사실·수치·뉴스를 절대 만들지 마라. 모르는 것은 "입력에 없음"으로 비워라.
 2. 각 해석은 '왜'(원인)와 '그래서'(함의)를 담아라 — 나열 금지.
-3. 출력은 반드시 아래 스키마의 JSON 만: {"market_thesis": "국장 국면 해석(왜 이 국면인가·오늘 데스크가
+3. 국장_최신지수의 등락은 같은 날 방향 판정에서 국장_시장국면보다 우선한다. 시장국면은 느린 구조
+   신호일 뿐이다. KOSPI·KOSDAQ이 모두 상승했는데 국장을 전반 약세·부진·하락으로 표현하지 마라.
+   상승 원인이 입력에 없으면 원인을 만들지 말고, 상승폭 상위 업종과 다음 확인 항목만 적어라.
+4. 출력은 반드시 아래 스키마의 JSON 만: {"market_thesis": "국장 국면 해석(왜 이 국면인가·오늘 데스크가
    유의할 것·2~4문장)", "us_impact_on_kr": "미장이 오늘 국장에 갖는 함의(어느 국장 섹터/성격에
    파급인지·2~4문장). **전일_미장(확정 종가)과 실시간 축(실시간_미국선물·실시간_미국지수·
    실시간_미국섹터 = 지금 값)을 반드시 구분해 서술하고, 둘이 어긋나면(종가는 상승인데 지금은 하락 등)
@@ -74,7 +80,12 @@ _SYSTEM_PROMPT = """당신은 증권사 데스크의 시장 해석 애널리스�
    종목 **추가매수(불타기)를 보류**할 만한 명확한 시장 위험(패닉·급락·중대 악재)이 있으면 true —
    불확실하면 false. "kr_sector_hints": [{"sector": "입력의 국장_섹터명단 에 있는 이름 그대로",
    "direction": "약세" 또는 "강세"}] — 전일 미장·뉴스가 **오늘 국장 특정 섹터**에 주는 방향 힌트
-   (명단에 없는 섹터명 금지·확신 있는 것만 0~4개·없으면 빈 배열). 한국어로 써라."""
+   (명단에 없는 섹터명 금지·확신 있는 것만 0~4개·없으면 빈 배열).
+5. ownership_summary는 큰손_지분_관측을 읽고 실제 원주 공시와 파생 심리를 분리하여 "무엇이
+   관측됐고 그래서 무엇을 다음에 확인할지" 2~4문장으로 쓴다. flow_summary는 섹터_가격수급_결합의
+   가격 순위·수익률·합산 순매수를 함께 인용해 강세 확인/괴리를 설명한다. external_products_summary는
+   외부_주식상품의 24시간 변동률 상하위와 원주 권리 부재를 함께 설명한다. 입력 행이 없으면 해당
+   필드는 "입력에 없음"이라고 쓴다. 한국어로 써라."""
 
 
 def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
@@ -82,9 +93,92 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
     cand = snap.get("candidates") or {}
     mc = cand.get("market_context") or {}
     us = snap.get("us_market") or {}
-    if not mc.get("kospi") and not us.get("quotes"):
+    kr_live = snap.get("kr_index_live") or {}
+    if not mc.get("kospi") and not us.get("quotes") and not (kr_live.get("index") or {}).get("rows"):
         return None  # 해석할 사실 자체가 없음(봇 export 전) — honest 생략
+    sector_rows = [
+        {
+            "code": row.get("code"),
+            "name": row.get("name"),
+            "change_pct": row.get("change_pct"),
+        }
+        for row in (kr_live.get("sectors") or {}).get("rows") or []
+        if isinstance(row, dict)
+        and isinstance(row.get("change_pct"), (int, float))
+        and re.fullmatch(r"00(?:0[5-9]|1\d|2\d|30)", str(row.get("code") or ""))
+    ]
+    sector_rows.sort(key=lambda row: float(row["change_pct"]), reverse=True)
+    # Candidate provenance is the highest-authority pool because the bot actually consumed it.
+    # Add latest persisted CompanyAnalysis news so watchlist/report articles can also receive an
+    # Advisor interpretation.  Every added row still carries its stored title/symbol/timestamp;
+    # the output schema below enum-binds titles, so this does not loosen hallucination guards.
+    kr_news: list[dict[str, Any]] = []
+    seen_news: set[tuple[str, str]] = set()
+    for row in (cand.get("news_digest") or []):
+        if not isinstance(row, dict) or not row.get("title"):
+            continue
+        key = (str(row.get("symbol") or ""), str(row["title"]))
+        if key in seen_news:
+            continue
+        seen_news.add(key)
+        kr_news.append({
+            "symbol": key[0], "title": key[1], "tags": row.get("tags") or [],
+            "published_at": row.get("published_at"), "basis": "SCAN_REFERENCED",
+        })
+        if len(kr_news) >= 3:
+            break
+    market_news = [
+        row for row in (snap.get("kr_market_news") or {}).get("rows") or []
+        if isinstance(row, dict) and row.get("title")
+    ]
+    market_news.sort(key=lambda row: str(row.get("published_at") or ""), reverse=True)
+    for row in market_news:
+        key = ("", str(row["title"]))
+        if key in seen_news:
+            continue
+        seen_news.add(key)
+        kr_news.append({
+            "symbol": "", "title": key[1], "tags": [str(row.get("topic") or "MARKET")],
+            "published_at": row.get("published_at"), "basis": "KR_MARKET_FEED",
+        })
+        if len(kr_news) >= 6:
+            break
+    analysis_news: list[dict[str, Any]] = []
+    for item in (snap.get("company_analysis") or {}).get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol") or "")
+        full = item.get("full") if isinstance(item.get("full"), dict) else {}
+        for row in full.get("news") or []:
+            if isinstance(row, dict) and row.get("title"):
+                analysis_news.append({
+                    "symbol": symbol,
+                    "title": str(row["title"]),
+                    "tags": [],
+                    "published_at": row.get("published_at"),
+                    "basis": "COMPANY_ANALYSIS",
+                })
+    analysis_news.sort(key=lambda row: str(row.get("published_at") or ""), reverse=True)
+    for row in analysis_news:
+        key = (row["symbol"], row["title"])
+        if key in seen_news:
+            continue
+        seen_news.add(key)
+        kr_news.append(row)
+        if len(kr_news) >= _MAX_KR_NOTES:
+            break
     return {
+        "국장_최신지수": {
+            "기준_완료세션": (
+                (snap.get("briefing_session") or {}).get("session_date")
+                or mc.get("asof_session")
+            ),
+            "KOSPI": (kr_live.get("index") or {}).get("rows"),
+            "KOSDAQ": (kr_live.get("kosdaq") or {}).get("rows"),
+            "업종_등락상위": sector_rows[:8],
+            "관측시각_utc": (kr_live.get("index") or {}).get("fetched_at_utc"),
+            "주의": "장중이면 실시간 관측, 장 종료 뒤에는 마지막 포착값. 느린 시장국면보다 방향 판정 우선.",
+        },
         "국장_시장국면": {
             "종합": mc.get("market_regime"),
             "코스피": {k: (mc.get("kospi") or {}).get(k) for k in
@@ -142,10 +236,7 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
                 ((snap.get("kr_index_live") or {}).get("index") or {}).get("blank_reason")
             ),
         },
-        "국장_봇_실참조_뉴스": [
-            {"symbol": r.get("symbol"), "title": r.get("title"), "tags": r.get("tags")}
-            for r in (cand.get("news_digest") or [])[:_MAX_NOTES]
-        ],
+        "국장_뉴스": kr_news[:_MAX_KR_NOTES],
         "국장_섹터명단": [
             str(r.get("sector")) for r in (snap.get("sector_rs") or {}).get("sectors") or []
             if isinstance(r, dict) and r.get("sector")
@@ -154,6 +245,67 @@ def _facts_from_snapshot(snap: dict[str, Any]) -> dict[str, Any] | None:
             {"symbol": r.get("symbol"), "전략": r.get("scan_strategy"),
              "섹터RS": r.get("sector_rs_flag")}
             for r in (cand.get("top") or [])[:5]
+        ],
+        "큰손_지분_관측": [
+            {
+                "symbol": row.get("symbol"),
+                "name": row.get("name"),
+                "원주_공시": [
+                    {
+                        "type": event.get("event_type"),
+                        "reporter": event.get("reporter") or event.get("officer_role"),
+                        "delta_shares": event.get("delta_shares"),
+                        "reported_ratio": event.get("reported_ratio"),
+                        "filing_date": event.get("filing_date"),
+                    }
+                    for event in (row.get("underlying_events") or [])[:3]
+                    if isinstance(event, dict)
+                ],
+                "파생_심리": (
+                    {
+                        "linked_asset": row["derivative_proxy"].get("linked_asset"),
+                        "long_ratio": row["derivative_proxy"].get("notional_long_ratio"),
+                        "net_notional_usd": row["derivative_proxy"].get("net_notional_usd"),
+                    }
+                    if isinstance(row.get("derivative_proxy"), dict) else None
+                ),
+            }
+            for row in (snap.get("stock_ownership_radar") or {}).get("rows") or []
+            if isinstance(row, dict)
+            and ((row.get("underlying_events") or []) or row.get("derivative_proxy"))
+        ][:10],
+        "섹터_가격수급_상태": {
+            "status": (snap.get("market_flow_analysis") or {}).get("status"),
+            "price_date": (snap.get("market_flow_analysis") or {}).get("price_date"),
+            "flow_date": (snap.get("market_flow_analysis") or {}).get("flow_date"),
+            "blank_reason": (snap.get("market_flow_analysis") or {}).get("blank_reason"),
+        },
+        "섹터_가격수급_결합": [
+            {
+                "sector": row.get("sector"),
+                "return_pct": row.get("return_pct"),
+                "price_rank": row.get("price_rank"),
+                "foreign_net_million_krw": row.get("foreign_net"),
+                "institution_net_million_krw": row.get("institution_net"),
+                "total_net_million_krw": row.get("total_net"),
+                "signal": row.get("signal"),
+            }
+            for row in (snap.get("market_flow_analysis") or {}).get("rows") or []
+            if isinstance(row, dict)
+        ][:10],
+        "외부_주식상품": [
+            {
+                "name": row.get("display_name"),
+                "symbol": row.get("symbol"),
+                "product_kind": row.get("product_kind"),
+                "price": row.get("underlying_equivalent_price") or row.get("mark_price") or row.get("last_price"),
+                "change_24h_pct": row.get("change_24h_pct"),
+                "shareholder_rights": row.get("shareholder_rights"),
+            }
+            for row in sorted(
+                [r for r in (snap.get("tokenized_markets") or {}).get("rows") or [] if isinstance(r, dict)],
+                key=lambda item: abs(float(item.get("change_24h_pct") or 0)), reverse=True,
+            )[:10]
         ],
     }
 
@@ -171,13 +323,27 @@ def _fingerprint(snap: dict[str, Any], kst_date: str) -> str:
     """
     cand = snap.get("candidates") or {}
     us = snap.get("us_market") or {}
+    kr = snap.get("kr_index_live") or {}
+    flow = snap.get("market_flow_analysis") or {}
 
     def _minute(section: str) -> str:
         """그 축의 관측시각을 분까지(YYYY-MM-DDTHH:MM). 미수신이면 빈 문자열."""
         return ((us.get(section) or {}).get("fetched_at_utc") or "")[:16]
 
     live_at = "/".join(_minute(s) for s in ("futures_live", "index_live", "sectors_live"))
-    return f"{kst_date}|{cand.get('created_at_utc')}|{us.get('kst_date')}|{live_at}"
+    kr_live_at = "/".join(
+        str((kr.get(section) or {}).get("fetched_at_utc") or "")[:16]
+        for section in ("index", "kosdaq", "sectors")
+    )
+    return (
+        f"{_BRIEF_CONTRACT_REVISION}|{kst_date}|{cand.get('created_at_utc')}|"
+        f"{us.get('kst_date')}|{live_at}|{kr_live_at}|"
+        f"{(snap.get('stock_ownership_radar') or {}).get('as_of')}|"
+        f"{flow.get('status')}:{flow.get('data_date')}:{flow.get('price_date')}:{flow.get('flow_date')}|"
+        f"{(kr.get('index') or {}).get('basis')}:{(kr.get('index') or {}).get('data_date')}|"
+        f"{(snap.get('tokenized_markets') or {}).get('as_of')}|"
+        f"{(snap.get('kr_market_news') or {}).get('generated_at_utc')}"
+    )
 
 
 def _structural_fingerprint(
@@ -186,7 +352,24 @@ def _structural_fingerprint(
     """Fingerprint inputs that warrant an immediate refresh rather than a live-only cooldown."""
     cand = snap.get("candidates") or {}
     us = snap.get("us_market") or {}
-    return f"{kst_date}|{cand.get('created_at_utc')}|{us.get('kst_date')}|{knowledge_key}"
+    kr = snap.get("kr_index_live") or {}
+    flow = snap.get("market_flow_analysis") or {}
+    analysis_news_key = "|".join(
+        f"{item.get('symbol')}:{((item.get('full') or {}).get('news') or [{}])[0].get('published_at')}"
+        for item in (snap.get("company_analysis") or {}).get("items") or []
+        if isinstance(item, dict)
+        and isinstance(item.get("full"), dict)
+        and (item.get("full") or {}).get("news")
+    )[:1000]
+    return (
+        f"{_BRIEF_CONTRACT_REVISION}|{kst_date}|{cand.get('created_at_utc')}|"
+        f"{us.get('kst_date')}|{flow.get('status')}:{flow.get('data_date')}:"
+        f"{flow.get('price_date')}:{flow.get('flow_date')}|"
+        f"{(kr.get('index') or {}).get('basis')}:{(kr.get('index') or {}).get('data_date')}|"
+        f"{(snap.get('stock_ownership_radar') or {}).get('as_of')}|"
+        f"{(snap.get('tokenized_markets') or {}).get('as_of')}|{analysis_news_key}|{knowledge_key}"
+        f"|{(snap.get('kr_market_news') or {}).get('generated_at_utc')}"
+    )
 
 
 def _inside_live_refresh_cooldown(cached: dict[str, Any]) -> bool:
@@ -205,6 +388,149 @@ def _inside_live_refresh_cooldown(cached: dict[str, Any]) -> bool:
 
 def _clip(v: Any, n: int = _MAX_FIELD) -> str | None:
     return str(v)[:n] if isinstance(v, str) and v.strip() else None
+
+
+def _kr_close_summary(facts: dict[str, Any]) -> str | None:
+    """Build a minimal factual KR direction line used to guard contradictory LLM prose."""
+    latest = facts.get("국장_최신지수")
+    if not isinstance(latest, dict):
+        return None
+
+    def primary(rows: object) -> dict[str, Any] | None:
+        return next((row for row in rows or [] if isinstance(row, dict)), None)
+
+    kospi = primary(latest.get("KOSPI"))
+    kosdaq = primary(latest.get("KOSDAQ"))
+    kp = kospi.get("change_pct") if kospi else None
+    kd = kosdaq.get("change_pct") if kosdaq else None
+    if not isinstance(kp, (int, float)) and not isinstance(kd, (int, float)):
+        return None
+    parts = []
+    if isinstance(kp, (int, float)):
+        parts.append(f"KOSPI {float(kp):+.2f}%")
+    if isinstance(kd, (int, float)):
+        parts.append(f"KOSDAQ {float(kd):+.2f}%")
+    if isinstance(kp, (int, float)) and isinstance(kd, (int, float)):
+        direction = "동반 강세" if kp > 0 and kd > 0 else "동반 약세" if kp < 0 and kd < 0 else "혼조"
+    else:
+        one = kp if isinstance(kp, (int, float)) else kd
+        direction = "강세" if one > 0 else "약세" if one < 0 else "보합"
+    leaders = [
+        row for row in latest.get("업종_등락상위") or []
+        if isinstance(row, dict) and isinstance(row.get("change_pct"), (int, float))
+        and float(row["change_pct"]) > 0
+    ][:2]
+    leader_text = ""
+    if leaders:
+        leader_text = " 업종 등락 상위는 " + ", ".join(
+            f"{row.get('name') or row.get('code')}({float(row['change_pct']):+.2f}%)"
+            for row in leaders
+        ) + "입니다."
+    confirmed = next((
+        row for row in facts.get("섹터_가격수급_결합") or []
+        if isinstance(row, dict)
+        and row.get("signal") == "PRICE_FLOW_CONFIRMATION"
+        and isinstance(row.get("return_pct"), (int, float))
+        and isinstance(row.get("total_net_million_krw"), (int, float))
+        and float(row["return_pct"]) > 0.0
+        and float(row["total_net_million_krw"]) > 0.0
+    ), None)
+    observed_driver = ""
+    if confirmed:
+        total_million = float(confirmed["total_net_million_krw"])
+        flow = (
+            f"{total_million / 1_000_000:+.2f}조원"
+            if total_million >= 1_000_000
+            else f"{total_million / 100:+.0f}억원"
+        )
+        observed_driver = (
+            f" 관측된 상승 중심은 {confirmed.get('sector')}"
+            f"({float(confirmed['return_pct']):+.2f}%, 외국인+기관 {flow} 순유입)으로,"
+            " 가격과 수급이 함께 확인됐습니다."
+        )
+    verification = (
+        " 뉴스·정책 기반 촉발 원인은 저장된 원문 근거와 가격 반응을 추가 확인해야 합니다."
+        if isinstance(kp, (int, float)) and kp >= 2.0
+        and isinstance(kd, (int, float)) and kd > 0.0
+        else ""
+    )
+    return (
+        f"국장 최신 관측은 {' · '.join(parts)}로 {direction}입니다."
+        f"{leader_text}{observed_driver}{verification}"
+    )
+
+
+def _guard_kr_thesis(thesis: str | None, facts: dict[str, Any]) -> str | None:
+    """Ensure a slow regime label cannot reverse a strong same-session index observation."""
+    summary = _kr_close_summary(facts)
+    if summary is None:
+        return thesis
+    latest = facts.get("국장_최신지수") or {}
+    kospi_rows = latest.get("KOSPI") or []
+    kosdaq_rows = latest.get("KOSDAQ") or []
+    kp = kospi_rows[0].get("change_pct") if kospi_rows and isinstance(kospi_rows[0], dict) else None
+    kd = kosdaq_rows[0].get("change_pct") if kosdaq_rows and isinstance(kosdaq_rows[0], dict) else None
+    strongly_positive = (
+        isinstance(kp, (int, float)) and float(kp) >= 2.0
+        and isinstance(kd, (int, float)) and float(kd) > 0.0
+    )
+    conflict = bool(
+        thesis and strongly_positive
+        and re.search(r"전반\s*약세|약세\s*국면|하락\s*국면|부진|약한\s*흐름|약세가\s*지속", thesis)
+    )
+    if conflict or thesis is None:
+        return summary
+    if summary in thesis:
+        return thesis
+    return _clip(f"{summary} {thesis}")
+
+
+def _guard_context_summary(
+    raw: str | None, rows: list[Any], *, kind: str,
+) -> str | None:
+    """Replace an LLM false-empty with exact facts from the same prompt input."""
+    summary = _clip(raw)
+    dict_rows = [row for row in rows if isinstance(row, dict)]
+    if not dict_rows or (summary is not None and "입력에 없음" not in summary):
+        return summary
+    if kind == "flow":
+        parts = []
+        for row in dict_rows[:3]:
+            ret = row.get("return_pct")
+            net = row.get("total_net_million_krw")
+            price = f"가격 {float(ret):+.2f}%" if isinstance(ret, (int, float)) else "가격 미확인"
+            money = f"·합산 순매수 {float(net):+,.0f}백만원" if isinstance(net, (int, float)) else ""
+            parts.append(f"{row.get('sector')} {price}{money}({row.get('signal') or 'NEUTRAL'})")
+        return _clip("섹터 가격·수급 결합 관측은 " + ", ".join(parts) + "입니다.")
+    official = sum(len(row.get("원주_공시") or []) for row in dict_rows)
+    proxy = sum(isinstance(row.get("파생_심리"), dict) for row in dict_rows)
+    return _clip(
+        f"등록 종목에서 원주 소유 공시 {official}건과 파생 심리 {proxy}건을 관측했습니다. "
+        "원주 증감은 제출 지연·사유를, 파생 포지션은 다음 정규장 가격·거래량 동행을 확인합니다."
+    )
+
+
+def _guard_external_products_summary(raw: str | None, rows: list[Any]) -> str | None:
+    summary = _clip(raw)
+    available = [
+        row for row in rows if isinstance(row, dict)
+        and isinstance(row.get("change_24h_pct"), (int, float))
+    ]
+    if not available:
+        return summary
+    if summary is not None and "%" in summary and "입력에 없음" not in summary:
+        return summary
+    leaders = sorted(
+        available, key=lambda row: abs(float(row["change_24h_pct"])), reverse=True,
+    )[:4]
+    exact = ", ".join(
+        f"{row.get('name') or row.get('symbol')} {float(row['change_24h_pct']):+.2f}%"
+        for row in leaders
+    )
+    return _clip(
+        f"외부 주식 상품 24시간 변동 상위는 {exact}입니다. backed 토큰과 perp 모두 직접 원주 "
+        "의결권·배당권은 없어 야간 심리 참고값으로만 봅니다."
+    )
 
 
 # ``format: "json"`` 은 **문법만** 보장한다 — 키 이름·enum·헤드라인 멤버십은 보장하지 않는다.
@@ -228,7 +554,7 @@ def output_schema_for(facts: dict[str, Any]) -> dict[str, Any]:
         if isinstance(n, dict) and n.get("headline")
     })
     kr_titles = sorted({
-        str(r.get("title")) for r in facts.get("국장_봇_실참조_뉴스") or []
+        str(r.get("title")) for r in facts.get("국장_뉴스") or []
         if isinstance(r, dict) and r.get("title")
     })
     sectors = sorted({
@@ -238,7 +564,8 @@ def output_schema_for(facts: dict[str, Any]) -> dict[str, Any]:
         "type": "object",
         "required": [
             "market_thesis", "us_impact_on_kr", "news_notes", "kr_news_notes",
-            "caveats", "add_caution", "kr_sector_hints",
+            "caveats", "add_caution", "kr_sector_hints", "ownership_summary",
+            "flow_summary", "external_products_summary",
         ],
         "properties": {
             "market_thesis": _SCHEMA_STRING,
@@ -253,7 +580,7 @@ def output_schema_for(facts: dict[str, Any]) -> dict[str, Any]:
                 },
                 "additionalProperties": False,
             }),
-            "kr_news_notes": _enum_array(kr_titles, max_items=_MAX_NOTES, item={
+            "kr_news_notes": _enum_array(kr_titles, max_items=_MAX_KR_NOTES, item={
                 "type": "object",
                 "required": ["title", "implication", "severity"],
                 "properties": {
@@ -274,6 +601,9 @@ def output_schema_for(facts: dict[str, Any]) -> dict[str, Any]:
                 },
                 "additionalProperties": False,
             }),
+            "ownership_summary": _SCHEMA_STRING,
+            "flow_summary": _SCHEMA_STRING,
+            "external_products_summary": _SCHEMA_STRING,
         },
         "additionalProperties": False,
     }
@@ -283,7 +613,7 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
     """LLM 출력 스키마 검증 + 환각 뉴스 차단. 불일치 = None(전체 드롭 — 부분 신뢰 금지)."""
     if not isinstance(raw, dict):
         return None
-    thesis = _clip(raw.get("market_thesis"))
+    thesis = _guard_kr_thesis(_clip(raw.get("market_thesis")), facts)
     us_impact = _clip(raw.get("us_impact_on_kr"))
     if thesis is None and us_impact is None:
         return None  # 핵심 해석 전무 = 폐기
@@ -293,7 +623,7 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
     ]
     # title → (원문, symbol) — 검증 매칭이 곧 심볼 바인딩(D-1: 봇 소비는 심볼 키·title 발명 차단과 동일 관문).
     kr_rows = [(str(r.get("title") or ""), str(r.get("symbol") or ""))
-               for r in facts.get("국장_봇_실참조_뉴스") or []]
+               for r in facts.get("국장_뉴스") or []]
     in_kr_titles = [title for title, _s in kr_rows]
 
     def _match(txt: str | None, pool: list[str]) -> str | None:
@@ -317,7 +647,7 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
         notes.append({"headline": head, "why_matters": _clip(n.get("why_matters")),
                       "kr_impact": _clip(n.get("kr_impact"))})
     kr_notes = []
-    for n in (raw.get("kr_news_notes") or [])[:_MAX_NOTES]:
+    for n in (raw.get("kr_news_notes") or [])[:_MAX_KR_NOTES]:
         if not isinstance(n, dict):
             continue
         title = _match(_clip(n.get("title"), 300), in_kr_titles)
@@ -334,6 +664,17 @@ def _validate(raw: Any, facts: dict[str, Any]) -> dict[str, Any] | None:
         "news_notes": notes,
         "kr_news_notes": kr_notes,
         "caveats": _clip(raw.get("caveats")),
+        "ownership_summary": _guard_context_summary(
+            _clip(raw.get("ownership_summary")), facts.get("큰손_지분_관측") or [],
+            kind="ownership",
+        ),
+        "flow_summary": _guard_context_summary(
+            _clip(raw.get("flow_summary")), facts.get("섹터_가격수급_결합") or [],
+            kind="flow",
+        ),
+        "external_products_summary": _guard_external_products_summary(
+            _clip(raw.get("external_products_summary")), facts.get("외부_주식상품") or [],
+        ),
         # D-2: 불타기 보류 권고(bool 만 채택 — 그 외 = False 보수측 아님! veto 는 위험 감소라 False
         # 가 "veto 없음" = 기존 거동. LLM 이 명확히 true 라고 한 경우만 발동).
         "add_caution": raw.get("add_caution") is True,

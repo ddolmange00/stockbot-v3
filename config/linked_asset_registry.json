@@ -1,0 +1,15 @@
+{
+  "schema": "linked_asset_registry.v1",
+  "relations": [
+    {
+      "relation_id": "005930-NVDA-SEMI_DEMAND",
+      "kr_symbol": "005930",
+      "linked_symbol": "NVDA",
+      "relation_type": "INDUSTRY_DEMAND_PROXY",
+      "label": "반도체 수요 연계",
+      "evidence_url": null,
+      "verified_at": null,
+      "status": "DISABLED_NO_PRIMARY_EVIDENCE"
+    }
+  ]
+}

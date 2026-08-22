@@ -138,6 +138,21 @@ def test_source_manifest_round_trip_pins_multiple_report_revisions() -> None:
         )
 
 
+def test_empty_source_round_trip_requires_an_explicit_reason() -> None:
+    source = SourceEvidence(
+        section="consensus", source="kis_consensus", revision=None, as_of=None,
+        health=EvidenceHealth.EMPTY, blank_reason="최근 1년 조회 결과 데이터 없음",
+    )
+
+    assert SourceEvidence.from_dict(source.to_dict()) == source
+
+    with pytest.raises(EvidenceContractError, match="requires blank_reason"):
+        SourceEvidence(
+            section="consensus", source="kis_consensus", revision=None, as_of=None,
+            health=EvidenceHealth.EMPTY,
+        )
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     (("universe_count", -1), ("filtered_count", 101)),

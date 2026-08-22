@@ -38,6 +38,7 @@ def _read_cache(path: Path) -> dict[str, Any] | None:
 def refresh_us_market_brief(
     api_key: str | None, state_dir: str | Path, *, now=None,
     fred_api_key: str | None = None,
+    official_macro_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """일 캐시 갱신 + 현재 브리핑 dict 반환(부재/불가 = None·절대 raise 없음).
 
@@ -49,14 +50,34 @@ def refresh_us_market_brief(
         path = Path(state_dir) / US_MARKET_BRIEF_FILENAME
         today_kst = market_trading_date("KR", now)
         cached = _read_cache(path)
+        official_econ = (
+            _project_official_macro_rows(official_macro_rows)
+            if official_macro_rows is not None else None
+        )
         # 스키마 업그레이드 재fetch: 오늘자라도 "sectors" 키가 없으면(구 스키마 캐시) stale 취급 —
         # 새 필드가 다음 날까지 빈 채 남는 것 방지. 정상 운영에선 하루 1회 그대로.
         if (cached is not None and cached.get("kst_date") == today_kst
                 and "sectors" in cached and "earnings" in cached
                 and "econ_calendar" in cached):
+            if official_econ is not None and cached.get("econ_calendar") != official_econ:
+                cached = {**cached, "econ_calendar": official_econ}
+                write_json(path, cached)
             return cached  # 오늘 이미 fetch — no-op(fetch 0)
         if not api_key or not api_key.strip():
             # 키 부재 = honest None. 캐시가 남아 있으면 구 브리핑이라도 반환(asof 정직).
+            if cached is not None and official_econ is not None:
+                cached = {**cached, "econ_calendar": official_econ}
+                write_json(path, cached)
+                return cached
+            if cached is None and official_econ:
+                brief = {
+                    "kst_date": today_kst,
+                    "fetched_at_utc": utc_now_iso(),
+                    "quotes": [], "sectors": [], "earnings": [], "news": [],
+                    "econ_calendar": official_econ,
+                }
+                write_json(path, brief)
+                return brief
             return cached
         from us_trade.observe.providers.finnhub_client import FinnhubClient
 
@@ -71,13 +92,19 @@ def refresh_us_market_brief(
         earnings = client.fetch_earnings_calendar(
             from_date=_d0.isoformat(), to_date=(_d0 + timedelta(days=14)).isoformat(),
         )
-        # R5: 미 경제지표 발표 일정(FRED·일 1콜·키 부재 = [] fail-soft — plan_desk_report §3).
-        from us_trade.observe.providers.fred_client import fetch_us_econ_calendar
-        econ = fetch_us_econ_calendar(
-            fred_api_key or "", from_date=_d0.isoformat(),
-            to_date=(_d0 + timedelta(days=14)).isoformat(),
-        )
-        if not quotes and not news:
+        if official_econ is not None:
+            econ = official_econ
+        else:
+            # Backward-compatible fallback for old one-shot callers.  The shared desk coordinator
+            # passes official rows, so production no longer treats the broad FRED release-name
+            # matcher as the authoritative calendar.
+            from us_trade.observe.providers.fred_client import fetch_us_econ_calendar
+
+            econ = fetch_us_econ_calendar(
+                fred_api_key or "", from_date=_d0.isoformat(),
+                to_date=(_d0 + timedelta(days=14)).isoformat(),
+            )
+        if not quotes and not news and not econ:
             # 전량 실패 — 구 캐시 유지(있으면). 오늘자 빈 캐시로 덮어 어제 데이터를 지우지 않는다.
             logger.warning("us_market_brief: finnhub 전량 실패 — 구 캐시 유지")
             return cached
@@ -116,6 +143,38 @@ def refresh_us_market_brief(
     except Exception as exc:  # 데몬 무중단 계약 — 어떤 실패도 export 를 죽이지 않는다
         logger.warning("us_market_brief refresh skipped (fail-soft): %s", exc)
         return None
+
+
+def _project_official_macro_rows(rows: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    projected: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        scheduled = str(row.get("scheduled_at_utc") or "")
+        date = scheduled[:10] if len(scheduled) >= 10 else str(row.get("date") or "")
+        kind = str(row.get("kind") or "").strip()
+        if not date or not kind:
+            continue
+        projected.append({
+            "event_id": row.get("event_id"),
+            "date": date,
+            "name": kind,
+            "actual": row.get("actual"),
+            "estimate": row.get("survey_consensus"),
+            "survey_consensus": row.get("survey_consensus"),
+            "model_nowcast": row.get("model_nowcast"),
+            "previous": row.get("previous_revised", row.get("previous_initial")),
+            "previous_initial": row.get("previous_initial"),
+            "previous_revised": row.get("previous_revised"),
+            "unit": row.get("unit"),
+            "importance": row.get("importance"),
+            "scheduled_at_utc": row.get("scheduled_at_utc"),
+            "released_at_utc": row.get("released_at_utc"),
+            "source_url": row.get("source_url"),
+            "quality": row.get("quality"),
+            "source_status": row.get("source_status"),
+        })
+    return sorted(projected, key=lambda row: (str(row["date"]), str(row["event_id"] or "")))
 
 
 def load_us_event_soon(state_dir: str | Path, *, now=None) -> bool:

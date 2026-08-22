@@ -76,11 +76,14 @@ def test_surface_export_projects_us_market(tmp_path):
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
         "kst_date": "2026-07-19", "fetched_at_utc": "2026-07-19T01:00:00+00:00",
         "quotes": [{"symbol": "SPY", "label": "S&P500(SPY)", "current": 560.0,
-                    "prev_close": 550.0, "change_pct": 1.82, "extra": "DROP"}],
+                    "prev_close": 550.0, "change_pct": 1.82,
+                    "ts_epoch": 1789000000, "extra": "DROP"}],
         "news": [{"headline": "Fed holds rates", "source": "Reuters", "ts_epoch": 1789000000}],
     }))
     sec = surface_export._read_us_market(tmp_path)
     assert sec["quotes"][0]["change_pct"] == 1.82
+    assert sec["quotes"][0]["ts_epoch"] == 1789000000
+    assert sec["market_data_at_utc"] == "2026-09-10T00:26:40+00:00"
     assert sec["news"][0]["headline"] == "Fed holds rates"
     assert sec["kst_date"] == "2026-07-19" and sec["blank_reason"] is None
     assert "extra" not in json.dumps(sec)  # 화이트리스트 외 드롭
@@ -181,6 +184,15 @@ def test_export_projects_econ_calendar(tmp_path):
     from trade.infra import surface_export
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
         "kst_date": "2026-07-19", "quotes": [], "news": [], "sectors": [], "earnings": [],
-        "econ_calendar": [{"date": "2026-07-20", "name": "CPI", "extra": "DROP"}]}))
+        "econ_calendar": [{"date": "2026-07-20", "name": "CPI", "actual": 2.7,
+                           "estimate": 2.8, "previous": 2.9, "unit": "%",
+                           "source_url": "https://example.test/release", "extra": "DROP"}]}))
     sec = surface_export._read_us_market(tmp_path)
-    assert sec["econ_calendar"] == [{"date": "2026-07-20", "name": "CPI"}]
+    assert sec["econ_calendar"] == [{
+        "event_id": None, "date": "2026-07-20", "name": "CPI", "actual": 2.7,
+        "estimate": 2.8, "survey_consensus": 2.8, "model_nowcast": None,
+        "previous": 2.9, "previous_initial": None, "previous_revised": None,
+        "unit": "%", "importance": None, "scheduled_at_utc": None,
+        "released_at_utc": None, "quality": None, "source_status": None,
+        "source_url": "https://example.test/release",
+    }]

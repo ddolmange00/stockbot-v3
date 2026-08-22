@@ -41,6 +41,15 @@ def test_external_link_bridge_rejects_non_web_urls(monkeypatch):
     assert opened == ["https://example.com/report"]
 
 
+def test_loading_surface_does_not_claim_the_backend_failed():
+    module = _load_module()
+
+    loading = module._loading_html()
+
+    assert "데스크를 준비하고 있습니다" in loading
+    assert "데스크 백엔드에 연결하지 못했습니다" not in loading
+
+
 def test_ensure_desk_uses_utf8_for_the_captured_child_protocol(tmp_path, monkeypatch):
     module = _load_module()
     script = tmp_path / "scripts" / "ops" / "stock_desk.py"
@@ -70,6 +79,29 @@ def test_ensure_desk_uses_utf8_for_the_captured_child_protocol(tmp_path, monkeyp
     assert captured["kwargs"]["errors"] == "replace"
     assert captured["kwargs"]["env"]["PYTHONIOENCODING"] == "utf-8"
     assert os.environ["PYTHONIOENCODING"] == "cp949"  # parent environment remains untouched
+
+
+def test_shell_loads_when_dashboard_is_ready_even_if_auxiliary_worker_ensure_failed(monkeypatch):
+    module = _load_module()
+    monkeypatch.setattr(
+        module,
+        "ensure_desk",
+        lambda: (False, "analysis worker did not become ready"),
+    )
+    monkeypatch.setattr(module, "_wait_for_backend", lambda: True)
+
+    ready, detail = module._ensure_backend_for_shell()
+
+    assert ready is True
+    assert "analysis worker" in detail
+
+
+def test_shell_reports_failure_only_when_ensure_and_backend_probe_both_fail(monkeypatch):
+    module = _load_module()
+    monkeypatch.setattr(module, "ensure_desk", lambda: (False, "server startup failed"))
+    monkeypatch.setattr(module, "_wait_for_backend", lambda: False)
+
+    assert module._ensure_backend_for_shell() == (False, "server startup failed")
 
 
 def test_run_without_console_sets_utf8_and_windows_hidden_flag(monkeypatch, tmp_path):

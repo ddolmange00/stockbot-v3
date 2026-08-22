@@ -1,0 +1,14 @@
+{
+  "schema": "public_figure_sources.v1",
+  "sources": [
+    {
+      "person_id": "FEDERAL_RESERVE_BOARD",
+      "display_name": "Federal Reserve Board",
+      "platform": "RSS",
+      "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+      "verification": "DOMAIN_OWNED",
+      "evidence_url": "https://www.federalreserve.gov/feeds/feeds.htm",
+      "markets": ["US_STOCK", "KR_STOCK", "CRYPTO"]
+    }
+  ]
+}

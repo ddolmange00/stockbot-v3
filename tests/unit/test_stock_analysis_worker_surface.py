@@ -325,6 +325,68 @@ def test_worker_starts_one_daemon_filing_digest_thread(monkeypatch) -> None:
     assert created[0].kwargs["name"] == "desk-filing-digest"
 
 
+def test_fast_watchlist_feed_documents_are_summarized_before_analysis_catalog(
+    monkeypatch, tmp_path,
+) -> None:
+    from trade.application.filing_digest import document_fingerprint
+    from trade.shared.paths import watchlist_disclosures_path
+
+    worker = _worker_module()
+    observe = tmp_path / "observe"
+    cache = observe / "dart_analysis_cache"
+    receipt = "20260821000001"
+    html = "<html><body><p>신규 공급계약 공시 본문</p></body></html>"
+    fingerprint = document_fingerprint(html)
+    write_json(cache / f"doc_html_{receipt}.json", {"receipt_no": receipt, "html": html})
+    write_json(watchlist_disclosures_path(observe), {
+        "schema_version": "watchlist_disclosures.v1",
+        "rows": [{
+            "source": "OpenDART", "symbol": "005930", "receipt_no": receipt,
+            "title": "단일판매ㆍ공급계약체결", "document_status": "PARSED",
+            "source_doc_fingerprint": fingerprint, "findings": [],
+        }],
+    })
+    monkeypatch.setattr(
+        worker, "worker_dirs", lambda: (tmp_path / "state", observe, tmp_path / "ledger"),
+    )
+    monkeypatch.setattr(worker, "filing_digest_status", lambda *_args, **_kwargs: None)
+    calls: list[str] = []
+    monkeypatch.setattr(worker, "produce_filing_digest", lambda **kwargs: (
+        calls.append(kwargs["receipt_no"])
+        or {"status": "PRODUCED", "reject_reason": None}
+    ))
+
+    assert worker._refresh_filing_digest_once(limit=1) is True
+    assert calls == [receipt]
+
+
+def test_worker_starts_one_daemon_watchlist_disclosure_thread(monkeypatch) -> None:
+    worker = _worker_module()
+    created = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            created.append(self)
+
+        def is_alive(self):
+            return self.started
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(worker.threading, "Thread", FakeThread)
+
+    first = worker._start_watchlist_disclosures()
+    second = worker._start_watchlist_disclosures()
+
+    assert first is second
+    assert len(created) == 1
+    assert created[0].kwargs["daemon"] is True
+    assert created[0].kwargs["name"] == "desk-watchlist-disclosures"
+
+
 def _scenario_evaluation_fixture(tmp_path):
     """관측 루트에 분석 1건(price_bars LIVE)을 심고 (state, observe, ledger) 를 돌려준다.
 
@@ -1389,6 +1451,66 @@ def test_us_quote_fetcher_rejects_a_trade_from_a_nonactive_session(monkeypatch) 
     monkeypatch.setattr(worker, "fetch_us_session_trade", lambda actual, symbol: stale_after)
 
     assert worker._us_quote_fetcher_or_none()("AAPL") is None
+
+
+def test_us_quote_fetcher_treats_prior_session_trade_as_no_current_session_print(
+    monkeypatch,
+) -> None:
+    worker = _worker_module()
+    client = object()
+    prior_regular = UsSessionTrade(
+        symbol="PAA", excd="NYS", last=24.59, diff=0.0, rate=0.0,
+        volume=1.0, cumulative_volume=1.0, session="REGULAR", clock="155959",
+        session_prices=None, regular_close=None,
+    )
+    official = SimpleNamespace(
+        symbol="PAA", excd="NYS", last=24.59, diff=0.0, rate=0.0,
+    )
+    monkeypatch.setattr(worker, "_us_quote_client_or_none", lambda: client)
+    monkeypatch.setattr(worker, "_expected_us_display_session", lambda *_args: "PRE")
+    monkeypatch.setattr(
+        worker, "fetch_us_session_trade", lambda actual, symbol: prior_regular,
+    )
+    monkeypatch.setattr(
+        worker, "fetch_us_quote", lambda actual, symbol, *, excd: official,
+    )
+
+    quote = worker._us_quote_fetcher_or_none()("PAA")
+
+    assert quote.session == "CLOSED_REFERENCE"
+    assert quote.status == "REFERENCE"
+    assert quote.expected_session == "PRE"
+    assert quote.failure_code == "NO_TRADE_THIS_SESSION"
+    assert "프리마켓 신규 체결 없음" in quote.failure_reason
+    assert "마지막 확인 체결은 정규장" in quote.failure_reason
+    assert quote.last == 24.59
+    assert quote.regular_close == 24.59
+
+
+def test_us_quote_fetcher_promotes_matching_pre_trade_to_live(monkeypatch) -> None:
+    worker = _worker_module()
+    client = object()
+    pre = UsSessionTrade(
+        symbol="PAA", excd="NYS", last=24.84, diff=0.25, rate=1.02,
+        volume=10.0, cumulative_volume=10.0, session="PRE", clock="081500",
+        session_prices=None, regular_close=None,
+    )
+    monkeypatch.setattr(worker, "_us_quote_client_or_none", lambda: client)
+    monkeypatch.setattr(worker, "_expected_us_display_session", lambda *_args: "PRE")
+    monkeypatch.setattr(worker, "fetch_us_session_trade", lambda actual, symbol: pre)
+    monkeypatch.setattr(
+        worker, "_us_session_ladder",
+        lambda actual, trade: ({"REGULAR": 24.59}, 24.59),
+    )
+
+    quote = worker._us_quote_fetcher_or_none()("PAA")
+
+    assert quote.session == "PRE"
+    assert quote.status == "LIVE"
+    assert quote.last == 24.84
+    assert quote.regular_close == 24.59
+    assert quote.session_prices == {"REGULAR": 24.59, "PRE": 24.84}
+    assert quote.failure_code is None
 
 
 def test_us_quote_fetcher_closed_keeps_regular_day_return(monkeypatch) -> None:

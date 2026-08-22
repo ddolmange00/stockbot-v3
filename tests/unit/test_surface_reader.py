@@ -19,6 +19,7 @@ def _doc(**over):
         "scenarios": {"watching": [{"symbol": "000660"}], "entered": [], "error": None},
         "watchlist": {"rows": [{"symbol": "005930"}], "error": None},
         "candidates": {"top": [{"symbol": "005930"}], "count": 1, "error": None},
+        "stock_ownership_radar": {"rows": [{"symbol": "005930", "name": None}]},
     }
     doc.update(over)
     return doc
@@ -160,3 +161,4 @@ def test_name_join(tmp_path):
     assert snap["watchlist"]["rows"][0]["name"] == "삼성전자"
     assert snap["candidates"]["top"][0]["name"] == "삼성전자"
     assert snap["scenarios"]["watching"][0]["name"] == "SK하이닉스"
+    assert snap["stock_ownership_radar"]["rows"][0]["name"] == "삼성전자"

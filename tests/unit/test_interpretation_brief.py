@@ -6,6 +6,9 @@ from datetime import UTC, datetime
 
 from trade.observe.market_context.interpretation_brief import (
     INTERPRETATION_FILENAME,
+    _facts_from_snapshot,
+    _fingerprint,
+    _structural_fingerprint,
     refresh_interpretation_brief,
 )
 
@@ -92,6 +95,127 @@ def test_live_timestamp_only_refresh_is_coalesced_but_scan_change_is_immediate(t
     _write_snap(tmp_path, snap)
     refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
     assert len(calls) == 2
+
+
+def test_kr_live_axes_participate_in_fingerprint() -> None:
+    snap = _snapshot()
+    snap["kr_index_live"] = {
+        "index": {"fetched_at_utc": "2026-08-21T04:19:00+09:00", "rows": []},
+        "kosdaq": {"fetched_at_utc": "2026-08-21T04:19:00+09:00", "rows": []},
+        "sectors": {"fetched_at_utc": "2026-08-21T04:19:00+09:00", "rows": []},
+    }
+    before = _fingerprint(snap, "2026-08-21")
+    snap["kr_index_live"]["index"]["fetched_at_utc"] = "2026-08-21T04:20:00+09:00"
+    assert _fingerprint(snap, "2026-08-21") != before
+
+
+def test_broad_kr_market_news_is_an_ai_fact_and_invalidates_both_caches() -> None:
+    snap = _snapshot()
+    before = _fingerprint(snap, "2026-08-23")
+    structural_before = _structural_fingerprint(snap, "2026-08-23", "knowledge")
+    snap["kr_market_news"] = {
+        "generated_at_utc": "2026-08-23T00:20:00+00:00",
+        "rows": [{
+            "topic": "FX",
+            "title": "원달러 환율 급등으로 외국인 수급 경계",
+            "published_at": "2026-08-23T09:15:00+09:00",
+        }],
+    }
+
+    facts = _facts_from_snapshot(snap)
+
+    assert facts is not None
+    assert any(
+        row["title"] == "원달러 환율 급등으로 외국인 수급 경계"
+        and row["basis"] == "KR_MARKET_FEED"
+        for row in facts["국장_뉴스"]
+    )
+    assert _fingerprint(snap, "2026-08-23") != before
+    assert _structural_fingerprint(snap, "2026-08-23", "knowledge") != structural_before
+
+
+def test_price_flow_date_mismatch_invalidates_advisor_cache_and_is_explicit_fact() -> None:
+    snap = _snapshot()
+    snap["market_flow_analysis"] = {
+        "status": "OBSERVED", "data_date": "2026-08-20",
+        "rows": [{"sector": "전기·전자", "signal": "PRICE_FLOW_CONFIRMATION"}],
+    }
+    before = _fingerprint(snap, "2026-08-21")
+    structural_before = _structural_fingerprint(snap, "2026-08-21", "knowledge")
+    snap["market_flow_analysis"] = {
+        "status": "SOURCE_DATE_MISMATCH", "data_date": "2026-08-20",
+        "price_date": "2026-08-21", "flow_date": "2026-08-20", "rows": [],
+        "blank_reason": "가격과 수급 기준일 불일치",
+    }
+
+    assert _fingerprint(snap, "2026-08-21") != before
+    assert _structural_fingerprint(snap, "2026-08-21", "knowledge") != structural_before
+    facts = _facts_from_snapshot(snap)
+    assert facts is not None
+    assert facts["섹터_가격수급_결합"] == []
+    assert facts["섹터_가격수급_상태"] == {
+        "status": "SOURCE_DATE_MISMATCH",
+        "price_date": "2026-08-21",
+        "flow_date": "2026-08-20",
+        "blank_reason": "가격과 수급 기준일 불일치",
+    }
+
+
+def test_strong_kr_close_cannot_be_described_as_broad_weakness(tmp_path) -> None:
+    snap = _snapshot()
+    snap["briefing_session"] = {"session_date": "2026-08-20"}
+    snap["kr_index_live"] = {
+        "index": {"fetched_at_utc": "2026-08-21T04:19:00+09:00", "rows": [
+            {"name": "종합", "change_pct": 5.89},
+        ]},
+        "kosdaq": {"rows": [{"name": "코스닥 종합", "change_pct": 1.99}]},
+        "sectors": {"rows": [
+            {"code": "0013", "name": "전기·전자", "change_pct": 9.19},
+            {"code": "0027", "name": "제조", "change_pct": 7.10},
+        ]},
+    }
+    snap["market_flow_analysis"] = {"data_date": "2026-08-20", "rows": [{
+        "sector": "전기·전자", "return_pct": 9.18, "total_net": 1_362_991,
+        "signal": "PRICE_FLOW_CONFIRMATION",
+    }]}
+    obs = _write_snap(tmp_path, snap)
+    brief = refresh_interpretation_brief(
+        tmp_path,
+        obs,
+        now=_NOW,
+        generate_fn=lambda _model, _facts: {"market_thesis": "국장은 전반 약세 국면입니다."},
+    )
+
+    assert brief is not None
+    assert "KOSPI +5.89%" in brief["market_thesis"]
+    assert "동반 강세" in brief["market_thesis"]
+    assert "전기·전자(+9.18%, 외국인+기관 +1.36조원 순유입)" in brief["market_thesis"]
+    assert "약세 국면" not in brief["market_thesis"]
+
+
+def test_context_summaries_cannot_claim_input_is_missing_when_rows_exist(tmp_path) -> None:
+    snap = _snapshot()
+    snap["market_flow_analysis"] = {"data_date": "2026-08-20", "rows": [{
+        "sector": "전기·전자", "return_pct": 9.18, "total_net": 1_362_991,
+        "signal": "PRICE_FLOW_CONFIRMATION",
+    }]}
+    snap["tokenized_markets"] = {"as_of": "2026-08-20T22:00:00+00:00", "rows": [{
+        "display_name": "COINX", "symbol": "COINXUSDT", "change_24h_pct": 4.21,
+        "product_kind": "BACKED_EQUITY_TOKEN_SPOT", "shareholder_rights": False,
+    }]}
+    obs = _write_snap(tmp_path, snap)
+
+    brief = refresh_interpretation_brief(
+        tmp_path, obs, now=_NOW, generate_fn=lambda _model, _facts: {
+            "market_thesis": "국장 사실을 확인했다.",
+            "flow_summary": "입력에 없음",
+            "external_products_summary": "상품이 움직였다.",
+        },
+    )
+
+    assert brief is not None
+    assert "전기·전자" in brief["flow_summary"] and "+9.18%" in brief["flow_summary"]
+    assert "COINX +4.21%" in brief["external_products_summary"]
 
 
 def test_illegal_output_dropped_keeps_old(tmp_path):
