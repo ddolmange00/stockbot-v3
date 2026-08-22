@@ -1508,10 +1508,22 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   "60 개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다"(`refresh_desk_market_data.py`
   `refresh_open_gap_forecast` — honest blank 설계는 정상). 갭 표본 생산자도 부재(`open_gap` 참조 5 곳
   전부 소비자·provider 자신, `data/learning/` = equity_curve·toss_pnl_samples·watchlist_thesis 뿐).
-  ③**해소 경로 = 대기 아닌 백필**: `data/state/market_ohlcv_history` 내용 있는 파일 **417**
-  (`KR_20241203.json` ~ `KR_20260821.json`, 각 261KB)로 요구치 60 의 7 배가 이미 디스크에 있다.
-  시가 갭은 전일 종가→당일 시가라 과거 데이터로 소급 산출 가능하므로 3 개월 축적 대기가 아니라
-  즉시 백필 대상이다. ①②는 같은 뿌리(채점 표본 부재)의 두 인스턴스이며 ③이 공통 해소 경로다.
+  ③**해소 경로(2026-08-23 정정 — 최초 기재는 팩트체크 없이 쓴 오류였다)**: 타깃은 있고 **피처가
+  없다**. 타깃(코스피 시가갭)은 `data/state/kospi_index_history.json` 값 있는 **276 세션**
+  (20250707~20260821, `[o,h,l,c]`)으로 산출 가능해 요구치 60 을 넘긴다. 그러나 `open_gap_forecast`
+  는 단순 갭 산술이 아니라 **릿지 회귀**(`OpenGapModel` = weights·intercept·residual_q20/q80·
+  n_train·walk_forward_mae·direction_hit_rate)이고 피처는 야간 `KORU`(레버리지 KR ETF)·`NQ`·`SPX`·
+  `USD_KRW`·`SMSN`·`HYNX` 다. 이 **피처 이력이 `data/` 에 0 건**이다 — `night_market.py` 가 실시간
+  공급만 하고 세션 스냅샷을 저장하지 않는다. 막힌 곳은 **학습 1 지점뿐**이고 추론은 `night_market`
+  실시간 입력으로 동작한다. 선택지 = ⓐ야간 피처 스냅샷 생산자 신설(구조적으로 옳고 재학습·
+  스코어카드 공용, 단 60 세션 ≈ 3 개월 축적) ⓑ공개 시장 이력으로 피처 백필(즉시 학습 가능, 단 새
+  외부 데이터원 의존 = owner 승인 필요) ⓒ피처 재설계(보유 KR OHLCV 만 사용, 원 설계 의도 변경).
+  **최초 기재 오류 각인**: `market_ohlcv_history` 417 세션(KR_20241203~KR_20260821, 개별종목
+  2,627×`[o,h,l,c,v]`)이 "요구치의 7 배"라 즉시 백필 가능하다고 적었으나, 그것은 **국내 개별종목**
+  이라 본 모델의 피처가 아니다. 존재 확인만 하고 적합성을 확인하지 않은 추정이었다(§3-A 위반).
+  ①의 소급 채점도 같은 제약을 받는다 — 12 provider 의 **과거 입력이 미저장**(뉴스·공시·인물 발언
+  재현 불가)이라 백필 가능 범위는 저장된 가격 이력에서 재현되는 **가격 파생 신호로 한정**되며,
+  나머지는 ⓐ와 함께 전진 기록해야 한다. ①②는 같은 뿌리(채점 표본 부재)의 두 인스턴스다.
 
 
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
