@@ -1524,7 +1524,90 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ①의 소급 채점도 같은 제약을 받는다 — 12 provider 의 **과거 입력이 미저장**(뉴스·공시·인물 발언
   재현 불가)이라 백필 가능 범위는 저장된 가격 이력에서 재현되는 **가격 파생 신호로 한정**되며,
   나머지는 ⓐ와 함께 전진 기록해야 한다. ①②는 같은 뿌리(채점 표본 부재)의 두 인스턴스다.
+  **배선 완주(2026-08-23 오후 — owner 지시 "배선 완주까지", coder 13팀 + lead 통합)**: 검수에서
+  적발된 "판단·채점 계층 전체 TEST_ONLY(프로덕션 호출부 0)" 끊김을 닫았다. ⓐ정책 런타임 로드
+  1지점(`external_context_features.load_policy` — config 판독 코드 0 → 1) ⓑ심볼별 결정 피처 번들
+  생산(`build_external_context_bundles` — surface export 매회, 워치리스트∪후보∪포지션, 실물 스모크
+  178심볼/0.18s) + durable `data/state/external_context_bundles.json` ⓒsurface 섹션 2종
+  (`external_context_features`·`signal_scorecard`) + 데스크 브리핑 카드(SHADOW 관측 전용 각인)
+  ⓓ스코어카드 실발행(KR 거래일 게이트·직전 개장일 실측 10건) + 워커 정산 슬롯
+  `desk-signal-scorecard-settle`(kr_calendar 축·`market_ohlcv_history` 종가·store v2 종목축)
+  ⓔLLM 판단 워커 슬롯 `desk-external-judgment`(증거 지문 멱등·evidence enum 2중 결속·`+llm`
+  분리 레인 — LLM 증분가치 별도 집계) ⓕ진입 counterfactual 스탬프: order_loop + **shadow 4개
+  진입 경로 공통 조상**(`ShadowBook._provenance`)에 12키 additive(행동 변화 0 뮤테이션 잠금·
+  fail-soft·mtime 캐시 — 공용 모듈 `trade/infra/runtime/external_context_stamp.py`, 번들 역직렬화는
+  `decision_feature_bundle.bundle_from_dict` 판독 SSOT) ⓖ분석 컨텍스트 죽은 키
+  `external_context_by_symbol` 생산자 배선 + trader 사실시트 additive 편입(PROMPT_REVISION v5).
+  배선 전 선행 수리: PIT lookahead(as_of 폴백 제거)·증거 0건 abstain·정책 결속 재클램프·스코어카드
+  종목축/캘린더 정산·config authority 회귀 락(SHADOW→승격 편집 시 테스트 적색).
+  **남은 잔여(정직)**: ①스코어카드 표본은 지평 5세션 뒤부터(현재 n=0 — 발행만 개시) + 어댑터
+  상수 6종은 미측정 prior ②open_gap_forecast 모델·야간 피처 스냅샷 생산자는 계속 부재(위 ⓐⓑⓒ
+  선택지 유효) ③shadow deny 원장에는 스탬프 미탑재(order deny 만 — 파리티 갭) ④macro actual/
+  reactions 생산자 부재(TZID 수리로 일정 0행은 해소 — 실가동 실측 대기) ⑤us_shadow_book 무배선
+  ⑥실가동 실측 전체(다음 데스크·observe 기동에서 번들/판단/스탬프/정산 실물 확인).
+  **safety-auditor 캠페인 감사(2026-08-23 — S0/S1 0건) 채택 잔여 3건**: ⑦**측정 해석 주의(S2-1)** —
+  외부 컨텍스트가 trader 사실시트(PROMPT_REVISION v5)를 경유해 shadow allow-list 선정에 이미
+  들어가므로(owner 지시 방향), counterfactual 스탬프는 "선정된 book 위의 관측"이지 깨끗한 무처치
+  대조가 아니다. LLM 증분가치 판정 시 comparison arm(baseline)의 오염 격리 여부를 먼저 확인할 것
+  (감사 uncertain — manifest comparison 블록 산출 추적 미완). ⑧**order 사다리 진입 스탬프 누락
+  (S3-1)** — `order_loop.py:4021-4051` 사다리 조기 반환이 스탬프 블록(:4383)을 우회(shadow 사다리는
+  탑재). live 점화 전 필수 수리 — 아니면 counterfactual 표본이 진입 유형 편향을 갖는다. ⑨**번들
+  문서 2-writer TOCTOU(S3-3)** — export(락 有)와 판단 슬롯(락 無)의 ms급 창에서 발행 신호의 저널
+  색인이 유실되면 그 신호는 영구 미정산(sqlite 원장은 보존 — 정합성 손실 0·측정 결손만). 지문
+  대조 완화는 있으나 락 통일이 근본 수리. 권위 상한 클램프(S2-2)·sqlite 예외 포착(S3-5)·주석
+  드리프트(S3-6)는 같은 날 lead 가 수리 완료.
 
+
+- [x] **DK-9 뉴스 수집 2축 보강(2026-08-23 — owner 지시 "브리핑엔 시장 뉴스, 관심종목 옆엔 종목 뉴스"):**
+  기존 `refresh_kr_market_news` 한 축이 시장 뉴스와 종목 뉴스를 겸하지 못하던 것을 두 축으로 나눴다.
+  **축 1(시장 커버리지)**: 토픽 5 종(코스피·코스닥·환율·금리·반도체)이 시장을 움직이는 축을 빠뜨려
+  증시 전반·연준·유가·관세·2차전지 5 종을 추가(10 종) · per-topic display 30→15 로 낮춰 행 예산
+  150 행 동일 유지(콜은 사이클당 10 회 · cadence 300 초 → ≤2,880 콜/일). 제목 매칭이 **질의어 정확
+  포함**만 허용해 "KOSPI 2,600 회복"·"원·달러 환율" 같은 유효 기사를 버리던 것을 **토픽별 표준 동의어
+  별칭 표**(KOSPI=코스피|KOSPI · FX=환율|원달러|원·달러|달러화|외환 …)로 교체 — 제목 매칭 요구 자체는
+  유지해 설명문-only 노이즈 방어는 불변. 스키마 `kr_market_news.v1` additive(rows 형상 불변 —
+  소비자 `desk.html`·`interpretation_brief` 무영향).
+  **축 2(관심종목별 뉴스 폐회로 신설)**: producer `refresh_watchlist_news`(coordinator isolate 축 ·
+  cadence 900 초) → `data/state/watchlist_news.json`(`watchlist_news.v1` · atomic ·
+  `trade/shared/paths.watchlist_news_path`) → surface 섹션 `watchlist_news`(`surface_export` 판독 +
+  `dashboard/surface_reader` `_SECTION_KEYS`·offline 미러) → 화면 3 면(관심종목 표 "관련 뉴스" 열 ·
+  브리핑 관심종목 카드 · 홈 미니카드). 콜 예산 = 사이클당 ≤10 심볼 라운드로빈(회전 기준 = 마지막
+  **시도** 시각 — 성공 기준이면 영구 실패 심볼이 슬롯을 독점해 나머지가 굶는다) · 심볼당 display 5.
+  부분 실패 격리 = 한 심볼 실패는 그 심볼의 직전 기사만 유지하고 사유를 남긴다(다른 심볼·파일 무손상).
+  US 심볼은 네이버 한국어 뉴스가 커버하지 않으므로 기사를 지어내지 않고 `NOT_SUPPORTED_US_V1` 표기.
+  **검증**: `pytest tests/unit/{test_refresh_desk_market_data,test_surface_export,test_surface_reader,
+  test_desk_atlas_layout,test_desk_briefing_sections,test_dashboard_routes,test_interpretation_brief}.py`
+  601 passed exit 0(신규 10 건 — 라운드로빈·예산·부분실패·기아 방지·US 미지원을 뮤테이션으로 잠금) ·
+  경계 `test_process_boundary`/`test_stock_desk_workflow` 85 passed · ruff 전체 클린 ·
+  desk.html 인라인 script 추출 `node --check` 통과 · producer→export→reader 실 end-to-end 스모크
+  (005930 OK 1 건 · AAPL NOT_SUPPORTED_US_V1) 확인.
+  **잔여**: ①실 NAVER 자격증명 가동 실측 미수행(별칭 표의 실제 채택률·토픽별 행 분포는 다음 데스크
+  기동에서 `kr_market_news` rows·`failed_topics` 로 확인) ②관심종목 뉴스는 화면 전용이며
+  `interpretation_brief` 입력에는 넣지 않았다(LLM 입력 확대는 별도 판단) ③US 관심종목 뉴스 소스는
+  미배선(Finnhub 뉴스는 SU-2 축 — 채택 시 별도 SH-ID).
+
+- [x] **DK-10 전수 검수 캠페인 — 정직성 결함 일괄 수리(2026-08-23, 검수 5팀 + 수리 13팀 + lead
+  재검증):** owner 지시("해둔거 싹 검수 — 뼈대·기본 살·데이터 수집층 완벽 마무리")로 DK-8 86파일 +
+  8/18 ops 2건을 적대 검수하고 확정 결함을 일괄 수리했다. 핵심 수리(각 실패 재현 → 수리 → 회귀 락):
+  ①`_section_health` LIVE 낙하 클래스(SOURCE_DATE_MISMATCH→PARTIAL + UNAVAILABLE* 접두 판정으로
+  열거 누락 원천 봉쇄) ②`econ_calendar` 빈 수확 덮어쓰기(불타기 보류 게이트 소실 — None/[] 계약
+  각인·상류 정직화) ③BLS ICS `DTSTART;TZID` 전량 드롭 = macro 0행의 근본원인(실 probe 확정·zoneinfo
+  승격·PARSED_NONE 상태 구분·faireconomy BLS id 참칭 제거) ④고래 `_previous_net` 실패 사이클 0-덮기
+  (delta 위조)·부분성공 PARTIAL·Bybit retCode 빈 목록 둔갑·radar 행 재승격 ⑤시크릿 마스킹 근본 수리
+  (`\b`가 `_`에 막혀 `client_secret`류 미포착 — lookaround 교체 + crtfc_key 등 7종 추가) ⑥health
+  거짓 신선도(실데이터/시도 시각 분리·lease fencing token·좀비 RUNNING 노출) ⑦DART 폴 실패가 그날
+  부트스트랩 창을 닫던 커서 전진 조건화 + 손상 행 격리 + 40-F/424B 오분류 ⑧인물 피드 제목 수정 1건이
+  배치 전체를 영구 차단하던 것(개정 테이블 격리)·DTD 거부·매크로 스토어 actual 소실 방지·PIT read
+  ⑨자료실 BROKEN→EMPTY 강등 3분기 통일 ⑩desk.html blankBlock error 소실 7곳·지분 PARTIAL 은닉·
+  갭 예보 오차/적중률 표시·포맷터 SSOT 우회·US 색 관례 위반 3곳·heading 회귀·dead code 3종 삭제
+  ⑪소스 헬스 관제 카드 신설(renderSystem — 신선도 카드 아래·문제 소스만 전개) + stalled 행 섹션
+  PARTIAL 승격 ⑫구성 제안 근거·보류 사유 화면 렌더. 검증 = 슬라이스별 영향 pytest 전건(누적 수천
+  노드) + 종결 전수 pytest·ruff 전체 클린·`node --check`·실물 스모크 다수. **잔여(수리 안 함 —
+  판정 근거 동반)**: ⓐPARTIAL 은 전역 신선도 배지·alerts 로 미전파(BROKEN/STALE 만 강등 — PARTIAL
+  전파는 노이즈 트레이드오프, owner 판정 시 `surface_reader._data_freshness`·`app.derive_alerts`)
+  ⓑ`test_broker_report_intake.py:396` 등 일부가 실 Ollama 가동 시 실 LLM 에 도달(분류 주입점 미스텁
+  — 환경 의존 flaky 후보) ⓒ13F `shares_change`·목표가 괴리율 색 관례 2건 uncertain ⓓ레이스보드
+  혼합축 색은 의도 유지. 상세 결함 목록·심각도는 git 이력(이 커밋)과 세션 기록이 보존한다.
 
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
