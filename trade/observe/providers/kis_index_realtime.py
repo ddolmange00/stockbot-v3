@@ -41,7 +41,8 @@ bstp_nmix_prdy_ctrt · acml_vol · acml_tr_pbmn · acml_vol_rlim · acml_tr_pbmn
     trade/infra/surface_export.py::_kr_index_live  (60s TTL · 모듈 싱글턴 provider · 3콜)
       → build_surface_snapshot 의 ``kr_index_live`` 섹션
         → dashboard/surface_reader.py (_SECTION_KEYS · offline 미러)
-        → dashboard/templates/desk.html ``liveIdxCell``(KPI 스트립)·``krSectorIndexBlock``(업종 표)
+        → dashboard/templates/desk.html ``atlasIndexRow``(통합 지수 보드 — 구 KPI 스트립
+          ``liveIdxCell`` 은 2026-08-23 삭제)·``krSectorIndexBlock``(업종 표)
           — 행의 ``suspect``/``suspect_reason``(§등락률 타당성 가드)을 읽어 **수치 대신 사유**를 낸다
         → trade/observe/market_context/interpretation_brief.py::_facts_from_snapshot
           의 ``실시간_국장지수`` = **봇 실소비**(표시 전용 아님. rows 를 그대로 싣기 때문에 판정

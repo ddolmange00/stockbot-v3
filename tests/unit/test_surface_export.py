@@ -102,6 +102,85 @@ def test_surface_projects_broad_kr_market_news_with_source_time(tmp_path):
     assert section["rows"][0]["published_at"].endswith("+09:00")
 
 
+def test_surface_projects_watchlist_news_and_separates_missing_from_broken(tmp_path):
+    """관심종목별 기사 투영 — '아직 안 돌았다'와 '모르는 생산자가 썼다'를 구분해 말한다."""
+    missing = surface_export._read_watchlist_news(tmp_path)
+    assert missing["status"] == "EMPTY" and missing["rows"] == []
+    assert missing["blank_reason"] and "error" not in missing
+
+    write_json(tmp_path / "watchlist_news.json", {"schema": "watchlist_news.v9", "rows": []})
+    broken = surface_export._read_watchlist_news(tmp_path)
+    assert broken["status"] == "BROKEN" and broken["error"]
+
+    write_json(tmp_path / "watchlist_news.json", {
+        "schema": "watchlist_news.v1",
+        "status": "PARTIAL",
+        "generated_at_utc": "2026-08-23T00:20:00+00:00",
+        "source": "Naver News Search API",
+        "failed_symbols": ["000660"],
+        "rows": [
+            {
+                "symbol": "005930", "name": "삼성전자", "market": "KR", "status": "OK",
+                "fetched_at_utc": "2026-08-23T00:20:00+00:00", "error": None,
+                "items": [{
+                    "title": "삼성전자 실적 발표",
+                    "url": "https://news.example.com/a",
+                    "published_at": "2026-08-23T09:15:00+09:00",
+                    "source": "Naver News Search",
+                }],
+            },
+            {
+                "symbol": "AAPL", "name": None, "market": "US",
+                "status": "NOT_SUPPORTED_US_V1", "fetched_at_utc": None,
+                "error": None, "items": [],
+            },
+        ],
+    })
+
+    section = surface_export._read_watchlist_news(tmp_path)
+
+    assert section["status"] == "PARTIAL" and section["failed_symbols"] == ["000660"]
+    assert section["generated_at_utc"] == "2026-08-23T00:20:00+00:00"
+    assert section["rows"][0]["items"][0]["url"] == "https://news.example.com/a"
+    assert section["rows"][0]["items"][0]["published_at"].endswith("+09:00")
+    # 미장 심볼은 기사를 지어내지 않고 미지원 사유를 그대로 들고 온다.
+    assert section["rows"][1]["status"] == "NOT_SUPPORTED_US_V1"
+    assert section["rows"][1]["items"] == []
+
+
+def test_surface_snapshot_and_dashboard_reader_carry_watchlist_news(tmp_path):
+    """생산자 섹션 키가 스냅샷·판독층·봇-off 미러 세 곳에 모두 살아 있다(§3-O 소비자 배선)."""
+    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+
+    assert "watchlist_news" in surface_export._SURFACE_SECTION_KEYS
+    assert "watchlist_news" in _SECTION_KEYS
+
+    write_json(_state_dir(tmp_path) / "watchlist_news.json", {
+        "schema": "watchlist_news.v1",
+        "status": "OK",
+        "generated_at_utc": "2026-08-23T00:20:00+00:00",
+        "source": "Naver News Search API",
+        "failed_symbols": [],
+        "rows": [{
+            "symbol": "005930", "name": "삼성전자", "market": "KR", "status": "OK",
+            "fetched_at_utc": "2026-08-23T00:20:00+00:00", "error": None,
+            "items": [{
+                "title": "삼성전자 실적 발표",
+                "url": "https://news.example.com/a",
+                "published_at": "2026-08-23T09:15:00+09:00",
+                "source": "Naver News Search",
+            }],
+        }],
+    })
+    surface_export.export_surface_snapshot(_settings(tmp_path), now=_NOW)
+
+    read = SurfaceReader(surface_snapshot_path(tmp_path / "observe")).state()
+    assert read["watchlist_news"]["rows"][0]["items"][0]["title"] == "삼성전자 실적 발표"
+
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    assert offline["watchlist_news"]["rows"] == [] and offline["watchlist_news"]["blank_reason"]
+
+
 def test_surface_snapshot_has_stable_identity_and_uniform_section_envelopes(
     tmp_path, monkeypatch,
 ):
@@ -328,6 +407,9 @@ def _settings(tmp_path, *, mode: str = "shadow", **extra) -> Settings:
         "DATA_STATE_DIR": str(tmp_path / "state"),
         "DATA_LEDGER_DIR": str(tmp_path / "logs"),  # shadow_book(counterfactual) 소스 격리
         "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        # DK-8 신호 스코어카드가 learning 계층에 쓰므로 4번째 루트도 tmp 로 격리한다
+        # (실 data/learning 오염 = SC-0 동형 결함).
+        "DATA_LEARNING_DIR": str(tmp_path / "learning"),
         "SCAN_MARKET": "KR",
     }
     values.update(extra)
@@ -1047,6 +1129,33 @@ def test_sector_flow_contract_rejects_wrong_schema_and_marks_partial_coverage(tm
     partial = surface_export._read_sector_flow(tmp_path, now)
     assert partial["status"] == "PARTIAL"
     assert surface_export._section_health(partial)[0] == "PARTIAL"
+
+
+def test_source_date_mismatch_is_not_read_as_live_observation():
+    """가격일 ≠ 수급일로 결합을 거부한 축이 "정상 관측 중"으로 읽히면 안 된다."""
+    from trade.observe.providers.market_flow_analysis import build_market_flow_analysis
+
+    section = build_market_flow_analysis(
+        {"ref_date": "2026-08-21", "sectors": [{"sector": "전기전자", "return_pct": 1.0}]},
+        {"data_date": "2026-08-20", "sectors": [{"sector": "전기전자", "total_net": 100.0}]},
+    )
+    assert section["status"] == "SOURCE_DATE_MISMATCH"
+    assert surface_export._section_health(section) == (
+        "PARTIAL", "SECTION_SOURCE_DATE_MISMATCH",
+    )
+
+
+def test_every_unavailable_reason_suffix_reads_as_unsupported():
+    """UNAVAILABLE 사유는 계속 늘어난다 — 열거를 놓친 새 사유가 LIVE 로 떨어지면 안 된다."""
+    for status in (
+        "UNAVAILABLE",
+        "UNAVAILABLE_NO_APPROVED_MODEL",
+        "UNAVAILABLE_INSUFFICIENT_INPUTS",
+        "UNAVAILABLE_NO_CREDENTIALS",
+    ):
+        assert surface_export._section_health({"status": status}) == (
+            "UNSUPPORTED", "SECTION_UNSUPPORTED",
+        ), status
 
 
 def test_build_scenarios_section_template_id_from_candidate_view():
@@ -3601,7 +3710,7 @@ def test_kr_index_live_projects_values_with_observation_time(tmp_path):
 def test_kr_index_live_projects_suspect_verdict_with_raw_values(tmp_path):
     """KP-4.4c: 등락률 타당성 판정이 행 단위로 표면까지 간다(원값 보존 · 행 삭제 없음).
 
-    화면(desk KPI 스트립·업종 표)은 이 두 필드로 "수치 대신 사유"를 낸다 — 투영에서 빠지면
+    화면(desk 통합 지수 보드·업종 표)은 이 두 필드로 "수치 대신 사유"를 낸다 — 투영에서 빠지면
     가드가 있어도 화면은 계속 의심값을 사실처럼 띄운다(생산자만 있고 소비자 0 = 없는 것과 같다).
     """
     from trade.observe.providers.kis_index_realtime import IndexQuote
@@ -5136,3 +5245,232 @@ def test_briefing_session_uses_latest_completed_anchor_and_preserves_stale_sourc
     assert {row["section"] for row in section["stale_sources"]} == {
         "candidate_scan", "intake_funnel", "market_context", "market_flows", "sector_flow",
     }
+
+
+# ── DK-8 외부 컨텍스트 결정 피처 배선 ─────────────────────────────────────────────────
+def test_build_surface_snapshot_includes_external_context_features(tmp_path):
+    """빈 저장소에서도 축이 살아 있고 정책 신원(버전·권한)을 정직하게 말한다."""
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    section = snap["external_context_features"]
+    assert section["schema"] == "external_context_features.v1"
+    assert section["status"] == "EMPTY" and section["rows"] == []
+    assert section["blank_reason"] and section["error"] is None
+    # 정책은 config 의 커밋된 계약에서 온다(런타임 유일 로드 지점).
+    assert section["policy_version"] == "external-context-policy.v1"
+    assert section["authority"] == "SHADOW_DECISION"
+    assert "external_context_features" in surface_export._SURFACE_SECTION_KEYS
+    assert snap["section_health"]["external_context_features"] == "EMPTY"
+
+    scorecard = snap["signal_scorecard"]
+    assert scorecard["status"] == "UNAVAILABLE" and scorecard["summary"] is None
+    assert scorecard["horizon_sessions"] == 5
+    assert snap["section_health"]["signal_scorecard"] == "UNSUPPORTED"
+
+
+def test_surface_snapshot_projects_external_context_rows_for_watched_symbols(tmp_path):
+    """워치리스트 종목에 저장 분석이 있으면 그룹 점수·커버리지가 표면에 실린다."""
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+
+    sdir = _state_dir(tmp_path)
+    WatchlistCurationStore(watchlist_path(sdir)).save(
+        add_registration({}, "005930", "manual", "owner note", on_date="2026-06-15")
+    )
+    CompanyAnalysisStore(tmp_path / "observe").save(_analysis_with_investor_flow())
+
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    rows = snap["external_context_features"]["rows"]
+    assert [row["symbol"] for row in rows] == ["005930"]
+    row = rows[0]
+    assert row["groups"]["flow"]["status"] == "OBSERVED"
+    assert row["groups"]["flow"]["score"] == 0.6          # 3 연속 동반 순매수 / cap 5
+    assert row["groups"]["macro"]["status"] == "UNAVAILABLE"
+    assert row["quality_status"] == "INSUFFICIENT_COVERAGE"
+    assert row["aggregate_score"] is not None
+    # durable 번들이 남아 후속 소비자(분석 맥락·판단 배선)가 같은 사실을 읽는다.
+    from trade.shared.paths import external_context_bundles_path
+    from trade.shared.utils.atomic_json import read_json_or_none
+
+    doc = read_json_or_none(external_context_bundles_path(sdir))
+    assert doc["schema"] == "external_context_bundles.v1"
+    assert doc["symbols"]["005930"]["evidence_ids"]
+
+
+def _analysis_with_investor_flow():
+    """저장 정본 + 일별 수급 시계열(외인·기관 3 연속 동반 순매수)."""
+    from trade.shared.contracts.company_analysis import (
+        InvestorFlowRow,
+        InvestorFlowSeries,
+    )
+    from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+
+    from tests.unit.test_company_analysis import _analysis
+
+    base = _analysis()
+    # 계약 규율: 수급 시계열도 **usable evidence 로 pin** 돼야 저장된다(provenance 없는 값 금지).
+    evidence = dataclasses.replace(
+        base.evidence,
+        sections=(
+            *base.evidence.sections,
+            SourceEvidence(
+                section="investor_flow",
+                source="kis_investor_flow",
+                revision="rev-1",
+                as_of="2026-06-15T02:00:00+00:00",
+                health=EvidenceHealth.LIVE,
+            ),
+        ),
+    )
+    return dataclasses.replace(
+        base,
+        evidence=evidence,
+        investor_flow=InvestorFlowSeries(
+            as_of="2026-06-15T02:00:00+00:00",
+            source_revision="rev-1",
+            source="FHPTJ04160001",
+            decomposed=True,
+            rows=(
+                InvestorFlowRow(
+                    date="2026-06-11", foreign_net_value=-10.0, institution_net_value=5.0
+                ),
+                InvestorFlowRow(
+                    date="2026-06-12", foreign_net_value=10.0, institution_net_value=5.0
+                ),
+                InvestorFlowRow(
+                    date="2026-06-13", foreign_net_value=20.0, institution_net_value=6.0
+                ),
+                InvestorFlowRow(
+                    date="2026-06-14", foreign_net_value=30.0, institution_net_value=7.0
+                ),
+            ),
+        ),
+    )
+
+
+def test_dashboard_reader_passes_external_context_features_through(tmp_path):
+    """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
+    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+
+    assert "external_context_features" in _SECTION_KEYS and "signal_scorecard" in _SECTION_KEYS
+    surface_export.export_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False
+    )
+
+    read = SurfaceReader(surface_snapshot_path(tmp_path / "observe")).state()
+    assert read["data_status"] == "live"
+    assert read["external_context_features"]["authority"] == "SHADOW_DECISION"
+
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    assert set(offline["external_context_features"]) >= {
+        "schema", "status", "rows", "policy_version", "authority",
+    }
+    assert offline["external_context_features"]["blank_reason"]
+    assert offline["section_health"]["signal_scorecard"] == "OFFLINE"
+
+
+def test_watchlist_disclosure_projection_keeps_row_level_retention_facts(tmp_path):
+    """행 단위 보존 격리 결과(UNDATED·사유)가 표면 화이트리스트에서 걸러지지 않는다."""
+    from trade.shared.paths import watchlist_disclosures_path
+
+    observe = tmp_path / "observe"
+    write_json(watchlist_disclosures_path(observe), {
+        "schema_version": "watchlist_disclosures.v1",
+        "status": "LIVE",
+        "fetched_at_utc": "2026-06-15T02:00:00+00:00",
+        "rows": [{
+            "event_id": "DART:1", "source": "OpenDART", "symbol": "005930",
+            "receipt_no": "20260615000001", "title": "기타경영사항",
+            "document_status": "FETCH_FAILED",
+            "retention_status": "UNDATED",
+            "data_issue": "보존 기준 시각 판독 불가",
+        }],
+    })
+
+    section = surface_export._read_watchlist_disclosures(observe)
+
+    row = section["rows"][0]
+    assert row["retention_status"] == "UNDATED"
+    assert row["data_issue"] == "보존 기준 시각 판독 불가"
+
+
+def test_macro_release_projection_carries_the_collection_time(tmp_path):
+    """해석 산출에는 없는 **수집 시각**을 함께 싣는다 — 결정 피처의 PIT 게이트가 그것만 쓴다."""
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    state = tmp_path / "state"
+    row = {
+        "schema": "macro_release.v1",
+        "event_id": "US:BLS:CPI:2026-06",
+        "kind": "CPI",
+        "actual": 2.7,
+        "survey_consensus": 2.9,
+        "received_at_utc": "2026-06-15T02:30:00+00:00",
+    }
+    MacroReleaseStore(state / "macro_releases.sqlite3").capture([row], [{
+        "event_id": row["event_id"],
+        "captured_at_utc": row["received_at_utc"],
+        "source_type": "FACT",
+        "raw_sha256": "b" * 64,
+    }])
+
+    section = surface_export._read_macro_release_analysis(state)
+
+    assert section["status"] == "OBSERVED"
+    assert section["rows"][0]["received_at_utc"] == "2026-06-15T02:30:00+00:00"
+    assert section["rows"][0]["what_changed"] == "BELOW_CONSENSUS"
+
+
+def _source_health_doc(*rows) -> dict:
+    return {
+        "schema": "desk_source_health.v1",
+        "updated_at_utc": "2026-08-23T03:40:17+00:00",
+        "sources": {row["source"]: row for row in rows},
+    }
+
+
+def test_source_health_section_stays_observed_when_every_row_is_healthy(tmp_path):
+    """설계된 정직 blank(자격증명 미배선·승인 모델 부재)는 실패가 아니라 결손으로 센다."""
+    state = tmp_path / "state"
+    state.mkdir()
+    write_json(state / "desk_source_health.json", _source_health_doc(
+        {"source": "kr_market_news", "status": "OK", "row_count": 37, "error": None,
+         "error_code": None, "stalled": False},
+        {"source": "open_gap_forecast", "status": "UNAVAILABLE_NO_APPROVED_MODEL",
+         "row_count": 0, "error": None, "error_code": None, "stalled": False},
+    ))
+
+    section = surface_export._read_source_health(state)
+
+    assert section["status"] == "OBSERVED"
+    assert (section["ok_count"], section["blank_count"], section["problem_count"]) == (1, 1, 0)
+    assert section["partial_reason"] is None
+    bearing = {row["source"]: row["data_bearing"] for row in section["rows"]}
+    assert bearing == {"kr_market_news": True, "open_gap_forecast": False}
+
+
+def test_stalled_or_failed_source_degrades_the_section_to_partial(tmp_path):
+    """정지·오류 행이 있는데 섹션이 OBSERVED 로 나가면 section_health 가 LIVE 로 떨어져
+    화면 전역 신선도 배지가 "전 구획 정상 관측"이라고 거짓말한다(§3-O② 조용한 폴백)."""
+    state = tmp_path / "state"
+    state.mkdir()
+    write_json(state / "desk_source_health.json", _source_health_doc(
+        {"source": "kr_market_news", "status": "OK", "row_count": 37, "error": None,
+         "error_code": None, "stalled": False},
+        {"source": "linked_ideas", "status": "RUNNING", "row_count": None,
+         "error": "lease 만료", "error_code": "SOURCE_LEASE_EXPIRED", "stalled": True},
+        {"source": "stock_ownership", "status": "ERROR", "row_count": None,
+         "error": "provider 500", "error_code": "SOURCE_REFRESH_ERROR", "stalled": False},
+    ))
+
+    section = surface_export._read_source_health(state)
+
+    assert section["status"] == "PARTIAL"
+    assert surface_export._section_health(section) == ("PARTIAL", None)
+    assert section["problem_sources"] == ["linked_ideas", "stock_ownership"]
+    assert "linked_ideas" in section["partial_reason"]
+    assert section["error"] is None  # 섹션 판독 자체는 성공했다(BROKEN 으로 부풀리지 않는다)

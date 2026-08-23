@@ -1531,19 +1531,90 @@ class TestPortfolioCompositionAdvice:
     def _body(self, dirs, snapshot_path, curve_path):
         return self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
 
-    def _with_holdings(self, snapshot_path, *rows, analyses=()):
+    def _with_holdings(self, snapshot_path, *rows, analyses=(), deep=(), external=None):
+        """표면 스냅샷 1건 — 보유행 + (선택) 분석 identity·2층 정본·외부 컨텍스트 섹션.
+
+        ``deep`` = ``(종목, 밸류 percentile, 퀄리티 percentile)`` 로 ``company_analysis.items[]
+        .context.screen.deep`` 를 만든다(SC-4 가 표면 export 시점에 붙이는 2층 정본 자리 그대로).
+        ``external`` 은 별도 트랙 생산자의 섹션을 그대로 얹는다 — ``None`` = 그 트랙이 안 돈 상태.
+        """
+        from trade.shared.contracts.core_screen import (
+            FAMILY_MOMENTUM,
+            FAMILY_QUALITY,
+            FAMILY_VALUE,
+        )
+
         doc = _surface_doc()
         doc["positions"] = {
             "rows": list(rows), "book_source": "shadow_book",
             "blank_reason": None, "error": None,
         }
-        if analyses:
-            doc["company_analysis"] = {"status": "VALID", "items": [
-                {"symbol": symbol, "quick": {"identity": {"sector": sector}}}
-                for symbol, sector in analyses
-            ]}
+        items: dict[str, dict] = {}
+        for symbol, sector in analyses:
+            items[symbol] = {"symbol": symbol, "quick": {"identity": {"sector": sector}}}
+        for symbol, value_pctl, quality_pctl in deep:
+            item = items.setdefault(symbol, {"symbol": symbol, "quick": {"identity": {}}})
+            item["context"] = {"screen": {"deep": {
+                "rank": 1,
+                "composite_score": 91.5,
+                "trading_date": "2026-08-13",
+                "family_scores": {
+                    FAMILY_VALUE: value_pctl,
+                    FAMILY_QUALITY: quality_pctl,
+                    FAMILY_MOMENTUM: None,
+                },
+            }}}
+        if items:
+            doc["company_analysis"] = {"status": "VALID", "items": list(items.values())}
+        if external is not None:
+            doc["external_context_features"] = external
         write_json(snapshot_path, doc)
         return doc
+
+    def _write_screen(self, curve_path, *, rows, trading_date="2026-08-14", thin=()):
+        """실 producer(``build_core_screen``)로 만든 스크린 스냅샷 — 손으로 짠 dict 가 아니다.
+
+        ``rows`` = ``(종목, 섹터)`` 이고 앞에 올수록 축 값이 높다. percentile 기준을 **전시장**으로
+        고정(``min_sector_group`` 을 표본보다 크게)해 등수가 입력 순서와 일치하게 만든다 — 섹터 캡
+        검증에 필요한 것은 "누가 몇 위인가"의 결정성이지 산업내 분포가 아니다. ``thin`` 종목은
+        거래대금을 임계 아래로 넣어 producer 가 스스로 ``thin_liquidity`` 태그를 붙이게 한다.
+        """
+        from trade.shared.contracts.core_screen import save_core_screen_snapshot
+        from trade.strategy.ranking.core_screen import (
+            CoreScreenParams,
+            ScreenInput,
+            build_core_screen,
+        )
+
+        inputs = [
+            ScreenInput(
+                symbol=symbol, name=f"종목{symbol}", board="KOSPI", sector=sector,
+                sector_code=sector, market_cap_100m=10_000 - i,
+                earnings_yield=0.10 - 0.005 * i, sales_yield=1.0 - 0.05 * i,
+                book_to_price=1.0 - 0.05 * i, roe_pct=20.0 - i,
+                operating_yield=0.10 - 0.005 * i, momentum_12_7=0.20 - 0.005 * i,
+                median_turnover_krw=5e7 if symbol in thin else 5e8,
+                close=10_000.0, close_date=trading_date.replace("-", ""),
+                fiscal_period_end=trading_date.replace("-", ""), months_accumulated=12,
+            )
+            for i, (symbol, sector) in enumerate(rows)
+        ]
+        snapshot = build_core_screen(
+            inputs, market="KR", trading_date=trading_date,
+            generated_at_utc=f"{trading_date}T08:00:00+00:00",
+            price_asof=trading_date.replace("-", ""),
+            momentum_window=("20250721", "20251223"),
+            value_asof=trading_date.replace("-", ""),
+            sector_asof=trading_date.replace("-", ""),
+            params=CoreScreenParams(top_n=5, min_sector_group=99, min_market_obs=2),
+        )
+        save_core_screen_snapshot(
+            snapshot, observe_dir=Path(curve_path).parents[2] / "observe"
+        )
+        return snapshot
+
+    def _screen_block(self, dirs, snapshot_path, curve_path):
+        return self._body(dirs, snapshot_path, curve_path)["composition_advice"]["screen"]
 
     # ------------------------------------------------------------------ 결손 정직
     def test_no_holdings_and_no_targets_says_why_instead_of_an_empty_card(
@@ -1679,7 +1750,394 @@ class TestPortfolioCompositionAdvice:
         assert screen["rows"] == [] and screen["status"] == "UNAVAILABLE"
         assert screen["blank_reason"] and "스크린" in screen["blank_reason"]
 
+    # ------------------------------------------------------------- 선별 근거(evidence)
+    def test_a_candidate_row_carries_the_axes_and_values_that_ranked_it(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """"왜 이 후보인가" = 축 id·값·출처·as-of. 등수만 있는 칩은 근거가 아니다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+        self._write_screen(curve_path, rows=(("000660", "반도체"), ("051910", "화학")))
+
+        screen = self._screen_block(dirs, snapshot_path, curve_path)
+        row = screen["rows"][0]
+        axes = {axis["axis"]: axis for axis in row["evidence"]["axes"]}
+
+        assert row["symbol"] == "000660" and row["rank"] == 1 and row["name"] == "종목000660"
+        assert row["evidence"]["status"] == "PRESENT"
+        # 1층 percentile 3축이 값·출처·as-of 와 함께 실린다(단위 라벨로 수익률 오독 차단).
+        for axis in ("value_percentile", "quality_percentile", "momentum_percentile"):
+            assert axes[axis]["source"] == "CORE_SCREEN_L1"
+            assert axes[axis]["as_of"] == "2026-08-14"
+            assert axes[axis]["unit"] == "PERCENTILE"
+            assert axes[axis]["value"] is not None
+        assert row["evidence"]["value_pctl"] == axes["value_percentile"]["value"]
+        # 섹터 축: 보유도 분석도 안 한 후보라 계약 색인에 없고 스크린 업종으로 폴백한다(출처 각인).
+        assert axes["sector"]["value"] == "반도체"
+        assert row["sector_source"] == "CORE_SCREEN_SECTOR"
+        # percentile 기준(전시장/산업내)과 표본 수도 함께 — 같은 숫자의 다른 의미를 구분한다.
+        assert row["evidence"]["percentile_basis"] == "MARKET"
+
+    def test_a_suspicious_row_carries_its_caution_tags_instead_of_a_clean_score(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """값이 있어도 의심할 이유(스크린 flags)는 근거와 함께 실린다(조용한 정상 위장 금지)."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+        self._write_screen(
+            curve_path, rows=(("000660", "반도체"), ("051910", "화학")), thin=("000660",),
+        )
+
+        row = self._screen_block(dirs, snapshot_path, curve_path)["rows"][0]
+
+        assert row["symbol"] == "000660"
+        assert [c["flag"] for c in row["evidence"]["cautions"]] == ["thin_liquidity"]
+        assert row["evidence"]["cautions"][0]["label"] == "거래대금 얇음"
+
+    def test_the_slate_caps_one_sector_and_defers_the_rest_with_a_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """섹터 캡은 **버리기가 아니라 미루기**다 — 캡에 걸린 후보는 사유와 함께 남는다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+        self._write_screen(curve_path, rows=(
+            ("000660", "반도체"), ("000990", "반도체"), ("001440", "반도체"),
+            ("051910", "화학"), ("006400", "화학"), ("035420", "서비스"),
+        ))
+
+        screen = self._screen_block(dirs, snapshot_path, curve_path)
+        sectors = [row["sector"] for row in screen["rows"]]
+
+        assert screen["sector_cap"] == 2 and screen["max_names"] == 5
+        assert sectors.count("반도체") == 2
+        assert [row["symbol"] for row in screen["rows"]] == [
+            "000660", "000990", "051910", "006400", "035420",
+        ]
+        deferred = {row["symbol"]: row for row in screen["deferred"]}
+        assert deferred["001440"]["deferred_reason"] == "SECTOR_CAP"
+        assert "버린 것이 아닙니다" in deferred["001440"]["deferred_note"]
+        # 보류된 후보도 근거 축을 그대로 들고 있다(사라진 것이 아님을 값으로 증명).
+        assert deferred["001440"]["evidence"]["value_pctl"] is not None
+        assert screen["pool_count"] == 6      # 풀은 상한과 무관하게 전수를 센다
+        assert any("동일 섹터 최대 2종목" in note for note in screen["notes"])
+
+    def test_the_slate_stops_at_the_max_names_and_names_the_next_in_line(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+        self._write_screen(curve_path, rows=(
+            ("000660", "반도체"), ("000990", "반도체"), ("001440", "반도체"),
+            ("051910", "화학"), ("006400", "화학"), ("035420", "서비스"), ("035720", "통신"),
+        ))
+
+        screen = self._screen_block(dirs, snapshot_path, curve_path)
+        deferred = {row["symbol"]: row["deferred_reason"] for row in screen["deferred"]}
+
+        assert len(screen["rows"]) == 5 and screen["pool_count"] == 7
+        assert deferred["001440"] == "SECTOR_CAP" and deferred["035720"] == "MAX_NAMES"
+        assert screen["deferred_count"] == 2
+
+    def test_held_and_targeted_symbols_never_enter_the_slate(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """이미 가진 자리를 다시 제안하지 않는다(기존 필터 계약 회귀)."""
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(self._partition(dirs) / "portfolio_targets.json", _targets_doc(("051910", 0.04)))
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+        self._write_screen(curve_path, rows=(
+            ("005930", "전기전자"), ("051910", "화학"), ("000660", "반도체"),
+        ))
+
+        screen = self._screen_block(dirs, snapshot_path, curve_path)
+
+        assert [row["symbol"] for row in screen["rows"]] == ["000660"]
+        assert screen["pool_count"] == 1
+
+    def test_the_second_layer_is_shown_beside_the_first_not_instead_of_it(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """SC-3 DART 정본은 1층 근사를 **덮어쓰지 않고 병기**한다(무엇이 교정됐는지 보여야 한다)."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            analyses=(("005930", "전기전자"),),
+            deep=(("005930", 88.0, 71.5),),
+        )
+        self._write_screen(curve_path, rows=(("005930", "반도체"), ("000660", "반도체")))
+
+        row = self._body(dirs, snapshot_path, curve_path)["composition_advice"]["evidence"]["rows"][0]
+        axes = {axis["axis"]: axis for axis in row["axes"]}
+
+        assert row["symbol"] == "005930"
+        assert axes["value_percentile"]["source"] == "CORE_SCREEN_L1"
+        assert axes["deep_value_percentile"]["source"] == "CORE_SCREEN_DEEP_L2"
+        assert axes["deep_value_percentile"]["value"] == 88.0
+        assert axes["deep_quality_percentile"]["value"] == 71.5
+        assert axes["deep_value_percentile"]["as_of"] == "2026-08-13"   # 2층은 자기 기준일
+        assert axes["value_percentile"]["as_of"] == "2026-08-14"        # 1층은 그날 스크린
+        assert row["value_pctl"] is not None and row["value_pctl"] != row["deep_value_pctl"]
+        # 보유의 섹터는 계약 색인(분석 identity)이 이기고 스크린 업종은 폴백일 뿐이다.
+        assert row["sector"] == "전기전자" and row["sector_source"] == "SURFACE_SECTOR_INDEX"
+
+    def test_the_slate_never_mixes_two_sector_vocabularies_in_one_cap(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """섹터 라벨 소스는 축마다 하나다 — 어휘를 섞으면 같은 산업이 두 칸을 먹어 캡이 샌다.
+
+        같은 종목이 계약 색인(분석 identity)에서는 "전기·전자", 스크린 업종 마스터에서는 "반도체"로
+        불린다. 후보 슬레이트는 **전원 스크린 어휘**(캡이 성립하는 유일한 전수 커버), 보유 근거표는
+        섹터 노출 카드와 같은 **계약 색인 어휘**를 쓰고, 후보 행의 보유 비중 비교도 스크린 어휘로
+        잰 값이어야 한다(다른 자로 잰 두 수를 한 칸에서 비교하지 않는다).
+        """
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            analyses=(("005930", "전기·전자"),),
+        )
+        self._write_screen(curve_path, rows=(("005930", "반도체"), ("000660", "반도체")))
+
+        advice = self._body(dirs, snapshot_path, curve_path)["composition_advice"]
+        candidate = advice["screen"]["rows"][0]
+        held = advice["evidence"]["rows"][0]
+
+        assert advice["screen"]["sector_label_source"] == "CORE_SCREEN_SECTOR"
+        assert candidate["symbol"] == "000660"
+        assert candidate["sector"] == "반도체" and candidate["sector_source"] == "CORE_SCREEN_SECTOR"
+        # 보유 비중 비교는 후보와 **같은 어휘**로 잰 값이다(11% = 005930 의 자본 비중).
+        assert candidate["held_sector_weight_pct"] == pytest.approx(11.0)
+        assert candidate["held_sector_known_count"] == 1
+        # 보유 근거표는 섹터 노출 카드와 같은 계약 색인 어휘를 유지한다.
+        assert held["sector"] == "전기·전자" and held["sector_source"] == "SURFACE_SECTOR_INDEX"
+        assert advice["sectors"]["rows"][0]["sector"] == "전기·전자"
+
+    def test_the_external_context_axis_joins_by_symbol_when_the_section_exists(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            external={
+                "schema": "external_context_features.v1",
+                "as_of": "2026-08-14T09:00:00+00:00",
+                "rows": [
+                    {"symbol": "000660", "aggregate_score": 0.62,
+                     "coverage": 0.8, "quality_status": "OK"},
+                    {"symbol": "노이즈"},                       # 값 없는 행은 축을 만들지 않는다
+                ],
+            },
+        )
+        self._write_screen(curve_path, rows=(("000660", "반도체"), ("051910", "화학")))
+
+        screen = self._screen_block(dirs, snapshot_path, curve_path)
+        row = screen["rows"][0]
+        axes = {axis["axis"]: axis for axis in row["evidence"]["axes"]}
+
+        assert screen["external_context"]["available"] is True
+        assert screen["external_context"]["row_count"] == 2
+        assert axes["external_context"]["value"] == 0.62
+        assert axes["external_context"]["source"] == "EXTERNAL_CONTEXT_FEATURES"
+        assert axes["external_context"]["as_of"] == "2026-08-14T09:00:00+00:00"
+        assert row["evidence"]["external_coverage"] == 0.8
+        assert row["evidence"]["external_quality_status"] == "OK"
+        # 그 축이 없는 후보는 나머지 축으로 살아남는다(한 축 결손이 후보를 지우지 않는다).
+        other = screen["rows"][1]
+        assert other["symbol"] == "051910" and other["evidence"]["external_score"] is None
+        assert other["evidence"]["status"] == "PRESENT"
+
+    def test_a_missing_external_context_section_is_a_normal_case_with_a_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """그 트랙 생산자가 아직 안 돌았으면 **그 축만** 빠진다 — 카드를 접지 않는다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+        self._write_screen(curve_path, rows=(("000660", "반도체"), ("051910", "화학")))
+
+        screen = self._screen_block(dirs, snapshot_path, curve_path)
+        external = screen["external_context"]
+
+        assert external["available"] is False and external["row_count"] == 0
+        assert "external_context_features" in external["blank_reason"]
+        assert screen["rows"][0]["evidence"]["status"] == "PRESENT"
+        assert screen["rows"][0]["evidence"]["axis_count"] >= 4
+
+    def test_an_unknown_external_schema_is_not_read_as_a_score(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """모양을 모르는 숫자를 근거로 쓰지 않는다 — 사유를 남기고 그 축만 비운다."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            external={
+                "schema": "external_context_features.v9",
+                "rows": [{"symbol": "000660", "aggregate_score": 9.9}],
+            },
+        )
+        self._write_screen(curve_path, rows=(("000660", "반도체"), ("051910", "화학")))
+
+        screen = self._screen_block(dirs, snapshot_path, curve_path)
+
+        assert screen["external_context"]["available"] is False
+        assert "external_context_features.v9" in screen["external_context"]["blank_reason"]
+        assert screen["rows"][0]["evidence"]["external_score"] is None
+
+    def test_an_empty_external_section_repeats_the_producers_own_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """생산자가 "대상 종목 없음"으로 빈 섹션을 내면 그 사유를 그대로 옮긴다(내 말로 덮지 않는다).
+
+        생산자 계약(:mod:`trade.application.external_context_features`)의 ``status="EMPTY"`` 모양
+        그대로다 — 스키마는 맞고 행만 없는 상태.
+        """
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            external={
+                "schema": "external_context_features.v1",
+                "status": "EMPTY",
+                "as_of": "2026-08-14T09:00:00+00:00",
+                "rows": [],
+                "blank_reason": "외부 컨텍스트 번들 대상 종목이 없습니다.",
+            },
+        )
+        self._write_screen(curve_path, rows=(("000660", "반도체"), ("051910", "화학")))
+
+        external = self._screen_block(dirs, snapshot_path, curve_path)["external_context"]
+
+        assert external["available"] is False and external["schema"].endswith(".v1")
+        assert external["blank_reason"] == "외부 컨텍스트 번들 대상 종목이 없습니다."
+        assert external["as_of"] == "2026-08-14T09:00:00+00:00"
+
+    def test_a_holding_without_any_axis_is_labelled_insufficient_but_kept(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """근거 부족은 **표기**이지 제외가 아니다(풀 축소 금지 — 화면이 그 사실을 봐야 한다)."""
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+
+        evidence = self._body(dirs, snapshot_path, curve_path)["composition_advice"]["evidence"]
+        row = evidence["rows"][0]
+
+        assert evidence["status"] == "PRESENT" and evidence["row_count"] == 1
+        assert row["symbol"] == "005930" and row["status"] == "INSUFFICIENT"
+        assert row["axes"] == [] and row["blank_reason"]
+        assert evidence["insufficient_count"] == 1
+        assert "새 점수·새 가중을 만들지 않습니다" in evidence["axis_note"]
+
+    def test_a_holding_dropped_from_the_screen_says_so_instead_of_zero_axes(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        write_json(curve_path, _equity_ledger_doc())
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            analyses=(("005930", "전기전자"),),
+        )
+        self._write_screen(curve_path, rows=(("000660", "반도체"), ("051910", "화학")))
+
+        row = self._body(dirs, snapshot_path, curve_path)["composition_advice"]["evidence"]["rows"][0]
+
+        # 1층 축은 없지만 섹터 축은 살아 있다 — 상태는 PRESENT 이고 0 으로 채우지 않는다.
+        assert row["value_pctl"] is None and row["sector"] == "전기전자"
+        assert row["status"] == "PRESENT" and row["screen_rank"] is None
+
+    def test_the_evidence_axes_never_change_the_equal_weight_output(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """근거 축은 **순서·필터·캡**에만 쓴다 — 가중은 등가중 그대로다(측정 없는 가중 변경 금지).
+
+        같은 목표·같은 보유에서 스크린·2층·외부 축을 전부 붙였을 때와 하나도 없을 때의
+        ``equal_weight``·``constraints`` 산출이 **바이트 동일**해야 한다.
+        """
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(
+            self._partition(dirs) / "portfolio_targets.json",
+            _targets_doc(("005930", 0.10), ("000660", 0.02)),
+        )
+        self._with_holdings(
+            snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+        )
+        bare = self._body(dirs, snapshot_path, curve_path)["composition_advice"]
+
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            analyses=(("005930", "전기전자"),),
+            deep=(("005930", 88.0, 71.5),),
+            external={
+                "schema": "external_context_features.v1",
+                "rows": [{"symbol": "005930", "aggregate_score": 0.62,
+                          "coverage": 0.8, "quality_status": "OK"}],
+            },
+        )
+        self._write_screen(curve_path, rows=(("005930", "반도체"), ("000660", "반도체")))
+        enriched = self._body(dirs, snapshot_path, curve_path)["composition_advice"]
+
+        assert enriched["equal_weight"] == bare["equal_weight"]
+        assert enriched["constraints"] == bare["constraints"]
+        # 근거는 실제로 붙었다(무변경이 "축이 안 붙어서"가 아님을 증명).
+        assert enriched["evidence"]["rows"][0]["axis_count"] >= 4
+
     # ------------------------------------------------------------------ 경계
+    def test_the_advice_never_sizes_or_orders_anything(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """근거 축을 붙여도 산출은 여전히 **표시**다 — 수량·금액·주문 어휘가 payload 에 없다."""
+        from trade.shared.contracts.candidate_schema import _FORBIDDEN_FIELDS
+
+        write_json(curve_path, _equity_ledger_doc())
+        write_json(self._partition(dirs) / "portfolio_targets.json", _targets_doc(("005930", 0.04)))
+        self._with_holdings(
+            snapshot_path,
+            _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
+            analyses=(("005930", "전기전자"),),
+            deep=(("005930", 88.0, 71.5),),
+            external={
+                "schema": "external_context_features.v1",
+                "rows": [{"symbol": "000660", "aggregate_score": 0.62,
+                          "coverage": 0.8, "quality_status": "OK"}],
+            },
+        )
+        self._write_screen(curve_path, rows=(("000660", "반도체"), ("051910", "화학")))
+
+        advice = self._body(dirs, snapshot_path, curve_path)["composition_advice"]
+
+        forbidden = set(_FORBIDDEN_FIELDS) | {
+            "quantity", "shares", "order_qty", "size_krw", "position_size", "notional_krw",
+        }
+        seen: set[str] = set()
+
+        def walk(node):
+            if isinstance(node, dict):
+                seen.update(node.keys())
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(advice)
+        assert not (seen & forbidden), f"조언 payload 에 집행 어휘가 있다: {sorted(seen & forbidden)}"
+
     def test_the_card_creates_no_order_or_admission_request(
         self, dirs, snapshot_path, curve_path,
     ):
@@ -3128,7 +3586,9 @@ class TestDeskSurface:
                                    "single_name_cap_pct", "contract_note", "blank_reason")),
             ("pfCompSectors", ("convention_note", "weight_pct", "blank_reason")),
             ("pfCompEqualWeight", ("equal_weight_frac", "deviation_pp", "mode", "blank_reason")),
-            ("pfCompScreen", ("rank", "score", "blank_reason")),
+            # 후보 행 렌더는 pfSlateRow 로 분리됐다(근거 축·섹터·보류를 함께 그린다).
+            ("pfCompScreen", ("blank_reason", "deferred", "notes")),
+            ("pfSlateRow", ("rank", "score", "evidence")),
         ):
             body = _js_function_body(html, name)
             for key in keys:
@@ -3137,7 +3597,9 @@ class TestDeskSurface:
         for literal in ("20~25", "0.8", "40%'"):
             assert literal not in _js_own_body(html, "pfCompSectors"), literal
         # 표기 SSOT: 새 숫자는 포맷터를 통과한다(toFixed 직행 금지 — csBar 의 CSS 폭은 예외).
-        for name in ("pfCompConstraints", "pfCompSectors", "pfCompEqualWeight", "pfCompScreen"):
+        for name in ("pfCompConstraints", "pfCompSectors", "pfCompEqualWeight", "pfCompScreen",
+                     "pfSlateRow", "pfSlateSectorText", "pfEvidenceLine", "pfEvAxisText",
+                     "pfCompEvidence"):
             assert "toFixed(" not in _js_function_body(html, name), name
         # 게이지·도넛 금지(owner 표시 규약) — 막대는 기존 csBar 하나를 재사용한다.
         assert "csBar(" in _js_function_body(html, "pfCompSectors")
@@ -3587,17 +4049,20 @@ class TestDeskSurface:
     def test_desk_consumes_index_change_plausibility_verdict(self, client):
         """KP-4.4c: 등락률 타당성 판정(producer = kis_index_realtime)의 **소비** 배선.
 
-        생산자만 만들고 화면이 안 읽으면 KPI 스트립·업종 표는 계속 의심값을 사실처럼 띄운다
+        생산자만 만들고 화면이 안 읽으면 지수 보드·업종 표는 계속 의심값을 사실처럼 띄운다
         (§3-O 생산자→소비자). 읽는 키는 실물 스냅샷 계약 그대로다 —
         kr_index_live.{index,kosdaq,sectors}.rows[].{suspect,suspect_reason}."""
         html = client.get("/desk").text
 
-        strip = _js_function_body(html, "liveIdxCell")
+        # 소비부 = 통합 지수 보드의 행 렌더러(구 KPI 스트립 briefStrip/liveIdxCell 은 아틀라스 보드로
+        # 대체되어 2026-08-23 삭제 — 판정 소비는 그 행 렌더러로 승계했다).
+        assert "function briefStrip(" not in html and "function liveIdxCell(" not in html
+        strip = _js_function_body(html, "atlasIndexRow")
         assert "row.suspect" in strip and "suspect_reason" in strip
         assert "검증 실패" in strip
         # 교차검증으로 재현된 큰 변동은 **수치를 그대로 띄우고** 주석만 단다(과검출 방지).
-        assert "row.plausibility_note" in strip, "재현 확인 주석을 KPI 스트립이 읽지 않는다"
-        assert "liveIdxCell('코스피'" in _js_function_body(html, "briefStrip")
+        assert "row.plausibility_note" in strip, "재현 확인 주석을 지수 보드가 읽지 않는다"
+        assert "atlasIndexRow(x.name,x.row,'KR'" in _js_function_body(html, "atlasGlobalMarketCard")
 
         sec = _js_function_body(html, "krSectorIndexBlock")
         assert "r.suspect" in sec, "업종 표가 타당성 판정을 읽지 않는다"
@@ -5339,6 +5804,16 @@ def _js_function_src(html: str, name: str) -> str:
     return html[start + 1 : header_end] + _js_function_body(html, name)
 
 
+def _js_var_src(html: str, name: str) -> str:
+    """``var <NAME>={...};`` 최상위 객체 리터럴 선언 전문(라벨 맵을 vm 에 함께 싣는다)."""
+    start = html.find(f"\nvar {name}=")
+    assert start >= 0, f"desk.html 에 var {name} 이 없다"
+    open_brace = html.find("{", start)
+    end = _js_block_at(html, open_brace)
+    assert end > 0, f"var {name} 의 중괄호가 닫히지 않는다"
+    return html[start + 1 : end + 1] + ";"
+
+
 # 팔레트 런타임 검증용 스텁 — 브라우저 없이 node vm 안에서 이 블록만 실제로 실행한다.
 # 데스크의 다른 블록(차트·스냅샷 렌더)은 넣지 않는다: 팔레트가 밖에서 무엇을 부르는지
 # (nav · openAnalysis · universeSearch · rememberUniverseRow) 를 스텁으로 고정해 그 계약을 잠근다.
@@ -5688,8 +6163,31 @@ class TestDeskCompositionAdviceRender:
     생산되는지를 뮤테이션 없이 확인하는 계약 테스트).
     """
 
-    def _payload(self, *, held: bool, targets: bool, sector: bool) -> dict:
-        from dashboard.portfolio_reader import _composition_advice, _ScreenIndex
+    def _screen_index(self, ranked: bool):
+        """스크린 색인 — ``ranked`` 면 근거 축까지 채운 실제 모양(순위·family percentile·업종)."""
+        from dashboard.portfolio_reader import SCREEN_RANKED, _ScreenFacts, _ScreenIndex
+
+        if not ranked:
+            return _ScreenIndex("UNAVAILABLE", error="스냅샷 없음")
+        symbols = (("035420", "서비스", 91.0), ("051910", "화학", 84.5))
+        return _ScreenIndex(
+            SCREEN_RANKED,
+            ranks={symbol: (i + 1, score) for i, (symbol, _s, score) in enumerate(symbols)},
+            facts={
+                symbol: _ScreenFacts(
+                    name=f"종목{symbol}", sector=sector, sector_code=sector,
+                    percentile_basis="SECTOR", sector_group_size=30,
+                    value_pctl=score, quality_pctl=score - 5.0, momentum_pctl=score - 10.0,
+                    flags=(),
+                )
+                for symbol, sector, score in symbols
+            },
+            total=len(symbols),
+            trading_date="2026-08-14",
+        )
+
+    def _payload(self, *, held: bool, targets: bool, sector: bool, ranked: bool = False) -> dict:
+        from dashboard.portfolio_reader import _composition_advice
 
         rows = [
             {"symbol": "005930", "name": "삼성전자", "market_value_krw": 1_100_000.0,
@@ -5716,7 +6214,7 @@ class TestDeskCompositionAdviceRender:
             {"symbol": "005930", "quick": {"identity": {"sector": "전기전자"}}},
         ]}} if sector else {}
         return _composition_advice(
-            concentration, target_block, snapshot, _ScreenIndex("UNAVAILABLE", error="스냅샷 없음"),
+            concentration, target_block, snapshot, self._screen_index(ranked),
         )
 
     def test_card_renders_the_reader_payload_in_node_vm(self, tmp_path):
@@ -5732,13 +6230,17 @@ class TestDeskCompositionAdviceRender:
                 "esc", "fmtDec", "fmtPct", "fmtFracPct", "fmtWeightPct", "fmtRatio",
                 "fmtNum", "fmtScore", "fmtPctl", "cardT", "blankBlock", "csBar",
                 "pfDriftPp", "pfCompRow", "pfCompConstraints", "pfCompSectors",
-                "pfCompEqualWeight", "pfCompScreen", "pfCompositionCard",
+                "pfCompEqualWeight", "pfEvAxisText", "pfEvidenceLine", "pfSlateSectorText",
+                "pfSlateRow", "pfCompScreen", "pfCompEvidence", "pfCompositionCard",
             )
+        ] + [
+            _js_var_src(html, name) for name in ("PF_EV_AXIS_KO", "PF_EV_SOURCE_KO")
         ]
         case = (
             "JSON.stringify({"
             "full:pfCompositionCard({composition_advice:PAYLOAD_FULL}),"
             "blank:pfCompositionCard({composition_advice:PAYLOAD_BLANK}),"
+            "slate:pfCompositionCard({composition_advice:PAYLOAD_SLATE}),"
             "missing:pfCompositionCard({})});"
         )
         src = tmp_path / "desk_composition_case.js"
@@ -5749,6 +6251,11 @@ class TestDeskCompositionAdviceRender:
             ) + ";\n"
             + "var PAYLOAD_BLANK=" + json.dumps(
                 self._payload(held=False, targets=False, sector=False), ensure_ascii=False
+            ) + ";\n"
+            # 근거 축이 붙은 후보 슬레이트도 **같은 카드**가 그대로 렌더한다(additive 키 무해 증명).
+            + "var PAYLOAD_SLATE=" + json.dumps(
+                self._payload(held=True, targets=True, sector=True, ranked=True),
+                ensure_ascii=False,
             ) + ";\n" + case,
             encoding="utf-8",
         )
@@ -5789,6 +6296,16 @@ class TestDeskCompositionAdviceRender:
         assert "ADVISORY_ONLY" in out["blank"]
         # 섹션 자체가 없어도 카드가 사라지지 않는다(빈 화면 금지).
         assert "구성 조언 없음" in out["missing"] and "ADVISORY_ONLY" in out["missing"]
+
+        # 근거 축이 붙은 슬레이트는 등수 칩이 아니라 **근거 축·섹터·기보유**를 그린다(B-e 소비).
+        slate = out["slate"]
+        assert "종목035420" in slate and "종목051910" in slate
+        assert "2026-08-14 스크린 상위" in slate and "매수 신호가 아닙니다" in slate
+        # 1층 percentile 은 등수 단위로 표기(수익률 오독 금지) · 출처 라벨 병기.
+        assert "밸류 91p" in slate and "1층" in slate
+        assert "서비스" in slate and "화학" in slate
+        # 보유 축도 같은 근거 표를 갖는다(후보만 근거 있는 비대칭 금지).
+        assert "선별 근거" in slate and "매도 신호가 아닙니다" in slate
 
 
 # ── DK-4 슬라이스 4: 고정헤더 목록 표 · 게이지 금지 · 계획 좌표 색축 ────────────────

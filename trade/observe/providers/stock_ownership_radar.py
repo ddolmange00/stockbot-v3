@@ -111,7 +111,9 @@ def build_stock_ownership_radar(
             "derivative_proxy": proxy,
             "ownership_as_of": ownership_as_of,
             "proxy_as_of": proxy.get("as_of") if proxy else None,
-            "proxy_status": "OBSERVED" if proxy else proxy_status,
+            # 행에 프록시가 잡혔다는 사실이 수집 성공을 뜻하지 않는다(부분 성공·실패 사이클의
+            # 잔여일 수 있다). 파생 소스 상태를 그대로 전파해 행 단위 재승격을 막는다.
+            "proxy_status": proxy_status,
             "source_lag_note": "공시는 실제 거래·기준일 뒤 제출될 수 있습니다.",
             "status": "OBSERVED" if underlying or proxy else "EMPTY",
         })

@@ -73,10 +73,15 @@ def test_chart_offers_one_five_fifteen_minute_and_visual_only_tradingview_refere
     assert "표시 전용" in html
 
 
-def test_selecting_a_stock_always_requests_a_fresh_analysis() -> None:
+def test_selecting_a_stock_requests_analysis_unless_fresh() -> None:
+    # 계약: 선택 시 분석이 없거나(pit_cutoff 미상 포함) 15분보다 낡았으면 재분석을 요청한다.
+    # 신선(<15분) 분석은 재요청하지 않는다 — 무조건 재요청하던 구 계약은 폐기.
     html = _HTML.read_text(encoding="utf-8")
     assert "function openAnalysis(code, skipAutoRefresh)" in html
-    assert "if(!skipAutoRefresh) requestAnalysis(code)" in html
+    assert "function analysisNeedsRefresh(an)" in html
+    assert "if(!an) return true" in html
+    assert ">15*60*1000" in html
+    assert "if(analysisNeedsRefresh(an)) requestAnalysis(code)" in html
     assert "if(!an) requestAnalysis(code)" not in html
     assert "최신 데이터 갱신 중" in html
 

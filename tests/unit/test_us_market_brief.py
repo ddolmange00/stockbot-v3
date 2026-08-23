@@ -180,6 +180,65 @@ def test_brief_includes_econ_and_event_soon(tmp_path, monkeypatch):
     assert load_us_event_soon(tmp_path / "none", now=_NOW) is False  # 캐시 부재 = False
 
 
+def _fred_stub(monkeypatch, rows):
+    from us_trade.observe.providers import fred_client as fc
+    monkeypatch.setattr(
+        fc, "fetch_us_econ_calendar",
+        lambda key, *, from_date, to_date, limit=30, fetch_fn=None: list(rows),
+    )
+
+
+def test_macro_collection_failure_keeps_econ_calendar_and_event_gate(tmp_path, monkeypatch):
+    """None = 미제공 → 캐시 econ_calendar 보존(불타기 보류 게이트가 조용히 꺼지지 않는다)."""
+    from us_trade.observe.us_market_brief import load_us_event_soon
+
+    calls: list = []
+    _patched_client(monkeypatch, calls)
+    _fred_stub(monkeypatch, [{"date": "2026-07-20", "name": "Consumer Price Index"}])
+    refresh_us_market_brief("k", tmp_path, now=_NOW, fred_api_key="fk")
+    assert load_us_event_soon(tmp_path, now=_NOW) is True
+
+    nxt = datetime(2026, 7, 20, 1, 0, tzinfo=UTC)  # KST 2026-07-20 → 윈도우 {07-20, 07-21}
+    _fred_stub(monkeypatch, [])  # 수집 실패(키 부재·소스 장애) = 확인된 빈 일정이 아니다
+    got = refresh_us_market_brief(
+        "k", tmp_path, now=nxt, fred_api_key=None, official_macro_rows=None
+    )
+
+    assert got["kst_date"] == "2026-07-20"
+    assert got["econ_calendar"] == [{"date": "2026-07-20", "name": "Consumer Price Index"}]
+    assert load_us_event_soon(tmp_path, now=nxt) is True
+
+
+def test_verified_empty_macro_calendar_still_clears_econ(tmp_path, monkeypatch):
+    """[] = 확인된 빈 일정 → 덮어쓰기 허용(정상 갱신 경로는 막지 않는다)."""
+    from us_trade.observe.us_market_brief import load_us_event_soon
+
+    calls: list = []
+    _patched_client(monkeypatch, calls)
+    _fred_stub(monkeypatch, [{"date": "2026-07-20", "name": "Consumer Price Index"}])
+    refresh_us_market_brief("k", tmp_path, now=_NOW, fred_api_key="fk")
+
+    nxt = datetime(2026, 7, 20, 1, 0, tzinfo=UTC)
+    got = refresh_us_market_brief("k", tmp_path, now=nxt, official_macro_rows=[])
+
+    assert got["econ_calendar"] == []
+    assert load_us_event_soon(tmp_path, now=nxt) is False
+
+
+def test_official_rows_that_project_to_zero_do_not_blank_the_calendar(tmp_path, monkeypatch):
+    calls: list = []
+    _patched_client(monkeypatch, calls)
+    _fred_stub(monkeypatch, [{"date": "2026-07-20", "name": "Consumer Price Index"}])
+    refresh_us_market_brief("k", tmp_path, now=_NOW, fred_api_key="fk")
+
+    nxt = datetime(2026, 7, 20, 1, 0, tzinfo=UTC)
+    got = refresh_us_market_brief(
+        "k", tmp_path, now=nxt, official_macro_rows=[{"event_id": "X", "kind": ""}]
+    )
+
+    assert got["econ_calendar"] == [{"date": "2026-07-20", "name": "Consumer Price Index"}]
+
+
 def test_export_projects_econ_calendar(tmp_path):
     from trade.infra import surface_export
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({

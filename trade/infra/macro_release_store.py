@@ -10,11 +10,13 @@ from typing import Any
 
 
 class MacroReleaseStore:
-    """Persist immutable source snapshots and return the latest row per event.
+    """Persist immutable source snapshots and project one accumulated row per event.
 
     A release can legitimately gain fields over time (schedule -> consensus -> actual).  Each
     observation therefore has its own capture timestamp.  Reusing the exact primary key with a
-    different payload is rejected instead of silently rewriting history.
+    different payload is rejected instead of silently rewriting history.  Reads fold the
+    snapshots of an event in capture order (see :meth:`latest`) so a later schedule-only
+    capture cannot erase an ``actual`` that was already observed.
     """
 
     def __init__(self, path: str | Path) -> None:
@@ -102,33 +104,57 @@ class MacroReleaseStore:
         self,
         window_start: str | None,
         window_end: str | None,
+        *,
+        as_of_utc: str | None = None,
     ) -> list[dict[str, Any]]:
+        """Return one accumulated row per event.  Snapshots on disk stay immutable.
+
+        Returning only the newest capture per event erased an already published ``actual``
+        as soon as a later schedule-only capture arrived, which is the opposite of the
+        schedule -> consensus -> actual accumulation this store promises.  Snapshots are
+        therefore folded oldest-first and a later ``None`` never overwrites an earlier
+        observed value, so an observed measurement can no longer disappear from a read.
+
+        ``as_of_utc`` stops the fold at a capture timestamp, giving a point-in-time read of
+        what was known then.  ``None`` (default) folds every capture.
+        """
         with self._connect() as connection:
             records = connection.execute(
                 """
                 SELECT event_id, captured_at_utc, payload_json
                 FROM macro_release_snapshots
-                ORDER BY event_id, captured_at_utc DESC, source_type
+                ORDER BY event_id, captured_at_utc, source_type
                 """
             ).fetchall()
-        newest: dict[str, dict[str, Any]] = {}
-        for event_id, _captured_at, payload in records:
-            if event_id in newest:
+        accumulated: dict[str, dict[str, Any]] = {}
+        for event_id, captured_at, payload in records:
+            if as_of_utc and str(captured_at) > as_of_utc:
                 continue
-            row = json.loads(payload)
+            target = accumulated.setdefault(event_id, {})
+            for key, value in json.loads(payload).items():
+                if value is not None or key not in target:
+                    target[key] = value
+        selected: list[dict[str, Any]] = []
+        for row in accumulated.values():
             event_time = str(
                 row.get("scheduled_at_utc")
                 or row.get("released_at_utc")
                 or row.get("received_at_utc")
                 or ""
             )
-            if window_start and event_time and event_time < window_start:
+            if not event_time:
+                # No schedule, release or receive timestamp at all.  A windowed read cannot
+                # honestly place such a row inside the window, so it is kept only for
+                # unwindowed reads instead of passing every window by accident.
+                if window_start or window_end:
+                    continue
+            elif (window_start and event_time < window_start) or (
+                window_end and event_time > window_end
+            ):
                 continue
-            if window_end and event_time and event_time > window_end:
-                continue
-            newest[event_id] = row
+            selected.append(row)
         return sorted(
-            newest.values(),
+            selected,
             key=lambda row: (str(row.get("scheduled_at_utc") or ""), str(row["event_id"])),
         )
 

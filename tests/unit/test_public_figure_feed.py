@@ -53,7 +53,7 @@ def test_rss_is_deduped_truncated_and_restart_safe(tmp_path) -> None:
     assert PublicFigureStore(store.path).latest() == list(receipt.posts)
 
 
-def test_cross_host_post_link_is_rejected() -> None:
+def test_cross_host_post_link_is_rejected_with_a_reason_code() -> None:
     xml = """<rss><channel><item><guid>x</guid><title>x</title>
       <pubDate>Thu, 20 Aug 2026 12:00:00 GMT</pubDate>
       <link>https://attacker.test/post</link></item></channel></rss>"""
@@ -66,6 +66,86 @@ def test_cross_host_post_link_is_rejected() -> None:
         since="2026-08-20T00:00:00Z", fetch_fn=lambda _url: xml,
     )
     assert receipt.posts == ()
+    # 0 posts with 0 errors is indistinguishable from "no news"; the drop must be visible.
+    assert [error.code for error in receipt.errors] == ["ITEM_HOST_MISMATCH"]
+    assert "dropped=1" in (receipt.errors[0].detail or "")
+    assert "attacker.test" in (receipt.errors[0].detail or "")
+
+
+def test_feed_with_a_dtd_declaration_is_refused_before_parsing() -> None:
+    xml = """<?xml version="1.0"?>
+    <!DOCTYPE rss [<!ENTITY lol "lol">]>
+    <rss><channel><item><guid>x</guid><title>&lol;</title>
+      <pubDate>Thu, 20 Aug 2026 12:00:00 GMT</pubDate>
+      <link>https://www.federalreserve.gov/post</link></item></channel></rss>"""
+    receipt = fetch_public_figure_posts(
+        [{
+            "person_id": "FED", "verification": "DOMAIN_OWNED", "platform": "RSS",
+            "url": "https://www.federalreserve.gov/feed.xml",
+            "evidence_url": "https://www.federalreserve.gov/evidence",
+        }],
+        since="2026-08-20T00:00:00Z", fetch_fn=lambda _url: xml,
+    )
+    assert receipt.posts == ()
+    assert [error.code for error in receipt.errors] == ["XML_DECLARATION_REJECTED"]
+    assert "<!doctype" in (receipt.errors[0].detail or "")
+
+
+def _stored_post(**overrides: object) -> dict[str, object]:
+    base = {
+        "post_id": "p1",
+        "person_id": "FEDERAL_RESERVE_BOARD",
+        "published_at_utc": "2026-08-20T12:00:00Z",
+        "collected_at_utc": "2026-08-20T12:05:00Z",
+        "source_url": "https://www.federalreserve.gov/a.htm",
+        "raw_title": "Polciy update",
+        "raw_excerpt": "body",
+        "raw_sha256": "a" * 64,
+        "mapped_symbols": [],
+        "interpretation": None,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_publisher_edit_isolates_that_row_instead_of_dropping_the_whole_poll(tmp_path) -> None:
+    store = PublicFigureStore(tmp_path / "figures.sqlite3")
+    original = _stored_post()
+    store.capture([original])
+
+    edited = _stored_post(
+        raw_title="Policy update", raw_sha256="b" * 64,
+        collected_at_utc="2026-08-20T12:15:00Z",
+    )
+    fresh = _stored_post(
+        post_id="p2", raw_title="New release", raw_sha256="c" * 64,
+        published_at_utc="2026-08-20T13:00:00Z", collected_at_utc="2026-08-20T12:15:00Z",
+    )
+    receipts = store.capture([edited, fresh])
+
+    stored = {row["post_id"]: row for row in PublicFigureStore(store.path).latest()}
+    # The edited row must not roll back the brand new post captured in the same poll.
+    assert stored["p2"]["raw_title"] == "New release"
+    # The captured original stays immutable; the edit is kept as a separate observation.
+    assert stored["p1"]["raw_title"] == "Polciy update"
+    assert [receipt["reason"] for receipt in receipts] == ["SOURCE_CONTENT_REVISED"]
+    assert [row["raw_title"] for row in store.revisions("p1")] == ["Policy update"]
+    # Re-observing the same edit on the next poll is idempotent, not a growing log.
+    store.capture([edited])
+    assert len(store.revisions("p1")) == 1
+
+
+def test_latest_orders_by_real_time_across_mixed_utc_offsets(tmp_path) -> None:
+    store = PublicFigureStore(tmp_path / "figures.sqlite3")
+    store.capture([
+        _stored_post(post_id="kst", published_at_utc="2026-08-20T09:00:00+09:00"),
+        _stored_post(post_id="utc", published_at_utc="2026-08-20T02:00:00Z"),
+    ])
+
+    rows = PublicFigureStore(store.path).latest()
+    # 09:00+09:00 is 00:00Z, i.e. two hours *before* 02:00Z; a raw string sort inverts it.
+    assert [row["post_id"] for row in rows] == ["utc", "kst"]
+    assert rows[1]["published_at_utc"] == "2026-08-20T09:00:00+09:00"
 
 
 def test_fomc_minutes_are_explained_but_enforcement_is_low_relevance() -> None:

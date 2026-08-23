@@ -2,11 +2,38 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+
+def _sort_key_utc(value: object) -> str:
+    """Normalise a published timestamp for the ordering column.
+
+    ``ORDER BY published_at_utc DESC`` is a *string* sort, so a publisher emitting
+    ``+09:00`` offsets next to ``Z`` ones would be ordered by digits instead of by real
+    time.  Only the indexed column is normalised; ``payload_json`` keeps the publisher's
+    original string as immutable evidence.  Unparseable values are stored verbatim rather
+    than dropped or zeroed.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return text
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _canonical(row: Mapping[str, Any]) -> str:
+    return json.dumps(dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 class PublicFigureStore:
@@ -31,6 +58,13 @@ class PublicFigureStore:
                 );
                 CREATE INDEX IF NOT EXISTS public_figure_published
                 ON public_figure_posts(published_at_utc DESC);
+                CREATE TABLE IF NOT EXISTS public_figure_post_revisions (
+                  post_id TEXT NOT NULL,
+                  revision_sha256 TEXT NOT NULL,
+                  observed_at_utc TEXT NOT NULL,
+                  payload_json TEXT NOT NULL,
+                  PRIMARY KEY (post_id, revision_sha256)
+                );
                 """
             )
 
@@ -41,16 +75,25 @@ class PublicFigureStore:
         connection.execute("PRAGMA busy_timeout=10000")
         return connection
 
-    def capture(self, posts: Iterable[Mapping[str, Any]]) -> None:
+    def capture(self, posts: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
+        """Insert new posts and return a receipt for every post that was not inserted.
+
+        ``post_id`` is a person+guid hash while the conflict check compares the body, so a
+        publisher fixing a typo in an already captured title re-arrives with the same id and
+        a different payload.  Raising there aborted the whole SQLite transaction, which
+        rolled back every *new* post of the same poll; the next poll re-fetched the same
+        edited item and failed again, so the feed was permanently blocked.  The revision is
+        now isolated per row: the captured original is never rewritten, the changed
+        observation is appended to ``public_figure_post_revisions`` and reported back.
+        """
+        receipts: list[dict[str, str]] = []
         with self._connect() as connection:
             for source in posts:
                 row = dict(source)
                 post_id = str(row.get("post_id") or "").strip()
                 if not post_id:
                     raise ValueError("post_id is required")
-                payload = json.dumps(
-                    row, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-                )
+                payload = _canonical(row)
                 existing = connection.execute(
                     "SELECT payload_json FROM public_figure_posts WHERE post_id=?", (post_id,)
                 ).fetchone()
@@ -60,10 +103,13 @@ class PublicFigureStore:
                     # identity.  Comparing the full payload made every scheduled re-fetch of an
                     # unchanged RSS item conflict solely because it was seen again one minute later.
                     existing_payload.pop("collected_at_utc", None)
-                    comparable = dict(row)
-                    comparable.pop("collected_at_utc", None)
+                    comparable = {
+                        key: value for key, value in row.items() if key != "collected_at_utc"
+                    }
                     if existing_payload != comparable:
-                        raise ValueError(f"immutable post conflict for {post_id}")
+                        receipts.append(
+                            self._record_revision(connection, post_id, row, comparable, payload)
+                        )
                     continue
                 connection.execute(
                     """
@@ -76,7 +122,7 @@ class PublicFigureStore:
                     (
                         post_id,
                         row["person_id"],
-                        row["published_at_utc"],
+                        _sort_key_utc(row["published_at_utc"]),
                         row["collected_at_utc"],
                         row["source_url"],
                         row.get("raw_title"),
@@ -89,12 +135,51 @@ class PublicFigureStore:
                         payload,
                     ),
                 )
+        return receipts
+
+    @staticmethod
+    def _record_revision(
+        connection: sqlite3.Connection,
+        post_id: str,
+        row: Mapping[str, Any],
+        comparable: Mapping[str, Any],
+        payload: str,
+    ) -> dict[str, str]:
+        """Append an edited re-observation without touching the captured original."""
+        revision_sha256 = hashlib.sha256(_canonical(comparable).encode()).hexdigest()
+        observed_at = str(row.get("collected_at_utc") or "")
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO public_figure_post_revisions (
+              post_id, revision_sha256, observed_at_utc, payload_json
+            ) VALUES (?, ?, ?, ?)
+            """,
+            (post_id, revision_sha256, observed_at, payload),
+        )
+        return {
+            "post_id": post_id,
+            "reason": "SOURCE_CONTENT_REVISED",
+            "revision_sha256": revision_sha256,
+            "observed_at_utc": observed_at,
+        }
 
     def latest(self, *, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT payload_json FROM public_figure_posts ORDER BY published_at_utc DESC LIMIT ?",
                 (max(1, min(limit, 500)),),
+            ).fetchall()
+        return [json.loads(row["payload_json"]) for row in rows]
+
+    def revisions(self, post_id: str) -> list[dict[str, Any]]:
+        """Edited re-observations of an already captured post, oldest observation first."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT payload_json FROM public_figure_post_revisions
+                WHERE post_id=? ORDER BY observed_at_utc, revision_sha256
+                """,
+                (post_id,),
             ).fetchall()
         return [json.loads(row["payload_json"]) for row in rows]
 

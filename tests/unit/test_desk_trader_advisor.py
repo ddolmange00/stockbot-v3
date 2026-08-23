@@ -401,9 +401,10 @@ def test_prompt_orders_decision_coordinates_first_without_moving_the_fingerprint
 
 
 def test_prompt_revision_declares_the_schema_bound_request_contract() -> None:
-    # v4 = 사실 시트 입력 계약 변경(portfolio.concentration 신설). 승인 manifest 가 이 revision 을
-    # 동결하므로 입력이 바뀌면 계보가 움직여야 한다(같은 해시 뒤에 숨지 않는다).
-    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v4.")
+    # v5 = 사실 시트 입력 계약 변경(DK-8 external_context 신설 · v4 는 portfolio.concentration).
+    # 승인 manifest 가 이 revision 을 동결하므로 입력이 바뀌면 계보가 움직여야 한다
+    # (같은 해시 뒤에 숨지 않는다).
+    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v5.")
 
 
 # ── DK-5: 집중도·섹터 사실 공급(프롬프트 지시-입력 불일치 수리) ─────────────────────────
@@ -587,3 +588,70 @@ def test_desk_ui_requires_explicit_button_and_reload_does_not_call_llm(tmp_path)
     assert "fetch('/api/desk/trader-advice'" in html
     reload_handler = html.split("$('reloadBtn').addEventListener", 1)[1].split(";", 1)[0]
     assert "/api/desk/trader-advice" not in reload_handler
+
+
+# ── DK-8: 외부 컨텍스트 결정 피처 사실 공급 ────────────────────────────────────────────
+def _external_context_section() -> dict:
+    return {
+        "schema": "external_context_features.v1",
+        "status": "OBSERVED",
+        "policy_version": "external-context-policy.v1",
+        "authority": "SHADOW_DECISION",
+        "rows": [
+            {
+                "symbol": "000660", "market": "KR", "aggregate_score": 41.0,
+                "coverage": 0.5, "quality_status": "INSUFFICIENT_COVERAGE",
+                "evidence_count": 2,
+                "groups": {
+                    "flow": {"score": -0.2, "confidence": 0.6, "status": "OBSERVED"},
+                    "macro": {"score": None, "confidence": 0.0, "status": "UNAVAILABLE"},
+                },
+            },
+            {
+                "symbol": "005930", "market": "KR", "aggregate_score": 66.0,
+                "coverage": 0.6, "quality_status": "INSUFFICIENT_COVERAGE",
+                "evidence_count": 3,
+                "groups": {
+                    "flow": {"score": 0.6, "confidence": 0.6, "status": "OBSERVED"},
+                    "macro": {"score": None, "confidence": 0.0, "status": "UNAVAILABLE"},
+                },
+            },
+        ],
+        "blank_reason": None,
+        "error": None,
+    }
+
+
+def test_fact_sheet_carries_external_context_with_its_authority() -> None:
+    snapshot = _snapshot(_scenario())
+    snapshot["external_context_features"] = _external_context_section()
+    snapshot["signal_scorecard"] = {
+        "schema": "signal_scorecard.v1", "status": "PENDING", "horizon_sessions": 5,
+        "returns_basis": "GROSS_PRICE_RETURN_NO_FEES_TAX_SLIPPAGE",
+        "summary": {"n": 0, "pending_n": 4, "hit_rate": None, "decided_n": 0},
+        "blank_reason": "정산 완료 표본 0건",
+    }
+
+    block = build_trader_fact_sheet(snapshot).facts["external_context"]
+
+    # 판단 대상 종목이 먼저 오고, 결손 그룹은 중립이 아니라 UNAVAILABLE 로 실린다.
+    assert [row["symbol"] for row in block["rows"]] == ["005930", "000660"]
+    assert block["authority"] == "SHADOW_DECISION"
+    assert block["rows"][0]["groups"]["macro"]["status"] == "UNAVAILABLE"
+    assert block["rows"][0]["groups"]["macro"]["score"] is None
+    assert block["row_count"] == 2 and block["included_count"] == 2
+    # 표본 0 은 적중률 0% 가 아니라 '아직 없음'으로 전달된다.
+    assert block["scorecard"]["summary"]["hit_rate"] is None
+    assert block["scorecard"]["summary"]["pending_n"] == 4
+
+
+def test_fact_sheet_external_context_is_honest_when_the_section_is_missing() -> None:
+    block = build_trader_fact_sheet(_snapshot(_scenario())).facts["external_context"]
+
+    assert block["rows"] == [] and block["row_count"] == 0
+    assert block["status"] is None and block["scorecard"]["summary"] is None
+
+
+def test_prompt_states_the_shadow_authority_of_external_context() -> None:
+    assert "external_context는 SHADOW_DECISION" in desk_trader_advisor.SYSTEM_PROMPT
+    assert "UNAVAILABLE인 그룹은 중립이 아니라 결손" in desk_trader_advisor.SYSTEM_PROMPT

@@ -1545,3 +1545,264 @@ def test_us_quote_fetcher_closed_keeps_regular_day_return(monkeypatch) -> None:
         "REGULAR": 328.55,
         "PREVIOUS_REGULAR": 319.53,
     }
+
+
+# ── DK-8: 신호 스코어카드 정산 슬롯 ────────────────────────────────────────────────────
+def test_worker_starts_one_daemon_signal_scorecard_thread(monkeypatch) -> None:
+    worker = _worker_module()
+    created = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            created.append(self)
+
+        def is_alive(self):
+            return self.started
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(worker.threading, "Thread", FakeThread)
+
+    first = worker._start_signal_scorecard_settle()
+    second = worker._start_signal_scorecard_settle()
+
+    assert first is second
+    assert len(created) == 1
+    assert created[0].kwargs["daemon"] is True
+    assert created[0].kwargs["name"] == "desk-signal-scorecard-settle"
+
+
+def test_signal_scorecard_settle_runs_once_per_kst_date(monkeypatch, tmp_path) -> None:
+    """스탬프 = KST 날짜당 1회. 정산 0 건이어도 시도는 기록해 sqlite 반복 접근을 막는다."""
+    worker = _worker_module()
+    observe = tmp_path / "observe"
+    observe.mkdir(parents=True)
+    monkeypatch.setattr(
+        worker, "worker_dirs", lambda: (tmp_path / "state", observe, tmp_path / "ledger"),
+    )
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        worker, "settle_external_context_signals",
+        lambda **kwargs: calls.append(kwargs) or {"status": "NO_STORE", "settled": 0},
+    )
+    now = datetime(2026, 6, 15, 1, 0, tzinfo=UTC)  # 10:00 KST
+
+    assert worker._run_signal_scorecard_settle_once(now=now) is True
+    assert worker._run_signal_scorecard_settle_once(now=now) is False  # 같은 KST 날짜 no-op
+    assert len(calls) == 1
+
+    stamp = worker.read_json_or_none(observe / "signal_scorecard_settle.json")
+    assert stamp["refresh_date"] == "2026-06-15"
+    assert stamp["report"]["status"] == "NO_STORE"
+
+
+# ── DK-8: 외부 컨텍스트 LLM 판단 슬롯 ─────────────────────────────────────────────────
+_JUDGMENT_POLICY = {
+    "schema": "external_context_policy.v1",
+    "version": "test-policy.v1",
+    "authority": "SHADOW_DECISION",
+    "groups": {"flow": {"weight": 1.0, "mandatory_for_entry": True}},
+    "min_entry_coverage": 0.75,
+    "llm_max_abs_delta": 10.0,
+}
+
+
+def _bundle_entry(symbol: str, aggregate: float) -> dict:
+    bundle = {
+        "schema": "decision_feature_bundle.v1",
+        "bundle_id": f"dfb_{symbol}",
+        "market": "KR",
+        "symbol": symbol,
+        "pit_cutoff_utc": "2026-06-15T05:00:00+00:00",
+        "authority": "SHADOW_DECISION",
+        "policy_version": "test-policy.v1",
+        "coverage": 1.0,
+        "quality_status": "USABLE",
+        "features": {
+            "flow": {
+                "group": "flow", "score": 0.6, "confidence": 0.3,
+                "evidence_ids": [f"flow:{symbol}"], "status": "OBSERVED",
+                "as_of_utc": "2026-06-15T04:00:00+00:00", "reason_codes": [],
+            }
+        },
+        "aggregate_score": aggregate,
+        "calibrated_probability": None,
+    }
+    return {
+        "market": "KR", "bundle": bundle, "evidence_ids": [f"flow:{symbol}"],
+        "group_notes": {}, "reason_codes": ["AUTHORITY_SHADOW_DECISION"],
+    }
+
+
+def _judgment_fixture(tmp_path, monkeypatch, worker, symbols, *, policy_version="test-policy.v1"):
+    """durable 번들 문서 + 워커 루트를 심는다(네트워크 0 · 로컬 파일만)."""
+    from trade.shared.paths import external_context_bundles_path
+
+    state = tmp_path / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "schema": "external_context_bundles.v1",
+        "generated_at_utc": "2026-06-15T05:00:00+00:00",
+        "pit_cutoff_utc": "2026-06-15T05:00:00+00:00",
+        "policy_version": policy_version,
+        "authority": "SHADOW_DECISION",
+        "symbols": {symbol: _bundle_entry(symbol, score) for symbol, score in symbols.items()},
+    }
+    write_json(external_context_bundles_path(state), doc)
+    monkeypatch.setattr(
+        worker, "worker_dirs", lambda: (state, tmp_path / "observe", tmp_path / "ledger"),
+    )
+    monkeypatch.setattr(worker, "load_external_context_policy", lambda: dict(_JUDGMENT_POLICY))
+    return state, external_context_bundles_path(state)
+
+
+def _fake_outcome(entry, symbol, *, status="JUDGED", delta=-4.0):
+    from trade.application.external_context_features import (
+        JudgmentOutcome,
+        bundle_evidence_fingerprint,
+    )
+
+    record = {
+        "schema": "external_context_judgment.v1",
+        "status": status,
+        "bundle_id": entry["bundle"]["bundle_id"],
+        "evidence_fingerprint": bundle_evidence_fingerprint(entry["bundle"]),
+        "applied_score_delta": delta,
+        "score_with_llm": entry["bundle"]["aggregate_score"] + delta,
+        "score_without_llm": entry["bundle"]["aggregate_score"],
+        "clamped": False,
+        "abstain": status != "JUDGED",
+        "abstain_reason": None if status == "JUDGED" else "MODEL_ABSTAIN",
+    }
+    return JudgmentOutcome(symbol, status, record, None)
+
+
+def test_external_judgment_slot_caps_symbols_and_puts_the_watchlist_first(
+    monkeypatch, tmp_path,
+) -> None:
+    """사이클 예산 3 + 관심종목 우선. 나머지는 다음 주기가 이어서 판단한다."""
+    worker = _worker_module()
+    state, path = _judgment_fixture(tmp_path, monkeypatch, worker, {
+        "AAA": 51.0, "BBB": 90.0, "CCC": 10.0, "DDD": 80.0,
+    })
+    WatchlistCurationStore(watchlist_path(state)).save(
+        add_registration({}, "AAA", "manual", "owner note", on_date="2026-06-15")
+    )
+    seen: list[str] = []
+
+    def fake_produce(entry, *, symbol, policy, now, **_kwargs):
+        assert policy["version"] == "test-policy.v1"
+        assert entry["bundle"]["symbol"] == symbol  # 그 심볼의 번들만 넘어간다
+        seen.append(symbol)
+        return _fake_outcome(entry, symbol)
+
+    monkeypatch.setattr(worker, "produce_symbol_judgment", fake_produce)
+
+    assert worker._refresh_external_judgment_once() is True
+    assert seen == ["AAA", "BBB", "CCC"]  # 관심종목 → |aggregate-50| 큰 순
+    stored = worker.read_json_or_none(path)["symbols"]
+    assert {symbol for symbol, entry in stored.items() if "judgment" in entry} == {
+        "AAA", "BBB", "CCC",
+    }
+    assert stored["AAA"]["judgment"]["applied_score_delta"] == -4.0
+
+
+def test_external_judgment_slot_skips_symbols_that_already_have_a_verdict(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    state, path = _judgment_fixture(tmp_path, monkeypatch, worker, {"AAA": 90.0})
+    doc = worker.read_json_or_none(path)
+    doc["symbols"]["AAA"]["judgment"] = _fake_outcome(
+        doc["symbols"]["AAA"], "AAA", status="ABSTAINED",
+    ).record
+    write_json(path, doc)
+    monkeypatch.setattr(
+        worker, "produce_symbol_judgment",
+        lambda *_args, **_kwargs: pytest.fail("이미 판단이 있는 번들을 다시 물었다"),
+    )
+
+    assert worker._refresh_external_judgment_once() is False
+    assert state.exists()
+
+
+def test_external_judgment_slot_stops_the_cycle_when_the_local_llm_is_down(
+    monkeypatch, tmp_path,
+) -> None:
+    """전송 실패는 그 사이클을 접을 뿐 판단으로 영속되지 않는다(기권 위장 금지)."""
+    worker = _worker_module()
+    _state, path = _judgment_fixture(tmp_path, monkeypatch, worker, {"AAA": 90.0, "BBB": 80.0})
+    from trade.application.external_context_features import JudgmentOutcome
+
+    seen: list[str] = []
+
+    def fake_produce(entry, *, symbol, policy, now, **_kwargs):
+        seen.append(symbol)
+        return JudgmentOutcome(symbol, "TRANSPORT_FAILED", None, "llm_call_failed:TimeoutError")
+
+    monkeypatch.setattr(worker, "produce_symbol_judgment", fake_produce)
+
+    assert worker._refresh_external_judgment_once() is False
+    assert seen == ["AAA"]  # 첫 실패에서 사이클을 접는다
+    stored = worker.read_json_or_none(path)["symbols"]
+    assert all("judgment" not in entry for entry in stored.values())
+
+
+def test_external_judgment_slot_refuses_a_bundle_from_another_policy_version(
+    monkeypatch, tmp_path,
+) -> None:
+    worker = _worker_module()
+    _state, _path = _judgment_fixture(
+        tmp_path, monkeypatch, worker, {"AAA": 90.0}, policy_version="other-policy.v9",
+    )
+    monkeypatch.setattr(
+        worker, "produce_symbol_judgment",
+        lambda *_args, **_kwargs: pytest.fail("정책이 다른 번들 위에서 판단했다"),
+    )
+
+    assert worker._refresh_external_judgment_once() is False
+
+
+def test_external_judgment_slot_is_inert_without_a_bundle_document(monkeypatch, tmp_path) -> None:
+    worker = _worker_module()
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(
+        worker, "worker_dirs", lambda: (state, tmp_path / "observe", tmp_path / "ledger"),
+    )
+    monkeypatch.setattr(
+        worker, "produce_symbol_judgment",
+        lambda *_args, **_kwargs: pytest.fail("번들 없이 로컬 LLM 을 불렀다"),
+    )
+
+    assert worker._refresh_external_judgment_once() is False
+
+
+def test_worker_starts_one_daemon_external_judgment_thread(monkeypatch) -> None:
+    worker = _worker_module()
+    created = []
+
+    class FakeThread:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.started = False
+            created.append(self)
+
+        def is_alive(self):
+            return self.started
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(worker.threading, "Thread", FakeThread)
+
+    first = worker._start_external_judgment()
+    second = worker._start_external_judgment()
+
+    assert first is second
+    assert len(created) == 1
+    assert created[0].kwargs["daemon"] is True
+    assert created[0].kwargs["name"] == "desk-external-judgment"

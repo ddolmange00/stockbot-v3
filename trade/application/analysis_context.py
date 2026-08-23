@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from trade.application.external_context_features import load_external_context_summaries
 from trade.observe.market_context.theme_cluster import (
     THEME_CLUSTER_MEMBER,
     THEME_LEADER_CANDIDATE,
@@ -62,6 +63,7 @@ from trade.shared.contracts.core_screen_deep import (
     load_core_screen_deep,
 )
 from trade.shared.paths import (
+    external_context_bundles_path,
     kis_sector_master_cache_path,
     kis_sector_names_cache_path,
     kis_value_master_cache_path,
@@ -225,6 +227,9 @@ class AnalysisContextSources:
     candidate_trading_date: str = ""
     # External context remains a separately versioned bundle.  It is additive and must not replace
     # this module's research/advisory-only peers, screen, or flow facts.
+    # 채우는 주체 = :func:`load_analysis_context_sources`(durable ``external_context_bundles.json``
+    # 직독). 그 파일은 **직전 export 사이클**의 산출이라 이 맥락은 최대 한 사이클 뒤처진다 —
+    # 값마다 ``pit_cutoff_utc``/``generated_at_utc`` 가 실려 화면이 나이를 그대로 읽는다.
     external_context_by_symbol: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     # 파생 색인(생성 시 1회) — 종목 수만큼 반복 스캔하지 않기 위한 것이지 새 사실이 아니다.
@@ -329,6 +334,16 @@ def load_analysis_context_sources(
         candidate_rows=rows,
         news_digest=digest,
         candidate_trading_date=trading_date,
+        # DK-8: durable 외부 컨텍스트 번들 요약(state_dir 미지정이면 다른 루트를 조용히 읽지 않는다 —
+        # 위 마스터 캐시와 같은 규약). 파일 부재 = 빈 dict → 종목 맥락은 기존대로 None.
+        external_context_by_symbol=(
+            {} if state_dir is None
+            else _memoized(
+                "external_context_bundles",
+                (external_context_bundles_path(state_dir),),
+                lambda: load_external_context_summaries(state_dir),
+            )
+        ),
     )
 
 

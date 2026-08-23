@@ -379,3 +379,54 @@ def test_us_peer_context_ranks_same_industry_by_usd_market_cap(tmp_path) -> None
     assert context["currency"] == "USD" and context["asof"] == "20260805"
     assert context["rows"][0]["symbol"] == "AAPL"
     assert context["rows"][0]["market_cap_usd"] == 3.4e12
+
+
+# ── DK-8: durable 외부 컨텍스트 번들 배선(죽은 키 소생) ────────────────────────────────
+def test_external_context_is_filled_from_the_durable_bundle_document(tmp_path) -> None:
+    """생산자 0 이던 ``external_context_by_symbol`` 이 durable 번들에서 채워진다."""
+    from trade.shared.paths import external_context_bundles_path
+    from trade.shared.utils.atomic_json import write_json
+
+    state = tmp_path / "state"
+    write_json(external_context_bundles_path(state), {
+        "schema": "external_context_bundles.v1",
+        "generated_at_utc": "2026-06-15T05:00:00+00:00",
+        "policy_version": "external-context-policy.v1",
+        "authority": "SHADOW_DECISION",
+        "symbols": {
+            "005930": {
+                "market": "KR",
+                "evidence_ids": ["flow:005930:2026-06-14:value"],
+                "bundle": {
+                    "bundle_id": "dfb_test",
+                    "pit_cutoff_utc": "2026-06-15T05:00:00+00:00",
+                    "aggregate_score": 62.5,
+                    "coverage": 0.5,
+                    "quality_status": "INSUFFICIENT_COVERAGE",
+                    "features": {
+                        "flow": {
+                            "score": 0.6, "confidence": 0.6, "status": "OBSERVED",
+                        },
+                        "macro": {"score": None, "confidence": 0.0, "status": "UNAVAILABLE"},
+                    },
+                },
+            },
+        },
+    })
+
+    sources = load_analysis_context_sources(tmp_path / "observe", state)
+    context = build_analysis_context("005930", sources=sources)
+
+    external = context["external_context"]
+    assert external["aggregate_score"] == 62.5
+    assert external["authority"] == "SHADOW_DECISION"
+    assert external["groups"]["macro"]["status"] == "UNAVAILABLE"
+    assert external["evidence_count"] == 1
+    # 다른 종목은 번들이 없으므로 그대로 None(없는 맥락을 만들지 않는다).
+    assert build_analysis_context("000660", sources=sources)["external_context"] is None
+
+
+def test_external_context_stays_none_without_the_bundle_document(tmp_path) -> None:
+    sources = load_analysis_context_sources(tmp_path / "observe", tmp_path / "state")
+
+    assert build_analysis_context("005930", sources=sources)["external_context"] is None

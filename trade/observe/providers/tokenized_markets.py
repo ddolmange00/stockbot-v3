@@ -8,9 +8,10 @@ are cash-settled derivatives with no ownership rights.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
 
 BYBIT_INSTRUMENTS_URL = "https://api.bybit.com/v5/market/instruments-info"
 BYBIT_TICKERS_URL = "https://api.bybit.com/v5/market/tickers"
@@ -37,14 +38,35 @@ def _finite(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
+class BybitResponseError(RuntimeError):
+    """Bybit 가 본문으로 돌려준 에러(retCode != 0). 조용한 빈 목록으로 강등하지 않는다."""
+
+    def __init__(self, ret_code: str, ret_msg: str) -> None:
+        super().__init__(f"bybit retCode={ret_code} retMsg={ret_msg}")
+        self.ret_code = ret_code
+        self.ret_msg = ret_msg
+
+
 def _result_rows(payload: Any) -> list[Mapping[str, Any]]:
-    if not isinstance(payload, Mapping) or str(payload.get("retCode")) != "0":
-        return []
+    """정상 응답의 행 목록. 본문 에러·형식 파손은 예외로 올려 영수증에 남긴다."""
+    if not isinstance(payload, Mapping):
+        raise ValueError("bybit response must be an object")
+    ret_code = str(payload.get("retCode"))
+    if ret_code != "0":
+        raise BybitResponseError(ret_code, str(payload.get("retMsg") or ""))
     result = payload.get("result")
     rows = result.get("list") if isinstance(result, Mapping) else None
     if not isinstance(rows, list):
-        return []
+        raise ValueError("bybit result.list is missing")
     return [row for row in rows if isinstance(row, Mapping)]
+
+
+def bybit_next_cursor(payload: Any) -> str:
+    """페이지 절단 표식(``nextPageCursor``). 빈 문자열 = 절단 없음."""
+    result = payload.get("result") if isinstance(payload, Mapping) else None
+    if not isinstance(result, Mapping):
+        return ""
+    return str(result.get("nextPageCursor") or "").strip()
 
 
 @dataclass(frozen=True)
@@ -156,9 +178,10 @@ class TokenizedMarketsProvider:
         return response.json()
 
     def snapshot(self) -> dict[str, Any]:
-        observed = datetime.now(timezone.utc).isoformat()
+        observed = datetime.now(UTC).isoformat()
         rows: list[TokenizedMarketRow] = []
         errors: list[str] = []
+        truncated: list[str] = []
         requests: Sequence[tuple[str, str, str]] = (
             ("spot", "xstocks", SOURCE_XSTOCK),
             ("linear", "stock", SOURCE_TRADFI_PERP),
@@ -178,11 +201,24 @@ class TokenizedMarketsProvider:
                         fetched_at_utc=observed,
                     )
                 )
+                # 커서가 남아 있으면 이 패밀리는 첫 페이지만 본 것이다. 페이저는 없으므로
+                # 최소한 절단 사실을 영수증에 남겨 "전량"으로 읽히지 않게 한다.
+                for endpoint, payload in (("instruments", instruments), ("tickers", tickers)):
+                    if bybit_next_cursor(payload):
+                        truncated.append(f"{source_type}:{endpoint}")
+            except BybitResponseError as exc:
+                errors.append(f"{source_type}:RET_CODE_{exc.ret_code}")
             except Exception as exc:
                 errors.append(f"{source_type}:{type(exc).__name__}")
+        if not rows:
+            status = "UNAVAILABLE"
+        elif errors or truncated:
+            status = "PARTIAL"
+        else:
+            status = "OBSERVED"
         return {
             "schema": TOKENIZED_MARKETS_SCHEMA,
-            "status": "OBSERVED" if rows else "UNAVAILABLE",
+            "status": status,
             "as_of": observed,
             "source": "Bybit public market API",
             "rows": [asdict(row) for row in rows],
@@ -191,6 +227,7 @@ class TokenizedMarketsProvider:
                 for source in (SOURCE_XSTOCK, SOURCE_TRADFI_PERP)
             },
             "errors": errors,
+            "truncated_pages": truncated,
             "blank_reason": None if rows else "Bybit 공개 상품·시세 응답 없음.",
         }
 
@@ -199,7 +236,9 @@ __all__ = [
     "SOURCE_TRADFI_PERP",
     "SOURCE_XSTOCK",
     "TOKENIZED_MARKETS_SCHEMA",
+    "BybitResponseError",
     "TokenizedMarketRow",
     "TokenizedMarketsProvider",
+    "bybit_next_cursor",
     "parse_bybit_market",
 ]

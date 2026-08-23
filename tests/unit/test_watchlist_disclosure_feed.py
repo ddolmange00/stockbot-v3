@@ -6,14 +6,13 @@ import zipfile
 from datetime import UTC, datetime
 
 import pytest
-
+from trade.application.filing_digest import document_fingerprint, produce_filing_digest
 from trade.application.watchlist_disclosure_feed import (
     WATCHLIST_DISCLOSURE_SCHEMA,
     fetch_dart_watchlist_filings,
     parse_dart_market_page,
     refresh_watchlist_disclosures,
 )
-from trade.application.filing_digest import document_fingerprint, produce_filing_digest
 from trade.infra.surface_export import _read_watchlist_disclosures
 from trade.observe.providers.dart_client import DartApiError
 from trade.shared.paths import watchlist_disclosures_path
@@ -210,6 +209,136 @@ def test_refresh_reports_unconfigured_sources_without_inventing_empty_success(tm
     assert record["rows"] == []
     assert record["source_status"]["opendart"]["status"] == "NOT_CONFIGURED"
     assert "설정되지" in record["blank_reason"]
+
+
+def test_failed_dart_poll_keeps_the_bootstrap_window_for_the_next_poll(tmp_path) -> None:
+    """실패한 폴이 오늘 커서를 전진시키면 전일 장마감 후 공시가 하루 종일 미수집된다."""
+    output = tmp_path / "feed.json"
+    watchlist = [{"symbol": "005930", "name": "삼성전자", "market": "KR", "active": True}]
+    windows: list[tuple[str, str]] = []
+
+    def failing(_url: str, params: dict[str, str]) -> dict:
+        windows.append((params["bgn_de"], params["end_de"]))
+        raise DartApiError("DART market disclosure status=020")
+
+    first = refresh_watchlist_disclosures(
+        watchlist_rows=watchlist,
+        output_path=output,
+        document_cache_dir=tmp_path / "cache",
+        dart_api_key="x" * 40,
+        dart_get_json=failing,
+        now=datetime(2026, 8, 21, 0, 30, tzinfo=UTC),  # KST 2026-08-21 09:30
+        bootstrap_days=2,
+    )
+
+    assert first["source_status"]["opendart"]["status"] == "FAILED"
+    assert first["dart_poll_date"] == ""
+    assert windows[0] == ("20260820", "20260821")
+
+    def recovered(_url: str, params: dict[str, str]) -> dict:
+        windows.append((params["bgn_de"], params["end_de"]))
+        return _page([_dart_row("20260820000001", filed="20260820")])
+
+    second = refresh_watchlist_disclosures(
+        watchlist_rows=watchlist,
+        output_path=output,
+        document_cache_dir=tmp_path / "cache",
+        dart_api_key="x" * 40,
+        dart_get_json=recovered,
+        now=datetime(2026, 8, 21, 1, 0, tzinfo=UTC),
+        bootstrap_days=2,
+    )
+
+    assert windows[1] == ("20260820", "20260821")  # 전일 창을 다시 훑어 결손을 복구
+    assert [row["receipt_no"] for row in second["rows"]] == ["20260820000001"]
+    assert second["dart_poll_date"] == "2026-08-21"
+    assert second["dart_seen_market_receipts"] == ["20260820000001"]
+
+
+def test_truncated_dart_poll_does_not_narrow_tomorrow_window(tmp_path) -> None:
+    def partial(_url: str, _params: dict[str, str]) -> dict:
+        return _page([_dart_row("20260821000005")], page_no=1, total_page=3)
+
+    record = refresh_watchlist_disclosures(
+        watchlist_rows=[{"symbol": "005930", "name": "삼성전자", "market": "KR", "active": True}],
+        output_path=tmp_path / "feed.json",
+        document_cache_dir=tmp_path / "cache",
+        dart_api_key="x" * 40,
+        dart_get_json=partial,
+        now=datetime(2026, 8, 21, 1, 0, tzinfo=UTC),
+        max_pages=1,
+    )
+
+    assert record["source_status"]["opendart"]["status"] == "PARTIAL"
+    assert record["dart_poll_date"] == ""
+    assert record["dart_seen_market_receipts"] == []
+
+
+def test_undated_row_is_isolated_instead_of_killing_the_refresh(tmp_path) -> None:
+    """보존 시각을 못 읽는 행 1건이 refresh 전체를 죽이면 그날 공시가 통째로 사라진다."""
+    output = tmp_path / "feed.json"
+    write_json(output, {
+        "schema_version": WATCHLIST_DISCLOSURE_SCHEMA,
+        "status": "LIVE",
+        "dart_poll_date": "2026-08-20",
+        "rows": [
+            {
+                "event_id": "DART:20260821000001", "source": "OpenDART", "market": "KR",
+                "symbol": "005930", "receipt_no": "20260821000001", "title": "손상 행",
+                "filed_date": None, "accepted_at": None, "first_seen_at_utc": None,
+            },
+            {
+                "event_id": "DART:20260821000002", "source": "OpenDART", "market": "KR",
+                "symbol": "005930", "receipt_no": "20260821000002", "title": "정상 행",
+                "filed_date": "2026-08-21",
+                "first_seen_at_utc": "2026-08-21T00:00:00+00:00",
+            },
+        ],
+    })
+
+    record = refresh_watchlist_disclosures(
+        watchlist_rows=[{"symbol": "005930", "name": "삼성전자", "market": "KR", "active": True}],
+        output_path=output,
+        document_cache_dir=tmp_path / "cache",
+        now=datetime(2026, 8, 21, 13, 0, tzinfo=UTC),
+    )
+
+    assert {row["event_id"] for row in record["rows"]} == {
+        "DART:20260821000001", "DART:20260821000002",
+    }
+    damaged = next(row for row in record["rows"] if row["receipt_no"] == "20260821000001")
+    assert damaged["retention_status"] == "UNDATED"
+    assert "판독 불가" in damaged["data_issue"]
+    assert record["undated_rows"] == 1
+    assert "FEED:1_rows_undated" in record["errors"]
+    assert record["status"] == "PARTIAL"
+
+
+def test_sec_form_families_are_not_confused_by_a_leading_digit(tmp_path) -> None:
+    def sec_fetch(_symbol: str, _cutoff: str):
+        return [
+            {
+                "accession_number": f"0000000000-26-00000{index}",
+                "filed_date": "2026-08-21",
+                "form": form,
+                "archive_url": "https://www.sec.gov/Archives/example.htm",
+            }
+            for index, form in enumerate(("4", "4/A", "40-F", "424B3"), start=1)
+        ]
+
+    record = refresh_watchlist_disclosures(
+        watchlist_rows=[{"symbol": "SHOP", "name": "Shopify", "market": "US", "active": True}],
+        output_path=tmp_path / "feed.json",
+        document_cache_dir=tmp_path / "cache",
+        sec_fetch_filings=sec_fetch,
+        now=datetime(2026, 8, 21, 13, 0, tzinfo=UTC),
+    )
+
+    labels = {row["form_type"]: row["form_label"] for row in record["rows"]}
+    assert labels["4"] == "내부자 거래"
+    assert labels["4/A"] == "내부자 거래"
+    assert labels["40-F"] == "기타 공시"  # 외국기업 연차보고를 내부자 거래로 읽지 않는다
+    assert labels["424B3"] == "자본조달"
 
 
 def test_surface_projection_attaches_only_matching_cached_llm_digest(tmp_path) -> None:

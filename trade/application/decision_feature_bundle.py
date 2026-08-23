@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
+import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -88,6 +90,24 @@ def _finite(value: object) -> float | None:
     return result if math.isfinite(result) else None
 
 
+_UNUSABLE_STATUS_TOKENS = frozenset({"STALE", "BROKEN", "ERROR", "UNAVAILABLE"})
+
+
+def _status_unusable(value: object) -> bool:
+    """Return True for unusable evidence statuses, including case and suffix families.
+
+    ``UNAVAILABLE_NO_CREDENTIALS``/``stale_cache``/``ERROR-TIMEOUT`` all reduce to a denied
+    token, so a provider cannot smuggle unusable rows past the gate by decorating the status.
+    Contract: a row **without** a ``status`` key is accepted — several providers emit rows only
+    on success and never carry a status field, and the score/confidence/evidence-id gates below
+    still apply. Only an explicitly unusable status is rejected here.
+    """
+    text = str(value or "").strip().upper()
+    if not text:
+        return False
+    return bool({token for token in re.split(r"[^A-Z0-9]+", text) if token} & _UNUSABLE_STATUS_TOKENS)
+
+
 def _evidence_id(row: Mapping[str, Any]) -> str | None:
     for key in ("evidence_id", "event_id", "post_id", "relation_id", "signal_id"):
         value = str(row.get(key) or "").strip()
@@ -103,13 +123,12 @@ def _feature(
     symbol: str,
     cutoff: datetime,
 ) -> DecisionFeature:
-    accepted: list[tuple[float, float, str, str | None]] = []
+    accepted: list[tuple[float, float, str, datetime]] = []
     reasons: set[str] = set()
     for row in rows:
-        received_text = str(
-            row.get("received_at_utc") or row.get("collected_at_utc") or row.get("as_of_utc") or ""
-        )
-        received = _instant(received_text)
+        # PIT cutoff is decided on *arrival* time only. ``as_of_utc`` is the event instant and can
+        # precede a post-cutoff arrival, so using it as a fallback would admit lookahead evidence.
+        received = _instant(row.get("received_at_utc") or row.get("collected_at_utc") or "")
         if received is None:
             reasons.add("RECEIVED_AT_MISSING")
             continue
@@ -123,7 +142,7 @@ def _feature(
         if mapped_symbol and mapped_symbol != symbol and symbol not in mapped_symbols:
             reasons.add("SYMBOL_MISMATCH")
             continue
-        if str(row.get("status") or "").upper() in {"STALE", "BROKEN", "ERROR", "UNAVAILABLE"}:
+        if _status_unusable(row.get("status")):
             reasons.add("EVIDENCE_UNUSABLE")
             continue
         score = _finite(row.get("score"))
@@ -135,32 +154,33 @@ def _feature(
         if confidence is None or not 0 <= confidence <= 1:
             reasons.add("CONFIDENCE_INVALID")
             continue
+        if confidence == 0:
+            # A zero-confidence row carries no weight in the score yet would still mark the group
+            # OBSERVED and fill coverage, so it is rejected under its own reason code.
+            reasons.add("CONFIDENCE_ZERO")
+            continue
         if evidence_id is None:
             reasons.add("EVIDENCE_ID_MISSING")
             continue
-        accepted.append((score, confidence, evidence_id, received_text or None))
+        accepted.append((score, confidence, evidence_id, received))
     if not accepted:
         return DecisionFeature(group, None, 0.0, (), "UNAVAILABLE", None, tuple(sorted(reasons)))
-    confidence_total = sum(item[1] for item in accepted)
-    score = (
-        sum(item[0] * item[1] for item in accepted) / confidence_total
-        if confidence_total > 0
-        else statistics_mean(item[0] for item in accepted)
+    # Every accepted row has confidence > 0 (CONFIDENCE_ZERO above), so the weight sum is always
+    # positive and the weighted mean needs no unweighted fallback.
+    score = statistics.fmean(
+        [item[0] for item in accepted], weights=[item[1] for item in accepted]
     )
     return DecisionFeature(
         group=group,
         score=round(score, 10),
-        confidence=round(confidence_total / len(accepted), 10),
+        confidence=round(statistics.fmean(item[1] for item in accepted), 10),
         evidence_ids=tuple(sorted(item[2] for item in accepted)),
         status="OBSERVED",
-        as_of_utc=max((item[3] or "" for item in accepted), default="") or None,
+        # Compared and emitted as normalized UTC so mixed offsets (``+09:00`` vs ``Z``) order by
+        # instant rather than by lexicographic text.
+        as_of_utc=max(item[3] for item in accepted).isoformat(),
         reason_codes=tuple(sorted(reasons)),
     )
-
-
-def statistics_mean(values: Any) -> float:
-    items = list(values)
-    return sum(items) / len(items)
 
 
 def build_decision_feature_bundle(
@@ -219,7 +239,11 @@ def build_decision_feature_bundle(
         slope = _finite(calibration.get("slope"))
         intercept = _finite(calibration.get("intercept"))
         if slope is not None and intercept is not None:
-            probability = round(1 / (1 + math.exp(-(intercept + slope * aggregate))), 10)
+            # Clamp the logit before exp(): an extreme slope would otherwise raise OverflowError
+            # and kill the whole bundle build. exp(700) is finite, so the probability saturates
+            # at 0.0/1.0 instead of failing.
+            exponent = max(-700.0, min(700.0, -(intercept + slope * aggregate)))
+            probability = round(1 / (1 + math.exp(exponent)), 10)
     canonical = {
         "market": market.strip().upper(),
         "symbol": normalized_symbol,
@@ -247,6 +271,51 @@ def build_decision_feature_bundle(
         features=features,
         aggregate_score=aggregate,
         calibrated_probability=probability,
+    )
+
+
+def bundle_from_dict(raw: Mapping[str, Any]) -> DecisionFeatureBundle:
+    """``DecisionFeatureBundle.to_dict()`` 의 유일 역함수 — 판독 SSOT.
+
+    값 재해석·재계산 없이 타입 복원만 한다(권한·점수·품질은 생산 시점 값 그대로).
+    계약 필드 결손·형 위반 = KeyError/TypeError/ValueError. 실패 계약을 달리 쓰는 호출부는
+    이 함수를 감싼다 — runtime 스탬프(`trade.infra.runtime.external_context_stamp`)는 None 강등,
+    판단 계층(`external_context_features`)은 그대로 raise. 복원 로직을 여기 한 곳에 둔 이유:
+    두 소비자가 각자 역함수를 들고 있으면 필드 추가 시 조용히 어긋난다(§3-J).
+    """
+    raw_features = raw.get("features")
+    if not isinstance(raw_features, Mapping):
+        raise ValueError("bundle features must be an object")
+    features: dict[str, DecisionFeature] = {}
+    for name, feature in raw_features.items():
+        if not isinstance(feature, Mapping):
+            raise ValueError(f"feature must be an object: {name}")
+        confidence = _finite(feature.get("confidence"))
+        as_of = feature.get("as_of_utc")
+        features[str(name)] = DecisionFeature(
+            group=str(feature.get("group") or name),
+            score=_finite(feature.get("score")),
+            confidence=confidence if confidence is not None else 0.0,
+            evidence_ids=tuple(str(v) for v in (feature.get("evidence_ids") or ())),
+            status=str(feature.get("status") or ""),
+            as_of_utc=(str(as_of) if isinstance(as_of, str) and as_of else None),
+            reason_codes=tuple(str(v) for v in (feature.get("reason_codes") or ())),
+        )
+    coverage = _finite(raw["coverage"])
+    if coverage is None:
+        raise ValueError("bundle coverage must be finite")
+    return DecisionFeatureBundle(
+        bundle_id=str(raw["bundle_id"]),
+        market=str(raw["market"]),
+        symbol=str(raw["symbol"]),
+        pit_cutoff_utc=str(raw["pit_cutoff_utc"]),
+        authority=FeatureAuthority(str(raw["authority"])),
+        policy_version=str(raw["policy_version"]),
+        coverage=coverage,
+        quality_status=str(raw["quality_status"]),
+        features=features,
+        aggregate_score=_finite(raw.get("aggregate_score")),
+        calibrated_probability=_finite(raw.get("calibrated_probability")),
     )
 
 
@@ -281,5 +350,6 @@ __all__ = [
     "DecisionFeatureBundle",
     "FeatureAuthority",
     "build_decision_feature_bundle",
+    "bundle_from_dict",
     "evaluate_eligibility",
 ]

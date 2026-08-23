@@ -80,6 +80,8 @@ from pathlib import Path
 import httpx
 from surface.telegram.notifier import BackgroundNotifier, TelegramNotifier
 
+from trade.application.decision_feature_bundle import DecisionFeatureBundle
+from trade.application.external_context_features import load_external_context_bundles
 from trade.entry.activation.conditions import ActivationParams
 from trade.entry.activation.models import ActivationContext
 from trade.entry.assembly.position_factory import build_position
@@ -136,6 +138,7 @@ from trade.execute.order_state_machine import OrderRecord, OrderState
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
 from trade.execute.shadow_broker import OrderType, PaperFill, Side
 from trade.infra.notify import make_alert_sink
+from trade.infra.runtime import external_context_stamp as ectx
 from trade.infra.runtime.heartbeat import make_heartbeat_writer, make_progress_pulse, safe_fire
 from trade.infra.runtime.live_boot import (
     LiveRuntime,
@@ -3646,6 +3649,45 @@ def _submit_ladder_leg1(
     return sub
 
 
+# ------------------- DK-8: 외부 컨텍스트 counterfactual 스탬프(관측 전용) -------------------
+# 판독기·스탬프 계약 SSOT = :mod:`trade.infra.runtime.external_context_stamp`(shadow 진입 경로와 공유 —
+# order_loop 이 observe_loop 를 import 하므로 반대 방향 재사용은 순환이라 공통 모듈로 분리했다).
+# 아래 4개(별칭 2 + 어댑터 2)는 이 루프의 런타임 표면(LiveRuntime)에 맞춘 얇은 배선일 뿐 로직을
+# 복제하지 않는다.
+#
+# ⛔ 행동 변화 0 (절대 계약): 스탬프의 소비 지점은 ①``EntryDecision.entry_meta``
+# (→ ENTRY_SNAPSHOT.feature_snapshot·저널) ②deny 원장 ``features`` 두 관측 sink 뿐이고, 액션·수량·
+# 가격·리스크 판정 어디에도 들어가지 않는다(잠금 = tests/unit/test_order_loop_external_context.py 의
+# 뮤테이션 절: 번들 유무·counterfactual True/False 전 조합에서 action/qty/가격 동일).
+_EXTERNAL_CONTEXT_CACHE = ectx.EXTERNAL_CONTEXT_CACHE  # 같은 dict 객체(테스트 격리 훅 = clear())
+_decision_bundle_or_none = ectx.decision_bundle_or_none
+
+
+def _external_context_bundles(state_root: Path) -> dict[str, DecisionFeatureBundle]:
+    """durable 번들 문서 → ``{심볼: 번들}``(mtime 캐시). 부재/파손 = ``{}``(스탬프 없음).
+
+    ``load_external_context_bundles`` 를 이 모듈 이름공간에서 넘긴다(판독 이원화 0 + 이 루프 전용
+    판독 계측/격리 훅 유지).
+    """
+    return ectx.external_context_bundles(state_root, load=load_external_context_bundles)
+
+
+def _external_context_entry_stamp(
+    runtime: LiveRuntime, *, symbol: str
+) -> dict[str, object] | None:
+    """진입 결정 직후의 외부 컨텍스트 counterfactual 스탬프. 번들 없음/실패 = ``None``(honest 결측).
+
+    ``mode``·state_root 는 이 런의 실제 파티션에서 뽑아 그대로 넘긴다 — 권한 판정을 여기서 다시
+    만들지 않는다. 어떤 예외도 진입 흐름으로 새지 않는다(공유 헬퍼가 fail-soft).
+    """
+    return ectx.external_context_entry_stamp(
+        runtime.partition.state_dir.parent,
+        mode=runtime.mode.value,
+        symbol=symbol,
+        read=_external_context_bundles,  # 모듈 전역 조회(호출 시점 해석 — 계측/격리 훅 유지)
+    )
+
+
 # --------------------------- S5: entry submission ---------------------------
 
 
@@ -4337,6 +4379,20 @@ def _evaluate_and_submit_entry(
             entry_meta=_entry_meta,
             plan_target_qty=_loose_plan_target_qty,
         )
+    # DK-8: 외부 컨텍스트 counterfactual 스탬프. **decision 은 위에서 이미 확정됐고** 이 값은 관측
+    # sink(저널 entry_meta·아래 deny 원장 features)로만 흐른다 — 액션·수량·가격·리스크 무영향.
+    # 영속 대상 결정만 스탬프한다: ENTER 계열(저널 ENTRY_SNAPSHOT) + BLOCK/REJECT(deny 원장).
+    # WATCH_TRIGGER/QUEUE_PULLBACK 은 대기 상태(영속 대상 아님) → 스탬프 생략.
+    _ectx_stamp = (
+        _external_context_entry_stamp(runtime, symbol=symbol)
+        if decision.is_entering or decision.action in (EntryAction.BLOCK, EntryAction.REJECT)
+        else None
+    )
+    if _ectx_stamp is not None and decision.is_entering:
+        decision = replace(
+            decision,
+            entry_meta={**(decision.entry_meta or {}), "external_context": _ectx_stamp},
+        )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
 
@@ -4357,6 +4413,9 @@ def _evaluate_and_submit_entry(
                     "conviction_grade": decision.conviction_grade,
                     "regime_state": _regime_used,
                     "loose_entry": _entry_meta["loose_entry"],
+                    # DK-8: 거절 결정에도 같은 counterfactual 스탬프(None 이면 build_deny_record 가 드롭
+                    # — 없는 사실을 빈 dict 로 채우지 않는다).
+                    "external_context": _ectx_stamp,
                 },
             )
         )

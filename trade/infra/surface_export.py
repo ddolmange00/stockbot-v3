@@ -69,6 +69,13 @@ from trade.application.chart_series_store import ChartSeriesStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.application.evaluate_scenarios_jobs import ScenarioEvaluationJobStore
 from trade.application.explain_snapshot import ExplanationStore
+from trade.application.external_context_features import (
+    FEATURES_SCHEMA as EXTERNAL_CONTEXT_FEATURES_SCHEMA,
+)
+from trade.application.external_context_features import (
+    build_signal_scorecard_section,
+    refresh_external_context_features,
+)
 from trade.application.filing_digest import filing_digest_status, load_filing_digest
 from trade.application.market_brief_store import MarketBriefStore
 from trade.application.nominate_candidate import ScenarioEvaluationStore
@@ -82,6 +89,7 @@ from trade.application.toss_account_ledger import (
 )
 from trade.entry.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
+from trade.infra.desk_source_health_store import is_data_bearing_status
 from trade.infra.external_position_annotations import ExternalPositionAnnotationStore
 from trade.infra.macro_release_store import MacroReleaseStore
 from trade.infra.public_figure_store import PublicFigureStore
@@ -138,6 +146,7 @@ from trade.shared.paths import (
     index_history_cache_path,
     intake_summary_path,
     marks_path,
+    resolve_learning_dir,
     resolve_observe_dir,
     resolve_state_dir,
     scan_markers_dir,
@@ -147,6 +156,7 @@ from trade.shared.paths import (
     surface_snapshot_path,
     watch_marks_path,
     watchlist_disclosures_path,
+    watchlist_news_path,
     watchlist_path,
 )
 from trade.shared.quant.market_regime import effective_demote_axes, effective_manage_regime
@@ -190,9 +200,10 @@ _SURFACE_SECTION_KEYS = (
     "command_receipts", "market_briefs", "briefing_session", "sector_rs", "sector_flow",
     "market_flow_analysis",
     "market_flows", "intake_funnel",
-    "us_market", "kr_market_news", "macro_release_analysis", "public_figure_posts", "source_health",
+    "us_market", "kr_market_news", "watchlist_news",
+    "macro_release_analysis", "public_figure_posts", "source_health",
     "open_gap_forecast", "linked_ideas", "kr_index_live", "kr_night_live",
-    "watchlist_disclosures",
+    "watchlist_disclosures", "external_context_features", "signal_scorecard",
     "tokenized_markets", "external_position_consensus", "stock_ownership_radar",
     "benchmark_race", "macro_kr", "customs_trade",
     "kr_earnings",
@@ -218,6 +229,11 @@ def _section_health(section: dict[str, Any]) -> tuple[str, str | None]:
         return "BROKEN", code
     if status == "PARTIAL":
         return "PARTIAL", None
+    # SOURCE_DATE_MISMATCH = 가격일 ≠ 수급일이라 producer 가 결합을 거부한 상태
+    # (market_flow_analysis).  데이터는 있는데 같은 세션으로 읽으면 안 되는 것이므로 PARTIAL 계열이며,
+    # 이 목록에 없으면 LIVE 로 떨어져 화면이 "정상 관측 중"이라 거짓말한다.
+    if status == "SOURCE_DATE_MISMATCH":
+        return "PARTIAL", "SECTION_SOURCE_DATE_MISMATCH"
     if status in {"PENDING", "EMPTY"}:
         return status, None
     if status == "INSUFFICIENT_SAMPLE":
@@ -227,9 +243,11 @@ def _section_health(section: dict[str, Any]) -> tuple[str, str | None]:
     # NOT_CONFIGURED = 자격증명 미배선(예: macro_kr 의 BOK_API_KEY 미설정). 데이터 오류가 아니라
     # "아직 켤 수 없는 축"이므로 UNSUPPORTED 로 읽는다 — 이 목록에 없으면 LIVE 로 떨어져 화면이
     # "정상 관측 중"이라 거짓말한다.
-    if status in {
+    # `UNAVAILABLE` 은 사유 접미사가 계속 늘어나는 계열이라(NO_APPROVED_MODEL·NO_CREDENTIALS·
+    # INSUFFICIENT_INPUTS …) 열거가 아니라 접두 판정으로 잠근다 — 열거를 놓친 새 사유가 LIVE 로
+    # 떨어지는 것이 이 함수의 반복 결함이다.
+    if status.startswith("UNAVAILABLE") or status in {
         "UNSUPPORTED", "NOT_SUPPORTED", "NOT_WIRED", "NOT_REQUESTED", "NOT_CONFIGURED",
-        "UNAVAILABLE", "UNAVAILABLE_NO_APPROVED_MODEL", "UNAVAILABLE_INSUFFICIENT_INPUTS",
     }:
         return "UNSUPPORTED", "SECTION_UNSUPPORTED"
     return "LIVE", None
@@ -2809,6 +2827,71 @@ def _read_kr_market_news(state_dir: Path) -> dict[str, Any]:
     }
 
 
+def _read_watchlist_news(state_dir: Path) -> dict[str, Any]:
+    """Project the per-watchlist-symbol news cache (no fetching in the export or the browser).
+
+    A missing file and a schema mismatch are different events: the first is "the collector has not
+    run yet", the second is "an unknown producer wrote here".  Both stay honest blanks instead of
+    an empty list that would look like "this symbol simply has no news".
+    """
+    try:
+        raw = read_json_or_none(watchlist_news_path(state_dir))
+    except (OSError, ValueError) as exc:
+        return {
+            "schema": "watchlist_news.v1", "status": "BROKEN", "rows": [],
+            "generated_at_utc": None, "source": None, "symbol_count": 0,
+            "failed_symbols": [], "blank_reason": None,
+            "error": f"관심종목 뉴스 캐시 손상: {exc}"[:300],
+        }
+    if raw is None:
+        return {
+            "schema": "watchlist_news.v1", "status": "EMPTY", "rows": [],
+            "generated_at_utc": None, "source": None, "symbol_count": 0,
+            "failed_symbols": [],
+            "blank_reason": "관심종목 뉴스 캐시 없음 — Naver 자격증명 또는 첫 수집 확인 필요",
+        }
+    if not isinstance(raw, dict) or raw.get("schema") != "watchlist_news.v1":
+        return {
+            "schema": "watchlist_news.v1", "status": "BROKEN", "rows": [],
+            "generated_at_utc": None, "source": None, "symbol_count": 0,
+            "failed_symbols": [],
+            "blank_reason": None,
+            "error": "관심종목 뉴스 캐시 스키마 불일치(구/미지원 버전).",
+        }
+    rows: list[dict[str, Any]] = []
+    for row in raw.get("rows") or []:
+        if not isinstance(row, dict) or not isinstance(row.get("symbol"), str):
+            continue
+        items = []
+        for item in row.get("items") or []:
+            if not isinstance(item, dict) or not isinstance(item.get("title"), str):
+                continue
+            items.append({
+                key: item.get(key) for key in ("title", "url", "published_at", "source")
+            })
+            if len(items) >= 5:
+                break
+        rows.append({
+            "symbol": row.get("symbol"),
+            "name": row.get("name"),
+            "market": row.get("market"),
+            "status": row.get("status"),
+            "fetched_at_utc": row.get("fetched_at_utc"),
+            "error": row.get("error"),
+            "items": items,
+        })
+    return {
+        "schema": "watchlist_news.v1",
+        "status": str(raw.get("status") or ("OK" if rows else "EMPTY")),
+        "rows": rows[:200],
+        "generated_at_utc": raw.get("generated_at_utc"),
+        "source": raw.get("source") if isinstance(raw.get("source"), str) else None,
+        "symbol_count": len(rows),
+        "failed_symbols": [str(value) for value in (raw.get("failed_symbols") or [])[:20]],
+        "blank_reason": None if rows else "관심종목이 없거나 아직 수집된 기사가 없습니다.",
+    }
+
+
 # ── 실시간 미국 지수선물 (owner 2026-07-20 "미국 지수 선물지수로 실시간") ───────────────────────
 # 국장 장중엔 미국 현물이 닫혀 있어 유의미한 실시간 신호 = 지수 **선물**(ES/NQ — 글로벌 24h 근접).
 # 소스 = Yahoo Finance chart API(무키 공개 JSON). **봇 소비**: `interpretation_brief.
@@ -3840,7 +3923,6 @@ def _benchmark_race_live(
         if _benchmark_race_provider is None:
             try:
                 from trade.observe.providers.benchmark_race import BenchmarkRaceProvider
-                from trade.shared.paths import resolve_learning_dir
 
                 _benchmark_race_provider = BenchmarkRaceProvider(
                     yahoo_daily_fetch=_fetch_yahoo_daily_charts_once,
@@ -4330,7 +4412,13 @@ def _read_macro_release_analysis(state_dir: Path) -> dict[str, Any]:
     try:
         events = MacroReleaseStore(path).latest(None, None)
         rows = [
-            interpret_macro_release(event, event.get("reactions") or {})
+            {
+                **interpret_macro_release(event, event.get("reactions") or {}),
+                # 해석 산출에는 **도착시각**이 없다. 결정 피처의 PIT 게이트는 사건 시각이 아니라
+                # 수집 시각만 쓰므로(사건 시각 폴백 = lookahead), 원 이벤트의 수집 시각을 그대로
+                # 실어 보낸다 — 없으면 그 행은 증거가 될 수 없고 그 사실이 그대로 드러난다.
+                "received_at_utc": event.get("received_at_utc"),
+            }
             for event in events
             if isinstance(event, dict)
         ]
@@ -4372,13 +4460,43 @@ def _read_source_health(state_dir: Path) -> dict[str, Any]:
         if isinstance(sources, dict)
         else []
     )
+    # 행 분류는 **여기서** 한다: "이 결과가 실데이터였나"의 어휘는 store 계약이 소유하고
+    # (:func:`is_data_bearing_status`), 화면이 상태 문자열을 다시 파싱하면 같은 판정이 두 벌이 된다.
+    problem_rows: list[str] = []
+    ok_count = 0
+    blank_count = 0
+    for row in rows:
+        stalled = bool(row.get("stalled"))
+        failed = bool(row.get("error_code") or row.get("error"))
+        bearing = is_data_bearing_status(row.get("status"))
+        row["data_bearing"] = bearing
+        if stalled or failed:
+            problem_rows.append(str(row.get("source") or "UNKNOWN"))
+        elif bearing:
+            ok_count += 1
+        else:
+            blank_count += 1
+    # 한 소스가 멈췄거나(lease 만료 RUNNING) 실패했는데 섹션이 OBSERVED 로 나가면 section_health 가
+    # LIVE 로 떨어져 화면 전역이 "전 구획 정상 관측"이라고 말한다(§3-O② 조용한 폴백). 그 경우
+    # PARTIAL 로 승격해 사유를 함께 싣는다 — error 로 올리지는 않는다(섹션 판독 자체는 성공했다).
+    partial_reason = (
+        f"소스 {len(problem_rows)}개가 실패·정지 상태입니다: {', '.join(sorted(problem_rows))}"
+        if problem_rows else None
+    )
     return {
         "schema": "desk_source_health.v1",
-        "status": "OBSERVED" if rows else "EMPTY",
+        "status": ("PARTIAL" if problem_rows else "OBSERVED") if rows else "EMPTY",
         "as_of": raw.get("updated_at_utc"),
         "rows": rows,
         "error": None,
         "blank_reason": None if rows else "source health 행 없음",
+        # additive 집계(화면이 평시에 압축 표기할 수 있게 — 재계산 0)
+        "source_count": len(rows),
+        "ok_count": ok_count,
+        "blank_count": blank_count,
+        "problem_count": len(problem_rows),
+        "problem_sources": sorted(problem_rows),
+        "partial_reason": partial_reason,
     }
 
 
@@ -4478,6 +4596,9 @@ def _read_watchlist_disclosures(observe_dir: Path) -> dict[str, Any]:
                 "importance", "summary_line", "why_it_matters", "filing_items",
                 "source_url", "first_seen_at_utc", "document_status",
                 "source_doc_fingerprint", "findings",
+                # 행 단위 보존 격리 결과(feed 가 판독 불가 행에 각인) — 화이트리스트에 없으면
+                # 표면에서 걸러져 "왜 이 행에 날짜가 없나"가 화면에서 사라진다.
+                "retention_status", "data_issue",
             )
         }
         fingerprint = source.get("source_doc_fingerprint")
@@ -4520,6 +4641,39 @@ def _read_watchlist_disclosures(observe_dir: Path) -> dict[str, Any]:
             raw.get("blank_reason") if isinstance(raw.get("blank_reason"), str) else None
         ),
     }
+
+
+def _build_external_context_features(
+    sections: dict[str, Any],
+    *,
+    settings: Any,
+    state_dir: Path,
+    now: datetime,
+) -> dict[str, Any]:
+    """외부 컨텍스트 결정 피처 섹션(DK-8). 실패는 섹션 error 로만 말하고 export 를 죽이지 않는다.
+
+    다른 섹션 격리 관례와 같다 — 이 축이 깨져도 나머지 스냅샷은 그대로 나가고, 화면은 사유를 읽는다.
+    """
+    try:
+        return refresh_external_context_features(
+            sections,
+            state_dir=state_dir,
+            learning_dir=resolve_learning_dir(settings),
+            now=now,
+        )
+    except Exception as exc:  # 계약 파손도 스냅샷 전체를 죽이지 않는다(사유는 남긴다)
+        log.warning("external_context_features_failed", extra={"error": repr(exc)[:200]})
+        return {
+            "schema": EXTERNAL_CONTEXT_FEATURES_SCHEMA,
+            "status": "BROKEN",
+            "as_of": now.astimezone(UTC).isoformat(),
+            "policy_version": None,
+            "authority": None,
+            "rows": [],
+            "blank_reason": None,
+            "error": f"외부 컨텍스트 피처 조립 실패: {type(exc).__name__}"[:300],
+            "durable_status": "NOT_ATTEMPTED",
+        }
 
 
 def _read_versioned_section(
@@ -5169,6 +5323,26 @@ def build_surface_snapshot(
         sector_rs_section, sector_flow_section,
     )
     intake_funnel_section = _read_intake_summary(resolve_observe_dir(settings), now)
+    # DK-8: 이미 수집된 로컬 산출물(수급·지분 공시·파생 프록시·공식 발표)을 정책 그룹별 PIT 증거로
+    # 묶어 심볼별 결정 피처 번들을 만들고, 그 번들을 durable 로 남기며 shadow 신호를 발행한다.
+    # 네트워크 콜 0(위 섹션들의 재판독만) · 진입 경로 비소비(authority=SHADOW_DECISION).
+    external_context_section = _build_external_context_features(
+        {
+            "watchlist": watchlist_section,
+            "candidates": candidates_section,
+            "positions": positions_section,
+            "company_analysis": company_analysis_section,
+            "stock_ownership_radar": stock_ownership_section,
+            "macro_release_analysis": macro_release_analysis_section,
+        },
+        settings=settings,
+        state_dir=state_dir,
+        now=now,
+    )
+    signal_scorecard_section = build_signal_scorecard_section(
+        learning_dir=resolve_learning_dir(settings),
+        policy_version=external_context_section.get("policy_version"),
+    )
     briefing_session_section = build_briefing_session_section(
         candidates=candidates_section,
         market_flows=market_flows_section,
@@ -5229,9 +5403,13 @@ def build_surface_snapshot(
         #   · index_live/sectors_live = 실시간 미국 지수·우량 섹터(KIS · SH-8.14-A)
         # 셋 다 해석 브리핑 입력으로 **봇이 실제로 읽는다**(표시 전용 아님).
         "us_market": _merge_us_market_sections(_read_us_market(state_dir), us_network),
-        # 관심종목 기사와 별개인 국장 시장 전체 맥락(지수·환율·금리·반도체). 수집시각과 원문
+        # 관심종목 기사(아래 watchlist_news)와 별개인 국장 시장 전체 맥락(증시·지수·환율·금리·
+        # 연준·유가·관세·반도체·2차전지 — 토픽 SSOT 는 producer 의 _KR_MARKET_NEWS_TOPICS). 수집시각과 원문
         # 링크를 보존하고 해석 입력에도 동일 행을 제공한다.
         "kr_market_news": _read_kr_market_news(state_dir),
+        # 위 시장 피드와 같은 수집기가 채우되 축이 다르다 — 관심종목 심볼별 최신 기사(라운드로빈
+        # 갱신). 화면이 관심종목 행 옆에 붙이고, 수집 실패는 행 status/error 로 그대로 남는다.
+        "watchlist_news": _read_watchlist_news(state_dir),
         # 공식 발표 PIT와 결정론 해석. 브라우저는 외부 발표 사이트를 호출하지 않는다.
         "macro_release_analysis": macro_release_analysis_section,
         # 검증된 도메인 소유/상호링크 원문만 노출하며 해석은 원문 필드와 분리한다.
@@ -5245,6 +5423,11 @@ def build_surface_snapshot(
         "open_gap_forecast": open_gap_forecast_section,
         # 1차 근거와 검증일이 있는 registry 행만 생산되는 연계 관계.
         "linked_ideas": linked_ideas_section,
+        # DK-8 외부 컨텍스트 결정 피처(shadow 관측 전용). 그룹 점수·커버리지·품질은 정책 계약이
+        # 소유하고, 방향을 읽을 1차 필드가 없는 그룹은 사유와 함께 UNAVAILABLE 로 남는다.
+        "external_context_features": external_context_section,
+        # 위 피처가 발행한 신호의 exact-session 정산 요약(gross · 정산은 워커 데일리 슬롯 소관).
+        "signal_scorecard": signal_scorecard_section,
         # KR 실시간 지수·업종(owner 2026-07-22 · SH-8.12 그룹 C 배선): KIS 3콜(60s TTL).
         # 마감 후엔 마지막 포착값 + 그때의 관측시각(나이 노출). 해석 브리핑이 실제로 소비한다.
         "kr_index_live": kr_network,

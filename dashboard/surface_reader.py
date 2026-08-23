@@ -83,8 +83,10 @@ _EXPECTED_SCHEMA = "surface_snapshot.v1"
 _SECTION_KEYS = (
     "system", "performance", "positions", "scenarios", "watchlist", "candidates",
     "briefing_session", "sector_rs", "sector_flow", "market_flows",
-    "intake_funnel", "us_market", "kr_market_news", "macro_release_analysis", "public_figure_posts",
+    "intake_funnel", "us_market", "kr_market_news", "watchlist_news",
+    "macro_release_analysis", "public_figure_posts",
     "source_health", "open_gap_forecast", "linked_ideas", "watchlist_disclosures",
+    "external_context_features", "signal_scorecard",
     "kr_earnings", "interpretation", "kr_index_live",
     "kr_night_live", "tokenized_markets", "external_position_consensus",
     "market_flow_analysis",
@@ -284,6 +286,19 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "source": None,
             **section,
         },
+        # 관심종목별 뉴스: producer _read_watchlist_news blank 형상 미러(§6 drift 가드).
+        # 봇-off 여도 rows/symbol_count 키가 사라지지 않는다 — 관심종목 화면이 "기사가 없다"와
+        # "수집기가 아직 안 돌았다"를 구분해 읽는다.
+        "watchlist_news": {
+            "schema": "watchlist_news.v1",
+            "status": "EMPTY",
+            "rows": [],
+            "generated_at_utc": None,
+            "source": None,
+            "symbol_count": 0,
+            "failed_symbols": [],
+            **section,
+        },
         "watchlist_disclosures": {
             "schema": "watchlist_disclosures.v1",
             "status": "UNAVAILABLE",
@@ -333,6 +348,35 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "status": "UNAVAILABLE",
             "as_of": None,
             "rows": [],
+            **section,
+        },
+        # DK-8 외부 컨텍스트 결정 피처: producer build_features_section blank 형상 미러(§6 drift 가드).
+        # 봇-off 여도 policy_version/authority 키가 사라지지 않는다 — 화면이 "무슨 정책의 관측이
+        # 비었는지"를 읽는다(빈 패널 위장 금지).
+        "external_context_features": {
+            "schema": "external_context_features.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "policy_version": None,
+            "authority": None,
+            "rows": [],
+            "durable_status": None,
+            **section,
+        },
+        # 위 피처가 발행한 신호의 정산 요약. summary=None 은 "표본 0"이며 0 건을 0% 로 강등하지 않는다.
+        # ``llm_*`` 는 판단 가산 레인(``<policy_version>+llm``)의 같은 지평 요약이다 — producer
+        # (build_signal_scorecard_section)가 항상 두 레인을 나란히 내므로 봇-off 형상에서도 그 키가
+        # 사라지지 않는다(화면이 "LLM 레인이 없는 것"과 "표본이 0인 것"을 구분한다 · §6 drift 가드).
+        "signal_scorecard": {
+            "schema": "signal_scorecard.v1",
+            "status": "UNAVAILABLE",
+            "as_of": None,
+            "policy_version": None,
+            "llm_policy_version": None,
+            "horizon_sessions": None,
+            "returns_basis": "GROSS_PRICE_RETURN_NO_FEES_TAX_SLIPPAGE",
+            "summary": None,
+            "llm_summary": None,
             **section,
         },
         "tokenized_markets": {

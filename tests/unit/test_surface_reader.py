@@ -68,6 +68,23 @@ def test_offline_mirror_section_keys_match_producer(tmp_path):
     assert offline["intake_funnel"]["blank_reason"]
 
 
+def test_offline_mirror_keeps_both_scorecard_lanes(tmp_path):
+    """producer(build_signal_scorecard_section)는 정책 레인과 LLM 가산 레인을 **항상 나란히** 낸다.
+
+    미러가 ``llm_summary``/``llm_policy_version`` 을 빼면 화면이 "LLM 레인이 아직 없는 것"과
+    "표본이 0인 것"을 구분하지 못한다(§6 mirror drift)."""
+    from trade.application.external_context_features import build_signal_scorecard_section
+
+    produced = build_signal_scorecard_section(
+        learning_dir=tmp_path / "learning", policy_version="external-context-policy.v1"
+    )
+    offline = SurfaceReader(tmp_path / "nope.json").state()["signal_scorecard"]
+
+    for key in produced:
+        assert key in offline, f"offline 미러에 scorecard 키 '{key}' 누락"
+    assert offline["llm_summary"] is None and offline["llm_policy_version"] is None
+
+
 def test_broken_when_corrupt(tmp_path):
     p = tmp_path / "s.json"
     p.write_text("{ not json", encoding="utf-8")

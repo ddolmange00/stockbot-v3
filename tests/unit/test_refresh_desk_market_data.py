@@ -1,6 +1,6 @@
 import importlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -16,9 +16,21 @@ def _subject():
 
 def _stub_new_axes(monkeypatch, subject) -> None:
     monkeypatch.setattr(subject, "refresh_kr_market_news", lambda *_a, **_k: None)
+    monkeypatch.setattr(subject, "refresh_watchlist_news", lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "refresh_public_figures", lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "refresh_open_gap_forecast", lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "refresh_linked_ideas", lambda *_a, **_k: None)
+
+
+def _stub_every_axis(monkeypatch, subject) -> None:
+    """네트워크 축 전부를 무해한 성공으로 대체한다(축별 정직성 자체를 보는 테스트용)."""
+    _stub_new_axes(monkeypatch, subject)
+    monkeypatch.setattr(
+        subject, "refresh_official_macro", lambda *_a, **_k: {"status": "OK", "rows": []}
+    )
+    monkeypatch.setattr(subject, "refresh_us_market_brief", lambda *_a, **_k: None)
+    monkeypatch.setattr(subject, "refresh_kr_earnings_calendar", lambda *_a, **_k: None)
+    monkeypatch.setattr(subject, "refresh_stock_ownership", lambda *_a, **_k: None)
 
 
 def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
@@ -72,7 +84,8 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     ]
     assert context_calls == [now]
     assert receipt.attempted == (
-        "official_macro", "us_market_brief", "kr_market_news", "kr_earnings", "kr_market_context",
+        "official_macro", "us_market_brief", "kr_market_news", "watchlist_news",
+        "kr_earnings", "kr_market_context",
         "stock_ownership",
         "public_figures", "open_gap_forecast", "linked_ideas",
     )
@@ -132,7 +145,8 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
 
     assert called == ["ownership"]
     assert receipt.attempted == (
-        "official_macro", "us_market_brief", "kr_market_news", "kr_earnings", "kr_market_context",
+        "official_macro", "us_market_brief", "kr_market_news", "watchlist_news",
+        "kr_earnings", "kr_market_context",
         "stock_ownership",
         "public_figures", "open_gap_forecast", "linked_ideas",
     )
@@ -162,6 +176,11 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
         subject,
         "refresh_kr_market_news",
         lambda *_a, **_k: calls.append("news"),
+    )
+    monkeypatch.setattr(
+        subject,
+        "refresh_watchlist_news",
+        lambda *_a, **_k: calls.append("watch_news"),
     )
     monkeypatch.setattr(
         subject,
@@ -199,14 +218,195 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
     second = subject.refresh_desk_market_data(Settings({}, "test"), **kwargs)
 
     assert first.attempted == (
-        "official_macro", "us_market_brief", "kr_market_news", "kr_earnings", "kr_market_context",
+        "official_macro", "us_market_brief", "kr_market_news", "watchlist_news",
+        "kr_earnings", "kr_market_context",
         "stock_ownership",
         "public_figures", "open_gap_forecast", "linked_ideas",
     )
     assert second.attempted == ()
     assert calls == [
-        "official", "us", "news", "earnings", "context", "ownership", "people", "forecast", "links",
+        "official", "us", "news", "watch_news", "earnings", "context", "ownership", "people",
+        "forecast", "links",
     ]
+
+
+def test_failed_macro_collection_is_handed_down_as_none_not_empty_calendar(
+    monkeypatch, tmp_path,
+) -> None:
+    """수집 실패는 '확인된 빈 일정'이 아니다 — 브리핑 캐시를 비우지 않도록 None 을 넘긴다."""
+    subject = _subject()
+    _stub_every_axis(monkeypatch, subject)
+    monkeypatch.setattr(
+        subject,
+        "refresh_official_macro",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("bls down")),
+    )
+    handed: list = []
+    monkeypatch.setattr(
+        subject,
+        "refresh_us_market_brief",
+        lambda *_a, **kwargs: handed.append(kwargs["official_macro_rows"]),
+    )
+
+    subject.refresh_desk_market_data(
+        Settings({}, "test"),
+        state_dir=tmp_path,
+        earnings_symbols=[],
+        now=datetime(2026, 8, 21, tzinfo=UTC),
+        market_context_refresh=lambda _cutoff: None,
+    )
+
+    assert handed == [None]
+
+
+def test_macro_rows_for_brief_separates_unknown_from_verified_empty(tmp_path) -> None:
+    subject = _subject()
+    stored = [{"event_id": "US:BLS:CPI:2026-08-12", "kind": "CPI"}]
+
+    # 소스가 답했지만 전량 드롭(PARTIAL) → 저장소 승계, 저장소도 비면 미제공(None).
+    assert subject._brief_macro_rows({"status": "PARTIAL", "rows": []}, tmp_path) is None
+    # 정상 회차의 빈 일정은 확인된 사실이므로 [] 그대로 내려간다.
+    assert subject._brief_macro_rows({"status": "OK", "rows": []}, tmp_path) == []
+    assert subject._brief_macro_rows({"status": "OK", "rows": stored}, tmp_path) == stored
+    assert subject._brief_macro_rows(None, tmp_path) is None
+
+
+def test_redacted_error_masks_every_credential_query_parameter() -> None:
+    """httpx 예외 메시지는 요청 URL 을 그대로 싣는다 — 쿼리 파라미터 이름 전부를 덮어야 한다."""
+    subject = _subject()
+    messages = {
+        "crtfc_key": "https://opendart.fss.or.kr/api/list.json?crtfc_key=REALKEY123&bgn_de=20260801",
+        "serviceKey": "https://apis.data.go.kr/x?serviceKey=REALKEY123",
+        "service_key": "GET https://apis.data.go.kr/x?service_key=REALKEY123",
+        "client_id": "naver auth failed client_id=REALKEY123",
+        "client_secret": "naver auth failed client_secret=REALKEY123",
+        "appkey": "kis reject appkey=REALKEY123",
+        "appsecret": "kis reject appsecret=REALKEY123",
+        "app_secret": "kis reject app_secret=REALKEY123",
+        "api_key": "fred api_key=REALKEY123",
+        "token": "bearer token=REALKEY123",
+    }
+    for name, message in messages.items():
+        redacted = subject._redacted_error(RuntimeError(message))
+        assert "REALKEY123" not in redacted, f"{name} 파라미터가 마스킹되지 않았다: {redacted}"
+        assert "[REDACTED]" in redacted
+
+
+def test_dart_key_never_reaches_the_durable_health_file(monkeypatch, tmp_path) -> None:
+    subject = _subject()
+    _stub_every_axis(monkeypatch, subject)
+    monkeypatch.setattr(
+        subject,
+        "refresh_kr_earnings_calendar",
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            RuntimeError(
+                "Client error '401 Unauthorized' for url "
+                "'https://opendart.fss.or.kr/api/list.json?crtfc_key=REALKEY123&bgn_de=20260801'"
+            )
+        ),
+    )
+
+    receipt = subject.refresh_desk_market_data(
+        Settings({"DART_API_KEY": "REALKEY123"}, "test"),
+        state_dir=tmp_path,
+        earnings_symbols=["005930"],
+        now=datetime(2026, 8, 21, tzinfo=UTC),
+        market_context_refresh=lambda _cutoff: None,
+    )
+
+    assert "REALKEY123" not in receipt.failures["kr_earnings"]
+    encoded = (tmp_path / "desk_source_health.json").read_text(encoding="utf-8")
+    assert "REALKEY123" not in encoded
+    assert "[REDACTED]" in encoded
+
+
+def test_missing_cadence_registration_raises_instead_of_faking_a_source_failure(
+    monkeypatch, tmp_path,
+) -> None:
+    """cadence 등록 누락은 provider 실패가 아니다 — 조용히 ERROR 로 기록되면 안 된다."""
+    subject = _subject()
+    _stub_every_axis(monkeypatch, subject)
+    monkeypatch.delitem(subject._SOURCE_CADENCE_SECONDS, "us_market_brief")
+
+    with pytest.raises(KeyError):
+        subject.refresh_desk_market_data(
+            Settings({}, "test"),
+            state_dir=tmp_path,
+            earnings_symbols=[],
+            now=datetime(2026, 8, 21, tzinfo=UTC),
+            market_context_refresh=lambda _cutoff: None,
+        )
+
+    from trade.infra.desk_source_health_store import DeskSourceHealthStore
+
+    store = DeskSourceHealthStore(tmp_path / "desk_source_health.sqlite3")
+    sources = store.snapshot(now=datetime(2026, 8, 21, tzinfo=UTC))["sources"]
+    assert "us_market_brief" not in sources
+
+
+def test_blank_axis_result_does_not_look_freshly_updated(monkeypatch, tmp_path) -> None:
+    subject = _subject()
+    _stub_every_axis(monkeypatch, subject)
+    first = datetime(2026, 8, 21, tzinfo=UTC)
+    later = first + timedelta(seconds=300)
+    outcomes = iter([
+        {"status": "OK", "row_count": 3},
+        {"status": "UNAVAILABLE_NO_CREDENTIALS", "row_count": 0},
+    ])
+    monkeypatch.setattr(subject, "refresh_linked_ideas", lambda *_a, **_k: next(outcomes))
+
+    kwargs = {
+        "state_dir": tmp_path,
+        "earnings_symbols": [],
+        "market_context_refresh": lambda _cutoff: None,
+    }
+    subject.refresh_desk_market_data(Settings({}, "test"), now=first, **kwargs)
+    subject.refresh_desk_market_data(Settings({}, "test"), now=later, **kwargs)
+
+    row = json.loads(
+        (tmp_path / "desk_source_health.json").read_text(encoding="utf-8")
+    )["sources"]["linked_ideas"]
+    assert row["status"] == "UNAVAILABLE_NO_CREDENTIALS"
+    assert row["last_success_at"] == first.isoformat()
+    assert row["age_s"] == 300.0  # 마지막 실데이터 이후
+    assert row["attempt_age_s"] == 0.0  # 시도는 방금
+    assert row["row_count"] == 0
+
+
+def test_result_of_a_lost_lease_is_not_written_over_the_new_owner(
+    monkeypatch, tmp_path, caplog,
+) -> None:
+    """lease 를 뺏긴 프로세스의 succeed 는 기각되고, 유실 사실이 로그로 남아야 한다."""
+    subject = _subject()
+    _stub_every_axis(monkeypatch, subject)
+    from trade.infra.desk_source_health_store import DeskSourceHealthStore
+
+    now = datetime(2026, 8, 21, tzinfo=UTC)
+    store = DeskSourceHealthStore(tmp_path / "desk_source_health.sqlite3")
+
+    def _steal(*_args, **_kwargs):
+        # 이 축이 도는 동안 lease(300s)가 만료돼 다른 프로세스가 재claim 한 상황을 재현한다.
+        assert store.claim(
+            "linked_ideas", now=now + timedelta(seconds=400), lease_seconds=300
+        ) is not None
+        return {"status": "OK", "row_count": 42}
+
+    monkeypatch.setattr(subject, "refresh_linked_ideas", _steal)
+    with caplog.at_level("WARNING"):
+        subject.refresh_desk_market_data(
+            Settings({}, "test"),
+            state_dir=tmp_path,
+            earnings_symbols=[],
+            now=now,
+            market_context_refresh=lambda _cutoff: None,
+        )
+
+    row = json.loads(
+        (tmp_path / "desk_source_health.json").read_text(encoding="utf-8")
+    )["sources"]["linked_ideas"]
+    assert row["status"] == "RUNNING"
+    assert row["row_count"] is None
+    assert any("lease token lost" in message for message in caplog.messages)
 
 
 def test_kr_market_news_collects_broad_topics_dedupes_and_preserves_kst_timestamp(
@@ -235,6 +435,69 @@ def test_kr_market_news_collects_broad_topics_dedupes_and_preserves_kst_timestam
     assert payload["generated_at_utc"] == now.isoformat()
     assert payload["rows"][0]["published_at"].endswith("+00:00")
     assert "<b>" not in payload["rows"][0]["title"]
+
+
+def test_kr_market_news_covers_the_axes_that_move_the_board(monkeypatch, tmp_path) -> None:
+    """토픽 축이 지수·환율·금리·반도체에서 시장 전반·연준·유가·무역·2차전지까지 넓어졌다."""
+    subject = _subject()
+    topics = {topic for topic, _query, _aliases in subject._KR_MARKET_NEWS_TOPICS}
+
+    assert {"MARKET", "FED", "OIL", "TRADE", "BATTERY"} <= topics
+    # 질의어는 항상 자기 토픽의 별칭에 포함된다(별칭 표에서 질의어가 빠지면 그 토픽이 전멸한다).
+    for _topic, query, aliases in subject._KR_MARKET_NEWS_TOPICS:
+        assert query in aliases
+    # 행 예산은 구 5토픽×30 과 같은 자리에 머문다(콜 예산 주석의 근거를 코드로 잠근다).
+    assert len(subject._KR_MARKET_NEWS_TOPICS) * subject._KR_MARKET_NEWS_DISPLAY <= 150
+
+    queried: list[tuple[str, int]] = []
+
+    def _fetch(query, **kwargs):
+        queried.append((query, kwargs["display"]))
+        return []
+
+    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
+    subject.refresh_kr_market_news(
+        Settings({"NAVER_CLIENT_ID": "id", "NAVER_CLIENT_SECRET": "secret"}, "test"),
+        tmp_path,
+        now=datetime(2026, 8, 23, 0, 20, tzinfo=UTC),
+    )
+
+    assert len(queried) == len(subject._KR_MARKET_NEWS_TOPICS)
+    assert {display for _query, display in queried} == {subject._KR_MARKET_NEWS_DISPLAY}
+
+
+def test_kr_market_news_keeps_standard_synonyms_and_still_drops_off_topic_titles(
+    monkeypatch, tmp_path,
+) -> None:
+    """별칭 표기(KOSPI·원달러)는 살리고, 토픽과 무관한 제목은 계속 버린다."""
+    subject = _subject()
+    now = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    by_query = {
+        "코스피": ["KOSPI 2,600 회복 … 외국인 순매수", "프로야구 관중 신기록"],
+        "환율": ["원·달러 환율 1,390원 마감", "환경부 신규 규제 발표"],
+    }
+
+    def _fetch(query, **_kwargs):
+        return [
+            SimpleNamespace(
+                title=title,
+                url=f"https://news.example.com/{abs(hash(title))}",
+                pub_date=datetime(2026, 8, 23, 9, 15, tzinfo=UTC),
+            )
+            for title in by_query.get(query, [])
+        ]
+
+    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
+    subject.refresh_kr_market_news(
+        Settings({"NAVER_CLIENT_ID": "id", "NAVER_CLIENT_SECRET": "secret"}, "test"),
+        tmp_path,
+        now=now,
+    )
+
+    payload = json.loads((tmp_path / "kr_market_news.json").read_text(encoding="utf-8"))
+    titles = {row["title"] for row in payload["rows"]}
+    assert titles == {"KOSPI 2,600 회복 … 외국인 순매수", "원·달러 환율 1,390원 마감"}
+    assert {row["topic"] for row in payload["rows"]} == {"KOSPI", "FX"}
 
 
 def test_completed_index_refresh_builds_market_flow_with_the_same_quote_client(
@@ -323,3 +586,278 @@ def test_completed_index_refresh_gate_uses_request_cursor_not_stale_anchor(
     subject._refresh_completed_index_context(settings, tmp_path, now)
 
     assert calls == ["20260822", "20260822"]
+
+
+def test_public_figure_revision_receipt_is_reported_not_discarded(monkeypatch, tmp_path) -> None:
+    """발행처가 이미 저장된 원문을 수정해 재도착한 사실이 결과에서 사라지지 않는다."""
+    subject = _subject()
+    monkeypatch.setattr(
+        subject, "fetch_public_figure_posts",
+        lambda *_a, **_k: SimpleNamespace(posts=[{"post_id": "p1"}], errors=[]),
+    )
+
+    class _Store:
+        def __init__(self, _path):
+            pass
+
+        def capture(self, _posts):
+            return [{"post_id": "p1", "reason": "SOURCE_CONTENT_REVISED"}]
+
+    monkeypatch.setattr(subject, "PublicFigureStore", _Store)
+    warnings: list[str] = []
+    monkeypatch.setattr(subject.log, "warning", lambda msg, *a: warnings.append(msg % a))
+
+    result = subject.refresh_public_figures(
+        Settings({}, "test"), tmp_path, now=datetime(2026, 8, 6, 0, 10, tzinfo=UTC),
+    )
+
+    assert result["revised_count"] == 1 and result["revised_post_ids"] == ["p1"]
+    assert warnings and "revised" in warnings[0]
+
+
+# ── 관심종목별 뉴스(watchlist_news.v1) ────────────────────────────────────────────
+_NAVER_SETTINGS = Settings({"NAVER_CLIENT_ID": "id", "NAVER_CLIENT_SECRET": "secret"}, "test")
+
+
+def _seed_watchlist(state_dir, symbols) -> None:
+    from trade.shared.paths import watchlist_path
+    from trade.shared.watchlist import WatchlistCurationStore, WatchlistRecord
+
+    WatchlistCurationStore(watchlist_path(state_dir)).save({
+        symbol: WatchlistRecord(
+            symbol=symbol,
+            registered_at="2026-08-20",
+            registration_source="manual",
+            registration_reason="test",
+            last_seen="2026-08-20",
+        )
+        for symbol in symbols
+    })
+
+
+def _news(title: str, url: str):
+    return SimpleNamespace(
+        title=title, url=url, pub_date=datetime(2026, 8, 23, 9, 15, tzinfo=UTC)
+    )
+
+
+def _read_watchlist_news(tmp_path) -> dict:
+    return json.loads((tmp_path / "watchlist_news.json").read_text(encoding="utf-8"))
+
+
+def test_watchlist_news_fetches_by_name_and_records_provenance(monkeypatch, tmp_path) -> None:
+    subject = _subject()
+    now = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    _seed_watchlist(tmp_path, ["005930"])
+    seen: list[tuple[str, int]] = []
+
+    def _fetch(query, **kwargs):
+        seen.append((query, kwargs["display"]))
+        return [_news("<b>삼성전자</b> 실적 발표", "https://news.example.com/a")]
+
+    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
+    result = subject.refresh_watchlist_news(
+        _NAVER_SETTINGS, tmp_path, now=now, name_fn=lambda _s: "삼성전자",
+    )
+
+    payload = _read_watchlist_news(tmp_path)
+    assert seen == [("삼성전자", subject._WATCHLIST_NEWS_DISPLAY)]
+    assert result == {"status": "OK", "row_count": 1, "last_success_at": now.isoformat()}
+    assert payload["schema"] == "watchlist_news.v1"
+    row = payload["rows"][0]
+    assert row["symbol"] == "005930" and row["name"] == "삼성전자" and row["market"] == "KR"
+    assert row["status"] == "OK" and row["fetched_at_utc"] == now.isoformat()
+    assert row["items"] == [{
+        "title": "삼성전자 실적 발표",
+        "url": "https://news.example.com/a",
+        "published_at": "2026-08-23T09:15:00+00:00",
+        "source": "Naver News Search",
+    }]
+
+
+def test_watchlist_news_rotates_oldest_first_within_the_call_budget(
+    monkeypatch, tmp_path,
+) -> None:
+    """사이클당 심볼 예산을 넘지 않고, 다음 사이클은 아직 못 본 심볼부터 본다."""
+    subject = _subject()
+    budget = subject._WATCHLIST_NEWS_SYMBOLS_PER_CYCLE
+    symbols = [f"{100000 + index:06d}" for index in range(budget + 3)]
+    _seed_watchlist(tmp_path, symbols)
+    calls: list[str] = []
+
+    def _fetch(query, **_kwargs):
+        calls.append(query)
+        return [_news(f"{query} 뉴스", f"https://news.example.com/{query}")]
+
+    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
+    first = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    subject.refresh_watchlist_news(
+        _NAVER_SETTINGS, tmp_path, now=first, name_fn=lambda symbol: f"N{symbol}",
+    )
+    assert len(calls) == budget
+    assert set(calls) == {f"N{symbol}" for symbol in symbols[:budget]}
+
+    calls.clear()
+    second = first + timedelta(minutes=15)
+    subject.refresh_watchlist_news(
+        _NAVER_SETTINGS, tmp_path, now=second, name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    assert len(calls) == budget
+    # 아직 한 번도 조회 못 한 3종목이 우선 선발되고, 방금 본 3종목은 이번 사이클에서 빠진다
+    # (라운드로빈 — 같은 상위 심볼만 계속 보면 뒤쪽 관심종목은 영원히 빈칸이다).
+    assert {f"N{symbol}" for symbol in symbols[budget:]} <= set(calls)
+    assert not {f"N{symbol}" for symbol in symbols[budget - 3 : budget]} & set(calls)
+    payload = _read_watchlist_news(tmp_path)
+    assert len(payload["rows"]) == len(symbols)
+    assert {row["status"] for row in payload["rows"]} == {"OK"}
+
+
+def test_watchlist_news_isolates_one_symbol_failure_and_keeps_prior_items(
+    monkeypatch, tmp_path,
+) -> None:
+    subject = _subject()
+    _seed_watchlist(tmp_path, ["005930", "000660"])
+    monkeypatch.setattr(
+        subject,
+        "fetch_naver_news",
+        lambda query, **_k: [_news(f"{query} 첫 수집", f"https://news.example.com/{query}")],
+    )
+    first = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    subject.refresh_watchlist_news(
+        _NAVER_SETTINGS, tmp_path, now=first, name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    def _fetch(query, **_kwargs):
+        if query == "N000660":
+            raise RuntimeError("naver api_key top-secret down")
+        return [_news(f"{query} 두번째 수집", f"https://news.example.com/{query}-2")]
+
+    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
+    second = first + timedelta(minutes=15)
+    result = subject.refresh_watchlist_news(
+        _NAVER_SETTINGS, tmp_path, now=second, name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    payload = _read_watchlist_news(tmp_path)
+    rows = {row["symbol"]: row for row in payload["rows"]}
+    assert result["status"] == "PARTIAL" and payload["failed_symbols"] == ["000660"]
+    # 실패 심볼: 직전 기사를 유지하되 성공 시각은 갱신하지 않는다(거짓 신선도 금지).
+    assert rows["000660"]["items"][0]["title"] == "N000660 첫 수집"
+    assert rows["000660"]["fetched_at_utc"] == first.isoformat()
+    assert rows["000660"]["status"] == "ERROR"
+    assert "top-secret" not in json.dumps(payload)
+    # 성공 심볼은 같은 사이클에서 정상 갱신된다(한 심볼 실패가 다른 심볼을 지우지 않는다).
+    assert rows["005930"]["items"][0]["title"] == "N005930 두번째 수집"
+    assert rows["005930"]["fetched_at_utc"] == second.isoformat()
+
+
+def test_watchlist_news_retries_failed_symbol_without_starving_the_rotation(
+    monkeypatch, tmp_path,
+) -> None:
+    """영구 실패 심볼이 슬롯을 독점하지 않는다 — 회전 기준은 마지막 '시도'다."""
+    subject = _subject()
+    budget = subject._WATCHLIST_NEWS_SYMBOLS_PER_CYCLE
+    symbols = [f"{100000 + index:06d}" for index in range(budget + 1)]
+    _seed_watchlist(tmp_path, symbols)
+    calls: list[str] = []
+
+    def _fetch(query, **_kwargs):
+        calls.append(query)
+        raise RuntimeError("always down")
+
+    monkeypatch.setattr(subject, "fetch_naver_news", _fetch)
+    first = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    subject.refresh_watchlist_news(
+        _NAVER_SETTINGS, tmp_path, now=first, name_fn=lambda symbol: f"N{symbol}",
+    )
+    calls.clear()
+    subject.refresh_watchlist_news(
+        _NAVER_SETTINGS,
+        tmp_path,
+        now=first + timedelta(minutes=15),
+        name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    assert f"N{symbols[-1]}" in calls
+
+
+def test_watchlist_news_marks_us_symbols_unsupported_without_spending_a_call(
+    monkeypatch, tmp_path,
+) -> None:
+    subject = _subject()
+    _seed_watchlist(tmp_path, ["005930", "AAPL"])
+    calls: list[str] = []
+    monkeypatch.setattr(
+        subject,
+        "fetch_naver_news",
+        lambda query, **_k: calls.append(query) or [_news("기사", "https://n.example.com/1")],
+    )
+
+    subject.refresh_watchlist_news(
+        _NAVER_SETTINGS,
+        tmp_path,
+        now=datetime(2026, 8, 23, 0, 20, tzinfo=UTC),
+        name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    rows = {row["symbol"]: row for row in _read_watchlist_news(tmp_path)["rows"]}
+    assert calls == ["N005930"]
+    assert rows["AAPL"]["status"] == "NOT_SUPPORTED_US_V1"
+    assert rows["AAPL"]["items"] == [] and rows["AAPL"]["market"] == "US"
+
+
+def test_watchlist_news_drops_removed_symbols_and_needs_credentials(
+    monkeypatch, tmp_path,
+) -> None:
+    subject = _subject()
+    _seed_watchlist(tmp_path, ["005930", "000660"])
+    monkeypatch.setattr(
+        subject,
+        "fetch_naver_news",
+        lambda query, **_k: [_news(f"{query} 기사", f"https://news.example.com/{query}")],
+    )
+    now = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    subject.refresh_watchlist_news(
+        _NAVER_SETTINGS, tmp_path, now=now, name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    _seed_watchlist(tmp_path, ["005930"])
+    subject.refresh_watchlist_news(
+        _NAVER_SETTINGS,
+        tmp_path,
+        now=now + timedelta(minutes=15),
+        name_fn=lambda symbol: f"N{symbol}",
+    )
+    payload = _read_watchlist_news(tmp_path)
+    assert [row["symbol"] for row in payload["rows"]] == ["005930"]
+
+    # 자격증명이 없으면 직전 캐시를 지우지 않고 사유만 낸다.
+    result = subject.refresh_watchlist_news(
+        Settings({}, "test"), tmp_path, now=now, name_fn=lambda symbol: f"N{symbol}",
+    )
+    assert result == {"status": "UNAVAILABLE_NO_CREDENTIALS", "row_count": 1}
+    assert _read_watchlist_news(tmp_path)["rows"][0]["symbol"] == "005930"
+
+
+def test_watchlist_news_without_resolved_name_is_honest_and_spends_no_call(
+    monkeypatch, tmp_path,
+) -> None:
+    subject = _subject()
+    _seed_watchlist(tmp_path, ["005930"])
+    calls: list[str] = []
+    monkeypatch.setattr(
+        subject, "fetch_naver_news", lambda query, **_k: calls.append(query) or [],
+    )
+
+    result = subject.refresh_watchlist_news(
+        _NAVER_SETTINGS,
+        tmp_path,
+        now=datetime(2026, 8, 23, 0, 20, tzinfo=UTC),
+        name_fn=lambda _symbol: "",
+    )
+
+    row = _read_watchlist_news(tmp_path)["rows"][0]
+    assert calls == []
+    assert result["status"] == "PARTIAL"
+    assert row["status"] == "NAME_UNRESOLVED" and row["error"]

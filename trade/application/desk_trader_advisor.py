@@ -231,6 +231,84 @@ def _project_company_analysis(
     }
 
 
+# ── DK-8: 외부 컨텍스트 결정 피처 사실 공급 ────────────────────────────────────────────
+# 시스템 프롬프트는 "시장·섹터·수급을 함께 비교하라"고 지시하는데, 차트 밖 맥락은 지금까지 서술형
+# 브리핑으로만 들어갔다. 이 블록은 **서버가 확정한 데이터**(그룹 점수·신뢰도·상태·커버리지)를 넣는다 —
+# 모델은 읽기만 하고 점수를 재계산하거나 결손 그룹을 추정으로 채울 수 없다.
+_EXTERNAL_CONTEXT_MAX_ROWS = 8
+
+
+def build_external_context_facts(
+    snapshot: Mapping[str, Any], supported_symbols: set[str],
+) -> dict[str, Any]:
+    """외부 컨텍스트 섹션 → 판단 대상 우선 bounded 투영(서술 0 · 데이터만)."""
+    source = snapshot.get("external_context_features")
+    source = source if isinstance(source, Mapping) else {}
+    rows = [row for row in (source.get("rows") or []) if isinstance(row, Mapping)]
+    ordered = sorted(
+        rows,
+        key=lambda row: (
+            0 if str(row.get("symbol") or "") in supported_symbols else 1,
+            str(row.get("symbol") or ""),
+        ),
+    )
+    selected = []
+    for row in ordered[:_EXTERNAL_CONTEXT_MAX_ROWS]:
+        groups = row.get("groups") if isinstance(row.get("groups"), Mapping) else {}
+        selected.append({
+            "symbol": row.get("symbol"),
+            "market": row.get("market"),
+            "aggregate_score": row.get("aggregate_score"),
+            "coverage": row.get("coverage"),
+            "quality_status": row.get("quality_status"),
+            "evidence_count": row.get("evidence_count"),
+            # 전 그룹의 status 를 그대로 싣는다 — 관측된 그룹만 보여주면 모델이 "나머지는 중립"으로
+            # 읽는다(결손과 중립은 다른 사실이다).
+            "groups": {
+                str(name): {
+                    "score": value.get("score"),
+                    "confidence": value.get("confidence"),
+                    "status": value.get("status"),
+                }
+                for name, value in sorted(groups.items())
+                if isinstance(value, Mapping)
+            },
+        })
+    return {
+        "status": source.get("status"),
+        "policy_version": source.get("policy_version"),
+        # 권한을 사실로 실어 모델이 이 점수를 진입 근거로 승격하지 못하게 한다.
+        "authority": source.get("authority"),
+        "aggregate_scale": "0~100, 50=방향 없음(가중 평균 0). 100 이 매수 신호 강도가 아니다.",
+        "row_count": len(rows),
+        "included_count": len(selected),
+        "rows": selected,
+        "blank_reason": source.get("blank_reason"),
+        "error": source.get("error"),
+        "scorecard": _external_context_scorecard(snapshot),
+    }
+
+
+def _external_context_scorecard(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """발행 신호의 정산 요약(적중률·표본). 표본 0 은 0% 가 아니라 '아직 없음'이다."""
+    source = snapshot.get("signal_scorecard")
+    source = source if isinstance(source, Mapping) else {}
+    summary = source.get("summary") if isinstance(source.get("summary"), Mapping) else None
+    return {
+        "status": source.get("status"),
+        "horizon_sessions": source.get("horizon_sessions"),
+        "returns_basis": source.get("returns_basis"),
+        "summary": {
+            key: summary.get(key)
+            for key in (
+                "n", "pending_n", "wins", "losses", "flat_n", "decided_n", "hit_rate",
+                "wilson95_low", "wilson95_high", "mean_signed_return_gross",
+            )
+        } if summary else None,
+        "blank_reason": source.get("blank_reason"),
+    }
+
+
 def _enforce_prompt_budget(facts: Mapping[str, Any]) -> None:
     payload = json.dumps(facts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(payload) > _MAX_FACT_SHEET_BYTES:
@@ -508,6 +586,9 @@ def _build_trader_fact_sheet(
             # 하거나 그 축을 버린다) — 서버가 확정한 비중·HHI·섹터 노출을 함께 준다.
             "concentration": build_portfolio_concentration(snapshot),
         },
+        # 차트 밖 맥락(수급 streak·지분 공시·파생 포지셔닝·거시 확인)의 서버 확정 피처.
+        # SHADOW_DECISION 권한이라 진입 근거가 아니라 배경 사실이다(authority 필드 동봉).
+        "external_context": build_external_context_facts(snapshot, supported_symbols),
         "operational_context": {
             key: _compact(
                 snapshot.get(key), max_depth=5, max_rows=context_rows,
@@ -574,7 +655,10 @@ INSUFFICIENT_DATA를 중립 점수로 바꾸지 마라. strategy_research_capabi
 PARTIAL/UNSUPPORTED인 축은 존재하는 하위 사실만
 논평하고 결손을 추정으로 채우지 마라. portfolio.concentration은 투자분(현금 제외) 기준이라 자본 기준
 비중의 상한이다 — 캡 초과를 위반으로 단정하지 말고 관측으로만 인용하고, 목표비중·수량·금액 배분을
-제시하지 마라(포트폴리오 구성 확정은 사람이 폼에서 한다). filing_intelligence의 공시를 근거로 쓰면 rationale에
+제시하지 마라(포트폴리오 구성 확정은 사람이 폼에서 한다). external_context는 SHADOW_DECISION 권한의
+관측 피처다 — 50은 방향 없음이고 quality_status가 INSUFFICIENT_COVERAGE면 단독 근거로 쓰지 마라.
+status가 UNAVAILABLE인 그룹은 중립이 아니라 결손이니 값을 추정해 채우지 마라.
+filing_intelligence의 공시를 근거로 쓰면 rationale에
 [finding_id]를 명시하라. METADATA 근거는 Item/공시의 존재만 증명하고, BODY/STRUCTURED 근거만
 그 finding text의 내용을 증명한다. FETCH_FAILED/NOT_REQUESTED는 본문을 읽은 것으로 간주하지 마라.
 출력은 한국어 JSON 객체 하나다:
@@ -590,7 +674,10 @@ PARTIAL/UNSUPPORTED인 축은 존재하는 하위 사실만
 # v3 -> v4 (DK-5): the fact sheet now carries ``portfolio.concentration`` (server-computed weights,
 # HHI, contract-cap observations, sector exposure) and the prompt states its invested-only basis.
 # The input contract changed, so the lineage moves even though the batching/schema did not.
-PROMPT_REVISION = "desk_trader_advisor.v4." + hashlib.sha1(
+# v4 -> v5 (DK-8): the fact sheet now carries ``external_context`` (per-symbol decision-feature
+# bundle groups + the issued-signal scorecard) and the prompt states its SHADOW_DECISION authority
+# and the "UNAVAILABLE is not neutral" rule.  Input contract changed → lineage moves.
+PROMPT_REVISION = "desk_trader_advisor.v5." + hashlib.sha1(
     SYSTEM_PROMPT.encode("utf-8")
 ).hexdigest()[:8]
 

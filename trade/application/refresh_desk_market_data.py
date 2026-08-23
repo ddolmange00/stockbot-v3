@@ -30,6 +30,7 @@ from trade.observe.market_context.market_context_builder import (
 )
 from trade.observe.orchestration.live_providers import (
     build_board_context_provider,
+    build_kis_master_name_fn,
     build_krx_regime_bar_source,
     build_shared_quote_client_or_none,
 )
@@ -37,11 +38,16 @@ from trade.observe.providers.kr_earnings_calendar import refresh_kr_earnings_cal
 from trade.observe.providers.linked_ideas import build_linked_ideas
 from trade.observe.providers.naver_news import fetch_naver_news
 from trade.observe.providers.public_figure_feed import fetch_public_figure_posts
-from trade.shared.paths import index_history_cache_path
 from trade.shared.market_session import KR_SESSION_COMPLETE, KST
+from trade.shared.paths import (
+    index_history_cache_path,
+    watchlist_news_path,
+    watchlist_path,
+)
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings
-from trade.shared.utils.time_utils import market_trading_date, utc_now
+from trade.shared.utils.time_utils import utc_now
+from trade.shared.watchlist import WatchlistCurationStore
 from us_trade.observe.providers.official_macro_releases import (
     MacroSourceConfig,
     collect_macro_releases,
@@ -70,6 +76,8 @@ _SOURCE_CADENCE_SECONDS = {
     "official_macro": 24 * 60 * 60,
     "us_market_brief": 5 * 60,
     "kr_market_news": 5 * 60,
+    # 관심종목 뉴스는 종목당 기사 회전이라 시장 피드보다 느려도 된다(콜 예산 보호).
+    "watchlist_news": 15 * 60,
     "kr_earnings": 5 * 60,
     "kr_market_context": 60,
     "stock_ownership": 15 * 60,
@@ -82,16 +90,52 @@ _PUBLIC_FIGURE_STORE_FILENAME = "public_figure_posts.sqlite3"
 _OPEN_GAP_FORECAST_FILENAME = "open_gap_forecast.json"
 _LINKED_IDEAS_FILENAME = "linked_ideas.json"
 _KR_MARKET_NEWS_FILENAME = "kr_market_news.json"
-_KR_MARKET_NEWS_TOPICS = (
-    ("KOSPI", "코스피"),
-    ("KOSDAQ", "코스닥"),
-    ("FX", "환율"),
-    ("RATES", "금리"),
-    ("SEMICONDUCTOR", "반도체"),
+# 국장을 움직이는 축. 각 항목 = (topic, 검색 질의, 제목 별칭).  별칭은 그 토픽의 **표준 동의어**
+# 뿐이며(코스피=KOSPI, 환율=원달러 …) 새 의미를 만들지 않는다 — 아래 제목 매칭이 질의어 정확
+# 일치만 요구하면 같은 사건을 다른 표기로 쓴 기사가 통째로 버려지기 때문이다(실패 사례: 질의
+# "코스피"인데 제목이 "KOSPI 2,600 회복"·"증시 급락"). 질의어 자신은 항상 첫 별칭이다.
+#
+# 예산(2026-08-23): 토픽 10 × display 15 = 사이클당 최대 150행(구 5×30 과 동일) → dedupe 후
+# 상한 80행도 그대로. 콜은 사이클당 10회이고 cadence 300초라 하루 최대 10×288=2,880콜이며,
+# 관심종목 뉴스(사이클당 ≤10콜 · cadence 900초 → 하루 ≤960콜)와 스캔의 종목별 news velocity 가
+# 같은 Naver 검색 무료 한도 25,000콜/일(근거 = trade/observe/providers/naver_news.py 헤더 probe
+# 기록)을 공유한다. 이 두 데스크 축의 합이 ≤3,840콜/일이라 스캔 몫을 잠식하지 않는다.
+_KR_MARKET_NEWS_TOPICS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("MARKET", "증시", ("증시", "주식시장", "증권시장")),
+    ("KOSPI", "코스피", ("코스피", "KOSPI")),
+    ("KOSDAQ", "코스닥", ("코스닥", "KOSDAQ")),
+    ("FX", "환율", ("환율", "원달러", "원·달러", "달러화", "외환")),
+    ("RATES", "금리", ("금리", "국채", "채권", "한은", "금통위")),
+    ("FED", "연준", ("연준", "FOMC", "파월")),
+    ("OIL", "유가", ("유가", "원유", "WTI", "브렌트", "OPEC")),
+    # "통상"은 부사("통상적으로")로도 흔해 별칭에서 뺀다 — 별칭은 오탐이 없는 표기만 넣는다.
+    ("TRADE", "관세", ("관세", "무역수지", "수출입")),
+    ("SEMICONDUCTOR", "반도체", ("반도체", "파운드리", "HBM", "D램")),
+    ("BATTERY", "2차전지", ("2차전지", "이차전지", "배터리", "전기차")),
 )
+_KR_MARKET_NEWS_DISPLAY = 15
+_KR_MARKET_NEWS_MAX_ROWS = 80
+# 관심종목 뉴스: 사이클(15분)당 조회할 심볼 수와 심볼당 보존 기사 수.  관심종목이 이보다 많으면
+# 가장 오래 조회하지 못한 심볼부터 라운드로빈으로 돈다(전수 조회 = 콜 폭증).
+_WATCHLIST_NEWS_SYMBOLS_PER_CYCLE = 10
+_WATCHLIST_NEWS_DISPLAY = 5
+_WATCHLIST_NEWS_ITEMS_PER_SYMBOL = 5
+# 예외 메시지에는 호출 URL 이 그대로 실린다(httpx 는 요청 URL 을 메시지에 넣는다).  따라서 쿼리
+# 파라미터 이름을 전부 덮어야 실키가 health 파일→화면까지 새지 않는다.  `\b` 대신 언더스코어를
+# 포함한 경계를 쓰는 이유: `client_secret`·`app_secret` 은 `_` 가 단어문자라 `\bsecret\b` 로 잡히지
+# 않는다.  긴 이름을 먼저 두어 짧은 대안이 앞에서 소비하지 못하게 한다.
 _SECRET_TEXT = re.compile(
-    r"(?i)\b(api[_-]?key|secret|token|authorization|account_no|bearer)\b(?:\s*[:=]?\s*[^\s,;]+)?"
+    r"(?i)(?<![0-9A-Za-z_])("
+    r"api[_-]?key|app[_-]?key|app[_-]?secret|client[_-]?id|client[_-]?secret|"
+    r"crtfc[_-]?key|service[_-]?key|access[_-]?token|secret|token|authorization|"
+    r"account_no|bearer"
+    r")(?![0-9A-Za-z_])(?:\s*[:=]?\s*[^\s,;]+)?"
 )
+
+
+def _normalized_headline(text: str) -> str:
+    """Whitespace-insensitive, case-insensitive form used for deterministic headline matching."""
+    return re.sub(r"\s+", "", text).casefold()
 
 
 def _redacted_error(exc: Exception) -> str:
@@ -112,16 +156,25 @@ def refresh_official_macro(
     )
     rows, receipts = collect_macro_releases(now, config)
     MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME).capture(rows, receipts)
+    source_receipts = [receipt for receipt in receipts if not receipt.get("event_id")]
     source_errors = [
-        receipt for receipt in receipts
-        if receipt.get("status") == "ERROR" and not receipt.get("event_id")
+        receipt for receipt in source_receipts if receipt.get("status") == "ERROR"
+    ]
+    # A source that answered but yielded nothing is a collection loss too, so it must not be
+    # reported as a healthy "OK, 0 rows" axis.  Both feed the degraded status below.
+    empty_sources = [
+        receipt for receipt in source_receipts if receipt.get("status") == "PARSED_NONE"
     ]
     return {
-        "status": "PARTIAL" if source_errors else "OK",
+        "status": "PARTIAL" if source_errors or empty_sources else "OK",
         "row_count": len(rows),
         "last_success_at": now.isoformat(),
         "rows": rows,
         "source_errors": [str(receipt.get("source") or "UNKNOWN") for receipt in source_errors],
+        "empty_sources": [
+            f"{receipt.get('source') or 'UNKNOWN'}:{receipt.get('reason') or 'PARSED_NONE'}"
+            for receipt in empty_sources
+        ],
     }
 
 
@@ -152,10 +205,12 @@ def refresh_kr_market_news(
 ) -> dict[str, object]:
     """Collect a bounded KR market-impact feed using the existing Naver News contract.
 
-    This is deliberately separate from per-symbol news velocity: the Desk needs broad index,
-    FX, rates and semiconductor context even when no current scan candidate mentions it.  Missing
-    credentials keep the last durable cache and are surfaced as unavailable; partial topic failure
-    never erases successful rows.
+    This is deliberately separate from per-symbol news velocity (``refresh_watchlist_news``): the
+    Desk needs the axes that move the whole board — broad market, index, FX, rates, the Fed, oil,
+    trade policy and the two leading sectors — even when no current scan candidate mentions them.
+    Topic membership is decided by the standard-synonym alias table above, so the same event is
+    kept regardless of spelling.  Missing credentials keep the last durable cache and are surfaced
+    as unavailable; partial topic failure never erases successful rows.
     """
     path = Path(state_dir) / _KR_MARKET_NEWS_FILENAME
     existing = None
@@ -171,27 +226,29 @@ def refresh_kr_market_news(
 
     rows: list[dict[str, object]] = []
     failed_topics: list[str] = []
-    for topic, query in _KR_MARKET_NEWS_TOPICS:
+    for topic, query, aliases in _KR_MARKET_NEWS_TOPICS:
         try:
             articles = fetch_naver_news(
                 query,
                 client_id=client_id,
                 client_secret=client_secret,
-                display=30,
+                display=_KR_MARKET_NEWS_DISPLAY,
             )
         except Exception:
             failed_topics.append(topic)
             continue
+        normalized_aliases = tuple(_normalized_headline(alias) for alias in aliases)
         for article in articles:
             title = re.sub(r"<[^>]+>", "", unescape(article.title or "")).strip()
             if not title:
                 continue
             # The per-symbol provider permits a financially worded description-only match.  That
             # is useful for company velocity but too noisy for broad terms (for example a crypto
-            # headline whose body merely mentions rates).  Market topics must occur in the title.
-            if re.sub(r"\s+", "", query).casefold() not in re.sub(
-                r"\s+", "", title
-            ).casefold():
+            # headline whose body merely mentions rates).  Market topics must still occur in the
+            # title — the alias list only widens *how the same topic is spelled* (코스피/KOSPI,
+            # 환율/원달러), so the description-only noise defence is unchanged.
+            normalized_title = _normalized_headline(title)
+            if not any(alias in normalized_title for alias in normalized_aliases):
                 continue
             rows.append({
                 "market": "KR",
@@ -215,14 +272,14 @@ def refresh_kr_market_news(
             continue
         seen.add(key)
         deduped.append(row)
-        if len(deduped) >= 80:
+        if len(deduped) >= _KR_MARKET_NEWS_MAX_ROWS:
             break
     payload = {
         "schema": "kr_market_news.v1",
         "status": "PARTIAL" if failed_topics else ("OK" if deduped else "EMPTY"),
         "generated_at_utc": now.isoformat(),
         "source": "Naver News Search API",
-        "topics": [topic for topic, _query in _KR_MARKET_NEWS_TOPICS],
+        "topics": [topic for topic, _query, _aliases in _KR_MARKET_NEWS_TOPICS],
         "failed_topics": failed_topics,
         "rows": deduped,
     }
@@ -230,6 +287,207 @@ def refresh_kr_market_news(
     return {
         "status": payload["status"],
         "row_count": len(deduped),
+        "last_success_at": now.isoformat(),
+    }
+
+
+def _is_kr_symbol(symbol: str) -> bool:
+    """KR 상장코드 판정(6자리 숫자) — ``analyze_symbol_jobs`` 와 같은 규약."""
+    return len(symbol) == 6 and symbol.isdigit()
+
+
+def _existing_watchlist_news(path: Path) -> dict[str, dict[str, object]]:
+    """직전 사이클 산출을 symbol→row 로 읽는다. 부재/손상 = 빈 맵(직전 값 없음)."""
+    raw = None
+    with suppress(OSError, ValueError, TypeError):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("schema") != "watchlist_news.v1":
+        return {}
+    out: dict[str, dict[str, object]] = {}
+    for row in raw.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        symbol = str(row.get("symbol") or "").strip().upper()
+        if symbol:
+            out[symbol] = row
+    return out
+
+
+def _watchlist_news_items(articles: Iterable[object]) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    for article in articles:
+        raw_title = getattr(article, "title", "") or ""
+        title = re.sub(r"<[^>]+>", "", unescape(str(raw_title))).strip()
+        if not title:
+            continue
+        url = getattr(article, "url", "")
+        pub = getattr(article, "pub_date", None)
+        items.append({
+            "title": title[:300],
+            "url": url if isinstance(url, str) else "",
+            "published_at": pub.isoformat() if isinstance(pub, datetime) else None,
+            "source": "Naver News Search",
+        })
+        if len(items) >= _WATCHLIST_NEWS_ITEMS_PER_SYMBOL:
+            break
+    return items
+
+
+def refresh_watchlist_news(
+    settings: Settings,
+    state_dir: str | Path,
+    *,
+    now: datetime,
+    name_fn: Callable[[str], str] | None = None,
+) -> dict[str, object]:
+    """관심종목별 최신 기사 캐시(``watchlist_news.v1``) — 화면이 종목 옆에 붙일 헤드라인 원천.
+
+    시장 전체 피드(:func:`refresh_kr_market_news`)와 축이 다르다: 이쪽은 **대표님이 실제로 보고
+    있는 종목**의 기사만 모은다.  스캔의 news velocity 와도 다르다 — velocity 는 스캔 후보에만
+    붙고 캔들 신호로 소비되며 화면에 남지 않는다.
+
+    콜 예산: 사이클당 최대 ``_WATCHLIST_NEWS_SYMBOLS_PER_CYCLE`` 심볼(cadence 900초 → 하루
+    ≤960콜).  회전 기준은 **마지막 시도 시각**이지 마지막 성공 시각이 아니다 — 성공만 기준으로
+    두면 영구 실패하는 한 종목이 슬롯을 계속 차지해 나머지가 굶는다.  성공 시각은 행의
+    ``fetched_at_utc`` 로 따로 보존해 화면이 데이터 나이를 그대로 읽는다.
+
+    부분 실패 격리: 한 심볼의 fetch 실패는 그 심볼의 직전 기사만 유지한 채 사유를 남기고, 다른
+    심볼의 갱신이나 파일 자체를 지우지 않는다.  US 심볼은 네이버 한국어 뉴스가 커버하지 않으므로
+    기사를 지어내지 않고 ``NOT_SUPPORTED_US_V1`` 로 정직 표기한다.
+    """
+    path = watchlist_news_path(Path(state_dir))
+    previous = _existing_watchlist_news(path)
+    client_id = settings.get("NAVER_CLIENT_ID", "").strip()
+    client_secret = settings.get("NAVER_CLIENT_SECRET", "").strip()
+    if not client_id or not client_secret:
+        return {
+            "status": "UNAVAILABLE_NO_CREDENTIALS",
+            "row_count": len(previous),
+        }
+
+    records = WatchlistCurationStore(watchlist_path(Path(state_dir))).load()
+    active = sorted(
+        {
+            str(symbol or "").strip().upper()
+            for symbol, record in records.items()
+            if record.active and str(symbol or "").strip()
+        }
+    )
+    kr_symbols = [symbol for symbol in active if _is_kr_symbol(symbol)]
+    # 회전: 마지막 **시도**가 오래된 순(미시도 = "" 로 가장 앞) → 같으면 심볼 순으로 결정론.
+    due = sorted(
+        kr_symbols,
+        key=lambda symbol: (
+            str((previous.get(symbol) or {}).get("last_attempt_at_utc") or ""),
+            symbol,
+        ),
+    )[:_WATCHLIST_NEWS_SYMBOLS_PER_CYCLE]
+    due_set = set(due)
+
+    # 이름 해소는 실제로 조회할 심볼이 있을 때만 만든다(마스터 캐시 지연 로드).  기본 구현은
+    # 스캔 뉴스 provider 와 같은 KIS 마스터 lookup 이며, 자기 state dir 을 settings 로 해석한다 —
+    # 이 coordinator 의 두 호출부(trade/infra/runner.py · scripts/ops/stock_analysis_worker.py)가
+    # 넘기는 state_dir 과 같은 값이다.
+    resolve_name = name_fn
+    if resolve_name is None and due:
+        resolve_name = build_kis_master_name_fn(settings)
+
+    rows: list[dict[str, object]] = []
+    refreshed: list[str] = []
+    failed: list[str] = []
+    for symbol in active:
+        prior = previous.get(symbol) or {}
+        prior_items = prior.get("items") if isinstance(prior.get("items"), list) else []
+        if not _is_kr_symbol(symbol):
+            rows.append({
+                "symbol": symbol,
+                "name": None,
+                "market": "US",
+                "items": [],
+                "fetched_at_utc": None,
+                "last_attempt_at_utc": None,
+                "status": "NOT_SUPPORTED_US_V1",
+                "error": None,
+            })
+            continue
+        if symbol not in due_set:
+            rows.append({
+                "symbol": symbol,
+                "name": prior.get("name"),
+                "market": "KR",
+                "items": prior_items,
+                "fetched_at_utc": prior.get("fetched_at_utc"),
+                "last_attempt_at_utc": prior.get("last_attempt_at_utc"),
+                "status": str(prior.get("status") or "PENDING_FIRST_FETCH"),
+                "error": prior.get("error"),
+            })
+            continue
+        name = ""
+        if resolve_name is not None:
+            with suppress(Exception):
+                name = str(resolve_name(symbol) or "").strip()
+        if not name:
+            # 종목명이 없으면 검색어가 없다 — 티커로 검색하면 사실상 0건이라(naver_news 헤더 실측)
+            # 콜을 쓰지 않고 사유만 남긴다.
+            failed.append(symbol)
+            rows.append({
+                "symbol": symbol,
+                "name": None,
+                "market": "KR",
+                "items": prior_items,
+                "fetched_at_utc": prior.get("fetched_at_utc"),
+                "last_attempt_at_utc": now.isoformat(),
+                "status": "NAME_UNRESOLVED",
+                "error": "KIS 종목 마스터에서 종목명을 찾지 못해 검색어를 만들 수 없습니다.",
+            })
+            continue
+        try:
+            articles = fetch_naver_news(
+                name,
+                client_id=client_id,
+                client_secret=client_secret,
+                display=_WATCHLIST_NEWS_DISPLAY,
+            )
+        except Exception as exc:
+            failed.append(symbol)
+            rows.append({
+                "symbol": symbol,
+                "name": name,
+                "market": "KR",
+                "items": prior_items,
+                "fetched_at_utc": prior.get("fetched_at_utc"),
+                "last_attempt_at_utc": now.isoformat(),
+                "status": "ERROR",
+                "error": _redacted_error(exc),
+            })
+            continue
+        refreshed.append(symbol)
+        rows.append({
+            "symbol": symbol,
+            "name": name,
+            "market": "KR",
+            "items": _watchlist_news_items(articles),
+            "fetched_at_utc": now.isoformat(),
+            "last_attempt_at_utc": now.isoformat(),
+            "status": "OK",
+            "error": None,
+        })
+
+    status = "EMPTY" if not rows else ("PARTIAL" if failed else "OK")
+    payload = {
+        "schema": "watchlist_news.v1",
+        "status": status,
+        "generated_at_utc": now.isoformat(),
+        "source": "Naver News Search API",
+        "symbol_count": len(rows),
+        "refreshed_symbols": refreshed,
+        "failed_symbols": failed,
+        "rows": rows,
+    }
+    write_json(path, payload)
+    return {
+        "status": status,
+        "row_count": len(rows),
         "last_success_at": now.isoformat(),
     }
 
@@ -250,12 +508,25 @@ def refresh_public_figures(
         since=(now - timedelta(days=7)).isoformat(),
         collected_at_utc=now.isoformat(),
     )
-    PublicFigureStore(Path(state_dir) / _PUBLIC_FIGURE_STORE_FILENAME).capture(receipt.posts)
+    # ``capture`` 는 **이미 저장된 원문이 발행처에서 수정돼 다시 도착한 건**의 영수증을 돌려준다
+    # (원본은 불변으로 두고 개정을 별도 테이블에 적재). 그 반환을 버리면 "원문이 바뀌었다"는 사실이
+    # 어디에도 남지 않는다 — health 스키마에는 note 칼럼이 없으므로 결과 dict + 로그로 드러낸다.
+    revisions = PublicFigureStore(
+        Path(state_dir) / _PUBLIC_FIGURE_STORE_FILENAME
+    ).capture(receipt.posts)
+    if revisions:
+        log.warning(
+            "public figure source revised %d post(s): %s",
+            len(revisions),
+            ", ".join(sorted(str(row.get("post_id") or "") for row in revisions)[:5]),
+        )
     return {
         "status": "PARTIAL" if receipt.errors else "OK",
         "row_count": len(receipt.posts),
         "last_success_at": now.isoformat(),
         "errors": [error.code for error in receipt.errors],
+        "revised_count": len(revisions),
+        "revised_post_ids": sorted(str(row.get("post_id") or "") for row in revisions)[:20],
     }
 
 
@@ -312,6 +583,23 @@ def _macro_rows(state_dir: Path) -> list[dict[str, object]]:
     if not path.exists():
         return []
     return MacroReleaseStore(path).latest(None, None)
+
+
+def _brief_macro_rows(
+    official_result: object, state_dir: Path
+) -> list[dict[str, object]] | None:
+    """Rows for the US brief, or ``None`` when this refresh did not establish a calendar.
+
+    The brief distinguishes ``None`` (not supplied — keep the cached calendar) from ``[]``
+    (verified empty calendar).  A failed or fully dropped collection must therefore never be
+    handed down as ``[]``: that would blank ``econ_calendar`` and silently disarm the
+    event-day gate that reads it.
+    """
+    if isinstance(official_result, dict) and isinstance(official_result.get("rows"), list):
+        rows = list(official_result["rows"])
+        if rows or str(official_result.get("status") or "").upper() == "OK":
+            return rows
+    return _macro_rows(state_dir) or None
 
 
 def _write_source_health(
@@ -445,7 +733,11 @@ def refresh_desk_market_data(
     health_store = DeskSourceHealthStore(root / _SOURCE_HEALTH_STORE_FILENAME)
 
     def isolate(name: str, call: Callable[[], object]) -> object | None:
-        if not health_store.claim(name, now=cutoff):
+        # cadence 조회는 try 밖이다: 축을 추가하면서 cadence 등록을 빠뜨리면 KeyError 가 provider
+        # 예외로 위장돼 "성공을 실패로" 기록한다.  등록 누락은 여기서 즉시 터져야 한다.
+        cadence_seconds = _SOURCE_CADENCE_SECONDS[name]
+        token = health_store.claim(name, now=cutoff)
+        if token is None:
             return None
         attempted.append(name)
         try:
@@ -457,30 +749,32 @@ def refresh_desk_market_data(
                 if isinstance(result, dict)
                 else "OK"
             )
-            health_store.succeed(
+            recorded = health_store.succeed(
                 name,
                 now=cutoff,
-                cadence_seconds=_SOURCE_CADENCE_SECONDS[name],
+                cadence_seconds=cadence_seconds,
+                token=token,
                 row_count=row_count if isinstance(row_count, int) else None,
                 status=result_status,
             )
-            return result
         except Exception as exc:  # surface export must continue; receipt keeps the failure visible
             failures[name] = _redacted_error(exc)
             results[name] = None
-            health_store.fail(name, now=cutoff, error=failures[name])
+            if not health_store.fail(name, now=cutoff, error=failures[name], token=token):
+                log.warning("desk market refresh %s failure not recorded: lease token lost", name)
             log.warning("desk market refresh %s failed: %r", name, exc)
             return None
+        if not recorded:
+            # lease 가 만료돼 다른 프로세스가 재claim 한 상태다.  조용히 통과하면 이 결과가
+            # 유실된 사실이 어디에도 남지 않는다.
+            log.warning("desk market refresh %s result not recorded: lease token lost", name)
+        return result
 
     official_result = isolate(
         "official_macro",
         lambda: refresh_official_macro(settings, root, now=cutoff),
     )
-    official_rows = (
-        official_result.get("rows")
-        if isinstance(official_result, dict) and isinstance(official_result.get("rows"), list)
-        else _macro_rows(root)
-    )
+    official_rows = _brief_macro_rows(official_result, root)
     isolate(
         "us_market_brief",
         lambda: refresh_us_market_brief(
@@ -494,6 +788,10 @@ def refresh_desk_market_data(
     isolate(
         "kr_market_news",
         lambda: refresh_kr_market_news(settings, root, now=cutoff),
+    )
+    isolate(
+        "watchlist_news",
+        lambda: refresh_watchlist_news(settings, root, now=cutoff),
     )
     isolate(
         "kr_earnings",
@@ -539,4 +837,5 @@ __all__ = [
     "refresh_open_gap_forecast",
     "refresh_public_figures",
     "refresh_stock_ownership",
+    "refresh_watchlist_news",
 ]

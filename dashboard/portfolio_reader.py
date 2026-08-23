@@ -29,7 +29,9 @@
     ``snapshot_fn`` 으로 **주입**받는다: ``dashboard.surface_reader`` 를 import 하는 파일은
     ``dashboard/app.py`` 하나여야 한다
     (tests/unit/test_process_boundary.py::test_web_desk_reads_one_snapshot_through_a_single_reader_owner
-    가 기계 강제 — StockChartReader 와 동형 규약).
+    가 기계 강제 — StockChartReader 와 동형 규약). 구성 조언의 **선별 근거 축**도 이 한 스냅샷에서
+    읽는다 — ``company_analysis.items[].context.screen.deep``(SC-3 2층 정본)과
+    ``external_context_features``(외부 컨텍스트 신호층 · **부재가 정상**). 새 파일을 열지 않는다.
 
 정직 규약(날조·강등 금지):
 
@@ -98,6 +100,13 @@ from trade.shared.contracts.core_book import (
 )
 from trade.shared.contracts.core_screen import (
     CORE_SCREEN_PRESENT,
+    FAMILY_MOMENTUM,
+    FAMILY_QUALITY,
+    FAMILY_VALUE,
+    FLAG_ANNUALIZATION_TAIL,
+    FLAG_CONSOLIDATED_SCALE,
+    FLAG_STALE_FISCAL,
+    FLAG_THIN_LIQUIDITY,
     core_screen_snapshot_files,
     read_core_screen_snapshot,
 )
@@ -228,6 +237,64 @@ COMPOSITION_MAX_SECTOR_ROWS = 8
 COMPOSITION_MAX_DEVIATION_ROWS = 5
 COMPOSITION_MAX_SCREEN_ROWS = 5
 
+# ── 선별 근거(evidence) 어휘 ──────────────────────────────────────────────────────────
+# "왜 이 후보인가"를 payload 가 **축과 값으로** 말하게 하는 자리다. 새 점수·새 가중을 만들지
+# 않는다 — 이미 디스크에 있는 산출물(1층 스크린 percentile · 2층 DART 정본 · 섹터 색인 · 외부
+# 컨텍스트 신호층)을 종목에 조인해 **그대로** 싣고, 순서·필터·캡만 그 위에 얹는다.
+EVIDENCE_STATUS_PRESENT = "PRESENT"
+EVIDENCE_STATUS_INSUFFICIENT = "INSUFFICIENT"   # 축이 하나도 안 붙었다(제외하지 않고 표기만)
+
+# 축 id — 화면·테스트가 문자열을 지어내지 않도록 payload 가 소유한다.
+EVIDENCE_AXIS_VALUE = "value_percentile"
+EVIDENCE_AXIS_QUALITY = "quality_percentile"
+EVIDENCE_AXIS_MOMENTUM = "momentum_percentile"
+EVIDENCE_AXIS_DEEP_VALUE = "deep_value_percentile"
+EVIDENCE_AXIS_DEEP_QUALITY = "deep_quality_percentile"
+EVIDENCE_AXIS_SECTOR = "sector"
+EVIDENCE_AXIS_EXTERNAL = "external_context"
+
+# 축의 1차 출처 라벨. 같은 이름의 두 값(1층 근사 vs 2층 정본)을 **병기**하므로 어느 소스에서 온
+# 값인지 행마다 각인한다(analysis_context 규약과 같은 정직 규칙 — 덮어쓰기 금지).
+EVIDENCE_SOURCE_SCREEN_L1 = "CORE_SCREEN_L1"          # SC-2 산업내 percentile(1층)
+EVIDENCE_SOURCE_SCREEN_L2 = "CORE_SCREEN_DEEP_L2"     # SC-3 DART 정본 재무(2층)
+EVIDENCE_SOURCE_SECTOR_INDEX = "SURFACE_SECTOR_INDEX"  # 계약 색인(보유행·분석 identity)
+EVIDENCE_SOURCE_SCREEN_SECTOR = "CORE_SCREEN_SECTOR"   # 스크린 행의 업종 마스터 값
+EVIDENCE_SOURCE_EXTERNAL = "EXTERNAL_CONTEXT_FEATURES"
+
+# 외부 컨텍스트 신호층(별도 트랙 생산자)이 표면에 싣는 섹션. **부재가 정상 케이스**다 — 생산자가
+# 아직 안 돌았거나 그 트랙이 꺼져 있으면 이 축만 빠지고 나머지 축은 그대로 산출된다.
+EXTERNAL_CONTEXT_SECTION = "external_context_features"
+EXTERNAL_CONTEXT_SCHEMA = "external_context_features.v1"
+
+# 제안 슬레이트 제약 — **순위·필터·캡만**이고 가중은 등가중 그대로다(새 가중 공식 금지).
+#   · 섹터 캡 2 = "한 섹터가 제안의 과반을 먹지 않는다"의 최소 표현이다(슬레이트 상한 5 기준 40%).
+#     이것은 **측정된 최적값이 아니라 표시 관례**이므로 payload 에 값과 그 사실을 함께 싣고,
+#     캡에 걸린 후보는 버리지 않고 사유(:data:`SLATE_DEFER_SECTOR_CAP`)와 함께 보류로 남긴다.
+#   · 슬레이트 상한은 기존 스크린 후보 칩 수(:data:`COMPOSITION_MAX_SCREEN_ROWS`)를 그대로 쓴다 —
+#     현행 관례를 바꾸지 않는다(카드 한 줄 분량).
+COMPOSITION_SLATE_SECTOR_CAP = 2
+COMPOSITION_SLATE_MAX_NAMES = COMPOSITION_MAX_SCREEN_ROWS
+# 슬레이트를 채우려 훑는 풀 상한. 캡에 걸리면 다음 후보로 내려가야 하므로 상한 없이 훑으면
+# 2,400 행 전수를 매 요청마다 조인한다 — 슬레이트 5칸을 채우기에 충분한 깊이만 본다.
+COMPOSITION_SLATE_SCAN_LIMIT = 50
+
+# 보류 사유 코드(화면이 "왜 이 상위 후보가 칩에 없나"를 말할 수 있어야 한다).
+SLATE_DEFER_SECTOR_CAP = "SECTOR_CAP"
+SLATE_DEFER_MAX_NAMES = "MAX_NAMES"
+
+# 근거 행(보유 축) 상한. 보유 수는 현실이 제한하지만 payload 는 상한을 갖는다(선형 성장 금지) —
+# 잘린 사실은 ``truncated``·총계로 남는다.
+COMPOSITION_MAX_EVIDENCE_ROWS = 12
+
+# 스크린 행 태그 → 사람이 읽는 주의 문구. 어휘는 계약이 소유하고 여기서는 옮기기만 한다 —
+# 새 태그가 생기면 라벨 없이 코드 그대로 노출된다(조용히 사라지지 않는다).
+SCREEN_FLAG_LABELS: dict[str, str] = {
+    FLAG_ANNUALIZATION_TAIL: "1분기 실적 연환산 꼬리(외삽 의심)",
+    FLAG_CONSOLIDATED_SCALE: "연결매출·지주 스케일 의심",
+    FLAG_STALE_FISCAL: "재무 기준일 노후",
+    FLAG_THIN_LIQUIDITY: "거래대금 얇음",
+}
+
 # 스크린 순위 색인 캐시 상한(파일 수). 등재일 스냅샷은 2,400여 행·2MB 라 파싱이 ~80ms 이고 데스크는
 # 15초마다 다시 읽는다 — 경로+mtime 이 같으면 파생 순위표를 재사용한다. 상한은 "최신 1건 + 편입일
 # 몇 건"을 담을 정도면 충분하고, 넘치면 가장 먼저 넣은 것을 버린다(무한 성장 금지).
@@ -304,6 +371,12 @@ def _finite(value: Any) -> float | None:
         return None
     out = float(value)
     return out if math.isfinite(out) else None
+
+
+def _round2(value: Any) -> float | None:
+    """유한 float 을 소수 2자리로(아니면 None). percentile 표기 자릿수를 계약 ``to_dict`` 과 맞춘다."""
+    number = _finite(value)
+    return None if number is None else round(number, 2)
 
 
 def _pct(numerator: float | None, denominator: float | None) -> float | None:
@@ -711,24 +784,70 @@ class _CoreRead:
         self.error = error
 
 
+class _ScreenFacts:
+    """스크린 행 1건의 **선별 근거 축**(순위·점수 밖의 값). 구성 조언의 근거 필드가 이것을 읽는다.
+
+    담는 것은 이미 스냅샷에 있는 값뿐이다 — family percentile 3축(밸류·퀄리티 대용·모멘텀),
+    업종 라벨, percentile 기준(산업내/전시장)과 그때의 산업 표본 수, 그리고 **값이 있어도 의심할
+    이유**(:data:`SCREEN_FLAG_LABELS`). 새 점수를 만들지 않는다.
+
+    ``family_scores`` 는 0~100 percentile 이고 **z-score 도 기대수익률도 아니다**(계약 docstring) —
+    필드 이름을 ``*_pctl`` 로 두는 이유다.
+    """
+
+    __slots__ = (
+        "flags", "momentum_pctl", "name", "percentile_basis", "quality_pctl",
+        "sector", "sector_code", "sector_group_size", "value_pctl",
+    )
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        sector: str,
+        sector_code: str,
+        percentile_basis: str,
+        sector_group_size: int,
+        value_pctl: float | None,
+        quality_pctl: float | None,
+        momentum_pctl: float | None,
+        flags: tuple[str, ...],
+    ) -> None:
+        self.name = name
+        self.sector = sector
+        self.sector_code = sector_code
+        self.percentile_basis = percentile_basis
+        self.sector_group_size = sector_group_size
+        self.value_pctl = value_pctl
+        self.quality_pctl = quality_pctl
+        self.momentum_pctl = momentum_pctl
+        self.flags = flags
+
+
 class _ScreenIndex:
-    """스크린 스냅샷 1건에서 뽑은 **파생 순위표**(원본 행은 버린다 — 카드가 쓰는 것은 순위·점수뿐).
+    """스크린 스냅샷 1건에서 뽑은 **파생 순위표 + 근거 축**(원본 행 객체는 버린다).
 
     ``ranks`` = 종목 → (순위, 복합점수). 스냅샷 계약이 "행은 복합점수 내림차순 정렬"을 검증하므로
     (:class:`~trade.shared.contracts.core_screen.CoreScreenSnapshot`) 순위는 행 순서 그대로다 —
     화면이 다시 정렬해 자기 순위를 만들지 않는다.
 
+    ``facts`` = 종목 → :class:`_ScreenFacts`(선별 근거 축). 순위만 남기면 "왜 이 후보인가"를 말할
+    수 없어 카드가 등수만 보여주게 된다 — 같은 파싱 1회에서 축까지 함께 뽑는다(파일 재판독 0).
+    실측(2026-08-23 · 실 스냅샷 2,422행): ``ranks`` 290KB + ``facts`` 464KB(색인 전체 1.8MB) 이고
+    캐시 상한이 :data:`_SCREEN_INDEX_CACHE_MAX` 파일이라 상주 상한도 그 배수로 묶인다.
+
     ``excluded`` = 랭킹에서 빠진 종목의 **사유**. "스크린 이탈"만 말하고 왜인지 못 말하면 화면이
     이탈을 성과 신호로 오독한다(유동성 결손과 순위 하락은 다른 사건이다).
     """
 
-    __slots__ = ("error", "excluded", "ranks", "status", "total", "trading_date")
+    __slots__ = ("error", "excluded", "facts", "ranks", "status", "total", "trading_date")
 
     def __init__(
         self,
         status: str,
         *,
         ranks: dict[str, tuple[int, float]] | None = None,
+        facts: dict[str, _ScreenFacts] | None = None,
         excluded: dict[str, tuple[str, ...]] | None = None,
         total: int = 0,
         trading_date: str | None = None,
@@ -736,6 +855,7 @@ class _ScreenIndex:
     ) -> None:
         self.status = status
         self.ranks = ranks or {}
+        self.facts = facts or {}
         self.excluded = excluded or {}
         self.total = total
         self.trading_date = trading_date
@@ -1589,6 +1709,23 @@ class PortfolioReader:
                     row.symbol: (rank, round(row.composite_score, 1))
                     for rank, row in enumerate(snapshot.rows, start=1)
                 },
+                # 선별 근거 축 — 같은 파싱에서 함께 뽑는다(순위만 남기면 "왜"를 못 말한다).
+                facts={
+                    row.symbol: _ScreenFacts(
+                        name=row.name,
+                        sector=row.sector,
+                        sector_code=row.sector_code,
+                        percentile_basis=row.percentile_basis,
+                        sector_group_size=row.sector_group_size,
+                        # 계약 to_dict 과 **같은 소수 2자리**로 맞춘다(같은 값이 표면마다 다른
+                        # 자릿수로 보이지 않게).
+                        value_pctl=_round2(row.family_scores.get(FAMILY_VALUE)),
+                        quality_pctl=_round2(row.family_scores.get(FAMILY_QUALITY)),
+                        momentum_pctl=_round2(row.family_scores.get(FAMILY_MOMENTUM)),
+                        flags=tuple(row.flags),
+                    )
+                    for row in snapshot.rows
+                },
                 excluded={
                     item.symbol: tuple(item.reasons) for item in snapshot.exclusions
                 },
@@ -2263,26 +2400,567 @@ def _seed_advice(
     }
 
 
+def _external_context_index(
+    snapshot: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """표면 ``external_context_features`` 섹션 → (종목별 축, 가용성 메타). **부재 = 정상 케이스**.
+
+    이 축의 생산자는 외부 컨텍스트 신호층(별도 트랙)이다. 그 트랙이 아직 안 돌았거나 꺼져 있으면
+    섹션 자체가 없고, 그때는 **이 축만 빠지고** 나머지 근거 축과 슬레이트는 그대로 산출된다 —
+    한 소스 부재가 카드를 통째로 지우지 않는다.
+
+    스키마가 :data:`EXTERNAL_CONTEXT_SCHEMA` 가 아니면 값을 **읽지 않는다**: 모양을 모르는 숫자를
+    점수로 쓰면 화면이 정체불명의 값을 근거라고 말하게 된다(§A 추정 금지). 그 사실은 사유로 남는다.
+    """
+    section = snapshot.get(EXTERNAL_CONTEXT_SECTION)
+    if not isinstance(section, dict):
+        return {}, {
+            "available": False,
+            "schema": None,
+            "row_count": 0,
+            "as_of": None,
+            "blank_reason": (
+                "외부 컨텍스트 신호(external_context_features) 섹션이 표면 스냅샷에 없습니다 — "
+                "그 생산자가 아직 돌지 않았습니다(이 축만 빠지고 나머지 근거는 그대로입니다)."
+            ),
+        }
+    schema = section.get("schema") if isinstance(section.get("schema"), str) else None
+    as_of = section.get("as_of") or section.get("generated_at_utc")
+    as_of = as_of if isinstance(as_of, str) else None
+    if schema != EXTERNAL_CONTEXT_SCHEMA:
+        return {}, {
+            "available": False,
+            "schema": schema,
+            "row_count": 0,
+            "as_of": as_of,
+            "blank_reason": (
+                f"외부 컨텍스트 섹션 스키마가 {schema!r} 라 {EXTERNAL_CONTEXT_SCHEMA!r} 계약과 "
+                "달라 값을 읽지 않았습니다(모양을 모르는 숫자를 근거로 쓰지 않습니다)."
+            ),
+        }
+    index: dict[str, dict[str, Any]] = {}
+    for row in section.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        symbol = row.get("symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            continue
+        score = _finite(row.get("aggregate_score"))
+        coverage = _finite(row.get("coverage"))
+        quality = row.get("quality_status")
+        index.setdefault(symbol.strip(), {
+            "aggregate_score": score,
+            "coverage": coverage,
+            "quality_status": quality if isinstance(quality, str) else None,
+        })
+    return index, {
+        "available": bool(index),
+        "schema": schema,
+        "row_count": len(index),
+        "as_of": as_of,
+        "blank_reason": (
+            None if index
+            else (
+                section.get("blank_reason")
+                if isinstance(section.get("blank_reason"), str)
+                else "외부 컨텍스트 섹션에 종목 행이 없습니다."
+            )
+        ),
+    }
+
+
+def _deep_evidence_index(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """분석 스토어 투영 → 종목별 **2층(SC-3 DART 정본) 밸류·퀄리티 percentile**.
+
+    소스는 ``company_analysis.items[].context.screen.deep`` 하나다(SC-4 가 표면 export 시점에 붙이는
+    횡단면 맥락). 1층 percentile 은 여기서 읽지 않는다 — 이 판독기는 같은 값을
+    :class:`_ScreenIndex` 에서 이미 뽑았고, 같은 숫자를 두 소스에서 읽으면 한 카드 안에서 두 진실이
+    생긴다(§7-8③). 2층은 상위 N 만 다시 재므로 대부분의 종목에 **없는 것이 정상**이다.
+    """
+    section = snapshot.get("company_analysis")
+    section = section if isinstance(section, dict) else {}
+    index: dict[str, dict[str, Any]] = {}
+    for item in section.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        symbol = item.get("symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            continue
+        context = item.get("context")
+        screen = context.get("screen") if isinstance(context, dict) else None
+        deep = screen.get("deep") if isinstance(screen, dict) else None
+        if not isinstance(deep, dict):
+            continue
+        families = deep.get("family_scores")
+        families = families if isinstance(families, dict) else {}
+        value_pctl = _finite(families.get(FAMILY_VALUE))
+        quality_pctl = _finite(families.get(FAMILY_QUALITY))
+        if value_pctl is None and quality_pctl is None:
+            continue
+        index.setdefault(symbol.strip(), {
+            "value_pctl": value_pctl,
+            "quality_pctl": quality_pctl,
+            "rank": deep.get("rank"),
+            "composite_score": _finite(deep.get("composite_score")),
+            "trading_date": (
+                deep.get("trading_date") if isinstance(deep.get("trading_date"), str) else None
+            ),
+        })
+    return index
+
+
+def _selection_evidence(
+    symbol: str,
+    *,
+    facts: _ScreenFacts | None,
+    screen_trading_date: str | None,
+    deep: dict[str, Any] | None,
+    sector: str | None,
+    sector_source: str | None,
+    external: dict[str, Any] | None,
+    external_as_of: str | None,
+    absent_reason: str | None,
+) -> dict[str, Any]:
+    """한 종목의 **"왜 이 종목인가"** — 사용한 축과 그 값(축이 없으면 없다고 말한다).
+
+    ``axes`` 는 화면·LLM 이 그대로 읽는 근거 목록이고 행마다 ``source``/``as_of`` 를 각인한다.
+    1층(:data:`EVIDENCE_SOURCE_SCREEN_L1`)과 2층 정본(:data:`EVIDENCE_SOURCE_SCREEN_L2`)은
+    **병기**한다 — 2층이 1층을 덮어쓰면 무엇이 교정됐는지 화면에서 사라진다(SC-4 규약과 동일).
+
+    축이 하나도 없으면 상태는 :data:`EVIDENCE_STATUS_INSUFFICIENT` 이고 **그래도 행은 남는다** —
+    근거가 없다는 사실 자체가 사용자가 봐야 할 정보라 후보를 조용히 지우지 않는다.
+
+    percentile 은 0~100 **등수**이지 z-score 도 기대수익률도 아니다(계약 docstring) — 값에 단위
+    라벨(``PERCENTILE``)을 붙여 화면이 이것을 수익률처럼 읽지 못하게 한다.
+    """
+    axes: list[dict[str, Any]] = []
+
+    def _add(axis: str, label: str, value: Any, unit: str, source: str, as_of: str | None) -> None:
+        if value is None:
+            return
+        axes.append({
+            "axis": axis, "label": label, "value": value,
+            "unit": unit, "source": source, "as_of": as_of,
+        })
+
+    value_pctl = facts.value_pctl if facts is not None else None
+    quality_pctl = facts.quality_pctl if facts is not None else None
+    momentum_pctl = facts.momentum_pctl if facts is not None else None
+    _add(
+        EVIDENCE_AXIS_VALUE, "밸류(산업내 percentile · 1층)", value_pctl,
+        "PERCENTILE", EVIDENCE_SOURCE_SCREEN_L1, screen_trading_date,
+    )
+    _add(
+        EVIDENCE_AXIS_QUALITY, "퀄리티 대용(산업내 percentile · 1층)", quality_pctl,
+        "PERCENTILE", EVIDENCE_SOURCE_SCREEN_L1, screen_trading_date,
+    )
+    _add(
+        EVIDENCE_AXIS_MOMENTUM, "중간 모멘텀 12-7(산업내 percentile · 1층)", momentum_pctl,
+        "PERCENTILE", EVIDENCE_SOURCE_SCREEN_L1, screen_trading_date,
+    )
+    deep_value = deep.get("value_pctl") if deep else None
+    deep_quality = deep.get("quality_pctl") if deep else None
+    deep_asof = deep.get("trading_date") if deep else None
+    _add(
+        EVIDENCE_AXIS_DEEP_VALUE, "밸류(DART 정본 재무 · 2층)", deep_value,
+        "PERCENTILE", EVIDENCE_SOURCE_SCREEN_L2, deep_asof,
+    )
+    _add(
+        EVIDENCE_AXIS_DEEP_QUALITY, "퀄리티(DART 정본 재무 · 2층)", deep_quality,
+        "PERCENTILE", EVIDENCE_SOURCE_SCREEN_L2, deep_asof,
+    )
+    _add(
+        EVIDENCE_AXIS_SECTOR, "업종", sector or None, "LABEL",
+        sector_source or EVIDENCE_SOURCE_SECTOR_INDEX, None,
+    )
+    external_score = external.get("aggregate_score") if external else None
+    _add(
+        EVIDENCE_AXIS_EXTERNAL, "외부 컨텍스트 종합(제공자 정의 척도)", external_score,
+        "SCORE", EVIDENCE_SOURCE_EXTERNAL, external_as_of,
+    )
+    cautions = [
+        {"flag": flag, "label": SCREEN_FLAG_LABELS.get(flag, flag)}
+        for flag in (facts.flags if facts is not None else ())
+    ]
+    status = EVIDENCE_STATUS_PRESENT if axes else EVIDENCE_STATUS_INSUFFICIENT
+    return {
+        "symbol": symbol,
+        "status": status,
+        "axes": axes,
+        "axis_count": len(axes),
+        # 평탄 접근(화면 편의) — 위 ``axes`` 와 **같은 값**이고 새 계산이 아니다.
+        "value_pctl": value_pctl,
+        "quality_pctl": quality_pctl,
+        "momentum_pctl": momentum_pctl,
+        "deep_value_pctl": deep_value,
+        "deep_quality_pctl": deep_quality,
+        "percentile_basis": facts.percentile_basis if facts is not None else None,
+        "sector_group_size": facts.sector_group_size if facts is not None else None,
+        "sector": sector or None,
+        "sector_source": (sector_source if sector else None),
+        "external_score": external_score,
+        "external_coverage": external.get("coverage") if external else None,
+        "external_quality_status": external.get("quality_status") if external else None,
+        "cautions": cautions,
+        "blank_reason": (
+            None if axes
+            else (
+                absent_reason
+                or f"{symbol}: 로컬 산출물(스크린 1·2층·섹터 색인·외부 컨텍스트) 어디에도 이 종목의 "
+                   "선별 축이 없습니다 — 근거 부족으로 표기만 하고 제외하지 않습니다."
+            )
+        ),
+    }
+
+
+def _evidence_sector(
+    symbol: str,
+    facts: _ScreenFacts | None,
+    sector_index: dict[str, str],
+    *,
+    prefer_screen: bool,
+) -> tuple[str | None, str | None]:
+    """(섹터 라벨, 출처) — **두 분류체계를 섞지 않도록** 축마다 기준 소스를 고정한다.
+
+    라벨 소스는 둘이고 어휘가 다르다: 계약 색인
+    (:func:`~trade.shared.contracts.portfolio_ledger.sector_by_symbol` — 보유행·분석 identity, 예
+    "전기·전자")과 스크린 행의 KIS 업종 마스터(예 "반도체"). 한 목록 안에서 두 어휘를 섞으면 **같은
+    산업이 다른 이름으로 두 칸을 차지해** 섹터 캡이 조용히 새고, 비중 합계도 두 갈래로 갈린다
+    (§7-8③ 소스 이원화 — "현재 무해"로 넘기지 않는다).
+
+    그래서 ``prefer_screen`` 으로 기준을 고정한다: 후보 슬레이트는 **전원이 스크린 행**이라 스크린
+    어휘가 유일하게 전수 커버되고(캡이 성립), 보유 근거표는 섹터 노출 카드와 같은 계약 색인 어휘를
+    쓴다(같은 화면 두 합계 금지). 어느 쪽이든 폴백을 쓰면 그 사실이 출처 라벨로 드러난다.
+    """
+    contract = sector_index.get(symbol)
+    contract = contract.strip() if isinstance(contract, str) and contract.strip() else None
+    screen_sector = facts.sector if facts is not None else ""
+    screen_sector = (
+        screen_sector.strip()
+        if isinstance(screen_sector, str) and screen_sector.strip() else None
+    )
+    order = (
+        ((screen_sector, EVIDENCE_SOURCE_SCREEN_SECTOR), (contract, EVIDENCE_SOURCE_SECTOR_INDEX))
+        if prefer_screen
+        else ((contract, EVIDENCE_SOURCE_SECTOR_INDEX), (screen_sector, EVIDENCE_SOURCE_SCREEN_SECTOR))
+    )
+    for label, source in order:
+        if label is not None:
+            return label, source
+    return None, None
+
+
+def _held_weight_by_screen_sector(
+    rows: list[dict[str, Any]], screen: _ScreenIndex
+) -> tuple[dict[str, float], int]:
+    """보유 비중을 **스크린 업종 어휘**로 합산 → (섹터→비중%, 그 어휘를 아는 보유 수).
+
+    섹터 노출 카드의 합계는 계약 색인 어휘라(:func:`sector_by_symbol`) 후보 행의 스크린 어휘와 그대로
+    비교할 수 없다. "이 후보의 섹터에 이미 몇 % 들고 있나"를 **같은 어휘로** 답하려면 보유 쪽도 그
+    어휘로 한 번 더 세야 한다 — 새 분류가 아니라 이미 스냅샷에 있는 라벨의 재집계다.
+
+    스크린에 없는 보유는 이 합계에서 빠지므로 **커버 수를 함께 돌려준다**(부분 합계를 전체처럼
+    보이지 않게 — 소비자가 그 수를 payload 에 싣는다).
+    """
+    totals: dict[str, float] = {}
+    known = 0
+    for row in rows:
+        facts = screen.facts.get(str(row.get("symbol") or ""))
+        label = facts.sector.strip() if facts is not None and facts.sector.strip() else ""
+        weight = _finite(row.get("weight_pct"))
+        if not label or weight is None:
+            continue
+        known += 1
+        totals[label] = round(totals.get(label, 0.0) + weight, 4)
+    return totals, known
+
+
+def _candidate_slate(
+    screen: _ScreenIndex,
+    *,
+    held_symbols: set[str],
+    target_symbols: set[str],
+    sector_index: dict[str, str],
+    held_sector_weight_pct: dict[str, float],
+    held_sector_known: int,
+    deep_index: dict[str, dict[str, Any]],
+    external_index: dict[str, dict[str, Any]],
+    external_meta: dict[str, Any],
+) -> dict[str, Any]:
+    """편입 후보 슬레이트 = **스크린 순위 그대로 + 미보유/미목표 필터 + 섹터 캡**(ADVISORY_ONLY).
+
+    산출 계약:
+
+      · **순위는 스크린 복합점수 순서 그대로**다(재정렬·재가중 0). 이 판독기는 점수를 만들지 않는다.
+      · **필터**는 "이미 보유·목표인 종목 제외" 하나(같은 자리를 두 번 제안하지 않는다).
+      · **캡**은 슬레이트 안 동일 섹터 :data:`COMPOSITION_SLATE_SECTOR_CAP` 종목·총
+        :data:`COMPOSITION_SLATE_MAX_NAMES` 종목이다. 캡에 걸린 후보는 **버리지 않고** 사유와 함께
+        ``deferred`` 로 남는다(숨김 금지 — §3-O ⑤).
+      · 섹터를 모르는 후보는 캡을 **적용하지 않는다**(모르는 것을 같은 섹터라고 단정하지 않는다).
+        그 사실은 행의 ``sector_capped=false`` 와 note 로 드러난다.
+      · 섹터 라벨은 **스크린 업종 어휘 하나로** 통일한다(:func:`_evidence_sector`) — 두 분류체계를
+        섞으면 같은 산업이 다른 이름으로 두 칸을 차지해 캡이 조용히 샌다. 그 어휘로 잰 **보유
+        비중**(``held_sector_weight_pct``)을 행마다 실어 "이 섹터에 이미 얼마나 있나"를 같은 자로
+        답한다(커버 수 = ``held_sector_known_count``).
+      · 각 행에 **근거 축**(:func:`_selection_evidence`)을 붙인다. 축이 하나도 없으면 상태만
+        ``INSUFFICIENT`` 이고 후보에서 빠지지는 않는다.
+
+    **사이징·주문·요청을 만들지 않는다**: 이 목록은 "분석해볼 자리"이고 편입·비중 확정은 사람이
+    분석 화면 편입 폼에서 한다.
+    """
+    rows: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    sector_counts: dict[str, int] = {}
+    pool_count = 0
+    scanned = 0
+    unknown_sector_rows = 0
+    fallback_label_rows = 0   # 스크린 어휘가 없어 계약 색인 라벨로 채운 행(캡 어휘 혼합 경고용)
+    if screen.status == SCREEN_RANKED:
+        ordered = sorted(screen.ranks.items(), key=lambda item: item[1][0])
+        for symbol, (rank, score) in ordered:
+            if symbol in held_symbols or symbol in target_symbols:
+                continue
+            # 풀 크기는 상한과 무관하게 **전수**를 센다(잘린 사실이 숨지 않는다).
+            pool_count += 1
+            slate_full = len(rows) >= COMPOSITION_SLATE_MAX_NAMES
+            if scanned >= COMPOSITION_SLATE_SCAN_LIMIT or (
+                slate_full and len(deferred) >= COMPOSITION_SLATE_MAX_NAMES
+            ):
+                continue
+            scanned += 1
+            facts = screen.facts.get(symbol)
+            sector, sector_source = _evidence_sector(
+                symbol, facts, sector_index, prefer_screen=True
+            )
+            if sector_source == EVIDENCE_SOURCE_SECTOR_INDEX:
+                fallback_label_rows += 1
+            evidence = _selection_evidence(
+                symbol,
+                facts=facts,
+                screen_trading_date=screen.trading_date,
+                deep=deep_index.get(symbol),
+                sector=sector,
+                sector_source=sector_source,
+                external=external_index.get(symbol),
+                external_as_of=external_meta.get("as_of"),
+                absent_reason=None,
+            )
+            cell = {
+                # 하위호환 3키(화면 칩이 읽는 것) — 이름·근거는 additive 다.
+                "symbol": symbol,
+                "rank": rank,
+                "score": score,
+                "name": (facts.name if facts is not None and facts.name else symbol),
+                "sector": sector,
+                "sector_source": sector_source,
+                "sector_capped": sector is not None,
+                # 같은 어휘로 잰 보유 비중만 싣는다(다른 분류의 합계를 이 자리에 넣지 않는다).
+                "held_sector_weight_pct": (
+                    held_sector_weight_pct.get(sector)
+                    if sector is not None and sector_source == EVIDENCE_SOURCE_SCREEN_SECTOR
+                    else None
+                ),
+                "held_sector_known_count": held_sector_known,
+                "evidence": evidence,
+            }
+            if slate_full:
+                # 슬레이트가 찼다고 다음 순위를 지우지 않는다 — "다음 차례"를 사유와 함께 보인다.
+                deferred.append({
+                    **cell,
+                    "deferred_reason": SLATE_DEFER_MAX_NAMES,
+                    "deferred_note": (
+                        f"제안 상한 {COMPOSITION_SLATE_MAX_NAMES}종목이 차서 다음 차례로 "
+                        "남겼습니다(후보 자체를 버린 것이 아닙니다)."
+                    ),
+                })
+                continue
+            if sector is not None and sector_counts.get(sector, 0) >= COMPOSITION_SLATE_SECTOR_CAP:
+                deferred.append({
+                    **cell,
+                    "deferred_reason": SLATE_DEFER_SECTOR_CAP,
+                    "deferred_note": (
+                        f"제안 내 '{sector}' 섹터가 이미 {COMPOSITION_SLATE_SECTOR_CAP}종목이라 "
+                        "다음 순위로 넘겼습니다(후보 자체를 버린 것이 아닙니다)."
+                    ),
+                })
+                continue
+            if sector is None:
+                unknown_sector_rows += 1
+            else:
+                sector_counts[sector] = sector_counts.get(sector, 0) + 1
+            rows.append(cell)
+    if rows:
+        blank = None
+    elif screen.status == SCREEN_RANKED:
+        blank = "최신 스크린 상위가 모두 이미 보유·목표에 있습니다."
+    else:
+        blank = screen.error or "core 스크린 스냅샷 부재 — 벌크 백필 후 생성됩니다."
+    notes = [
+        "스크린 점수는 산업내 percentile 의 가중평균(등수)이지 기대수익률이 아닙니다 — "
+        "편입 후보 참고이지 매수 신호가 아닙니다.",
+    ]
+    if rows:
+        notes.append(
+            f"제약: 동일 섹터 최대 {COMPOSITION_SLATE_SECTOR_CAP}종목 · 총 "
+            f"{COMPOSITION_SLATE_MAX_NAMES}종목. **표시 관례이지 측정된 최적값이 아닙니다** — "
+            "캡에 걸린 후보는 아래 보류 목록에 사유와 함께 남습니다."
+        )
+    if unknown_sector_rows:
+        notes.append(
+            f"섹터 미상 {unknown_sector_rows}종목에는 섹터 캡을 적용하지 않았습니다 — 모르는 업종을 "
+            "같은 섹터로 단정하지 않습니다(분석을 생성하면 채워집니다)."
+        )
+    if fallback_label_rows:
+        notes.append(
+            f"{fallback_label_rows}종목은 스크린 업종이 비어 분석 identity 업종 라벨로 채웠습니다 — "
+            "두 분류의 어휘가 달라 그 행끼리는 섹터 캡이 겹치지 않을 수 있습니다(보유 비중 비교도 "
+            "그 행에서는 생략합니다)."
+        )
+    insufficient = sum(
+        1 for row in rows if row["evidence"]["status"] == EVIDENCE_STATUS_INSUFFICIENT
+    )
+    if insufficient:
+        notes.append(
+            f"근거 축이 하나도 없는 후보 {insufficient}종목은 '근거 부족'으로 표기만 하고 "
+            "목록에서 빼지 않았습니다."
+        )
+    return {
+        # ── 하위호환 키(기존 소비자) ────────────────────────────────────────────────
+        "status": screen.status,
+        "trading_date": screen.trading_date,
+        "ranked_count": screen.total or None,
+        "market": REVIEW_SCREEN_MARKET,
+        "rows": rows,
+        "note": notes[0],
+        "blank_reason": blank,
+        # ── additive: 제약 명시 + 보류 사유 ─────────────────────────────────────────
+        "sector_cap": COMPOSITION_SLATE_SECTOR_CAP,
+        "max_names": COMPOSITION_SLATE_MAX_NAMES,
+        "scan_limit": COMPOSITION_SLATE_SCAN_LIMIT,
+        "pool_count": pool_count,
+        "scanned_count": scanned,
+        "deferred": deferred[:COMPOSITION_SLATE_MAX_NAMES],
+        "deferred_count": len(deferred),
+        "insufficient_evidence_count": insufficient,
+        "sector_label_source": EVIDENCE_SOURCE_SCREEN_SECTOR,
+        "held_sector_known_count": held_sector_known,
+        "notes": notes,
+        "external_context": external_meta,
+    }
+
+
+def _holdings_evidence(
+    rows: list[dict[str, Any]],
+    *,
+    screen: _ScreenIndex,
+    sector_index: dict[str, str],
+    deep_index: dict[str, dict[str, Any]],
+    external_index: dict[str, dict[str, Any]],
+    external_meta: dict[str, Any],
+) -> dict[str, Any]:
+    """**보유 축의 같은 근거 표** — "지금 들고 있는 것들은 무슨 근거로 이 자리에 있나".
+
+    후보 슬레이트와 **같은 함수**(:func:`_selection_evidence`)로 만든다: 후보는 축이 있고 보유는
+    없는 비대칭이 생기면 화면이 신규만 근거 있는 것처럼 보이게 한다. 스크린에서 이탈한 보유는
+    1층 축이 비고(그 사유가 그대로 실린다) 2층·섹터·외부 축은 살아남는다.
+
+    ⚠️ 축이 빠졌다는 것은 **매도 신호가 아니다** — 기계 매도는 계획(``ExitThesis``) 도달만 따르고,
+    이 표는 사람이 읽는 관측이다.
+    """
+    evidence_rows: list[dict[str, Any]] = []
+    for row in rows[:COMPOSITION_MAX_EVIDENCE_ROWS]:
+        symbol = str(row.get("symbol") or "")
+        if not symbol:
+            continue
+        facts = screen.facts.get(symbol)
+        # 보유 축은 섹터 노출 카드와 **같은 계약 색인 어휘**를 쓴다(같은 화면 두 합계 금지).
+        sector, sector_source = _evidence_sector(
+            symbol, facts, sector_index, prefer_screen=False
+        )
+        absent = None
+        if facts is None:
+            absent = (
+                screen.error
+                or (
+                    f"최신 스크린({screen.trading_date})의 랭킹에 없어 1층 축이 없습니다."
+                    if screen.status == SCREEN_RANKED
+                    else "core 스크린 스냅샷이 없어 1층 축을 낼 수 없습니다."
+                )
+            )
+        cell = _selection_evidence(
+            symbol,
+            facts=facts,
+            screen_trading_date=screen.trading_date,
+            deep=deep_index.get(symbol),
+            sector=sector,
+            sector_source=sector_source,
+            external=external_index.get(symbol),
+            external_as_of=external_meta.get("as_of"),
+            absent_reason=absent,
+        )
+        rank = screen.ranks.get(symbol)
+        evidence_rows.append({
+            **cell,
+            "name": row.get("name") or symbol,
+            "weight_pct": row.get("weight_pct"),
+            "screen_rank": rank[0] if rank is not None else None,
+            "screen_score": rank[1] if rank is not None else None,
+        })
+    insufficient = sum(
+        1 for row in evidence_rows if row["status"] == EVIDENCE_STATUS_INSUFFICIENT
+    )
+    return {
+        "status": (
+            COMPOSITION_STATUS_PRESENT if evidence_rows else COMPOSITION_STATUS_MISSING
+        ),
+        "rows": evidence_rows,
+        "row_count": len(evidence_rows),
+        "held_count": len(rows),
+        "truncated": len(rows) > len(evidence_rows),
+        "insufficient_count": insufficient,
+        "axis_note": (
+            "축은 로컬 산출물 조인뿐입니다 — 1층 스크린 percentile(산업내 등수) · 2층 DART 정본 "
+            "재무 · 섹터 색인 · 외부 컨텍스트 신호. **새 점수·새 가중을 만들지 않습니다.**"
+        ),
+        "external_context": external_meta,
+        "blank_reason": (
+            None if evidence_rows else "보유가 없어 근거 표를 만들 수 없습니다."
+        ),
+    }
+
+
 def _composition_advice(
     concentration: dict[str, Any],
     targets: dict[str, Any],
     snapshot: dict[str, Any],
     screen: _ScreenIndex,
 ) -> dict[str, Any]:
-    """DK-5 구성 조언 — **제약 관측 + 등가중 참고선**(ADVISORY_ONLY · 주문·집행 무접촉).
+    """DK-5 구성 조언 — **제약 관측 + 등가중 참고선 + 선별 근거**(ADVISORY_ONLY · 주문·집행 무접촉).
 
-    이 블록이 답하는 것은 "무엇을 얼마씩 사라"가 아니라 **"지금 구성이 어디에 쏠려 있고, 같은
-    예산을 등가중으로 나눴다면 어디가 얼마나 다른가"** 하나다. 확정은 사람이 분석 화면 편입 폼에서
-    한다(이 payload 의 어떤 필드도 집행기·job 층의 입력이 아니다).
+    산출 계약(무엇을 하고 무엇을 하지 않는가):
 
-    **기대수익 추정을 하지 않는다**: 평균수익 추정에 기반한 최적 가중(mean-variance)은 추정오차가
+      **한다** — ①계약 캡 관측(단일 캡·5/10/40·HHI) ②등가중 편차 ③섹터 노출 관측 ④편입 후보
+      슬레이트(스크린 순위 **그대로** + 미보유/미목표 필터 + 섹터 캡·종목 수 캡) ⑤후보·보유 양쪽에
+      **근거 축**(1층 스크린 percentile · 2층 DART 정본 · 섹터 · 외부 컨텍스트)을 값·출처·as-of 와
+      함께 부착.
+
+      **하지 않는다** — 새 점수·새 가중 공식 발명(순위·필터·캡만 얹는다) · 기대수익·리스크 추정 ·
+      **사이징**(수량·금액을 산출하지 않는다) · 주문·편입 요청·원장 쓰기(이 payload 의 어떤 필드도
+      집행기·job 층의 입력이 아니다 — 확정은 사람이 분석 화면 편입 폼에서 한다) · 후보 제외
+      (근거가 없으면 '근거 부족'으로 **표기**하고 목록에는 남긴다) · 데이터 수집(로컬 산출물 조인뿐,
+      네트워크 0).
+
+    **가중은 등가중 그대로다**: 평균수익 추정에 기반한 최적 가중(mean-variance)은 추정오차가
     분산·공분산 오차보다 한 자릿수 크게 지배해 표본외에서 1/N 을 못 이긴다(DeMiguel·Garlappi·Uppal
-    2009 — 등가중이 기본값인 이유). 그래서 여기 산출은 ①계약 캡 관측 ②등가중 편차 두 축뿐이다.
+    2009). 그래서 근거 축은 **무엇을 볼지의 순서·제약**에만 쓰고 비중 계산에는 넣지 않는다 —
+    측정 없는 가중 변경 금지(§G).
 
     임계 SSOT = 계약 상수(:mod:`trade.shared.contracts.portfolio_ledger`)이고, 종목→섹터 조인도 같은
     계약 모듈의 :func:`~trade.shared.contracts.portfolio_ledger.sector_by_symbol` 단일 구현이다(DK-5 ⓐ
-    2026-08-17 — 구 대시보드/LLM 두 벌 구현 승격). 단, **섹터 20~25% 는 계약도 문헌도 아니고 업계
-    관례**라 위반 판정을 만들지 않고 참고선으로만 그린다.
+    2026-08-17 — 구 대시보드/LLM 두 벌 구현 승격). 스크린 후보는 그 색인에 없으므로(보유도 분석도
+    안 한 종목) 그때만 스크린 업종 마스터로 폴백하고 출처를 각인한다(:func:`_slate_sector`). 단,
+    **섹터 20~25% 는 계약도 문헌도 아니고 업계 관례**라 위반 판정을 만들지 않고 참고선으로만 그린다.
+    슬레이트 섹터 캡 :data:`COMPOSITION_SLATE_SECTOR_CAP` 도 같은 등급의 **표시 관례**다.
 
     분모는 :meth:`PortfolioReader._concentration` 이 이미 해소한 **자본 기준 비중**(``weight_pct``)이다
     — 같은 화면의 두 카드가 다른 분모를 쓰지 않는다(집중도 카드가 SSOT · 재계산 0).
@@ -2461,32 +3139,33 @@ def _composition_advice(
             ),
         }
 
-    screen_rows = []
-    if screen.status == SCREEN_RANKED:
-        for symbol, (rank, score) in sorted(screen.ranks.items(), key=lambda item: item[1][0]):
-            if symbol in held_symbols or symbol in target_symbols:
-                continue
-            screen_rows.append({"symbol": symbol, "rank": rank, "score": score})
-            if len(screen_rows) >= COMPOSITION_MAX_SCREEN_ROWS:
-                break
-    if screen_rows:
-        screen_blank = None
-    elif screen.status == SCREEN_RANKED:
-        screen_blank = "최신 스크린 상위가 모두 이미 보유·목표에 있습니다."
-    else:
-        screen_blank = screen.error or "core 스크린 스냅샷 부재 — 벌크 백필 후 생성됩니다."
-    screen_block = {
-        "status": screen.status,
-        "trading_date": screen.trading_date,
-        "ranked_count": screen.total or None,
-        "market": REVIEW_SCREEN_MARKET,
-        "rows": screen_rows,
-        "note": (
-            "스크린 점수는 산업내 percentile 의 가중평균(등수)이지 기대수익률이 아닙니다 — "
-            "편입 후보 참고이지 매수 신호가 아닙니다."
-        ),
-        "blank_reason": screen_blank,
-    }
+    # 선별 근거 축의 소스는 **이미 읽은 로컬 산출물**뿐이다(새 파일 판독·네트워크 0):
+    # 1층 percentile = 위에서 한 번 읽은 스크린 색인 · 2층 정본·섹터 = 표면 스냅샷 · 외부 컨텍스트
+    # = 표면 섹션(부재가 정상).
+    external_index, external_meta = _external_context_index(snapshot)
+    deep_index = _deep_evidence_index(snapshot)
+    # 후보 행의 "이 섹터에 이미 얼마나 있나"는 **후보와 같은 어휘**(스크린 업종)로 잰 보유 비중이다
+    # — 섹터 노출 카드의 합계(계약 색인 어휘)를 그 자리에 넣으면 다른 자로 잰 두 수를 비교하게 된다.
+    screen_sector_weight, screen_sector_known = _held_weight_by_screen_sector(rows, screen)
+    screen_block = _candidate_slate(
+        screen,
+        held_symbols=held_symbols,
+        target_symbols=target_symbols,
+        sector_index=sector_index,
+        held_sector_weight_pct=screen_sector_weight,
+        held_sector_known=screen_sector_known,
+        deep_index=deep_index,
+        external_index=external_index,
+        external_meta=external_meta,
+    )
+    evidence_block = _holdings_evidence(
+        rows,
+        screen=screen,
+        sector_index=sector_index,
+        deep_index=deep_index,
+        external_index=external_index,
+        external_meta=external_meta,
+    )
 
     status = (
         COMPOSITION_STATUS_PRESENT if (rows or target_rows)
@@ -2507,12 +3186,16 @@ def _composition_advice(
         "position_count": len(rows),
         "method_note": (
             "기대수익 추정·최적화를 하지 않습니다(평균수익 추정오차가 표본외에서 1/N 을 못 이깁니다 "
-            "— DeMiguel·Garlappi·Uppal 2009). 산출은 제약 관측과 등가중 편차 둘뿐입니다."
+            "— DeMiguel·Garlappi·Uppal 2009). 선별 근거 축은 **순서·필터·캡**에만 쓰고 비중 계산에는 "
+            "넣지 않습니다 — 가중은 등가중 그대로이고 사이징·주문은 만들지 않습니다."
         ),
         "constraints": constraints,
         "sectors": sectors,
         "equal_weight": equal_weight,
         "screen": screen_block,
+        # 선별 근거(additive) — 보유 축의 "무슨 근거로 이 자리에 있나". 후보 축의 같은 표는
+        # ``screen.rows[].evidence`` 에 있다(같은 함수·같은 축 = 두 축의 정직성 등급 통일).
+        "evidence": evidence_block,
         "blank_reason": (
             None if status == COMPOSITION_STATUS_PRESENT
             else "보유도 목표도 없어 구성 조언을 낼 수 없습니다 — 편입 후 산출됩니다."
@@ -2611,8 +3294,12 @@ def _nav_bridge(latest: EquityPoint | None) -> dict[str, Any]:
 
 __all__ = [
     "COMPOSITION_AUTHORITY",
+    "COMPOSITION_MAX_EVIDENCE_ROWS",
     "COMPOSITION_NEAR_CAP_FRAC_OF_CAP",
     "COMPOSITION_SECTOR_CONVENTION_PCT",
+    "COMPOSITION_SLATE_MAX_NAMES",
+    "COMPOSITION_SLATE_SCAN_LIMIT",
+    "COMPOSITION_SLATE_SECTOR_CAP",
     "COMPOSITION_STATUS_MISSING",
     "COMPOSITION_STATUS_PRESENT",
     "COMPOSITION_STATUS_UNAVAILABLE",
@@ -2625,6 +3312,22 @@ __all__ = [
     "DRIFT_STATUS_PRESENT",
     "DRIFT_STATUS_UNAVAILABLE",
     "DRIFT_STATUS_UNREADABLE",
+    "EVIDENCE_AXIS_DEEP_QUALITY",
+    "EVIDENCE_AXIS_DEEP_VALUE",
+    "EVIDENCE_AXIS_EXTERNAL",
+    "EVIDENCE_AXIS_MOMENTUM",
+    "EVIDENCE_AXIS_QUALITY",
+    "EVIDENCE_AXIS_SECTOR",
+    "EVIDENCE_AXIS_VALUE",
+    "EVIDENCE_SOURCE_EXTERNAL",
+    "EVIDENCE_SOURCE_SCREEN_L1",
+    "EVIDENCE_SOURCE_SCREEN_L2",
+    "EVIDENCE_SOURCE_SCREEN_SECTOR",
+    "EVIDENCE_SOURCE_SECTOR_INDEX",
+    "EVIDENCE_STATUS_INSUFFICIENT",
+    "EVIDENCE_STATUS_PRESENT",
+    "EXTERNAL_CONTEXT_SCHEMA",
+    "EXTERNAL_CONTEXT_SECTION",
     "HOLDINGS_SOURCE_BOOK",
     "HOLDINGS_SOURCE_LEDGER_ROW",
     "HOLDINGS_SOURCE_SNAPSHOT",
@@ -2640,8 +3343,11 @@ __all__ = [
     "REVIEW_STATUS_UNREADABLE",
     "REVIEW_THESIS_FILL_LIMIT",
     "SCREEN_DROPPED",
+    "SCREEN_FLAG_LABELS",
     "SCREEN_RANKED",
     "SCREEN_UNAVAILABLE",
+    "SLATE_DEFER_MAX_NAMES",
+    "SLATE_DEFER_SECTOR_CAP",
     "STATUS_BROKEN",
     "STATUS_LIVE",
     "STATUS_MISSING",

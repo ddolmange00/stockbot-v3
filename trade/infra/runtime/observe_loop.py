@@ -118,6 +118,7 @@ from trade.infra.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,
 )
+from trade.infra.runtime.external_context_stamp import external_context_entry_stamp
 from trade.infra.runtime.heartbeat import make_heartbeat_writer, make_progress_pulse, safe_fire
 from trade.infra.runtime.idle_policy import (
     DEFAULT_IDLE_TICK_SEC,
@@ -4223,6 +4224,18 @@ def main(argv: list[str] | None = None) -> None:
         now_iso=utc_now_iso(),
     )
 
+    # DK-8: 외부 컨텍스트 counterfactual 스탬프 생산자(관측 전용). order_loop 진입 결정과 **같은 헬퍼**
+    # (trade.infra.runtime.external_context_stamp — 12키 SSOT)로 만들어 shadow 진입 provenance 에
+    # additive 로 싣는다: prov → ENTRY_SNAPSHOT feature_snapshot["entry_meta"]["external_context"].
+    # 오늘 실제 진입을 만드는 경로가 이 shadow 경로라, 이 배선이 없으면 counterfactual 근거가 진입
+    # 1건 단위로 남지 않는다. mode = 이 런의 실제 파티션 모드(counterfactual — 새 문자열 발명 없음)라
+    # decide_external_context_entry 는 applied_to_entry=False(관측)만 낸다. 번들 문서 부재/파손 =
+    # None(스탬프 생략·honest 결측). 진입 여부·수량·가격 무영향.
+    def _shadow_external_context_stamp(symbol: str) -> dict[str, object] | None:
+        return external_context_entry_stamp(
+            state_root, mode=runtime.mode.value, symbol=symbol,
+        )
+
     def _new_shadow_book(log_dir: Path, run_id: str) -> ShadowBook:
         """Build every experimental book from the same risk/manage/fill policy contract."""
         return ShadowBook(
@@ -4336,6 +4349,8 @@ def main(argv: list[str] | None = None) -> None:
             # 이라 부진 시 격리(진입 기회 상실 0). shadow-only(order_loop 무접촉).
             dynamic_placement_enabled=settings.get_bool("LADDER_DYNAMIC_PLACEMENT", True),
             policy_lineage=policy_lineage,
+            # DK-8: 관측 전용 스탬프 생산자(위 closure). book 은 이 값을 판정에 쓰지 않는다.
+            external_context_stamp=_shadow_external_context_stamp,
         )
 
     shadow_book = _new_shadow_book(runtime.partition.log_dir, runtime.run_id)

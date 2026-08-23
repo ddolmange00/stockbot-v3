@@ -19,6 +19,11 @@ def validate_external_context_policy(source: Mapping[str, Any]) -> dict[str, Any
         raise ValueError("external context policy schema mismatch")
     if str(policy.get("authority") or "") not in _AUTHORITIES:
         raise ValueError("unknown external context authority")
+    version = policy.get("version")
+    # The version is stamped into every bundle identity and decision record, so it is required
+    # (non-empty string) rather than optional — a missing key used to raise KeyError downstream.
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("external context policy version must be a non-empty string")
     groups = policy.get("groups")
     if not isinstance(groups, Mapping) or not groups:
         raise ValueError("external context policy groups are required")
@@ -43,6 +48,7 @@ def validate_external_context_policy(source: Mapping[str, Any]) -> dict[str, Any
     llm_limit = float(policy.get("llm_max_abs_delta"))
     if not math.isfinite(llm_limit) or llm_limit < 0:
         raise ValueError("llm_max_abs_delta must be finite and non-negative")
+    policy["version"] = version.strip()
     policy["groups"] = normalized
     policy["min_entry_coverage"] = minimum
     policy["llm_max_abs_delta"] = llm_limit

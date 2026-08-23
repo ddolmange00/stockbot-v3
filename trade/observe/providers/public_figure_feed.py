@@ -18,6 +18,14 @@ import httpx
 FetchText = Callable[[str], str]
 _VERIFICATIONS = frozenset({"DOMAIN_OWNED", "DOMAIN_LINKED", "ACCOUNT_DOMAIN_LINKED"})
 _PLATFORMS = frozenset({"RSS", "BLUESKY_PUBLIC", "MASTODON_PUBLIC", "YOUTUBE_ATOM", "X_OFFICIAL"})
+# ``xml.etree.ElementTree`` expands internally declared entities, so a 2MB body cap does not
+# bound the expanded document.  Public feeds have no legitimate need for a DTD, so any
+# declaration is refused before the parser ever sees the text.
+_XML_DECLARATION_TOKENS = ("<!doctype", "<!entity")
+
+
+class FeedContentRejected(ValueError):
+    """Feed body refused before XML parsing (DTD/entity amplification guard)."""
 
 
 def interpret_public_figure_post(source: Mapping[str, Any]) -> dict[str, Any]:
@@ -162,11 +170,22 @@ def _safe_https(url: object, *, host: str | None = None) -> str | None:
     return text
 
 
-def _fetch_rss(source: Mapping[str, Any], fetch: FetchText, collected_at: str) -> list[dict[str, Any]]:
+def _fetch_rss(
+    source: Mapping[str, Any], fetch: FetchText, collected_at: str
+) -> tuple[list[dict[str, Any]], list[FeedError]]:
+    """Parse one verified RSS/Atom feed into posts plus a receipt for every dropped item."""
     feed_url = str(source["url"])
     feed_host = urlparse(feed_url).hostname
-    root = ElementTree.fromstring(fetch(feed_url))
+    person_id = str(source.get("person_id") or "UNKNOWN")
+    body = fetch(feed_url)
+    lowered = body.lower()
+    for token in _XML_DECLARATION_TOKENS:
+        if token in lowered:
+            raise FeedContentRejected(f"xml declaration rejected: {token}")
+    root = ElementTree.fromstring(body)
     posts: list[dict[str, Any]] = []
+    drops: dict[str, int] = {}
+    mismatched_hosts: set[str] = set()
     items = root.findall(".//item")
     if not items:
         items = root.findall(".//{http://www.w3.org/2005/Atom}entry")
@@ -179,9 +198,25 @@ def _fetch_rss(source: Mapping[str, Any], fetch: FetchText, collected_at: str) -
             return ""
 
         published = _utc(field("pubDate", "{http://purl.org/dc/elements/1.1/}date", "{http://www.w3.org/2005/Atom}updated"))
-        source_url = _safe_https(field("link", "{http://www.w3.org/2005/Atom}link"), host=feed_host)
+        link = field("link", "{http://www.w3.org/2005/Atom}link")
+        source_url = _safe_https(link, host=feed_host)
         title = _plain_excerpt(field("title", "{http://www.w3.org/2005/Atom}title"))
-        if not published or not source_url or not title:
+        # A silent ``continue`` here produced an empty, error-free receipt: an item feed
+        # pointing off-host looked identical to a feed with no news.  Every drop now carries
+        # its reason and count so the desk sees "rejected", not "nothing happened".
+        if source_url is None:
+            link_host = urlparse(link).hostname or ""
+            if link_host and link_host != feed_host:
+                mismatched_hosts.add(link_host)
+                drops["ITEM_HOST_MISMATCH"] = drops.get("ITEM_HOST_MISMATCH", 0) + 1
+            else:
+                drops["ITEM_LINK_NOT_HTTPS"] = drops.get("ITEM_LINK_NOT_HTTPS", 0) + 1
+            continue
+        if not published:
+            drops["ITEM_MISSING_TIMESTAMP"] = drops.get("ITEM_MISSING_TIMESTAMP", 0) + 1
+            continue
+        if not title:
+            drops["ITEM_MISSING_TITLE"] = drops.get("ITEM_MISSING_TITLE", 0) + 1
             continue
         raw_excerpt = _plain_excerpt(field("description", "{http://www.w3.org/2005/Atom}summary"))
         identity = field("guid", "id") or source_url
@@ -208,7 +243,13 @@ def _fetch_rss(source: Mapping[str, Any], fetch: FetchText, collected_at: str) -
             # rule update never mutates an already captured post with the same content identity.
             "interpretation": None,
         })
-    return posts
+    dropped: list[FeedError] = []
+    for code, count in sorted(drops.items()):
+        detail = f"dropped={count}"
+        if code == "ITEM_HOST_MISMATCH" and mismatched_hosts:
+            detail = f"{detail} feed_host={feed_host} item_hosts={','.join(sorted(mismatched_hosts)[:3])}"
+        dropped.append(FeedError(person_id, code, detail))
+    return posts, dropped
 
 
 def fetch_public_figure_posts(
@@ -243,10 +284,14 @@ def fetch_public_figure_posts(
             errors.append(FeedError(person_id, "ADAPTER_NOT_WIRED"))
             continue
         try:
-            fetched = _fetch_rss(source, fetch, collected)
+            fetched, dropped = _fetch_rss(source, fetch, collected)
+        except FeedContentRejected as exc:
+            errors.append(FeedError(person_id, "XML_DECLARATION_REJECTED", str(exc)))
+            continue
         except Exception as exc:
             errors.append(FeedError(person_id, "FETCH_ERROR", type(exc).__name__))
             continue
+        errors.extend(dropped)
         for post in fetched:
             if since_utc and post["published_at_utc"] < since_utc:
                 continue
@@ -265,5 +310,6 @@ def _default_fetch(url: str) -> str:
 
 
 __all__ = [
-    "FeedError", "FeedReceipt", "fetch_public_figure_posts", "interpret_public_figure_post",
+    "FeedContentRejected", "FeedError", "FeedReceipt", "fetch_public_figure_posts",
+    "interpret_public_figure_post",
 ]

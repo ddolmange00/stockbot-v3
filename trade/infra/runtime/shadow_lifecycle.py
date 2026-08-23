@@ -373,7 +373,8 @@ class PendingLimit:
     pulls back to <= that anchor (filled AT the anchor, the canonical limit fill — DD: not the lower
     observed tick, which would be look-back optimism). Sized on ``limit_price`` (per_share_risk =
     limit_price - stop), exactly as order_loop sizes a resting limit (order_loop.py:1987-1992). All
-    fields are plain scalars / a flat provenance dict so the pending order persists (D7) and survives a
+    fields are JSON-serializable; provenance is a dict that may nest one level (``entry_meta`` —
+    conviction·llm_selection·external_context 스탬프) so the pending order persists (D7) and survives a
     restart. No trade_id yet — the entry IS the fill, so the trade_id is assigned when it fills.
     """
 
@@ -643,6 +644,7 @@ class ShadowBook:
         dynamic_placement_enabled: bool = True,
         policy_lineage: PolicyLineage | None = None,
         trading_calendar: TradingDayCalendar | None = None,
+        external_context_stamp: Callable[[str], dict[str, object] | None] | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -656,6 +658,12 @@ class ShadowBook:
         self._writer = TradeJournalWriter(log_dir, session_date=session_date)
         self._run_id = run_id
         self._policy_lineage = policy_lineage
+        # DK-8: 심볼 → 외부 컨텍스트 counterfactual 스탬프(관측 전용 생산자·observe main 이 주입).
+        # 이 book 은 스탬프를 **읽지 않는다** — provenance 에 additive 로 실어 ENTRY_SNAPSHOT
+        # feature_snapshot["entry_meta"]["external_context"] 로 흘려보낼 뿐이라 진입 여부·수량·가격·
+        # 게이트 판정 어디에도 개입하지 않는다(order_loop 스탬프와 같은 12키 SSOT =
+        # trade.infra.runtime.external_context_stamp). None(기본) = 완전 inert.
+        self._external_context_stamp = external_context_stamp
         # SH-10: 관리·청산 세션 게이트용 휴장 달력(observe main 이 KrTradingCalendar 주입·None=요일-only).
         self._trading_calendar = trading_calendar
         self._risk_budget_krw = float(risk_budget_krw)
@@ -1363,8 +1371,25 @@ class ShadowBook:
             if eq_now > self._peak_equity_krw:
                 self._peak_equity_krw = eq_now
 
-    @staticmethod
+    def _external_context_stamp_or_none(self, symbol: str) -> dict[str, object] | None:
+        """주입된 스탬프 생산자 호출(미주입 = ``None``). 어떤 예외도 진입 흐름으로 새지 않는다.
+
+        스탬프는 관측물이다 — 산출 실패가 반사실 진입을 취소하면 그 자체가 거동 변경이므로 fail-soft
+        (honest 경고 + 스탬프 생략)로 잠근다. 주입 생산자도 자체 fail-soft 지만, 임의 callable 주입에
+        대한 방어를 book 쪽에도 둔다(진입 경로 불변식)."""
+        if self._external_context_stamp is None:
+            return None
+        try:
+            return self._external_context_stamp(symbol)
+        except Exception as exc:  # 관측물 1건이 반사실 진입을 죽이지 않는다
+            log.warning(
+                "shadow_external_context_stamp_failed",
+                extra={"symbol": symbol, "error": repr(exc)[:200]},
+            )
+            return None
+
     def _provenance(
+        self,
         candidate: CandidateItem,
         *,
         setup_playbook: str | None = None,
@@ -1375,7 +1400,11 @@ class ShadowBook:
 
         ``setup_playbook`` (③-b 복수 setup 공존): 지정 시 이 후보의 **특정 setup(playbook)**을 primary 로
         동결(strategy_id 는 이 playbook 에서 파생 = 복합키 축). None(구 caller·단일 진입)이면
-        ``select_primary_playbook`` 로 sleeve-aware primary(byte-identical·하위호환)."""
+        ``select_primary_playbook`` 로 sleeve-aware primary(byte-identical·하위호환).
+
+        DK-8: 외부 컨텍스트 counterfactual 스탬프도 **여기 한 곳**에서 동결한다 — 진입 3경로(즉시 진입·
+        PULLBACK ARM·사다리 계획)가 전부 이 함수로 provenance 를 만들므로, 스탬프 지점을 여기 두면
+        경로별 누락이 구조적으로 불가능하다(스탬프 = 결정 tick 값 동결 = look-ahead-safe)."""
         primary = (
             setup_playbook if setup_playbook is not None
             else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
@@ -1388,7 +1417,7 @@ class ShadowBook:
             if outcome.playbook == primary and outcome.status.value == "SUPPORTED"
         ), None)
         candidate_evidence = candidate.candidate_evidence
-        return {
+        prov: dict[str, object] = {
             "symbol": candidate.symbol,
             "candidate_types": list(candidate.candidate_types),
             "allowed_playbooks": list(candidate.allowed_playbooks),
@@ -1426,6 +1455,12 @@ class ShadowBook:
             # observe-loop 승인 경로는 모델·프롬프트·fact/plan fingerprint가 완전할 때만 여기 도달한다.
             "llm_selection": dict(approval_lineage) if approval_lineage is not None else None,
         }
+        # DK-8: 스탬프 부재(생산자 미주입·번들 없음·판독 실패) = 키 자체를 만들지 않는다 — 빈 dict·
+        # 중립값을 날조하면 "외부 컨텍스트를 봤는데 무의미했다"와 "볼 문서가 없었다"가 구분 불가해진다.
+        stamp = self._external_context_stamp_or_none(candidate.symbol)
+        if stamp is not None:
+            prov["entry_meta"] = {"external_context": stamp}
+        return prov
 
     def _setup_strategy_id(
         self, candidate: CandidateItem, setup_playbook: str | None
@@ -2441,7 +2476,14 @@ class ShadowBook:
         prov["arrival_price"] = (snapshot.price if snapshot.has_finite_price() else None)
         prov["plan_total_risk_krw"] = tranche.total_risk_krw()
         if entry_meta is not None:
-            prov["entry_meta"] = dict(entry_meta)
+            # DK-8: caller 의 entry_meta(loose_entry 등)와 _provenance 가 실은 external_context 스탬프를
+            # 합친다 — 덮어쓰면 사다리 진입만 스탬프를 잃는다(경로별 누락). 키는 서로 disjoint 하지만
+            # 충돌 시엔 결정 시점에 동결된 prov 값을 보존한다.
+            _prov_meta = prov.get("entry_meta")
+            prov["entry_meta"] = {
+                **dict(entry_meta),
+                **(_prov_meta if isinstance(_prov_meta, dict) else {}),
+            }
         if conviction is not None:
             prov["conviction"] = dict(conviction)
         if isinstance(regime_state, str) and regime_state:

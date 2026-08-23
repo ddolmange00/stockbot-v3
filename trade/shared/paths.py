@@ -24,6 +24,7 @@ __all__ = [
     "CHART_SERIES_DIRNAME",
     "COMPANY_ANALYSIS_DIRNAME",
     "COMPANY_DECISION_PACKET_DIRNAME",
+    "CONFIG_DIRNAME",
     "CONTROL_REQUESTS_DIRNAME",
     "CORE_BOOK_FILENAME",
     "CORE_FILLS_FILENAME",
@@ -40,6 +41,7 @@ __all__ = [
     "DATA_STATE_DIR",
     "DESK_LEDGER_DIR_ENV",
     "DESK_STATE_DIR_ENV",
+    "DESK_SURFACE_SNAPSHOT_FILENAME",
     "DESK_TRADER_ADVICE_FILENAME",
     "DISPLAY_EXTENDED_CHART_DIRNAME",
     "ENTRY_DENY_LOG_FILENAME",
@@ -48,6 +50,8 @@ __all__ = [
     "EQUITY_CURVE_DIRNAME",
     "EXTERNAL_BROKER_SNAPSHOT_FILENAME",
     "EXTERNAL_BROKER_SYNC_RECEIPTS_DIRNAME",
+    "EXTERNAL_CONTEXT_BUNDLES_FILENAME",
+    "EXTERNAL_CONTEXT_POLICY_FILENAME",
     "EXTERNAL_POSITION_ANNOTATIONS_FILENAME",
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
@@ -84,9 +88,9 @@ __all__ = [
     "SHADOW_APPROVAL_MANIFEST_FILENAME",
     "SHADOW_BOOK_FILENAME",
     "SHADOW_COMPARISON_BOOKS_DIRNAME",
+    "SIGNAL_SCORECARD_FILENAME",
     "STRATEGY_PROPOSALS_DIRNAME",
     "SURFACE_COMMAND_RECEIPTS_DIRNAME",
-    "DESK_SURFACE_SNAPSHOT_FILENAME",
     "SURFACE_SNAPSHOT_FILENAME",
     "TOSS_ENTRY_REVIEWS_DIRNAME",
     "TOSS_ORDERS_DIRNAME",
@@ -94,8 +98,9 @@ __all__ = [
     "TOSS_REFRESH_REQUESTS_DIRNAME",
     "US_UNIVERSE_MASTER_FILENAME",
     "VERDICT_REPORTS_DIRNAME",
-    "WATCHLIST_REQUESTS_DIRNAME",
     "WATCHLIST_DISCLOSURES_FILENAME",
+    "WATCHLIST_NEWS_FILENAME",
+    "WATCHLIST_REQUESTS_DIRNAME",
     "WATCHLIST_STATE_FILENAME",
     "WATCHLIST_THESIS_DIRNAME",
     "WATCH_MARKS_FILENAME",
@@ -115,7 +120,6 @@ __all__ = [
     "company_decision_packet_path",
     "company_research_advice_dir",
     "company_research_advice_path",
-    "desk_surface_snapshot_path",
     "control_requests_dir",
     "core_book_path",
     "core_fills_path",
@@ -126,6 +130,7 @@ __all__ = [
     "core_screen_forward_path",
     "core_screen_snapshot_path",
     "dashboard_cache_dir",
+    "desk_surface_snapshot_path",
     "desk_trader_advice_path",
     "display_extended_chart_path",
     "entry_deny_log_path",
@@ -137,6 +142,8 @@ __all__ = [
     "external_broker_sync_attempt_receipts_dir",
     "external_broker_sync_event_receipts_dir",
     "external_broker_sync_receipts_dir",
+    "external_context_bundles_path",
+    "external_context_policy_path",
     "external_position_annotations_path",
     "factor_snapshots_dir",
     "first5m_volume_dir",
@@ -191,6 +198,7 @@ __all__ = [
     "shadow_approval_manifest_path",
     "shadow_book_path",
     "shadow_comparison_book_dir",
+    "signal_scorecard_path",
     "strategy_proposal_path",
     "strategy_proposals_dir",
     "surface_command_receipt_path",
@@ -204,8 +212,9 @@ __all__ = [
     "us_universe_master_cache_path",
     "verdict_reports_dir",
     "watch_marks_path",
-    "watchlist_path",
     "watchlist_disclosures_path",
+    "watchlist_news_path",
+    "watchlist_path",
     "watchlist_requests_dir",
     "watchlist_thesis_dir",
 ]
@@ -224,8 +233,18 @@ DATA_INBOX_DIR = "data/inbox"
 # 이것은 스캔 산출(observe)도 원장(ledger)도 아니고 **문서에서 파생돼 계속 쌓이는 참조 자산**이며,
 # 성장 시계열(KN-3 시각화)의 소스다. 계약 SSOT = trade/shared/contracts/knowledge_item.py.
 DATA_KNOWLEDGE_DIR = "data/knowledge"
+# 버전관리되는 **정책 파일** 디렉터리(리포지토리 루트 ``config/``). data/ 4계층과 성격이 다르다 —
+# 4계층은 런타임 산출물이라 지워도 다시 만들어지지만 여기 파일은 사람이 검토·승인해 커밋한 계약
+# (외부 컨텍스트 정책·연계 자산 registry·공인 인물 소스)이라 봇이 쓰지 않는다(읽기 전용).
+# 리터럴 ``Path(__file__).parents[2] / "config"`` 가 호출부에 산재하던 것을 여기로 모은다.
+CONFIG_DIRNAME = "config"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 WATCHLIST_STATE_FILENAME = "watchlist.json"
+# 관심종목별 최신 기사 캐시(watchlist_news.v1). 데스크 refresh coordinator 가 라운드로빈으로 채우고
+# surface_export 가 판독해 관심종목 화면에 헤드라인을 붙인다. 시장 전체 피드(kr_market_news.json)와
+# 축이 다르다 — 이쪽은 대표님이 보고 있는 종목만 담는다.
+WATCHLIST_NEWS_FILENAME = "watchlist_news.json"
 # 진입 전 시나리오 큐(crash-only 내부 영속). candidate 파일경계(shared/candidates/*.json)를 대체하는
 # in-process 큐의 백킹 스토어 — S4 시나리오 큐(trade/entry/scenario_queue.py)가 SSOT. 프로세스 경계가
 # 아니라 러너 재기동 복구용 내부 상태이므로 data/state/ 아래.
@@ -255,6 +274,13 @@ EXTERNAL_POSITION_ANNOTATIONS_FILENAME = "external_position_annotations.json"
 # 브로커가 관측한 EXTERNAL_BROKER_SNAPSHOT(Toss position_id 체계)과 섞이지 않는다 — 여기 기록은
 # 사람이 타이핑한 값이고 체결 증거가 아니다. 소비 = 대응 판정(review_manual_position, 조언 전용).
 MANUAL_POSITIONS_FILENAME = "manual_positions.json"
+# DK-8 외부 컨텍스트 결정 피처 번들(심볼별 PIT bundle + 증거 id 합집합). 러너/워커의 표면 export 가
+# 매 사이클 갱신하는 **파생 관측물**이고(원장 아님), 소비자는 분석 맥락·후속 LLM 판단의 allowed_evidence
+# 결속이다. 재기동으로 사라지면 다음 export 가 다시 만든다.
+EXTERNAL_CONTEXT_BUNDLES_FILENAME = "external_context_bundles.json"
+# 위 번들이 따르는 정책 계약(가중·필수 그룹·최소 커버리지·authority). config/ 소속 = 사람이 승인해
+# 커밋하는 파일이며 봇은 읽기만 한다.
+EXTERNAL_CONTEXT_POLICY_FILENAME = "external_context_policy.json"
 # 보유 종목 1건에 대한 로컬 LLM 조언 캐시(symbol 파일 1개·입력 지문이 같으면 재호출 0).
 # 조언은 ADVISORY_ONLY 이고 주문 경로가 읽지 않는다 — 표시·기록 전용 산출물이라 state 계층에 둔다.
 POSITION_ADVICE_DIRNAME = "position_advice"
@@ -355,6 +381,9 @@ IMPROVEMENT_DIRNAME = "improvement"                                # improvement
 EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장마감 로컬 LLM 매매 회고 브리핑(dated)
 EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
 CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
+# DK-8 신호 스코어카드(불변 발행 + exact-session 결과 정산). 측정물이라 learning 계층이다
+# (core_screen_forward 형제) — 계약·판독기 SSOT = trade/infra/signal_scorecard_store.py.
+SIGNAL_SCORECARD_FILENAME = "signal_scorecard.sqlite3"
 
 # ShadowBook D7 영속 파일명. **writer SSOT = ``trade/infra/runtime/shadow_lifecycle._BOOK_FILENAME``**
 # 이고 이 상수는 그 파일을 읽는 소비자(자본곡선 producer 등)가 경로를 조립하기 위한 리졸버다 —
@@ -467,6 +496,25 @@ def external_broker_sync_event_receipts_dir(ledger_dir: str | Path | None = None
 
 def external_broker_sync_attempt_receipts_dir(ledger_dir: str | Path | None = None) -> Path:
     return external_broker_sync_receipts_dir(ledger_dir) / "attempts"
+
+
+def external_context_policy_path() -> Path:
+    """버전관리된 외부 컨텍스트 정책 파일(``config/external_context_policy.json``).
+
+    ``config/`` 는 env 로 옮기지 않는다 — 정책은 실행 환경이 아니라 **커밋된 계약**이고, 번들 identity
+    (``policy_version``)와 스코어카드 표본이 이 파일 하나에 묶여 있어야 세션 간 비교가 성립한다.
+    """
+    return _REPO_ROOT / CONFIG_DIRNAME / EXTERNAL_CONTEXT_POLICY_FILENAME
+
+
+def external_context_bundles_path(state_dir: str | Path | None = None) -> Path:
+    """심볼별 외부 컨텍스트 결정 피처 번들 스냅샷(``data/state/external_context_bundles.json``)."""
+    return _under(state_dir, DATA_STATE_DIR, EXTERNAL_CONTEXT_BUNDLES_FILENAME)
+
+
+def signal_scorecard_path(learning_dir: str | Path | None = None) -> Path:
+    """신호 스코어카드 sqlite(``data/learning/signal_scorecard.sqlite3``). 미지정 시 기본 계층 루트."""
+    return _under(learning_dir, DATA_LEARNING_DIR, SIGNAL_SCORECARD_FILENAME)
 
 
 def external_position_annotations_path(state_dir: str | Path | None = None) -> Path:
@@ -1174,6 +1222,12 @@ def watchlist_path(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / WATCHLIST_STATE_FILENAME
+
+
+def watchlist_news_path(state_dir: str | Path | None = None) -> Path:
+    """관심종목별 뉴스 캐시 경로. ``state_dir`` 미지정 시 :data:`DATA_STATE_DIR`(watchlist_path 동형)."""
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / WATCHLIST_NEWS_FILENAME
 
 
 def watchlist_requests_dir(state_dir: str | Path | None = None) -> Path:

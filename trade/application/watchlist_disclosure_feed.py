@@ -289,7 +289,9 @@ def _sec_interpretation(form: str, items: Sequence[str]) -> tuple[str, str, str]
         return "분기보고", "분기 실적·재무·사업 위험 업데이트", "직전 분기 대비 실적과 위험요인 변화 확인"
     if normalized in {"10-K", "10-K/A"}:
         return "연차보고", "연간 실적·재무·사업 위험 업데이트", "사업 구조와 장기 위험요인 변화 확인"
-    if normalized.startswith("4"):
+    # Form 4 계열만 내부자 거래다.  ``startswith("4")`` 는 40-F(외국기업 연차보고)·424B(증권신고
+    # 효력발생 투자설명서)까지 내부자 거래로 오분류하므로 정확 일치로만 판정한다.
+    if normalized in {"4", "4/A"}:
         return "내부자 거래", "임원·주요주주의 증권 거래 보고", "거래 성격과 직접·간접 보유 변화를 확인"
     if normalized.startswith(("SC 13D", "SC 13G")):
         return "대량보유", "5% 이상 지분 보유 또는 변경 보고", "보유 목적과 지분율 변화를 확인"
@@ -349,6 +351,19 @@ def _parse_iso(value: object) -> datetime | None:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         return None
     return parsed.astimezone(UTC)
+
+
+def _retention_timestamp(row: Mapping[str, Any]) -> datetime | None:
+    """행의 보존 기준 시각.  판독 불가면 ``None`` — 예외를 올려 refresh 전체를 죽이지 않는다."""
+    stamp = _parse_iso(row.get("accepted_at")) or _parse_iso(row.get("first_seen_at_utc"))
+    if stamp is not None:
+        return stamp
+    filed = str(row.get("filed_date") or "").strip()
+    try:
+        parsed = datetime.strptime(filed, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC)
 
 
 def _document_priority(row: Mapping[str, Any]) -> tuple[int, str, str]:
@@ -454,6 +469,7 @@ def refresh_watchlist_disclosures(
     )
 
     if kr and dart_api_key and dart_get_json is not None:
+        # 창 축소는 오늘의 폴이 이미 **완주**했을 때만 유효하다(커서는 완주 시에만 today 로 기록된다).
         begin = today_kst - timedelta(days=max(0, int(bootstrap_days) - 1))
         if dart_poll_date == today_kst.isoformat():
             begin = today_kst
@@ -549,16 +565,24 @@ def refresh_watchlist_disclosures(
         }
 
     cutoff = stamp_utc - timedelta(days=max(1, int(retention_days)))
-    rows = [
-        row for row in merged.values()
-        if (
-            (_parse_iso(row.get("accepted_at")) or _parse_iso(row.get("first_seen_at_utc")))
-            or datetime.combine(
-                datetime.strptime(str(row.get("filed_date")), "%Y-%m-%d").date(),
-                datetime.min.time(), tzinfo=UTC,
+    # 보존 판정은 행 단위로 격리한다: 시각을 못 읽는 행 1건이 refresh 전체를 죽이면 그날의 공시가
+    # 통째로 사라진다.  판독 불가 행은 버리지도 정상으로 강등하지도 않고 사유를 각인해 유지한다.
+    rows: list[dict[str, Any]] = []
+    undated_rows = 0
+    for row in merged.values():
+        row_stamp = _retention_timestamp(row)
+        if row_stamp is None:
+            row["retention_status"] = "UNDATED"
+            row["data_issue"] = (
+                "보존 기준 시각 판독 불가(accepted_at·first_seen_at_utc·filed_date 결손 또는 형식 오류)"
             )
-        ) >= cutoff
-    ]
+            undated_rows += 1
+            rows.append(row)
+            continue
+        if row_stamp >= cutoff:
+            rows.append(row)
+    if undated_rows:
+        errors.append(f"FEED:{undated_rows}_rows_undated")
     docs_fetched = _enrich_dart_documents(
         rows,
         get_bytes=dart_get_bytes,
@@ -588,6 +612,10 @@ def refresh_watchlist_disclosures(
         item for item in source_status.values()
         if item.get("status") not in {"NOT_CONFIGURED", "NOT_APPLICABLE"}
     ]
+    # 커서는 **완주한 폴**만 전진시킨다.  실패(FAILED)나 페이지 상한 절단(PARTIAL)에도 오늘 날짜를
+    # 기록하면 그날의 다음 폴이 ``begin=today`` 로 좁혀져, 전일 장마감 후 공시가 하루 종일 수집되지
+    # 않는다.  전진하지 않으면 다음 폴이 bootstrap 창을 다시 훑어 결손을 자가 복구한다.
+    dart_cursor_advanced = str(source_status["opendart"].get("status") or "") == "LIVE"
     if errors and rows:
         status = "PARTIAL"
     elif errors:
@@ -614,6 +642,7 @@ def refresh_watchlist_disclosures(
         "new_in_this_poll": persisted_new_count,
         "recent_24h_count": recent_count,
         "document_fetches": docs_fetched,
+        "undated_rows": undated_rows,
         "rows": rows[:500],
         "errors": errors,
         "error": "; ".join(errors) if errors else None,
@@ -622,9 +651,12 @@ def refresh_watchlist_disclosures(
             if configured else "공시 공급자가 설정되지 않았습니다."
         ),
         # Incremental OpenDART cursor.  Surface projection never exposes this market-wide list.
-        "dart_poll_date": today_kst.isoformat(),
-        "dart_seen_market_receipts": dart_meta.get(
-            "seen_market_receipts", known_market_receipts
+        # 완주한 폴만 커서를 오늘로 전진시키고, 그 외에는 이전 커서를 그대로 보존한다.
+        "dart_poll_date": today_kst.isoformat() if dart_cursor_advanced else dart_poll_date,
+        "dart_seen_market_receipts": (
+            dart_meta.get("seen_market_receipts", known_market_receipts)
+            if dart_cursor_advanced
+            else known_market_receipts
         ),
     }
     write_json(path, record)

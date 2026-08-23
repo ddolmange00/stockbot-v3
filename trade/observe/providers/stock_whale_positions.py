@@ -10,8 +10,9 @@ from __future__ import annotations
 import math
 import re
 import time
-from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
 
 LEADERBOARD_URL = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard"
 INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -35,14 +36,53 @@ def _finite(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
-def stock_asset_mapping(symbol: str, name: str | None = None) -> dict[str, str] | None:
+def stock_asset_mapping(
+    symbol: str,
+    name: str | None = None,
+    *,
+    available_assets: Collection[str] | None = None,
+) -> dict[str, str] | None:
+    """등록 종목 → HIP-3 자산. **실재가 확인된 자산만** 매핑한다.
+
+    임의의 US 티커를 ``xyz:{TICKER}`` 로 합성하면 상장되지도 않은 자산을 조회 대상으로
+    올리고 "포지션 0"을 사실처럼 만든다. 따라서 US 는 거래소 universe(``available_assets``)에
+    실제로 존재할 때만 매핑하고, universe 를 못 받았으면 매핑하지 않는다(unmapped 로 보고).
+    """
     normalized = str(symbol or "").strip().upper()
     if normalized in _KR_HIP3:
         display, asset = _KR_HIP3[normalized]
         return {"symbol": normalized, "name": name or display, "asset": asset}
-    if _US_SYMBOL.fullmatch(normalized):
-        return {"symbol": normalized, "name": name or normalized, "asset": f"xyz:{normalized}"}
+    if _US_SYMBOL.fullmatch(normalized) and available_assets is not None:
+        asset = f"xyz:{normalized}"
+        if asset in available_assets or normalized in available_assets:
+            return {"symbol": normalized, "name": name or normalized, "asset": asset}
     return None
+
+
+def parse_venue_assets(payload: Any) -> frozenset[str]:
+    """xyz dex 에 실제 상장된 자산 이름 집합(존재 확인 전용·응답 형태 차이 흡수)."""
+    universe: Any = None
+    if isinstance(payload, Mapping):
+        universe = payload.get("universe")
+    elif isinstance(payload, list):
+        for item in payload:
+            if isinstance(item, Mapping) and isinstance(item.get("universe"), list):
+                universe = item["universe"]
+                break
+        else:
+            universe = payload
+    if not isinstance(universe, list):
+        return frozenset()
+    names: set[str] = set()
+    for item in universe:
+        raw = item.get("name") if isinstance(item, Mapping) else item
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        names.add(text)
+        if ":" not in text:
+            names.add(f"xyz:{text}")
+    return frozenset(names)
 
 
 def select_large_accounts(payload: Any, *, limit: int, min_account_value: float) -> list[str]:
@@ -137,7 +177,14 @@ def aggregate_registered_positions(
     *,
     previous_net: Mapping[str, float] | None = None,
     fills: Sequence[Mapping[str, Any]] = (),
+    fills_observed: bool = True,
+    positions_observed: bool = True,
 ) -> list[dict[str, Any]]:
+    """등록 종목별 집계. 관측 실패한 축은 0 이 아니라 ``None`` 으로 남긴다.
+
+    체결 조회가 전건 실패한 상태의 0 은 "최근 거래 없음"이 아니고, 포지션 조회가 전건 실패한
+    사이클의 delta 는 "전량 청산"이 아니다(둘 다 관측 실패다).
+    """
     previous_net = previous_net or {}
     output: list[dict[str, Any]] = []
     for mapping in mappings:
@@ -167,16 +214,23 @@ def aggregate_registered_positions(
             "short_notional_usd": short_notional,
             "net_notional_usd": net,
             "delta_net_notional_usd": (
-                net - previous_net[asset] if asset in previous_net else None
+                net - previous_net[asset]
+                if positions_observed and asset in previous_net else None
             ),
             "notional_long_ratio": long_notional / total if total > 0 else None,
             "top_positions": [dict(row) for row in top],
-            "recent_trade_count": len(asset_fills),
-            "recent_trade_wallets": len({str(row.get("address")) for row in asset_fills}),
-            "recent_buy_notional_usd": buys,
-            "recent_sell_notional_usd": sells,
-            "recent_net_trade_usd": buys - sells,
+            "recent_trade_count": len(asset_fills) if fills_observed else None,
+            "recent_trade_wallets": (
+                len({str(row.get("address")) for row in asset_fills}) if fills_observed else None
+            ),
+            "recent_buy_notional_usd": buys if fills_observed else None,
+            "recent_sell_notional_usd": sells if fills_observed else None,
+            "recent_net_trade_usd": buys - sells if fills_observed else None,
             "recent_trades": [dict(row) for row in asset_fills[:8]],
+            "recent_blank_reason": None if fills_observed else "체결 조회 전건 실패(관측 불가).",
+            "position_blank_reason": (
+                None if positions_observed else "포지션 조회 전건 실패(관측 불가)."
+            ),
         })
     return output
 
@@ -212,33 +266,66 @@ class StockWhalePositionProvider:
         response.raise_for_status()
         return response.json()
 
+    def _venue_assets(self) -> tuple[frozenset[str] | None, str | None]:
+        """xyz dex 상장 자산 집합(실패 = None + 사유). US 매핑의 존재 확인 근거."""
+        try:
+            payload = self._fetch_json("POST", INFO_URL, {"type": "meta", "dex": "xyz"})
+        except Exception as exc:
+            return None, f"meta:{type(exc).__name__}"
+        assets = parse_venue_assets(payload)
+        if not assets:
+            return None, "meta:EMPTY_UNIVERSE"
+        return assets, None
+
     def snapshot(self, registered_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        observed = datetime.now(timezone.utc).isoformat()
+        observed = datetime.now(UTC).isoformat()
+        errors: list[str] = []
+        available_assets, universe_error = self._venue_assets()
+        if universe_error:
+            errors.append(universe_error)
         mappings: list[dict[str, str]] = []
         unmapped: list[str] = []
+        unmapped_reasons: dict[str, str] = {}
         seen: set[str] = set()
         for row in registered_rows:
             symbol = str(row.get("symbol") or "").strip().upper()
             if not symbol or symbol in seen:
                 continue
             seen.add(symbol)
-            mapping = stock_asset_mapping(symbol, str(row.get("name") or "") or None)
+            mapping = stock_asset_mapping(
+                symbol,
+                str(row.get("name") or "") or None,
+                available_assets=available_assets,
+            )
             if mapping is None:
                 unmapped.append(symbol)
+                unmapped_reasons[symbol] = (
+                    "VENUE_UNIVERSE_UNAVAILABLE"
+                    if available_assets is None and _US_SYMBOL.fullmatch(symbol)
+                    else "NO_LISTED_HIP3_ASSET"
+                )
             else:
                 mappings.append(mapping)
         if not mappings:
             return {
                 "schema": STOCK_WHALE_SCHEMA,
-                "status": "EMPTY",
+                "status": "UNAVAILABLE" if universe_error else "EMPTY",
                 "as_of": observed,
                 "source": "Hyperliquid public leaderboard + xyz clearinghouseState",
+                "source_type": "HL_HIP3_PERP",
                 "rows": [],
                 "registered_symbols": sorted(seen),
                 "unmapped_symbols": sorted(unmapped),
+                "unmapped_reasons": unmapped_reasons,
                 "attempted_wallets": 0,
                 "successful_wallets": 0,
-                "blank_reason": "등록 종목 중 Hyperliquid HIP-3 매핑 가능 심볼이 없습니다.",
+                "successful_fill_wallets": 0,
+                "errors": errors,
+                "blank_reason": (
+                    f"xyz 상장 자산 목록 조회 실패({universe_error}) — 매핑 확인 불가."
+                    if universe_error
+                    else "등록 종목 중 Hyperliquid HIP-3 매핑 가능 심볼이 없습니다."
+                ),
                 "disclaimer": "주식 연동 perp 포지션 프록시이며 원주 주주 거래가 아닙니다.",
             }
         leaderboard = self._fetch_json("GET", LEADERBOARD_URL, None)
@@ -250,8 +337,8 @@ class StockWhalePositionProvider:
         targets = {mapping["asset"] for mapping in mappings}
         positions: list[dict[str, Any]] = []
         fills: list[dict[str, Any]] = []
-        errors: list[str] = []
         successful = 0
+        fill_successful = 0
         for address in accounts:
             try:
                 payload = self._fetch_json(
@@ -280,23 +367,41 @@ class StockWhalePositionProvider:
                 fills.extend(
                     parse_target_fills(fill_payload, address=address, target_assets=targets)
                 )
+                fill_successful += 1
             except Exception as exc:
                 errors.append(f"fills:{address[:8]}:{type(exc).__name__}")
+        fills_observed = fill_successful > 0
         rows = aggregate_registered_positions(
-            mappings, positions, previous_net=self._previous_net, fills=fills
+            mappings,
+            positions,
+            previous_net=self._previous_net,
+            fills=fills,
+            fills_observed=fills_observed,
+            positions_observed=successful > 0,
         )
-        self._previous_net = {row["linked_asset"]: row["net_notional_usd"] for row in rows}
+        if successful:
+            # 실패 사이클의 0 을 기준선으로 남기면 다음 정상 사이클의 delta 가 전액 신규 유입으로
+            # 위조된다. 실제로 관측된 사이클에서만 기준선을 갱신한다.
+            self._previous_net = {row["linked_asset"]: row["net_notional_usd"] for row in rows}
+        if not successful:
+            status = "UNAVAILABLE"
+        elif successful < len(accounts) or errors:
+            status = "PARTIAL"
+        else:
+            status = "OBSERVED"
         return {
             "schema": STOCK_WHALE_SCHEMA,
-            "status": "OBSERVED" if successful else "UNAVAILABLE",
+            "status": status,
             "as_of": observed,
             "source": "Hyperliquid public leaderboard + xyz clearinghouseState",
             "source_type": "HL_HIP3_PERP",
             "rows": rows,
             "registered_symbols": sorted(seen),
             "unmapped_symbols": sorted(unmapped),
+            "unmapped_reasons": unmapped_reasons,
             "attempted_wallets": len(accounts),
             "successful_wallets": successful,
+            "successful_fill_wallets": fill_successful,
             "errors": errors,
             "blank_reason": None if successful else "대형 공개 계정의 xyz 포지션 조회 실패.",
             "disclaimer": "주식 연동 perp 포지션 프록시이며 원주 주주 거래가 아닙니다.",
@@ -309,8 +414,9 @@ __all__ = [
     "STOCK_WHALE_SCHEMA",
     "StockWhalePositionProvider",
     "aggregate_registered_positions",
-    "parse_target_positions",
     "parse_target_fills",
+    "parse_target_positions",
+    "parse_venue_assets",
     "select_large_accounts",
     "stock_asset_mapping",
 ]

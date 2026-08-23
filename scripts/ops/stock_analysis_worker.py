@@ -33,6 +33,12 @@ DK-1(2026-08-17): **데스크 EVALUATE_SCENARIOS 요청**도 이 워커의 데�
 영속한다. 네트워크·주문 호출 0이며 시나리오 큐(진입 권위)에는 쓰지 않는다 — 결과는 표면
 `scenario_evaluation_jobs` 섹션으로만 나간다.
 
+DK-8(2026-08-23): **외부 컨텍스트 LLM 판단**도 이 워커의 데몬 슬롯이 만든다 — 표면 export 가 남긴
+결정 피처 번들(`data/state/external_context_bundles.json`)의 심볼별 증거를 로컬 Ollama 가 읽어
+증거 결속 판단(델타·논지·반대논지·무효화 조건)을 같은 문서에 additive 로 남긴다. 외부 API 콜 0
+(번들 파일만 읽음) · 사이클당 3심볼 · 인용 가능한 근거는 **그 심볼 번들의 evidence_ids** 뿐이고,
+산출은 표시·측정용이다(정책 authority=SHADOW_DECISION — 진입 경로 비소비).
+
 🔴 안전: 이 워커는 **read-only 연구 기능**이다 — analyze_stock 은 계정없는 quote 클라이언트
 (KisQuoteOnlyConfig, 주문/잔고 구조적 불가) + DART 공시만 쓴다. 주문·봇·러너·kill 경로 무접촉.
 포트폴리오 목표 기록도 "무엇을 얼마 비중으로 들고 갈지"의 계획일 뿐 주문이 아니다(집행 = KP-3d).
@@ -79,6 +85,17 @@ from trade.application.evaluate_scenarios_jobs import (  # noqa: E402
     ScenarioEvaluationJobStore,
     run_scenario_evaluation_job,
 )
+from trade.application.external_context_features import (  # noqa: E402
+    # DK-8: durable 결정 피처 번들 → 증거 결속 LLM 판단(로컬 Ollama · 주문/외부 API 콜 0)
+    load_external_context_bundles,
+    produce_symbol_judgment,
+    select_judgment_targets,
+    settle_external_context_signals,
+    store_symbol_judgments,
+)
+from trade.application.external_context_features import (  # noqa: E402
+    load_policy as load_external_context_policy,
+)
 from trade.application.filing_digest import (  # noqa: E402
     # DK-3: 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(공시 API 콜 0 · 판정 권한 0)
     TRANSPORT_REJECT_PREFIX,
@@ -104,12 +121,14 @@ from trade.application.quote_poll import (  # noqa: E402
     poll_once,
     us_no_current_session_trade_reason,
 )
-from trade.application.watchlist_disclosure_feed import (  # noqa: E402
-    POLL_INTERVAL_SECONDS as WATCHLIST_DISCLOSURE_POLL_SECONDS,
-    refresh_watchlist_disclosures,
-)
 from trade.application.refresh_desk_market_data import (  # noqa: E402
     refresh_desk_market_data,
+)
+from trade.application.watchlist_disclosure_feed import (  # noqa: E402
+    POLL_INTERVAL_SECONDS as WATCHLIST_DISCLOSURE_POLL_SECONDS,
+)
+from trade.application.watchlist_disclosure_feed import (  # noqa: E402
+    refresh_watchlist_disclosures,
 )
 from trade.infra.runtime.idle_policy import xkrx_calendar_or_none  # noqa: E402
 from trade.infra.surface_export import (  # noqa: E402
@@ -129,12 +148,12 @@ from trade.shared.contracts.candidate_schema import (  # noqa: E402
     CandidateSchemaError,
     parse_candidate_file,
 )
+from trade.shared.contracts.company_analysis import FilingFinding  # noqa: E402
 from trade.shared.contracts.core_book import load_core_book  # noqa: E402
 from trade.shared.contracts.portfolio_ledger import load_target_set  # noqa: E402
 from trade.shared.contracts.shadow_comparison import (  # noqa: E402
     ShadowComparisonArm,
 )
-from trade.shared.contracts.company_analysis import FilingFinding  # noqa: E402
 from trade.shared.paths import (  # noqa: E402
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
@@ -147,13 +166,14 @@ from trade.shared.paths import (  # noqa: E402
     resolve_desk_state_dir,
     resolve_inbox_dir,
     resolve_knowledge_dir,
+    resolve_learning_dir,
     resolve_observe_dir,
     resolve_state_dir,
     sector_flow_snapshot_path,
     shadow_book_path,
     shadow_comparison_book_dir,
-    us_universe_master_cache_path,
     us_cik_map_cache_path,
+    us_universe_master_cache_path,
     watchlist_disclosures_path,
     watchlist_path,
 )
@@ -246,6 +266,7 @@ _us_bulk_refresh_thread: threading.Thread | None = None
 _kr_scan_thread: threading.Thread | None = None
 _us_scan_thread: threading.Thread | None = None
 _filing_digest_thread: threading.Thread | None = None
+_external_judgment_thread: threading.Thread | None = None
 _watchlist_disclosure_thread: threading.Thread | None = None
 _evaluate_scenarios_thread: threading.Thread | None = None
 _us_universe_retry_after_monotonic = 0.0
@@ -265,6 +286,9 @@ _US_SCAN_CHECK_SEC = 300.0
 _FILING_DIGEST_CHECK_SEC = 60.0
 # 사이클당 요약 건수 상한(로컬 14b 1건 = 수십 초). 남은 공시는 다음 주기가 이어서 처리한다.
 _FILING_DIGEST_PER_CYCLE = 3
+_EXTERNAL_JUDGMENT_CHECK_SEC = 300.0
+# 사이클당 판단 건수 상한 — filing_digest 와 같은 예산 관례(로컬 14b 1건 = 수십 초).
+_EXTERNAL_JUDGMENT_PER_CYCLE = 3
 _WATCHLIST_DISCLOSURE_CHECK_SEC = float(WATCHLIST_DISCLOSURE_POLL_SECONDS)
 _EVALUATE_SCENARIOS_CHECK_SEC = 300.0
 # 사이클당 판정 건수 상한. 1건은 파일 read + 순수 matcher 라 빠르지만, 후보 근거 해소가 관측
@@ -1398,6 +1422,116 @@ def _start_filing_digest() -> threading.Thread:
     return thread
 
 
+def _external_judgment_watchlist() -> tuple[str, ...]:
+    """관심종목(활성) — 판단 우선순위용. 판독 실패는 우선순위만 잃고 슬롯은 계속 돈다."""
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    try:
+        store = WatchlistCurationStore(watchlist_path(state_dir))
+        return tuple(store.active_symbols(store.load()))
+    except Exception as exc:
+        print(f"external context judgment: 관심종목 판독 실패 {exc!r}", file=sys.stderr)
+        return ()
+
+
+def _refresh_external_judgment_once(limit: int = _EXTERNAL_JUDGMENT_PER_CYCLE) -> bool:
+    """DK-8: durable 결정 피처 번들 → 증거 결속 LLM 판단(로컬 Ollama). 반영 건수>0 이면 True.
+
+    **외부 API 콜 0 · 주문 0** — 입력은 표면 export 가 이미 남긴
+    ``data/state/external_context_bundles.json`` 뿐이고, 유일한 네트워크는 localhost Ollama 다.
+    산출은 그 문서의 심볼별 ``judgment`` 로만 들어가며 진입 경로는 이 값을 읽지 않는다
+    (정책 authority = SHADOW_DECISION).
+
+    사이클당 ``limit`` 건: 로컬 14b 1건이 수십 초라 몰아 처리하면 다른 데스크 슬롯이 굶는다
+    (filing_digest 와 같은 예산 관례). 로컬 LLM 이 응답하지 않으면 **그 사이클을 즉시 접고**
+    지금까지 만든 판단만 남긴다 — 전송 실패를 기권으로 위장해 영속하지 않는다.
+    """
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    doc = load_external_context_bundles(state_dir)
+    if doc is None:
+        return False
+    try:
+        policy = load_external_context_policy()
+    except (OSError, ValueError) as exc:
+        print(f"external context judgment: 정책 판독 실패 {exc!r}", file=sys.stderr)
+        return False
+    if str(doc.get("policy_version") or "") != str(policy.get("version") or ""):
+        # 번들이 다른 정책 버전으로 만들어졌다 = 델타 한계·그룹 가중이 다르다. 그 위에 판단을
+        # 얹으면 화면의 점수와 근거가 어긋나므로, 다음 export 가 현재 정책으로 다시 만들 때까지 쉰다.
+        print(
+            "external context judgment skipped — 번들 정책 "
+            f"{doc.get('policy_version')!r} ≠ 현재 정책 {policy.get('version')!r}",
+            file=sys.stderr,
+        )
+        return False
+    targets = select_judgment_targets(
+        doc, watchlist=_external_judgment_watchlist(), limit=limit,
+    )
+    if not targets:
+        return False
+    now = utc_now()
+    records: dict[str, dict[str, object]] = {}
+    for symbol in targets:
+        outcome = produce_symbol_judgment(
+            doc["symbols"][symbol], symbol=symbol, policy=policy, now=now,
+        )
+        if outcome.status == "TRANSPORT_FAILED":
+            print(
+                f"external context judgment 보류(로컬 LLM 미응답) {symbol}: {outcome.detail}",
+                file=sys.stderr,
+            )
+            break
+        if outcome.record is None:
+            print(
+                f"external context judgment skipped {symbol}: {outcome.detail}", file=sys.stderr,
+            )
+            continue
+        records[symbol] = outcome.record
+        if outcome.status == "JUDGED":
+            print(
+                f"external context judgment produced {symbol} "
+                f"delta={outcome.record['applied_score_delta']} "
+                f"score={outcome.record['score_with_llm']}"
+            )
+        else:
+            print(
+                f"external context judgment abstained {symbol}: {outcome.detail}",
+                file=sys.stderr,
+            )
+    stored = store_symbol_judgments(state_dir, records)
+    if records and not stored:
+        # 그 사이 export 가 번들을 새로 만들어 증거 지문이 달라졌다 = 옛 증거의 판단이라 붙이지
+        # 않는다(버려진 사실을 침묵시키지 않는다 — 다음 주기가 새 번들로 다시 판단한다).
+        print(
+            f"external context judgment 미반영 {sorted(records)} — 번들이 갱신됐습니다",
+            file=sys.stderr,
+        )
+    return stored > 0
+
+
+def _external_judgment_loop() -> None:
+    """판단은 느린 로컬 LLM 작업이라 시세·분석 드레인과 분리된 단일 데몬에서만 돈다."""
+    while True:
+        try:
+            _refresh_external_judgment_once()
+        except Exception as exc:
+            print(f"external context judgment failed: {exc!r}", file=sys.stderr)
+        time.sleep(_EXTERNAL_JUDGMENT_CHECK_SEC)
+
+
+def _start_external_judgment() -> threading.Thread:
+    global _external_judgment_thread
+    if _external_judgment_thread is not None and _external_judgment_thread.is_alive():
+        return _external_judgment_thread
+    thread = threading.Thread(
+        target=_external_judgment_loop,
+        name="desk-external-judgment",
+        daemon=True,
+    )
+    thread.start()
+    _external_judgment_thread = thread
+    return thread
+
+
 def _drain_scenario_evaluations_once(limit: int = _EVALUATE_SCENARIOS_PER_CYCLE) -> int:
     """DK-1: 데스크가 남긴 ``EVALUATE_SCENARIOS`` PENDING 요청을 판정한다. 처리 건수 반환.
 
@@ -1550,6 +1684,69 @@ def _retention_loop() -> None:
         except Exception as exc:
             print(f"retention apply failed: {exc!r}", file=sys.stderr)
         time.sleep(_RETENTION_CHECK_SEC)
+
+
+def _run_signal_scorecard_settle_once(now: datetime | None = None) -> bool:
+    """발행된 외부 컨텍스트 신호를 KST 날짜당 1회 exact-session 종가로 정산한다.
+
+    네트워크 0 — 종가는 이미 축적된 ``market_ohlcv_history`` per-date 캐시이고 세션 축은 XKRX
+    로컬 캘린더다. 정산이 0 건이어도(지평 미도래·종가 결측) 그날의 시도는 스탬프로 남긴다:
+    같은 날 반복 실행이 sqlite 를 계속 두드리는 것을 막고, 미정산 사유는 로그로 드러난다.
+    스탬프를 남기지 않는 경우는 **예외로 끝난 실행뿐**이라 다음 주기가 재시도한다.
+    """
+    refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "signal_scorecard_settle.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    report = settle_external_context_signals(
+        state_dir=state_dir,
+        learning_dir=resolve_learning_dir(_surface_settings()),
+        now=now or utc_now(),
+    )
+    print(f"signal scorecard settle: {report}")
+    if report.get("us_pending"):
+        # v1 경계: US 신호는 이 KR 벌크 캐시에 종가가 없어 정산하지 않는다(지어낸 종가 금지).
+        print(
+            f"signal scorecard: US 신호 {report['us_pending']}건 미정산 — "
+            "KR OHLCV 캐시에 미장 종가가 없다(v1 경계)",
+            file=sys.stderr,
+        )
+    write_json(stamp_path, {
+        "schema_version": "signal_scorecard_settle.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "report": report,
+    })
+    return True
+
+
+def _signal_scorecard_settle_loop() -> None:
+    """정산은 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다(sqlite 쓰기 1일 1회)."""
+    while True:
+        try:
+            _run_signal_scorecard_settle_once()
+        except Exception as exc:
+            print(f"signal scorecard settle failed: {exc!r}", file=sys.stderr)
+        time.sleep(_RETENTION_CHECK_SEC)
+
+
+_signal_scorecard_thread: threading.Thread | None = None
+
+
+def _start_signal_scorecard_settle() -> threading.Thread:
+    global _signal_scorecard_thread
+    if _signal_scorecard_thread is not None and _signal_scorecard_thread.is_alive():
+        return _signal_scorecard_thread
+    thread = threading.Thread(
+        target=_signal_scorecard_settle_loop,
+        name="desk-signal-scorecard-settle",
+        daemon=True,
+    )
+    thread.start()
+    _signal_scorecard_thread = thread
+    return thread
 
 
 def _run_kr_ohlcv_backfill_once(now: datetime | None = None) -> bool:
@@ -2073,10 +2270,12 @@ def main() -> int:
     _start_us_research_bulk_refresh()  # SEC FTD/N-PORT 하루 1회·기존 immutable 세대 재사용
     _start_retention()  # 디스크 retention --apply KST 하루 1회(owner 승인 2026-08-18 · 3중 안전)
     _start_kr_ohlcv_backfill()  # KR 전시장 OHLCV 결측 백필 — KRX 복구 시 자동 완주(세션 감시 대체)
+    _start_signal_scorecard_settle()  # DK-8 발행 신호 5세션 정산(로컬 캐시·네트워크 0 · 주문 0)
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     _start_watchlist_disclosures()  # 관심종목 OpenDART/SEC 최신 접수 5분 감시 + 중요 원문 캐시
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
+    _start_external_judgment()  # DK-8 결정 피처 번들 → 증거 결속 LLM 판단(로컬 LLM · 주문 0)
     _start_scenario_evaluations()  # 데스크 EVALUATE_SCENARIOS 요청 판정(무네트워크 · 주문 0)
     while True:
         try:

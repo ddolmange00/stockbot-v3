@@ -10,8 +10,8 @@ Double-click entry: desktop/StockDesk.bat (created by Setup-Windows.ps1).
 """
 from __future__ import annotations
 
-import os
 import json
+import os
 import subprocess
 import sys
 import threading

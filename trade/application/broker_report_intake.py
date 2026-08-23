@@ -20,8 +20,8 @@ fitz·pdfminer 전부 미설치). 대신 시스템에 poppler ``pdftotext``(26.0
 """
 from __future__ import annotations
 
-import hashlib
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -1092,9 +1092,9 @@ __all__ = [
     "ExtractedText",
     "ReportIntakeOutcome",
     "SymbolMatch",
-    "drain_report_inbox",
-    "document_research_model",
     "document_ocr_model",
+    "document_research_model",
+    "drain_report_inbox",
     "enrich_one_report_summary",
     "extract_pdf_text",
     "load_symbol_names",

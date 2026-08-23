@@ -95,7 +95,46 @@ def test_provider_keeps_one_product_family_when_other_fails() -> None:
 
     snapshot = TokenizedMarketsProvider(fetch).snapshot()
 
-    assert snapshot["status"] == "OBSERVED"
+    assert snapshot["status"] == "PARTIAL"  # 한 패밀리가 사라진 스냅숏은 완전 관측이 아니다
     assert snapshot["counts"][SOURCE_XSTOCK] == 1
     assert snapshot["counts"][SOURCE_TRADFI_PERP] == 0
     assert snapshot["errors"] == ["BYBIT_TRADFI_PERP:RuntimeError"]
+
+
+def test_body_level_error_is_recorded_instead_of_silently_empty_family() -> None:
+    def fetch(url, params):
+        if params.get("category") == "spot":
+            return {"retCode": 10001, "retMsg": "params error", "result": {}}
+        if url == BYBIT_INSTRUMENTS_URL:
+            return _payload([
+                {"symbol": "SAMSUNGUSDT", "baseCoin": "SAMSUNG", "quoteCoin": "USDT",
+                 "status": "Trading"},
+            ])
+        return _payload([{"symbol": "SAMSUNGUSDT", "lastPrice": "50"}])
+
+    snapshot = TokenizedMarketsProvider(fetch).snapshot()
+
+    assert snapshot["status"] == "PARTIAL"
+    assert snapshot["errors"] == ["BYBIT_XSTOCK_SPOT:RET_CODE_10001"]
+    assert snapshot["blank_reason"] is None
+    assert snapshot["counts"][SOURCE_XSTOCK] == 0
+    assert snapshot["counts"][SOURCE_TRADFI_PERP] == 1
+
+
+def test_page_truncation_is_visible_in_the_receipt() -> None:
+    def fetch(url, params):
+        if url == BYBIT_INSTRUMENTS_URL:
+            payload = _payload([
+                {"symbol": "AAPLXUSDT", "baseCoin": "AAPLX", "quoteCoin": "USDT",
+                 "status": "Trading", "xstockMultiplier": "1"},
+            ])
+            if params.get("category") == "spot":
+                payload["result"]["nextPageCursor"] = "page-2"
+            return payload
+        return _payload([{"symbol": "AAPLXUSDT", "lastPrice": "250"}])
+
+    snapshot = TokenizedMarketsProvider(fetch).snapshot()
+
+    assert snapshot["truncated_pages"] == ["BYBIT_XSTOCK_SPOT:instruments"]
+    assert snapshot["status"] == "PARTIAL"  # 첫 페이지만 본 목록을 전량으로 표기하지 않는다
+    assert snapshot["errors"] == []

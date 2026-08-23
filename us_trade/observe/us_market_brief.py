@@ -45,6 +45,10 @@ def refresh_us_market_brief(
     같은 KST 날짜 캐시가 있으면 fetch 0(파일 읽기만). 날짜가 바뀌면 Finnhub 1회
     (quote 3콜 + news 1콜) 후 atomic 재작성. fetch 전량 실패 시 구 캐시를 지우지
     않고 그대로 반환(어제 브리핑 > 빈 화면 — 화면엔 asof 로 정직 표기).
+
+    ``official_macro_rows`` 계약: **None = 이번 회차 미제공**(캐시 econ_calendar 보존) ·
+    **[] = 확인된 빈 일정**(덮어쓰기 허용). 수집 실패를 [] 로 내려보내면 econ_calendar 가
+    비워지고 이 캐시를 읽는 :func:`load_us_event_soon`(불타기 보류 게이트)이 조용히 꺼진다.
     """
     try:
         path = Path(state_dir) / US_MARKET_BRIEF_FILENAME
@@ -54,6 +58,14 @@ def refresh_us_market_brief(
             _project_official_macro_rows(official_macro_rows)
             if official_macro_rows is not None else None
         )
+        if official_macro_rows and not official_econ:
+            # 입력은 있었는데 투영이 전량 탈락 = 수집 성공이 아니라 형식 결손. 빈 일정으로
+            # 강등하지 않고 미제공으로 취급해 기존 캘린더를 보존한다.
+            logger.warning(
+                "us_market_brief: official macro %d행이 투영 0행 — econ_calendar 보존",
+                len(official_macro_rows),
+            )
+            official_econ = None
         # 스키마 업그레이드 재fetch: 오늘자라도 "sectors" 키가 없으면(구 스키마 캐시) stale 취급 —
         # 새 필드가 다음 날까지 빈 채 남는 것 방지. 정상 운영에선 하루 1회 그대로.
         if (cached is not None and cached.get("kst_date") == today_kst
@@ -108,6 +120,10 @@ def refresh_us_market_brief(
             # 전량 실패 — 구 캐시 유지(있으면). 오늘자 빈 캐시로 덮어 어제 데이터를 지우지 않는다.
             logger.warning("us_market_brief: finnhub 전량 실패 — 구 캐시 유지")
             return cached
+        if not econ and official_econ is None and cached and cached.get("econ_calendar"):
+            # 일정 소스 미제공(공식 행 부재 + FRED 폴백 결손) = "확인된 빈 일정"이 아니다.
+            # 직전 캘린더를 승계해 load_us_event_soon 게이트가 조용히 꺼지는 것을 막는다.
+            econ = cached["econ_calendar"]
         brief = {
             "kst_date": today_kst,
             "fetched_at_utc": utc_now_iso(),

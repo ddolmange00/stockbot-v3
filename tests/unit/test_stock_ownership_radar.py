@@ -34,3 +34,23 @@ def test_provider_failure_is_not_rendered_as_zero_holdings() -> None:
     assert out["rows"][0]["derivative_proxy"] is None
     assert out["rows"][0]["proxy_status"] == "UNAVAILABLE"
     assert out["blank_reason"] is None
+
+
+def test_row_with_proxy_does_not_repromote_a_degraded_source() -> None:
+    out = build_stock_ownership_radar(
+        [{"symbol": "005930", "name": "삼성전자"}],
+        dart=[],
+        sec=[],
+        derivative={
+            "status": "PARTIAL",
+            "source_type": "HL_HIP3_PERP",
+            "errors": ["fills:0xabcdef:RuntimeError"],
+            "rows": [{"symbol": "005930", "linked_asset": "xyz:SMSN"}],
+        },
+    )
+
+    row = out["rows"][0]
+    assert row["derivative_proxy"] is not None
+    # 행에 프록시가 있어도 부분 관측을 OBSERVED 로 되돌리지 않는다.
+    assert row["proxy_status"] == "PARTIAL"
+    assert out["status"] == "PARTIAL"

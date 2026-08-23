@@ -163,23 +163,36 @@ class BrokerReportReader:
         for row in rows:
             kind = str(row.get("doc_kind") or "UNKNOWN")
             counts[kind] = counts.get(kind, 0) + 1
+        # ``for_symbol`` 과 같은 3분기(OK/BROKEN/EMPTY + 사유).  파손을 "자료 없음"으로 강등하면
+        # owner 는 업로드가 먹혔는지 알 수 없다 — 라운지 투영도 같은 판정을 그대로 받는다.
+        if rows:
+            status, reason = "OK", None
+        elif broken:
+            status, reason = (
+                "BROKEN",
+                "자료 기록을 읽지 못했습니다 — 업로드는 남아 있을 수 있습니다(아래 사유 참조).",
+            )
+        else:
+            status, reason = (
+                "EMPTY",
+                "등록된 자료가 없습니다 — 아래 업로드 또는 data/inbox/reports/ 에 PDF 를 넣으면 "
+                "워커가 읽고 종류(종목 리포트·전략 자료)를 분류합니다.",
+            )
         return {
-            "status": "OK" if rows else ("BROKEN" if broken else "EMPTY"),
+            "status": status,
             "count": len(rows),
             "counts": counts,
             "items": rows[:max(1, limit)],
             "research_lounge": {
                 "schema": "research_lounge.v1",
-                "status": "OBSERVED" if rows else "EMPTY",
+                "status": "OBSERVED" if rows else status,
                 "rows": [project_research_item(row) for row in rows[:max(1, limit)]],
+                "blank_reason": reason,
             },
             "broken": broken,
             "inbox_pending": self.inbox_pending(),
             "inbox_dir": str(inbox_reports_dir(self._inbox_dir)),
-            "blank_reason": None if rows else (
-                "등록된 자료가 없습니다 — 아래 업로드 또는 data/inbox/reports/ 에 PDF 를 넣으면 "
-                "워커가 읽고 종류(종목 리포트·전략 자료)를 분류합니다."
-            ),
+            "blank_reason": reason,
         }
 
     def snapshot(self, symbol: str | None = None) -> dict[str, Any]:
