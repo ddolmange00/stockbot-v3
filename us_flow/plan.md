@@ -1,5 +1,10 @@
 # us_flow — 미장 독립 시스템 구축 plan (2026-07-12 신 세계관 재기준)
 
+> **2026-08-23 활성 선언(owner 지시):** *"미장 배선도 다 마무리. 국장 그 이상으로 꼼꼼하게 데이터
+> 수집·분석·점수화. 나스닥 전종목·변동성 — 수익 실현에는 미장이 더 핵심. 완성시키고 돌려서 데이터
+> 쌓자."* — 아래 "보류 트랙" 서술은 그 시점 사실이고, 현재 US 는 **활성 완성 트랙**이다(단 U5/U6
+> 실주문·실자본 잠금은 불변). 당일 캠페인 = 아래 **§U7**.
+>
 > **2026-07-19 상태 정정:** 이 문서는 `PHASES.md` 현재 Phase 1과 별개인 보류 트랙이다.
 > U1~U5 관련 코드는 `us_trade/`에 존재하지만, 코드 존재를 완료나 실자본 준비로 판정하지 않는다.
 > 현재 저장소에는 US launchd 운영 배선이 없고 U5의 owner-gated 실계좌 probe·재시작 복원 검증이
@@ -141,6 +146,75 @@ class UsShadowComparisonRuntime:
 - [x] closed session idle, 재시작 book 복구, producer retry, quote 1회, order call 0을 통합 검증한다.
 - [x] KR/US targeted pytest→전체 pytest→Ruff→import smoke→aibrain→diff check를 통과시킨다.
 - [x] live 주문·env·프로세스 재기동·commit/push는 수행하지 않는다.
+
+## §U7. 미장 완성 캠페인 (2026-08-23 — owner 지시 "국장 이상" · 정찰 2팀 + coder 9 + lead 통합)
+
+정찰 전수(스캔·섀도우·신호층 / 데이터·분석·점수화)로 갭 G1~G13·P0~P3 를 확정하고 당일 수리·배선했다.
+
+**핵심 적발**: ①**US 섀도우 진입 0 의 근본원인 = advisor 의 `data_quality != "OK"` 전-파일 폐기**
+(6,174 yfinance 벌크는 구조적으로 항상 WARN — 실물 후보 16파일 전량. 8/10부터 "조용한 0")
+②테스트가 실 `data/us/ledger/live/` 에 가짜 체결 188행을 오늘까지 누적(SC-0 쌍둥이)
+③횡단면 점수화가 가격축뿐(밸류·퀄리티 0) ④신호층·counterfactual 스탬프 US 무배선.
+
+**완료 슬라이스**:
+- **G1** advisor WARN 수용(후보는 이미 품질 게이트 통과분·stale∩후보 서로소 실증) + 거부 사유
+  카운트 표면화 + 러너 로그 각인 — 실물 probe: 후보 선택 0→21종·분석 잡 자동 제출 개시.
+- **G11** 실원장 오염 봉쇄 — 테스트 tmp 주입 12곳·conftest 예방형 write-가로채기 tripwire
+  (`data/us/{ledger,state}`)·오염 파일 `_quarantine` 격리(바이트 보존)·sha 대조 재발 0 증명.
+- **A2** US 유니버스 일봉 원장 신설(`us_ohlcv_history_store` — 스캔 write-through·신규 콜 0·
+  PIT 완료봉만·불변 원장·634KB/일·열화 패스 백필 상한 1) + 스캔 러너 소비 배선.
+- **US-1 횡단면 펀더멘털 스크린 신설(이 절이 계약 등재처)**: `sec_facts_store`(compact TTM 캐시
+  ~2KB/심볼·crash-safe 재개·`--max-seconds` 예산) → `us_core_screen`(E/P·B/P·GP/A·quality·
+  momentum 12-1 — 섹터 내 percentile·KR `CoreScreenSnapshot` additive market="US" 확장·KR 직렬화
+  byte-identical) → `us_core_screen_forward`(**판정 계약 사전 등록 = +21거래일 NEXT_OPEN rank-IC**·
+  정산 미구현 명시) → 워커 슬롯 2(`desk-us-facts-bulk`·`desk-us-core-screen`) → `/api/us/screen`.
+  TTM = 직전FY+당기누적−전년동기누적(10-Q Q4 부재) · PIT = period_filed(TTM 앵커 기간 최신 접수일).
+- **신호층 US 대칭**: 심볼 풀 178→204(US 관심종목·후보·북 3소스)·market 각인(UNKNOWN 발행 보류)·
+  발행/정산 시장별 캘린더 분리(KR=XKRX·US=NYSE)·US 종가 정산(`UsMarketOhlcvStore`)·죽어 있던 US
+  기준가 레인 배선(quote_poll US mark overlay·stale 제외)·저널 상한 6,000. 어댑터 판정: ownership=
+  Form4 부호 성립·flow=`US_NO_INVESTOR_FLOW_PRIMARY` 정직 부재·derivative=KR 표면 등록집합 제약.
+- **G7·G9·G10** 섀도우 안전·측정: counterfactual 스탬프 DI(합성 루트 = runner.py — us_trade 계층
+  경계상 직접 import 불가)·kill 판독(신규 진입만 차단·청산 불변)·이벤트 임박 보류(+세션 폴/체결
+  분리로 reap 생존) — 실 KR 생산자 주입 테스트로 관통 실증.
+- **G8** 관리 사다리 KR 파리티: TP1 1.0R/40%·본전 래칫·TP2·trail 1.0R·우선순위 격자·스톱 3분기
+  verbatim 복사 — 폴 해상도 제약은 전부 보수 방향 강등(판정표 = 구현 보고), leg 단위 비용 계상.
+- **B10** US 베타·변동성: SPY 일봉 캐시(KIS·`us_index_history`) + `_benchmark_for_symbol` US 분기
+  — 6필드 결손 해소(하드코딩 None 제거).
+- **A6** 관심종목 US 뉴스: Finnhub company-news 배선(예산 KR/US 합산 10/사이클 불변·0건 정직) +
+  데스크 "미지원" 하드코딩 폐기.
+- 화면: US 스크린 카드·성과 카드 현행화(별도 슬라이스).
+
+**등재 잔여(미구현 — 사유·소유 명시)**:
+- [ ] **U7-a 전략 다변화·장중 스캔(G3·G4)**: 실전략 1종(S02)뿐 — S01(GAP_FOLLOW)·S04(INTRADAY_
+  MOMENTUM)는 스캔이 그 타입을 생성 못 하고 분봉·프리마켓 소스 미배선. §4 prior-first 재검증
+  규율에 따라 **설계 선행 슬라이스**(quant 검수 동반)로 진행 — 야간 급조 금지 판정(lead).
+- [ ] U7-b 스크린 유동성 축: `UsMarketOhlcvStore` 에 벌크 bars 판독 API 신설 후 거래대금 축 편입
+  (v1 은 스캔 ADV 하한이 소유 — 스냅샷 notes 각인).
+- [ ] U7-c forward 정산 구현(+21d 도래 시 — 등록은 가동 중).
+- [ ] U7-d 레이더 US 등록: derivative 프록시 등록집합이 KR 표면 관심종목뿐 — surface_export 에
+  US 원장 심볼 추가.
+- [ ] U7-e macro actual 생산자(BLS 실측치 — 서프라이즈 축 전제. KR 캠페인 공통 잔여).
+- [ ] U7-f chandelier·구조 트레일: `us_scenario` 가 진입 ATR·스윙저가를 스탬프해야 배선 가능.
+- [ ] U7-g KR tripwire 스레드 갭: 백그라운드 스레드의 실 lock 접근이 경고로 삼켜짐(별건 판정).
+- [ ] U7-h shadow deny 대응물: US 는 deny 원장이 없어 이벤트 보류·kill 로 막힌 기회가 tick 요약
+  밖에서 구분 불가.
+- [ ] **U7-i KR 정산 R 형제 결함(§3-K — S팀 실코드 확인)**: KR shadow 정산 R
+  (`shadow_lifecycle.py:5550-5556`)이 동결 계획 R 이라 부분체결 사다리에서 US 에서 수리한 것과
+  같은 승자 편향 인플레가 잔존 + 이제 US(실체결 R)·KR(계획 R)의 closed-trade R 단위가 갈렸다.
+  측정 연속성 판단이 필요해 별도 슬라이스(임의 수리 금지).
+- [ ] U7-j 승인 manifest 에 `degraded_cohort` 1급 키(현재 플랜·advice 에만 — `us_shadow_approval`
+  스키마 슬롯 필요) · U7-k 스크린 신규 산출 소비 배선(reader 에 `realized_axis_exposure`·
+  `family_row_counts`·equity as-of 투영 + desk `SECTOR_WITH_MARKET_FALLBACK` 태그) ·
+  U7-l A13 의 KR 기준가 축 동병 여부 미확인 · U7-m 낡은 교차참조 주석 2건
+  (`market_context_builder.py:91` load_us_event_soon 서술·`shadow_lifecycle.py:664` "12키"→14키) ·
+  U7-n SEC 스로틀이 프로세스 국소(벌크 자식 프로세스 + 워커 본체 SEC 소비 동시 시 합산 10 req/s
+  초과 가능 — 구조상 확인, 실측 미시행).
+- 검수·수리 종결(2026-08-24 00:5x): quant 감사 A1(S1)~A16 · safety 감사 S2-1/S2-2/S3-1~10 전건
+  [재현→수리→락] 완료(A8 포함 — R 실체결 통일·전량체결 항등 대조군). 잔여 임계 5종(0.4·0.5·0.2 등)
+  은 전부 미측정 출발점으로 각인 — 효과 주장은 표본 후.
+
+**문서 드리프트 정정**: `flow_V2/PLAN.md` "6,970종목" → 실물 6,175(필터 v3) · 본 문서 헤드
+"보류 트랙" → 활성 선언(상단).
 
 ## §3-b. U1 잔여 (검수 latent 귀속 — 2026-07-12 quant-reviewer MERGE-OK·S0~S2 0)
 

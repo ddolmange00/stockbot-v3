@@ -50,7 +50,24 @@ PHASES.md
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-08-23 — 전수 검수 캠페인(5팀) + 확정 결함 일괄 수리·DK-8 배선 완주·뉴스 2축 보강(수리 13팀 + lead 통합) — DK-10 신설.]**
+현재: **[2026-08-23~24 — 미장 완성 캠페인(owner 지시 "국장 이상") : 정찰 2 + coder 11 + 검수 3 + 수리 2 + lead 통합 — us_flow §U7·DK-11 신설. (직전 같은 날 = KR 전수 검수·DK-8 배선 완주·DK-10)]**
+**미장 캠페인(2026-08-23 저녁~24 새벽)**: 정찰 전수로 확정한 핵심 = ①**US 섀도우 진입 0 의
+근본원인 = advisor 의 `data_quality!="OK"` 전-파일 폐기**(yfinance 6,174 벌크는 구조적 상시
+WARN — 8/10부터 조용한 0) ②테스트가 실 `data/us/ledger/live/` 에 가짜 체결 누적(SC-0 쌍둥이)
+③횡단면 점수화가 가격축뿐 ④신호층·스탬프 US 무배선. 일괄 수리·배선(상세 = `us_flow/plan.md`
+**§U7**): G1 해제(후보 0→21 실증)·오염 tripwire+격리·US 전종목 일봉 원장(write-through·콜 0)·
+**US 횡단면 펀더멘털 스크린 신설**(SEC compact TTM 캐시 → E/P·B/P·GP/A·quality·momentum 섹터
+percentile → +21d NEXT_OPEN rank-IC 사전 등재 → 워커 슬롯·API·데스크 카드)·신호층 US 대칭
+(풀 178→204·시장별 발행/정산 캘린더·죽은 US 기준가 레인 배선)·counterfactual 스탬프 US(계층
+경계상 DI+runner 합성 루트)·kill/이벤트 보류 게이트·관리 사다리 KR 파리티(TP1·본전 래칫·트레일
+— 폴 제약은 보수 강등 판정표)·SPY 베타 6필드·관심종목 US 뉴스(Finnhub). 검수 = quant(A1 S1
+모멘텀 조정기준 날조 포함 16건)·safety(S0/S1 0·S2 2) → **수리 2팀이 전건 [재현→수리→락]**
+(사다리 emit-persist 원자성·R 실체결 통일·PIT filed 최초공개일·forward 계약 동결·조정기준 가드·
+스코어카드 CORPORATE_ACTION_SUSPECT 격리 등 — US 원장·forward 가 0건인 시점에 수리해 오염
+이력 0 출발). 검증 = 전수 pytest 15,783 exit 0 ×2회 + 종결 재실행·ruff 전체 클린.
+**잔여(정직·등재 = §U7 U7-a~n)**: 전략 다변화·장중 스캔은 설계 선행 판정(야간 급조 금지)·
+KR 정산 R 형제 결함(U7-i — 별도 슬라이스)·SEC 실수집/스크린 첫 산출/US 스캔 write-through 는
+다음 워커 사이클 실측·러너 기동(섀도우 폐회로 실가동)은 owner 승인 대기.
 **전수 검수(2026-08-23, owner 지시 "뼈대·기본 살·데이터 수집층 완벽 마무리")**: DK-8 86파일 +
 8/18 ops 2건을 검수 5팀(코어·안전·배선·테스트·표면) + lead 실코드 재검증으로 적대 검수 — 핵심
 적발 = ①**판단·채점 계층 전체가 프로덕션 호출부 0**(entry_decider 외부컨텍스트·정책 로더·scorecard

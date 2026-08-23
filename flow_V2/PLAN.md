@@ -1033,7 +1033,8 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
     - **통화 2축**: `CompanyIdentity.market_cap_usd` 신설(candidate_schema 의 KRW/USD 분리 규율과
       동형 — 원화 축약 포맷터가 달러를 렌더하는 침묵 오염 차단) · 데스크는 분석 정본의 market 으로
       분기(`fmtBigUSD`·`fmtPrice`). 전면 통화 게이트는 SU-4.
-    - **검색**: `data/state/us_universe_master.json`(NASDAQ 심볼 디렉터리 파생·ETF/Test 제외·6,970종목)
+    - **검색**: `data/state/us_universe_master.json`(NASDAQ 심볼 디렉터리 파생·ETF/Test 제외·6,175종목
+      — 2026-08-23 실물 정정, 구 6,970 은 필터 v3 이전 수치)
       producer = 분석 워커 하루 1회(keyless) · consumer = `dashboard/universe_reader.py`(대시보드는
       **us_trade 를 import 하지 않는다** — KR 마스터와 같은 producer/consumer 분리). 검색 행에
       `analysis_market` KR/US 배지, 그 값이 분석 요청의 시장 축이 된다(표면이 티커 모양으로 추측 0).
@@ -1042,7 +1043,12 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
       섹터 Technology·ATR $9.86/RSI 45.4/매물대 LIGHT · durable `US_AAPL.json` + 스냅샷 33건
       (KR 32 무회귀) · 7탭 실렌더(node·실 라우트 응답) 전부 정상.
     - **잔여**: ①차트 캔들 색이 국장 관례(빨강↑) 고정 — 미장 서양식 분기는 SU-4 통화/표기 일반화와
-      함께 ②베타·잔차변동성은 US 지수 일봉 캐시가 없어 미산출(KR 지수로 대체하지 않음)
+      함께 ②~~베타·잔차변동성은 US 지수 일봉 캐시가 없어 미산출~~ → **해소(2026-08-23)**: 미장
+      벤치마크 SPY 일봉 캐시 producer 신설(`trade/application/us_index_history.py` — KIS 해외
+      일봉 `HHDFS76240000`·`SPY@AMS`·완료봉만·콜드 6콜/재실행 0콜) → `analyze_us_once` 가
+      갱신·판독해 `produce_us_company_analysis(benchmark_*)` 로 주입 → 베타 6필드 산출.
+      KR 지수 대체는 계속 금지(시장별 선택 = `_benchmark_for_symbol` 단일 지점). 실측은 다음
+      US 분석 실행에서 확인
       ③BPS/PBR 은 해외 현재가 응답에 주식수가 없어 재무 배선(SU-3) 뒤 ④가동 중인 데스크 프로세스는
       재시작해야 US 검색이 보인다(템플릿은 요청마다 읽어 즉시 반영·Python 모듈은 아님).
   - [x] **SU-2 Finnhub 무료 티어 4축 (2026-08-05 완료)**: **probe 확정**(실호출 · scratchpad):
@@ -1530,7 +1536,8 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   생산(`build_external_context_bundles` — surface export 매회, 워치리스트∪후보∪포지션, 실물 스모크
   178심볼/0.18s) + durable `data/state/external_context_bundles.json` ⓒsurface 섹션 2종
   (`external_context_features`·`signal_scorecard`) + 데스크 브리핑 카드(SHADOW 관측 전용 각인)
-  ⓓ스코어카드 실발행(KR 거래일 게이트·직전 개장일 실측 10건) + 워커 정산 슬롯
+  ⓓ스코어카드 실발행(시장별 거래일 게이트 — 2026-08-23 오후 US 대칭 확장: 심볼 풀 178→204·
+  발행/정산 KR=XKRX·US=NYSE 분리, 상세 = `us_flow/plan.md` §U7 — ·직전 개장일 실측 10건) + 워커 정산 슬롯
   `desk-signal-scorecard-settle`(kr_calendar 축·`market_ohlcv_history` 종가·store v2 종목축)
   ⓔLLM 판단 워커 슬롯 `desk-external-judgment`(증거 지문 멱등·evidence enum 2중 결속·`+llm`
   분리 레인 — LLM 증분가치 별도 집계) ⓕ진입 counterfactual 스탬프: order_loop + **shadow 4개
@@ -1619,6 +1626,14 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ⓑ`test_broker_report_intake.py:396` 등 일부가 실 Ollama 가동 시 실 LLM 에 도달(분류 주입점 미스텁
   — 환경 의존 flaky 후보) ⓒ13F `shares_change`·목표가 괴리율 색 관례 2건 uncertain ⓓ레이스보드
   혼합축 색은 의도 유지. 상세 결함 목록·심각도는 git 이력(이 커밋)과 세션 기록이 보존한다.
+
+- [~] **DK-11 미장 완성 캠페인 포인터(2026-08-23 — owner 지시 "미장을 국장 이상으로"):** 미장
+  트랙이 보류에서 **활성**으로 전환됐다. 당일 완료(섀도우 진입 0 의 근본원인 G1 수리·실원장 오염
+  봉쇄·US 일봉 원장·횡단면 펀더멘털 스크린 신설·신호층/스탬프 US 대칭·관리 사다리 KR 파리티·
+  베타·관심종목 뉴스 US)과 등재 잔여(U7-a~h — 전략 다변화는 설계 선행 판정)의 **상세·소유 =
+  `us_flow/plan.md` §U7**(이 큐에는 포인터만 유지 — 계획 이원화 금지). 실가동 실측 = 다음 US
+  스캔 슬롯(일봉 원장 적재)·다음 워커 데일리(SEC 전량 스윕·스크린 첫 산출)·러너 기동 시(섀도우
+  폐회로) 3단.
 
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
