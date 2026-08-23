@@ -7054,3 +7054,38 @@ class TestDeskPlanReviewSection:
         assert "<script>alert(1)</script>" not in out["hostile"]
         assert "<img src=x onerror=alert(2)>" not in out["hostile"]
         assert "알 수 없는 상태" in out["hostile"]  # 미등록 판정값은 한글을 지어내지 않는다
+
+
+class TestDeskMethodologyRoute:
+    """``GET /api/desk/methodology`` — 지도 해설이 읽는 방법론 라이브 계약(판독 전용).
+
+    해설 화면이 임계·가중을 자기 HTML 에 적으면 코드가 바뀐 순간 거짓말이 되므로, 화면은 이
+    라우트만 읽는다. 여기서는 **라우트 계약**(스키마·서브트리·읽기 전용)만 본다 — 값이 1차
+    출처와 같은지는 ``tests/unit/test_desk_methodology.py`` 가 잠근다.
+    """
+
+    def test_route_serves_the_versioned_contract_with_every_subtree(self, client):
+        response = client.get("/api/desk/methodology")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["schema"] == "desk_methodology.v1"
+        assert payload["generated_at_utc"]
+        for section in (
+            "kr_scan", "kr_entry", "kr_screen", "external_context", "selection",
+            "manage_ladder", "us_scan", "us_screen", "horizon_scoring",
+        ):
+            assert section in payload, f"해설 소비자가 바인딩하는 키 누락: {section}"
+            assert "error" not in payload[section], (
+                f"{section} 조립 실패: {payload[section].get('error')}"
+            )
+        # 해설이 실제로 쓰는 대표 수치가 라우트를 통해 온다(HTML 하드코딩 회귀 락).
+        assert payload["kr_scan"]["engines"]["total"] > 0
+        assert payload["kr_entry"]["hard_blocks"]["count"] == 18
+
+    def test_route_is_read_only(self, client):
+        assert client.post("/api/desk/methodology").status_code == 405
+
+    def test_route_holds_no_order_or_write_capability(self):
+        src = _route_src("desk_methodology")
+        for forbidden in ("write_json", "open(", "subprocess", "requests", "httpx"):
+            assert forbidden not in src, f"판독 전용 라우트에 {forbidden} 이 있다"

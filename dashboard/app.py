@@ -70,6 +70,9 @@ from trade.application.company_research_advisor import (
     CompanyResearchAdviceUnavailable,
     generate_company_research_advice,
 )
+from trade.application.desk_methodology import (
+    build_desk_methodology,  # 계층 상수 판독 — 무거운 import 는 이 함수 안에서 lazy
+)
 from trade.application.desk_trader_advisor import (
     TraderAdviceUnavailable,
     generate_trader_advice,
@@ -927,6 +930,16 @@ def create_app(
     def atlas() -> HTMLResponse:
         """시스템 지도 — 브리핑·분석·포폴·섀도우·저장·LLM의 코드 경로 미러. 주문·쓰기 능력 0."""
         return HTMLResponse(_ATLAS_TEMPLATE.read_text(encoding="utf-8"))
+
+    @app.get("/api/desk/methodology")
+    def desk_methodology() -> JSONResponse:
+        """지도 해설이 읽는 방법론 라이브 계약 — 임계·가중·어휘를 **실코드에서** 조립한다.
+
+        해설 화면이 숫자를 자기 HTML 에 적어 두면 코드가 바뀐 순간 거짓 해설이 되므로, 값의
+        출처를 계층 모듈 하나로 유지하고 화면은 이 응답만 읽는다. 판독 전용(계산·쓰기·주문 0).
+        한 계층 조립이 실패해도 그 서브트리만 ``error`` 로 비고 나머지는 그대로 나간다.
+        """
+        return JSONResponse(build_desk_methodology())
 
     @app.get("/dev", response_class=HTMLResponse)
     def dev_page() -> HTMLResponse:
