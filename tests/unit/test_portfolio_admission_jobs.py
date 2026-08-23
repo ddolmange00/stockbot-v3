@@ -1156,16 +1156,14 @@ def test_the_worker_loop_calls_the_admission_drain_every_tick(monkeypatch) -> No
     # daemon 도 함께 기동하므로 그대로 호출하면 pytest 프로세스 안에 실제 data 루트를 쓰는
     # 백그라운드 스레드가 남는다. 2026-08-06 전수 테스트에서 이 스레드가 약 2분 뒤
     # data/observe/surface_snapshot.json 을 덮고 US realtime 모듈 캐시까지 오염시킨 사고를
-    # 재현했다. 시작 함수를 명시적으로 막아 테스트가 소유하지 않은 런타임을 절대 띄우지 않는다.
-    for starter in (
-        "_start_live_chart_stream",
-        "_start_surface_enrichment",
-        "_start_interpretation_refresh",
-        "_start_sector_flow_refresh",
-        "_start_kr_research_scan",
-        "_start_us_auto_scan",
-    ):
-        monkeypatch.setattr(worker, starter, lambda: None)
+    # 재현했고, 2026-08-24 에는 **이름 열거가 낡아**(신설 슬롯 미등재) `_start_us_facts_bulk`
+    # 가 실 SEC 전량 스윕 자식 프로세스를 80분간 띄워 IP 403 차단까지 만든 실사고가 났다.
+    # 그래서 열거가 아니라 `_start_*` 접두 **전수 동적 차단**으로 클래스째 막는다 — 새 슬롯이
+    # 생겨도 이 테스트는 절대 실 런타임을 띄우지 않는다(§3-K 열거 누락 클래스).
+    starters = [name for name in dir(worker) if name.startswith("_start_")]
+    assert starters, "worker daemon starter naming convention changed — re-aim this guard"
+    for starter in starters:
+        monkeypatch.setattr(worker, starter, lambda *a, **k: None)
     monkeypatch.setattr(worker, "_drain_watchlist", lambda: 0)
     monkeypatch.setattr(worker, "_drain_portfolio_admissions", lambda: calls.append(1))
 
