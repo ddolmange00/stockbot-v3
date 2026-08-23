@@ -1545,6 +1545,17 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   선택지 유효) ③shadow deny 원장에는 스탬프 미탑재(order deny 만 — 파리티 갭) ④macro actual/
   reactions 생산자 부재(TZID 수리로 일정 0행은 해소 — 실가동 실측 대기) ⑤us_shadow_book 무배선
   ⑥실가동 실측 전체(다음 데스크·observe 기동에서 번들/판단/스탬프/정산 실물 확인).
+  **⑥ 실가동 실측 완료(2026-08-23 15:4x KST — owner 승인 재기동, 공식 `--ensure`·러너 무접촉)**:
+  stale 구코드 서버·워커를 신코드로 교체 후 실측 — ⓐ번들 178심볼 실생산·aggregate 실산출 13심볼
+  (005930=32.1 등) ⓑ스코어카드 발행 0 + `NON_TRADING_SESSION: 178`(일요일 거래일 게이트 실증 —
+  개장일부터 실발행) ⓒ**LLM 판단 3건 실발화**(qwen2.5:14b·사이클 예산 3 정확·증거 결속 14~16 id·
+  delta ±10 내·기권 위장 0) ⓓ관심종목 뉴스: 사이클당 정확히 10심볼 라운드로빈 실증(5버킷×10 ·
+  50 OK/120 대기/US 1 정직)·실기사 39심볼 화면 부착 ⓔ시장 뉴스 신규 토픽 전 축 발화(23→35행)
+  ⓕ**BLS TZID 수리 실검증: 0행 → 71행**(수동 1회 실행 — CPI/NFP/PPI 전 계열·08:30 ET→13:30Z 정확)
+  ⓖ소스 헬스 카드 실렌더(소스 10·정상 8·결손 2·이상 0)·브리핑 신호층 카드·관심종목 관련 뉴스 열
+  실렌더·브라우저 콘솔 에러 0 ⓗ일요일 stale 스캔 브리핑 정직 skip 확인. **미실측 잔여** =
+  shadow counterfactual 스탬프 실물(observe 러너 기동 = 별도 승인 대상)·정산 첫 표본(개장 5세션 후)·
+  scorecard sqlite 는 첫 실발행 시 생성(현재 부재 = 정직).
   **safety-auditor 캠페인 감사(2026-08-23 — S0/S1 0건) 채택 잔여 3건**: ⑦**측정 해석 주의(S2-1)** —
   외부 컨텍스트가 trader 사실시트(PROMPT_REVISION v5)를 경유해 shadow allow-list 선정에 이미
   들어가므로(owner 지시 방향), counterfactual 스탬프는 "선정된 book 위의 관측"이지 깨끗한 무처치

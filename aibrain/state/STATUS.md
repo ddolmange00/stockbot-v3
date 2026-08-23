@@ -22,7 +22,7 @@ stalled 섹션 PARTIAL 승격. 포폴 구성 제안도 근거·섹터 캡·보�
 (수치는 PLAN DK-10)·safety-auditor 캠페인 감사.
 **잔여(정직)**: 스코어카드 표본 n=0(지평 5세션 뒤부터)·실가동 실측 전체(다음 데스크·observe
 기동에서 번들/판단/스탬프/정산/뉴스 실물 확인)·open_gap 모델·macro actual 생산자 계속 부재·
-shadow deny 스탬프 파리티 갭·PARTIAL→전역 배지 미전파(판정 사유 있음). 커밋은 owner 지시 대기.
+shadow deny 스탬프 파리티 갭·PARTIAL→전역 배지 미전파(판정 사유 있음). 커밋 = 0d25067b(feat)·234e1cec(docs). **실가동 실측 완료(owner 승인 --ensure 재기동)**: 번들 178심볼·LLM 판단 3건 실발화·관심종목 뉴스 라운드로빈 10/사이클 실증·BLS TZID 0행→71행·소스헬스/신호층 카드 실렌더·콘솔 에러 0·일요일 발행 게이트 NON_TRADING_SESSION 178 정직. 미실측 = shadow 스탬프(러너 별도 승인)·정산 표본(개장 5세션 후). 상세 = PLAN DK-8 실측 절.
 
 ## 직전 커서(2026-08-17)
 
