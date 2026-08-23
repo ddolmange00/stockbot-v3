@@ -946,6 +946,12 @@ def _sessions_held_factory(calendar: UsTradingCalendar) -> Callable[[str, str], 
 
 
 def _journal_emit(settings: Settings, trading_date: str) -> Callable[[TradeEvent], Any]:
+    """live TradeEvent 원장 writer — 루트 기본값 = ``us_trade.paths`` 상대경로(프로덕션 규약).
+
+    ``main()`` 이 읽는 env 에 ``US_DATA_LEDGER_DIR`` 이 없고 형제 리졸버(state_root 위 :838·
+    us_shadow_runner·us_scan_runner)도 같은 폴백을 쓰므로 기본값은 유지한다. 대신 **비프로덕션
+    호출부(테스트)가 tmp 루트를 주입할 책임**을 지고, 실 저장소로 새는 경로는
+    ``tests/conftest.py::_guard_real_us_ledger_and_state_writes`` tripwire 가 구조적으로 차단한다."""
     ledger_root = settings.get("US_DATA_LEDGER_DIR", US_DATA_LEDGER_DIR) or US_DATA_LEDGER_DIR
     live_dir = Path(ledger_root) / "live"
     writer = UsTradeJournalWriter(live_dir, session_date=trading_date)

@@ -414,6 +414,101 @@ def test_us_shadow_plan_scheduler_retries_and_uses_explicit_shared_and_us_roots(
     assert calls[0]["us_observe_dir"] == tmp_path / "us-observe"
 
 
+def _us_shadow_scheduler(tmp_path, stop):
+    from trade.infra import runner
+
+    return runner._UsShadowRuntimeScheduler(
+        Settings({
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us-state"),
+        }, "test"),
+        stop=stop,
+    )
+
+
+def test_us_shadow_runtime_import_failure_stays_inside_the_crash_restart_loop(
+    tmp_path, monkeypatch,
+) -> None:
+    """S3-1 재현: 러너 import 3줄이 try 밖이라 ImportError 가 스케줄러 스레드를 조용히 죽였다
+    (US shadow 가 통째로 사라지고 fail-soft 로그도 없음). 이제 루프 안에서 잡혀 백오프한다."""
+    import sys
+
+    from trade.infra import runner
+
+    stop = threading.Event()
+    seen: list[tuple[str, str]] = []
+
+    def _log(fail_count, *, warn_key, debug_key, error):
+        seen.append((warn_key, repr(error)))
+        stop.set()          # 1회 관측 후 종료(백오프 wait 가 즉시 True)
+
+    monkeypatch.setattr(runner, "_log_failsoft_failure", _log)
+    monkeypatch.setitem(sys.modules, "us_trade.infra.us_shadow_runner", None)
+
+    _us_shadow_scheduler(tmp_path, stop).run()   # 예외가 스레드로 새지 않는다
+
+    assert [key for key, _err in seen] == ["us_shadow_runtime_failed"]
+    assert "us_trade.infra.us_shadow_runner" in seen[0][1]
+
+
+def test_us_shadow_runtime_runs_without_the_stamp_when_its_assembly_breaks(
+    tmp_path, monkeypatch,
+) -> None:
+    """스탬프는 관측물이다 — 조립 실패가 매매 루프를 못 띄우게 만들지 않는다(주입 없이 가동)."""
+    import sys
+    import types
+
+    stop = threading.Event()
+    seen: list[dict] = []
+    fake = types.ModuleType("us_trade.infra.us_shadow_runner")
+
+    def _run_loop(settings, *, stop, external_context_stamp=None):
+        seen.append({"stamp": external_context_stamp})
+        return 0
+
+    fake.run_loop = _run_loop
+    monkeypatch.setitem(sys.modules, "us_trade.infra.us_shadow_runner", fake)
+    monkeypatch.setitem(sys.modules, "trade.infra.runtime.external_context_stamp", None)
+
+    _us_shadow_scheduler(tmp_path, stop).run()
+
+    assert seen == [{"stamp": None}]
+
+
+def test_us_shadow_runtime_injects_the_us_market_axis_into_the_stamp(
+    tmp_path, monkeypatch,
+) -> None:
+    """S3-3: 합성 루트가 넘기는 축은 US 다(번들 문서는 KR·US 평면 dict 라 축이 없으면 충돌)."""
+    import sys
+    import types
+
+    from trade.infra.runtime import external_context_stamp as ecs
+
+    stop = threading.Event()
+    captured: list[dict] = []
+    stamps: list[dict | None] = []
+    fake = types.ModuleType("us_trade.infra.us_shadow_runner")
+
+    def _run_loop(settings, *, stop, external_context_stamp=None):
+        stamps.append(external_context_stamp("NVDA"))
+        return 0
+
+    fake.run_loop = _run_loop
+    monkeypatch.setitem(sys.modules, "us_trade.infra.us_shadow_runner", fake)
+    monkeypatch.setattr(
+        ecs, "external_context_entry_stamp",
+        lambda state_root, **kwargs: captured.append(
+            {"state_root": state_root, **kwargs},
+        ) or {"market": kwargs["market"]},
+    )
+
+    _us_shadow_scheduler(tmp_path, stop).run()
+
+    assert stamps == [{"market": "US"}]
+    assert captured[0]["market"] == "US" and captured[0]["mode"] == "counterfactual"
+    assert captured[0]["symbol"] == "NVDA"
+
+
 def test_premarket_publisher_revokes_old_shadow_approval_on_failure(tmp_path, monkeypatch):
     from trade.application import desk_trader_advisor
     from trade.infra import surface_export

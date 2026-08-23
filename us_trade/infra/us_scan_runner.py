@@ -25,6 +25,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from trade.shared.paths import us_market_ohlcv_cache_dir
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.file_lock import try_lock_exclusive
@@ -34,6 +35,7 @@ from us_trade.observe.providers.nasdaq_universe import (
     UsUniverseParams,
     load_nasdaq_universe,
 )
+from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import load_us_sectors
 from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
@@ -134,6 +136,11 @@ def main(argv: list[str] | None = None) -> int:
         fetch_bars=fetch_bars,
         load_sectors=load_sectors,
         calendar=calendar,
+        # 이번 패스가 이미 받은 벌크 봉을 일자별 원장으로 영속(신규 콜 0·fail-soft —
+        # 스코어카드 US 정산·횡단면 스크린·forward 측정의 가격 SSOT).
+        history_store=UsMarketOhlcvStore(
+            us_market_ohlcv_cache_dir(state_root), calendar=calendar
+        ),
     )
     print(
         f"[us-scan] {summary.trading_date} phase={summary.phase} mode={summary.scan_mode} "

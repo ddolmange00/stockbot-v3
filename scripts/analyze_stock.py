@@ -54,6 +54,10 @@ from trade.application.produce_kr_company_analysis import (  # noqa: E402
 from trade.application.produce_us_company_analysis import (  # noqa: E402
     produce_us_company_analysis,
 )
+from trade.application.us_index_history import (  # noqa: E402
+    load_us_benchmark,
+    refresh_us_index_history,
+)
 from trade.infra.surface_export import export_surface_snapshot  # noqa: E402
 from trade.observe.market_context.krx_index_history import (  # noqa: E402
     cache_to_bars,
@@ -180,22 +184,62 @@ def _benchmark_for_symbol(
     settings: Settings | _SettingsOverlay,
     taxonomy: KisSectorTaxonomy | None,
     symbol: str,
+    *,
+    market: str = "KR",
 ) -> tuple[str | None, dict[str, float] | None]:
-    """종목이 속한 보드(KOSPI/KOSDAQ)의 지수 일봉을 **디스크 캐시에서** 읽는다(조회 0콜).
+    """종목 시장의 벤치마크 지수 일봉을 **디스크 캐시에서** 읽는다(조회 0콜).
 
-    베타·잔차변동성의 벤치마크다. 캐시는 러너/warmup 이 채우는 ``*_index_history.json`` 으로,
-    여기서는 읽기만 하고 네트워크·재기록을 하지 않는다(분석 워커의 무주문·무증설 경계 유지).
+    베타·잔차변동성의 벤치마크이며 **시장 선택의 단일 지점**이다(KR/US 둘 다 여기서 고른다 —
+    호출부마다 다른 지수를 붙이면 시장이 섞인다). 캐시는 읽기만 하고 이 함수는 네트워크·
+    재기록을 하지 않는다(분석 워커의 무주문·무증설 경계 유지).
+
+    KR = 종목이 속한 보드(KOSPI/KOSDAQ)의 ``*_index_history.json``(러너/warmup 이 채운다).
     소속 보드를 모르면(유니버스 마스터 미주입) 임의로 코스피를 붙이지 않고 None 을 돌려준다 —
     코스닥 종목을 코스피에 회귀시킨 베타는 틀린 값이지 근사가 아니다.
+
+    US = S&P500 대용 ETF(SPY) 일봉 캐시(``trade.application.us_index_history`` producer).
+    **상장 거래소(NASDAQ/NYSE/AMEX)로 다시 나누지 않는다** — 국장의 보드 분기는 코스피/코스닥이
+    서로 다른 벤치마크라서 필요한 것이고, 미장 3거래소는 같은 S&P500 에 회귀하는 것이 관례다.
+    거래소는 프로필 캐시가 차가우면 비는 값이라, 그걸 게이트로 쓰면 벤치마크 타당성과 무관한
+    사유로 베타가 빈다.
     """
+    if market == "US":
+        return load_us_benchmark(resolve_state_dir(settings))
     row = taxonomy.rows.get(symbol) if taxonomy is not None else None
-    market = (row.market or "").strip().upper() if row is not None else ""
-    if market not in {"KOSPI", "KOSDAQ"}:
+    board = (row.market or "").strip().upper() if row is not None else ""
+    if board not in {"KOSPI", "KOSDAQ"}:
         return None, None
-    bars = cache_to_bars(load_cache(index_history_cache_path(market, resolve_state_dir(settings))))
+    bars = cache_to_bars(load_cache(index_history_cache_path(board, resolve_state_dir(settings))))
     if not bars:
         return None, None
-    return market, {bar.date: bar.close for bar in bars}
+    return board, {bar.date: bar.close for bar in bars}
+
+
+def _refresh_us_benchmark_history(
+    settings: Settings | _SettingsOverlay,
+    quote_client: Any,
+    *,
+    now: datetime,
+) -> None:
+    """미장 벤치마크(SPY) 일봉 캐시를 마지막 완료 세션까지 채운다 — 이 분석의 베타 입력 producer.
+
+    국장은 러너/warmup 이 지수 캐시를 채우지만 미장에는 그 상주 producer 가 없다. 분석이 이미
+    들고 있는 **계정 없는** quote 클라이언트로 여기서 채운다(콜드 6콜·같은 날 재실행 0콜·
+    하루 지나면 1콜). 실패는 이 축만 비우고 분석 전체를 죽이지 않는다 — 베타는 보조축이고,
+    사유는 stderr 영수증으로 남는다(조용한 빈 값 금지).
+    """
+    try:
+        result = refresh_us_index_history(
+            quote_client, state_dir=resolve_state_dir(settings), now=now
+        )
+    except Exception as exc:
+        print(f"us benchmark history refresh failed: {type(exc).__name__}", file=sys.stderr)
+        return
+    if result.reason is not None:
+        print(
+            f"us benchmark history not extended: {result.reason} (bars={result.bars})",
+            file=sys.stderr,
+        )
 
 
 def _symbol(value: str, market: str = "KR") -> str:
@@ -517,6 +561,10 @@ def analyze_us_once(
     # query 토큰이 로그에 남지 않는다(finnhub_client 는 token 을 query 로 보냄).
     finnhub_api_key = (settings.get("FINNHUB_API_KEY") or "").strip()
     finnhub_client = FinnhubClient(finnhub_api_key) if finnhub_api_key else None
+    _refresh_us_benchmark_history(settings, quote_client, now=current)
+    benchmark_label, benchmark_closes = _benchmark_for_symbol(
+        settings, None, normalized_symbol, market="US"
+    )
     analysis = produce_us_company_analysis(
         request,
         company_store=CompanyAnalysisStore(observe_dir),
@@ -534,6 +582,8 @@ def analyze_us_once(
         sec_nport_client=sec_nport_client,
         official_sector_client=official_sector_client,
         now=current,
+        benchmark_label=benchmark_label,
+        benchmark_closes=benchmark_closes,
         **_us_profile(settings, normalized_symbol, now=current),
     )
     snapshot = (

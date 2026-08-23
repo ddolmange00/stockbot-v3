@@ -3,6 +3,7 @@ boot HALT(귀속불가)·EXIT-always·F4 resolve. 실 브로커 콜 0(fake clien
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from trade.shared.quant.tranche_plan import build_tranche_plan
@@ -76,7 +77,17 @@ def _clients(order=None):
     return UsLiveClients(read=object(), order=order or FakeOrder(), cano="C", acnt_pd="01")
 
 
-def _settings(**over):
+def _settings(tmp_path, **over):
+    """틱 settings — 4개 US data 루트를 전부 tmp 로 격리(실 저장소 오염 차단).
+
+    ``us_order_tick`` 은 매 틱 ``_journal_emit`` 으로 TradeEvent 원장을 쓰고, 그 경로는
+    ``settings.get("US_DATA_LEDGER_DIR", US_DATA_LEDGER_DIR)`` 이라 키가 없으면 **실 저장소**
+    ``data/us/ledger/live/`` 로 폴백한다(us_order_runner.py:949). 그 폴백은 프로덕션
+    ``main()`` 이 의존하는 정상 규약이므로(env 에 키 없음 — us_shadow_runner:506·
+    us_scan_runner:98 동형), 격리 책임은 호출부(=테스트)에 있다. 실제로 이 모듈이
+    ``data/us/ledger/live/trade_events-2026-07-13.jsonl`` 에 합성 체결 188행을 누적시켰다
+    (KR SC-0 스냅샷 오염의 US 쌍둥이). state 루트도 같은 폴백 구조라 함께 격리한다.
+    """
     base = {
         "US_LIVE_DAILY_LOSS_PCT": "3.0", "US_LIVE_MAX_DD_PCT": "10.0",
         "US_LIVE_EXIT_AGGRESSION_PCT": "0.3", "US_LIVE_STALE_SESSIONS": "3",
@@ -84,9 +95,16 @@ def _settings(**over):
         "US_LIVE_MAX_OPEN_RISK_PCT": "2.0", "US_LIVE_RISK_PCT": "0.5",
         "US_LIVE_MAX_POSITION_PCT": "20.0", "US_LIVE_POLL_SEC": "0.0",
         "US_DATA_OBSERVE_DIR": "/nonexistent-observe",  # 후보 파일 없음 → entry no-op
+        "US_DATA_LEDGER_DIR": str(tmp_path / "us-ledger"),
+        "US_DATA_STATE_DIR": str(tmp_path / "us-state"),
     }
     base.update(over)
     return Settings(base, "test")
+
+
+def _live_journal_path(tmp_path):
+    """``_settings`` 가 주입한 tmp 원장의 live 파티션 경로(격리 검증용)."""
+    return tmp_path / "us-ledger" / "live" / "trade_events-2026-07-13.jsonl"
 
 
 def _patch(monkeypatch, *, fills=(), open_orders=(), holdings=(), quotes=None):
@@ -153,7 +171,7 @@ def test_ack_without_ccnl_is_not_a_fill(monkeypatch, tmp_path):
            open_orders=(UsOpenOrder("B1", "", "AAPL", "02", 10, 0, 10, "", "NASD"),),
            quotes={"AAPL": 100.0})
     us_order_tick(osm, state, ledger, ChurnGuard(), _clients(), UsTradingCalendar(),
-                  _settings(), now=_NOW, kill_active=False)
+                  _settings(tmp_path), now=_NOW, kill_active=False)
     assert osm.state_of("B1") is UsOrderState.ACKNOWLEDGED   # 여전히 resting·미체결
     assert "AAPL" not in state.positions
     assert ledger.cash_usd == pytest.approx(100_000.0)       # 현금 무변동
@@ -170,7 +188,7 @@ def test_ccnl_fill_creates_position_and_deducts_cash(monkeypatch, tmp_path):
            fills=(UsFill("B1", "AAPL", 10, 99.5, "02", "체결", ""),),
            open_orders=(), quotes={"AAPL": 100.0})
     us_order_tick(osm, state, ledger, ChurnGuard(), _clients(), UsTradingCalendar(),
-                  _settings(), now=_NOW, kill_active=False)
+                  _settings(tmp_path), now=_NOW, kill_active=False)
     assert osm.state_of("B1") is UsOrderState.FILLED
     assert state.positions["AAPL"].qty == 10
     assert state.positions["AAPL"].avg_price == pytest.approx(99.5)
@@ -219,7 +237,7 @@ def test_daily_loss_breach_flag(monkeypatch, tmp_path):
     state.positions["AAPL"] = _pos(qty=100)
     _patch(monkeypatch, quotes={"AAPL": 96.0})   # equity 9600 = -4% ≥ 3%
     report = us_order_tick(UsOrderStateMachine(), state, ledger, ChurnGuard(), _clients(),
-                           UsTradingCalendar(), _settings(), now=_NOW, kill_active=False)
+                           UsTradingCalendar(), _settings(tmp_path), now=_NOW, kill_active=False)
     assert report["assess"]["breach"] is True
     assert "daily_loss" in report["assess"]["breach_reason"]
 
@@ -235,7 +253,7 @@ def test_loop_activates_killswitch_on_breach(monkeypatch, tmp_path):
     _patch(monkeypatch, quotes={"AAPL": 96.0})
     assert read_active(kill_path) is False
     rc = run_us_order_loop(UsOrderStateMachine(), state, ledger, ChurnGuard(), _clients(),
-                           UsTradingCalendar(), _settings(), kill_path=kill_path, loop=False,
+                           UsTradingCalendar(), _settings(tmp_path), kill_path=kill_path, loop=False,
                            now_fn=lambda: _NOW)
     assert rc == 0
     assert read_active(kill_path) is True        # auto-kill 파일 write
@@ -282,7 +300,7 @@ def test_kill_active_gates_entry_but_exit_still_submits(monkeypatch, tmp_path):
     ledger = _ledger(tmp_path)
     _patch(monkeypatch, quotes={"AAPL": 94.0})            # stop 관통
     report = us_order_tick(UsOrderStateMachine(), state, ledger, ChurnGuard(),
-                           _clients(order), UsTradingCalendar(), _settings(),
+                           _clients(order), UsTradingCalendar(), _settings(tmp_path),
                            now=_NOW, kill_active=True)
     assert report["entry"].get("gated") is True
     assert report["entry"]["reason"] == "kill_active"
@@ -296,7 +314,7 @@ def test_target_reached_submits_exit(monkeypatch, tmp_path):
     order = FakeOrder()
     _patch(monkeypatch, quotes={"AAPL": 121.0})           # target 도달
     us_order_tick(UsOrderStateMachine(), state, _ledger(tmp_path), ChurnGuard(),
-                  _clients(order), UsTradingCalendar(), _settings(), now=_NOW, kill_active=False)
+                  _clients(order), UsTradingCalendar(), _settings(tmp_path), now=_NOW, kill_active=False)
     assert len(order.sells) == 1
 
 
@@ -311,7 +329,7 @@ def test_invalidated_resting_buy_cancelled(monkeypatch, tmp_path):
            open_orders=(UsOpenOrder("B1", "", "AAPL", "02", 10, 0, 10, "", "NASD"),),
            quotes={"AAPL": 89.0})                          # plan_stop 90 관통
     us_order_tick(osm, state, _ledger(tmp_path), ChurnGuard(), _clients(order),
-                  UsTradingCalendar(), _settings(), now=_NOW, kill_active=False)
+                  UsTradingCalendar(), _settings(tmp_path), now=_NOW, kill_active=False)
     assert "B1" in order.cancels
     assert osm.state_of("B1") is UsOrderState.PENDING_CANCEL
 
@@ -331,7 +349,7 @@ def test_reconcile_resolves_unknown_via_ccnl(monkeypatch, tmp_path):
     # 하지만 같은 틱 ccnl_cum 도 0 이라 resolve_to=CANCELLED(0 체결). 별도로 지연-체결 틱을 본다.
     _patch(monkeypatch, fills=(), open_orders=(), quotes={"AAPL": 100.0})
     us_order_tick(osm, state, ledger, ChurnGuard(), _clients(), UsTradingCalendar(),
-                  _settings(), now=_NOW, kill_active=False)
+                  _settings(tmp_path), now=_NOW, kill_active=False)
     # nccs·ccnl 모두 비어 있으니 UNKNOWN→CANCELLED(0 체결)·포지션 없음.
     assert "AAPL" not in state.positions
     assert "B1" not in state.working_orders   # terminal(CANCELLED) 정리
@@ -348,7 +366,7 @@ def test_reconcile_unknown_with_late_ccnl_fill(monkeypatch, tmp_path):
            fills=(UsFill("B1", "AAPL", 10, 99.0, "02", "체결", ""),),
            open_orders=(), quotes={"AAPL": 100.0})
     us_order_tick(osm, state, ledger, ChurnGuard(), _clients(), UsTradingCalendar(),
-                  _settings(), now=_NOW, kill_active=False)
+                  _settings(tmp_path), now=_NOW, kill_active=False)
     assert osm.state_of("B1") is UsOrderState.FILLED
     assert state.positions["AAPL"].qty == 10
 
@@ -369,7 +387,7 @@ def test_s2_1_unknown_still_in_broker_is_readopted_not_cancelled(monkeypatch, tm
            open_orders=(UsOpenOrder("B1", "", "AAPL", "02", 10, 0, 10, "", "NASD"),),  # 여전히 resting
            quotes={"AAPL": 100.0})
     us_order_tick(osm, state, _ledger(tmp_path), ChurnGuard(), _clients(), UsTradingCalendar(),
-                  _settings(), now=_NOW, kill_active=False)
+                  _settings(tmp_path), now=_NOW, kill_active=False)
     assert osm.state_of("B1") is UsOrderState.ACKNOWLEDGED   # 재입양(CANCELLED 아님)
     assert "B1" in state.working_orders                       # 계속 추적
     assert osm.blocks_new_entries() is False                  # false-freeze 해제
@@ -384,7 +402,7 @@ def test_s2_1_unknown_gone_from_broker_resolves_terminal(monkeypatch, tmp_path):
     osm.apply("B1", UsOrderEvent.MARK_UNKNOWN, at_utc=_TS)
     _patch(monkeypatch, fills=(), open_orders=(), quotes={"AAPL": 100.0})  # broker 에 없음
     us_order_tick(osm, state, _ledger(tmp_path), ChurnGuard(), _clients(), UsTradingCalendar(),
-                  _settings(), now=_NOW, kill_active=False)
+                  _settings(tmp_path), now=_NOW, kill_active=False)
     assert "B1" not in state.working_orders                   # CANCELLED terminal 정리
 
 
@@ -412,7 +430,63 @@ def test_s3_1_in_loop_ghost_freezes_entries(monkeypatch, tmp_path):
            open_orders=(UsOpenOrder("X9", "", "TSLA", "02", 5, 0, 5, "", "NASD"),),  # 미추적
            quotes={})
     report = us_order_tick(osm, state, _ledger(tmp_path), ChurnGuard(), _clients(),
-                           UsTradingCalendar(), _settings(), now=_NOW, kill_active=False)
+                           UsTradingCalendar(), _settings(tmp_path), now=_NOW, kill_active=False)
     assert report["reconcile"]["ghosts"] == ["X9"]
     assert report["entry"].get("gated") is True
     assert report["entry"]["reason"] == "in_loop_ghost"
+
+
+# ── 실 저장소 격리(오염 회귀 락) ─────────────────────────────────────────────────
+
+
+def test_tick_journal_lands_in_injected_ledger_dir_not_real_repo(monkeypatch, tmp_path):
+    """틱 원장이 주입 tmp 루트에만 쓰이고 실 저장소 ``data/us/ledger/live`` 는 무접촉.
+
+    회귀 락: ``_settings`` 에서 ``US_DATA_LEDGER_DIR`` 이 빠지면 ``_journal_emit`` 이 실 저장소로
+    폴백해 합성 체결이 누적된다(실사고 — 188행/91KB). 여기서는 ①tmp 파티션에 실제 이벤트가
+    쓰였는지 ②실 파티션 디렉토리 목록이 무변동인지 둘 다 본다."""
+    real_live = Path("data/us/ledger/live")
+    before = sorted(p.name for p in real_live.iterdir()) if real_live.is_dir() else []
+
+    state = UsOrderRunnerState(path=tmp_path / "s.json")
+    state.working_orders["B1"] = _buy_wo()
+    osm = UsOrderStateMachine()
+    _ack_order(osm, "B1", "AAPL", 10)
+    _patch(monkeypatch,
+           fills=(UsFill("B1", "AAPL", 10, 99.5, "02", "체결", ""),),
+           open_orders=(), quotes={"AAPL": 100.0})
+    us_order_tick(osm, state, _ledger(tmp_path), ChurnGuard(), _clients(), UsTradingCalendar(),
+                  _settings(tmp_path), now=_NOW, kill_active=False)
+
+    journal = _live_journal_path(tmp_path)
+    assert journal.is_file(), "틱이 주입 tmp 원장에 쓰지 않았다(경로 계약 변경?)"
+    assert '"AAPL"' in journal.read_text(encoding="utf-8")
+    after = sorted(p.name for p in real_live.iterdir()) if real_live.is_dir() else []
+    assert after == before, f"실 저장소 live 파티션이 바뀌었다: {before} → {after}"
+
+
+def test_real_us_ledger_write_is_tripwired():
+    """conftest tripwire 자체 검증 — 실 ``data/us/`` 로의 durable write 시도는 즉시 실패한다.
+
+    가드가 조용히 사라지면(패치 유실·경로 리터럴 변경) 이 테스트가 통과해버리므로, 실패
+    자체를 단언한다. 가드는 write 전에 거부하므로 probe 파일은 생성되지 않는다."""
+    from trade.shared.utils.atomic_json import append_jsonl, write_json
+
+    probe_json = Path("data/us/state/__tripwire_probe.json")
+    probe_jsonl = Path("data/us/ledger/live/__tripwire_probe.jsonl")
+    with pytest.raises(pytest.fail.Exception, match="REAL"):
+        write_json(probe_json, {"probe": 1})
+    with pytest.raises(pytest.fail.Exception, match="REAL"):
+        append_jsonl(probe_jsonl, {"probe": 1})
+    assert not probe_json.exists()
+    assert not probe_jsonl.exists()
+
+    # S3-6(safety-auditor 2026-08-23): US 4계층 전부가 가드 대상이다 — 후보/스캔 산출(observe)과
+    # 측정·cohort(learning)도 같은 상대 기본값 폴백을 갖고, 오염되면 거짓 후보·거짓 성과가 된다.
+    for probe in (
+        Path("data/us/observe/candidates/__tripwire_probe.json"),
+        Path("data/us/learning/__tripwire_probe.json"),
+    ):
+        with pytest.raises(pytest.fail.Exception, match="REAL"):
+            write_json(probe, {"probe": 1})
+        assert not probe.exists()

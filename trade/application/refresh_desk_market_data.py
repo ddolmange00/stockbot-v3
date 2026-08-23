@@ -18,7 +18,7 @@ import threading
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from html import unescape
 from pathlib import Path
 
@@ -48,6 +48,7 @@ from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.time_utils import utc_now
 from trade.shared.watchlist import WatchlistCurationStore
+from us_trade.observe.providers.finnhub_client import FinnhubClient
 from us_trade.observe.providers.official_macro_releases import (
     MacroSourceConfig,
     collect_macro_releases,
@@ -116,10 +117,18 @@ _KR_MARKET_NEWS_TOPICS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 _KR_MARKET_NEWS_DISPLAY = 15
 _KR_MARKET_NEWS_MAX_ROWS = 80
 # 관심종목 뉴스: 사이클(15분)당 조회할 심볼 수와 심볼당 보존 기사 수.  관심종목이 이보다 많으면
-# 가장 오래 조회하지 못한 심볼부터 라운드로빈으로 돈다(전수 조회 = 콜 폭증).
+# 가장 오래 조회하지 못한 심볼부터 라운드로빈으로 돈다(전수 조회 = 콜 폭증).  이 예산은 KR(Naver)
+# 과 US(Finnhub) 가 **합산으로** 나눠 쓴다 — 축이 늘었다고 예산을 늘리지 않는다.
 _WATCHLIST_NEWS_SYMBOLS_PER_CYCLE = 10
 _WATCHLIST_NEWS_DISPLAY = 5
 _WATCHLIST_NEWS_ITEMS_PER_SYMBOL = 5
+# US 축 조회 창: 분석 경로(trade/application/produce_us_company_analysis.py
+# `_FINNHUB_NEWS_LOOKBACK_DAYS = 30`)와 같은 30일.  한 번 받은 목록에서 최신순 상위
+# `_WATCHLIST_NEWS_ITEMS_PER_SYMBOL` 건만 남기며, Finnhub 응답 정렬은 문서로 보장되지 않아
+# `_WATCHLIST_NEWS_US_FETCH_LIMIT` 만큼 여유 있게 받아 발행시각 기준으로 직접 정렬한다
+# (limit 은 응답 파싱 상한이라 콜 수와 무관하다 — 종목당 언제나 1콜).
+_WATCHLIST_NEWS_US_LOOKBACK_DAYS = 30
+_WATCHLIST_NEWS_US_FETCH_LIMIT = 20
 # 예외 메시지에는 호출 URL 이 그대로 실린다(httpx 는 요청 URL 을 메시지에 넣는다).  따라서 쿼리
 # 파라미터 이름을 전부 덮어야 실키가 health 파일→화면까지 새지 않는다.  `\b` 대신 언더스코어를
 # 포함한 경계를 쓰는 이유: `client_secret`·`app_secret` 은 `_` 가 단어문자라 `\bsecret\b` 로 잡히지
@@ -333,6 +342,112 @@ def _watchlist_news_items(articles: Iterable[object]) -> list[dict[str, object]]
     return items
 
 
+def _us_watchlist_news_items(
+    articles: Iterable[object], *, now: datetime,
+) -> list[dict[str, object]]:
+    """Finnhub ``UsNewsItem`` → KR 행과 **같은 4필드**(title/url/published_at/source) 아이템.
+
+    분석 경로의 :func:`trade.application.finnhub_analysis_loaders.build_finnhub_news_load` 는 같은
+    입력을 쓰지만 산출이 ``NewsFact`` + ``SourceEvidence``(PIT 커토프·revision 계보)라 이 캐시의
+    행 형상이 아니다 — 그래서 여기서는 그 계약을 재사용하지 않고 최소 매핑만 한다.  단 위생 규칙
+    (빈 제목 제거·비 HTTP(S) URL 은 링크로 만들지 않음·관측 시점 이후 기사 제외)은 같다.
+
+    Finnhub 는 응답 정렬을 문서로 보장하지 않으므로 발행시각 내림차순으로 직접 정렬한 뒤 자른다.
+    """
+    now_utc = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    normalized: list[tuple[int, dict[str, object]]] = []
+    for article in articles:
+        title = str(getattr(article, "headline", "") or "").strip()
+        ts = getattr(article, "ts_epoch", 0)
+        if not title or not isinstance(ts, (int, float)) or ts <= 0:
+            continue
+        published = datetime.fromtimestamp(int(ts), tz=UTC)
+        if published > now_utc:
+            # 관측 시점 이후 발행으로 찍힌 행은 정렬 최상단을 차지해 화면을 오도한다.
+            continue
+        url = str(getattr(article, "url", "") or "").strip()
+        source = str(getattr(article, "source", "") or "").strip()
+        normalized.append((int(ts), {
+            "title": title[:300],
+            "url": url if url.startswith(("https://", "http://")) else "",
+            "published_at": published.isoformat(),
+            "source": source or "Finnhub",
+        }))
+    normalized.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _ts, item in normalized[:_WATCHLIST_NEWS_ITEMS_PER_SYMBOL]]
+
+
+def _us_watchlist_news_row(
+    symbol: str,
+    *,
+    client: FinnhubClient | None,
+    client_error: str | None,
+    prior: dict[str, object],
+    prior_items: list[object],
+    from_date: str,
+    to_date: str,
+    now: datetime,
+) -> tuple[dict[str, object], bool]:
+    """US 관심종목 1건 수집 → (행, 성공여부).  KR 경로와 같은 행 형상·같은 실패 격리 규약.
+
+    ``FinnhubClient.fetch_company_news`` 는 fail-soft 라(예외를 삼키고 ``[]`` + warning 로그)
+    "조회 창에 기사가 없다"와 "fetch 가 실패했다"를 응답만으로 구분할 수 없다.  그래서 0건을
+    ``OK`` 로 위장하지 않고 ``EMPTY`` + 구분 불가 사유로 남기며 실패 목록에 넣는다(화면이 그
+    종목을 "수집 실패"로 표시해 조용한 빈칸이 정상처럼 보이지 않게 한다).  0건일 때는 직전
+    기사·직전 성공 시각도 지우지 않는다 — 확인되지 않은 수집으로 기존 사실을 덮지 않는다.
+    """
+    base: dict[str, object] = {
+        "symbol": symbol,
+        # Finnhub company-news 는 회사명을 주지 않는다(profile2 는 별도 콜 = 예산 2배).
+        # 티커가 곧 표시 이름이라 이름 축은 직전 값 보존만 한다.
+        "name": prior.get("name"),
+        "market": "US",
+        "last_attempt_at_utc": now.isoformat(),
+    }
+    if client is None:
+        return {
+            **base,
+            "items": prior_items,
+            "fetched_at_utc": prior.get("fetched_at_utc"),
+            "status": "ERROR",
+            "error": client_error or "Finnhub 클라이언트를 만들지 못했습니다.",
+        }, False
+    try:
+        articles = client.fetch_company_news(
+            symbol,
+            from_date=from_date,
+            to_date=to_date,
+            limit=_WATCHLIST_NEWS_US_FETCH_LIMIT,
+        )
+    except Exception as exc:
+        return {
+            **base,
+            "items": prior_items,
+            "fetched_at_utc": prior.get("fetched_at_utc"),
+            "status": "ERROR",
+            "error": _redacted_error(exc),
+        }, False
+    items = _us_watchlist_news_items(articles, now=now)
+    if not items:
+        return {
+            **base,
+            "items": prior_items,
+            "fetched_at_utc": prior.get("fetched_at_utc"),
+            "status": "EMPTY",
+            "error": (
+                f"Finnhub company-news {from_date}~{to_date} 응답에 표시 가능한 기사가 없습니다"
+                " — 조회 창 기사 부재와 provider fail-soft 실패를 응답만으로 구분할 수 없습니다."
+            ),
+        }, False
+    return {
+        **base,
+        "items": items,
+        "fetched_at_utc": now.isoformat(),
+        "status": "OK",
+        "error": None,
+    }, True
+
+
 def refresh_watchlist_news(
     settings: Settings,
     state_dir: str | Path,
@@ -347,19 +462,30 @@ def refresh_watchlist_news(
     붙고 캔들 신호로 소비되며 화면에 남지 않는다.
 
     콜 예산: 사이클당 최대 ``_WATCHLIST_NEWS_SYMBOLS_PER_CYCLE`` 심볼(cadence 900초 → 하루
-    ≤960콜).  회전 기준은 **마지막 시도 시각**이지 마지막 성공 시각이 아니다 — 성공만 기준으로
-    두면 영구 실패하는 한 종목이 슬롯을 계속 차지해 나머지가 굶는다.  성공 시각은 행의
-    ``fetched_at_utc`` 로 따로 보존해 화면이 데이터 나이를 그대로 읽는다.
+    ≤960콜)이며 **KR·US 가 이 하나의 예산을 나눠 쓴다**(축이 늘어도 콜은 늘지 않는다).  회전
+    기준은 **마지막 시도 시각**이지 마지막 성공 시각이 아니다 — 성공만 기준으로 두면 영구
+    실패하는 한 종목이 슬롯을 계속 차지해 나머지가 굶는다.  성공 시각은 행의 ``fetched_at_utc``
+    로 따로 보존해 화면이 데이터 나이를 그대로 읽는다.
+
+    시장별 원천: KR = 네이버 뉴스 검색(종목명 질의), US = Finnhub ``/company-news``(티커 질의 ·
+    분석 경로가 이미 쓰는 무료 엔드포인트).  Finnhub 무료 한도는 60콜/분인데 이 축은 한 사이클에
+    최다 10콜이고 cadence 900초라 분당 평균 0.67콜 — 한도의 1/6 이 순간 최대치다.
+
+    자격증명은 시장별로 판정한다: 한 쪽 키만 있으면 그 시장만 수집하고 다른 시장 행은
+    ``UNAVAILABLE_NO_CREDENTIALS`` 로 사유를 남긴다(예전의 ``NOT_SUPPORTED_US_V1`` = "원천이 없다"
+    는 사실이 아니므로 폐기).  양쪽 다 없을 때만 수집 자체를 건너뛰고 직전 캐시를 보존한다.
 
     부분 실패 격리: 한 심볼의 fetch 실패는 그 심볼의 직전 기사만 유지한 채 사유를 남기고, 다른
-    심볼의 갱신이나 파일 자체를 지우지 않는다.  US 심볼은 네이버 한국어 뉴스가 커버하지 않으므로
-    기사를 지어내지 않고 ``NOT_SUPPORTED_US_V1`` 로 정직 표기한다.
+    심볼의 갱신이나 파일 자체를 지우지 않는다.
     """
     path = watchlist_news_path(Path(state_dir))
     previous = _existing_watchlist_news(path)
     client_id = settings.get("NAVER_CLIENT_ID", "").strip()
     client_secret = settings.get("NAVER_CLIENT_SECRET", "").strip()
-    if not client_id or not client_secret:
+    finnhub_key = settings.get("FINNHUB_API_KEY", "").strip()
+    kr_enabled = bool(client_id and client_secret)
+    us_enabled = bool(finnhub_key)
+    if not kr_enabled and not us_enabled:
         return {
             "status": "UNAVAILABLE_NO_CREDENTIALS",
             "row_count": len(previous),
@@ -373,10 +499,14 @@ def refresh_watchlist_news(
             if record.active and str(symbol or "").strip()
         }
     )
-    kr_symbols = [symbol for symbol in active if _is_kr_symbol(symbol)]
+    fetchable = [
+        symbol for symbol in active
+        if (kr_enabled if _is_kr_symbol(symbol) else us_enabled)
+    ]
     # 회전: 마지막 **시도**가 오래된 순(미시도 = "" 로 가장 앞) → 같으면 심볼 순으로 결정론.
+    # KR/US 를 한 목록에서 함께 정렬하므로 두 시장이 같은 예산 안에서 공평하게 돈다.
     due = sorted(
-        kr_symbols,
+        fetchable,
         key=lambda symbol: (
             str((previous.get(symbol) or {}).get("last_attempt_at_utc") or ""),
             symbol,
@@ -384,13 +514,26 @@ def refresh_watchlist_news(
     )[:_WATCHLIST_NEWS_SYMBOLS_PER_CYCLE]
     due_set = set(due)
 
-    # 이름 해소는 실제로 조회할 심볼이 있을 때만 만든다(마스터 캐시 지연 로드).  기본 구현은
+    # 이름 해소는 실제로 조회할 KR 심볼이 있을 때만 만든다(마스터 캐시 지연 로드).  기본 구현은
     # 스캔 뉴스 provider 와 같은 KIS 마스터 lookup 이며, 자기 state dir 을 settings 로 해석한다 —
     # 이 coordinator 의 두 호출부(trade/infra/runner.py · scripts/ops/stock_analysis_worker.py)가
     # 넘기는 state_dir 과 같은 값이다.
     resolve_name = name_fn
-    if resolve_name is None and due:
+    if resolve_name is None and any(_is_kr_symbol(symbol) for symbol in due):
         resolve_name = build_kis_master_name_fn(settings)
+
+    # US 클라이언트도 실제 조회할 심볼이 있을 때만 만든다. 생성 실패(빈 키 등)는 해당 심볼 행의
+    # 사유로 내려가고 KR 축을 죽이지 않는다.
+    us_client: FinnhubClient | None = None
+    us_client_error: str | None = None
+    if any(not _is_kr_symbol(symbol) for symbol in due):
+        try:
+            us_client = FinnhubClient(finnhub_key)
+        except Exception as exc:
+            us_client_error = _redacted_error(exc)
+    us_to_date = (now if now.tzinfo is not None else now.replace(tzinfo=UTC)).astimezone(UTC).date()
+    # UTC 날짜는 ET 날짜보다 항상 같거나 하루 앞서므로 to_date 로 당일 ET 기사를 놓치지 않는다.
+    us_from_date = us_to_date - timedelta(days=_WATCHLIST_NEWS_US_LOOKBACK_DAYS)
 
     rows: list[dict[str, object]] = []
     refreshed: list[str] = []
@@ -398,29 +541,48 @@ def refresh_watchlist_news(
     for symbol in active:
         prior = previous.get(symbol) or {}
         prior_items = prior.get("items") if isinstance(prior.get("items"), list) else []
-        if not _is_kr_symbol(symbol):
+        market = "KR" if _is_kr_symbol(symbol) else "US"
+        if not (kr_enabled if market == "KR" else us_enabled):
             rows.append({
                 "symbol": symbol,
-                "name": None,
-                "market": "US",
-                "items": [],
-                "fetched_at_utc": None,
-                "last_attempt_at_utc": None,
-                "status": "NOT_SUPPORTED_US_V1",
-                "error": None,
+                "name": prior.get("name"),
+                "market": market,
+                "items": prior_items,
+                "fetched_at_utc": prior.get("fetched_at_utc"),
+                "last_attempt_at_utc": prior.get("last_attempt_at_utc"),
+                "status": "UNAVAILABLE_NO_CREDENTIALS",
+                "error": (
+                    "NAVER_CLIENT_ID/SECRET 이 없어 국내 종목 뉴스를 조회하지 않습니다."
+                    if market == "KR"
+                    else "FINNHUB_API_KEY 가 없어 미국 종목 뉴스를 조회하지 않습니다."
+                ),
             })
             continue
         if symbol not in due_set:
             rows.append({
                 "symbol": symbol,
                 "name": prior.get("name"),
-                "market": "KR",
+                "market": market,
                 "items": prior_items,
                 "fetched_at_utc": prior.get("fetched_at_utc"),
                 "last_attempt_at_utc": prior.get("last_attempt_at_utc"),
                 "status": str(prior.get("status") or "PENDING_FIRST_FETCH"),
                 "error": prior.get("error"),
             })
+            continue
+        if market == "US":
+            row, outcome = _us_watchlist_news_row(
+                symbol,
+                client=us_client,
+                client_error=us_client_error,
+                prior=prior,
+                prior_items=prior_items,
+                from_date=us_from_date.isoformat(),
+                to_date=us_to_date.isoformat(),
+                now=now,
+            )
+            rows.append(row)
+            (refreshed if outcome else failed).append(symbol)
             continue
         name = ""
         if resolve_name is not None:
@@ -474,11 +636,19 @@ def refresh_watchlist_news(
         })
 
     status = "EMPTY" if not rows else ("PARTIAL" if failed else "OK")
+    # 파일 전체의 원천 표기는 이번 사이클에 **실제로 쓸 수 있었던** 원천만 적는다(키 없는 축을
+    # 원천으로 적으면 화면이 조회한 적 없는 축을 조회했다고 읽는다). 행별 원천은 items[].source.
+    enabled_sources = [
+        label for label, enabled in (
+            ("Naver News Search API", kr_enabled),
+            ("Finnhub company-news", us_enabled),
+        ) if enabled
+    ]
     payload = {
         "schema": "watchlist_news.v1",
         "status": status,
         "generated_at_utc": now.isoformat(),
-        "source": "Naver News Search API",
+        "source": " + ".join(enabled_sources),
         "symbol_count": len(rows),
         "refreshed_symbols": refreshed,
         "failed_symbols": failed,

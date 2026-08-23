@@ -16,6 +16,21 @@ env(us_scan_runner 동형 해석·전부 운용 파라미터·shadow 조정 대�
 → fill/manage 평가 → book atomic 영속 + TradeEvent 원장. **진입 fill 은 REGULAR 세션에서만**
 평가(관측가가 정규장 가격일 때만 limit touch 의미 — 시간외 = 관측만·전역 research §12 v1 권고),
 청산 평가는 세션 무관(EXIT-always 불변식 KR 동형·단 shadow 라 가격 관측이 있을 때만).
+
+관리는 전량청산 하나가 아니라 KR 파리티 사다리다(G8 — 규칙·우선순위 SSOT =
+``us_trade.manage.us_shadow_book.UsShadowBook._manage_open_position``): TP1/TP2 부분익절 · 본전
+래칫 · RUNNER 트레일 · 계획 target/스톱/time-stop 전량청산. 따라서 ``summary["exits"]`` 에는
+전량 청산뿐 아니라 ``SYM tp1_partial<qty>@price`` 같은 **부분** 청산 leg 도 실린다(같은 심볼이 여러
+tick 에 걸쳐 여러 번 등장할 수 있고, 그 심볼은 잔량 관리를 위해 계속 폴링 대상이다). 비교 arm 3종은
+같은 book 클래스를 쓰므로 관리 규칙이 자동으로 동일하다(arm 별 분기 없음 = 대칭 유지).
+
+신규 진입 보류 게이트 2종(보수화 전용 — 등록·사다리 체결만 멈추고 관리·청산은 계속):
+  * kill switch(G9) — US state root ``kill_switch.json`` 매 틱 재읽기(주문 러너와 같은 파일·
+    손상 = fail-safe ACTIVE).
+  * 이벤트 임박(G10) — 오늘/내일(KST) 주요 미 경제지표 발표(us_market_brief 캐시 3상 판독:
+    부재 = inert · 판독 실패 = ``EVENT_GATE_UNREADABLE`` 보류, safety-auditor S3-8).
+사유는 tick 요약 ``entry_gate`` 와 경고 로그에 각인한다(조용한 0 금지). 심볼 단위 실패는
+``summary["failed"]``·``failed_symbols``(권위 book)와 arm 별 ``failed``(비교 arm)로 분리 계상한다.
 """
 from __future__ import annotations
 
@@ -34,7 +49,12 @@ from trade.shared.contracts.watchlist import (
     WATCHLIST_ACTION_MONITOR,
     WATCHLIST_ACTION_SETUP_WAIT,
 )
-from trade.shared.paths import DATA_OBSERVE_DIR, shadow_comparison_book_dir, watchlist_path
+from trade.shared.paths import (
+    DATA_OBSERVE_DIR,
+    resolve_state_dir,
+    shadow_comparison_book_dir,
+    watchlist_path,
+)
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.atomic_json import read_json_or_none
@@ -51,6 +71,7 @@ from trade.shared.watchlist import (
 )
 
 from us_trade.entry.us_scenario import UsShadowSizing, build_us_scenarios
+from us_trade.execute.us_kill_switch import read_active as us_kill_switch_active
 from us_trade.infra.us_scan_runner import env_float, env_int, resolve_env_file
 from us_trade.infra.us_shadow_approval import (
     UsAnalysisIdentity,
@@ -60,9 +81,14 @@ from us_trade.infra.us_shadow_approval import (
     UsShadowComparisonGate,
     load_us_analysis_identity,
 )
-from us_trade.manage.us_shadow_book import UsPendingLeg, UsShadowBook
+from us_trade.manage.us_shadow_book import (
+    ExternalContextStampFn,
+    UsPendingLeg,
+    UsShadowBook,
+)
 from us_trade.manage.us_trade_journal import UsTradeJournalWriter, us_counterfactual_dir
 from us_trade.observe.providers.kis_us_quote_feed import build_us_quote_client, fetch_us_quote
+from us_trade.observe.us_market_brief import EVENT_GATE_UNREADABLE, read_us_event_soon
 from us_trade.observe.us_market_clock import us_phase
 from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
 from us_trade.strategy.us_catalog import match_seed
@@ -72,6 +98,12 @@ logger = logging.getLogger(__name__)
 US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"
 US_WATCHLIST_STALE_DAYS = 5
 US_WATCHLIST_RETENTION_DAYS = 30
+# G9: US kill 상태 파일명 — us_order_runner.US_KILL_SWITCH_FILENAME 과 **같은 파일**(같은 US state
+# root). 여기서 이름을 다시 쓰는 이유 = 무주문 shadow 러너가 주문 러너 모듈을 import 그래프에
+# 끌어들이지 않기 위함(KR 도 shadow 쪽 observe_loop.py:4066 이 같은 방식으로 파일명을 직접 쓴다).
+# 드리프트 잠금 = tests/unit/test_us_shadow_book.py::TestEntryHoldGates::
+# test_kill_filename_matches_the_order_runner_file.
+US_KILL_SWITCH_FILENAME = "kill_switch.json"
 
 
 @dataclass(frozen=True)
@@ -264,14 +296,56 @@ def run_tick(
     ] = load_us_analysis_identity,
     comparison_runtimes: tuple[UsShadowComparisonRuntime, ...] = (),
 ) -> dict:
-    """1 tick: (필요 시) 시나리오 등록 → 만료 reap → 활성 심볼 폴링 → fill/manage → persist."""
+    """1 tick: 진입 보류 판정 → (허용 시) 시나리오 등록 → 만료 reap → 활성 심볼 폴링 →
+    fill/manage → persist. 보류 사유는 ``summary["entry_gate"]`` 로 돌려준다."""
     trading_date = market_trading_date("US", now)
     phase = us_phase(now, calendar)
     now_iso = now.astimezone(UTC).isoformat()
     summary: dict = {"trading_date": trading_date, "phase": str(phase),
                      "registered": 0, "fills": [], "exits": [], "reaped": [],
+                     # rejects = 발화하지 않은 관리 단의 사유 영수증(UsTickReport.rejects·S3-10)
+                     # failed/failed_symbols = 권위 book 의 심볼 단위 실패(S2-2 — 비교 arm 과 대칭)
+                     "rejects": [], "failed": 0, "failed_symbols": [],
                      "approval_gaps": {}, "comparison": {},
                      "watchlist": {"promoted": 0, "removed": 0, "failed": 0}}
+
+    # ── 신규 진입 보류 게이트(G9 kill · G10 이벤트 임박) ────────────────────────────
+    # 두 채널 모두 **보수화 방향 전용**이다: 시나리오 등록과 사다리 touch-fill 만 멈추고, 보유
+    # 관리·청산(stop/target/time-stop/stale 강제청산)과 계획 무효화 reap 은 그대로 돈다
+    # (EXIT-always 불변식 — 보호적 청산은 어떤 게이트로도 차단하지 않는다).
+    #   * kill = US state root 의 kill_switch.json 매 틱 재읽기(외부 flip 관측·손상/판독불가 =
+    #     fail-safe ACTIVE). 주문 러너와 같은 파일이라 owner 가 한 번 내리면 양쪽이 함께 얼어붙는다.
+    #   * event_soon = 오늘/내일(KST) 주요 미 경제지표 발표(us_market_brief 캐시 직독·3상 판독).
+    #     문서가 KR state root 에 있으므로 그쪽 루트로 판독한다: 캐시 **부재** = inert(생산자 미가동은
+    #     정상) · **판독 실패**(손상/스키마 결손) = 보류(EVENT_GATE_UNREADABLE — kill 손상과 같은
+    #     fail-safe 방향). 셋을 한 불리언으로 접으면 깨진 캐시가 "일정 없음"으로 위장한다.
+    kill_active = us_kill_switch_active(book.path.parent / US_KILL_SWITCH_FILENAME)
+    event_verdict = read_us_event_soon(resolve_state_dir(settings), now=now)
+    event_soon = event_verdict is True
+    event_gate_readable = event_verdict is not None
+    entry_holds = [
+        *(["kill_switch_active"] if kill_active else []),
+        *(["us_macro_event_soon"] if event_soon else []),
+        # 판독 실패 = "발표 없음"이 아니다. kill 손상과 같은 fail-safe 방향으로 신규 진입만 멈춘다
+        # (safety-auditor S3-8 — 구 코드는 except → False 라 캐시가 깨진 날 게이트가 조용히 꺼졌다).
+        *([EVENT_GATE_UNREADABLE] if not event_gate_readable else []),
+    ]
+    new_entries_allowed = not entry_holds
+    summary["entry_gate"] = {
+        "kill_active": kill_active,
+        "event_soon": event_soon,
+        "event_gate_readable": event_gate_readable,
+        "holds": entry_holds,
+        "new_entries_allowed": new_entries_allowed,
+    }
+    if entry_holds:
+        # 정직 각인 = 경고 로그 + tick 요약 + 러너 stdout 한 줄. 조용한 0 은 "기회가 없었다"와
+        # 구분되지 않는다. TradeEvent 원장에는 싣지 않는다 — 그 원장의 타입 집합(FILL·
+        # ENTRY_SNAPSHOT·TRADE_CLOSED…)은 KR 리더가 소비하는 공유 계약이라 체결 사건이 아닌
+        # 게이트 사유를 넣으려면 새 타입 신설이 필요하고, 그건 이 슬라이스 경계 밖이다.
+        logger.warning(
+            "us_shadow: 신규 진입 보류 (%s) — 관리·청산은 계속", ",".join(entry_holds),
+        )
 
     # D-day 만료 pending 정리(전 세션 계획은 재무장하지 않음 — 후보 파일 expiry 계약 동형)
     expired_unfilled = [
@@ -299,7 +373,7 @@ def run_tick(
         settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR
     )
     latest = _latest_candidate_file(observe_root / "candidates")
-    if latest is not None:
+    if latest is not None and new_entries_allowed:
         try:
             doc = read_json_or_none(latest)
             cf = parse_candidate_file(doc) if isinstance(doc, dict) else None
@@ -423,8 +497,12 @@ def run_tick(
             arm_summary["failed"] += 1
             logger.warning("us_shadow comparison stale-close failed arm=%s: %s", runtime.arm, exc)
 
-    # 활성 심볼 폴링 — 진입 fill 은 REGULAR 세션만(fills_enabled — 검수 S2), 청산 평가는 항상.
-    fills_enabled = phase is UsSessionPhase.REGULAR
+    # 활성 심볼 폴링 — 진입 fill 은 REGULAR 세션만(검수 S2), 청산 평가는 항상.
+    # 세션 게이트(session_open)와 진입 보류 게이트(G9/G10)는 분리한다: 보류 중에도 정규장이면
+    # pending 심볼을 계속 폴링해야 **계획 무효화 reap**(stop 관통 = 취소·보수)이 살아 있다.
+    # 시간외에는 기존대로 보유 포지션 있는 심볼만 폴링(쿼트 예산).
+    session_open = phase is UsSessionPhase.REGULAR
+    fills_enabled = session_open and new_entries_allowed
     active_by_book: dict[str, set[str]] = {
         "LLM_SELECTED": {p.symbol for p in book.pending} | set(book.positions),
         **{
@@ -436,7 +514,7 @@ def run_tick(
     active = sorted(set().union(*active_by_book.values())) if active_by_book else []
     invalidated_symbols: set[str] = set()
     for symbol in active:
-        if not fills_enabled and not any(
+        if not session_open and not any(
             symbol in owned_book.positions
             for owned_book in (book, *(runtime.book for runtime in comparison_runtimes))
         ):
@@ -445,16 +523,26 @@ def run_tick(
         if quote is None:
             continue
         if symbol in active_by_book["LLM_SELECTED"]:
-            report = book.on_quote(
-                symbol, quote.last,
-                now_iso=now_iso, trading_date=trading_date,
-                sessions_held_fn=held_fn, excd=quote.excd,
-                fills_enabled=fills_enabled,
-            )
-            summary["fills"].extend(report.fills)
-            summary["exits"].extend(report.exits)
-            summary["reaped"].extend(report.reaped)
-            invalidated_symbols.update(report.invalidated_symbols)
+            # 심볼 단위 격리(safety-auditor S2-2): 비교 arm 은 이미 try/except 였는데 **권위 book 만**
+            # 무방비라, 한 심볼의 예외가 같은 tick 의 남은 심볼 청산 평가와 tick 말 persist 를 통째로
+            # 건너뛰었다(EXIT-always 훼손). 실패는 삼키지 않고 카운터·경고로 각인한다.
+            try:
+                report = book.on_quote(
+                    symbol, quote.last,
+                    now_iso=now_iso, trading_date=trading_date,
+                    sessions_held_fn=held_fn, excd=quote.excd,
+                    fills_enabled=fills_enabled,
+                )
+            except Exception as exc:
+                summary["failed"] += 1
+                summary["failed_symbols"].append(symbol)
+                logger.warning("us_shadow quote failed symbol=%s: %s", symbol, exc)
+            else:
+                summary["fills"].extend(report.fills)
+                summary["exits"].extend(report.exits)
+                summary["reaped"].extend(report.reaped)
+                summary["rejects"].extend(report.rejects)
+                invalidated_symbols.update(report.invalidated_symbols)
         for runtime in comparison_runtimes:
             if symbol not in active_by_book[runtime.arm.value]:
                 continue
@@ -498,8 +586,29 @@ def main(argv: list[str] | None = None) -> int:
     return run_loop(settings, stop=threading.Event(), once=not loop)
 
 
-def run_loop(settings: Settings, *, stop: threading.Event, once: bool = False) -> int:
-    """Stop-aware US Shadow runtime used by the unified trade runner and standalone CLI."""
+def run_loop(
+    settings: Settings,
+    *,
+    stop: threading.Event,
+    once: bool = False,
+    external_context_stamp: ExternalContextStampFn | None = None,
+) -> int:
+    """Stop-aware US Shadow runtime used by the unified trade runner and standalone CLI.
+
+    ``external_context_stamp`` (G7) = 심볼별 외부 컨텍스트 counterfactual 스탬프 생산자. 여기서
+    만들지 않고 **받는다**: 스탬프 SSOT 는 ``trade.infra.runtime.external_context_stamp.
+    external_context_entry_stamp`` 인데 그 모듈(과 그것이 쓰는 ``trade.entry.entry_decider``)은
+    us_trade 가 import 할 수 없는 KR 코어다(tests/unit/test_us_layer_boundary.py:24-39). 두 계층을
+    모두 import 할 수 있는 합성 루트 = ``trade/infra/runner.py`` 의 US shadow 스케줄러이며, 거기서
+
+        run_loop(settings, stop=stop, external_context_stamp=lambda symbol:
+                 external_context_entry_stamp(resolve_state_dir(settings),
+                                              mode="counterfactual", symbol=symbol))
+
+    로 주입하면 KR/US 스탬프가 같은 SSOT·같은 mode 축(파티션 = counterfactual)을 공유한다. 번들
+    문서는 KR state root(``data/state/external_context_bundles.json``)에 있고 그 루트는
+    ``resolve_state_dir(settings)`` 로 얻는다(US 러너도 같은 settings 를 받는다). 미주입 = inert.
+    """
     client = build_us_quote_client(settings)
     calendar = UsTradingCalendar()
 
@@ -510,13 +619,18 @@ def run_loop(settings: Settings, *, stop: threading.Event, once: bool = False) -
         us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
         session_date=market_trading_date("US", now),
     )
-    book = UsShadowBook(state_root / US_SHADOW_BOOK_FILENAME, emit=journal.emit)
+    book = UsShadowBook(
+        state_root / US_SHADOW_BOOK_FILENAME,
+        emit=journal.emit,
+        external_context_stamp=external_context_stamp,
+    )
     comparison_runtimes = tuple(
         UsShadowComparisonRuntime(
             arm=arm,
             book=UsShadowBook(
                 shadow_comparison_book_dir(state_root, arm.value)
                 / US_SHADOW_BOOK_FILENAME,
+                external_context_stamp=external_context_stamp,
                 emit=UsTradeJournalWriter(
                     shadow_comparison_book_dir(
                         us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
@@ -540,11 +654,17 @@ def run_loop(settings: Settings, *, stop: threading.Event, once: bool = False) -
             now=datetime.now(tz=UTC),
             comparison_runtimes=comparison_runtimes,
         )
+        holds = summary["entry_gate"]["holds"]
         print(
             f"[us-shadow] {summary['trading_date']} phase={summary['phase']} "
+            f"{'entry_hold=' + ','.join(holds) + ' ' if holds else ''}"
             f"registered={summary['registered']} pending={len(book.pending)} "
             f"open={len(book.positions)} fills={summary['fills']} exits={summary['exits']} "
-            f"reaped={summary['reaped']} net_total=${book.realized_net_usd_total:,.2f}"
+            f"reaped={summary['reaped']} "
+            # 조용한 0 금지: 무발화 사유(rejects)와 심볼 단위 실패(failed)를 있을 때만 각인한다.
+            f"{'rejects=' + str(summary['rejects']) + ' ' if summary['rejects'] else ''}"
+            f"{'failed=' + str(summary['failed_symbols']) + ' ' if summary['failed'] else ''}"
+            f"net_total=${book.realized_net_usd_total:,.2f}"
         )
         if once:
             return 0

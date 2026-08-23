@@ -151,6 +151,88 @@ def _guard_real_data_file_locks():
     _file_lock.try_lock_exclusive = original
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _guard_real_us_ledger_and_state_writes():
+    """Fail loudly if a test writes the REAL ``data/us/{ledger,state,observe,learning}`` tree
+    (실사고 2026-08-23).
+
+    KR SC-0(위 surface 스냅샷 tripwire) 의 US 쌍둥이다. ``tests/unit/test_us_order_runner.py`` 가
+    ``US_DATA_LEDGER_DIR`` 없는 Settings 로 ``us_order_tick`` 을 불러, ``_journal_emit`` 이
+    ``us_trade.paths.US_DATA_LEDGER_DIR`` 의 **상대 기본값**(``data/us/ledger``)으로 폴백했다 —
+    전수 pytest 를 돌릴 때마다 실 저장소 ``data/us/ledger/live/trade_events-2026-07-13.jsonl`` 에
+    합성 체결(AAPL·99.5/99.0·qty 10)이 누적됐다(적발 시점 188행/91KB). 성과 reader 가 그 파티션을
+    읽으면 거짓 성과가 만들어진다.
+
+    **왜 바이트 diff 가 아니라 write 가로채기인가**: 실 ``data/us/state`` 는 데스크 워커·US 스캔이
+    가동 중에 정상적으로 쓰는 자리다(us_cik_map.json·watchlist.json·scan_markers). KR 스냅샷
+    tripwire 는 문서에 박힌 writer pid 로 외부 writer 를 구분하지만 US 원장/상태 파일엔 그 정보가
+    없어, 사후 바이트 비교는 **외부 생산자의 정상 write 를 무고한 테스트 실패로** 바꾼다. 그래서
+    durable write 의 단일 통로(``atomic_json.write_json`` / ``append_jsonl`` — us_trade 의 원장·
+    현금원장·러너 state·kill·shadow book·approval 이 전부 이 둘을 탄다)를 가로채, 대상이 실
+    ``data/us/{ledger,state,observe,learning}`` 이면 **쓰기 전에** 그 테스트 이름으로 실패시킨다
+    (관측이 아니라 예방).
+
+    루트 확장(safety-auditor S3-6, 2026-08-23): US 4계층 중 원장·상태만 지키면 스캔 산출/후보
+    (``data/us/observe``)와 측정·cohort(``data/us/learning``)는 무방비다 — 둘 다 같은 상대 기본값
+    폴백(us_trade/paths.py)을 갖고, 후보 파일·성과 집계는 shadow 러너와 데스크 표면이 그대로 읽는
+    자리라 오염되면 거짓 후보·거짓 성과가 된다. 신규 테스트는 전부 tmp 주입이라 확장해도 통과해야
+    정상이고, 여기서 걸리는 테스트가 있으면 그 테스트가 오염원이다(tmp 주입으로 고친다).
+
+    구현 주: 소비자 모듈들이 ``from ... import write_json`` 으로 심볼을 바인딩하므로 정의 모듈만
+    패치하면 이미 import 된 모듈은 원본을 계속 부른다 — 위 ``_guard_real_data_file_locks`` 와 동일하게
+    세션 시작 시 바인딩된 모듈 전부를 교체한다. 자체 검증 = ``tests/unit/test_us_order_runner.py::
+    test_real_us_ledger_write_is_tripwired``.
+    """
+    from trade.shared.utils import atomic_json as _atomic_json
+
+    guarded_roots = tuple(
+        Path(p).resolve()
+        for p in (
+            "data/us/ledger", "data/us/state", "data/us/observe", "data/us/learning",
+        )
+    )
+
+    def _refuse_if_real(path) -> None:
+        try:
+            target = Path(path).resolve()
+        except (OSError, ValueError):
+            return
+        if not any(root == target or root in target.parents for root in guarded_roots):
+            return
+        # pytest.fail 은 BaseException 파생이라 프로덕션의 fail-soft ``except Exception`` 이
+        # 삼키지 못한다(AssertionError 였다면 조용히 흡수돼 tripwire 가 무력해진다).
+        pytest.fail(
+            f"test wrote the REAL {target} — US_DATA_{{LEDGER,STATE,OBSERVE,LEARNING}}_DIR 를 "
+            "tmp_path 로 주입하라(us_order/us_shadow/us_scan 은 키 부재 시 실 저장소 기본값으로 "
+            "폴백한다). 실 원장·후보·측정 오염은 성과 reader 와 후보 소비자를 거짓 사실로 오염시킨다",
+            pytrace=False,
+        )
+
+    original_write_json = _atomic_json.write_json
+    original_append_jsonl = _atomic_json.append_jsonl
+
+    def _guarded_write_json(path, data, *, indent: int = 2) -> None:
+        _refuse_if_real(path)
+        original_write_json(path, data, indent=indent)
+
+    def _guarded_append_jsonl(path, record) -> None:
+        _refuse_if_real(path)
+        original_append_jsonl(path, record)
+
+    patched: list[tuple[Any, str, Any, Any]] = []
+    for name, original, guarded in (
+        ("write_json", original_write_json, _guarded_write_json),
+        ("append_jsonl", original_append_jsonl, _guarded_append_jsonl),
+    ):
+        for module in list(sys.modules.values()):
+            if getattr(module, name, None) is original:
+                setattr(module, name, guarded)
+                patched.append((module, name, original, guarded))
+    yield
+    for module, name, original, _guarded in patched:
+        setattr(module, name, original)
+
+
 # ---------------------------------------------------------------------------
 # KR trading-day calendar isolation (hermetic order-loop integration tests)
 # ---------------------------------------------------------------------------

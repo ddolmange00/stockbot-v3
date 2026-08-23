@@ -96,6 +96,7 @@ __all__ = [
     "TOSS_ORDERS_DIRNAME",
     "TOSS_PNL_SAMPLES_DIRNAME",
     "TOSS_REFRESH_REQUESTS_DIRNAME",
+    "US_MARKET_OHLCV_CACHE_DIRNAME",
     "US_UNIVERSE_MASTER_FILENAME",
     "VERDICT_REPORTS_DIRNAME",
     "WATCHLIST_DISCLOSURES_FILENAME",
@@ -209,6 +210,11 @@ __all__ = [
     "toss_pnl_samples_dir",
     "toss_refresh_requests_dir",
     "us_cik_map_cache_path",
+    "us_core_screen_forward_path",
+    "us_index_history_cache_path",
+    "us_market_ohlcv_cache_dir",
+    "us_sec_facts_dir",
+    "us_sec_facts_path",
     "us_universe_master_cache_path",
     "verdict_reports_dir",
     "watch_marks_path",
@@ -349,7 +355,9 @@ FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL
 DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시(ticker 한글명 등)
 CORE_SCREEN_DIRNAME = "core_screen"              # SC-2 횡단면 core 편입 후보 스크린(per-date 스냅샷)
 CORE_SCREEN_DEEP_DIRNAME = "core_screen_deep"    # SC-3 2층 DART 정본 재무 심화(per-date 스냅샷)
+US_SEC_FACTS_DIRNAME = "sec_facts"               # US-1 SEC companyfacts 정규화 compact 캐시(심볼당 1파일)
 MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 캐시(RS/factor 백엔드)
+US_MARKET_OHLCV_CACHE_DIRNAME = "us_market_ohlcv_history"  # per-date 전유니버스 US OHLCV 원장(미장)
 KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
 # 증권사 리포트 처리 결과(2026-08-05). ``broker_reports/<종목코드|UNMATCHED>/<파일sha256>.json`` —
 # 계약 SSOT = trade/shared/contracts/broker_report.py. 스캔 산출과 같은 관측 계층에 두는 이유:
@@ -381,6 +389,7 @@ IMPROVEMENT_DIRNAME = "improvement"                                # improvement
 EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장마감 로컬 LLM 매매 회고 브리핑(dated)
 EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
 CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
+US_CORE_SCREEN_FORWARD_FILENAME = "us_core_screen_forward.json"    # US-1 미장 스크린 forward 예측 등록부
 # DK-8 신호 스코어카드(불변 발행 + exact-session 결과 정산). 측정물이라 learning 계층이다
 # (core_screen_forward 형제) — 계약·판독기 SSOT = trade/infra/signal_scorecard_store.py.
 SIGNAL_SCORECARD_FILENAME = "signal_scorecard.sqlite3"
@@ -964,6 +973,37 @@ def core_screen_forward_path(learning_dir: str | Path | None = None) -> Path:
     return _under(learning_dir, DATA_LEARNING_DIR, CORE_SCREEN_FORWARD_FILENAME)
 
 
+def us_sec_facts_dir(observe_dir: str | Path) -> Path:
+    """US-1 SEC 정규화 재무 compact 캐시 디렉토리(``<us observe>/sec_facts``).
+
+    :func:`us_market_ohlcv_cache_dir` 과 같은 이유로 **observe_dir 이 필수**다 — US 데이터 루트
+    SSOT 는 ``us_trade/paths.py``(``data/us/observe``)이고, KR 기본값으로 폴백하면 미장 재무가
+    국장 트리에 조용히 섞인다. 파일 = 심볼당 1개(``<SYMBOL>.json``, 심볼은 대문자 시작)이고
+    수집 영수증만 ``_receipt.json`` 으로 같은 자리에 놓인다(밑줄 접두 = 심볼과 충돌 불가).
+    생산자·판독 계약 SSOT = ``us_trade/observe/providers/sec_facts_store.py``.
+    """
+    return Path(observe_dir) / US_SEC_FACTS_DIRNAME
+
+
+def us_sec_facts_path(observe_dir: str | Path, symbol: str) -> Path:
+    """한 심볼의 compact SEC 재무 캐시 경로. 심볼은 상장 dot form(``BRK.A``) 그대로 쓴다.
+
+    NASDAQ 심볼 디렉터리가 이미 ``$``·``/``·공백을 걸러낸 뒤라 파일명에 쓸 수 없는 문자는 남지
+    않는다(실측 2026-08-23: 유니버스 6,175 전건이 ``[A-Z0-9][A-Z0-9.-]*``). 생산자가 그 규칙을
+    한 번 더 검사하고 어긋나면 수집에서 제외한다(경로 조립으로 위험 문자를 흘리지 않는다).
+    """
+    return us_sec_facts_dir(observe_dir) / f"{symbol}.json"
+
+
+def us_core_screen_forward_path(learning_dir: str | Path) -> Path:
+    """US-1 미장 스크린 forward 예측 등록부(``<us learning>/us_core_screen_forward.json``).
+
+    KR :func:`core_screen_forward_path` 의 미장 자매다. 여기서도 **learning_dir 이 필수** —
+    미장 측정물이 국장 learning 계층에 섞이면 두 시장의 판정 계약이 한 파일에서 뒤엉킨다.
+    """
+    return Path(learning_dir) / US_CORE_SCREEN_FORWARD_FILENAME
+
+
 def watchlist_thesis_dir(learning_dir: str | Path | None = None) -> Path:
     """durable 워치리스트 thesis 디렉토리(``data/learning/watchlist_thesis``). learning_dir 미지정 시 기본."""
     return _under(learning_dir, DATA_LEARNING_DIR, WATCHLIST_THESIS_DIRNAME)
@@ -1154,6 +1194,18 @@ def market_ohlcv_cache_dir(state_dir: str | Path | None = None) -> Path:
     return root / MARKET_OHLCV_CACHE_DIRNAME
 
 
+def us_market_ohlcv_cache_dir(state_dir: str | Path) -> Path:
+    """per-date 전유니버스 **US** OHLCV 원장 디렉터리(``US_YYYYMMDD.json``·미장 스캔 write-through).
+
+    :func:`market_ohlcv_cache_dir` 의 미장 자매다. 차이는 **state_dir 이 필수**라는 점 하나 —
+    US 데이터 루트 SSOT 는 ``us_trade/paths.py``(``data/us/state``)이고, 여기서 KR 기본값
+    (``data/state``)으로 폴백하면 미장 봉이 국장 트리에 조용히 섞인다. 그래서 기본값을 두지 않고
+    호출자(US 러너)가 자기 계층 루트를 넘기게 강제한다. 생산자·판독 계약은
+    ``us_trade/observe/providers/us_ohlcv_history_store.py`` 가 소유한다.
+    """
+    return Path(state_dir) / US_MARKET_OHLCV_CACHE_DIRNAME
+
+
 def krx_supply_short_cache_dir(state_dir: str | Path | None = None) -> Path:
     """KRX 수급·공매도 일 캐시 공통 루트(하위 provider별 per-date 파일)."""
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
@@ -1201,6 +1253,21 @@ def us_universe_master_cache_path(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / US_UNIVERSE_MASTER_FILENAME
+
+
+def us_index_history_cache_path(
+    symbol: str = "SPY", state_dir: str | Path | None = None
+) -> Path:
+    """미장 벤치마크 지수(대용 ETF) 일봉 history 캐시 경로 — 베타·잔차변동성의 회귀 대상.
+
+    :func:`index_history_cache_path`(국장 보드별 지수) 의 미장 대응이며 **envelope 스키마도
+    같다**(``version``/``idx_name``/``bars``/``provenance`` — codec SSOT =
+    ``trade.observe.market_context.krx_index_history``). 파일명을 ``us_`` 로 접두하는 이유는
+    보드명(kospi/kosdaq)과 심볼(spy)이 같은 이름공간에 섞이면 "market" 인자에 심볼을 넣는
+    호출이 생기기 때문이다 — 두 계열을 파일명에서부터 분리한다. ``state_dir`` 미지정 시 기본.
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / f"us_{symbol.lower()}_index_history.json"
 
 
 def us_cik_map_cache_path(state_dir: str | Path | None = None) -> Path:

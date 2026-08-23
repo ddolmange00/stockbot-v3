@@ -200,6 +200,11 @@ from dashboard.surface_reader import (
 from dashboard.thesis_prefill import load_analysis_view, thesis_prefill
 from dashboard.ticker_names import TickerNameResolver
 from dashboard.universe_reader import UniverseReader
+from dashboard.us_core_screen_reader import (
+    DEFAULT_US_LEARNING_DIR,
+    DEFAULT_US_OBSERVE_DIR,
+    UsCoreScreenReader,
+)
 from dashboard.us_observe_reader import DEFAULT_US_CANDIDATES_DIR, UsObserveReader
 from dashboard.us_shadow_perf_reader import (
     DEFAULT_US_LEDGER_DIR,
@@ -683,6 +688,8 @@ def create_app(
     us_candidates_dir: str | Path = DEFAULT_US_CANDIDATES_DIR,
     us_ledger_dir: str | Path = DEFAULT_US_LEDGER_DIR,
     us_state_dir: str | Path = DEFAULT_US_STATE_DIR,
+    us_observe_dir: str | Path = DEFAULT_US_OBSERVE_DIR,
+    us_learning_dir: str | Path = DEFAULT_US_LEARNING_DIR,
     observe_dir: str | Path = DATA_OBSERVE_DIR,
     learning_dir: str | Path = DATA_LEARNING_DIR,
     inbox_dir: str | Path = DATA_INBOX_DIR,
@@ -711,6 +718,19 @@ def create_app(
         and str(us_candidates_dir) == str(DEFAULT_US_CANDIDATES_DIR)
     ):
         resolved_us_candidates_dir = Path(state_dir).parent / "us" / "observe" / "candidates"
+    # 미장 관측·측정 루트도 같은 격리를 받는다(스크린 스냅샷·forward 등록부의 자리).
+    resolved_us_observe_dir = Path(us_observe_dir)
+    if (
+        Path(state_dir) != Path(DATA_STATE_DIR)
+        and str(us_observe_dir) == str(DEFAULT_US_OBSERVE_DIR)
+    ):
+        resolved_us_observe_dir = Path(state_dir).parent / "us" / "observe"
+    resolved_us_learning_dir = Path(us_learning_dir)
+    if (
+        Path(state_dir) != Path(DATA_STATE_DIR)
+        and str(us_learning_dir) == str(DEFAULT_US_LEARNING_DIR)
+    ):
+        resolved_us_learning_dir = Path(state_dir).parent / "us" / "learning"
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
     # 전 종목 검색(스캔 후보 아님) — kis_sector_master.json 캐시 직독(keyless).
@@ -771,6 +791,9 @@ def create_app(
     # 미장(US) 후보 직독(앱 워커 PRE/AFTER 자동 스캔 산출 — US 표면 export 는 U4+):
     # read-only·offline-honest.
     us_observe = UsObserveReader(resolved_us_candidates_dir)
+    # US-1 미장 횡단면 펀더멘털 스크린 + forward 등록 직독. producer 는 워커 슬롯
+    # (desk-us-facts-bulk → scripts/run_us_core_screen.py)이라 봇 off 에서도 최신 등재일이 렌더된다.
+    us_core_screen = UsCoreScreenReader(resolved_us_observe_dir, resolved_us_learning_dir)
     # 미장(US) shadow 실매매 성과 — US counterfactual trade_events(net_usd) + us_shadow_book(오픈·running
     # realized). 국장 ShadowPerfReader 미러(통화=USD·net 반영). read-only·us_trade 미import·offline-honest.
     us_shadow_perf = UsShadowPerfReader(
@@ -1062,6 +1085,18 @@ def create_app(
     def us_scan_state() -> JSONResponse:
         """미장 후보 패널 — 최신 US candidate.v1 직독(앱 워커 PRE/AFTER 자동 스캔)."""
         return JSONResponse(us_observe.state())
+
+    @app.get("/api/us/screen")
+    def us_screen_state() -> JSONResponse:
+        """US-1 미장 횡단면 펀더멘털 스크린 — 최신 등재일 상위 N + 축별 분해 + forward 등록 상태.
+
+        소스 = ``data/us/observe/core_screen/US_<date>.json`` (스크린) +
+        ``data/us/learning/us_core_screen_forward.json`` (판정 계약·예측 등록). 둘 다 **읽기 전용**
+        이고 재계산 0이다. 스냅샷 부재는 ``MISSING``·손상은 ``UNREADABLE`` 로 정직 반환한다
+        (빈 표 위장 금지). 정산은 미구현이며 그 사유가 ``forward.settlement_blank_reason`` 에
+        그대로 실린다 — "측정 0"을 "효과 없음"으로 읽지 않게 하기 위함이다.
+        이 라우트는 편입 요청을 만들지 않는다(발굴 목록 · 주문·쓰기 능력 0)."""
+        return JSONResponse(us_core_screen.state())
 
     @app.get("/api/us/shadow_perf")
     def us_shadow_perf_state() -> JSONResponse:
@@ -2837,6 +2872,11 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
         settings.get("US_DASHBOARD_CANDIDATES_DIR")
         or str(Path(us_observe_root) / "candidates")
     )
+    # US-1 스크린(us observe)·forward 등록부(us learning)도 producer 와 같은 계층-루트 해석을 쓴다 —
+    # 워커 슬롯과 화면이 다른 루트를 보면 "미장 스크린 없음"이 된다.
+    us_learning = (
+        settings.get("US_DATA_LEARNING_DIR", DEFAULT_US_LEARNING_DIR) or DEFAULT_US_LEARNING_DIR
+    )
     us_ledger = settings.get("US_DASHBOARD_LEDGER_DIR", DEFAULT_US_LEDGER_DIR) or DEFAULT_US_LEDGER_DIR
     us_state = (
         settings.get("US_DASHBOARD_STATE_DIR")
@@ -2869,6 +2909,8 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
         us_candidates_dir=us_candidates,
         us_ledger_dir=us_ledger,
         us_state_dir=us_state,
+        us_observe_dir=us_observe_root,
+        us_learning_dir=us_learning,
         observe_dir=observe_root,
         learning_dir=learning_root,
         inbox_dir=inbox_root,

@@ -23,6 +23,7 @@ from trade.application.external_context_features import (
 from trade.entry.entry_decider import TriggerIntent
 from trade.infra.runtime.external_context_stamp import (
     EXTERNAL_CONTEXT_CACHE,
+    MARKET_KR,
     external_context_entry_stamp,
 )
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
@@ -85,9 +86,11 @@ def _write_bundles(state_root, *, usable: bool):
 
 
 def _stamp_fn(state_root):
-    """observe main 의 배선과 같은 형태 — 같은 공유 헬퍼·같은 mode 축."""
+    """observe main 의 배선과 같은 형태 — 같은 공유 헬퍼·같은 mode/market 축."""
     def _stamp(symbol: str) -> dict[str, object] | None:
-        return external_context_entry_stamp(state_root, mode=_MODE, symbol=symbol)
+        return external_context_entry_stamp(
+            state_root, mode=_MODE, symbol=symbol, market=MARKET_KR,
+        )
 
     return _stamp
 

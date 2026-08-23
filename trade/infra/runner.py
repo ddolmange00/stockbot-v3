@@ -1199,6 +1199,10 @@ class _UsShadowPlanScheduler:
                         "eligible": report.eligible_candidates,
                         "analysis_pending": report.pending_analysis_candidates,
                         "selected": len(report.manifest.get("scenarios") or []),
+                        # G1 사고(후보 0 이 조용히 8/10~8/23 미발견) 재발 방지 — 후보 파일
+                        # 선택 근거·거부 사유를 로그 축에도 각인한다(JSON-safe dict 로 변환).
+                        "candidate_source": report.candidate_source.to_dict(),
+                        "candidate_reject_reasons": dict(report.candidate_reject_reasons),
                     },
                 )
             except Exception as exc:
@@ -1220,13 +1224,51 @@ class _UsShadowRuntimeScheduler:
         self._settings = settings
         self._stop = stop
 
-    def run(self) -> None:
-        from us_trade.infra.us_shadow_runner import run_loop
+    def _external_context_stamp_fn(self):
+        """G7 합성 루트: us_trade 는 계층 경계상 trade.infra/entry 를 import 못 하므로
+        (test_us_layer_boundary AST 강제) 스탬프 생산자를 여기서 조립해 주입한다 — KR shadow 와
+        같은 SSOT·같은 mode 실값("counterfactual")·시장 축은 US(S3-3).
 
+        조립 실패(모듈 import·state root 해석) = ``None`` 반환 = **스탬프 없이 러너는 돈다**.
+        스탬프는 관측물이고 US shadow 매매 루프의 생존이 우선이라, 관측 배선 하나가 러너를
+        못 띄우는 경로를 만들지 않는다(safety-auditor S3-1). 생산자 자체의 런타임 예외는 스탬프
+        모듈이 이미 fail-soft 로 삼킨다.
+        """
+        try:
+            from trade.infra.runtime.external_context_stamp import (
+                MARKET_US,
+                external_context_entry_stamp,
+            )
+            from trade.shared.paths import resolve_state_dir
+
+            state_root = resolve_state_dir(self._settings)
+        except Exception as exc:
+            log.warning(
+                "us_shadow_external_context_stamp_unavailable",
+                extra={"error": repr(exc)[:200]},
+            )
+            return None
+
+        def _stamp(symbol: str) -> dict | None:
+            return external_context_entry_stamp(
+                state_root, mode="counterfactual", symbol=symbol, market=MARKET_US,
+            )
+
+        return _stamp
+
+    def run(self) -> None:
         failure_count = 0
         while not self._stop.is_set():
             try:
-                run_loop(self._settings, stop=self._stop)
+                # import 도 crash-restart 루프 **안**이다(S3-1): 여기서 터지면 스케줄러 스레드가
+                # 조용히 죽고 US shadow 가 통째로 사라진다 — fail-soft 로그·백오프 경유로 잠근다.
+                from us_trade.infra.us_shadow_runner import run_loop
+
+                run_loop(
+                    self._settings,
+                    stop=self._stop,
+                    external_context_stamp=self._external_context_stamp_fn(),
+                )
                 return
             except Exception as exc:
                 failure_count += 1

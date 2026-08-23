@@ -2848,7 +2848,7 @@ def _read_watchlist_news(state_dir: Path) -> dict[str, Any]:
             "schema": "watchlist_news.v1", "status": "EMPTY", "rows": [],
             "generated_at_utc": None, "source": None, "symbol_count": 0,
             "failed_symbols": [],
-            "blank_reason": "관심종목 뉴스 캐시 없음 — Naver 자격증명 또는 첫 수집 확인 필요",
+            "blank_reason": "관심종목 뉴스 캐시 없음 — 자격증명(KR=Naver·US=Finnhub) 또는 첫 수집 확인 필요",
         }
     if not isinstance(raw, dict) or raw.get("schema") != "watchlist_news.v1":
         return {

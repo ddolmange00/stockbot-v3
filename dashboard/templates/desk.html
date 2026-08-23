@@ -4195,6 +4195,8 @@ var CS_FLAG_LABEL={
   consolidated_scale_suspect:['연결매출 의심','매출/시총이 비정상적으로 큼 — 연결매출 대비 지배주주 몫이 작은 지주·유통 구조일 가능성(정본은 DART 지배주주지분)'],
   stale_fiscal_vintage:['재무 오래됨','재무 기준일이 가격일보다 크게 과거 — 최신 실적이 반영되지 않았을 수 있음'],
   thin_liquidity:['저유동','일 거래대금 중앙값 1억원 미만 — 분할 매수로도 체결 난이도가 있음'],
+  // 미장 1층(US-1)이 다는 태그 — 같은 계약(ALL_FLAGS)이라 라벨 맵도 하나로 둔다.
+  ttm_incomplete:['TTM 미완성','더 최근 분기가 있는데 형제 분기 결손으로 차분하지 못해 연간 단독으로 TTM 을 대체 — 그만큼 실적이 낡음'],
   // ── 2층(SC-3) 태그 — "무엇을 정본으로 바꿨나 / 무엇이 아직 의심스럽나" ──
   annualization_corrected:['연환산 교정','1층의 분기×4 외삽을 TTM(당기누적+직전연간-전년동기누적)으로 바꿨고 값이 30% 이상 달라졌음 — 신구 값이 행에 병기됨'],
   book_value_canonical:['장부가 실측','B/P 가 ROE 역산 추정이 아니라 DART 지배주주지분(EquityAttributableToOwnersOfParent) 실측으로 바뀜'],
@@ -5510,7 +5512,7 @@ function renderWatch(s){
     body+=blankBlock({blank_reason:'이 분류에 해당하는 관심종목이 없습니다(필터 해제로 전체를 봅니다).'},'해당 분류 0건');
   } else {
     body+='<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th class="l">기업 가설</th><th class="l">현재 행동</th><th class="l">등록 근거</th><th class="l">출처</th><th>현재가</th><th>등록일 대비</th><th>오늘</th><th class="l">관련 뉴스</th><th class="l">등록일</th><th></th></tr></thead><tbody>'+
-      rows.map(function(r){ var m=r.market||'KR', staleTag=wlPriceStaleTag(r); _mkts[r.symbol]=m; return '<tr class="clickable" onclick="openMarketSymbol(\''+esc(r.symbol)+'\',\''+esc(m)+'\')"><td class="l"><span class="sym">'+esc(r.name||nm(r.symbol)||r.symbol)+'<span class="code">'+esc(r.symbol)+' · '+esc(m)+'</span></span></td><td class="l">'+wlClassSelectHtml(r)+'</td><td class="l">'+wlActionSelectHtml(r)+'</td><td class="l">'+translateReason(r.registration_reason)+'</td><td class="l">'+watchOriginHtml(r)+'</td><td class="num">'+watchPriceHtml(r,m,staleTag)+'</td><td class="num">'+watchRegistrationPctHtml(r,m)+'</td><td class="num">'+watchTodayPctHtml(r,m)+'</td><td class="l wl-news">'+(m==='US'?'<span class="note" style="margin:0" title="네이버 한국어 뉴스는 미국 종목을 커버하지 않습니다">미지원</span>':watchlistNewsCell(s,r.symbol,2))+'</td><td class="l">'+esc(r.registered_at||'—')+'</td><td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\', \''+esc(m)+'\')" style="font-size:18px">×</button></td></tr>'; }).join('')+
+      rows.map(function(r){ var m=r.market||'KR', staleTag=wlPriceStaleTag(r); _mkts[r.symbol]=m; return '<tr class="clickable" onclick="openMarketSymbol(\''+esc(r.symbol)+'\',\''+esc(m)+'\')"><td class="l"><span class="sym">'+esc(r.name||nm(r.symbol)||r.symbol)+'<span class="code">'+esc(r.symbol)+' · '+esc(m)+'</span></span></td><td class="l">'+wlClassSelectHtml(r)+'</td><td class="l">'+wlActionSelectHtml(r)+'</td><td class="l">'+translateReason(r.registration_reason)+'</td><td class="l">'+watchOriginHtml(r)+'</td><td class="num">'+watchPriceHtml(r,m,staleTag)+'</td><td class="num">'+watchRegistrationPctHtml(r,m)+'</td><td class="num">'+watchTodayPctHtml(r,m)+'</td><td class="l wl-news">'+watchlistNewsCell(s,r.symbol,2)+'</td><td class="l">'+esc(r.registered_at||'—')+'</td><td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\', \''+esc(m)+'\')" style="font-size:18px">×</button></td></tr>'; }).join('')+
       '</tbody></table></div>';
   }
   body+='<p class="note">자동 선별 = 복합 자격 또는 유효 시나리오 미체결을 근거로 승격된 종목, 직접 등록 = 종목검색·스캔 화면에서 대표님이 추가한 종목입니다. 스캔 후보 전체는 자동 편입하지 않습니다. '+
@@ -6444,21 +6446,28 @@ function opsProcessCard(){
 // 여기서 신설하지 않는다. 소스 3개 —
 //   SNAP.us_market            전일 미국장·야간(러너 export · 국장 브리핑과 같은 스냅샷)
 //   /api/us/scan              U3 수동 스캔 산출 US candidate.v1 직독
+//   /api/us/screen            US-1 횡단면 펀더멘털 스크린(SEC 정본 TTM) + forward 등록 상태
 //   /api/us/shadow_perf       US counterfactual trade_events + us_shadow_book 집계(통화 USD)
-// 뒤 두 축은 아직 러너가 없어 비어 있을 수 있다 — 그때도 카드를 지우지 않고 사유를 낸다.
-var _US_SCAN=null, _US_PERF=null, _usBusy=false;
+// 뒤 세 축은 생산자가 아직 안 돌았거나 러너가 없어 비어 있을 수 있다 — 그때도 카드를 지우지 않고
+// payload 의 실제 사유(blank_reason)를 그대로 낸다.
+var _US_SCAN=null, _US_PERF=null, _US_SCREEN=null, _usBusy=false;
 function loadUs(){
   if(_usBusy) return Promise.resolve();
   _usBusy=true;
-  return Promise.all([_pfFetch('/api/us/scan'), _pfFetch('/api/us/shadow_perf')]).then(function(rs){
-    _US_SCAN=rs[0]; _US_PERF=rs[1]; _usBusy=false;
+  return Promise.all([_pfFetch('/api/us/scan'), _pfFetch('/api/us/shadow_perf'),
+                      _pfFetch('/api/us/screen')]).then(function(rs){
+    _US_SCAN=rs[0]; _US_PERF=rs[1]; _US_SCREEN=rs[2]; _usBusy=false;
     if(curView==='us' && SNAP) renderUs(SNAP);
     if(curView==='scan' && SNAP) renderScan(SNAP);
     if(curView==='auto' && _autoMarket==='US' && SNAP) renderAuto(SNAP);
   }).catch(function(){ _usBusy=false; });
 }
+// USD 금액 텍스트. **부호가 먼저다** — 구 버전은 Math.abs 뒤에 음수 기호를 다시 붙이지 않아
+// -118 손실이 "$118.00"(이익 +118 과 '+' 하나 차이)로 찍혔다. 손익 칸에서 손실이 이익처럼
+// 보이는 것은 표기 사고이므로 음수는 항상 '-' 로 낸다(fmtBigUSD 의 '-$' 관례와 동일).
 function usdText(v, digits){ if(v==null||!isFinite(Number(v))) return '—';
-  var n=Number(v); return (n>0&&digits==null?'+':'')+'$'+Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:digits==null?2:digits, maximumFractionDigits:digits==null?2:digits}); }
+  var n=Number(v), sign=n<0?'-':((n>0&&digits==null)?'+':'');
+  return sign+'$'+Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:digits==null?2:digits, maximumFractionDigits:digits==null?2:digits}); }
 // 미장 탭 전용 맥락 카드. 지수 시세·간밤 뉴스는 브리핑의 usMarketCard 가 이미 소유하므로
 // **재사용**하고(같은 카드를 두 벌 만들지 않는다), 여기서는 그 카드가 안 싣는 축만 더한다:
 // 지수 선물·실시간 섹터·전일 섹터 ETF·다가오는 미국 실적.
@@ -6540,13 +6549,242 @@ function usWatchlistCard(s){
       '<td class="l"><button class="heart" type="button" title="삭제" onclick="event.stopPropagation();removeWatch(\''+esc(r.symbol)+'\',\'US\')">×</button></td></tr>'; }).join('')+
     '</tbody></table></div><p class="note">자동 선별과 직접 등록은 같은 US 원장에 기록되지만 출처를 보존합니다. 자동 선별은 시나리오·무효화·stale 수명주기를 따릅니다.</p>');
 }
+// ── 미장 장기 후보 — 횡단면 스크린(US-1) ────────────────────────────────────────
+// 국장 csCard 와 같은 성격의 **발굴 목록**이지만 축 이름표가 다르다: US 1층은 SEC companyfacts
+// TTM 정본(E/P·B/P·GP/A·OCF/A)이라 KR 1층의 프록시(ROE 역산·분기 ×4)와 같은 잣대로 읽으면 안 된다.
+// 이 카드는 편입·주문 요청을 만들지 않는다 — 행 클릭은 종목분석으로만 간다.
+var US_SCR_AXIS_KO={
+  earnings_yield_ttm:['E/P', 'TTM 순이익 ÷ 시가총액 — SEC 정본(분기 ×4 외삽 없음)'],
+  book_to_price:['B/P', '자기자본 ÷ 시가총액 — 재무상태표 실측'],
+  gross_profit_to_assets:['GP/A', 'TTM 매출총이익 ÷ 총자산 — 분모가 총자산이라 가격과 무관'],
+  operating_cash_flow_to_assets:['OCF/A', 'TTM 영업현금흐름 ÷ 총자산'],
+  momentum_12_1:['12-1', '중간 모멘텀 = t-252~t-21 수익률(최근 1개월 skip)']
+};
+// 결측·제외 사유 통역. 접두형(`axis:값`)은 접두만 보고 뒤를 그대로 붙인다 — 사유를 삼키지 않는다.
+var US_SCR_REASON_KO={
+  sec_facts_missing:'SEC 재무 미수집',
+  financials_filed_date_unknown:'공시 접수일 불명 — PIT 게이트로 재무 미사용',
+  market_cap_missing:'시가총액 없음(screener 행 결손)',
+  screener_row_missing:'NASDAQ screener 행 없음',
+  sector_blank:'섹터 라벨 없음 — 전시장 기준',
+  momentum_history_missing:'가격 원장에 이 종목 봉이 없음',
+  momentum_window_unusable:'모멘텀 창 봉 부족·양끝 앵커 이탈(근사 대체 금지)'
+};
+var US_SCR_REASON_PREFIX_KO={
+  financials_filed_after_session:'등재 세션 이후 접수된 공시 — 재무 미사용(look-ahead 차단)',
+  axis_market_fallback:'섹터 분포 변별 불가 → 전시장 기준으로 재계산한 축',
+  family_missing:'family 결측',
+  insufficient_families:'살아 있는 family 수 미달'
+};
+function usScrReasonKo(code){
+  var s=String(code||'');
+  if(US_SCR_REASON_KO[s]) return US_SCR_REASON_KO[s];
+  var i=s.indexOf(':');
+  if(i>0){
+    var head=s.slice(0,i), tail=s.slice(i+1);
+    var axis=US_SCR_AXIS_KO[tail];
+    if(US_SCR_REASON_PREFIX_KO[head]) return US_SCR_REASON_PREFIX_KO[head]+' '+(axis?axis[0]:tail);
+  }
+  var m=/^(.+)_unavailable$/.exec(s);
+  if(m && US_SCR_AXIS_KO[m[1]]) return US_SCR_AXIS_KO[m[1]][0]+' 산출 불가(구성 항목 결손)';
+  return s;
+}
+// 사유 카운트 맵 → "많은 순" 한 줄. 통역 실패한 코드도 원문 그대로 남긴다(숨김 금지).
+function usScrReasonCounts(counts, limit){
+  var keys=Object.keys(counts||{});
+  if(!keys.length) return '';
+  keys.sort(function(a,b){ return (counts[b]||0)-(counts[a]||0); });
+  return keys.slice(0, limit||6).map(function(k){
+    return esc(usScrReasonKo(k))+' <b>'+fmtNum(counts[k])+'</b>';
+  }).join(' · ');
+}
+function usScrForwardCell(fw){
+  if(!fw || !fw.available){
+    return '<div class="c"><div class="k">forward 판정</div><div class="v">—</div>'+
+      '<div class="foot">'+esc(String((fw&&fw.blank_reason)||'forward 등록부 없음'))+'</div></div>';
+  }
+  var val=fw.settlement_implemented
+    ? fmtNum(fw.measured_cell_count)+'셀'
+    : '<span class="tag" title="예측은 등록됐고 정산기가 아직 없습니다 — 측정해서 0 이 아닙니다">판정 전</span>';
+  return '<div class="c"><div class="k">forward 판정</div><div class="v">'+val+'</div>'+
+    '<div class="foot">+'+esc(String(fw.primary_horizon_days!=null?fw.primary_horizon_days:21))+
+    '거래일 rank-IC · 등재일 '+fmtNum(fw.screen_count)+'개 · 월 독립관측 '+
+    fmtNum(fw.required_monthly_observations)+'개 필요</div></div>';
+}
+// forward 등록 상세 — 지평별 상태와 **왜 아직 판정 못 하는지**를 그대로 싣는다.
+function usScrForwardBlock(fw){
+  if(!fw || !fw.available){
+    return '<p class="note">'+esc(String((fw&&fw.blank_reason)||'forward 등록부가 아직 없습니다.'))+'</p>';
+  }
+  var body='';
+  var reg=fw.registration;
+  if(reg && (reg.horizons||[]).length){
+    body+='<div class="tbl-wrap" style="margin-top:9px"><table><thead><tr><th class="l">지평</th>'+
+      '<th class="l">상태</th><th class="l">사유</th></tr></thead><tbody>'+
+      (reg.horizons||[]).map(function(h){
+        var primary=(h.horizon_days===fw.primary_horizon_days)
+          ? '<span class="tag" title="§US-1 판정 계약의 primary 지표">primary</span> ' : '';
+        return '<tr><td class="l">'+primary+'+'+esc(String(h.horizon_days))+'거래일</td>'+
+          '<td class="l"><span class="tag">'+esc(h.status||'—')+'</span></td>'+
+          '<td class="l"><span class="note" style="margin:0">'+esc(h.pending_reason||'')+'</span></td></tr>';
+      }).join('')+'</tbody></table></div>';
+  }
+  var c=fw.contract||{};
+  body+='<p class="note">판정 계약(결과 확인 전 고정 · '+esc(c.frozen_at||'')+') = <b>+'+
+    esc(String(fw.primary_horizon_days!=null?fw.primary_horizon_days:21))+'거래일 · '+
+    esc(c.primary_basis||'NEXT_OPEN_TO_CLOSE')+' 기준 · '+esc(c.primary_estimator||'rank_ic_spearman')+
+    '</b>가 primary이고, 월 독립관측 '+fmtNum(fw.required_monthly_observations)+'개가 쌓인 뒤에야 '+
+    '방향을 말합니다. 등록만 가동 중이고 <b>정산은 아직 구현되지 않았습니다</b> — '+
+    esc(fw.settlement_blank_reason||'사유 미기재')+'</p>';
+  return body;
+}
+function usScreenCard(){
+  var d=_US_SCREEN;
+  if(d===null) return cardT('','미장 장기 후보 — 횡단면 스크린','/api/us/screen','<p class="note">조회 중…</p>');
+  if(!d.available){
+    return cardT('','미장 장기 후보 — 횡단면 스크린','/api/us/screen',
+      blankBlock({blank_reason:d.blank_reason, error:d.error, status:d.status}, '미장 스크린 스냅샷 없음')+
+      usScrForwardBlock(d.forward)+
+      '<p class="note">전 미장 유니버스를 SEC companyfacts 정본 TTM(E/P·B/P·GP/A·OCF/A)과 '+
+      '12-1 모멘텀으로 <b>섹터 안에서</b> 재는 발굴 목록입니다. 분석 워커의 '+
+      '<code>desk-us-facts-bulk</code> 슬롯이 재무를 채우고 <code>desk-us-core-screen</code> 슬롯이 '+
+      '스냅샷을 만듭니다(수동 실행 = <code>.venv/bin/python scripts/run_us_core_screen.py</code>).</p>');
+  }
+  var rows=d.rows||[];
+  var exp=d.effective_axis_exposure||{};
+  function expPct(k){ return fmtFracPct(exp[k],{digits:0}); }
+  var vint=(d.fiscal_vintage_summary||[]).slice(0,3).map(function(v){
+    return esc(v.period)+' '+fmtPct(v.share_pct,{digits:0});
+  }).join(' · ') || '—';
+  var head='<div class="cellgrid" style="grid-template-columns:repeat(auto-fit,minmax(148px,1fr));margin-bottom:9px">'+
+    '<div class="c"><div class="k">유니버스</div><div class="v">'+fmtNum(d.universe_count)+'</div>'+
+      '<div class="foot">랭킹 '+fmtNum(d.ranked_count)+' · 제외 '+fmtNum(d.excluded_count)+'</div></div>'+
+    usScrForwardCell(d.forward)+
+    '<div class="c"><div class="k">재무 기준</div><div class="v" style="font-size:14px">'+vint+'</div>'+
+      '<div class="foot">TTM = 12개월(직전FY+당기누적−전년동기누적)</div></div>'+
+    '<div class="c"><div class="k">가격 기준일</div><div class="v">'+esc(d.price_asof||'—')+'</div>'+
+      '<div class="foot">재무 취득 '+esc(d.value_asof||'—')+' · 섹터 '+esc(d.sector_asof||'—')+'</div></div>'+
+    '<div class="c"><div class="k">실효 노출</div><div class="v" style="font-size:14px">'+
+      '가격 '+expPct('price_yield')+' · 퀄리티 '+expPct('quality_non_price')+' · 모멘텀 '+expPct('momentum')+'</div>'+
+      '<div class="foot">설계 가중 반영 '+fmtDec(d.design_weight_covered,2)+
+      ((d.missing_design_axes||[]).length?' · 결측 축 '+esc((d.missing_design_axes||[]).join(', ')):'')+'</div></div></div>';
+  var body=head;
+  // 왜 6천 종목이 20행이 됐는지 — 제외 사유를 표 위에서 먼저 말한다(조용한 소멸 금지).
+  var excl=usScrReasonCounts(d.exclusion_reason_counts, 6);
+  if(excl){
+    body+='<p class="note">랭킹에서 빠진 '+fmtNum(d.excluded_count)+'종목의 사유(많은 순): '+excl+'. '+
+      '재무가 없는 종목은 축을 0 으로 채우지 않고 제외하며, 남은 종목도 결측 축은 가중에서 빼고 재정규화합니다.</p>';
+  }
+  // 표시 행 안의 결측(특히 모멘텀 미적재)도 같은 규율로 집계해 말한다.
+  var rowReasons={};
+  rows.forEach(function(r){ (r.blank_reasons||[]).forEach(function(k){ rowReasons[k]=(rowReasons[k]||0)+1; }); });
+  var rowReasonTxt=usScrReasonCounts(rowReasons, 6);
+  if(rowReasonTxt){
+    body+='<p class="note" style="color:var(--warn)">표시된 '+fmtNum(rows.length)+'행의 결측 사유: '+
+      rowReasonTxt+'. 결측 축은 <b>빈 칸(—)</b>으로 남고 그 종목의 점수는 남은 축만으로 매겨집니다.</p>';
+  }
+  if(!rows.length){
+    body+=blankBlock({blank_reason:'랭킹된 종목이 없습니다 — 등재 최소 family 수를 넘긴 종목이 없습니다.'}, '후보 0건');
+  } else {
+    body+='<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l">#</th><th class="l">종목</th>'+
+      '<th class="l">섹터·재무기준</th><th>점수</th><th class="l">밸류·퀄리티·모멘텀</th>'+
+      '<th>현재가</th><th>시총</th><th>12-1</th></tr></thead><tbody>'+
+      rows.map(function(r){
+        var sym=String(r.symbol||'');
+        _mkts[sym]='US';
+        var f=r.family_scores||{}, av=r.axis_values||{};
+        var reasons=(r.blank_reasons||[]).map(function(k){ return usScrReasonKo(k); });
+        var why=reasons.length ? ' title="결측 사유: '+esc(reasons.join(', '))+'"' : '';
+        var tagBits=(r.flags||[]).map(function(fl){ return csFlagTag(fl); });
+        if(r.percentile_basis==='MARKET'){
+          tagBits.push('<span class="tag" style="padding:0 4px;margin-left:4px" '+
+            'title="섹터 표본 부족·섹터 미부여 → 전시장 모집단에서 잰 percentile">전시장</span>');
+        }
+        var tags=tagBits.length ? '<div class="tag-row">'+tagBits.join('')+'</div>' : '';
+        // 근거 축 원값 — percentile("몇 등")만 보이면 "얼마"가 사라진다. 값 없으면 지어내지 않는다.
+        var axisLine='<div class="note" style="margin:2px 0 0">'+
+          ['earnings_yield_ttm','book_to_price','gross_profit_to_assets','operating_cash_flow_to_assets']
+            .map(function(k){ return US_SCR_AXIS_KO[k][0]+' <b>'+fmtDec(av[k],3)+'</b>'; }).join(' · ')+'</div>';
+        var vintage=r.fiscal_period_end
+          ? '<span class="note" style="margin:0;display:block">'+esc(csVintage(r.fiscal_period_end))+
+            (r.months_accumulated!=null?' '+esc(String(r.months_accumulated))+'개월':'')+'</span>' : '';
+        var mom=(av.momentum_12_1==null)?'<span class="note" style="margin:0">—</span>'
+          : usPct(Number(av.momentum_12_1)*100);
+        return '<tr class="clickable"'+why+' onclick="openMarketSymbol(\''+esc(sym)+'\',\'US\')">'+
+          '<td class="l">'+esc(String(r.rank))+'</td>'+
+          '<td class="l"><span class="sym">'+esc(r.name||sym)+'<span class="code">'+esc(sym)+'</span></span>'+
+            (r.exchange?'<span class="note" style="margin:0;display:block">'+esc(r.exchange)+'</span>':'')+
+            tags+axisLine+'</td>'+
+          '<td class="l">'+esc(r.sector||'미분류')+
+            (r.sector_group_size?'<span class="note" style="margin:0;display:block">섹터 표본 '+fmtNum(r.sector_group_size)+'</span>':'')+
+            vintage+'</td>'+
+          '<td class="num">'+fmtScore(r.composite_score)+'</td>'+
+          '<td class="l">'+csBar(f.value,'var(--accent)')+' '+csBar(f.quality,'var(--up)')+' '+
+            csBar(f.momentum,'var(--warn)')+'</td>'+
+          '<td class="num">'+fmtPrice(r.close,'US')+'</td>'+
+          '<td class="num">'+fmtBigUSD(r.market_cap_usd)+'</td>'+
+          '<td class="num">'+mom+'</td></tr>';
+      }).join('')+'</tbody></table></div>';
+  }
+  body+=usScrForwardBlock(d.forward);
+  body+='<p class="note">점수는 <b>섹터 안에서 잰 percentile 의 가중평균(0~100)</b>이고 기대수익률이 아닙니다. '+
+    '행 클릭은 종목분석으로만 갑니다 — 이 카드는 편입 요청도 주문도 만들지 않습니다.</p>';
+  // 스냅샷 notes 는 생산자가 각인한 경계·한계다. 화면이 요약하지 않고 그대로 싣는다.
+  (d.notes||[]).forEach(function(t){ body+='<p class="note">'+esc(t)+'</p>'; });
+  body+='<p class="note">모멘텀 창 '+esc((d.momentum_window||[])[0]||'—')+'~'+esc((d.momentum_window||[])[1]||'—')+
+    ' · 상위 '+fmtNum(rows.length)+'행 표시(스냅샷은 랭킹 전 종목 보관) · 소스 '+esc(d.source_file||'—')+'</p>';
+  return cardT('t1','미장 장기 후보 — 횡단면 스크린', esc(d.trading_date||'')+' · '+fmtAgo(d.generated_at_utc), body);
+}
+// US 청산 사유·티어 — 이 레인이 실제로 emit 하는 값만 통역한다(없는 사유를 지어내지 않는다).
+var US_EXIT_KO={
+  TAKE_PROFIT:'목표·TP 도달', PROTECTIVE_STOP_HIT:'보호 스톱', BREAKEVEN_STOP_HIT:'본전 스톱',
+  TRAILING_STOP_HIT:'트레일 스톱', TIME_STOP:'시간 손절', DATA_STALE_FORCED_EXIT:'데이터 낡음 강제청산'
+};
+var US_EXIT_TIER_KO={
+  TP1:'TP1 부분익절에서 종결', TP2:'TP2 부분익절에서 종결',
+  FINAL:'최종 잔량 청산', NONE:'단일 청산(분할 없음)'
+};
+function usExitReasonKo(t){ return US_EXIT_KO[String(t||'')] || prettyToken(t||''); }
+// 청산 분해 — 사유별 건수·순손익 + 사다리 티어 분포. 표본이 없으면 아무것도 그리지 않는다.
+function usExitBreakdown(closed){
+  if(!closed.length) return '';
+  var byReason={}, byTier={};
+  closed.forEach(function(r){
+    var k=String(r.exit_reason||'UNKNOWN');
+    var b=byReason[k]||(byReason[k]={n:0, net:0, netN:0});
+    b.n+=1;
+    if(r.net_usd!=null&&isFinite(Number(r.net_usd))){ b.net+=Number(r.net_usd); b.netN+=1; }
+    var t=String(r.exit_tier||'NONE'); byTier[t]=(byTier[t]||0)+1;
+  });
+  var reasonRows=Object.keys(byReason).sort(function(a,b){ return byReason[b].n-byReason[a].n; })
+    .map(function(k){
+      var b=byReason[k];
+      return '<tr><td class="l">'+esc(usExitReasonKo(k))+'</td><td class="num">'+fmtNum(b.n)+'</td>'+
+        '<td class="num">'+(b.netN?usdText(b.net):'—')+'</td></tr>';
+    }).join('');
+  var tierTxt=Object.keys(byTier).map(function(t){
+    return '<span class="tag" title="'+esc(US_EXIT_TIER_KO[t]||t)+'">'+esc(t)+' '+fmtNum(byTier[t])+'</span>';
+  }).join(' ');
+  return '<div class="note" style="margin:12px 0 5px">청산 분해(사유별)</div>'+
+    '<div class="tbl-wrap"><table><thead><tr><th class="l">사유</th><th>건수</th><th>순손익(USD·net)</th>'+
+    '</tr></thead><tbody>'+reasonRows+'</tbody></table></div>'+
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">'+tierTxt+'</div>'+
+    '<p class="note">티어는 <b>왕복의 마지막 leg</b> 기준입니다 — TP1·TP2 부분익절 leg 자체는 원장의 '+
+    'EXIT_SIGNAL 이벤트에 있고 이 집계 payload 에는 개별로 실리지 않습니다. 순손익은 부분익절을 포함한 '+
+    '<b>leg 전체 합산</b>이며 비용(수수료·SEC/TAF)은 leg 단위로 계상됩니다.</p>';
+}
 function usPerfCard(){
   var d=_US_PERF;
   if(d===null) return cardT('','미장 shadow 성과','/api/us/shadow_perf','<p class="note">조회 중…</p>');
   if(!d.available){
+    // 사유는 payload 우선. 기본 문구는 **현재 사실**만 말한다 — 후보→분석→승인 사슬을 막고 있던
+    // advisor 후보 파일 품질 게이트(WARN 전량 폐기)는 해소됐고, 남은 것은 러너 기동뿐이다.
     return cardT('','미장 shadow 성과','/api/us/shadow_perf', blankBlock({
-      blank_reason:d.blank_reason||'미장 shadow 원장이 없습니다 — US shadow 러너(U4)가 아직 가동된 적 없습니다(국장과 별도 트랙).',
-      error:d.error}, '미장 shadow 기록 없음'));
+      blank_reason:d.blank_reason||'미장 shadow 원장(counterfactual 파티션)이 아직 없습니다 — 후보→분석→승인 사슬은 복구됐고 US shadow 러너(U4) 기동만 남았습니다(국장과 별도 트랙·별도 승인).',
+      error:d.error}, '미장 shadow 기록 없음')+
+      '<p class="note">러너가 돌면 이 카드에 오픈 포지션·청산 피드와 <b>사유별 청산 분해</b>(보호·본전·'+
+      '트레일 스톱 / 목표·TP / 시간 손절)와 사다리 티어(TP1·TP2·최종)가 채워집니다. 표본이 생기기 '+
+      '전에는 0 을 성과로 표시하지 않습니다.</p>');
   }
   var k=d.kpis||{}, open=d.open_positions||[], closed=d.closed_feed||[];
   var body='<div class="kpis">'+
@@ -6565,12 +6803,15 @@ function usPerfCard(){
       }).join('')+'</tbody></table></div>'
     : '<p class="note" style="margin-top:8px">미장 오픈 포지션 0건.</p>';
   if(closed.length){
-    body+='<div class="note" style="margin:12px 0 5px">최근 청산</div><div class="tbl-wrap"><table><thead><tr><th class="l">심볼</th><th class="l">사유</th><th>순손익</th><th>R</th><th>보유(분)</th></tr></thead><tbody>'+
+    body+='<div class="note" style="margin:12px 0 5px">최근 청산</div><div class="tbl-wrap"><table><thead><tr><th class="l">심볼</th><th class="l">사유</th><th class="l">티어</th><th>순손익</th><th>R</th><th>보유(분)</th></tr></thead><tbody>'+
       closed.slice(-10).reverse().map(function(r){
-        return '<tr><td class="l"><span class="sym">'+esc(r.symbol)+'</span></td><td class="l">'+esc(prettyToken(r.exit_reason||''))+'</td>'+
+        var tier=String(r.exit_tier||'');
+        return '<tr><td class="l"><span class="sym">'+esc(r.symbol)+'</span></td><td class="l">'+esc(usExitReasonKo(r.exit_reason))+'</td>'+
+          '<td class="l">'+(tier?'<span class="tag" title="'+esc(US_EXIT_TIER_KO[tier]||tier)+'">'+esc(tier)+'</span>':'—')+'</td>'+
           '<td class="num">'+usdText(r.net_usd)+'</td><td class="num">'+fmtR(r.net_r)+'</td>'+
           '<td class="num">'+fmtNum(r.holding_min)+'</td></tr>';
       }).join('')+'</tbody></table></div>';
+    body+=usExitBreakdown(closed);
   }
   body+='<p class="note">통화 USD · net(비용 반영). 국장 원화 곡선과 같은 축에 놓지 않습니다 — 환산은 벤치마크 레이스(포트폴리오 화면)가 소유합니다.</p>';
   return cardT('t1','미장 shadow 성과','/api/us/shadow_perf', body);
@@ -6581,15 +6822,20 @@ function renderUs(s){
   var watch=(((s.watchlist||{}).rows)||[]).filter(function(r){return (r.market||'KR')==='US'&&r.active!==false;});
   var targets=(((_PF||{}).us_targets||{}).rows)||[];
   var open=((_US_PERF||{}).open_positions)||[];
+  var scr=_US_SCREEN||{};
   var head=sectionHead('미장',
-    '미장 전체 데스크 — 시장 맥락 → 스캔 → 관심종목 → 분석 → USD 연구 목표 → shadow 성과. 실제 주문 실행은 <b>표시 전용</b>이며 권한은 NONE입니다.');
+    '미장 전체 데스크 — 시장 맥락 → 스캔(단타) · 횡단면 스크린(장기) → 관심종목 → 분석 → USD 연구 목표 → shadow 성과. 실제 주문 실행은 <b>표시 전용</b>이며 권한은 NONE입니다.');
   $('v-us').innerHTML=head+
     '<div class="kpis"><div class="kpi"><div class="label">스캔 후보</div><div class="val num">'+fmtNum((_US_SCAN||{}).count||0)+'</div><div class="foot">'+esc((_US_SCAN||{}).scan_mode||'대기')+'</div></div>'+
+      '<div class="kpi"><div class="label">장기 스크린</div><div class="val num">'+(scr.available?fmtNum(scr.ranked_count):'—')+'</div>'+
+        '<div class="foot">'+esc(scr.available?('유니버스 '+fmtNum(scr.universe_count)):(scr.status||'스냅샷 대기'))+'</div></div>'+
       '<div class="kpi"><div class="label">관심종목</div><div class="val num">'+fmtNum(watch.length)+'</div></div>'+
       '<div class="kpi"><div class="label">연구 목표</div><div class="val num">'+fmtNum(targets.length)+'</div><div class="foot">USD 분리</div></div>'+
       '<div class="kpi"><div class="label">shadow 보유</div><div class="val num">'+fmtNum(open.length)+'</div></div></div>'+
     '<div class="cols"><div class="col">'+usMarketCard(s)+usContextCard(s)+usWatchlistCard(s)+'</div>'+
-    '<div class="col">'+usScanCard()+pfUsTargetsCard(_PF||{})+usPerfCard()+'</div></div>';
+    '<div class="col">'+usScanCard()+pfUsTargetsCard(_PF||{})+usPerfCard()+'</div></div>'+
+    // 스크린 표는 8열 dense 라 레일에 넣으면 열이 찌그러진다 — 전체 폭 한 장으로 둔다.
+    usScreenCard();
 }
 </script>
 <script>
@@ -9550,7 +9796,7 @@ function renderAnlTab(k, an, cand){
         kvRow('이평 120·240', '<span class="num">'+maStr2([tech.sma120,tech.sma240])+'</span>')+
         kvRow('볼린저(20,2)', '<span class="num">'+(tech.bb_lower!=null?maStr2([tech.bb_lower,tech.bb_mid,tech.bb_upper]):'—')+'</span>')+
         kvRow('52주 고·저', '<span class="num">'+(tech.high_252!=null?maStr2([tech.high_252,tech.low_252]):'봉 부족 — 미제공')+'</span>')+
-        (tech.beta!=null?kvRow('베타 ('+(tech.beta_window_days||60)+'일)', '<span class="num" style="font-weight:650">'+fmtDec(tech.beta,2)+'</span> <span class="note" style="margin:0">1보다 크면 지수보다 크게 움직임</span>'):'')+
+        (tech.beta!=null?kvRow('베타 ('+(tech.beta_window_days||60)+'일'+(tech.beta_benchmark?' · '+esc(tech.beta_benchmark):'')+')', '<span class="num" style="font-weight:650">'+fmtDec(tech.beta,2)+'</span> <span class="note" style="margin:0">1보다 크면 기준지수보다 크게 움직임</span>'):'')+
         (tech.realized_vol_annual_pct!=null?kvRow('실현 변동성(연환산)', '<span class="num">'+fmtPct(tech.realized_vol_annual_pct,{digits:0})+'</span>'+(tech.residual_vol_annual_pct!=null?' <span class="note" style="margin:0">종목 고유분 '+fmtPct(tech.residual_vol_annual_pct,{digits:0})+'</span>':'')):'')+
         '</dl>':'')+
       creditPanel(f)+

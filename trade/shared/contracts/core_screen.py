@@ -28,6 +28,16 @@
 
 이 계약은 수량·가격·주문 필드를 갖지 않는다. 이것은 "누구를 분석할지"의 목록이고, 편입은 데스크의
 분석·편입 게이트(``CompanyAnalysis`` → ``portfolio_admission_jobs``)를 통해서만 일어난다.
+
+## 시장 2종(US-1 · 2026-08-23 additive 확장)
+
+같은 스냅샷 계약이 **KR 과 US** 를 담는다. 파일은 시장별로 나뉘고(``core_screen/<market>_<date>.json``)
+축·family 이름표만 시장마다 다르다(:func:`axes_for_market`·:func:`families_for_market`) — KR 1층은
+연환산·역산 **프록시**(``quality_proxy``)이고 US 는 SEC companyfacts **TTM 정본**(``quality``)이라,
+같은 이름을 공유하면 "무엇을 잰 값인가"가 화면에서 뭉개지기 때문이다. 행의 시장 축 3필드
+(``market``·``exchange``·``market_cap_usd``)는 전부 기본값이 KR 이라 **KR 생성·판독 경로는 바뀌지
+않고 KR 행의 to_dict 는 확장 이전과 byte-identical** 이다(회귀 락 = ``tests/unit/test_us_core_screen.py``).
+US 산출물은 ``us_trade/strategy/us_core_screen.py`` 가 만든다.
 """
 from __future__ import annotations
 
@@ -44,9 +54,27 @@ from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write
 
 CORE_SCREEN_SCHEMA = "core_screen.v1"
 
+# 시장 축 — 한 계약이 두 시장을 담는다(US-1 additive 확장 2026-08-23). 스냅샷 파일은 시장별로
+# 나뉘고(``<market>_<date>.json``) **축·family 이름표가 시장마다 다르다**: KR 은 1층 프록시
+# (ROE 역산 B/P·OP/P)라 ``quality_proxy`` 지만, US 는 SEC 정본 TTM 이라 ``quality`` 다. 같은 이름을
+# 억지로 공유하면 "무엇을 잰 값인가"가 화면에서 뭉개진다 — 그래서 이름을 나누고,
+# :func:`axes_for_market`/:func:`families_for_market` 가 시장→축 매핑의 단일 SSOT 다.
+MARKET_KR = "KR"
+MARKET_US = "US"
+
 # percentile 기준 — 행마다 어느 모집단에서 잰 값인지 각인한다(같은 숫자의 다른 의미 방지).
 BASIS_SECTOR = "SECTOR"   # 산업(중분류) 내 percentile
 BASIS_MARKET = "MARKET"   # 산업 표본 부족/업종 미부여 → 전시장 percentile
+# 혼합 basis — 행의 **일부 축**만 섹터 분포가 변별 불가라 전시장으로 폴백한 상태(축별 폴백 사유는
+# ``blank_reasons`` 의 ``axis_market_fallback:<axis>``). ``SECTOR`` 로 표기하면 "이 행은 전부
+# 산업내에서 쟀다"는 거짓이 되고, ``MARKET`` 으로 표기하면 산업내로 잰 축까지 지워진다 — 그래서
+# 제3의 값으로 정직하게 나눈다(2026-08-23 quant 감사 A14).
+BASIS_SECTOR_WITH_MARKET_FALLBACK = "SECTOR_WITH_MARKET_FALLBACK"
+ALL_BASES: tuple[str, ...] = (
+    BASIS_SECTOR,
+    BASIS_MARKET,
+    BASIS_SECTOR_WITH_MARKET_FALLBACK,
+)
 
 # 판독 상태 — ``core_book`` 관례(부재와 손상을 구분하고 어느 쪽도 빈 정상으로 강등하지 않는다).
 CORE_SCREEN_PRESENT = "PRESENT"
@@ -71,11 +99,17 @@ FLAG_ANNUALIZATION_TAIL = "annualization_tail"          # 1분기 실적을 4배
 FLAG_CONSOLIDATED_SCALE = "consolidated_scale_suspect"  # S/P 가 비정상적으로 큼(연결매출·지주 의심)
 FLAG_STALE_FISCAL = "stale_fiscal_vintage"              # 재무 기준일이 오래됨(미갱신 종목)
 FLAG_THIN_LIQUIDITY = "thin_liquidity"                  # 일 거래대금 중앙값이 얇음(체결 난이도)
+FLAG_TTM_INCOMPLETE = "ttm_incomplete"                  # TTM 이 4분기를 못 채움(연간 단독 대체 등)
+# B/P 의 자기자본 as-of 가 TTM 앵커 기간末보다 **뒤**다 = 손익(앵커)과 재무상태표(자기자본)의 시점이
+# 어긋난 채 한 행에 섞였다는 사실. 값을 지우지 않고 의심으로 표시한다(2026-08-23 quant 감사 A3).
+FLAG_BP_EQUITY_NEWER = "bp_equity_newer_than_anchor"
 ALL_FLAGS: tuple[str, ...] = (
     FLAG_ANNUALIZATION_TAIL,
+    FLAG_BP_EQUITY_NEWER,
     FLAG_CONSOLIDATED_SCALE,
     FLAG_STALE_FISCAL,
     FLAG_THIN_LIQUIDITY,
+    FLAG_TTM_INCOMPLETE,
 )
 
 # :attr:`CoreScreenSnapshot.effective_axis_exposure` 의 키 — 설계 가중(family)과 **실제로 무엇에
@@ -96,12 +130,63 @@ MOMENTUM_AXES: tuple[str, ...] = (AXIS_MOMENTUM,)
 ALL_AXES: tuple[str, ...] = (*VALUE_AXES, *QUALITY_AXES, *MOMENTUM_AXES)
 ALL_FAMILIES: tuple[str, ...] = (FAMILY_VALUE, FAMILY_QUALITY, FAMILY_MOMENTUM)
 
+# ── US 축(US-1) — SEC companyfacts TTM 정본 기반이라 KR 1층과 이름을 나눈다 ─────────────
+# KR 1층의 E/P 는 "분기 실적 ×4 연환산"이고 B/P 는 ROE 역산 추정이지만, US 는 SEC 가 공시받은
+# 분기/연간 사실로 TTM 을 직접 구성하고 자기자본도 재무상태표 실측이다. 같은 ``earnings_yield``
+# 이름을 공유하면 두 시장의 값이 같은 성격인 것처럼 읽히므로, 정본 TTM 축은 KR **2층**
+# (``core_screen_deep``)의 이름표(``earnings_yield_ttm``·``gross_profit_to_assets``)를 따른다.
+US_AXIS_EARNINGS_YIELD = "earnings_yield_ttm"                      # TTM 순이익 / 시가총액(USD)
+US_AXIS_BOOK_TO_PRICE = "book_to_price"                            # 자기자본 / 시가총액(USD)
+US_AXIS_GROSS_PROFIT_TO_ASSETS = "gross_profit_to_assets"          # TTM 매출총이익 / 총자산
+US_AXIS_OPERATING_CASH_FLOW_TO_ASSETS = "operating_cash_flow_to_assets"  # TTM 영업현금흐름 / 총자산
+US_AXIS_MOMENTUM = "momentum_12_1"                                 # 12-1 중간 모멘텀(skip-month)
+
+# US 퀄리티는 프록시가 아니라 정본 GP/A 라 family 이름이 ``quality`` 다(KR 1층 = ``quality_proxy``).
+US_FAMILY_QUALITY = "quality"
+
+US_VALUE_AXES: tuple[str, ...] = (US_AXIS_EARNINGS_YIELD, US_AXIS_BOOK_TO_PRICE)
+US_QUALITY_AXES: tuple[str, ...] = (
+    US_AXIS_GROSS_PROFIT_TO_ASSETS,
+    US_AXIS_OPERATING_CASH_FLOW_TO_ASSETS,
+)
+US_MOMENTUM_AXES: tuple[str, ...] = (US_AXIS_MOMENTUM,)
+US_ALL_AXES: tuple[str, ...] = (*US_VALUE_AXES, *US_QUALITY_AXES, *US_MOMENTUM_AXES)
+US_ALL_FAMILIES: tuple[str, ...] = (FAMILY_VALUE, US_FAMILY_QUALITY, FAMILY_MOMENTUM)
+
+# 시장 → 축/family SSOT. 모르는 시장은 KR 로 강등하지 않고 **거부**한다 — 조용한 폴백은 축 이름표가
+# 어긋난 채로 스냅샷이 저장되게 만들고, 그 파일은 나중에 어느 쪽으로도 읽히지 않는다.
+_MARKET_AXES: Mapping[str, tuple[str, ...]] = {MARKET_KR: ALL_AXES, MARKET_US: US_ALL_AXES}
+_MARKET_FAMILIES: Mapping[str, tuple[str, ...]] = {
+    MARKET_KR: ALL_FAMILIES,
+    MARKET_US: US_ALL_FAMILIES,
+}
+
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _YYYYMMDD_RE = re.compile(r"^\d{8}$")
 
 
 class CoreScreenError(ValueError):
     """core 스크린 계약 위반. 조용한 강등 대신 항상 fail-loud."""
+
+
+def axes_for_market(market: str) -> tuple[str, ...]:
+    """그 시장의 축 이름표(순서 고정). 등록되지 않은 시장은 :class:`CoreScreenError`."""
+    axes = _MARKET_AXES.get(market)
+    if axes is None:
+        raise CoreScreenError(
+            f"unknown market {market!r} — known markets: {sorted(_MARKET_AXES)}"
+        )
+    return axes
+
+
+def families_for_market(market: str) -> tuple[str, ...]:
+    """그 시장의 family 이름표(순서 고정). 등록되지 않은 시장은 :class:`CoreScreenError`."""
+    families = _MARKET_FAMILIES.get(market)
+    if families is None:
+        raise CoreScreenError(
+            f"unknown market {market!r} — known markets: {sorted(_MARKET_FAMILIES)}"
+        )
+    return families
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -207,12 +292,14 @@ class CoreScreenRow:
     단위 없는 0~100 이고, **기대수익률이 아니다**(감쇠·사이징 논의는 이 값과 무관 — 모듈 docstring).
 
     ``board`` 는 소속 보드(KOSPI|KOSDAQ)다 — 스냅샷의 ``market``(candidate-schema 시장 = KR)과
-    다른 축이므로 이름을 나눈다.
+    다른 축이므로 이름을 나눈다. 미장 행은 그 자리에 ``exchange``(NASDAQ|NYSE|AMEX|…)를 쓰고
+    시가총액은 ``market_cap_usd``(USD)에 싣는다 — **KR 의 ``board``/``market_cap_100m``(억원)과
+    병존**하며 서로를 덮지 않는다(같은 필드에 두 통화를 섞으면 화면이 단위를 잃는다).
 
     **재무 vintage 는 행마다 다르다**: ``fiscal_period_end`` = 그 종목 손익의 기준일(누적 마감일),
     ``months_accumulated`` = 그 손익이 몇 개월치인지(연환산 계수 = 12/이 값). 두 값 없이 E/P 만
-    보면 "1분기 실적 ×4"와 "연간 확정 실적"이 같은 숫자로 보인다. ``flags`` 는 값이 있으나 의심할
-    이유(:data:`ALL_FLAGS`)를 담는다.
+    보면 "1분기 실적 ×4"와 "연간 확정 실적"이 같은 숫자로 보인다(US TTM 은 12). ``flags`` 는 값이
+    있으나 의심할 이유(:data:`ALL_FLAGS`)를 담는다.
     """
 
     symbol: str
@@ -234,35 +321,54 @@ class CoreScreenRow:
     months_accumulated: int | None = None
     flags: tuple[str, ...] = ()
     blank_reasons: tuple[str, ...] = ()
+    # ── 시장 축(US-1 additive) — 기본값 = KR 이라 기존 KR 생성부는 한 글자도 바뀌지 않는다 ──
+    market: str = MARKET_KR
+    exchange: str = ""              # US 상장 거래소(KR 행은 빈 문자열)
+    market_cap_usd: float | None = None  # US 시가총액(USD · KR 행은 None)
+    # ── 재무상태표 as-of(2026-08-23 quant 감사 A3 additive) ──────────────────────────────
+    # ``fiscal_period_end`` 는 **손익 앵커 기간**의 기말이고, 자기자본·주식수는 그와 다른 시점의
+    # 재무상태표에서 온다(SEC 는 최신 instant 를 쓴다). B/P 가 "언제의 자본인가"를 행이 스스로
+    # 말하지 못하면 앵커보다 새 자본이 섞인 행을 화면·측정이 구분할 수 없다.
+    total_equity_asof: str = ""     # YYYYMMDD — B/P 분자(자기자본)의 재무상태표 기준일
+    shares_asof: str = ""           # YYYYMMDD — 주식수 기준일(발행주식·희석 가중 평균)
 
     def __post_init__(self) -> None:
+        axes = axes_for_market(self.market)
+        families = families_for_market(self.market)
         _text(self.symbol, "symbol")
         _optional_text(self.name, "name")
-        _text(self.board, "board")
+        if self.market == MARKET_KR:
+            _text(self.board, "board")          # KR: 보드(KOSPI|KOSDAQ)는 필수
+            _optional_text(self.exchange, "exchange")
+        else:
+            _optional_text(self.board, "board")
+            _text(self.exchange, "exchange")    # US: 상장 거래소는 필수
         _optional_text(self.sector, "sector")
         _optional_text(self.sector_code, "sector_code")
-        if self.percentile_basis not in (BASIS_SECTOR, BASIS_MARKET):
-            raise CoreScreenError(
-                f"percentile_basis must be {BASIS_SECTOR!r} or {BASIS_MARKET!r}"
-            )
+        if self.percentile_basis not in ALL_BASES:
+            raise CoreScreenError(f"percentile_basis must be one of {list(ALL_BASES)}")
         _non_negative_int(self.sector_group_size, "sector_group_size")
         score = _finite(self.composite_score, "composite_score")
         if not 0.0 <= score <= 100.0:
             raise CoreScreenError("composite_score must be within [0, 100]")
-        if set(self.family_scores) != set(ALL_FAMILIES):
-            raise CoreScreenError(f"family_scores keys must be exactly {list(ALL_FAMILIES)}")
+        if set(self.family_scores) != set(families):
+            raise CoreScreenError(f"family_scores keys must be exactly {list(families)}")
         for key, value in self.family_scores.items():
             _percentile(value, f"family_scores.{key}")
-        if set(self.axis_percentiles) != set(ALL_AXES):
-            raise CoreScreenError(f"axis_percentiles keys must be exactly {list(ALL_AXES)}")
+        if set(self.axis_percentiles) != set(axes):
+            raise CoreScreenError(f"axis_percentiles keys must be exactly {list(axes)}")
         for key, value in self.axis_percentiles.items():
             _percentile(value, f"axis_percentiles.{key}")
-        if set(self.axis_values) != set(ALL_AXES):
-            raise CoreScreenError(f"axis_values keys must be exactly {list(ALL_AXES)}")
+        if set(self.axis_values) != set(axes):
+            raise CoreScreenError(f"axis_values keys must be exactly {list(axes)}")
         for key, value in self.axis_values.items():
             _optional_finite(value, f"axis_values.{key}")
         if self.market_cap_100m is not None:
             _non_negative_int(self.market_cap_100m, "market_cap_100m")
+        if self.market_cap_usd is not None and _finite(
+            self.market_cap_usd, "market_cap_usd"
+        ) < 0:
+            raise CoreScreenError("market_cap_usd must be >= 0 when present")
         if self.median_turnover_krw is not None:
             turnover = _finite(self.median_turnover_krw, "median_turnover_krw")
             if turnover < 0:
@@ -273,6 +379,10 @@ class CoreScreenRow:
             _yyyymmdd(self.close_date, "close_date")
         if self.fiscal_period_end:
             _yyyymmdd(self.fiscal_period_end, "fiscal_period_end")
+        if self.total_equity_asof:
+            _yyyymmdd(self.total_equity_asof, "total_equity_asof")
+        if self.shares_asof:
+            _yyyymmdd(self.shares_asof, "shares_asof")
         if self.months_accumulated is not None and not 1 <= self.months_accumulated <= 12:
             raise CoreScreenError("months_accumulated must be within [1, 12] when present")
         unknown_flags = set(self.flags) - set(ALL_FLAGS)
@@ -287,7 +397,9 @@ class CoreScreenRow:
         return sum(1 for v in self.family_scores.values() if v is not None)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        """행 dict. **KR 행은 US-1 확장 이전과 byte-identical** 이다 — 시장 축 3필드는 기본값이
+        아닐 때만 실린다(KR 스냅샷 2,400행 × 3키를 매일 영구 축적시키지 않기 위함)."""
+        payload: dict[str, Any] = {
             "symbol": self.symbol,
             "name": self.name,
             "board": self.board,
@@ -312,16 +424,35 @@ class CoreScreenRow:
             "flags": list(self.flags),
             "blank_reasons": list(self.blank_reasons),
         }
+        if self.market != MARKET_KR:
+            payload["market"] = self.market
+        if self.exchange:
+            payload["exchange"] = self.exchange
+        if self.market_cap_usd is not None:
+            payload["market_cap_usd"] = self.market_cap_usd
+        if self.total_equity_asof:
+            payload["total_equity_asof"] = self.total_equity_asof
+        if self.shares_asof:
+            payload["shares_asof"] = self.shares_asof
+        return payload
 
     @classmethod
-    def from_dict(cls, raw: object) -> CoreScreenRow:
+    def from_dict(cls, raw: object, *, market: str = MARKET_KR) -> CoreScreenRow:
+        """행 dict → 행. ``market`` = 행에 시장 키가 없을 때 쓰는 기본값(스냅샷이 넘긴다).
+
+        구 KR 파일에는 ``market`` 키가 없다 — 기본값 ``KR`` 이 그 파일들을 그대로 읽는다.
+        """
         if not isinstance(raw, Mapping):
             raise CoreScreenError("row must be a mapping")
         mcap = raw.get("market_cap_100m")
+        row_market = _optional_text(raw.get("market"), "market") or market
+        axes = axes_for_market(row_market)
+        families = families_for_market(row_market)
+        usd_cap = raw.get("market_cap_usd")
         return cls(
             symbol=_text(raw.get("symbol"), "symbol"),
             name=_optional_text(raw.get("name"), "name"),
-            board=_text(raw.get("board"), "board"),
+            board=_optional_text(raw.get("board"), "board"),
             sector=_optional_text(raw.get("sector"), "sector"),
             sector_code=_optional_text(raw.get("sector_code"), "sector_code"),
             percentile_basis=_text(raw.get("percentile_basis"), "percentile_basis"),
@@ -331,15 +462,15 @@ class CoreScreenRow:
             composite_score=_finite(raw.get("composite_score"), "composite_score"),
             family_scores=_axis_map(
                 raw.get("family_scores"), "family_scores",
-                keys=ALL_FAMILIES, validator=_percentile,
+                keys=families, validator=_percentile,
             ),
             axis_percentiles=_axis_map(
                 raw.get("axis_percentiles"), "axis_percentiles",
-                keys=ALL_AXES, validator=_percentile,
+                keys=axes, validator=_percentile,
             ),
             axis_values=_axis_map(
                 raw.get("axis_values"), "axis_values",
-                keys=ALL_AXES, validator=_optional_finite,
+                keys=axes, validator=_optional_finite,
             ),
             market_cap_100m=None if mcap is None else _non_negative_int(mcap, "market_cap_100m"),
             median_turnover_krw=_optional_finite(
@@ -354,6 +485,15 @@ class CoreScreenRow:
             ),
             flags=_reasons(raw.get("flags"), "flags"),
             blank_reasons=_reasons(raw.get("blank_reasons"), "blank_reasons"),
+            market=row_market,
+            exchange=_optional_text(raw.get("exchange"), "exchange"),
+            market_cap_usd=(
+                None if usd_cap is None else _finite(usd_cap, "market_cap_usd")
+            ),
+            total_equity_asof=_optional_text(
+                raw.get("total_equity_asof"), "total_equity_asof"
+            ),
+            shares_asof=_optional_text(raw.get("shares_asof"), "shares_asof"),
         )
 
 
@@ -424,9 +564,18 @@ class CoreScreenSnapshot:
     rows: tuple[CoreScreenRow, ...] = ()
     exclusions: tuple[CoreScreenExclusion, ...] = ()
     notes: tuple[str, ...] = ()
+    # ── 실현 노출(2026-08-23 quant 감사 A4 additive) ────────────────────────────────────
+    # ``effective_axis_exposure`` 는 **설계 가중이 전부 살아 있을 때**의 노출이다. 실제 단면에서는
+    # family 마다 등재 수가 다르므로(예: 모멘텀은 원장 축적 전 전량 결측) 그 값이 실현 노출과
+    # 크게 갈린다 — 설계값만 실으면 "모멘텀 22%"가 실제로는 0% 인 단면을 화면이 22% 로 읽는다.
+    # ``realized_axis_exposure`` = 등재 행들의 실제 기여 가중 평균 · ``family_row_counts`` =
+    # family 별 실제 등재(비결측) 행 수. 둘 다 비면 직렬화에서 빠진다(구 KR 파일 byte-identical).
+    realized_axis_exposure: Mapping[str, float] = field(default_factory=dict)
+    family_row_counts: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _text(self.market, "market")
+        families = families_for_market(self.market)
         _trading_date(self.trading_date, "trading_date")
         _text(self.generated_at_utc, "generated_at_utc")
         _yyyymmdd(self.price_asof, "price_asof")
@@ -439,8 +588,8 @@ class CoreScreenSnapshot:
         _yyyymmdd(end, "momentum_window[1]")
         if start >= end:
             raise CoreScreenError("momentum_window start must precede end")
-        if set(self.weights) != set(ALL_FAMILIES):
-            raise CoreScreenError(f"weights keys must be exactly {list(ALL_FAMILIES)}")
+        if set(self.weights) != set(families):
+            raise CoreScreenError(f"weights keys must be exactly {list(families)}")
         for key, value in self.weights.items():
             if _finite(value, f"weights.{key}") <= 0:
                 raise CoreScreenError(f"weights.{key} must be > 0")
@@ -455,6 +604,22 @@ class CoreScreenSnapshot:
             for key, value in self.effective_axis_exposure.items():
                 if not 0.0 <= _finite(value, f"effective_axis_exposure.{key}") <= 1.0:
                     raise CoreScreenError(f"effective_axis_exposure.{key} must be within [0, 1]")
+        if self.realized_axis_exposure:
+            if set(self.realized_axis_exposure) != set(ALL_EXPOSURES):
+                raise CoreScreenError(
+                    f"realized_axis_exposure keys must be exactly {list(ALL_EXPOSURES)}"
+                )
+            for key, value in self.realized_axis_exposure.items():
+                if not 0.0 <= _finite(value, f"realized_axis_exposure.{key}") <= 1.0:
+                    raise CoreScreenError(f"realized_axis_exposure.{key} must be within [0, 1]")
+        unknown_families = set(self.family_row_counts) - set(families)
+        if unknown_families:
+            raise CoreScreenError(
+                f"family_row_counts keys must be within {list(families)} "
+                f"(got {sorted(unknown_families)})"
+            )
+        for family, count in self.family_row_counts.items():
+            _non_negative_int(count, f"family_row_counts.{family}")
         for period, count in self.fiscal_vintage_counts.items():
             _text(period, "fiscal_vintage_counts key")
             _non_negative_int(count, f"fiscal_vintage_counts.{period}")
@@ -464,6 +629,12 @@ class CoreScreenSnapshot:
             raise CoreScreenError("rows must be sorted by composite_score descending")
         if len({row.symbol for row in self.rows}) != len(self.rows):
             raise CoreScreenError("rows must not repeat a symbol")
+        # 시장이 어긋난 행은 축 이름표가 다르므로 조용히 섞이면 판독 불가 파일이 된다.
+        mismatched = {row.market for row in self.rows} - {self.market}
+        if mismatched:
+            raise CoreScreenError(
+                f"rows must all carry market {self.market!r} (got {sorted(mismatched)})"
+            )
 
     @property
     def ranked_count(self) -> int:
@@ -485,7 +656,7 @@ class CoreScreenSnapshot:
         return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "schema": CORE_SCREEN_SCHEMA,
             "market": self.market,
             "trading_date": self.trading_date,
@@ -511,6 +682,13 @@ class CoreScreenSnapshot:
             "rows": [row.to_dict() for row in self.rows],
             "exclusions": [exclusion.to_dict() for exclusion in self.exclusions],
         }
+        if self.realized_axis_exposure:
+            payload["realized_axis_exposure"] = {
+                k: round(v, 6) for k, v in self.realized_axis_exposure.items()
+            }
+        if self.family_row_counts:
+            payload["family_row_counts"] = dict(sorted(self.family_row_counts.items()))
+        return payload
 
     @classmethod
     def from_dict(cls, raw: object) -> CoreScreenSnapshot:
@@ -529,8 +707,9 @@ class CoreScreenSnapshot:
         exclusions_raw = raw.get("exclusions") or []
         if not isinstance(rows_raw, list) or not isinstance(exclusions_raw, list):
             raise CoreScreenError("rows/exclusions must be lists")
+        market = _text(raw.get("market"), "market")
         return cls(
-            market=_text(raw.get("market"), "market"),
+            market=market,
             trading_date=_trading_date(raw.get("trading_date"), "trading_date"),
             generated_at_utc=_text(raw.get("generated_at_utc"), "generated_at_utc"),
             price_asof=_yyyymmdd(raw.get("price_asof"), "price_asof"),
@@ -553,11 +732,19 @@ class CoreScreenSnapshot:
                 str(k): _non_negative_int(v, f"fiscal_vintage_counts.{k}")
                 for k, v in (raw.get("fiscal_vintage_counts") or {}).items()
             },
-            rows=tuple(CoreScreenRow.from_dict(row) for row in rows_raw),
+            rows=tuple(CoreScreenRow.from_dict(row, market=market) for row in rows_raw),
             exclusions=tuple(
                 CoreScreenExclusion.from_dict(item) for item in exclusions_raw
             ),
             notes=_reasons(raw.get("notes"), "notes"),
+            realized_axis_exposure={
+                str(k): _finite(v, f"realized_axis_exposure.{k}")
+                for k, v in (raw.get("realized_axis_exposure") or {}).items()
+            },
+            family_row_counts={
+                str(k): _non_negative_int(v, f"family_row_counts.{k}")
+                for k, v in (raw.get("family_row_counts") or {}).items()
+            },
         )
 
 
@@ -642,6 +829,7 @@ def load_latest_core_screen(
 
 __all__ = [
     "ALL_AXES",
+    "ALL_BASES",
     "ALL_EXPOSURES",
     "ALL_FAMILIES",
     "ALL_FLAGS",
@@ -653,6 +841,7 @@ __all__ = [
     "AXIS_SALES_YIELD",
     "BASIS_MARKET",
     "BASIS_SECTOR",
+    "BASIS_SECTOR_WITH_MARKET_FALLBACK",
     "CORE_SCREEN_MISSING",
     "CORE_SCREEN_PRESENT",
     "CORE_SCREEN_SCHEMA",
@@ -664,18 +853,35 @@ __all__ = [
     "FAMILY_QUALITY",
     "FAMILY_VALUE",
     "FLAG_ANNUALIZATION_TAIL",
+    "FLAG_BP_EQUITY_NEWER",
     "FLAG_CONSOLIDATED_SCALE",
     "FLAG_STALE_FISCAL",
     "FLAG_THIN_LIQUIDITY",
+    "FLAG_TTM_INCOMPLETE",
+    "MARKET_KR",
+    "MARKET_US",
     "MOMENTUM_AXES",
     "QUALITY_AXES",
+    "US_ALL_AXES",
+    "US_ALL_FAMILIES",
+    "US_AXIS_BOOK_TO_PRICE",
+    "US_AXIS_EARNINGS_YIELD",
+    "US_AXIS_GROSS_PROFIT_TO_ASSETS",
+    "US_AXIS_MOMENTUM",
+    "US_AXIS_OPERATING_CASH_FLOW_TO_ASSETS",
+    "US_FAMILY_QUALITY",
+    "US_MOMENTUM_AXES",
+    "US_QUALITY_AXES",
+    "US_VALUE_AXES",
     "VALUE_AXES",
     "CoreScreenError",
     "CoreScreenExclusion",
     "CoreScreenRead",
     "CoreScreenRow",
     "CoreScreenSnapshot",
+    "axes_for_market",
     "core_screen_snapshot_files",
+    "families_for_market",
     "load_latest_core_screen",
     "read_core_screen_snapshot",
     "save_core_screen_snapshot",

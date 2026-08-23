@@ -19,6 +19,12 @@ WHY only N candidates survived instead of just N.
 Look-ahead discipline: bars are fetched with ~2y history; the quality gate cuts any bar dated after
 the latest COMPLETED US session and requires the newest remaining bar to BE that session, so a
 partial/lagging bar can never feed momentum/RVOL math.
+
+Durable history (write-through): the SAME bulk this pass already received is persisted per completed
+session by ``UsMarketOhlcvStore`` (``data/us/state/us_market_ohlcv_history/US_YYYYMMDD.json``, the KR
+``market_ohlcv_history`` analogue) when a store is injected. Zero extra network — without it every
+scan's cross-section evaporates with the process, so forward measurement (scorecard settle) and any
+offline screen would have no way to recover past closes.
 """
 from __future__ import annotations
 
@@ -45,6 +51,7 @@ from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import market_trading_date
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsUniverseParams
+from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import (
     UsSectorMap,
     UsSectorParseError,
@@ -125,6 +132,7 @@ class UsScanSummary:
     run_id: str | None = None
     universe_counts: dict = field(default_factory=dict)
     sector_counts: dict = field(default_factory=dict)   # provider coverage + RS members/ranked
+    history_counts: dict = field(default_factory=dict)  # per-date OHLCV 원장 write-through 결과
     drop_reasons: Counter = field(default_factory=Counter)
     # The funnel receipt stamped into the candidate file (None on the abort paths, which write
     # no file). Same shared contract as KR — see _build_scan_run_evidence.
@@ -236,14 +244,22 @@ _REJECT_REASON_ALIASES = {"stale_tail": "STALE", "short_history": "INSUFFICIENT_
 # Counters that are NOT per-symbol drops must never become reject counts (unit mixing):
 #   yf_failed_batches    = batches, not symbols (their symbols already land in bars_missing)
 #   sector_rs_unavailable = a provider flag → surfaced as the sector SourceEvidence health
+#   history_store_unavailable = a durable-write side effect failing; no symbol left the funnel
 #   *_abort / empty_*     = paths that return before any file is written
 _NON_SYMBOL_DROP_KEYS = frozenset({
     "yf_failed_batches",
     "sector_rs_unavailable",
+    "history_store_unavailable",
     "empty_universe",
     "no_quality_bars_abort",
     "no_completed_session_in_window",
 })
+
+# 깊은(2y) 백필을 허용하는 최소 품질 통과율 = quality_passed / universe_size. 미만이면 그 패스는
+# 열화로 보고 최신 1세션만 쓴다(감사 A7ⓐ). 0.5 = 원장 커버리지 floor(``MIN_ROW_COVERAGE``)와 같은
+# 판정선 — floor 미만이면 어차피 날짜 파일이 만들어지지 않으므로 두 값을 갈라 두면 "쓰려고 했는데
+# 안 써지는" 구간이 생긴다.
+_HISTORY_MIN_PASS_RATE = 0.5
 
 
 def _reject_receipts(drop_reasons: Counter) -> tuple[RejectEvidence, ...]:
@@ -347,13 +363,19 @@ def run_us_scan(
     fetch_bars: Callable[[list[str]], BulkBarsResult],
     load_sectors: Callable[[], UsSectorMap] | None = None,
     calendar: UsTradingCalendar | None = None,
+    history_store: UsMarketOhlcvStore | None = None,
 ) -> UsScanSummary:
     """One full-universe scan pass. Returns the funnel summary; the candidate file is the artifact.
 
     ``load_sectors`` (optional, U3c) supplies the NASDAQ-screener sector + market-cap map for the
     cross-sectional sector RS family and the ``market_cap_usd`` stamp. It is FAIL-SOFT: if omitted
     or if the fetch/parse raises, the scan proceeds with no sector RS (byte-identical ranking to
-    before) — sector context must never be able to block a scan (KR scan_runner discipline)."""
+    before) — sector context must never be able to block a scan (KR scan_runner discipline).
+
+    ``history_store`` (optional) persists THIS pass's already-fetched bulk into the per-date OHLCV
+    ledger (no extra network, completed sessions only). Also FAIL-SOFT for the same reason: a disk
+    problem in a durable side effect must never destroy the candidate output. Omitted → nothing is
+    persisted and the scan is byte-identical to before."""
     calendar = calendar or UsTradingCalendar()
     summary = UsScanSummary()
     phase = us_phase(now, calendar)
@@ -453,6 +475,40 @@ def run_us_scan(
             "— preserving any prior candidate file", summary.universe_size,
         )
         return summary
+
+    # write-through: the bulk this pass ALREADY holds becomes the durable per-date ledger. It runs
+    # AFTER the quality loop (not before) for one reason only — the depth trigger below needs this
+    # pass's quality pass-rate. The ledger content is unaffected: it is still keyed off ``bulk``
+    # and still carries the WHOLE cross-section, gates included or not (the gates' job is to pick
+    # today's candidates, not to decide what history is worth keeping). Keyed by the canonical
+    # listing symbol (candidates/analysis/scorecard axis), NOT the yfinance form. Completed
+    # sessions only (``latest_completed`` = the same look-ahead cut us_gates applies).
+    if history_store is not None:
+        # 열화 패스에서는 깊은 백필 금지 — 불변 원장이라 더러운 첫 백필이 그 심볼들을 2y 전
+        # 구간 영구 결측으로 동결한다. 최신 1세션만 쓰고, 깊은 백필은 깨끗한 패스가 온 날 마저
+        # 채운다. 열화 판정을 ``failed_batches`` 하나로만 두었던 것이 감사 A7ⓐ 의 구멍이었다:
+        # 2026-08-18 실측은 batch 실패 0(=깨끗 판정) 인데 stale 6,143/6,174 로 품질 통과율이
+        # 0.5% 였다 — yfinance 가 **성공적으로** 낡은 봉을 돌려주는 열화 모드다. 그래서 배치
+        # 실패와 **품질 통과율** 둘 중 하나라도 걸리면 얕은 백필로 내려간다.
+        pass_rate = (
+            summary.quality_passed / summary.universe_size if summary.universe_size else 0.0
+        )
+        degraded = bool(bulk.failed_batches) or pass_rate < _HISTORY_MIN_PASS_RATE
+        try:
+            summary.history_counts = history_store.write_through(
+                {
+                    sym.symbol: bars
+                    for sym in universe.symbols
+                    if (bars := bulk.bars.get(sym.yf_symbol))
+                },
+                latest_completed=latest_completed,
+                fetched_at=now,
+                requested_symbols=summary.universe_size,
+                max_backfill_dates=(1 if degraded else None),
+            ).as_counts()
+        except (OSError, ValueError) as exc:
+            summary.drop_reasons["history_store_unavailable"] += 1
+            logger.warning("us_scan history write-through failed (fail-soft): %s", exc)
 
     # sector RS (U3c) — FAIL-SOFT: a screener fetch/parse failure or an injected-provider error
     # leaves sector RS absent (ranking byte-identical to before), never aborts the scan.

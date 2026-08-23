@@ -3679,11 +3679,15 @@ def _external_context_entry_stamp(
 
     ``mode``·state_root 는 이 런의 실제 파티션에서 뽑아 그대로 넘긴다 — 권한 판정을 여기서 다시
     만들지 않는다. 어떤 예외도 진입 흐름으로 새지 않는다(공유 헬퍼가 fail-soft).
+
+    ``market`` = 이 루프의 시장 축(KR 주문 경로). 번들 문서는 KR·US 가 섞인 평면 dict 라 축을 넘기지
+    않으면 심볼 충돌 시 다른 시장 번들이 근거로 각인된다(safety-auditor S3-3).
     """
     return ectx.external_context_entry_stamp(
         runtime.partition.state_dir.parent,
         mode=runtime.mode.value,
         symbol=symbol,
+        market=ectx.MARKET_KR,
         read=_external_context_bundles,  # 모듈 전역 조회(호출 시점 해석 — 계측/격리 훅 유지)
     )
 

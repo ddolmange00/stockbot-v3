@@ -223,6 +223,7 @@ from us_trade.observe.us_market_clock import (  # noqa: E402
     us_phase,
 )
 from us_trade.paths import (  # noqa: E402
+    US_DATA_LEARNING_DIR,
     US_DATA_LEDGER_DIR,
     US_DATA_OBSERVE_DIR,
     US_DATA_STATE_DIR,
@@ -1687,15 +1688,18 @@ def _retention_loop() -> None:
 
 
 def _run_signal_scorecard_settle_once(now: datetime | None = None) -> bool:
-    """발행된 외부 컨텍스트 신호를 KST 날짜당 1회 exact-session 종가로 정산한다.
+    """발행된 외부 컨텍스트 신호를 KST 날짜당 1회 exact-session 종가로 **시장별** 정산한다.
 
-    네트워크 0 — 종가는 이미 축적된 ``market_ohlcv_history`` per-date 캐시이고 세션 축은 XKRX
-    로컬 캘린더다. 정산이 0 건이어도(지평 미도래·종가 결측) 그날의 시도는 스탬프로 남긴다:
+    네트워크 0 — 종가는 이미 축적된 per-date 원장(KR ``market_ohlcv_history`` · US
+    ``us_market_ohlcv_history``)이고 세션 축은 각 시장 로컬 캘린더(XKRX · NYSE)다. US 루트는
+    데스크와 같은 오버라이드 해석(:func:`worker_us_dirs`)으로 넘겨, 워커·US 스캔이 같은 원장을
+    보게 한다. 정산이 0 건이어도(지평 미도래·종가 결측) 그날의 시도는 스탬프로 남긴다:
     같은 날 반복 실행이 sqlite 를 계속 두드리는 것을 막고, 미정산 사유는 로그로 드러난다.
     스탬프를 남기지 않는 경우는 **예외로 끝난 실행뿐**이라 다음 주기가 재시도한다.
     """
     refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
     state_dir, observe_dir, _ledger_dir = worker_dirs()
+    us_state_dir, _us_observe_dir, _us_ledger_dir = worker_us_dirs()
     stamp_path = observe_dir / "signal_scorecard_settle.json"
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
@@ -1704,13 +1708,15 @@ def _run_signal_scorecard_settle_once(now: datetime | None = None) -> bool:
         state_dir=state_dir,
         learning_dir=resolve_learning_dir(_surface_settings()),
         now=now or utc_now(),
+        us_state_dir=us_state_dir,
     )
     print(f"signal scorecard settle: {report}")
-    if report.get("us_pending"):
-        # v1 경계: US 신호는 이 KR 벌크 캐시에 종가가 없어 정산하지 않는다(지어낸 종가 금지).
+    us_report = (report.get("markets") or {}).get("US") or {}
+    if us_report.get("status") not in {None, "OK"}:
+        # 미정산 사유를 숨기지 않는다 — US 원장 부재(첫 스캔 전)와 지평 미도래는 다른 사실이다.
         print(
-            f"signal scorecard: US 신호 {report['us_pending']}건 미정산 — "
-            "KR OHLCV 캐시에 미장 종가가 없다(v1 경계)",
+            f"signal scorecard: US 신호 {us_report.get('signals')}건 미정산 — "
+            f"{us_report.get('status')}: {us_report.get('reason')}",
             file=sys.stderr,
         )
     write_json(stamp_path, {
@@ -2167,6 +2173,155 @@ def _start_us_auto_scan() -> threading.Thread:
     return thread
 
 
+# ══════════════════════════════════════════════════════════════════════════════════════
+# US-1 미장 횡단면 펀더멘털 스크린 — 재무 수집(desk-us-facts-bulk) → 스크린(desk-us-core-screen)
+# ══════════════════════════════════════════════════════════════════════════════════════
+#
+# 두 슬롯을 **한 데몬에서 순서대로** 돌린다: 스크린은 그날 재무 수집이 끝난 뒤에만 의미가 있고,
+# 두 데몬으로 나누면 "오늘 재무로 어제 스크린"이 나오는 창이 생긴다. 수집이 미완료(예산 중단)면
+# 스탬프가 없어 스크린도 건너뛰고 다음 주기가 이어서 수집한다(재개 가능·부분 상태 없음).
+
+_US_SCREEN_STAMP_SCHEMA = "us_sec_facts_refresh.v1"
+_US_CORE_SCREEN_STAMP_SCHEMA = "us_core_screen_refresh.v1"
+# SEC fair-use 10 req/s × 6,175 심볼 = 최소 ~10분. 응답이 회사당 수백 KB~수 MB 라 실제 벽시계는
+# 그보다 길다 — CLI 자체 예산(--max-seconds)이 먼저 끊고 남은 심볼은 다음 주기가 이어간다.
+_US_FACTS_TIMEOUT_SEC = 7200
+_US_FACTS_MAX_SECONDS = 5400.0
+
+
+def _worker_us_roots() -> tuple[Path, Path, Path]:
+    """(US state, US observe, US learning) — 미장 producer 와 **같은** 계층 루트 해석.
+
+    ``worker_us_dirs()`` 의 가운데 값은 KR observe(분석 산출 공용)라 미장 관측물의 자리가 아니다.
+    미장 스캔(:func:`_refresh_us_scan_once`)이 쓰는 것과 같은 env 우선순위를 그대로 따른다 —
+    한쪽만 오버라이드를 적용하면 수집한 재무를 스크린이 영영 못 찾는다.
+    """
+    settings = _surface_settings()
+    state = Path(
+        settings.get("US_DASHBOARD_STATE_DIR")
+        or settings.get("US_DATA_STATE_DIR")
+        or worker_us_dirs()[0]
+    )
+    observe = Path(
+        settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR
+    )
+    learning = Path(
+        settings.get("US_DATA_LEARNING_DIR", US_DATA_LEARNING_DIR) or US_DATA_LEARNING_DIR
+    )
+    return state, observe, learning
+
+
+def _run_us_sec_facts_bulk_once(now: datetime | None = None) -> bool:
+    """SEC companyfacts 전량 스윕 → compact 재무 캐시를 KST 날짜당 1회 완주까지 재시도한다.
+
+    CLI(``python -m us_trade.observe.providers.sec_facts_store``)는 심볼 단위로 즉시 영속하고
+    같은 ``refresh_date`` 파일을 건너뛰므로 **중단돼도 다음 주기가 미수집 심볼부터 재개**한다.
+    예산에 걸려 유니버스를 다 못 보면 CLI 가 exit 1 을 내고, 그때는 스탬프를 남기지 않는다 —
+    미완료를 완료로 기록하지 않는 것이 이 슬롯의 유일한 안전 규약이다(retention 슬롯과 같은 관례).
+    read-only(SEC 공개 XBRL · 무키 · 주문 0).
+    """
+    moment = now or utc_now()
+    refresh_date = moment.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "us_sec_facts_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    us_state, us_observe, _us_learning = _worker_us_roots()
+    proc = run_without_console(
+        [
+            _python(), "-m", "us_trade.observe.providers.sec_facts_store",
+            "--observe-dir", str(us_observe),
+            "--us-state-dir", str(us_state),
+            "--refresh-date", refresh_date,
+            "--max-seconds", str(_US_FACTS_MAX_SECONDS),
+        ],
+        cwd=str(_REPO), capture_output=True, text=True, timeout=_US_FACTS_TIMEOUT_SEC,
+    )
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    if proc.returncode != 0:
+        return False  # 예산 중단·유니버스 부재 — 스탬프 없이 다음 주기 재개
+    write_json(stamp_path, {
+        "schema_version": _US_SCREEN_STAMP_SCHEMA,
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+    })
+    return True
+
+
+def _run_us_core_screen_once(now: datetime | None = None) -> bool:
+    """미장 횡단면 스크린 + forward 등록을 KST 날짜당 1회 수행한다(네트워크 0 · 주문 0).
+
+    **선행 조건 = 같은 날 재무 수집 완주**. 스탬프가 없으면 실행하지 않는다 — 절반만 수집된
+    재무로 세운 순위는 "누가 좋은가"가 아니라 "누가 먼저 수집됐나"를 재게 된다.
+    """
+    moment = now or utc_now()
+    refresh_date = moment.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    state_dir, observe_dir, _ledger_dir = worker_dirs()
+    facts_stamp = read_json_or_none(observe_dir / "us_sec_facts_refresh.json")
+    if not (isinstance(facts_stamp, dict) and facts_stamp.get("refresh_date") == refresh_date):
+        return False
+    stamp_path = observe_dir / "us_core_screen_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    us_state, us_observe, us_learning = _worker_us_roots()
+    proc = run_without_console(
+        [
+            _python(), "scripts/run_us_core_screen.py",
+            "--state-dir", str(state_dir),
+            "--us-state-dir", str(us_state),
+            "--observe-dir", str(us_observe),
+            "--learning-dir", str(us_learning),
+            "--print-top", "0",
+        ],
+        cwd=str(_REPO), capture_output=True, text=True, timeout=1800,
+    )
+    if proc.stdout:
+        print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
+    if proc.returncode != 0:
+        return False
+    write_json(stamp_path, {
+        "schema_version": _US_CORE_SCREEN_STAMP_SCHEMA,
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+    })
+    return True
+
+
+def _us_core_screen_loop() -> None:
+    """느린 공개 벌크(SEC 6천 콜)는 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다."""
+    while True:
+        try:
+            _run_us_sec_facts_bulk_once()
+            _run_us_core_screen_once()
+        except Exception as exc:
+            print(f"US core screen slot failed: {exc!r}", file=sys.stderr)
+        time.sleep(_US_BULK_REFRESH_CHECK_SEC)
+
+
+_us_core_screen_thread: threading.Thread | None = None
+
+
+def _start_us_core_screen() -> threading.Thread:
+    global _us_core_screen_thread
+    if _us_core_screen_thread is not None and _us_core_screen_thread.is_alive():
+        return _us_core_screen_thread
+    thread = threading.Thread(
+        target=_us_core_screen_loop,
+        name="desk-us-facts-bulk",
+        daemon=True,
+    )
+    thread.start()
+    _us_core_screen_thread = thread
+    return thread
+
+
 def _refresh_us_universe() -> None:
     """미장 검색 유니버스 마스터 일 1회 갱신(SU-1) — keyless(NASDAQ 공개 파일 · KIS/DART 무관).
 
@@ -2273,6 +2428,7 @@ def main() -> int:
     _start_signal_scorecard_settle()  # DK-8 발행 신호 5세션 정산(로컬 캐시·네트워크 0 · 주문 0)
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
+    _start_us_core_screen()  # US-1 SEC 재무 전량 스윕 → 미장 횡단면 스크린(하루 1회 · 주문 0)
     _start_watchlist_disclosures()  # 관심종목 OpenDART/SEC 최신 접수 5분 감시 + 중요 원문 캐시
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
     _start_external_judgment()  # DK-8 결정 피처 번들 → 증거 결속 LLM 판단(로컬 LLM · 주문 0)

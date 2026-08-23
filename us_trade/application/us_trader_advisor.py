@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
@@ -49,7 +50,13 @@ from us_trade.infra.us_shadow_approval import (
 )
 from us_trade.strategy.us_catalog import match_seed
 
-US_PLAN_SCHEMA = "us_premarket_trader_plan.v2"
+# v2 -> v3: the plan document now carries ``candidate_source`` / ``candidate_reject_reasons``
+# (why the candidate set is what it is).  The bump also invalidates plans cached under v2 so a
+# running desk stops serving a document that silently omits the new "why 0 candidates" block.
+# v3 -> v4 (2026-08-23 quant audit A11): ``cohort_tags`` — a plan built on a collapsed scan cross
+# section (bar coverage below ``_MIN_BAR_COVERAGE``) is accepted but tagged, so measurement can
+# separate that day's sample.  Same bump reason: a cached v3 document would silently omit the tag.
+US_PLAN_SCHEMA = "us_premarket_trader_plan.v4"
 US_PLAN_FILENAME = "us_premarket_trader_plan.json"
 US_ADVICE_FILENAME = "us_trader_advice.json"
 US_PROMPT = """당신은 미국주식 Shadow 데스크의 시니어 트레이더다. 입력은 검증된 후보, exact
@@ -81,9 +88,79 @@ _RESERVED_OUTPUT_TOKENS = 3_000
 _IDENTITY_FIELDS = {field.name for field in fields(UsShadowApprovalIdentity)}
 _FINDING_REF_RE = re.compile(r"\[(F-[A-Za-z0-9-]+)\]")
 
+# Candidate-file ``data_quality.status`` values the US shadow lane accepts.
+#
+# The file-level status is a WHOLE-SCAN verdict, not a per-candidate one: ``us_scan`` stamps
+# ``WARN`` as soon as ONE of ~6,200 yfinance symbols has a stale tail or one bulk batch fails
+# (us_trade/observe/us_scan.py:482).  A stale tail on that universe is the normal state — all 16
+# candidate files on disk (2026-08-10 ~ 08-21, stale counts 2~6,143) are ``WARN`` — so the former
+# ``status != "OK"`` gate discarded every one of them and the shadow lane saw zero candidates.
+#
+# The candidates themselves are not affected by that verdict.  A symbol only becomes a candidate
+# after passing ``check_us_bars_quality`` (us_scan.py:399-407), and the two WARN causes are
+# disjoint from that set by construction: ``stale_tail`` failures are exactly what
+# ``data_quality.stale_symbols`` lists, and a failed bulk batch leaves its symbols with no bars at
+# all (``bars_missing``), which drops them before the quality gate.  So the file-level WARN is
+# accepted and the per-candidate check below (symbol ∉ stale_symbols) is what guards the lane;
+# 2026-08-21 실측 = 후보 25종 ∩ stale 144종 = 공집합.  ``STALE``/``CORRUPT`` stay rejected: those
+# are whole-file verdicts with no per-symbol receipt to fall back on.
+_ACCEPTED_FILE_STATUSES = frozenset({"OK", "WARN"})
+
+# 붕괴 단면 수용 floor — 후보 파일의 bar provider coverage(= quality_passed / universe_size,
+# ``us_scan._build_scan_run_evidence``)가 이 미만이면 그 파일은 **정상 단면이 아니다**.
+#
+# 실측(2026-08-18): universe 6,174 중 quality 통과 20(0.3%) — yfinance 가 성공적으로 낡은 봉을
+# 돌려주는 열화 모드라 batch 실패는 0 이었다. 그런 날의 후보는 "오늘 가장 좋은 20종"이 아니라
+# "오늘 데이터가 살아 있던 20종"이라, 같은 표본에 섞으면 그날의 선택이 알파가 아니라 데이터 생존
+# 편향이 된다.
+#
+# **거부하지 않는 이유**(감사 A11): 거부하면 그날 shadow 레인이 통째로 죽어 "왜 진입이 없었나"가
+# 다시 사라진다(이 파일이 ``_ACCEPTED_FILE_STATUSES`` 로 이미 한 번 고친 실패). 대신 수용하되
+# ``degraded_cohort`` 로 각인해 **측정에서 그날을 분리**할 수 있게 한다.
+_MIN_BAR_COVERAGE = 0.2
+DEGRADED_COHORT_TAG = "degraded_cohort"
+
 
 class UsTraderAdviceUnavailable(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class UsCandidateSourceSelection:
+    """Which candidate file the shadow lane took, and why every other file was dropped.
+
+    Rejections used to be a silent ``continue``, so "no US entry since 2026-08-10" looked
+    identical to "no setups today".  Every drop is counted here and imprinted on the plan
+    document, and the honest degradation reasons of the ACCEPTED file travel with it instead of
+    being flattened into a pass/fail bit.
+    """
+
+    candidate_file: CandidateFile | None
+    path_name: str | None
+    files_scanned: int
+    files_eligible: int
+    rejected_file_reasons: dict[str, int]
+    stale_symbols: frozenset[str]
+    degraded_reasons: tuple[str, ...]
+    # 수용한 파일의 bar coverage(= quality 통과 비율)와 코호트 태그. coverage 를 못 읽으면 None
+    # 이고(구 파일 = scan_run_evidence 없음) 그 사실도 태그로 남는다.
+    bar_coverage: float | None = None
+    cohort_tags: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "selected_file": self.path_name,
+            "selected_status": (
+                self.candidate_file.data_quality.status
+                if self.candidate_file is not None else None
+            ),
+            "files_scanned": self.files_scanned,
+            "files_eligible": self.files_eligible,
+            "rejected_file_reasons": dict(sorted(self.rejected_file_reasons.items())),
+            "degraded_reasons": list(self.degraded_reasons),
+            "bar_coverage": self.bar_coverage,
+            "cohort_tags": list(self.cohort_tags),
+        }
 
 
 @dataclass(frozen=True)
@@ -95,6 +172,11 @@ class UsPlanProductionReport:
     eligible_candidates: int
     pending_analysis_candidates: int
     analysis_jobs_submitted: int
+    # Why the candidate set is what it is — file-level selection receipts and per-candidate drop
+    # counts.  Always recomputed (also on the cached-plan path) so the log line never reports a
+    # frozen snapshot of an older run.
+    candidate_source: UsCandidateSourceSelection
+    candidate_reject_reasons: dict[str, int]
 
 
 def _aware(value: object) -> datetime:
@@ -152,26 +234,95 @@ def _compact(
     return str(value)[:string_limit]
 
 
-def _latest_candidate_file(root: Path, *, now: datetime) -> CandidateFile | None:
+def _degraded_reasons(candidate_file: CandidateFile) -> tuple[str, ...]:
+    """Honest provenance of an accepted-but-degraded candidate file (empty when fully clean)."""
+    reasons: list[str] = []
+    quality = candidate_file.data_quality
+    if quality.status != "OK":
+        reasons.append(f"data_quality_status={quality.status}")
+    if quality.stale_symbols:
+        reasons.append(f"stale_symbols={len(quality.stale_symbols)}")
+    evidence = candidate_file.scan_run_evidence
+    for provider in (evidence.providers if evidence is not None else ()):
+        if provider.health.value == "LIVE":
+            continue
+        detail = provider.blank_reason or provider.error_code or "no_reason_recorded"
+        reasons.append(f"provider:{provider.source}:{provider.health.value}:{detail}")
+    return tuple(reasons)
+
+
+def _bar_coverage(candidate_file: CandidateFile) -> float | None:
+    """수용한 파일의 bar provider coverage(= 그 스캔의 quality 통과 비율). 없으면 None.
+
+    ``us_scan`` 이 ``SourceEvidence.coverage`` 에 ``quality_passed / universe_size`` 를 각인한다 —
+    이 값이 "그 스캔이 유니버스의 몇 %를 실제로 봤나"이고, 붕괴 단면 판정의 유일한 1차 근거다.
+    """
+    evidence = candidate_file.scan_run_evidence
+    for provider in (evidence.providers if evidence is not None else ()):
+        if provider.source in {"yfinance", candidate_file.data_quality.provider}:
+            return provider.coverage
+    return None
+
+
+def _cohort_tags(candidate_file: CandidateFile) -> tuple[str, ...]:
+    """이 후보 파일이 만든 표본의 코호트 태그(비었으면 정상 단면).
+
+    측정층이 그날 등록분을 분리할 수 있게 **파일 단위 사실**만 담는다(감사 A11).
+    """
+    coverage = _bar_coverage(candidate_file)
+    if coverage is None:
+        return (f"{DEGRADED_COHORT_TAG}:bar_coverage_unknown",)
+    if coverage < _MIN_BAR_COVERAGE:
+        return (f"{DEGRADED_COHORT_TAG}:bar_coverage={coverage:.4f}",)
+    return ()
+
+
+def _select_candidate_file(root: Path, *, now: datetime) -> UsCandidateSourceSelection:
+    """Pick the newest usable US candidate file and account for every file that was dropped.
+
+    Acceptance is per-symbol, not per-file: see ``_ACCEPTED_FILE_STATUSES``.  ``files_eligible``
+    plus the rejection counts always equal ``files_scanned``, so a missing candidate set can be
+    traced to an exact cause instead of an unexplained empty plan.
+    """
+    reasons: Counter[str] = Counter()
+    scanned = eligible = 0
     latest: tuple[datetime, str, CandidateFile] | None = None
     for path in sorted((root / "candidates").glob("US_*.json")):
+        scanned += 1
         try:
             raw = read_json_or_none(path)
             candidate_file = parse_candidate_file(raw) if isinstance(raw, dict) else None
-            if (
-                candidate_file is None
-                or candidate_file.market != "US"
-                or candidate_file.data_quality.status != "OK"
-                or _aware(candidate_file.expires_at) <= now.astimezone(UTC)
-            ):
+            if candidate_file is None:
+                reasons["unreadable_or_invalid_schema"] += 1
+                continue
+            if candidate_file.market != "US":
+                reasons["market_not_us"] += 1
+                continue
+            status = candidate_file.data_quality.status
+            if status not in _ACCEPTED_FILE_STATUSES:
+                reasons[f"data_quality_status_{status.lower()}"] += 1
+                continue
+            if _aware(candidate_file.expires_at) <= now.astimezone(UTC):
+                reasons["expired"] += 1
                 continue
             created = _aware(candidate_file.created_at_utc)
         except (OSError, TypeError, ValueError):
+            reasons["unreadable_or_invalid_schema"] += 1
             continue
+        eligible += 1
         item = (created, path.name, candidate_file)
         if latest is None or item[:2] > latest[:2]:
             latest = item
-    return latest[2] if latest is not None else None
+    if latest is None:
+        return UsCandidateSourceSelection(
+            None, None, scanned, eligible, dict(reasons), frozenset(), (),
+        )
+    _created, name, chosen = latest
+    return UsCandidateSourceSelection(
+        chosen, name, scanned, eligible, dict(reasons),
+        frozenset(chosen.data_quality.stale_symbols), _degraded_reasons(chosen),
+        bar_coverage=_bar_coverage(chosen), cohort_tags=_cohort_tags(chosen),
+    )
 
 
 def _submit_analysis_job(
@@ -587,14 +738,29 @@ def produce_us_shadow_plan(
     force: bool = False,
     generate_fn: Callable[[str, dict[str, Any]], Any] | None = None,
 ) -> UsPlanProductionReport:
-    """Produce or reuse one US plan; all paths are explicit to prevent KR/US root drift."""
+    """Produce or reuse one US plan; all paths are explicit to prevent KR/US root drift.
+
+    Every candidate that does not reach the plan is counted (``candidate_reject_reasons``) and the
+    file-selection receipts ride along in ``candidate_source`` — an empty plan must always state
+    its cause.
+    """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
     shared_state = Path(shared_state_dir)
     shared_observe = Path(shared_observe_dir)
     us_state = Path(us_state_dir)
-    candidate_file = _latest_candidate_file(Path(us_observe_dir), now=now)
-    candidates = list(candidate_file.candidates) if candidate_file is not None else []
+    selection = _select_candidate_file(Path(us_observe_dir), now=now)
+    candidate_file = selection.candidate_file
+    candidate_reasons: Counter[str] = Counter()
+    candidates: list[CandidateItem] = []
+    for candidate in (candidate_file.candidates if candidate_file is not None else ()):
+        # Defence in depth: a candidate is produced only from bars that passed the quality gate, so
+        # it cannot also be on the file's stale list.  If a future producer change breaks that, the
+        # symbol is dropped here rather than entering the shadow lane on stale bars.
+        if candidate.symbol in selection.stale_symbols:
+            candidate_reasons["symbol_marked_stale_in_source_file"] += 1
+            continue
+        candidates.append(candidate)
     sizing = sizing or UsShadowSizing()
     requested_at = now.astimezone(UTC).isoformat()
     eligible: list[tuple[CandidateItem, UsShadowApprovalIdentity, Any]] = []
@@ -604,6 +770,7 @@ def produce_us_shadow_plan(
         for candidate in candidates:
             seed = match_seed(candidate.candidate_types)
             if seed is None:
+                candidate_reasons["no_shadow_eligible_seed"] += 1
                 continue
             analysis_identity = load_us_analysis_identity(shared_observe, candidate.symbol)
             analysis = company_store.load("US", candidate.symbol)
@@ -615,6 +782,7 @@ def produce_us_shadow_plan(
                 or _aware(analysis_identity.pit_cutoff) > now.astimezone(UTC)
             ):
                 pending += 1
+                candidate_reasons["exact_us_analysis_pending"] += 1
                 submitted += int(_submit_analysis_job(
                     shared_state, candidate, requested_at=requested_at,
                 ))
@@ -663,7 +831,7 @@ def produce_us_shadow_plan(
                 manifest = _publish_plan(cached_plan, us_state_dir=us_state)
                 return UsPlanProductionReport(
                     cached_plan, manifest, True, len(candidates), len(execution_eligible),
-                    pending, submitted,
+                    pending, submitted, selection, dict(sorted(candidate_reasons.items())),
                 )
 
         started = time.monotonic()
@@ -760,8 +928,25 @@ def produce_us_shadow_plan(
             "deterministic_blocked_identities": blocked_rows,
             "risks": [item for row in batch_advice for item in row["risks"]][:8],
             "data_gaps": (["EXACT_US_ANALYSIS_PENDING"] if pending else [])
+            + ([
+                "NO_USABLE_US_CANDIDATE_FILE:" + (
+                    ",".join(
+                        f"{reason}={count}"
+                        for reason, count in sorted(selection.rejected_file_reasons.items())
+                    ) or "no_candidate_file_found"
+                )
+            ] if candidate_file is None else [])
             + ([f"UNKNOWN_SEC_8K_ITEMS:{','.join(unknown_items)}"] if unknown_items else [])
+            + [f"DEGRADED_COHORT:{tag}" for tag in selection.cohort_tags]
             + [item for row in batch_advice for item in row["data_gaps"]][:8],
+            # Why this candidate set: file-selection receipts (including the honest degradation
+            # reasons of the accepted file) and per-candidate drop counts.
+            "candidate_source": selection.to_dict(),
+            # 이 플랜이 만든 표본의 코호트 태그(감사 A11) — 붕괴 단면 날의 등록분을 측정에서
+            # 분리하기 위한 1급 키. 비었으면 정상 단면이다.
+            "cohort_tags": list(selection.cohort_tags),
+            "candidate_reject_reasons": dict(sorted(candidate_reasons.items())),
+            "candidates_considered": len(candidates),
             "batch_count": len(batches),
             "evaluated_scenario_count": len(decisions),
             "execution_eligible_scenario_count": len(eligible_rows),
@@ -779,6 +964,7 @@ def produce_us_shadow_plan(
         manifest = _publish_plan(plan, us_state_dir=us_state)
         return UsPlanProductionReport(
             plan, manifest, False, len(candidates), len(execution_eligible), pending, submitted,
+            selection, dict(sorted(candidate_reasons.items())),
         )
     except Exception as exc:
         deactivate_us_shadow_approval(
@@ -788,7 +974,8 @@ def produce_us_shadow_plan(
 
 
 __all__ = [
+    "DEGRADED_COHORT_TAG",
     "US_ADVICE_FILENAME", "US_PLAN_FILENAME", "US_PLAN_SCHEMA", "US_PROMPT_REVISION",
-    "UsPlanProductionReport", "UsTraderAdviceUnavailable", "output_schema_for",
-    "produce_us_shadow_plan",
+    "UsCandidateSourceSelection", "UsPlanProductionReport", "UsTraderAdviceUnavailable",
+    "output_schema_for", "produce_us_shadow_plan",
 ]

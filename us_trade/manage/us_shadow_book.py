@@ -5,20 +5,53 @@ U4 목표(진입→관리→청산→net-R 원장)에 필요한 최소 완결 �
 그 강제 지점은 shared 다:
 
   - anti-martingale·1R = shared ``build_tranche_plan`` 이 legs 를 이미 구조로 강제(여기선 소비만)
-  - SL 은 올리기만 = :meth:`UsShadowBook.raise_stop` 이 상향만 허용(하향 시도 = no-op·로그)
+  - SL 은 올리기만 = :meth:`UsShadowBook.raise_stop` 이 상향만 허용(하향 시도 = no-op·로그). 관리
+    경로의 **모든** 스톱 변경(TP1 본전·pre-TP1 arm·RUNNER 트레일)이 이 한 메서드를 지난다.
   - limit-only 체결 모델 = resting limit 은 ``last <= price`` touch 에서 limit 가격에 체결
     (**낙관 편향 존재** — 폴링 갭·부분체결 무시 = research §5 P-U4-1, 분봉 fill 로 상향 예정)
-  - 청산 fill 규약(보수): stop = 관측 last(스톱 관통 시 더 나쁜 실측가) · target = target 가격
-    (limit sell 은 지정가 이상 체결 — 지정가로 보수 기록) · time-stop = 관측 last
+  - 청산 fill 규약(보수): stop = 관측 last(스톱 관통 시 더 나쁜 실측가) · target/TP1/TP2 = 트리거
+    가격(limit sell 은 지정가 **이상** 체결 — 지정가로 보수 기록) · time-stop = 관측 last
+
+관리 사다리(G8 — KR 파리티). 구 v1 은 ``_close`` 전량청산 하나뿐이라 표본이 "전량 target 또는 전량
+stop" 두 모양으로만 쌓여 KR(TP1 부분익절·본전 래칫·트레일)과 관리 품질 비교가 불가능했다. 이제 KR
+``trade.manage.position_manager`` 의 우선순위 격자와 ``ManageParams`` 기본값을 그대로 미러한다
+(us_trade 는 ``trade.manage`` 를 import 할 수 없어[tests/unit/test_us_layer_boundary.py:31] **값을
+복사**하고 출처를 각인 — 드리프트 잠금 = ``TestManageParity``):
+
+  P0  stop 관통            → 잔량 전량 청산(보호/본전/트레일 사유 분기)
+  P0.5 계획 target 도달    → 잔량 전량 청산(**KR 에 없는 US 고유 단** — target 은 시나리오가 소유한
+                             최종 좌표라 사다리보다 우선한다. 여기서 사다리를 계속 굴리면 계획에
+                             없는 규칙을 발명하는 것)
+  P2  TP1(entry+1.0R, 열린수량 40%) → 본전 스톱 · TP2(entry+2.0R, 잔량 50%) → 트레일 개시
+  P3  pre-TP1 arm breakeven(MFE>=0.35R) · RUNNER 트레일(스톱 상향만·SELL 없음)
+  P7  time-stop(최하위 — 위에서 아무것도 발화하지 않은 틱에만)
+
+한 틱 = 한 단(KR position_manager.py:55). 스톱 판정이 항상 먼저라 같은 폴에서 stop 과 상단 좌표가
+함께 관통돼도 보호가 이긴다(KR position_manager.py:56-58 동일 관례).
+
+**폴링 해상도 정직성(낙관 편향 금지)**: 이 책은 폴 관측가만 본다 — 폴 사이의 고가/저가는 **관측되지
+않는다**. 따라서 ``mfe_price`` 는 진짜 고점의 하한이고, 그것을 쓰는 트레일 스톱은 실제보다 **낮게**
+잡힌다(= 더 늦게 청산 = 되돌림을 더 많이 먹음 = 보수 방향). KR 이 쓰는 chandelier 항
+(high_water - 3.0 x ATR(진입시))과 구조 higher-low 항은 **배선하지 않는다** — US 포지션 계약에
+ATR·스윙저가 축이 없고(시나리오 생산자 소관·이 슬라이스 경계 밖), 없는 값을 근사하면 스톱 위치를
+날조하게 된다. 그래서 US 트레일 = KR ``trail_stop`` 의 fixed-R 항만(max-결합의 한 항이므로 KR 보다
+항상 같거나 **느슨** = 보수 방향으로만 다르다).
 
 원장: shared TradeEvent 계약으로 emit(콜백 주입 — 책은 I/O 를 모름·저널 라이터는 러너가 배선).
+**순서는 persist → emit 이다**(:meth:`UsShadowBook._commit` — safety-auditor S2-1): 변이 메서드는
+이벤트를 버퍼에 쌓고, 변이 경계가 닫힐 때 상태를 먼저 영속한 뒤 원장을 낸다. 그래서 크래시가
+"원장에만 있는 청산"(재기동 재생 시 원장 수량 > 실제 포지션)을 만들 수 없다.
+청산 leg 마다 EXIT_SIGNAL(사유·티어·수량) + FILL 을 남기고 마지막 leg 에서만 TRADE_CLOSED 를 낸다
+(KR shadow_lifecycle.py:4407-4470 동형 — 조립기는 ENTRY_SNAPSHOT·TRADE_CLOSED 만 소비하므로
+부분청산 leg 은 additive·구 리더 무회귀). 스톱 상향은 STOP_MOVED 로 각인한다.
 필드명 ``*_krw`` = KR 명명 유산·값은 USD(Market enum 이 도메인 구분 — research §2).
 """
 from __future__ import annotations
 
 import math
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,7 +80,41 @@ log = get_logger(__name__)
 _EXCD_TO_MARKET = {"NAS": Market.NASDAQ, "NYS": Market.NYSE, "AMS": Market.AMEX}
 _US_FILL_MODEL_REVISION = "us_last_touch_counterfactual.v2"
 
+# ── 관리 사다리 파라미터: KR ``trade.manage.models.ManageParams`` 기본값 **복사** ──────────
+# us_trade 는 trade.manage 를 import 할 수 없다(tests/unit/test_us_layer_boundary.py:31) → 값을
+# 복사하되 1차 출처 좌표를 각인하고, 드리프트는 테스트가 KR 원본을 직접 읽어 잠근다
+# (tests/unit/test_us_shadow_book.py::TestManageParity). **새 상수 발명 금지** — 여기 있는 숫자는
+# 전부 KR 에서 온 것이고, KR 이 prior 를 조정하면 그 테스트가 먼저 깨진다.
+US_TP1_R = 1.0          # ManageParams.tp1_r        (trade/manage/models.py:75)
+US_TP1_FRACTION = 0.4   # ManageParams.tp1_fraction (models.py:76 — 발화 시점 열린 수량의 40%)
+US_TP2_R = 2.0          # ManageParams.tp2_r        (models.py:77)
+US_TP2_FRACTION = 0.5   # ManageParams.tp2_fraction (models.py:78 — 잔량의 절반)
+US_TRAIL_R = 1.0        # ManageParams.trail_r      (models.py:79 — stop = 최고관측가 - trail_r*R)
+US_ARM_R = 0.35         # ManageParams.arm_r        (models.py:92 — pre-TP1 giveback 방어 arming MFE)
+US_LOCK_R = 0.0         # ManageParams.lock_r       (models.py:93 — 0 = 본전·손실 고정 없음)
+
+# 포지션 상태 — KR ``trade.manage.models.PositionState`` 값 verbatim(영속 문자열·신조어 금지).
+US_STATE_INITIAL_RISK = "initial_risk"
+US_STATE_TP1_LOCKED = "tp1_locked"
+US_STATE_RUNNER = "runner"
+
+
+def _raise_only(current_stop: float, candidate: float) -> float:
+    """KR ``trade.manage.stop_manager.raise_only`` 미러 — 스톱은 절대 내려가지 않는다."""
+    return max(current_stop, candidate)
+
+
+def _scale_out_qty(qty_open: int, fraction: float) -> int:
+    """KR ``trade.manage.take_profit_manager.scale_out_qty`` 미러.
+
+    floor(열린수량 x 비율), [0, 열린수량] 클램프. 0 주로 내려가면 "여기서 덜 것이 없다" = 홀드
+    (1주 미만 주문을 만들지 않는다).
+    """
+    return max(0, min(math.floor(qty_open * fraction), qty_open))
+
 EmitFn = Callable[[TradeEvent], Any]
+# symbol -> 외부 컨텍스트 counterfactual 스탬프(dict) 또는 None(honest 결측). G7 주입 계약.
+ExternalContextStampFn = Callable[[str], dict[str, Any] | None]
 
 
 def market_from_excd(excd: str | None) -> Market:
@@ -72,6 +139,10 @@ class UsPendingLeg:
     plan_target_qty: int = 0
     plan_total_risk_usd: float = 0.0
     approval_lineage: dict[str, object] = field(default_factory=dict)
+    # G7: 등록(=계획 확정) tick 에 동결된 외부 컨텍스트 counterfactual 스탬프. 부재(생산자 미주입·
+    # 번들 없음·판독 실패) = None — 빈 dict 를 날조하면 "봤는데 무의미"와 "볼 문서가 없었다"가
+    # 구분 불가해진다. 영속 왕복 대상(구 book 파일엔 키가 없고 from_dict 가 기본 None 으로 복원).
+    external_context: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -105,9 +176,24 @@ class UsShadowPosition:
     entry_arrival_price: float | None = None
     entry_arrival_notional: float = 0.0
     entry_filled_qty: int = 0
+    # **계획** R(진입 tick 동결 = plan_total_risk_usd / plan_target_qty · 사다리 전량 체결 가정).
+    # 관리 좌표와 정산 R 은 이 값이 아니라 :meth:`per_share_risk` (실체결 평단 - 최초 스톱)를 쓴다
+    # (quant 감사 A8 — 이중정의 제거). 여기 남는 이유 = ENTRY_SNAPSHOT 의 계획 R 각인과 정산
+    # payload 의 예산-단위 병기(계획 대비 실체결 대조축).
     initial_risk_per_share: float | None = None
     target_qty: int | None = None
     approval_lineage: dict[str, object] = field(default_factory=dict)
+    # G8 관리 사다리 상태·청산 leg 누적. 전부 additive default 라 구 book 파일(키 부재)은
+    # from_dict 가 기본값으로 복원한다 = 재기동 시 "부분익절 이력 없는 INITIAL_RISK 포지션"으로
+    # 정직하게 이어받는다(날조 복원 없음).
+    state: str = US_STATE_INITIAL_RISK
+    closed_qty_sum: int = 0               # 지금까지 청산한 총 수량(부분 + 최종)
+    exit_notional_sum: float = 0.0        # 청산 체결가 x 수량 누적 → 최종 exit VWAP
+    exit_arrival_notional_sum: float = 0.0  # 청산 관측가(arrival) x 수량 누적 → IS 잔차 센서
+    realized_commission_usd_sum: float = 0.0  # leg 단위 계상(양측 수수료)
+    realized_sell_fee_usd_sum: float = 0.0    # leg 단위 계상(SEC fee + TAF — cap 이 per-trade)
+    realized_net_usd_sum: float = 0.0     # 이 trade 의 net 합(부분익절 포함)
+    stop_move_seq: int = 0                # STOP_MOVED event_id 결정론 시퀀스
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -116,14 +202,28 @@ class UsShadowPosition:
     def from_dict(cls, d: dict[str, Any]) -> UsShadowPosition:
         return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
 
+    def per_share_risk(self) -> float:
+        """R = 진입가 - 최초 스톱. KR ``Position`` 불변식 verbatim(models.py:397·484-494) —
+        사다리 2차가 체결돼 평단이 내려가면 R 도 함께 줄고 TP 좌표가 재계산된다(KR 동형).
+        비정상(<=0) 이면 사다리·트레일을 평가하지 않는다(honest no-op)."""
+        return self.avg_price - self.initial_stop
+
 
 @dataclass
 class UsTickReport:
     """on_quote 1회의 관측 요약(러너 로그·테스트 판정용)."""
 
     fills: list[str] = field(default_factory=list)     # "SYM leg1@price" …
-    exits: list[str] = field(default_factory=list)     # "SYM stop@price" …
+    # 청산 leg — 전량("SYM stop@price"·"SYM target@price"·"SYM time_stop@price")과
+    # 부분익절("SYM tp1_partial<qty>@price"·"SYM tp2_partial<qty>@price")을 함께 싣는다.
+    exits: list[str] = field(default_factory=list)
+    # 걷어낸 미체결 leg — 계획 무효화(plan_invalidated)·상태 이탈(tp1_state_exit)·
+    # 스톱 래칫(stop_ratchet_above_leg). 사유가 붙은 이유 = 셋은 성격이 다르다(thesis 사망 vs 계획대로 익절).
     reaped: list[str] = field(default_factory=list)
+    # 발화하지 **않은** 관리 단의 사유 영수증(KR PositionManager._reject 동형·safety-auditor S3-10).
+    # 현재 축 = TP 좌표는 닿았으나 덜 수량이 1주 미만("SYM tp1 exit_qty_below_one"). 조용한 무발화는
+    # "기회가 없었다"와 구분되지 않는다 — 러너 tick 요약이 카운트해 로그에 각인한다.
+    rejects: list[str] = field(default_factory=list)
     invalidated_symbols: set[str] = field(default_factory=set)
 
 
@@ -136,13 +236,25 @@ class UsShadowBook:
         *,
         cost_model: UsCostModel | None = None,
         emit: EmitFn | None = None,
+        external_context_stamp: ExternalContextStampFn | None = None,
     ) -> None:
         self._path = Path(path)
         self._cost = cost_model or UsCostModel()
         self._emit = emit or (lambda event: None)
+        # G7: 외부 컨텍스트 counterfactual 스탬프 생산자(관측 전용·주입점 — emit 과 같은 관례).
+        # us_trade 는 KR 코어(trade.infra/trade.entry)를 import 할 수 없으므로(tests/unit/
+        # test_us_layer_boundary.py) 이 책은 생산자를 **만들지 않고 받기만** 한다. 실제 SSOT =
+        # trade.infra.runtime.external_context_stamp.external_context_entry_stamp 이고,
+        # 조립은 두 계층을 다 import 할 수 있는 합성 루트(trade/infra/runner.py 의 US shadow
+        # 스케줄러)가 소유한다. 미주입(기본) = 완전 inert(스탬프 키 자체가 생기지 않음).
+        self._external_context_stamp = external_context_stamp
         self.pending: list[UsPendingLeg] = []
         self.positions: dict[str, UsShadowPosition] = {}   # symbol -> position (v1 단일 sleeve)
         self.realized_net_usd_total: float = 0.0
+        # 원장 emit 버퍼 + 변이 경계(emit-after-persist — :meth:`_commit` docstring).
+        self._pending_events: list[TradeEvent] = []
+        self._txn_depth = 0
+        self._dirty = False
         self._load()
 
     @property
@@ -172,12 +284,65 @@ class UsShadowBook:
         write_json(
             self._path,
             {
-                "schema_version": "us_shadow_book.v1",
+                # v2(2026-08-23) = G7/G8 필드 확장 반영: leg 의 ``external_context`` + 포지션의
+                # 관리 사다리 상태 8종(state·closed_qty_sum·exit_notional_sum·
+                # exit_arrival_notional_sum·realized_commission_usd_sum·realized_sell_fee_usd_sum·
+                # realized_net_usd_sum·stop_move_seq). 판독은 계속 **관대**하다 — ``from_dict`` 가
+                # 키 교집합만 취하므로 v1 문서(그 키들이 없는 구 book)는 기본값으로 복원된다
+                # (부분익절 이력 없는 INITIAL_RISK 포지션 = 정직한 승계·날조 없음).
+                "schema_version": "us_shadow_book.v2",
                 "pending": [p.to_dict() for p in self.pending],
                 "positions": {sym: p.to_dict() for sym, p in self.positions.items()},
                 "realized_net_usd_total": self.realized_net_usd_total,
             },
         )
+
+    # ── 변이 경계: 상태를 durable 로 확정한 **뒤에** 원장을 낸다(emit-after-persist) ─────
+    #
+    # safety-auditor S2-1(2026-08-23) 재현: 사다리 부분익절이 EXIT_SIGNAL/FILL 을 먼저 emit 하고
+    # 영속은 tick 말 1회였다 → 그 사이 크래시면 원장엔 청산 leg 이 남고 book 파일엔 청산 전 수량이
+    # 남아, 재기동 후 같은 leg 이 다시 나가 **원장 수량(14주) > 실제 포지션(10주)** 이 된다(성과
+    # reader 가 없는 거래를 계상). 여기서 순서를 뒤집어 그 역전을 구조로 막는다:
+    #
+    #   ① 변이 메서드는 이벤트를 :meth:`_record` 로 버퍼에만 쌓고
+    #   ② 경계(:meth:`_transaction`)가 닫힐 때 ``persist()`` 를 먼저 하고
+    #   ③ 성공했을 때만 버퍼를 emit 한다(persist 실패 = emit 금지 + 다음 커밋에 재시도).
+    #
+    # 남는 실패 모양은 "상태는 durable, 원장 일부 누락"뿐이다 — 없는 체결을 원장이 주장하는 쪽보다
+    # 항상 보수적이고, 저널 writer 는 event_id 로 idempotent 라 재시도가 중복을 만들지 않는다.
+    def _record(self, event: TradeEvent) -> None:
+        self._pending_events.append(event)
+        self._dirty = True
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """변이 경계(재진입 안전 — 중첩 호출은 최상위 경계 하나만 커밋한다)."""
+        self._txn_depth += 1
+        try:
+            yield
+        finally:
+            self._txn_depth -= 1
+            if self._txn_depth == 0:
+                self._commit()
+
+    def _commit(self) -> None:
+        events = self._pending_events
+        if not self._dirty and not events:
+            return
+        self._pending_events = []
+        try:
+            self.persist()
+        except Exception:
+            self._pending_events = events + self._pending_events  # 원장 emit 금지 · 다음 틱 재시도
+            raise
+        self._dirty = False
+        try:
+            while events:
+                self._emit(events[0])
+                events.pop(0)
+        finally:
+            if events:  # emit sink 실패 — 남은 사건은 버퍼에 되돌려 순서를 보존한다
+                self._pending_events = events + self._pending_events
 
     # ── 포트폴리오-레벨 노출 집계(검수 F1 — plan 간 거버너) ─────────────────────────
     def gross_notional_usd(self) -> float:
@@ -193,6 +358,25 @@ class UsShadowBook:
         )
         pending_risk = sum(p.qty * max(0.0, p.price - p.plan_stop) for p in self.pending)
         return open_risk + pending_risk
+
+    # ── G7 외부 컨텍스트 스탬프(관측 전용·fail-soft) ────────────────────────────────
+    def _external_context_stamp_or_none(self, symbol: str) -> dict[str, Any] | None:
+        """주입된 스탬프 생산자 호출(미주입 = ``None``). 어떤 예외도 등록 흐름으로 새지 않는다.
+
+        스탬프는 관측물이다 — 산출 실패가 계획 등록을 취소하면 그 자체가 거동 변경이므로 fail-soft
+        (honest 경고 + 스탬프 생략)로 잠근다. KR 형제 =
+        ``trade.infra.runtime.shadow_lifecycle.ShadowBook._external_context_stamp_or_none``.
+        """
+        if self._external_context_stamp is None:
+            return None
+        try:
+            return self._external_context_stamp(symbol)
+        except Exception as exc:  # 관측물 1건이 shadow 계획을 죽이지 않는다
+            log.warning(
+                "us_shadow_external_context_stamp_failed symbol=%s error=%s",
+                symbol, repr(exc)[:200],
+            )
+            return None
 
     # ── 시나리오 등록(중복 방지 + 포트폴리오 거버너) ─────────────────────────────────
     def register_scenarios(
@@ -229,6 +413,10 @@ class UsShadowBook:
             ):
                 log.info("register skip (aggregate risk cap) %s", sc.symbol)
                 continue
+            # G7 스탬프 동결 지점 = **계획이 확정되는 이 한 곳**(KR ShadowBook._provenance 동형).
+            # 사다리 leg 전수가 같은 계획의 같은 결정 tick 값을 들고 가므로 경로별 누락이 구조적으로
+            # 불가능하고, 체결 tick 마다 문서를 다시 읽지 않는다(look-ahead-safe · 폴링 비용 0).
+            stamp = self._external_context_stamp_or_none(sc.symbol)
             for leg in sc.plan.legs:
                 self.pending.append(
                     UsPendingLeg(
@@ -248,6 +436,9 @@ class UsShadowBook:
                         approval_lineage=dict(
                             (approval_lineage_by_symbol or {}).get(sc.symbol, {})
                         ),
+                        # 빈 dict(rogue 생산자)도 None 으로 정규화 — 영속·emit 양쪽에서
+                        # "스탬프 없음" 표현을 하나로 유지한다.
+                        external_context=dict(stamp) if stamp else None,
                     )
                 )
             busy.add(sc.symbol)
@@ -274,31 +465,67 @@ class UsShadowBook:
         now_iso: str,
     ) -> list[str]:
         closed: list[str] = []
-        for pos in list(self.positions.values()):
-            anchor = pos.last_quote_trading_date or pos.entry_trading_date
-            if sessions_since_fn(anchor, current_trading_date) < max_stale_sessions:
-                continue
-            mark = pos.last_price if pos.last_price > 0 else pos.avg_price
-            self._close(
-                pos,
-                arrival_price=mark,
-                reason=ExitReason.DATA_STALE_FORCED_EXIT,
-                now_iso=now_iso,
-                market_exit=True,
-                execution_condition="STALE_FORCED_MARKET_EXIT",
-            )
-            closed.append(pos.symbol)
+        with self._transaction():   # 강제청산도 원장을 내므로 같은 emit-after-persist 경계
+            for pos in list(self.positions.values()):
+                anchor = pos.last_quote_trading_date or pos.entry_trading_date
+                if sessions_since_fn(anchor, current_trading_date) < max_stale_sessions:
+                    continue
+                mark = pos.last_price if pos.last_price > 0 else pos.avg_price
+                self._close(
+                    pos,
+                    arrival_price=mark,
+                    reason=ExitReason.DATA_STALE_FORCED_EXIT,
+                    now_iso=now_iso,
+                    market_exit=True,
+                    execution_condition="STALE_FORCED_MARKET_EXIT",
+                )
+                closed.append(pos.symbol)
         return closed
 
-    # ── SL 올리기만(불변식 API — 미래 트레일 거버너 소비 지점) ─────────────────────────
-    def raise_stop(self, symbol: str, new_stop: float) -> bool:
+    # ── SL 올리기만(불변식의 단일 강제 지점) ─────────────────────────────────────────
+    def raise_stop(
+        self,
+        symbol: str,
+        new_stop: float,
+        *,
+        reason: str | None = None,
+        now_iso: str | None = None,
+    ) -> bool:
+        """스톱 상향 1지점. 하향/동일/비유한 = 거부(no-op·로그) — 손실 회피 목적 스톱 확대는
+        아키텍처 red line(architecture.md "포지션 관리 원칙" #1-2)이라 여기 한 곳에서만 막는다.
+
+        관리 경로(TP1 본전·pre-TP1 arm·RUNNER 트레일)가 전부 이 메서드를 지나므로 raise-only 감사는
+        이 함수 하나만 보면 된다(KR ``stop_manager.raise_only`` 와 같은 설계).
+
+        ``now_iso`` 를 주면 상향 성공 시 STOP_MOVED 를 원장에 각인한다(KR
+        shadow_lifecycle.py:4385-4400 payload 동형). 미제공(외부 수동 호출) = 이벤트 없이 상태만
+        변경 — TradeEvent 는 ts 가 필수라 시각 없이 사건을 날조하지 않는다.
+        """
         pos = self.positions.get(symbol)
         if pos is None or not (math.isfinite(new_stop) and new_stop > 0):
             return False
         if new_stop <= pos.stop:
             log.info("raise_stop rejected (lowering) %s: %.4f <= %.4f", symbol, new_stop, pos.stop)
             return False
-        pos.stop = new_stop
+        with self._transaction():   # 관리 경로 안에서 호출되면 중첩 = 상위 경계가 커밋한다
+            prev_stop = pos.stop
+            pos.stop = new_stop
+            self._dirty = True
+            if now_iso is not None:
+                pos.stop_move_seq += 1
+                self._record(TradeEvent(
+                    event_id=f"{pos.trade_id}:stop:{pos.stop_move_seq}",
+                    event_type=TradeEventType.STOP_MOVED,
+                    trade_id=pos.trade_id,
+                    ts=now_iso,
+                    payload={
+                        "symbol": symbol,
+                        "new_stop": new_stop,
+                        "prev_stop": prev_stop,
+                        "reason": reason or "raise_stop",
+                        "state": pos.state,
+                    },
+                ))
         return True
 
     # ── 핵심 tick: 한 심볼의 관측가로 fill/manage 평가 ─────────────────────────────
@@ -316,80 +543,257 @@ class UsShadowBook:
         """관측가 1건 처리. ``sessions_held_fn(entry_date, today)`` = 보유 세션 수(캘린더 주입 —
         book 은 캘린더를 모름). 미주입 = time-stop 비평가(정직 skip).
 
-        ``fills_enabled`` (검수 S2): 진입 touch-fill 의 세션 게이트 — 러너가 REGULAR 세션에서만
-        True 를 준다(시간외 관측가로 leg 를 채우면 net-R 낙관 왜곡). 청산 평가(step 3)는 이 플래그와
+        ``fills_enabled`` (검수 S2): 진입 touch-fill 게이트 — 러너가 REGULAR 세션이고 **신규 진입
+        보류가 없을 때만** True 를 준다(시간외 관측가로 leg 를 채우면 net-R 낙관 왜곡 / 보류 =
+        kill switch·이벤트 임박, us_shadow_runner.run_tick). 청산 평가(step 3)는 이 플래그와
         무관하게 항상 수행(EXIT-always 불변식). plan invalidation reap(step 1)도 항상 — 취소는
-        진입이 아니고, 죽은 thesis 를 세션 밖이라고 살려두지 않는다."""
+        진입이 아니고, 죽은 thesis 를 세션 밖이라고 살려두지 않는다.
+
+        **원자성(S2-1)**: 이 심볼의 변이는 메서드 끝에서 한 번에 확정된다 — 상태를 먼저 영속하고
+        그 다음에 원장을 낸다(:meth:`_commit`). 러너의 tick 말 persist 를 기다리지 않으므로 tick
+        중간 크래시가 "원장에만 있는 청산"을 남기지 못한다."""
         report = UsTickReport()
         if not (math.isfinite(last) and last > 0):
             return report  # 쓰레기 가격에 행동 금지(날조 fill/청산 차단)
 
-        # 1) 계획 무효화: 가격이 plan_stop 관통 → 그 plan 의 pending 전부 reap(shared 결정 로직)
-        for p in [p for p in self.pending if p.symbol == symbol]:
-            if decide_plan_invalidation(plan_stop=p.plan_stop, reference_price=last).should_reap:
-                self.pending = [
-                    q for q in self.pending
-                    if not (q.plan_id == p.plan_id and q.symbol == symbol)
-                ]
-                report.reaped.append(f"{symbol} plan_invalidated@{last}")
-                report.invalidated_symbols.add(symbol)
-                break
+        with self._transaction():
+            # 1) 계획 무효화: 가격이 plan_stop 관통 → 그 plan 의 pending 전부 reap(shared 결정 로직)
+            for p in [p for p in self.pending if p.symbol == symbol]:
+                if decide_plan_invalidation(
+                    plan_stop=p.plan_stop, reference_price=last,
+                ).should_reap:
+                    self.pending = [
+                        q for q in self.pending
+                        if not (q.plan_id == p.plan_id and q.symbol == symbol)
+                    ]
+                    report.reaped.append(f"{symbol} plan_invalidated@{last}")
+                    report.invalidated_symbols.add(symbol)
+                    self._dirty = True
+                    break
 
-        # 2) touch-fill: resting BUY limit — last <= price 면 limit 가격에 체결(P-U4-1 편향 문서화).
-        #    fills_enabled=False(시간외) 면 진입 평가 전체 skip(검수 S2 — off-session leg 체결 차단).
-        for p in [p for p in self.pending if p.symbol == symbol] if fills_enabled else []:
-            if last <= p.price:
-                self._fill_leg(
-                    p, observed_last=last, now_iso=now_iso,
-                    trading_date=trading_date, excd=excd,
+            # 2) touch-fill: resting BUY limit — last <= price 면 limit 가격에 체결(P-U4-1 편향).
+            #    fills_enabled=False(시간외) 면 진입 평가 전체 skip(검수 S2 — off-session 체결 차단).
+            for p in [p for p in self.pending if p.symbol == symbol] if fills_enabled else []:
+                if last <= p.price:
+                    self._fill_leg(
+                        p, observed_last=last, now_iso=now_iso,
+                        trading_date=trading_date, excd=excd,
+                    )
+                    self.pending.remove(p)
+                    report.fills.append(f"{symbol} leg{p.leg_index}@{p.price}")
+
+            # 3) manage: 오픈 포지션 — KR 우선순위 격자 미러(_manage_open_position docstring)
+            pos = self.positions.get(symbol)
+            if pos is not None:
+                pos.mfe_price = max(pos.mfe_price, last)
+                pos.mae_price = min(pos.mae_price or last, last)
+                pos.last_price = last
+                pos.last_quote_trading_date = trading_date
+                self._dirty = True   # 관측 mark 갱신도 stale 판정 축이라 영속 대상이다
+                self._manage_open_position(
+                    pos, last,
+                    now_iso=now_iso,
+                    trading_date=trading_date,
+                    sessions_held_fn=sessions_held_fn,
+                    report=report,
                 )
-                self.pending.remove(p)
-                report.fills.append(f"{symbol} leg{p.leg_index}@{p.price}")
+        return report
 
-        # 3) manage: 오픈 포지션 stop/target/time-stop (우선순위 = stop 먼저 — 보수)
-        pos = self.positions.get(symbol)
-        if pos is not None:
-            pos.mfe_price = max(pos.mfe_price, last)
-            pos.mae_price = min(pos.mae_price or last, last)
-            pos.last_price = last
-            pos.last_quote_trading_date = trading_date
-            if last <= pos.stop:
+    # ── 관리 격자(KR position_manager.PositionManager.manage 미러) ────────────────────
+    def _manage_open_position(
+        self,
+        pos: UsShadowPosition,
+        last: float,
+        *,
+        now_iso: str,
+        trading_date: str,
+        sessions_held_fn: Callable[[str, str], int] | None,
+        report: UsTickReport,
+    ) -> None:
+        """열린 포지션 1건을 관측가 1개로 평가. **한 틱 = 한 단**(KR position_manager.py:55).
+
+        분기 순서(KR position_manager.py:26-41 의 US 사본 — 첫 발화에서 종료):
+
+          1. ``last <= stop``        → 잔량 전량 청산(P0 보호 — 항상 최우선)
+          2. ``last >= target``      → 잔량 전량 청산(P0.5 계획 최종 좌표·US 고유 단)
+          3. INITIAL_RISK ∧ ``last < tp1`` ∧ MFE>=arm_r → 본전 스톱 arm(P3 TIGHTEN·SELL 없음)
+          4. INITIAL_RISK ∧ ``last >= tp1``  → TP1 부분익절 + 본전 스톱(P2) → TP1_LOCKED
+          5. TP1_LOCKED  ∧ ``last >= tp2``  → TP2 부분익절 + 트레일 개시(P2) → RUNNER
+          6. RUNNER                          → 트레일 스톱 상향(P3 TIGHTEN)
+          7. 위 어느 것도 발화 안 함 ∧ 보유 세션 초과 → time-stop 전량 청산(P7 최하위)
+
+        3 이 4 보다 앞이지만 ``last < tp1`` 가드가 있어 TP1 을 선점하지 못한다(KR 3.5 verbatim).
+        스톱 상향은 **평가 후**에 반영되므로 그 틱은 상향 전 스톱으로 판정된다 — 한 틱이 자기
+        스톱을 세우고 동시에 그 스톱에 걸리는 look-ahead 를 차단하는 KR/Chandelier 인과 관례
+        (trade/shared/quant/chandelier.py:206-211)와 동일하다.
+        """
+        symbol = pos.symbol
+
+        # 1) P0 보호 청산 — 사유는 "스톱을 올린 주체"로 분기(KR exit_reason_map.py:74-85 verbatim).
+        if last <= pos.stop:
+            self._close(
+                pos,
+                arrival_price=last,
+                reason=self._stop_exit_reason(pos),
+                now_iso=now_iso,
+                market_exit=True,
+                execution_condition="STOP_MARKET_EXIT",
+            )
+            report.exits.append(f"{symbol} stop@{last}")
+            return
+
+        # 2) P0.5 계획 target 도달 — 잔량 전량(시나리오가 소유한 최종 좌표라 사다리보다 우선).
+        if last >= pos.target:
+            self._close(
+                pos,
+                arrival_price=last,
+                fill_price=pos.target,
+                reason=ExitReason.TAKE_PROFIT,
+                now_iso=now_iso,
+                market_exit=False,
+                execution_condition="TARGET_LIMIT_FILL",
+            )
+            report.exits.append(f"{symbol} target@{pos.target}")
+            return
+
+        r = pos.per_share_risk()
+        if r > 0.0 and math.isfinite(r):
+            tp1_price = pos.avg_price + US_TP1_R * r
+            # 3) P3 pre-TP1 본전 arm(KR arm_breakeven_stop) — 최대유리이탈이 arm_r R 에 닿으면
+            #    스톱을 entry+lock_r*R 로 올린다. +0.9R 갔다 되돌려 -1R 전손실 나던 구멍을 닫는
+            #    조치이고, 스톱 상향뿐이라 리스크는 축소만 된다.
+            #    ⚠️ KR 승계 성질(결함 아님·파리티): 사다리 2차가 체결되면 평단이 내려가고 최고
+            #    관측가는 그대로라(KR shadow_lifecycle.py:2983 ``max(high_water, leg_price)``와 동형)
+            #    MFE_R 이 즉시 arm 문턱을 넘을 수 있다 → 스톱이 현재가 **위**에 armed 되고 다음 틱에
+            #    본전 스톱아웃이 난다. KR 도 같은 좌표에서 같은 결정을 하므로 여기서 임의 가드를
+            #    덧대지 않는다(대칭 유지 · 방향도 조기 청산 = 보수).
+            if pos.state == US_STATE_INITIAL_RISK and last < tp1_price:
+                mfe_r = (pos.mfe_price - pos.avg_price) / r
+                if mfe_r >= US_ARM_R and self.raise_stop(
+                    symbol,
+                    _raise_only(pos.stop, pos.avg_price + US_LOCK_R * r),
+                    reason="breakeven_armed",
+                    now_iso=now_iso,
+                ):
+                    self._reap_pending_under_stop(pos, report)
+                    return
+
+            # 4) P2 TP1 — 열린 수량의 40% 익절 + 잔량 스톱 본전(KR position_manager.py:412-425).
+            if pos.state == US_STATE_INITIAL_RISK and last >= tp1_price:
+                qty = _scale_out_qty(pos.qty, US_TP1_FRACTION)
+                if qty >= 1:
+                    self._partial_exit(
+                        pos, qty,
+                        trigger_price=tp1_price, arrival_price=last, now_iso=now_iso,
+                        tier=ExitTier.TP1, leg_key="tp1",
+                        execution_condition="TP1_LIMIT_FILL",
+                        reason_text="tp1_partial_breakeven_stop",
+                    )
+                    report.exits.append(f"{symbol} tp1_partial{qty}@{tp1_price}")
+                    if pos.qty <= 0:
+                        self._finalize(pos, arrival_price=last, now_iso=now_iso,
+                                       reason=ExitReason.TAKE_PROFIT, tier=ExitTier.TP1)
+                        return
+                    pos.state = US_STATE_TP1_LOCKED
+                    self.raise_stop(
+                        symbol, _raise_only(pos.stop, pos.avg_price),
+                        reason="tp1_partial_breakeven_stop", now_iso=now_iso,
+                    )
+                    # KR reap ②(shadow_lifecycle.py:2588): INITIAL_RISK 이탈 = 미체결 사다리 leg
+                    # 소멸. 부분익절로 리스크를 덜어낸 뒤 계획 2차를 다시 채우면 anti-martingale
+                    # 예산이 깨진다.
+                    self._reap_pending(pos, report, trigger="tp1_state_exit")
+                    return
+                # 좌표는 닿았는데 덜 수량이 1주 미만(잔량 2주 x 40% = 0) — 조용히 넘어가면 "TP1 이
+                # 왜 발화 안 했나"가 사후에 복원 불가다. KR 은 같은 자리에서 reject 영수증
+                # ``exit_qty_below_one``(position_manager.py:428)을 남긴다 — 같은 라벨로 각인한다.
+                report.rejects.append(f"{symbol} tp1 exit_qty_below_one")
+
+            # 5) P2 TP2 — 잔량 절반 익절 + 트레일 개시(KR position_manager.py:432-449).
+            if pos.state == US_STATE_TP1_LOCKED and last >= pos.avg_price + US_TP2_R * r:
+                tp2_price = pos.avg_price + US_TP2_R * r
+                qty = _scale_out_qty(pos.qty, US_TP2_FRACTION)
+                if qty >= 1:
+                    self._partial_exit(
+                        pos, qty,
+                        trigger_price=tp2_price, arrival_price=last, now_iso=now_iso,
+                        tier=ExitTier.TP2, leg_key="tp2",
+                        execution_condition="TP2_LIMIT_FILL",
+                        reason_text="tp2_partial_start_trail",
+                    )
+                    report.exits.append(f"{symbol} tp2_partial{qty}@{tp2_price}")
+                    if pos.qty <= 0:
+                        self._finalize(pos, arrival_price=last, now_iso=now_iso,
+                                       reason=ExitReason.TAKE_PROFIT, tier=ExitTier.TP2)
+                        return
+                    pos.state = US_STATE_RUNNER
+                    self.raise_stop(
+                        symbol, _raise_only(pos.stop, pos.mfe_price - US_TRAIL_R * r),
+                        reason="tp2_partial_start_trail", now_iso=now_iso,
+                    )
+                    return
+                report.rejects.append(f"{symbol} tp2 exit_qty_below_one")  # KR 동형 영수증
+
+            # 6) P3 RUNNER 트레일 — 최고 **관측**가 - trail_r*R(폴 사이 고가 미관측 = 보수 방향).
+            if pos.state == US_STATE_RUNNER and self.raise_stop(
+                symbol, _raise_only(pos.stop, pos.mfe_price - US_TRAIL_R * r),
+                reason="trail_raise", now_iso=now_iso,
+            ):
+                return
+
+        # 7) P7 time-stop(최하위) — 위에서 아무것도 발화하지 않은 틱에만.
+        if sessions_held_fn is not None:
+            held = sessions_held_fn(pos.entry_trading_date, trading_date)
+            if held >= pos.time_stop_sessions:
                 self._close(
                     pos,
                     arrival_price=last,
-                    reason=(
-                        ExitReason.PROTECTIVE_STOP_HIT
-                        if pos.stop <= pos.initial_stop else ExitReason.TRAILING_STOP_HIT
-                    ),
+                    reason=ExitReason.TIME_STOP,
                     now_iso=now_iso,
                     market_exit=True,
-                    execution_condition="STOP_MARKET_EXIT",
+                    execution_condition="TIME_STOP_MARKET_EXIT",
                 )
-                report.exits.append(f"{symbol} stop@{last}")
-            elif last >= pos.target:
-                self._close(
-                    pos,
-                    arrival_price=last,
-                    fill_price=pos.target,
-                    reason=ExitReason.TAKE_PROFIT,
-                    now_iso=now_iso,
-                    market_exit=False,
-                    execution_condition="TARGET_LIMIT_FILL",
-                )
-                report.exits.append(f"{symbol} target@{pos.target}")
-            elif sessions_held_fn is not None:
-                held = sessions_held_fn(pos.entry_trading_date, trading_date)
-                if held >= pos.time_stop_sessions:
-                    self._close(
-                        pos,
-                        arrival_price=last,
-                        reason=ExitReason.TIME_STOP,
-                        now_iso=now_iso,
-                        market_exit=True,
-                        execution_condition="TIME_STOP_MARKET_EXIT",
-                    )
-                    report.exits.append(f"{symbol} time_stop@{last}")
-        return report
+                report.exits.append(f"{symbol} time_stop@{last}")
+
+    @staticmethod
+    def _stop_exit_reason(pos: UsShadowPosition) -> ExitReason:
+        """스톱 관통 사유 분류 — KR ``map_exit_reason``(exit_reason_map.py:74-85) 사본.
+
+        스톱을 한 번도 올리지 않았으면 보호 스톱, 올렸는데 아직 INITIAL_RISK 면 그 상향의 유일한
+        출처가 pre-TP1 본전 arm 이므로 BREAKEVEN, 그 외(TP1_LOCKED/RUNNER)는 TRAILING.
+        """
+        if math.isclose(pos.stop, pos.initial_stop, rel_tol=1e-9, abs_tol=1e-9):
+            return ExitReason.PROTECTIVE_STOP_HIT
+        if pos.state == US_STATE_INITIAL_RISK:
+            return ExitReason.BREAKEVEN_STOP_HIT
+        return ExitReason.TRAILING_STOP_HIT
+
+    def _reap_pending(
+        self, pos: UsShadowPosition, report: UsTickReport, *, trigger: str,
+    ) -> None:
+        """이 심볼의 미체결 사다리 leg 을 걷는다. **thesis 무효화가 아니다** —
+        ``report.invalidated_symbols`` 에는 넣지 않는다(러너가 그걸로 관심종목을 제거하는데,
+        계획대로 익절해 사다리를 접은 것을 "무효화"로 기록하면 거짓 사유가 남는다)."""
+        remaining = [p for p in self.pending if p.symbol != pos.symbol]
+        if len(remaining) != len(self.pending):
+            self.pending = remaining
+            self._dirty = True
+            report.reaped.append(f"{pos.symbol} {trigger}")
+
+    def _reap_pending_under_stop(
+        self, pos: UsShadowPosition, report: UsTickReport,
+    ) -> None:
+        """스톱 래칫이 미체결 leg 을 무의미하게 만들면 그 leg 을 취소(KR shadow_lifecycle.py:2593
+        "arm_breakeven 래칫 disarm" 사본). 스톱 이하의 지정가를 채우는 것 = 체결 즉시 스톱아웃이
+        예정된 매수라 왕복 비용만 남는다. 본전 arm 은 상태를 INITIAL_RISK 로 둔 채 스톱만 올리므로
+        위 ``_reap_pending``(상태 이탈 축)이 못 잡는 경로다."""
+        remaining = [
+            p for p in self.pending if not (p.symbol == pos.symbol and p.price <= pos.stop)
+        ]
+        if len(remaining) != len(self.pending):
+            self.pending = remaining
+            self._dirty = True
+            report.reaped.append(f"{pos.symbol} stop_ratchet_above_leg")
 
     # ── 내부: 체결/청산 + 원장 emit ──────────────────────────────────────────────
     def _fill_provenance(
@@ -507,9 +911,17 @@ class UsShadowBook:
                     "plan_id": leg.plan_id,
                     "leg_index": leg.leg_index,
                     "llm_selection": dict(leg.approval_lineage),
+                    # G7: KR 과 **같은 좌표**로 싣는다 — feature_snapshot["entry_meta"]
+                    # ["external_context"](trade/infra/runtime/shadow_lifecycle.py:1462·5493).
+                    # 스탬프 없으면 키 자체를 만들지 않는다(honest 결측·구 레코드 동형).
+                    **(
+                        {"entry_meta": {"external_context": dict(leg.external_context)}}
+                        if leg.external_context
+                        else {}
+                    ),
                 },
             )
-            self._emit(TradeEvent(
+            self._record(TradeEvent(
                 event_id=f"{trade_id}:entry",
                 event_type=TradeEventType.ENTRY_SNAPSHOT,
                 trade_id=trade_id,
@@ -523,7 +935,7 @@ class UsShadowBook:
             pos.entry_arrival_notional += observed_last * leg.qty
             pos.entry_filled_qty += leg.qty
             pos.entry_arrival_price = pos.entry_arrival_notional / pos.entry_filled_qty
-        self._emit(TradeEvent(
+        self._record(TradeEvent(
             event_id=f"{pos.trade_id}:fill:leg{leg.leg_index}",
             event_type=TradeEventType.FILL,
             trade_id=pos.trade_id,
@@ -553,6 +965,237 @@ class UsShadowBook:
             },
         ))
 
+    def _book_exit_leg(
+        self,
+        pos: UsShadowPosition,
+        qty: int,
+        *,
+        exit_price: float,
+        arrival_price: float,
+        now_iso: str,
+        execution_condition: str,
+        market_exit: bool,
+        trigger_price: float,
+        gap_through: bool,
+        leg_key: str,
+        tier: ExitTier,
+        reason: ExitReason,
+        reason_text: str,
+    ) -> None:
+        """청산 leg 1건(부분·최종 공용): EXIT_SIGNAL + FILL 각인 + 누적 + 수량 차감.
+
+        비용을 **leg 단위**로 계상하는 이유: TAF 는 per-trade cap 이라 분할 매도를 총량 1회로
+        근사하면 비용이 과소계상된다(``realized_costs_usd`` docstring 의 명시 규약 — KR 과 다른 점).
+        따라서 부분익절이 있는 trade 의 총비용 >= 전량 1회 청산의 비용이며, 이는 보수 방향이다.
+        """
+        net = realized_net_usd(pos.avg_price, exit_price, qty, self._cost)
+        commission, sec_fee, taf = realized_costs_usd(
+            pos.avg_price, exit_price, qty, self._cost
+        )
+        self.realized_net_usd_total += net
+        pos.realized_net_usd_sum += net
+        pos.realized_commission_usd_sum += commission
+        pos.realized_sell_fee_usd_sum += sec_fee + taf
+        pos.closed_qty_sum += qty
+        pos.exit_notional_sum += exit_price * qty
+        pos.exit_arrival_notional_sum += arrival_price * qty
+        pos.qty -= qty
+
+        self._record(TradeEvent(
+            event_id=f"{pos.trade_id}:exit-signal:{leg_key}",
+            event_type=TradeEventType.EXIT_SIGNAL,
+            trade_id=pos.trade_id,
+            ts=now_iso,
+            payload={
+                "symbol": pos.symbol,
+                "exit_reason": reason.value,
+                "exit_tier": tier.value,
+                "exit_qty": qty,
+                "remaining_qty": pos.qty,
+                "reason": reason_text,
+            },
+        ))
+        self._record(TradeEvent(
+            event_id=(
+                f"{pos.trade_id}:exit-fill"
+                if leg_key == "final"
+                else f"{pos.trade_id}:exit-fill:{leg_key}"
+            ),
+            event_type=TradeEventType.FILL,
+            trade_id=pos.trade_id,
+            ts=now_iso,
+            payload={
+                **TradeFill(
+                    side=TradeSide.LONG,
+                    qty=qty,
+                    price_krw=exit_price,
+                    ts=now_iso,
+                    fill_id=(
+                        f"{pos.trade_id}:exit"
+                        if leg_key == "final"
+                        else f"{pos.trade_id}:exit:{leg_key}"
+                    ),
+                ).to_dict(),
+                "symbol": pos.symbol,
+                "exit_tier": tier.value,
+                **self._fill_provenance(
+                    observed_price=arrival_price,
+                    fill_price=exit_price,
+                    qty=qty,
+                    now_iso=now_iso,
+                    execution_side="SELL",
+                    execution_condition=execution_condition,
+                    trigger_price=trigger_price,
+                    gap_through=gap_through,
+                    market_fill=market_exit,
+                ),
+            },
+        ))
+
+    def _partial_exit(
+        self,
+        pos: UsShadowPosition,
+        qty: int,
+        *,
+        trigger_price: float,
+        arrival_price: float,
+        now_iso: str,
+        tier: ExitTier,
+        leg_key: str,
+        execution_condition: str,
+        reason_text: str,
+    ) -> None:
+        """TP 사다리 부분익절 — resting limit SELL 이므로 **지정가로 보수 기록**한다(관측가는
+        지정가 이상이지만 그 초과분을 실현했다고 주장하지 않는다 = target 청산과 같은 규약).
+        잔량 리스크는 축소만 된다(수량 감소 + 호출부의 스톱 상향)."""
+        self._book_exit_leg(
+            pos, qty,
+            exit_price=trigger_price,
+            arrival_price=arrival_price,
+            now_iso=now_iso,
+            execution_condition=execution_condition,
+            market_exit=False,
+            trigger_price=trigger_price,
+            gap_through=arrival_price > trigger_price,
+            leg_key=leg_key,
+            tier=tier,
+            reason=ExitReason.TAKE_PROFIT,
+            reason_text=reason_text,
+        )
+
+    def _finalize(
+        self,
+        pos: UsShadowPosition,
+        *,
+        arrival_price: float,
+        now_iso: str,
+        reason: ExitReason,
+        tier: ExitTier,
+    ) -> None:
+        """마지막 leg 이후 TRADE_CLOSED 1회 — 수량·체결가는 **모든 leg 누적**(부분익절 포함).
+
+        KR ``_build_closed_outcome``(shadow_lifecycle.py:5527-5545) 규약 동형: closed_qty =
+        누적, exit VWAP = 누적 notional / 누적 수량, net = leg net 합.
+
+        **R 단위(quant 감사 A8/S2, 2026-08-23 — 이중정의 제거)**: 정산 R = ``per_share_risk()`` =
+        **실체결 평단 - 최초 스톱**. 즉 관리 사다리(TP1/TP2/트레일 좌표)가 쓰는 R 과 같은 값이다.
+        구 코드는 진입 tick 에 동결한 **계획** R(``plan_total_risk_usd / plan_target_qty`` = 사다리
+        전량 체결 가정의 blended)을 정산에만 따로 썼다 → leg1 만 체결된 코호트(가격이 2차까지 안
+        빠진 **승자** 편향)에서 분모가 작아져 관리가 "1.0R TP" 로 낸 청산이 원장엔 1.25R 로 계상됐다
+        (감사 재현: leg1 100x60 · leg2 96x40 · stop 92 → 계획 6.40 vs 실체결 8.0). 두 정의는 계획
+        전량 체결 시 항등(Σq(p-s)/Σq)이므로, 항등이 깨지는 경우는 부분체결뿐이고 그때 참인 값은
+        **실제로 감수한 리스크**다. 계획 R 은 버리지 않고 payload 에 병기한다(예산 단위 뷰 보존).
+        """
+        total_qty = pos.closed_qty_sum
+        exit_vwap = pos.exit_notional_sum / total_qty if total_qty > 0 else pos.avg_price
+        exit_arrival_vwap = (
+            pos.exit_arrival_notional_sum / total_qty if total_qty > 0 else arrival_price
+        )
+        realized_risk = pos.per_share_risk()
+        plan_risk = pos.initial_risk_per_share
+        plan_risk_usable = (
+            plan_risk is not None and math.isfinite(plan_risk) and plan_risk > 0.0
+        )
+        risk_per_share: float | None
+        if realized_risk > 0.0 and math.isfinite(realized_risk):
+            risk_per_share = realized_risk
+        else:
+            # 실체결 R 이 비정상(손상 상태) — 계획 R 로만 정직하게 폴백하고, 그것도 없으면 None
+            # (0 을 넣어 R 배수를 날조하지 않는다 · compute_pnl_attribution 은 None 을 받아 realized_r
+            #  을 None 으로 낸다).
+            risk_per_share = plan_risk if plan_risk_usable else None
+            log.error(
+                "us_shadow_finalize_realized_risk_invalid symbol=%s avg=%s initial_stop=%s",
+                pos.symbol, pos.avg_price, pos.initial_stop,
+            )
+        # KR ``Position`` 불변식(trade/manage/models.py:484-497)의 US 대응: 계획대로 **전량** 체결된
+        # trade 는 계획 R 과 실체결 R 이 항등이어야 한다. 어긋나면 사이징/영속 손상이므로 각인한다
+        # (여기서 raise 하지 않는 이유 = 이 시점엔 청산 leg 이 이미 기록됐고, 예외를 던지면 그 청산이
+        #  TRADE_CLOSED 없이 남아 원장이 더 나빠진다 — 정직한 error 로그 + 실체결 R 사용).
+        if (
+            plan_risk_usable
+            and pos.target_qty
+            and pos.entry_filled_qty == pos.target_qty
+            and not math.isclose(plan_risk, realized_risk, rel_tol=1e-6, abs_tol=1e-6)
+        ):
+            log.error(
+                "us_shadow_risk_definition_mismatch symbol=%s plan_r=%s realized_r=%s "
+                "filled=%s target=%s",
+                pos.symbol, plan_risk, realized_risk, pos.entry_filled_qty, pos.target_qty,
+            )
+        pnl = compute_pnl_attribution(
+            target_qty=max(pos.target_qty or total_qty, total_qty),
+            closed_qty=total_qty,
+            entry_avg_fill_price=pos.avg_price,
+            exit_avg_fill_price=exit_vwap,
+            entry_arrival_price=pos.entry_arrival_price,
+            exit_arrival_price=exit_arrival_vwap,
+            commission_krw=pos.realized_commission_usd_sum,
+            securities_transaction_tax_krw=pos.realized_sell_fee_usd_sum,
+            agriculture_surtax_krw=0.0,
+            initial_risk_per_share_krw=risk_per_share,
+        )
+        mfe_move = max(0.0, pos.mfe_price - pos.avg_price)
+        mae_move = min(0.0, pos.mae_price - pos.avg_price)
+        excursions = Excursions(
+            mfe_pct=mfe_move / pos.avg_price * 100.0,
+            mae_pct=mae_move / pos.avg_price * 100.0,
+            mfe_r=mfe_move / risk_per_share if risk_per_share else None,
+            mae_r=mae_move / risk_per_share if risk_per_share else None,
+            mfe_bar=-1,
+            mae_bar=-1,
+        )
+        outcome = ClosedOutcome(
+            exit_reason=reason,
+            exit_tier=tier,
+            closed_qty=total_qty,
+            exit_decision_ts=now_iso,
+            exit_avg_fill_price_krw=exit_vwap,    # USD (통화 규약)
+            exit_arrival_price_krw=exit_arrival_vwap,
+            final_stop_price_krw=pos.stop,
+            excursions=excursions,
+            pnl=pnl,
+        )
+        self._record(TradeEvent(
+            event_id=f"{pos.trade_id}:closed",
+            event_type=TradeEventType.TRADE_CLOSED,
+            trade_id=pos.trade_id,
+            ts=now_iso,
+            payload={
+                **outcome.to_dict(),
+                "net_usd": pos.realized_net_usd_sum,
+                # R 단위 정직 각인(A8): 무엇으로 나눈 R 인지와, 계획이 가정했던 R 을 함께 남긴다.
+                "risk_per_share_usd": risk_per_share,
+                "risk_basis": "REALIZED_ENTRY_MINUS_INITIAL_STOP",
+                "plan_risk_per_share_usd": plan_risk if plan_risk_usable else None,
+                "entry_filled_qty": pos.entry_filled_qty,
+                "plan_target_qty": pos.target_qty,
+            },
+        ))
+        # 남은 pending(같은 심볼 2차 등)은 포지션 종결과 함께 reap — 청산된 thesis 에 재진입 금지
+        self.pending = [p for p in self.pending if p.symbol != pos.symbol]
+        del self.positions[pos.symbol]
+
     def _close(
         self,
         pos: UsShadowPosition,
@@ -564,6 +1207,8 @@ class UsShadowBook:
         execution_condition: str,
         fill_price: float | None = None,
     ) -> None:
+        """잔량 전량 청산(FINAL leg) + TRADE_CLOSED. 부분익절이 선행했으면 그 leg 들이 이미
+        누적돼 있으므로 여기서 나가는 TRADE_CLOSED 는 trade 전체를 요약한다."""
         exit_price = (
             fill_price
             if fill_price is not None
@@ -571,88 +1216,34 @@ class UsShadowBook:
             if market_exit
             else arrival_price
         )
-        net = realized_net_usd(pos.avg_price, exit_price, pos.qty, self._cost)
-        self.realized_net_usd_total += net
-        commission, sec_fee, taf = realized_costs_usd(
-            pos.avg_price, exit_price, pos.qty, self._cost
+        self._book_exit_leg(
+            pos, pos.qty,
+            exit_price=exit_price,
+            arrival_price=arrival_price,
+            now_iso=now_iso,
+            execution_condition=execution_condition,
+            market_exit=market_exit,
+            trigger_price=(pos.target if reason is ExitReason.TAKE_PROFIT else pos.stop),
+            gap_through=(
+                arrival_price < pos.stop
+                if reason in {
+                    ExitReason.PROTECTIVE_STOP_HIT,
+                    ExitReason.BREAKEVEN_STOP_HIT,
+                    ExitReason.TRAILING_STOP_HIT,
+                }
+                else arrival_price > pos.target
+                if reason is ExitReason.TAKE_PROFIT
+                else False
+            ),
+            leg_key="final",
+            tier=ExitTier.FINAL,
+            reason=reason,
+            reason_text=execution_condition,
         )
-        risk_per_share = pos.initial_risk_per_share or (pos.avg_price - pos.initial_stop)
-        pnl = compute_pnl_attribution(
-            target_qty=max(pos.target_qty or pos.qty, pos.qty),
-            closed_qty=pos.qty,
-            entry_avg_fill_price=pos.avg_price,
-            exit_avg_fill_price=exit_price,
-            entry_arrival_price=pos.entry_arrival_price,
-            exit_arrival_price=arrival_price,
-            commission_krw=commission,
-            securities_transaction_tax_krw=sec_fee + taf,
-            agriculture_surtax_krw=0.0,
-            initial_risk_per_share_krw=risk_per_share,
+        self._finalize(
+            pos,
+            arrival_price=arrival_price,
+            now_iso=now_iso,
+            reason=reason,
+            tier=ExitTier.FINAL,
         )
-        mfe_move = max(0.0, pos.mfe_price - pos.avg_price)
-        mae_move = min(0.0, pos.mae_price - pos.avg_price)
-        excursions = Excursions(
-            mfe_pct=mfe_move / pos.avg_price * 100.0,
-            mae_pct=mae_move / pos.avg_price * 100.0,
-            mfe_r=mfe_move / risk_per_share if risk_per_share > 0.0 else None,
-            mae_r=mae_move / risk_per_share if risk_per_share > 0.0 else None,
-            mfe_bar=-1,
-            mae_bar=-1,
-        )
-        self._emit(TradeEvent(
-            event_id=f"{pos.trade_id}:exit-fill",
-            event_type=TradeEventType.FILL,
-            trade_id=pos.trade_id,
-            ts=now_iso,
-            payload={
-                **TradeFill(
-                    side=TradeSide.LONG,
-                    qty=pos.qty,
-                    price_krw=exit_price,
-                    ts=now_iso,
-                    fill_id=f"{pos.trade_id}:exit",
-                ).to_dict(),
-                "symbol": pos.symbol,
-                **self._fill_provenance(
-                    observed_price=arrival_price,
-                    fill_price=exit_price,
-                    qty=pos.qty,
-                    now_iso=now_iso,
-                    execution_side="SELL",
-                    execution_condition=execution_condition,
-                    trigger_price=(pos.target if reason is ExitReason.TAKE_PROFIT else pos.stop),
-                    gap_through=(
-                        arrival_price < pos.stop
-                        if reason in {
-                            ExitReason.PROTECTIVE_STOP_HIT,
-                            ExitReason.TRAILING_STOP_HIT,
-                        }
-                        else arrival_price > pos.target
-                        if reason is ExitReason.TAKE_PROFIT
-                        else False
-                    ),
-                    market_fill=market_exit,
-                ),
-            },
-        ))
-        outcome = ClosedOutcome(
-            exit_reason=reason,
-            exit_tier=ExitTier.FINAL,
-            closed_qty=pos.qty,
-            exit_decision_ts=now_iso,
-            exit_avg_fill_price_krw=exit_price,   # USD (통화 규약)
-            exit_arrival_price_krw=arrival_price,
-            final_stop_price_krw=pos.stop,
-            excursions=excursions,
-            pnl=pnl,
-        )
-        self._emit(TradeEvent(
-            event_id=f"{pos.trade_id}:closed",
-            event_type=TradeEventType.TRADE_CLOSED,
-            trade_id=pos.trade_id,
-            ts=now_iso,
-            payload={**outcome.to_dict(), "net_usd": net},
-        ))
-        # 남은 pending(같은 심볼 2차 등)은 포지션 종결과 함께 reap — 청산된 thesis 에 재진입 금지
-        self.pending = [p for p in self.pending if p.symbol != pos.symbol]
-        del self.positions[pos.symbol]

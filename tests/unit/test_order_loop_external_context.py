@@ -428,8 +428,48 @@ def test_stamp_helper_is_pure_observation(tmp_path):
     stamp = ol._external_context_entry_stamp(fake_runtime, symbol=TARGET)
     assert stamp is not None
     assert stamp["bundle_id"] == bundle.bundle_id
+    assert stamp["market"] == "KR"      # 이 루프의 시장 축이 각인된다(S3-3)
+    assert "BUNDLE_IDENTITY_MISMATCH" not in stamp["reason_codes"]
     assert ol._external_context_entry_stamp(fake_runtime, symbol="999999") is None
     _EXTERNAL_CONTEXT_CACHE.clear()
+
+
+def test_us_market_bundle_under_a_kr_symbol_is_flagged_not_adopted(tmp_path):
+    """S3-3(safety-auditor 2026-08-23): 번들 문서는 심볼→번들 **평면 dict** 라 KR·US 가 한 파일에
+    섞인다(실측 2026-08-23 = KR 177 · US 1). 시장 축을 안 넘기면 티커가 겹치는 순간 다른 시장
+    번들이 KR 진입의 근거로 조용히 각인된다 — expected_market 대조가 그 경로를 닫는다."""
+    from trade.infra.runtime import order_loop as ol
+
+    root = tmp_path / "market_axis"
+    root.mkdir()
+    doc = build_external_context_bundles(
+        {}, [TARGET], now=datetime.fromisoformat(_CUTOFF), policy=_POLICY,
+    )
+    foreign = build_decision_feature_bundle(
+        symbol=TARGET, market="US", pit_cutoff=_CUTOFF,
+        sources={"flow": [{
+            "evidence_id": "flow-1", "received_at_utc": "2026-05-28T06:30:00+00:00",
+            "score": 0.4, "confidence": 1.0,
+        }]},
+        policy=_POLICY,
+    )
+    doc["symbols"][TARGET]["bundle"] = foreign.to_dict()
+    path = external_context_bundles_path(root / "state")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(path, doc)
+    _EXTERNAL_CONTEXT_CACHE.clear()
+    fake_runtime = SimpleNamespace(
+        partition=SimpleNamespace(state_dir=root / "state" / "live"),
+        mode=SimpleNamespace(value="live"),
+    )
+    try:
+        stamp = ol._external_context_entry_stamp(fake_runtime, symbol=TARGET)
+        assert stamp is not None                       # 결측이 아니라 **불일치 각인**이다
+        assert stamp["market"] == "KR"
+        assert "BUNDLE_IDENTITY_MISMATCH" in stamp["reason_codes"]
+        assert stamp["counterfactual_allowed"] is False
+    finally:
+        _EXTERNAL_CONTEXT_CACHE.clear()
 
 
 def test_document_authority_above_policy_ceiling_is_clamped_before_the_verdict(tmp_path):
@@ -464,7 +504,9 @@ def test_document_authority_above_policy_ceiling_is_clamped_before_the_verdict(t
     ecs.EXTERNAL_CONTEXT_CACHE.clear()
     ecs._POLICY_CEILING_CACHE.clear()  # 실 config(배포 파일)에서 상한을 다시 읽게 한다
     try:
-        stamp = ecs.external_context_entry_stamp(root / "state", mode="live", symbol=TARGET)
+        stamp = ecs.external_context_entry_stamp(
+            root / "state", mode="live", symbol=TARGET, market=ecs.MARKET_KR,
+        )
         assert stamp is not None
         # 배포 config 의 상한이 곧 강등 결과다 — 상한 자체가 SHADOW 임은 정책 락 테스트가 지킨다.
         assert stamp["authority"] == "SHADOW_DECISION"
@@ -489,7 +531,7 @@ def test_runtime_policy_ceiling_reads_the_deployed_config(tmp_path):
         _write_bundles(root, usable=True)
         ecs.EXTERNAL_CONTEXT_CACHE.clear()
         stamp = ecs.external_context_entry_stamp(
-            root / "state", mode="counterfactual", symbol=TARGET,
+            root / "state", mode="counterfactual", symbol=TARGET, market=ecs.MARKET_KR,
         )
         assert stamp is not None
         assert stamp["authority_clamped"] is False

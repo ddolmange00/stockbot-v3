@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
 from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.shared.contracts.company_analysis import DisclosureFact
@@ -332,6 +333,262 @@ def test_prompt_projection_keeps_multiple_rows_and_long_narrative_facts() -> Non
 
     assert len(projected["rows"]) == 3
     assert len(projected["rows"][0]["text"]) == 520
+
+
+def test_warn_source_file_still_produces_a_plan_and_records_its_degradation(tmp_path) -> None:
+    """2026-08-10~ 진입 0의 근본: 파일 WARN 하나로 후보 전량 폐기(구 ``status != "OK"`` 게이트).
+
+    실물 US 스캔은 6,000+ 종목 yfinance 벌크의 stale tail 때문에 항상 WARN 이라 OK 파일이 실질
+    부재였다. 후보 심볼은 품질 게이트를 통과한 종목이라 stale 목록과 서로소 — 수용하되 WARN 사유는
+    플랜에 각인한다.
+    """
+    shared_observe = tmp_path / "shared-observe"
+    us_observe = tmp_path / "us-observe"
+    doc = _candidate_doc(2)
+    doc["data_quality"] = {
+        "status": "WARN", "provider": "yfinance",
+        "stale_symbols": ["ZZZZZ", "YYYYY"],   # 후보 심볼과 서로소(실물 파일과 동형)
+    }
+    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
+    for index, row in enumerate(doc["candidates"]):
+        _save_analysis(shared_observe, row["symbol"], index)
+
+    report = produce_us_shadow_plan(
+        shared_state_dir=tmp_path / "shared-state",
+        shared_observe_dir=shared_observe,
+        us_state_dir=tmp_path / "us-state",
+        us_observe_dir=us_observe,
+        now=_NOW,
+        model="test-model",
+        generate_fn=lambda _model, facts: _batch_output(facts),
+    )
+
+    assert report.candidates_considered == 2
+    assert report.plan["evaluated_scenario_count"] == 2
+    assert [row["symbol"] for row in report.manifest["scenarios"]] == ["AAAAA", "AAAAB"]
+    assert report.manifest["active"] is True
+    source = report.plan["candidate_source"]
+    assert source["selected_status"] == "WARN"
+    assert source["selected_file"] == "US_CLOSE.json"
+    assert source["files_scanned"] == 1 and source["files_eligible"] == 1
+    assert source["rejected_file_reasons"] == {}
+    assert source["degraded_reasons"] == ["data_quality_status=WARN", "stale_symbols=2"]
+    assert report.plan["candidate_reject_reasons"] == {}
+
+
+def test_stale_listed_candidate_symbol_is_dropped_but_the_file_is_kept(tmp_path) -> None:
+    shared_observe = tmp_path / "shared-observe"
+    us_observe = tmp_path / "us-observe"
+    doc = _candidate_doc(2)
+    doc["data_quality"] = {
+        "status": "WARN", "provider": "yfinance",
+        "stale_symbols": [doc["candidates"][0]["symbol"]],
+    }
+    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
+    for index, row in enumerate(doc["candidates"]):
+        _save_analysis(shared_observe, row["symbol"], index)
+
+    report = produce_us_shadow_plan(
+        shared_state_dir=tmp_path / "shared-state",
+        shared_observe_dir=shared_observe,
+        us_state_dir=tmp_path / "us-state",
+        us_observe_dir=us_observe,
+        now=_NOW,
+        model="test-model",
+        generate_fn=lambda _model, facts: _batch_output(facts),
+    )
+
+    assert report.candidates_considered == 1
+    assert [row["symbol"] for row in report.manifest["scenarios"]] == ["AAAAB"]
+    assert report.plan["candidate_reject_reasons"] == {
+        "symbol_marked_stale_in_source_file": 1,
+    }
+    assert report.candidate_reject_reasons == report.plan["candidate_reject_reasons"]
+
+
+def test_corrupt_and_expired_source_files_are_rejected_with_counted_reasons(tmp_path) -> None:
+    us_observe = tmp_path / "us-observe"
+    corrupt = _candidate_doc(1)
+    corrupt["data_quality"] = {
+        "status": "CORRUPT", "provider": "yfinance", "stale_symbols": [],
+    }
+    write_json(us_observe / "candidates" / "US_CLOSE_corrupt.json", corrupt)
+    stale_file = _candidate_doc(1)
+    stale_file["data_quality"] = {
+        "status": "STALE", "provider": "yfinance", "stale_symbols": [],
+    }
+    write_json(us_observe / "candidates" / "US_CLOSE_stale.json", stale_file)
+    expired = _candidate_doc(1)
+    expired["expires_at"] = "2026-07-29T20:00:00-04:00"
+    write_json(us_observe / "candidates" / "US_CLOSE_expired.json", expired)
+    (us_observe / "candidates" / "US_CLOSE_garbage.json").write_text(
+        "{not json", encoding="utf-8",
+    )
+    calls: list[bool] = []
+
+    report = produce_us_shadow_plan(
+        shared_state_dir=tmp_path / "shared-state",
+        shared_observe_dir=tmp_path / "shared-observe",
+        us_state_dir=tmp_path / "us-state",
+        us_observe_dir=us_observe,
+        now=_NOW,
+        model="test-model",
+        generate_fn=lambda *_: calls.append(True),
+    )
+
+    assert calls == []
+    assert report.candidates_considered == 0
+    assert report.manifest["active"] is False
+    source = report.plan["candidate_source"]
+    assert source["selected_file"] is None and source["selected_status"] is None
+    assert source["files_scanned"] == 4 and source["files_eligible"] == 0
+    assert source["rejected_file_reasons"] == {
+        "data_quality_status_corrupt": 1,
+        "data_quality_status_stale": 1,
+        "expired": 1,
+        "unreadable_or_invalid_schema": 1,
+    }
+    # files_eligible + 거부 사유 합 == files_scanned (사유 없는 유실 금지)
+    assert source["files_eligible"] + sum(source["rejected_file_reasons"].values()) == 4
+    assert (
+        "NO_USABLE_US_CANDIDATE_FILE:data_quality_status_corrupt=1,"
+        "data_quality_status_stale=1,expired=1,unreadable_or_invalid_schema=1"
+    ) in report.plan["data_gaps"]
+
+
+def test_scan_run_evidence_provider_health_is_imprinted_on_the_plan(tmp_path) -> None:
+    shared_observe = tmp_path / "shared-observe"
+    us_observe = tmp_path / "us-observe"
+    doc = _candidate_doc(1)
+    doc["data_quality"] = {
+        "status": "WARN", "provider": "yfinance", "stale_symbols": ["ZZZZZ"],
+    }
+    doc["provenance"] = {"run_id": "us-run-1", "generator": "us_scan"}
+    doc["scan_run_evidence"] = {
+        "schema_version": "scan_run_evidence.v1",
+        "scan_run_id": "us-run-1",
+        "market": "US",
+        "scan_profile": "us_scan_v1",
+        "pit_cutoff": "2026-07-30T18:30:00+00:00",
+        "started_at": "2026-07-30T18:30:00+00:00",
+        "completed_at": "2026-07-30T18:30:00+00:00",
+        "generator_revision": "git:test",
+        "universe_count": 6174,
+        "filtered_count": 2635,
+        "scout_count": 901,
+        "candidate_count": 1,
+        "providers": [{
+            "source": "yfinance",
+            "revision": "bars:yfinance:2026-07-30",
+            "as_of": "2026-07-30T18:30:00+00:00",
+            "health": "STALE",
+            "coverage": 0.96,
+            "blank_reason": "partial bar coverage: stale=144 missing_bars=4 failed_batches=0",
+        }],
+    }
+    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
+    _save_analysis(shared_observe, doc["candidates"][0]["symbol"])
+
+    report = produce_us_shadow_plan(
+        shared_state_dir=tmp_path / "shared-state",
+        shared_observe_dir=shared_observe,
+        us_state_dir=tmp_path / "us-state",
+        us_observe_dir=us_observe,
+        now=_NOW,
+        model="test-model",
+        generate_fn=lambda _model, facts: _batch_output(facts),
+    )
+
+    assert report.plan["candidate_source"]["degraded_reasons"] == [
+        "data_quality_status=WARN",
+        "stale_symbols=1",
+        "provider:yfinance:STALE:partial bar coverage: "
+        "stale=144 missing_bars=4 failed_batches=0",
+    ]
+    assert len(report.manifest["scenarios"]) == 1
+
+
+def _collapsed_scan_doc(coverage: float | None, *, quality_passed: int = 20) -> dict:
+    """2026-08-18 실물 형상 — 유니버스 6,174 중 quality 통과 20(배치 실패 0 · 전부 stale)."""
+    doc = _candidate_doc(1)
+    doc["data_quality"] = {
+        "status": "WARN", "provider": "yfinance", "stale_symbols": ["ZZZZZ"],
+    }
+    doc["provenance"] = {"run_id": "us-run-1", "generator": "us_scan"}
+    doc["scan_run_evidence"] = {
+        "schema_version": "scan_run_evidence.v1",
+        "scan_run_id": "us-run-1",
+        "market": "US",
+        "scan_profile": "us_scan_v1",
+        "pit_cutoff": "2026-07-30T18:30:00+00:00",
+        "started_at": "2026-07-30T18:30:00+00:00",
+        "completed_at": "2026-07-30T18:30:00+00:00",
+        "generator_revision": "git:test",
+        "universe_count": 6174,
+        "filtered_count": quality_passed,
+        "scout_count": 1,
+        "candidate_count": 1,
+        "providers": [{
+            "source": "yfinance",
+            "revision": "bars:yfinance:2026-07-30",
+            "as_of": "2026-07-30T18:30:00+00:00",
+            "health": "STALE",
+            "coverage": coverage,
+            "blank_reason": "partial bar coverage: stale=6143 missing_bars=11 failed_batches=0",
+        }],
+    }
+    return doc
+
+
+def _plan_from(tmp_path, doc: dict):
+    shared_observe = tmp_path / "shared-observe"
+    us_observe = tmp_path / "us-observe"
+    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
+    _save_analysis(shared_observe, doc["candidates"][0]["symbol"])
+    return produce_us_shadow_plan(
+        shared_state_dir=tmp_path / "shared-state",
+        shared_observe_dir=shared_observe,
+        us_state_dir=tmp_path / "us-state",
+        us_observe_dir=us_observe,
+        now=_NOW,
+        model="test-model",
+        generate_fn=lambda _model, facts: _batch_output(facts),
+    )
+
+
+def test_collapsed_cross_section_is_accepted_but_tagged_as_a_degraded_cohort(tmp_path) -> None:
+    """A11 — 붕괴 단면(quality 20/6,174)의 후보는 알파가 아니라 데이터 생존 편향이다.
+
+    거부하면 "왜 진입이 없었나"가 다시 사라지므로 수용하되, 그날 표본을 측정에서 분리할 수 있게
+    ``degraded_cohort`` 를 플랜에 각인한다.
+    """
+    report = _plan_from(tmp_path, _collapsed_scan_doc(20 / 6174))
+
+    assert len(report.manifest["scenarios"]) == 1          # 레인은 살아 있다(거부 아님)
+    source = report.plan["candidate_source"]
+    assert source["bar_coverage"] == pytest.approx(0.00324, rel=1e-2)
+    assert source["cohort_tags"] == ["degraded_cohort:bar_coverage=0.0032"]
+    assert report.plan["cohort_tags"] == source["cohort_tags"]
+    assert "DEGRADED_COHORT:degraded_cohort:bar_coverage=0.0032" in report.plan["data_gaps"]
+
+
+def test_a_healthy_cross_section_carries_no_cohort_tag(tmp_path) -> None:
+    report = _plan_from(tmp_path, _collapsed_scan_doc(0.96, quality_passed=5900))
+
+    assert report.plan["candidate_source"]["bar_coverage"] == pytest.approx(0.96)
+    assert report.plan["cohort_tags"] == []
+    assert not any(gap.startswith("DEGRADED_COHORT") for gap in report.plan["data_gaps"])
+
+
+def test_a_file_without_coverage_evidence_is_tagged_unknown_not_assumed_healthy(
+    tmp_path,
+) -> None:
+    """구 파일(scan_run_evidence 없음)은 "정상"이 아니라 "모름"이다 — 침묵 통과 금지."""
+    doc = _candidate_doc(1)
+    report = _plan_from(tmp_path, doc)
+
+    assert report.plan["candidate_source"]["bar_coverage"] is None
+    assert report.plan["cohort_tags"] == ["degraded_cohort:bar_coverage_unknown"]
 
 
 def test_tampered_cached_plan_is_regenerated_before_publish(tmp_path) -> None:

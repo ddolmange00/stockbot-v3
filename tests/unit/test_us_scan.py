@@ -14,9 +14,11 @@ import pytest
 from trade.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.instrument_evidence import ScanRunEvidence
+from trade.shared.paths import us_market_ohlcv_cache_dir
 from trade.shared.us_calendar import UsTradingCalendar
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsSymbol
+from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import UsSectorMap, UsSectorRow
 from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
 from us_trade.observe.us_candidate_writer import (
@@ -547,6 +549,157 @@ class TestUsWriterEvidenceDiscipline:
         doc = json.loads(dest.read_text(encoding="utf-8"))
         assert "scan_run_evidence" not in doc              # 구 파일과 동일 형태
         assert parse_candidate_file(doc).scan_run_evidence is None
+
+
+class TestHistoryWriteThrough:
+    """스캔이 이미 받은 벌크의 per-date 영속(신규 네트워크 0) — 없으면 횡단면이 프로세스와 함께 증발."""
+
+    def _store(self, tmp_path):
+        return UsMarketOhlcvStore(us_market_ohlcv_cache_dir(tmp_path / "state"), calendar=_CAL)
+
+    def test_bulk_is_persisted_per_completed_session(self, tmp_path):
+        store = self._store(tmp_path)
+        summary = run_us_scan(
+            _config(), now=_NOW, output_dir=tmp_path / "candidates",
+            load_universe=lambda: _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False)),
+            fetch_bars=lambda _syms: _bulk({"MOMO": _uptrend(), "FLAT": _flat()}),
+            calendar=_CAL, history_store=store,
+        )
+        assert summary.written == 1                    # 후보 산출은 그대로
+        assert summary.history_counts["dates_written"] == 300
+        assert summary.history_counts["rows_written"] == 600
+        # 게이트에서 탈락한 종목(FLAT: 셋업 없음)도 원장에는 남는다 — 원장은 후보가 아니라
+        # 그날의 횡단면 전체이고, 그게 forward 측정의 표본이다.
+        series = store.close_series(["MOMO", "FLAT"])
+        assert len(series["FLAT"]) == 300
+        assert store.load_cached_trading_days(limit=1) == [_LATEST.strftime("%Y%m%d")]
+
+    def test_second_scan_same_session_adds_no_new_date(self, tmp_path):
+        store = self._store(tmp_path)
+        run_kwargs = {
+            "now": _NOW,
+            "output_dir": tmp_path / "candidates",
+            "load_universe": lambda: _universe(("MOMO", "NASDAQ", False)),
+            "fetch_bars": lambda _syms: _bulk({"MOMO": _uptrend()}),
+            "calendar": _CAL,
+            "history_store": store,
+        }
+        run_us_scan(_config(), **run_kwargs)
+        again = run_us_scan(_config(), **run_kwargs)
+        assert again.history_counts["dates_written"] == 0
+        assert again.history_counts["dates_existing"] == 300
+
+    def test_symbols_are_keyed_by_the_canonical_listing_symbol(self, tmp_path):
+        store = self._store(tmp_path)
+        universe = NasdaqUniverse(
+            symbols=(
+                UsSymbol(
+                    symbol="BRK.A", yf_symbol="BRK-A", exchange="NYSE",
+                    is_etf=False, security_name="Berkshire",
+                ),
+            ),
+            counts={"raw": 1, "kept": 1},
+        )
+        run_us_scan(
+            _config(), now=_NOW, output_dir=tmp_path / "candidates",
+            load_universe=lambda: universe,
+            fetch_bars=lambda _syms: _bulk({"BRK-A": _uptrend()}),
+            calendar=_CAL, history_store=store,
+        )
+        assert len(store.close_series(["BRK.A"])["BRK.A"]) == 300
+        assert store.close_series(["BRK-A"])["BRK-A"] == ()
+
+    def test_store_failure_is_fail_soft_and_never_eats_the_candidate_file(self, tmp_path):
+        class _Broken:
+            def write_through(self, *_args, **_kwargs):
+                raise OSError("disk full")
+
+        summary = run_us_scan(
+            _config(), now=_NOW, output_dir=tmp_path,
+            load_universe=lambda: _universe(("MOMO", "NASDAQ", False)),
+            fetch_bars=lambda _syms: _bulk({"MOMO": _uptrend()}),
+            calendar=_CAL, history_store=_Broken(),
+        )
+        assert summary.written == 1
+        assert (tmp_path / "US_CLOSE_2026-07-10.json").exists()
+        assert summary.drop_reasons["history_store_unavailable"] == 1
+        assert summary.history_counts == {}
+        # 심볼 드롭이 아니므로 퍼널 receipt 에는 절대 들어가지 않는다(단위 혼합 금지).
+        stages = {r.reason_code for r in summary.scan_run_evidence.rejects}
+        assert "HISTORY_STORE_UNAVAILABLE" not in stages
+
+    def test_stale_degraded_pass_backfills_one_session_even_without_failed_batches(
+        self, tmp_path
+    ):
+        """A7ⓐ — 열화 판정이 ``failed_batches`` 하나뿐이면 stale 붕괴 패스를 못 잡는다.
+
+        실측(2026-08-18): batch 실패 0 인데 stale 6,143/6,174 — yfinance 가 **성공적으로** 낡은
+        봉을 돌려주는 모드다. 그 패스가 2y 를 깊게 백필하면 원장은 불변이라 그 구간이 소수 심볼로
+        영구 고착된다.
+        """
+        stale = dict.fromkeys(_trading_dates(300, end=date(2026, 6, 1)), 15.0)
+        # 유니버스 5종 중 1종만 신선 = quality 통과율 0.2 < 0.5(열화), 배치 실패는 0.
+        universe = _universe(
+            ("MOMO", "NASDAQ", False), ("S1", "NASDAQ", False), ("S2", "NASDAQ", False),
+            ("S3", "NASDAQ", False), ("S4", "NASDAQ", False),
+        )
+        bulk = _bulk({
+            "MOMO": _uptrend(), "S1": stale, "S2": stale, "S3": stale, "S4": stale,
+        })
+        store = self._store(tmp_path)
+        summary = run_us_scan(
+            _config(), now=_NOW, output_dir=tmp_path / "candidates",
+            load_universe=lambda: universe,
+            fetch_bars=lambda _syms: bulk,
+            calendar=_CAL, history_store=store,
+        )
+
+        assert summary.drop_reasons.get("yf_failed_batches", 0) == 0   # 구 트리거는 침묵
+        assert summary.quality_passed == 1 and summary.universe_size == 5
+        # 얕은 백필(최신 1세션 시도)만 하고 2y 를 굳히지 않는다 — 나머지 326 세션은 미룬다.
+        assert summary.history_counts["dates_deferred"] == 326
+        # 그 1세션마저 커버리지 floor 미달이라 만들어지지 않는다(다음 깨끗한 패스가 복구).
+        assert summary.history_counts["dates_written"] == 0
+        assert summary.history_counts["dates_deferred_low_coverage"] == 1
+        assert store.load_cached_trading_days() == []
+        assert summary.written == 1        # 후보 산출은 그대로(원장은 fail-soft 부작용)
+
+    def test_clean_pass_still_backfills_the_full_history(self, tmp_path):
+        """열화 트리거가 정상 패스를 잡아채지 않는다(백필 회귀 방지)."""
+        universe = _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False))
+        store = self._store(tmp_path)
+        summary = run_us_scan(
+            _config(), now=_NOW, output_dir=tmp_path / "candidates",
+            load_universe=lambda: universe,
+            fetch_bars=lambda _syms: _bulk({"MOMO": _uptrend(), "FLAT": _flat()}),
+            calendar=_CAL, history_store=store,
+        )
+        assert summary.history_counts["dates_written"] == 300
+        assert summary.history_counts["dates_deferred"] == 0
+
+    def test_outage_pass_persists_nothing_at_all(self, tmp_path):
+        """quality 0 = 데이터 사고 — 후보도 원장도 만들지 않는다(구 순서는 원장을 먼저 썼다)."""
+        stale = dict.fromkeys(_trading_dates(300, end=date(2026, 6, 1)), 15.0)
+        store = self._store(tmp_path)
+        summary = run_us_scan(
+            _config(), now=_NOW, output_dir=tmp_path / "candidates",
+            load_universe=lambda: _universe(("S1", "NASDAQ", False)),
+            fetch_bars=lambda _syms: _bulk({"S1": stale}),
+            calendar=_CAL, history_store=store,
+        )
+        assert summary.drop_reasons["no_quality_bars_abort"] == 1
+        assert summary.history_counts == {}
+        assert store.load_cached_trading_days() == []
+
+    def test_no_store_keeps_the_scan_byte_identical(self, tmp_path):
+        summary = _run(
+            _universe(("MOMO", "NASDAQ", False)), _bulk({"MOMO": _uptrend()}),
+            output_dir=tmp_path,
+        )
+        assert summary.history_counts == {}
+        assert summary.written == 1
+        # 원장 파일(US_YYYYMMDD.json)은 하나도 만들어지지 않는다 — 주입 없으면 부작용 0.
+        assert list(tmp_path.glob("US_2*.json")) == []
 
 
 class TestUsExpiresAt:

@@ -31,6 +31,24 @@ Why this module exists
 아래 상수는 전부 **prior(출발점)** 이며 측정 대상이다. 측정 경로가 같은 배선 안에 있다:
 :func:`record_scorecard_signals` 가 발행한 신호를 :func:`settle_external_context_signals` 가
 5 세션 뒤 실제 종가로 정산한다. 표본이 쌓이기 전에는 어떤 상수도 "검증됐다"고 말하지 않는다.
+
+US 대칭(2026-08-23)
+-------------------
+이 층은 KR 표면 섹션만 훑어서 **번들 178 심볼 중 US 는 1건**(KR 관심종목에 섞여 들어온 ATOM)뿐이었고,
+미상 심볼의 시장을 ``"KR"`` 로 하드코딩했으며, 정산은 스스로 "KR 전용 v1 경계"를 선언했다. 아래가
+그 대칭을 닫은 사실이며, **각 축의 판정 근거는 그 함수 도크스트링에 각인**한다:
+
+* **심볼 풀** = KR 표면 섹션 + US 관심종목 원장 + 최신 미만료 US 후보 파일 + US shadow book(합집합)
+  (:func:`collect_us_context_symbols`). 각 소스는 부재/만료/스키마 불일치면 **정직 skip** 이고 사유가
+  번들 문서 ``symbol_sources`` 에 남는다.
+* **시장 각인** = 하드코딩 폐지. 우선순위는 ①저장된 종목분석의 ``market``(생산자 각인) ②그 심볼을
+  가져온 소스(US 원장 = ``US``, KR 섹션 = ``KR``) ③어느 쪽도 아니면 ``UNKNOWN``(발행 보류) 이다 —
+  모르는 시장을 KR 로 위장하면 KR 캘린더로 발행·정산돼 결과가 조용히 틀린다.
+* **증거 어댑터** = ``ownership``(SEC Form 4 ``shares_change`` 부호)·``derivative_positioning``
+  (HIP-3 US 티커 프록시)·``macro`` 는 KR 로직이 그대로 정직하게 성립하고, ``flow`` 만 US 에서
+  **원천 부재**라 :data:`US_GROUP_UNAVAILABLE_NOTES` 로 사유를 밝힌 UNAVAILABLE 이다.
+* **시장별 세션축** = 발행 게이트·세션 키·정산 캘린더가 전부 시장별이다(KR=XKRX, US=NYSE 규칙
+  캘린더). KR 휴장·US 개장일에 US 신호가 ``NON_TRADING_SESSION`` 으로 막히지 않는다.
 """
 from __future__ import annotations
 
@@ -66,17 +84,21 @@ from trade.infra.signal_scorecard_store import (
     SignalScorecardSchemaError,
     SignalScorecardStore,
 )
+from trade.shared.contracts.candidate_schema import CandidateSchemaError, parse_candidate_file
 from trade.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL
 from trade.shared.paths import (
     external_context_bundles_path,
     external_context_policy_path,
     market_ohlcv_cache_dir,
     signal_scorecard_path,
+    us_market_ohlcv_cache_dir,
+    watchlist_path,
 )
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.text_hygiene import injection_reason
-from trade.shared.utils.time_utils import market_trading_date
+from trade.shared.utils.time_utils import is_expired, market_trading_date
+from trade.shared.watchlist import WatchlistCurationStore, WatchlistStoreError
 from trade.strategy.signals.flow_signals.supply_flow import (
     InvestorFlowDay,
     SupplyFlowParams,
@@ -134,6 +156,21 @@ _MACRO_CONFIRMATION_SCORE = {"CONFIRMED_RISK_ON": 1.0, "CONFIRMED_RISK_OFF": -1.
 # 0.35 = 미국 발표의 확인 반응이 KR 개별 종목까지 오는 경로가 간접적(2년물·달러 → 나스닥 → 외국인
 # 수급)이라는 사실의 반영. 그룹 자체는 전 종목 공통 값이므로 종목 선별력이 아니라 레짐 배경이다.
 _MACRO_CONFIDENCE = 0.35
+
+# 시장 코드. ``UNKNOWN`` 은 "어느 시장인지 모른다"는 사실 그대로이며 발행·정산이 보류된다 —
+# 모르는 시장을 KR 로 위장하면 KR 캘린더로 발행돼 결과가 조용히 틀린다.
+MARKET_KR = "KR"
+MARKET_US = "US"
+MARKET_UNKNOWN = "UNKNOWN"
+
+# 시장별로 **원천이 다른** 그룹의 사유(시장 무관 사유 = GROUP_UNAVAILABLE_NOTES).
+US_GROUP_UNAVAILABLE_NOTES = {
+    "flow": (
+        "US_NO_INVESTOR_FLOW_PRIMARY: 미국은 KR 식 '일별 투자자별 순매수' 공개 정본이 없다 — "
+        "13F 는 분기·45일 지연 보유 스냅샷이라 일 단위 수급 축이 아니고, 그 외 축(다크풀·거래소별 "
+        "체결)은 이 저장소에 생산자가 없다. 없는 축을 지어내지 않는다"
+    ),
+}
 
 # 방향을 읽을 1차 필드가 **없는** 그룹의 사유. 침묵하지 않고 그룹별 사유를 표면·번들에 싣는다.
 GROUP_UNAVAILABLE_NOTES = {
@@ -337,6 +374,20 @@ def _flow_evidence(full: Mapping[str, Any], symbol: str) -> tuple[list[dict[str,
 def _ownership_evidence(
     full: Mapping[str, Any], symbol: str
 ) -> tuple[list[dict[str, Any]], str | None]:
+    """지분 증거(KR·US 공통 · 2026-08-23 US 실물 대조로 대칭 확인).
+
+    US 판정 근거(실데이터): ``produce_us_company_analysis`` 의 governance 섹션은 KR 과 **같은**
+    ``GovernanceEvents`` 계약을 쓴다 — ``data/observe/company_analysis/US_AAPL.json`` 실측에서
+    ``insider_trades`` 16 행이 ``filed_date``/``receipt_no``/부호 있는 ``shares_change``(예 -1439.0,
+    SEC Form 4 비파생 공개시장 P/S)를 갖는다. 그래서 이 어댑터는 시장 분기 없이 US 행에도 그대로
+    성립하고, 실제로 ATOM 번들의 유일한 관측 그룹이 이 축이다.
+    ``major_holders`` 는 US 에서 Schedule 13D/G 행이라 ``shares_change`` 가 대체로 ``None`` 이며
+    (13G 는 변동분이 아니라 보유 총량 보고), 그런 행은 아래 부호 게이트에서 정직하게 빠진다.
+
+    **기각한 대안**: 표면 ``watchlist_disclosures`` 의 SEC 행을 US 지분 증거로 쓰는 안은 실물
+    대조로 기각했다 — 실측 3 행이 전부 8-K 메타데이터(``filing_items`` = Item 번호)이고 지분 변동
+    **부호를 담은 필드가 없다**. 방향 없는 행을 증거로 승격하지 않는다.
+    """
     governance = full.get("governance")
     if not isinstance(governance, Mapping):
         return [], "NO_GOVERNANCE_SECTION: 저장된 분석에 지분·자본거래 이벤트가 없다"
@@ -377,6 +428,19 @@ def _ownership_evidence(
 def _derivative_evidence(
     proxy: Mapping[str, Any] | None, symbol: str
 ) -> tuple[list[dict[str, Any]], str | None]:
+    """파생 포지셔닝 증거(KR·US 공통 · 시장 분기 없음).
+
+    US 판정 근거: 고래 프록시의 티커 매핑은 이미 US 를 지원한다 —
+    :func:`trade.observe.providers.stock_whale_positions.stock_asset_mapping` 이 US 티커를
+    ``xyz:{TICKER}`` 로 매핑하되 **거래소 universe 에 실재할 때만** 매핑한다(미상장 자산의 "포지션
+    0"을 사실로 만들지 않기 위한 기존 가드). 따라서 이 어댑터는 US 심볼에도 그대로 성립한다.
+
+    **다만 도달 조건이 KR 표면에 묶여 있다**: 레이더 행은 ``build_stock_ownership_radar`` 가
+    **KR 표면 관심종목 rows** 를 등록 집합으로 받아 만든다. 그래서 US 원장(관심종목·후보·shadow
+    book)에서만 온 US 심볼은 레이더 행 자체가 없어 아래 ``NO_DERIVATIVE_PROXY`` 로 남는다. 이
+    한계를 없애려면 레이더 등록 집합에 US 심볼을 넣는 표면 export 변경이 필요하고, 그것은 이
+    작업의 경계 밖(``trade/infra/surface_export.py``)이라 사유로 남긴다.
+    """
     if proxy is None:
         return [], "NO_DERIVATIVE_PROXY: 등록 종목 레이더에 파생 프록시 행이 없다"
     delta = _finite(proxy.get("delta_net_notional_usd"))
@@ -416,6 +480,13 @@ def _derivative_evidence(
 def _macro_evidence(
     macro_rows: Sequence[Mapping[str, Any]],
 ) -> tuple[list[dict[str, Any]], str | None]:
+    """거시 증거(시장 공통 행 — KR·US 같은 값).
+
+    US 판정 근거: 이 그룹의 원천은 미국 공식 발표(BLS·BEA 등)의 **관측된 시장 반응 확인**이라
+    US 심볼에는 KR 보다 오히려 직접적이다. 그럼에도 :data:`_MACRO_CONFIDENCE` 를 시장별로
+    올리지 않는다 — 그 값을 US 에서 더 높게 둘 근거(측정)가 아직 0 건이고, 근거 없는 상향은
+    지어낸 수치다. 보수적으로 같은 값을 쓰고 표본이 쌓이면 시장별로 보정한다.
+    """
     rows: list[dict[str, Any]] = []
     missing_arrival = 0
     unconfirmed = 0
@@ -457,9 +528,17 @@ def build_symbol_evidence_sources(
     *,
     symbol: str,
     policy: Mapping[str, Any],
+    market: str = MARKET_KR,
 ) -> SymbolEvidence:
-    """한 심볼의 정책 그룹별 증거 행(기존 산출물 판독만 · 네트워크 0 · 날조 0)."""
+    """한 심볼의 정책 그룹별 증거 행(기존 산출물 판독만 · 네트워크 0 · 날조 0).
+
+    ``market`` 은 **원천이 시장마다 다른 그룹**에만 쓴다(현재 ``flow`` 하나 —
+    :data:`US_GROUP_UNAVAILABLE_NOTES`). 나머지 그룹은 각 어댑터 도크스트링에 각인한 대로 US
+    실물에서도 같은 로직이 정직하게 성립하므로 분기하지 않는다.
+    """
     normalized = symbol.strip().upper()
+    market_code = str(market or "").strip().upper() or MARKET_KR
+    market_notes = US_GROUP_UNAVAILABLE_NOTES if market_code == MARKET_US else {}
     sources: dict[str, list[dict[str, Any]]] = {}
     notes: dict[str, str] = {}
     full = index.analysis_by_symbol.get(normalized)
@@ -467,6 +546,10 @@ def build_symbol_evidence_sources(
         if group in GROUP_UNAVAILABLE_NOTES:
             sources[group] = []
             notes[group] = GROUP_UNAVAILABLE_NOTES[group]
+            continue
+        if group in market_notes:
+            sources[group] = []
+            notes[group] = market_notes[group]
             continue
         if group == "flow":
             rows, note = (
@@ -497,10 +580,158 @@ def load_policy(path: str | Path | None = None) -> dict[str, Any]:
     return load_external_context_policy(path or external_context_policy_path())
 
 
-def resolve_context_symbols(sections: Mapping[str, Any]) -> list[str]:
-    """번들 대상 = 워치리스트 + 오늘 후보 + 현재 포지션(외부 보유 lane 포함)의 합집합."""
+@dataclass(frozen=True)
+class UsContextRoots:
+    """US 4계층 루트 중 이 층이 읽는 둘(state·observe). 판독 전용 · 쓰기 없음."""
+
+    state_dir: Path
+    observe_dir: Path
+
+
+def us_context_roots(state_dir: str | Path | None) -> UsContextRoots | None:
+    """KR state 루트 **옆**의 US 루트(``<data>/us/{state,observe}``). 루트가 없으면 ``None``.
+
+    왜 파생인가: 이 함수의 호출자(표면 export)는 KR state 루트만 주입받고 US env 키를 보지 않는다.
+    저장소 규약상 US 4계층은 KR 4계층과 같은 data 루트 아래 ``us/`` 에 있고
+    (``us_trade/paths.py``: ``data/us/state`` ↔ ``trade/shared/paths.py``: ``data/state``), 워커의
+    :func:`scripts.ops.stock_analysis_worker.worker_us_dirs` 도 오버라이드 환경에서 정확히 이
+    파생(``kr_state.parent / "us" / "state"``)을 쓴다 — 같은 규약을 한 번 더 적는 대신 그 규약을
+    따르고, 두 상수의 관계가 어긋나면 테스트가 red 다(계약 락).
+    tmp 루트(테스트)에서는 파생 경로가 존재하지 않아 US 소스가 정직 skip 되므로 hermetic 하다.
+    """
+    if state_dir is None:
+        return None
+    base = Path(state_dir).parent
+    return UsContextRoots(state_dir=base / "us" / "state", observe_dir=base / "us" / "observe")
+
+
+US_SYMBOL_SOURCES = ("US_WATCHLIST", "US_CANDIDATES", "US_SHADOW_BOOK")
+
+
+def _us_watchlist_symbols(roots: UsContextRoots) -> tuple[list[str], str | None]:
+    """US 관심종목 원장의 active 심볼. 판독기는 KR/US 공용 SSOT 를 그대로 쓴다.
+
+    ``WatchlistCurationStore`` 는 KR·US 가 같은 파일 스키마를 공유하도록 만든 판독층이고
+    (``trade/shared/watchlist.py`` 모듈 도크스트링), 워커의 시세 폴도 US 워치를 이 판독기로 읽는다
+    — 스키마 해석을 여기서 다시 쓰지 않는다.
+    """
+    path = watchlist_path(roots.state_dir)
+    if not path.exists():
+        return [], "NOT_PRESENT: US 관심종목 원장 파일이 없다"
+    try:
+        store = WatchlistCurationStore(path)
+        return list(store.active_symbols(store.load())), None
+    except WatchlistStoreError as exc:
+        return [], f"UNREADABLE: {type(exc).__name__}: {str(exc)[:120]}"
+
+
+def _us_candidate_symbols(roots: UsContextRoots, *, now: datetime) -> tuple[list[str], str | None]:
+    """최신 **미만료** US 후보 파일 1개의 심볼.
+
+    판독은 후보 계약 SSOT(:func:`trade.shared.contracts.candidate_schema.parse_candidate_file`)로
+    한다. 표시용 리더(``dashboard/us_observe_reader.py``)를 재사용하지 않는 이유는 계층 경계다 —
+    코어(trade)가 표면(dashboard)을 import 하면 headless 경계가 깨진다
+    (``tests/unit/test_process_boundary.py``). 만료 판정도 그 리더와 같은 공용 헬퍼를 쓴다.
+    """
+    directory = roots.observe_dir / "candidates"
+    try:
+        files = sorted(
+            (path for path in directory.glob("US_*.json") if path.is_file()),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError as exc:
+        return [], f"UNREADABLE: 후보 디렉터리 접근 실패({type(exc).__name__})"
+    if not files:
+        return [], "NOT_PRESENT: US 후보 파일이 없다"
+    latest = files[0]
+    try:
+        raw = read_json_or_none(latest)
+    except (OSError, ValueError) as exc:
+        return [], f"UNREADABLE: {latest.name} 판독 실패({type(exc).__name__})"
+    if not isinstance(raw, dict):
+        return [], f"UNREADABLE: {latest.name} 이 JSON 객체가 아니다"
+    try:
+        parsed = parse_candidate_file(raw)
+    except CandidateSchemaError as exc:
+        return [], f"CONTRACT_VIOLATION: {latest.name}: {str(exc)[:120]}"
+    if parsed.market != MARKET_US:
+        return [], f"MARKET_MISMATCH: {latest.name} market={parsed.market!r}"
+    if is_expired(parsed.expires_at, now):
+        # 만료 후보는 "오늘 감시할 계약서"가 아니다 — 지난 스캔의 목록을 오늘 신호 대상으로
+        # 승격하면 그 심볼의 발행이 근거 없는 관성이 된다.
+        return [], f"EXPIRED: {latest.name} 이 {parsed.expires_at} 에 만료됨"
+    return [
+        symbol for symbol in (
+            str(getattr(item, "symbol", "") or "").strip().upper() for item in parsed.candidates
+        ) if symbol
+    ], None
+
+
+def _us_shadow_book_symbols(roots: UsContextRoots) -> tuple[list[str], str | None]:
+    """US shadow book 의 보유·대기 심볼(문서 직독 · 계층 import 0).
+
+    ``us_trade.manage.us_shadow_book`` 을 import 하지 않는 이유: 그 모듈은 US 집행 그래프에 속해
+    있고 이 층은 표시·측정용 판독자다. 스키마는 문서가 자기 이름
+    (``schema_version = "us_shadow_book.v1"``)을 들고 있어 형태 검증이 가능하므로, 계약 위반은
+    조용히 빈 목록이 아니라 사유로 남긴다.
+    """
+    path = roots.state_dir / "us_shadow_book.json"
+    if not path.exists():
+        return [], "NOT_PRESENT: US shadow book 파일이 없다"
+    try:
+        raw = read_json_or_none(path)
+    except (OSError, ValueError) as exc:
+        return [], f"UNREADABLE: {type(exc).__name__}"
+    if not isinstance(raw, Mapping) or raw.get("schema_version") != "us_shadow_book.v1":
+        return [], "CONTRACT_VIOLATION: us_shadow_book.v1 스키마가 아니다"
     symbols: list[str] = []
-    seen: set[str] = set()
+    positions = raw.get("positions")
+    if isinstance(positions, Mapping):
+        symbols.extend(str(symbol).strip().upper() for symbol in positions)
+    pending = raw.get("pending")
+    if isinstance(pending, list):
+        symbols.extend(
+            _symbol_of(row) for row in pending if isinstance(row, Mapping)
+        )
+    return [symbol for symbol in symbols if symbol], None
+
+
+def collect_us_context_symbols(
+    roots: UsContextRoots | None, *, now: datetime | None
+) -> tuple[dict[str, list[str]], dict[str, dict[str, Any]]]:
+    """US 소스별 (심볼 목록, 상태 보고). 소스 부재·만료·손상은 전부 **사유와 함께** 보고한다.
+
+    ``roots``/``now`` 중 하나라도 없으면 US 확장을 하지 않는다(호출자가 US 루트를 주지 않았거나
+    결정 시각이 없는 경우 — 만료 판정에 벽시계를 몰래 쓰면 풀이 비결정적이 된다).
+    """
+    if roots is None or now is None:
+        return {}, {}
+    collected: dict[str, list[str]] = {}
+    report: dict[str, dict[str, Any]] = {}
+    for key, symbols, note in (
+        ("US_WATCHLIST", *_us_watchlist_symbols(roots)),
+        ("US_CANDIDATES", *_us_candidate_symbols(roots, now=now)),
+        ("US_SHADOW_BOOK", *_us_shadow_book_symbols(roots)),
+    ):
+        unique = sorted({symbol for symbol in symbols if symbol})
+        collected[key] = unique
+        report[key] = {
+            "status": "OBSERVED" if note is None else "SKIPPED",
+            "count": len(unique),
+            "reason": note,
+        }
+    return collected, report
+
+
+def _context_symbol_pool(
+    sections: Mapping[str, Any],
+    *,
+    us_roots: UsContextRoots | None,
+    now: datetime | None,
+) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    """(심볼 → 시장, 소스 보고). KR 섹션 심볼은 ``KR``, US 원장 심볼은 ``US`` 로 각인한다."""
+    markets: dict[str, str] = {}
     for section_key, row_key in (
         ("watchlist", "rows"),
         ("candidates", "items"),
@@ -509,9 +740,8 @@ def resolve_context_symbols(sections: Mapping[str, Any]) -> list[str]:
     ):
         for row in _rows(sections.get(section_key), row_key):
             symbol = _symbol_of(row)
-            if symbol and symbol not in seen:
-                seen.add(symbol)
-                symbols.append(symbol)
+            if symbol:
+                markets.setdefault(symbol, MARKET_KR)
     lanes = (sections.get("positions") or {}).get("lanes") if isinstance(
         sections.get("positions"), Mapping
     ) else None
@@ -519,10 +749,28 @@ def resolve_context_symbols(sections: Mapping[str, Any]) -> list[str]:
         for lane in lanes.values():
             for row in _rows(lane, "items"):
                 symbol = _symbol_of(row)
-                if symbol and symbol not in seen:
-                    seen.add(symbol)
-                    symbols.append(symbol)
-    return sorted(symbols)
+                if symbol:
+                    markets.setdefault(symbol, MARKET_KR)
+    collected, report = collect_us_context_symbols(us_roots, now=now)
+    for symbols in collected.values():
+        for symbol in symbols:
+            # US 원장에서 온 심볼은 KR 섹션에도 있더라도 시장이 US 다(그 반대는 성립하지 않는다).
+            markets[symbol] = MARKET_US
+    return dict(sorted(markets.items())), report
+
+
+def resolve_context_symbols(
+    sections: Mapping[str, Any],
+    *,
+    us_roots: UsContextRoots | None = None,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    """번들 대상 심볼 → 시장 각인(심볼 오름차순).
+
+    대상 = KR 표면(워치리스트·오늘 후보·현재 포지션·외부 보유 lane)과 US 원장(관심종목 ·
+    최신 미만료 후보 · shadow book)의 합집합. ``us_roots``/``now`` 를 주지 않으면 KR 섹션만 본다.
+    """
+    return _context_symbol_pool(sections, us_roots=us_roots, now=now)[0]
 
 
 def build_external_context_bundles(
@@ -532,19 +780,31 @@ def build_external_context_bundles(
     now: datetime,
     policy: Mapping[str, Any],
     index: ExternalEvidenceIndex | None = None,
+    us_roots: UsContextRoots | None = None,
 ) -> dict[str, Any]:
-    """심볼별 PIT 번들 문서(순수 함수 · IO 0). ``symbols`` 미지정이면 섹션에서 대상을 고른다."""
+    """심볼별 PIT 번들 문서. ``symbols`` 미지정이면 :func:`resolve_context_symbols` 가 대상을 고른다.
+
+    시장 각인 우선순위 = ①저장된 종목분석의 ``market``(생산자 각인) ②심볼을 가져온 소스
+    (US 원장 = ``US``, KR 섹션 = ``KR``) ③ :data:`MARKET_UNKNOWN`. ③은 호출자가 ``symbols`` 를
+    직접 준 심볼 중 어느 소스에도 없는 경우에만 나오며, 그 심볼은 발행·정산에서 보류된다 —
+    모르는 시장을 KR 로 위장하면 KR 캘린더로 발행돼 결과가 조용히 틀린다.
+
+    ``us_roots`` 를 주면 US 원장(파일 판독 · 네트워크 0)까지 대상에 넣는다.
+    """
     index = index if index is not None else build_evidence_index(sections)
+    pool, source_report = _context_symbol_pool(sections, us_roots=us_roots, now=now)
     targets = (
         sorted({str(symbol).strip().upper() for symbol in symbols if str(symbol).strip()})
         if symbols is not None
-        else resolve_context_symbols(sections)
+        else sorted(pool)
     )
     cutoff = now.astimezone(UTC).isoformat()
     entries: dict[str, Any] = {}
     for symbol in targets:
-        market = index.market_by_symbol.get(symbol, "KR")
-        evidence = build_symbol_evidence_sources(index, symbol=symbol, policy=policy)
+        market = index.market_by_symbol.get(symbol) or pool.get(symbol) or MARKET_UNKNOWN
+        evidence = build_symbol_evidence_sources(
+            index, symbol=symbol, policy=policy, market=market,
+        )
         bundle = build_decision_feature_bundle(
             symbol=symbol,
             market=market,
@@ -570,8 +830,19 @@ def build_external_context_bundles(
         "pit_cutoff_utc": cutoff,
         "policy_version": str(policy["version"]),
         "authority": str(policy["authority"]),
+        # 심볼 풀의 소스별 상태(부재·만료·손상 사유 포함). 대상이 왜 그만큼인지 문서 자체가 말한다.
+        "symbol_sources": source_report,
+        "market_counts": _market_counts(entries),
         "symbols": entries,
     }
+
+
+def _market_counts(entries: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for entry in entries.values():
+        market = str(entry.get("market") or MARKET_UNKNOWN)
+        counts[market] = counts.get(market, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _bundle_from_entry(entry: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -665,8 +936,17 @@ def _features_error_section(reason: str, *, as_of: str) -> dict[str, Any]:
 
 
 # ── 스코어카드 발행 ────────────────────────────────────────────────────────────────────
-def _session_key(now: datetime) -> str:
-    return market_trading_date("KR", now).replace("-", "")
+def _session_key(now: datetime, market: str = MARKET_KR) -> str | None:
+    """그 시장의 **거래소 로컬 날짜** 키(YYYYMMDD). 모르는 시장이면 ``None``.
+
+    시장별로 날짜가 다르다: 한국 시각 월요일 오전은 뉴욕에서 아직 일요일이다. 세션 키를 KR 하나로
+    두면 US 신호가 KR 날짜로 발행돼 US 거래일 캘린더에 없는 세션이 되고, 정산기가 영원히
+    ``ISSUED_SESSION_NOT_IN_CALENDAR`` 로 남긴다.
+    """
+    code = str(market or "").strip().upper()
+    if code not in {MARKET_KR, MARKET_US}:
+        return None
+    return market_trading_date(code, now).replace("-", "")
 
 
 # XKRX 캘린더는 첫 구성이 세션 테이블 계산(수 초)이라 **프로세스당 1회만** 만들고 재사용한다
@@ -674,6 +954,8 @@ def _session_key(now: datetime) -> str:
 # 구분해, 패키지가 없는 환경에서 매 export 마다 재시도하지 않는다.
 _kr_calendar: Any = None
 _kr_calendar_built = False
+# US 캘린더는 규칙 계산(외부 패키지 0)이라 항상 만들어진다 — 미가용 상태가 없다.
+_us_calendar: Any = None
 
 
 def _kr_calendar_or_none() -> Any:
@@ -686,22 +968,56 @@ def _kr_calendar_or_none() -> Any:
     return _kr_calendar
 
 
-def _is_issuable_session(session: str) -> bool:
-    """발행 가능한 KR 거래일인가.
+def _us_calendar_or_none() -> Any:
+    global _us_calendar
+    if _us_calendar is None:
+        from trade.shared.us_calendar import UsTradingCalendar
+
+        _us_calendar = UsTradingCalendar()
+    return _us_calendar
+
+
+def _market_calendar_or_none(market: str) -> Any:
+    if str(market or "").strip().upper() == MARKET_US:
+        return _us_calendar_or_none()
+    return _kr_calendar_or_none()
+
+
+def _mark_session_key(as_of: str, market: str) -> str | None:
+    """관측가의 시각 → **그 시장의 세션 키**. 판독 불가/naive/모르는 시장이면 None.
+
+    발행 세션과 대조하는 용도다(감사 A13). 시각을 세션으로 바꾸는 규칙은 발행 세션 키와 같은
+    :func:`_session_key` 를 쓴다 — 두 축이 다른 규칙을 쓰면 대조 자체가 무의미해진다.
+    """
+    try:
+        parsed = datetime.fromisoformat(str(as_of).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return _session_key(parsed, market)
+
+
+def _is_issuable_session(session: str, market: str = MARKET_KR) -> bool:
+    """발행 가능한 **그 시장의** 거래일인가.
 
     휴장일에 발행하면 그 세션 키가 **거래일 캘린더에 없어** 정산기가 영원히
     ``ISSUED_SESSION_NOT_IN_CALENDAR`` 로 남긴다(2026-08-23 일요일 실측에서 적발). 게다가 장이
     닫힌 날의 mark 는 직전 종가라 새 정보가 없다 — 그래서 거래일에만 발행한다.
-    캘린더 미가용(패키지 부재)이면 저장소 표준 폴백인 요일 판정을 쓴다: 공휴일을 놓칠 수 있고
+    캘린더가 시장별이라 **KR 휴장·US 개장일에 US 신호가 막히지 않는다**(그 반대도 같다).
+    캘린더 미가용(KR 패키지 부재)이면 저장소 표준 폴백인 요일 판정을 쓴다: 공휴일을 놓칠 수 있고
     그런 행은 정산 리포트의 ``ISSUED_SESSION_NOT_IN_CALENDAR`` 로 드러난다(숨기지 않는다).
     """
-    calendar = _kr_calendar_or_none()
+    calendar = _market_calendar_or_none(market)
     if calendar is None:
         return datetime.strptime(session, "%Y%m%d").weekday() < 5
     try:
-        return bool(calendar.is_open_day(session))
+        verdict = calendar.is_open_day(session)
     except Exception:  # 캘린더 판정 실패 = 모름 → 요일 폴백(발행을 조용히 멈추지 않는다)
         return datetime.strptime(session, "%Y%m%d").weekday() < 5
+    if verdict is None:  # 캘린더가 판정을 못 낸 입력 — 같은 폴백
+        return datetime.strptime(session, "%Y%m%d").weekday() < 5
+    return bool(verdict)
 
 
 def record_scorecard_signals(
@@ -711,44 +1027,121 @@ def record_scorecard_signals(
     learning_dir: str | Path | None,
     now: datetime,
 ) -> dict[str, Any]:
-    """발행 세션당 심볼 1건씩 불변 신호를 기록한다(같은 세션 재실행 = no-op).
+    """발행 **시장별 세션**당 심볼 1건씩 불변 신호를 기록한다(같은 세션 재실행 = no-op).
 
-    기록 조건 = ⓪KR 거래일(:func:`_is_issuable_session`) ①aggregate_score 존재 ②50 이 아님
-    (50 = 방향 없음) ③**실관측 현재가**가 있음. 하나라도 없으면 기록하지 않고 사유를 센다 —
-    없는 값을 채워 표본을 만들지 않는다.
+    기록 조건 = ⓪그 심볼 시장의 거래일(:func:`_is_issuable_session` — KR=XKRX·US=NYSE) ①시장이
+    알려져 있음 ②aggregate_score 존재 ③50 이 아님(50 = 방향 없음) ④**실관측 현재가**가 있음.
+    하나라도 없으면 기록하지 않고 사유를 센다 — 없는 값을 채워 표본을 만들지 않는다.
+
+    세션 키가 시장별이라 **KR 휴장·US 개장일에 US 신호가 억울하게 막히지 않는다**. 같은 세션
+    재실행 판정은 ``recorded`` 의 signal_id 접미사(=발행 세션)로 하므로 두 시장의 세션 날짜가
+    달라도(한국 월요일 = 뉴욕 일요일) 각자 정확히 1회만 발행된다.
 
     레인은 둘이다: **결정적**(정책 집계 점수)과 **판단 가산**(LLM 델타 반영 점수). 후자는
     ``<policy_version>+llm`` 네임스페이스로 따로 발행돼 적중률이 섞이지 않는다 — LLM 의 증분가치는
     같은 원장에 합쳐 놓으면 영원히 측정할 수 없다(§G). 방향 산출 규칙(50 기준 LONG/SHORT)과 기준가·
     지평은 두 레인이 동일해 **점수 축만 다른 대조**가 된다.
     """
-    session = _session_key(now)
+    entries = {
+        symbol: entry
+        for symbol, entry in sorted((doc.get("symbols") or {}).items())
+        if isinstance(entry, Mapping)
+    }
+    sessions: dict[str, str] = {}
+    for entry in entries.values():
+        market = str(entry.get("market") or MARKET_UNKNOWN).strip().upper()
+        if market not in sessions:
+            key = _session_key(now, market)
+            if key is not None:
+                sessions[market] = key
+    kr_session = _session_key(now, MARKET_KR)
     prior = doc.get("scorecard")
     already: set[str] = set()
-    if isinstance(prior, Mapping) and prior.get("session") == session:
-        already = {str(value) for value in (prior.get("recorded") or [])}
+    if isinstance(prior, Mapping):
+        # signal_id = ``ectx:<version>:<symbol>:<session>`` — 접미사가 현재 발행 세션 중 하나인
+        # 것만 이어받는다(세션이 바뀌면 자동으로 비고, 시장별 세션이 달라도 각각 유지된다).
+        current = set(sessions.values())
+        already = {
+            str(value) for value in (prior.get("recorded") or [])
+            if str(value).rsplit(":", 1)[-1] in current
+        }
     journal_rows = list(_journal_rows(doc))
+    journal_ids = {
+        str(row.get("signal_id") or "") for row in journal_rows if row.get("signal_id")
+    }
+    recovered = 0
     recorded: list[str] = sorted(already)
     skipped: dict[str, int] = {}
-    if not _is_issuable_session(session):
-        return {
-            "session": session,
-            "recorded": [],
-            "skipped": {"NON_TRADING_SESSION": len(doc.get("symbols") or {})},
-            "horizon_sessions": SIGNAL_HORIZON_SESSIONS,
-            "journal_rows": _trim_journal(journal_rows),
-        }
     policy_version = str(doc.get("policy_version") or "")
     llm_version = llm_policy_version(policy_version)
     store: SignalScorecardStore | None = None
     store_unavailable = False
-    for symbol, entry in sorted((doc.get("symbols") or {}).items()):
+    issuable: dict[str, bool] = {}
+
+    def _open_store() -> SignalScorecardStore | None:
+        """스코어카드 원장 lazy open — 실패는 사유로 세고 이 패스의 기록을 멈춘다."""
+        nonlocal store, store_unavailable
+        if store is not None or store_unavailable:
+            return store
+        try:
+            store = SignalScorecardStore(signal_scorecard_path(learning_dir))
+        except (SignalScorecardSchemaError, OSError, sqlite3.Error) as exc:
+            log.warning(
+                "signal_scorecard_unavailable",
+                extra={"error": type(exc).__name__, "detail": str(exc)[:200]},
+            )
+            skipped["STORE_UNAVAILABLE"] = skipped.get("STORE_UNAVAILABLE", 0) + 1
+            store_unavailable = True
+        return store
+
+    def _recover_journal_row(signal_id: str) -> bool:
+        """원장에 있는데 저널 색인에서 사라진 신호를 **원장 사실 그대로** 되살린다(감사 A16).
+
+        저널은 정산기가 "어느 심볼의 종가를 읽어야 하나"를 아는 유일한 색인이다. 트림·문서 손상으로
+        행이 사라지면 그 신호는 원장에 PENDING 으로 남은 채 **영원히 정산되지 않는다**. 여기서
+        복구하지 않으면 그 사실을 아무도 다시 알 수 없다(원장에 미정산 목록 API 가 없다).
+        """
+        nonlocal recovered
+        if signal_id in journal_ids:
+            return False
+        opened = _open_store()
+        if opened is None:
+            return False
+        try:
+            row = opened.get(signal_id)
+        except (OSError, sqlite3.Error):
+            return False
+        if row is None:
+            return False
+        journal_rows.append({
+            "signal_id": signal_id,
+            "symbol": str(row.get("symbol") or ""),
+            "market": str(row.get("market") or ""),
+            "issued_session": str(row.get("issued_session") or ""),
+            "direction": str(row.get("direction") or ""),
+            # 발행 시각이 아니라 **복구 시각**이다 — 원장의 원 발행 시각을 지어내지 않는다.
+            "recorded_at_utc": now.astimezone(UTC).isoformat(),
+            "index_recovered": True,
+        })
+        journal_ids.add(signal_id)
+        recovered += 1
+        return True
+    for symbol, entry in entries.items():
         if store_unavailable:
             break
-        if not isinstance(entry, Mapping):
-            continue
         bundle = _bundle_from_entry(entry)
         if bundle is None:
+            continue
+        market = str(entry.get("market") or MARKET_UNKNOWN).strip().upper()
+        session = sessions.get(market)
+        if session is None:
+            # 시장을 모르면 어느 거래일 캘린더로 발행·정산할지 정할 수 없다(KR 로 위장 금지).
+            skipped["UNKNOWN_MARKET"] = skipped.get("UNKNOWN_MARKET", 0) + 1
+            continue
+        if market not in issuable:
+            issuable[market] = _is_issuable_session(session, market)
+        if not issuable[market]:
+            skipped["NON_TRADING_SESSION"] = skipped.get("NON_TRADING_SESSION", 0) + 1
             continue
         aggregate = _finite(bundle.get("aggregate_score"))
         judgment = symbol_judgment(entry)
@@ -758,7 +1151,6 @@ def record_scorecard_signals(
             else None
         )
         observed = index.price_by_symbol.get(symbol)
-        market = str(entry.get("market") or "KR")
         for prefix, version, score, missing_reason, extra in (
             (
                 "",
@@ -783,6 +1175,8 @@ def record_scorecard_signals(
         ):
             signal_id = f"ectx:{version}:{symbol}:{session}"
             if signal_id in already:
+                # 오늘 이미 발행됨 — 재발행은 없지만 **색인이 살아 있는지**는 확인한다.
+                _recover_journal_row(signal_id)
                 continue
             if score is None:
                 key = f"{prefix}{missing_reason}"
@@ -797,23 +1191,26 @@ def record_scorecard_signals(
                 skipped[key] = skipped.get(key, 0) + 1
                 continue
             price, price_as_of = observed
+            # A13 — 기준가는 **발행 세션의 관측가**여야 한다. US 마크는 미장 세션에만 갱신되므로
+            # 데스크가 꺼져 있던 날에는 며칠 전 종가가 유효 마크로 남고, 그것을 오늘 기준가로
+            # 쓰면 관측하지 않은 구간의 수익률이 신호에 귀속된다(정산 축은 발행 세션 +5 개장일).
+            # KR 은 이 슬라이스 범위 밖이다 — KR 기준가는 분석 섹션의 ``current_price_asof`` 에서도
+            # 오고 그 축의 신선도 계약은 별도 소유다(여기서 조이면 KR 레인이 통째로 멈춘다).
+            if market == MARKET_US and _mark_session_key(price_as_of, market) != session:
+                key = f"{prefix}MARK_SESSION_MISMATCH"
+                skipped[key] = skipped.get(key, 0) + 1
+                continue
             direction = "LONG" if score > 50.0 else "SHORT"
-            if store is None:
-                try:
-                    store = SignalScorecardStore(signal_scorecard_path(learning_dir))
-                except (SignalScorecardSchemaError, OSError, sqlite3.Error) as exc:
-                    log.warning(
-                        "signal_scorecard_unavailable",
-                        extra={"error": type(exc).__name__, "detail": str(exc)[:200]},
-                    )
-                    skipped["STORE_UNAVAILABLE"] = skipped.get("STORE_UNAVAILABLE", 0) + 1
-                    store_unavailable = True
-                    break
+            opened = _open_store()
+            if opened is None:
+                break
             try:
-                if store.get(signal_id) is not None:
+                if opened.get(signal_id) is not None:
+                    # 원장에 이미 있다(문서만 뒤처짐) — 색인 복구까지 해야 정산이 도달한다.
+                    _recover_journal_row(signal_id)
                     recorded.append(signal_id)
                     continue
-                store.record_signal(
+                opened.record_signal(
                     signal_id=signal_id,
                     symbol=symbol,
                     market=market,
@@ -848,19 +1245,37 @@ def record_scorecard_signals(
                 "direction": direction,
                 "recorded_at_utc": now.astimezone(UTC).isoformat(),
             })
+            journal_ids.add(signal_id)
+    trimmed = _trim_journal(journal_rows)
+    # 트림 초과 = **정산 전 신호가 색인에서 밀려났다**는 경보다(감사 A16). 조용히 자르면 그
+    # 신호들은 원장에 PENDING 으로 남은 채 아무도 종가를 읽어주지 않는다.
+    dropped = _journal_unique_count(journal_rows) - len(trimmed)
+    if dropped > 0:
+        log.warning(
+            "signal_scorecard_journal_overflow",
+            extra={"dropped": dropped, "cap": _JOURNAL_MAX_ROWS},
+        )
     return {
-        "session": session,
+        # ``session`` = KR 발행 세션(기존 소비자 호환). 시장별 실제 발행 세션은 ``sessions``.
+        "session": kr_session,
+        "sessions": dict(sorted(sessions.items())),
         "recorded": sorted(set(recorded)),
         "skipped": dict(sorted(skipped.items())),
         "horizon_sessions": SIGNAL_HORIZON_SESSIONS,
-        "journal_rows": _trim_journal(journal_rows),
+        "journal_index_recovered": recovered,
+        "journal_overflow_dropped": max(dropped, 0),
+        "journal_rows": trimmed,
     }
 
 
 # 발행 저널 상한. 스코어카드 sqlite 는 "미정산 신호 목록"을 내는 API 가 없으므로(판독 계약이
 # signal_id 단건 조회뿐), 정산기가 **어느 심볼의 종가를 읽어야 하는지** 알기 위한 최소 색인을
-# 이 문서가 들고 있는다. 2,000 행 ≈ 심볼 400 × 5 세션으로, 5 세션 지평의 정산에 필요한 창을 덮는다.
-_JOURNAL_MAX_ROWS = 2_000
+# 이 문서가 들고 있는다. 트림은 **오래된 세션부터** 버리므로 상한이 낮으면 정산 직전의 신호가
+# 색인에서 사라져 영원히 PENDING 이 된다 — 그래서 최악 발행량 × (지평 + 여유)를 덮어야 한다.
+# 2026-08-23 US 대칭으로 심볼 풀이 178 → 204(US 27 포함)로 늘어 구 상한 2,000 이 최악치
+# (204 심볼 × 2 레인 × 5 세션 = 2,040)를 넘겼다. 6,000 = 300 심볼 × 2 레인 × 10 세션으로
+# 지평(5)의 2 배 창을 덮는다(워커가 며칠 꺼져 있어도 색인이 남는다).
+_JOURNAL_MAX_ROWS = 6_000
 
 
 def _journal_rows(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -871,6 +1286,11 @@ def _journal_rows(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(rows, list):
         return []
     return [dict(row) for row in rows if isinstance(row, Mapping)]
+
+
+def _journal_unique_count(rows: Sequence[Mapping[str, Any]]) -> int:
+    """트림 전 고유 signal_id 수(트림으로 몇 건이 밀려났나의 분모)."""
+    return len({str(row.get("signal_id") or "") for row in rows if row.get("signal_id")})
 
 
 def _trim_journal(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1288,6 +1708,60 @@ def store_symbol_judgments(
 
 
 # ── 표면 진입점 ───────────────────────────────────────────────────────────────────────
+def us_quote_marks(
+    state_dir: str | Path | None, *, now: datetime
+) -> dict[str, tuple[float, str]]:
+    """US 심볼의 **실관측 현재가**(가격, 관측시각) — ``quote_poll`` 산출 직독 · 네트워크 0.
+
+    왜 섹션이 아니라 여기서 읽는가: 표면 marks 투영
+    (:func:`trade.application.quote_poll.quote_marks_snapshot`)은 **KR 행만** 내보낸다(통화·세션
+    의미가 달라 화면 현재가 보강에 섞지 않기로 한 기존 판정). 그래서 US 심볼은 표면 섹션 어디에도
+    관측 현재가가 없고, 그대로 두면 US 신호가 전부 ``NO_OBSERVED_PRICE`` 로 발행 0 이 된다 —
+    측정 레인이 통째로 죽는다. 이 함수는 같은 생산자(``quote_poll``)의 US 행을 **판독 투영과 같은
+    유효성·신선도 계약**으로 읽어 발행측에만 쓴다(화면 표시는 바꾸지 않는다).
+
+    싣는 조건 = ``valid``(대역 검사 통과) ∧ ``stale`` 아님 ∧ ``asof_utc`` 존재 ∧ 양수 가격.
+    stale 을 제외하는 이유: US 폴은 미장 세션에만 돌아 며칠 전 값이 남아 있을 수 있고, 그것을
+    오늘 발행의 기준가로 쓰면 관측하지 않은 구간의 수익률을 신호에 귀속시킨다. ``quotes_snapshot``
+    의 신선도 규칙은 종가를 밤·주말 4일까지 유효한 기준으로 인정하므로 정상 발행은 막지 않는다.
+    통화는 USD 이고 정산 종가도 USD 라 비율 계산에서 상쇄된다.
+    """
+    from trade.application.quote_poll import quotes_snapshot
+
+    marks: dict[str, tuple[float, str]] = {}
+    rows = quotes_snapshot(state_dir, now=now).get("quotes") or {}
+    for row in rows.values():
+        if not isinstance(row, Mapping) or str(row.get("market") or "").upper() != MARKET_US:
+            continue
+        if row.get("valid") is not True or row.get("stale") is True:
+            continue
+        symbol = str(row.get("symbol") or "").strip().upper()
+        price = _finite(row.get("price"))
+        as_of = _iso_or_none(row.get("asof_utc"))
+        if not symbol or price is None or price <= 0 or as_of is None:
+            continue
+        marks.setdefault(symbol, (price, as_of))
+    return marks
+
+
+def _with_us_prices(
+    index: ExternalEvidenceIndex, marks: Mapping[str, tuple[float, str]]
+) -> ExternalEvidenceIndex:
+    """US 마크를 색인에 덧입힌다. **섹션에서 온 관측가가 우선**(표면 진실을 덮지 않는다)."""
+    if not marks:
+        return index
+    merged = dict(index.price_by_symbol)
+    for symbol, observed in marks.items():
+        merged.setdefault(symbol, observed)
+    return ExternalEvidenceIndex(
+        analysis_by_symbol=index.analysis_by_symbol,
+        market_by_symbol=index.market_by_symbol,
+        proxy_by_symbol=index.proxy_by_symbol,
+        macro_rows=index.macro_rows,
+        price_by_symbol=merged,
+    )
+
+
 def refresh_external_context_features(
     sections: Mapping[str, Any],
     *,
@@ -1295,10 +1769,13 @@ def refresh_external_context_features(
     learning_dir: str | Path | None,
     now: datetime,
     policy: Mapping[str, Any] | None = None,
+    us_roots: UsContextRoots | None = None,
 ) -> dict[str, Any]:
     """번들 빌드 → durable 영속 → 신호 발행 → 표면 섹션. 실패는 섹션 error 로만 말한다.
 
     ``policy`` 를 주지 않으면 :func:`load_policy` 가 커밋된 config 를 읽는다(런타임 경로).
+    ``us_roots`` 를 주지 않으면 :func:`us_context_roots` 가 KR state 루트 옆의 US 루트를 쓴다 —
+    표면 export 호출자는 US env 키를 보지 않으므로 이 파생이 US 대칭의 유일한 배선 지점이다.
     """
     try:
         policy = policy if policy is not None else load_policy()
@@ -1307,9 +1784,14 @@ def refresh_external_context_features(
             f"외부 컨텍스트 정책 판독 실패: {type(exc).__name__}: {exc}",
             as_of=now.astimezone(UTC).isoformat(),
         )
+    roots = us_roots if us_roots is not None else us_context_roots(state_dir)
     try:
-        index = build_evidence_index(sections)
-        doc = build_external_context_bundles(sections, now=now, policy=policy, index=index)
+        index = _with_us_prices(
+            build_evidence_index(sections), us_quote_marks(state_dir, now=now),
+        )
+        doc = build_external_context_bundles(
+            sections, now=now, policy=policy, index=index, us_roots=roots,
+        )
         prior = load_external_context_bundles(state_dir)
         # 워커 슬롯이 만든 LLM 판단을 **증거가 그대로인 심볼만** 승계한다(재빌드가 판단을 지우지
         # 않게 · 옛 증거의 판단이 새 번들에 붙지 않게). 판단 생산은 워커 소유이고 여기선 보존만 한다.
@@ -1415,8 +1897,8 @@ def build_signal_scorecard_section(
 _SETTLE_MAX_SESSIONS = 60
 
 
-def _kr_sessions(calendar: Any, *, start: datetime, end: datetime) -> list[str]:
-    """XKRX 개장일만 오름차순으로. 캘린더가 없으면 빈 목록(요일 추정으로 날조하지 않는다)."""
+def _calendar_sessions(calendar: Any, *, start: datetime, end: datetime) -> list[str]:
+    """그 캘린더의 개장일만 오름차순으로. 캘린더가 없으면 빈 목록(요일 추정으로 날조하지 않는다)."""
     if calendar is None:
         return []
     sessions: list[str] = []
@@ -1433,24 +1915,232 @@ def _kr_sessions(calendar: Any, *, start: datetime, end: datetime) -> list[str]:
     return sessions[-_SETTLE_MAX_SESSIONS:]
 
 
+def _kr_closes(
+    state_dir: str | Path | None, *, symbols: Sequence[str], sessions: Sequence[str]
+) -> dict[str, dict[str, float]]:
+    """KR 종가 맵 — ``market_ohlcv_history`` per-date 벌크 캐시(판독은 MarketOhlcvCache 소유).
+
+    이 캐시는 **미수정(unadjusted) 종가**라 액면분할 구간은 provider 의 corporate-action 가드가
+    시리즈를 통째로 비우고, 그 심볼은 정산되지 않은 채 사유와 함께 남는다(오값 주입 금지).
+    """
+    from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
+
+    cache = MarketOhlcvCache(
+        market_ohlcv_cache_dir(state_dir), submarkets=("KOSPI", "KOSDAQ"), prefix="KR"
+    )
+    cache.load_cached_trading_days(since=sessions[0], end_date=sessions[-1])
+    closes: dict[str, dict[str, float]] = {}
+    for symbol in symbols:
+        bars = cache.history_fetch(sessions[0], sessions[-1], symbol)
+        if bars:
+            closes[symbol] = {bar.date: bar.close for bar in bars}
+    return closes
+
+
+def _us_closes(
+    us_state_dir: str | Path | None, *, symbols: Sequence[str], sessions: Sequence[str]
+) -> tuple[dict[str, dict[str, float]], bool]:
+    """(US 종가 맵, 원장 보유 여부) — US per-date 원장 :class:`UsMarketOhlcvStore` 직독.
+
+    이 원장은 US 스캔이 **이미 받은** 벌크 봉의 write-through 결과라 네트워크 콜이 0 이고
+    (그 store 의 모듈 계약), 판독 시그니처는 KR 캐시와 대칭이다. 아직 스캔이 한 번도 돌지 않아
+    날짜 파일이 하나도 없으면 두 번째 값이 ``False`` 이고, 호출자는 그것을
+    ``US_CLOSES_UNAVAILABLE`` 로 보고한다 — "심볼이 없다"와 "원장 자체가 아직 없다"는 다른 사실이다.
+
+    ⚠️ **기준 축 불일치(감사 A10 · 정직 각인)**: 이 함수가 내는 결과가는 yfinance
+    ``auto_adjust=True`` **조정 종가**인데, 같은 신호의 **기준가**(``reference_price``)는 발행
+    시점의 KIS 미장 시세 = **원시(미조정) 가격**이다(:func:`us_quote_marks`). 두 축이 다르므로 5
+    세션 창 안에 분할·특별배당이 있으면 ``outcome/reference`` 가 그 배수만큼 어긋나 WIN/LOSS 가
+    통째로 뒤집힌다. 게다가 원장은 fetch 시점 기준 조정가라 파일마다 조정기준이 다를 수 있다
+    (store 도크스트링 ⚠️ 절 · 파일의 ``fetched_at`` 이 그 기준이다).
+
+    이 층은 값을 소급 수정하지 않는다. 대신 정산기가 |수익률| ≥
+    :data:`_US_CORPORATE_ACTION_ABS_RETURN` 인 신호를 ``CORPORATE_ACTION_SUSPECT`` 로 **미정산
+    격리**한다. 근본 수리(기준가를 같은 조정 축의 원장 종가로 바꾸기)는 발행 시점에 그 세션이
+    아직 원장에 없어(완료 세션만 write-through) 지금은 불가능하다.
+    """
+    from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
+
+    store = UsMarketOhlcvStore(us_market_ohlcv_cache_dir(us_state_dir))
+    if not store.load_cached_trading_days():
+        return {}, False
+    series = store.close_series(symbols, start=sessions[0], end=sessions[-1])
+    return (
+        {symbol: dict(rows) for symbol, rows in series.items() if rows},
+        True,
+    )
+
+
+# US 정산 corporate-action 격리 임계 = |signed_return| (5 개장일 gross). 이 이상이면 그 심볼의
+# 5 세션 창을 그대로 믿지 않고 **미정산 격리**한다(감사 A10).
+#
+# 왜 US 에만 있나: US 신호의 **기준가**는 KIS 미장 시세(원시·미조정)이고 **결과가**는 yfinance
+# ``auto_adjust`` 원장(조정)이라 두 축의 조정기준이 다르다. 그 사이에 분할이 나면 outcome/reference
+# 가 분할 배수만큼 어긋나 WIN/LOSS 가 통째로 뒤집힌다(2:1 = -50%, 4:1 = -75%). KR 은 양쪽 다
+# 미조정 축이고 provider 가드가 앞단에서 series 를 비우므로 같은 문제가 없고, KR 은 5 세션 연속
+# 상한가(+30%×3)로 0.5 를 정상 초과할 수 있어 같은 임계를 두면 오격리가 된다.
+#
+# 0.5 = 최소 분할비(2:1)의 어긋남과 정확히 같은 크기다. 잔여(정직): 5 세션 +50% 인 정상 급등도
+# 격리되고(측정 표본에서 빠진다 = 상방 절단), 2:1 미만 조정(특별배당 락)은 통과한다. 근본 수리는
+# 기준가·결과가를 같은 조정 축으로 맞추는 것인데, 발행 시점에는 원장이 아직 그 세션을 담지
+# 않아(원장은 완료 세션 write-through) 지금은 불가능하다 — 그래서 이 가드가 정직한 차선이다.
+_US_CORPORATE_ACTION_ABS_RETURN = 0.5
+
+
+def _corporate_action_suspects(
+    store: SignalScorecardStore,
+    *,
+    rows: Sequence[Mapping[str, Any]],
+    closes: Mapping[str, Mapping[str, float]],
+    sessions: Sequence[str],
+    limit: float,
+) -> dict[str, int]:
+    """(심볼 → 격리할 신호 수) — 도래한 미정산 신호의 |수익률| 이 임계 이상인 것.
+
+    정산 **전에** 판정해 그 심볼의 종가를 원장 판정기에 넘기지 않는다. 스코어카드는 불변 원장이라
+    한 번 WIN/LOSS 로 확정되면 되돌릴 수 없기 때문이다 — 의심스러운 단면은 확정하지 않고 PENDING
+    으로 남겨 사유와 함께 보고한다(다음 패스에서 같은 판정이 반복된다 = 조용히 사라지지 않는다).
+    """
+    index = {session: position for position, session in enumerate(sessions)}
+    suspects: dict[str, int] = {}
+    for row in rows:
+        signal_id = str(row.get("signal_id") or "")
+        # 원장 조회(연결 1회/행) 전에 저널 사실로 걸러낸다 — 종가가 없거나 캘린더 밖인 행은
+        # 어차피 정산 대상이 아니므로 열 필요가 없다(저널은 수천 행까지 자란다).
+        if not signal_id or str(row.get("symbol") or "") not in closes:
+            continue
+        if str(row.get("issued_session") or "") not in index:
+            continue
+        try:
+            record = store.get(signal_id)
+        except (OSError, sqlite3.Error):
+            continue
+        if record is None or record.get("outcome_status") != "PENDING":
+            continue
+        symbol = str(record.get("symbol") or "")
+        symbol_closes = closes.get(symbol)
+        reference = _finite(record.get("reference_price"))
+        start = index.get(str(record.get("issued_session") or ""))
+        horizon = record.get("horizon_sessions")
+        if not symbol_closes or reference is None or reference <= 0 or start is None:
+            continue
+        if not isinstance(horizon, int) or horizon <= 0:
+            continue
+        window = list(sessions[start + 1 : start + 1 + horizon])
+        if len(window) < horizon:
+            continue
+        outcome = _finite(symbol_closes.get(window[-1]))
+        if outcome is None or outcome <= 0:
+            continue
+        if abs(outcome / reference - 1.0) >= limit:
+            suspects[symbol] = suspects.get(symbol, 0) + 1
+    return suspects
+
+
+def _settle_one_market(
+    store: SignalScorecardStore,
+    *,
+    market: str,
+    rows: Sequence[Mapping[str, Any]],
+    calendar: Any,
+    now: datetime,
+    closes_fn: Any,
+    corporate_action_abs_return: float | None = None,
+) -> dict[str, Any]:
+    """한 시장의 정산 1패스. 다른 시장 행은 리포트에서 제외한다(사유 카운트 오염 방지).
+
+    ``store.settle_due_signals`` 는 원장 전체의 PENDING 행을 훑으므로, 이 시장 캘린더에 없는 다른
+    시장 행이 ``ISSUED_SESSION_NOT_IN_CALENDAR``/``SYMBOL_NOT_PROVIDED`` 로 섞여 나온다. 그 행들은
+    **이 패스의 대상이 아니므로** 사유 집계에서 뺀다(정산 자체는 심볼 맵이 분리돼 안전하다 —
+    이 패스는 자기 시장 심볼의 종가만 넘긴다).
+    """
+    symbols = sorted({str(row.get("symbol") or "") for row in rows if row.get("symbol")})
+    oldest = min(str(row.get("issued_session") or "") for row in rows)
+    try:
+        start = datetime.strptime(oldest, "%Y%m%d").replace(tzinfo=UTC)
+    except ValueError:
+        return {
+            "status": "BAD_JOURNAL", "settled": 0, "pending": len(rows),
+            "reason": f"세션 키 손상: {oldest!r}", "signals": len(rows),
+        }
+    sessions = _calendar_sessions(calendar, start=start, end=now)
+    if not sessions:
+        return {
+            "status": "NO_CALENDAR", "settled": 0, "pending": len(rows),
+            "reason": f"{market} 거래일 캘린더 미가용 — 요일 추정으로 정산하지 않는다",
+            "signals": len(rows),
+        }
+    closes, ledger_present = closes_fn(symbols=symbols, sessions=sessions)
+    if not ledger_present:
+        return {
+            "status": "NO_CLOSES", "settled": 0, "pending": len(rows),
+            "reason": f"{market}_CLOSES_UNAVAILABLE",
+            "unsettled_reasons": {f"{market}_CLOSES_UNAVAILABLE": len(rows)},
+            "sessions": len(sessions), "symbols_with_closes": 0, "signals": len(rows),
+        }
+    quarantined: dict[str, int] = {}
+    if corporate_action_abs_return is not None:
+        quarantined = _corporate_action_suspects(
+            store, rows=rows, closes=closes, sessions=sessions,
+            limit=corporate_action_abs_return,
+        )
+        if quarantined:
+            # 그 심볼의 종가를 아예 넘기지 않는다 → 원장은 PENDING 을 유지한다(확정 금지).
+            closes = {
+                symbol: values for symbol, values in closes.items()
+                if symbol not in quarantined
+            }
+    report = store.settle_due_signals(closes, expected_sessions=sessions)
+    mine = set(symbols)
+    unsettled_reasons: dict[str, int] = {}
+    unsettled_mine = 0
+    for row in report.get("unsettled") or []:
+        symbol = str(row.get("symbol") or "")
+        if symbol not in mine:
+            continue
+        unsettled_mine += 1
+        # 격리한 심볼은 원장 입장에서 "종가 미제공"이지만 그 사유는 우리가 안다 — 진짜 결측과
+        # 섞으면 "왜 정산이 안 됐나"가 지워진다.
+        reason = (
+            "CORPORATE_ACTION_SUSPECT" if symbol in quarantined
+            else str(row.get("reason") or "UNKNOWN")
+        )
+        unsettled_reasons[reason] = unsettled_reasons.get(reason, 0) + 1
+    return {
+        "status": "OK",
+        "settled": int(report.get("settled") or 0),
+        "pending": unsettled_mine,
+        "corrupt_closes": int(report.get("corrupt_closes") or 0),
+        "unsettled_reasons": dict(sorted(unsettled_reasons.items())),
+        "corporate_action_quarantined_symbols": dict(sorted(quarantined.items())),
+        "sessions": len(sessions),
+        "symbols_with_closes": len(closes),
+        "signals": len(rows),
+    }
+
+
 def settle_external_context_signals(
     *,
     state_dir: str | Path | None,
     learning_dir: str | Path | None,
     now: datetime,
     calendar: Any = None,
+    us_state_dir: str | Path | None = None,
+    us_calendar: Any = None,
 ) -> dict[str, Any]:
-    """발행된 KR 신호를 exact 5 세션 종가로 정산한다(네트워크 0 · 로컬 캐시 판독만).
+    """발행 신호를 **시장별** exact 5 세션 종가로 정산한다(네트워크 0 · 로컬 원장 판독만).
 
-    종가 = ``market_ohlcv_history`` per-date 벌크 캐시(판독은 :class:`MarketOhlcvCache` 소유).
-    이 캐시는 **미수정(unadjusted) 종가**라 액면분할 구간은 provider 의 corporate-action 가드가
-    시리즈를 통째로 비우고, 그 심볼은 정산되지 않은 채 사유와 함께 남는다(오값 주입 금지).
+    구 "KR 전용 v1 경계"는 해제됐다: US 신호는 US per-date OHLCV 원장
+    (:class:`us_trade.observe.providers.us_ohlcv_history_store.UsMarketOhlcvStore`) + NYSE 규칙
+    캘린더(:class:`trade.shared.us_calendar.UsTradingCalendar`)로 같은 계약(정확히 5 개장일 뒤
+    종가)으로 정산한다. 원장이 아직 없으면(첫 US 스캔 전) 지어낸 종가 대신
+    ``US_CLOSES_UNAVAILABLE`` 로 센다.
 
-    **v1 경계**: KR 심볼만 정산한다. US 신호는 이 캐시에 종가가 없어 미정산으로 남고 그 수를
-    ``us_pending`` 으로 보고한다 — 지어낸 종가로 판정하지 않는다.
+    시장별로 캘린더와 종가 원장이 다르므로 패스도 시장당 하나다. 각 패스는 자기 시장 심볼의
+    종가만 넘기므로 다른 시장 행이 잘못 정산될 수 없고(심볼 축이 분리), 리포트도 자기 행만 센다.
+
+    ``us_state_dir`` 미지정 시 :func:`us_context_roots` 파생(KR state 루트 옆의 ``us/state``)을 쓴다.
     """
-    from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
-
     path = signal_scorecard_path(learning_dir)
     if not path.exists():
         return {"status": "NO_STORE", "settled": 0, "reason": "스코어카드 원장 없음"}
@@ -1462,48 +2152,57 @@ def settle_external_context_signals(
         from trade.shared.kr_calendar import xkrx_calendar_or_none
 
         calendar = xkrx_calendar_or_none()
-    kr_rows = [row for row in journal if str(row.get("market") or "KR").upper() == "KR"]
-    us_pending = len(journal) - len(kr_rows)
-    if not kr_rows:
-        return {
-            "status": "NO_KR_SIGNAL", "settled": 0, "us_pending": us_pending,
-            "reason": "정산 가능한 KR 신호 없음",
-        }
-    oldest = min(str(row.get("issued_session") or "") for row in kr_rows)
-    try:
-        start = datetime.strptime(oldest, "%Y%m%d").replace(tzinfo=UTC)
-    except ValueError:
-        return {"status": "BAD_JOURNAL", "settled": 0, "reason": f"세션 키 손상: {oldest!r}"}
-    sessions = _kr_sessions(calendar, start=start, end=now)
-    if not sessions:
-        return {
-            "status": "NO_CALENDAR", "settled": 0, "us_pending": us_pending,
-            "reason": "XKRX 캘린더 미가용 — 요일 추정으로 정산하지 않는다",
-        }
-    cache = MarketOhlcvCache(
-        market_ohlcv_cache_dir(state_dir), submarkets=("KOSPI", "KOSDAQ"), prefix="KR"
-    )
-    cache.load_cached_trading_days(since=sessions[0], end_date=sessions[-1])
-    closes_by_symbol: dict[str, dict[str, float]] = {}
-    for symbol in sorted({str(row.get("symbol") or "") for row in kr_rows if row.get("symbol")}):
-        bars = cache.history_fetch(sessions[0], sessions[-1], symbol)
-        if bars:
-            closes_by_symbol[symbol] = {bar.date: bar.close for bar in bars}
+    if us_state_dir is None:
+        roots = us_context_roots(state_dir)
+        us_state_dir = roots.state_dir if roots is not None else None
+    rows_by_market: dict[str, list[Mapping[str, Any]]] = {}
+    for row in journal:
+        # 시장 미기재 = 구 저널 행(시장 축 도입 전) → KR. 그 시절 발행은 KR 전용이었다.
+        market = str(row.get("market") or MARKET_KR).strip().upper()
+        rows_by_market.setdefault(market, []).append(row)
     store = SignalScorecardStore(path)
-    report = store.settle_due_signals(closes_by_symbol, expected_sessions=sessions)
-    unsettled_reasons: dict[str, int] = {}
-    for row in report.get("unsettled") or []:
-        reason = str(row.get("reason") or "UNKNOWN")
-        unsettled_reasons[reason] = unsettled_reasons.get(reason, 0) + 1
+    markets: dict[str, Any] = {}
+    for market, rows in sorted(rows_by_market.items()):
+        if market == MARKET_KR:
+            markets[market] = _settle_one_market(
+                store, market=market, rows=rows, calendar=calendar, now=now,
+                closes_fn=lambda **kw: (_kr_closes(state_dir, **kw), True),
+            )
+        elif market == MARKET_US:
+            markets[market] = _settle_one_market(
+                store, market=market, rows=rows,
+                calendar=us_calendar if us_calendar is not None else _us_calendar_or_none(),
+                now=now,
+                closes_fn=lambda **kw: _us_closes(us_state_dir, **kw),
+                corporate_action_abs_return=_US_CORPORATE_ACTION_ABS_RETURN,
+            )
+        else:
+            # 시장을 모르는 행은 캘린더를 고를 수 없다(KR 로 위장 금지 — 발행측이 이미 막지만
+            # 구 문서의 잔여 행이 있을 수 있다).
+            markets[market] = {
+                "status": "UNKNOWN_MARKET", "settled": 0, "pending": len(rows),
+                "reason": "시장 미상 — 정산 캘린더를 고를 수 없다", "signals": len(rows),
+            }
+    ran = [name for name, report in markets.items() if report.get("status") == "OK"]
+    if ran:
+        status = "OK"
+    elif len(markets) == 1:
+        status = str(next(iter(markets.values())).get("status") or "UNKNOWN")
+    else:
+        status = "NO_SETTLEMENT"
+    merged_reasons: dict[str, int] = {}
+    for report in markets.values():
+        for reason, count in (report.get("unsettled_reasons") or {}).items():
+            merged_reasons[reason] = merged_reasons.get(reason, 0) + int(count)
     return {
-        "status": "OK",
-        "settled": int(report.get("settled") or 0),
-        "pending": int(report.get("pending") or 0),
-        "corrupt_closes": int(report.get("corrupt_closes") or 0),
-        "unsettled_reasons": dict(sorted(unsettled_reasons.items())),
-        "sessions": len(sessions),
-        "symbols_with_closes": len(closes_by_symbol),
-        "us_pending": us_pending,
+        "status": status,
+        "settled": sum(int(report.get("settled") or 0) for report in markets.values()),
+        "pending": sum(int(report.get("pending") or 0) for report in markets.values()),
+        "corrupt_closes": sum(
+            int(report.get("corrupt_closes") or 0) for report in markets.values()
+        ),
+        "unsettled_reasons": dict(sorted(merged_reasons.items())),
+        "markets": markets,
     }
 
 
@@ -1515,11 +2214,17 @@ __all__ = [
     "JUDGMENT_SCHEMA",
     "JUDGMENT_TRANSPORT_PREFIX",
     "LLM_POLICY_VERSION_SUFFIX",
+    "MARKET_KR",
+    "MARKET_UNKNOWN",
+    "MARKET_US",
     "SCORECARD_SECTION_SCHEMA",
     "SIGNAL_HORIZON_SESSIONS",
+    "US_GROUP_UNAVAILABLE_NOTES",
+    "US_SYMBOL_SOURCES",
     "ExternalEvidenceIndex",
     "JudgmentOutcome",
     "SymbolEvidence",
+    "UsContextRoots",
     "build_evidence_index",
     "build_external_context_bundles",
     "build_features_section",
@@ -1527,6 +2232,7 @@ __all__ = [
     "build_symbol_evidence_sources",
     "bundle_evidence_fingerprint",
     "carry_forward_judgments",
+    "collect_us_context_symbols",
     "llm_policy_version",
     "load_external_context_bundles",
     "load_external_context_summaries",
@@ -1539,4 +2245,6 @@ __all__ = [
     "settle_external_context_signals",
     "store_symbol_judgments",
     "symbol_judgment",
+    "us_context_roots",
+    "us_quote_marks",
 ]

@@ -782,9 +782,10 @@ def test_watchlist_news_retries_failed_symbol_without_starving_the_rotation(
     assert f"N{symbols[-1]}" in calls
 
 
-def test_watchlist_news_marks_us_symbols_unsupported_without_spending_a_call(
+def test_watchlist_news_marks_us_symbols_without_finnhub_key_as_no_credentials(
     monkeypatch, tmp_path,
 ) -> None:
+    """US 축 원천은 실재한다 — 못 가져온 이유는 '미지원'이 아니라 '키 부재'다."""
     subject = _subject()
     _seed_watchlist(tmp_path, ["005930", "AAPL"])
     calls: list[str] = []
@@ -793,6 +794,11 @@ def test_watchlist_news_marks_us_symbols_unsupported_without_spending_a_call(
         "fetch_naver_news",
         lambda query, **_k: calls.append(query) or [_news("기사", "https://n.example.com/1")],
     )
+
+    def _no_client(*_a, **_k):
+        raise AssertionError("FINNHUB_API_KEY 없이 Finnhub 클라이언트를 만들면 안 된다")
+
+    monkeypatch.setattr(subject, "FinnhubClient", _no_client)
 
     subject.refresh_watchlist_news(
         _NAVER_SETTINGS,
@@ -803,8 +809,186 @@ def test_watchlist_news_marks_us_symbols_unsupported_without_spending_a_call(
 
     rows = {row["symbol"]: row for row in _read_watchlist_news(tmp_path)["rows"]}
     assert calls == ["N005930"]
-    assert rows["AAPL"]["status"] == "NOT_SUPPORTED_US_V1"
+    assert rows["AAPL"]["status"] == "UNAVAILABLE_NO_CREDENTIALS"
     assert rows["AAPL"]["items"] == [] and rows["AAPL"]["market"] == "US"
+    assert "FINNHUB_API_KEY" in rows["AAPL"]["error"]
+    assert "NOT_SUPPORTED_US_V1" not in json.dumps(_read_watchlist_news(tmp_path))
+
+
+# ── US 축(Finnhub company-news) ───────────────────────────────────────────────────
+_BOTH_SETTINGS = Settings(
+    {"NAVER_CLIENT_ID": "id", "NAVER_CLIENT_SECRET": "secret", "FINNHUB_API_KEY": "fin-key"},
+    "test",
+)
+
+
+def _us_news(headline: str, url: str, ts_epoch: int, source: str = "Reuters"):
+    return SimpleNamespace(
+        headline=headline, url=url, ts_epoch=ts_epoch, source=source, summary=""
+    )
+
+
+def _install_fake_finnhub(monkeypatch, subject, handler):
+    """subject.FinnhubClient 를 주입 fake 로 대체하고 (생성·조회) 호출 원장을 돌려준다."""
+    calls: list[tuple] = []
+
+    class _FakeFinnhub:
+        def __init__(self, api_key, **_kwargs):
+            calls.append(("client", api_key))
+
+        def fetch_company_news(self, symbol, *, from_date, to_date, limit=20):
+            calls.append((symbol, from_date, to_date, limit))
+            return handler(symbol)
+
+    monkeypatch.setattr(subject, "FinnhubClient", _FakeFinnhub)
+    return calls
+
+
+def test_watchlist_news_collects_us_symbols_from_finnhub_company_news(
+    monkeypatch, tmp_path,
+) -> None:
+    subject = _subject()
+    now = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    _seed_watchlist(tmp_path, ["AAPL"])
+    monkeypatch.setattr(
+        subject, "fetch_naver_news", lambda *_a, **_k: pytest.fail("US 심볼에 네이버를 쓰면 안 된다"),
+    )
+    calls = _install_fake_finnhub(monkeypatch, subject, lambda _symbol: [
+        _us_news("older headline", "https://us.example.com/old", 1787356800),
+        _us_news("newest headline", "https://us.example.com/new", 1787443200, source=""),
+        _us_news("", "https://us.example.com/blank", 1787443300),
+        _us_news("future headline", "https://us.example.com/future", 1900000000),
+    ])
+
+    result = subject.refresh_watchlist_news(_BOTH_SETTINGS, tmp_path, now=now)
+
+    assert calls[0] == ("client", "fin-key")
+    # 조회 창 = 분석 경로와 같은 30일, 종목당 1콜.
+    assert calls[1] == ("AAPL", "2026-07-24", "2026-08-23", subject._WATCHLIST_NEWS_US_FETCH_LIMIT)
+    assert len(calls) == 2
+    assert result["status"] == "OK"
+    row = _read_watchlist_news(tmp_path)["rows"][0]
+    assert row["symbol"] == "AAPL" and row["market"] == "US" and row["status"] == "OK"
+    assert row["fetched_at_utc"] == now.isoformat()
+    # 제목 없는 행·관측 시점 이후 행은 버리고, 발행 시각 내림차순으로 정렬한다.
+    assert row["items"] == [
+        {
+            "title": "newest headline",
+            "url": "https://us.example.com/new",
+            "published_at": "2026-08-23T00:00:00+00:00",
+            "source": "Finnhub",
+        },
+        {
+            "title": "older headline",
+            "url": "https://us.example.com/old",
+            "published_at": "2026-08-22T00:00:00+00:00",
+            "source": "Reuters",
+        },
+    ]
+    assert _read_watchlist_news(tmp_path)["source"] == (
+        "Naver News Search API + Finnhub company-news"
+    )
+
+
+def test_watchlist_news_shares_one_call_budget_across_kr_and_us(
+    monkeypatch, tmp_path,
+) -> None:
+    """축이 늘어도 콜 예산은 그대로다 — KR/US 합산이 사이클 예산을 넘지 않는다."""
+    subject = _subject()
+    budget = subject._WATCHLIST_NEWS_SYMBOLS_PER_CYCLE
+    kr_symbols = [f"{100000 + index:06d}" for index in range(budget - 4)]
+    us_symbols = [f"US{index}" for index in range(6)]
+    _seed_watchlist(tmp_path, kr_symbols + us_symbols)
+    kr_calls: list[str] = []
+    monkeypatch.setattr(
+        subject,
+        "fetch_naver_news",
+        lambda query, **_k: kr_calls.append(query) or [_news(f"{query} 기사", "https://n/1")],
+    )
+    us_calls = _install_fake_finnhub(monkeypatch, subject, lambda symbol: [
+        _us_news(f"{symbol} headline", f"https://us.example.com/{symbol}", 1787443200),
+    ])
+
+    first = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    subject.refresh_watchlist_news(
+        _BOTH_SETTINGS, tmp_path, now=first, name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    us_fetches = [call for call in us_calls if call[0] != "client"]
+    assert len(kr_calls) + len(us_fetches) == budget
+    assert len(kr_calls) == len(kr_symbols) and len(us_fetches) == 4
+
+    kr_calls.clear()
+    us_calls.clear()
+    subject.refresh_watchlist_news(
+        _BOTH_SETTINGS,
+        tmp_path,
+        now=first + timedelta(minutes=15),
+        name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    second_us = {call[0] for call in us_calls if call[0] != "client"}
+    assert len(kr_calls) + len(second_us) == budget
+    # 아직 한 번도 조회하지 못한 US 심볼이 다음 사이클에서 먼저 선발된다(라운드로빈).
+    assert {"US4", "US5"} <= second_us
+    payload = _read_watchlist_news(tmp_path)
+    assert len(payload["rows"]) == len(kr_symbols) + len(us_symbols)
+    assert {row["market"] for row in payload["rows"]} == {"KR", "US"}
+
+
+def test_watchlist_news_us_empty_response_is_not_reported_as_healthy(
+    monkeypatch, tmp_path,
+) -> None:
+    """Finnhub 클라이언트는 fail-soft 라 0건이 '뉴스 없음'인지 '실패'인지 구분되지 않는다."""
+    subject = _subject()
+    _seed_watchlist(tmp_path, ["AAPL"])
+    first = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    _install_fake_finnhub(monkeypatch, subject, lambda _symbol: [
+        _us_news("seeded headline", "https://us.example.com/seed", 1787443200),
+    ])
+    subject.refresh_watchlist_news(_BOTH_SETTINGS, tmp_path, now=first)
+
+    _install_fake_finnhub(monkeypatch, subject, lambda _symbol: [])
+    result = subject.refresh_watchlist_news(
+        _BOTH_SETTINGS, tmp_path, now=first + timedelta(minutes=15),
+    )
+
+    payload = _read_watchlist_news(tmp_path)
+    row = payload["rows"][0]
+    assert result["status"] == "PARTIAL" and payload["failed_symbols"] == ["AAPL"]
+    assert row["status"] == "EMPTY" and row["error"]
+    # 확인되지 않은 수집이 직전 사실(기사·성공 시각)을 지우지 않는다.
+    assert row["items"][0]["title"] == "seeded headline"
+    assert row["fetched_at_utc"] == first.isoformat()
+    assert row["last_attempt_at_utc"] == (first + timedelta(minutes=15)).isoformat()
+
+
+def test_watchlist_news_us_failure_is_isolated_and_redacted(monkeypatch, tmp_path) -> None:
+    subject = _subject()
+    _seed_watchlist(tmp_path, ["005930", "AAPL"])
+    monkeypatch.setattr(
+        subject,
+        "fetch_naver_news",
+        lambda query, **_k: [_news(f"{query} 기사", f"https://news.example.com/{query}")],
+    )
+
+    def _boom(_symbol):
+        raise RuntimeError("finnhub api_key=top-secret refused")
+
+    _install_fake_finnhub(monkeypatch, subject, _boom)
+    now = datetime(2026, 8, 23, 0, 20, tzinfo=UTC)
+    result = subject.refresh_watchlist_news(
+        _BOTH_SETTINGS, tmp_path, now=now, name_fn=lambda symbol: f"N{symbol}",
+    )
+
+    payload = _read_watchlist_news(tmp_path)
+    rows = {row["symbol"]: row for row in payload["rows"]}
+    assert result["status"] == "PARTIAL" and payload["failed_symbols"] == ["AAPL"]
+    assert rows["AAPL"]["status"] == "ERROR" and rows["AAPL"]["fetched_at_utc"] is None
+    assert "top-secret" not in json.dumps(payload)
+    # 한 축의 실패가 다른 축을 지우지 않는다.
+    assert rows["005930"]["status"] == "OK"
+    assert rows["005930"]["items"][0]["title"] == "N005930 기사"
 
 
 def test_watchlist_news_drops_removed_symbols_and_needs_credentials(

@@ -11,6 +11,7 @@ fail-soft 전 계층: 키 부재(FINNHUB_API_KEY) = None(honest·경고 1회 로
 """
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -27,8 +28,6 @@ _NEWS_LIMIT = 8  # 브리핑 헤드라인 수(표시용 — 과다 나열 방지
 
 def _read_cache(path: Path) -> dict[str, Any] | None:
     try:
-        import json
-
         d = json.loads(path.read_text(encoding="utf-8"))
         return d if isinstance(d, dict) else None
     except (OSError, ValueError):
@@ -193,26 +192,80 @@ def _project_official_macro_rows(rows: list[dict[str, Any]] | None) -> list[dict
     return sorted(projected, key=lambda row: (str(row["date"]), str(row["event_id"] or "")))
 
 
-def load_us_event_soon(state_dir: str | Path, *, now=None) -> bool:
-    """R5: 오늘/내일(KST) 주요 미 경제지표 발표 존재 여부(캐시 직독·부재 = False inert).
+EVENT_GATE_UNREADABLE = "EVENT_GATE_UNREADABLE"
 
-    미 지표는 KR 관점 "오늘 밤" 발표 = 내일 국장 갭 재료 → 이벤트일 = 불타기 보류(veto 채널 합류)
-    등 보수화 입력. 결정론 신호(LLM 아님)·fail-soft.
+
+def read_us_event_soon(state_dir: str | Path, *, now=None) -> bool | None:
+    """R5 이벤트 임박 **3상** 판독(safety-auditor S3-8, 2026-08-23).
+
+      * ``True``  = 오늘/내일(KST) 주요 미 경제지표 발표가 캘린더에 있다.
+      * ``False`` = 정상 판독 결과 해당 발표가 없다(캐시 부재 = 생산자 미가동 = inert 포함).
+      * ``None``  = **판독 실패**(파일 손상·JSON 파손·스키마 결손·OS 오류) = 알 수 없음.
+
+    구 계약은 판독 실패를 ``False`` 로 접었다 — "일정 없음"과 "읽을 수 없음"이 한 값이라, 캐시가
+    깨진 날 이벤트 보류 게이트가 조용히 꺼졌다(fail-open). 여기서는 두 사실을 분리만 하고 **정책은
+    소비자가 정한다**: US shadow 러너는 ``None`` 을 신규 진입 보류(fail-safe·사유
+    :data:`EVENT_GATE_UNREADABLE`)로, KR 불타기 채널(:func:`load_us_event_soon`)은 주의 True 로
+    접는다 — 양쪽 다 보수 방향이다.
+
+    캐시 **부재**를 판독 실패로 보지 않는 이유: 미장 브리핑 생산자가 아직 안 돈 환경(신규 설치·US
+    비활성)에서 부재는 정상이며, 그걸 UNREADABLE 로 올리면 US shadow 신규 진입이 영구 정지한다.
+    부재는 "볼 문서가 없다"이고 손상은 "봤는데 못 읽었다"이다.
     """
+    path = Path(state_dir) / US_MARKET_BRIEF_FILENAME
     try:
-        cached = _read_cache(Path(state_dir) / US_MARKET_BRIEF_FILENAME)
-        if not cached:
-            return False
-        from datetime import date, timedelta
-        kst = market_trading_date("KR", now)
-        d0 = date.fromisoformat(f"{kst[:4]}-{kst[4:6]}-{kst[6:]}") if len(kst) == 8             else date.fromisoformat(kst)
-        window = {d0.isoformat(), (d0 + timedelta(days=1)).isoformat()}
-        return any(
-            isinstance(e, dict) and e.get("date") in window
-            for e in cached.get("econ_calendar") or []
-        )
-    except Exception:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        logger.warning("us_market_brief: 이벤트 캘린더 판독 실패(io) — %s", exc)
+        return None
+    try:
+        cached = json.loads(raw)
+    except ValueError as exc:
+        logger.warning("us_market_brief: 이벤트 캘린더 파손 — %s", exc)
+        return None
+    if not isinstance(cached, dict) or not isinstance(cached.get("econ_calendar"), list):
+        # 봉투는 있는데 캘린더 축이 없다 = 구 스키마/부분 기록 → 없음으로 강등하지 않는다.
+        logger.warning("us_market_brief: 이벤트 캘린더 스키마 결손 — econ_calendar 부재")
+        return None
+    try:
+        from datetime import date, timedelta
+
+        kst = market_trading_date("KR", now)
+        d0 = (
+            date.fromisoformat(f"{kst[:4]}-{kst[4:6]}-{kst[6:]}")
+            if len(kst) == 8
+            else date.fromisoformat(kst)
+        )
+    except (TypeError, ValueError) as exc:
+        logger.warning("us_market_brief: 이벤트 창 기준일 산출 실패 — %s", exc)
+        return None
+    window = {d0.isoformat(), (d0 + timedelta(days=1)).isoformat()}
+    return any(
+        isinstance(e, dict) and e.get("date") in window
+        for e in cached["econ_calendar"]
+    )
 
 
-__all__ = ["US_MARKET_BRIEF_FILENAME", "load_us_event_soon", "refresh_us_market_brief"]
+def load_us_event_soon(state_dir: str | Path, *, now=None) -> bool:
+    """KR 불타기 보류 채널용 **불리언 뷰**(오늘/내일 미 지표 발표 임박 여부).
+
+    KR 소비자 2곳(``order_loop`` · ``observe_loop`` 의 ``_interp_caution``)은 이 값을 demote-only
+    주의 플래그로만 쓴다 — True 는 피라미딩 ADD 제안만 거부하고(position_manager.py:683) 청산·스톱·
+    TP·신규 진입은 건드리지 않는다. 따라서 **판독 실패(None)는 True 로 접는다**: "모르면 더 사지
+    않는다"가 이 채널의 보수 방향이다. 캐시 부재는 여전히 False(inert)다.
+
+    3상이 필요한 소비자는 :func:`read_us_event_soon` 을 직접 쓴다.
+    """
+    verdict = read_us_event_soon(state_dir, now=now)
+    return True if verdict is None else verdict
+
+
+__all__ = [
+    "EVENT_GATE_UNREADABLE",
+    "US_MARKET_BRIEF_FILENAME",
+    "load_us_event_soon",
+    "read_us_event_soon",
+    "refresh_us_market_brief",
+]

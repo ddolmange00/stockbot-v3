@@ -239,6 +239,50 @@ def test_official_rows_that_project_to_zero_do_not_blank_the_calendar(tmp_path, 
     assert got["econ_calendar"] == [{"date": "2026-07-20", "name": "Consumer Price Index"}]
 
 
+# ── S3-8: 이벤트 게이트 3상(정상 True/False vs 판독 실패) ─────────────────────────────
+
+
+def _seed_calendar(tmp_path, dates: list[str]) -> None:
+    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(
+        json.dumps({"kst_date": "2026-07-19",
+                    "econ_calendar": [{"date": d, "name": "CPI"} for d in dates]}),
+        encoding="utf-8",
+    )
+
+
+def test_event_gate_separates_no_event_from_unreadable(tmp_path):
+    """구 로더는 ``except → False`` 라 "일정 없음"과 "못 읽음"이 한 값이었다(fail-open).
+    3상 판독은 셋을 분리한다 — 소비자가 각자 보수 방향으로 접는다."""
+    from us_trade.observe.us_market_brief import load_us_event_soon, read_us_event_soon
+
+    # ① 캐시 부재 = inert(판독 실패 아님 — 미가동 환경에서 US 신규 진입을 영구 정지시키지 않는다)
+    assert read_us_event_soon(tmp_path / "none", now=_NOW) is False
+    assert load_us_event_soon(tmp_path / "none", now=_NOW) is False
+
+    # ② 정상 판독
+    _seed_calendar(tmp_path, ["2026-07-20"])
+    assert read_us_event_soon(tmp_path, now=_NOW) is True
+    _seed_calendar(tmp_path, ["2026-08-30"])
+    assert read_us_event_soon(tmp_path, now=_NOW) is False
+
+    # ③ 파손 JSON = 판독 실패(None) — KR 불리언 뷰는 보수(True)로 접는다
+    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text("{not json", encoding="utf-8")
+    assert read_us_event_soon(tmp_path, now=_NOW) is None
+    assert load_us_event_soon(tmp_path, now=_NOW) is True
+
+    # ④ 봉투는 있는데 캘린더 축 결손(구 스키마·부분 기록) = 없음으로 강등하지 않는다
+    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(
+        json.dumps({"kst_date": "2026-07-19"}), encoding="utf-8",
+    )
+    assert read_us_event_soon(tmp_path, now=_NOW) is None
+    assert load_us_event_soon(tmp_path, now=_NOW) is True
+
+    # ⑤ 확인된 빈 일정은 여전히 False(정상 판독 — UNREADABLE 로 과보수화하지 않는다)
+    _seed_calendar(tmp_path, [])
+    assert read_us_event_soon(tmp_path, now=_NOW) is False
+    assert load_us_event_soon(tmp_path, now=_NOW) is False
+
+
 def test_export_projects_econ_calendar(tmp_path):
     from trade.infra import surface_export
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({

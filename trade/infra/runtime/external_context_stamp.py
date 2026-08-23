@@ -29,7 +29,11 @@ from trade.application.decision_feature_bundle import (
     FeatureAuthority,
     bundle_from_dict,
 )
-from trade.application.external_context_features import load_external_context_bundles
+from trade.application.external_context_features import (
+    MARKET_KR,
+    MARKET_US,
+    load_external_context_bundles,
+)
 from trade.application.external_context_policy import load_external_context_policy
 from trade.entry.entry_decider import decide_external_context_entry
 from trade.shared.paths import external_context_bundles_path, external_context_policy_path
@@ -37,10 +41,28 @@ from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 
+# 시장 축 라벨 = 번들 **생산자와 같은 상수**(trade.application.external_context_features — 판정이
+# bundle.market 문자열과 대조하므로 라벨 이원화는 곧 전건 mismatch 다).
+# 호출부가 ``ectx.MARKET_KR`` / ``ectx.MARKET_US`` 로 집어 쓰라고 여기서 재노출한다.
+__all__ = [
+    "EXTERNAL_CONTEXT_BUNDLE_SCHEMA",
+    "EXTERNAL_CONTEXT_CACHE",
+    "MARKET_KR",
+    "MARKET_US",
+    "decision_bundle_or_none",
+    "ectx_float",
+    "external_context_bundles",
+    "external_context_entry_stamp",
+    "policy_authority_ceiling",
+]
+
 EXTERNAL_CONTEXT_BUNDLE_SCHEMA = "decision_feature_bundle.v1"
 # 파일 경로 → (mtime, {심볼: 번들}). 틱당 stat 1회·문서 변경 시에만 재파싱(진입 평가마다 디스크 재읽기
-# 금지) — interpretation_brief._load_brief_cached 와 같은 관례. 두 루프는 서로 다른 프로세스라 이
-# 모듈 캐시를 공유해도 교차 오염이 없다(같은 프로세스 안에서는 같은 문서 = 같은 판독).
+# 금지) — interpretation_brief._load_brief_cached 와 같은 관례. 이 캐시는 **경로 단위**라 KR order/
+# shadow 루프와 US shadow 루프가 한 프로세스의 서로 다른 스레드에서 같이 돌아도(G7 합성 루트 =
+# trade/infra/runner.py 가 세 축을 같은 프로세스에 띄운다) 교차 오염이 없다: 같은 경로 = 같은 문서 =
+# 같은 판독이고, 값 객체(DecisionFeatureBundle)는 frozen dataclass 라 읽기 공유가 안전하다. 시장 축은
+# 캐시가 아니라 판정에서 갈린다(:func:`external_context_entry_stamp` 의 ``market`` = expected_market).
 EXTERNAL_CONTEXT_CACHE: dict[str, tuple[float, dict[str, DecisionFeatureBundle]]] = {}
 
 
@@ -150,6 +172,7 @@ def external_context_entry_stamp(
     *,
     mode: str,
     symbol: str,
+    market: str,
     read: Callable[[str | Path], dict[str, DecisionFeatureBundle]] = external_context_bundles,
 ) -> dict[str, object] | None:
     """진입 결정 직후의 외부 컨텍스트 counterfactual 스탬프. 번들 없음/실패 = ``None``(honest 결측).
@@ -157,19 +180,29 @@ def external_context_entry_stamp(
     ``mode`` 는 이 런의 실제 파티션 모드(``live``/``paper``/``counterfactual``)를 그대로 넘긴다 —
     권한 판정을 여기서 다시 만들지 않는다. 어떤 예외도 진입 흐름으로 새지 않는다(fail-soft).
     ``read`` 는 판독기 주입점(기본 = 위 mtime 캐시 판독기).
+
+    ``market`` (safety-auditor S3-3, 2026-08-23) = **이 진입 경로가 서는 시장 축**(:data:`MARKET_KR`
+    /:data:`MARKET_US`). 번들 문서는 심볼→번들 **평면 dict** 라 KR·US 가 한 파일에 섞이고(실측
+    2026-08-23: KR 177 · US 1), 심볼 문자열이 겹치면 KR 진입이 US 번들을 자기 근거로 각인할 수 있다.
+    그래서 판정기에 ``expected_market`` 로 넘겨 불일치를 ``BUNDLE_IDENTITY_MISMATCH`` 로 각인하고
+    (counterfactual 부적격), 스탬프에도 축을 실어 사후 판독이 시장을 추정하지 않게 한다. 필수 인자인
+    이유 = 새 호출부가 축을 빠뜨리면 그 순간 다시 시장-무지 스탬프가 생기기 때문(기본값 금지).
     """
     try:
         bundles = read(state_root)
         bundle = bundles.get(symbol.strip().upper())
         if bundle is None:
             return None
+        expected_market = str(market).strip().upper()
         ceiling = policy_authority_ceiling()
         authority_clamped = _AUTHORITY_RANK[bundle.authority] > _AUTHORITY_RANK[ceiling]
         if authority_clamped:
             # data 문서가 config 상한보다 높은 권위를 주장 — 판정 전에 상한으로 강등한다.
             # (승격 배선이 붙는 날 이 강등이 config 리뷰 우회를 막는 마지막 가드다.)
             bundle = dataclasses.replace(bundle, authority=ceiling)
-        verdict = decide_external_context_entry(bundle, mode=mode, expected_symbol=symbol)
+        verdict = decide_external_context_entry(
+            bundle, mode=mode, expected_symbol=symbol, expected_market=expected_market,
+        )
         reason_codes = list(verdict.reason_codes)
         if authority_clamped:
             reason_codes.append("AUTHORITY_EXCEEDS_POLICY_CLAMPED")
@@ -179,6 +212,9 @@ def external_context_entry_stamp(
             "authority": bundle.authority.value,
             "authority_clamped": authority_clamped,
             "mode": mode,
+            # 이 진입 경로의 시장 축. 문서가 다른 시장을 주장하면 위 판정이
+            # BUNDLE_IDENTITY_MISMATCH 를 남긴다(counterfactual 부적격).
+            "market": expected_market,
             "pit_cutoff_utc": bundle.pit_cutoff_utc,
             "aggregate_score": bundle.aggregate_score,
             "quality_status": bundle.quality_status,

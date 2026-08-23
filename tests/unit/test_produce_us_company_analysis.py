@@ -306,6 +306,53 @@ def test_us_producer_derives_technicals_and_levels_from_pinned_bars(tmp_path) ->
     assert drawdown is not None and drawdown.lookback_bars == 1_000
 
 
+def test_us_market_risk_stays_none_without_benchmark_history(tmp_path) -> None:
+    """US 지수 일봉이 없으면 베타 6필드는 정직하게 빈다(국장 지수로 대체하지 않는다)."""
+    technicals = _produce(tmp_path, _FakeUsQuoteClient()).technicals
+
+    assert technicals is not None
+    assert technicals.beta is None and technicals.beta_benchmark is None
+    assert technicals.beta_window_days is None and technicals.beta_sample is None
+    assert technicals.realized_vol_annual_pct is None
+    assert technicals.residual_vol_annual_pct is None
+
+
+def test_us_market_risk_fills_all_six_fields_from_injected_benchmark(tmp_path) -> None:
+    """주입된 US 벤치마크 종가로 베타·실현/잔차변동성 6필드가 전부 채워진다."""
+    baseline = _produce(tmp_path, _FakeUsQuoteClient())
+    series = ChartSeriesStore(tmp_path).load("US", "AAPL", "1d")
+    assert series is not None and baseline.technicals.beta is None
+    # 종목 봉과 **같은 거래일**의 지수 종가(교집합 정렬 대상). 계단형 변동을 섞어 시장 수익률의
+    # 분산이 0 이 아니게 한다(분산 0이면 회귀가 정의되지 않아 None 이 정상이다).
+    closes = {
+        bar.date.replace("-", ""): 500.0 + index * 0.4 + (index % 3) * 0.9
+        for index, bar in enumerate(series.bars)
+    }
+
+    analysis = _produce(
+        tmp_path, _FakeUsQuoteClient(),
+        benchmark_label="S&P500(SPY)", benchmark_closes=closes,
+    )
+
+    technicals = analysis.technicals
+    assert technicals.beta is not None
+    assert technicals.beta_benchmark == "S&P500(SPY)"
+    assert technicals.beta_window_days == 60 and technicals.beta_sample >= 30
+    assert technicals.realized_vol_annual_pct is not None
+    assert technicals.residual_vol_annual_pct is not None
+    assert technicals.realized_vol_annual_pct >= 0.0
+
+
+def test_us_benchmark_dates_that_never_intersect_leave_beta_none(tmp_path) -> None:
+    """날짜가 하나도 안 겹치는 지수 이력은 길이만 맞아도 베타를 만들지 않는다."""
+    analysis = _produce(
+        tmp_path, _FakeUsQuoteClient(), benchmark_label="S&P500(SPY)",
+        benchmark_closes={f"1990{index:04d}": 100.0 + index for index in range(1, 300)},
+    )
+
+    assert analysis.technicals.beta is None
+
+
 def test_us_producer_builds_one_five_fifteen_minute_series_from_one_minute_pages(tmp_path) -> None:
     client = _FakeUsQuoteClient()
     analysis = _produce(tmp_path, client)

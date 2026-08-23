@@ -118,7 +118,10 @@ from trade.infra.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,
 )
-from trade.infra.runtime.external_context_stamp import external_context_entry_stamp
+from trade.infra.runtime.external_context_stamp import (
+    MARKET_KR,
+    external_context_entry_stamp,
+)
 from trade.infra.runtime.heartbeat import make_heartbeat_writer, make_progress_pulse, safe_fire
 from trade.infra.runtime.idle_policy import (
     DEFAULT_IDLE_TICK_SEC,
@@ -4225,15 +4228,17 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     # DK-8: 외부 컨텍스트 counterfactual 스탬프 생산자(관측 전용). order_loop 진입 결정과 **같은 헬퍼**
-    # (trade.infra.runtime.external_context_stamp — 12키 SSOT)로 만들어 shadow 진입 provenance 에
+    # (trade.infra.runtime.external_context_stamp — 스탬프 키 SSOT)로 만들어 shadow 진입 provenance 에
     # additive 로 싣는다: prov → ENTRY_SNAPSHOT feature_snapshot["entry_meta"]["external_context"].
     # 오늘 실제 진입을 만드는 경로가 이 shadow 경로라, 이 배선이 없으면 counterfactual 근거가 진입
     # 1건 단위로 남지 않는다. mode = 이 런의 실제 파티션 모드(counterfactual — 새 문자열 발명 없음)라
     # decide_external_context_entry 는 applied_to_entry=False(관측)만 낸다. 번들 문서 부재/파손 =
     # None(스탬프 생략·honest 결측). 진입 여부·수량·가격 무영향.
     def _shadow_external_context_stamp(symbol: str) -> dict[str, object] | None:
+        # market = 이 루프의 시장 축(KR shadow). 번들 문서는 KR·US 평면 dict 라 축을 넘겨야
+        # 심볼 충돌 시 다른 시장 번들이 근거로 각인되지 않는다(safety-auditor S3-3).
         return external_context_entry_stamp(
-            state_root, mode=runtime.mode.value, symbol=symbol,
+            state_root, mode=runtime.mode.value, symbol=symbol, market=MARKET_KR,
         )
 
     def _new_shadow_book(log_dir: Path, run_id: str) -> ShadowBook:

@@ -276,6 +276,8 @@ def produce_us_company_analysis(
     profile_asof: str | None = None,
     daily_target_bars: int = _DAILY_TARGET_BARS,
     intraday_target_bars: int = _INTRADAY_TARGET_BARS,
+    benchmark_label: str | None = None,
+    benchmark_closes: dict[str, float] | None = None,
 ) -> CompanyAnalysis:
     """Produce and atomically store one partial-failure-isolated US analysis revision.
 
@@ -1279,10 +1281,13 @@ def produce_us_company_analysis(
             ))
             else None
         ),
-        # 벤치마크(베타·잔차변동성)는 US 지수 일봉 캐시가 생긴 뒤 붙인다 — 코스피 캐시를 붙이면
-        # 미국 종목을 한국 지수에 회귀시킨 값이 되어 근사가 아니라 오염이다.
-        benchmark_label=None,
-        benchmark_closes=None,
+        # 벤치마크(베타·잔차변동성) = 호출부가 넘긴 **미장** 지수 일봉 캐시
+        # (``trade.application.us_index_history`` · SPY). 국장 캐시를 붙이면 미국 종목을 한국
+        # 지수에 회귀시킨 값이 되어 근사가 아니라 오염이므로, 시장이 섞이지 않게 호출부가 시장별
+        # 벤치마크를 고른다(``scripts/analyze_stock._benchmark_for_symbol``). 미주입이면 그대로
+        # None → 6필드가 정직하게 빈다.
+        benchmark_label=benchmark_label,
+        benchmark_closes=benchmark_closes,
         valuation_builder=_valuation_builder,
     )
 

@@ -356,8 +356,8 @@ def test_watchlist_rows_carry_their_own_collected_news() -> None:
     watch = _fn("renderWatch")
     assert '<th class="l">관련 뉴스</th>' in watch
     assert "watchlistNewsCell(s,r.symbol,2)" in watch
-    # 미장 종목은 한국어 뉴스가 없다는 사실을 그대로 말한다(빈칸 위장 금지).
-    assert "미지원" in watch
+    # US 종목도 같은 셀을 쓴다(Finnhub 배선 — 구 '미지원' 하드코딩은 폐기, 결손은 셀이 — 처리).
+    assert "미지원" not in watch
     assert "watchlistNewsBlankNote(s)" in watch
 
     blank = _fn("watchlistNewsBlankNote")
@@ -459,3 +459,77 @@ def test_composition_slate_shows_its_evidence_sector_and_deferred_queue() -> Non
     assert "pfCompEvidence(a.evidence)" in _fn("pfCompositionCard")
     held = _fn("pfCompEvidence")
     assert "ev.axis_note" in held and "매도 신호가 아닙니다" in held
+
+
+def test_us_cross_section_screen_card_consumes_its_own_api_and_stays_honest() -> None:
+    """US-1 횡단면 스크린은 생산자·API 만 있고 화면 소비자가 0 이었다(§3-O 생산자→소비자).
+
+    미장 카드이므로 색 관례는 서양식(usPct)이고, 결측(모멘텀 미적재·재무 부재)·제외 건수·
+    정산 미구현은 숨기지 않고 payload 의 사유 문자열 그대로 낸다."""
+    assert "_pfFetch('/api/us/screen')" in _fn("loadUs")
+    assert "usScreenCard()" in _fn("renderUs")
+
+    card = _fn("usScreenCard")
+    # 부재/손상은 payload 사유 우선 — 화면이 "데이터 없음"으로 뭉개지 않는다.
+    assert "blankBlock({blank_reason:d.blank_reason, error:d.error, status:d.status}" in card
+    for key in ("d.universe_count", "d.ranked_count", "d.excluded_count",
+                "d.exclusion_reason_counts", "d.effective_axis_exposure",
+                "d.design_weight_covered", "d.missing_design_axes", "d.momentum_window",
+                "d.fiscal_vintage_summary", "d.notes", "d.source_file"):
+        assert key in card, f"스크린 카드가 {key} 를 읽지 않는다"
+    # 행 = 심볼·섹터·family percentile·근거 축 원값.
+    for key in ("r.family_scores", "r.axis_values", "r.sector", "r.percentile_basis",
+                "r.composite_score", "r.market_cap_usd", "r.blank_reasons", "r.flags"):
+        assert key in card, f"스크린 행이 {key} 를 읽지 않는다"
+    assert "csBar(f.value" in card and "csBar(f.quality" in card and "csBar(f.momentum" in card
+    # 미장 축 색 관례(서양식) — 국장 clsOf/pct 를 쓰면 색이 정반대 뜻이 된다.
+    assert "usPct(Number(av.momentum_12_1)*100)" in card
+    assert "clsOf(" not in card and "pct(av." not in card
+    # 포맷터 SSOT — 카드가 toFixed·통화 기호를 직접 조립하지 않는다.
+    assert "toFixed(" not in card
+    assert "fmtBigUSD(r.market_cap_usd)" in card and "fmtPrice(r.close,'US')" in card
+    # 행 클릭 = 미장 분석 진입(국장 openAnalysis 직행 금지 — 시장 각인이 사라진다).
+    assert "openMarketSymbol(\\''+esc(sym)+'\\',\\'US\\')" in card
+    # 스냅샷 notes 는 요약하지 않고 그대로 싣는다(생산자가 각인한 경계·한계).
+    assert "(d.notes||[]).forEach" in card
+    assert "기대수익률이 아닙니다" in card
+
+    # 정산 미구현을 "측정했더니 0"으로 읽지 않게 한다.
+    cell = _fn("usScrForwardCell")
+    assert "fw.settlement_implemented" in cell and "판정 전" in cell
+    block = _fn("usScrForwardBlock")
+    assert "fw.settlement_blank_reason" in block and "h.pending_reason" in block
+    assert "fw.primary_horizon_days" in block and "fw.required_monthly_observations" in block
+
+    # 결측 사유 통역 — 통역 못 한 코드는 원문 그대로 남긴다(사유 삼킴 금지).
+    reason = _fn("usScrReasonKo")
+    assert "return s;" in reason
+    assert "momentum_history_missing:'가격 원장에 이 종목 봉이 없음'" in _HTML
+    assert "sec_facts_missing:'SEC 재무 미수집'" in _HTML
+    assert "financials_filed_after_session:'등재 세션 이후 접수된 공시" in _HTML
+
+
+def test_us_shadow_perf_card_states_the_current_gap_and_decomposes_exits() -> None:
+    """빈 원장 사유는 **현재 사실**이어야 한다 — 승인 사슬은 복구됐고 러너 기동만 남았다.
+
+    표본이 생기면 사유별 청산 분해와 사다리 티어가 채워지되, 티어는 왕복의 마지막 leg 기준임을
+    명시한다(부분익절 leg 은 EXIT_SIGNAL 원장에 있고 이 payload 에 없다)."""
+    card = _fn("usPerfCard")
+    assert "가동된 적 없" not in card, "구 '가동된 적 없음' 서술이 남아 있다"
+    assert "러너(U4) 기동만 남았습니다" in card
+    assert "r.exit_tier" in card and "US_EXIT_TIER_KO[tier]" in card
+    assert "usExitBreakdown(closed)" in card
+    assert "usExitReasonKo(r.exit_reason)" in card
+
+    breakdown = _fn("usExitBreakdown")
+    assert "if(!closed.length) return '';" in breakdown, "표본 0 에서 빈 껍데기를 그린다"
+    assert "r.exit_reason" in breakdown and "r.exit_tier" in breakdown
+    assert "왕복의 마지막 leg" in breakdown and "EXIT_SIGNAL" in breakdown
+    assert "b.netN?usdText(b.net)" in breakdown, "순손익 결측을 0 으로 강등한다"
+    # 통역 대상은 이 레인이 실제로 emit 하는 사유뿐(없는 사유를 지어내지 않는다).
+    for token in ("TAKE_PROFIT", "PROTECTIVE_STOP_HIT", "BREAKEVEN_STOP_HIT",
+                  "TRAILING_STOP_HIT", "TIME_STOP", "DATA_STALE_FORCED_EXIT"):
+        assert f"{token}:'" in _HTML, f"US 청산 사유 {token} 통역이 없다"
+    # 손실이 이익처럼 보이던 표기 사고(Math.abs 뒤 음수 기호 유실)의 회귀 락.
+    usd = _fn("usdText")
+    assert "sign=n<0?'-'" in usd

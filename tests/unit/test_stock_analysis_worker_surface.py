@@ -1599,6 +1599,42 @@ def test_signal_scorecard_settle_runs_once_per_kst_date(monkeypatch, tmp_path) -
     assert stamp["report"]["status"] == "NO_STORE"
 
 
+def test_signal_scorecard_settle_passes_the_desk_us_state_root(monkeypatch, tmp_path) -> None:
+    """US 정산 원장은 데스크·US 스캔과 **같은** 오버라이드 해석(worker_us_dirs)이어야 한다.
+
+    여기서 갈리면 워커가 빈 디렉터리를 보고 US 신호를 영원히 ``US_CLOSES_UNAVAILABLE`` 로 남긴다.
+    """
+    worker = _worker_module()
+    observe = tmp_path / "observe"
+    observe.mkdir(parents=True)
+    us_state = tmp_path / "us" / "state"
+    monkeypatch.setattr(
+        worker, "worker_dirs", lambda: (tmp_path / "state", observe, tmp_path / "ledger"),
+    )
+    monkeypatch.setattr(
+        worker, "worker_us_dirs", lambda: (us_state, observe, tmp_path / "us" / "ledger"),
+    )
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        worker, "settle_external_context_signals",
+        lambda **kwargs: calls.append(kwargs) or {
+            "status": "OK", "settled": 0,
+            "markets": {"US": {
+                "status": "NO_CLOSES", "reason": "US_CLOSES_UNAVAILABLE", "signals": 3,
+            }},
+        },
+    )
+
+    assert worker._run_signal_scorecard_settle_once(
+        now=datetime(2026, 6, 15, 1, 0, tzinfo=UTC)
+    ) is True
+
+    assert calls[0]["us_state_dir"] == us_state
+    assert calls[0]["state_dir"] == tmp_path / "state"
+    stamp = worker.read_json_or_none(observe / "signal_scorecard_settle.json")
+    assert stamp["report"]["markets"]["US"]["reason"] == "US_CLOSES_UNAVAILABLE"
+
+
 # ── DK-8: 외부 컨텍스트 LLM 판단 슬롯 ─────────────────────────────────────────────────
 _JUDGMENT_POLICY = {
     "schema": "external_context_policy.v1",

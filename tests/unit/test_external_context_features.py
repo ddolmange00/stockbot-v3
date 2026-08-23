@@ -11,11 +11,16 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from trade.application import external_context_features as subject
 from trade.infra.signal_scorecard_store import SignalScorecardStore
-from trade.shared.paths import external_context_bundles_path, signal_scorecard_path
+from trade.shared.paths import (
+    external_context_bundles_path,
+    signal_scorecard_path,
+    watchlist_path,
+)
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
 _NOW = datetime(2026, 6, 15, 5, 0, 0, tzinfo=UTC)
@@ -377,7 +382,10 @@ def test_symbol_universe_is_watchlist_candidates_and_positions():
         },
     }
 
-    assert subject.resolve_context_symbols(sections) == ["000660", "005930", "035720", "051910"]
+    # KR 섹션 심볼은 전부 KR 로 각인된다(US 루트를 주지 않으면 US 소스는 보지 않는다).
+    assert subject.resolve_context_symbols(sections) == {
+        "000660": "KR", "005930": "KR", "035720": "KR", "051910": "KR",
+    }
 
 
 # ── durable 영속 ──────────────────────────────────────────────────────────────────────
@@ -564,7 +572,8 @@ def test_settlement_without_a_calendar_refuses_to_guess(tmp_path):
         assert report["settled"] == 0
 
 
-def test_settlement_reports_us_signals_as_out_of_scope(tmp_path):
+def test_settlement_without_the_us_ledger_counts_it_honestly(tmp_path):
+    """US 원장이 아직 없으면(첫 US 스캔 전) 지어낸 종가 대신 사유를 센다."""
     sections = _observed_sections()
     sections["company_analysis"]["items"][0]["market"] = "US"
     sections["watchlist"]["rows"] = [{
@@ -575,9 +584,13 @@ def test_settlement_reports_us_signals_as_out_of_scope(tmp_path):
     report = subject.settle_external_context_signals(
         state_dir=tmp_path / "state", learning_dir=tmp_path / "learning",
         now=datetime(2026, 6, 23, 1, 0, tzinfo=UTC), calendar=_StubCalendar(),
+        us_state_dir=tmp_path / "us" / "state",
     )
 
-    assert report["status"] == "NO_KR_SIGNAL" and report["us_pending"] == 1
+    assert report["status"] == "NO_CLOSES"
+    assert report["markets"]["US"]["reason"] == "US_CLOSES_UNAVAILABLE"
+    assert report["unsettled_reasons"] == {"US_CLOSES_UNAVAILABLE": 1}
+    assert "KR" not in report["markets"]  # KR 신호가 없으므로 KR 패스 자체가 없다
 
 
 def test_settlement_without_a_store_is_honest(tmp_path):
@@ -945,3 +958,537 @@ def test_scorecard_does_not_issue_on_a_non_trading_session(tmp_path):
     assert not signal_scorecard_path(tmp_path / "learning").exists()
     # 관측 자체는 계속 나온다 — 발행만 멈춘다(피처 축이 사라지지 않는다).
     assert "005930" in doc["symbols"]
+
+
+# ── US 대칭(심볼 풀·시장 각인·어댑터 판정·시장별 세션·정산) ────────────────────────────
+def _us_roots(tmp_path):
+    roots = subject.us_context_roots(tmp_path / "state")
+    assert roots is not None
+    return roots
+
+
+def _write_us_watchlist(roots, symbols, *, active=True):
+    from trade.shared.watchlist import WatchlistCurationStore, WatchlistRecord
+
+    roots.state_dir.mkdir(parents=True, exist_ok=True)
+    store = WatchlistCurationStore(watchlist_path(roots.state_dir))
+    store.save({
+        symbol: WatchlistRecord(
+            symbol=symbol, registered_at="2026-06-01", registration_source="manual",
+            registration_reason="test", last_seen="2026-06-01", active=active,
+            removed_at=None if active else "2026-06-02",
+            removal_reason=None if active else "test",
+        )
+        for symbol in symbols
+    })
+
+
+def _write_us_candidates(roots, symbols, *, expires_at="2026-06-16T20:00:00+00:00",
+                         market="US", name="US_PREMARKET_2026-06-15.json"):
+    directory = roots.observe_dir / "candidates"
+    directory.mkdir(parents=True, exist_ok=True)
+    write_json(directory / name, {
+        "schema_version": "candidate.v1",
+        "trading_date": "2026-06-15",
+        "market": market,
+        "scan_mode": "PREMARKET",
+        "created_at_utc": "2026-06-15T08:00:00+00:00",
+        "expires_at": expires_at,
+        "data_quality": {"status": "OK", "provider": "yfinance"},
+        "candidates": [
+            {
+                "symbol": symbol, "rank": rank + 1, "context_score": 50.0,
+                "intraday_potential_score": 50.0, "swing_context_score": 50.0,
+                "candidate_types": ["SWING_TREND"],
+                "engine_family_scores": {
+                    "liquidity": 0.0, "volume": 0.0, "trend": 0.0, "level": 0.0,
+                    "event": 0.0, "regime": 0.0, "risk": 0.0, "playbook": 0.0,
+                },
+                "allowed_playbooks": [], "key_levels": {},
+                "activation_required": [], "risk_flags": [],
+            }
+            for rank, symbol in enumerate(symbols)
+        ],
+    })
+
+
+def _write_us_shadow_book(roots, *, positions=(), pending=()):
+    roots.state_dir.mkdir(parents=True, exist_ok=True)
+    write_json(roots.state_dir / "us_shadow_book.json", {
+        "schema_version": "us_shadow_book.v1",
+        "pending": [{"symbol": symbol} for symbol in pending],
+        "positions": {symbol: {"symbol": symbol} for symbol in positions},
+        "realized_net_usd_total": 0.0,
+    })
+
+
+def test_us_roots_are_the_repository_us_data_layers(tmp_path):
+    """파생 규약 락: KR 기본 루트 옆의 US 루트 = ``us_trade/paths.py`` 상수와 정확히 같아야 한다."""
+    from trade.shared.paths import DATA_STATE_DIR
+
+    from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
+
+    roots = subject.us_context_roots(DATA_STATE_DIR)
+
+    assert roots.state_dir == Path(US_DATA_STATE_DIR)
+    assert roots.observe_dir == Path(US_DATA_OBSERVE_DIR)
+    assert subject.us_context_roots(None) is None
+    # tmp 루트에서는 실 저장소를 절대 가리키지 않는다(테스트 hermetic 보장).
+    assert Path(US_DATA_STATE_DIR) not in _us_roots(tmp_path).state_dir.parents
+
+
+def test_symbol_pool_takes_the_three_us_ledgers(tmp_path):
+    roots = _us_roots(tmp_path)
+    _write_us_watchlist(roots, ["NVDA", "TD"])
+    _write_us_candidates(roots, ["PAA", "NVDA"])
+    _write_us_shadow_book(roots, positions=["AAPL"], pending=["MSFT"])
+
+    pool = subject.resolve_context_symbols(
+        {"watchlist": {"rows": [{"symbol": "005930"}]}}, us_roots=roots, now=_NOW,
+    )
+
+    assert pool == {
+        "005930": "KR", "AAPL": "US", "MSFT": "US", "NVDA": "US", "PAA": "US", "TD": "US",
+    }
+
+
+def test_each_missing_us_source_is_skipped_with_a_reason(tmp_path):
+    roots = _us_roots(tmp_path)
+    _write_us_watchlist(roots, ["NVDA"])
+    _write_us_candidates(roots, ["PAA"], expires_at="2026-06-14T20:00:00+00:00")  # 만료
+
+    collected, report = subject.collect_us_context_symbols(roots, now=_NOW)
+
+    assert collected["US_WATCHLIST"] == ["NVDA"]
+    assert report["US_WATCHLIST"]["status"] == "OBSERVED"
+    assert collected["US_CANDIDATES"] == []
+    assert report["US_CANDIDATES"]["reason"].startswith("EXPIRED:")
+    assert report["US_SHADOW_BOOK"]["reason"].startswith("NOT_PRESENT:")
+    # 루트를 안 주면 US 확장 자체를 하지 않는다(호출자 미배선을 빈 관측으로 위장하지 않는다).
+    assert subject.collect_us_context_symbols(None, now=_NOW) == ({}, {})
+
+
+def test_inactive_us_watchlist_records_are_not_context_targets(tmp_path):
+    roots = _us_roots(tmp_path)
+    _write_us_watchlist(roots, ["NVDA"], active=False)
+
+    collected, _report = subject.collect_us_context_symbols(roots, now=_NOW)
+
+    assert collected["US_WATCHLIST"] == []
+
+
+def test_a_foreign_market_candidate_file_is_refused(tmp_path):
+    roots = _us_roots(tmp_path)
+    _write_us_candidates(roots, ["005930"], market="KR")
+
+    _collected, report = subject.collect_us_context_symbols(roots, now=_NOW)
+
+    assert report["US_CANDIDATES"]["reason"].startswith("MARKET_MISMATCH:")
+
+
+def test_market_is_stamped_from_the_source_not_hardcoded_kr(tmp_path):
+    """미상 심볼 'KR' 기본값 폐지 — 소스가 시장을 말하고, 아무도 말하지 않으면 UNKNOWN 이다."""
+    roots = _us_roots(tmp_path)
+    _write_us_watchlist(roots, ["NVDA"])
+
+    doc = subject.build_external_context_bundles(
+        _observed_sections(), now=_NOW, policy=_policy(), us_roots=roots,
+    )
+    orphan = subject.build_external_context_bundles(
+        {}, ["ZZZZ"], now=_NOW, policy=_policy(),
+    )
+
+    assert doc["symbols"]["NVDA"]["market"] == "US"
+    assert doc["symbols"]["005930"]["market"] == "KR"
+    assert doc["market_counts"] == {"KR": 1, "US": 1}
+    assert doc["symbol_sources"]["US_WATCHLIST"]["count"] == 1
+    assert orphan["symbols"]["ZZZZ"]["market"] == "UNKNOWN"
+
+
+def test_the_stored_analysis_market_wins_over_the_source(tmp_path):
+    """KR 표면 관심종목에 섞인 US 티커(ATOM 실사례)는 분석 각인대로 US 다."""
+    sections = _sections(items=[_analysis_item(symbol="ATOM", market="US")])
+    sections["watchlist"]["rows"] = [{"symbol": "ATOM"}]
+
+    doc = subject.build_external_context_bundles(sections, now=_NOW, policy=_policy())
+
+    assert doc["symbols"]["ATOM"]["market"] == "US"
+
+
+def test_us_flow_group_says_the_primary_source_does_not_exist():
+    """미국은 KR 식 일별 투자자 수급 정본이 없다 — 없는 축을 지어내지 않고 사유를 남긴다."""
+    flow = {"as_of": _COLLECTED, "rows": _flow_rows([(1, 1), (1, 1), (1, 1)])}
+    index = subject.build_evidence_index(
+        _sections(items=[_analysis_item(symbol="NVDA", market="US", flow=flow)])
+    )
+
+    us = subject.build_symbol_evidence_sources(
+        index, symbol="NVDA", policy=_policy(), market="US",
+    )
+    kr = subject.build_symbol_evidence_sources(
+        index, symbol="NVDA", policy=_policy(), market="KR",
+    )
+
+    assert us.sources["flow"] == []
+    assert us.notes["flow"].startswith("US_NO_INVESTOR_FLOW_PRIMARY:")
+    assert kr.sources["flow"]  # 시장 분기는 flow 에만 적용된다(대조군)
+
+
+def test_us_form4_rows_produce_ownership_evidence_verbatim():
+    """실물 대조(US_AAPL.json): SEC Form 4 행은 KR 과 같은 부호 있는 shares_change 를 갖는다."""
+    governance = _governance(
+        insider_trades=[{
+            "filed_date": "2026-08-20", "receipt_no": "0001140361-26-033928",
+            "shares_change": -1439.0, "transaction_code": "S",
+        }],
+        # US Schedule 13G 행은 변동분이 아니라 보유 총량이라 shares_change 가 None 이다.
+        major_holders=[{
+            "filed_date": "2026-04-29", "receipt_no": "0002100119-26-000139",
+            "shares_change": None, "holding_pct": 7.48,
+        }],
+    )
+    index = subject.build_evidence_index(
+        _sections(items=[_analysis_item(symbol="AAPL", market="US", governance=governance)])
+    )
+
+    evidence = subject.build_symbol_evidence_sources(
+        index, symbol="AAPL", policy=_policy(), market="US",
+    )
+
+    rows = evidence.sources["ownership"]
+    assert [row["score"] for row in rows] == [-1.0]  # 부호 없는 13G 행은 증거가 아니다
+    assert rows[0]["event_kind"] == "insider"
+
+
+def test_us_signals_publish_on_a_us_trading_day_while_kr_is_closed(tmp_path):
+    """KR 임시 휴장·US 개장일에 US 신호가 NON_TRADING 으로 억울하게 막히지 않는다."""
+
+    class _KrClosed:
+        def is_open_day(self, yyyymmdd: str) -> bool:
+            return False
+
+    monkey = _KrClosed()
+    original = subject._kr_calendar, subject._kr_calendar_built
+    subject._kr_calendar, subject._kr_calendar_built = monkey, True
+    try:
+        roots = _us_roots(tmp_path)
+        _write_us_watchlist(roots, ["NVDA"])
+        sections = _observed_sections()
+        # US 심볼의 증거·관측가(US 마크는 quote_poll 직독이므로 여기선 섹션 행으로 준다).
+        sections["company_analysis"]["items"].append(_analysis_item(
+            symbol="NVDA", market="US",
+            governance=_governance(insider_trades=[
+                {"filed_date": "2026-06-10", "receipt_no": "US1", "shares_change": 500.0},
+            ]),
+        ))
+        sections["watchlist"]["rows"].append({
+            "symbol": "NVDA", "current_price": 120.0, "current_price_asof": _COLLECTED,
+        })
+        state = tmp_path / "state"
+        state.mkdir(exist_ok=True)
+
+        subject.refresh_external_context_features(
+            sections, state_dir=state, learning_dir=tmp_path / "learning", now=_NOW,
+            policy=_policy(), us_roots=roots,
+        )
+    finally:
+        subject._kr_calendar, subject._kr_calendar_built = original
+
+    doc = read_json_or_none(external_context_bundles_path(state))
+    scorecard = doc["scorecard"]
+    assert scorecard["sessions"] == {"KR": "20260615", "US": "20260615"}
+    assert scorecard["recorded"] == ["ectx:test-policy.v1:NVDA:20260615"]
+    assert scorecard["skipped"]["NON_TRADING_SESSION"] == 1  # KR 심볼만 막힌다
+    row = SignalScorecardStore(signal_scorecard_path(tmp_path / "learning")).get(
+        "ectx:test-policy.v1:NVDA:20260615"
+    )
+    assert row["market"] == "US" and row["reference_price"] == 120.0
+
+
+def test_a_symbol_of_unknown_market_is_never_published(tmp_path):
+    """모르는 시장을 KR 로 위장하면 KR 캘린더로 발행돼 결과가 조용히 틀린다."""
+    state = tmp_path / "state"
+    state.mkdir()
+    doc = subject.build_external_context_bundles({}, ["ZZZZ"], now=_NOW, policy=_policy())
+
+    scorecard = subject.record_scorecard_signals(
+        doc, index=subject.build_evidence_index({}), learning_dir=tmp_path / "learning",
+        now=_NOW,
+    )
+
+    assert scorecard["recorded"] == []
+    assert scorecard["skipped"] == {"UNKNOWN_MARKET": 1}
+    assert not signal_scorecard_path(tmp_path / "learning").exists()
+
+
+def _write_us_closes(roots, sessions_and_closes, *, symbol="NVDA"):
+    from trade.shared.paths import us_market_ohlcv_cache_dir
+
+    directory = us_market_ohlcv_cache_dir(roots.state_dir)
+    for session, close in sessions_and_closes.items():
+        write_json(directory / f"US_{session}.json", {
+            "version": 1, "market": "US", "date": session, "source": "yfinance",
+            "bars": {symbol: [close, close, close, close, 1000.0]},
+        })
+
+
+def test_us_signals_settle_on_the_exact_fifth_us_trading_session(tmp_path):
+    """구 'KR 전용 v1 경계' 해제 — US 는 US 원장·NYSE 캘린더로 같은 계약으로 정산한다."""
+    roots = _us_roots(tmp_path)
+    state = tmp_path / "state"
+    state.mkdir()
+    doc = subject.build_external_context_bundles(
+        _sections(items=[_analysis_item(
+            symbol="NVDA", market="US",
+            governance=_governance(insider_trades=[
+                {"filed_date": "2026-06-10", "receipt_no": "US1", "shares_change": 500.0},
+            ]),
+        )]) | {"watchlist": {"rows": [{
+            "symbol": "NVDA", "current_price": 100.0, "current_price_asof": _COLLECTED,
+        }]}},
+        now=_NOW, policy=_policy(),
+    )
+    doc["scorecard"] = subject.record_scorecard_signals(
+        doc,
+        index=subject.build_evidence_index({"watchlist": {"rows": [{
+            "symbol": "NVDA", "current_price": 100.0, "current_price_asof": _COLLECTED,
+        }]}}),
+        learning_dir=tmp_path / "learning", now=_NOW,
+    )
+    write_json(external_context_bundles_path(state), doc)
+    # 2026-06-15(월) 발행 → NYSE 개장일 5칸 뒤 = 06-22(월). 06-19(금)은 Juneteenth 휴장이라
+    # 06-23(화)이 5번째다 — 규칙 캘린더가 그것을 정확히 안다.
+    _write_us_closes(roots, {
+        "20260615": 100.0, "20260616": 100.0, "20260617": 100.0, "20260618": 100.0,
+        "20260619": 100.0, "20260622": 100.0, "20260623": 110.0,
+    })
+
+    report = subject.settle_external_context_signals(
+        state_dir=state, learning_dir=tmp_path / "learning",
+        now=datetime(2026, 6, 24, 1, 0, tzinfo=UTC), us_state_dir=roots.state_dir,
+    )
+
+    assert report["status"] == "OK" and report["settled"] == 1
+    row = SignalScorecardStore(signal_scorecard_path(tmp_path / "learning")).get(
+        "ectx:test-policy.v1:NVDA:20260615"
+    )
+    assert row["outcome_session"] == "20260623"  # 06-19 Juneteenth 휴장을 건너뛴 5번째 개장일
+    assert row["outcome_status"] == "WIN"
+    assert row["signed_return_gross"] == pytest.approx(0.1)
+
+
+def _us_bundle_doc(*, price_asof=_COLLECTED, price=100.0):
+    """US 심볼 1건짜리 번들 + 그 관측가 색인(발행 경로 단위 테스트용)."""
+    watchlist = {"watchlist": {"rows": [{
+        "symbol": "NVDA", "current_price": price, "current_price_asof": price_asof,
+    }]}}
+    doc = subject.build_external_context_bundles(
+        _sections(items=[_analysis_item(
+            symbol="NVDA", market="US",
+            governance=_governance(insider_trades=[
+                {"filed_date": "2026-06-10", "receipt_no": "US1", "shares_change": 500.0},
+            ]),
+        )]) | watchlist,
+        now=_NOW, policy=_policy(),
+    )
+    return doc, subject.build_evidence_index(watchlist)
+
+
+def test_a_us_mark_from_another_session_never_becomes_the_reference_price(tmp_path):
+    """A13 — 발행 세션과 다른 세션의 마크로 기준가를 삼으면 관측하지 않은 구간이 신호에 귀속된다.
+
+    quote_poll 신선도 계약은 밤·주말 종가를 4일까지 유효로 인정하므로, 데스크가 하루 꺼져 있으면
+    전 세션 종가가 그대로 '유효한 마크'로 남는다.
+    """
+    doc, index = _us_bundle_doc(price_asof="2026-06-12T20:00:00+00:00")  # 직전 금요일 종가
+
+    scorecard = subject.record_scorecard_signals(
+        doc, index=index, learning_dir=tmp_path / "learning", now=_NOW,
+    )
+
+    assert scorecard["sessions"]["US"] == "20260615"
+    assert scorecard["recorded"] == []
+    assert scorecard["skipped"]["MARK_SESSION_MISMATCH"] == 1
+    assert not signal_scorecard_path(tmp_path / "learning").exists()
+
+
+def test_a_us_mark_from_the_issuing_session_still_publishes(tmp_path):
+    doc, index = _us_bundle_doc()
+    scorecard = subject.record_scorecard_signals(
+        doc, index=index, learning_dir=tmp_path / "learning", now=_NOW,
+    )
+    assert scorecard["recorded"] == ["ectx:test-policy.v1:NVDA:20260615"]
+    assert "MARK_SESSION_MISMATCH" not in scorecard["skipped"]
+
+
+def test_a_rediscovered_signal_rebuilds_the_lost_journal_index(tmp_path):
+    """A16 — 저널이 잘려도 원장의 신호는 정산 색인을 되찾는다(영구 PENDING 차단)."""
+    doc, index = _us_bundle_doc()
+    first = subject.record_scorecard_signals(
+        doc, index=index, learning_dir=tmp_path / "learning", now=_NOW,
+    )
+    assert len(first["journal_rows"]) == 1
+
+    # 재현: 트림·문서 손상으로 색인만 사라진 상태(원장에는 그대로 있다).
+    doc["scorecard"] = {**first, "journal_rows": []}
+    again = subject.record_scorecard_signals(
+        doc, index=index, learning_dir=tmp_path / "learning", now=_NOW,
+    )
+
+    assert again["journal_index_recovered"] == 1
+    row = again["journal_rows"][0]
+    assert row["signal_id"] == "ectx:test-policy.v1:NVDA:20260615"
+    assert (row["symbol"], row["market"], row["issued_session"]) == (
+        "NVDA", "US", "20260615",
+    )
+    assert row["index_recovered"] is True   # 발행 시각을 지어내지 않았다는 표시
+
+
+def test_journal_overflow_is_counted_not_silent(tmp_path):
+    doc, index = _us_bundle_doc()
+    stale_rows = [
+        {"signal_id": f"ectx:v:{i}:2026060{i % 10}", "symbol": "X", "market": "KR",
+         "issued_session": f"2026060{i % 10}"}
+        for i in range(subject._JOURNAL_MAX_ROWS + 5)
+    ]
+    doc["scorecard"] = {"journal_rows": stale_rows}
+
+    scorecard = subject.record_scorecard_signals(
+        doc, index=index, learning_dir=tmp_path / "learning", now=_NOW,
+    )
+
+    assert scorecard["journal_overflow_dropped"] == 6   # 기존 5 초과 + 오늘 발행 1
+    assert len(scorecard["journal_rows"]) == subject._JOURNAL_MAX_ROWS
+
+
+def test_us_settlement_quarantines_a_split_sized_move_instead_of_deciding_it(tmp_path):
+    """A10 — 기준가(KIS 원시)와 결과가(yfinance 조정)의 축 불일치를 WIN/LOSS 로 확정하지 않는다."""
+    roots = _us_roots(tmp_path)
+    state = tmp_path / "state"
+    state.mkdir()
+    doc, index = _us_bundle_doc(price=100.0)
+    doc["scorecard"] = subject.record_scorecard_signals(
+        doc, index=index, learning_dir=tmp_path / "learning", now=_NOW,
+    )
+    write_json(external_context_bundles_path(state), doc)
+    # 4:1 분할 — 결과가만 조정되어 -75% 로 보인다(실제 손익이 아니다).
+    _write_us_closes(roots, {
+        "20260615": 100.0, "20260616": 100.0, "20260617": 100.0, "20260618": 100.0,
+        "20260619": 100.0, "20260622": 100.0, "20260623": 25.0,
+    })
+
+    report = subject.settle_external_context_signals(
+        state_dir=state, learning_dir=tmp_path / "learning",
+        now=datetime(2026, 6, 24, 1, 0, tzinfo=UTC), us_state_dir=roots.state_dir,
+    )
+
+    assert report["settled"] == 0
+    assert report["unsettled_reasons"] == {"CORPORATE_ACTION_SUSPECT": 1}
+    assert report["markets"]["US"]["corporate_action_quarantined_symbols"] == {"NVDA": 1}
+    row = SignalScorecardStore(signal_scorecard_path(tmp_path / "learning")).get(
+        "ectx:test-policy.v1:NVDA:20260615"
+    )
+    assert row["outcome_status"] == "PENDING"   # 불변 원장에 거짓 LOSS 를 굳히지 않는다
+    assert row["signed_return_gross"] is None
+
+
+def test_us_settlement_still_decides_a_normal_move(tmp_path):
+    """임계 미만은 그대로 정산된다 — 가드가 정상 표본을 삼키지 않는다."""
+    roots = _us_roots(tmp_path)
+    state = tmp_path / "state"
+    state.mkdir()
+    doc, index = _us_bundle_doc(price=100.0)
+    doc["scorecard"] = subject.record_scorecard_signals(
+        doc, index=index, learning_dir=tmp_path / "learning", now=_NOW,
+    )
+    write_json(external_context_bundles_path(state), doc)
+    _write_us_closes(roots, {
+        "20260615": 100.0, "20260616": 100.0, "20260617": 100.0, "20260618": 100.0,
+        "20260619": 100.0, "20260622": 100.0, "20260623": 140.0,
+    })
+
+    report = subject.settle_external_context_signals(
+        state_dir=state, learning_dir=tmp_path / "learning",
+        now=datetime(2026, 6, 24, 1, 0, tzinfo=UTC), us_state_dir=roots.state_dir,
+    )
+
+    assert report["settled"] == 1
+    assert report["markets"]["US"]["corporate_action_quarantined_symbols"] == {}
+
+
+def test_kr_settlement_is_not_subject_to_the_us_only_quarantine(tmp_path):
+    """KR 은 양축이 미조정이라 같은 임계를 두면 **연속 상한가**를 오격리한다 — 적용하지 않는다.
+
+    아래 종가는 매 세션 +30% 이내(제한폭 안)로만 오르지만 5 세션 누적은 +243% 라 US 임계(0.5)를
+    훌쩍 넘는다. KR 축에서는 이것이 corporate action 이 아니라 실제 손익이다.
+    """
+    _record(tmp_path, _observed_sections())
+    state = tmp_path / "state"
+    _write_closes(state, {
+        "20260615": 70_000.0, "20260616": 90_000.0, "20260617": 115_000.0,
+        "20260618": 147_000.0, "20260619": 188_000.0, "20260622": 240_000.0,
+    })
+
+    report = subject.settle_external_context_signals(
+        state_dir=state, learning_dir=tmp_path / "learning",
+        now=datetime(2026, 6, 23, 1, 0, tzinfo=UTC), calendar=_StubCalendar(),
+    )
+
+    assert report["settled"] == 1
+    assert report["markets"]["KR"]["corporate_action_quarantined_symbols"] == {}
+
+
+def test_us_marks_come_from_the_quote_poll_us_rows_only(tmp_path):
+    """표면 marks 투영은 KR 만 내보내므로 발행측이 quote_poll US 행을 직독한다(유효·신선만)."""
+    from trade.shared.paths import quote_poll_path
+
+    state = tmp_path / "state"
+    state.mkdir()
+    write_json(quote_poll_path(state), {
+        "schema_version": "quote_poll.v1",
+        "generated_at_utc": _COLLECTED,
+        "quotes": {
+            "NVDA|US": {
+                "symbol": "NVDA", "market": "US", "price": 120.5, "status": "LIVE",
+                "asof_utc": "2026-06-15T04:59:40+00:00", "session": "DAY",
+                "poll_source": "WATCHLIST",
+            },
+            "TSLA|US": {
+                "symbol": "TSLA", "market": "US", "price": 300.0, "status": "LIVE",
+                "asof_utc": "2026-06-01T04:00:00+00:00", "session": "DAY",
+                "poll_source": "WATCHLIST",
+            },
+            "005930|KR": {
+                "symbol": "005930", "market": "KR", "price": 70000.0, "status": "LIVE",
+                "asof_utc": "2026-06-15T04:59:40+00:00", "session": "REGULAR",
+                "poll_source": "WATCHLIST",
+            },
+        },
+    })
+
+    marks = subject.us_quote_marks(state, now=_NOW)
+
+    assert marks["NVDA"] == (120.5, "2026-06-15T04:59:40+00:00")
+    assert "TSLA" not in marks   # 2주 전 값 = stale → 오늘 기준가로 쓰지 않는다
+    assert "005930" not in marks  # KR 행은 이 투영의 소관이 아니다
+
+
+def test_the_publish_journal_window_survives_the_widened_symbol_pool():
+    """저널이 지평보다 짧아지면 정산 직전 신호가 색인에서 사라져 영원히 PENDING 이 된다.
+
+    트림은 **오래된 세션부터** 버린다(= 정산 대상부터 버린다). US 대칭으로 심볼 풀이 178 → 204 로
+    늘었으므로 상한은 그 규모 × 2 레인 × 지평을 넉넉히 덮어야 한다.
+    """
+    lanes = 2  # 결정적 + 판단 가산
+    pool_headroom = 300  # 현재 실측 204 심볼 위의 여유
+    assert pool_headroom * lanes * subject.SIGNAL_HORIZON_SESSIONS <= subject._JOURNAL_MAX_ROWS
+
+    rows = [
+        {"signal_id": f"ectx:v:{index}:{20260600 + index // 10}", "issued_session":
+         str(20260600 + index // 10)}
+        for index in range(subject._JOURNAL_MAX_ROWS + 20)
+    ]
+    trimmed = subject._trim_journal(rows)
+
+    assert len(trimmed) == subject._JOURNAL_MAX_ROWS
+    assert trimmed[-1]["signal_id"] == rows[-1]["signal_id"]  # 최신 세션이 남는다
