@@ -3396,6 +3396,34 @@ class TestBotControlEndpoint:
         assert bot_desk["spawns"] == [] and not bot_desk["pause"].exists()
 
 
+class TestDeskRestartEndpoint:
+    """POST /api/control/restart — 대시보드 서버+분석 워커 교체를 공식 런처에 위임(SB-4 후속).
+
+    env·설정처럼 소스 mtime 으로 잡히지 않는 변경 반영용(``stock_desk.py --restart``). 러너
+    무접촉 — 러너 수명은 ``/api/control/bot`` 토글이 소유하고, 이 라우트는 restart_bot 을
+    부르지 않는다."""
+
+    def test_restart_delegates_to_stock_desk_launcher_only(self, bot_desk):
+        res = bot_desk["client"].post("/api/control/restart")
+        body = res.json()
+
+        assert res.status_code == 200 and body["ok"] is True
+        assert "공식 런처" in body["note"] and "러너" in body["note"]
+        spawn = bot_desk["spawns"][0]
+        argv = [str(a).replace("\\", "/") for a in spawn["argv"]]
+        assert argv[1].endswith("scripts/ops/stock_desk.py") and argv[2] == "--restart"
+        assert all("restart_bot" not in a for a in argv)  # 러너 런처 무접촉
+        _assert_detached_kwargs(spawn["kwargs"])  # 서버가 먼저 죽어도 런처는 산다
+        assert "action=restart_backend delegated=True" in bot_desk["log"].read_text(
+            encoding="utf-8")
+
+    def test_restart_is_post_only_and_entry_pause_untouched(self, bot_desk):
+        assert bot_desk["client"].get("/api/control/restart").status_code == 405
+        bot_desk["client"].post("/api/control/restart")
+        # 재기동은 진입 스위치를 절대 건드리지 않는다(자동매매 상태 보존).
+        assert not bot_desk["pause"].exists()
+
+
 # index.html 인라인 JS 게이트는 index.html 은퇴(2026-08-16)와 함께 제거 —
 # 데스크 셸의 동형 게이트는 아래 test_desk_inline_js_parses 가 담당한다.
 

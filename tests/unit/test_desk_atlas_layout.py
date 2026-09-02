@@ -674,6 +674,25 @@ def test_composition_slate_shows_its_evidence_sector_and_deferred_queue() -> Non
     assert "ev.axis_note" in held and "매도 신호가 아닙니다" in held
 
 
+def test_pf_fetch_checks_http_ok_before_trusting_the_body() -> None:
+    """SB-4 티켓: _pfFetch 가 r.ok 를 검사한다 — 5xx JSON 본문을 정상 payload 로 위장하지 않고
+    available:false + HTTP 상태·사유로 낸다."""
+    fn = _fn("_pfFetch")
+    assert "r.ok" in fn
+    assert "HTTP_'+r.status" in fn
+    assert "FETCH_FAILED" in fn  # 네트워크 실패 봉투는 그대로 유지
+
+
+def test_system_restart_button_delegates_and_waits_for_new_pid() -> None:
+    """R2: 데스크 재기동 버튼 — 프로세스 진단 카드에서 공식 런처 위임 라우트를 부르고,
+    서버 pid 변화를 확인한 뒤에만 자동 재접속한다(포트 재청취만 보면 구 프로세스에 붙는다)."""
+    assert "restartBtnHtml()" in _fn("opsProcessCard")
+    restart = _fn("deskRestart")
+    assert "/api/control/restart" in restart
+    poll = _fn("_restartPoll")
+    assert "/api/dev/status" in poll and "location.reload" in poll
+
+
 def test_portfolio_wires_scanner_measurement_api() -> None:
     """SB-4 M4: /api/shadow 는 소비자 0(영구 미렌더)이었다(§3-O 생산자→소비자).
 

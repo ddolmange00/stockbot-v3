@@ -81,27 +81,35 @@ def cost_model_block() -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # verdict 리포트 로딩 (read-only passthrough — 재계산 금지)
 # --------------------------------------------------------------------------- #
-def _latest_report(verdict_dir: Path, needle: str) -> tuple[dict[str, Any] | None, str | None]:
+def _latest_report(
+    verdict_dir: Path, needle: str,
+) -> tuple[dict[str, Any] | None, str | None, str]:
     """verdict_dir에서 파일명에 `needle`을 포함하는 *.json 중 최신(mtime) 1개를 parse.
 
     파일명 날짜 포맷이 이질적(KR_eod_2026-06-05.json vs KR_eod_<sha>_20260605.json)이라
     이름 정렬 대신 mtime으로 최신 선택. 리포트의 자체 label을 함께 노출해 cohort 모호성 제거.
+
+    반환 3번째 = status: ``live``(파싱 OK) · ``offline``(파일 자체가 없음 — 배치 미실행) ·
+    ``unreadable``(최신 파일이 있는데 손상/비객체 — 점검 필요). SB-4 티켓: 부재와 손상을 둘 다
+    None 으로 축약하면 "리포트가 깨졌다"가 "아직 안 돌았다"로 위장된다(거짓 정상 금지 §3-O②).
     """
     try:
         files = [p for p in verdict_dir.glob("*.json") if needle in p.name and p.is_file()]
         # stat()을 try 안에 둠 — glob 직후 파일 삭제 race(FileNotFoundError=OSError) 방어.
         files.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
     except OSError:
-        return None, None
+        return None, None, "offline"
     if not files:
-        return None, None
+        return None, None, "offline"
     chosen = files[0]
     try:
         with chosen.open(encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):  # ValueError = JSONDecodeError + UnicodeDecodeError(깨진 UTF-8)
-        return None, None
-    return (data if isinstance(data, dict) else None), chosen.name
+        return None, chosen.name, "unreadable"
+    if not isinstance(data, dict):
+        return None, chosen.name, "unreadable"
+    return data, chosen.name, "live"
 
 
 _EOD_DATE_RE = re.compile(r"(\d{4})-?(\d{2})-?(\d{2})")
@@ -246,11 +254,11 @@ class ShadowReader:
         self._verdict_dir = Path(verdict_dir)
 
     def over_filter(self) -> dict[str, Any] | None:
-        report, name = _latest_report(self._verdict_dir, "eod")
+        report, name, _status = _latest_report(self._verdict_dir, "eod")
         return shape_over_filter(report, name) if report is not None else None
 
     def tag_verdict(self) -> dict[str, Any] | None:
-        report, name = _latest_report(self._verdict_dir, "tag_verdict")
+        report, name, _status = _latest_report(self._verdict_dir, "tag_verdict")
         return shape_tag_verdict(report, name) if report is not None else None
 
     def performance_series(self) -> list[dict[str, Any]]:
@@ -258,9 +266,16 @@ class ShadowReader:
         return eod_series(self._verdict_dir)
 
     def state(self) -> dict[str, Any]:
-        """대시보드 `/api/shadow` 엔벨로프 — 항상 정직(offline 섹션은 None/빈 표시). v2 = ledger 無."""
-        over = self.over_filter()
-        tags = self.tag_verdict()
+        """대시보드 `/api/shadow` 엔벨로프 — 항상 정직(offline 섹션은 None/빈 표시). v2 = ledger 無.
+
+        data_status: ``live`` / ``offline``(파일 부재 — 배치 미실행) / ``unreadable``(최신 리포트
+        손상 — 점검 필요). 부재↔손상 축약 금지(SB-4 티켓). performance_series 는 다파일 집계라
+        부분 손상은 행 감소로만 나타난다 — 빈 것은 offline 로 낸다.
+        """
+        over_report, over_name, over_status = _latest_report(self._verdict_dir, "eod")
+        tag_report, tag_name, tag_status = _latest_report(self._verdict_dir, "tag_verdict")
+        over = shape_over_filter(over_report, over_name) if over_report is not None else None
+        tags = shape_tag_verdict(tag_report, tag_name) if tag_report is not None else None
         series = self.performance_series()
         return {
             "schema_version": SHADOW_DASHBOARD_SCHEMA,
@@ -269,8 +284,13 @@ class ShadowReader:
             "performance_series": series,
             "cost_model": cost_model_block(),
             "data_status": {
-                "over_filter": "live" if over is not None else "offline",
-                "tag_verdict": "live" if tags is not None else "offline",
+                "over_filter": over_status,
+                "tag_verdict": tag_status,
                 "performance_series": "live" if series else "offline",
+            },
+            # unreadable 일 때 어떤 파일이 깨졌는지(부재면 None) — 화면·운영자가 바로 짚게.
+            "unreadable_files": {
+                "over_filter": over_name if over_status == "unreadable" else None,
+                "tag_verdict": tag_name if tag_status == "unreadable" else None,
             },
         }

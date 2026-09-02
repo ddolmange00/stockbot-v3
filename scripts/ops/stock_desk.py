@@ -28,6 +28,8 @@ test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher`).
 
 실행:
   python3 scripts/ops/stock_desk.py --ensure                # 서버·분석 워커만(앱이 호출 — 러너 없음)
+  python3 scripts/ops/stock_desk.py --restart               # 대시보드·워커 강제 교체(env/설정 반영 —
+                                                            #   staleness 무관·러너 무접촉·데스크 버튼이 호출)
   python3 scripts/ops/stock_desk.py --ensure --with-runner  # 데이터 봇까지 함께(명시 opt-in)
   python3 scripts/ops/stock_desk.py                         # 서버 포그라운드 기동(로그 직접 보기)
 """
@@ -202,10 +204,16 @@ def _dashboard_runtime_status(port: int) -> DashboardRuntimeStatus:
     return DashboardRuntimeStatus(pid, stale, True, reason)
 
 
-def _stop_stale_dashboard(status: DashboardRuntimeStatus, port: int) -> bool:
-    """Stop only the exact stale ``dashboard.app`` process that self-reported on our local port."""
+def _stop_stale_dashboard(status: DashboardRuntimeStatus, port: int, *, force: bool = False) -> bool:
+    """Stop only the exact stale ``dashboard.app`` process that self-reported on our local port.
+
+    ``force=True``(``--restart``): staleness 게이트만 우회한다 — 소스 mtime 으로는 안 잡히는 변경
+    (env 절대경로·설정)도 운영자가 명시 재기동할 수 있게. **신원 검사(owned_root·단일 PID·cmdline)는
+    전부 그대로다** — 어떤 모드에서도 이 저장소의 dashboard.app 이 아닌 프로세스에는 신호를 보내지
+    않는다.
+    """
     pid = status.pid
-    if not status.owned_root or status.stale is not True or pid is None:
+    if not status.owned_root or pid is None or (status.stale is not True and not force):
         return False
     command = process_cmdline(pid) or ""
     if "dashboard.app" not in command:
@@ -214,7 +222,8 @@ def _stop_stale_dashboard(status: DashboardRuntimeStatus, port: int) -> bool:
             file=sys.stderr,
         )
         return False
-    print(f"stale stock desk server detected (PID={pid}) — loading current code")
+    label = "restart requested" if force and status.stale is not True else "stale"
+    print(f"{label} stock desk server (PID={pid}) — loading current code")
     terminate_pid(pid, force=False)
     deadline = time.monotonic() + _DASHBOARD_STOP_TIMEOUT_S
     while time.monotonic() < deadline:
@@ -396,9 +405,15 @@ def _worker_runtime_status() -> WorkerRuntimeStatus:
     return WorkerRuntimeStatus(True, owned, stale, True, reason)
 
 
-def _stop_stale_worker(status: WorkerRuntimeStatus) -> bool:
-    """Stop only the stale worker chain proven to belong to this checkout."""
-    if not status.running or status.stale is not True or not status.owned_root or not status.pids:
+def _stop_stale_worker(status: WorkerRuntimeStatus, *, force: bool = False) -> bool:
+    """Stop only the stale worker chain proven to belong to this checkout.
+
+    ``force=True``(``--restart``): staleness 게이트만 우회 — 신원 검사(스크립트 토큰·cwd)는 불변.
+    """
+    if (
+        not status.running or not status.owned_root or not status.pids
+        or (status.stale is not True and not force)
+    ):
         return False
     targets: list[int] = []
     for pid in status.pids:
@@ -434,7 +449,7 @@ def _stop_stale_worker(status: WorkerRuntimeStatus) -> bool:
     return False
 
 
-def _ensure_worker() -> bool:
+def _ensure_worker(*, force: bool = False) -> bool:
     """워커(연구 기능 + keyless 요청 드레인)를 자동 기동 — 자동매매와 무관하고 주문 경로가 없다.
 
     🔴 **자격증명 유무로 기동을 막지 않는다**(2026-08-04 KP-3b 수리 · CR-3): 이 워커는 라이브
@@ -451,8 +466,8 @@ def _ensure_worker() -> bool:
         runtime = _worker_runtime_status()
         if not runtime.running:
             pass  # 선검사 직후 종료된 경합 — 아래에서 새 워커를 기동한다.
-        elif runtime.stale is True:
-            if not _stop_stale_worker(runtime):
+        elif runtime.stale is True or (force and runtime.owned_root):
+            if not _stop_stale_worker(runtime, force=force):
                 print(
                     "stale analysis worker could not be safely stopped — see app System status",
                     file=sys.stderr,
@@ -839,13 +854,18 @@ def _ensure_runner(*, enabled: bool) -> RunnerDecision:
     return decision
 
 
-def ensure(port: int, *, with_runner: bool = False) -> int:
-    """데스크 서버 + 분석 워커 보장 기동. 러너는 명시 opt-in 일 때만(기본 = 미기동)."""
+def ensure(port: int, *, with_runner: bool = False, force_restart: bool = False) -> int:
+    """데스크 서버 + 분석 워커 보장 기동. 러너는 명시 opt-in 일 때만(기본 = 미기동).
+
+    ``force_restart``(``--restart``): 살아 있는 대시보드·분석 워커를 **staleness 무관** 안전
+    식별 후 교체한다 — 소스 mtime 으로 안 잡히는 변경(env·설정) 반영용. 신원 검사는 그대로이며
+    러너는 여기서 절대 죽이지 않는다(계약 4 — 러너 수명 = 화면 ON/OFF 토글 소유).
+    """
     listening = _is_listening(port)
     if listening:
         runtime = _dashboard_runtime_status(port)
-        if runtime.stale is True:
-            if not _stop_stale_dashboard(runtime, port):
+        if runtime.stale is True or (force_restart and runtime.owned_root):
+            if not _stop_stale_dashboard(runtime, port, force=force_restart):
                 print(
                     "stale stock desk server could not be safely stopped — see app System status",
                     file=sys.stderr,
@@ -864,7 +884,7 @@ def ensure(port: int, *, with_runner: bool = False) -> int:
                   file=sys.stderr)
             return 1
         print(f"ready: http://{_HOST}:{port}/desk")
-    if not _ensure_worker():  # 연구 기능(분석) — 계정없는 quote + DART
+    if not _ensure_worker(force=force_restart):  # 연구 기능(분석) — 계정없는 quote + DART
         return 1
     _ensure_toss_poller()  # 토스 조회 폴러 — 키 파일 없으면 no-op
     _ensure_runner(enabled=with_runner)  # 데이터 봇 — 기본 미기동(화면 ON 토글이 소유)
@@ -887,12 +907,17 @@ def main(argv: list[str] | None = None) -> int:
                    help="데이터 봇(트레이드 러너)까지 함께 보장 기동(명시 opt-in — 신규 진입은 잠금)")
     p.add_argument("--no-runner", action="store_true",
                    help="하위호환 no-op — 러너 미기동이 이제 기본값이다(구 호출부 보호용)")
+    p.add_argument("--restart", action="store_true",
+                   help="살아 있는 대시보드·분석 워커를 staleness 무관 안전 교체(env/설정 반영용 — "
+                        "러너는 건드리지 않음). --ensure 를 함의한다")
     args = p.parse_args(argv)
     port = _port()
     # 하위호환: 구 호출부의 `--no-runner` 는 기본값과 같은 뜻이라 무시한다. 두 플래그가 함께
     # 오면 안전 방향(미기동)이 이긴다 — 의도가 상충할 때 봇을 켜지 않는 쪽이 보수적이다.
     with_runner = args.with_runner and not args.no_runner
-    return ensure(port, with_runner=with_runner) if args.ensure else foreground(port)
+    if args.ensure or args.restart:
+        return ensure(port, with_runner=with_runner, force_restart=args.restart)
+    return foreground(port)
 
 
 if __name__ == "__main__":

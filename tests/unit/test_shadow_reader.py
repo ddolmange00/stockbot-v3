@@ -32,6 +32,22 @@ def test_reader_offline_no_files(tmp_path):
     assert state["cost_model"]  # 요율 노출은 파일 무관(정직 상수)
 
 
+def test_corrupt_latest_report_is_unreadable_not_offline(tmp_path):
+    """SB-4 티켓: 부재(배치 미실행)와 손상(점검 필요)을 둘 다 offline 으로 축약하면 깨진 리포트가
+    '아직 안 돌았다'로 위장된다 — 최신 파일이 있는데 파싱 불가면 unreadable + 파일명 지목."""
+    (tmp_path / "KR_eod_2026-06-05.json").write_text("{not json", encoding="utf-8")
+    state = ShadowReader(tmp_path, tmp_path).state()
+    assert state["data_status"]["over_filter"] == "unreadable"
+    assert state["data_status"]["tag_verdict"] == "offline"  # tag 파일은 정말 없음 — 축약 없이 구분
+    assert state["unreadable_files"]["over_filter"] == "KR_eod_2026-06-05.json"
+    assert state["unreadable_files"]["tag_verdict"] is None
+    assert state["over_filter"] is None
+    # 비객체(JSON 이지만 dict 아님)도 unreadable — 정상 스키마 위장 금지.
+    (tmp_path / "KR_tag_verdict_2026-06-05.json").write_text("[1,2]", encoding="utf-8")
+    state = ShadowReader(tmp_path, tmp_path).state()
+    assert state["data_status"]["tag_verdict"] == "unreadable"
+
+
 def test_latest_eod_report_by_mtime(tmp_path):
     old = tmp_path / "KR_eod_2026-06-04.json"
     new = tmp_path / "KR_eod_abc123_20260605.json"

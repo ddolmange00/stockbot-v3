@@ -49,7 +49,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -302,9 +302,13 @@ def _restamp_premarket(path: Path, as_of_yyyymmdd: str) -> str:
     then re-validate via ``parse_candidate_file`` (so a malformed re-stamp fails loud, not silently).
     ``trading_date`` is already D (run_scan was called with trading_date=D-dashed), so the gate's
     "scan KST date == trading_date" holds. Returns the stamped ``created_at_utc``.
+
+    표기 = **UTC**(SB-4 티켓): 필드명이 ``*_utc`` 인데 +09:00 오프셋을 쓰면 소비자가 오프셋을
+    안 읽는 순간 9시간이 틀어진다. 같은 순간을 ``astimezone(UTC)`` 로 정규화한다 — 게이트
+    (``_is_premarket_eod_eligible``)는 tz-aware 를 KST 로 변환해 판정하므로 결과 불변.
     """
     data = read_json(path)
-    created = _premarket_instant(as_of_yyyymmdd).isoformat()
+    created = _premarket_instant(as_of_yyyymmdd).astimezone(UTC).isoformat()
     data["created_at_utc"] = created
     parse_candidate_file(data)  # re-validate the look-ahead-safe stamp (fail loud on corruption)
     write_json(path, data)

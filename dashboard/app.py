@@ -256,6 +256,9 @@ _BOT_RUNNER_DAEMON = "trade_runner"  # 데몬 이름 — stop 은 이 하나만(
 # 정적 가드가 List 리터럴을 스캔한다 — sys.executable 자리 표시는 런타임에 교체한다.
 _BOT_LAUNCHER_START = ["python", _BOT_LAUNCHER, "start"]
 _BOT_LAUNCHER_STOP = ["python", _BOT_LAUNCHER, "stop", _BOT_RUNNER_DAEMON]
+# 데스크 백엔드(대시보드+분석 워커) 재기동 런처 — ``stock_desk.py --restart``: staleness 무관
+# 안전 신원 식별 후 교체(env/설정 변경 반영용). 러너 무접촉(수명 = 자동매매 ON/OFF 토글 소유).
+_DESK_RESTART_LAUNCHER = ["python", "scripts/ops/stock_desk.py", "--restart"]
 # 자동매매 토글 감사 원장 + 위임 프로세스의 출력(append-only·data/observe 계층 SSOT).
 _BOT_CONTROL_LOG_NAME = "desk_bot_control.log"
 
@@ -1571,6 +1574,29 @@ def create_app(
             "note": note,
             "error": " · ".join(errors) if errors else None,
             **state,
+        })
+
+    @app.post("/api/control/restart")
+    def control_restart() -> JSONResponse:
+        """데스크 백엔드(대시보드 서버 + 분석 워커) 재기동 — 공식 런처(``stock_desk.py --restart``) 위임.
+
+        env·설정처럼 **소스 mtime 으로 잡히지 않는 변경**을 반영할 때 쓴다(코드 변경은 ``--ensure``
+        staleness 감지가 이미 잡는다). 이 프로세스 자신이 교체 대상이라, 응답을 보낸 직후 런처가
+        이 서버를 안전 신원 식별(저장소 소유·단일 PID·cmdline)로 내리고 현재 코드·env 로 다시
+        띄운다 — 화면은 잠시 끊겼다가 자동 재접속한다. **러너(자동매매)는 건드리지 않는다**
+        (수명 = ``/api/control/bot`` 토글 소유). 위임 결과는 자동매매 토글과 같은 감사 로그에 남는다."""
+        spawn_error = _delegate_to_launcher(_DESK_RESTART_LAUNCHER)
+        log_error = _append_bot_control_log(
+            f"action=restart_backend delegated={spawn_error is None} error={spawn_error or '-'}"
+        )
+        errors = [e for e in (spawn_error, log_error) if e]
+        if spawn_error:
+            return JSONResponse({"ok": False, "error": " · ".join(errors),
+                                 "note": "재기동 위임에 실패했습니다 — 서버는 그대로 살아 있습니다."})
+        return JSONResponse({
+            "ok": True, "error": " · ".join(errors) or None,
+            "note": "재기동을 공식 런처에 위임했습니다 — 서버·분석 워커 교체까지 수 초, "
+                    "화면이 자동으로 재접속합니다. 러너(자동매매)는 영향 없습니다.",
         })
 
     @app.post("/api/control/exit")

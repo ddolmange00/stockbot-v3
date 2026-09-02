@@ -128,19 +128,30 @@ def parse_order_execution(payload: dict, order_no: str) -> OrderExecution | None
 def parse_balance_holdings(payload: dict) -> list[Holding]:
     """Parse non-zero holdings from an inquire-balance response (output1).
 
-    Skips zero/blank rows. Field names confirmed against a real 빙그레 fill.
+    Skips zero-qty and symbol-less(패딩) rows. Field names confirmed against a real 빙그레 fill.
+
+    SB-4 티켓(qty 0 날조 제거): 심볼이 **있는** 보유행의 ``hldg_qty`` 가 판독 불가(결측·쓰레기·
+    비정수·음수)인데 0 으로 날조하면 그 실보유가 목록에서 조용히 사라진다 — reconcile/ownership 이
+    "미보유"로 오판하는 침묵 실패. ``pchs_avg_pric`` 과 같은 정책으로 fail-closed(raise) 한다.
+    심볼 검사가 먼저라 KIS 가 빈 패딩 행(전 필드 공백)을 보내도 여기 걸리지 않는다.
     """
     rows = payload.get("output1") or []
     holdings: list[Holding] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
-        qty = _to_int(row.get("hldg_qty"))
-        if qty <= 0:
-            continue
         symbol = str(row.get("pdno", "")).strip()
         if not symbol:
-            continue
+            continue  # 심볼 없는 행 = 보유행 아님(빈 패딩) — 정당한 스킵
+        raw_qty = row.get("hldg_qty")
+        qty_f = _finite_or_none(_to_float(raw_qty))
+        if qty_f is None or qty_f < 0 or qty_f != int(qty_f):
+            raise BalanceParseError(
+                f"holding {symbol} has unusable hldg_qty={raw_qty!r}"
+            )
+        qty = int(qty_f)
+        if qty == 0:
+            continue  # 명시적 0 보유(예: 전량 매도 직후 잔행) — 정당한 스킵
         # A held position MUST have a usable purchase price; defaulting a missing
         # one to 0.0 would silently corrupt cost basis (and every P&L/R derived
         # from it). Surface the anomaly instead — the caller fails closed.

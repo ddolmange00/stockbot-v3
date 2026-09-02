@@ -319,7 +319,7 @@ def test_app_entry_path_does_not_start_the_runner_by_default(desk, monkeypatch):
     이 인자가 True 로 되돌아가면 앱 실행이 다시 봇을 띄운다(지시 위반)."""
     monkeypatch.setattr(desk, "_is_listening", lambda port, timeout=0.4: True)
     worker_calls = []
-    monkeypatch.setattr(desk, "_ensure_worker", lambda: worker_calls.append(True) or True)
+    monkeypatch.setattr(desk, "_ensure_worker", lambda force=False: worker_calls.append(True) or True)
     monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
     seen = []
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: seen.append(enabled))
@@ -336,18 +336,58 @@ def test_ensure_restarts_only_a_self_reported_stale_dashboard(desk, monkeypatch)
     monkeypatch.setattr(desk, "_dashboard_runtime_status", lambda _port: status)
     stopped = []
     monkeypatch.setattr(
-        desk, "_stop_stale_dashboard", lambda value, port: stopped.append((value, port)) or True,
+        desk, "_stop_stale_dashboard", lambda value, port, force=False: stopped.append((value, port)) or True,
     )
     started = []
     monkeypatch.setattr(desk, "_start_detached", lambda port: started.append(port))
     monkeypatch.setattr(desk, "_wait_ready", lambda port: True)
-    monkeypatch.setattr(desk, "_ensure_worker", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_worker", lambda force=False: True)
     monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: None)
 
     assert desk.ensure(9101) == 0
     assert stopped == [(status, 9101)]
     assert started == [9101]
+
+
+def test_restart_flag_replaces_a_fresh_dashboard_and_worker_but_never_a_foreign_one(
+    desk, monkeypatch,
+):
+    """R1(SB-4 후속): ``--restart`` 는 staleness 무관 강제 교체다 — env/설정 변경은 소스 mtime 에
+    안 잡혀 ``--ensure`` 가 no-op 이 되기 때문. 단 신원 게이트(owned_root)는 그대로라, 소유권
+    미확인 프로세스는 force 로도 신호를 받지 않는다."""
+    listening = iter((True, False))
+    monkeypatch.setattr(desk, "_is_listening", lambda *a, **k: next(listening, True))
+    fresh = desk.DashboardRuntimeStatus(321, False, True, None)  # stale=False — 코드는 최신
+    monkeypatch.setattr(desk, "_dashboard_runtime_status", lambda _port: fresh)
+    stopped = []
+    monkeypatch.setattr(
+        desk, "_stop_stale_dashboard",
+        lambda value, port, force=False: stopped.append((value, port, force)) or True,
+    )
+    started = []
+    monkeypatch.setattr(desk, "_start_detached", lambda port: started.append(port))
+    monkeypatch.setattr(desk, "_wait_ready", lambda port: True)
+    worker_forces = []
+    monkeypatch.setattr(desk, "_ensure_worker",
+                        lambda force=False: worker_forces.append(force) or True)
+    monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
+    runner_seen = []
+    monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: runner_seen.append(enabled))
+
+    assert desk.ensure(9101, force_restart=True) == 0
+    assert stopped == [(fresh, 9101, True)]   # stale=False 인데도 force 로 교체
+    assert started == [9101]
+    assert worker_forces == [True]            # 분석 워커도 강제 교체 경로
+    assert runner_seen == [False]             # 러너 무접촉(--restart 가 러너를 켜지 않는다)
+
+
+def test_force_stop_never_signals_a_foreign_or_unowned_process(desk):
+    """신원 게이트는 force 로도 안 풀린다 — 소유권 미확인이면 stop 후보 자체가 아니다."""
+    foreign = desk.DashboardRuntimeStatus(None, None, False, "소유권 미확인")
+    assert desk._stop_stale_dashboard(foreign, 9101, force=True) is False
+    foreign_worker = desk.WorkerRuntimeStatus(True, (99,), None, False, "소유권 미확인")
+    assert desk._stop_stale_worker(foreign_worker, force=True) is False
 
 
 def test_dashboard_runtime_status_does_not_depend_on_slow_ops_endpoint(
@@ -409,7 +449,7 @@ def test_unknown_or_foreign_dashboard_is_never_signalled(desk, monkeypatch):
         desk, "_stop_stale_dashboard",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("foreign process signalled")),
     )
-    monkeypatch.setattr(desk, "_ensure_worker", lambda: True)
+    monkeypatch.setattr(desk, "_ensure_worker", lambda force=False: True)
     monkeypatch.setattr(desk, "_ensure_toss_poller", lambda: True)
     monkeypatch.setattr(desk, "_ensure_runner", lambda *, enabled: None)
 
@@ -493,7 +533,7 @@ def test_ensure_worker_replaces_only_a_proven_stale_worker(
     monkeypatch.setattr(desk, "_worker_runtime_status", lambda: stale)
     stopped = []
     monkeypatch.setattr(
-        desk, "_stop_stale_worker", lambda value: stopped.append(value) or True,
+        desk, "_stop_stale_worker", lambda value, force=False: stopped.append(value) or True,
     )
     captured = {}
     alive = type("AliveProcess", (), {"returncode": None, "poll": lambda self: None})()
@@ -574,12 +614,18 @@ def test_ensure_toss_poller_replaces_only_a_proven_stale_poller(
 
 
 def test_cli_flags_map_to_the_runner_switch(desk, monkeypatch):
-    """`--ensure` = 러너 없음(기본) · `--with-runner` = opt-in · `--no-runner` = 하위호환 no-op."""
+    """`--ensure` = 러너 없음(기본) · `--with-runner` = opt-in · `--no-runner` = 하위호환 no-op ·
+    `--restart` = --ensure 함의 + force_restart(러너 스위치는 계속 꺼짐)."""
     seen = []
-    monkeypatch.setattr(desk, "ensure", lambda port, *, with_runner=False: seen.append(with_runner) or 0)
+    monkeypatch.setattr(
+        desk, "ensure",
+        lambda port, *, with_runner=False, force_restart=False:
+            seen.append((with_runner, force_restart)) or 0,
+    )
     assert desk.main(["--ensure"]) == 0
     assert desk.main(["--ensure", "--with-runner"]) == 0
     assert desk.main(["--ensure", "--no-runner"]) == 0
     # 의도 상충(둘 다 지정)은 안전 방향(미기동)이 이긴다.
     assert desk.main(["--ensure", "--with-runner", "--no-runner"]) == 0
-    assert seen == [False, True, False, False]
+    assert desk.main(["--restart"]) == 0   # --ensure 없이도 ensure 경로(함의)
+    assert seen == [(False, False), (True, False), (False, False), (False, False), (False, True)]

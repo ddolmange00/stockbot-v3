@@ -11,8 +11,9 @@
   단일 Desk 투영(/api/desk/surface)이고, 무거운 차트·이력은 전용 read-only 라우트로 지연 조회한다
   (/api/indices · /api/ops · /api/control · 포트폴리오 화면의 /api/portfolio · /api/shadow_perf ·
   /api/cohort · /api/core_screen · /api/shadow · 관심종목 분류 어휘 /api/watchlist/classifications). 주문 능력은 0이고,
-  유일한 프로세스 조작은 자동매매 토글(POST /api/control/bot —
-  진입 스위치 + 봇 수명을 공식 런처에 위임)이다. 쓰기는 전부 **요청 마커**로만 나간다(분석 요청 ·
+  프로세스 조작은 둘뿐이다: 자동매매 토글(POST /api/control/bot — 진입 스위치 + 봇 수명을 공식
+  런처에 위임)과 데스크 재기동 버튼(POST /api/control/restart — 서버·분석 워커 교체를
+  stock_desk.py --restart 에 위임 · 러너 무접촉). 쓰기는 전부 **요청 마커**로만 나간다(분석 요청 ·
   관심종목 등록/삭제/분류 · 수동 보유/주석 · KP-3b 포트폴리오 편입·재목표·제거 POST /api/portfolio/jobs) — 목표 원장에
   실제로 쓰는 것은 워커 프로세스 하나이며 이 화면은 요청을 만들 뿐이다. 봇 off 여도 마지막 스냅샷·원장을 표시하며,
   값이 없는 섹션은 지어내지 않고 blank_reason/health/error 를 그대로 정직 표기한다(원칙 A·D·§3-O).
@@ -3868,8 +3869,18 @@ function renderBrief(s){
 // 값이 없으면 카드를 없애지 않고 blankBlock 으로 사유를 표기한다(사유 없는 카드 소멸 금지).
 var _PF=null, _PERF=null, _COH=null, _CS=null, _SHM=null, _pfBusy=false;
 function _pfFetch(url){
-  return fetch(url).then(function(r){ return r.json(); })
-    .catch(function(e){ return {available:false, status:'FETCH_FAILED',
+  // r.ok 검사(SB-4 티켓): FastAPI 는 5xx 도 JSON 본문을 주므로 .json() 만 보면 오류 봉투가
+  // 정상 payload 처럼 카드에 렌더된다 — HTTP 오류는 available:false + 상태·사유로 정직화한다.
+  return fetch(url).then(function(r){
+    if(!r.ok){
+      return r.json().catch(function(){ return {}; }).then(function(b){
+        var why=(b&&(b.error||b.detail))?(' — '+String(b.error||b.detail).slice(0,200)):'';
+        return {available:false, status:'HTTP_'+r.status,
+                blank_reason:url+' 응답 '+r.status+why};
+      });
+    }
+    return r.json();
+  }).catch(function(e){ return {available:false, status:'FETCH_FAILED',
       blank_reason:url+' 조회 실패 — '+String(e)}; });
 }
 function loadPortfolio(){
@@ -7424,8 +7435,58 @@ function opsProcessCard(){
     '<div class="c"><div class="k">분석 워커</div><div class="v"><span class="num">'+fmtNum(diag.analysis_worker_instances)+'</span>개</div></div>'+
     '<div class="c"><div class="k">코드 신선도</div><div class="v" style="font-size:var(--fs-sm)">'+esc(freshness)+'</div></div></div>'+
     '<div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th class="l">역할</th><th class="l">PID 실행 체인</th><th>LISTEN 포트</th><th>가동시간</th></tr></thead><tbody>'+rows.join('')+'</tbody></table></div>'+issueHtml+
-    '<p class="note">Windows 가상환경의 부모→실행 인터프리터는 한 실행 체인으로 계산합니다. 현재 앱 외 대시보드나 워커가 남으면 잔존·중복으로 표시합니다. 앱 창만 닫으면 분리된 서버·워커가 남을 수 있으므로, <b>코드 신선도 「재기동 필요」</b>는 새 코드가 아직 실제 프로세스에 반영되지 않았다는 뜻입니다. 이 화면은 조회 전용이며 프로세스를 종료하지 않습니다.</p>';
+    '<div style="margin-top:10px">'+restartBtnHtml()+'</div>'+
+    '<p class="note">Windows 가상환경의 부모→실행 인터프리터는 한 실행 체인으로 계산합니다. 현재 앱 외 대시보드나 워커가 남으면 잔존·중복으로 표시합니다. 앱 창만 닫으면 분리된 서버·워커가 남을 수 있으므로, <b>코드 신선도 「재기동 필요」</b>는 새 코드가 아직 실제 프로세스에 반영되지 않았다는 뜻입니다. 표는 조회 전용이고, 위 재기동 버튼만 공식 런처(stock_desk.py --restart)에 서버·분석 워커 교체를 위임합니다 — 러너(자동매매)는 건드리지 않습니다.</p>';
   return cardT('','앱 프로세스 진단',diag.summary||'',body);
+}
+
+// ── 데스크 재기동 버튼 — 서버·분석 워커를 공식 런처에 위임해 교체(env/설정 반영용) ──
+// 코드 변경은 --ensure staleness 감지가 잡지만, env 절대경로 같은 변경은 소스 mtime 에 안 잡혀
+// 강제 교체가 필요하다. 러너 수명은 자동매매 토글 소유라 여기서 절대 건드리지 않는다.
+// WKWebView confirm() 무음 false 문제로 autoToggle 과 같은 2단(무장→확정) 버튼을 쓴다.
+var _restartArm=false;
+function restartBtnHtml(){
+  if(_restartArm) return '<button class="btn gold sm" type="button" onclick="deskRestart()">정말 재기동할까요? — 한 번 더 누르면 서버·워커 교체(러너 무접촉)</button> '+
+    '<button class="btn ghost sm" type="button" onclick="_restartArm=false;if(SNAP)renderSystem(SNAP)">취소</button>';
+  return '<button class="btn sm" type="button" onclick="_restartArm=true;if(SNAP)renderSystem(SNAP)">↻ 데스크 재기동 — 서버·분석 워커 교체(env/설정 반영)</button>';
+}
+function deskRestart(){
+  _restartArm=false;
+  // 교체 완료 판정 기준 = 서버 pid 변화. 포트가 다시 열리는 것만 보면 아직 안 죽은 구 프로세스에
+  // 재접속해 "재기동했는데 그대로"가 된다.
+  fetch('/api/dev/status',{cache:'no-store'}).then(function(r){ return r.json(); })
+    .catch(function(){ return {}; })
+    .then(function(before){
+      var oldPid=before&&before.pid!=null?before.pid:null;
+      fetch('/api/control/restart',{method:'POST'})
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+          if(!d.ok){ toast('재기동 실패: '+(d.error||d.note||'')); return; }
+          toast(d.note||'재기동을 위임했습니다.');
+          _restartPoll(Date.now(), oldPid);
+        })
+        .catch(function(){
+          // 응답 직전에 서버가 내려갔을 수 있다 — 실패 단정 대신 재접속 폴링으로 넘어간다.
+          toast('재기동 진행 중 — 새 서버 대기');
+          _restartPoll(Date.now(), oldPid);
+        });
+    });
+}
+function _restartPoll(started, oldPid){
+  if(Date.now()-started>90000){
+    toast('재기동 확인 실패(90초) — data/observe/stock_desk_server.log 확인 후 수동 새로고침이 필요합니다');
+    return;
+  }
+  setTimeout(function(){
+    fetch('/api/dev/status',{cache:'no-store'}).then(function(r){ return r.json(); })
+      .then(function(d){
+        var pid=d&&d.pid!=null?d.pid:null;
+        // pid 를 모르는 구 서버(필드 없음)에서 출발했으면 pid 가 보이는 순간 = 새 코드 = 교체 완료.
+        if(pid!=null && pid!==oldPid){ location.reload(); return; }
+        _restartPoll(started, oldPid);
+      })
+      .catch(function(){ _restartPoll(started, oldPid); });
+  }, 3000);
 }
 </script>
 <script>

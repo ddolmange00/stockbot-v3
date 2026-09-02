@@ -195,8 +195,11 @@ def test_replayed_candidate_file_carries_no_future_data():
     assert res.candidate_file is not None
     data = read_json(res.candidate_file)
     assert data["trading_date"] == "2026-06-05"
-    # The file's created_at_utc is premarket-of-D (08:30 KST on D), NOT the real wall clock.
-    assert data["created_at_utc"] == _premarket_instant(as_of).isoformat()
+    # The file's created_at_utc is premarket-of-D (08:30 KST on D), NOT the real wall clock —
+    # and the *_utc field is written in UTC representation (SB-4: +09:00 오프셋 표기 금지).
+    from datetime import UTC as _UTC
+    assert data["created_at_utc"] == _premarket_instant(as_of).astimezone(_UTC).isoformat()
+    assert data["created_at_utc"].endswith("+00:00")
     # EXISTENTIAL: the future bar's unique sentinel price must appear NOWHERE in the payload — no
     # key_level, score, or RVOL-derived value can carry data from a bar dated >= D (recursive scan).
     assert not _payload_contains(data, _FUTURE_POISON_PRICE), (

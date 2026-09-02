@@ -66,6 +66,17 @@ def test_parse_balance_unusable_avg_price_raises(bad_avg):
         parse_balance_holdings(payload)
 
 
+@pytest.mark.parametrize("bad_qty", [None, "", "abc", "nan", "-1", "1.5"])
+def test_parse_balance_unusable_qty_on_a_symbol_row_raises(bad_qty):
+    """SB-4 티켓: 심볼 있는 보유행의 hldg_qty 판독 불가를 0 으로 날조하면 실보유가 목록에서
+    조용히 사라진다(reconcile 이 미보유로 오판) — avg_pric 과 같은 정책으로 fail-closed."""
+    payload = {"output1": [
+        {"pdno": "005180", "hldg_qty": bad_qty, "pchs_avg_pric": "72000", "prpr": "72600"},
+    ]}
+    with pytest.raises(BalanceParseError, match="unusable hldg_qty"):
+        parse_balance_holdings(payload)
+
+
 def test_parse_balance_zero_cost_basis_allowed():
     # A legitimate 0-cost holding (e.g. free shares) parses as 0.0, not an error.
     payload = {"output1": [

@@ -94,6 +94,9 @@ class DevStatusReader:
         return {
             "processes": [self._proc_row(n, m) for n, m in _DAEMONS.items()],
             "root": str(self._root),
+            # 데스크 재기동 버튼(POST /api/control/restart)의 교체 완료 판정용 — 화면이 이 pid 가
+            # 바뀌는 것을 보고 새 프로세스로 재접속한다(포트 재청취만으로는 구/신 프로세스 구분 불가).
+            "pid": os.getpid(),
         }
 
     def log_tail(self, name: str, lines: int = 200) -> dict[str, Any]:
