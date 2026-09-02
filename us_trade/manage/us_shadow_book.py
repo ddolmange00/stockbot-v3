@@ -31,11 +31,10 @@ stop" 두 모양으로만 쌓여 KR(TP1 부분익절·본전 래칫·트레일)�
 
 **폴링 해상도 정직성(낙관 편향 금지)**: 이 책은 폴 관측가만 본다 — 폴 사이의 고가/저가는 **관측되지
 않는다**. 따라서 ``mfe_price`` 는 진짜 고점의 하한이고, 그것을 쓰는 트레일 스톱은 실제보다 **낮게**
-잡힌다(= 더 늦게 청산 = 되돌림을 더 많이 먹음 = 보수 방향). KR 이 쓰는 chandelier 항
-(high_water - 3.0 x ATR(진입시))과 구조 higher-low 항은 **배선하지 않는다** — US 포지션 계약에
-ATR·스윙저가 축이 없고(시나리오 생산자 소관·이 슬라이스 경계 밖), 없는 값을 근사하면 스톱 위치를
-날조하게 된다. 그래서 US 트레일 = KR ``trail_stop`` 의 fixed-R 항만(max-결합의 한 항이므로 KR 보다
-항상 같거나 **느슨** = 보수 방향으로만 다르다).
+잡힌다(= 더 늦게 청산 = 되돌림을 더 많이 먹음 = 보수 방향). US 스캔이 완료 일봉에서 동결한
+ATR14·확정 스윙저가가 있으면 KR 과 같은 max-결합으로 fixed-R·Chandelier·구조 후보를 평가한다.
+스탬프가 없는 구 후보/구 포지션은 기존 fixed-R 하나로 폴백한다. KR 의 장중 live swing-low 갱신은
+US 분봉 소스가 아직 없어 흉내 내지 않고, US 구조 항은 **진입 시점 확정 일봉 스윙**만 소비한다.
 
 원장: shared TradeEvent 계약으로 emit(콜백 주입 — 책은 I/O 를 모름·저널 라이터는 러너가 배선).
 **순서는 persist → emit 이다**(:meth:`UsShadowBook._commit` — safety-auditor S2-1): 변이 메서드는
@@ -62,6 +61,7 @@ from trade.shared.contracts.trade_journal import (
     ExitReason,
     ExitTier,
     Market,
+    RMultipleBasis,
     TradeEvent,
     TradeEventType,
     TradeFill,
@@ -90,6 +90,8 @@ US_TP1_FRACTION = 0.4   # ManageParams.tp1_fraction (models.py:76 — 발화 시
 US_TP2_R = 2.0          # ManageParams.tp2_r        (models.py:77)
 US_TP2_FRACTION = 0.5   # ManageParams.tp2_fraction (models.py:78 — 잔량의 절반)
 US_TRAIL_R = 1.0        # ManageParams.trail_r      (models.py:79 — stop = 최고관측가 - trail_r*R)
+US_CHANDELIER_MULT = 3.0  # ManageParams.chandelier_mult (models.py:86)
+US_STRUCTURE_BUFFER_ATR_MULT = 0.3  # ManageParams.runner_structure_buffer_atr_mult (models.py:200)
 US_ARM_R = 0.35         # ManageParams.arm_r        (models.py:92 — pre-TP1 giveback 방어 arming MFE)
 US_LOCK_R = 0.0         # ManageParams.lock_r       (models.py:93 — 0 = 본전·손실 고정 없음)
 
@@ -102,6 +104,20 @@ US_STATE_RUNNER = "runner"
 def _raise_only(current_stop: float, candidate: float) -> float:
     """KR ``trade.manage.stop_manager.raise_only`` 미러 — 스톱은 절대 내려가지 않는다."""
     return max(current_stop, candidate)
+
+
+def _runner_trail_stop(pos: UsShadowPosition, per_share_risk: float) -> float:
+    """KR ``trail_stop``의 fixed-R·Chandelier·구조 max 결합을 US 동결 축으로 평가한다."""
+    candidate = pos.mfe_price - US_TRAIL_R * per_share_risk
+    atr = pos.atr_at_entry
+    if atr is not None and math.isfinite(atr) and atr > 0:
+        candidate = max(candidate, pos.mfe_price - US_CHANDELIER_MULT * atr)
+        swing = pos.runner_swing_low
+        if swing is not None and math.isfinite(swing) and swing > 0:
+            candidate = max(
+                candidate, swing - US_STRUCTURE_BUFFER_ATR_MULT * atr
+            )
+    return _raise_only(pos.stop, candidate)
 
 
 def _scale_out_qty(qty_open: int, fraction: float) -> int:
@@ -143,6 +159,8 @@ class UsPendingLeg:
     # 번들 없음·판독 실패) = None — 빈 dict 를 날조하면 "봤는데 무의미"와 "볼 문서가 없었다"가
     # 구분 불가해진다. 영속 왕복 대상(구 book 파일엔 키가 없고 from_dict 가 기본 None 으로 복원).
     external_context: dict[str, object] | None = None
+    atr_at_entry: float | None = None
+    swing_low_at_entry: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -194,6 +212,10 @@ class UsShadowPosition:
     realized_sell_fee_usd_sum: float = 0.0    # leg 단위 계상(SEC fee + TAF — cap 이 per-trade)
     realized_net_usd_sum: float = 0.0     # 이 trade 의 net 합(부분익절 포함)
     stop_move_seq: int = 0                # STOP_MOVED event_id 결정론 시퀀스
+    # 계획 확정 시 완료 일봉에서 동결한 관리 축. 구 장부는 None으로 복원돼 fixed-R와 동일하다.
+    atr_at_entry: float | None = None
+    swing_low_at_entry: float | None = None
+    runner_swing_low: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -224,6 +246,9 @@ class UsTickReport:
     # 현재 축 = TP 좌표는 닿았으나 덜 수량이 1주 미만("SYM tp1 exit_qty_below_one"). 조용한 무발화는
     # "기회가 없었다"와 구분되지 않는다 — 러너 tick 요약이 카운트해 로그에 각인한다.
     rejects: list[str] = field(default_factory=list)
+    # 정규장 limit touch가 kill/event hold 때문에 체결되지 않은 실제 armed 기회. 러너가 durable
+    # entry_deny 원장으로 옮기며, 시간외 fills_disabled는 이 목록에 넣지 않는다.
+    held_entries: list[UsPendingLeg] = field(default_factory=list)
     invalidated_symbols: set[str] = field(default_factory=set)
 
 
@@ -439,6 +464,8 @@ class UsShadowBook:
                         # 빈 dict(rogue 생산자)도 None 으로 정규화 — 영속·emit 양쪽에서
                         # "스탬프 없음" 표현을 하나로 유지한다.
                         external_context=dict(stamp) if stamp else None,
+                        atr_at_entry=sc.atr_at_entry,
+                        swing_low_at_entry=sc.swing_low_at_entry,
                     )
                 )
             busy.add(sc.symbol)
@@ -539,6 +566,8 @@ class UsShadowBook:
         sessions_held_fn: Callable[[str, str], int] | None = None,
         excd: str | None = None,
         fills_enabled: bool = True,
+        entry_hold_active: bool = False,
+        live_swing_low: float | None = None,
     ) -> UsTickReport:
         """관측가 1건 처리. ``sessions_held_fn(entry_date, today)`` = 보유 세션 수(캘린더 주입 —
         book 은 캘린더를 모름). 미주입 = time-stop 비평가(정직 skip).
@@ -548,6 +577,9 @@ class UsShadowBook:
         kill switch·이벤트 임박, us_shadow_runner.run_tick). 청산 평가(step 3)는 이 플래그와
         무관하게 항상 수행(EXIT-always 불변식). plan invalidation reap(step 1)도 항상 — 취소는
         진입이 아니고, 죽은 thesis 를 세션 밖이라고 살려두지 않는다.
+
+        ``entry_hold_active`` 는 정규장 gate hold와 단순 시간외를 구분한다. True이고 limit가 실제
+        touch되면 ``held_entries``에 원 계획 leg를 남겨 러너가 armed-but-denied 원장을 쓴다.
 
         **원자성(S2-1)**: 이 심볼의 변이는 메서드 끝에서 한 번에 확정된다 — 상태를 먼저 영속하고
         그 다음에 원장을 낸다(:meth:`_commit`). 러너의 tick 말 persist 를 기다리지 않으므로 tick
@@ -573,6 +605,10 @@ class UsShadowBook:
 
             # 2) touch-fill: resting BUY limit — last <= price 면 limit 가격에 체결(P-U4-1 편향).
             #    fills_enabled=False(시간외) 면 진입 평가 전체 skip(검수 S2 — off-session 체결 차단).
+            if not fills_enabled and entry_hold_active:
+                report.held_entries.extend(
+                    p for p in self.pending if p.symbol == symbol and last <= p.price
+                )
             for p in [p for p in self.pending if p.symbol == symbol] if fills_enabled else []:
                 if last <= p.price:
                     self._fill_leg(
@@ -589,6 +625,18 @@ class UsShadowBook:
                 pos.mae_price = min(pos.mae_price or last, last)
                 pos.last_price = last
                 pos.last_quote_trading_date = trading_date
+                if (
+                    live_swing_low is not None
+                    and math.isfinite(live_swing_low)
+                    and 0 < live_swing_low < last
+                    and (
+                        pos.runner_swing_low is None
+                        or live_swing_low > pos.runner_swing_low
+                    )
+                ):
+                    # 완료 일봉의 새 higher-low만 승격한다. 하향/현재가 이상 값은 구조 트레일을
+                    # 느슨하게 하거나 즉시 스톱아웃시키므로 소비하지 않는다.
+                    pos.runner_swing_low = live_swing_low
                 self._dirty = True   # 관측 mark 갱신도 stale 판정 축이라 영속 대상이다
                 self._manage_open_position(
                     pos, last,
@@ -728,7 +776,7 @@ class UsShadowBook:
                         return
                     pos.state = US_STATE_RUNNER
                     self.raise_stop(
-                        symbol, _raise_only(pos.stop, pos.mfe_price - US_TRAIL_R * r),
+                        symbol, _runner_trail_stop(pos, r),
                         reason="tp2_partial_start_trail", now_iso=now_iso,
                     )
                     return
@@ -736,7 +784,7 @@ class UsShadowBook:
 
             # 6) P3 RUNNER 트레일 — 최고 **관측**가 - trail_r*R(폴 사이 고가 미관측 = 보수 방향).
             if pos.state == US_STATE_RUNNER and self.raise_stop(
-                symbol, _raise_only(pos.stop, pos.mfe_price - US_TRAIL_R * r),
+                symbol, _runner_trail_stop(pos, r),
                 reason="trail_raise", now_iso=now_iso,
             ):
                 return
@@ -892,6 +940,9 @@ class UsShadowBook:
                 initial_risk_per_share=initial_risk_per_share,
                 target_qty=target_qty,
                 approval_lineage=dict(leg.approval_lineage),
+                atr_at_entry=leg.atr_at_entry,
+                swing_low_at_entry=leg.swing_low_at_entry,
+                runner_swing_low=leg.swing_low_at_entry,
             )
             self.positions[leg.symbol] = pos
             snapshot = EntrySnapshot(
@@ -915,8 +966,30 @@ class UsShadowBook:
                     # ["external_context"](trade/infra/runtime/shadow_lifecycle.py:1462·5493).
                     # 스탬프 없으면 키 자체를 만들지 않는다(honest 결측·구 레코드 동형).
                     **(
-                        {"entry_meta": {"external_context": dict(leg.external_context)}}
-                        if leg.external_context
+                        {
+                            "entry_meta": {
+                                **(
+                                    {"external_context": dict(leg.external_context)}
+                                    if leg.external_context
+                                    else {}
+                                ),
+                                **(
+                                    {"atr_at_entry": leg.atr_at_entry}
+                                    if leg.atr_at_entry is not None
+                                    else {}
+                                ),
+                                **(
+                                    {"swing_low_at_entry": leg.swing_low_at_entry}
+                                    if leg.swing_low_at_entry is not None
+                                    else {}
+                                ),
+                            }
+                        }
+                        if (
+                            leg.external_context
+                            or leg.atr_at_entry is not None
+                            or leg.swing_low_at_entry is not None
+                        )
                         else {}
                     ),
                 },
@@ -1175,6 +1248,9 @@ class UsShadowBook:
             final_stop_price_krw=pos.stop,
             excursions=excursions,
             pnl=pnl,
+            risk_per_share=risk_per_share,
+            planned_risk_per_share=plan_risk if plan_risk_usable else None,
+            r_multiple_basis=RMultipleBasis.REALIZED_ENTRY_MINUS_INITIAL_STOP,
         )
         self._record(TradeEvent(
             event_id=f"{pos.trade_id}:closed",

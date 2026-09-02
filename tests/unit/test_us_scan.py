@@ -26,6 +26,7 @@ from us_trade.observe.us_candidate_writer import (
     us_expires_at,
     write_us_candidate_file,
 )
+from us_trade.observe.us_intraday import UsIntradayEvidence
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
 from us_trade.observe.us_scout import UsScoutThresholds
 
@@ -33,6 +34,7 @@ from us_trade.observe.us_scout import UsScoutThresholds
 _NOW = datetime(2026, 7, 10, 22, 0, tzinfo=UTC)
 _CAL = UsTradingCalendar()
 _LATEST = date(2026, 7, 10)
+_INTRADAY_NOW = datetime(2026, 7, 10, 15, 0, tzinfo=UTC)  # 11:00 ET REGULAR
 
 
 def _config(top_n=25):
@@ -62,6 +64,17 @@ def _uptrend(n=300, start=10.0, step=1.01) -> dict[str, float]:
 
 def _flat(n=300, level=20.0) -> dict[str, float]:
     return dict.fromkeys(_trading_dates(n), float(level))
+
+
+def _confirmed_swing_breakout() -> dict[str, float]:
+    dates = _trading_dates(300)
+    closes = [
+        *[20.0 + index * (30.0 / 229) for index in range(230)],
+        *[50.0 - index * (15.0 / 19) for index in range(1, 21)],
+        *[35.0 + index * (20.0 / 19) for index in range(1, 21)],
+        *[55.0 + index * (15.0 / 29) for index in range(1, 31)],
+    ]
+    return dict(zip(dates, closes, strict=True))
 
 
 def _eod_event_bars(level: float = 20.0) -> tuple[DailyBar, ...]:
@@ -137,6 +150,91 @@ def _sector_map(rows):
 
 
 class TestRunUsScanE2E:
+    def test_regular_pass_enriches_bounded_shortlist_with_actual_intraday_types(self, tmp_path):
+        universe = _universe(("LIVE", "NASDAQ", False), ("OTHER", "NYSE", False))
+        bulk = _bulk({"LIVE": _flat(level=100.0), "OTHER": _flat(level=50.0)})
+        seen = []
+
+        def load_intraday(requests):
+            seen.extend(requests)
+            return {"LIVE": UsIntradayEvidence(
+                symbol="LIVE",
+                as_of="2026-07-10T10:59:00-04:00",
+                open=103.0,
+                last=106.0,
+                session_high=106.5,
+                session_low=102.5,
+                volume=1_000_000.0,
+                vwap=104.5,
+                orb_high=103.5,
+                orb_low=102.5,
+                orb_high_15m=104.0,
+                orb_low_15m=102.5,
+                gap_pct=3.0,
+                return_from_open_pct=2.912621,
+                projected_rvol=2.5,
+                near_session_high_pct=0.469484,
+                completed_bars=90,
+                bar_revision="us-intraday-kis-test",
+            )}
+
+        summary = run_us_scan(
+            UsScanConfig(
+                top_n=5,
+                intraday_probe_top_n=1,
+                intraday_top_n=5,
+                min_adv_usd=1.0,
+                min_price_usd=1.0,
+            ),
+            now=_INTRADAY_NOW,
+            output_dir=tmp_path,
+            load_universe=lambda: universe,
+            fetch_bars=lambda _symbols: bulk,
+            load_intraday=load_intraday,
+            calendar=_CAL,
+        )
+
+        assert len(seen) == 1 and seen[0].symbol == "LIVE"
+        assert summary.scan_mode == "INTRADAY"
+        assert summary.intraday_requested == 1
+        assert summary.intraday_loaded == 1
+        assert summary.intraday_typed == 1
+        assert summary.written == 1
+        candidate = parse_candidate_file(json.loads(
+            (tmp_path / "US_INTRADAY_2026-07-10.json").read_text(encoding="utf-8")
+        )).candidates[0]
+        assert candidate.candidate_types == ("GAP_FOLLOW", "INTRADAY_MOMENTUM")
+        assert candidate.capture_price == 106.0
+        assert candidate.key_levels.vwap == 104.5
+        assert candidate.key_levels.orb_high == 103.5
+        assert candidate.key_levels.prior_close == 100.0
+        assert candidate.candidate_evidence is not None
+        assert candidate.candidate_evidence.origin == "US_INTRADAY_SCAN"
+        assert candidate.candidate_evidence.missing_capabilities == ("premarket_bars",)
+        assert any(
+            source.source == "kis_overseas_minute" and source.health.value == "LIVE"
+            for source in summary.scan_run_evidence.providers
+        )
+
+    def test_regular_intraday_provider_failure_keeps_daily_candidates(self, tmp_path):
+        summary = run_us_scan(
+            _config(),
+            now=_INTRADAY_NOW,
+            output_dir=tmp_path,
+            load_universe=lambda: _universe(("MOMO", "NASDAQ", False)),
+            fetch_bars=lambda _symbols: _bulk({"MOMO": _uptrend()}),
+            load_intraday=lambda _requests: (_ for _ in ()).throw(RuntimeError("offline")),
+            calendar=_CAL,
+        )
+        assert summary.written == 1
+        assert summary.drop_reasons["intraday_provider_unavailable"] == 1
+        assert summary.intraday_loaded == 0
+        candidate = parse_candidate_file(json.loads(
+            (tmp_path / "US_INTRADAY_2026-07-10.json").read_text(encoding="utf-8")
+        )).candidates[0]
+        assert "SWING_BREAKOUT" in candidate.candidate_types
+        assert candidate.candidate_evidence.origin == "US_EOD_SCAN"
+
     def test_completed_session_jump_is_eod_event_not_gap_or_intraday(self, tmp_path):
         universe = _universe(("EV", "NASDAQ", False))
         bulk = BulkBarsResult(
@@ -233,6 +331,22 @@ class TestRunUsScanE2E:
         assert item.candidate_evidence is not None
         assert item.candidate_evidence.origin == "US_EOD_SCAN"
         assert "opening_price" in item.candidate_evidence.missing_capabilities
+
+    def test_completed_bar_atr_and_confirmed_swing_reach_the_candidate_contract(self, tmp_path):
+        summary = _run(
+            _universe(("SWING", "NASDAQ", False)),
+            _bulk({"SWING": _confirmed_swing_breakout()}),
+            output_dir=tmp_path,
+        )
+        assert summary.written == 1
+        candidate = parse_candidate_file(
+            json.loads(
+                (tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")
+            )
+        ).candidates[0]
+        assert candidate.atr_at_scan is not None and candidate.atr_at_scan > 0
+        assert candidate.key_levels.support is not None
+        assert 0 < candidate.key_levels.support < candidate.capture_price
 
     def test_stale_symbol_dropped_and_flagged(self, tmp_path):
         stale = dict.fromkeys(_trading_dates(250, end=date(2026, 6, 1)), 15.0)
@@ -628,7 +742,7 @@ class TestHistoryWriteThrough:
         stages = {r.reason_code for r in summary.scan_run_evidence.rejects}
         assert "HISTORY_STORE_UNAVAILABLE" not in stages
 
-    def test_stale_degraded_pass_backfills_one_session_even_without_failed_batches(
+    def test_stale_degraded_pass_aborts_before_history_or_candidate_publish(
         self, tmp_path
     ):
         """A7ⓐ — 열화 판정이 ``failed_batches`` 하나뿐이면 stale 붕괴 패스를 못 잡는다.
@@ -656,13 +770,13 @@ class TestHistoryWriteThrough:
 
         assert summary.drop_reasons.get("yf_failed_batches", 0) == 0   # 구 트리거는 침묵
         assert summary.quality_passed == 1 and summary.universe_size == 5
-        # 얕은 백필(최신 1세션 시도)만 하고 2y 를 굳히지 않는다 — 나머지 326 세션은 미룬다.
-        assert summary.history_counts["dates_deferred"] == 326
-        # 그 1세션마저 커버리지 floor 미달이라 만들어지지 않는다(다음 깨끗한 패스가 복구).
-        assert summary.history_counts["dates_written"] == 0
-        assert summary.history_counts["dates_deferred_low_coverage"] == 1
+        # 절반 미만 품질 커버리지는 정상 스캔이 아니라 소스 사고다. 원장·후보 모두 미발행해
+        # 다음 정상 패스의 복구 기회와 기존 스냅샷을 보존한다.
+        assert summary.drop_reasons["low_quality_coverage_abort"] == 1
+        assert summary.history_counts == {}
         assert store.load_cached_trading_days() == []
-        assert summary.written == 1        # 후보 산출은 그대로(원장은 fail-soft 부작용)
+        assert summary.written == 0
+        assert summary.output_path is None
 
     def test_clean_pass_still_backfills_the_full_history(self, tmp_path):
         """열화 트리거가 정상 패스를 잡아채지 않는다(백필 회귀 방지)."""

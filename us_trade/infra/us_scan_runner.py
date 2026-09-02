@@ -3,10 +3,10 @@
 Usage:
     .venv/bin/python -m us_trade.infra.us_scan_runner [--dry-run]
 
-전면교체 (U3b): the scan no longer touches KIS — the universe is the NASDAQ Symbol Directory files
-and daily bars come from yfinance in bulk (no per-symbol rate limit, no account key). env is still
-loaded (US_SCAN_* knobs + data root) and TraderEnvGuard still asserts a sane, order-disabled posture
-as defense-in-depth, but no KIS client is built for the scan.
+전면교체 (U3b): the universe is the NASDAQ Symbol Directory files and daily bars come from
+yfinance in bulk. U7-a adds a bounded REGULAR-session enrichment: only the daily-ranked shortlist
+uses the existing account-less KIS minute quotation client. It remains read-only and fail-soft.
+env is loaded (US_SCAN_* knobs + data root) and TraderEnvGuard asserts an order-disabled posture.
 
 Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
   US_SCAN_MIN_PRICE_USD  default 1.0    (NYSE/Nasdaq $1 continued-listing rule)
@@ -15,7 +15,9 @@ Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
   US_SCAN_EXCLUDE_ETF    default true   (개별주 셋업 시스템 — hard ETF flag from the listing files)
   US_SCAN_YF_PERIOD      default 2y     (history depth — >=252 sessions for 12-1 momentum)
   US_SCAN_YF_BATCH       default 200    (yfinance tickers per download call — probe-measured ~8s/200)
-앱 워커가 PRE/AFTER 슬롯에서 이 one-shot을 호출한다. CLI 수동 실행도 같은 잠금을 공유한다.
+  US_SCAN_INTRADAY_PROBE_TOP_N default 10 (KIS minute enrichment call budget)
+  US_SCAN_INTRADAY_TOP_N default 5        (intraday cohort output cap)
+앱 워커가 PRE/REGULAR/AFTER 슬롯에서 이 one-shot을 호출한다. CLI 수동 실행도 같은 잠금을 공유한다.
 """
 from __future__ import annotations
 
@@ -31,6 +33,10 @@ from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.file_lock import try_lock_exclusive
 from trade.shared.utils.time_utils import market_trading_date
 
+from us_trade.observe.providers.kis_us_quote_feed import (
+    build_us_quote_client,
+    fetch_us_minute_history,
+)
 from us_trade.observe.providers.nasdaq_universe import (
     UsUniverseParams,
     load_nasdaq_universe,
@@ -38,6 +44,7 @@ from us_trade.observe.providers.nasdaq_universe import (
 from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import load_us_sectors
 from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
+from us_trade.observe.us_intraday import build_us_intraday_evidence
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
 from us_trade.observe.us_scout import UsScoutThresholds
 from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
@@ -73,6 +80,8 @@ def build_config(settings: Settings) -> UsScanConfig:
         ),
         thresholds=UsScoutThresholds(),
         top_n=env_int(settings, "US_SCAN_TOP_N", 25),
+        intraday_probe_top_n=env_int(settings, "US_SCAN_INTRADAY_PROBE_TOP_N", 10),
+        intraday_top_n=env_int(settings, "US_SCAN_INTRADAY_TOP_N", 5),
         min_adv_usd=env_float(settings, "US_SCAN_MIN_ADV_USD", 10e6),
         min_price_usd=env_float(settings, "US_SCAN_MIN_PRICE_USD", 1.0),
     )
@@ -124,6 +133,29 @@ def main(argv: list[str] | None = None) -> int:
     def load_sectors():
         return load_us_sectors(cache_dir=sector_cache, today_yyyymmdd=today_yyyymmdd)
 
+    def load_intraday(requests):
+        """Fetch full current regular-session minute history for the bounded shortlist only."""
+        client = build_us_quote_client(settings)
+        evidence = {}
+        for request in requests:
+            try:
+                bars = fetch_us_minute_history(
+                    client,
+                    request.symbol,
+                    nmin=1,
+                    target_bars=390,
+                    excd=request.excd,
+                    include_prev_day=False,
+                    max_pages=4,
+                )
+                item = build_us_intraday_evidence(request, bars, now=now)
+            except Exception as exc:  # one bad venue/symbol must not erase the remaining shortlist
+                logger.warning("US intraday minute fetch failed for %s: %s", request.symbol, exc)
+                continue
+            if item is not None:
+                evidence[request.symbol] = item
+        return evidence
+
     if dry_run:
         print(f"[us-scan] dry-run: config={config} period={yf_period} batch={yf_batch} output_dir={output_dir}")
         return 0
@@ -135,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         load_universe=load_universe,
         fetch_bars=fetch_bars,
         load_sectors=load_sectors,
+        load_intraday=load_intraday,
         calendar=calendar,
         # 이번 패스가 이미 받은 벌크 봉을 일자별 원장으로 영속(신규 콜 0·fail-soft —
         # 스코어카드 US 정산·횡단면 스크린·forward 측정의 가격 SSOT).

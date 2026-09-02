@@ -154,6 +154,10 @@ if (-not (Test-Path $TradeEnv)) {
             "# DART_API_KEY="
             "# FINNHUB_API_KEY="
             ""
+            "# Polymarket macro probabilities stay off until provider data permission is documented."
+            "POLYMARKET_MACRO_ENABLED=false"
+            "# POLYMARKET_DATA_LICENSE_ACK=I_HAVE_WRITTEN_POLYMARKET_AND_ICE_PERMISSION"
+            ""
         )
         # Windows PowerShell 5.1's ``-Encoding UTF8`` writes a BOM.  The strict env parser reads
         # UTF-8 without stripping a BOM, so the first comment would be treated as a malformed key.

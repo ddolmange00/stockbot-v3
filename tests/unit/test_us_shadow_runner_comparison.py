@@ -45,6 +45,7 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
         [identity], comparison_universe=[(1, identity)], state_dir=state,
         generated_at=now, source_plan_id="plan-1", source_model="model-1",
         source_prompt_revision="prompt-1", source_fact_fingerprint="facts-1",
+        cohort_tags=["degraded_cohort:bar_coverage=0.0032"],
     )
     selected = UsShadowBook(state / "selected" / "book.json")
     baseline = UsShadowBook(state / "baseline" / "book.json")
@@ -68,6 +69,7 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
             }}
 
     client = QuoteStub()
+    management_calls = []
     monkeypatch.setattr(
         baseline,
         "persist",
@@ -85,10 +87,20 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
         approval_gate=UsShadowApprovalGate(state),
         analysis_identity_loader=lambda root, symbol: analysis,
         comparison_runtimes=(runtime,),
+        management_swing_lookup=lambda symbols: (
+            management_calls.append(tuple(symbols)) or {"NVDA": 97.0}
+        ),
     )
 
     assert client.calls == 1
+    assert management_calls == [("NVDA",)]
     assert "NVDA" in selected.positions and "NVDA" in baseline.positions
+    assert selected.positions["NVDA"].runner_swing_low == 97.0
+    assert baseline.positions["NVDA"].runner_swing_low == 97.0
+    assert selected.positions["NVDA"].approval_lineage["degraded_cohort"] is True
+    assert baseline.positions["NVDA"].approval_lineage["cohort_tags"] == [
+        "degraded_cohort:bar_coverage=0.0032"
+    ]
     assert selected.path != baseline.path
     arm = summary["comparison"][ShadowComparisonArm.DETERMINISTIC_BASELINE.value]
     assert summary["registered"] == 1 and arm["registered"] == 1

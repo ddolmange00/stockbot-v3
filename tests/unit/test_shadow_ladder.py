@@ -565,6 +565,38 @@ def test_leg2_rebuild_weighted_entry_and_raise_only_stop(tmp_path):
     assert pos.current_stop >= pos.initial_stop  # raise-only
 
 
+def test_partial_ladder_close_uses_realized_fill_r_and_preserves_plan_r(tmp_path):
+    """leg1만 체결된 승자에서 계획 blended R 인플레를 막고 두 분모를 명시적으로 보존한다."""
+    from trade.shared.contracts.trade_journal import RMultipleBasis
+
+    book = _book(tmp_path)
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    plan = _plan(book, "005930").plan
+    plan_r = plan.total_risk_krw() / plan.total_qty()
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1만 체결
+    realized_r = _pos(book, "005930").position.per_share_risk
+    assert realized_r != pytest.approx(plan_r)
+
+    assert book.consider_operator_exit(
+        "005930",
+        now=_NOW + timedelta(minutes=1),
+        snapshot=PriceSnapshot(
+            symbol="005930", ts_iso=_TS, price=80000.0, best_bid_qty=1_000_000.0,
+        ),
+        reason_note="u7-i regression",
+    ) == 1
+    payload = next(
+        e["payload"] for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"
+    )
+    net = payload["pnl"]["realized_net_pnl_krw"]
+    qty = payload["closed_qty"]
+    assert payload["risk_per_share"] == pytest.approx(realized_r)
+    assert payload["planned_risk_per_share"] == pytest.approx(plan_r)
+    assert payload["r_multiple_basis"] == RMultipleBasis.REALIZED_ENTRY_MINUS_INITIAL_STOP
+    assert payload["pnl"]["realized_r_multiple"] == pytest.approx(net / (realized_r * qty))
+    assert payload["pnl"]["realized_r_multiple"] != pytest.approx(net / (plan_r * qty))
+
+
 # ─────────────────────────────────────── env 파서
 def test_parse_tranche_split_default_and_valid():
     # 기본 = 50/50(유일 직접 실증 — QuantifiedStrategies averaging-down). 60/40 은 env A/B 후보.

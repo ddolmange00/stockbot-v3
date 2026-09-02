@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from trade.observe.providers.krx_ohlcv import (
     KrxOhlcvParseError,
+    KrxOhlcvQualityError,
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
@@ -100,15 +101,62 @@ def test_history_missing_column_raises():
         parse_ohlcv_history_frame(bad)
 
 
-def test_history_skips_broken_rows():
+def test_history_rejects_broken_traded_rows_instead_of_silent_omission():
     idx = pd.to_datetime(["2026-05-27", "2026-05-28", "2026-05-29"])
     df = _by_date_df(idx, [
         [100, 105, 99, 104, 1000, 1.0],
         [0, 0, 0, 0, 0, 0.0],            # 0 가격 → skip
         [107, 110, 106, 109, float("nan"), 1.8],  # NaN volume → skip
     ])
-    bars = parse_ohlcv_history_frame(df)
-    assert [b.date for b in bars] == ["20260527"]
+    with pytest.raises(KrxOhlcvQualityError) as caught:
+        parse_ohlcv_history_frame(df)
+
+    assert caught.value.issues == (("20260529", "VOLUME_NON_FINITE"),)
+
+
+def test_history_rejects_traded_row_with_impossible_ohlc_range():
+    df = _by_date_df(pd.to_datetime(["2024-07-18"]), [
+        [2000, 2020, 2000, 2025, 13_479, 1.25],
+    ])
+
+    with pytest.raises(KrxOhlcvQualityError) as caught:
+        parse_ohlcv_history_frame(df)
+
+    assert caught.value.issues == (("20240718", "OHLC_RANGE_IMPOSSIBLE"),)
+
+
+def test_history_repairs_only_bad_adjusted_row_from_authoritative_raw_envelope():
+    adjusted = _by_date_df(pd.to_datetime(["2024-07-17", "2024-07-18"]), [
+        [2000, 2025, 2000, 2000, 21_768, -0.99],
+        [2000, 2020, 2000, 2025, 13_479, 1.25],
+    ])
+    raw = _by_date_df(pd.to_datetime(["2024-07-17", "2024-07-18"]), [
+        [2000, 2025, 2000, 2000, 21_768, -0.99],
+        [2000, 2025, 2000, 2025, 13_479, 1.25],
+    ])
+
+    bars = parse_ohlcv_history_frame(adjusted, authoritative_raw_frame=raw)
+
+    assert [bar.date for bar in bars] == ["20240717", "20240718"]
+    assert bars[-1] == DailyBar("20240718", 2000, 2025, 2000, 2025, 13_479)
+
+
+def test_history_raw_repair_preserves_adjusted_axis_across_split():
+    adjusted = _by_date_df(pd.to_datetime(["2018-04-27"]), [
+        [53_380, 52_000, 52_440, 53_000, 606_216, 0.0],
+    ])
+    raw = _by_date_df(pd.to_datetime(["2018-04-27"]), [
+        [2_669_000, 2_682_000, 2_622_000, 2_650_000, 606_216, 0.0],
+    ])
+
+    bar = parse_ohlcv_history_frame(
+        adjusted, authoritative_raw_frame=raw,
+    )[0]
+
+    assert bar.close == 53_000
+    assert bar.open == pytest.approx(53_380)
+    assert bar.high == pytest.approx(53_640)
+    assert bar.low == pytest.approx(52_440)
 
 
 def test_history_sorts_unsorted_index():
@@ -157,3 +205,30 @@ def test_fetch_history_uses_injected_fn():
     bars = fetch_ohlcv_history("20260101", "20260602", "005930", fetch_fn=fake)
     assert captured["args"] == ("20260101", "20260602", "005930")
     assert bars[0].date == "20260529"
+
+
+def test_fetch_history_calls_raw_source_only_when_adjusted_row_needs_repair():
+    calls: list[str] = []
+    adjusted = _by_date_df(pd.to_datetime(["2024-07-18"]), [
+        [2000, 2020, 2000, 2025, 13_479, 1.25],
+    ])
+    raw = _by_date_df(pd.to_datetime(["2024-07-18"]), [
+        [2000, 2025, 2000, 2025, 13_479, 1.25],
+    ])
+
+    def adjusted_fetch(start, end, ticker):
+        calls.append("adjusted")
+        return adjusted
+
+    def raw_fetch(start, end, ticker):
+        calls.append("raw")
+        return raw
+
+    bars = fetch_ohlcv_history(
+        "20240718", "20240718", "019010",
+        fetch_fn=adjusted_fetch,
+        raw_fetch_fn=raw_fetch,
+    )
+
+    assert calls == ["adjusted", "raw"]
+    assert bars[0].high == 2025

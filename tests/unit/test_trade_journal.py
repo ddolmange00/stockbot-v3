@@ -11,6 +11,7 @@ from trade.shared.contracts.trade_journal import (
     ExitReason,
     ExitTier,
     Market,
+    RMultipleBasis,
     TradeEvent,
     TradeEventType,
     TradeFill,
@@ -59,6 +60,9 @@ def _outcome() -> ClosedOutcome:
             commission_krw=2160.0,
             securities_transaction_tax_krw=14790.0,
         ),
+        risk_per_share=2000.0,
+        planned_risk_per_share=1800.0,
+        r_multiple_basis=RMultipleBasis.REALIZED_ENTRY_MINUS_INITIAL_STOP,
     )
 
 
@@ -137,6 +141,23 @@ def test_nested_excursions_and_pnl_preserved():
     assert back.outcome.pnl == _outcome().pnl
     # 미산출 IS child는 None으로 정직 보존(날조 0)
     assert back.outcome.pnl.temporary_market_impact_krw is None
+    assert back.outcome.risk_per_share == 2000.0
+    assert back.outcome.planned_risk_per_share == 1800.0
+    assert back.outcome.r_multiple_basis is RMultipleBasis.REALIZED_ENTRY_MINUS_INITIAL_STOP
+
+
+def test_closed_outcome_old_record_keeps_unstamped_r_basis():
+    d = _outcome().to_dict()
+    d.pop("risk_per_share")
+    d.pop("planned_risk_per_share")
+    d.pop("r_multiple_basis")
+
+    restored = ClosedOutcome.from_dict(d)
+
+    assert restored.risk_per_share is None
+    assert restored.planned_risk_per_share is None
+    assert restored.r_multiple_basis is None
+    assert restored.pnl.realized_r_multiple == pytest.approx(1.9)
 
 
 def test_bad_exit_reason_falls_back_not_raises():

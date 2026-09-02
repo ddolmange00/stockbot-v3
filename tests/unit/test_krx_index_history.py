@@ -23,6 +23,7 @@ def test_index_bar_to_ohlc_valid_and_invalid():
     assert index_bar_to_ohlc(_ib("코스피", None, 110, 95, 105)) is None      # 빈 close
     assert index_bar_to_ohlc(_ib("코스피", 100, 90, 95, 105)) is None        # high<low
     assert index_bar_to_ohlc(_ib("코스피", 100, 110, 95, 120)) is None       # close>high
+    assert index_bar_to_ohlc(_ib("코스피", 120, 110, 95, 105)) is None       # open>high
 
 
 def test_pick_index_close_targets_name():
@@ -110,6 +111,18 @@ def test_load_cache_drops_corrupt_rows(tmp_path):
                    "bars": {"20260708": [1, 2, 0.5, 1.5], "20260709": [1, 2], "bad": "x"}})
     got = load_cache(p)
     assert "20260708" in got and "20260709" not in got and "bad" not in got  # 손상 omit(재fetch)
+
+
+def test_load_cache_drops_impossible_range_so_refresh_can_refetch(tmp_path):
+    from trade.observe.market_context.krx_index_history import load_cache
+    from trade.shared.utils.atomic_json import write_json
+    p = tmp_path / "c.json"
+    write_json(p, {
+        "version": 1,
+        "idx_name": "코스피",
+        "bars": {"20260710": [120, 110, 95, 105]},
+    })
+    assert load_cache(p) == {}
 
 
 def test_build_index_fetch_one_injected():
@@ -386,8 +399,28 @@ def test_build_kis_index_fetch_one_never_exceeds_max_date():
     client = _FakeKisClient(respond)
     # range_chunk_cal_days 기본(45)이면 20260701+45일 = 미래 → max_date=20260705 로 반드시 캡핑.
     fetch_one = build_kis_index_fetch_one(client, market="KOSPI", max_date="20260705")
-    assert fetch_one("20260701") is None
+    result = fetch_one("20260701")
+    assert isinstance(result, FetchFailed) and result.reason == "empty_response"
     assert len(client.calls) == 1
+
+
+def test_empty_kis_range_allows_krx_fallback():
+    from trade.observe.market_context.krx_index_history import (
+        build_kis_index_fetch_one,
+        build_kis_then_krx_fetch_one,
+    )
+
+    client = _FakeKisClient(lambda _params: {"output2": []})
+    kis = build_kis_index_fetch_one(client, market="KOSPI", max_date="20260705")
+    krx_calls = []
+
+    def krx(date):
+        krx_calls.append(date)
+        return [100.0, 101.0, 99.0, 100.5]
+
+    combined = build_kis_then_krx_fetch_one(kis, krx)
+    assert combined("20260701") == [100.0, 101.0, 99.0, 100.5]
+    assert krx_calls == ["20260701"]
 
 
 def test_build_kis_then_krx_fetch_one_falls_back_only_on_kis_failure():

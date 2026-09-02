@@ -30,11 +30,12 @@ Pagination is PROBE-MEASURED (``scripts/probe_kis_us_pagination.py`` 2026-07-12,
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import httpx
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values, ohlcv_issue_values
 from trade.shared.kis.auth import KisTokenManager, token_cache_path
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.config import from_quote_settings, from_trader_quote_settings
@@ -174,9 +175,10 @@ class UsQuoteUnavailable:
 
 def _f(raw: object) -> float | None:
     try:
-        return float(str(raw))
+        value = float(str(raw))
     except (TypeError, ValueError):
         return None
+    return value if math.isfinite(value) else None
 
 
 def parse_us_quote(symbol: str, excd: str, output: dict) -> UsQuote | None:
@@ -300,7 +302,12 @@ def _parse_us_daily_rows(output2: list) -> list[DailyBar]:
             continue
         if None in (o, h, lo, c) or c <= 0:  # holiday/zero rows (V2-observed) are not bars
             continue
-        bars.append(DailyBar(date=xymd, open=o, high=h, low=lo, close=c, volume=v or 0.0))
+        volume = v or 0.0
+        issue = daily_bar_issue_values(o, h, lo, c, volume)
+        if issue is not None:
+            logger.warning("us daily bar %s rejected: %s", xymd, issue)
+            continue
+        bars.append(DailyBar(date=xymd, open=o, high=h, low=lo, close=c, volume=volume))
     bars.sort(key=lambda b: b.date)
     return bars
 
@@ -453,6 +460,7 @@ class UsMinuteBar:
     low: float
     close: float   # 'last' field
     volume: float  # 'evol' field (executed volume)
+    amount: float | None = None  # 'eamt' field (executed notional; exact VWAP numerator)
 
 
 def _parse_us_minute_rows(output2: list) -> list[UsMinuteBar]:
@@ -461,15 +469,31 @@ def _parse_us_minute_rows(output2: list) -> list[UsMinuteBar]:
         if not isinstance(item, dict):
             continue
         xymd, xhms = item.get("xymd"), item.get("xhms")
-        o, h, lo, c, v = (_f(item.get(k)) for k in ("open", "high", "low", "last", "evol"))
+        o, h, lo, c, v, amount = (
+            _f(item.get(k)) for k in ("open", "high", "low", "last", "evol", "eamt")
+        )
         if not (isinstance(xymd, str) and len(xymd) == 8 and xymd.isdigit()):
             continue
         if not (isinstance(xhms, str) and len(xhms) == 6 and xhms.isdigit()):
             continue
         if None in (o, h, lo, c) or c <= 0:
             continue
+        volume = v or 0.0
+        issue = ohlcv_issue_values(o, h, lo, c, volume)
+        if issue is not None:
+            logger.warning("us minute bar %s %s rejected: %s", xymd, xhms, issue)
+            continue
         bars.append(
-            UsMinuteBar(date=xymd, time=xhms, open=o, high=h, low=lo, close=c, volume=v or 0.0)
+            UsMinuteBar(
+                date=xymd,
+                time=xhms,
+                open=o,
+                high=h,
+                low=lo,
+                close=c,
+                volume=volume,
+                amount=amount if amount is not None and amount >= 0 else None,
+            )
         )
     bars.sort(key=lambda b: (b.date, b.time))
     return bars

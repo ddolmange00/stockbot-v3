@@ -47,7 +47,7 @@ from zoneinfo import ZoneInfo
 # kis_daily_records / kis_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.kis_daily_records import parse_daily_bars
 from trade.observe.feed.kis_feed import _PRICE_PATH
-from trade.observe.market_data.kis_minute_records import MinuteBar
+from trade.observe.market_data.kis_minute_records import MinuteBar, confirmed_minute_bars
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.indicators import avg_volume, wilder_atr, wilder_rsi
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
@@ -282,11 +282,7 @@ class KisIndicatorFeed:
         fetched_at, bars = self._intraday_bars(symbol)
         if not bars:
             return None
-        cur_min = fetched_at.astimezone(_KST).replace(second=0, microsecond=0)
-        confirmed = tuple(
-            b for b in bars
-            if b.timestamp.astimezone(_KST).replace(second=0, microsecond=0) < cur_min
-        )
+        confirmed = confirmed_minute_bars(bars, fetched_at=fetched_at, market="KR")
         if not confirmed:
             return None
         return confirmed[-self._bars_buffer_cap:]

@@ -170,10 +170,25 @@ def test_numeric_cells_are_pinned_and_long_text_wraps():
 
 def test_every_rowsub_colspan_matches_its_table_width():
     """열 수가 어긋나면 표가 깨진다 — 각 rowsub 의 colspan 을 그 표 헤더 열 수와 대조."""
-    expected = {2: 7, 3: 5, 4: 7, 5: 6, 6: 6, 7: 4}   # 발견 순서별 기대 열 수
-    spans = [int(m.group(1)) for m in re.finditer(r'rowsub"><td colspan="(\d+)"', _DESK)]
-    assert spans, "rowsub 수리가 사라졌다"
-    assert spans == [7, 5, 7, 6, 6, 4], f"colspan 목록이 바뀌었다: {spans} (기대 {list(expected.values())})"
+    rows = list(re.finditer(r'rowsub"><td colspan="(\d+)"', _DESK))
+    assert rows, "rowsub 수리가 사라졌다"
+    for row in rows:
+        fn_start = _DESK.rfind("\nfunction ", 0, row.start())
+        fn_end = _DESK.find("\nfunction ", row.end())
+        block = _DESK[fn_start : fn_end if fn_end >= 0 else len(_DESK)]
+        headers = list(re.finditer(r"<thead><tr>.*?</tr></thead>", block, re.DOTALL))
+        if not headers and fn_end >= 0:
+            # Row helper(libDocRow)가 바로 다음 renderer(renderLibrary)에 주입되는 구조.
+            next_fn_end = _DESK.find("\nfunction ", fn_end + 1)
+            block = _DESK[fn_start : next_fn_end if next_fn_end >= 0 else len(_DESK)]
+            headers = list(re.finditer(r"<thead><tr>.*?</tr></thead>", block, re.DOTALL))
+        assert headers, "rowsub가 속한 renderer의 table header를 찾지 못했다"
+        local_row_start = row.start() - fn_start
+        header = min(headers, key=lambda match: abs(match.start() - local_row_start))
+        width = len(re.findall(r"<th(?:\s|>)", header.group(0)))
+        assert int(row.group(1)) == width, (
+            f"rowsub colspan={row.group(1)} 이 직전 table header 열 수={width} 와 다르다"
+        )
 
 
 def test_forward_table_moved_the_pending_reason_out_of_the_numeric_row():

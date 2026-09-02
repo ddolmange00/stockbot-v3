@@ -26,7 +26,7 @@ from trade.observe.providers.krx_ohlcv import (
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
 )
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.indicators.daily_indicators import avg_volume, wilder_atr
 from trade.shared.market_session import latest_completed_session
@@ -398,10 +398,11 @@ class KrxBarProvider:
 def _finite_positive_ohlc(row: OhlcvSnapshotRow) -> bool:
     import math
 
-    vals = (row.open, row.high, row.low, row.close, row.volume, row.market_cap_krw)
-    if not all(math.isfinite(v) for v in vals):
+    if not math.isfinite(row.market_cap_krw) or row.market_cap_krw <= 0:
         return False
-    return row.open > 0 and row.high > 0 and row.low > 0 and row.close > 0 and row.volume >= 0
+    return daily_bar_issue_values(
+        row.open, row.high, row.low, row.close, row.volume
+    ) is None
 
 
 __all__ = ["KrxBarProvider"]

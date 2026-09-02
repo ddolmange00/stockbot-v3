@@ -538,6 +538,37 @@ def test_build_promotion_record_rejects_unknown_selection_mode():
         )
 
 
+def test_replay_cohort_source_stamps_reduced_funnel():
+    """SB-4: replay 코호트의 승격 증거는 축소 펀넬(수급·공시·펀더 태그 정의상 0건) 증거다 —
+    record 에 cohort_source 영속 + note 에 축소 펀넬 경고가 박혀야 라이브 전략 증거로 오독되지 않는다."""
+    from trade.learn.measurement.reject_tracker.improvement_loop import (
+        ProbationThresholds,
+        build_promotion_record,
+    )
+    grid = propose_hypotheses(_tag_report([_sig("LEAD", 2.5)]))
+    rec = build_promotion_record(
+        "KR", grid, cohorts=[], cohort_reports=[], verdicts=[],
+        thresholds=ProbationThresholds(), forward_days=5, git_sha=None,
+        cohort_source="historical_replay_reduced_funnel",
+    )
+    assert rec.cohort_source == "historical_replay_reduced_funnel"
+    assert "REDUCED FUNNEL" in rec.note
+    assert rec.to_dict()["cohort_source"] == "historical_replay_reduced_funnel"
+    # default = accumulated_files (no unearned replay stamp), unknown value fails loud
+    rec2 = build_promotion_record(
+        "KR", grid, cohorts=[], cohort_reports=[], verdicts=[],
+        thresholds=ProbationThresholds(), forward_days=5, git_sha=None,
+    )
+    assert rec2.cohort_source == "accumulated_files"
+    assert "REDUCED FUNNEL" not in rec2.note
+    with pytest.raises(ValueError):
+        build_promotion_record(
+            "KR", grid, cohorts=[], cohort_reports=[], verdicts=[],
+            thresholds=ProbationThresholds(), forward_days=5, git_sha=None,
+            cohort_source="replay",
+        )
+
+
 def test_cohort_boundary_embargo_removes_forward_overlap():
     """deep-review 2026-06-10 MAJOR: 인접 cohort는 날짜로는 disjoint지만 forward 윈도우가 경계를
     넘어 한 이벤트가 '독립' probation 둘을 동시 통과시킬 수 있다 → embargo_dates(fd-1)로 다음

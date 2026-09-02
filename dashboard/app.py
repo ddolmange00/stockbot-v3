@@ -36,7 +36,6 @@ and no StaticFiles/aiofiles dependency.
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import hmac
 import json
@@ -118,7 +117,6 @@ from trade.application.thesis_draft import (
 from trade.application.toss_account_ledger import (
     apply_live_quotes_to_lane,
     build_order_history_view,
-    freeze_pending_buy_scores,
     load_toss_orders,
     summarize_pnl_windows,
 )
@@ -131,6 +129,7 @@ from trade.application.trade_plan_review import (
 from trade.infra.manual_positions import ManualPosition, ManualPositionStore
 from trade.infra.surface_export import (
     attach_external_position_reviews,
+    build_briefing_surface_projection,
     build_desk_surface_projection,
     build_external_positions_lane,
 )
@@ -1009,8 +1008,6 @@ def create_app(
             positions["lanes"] = lanes
         lane = build_external_positions_lane(snapshot_path, now=datetime.now(UTC))
         apply_live_quotes_to_lane(lane, quotes_snapshot(state_dir))
-        with contextlib.suppress(OSError, ValueError, TypeError):
-            freeze_pending_buy_scores(state_dir, observe_dir=observe_dir)
         attach_external_position_reviews(
             lane, state_dir=state_dir, observe_dir=observe_dir,
         )
@@ -1055,13 +1052,52 @@ def create_app(
     def desk_surface_state() -> JSONResponse:
         """Desk boot projection; dense charts/history remain available through dedicated readers."""
         payload = desk_surface.state()
-        if isinstance(payload, dict) and payload.get("data_status") == "live":
+        sidecar_path = desk_surface_snapshot_path(Path(surface_snapshot_path).parent)
+        try:
+            sidecar_current = (
+                sidecar_path.stat().st_mtime_ns
+                > Path(surface_snapshot_path).stat().st_mtime_ns
+            )
+        except OSError:
+            sidecar_current = False
+        if (
+            sidecar_current
+            and isinstance(payload, dict)
+            and payload.get("data_status") == "live"
+        ):
             return JSONResponse(_overlay_live_toss_lane(payload))
-        # Upgrade-safe fallback while an older producer has not written the sidecar yet.
+        # Upgrade/crash-safe fallback while the producer has not written the matching sidecar yet.
         full = surface.state()
         if isinstance(full, dict) and full.get("schema_version") == "surface_snapshot.v1":
             return JSONResponse(
                 build_desk_surface_projection(_overlay_live_toss_lane(full))
+            )
+        return JSONResponse(payload)
+
+    @app.get("/api/desk/briefing")
+    def desk_briefing_state() -> JSONResponse:
+        """Briefing-only boot payload; non-brief views load the full Desk projection lazily."""
+        payload = desk_surface.state()
+        sidecar_path = desk_surface_snapshot_path(Path(surface_snapshot_path).parent)
+        try:
+            sidecar_current = (
+                sidecar_path.stat().st_mtime_ns
+                > Path(surface_snapshot_path).stat().st_mtime_ns
+            )
+        except OSError:
+            sidecar_current = False
+        if (
+            sidecar_current
+            and isinstance(payload, dict)
+            and payload.get("data_status") == "live"
+        ):
+            return JSONResponse(
+                build_briefing_surface_projection(payload)
+            )
+        full = surface.state()
+        if isinstance(full, dict) and full.get("schema_version") == "surface_snapshot.v1":
+            return JSONResponse(
+                build_briefing_surface_projection(full)
             )
         return JSONResponse(payload)
 

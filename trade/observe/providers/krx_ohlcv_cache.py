@@ -20,7 +20,6 @@ look-ahead 안전: 완료 세션만 캐시·제공(런타임 anchor=이전 완�
 """
 from __future__ import annotations
 
-import math
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -29,9 +28,9 @@ from itertools import pairwise
 from pathlib import Path
 
 from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow, fetch_ohlcv_by_ticker
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 from trade.shared.market_session import KST as _KST  # O-6: 리터럴 재선언 금지(SSOT)
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none, write_json
 from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.logging import get_logger
 
@@ -92,9 +91,7 @@ def _row_to_ohlcv(row: OhlcvSnapshotRow) -> list[float] | None:
     parse_ohlcv_history_frame 과 동일한 유효성 게이트(깨진/결손 행 제외 — 날조 금지).
     """
     o, h, low_, c, v = row.open, row.high, row.low, row.close, row.volume
-    if not all(math.isfinite(x) for x in (o, h, low_, c, v)):
-        return None
-    if o <= 0 or h <= 0 or low_ <= 0 or c <= 0 or v < 0:
+    if daily_bar_issue_values(o, h, low_, c, v) is not None:
         return None
     return [o, h, low_, c, v]
 
@@ -134,13 +131,53 @@ class MarketOhlcvCache:
 
     def _load_file(self, date: str) -> dict[str, list[float]] | None:
         """디스크 캐시 읽기 → {ticker: [o,h,l,c,v]}(빈 dict = 비거래일). 미캐시 → None."""
-        payload = read_json_or_none(self._date_file(date))
+        try:
+            payload = read_json_or_none(self._date_file(date))
+        except JSON_STATE_READ_ERRORS as exc:
+            log.warning(
+                "market_ohlcv_cache_corrupt",
+                extra={"date": date, "reason": type(exc).__name__},
+            )
+            return None
         if payload is None:
             return None
+        if not isinstance(payload, dict) or payload.get("version") != _CACHE_VERSION:
+            log.warning("market_ohlcv_cache_invalid_envelope", extra={"date": date})
+            return None
         bars = payload.get("bars")
-        return bars if isinstance(bars, dict) else {}
+        if not isinstance(bars, dict):
+            log.warning("market_ohlcv_cache_invalid_bars", extra={"date": date})
+            return None
+        validated: dict[str, list[float]] = {}
+        for ticker, row in bars.items():
+            if (
+                not isinstance(ticker, str)
+                or not ticker
+                or not isinstance(row, list)
+                or len(row) != 5
+                or any(
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                    for value in row
+                )
+            ):
+                log.warning(
+                    "market_ohlcv_cache_invalid_row",
+                    extra={"date": date, "ticker": str(ticker)[:20]},
+                )
+                return None
+            values = [float(value) for value in row]
+            if daily_bar_issue_values(*values) is not None:
+                log.warning(
+                    "market_ohlcv_cache_invalid_row",
+                    extra={"date": date, "ticker": ticker},
+                )
+                return None
+            validated[ticker] = values
+        return validated
 
-    def _fetch_and_store(self, date: str) -> dict[str, list[float]] | None:
+    def _fetch_and_store(
+        self, date: str, *, overwrite: bool = False
+    ) -> dict[str, list[float]] | None:
         """한 날짜 전 submarket 벌크 fetch·병합·검증 → 저장. 실패/부분유니버스 → None(미캐시 유지)."""
         merged: dict[str, list[float]] = {}
         sub_empty: list[bool] = []
@@ -167,7 +204,7 @@ class MarketOhlcvCache:
                 extra={"date": date, "submarkets": list(self._submarkets), "empty": sub_empty},
             )
             return None
-        self._store_bars(date, merged)
+        self._store_bars(date, merged, overwrite=overwrite)
         return merged
 
     def _store_bars(
@@ -222,12 +259,14 @@ class MarketOhlcvCache:
         피하도록 완충(런타임 기본 0 = 무완충 — 증분 1~5콜은 throttle 불요).
         """
         with self._lock:
-            missing = [d for d in dates if not self._date_file(d).exists()]
+            # Presence is not a cache hit: a corrupt/wrong-version file must be refetched rather
+            # than permanently blocking repair merely because its pathname exists.
+            missing = [d for d in dates if self._load_file(d) is None]
             if max_fetch is not None:
                 missing = missing[-max_fetch:]  # dates=오래된→최신 → 최신 결측 우선
             fetched = 0
             for i, d in enumerate(missing):
-                if self._fetch_and_store(d) is not None:
+                if self._fetch_and_store(d, overwrite=self._date_file(d).exists()) is not None:
                     fetched += 1
                 if throttle_s > 0 and i < len(missing) - 1:
                     time.sleep(throttle_s)

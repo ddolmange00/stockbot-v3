@@ -47,6 +47,30 @@ def _output(**over) -> dict:
     return base
 
 
+def _daily_row(day: str, close: str) -> dict:
+    value = float(close)
+    return {
+        "stck_bsop_date": day,
+        "stck_oprc": str(value - 500),
+        "stck_hgpr": str(value + 500),
+        "stck_lwpr": str(value - 1000),
+        "stck_clpr": close,
+        "acml_vol": "100000",
+    }
+
+
+def _minute_row(day: str, hhmmss: str, close: str, *, volume: str = "100") -> dict:
+    return {
+        "stck_bsop_date": day,
+        "stck_cntg_hour": hhmmss,
+        "stck_oprc": close,
+        "stck_hgpr": close,
+        "stck_lwpr": close,
+        "stck_prpr": close,
+        "cntg_vol": volume,
+    }
+
+
 class _Client:
     """계정 없는 quote 클라이언트 대역 — 호출 인자를 기록한다(주문 경로 부재 확인 포함)."""
 
@@ -56,7 +80,15 @@ class _Client:
         self._fail = fail
 
         class _Cfg:
-            tr_ids = type("T", (), {"price": "FHKST01010100"})()
+            tr_ids = type(
+                "T",
+                (),
+                {
+                    "price": "FHKST01010100",
+                    "daily_chart": "FHKST03010100",
+                    "daily_minute_chart": "FHKST03010230",
+                },
+            )()
 
         self.config = _Cfg()
 
@@ -646,6 +678,148 @@ def test_nxt_base_poll_and_close_preserve_same_day_session_receipts(tmp_path):
     assert closed["session"] == "NXT_CLOSE" and closed["status"] == "CLOSE"
     assert closed["price"] == 18010 and closed["regular_close"] == 19600
     assert closed["stale"] is False
+
+
+class _VenueSplitClient(_Client):
+    """보드(J/NX)별로 다른 output 을 주는 대역 — 마감 조합 폴 검증용."""
+
+    def __init__(self, by_div: dict[str, dict]):
+        super().__init__()
+        self._by_div = by_div
+
+    def query(self, *, tr_id, path, params):
+        div = params["FID_COND_MRKT_DIV_CODE"]
+        self.calls.append({
+            "tr_id": tr_id, "path": path, "symbol": params["FID_INPUT_ISCD"],
+            "market_div": div,
+        })
+        return {"output": self._by_div[div]}
+
+
+class _DatedCloseClient(_Client):
+    """새벽 날짜지정 KRX 일봉 + NX 분봉 대역."""
+
+    def __init__(self, nxt_rows: list[dict]):
+        super().__init__()
+        self._nxt_rows = nxt_rows
+
+    def query(self, *, tr_id, path, params):
+        self.calls.append({
+            "tr_id": tr_id,
+            "path": path,
+            "symbol": params["FID_INPUT_ISCD"],
+            "market_div": params["FID_COND_MRKT_DIV_CODE"],
+            "date": params.get("FID_INPUT_DATE_1"),
+        })
+        if path == quote_poll.DAILY_CHART_PATH:
+            return {"output2": [
+                _daily_row("20260805", "246000"),
+                _daily_row("20260804", "242500"),
+            ]}
+        if path == quote_poll.DAILY_MINUTE_CHART_PATH:
+            return {"output2": self._nxt_rows}
+        raise AssertionError(f"예상하지 못한 새벽 복원 TR: {path}")
+
+
+def test_closed_evening_active_view_labels_the_nxt_print_against_todays_regular_close(tmp_path):
+    """2026-08-26 066570 실사고 회귀 — 마감 후 UN 통합보드 현재가(=NXT 체결)가 CLOSED 종가로
+    둔갑해 '전일 종가 대비'로 표시됐다. 조합 폴은 KRX 종가(J)와 NXT 종가(NX)를 분리 기록한다."""
+    at = datetime(2026, 8, 26, 12, 11, tzinfo=UTC)  # 21:11 KST 수요일 = 마감(NXT 20:00 종료 후)
+    write_watch_marker(tmp_path, "066570", "KR", now=at)
+    client = _VenueSplitClient({
+        "J": _output(  # 당일 KRX 정규장 종가 200,000 · 전일 200,500 · 공식 -0.25%
+            stck_prpr="200000", stck_sdpr="200500", prdy_vrss="500",
+            prdy_vrss_sign="5", prdy_ctrt="0.25",
+        ),
+        "NX": _output(  # 당일 NXT 종가 199,100 · 체결 검증 필드 존재
+            stck_prpr="199100", acml_vol="1500", stck_oprc="200000",
+        ),
+    })
+    result = poll_once(state_dir=tmp_path, kr_client=client, now=at)
+    assert result.fetched == 1
+    assert [call["market_div"] for call in client.calls] == ["J", "NX"]
+    row = read_quotes(tmp_path)["quotes"]["KR_066570"]
+    assert row["session"] == "NXT_CLOSE" and row["status"] == "CLOSE"
+    assert row["price"] == 199100
+    assert row["regular_close"] == 200000            # 분모 = 당일 정규장 종가(전일 아님)
+    assert row["session_change_pct"] == pytest.approx(-0.45)
+    assert (row["prev_close"], row["change_pct"]) == (200500.0, -0.25)  # 공식 당일 종가 대비
+    assert row["session_prices"] == {"CLOSE": 200000, "NXT": 199100}
+
+    # 더 신선한 NXT 체결이 오면 이전 저녁 영수증이 새 값을 덮지 않는다(merge carry 가드).
+    later = datetime(2026, 8, 26, 12, 18, tzinfo=UTC)
+    write_watch_marker(tmp_path, "066570", "KR", now=later)
+    fresher = _VenueSplitClient({
+        "J": _output(stck_prpr="200000", stck_sdpr="200500", prdy_vrss="500",
+                     prdy_vrss_sign="5", prdy_ctrt="0.25"),
+        "NX": _output(stck_prpr="199200", acml_vol="1600", stck_oprc="200000"),
+    })
+    poll_once(state_dir=tmp_path, kr_client=fresher, now=later)
+    refreshed = read_quotes(tmp_path)["quotes"]["KR_066570"]
+    assert refreshed["price"] == 199200
+    assert refreshed["regular_close"] == 200000
+
+
+def test_closed_dawn_active_view_recovers_date_bound_krx_and_nxt_close_once(tmp_path):
+    """00~08시 스냅샷/NX 당일분봉을 쓰지 않고 직전 거래일 지정 TR로 복원.
+
+    응답의 다음 날짜 placeholder·거래량 0 행은 있어도, 직전 거래일 15:40~19:59
+    실체결 중 마지막 분봉만 NXT 종가가 된다. 복원한 CLOSE 영수증을 저장한 다음
+    7초 폴은 일자지정 TR을 반복하지 않는다.
+    """
+    write_watch_marker(tmp_path, "066570", "KR", now=_CLOSED)  # 2026-08-06 05:00 KST
+    client = _DatedCloseClient([
+        _minute_row("20260806", "200000", "999999", volume="0"),  # 미래 placeholder
+        _minute_row("20260805", "195900", "245000", volume="1754"),
+        _minute_row("20260805", "195800", "244900", volume="738"),
+        _minute_row("20260805", "153000", "111111", volume="999"),  # NXT 오후 창 전
+    ])
+    poll_once(state_dir=tmp_path, kr_client=client, now=_CLOSED)
+
+    assert [call["market_div"] for call in client.calls] == ["J", "NX"]
+    assert client.calls[0]["path"] == quote_poll.DAILY_CHART_PATH
+    assert client.calls[1]["path"] == quote_poll.DAILY_MINUTE_CHART_PATH
+    assert client.calls[0]["date"] <= "20260805"
+    assert client.calls[1]["date"] == "20260805"
+    row = read_quotes(tmp_path)["quotes"]["KR_066570"]
+    assert row["session"] == "NXT_CLOSE" and row["status"] == "CLOSE"
+    assert row["price"] == 245000 and row["regular_close"] == 246000
+    assert row["prev_close"] == 242500
+    assert row["change_pct"] == pytest.approx((246000 / 242500 - 1) * 100)
+    assert row["session_change_pct"] == pytest.approx((245000 / 246000 - 1) * 100)
+    assert row["session_observed_at"] == {
+        "CLOSE": "2026-08-05T06:30:00+00:00",
+        "NXT": "2026-08-05T10:59:00+00:00",
+    }
+    assert row["source"] == "kis_daily_krx_close_plus_nxt_minute"
+
+    later = _CLOSED + timedelta(seconds=7)
+    write_watch_marker(tmp_path, "066570", "KR", now=later)
+    cached_client = _Client(outputs={"066570": _output(
+        stck_prpr="246000", stck_sdpr="246000", prdy_vrss="0",
+        prdy_vrss_sign="3", prdy_ctrt="0", acml_vol="0", stck_oprc="0",
+    )})
+    poll_once(state_dir=tmp_path, kr_client=cached_client, now=later)
+    assert len(cached_client.calls) == 1
+    assert cached_client.calls[0]["path"].endswith("/inquire-price")
+    cached = read_quotes(tmp_path)["quotes"]["KR_066570"]
+    assert cached["price"] == 245000 and cached["regular_close"] == 246000
+    assert cached["session_observed_at"] == row["session_observed_at"]
+
+
+def test_closed_dawn_dated_recovery_does_not_promote_zero_or_wrong_date_nxt(tmp_path):
+    write_watch_marker(tmp_path, "066570", "KR", now=_CLOSED)
+    client = _DatedCloseClient([
+        _minute_row("20260806", "195900", "999999", volume="100"),
+        _minute_row("20260805", "195900", "245000", volume="0"),
+    ])
+    poll_once(state_dir=tmp_path, kr_client=client, now=_CLOSED)
+
+    row = read_quotes(tmp_path)["quotes"]["KR_066570"]
+    assert row["session"] == "CLOSED" and row["price"] == 246000
+    assert row["session_prices"] == {"CLOSE": 246000}
+    assert row["session_observed_at"] == {"CLOSE": "2026-08-05T06:30:00+00:00"}
+    assert row["source"] == "kis_daily_krx_close"
 
 
 def test_nxt_unavailable_minor_stock_keeps_krx_close_as_typed_reference(tmp_path):

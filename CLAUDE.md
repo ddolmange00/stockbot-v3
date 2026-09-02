@@ -50,8 +50,41 @@ PHASES.md
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-08-23~24 — 미장 완성 캠페인(owner 지시 "국장 이상") : 정찰 2 + coder 11 + 검수 3 + 수리 2 + lead 통합 — us_flow §U7·DK-11 신설. (직전 같은 날 = KR 전수 검수·DK-8 배선 완주·DK-10)]**
-**미장 캠페인(2026-08-23 저녁~24 새벽)**: 정찰 전수로 확정한 핵심 = ①**US 섀도우 진입 0 의
+현재: **[2026-08-27 — 중단 WIP 47경로 회수·DK-12~15 통합 + DK-13/14 후속 종결 + US U7
+재감사·안전 잔여 3건 종결. stash·env·실주문 상태는 보존했고 Dashboard·분석 워커만 복구했다.]**
+전체 unit **16,012 tests collected·100%·exit 0**.
+DK-13은 00~08시 날짜귀속 NXT 종가(KRX raw daily+NX date-specific minute)와 US 전년 동기 EPS exact
+비교를 생산자→surface→Desk까지 닫았다. 예측시장 공급자 심사 결과 Kalshi는 제외하고 Polymarket만
+`macro_predictions` 독립 축으로 구현했다. Owner는 공급자 서면 권한 확보를 확인했다. 한국 서버의
+Gamma/CLOB·현행 이벤트 페이지 HTTP 451을 우회하지 않고 공식 `ctf-exchange-v2` 이벤트를 Polygon
+finalized 블록에서 직접 읽도록 교체했다. 기본 OFF·정확한 권한 확인값·빈 v2 exact 레지스트리의 3중
+게이트는 유지한다. 온체인 condition/token·거래 calldata·블록/로그 identity를 모두 대조하고 값은
+`LAST_CONFIRMED_ONCHAIN_FILL/PREDICTION_MARKET/CONTEXT_ONLY`로만 PIT 적재해 설문·나우캐스트·actual·
+결정 피처와 분리한다. persistence-off 실 probe는 block 92,751,619의 최근 251체결 중 exact 1건,
+확률 0.58·오류 0을 확인했고 영향 회귀 313건·Ruff·컴파일이 통과했다. 운영 레지스트리는 사람용 질문과
+온체인 토큰을 추측 결합하지 않아 여전히 0건이다. Edge 1440×1000/390×844에서 예상 0.30%와 시장확률
+63.0% 분리, 가로 overflow 0을 확인했다.
+대표님 승인으로 2026-08-27 13:43 KST dashboard·분석 워커만 재기동했다. `/api/ops`에서 양쪽
+`code.stale=false`, Desk·Atlas+주요 API 11개 200, 새 surface `2026-08-27T04:45:06Z`, 서버
+GET 49·POST 0·4xx/5xx 0을 실측했다. runner·Toss poller는 0이고 upcoming 4건의 예측시장 배열도
+전부 0건이다. 당시 Ollama 연결 거부의 근본은 12:58 자동 업데이트 설치기가 앱을 종료해 13:43 워커
+재기동 때 11434 리스너가 없었던 것이다. 17:20 Ollama가 복구된 뒤 API 200·모델 12개·qwen2.5:14b
+CUDA 추론을 확인했고, persistence-off 실 probe에서 새 다이제스트 1건(요약 178자·key point 6개·
+stance 혼재)을 `PRODUCED`했다. 21:18 공식 `--ensure`로 Dashboard·분석 워커를 다시 기동했고
+Desk·Atlas·surface·briefing·Ollama 5개 200, `/api/ops` 양쪽 `code.stale=false`, 새 워커 구간
+connection refused/traceback 0을 확인했다. trade runner·Toss poller는 0이다.
+DK-14는 문서종류+날짜 신원 exact followup과 공통 Ollama 단일 슬롯을 회귀 잠금했다. US §U7
+재감사로 U7-e(BLS actual)·U7-g(테스트 실경로 tripwire)를 완료 상태로 정정했고, U7-k(스크린 실현
+노출·family 수·자본/주식수 as-of·혼합 모집단 UI), U7-m(낡은 주석), U7-j(승인 manifest v2의
+`degraded_cohort` 계보), U7-b(US 일봉 벌크 판독·60일 거래대금 중앙값 USD·저유동 표시축),
+U7-d(US 관심종목의 지분 radar·HIP-3 프록시 등록), U7-l(KR 기준가 발행세션 일치 가드),
+U7-h(실제 limit touch 기반 US `entry_deny.v1` 원장과 성과 표면), U7-n(모든 SEC 기본 전송의
+프로세스간 합산 10 req/s 파일락 스로틀)을 구현·회귀 잠금했다.
+**미완료/승인 경계** = Polymarket 서버 IP의 HTTP 451 해제 또는 공급자 exact market identity 명세 확보 후 레지스트리 등록과
+env 게이트 개방, 연준 외 실등록 발신자가 생겼을 때만 category/axis 확장. 상세 = `flow_V2/PLAN.md`
+DK-12~15.
+
+**직전 기준선 — 미장 캠페인(2026-08-23 저녁~24 새벽)**: 정찰 전수로 확정한 핵심 = ①**US 섀도우 진입 0 의
 근본원인 = advisor 의 `data_quality!="OK"` 전-파일 폐기**(yfinance 6,174 벌크는 구조적 상시
 WARN — 8/10부터 조용한 0) ②테스트가 실 `data/us/ledger/live/` 에 가짜 체결 누적(SC-0 쌍둥이)
 ③횡단면 점수화가 가격축뿐 ④신호층·스탬프 US 무배선. 일괄 수리·배선(상세 = `us_flow/plan.md`
@@ -65,9 +98,24 @@ percentile → +21d NEXT_OPEN rank-IC 사전 등재 → 워커 슬롯·API·데�
 (사다리 emit-persist 원자성·R 실체결 통일·PIT filed 최초공개일·forward 계약 동결·조정기준 가드·
 스코어카드 CORPORATE_ACTION_SUSPECT 격리 등 — US 원장·forward 가 0건인 시점에 수리해 오염
 이력 0 출발). 검증 = 전수 pytest 15,783 exit 0 ×2회 + 종결 재실행·ruff 전체 클린.
-**잔여(정직·등재 = §U7 U7-a~n)**: 전략 다변화·장중 스캔은 설계 선행 판정(야간 급조 금지)·
-KR 정산 R 형제 결함(U7-i — 별도 슬라이스)·SEC 실수집/스크린 첫 산출/US 스캔 write-through 는
-다음 워커 사이클 실측·러너 기동(섀도우 폐회로 실가동)은 owner 승인 대기.
+2026-08-27 후속으로 US 스크린 forward 정산(U7-c)도 완료했다: 동결 계약 그대로 +5/+21/+63
+NEXT_OPEN_TO_CLOSE를 도래 시 자동 계산하고, 원장 날짜 결손은 PENDING·종목 결손/조정기준 불연속은
+drop으로 남기며 rank-IC·5분위·상위/중위 비교와 동일 축 월 관측 진행률을 API/Desk까지 관통했다.
+같은 날 U7-f도 완료해 완료 일봉 ATR14·확정 swing-low를 승인 revision과 position에 동결하고,
+RUNNER에서 fixed-R·Chandelier·일봉 higher-low 구조 후보를 raise-only max 결합한다. 스윙 탐지기는
+shared kernel 단일 SSOT로 승격했고 US 원장 갱신 실패는 기존 보호 관리로 강등한다.
+U7-i도 완료해 KR/US 청산 net·gross·excursion R을 실제 체결 평단−초기 스톱 분모로 통일하고 계획
+분모와 basis를 별도 보존했다. US 성과 reader의 계획 R 재계산도 제거했다. cutover 전 KR 청산 원장은
+0건이고 세 counterfactual book도 비어 있음을 read-only 해시 불변 probe로 확인했다.
+U7-a도 완료해 일봉 상위 10종목만 KIS 완성 1분봉으로 보강하고 실제 시가 gap·시간보정 RVOL로
+GAP_FOLLOW/INTRADAY_MOMENTUM을 생산한다. S01/S04는 Shadow 자격이며 worker는 10:00 ET 이후 하루
+1회만 실행한다. provider 실패는 일봉 후보 보존, 시가/연속 opening window 결손은 무신호다.
+UI 완료 감사에서는 Desk detector 0건을 재확인하고 Atlas의 잔여 side-stripe·좁은 헤더·긴 토큰·
+다열 표 전역 overflow를 보완했다. 영향 375 tests exit 0, Edge CDP 390px·320px에서 document/main/header
+가로 overflow 0이며 표 3개만 국소 스크롤을 소유한다.
+**잔여(정직·등재 = §U7)**:
+SEC 실수집/스크린 첫 산출/US 스캔 write-through 는 다음 워커 사이클 실측·러너 기동(섀도우
+폐회로 실가동)은 owner 승인 대기.
 **전수 검수(2026-08-23, owner 지시 "뼈대·기본 살·데이터 수집층 완벽 마무리")**: DK-8 86파일 +
 8/18 ops 2건을 검수 5팀(코어·안전·배선·테스트·표면) + lead 실코드 재검증으로 적대 검수 — 핵심
 적발 = ①**판단·채점 계층 전체가 프로덕션 호출부 0**(entry_decider 외부컨텍스트·정책 로더·scorecard

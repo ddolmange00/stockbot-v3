@@ -182,6 +182,75 @@ def test_scan_chart_write_deep_refetches_history_without_changing_funnel_input(t
     assert candidate["bar_revision"] == series.bar_set_id
 
 
+def test_scan_keeps_candidate_when_only_deep_display_chart_is_invalid(tmp_path: Path):
+    funnel_history = (
+        DailyBar("20260528", 9800, 10000, 9700, 9900, 800_000),
+        DailyBar("20260529", 9900, 10100, 9800, 10000, 1_000_000),
+    )
+    invalid_deep = (
+        DailyBar("20240718", 2000, 2020, 2000, 2025, 13_479),
+        *funnel_history,
+    )
+
+    class _DeepHistory:
+        def get_daily_history(self, symbol: str, trading_date: str, *, lookback_days=None):
+            return invalid_deep if lookback_days is not None else funnel_history
+
+    chart_store = ChartSeriesStore(tmp_path / "observe")
+    rep = run_scan(
+        FakeProvider({"005930": _bar("005930")}),
+        "KR", "PREMARKET", TDATE, tmp_path / "candidates",
+        run_id="scan-invalid-display-chart", scan_profile="premarket_daily",
+        now_iso="2026-06-01T00:00:00+00:00",
+        daily_history_provider=_DeepHistory(),
+        chart_series_store=chart_store,
+    )
+
+    candidate = read_json(rep.path)["candidates"][0]["candidate_evidence"]
+    assert rep.candidate_count == 1
+    assert chart_store.load("KR", "005930", "1d") is None
+    assert "chart_series" in candidate["missing_capabilities"]
+    assert candidate["rejects"] == [{
+        "stage": "CHART_SERIES",
+        "reason_code": "CHART_OHLC_RANGE_IMPOSSIBLE",
+        "count": 1,
+    }]
+
+
+def test_scan_keeps_candidate_when_display_chart_persistence_fails(tmp_path: Path):
+    history = (
+        DailyBar("20260528", 9800, 10000, 9700, 9900, 800_000),
+        DailyBar("20260529", 9900, 10100, 9800, 10000, 1_000_000),
+    )
+
+    class _History:
+        def get_daily_history(self, _symbol, _trading_date, *, lookback_days=None):
+            return history
+
+    class _BrokenChartStore:
+        def save(self, _series):
+            raise OSError("disk unavailable")
+
+    rep = run_scan(
+        FakeProvider({"005930": _bar("005930")}),
+        "KR", "PREMARKET", TDATE, tmp_path / "candidates",
+        run_id="scan-chart-store-failure", scan_profile="premarket_daily",
+        now_iso="2026-06-01T00:00:00+00:00",
+        daily_history_provider=_History(),
+        chart_series_store=_BrokenChartStore(),
+    )
+
+    candidate = read_json(rep.path)["candidates"][0]["candidate_evidence"]
+    assert rep.candidate_count == 1
+    assert candidate["bar_revision"] == "fake:005930:2026-06-01"
+    assert "chart_series" in candidate["missing_capabilities"]
+    assert candidate["rejects"] == [{
+        "stage": "CHART_SERIES",
+        "reason_code": "CHART_SERIES_PERSIST_FAILED",
+        "count": 1,
+    }]
+
+
 def test_automation_off_scan_to_surface_keeps_every_scenario_identity(tmp_path: Path):
     """스캔 → candidate 파일 → surface candidates 섹션까지 identity 무손실.
 
@@ -783,7 +852,7 @@ def test_daily_detection_flows_to_candidate_file_and_parses(tmp_path: Path):
     provider = FakeProvider({"005930": _bar("005930")})
     hist_provider = FakeDailyHistoryProvider({"005930": _clean_vcp_daily()})
     rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
-                   daily_history_provider=hist_provider)
+                   daily_history_provider=hist_provider, now_iso=NOW_ISO)
     data = read_json(rep.path)
     votes = data["candidates"][0]["engine_votes"]
     assert "VCP_DETECTED" in votes
@@ -834,7 +903,7 @@ def test_intraday_provider_threads_tag_to_candidate(tmp_path: Path):
     provider = FakeProvider({"005930": _bar("005930")})
     intraday = _FakeIntradayProvider({"005930": _orb_minute_bars()})
     rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
-                   intraday_provider=intraday)
+                   intraday_provider=intraday, now_iso=NOW_ISO)
     votes = read_json(rep.path)["candidates"][0]["engine_votes"]
     assert "INTRADAY_ORB_BREAKOUT" in votes
 
@@ -1367,10 +1436,13 @@ def test_no_intraday_provider_omits_intraday_votes(tmp_path: Path):
 def test_intraday_enrichment_does_not_change_rank_score(tmp_path: Path):
     """family_scores 비움 → context_score는 intraday provider 유무와 무관(V3 ⑤)."""
     bars = {"005930": _bar("005930")}
-    rep0 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a")
+    rep0 = run_scan(
+        FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a", now_iso=NOW_ISO
+    )
     score0 = read_json(rep0.path)["candidates"][0]["context_score"]
     rep1 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "b",
-                    intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}))
+                    intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}),
+                    now_iso=NOW_ISO)
     score1 = read_json(rep1.path)["candidates"][0]["context_score"]
     assert score1 == score0
 
@@ -1401,7 +1473,7 @@ def test_intraday_top_n_caps_fetch_to_top_scout_score(tmp_path: Path):
     }
     prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
     run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
-             intraday_provider=prov, intraday_top_n=2)
+             intraday_provider=prov, intraday_top_n=2, now_iso=NOW_ISO)
     # 상위 2개(AAA, BBB)만 fetch, CCC/DDD는 skip
     assert set(prov.fetched) == {"AAA", "BBB"}
 
@@ -1411,7 +1483,7 @@ def test_intraday_top_n_covers_written_candidates(tmp_path: Path):
     bars = {s: _bar(s, rvol=12.0 - i) for i, s in enumerate(["AAA", "BBB", "CCC"])}
     prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
     rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
-                   top_n=2, intraday_provider=prov, intraday_top_n=2)
+                   top_n=2, intraday_provider=prov, intraday_top_n=2, now_iso=NOW_ISO)
     cands = read_json(rep.path)["candidates"]
     assert len(cands) == 2
     for c in cands:  # 두 written 후보 모두 intraday 태그 보유
@@ -1422,7 +1494,10 @@ def test_intraday_no_cap_enriches_all_when_top_n_none(tmp_path: Path):
     """intraday_top_n=None → 전체 scout enrich(기존 호출부 호환)."""
     bars = {"AAA": _bar("AAA", rvol=12.0), "BBB": _bar("BBB", rvol=10.0)}
     prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
-    run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path, intraday_provider=prov)
+    run_scan(
+        FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+        intraday_provider=prov, now_iso=NOW_ISO,
+    )
     assert set(prov.fetched) == {"AAA", "BBB"}
 
 
@@ -1435,7 +1510,7 @@ def test_intraday_top_n_margin_gives_backfill_headroom(tmp_path: Path):
     bars = {s: _bar(s, rvol=12.0 - i) for i, s in enumerate(["AAA", "BBB", "CCC", "DDD", "EEE"])}
     prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
     run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
-             top_n=2, intraday_provider=prov, intraday_top_n=4)
+             top_n=2, intraday_provider=prov, intraday_top_n=4, now_iso=NOW_ISO)
     # 상위 4(AAA..DDD) fetch, EEE만 skip — rank3/4가 backfill되어도 이미 enrich됨
     assert set(prov.fetched) == {"AAA", "BBB", "CCC", "DDD"}
 
@@ -1453,7 +1528,7 @@ def test_intraday_cap_selection_matches_ranker_at_rounding_tie(tmp_path: Path):
     }
     prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
     rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
-                   top_n=2, intraday_provider=prov, intraday_top_n=2)
+                   top_n=2, intraday_provider=prov, intraday_top_n=2, now_iso=NOW_ISO)
     cands = read_json(rep.path)["candidates"]
     # written 후보(top_n=2) 전부 intraday 태그 보유 — cap 선택이 ranker top_n을 정확히 커버.
     fetched_set = set(prov.fetched)
@@ -1561,7 +1636,8 @@ def test_first5m_volume_sink_captures_intraday_vol(tmp_path: Path):
     intraday = _FakeIntradayProvider({"005930": _orb_minute_bars()})
     captured: list[First5mVolumeRow] = []
     rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
-                   intraday_provider=intraday, first5m_volume_sink=captured.append)
+                   intraday_provider=intraday, first5m_volume_sink=captured.append,
+                   now_iso=NOW_ISO)
     assert len(captured) == 1
     row = captured[0]
     assert row.symbol == "005930"

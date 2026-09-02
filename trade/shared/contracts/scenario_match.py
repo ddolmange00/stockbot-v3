@@ -141,8 +141,16 @@ class ScenarioHypothesis:
             raise ScenarioMatchContractError("timeout must be a predicate")
         if not self.freshness or not all(isinstance(item, PredicateRef) for item in self.freshness):
             raise ScenarioMatchContractError("freshness must contain predicates")
-        _iso(self.pit_cutoff, "pit_cutoff")
-        _iso(self.valid_until, "valid_until")
+        pit_cutoff = _iso(self.pit_cutoff, "pit_cutoff")
+        valid_until = _iso(self.valid_until, "valid_until")
+        pit_dt = datetime.fromisoformat(pit_cutoff.replace("Z", "+00:00"))
+        valid_dt = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
+        if valid_dt <= pit_dt:
+            raise ScenarioMatchContractError("valid_until must be after pit_cutoff")
+        for field_name in ("confirmation", "invalidation"):
+            values = getattr(self, field_name)
+            if not all(isinstance(item, PredicateRef) for item in values):
+                raise ScenarioMatchContractError(f"{field_name} must contain predicates")
         if self.status is ScenarioMatchStatus.SUPPORTED:
             entry = _price(self.entry, "entry")
             stop = _price(self.stop, "stop")
@@ -157,6 +165,14 @@ class ScenarioHypothesis:
                 raise ScenarioMatchContractError("supported scenario cannot have rejection_reason")
             if not self.legs or self.legs[0].entry_price != entry:
                 raise ScenarioMatchContractError("supported scenario requires leg1 at entry")
+            if tuple(leg.leg for leg in self.legs) != tuple(range(1, len(self.legs) + 1)):
+                raise ScenarioMatchContractError(
+                    "supported scenario legs must be unique and ordered from 1"
+                )
+            if any(not stop < leg.entry_price <= entry for leg in self.legs):
+                raise ScenarioMatchContractError(
+                    "supported scenario leg prices must satisfy stop < leg <= entry"
+                )
         elif self.rejection_reason is None:
             raise ScenarioMatchContractError("rejected scenario requires rejection_reason")
         if self.rr is not None and (

@@ -71,6 +71,7 @@ from trade.shared.contracts.candidate_schema import (
     DataQuality,
     parse_candidate_file,
 )
+from trade.shared.contracts.chart_series import ChartSeriesContractError
 from trade.shared.contracts.company_analysis import SupplySnapshot
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.instrument_evidence import (
@@ -437,7 +438,13 @@ def run_scan(
         or foreign_member_provider is not None
     ) and (intraday_top_n is not None):
         ordered = sorted(scouts, key=lambda s: (-round(s.scout_score, 2), s.symbol))
-        intraday_symbols = {s.symbol for s in ordered[:intraday_top_n]}
+        # Explicit watchlist/realtime seeds are already a small, operator-selected priority lane.
+        # They must not be silently excluded merely because they were de-duplicated out of the
+        # ordinary scout ranking before this cap was built.
+        intraday_symbols = {
+            *(s.symbol for s in ordered[:intraday_top_n]),
+            *seed_symbol_set,
+        }
 
     # A1: cross-symbol 뉴스 테마 클러스터링. per-symbol 뉴스 표제를 keyword set 으로 모아(루프 중) 스캔
     # 끝에서 클러스터·대장주 판정 → THEME_* cohort 태그(측정축·trade-inert). news_provider·news_now 없으면
@@ -456,7 +463,7 @@ def run_scan(
     # 없으면(측정/미주입) 빈 리스트라 루프가 종전과 동일(byte-identical).
     scored: list[ScoredCandidate] = []
     scored_seed: list[ScoredCandidate] = []
-    enrichment_failures: dict[str, tuple[str, str]] = {}
+    enrichment_failures: dict[str, tuple[tuple[str, str], ...]] = {}
     for sc in [*scouts, *seed_scouts]:
         classified = classify(sc, classifier_params)
         # A1: theme leader 판정용 당일 거래대금(reject/universe 와 동일 basis) + fresh 뉴스 키워드 수집.
@@ -495,6 +502,7 @@ def run_scan(
         # optional (family_scores={} = 측정후가중 0가중) → on failure we keep the core candidate +
         # whatever votes accumulated and move on. A persistent wiring bug surfaces as repeated
         # warnings (every symbol), not a single silent crash.
+        enricher_errors: list[EnricherError] = []
         try:
             run_enrichers(
                 votes,
@@ -519,21 +527,22 @@ def run_scan(
                     credit=credit_provider,
                 ),
                 engine_toggle,
+                errors=enricher_errors,
             )
         except Exception as exc:   # soft enrichment must never abort candidate production
-            if isinstance(exc, EnricherError):
-                enrichment_failures[sc.symbol] = (exc.enricher_name, exc.cause_type)
-                error_type = exc.cause_type
-            else:
-                enrichment_failures[sc.symbol] = ("unknown", type(exc).__name__)
-                error_type = type(exc).__name__
+            enricher_errors.append(EnricherError("unknown", exc))
+        if enricher_errors:
+            enrichment_failures[sc.symbol] = tuple(
+                (error.enricher_name, error.cause_type) for error in enricher_errors
+            )
+        for error in enricher_errors:
             log.warning(
                 "soft_enrichment_failed",
                 extra={
                     "symbol": sc.symbol,
-                    "enricher": enrichment_failures[sc.symbol][0],
-                    "error_type": error_type,
-                    "error": str(exc),
+                    "enricher": error.enricher_name,
+                    "error_type": error.cause_type,
+                    "error": str(error),
                 },
             )
         # S3b-1: swing measurement vote(완료 일봉 → connors_rsi 등 raw·votes 무관·unconditional·편향 차단).
@@ -755,9 +764,10 @@ def run_scan(
                 RejectEvidence(stage=stage, reason_code="NOT_PASSED", count=count)
             )
     failure_counts: dict[tuple[str, str], int] = {}
-    for enricher_name, reason_code in enrichment_failures.values():
-        key = (enricher_name, reason_code)
-        failure_counts[key] = failure_counts.get(key, 0) + 1
+    for failures in enrichment_failures.values():
+        for enricher_name, reason_code in failures:
+            key = (enricher_name, reason_code)
+            failure_counts[key] = failure_counts.get(key, 0) + 1
     for (enricher_name, reason_code), count in sorted(failure_counts.items()):
         reject_evidence.append(RejectEvidence(
             stage=f"ENRICHER:{enricher_name}", reason_code=reason_code, count=count
@@ -778,13 +788,13 @@ def run_scan(
         rejects=tuple(reject_evidence),
     )
     candidate_evidence_by_symbol: dict[str, CandidateEvidence] = {}
-    chart_series_by_symbol = {}
     capabilities = getattr(provider, "capabilities", frozenset())
     for ranked_item in ranked_for_write:
         item_bar = ranked_item.scored.classified.scout.bar
         symbol = ranked_item.scored.classified.scout.symbol
         history = ranked_item.scored.classified.completed_daily_history
         chart_series = None
+        chart_failure_reason: str | None = None
         if chart_series_store is not None and history:
             # DK-2 표시용 deep 재조회: funnel history(420일≈283봉)로 차트를 쓰면 분석 750봉
             # latest 가 얕아진다(실사고 — 10종목 중 8종목 회귀). provider 가 lookback override
@@ -806,19 +816,47 @@ def run_scan(
                     )
                 if deep is not None and len(deep) > len(chart_bars):
                     chart_bars = deep
-            chart_series = build_chart_series(
-                symbol=symbol,
-                market=market,
-                interval="1d",
-                adjusted=True,
-                timezone="Asia/Seoul" if market == "KR" else "UTC",
-                session="KRX_REGULAR" if market == "KR" else f"{market}_REGULAR",
-                source=f"{provider.name}_daily_history",
-                as_of=pit_cutoff,
-                gap_count=None,
-                bars=chart_bars,
-            )
-            chart_series_by_symbol[symbol] = chart_series
+            try:
+                chart_series = build_chart_series(
+                    symbol=symbol,
+                    market=market,
+                    interval="1d",
+                    adjusted=True,
+                    timezone="Asia/Seoul" if market == "KR" else "UTC",
+                    session="KRX_REGULAR" if market == "KR" else f"{market}_REGULAR",
+                    source=f"{provider.name}_daily_history",
+                    as_of=pit_cutoff,
+                    gap_count=None,
+                    bars=chart_bars,
+                )
+            except (ChartSeriesContractError, ValueError) as exc:
+                # 차트는 표시용 부가 산출물이다. 한 종목의 손상 봉이 후보 원장 전체를 막으면
+                # 후보·브리핑까지 연쇄 정지한다. 후보는 보존하고 chart_series 결손을 명시한다.
+                chart_failure_reason = (
+                    "CHART_OHLC_RANGE_IMPOSSIBLE"
+                    if "OHLC range is impossible" in str(exc)
+                    else "CHART_SERIES_INVALID"
+                )
+                log.warning(
+                    "chart_series_rejected",
+                    extra={
+                        "symbol": symbol,
+                        "reason_code": chart_failure_reason,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+            if chart_series is not None:
+                try:
+                    chart_series_store.save(chart_series)
+                except (OSError, TypeError, ValueError) as exc:
+                    # 표시용 차트 저장 실패가 정본 candidate/briefing 발행을 막지 않게 격리한다.
+                    # 참조할 수 없는 bar_set_id를 후보에 남기지 않고 결손 사유를 명시한다.
+                    chart_failure_reason = "CHART_SERIES_PERSIST_FAILED"
+                    chart_series = None
+                    log.warning(
+                        "chart_series_persist_failed",
+                        extra={"symbol": symbol, "error_type": type(exc).__name__},
+                    )
         votes = frozenset(ranked_item.engine_votes)
         if WATCHLIST_SEED_TAG in votes:
             origin = "WATCHLIST_SEED"
@@ -833,19 +871,25 @@ def run_scan(
             missing.append("fundamentals")
         if disclosure_provider is None:
             missing.append("disclosures")
-        failure = enrichment_failures.get(ranked_item.scored.classified.scout.symbol)
-        candidate_rejects: tuple[RejectEvidence, ...] = ()
-        if failure is not None:
-            enricher_name, reason_code = failure
+        failures = enrichment_failures.get(
+            ranked_item.scored.classified.scout.symbol, ()
+        )
+        candidate_rejects: list[RejectEvidence] = []
+        if chart_failure_reason is not None:
+            missing.append("chart_series")
+            candidate_rejects.append(RejectEvidence(
+                stage="CHART_SERIES", reason_code=chart_failure_reason, count=1
+            ))
+        for enricher_name, reason_code in failures:
             capability = {
                 "fundamentals": "fundamentals",
                 "dart_disclosure": "disclosures",
                 "intraday_signals": "minute_bars",
             }.get(enricher_name, f"enricher:{enricher_name}")
             missing.append(capability)
-            candidate_rejects = (RejectEvidence(
+            candidate_rejects.append(RejectEvidence(
                 stage=f"ENRICHER:{enricher_name}", reason_code=reason_code, count=1
-            ),)
+            ))
         supply_snapshot = None
         peek_supply = getattr(supply_provider, "peek_investor_flows", None)
         cached_supply = peek_supply(symbol, trading_date) if callable(peek_supply) else None
@@ -906,12 +950,8 @@ def run_scan(
             ),
             supply_snapshot=(supply_snapshot.to_dict() if supply_snapshot is not None else None),
             missing_capabilities=tuple(dict.fromkeys(missing)),
-            rejects=candidate_rejects,
+            rejects=tuple(candidate_rejects),
         )
-
-    if chart_series_store is not None:
-        for series in chart_series_by_symbol.values():
-            chart_series_store.save(series)
 
     write_result = write_candidate_file(
         ranked_for_write,
@@ -1138,6 +1178,10 @@ def _enqueue_written_scenarios(
         observe_dir=observe_dir,  # W6-S4: 주입 시 전환 요약 durable write(fail-soft·surface 퍼널)
     )
     enqueued = 0
+    reconciled = 0
+    # 새 가설을 먼저 내구화하고 구 가설을 뒤에서 정리한다. 아직 단일 파일 트랜잭션 API는 아니지만,
+    # 중간 장애 때 "구 가설 제거 후 신규 0건"이라는 무시나리오 창 대신 잠시 과포함되는 안전한
+    # 방향으로 실패한다. reloader는 최신 PIT revision을 선택하므로 정상 소비는 신규를 우선한다.
     for rec in scenarios:
         try:
             if store.enqueue(rec, data_quality=data_quality, now=now) is not None:
@@ -1145,10 +1189,19 @@ def _enqueue_written_scenarios(
         except ScenarioStoreError:
             log.warning("scenario_enqueue_store_corrupt", exc_info=True)
             break
+    try:
+        # Exhaustive latest match sets retire rejected/disappeared pre-entry hypotheses.
+        # This also sweeps true TTL expiry even when ``scenarios`` is empty.
+        reconciled = store.reconcile_candidate_hypotheses(
+            stamped, data_quality=data_quality, now=now
+        )
+    except ScenarioStoreError:
+        log.warning("scenario_reconcile_store_corrupt", exc_info=True)
     log.info(
         "scenario_queue_enqueued",
         extra={
             "enqueued": enqueued,
+            "reconciled": reconciled,
             "converted": len(scenarios),
             "written": len(items),
             "market": market,

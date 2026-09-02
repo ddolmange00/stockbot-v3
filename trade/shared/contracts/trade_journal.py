@@ -92,6 +92,17 @@ class ExitTier(StrEnum):
     NONE = "NONE"    # 단일 청산(분할 아님)
 
 
+class RMultipleBasis(StrEnum):
+    """청산 R-multiple 분모의 의미.
+
+    통화는 ``EntrySnapshot.market`` 문맥을 따른다(KR=KRW, US=USD). 구 원장은 이 필드가 없어
+    ``None``으로 복원되며, 그 레코드의 기존 ``realized_r_multiple`` 값은 변경하지 않는다.
+    """
+
+    REALIZED_ENTRY_MINUS_INITIAL_STOP = "REALIZED_ENTRY_MINUS_INITIAL_STOP"
+    PLAN_ENTRY_SNAPSHOT = "PLAN_ENTRY_SNAPSHOT"
+
+
 class TradeEventType(StrEnum):
     """append-only 이벤트 원장(``trade_events.jsonl``). research §5.1."""
 
@@ -364,6 +375,12 @@ class ClosedOutcome:
     excursions: Excursions | None = None
     giveback_r: float | None = None
     pnl: PnlAttribution | None = None
+    # U7-i: R 분모를 명시해 계획 전량 기준과 실제 체결 기준이 한 코호트에서 조용히 섞이지 않게 한다.
+    # ``risk_per_share`` = pnl.realized_r_multiple가 실제로 사용한 분모, ``planned_risk_per_share`` =
+    # ENTRY_SNAPSHOT의 계획/예산 분모(비교·과거 연속성용). 단위는 market 문맥을 따른다.
+    risk_per_share: float | None = None
+    planned_risk_per_share: float | None = None
+    r_multiple_basis: RMultipleBasis | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -379,6 +396,11 @@ class ClosedOutcome:
             "excursions": self.excursions.to_dict() if self.excursions is not None else None,
             "giveback_r": self.giveback_r,
             "pnl": self.pnl.to_dict() if self.pnl is not None else None,
+            "risk_per_share": self.risk_per_share,
+            "planned_risk_per_share": self.planned_risk_per_share,
+            "r_multiple_basis": (
+                self.r_multiple_basis.value if self.r_multiple_basis is not None else None
+            ),
         }
 
     @classmethod
@@ -397,6 +419,9 @@ class ClosedOutcome:
             excursions=_excursions_from_dict(d.get("excursions")),
             giveback_r=_opt_float(d.get("giveback_r")),
             pnl=_pnl_from_dict(d.get("pnl")),
+            risk_per_share=_opt_float(d.get("risk_per_share")),
+            planned_risk_per_share=_opt_float(d.get("planned_risk_per_share")),
+            r_multiple_basis=_parse_enum(RMultipleBasis, d.get("r_multiple_basis"), None),
         )
 
 
@@ -549,6 +574,7 @@ __all__ = [
     "ExitReason",
     "ExitTier",
     "Market",
+    "RMultipleBasis",
     "TradeEvent",
     "TradeEventType",
     "TradeFill",

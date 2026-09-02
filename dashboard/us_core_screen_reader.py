@@ -4,14 +4,13 @@
 
   · ``data/us/observe/core_screen/US_<date>.json`` — ``scripts/run_us_core_screen.py`` 가 만든 그날의
     횡단면 스크린(계약 = ``trade.shared.contracts.core_screen`` · ``market="US"``). 최신 등재일 1건.
-  · ``data/us/learning/us_core_screen_forward.json`` — 등재일별 forward **예측 등록**. 정산은 아직
-    구현되지 않았고(가격 원장 축적 대기) 그 사실이 파일에 각인돼 있다 — 이 reader 는 그것을
-    "측정 없음"이 아니라 **"언제 판정 가능해지는지"** 로 투영한다.
+  · ``data/us/learning/us_core_screen_forward.json`` — 등재일별 forward 예측 등록과 도래 지평
+    정산. 아직 도래하지 않았거나 원장 세션이 부족한 항목은 그 사유를 ``PENDING`` 으로 투영한다.
 
 ## 왜 국장 CoreScreenReader 를 재사용하지 않나
 
 국장 reader 는 2층(``core_screen_deep``) 병합과 KR forward 리포트(``trade.learn.measurement``)에
-묶여 있다. 미장은 2층이 없고 forward 도 등록 단계라 그 구조를 끌어오면 화면이 "국장에는 있는데
+묶여 있다. 미장은 2층이 없으므로 그 구조를 끌어오면 화면이 "국장에는 있는데
 미장에는 비어 있는 칸"으로 가득 찬다. 대신 **같은 계약·같은 정직 규약**(부재=MISSING·손상=
 UNREADABLE·빈 표 위장 금지)을 공유하고, 축 이름표만 미장 것(``quality``·``momentum_12_1``)을 쓴다.
 
@@ -100,6 +99,8 @@ class UsCoreScreenReader:
             "design_weight_covered": round(snapshot.design_weight_covered, 4),
             "missing_design_axes": list(snapshot.missing_design_axes),
             "effective_axis_exposure": dict(snapshot.effective_axis_exposure),
+            "realized_axis_exposure": dict(snapshot.realized_axis_exposure),
+            "family_row_counts": dict(snapshot.family_row_counts),
             "fiscal_vintage_counts": dict(snapshot.fiscal_vintage_counts),
             "fiscal_vintage_summary": self._vintage_summary(snapshot),
             "notes": list(snapshot.notes),
@@ -144,16 +145,19 @@ class UsCoreScreenReader:
             "axis_percentiles": dict(row.axis_percentiles),
             "axis_values": dict(row.axis_values),
             "market_cap_usd": row.market_cap_usd,
+            "median_dollar_volume_usd": row.median_dollar_volume_usd,
             "close": row.close,
             "close_date": row.close_date,
             "fiscal_period_end": row.fiscal_period_end,
+            "total_equity_asof": row.total_equity_asof,
+            "shares_asof": row.shares_asof,
             "months_accumulated": row.months_accumulated,
             "flags": list(row.flags),
             "blank_reasons": list(row.blank_reasons),
         }
 
     def _forward(self, trading_date: str | None = None) -> dict[str, Any]:
-        """forward 등록부 요약 — 판정 계약 + 이 등재일의 지평 상태 + 정산 미구현 사유."""
+        """forward 등록·정산 요약 — 계약, 이 등재일 지평 상태, 같은 축 코호트 진행률."""
         path = us_core_screen_forward_path(self._learning_dir)
         try:
             raw = read_json_or_none(path)
@@ -181,6 +185,23 @@ class UsCoreScreenReader:
             and (not trading_date or item.get("screen_date") == trading_date)
         ]
         settlement = raw.get("settlement") if isinstance(raw.get("settlement"), dict) else {}
+        registration = matched[-1] if matched else None
+        cohorts = settlement.get("cohorts")
+        cohorts = cohorts if isinstance(cohorts, list) else []
+        cohort = next(
+            (
+                item
+                for item in cohorts
+                if isinstance(item, dict)
+                and isinstance(registration, dict)
+                and item.get("contract_hash") == registration.get("contract_hash")
+                and item.get("families_present_counts")
+                == registration.get("families_present_counts")
+                and item.get("momentum_coverage_pct")
+                == registration.get("momentum_coverage_pct")
+            ),
+            None,
+        )
         return {
             "available": True,
             "source_file": str(path),
@@ -190,14 +211,26 @@ class UsCoreScreenReader:
             "required_monthly_observations": REQUIRED_MONTHLY_OBSERVATIONS,
             "screen_count": raw.get("screen_count", len(registrations)),
             "measured_cell_count": raw.get("measured_cell_count", 0),
-            # 정산 미구현을 "측정했더니 0"으로 읽지 않도록 사유를 그대로 올린다(§3-O⑤).
+            "pending_cell_count": raw.get("pending_cell_count", 0),
             "settlement_implemented": bool(settlement.get("implemented")),
+            # 구 등록부(v1 초기판)가 남아 있으면 재생성 전까지 거짓 정상으로 보이지 않는다.
             "settlement_blank_reason": settlement.get("blank_reason", ""),
+            "monthly_observation_count": (
+                cohort.get("monthly_observation_count", 0)
+                if isinstance(cohort, dict)
+                else 0
+            ),
+            "judgment_status": (
+                cohort.get("judgment_status", "PENDING")
+                if isinstance(cohort, dict)
+                else "PENDING"
+            ),
+            "cohort": cohort,
             "registered_screen_dates": [
                 item.get("screen_date") for item in registrations
                 if isinstance(item, dict)
             ],
-            "registration": matched[-1] if matched else None,
+            "registration": registration,
         }
 
 

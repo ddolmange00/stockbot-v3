@@ -44,6 +44,22 @@ def _view(symbol: str = "005930") -> CandidateItem:
     )
 
 
+def _evidence_view(symbol: str, *, candidate_id: str, pit_cutoff: str) -> CandidateItem:
+    evidence = CandidateEvidence(
+        candidate_id=candidate_id,
+        scan_run_id=candidate_id.split(":", 1)[0],
+        symbol=symbol,
+        market="KR",
+        selection_rank=1,
+        display_rank=1,
+        origin="UNIVERSE_SCAN",
+        pit_cutoff=pit_cutoff,
+        feature_revision="git:test",
+        bar_revision=f"krx:{symbol}:2026-06-14",
+    )
+    return replace(_view(symbol), candidate_evidence=evidence)
+
+
 # ── fixtures / builders ─────────────────────────────────────────────────────────
 def _store(tmp_path, **kw) -> ScenarioQueueStore:
     return ScenarioQueueStore(
@@ -286,6 +302,120 @@ def test_enqueue_duplicate_with_position_preserves(tmp_path):
     assert dup.fired_legs == (LEG1,)
 
 
+def test_enqueue_newer_evidence_starts_fresh_lifecycle_without_old_stop_or_state(tmp_path):
+    store = _store(tmp_path)
+    old = store.enqueue(
+        _breakout_record(
+            candidate_view=_evidence_view(
+                "000660", candidate_id="scan-old:000660", pit_cutoff=_NOW.isoformat()
+            ),
+            scenario_id="scenario-old",
+            expires_at=(_NOW + timedelta(hours=24)).isoformat(),
+        ),
+        data_quality="OK",
+        now=_NOW,
+    )
+    store.mark_triggered(old.scenario_id, at=(_NOW + timedelta(minutes=1)).isoformat())
+    store.rewrite_preentry(
+        old.scenario_id, stop=190.0, target=270.0,
+        now=_NOW + timedelta(minutes=2), reason="raise_old_stop",
+    )
+
+    newer_at = _NOW + timedelta(hours=1)
+    fresh = store.enqueue(
+        _breakout_record(
+            entry1=210.0,
+            stop=175.0,
+            target=280.0,
+            candidate_view=_evidence_view(
+                "000660", candidate_id="scan-new:000660", pit_cutoff=newer_at.isoformat()
+            ),
+            scenario_id="scenario-new",
+            expires_at=(newer_at + timedelta(hours=24)).isoformat(),
+        ),
+        data_quality="OK",
+        now=newer_at,
+    )
+
+    assert fresh.scenario_id == "scenario-new"
+    assert fresh.created_at == newer_at.isoformat()
+    assert fresh.expires_at == (newer_at + timedelta(hours=24)).isoformat()
+    assert fresh.state is ScenarioState.WATCH
+    assert fresh.stop == 175.0
+    assert fresh.abort_reason is None
+    assert len(store.active_records()) == 1
+
+
+def test_enqueue_older_evidence_cannot_overwrite_newer_candidate_view(tmp_path):
+    store = _store(tmp_path)
+    newer_at = _NOW + timedelta(hours=2)
+    current = store.enqueue(
+        _breakout_record(
+            entry1=220.0,
+            candidate_view=_evidence_view(
+                "000660", candidate_id="scan-new:000660", pit_cutoff=newer_at.isoformat()
+            ),
+            scenario_id="scenario-new",
+            expires_at=(newer_at + timedelta(hours=24)).isoformat(),
+        ),
+        data_quality="OK",
+        now=newer_at,
+    )
+
+    replay = store.enqueue(
+        _breakout_record(
+            entry1=200.0,
+            candidate_view=_evidence_view(
+                "000660", candidate_id="scan-old:000660", pit_cutoff=_NOW.isoformat()
+            ),
+            scenario_id="scenario-old",
+            expires_at=(_NOW + timedelta(hours=24)).isoformat(),
+        ),
+        data_quality="OK",
+        now=newer_at + timedelta(minutes=5),
+    )
+
+    assert replay == current
+    persisted = store.active_records()[0]
+    assert persisted.scenario_id == "scenario-new"
+    assert persisted.entry1 == 220.0
+    assert persisted.candidate_view.candidate_evidence.candidate_id == "scan-new:000660"
+
+
+def test_enqueue_new_evidence_never_mutates_submitted_record(tmp_path):
+    store = _store(tmp_path)
+    old = store.enqueue(
+        _breakout_record(
+            candidate_view=_evidence_view(
+                "000660", candidate_id="scan-old:000660", pit_cutoff=_NOW.isoformat()
+            ),
+            scenario_id="scenario-old",
+        ),
+        data_quality="OK",
+        now=_NOW,
+    )
+    store.mark_triggered(old.scenario_id, at=(_NOW + timedelta(minutes=1)).isoformat())
+    submitted, _ = store.record_fire(
+        old.scenario_id, LEG1, now=_NOW + timedelta(minutes=2)
+    )
+    newer_at = _NOW + timedelta(hours=1)
+
+    result = store.enqueue(
+        _breakout_record(
+            entry1=230.0,
+            candidate_view=_evidence_view(
+                "000660", candidate_id="scan-new:000660", pit_cutoff=newer_at.isoformat()
+            ),
+            scenario_id="scenario-new",
+        ),
+        data_quality="OK",
+        now=newer_at,
+    )
+
+    assert result == submitted
+    assert store.active_records()[0] == submitted
+
+
 # ── ② advance_all = 관측 라벨링 + TTL 만(D1/D2: 트리거 판정·auto-abort 없음) ─────────
 def test_advance_labels_approach_only(tmp_path):
     store = _store(tmp_path)
@@ -370,6 +500,16 @@ def test_advance_ttl_expires_and_cooldown(tmp_path):
     assert [x.reason for x in t] == ["ttl_expired"]
     assert store.active_records() == []
     assert "005930|value_pullback_buy" in store.cooldowns(now=later)
+
+
+def test_late_restart_does_not_restart_expired_cooldown_window(tmp_path):
+    store = _store(tmp_path)
+    store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
+
+    store.advance_all(_mark(130.0), now=_NOW + timedelta(hours=72))
+
+    assert store.active_records() == []
+    assert store.cooldowns(now=_NOW + timedelta(hours=72)) == {}
 
 
 def test_advance_ttl_expires_triggered_without_fired_legs(tmp_path):
@@ -525,12 +665,12 @@ def test_cooldown_window_day_shorter_than_swing(tmp_path):
     # 주입 style map: DAY 눌림은 TTL 만료 후 짧은 창(6h)만 차단 → 당일 재셋업 재무장 가능.
     store = _store(tmp_path, cooldown_hours_by_style={"DAY": 6.0, "SWING": 24.0})
     store.enqueue(_pullback_record(style="DAY"), data_quality="OK", now=_NOW)
-    later = _NOW + timedelta(hours=25)  # DAY TTL 24h 경과 → EXPIRED + 쿨다운(later 기준)
+    later = _NOW + timedelta(hours=25)  # DAY TTL 24h 경과 → EXPIRED + 쿨다운(expiry 기준)
     store.advance_all(_mark(130.0), now=later)
     assert store.active_records() == []
-    # 창 안(+5h < 6h) 차단 · 창 밖(+7h > 6h) 허용
+    # 실제 expiry(+24h) 기준 창 안(later+4h = expiry+5h) 차단 · 밖(+7h) 허용.
     assert store.enqueue(_pullback_record(style="DAY"), data_quality="OK",
-                         now=later + timedelta(hours=5)) is None
+                         now=later + timedelta(hours=4)) is None
     assert store.enqueue(_pullback_record(style="DAY"), data_quality="OK",
                          now=later + timedelta(hours=7)) is not None
 

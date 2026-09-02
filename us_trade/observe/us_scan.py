@@ -32,7 +32,7 @@ import hashlib
 import logging
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -44,7 +44,9 @@ from trade.shared.contracts.instrument_evidence import (
     ScanRunEvidence,
     SourceEvidence,
 )
+from trade.shared.indicators.daily_indicators import wilder_atr
 from trade.shared.quant.sector_rs import SectorRsLookup, SectorRsParams
+from trade.shared.quant.swings import nearest_swing_levels
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.provenance import current_git_sha, new_run_id
@@ -65,10 +67,17 @@ from us_trade.observe.us_candidate_writer import (
     write_us_candidate_file,
 )
 from us_trade.observe.us_gates import check_us_bars_quality, check_us_liquidity
+from us_trade.observe.us_intraday import (
+    UsIntradayEvidence,
+    UsIntradayRequest,
+    UsIntradayThresholds,
+    intraday_candidate_types,
+)
 from us_trade.observe.us_market_clock import latest_completed_session, us_phase
 from us_trade.observe.us_scout import (
     UsScoutThresholds,
     compute_signals,
+    percentile_ranks,
     score_cross_section,
 )
 
@@ -86,6 +95,12 @@ _PHASE_TO_SCAN_MODE = {
     UsSessionPhase.CLOSED: "CLOSE",
 }
 
+_KIS_EXCD_BY_LISTING_EXCHANGE = {
+    "NASDAQ": "NAS",
+    "NYSE": "NYS",
+    "AMEX": "AMS",
+}
+
 
 @dataclass(frozen=True)
 class UsScanConfig:
@@ -96,6 +111,9 @@ class UsScanConfig:
     top_n: int = 25          # candidate pass width (wide net — research §1)
     swing_top_n: int = 20    # EOD trend/52w/sector sleeve cap
     event_top_n: int = 5     # completed-session continuation observation cap
+    intraday_probe_top_n: int = 10  # KIS minute calls are bounded to this daily-ranked shortlist
+    intraday_top_n: int = 5         # actual-open / time-adjusted-volume cohort cap
+    intraday_thresholds: UsIntradayThresholds = field(default_factory=UsIntradayThresholds)
     min_adv_usd: float = 10e6
     min_price_usd: float = 1.0
     # sector-RS return horizon (U3c): the per-symbol N-session total return that feeds each
@@ -104,7 +122,14 @@ class UsScanConfig:
     sector_rs_horizon_days: int = 21
 
     def __post_init__(self) -> None:
-        for name in ("top_n", "swing_top_n", "event_top_n", "sector_rs_horizon_days"):
+        for name in (
+            "top_n",
+            "swing_top_n",
+            "event_top_n",
+            "intraday_probe_top_n",
+            "intraday_top_n",
+            "sector_rs_horizon_days",
+        ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"UsScanConfig.{name} must be a positive integer")
@@ -133,6 +158,9 @@ class UsScanSummary:
     universe_counts: dict = field(default_factory=dict)
     sector_counts: dict = field(default_factory=dict)   # provider coverage + RS members/ranked
     history_counts: dict = field(default_factory=dict)  # per-date OHLCV 원장 write-through 결과
+    intraday_requested: int = 0
+    intraday_loaded: int = 0
+    intraday_typed: int = 0
     drop_reasons: Counter = field(default_factory=Counter)
     # The funnel receipt stamped into the candidate file (None on the abort paths, which write
     # no file). Same shared contract as KR — see _build_scan_run_evidence.
@@ -154,7 +182,7 @@ def _bar_revision(symbol: str, bar: DailyBar) -> str:
 
 
 def _select_strategy_top_k(results, config: UsScanConfig):
-    """Select EOD swing and completed-session event cohorts with independent caps."""
+    """Select EOD swing, event, and real intraday cohorts with independent caps."""
     swing_types = {"SWING_TREND", "SWING_BREAKOUT"}
     swing = sorted(
         (r for r in results if swing_types & set(r.candidate_types)),
@@ -164,11 +192,116 @@ def _select_strategy_top_k(results, config: UsScanConfig):
         (r for r in results if "EVENT_DRIVEN" in r.candidate_types),
         key=lambda r: (-r.event_score, -r.context_score, r.symbol),
     )[: config.event_top_n]
-    selected_by_symbol = {r.symbol: r for r in (*swing, *event)}
+    intraday_types = {"GAP_FOLLOW", "INTRADAY_MOMENTUM"}
+    intraday = sorted(
+        (r for r in results if intraday_types & set(r.candidate_types)),
+        key=lambda r: (-r.intraday_score, -r.context_score, r.symbol),
+    )[: config.intraday_top_n]
+    selected_by_symbol = {r.symbol: r for r in (*swing, *event, *intraday)}
     return sorted(
         selected_by_symbol.values(),
         key=lambda r: (-r.context_score, r.symbol),
     )[: config.top_n]
+
+
+def _intraday_shortlist(results, config: UsScanConfig):
+    """Daily-ranked shortlist for the expensive KIS minute provider."""
+    return sorted(
+        results,
+        key=lambda r: (-r.context_score, -r.swing_score, r.symbol),
+    )[: config.intraday_probe_top_n]
+
+
+def _enrich_intraday_results(
+    results,
+    evidence_by_symbol: dict[str, UsIntradayEvidence],
+    *,
+    meta: dict[str, dict],
+    thresholds: UsIntradayThresholds,
+):
+    """Add actual-session types/scores/votes without changing completed-daily context scores."""
+    projected_rvol_ranks = percentile_ranks([
+        evidence_by_symbol.get(result.symbol).projected_rvol
+        if result.symbol in evidence_by_symbol else None
+        for result in results
+    ])
+    return_ranks = percentile_ranks([
+        evidence_by_symbol.get(result.symbol).return_from_open_pct
+        if result.symbol in evidence_by_symbol else None
+        for result in results
+    ])
+    enriched = []
+    typed_count = 0
+    for index, result in enumerate(results):
+        evidence = evidence_by_symbol.get(result.symbol)
+        if evidence is None:
+            enriched.append(result)
+            continue
+        additions = intraday_candidate_types(
+            evidence,
+            prior_high=meta[result.symbol]["prior_high"],
+            corporate_action_suspected=(
+                result.signals.corporate_action_suspected
+                if result.signals is not None else False
+            ),
+            thresholds=thresholds,
+        )
+        types = tuple(dict.fromkeys((*result.candidate_types, *additions)))
+        if additions:
+            typed_count += 1
+        score_parts = [
+            value
+            for value in (projected_rvol_ranks[index], return_ranks[index])
+            if value is not None
+        ]
+        intraday_score = sum(score_parts) / len(score_parts) if score_parts else 50.0
+        votes = (
+            *result.votes,
+            {
+                "engine": "US_ACTUAL_OPEN_GAP",
+                "family": "intraday",
+                "raw": round(evidence.gap_pct, 6),
+                "open": evidence.open,
+                "prior_close": meta[result.symbol]["prior_close"],
+            },
+            {
+                "engine": "US_TIME_ADJUSTED_RVOL",
+                "family": "intraday",
+                "raw": round(evidence.projected_rvol, 6),
+                "elapsed_bars": evidence.completed_bars,
+            },
+            {
+                "engine": "US_INTRADAY_MOMENTUM",
+                "family": "intraday",
+                "raw": round(evidence.return_from_open_pct, 6),
+                "near_high_pct": round(evidence.near_session_high_pct, 6),
+            },
+        )
+        enriched.append(replace(
+            result,
+            intraday_score=intraday_score,
+            candidate_types=types,
+            votes=votes,
+            evidence_health="COMPLETE",
+        ))
+        meta[result.symbol].update({
+            "capture_price": evidence.last,
+            "capture_volume": int(evidence.volume),
+            "bar_revision": evidence.bar_revision,
+            "vwap": evidence.vwap,
+            "orb_high": evidence.orb_high,
+            "orb_low": evidence.orb_low,
+            "orb_high_15m": evidence.orb_high_15m,
+            "orb_low_15m": evidence.orb_low_15m,
+            "origin": "US_INTRADAY_SCAN",
+            "feature_revision": "us_intraday_actual_open_rvol_v1",
+            "missing_capabilities": (
+                ("premarket_bars",)
+                if evidence.vwap is not None
+                else ("premarket_bars", "vwap")
+            ),
+        })
+    return enriched, typed_count
 
 
 def _return_pct_nday(bars: tuple[DailyBar, ...], n: int) -> float | None:
@@ -238,6 +371,7 @@ _REJECT_ROUTES: dict[str, tuple[str, str]] = {
     "bars_missing": ("DATA_QUALITY", "MISSING_BARS"),
     "untyped_no_setup": ("SCOUT_SCORE", "NOT_PASSED"),
     "top_n_cut": ("RANKING", "TOP_N_CUT"),
+    "intraday_evidence_missing": ("INTRADAY_ENRICHMENT", "SOURCE_UNAVAILABLE"),
 }
 # us_gates reason heads → the desk's shared reason vocabulary (unknown codes render verbatim).
 _REJECT_REASON_ALIASES = {"stale_tail": "STALE", "short_history": "INSUFFICIENT_HISTORY"}
@@ -250,6 +384,7 @@ _NON_SYMBOL_DROP_KEYS = frozenset({
     "yf_failed_batches",
     "sector_rs_unavailable",
     "history_store_unavailable",
+    "intraday_provider_unavailable",
     "empty_universe",
     "no_quality_bars_abort",
     "no_completed_session_in_window",
@@ -293,6 +428,7 @@ def _build_scan_run_evidence(
     latest_completed_iso: str,
     sector_requested: bool,
     sector_map: UsSectorMap | None,
+    intraday_requested: bool,
 ) -> ScanRunEvidence:
     """Assemble the funnel receipt for one written scan pass.
 
@@ -337,6 +473,31 @@ def _build_scan_run_evidence(
             ),
             error_code=None if sector_map is not None else "US_SECTOR_PROVIDER_UNAVAILABLE",
         ))
+    if intraday_requested:
+        requested = summary.intraday_requested
+        loaded = summary.intraday_loaded
+        coverage = loaded / requested if requested else 0.0
+        if loaded == requested and requested > 0:
+            health = EvidenceHealth.LIVE
+            blank_reason = None
+            error_code = None
+        elif loaded > 0:
+            health = EvidenceHealth.STALE
+            blank_reason = f"partial minute coverage: loaded={loaded} requested={requested}"
+            error_code = "US_INTRADAY_PARTIAL"
+        else:
+            health = EvidenceHealth.BROKEN
+            blank_reason = "no shortlisted symbol yielded complete regular-session minute bars"
+            error_code = "US_INTRADAY_UNAVAILABLE"
+        providers.append(SourceEvidence(
+            source="kis_overseas_minute",
+            revision="HHDFS76950200:1m:complete-only",
+            as_of=pit_cutoff if loaded > 0 else None,
+            health=health,
+            coverage=coverage,
+            blank_reason=blank_reason,
+            error_code=error_code,
+        ))
     return ScanRunEvidence(
         scan_run_id=run_id,
         market="US",
@@ -362,6 +523,9 @@ def run_us_scan(
     load_universe: Callable[[], NasdaqUniverse],
     fetch_bars: Callable[[list[str]], BulkBarsResult],
     load_sectors: Callable[[], UsSectorMap] | None = None,
+    load_intraday: Callable[
+        [list[UsIntradayRequest]], dict[str, UsIntradayEvidence]
+    ] | None = None,
     calendar: UsTradingCalendar | None = None,
     history_store: UsMarketOhlcvStore | None = None,
 ) -> UsScanSummary:
@@ -371,6 +535,9 @@ def run_us_scan(
     cross-sectional sector RS family and the ``market_cap_usd`` stamp. It is FAIL-SOFT: if omitted
     or if the fetch/parse raises, the scan proceeds with no sector RS (byte-identical ranking to
     before) — sector context must never be able to block a scan (KR scan_runner discipline).
+
+    ``load_intraday`` is invoked only in REGULAR phase and only with the daily-ranked bounded
+    shortlist. It is fail-soft: an unavailable KIS quote source leaves the daily scan intact.
 
     ``history_store`` (optional) persists THIS pass's already-fetched bulk into the per-date OHLCV
     ledger (no extra network, completed sessions only). Also FAIL-SOFT for the same reason: a disk
@@ -451,28 +618,54 @@ def run_us_scan(
         if ret_n is not None:
             ret_by_symbol[sym.symbol] = ret_n
         last_bar = quality.bars[-1]
+        swing_support, _swing_resistance = nearest_swing_levels(
+            quality.bars, last_bar.close
+        )
         meta[sym.symbol] = {
             "capture_price": last_bar.close,
             "capture_volume": int(last_bar.volume),
             "bar_revision": _bar_revision(sym.symbol, last_bar),
+            "prior_close": last_bar.close,
             "prior_high": last_bar.high,
             "prior_low": last_bar.low,
+            "average_daily_volume20": (
+                sum(bar.volume for bar in quality.bars[-20:]) / 20.0
+            ),
+            "excd": _KIS_EXCD_BY_LISTING_EXCHANGE.get(sym.exchange.upper()),
+            "swing_support": swing_support,
+            "atr_at_scan": wilder_atr(quality.bars, 14),
             "resistance_52w": (
                 max(b.high for b in quality.bars[-_MOMENTUM_BARS:])
                 if len(quality.bars) >= _MOMENTUM_BARS
                 else None
             ),
+            "vwap": None,
+            "orb_high": None,
+            "orb_low": None,
+            "orb_high_15m": None,
+            "orb_low_15m": None,
+            "origin": "US_EOD_SCAN",
+            "feature_revision": "us_eod_reliability_v2",
+            "missing_capabilities": (
+                "premarket_bars",
+                "opening_price",
+                "time_adjusted_volume",
+            ),
         }
 
-    # ZERO quality bars on a NON-EMPTY universe = a data-source failure (yfinance outage, or
-    # the EOD daily bar not yet posted so every symbol reduces to stale_tail), NOT a real "no
-    # setups today" — a live market always has liquid, fresh names. Writing an honest-empty file
-    # here would os.replace over an earlier GOOD same-date scan, destroying it. Abort, preserve.
-    if summary.quality_passed == 0:
-        summary.drop_reasons["no_quality_bars_abort"] += 1
+    # Low quality coverage on a NON-EMPTY universe is a source outage/degradation, not a real
+    # "no setups today".  A single fresh ticker must never authorize replacement of an earlier
+    # healthy same-date candidate file.
+    pass_rate = summary.quality_passed / summary.universe_size
+    if pass_rate < _HISTORY_MIN_PASS_RATE:
+        summary.drop_reasons["low_quality_coverage_abort"] += 1
+        if summary.quality_passed == 0:
+            summary.drop_reasons["no_quality_bars_abort"] += 1
         logger.warning(
-            "us_scan aborted: 0 quality bars on a %d-symbol universe (data outage / EOD not posted) "
-            "— preserving any prior candidate file", summary.universe_size,
+            "us_scan aborted: quality coverage %.1f%% (%d/%d) is below %.1f%% "
+            "— preserving any prior candidate file",
+            pass_rate * 100.0, summary.quality_passed, summary.universe_size,
+            _HISTORY_MIN_PASS_RATE * 100.0,
         )
         return summary
 
@@ -490,9 +683,6 @@ def run_us_scan(
         # 2026-08-18 실측은 batch 실패 0(=깨끗 판정) 인데 stale 6,143/6,174 로 품질 통과율이
         # 0.5% 였다 — yfinance 가 **성공적으로** 낡은 봉을 돌려주는 열화 모드다. 그래서 배치
         # 실패와 **품질 통과율** 둘 중 하나라도 걸리면 얕은 백필로 내려간다.
-        pass_rate = (
-            summary.quality_passed / summary.universe_size if summary.universe_size else 0.0
-        )
         degraded = bool(bulk.failed_batches) or pass_rate < _HISTORY_MIN_PASS_RATE
         try:
             summary.history_counts = history_store.write_through(
@@ -528,6 +718,45 @@ def run_us_scan(
         signal_sets, adv_map, thresholds=config.thresholds,
         sector_rs_pctiles=sector_rs_pctiles,
     )
+    intraday_requested = phase is UsSessionPhase.REGULAR and load_intraday is not None
+    if intraday_requested:
+        shortlist = _intraday_shortlist(results, config)
+        requests = [
+            UsIntradayRequest(
+                symbol=result.symbol,
+                prior_close=meta[result.symbol]["prior_close"],
+                prior_high=meta[result.symbol]["prior_high"],
+                prior_low=meta[result.symbol]["prior_low"],
+                average_daily_volume20=meta[result.symbol]["average_daily_volume20"],
+                excd=meta[result.symbol]["excd"],
+            )
+            for result in shortlist
+        ]
+        summary.intraday_requested = len(requests)
+        try:
+            evidence_by_symbol = load_intraday(requests)
+        except Exception as exc:  # provider boundary: daily scan must remain available
+            summary.drop_reasons["intraday_provider_unavailable"] += 1
+            logger.warning("us_scan intraday provider unavailable (fail-soft): %s", exc)
+            evidence_by_symbol = {}
+        # A provider may return an unrelated symbol by mistake.  Do not let it enter the scan.
+        requested_symbols = {request.symbol for request in requests}
+        evidence_by_symbol = {
+            symbol: evidence
+            for symbol, evidence in evidence_by_symbol.items()
+            if symbol in requested_symbols and evidence.symbol == symbol
+        }
+        summary.intraday_loaded = len(evidence_by_symbol)
+        if len(evidence_by_symbol) < len(requests):
+            summary.drop_reasons["intraday_evidence_missing"] += (
+                len(requests) - len(evidence_by_symbol)
+            )
+        results, summary.intraday_typed = _enrich_intraday_results(
+            results,
+            evidence_by_symbol,
+            meta=meta,
+            thresholds=config.intraday_thresholds,
+        )
     typed = [r for r in results if r.candidate_types]
     summary.typed = len(typed)
     summary.drop_reasons["untyped_no_setup"] += len(results) - len(typed)
@@ -535,7 +764,7 @@ def run_us_scan(
     if len(typed) > len(selected):
         summary.drop_reasons["top_n_cut"] += len(typed) - len(selected)
 
-    status = "WARN" if (bulk.failed_batches or stale_symbols) else "OK"
+    status = "WARN" if (bulk.failed_batches or bulk.empty_symbols or stale_symbols) else "OK"
     data_quality = DataQuality(
         status=status, provider="yfinance", stale_symbols=tuple(stale_symbols)
     )
@@ -551,9 +780,20 @@ def run_us_scan(
             capture_price=meta[r.symbol]["capture_price"],
             capture_volume=meta[r.symbol]["capture_volume"],
             bar_revision=meta[r.symbol]["bar_revision"],
+            prior_close=meta[r.symbol]["prior_close"],
             prior_high=meta[r.symbol]["prior_high"],
             prior_low=meta[r.symbol]["prior_low"],
+            swing_support=meta[r.symbol]["swing_support"],
+            atr_at_scan=meta[r.symbol]["atr_at_scan"],
             resistance_52w=meta[r.symbol]["resistance_52w"],
+            vwap=meta[r.symbol]["vwap"],
+            orb_high=meta[r.symbol]["orb_high"],
+            orb_low=meta[r.symbol]["orb_low"],
+            orb_high_15m=meta[r.symbol]["orb_high_15m"],
+            orb_low_15m=meta[r.symbol]["orb_low_15m"],
+            origin=meta[r.symbol]["origin"],
+            feature_revision=meta[r.symbol]["feature_revision"],
+            missing_capabilities=meta[r.symbol]["missing_capabilities"],
             market_cap_usd=_cap_usd(r.symbol),
         )
         for r in selected
@@ -569,6 +809,7 @@ def run_us_scan(
         latest_completed_iso=latest_completed.isoformat(),
         sector_requested=load_sectors is not None,
         sector_map=sector_map,
+        intraday_requested=intraday_requested,
     )
     dest, run_id = write_us_candidate_file(
         inputs,

@@ -11,7 +11,9 @@
 
 UA 필수(회사명+연락처 · SEC 정책). 형식 = ``STOCKBOT research <메일>``. 메일은 코드 리터럴이
 아니라 :data:`SEC_CONTACT_EMAIL` 상수(호출부가 설정으로 덮을 수 있음)이며 로그로 출력하지 않는다.
-스로틀 10 req/s(분석 1건이 1~2콜이라 여유롭지만 SEC 정책을 코드로 지킨다). URL 에 키가 없어
+스로틀은 OS 임시경로의 파일 락+마지막 요청 시각을 모든 stockbot 프로세스가 공유해 합산 10 req/s를
+지킨다(분석 1건이 1~2콜이라 여유롭지만, 벌크 자식과 워커 본체가 겹쳐도 각자 10 req/s가 되지 않는다).
+URL 에 키가 없어
 httpx INFO 로깅 음소거는 불요(무키 — 2026-08-05 확인).
 
 경계: **read-only · 주문 무관**. ``us_trade`` → ``trade.shared`` 단방향(계약만 재사용).
@@ -32,6 +34,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import tempfile
 import time
 import urllib.request
 from collections import Counter
@@ -50,7 +54,12 @@ from trade.shared.contracts.company_analysis import (
     RepurchasePeriod,
     StatementScope,
 )
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.atomic_json import (
+    JSON_STATE_READ_ERRORS,
+    read_json_or_none,
+    write_json,
+)
+from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +77,14 @@ _CIK_MAP_SCHEMA = "us_cik_map.v1"
 _TIMEOUT_SEC = 60.0
 # 10 req/s = 최소 콜 간격 0.1s. 분석 1건은 1~2콜이라 사실상 무영향이지만 SEC 정책을 구조로 지킨다.
 _MIN_CALL_INTERVAL_SEC = 0.10
+_THROTTLE_SCHEMA = "sec_request_throttle.v1"
+# Windows temp는 사용자별이고 POSIX /tmp는 uid suffix로 사용자 간 권한 충돌을 피한다. repo/state
+# 루트에 두지 않는 이유 = 분석 워커·벌크 자식·수동 CLI가 서로 다른 상태 루트를 받아도 **SEC라는
+# 한 공급자 예산**은 공유해야 하기 때문이다. 파일은 요청 payload/자격증명을 담지 않고 epoch 1개뿐이다.
+_THROTTLE_SCOPE = str(os.getuid()) if hasattr(os, "getuid") else "user"
+_THROTTLE_ROOT = Path(tempfile.gettempdir()) / f"stockbot-sec-edgar-{_THROTTLE_SCOPE}"
+_THROTTLE_LOCK_PATH = _THROTTLE_ROOT / "request-rate.lock"
+_THROTTLE_STATE_PATH = _THROTTLE_ROOT / "request-rate.json"
 
 # 기간 길이(일) 분류 밴드. 회계 분기는 13주(91일)이나 4-4-5 달력에서 ±수일 흔들려 여유를 둔다.
 _QUARTER_MIN, _QUARTER_MAX = 80, 100        # 당분기 3개월
@@ -168,18 +185,84 @@ class SecCompanyFacts:
 
 FetchFn = Callable[[str], object]
 
-_last_call: dict[str, float] = {}
+
+class _SecRequestThrottle:
+    """프로세스 경계를 넘는 SEC 요청 시작 간격 직렬화기.
+
+    락을 기다리는 동안에는 네트워크 호출을 시작하지 않는다. 마지막 요청 시각 파일이 존재하지만
+    손상됐다면 모른다고 즉시 호출하지 않고 한 간격을 보수적으로 쉰 뒤 복구한다(fail-closed).
+    """
+
+    def __init__(
+        self,
+        lock_path: str | Path,
+        state_path: str | Path,
+        *,
+        interval_sec: float = _MIN_CALL_INTERVAL_SEC,
+        clock: Callable[[], float] | None = None,
+        sleeper: Callable[[float], None] | None = None,
+    ) -> None:
+        if not math.isfinite(interval_sec) or interval_sec <= 0:
+            raise ValueError("SEC throttle interval_sec must be finite and > 0")
+        self._lock_path = Path(lock_path)
+        self._state_path = Path(state_path)
+        self._interval = float(interval_sec)
+        self._clock = clock or time.time
+        self._sleep = sleeper or time.sleep
+
+    def wait(self) -> None:
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock_path.open("a+b") as handle:
+            try_lock_exclusive(handle, nonblocking=False)
+            try:
+                existed = self._state_path.exists()
+                unreadable = False
+                try:
+                    raw = read_json_or_none(self._state_path)
+                except JSON_STATE_READ_ERRORS:
+                    raw = None
+                    unreadable = existed
+                last = None
+                if isinstance(raw, dict) and raw.get("schema") == _THROTTLE_SCHEMA:
+                    value = raw.get("last_request_epoch")
+                    if (
+                        not isinstance(value, bool)
+                        and isinstance(value, (int, float))
+                        and math.isfinite(float(value))
+                    ):
+                        last = float(value)
+                    else:
+                        unreadable = True
+                elif raw is not None:
+                    unreadable = True
+
+                now = self._clock()
+                if unreadable:
+                    # 마지막 호출 시각을 모르므로 즉시 호출해 burst를 만들지 않는다.
+                    self._sleep(self._interval)
+                elif last is not None:
+                    elapsed = now - last
+                    wait = self._interval if elapsed < 0 else self._interval - elapsed
+                    if wait > 0:
+                        self._sleep(wait)
+                stamp = self._clock()
+                write_json(
+                    self._state_path,
+                    {"schema": _THROTTLE_SCHEMA, "last_request_epoch": stamp},
+                )
+            finally:
+                unlock(handle)
+
+
+_SEC_REQUEST_THROTTLE = _SecRequestThrottle(
+    _THROTTLE_LOCK_PATH,
+    _THROTTLE_STATE_PATH,
+)
 
 
 def fetch_sec_document(url: str) -> bytes:
-    """UA 필수·10 req/s 공용 SEC GET. JSON·XML 클라이언트가 같은 스로틀을 공유한다."""
-    now = time.monotonic()
-    last = _last_call.get("t")
-    if last is not None:
-        wait = _MIN_CALL_INTERVAL_SEC - (now - last)
-        if wait > 0:
-            time.sleep(wait)
-    _last_call["t"] = time.monotonic()
+    """UA 필수·합산 10 req/s SEC GET. JSON·XML·모든 프로세스가 같은 슬롯을 공유한다."""
+    _SEC_REQUEST_THROTTLE.wait()
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:  # fixed SEC hosts
         return resp.read()

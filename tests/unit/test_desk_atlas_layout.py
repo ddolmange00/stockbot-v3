@@ -1,3 +1,6 @@
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
 _HTML = (
@@ -123,9 +126,119 @@ def test_news_lens_and_watchlist_consume_saved_news_with_ai_interpretation() -> 
 def test_metric_lens_surfaces_us_earnings_estimates_and_honest_kr_gap() -> None:
     body = _HTML[_HTML.index("function atlasEarningsExpectationsCard(s)") :]
     assert "eps_estimate" in body and "revenue_estimate" in body
+    assert "eps_prior_year_actual" in body and "eps_yoy_status" in body
+    for reading in ("증익 예상", "감익 예상", "흑자전환 예상", "적자전환 예상"):
+        assert reading in body
     assert "fmtBigUSD" in body
+    assert body.index("filter(function(r){return r.eps_estimate!=null||r.revenue_estimate!=null;})") < body.index("slice(0,12)")
+    assert "미제공 일정" in body
     assert "실적 컨센서스 미수집" in body
     assert "예상 숫자를 만들지 않습니다" in body
+
+
+def test_metric_lens_renders_exact_prior_year_eps_comparison_in_node_vm(tmp_path) -> None:
+    """미장 예정 실적 reader 필드가 실제 카드 HTML의 판정·근거로 소비된다.
+
+    문자열 등록만 검사하면 필드명은 남았지만 렌더러가 깨진 회귀를 놓친다. Node가
+    없으면 검증하지 못했다고 skip하고, 있으면 실제 함수를 스텁 위에서 실행한다."""
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+
+        pytest.skip("node 부재 — 실적 비교 카드 런타임 검증 미실행")
+
+    stubs = r"""
+function esc(v){return String(v==null?'':v);}
+function fmtNum(v){return String(v==null?'—':v);}
+function fmtDec(v,d){return v==null?'—':Number(v).toFixed(d);}
+function fmtPct(v,o){return v==null?'—':((Number(v)>0&&o&&o.signed)?'+':'')+Number(v).toFixed((o&&o.digits)||1)+'%';}
+function fmtBigUSD(v){return v==null?'—':'$'+String(v);}
+function nm(v){return v;}
+function blankBlock(){return '<div>blank</div>';}
+function cardT(a,title,meta,body){return title+'|'+meta+'|'+body;}
+"""
+    case = r"""
+const rendered=atlasEarningsExpectationsCard({
+  us_market:{earnings:[
+    {date:'2026-09-08',symbol:'BRZE',hour:'amc',eps_estimate:0.20,revenue_estimate:1000000,
+     eps_prior_year_actual:0.15,eps_yoy_status:'PROFIT_GROWTH',eps_yoy_pct:33.333},
+    {date:'2026-09-09',symbol:'LOSS',hour:'bmo',eps_estimate:-0.10,revenue_estimate:null,
+     eps_prior_year_actual:null,eps_yoy_status:'UNAVAILABLE',eps_yoy_pct:null}
+  ]},
+  kr_earnings:{rows:[{date:'2026-09-10',symbol:'005930',basis:'statutory'}]}
+});
+process.stdout.write(rendered);
+"""
+    source = tmp_path / "desk_earnings_comparison_case.js"
+    source.write_text(
+        stubs + _fn("earningsHourKo") + _fn("atlasEarningsExpectationsCard") + case,
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node, str(source)], capture_output=True, text=True, encoding="utf-8"
+    )
+    assert proc.returncode == 0, f"실적 비교 카드 런타임 실패:\n{proc.stderr}"
+    rendered = proc.stdout
+
+    assert '<th class="l">전년동기 비교</th>' in rendered
+    assert "증익 예상" in rendered
+    assert "전년 0.15 → 예상 0.20 (+33.3%)" in rendered
+    assert "적자 예상 · 전년동기 미수집" in rendered
+    assert "<th>전년동기 EPS</th>" not in rendered  # 비교 셀과 중복하지 않는다
+
+
+def test_macro_prediction_probability_stays_separate_from_forecast_in_node_vm(tmp_path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+
+        pytest.skip("node 부재 — 거시 예측시장 런타임 검증 미실행")
+
+    stubs = r"""
+function esc(v){return String(v==null?'':v);}
+function httpsHref(v){var s=String(v||'');return /^https:\/\//i.test(s)?s:'';}
+function fmtPct(v,o){return Number(v).toFixed((o&&o.digits)||1)+'%';}
+function fmtKstStamp(v){return String(v||'');}
+"""
+    case = r"""
+const snapshot={macro_release_analysis:{upcoming:[{
+  event_id:'US:BLS:CPI:2026-09-11',kind:'CPI',scheduled_at_utc:'2026-09-11T12:30:00Z',
+  survey_consensus:0.3,model_nowcast:0.347,prediction_markets:[
+    {provider:'POLYMARKET',provider_route:'POLYGON_ONCHAIN',
+     mapping_basis:'EXACT_ONCHAIN_TOKEN_REGISTRY',probability_basis:'LAST_CONFIRMED_ONCHAIN_FILL',
+     confirmation_basis:'POLYGON_FINALIZED_BLOCK_TAG',decision_use:'CONTEXT_ONLY',
+     probability:0.63,question:'Will CPI be above 3%?',outcome_label:'Yes',
+     observed_at_utc:'2026-08-27T01:02:03Z',source_url:'https://polymarket.com/event/cpi-above-3',
+     evidence_url:'https://polygonscan.com/tx/0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#eventlog'},
+    {provider:'OTHER',mapping_basis:'EXACT_ONCHAIN_TOKEN_REGISTRY',decision_use:'CONTEXT_ONLY',probability:0.99}
+  ]
+}]}};
+const next=macroNextRelease(snapshot,'CPI');
+const probabilityOnly=macroNextRelease({macro_release_analysis:{upcoming:[{
+  kind:'CPI',scheduled_at_utc:'2026-09-11T12:30:00Z',prediction_markets:next.predictions
+}]}},'CPI');
+process.stdout.write(JSON.stringify({next:next,probabilityOnly:probabilityOnly,html:macroPredictionMarketsHtml(next)}));
+"""
+    source = tmp_path / "desk_macro_prediction_case.js"
+    source.write_text(
+        stubs + _fn("macroNextRelease") + _fn("macroPredictionMarketsHtml") + case,
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node, str(source)], capture_output=True, text=True, encoding="utf-8"
+    )
+    assert proc.returncode == 0, f"거시 예측시장 런타임 실패:\n{proc.stderr}"
+    rendered = json.loads(proc.stdout)
+
+    assert rendered["next"]["forecast"] == 0.3
+    assert rendered["next"]["src"] == "설문"
+    assert len(rendered["next"]["predictions"]) == 1
+    assert rendered["probabilityOnly"]["forecast"] is None
+    assert "시장확률" in rendered["html"] and "63.0%" in rendered["html"]
+    assert "CONTEXT_ONLY" in rendered["html"]
+    assert "현재 호가/호가창 아님" in rendered["html"]
+    assert "체결 증거" in rendered["html"]
+    assert "https://polymarket.com/event/cpi-above-3" in rendered["html"]
 
 
 def test_briefing_uses_completed_session_and_does_not_clamp_house_view() -> None:
@@ -148,6 +261,23 @@ def test_research_and_decision_context_lenses_render_real_readers() -> None:
     assert "whaleEventLabel" in _HTML
 
 
+def test_people_radar_renders_original_digest_and_observed_reactions() -> None:
+    """owner 2026-08-26: 고정 템플릿만 반복하던 레이더 — 원문 실독 해석과 확인 자산 실관측을
+    렌더하고, 생산 전/폐기/대기를 '정상'으로 위장하지 않는다."""
+    assert "function radarDigestHtml(d)" in _HTML
+    assert "AI 원문 해석" in _HTML
+    assert "원문 AI 해석 대기" in _HTML and "원문 AI 해석 폐기" in _HTML
+    assert "CONTEXT_ONLY — 단독 매매 근거 아님" in _HTML
+    assert "function radarReactionHtml(rr)" in _HTML
+    assert "확인 자산 실관측" in _HTML
+    assert "확인 판정" in _HTML
+    assert "발표 후 첫 정규장 종가 대기" in _HTML
+    # 우선순위 카드는 관측치가 있으면 숙제("확인하라")가 아니라 실측값을 싣는다.
+    priority = _HTML[_HTML.index("function socialRadarPriorityCard(s)") :]
+    assert "reaction_reading" in priority
+    assert "확인 판정(결정적 규칙)" in priority
+
+
 def test_company_research_keeps_last_ai_summary_visible_during_refresh() -> None:
     assert "['research','카이브로스 리서치'],['sum','요약']" in _HTML
     assert "if(k==='research') return companyResearchTabHtml" in _HTML
@@ -168,7 +298,23 @@ def test_company_research_keeps_last_ai_summary_visible_during_refresh() -> None
 
 
 def test_desk_boot_and_poll_use_lightweight_surface_projection() -> None:
-    assert _HTML.count("fetch('/api/desk/surface')") == 3
+    # 부팅·브리핑 폴은 경량 projection, 전체 surface는 상세 화면/분석 완료 확인에만 사용한다.
+    assert _HTML.count("fetch('/api/desk/surface')") == 2
+    assert "fetch('/api/desk/briefing')" in _HTML
+    assert "function fetchBootBriefing()" in _HTML
+    assert "앱 시작 최신 자료 갱신 대기 중" in _HTML
+
+
+def test_macro_interpretation_uses_observed_actuals_before_slicing() -> None:
+    body = _fn("economicInterpretationCard")
+    assert body.index("what_changed!=='ACTUAL_UNAVAILABLE'") < body.index("slice(0,12)")
+    assert "CURRENT_OFFICIAL_SERIES" in body
+    assert "가격반응 미수집" in body
+
+
+def test_stored_surface_cannot_render_expired_watch_scenario_as_active() -> None:
+    assert "function scenarioExpired(r)" in _HTML
+    assert "r.symbol===code&&!scenarioExpired(r)" in _HTML
 
 
 def test_watchlist_separates_registration_return_from_today_move() -> None:
@@ -374,6 +520,31 @@ def test_watchlist_rows_carry_their_own_collected_news() -> None:
     assert ".wl-news-line{font-size:var(--fs-xs)" in _HTML
 
 
+def test_watchlist_detail_panel_can_collapse_and_release_the_full_table_width() -> None:
+    """11열 원장은 우측 미리보기와 폭을 강제로 나누지 않고 사용자가 상세를 접을 수 있다."""
+    for contract in (
+        ".watch-workspace.preview-closed{grid-template-columns:minmax(0,1fr)}",
+        ".watch-preview-pane[hidden]{display:none}",
+        ".watch-table{min-width:1320px}",
+    ):
+        assert contract in _HTML
+
+    toggle = _fn("wlPreviewToggleHtml")
+    assert 'aria-controls="watchPreviewPane"' in toggle
+    assert "aria-expanded" in toggle
+    assert "상세 접기" in toggle and "상세 펼치기" in toggle
+
+    state = _fn("wlTogglePreview")
+    assert "_wlPreviewOpen=!_wlPreviewOpen" in state
+    assert "localStorage.setItem(_wlPreviewStorageKey" in state
+    assert "btn.focus()" in state
+
+    watch = _fn("renderWatch")
+    assert "watch-workspace'+(_wlPreviewOpen?'':' preview-closed')" in watch
+    assert 'id="watchPreviewPane"' in watch and " hidden')" in watch
+    assert "if(_wlPreviewOpen&&selRow) wlLoadPreviewChart(selRow)" in watch
+
+
 def test_source_health_is_consumed_by_the_system_control_view() -> None:
     """소스 헬스(desk_source_health.v1)는 생산만 되고 화면 소비자가 0 이었다(§3-O 생산자→소비자).
 
@@ -397,6 +568,48 @@ def test_source_health_is_consumed_by_the_system_control_view() -> None:
     assert "실데이터 성공 기록 없음" in row
     tone = _fn("srcHealthTone")
     assert "r.data_bearing" in tone
+
+
+def test_dense_widget_tabs_share_one_roving_keyboard_contract() -> None:
+    """렌즈·시장·리포트 탭은 모양만 탭이 아니라 선택 상태와 키보드 동작을 공유한다."""
+    for helper in ("tabId", "tabAttrs", "tabPanel", "activateTabButton", "handleTabKeydown"):
+        assert f"function {helper}(" in _HTML
+    keyboard = _fn("handleTabKeydown")
+    for key in ("ArrowLeft", "ArrowRight", "Home", "End"):
+        assert key in keyboard
+    attrs = _fn("tabAttrs")
+    for contract in ("aria-selected", "tabindex", "aria-controls"):
+        assert contract in attrs
+    for label in ("브리핑 세션", "스캔 시장", "자동매매 시장", "종목 분석 구획"):
+        assert f'role="tablist" aria-label="{label}"' in _HTML
+    for group in ("brief-lens", "brief-report", "scan", "auto", "analysis"):
+        assert f"tabAttrs('{group}'" in _HTML
+    assert "if(handleTabKeydown(e)) return;" in _HTML
+
+
+def test_widget_polish_keeps_flat_status_and_removes_decorative_side_accents() -> None:
+    """상태는 고정 셸+텍스트로, 강조는 전면 경계로 표현해 왼쪽 색선 의존을 없앤다."""
+    for selector in (
+        ".atlas-status-shell{",
+        ".atlas-status-metric{",
+        ".atlas-status-track{",
+        ".atlas-surface .subtab{flex:0 0 auto;min-height:38px",
+        ".atlas-surface>.brief-lenses .brief-lens{position:relative;flex:0 0 auto;min-height:40px",
+        ".rail .navitem{justify-content:center;min-height:44px",
+        ".rail .group-label,#railNote{display:none}",
+    ):
+        assert selector in _HTML
+    health = _fn("sourceHealthCard")
+    for label in ("전체 소스", "정상", "결손", "이상", "정상 소스 비율"):
+        assert label in health
+    assert "role=\"progressbar\"" in health and "aria-valuenow" in health
+    assert "transform:scaleX(" in health
+    for old_accent in (
+        "border-left:3px solid var(--accent-line)",
+        "border-left:2px solid var(--accent-line)",
+        "border-left:2px solid var(--warn)",
+    ):
+        assert old_accent not in _HTML
 
 
 def test_external_context_signal_layer_is_shown_with_its_own_authority() -> None:
@@ -461,6 +674,26 @@ def test_composition_slate_shows_its_evidence_sector_and_deferred_queue() -> Non
     assert "ev.axis_note" in held and "매도 신호가 아닙니다" in held
 
 
+def test_portfolio_wires_scanner_measurement_api() -> None:
+    """SB-4 M4: /api/shadow 는 소비자 0(영구 미렌더)이었다(§3-O 생산자→소비자).
+
+    포트폴리오 로더가 실fetch 하고 renderPortfolio 가 측정 카드를 실렌더해야 하며, 리포트 부재는
+    offline-honest(사유 표기)로 낸다 — 라우트 제거 대신 재배선이 해결이다(§3-O⑤)."""
+    loader = _fn("loadPortfolio")
+    assert "_pfFetch('/api/shadow')" in loader
+    assert "_SHM=" in loader
+    assert "pfScannerMeasureCard(_SHM)" in _fn("renderPortfolio")
+
+    card = _fn("pfScannerMeasureCard")
+    # offline-honest: 리포트 미산출은 사유와 함께 — "측정 0"을 "효과 없음"으로 읽히게 두지 않는다.
+    assert "blankBlock" in card and "미측정" in card
+    # verdict passthrough 필드 실소비(재계산 0).
+    for key in ("accepted_hit_rate", "universe_opportunity_rate", "rejected_missed_rate",
+                "per_gate", "recoverable_missed_per_100_admitted", "per_tag",
+                "overall_hit_rate", "performance_series", "data_status", "source_file"):
+        assert key in card, f"스캐너 측정 카드가 {key} 를 읽지 않는다"
+
+
 def test_us_cross_section_screen_card_consumes_its_own_api_and_stays_honest() -> None:
     """US-1 횡단면 스크린은 생산자·API 만 있고 화면 소비자가 0 이었다(§3-O 생산자→소비자).
 
@@ -474,13 +707,18 @@ def test_us_cross_section_screen_card_consumes_its_own_api_and_stays_honest() ->
     assert "blankBlock({blank_reason:d.blank_reason, error:d.error, status:d.status}" in card
     for key in ("d.universe_count", "d.ranked_count", "d.excluded_count",
                 "d.exclusion_reason_counts", "d.effective_axis_exposure",
+                "d.realized_axis_exposure", "d.family_row_counts",
                 "d.design_weight_covered", "d.missing_design_axes", "d.momentum_window",
                 "d.fiscal_vintage_summary", "d.notes", "d.source_file"):
         assert key in card, f"스크린 카드가 {key} 를 읽지 않는다"
     # 행 = 심볼·섹터·family percentile·근거 축 원값.
     for key in ("r.family_scores", "r.axis_values", "r.sector", "r.percentile_basis",
-                "r.composite_score", "r.market_cap_usd", "r.blank_reasons", "r.flags"):
+                "r.composite_score", "r.market_cap_usd", "r.total_equity_asof",
+                "r.median_dollar_volume_usd", "r.shares_asof", "r.blank_reasons",
+                "r.flags"):
         assert key in card, f"스크린 행이 {key} 를 읽지 않는다"
+    assert "SECTOR_WITH_MARKET_FALLBACK" in card and "섹터+전시장" in card
+    assert "실현 노출" in card and "설계상 유효" in card and "등재 표본" in card
     assert "csBar(f.value" in card and "csBar(f.quality" in card and "csBar(f.momentum" in card
     # 미장 축 색 관례(서양식) — 국장 clsOf/pct 를 쓰면 색이 정반대 뜻이 된다.
     assert "usPct(Number(av.momentum_12_1)*100)" in card
@@ -488,15 +726,17 @@ def test_us_cross_section_screen_card_consumes_its_own_api_and_stays_honest() ->
     # 포맷터 SSOT — 카드가 toFixed·통화 기호를 직접 조립하지 않는다.
     assert "toFixed(" not in card
     assert "fmtBigUSD(r.market_cap_usd)" in card and "fmtPrice(r.close,'US')" in card
+    assert "fmtBigUSD(r.median_dollar_volume_usd)" in card
+    assert "60일 중앙" in card
     # 행 클릭 = 미장 분석 진입(국장 openAnalysis 직행 금지 — 시장 각인이 사라진다).
     assert "openMarketSymbol(\\''+esc(sym)+'\\',\\'US\\')" in card
     # 스냅샷 notes 는 요약하지 않고 그대로 싣는다(생산자가 각인한 경계·한계).
     assert "(d.notes||[]).forEach" in card
     assert "기대수익률이 아닙니다" in card
 
-    # 정산 미구현을 "측정했더니 0"으로 읽지 않게 한다.
+    # 정산기 가동 중 0셀을 "효과 0"으로 읽지 않고 지평 대기로 표시한다.
     cell = _fn("usScrForwardCell")
-    assert "fw.settlement_implemented" in cell and "판정 전" in cell
+    assert "fw.settlement_implemented" in cell and "지평 대기" in cell
     block = _fn("usScrForwardBlock")
     assert "fw.settlement_blank_reason" in block and "h.pending_reason" in block
     assert "fw.primary_horizon_days" in block and "fw.required_monthly_observations" in block
@@ -505,18 +745,21 @@ def test_us_cross_section_screen_card_consumes_its_own_api_and_stays_honest() ->
     reason = _fn("usScrReasonKo")
     assert "return s;" in reason
     assert "momentum_history_missing:'가격 원장에 이 종목 봉이 없음'" in _HTML
+    assert "liquidity_history_missing:'가격 원장에 유동성 관측 봉이 없음'" in _HTML
+    assert "liquidity_window_unusable:'60일 창의 유효 거래대금 봉 부족" in _HTML
     assert "sec_facts_missing:'SEC 재무 미수집'" in _HTML
     assert "financials_filed_after_session:'등재 세션 이후 접수된 공시" in _HTML
 
 
 def test_us_shadow_perf_card_states_the_current_gap_and_decomposes_exits() -> None:
-    """빈 원장 사유는 **현재 사실**이어야 한다 — 승인 사슬은 복구됐고 러너 기동만 남았다.
+    """빈 체결 원장과 armed-but-denied 원장을 섞지 않고, 청산 분해도 그대로 보존한다.
 
     표본이 생기면 사유별 청산 분해와 사다리 티어가 채워지되, 티어는 왕복의 마지막 leg 기준임을
     명시한다(부분익절 leg 은 EXIT_SIGNAL 원장에 있고 이 payload 에 없다)."""
     card = _fn("usPerfCard")
     assert "가동된 적 없" not in card, "구 '가동된 적 없음' 서술이 남아 있다"
-    assert "러너(U4) 기동만 남았습니다" in card
+    assert "진입 보류 기회는 아래 deny 원장에서 별도로 확인합니다" in card
+    assert "usEntryDenyBlock(d)" in card
     assert "r.exit_tier" in card and "US_EXIT_TIER_KO[tier]" in card
     assert "usExitBreakdown(closed)" in card
     assert "usExitReasonKo(r.exit_reason)" in card
@@ -533,3 +776,9 @@ def test_us_shadow_perf_card_states_the_current_gap_and_decomposes_exits() -> No
     # 손실이 이익처럼 보이던 표기 사고(Math.abs 뒤 음수 기호 유실)의 회귀 락.
     usd = _fn("usdText")
     assert "sign=n<0?'-'" in usd
+
+    deny = _fn("usEntryDenyBlock")
+    assert "x.by_reason" in deny and "x.recent" in deny
+    assert "실제로 닿았지만" in deny and "후보 수가 아니라" in deny
+    for reason in ("kill_switch_active", "us_macro_event_soon", "EVENT_GATE_UNREADABLE"):
+        assert f"{reason}:'" in _HTML

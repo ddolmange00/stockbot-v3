@@ -744,13 +744,14 @@ def _manage_ladder() -> dict[str, Any]:
 
 def _us_scan() -> dict[str, Any]:
     from us_trade.observe import us_scout
+    from us_trade.observe.us_intraday import UsIntradayThresholds
     from us_trade.observe.us_scan import UsScanConfig
     from us_trade.observe.us_scout import FAMILY_WEIGHTS, UsScoutThresholds
     from us_trade.strategy.us_catalog import US_STRATEGY_SEEDS
 
     seeds = [_jsonable(seed) for seed in US_STRATEGY_SEEDS]
-    # 당일 provider 가 없어 intraday 축을 중립 고정한 값 — 모듈 상수가 아니라 함수 안 대입이라
-    # 소스에서 읽는다(고정값을 "측정된 점수"로 오해하지 않도록 사실을 그대로 낸다).
+    # 완료 일봉 단계의 base intraday 점수. REGULAR에서는 U7-a bounded KIS enrichment가 실제
+    # 횡단면 순위로 교체한다 — 이 스칼라 자체를 최종 장중 점수로 오해하지 않게 두 층을 함께 낸다.
     intraday_fixed = _local_const(_tree(us_scout), "score_cross_section", "intraday")
     return {
         "thresholds": _params("us_trade.observe.us_scout:UsScoutThresholds", UsScoutThresholds()),
@@ -778,9 +779,21 @@ def _us_scan() -> dict[str, Any]:
             "us_trade.observe.us_scout:score_cross_section (intraday=)",
         "intraday_quality_fixed_source_kind": "function_local_literal_ast_extracted",
         "intraday_quality_fixed_note": (
-            "완료봉만으로는 장중 엣지를 주장할 수 없어 중립 고정이다 — 측정된 점수가 아니다"
-            "(당일 provider 신설 전까지)."
+            "완료 일봉 base는 장중 엣지를 주장하지 않아 중립이다. REGULAR 스캔에서는 상위 "
+            "shortlist의 완성 KIS 1분봉 actual-open/time-adjusted-RVOL 횡단면 점수로 교체한다."
         ),
+        "intraday_enrichment": {
+            "source": "us_trade.observe.us_intraday",
+            "phase": "REGULAR",
+            "thresholds": _params(
+                "us_trade.observe.us_intraday:UsIntradayThresholds",
+                UsIntradayThresholds(),
+            ),
+            "complete_minutes_only": True,
+            "opening_bar_required": True,
+            "opening_window_minutes": 15,
+            "provider": "kis_overseas_minute",
+        },
         "strategy_seeds": {
             "source": "us_trade.strategy.us_catalog:US_STRATEGY_SEEDS",
             "total": len(US_STRATEGY_SEEDS),

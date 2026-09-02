@@ -441,7 +441,7 @@ def _facts_for(
                     "symbol", "rank", "context_score", "intraday_potential_score",
                     "swing_context_score", "candidate_types", "engine_family_scores",
                     "key_levels", "activation_required", "risk_flags", "engine_votes",
-                    "capture_price",
+                    "capture_price", "atr_at_scan",
                 )
             },
             "candidate_evidence": pick(
@@ -723,6 +723,7 @@ def _publish_plan(
         source_model=plan["model"] or "NO_MODEL",
         source_prompt_revision=US_PROMPT_REVISION,
         source_fact_fingerprint=plan["facts_fingerprint"],
+        cohort_tags=plan["cohort_tags"],
     )
 
 

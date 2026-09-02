@@ -134,6 +134,37 @@ def test_offline_when_no_trade_events(tmp_path):
     assert st["kpis"]["realized_net_usd_total"] is None
     assert st["open_positions"] == [] and st["closed_feed"] == []
     assert st["entries"] == {"n_open": 0, "n_closed": 0, "n_total": 0, "n_symbols": 0}
+    assert st["entry_denies"]["tracking_status"] == "UNKNOWN"
+
+
+def test_entry_denies_remain_visible_without_any_trade_events(tmp_path):
+    from us_trade.manage.us_entry_deny import UsEntryDenyLedger, UsEntryDenyRecord
+
+    ledger_dir = tmp_path / "ledger" / "counterfactual"
+    ledger = UsEntryDenyLedger(ledger_dir)
+    assert ledger.record(UsEntryDenyRecord(
+        at_utc=_TS,
+        trading_date="2026-07-13",
+        symbol="NVDA",
+        reason="kill_switch_active",
+        playbook="52W_HIGH_PULLBACK",
+        plan_id="p1",
+        strategy_id="US-S02_52W_HIGH_PULLBACK",
+        leg_index=1,
+        limit_price=99.0,
+        observed_price=98.9,
+        gate_holds=("kill_switch_active",),
+        comparison_arm="LLM_SELECTED",
+    )) is True
+
+    st = _reader(tmp_path).state()
+
+    assert st["available"] is False  # 체결 원장과 deny 원장을 같은 성과 표본으로 섞지 않는다.
+    deny = st["entry_denies"]
+    assert deny["tracking_status"] == "TRACKED"
+    assert deny["total"] == 1 and deny["by_reason"] == {"kill_switch_active": 1}
+    assert deny["recent"][0]["symbol"] == "NVDA"
+    assert deny["recent"][0]["limit_price"] == pytest.approx(99.0)
 
 
 # ----------------------------------------------------------------- 청산 집계(net USD)
@@ -163,6 +194,32 @@ def test_closed_win_and_loss_net_usd(tmp_path):
     assert feed["BBB"]["net_usd"] == pytest.approx(-200.0)
     assert feed["BBB"]["net_r"] == pytest.approx(-1.0)
     assert feed["BBB"]["exit_reason"] == "PROTECTIVE_STOP_HIT"
+
+
+def test_new_closed_record_uses_persisted_actual_fill_r_not_entry_plan_r(tmp_path):
+    entry = _entry_event("t1", "AAA", entry=100.0, stop=93.6, qty=60)
+    closed = _closed_event("t1", net_usd=480.0, exit_price=108.0, qty=60)
+    closed["payload"].update({
+        "pnl": {
+            "realized_net_pnl_krw": 480.0,
+            "realized_r_multiple": 1.0,
+        },
+        "risk_per_share": 8.0,
+        "planned_risk_per_share": 6.4,
+        "r_multiple_basis": "REALIZED_ENTRY_MINUS_INITIAL_STOP",
+    })
+    _write_ledger(tmp_path, [entry, closed])
+    _write_book(tmp_path, _book([], realized=480.0))
+
+    st = _reader(tmp_path).state()
+
+    # 구 리더 재계산이면 480/(6.4*60)=1.25로 부풀지만 생산자 실제 R=1.0을 우선한다.
+    assert st["kpis"]["avg_net_r"] == pytest.approx(1.0)
+    row = st["closed_feed"][0]
+    assert row["net_r"] == pytest.approx(1.0)
+    assert row["risk_per_share_usd"] == pytest.approx(8.0)
+    assert row["plan_risk_per_share_usd"] == pytest.approx(6.4)
+    assert row["r_multiple_basis"] == "REALIZED_ENTRY_MINUS_INITIAL_STOP"
 
 
 # ----------------------------------------------------------------- 오픈 포지션(book flat 스키마)

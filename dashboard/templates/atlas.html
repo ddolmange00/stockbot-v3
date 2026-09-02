@@ -63,17 +63,21 @@
   .flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:10px 0}
   .node{flex:1 1 140px;min-width:120px;background:var(--bg-surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
   .node b{display:block;font-size:12px}
-  .node span{display:block;color:var(--text-3);font-size:11px;margin-top:4px}
+  .node span{display:block;color:var(--text-3);font-size:11px;margin-top:4px;overflow-wrap:anywhere}
   .arrow{align-self:center;color:var(--accent-line);font-size:16px;flex:0 0 auto}
   table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
   th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--hairline);vertical-align:top}
   th{color:var(--text-3);font-weight:620;font-size:11px}
-  code,.path{font-family:var(--font-num);font-size:11px;color:var(--text-2)}
+  code,.path{font-family:var(--font-num);font-size:11px;color:var(--text-2);overflow-wrap:anywhere;word-break:break-word}
   details{border:1px solid var(--hairline);border-radius:10px;padding:8px 12px;margin:8px 0;background:var(--bg-surface-3)}
   summary{cursor:pointer;font-weight:620}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-  @media (max-width:860px){.toc{display:none}.grid2{grid-template-columns:1fr}.main{padding:18px 14px 64px}}
-  .callout{border-left:3px solid var(--accent-line);padding:8px 12px;background:var(--accent-soft);border-radius:0 10px 10px 0;margin:12px 0;font-size:var(--fs-sm)}
+  @media (max-width:860px){
+    .toc{display:none}.grid2{grid-template-columns:1fr}.main{padding:18px 14px 64px}
+    table{display:block;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain}
+  }
+  @media (max-width:560px){.titlebar{padding:0 12px;gap:8px}.titlebar>.sub{display:none}.theme-btn{padding:6px 8px}}
+  .callout{border:1px solid color-mix(in srgb,var(--accent-line) 48%,var(--border));padding:8px 12px;background:var(--accent-soft);border-radius:10px;margin:12px 0;font-size:var(--fs-sm)}
 
   /* ── 판단 방법론 ─────────────────────────────────────────────────────────────
      수치는 /api/desk/methodology 계약값만 주입한다(.mv 슬롯). 하드코딩 금지. */
@@ -373,7 +377,7 @@
           </div>
         </div>
         <div class="card">
-          <p>화면 소스: <code>/api/portfolio</code>(NAV·목표), <code>/api/shadow_perf</code>(반사실 성과), <code>/api/cohort</code>(EOD net-R), <code>/api/core_screen</code>(장기 스크린 — 편입 버튼이 아님).</p>
+          <p>화면 소스: <code>/api/portfolio</code>(NAV·목표), <code>/api/shadow_perf</code>(반사실 성과), <code>/api/cohort</code>(EOD net-R), <code>/api/core_screen</code>(장기 스크린 — 편입 버튼이 아님), <code>/api/shadow</code>(스캐너 측정 — 과필터·태그 lift·채택 적중률).</p>
           <p>Position Review는 같은 종목이어도 <code>BOT_SHADOW</code>와 <code>MANUAL_EXTERNAL</code>을 다른 position id·권한으로 보여 준다. 수동 상세는 시나리오를 합성하지 않는다.</p>
         </div>
 
@@ -841,7 +845,7 @@
               <text x="296" y="150" text-anchor="end" class="fg-t">시간 손절</text>
               <text x="24" y="166" class="fg-t">세션 경과</text>
             </svg>
-            <p class="figcap"><b>52주 고가 눌림 사다리</b> — 미장에서 <b>실제로 도는 유일한 셋업</b>이다. 고가에 붙은 종목이 물러날 때 <b>지정가 두 자리</b>만 걸어 둔다(추격 매수 없음 — 시장가 진입 자체가 없다). 대기선 깊이는 전일 레인지에서 파생하고, 목표는 고정 R 배수이고, 정해진 세션 안에 안 움직이면 시간 손절로 자리를 비운다.</p>
+            <p class="figcap"><b>52주 고가 눌림 사다리</b> — 미장의 기본 스윙 셋업이다. U7-a 이후 실제 시가 갭과 시간보정 거래량을 확인한 갭 지속·장중 모멘텀 셋업도 같은 승인·지정가·kill/event 방화벽 아래에서 섀도우로 측정한다. 고가에 붙은 종목이 물러날 때 <b>지정가 두 자리</b>만 걸어 두며 시장가로 추격하지 않는다.</p>
           </div>
           <div>
             <table class="dense">
@@ -858,7 +862,7 @@
             </table>
             <p class="note">가중은 문헌의 <b>강·중·보조 서열</b>을 그대로 옮긴 것이지 최적화 결과가 아니다 — 정밀한 소수점을 지어내지 않았다. 상위 <span class="mv" data-mv="us_scan.scan_config.top_n" data-mv-fmt="int">—</span>종목을 후보로 쓴다(스윙 <span class="mv" data-mv="us_scan.scan_config.swing_top_n" data-mv-fmt="int">—</span> + 이벤트 <span class="mv" data-mv="us_scan.scan_config.event_top_n" data-mv-fmt="int">—</span>). <b>없는 신호는 벌점이 아니라 생략</b>이라, 이력이 짧은 종목이 구조적으로 묻히지 않는다.</p>
             <div class="mnote">
-              미장 후보의 <b>장중 質은 고정 중립값</b>(<span class="mv" data-mv="us_scan.intraday_quality_fixed">—</span>)이다 — 당일 장중 데이터 없이 장중 우열을 주장하지 않겠다는 뜻이고, <b>없는 정보를 0으로도 100으로도 채우지 않는</b> 규율의 예다. 전략 시드는 <span class="mv" data-mv="us_scan.strategy_seeds.total" data-mv-fmt="int">—</span>개지만 <b>실사용은 <span class="mv" data-mv="us_scan.strategy_seeds.active_count" data-mv-fmt="int">—</span>개</b>(권한 <span class="mv" data-mv="us_scan.strategy_seeds.active_authority">—</span>)이고 나머지는 관측 전용이다.
+              완료 일봉 단계의 장중 점수는 중립값(<span class="mv" data-mv="us_scan.intraday_quality_fixed">—</span>)으로 두어 없는 당일 정보를 만들지 않는다. 정규장에는 일봉 상위 <span class="mv" data-mv="us_scan.scan_config.intraday_probe_top_n" data-mv-fmt="int">—</span>종목만 KIS 완성 1분봉으로 보강해 실제 시가 갭·시간보정 거래량을 잰다. 전략 시드 <span class="mv" data-mv="us_scan.strategy_seeds.total" data-mv-fmt="int">—</span>개 중 <b>실사용은 <span class="mv" data-mv="us_scan.strategy_seeds.active_count" data-mv-fmt="int">—</span>개</b>(권한 <span class="mv" data-mv="us_scan.strategy_seeds.active_authority">—</span>)다.
             </div>
           </div>
         </div>

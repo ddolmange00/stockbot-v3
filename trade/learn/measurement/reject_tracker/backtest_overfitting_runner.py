@@ -1275,7 +1275,15 @@ def run_multi_horizon_analysis(
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Strategy-comparison DSR + PBO overfitting analysis")
     p.add_argument("--candidates-file", required=True, nargs="+", help="accepted candidate JSON(s)")
-    p.add_argument("--env-file", required=True, help="KRX 인증용 env(KRX_ID/KRX_PW)")
+    p.add_argument(
+        "--env-file", default=None,
+        help="KRX 인증용 env(KRX_ID/KRX_PW). --bars-archive 를 쓰면 네트워크를 타지 않아 불요.",
+    )
+    p.add_argument(
+        "--bars-archive", default=None,
+        help="로컬 봉 아카이브(SQLite). 주면 forward 봉을 pykrx 대신 아카이브에서 읽는다 — "
+             "오프라인이고, 상장폐지 종목의 forward 경로도 끊기지 않는다.",
+    )
     p.add_argument("--market", default="KR")
     p.add_argument("--forward-days", type=int, default=_DEFAULT_FORWARD_DAYS, help="forward 거래일 수")
     p.add_argument("--topk", type=int, default=_DEFAULT_TOPK, help="topk config의 K")
@@ -1293,10 +1301,29 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
-    _preimport_pykrx_quietly()
 
-    settings = load_env(args.env_file)  # 무 KIS(로컬/KRX read-only) — env guard 불요
-    authenticate_krx(settings)
+    # 봉 소스는 둘 중 하나다. 아카이브면 pykrx 를 import 하지도, KRX 에 로그인하지도 않는다 —
+    # 쓰지 않을 자격증명을 요구하면 "오프라인 경로"라는 말이 거짓이 된다.
+    #
+    # 아카이브 쪽이 나은 이유가 하나 더 있다: forward 경로는 **진입 이후** 봉을 본다. pykrx 는
+    # 현재 상장 종목만 주므로 진입 후 상장폐지된 종목은 forward 봉을 못 받아 통째로 제외되고,
+    # 그러면 "망한 종목이 성적에서 빠지는" 생존편향이 2단계에서 다시 들어온다. 아카이브는
+    # 2010년 이후 KRX 횡단면이라 폐지 직전까지의 봉을 갖고 있다.
+    history_provider = None
+    archive_src = None
+    if args.bars_archive:
+        from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+
+        archive_src = ArchiveBarSource(args.bars_archive)
+        history_provider = archive_src.history_fn
+        log.info("bars source = archive", extra={"archive": args.bars_archive})
+    else:
+        if not args.env_file:
+            log.error("--env-file 이 필요합니다(라이브 KRX 경로). 오프라인이면 --bars-archive 를 주십시오.")
+            return 1
+        _preimport_pykrx_quietly()
+        settings = load_env(args.env_file)  # 무 KIS(로컬/KRX read-only) — env guard 불요
+        authenticate_krx(settings)
 
     entries: list[CandidateEntry] = []
     for path in args.candidates_file:
@@ -1321,9 +1348,14 @@ def main(argv: list[str] | None = None) -> int:
     # WHEN this runner executed.
     now_iso = datetime.now(UTC).isoformat()
     path_stats: dict[str, int] = {}
-    paths = build_signal_paths(
-        entries, forward_days=fetch_days, now_iso=now_iso, market=args.market, stats=path_stats,
-    )
+    try:
+        paths = build_signal_paths(
+            entries, forward_days=fetch_days, now_iso=now_iso, market=args.market,
+            stats=path_stats, history_provider=history_provider,
+        )
+    finally:
+        if archive_src is not None:
+            archive_src.close()
     excluded_incomplete = path_stats.get("excluded_incomplete", 0)
     if not paths:
         log.error(

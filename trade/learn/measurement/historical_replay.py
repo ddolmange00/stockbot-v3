@@ -1,10 +1,19 @@
 """HistoricalBarProvider — look-ahead-gated as-of replay feed (AB-0001, T3 backtest substrate).
 
-Runs the LIVE scanner funnel over PAST trading dates so the just-built measurement engine
+Runs a **REDUCED scanner funnel** over PAST trading dates so the just-built measurement engine
 (``trade.shared.quant`` DSR/PBO/purged-CPCV/rank-IC, consumed by
 ``reject_tracker.backtest_overfitting_runner``) has enough observations (T) to be informative NOW,
 instead of waiting weeks for live accumulation. This is the V2_1 ``HistoricalMarketDataProvider``
 pattern (see ``engine/shared/quant/backtest.py`` docstring, which names this as the next AB-0001 slice).
+
+REDUCED FUNNEL — NOT the full live funnel (SB-4 label honesty). ``replay_date`` calls ``run_scan``
+with ONLY the daily-bar provider (+ the same provider as ``daily_history_provider``); the live
+premarket path additionally injects status / news-velocity / fundamentals / disclosure providers,
+none of which exist historically here. Consequence: 수급·공시·펀더·뉴스·거래상태 계열 태그와 필터는
+replay 코호트에서 **정의상 0건**이다. DSR/PBO evidence measured on replay cohorts is therefore
+evidence about the reduced price/daily-structure funnel, NOT about the full live strategy — the
+improvement loop stamps its promotion record with ``cohort_source="historical_replay_reduced_funnel"``
+so a consumer can never mistake one for the other.
 
 PRIME DIRECTIVE — NO LOOK-AHEAD (원칙 A/G). When replaying trading date ``D``, the scanner must see
 ONLY data that existed at ``D``'s PREMARKET reference time — i.e. completed daily bars with
@@ -59,6 +68,7 @@ from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.market_session import KST
+from trade.shared.paths import CANDIDATES_DIRNAME
 from trade.shared.utils.atomic_json import read_json, write_json
 from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
@@ -301,6 +311,22 @@ def _restamp_premarket(path: Path, as_of_yyyymmdd: str) -> str:
     return created
 
 
+def _assert_not_prod_candidates_dir(output_dir: Path) -> None:
+    """Fail-closed leak guard (SB-4 MAJOR, sibling = ``scan_orchestration.run_measurement_scan_once``).
+
+    A replay must NEVER write into the production candidates dir (``data/observe/candidates``): the
+    trade runner / scenario queue / surface export glob that dir, and a replayed file re-stamped to
+    premarket-of-D passes the same look-ahead gate live files do — one mistyped ``output_dir`` would
+    feed REPLAYED candidates straight into the live shadow queue. Same dir-NAME contract as the
+    sibling guard; the name is the ``trade.shared.paths.CANDIDATES_DIRNAME`` SSOT.
+    """
+    if output_dir.name == CANDIDATES_DIRNAME or output_dir.resolve().name == CANDIDATES_DIRNAME:
+        raise ValueError(
+            "replay output_dir must NOT be the production candidates dir "
+            f"(leak guard — replayed files would enter the live shadow queue): got {output_dir}"
+        )
+
+
 def replay_date(
     as_of_yyyymmdd: str,
     output_dir: str | Path,
@@ -328,6 +354,7 @@ def replay_date(
     The boundary is closed here rather than relying on the CLI feeding only calendar dates.
     """
     output_dir = Path(output_dir)
+    _assert_not_prod_candidates_dir(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     if require_trading_day and as_of_yyyymmdd not in enumerate_trading_dates(
         as_of_yyyymmdd, as_of_yyyymmdd, calendar_fn=calendar_fn
@@ -398,6 +425,9 @@ def replay_dates(
     every other date's file. Returns the per-date results + the written candidate file paths (the
     EXACT input ``backtest_overfitting_runner.load_candidate_entries`` consumes).
     """
+    # Guard BEFORE the loop too: the per-date fail-soft below swallows exceptions, which would turn
+    # the leak guard's ValueError into N logged warnings instead of one loud refusal.
+    _assert_not_prod_candidates_dir(Path(output_dir))
     results: list[ReplayResult] = []
     files: list[Path] = []
     for d in sorted(set(dates_yyyymmdd)):
@@ -434,7 +464,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "last N past trading dates and emit a cohort of candidate files for the backtest/"
         "overfitting runner to measure."
     )
-    p.add_argument("--env-file", required=True, help="KRX 인증용 env(KRX_ID/KRX_PW) — 무 KIS(로컬/KRX read-only)")
+    p.add_argument(
+        "--env-file", default=None,
+        help="KRX 인증용 env(KRX_ID/KRX_PW) — 무 KIS(로컬/KRX read-only). "
+             "--bars-archive 를 쓰면 네트워크를 타지 않으므로 불요.",
+    )
+    p.add_argument(
+        "--bars-archive", default=None,
+        help="로컬 봉 아카이브(SQLite) 경로. 주면 pykrx 네트워크 대신 아카이브를 읽는다 — "
+             "오프라인·고속이고, 2010년 이후는 상장폐지 종목까지 포함해 생존편향이 없다.",
+    )
     p.add_argument("--market", default="KR")
     p.add_argument(
         "--last-n-days", type=int, default=20,
@@ -459,17 +498,32 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
 
-    # 무 KIS(로컬/KRX read-only) — env 는 KRX MDC 로그인용 KRX_ID/KRX_PW 만 쓴다(env guard 불요).
-    settings = load_env(args.env_file)
-    from trade.observe.providers.krx_session import authenticate_krx
+    # 데이터 소스는 둘 중 하나다 — 아카이브(오프라인)면 KRX 로그인 자체를 하지 않는다.
+    # 로그인만 해두고 안 쓰는 것은 "쓰지도 않는 자격증명을 요구"하는 것이라 경계를 흐린다.
+    seams: dict[str, Any] = {}
+    source: object | None = None
+    if args.bars_archive:
+        from trade.learn.measurement.archive_bar_source import ArchiveBarSource
 
-    authenticate_krx(settings)
+        source = ArchiveBarSource(args.bars_archive)
+        seams = source.seams()
+        log.info("replay source = archive", extra={"archive": args.bars_archive})
+    else:
+        if not args.env_file:
+            log.error("--env-file 이 필요합니다(라이브 KRX 경로). 오프라인이면 --bars-archive 를 주십시오.")
+            return 1
+        # 무 KIS(로컬/KRX read-only) — env 는 KRX MDC 로그인용 KRX_ID/KRX_PW 만 쓴다(env guard 불요).
+        settings = load_env(args.env_file)
+        from trade.observe.providers.krx_session import authenticate_krx
+
+        authenticate_krx(settings)
+        log.info("replay source = live krx (pykrx)")
 
     end = args.end_date or datetime.now(_KST).strftime("%Y%m%d")
     if len(end) != 8 or not end.isdigit():
         log.error("invalid --end-date %r (want YYYYMMDD)", end)
         return 1
-    dates = last_n_trading_dates(args.last_n_days, end)
+    dates = last_n_trading_dates(args.last_n_days, end, calendar_fn=seams.get("calendar_fn"))
     if not dates:
         log.error("no past trading dates resolved for last %d on/before %s", args.last_n_days, end)
         return 1
@@ -477,9 +531,15 @@ def main(argv: list[str] | None = None) -> int:
         "historical_replay starting",
         extra={"n_dates": len(dates), "first": dates[0], "last": dates[-1]},
     )
-    summary = replay_dates(
-        dates, args.output_dir, market=args.market, scan_mode=args.scan_mode, top_n=args.top_n,
-    )
+    try:
+        summary = replay_dates(
+            dates, args.output_dir, market=args.market, scan_mode=args.scan_mode,
+            top_n=args.top_n, **seams,
+        )
+    finally:
+        close = getattr(source, "close", None)
+        if callable(close):
+            close()
     total = sum(r.candidate_count for r in summary.results)
     log.info(
         "historical_replay done",

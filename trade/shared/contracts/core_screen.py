@@ -325,6 +325,9 @@ class CoreScreenRow:
     market: str = MARKET_KR
     exchange: str = ""              # US 상장 거래소(KR 행은 빈 문자열)
     market_cap_usd: float | None = None  # US 시가총액(USD · KR 행은 None)
+    # US 일봉 원장의 최근 창 ``close × volume`` 중앙값. KR 의 원화 거래대금과 단위를 섞지
+    # 않기 위해 별도 필드로 둔다. 값이 없으면 구 US/KR 스냅샷 직렬화에는 키가 생기지 않는다.
+    median_dollar_volume_usd: float | None = None
     # ── 재무상태표 as-of(2026-08-23 quant 감사 A3 additive) ──────────────────────────────
     # ``fiscal_period_end`` 는 **손익 앵커 기간**의 기말이고, 자기자본·주식수는 그와 다른 시점의
     # 재무상태표에서 온다(SEC 는 최신 instant 를 쓴다). B/P 가 "언제의 자본인가"를 행이 스스로
@@ -369,6 +372,10 @@ class CoreScreenRow:
             self.market_cap_usd, "market_cap_usd"
         ) < 0:
             raise CoreScreenError("market_cap_usd must be >= 0 when present")
+        if self.median_dollar_volume_usd is not None and _finite(
+            self.median_dollar_volume_usd, "median_dollar_volume_usd"
+        ) < 0:
+            raise CoreScreenError("median_dollar_volume_usd must be >= 0 when present")
         if self.median_turnover_krw is not None:
             turnover = _finite(self.median_turnover_krw, "median_turnover_krw")
             if turnover < 0:
@@ -430,6 +437,10 @@ class CoreScreenRow:
             payload["exchange"] = self.exchange
         if self.market_cap_usd is not None:
             payload["market_cap_usd"] = self.market_cap_usd
+        if self.median_dollar_volume_usd is not None:
+            payload["median_dollar_volume_usd"] = _round_or_none(
+                self.median_dollar_volume_usd, 0
+            )
         if self.total_equity_asof:
             payload["total_equity_asof"] = self.total_equity_asof
         if self.shares_asof:
@@ -489,6 +500,9 @@ class CoreScreenRow:
             exchange=_optional_text(raw.get("exchange"), "exchange"),
             market_cap_usd=(
                 None if usd_cap is None else _finite(usd_cap, "market_cap_usd")
+            ),
+            median_dollar_volume_usd=_optional_finite(
+                raw.get("median_dollar_volume_usd"), "median_dollar_volume_usd"
             ),
             total_equity_asof=_optional_text(
                 raw.get("total_equity_asof"), "total_equity_asof"

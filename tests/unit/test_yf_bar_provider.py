@@ -48,10 +48,43 @@ def test_nan_and_nonpositive_rows_dropped():
     assert [b.date for b in res.bars["AAPL"]] == ["20260708", "20260713"]
 
 
+def test_impossible_ohlc_row_is_dropped_without_losing_clean_symbol_history(caplog):
+    df = _series({
+        "AAPL": {
+            "20260708": _bar(10),
+            "20260709": (10.0, 10.5, 9.5, 11.0, 1000.0),
+            "20260710": _bar(12),
+        },
+    })
+
+    res = fetch_yf_daily_bars_bulk(["AAPL"], download=lambda batch, **_: df)
+
+    assert [bar.date for bar in res.bars["AAPL"]] == ["20260708", "20260710"]
+    assert "OHLC_RANGE_IMPOSSIBLE" in caplog.text
+
+
 def test_silent_drop_surfaced_as_empty_symbol():
     df = _series({"AAPL": {"20260710": _bar(12)}})  # MSFT requested but absent from frame
     res = fetch_yf_daily_bars_bulk(["AAPL", "MSFT"], download=lambda batch, **_: df)
     assert res.returned == 1 and res.empty_symbols == ("MSFT",)
+
+
+def test_partial_batch_retries_only_unresolved_symbols():
+    calls = []
+
+    def dl(batch, **_):
+        calls.append(list(batch))
+        symbol = "AAPL" if len(calls) == 1 else "MSFT"
+        return _series({symbol: {"20260710": _bar(12)}})
+
+    res = fetch_yf_daily_bars_bulk(
+        ["AAPL", "MSFT"], max_retries=1, download=dl, sleep=lambda _s: None
+    )
+
+    assert calls == [["AAPL", "MSFT"], ["MSFT"]]
+    assert res.returned == 2
+    assert res.empty_symbols == ()
+    assert res.failed_batches == 0
 
 
 def test_batching_splits_requests():

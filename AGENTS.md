@@ -40,3 +40,8 @@
 - 문서 의도, 정적 등록, 테스트 배선, 실제 런타임 소비를 구분한다.
 - 변경 완료 전 영향 테스트, `aibrain/CHECKS.md`의 해당 게이트, `git diff --check`를 실행한다.
 - 실행하지 않은 테스트·실데이터 probe·live 검증은 통과했다고 보고하지 않는다.
+
+## 작업원장 (중앙 소유 — 2026-09-02)
+이 프로젝트의 작업원장은 `C:/Users/ddolm/orca/control/tasks/stockbot-v3.jsonl` 이다(중앙 관제 소유).
+- 진행상황·남은작업 갱신은 **그 파일에** append/수정한다(형식: {id,title,status,owner:me|ai,due,blocked_by,updated})
+- 이 프로젝트 폴더에 tasks.jsonl 을 **새로 만들지 않는다**(구 위치 — 삭제 사고로 중앙 이동됨)

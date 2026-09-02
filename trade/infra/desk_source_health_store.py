@@ -89,11 +89,19 @@ class DeskSourceHealthStore:
         connection.execute("PRAGMA busy_timeout=10000")
         return connection
 
-    def claim(self, source: str, *, now: datetime, lease_seconds: int = 300) -> int | None:
+    def claim(
+        self,
+        source: str,
+        *,
+        now: datetime,
+        lease_seconds: int = 300,
+        force_due: bool = False,
+    ) -> int | None:
         """Atomically claim a due source and return that lease's fencing token.
 
         반환 = 이번 lease 의 토큰(1 부터 증가) 또는 ``None``(다른 프로세스가 점유 중이거나 아직
-        cadence 가 안 됨).  토큰은 ``succeed``/``fail`` 이 요구한다 — lease 가 만료돼 다른
+        cadence 가 안 됨). ``force_due`` 는 앱 시작 1회처럼 cadence 만 건너뛰며, 살아 있는 다른
+        lease 는 항상 존중한다. 토큰은 ``succeed``/``fail`` 이 요구한다 — lease 가 만료돼 다른
         프로세스가 재claim 한 뒤 좀비가 결과를 쓰면 그 쓰기는 0행으로 기각된다.
         마지막 성공 상태는 건드리지 않는다.
         """
@@ -107,7 +115,11 @@ class DeskSourceHealthStore:
             ).fetchone()
             if row is not None and (
                 (row["lease_until"] and row["lease_until"] > now_iso)
-                or (row["next_retry_at"] and row["next_retry_at"] > now_iso)
+                or (
+                    not force_due
+                    and row["next_retry_at"]
+                    and row["next_retry_at"] > now_iso
+                )
             ):
                 connection.execute("COMMIT")
                 return None

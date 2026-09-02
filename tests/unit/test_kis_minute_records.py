@@ -162,7 +162,7 @@ def test_duplicate_timestamps_deduped_across_concatenated_pages():
 
 def test_mixed_dates_sorted_chronologically():
     payload = {"output2": [
-        _row("20260601", "093000", prpr="200"),
+        _row("20260601", "093000", o="200", h="210", low="190", prpr="200"),
         _row("20260529", "150000", prpr="100"),  # earlier trading day
     ]}
     bars = parse_minute_bars(payload)
@@ -183,6 +183,12 @@ def test_non_finite_ohlc_skipped():
     bars = parse_minute_bars({"output2": [inf_high, ok]})
     assert len(bars) == 1
     assert bars[0].timestamp.strftime("%H%M%S") == "100100"
+
+
+def test_impossible_intrabar_range_skipped(caplog):
+    bad = _row("20260601", "100000", o="100", h="104", low="90", prpr="105")
+    assert parse_minute_bars({"output2": [bad]}) == []
+    assert "OHLC_RANGE_IMPOSSIBLE" in caplog.text
 
 
 def test_minute_bar_satisfies_forward_consumer_contract():

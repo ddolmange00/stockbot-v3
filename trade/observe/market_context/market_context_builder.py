@@ -88,8 +88,8 @@ def load_board_flow_state(snapshot_path, board: str = "kospi") -> str | None:
         fs = (mc.get(board) or {}).get("kr_flow_state")
         return fs if isinstance(fs, str) and fs else None
     except (OSError, ValueError, AttributeError, TypeError):
-        # 감사 R2~R5 S2: 중첩 wrong-type(valid-JSON 이나 dict 아님)도 fail-open — kill_switch
-        # fail-safe read 패턴 정합·같은 배치 load_us_event_soon(broad except)와 일치.
+        # 감사 R2~R5 S2: 중첩 wrong-type(valid-JSON 이나 dict 아님)도 fail-open — 이 함수는
+        # 관리 레짐의 보조 관측만 공급하므로 손상 스냅샷은 결측(None)으로 두고 평가 루프를 막지 않는다.
         return None
 
 

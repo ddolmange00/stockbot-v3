@@ -14,7 +14,11 @@ from trade.shared.contracts.scenario_match import (
     ScenarioMatchStatus,
     parse_scenario_match_set,
 )
-from trade.strategy.scenario_matcher import build_scenario_match_set
+from trade.strategy.scenario_matcher import (
+    _legs,
+    build_scenario_match_set,
+    project_candidate_for_playbook,
+)
 
 
 def _candidate(*, key_levels: KeyLevels, playbooks: tuple[str, ...]) -> CandidateItem:
@@ -86,6 +90,54 @@ def test_matcher_builds_independent_supported_hypothesis_per_playbook() -> None:
     assert parse_scenario_match_set(match_set.to_dict()) == match_set
 
 
+def test_runtime_projection_uses_each_supported_playbooks_own_contract() -> None:
+    item = _candidate(
+        key_levels=KeyLevels(
+            support=90.0,
+            support_zone_lo=88.0,
+            support_zone_hi=92.0,
+            support_zone_count=2,
+            resistance=110.0,
+            prior_high=120.0,
+            prior_low=80.0,
+        ),
+        playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
+    )
+    match_set = build_scenario_match_set(
+        item,
+        expires_at="2026-07-31T00:00:00+00:00",
+        strategy_revision="git:test",
+    )
+    assert match_set is not None
+    item = replace(
+        item,
+        scenario_match_set=match_set,
+        # Deliberately stamp the old scalar lane with the breakout contract.
+        scenario_entry=match_set.outcomes[0].entry,
+        scenario_stop=match_set.outcomes[0].stop,
+        scenario_target=match_set.outcomes[0].target,
+        activation_required=tuple(
+            ref.predicate_id for ref in match_set.outcomes[0].confirmation
+        ),
+    )
+
+    projected = project_candidate_for_playbook(item, "SWING_PULLBACK_BUY")
+    pullback = match_set.outcomes[1]
+
+    assert projected is not None
+    assert projected.allowed_playbooks == ("SWING_PULLBACK_BUY",)
+    assert projected.scenario_entry == pullback.entry
+    assert projected.scenario_stop == pullback.stop
+    assert projected.scenario_target == pullback.target
+    assert projected.activation_required == tuple(
+        ref.predicate_id for ref in pullback.confirmation
+    )
+    assert projected.invalidation == tuple(
+        ref.predicate_id for ref in pullback.invalidation
+    )
+    assert projected.expires_at == pullback.valid_until
+
+
 def test_matcher_emits_one_rejected_receipt_for_each_unbuildable_playbook() -> None:
     item = _candidate(
         key_levels=KeyLevels(),
@@ -133,6 +185,36 @@ def test_matcher_does_not_reuse_primary_candidate_ladder_for_every_playbook() ->
     assert 99.0 not in second_entries
 
 
+def test_matcher_omits_second_leg_that_is_not_distinct_atr_scaled_entry() -> None:
+    item = replace(
+        _candidate(
+            key_levels=KeyLevels(support=354_973.0),
+            playbooks=("SWING_BREAKOUT",),
+        ),
+        atr_at_scan=10_000.0,
+    )
+
+    legs = _legs(item, entry=355_000.0, stop=325_000.0, template_id="T01")
+
+    assert len(legs) == 1
+    assert legs[0].entry_price == 355_000.0
+
+
+def test_matcher_tick_aligns_distinct_second_leg() -> None:
+    item = replace(
+        _candidate(
+            key_levels=KeyLevels(support=350_123.0),
+            playbooks=("SWING_BREAKOUT",),
+        ),
+        atr_at_scan=10_000.0,
+    )
+
+    legs = _legs(item, entry=355_000.0, stop=325_000.0, template_id="T01")
+
+    assert len(legs) == 2
+    assert legs[1].entry_price == 350_000.0
+
+
 @pytest.mark.parametrize(
     "field", ["confirmation", "invalidation", "freshness", "legs", "evidence_keys"]
 )
@@ -158,4 +240,44 @@ def test_match_contract_rejects_non_array_machine_fields(field: str) -> None:
     raw["outcomes"][0][field] = None
 
     with pytest.raises(ScenarioMatchContractError):
+        parse_scenario_match_set(raw)
+
+
+def test_match_contract_rejects_expiry_not_after_pit_cutoff() -> None:
+    item = _candidate(
+        key_levels=KeyLevels(support=90.0, resistance=110.0, prior_high=120.0),
+        playbooks=("SWING_BREAKOUT",),
+    )
+    match_set = build_scenario_match_set(
+        item,
+        expires_at="2026-07-31T00:00:00+00:00",
+        strategy_revision="git:test",
+    )
+    assert match_set is not None
+    raw = match_set.to_dict()
+    raw["outcomes"][0]["valid_until"] = raw["outcomes"][0]["pit_cutoff"]
+
+    with pytest.raises(ScenarioMatchContractError, match="after pit_cutoff"):
+        parse_scenario_match_set(raw)
+
+
+def test_match_contract_rejects_duplicate_or_out_of_order_legs() -> None:
+    item = _candidate(
+        key_levels=KeyLevels(support=90.0, resistance=110.0, prior_high=120.0),
+        playbooks=("SWING_BREAKOUT",),
+    )
+    match_set = build_scenario_match_set(
+        item,
+        expires_at="2026-07-31T00:00:00+00:00",
+        strategy_revision="git:test",
+    )
+    assert match_set is not None
+    raw = match_set.to_dict()
+    raw["outcomes"][0]["legs"].append({
+        "leg": 1,
+        "entry_price": raw["outcomes"][0]["entry"],
+        "source": "duplicate",
+    })
+
+    with pytest.raises(ScenarioMatchContractError, match="unique and ordered"):
         parse_scenario_match_set(raw)

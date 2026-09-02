@@ -690,7 +690,9 @@ class TestTossPlanReviewProjection:
 
 # --- read-only guarantee -----------------------------------------------------
 class TestReadOnly:
-    @pytest.mark.parametrize("path", ["/api/surface", "/api/alerts", "/api/shadow_perf", "/", "/atlas"])
+    @pytest.mark.parametrize(
+        "path", ["/api/surface", "/api/alerts", "/api/shadow_perf", "/api/shadow", "/", "/atlas"]
+    )
     def test_post_is_rejected(self, client, path):
         assert client.post(path).status_code == 405
 
@@ -698,6 +700,56 @@ class TestReadOnly:
         html = client.get("/").text.lower()
         assert "<form" not in html
         assert 'method="post"' not in html
+
+
+class TestShadowMeasurement:
+    """SB-4 M4: /api/shadow — 2026-09-02 검수까지 소비자 0(영구 미렌더)이던 스캐너 측정 표면.
+
+    데스크 포트폴리오 화면(pfScannerMeasureCard)이 실소비하게 배선했다 — 여기서는 라우트 계약을
+    잠근다: 리포트 부재 = offline-honest(None·offline, 빈 정상 위장 금지) · 리포트 존재 = verdict
+    필드 passthrough(재계산 0).
+    """
+
+    def _client(self, dirs, snapshot_path, verdict_dir):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, verdict_dir=verdict_dir, surface_snapshot_path=snapshot_path,
+        ))
+
+    def test_offline_honest_when_no_reports(self, dirs, snapshot_path, tmp_path):
+        vdir = tmp_path / "verdict"
+        vdir.mkdir()
+        body = self._client(dirs, snapshot_path, vdir).get("/api/shadow").json()
+        assert body["schema_version"] == "shadow_dashboard.v2"
+        assert body["over_filter"] is None and body["tag_verdict"] is None
+        assert body["performance_series"] == []
+        assert body["data_status"] == {
+            "over_filter": "offline", "tag_verdict": "offline", "performance_series": "offline",
+        }
+
+    def test_live_reports_surfaced(self, dirs, snapshot_path, tmp_path):
+        vdir = tmp_path / "verdict"
+        vdir.mkdir()
+        write_json(vdir / "KR_eod_2026-08-29.json", {
+            "label": "KR_eod", "accepted_hit_rate": 0.4, "universe_opportunity_rate": 0.2,
+            "rejected_missed_rate": 0.1, "total_rejects": 10, "missed_rejects": 1,
+            "per_gate": [{"gate": "liquidity", "is_hard": True, "blocked_count": 3,
+                          "missed_count": 1, "good_count": 2,
+                          "recoverable_missed_per_100_admitted": 5.0}],
+            "baseline": {"universe_size": 100, "accepted_count": 5, "rejected_count": 95},
+        })
+        write_json(vdir / "KR_tag_verdict_2026-08-29.json", {
+            "label": "KR_tag_verdict", "total_candidates": 5, "known": 5,
+            "overall_hit_rate": 0.4, "candidate_dates": 1,
+            "per_tag": [{"tag": "VCP_DETECTED", "n": 3, "hits": 2, "hit_rate": 0.67, "lift": 1.5}],
+        })
+        body = self._client(dirs, snapshot_path, vdir).get("/api/shadow").json()
+        assert body["data_status"]["over_filter"] == "live"
+        assert body["over_filter"]["accepted_hit_rate"] == 0.4
+        assert body["over_filter"]["report_date"] == "2026-08-29"
+        assert body["over_filter"]["per_gate"][0]["gate"] == "liquidity"
+        assert body["tag_verdict"]["per_tag"][0]["tag"] == "VCP_DETECTED"
+        assert body["performance_series"] and body["performance_series"][0]["date"] == "2026-08-29"
 
 
 class TestImprovement:
@@ -3402,6 +3454,7 @@ class TestDeskSurface:
         assert r.status_code == 200
         assert "STOCK DESK" in r.text
         assert "/api/desk/surface" in r.text  # 차트·이력 제외 경량 부팅 투영
+        assert "/api/desk/briefing" in r.text  # 첫 화면은 브리핑 전용 초경량 투영
         assert 'href="/atlas"' in r.text
         assert "function requestTossRefresh(" in r.text
         assert "/api/account/toss_refresh" in r.text
@@ -3431,6 +3484,81 @@ class TestDeskSurface:
         assert desk["market_briefs"]["kinds"]["PREMARKET"]["items"] == [current]
         assert desk["market_briefs"]["history"] == {}
         assert desk["market_briefs"]["omitted_history_date_count"] == 1
+
+    def test_desk_rejects_valid_but_older_sidecar(self, client, snapshot_path):
+        from trade.infra.surface_export import build_desk_surface_projection
+        from trade.shared.paths import desk_surface_snapshot_path
+
+        old = _surface_doc(system={"mode": "old-sidecar"})
+        write_json(
+            desk_surface_snapshot_path(snapshot_path.parent),
+            build_desk_surface_projection(old),
+        )
+        new = _surface_doc(system={"mode": "new-full"})
+        write_json(snapshot_path, new)
+
+        desk = client.get("/api/desk/surface").json()
+
+        assert desk["system"]["mode"] == "new-full"
+
+    def test_desk_briefing_projection_keeps_cards_but_omits_nonbrief_bodies(
+        self, client, snapshot_path
+    ):
+        candidates = [
+            {
+                "symbol": f"{index:06d}", "name": f"종목{index}", "context_score": index,
+                "scan_strategy": "momentum", "current_price": 1000 + index,
+                "large_internal_body": "x" * 500,
+            }
+            for index in range(30)
+        ]
+        write_json(snapshot_path, _surface_doc(
+            candidates={"count": 30, "items": candidates, "top": candidates[:20]},
+            company_analysis={
+                "status": "VALID", "count": 1, "items": [{
+                    "symbol": "005930", "market": "KR",
+                    "full": {
+                        "identity": {"market": "KR", "name": "삼성전자"},
+                        "news": [{"title": "저장 뉴스", "url": "https://example.com/news"}],
+                        "financial_periods": [{"body": "x" * 5000}],
+                    },
+                }],
+            },
+            watchlist={
+                "count": 1,
+                "rows": [{
+                    "symbol": "005930", "name": "삼성전자", "active": True,
+                    "observed_price": 70000, "current_price": 71000,
+                    "classification": {"large": "x" * 1000},
+                }],
+                "transition_events": [{"large": "x" * 1000}],
+            },
+            external_context_features={
+                "status": "OBSERVED", "rows": [{
+                    "symbol": "005930", "aggregate_score": 60, "coverage": 0.8,
+                    "quality_status": "USABLE", "groups": [{"large": "x" * 1000}],
+                }],
+            },
+            scenarios={"items": [{"large": "x" * 5000}]},
+        ))
+
+        full_response = client.get("/api/desk/surface")
+        briefing_response = client.get("/api/desk/briefing")
+        briefing = briefing_response.json()
+
+        assert briefing_response.status_code == 200
+        assert briefing["projection"] == "DESK_BRIEFING_V1"
+        assert "scenarios" not in briefing
+        assert len(briefing["candidates"]["items"]) == 20
+        assert "large_internal_body" not in briefing["candidates"]["items"][0]
+        assert briefing["company_analysis"]["items"][0]["full"] == {
+            "identity": {"market": "KR"},
+            "news": [{"title": "저장 뉴스", "url": "https://example.com/news"}],
+        }
+        assert "classification" not in briefing["watchlist"]["rows"][0]
+        assert "transition_events" not in briefing["watchlist"]
+        assert "groups" not in briefing["external_context_features"]["rows"][0]
+        assert len(briefing_response.content) < len(full_response.content)
 
     def test_toss_refresh_writes_keyless_marker(self, client, dirs):
         state_dir, _ = dirs
@@ -6641,7 +6769,8 @@ class TestDeskScenarioEvaluationClosedLoop:
         pieces = [_desk_src_between("var _scnEvalBusy={}", "function scnEvalToken(")]
         pieces += [
             _js_function_src(html, name) for name in (
-                "esc", "fmtDec", "fmtPct", "fmtRatio", "fmtNum", "fmtPx", "fmtAgo", "cardT",
+                "esc", "fmtDec", "fmtPct", "fmtRatio", "fmtNum", "fmtPx", "fmtAgo",
+                "timeValue", "zonedParts", "fmtKstStamp", "cardT",
                 "scnEvalToken", "scnEvalTokens", "scnEvalJobsFor", "scnEvalCandidatePin",
                 "scnEvalOutcomeHtml", "scenarioEvaluationCard", "scnEvalButtonHtml",
                 "scnEvalErrorText",
@@ -6855,6 +6984,8 @@ class TestDeskMarksNonTradingBriefSessions:
         pieces = [
             _desk_src_between("// 휴장 표식 폐쇄형 어휘", "function briefReportCard("),
             _js_function_src(html, "esc"),
+            _js_function_src(html, "tabId"),
+            _js_function_src(html, "tabAttrs"),
             _js_function_src(html, "briefReportCard"),
         ]
         case = (
@@ -6901,11 +7032,12 @@ class TestDeskMarksNonTradingBriefSessions:
         # ③ 정상 세션에는 헤더 표식이 없다(모든 날짜를 휴장으로 칠하지 않는다).
         assert badge not in out["trading"] and "2026-08-18" in out["trading"]
         # ④ 본문·건수는 그대로다 — 오발행 이력을 숨기지 않고 사실만 덧붙인다.
-        assert "PRODUCED" in out["holiday"] and '<div id="briefBody">' in out["holiday"]
+        assert "PRODUCED" in out["holiday"] and 'id="briefBody"' in out["holiday"]
+        assert 'role="tabpanel"' in out["holiday"]
         # ⑤ 구 스냅샷(키 부재)·섹션 자체 부재에서는 아무 것도 그리지 않는다(additive 하위호환).
         assert "NON_TRADING" not in out["legacy"] and "휴장" not in out["legacy"]
         assert "NON_TRADING" not in out["sectionMissing"]
-        assert '<div id="briefBody">' in out["legacy"]   # 카드 자체는 그대로 산다
+        assert 'id="briefBody"' in out["legacy"]   # 카드 자체는 그대로 산다
         # ⑥ XSS: 스냅샷 문자열은 esc() 를 지나 텍스트로만 남는다.
         assert "<script>alert(1)</script>" not in out["hostile"]
         assert "&lt;script&gt;alert(1)&lt;/script&gt; 휴장일(발행 이력)" in out["hostile"]

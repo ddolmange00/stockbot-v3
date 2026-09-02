@@ -187,6 +187,84 @@ analysis identity가 다르면 과거 분석으로 진행하지 않는다.
 확장한다. 그 상한도 넘으면 원장 데이터가 아니라 선택적 LLM projection만 receipt와 함께 줄인 뒤 다시
 사전검사하며, 보호된 핵심 근거까지 맞지 않으면 호출 전에 실패시킨다.
 
+### RD-8.23 Atlas 위젯 상태·탭 계약 (2026-08-27)
+
+Desk의 브리핑 렌즈·브리핑 세션·KR/US 스캔·자동매매·분석 탭은 공통 `tabAttrs/tabPanel` 계약을
+사용한다. 선택된 탭 하나만 `tabindex=0`이며 ArrowLeft/Right·Home/End가 포커스와 클릭을 함께 옮기고,
+`aria-selected`, `aria-controls`, panel `aria-labelledby`가 같은 상태를 가리킨다. 시각은 Atlas 정보면의
+hairline과 하단 인디케이터를 사용하며, 모바일 탭·레일 버튼의 최소 높이는 44px다.
+
+소스 헬스 위젯은 서버가 생산한 `source_count/ok_count/blank_count/problem_count`를 전체·정상·결손·
+이상 고정 셸로 표시한다. 정상 비율 progressbar는 수치 관계만 시각화하고 상태를 재판정하지 않는다.
+경고·시나리오·레이더·조언의 장식성 왼쪽 색선은 전면 경계와 명시적 상태 텍스트로 교체했다. 데이터
+생산자, 주문 권한, 색의 가격 방향 문법은 변경하지 않았다.
+
+### RD-8.24 인물 원문 신원·로컬 LLM 단일 슬롯 (2026-08-27)
+
+인물·기관 레이더 원문 페이지에 본문 링크가 여러 개 있으면 링크 순서를 신뢰하지 않는다. post의
+제목·발췌가 선언한 문서 종류(FOMC minutes/press conference/implementation note)와 영문 날짜를
+`fomcminutes|fomcpresconf|monetary` URL 신원에 대조해 유일한 same-host HTTPS 후보만 한 단계 따라간다.
+복수 후보가 끝내 모호하면 안내 페이지를 본문처럼 요약하지 않고 `AMBIGUOUS_IDENTITY`로 기각하며
+후보 수와 해소 결과를 원문 캐시에 남긴다. `public_figure_doc.v2` 이전 캐시는 이 규칙으로 다시 판정한다.
+
+분석 워커 안의 interpretation, filing digest, public-figure digest, external judgment, broker-report
+처리는 process-local Ollama 슬롯 하나를 공유한다. 데몬은 순서를 기다리되 메인 폴링 루프의 리포트
+처리는 슬롯이 사용 중이면 다음 틱으로 미뤄 quote poll을 막지 않는다. 워커 단일-writer 락 때문에
+동일 작업공간에서 이 process-local 슬롯을 우회하는 두 번째 정상 워커는 함께 뜰 수 없다. 이 직렬화는
+표시·연구 산출만 다루며 주문 경로를 추가하지 않는다. 최종 unit 15,958건 전체와 producer 전수 라우팅
+AST 가드, 경쟁·예외 회귀를 통과했다.
+
+### RD-8.25 DK-13 NXT 종가·실적 비교 폐쇄 (2026-08-27)
+
+KR CLOSED 시세는 저녁 영수증 승계뿐 아니라 00~08시에도 요청 거래일의 KRX raw daily 정규장 종가와
+NX date-specific 일분봉 마지막 체결을 같은 날짜로 대조해 `NXT_CLOSE`를 복구한다. 거래일·체결 검증이
+안 되면 통합보드 현재가를 종가로 가장하지 않고 결손으로 남긴다. 066570 read-only probe는 정규장
+189,300원, NXT 199,100원, 정규장 대비 +5.18%로 관통했다.
+
+US 실적은 캘린더의 year/quarter와 Finnhub earnings 과거 actual을 exact 결합해 전년 동기 EPS,
+증감값·증감률·비교 상태를 surface에 투영한다. BRZE read-only probe는 FY2027 Q2 예상 −0.03과 전년
+동기 actual 0.15를 분리했다. 화면은 비교 근거가 있을 때만 방향을 말하며, 예상 EPS 부호나 0 폴백으로
+좋고 나쁨을 합성하지 않는다. 실적 2열·거시 지표 패널은 모바일 문서 순서를 유지하고 CSS로만
+데스크톱 병렬 배치한다.
+
+### RD-8.26 권한 게이트형 예측시장 거시 확률 (2026-08-27)
+
+Polymarket 확률은 `macro_predictions` 독립 소스가 공식 거시 일정의 향후 45일 event_id와 로컬
+`polymarket_macro_markets.v2` 레지스트리를 exact 결합해 수집한다. 기본값은 OFF이며,
+`POLYMARKET_MACRO_ENABLED=true`와 정확한 Polymarket·ICE 서면 권한 확인값이 모두 있어야만 네트워크
+경로가 열린다. 레지스트리는 macro event id·condition id·공식 CTF/NegRisk exchange·outcome token id·
+slug·question·outcome을 모두 고정하며 중복·과대 필드를 거부한다. Gamma/CLOB을 호출하지 않고 Polygon
+PoS의 공식 `ctf-exchange-v2` `OrdersMatched` 로그를 `finalized` 블록까지만 증분 수집한다. 대상 로그는
+블록 hash와 거래 hash를 다시 조회하고 `matchOrders` calldata의 condition id까지 레지스트리와 일치해야
+채택한다. RPC는 단일 HTTPS host allowlist·redirect 금지·30초 이하 timeout·20MB streaming hard cap·
+블록 범위/로그 수 상한을 적용한다.
+
+2026-04-28 V2 계약 전환 이후 구 공개 subgraph는 공식 Goldsky 문서가 불완전·부정확하다고 경고한다.
+권장 V2 dataset도 체결과 outcome token은 제공하지만 사람용 question·slug 결합은 제공하지 않으므로,
+구 subgraph나 제3자 metadata mirror를 운영 레지스트리 정본으로 자동 채택하지 않는다.
+
+현재 배포 레지스트리는 의도적으로 빈 목록이다. 한국 서버에서 CPI·NFP·FOMC 현행 이벤트 페이지가 모두
+HTTP 451이므로 검색 인덱스의 사람용 질문을 익명 온체인 토큰과 추측 결합하지 않았다. persistence-off
+read-only probe에서는 Polygon finalized block 92,751,619의 최근 체결 251건 중 exact condition/token
+1건이 확률 0.58, 오류 0으로 관통했다. 운영 등록에는 서버 IP 차단 해제 또는 공급자가 확인한 exact
+market identity 명세가 추가로 필요하다.
+
+채택된 값은 MacroReleaseStore의 additive `PREDICTION_MARKET` PIT 스냅샷과 surface의
+`prediction_markets` 배열로만 흐른다. 데스크는 다음 발표의 설문/모델 수치와 결과조건별 내재확률을
+서로 다른 섹션에 표시하고 `CONTEXT_ONLY`를 각인한다. 표시는 현재 호가가 아니라
+`LAST_CONFIRMED_ONCHAIN_FILL`임을 명시한다. probability-only 데이터는 차트 forecast나
+actual, 신호·주문 evidence로 승격되지 않는다. Kalshi는 공식 Data Terms의 사전 서면동의 조건 때문에
+이 구현과 레지스트리에서 제외했다.
+
+### RD-8.27 US 횡단면 스크린 소비 계약 완결 (2026-08-27)
+
+US 스크린 생산자가 이미 저장하던 `realized_axis_exposure`·`family_row_counts`와 행별
+`total_equity_asof`·`shares_asof`를 `/api/us/screen` reader가 그대로 투영한다. 데스크 헤드라인은
+설계상 유효 노출을 실제 노출로 오인하지 않고 **실현 노출**을 정본으로 표시하며, 설계상 유효 노출과
+family별 등재 표본 수는 보조 사실로 분리한다. 행은 `SECTOR_WITH_MARKET_FALLBACK`을
+`섹터+전시장`으로 명시하고 자본·주식수 기준일을 함께 보여준다. 화면은 점수·모집단·기준일을 새로
+계산하지 않는다.
+
 ## 5. 잔여 — 제품 단계 귀속
 
 현재 열린 계약은 [plan.md](plan.md)와 제품 순서를 정한 [PHASES.md](../../PHASES.md)가 기준이다.

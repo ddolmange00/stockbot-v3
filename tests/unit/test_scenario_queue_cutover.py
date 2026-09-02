@@ -31,6 +31,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
     parse_candidate_file,
 )
+from trade.shared.contracts.instrument_evidence import CandidateEvidence
 from trade.shared.utils.env_loader import Settings
 
 _PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -228,6 +229,35 @@ def test_reloader_excludes_in_position_records(tmp_path):
     views = reloader.current()
     assert [v.symbol for v in views] == ["000660"]   # ENTERED_LEG1(005930) 미포함
     assert reloader.last_evicted() == 0
+
+
+def test_reloader_uses_newest_candidate_view_once_per_symbol(tmp_path):
+    def _with_evidence(scan: str, cutoff: str, entry: float) -> CandidateItem:
+        evidence = CandidateEvidence(
+            candidate_id=f"{scan}:{_SYM}", scan_run_id=scan, symbol=_SYM, market="KR",
+            selection_rank=1, display_rank=1, origin="UNIVERSE_SCAN",
+            pit_cutoff=cutoff, feature_revision="git:test",
+            bar_revision=f"krx:{_SYM}:2026-05-29",
+        )
+        return replace(
+            _holding_candidate(), candidate_evidence=evidence,
+            scenario_entry=entry, expires_at=_EXPIRES,
+        )
+
+    old, fresh = scenarios_from_candidates([
+        _with_evidence("scan-old", "2026-05-29T01:00:00+00:00", 72_000.0),
+        _with_evidence("scan-new", "2026-05-29T02:00:00+00:00", 73_000.0),
+    ])
+    reloader = ScenarioQueueReloader(
+        Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"),
+        records_fn=lambda: [old, fresh],
+    )
+
+    views = reloader.current()
+
+    assert len(views) == 1
+    assert views[0].candidate_evidence.candidate_id == f"scan-new:{_SYM}"
+    assert views[0].scenario_entry == 73_000.0
 
 
 def test_reloader_surfaces_evicted_count(tmp_path):

@@ -440,10 +440,25 @@ def test_fear_greed_label_unknown_for_none():
     assert nm.fear_greed_label(None) == nm.UNKNOWN_LABEL
 
 
+# 합성 게이트의 기준 시각(순수 함수 — utc_now 폴백에 기대지 않는다) + 신선한 대표 관측 시각.
+_GAUGE_NOW = datetime(2026, 8, 1, 17, 48, tzinfo=UTC)
+_FRESH_AT = "2026-08-01T17:40:00+00:00"
+
+
+def _fresh_gauge_kwargs() -> dict:
+    """전 재료가 신선도 게이트를 통과하는 관측 시각·세션 세트(각 테스트가 덮어써서 변주)."""
+    return {
+        "night_futures_observed_at": _FRESH_AT, "night_futures_session": nm.SESSION_OPEN,
+        "tokenized_observed_at": _FRESH_AT, "us_futures_observed_at": _FRESH_AT,
+        "vix_observed_at": _FRESH_AT, "gdr_observed_at": _FRESH_AT, "now": _GAUGE_NOW,
+    }
+
+
 def test_compose_fear_greed_averages_available_and_publishes_every_component():
     gauge = nm.compose_fear_greed(
         night_futures_pct=-5.07, tokenized_pcts=[-10.94, -9.72],
         us_futures_pcts=[0.42, 0.61], vix_level=15.99, gdr_pcts=[-8.32],
+        **_fresh_gauge_kwargs(),
     )
     # 0 + 0 + 58.5 + 70.05 + 0 → 5축 평균
     assert gauge.available_count == 5 and gauge.component_count == 5
@@ -451,16 +466,18 @@ def test_compose_fear_greed_averages_available_and_publishes_every_component():
     assert gauge.label == "위축"
     keys = [c.key for c in gauge.components]
     assert keys == ["night_futures", "tokenized_perp", "us_futures", "vix", "gdr"]
-    # 재료별 원값·점수·사유가 전부 나가야 한다(블랙박스 금지).
+    # 재료별 원값·점수·사유·관측시각이 전부 나가야 한다(블랙박스 금지).
     for component in gauge.components:
         assert component.detail
         assert (component.score is None) is (component.available is False)
+        assert component.observed_at_utc == _FRESH_AT
 
 
 def test_compose_fear_greed_partial_uses_only_available():
     gauge = nm.compose_fear_greed(
         night_futures_pct=None, tokenized_pcts=[], us_futures_pcts=[3.0],
         vix_level=None, gdr_pcts=[],
+        **_fresh_gauge_kwargs(),
     )
     assert gauge.available_count == 1 and gauge.score == pytest.approx(100.0)
     missing = {c.key for c in gauge.components if not c.available}
@@ -485,10 +502,81 @@ def test_compose_fear_greed_ignores_nonfinite_inputs():
     gauge = nm.compose_fear_greed(
         night_futures_pct=float("inf"), tokenized_pcts=[float("nan"), 3.0],
         us_futures_pcts=[], vix_level=float("nan"), gdr_pcts=[],
+        **_fresh_gauge_kwargs(),
     )
     tokenized = next(c for c in gauge.components if c.key == "tokenized_perp")
     assert tokenized.value == pytest.approx(3.0)          # NaN 만 빠지고 실값은 살아남는다
     assert not any(c.available for c in gauge.components if c.key in {"night_futures", "vix"})
+
+
+def test_compose_fear_greed_excludes_stale_change_material_but_keeps_value():
+    """낡은 등락형 재료(>6h)는 평균에서 빠지되 값·시각·사유는 공개된다.
+
+    실사고(2026-08-26): 낡은 재료가 시각 없이 합성돼 게이지가 '탐욕'으로 위장됐다 —
+    제외는 숨김이 아니라 값+나이+사유의 정직 공개와 함께 간다.
+    """
+    stale_at = "2026-08-01T09:00:00+00:00"        # _GAUGE_NOW 로부터 8.8h 전
+    kwargs = _fresh_gauge_kwargs()
+    kwargs["gdr_observed_at"] = stale_at
+    gauge = nm.compose_fear_greed(
+        night_futures_pct=0.0, tokenized_pcts=[0.0], us_futures_pcts=[0.0],
+        vix_level=20.0, gdr_pcts=[3.0],
+        **kwargs,
+    )
+    gdr = next(c for c in gauge.components if c.key == "gdr")
+    assert not gdr.available and gdr.score is None
+    assert gdr.value == pytest.approx(3.0)                 # 값은 숨기지 않는다
+    assert gdr.observed_at_utc == stale_at
+    assert "8.8h" in gdr.detail and "제외" in gdr.detail
+    assert gauge.available_count == 4
+    assert gauge.score == pytest.approx(50.0)              # +3% 낡은 재료가 평균을 못 민다
+
+
+def test_compose_fear_greed_vix_level_gets_wider_freshness_window():
+    """VIX 는 수준형 재료 — 6h 를 넘어도 24h 안이면 유효하고, 24h 를 넘으면 제외된다."""
+    within_day = "2026-08-01T01:48:00+00:00"      # 16h 전
+    beyond_day = "2026-07-31T10:00:00+00:00"      # 31.8h 전
+    kwargs = _fresh_gauge_kwargs()
+    kwargs["vix_observed_at"] = within_day
+    fresh = nm.compose_fear_greed(
+        night_futures_pct=None, tokenized_pcts=[], us_futures_pcts=[],
+        vix_level=20.0, gdr_pcts=[], **kwargs,
+    )
+    assert next(c for c in fresh.components if c.key == "vix").available
+
+    kwargs["vix_observed_at"] = beyond_day
+    stale = nm.compose_fear_greed(
+        night_futures_pct=None, tokenized_pcts=[], us_futures_pcts=[],
+        vix_level=20.0, gdr_pcts=[], **kwargs,
+    )
+    vix = next(c for c in stale.components if c.key == "vix")
+    assert not vix.available and "제외" in vix.detail
+
+
+def test_compose_fear_greed_excludes_futures_outside_night_session():
+    """야간세션 밖의 선물 값 = 마지막 세션 종가 — '지금 심리' 재료가 아니다."""
+    kwargs = _fresh_gauge_kwargs()
+    kwargs["night_futures_session"] = nm.SESSION_CLOSED
+    gauge = nm.compose_fear_greed(
+        night_futures_pct=-5.07, tokenized_pcts=[], us_futures_pcts=[],
+        vix_level=None, gdr_pcts=[], **kwargs,
+    )
+    futures = next(c for c in gauge.components if c.key == "night_futures")
+    assert not futures.available and "세션" in futures.detail
+    assert futures.value == pytest.approx(-5.07)
+
+
+def test_compose_fear_greed_excludes_material_without_observed_time():
+    """관측 시각 미제공 = 신선도 판정 불가 → 재료 제외(unknown 을 신선으로 강등하지 않는다)."""
+    kwargs = _fresh_gauge_kwargs()
+    kwargs["tokenized_observed_at"] = None
+    gauge = nm.compose_fear_greed(
+        night_futures_pct=None, tokenized_pcts=[2.0], us_futures_pcts=[],
+        vix_level=None, gdr_pcts=[], **kwargs,
+    )
+    tokenized = next(c for c in gauge.components if c.key == "tokenized_perp")
+    assert not tokenized.available and "관측 시각 미제공" in tokenized.detail
+    assert gauge.score is None
 
 
 # ── 6. Provider(전 축 주입 — 네트워크 0) ────────────────────────────────────────────────
@@ -527,7 +615,9 @@ def test_provider_snapshot_end_to_end(tmp_path):
     _write_chart(tmp_path, "000660", date="2026-07-31", close=1718000.0)
 
     snap = _provider(tmp_path).snapshot(
-        us_futures_pcts=[0.42, 0.61], now=_SUNDAY_KST.astimezone(UTC),
+        us_futures_pcts=[0.42, 0.61],
+        us_futures_observed_at="2026-08-01T17:40:00+00:00",
+        now=_SUNDAY_KST.astimezone(UTC),
     )
 
     by_symbol = {row.symbol: row for row in snap.tokenized}
@@ -545,7 +635,18 @@ def test_provider_snapshot_end_to_end(tmp_path):
     assert snap.index_perp.contract_code == nm.INDEX_PERP_HL_NAME
     assert snap.index_perp.change_basis == nm.INDEX_PERP_BASIS
     assert snap.usdkrw == pytest.approx(1436.6)
-    assert snap.fear_greed.available_count == 5
+    # 신선도 게이트(2026-08-26): 일요일 새벽 관측 —
+    #   · 야간세션 CLOSED → 선물 재료 제외(값 표시는 유지)
+    #   · VIX·GDR 의 Yahoo 관측시각(금 15:35 UTC)은 26h 전 → 각 24h/6h 상한 초과로 제외
+    #   · perp(분 단위 신선)·미선물(시각 주입)만 재료로 남는다 — 낡은 값이 심리를 못 만든다.
+    gauge = snap.fear_greed
+    assert gauge.component_count == 5
+    available = {c.key for c in gauge.components if c.available}
+    assert available == {"tokenized_perp", "us_futures"}
+    futures_comp = next(c for c in gauge.components if c.key == "night_futures")
+    assert "세션" in futures_comp.detail and futures_comp.value is not None
+    vix_comp = next(c for c in gauge.components if c.key == "vix")
+    assert "제외" in vix_comp.detail and vix_comp.observed_at_utc == "2026-07-31T15:35:23+00:00"
 
 
 def test_provider_fetches_and_caches_missing_regular_closes_off_hours(tmp_path):
@@ -562,6 +663,54 @@ def test_provider_fetches_and_caches_missing_regular_closes_off_hours(tmp_path):
     assert all(row.status == nm.STATUS_OK for row in first.tokenized)
     assert all(row.status == nm.STATUS_OK for row in second.tokenized)
     assert calls == ["005930", "000660", "005380"]
+
+
+def test_provider_refetches_stale_local_close(tmp_path):
+    """분모 종가가 기대 최종 거래일보다 낡으면 KIS 일봉으로 재확인해 **새 분모**로 산출한다.
+
+    실사고(2026-08-26): 000660 로컬 종가가 19일 전(08-07)인 채 OK 로 통과 → perp 대비 +18.4% 가
+    공포탐욕을 '탐욕'으로 견인. 낡음의 판정 기준 = ``expected_last_kr_trade_date``.
+    """
+    _write_chart(tmp_path, "005930", date="2026-07-31", close=262500.0)
+    _write_chart(tmp_path, "000660", date="2026-07-10", close=1422000.0)   # 3주 낡음
+    calls: list[str] = []
+
+    def regular_close(_client, symbol, _moment):
+        calls.append(symbol)
+        return nm.RegularClose(symbol, 1718000.0, "2026-07-31", "kis_daily_history")
+
+    snap = _provider(tmp_path, regular_close_fetch=regular_close).snapshot(
+        now=_SUNDAY_KST.astimezone(UTC)
+    )
+    row = {r.symbol: r for r in snap.tokenized}["000660"]
+    assert row.status == nm.STATUS_OK
+    assert row.close_krw == pytest.approx(1718000.0)
+    assert row.close_date == "2026-07-31"
+    assert "000660" in calls
+    # 신선한 005930 은 재확인하지 않는다(콜 절약 — 낡은 것만 두드린다).
+    assert "005930" not in calls
+
+
+def test_provider_marks_stale_close_honestly_when_refetch_fails(tmp_path):
+    """재확인까지 실패하면 낡은 분모로 등락%를 만들지 않고 STALE 사유를 정직하게 낸다."""
+    _write_chart(tmp_path, "005930", date="2026-07-31", close=262500.0)
+    _write_chart(tmp_path, "000660", date="2026-07-10", close=1422000.0)
+
+    def failing(_client, _symbol, _moment):
+        raise RuntimeError("kis down")
+
+    snap = _provider(tmp_path, regular_close_fetch=failing).snapshot(
+        now=_SUNDAY_KST.astimezone(UTC)
+    )
+    row = {r.symbol: r for r in snap.tokenized}["000660"]
+    assert row.status == nm.STATUS_STALE_LOCAL_CLOSE
+    assert row.change_pct is None
+    assert row.price_usd is not None and row.close_krw == pytest.approx(1422000.0)
+    assert "2026-07-10" in row.blank_reason and "2026-07-31" in row.blank_reason
+    # 낡은 분모의 등락은 게이지 평균에 못 들어간다 — 신선한 005930 만 재료다.
+    tokenized = next(c for c in snap.fear_greed.components if c.key == "tokenized_perp")
+    assert tokenized.available
+    assert tokenized.value == pytest.approx(-10.81, abs=0.05)
 
 
 def test_provider_isolates_each_axis_failure(tmp_path):

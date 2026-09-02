@@ -11,6 +11,7 @@ _reason 규약 동형). 통화 주의: shared 사이징/저널 필드명의 ``_k
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from trade.shared.contracts.candidate_schema import CandidateItem
@@ -49,6 +50,10 @@ class UsScenario:
     target: float                # leg1 기준 target_r 배수 (사전 계획 1차 목표)
     time_stop_sessions: int
     trading_date: str            # 후보 파일의 trading_date (시나리오 유효일)
+    # 완료 일봉에서 계획 시점에 동결한 관리 축. None은 생산 불가/구 후보이며 기존 fixed-R 관리로
+    # 정직하게 폴백한다. fill 뒤 재계산하지 않아 미래 봉이 진입 조건을 소급 변경하지 못한다.
+    atr_at_entry: float | None = None
+    swing_low_at_entry: float | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +112,20 @@ def build_us_scenario(
         return UsScenarioGap(item.symbol, "budget_unfundable")
 
     target = round_to_us_tick(leg1 + seed.target_r * (leg1 - stop), "nearest")
+    atr_at_entry = (
+        float(item.atr_at_scan)
+        if item.atr_at_scan is not None
+        and math.isfinite(item.atr_at_scan)
+        and item.atr_at_scan > 0
+        else None
+    )
+    swing_low_at_entry = (
+        float(levels.support)
+        if levels.support is not None
+        and math.isfinite(levels.support)
+        and 0 < levels.support < leg1
+        else None
+    )
     return UsScenario(
         symbol=item.symbol,
         strategy_id=seed.strategy_id,
@@ -115,6 +134,8 @@ def build_us_scenario(
         target=target,
         time_stop_sessions=seed.time_stop_sessions,
         trading_date=trading_date,
+        atr_at_entry=atr_at_entry,
+        swing_low_at_entry=swing_low_at_entry,
     )
 
 

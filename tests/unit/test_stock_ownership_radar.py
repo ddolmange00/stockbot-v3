@@ -54,3 +54,18 @@ def test_row_with_proxy_does_not_repromote_a_degraded_source() -> None:
     # 행에 프록시가 있어도 부분 관측을 OBSERVED 로 되돌리지 않는다.
     assert row["proxy_status"] == "PARTIAL"
     assert out["status"] == "PARTIAL"
+
+
+def test_registration_failure_is_partial_and_market_identity_is_preserved() -> None:
+    out = build_stock_ownership_radar(
+        [{"symbol": "AAPL", "name": "Apple", "market": "US"}],
+        dart=[],
+        sec=[],
+        derivative={"status": "NOT_REQUESTED", "rows": []},
+        registration_error="US watchlist unreadable",
+    )
+
+    assert out["status"] == "PARTIAL"
+    assert out["error"] == "US watchlist unreadable"
+    assert out["registration_error"] == "US watchlist unreadable"
+    assert out["rows"][0]["market"] == "US"

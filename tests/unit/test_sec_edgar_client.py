@@ -8,12 +8,15 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 import pytest
 
+from us_trade.observe.providers import sec_edgar_client as sec_module
 from us_trade.observe.providers.sec_edgar_client import (
     SecEdgarClient,
+    _SecRequestThrottle,
     normalize_sec_capital_observations,
     normalize_sec_financials,
     parse_company_facts,
@@ -21,6 +24,88 @@ from us_trade.observe.providers.sec_edgar_client import (
 
 _CIK = 320193
 _NOW = datetime(2026, 8, 5, 12, 0)
+
+
+def test_sec_throttle_state_is_shared_by_independent_instances(tmp_path) -> None:
+    """U7-n — 별도 프로세스가 만들어도 같은 디스크 슬롯의 마지막 요청을 이어받는다."""
+    lock_path = tmp_path / "sec-rate.lock"
+    state_path = tmp_path / "sec-rate.json"
+    current = [100.0]
+    slept: list[float] = []
+
+    def clock() -> float:
+        return current[0]
+
+    def sleeper(seconds: float) -> None:
+        slept.append(seconds)
+        current[0] += seconds
+
+    first = _SecRequestThrottle(
+        lock_path, state_path, interval_sec=0.1, clock=clock, sleeper=sleeper
+    )
+    second = _SecRequestThrottle(
+        lock_path, state_path, interval_sec=0.1, clock=clock, sleeper=sleeper
+    )
+    first.wait()
+    second.wait()
+
+    assert slept == pytest.approx([0.1])
+    body = json.loads(state_path.read_text(encoding="utf-8"))
+    assert body == {
+        "schema": "sec_request_throttle.v1",
+        "last_request_epoch": pytest.approx(100.1),
+    }
+
+
+def test_sec_throttle_waits_conservatively_when_shared_state_is_corrupt(tmp_path) -> None:
+    lock_path = tmp_path / "sec-rate.lock"
+    state_path = tmp_path / "sec-rate.json"
+    state_path.write_text("{broken", encoding="utf-8")
+    current = [200.0]
+    slept: list[float] = []
+
+    def sleeper(seconds: float) -> None:
+        slept.append(seconds)
+        current[0] += seconds
+
+    throttle = _SecRequestThrottle(
+        lock_path,
+        state_path,
+        interval_sec=0.1,
+        clock=lambda: current[0],
+        sleeper=sleeper,
+    )
+    throttle.wait()
+
+    assert slept == pytest.approx([0.1])
+    assert json.loads(state_path.read_text(encoding="utf-8"))["last_request_epoch"] == (
+        pytest.approx(200.1)
+    )
+
+
+def test_sec_transport_acquires_the_shared_slot_before_network(monkeypatch) -> None:
+    order: list[str] = []
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self) -> bytes:
+            order.append("read")
+            return b"{}"
+
+    monkeypatch.setattr(sec_module._SEC_REQUEST_THROTTLE, "wait", lambda: order.append("wait"))
+    monkeypatch.setattr(
+        sec_module.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (order.append("open") or _Response()),
+    )
+
+    assert sec_module.fetch_sec_document("https://data.sec.gov/test") == b"{}"
+    assert order == ["wait", "open", "read"]
 
 
 def _dur(start, end, val, filed):

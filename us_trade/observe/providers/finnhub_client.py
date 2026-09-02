@@ -22,7 +22,8 @@ owner 확정(2026-07-18): 데이터 클라이언트는 us_trade 에 구축(나�
   - 순수 파서(parse_*) + 주입 가능 fetch(network-free 테스트) + **fail-soft 소비 전제**
     (fetch/파싱 실패 = None/[] 반환 → 소비자는 그 축 결측으로 정직 처리, 스캔/브리핑 불사).
   - 키는 caller 가 Settings 에서 읽어 주입(``FINNHUB_API_KEY``) — 이 모듈은 os.environ 무접촉.
-  - 무료 60콜/분 대비 국장 사용량은 자릿수 아래(아침 3콜 + 뉴스 수콜) — 자체 스로틀 불요.
+  - 무료 60콜/분 대비 일 브리핑은 ETF 14+뉴스+예정실적 1콜에 화면 표시 후보의 과거 실적을
+    최대 12 unique-symbol 콜로 붙인다(최대 28콜 bounded burst). 자체 스로틀은 아직 불요하며,
     미장 트레이딩 확장 시(다종목 폴) rate limiter 를 그때 단다(§7-6 지금 불필요한 구조 금지).
 """
 from __future__ import annotations
@@ -403,7 +404,8 @@ class FinnhubClient:
     ) -> list[dict]:
         """미장 실적 캘린더. 시장 브리핑은 fail-soft, PIT 분석은 strict를 선택한다.
 
-        반환 행 = {date, symbol, hour(amc/bmo/dmh), eps_estimate, revenue_estimate}(화이트리스트).
+        반환 행 = {date, symbol, hour(amc/bmo/dmh), quarter, year,
+        eps_estimate, revenue_estimate}(화이트리스트).
         hour 가 "오늘 밤 발표 → 내일 국장 갭" 컨텍스트의 핵심 축. 날짜 = YYYY-MM-DD.
         """
         try:
@@ -435,6 +437,19 @@ class FinnhubClient:
             out.append({
                 "date": date, "symbol": symbol,
                 "hour": str(r.get("hour") or "").strip() or None,
+                # 예정 EPS를 전년 **동일 회계분기** 실제값과만 비교하기 위한 신원. 날짜 ±1년
+                # 근접 매칭은 결산월 변경·53주 회계연도에서 다른 분기를 붙일 수 있어 금지한다.
+                "quarter": (
+                    r.get("quarter")
+                    if isinstance(r.get("quarter"), int)
+                    and not isinstance(r.get("quarter"), bool)
+                    and 1 <= r["quarter"] <= 4 else None
+                ),
+                "year": (
+                    r.get("year")
+                    if isinstance(r.get("year"), int)
+                    and not isinstance(r.get("year"), bool) else None
+                ),
                 "eps_estimate": _finite(r.get("epsEstimate")),
                 "revenue_estimate": _finite(r.get("revenueEstimate")),
             })
@@ -496,6 +511,67 @@ class FinnhubClient:
             raise ValueError(f"Finnhub earnings history contained {malformed} malformed rows")
         out.sort(key=lambda row: str(row["date"]), reverse=True)
         return out[:limit]
+
+    def fetch_company_earnings(
+        self,
+        *,
+        symbol: str,
+        limit: int = 12,
+        raise_on_error: bool = False,
+    ) -> list[dict]:
+        """회계분기 EPS actual/estimate 이력(``/stock/earnings``).
+
+        이 엔드포인트의 ``period``는 발표일이 아니라 회계기간 종료일이다. 따라서 가격 반응일에는
+        쓰지 않고, 예정 실적의 ``quarter/year``와 전년 동일 회계분기를 exact join하는 용도로만 쓴다.
+        """
+        normalized = symbol.strip().upper()
+        try:
+            payload = self._fetch(
+                "/stock/earnings", {"symbol": normalized, "limit": max(1, limit)}
+            )
+        except Exception as exc:
+            logger.warning("finnhub company earnings fetch failed for %s: %s", normalized, exc)
+            if raise_on_error:
+                raise
+            return []
+        if not isinstance(payload, list):
+            if raise_on_error:
+                raise ValueError("Finnhub company earnings response is not an array")
+            return []
+        out: list[dict] = []
+        malformed = 0
+        for row in payload:
+            if not isinstance(row, dict):
+                malformed += 1
+                continue
+            event_symbol = str(row.get("symbol") or "").strip().upper()
+            period = str(row.get("period") or "").strip()
+            quarter = row.get("quarter")
+            fiscal_year = row.get("year")
+            if (
+                event_symbol != normalized
+                or not period
+                or not isinstance(quarter, int)
+                or isinstance(quarter, bool)
+                or not 1 <= quarter <= 4
+                or not isinstance(fiscal_year, int)
+                or isinstance(fiscal_year, bool)
+            ):
+                malformed += 1
+                continue
+            out.append({
+                "symbol": event_symbol,
+                "period": period,
+                "quarter": quarter,
+                "year": fiscal_year,
+                "eps_actual": _finite(row.get("actual")),
+                "eps_estimate": _finite(row.get("estimate")),
+                "surprise": _finite(row.get("surprise")),
+                "surprise_pct": _finite(row.get("surprisePercent")),
+            })
+        if raise_on_error and malformed:
+            raise ValueError(f"Finnhub company earnings contained {malformed} malformed rows")
+        return out[: max(0, limit)]
 
     def fetch_market_news(self, *, category: str = "general", limit: int = 20) -> list[UsNewsItem]:
         """시장 전체 뉴스 헤드라인(무료·매크로 촉매 원천). 실패 → [](fail-soft)."""

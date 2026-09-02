@@ -1,7 +1,7 @@
 """DK-8 외부 컨텍스트 counterfactual 스탬프 — **shadow(COUNTERFACTUAL) 진입 경로** 저널 배선.
 
 order 경로(tests/unit/test_order_loop_external_context.py)와 같은 계약을 오늘 실제로 진입을 만드는
-shadow 경로에서 검증한다. 두 경로는 같은 12키 SSOT(:mod:`trade.infra.runtime.external_context_stamp`)를
+shadow 경로에서 검증한다. 두 경로는 같은 14키 SSOT(:mod:`trade.infra.runtime.external_context_stamp`)를
 쓰므로 스탬프 모양이 갈라질 수 없다.
 
   ⓐ 스탬프 실림 — durable 번들이 있으면 shadow 진입 3경로(즉시 진입·PULLBACK ARM→체결·사다리 계획)가
@@ -134,7 +134,7 @@ def _ladder_candidate():
 
 
 def test_immediate_shadow_entry_journals_the_counterfactual_stamp(tmp_path):
-    """즉시 진입(consider_entry) → ENTRY_SNAPSHOT feature_snapshot 까지 12키 스탬프 관통."""
+    """즉시 진입(consider_entry) → ENTRY_SNAPSHOT feature_snapshot 까지 14키 스탬프 관통."""
     book, log_dir = _book(tmp_path, bundles="usable", case="immediate")
     bundle = _bundle(usable=True)
 

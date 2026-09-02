@@ -23,9 +23,12 @@ from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write
 from us_trade.entry.us_scenario import UsShadowSizing
 from us_trade.strategy.us_catalog import UsStrategySeed
 
-US_APPROVAL_SCHEMA = "us_approved_shadow_scenario_manifest.v1"
+# v2 (U7-j): 후보 단면의 degradation cohort를 승인 manifest와 등록 저널 계보까지 보존한다.
+# v1은 이 축을 잃어 붕괴 단면의 성과가 정상 단면에 합쳐질 수 있으므로 새 reader에서 fail-closed다.
+US_APPROVAL_SCHEMA = "us_approved_shadow_scenario_manifest.v2"
 US_APPROVAL_FILENAME = "us_shadow_approval.json"
 US_COMPARISON_SCHEMA = "shadow_selection_comparison.v1"
+DEGRADED_COHORT_TAG = "degraded_cohort"
 
 
 class UsShadowApprovalError(ValueError):
@@ -53,6 +56,29 @@ def _manifest_id(body: dict[str, Any]) -> str:
     return "us-shadow-approval-" + hashlib.sha256(encoded.encode()).hexdigest()[:24]
 
 
+def _normalized_cohort_tags(values: Sequence[str]) -> tuple[str, ...]:
+    tags = tuple(_text(value, f"cohort_tags[{index}]") for index, value in enumerate(values))
+    if len(tags) != len(set(tags)):
+        raise UsShadowApprovalError("cohort_tags must be unique")
+    return tags
+
+
+def _is_degraded_cohort(tags: Sequence[str]) -> bool:
+    return any(tag == DEGRADED_COHORT_TAG or tag.startswith(f"{DEGRADED_COHORT_TAG}:") for tag in tags)
+
+
+def _cohort_contract_valid(raw: dict[str, Any]) -> bool:
+    tags = raw.get("cohort_tags")
+    degraded = raw.get("degraded_cohort")
+    return (
+        isinstance(tags, list)
+        and all(isinstance(tag, str) and bool(tag.strip()) for tag in tags)
+        and len(tags) == len(set(tags))
+        and isinstance(degraded, bool)
+        and degraded is _is_degraded_cohort(tags)
+    )
+
+
 def strategy_revision(seed: UsStrategySeed) -> str:
     encoded = json.dumps(asdict(seed), sort_keys=True, separators=(",", ":"), default=sorted)
     return "us-strategy-" + hashlib.sha256(encoded.encode()).hexdigest()[:24]
@@ -68,7 +94,7 @@ def scenario_revision(
     """Pin every deterministic scenario input, including risk sizing assumptions."""
     evidence = candidate.candidate_evidence
     payload = {
-        "builder_revision": "us_scenario_builder_v2",
+        "builder_revision": "us_scenario_builder_v3",
         "trading_date": trading_date,
         "symbol": candidate.symbol,
         "candidate_id": evidence.candidate_id if evidence is not None else None,
@@ -76,6 +102,8 @@ def scenario_revision(
         "capture_price": candidate.capture_price,
         "prior_high": candidate.key_levels.prior_high,
         "prior_low": candidate.key_levels.prior_low,
+        "confirmed_swing_support": candidate.key_levels.support,
+        "atr_at_scan": candidate.atr_at_scan,
         "strategy_revision": strategy_revision(seed),
         "sizing": asdict(sizing),
     }
@@ -194,10 +222,12 @@ def publish_us_shadow_approval(
     source_prompt_revision: str,
     source_fact_fingerprint: str,
     comparison_universe: Sequence[tuple[int, UsShadowApprovalIdentity]] | None = None,
+    cohort_tags: Sequence[str] = (),
 ) -> dict[str, Any]:
     if generated_at.tzinfo is None:
         raise UsShadowApprovalError("generated_at must be timezone-aware")
     source = _text(source_plan_id, "source_plan_id")
+    normalized_cohort_tags = _normalized_cohort_tags(cohort_tags)
     symbols = [identity.symbol for identity in identities]
     if len(symbols) != len(set(symbols)):
         raise UsShadowApprovalError("approval symbols must be unique")
@@ -259,6 +289,8 @@ def publish_us_shadow_approval(
         "source_fact_fingerprint": _text(
             source_fact_fingerprint, "source_fact_fingerprint"
         ),
+        "degraded_cohort": _is_degraded_cohort(normalized_cohort_tags),
+        "cohort_tags": list(normalized_cohort_tags),
         "decision_source": "LLM_DESK",
         "market": "US",
         "active": bool(identities),
@@ -315,6 +347,7 @@ class UsShadowComparisonGate:
             or raw.get("execution_authority") != "SHADOW_ONLY"
             or raw.get("eligible_for_live") is not False
             or raw.get("order_calls") != 0
+            or not _cohort_contract_valid(raw)
         ):
             return None, "approval_manifest_invalid"
         try:
@@ -367,6 +400,8 @@ class UsShadowComparisonGate:
             "fact_fingerprint": raw.get("source_fact_fingerprint"),
             "plan_fingerprint": raw.get("source_plan_id"),
             "universe_fingerprint": comparison.get("universe_fingerprint"),
+            "degraded_cohort": raw.get("degraded_cohort"),
+            "cohort_tags": list(raw.get("cohort_tags") or ()),
         }
 
 
@@ -394,6 +429,7 @@ class UsShadowApprovalGate:
             or raw.get("execution_authority") != "SHADOW_ONLY"
             or raw.get("eligible_for_live") is not False
             or raw.get("order_calls") != 0
+            or not _cohort_contract_valid(raw)
         ):
             return "approval_manifest_invalid"
         manifest_id = raw.get("manifest_id")
@@ -429,10 +465,13 @@ class UsShadowApprovalGate:
             "prompt_revision": raw.get("source_prompt_revision"),
             "fact_fingerprint": raw.get("source_fact_fingerprint"),
             "plan_fingerprint": raw.get("source_plan_id"),
+            "degraded_cohort": raw.get("degraded_cohort"),
+            "cohort_tags": list(raw.get("cohort_tags") or ()),
         }
 
 
 __all__ = [
+    "DEGRADED_COHORT_TAG",
     "US_APPROVAL_FILENAME",
     "US_APPROVAL_SCHEMA",
     "US_COMPARISON_SCHEMA",

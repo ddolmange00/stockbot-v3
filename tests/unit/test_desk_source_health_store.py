@@ -43,6 +43,22 @@ def test_expired_lease_can_be_reclaimed_after_process_loss(tmp_path) -> None:
     assert store.claim("SEC", now=now + timedelta(seconds=10)) is not None
 
 
+def test_force_due_bypasses_cadence_but_never_an_active_lease(tmp_path) -> None:
+    store = DeskSourceHealthStore(tmp_path / "health.sqlite3")
+    now = datetime(2026, 8, 21, tzinfo=UTC)
+    token = store.claim("BLS", now=now)
+    assert token is not None
+    assert store.succeed(
+        "BLS", now=now, cadence_seconds=86400, token=token, row_count=4
+    ) is True
+
+    forced = store.claim("BLS", now=now + timedelta(seconds=1), force_due=True)
+    assert forced is not None
+    assert store.claim(
+        "BLS", now=now + timedelta(seconds=2), force_due=True
+    ) is None
+
+
 def test_blank_status_does_not_stamp_a_new_last_success(tmp_path) -> None:
     """설계된 정직 blank 는 "방금 실데이터 갱신"이 아니다 — age_s 가 0 으로 리셋되면 안 된다."""
     store = DeskSourceHealthStore(tmp_path / "health.sqlite3")
@@ -98,6 +114,7 @@ def test_is_data_bearing_status_vocabulary() -> None:
     assert is_data_bearing_status("UNAVAILABLE_NO_CREDENTIALS") is False
     assert is_data_bearing_status("UNAVAILABLE") is False
     assert is_data_bearing_status("NOT_CONFIGURED") is False
+    assert is_data_bearing_status("DISABLED_LICENSE_NOT_ACKNOWLEDGED") is False
     assert is_data_bearing_status("EMPTY") is False
     assert is_data_bearing_status("") is False
     assert is_data_bearing_status(None) is False

@@ -13,6 +13,7 @@ authed KRX 세션 선행(`krx_session.authenticate_krx`).
 """
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -20,9 +21,10 @@ from concurrent.futures import TimeoutError as _FuturesTimeout
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 
 _T = TypeVar("_T")
+log = logging.getLogger(__name__)
 
 # 라이브 실측 컬럼명 (KRX 한글)
 _COL_OPEN = "시가"
@@ -36,6 +38,16 @@ _COL_TURNOVER = "거래대금"  # 공식 체결대금(Σ 체결가x수량) — c
 
 class KrxOhlcvParseError(RuntimeError):
     """KRX OHLCV 프레임에 필수 컬럼이 없음(필드명 사고 방지, fail-loud)."""
+
+
+class KrxOhlcvQualityError(KrxOhlcvParseError):
+    """Adjusted history contains a traded row that needs authoritative repair."""
+
+    def __init__(self, issues: tuple[tuple[str, str], ...]) -> None:
+        self.issues = issues
+        rendered = ", ".join(f"{date}:{code}" for date, code in issues[:8])
+        suffix = "..." if len(issues) > 8 else ""
+        super().__init__(f"KRX adjusted OHLCV quality violation(s): {rendered}{suffix}")
 
 
 @dataclass(frozen=True)
@@ -105,11 +117,63 @@ def parse_ohlcv_by_ticker_frame(df: Any) -> dict[str, OhlcvSnapshotRow]:
     return out
 
 
-def parse_ohlcv_history_frame(df: Any) -> tuple[DailyBar, ...]:
+def _history_rows_by_date(df: Any) -> dict[str, tuple[float, float, float, float, float]]:
+    """Return parseable raw cells keyed by date; structural checks stay in the caller."""
+    if getattr(df, "empty", False):
+        return {}
+    columns = list(getattr(df, "columns", []))
+    required = (_COL_OPEN, _COL_HIGH, _COL_LOW, _COL_CLOSE, _COL_VOLUME)
+    if any(column not in columns for column in required):
+        return {}
+    out: dict[str, tuple[float, float, float, float, float]] = {}
+    for idx in df.index:
+        date = _index_to_yyyymmdd(idx)
+        if date is None:
+            continue
+        out[date] = tuple(_to_float(df[column][idx]) for column in required)  # type: ignore[assignment]
+    return out
+
+
+def _repair_adjusted_row_from_raw(
+    adjusted: tuple[float, float, float, float, float],
+    raw: tuple[float, float, float, float, float] | None,
+) -> tuple[float, float, float, float, float] | None:
+    """Scale an authoritative raw KRX envelope onto the adjusted-close axis.
+
+    ``pykrx(adjusted=True)`` is Naver-backed while ``adjusted=False`` is official KRX.
+    The adjusted close is retained as the price-axis anchor; the official raw OHLC
+    envelope is multiplied by ``adjusted_close / raw_close``.  This preserves split
+    adjustment instead of mixing raw pre-split prices into an adjusted series.
+    """
+    if raw is None:
+        return None
+    _, _, _, adjusted_close, _ = adjusted
+    raw_open, raw_high, raw_low, raw_close, raw_volume = raw
+    if daily_bar_issue_values(raw_open, raw_high, raw_low, raw_close, raw_volume) is not None:
+        return None
+    if not math.isfinite(adjusted_close) or adjusted_close <= 0.0:
+        return None
+    factor = adjusted_close / raw_close
+    repaired = (
+        raw_open * factor,
+        raw_high * factor,
+        raw_low * factor,
+        adjusted_close,
+        raw_volume,
+    )
+    return repaired if daily_bar_issue_values(*repaired) is None else None
+
+
+def parse_ohlcv_history_frame(
+    df: Any,
+    *,
+    authoritative_raw_frame: Any | None = None,
+) -> tuple[DailyBar, ...]:
     """pykrx get_market_ohlcv_by_date 프레임 → tuple[DailyBar] (chronological).
 
     필수 컬럼: 시가/고가/저가/종가/거래량. 부재 → KrxOhlcvParseError. 빈 → ().
-    OHLC 유한·양수 + volume 유한·비음 행만 keep(깨진 행 skip, kis_daily_records 동형).
+    거래 없는 0봉은 제외한다. 거래가 있는 손상 행은 조용히 버리지 않고 품질 오류를 낸다.
+    ``authoritative_raw_frame`` 이 있으면 공식 KRX 원봉을 수정종가 축으로 환산해 해당 날짜만 복구한다.
     date = index(datetime64 또는 str) → YYYYMMDD. 오름차순 보장(정렬).
     """
     if getattr(df, "empty", False):
@@ -127,23 +191,40 @@ def parse_ohlcv_history_frame(df: Any) -> tuple[DailyBar, ...]:
     o, h, low_s, c = df[_COL_OPEN], df[_COL_HIGH], df[_COL_LOW], df[_COL_CLOSE]
     v = df[_COL_VOLUME]
 
-    bars: list[DailyBar] = []
+    raw_by_date = _history_rows_by_date(authoritative_raw_frame)
+    bars_by_date: dict[str, DailyBar] = {}
+    issues: list[tuple[str, str]] = []
     for idx in df.index:
         date = _index_to_yyyymmdd(idx)
         if date is None:
+            issues.append((str(idx), "DATE_INVALID"))
             continue
-        ov, hv, lv, cv, vv = (
+        values = (
             _to_float(o[idx]), _to_float(h[idx]), _to_float(low_s[idx]),
             _to_float(c[idx]), _to_float(v[idx]),
         )
-        if not all(math.isfinite(x) for x in (ov, hv, lv, cv, vv)):
+        ov, hv, lv, cv, vv = values
+        # Naver carries the last close through suspended/no-trade dates with zero O/H/L/V.
+        # Those are not exchange bars and must not be fabricated into the trading calendar.
+        if vv == 0.0 and ov == 0.0 and hv == 0.0 and lv == 0.0:
             continue
-        if ov <= 0 or hv <= 0 or lv <= 0 or cv <= 0 or vv < 0:
+        issue = daily_bar_issue_values(*values)
+        if issue is not None:
+            repaired = _repair_adjusted_row_from_raw(values, raw_by_date.get(date))
+            if repaired is None:
+                issues.append((date, issue))
+                continue
+            ov, hv, lv, cv, vv = repaired
+        bar = DailyBar(date=date, open=ov, high=hv, low=lv, close=cv, volume=vv)
+        previous = bars_by_date.get(date)
+        if previous is not None and previous != bar:
+            issues.append((date, "DUPLICATE_DATE_CONFLICT"))
             continue
-        bars.append(DailyBar(date=date, open=ov, high=hv, low=lv, close=cv, volume=vv))
+        bars_by_date[date] = bar
 
-    bars.sort(key=lambda b: b.date)  # 오름차순 보장(detector 계약)
-    return tuple(bars)
+    if issues:
+        raise KrxOhlcvQualityError(tuple(issues))
+    return tuple(bars_by_date[date] for date in sorted(bars_by_date))
 
 
 def _index_to_yyyymmdd(idx: object) -> str | None:
@@ -182,18 +263,45 @@ def fetch_ohlcv_history(
     end: str,
     ticker: str,
     fetch_fn: Callable[..., Any] | None = None,
+    raw_fetch_fn: Callable[..., Any] | None = None,
 ) -> tuple[DailyBar, ...]:
     """라이브 1종목 기간 일봉 history → tuple[DailyBar] (chronological, 수정주가).
 
     start/end = YYYYMMDD. authed KRX 세션 선행. fetch_fn 주입 시 pykrx 우회(테스트).
     기본 = pykrx get_market_ohlcv_by_date(start, end, ticker)(adjusted=True 기본 = 수정주가).
     """
-    if fetch_fn is None:
+    using_default = fetch_fn is None
+    if using_default:
         from pykrx import stock
 
         fetch_fn = stock.get_market_ohlcv_by_date
+        raw_fetch_fn = raw_fetch_fn or (
+            lambda fromdate, todate, symbol: stock.get_market_ohlcv_by_date(
+                fromdate, todate, symbol, adjusted=False
+            )
+        )
 
-    return parse_ohlcv_history_frame(fetch_fn(start, end, ticker))
+    adjusted_frame = fetch_fn(start, end, ticker)
+    try:
+        return parse_ohlcv_history_frame(adjusted_frame)
+    except KrxOhlcvQualityError as first_error:
+        if raw_fetch_fn is None:
+            raise
+        raw_frame = raw_fetch_fn(start, end, ticker)
+        repaired = parse_ohlcv_history_frame(
+            adjusted_frame,
+            authoritative_raw_frame=raw_frame,
+        )
+        log.warning(
+            "krx_adjusted_history_repaired",
+            extra={
+                "symbol": ticker,
+                "repair_count": len(first_error.issues),
+                "repair_dates": [date for date, _ in first_error.issues[:8]],
+                "repair_source": "krx_official_raw_scaled",
+            },
+        )
+        return repaired
 
 
 def fetch_symbols_concurrent(
@@ -242,6 +350,7 @@ def fetch_symbols_concurrent(
 
 __all__ = [
     "KrxOhlcvParseError",
+    "KrxOhlcvQualityError",
     "OhlcvSnapshotRow",
     "fetch_ohlcv_by_ticker",
     "fetch_ohlcv_history",

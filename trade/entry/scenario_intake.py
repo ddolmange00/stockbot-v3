@@ -543,6 +543,7 @@ def reintake_from_candidate_file(
     )
     # data_quality 가 파일 전체 CORRUPT/STALE 면 enqueue 는 전 레코드를 거부(None) — 사유 정직 귀속용.
     data_reject = _data_quality_status(cf.data_quality) in _DATA_REJECT_STATUSES
+    store.reconcile_candidate_hypotheses(stamped, data_quality=cf.data_quality, now=now)
     # enqueue 前 활성(비-terminal) (symbol, playbook) 키 스냅샷 — 신규 vs 멱등갱신 판별용(state_map=
     # 포지션 보유 레코드 포함 전체 활성).
     pre_keys = set(store.state_map().keys())

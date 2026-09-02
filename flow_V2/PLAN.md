@@ -1630,10 +1630,174 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
 - [~] **DK-11 미장 완성 캠페인 포인터(2026-08-23 — owner 지시 "미장을 국장 이상으로"):** 미장
   트랙이 보류에서 **활성**으로 전환됐다. 당일 완료(섀도우 진입 0 의 근본원인 G1 수리·실원장 오염
   봉쇄·US 일봉 원장·횡단면 펀더멘털 스크린 신설·신호층/스탬프 US 대칭·관리 사다리 KR 파리티·
-  베타·관심종목 뉴스 US)과 등재 잔여(U7-a~h — 전략 다변화는 설계 선행 판정)의 **상세·소유 =
+  베타·관심종목 뉴스 US)과 등재 잔여(U7-a~n — 전략 다변화는 설계 선행 판정)의 **상세·소유 =
   `us_flow/plan.md` §U7**(이 큐에는 포인터만 유지 — 계획 이원화 금지). 실가동 실측 = 다음 US
   스캔 슬롯(일봉 원장 적재)·다음 워커 데일리(SEC 전량 스윕·스크린 첫 산출)·러너 기동 시(섀도우
-  폐회로) 3단.
+  폐회로) 3단. **2026-08-27 재감사**로 문서 드리프트 U7-e(BLS actual)·U7-g(테스트 실경로
+  tripwire)는 완료로 정정했고, U7-b(US 일봉 벌크 판독→60일 거래대금 중앙값 USD·저유동 표시축),
+  U7-d(US 관심종목→지분 radar/HIP-3 등록집합), 소비 누락
+  U7-k(실현 노출·family 수·자본/주식수 as-of·혼합 모집단), U7-l(KR 기준가 발행세션 일치 가드),
+  U7-h(실제 limit touch 기반 US
+  `entry_deny.v1` 원장·성과 표면), U7-n(SEC 프로세스간 합산 10 req/s 파일락 스로틀), 주석 U7-m,
+  U7-c(동결 계약 기반 +5/+21/+63 NEXT_OPEN 자동 정산·원장 결손 PENDING·rank-IC/5분위/2군),
+  U7-f(공유 causal swing SSOT·US 완료봉 ATR/swing 스탬프·Chandelier/일봉 higher-low raise-only 트레일),
+  U7-i(KR/US 실제 체결 R 정산 통일·계획 R 병기·구 원장 호환·US reader 재계산 제거),
+  U7-a(일봉 상위 10종목 KIS 완성분봉 보강·actual-open gap/time-adjusted RVOL·정규장 1회 슬롯·S01/S04 Shadow 승격),
+  승인 계보 U7-j(`degraded_cohort`·`cohort_tags`,
+  manifest v2)를 구현·회귀 잠금했다.
+
+- [~] **DK-12 거시 발표 해석 완결 — 컨센서스·시장반응 수집기 신설(2026-08-26, owner 지시
+  "수집기도 구현해서 타임라인·자산별 영향까지 채워줘"):** ①보조 컨센서스(faireconomy 주간
+  export) 기본 활성 + 잠복 결함 2건 수리(제목 어휘 0건 매칭 → FF 정확 allowlist·"0.2%"/"22K"
+  문자열 → 단위 검증 파싱, 오조인 차단: Personal Income≠PCE·Core PPI 제외) ②시장반응 수집기
+  신설(`us_trade/observe/providers/macro_reaction_collector.py`) — 발표 전 완결 5분봉 기준
+  +5/+30분 4축(US2Y=ZT선물 부호반전 프록시·DXY·NQ=F·BTC) % 변화, PIT store DERIVED 스냅샷,
+  워커 축 `macro_reactions`(15분) ③표면·데스크 배선(발표표 예상열·판정=+30분 교차자산
+  확인·타임라인·자산별 영향표). 실측 = 6개 발표 T30M_OBSERVED(07-02~08-13)·구조 결손 3건
+  UNAVAILABLE_HISTORY 정직 종결·quant 감사 S0/S1 0. 감사 수리 완료 = A1 창 빌림 라벨·A2 빈응답
+  영구종결·A3 재현근거(reaction_baselines)·A4 컨센서스 PIT 스탬프 위조·A12 초 경계·A14 프록시
+  라벨. **잔여 전건 종결(2026-08-26 후속, owner 지시 "다음 발표·예상·시장변동예측까지 + 남은거
+  싹")**: A5 = store fold 가 `actual_first_captured_at_utc` 파생(도착시각 전진 봉쇄) + 반응
+  캡처 시각을 증거 도착에 합류 · A7 = 이벤트 게이트가 SUPPLEMENTAL* 행 제외(회귀 락 테스트) ·
+  A8 = actual 부착을 merge 후로 이동(보조 전용 CORE_CPI 도 공식 시계열 수령) · A9 = 발표표에
+  "현재 공식 시계열(개정 반영)" 라벨 · A10 = 시도 원장(15분×96=24h 상한, 초과 시 UNAVAILABLE_
+  SOURCE 사유 종결) · A11 = macro 증거를 kind 별 **최신 발표만**으로 재정의(감쇠 상수 날조
+  대신 표본 정의 축소). **다음 발표 축 신설**: upcoming 투영(일정·설문 컨센서스·모델
+  나우캐스트)+kind 별 반응 이력 분포(reaction_history — 중앙값·범위·n) → 데스크 "다음 발표 ·
+  예상과 과거 반응" + "시장변동 참고(관측 분포)" 표. 예상(모델) = **Cleveland Fed 나우캐스트
+  수집기 신설**(무키 · 일 1회 · MODEL_NOWCAST 분리 — 서프라이즈 미사용, 실측 CPI 09-11 에
+  0.35% 부착). 검증 = 영향 pytest 908 passed·ruff 클린·실화면 D-10 NFP/D-17 CPI 행 실렌더.
+  첫 실 설문 컨센서스 관통 = 다음 CPI/PPI/NFP 주간(09-04 NFP·09-11 CPI)에 자동 실측.
+
+- [~] **DK-13 마감 후 시세 정직화 + 브리핑 밀도 재설계(2026-08-26, owner 지시 3건 — "NXT장
+  가격이라고 표시하고 오늘 종가 대비로"·"지표발표는 꺾은선+클릭 해설 팝업"·"실적 박스 밀도
+  올리고 미장∥국장 가로로"):** ①**CLOSED 국면 조합 폴**(`quote_poll.fetch_kr_closed_quote`) —
+  실사고 = 21:11 활성 폴이 UN 통합보드 현재가(=NXT 마지막 체결 199,100)를 `CLOSED` 종가로
+  기록해 화면이 "마감 · 전일 종가 200,500 대비 -0.70%"로 거짓 표시(066570). 수리 = KRX(J)
+  보드로 당일 정규장 종가+공식 전일대비, 거래일 저녁(20:00~24:00)에만 NX 보드 추가 조회 후
+  체결 검증되면 `NXT_CLOSE`(분모=당일 정규장 종가). merge carry 는 신선 영수증 보존 가드 +
+  CLOSE 정확 종가 승계. 데스크 = 헤더 "NXT장 가격 · 당일 정규장 종가 X% 대비 · 전일 종가 Z"
+  분리 표시, 차트 레벨 라벨 세션 인지(정규장종가/전일종가 분리). ②발표표·다음발표 2표를
+  **지표별 꺾은선 패널**(실선=공식 실제 이력·점선=다음 발표 예상[설문>모델], 최신값·직전
+  대비·반응·D-day·과거 NQ 중앙값 각인)로 대체 + **지표 클릭 팝업**(`openMacroIndicator` —
+  한글 명칭·정의·발표주체·시장영향·해석법·함정·전체 이력 그래프·최근 8회 표·다음 발표·반응
+  분포). ③실적 카드 미장∥국장 가로 2열 + EPS 부호 읽기(흑자/적자 예상)·중복 문구 각주 승격·
+  동일 발표일 접기, 실적·촉매 카드의 **과거 지표 혼입 수리**(2025-01 NFP 가 '촉매'로 나오던
+  오름차순 slice → 오늘 이후 필터). 검증 = quote_poll 55·desk 라우트 전수·atlas 32·차트 15
+  전건 green + ruff 클린 + 로컬 데스크 실렌더(패널 3종·팝업·2열 실적·헤더 합성행) 확인.
+  **후속 종결(2026-08-27)**: ⓑ 00~08시에도 KRX raw daily의 거래일별 정규장 종가와 NX
+  date-specific 일분봉의 마지막 체결을 같은 날짜로 묶어 `NXT_CLOSE`를 복구한다. 날짜가 다르거나
+  체결이 없으면 만들지 않으며, 066570 실 read-only probe에서 정규장 189,300원·NXT 199,100원·
+  +5.18%가 관통했다. ⓒ Finnhub earnings 과거창에서 동일 분기의 전년 actual EPS를 exact
+  year/quarter로 결합해 `eps_yoy_status/delta/pct`를 생산한다. BRZE 실 read-only probe에서
+  FY2027 Q2 예상 −0.03, 전년 actual 0.15를 분리 확인했다. 단순 부호만으로 좋고 나쁨을 단정하지
+  않고 비교 가능 여부와 방향을 화면에 표시한다. ⓓ 공급자 심사는 공식 문서 기준으로 종결했다.
+  Kalshi는 공개 조회 여부와 별개로 소프트웨어 개발·캐시·재표시에 사전 서면동의가 필요해 제외한다.
+  Polymarket은 금융기술/자본시장 데이터 소비를 Polymarket·ICE와 협의하도록 명시하므로 **기본
+  OFF + 정확한 서면 권한 확인값 + 버전 레지스트리 exact identity**의 3중 게이트로만 구현했다.
+  Owner는 공급자 서면 권한 확보를 확인했다. 한국 서버에서 Gamma/CLOB 및 이벤트 페이지가 HTTP 451로
+  차단되므로 프록시·우회 경로를 만들지 않고, 공식 `ctf-exchange-v2`의 `OrdersMatched` 이벤트를 Polygon
+  PoS 공개 원장에서 직접 읽는 방식으로 교체했다. 체인 137·공식 CTF/NegRisk 교환주소·`finalized` 블록
+  태그를 고정하고, 채택 건마다 `matchOrders` 거래 calldata의 condition id와 이벤트의 outcome token id,
+  블록 hash·거래 hash·log index를 재대조한다. 따라서 값은 현재 호가나 주문장 가격이 아니라
+  `LAST_CONFIRMED_ONCHAIN_FILL`임을 명시한다.
+  공식 Goldsky 문서는 2026-04-28 Polymarket V2 계약 전환 뒤 구 공개 subgraph가 불완전하거나
+  부정확하다고 명시하며, 권장 V2 dataset도 체결·token asset은 제공하지만 사람용 question·slug는
+  제공하지 않는다. 따라서 구 subgraph나 제3자 metadata mirror를 exact identity 정본으로 채택하지 않는다.
+  `macro_predictions`는 공식 일정의 45일 upcoming event_id와 정확히 일치하는 시장만 1시간 cadence로
+  PIT 원장에 `PREDICTION_MARKET/CONTEXT_ONLY`로 적재하며, 설문·나우캐스트·actual·결정 피처와 분리한다.
+  Polygon RPC도 HTTPS host allowlist·redirect 금지·30초 이하 timeout·20MB streaming hard cap·블록
+  범위/로그 수 상한으로 제한하고, `polymarket_macro_markets.v2` 레지스트리의 question·slug·condition·
+  exchange·outcome token을 모두 고정한다. surface와 지표 팝업은 결과조건별 내재확률을 별도 표로
+  표시한다. 현재 레지스트리는 의도적으로 0건이다. 온체인만으로는 사람용 질문·slug·공식 거시 event_id를
+  증명할 수 없고 한국 서버의 세 현행 시장 페이지가 모두 HTTP 451이어서, 검색 인덱스의 질문과 익명
+  온체인 토큰을 추측 결합하지 않았다. 다만 persistence-off read-only probe는 finalized block
+  92,751,619의 최근 체결 251건 중 1건을 exact condition/token으로 관통해 확률 0.58, 오류 0을 확인했다.
+  영향 회귀 313건·Ruff·컴파일을 통과했으며, 현재 통합 기준선은 unit **16,012 tests collected·100%·exit 0**,
+  Ruff·Node 렌더·Edge 1440×1000/390×844(가로 overflow 0)를 확인했다. **실가동 반영 확인
+  (2026-08-27 13:43 KST, owner 재기동 승인)**: dashboard(런타임 PID 32416)와 분석 워커(venv
+  경계 PID 32624)만 현재 checkout으로 창 없이 기동했고 `/api/ops`에서 둘 다 `code.stale=false`,
+  trade runner·Toss poller 0을 확인했다. Desk·Atlas와 주요 API 11개가 전부 200이고 새 surface가
+  `2026-08-27T04:45:06Z`로 발행됐으며, 기동 후 서버 로그는 GET 49·POST 0·4xx/5xx 0·앱 오류 0이다.
+  upcoming 4건의 `prediction_markets`는 모두 빈 배열이고 워커 로그의 Polymarket provider 호출 흔적도
+  0이라 닫힌 게이트가 실가동에서도 유지됐다. **남은 잔여**: 공급자 승인 범위 안에서 현재 서버 IP의
+  HTTP 451 해제 또는 공급자가 제공한 exact market identity 명세를 확보한 뒤 레지스트리를 등록하고,
+  owner가 두 env 게이트를 명시적으로 여는 운영 절차. 그 전에는 익명 온체인 체결을 사람용 시장으로
+  추측 매핑하거나 거래 경로로 승격하지 않는다.
+
+- [~] **DK-14 인물·기관 레이더 원문 실독 + 확인 자산 실관측(2026-08-26, owner 지시 "AI 가
+  들어가서 원문 확인하고 필요 정보 추출해서 보여줘야지 · 확인 우선순위를 다 긁어와서 보여주고
+  해석"):** 기존 해석 = 제목 키워드 → 고정 템플릿(`interpret_public_figure_post`)이라 모든
+  FOMC 항목이 동일 문구·데이터 0. 신설 `trade/application/public_figure_digest.py` 3생산자 —
+  ①원문 캐시(post `source_url` 1회 fetch, 검증 피드 host allowlist·4MB 캡·전송실패 비영속)
+  ②LLM 다이제스트(로컬 Ollama 스키마 강제: summary·key_points[topic∈7]·stance∈5+근거,
+  filing_digest 규율 그대로 — injection 전필드·prompt 절단 검출·(지문·모델·프롬프트) 신원
+  캐시·REJECTED 영속·전송실패 비캐시, 워커 데몬 `_start_public_figure_digest` 300s·사이클 1건)
+  ③확인 자산 반응(축 = 카드 선언과 1:1: US2Y=ZT부호반전·DXY·NQ·원/달러 KRW=X +5/+30분
+  완결봉 — macro_reaction_collector 재사용, KR 반도체 = 발표 후 **첫 완결 KRX 정규장 종가**
+  전일 대비[005930·000660, 장중 봉 날조 금지], 데스크 축 `public_figure_reactions` 15분·
+  시도상한 96회 terminal). 판정 = 결정적 `interpret_post_reactions`(read-time — 2년물·달러
+  동반 하락=우호 관측/동반 상승=부담 관측/혼재/대기, LLM 무관여). surface 는 post 별
+  `original_digest`(PENDING/REJECTED 정직 표기)+`reaction_reading` attach, desk 레이더 카드 =
+  AI 원문 해석 블록(CONTEXT_ONLY 각인)+확인 자산 실관측 칩+확인 판정, 우선순위 카드 =
+  숙제("확인하라") 대신 실측값·판정. **적대검수(opus 1렌즈) 수리 완료**: S1-1 KR 다음-정규장
+  역-lookahead(발표 전 마감 세션을 반응으로 산출 — 경계를 날짜비교→**세션 마감(15:30 KST) vs
+  발표 instant** 로 교체)·S2-1 +30분 봉 결손 무기록(gap 각인→PARTIAL 정직)·S2-2 KR PARTIAL
+  영구결손(비-terminal 재수집 + 화면 사유 상시 렌더)·S2-3 원문수집 REJECTED 가 "대기"로 위장
+  (DOC_REJECTED 투영)·S2-4 24k 절단 무표기(text_truncated 각인+화면 라벨)·S2-5 투영 신원검사
+  부재(지문·프롬프트 revision 대조 → STALE_IDENTITY)·S3-1 관측창 밖 영구 대기(NOT_COLLECTED)·
+  S3-3 미장 축 국장색 오용(usPct 관례 적용)·S3-4 Z/+00:00 문자열 시각비교(파싱 비교로)·S3-5
+  KR 대기 무상한(7일 종결)·S3-7 소스헬스 라벨 미등재(+기존 macro_reactions 도). 실물 폐회로
+  실측 = 실 FOMC 7월 의사록: 껍데기(9.5k) → **fomcminutes 실본문 추적**(24k) → qwen2.5:14b
+  다이제스트(물가 PCE 4.1/근원 3.4·고용 4.2%·금리경로 등 6 key_points·스탠스 혼재+근거) +
+  반응 실관측(+30분 2Y −0.03·DXY −0.03 → 우호 조건 관측 · 삼전 +9.49%·하이닉스 +12.73%
+  다음 정규장). 검증 = 신규 pytest 23 + briefing/atlas/feed 44 + surface 전수 + ruff + JS
+  parse + Node 렌더 하니스(digest·칩 부호·판정·fallback·pending). **중단 복구(2026-08-27)**:
+  refresh 코디네이터가 호출하던 `DeskSourceHealthStore.claim(force_due=...)` 계약 누락을 cadence만
+  우회하고 활성 lease는 보존하도록 구현·회귀 잠금했으며, 워커 시작 브리핑 강제 갱신 배선 누락도
+  복구했다. 복구 47경로 포함 35개 영향 파일 통합 pytest 100%·Ruff·import smoke green. 종결 전수에서
+  불가능 OHLC 픽스처와 시나리오 projection 후 기본 watcher까지 override로 강제하던 observe/order
+  대칭 결함을 추가 수리했고, hardening 전 통합 기준 unit **15,953 tests collected·100%·exit 0**을 확인했다.
+  **후속 hardening(2026-08-27)**: ⓑ followup 복수 후보는 HTML 순서를 버리고 post 제목·발췌의
+  문서 종류+명시 날짜와 유일하게 맞는 same-host HTTPS 문서만 따라간다. 근거가 모호하면 껍데기를
+  정상 본문으로 요약하지 않고 `AMBIGUOUS_IDENTITY` REJECTED를 후보 수와 함께 영속하며, 구 first-match
+  캐시를 재판정하도록 doc schema를 v2로 올렸다. ⓒ 분석 워커의 로컬 Ollama 소비 5클래스
+  (interpretation/filing/public-figure/judgment/report)를 단일 process-local 슬롯으로 직렬화했다.
+  느린 데몬은 대기하고, 시세 폴을 소유한 메인 스레드의 report 작업만 busy 시 다음 틱으로 미뤄
+  대시보드 신선도를 보존한다. 예외 후 락 반환·동시 진입 차단·6 producer 전수 라우팅을 회귀로 잠갔다.
+  최종 unit **15,958 tests collected·100%·exit 0**, 영향 Ruff·aibrain sync/validate·diff-check도 green.
+  **실가동 재기동 확인(2026-08-27 13:43 KST)**: 새 워커가 공시 감시 LIVE 108행·US 유니버스
+  6,172종목과 새 surface를 생산했고, 재기동 이후 `force_due`/surface enrichment/traceback 오류는
+  각 0건이다. 당시 로컬 Ollama endpoint 연결 거부의 근본은 모델·클라이언트가 아니라 Ollama Windows
+  자동 업데이트였다. 앱 로그상 12:58:31에 11434를 열었으나 12:58:39에 설치기를 띄우며 종료했고,
+  13:43 워커 재기동 시 리스너가 없었다. 17:20 Ollama가 다시 기동된 뒤 `/api/version`·모델 12개·
+  qwen2.5:14b CUDA 추론을 확인했다. 라이브 캐시의 원문 지문과 `PRODUCED` 1건/결정적 `REJECTED` 1건은
+  모두 정확히 일치했고, persistence-off 임시 캐시 실 probe도 qwen2.5:14b로 요약 178자·key point
+  6개·stance `혼재`를 새로 `PRODUCED`했다. 21:18 KST에 공식 `stock_desk.py --ensure`로 Dashboard와
+  분석 워커만 복구했고 Desk·Atlas·surface·briefing·Ollama 5개 200, `/api/ops` 양쪽
+  `code.stale=false`, 새 워커 구간 connection refused/traceback 0을 확인했다. trade runner와 Toss
+  poller는 0이며 env·실주문 상태는 바꾸지 않았다.
+  **잔여(정직)**: ⓓ연준 외 발신자 추가 등록 시 category 별 axis plan 확장(현 레지스트리는
+  Federal Reserve 1개뿐이라 발신자·축을 추측해 선등록하지 않음) ⓔ반응 관측치는 표시·판정 전용
+  (family score·진입 무배선 유지).
+
+- [x] **DK-15 Desk 위젯 정보면 폴리시·접근성 통일(2026-08-27, owner 지시 "위젯들 쫙
+  업데이트"):** 데이터 경로·주문 권한은 그대로 두고 `dashboard/templates/desk.html`의 표시 체계만
+  보완했다. Inspora 원문은 Vercel 보안 체크포인트 429라 미확인으로 남기고, 로컬 검증 표본의
+  개요↔제어 결합·안정된 선택자·상태 셸 역할과 60fps 탭–그래프 사례, WAI-ARIA 탭 계약을 적용했다.
+  브리핑 렌즈·세션·KR/US 스캔·자동매매·분석 탭은 공통 `tabAttrs/tabPanel`과 roving tabindex를
+  사용해 ArrowLeft/Right·Home/End로 이동하며 `aria-selected/controls/labelledby`가 같은 선택을
+  가리킨다. 알약형 탭은 Atlas hairline+하단 인디케이터로 통일하고, 소스 헬스는 전체/정상/결손/이상
+  고정 셸+텍스트+progressbar로 재구성했다. 장식성 왼쪽 색선은 전면 경계로 교체하고 지표 패널은
+  0-radius·focus-visible, 모바일 탭/레일은 44px 터치 높이를 보장했다. 실 Edge 1440×1100·390×844
+  캡처에서 발견한 `#railNote` 선택자 오기를 수리해 58px 레일의 세로 글자 찢김을 제거했다.
+  **완료 감사 후속(2026-08-27)**: 별도 방법론 화면 `atlas.html`에 남은 장식성 side-stripe 호출면도
+  전면 경계로 통일하고, 560px 이하 헤더 축약·긴 코드/경로 줄바꿈·다열 표의 국소 수평 스크롤을
+  추가했다. Edge CDP 390px·320px에서 document/main/header 폭이 viewport와 일치하고, 정보 보존이
+  필요한 다열 표만 자체 스크롤을 소유함을 수치와 캡처로 확인했다.
+  검증 = dashboard routes+Atlas+chart **384건·exit 0**, Node JS parse/runtime harness, Impeccable detector Desk 0건·
+  Atlas 구조 경고 0건(결측기호 `—`와 한국어 본문을 집계한 em-dash 1건은 오탐으로 판정),
+  `git diff --check`, temp-root 격리 Edge 데스크톱·모바일 실렌더. 운영 재기동·주문·env 변경 0.
 
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 

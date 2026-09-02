@@ -62,6 +62,7 @@ family 가중(0.35/0.35/0.20)·percentile 최소 표본(섹터 10·전시장 30)
 from __future__ import annotations
 
 import math
+import statistics
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -78,6 +79,7 @@ from trade.shared.contracts.core_screen import (
     FAMILY_VALUE,
     FLAG_BP_EQUITY_NEWER,
     FLAG_STALE_FISCAL,
+    FLAG_THIN_LIQUIDITY,
     FLAG_TTM_INCOMPLETE,
     MARKET_US,
     US_ALL_AXES,
@@ -95,6 +97,7 @@ from trade.shared.contracts.core_screen import (
     CoreScreenRow,
     CoreScreenSnapshot,
 )
+from trade.shared.contracts.daily_bar import DailyBar
 
 from us_trade.observe.providers.sec_facts_store import UsSecFacts
 from us_trade.observe.us_scout import percentile_ranks
@@ -106,8 +109,8 @@ SNAPSHOT_NOTES: tuple[str, ...] = (
     "관측·발굴 전용 — us_scout/us_scan 랭킹·candidate 주입 0(forward 측정 전).",
     "재무 = SEC companyfacts 정본 TTM(직전 FY + 당기 누적 - 전년 동기 누적). 분기 ×4 외삽 없음.",
     "퀄리티 = GP/A·OCF/A 정본(분모 = 총자산 → 가격과 무관). KR 1층의 ROE·OP/P 프록시와 다르다.",
-    "모멘텀 = 12-1 skip-month(t-252~t-21) — us_scout 와 같은 창. 창 안에 인접 세션 로그수익 "
-    "|Δ| ≥ 0.4 점프가 있으면 조정기준 불연속(분할) 의심으로 그 종목 모멘텀을 만들지 않는다.",
+    "모멘텀 = 12-1 skip-month(t-252~t-21) — us_scout 와 같은 창. 미장은 가격 제한폭이 없으므로 "
+    "대형 갭만으로 기업행동을 단정해 봉이나 모멘텀을 누락시키지 않는다.",
     "설계 노출 = 가격yield 38.9% · 가격무관 퀄리티 38.9% · 모멘텀 22.2%(설계 의도 39/39/22) = "
     "effective_axis_exposure. **이 단면이 실제로 무엇에 노출됐나는 realized_axis_exposure** "
     "(결측 축을 반영한 실현 기여)가 정본이다 — 둘은 결측률만큼 갈린다.",
@@ -116,8 +119,9 @@ SNAPSHOT_NOTES: tuple[str, ...] = (
     "(financials_filed_after_session 사유로 남는다).",
     "family 가중·표본 하한·모멘텀 최소봉은 KR 1층에서 가져온 **미측정 출발점**이며 "
     "us_core_screen_forward 표본이 쌓인 뒤 보정 대상이다.",
-    "유동성 축 없음 — 가격 원장 판독이 종가 계열(close_series)이라 거래대금을 만들지 않는다. "
-    "미장 체결 가능성 컷은 스캔의 ADV 하한(US_SCAN_MIN_ADV_USD)이 소유한다.",
+    "유동성 = 최근 60 완료 세션의 일 거래대금(close×volume) 중앙값(USD) — 점수·등재 하한이 "
+    "아닌 표시 축이며, 미장 체결 가능성 하드컷은 스캔의 20일 평균 ADV 하한 "
+    "(US_SCAN_MIN_ADV_USD)이 계속 소유한다.",
     "섹터 = NASDAQ screener 12분류 라벨(코드 체계가 없어 sector_code 도 같은 라벨이다).",
 )
 
@@ -144,11 +148,14 @@ class UsCoreScreenParams:
     momentum_end_days: int = 21      # 1개월 거래일 — 윈도우 끝(t-21, 최근 1개월 skip)
     momentum_anchor_tolerance_days: int = 5   # 윈도우 양끝 봉 허용 지연(거래정지·결측 흡수)
     momentum_min_bars: int = 175     # 윈도우 내 최소 관측(232 거래일 중 ≈75% — KR 비율 동형)
+    liquidity_window_days: int = 60  # 최근 완료 세션의 일 거래대금 중앙값 관측 창(KR 1층 동형)
+    liquidity_min_bars: int = 30     # 창의 절반 미만이면 중앙값을 만들지 않는다
     min_sector_group: int = 10       # 섹터내 percentile 최소 표본(미만 → 전시장 basis)
     min_market_obs: int = 30         # 전시장 percentile 최소 표본(KR factor_normalize 관례)
     min_families: int = 2            # 등재 최소 family 수(밸류·퀄리티·모멘텀 중)
     top_n: int = 50                  # 상위 표시 개수(스냅샷은 전 종목을 담고 이건 접두부 길이)
     stale_fiscal_days: int = 275     # 재무 기준일이 가격일보다 이만큼 과거면 stale(≈3분기)
+    thin_liquidity_usd: float = 10e6  # 표시 태그 기준. 하드컷 소유자는 us_scan 의 20일 평균 ADV
     # 이 비율을 넘게 모멘텀이 비면 스냅샷 notes 에 실현 노출 경고를 **강제** 각인한다(감사 A4).
     # 0.2 = 등재 5행 중 1행만 모멘텀이 없어도 설계 노출과 실현 노출이 눈에 띄게 갈리는 지점.
     max_momentum_missing_rate: float = 0.2
@@ -167,6 +174,8 @@ class UsCoreScreenParams:
             raise ValueError("momentum_end_days/anchor tolerance must be >= 0")
         if self.momentum_min_bars < 2:
             raise ValueError("momentum_min_bars must be >= 2")
+        if self.liquidity_window_days < 1 or self.liquidity_min_bars < 1:
+            raise ValueError("liquidity window/min bars must be >= 1")
         if 2 * self.momentum_anchor_tolerance_days >= self.momentum_window_bars:
             raise ValueError("momentum_anchor_tolerance_days must stay under half the window")
         if self.min_sector_group < 2 or self.min_market_obs < 2:
@@ -177,6 +186,8 @@ class UsCoreScreenParams:
             raise ValueError("top_n must be >= 1")
         if self.stale_fiscal_days < 1:
             raise ValueError("stale_fiscal_days must be >= 1")
+        if self.thin_liquidity_usd < 0:
+            raise ValueError("thin_liquidity_usd must be >= 0")
         if not 0.0 <= self.max_momentum_missing_rate <= 1.0:
             raise ValueError("max_momentum_missing_rate must be within [0, 1]")
         if set(self.weights) != set(US_ALL_FAMILIES):
@@ -191,8 +202,8 @@ class UsCoreScreenParams:
 
     @property
     def required_trading_days(self) -> int:
-        """스크린 1회에 필요한 최소 완료 거래일 수(앵커 t-252 를 잡으려면 253일)."""
-        return self.momentum_start_days + 1
+        """스크린 1회에 필요한 최소 완료 거래일 수(모멘텀·유동성 창 중 긴 쪽)."""
+        return max(self.momentum_start_days + 1, self.liquidity_window_days)
 
 
 @dataclass(frozen=True)
@@ -212,6 +223,7 @@ class UsScreenInput:
     gross_profit_to_assets: float | None = None
     operating_cash_flow_to_assets: float | None = None
     momentum_12_1: float | None = None
+    median_dollar_volume_usd: float | None = None
     close: float | None = None
     close_date: str = ""
     fiscal_period_end: str = ""
@@ -341,7 +353,7 @@ def intermediate_momentum(
     start_deadline: str,
     end_floor: str,
     min_bars: int,
-    max_abs_log_return: float = CORPORATE_ACTION_LOG_RETURN_LIMIT,
+    max_abs_log_return: float = 0.0,
 ) -> float | None:
     """12-1 중간 모멘텀 = ``close(윈도우 끝) / close(윈도우 시작) - 1``. 불충분하면 None.
 
@@ -354,9 +366,10 @@ def intermediate_momentum(
     수익률이 섞이면 순위가 기간 차이를 재는 것이 된다. 그래서 양끝 봉이 앵커에서 tolerance 이상
     밀리면 **계산을 거부**한다(가까운 아무 봉으로 대체하지 않는다 — KR 1층과 같은 규율).
 
-    **corporate-action 가드**: 창 안에 :func:`has_corporate_action_jump` 점프가 있으면 두 끝점의
-    조정기준이 다를 수 있으므로 값을 만들지 않는다(호출자는 ``corporate_action_suspect`` 로 센다).
-    ``max_abs_log_return=0`` 이하로 두면 가드가 꺼진다 — 이 경로는 테스트·소급 분석 전용이다.
+    가격 점프만으로 기업행동을 단정하지 않는다. 미장은 일일 상·하한이 없어 실제 뉴스 갭과
+    split-sized 조정 불연속을 종가만으로 구분할 수 없기 때문이다. 따라서 기본값은 모든 유효 봉을
+    보존한다. 별도 기업행동 증거가 있는 진단·복구 경로만 ``max_abs_log_return`` 을 명시해 창을
+    격리할 수 있다.
     """
     if len(series) < min_bars:
         return None
@@ -370,6 +383,25 @@ def intermediate_momentum(
     ):
         return None
     return last_close / first_close - 1.0
+
+
+def median_dollar_volume_usd(
+    bars: Sequence[DailyBar], *, min_bars: int
+) -> float | None:
+    """최근 창의 일 거래대금 중앙값(USD 근사 = 완료봉 종가×거래량).
+
+    원장에는 공식 ``Σ 체결가×수량``이 없으므로 종가×거래량 근사임을 스냅샷 notes 에 각인한다.
+    하루짜리 이벤트 거래량이 유동성을 부풀리지 않게 평균 대신 중앙값을 쓰며, 표본이 부족하면
+    0으로 채우지 않고 ``None``을 반환한다. 이 값은 표시·감사 축이고 점수나 등재를 바꾸지 않는다.
+    """
+    values = [
+        bar.close * bar.volume
+        for bar in bars
+        if bar.close > 0 and bar.volume >= 0
+    ]
+    if len(values) < min_bars:
+        return None
+    return float(statistics.median(values))
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -618,6 +650,8 @@ def row_flags(
     보다 **뒤**다(감사 A3). SEC compact 캐시는 자기자본을 companyfacts 의 **최신 instant** 에서
     뽑으므로 앵커가 연간(FY)인 종목은 그 뒤 분기 재무상태표의 자본을 쓰게 된다 — 값이 틀린 것은
     아니지만 한 행 안에서 손익과 자본의 시점이 어긋나므로 그 사실을 표시한다(값은 지우지 않는다).
+    ④``thin_liquidity`` — 60일 일 거래대금 중앙값이 표시 기준보다 얇다. 스캔의 20일 평균 ADV
+    하드게이트와 창·통계량·권한이 다른 진단 태그이며 순위나 등재를 바꾸지 않는다.
     """
     flags: list[str] = []
     if row.fiscal_period_end and price_asof:
@@ -633,6 +667,11 @@ def row_flags(
         and row.total_equity_asof > row.fiscal_period_end
     ):
         flags.append(FLAG_BP_EQUITY_NEWER)
+    if (
+        row.median_dollar_volume_usd is not None
+        and row.median_dollar_volume_usd < params.thin_liquidity_usd
+    ):
+        flags.append(FLAG_THIN_LIQUIDITY)
     return tuple(flags)
 
 
@@ -744,6 +783,7 @@ def build_us_core_screen(
                 market=MARKET_US,
                 exchange=source.exchange,
                 market_cap_usd=source.market_cap_usd,
+                median_dollar_volume_usd=source.median_dollar_volume_usd,
             )
         )
     # 동점은 심볼 오름차순 — 같은 입력이면 같은 순서(결정론).
@@ -822,6 +862,7 @@ __all__ = [
     "effective_axis_exposure",
     "has_corporate_action_jump",
     "intermediate_momentum",
+    "median_dollar_volume_usd",
     "normalize_batch",
     "realized_axis_exposure",
     "row_flags",

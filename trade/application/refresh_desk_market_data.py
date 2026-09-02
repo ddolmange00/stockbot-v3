@@ -11,6 +11,7 @@ used by the project: Finnhub/FRED, DART, and the KIS quote-only index source.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -22,9 +23,19 @@ from datetime import UTC, datetime, timedelta
 from html import unescape
 from pathlib import Path
 
+from trade.application.public_figure_digest import (
+    REACTION_ELIGIBLE_DAYS,
+    PostReactionConfig,
+    collect_post_reactions,
+    digest_cache_dir,
+    watch_axis_plan,
+)
 from trade.infra.desk_source_health_store import DeskSourceHealthStore
 from trade.infra.macro_release_store import MacroReleaseStore
-from trade.infra.public_figure_store import PublicFigureStore
+from trade.infra.public_figure_store import (
+    PUBLIC_FIGURE_STORE_FILENAME,
+    PublicFigureStore,
+)
 from trade.observe.market_context.market_context_builder import (
     refresh_market_context_cache_fallback,
 )
@@ -37,7 +48,10 @@ from trade.observe.orchestration.live_providers import (
 from trade.observe.providers.kr_earnings_calendar import refresh_kr_earnings_calendar
 from trade.observe.providers.linked_ideas import build_linked_ideas
 from trade.observe.providers.naver_news import fetch_naver_news
-from trade.observe.providers.public_figure_feed import fetch_public_figure_posts
+from trade.observe.providers.public_figure_feed import (
+    fetch_public_figure_posts,
+    interpret_public_figure_post,
+)
 from trade.shared.market_session import KR_SESSION_COMPLETE, KST
 from trade.shared.paths import (
     index_history_cache_path,
@@ -49,9 +63,22 @@ from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.time_utils import utc_now
 from trade.shared.watchlist import WatchlistCurationStore
 from us_trade.observe.providers.finnhub_client import FinnhubClient
+from us_trade.observe.providers.macro_reaction_collector import (
+    MacroReactionConfig,
+    collect_macro_reactions,
+)
 from us_trade.observe.providers.official_macro_releases import (
     MacroSourceConfig,
     collect_macro_releases,
+)
+from us_trade.observe.providers.polymarket_macro import (
+    DEFAULT_POLYGON_RPC_URL,
+    POLYMARKET_LICENSE_ACK,
+    PolymarketMacroConfig,
+    collect_polymarket_macro_probabilities,
+)
+from us_trade.observe.providers.polymarket_macro import (
+    parse_registry as parse_polymarket_registry,
 )
 from us_trade.observe.us_market_brief import refresh_us_market_brief
 
@@ -73,8 +100,19 @@ _context_clients: dict[str, object | None] = {}
 _SOURCE_HEALTH_FILENAME = "desk_source_health.json"
 _SOURCE_HEALTH_STORE_FILENAME = "desk_source_health.sqlite3"
 _MACRO_STORE_FILENAME = "macro_releases.sqlite3"
+_MACRO_REACTION_ATTEMPTS_FILENAME = "macro_reaction_attempts.json"
+_POLYMARKET_MACRO_REGISTRY_FILENAME = "polymarket_macro_markets.json"
+_POLYMARKET_ONCHAIN_CURSOR_FILENAME = "polymarket_onchain_cursor.json"
+# 15분 cadence × 96 = 약 24시간.  그 넘게 일시 실패가 이어지면 소스 문제로 보고 사유와 함께
+# terminal 종결한다(감사 A10 — 영원 재시도 금지, 조용한 포기도 금지).
+_MACRO_REACTION_MAX_TRANSIENT_ATTEMPTS = 96
 _SOURCE_CADENCE_SECONDS = {
     "official_macro": 24 * 60 * 60,
+    # 예측시장 가격은 공식 일정/actual 과 독립된 CONTEXT_ONLY 관측이다. 원장 전체 fold 비용과
+    # 공개 데이터 호출을 억제하면서도 장중 변화를 볼 수 있는 초기 cadence 를 1시간으로 둔다.
+    "macro_predictions": 60 * 60,
+    # 발표 후 +30분 창이 닫힌 이벤트만 골라 4축 반응을 1회 관측한다.  대상이 없으면 콜 0.
+    "macro_reactions": 15 * 60,
     "us_market_brief": 5 * 60,
     "kr_market_news": 5 * 60,
     # 관심종목 뉴스는 종목당 기사 회전이라 시장 피드보다 느려도 된다(콜 예산 보호).
@@ -83,11 +121,13 @@ _SOURCE_CADENCE_SECONDS = {
     "kr_market_context": 60,
     "stock_ownership": 15 * 60,
     "public_figures": 10 * 60,
+    # 레이더 확인 자산 반응(발표 후 +5/+30분 · KR 다음 정규장) — 대상 없으면 콜 0.
+    "public_figure_reactions": 15 * 60,
     "open_gap_forecast": 5 * 60,
     "linked_ideas": 5 * 60,
 }
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_PUBLIC_FIGURE_STORE_FILENAME = "public_figure_posts.sqlite3"
+_PUBLIC_FIGURE_STORE_FILENAME = PUBLIC_FIGURE_STORE_FILENAME  # SSOT = trade.infra.public_figure_store
 _OPEN_GAP_FORECAST_FILENAME = "open_gap_forecast.json"
 _LINKED_IDEAS_FILENAME = "linked_ideas.json"
 _KR_MARKET_NEWS_FILENAME = "kr_market_news.json"
@@ -158,10 +198,16 @@ def refresh_official_macro(
     *,
     now: datetime,
 ) -> dict[str, object]:
+    # 보조 컨센서스는 대표님 지시(2026-08-26 — 지표 해석의 예상·서프라이즈 축 가동)로 기본 활성.
+    # PIT 가드(merge_release_rows: 발표 후 수집분 기각)·원문 hash 보존은 provider 가 강제하고,
+    # 소스 실패는 receipt PARTIAL 로 격리된다.  env 로 끌 수 있다(비상 스위치).
     config = MacroSourceConfig(
         include_supplemental_consensus=settings.get_bool(
-            "PUBLIC_MACRO_SUPPLEMENTAL_ENABLED", False
-        )
+            "PUBLIC_MACRO_SUPPLEMENTAL_ENABLED", True
+        ),
+        # 모델 나우캐스트(Cleveland Fed · 무키 공개 · 일 1회) — 다음 CPI 계열 발표의 "예상(모델)"
+        # 칸을 설문 수집 주간 전에도 채운다.  설문 컨센서스와 별도 필드이며 서프라이즈 미사용.
+        include_model_nowcast=settings.get_bool("PUBLIC_MACRO_NOWCAST_ENABLED", True),
     )
     rows, receipts = collect_macro_releases(now, config)
     MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME).capture(rows, receipts)
@@ -184,6 +230,203 @@ def refresh_official_macro(
             f"{receipt.get('source') or 'UNKNOWN'}:{receipt.get('reason') or 'PARSED_NONE'}"
             for receipt in empty_sources
         ],
+    }
+
+
+def _utc_zulu(moment: datetime) -> str:
+    aware = moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+    return aware.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def refresh_macro_predictions(
+    settings: Settings,
+    state_dir: str | Path,
+    *,
+    now: datetime,
+) -> dict[str, object]:
+    """Capture finalized Polygon Polymarket fills as additive PIT context.
+
+    Project-owner approval authorizes this repository change; it does not grant vendor data
+    rights. Network access therefore requires both an explicit enable switch and the exact
+    Polymarket+ICE permission acknowledgement. A missing gate is a visible, data-less normal
+    result and must call neither Polygon RPC nor a fetch helper.
+    """
+    if not settings.get_bool("POLYMARKET_MACRO_ENABLED", False):
+        return {"status": "DISABLED_BY_CONFIG", "row_count": 0}
+    if settings.get("POLYMARKET_DATA_LICENSE_ACK", "") != POLYMARKET_LICENSE_ACK:
+        return {"status": "DISABLED_LICENSE_NOT_ACKNOWLEDGED", "row_count": 0}
+
+    registry_path = _PROJECT_ROOT / "config" / _POLYMARKET_MACRO_REGISTRY_FILENAME
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    mappings = parse_polymarket_registry(registry)
+    if not mappings:
+        return {"status": "UNAVAILABLE_NO_MARKET_MAPPING", "row_count": 0}
+
+    cutoff = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    cutoff = cutoff.astimezone(UTC)
+    store = MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME)
+    upcoming = store.latest(
+        _utc_zulu(cutoff), _utc_zulu(cutoff + timedelta(days=45))
+    )
+    upcoming_ids = {
+        str(row.get("event_id") or "")
+        for row in upcoming
+        if isinstance(row, dict) and row.get("actual") is None
+    }
+    eligible = tuple(
+        mapping for mapping in mappings
+        if mapping["macro_event_id"] in upcoming_ids
+    )
+    unmatched_count = len(mappings) - len(eligible)
+    if not eligible:
+        return {
+            "status": "UNAVAILABLE_NO_UPCOMING_EVENT_MAPPING",
+            "row_count": 0,
+            "configured_count": len(mappings),
+            "unmatched_mapping_count": unmatched_count,
+        }
+
+    checkpoint_path = Path(state_dir) / _POLYMARKET_ONCHAIN_CURSOR_FILENAME
+    checkpoint = None
+    if checkpoint_path.exists():
+        checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    result = collect_polymarket_macro_probabilities(
+        eligible,
+        now=cutoff,
+        config=PolymarketMacroConfig(
+            license_acknowledged=True,
+            rpc_url=settings.get(
+                "POLYMARKET_POLYGON_RPC_URL", DEFAULT_POLYGON_RPC_URL
+            ).strip(),
+        ),
+        checkpoint=checkpoint,
+    )
+    # 커서는 원장 행이 0건이어도 전진해야 같은 고밀도 Polygon 범위를 매 시각 재수집하지 않는다.
+    # 반대로 실패한 chunk 앞까지만 provider가 전진시키므로 오류 구간을 건너뛰지 않는다.
+    write_json(checkpoint_path, result.checkpoint)
+    if result.rows:
+        store.capture(result.rows, result.receipts)
+    if result.errors and not result.rows:
+        raise RuntimeError(
+            f"Polymarket macro collection failed for {len(result.errors)} mapping(s)"
+        )
+    if result.errors:
+        log.warning(
+            "Polymarket macro collection partial: %d mapping(s) failed",
+            len(result.errors),
+        )
+    if result.errors:
+        status = "PARTIAL" if result.rows else "UNAVAILABLE_ONCHAIN_RPC_ERROR"
+    elif result.has_more:
+        status = "PARTIAL" if result.rows else "UNAVAILABLE_ONCHAIN_CATCHING_UP"
+    elif result.rows:
+        status = "OK"
+    else:
+        status = "UNAVAILABLE_NO_NEW_FINALIZED_FILL"
+    return {
+        "status": status,
+        "row_count": sum(
+            len(row.get("prediction_markets") or []) for row in result.rows
+        ),
+        "event_count": len(result.rows),
+        "configured_count": len(mappings),
+        "unmatched_mapping_count": unmatched_count,
+        "mapping_error_count": len(result.errors),
+        "finalized_block": result.finalized_block,
+        "scanned_through_block": result.scanned_through_block,
+        "has_more": result.has_more,
+        "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
+    }
+
+
+def refresh_macro_reactions(
+    _settings: Settings,
+    state_dir: str | Path,
+    *,
+    now: datetime,
+) -> dict[str, object]:
+    """Observe post-release cross-asset reactions for events that still lack one.
+
+    Reads the same append-only PIT store the official collector writes, selects released events
+    without a reaction capture, and folds the observation back as an immutable ``DERIVED``
+    snapshot.  Transient failures leave the event unselected for the next cycle; structural
+    history gaps are captured once with their reason (no eternal retry, no silent zero).
+    """
+    store = MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME)
+
+    # 저장 행의 시각은 "…Z" 표기다.  isoformat()의 "+00:00" 과 문자열 비교하면 같은 초의 발표가
+    # 창 경계에서 어긋난다(감사 A12) — 같은 표기로 정규화해 비교한다.
+    events = store.latest(_utc_zulu(now - timedelta(days=90)), _utc_zulu(now))
+    pending = [
+        event for event in events
+        if event.get("released_at_utc") and event.get("actual") is not None
+        and not event.get("reaction_captured_at_utc")
+    ]
+    # 최신 발표 우선 — 오래된 이벤트의 영구 실패가 per-cycle 상한을 독점해 새 발표를 굶기지
+    # 않게 한다(감사 A10 head-of-line 완화).
+    pending.sort(key=lambda event: str(event.get("released_at_utc") or ""), reverse=True)
+    if not pending:
+        return {
+            "status": "OK", "row_count": 0,
+            "blank_reason": "반응 관측 대기 발표 없음",
+            "last_success_at": now.isoformat(),
+        }
+    rows, receipts = collect_macro_reactions(pending, now, MacroReactionConfig())
+    skipped = [
+        receipt for receipt in receipts if receipt.get("status") == "ERROR"
+    ]
+    # 일시 실패 시도 원장(감사 A10) — 같은 이벤트가 상한(15분×96=24시간)을 넘겨 실패하면
+    # 영원히 재시도하지 않고 사유를 단 terminal 스냅샷으로 종결한다.  성공하면 원장에서 지운다.
+    attempts_path = Path(state_dir) / _MACRO_REACTION_ATTEMPTS_FILENAME
+    attempts: dict[str, int] = {}
+    with suppress(OSError, ValueError, TypeError):
+        loaded = json.loads(attempts_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            attempts = {str(k): int(v) for k, v in loaded.items() if isinstance(v, int)}
+    captured_ids = {str(row.get("event_id")) for row in rows}
+    for event_id in list(attempts):
+        if event_id in captured_ids:
+            del attempts[event_id]
+    terminal_rows: list[dict[str, object]] = []
+    terminal_receipts: list[dict[str, object]] = []
+    for receipt in skipped:
+        event_id = str(receipt.get("event_id_skipped") or "")
+        if not event_id:
+            continue
+        attempts[event_id] = attempts.get(event_id, 0) + 1
+        if attempts[event_id] >= _MACRO_REACTION_MAX_TRANSIENT_ATTEMPTS:
+            reason = (
+                f"일시 실패 {attempts[event_id]}회(약 24시간) 초과 — 마지막 오류 "
+                f"{str(receipt.get('error_type') or '미상')[:120]}"
+            )
+            terminal_rows.append({
+                "event_id": event_id,
+                "reactions": {},
+                "reaction_quality": "UNAVAILABLE_SOURCE",
+                "reaction_gaps": {"ALL": reason},
+                "reaction_captured_at_utc": now.isoformat(),
+            })
+            terminal_receipts.append({
+                "event_id": event_id,
+                "captured_at_utc": now.isoformat(),
+                "source_type": "DERIVED",
+                "raw_sha256": hashlib.sha256(
+                    f"UNAVAILABLE_SOURCE:{event_id}:{now.isoformat()}".encode()
+                ).hexdigest(),
+            })
+            del attempts[event_id]
+    if rows or terminal_rows:
+        store.capture([*rows, *terminal_rows], [*receipts, *terminal_receipts])
+    write_json(attempts_path, attempts)
+    observed = sum(1 for row in rows if row.get("reactions"))
+    return {
+        "status": "PARTIAL" if skipped else "OK",
+        "row_count": len(rows),
+        "observed_count": observed,
+        "terminal_count": len(terminal_rows),
+        "pending_count": len(pending) - len(rows) - len(skipped),
+        "skipped_errors": [str(r.get("error_type") or "") for r in skipped][:4],
+        "last_success_at": now.isoformat(),
     }
 
 
@@ -700,6 +943,60 @@ def refresh_public_figures(
     }
 
 
+def refresh_public_figure_reactions(
+    _settings: Settings,
+    state_dir: str | Path,
+    *,
+    now: datetime,
+) -> dict[str, object]:
+    """레이더 카드가 선언한 확인 자산의 발표 후 반응을 실관측한다(owner 2026-08-26).
+
+    입력은 이미 수집된 post 저장소뿐이고, 네트워크는 Yahoo 공개 차트 하나다(키 0 · 주문 0).
+    관측치는 표시·판정 전용이며 family score·사이징·진입 경로에 들어가지 않는다.
+    """
+    store = PublicFigureStore(Path(state_dir) / _PUBLIC_FIGURE_STORE_FILENAME)
+    aware_now = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    horizon = aware_now - timedelta(days=REACTION_ELIGIBLE_DAYS)
+    eligible: list[tuple[dict[str, object], str]] = []
+    for post in store.latest(limit=100):
+        interpretation = interpret_public_figure_post(post)
+        category = str(interpretation.get("category") or "")
+        axes, _want_kr = watch_axis_plan(category)
+        if str(interpretation.get("relevance") or "").upper() == "LOW" or not axes:
+            continue
+        # 시각 비교는 파싱 후에만 한다 — "…Z" 와 "+00:00" 문자열 비교는 표기가 하나만 바뀌어도
+        # 전 구간 오판이 된다(형제 refresh_macro_reactions 의 _zulu 정규화와 같은 결함 클래스).
+        published_text = str(post.get("published_at_utc") or "").strip()
+        try:
+            published = datetime.fromisoformat(published_text.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if published.tzinfo is None:
+            published = published.replace(tzinfo=UTC)
+        if published < horizon:
+            continue
+        eligible.append((post, category))
+    # 최신 발표 우선 — 오래된 이벤트의 영구 실패가 per-cycle 상한을 독점하지 않게 한다.
+    eligible.sort(key=lambda item: str(item[0].get("published_at_utc") or ""), reverse=True)
+    if not eligible:
+        return {
+            "status": "OK", "row_count": 0,
+            "blank_reason": "반응 관측 대상 공식 문서 없음",
+            "last_success_at": now.isoformat(),
+        }
+    receipt = collect_post_reactions(
+        eligible, now, digest_cache_dir(state_dir), PostReactionConfig()
+    )
+    return {
+        "status": "PARTIAL" if receipt.get("transient_errors") else "OK",
+        "row_count": int(receipt.get("processed") or 0),
+        "observed_sections": receipt.get("observed_sections"),
+        "pending_sections": receipt.get("pending_sections"),
+        "transient_errors": receipt.get("transient_errors"),
+        "last_success_at": now.isoformat(),
+    }
+
+
 def refresh_open_gap_forecast(
     _settings: Settings,
     state_dir: str | Path,
@@ -887,6 +1184,8 @@ def refresh_desk_market_data(
     earnings_symbols: Iterable[str],
     now: datetime | None = None,
     market_context_refresh: MarketContextRefresh | None = None,
+    only_sources: Iterable[str] | None = None,
+    force_sources: Iterable[str] = (),
 ) -> MarketDataRefreshReceipt:
     """Refresh every shared surface input and return per-axis failures.
 
@@ -901,12 +1200,22 @@ def refresh_desk_market_data(
     failures: dict[str, str] = {}
     results: dict[str, object] = {}
     health_store = DeskSourceHealthStore(root / _SOURCE_HEALTH_STORE_FILENAME)
+    selected = frozenset(only_sources) if only_sources is not None else None
+    forced = frozenset(force_sources)
+    unknown = (selected or frozenset()) | forced
+    unknown = unknown - _SOURCE_CADENCE_SECONDS.keys()
+    if unknown:
+        raise ValueError(f"unknown desk refresh sources: {sorted(unknown)}")
+    if selected is not None and not forced.issubset(selected):
+        raise ValueError("force_sources must be included in only_sources")
 
     def isolate(name: str, call: Callable[[], object]) -> object | None:
+        if selected is not None and name not in selected:
+            return None
         # cadence 조회는 try 밖이다: 축을 추가하면서 cadence 등록을 빠뜨리면 KeyError 가 provider
         # 예외로 위장돼 "성공을 실패로" 기록한다.  등록 누락은 여기서 즉시 터져야 한다.
         cadence_seconds = _SOURCE_CADENCE_SECONDS[name]
-        token = health_store.claim(name, now=cutoff)
+        token = health_store.claim(name, now=cutoff, force_due=name in forced)
         if token is None:
             return None
         attempted.append(name)
@@ -943,6 +1252,14 @@ def refresh_desk_market_data(
     official_result = isolate(
         "official_macro",
         lambda: refresh_official_macro(settings, root, now=cutoff),
+    )
+    isolate(
+        "macro_predictions",
+        lambda: refresh_macro_predictions(settings, root, now=cutoff),
+    )
+    isolate(
+        "macro_reactions",
+        lambda: refresh_macro_reactions(settings, root, now=cutoff),
     )
     official_rows = _brief_macro_rows(official_result, root)
     isolate(
@@ -987,6 +1304,10 @@ def refresh_desk_market_data(
         lambda: refresh_public_figures(settings, root, now=cutoff),
     )
     isolate(
+        "public_figure_reactions",
+        lambda: refresh_public_figure_reactions(settings, root, now=cutoff),
+    )
+    isolate(
         "open_gap_forecast",
         lambda: refresh_open_gap_forecast(settings, root, now=cutoff),
     )
@@ -1003,8 +1324,11 @@ __all__ = [
     "refresh_desk_market_data",
     "refresh_kr_market_news",
     "refresh_linked_ideas",
+    "refresh_macro_predictions",
+    "refresh_macro_reactions",
     "refresh_official_macro",
     "refresh_open_gap_forecast",
+    "refresh_public_figure_reactions",
     "refresh_public_figures",
     "refresh_stock_ownership",
     "refresh_watchlist_news",

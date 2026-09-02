@@ -68,6 +68,7 @@ def build_stock_ownership_radar(
     dart: Iterable[Mapping[str, Any]],
     sec: Iterable[Mapping[str, Any]],
     derivative: Mapping[str, Any],
+    registration_error: str | None = None,
 ) -> dict[str, Any]:
     registered: dict[str, dict[str, Any]] = {}
     for source in registered_rows:
@@ -107,6 +108,7 @@ def build_stock_ownership_radar(
         rows.append({
             "symbol": symbol,
             "name": registration.get("name"),
+            "market": str(registration.get("market") or "KR").strip().upper(),
             "underlying_events": underlying,
             "derivative_proxy": proxy,
             "ownership_as_of": ownership_as_of,
@@ -118,7 +120,7 @@ def build_stock_ownership_radar(
             "status": "OBSERVED" if underlying or proxy else "EMPTY",
         })
     partial = proxy_status in {"UNAVAILABLE", "ERROR", "FAILED", "BROKEN"} or bool(
-        derivative.get("error") or derivative.get("errors")
+        derivative.get("error") or derivative.get("errors") or registration_error
     )
     if partial:
         status = "PARTIAL"
@@ -135,7 +137,8 @@ def build_stock_ownership_radar(
         ) or None,
         "rows": rows,
         "registered_symbols": list(registered),
-        "error": derivative.get("error"),
+        "error": registration_error or derivative.get("error"),
+        "registration_error": registration_error,
         "blank_reason": "등록 종목의 원주 공시·파생 프록시가 없습니다." if status == "EMPTY" else None,
     }
 

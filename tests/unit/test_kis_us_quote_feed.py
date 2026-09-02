@@ -40,6 +40,7 @@ from us_trade.observe.providers.kis_us_quote_feed import (
     fetch_us_minute_history,
     fetch_us_quote,
     fetch_us_session_trade,
+    parse_us_quote,
 )
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -196,6 +197,24 @@ def test_daily_bars_filters_zero_close_and_malformed_rows():
     assert [b.date for b in bars] == ["20260710"]
 
 
+def test_daily_bars_reject_impossible_intrabar_range(caplog):
+    bad = _daily_row("20260709")
+    bad["high"] = "210.00"
+    envelope = {"rt_cd": "0", "output2": [_daily_row("20260710"), bad]}
+
+    bars = fetch_us_daily_bars(
+        _StubClient([envelope]), "AAPL", end_yyyymmdd="20260710"
+    )
+
+    assert [bar.date for bar in bars] == ["20260710"]
+    assert "OHLC_RANGE_IMPOSSIBLE" in caplog.text
+
+
+def test_quote_rejects_non_finite_last_price():
+    assert parse_us_quote("AAPL", "NAS", {"last": "nan"}) is None
+    assert parse_us_quote("AAPL", "NAS", {"last": "inf"}) is None
+
+
 def test_daily_bars_all_exchanges_empty_is_honest_empty():
     stub = _StubClient([{"rt_cd": "0", "output2": []}] * 3)
     assert fetch_us_daily_bars(stub, "ZZZZ", end_yyyymmdd="20260710") == []
@@ -227,6 +246,7 @@ def test_minute_bars_adopt_exchange_local_axis_ascending():
     assert bars[0] == UsMinuteBar(
         date="20260710", time="100000",
         open=212.0, high=212.5, low=211.8, close=212.1, volume=12345.0,
+        amount=2618000.0,
     )
     call = stub.calls[0]
     assert call["tr_id"] == US_MINUTE_TR_ID and call["path"] == US_MINUTE_PATH
@@ -239,6 +259,20 @@ def test_minute_bars_keyb_cursor_passthrough():
     fetch_us_minute_bars(stub, "AAPL", excd="NAS", include_prev_day=False, keyb="20260710093000")
     assert stub.calls[0]["params"]["KEYB"] == "20260710093000"
     assert stub.calls[0]["params"]["PINC"] == "0"
+
+
+def test_minute_bars_reject_impossible_intrabar_range(caplog):
+    bad = _minute_row("100000", "230000")
+    bad["high"] = "212.00"
+    bad["last"] = "212.10"
+    envelope = {"rt_cd": "0", "output2": [bad]}
+
+    bars = fetch_us_minute_bars(
+        _StubClient([envelope, envelope, envelope]), "AAPL", nmin=1
+    )
+
+    assert bars == []
+    assert "OHLC_RANGE_IMPOSSIBLE" in caplog.text
 
 
 def test_day_market_trade_uses_the_verified_day_venue_and_labels_day():

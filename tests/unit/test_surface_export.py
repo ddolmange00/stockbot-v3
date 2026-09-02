@@ -608,6 +608,83 @@ def test_build_scenarios_section_current_price_from_marks():
     assert w2["current_price_stale"] is None
 
 
+def test_scenario_surface_exposes_reason_and_current_entry_distance():
+    view = dataclasses.replace(
+        _view("005930"),
+        capture_price=80.0,
+        atr_at_scan=5.0,
+        thesis_text="추세는 유효하지만 지지 확인을 기다림",
+        activation_required=("support_hold",),
+    )
+    sec = surface_export.build_scenarios_section(
+        [
+            _scenario(
+                candidate_view=view,
+                expires_at=(_NOW + timedelta(hours=2)).isoformat(),
+                trading_date="2026-06-15",
+                scan_profile="close",
+            )
+        ],
+        [],
+        {"005930": _mark(95.0, stale=False)},
+        now=_NOW,
+    )
+
+    row = sec["watching"][0]
+    assert row["candidate_rank"] == 1
+    assert row["candidate_context_score"] == 80.0
+    assert row["capture_price"] == 80.0
+    assert row["entry_distance_pct"] == pytest.approx(5.263, abs=1e-3)
+    assert row["capture_entry_distance_pct"] == 25.0
+    assert row["entry_distance_atr"] == 1.0
+    assert row["thesis_text"] == "추세는 유효하지만 지지 확인을 기다림"
+    assert row["activation_required"] == ["support_hold"]
+    assert row["trading_date"] == "2026-06-15"
+    assert row["lifecycle_status"] == "ACTIVE"
+
+
+def test_close_review_profile_is_analysis_only_regardless_of_case():
+    sec = surface_export.build_scenarios_section(
+        [_scenario(scan_profile="close_review")], []
+    )
+
+    row = sec["watching"][0]
+    assert row["execution_eligible"] is False
+    assert "재검증" in row["execution_ineligible_reason"]
+
+
+def test_scenario_surface_hides_expired_and_below_stop_but_keeps_stale_mark_unknown():
+    future = (_NOW + timedelta(hours=2)).isoformat()
+    expired = _scenario(
+        symbol="005930", candidate_view=_view("005930"),
+        expires_at=(_NOW - timedelta(seconds=1)).isoformat(),
+    )
+    rebuild = _scenario(
+        symbol="000660", candidate_view=_view("000660"), expires_at=future,
+    )
+    unknown = _scenario(
+        symbol="035420", candidate_view=_view("035420"), expires_at=future,
+    )
+
+    sec = surface_export.build_scenarios_section(
+        [expired, rebuild, unknown],
+        [],
+        {
+            "000660": _mark(89.0, stale=False),
+            "035420": _mark(80.0, stale=True),
+        },
+        now=_NOW,
+    )
+
+    assert [row["symbol"] for row in sec["watching"]] == ["035420"]
+    assert sec["watching"][0]["lifecycle_status"] == "FRESHNESS_UNKNOWN"
+    assert {row["symbol"]: row["lifecycle_status"] for row in sec["inactive"]} == {
+        "005930": "EXPIRED",
+        "000660": "REBUILD_REQUIRED",
+    }
+    assert sec["inactive_count"] == 2
+
+
 # ── R2: 계획 stop(시나리오) vs 실행 stop(active_sl) 대조 조인 ─────────────────────────
 def test_annotate_position_plan_stops_join_and_divergence():
     # 포지션 active_sl=99, 소속 시나리오(entered) 계획 stop=90 → 괴리 = (99-90)/90*100 = +10% (>임계 → divergent).
@@ -1523,7 +1600,9 @@ def test_build_surface_snapshot_all_sources(tmp_path):
     wl = WatchlistCurationStore(watchlist_path(sdir))
     wl.save(add_registration({}, "005930", "manual", "owner note", on_date="2026-06-15"))
     # scenario queue
-    ScenarioQueueStore(scenario_queue_path(sdir)).enqueue(_scenario(), now=_NOW)
+    ScenarioQueueStore(scenario_queue_path(sdir)).enqueue(
+        _scenario(expires_at="2999-01-01T00:00:00+00:00"), now=_NOW
+    )
     # positions/performance (shadow → ShadowBook counterfactual book, NOT runtime_state)
     _write_shadow_book(
         tmp_path,
@@ -4449,10 +4528,12 @@ class _StubNightProvider:
     def __init__(self):
         self.calls: list[tuple] = []
 
-    def snapshot(self, *, us_futures_pcts=(), now=None):
+    def snapshot(self, *, us_futures_pcts=(), us_futures_observed_at=None, now=None):
         from trade.observe.providers import night_market as nm
 
         self.calls.append(tuple(us_futures_pcts))
+        self.observed_ats = getattr(self, "observed_ats", [])
+        self.observed_ats.append(us_futures_observed_at)
         return nm.NightMarketSnapshot(
             tokenized=(nm.NightQuote(
                 symbol="005930", name="삼성전자", venue="binance", price_usd=162.97,
@@ -4476,9 +4557,17 @@ class _StubNightProvider:
             ),
             night_futures_blank_reason=None,
             index_perp=None,
+            # 신선도 게이트를 통과하는 고정 시각 세트(벽시계 비의존 — 결정적 stub).
             fear_greed=nm.compose_fear_greed(
                 night_futures_pct=-5.07, tokenized_pcts=[-10.81], us_futures_pcts=[0.42],
                 vix_level=15.99, gdr_pcts=[-8.32],
+                night_futures_observed_at="2026-08-01T17:54:12+00:00",
+                night_futures_session=nm.SESSION_OPEN,
+                tokenized_observed_at="2026-08-01T17:39:06+00:00",
+                us_futures_observed_at="2026-08-01T17:40:00+00:00",
+                vix_observed_at="2026-08-01T17:35:00+00:00",
+                gdr_observed_at="2026-08-01T15:35:23+00:00",
+                now=datetime(2026, 8, 1, 17, 55, tzinfo=UTC),
             ),
             usdkrw=1436.6, usdkrw_blank_reason=None,
             as_of="2026-08-01T17:54:11+00:00",
@@ -4540,7 +4629,11 @@ def test_night_section_projection_carries_basis_and_components(tmp_path, monkeyp
     gauge = section["fear_greed"]
     assert gauge["score"] is not None and gauge["label"]
     assert len(gauge["components"]) == gauge["component_count"] == 5
-    assert all({"key", "score", "value", "available", "detail"} <= set(c) for c in gauge["components"])
+    # observed_at_utc = 재료별 관측 시각(owner 2026-08-26 — 시각 없는 심리 점수 금지) 투영 계약.
+    assert all(
+        {"key", "score", "value", "available", "detail", "observed_at_utc"} <= set(c)
+        for c in gauge["components"]
+    )
     assert section["usdkrw"] == 1436.6
 
 
@@ -5248,6 +5341,79 @@ def test_briefing_session_uses_latest_completed_anchor_and_preserves_stale_sourc
 
 
 # ── DK-8 외부 컨텍스트 결정 피처 배선 ─────────────────────────────────────────────────
+def test_ownership_registration_adds_only_active_us_watchlist_symbols(tmp_path):
+    us_state = tmp_path / "us" / "state"
+    records = add_registration(
+        {}, "AAPL", "manual", "US radar", on_date="2026-06-15",
+    )
+    records = add_registration(
+        records, "MSFT", "manual", "removed", on_date="2026-06-15",
+    )
+    records = remove_registration(
+        records, "MSFT", "owner removed", on_date="2026-06-16",
+    )
+    WatchlistCurationStore(watchlist_path(us_state)).save(records)
+
+    rows, error = surface_export._ownership_registration_rows(
+        [{"symbol": "005930", "name": "삼성전자"}], _state_dir(tmp_path),
+    )
+
+    assert error is None
+    assert [(row["market"], row["symbol"]) for row in rows] == [
+        ("KR", "005930"), ("US", "AAPL"),
+    ]
+
+
+def test_surface_ownership_radar_registers_us_watchlist_and_sec_events(
+    monkeypatch, tmp_path,
+):
+    us_state = tmp_path / "us" / "state"
+    WatchlistCurationStore(watchlist_path(us_state)).save(add_registration(
+        {}, "AAPL", "manual", "US radar", on_date="2026-06-15",
+    ))
+    monkeypatch.setattr(surface_export, "build_company_analysis_section", lambda *_a, **_k: {
+        "status": "VALID",
+        "count": 1,
+        "errors": [],
+        "blank_reason": None,
+        "items": [{
+            "symbol": "AAPL",
+            "market": "US",
+            "full": {"governance": {"insider_trades": [{
+                "transaction_date": "2026-06-10",
+                "filing_date": "2026-06-12",
+                "delta_shares": 100,
+            }]}},
+        }],
+    })
+
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False,
+    )
+
+    radar = snap["stock_ownership_radar"]
+    assert radar["registered_symbols"] == ["AAPL"]
+    row = radar["rows"][0]
+    assert row["market"] == "US"
+    assert row["underlying_events"][0]["event_type"] == "SEC_FORM4"
+    assert row["underlying_events"][0]["market"] == "US"
+
+
+def test_surface_ownership_radar_reports_corrupt_us_watchlist(tmp_path):
+    write_json(watchlist_path(tmp_path / "us" / "state"), {
+        "version": "watchlist.v999", "records": {},
+    })
+
+    snap = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False,
+    )
+
+    radar = snap["stock_ownership_radar"]
+    assert radar["status"] == "PARTIAL"
+    assert radar["registration_error"]
+    assert "US 워치리스트 손상" in radar["error"]
+
+
 def test_build_surface_snapshot_includes_external_context_features(tmp_path):
     """빈 저장소에서도 축이 살아 있고 정책 신원(버전·권한)을 정직하게 말한다."""
     snap = surface_export.build_surface_snapshot(
@@ -5418,11 +5584,223 @@ def test_macro_release_projection_carries_the_collection_time(tmp_path):
         "raw_sha256": "b" * 64,
     }])
 
-    section = surface_export._read_macro_release_analysis(state)
+    section = surface_export._read_macro_release_analysis(
+        state, datetime(2026, 6, 16, tzinfo=UTC)
+    )
 
     assert section["status"] == "OBSERVED"
     assert section["rows"][0]["received_at_utc"] == "2026-06-15T02:30:00+00:00"
     assert section["rows"][0]["what_changed"] == "BELOW_CONSENSUS"
+
+
+def test_macro_release_projection_carries_reaction_and_consensus_provenance(tmp_path):
+    """반응 수집기(DERIVED 스냅샷)가 접힌 이벤트의 타임라인·근거·PIT 증빙이 화면 계약까지 온다."""
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    state = tmp_path / "state"
+    store = MacroReleaseStore(state / "macro_releases.sqlite3")
+    store.capture([{
+        "schema": "macro_release.v1", "event_id": "US:BLS:CPI:2026-08-12",
+        "kind": "CPI", "scheduled_at_utc": "2026-08-12T12:30:00+00:00",
+        "released_at_utc": "2026-08-12T12:30:00+00:00",
+        "actual": 0.2, "unit": "%",
+        "survey_consensus": 0.3, "consensus_source": "FAIRECONOMY_WEEKLY_EXPORT",
+        "consensus_captured_at_utc": "2026-08-11T01:00:00Z",
+        "received_at_utc": "2026-08-12T13:00:00+00:00",
+    }], [{
+        "event_id": "US:BLS:CPI:2026-08-12",
+        "captured_at_utc": "2026-08-12T13:00:00+00:00",
+        "source_type": "FACT", "raw_sha256": "c" * 64,
+    }])
+    store.capture([{
+        "event_id": "US:BLS:CPI:2026-08-12",
+        "reactions": {"US2Y": -0.03, "DXY": -0.2, "NQ": 0.5, "BTC": 0.9},
+        "reaction_timeline": {"NQ": {"5": 0.2, "30": 0.5}},
+        "reaction_basis": {"NQ": "나스닥100 선물 %변화"},
+        "reaction_windows_min": [5, 30],
+        "reaction_quality": "T30M_OBSERVED",
+        "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+    }], [{
+        "event_id": "US:BLS:CPI:2026-08-12",
+        "captured_at_utc": "2026-08-12T13:10:00Z",
+        "source_type": "DERIVED", "raw_sha256": "d" * 64,
+    }])
+
+    section = surface_export._read_macro_release_analysis(
+        state, datetime(2026, 8, 26, tzinfo=UTC)
+    )
+
+    row = section["rows"][0]
+    assert row["what_changed"] == "BELOW_CONSENSUS"          # 컨센서스가 수치로 살아 왔다
+    assert row["confirmation"] == "CONFIRMED_RISK_ON"        # 4축 반응이 해석기까지 관통
+    assert row["reaction_quality"] == "T30M_OBSERVED"
+    assert row["transmission"]["NQ"] == 0.5
+    assert row["reaction_timeline"]["NQ"]["30"] == 0.5
+    assert row["reaction_basis"]["NQ"] == "나스닥100 선물 %변화"
+    assert row["reaction_windows_min"] == [5, 30]
+    assert row["survey_consensus"] == 0.3
+    assert row["consensus_source"] == "FAIRECONOMY_WEEKLY_EXPORT"
+    assert row["consensus_captured_at_utc"] == "2026-08-11T01:00:00Z"
+
+
+def test_macro_projection_upcoming_history_and_first_arrival(tmp_path):
+    """①다음 발표(upcoming) = 예상(설문/모델)과 함께 별도 목록 ②반응 이력 = kind 별 관측 분포
+    ③도착시각 = actual 이 **처음** 관측된 캡처 시각(감사 A5 — 매 사이클 전진 금지)."""
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    state = tmp_path / "state"
+    store = MacroReleaseStore(state / "macro_releases.sqlite3")
+    # 발표 완료 + 반응 관측(과거) — actual 은 08-13 에 처음 관측, 08-20 재수집으로 received 전진.
+    store.capture([{
+        "schema": "macro_release.v1", "event_id": "US:BLS:CPI:2026-08-12", "kind": "CPI",
+        "scheduled_at_utc": "2026-08-12T12:30:00Z", "released_at_utc": "2026-08-12T12:30:00Z",
+        "actual": 0.1, "received_at_utc": "2026-08-13T00:00:00Z",
+    }], [{
+        "event_id": "US:BLS:CPI:2026-08-12", "captured_at_utc": "2026-08-13T00:00:00Z",
+        "source_type": "FACT", "raw_sha256": "a" * 64,
+    }])
+    store.capture([{
+        "schema": "macro_release.v1", "event_id": "US:BLS:CPI:2026-08-12", "kind": "CPI",
+        "scheduled_at_utc": "2026-08-12T12:30:00Z", "released_at_utc": "2026-08-12T12:30:00Z",
+        "actual": 0.1, "received_at_utc": "2026-08-20T00:00:00Z",
+    }], [{
+        "event_id": "US:BLS:CPI:2026-08-12", "captured_at_utc": "2026-08-20T00:00:00Z",
+        "source_type": "FACT", "raw_sha256": "b" * 64,
+    }])
+    store.capture([{
+        "event_id": "US:BLS:CPI:2026-08-12",
+        "reactions": {"NQ": 0.5, "US2Y": -0.05},
+        "reaction_quality": "T30M_OBSERVED",
+        "reaction_captured_at_utc": "2026-08-13T01:00:00Z",
+    }], [{
+        "event_id": "US:BLS:CPI:2026-08-12", "captured_at_utc": "2026-08-13T01:00:00Z",
+        "source_type": "DERIVED", "raw_sha256": "c" * 64,
+    }])
+    # 미래 일정 + 예상(설문·모델)
+    store.capture([{
+        "schema": "macro_release.v1", "event_id": "US:BLS:CPI:2026-09-10", "kind": "CPI",
+        "scheduled_at_utc": "2026-09-10T12:30:00Z", "actual": None,
+        "survey_consensus": 0.3, "consensus_captured_at_utc": "2026-08-25T00:00:00Z",
+        "model_nowcast": 0.347, "model_nowcast_as_of": "2026-08-25 00:00",
+        "model_nowcast_source": "CLEVELAND_FED_NOWCAST",
+        "received_at_utc": "2026-08-25T00:00:00Z",
+    }], [{
+        "event_id": "US:BLS:CPI:2026-09-10", "captured_at_utc": "2026-08-25T00:00:00Z",
+        "source_type": "FACT", "raw_sha256": "d" * 64,
+    }])
+    store.capture([{
+        "event_id": "US:BLS:CPI:2026-09-10",
+        "prediction_market_captured_at_utc": "2026-08-25T01:00:00Z",
+        "prediction_markets": [{
+            "provider": "POLYMARKET",
+            "provider_route": "POLYGON_ONCHAIN",
+            "mapping_id": "CPI-SEP-YES",
+            "market_id": None,
+            "condition_id": "0x" + "a" * 64,
+            "outcome_token_id": "123",
+            "market_slug": "will-cpi-be-above-3-in-september-2026",
+            "question": "Will CPI be above 3% in September 2026?",
+            "outcome_label": "Yes",
+            "probability": 0.63,
+            "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
+            "observed_at_utc": "2026-08-25T01:00:00Z",
+            "provider_updated_at_utc": "2026-08-25T00:59:00Z",
+            "market_closes_at_utc": "2026-09-10T12:30:00Z",
+            "volume_usd": 125000,
+            "liquidity_usd": 12000,
+            "source_url": "https://polymarket.com/event/will-cpi-be-above-3-in-september-2026",
+            "evidence_url": "https://polygonscan.com/tx/0x" + "b" * 64 + "#eventlog",
+            "mapping_basis": "EXACT_ONCHAIN_TOKEN_REGISTRY",
+            "identity_verification": "FINALIZED_TRANSACTION_CONDITION_AND_TOKEN_ID",
+            "chain_id": 137,
+            "confirmation_basis": "POLYGON_FINALIZED_BLOCK_TAG",
+            "exchange": "NEG_RISK_CTF",
+            "exchange_address": "0xe2222d279d744050d28e00520010520000310f59",
+            "side": "BUY",
+            "block_number": 92750000,
+            "block_hash": "0x" + "c" * 64,
+            "transaction_hash": "0x" + "b" * 64,
+            "log_index": 7,
+            "decision_use": "CONTEXT_ONLY",
+            "secret": "must-not-project",
+        }, {
+            "provider": "UNAPPROVED",
+            "probability": 0.99,
+            "mapping_basis": "EXACT_ONCHAIN_TOKEN_REGISTRY",
+            "decision_use": "CONTEXT_ONLY",
+        }],
+    }], [{
+        "event_id": "US:BLS:CPI:2026-09-10",
+        "captured_at_utc": "2026-08-25T01:00:00Z",
+        "source_type": "PREDICTION_MARKET",
+        "raw_sha256": "e" * 64,
+    }])
+
+    section = surface_export._read_macro_release_analysis(
+        state, datetime(2026, 8, 26, tzinfo=UTC)
+    )
+
+    row = section["rows"][0]
+    # 도착시각 = actual 최초 관측(08-13) — 08-20 재수집이 전진시키지 못한다.
+    assert row["received_at_utc"] == "2026-08-13T00:00:00Z"
+    assert [u["event_id"] for u in section["upcoming"]] == ["US:BLS:CPI:2026-09-10"]
+    up = section["upcoming"][0]
+    assert up["survey_consensus"] == 0.3 and up["model_nowcast"] == 0.347
+    assert up["prediction_market_captured_at_utc"] == "2026-08-25T01:00:00Z"
+    assert len(up["prediction_markets"]) == 1
+    prediction = up["prediction_markets"][0]
+    assert prediction["probability"] == 0.63
+    assert prediction["decision_use"] == "CONTEXT_ONLY"
+    assert prediction["probability_basis"] == "LAST_CONFIRMED_ONCHAIN_FILL"
+    assert prediction["block_number"] == 92750000
+    assert prediction["evidence_url"].startswith("https://polygonscan.com/tx/")
+    assert "secret" not in prediction
+    hist = section["reaction_history"]["CPI"]
+    assert hist["n"] == 1
+    assert hist["axes"]["NQ"] == {"median_pct": 0.5, "min_pct": 0.5, "max_pct": 0.5, "n": 1}
+    assert "표본 분포" in section["reaction_history_basis"]
+
+
+def test_macro_release_projection_excludes_future_schedules_and_sorts_recent_first(tmp_path):
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    state = tmp_path / "state"
+    captured = "2026-08-26T01:00:00+00:00"
+    rows = [
+        {
+            "schema": "macro_release.v1", "event_id": "US:BLS:CPI:2026-08-12",
+            "kind": "CPI", "scheduled_at_utc": "2026-08-12T12:30:00+00:00",
+            "actual": 0.2, "unit": "%", "actual_basis": "CURRENT_OFFICIAL_SERIES",
+            "received_at_utc": captured,
+        },
+        {
+            "schema": "macro_release.v1", "event_id": "US:BLS:NFP:2026-08-07",
+            "kind": "NFP", "scheduled_at_utc": "2026-08-07T12:30:00+00:00",
+            "actual": 125.0, "unit": "천명", "received_at_utc": captured,
+        },
+        {
+            "schema": "macro_release.v1", "event_id": "US:BLS:PPI:2026-09-10",
+            "kind": "PPI", "scheduled_at_utc": "2026-09-10T12:30:00+00:00",
+            "actual": None, "received_at_utc": captured,
+        },
+    ]
+    receipts = [
+        {
+            "event_id": row["event_id"], "captured_at_utc": captured,
+            "source_type": "FACT", "raw_sha256": f"{index + 1}" * 64,
+        }
+        for index, row in enumerate(rows)
+    ]
+    MacroReleaseStore(state / "macro_releases.sqlite3").capture(rows, receipts)
+
+    section = surface_export._read_macro_release_analysis(
+        state, datetime(2026, 8, 26, tzinfo=UTC)
+    )
+
+    assert [row["kind"] for row in section["rows"]] == ["CPI", "NFP"]
+    assert section["observed_count"] == 2 and section["unobserved_count"] == 0
+    assert section["rows"][0]["actual"] == 0.2
+    assert section["rows"][0]["actual_basis"] == "CURRENT_OFFICIAL_SERIES"
 
 
 def _source_health_doc(*rows) -> dict:

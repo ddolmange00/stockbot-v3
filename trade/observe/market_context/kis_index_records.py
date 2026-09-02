@@ -28,6 +28,7 @@ import logging
 import math
 from dataclasses import dataclass
 
+from trade.shared.contracts.daily_bar import ohlcv_issue_values
 from trade.shared.kis.order_records import _to_float
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,10 @@ def parse_index_daily_bars(payload: dict) -> list[IndexBar]:
             continue
         if vol is None or not math.isfinite(vol) or vol < 0.0:
             logger.warning("kis index bar %s has unusable volume, skipping", date)
+            continue
+        issue = ohlcv_issue_values(o, h, low, c, vol)
+        if issue is not None:
+            logger.warning("kis index bar %s rejected: %s", date, issue)
             continue
         bars.append(IndexBar(date=date, open=o, high=h, low=low, close=c, volume=vol))
 

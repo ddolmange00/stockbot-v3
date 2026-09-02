@@ -165,6 +165,10 @@ STATUS_OK = "OK"
 STATUS_NO_LOCAL_CLOSE = "NO_LOCAL_CLOSE"     # 야간 시세는 있는데 분모(정규장 종가)가 로컬에 없음
 STATUS_NO_QUOTE = "NO_QUOTE"                 # 정규장 종가는 있는데 야간 시세를 못 받음
 STATUS_NO_FX = "NO_FX"                       # 환율 부재 → 원화 환산 불가
+# 분모(정규장 종가)가 **낡음** — 값은 있으나 최종 거래일 종가가 아니라 등락%를 만들 수 없다.
+# 실사고(2026-08-26): 000660 로컬 종가가 19일 전(08-07)인 채 status=OK 로 통과 → perp 대비
+# +18.4% 가 산출돼 공포탐욕 평균을 '탐욕'으로 밀어올렸다. 낡은 분모의 등락은 등락이 아니다.
+STATUS_STALE_LOCAL_CLOSE = "STALE_LOCAL_CLOSE"
 
 
 def _finite(value: Any) -> float | None:
@@ -263,6 +267,25 @@ def night_session_state(now: datetime) -> str:
     return SESSION_CLOSED
 
 
+def expected_last_kr_trade_date(now: datetime) -> str:
+    """야간 등락%의 분모가 되어야 할 **기대 최종 KR 거래일**(YYYY-MM-DD, 캘린더-리스 근사).
+
+    평일 16:00(KST) 이후 = 당일, 그 전 = 직전 평일. 공휴일은 이 프로세스가 모른다
+    (``night_session_state`` 와 같은 한계) — 공휴일이면 기대일이 실제 최종 거래일보다 하루
+    앞서지만, 그 결과는 "심볼당 KIS 재확인 1회"뿐이고 KIS 가 돌려준 실제 최종 봉이 정본으로
+    채택되므로 값 왜곡은 없다(:meth:`NightMarketProvider.snapshot` 의 verified 마커 참조).
+    """
+    if now.tzinfo is None:
+        raise ValueError("expected_last_kr_trade_date requires a timezone-aware datetime")
+    k = now.astimezone(KST)
+    day = k.date()
+    if k.hour < 16:                # 정규장 완결(15:30) + 봉 확정 여유 전 = 전 거래일을 기대
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:      # 주말 → 직전 금요일
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
 # ══════════════════════════════════════════════════════════════════════════════════════
 # 2. 값 계약
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -328,7 +351,12 @@ class NightFuturesQuote:
 
 @dataclass(frozen=True)
 class FearGreedComponent:
-    """공포탐욕 재료 1축 — 원재료 값과 환산 점수를 **둘 다** 공개한다(blackbox 금지)."""
+    """공포탐욕 재료 1축 — 원재료 값·환산 점수·**관측 시각**을 전부 공개한다(blackbox 금지).
+
+    ``observed_at_utc`` = 그 재료의 원천 관측 시각(거래소 체결시각 또는 우리 조회 시각 중
+    원천이 알려준 것). 낡은 재료는 :func:`compose_fear_greed` 가 합성에서 제외하고
+    ``detail`` 에 나이와 사유를 남긴다 — 시각 없는 심리 점수는 옛 값의 위장이다.
+    """
 
     key: str
     label: str
@@ -337,6 +365,7 @@ class FearGreedComponent:
     score: float | None      # 0~100 (100 = 탐욕)
     available: bool
     detail: str
+    observed_at_utc: str | None = None
 
 
 @dataclass(frozen=True)
@@ -529,6 +558,43 @@ def _epoch_ms_to_iso(value: Any) -> str | None:
     return datetime.fromtimestamp(ms / 1000.0, tz=UTC).isoformat()
 
 
+def oldest_observed_iso(values: Iterable[str | None]) -> str | None:
+    """여러 기여 관측 시각의 **대표 시각 = 가장 오래된 것**(평균 재료의 나이는 최악 기준으로 잰다).
+
+    하나라도 미상/파싱 불가면 None — 대표 시각을 지어내지 않는다(신선도 게이트가 fail-closed 로
+    그 재료를 제외한다).
+    """
+    parsed: list[tuple[datetime, str]] = []
+    for value in values:
+        if not value:
+            return None
+        try:
+            moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            return None
+        parsed.append((moment.astimezone(UTC), value))
+    if not parsed:
+        return None
+    return min(parsed, key=lambda item: item[0])[1]
+
+
+def _fresher_close(a: RegularClose | None, b: RegularClose | None) -> RegularClose | None:
+    """두 종가 후보 중 **거래일이 최신**인 쪽(동률·판정불가는 첫 인자 우선).
+
+    로컬 chart_series 가 낡고 캐시에 더 새 KIS 종가가 있을 때 낡은 쪽이 그림자를 드리우지 않게
+    한다(resolve-first 순서가 최신 캐시를 가리던 결함 방지).
+    """
+    if a is None:
+        return b
+    if b is None:
+        return a
+    if (b.close_date or "") > (a.close_date or ""):
+        return b
+    return a
+
+
 # ══════════════════════════════════════════════════════════════════════════════════════
 # 4. 정규장 종가 — 로컬 SSOT 재사용 (네트워크 0)
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -637,12 +703,17 @@ def build_tokenized_rows(
     hyperliquid: Mapping[str, VenueMark],
     closes: Mapping[str, RegularClose | None],
     usdkrw: float | None,
+    stale_closes: Mapping[str, str] | None = None,
 ) -> tuple[NightQuote, ...]:
     """토큰화 perp 행 조립. Binance 우선(거래대금이 깊다) · Hyperliquid 폴백 + 교차 확인.
 
     한 축이 없다고 다른 축까지 버리지 않는다 — 종목마다 독립으로 판정하고, 못 채운 칸은
     ``status``/``blank_reason`` 으로 이유를 남긴다.
+
+    ``stale_closes`` = 분모 종가가 최종 거래일보다 낡은 심볼(→ 사유). 그 심볼은 시세·종가를
+    그대로 보이되 ``change_pct`` 를 만들지 않는다 — 낡은 분모의 등락은 등락이 아니다.
     """
+    stale = stale_closes or {}
     rows: list[NightQuote] = []
     for inst in instruments:
         bn = binance.get(inst.binance)
@@ -670,6 +741,17 @@ def build_tokenized_rows(
                     f"{inst.symbol} 정규장 종가가 로컬에 없음"
                     "(chart_series·company_analysis 부재) — 등락% 분모를 지어내지 않는다."
                 ),
+            ))
+            continue
+        if inst.symbol in stale:
+            rows.append(NightQuote(
+                symbol=inst.symbol, name=inst.name, venue=primary.venue,
+                price_usd=_round(primary.price_usd, 4),
+                price_krw=_round(primary.price_usd * usdkrw, 1) if usdkrw else None,
+                close_krw=close.close_krw, close_date=close.close_date, change_pct=None,
+                cross_venue_diff_pct=_round(cross, 3),
+                fetched_at_utc=primary.fetched_at_utc, status=STATUS_STALE_LOCAL_CLOSE,
+                blank_reason=stale[inst.symbol],
             ))
             continue
         if usdkrw is None:
@@ -701,8 +783,13 @@ def build_gdr_rows(
     quote_times: Mapping[str, str | None],
     closes: Mapping[str, RegularClose | None],
     usdkrw: float | None,
+    stale_closes: Mapping[str, str] | None = None,
 ) -> tuple[NightQuote, ...]:
-    """GDR 행 조립. 원주 1주 환산가 = ``GDR_USD × USDKRW ÷ DR비율``."""
+    """GDR 행 조립. 원주 1주 환산가 = ``GDR_USD × USDKRW ÷ DR비율``.
+
+    ``stale_closes`` 계약은 :func:`build_tokenized_rows` 와 같다(낡은 분모 → 등락% 미산출).
+    """
+    stale = stale_closes or {}
     rows: list[NightQuote] = []
     for inst in instruments:
         price_usd = _finite(quotes.get(inst.yahoo))
@@ -728,6 +815,19 @@ def build_gdr_rows(
                 blank_reason=(
                     f"{inst.symbol} 정규장 종가가 로컬에 없음 — 등락% 분모를 지어내지 않는다."
                 ),
+            ))
+            continue
+        if inst.symbol in stale:
+            rows.append(NightQuote(
+                symbol=inst.symbol, name=inst.name, venue="lse_iob",
+                price_usd=_round(price_usd, 4),
+                price_krw=(
+                    _round(price_usd * usdkrw / inst.ratio, 1)
+                    if usdkrw and inst.ratio > 0.0 else None
+                ),
+                close_krw=close.close_krw, close_date=close.close_date, change_pct=None,
+                cross_venue_diff_pct=None, fetched_at_utc=fetched,
+                status=STATUS_STALE_LOCAL_CLOSE, blank_reason=stale[inst.symbol],
             ))
             continue
         if usdkrw is None:
@@ -831,10 +931,54 @@ def _mean(values: Sequence[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+# ── 재료 신선도 게이트 (2026-08-26 owner 지적 — "탐욕이 말이 안 된다" 실사고 환류) ────────────
+# 이 게이지는 "**지금** 야간 심리"다. 관측 시각이 없거나 낡은 재료를 평균에 넣으면 옛 값이 방금
+# 심리로 위장된다(실사고: 19일 낡은 분모로 +18.4% perp 등락이 게이지를 '탐욕'으로 견인).
+#   · 등락형(선물·perp·미선물·GDR): 야간 창(18:00~익일 05:00, 11h)의 절반 근방인 6h 를 상한으로
+#     — 같은 야간 세션 안의 관측만 재료로 인정한다(주말의 금요일 종가류가 걸러진다).
+#   · 수준형(VIX): 변동성 레짐은 세션이 닫혀도 하루 안에서는 유효한 심리 수준이다 → 24h.
+#   · 관측 시각 미제공 = 신선도 판정 불가 → 재료 제외(unknown 을 신선으로 강등하지 않는다).
+FEAR_GREED_CHANGE_MAX_AGE_H = 6.0
+FEAR_GREED_LEVEL_MAX_AGE_H = 24.0
+
+
+def _observed_age_hours(observed_at_utc: str | None, now: datetime) -> float | None:
+    """관측 시각 → 나이(시간). 파싱 불가 = None(판정 불가)."""
+    if not observed_at_utc:
+        return None
+    try:
+        observed = datetime.fromisoformat(observed_at_utc.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if observed.tzinfo is None:
+        return None
+    return (now.astimezone(UTC) - observed.astimezone(UTC)).total_seconds() / 3600.0
+
+
+def _staleness_reason(
+    observed_at_utc: str | None, *, now: datetime, max_age_h: float,
+) -> str | None:
+    """재료 제외 사유(신선하면 None). 나이를 숫자로 남겨 소비자가 검산할 수 있게 한다."""
+    age = _observed_age_hours(observed_at_utc, now)
+    if age is None:
+        return "관측 시각 미제공 — 신선도 판정 불가로 재료 제외."
+    if age > max_age_h:
+        return f"관측 {age:.1f}h 전(허용 {max_age_h:g}h) — 낡은 값이라 재료 제외."
+    return None
+
+
 def _change_component(
-    key: str, label: str, pct: float | None, *, detail_ok: str, detail_missing: str,
+    key: str, label: str, pct: float | None, *,
+    detail_ok: str, detail_missing: str,
+    observed_at_utc: str | None, exclusion: str | None,
 ) -> FearGreedComponent:
     score = score_from_change_pct(pct)
+    if score is not None and exclusion is not None:
+        # 값은 공개하되(blackbox 금지) 점수를 만들지 않는다 — 낡은 재료는 평균에 넣지 않는다.
+        return FearGreedComponent(
+            key=key, label=label, value=_round(pct, 3), unit="pct",
+            score=None, available=False, detail=exclusion, observed_at_utc=observed_at_utc,
+        )
     return FearGreedComponent(
         key=key, label=label, value=_round(pct, 3), unit="pct",
         score=_round(score, 1), available=score is not None,
@@ -842,11 +986,19 @@ def _change_component(
             f"{detail_ok} (±{CHANGE_FULL_SCALE_PCT:g}% → 0~100 선형·클램프)"
             if score is not None else detail_missing
         ),
+        observed_at_utc=observed_at_utc,
     )
 
 
-def _vix_component(level: float | None) -> FearGreedComponent:
+def _vix_component(
+    level: float | None, *, observed_at_utc: str | None, exclusion: str | None,
+) -> FearGreedComponent:
     score = score_from_vix(level)
+    if score is not None and exclusion is not None:
+        return FearGreedComponent(
+            key="vix", label="VIX 수준", value=_round(level, 2), unit="point",
+            score=None, available=False, detail=exclusion, observed_at_utc=observed_at_utc,
+        )
     return FearGreedComponent(
         key="vix", label="VIX 수준", value=_round(level, 2), unit="point",
         score=_round(score, 1), available=score is not None,
@@ -854,6 +1006,7 @@ def _vix_component(level: float | None) -> FearGreedComponent:
             "VIX 12→90 · 15→75 · 20→50 · 25→35 · 30→20 선형보간(역방향·클램프)"
             if score is not None else "VIX 미확보."
         ),
+        observed_at_utc=observed_at_utc,
     )
 
 
@@ -864,36 +1017,76 @@ def compose_fear_greed(
     us_futures_pcts: Sequence[float],
     vix_level: float | None,
     gdr_pcts: Sequence[float],
+    night_futures_observed_at: str | None = None,
+    night_futures_session: str | None = None,
+    tokenized_observed_at: str | None = None,
+    us_futures_observed_at: str | None = None,
+    vix_observed_at: str | None = None,
+    gdr_observed_at: str | None = None,
+    now: datetime | None = None,
 ) -> FearGreedGauge:
-    """야간 공포·탐욕 게이지 합성(순수). 가용 재료만 등가중 평균하고 전 재료를 공개한다.
+    """야간 공포·탐욕 게이지 합성(순수). **신선한** 가용 재료만 등가중 평균하고 전 재료를 공개한다.
 
     재료가 하나도 없으면 점수 없이 ``blank_reason`` 만 낸다 — 0 이나 50 으로 강등하지 않는다
     (없는 것을 '중립'이라 부르면 화면이 거짓을 말한다).
+
+    ``*_observed_at`` = 각 재료의 대표 관측 시각(여러 심볼 평균이면 **가장 오래된** 기여 시각).
+    미제공/낡음이면 그 재료는 값만 공개되고 평균에서 빠진다(§신선도 게이트 주석).
+    야간선물은 추가로 ``night_futures_session=OPEN`` 일 때만 재료다 — 세션 밖 값은 마지막
+    세션 종가라 "지금 심리"가 아니다(응답에 시각 필드가 없어 나이를 세션으로 판정한다).
     """
+    moment = now if now is not None else utc_now()
     tokenized_mean = _mean([p for p in tokenized_pcts if p is not None and math.isfinite(p)])
     us_mean = _mean([p for p in us_futures_pcts if p is not None and math.isfinite(p)])
     gdr_mean = _mean([p for p in gdr_pcts if p is not None and math.isfinite(p)])
+
+    if night_futures_session is not None and night_futures_session != SESSION_OPEN:
+        futures_exclusion: str | None = (
+            "야간세션 미진행 — 마지막 세션 값이라 재료 제외(시세 표시는 유지)."
+        )
+    else:
+        futures_exclusion = _staleness_reason(
+            night_futures_observed_at, now=moment, max_age_h=FEAR_GREED_CHANGE_MAX_AGE_H,
+        )
     components = (
         _change_component(
             "night_futures", "KRX 야간선물 등락", night_futures_pct,
             detail_ok="코스피200 야간선물 등락률",
             detail_missing="야간선물 시세 미확보(세션 밖 또는 조회 실패).",
+            observed_at_utc=night_futures_observed_at, exclusion=futures_exclusion,
         ),
         _change_component(
             "tokenized_perp", "토큰화 perp 평균(정규장 종가 대비)", tokenized_mean,
             detail_ok="삼성전자·SK하이닉스 등 perp 원화환산가의 정규장 종가 대비 평균",
-            detail_missing="토큰화 perp 등락 산출 불가(시세·종가·환율 중 결손).",
+            detail_missing="토큰화 perp 등락 산출 불가(시세·종가·환율 중 결손 또는 종가 낡음).",
+            observed_at_utc=tokenized_observed_at,
+            exclusion=_staleness_reason(
+                tokenized_observed_at, now=moment, max_age_h=FEAR_GREED_CHANGE_MAX_AGE_H,
+            ),
         ),
         _change_component(
             "us_futures", "미국 지수선물 평균(ES·NQ)", us_mean,
             detail_ok="ES/NQ 전일종가 대비 등락 평균",
             detail_missing="미국 지수선물 시세 미확보.",
+            observed_at_utc=us_futures_observed_at,
+            exclusion=_staleness_reason(
+                us_futures_observed_at, now=moment, max_age_h=FEAR_GREED_CHANGE_MAX_AGE_H,
+            ),
         ),
-        _vix_component(vix_level),
+        _vix_component(
+            vix_level, observed_at_utc=vix_observed_at,
+            exclusion=_staleness_reason(
+                vix_observed_at, now=moment, max_age_h=FEAR_GREED_LEVEL_MAX_AGE_H,
+            ),
+        ),
         _change_component(
             "gdr", "GDR 등락(정규장 종가 대비)", gdr_mean,
             detail_ok="런던 GDR 원화환산가의 정규장 종가 대비 등락",
-            detail_missing="GDR 등락 산출 불가(시세·종가·환율 중 결손).",
+            detail_missing="GDR 등락 산출 불가(시세·종가·환율 중 결손 또는 종가 낡음).",
+            observed_at_utc=gdr_observed_at,
+            exclusion=_staleness_reason(
+                gdr_observed_at, now=moment, max_age_h=FEAR_GREED_CHANGE_MAX_AGE_H,
+            ),
         ),
     )
     scores = [c.score for c in components if c.score is not None]
@@ -1026,6 +1219,12 @@ class NightMarketProvider:
         self._last_yahoo: dict[str, dict[str, Any]] = {}
         self._last_futures: NightFuturesQuote | None = None
         self._last_closes: dict[str, RegularClose] = {}
+        # 분모 신선도 상태(2026-08-26 실사고 — 19일 낡은 종가가 OK 로 통과):
+        #   verified_for: KIS 일봉 재확인이 성공한 "기대 최종 거래일"(그 기대일 동안 KIS 가 돌려준
+        #     최신 봉을 정본으로 신뢰 — 공휴일로 기대일이 실제보다 앞서도 재조회를 반복하지 않는다).
+        #   refetch_attempt_at: 실패 시 무한 재시도 방지(90s TTL 마다 KIS 를 두드리지 않는다).
+        self._close_verified_for: dict[str, str] = {}
+        self._close_refetch_attempt_at: dict[str, datetime] = {}
 
     # -- 축별 fetch(각각 total wrapper — 한 축의 실패가 스냅샷을 죽이지 않는다) ------------
     def _marks(self) -> tuple[dict[str, VenueMark], dict[str, VenueMark]]:
@@ -1092,6 +1291,13 @@ class NightMarketProvider:
             return last, None
         return None, reason
 
+    # 재확인 실패(예외·빈 응답) 후 90s TTL 마다 KIS 를 두드리지 않기 위한 최소 간격.
+    _CLOSE_REFETCH_MIN_GAP = timedelta(minutes=15)
+
+    def _close_refetch_allowed(self, symbol: str, moment: datetime) -> bool:
+        last = self._close_refetch_attempt_at.get(symbol)
+        return last is None or (moment - last) >= self._CLOSE_REFETCH_MIN_GAP
+
     def _index_perp(self, hyperliquid: Mapping[str, VenueMark]) -> NightFuturesQuote | None:
         """역외 KOSPI200 perp — **KRX 야간선물이 아니다**. 라벨과 기준을 명시해 교차참조로만 낸다."""
         mark = hyperliquid.get(INDEX_PERP_HL_NAME)
@@ -1109,9 +1315,14 @@ class NightMarketProvider:
         )
 
     def snapshot(
-        self, *, us_futures_pcts: Sequence[float] = (), now: datetime | None = None,
+        self,
+        *,
+        us_futures_pcts: Sequence[float] = (),
+        us_futures_observed_at: str | None = None,
+        now: datetime | None = None,
     ) -> NightMarketSnapshot:
-        """야간 축 1회 관측. ``us_futures_pcts`` 는 이미 조회된 ES/NQ 등락(재조회 0)."""
+        """야간 축 1회 관측. ``us_futures_pcts`` 는 이미 조회된 ES/NQ 등락(재조회 0)이고
+        ``us_futures_observed_at`` 은 그 관측의 대표 시각(없으면 그 재료는 게이지에서 제외)."""
         moment = now if now is not None else utc_now()
         binance, hyperliquid = self._marks()
         yahoo = self._yahoo()
@@ -1119,25 +1330,37 @@ class NightMarketProvider:
         fx_row = yahoo.get(USDKRW_YAHOO_SYMBOL) or {}
         usdkrw = _finite(fx_row.get("current"))
         fx_reason = None if usdkrw else "USD/KRW(KRW=X) 시세 미확보 — 원화 환산 보류."
-        vix = _finite((yahoo.get(VIX_YAHOO_SYMBOL) or {}).get("current"))
+        vix_row = yahoo.get(VIX_YAHOO_SYMBOL) or {}
+        vix = _finite(vix_row.get("current"))
 
         # 종가는 종목당 1회만 읽는다(토큰화·GDR 이 같은 종목을 가리켜도 중복 IO 없음).
+        # 분모 신선도: 보유 종가의 거래일이 기대 최종 거래일보다 낡으면 KIS 일봉으로 1회 재확인
+        # 하고, 그래도 못 채우면 STALE 로 정직 표기 + 등락% 미산출(2026-08-26 실사고 재발 방지).
         wanted = dict.fromkeys(
             [i.symbol for i in self._instruments] + [g.symbol for g in self._gdr_instruments]
         )
+        expected_close_date = expected_last_kr_trade_date(moment)
         closes: dict[str, RegularClose | None] = {}
+        stale_closes: dict[str, str] = {}
         for symbol in wanted:
-            close = resolve_regular_close(self._observe_dir, symbol)
-            if close is None:
-                close = self._last_closes.get(symbol)
+            close = _fresher_close(
+                resolve_regular_close(self._observe_dir, symbol),
+                self._last_closes.get(symbol),
+            )
+            outdated = close is None or (
+                (close.close_date is None or close.close_date < expected_close_date)
+                and self._close_verified_for.get(symbol) != expected_close_date
+            )
             if (
-                close is None
+                outdated
                 and self._kis_client is not None
                 and not is_kr_manage_session(moment)
+                and self._close_refetch_allowed(symbol, moment)
             ):
+                self._close_refetch_attempt_at[symbol] = moment
                 try:
                     fetch = self._regular_close_fetch
-                    close = (
+                    fetched = (
                         fetch(self._kis_client, symbol, moment)
                         if fetch is not None
                         else fetch_kis_regular_close(self._kis_client, symbol, now=moment)
@@ -1147,12 +1370,27 @@ class NightMarketProvider:
                         "night_regular_close_fetch_failed",
                         extra={"symbol": symbol, "error": repr(exc)[:120]},
                     )
+                else:
+                    if fetched is not None:
+                        close = _fresher_close(fetched, close)
+                        # KIS 일봉이 돌려준 최신 완결 봉 = 이 기대일 구간의 정본. 공휴일로
+                        # 기대일이 실제 최종 거래일보다 앞서 있어도 재조회를 반복하지 않는다.
+                        self._close_verified_for[symbol] = expected_close_date
             if close is not None:
                 self._last_closes[symbol] = close
+                if (
+                    (close.close_date is None or close.close_date < expected_close_date)
+                    and self._close_verified_for.get(symbol) != expected_close_date
+                ):
+                    stale_closes[symbol] = (
+                        f"{symbol} 정규장 종가가 낡음(보유 {close.close_date or '날짜 미상'} < "
+                        f"기대 최종 거래일 {expected_close_date} · KIS 재확인 실패/보류) — "
+                        "낡은 분모로 등락%를 만들지 않는다."
+                    )
             closes[symbol] = close
         tokenized = build_tokenized_rows(
             self._instruments, binance=binance, hyperliquid=hyperliquid,
-            closes=closes, usdkrw=usdkrw,
+            closes=closes, usdkrw=usdkrw, stale_closes=stale_closes,
         )
         gdr = build_gdr_rows(
             self._gdr_instruments,
@@ -1164,7 +1402,7 @@ class NightMarketProvider:
                 g.yahoo: (yahoo.get(g.yahoo) or {}).get("market_time_utc")
                 for g in self._gdr_instruments
             },
-            closes=closes, usdkrw=usdkrw,
+            closes=closes, usdkrw=usdkrw, stale_closes=stale_closes,
         )
         futures, futures_reason = self._futures(moment)
         gauge = compose_fear_greed(
@@ -1173,6 +1411,22 @@ class NightMarketProvider:
             us_futures_pcts=list(us_futures_pcts),
             vix_level=vix,
             gdr_pcts=[r.change_pct for r in gdr if r.change_pct is not None],
+            night_futures_observed_at=(
+                futures.observed_at_utc if futures is not None else None
+            ),
+            # 게이트는 **지금** 세션 상태로 판정한다 — 캐시된 quote 의 세션 스탬프는 조회 당시다.
+            night_futures_session=night_session_state(moment),
+            tokenized_observed_at=oldest_observed_iso(
+                r.fetched_at_utc for r in tokenized if r.change_pct is not None
+            ),
+            us_futures_observed_at=us_futures_observed_at,
+            vix_observed_at=(
+                vix_row.get("market_time_utc") if vix is not None else None
+            ),
+            gdr_observed_at=oldest_observed_iso(
+                r.fetched_at_utc for r in gdr if r.change_pct is not None
+            ),
+            now=moment,
         )
         return NightMarketSnapshot(
             tokenized=tokenized, gdr=gdr, night_futures=futures,
@@ -1187,6 +1441,8 @@ __all__ = [
     "BINANCE_PREMIUM_INDEX_URL",
     "CHANGE_FULL_SCALE_PCT",
     "FEAR_GREED_BANDS",
+    "FEAR_GREED_CHANGE_MAX_AGE_H",
+    "FEAR_GREED_LEVEL_MAX_AGE_H",
     "GDR_INSTRUMENTS",
     "HYPERLIQUID_INFO_URL",
     "HYPERLIQUID_XYZ_DEX",
@@ -1200,6 +1456,7 @@ __all__ = [
     "STATUS_NO_LOCAL_CLOSE",
     "STATUS_NO_QUOTE",
     "STATUS_OK",
+    "STATUS_STALE_LOCAL_CLOSE",
     "TOKENIZED_INSTRUMENTS",
     "USDKRW_YAHOO_SYMBOL",
     "VIX_ANCHORS",
@@ -1218,6 +1475,7 @@ __all__ = [
     "build_gdr_rows",
     "build_tokenized_rows",
     "compose_fear_greed",
+    "expected_last_kr_trade_date",
     "fear_greed_label",
     "fetch_binance_marks",
     "fetch_hyperliquid_marks",
@@ -1226,6 +1484,7 @@ __all__ = [
     "near_month_futures_code",
     "near_month_futures_contract",
     "night_session_state",
+    "oldest_observed_iso",
     "parse_binance_premium_index",
     "parse_hyperliquid_asset_ctxs",
     "parse_kis_night_futures",

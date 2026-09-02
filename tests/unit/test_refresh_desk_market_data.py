@@ -15,9 +15,20 @@ def _subject():
 
 
 def _stub_new_axes(monkeypatch, subject) -> None:
+    monkeypatch.setattr(
+        subject,
+        "refresh_macro_predictions",
+        lambda *_a, **_k: {"status": "DISABLED", "row_count": 0},
+    )
+    monkeypatch.setattr(
+        subject, "refresh_macro_reactions", lambda *_a, **_k: {"status": "OK", "row_count": 0}
+    )
     monkeypatch.setattr(subject, "refresh_kr_market_news", lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "refresh_watchlist_news", lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "refresh_public_figures", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        subject, "refresh_public_figure_reactions", lambda *_a, **_k: None
+    )
     monkeypatch.setattr(subject, "refresh_open_gap_forecast", lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "refresh_linked_ideas", lambda *_a, **_k: None)
 
@@ -84,11 +95,48 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     ]
     assert context_calls == [now]
     assert receipt.attempted == (
-        "official_macro", "us_market_brief", "kr_market_news", "watchlist_news",
+        "official_macro", "macro_predictions", "macro_reactions", "us_market_brief",
+        "kr_market_news", "watchlist_news",
         "kr_earnings", "kr_market_context",
         "stock_ownership",
-        "public_figures", "open_gap_forecast", "linked_ideas",
+        "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )
+
+
+def test_startup_selection_forces_only_requested_sources_inside_normal_cadence(
+    monkeypatch, tmp_path,
+) -> None:
+    subject = _subject()
+    now = datetime(2026, 8, 26, tzinfo=UTC)
+    calls: list[str] = []
+    _stub_every_axis(monkeypatch, subject)
+    monkeypatch.setattr(
+        subject,
+        "refresh_official_macro",
+        lambda *_a, **_k: calls.append("official_macro") or {"status": "OK", "rows": []},
+    )
+    monkeypatch.setattr(
+        subject,
+        "refresh_us_market_brief",
+        lambda *_a, **_k: calls.append("us_market_brief"),
+    )
+    kwargs = {
+        "state_dir": tmp_path,
+        "earnings_symbols": [],
+        "market_context_refresh": lambda _now: None,
+        "only_sources": ("official_macro", "us_market_brief"),
+        "force_sources": ("official_macro", "us_market_brief"),
+    }
+
+    first = subject.refresh_desk_market_data(
+        Settings({}, "test"), now=now, **kwargs
+    )
+    second = subject.refresh_desk_market_data(
+        Settings({}, "test"), now=now + timedelta(seconds=1), **kwargs
+    )
+
+    assert first.attempted == second.attempted == ("official_macro", "us_market_brief")
+    assert calls == ["official_macro", "us_market_brief"] * 2
 
 
 def test_refresh_market_data_isolates_one_axis_failure(monkeypatch, tmp_path) -> None:
@@ -145,10 +193,11 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
 
     assert called == ["ownership"]
     assert receipt.attempted == (
-        "official_macro", "us_market_brief", "kr_market_news", "watchlist_news",
+        "official_macro", "macro_predictions", "macro_reactions", "us_market_brief",
+        "kr_market_news", "watchlist_news",
         "kr_earnings", "kr_market_context",
         "stock_ownership",
-        "public_figures", "open_gap_forecast", "linked_ideas",
+        "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )
     health = json.loads((tmp_path / "desk_source_health.json").read_text(encoding="utf-8"))
     encoded = json.dumps(health)
@@ -156,6 +205,263 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
     assert "do-not-export" not in encoded
     assert health["sources"]["official_macro"]["status"] == "ERROR"
     assert health["sources"]["official_macro"]["last_success_at"] is None
+
+
+def test_macro_predictions_are_fail_closed_before_registry_or_fetch(monkeypatch, tmp_path) -> None:
+    subject = _subject()
+    calls: list[str] = []
+    monkeypatch.setattr(
+        subject,
+        "collect_polymarket_macro_probabilities",
+        lambda *_a, **_k: calls.append("fetch") or pytest.fail("must not fetch"),
+    )
+
+    disabled = subject.refresh_macro_predictions(
+        Settings({}, "test"), tmp_path, now=datetime(2026, 8, 27, tzinfo=UTC)
+    )
+    unlicensed = subject.refresh_macro_predictions(
+        Settings({"POLYMARKET_MACRO_ENABLED": "true"}, "test"),
+        tmp_path,
+        now=datetime(2026, 8, 27, tzinfo=UTC),
+    )
+
+    assert disabled == {"status": "DISABLED_BY_CONFIG", "row_count": 0}
+    assert unlicensed == {
+        "status": "DISABLED_LICENSE_NOT_ACKNOWLEDGED",
+        "row_count": 0,
+    }
+    assert calls == []
+
+
+def test_macro_predictions_fold_only_exact_upcoming_registry_mappings(
+    monkeypatch, tmp_path,
+) -> None:
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    subject = _subject()
+    now = datetime(2026, 8, 27, tzinfo=UTC)
+    event_id = "US:BLS:CPI:2026-09-11"
+    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
+    store.capture([{
+        "event_id": event_id,
+        "kind": "CPI",
+        "scheduled_at_utc": "2026-09-11T12:30:00Z",
+        "actual": None,
+    }], [{
+        "event_id": event_id,
+        "captured_at_utc": "2026-08-27T00:00:00Z",
+        "source_type": "FACT",
+        "raw_sha256": "a" * 64,
+    }])
+    registry_dir = tmp_path / "config"
+    registry_dir.mkdir()
+    mapping = {
+        "mapping_id": "CPI-SEP-YES",
+        "macro_event_id": event_id,
+        "condition_id": "0x" + "a" * 64,
+        "exchange": "NEG_RISK_CTF",
+        "outcome_token_id": "123",
+        "market_slug": "will-cpi-be-above-3-in-september-2026",
+        "expected_question": "Will CPI be above 3% in September 2026?",
+        "outcome_label": "Yes",
+        "market_closes_at_utc": "2026-09-11T12:30:00Z",
+    }
+    unmatched = {
+        **mapping,
+        "mapping_id": "OLD",
+        "macro_event_id": "US:BLS:CPI:2025-01-01",
+        "condition_id": "0x" + "b" * 64,
+        "outcome_token_id": "124",
+        "market_slug": "will-cpi-be-above-3-in-january-2025",
+        "expected_question": "Will CPI be above 3% in January 2025?",
+        "market_closes_at_utc": "2025-01-01T12:30:00Z",
+    }
+    (registry_dir / "polymarket_macro_markets.json").write_text(
+        json.dumps({"schema": "polymarket_macro_markets.v2", "markets": [mapping, unmatched]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(subject, "_PROJECT_ROOT", tmp_path)
+    handed: list[tuple] = []
+
+    def fake_collect(mappings, *, now, config, checkpoint):
+        handed.append((mappings, now, config.license_acknowledged, checkpoint))
+        market = {
+            "provider": "POLYMARKET",
+            "provider_route": "POLYGON_ONCHAIN",
+            "mapping_id": "CPI-SEP-YES",
+            "market_id": None,
+            "condition_id": mapping["condition_id"],
+            "outcome_token_id": "123",
+            "market_slug": mapping["market_slug"],
+            "question": mapping["expected_question"],
+            "outcome_label": "Yes",
+            "probability": 0.63,
+            "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
+            "observed_at_utc": "2026-08-27T00:00:00Z",
+            "provider_updated_at_utc": None,
+            "market_closes_at_utc": "2026-09-11T12:30:00Z",
+            "volume_usd": None,
+            "liquidity_usd": None,
+            "source_url": f"https://polymarket.com/event/{mapping['market_slug']}",
+            "evidence_url": "https://polygonscan.com/tx/0x" + "c" * 64 + "#eventlog",
+            "mapping_basis": "EXACT_ONCHAIN_TOKEN_REGISTRY",
+            "identity_verification": "FINALIZED_TRANSACTION_CONDITION_AND_TOKEN_ID",
+            "decision_use": "CONTEXT_ONLY",
+        }
+        return SimpleNamespace(
+            rows=({
+                "event_id": event_id,
+                "prediction_markets": [market],
+                "prediction_market_captured_at_utc": "2026-08-27T00:00:00Z",
+            },),
+            receipts=({
+                "event_id": event_id,
+                "captured_at_utc": "2026-08-27T00:00:00Z",
+                "source_type": "PREDICTION_MARKET",
+                "raw_sha256": "b" * 64,
+            },),
+            errors=(),
+            checkpoint={
+                "schema": "polymarket_onchain_cursor.v1",
+                "chain_id": 137,
+                "registry_sha256": "c" * 64,
+                "last_scanned_finalized_block": 92750000,
+                "latest_by_mapping": {},
+            },
+            finalized_block=92750000,
+            scanned_through_block=92750000,
+            has_more=False,
+        )
+
+    monkeypatch.setattr(subject, "collect_polymarket_macro_probabilities", fake_collect)
+    result = subject.refresh_macro_predictions(
+        Settings({
+            "POLYMARKET_MACRO_ENABLED": "true",
+            "POLYMARKET_DATA_LICENSE_ACK": subject.POLYMARKET_LICENSE_ACK,
+        }, "test"),
+        tmp_path,
+        now=now,
+    )
+
+    assert result == {
+        "status": "OK",
+        "row_count": 1,
+        "event_count": 1,
+        "configured_count": 2,
+        "unmatched_mapping_count": 1,
+        "mapping_error_count": 0,
+        "finalized_block": 92750000,
+        "scanned_through_block": 92750000,
+        "has_more": False,
+        "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
+    }
+    assert handed[0][0] == (mapping,)
+    assert handed[0][1] == now and handed[0][2] is True and handed[0][3] is None
+    cursor = json.loads((tmp_path / "polymarket_onchain_cursor.json").read_text())
+    assert cursor["last_scanned_finalized_block"] == 92750000
+    folded = store.latest(now.isoformat(), "2026-09-12T00:00:00+00:00")[0]
+    assert folded["prediction_markets"][0]["probability"] == 0.63
+
+
+def test_macro_reactions_axis_folds_observations_into_the_pit_store(
+    monkeypatch, tmp_path,
+) -> None:
+    """수집기→저장소 관통 + 선택 규율: 최신 발표 우선 · 이미 캡처된 이벤트 재선택 금지."""
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    subject = _subject()
+    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
+    captured = "2026-08-14T00:00:00Z"
+    store.capture(
+        [
+            {"event_id": "US:BLS:CPI:2026-08-12", "kind": "CPI",
+             "scheduled_at_utc": "2026-08-12T12:30:00Z",
+             "released_at_utc": "2026-08-12T12:30:00Z", "actual": 0.1},
+            {"event_id": "US:BLS:PPI:2026-08-13", "kind": "PPI",
+             "scheduled_at_utc": "2026-08-13T12:30:00Z",
+             "released_at_utc": "2026-08-13T12:30:00Z", "actual": -0.0},
+        ],
+        [
+            {"event_id": "US:BLS:CPI:2026-08-12", "captured_at_utc": captured,
+             "source_type": "FACT", "raw_sha256": "a" * 64},
+            {"event_id": "US:BLS:PPI:2026-08-13", "captured_at_utc": captured,
+             "source_type": "FACT", "raw_sha256": "b" * 64},
+        ],
+    )
+    seen: list[list[str]] = []
+
+    def fake_collect(pending, now, config):
+        seen.append([event["event_id"] for event in pending])
+        return (
+            [{"event_id": pending[0]["event_id"], "reactions": {"NQ": 0.5},
+              "reaction_quality": "T30M_OBSERVED",
+              "reaction_captured_at_utc": "2026-08-14T01:00:00Z"}],
+            [{"event_id": pending[0]["event_id"],
+              "captured_at_utc": "2026-08-14T01:00:00Z",
+              "source_type": "DERIVED", "raw_sha256": "c" * 64}],
+        )
+
+    monkeypatch.setattr(subject, "collect_macro_reactions", fake_collect)
+    now = datetime(2026, 8, 14, 2, 0, tzinfo=UTC)
+
+    first = subject.refresh_macro_reactions(Settings({}, "test"), tmp_path, now=now)
+    second = subject.refresh_macro_reactions(Settings({}, "test"), tmp_path, now=now)
+
+    # 최신 발표(PPI 08-13)가 먼저 온다(head-of-line 완화) — 그 이벤트가 캡처된다.
+    assert seen[0][0] == "US:BLS:PPI:2026-08-13"
+    assert first["status"] == "OK" and first["row_count"] == 1
+    folded = {row["event_id"]: row for row in store.latest(None, None)}
+    assert folded["US:BLS:PPI:2026-08-13"]["reactions"] == {"NQ": 0.5}
+    assert folded["US:BLS:PPI:2026-08-13"]["reaction_quality"] == "T30M_OBSERVED"
+    # 두 번째 사이클은 캡처된 이벤트를 다시 선택하지 않는다.
+    assert seen[1] == ["US:BLS:CPI:2026-08-12"]
+    assert second["row_count"] == 1
+
+
+def test_macro_reactions_transient_failures_terminate_with_a_reason_after_the_cap(
+    monkeypatch, tmp_path,
+) -> None:
+    """감사 A10 — 영원 재시도 금지·조용한 포기 금지: 24시간 상한 초과는 사유를 단 종결."""
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    subject = _subject()
+    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
+    store.capture(
+        [{"event_id": "US:BLS:CPI:2026-08-12", "kind": "CPI",
+          "scheduled_at_utc": "2026-08-12T12:30:00Z",
+          "released_at_utc": "2026-08-12T12:30:00Z", "actual": 0.1}],
+        [{"event_id": "US:BLS:CPI:2026-08-12", "captured_at_utc": "2026-08-14T00:00:00Z",
+          "source_type": "FACT", "raw_sha256": "a" * 64}],
+    )
+    (tmp_path / "macro_reaction_attempts.json").write_text(
+        json.dumps({"US:BLS:CPI:2026-08-12": subject._MACRO_REACTION_MAX_TRANSIENT_ATTEMPTS - 1}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        subject, "collect_macro_reactions",
+        lambda pending, now, config: ([], [{
+            "captured_at_utc": "2026-08-14T02:00:00Z", "source": "MACRO_REACTION",
+            "status": "ERROR", "event_id_skipped": "US:BLS:CPI:2026-08-12",
+            "error_type": "ALL_AXES_EMPTY_PAYLOAD",
+        }]),
+    )
+
+    result = subject.refresh_macro_reactions(
+        Settings({}, "test"), tmp_path, now=datetime(2026, 8, 14, 2, 0, tzinfo=UTC)
+    )
+
+    assert result["terminal_count"] == 1
+    folded = {row["event_id"]: row for row in store.latest(None, None)}
+    row = folded["US:BLS:CPI:2026-08-12"]
+    assert row["reaction_quality"] == "UNAVAILABLE_SOURCE"
+    assert "약 24시간" in row["reaction_gaps"]["ALL"]
+    ledger = json.loads((tmp_path / "macro_reaction_attempts.json").read_text(encoding="utf-8"))
+    assert ledger == {}
+    # 종결된 이벤트는 다음 사이클에서 재선택되지 않는다.
+    second = subject.refresh_macro_reactions(
+        Settings({}, "test"), tmp_path, now=datetime(2026, 8, 14, 3, 0, tzinfo=UTC)
+    )
+    assert second["row_count"] == 0 and second.get("terminal_count", 0) == 0
 
 
 def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_path) -> None:
@@ -218,10 +524,11 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
     second = subject.refresh_desk_market_data(Settings({}, "test"), **kwargs)
 
     assert first.attempted == (
-        "official_macro", "us_market_brief", "kr_market_news", "watchlist_news",
+        "official_macro", "macro_predictions", "macro_reactions", "us_market_brief",
+        "kr_market_news", "watchlist_news",
         "kr_earnings", "kr_market_context",
         "stock_ownership",
-        "public_figures", "open_gap_forecast", "linked_ideas",
+        "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )
     assert second.attempted == ()
     assert calls == [

@@ -86,6 +86,7 @@ from trade.entry.scenario_queue import (
     ScenarioStateError,
     ScenarioStoreError,
     ScenarioTransition,
+    project_candidate_from_scenario_records,
 )
 from trade.entry.watch.engine_lens import lens_labels
 from trade.entry.watch.entry_confirm import (
@@ -257,6 +258,7 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from trade.strategy.scenario_matcher import project_candidate_for_playbook
 from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.strategy.strategy_spec import (
@@ -270,9 +272,7 @@ from trade.strategy.strategy_spec import (
 from trade.strategy.watchlist import (
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
-    is_persistent_watchlist_record,
     removal_reason_for_scenario_abort,
-    remove_registration,
     set_action_state,
 )
 from us_trade.observe.us_market_brief import load_us_event_soon
@@ -1402,8 +1402,11 @@ def observe_once(
         )
         # ③-b: 이 후보의 **2차 setup**(primary 외 eligible)들을 primary_override 로 재평가 → 공존 진입 축.
         # side-effect(VI observe·scheduler.record) 재기록 안 함(record_side_effects=False·이중 기록 방지).
-        _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
-        _secondary = [pb for pb in _eligible_setup_playbooks(candidate) if pb != _primary_pb]
+        _eligible = _eligible_setup_playbooks(candidate)
+        _primary_pb = select_primary_playbook(
+            _eligible or candidate.allowed_playbooks, style=candidate.style
+        )
+        _secondary = [pb for pb in _eligible if pb != _primary_pb]
         if _secondary:
             setup_evals[sym] = [
                 (
@@ -2031,7 +2034,10 @@ def _run_shadow_step(
         snap = snapshots.get(sym)
         if snap is None or not snap.has_finite_price():
             continue
-        _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        _eligible = _eligible_setup_playbooks(candidate)
+        _primary_pb = select_primary_playbook(
+            _eligible or candidate.allowed_playbooks, style=candidate.style
+        )
         # primary setup(entry_evals) + 2차 setup(setup_evals) — 각 (playbook, ev) 를 독립 라우팅.
         _setups: list[tuple[str | None, EntryEvalRow]] = []
         _pev = entry_evals.get(sym)
@@ -2093,11 +2099,21 @@ def _shadow_enter_or_plan(
 
     이전(fire-before) residual: STOP_TOO_WIDE/min_rr/사이징 거절 후에도 ENTERED 마커만 남아 매 부팅
     orphan CRITICAL 이 났다(2026-07-15 실측 6건·전부 swing stop 11~30% > max_stop 8%)."""
-    _route_pb = (
-        setup_playbook
-        if setup_playbook is not None
-        else (select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or "")
+    _eligible = _eligible_setup_playbooks(candidate)
+    _route_pb = setup_playbook or select_primary_playbook(
+        _eligible or candidate.allowed_playbooks, style=candidate.style
     )
+    if _route_pb is None:
+        return
+    projected = project_candidate_for_playbook(candidate, _route_pb)
+    if projected is None:
+        log.warning(
+            "shadow_scenario_projection_rejected",
+            extra={"symbol": candidate.symbol, "playbook": _route_pb},
+        )
+        return
+    candidate = projected
+    setup_playbook = _route_pb
     # W2-S5b(min-floor style wiring): 이 setup 의 전략 spec → 단타(eod_flatten) 여부. structure_stop 을 뽑은
     # spec(_dry_run_entry 의 _primary_pb·같은 _route_pb 축)과 동일 SSOT → 사이저 min-floor 하한(DAY 0.5/SWING
     # 1.0ATR)을 order_loop 과 파리티로 배선. 미등록 playbook = None = False = SWING 하한(byte-identical).
@@ -2296,6 +2312,24 @@ def _dry_run_entry(
     ``record_side_effects`` (③-b): 2차 setup 평가는 VI tracker observe·scheduler.record 를 **재기록하지 않는다**
     (primary 패스가 이미 tick 당 1회 기록 — 이중 기록 방지). primary 패스만 True(기본).
     """
+    _eligible = _eligible_setup_playbooks(candidate)
+    _setup_playbook = primary_override or select_primary_playbook(
+        _eligible or candidate.allowed_playbooks, style=candidate.style
+    )
+    if _setup_playbook is not None:
+        projected = project_candidate_for_playbook(candidate, _setup_playbook)
+        if projected is None:
+            raise ValueError(
+                f"unsupported scenario setup {candidate.symbol}:{_setup_playbook}"
+            )
+        candidate = projected
+        # A modern projection is already a one-playbook candidate whose scalar scenario fields
+        # belong to this exact setup.  Let Watcher's scenario-first path consume that contract;
+        # passing an override here would deliberately bypass it and fall back to the flat level map.
+        # Legacy candidates have no match-set, so an explicitly requested secondary setup keeps the
+        # old override behavior while the ordinary primary path remains ``None``/byte-identical.
+        if candidate.scenario_match_set is not None:
+            primary_override = None
     primary_type = candidate.candidate_types[0] if candidate.candidate_types else ""
     # rvol from the live feed (mirror order_loop): ONE get_rvol call, both values derived. The snapshot's
     # volume is passed so no extra inquire-price (the daily-bar baseline is day-cached). ``raw_rvol_opt``
@@ -3242,7 +3276,50 @@ class ScenarioQueueReloader:
                 log.warning("scenario_queue_reload_failed", exc_info=True)
                 self._last_load_failed = True  # P1-5: flag for the health consumer
                 return []  # pause entries this tick; signature untouched -> retried next poll
-            self._cache = [r.to_candidate_view() for r in records]
+            # A match-set candidate may legitimately own several playbook records.  The entry
+            # consumer evaluates candidates per symbol, so feed it exactly one view: the newest
+            # PIT revision.  This prevents an expired/older first row from masking a fresh
+            # pullback or spring sibling while preserving all records in the fire-routing map.
+            newest_by_symbol: dict[str, tuple[tuple[float, str, str], ScenarioRecord]] = {}
+            for record in records:
+                evidence = record.candidate_view.candidate_evidence
+                cutoff = None if evidence is None else evidence.pit_cutoff
+                try:
+                    cutoff_dt = (
+                        datetime.fromisoformat(cutoff.replace("Z", "+00:00"))
+                        if cutoff is not None else None
+                    )
+                    cutoff_ts = cutoff_dt.timestamp() if cutoff_dt is not None else float("-inf")
+                except (TypeError, ValueError, OSError):
+                    cutoff_ts = float("-inf")
+                key = (
+                    cutoff_ts,
+                    "" if evidence is None else evidence.candidate_id,
+                    record.scenario_id,
+                )
+                current = newest_by_symbol.get(record.symbol)
+                if current is None or key > current[0]:
+                    newest_by_symbol[record.symbol] = (key, record)
+            # Dict insertion order retains the queue's symbol ordering (and therefore its
+            # established downstream priority); only the value for a repeated symbol changes.
+            projected: list[CandidateItem] = []
+            for _key, primary_record in newest_by_symbol.values():
+                evidence = primary_record.candidate_view.candidate_evidence
+                candidate_id = None if evidence is None else evidence.candidate_id
+                siblings = [
+                    record for record in records
+                    if record.symbol == primary_record.symbol
+                    and record.match_set_id == primary_record.match_set_id
+                    and (
+                        candidate_id is None
+                        or (record.candidate_view.candidate_evidence is not None
+                        and record.candidate_view.candidate_evidence.candidate_id == candidate_id)
+                    )
+                ]
+                projected.append(
+                    project_candidate_from_scenario_records(primary_record, siblings)
+                )
+            self._cache = projected
             # D3: rebuild the (symbol, primary_playbook) → scenario_id side-map.
             # ⚠️ SH-8.19: side_map is the fire-routing lookup (leg1 AND leg2 idempotency via
             # scenario_id_for → fire_entry → record_fire). It must include SUBMITTED_LEG1 so a leg2
@@ -3768,16 +3845,12 @@ class ScenarioQueueReloader:
     def _demote_watchlist_on_abort(
         self, transitions: Sequence[ScenarioTransition], *, now: datetime
     ) -> None:
-        """W7-2: ABORTED(무효화·구조 붕괴) 전이 → 해당 심볼을 워치리스트에서 자동 강등(제거).
+        """ABORTED setup → keep the stock, demote its action to general monitoring.
 
-        ``removal_reason_for_scenario_abort`` 가 제거로 판정한 reason(무효화/구조 하방)만 제거하고
-        수명 관리(TTL/orphan/handoff)·미지 reason 은 무시한다(존치). 출처와 무관하게 전술 관찰은
-        셋업 붕괴 시 제거하지만 ``core_admission_candidate``는 회사 투자 가설과 개별 셋업을 분리해
-        보존한다. 코어 제거는 명시적 block-risk 또는 운영자 요청 경로 소관이다. 제거 대상 0 이면
-        스토어를 아예 열지 않는다(정상 pass 는 워치 파일 read/write 0).
-
-        ``on_date`` 는 KST 시장일(``market_trading_date("KR")``) — 스캔 큐레이션의 ``on_date=trading_date``
-        관례와 정합(UTC date 는 00:00~09:00 KST 대역에서 하루 어긋남).
+        ``removal_reason_for_scenario_abort`` 가 setup invalidation으로 판정한 전이만 처리합니다.
+        실패한 돌파/리테스트 가설과 회사·종목의 관찰 가치는 다른 수명주기이므로 등록 출처나
+        core 분류와 무관하게 active 상태를 보존하고 ``MONITOR``로 되돌립니다. 종목 제거는 기존
+        block-risk, stale, operator 경로가 계속 소유합니다. 대상 0이면 워치 파일 I/O도 0입니다.
 
         fail-soft(원칙 D·scan_orchestrator 큐레이션 훅 동형): 워치 스토어 손상/락 실패가 advance 틱을
         절대 죽이지 않게 삼킨다. load→변형→save 전체를 CURATION_WRITE_LOCK 으로 직렬화(intake·스캔
@@ -3794,8 +3867,6 @@ class ScenarioQueueReloader:
                 demotions.append((tr.symbol, reason))
         if not demotions:
             return
-        # KST 시장일 스탬프 — 스캔 큐레이션(on_date=trading_date)과 동일 축(time_utils SSOT 재사용).
-        on_date = market_trading_date("KR", now)
         if not CURATION_WRITE_LOCK.acquire(timeout=_WATCHLIST_DEMOTE_LOCK_TIMEOUT_S):
             log.warning(
                 "watchlist_scenario_demote_lock_timeout",
@@ -3808,17 +3879,13 @@ class ScenarioQueueReloader:
         try:
             records = self._watchlist_store.load()
             changed = False
-            for symbol, reason in demotions:
+            for symbol, _reason in demotions:
                 rec = records.get(symbol)
                 if rec is None or not rec.active:
-                    continue  # 미등록/이미 제거 — remove 는 no-op, 불필요한 save 회피
-                if is_persistent_watchlist_record(rec):
-                    # 한 매매 셋업의 붕괴는 회사 투자 가설의 붕괴가 아니다. 코어는 다음 좋은
-                    # 자리를 계속 관찰하되, 무효화된 셋업 행동은 일반 관찰로 되돌린다.
-                    records = set_action_state(records, symbol, WATCHLIST_ACTION_MONITOR)
-                    changed = True
                     continue
-                records = remove_registration(records, symbol, reason, on_date=on_date)
+                # reason은 분기 권위/로그용이며, 제거 사유로 기록하지 않는다. 실패한 것은
+                # setup 하나이지 종목 등록 자체가 아니다.
+                records = set_action_state(records, symbol, WATCHLIST_ACTION_MONITOR)
                 changed = True
             if changed:
                 self._watchlist_store.save(records)

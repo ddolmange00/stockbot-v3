@@ -490,9 +490,31 @@ def _macro_evidence(
     rows: list[dict[str, Any]] = []
     missing_arrival = 0
     unconfirmed = 0
+    # 감사 A11: 창(90일) 안 전 발표를 동일 가중 평균하면 89일 전 CPI 가 오늘 발표와 같은 무게다.
+    # 시장이 읽는 것은 **kind 별 최신 발표**이므로 그것만 증거로 남긴다 — 감쇠 상수를 지어내는
+    # 대신 표본 정의 자체를 "현재 레짐 = 각 지표의 최신 확인 반응"으로 좁힌다.
+    latest_by_kind: dict[str, Mapping[str, Any]] = {}
     for event in macro_rows:
+        kind = str(event.get("kind") or "").strip() or "UNKNOWN"
+        stamp = str(
+            event.get("released_at_utc") or event.get("scheduled_at_utc") or ""
+        )
+        held = latest_by_kind.get(kind)
+        held_stamp = str(
+            (held or {}).get("released_at_utc") or (held or {}).get("scheduled_at_utc") or ""
+        )
+        if held is None or stamp > held_stamp:
+            latest_by_kind[kind] = event
+    for event in latest_by_kind.values():
+        # 감사 A5: confirmation 은 반응 캡처가 있어야 존재한다 — 그 지식이 완성된 시각은 발표
+        # 도착이 아니라 **반응 관측 시각**이다.  둘 중 늦은 쪽이 이 증거의 도착시각이다.
         received = _iso_or_none(event.get("received_at_utc"))
-        if received is None:
+        reaction_at = _iso_or_none(event.get("reaction_captured_at_utc"))
+        arrival = max(
+            (stamp for stamp in (received, reaction_at) if stamp is not None),
+            default=None,
+        )
+        if arrival is None:
             missing_arrival += 1
             continue
         score = _MACRO_CONFIRMATION_SCORE.get(str(event.get("confirmation") or ""))
@@ -504,8 +526,8 @@ def _macro_evidence(
             continue
         rows.append({
             "evidence_id": f"macro:{event_id}",
-            "received_at_utc": received,
-            "as_of_utc": received,
+            "received_at_utc": arrival,
+            "as_of_utc": arrival,
             "status": "OBSERVED",
             "score": score,
             "confidence": _MACRO_CONFIDENCE,
@@ -608,7 +630,7 @@ def us_context_roots(state_dir: str | Path | None) -> UsContextRoots | None:
 US_SYMBOL_SOURCES = ("US_WATCHLIST", "US_CANDIDATES", "US_SHADOW_BOOK")
 
 
-def _us_watchlist_symbols(roots: UsContextRoots) -> tuple[list[str], str | None]:
+def read_us_watchlist_symbols(roots: UsContextRoots) -> tuple[list[str], str | None]:
     """US 관심종목 원장의 active 심볼. 판독기는 KR/US 공용 SSOT 를 그대로 쓴다.
 
     ``WatchlistCurationStore`` 는 KR·US 가 같은 파일 스키마를 공유하도록 만든 판독층이고
@@ -710,7 +732,7 @@ def collect_us_context_symbols(
     collected: dict[str, list[str]] = {}
     report: dict[str, dict[str, Any]] = {}
     for key, symbols, note in (
-        ("US_WATCHLIST", *_us_watchlist_symbols(roots)),
+        ("US_WATCHLIST", *read_us_watchlist_symbols(roots)),
         ("US_CANDIDATES", *_us_candidate_symbols(roots, now=now)),
         ("US_SHADOW_BOOK", *_us_shadow_book_symbols(roots)),
     ):
@@ -984,13 +1006,22 @@ def _market_calendar_or_none(market: str) -> Any:
 
 
 def _mark_session_key(as_of: str, market: str) -> str | None:
-    """관측가의 시각 → **그 시장의 세션 키**. 판독 불가/naive/모르는 시장이면 None.
+    """관측가의 시각/명시 EOD 날짜 → **그 시장의 세션 키**.
 
     발행 세션과 대조하는 용도다(감사 A13). 시각을 세션으로 바꾸는 규칙은 발행 세션 키와 같은
     :func:`_session_key` 를 쓴다 — 두 축이 다른 규칙을 쓰면 대조 자체가 무의미해진다.
+
+    ``YYYY-MM-DD``는 watchlist의 완료세션 EOD 폴백이 직접 각인한 거래일이라 그 날짜를 세션 키로
+    인정한다. 반면 timezone 없는 datetime은 어느 시장 날짜인지 결정할 수 없어 계속 거부한다.
     """
+    text = str(as_of).strip()
+    if len(text) == 10:
+        try:
+            return datetime.strptime(text, "%Y-%m-%d").strftime("%Y%m%d")
+        except ValueError:
+            return None
     try:
-        parsed = datetime.fromisoformat(str(as_of).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
@@ -1191,12 +1222,11 @@ def record_scorecard_signals(
                 skipped[key] = skipped.get(key, 0) + 1
                 continue
             price, price_as_of = observed
-            # A13 — 기준가는 **발행 세션의 관측가**여야 한다. US 마크는 미장 세션에만 갱신되므로
-            # 데스크가 꺼져 있던 날에는 며칠 전 종가가 유효 마크로 남고, 그것을 오늘 기준가로
-            # 쓰면 관측하지 않은 구간의 수익률이 신호에 귀속된다(정산 축은 발행 세션 +5 개장일).
-            # KR 은 이 슬라이스 범위 밖이다 — KR 기준가는 분석 섹션의 ``current_price_asof`` 에서도
-            # 오고 그 축의 신선도 계약은 별도 소유다(여기서 조이면 KR 레인이 통째로 멈춘다).
-            if market == MARKET_US and _mark_session_key(price_as_of, market) != session:
+            # A13/U7-l — 기준가는 **발행 세션의 관측가**여야 한다. live mark가 신선도 창 안에
+            # 있어도 전 세션 값이면 그 뒤 관측하지 않은 구간의 수익률이 오늘 신호에 귀속된다.
+            # KR의 날짜형 EOD 폴백은 _mark_session_key가 명시 세션으로 판독하므로 같은 세션이면
+            # 살아 있고, US/KR 모두 다른 세션·판독 불가 시각은 동일하게 발행을 보류한다.
+            if _mark_session_key(price_as_of, market) != session:
                 key = f"{prefix}MARK_SESSION_MISMATCH"
                 skipped[key] = skipped.get(key, 0) + 1
                 continue
@@ -2238,6 +2268,7 @@ __all__ = [
     "load_external_context_summaries",
     "load_policy",
     "produce_symbol_judgment",
+    "read_us_watchlist_symbols",
     "record_scorecard_signals",
     "refresh_external_context_features",
     "resolve_context_symbols",

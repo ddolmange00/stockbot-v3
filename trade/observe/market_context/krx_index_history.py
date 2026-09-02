@@ -42,7 +42,7 @@ from pathlib import Path
 from trade.observe.market_context.kis_index_records import parse_index_daily_bars
 from trade.observe.market_context.kospi_regime import classify_kospi_state
 from trade.observe.providers.krx_openapi_client import KrxIndexBar, fetch_index_daily
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, ohlcv_issue_values
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 
@@ -92,9 +92,7 @@ FetchOneResult = list[float] | None | FetchFailed
 def index_bar_to_ohlc(bar: KrxIndexBar) -> list[float] | None:
     """KrxIndexBar → [o,h,l,c] (전 가격 finite>0 ∧ high>=low>0 ∧ close∈[low,high]). 아니면 None(honest)."""
     o, h, low_, c = bar.open, bar.high, bar.low, bar.close
-    if any(v is None or v <= 0 for v in (o, h, low_, c)):
-        return None
-    if not (h >= low_ and low_ <= c <= h):
+    if ohlcv_issue_values(o, h, low_, c, 0.0) is not None:
         return None
     return [o, h, low_, c]
 
@@ -156,6 +154,8 @@ def cache_to_bars(cache: dict[str, list[float] | None]) -> list[DailyBar]:
         if ohlc is None:
             continue
         o, h, low_, c = ohlc
+        if ohlcv_issue_values(o, h, low_, c, 0.0) is not None:
+            continue
         out.append(DailyBar(date=d, open=o, high=h, low=low_, close=c, volume=0.0))
     return out
 
@@ -185,7 +185,9 @@ def load_cache(path: str | Path) -> dict[str, list[float] | None]:
         if v is None:
             out[str(d)] = None
         elif isinstance(v, list) and len(v) == 4 and all(isinstance(x, (int, float)) for x in v):
-            out[str(d)] = [float(x) for x in v]
+            values = [float(x) for x in v]
+            if ohlcv_issue_values(*values, 0.0) is None:
+                out[str(d)] = values
         # 그 외(손상 행)는 omit → 다음 refresh 가 재fetch(honest)
     return out
 
@@ -318,6 +320,17 @@ def build_kis_index_fetch_one(
                 _resolved.setdefault(d, FetchFailed(reason=f"exception:{type(exc).__name__}"))
             return
         bars = parse_index_daily_bars(payload)
+        if not bars:
+            # An empty multi-day range is not evidence that every date in the window was a
+            # holiday.  Treat it as a source failure so the KRX fallback can recover trading days
+            # and no false non-trading window becomes durable cache state.
+            log.warning(
+                "kis index range returned no valid bars (%s~%s market=%s)",
+                window_dates[0], window_dates[-1], market,
+            )
+            for d in window_dates:
+                _resolved.setdefault(d, FetchFailed(reason="empty_response"))
+            return
         by_date = {b.date: index_bar_to_ohlc(b) for b in bars}
         for d in window_dates:
             _resolved.setdefault(d, by_date.get(d))  # 봉 없으면(정상 응답 안에 부재) 확인된 비거래일=None

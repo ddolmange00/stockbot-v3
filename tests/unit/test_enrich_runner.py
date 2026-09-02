@@ -128,6 +128,25 @@ def test_partial_failure_keeps_votes_accumulated_before_it(monkeypatch) -> None:
     assert votes == ["supply_short", "news_velocity"]
 
 
+def test_production_mode_records_failure_and_runs_later_independent_enrichers(monkeypatch) -> None:
+    _patch_all(monkeypatch)
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(enrich_runner, "enrich_intraday", _boom)
+    votes: list = []
+    errors = []
+
+    run_enrichers(votes, _ctx(), None, errors=errors)
+
+    assert [error.enricher_name for error in errors] == ["intraday_signals"]
+    assert "news_velocity" in votes
+    assert "fundamentals" in votes
+    assert "dart_disclosure" in votes
+    assert "intraday_signals" not in votes
+
+
 # --------------------------------------------------------------------------- #
 # 신선도 한계선 (2026-07-21) — stale 데이터가 진입 기하를 고르지 못하게
 # --------------------------------------------------------------------------- #

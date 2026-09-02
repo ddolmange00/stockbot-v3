@@ -60,6 +60,18 @@ def test_zero_volume_is_kept():
     assert len(bars) == 1 and bars[0].volume == 0.0
 
 
+def test_impossible_ohlc_range_is_rejected_with_reason(caplog):
+    payload = {"output2": [
+        _row("20260101", o="100", h="101", low="99", c="102"),
+        _row("20260102"),
+    ]}
+
+    bars = parse_daily_bars(payload)
+
+    assert [bar.date for bar in bars] == ["20260102"]
+    assert "OHLC_RANGE_IMPOSSIBLE" in caplog.text
+
+
 def test_duplicate_trading_day_collapses_to_first_occurrence():
     # Concatenated pages can repeat a boundary day; ChartSeries requires strict chronology.
     payload = {"output2": [_row("20260102", c="105"), _row("20260102", c="999"), _row("20260101")]}

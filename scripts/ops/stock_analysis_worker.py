@@ -52,13 +52,16 @@ DK-8(2026-08-23): **외부 컨텍스트 LLM 판단**도 이 워커의 데몬 슬
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import threading
 import time
-from datetime import UTC, date, datetime
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import IO, NamedTuple
+from typing import IO, Any, NamedTuple, TypeVar
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -111,6 +114,19 @@ from trade.application.portfolio_admission_jobs import (  # noqa: E402
     PortfolioAdmissionJobStatus,
     drain_portfolio_admission_jobs,
 )
+from trade.application.public_figure_digest import (  # noqa: E402
+    TRANSPORT_REJECT_PREFIX as FIGURE_TRANSPORT_REJECT_PREFIX,
+)
+from trade.application.public_figure_digest import (  # noqa: E402
+    # owner 2026-08-26: 레이더 원문 실독 — 원문 fetch(피드 host 만) + 로컬 LLM 추출(주문 0)
+    digest_cache_dir,
+    fetch_post_document,
+    produce_public_figure_digest,
+    public_figure_digest_status,
+)
+from trade.application.public_figure_digest import (  # noqa: E402
+    document_fingerprint as figure_document_fingerprint,
+)
 from trade.application.quote_poll import (  # noqa: E402
     ACTIVE_INTERVAL_SEC,  # QL 2단 폴 — 데스크 조회용 현재가·전일대비(자동매매 무관·주문 0)
     BASE_INTERVAL_SEC,
@@ -130,6 +146,10 @@ from trade.application.watchlist_disclosure_feed import (  # noqa: E402
 from trade.application.watchlist_disclosure_feed import (  # noqa: E402
     refresh_watchlist_disclosures,
 )
+from trade.infra.public_figure_store import (  # noqa: E402
+    PUBLIC_FIGURE_STORE_FILENAME,
+    PublicFigureStore,
+)
 from trade.infra.runtime.idle_policy import xkrx_calendar_or_none  # noqa: E402
 from trade.infra.surface_export import (  # noqa: E402
     SurfaceWriterActiveError,
@@ -143,6 +163,9 @@ from trade.observe.providers.kis_sector_master import (  # noqa: E402
 )
 from trade.observe.providers.kr_earnings_calendar import (  # noqa: E402
     symbols_from_latest_candidates,
+)
+from trade.observe.providers.public_figure_feed import (  # noqa: E402
+    interpret_public_figure_post,
 )
 from trade.shared.contracts.candidate_schema import (  # noqa: E402
     CandidateSchemaError,
@@ -178,7 +201,7 @@ from trade.shared.paths import (  # noqa: E402
     watchlist_path,
 )
 from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
-from trade.shared.us_session import UsSessionPhase  # noqa: E402
+from trade.shared.us_session import ET, UsSessionPhase  # noqa: E402
 from trade.shared.utils.atomic_json import read_json_or_none, write_json  # noqa: E402
 from trade.shared.utils.env_loader import Settings, load_env  # noqa: E402
 from trade.shared.utils.process_probe import (  # noqa: E402
@@ -261,12 +284,19 @@ _last_active_poll: float | None = None
 _us_universe_date: str | None = None
 _live_chart_thread: threading.Thread | None = None
 _surface_enrichment_thread: threading.Thread | None = None
+_surface_refresh_lock = threading.Lock()
+# Ollama 는 한 GPU 모델 서버다. 해석·공시·인물·외부판단 데몬과 메인 스레드의 리포트 처리가
+# 동시에 14B/embedding 모델을 올리면 응답 지연·모델 재적재가 서로 증폭된다. 이 워커의 모든 로컬
+# LLM 진입점을 한 슬롯으로 묶되, 시세 폴을 소유한 메인 스레드는 슬롯이 바쁘면 리포트를 다음 틱으로
+# 미뤄 화면 신선도를 보존한다.
+_local_llm_lock = threading.Lock()
 _interpretation_thread: threading.Thread | None = None
 _sector_flow_thread: threading.Thread | None = None
 _us_bulk_refresh_thread: threading.Thread | None = None
 _kr_scan_thread: threading.Thread | None = None
 _us_scan_thread: threading.Thread | None = None
 _filing_digest_thread: threading.Thread | None = None
+_public_figure_digest_thread: threading.Thread | None = None
 _external_judgment_thread: threading.Thread | None = None
 _watchlist_disclosure_thread: threading.Thread | None = None
 _evaluate_scenarios_thread: threading.Thread | None = None
@@ -279,6 +309,10 @@ _US_DISPLAY_CALENDAR = UsTradingCalendar()
 _kr_holiday_calendar: object | None = None
 _kr_holiday_calendar_built = False
 _SURFACE_ENRICHMENT_SEC = 60.0
+_STARTUP_BRIEFING_SOURCES = (
+    "official_macro", "macro_predictions", "us_market_brief", "kr_earnings",
+    "kr_market_context",
+)
 _INTERPRETATION_CHECK_SEC = 60.0
 _SECTOR_FLOW_CHECK_SEC = 300.0
 _US_BULK_REFRESH_CHECK_SEC = 3600.0
@@ -287,6 +321,11 @@ _US_SCAN_CHECK_SEC = 300.0
 _FILING_DIGEST_CHECK_SEC = 60.0
 # 사이클당 요약 건수 상한(로컬 14b 1건 = 수십 초). 남은 공시는 다음 주기가 이어서 처리한다.
 _FILING_DIGEST_PER_CYCLE = 3
+_PUBLIC_FIGURE_DIGEST_CHECK_SEC = 300.0
+# 연준 원문(영문 장문) 1건 = 로컬 14b 수십 초~수 분 — 사이클당 1건으로 다른 슬롯 기아를 막는다.
+_PUBLIC_FIGURE_DIGEST_PER_CYCLE = 1
+# 원문 실독 대상 창 — 피드 수집 창(7일)보다 넉넉히 두되 오래된 문서로 LLM 예산을 쓰지 않는다.
+_PUBLIC_FIGURE_DIGEST_MAX_AGE_DAYS = 30
 _EXTERNAL_JUDGMENT_CHECK_SEC = 300.0
 # 사이클당 판단 건수 상한 — filing_digest 와 같은 예산 관례(로컬 14b 1건 = 수십 초).
 _EXTERNAL_JUDGMENT_PER_CYCLE = 3
@@ -296,6 +335,40 @@ _EVALUATE_SCENARIOS_CHECK_SEC = 300.0
 # 루트의 candidate 파일을 전수 훑으므로 큐가 밀려도 한 사이클이 길어지지 않게 묶어 둔다.
 _EVALUATE_SCENARIOS_PER_CYCLE = 5
 _RETENTION_CHECK_SEC = 3600.0  # 하루 1회 게이트는 날짜 스탬프가 소유 — 이 주기는 재시도 간격일 뿐
+
+_T = TypeVar("_T")
+
+
+def _run_local_llm(
+    operation: str,
+    producer: Callable[..., _T],
+    /,
+    *args: Any,
+    **kwargs: Any,
+) -> _T:
+    """느린 데몬용 단일 Ollama 슬롯. 예외가 나도 ``with``가 슬롯을 반드시 반환한다."""
+    started = time.monotonic()
+    with _local_llm_lock:
+        waited = time.monotonic() - started
+        if waited >= 1.0:
+            print(f"local Ollama slot acquired {operation} after {waited:.1f}s")
+        return producer(*args, **kwargs)
+
+
+def _try_run_local_llm(
+    operation: str,
+    producer: Callable[..., _T],
+    /,
+    *args: Any,
+    **kwargs: Any,
+) -> tuple[bool, _T | None]:
+    """메인 폴링 루프용 비차단 슬롯. 바쁘면 작업을 다음 틱으로 미룬다."""
+    if not _local_llm_lock.acquire(blocking=False):
+        return False, None
+    try:
+        return True, producer(*args, **kwargs)
+    finally:
+        _local_llm_lock.release()
 # 이미 출력한 리포트 인박스 실패(파일|사유) — 같은 실패를 매 틱 반복 출력하지 않기 위함.
 _report_failures: set[str] = set()
 
@@ -931,12 +1004,16 @@ def _drain_broker_reports() -> int:
     # 빈 인박스에서 종목 마스터(수천 행)를 매 틱 파싱하지 않는다 — 먼저 값싼 디렉토리 확인.
     if pending_upload_count(inbox_dir) == 0:
         try:
-            enriched = enrich_one_report_summary(
+            ran, enriched = _try_run_local_llm(
+                "broker_report_backfill",
+                enrich_one_report_summary,
                 observe_dir=observe_dir,
                 inbox_dir=inbox_dir,
             )
         except Exception as exc:
             print(f"broker report summary backfill error: {exc!r}", file=sys.stderr)
+            return 0
+        if not ran:
             return 0
         if enriched is None:
             return 0
@@ -950,7 +1027,9 @@ def _drain_broker_reports() -> int:
         return 1
     sector_by_symbol, sector_names = _sector_axis(state_dir)
     try:
-        outcomes = drain_report_inbox(
+        ran, outcomes = _try_run_local_llm(
+            "broker_report_intake",
+            drain_report_inbox,
             inbox_dir,
             observe_dir=observe_dir,
             master_names=load_symbol_names(state_dir),
@@ -962,6 +1041,8 @@ def _drain_broker_reports() -> int:
         )
     except Exception as exc:  # 인박스 접근 실패 등 — 다음 tick 재시도
         print(f"broker report drain error: {exc!r}", file=sys.stderr)
+        return 0
+    if not ran or outcomes is None:
         return 0
     for outcome in outcomes:
         if outcome.status == "REGISTERED":
@@ -981,14 +1062,21 @@ def _drain_broker_reports() -> int:
     return len(outcomes)
 
 
-def _refresh_snapshot() -> bool:
+def _refresh_snapshot(*, startup: bool = False) -> bool:
     """봇 OFF 데스크의 시장판까지 보강해 재투영한다. 런타임 writer가 살아 있으면 양보한다."""
+    # Interpretation, watchlist and background loops can all request a projection.  Serializing the
+    # whole refresh avoids two in-process producers interleaving cache refreshes and Windows atomic
+    # replacements.  A duplicate request yields; the active cycle publishes the same durable inputs.
+    if not _surface_refresh_lock.acquire(blocking=False):
+        return False
     try:
         settings = _surface_settings()
         refresh_desk_market_data(
             settings,
             state_dir=resolve_state_dir(settings),
             earnings_symbols=_desk_earnings_symbols(settings),
+            only_sources=_STARTUP_BRIEFING_SOURCES if startup else None,
+            force_sources=_STARTUP_BRIEFING_SOURCES if startup else (),
         )
         export_surface_snapshot(
             settings,
@@ -1003,6 +1091,8 @@ def _refresh_snapshot() -> bool:
     except Exception as exc:
         print(f"desk surface enrichment failed: {exc!r}", file=sys.stderr)
         return False
+    finally:
+        _surface_refresh_lock.release()
     return True
 
 
@@ -1015,6 +1105,10 @@ def _desk_earnings_symbols(settings: Settings) -> list[str]:
 
 def _surface_enrichment_loop() -> None:
     """자동매매 러너와 독립적으로 시장판을 갱신한다. 실패는 다음 주기에 다시 시도한다."""
+    # App/worker start must not wait for every slow news/research source before its first current
+    # briefing.  Force the four decision-bearing, bounded sources once, publish, then run the normal
+    # cadence-governed full cycle immediately.
+    _refresh_snapshot(startup=True)
     while True:
         _refresh_snapshot()
         time.sleep(_SURFACE_ENRICHMENT_SEC)
@@ -1044,7 +1138,9 @@ def _refresh_interpretation_once() -> bool:
         refresh_interpretation_brief,
     )
 
-    result = refresh_interpretation_brief(
+    result = _run_local_llm(
+        "interpretation_brief",
+        refresh_interpretation_brief,
         resolve_state_dir(settings),
         resolve_observe_dir(settings),
         model=settings.get("INTERPRETATION_MODEL", _DEFAULT_MODEL) or _DEFAULT_MODEL,
@@ -1330,7 +1426,9 @@ def _refresh_filing_digest_once(limit: int = _FILING_DIGEST_PER_CYCLE) -> bool:
                 findings.append(FilingFinding.from_dict(raw_finding))
             except Exception:
                 continue
-        record = produce_filing_digest(
+        record = _run_local_llm(
+            "filing_digest",
+            produce_filing_digest,
             receipt_no=receipt,
             document_html=html,
             title=str(row.get("title") or "OpenDART 공시"),
@@ -1373,7 +1471,9 @@ def _refresh_filing_digest_once(limit: int = _FILING_DIGEST_PER_CYCLE) -> bool:
                 cache_dir, fact.receipt_no, source_doc_fingerprint=fingerprint,
             ) is not None:
                 continue
-            record = produce_filing_digest(
+            record = _run_local_llm(
+                "filing_digest",
+                produce_filing_digest,
                 receipt_no=fact.receipt_no,
                 document_html=html,
                 title=fact.title,
@@ -1420,6 +1520,126 @@ def _start_filing_digest() -> threading.Thread:
     )
     thread.start()
     _filing_digest_thread = thread
+    return thread
+
+
+def _public_figure_allowed_hosts() -> frozenset[str]:
+    """검증 레지스트리의 피드 host 만 원문 fetch 허용 — 레지스트리 밖 host 로 나가지 않는다."""
+    try:
+        registry = json.loads(
+            (_REPO / "config" / "public_figure_sources.json").read_text(encoding="utf-8")
+        )
+        hosts = {
+            urlparse(str(source.get("url") or "")).hostname
+            for source in registry.get("sources") or []
+        }
+        return frozenset(host for host in hosts if host)
+    except Exception as exc:
+        print(f"public figure digest: 레지스트리 판독 실패 {exc!r}", file=sys.stderr)
+        return frozenset()
+
+
+def _refresh_public_figure_digest_once(limit: int = _PUBLIC_FIGURE_DIGEST_PER_CYCLE) -> bool:
+    """owner 2026-08-26: 레이더 post 원문을 AI 가 실제로 읽어 핵심을 추출한다.
+
+    원문 fetch 는 검증 피드와 같은 host 만, LLM 은 localhost Ollama 만 부른다(주문 0 · 판정 0).
+    사이클당 ``limit`` 건: 영문 장문 1건이 수 분이라 몰아 처리하면 다른 슬롯이 굶는다. 로컬
+    LLM 이 응답하지 않으면 그 사이클을 즉시 접고(캐시 오염 0) 다음 주기에 다시 시도한다.
+    """
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    allowed_hosts = _public_figure_allowed_hosts()
+    if not allowed_hosts:
+        return False
+    try:
+        posts = PublicFigureStore(
+            Path(state_dir) / PUBLIC_FIGURE_STORE_FILENAME
+        ).latest(limit=50)
+    except Exception as exc:
+        print(f"public figure digest: 저장소 판독 실패 {exc!r}", file=sys.stderr)
+        return False
+    cache_dir = digest_cache_dir(state_dir)
+    horizon = utc_now() - timedelta(days=_PUBLIC_FIGURE_DIGEST_MAX_AGE_DAYS)
+    produced = 0
+    for post in posts:
+        if produced >= max(0, limit):
+            break
+        # "…Z" vs "+00:00" 문자열 비교 금지 — 파싱 후 비교(표기 드리프트 오판 차단).
+        try:
+            published = datetime.fromisoformat(
+                str(post.get("published_at_utc") or "").replace("Z", "+00:00")
+            )
+        except ValueError:
+            continue
+        if published.tzinfo is None:
+            published = published.replace(tzinfo=UTC)
+        if published < horizon:
+            continue
+        interpretation = interpret_public_figure_post(post)
+        if str(interpretation.get("relevance") or "").upper() == "LOW":
+            continue
+        try:
+            doc = fetch_post_document(
+                post, cache_dir=cache_dir, allowed_hosts=allowed_hosts,
+            )
+        except ValueError:  # 비정형 post_id 등 오염 행 — 그 행만 건너뛴다(사이클 보존)
+            continue
+        if doc is None:  # transient — 다음 주기 재시도
+            continue
+        text = doc.get("text")
+        if doc.get("status") != "FETCHED" or not isinstance(text, str) or not text.strip():
+            continue  # 결정적 REJECTED — 캐시가 사유를 보존한다
+        fingerprint = figure_document_fingerprint(text)
+        post_id = str(post.get("post_id") or "")
+        if public_figure_digest_status(
+            cache_dir, post_id, source_doc_fingerprint=fingerprint,
+        ) is not None:
+            continue
+        record = _run_local_llm(
+            "public_figure_digest",
+            produce_public_figure_digest,
+            post_id=post_id,
+            title=str(post.get("raw_title") or "공식 원문"),
+            document_text=text,
+            cache_dir=cache_dir,
+        )
+        produced += 1
+        reason = str(record.get("reject_reason") or "")
+        if reason.startswith(FIGURE_TRANSPORT_REJECT_PREFIX):
+            print(
+                f"public figure digest 보류(로컬 LLM 미응답) {post_id[:12]}: {reason}",
+                file=sys.stderr,
+            )
+            return False
+        if record.get("status") == "PRODUCED":
+            print(f"public figure digest produced {post.get('person_id')} {post_id[:12]}")
+        else:
+            print(
+                f"public figure digest rejected {post_id[:12]}: {reason}", file=sys.stderr,
+            )
+    return produced > 0
+
+
+def _public_figure_digest_loop() -> None:
+    """원문 실독은 느린 로컬 LLM 작업이라 시세·분석 드레인과 분리된 단일 데몬에서만 돈다."""
+    while True:
+        try:
+            _refresh_public_figure_digest_once()
+        except Exception as exc:
+            print(f"public figure digest refresh failed: {exc!r}", file=sys.stderr)
+        time.sleep(_PUBLIC_FIGURE_DIGEST_CHECK_SEC)
+
+
+def _start_public_figure_digest() -> threading.Thread:
+    global _public_figure_digest_thread
+    if _public_figure_digest_thread is not None and _public_figure_digest_thread.is_alive():
+        return _public_figure_digest_thread
+    thread = threading.Thread(
+        target=_public_figure_digest_loop,
+        name="desk-public-figure-digest",
+        daemon=True,
+    )
+    thread.start()
+    _public_figure_digest_thread = thread
     return thread
 
 
@@ -1472,7 +1692,9 @@ def _refresh_external_judgment_once(limit: int = _EXTERNAL_JUDGMENT_PER_CYCLE) -
     now = utc_now()
     records: dict[str, dict[str, object]] = {}
     for symbol in targets:
-        outcome = produce_symbol_judgment(
+        outcome = _run_local_llm(
+            "external_context_judgment",
+            produce_symbol_judgment,
             doc["symbols"][symbol], symbol=symbol, policy=policy, now=now,
         )
         if outcome.status == "TRANSPORT_FAILED":
@@ -2012,7 +2234,11 @@ def _start_kr_research_scan() -> threading.Thread:
 
 
 def _us_auto_scan_slot(now=None, *, calendar=None) -> tuple[str, str] | None:
-    """현재 ET 국면에 필요한 자동 스캔 슬롯(mode, YYYY-MM-DD). REGULAR/휴일은 실행하지 않는다."""
+    """현재 ET 국면에 필요한 자동 스캔 슬롯(mode, YYYY-MM-DD).
+
+    REGULAR은 첫 30분이 완결된 10:00 ET 이후 하루 1회 INTRADAY 산출을 허용한다. 러너의
+    paginated minute fetch가 09:30 opening bar까지 회수하므로 늦게 기동해도 시가를 추정하지 않는다.
+    """
     moment = now or utc_now()
     cal = calendar or UsTradingCalendar()
     trading_date = market_trading_date("US", moment)
@@ -2022,6 +2248,10 @@ def _us_auto_scan_slot(now=None, *, calendar=None) -> tuple[str, str] | None:
         return None
     if phase is UsSessionPhase.PRE:
         return ("PREMARKET", trading_date)
+    if phase is UsSessionPhase.REGULAR:
+        et_now = moment.astimezone(ET)
+        if (et_now.hour, et_now.minute) >= (10, 0):
+            return ("INTRADAY", trading_date)
     if phase is UsSessionPhase.AFTER:
         return ("CLOSE", trading_date)
     if phase is UsSessionPhase.CLOSED:
@@ -2102,7 +2332,7 @@ def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bo
 
 
 def _refresh_us_scan_once() -> bool:
-    """PRE/AFTER 전 유니버스 스캔 + US 관심종목 정책 정리를 슬롯별 1회 수행한다."""
+    """PRE/REGULAR/AFTER 스캔 + US 관심종목 정책 정리를 슬롯별 1회 수행한다."""
     slot = _us_auto_scan_slot()
     if slot is None:
         return False
@@ -2431,6 +2661,7 @@ def main() -> int:
     _start_us_core_screen()  # US-1 SEC 재무 전량 스윕 → 미장 횡단면 스크린(하루 1회 · 주문 0)
     _start_watchlist_disclosures()  # 관심종목 OpenDART/SEC 최신 접수 5분 감시 + 중요 원문 캐시
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
+    _start_public_figure_digest()  # 레이더 공식 원문 실독 → 로컬 LLM 핵심 추출(피드 host 만 · 주문 0)
     _start_external_judgment()  # DK-8 결정 피처 번들 → 증거 결속 LLM 판단(로컬 LLM · 주문 0)
     _start_scenario_evaluations()  # 데스크 EVALUATE_SCENARIOS 요청 판정(무네트워크 · 주문 0)
     while True:

@@ -300,6 +300,28 @@ def test_replay_date_rejects_non_trading_day():
         )
 
 
+def test_replay_refuses_prod_candidates_dir():
+    """Leak guard (SB-4 MAJOR): a replay must never write into a dir named ``candidates`` (the
+    production candidates dirname the trade runner / scenario queue globs) — a replayed file
+    re-stamped to premarket passes the live look-ahead gate, so one mistyped output_dir would feed
+    replay candidates into the live shadow queue. Both entry points fail loud BEFORE any write
+    (replay_dates guards before its per-date fail-soft loop, so the refusal is one error, not N
+    swallowed warnings)."""
+    prod_like = Path(_tmp()) / "candidates"
+    with pytest.raises(ValueError, match="leak guard"):
+        replay_date(
+            "20260605", prod_like, by_ticker_fn=_by_ticker_fn, history_fn=_history_fn,
+            calendar_fn=_calendar_fn,
+            provider_kwargs={"min_history_bars": 5, "min_latest_session_tickers": 1},
+        )
+    with pytest.raises(ValueError, match="leak guard"):
+        replay_dates(
+            ["20260604", "20260605"], prod_like, by_ticker_fn=_by_ticker_fn,
+            history_fn=_history_fn, calendar_fn=_calendar_fn,
+        )
+    assert not prod_like.exists()  # refused before mkdir — nothing was created
+
+
 # ── calendar correctness (no weekends/holidays fabricated) ────────────────────
 
 

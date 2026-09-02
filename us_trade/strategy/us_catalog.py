@@ -1,7 +1,8 @@
 """US shadow strategy seeds v1 (U4) — 독립 레지스트리, playbook 어휘는 shared 재사용.
 
-시드 3종(us_flow/entry/research.md §4 — 데이터 가용 기준 honest gate; ORB/PEAD 는 분봉·SUE
-슬라이스 후): 전역 us_flow/research.md §4 팩터 prior(US 모멘텀/추세 1급)와 §1 철학(널널한 1차 +
+시드 3종(us_flow/entry/research.md §4 — 데이터 가용 기준 honest gate; ORB/PEAD 는 별도 슬라이스):
+U7-a에서 S01/S04는 실제 시가·완료 1분봉·시간보정 거래량 producer가 생긴 뒤 shadow 자격을 얻었다.
+전역 us_flow/research.md §4 팩터 prior(US 모멘텀/추세 1급)와 §1 철학(널널한 1차 +
 계획된 2차 사다리 + 구조 손절)을 U3 후보의 실측 필드(candidate_types·key_levels·capture_price)에
 바인딩한다.
 
@@ -72,7 +73,6 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         stop_buffer_range=0.2,
         target_r=2.0,            # 비대칭(잃을 때 1R·벌 때 2R) — §1 페이오프 방향 prior
         time_stop_sessions=2,
-        authority="OBSERVATION_ONLY",
         # 갭 유지 전제: 무효화 = 전일 고가(갭 하단) 이탈 — 갭이 레인지 대비 얕으면(사다리가 앵커
         # 아래) 시나리오 미성립 = "갭 메워진 가격대 물타기"(F5) 구조 차단.
         stop_anchor="prior_high",
@@ -86,7 +86,6 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         stop_buffer_range=0.2,
         target_r=2.0,
         time_stop_sessions=2,
-        authority="OBSERVATION_ONLY",
     ),
     UsStrategySeed(
         strategy_id="US-S02_52W_HIGH_PULLBACK",

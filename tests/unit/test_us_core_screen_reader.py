@@ -1,19 +1,23 @@
-"""US-1 미장 스크린 forward 등록부 + 대시보드 판독기/라우트 — 정직 상태 계약.
+"""US-1 미장 스크린 forward 등록·정산부 + 대시보드 판독기/라우트 — 정직 상태 계약.
 
 세 축을 잠근다.
   ① **등록부** — 판정 계약이 결과 확인 전에 파일에 각인되고, 같은 등재일 재실행은 그 항목만 교체.
-  ② **판독기** — 부재/손상/정상 3상태를 구분하고 정산 미구현을 "측정 0"으로 위장하지 않는다.
-  ③ **드리프트** — 대시보드가 미러한 스키마 문자열·경로가 producer 와 갈리지 않는다.
+  ② **정산기** — 미도래/원장 결손은 PENDING, 도래 지평만 NEXT_OPEN_TO_CLOSE 로 측정한다.
+  ③ **판독기** — 부재/손상/정상 3상태와 같은 축 월 관측 진행률을 구분한다.
+  ④ **드리프트** — 대시보드가 미러한 스키마 문자열·경로가 producer 와 갈리지 않는다.
 """
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from trade.shared.contracts import core_screen as cs
 from trade.shared.contracts.core_screen import save_core_screen_snapshot
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.paths import us_core_screen_forward_path
+from trade.shared.us_calendar import UsTradingCalendar
 
 from dashboard import us_core_screen_reader as reader_mod
 from dashboard.app import create_app
@@ -33,8 +37,10 @@ def _snapshot(trading_date: str = _TRADING_DATE):
             market_cap_usd=1e10, earnings_yield=0.02 + i * 0.001,
             book_to_price=0.3 + i * 0.001, gross_profit_to_assets=0.2 + i * 0.001,
             operating_cash_flow_to_assets=0.1 + i * 0.001, momentum_12_1=0.2 + i * 0.001,
+            median_dollar_volume_usd=25e6,
             close=100.0, close_date=trading_date.replace("-", ""),
             fiscal_period_end="20260630", ttm_available=True,
+            total_equity_asof="20260630", shares_asof="20260630",
         )
         for i in range(60)
     ]
@@ -47,6 +53,48 @@ def _snapshot(trading_date: str = _TRADING_DATE):
         value_asof="20260823",
         sector_asof="20260821",
     )
+
+
+def _sessions(*, count: int = 70) -> list[str]:
+    calendar = UsTradingCalendar()
+    current = date.fromisoformat(_TRADING_DATE)
+    sessions: list[str] = []
+    while len(sessions) < count:
+        if calendar.is_trading_day(current):
+            sessions.append(current.strftime("%Y%m%d"))
+        current += timedelta(days=1)
+    return sessions
+
+
+def _price_lookup(
+    sessions: list[str], *, missing_next_symbol: str = "", jump_symbol: str = ""
+):
+    def lookup(symbols, *, start, end):
+        selected = [value for value in sessions if start <= value <= end]
+        rows = {}
+        for symbol in symbols:
+            strength = int(symbol[1:]) * 0.00001
+            bars = []
+            for index, session in enumerate(selected):
+                if symbol == missing_next_symbol and session == sessions[1]:
+                    continue
+                close = 100.0 * (1.0 + strength * index)
+                if symbol == jump_symbol and index >= 3:
+                    close *= 2.0
+                bars.append(
+                    DailyBar(
+                        date=session,
+                        open=close,
+                        high=close,
+                        low=close,
+                        close=close,
+                        volume=1_000_000.0,
+                    )
+                )
+            rows[symbol] = tuple(bars)
+        return rows
+
+    return lookup
 
 
 # ── ① 등록부 ────────────────────────────────────────────────────────────────────────
@@ -64,10 +112,10 @@ def test_registration_freezes_the_judgment_contract(tmp_path):
     assert contract["primary_basis"] == "NEXT_OPEN_TO_CLOSE"
     assert contract["primary_estimator"] == "rank_ic_spearman"
     assert contract["required_monthly_observations"] == 12
-    # 정산 미구현은 사실로 각인된다 — "측정했더니 0"이 아니다.
-    assert body["settlement"]["implemented"] is False
-    assert body["settlement"]["blank_reason"]
+    # 정산기는 가동 상태지만 지평 미도래라 아직 측정값은 없다.
+    assert body["settlement"]["implemented"] is True
     assert body["measured_cell_count"] == 0
+    assert body["pending_cell_count"] == 3
 
 
 def test_registration_records_pending_horizons_and_top_symbols(tmp_path):
@@ -189,7 +237,120 @@ def test_corrupt_report_reads_as_absent(tmp_path):
     assert fwd.read_us_forward_report(path) is None
 
 
-# ── ② 판독기 ────────────────────────────────────────────────────────────────────────
+# ── ② 정산기 ────────────────────────────────────────────────────────────────────────
+
+def test_settlement_measures_due_horizons_and_preserves_them_on_rerun(tmp_path):
+    observe, learning = tmp_path / "observe", tmp_path / "learning"
+    snapshot = _snapshot()
+    snap_path = save_core_screen_snapshot(snapshot, observe_dir=observe)
+    fwd.register_us_core_screen_forward(
+        snapshot,
+        learning_dir=learning,
+        snapshot_file=snap_path,
+        generated_at_utc=_GENERATED,
+    )
+    sessions = _sessions()
+    result = fwd.settle_us_core_screen_forward(
+        learning_dir=learning,
+        observe_dir=observe,
+        calendar=sessions,
+        available_dates=sessions,
+        price_lookup=_price_lookup(sessions),
+        generated_at_utc="2026-12-01T00:00:00+00:00",
+    )
+    assert result.measured_cell_count == 3 and result.pending_cell_count == 0
+    report = json.loads(result.path.read_text(encoding="utf-8"))
+    horizons = report["registrations"][0]["horizons"]
+    assert {item["status"] for item in horizons} == {fwd.STATUS_MEASURED}
+    primary = next(item for item in horizons if item["horizon_days"] == 21)
+    section = primary["cross_sections"][0]
+    assert primary["next_open_date"] == sessions[1]
+    assert section["rank_ic"] == pytest.approx(1.0)
+    assert section["spread_median"] > 0
+    assert primary["top_vs_control"]["median_spread"] > 0
+    cohort = report["settlement"]["cohorts"][0]
+    assert cohort["monthly_observation_count"] == 1
+    assert cohort["judgment_status"] == fwd.STATUS_PENDING
+
+    def should_not_run(*_args, **_kwargs):
+        raise AssertionError("MEASURED horizons must not be fetched again")
+
+    rerun = fwd.settle_us_core_screen_forward(
+        learning_dir=learning,
+        observe_dir=observe,
+        calendar=sessions,
+        available_dates=sessions,
+        price_lookup=should_not_run,
+        generated_at_utc="2026-12-02T00:00:00+00:00",
+    )
+    assert rerun.measured_cell_count == 3 and rerun.pending_cell_count == 0
+
+
+def test_settlement_keeps_a_horizon_pending_when_a_ledger_session_is_missing(tmp_path):
+    observe, learning = tmp_path / "observe", tmp_path / "learning"
+    snapshot = _snapshot()
+    snap_path = save_core_screen_snapshot(snapshot, observe_dir=observe)
+    fwd.register_us_core_screen_forward(
+        snapshot,
+        learning_dir=learning,
+        snapshot_file=snap_path,
+        generated_at_utc=_GENERATED,
+    )
+    sessions = _sessions()
+    available = [value for value in sessions if value != sessions[10]]
+    result = fwd.settle_us_core_screen_forward(
+        learning_dir=learning,
+        observe_dir=observe,
+        calendar=sessions,
+        available_dates=available,
+        price_lookup=_price_lookup(sessions),
+        generated_at_utc="2026-12-01T00:00:00+00:00",
+    )
+    assert result.measured_cell_count == 1 and result.pending_cell_count == 2
+    horizons = json.loads(result.path.read_text(encoding="utf-8"))["registrations"][0][
+        "horizons"
+    ]
+    assert horizons[0]["status"] == fwd.STATUS_MEASURED
+    assert all("원장 세션 1개 부족" in item["pending_reason"] for item in horizons[1:])
+
+
+def test_settlement_exposes_symbol_drops_without_fabricating_returns(tmp_path):
+    observe, learning = tmp_path / "observe", tmp_path / "learning"
+    snapshot = _snapshot()
+    snap_path = save_core_screen_snapshot(snapshot, observe_dir=observe)
+    fwd.register_us_core_screen_forward(
+        snapshot,
+        learning_dir=learning,
+        snapshot_file=snap_path,
+        generated_at_utc=_GENERATED,
+    )
+    sessions = _sessions()
+    result = fwd.settle_us_core_screen_forward(
+        learning_dir=learning,
+        observe_dir=observe,
+        calendar=sessions,
+        available_dates=sessions,
+        price_lookup=_price_lookup(
+            sessions, missing_next_symbol="S000", jump_symbol="S059"
+        ),
+        generated_at_utc="2026-12-01T00:00:00+00:00",
+    )
+    primary = next(
+        item
+        for item in json.loads(result.path.read_text(encoding="utf-8"))["registrations"][0][
+            "horizons"
+        ]
+        if item["horizon_days"] == 21
+    )
+    section = primary["cross_sections"][0]
+    assert section["n"] == 58
+    assert section["dropped"] == {
+        fwd.DROP_CORPORATE_ACTION: 1,
+        fwd.DROP_NO_NEXT_OPEN: 1,
+    }
+
+
+# ── ③ 판독기 ────────────────────────────────────────────────────────────────────────
 
 def test_reader_reports_missing_snapshot_without_faking_an_empty_table(tmp_path):
     state = UsCoreScreenReader(tmp_path / "observe", tmp_path / "learning").state()
@@ -228,12 +389,19 @@ def test_reader_projects_rows_axes_and_forward_registration(tmp_path):
     assert set(row["axis_values"]) == set(cs.US_ALL_AXES)
     assert set(row["family_scores"]) == set(cs.US_ALL_FAMILIES)
     assert row["market_cap_usd"] == 1e10
+    assert row["median_dollar_volume_usd"] == 25e6
+    assert row["total_equity_asof"] == "20260630"
+    assert row["shares_asof"] == "20260630"
     assert state["design_weight_covered"] == 0.9
     assert state["effective_axis_exposure"][cs.EXPOSURE_QUALITY_NON_PRICE] > 0.38
+    assert set(state["realized_axis_exposure"]) == set(cs.ALL_EXPOSURES)
+    assert state["family_row_counts"] == {"value": 60, "quality": 60, "momentum": 60}
     forward = state["forward"]
     assert forward["available"] is True
-    assert forward["settlement_implemented"] is False
-    assert forward["settlement_blank_reason"]
+    assert forward["settlement_implemented"] is True
+    assert forward["measured_cell_count"] == 0
+    assert forward["pending_cell_count"] == 3
+    assert forward["monthly_observation_count"] == 0
     assert forward["registration"]["screen_date"] == _TRADING_DATE
     assert forward["primary_horizon_days"] == 21
 
@@ -245,7 +413,7 @@ def test_reader_is_read_only_and_creates_no_files(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == before
 
 
-# ── ③ 드리프트 잠금 + 라우트 ─────────────────────────────────────────────────────────
+# ── ④ 드리프트 잠금 + 라우트 ─────────────────────────────────────────────────────────
 
 def test_dashboard_mirrors_match_the_producer_constants():
     assert reader_mod.US_FORWARD_SCHEMA == fwd.US_CORE_SCREEN_FORWARD_SCHEMA
@@ -278,7 +446,7 @@ def test_api_us_screen_serves_the_snapshot(tmp_path):
     assert body["available"] is True
     assert body["market"] == "US"
     assert body["rows"][0]["symbol"] == snapshot.rows[0].symbol
-    assert body["forward"]["settlement_implemented"] is False
+    assert body["forward"]["settlement_implemented"] is True
 
 
 def test_api_us_screen_is_honest_when_nothing_has_been_produced(tmp_path):

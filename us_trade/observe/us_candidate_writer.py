@@ -69,9 +69,24 @@ class UsCandidateInput:
     capture_price: float
     capture_volume: int
     bar_revision: str
+    prior_close: float | None = None      # current session's completed prior close
     prior_high: float | None = None       # last completed session's high
     prior_low: float | None = None
+    swing_support: float | None = None    # completed daily bars' nearest confirmed swing low
+    atr_at_scan: float | None = None      # completed-session Wilder ATR14
     resistance_52w: float | None = None   # 252-session high (when history suffices)
+    vwap: float | None = None             # completed regular-minute close-volume VWAP
+    orb_high: float | None = None         # completed first 5 regular minutes
+    orb_low: float | None = None
+    orb_high_15m: float | None = None
+    orb_low_15m: float | None = None
+    origin: str = "US_EOD_SCAN"
+    feature_revision: str = "us_eod_reliability_v2"
+    missing_capabilities: tuple[str, ...] = (
+        "premarket_bars",
+        "opening_price",
+        "time_adjusted_volume",
+    )
     market_cap_usd: float | None = None   # NASDAQ-screener market cap (U3c/P-U3-3) — None when
     #                                       the sector provider is absent/blank for this symbol
 
@@ -127,15 +142,27 @@ def _to_item(
         ),
         allowed_playbooks=(),
         key_levels=KeyLevels(
+            prior_close=inp.prior_close,
             prior_high=inp.prior_high,
             prior_low=inp.prior_low,
+            support=inp.swing_support,
             resistance=inp.resistance_52w,
+            vwap=inp.vwap,
+            orb_high=inp.orb_high,
+            orb_low=inp.orb_low,
+            orb_high_15m=inp.orb_high_15m,
+            orb_low_15m=inp.orb_low_15m,
         ),
         activation_required=(),
         risk_flags=tuple(r.risk_flags),
         engine_votes=tuple(r.votes),
         capture_price=inp.capture_price if inp.capture_price > 0 else None,
         capture_volume=inp.capture_volume if inp.capture_volume > 0 else None,
+        atr_at_scan=(
+            inp.atr_at_scan
+            if inp.atr_at_scan is not None and inp.atr_at_scan > 0
+            else None
+        ),
         market_cap_usd=(
             inp.market_cap_usd
             if inp.market_cap_usd is not None and inp.market_cap_usd > 0
@@ -148,15 +175,11 @@ def _to_item(
             market="US",
             selection_rank=rank,
             display_rank=rank,
-            origin="US_EOD_SCAN",
+            origin=inp.origin,
             pit_cutoff=pit_cutoff,
-            feature_revision="us_eod_reliability_v2",
+            feature_revision=inp.feature_revision,
             bar_revision=inp.bar_revision,
-            missing_capabilities=(
-                "premarket_bars",
-                "opening_price",
-                "time_adjusted_volume",
-            ),
+            missing_capabilities=inp.missing_capabilities,
         ),
     )
 

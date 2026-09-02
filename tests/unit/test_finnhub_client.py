@@ -201,6 +201,7 @@ def test_client_earnings_calendar_filters_at_source_by_symbol():
         }
         return {"earningsCalendar": [{
             "date": "2026-10-28", "symbol": "AAPL", "hour": "amc",
+            "quarter": 4, "year": 2026,
             "epsEstimate": 2.019, "revenueEstimate": 115_064_400_597,
             "epsActual": 999,  # whitelist 밖 실제값은 미래 이벤트 계약에 섞지 않는다.
         }]}
@@ -211,6 +212,7 @@ def test_client_earnings_calendar_filters_at_source_by_symbol():
 
     assert rows == [{
         "date": "2026-10-28", "symbol": "AAPL", "hour": "amc",
+        "quarter": 4, "year": 2026,
         "eps_estimate": 2.019, "revenue_estimate": 115_064_400_597.0,
     }]
 
@@ -256,3 +258,34 @@ def test_client_earnings_history_keeps_actuals_and_announcement_date():
     assert rows[0]["date"] == "2026-07-31"
     assert rows[0]["eps_actual"] == 1.57
     assert rows[0]["revenue_estimate"] == 89_000_000_000.0
+
+
+def test_client_company_earnings_keeps_exact_fiscal_identity() -> None:
+    def fake(path, params):
+        assert path == "/stock/earnings"
+        assert params == {"symbol": "BRZE", "limit": 12}
+        return [{
+            "symbol": "BRZE", "period": "2025-09-30", "quarter": 2, "year": 2026,
+            "actual": 0.15, "estimate": 0.0305,
+            "surprise": 0.1195, "surprisePercent": 391.8033,
+        }]
+
+    rows = FinnhubClient("k", fetch_fn=fake).fetch_company_earnings(
+        symbol="brze", raise_on_error=True,
+    )
+
+    assert rows == [{
+        "symbol": "BRZE", "period": "2025-09-30", "quarter": 2, "year": 2026,
+        "eps_actual": 0.15, "eps_estimate": 0.0305,
+        "surprise": 0.1195, "surprise_pct": 391.8033,
+    }]
+
+
+def test_client_company_earnings_strictly_rejects_cross_symbol_rows() -> None:
+    client = FinnhubClient("k", fetch_fn=lambda path, params: [{
+        "symbol": "OTHER", "period": "2025-09-30", "quarter": 2, "year": 2026,
+        "actual": 1.0,
+    }])
+
+    with pytest.raises(ValueError, match="1 malformed row"):
+        client.fetch_company_earnings(symbol="BRZE", raise_on_error=True)

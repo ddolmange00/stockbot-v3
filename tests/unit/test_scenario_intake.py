@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from trade.entry.scenario_intake import candidate_to_scenario, scenarios_from_candidates
@@ -116,6 +116,180 @@ def test_match_set_intake_carries_all_supported_playbooks_with_stable_ids(caplog
     assert summary.scenario_attempts == 2
     assert summary.converted == 2
     assert summary.skipped_total == 0
+
+
+def test_scan_intake_persists_new_scenarios_before_retiring_old_hypotheses():
+    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
+    from trade.shared.contracts.candidate_schema import DataQuality
+
+    calls = []
+
+    class _Store:
+        def enqueue(self, record, *, data_quality, now):
+            calls.append(("enqueue", record.playbook))
+            return record
+
+        def reconcile_candidate_hypotheses(self, candidates, *, data_quality, now):
+            calls.append(("reconcile", len(candidates)))
+            return 0
+
+    _enqueue_written_scenarios(
+        _Store(), (_cand("A"),), DataQuality(status="OK", provider="fake"),
+        scan_profile="intraday", trading_date="2026-07-11",
+        now_iso=_NOW.isoformat(), market="KR", scan_mode="INTRADAY",
+        file_expires_at="2026-07-12T00:00:00+00:00",
+    )
+
+    assert calls[0][0] == "enqueue"
+    assert calls[-1][0] == "reconcile"
+
+
+def _matched_item(
+    *, scan_run_id: str, pit_cutoff: str, playbooks: tuple[str, ...]
+) -> CandidateItem:
+    evidence = CandidateEvidence(
+        candidate_id=f"{scan_run_id}:A",
+        scan_run_id=scan_run_id,
+        symbol="A",
+        market="KR",
+        selection_rank=1,
+        display_rank=1,
+        origin="UNIVERSE_SCAN",
+        pit_cutoff=pit_cutoff,
+        feature_revision="git:test",
+        bar_revision=f"krx:A:{pit_cutoff[:10]}",
+    )
+    item = replace(
+        _cand("A", playbooks=playbooks, style="SWING"),
+        key_levels=KeyLevels(
+            support=90.0,
+            support_zone_lo=88.0,
+            support_zone_hi=92.0,
+            support_zone_count=2,
+            resistance=110.0,
+            prior_high=120.0,
+            prior_low=80.0,
+        ),
+        atr_at_scan=5.0,
+        capture_price=100.0,
+        candidate_evidence=evidence,
+    )
+    match_set = build_scenario_match_set(
+        item,
+        expires_at="2026-07-15T00:00:00+00:00",
+        strategy_revision="git:test",
+    )
+    assert match_set is not None
+    return replace(item, scenario_match_set=match_set)
+
+
+def test_runtime_projection_overlays_each_siblings_durable_rewrite() -> None:
+    from trade.entry.scenario_queue import project_candidate_from_scenario_records
+    from trade.strategy.scenario_matcher import project_candidate_for_playbook
+
+    item = _matched_item(
+        scan_run_id="scan-rewrite",
+        pit_cutoff="2026-07-11T00:00:00+00:00",
+        playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
+    )
+    records = list(scenarios_from_candidates([item], trading_date="2026-07-11"))
+    primary = records[0]
+    sibling = records[1]
+    raised_stop = sibling.stop + (sibling.entry1 - sibling.stop) * 0.25
+    rewritten_sibling = replace(sibling, stop=raised_stop)
+
+    runtime_view = project_candidate_from_scenario_records(
+        primary, (primary, rewritten_sibling)
+    )
+    projected = project_candidate_for_playbook(runtime_view, sibling.playbook)
+    original_hypothesis = next(
+        outcome
+        for outcome in item.scenario_match_set.outcomes
+        if outcome.playbook == sibling.playbook
+    )
+
+    assert projected is not None
+    assert projected.scenario_stop == raised_stop
+    assert projected.scenario_stop != original_hypothesis.stop
+
+
+def test_latest_match_set_reconciles_old_playbook_and_stale_replay_cannot_restore_it(
+    tmp_path,
+):
+    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
+    from trade.shared.contracts.candidate_schema import DataQuality
+
+    store = ScenarioQueueStore(path=tmp_path / "sq.json")
+    quality = DataQuality(status="OK", provider="fake")
+    old = _matched_item(
+        scan_run_id="scan-old",
+        pit_cutoff="2026-07-11T00:00:00+00:00",
+        playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
+    )
+    _enqueue_written_scenarios(
+        store, (old,), quality,
+        scan_profile="close", trading_date="2026-07-11", now_iso=_NOW.isoformat(),
+        market="KR", scan_mode="CLOSE", file_expires_at="2026-07-15T00:00:00+00:00",
+    )
+    assert {r.playbook for r in store.records_watching()} == {
+        "SWING_BREAKOUT", "SWING_PULLBACK_BUY"
+    }
+
+    fresh = _matched_item(
+        scan_run_id="scan-new",
+        pit_cutoff="2026-07-11T01:00:00+00:00",
+        playbooks=("SWING_PULLBACK_BUY",),
+    )
+    _enqueue_written_scenarios(
+        store, (fresh,), quality,
+        scan_profile="close", trading_date="2026-07-11",
+        now_iso=(_NOW + timedelta(hours=1)).isoformat(),
+        market="KR", scan_mode="CLOSE", file_expires_at="2026-07-15T00:00:00+00:00",
+    )
+    current = store.records_watching()
+    assert [r.playbook for r in current] == ["SWING_PULLBACK_BUY"]
+    assert current[0].candidate_view.candidate_evidence.candidate_id == "scan-new:A"
+
+    # A delayed older file may update neither the current row nor a removed sibling.
+    _enqueue_written_scenarios(
+        store, (old,), quality,
+        scan_profile="close", trading_date="2026-07-11",
+        now_iso=(_NOW + timedelta(hours=2)).isoformat(),
+        market="KR", scan_mode="CLOSE", file_expires_at="2026-07-15T00:00:00+00:00",
+    )
+    after_replay = store.records_watching()
+    assert [r.playbook for r in after_replay] == ["SWING_PULLBACK_BUY"]
+    assert after_replay[0].candidate_view.candidate_evidence.candidate_id == "scan-new:A"
+
+
+def test_boot_read_repairs_hybrid_top_ttl_before_advance_can_expire_fresh_view(tmp_path):
+    item = _matched_item(
+        scan_run_id="scan-fresh",
+        pit_cutoff="2026-07-11T01:00:00+00:00",
+        playbooks=("SWING_PULLBACK_BUY",),
+    )
+    fresh = scenarios_from_candidates([item], trading_date="2026-07-11")[0]
+    hybrid = replace(
+        fresh,
+        scenario_id="scenario-stale-top",
+        scenario_revision="scenario.old",
+        match_set_id="match-old",
+        created_at="2026-07-09T00:00:00+00:00",
+        expires_at="2026-07-10T00:00:00+00:00",
+        state=ScenarioState.APPROACH,
+        last_transition_at="2026-07-09T01:00:00+00:00",
+    )
+    store = ScenarioQueueStore(path=tmp_path / "sq.json")
+    store._write([hybrid], {})
+
+    transitions = store.advance_all(lambda _symbol: None, now=_NOW)
+
+    assert transitions == []
+    (repaired,) = store.records_watching()
+    hypothesis = item.scenario_match_set.outcomes[0]
+    assert repaired.scenario_id == hypothesis.scenario_id
+    assert repaired.expires_at == hypothesis.valid_until
+    assert repaired.state is ScenarioState.WATCH
 
 
 def test_s4_intake_by_playbook_breakdown(caplog):

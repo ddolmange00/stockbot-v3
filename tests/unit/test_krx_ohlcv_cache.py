@@ -69,6 +69,26 @@ def test_cache_hit_no_refetch_on_second_warm(tmp_path):
     assert cache2.history_fetch("20260101", "20260101", "005930")[0].close == 100.0
 
 
+@pytest.mark.parametrize(
+    "payload",
+    (
+        "{not-json",
+        '{"version": 999, "bars": {}}',
+        '{"version": 1, "bars": {"005930": [100, 99, 98, 100, 1]}}',
+    ),
+)
+def test_corrupt_cache_is_refetched_instead_of_trusted(tmp_path, payload):
+    path = tmp_path / "KR_20260101.json"
+    path.write_text(payload, encoding="utf-8")
+    fetch = _FakeFetch({("20260101", "KOSPI"): {"005930": _row("005930", 100.0)}})
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch)
+
+    assert cache._load_file("20260101") is None
+    assert cache.warm(["20260101"]) == 1
+    assert fetch.calls == [("20260101", "KOSPI")]
+    assert cache.history_fetch("20260101", "20260101", "005930")[0].close == 100.0
+
+
 def test_max_fetch_limits_to_newest_missing(tmp_path):
     data = {
         ("20260101", "KOSPI"): {"A": _row("A", 1.0)},
@@ -185,6 +205,7 @@ def test_row_to_ohlcv_rejects_bad_values():
     assert _row_to_ohlcv(_row("A", float("nan"))) is None
     assert _row_to_ohlcv(_row("A", 0.0)) is None  # non-positive close
     assert _row_to_ohlcv(_row("A", 100.0, v=-1.0)) is None  # negative volume
+    assert _row_to_ohlcv(_row("A", 100.0, h=99.0)) is None  # close above high
 
 
 def test_calendar_dates_oldest_first_inclusive():

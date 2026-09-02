@@ -165,6 +165,12 @@ class TestWriteThrough:
                         close=float("nan"), volume=1.0,
                     ),
                 ),
+                "RANGE": (
+                    DailyBar(
+                        date=dates[0], open=10.0, high=10.5, low=9.0,
+                        close=11.0, volume=1.0,
+                    ),
+                ),
             },
             latest_completed=_LATEST,
             fetched_at=_FETCHED,
@@ -335,10 +341,24 @@ class TestReadBack:
         assert series["BBB"][0] == (dates[0], 100.25)
         assert series["GONE"] == ()  # 관측 0 은 빈 series 로 보인다(날조 없음)
 
+    def test_bar_series_returns_bulk_ohlcv_once_per_symbol(self, tmp_path):
+        store, dates = self._seed(tmp_path)
+        series = store.bar_series(["AAA", "BBB", "GONE"])
+        assert [bar.date for bar in series["AAA"]] == dates
+        assert series["AAA"][0] == DailyBar(
+            date=dates[0], open=10.0, high=11.0, low=9.5,
+            close=10.25, volume=1_000_000.0,
+        )
+        assert series["BBB"][-1].close == pytest.approx(104.25)
+        assert series["GONE"] == ()
+
     def test_close_series_window_is_inclusive(self, tmp_path):
         store, dates = self._seed(tmp_path)
         series = store.close_series(["AAA"], start=dates[1], end=dates[3])
         assert [d for d, _ in series["AAA"]] == dates[1:4]
+        assert [bar.date for bar in store.bar_series(
+            ["AAA"], start=dates[1], end=dates[3]
+        )["AAA"]] == dates[1:4]
 
     def test_history_fetch_matches_kr_signature_and_order(self, tmp_path):
         store, dates = self._seed(tmp_path)

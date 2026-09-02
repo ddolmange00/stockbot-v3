@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 
 from trade.levels.level_map import build_structures_below
 from trade.shared.contracts.candidate_schema import CandidateItem
@@ -13,16 +14,67 @@ from trade.shared.contracts.scenario_match import (
     ScenarioMatchStatus,
 )
 from trade.shared.utils.kr_tick import round_to_kr_tick
+from trade.strategy.labels import derive_entry_strategy_v0
 from trade.strategy.ranking.thesis_classifier import derive_playbook_invalidation
 from trade.strategy.scenario_template import LEG2_OFF, TEMPLATE_BY_ID, resolve_scenario_template
-from trade.strategy.strategy_spec import resolve_strategy
-from trade.strategy.trade_plan import build_trade_plan, resolve_leg2
+from trade.strategy.strategy_spec import (
+    entry_style_label,
+    resolve_strategy,
+    select_primary_playbook,
+)
+from trade.strategy.trade_plan import build_trade_plan, has_minimum_leg_gap, resolve_leg2
 
 _HARD_REJECT_GAPS = frozenset({
     "no_setup_no_price", "no_support_zone", "no_entry_level", "degenerate_entry",
     "stale_breakout", "entry_unreachable", "no_stop_level", "rr_below_floor",
     "evidence_conflict",
 })
+
+
+def project_candidate_for_playbook(
+    item: CandidateItem,
+    playbook: str,
+) -> CandidateItem | None:
+    """Project a modern candidate onto one supported setup's exact scenario contract."""
+    match_set = item.scenario_match_set
+    if match_set is None:
+        return item
+    matches = [outcome for outcome in match_set.outcomes if outcome.playbook == playbook]
+    if len(matches) != 1 or matches[0].status is not ScenarioMatchStatus.SUPPORTED:
+        return None
+    outcome = matches[0]
+    leg1 = outcome.legs[0]
+    leg2 = outcome.legs[1] if len(outcome.legs) > 1 else None
+    style = entry_style_label(outcome.strategy_id)
+    original_primary = select_primary_playbook(item.allowed_playbooks, style=item.style)
+    paired_levels = (
+        {playbook: item.playbook_levels[playbook]}
+        if playbook in item.playbook_levels else {}
+    )
+    return replace(
+        item,
+        allowed_playbooks=(playbook,),
+        playbook_levels=paired_levels,
+        activation_required=tuple(ref.predicate_id for ref in outcome.confirmation),
+        invalidation=tuple(ref.predicate_id for ref in outcome.invalidation),
+        style=style,
+        eligible_sleeves=((style,) if style is not None else ()),
+        entry_strategy=derive_entry_strategy_v0((playbook,)),
+        scenario_entry=outcome.entry,
+        scenario_stop=outcome.stop,
+        scenario_target=outcome.target,
+        scenario_rr=outcome.rr,
+        scenario_basis=outcome.basis,
+        scenario_gap_reason=None,
+        scenario_template_id=outcome.template_id,
+        ladder_leg1=leg1.entry_price,
+        ladder_leg2=None if leg2 is None else leg2.entry_price,
+        ladder_leg_source=None if leg2 is None else leg2.source,
+        expires_at=outcome.valid_until,
+        # ScenarioHypothesis does not yet carry the thesis-specific absolute chase cap.  Never
+        # borrow the primary thesis cap for a sibling setup; the regular percentage cap remains.
+        do_not_chase_above=(item.do_not_chase_above if playbook == original_primary else None),
+    )
 
 
 def _stable_id(prefix: str, *parts: str) -> str:
@@ -49,7 +101,12 @@ def _legs(item: CandidateItem, entry: float, stop: float, template_id: str) -> t
         structure=structure, range_frac_px=range_px, lower=stop, upper=entry
     )
     if resolved is not None:
-        legs.append(ScenarioLeg(leg=2, entry_price=float(resolved[0]), source=resolved[1]))
+        leg2 = float(round_to_kr_tick(float(resolved[0]), "down"))
+        if (
+            stop < leg2 < entry
+            and has_minimum_leg_gap(entry, leg2, item.atr_at_scan)
+        ):
+            legs.append(ScenarioLeg(leg=2, entry_price=leg2, source=resolved[1]))
     return tuple(legs)
 
 

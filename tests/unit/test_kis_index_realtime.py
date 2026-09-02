@@ -547,7 +547,7 @@ class TestChangePlausibilityGuard:
         from trade.observe.market_context.krx_index_history import save_cache
 
         save_cache(tmp_path / "kospi_index_history.json",
-                   {"20260601": [1.0, 1.0, 1.0, 6000.0]}, idx_name="코스피")
+                   {"20260601": [5900.0, 6100.0, 5800.0, 6000.0]}, idx_name="코스피")
         ref = kir.daily_close_reference("KOSPI", tmp_path, now=_NOW)
         assert ref.closes == () and ref.latest_date == "20260601"
         assert "낡음" in ref.unknown_reason

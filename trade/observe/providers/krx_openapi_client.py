@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -66,6 +66,8 @@ class KrxStockDaily:
         """완전한 OHLCV → DailyBar(스캔/replay 소비). 결측 가격/음수 거래량 → None(honest-skip)."""
         vals = (self.open, self.high, self.low, self.close)
         if any(v is None for v in vals) or self.volume is None or self.volume < 0:
+            return None
+        if daily_bar_issue_values(*vals, self.volume) is not None:
             return None
         return DailyBar(
             date=self.date, open=self.open, high=self.high, low=self.low,

@@ -270,6 +270,40 @@ def test_macro_uses_only_the_observed_reaction_confirmation():
     assert evidence.sources["macro"][0]["score"] == 1.0
 
 
+def test_macro_evidence_uses_only_the_latest_release_per_kind():
+    """감사 A11 — 시장이 읽는 것은 kind 별 **최신** 발표다.
+
+    89일 전 RISK_ON 이 오늘 발표(MIXED)와 같은 무게로 평균되지 않는다: 최신이 MIXED 면 그
+    kind 는 미확인으로 빠지고, 낡은 확인이 점수를 만들지 못한다."""
+    rows = [
+        {"event_id": "OLD", "kind": "CPI", "confirmation": "CONFIRMED_RISK_ON",
+         "released_at_utc": "2026-05-12T12:30:00Z", "received_at_utc": _COLLECTED},
+        {"event_id": "NEW", "kind": "CPI", "confirmation": "MIXED_REACTION",
+         "released_at_utc": "2026-08-12T12:30:00Z", "received_at_utc": _COLLECTED},
+        {"event_id": "NFP1", "kind": "NFP", "confirmation": "CONFIRMED_RISK_OFF",
+         "released_at_utc": "2026-08-07T12:30:00Z", "received_at_utc": _COLLECTED},
+    ]
+    index = subject.build_evidence_index(_sections(macro_rows=rows))
+    evidence = subject.build_symbol_evidence_sources(index, symbol="005930", policy=_policy())
+
+    assert [row["evidence_id"] for row in evidence.sources["macro"]] == ["macro:NFP1"]
+
+
+def test_macro_evidence_arrival_includes_the_reaction_capture_time():
+    """감사 A5 — confirmation 지식은 반응 캡처로 완성된다.  도착시각은 둘 중 늦은 쪽."""
+    rows = [{
+        "event_id": "E1", "kind": "CPI", "confirmation": "CONFIRMED_RISK_ON",
+        "released_at_utc": "2026-08-12T12:30:00Z",
+        "received_at_utc": "2026-08-12T13:00:00Z",
+        "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+    }]
+    index = subject.build_evidence_index(_sections(macro_rows=rows))
+    evidence = subject.build_symbol_evidence_sources(index, symbol="005930", policy=_policy())
+
+    arrival = evidence.sources["macro"][0]["received_at_utc"]
+    assert "13:10" in str(arrival)
+
+
 def test_macro_rows_without_a_collection_time_are_not_evidence():
     rows = [{"event_id": "E1", "confirmation": "CONFIRMED_RISK_OFF"}]
     index = subject.build_evidence_index(_sections(macro_rows=rows))
@@ -450,6 +484,37 @@ def test_scorecard_records_one_immutable_signal_per_session(tmp_path):
     assert row["direction"] == "LONG" and row["reference_price"] == 70_000.0
     assert row["horizon_sessions"] == subject.SIGNAL_HORIZON_SESSIONS
     assert row["outcome_status"] == "PENDING"
+
+
+def test_a_kr_mark_from_another_session_never_becomes_the_reference_price(tmp_path):
+    """U7-l — US A13과 같은 전 세션 mark 귀속 오류를 KR도 거부한다."""
+    sections = _observed_sections()
+    sections["watchlist"]["rows"][0]["current_price_asof"] = (
+        "2026-06-12T04:00:00+00:00"
+    )
+
+    _record(tmp_path, sections)
+
+    doc = read_json_or_none(external_context_bundles_path(tmp_path / "state"))
+    assert doc["scorecard"]["sessions"]["KR"] == "20260615"
+    assert doc["scorecard"]["recorded"] == []
+    assert doc["scorecard"]["skipped"]["MARK_SESSION_MISMATCH"] == 1
+    assert not signal_scorecard_path(tmp_path / "learning").exists()
+
+
+def test_a_kr_eod_close_with_the_exact_session_date_can_be_the_reference_price(tmp_path):
+    """날짜만 있는 watchlist EOD 폴백은 명시 세션 사실이라 같은 날이면 보존한다."""
+    sections = _observed_sections()
+    sections["watchlist"]["rows"][0]["current_price_asof"] = "2026-06-15"
+
+    _record(tmp_path, sections)
+
+    row = SignalScorecardStore(signal_scorecard_path(tmp_path / "learning")).get(
+        "ectx:test-policy.v1:005930:20260615"
+    )
+    assert row is not None
+    assert row["reference_price"] == 70_000.0
+    assert json.loads(row["payload_json"])["reference_price_as_of"] == "2026-06-15"
 
 
 def test_scorecard_rerun_in_the_same_session_is_a_no_op(tmp_path):

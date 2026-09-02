@@ -73,6 +73,7 @@ from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     parse_candidate_item,
 )
+from trade.shared.contracts.scenario_match import ScenarioLeg
 from trade.shared.paths import scenario_queue_path
 from trade.shared.utils.atomic_json import read_json, write_json
 from trade.shared.utils.file_lock import try_lock_exclusive, unlock
@@ -508,6 +509,74 @@ class ScenarioRecord:
         )
 
 
+def project_candidate_from_scenario_records(
+    primary: ScenarioRecord,
+    records: Sequence[ScenarioRecord],
+) -> CandidateItem:
+    """Overlay durable per-record geometry onto the runtime candidate/match set.
+
+    The queue record is mutable-before-entry (stop/target rewrites) while its embedded candidate
+    is an immutable scan snapshot.  Runtime consumers need the durable record coordinates, not
+    stale scan scalars.  Sibling records update their own hypothesis in the same projection so a
+    symbol can retain distinct setup geometry after the per-symbol quote dedupe.
+    """
+    base = primary.candidate_view
+    match_set = base.scenario_match_set
+    if match_set is not None:
+        by_scenario = {
+            record.scenario_id: record
+            for record in records
+            if record.match_set_id == match_set.match_set_id
+        }
+        outcomes = []
+        for outcome in match_set.outcomes:
+            record = by_scenario.get(outcome.scenario_id)
+            if record is None:
+                outcomes.append(outcome)
+                continue
+            leg1_source = outcome.legs[0].source if outcome.legs else "scenario_record"
+            legs = [ScenarioLeg(leg=1, entry_price=record.entry1, source=leg1_source)]
+            if record.entry2 is not None:
+                leg2_source = (
+                    outcome.legs[1].source if len(outcome.legs) > 1 else "scenario_record"
+                )
+                legs.append(ScenarioLeg(leg=2, entry_price=record.entry2, source=leg2_source))
+            rr = (
+                (record.target - record.entry1) / (record.entry1 - record.stop)
+                if record.target is not None else None
+            )
+            outcomes.append(replace(
+                outcome,
+                entry=record.entry1,
+                stop=record.stop,
+                target=record.target,
+                rr=rr,
+                legs=tuple(legs),
+                valid_until=record.expires_at or outcome.valid_until,
+            ))
+        match_set = replace(match_set, outcomes=tuple(outcomes))
+
+    primary_rr = (
+        (primary.target - primary.entry1) / (primary.entry1 - primary.stop)
+        if primary.target is not None else None
+    )
+    return replace(
+        base,
+        scenario_match_set=match_set,
+        scenario_entry=primary.entry1,
+        scenario_stop=primary.stop,
+        scenario_target=primary.target,
+        scenario_rr=primary_rr,
+        scenario_gap_reason=None,
+        ladder_leg1=primary.entry1,
+        ladder_leg2=primary.entry2,
+        entry_strategy=primary.entry_strategy,
+        style=primary.style,
+        invalidation=primary.invalidation,
+        expires_at=primary.expires_at or base.expires_at,
+    )
+
+
 @dataclass(frozen=True)
 class ScenarioTransition:
     """advance 1-pass 가 산출한 전이 1건(러너 저널용)."""
@@ -582,6 +651,122 @@ def _in_approach_band(rec: ScenarioRecord, mark: float, approach_pct: float) -> 
 
 def _cooldown_key(symbol: str, playbook: str) -> str:
     return f"{symbol.upper().strip()}|{playbook.strip()}"
+
+
+def _candidate_evidence_at(item: CandidateItem) -> datetime | None:
+    """Return the immutable candidate PIT cutoff used to order scenario revisions.
+
+    ``created_at`` is a queue-write timestamp and therefore cannot tell whether an
+    incoming candidate is newer than the record already on disk.  The pinned
+    candidate evidence can.  Legacy candidate views legitimately have no evidence;
+    callers must then preserve the old idempotent behaviour.
+    """
+    evidence = item.candidate_evidence
+    return _parse_iso(evidence.pit_cutoff) if evidence is not None else None
+
+
+def _record_evidence_at(record: ScenarioRecord) -> datetime | None:
+    return _candidate_evidence_at(record.candidate_view)
+
+
+def _incoming_revision_order(incoming: ScenarioRecord, existing: ScenarioRecord) -> int:
+    """Order an incoming pre-entry revision against the active record.
+
+    Returns ``1`` for a newer/re-evaluated hypothesis, ``0`` for the same legacy or
+    immutable identity, and ``-1`` for an older/conflicting replay.  A boolean is not
+    sufficient here: treating both an idempotent retry and an older candidate file as
+    ``False`` would let the latter overwrite the newer embedded candidate snapshot.
+    """
+    incoming_at = _record_evidence_at(incoming)
+    existing_at = _record_evidence_at(existing)
+    if incoming_at is None:
+        return 0 if existing_at is None else -1
+    if existing_at is None:
+        return 1
+    if incoming_at != existing_at:
+        return 1 if incoming_at > existing_at else -1
+    changed_identity = bool(
+        incoming.scenario_id
+        and existing.scenario_id
+        and incoming.scenario_id != existing.scenario_id
+    )
+    return 1 if changed_identity else 0
+
+
+def _heal_embedded_hypothesis_identity(record: ScenarioRecord) -> ScenarioRecord:
+    """Repair hybrid records created by the legacy pre-entry merge contract.
+
+    The former enqueue path refreshed ``candidate_view`` and coordinates but retained
+    the previous scenario id, TTL, and state.  On restart the stale top-level TTL could
+    therefore expire a fresh embedded hypothesis before re-intake.  A validated match
+    set is exact provenance, so its supported outcome can restore the pre-position
+    identity and geometry.  Submitted or positioned records are never rewritten.
+    """
+    if record.fired_legs or record.state not in _PRE_POSITION:
+        return record
+    match_set = record.candidate_view.scenario_match_set
+    evidence = record.candidate_view.candidate_evidence
+    if match_set is None or evidence is None:
+        return record
+    hypothesis = next(
+        (
+            outcome
+            for outcome in match_set.outcomes
+            if outcome.playbook == record.playbook
+            and outcome.status.value == "SUPPORTED"
+        ),
+        None,
+    )
+    if hypothesis is None or hypothesis.entry is None or hypothesis.stop is None:
+        return record
+    if (
+        record.scenario_id == hypothesis.scenario_id
+        and record.scenario_revision == hypothesis.revision
+        and record.match_set_id == match_set.match_set_id
+        and record.expires_at == hypothesis.valid_until
+    ):
+        return record
+    entry2 = hypothesis.legs[1].entry_price if len(hypothesis.legs) > 1 else None
+    plan_risk_krw: float | None = None
+    if record.plan_qty_leg1 is not None and (
+        entry2 is None or record.plan_qty_leg2 is not None
+    ):
+        plan_risk_krw = leg_worst_case_risk_krw(
+            record.plan_qty_leg1, float(hypothesis.entry), float(hypothesis.stop)
+        )
+        if entry2 is not None and record.plan_qty_leg2 is not None:
+            plan_risk_krw += leg_worst_case_risk_krw(
+                record.plan_qty_leg2, float(entry2), float(hypothesis.stop)
+            )
+    try:
+        return replace(
+            record,
+            entry1=float(hypothesis.entry),
+            entry2=None if entry2 is None else float(entry2),
+            stop=float(hypothesis.stop),
+            target=None if hypothesis.target is None else float(hypothesis.target),
+            entry1_best=float(hypothesis.entry),
+            entry2_best=None if entry2 is None else float(entry2),
+            plan_qty_leg2=None if entry2 is None else record.plan_qty_leg2,
+            plan_risk_krw=plan_risk_krw,
+            scenario_id=hypothesis.scenario_id,
+            scenario_revision=hypothesis.revision,
+            match_set_id=match_set.match_set_id,
+            created_at=hypothesis.pit_cutoff,
+            expires_at=hypothesis.valid_until,
+            state=ScenarioState.WATCH,
+            last_transition_at=hypothesis.pit_cutoff,
+            fired_legs=(),
+            abort_reason=None,
+            invalidation=tuple(ref.predicate_id for ref in hypothesis.invalidation),
+        )
+    except ScenarioRecordError:
+        log.warning(
+            "scenario_hybrid_repair_failed",
+            extra={"scenario_id": record.scenario_id, "symbol": record.symbol},
+            exc_info=True,
+        )
+        return record
 
 
 def _merged_raise_stop(record: ScenarioRecord, existing_stop: float) -> float:
@@ -760,7 +945,7 @@ class ScenarioQueueStore:
         evicted = 0
         for rd in raw.get("records", []):
             try:
-                records.append(ScenarioRecord.from_dict(rd))
+                records.append(_heal_embedded_hypothesis_identity(ScenarioRecord.from_dict(rd)))
             except (ScenarioRecordError, TypeError, ValueError, KeyError) as exc:
                 # per-record 격리 — 손상 레코드만 evict(immortal 차단), 나머지 보존.
                 evicted += 1
@@ -799,6 +984,92 @@ class ScenarioQueueStore:
         """B-3: style 별 쿨다운 창(시간). 미상/None style → _default(구 SCENARIO_COOLDOWN_HOURS 폴백)."""
         return self._cooldown_by_style.get((style or "").upper(), self._default_cooldown_hours)
 
+    def _fresh_evidence_bypasses_cooldown(
+        self,
+        record: ScenarioRecord,
+        cooldown_until: str,
+    ) -> bool:
+        """Return whether a PIT revision postdates the evidence that created a cooldown."""
+        evidence_at = _record_evidence_at(record)
+        until = _parse_iso(cooldown_until)
+        if evidence_at is None or until is None:
+            return False
+        started_at = until - timedelta(hours=self._cooldown_hours_for(record.style))
+        return evidence_at > started_at
+
+    def reconcile_candidate_hypotheses(
+        self,
+        candidates: Sequence[CandidateItem],
+        *,
+        data_quality: Any = None,
+        now: datetime,
+    ) -> int:
+        """Reconcile exhaustive latest match sets with active pre-entry records.
+
+        For a symbol in this batch, its latest exact match set is authoritative:
+        supported scenario ids remain and rejected/disappeared older hypotheses are
+        removed without cooldown.  Submitted/fired/position records are immutable.
+        Symbols absent from the batch retain their own TTL.  The same pass prunes
+        genuinely expired rows and anchors cooldown at actual expiry, not restart time.
+        """
+        if _data_quality_status(data_quality) in _DATA_REJECT_STATUSES:
+            return 0
+        latest: dict[str, tuple[datetime, str, CandidateItem]] = {}
+        for item in candidates:
+            evidence_at = _candidate_evidence_at(item)
+            evidence = item.candidate_evidence
+            if evidence_at is None or evidence is None or item.scenario_match_set is None:
+                continue
+            order_key = (evidence_at, evidence.candidate_id)
+            current = latest.get(item.symbol)
+            if current is None or order_key > (current[0], current[1]):
+                latest[item.symbol] = (evidence_at, evidence.candidate_id, item)
+
+        with self._guard():
+            data = self._read()
+            cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            survivors: list[ScenarioRecord] = []
+            removed = 0
+            for rec in data.records:
+                if rec.fired_legs or rec.state in (_SUBMITTED | _IN_POSITION):
+                    survivors.append(rec)
+                    continue
+                latest_entry = latest.get(rec.symbol)
+                if latest_entry is not None and rec.state in _PRE_POSITION:
+                    latest_at, candidate_id, item = latest_entry
+                    rec_at = _record_evidence_at(rec)
+                    if rec_at is None or rec_at <= latest_at:
+                        supported_ids = {
+                            outcome.scenario_id
+                            for outcome in item.scenario_match_set.outcomes
+                            if outcome.status.value == "SUPPORTED"
+                        }
+                        if rec.scenario_id not in supported_ids:
+                            removed += 1
+                            log.info(
+                                "scenario_preentry_superseded",
+                                extra={
+                                    "scenario_id": rec.scenario_id,
+                                    "symbol": rec.symbol,
+                                    "playbook": rec.playbook,
+                                    "candidate_id": candidate_id,
+                                },
+                            )
+                            continue
+                if rec.state in _PRE_POSITION and is_expired(rec.expires_at, now):
+                    removed += 1
+                    cd_hours = self._cooldown_hours_for(rec.style)
+                    expired_at = _parse_iso(rec.expires_at)
+                    if cd_hours > 0 and expired_at is not None:
+                        until = expired_at + timedelta(hours=cd_hours)
+                        if until > now:
+                            cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = until.isoformat()
+                    continue
+                survivors.append(rec)
+            if removed or survivors != data.records or cooldowns != data.cooldowns:
+                self._write(survivors, self._prune_cooldowns(cooldowns, now))
+            return removed
+
     # ── enqueue (C게이트 승계 — 주문 0) ─────────────────────────────────────────
     def enqueue(
         self,
@@ -822,18 +1093,16 @@ class ScenarioQueueStore:
                 extra={"symbol": record.symbol, "playbook": record.playbook, "status": status},
             )
             return None
+        if record.expires_at and is_expired(record.expires_at, now):
+            log.info(
+                "scenario_enqueue_expired_skip",
+                extra={"symbol": record.symbol, "playbook": record.playbook},
+            )
+            return None
         key = _cooldown_key(record.symbol, record.playbook)
         with self._guard():
             data = self._read()
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
-            # 쿨다운 차단 — 최근 ABORTED/EXPIRED 한 symbol x playbook 은 재적재 거부(churn 방지).
-            if key in cooldowns:
-                log.info(
-                    "scenario_enqueue_cooldown_skip",
-                    extra={"symbol": record.symbol, "playbook": record.playbook,
-                           "cooldown_until": cooldowns[key]},
-                )
-                return None
             records = data.records
             for i, r in enumerate(records):
                 if (r.symbol == record.symbol and r.playbook == record.playbook
@@ -841,6 +1110,30 @@ class ScenarioQueueStore:
                     if r.fired_legs:
                         # 포지션 有 — 좌표 갱신 금지(라이브 stop 은 관리층 소유). 기존 보존.
                         return r
+                    revision_order = _incoming_revision_order(record, r)
+                    if revision_order < 0:
+                        # 오래된 후보 파일 재섭취는 최신 embedded view/좌표를 역행시키지 않는다.
+                        return r
+                    if revision_order > 0:
+                        # 새 가설은 새 수명이다. 구 ID/TTL/확인상태/raise-only stop 을 상속하지 않는다.
+                        created = now.isoformat()
+                        updated = replace(
+                            record,
+                            scenario_id=record.scenario_id or uuid.uuid4().hex[:12],
+                            created_at=created,
+                            expires_at=(
+                                record.expires_at
+                                or self._compute_expires(now, record.style)
+                            ),
+                            state=ScenarioState.WATCH,
+                            last_transition_at=created,
+                            fired_legs=(),
+                            abort_reason=None,
+                        )
+                        records[i] = updated
+                        cooldowns.pop(key, None)
+                        self._write(records, cooldowns)
+                        return updated
                     # pre-position 활성 중복 → 좌표 최신화(idempotent), 식별/상태/체결/수명 보존.
                     # W7-1a: origin(lane 축)도 기존 레코드 값 보존(scenario_id/created_at/state 동일 취급).
                     # W7 ⓐ(라벨 정합): coord_source = incoming(record) 값 채택 — 좌표 대부분이 incoming
@@ -882,6 +1175,35 @@ class ScenarioQueueStore:
                     records[i] = updated
                     self._write(records, cooldowns)
                     return updated
+            # A replay can target a playbook that no longer has a row, so duplicate-key
+            # ordering alone is insufficient.  Never add an older/legacy sibling beside a
+            # newer exact candidate revision already active for the same symbol.
+            incoming_at = _record_evidence_at(record)
+            symbol_evidence = [
+                at
+                for existing in records
+                if existing.symbol == record.symbol
+                if (at := _record_evidence_at(existing)) is not None
+            ]
+            if symbol_evidence and (
+                incoming_at is None or incoming_at < max(symbol_evidence)
+            ):
+                log.info(
+                    "scenario_enqueue_stale_symbol_revision_skip",
+                    extra={"symbol": record.symbol, "playbook": record.playbook},
+                )
+                return None
+            # 쿨다운은 같은 증거의 churn 만 막는다. 이후 PIT revision 은 새 분석이므로 허용한다.
+            if key in cooldowns:
+                if self._fresh_evidence_bypasses_cooldown(record, cooldowns[key]):
+                    cooldowns.pop(key, None)
+                else:
+                    log.info(
+                        "scenario_enqueue_cooldown_skip",
+                        extra={"symbol": record.symbol, "playbook": record.playbook,
+                               "cooldown_until": cooldowns[key]},
+                    )
+                    return None
             # 신규 — 수명 필드 부여(C6 expires 산정).
             created = record.created_at or now.isoformat()
             created_dt = _parse_iso(created) or now
@@ -939,9 +1261,14 @@ class ScenarioQueueStore:
                     # MANAGED=handoff_to_manage 소유). ABORTED 조건은 방어적으로 유지(직접 호출 대비).
                     _cd = self._cooldown_hours_for(rec.style)
                     if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED) and _cd > 0:
-                        new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
-                            now + timedelta(hours=_cd)
-                        ).isoformat()
+                        cooldown_base = now
+                        if new_state is ScenarioState.EXPIRED:
+                            cooldown_base = _parse_iso(rec.expires_at) or now
+                        cooldown_until = cooldown_base + timedelta(hours=_cd)
+                        if cooldown_until > now:
+                            new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
+                                cooldown_until.isoformat()
+                            )
                     continue  # terminal evict
                 survivors.append(rec2)
             merged = {**cooldowns, **new_cooldowns}

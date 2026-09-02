@@ -82,11 +82,19 @@ def gross_pnl(t: ClosedTrade) -> float | None:
 
 
 def gross_r(t: ClosedTrade) -> float | None:
-    """gross R = gross_pnl / (1R * closed_qty). 1R = initial_risk_per_share. 산출 불가 시 None(정직)."""
+    """gross R = gross_pnl / (1R * closed_qty).
+
+    U7-i 신규 청산은 outcome에 정산 분모를 명시하므로 net-R과 같은 실제 체결 R을 쓴다. 구 원장은
+    필드가 없어 ENTRY_SNAPSHOT 계획 R로 폴백하며 persisted net-R도 그대로 보존한다.
+    """
     gross = gross_pnl(t)
     if gross is None or t.outcome is None:
         return None
-    per_share_risk = t.entry.initial_risk_per_share_krw
+    per_share_risk = (
+        t.outcome.risk_per_share
+        if t.outcome.risk_per_share is not None
+        else t.entry.initial_risk_per_share_krw
+    )
     qty = t.outcome.closed_qty
     denom = per_share_risk * qty
     if denom <= 0 or not math.isfinite(denom):

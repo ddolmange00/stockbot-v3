@@ -4,7 +4,12 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from us_trade.observe.us_market_brief import US_MARKET_BRIEF_FILENAME, refresh_us_market_brief
+from us_trade.observe.us_market_brief import (
+    US_MARKET_BRIEF_FILENAME,
+    US_MARKET_BRIEF_SCHEMA_VERSION,
+    _enrich_upcoming_earnings,
+    refresh_us_market_brief,
+)
 
 _NOW = datetime(2026, 7, 19, 1, 0, tzinfo=UTC)  # KST 10:00
 
@@ -29,6 +34,7 @@ def test_refresh_fetches_once_per_kst_day(tmp_path, monkeypatch):
     _patched_client(monkeypatch, calls)
     b1 = refresh_us_market_brief("k", tmp_path, now=_NOW)
     assert b1 is not None and b1["kst_date"] == "2026-07-19"
+    assert b1["schema_version"] == US_MARKET_BRIEF_SCHEMA_VERSION
     assert len(b1["quotes"]) == 3 and b1["news"][0]["headline"] == "Fed holds rates"
     # 섹터 로테이션 11종(SPDR ETF) + 뉴스 url/summary(클릭 이동·해석 재료).
     assert len(b1["sectors"]) == 11
@@ -79,14 +85,82 @@ def test_surface_export_projects_us_market(tmp_path):
                     "prev_close": 550.0, "change_pct": 1.82,
                     "ts_epoch": 1789000000, "extra": "DROP"}],
         "news": [{"headline": "Fed holds rates", "source": "Reuters", "ts_epoch": 1789000000}],
+        "earnings": [{
+            "date": "2026-07-24", "symbol": "AAPL", "hour": "amc",
+            "quarter": 3, "year": 2026, "eps_estimate": 1.7,
+            "eps_prior_year_actual": 1.4, "eps_prior_year_period": "2025-06-30",
+            "eps_yoy_status": "PROFIT_GROWTH", "eps_yoy_delta": 0.3,
+            "eps_yoy_pct": 21.428, "eps_yoy_reason": None,
+        }],
     }))
     sec = surface_export._read_us_market(tmp_path)
     assert sec["quotes"][0]["change_pct"] == 1.82
     assert sec["quotes"][0]["ts_epoch"] == 1789000000
     assert sec["market_data_at_utc"] == "2026-09-10T00:26:40+00:00"
     assert sec["news"][0]["headline"] == "Fed holds rates"
+    assert sec["earnings"][0]["quarter"] == 3
+    assert sec["earnings"][0]["eps_prior_year_actual"] == 1.4
+    assert sec["earnings"][0]["eps_yoy_status"] == "PROFIT_GROWTH"
     assert sec["kst_date"] == "2026-07-19" and sec["blank_reason"] is None
     assert "extra" not in json.dumps(sec)  # 화이트리스트 외 드롭
+
+
+def test_upcoming_earnings_joins_only_exact_prior_fiscal_quarter() -> None:
+    class Client:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def fetch_company_earnings(self, **kwargs):
+            self.calls.append(kwargs)
+            return [
+                {"period": "2025-06-30", "symbol": "MSFT", "quarter": 3,
+                 "year": 2025, "eps_actual": 8.8},
+                {"period": "2025-06-30", "symbol": "AAPL", "quarter": 3,
+                 "year": 2025, "eps_actual": -0.2},
+                # 더 가까운 날짜라도 다른 fiscal quarter는 비교 대상이 아니다.
+                {"period": "2025-09-30", "symbol": "AAPL", "quarter": 4,
+                 "year": 2025, "eps_actual": 9.9},
+            ]
+
+    client = Client()
+    rows = _enrich_upcoming_earnings(client, [{
+        "date": "2026-07-30", "symbol": "AAPL", "quarter": 3, "year": 2026,
+        "eps_estimate": 1.1, "revenue_estimate": None,
+    }])
+
+    assert rows[0]["eps_prior_year_actual"] == -0.2
+    assert rows[0]["eps_prior_year_period"] == "2025-06-30"
+    assert rows[0]["eps_yoy_status"] == "TURN_TO_PROFIT"
+    assert rows[0]["eps_yoy_delta"] == 1.3
+    assert rows[0]["eps_yoy_pct"] is None  # 적자 분모 %는 내지 않는다
+    assert client.calls[0]["symbol"] == "AAPL"
+    assert client.calls[0]["raise_on_error"] is True
+
+
+def test_upcoming_earnings_missing_identity_and_daily_limit_stay_honest() -> None:
+    class Client:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def fetch_company_earnings(self, **kwargs):
+            self.calls.append(kwargs["symbol"])
+            return [{"period": "2025-06-30", "symbol": kwargs["symbol"],
+                     "quarter": 3, "year": 2025,
+                     "eps_actual": -1.0}]
+
+    client = Client()
+    rows = _enrich_upcoming_earnings(client, [
+        {"date": "2026-07-20", "symbol": "NOID", "eps_estimate": 1.0},
+        {"date": "2026-07-21", "symbol": "FIRST", "quarter": 3, "year": 2026,
+         "eps_estimate": -0.5},
+        {"date": "2026-07-22", "symbol": "CAPPED", "quarter": 3, "year": 2026,
+         "eps_estimate": 2.0},
+    ], limit=2)
+
+    assert rows[0]["eps_yoy_reason"] == "FISCAL_IDENTITY_MISSING"
+    assert rows[1]["eps_yoy_status"] == "LOSS_NARROWING"
+    assert rows[2]["eps_yoy_reason"] == "DISPLAY_ENRICHMENT_LIMIT"
+    assert client.calls == ["FIRST"]
 
 
 def test_surface_export_us_market_absent_is_honest_blank(tmp_path):
@@ -280,7 +354,32 @@ def test_event_gate_separates_no_event_from_unreadable(tmp_path):
     # ⑤ 확인된 빈 일정은 여전히 False(정상 판독 — UNREADABLE 로 과보수화하지 않는다)
     _seed_calendar(tmp_path, [])
     assert read_us_event_soon(tmp_path, now=_NOW) is False
-    assert load_us_event_soon(tmp_path, now=_NOW) is False
+
+
+def test_event_gate_counts_only_official_schedule_rows(tmp_path):
+    """게이트 권위 = 공식 일정만(감사 A7 회귀 락).
+
+    비문서화 무료 export 의 보조 전용 행이 게이트 일수를 만들면, 스위치 하나로 비공식 소스가
+    신규 진입 보류를 결정하게 된다.  보조 행은 표시·예상 축으로만 쓴다."""
+    from us_trade.observe.us_market_brief import read_us_event_soon
+
+    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(
+        json.dumps({"kst_date": "2026-07-19", "econ_calendar": [
+            {"date": "2026-07-20", "name": "CPI", "quality": "SUPPLEMENTAL_CONSENSUS_ONLY"},
+        ]}),
+        encoding="utf-8",
+    )
+    assert read_us_event_soon(tmp_path, now=_NOW) is False
+
+    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(
+        json.dumps({"kst_date": "2026-07-19", "econ_calendar": [
+            {"date": "2026-07-20", "name": "CPI", "quality": "SUPPLEMENTAL_CONSENSUS_ONLY"},
+            {"date": "2026-07-20", "name": "CPI",
+             "quality": "OFFICIAL_SCHEDULE_SUPPLEMENTAL_CONSENSUS"},
+        ]}),
+        encoding="utf-8",
+    )
+    assert read_us_event_soon(tmp_path, now=_NOW) is True
 
 
 def test_export_projects_econ_calendar(tmp_path):

@@ -102,6 +102,7 @@ from trade.shared.contracts.trade_journal import (
     ExitReason,
     ExitTier,
     Market,
+    RMultipleBasis,
     TradeEvent,
     TradeEventType,
     TradeFill,
@@ -661,7 +662,7 @@ class ShadowBook:
         # DK-8: 심볼 → 외부 컨텍스트 counterfactual 스탬프(관측 전용 생산자·observe main 이 주입).
         # 이 book 은 스탬프를 **읽지 않는다** — provenance 에 additive 로 실어 ENTRY_SNAPSHOT
         # feature_snapshot["entry_meta"]["external_context"] 로 흘려보낼 뿐이라 진입 여부·수량·가격·
-        # 게이트 판정 어디에도 개입하지 않는다(order_loop 스탬프와 같은 12키 SSOT =
+        # 게이트 판정 어디에도 개입하지 않는다(order_loop 스탬프와 같은 14키 SSOT =
         # trade.infra.runtime.external_context_stamp). None(기본) = 완전 inert.
         self._external_context_stamp = external_context_stamp
         # SH-10: 관리·청산 세션 게이트용 휴장 달력(observe main 이 KrTradingCalendar 주입·None=요일-only).
@@ -5546,13 +5547,18 @@ class ShadowBook:
             if total_qty > 0 and sp.exit_arrival_notional_sum > 0.0
             else None
         )
-        fixed_r_per_share = (
+        plan_r_per_share = (
             sp.initial_risk_per_share
             if sp.initial_risk_per_share is not None
             and math.isfinite(sp.initial_risk_per_share)
             and sp.initial_risk_per_share > 0.0
             else pos.per_share_risk
         )
+        # U7-i: 정산/관리 R 단위 통일. 사다리 leg 일부만 체결되면 ENTRY_SNAPSHOT의 계획 전량
+        # blended R과 실제 Position R(entry VWAP - initial stop)이 달라진다. 승자 쪽에서 주로 leg2가
+        # 미체결되므로 계획 R을 정산 분모로 쓰면 expectancy가 상방 편향된다. Position 계약이 실제
+        # 체결가 기준 psr>0·finite를 강제하므로 이를 canonical R로 쓰고 계획 R은 outcome에 병기한다.
+        realized_r_per_share = pos.per_share_risk
 
         pnl = None
         if exit_vwap is not None and exit_vwap > 0:
@@ -5578,22 +5584,18 @@ class ShadowBook:
                     commission_krw=commission_krw,
                     securities_transaction_tax_krw=stt_krw,
                     agriculture_surtax_krw=0.0,  # 농특세는 tax_rate_pct(0.20)에 번들 → 0(별도 가산 금지)
-                    initial_risk_per_share_krw=fixed_r_per_share,
+                    initial_risk_per_share_krw=realized_r_per_share,
                 )
             except ValueError as exc:
                 log.warning("shadow_pnl_skip", extra={"symbol": pos.symbol, "error": repr(exc)})
 
-        # ① giveback = mfe_r - realized_r ("수익권 갔다가 되돌린 R"). R 단위 = **leg1 동결 1R**
-        #   (leg1_psr = total_1r_krw / qty_initial). 이는 EntrySnapshot.initial_risk_per_share_krw(=leg1
-        #   진입 시 pos.per_share_risk 스탬프)와 항상 같고(Position 불변식: 미피라미딩=fallback qty_initial x
-        #   (entry-initial_stop), 피라미딩=원 진입값으로 frozen), 대시보드 gross_r(=realized/(leg1_psr·qty))과
-        #   **byte-동일 분모**다. 사다리/피라미딩으로 pos.per_share_risk 가 weighted 로 mutate 돼도 giveback 은
-        #   원 1R 예산 단위를 유지 → 원장 cohort 에서 gross_r 과 직접 비교 가능(단위 이원화 차단). mfe_r 는
-        #   high_water 와 (add 후 blended) entry 의 차를 이 leg1 R 로 잰다(max(0,·) 로 하한). 단일-leg 는
-        #   leg1_psr == pos.per_share_risk 라 값 불변. 청산 결정 로직 무변경 — 측정 필드만 채움.
+        # ① giveback = mfe_r - realized_r ("수익권 갔다가 되돌린 R"). U7-i 이후 R 단위는 정산과
+        #   같은 **실체결 평단 - 현재 Position.initial_stop**이다. 사다리 부분체결/피라미딩 후에도
+        #   net·gross·MFE·MAE·giveback이 관리 좌표와 같은 분모를 공유한다. 계획/예산 R은
+        #   ClosedOutcome.planned_risk_per_share에 별도 보존한다.
         # M-excursions(2026-07-14): low_water 추적 배선 완료 → full Excursions(MFE/MAE) 산출. leg1_psr 을
         # 여기서 1회 계산해 giveback·excursions 가 공유(단위 이원화 0).
-        leg1_psr = fixed_r_per_share
+        leg1_psr = realized_r_per_share
         mfe_r = (
             max(0.0, (pos.high_water_price - pos.entry_price) / leg1_psr)
             if leg1_psr else None
@@ -5649,6 +5651,9 @@ class ShadowBook:
             # 항상 산출·구 포지션은 재시작 첫 tick 재시드까지만 None) — safety-audit claim4 caveat 위 주석.
             giveback_r=giveback_r,  # ① mfe_r - realized_r ("관리 누수" — 진입은 갔는데 관리로 되돌린 R)
             pnl=pnl,
+            risk_per_share=realized_r_per_share,
+            planned_risk_per_share=plan_r_per_share,
+            r_multiple_basis=RMultipleBasis.REALIZED_ENTRY_MINUS_INITIAL_STOP,
         )
 
     @staticmethod

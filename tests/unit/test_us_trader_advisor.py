@@ -569,6 +569,8 @@ def test_collapsed_cross_section_is_accepted_but_tagged_as_a_degraded_cohort(tmp
     assert source["bar_coverage"] == pytest.approx(0.00324, rel=1e-2)
     assert source["cohort_tags"] == ["degraded_cohort:bar_coverage=0.0032"]
     assert report.plan["cohort_tags"] == source["cohort_tags"]
+    assert report.manifest["degraded_cohort"] is True
+    assert report.manifest["cohort_tags"] == source["cohort_tags"]
     assert "DEGRADED_COHORT:degraded_cohort:bar_coverage=0.0032" in report.plan["data_gaps"]
 
 
@@ -577,6 +579,8 @@ def test_a_healthy_cross_section_carries_no_cohort_tag(tmp_path) -> None:
 
     assert report.plan["candidate_source"]["bar_coverage"] == pytest.approx(0.96)
     assert report.plan["cohort_tags"] == []
+    assert report.manifest["degraded_cohort"] is False
+    assert report.manifest["cohort_tags"] == []
     assert not any(gap.startswith("DEGRADED_COHORT") for gap in report.plan["data_gaps"])
 
 

@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import datetime
 
-from trade.observe.market_data.kis_minute_records import MinuteBar
+from trade.observe.market_data.kis_minute_records import MinuteBar, confirmed_minute_bars
 from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_bars
 from trade.observe.scan_profile import CAP_MINUTE_BARS
 from trade.shared.kis.auth import KisAuthError
@@ -98,7 +98,8 @@ class KisIntradayBarsProvider:
         call fails (logged) or when no bars come back — both leave the symbol's intraday tag
         omitted rather than aborting the scan.
         """
-        anchor = self._now_fn().astimezone(_KST).strftime("%H%M%S")
+        fetched_at = self._now_fn()
+        anchor = fetched_at.astimezone(_KST).strftime("%H%M%S")
         self._attempts += 1
         try:
             bars = fetch_intraday_minute_bars(
@@ -119,6 +120,7 @@ class KisIntradayBarsProvider:
             # (each logged); non-KIS exceptions still propagate (wiring bugs surface). news_velocity 동형.
             log.warning("intraday bars fetch failed for %s: %s", symbol, exc)
             return None
+        bars = confirmed_minute_bars(bars, fetched_at=fetched_at, market=self._market)
         if not bars:
             # Empty after pagination: either the symbol genuinely had no intraday prints, or the
             # series was truncated/dropped. Log (attributable, DEBUG — common and low-stakes since

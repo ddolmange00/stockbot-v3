@@ -67,13 +67,13 @@ class EntrySelectionReport:
     real_win_rate: float | None
     real_avg_gross_r: float | None
     real_exit_reasons: dict[str, int]
-    # enter-at-open baseline (전 후보 open 진입 — 선택층 無)
+    # enter-at-open baseline (전 후보 open 진입 — 선택층 無). 코호트 0건(NO_EVIDENCE)이면 통계 None.
     baseline_n_campaigns: int
     baseline_n_skipped: int
-    baseline_win_rate: float
-    baseline_mean_gross_r: float
+    baseline_win_rate: float | None
+    baseline_mean_gross_r: float | None
     baseline_exit_reasons: dict[str, int]
-    # 비교 (real - baseline · gross-R). real avg 가 None(청산 표본 0)이면 None(정직 — 날조 0 금지).
+    # 비교 (real - baseline · gross-R). 어느 한쪽 표본 0(None)이면 None(정직 — 날조 0 금지).
     gross_r_lift: float | None
 
     def to_dict(self) -> dict:
@@ -126,7 +126,7 @@ def build_entry_selection_report(
 
     lift = (
         round(real.avg_gross_r - base.mean_gross_r, 4)
-        if real.avg_gross_r is not None else None
+        if real.avg_gross_r is not None and base.mean_gross_r is not None else None
     )
     return EntrySelectionReport(
         dates=tuple(dates) if dates is not None else (),
@@ -146,13 +146,16 @@ def build_entry_selection_report(
 def _format(report: EntrySelectionReport) -> str:
     r_avg = "None" if report.real_avg_gross_r is None else f"{report.real_avg_gross_r:+.4f}"
     r_win = "None" if report.real_win_rate is None else f"{report.real_win_rate:.1%}"
-    lift = "None(real 청산 0)" if report.gross_r_lift is None else f"{report.gross_r_lift:+.4f}"
+    b_avg = ("None(코호트 0)" if report.baseline_mean_gross_r is None
+             else f"{report.baseline_mean_gross_r:+.4f}")
+    b_win = "None" if report.baseline_win_rate is None else f"{report.baseline_win_rate:.1%}"
+    lift = "None(어느 한쪽 표본 0)" if report.gross_r_lift is None else f"{report.gross_r_lift:+.4f}"
     lines = [
         f"[entry-selection] dates={list(report.dates) or 'ALL'}",
         f"  real-path(선택층 적용) : n_closed={report.real_n_closed} win%={r_win} "
         f"gross_R={r_avg} exits={report.real_exit_reasons}",
         f"  enter-at-open(무선택) : n={report.baseline_n_campaigns} skip={report.baseline_n_skipped} "
-        f"win%={report.baseline_win_rate:.1%} gross_R={report.baseline_mean_gross_r:+.4f} "
+        f"win%={b_win} gross_R={b_avg} "
         f"exits={report.baseline_exit_reasons}",
         f"  gross_R lift(real-baseline) = {lift}  "
         f"(>0 = 실 시스템이 naive enter-at-open 우위 · ⚠️선별 알파 ≠ · 스탑폭+open비대칭 confound 지배 "

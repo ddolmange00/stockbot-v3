@@ -673,6 +673,32 @@ _SITUATION_LEG_SPLIT: dict[str, tuple[float, float]] = {
 SPLIT_DEFAULT_EVEN = "default_even"
 
 
+def has_minimum_leg_gap(
+    leg1: float,
+    leg2: float,
+    atr: float | None,
+    *,
+    min_gap_atr: float = _LADDER_MIN_GAP_ATR,
+) -> bool:
+    """Whether two entry legs are distinct enough to justify split risk capital.
+
+    This is the shared volatility-scaled rule used by scan hypotheses and executable
+    ladder builders.  Missing/invalid ATR is honest-``False``: without a volatility
+    scale the system cannot claim that two nearby prices are independent entries.
+    """
+    return bool(
+        math.isfinite(leg1)
+        and math.isfinite(leg2)
+        and atr is not None
+        and math.isfinite(atr)
+        and atr > 0.0
+        and math.isfinite(min_gap_atr)
+        and min_gap_atr >= 0.0
+        and leg1 > leg2 > 0.0
+        and leg1 - leg2 >= min_gap_atr * atr
+    )
+
+
 def resolve_leg_split(
     situation: str | None,
     *,
@@ -925,7 +951,7 @@ def place_dynamic_ladder(
         return None  # 대기 취소가가 leg2 이상 = 즉시 무효 = 셋업 불성립
     # owner 2026-07-21 설계⑤: leg1-leg2 간격이 min_gap_atr x ATR 미달이면 2차가 1차의 복제일 뿐 —
     # 사다리 자체를 불성립시켜 호출부가 단일 진입(전체 예산)으로 폴백하게 한다.
-    if leg1 - leg2 < min_gap_atr * atr:
+    if not has_minimum_leg_gap(leg1, leg2, atr, min_gap_atr=min_gap_atr):
         return None
 
     # ── leg3 (C4a·구조-only): 3번째 구조 레벨이 실재하고 ①깊이 상한(anchor - k3xATR) 이내 ②leg2 보다
@@ -1091,7 +1117,7 @@ def build_ladder_plan(
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
         return None
     # owner 2026-07-21 설계⑤: 최종(정렬 후) 간격이 미달이면 2차 생략 — 사다리 불성립(단일 진입 폴백).
-    if leg1 - leg2 < min_gap_atr * daily_atr:
+    if not has_minimum_leg_gap(leg1, leg2, daily_atr, min_gap_atr=min_gap_atr):
         return None
     # W2-S4 자본 2층: placement 이 situation 분배 prior 를 실으면 그 frac 을 weights 로, 아니면 caller 전달
     # weights 유지(파리티). anti-martingale·1R 최종 게이트는 build_tranche_plan 이 불변 재검증.
@@ -1188,7 +1214,7 @@ def build_retest_ladder_plan(
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
         return None
     # owner 2026-07-21 설계⑤: 최종(정렬 후) 간격이 미달이면 2차 생략 — 사다리 불성립(단일 폴백).
-    if leg1 - leg2 < min_gap_atr * daily_atr:
+    if not has_minimum_leg_gap(leg1, leg2, daily_atr, min_gap_atr=min_gap_atr):
         return None
     # W2-S4 자본 2층: placement situation 분배 prior 를 weights 로(없으면 caller 전달 유지·파리티).
     eff_weights = _weights_from_split(placement, weights)

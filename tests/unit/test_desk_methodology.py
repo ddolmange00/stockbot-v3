@@ -394,6 +394,7 @@ class TestManageAndUs:
 
     def test_us_scan_thresholds_weights_and_active_seed_count(self, doc):
         from us_trade.observe import us_scout as us_scout_module
+        from us_trade.observe.us_intraday import UsIntradayThresholds
         from us_trade.observe.us_scan import UsScanConfig
         from us_trade.observe.us_scout import FAMILY_WEIGHTS, UsScoutThresholds
         from us_trade.strategy.us_catalog import US_STRATEGY_SEEDS
@@ -406,6 +407,7 @@ class TestManageAndUs:
         config = UsScanConfig()
         scan = doc["us_scan"]["scan_config"]
         assert (scan["top_n"], scan["swing_top_n"], scan["event_top_n"]) == (25, 20, 5)
+        assert (scan["intraday_probe_top_n"], scan["intraday_top_n"]) == (10, 5)
         assert scan["min_adv_usd"] == config.min_adv_usd == 10e6
         assert scan["min_price_usd"] == config.min_price_usd == 1.0
         assert scan["sector_rs_horizon_days"] == config.sector_rs_horizon_days == 21
@@ -415,18 +417,23 @@ class TestManageAndUs:
         assert momentum["skip"] == us_scout_module._MOMENTUM_SKIP == 21
         assert momentum["lowvol_window"] == us_scout_module._LOWVOL_WINDOW == 126
 
-        # 중립 고정값은 스칼라로 낸다(슬롯이 객체를 받으면 화면이 — 로 떨어진다).
+        # EOD base는 중립 스칼라, REGULAR은 별도 실제 분봉 enrichment 계약을 낸다.
         assert doc["us_scan"]["intraday_quality_fixed"] == 50.0
         assert doc["us_scan"]["intraday_quality_fixed_source_kind"] == (
             "function_local_literal_ast_extracted"
         )
         assert "score_cross_section" in doc["us_scan"]["intraday_quality_fixed_source"]
+        intraday = doc["us_scan"]["intraday_enrichment"]
+        assert intraday["phase"] == "REGULAR"
+        assert intraday["thresholds"]["gap_up_pct"] == UsIntradayThresholds().gap_up_pct
+        assert intraday["complete_minutes_only"] is True
+        assert intraday["opening_bar_required"] is True
 
         seeds = doc["us_scan"]["strategy_seeds"]
         assert seeds["total"] == len(US_STRATEGY_SEEDS) == 3
         assert seeds["active_count"] == sum(
             1 for seed in US_STRATEGY_SEEDS if seed.authority == "SHADOW_ELIGIBLE"
-        ) == 1
+        ) == 3
         first = seeds["seeds"][0]
         assert {"strategy_id", "playbook", "authority", "target_r", "time_stop_sessions"} <= set(first)
         assert sorted(first["match_types"]) == first["match_types"]  # 집합은 결정론적으로 편다

@@ -35,7 +35,7 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 from trade.shared.kis.order_records import _to_float
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,10 @@ def parse_daily_bars(payload: dict) -> list[DailyBar]:
             continue
         if vol is None or not math.isfinite(vol) or vol < 0.0:
             logger.warning("kis daily bar %s has unusable volume, skipping", date)
+            continue
+        issue = daily_bar_issue_values(o, h, low, c, vol)
+        if issue is not None:
+            logger.warning("kis daily bar %s rejected: %s", date, issue)
             continue
         bars.append(DailyBar(date=date, open=o, high=h, low=low, close=c, volume=vol))
 

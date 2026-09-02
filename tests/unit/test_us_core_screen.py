@@ -15,18 +15,21 @@ from pathlib import Path
 
 import pytest
 from trade.shared.contracts import core_screen as cs
+from trade.shared.contracts.daily_bar import DailyBar
 
 from us_trade.observe.providers.sec_facts_store import (
     TTM_METHOD_ANNUAL_PLUS_YTD_DIFF,
     UsSecFacts,
 )
 from us_trade.strategy.us_core_screen import (
+    CORPORATE_ACTION_LOG_RETURN_LIMIT,
     UsCoreScreenParams,
     UsScreenInput,
     build_us_core_screen,
     effective_axis_exposure,
     has_corporate_action_jump,
     intermediate_momentum,
+    median_dollar_volume_usd,
     normalize_batch,
     realized_axis_exposure,
     us_axis_values_from_facts,
@@ -114,6 +117,7 @@ def _us_input(
     seed: float = 0.0,
     momentum: float | None = 0.2,
     cap: float | None = 1e10,
+    dollar_volume: float | None = 20e6,
 ) -> UsScreenInput:
     return UsScreenInput(
         symbol=symbol,
@@ -126,6 +130,7 @@ def _us_input(
         gross_profit_to_assets=0.2 + seed,
         operating_cash_flow_to_assets=0.1 + seed,
         momentum_12_1=momentum,
+        median_dollar_volume_usd=dollar_volume,
         close=100.0 + seed,
         close_date=_PRICE_ASOF,
         fiscal_period_end="20260630",
@@ -159,6 +164,7 @@ def test_us_snapshot_uses_us_axis_and_family_labels():
     assert cs.AXIS_ROE not in row.axis_values
     assert row.exchange == "NASDAQ" and row.board == ""
     assert row.market_cap_usd == pytest.approx(1e10) and row.market_cap_100m is None
+    assert row.median_dollar_volume_usd == pytest.approx(20e6)
     assert row.months_accumulated == 12  # TTM
 
 
@@ -302,8 +308,8 @@ def test_normalize_batch_refuses_thin_or_degenerate_cross_sections():
     assert graded["S039"] == pytest.approx(100.0) and graded["S000"] == pytest.approx(0.0)
 
 
-def test_momentum_omits_a_window_that_carries_a_split_sized_jump():
-    """A1 — 조정기준 봉합면(fetch 시점이 다른 날짜 파일의 이어붙임)을 값으로 만들지 않는다.
+def test_momentum_only_omits_split_sized_jump_when_caller_enables_diagnostic_guard():
+    """가격만으로 기업행동을 단정하지 않되, 명시적 진단 가드는 유지한다.
 
     재현: 4:1 분할이 창 안에 있으면 100 → 25 로 -75% 점프가 남는다. 가드를 끄면 그 값이 그대로
     모멘텀이 되어 "1년에 -63% 한 종목"이 날조된다.
@@ -314,14 +320,14 @@ def test_momentum_omits_a_window_that_carries_a_split_sized_jump():
         ("20260723", 37.0),
     ]
     assert has_corporate_action_jump(split) is True
-    # 재현(가드 off): 값이 만들어진다.
+    # 기본: 실제 대형 갭일 수 있으므로 유효 봉을 누락시키지 않는다.
     assert intermediate_momentum(
         split, start_deadline="20250827", end_floor="20260716", min_bars=2,
-        max_abs_log_return=0.0,
     ) == pytest.approx(-0.63)
-    # 수리(기본): 창을 통째로 버린다.
+    # 별도 기업행동 증거를 가진 호출자만 진단 가드를 명시적으로 켠다.
     assert intermediate_momentum(
-        split, start_deadline="20250827", end_floor="20260716", min_bars=2
+        split, start_deadline="20250827", end_floor="20260716", min_bars=2,
+        max_abs_log_return=CORPORATE_ACTION_LOG_RETURN_LIMIT,
     ) is None
 
 
@@ -334,6 +340,17 @@ def test_momentum_keeps_a_violent_but_explainable_move():
     assert intermediate_momentum(
         normal, start_deadline="20250827", end_floor="20260716", min_bars=2
     ) == pytest.approx(-0.20)
+
+
+def test_momentum_keeps_a_real_sixty_percent_gap_by_default():
+    real_gap = [
+        ("20250820", 100.0), ("20251001", 100.0),
+        ("20251002", 160.0), ("20260723", 180.0),
+    ]
+    assert has_corporate_action_jump(real_gap) is True
+    assert intermediate_momentum(
+        real_gap, start_deadline="20250827", end_floor="20260716", min_bars=2,
+    ) == pytest.approx(0.80)
 
 
 def test_momentum_refuses_when_the_window_anchors_drift():
@@ -350,6 +367,37 @@ def test_momentum_refuses_when_the_window_anchors_drift():
     assert intermediate_momentum(
         series, start_deadline="20250827", end_floor="20260716", min_bars=180
     ) is None
+
+
+def test_median_dollar_volume_uses_close_times_volume_and_refuses_thin_history():
+    bars = tuple(
+        DailyBar(
+            date=f"202601{i + 1:02d}", open=float(i + 1), high=float(i + 2),
+            low=max(0.5, float(i)), close=float(i + 1), volume=100.0,
+        )
+        for i in range(5)
+    )
+    assert median_dollar_volume_usd(bars, min_bars=5) == pytest.approx(300.0)
+    assert median_dollar_volume_usd(bars, min_bars=6) is None
+
+
+def test_thin_us_liquidity_is_a_display_flag_not_a_ranking_input():
+    baseline = _cross_section(40)
+    before = _build(baseline)
+    thin = [
+        UsScreenInput(**{
+            **vars(row),
+            "median_dollar_volume_usd": 5e6 if row.symbol == "S010" else 20e6,
+        })
+        for row in baseline
+    ]
+    after = _build(thin)
+    before_row = next(row for row in before.rows if row.symbol == "S010")
+    after_row = next(row for row in after.rows if row.symbol == "S010")
+    assert cs.FLAG_THIN_LIQUIDITY in after_row.flags
+    assert after_row.median_dollar_volume_usd == pytest.approx(5e6)
+    assert after_row.composite_score == before_row.composite_score
+    assert [row.symbol for row in after.rows] == [row.symbol for row in before.rows]
 
 
 def test_ttm_incomplete_is_flagged_not_silently_ranked():

@@ -17,7 +17,7 @@ from trade.observe.market_context.kospi_regime import compute_kospi_regime
 # parse_index_daily_bars
 # --------------------------------------------------------------------------- #
 
-def _idx_row(date: str, close: str, *, o="100.0", h="110.0", low="90.0", vol="1000"):
+def _idx_row(date: str, close: str, *, o="8700.0", h="8900.0", low="8600.0", vol="1000"):
     return {
         "stck_bsop_date": date,
         "bstp_nmix_oprc": o,
@@ -65,6 +65,12 @@ def test_parse_index_zero_volume_kept():
     payload = {"output2": [_idx_row("20260602", "8800.0", vol="0")]}
     bars = parse_index_daily_bars(payload)
     assert len(bars) == 1 and bars[0].volume == 0.0
+
+
+def test_parse_index_rejects_impossible_intrabar_range(caplog):
+    payload = {"output2": [_idx_row("20260602", "105", o="100", h="104", low="90")]}
+    assert parse_index_daily_bars(payload) == []
+    assert "OHLC_RANGE_IMPOSSIBLE" in caplog.text
 
 
 # --------------------------------------------------------------------------- #

@@ -672,6 +672,11 @@ class ShadowPerfReader:
             "holding_min": round(o.holding_seconds / 60.0, 1) if o.holding_seconds is not None else None,
             "net_pnl_krw": _net_pnl(t),  # 청산 시 영속된 net(재계산 금지)
             "net_r": round(_net_r(t), 3) if _net_r(t) is not None else None,
+            "r_multiple_basis": (
+                o.r_multiple_basis.value if o.r_multiple_basis is not None else "LEGACY_UNSTAMPED"
+            ),
+            "risk_per_share_krw": o.risk_per_share,
+            "plan_risk_per_share_krw": o.planned_risk_per_share,
             "mfe_r": o.excursions.mfe_r if o.excursions is not None else None,
             "mae_r": o.excursions.mae_r if o.excursions is not None else None,
             "giveback_r": o.giveback_r,

@@ -83,6 +83,7 @@ from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.market_session import ScanProfile
 from trade.shared.paths import (
+    CANDIDATES_DIRNAME,
     DATA_LEARNING_DIR,
     DATA_OBSERVE_DIR,
     candidates_dir,
@@ -524,8 +525,9 @@ WATCH_UNIVERSE = UniverseParams(
 )
 
 # 거래 universe candidate 디렉토리(트레이더가 glob). 측정 스캔이 여기에 쓰면 소형주가 트레이더로 누수
-# → fail-closed로 차단(구조적 누수 방지).
-_PROD_CANDIDATES_DIRNAME = "candidates"
+# → fail-closed로 차단(구조적 누수 방지). 이름은 paths.CANDIDATES_DIRNAME SSOT — historical_replay
+# 의 동일 가드(_assert_not_prod_candidates_dir)와 한 정의를 공유한다.
+_PROD_CANDIDATES_DIRNAME = CANDIDATES_DIRNAME
 
 
 def run_measurement_scan_once(

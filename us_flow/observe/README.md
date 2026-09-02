@@ -34,8 +34,9 @@
 | **us_universe** | 2축 3거래소 유니버스 합집합 | pbmn 주축 ∪ 조건검색 보조(시총 유일 공급원 — mcap 정보 병합) → 펀드 제외 → 거래대금 내림차순 cut(V2 size-bias 교훈) | `UsUniverseParams` 검증·drop 전수 카운트(silent cap 0)·펀드 심볼은 조건검색 축 재유입 차단 | `us_trade/observe/us_universe.py` |
 | **us_gates** | 데이터품질 + 유동성 게이트 | L3 해소(finite/positive·high≥low 전수)·**look-ahead 절단**(latest_completed 이후 봉 제거·최신 완료봉 일치 강제)·구멍 검출. 유동성 = $1 하한(상장유지 규칙)+ADV20 | 판정+사유 반환(무언 드롭 0)·하드컷 최소(soft-gate 철학 — 쓰레기/비유동만) | `us_trade/observe/us_gates.py` |
 | **us_scout** | 통화중립 신호 5종 + 횡단면 결합 | 모멘텀 12-1(식 269 위험조정·skip월)·RVOL20·52w근접·저변동126·gap — **demeaned-rank 결합**(§3.6)·ordinal prior 가중(강2/중1/보조0.5 — §4 표·정밀수치 날조 금지)·**absent=중립 무벌점** | percentile(동순위 평균랭크)·SWING_BREAKOUT은 모멘텀 confluence 요구(평평계열 degenerate 차단)·votes provenance | `us_trade/observe/us_scout.py` |
+| **us_intraday** (U7-a) | 일봉 shortlist의 실제 정규장 gap·momentum 증거 | 전 유니버스에 KIS 호출 금지: 일봉/유동성 통과 횡단면 상위 10종목만 최대 390개 1분봉 역페이지. 09:30 실제 시가 필수·형성 중 봉 제외·opening 15분 연속축 필수·경과시간 보정 RVOL | `GAP_FOLLOW`=actual gap≥2%+전일 고가/시가 유지, `INTRADAY_MOMENTUM`=시가 대비≥2%+projected RVOL≥2+고가 1% 이내. `eamt/evol`이 완결될 때만 VWAP 각인; 결손/오류는 무신호 fail-soft | `us_trade/observe/us_intraday.py` |
 | **us_candidate_writer** | candidate.v1 계약 조립·쓰기 | KR writer 규율 2종 verbatim 승계(파일명 규약·**쓰기 직전 parse round-trip self-validate**)·PRE/INTRADAY expires = 당일 ET 20:00, CLOSE = **다음 NYSE 거래일** ET 20:00(DST·주말·휴일 안전)·`market_cap_krw` 절대 미주입(의미 오염 차단) | allowed_playbooks=()(U4 시드 소관)·run_id provenance·atomic write | `us_trade/observe/us_candidate_writer.py` |
-| **us_scan + us_scan_runner** | 오케스트레이터 + 수동 CLI | 유니버스→gate→scout 상위 150 심층(3콜/종목 rate 예산)→typed만 후보(셋업 없는 종목 = 후보 아님)→top 25 기록. 퍼널 카운트 1급 출력 | 라이브 스모크 2회 실증: universe 390·quality 148·typed 65·후보 25(전부 개별주)·~110s | `us_trade/observe/us_scan.py`·`us_trade/infra/us_scan_runner.py` |
+| **us_scan + us_scan_runner** | 전 유니버스 일봉 오케스트레이터 + bounded 장중 보강 CLI | NASDAQ files 전 종목→yfinance 일봉 bulk→gate/scout→정규장만 상위 10 KIS 분봉→전략별 top-k→top 25 기록. KIS는 account-less read-only이며 전체 분봉 축 실패도 기존 일봉 후보를 보존 | `ScanRunEvidence.providers`에 yfinance/sector/KIS coverage를 분리 각인. PRE/CLOSE는 기존 일봉 byte 경로, INTRADAY만 장중 보강 | `us_trade/observe/us_scan.py`·`us_trade/infra/us_scan_runner.py` |
 
 검증: 전체 pytest **10235 passed·2 skipped·실패 0**(+70 신규) · ruff clean · KR `trade/` diff 0 ·
 라이브 read-only 스캔 스모크 → `data/us/observe/candidates/US_CLOSE_2026-07-12.json`(스키마 파서
@@ -130,11 +131,13 @@ Grok 검수는 xAI API 키 부재와 연결된 Chrome/브라우저 세션 부재
 - 전체 검증: 14,587 tests collected 중 14,585 passed·2 skipped, ruff/diff/aibrain green. 데스크
   PID 72491→5824 재기동 후 세 HTTP endpoint 200, code stale=false, AAPL analysis ID parity, runner off.
 
-## 자동 PRE/CLOSE 스캔 운영 배선 (2026-08-06)
+## 자동 PRE/INTRADAY/CLOSE 스캔 운영 배선 (2026-08-06, U7-a 2026-08-27)
 
-- 데스크 분석 워커가 ET `PRE`와 `AFTER/CLOSED` catch-up 슬롯을 판정해 기존
+- 데스크 분석 워커가 ET `PRE`, 정규장 10:00 이후 `INTRADAY`, `AFTER/CLOSED` catch-up 슬롯을 판정해 기존
   `us_trade.infra.us_scan_runner`를 별도 daemon에서 실행한다. 유효 후보와 done marker가 함께 있으면
   중복 실행하지 않고, marker가 있어도 후보가 만료됐으면 재생성한다.
+- `INTRADAY`는 하루 1회 marker를 쓰며 시가봉까지 KIS pagination한다. 현재 세션 실산출 검증은
+  코드 재시작 승인이 아직 없어 미실행이고, offline provider-injection·worker-slot 회귀만 통과했다.
 - 최초 실가동에서 CLOSE 후보도 당일 20:00 ET에 만료되어 생성 직후 `expired=true`가 되는 결함을
   확인했다. CLOSE 만료를 다음 NYSE 거래일 20:00 ET로 분리하고 금요일→월요일·독립기념일 휴장·만료
   marker 복구 테스트로 고정했다.

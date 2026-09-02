@@ -30,7 +30,10 @@ REGULAR·AFTER, 국장은 표시 전용으로 NXT(08:00~08:50·15:40~20:00)까�
 게이트와 독립이다. **휴장일**(XKRX 확정)은 요일과 무관하게 국장 세션이 ``CLOSED`` 다 — 폴 0이고
 "최근 완료 거래일"도 그날을 건너뛴다(DK-7·2026-08-17 실사고). 캘린더가 모름이면 기존 요일 동작이다.
 NXT 체결이 확인되지 않으면 ``NXT_REFERENCE``, 20시 뒤 같은 거래일의 마지막 검증 NXT 가격은
-``NXT_CLOSE``로 보존해 정규장 종가가 새 현재가처럼 덮어쓰지 못하게 한다.
+``NXT_CLOSE``로 보존해 정규장 종가가 새 현재가처럼 덮어쓰지 못하게 한다. **CLOSED 국면의 활성
+조회는 UN 통합보드가 아니라 KRX(J)+NXT(NX) 조합**(:func:`fetch_kr_closed_quote`)이다 — 통합보드
+현재가는 마감 후에도 마지막 NXT 체결이라, 단일 조회는 NXT 가격을 "정규장 종가·전일 대비"로
+오기록한다(2026-08-26 실사고).
 
 🔴 주문 경계: 이 모듈은 시세 TR 만 호출한다. 주문·잔고 클라이언트를 만들지 않고, 러너·kill·env 를
 건드리지 않는다.
@@ -46,6 +49,16 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from trade.observe.feed.kis_daily_minute_records import (
+    DAILY_MINUTE_CHART_PATH,
+    build_daily_minute_chart_params,
+)
+from trade.observe.feed.kis_daily_records import (
+    DAILY_CHART_PATH,
+    build_daily_chart_params,
+    parse_daily_bars,
+)
+from trade.observe.market_data.kis_minute_records import parse_minute_bars
 from trade.shared.kr_calendar import xkrx_calendar_or_none
 from trade.shared.paths import (
     quote_poll_path,
@@ -126,7 +139,12 @@ class QuoteTarget:
 
 @dataclass(frozen=True)
 class Quote:
-    """시세 1건. ``change_pct`` 는 **KIS 가 준 값**이고 우리가 계산한 값이 아니다."""
+    """시세 1건.
+
+    라이브 스냅샷의 ``change_pct`` 는 KIS 응답값 그대로이다. 단, 00~08시 날지 지정
+    마감 복원은 동일 스냅샷에 전일 대비가 없어 KIS 원주가 일봉 종가 2개로 산출한다.
+    이 예외는 ``source=kis_daily_krx_close[_plus_nxt_minute]``로 추적 가능하다.
+    """
 
     symbol: str
     market: str
@@ -444,10 +462,8 @@ def _consistency_flag(
     )
 
 
-def fetch_kr_quote(
-    client: Any, symbol: str, *, session: str, now_iso: str, market_div: str = _KR_MARKET_DIV,
-) -> Quote | None:
-    """국내 1종목 현재가(계정없는 quote 클라이언트). 실패는 None(로그) — 폴 전체를 죽이지 않는다."""
+def _query_kr_price(client: Any, symbol: str, market_div: str) -> dict[str, Any] | None:
+    """inquire-price 원 output 1건 — 실패는 None(로그). 파싱 전 raw 가 필요한 조합 경로가 공유한다."""
     try:
         payload = client.query(
             tr_id=client.config.tr_ids.price,
@@ -455,10 +471,18 @@ def fetch_kr_quote(
             params={"FID_COND_MRKT_DIV_CODE": market_div, "FID_INPUT_ISCD": symbol},
         )
     except Exception as exc:
-        logger.info("quote poll KR %s failed: %r", symbol, exc)
+        logger.info("quote poll KR %s (%s) failed: %r", symbol, market_div, exc)
         return None
     output = payload.get("output") if isinstance(payload, dict) else None
-    if not isinstance(output, dict):
+    return output if isinstance(output, dict) else None
+
+
+def fetch_kr_quote(
+    client: Any, symbol: str, *, session: str, now_iso: str, market_div: str = _KR_MARKET_DIV,
+) -> Quote | None:
+    """국내 1종목 현재가(계정없는 quote 클라이언트). 실패는 None(로그) — 폴 전체를 죽이지 않는다."""
+    output = _query_kr_price(client, symbol, market_div)
+    if output is None:
         return None
     quote = parse_kr_quote(symbol, output, session=session, now_iso=now_iso)
     if quote is None or market_div == _KR_MARKET_DIV:
@@ -469,6 +493,195 @@ def fetch_kr_quote(
             "kis_inquire_price_nxt" if market_div == "NX"
             else "kis_inquire_price_krx_regular"
         ),
+    )
+
+
+def _fetch_kr_dated_completed_quote(
+    client: Any,
+    symbol: str,
+    *,
+    completed_date: date,
+    throttle_fn: Callable[[], None] | None = None,
+) -> Quote | None:
+    """00~08시 직전 완료 거래일의 KRX 종가 + NXT 마지막 실체결을 날지로 복원.
+
+    ``inquire-price``는 이 시간대에 영업일·체결시각 필드가 없고 새 날지의 거래량 0
+    기준가를 준다(2026-08-27 05~06시 KST 실측). 당일분봉도 새 날지 20:00의
+    미래 placeholder를 주므로 금지한다. 일자지정 TR만 ``stck_bsop_date``와
+    ``stck_cntg_hour``를 같이 주므로 다음 두 원자 사실을 조인한다.
+
+    * KRX ``inquire-daily-itemchartprice`` 원주가 일봉: 정규장 종가 + 직전 종가.
+    * NX ``inquire-time-dailychartprice``: 해당 거래일 15:40~19:59의 마지막
+      거래량>0 분봉. 타 날지·거래량0 0 placeholder는 폐기한다.
+
+    NXT 실체결이 없어도 날짜 확정 KRX 종가는 돌려준다. 호출자는 이
+    ``CLOSE`` 영수증을 캐시해 같은 완료 거래일을 7초마다 재조회하지 않는다.
+    """
+    day = completed_date.strftime("%Y%m%d")
+    start = (completed_date - timedelta(days=_MAX_PREVIOUS_TRADING_DAY_LOOKBACK)).strftime(
+        "%Y%m%d"
+    )
+    try:
+        regular_payload = client.query(
+            tr_id=client.config.tr_ids.daily_chart,
+            path=DAILY_CHART_PATH,
+            params=build_daily_chart_params(
+                symbol,
+                start_yyyymmdd=start,
+                end_yyyymmdd=day,
+                market_div="J",
+                adjusted_price="1",  # 원주가: NXT 실체결가와 같은 가격 축
+            ),
+        )
+    except Exception as exc:
+        logger.info("quote poll KR dated regular close %s (%s) failed: %r", symbol, day, exc)
+        regular_payload = None
+    finally:
+        # 성공·실패 모두 KIS 1시도로 계산한다. 다음 NX 또는 fallback 스냅샷 전 간격.
+        if throttle_fn is not None:
+            throttle_fn()
+
+    daily_bars = parse_daily_bars(regular_payload or {})
+    regular = next((bar for bar in daily_bars if bar.date == day), None)
+    if regular is None:
+        return None
+    previous = max(
+        (bar for bar in daily_bars if bar.date < day),
+        key=lambda bar: bar.date,
+        default=None,
+    )
+    previous_close = previous.close if previous is not None else None
+    change = regular.close - previous_close if previous_close is not None else None
+    change_pct = (
+        (regular.close / previous_close - 1.0) * 100.0
+        if previous_close is not None and previous_close > 0 else None
+    )
+    regular_stamp = datetime.combine(
+        completed_date, dt_time(15, 30), tzinfo=_KR_TZ,
+    ).astimezone(UTC).isoformat()
+    base = Quote(
+        symbol=symbol,
+        market="KR",
+        price=regular.close,
+        prev_close=previous_close,
+        change=change,
+        change_pct=change_pct,
+        currency="KRW",
+        asof_utc=regular_stamp,
+        session="CLOSED",
+        source="kis_daily_krx_close",
+        session_prices={"CLOSE": regular.close},
+        session_observed_at={"CLOSE": regular_stamp},
+        regular_close=regular.close,
+        session_change_pct=None,
+        status="CLOSE",
+        expected_session="CLOSED",
+        provider_asof=regular_stamp,
+    )
+
+    try:
+        nxt_payload = client.query(
+            tr_id=client.config.tr_ids.daily_minute_chart,
+            path=DAILY_MINUTE_CHART_PATH,
+            params=build_daily_minute_chart_params(
+                symbol,
+                date_yyyymmdd=day,
+                anchor_hhmmss="200000",
+                market_div="NX",
+            ),
+        )
+    except Exception as exc:
+        logger.info("quote poll KR dated NXT close %s (%s) failed: %r", symbol, day, exc)
+        return base
+
+    nxt_bars = [
+        bar for bar in parse_minute_bars(nxt_payload, market="KR")
+        if bar.timestamp.astimezone(_KR_TZ).date() == completed_date
+        and _KR_REGULAR_MANAGE_CLOSE
+        <= bar.timestamp.astimezone(_KR_TZ).time().replace(tzinfo=None)
+        < _NXT_CLOSE
+        and bar.volume > 0
+    ]
+    if not nxt_bars:
+        return base
+    last = max(nxt_bars, key=lambda bar: bar.timestamp)
+    nxt_stamp = last.timestamp.astimezone(UTC).isoformat()
+    return replace(
+        base,
+        price=last.close,
+        asof_utc=nxt_stamp,
+        session="NXT_CLOSE",
+        source="kis_daily_krx_close_plus_nxt_minute",
+        session_prices={"CLOSE": regular.close, "NXT": last.close},
+        session_observed_at={"CLOSE": regular_stamp, "NXT": nxt_stamp},
+        session_change_pct=(last.close / regular.close - 1.0) * 100.0,
+        provider_asof=nxt_stamp,
+    )
+
+
+def fetch_kr_closed_quote(
+    client: Any, symbol: str, *, now_iso: str, moment: datetime,
+    throttle_fn: Callable[[], None] | None = None,
+    prior: dict[str, Any] | None = None,
+) -> Quote | None:
+    """마감(CLOSED) 국면의 정직한 활성 조회 시세 — UN 통합보드 단일 조회의 NXT 오염 수리.
+
+    통합보드(UN) 현재가는 NXT 마감 뒤에도 **마지막 NXT 체결**이라, 그 값을 CLOSED 로 실으면
+    화면이 NXT 가격을 "정규장 종가 · 전일 종가 대비"로 잘못 말한다(2026-08-26 066570 실사고:
+    NXT 199,100 이 전일 종가 200,500 대비 -0.70% "마감"으로 표시).
+      ① KRX(J) 보드 = 당일 정규장 종가 + 공식 전일 대비(prdy_ctrt) — CLOSED 의 권위 값.
+      ② 같은 저녁(거래일 20:00~24:00 KST)은 NXT(NX) 보드를 추가 조회한다 — 체결이 검증되면
+         ``NXT_CLOSE``(price = NXT 종가, 분모 = 당일 정규장 종가).
+      ③ 00:00~08:00 KST에 직전 거래일 ``CLOSE`` 영수증이 없는 활성 종목은
+         :func:`_fetch_kr_dated_completed_quote`로 일자지정 KRX 일봉+NX 분봉을 딱 1회
+         복원한다. 체결일·시각이 없는 새벽 단건/NX 시세와 미래 placeholder 당일
+         분봉은 계속 금지한다. 복원된 CLOSE 영수증은 후속 폴에서 승계해 재조회하지 않는다.
+    """
+    local = moment.astimezone(_KR_TZ)
+    clock = local.time().replace(tzinfo=None)
+    completed_date = _latest_completed_kr_date(moment)
+    if clock < _NXT_OPEN and not _has_kr_session_receipt(prior, "CLOSE", completed_date):
+        recovered = _fetch_kr_dated_completed_quote(
+            client,
+            symbol,
+            completed_date=completed_date,
+            throttle_fn=throttle_fn,
+        )
+        if recovered is not None:
+            return recovered
+
+    base = fetch_kr_quote(
+        client, symbol, session="CLOSED", now_iso=now_iso, market_div="J",
+    )
+    if base is None:
+        return None
+    same_evening = (
+        not _is_kr_non_trading_day(local.date())
+        and clock >= _NXT_CLOSE
+    )
+    if not same_evening:
+        return base
+    if throttle_fn is not None:
+        throttle_fn()
+    nxt_output = _query_kr_price(client, symbol, "NX")
+    if nxt_output is None:
+        return base
+    nxt_price = _number(nxt_output.get("stck_prpr"))
+    traded = (_number(nxt_output.get("acml_vol")) or 0) > 0
+    opened = (_number(nxt_output.get("stck_oprc")) or 0) > 0
+    if nxt_price is None or nxt_price <= 0 or not (traded and opened):
+        return base
+    regular = base.price
+    return replace(
+        base,
+        price=nxt_price,
+        session="NXT_CLOSE",
+        status="CLOSE",
+        session_prices={"CLOSE": regular, "NXT": nxt_price},
+        session_observed_at={"CLOSE": now_iso, "NXT": now_iso},
+        regular_close=regular,
+        session_change_pct=(nxt_price / regular - 1.0) * 100.0,
+        source="kis_inquire_price_krx_close_plus_nxt",
     )
 
 
@@ -681,9 +894,26 @@ def _merge_kr_session_history(
     current_receipts = dict(result.get("session_observed_at") or {})
 
     def carry(key: str, expected_date: date) -> bool:
+        """해당 거래일 영수증을 현재 행에 보장한다 — 단 **더 신선한 현재 영수증을 덮지 않는다**.
+
+        마감 국면 조합 폴(:func:`fetch_kr_closed_quote`)은 현재 행에 이미 당일 NXT/CLOSE
+        영수증을 싣는다. 구 carry 는 무조건 prior 로 덮어 21시의 신선 NXT 종가를 19시대
+        영수증으로 되돌렸다.
+        """
+        current_value = _number(current_prices.get(key))
+        current_observed = current_receipts.get(key)
+        current_ok = (
+            current_value is not None and current_value > 0
+            and _kst_date(current_observed) == expected_date
+        )
         value = _number(prior_prices.get(key))
         observed = prior_receipts.get(key)
-        if value is None or value <= 0 or _kst_date(observed) != expected_date:
+        prior_ok = (
+            value is not None and value > 0 and _kst_date(observed) == expected_date
+        )
+        if current_ok and (not prior_ok or str(current_observed) >= str(observed)):
+            return True
+        if not prior_ok:
             return False
         current_prices[key] = value
         current_receipts[key] = str(observed)
@@ -700,6 +930,7 @@ def _merge_kr_session_history(
         completed_date = _latest_completed_kr_date(moment)
         carried_nxt = carry("NXT", completed_date)
         carry("REGULAR", completed_date)
+        carry("CLOSE", completed_date)
         if carried_nxt:
             result.update({
                 "price": current_prices["NXT"],
@@ -707,7 +938,13 @@ def _merge_kr_session_history(
                 "session": "NXT_CLOSE",
                 "status": "CLOSE",
             })
-            regular = _number(current_prices.get("REGULAR"))
+            # 분모 우선순위: 정확한 종가 조회(CLOSE, J 보드) > 장중 마지막 체결(REGULAR).
+            regular = (
+                _number(current_prices.get("CLOSE"))
+                if _kst_date(current_receipts.get("CLOSE")) == completed_date else None
+            )
+            if regular is None or regular <= 0:
+                regular = _number(current_prices.get("REGULAR"))
             result["regular_close"] = regular
             result["session_change_pct"] = (
                 (current_prices["NXT"] / regular - 1.0) * 100.0
@@ -1099,10 +1336,19 @@ def poll_once(
                         )
                     if throttle_fn is not None:
                         throttle_fn()
-                quote = fetch_kr_quote(
-                    kr_client, item.symbol, session=session, now_iso=now_iso,
-                    market_div=("NX" if session == "NXT" else _KR_MARKET_DIV),
-                )
+                if session == "CLOSED":
+                    # 마감 국면 활성 조회 = KRX 종가(J) + 같은 저녁의 NXT 종가(NX) 조합 —
+                    # UN 통합보드 현재가(=NXT 체결)를 정규장 종가로 오기록하지 않는다.
+                    quote = fetch_kr_closed_quote(
+                        kr_client, item.symbol, now_iso=now_iso, moment=moment,
+                        throttle_fn=throttle_fn,
+                        prior=prior_row,
+                    )
+                else:
+                    quote = fetch_kr_quote(
+                        kr_client, item.symbol, session=session, now_iso=now_iso,
+                        market_div=("NX" if session == "NXT" else _KR_MARKET_DIV),
+                    )
                 if quote is None:
                     failure = QuoteFailure(
                         item.symbol, "KR", "NO_USABLE_QUOTE",

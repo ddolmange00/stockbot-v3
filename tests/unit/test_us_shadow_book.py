@@ -30,7 +30,15 @@ _NOW_ISO = "2026-07-13T14:00:00+00:00"
 _DATE = "2026-07-13"
 
 
-def _item(symbol="NVDA", types=("SWING_TREND",), capture=100.0, hi=102.0, lo=98.0):
+def _item(
+    symbol="NVDA",
+    types=("SWING_TREND",),
+    capture=100.0,
+    hi=102.0,
+    lo=98.0,
+    support=None,
+    atr=None,
+):
     return CandidateItem(
         symbol=symbol,
         rank=1,
@@ -40,11 +48,12 @@ def _item(symbol="NVDA", types=("SWING_TREND",), capture=100.0, hi=102.0, lo=98.
         candidate_types=tuple(types),
         engine_family_scores=EngineFamilyScores(),
         allowed_playbooks=(),
-        key_levels=KeyLevels(prior_high=hi, prior_low=lo),
+        key_levels=KeyLevels(prior_high=hi, prior_low=lo, support=support),
         activation_required=(),
         risk_flags=(),
         engine_votes=(),
         capture_price=capture,
+        atr_at_scan=atr,
     )
 
 
@@ -52,14 +61,16 @@ def _sizing(equity=100_000.0):
     return UsShadowSizing(equity_usd=equity)
 
 
-def _scenario(symbol="NVDA", types=("SWING_TREND",), **item_kw) -> UsScenario:
+def _scenario(
+    symbol="NVDA", types=("SWING_TREND",), *, trading_date=_DATE, **item_kw,
+) -> UsScenario:
     seed = match_seed(list(types))
     if seed is None:  # observation-only 시드의 geometry/book 단위 테스트용 명시 우회
         seed = match_seed(list(types), shadow_eligible_only=False)
     assert seed is not None
     out = build_us_scenario(
         _item(symbol=symbol, types=types, **item_kw), seed=seed,
-        sizing=_sizing(), trading_date=_DATE, now_iso=_NOW_ISO,
+        sizing=_sizing(), trading_date=trading_date, now_iso=_NOW_ISO,
     )
     assert isinstance(out, UsScenario), out
     return out
@@ -74,14 +85,15 @@ class TestCatalog:
         assert len(US_STRATEGY_SEEDS) == 3
 
     def test_match_priority_first_wins(self):
-        # S01은 당일 gap provider 전까지 observation-only라 Shadow 기본 매칭은 S02다.
+        # U7-a actual-open provider가 GAP_FOLLOW를 생산하므로 S01이 기본 우선순위를 갖는다.
         seed = match_seed(["SWING_TREND", "GAP_FOLLOW"])
-        assert seed is not None and seed.strategy_id == "US-S02_52W_HIGH_PULLBACK"
-        observed = match_seed(
-            ["SWING_TREND", "GAP_FOLLOW"], shadow_eligible_only=False
-        )
-        assert observed is not None and observed.strategy_id == "US-S01_GAP_CONTINUATION"
-        assert observed.authority == "OBSERVATION_ONLY"
+        assert seed is not None and seed.strategy_id == "US-S01_GAP_CONTINUATION"
+        assert seed.authority == "SHADOW_ELIGIBLE"
+
+    def test_intraday_momentum_seed_is_shadow_eligible_after_real_provider_wiring(self):
+        seed = match_seed(["INTRADAY_MOMENTUM"])
+        assert seed is not None and seed.strategy_id == "US-S04_VOLUME_SURGE"
+        assert seed.authority == "SHADOW_ELIGIBLE"
 
     def test_no_match_is_none(self):
         assert match_seed(["EVENT_DRIVEN"]) is None
@@ -102,6 +114,17 @@ class TestScenario:
         # 1R 예산: 총 리스크 <= 예산(shared build_tranche_plan 불변식 재확인)
         risk = sum(leg.qty * (leg.trigger_price - sc.plan.plan_stop) for leg in legs)
         assert risk <= _sizing().risk_budget_usd + 1e-6
+
+    def test_completed_bar_atr_and_confirmed_swing_are_frozen_into_the_scenario(self):
+        scenario = _scenario(atr=1.25, support=97.5)
+        assert scenario.atr_at_entry == 1.25
+        assert scenario.swing_low_at_entry == 97.5
+
+        # 지정가가 스윙 아래면 진입 즉시 구조 스톱이 현재가 위에 놓인다. 그 경우 swing만 정직하게
+        # 생략하고 ATR Chandelier는 유지한다.
+        below_support = _scenario(atr=1.25, support=99.5)
+        assert below_support.atr_at_entry == 1.25
+        assert below_support.swing_low_at_entry is None
 
     @pytest.mark.parametrize(
         "kw,reason",
@@ -325,6 +348,11 @@ class TestManageParity:
         assert (kr.tp1_r, kr.tp1_fraction) == (usb.US_TP1_R, usb.US_TP1_FRACTION)
         assert (kr.tp2_r, kr.tp2_fraction) == (usb.US_TP2_R, usb.US_TP2_FRACTION)
         assert kr.trail_r == usb.US_TRAIL_R
+        assert kr.chandelier_mult == usb.US_CHANDELIER_MULT
+        assert (
+            kr.runner_structure_buffer_atr_mult
+            == usb.US_STRUCTURE_BUFFER_ATR_MULT
+        )
         assert (kr.arm_r, kr.lock_r) == (usb.US_ARM_R, usb.US_LOCK_R)
         # KR 상태머신 불변식(models.py:250) — armed 스톱이 TP1 을 선점하지 않는다.
         assert 0.0 <= usb.US_LOCK_R <= usb.US_ARM_R < usb.US_TP1_R < usb.US_TP2_R
@@ -395,6 +423,40 @@ class TestManageLadder:
         assert payload["net_usd"] == pytest.approx(expect_net)
         assert book.realized_net_usd_total == pytest.approx(expect_net)
         assert payload["pnl"]["realized_net_pnl_krw"] == pytest.approx(expect_net)
+
+    def test_entry_stamps_feed_chandelier_and_ratcheting_structure_trail(self, tmp_path):
+        events = []
+        book = _book(tmp_path, events)
+        scenario = _scenario(atr=0.2, support=97.5)
+        book.register_scenarios([scenario])
+        book.on_quote(
+            "NVDA", scenario.plan.legs[0].trigger_price,
+            now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS",
+        )
+        pos = book.positions["NVDA"]
+        assert pos.atr_at_entry == 0.2
+        assert pos.swing_low_at_entry == pos.runner_swing_low == 97.5
+        entry = next(event for event in events if event.event_type == TradeEventType.ENTRY_SNAPSHOT)
+        assert entry.payload["feature_snapshot"]["entry_meta"]["atr_at_entry"] == 0.2
+        assert entry.payload["feature_snapshot"]["entry_meta"]["swing_low_at_entry"] == 97.5
+
+        book.on_quote("NVDA", 101.5, now_iso=_NOW_ISO, trading_date=_DATE)  # TP1
+        book.on_quote(
+            "NVDA", 103.5, now_iso=_NOW_ISO, trading_date=_DATE,
+            live_swing_low=103.2,
+        )  # TP2 + 구조 트레일
+        assert pos.state == usb.US_STATE_RUNNER
+        assert pos.runner_swing_low == 103.2
+        assert pos.stop == pytest.approx(103.2 - usb.US_STRUCTURE_BUFFER_ATR_MULT * 0.2)
+
+        # 더 낮은 후속 스윙은 구조 트레일을 느슨하게 만들 수 없다.
+        prior_stop = pos.stop
+        book.on_quote(
+            "NVDA", 103.4, now_iso=_NOW_ISO, trading_date=_DATE,
+            live_swing_low=102.0,
+        )
+        assert pos.runner_swing_low == 103.2
+        assert pos.stop == prior_stop
 
     def test_every_exit_leg_stamps_tier_and_reason(self, tmp_path):
         book, events, _ = self._opened(tmp_path)
@@ -1534,12 +1596,13 @@ class TestEntryHoldGates:
         (tmp_path / "kr-state").mkdir(parents=True, exist_ok=True)
         return settings, book, events, analysis, state
 
-    def _run(self, settings, book, analysis, *, client=None):
+    def _run(self, settings, book, analysis, *, client=None, deny_ledger=None):
         from us_trade.infra.us_shadow_runner import run_tick
 
         return run_tick(
             client if client is not None else _QuoteAt(98.90),
             UsTradingCalendar(), book, settings, now=self._NOW,
+            deny_ledger=deny_ledger,
             analysis_identity_loader=lambda _root, _symbol: analysis,
         )
 
@@ -1568,6 +1631,34 @@ class TestEntryHoldGates:
         assert summary["entry_gate"]["holds"] == ["kill_switch_active"]
         assert summary["registered"] == 0 and not summary["fills"]
         assert not book.pending and not book.positions
+
+    def test_kill_hold_persists_only_an_actual_limit_touch(self, tmp_path):
+        import json
+
+        from trade.shared.utils.atomic_json import write_json
+
+        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from us_trade.manage.us_entry_deny import UsEntryDenyLedger
+
+        settings, book, _events, analysis, state = self._registrable(tmp_path)
+        scenario = _scenario(symbol="NVDA", trading_date="2026-07-10")
+        book.register_scenarios([scenario])
+        write_json(state / US_KILL_SWITCH_FILENAME, {"active": True, "reason": "test"})
+        ledger_dir = tmp_path / "ledger" / "counterfactual"
+        ledger = UsEntryDenyLedger(ledger_dir)
+
+        first = self._run(settings, book, analysis, deny_ledger=ledger)
+        second = self._run(settings, book, analysis, deny_ledger=ledger)
+
+        assert not first["fills"] and book.pending
+        assert first["entry_denies"][0]["reason"] == "kill_switch_active"
+        assert first["entry_denies"][0]["ledger_status"] == "RECORDED"
+        assert second["entry_denies"][0]["ledger_status"] == "DUPLICATE"
+        paths = sorted(ledger_dir.glob("entry_deny-*.jsonl"))
+        rows = [json.loads(line) for line in paths[0].read_text(encoding="utf-8").splitlines()]
+        assert len(rows) == 1
+        assert rows[0]["symbol"] == "NVDA" and rows[0]["would_trigger"] is True
+        assert rows[0]["features"]["observed_price"] <= rows[0]["features"]["limit_price"]
 
     def test_corrupt_kill_file_fails_safe_to_hold(self, tmp_path):
         from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
@@ -1636,6 +1727,30 @@ class TestEntryHoldGates:
         assert summary["entry_gate"]["holds"] == ["us_macro_event_soon"]
         assert summary["registered"] == 0 and not summary["fills"]
         assert not book.pending and not book.positions
+
+    def test_macro_hold_has_a_distinct_durable_deny_reason(self, tmp_path):
+        import json
+
+        from us_trade.manage.us_entry_deny import UsEntryDenyLedger
+
+        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        scenario = _scenario(symbol="NVDA", trading_date="2026-07-10")
+        book.register_scenarios([scenario])
+        _write_us_event_brief(tmp_path / "kr-state", dates=["2026-07-11"])
+        ledger_dir = tmp_path / "ledger" / "counterfactual"
+
+        summary = self._run(
+            settings,
+            book,
+            analysis,
+            deny_ledger=UsEntryDenyLedger(ledger_dir),
+        )
+
+        assert summary["entry_denies"][0]["reason"] == "us_macro_event_soon"
+        path = next(ledger_dir.glob("entry_deny-*.jsonl"))
+        row = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+        assert row["reason"] == "us_macro_event_soon"
+        assert row["features"]["stage"] == "TOUCH_FILL"
 
     def test_event_outside_the_window_does_not_hold(self, tmp_path):
         settings, book, _events, analysis, _state = self._registrable(tmp_path)

@@ -29,7 +29,14 @@ class FeedContentRejected(ValueError):
 
 
 def interpret_public_figure_post(source: Mapping[str, Any]) -> dict[str, Any]:
-    """Explain why a verified official post belongs on the desk radar."""
+    """Explain why a verified official post belongs on the desk radar.
+
+    이 함수는 제목 기반 **분류·확인조건 템플릿**만 소유한다(순수·네트워크 0).  실제 원문 실독
+    AI 다이제스트와 확인 자산 실관측·판정은 ``trade.application.public_figure_digest`` 가
+    생산하고 surface export 가 post 별로 attach 한다(owner 2026-08-26 — 템플릿만 내보내는
+    화면 금지).  여기의 ``category`` 가 그 모듈의 반응 축 선택(``watch_axis_plan``)과 1:1 로
+    묶이므로 카테고리를 추가·개명하면 axis plan 도 함께 갱신한다.
+    """
     person_id = str(source.get("person_id") or "").upper()
     title = str(source.get("raw_title") or source.get("title") or "")
     text = title.lower()

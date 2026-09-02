@@ -29,6 +29,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from trade.learn.deny_ledger import read_deny_ledger_health
 from trade.learn.exit_attribution import build_closed_trades, trade_event_partition_paths
 from trade.shared.contracts.trade_journal import (
     ClosedTrade,
@@ -36,6 +37,7 @@ from trade.shared.contracts.trade_journal import (
     TradeEventType,
     TradeStatus,
 )
+from trade.shared.utils.log_partition import dated_log_partition_paths
 
 # us_trade/paths.py US_DATA_LEDGER_DIR / US_DATA_STATE_DIR 와 동일 리터럴(대시보드는 us_trade 를
 # import 하지 않는다 — 값만 미러·env US_DASHBOARD_LEDGER_DIR / US_DASHBOARD_STATE_DIR 오버라이드).
@@ -49,6 +51,8 @@ _FEED_LIMIT = 50  # 청산 피드 최근 N건
 # 쓴다(국장 TradeFill 의 ``price_krw`` 계약과 불일치 → build_closed_trades 가 매 poll 마다 honest-skip 경고
 # 폭주). 이 reader 는 fill 데이터를 소비하지 않으므로(오픈 qty 는 book 이 권위) fill 이벤트를 페어링 전 제외한다.
 _FILL_EVENT_TYPES = frozenset({TradeEventType.FILL, TradeEventType.PARTIAL_FILL})
+_ENTRY_DENY_STEM = "entry_deny"
+_ENTRY_DENY_SCHEMA = "entry_deny.v1"
 
 
 def _finite(v: Any) -> float | None:
@@ -113,6 +117,73 @@ class UsShadowPerfReader:
     def _available(self) -> bool:
         return bool(trade_event_partition_paths(self._dir))
 
+    def _entry_denies(self) -> dict[str, Any]:
+        """Read US armed-but-denied limit touches without treating a global hold as an opportunity."""
+        health = read_deny_ledger_health(self._dir)
+        rows: list[dict[str, Any]] = []
+        malformed = 0
+        errors: list[str] = []
+        for path in dated_log_partition_paths(self._dir, _ENTRY_DENY_STEM):
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError as exc:
+                errors.append(f"{path.name}:{type(exc).__name__}")
+                continue
+            for line in lines:
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError:
+                    malformed += 1
+                    continue
+                features = raw.get("features") if isinstance(raw, dict) else None
+                if not (
+                    isinstance(raw, dict)
+                    and raw.get("schema_version") == _ENTRY_DENY_SCHEMA
+                    and raw.get("source") == "shadow"
+                    and raw.get("action") == "BLOCK"
+                    and raw.get("would_trigger") is True
+                    and isinstance(features, dict)
+                    and features.get("market") == "US"
+                    and features.get("stage") == "TOUCH_FILL"
+                ):
+                    malformed += 1
+                    continue
+                rows.append({
+                    "event_id": raw.get("event_id"),
+                    "at_utc": raw.get("at_utc"),
+                    "trading_date": raw.get("trading_date"),
+                    "symbol": raw.get("symbol"),
+                    "reason": raw.get("reason"),
+                    "playbook": raw.get("playbook"),
+                    "plan_id": features.get("plan_id"),
+                    "strategy_id": features.get("strategy_id"),
+                    "leg_index": features.get("leg_index"),
+                    "limit_price": _finite(features.get("limit_price")),
+                    "observed_price": _finite(features.get("observed_price")),
+                    "comparison_arm": features.get("comparison_arm"),
+                })
+        rows.sort(key=lambda row: str(row.get("at_utc") or ""))
+        by_reason: dict[str, int] = {}
+        for row in rows:
+            reason = str(row.get("reason") or "unknown")
+            by_reason[reason] = by_reason.get(reason, 0) + 1
+        status = "BROKEN" if errors else health.tracking_status
+        return {
+            "schema": _ENTRY_DENY_SCHEMA,
+            "tracking_status": status,
+            "total": len(rows),
+            "by_reason": dict(sorted(by_reason.items())),
+            "recent": rows[-20:],
+            "latest_at_utc": rows[-1].get("at_utc") if rows else None,
+            "malformed": malformed,
+            "write_failure_total": health.write_failure_total,
+            "error": ", ".join(errors) if errors else None,
+            "blank_reason": (
+                "실제 limit touch가 entry hold로 차단된 기록이 없습니다."
+                if not rows and not errors else None
+            ),
+        }
+
     # ------------------------------------------------------------------ public
     def state(self) -> dict[str, Any]:
         trades, net_by_tid = self._load()
@@ -134,6 +205,7 @@ class UsShadowPerfReader:
             "open_positions": open_rows,
             "closed_feed": closed_rows,
             "entries": self._entries(trades, closed, open_rows),
+            "entry_denies": self._entry_denies(),
         }
 
     # ------------------------------------------------------------------ aggregations
@@ -141,7 +213,18 @@ class UsShadowPerfReader:
         return net_by_tid.get(t.entry.trade_id)
 
     def _net_r(self, t: ClosedTrade, net_by_tid: dict[str, float]) -> float | None:
-        """net R = net_usd / (1R * closed_qty). 1R = initial_risk_per_share(USD). 산출 불가 시 None(정직)."""
+        """net R은 생산자가 비용·실체결 R로 확정한 persisted 값을 우선한다.
+
+        구 US 원장(pnl=None)은 기존 ENTRY_SNAPSHOT 분모 재계산으로만 폴백한다.
+        """
+        pnl = t.outcome.pnl if t.outcome is not None else None
+        persisted = pnl.realized_r_multiple if pnl is not None else None
+        if (
+            isinstance(persisted, (int, float))
+            and not isinstance(persisted, bool)
+            and math.isfinite(persisted)
+        ):
+            return float(persisted)
         net = self._net_usd(t, net_by_tid)
         if net is None or t.outcome is None:
             return None
@@ -241,6 +324,11 @@ class UsShadowPerfReader:
             "closed_qty": o.closed_qty,
             "net_usd": round(net, 2) if net is not None else None,
             "net_r": round(r, 3) if r is not None else None,
+            "r_multiple_basis": (
+                o.r_multiple_basis.value if o.r_multiple_basis is not None else "LEGACY_UNSTAMPED"
+            ),
+            "risk_per_share_usd": o.risk_per_share,
+            "plan_risk_per_share_usd": o.planned_risk_per_share,
             "holding_min": round(o.holding_seconds / 60.0, 1) if o.holding_seconds is not None else None,
         }
 

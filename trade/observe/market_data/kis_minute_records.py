@@ -34,11 +34,12 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from trade.shared.contracts.daily_bar import ohlcv_issue_values
 from trade.shared.utils.time_utils import MARKET_TIMEZONES
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,31 @@ class MinuteBar:
     low: float           # stck_lwpr
     close: float         # stck_prpr
     volume: float        # cntg_vol (per-minute)
+
+
+def confirmed_minute_bars(
+    bars: Sequence[MinuteBar],
+    *,
+    fetched_at: datetime,
+    market: str = "KR",
+) -> tuple[MinuteBar, ...]:
+    """Return bars that were already closed at the immutable fetch timestamp.
+
+    KIS includes the currently forming minute.  Using fetch time, rather than a later read
+    time, also prevents a cached partial candle from becoming "confirmed" without a refetch.
+    """
+    tz_name = MARKET_TIMEZONES.get(market)
+    if tz_name is None:
+        raise ValueError(f"unknown market {market!r} (no timezone)")
+    if fetched_at.tzinfo is None or fetched_at.utcoffset() is None:
+        raise ValueError("fetched_at must be timezone-aware")
+    tz = ZoneInfo(tz_name)
+    current_minute = fetched_at.astimezone(tz).replace(second=0, microsecond=0)
+    return tuple(
+        bar
+        for bar in bars
+        if bar.timestamp.astimezone(tz).replace(second=0, microsecond=0) < current_minute
+    )
 
 
 def _to_float(value: object) -> float | None:
@@ -161,6 +187,10 @@ def parse_minute_bars(payload: dict, *, market: str = "KR") -> list[MinuteBar]:
             continue
         if vol is None or not math.isfinite(vol) or vol < 0.0:
             logger.debug("kis minute bar %s %s has unusable volume, skipping", date, hhmmss)
+            continue
+        issue = ohlcv_issue_values(o, h, low, c, vol)
+        if issue is not None:
+            logger.warning("kis minute bar %s %s rejected: %s", date, hhmmss, issue)
             continue
         bars.append(MinuteBar(timestamp=ts, open=o, high=h, low=low, close=c, volume=vol))
 

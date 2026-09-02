@@ -165,6 +165,7 @@ def test_run_manage_replay_aggregation():
     inputs = [_stop_hit_input("S1"), _stop_hit_input("S2"), _runner_input("R1")]
     s = run_manage_replay(inputs)
     assert s.n_campaigns == 3
+    assert s.status == "OK"
     assert 0.0 <= s.win_rate <= 1.0
     # 두 stop_hit 은 net<0(loss), runner 는 net>0 기대 → win_rate = 1/3
     assert s.win_rate == pytest.approx(1 / 3)
@@ -173,11 +174,17 @@ def test_run_manage_replay_aggregation():
     assert len(s.results) == 3
 
 
-def test_run_manage_replay_empty():
+def test_run_manage_replay_empty_is_no_evidence_not_zero():
+    """SB-4 MAJOR: 코호트 0건은 '무효 엣지 0R'(0.0)이 아니라 '측정 불가'(None + NO_EVIDENCE)다 —
+    0.0 이면 COMPLETED 영수증·대시보드에 실수 지표로 위장돼 실린다(forward 미경과에서 100% 재현)."""
     s = run_manage_replay([], skip_reasons={"no_path": 5})
     assert s.n_campaigns == 0
     assert s.n_skipped == 5
-    assert s.mean_net_r == 0.0 and s.win_rate == 0.0
+    assert s.status == "NO_EVIDENCE"
+    assert s.mean_net_r is None and s.median_net_r is None
+    assert s.mean_gross_r is None and s.win_rate is None and s.mean_bars_held is None
+    d = s.to_dict()
+    assert d["status"] == "NO_EVIDENCE" and d["mean_net_r"] is None and d["win_rate"] is None
 
 
 def test_run_manage_replay_carries_skip_reasons():

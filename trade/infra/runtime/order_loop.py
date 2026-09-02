@@ -319,6 +319,7 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from trade.strategy.scenario_matcher import project_candidate_for_playbook
 from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
 from trade.strategy.strategy_spec import (
     eligible_setup_playbooks,
@@ -3763,6 +3764,23 @@ def _evaluate_and_submit_entry(
     게이트 없음 → 발주 결정 byte-identical. 매핑 없음(secondary/비큐) = True(기존 거동). False = 재발주
     차단/원장 오류로 이 진입 스킵(no_submit). **결정불변**: 정상 경로에선 항상 True → 진입 결정 불변.
     """
+    _eligible = eligible_setup_playbooks(candidate)
+    _setup_playbook = primary_override or select_primary_playbook(
+        _eligible or candidate.allowed_playbooks, style=candidate.style
+    )
+    if _setup_playbook is not None:
+        projected = project_candidate_for_playbook(candidate, _setup_playbook)
+        if projected is None:
+            raise ValueError(
+                f"unsupported scenario setup {candidate.symbol}:{_setup_playbook}"
+            )
+        candidate = projected
+        # A match-set projection has already narrowed the candidate and overlaid this setup's exact
+        # scenario coordinates.  Keep Watcher's scenario-first lane active; an override would bypass
+        # those coordinates and price the entry from an unrelated flat support/resistance cluster.
+        # Explicit overrides remain intact for legacy candidates without a match-set.
+        if candidate.scenario_match_set is not None:
+            primary_override = None
     symbol = candidate.symbol
     # Today's volume (RVOL numerator) is reused from the snapshot the loop already pulled, so a
     # KisIndicatorFeed makes no duplicate quote call; feeds that don't need it ignore the kwarg.
@@ -5818,10 +5836,11 @@ def _tick_entry(
         #  · 2차 = eligible_setup_playbooks(PLAYBOOK_ORDER canonical·결정론 SSOT) 중 primary 제외 — 각
         #    primary_override 로 재평가(record_side_effects=False·이중 기록 방지). entry_evals 는 심볼 키(관측
         #    축)라 primary eval_row 로 기록(대시보드 하위호환).
-        _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
-        _secondary_pbs = [
-            pb for pb in eligible_setup_playbooks(candidate) if pb != _primary_pb
-        ]
+        _eligible = eligible_setup_playbooks(candidate)
+        _primary_pb = select_primary_playbook(
+            _eligible or candidate.allowed_playbooks, style=candidate.style
+        )
+        _secondary_pbs = [pb for pb in _eligible if pb != _primary_pb]
         # (setup_override, record_side_effects): primary(override=None → 내부 select_primary_playbook) 먼저.
         _setups: list[tuple[str | None, bool]] = [(None, True)]
         _setups.extend((pb, False) for pb in _secondary_pbs)

@@ -1,5 +1,7 @@
+import ast
 import contextlib
 import importlib.util
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +36,87 @@ def _worker_module():
     assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
+
+
+def test_worker_local_ollama_slot_is_single_flight_and_main_loop_never_waits() -> None:
+    worker = _worker_module()
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_entered = threading.Event()
+    results: list[str] = []
+
+    def first() -> str:
+        first_entered.set()
+        release_first.wait(timeout=5)
+        return "first"
+
+    def second() -> str:
+        second_entered.set()
+        return "second"
+
+    first_thread = threading.Thread(
+        target=lambda: results.append(worker._run_local_llm("first", first))
+    )
+    first_thread.start()
+    assert first_entered.wait(timeout=2)
+
+    # 시세 폴을 소유한 메인 루프는 슬롯을 기다리며 멈추지 않고 다음 틱으로 리포트를 미룬다.
+    ran, value = worker._try_run_local_llm("report", second)
+    assert (ran, value) == (False, None)
+    assert not second_entered.is_set()
+
+    second_thread = threading.Thread(
+        target=lambda: results.append(worker._run_local_llm("second", second))
+    )
+    second_thread.start()
+    assert not second_entered.wait(timeout=0.1)
+    release_first.set()
+    first_thread.join(timeout=2)
+    second_thread.join(timeout=2)
+
+    assert not first_thread.is_alive() and not second_thread.is_alive()
+    assert second_entered.is_set()
+    assert results == ["first", "second"]
+
+
+def test_worker_local_ollama_slot_is_released_after_producer_failure() -> None:
+    worker = _worker_module()
+
+    def fail() -> None:
+        raise RuntimeError("model failed")
+
+    with pytest.raises(RuntimeError, match="model failed"):
+        worker._run_local_llm("broken", fail)
+    assert worker._run_local_llm("recovery", lambda: "ok") == "ok"
+
+
+def test_worker_routes_every_local_ollama_consumer_through_one_slot() -> None:
+    """새 데몬을 더할 때 producer 직접호출로 단일 GPU 슬롯을 우회하지 못하게 잠근다."""
+    path = Path(__file__).resolve().parents[2] / "scripts/ops/stock_analysis_worker.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    producers = {
+        "refresh_interpretation_brief",
+        "produce_filing_digest",
+        "produce_public_figure_digest",
+        "produce_symbol_judgment",
+        "enrich_one_report_summary",
+        "drain_report_inbox",
+    }
+    direct_calls: set[str] = set()
+    routed: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        if node.func.id in producers:
+            direct_calls.add(node.func.id)
+        if node.func.id not in {"_run_local_llm", "_try_run_local_llm"} or len(node.args) < 2:
+            continue
+        producer = node.args[1]
+        if isinstance(producer, ast.Name):
+            routed.add(producer.id)
+
+    assert direct_calls == set()
+    assert routed == producers
 
 
 def test_worker_surface_refresh_requests_network_and_yields_to_runtime_writer(
@@ -106,7 +189,11 @@ def test_surface_enrichment_loop_refreshes_immediately_before_first_wait(monkeyp
     """앱이 워커를 띄우면 60초 타이머를 먼저 기다리지 않고 최신 시장판부터 만든다."""
     worker = _worker_module()
     calls: list[str] = []
-    monkeypatch.setattr(worker, "_refresh_snapshot", lambda: calls.append("refresh"))
+    monkeypatch.setattr(
+        worker,
+        "_refresh_snapshot",
+        lambda *, startup=False: calls.append("startup" if startup else "refresh"),
+    )
 
     def stop_after_first_refresh(_seconds):
         calls.append("sleep")
@@ -116,7 +203,26 @@ def test_surface_enrichment_loop_refreshes_immediately_before_first_wait(monkeyp
     with contextlib.suppress(KeyboardInterrupt):
         worker._surface_enrichment_loop()
 
-    assert calls == ["refresh", "sleep"]
+    assert calls == ["startup", "refresh", "sleep"]
+
+
+def test_startup_surface_refresh_forces_only_bounded_briefing_sources(monkeypatch) -> None:
+    worker = _worker_module()
+    settings = object()
+    refresh_calls: list[dict] = []
+    monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
+    monkeypatch.setattr(worker, "resolve_state_dir", lambda _settings: Path("state"))
+    monkeypatch.setattr(worker, "_desk_earnings_symbols", lambda _settings: ["005930"])
+    monkeypatch.setattr(
+        worker, "refresh_desk_market_data",
+        lambda _settings, **kwargs: refresh_calls.append(kwargs),
+    )
+    monkeypatch.setattr(worker, "export_surface_snapshot", lambda *_a, **_k: None)
+
+    assert worker._refresh_snapshot(startup=True) is True
+
+    assert refresh_calls[0]["only_sources"] == worker._STARTUP_BRIEFING_SOURCES
+    assert refresh_calls[0]["force_sources"] == worker._STARTUP_BRIEFING_SOURCES
 
 
 def _filing_digest_fixture(tmp_path, receipts: int):
@@ -1055,6 +1161,15 @@ def test_us_auto_scan_marks_done_only_after_valid_candidate_artifact(monkeypatch
     assert marker.is_file()
     assert worker._refresh_us_scan_once() is False
     assert len(calls) == 1
+
+
+def test_us_auto_scan_regular_slot_waits_for_complete_opening_window() -> None:
+    worker = _worker_module()
+    before = datetime(2026, 8, 5, 13, 59, tzinfo=UTC)  # 09:59 ET
+    ready = datetime(2026, 8, 5, 14, 0, tzinfo=UTC)     # 10:00 ET
+
+    assert worker._us_auto_scan_slot(now=before) is None
+    assert worker._us_auto_scan_slot(now=ready) == ("INTRADAY", "2026-08-05")
 
 
 def test_us_auto_scan_repairs_an_expired_artifact_even_when_a_done_marker_exists(

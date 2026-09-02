@@ -64,10 +64,11 @@ def _cand(
 
 
 def _cand_with_lineage() -> CandidateItem:
+    lineage_pit = "2026-06-26T00:00:00+00:00"
     evidence = CandidateEvidence(
         candidate_id="scan-1:005930", scan_run_id="scan-1", symbol="005930", market="KR",
         selection_rank=1, display_rank=1, origin="UNIVERSE_SCAN",
-        pit_cutoff=_TS, feature_revision="feature.rev1",
+        pit_cutoff=lineage_pit, feature_revision="feature.rev1",
         bar_revision="bars_aaaaaaaaaaaaaaaaaaaaaaaa",
     )
     predicate = PredicateRef(predicate_id="price_fresh", evaluator="mark_age_lte_60s")
@@ -77,12 +78,12 @@ def _cand_with_lineage() -> CandidateItem:
         symbol="005930", playbook="INTRADAY_ORB", strategy_id="S01_orb",
         strategy_revision="strategy.rev1", template_id="T01",
         status=ScenarioMatchStatus.SUPPORTED,
-        confirmation=(PredicateRef("orb_break", "price_gte_orb"),),
+        confirmation=(PredicateRef("orb_hold", "activation_policy"),),
         invalidation=(PredicateRef("orb_lost", "price_lte_orb_low"),),
         timeout=PredicateRef("timeout", "valid_until"), freshness=(predicate,),
         entry=72000.0, stop=70000.0, target=80000.0, rr=4.0, basis="orb",
         legs=(ScenarioLeg(1, 72000.0, "scenario"),), evidence_keys=(evidence.bar_revision,),
-        pit_cutoff=_TS, valid_until="2026-06-26T06:00:00+00:00",
+        pit_cutoff=lineage_pit, valid_until="2026-06-26T06:00:00+00:00",
     )
     match_set = ScenarioMatchSet(
         match_set_id="match-1", candidate_id=evidence.candidate_id,
@@ -847,11 +848,11 @@ def test_d2_costs_reduce_net_on_winning_trade(tmp_path):
     assert pnl.realized_r_multiple is not None
 
 
-def test_net_and_gross_r_keep_same_frozen_denominator_after_pyramid(tmp_path):
-    """추가매수로 Position의 현재 psr이 바뀌어도 net/gross R은 ENTRY_SNAPSHOT의 고정 1R을 공유한다."""
+def test_net_and_gross_r_use_realized_position_denominator_after_pyramid(tmp_path):
+    """추가매수 후 net/gross R은 관리가 실제 쓴 Position R을 공유하고 계획 R도 별도 보존한다."""
     from trade.learn.exit_attribution import build_closed_trades
     from trade.learn.measurement.shadow_trade_summary import gross_r
-    from trade.shared.contracts.trade_journal import ExitReason, TradeEvent
+    from trade.shared.contracts.trade_journal import ExitReason, RMultipleBasis, TradeEvent
 
     book = _entered(tmp_path)  # 최초 1R/주 = 2,000원
     key = next(iter(book.positions))
@@ -859,7 +860,8 @@ def test_net_and_gross_r_keep_same_frozen_denominator_after_pyramid(tmp_path):
         key, 10, price=74000.0, now=_NOW,
         snapshot=_snap(price=74000.0, best_ask_qty=100.0),
     )
-    assert _pos(book, "005930").position.per_share_risk != 2000.0
+    realized_psr = _pos(book, "005930").position.per_share_risk
+    assert realized_psr != 2000.0
     book._force_full_exit(
         key, _pos(book, "005930"), exit_price=69000.0,
         reason=ExitReason.PROTECTIVE_STOP_HIT, now=_NOW,
@@ -868,7 +870,10 @@ def test_net_and_gross_r_keep_same_frozen_denominator_after_pyramid(tmp_path):
 
     trade = build_closed_trades([TradeEvent.from_dict(e) for e in _events(tmp_path)])[0]
     assert trade.outcome is not None and trade.outcome.pnl is not None
-    denominator = 2000.0 * trade.outcome.closed_qty
+    denominator = realized_psr * trade.outcome.closed_qty
+    assert trade.outcome.risk_per_share == pytest.approx(realized_psr)
+    assert trade.outcome.planned_risk_per_share == pytest.approx(2000.0)
+    assert trade.outcome.r_multiple_basis is RMultipleBasis.REALIZED_ENTRY_MINUS_INITIAL_STOP
     assert trade.outcome.pnl.realized_r_multiple == pytest.approx(
         trade.outcome.pnl.realized_net_pnl_krw / denominator
     )

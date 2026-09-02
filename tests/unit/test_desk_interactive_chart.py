@@ -3,15 +3,34 @@ from pathlib import Path
 _HTML = Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
 
 
-def test_analysis_chart_uses_lightweight_charts_instead_of_static_canvas() -> None:
+def test_analysis_chart_prefers_lightweight_charts_and_keeps_an_internal_canvas_fallback() -> None:
     html = _HTML.read_text(encoding="utf-8")
     assert "lightweight-charts" in html
     assert 'id="tvChart"' in html
-    assert 'id="cvChart"' not in html
+    assert 'id="cvChart" hidden' in html
+    assert "#cvChart[hidden]{display:none;}" in html
     assert "LightweightCharts.createChart" in html
     assert "addCandlestickSeries" in html
     assert "addHistogramSeries" in html
     assert "handleScroll" in html and "handleScale" in html
+
+
+def test_analysis_chart_falls_back_to_saved_candles_when_the_cdn_renderer_is_missing() -> None:
+    html = _HTML.read_text(encoding="utf-8")
+    start = html.index("function drawAnalysisChart(data)")
+    body = html[start : html.index("function updateInteractiveBar", start)]
+
+    assert "drawInteractiveChart('tvChart',data)" in body
+    assert "catch(e){ error=e; destroyInteractiveChart(); }" in body
+    assert "fallback.hidden=false" in body
+    assert "drawStockChart('cvChart','cvTooltip',data)" in body
+    assert "내장 차트로 표시 중" in body
+    assert 'id="chartRendererNote" role="status"' in html
+
+    live = html[html.index("function refreshLiveAnalysisChart(code)") :]
+    live = live[: live.index("function startLiveChartPoll", 1)]
+    assert "fallback&&!fallback.hidden&&_lwcLastData" in live
+    assert "Object.assign({},_lwcLastData,{candles:merged})" in live
 
 
 def test_analysis_chart_preserves_overlays_and_consumes_guarded_live_bars() -> None:
@@ -138,15 +157,20 @@ def test_shadcn_inspired_surface_tokens_are_consistent() -> None:
 
 
 def test_chart_prior_close_prefers_live_quote_over_stale_scan_key_levels() -> None:
-    """스캔 prior_close 는 스캔일 기준이라 헤더 전일종가와 어긋날 수 있다 — 라이브 시세 분모 우선."""
+    """스캔 prior_close 는 스캔일 기준이라 헤더 전일종가와 어긋날 수 있다 — 라이브 시세 분모 우선.
+
+    NXT·NXT 마감 세션의 분모는 당일 정규장 종가라 '전일종가' 고정 라벨이 거짓이 된다
+    (2026-08-26 실사고) — 라벨은 세션에 따라 갈린다."""
     html = _HTML.read_text(encoding="utf-8")
     start = html.index("function assembleLevels")
-    body = html[start:start + 3500]
+    body = html[start:start + 4200]
     assert "quoteBasisClose(q)" in body
-    assert "시세 전일종가" in body
+    assert "시세 전일종가" in body and "시세 정규장종가" in body
     # 전일 기준은 스캔 단독 경로가 아니라 공통 우선순위 블록에서 붙인다.
     assert "lv(kl.prior_close,'전일종가'" not in body
-    assert "lv(priorClose,'전일종가'" in body
+    assert "lv(priorClose,basisIsRegularClose?'정규장종가':'전일종가'" in body
+    # NXT 마감 행은 공식 전일 종가(prev_close)를 별도 레벨로 함께 그린다.
+    assert "q.session==='NXT_CLOSE'&&q.prev_close!=null" in body
 
 
 def test_quote_header_refreshes_faster_than_marker_ttl() -> None:

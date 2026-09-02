@@ -42,7 +42,7 @@ import time as _time
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, fields
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -74,11 +74,30 @@ from trade.application.external_context_features import (
 )
 from trade.application.external_context_features import (
     build_signal_scorecard_section,
+    read_us_watchlist_symbols,
     refresh_external_context_features,
+    us_context_roots,
 )
 from trade.application.filing_digest import filing_digest_status, load_filing_digest
 from trade.application.market_brief_store import MarketBriefStore
 from trade.application.nominate_candidate import ScenarioEvaluationStore
+from trade.application.public_figure_digest import (
+    DOC_SCHEMA_VERSION as FIGURE_DOC_SCHEMA_VERSION,
+)
+from trade.application.public_figure_digest import (
+    PUBLIC_FIGURE_DIGEST_PROMPT_REVISION,
+    PUBLIC_FIGURE_DIGEST_SCHEMA_VERSION,
+    REACTION_ELIGIBLE_DAYS,
+    digest_cache_dir,
+    doc_cache_path,
+    interpret_post_reactions,
+    llm_digest_path,
+    reaction_cache_path,
+    watch_axis_plan,
+)
+from trade.application.public_figure_digest import (
+    REACTION_SCHEMA_VERSION as FIGURE_REACTION_SCHEMA_VERSION,
+)
 from trade.application.quote_poll import quote_marks_snapshot
 from trade.application.review_external_position import review_external_position
 from trade.application.run_experiment import ExperimentStore
@@ -87,12 +106,16 @@ from trade.application.toss_account_ledger import (
     classify_entry_style,
     load_entry_reviews,
 )
+from trade.entry.preentry_rescenario import PreEntryAction, decide_preentry_rescenario
 from trade.entry.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
 from trade.infra.desk_source_health_store import is_data_bearing_status
 from trade.infra.external_position_annotations import ExternalPositionAnnotationStore
 from trade.infra.macro_release_store import MacroReleaseStore
-from trade.infra.public_figure_store import PublicFigureStore
+from trade.infra.public_figure_store import (
+    PUBLIC_FIGURE_STORE_FILENAME,
+    PublicFigureStore,
+)
 from trade.infra.runtime.control_requests import RuntimeControlStore
 from trade.infra.runtime.heartbeat import heartbeat_age_seconds, read_heartbeat
 from trade.infra.runtime.idle_policy import (
@@ -169,8 +192,15 @@ from trade.shared.utils.atomic_json import (
 )
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha
-from trade.shared.utils.time_utils import market_trading_date, utc_now, utc_now_iso
-from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
+from trade.shared.utils.time_utils import (
+    is_expired,
+    market_trading_date,
+    utc_now,
+    utc_now_iso,
+)
+from trade.shared.utils.time_utils import (
+    parse_iso_or_none as _parse_iso,
+)
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.scenario_template import TEMPLATE_BY_ID
 from trade.strategy.strategy_spec import (
@@ -1070,20 +1100,59 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
     candidate_evidence = getattr(cv, "candidate_evidence", None) if cv is not None else None
     template_id = getattr(cv, "scenario_template_id", None) if cv is not None else None
     mark = marks.get(rec.symbol)
+    match_set = getattr(cv, "scenario_match_set", None) if cv is not None else None
+    hypothesis = None
+    if match_set is not None:
+        hypothesis = next(
+            (
+                outcome
+                for outcome in match_set.outcomes
+                if outcome.scenario_id == rec.scenario_id
+                and outcome.playbook == rec.playbook
+                and outcome.revision == getattr(rec, "scenario_revision", None)
+            ),
+            None,
+        )
+    current_price = _mark_price(mark)
+    capture_price = getattr(cv, "capture_price", None) if cv is not None else None
+    atr_at_scan = getattr(cv, "atr_at_scan", None) if cv is not None else None
+
+    def _distance_pct(base: float | None) -> float | None:
+        if base is None or not math.isfinite(base) or base <= 0:
+            return None
+        return round((float(rec.entry1) - base) / base * 100.0, 3)
+
+    entry_distance_atr = None
+    if (
+        current_price is not None
+        and atr_at_scan is not None
+        and math.isfinite(atr_at_scan)
+        and atr_at_scan > 0
+    ):
+        entry_distance_atr = round((float(rec.entry1) - current_price) / atr_at_scan, 3)
     situation, target_policy = _situation_target(
         resolve_strategy(rec.playbook) if rec.playbook else None, template_id
     )
+    scan_profile = getattr(rec, "scan_profile", None)
+    normalized_scan_profile = str(scan_profile or "").strip().upper()
+    execution_eligible = normalized_scan_profile != "CLOSE_REVIEW"
     return {
         # W7-3 2-lane 축(스캔 후보 vs 워치리스트 매매). origin = raw 출처(도메인 밖 값 정직 노출),
         # lane = 정규화(미지/부재 = scan). 기존 watching/entered 리스트는 보존(state 축과 직교).
         "origin": getattr(rec, "origin", "scan"),
         "lane": _scenario_lane(rec),
-        "current_price": _mark_price(mark),
+        "current_price": current_price,
         "current_price_asof": mark.get("asof") if isinstance(mark, dict) else None,
         "current_price_age_min": mark.get("age_minutes") if isinstance(mark, dict) else None,
         "current_price_stale": mark.get("stale") if isinstance(mark, dict) else None,
         "situation": situation,
         "target_policy": target_policy,
+        "execution_eligible": execution_eligible,
+        "execution_ineligible_reason": (
+            None
+            if execution_eligible
+            else "장 마감 후 산출된 분석 전용 계획이며 다음 정규장 전에 재검증이 필요합니다."
+        ),
         "scenario_id": rec.scenario_id,
         "scenario_revision": getattr(rec, "scenario_revision", None),
         "match_set_id": getattr(rec, "match_set_id", None),
@@ -1096,11 +1165,40 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
             if candidate_evidence is not None else None
         ),
         "symbol": rec.symbol,
+        "candidate_rank": getattr(cv, "rank", None) if cv is not None else None,
+        "candidate_context_score": getattr(cv, "context_score", None) if cv is not None else None,
+        "swing_context_score": getattr(cv, "swing_context_score", None) if cv is not None else None,
+        "capture_price": capture_price,
+        "atr_at_scan": atr_at_scan,
+        "entry_distance_pct": _distance_pct(current_price),
+        "capture_entry_distance_pct": _distance_pct(capture_price),
+        "entry_distance_atr": entry_distance_atr,
+        "scenario_basis": (
+            getattr(hypothesis, "basis", None)
+            if hypothesis is not None else getattr(cv, "scenario_basis", None)
+        ),
+        "thesis_text": getattr(cv, "thesis_text", None) if cv is not None else None,
+        "activation_required": list(getattr(cv, "activation_required", ()) or ()),
+        "confirmation_predicates": (
+            [ref.predicate_id for ref in hypothesis.confirmation]
+            if hypothesis is not None else []
+        ),
+        "invalidation_predicates": (
+            [ref.predicate_id for ref in hypothesis.invalidation]
+            if hypothesis is not None else list(getattr(rec, "invalidation", ()) or ())
+        ),
+        "freshness_predicates": (
+            [ref.predicate_id for ref in hypothesis.freshness]
+            if hypothesis is not None else []
+        ),
         "created_at": getattr(rec, "created_at", "") or None,  # 신규/전일 잔존 구분(대시보드 큐 출처 표시)
         "playbook": rec.playbook,
         "archetype": rec.archetype.value,
         "state": rec.state.value,
         "style": rec.style,
+        "trading_date": getattr(rec, "trading_date", None),
+        "scan_profile": scan_profile,
+        "coord_source": getattr(rec, "coord_source", None),
         # 2단 라벨(D3): 1차=어떤 스캔 전략이 뽑았나, 2차=어떤 진입 대기.
         "scan_strategy": rec.scan_strategy,
         "entry_strategy": rec.entry_strategy,
@@ -1153,6 +1251,7 @@ def build_scenarios_section(
     marks: dict[str, dict[str, Any]] | None = None,
     *,
     watchlist_count: int | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """진입 前(WATCH/APPROACH/TRIGGERED) + 진입 後(ENTERED_*) 시나리오 섹션.
 
@@ -1161,7 +1260,37 @@ def build_scenarios_section(
     (None = 미지 → 중립 문구). 스키마·랭킹·진입 무영향.
     """
     marks = marks or {}
-    w = [_scenario_view(r, marks) for r in watching]
+    w: list[dict[str, Any]] = []
+    inactive: list[dict[str, Any]] = []
+    for rec in watching:
+        row = _scenario_view(rec, marks)
+        if now is not None and is_expired(rec.expires_at, now):
+            row["lifecycle_status"] = "EXPIRED"
+            row["lifecycle_reason"] = "ttl_expired"
+            inactive.append(row)
+            continue
+        mark = marks.get(rec.symbol)
+        price = _mark_price(mark)
+        if price is None or (isinstance(mark, dict) and mark.get("stale") is True):
+            row["lifecycle_status"] = "FRESHNESS_UNKNOWN"
+            row["lifecycle_reason"] = "current_mark_missing_or_stale"
+        else:
+            decision = decide_preentry_rescenario(
+                entry1=rec.entry1,
+                stop=rec.stop,
+                target=rec.target,
+                last_price=price,
+                snapshot=None,
+                enabled=True,
+            )
+            if decision.action is PreEntryAction.ABORT:
+                row["lifecycle_status"] = "REBUILD_REQUIRED"
+                row["lifecycle_reason"] = decision.reason
+                inactive.append(row)
+                continue
+            row["lifecycle_status"] = "ACTIVE"
+            row["lifecycle_reason"] = decision.reason
+        w.append(row)
     e = [_scenario_view(r, marks) for r in entered]
     # W7-3: lane 별(스캔/워치리스트) honest-blank 사유. lane 은 watching+entered 를 통틀어 집계
     # (state 축과 직교) — 한 lane 이 두 리스트 어디에도 없으면 그 lane 은 0건(정상 대기). 기존
@@ -1172,6 +1301,8 @@ def build_scenarios_section(
     return {
         "watching": w,
         "entered": e,
+        "inactive": inactive,
+        "inactive_count": len(inactive),
         "lane_blank_reasons": {
             "scan": None if lane_counts["scan"] else "스캔 후보 시나리오 0건(정상).",
             "watchlist": (
@@ -1180,7 +1311,13 @@ def build_scenarios_section(
             ),
         },
         "blank_reason": (
-            None if (w or e) else "시나리오 큐 0건(정상 — 스캔 후보 미적재/전부 만료)."
+            None
+            if (w or e)
+            else (
+                f"활성 시나리오 0건(재산출 대기 · 구 시나리오 {len(inactive)}건 제외)."
+                if inactive
+                else "시나리오 큐 0건(정상 — 스캔 후보 미적재/전부 만료)."
+            )
         ),
         "error": None,
     }
@@ -2519,6 +2656,7 @@ def _read_scenarios(
     marks: dict[str, dict[str, Any]],
     *,
     watchlist_count: int | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     try:
         store = ScenarioQueueStore(scenario_queue_path(state_dir))
@@ -2528,10 +2666,14 @@ def _read_scenarios(
         return {
             "watching": [],
             "entered": [],
+            "inactive": [],
+            "inactive_count": 0,
             "blank_reason": None,
             "error": f"시나리오 큐 손상: {exc}"[:300],
         }
-    return build_scenarios_section(watching, entered, marks, watchlist_count=watchlist_count)
+    return build_scenarios_section(
+        watching, entered, marks, watchlist_count=watchlist_count, now=now
+    )
 
 
 def _read_watchlist(
@@ -2551,6 +2693,55 @@ def _read_watchlist(
     return build_watchlist_section(
         records, marks, eod_marks=eod_marks if isinstance(eod_marks, dict) else None
     )
+
+
+def _ownership_registration_rows(
+    kr_rows: Sequence[dict[str, Any]],
+    state_dir: Path,
+    *,
+    kr_error: object = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """KR 표면 + US 활성 관심종목을 ownership 관측 등록집합으로 합친다.
+
+    US 원장은 공용 ``WatchlistCurationStore`` 판독 경로를 재사용한다. 파일 부재는 아직 US 관심종목이
+    없는 정상 상태지만, 손상은 빈 등록집합으로 숨기지 않고 호출자가 ``PARTIAL`` 로 각인할 오류다.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for source in kr_rows:
+        if not isinstance(source, dict):
+            continue
+        symbol = str(source.get("symbol") or "").strip().upper()
+        if not symbol:
+            continue
+        market = str(source.get("market") or "KR").strip().upper()
+        identity = (market, symbol)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rows.append({**source, "symbol": symbol, "market": market})
+
+    roots = us_context_roots(state_dir)
+    if roots is None:  # ``state_dir`` 가 필수인 현재 호출에서는 방어 분기다.
+        return rows, None
+    symbols, note = read_us_watchlist_symbols(roots)
+    for symbol in sorted(symbols):
+        normalized = str(symbol or "").strip().upper()
+        identity = ("US", normalized)
+        if not normalized or identity in seen:
+            continue
+        seen.add(identity)
+        rows.append({
+            "symbol": normalized,
+            "name": normalized,
+            "market": "US",
+            "registration_source": "US_WATCHLIST",
+        })
+    errors = [str(kr_error)[:300]] if kr_error else []
+    if note and note.startswith("UNREADABLE:"):
+        errors.append(f"US 워치리스트 손상: {note}"[:300])
+    error = " | ".join(errors)[:300] or None
+    return rows, error
 
 
 def _read_latest_candidate(
@@ -3557,7 +3748,10 @@ def _fear_greed_section(gauge: Any) -> dict[str, Any]:
         "component_count": gauge.component_count,
         "components": [
             {"key": c.key, "label": c.label, "value": c.value, "unit": c.unit,
-             "score": c.score, "available": c.available, "detail": c.detail}
+             "score": c.score, "available": c.available, "detail": c.detail,
+             # 재료별 관측 시각 — 화면이 "각 재료를 언제 불러왔는가"를 정확히 말할 수 있어야
+             # 한다(owner 2026-08-26: 낡은 재료가 시각 없이 합성돼 '탐욕'으로 위장된 실사고).
+             "observed_at_utc": c.observed_at_utc}
             for c in gauge.components
         ],
         "blank_reason": gauge.blank_reason,
@@ -3618,18 +3812,27 @@ def _kr_night_blank(reason: str, *, status: str = "EMPTY") -> dict[str, Any]:
     }
 
 
-def _us_futures_change_pcts(futures_section: Any) -> list[float]:
-    """``_us_futures_live`` 섹션에서 ES/NQ 등락%만 뽑는다(재조회 0 — 같은 관측을 재사용)."""
+def _us_futures_change_marks(futures_section: Any) -> tuple[list[float], str | None]:
+    """``_us_futures_live`` 섹션에서 ES/NQ 등락% + **대표 관측 시각**(가장 오래된 기여 시각)을
+    뽑는다(재조회 0 — 같은 관측을 재사용). 시각은 행의 ``market_time_utc``(거래소 체결시각)
+    우선, 없으면 섹션 ``fetched_at_utc``. 하나도 못 정하면 None — 공포탐욕 신선도 게이트가
+    그 재료를 제외한다(시각 없는 재료를 신선으로 강등하지 않는다).
+    """
     if not isinstance(futures_section, dict):
-        return []
-    out: list[float] = []
+        return [], None
+    section_at = futures_section.get("fetched_at_utc")
+    pcts: list[float] = []
+    times: list[str | None] = []
     for row in futures_section.get("rows") or []:
         if not isinstance(row, dict):
             continue
         pct = _finite(row.get("change_pct"))
         if pct is not None:
-            out.append(pct)
-    return out
+            pcts.append(pct)
+            times.append(row.get("market_time_utc") or section_at)
+    from trade.observe.providers.night_market import oldest_observed_iso
+
+    return pcts, oldest_observed_iso(times)
 
 
 def _kr_night_live(
@@ -3637,6 +3840,7 @@ def _kr_night_live(
     provider: Any = None,
     *,
     us_futures_pcts: Sequence[float] = (),
+    us_futures_observed_at: str | None = None,
 ) -> dict[str, Any]:
     """KR 야간 시장 축 섹션(토큰화 perp · GDR · 야간선물 · 공포탐욕). TTL 캐시·fail-soft.
 
@@ -3675,7 +3879,10 @@ def _kr_night_live(
         provider = _kr_night_provider
 
     try:
-        section = _kr_night_section(provider.snapshot(us_futures_pcts=us_futures_pcts))
+        section = _kr_night_section(provider.snapshot(
+            us_futures_pcts=us_futures_pcts,
+            us_futures_observed_at=us_futures_observed_at,
+        ))
     except Exception as exc:  # provider 는 축별 자체 fail-soft — 도달 = 계약 파손이므로 사유를 남긴다
         log.debug("kr_night_live_failed", extra={"error": repr(exc)[:120]})
         return _kr_night_blank(f"야간 축 조립 실패({type(exc).__name__}).")
@@ -4289,7 +4496,7 @@ def _read_us_market(state_dir: Path) -> dict[str, Any]:
     ``_us_realtime_live``(KIS · SH-8.14-A)가 ``index_live``/``sectors_live`` 로 따로 낸다 —
     나이가 다른 두 사실을 한 키에 합치지 않는다(합치면 소비자가 어느 쪽이 지금인지 구분 못 한다)."""
     path = state_dir / "us_market_brief.json"
-    blank = {"quotes": [], "news": [], "kst_date": None, "fetched_at_utc": None,
+    blank = {"schema_version": None, "quotes": [], "news": [], "kst_date": None, "fetched_at_utc": None,
              "market_data_at_utc": None,
              "blank_reason": "us_market_brief 캐시 없음 — FINNHUB_API_KEY 미배선 또는 러너 미가동"}
     raw = read_json_or_none(path)
@@ -4338,8 +4545,25 @@ def _read_us_market(state_dir: Path) -> dict[str, Any]:
         earnings.append({
             "date": str(e.get("date")), "symbol": str(e.get("symbol")),
             "hour": e.get("hour") if isinstance(e.get("hour"), str) else None,
+            "quarter": (
+                e.get("quarter") if isinstance(e.get("quarter"), int)
+                and not isinstance(e.get("quarter"), bool) else None
+            ),
+            "year": (
+                e.get("year") if isinstance(e.get("year"), int)
+                and not isinstance(e.get("year"), bool) else None
+            ),
             "eps_estimate": _finite(e.get("eps_estimate")),
             "revenue_estimate": _finite(e.get("revenue_estimate")),
+            "eps_prior_year_actual": _finite(e.get("eps_prior_year_actual")),
+            "eps_prior_year_period": (
+                str(e.get("eps_prior_year_period"))
+                if e.get("eps_prior_year_period") else None
+            ),
+            "eps_yoy_status": str(e.get("eps_yoy_status") or "UNAVAILABLE"),
+            "eps_yoy_delta": _finite(e.get("eps_yoy_delta")),
+            "eps_yoy_pct": _finite(e.get("eps_yoy_pct")),
+            "eps_yoy_reason": str(e.get("eps_yoy_reason") or "") or None,
         })
     econ = []
     for e in raw.get("econ_calendar") or []:
@@ -4387,6 +4611,9 @@ def _read_us_market(state_dir: Path) -> dict[str, Any]:
         except (OSError, OverflowError, ValueError):
             market_data_at_utc = None
     return {
+        "schema_version": (
+            str(raw.get("schema_version")) if raw.get("schema_version") else None
+        ),
         "quotes": quotes, "news": news, "sectors": sectors, "earnings": earnings,
         "econ_calendar": econ,
         "kst_date": raw.get("kst_date") if isinstance(raw.get("kst_date"), str) else None,
@@ -4398,7 +4625,96 @@ def _read_us_market(state_dir: Path) -> dict[str, Any]:
     }
 
 
-def _read_macro_release_analysis(state_dir: Path) -> dict[str, Any]:
+def _project_prediction_markets(value: object) -> list[dict[str, Any]]:
+    """Whitelist finalized on-chain CONTEXT_ONLY fills; malformed rows are not promoted."""
+    if not isinstance(value, list):
+        return []
+    projected: list[dict[str, Any]] = []
+    for raw in value[:12]:
+        if not isinstance(raw, dict):
+            continue
+        probability = _finite(raw.get("probability"))
+        if (
+            probability is None
+            or not 0.0 <= probability <= 1.0
+            or raw.get("provider") != "POLYMARKET"
+            or raw.get("provider_route") != "POLYGON_ONCHAIN"
+            or raw.get("probability_basis") != "LAST_CONFIRMED_ONCHAIN_FILL"
+            or raw.get("mapping_basis") != "EXACT_ONCHAIN_TOKEN_REGISTRY"
+            or raw.get("confirmation_basis") != "POLYGON_FINALIZED_BLOCK_TAG"
+            or raw.get("chain_id") != 137
+            or raw.get("decision_use") != "CONTEXT_ONLY"
+        ):
+            continue
+        source_url = str(raw.get("source_url") or "")[:500]
+        if not source_url.startswith("https://polymarket.com/event/"):
+            source_url = ""
+        evidence_url = str(raw.get("evidence_url") or "")[:500]
+        if not re.fullmatch(
+            r"https://polygonscan\.com/tx/0x[0-9a-fA-F]{64}#eventlog",
+            evidence_url,
+        ):
+            evidence_url = ""
+        token_id = str(raw.get("outcome_token_id") or "")[:78]
+        block_number = raw.get("block_number")
+        log_index = raw.get("log_index")
+        if (
+            not token_id.isdigit()
+            or int(token_id) <= 0
+            or isinstance(block_number, bool)
+            or not isinstance(block_number, int)
+            or block_number < 0
+            or isinstance(log_index, bool)
+            or not isinstance(log_index, int)
+            or log_index < 0
+        ):
+            continue
+        volume = _finite(raw.get("volume_usd"))
+        liquidity = _finite(raw.get("liquidity_usd"))
+        projected.append({
+            "provider": "POLYMARKET",
+            "provider_route": "POLYGON_ONCHAIN",
+            "mapping_id": str(raw.get("mapping_id") or "")[:160] or None,
+            "market_id": None,
+            "condition_id": str(raw.get("condition_id") or "")[:160] or None,
+            "outcome_token_id": token_id,
+            "market_slug": str(raw.get("market_slug") or "")[:240] or None,
+            "question": str(raw.get("question") or "")[:500] or None,
+            "outcome_label": str(raw.get("outcome_label") or "")[:120] or None,
+            "probability": probability,
+            "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
+            "observed_at_utc": str(raw.get("observed_at_utc") or "")[:80] or None,
+            "provider_updated_at_utc": (
+                str(raw.get("provider_updated_at_utc") or "")[:80] or None
+            ),
+            "market_closes_at_utc": (
+                str(raw.get("market_closes_at_utc") or "")[:80] or None
+            ),
+            "volume_usd": volume if volume is None or volume >= 0 else None,
+            "liquidity_usd": liquidity if liquidity is None or liquidity >= 0 else None,
+            "source_url": source_url or None,
+            "evidence_url": evidence_url or None,
+            "mapping_basis": "EXACT_ONCHAIN_TOKEN_REGISTRY",
+            "identity_verification": (
+                "FINALIZED_TRANSACTION_CONDITION_AND_TOKEN_ID"
+            ),
+            "chain_id": 137,
+            "confirmation_basis": "POLYGON_FINALIZED_BLOCK_TAG",
+            "exchange": str(raw.get("exchange") or "")[:32] or None,
+            "exchange_address": str(raw.get("exchange_address") or "")[:42] or None,
+            "side": str(raw.get("side") or "")[:8] or None,
+            "block_number": block_number,
+            "block_hash": str(raw.get("block_hash") or "")[:66] or None,
+            "transaction_hash": str(raw.get("transaction_hash") or "")[:66] or None,
+            "log_index": log_index,
+            "decision_use": "CONTEXT_ONLY",
+        })
+    return projected
+
+
+def _read_macro_release_analysis(
+    state_dir: Path, now: datetime | None = None
+) -> dict[str, Any]:
     path = state_dir / "macro_releases.sqlite3"
     if not path.exists():
         return {
@@ -4410,18 +4726,56 @@ def _read_macro_release_analysis(state_dir: Path) -> dict[str, Any]:
             "blank_reason": "공식 macro PIT 스냅샷 없음",
         }
     try:
-        events = MacroReleaseStore(path).latest(None, None)
+        cutoff = now or utc_now()
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=UTC)
+        cutoff = cutoff.astimezone(UTC)
+        # Upcoming schedules belong to the calendar card, not to "발표 해석".  The old unbounded
+        # read fed the oldest schedule-only rows to a UI ``slice(0, 12)`` and made current releases
+        # look permanently UNOBSERVED.
+        events = MacroReleaseStore(path).latest(
+            (cutoff - timedelta(days=90)).isoformat(), cutoff.isoformat()
+        )
         rows = [
             {
                 **interpret_macro_release(event, event.get("reactions") or {}),
                 # 해석 산출에는 **도착시각**이 없다. 결정 피처의 PIT 게이트는 사건 시각이 아니라
-                # 수집 시각만 쓰므로(사건 시각 폴백 = lookahead), 원 이벤트의 수집 시각을 그대로
-                # 실어 보낸다 — 없으면 그 행은 증거가 될 수 없고 그 사실이 그대로 드러난다.
-                "received_at_utc": event.get("received_at_utc"),
+                # 수집 시각만 쓰므로(사건 시각 폴백 = lookahead), **actual 이 처음 관측된 시각**
+                # (store fold 파생 — 감사 A5)을 우선 싣는다.  구 수집분은 received_at_utc 가 매
+                # 사이클 갱신돼 "언제 알게 됐나"가 전진하던 결함이 있었다.
+                "received_at_utc": (
+                    event.get("actual_first_captured_at_utc") or event.get("received_at_utc")
+                ),
+                "scheduled_at_utc": event.get("scheduled_at_utc"),
+                "released_at_utc": event.get("released_at_utc"),
+                "actual": event.get("actual"),
+                "unit": event.get("unit"),
+                "data_period": event.get("data_period"),
+                "actual_source": event.get("actual_source"),
+                "actual_series_id": event.get("actual_series_id"),
+                "actual_basis": event.get("actual_basis"),
+                "quality": event.get("quality"),
+                # 반응 관측 상세(macro_reaction_collector 산출) — interpret 가 쓰는 reactions/
+                # confirmation 에 더해 화면 타임라인·근거 라벨·결손 사유를 그대로 투영한다.
+                "reaction_timeline": event.get("reaction_timeline"),
+                "reaction_basis": event.get("reaction_basis"),
+                "reaction_gaps": event.get("reaction_gaps"),
+                "reaction_windows_min": event.get("reaction_windows_min"),
+                "reaction_captured_at_utc": event.get("reaction_captured_at_utc"),
+                # 컨센서스 출처·수집시각(PIT 증빙) — 예상 열의 근거를 화면이 말할 수 있게 한다.
+                "survey_consensus": event.get("survey_consensus"),
+                "consensus_source": event.get("consensus_source"),
+                "consensus_captured_at_utc": event.get("consensus_captured_at_utc"),
             }
             for event in events
             if isinstance(event, dict)
         ]
+        rows.sort(
+            key=lambda row: str(
+                row.get("released_at_utc") or row.get("scheduled_at_utc") or ""
+            ),
+            reverse=True,
+        )
     except (OSError, ValueError, TypeError) as exc:
         return {
             "schema": "macro_release_analysis.v1",
@@ -4431,15 +4785,94 @@ def _read_macro_release_analysis(state_dir: Path) -> dict[str, Any]:
             "error": f"macro release store unreadable: {type(exc).__name__}",
             "blank_reason": None,
         }
+    observed_count = sum(row.get("what_changed") != "ACTUAL_UNAVAILABLE" for row in rows)
+    # ── 다음 발표(upcoming) — 같은 원장의 미래 일정 행을 예상(설문/모델)과 함께 투영한다.
+    # 과거 해석과 분리된 별도 목록이다(발표 해석 rows 에 미래 일정을 섞으면 UNOBSERVED 로 오염).
+    upcoming: list[dict[str, Any]] = []
+    try:
+        future_events = MacroReleaseStore(path).latest(
+            cutoff.isoformat(), (cutoff + timedelta(days=45)).isoformat()
+        )
+    except (OSError, ValueError, TypeError):
+        future_events = []
+    for event in future_events:
+        if not isinstance(event, dict) or event.get("actual") is not None:
+            continue
+        scheduled = str(event.get("scheduled_at_utc") or "")
+        if not scheduled:
+            continue
+        upcoming.append({
+            "event_id": event.get("event_id"),
+            "kind": event.get("kind"),
+            "scheduled_at_utc": scheduled,
+            "survey_consensus": event.get("survey_consensus"),
+            "survey_consensus_raw": event.get("survey_consensus_raw"),
+            "consensus_source": event.get("consensus_source"),
+            "consensus_captured_at_utc": event.get("consensus_captured_at_utc"),
+            "model_nowcast": event.get("model_nowcast"),
+            "model_nowcast_as_of": event.get("model_nowcast_as_of"),
+            "model_nowcast_source": event.get("model_nowcast_source"),
+            # 특정 결과조건의 시장확률. 설문/모델 예상 수치와 단위가 달라 별도 배열로만 낸다.
+            "prediction_markets": _project_prediction_markets(
+                event.get("prediction_markets")
+            ),
+            "prediction_market_captured_at_utc": event.get(
+                "prediction_market_captured_at_utc"
+            ),
+            "quality": event.get("quality"),
+            "source_url": event.get("source_url"),
+        })
+    upcoming.sort(key=lambda row: str(row.get("scheduled_at_utc") or ""))
+    # ── 반응 이력 요약(시장변동예측 재료) — **자기 PIT 관측**(+30분 확인창)의 kind별 축 분포.
+    # 예측 수치를 만들지 않는다: 관측된 표본의 중앙값·범위·n 만 낸다(소표본은 n 이 말한다).
+    reaction_history: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        kind = str(row.get("kind") or "")
+        reactions = row.get("transmission") or {}
+        if not kind or not isinstance(reactions, dict) or not reactions:
+            continue
+        bucket = reaction_history.setdefault(kind, {"n": 0, "axes": {}})
+        bucket["n"] += 1
+        for axis, value in reactions.items():
+            if not isinstance(value, (int, float)):
+                continue
+            bucket["axes"].setdefault(str(axis), []).append(float(value))
+    for bucket in reaction_history.values():
+        summarized: dict[str, Any] = {}
+        for axis, values in bucket["axes"].items():
+            ordered = sorted(values)
+            mid = len(ordered) // 2
+            median = (
+                ordered[mid] if len(ordered) % 2
+                else (ordered[mid - 1] + ordered[mid]) / 2.0
+            )
+            summarized[axis] = {
+                "median_pct": round(median, 4),
+                "min_pct": round(ordered[0], 4),
+                "max_pct": round(ordered[-1], 4),
+                "n": len(ordered),
+            }
+        bucket["axes"] = summarized
     return {
         "schema": "macro_release_analysis.v1",
-        "status": "OBSERVED" if rows else "EMPTY",
+        "status": "OBSERVED" if observed_count else "PENDING_ACTUAL" if rows else "EMPTY",
         "as_of": max(
             (str(event.get("received_at_utc") or "") for event in events), default=""
         ) or None,
         "rows": rows,
+        "upcoming": upcoming,
+        "reaction_history": reaction_history,
+        "reaction_history_basis": "관측된 발표의 +30분 확인창 % 변화 — 예측이 아니라 표본 분포",
+        "observed_count": observed_count,
+        "unobserved_count": len(rows) - observed_count,
         "error": None,
-        "blank_reason": None if rows else "공식 일정·발표 행 없음",
+        "blank_reason": (
+            None
+            if observed_count
+            else "최근 90일 공식 일정은 있으나 실제값이 확인된 발표가 없습니다."
+            if rows
+            else "최근 90일 공식 발표 행 없음"
+        ),
     }
 
 
@@ -4500,8 +4933,128 @@ def _read_source_health(state_dir: Path) -> dict[str, Any]:
     }
 
 
+def _parse_utc_instant(value: object) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+def _figure_digest_projection(cache_dir: Path, post_id: str) -> dict[str, Any]:
+    """post 별 원문 실독 다이제스트 투영 — 없음/실패를 '정상'으로 위장하지 않는다.
+
+    검수 반영: ①원문 fetch 의 결정적 REJECTED 는 "대기"가 아니라 수집 불가로 말한다(S2-3)
+    ②(원문 지문·프롬프트 계약) 신원이 현재와 다르면 구 산출을 현재 것처럼 내보내지 않는다
+    (S2-5) ③절단·실독 URL 을 함께 실어 화면에서 대조 가능하게 한다(S2-4·S3-2).
+    """
+    try:
+        doc = read_json_or_none(doc_cache_path(cache_dir, post_id)) if post_id else None
+        raw = read_json_or_none(llm_digest_path(cache_dir, post_id)) if post_id else None
+    except ValueError:  # 비정형 post_id — 섹션 전체를 BROKEN 으로 끌고 가지 않는다
+        doc = raw = None
+    doc_record = (
+        doc if isinstance(doc, dict)
+        and doc.get("schema_version") == FIGURE_DOC_SCHEMA_VERSION
+        and doc.get("post_id") == post_id
+        else None
+    )
+    if doc_record is not None and doc_record.get("status") == "REJECTED":
+        return {
+            "status": "DOC_REJECTED",
+            "reason": (
+                f"원문 수집 불가 — {doc_record.get('reject_reason') or '사유 미기록'}"
+            ),
+        }
+    if not (
+        isinstance(raw, dict)
+        and raw.get("schema_version") == PUBLIC_FIGURE_DIGEST_SCHEMA_VERSION
+        and raw.get("post_id") == post_id
+    ):
+        return {
+            "status": "PENDING",
+            "reason": "원문 AI 해석 대기 — 분석 워커의 로컬 LLM 슬롯이 아직 생산하지 않았습니다",
+        }
+    if raw.get("prompt_revision") != PUBLIC_FIGURE_DIGEST_PROMPT_REVISION:
+        return {
+            "status": "STALE_IDENTITY",
+            "reason": "해석 계약(프롬프트)이 갱신돼 재생산 대기 중입니다",
+            "model": raw.get("model"),
+            "created_at_utc": raw.get("created_at_utc"),
+        }
+    if doc_record is not None and doc_record.get("status") == "FETCHED":
+        expected = str(doc_record.get("text_sha256") or "")[:16]
+        if expected and raw.get("source_doc_fingerprint") != expected:
+            return {
+                "status": "STALE_IDENTITY",
+                "reason": "원문이 갱신돼 재생산 대기 중입니다",
+                "model": raw.get("model"),
+                "created_at_utc": raw.get("created_at_utc"),
+            }
+    if raw.get("status") != "PRODUCED" or not isinstance(raw.get("digest"), dict):
+        return {
+            "status": "REJECTED",
+            "reason": str(raw.get("reject_reason") or "다이제스트 폐기(사유 미기록)"),
+            "model": raw.get("model"),
+            "created_at_utc": raw.get("created_at_utc"),
+        }
+    digest = raw["digest"]
+    return {
+        "status": "PRODUCED",
+        "summary": digest.get("summary"),
+        "key_points": digest.get("key_points") or [],
+        "stance": digest.get("stance"),
+        "stance_evidence": digest.get("stance_evidence"),
+        "model": raw.get("model"),
+        "prompt_revision": raw.get("prompt_revision"),
+        "created_at_utc": raw.get("created_at_utc"),
+        "source_truncated": bool(doc_record.get("text_truncated"))
+        if doc_record is not None else None,
+        "source_read_url": (
+            doc_record.get("followed_url") or doc_record.get("source_url")
+        ) if doc_record is not None else None,
+        "authority": "CONTEXT_ONLY",
+    }
+
+
+def _figure_reaction_projection(
+    cache_dir: Path, post_id: str, category: object, published_at_utc: object,
+) -> dict[str, Any] | None:
+    """확인 자산 반응 관측 + 결정적 우호/부담 판정(read-time — 정책 갱신이 즉시 반영)."""
+    axes, _want_kr = watch_axis_plan(category)
+    if not axes:
+        return None
+    try:
+        raw = read_json_or_none(reaction_cache_path(cache_dir, post_id)) if post_id else None
+    except ValueError:
+        raw = None
+    record = (
+        raw if isinstance(raw, dict)
+        and raw.get("schema_version") == FIGURE_REACTION_SCHEMA_VERSION
+        else None
+    )
+    if record is None:
+        # 검수 S3-1: 수집 자격 창(60일) 밖 post 를 "관측 대기"로 표기하면 영원한 거짓 대기다.
+        published = _parse_utc_instant(published_at_utc)
+        if published is not None and (
+            datetime.now(UTC) - published
+        ) > timedelta(days=REACTION_ELIGIBLE_DAYS):
+            return {
+                "confirmation": "NOT_COLLECTED",
+                "confirmation_ko": (
+                    f"관측 창({REACTION_ELIGIBLE_DAYS}일) 밖 발표라 반응을 수집하지 않습니다"
+                ),
+                "axis_rows": [],
+                "kr_next_session": {"status": "NOT_APPLICABLE", "rows": []},
+            }
+    return interpret_post_reactions(category, record)
+
+
 def _read_public_figure_posts(state_dir: Path) -> dict[str, Any]:
-    path = state_dir / "public_figure_posts.sqlite3"
+    path = state_dir / PUBLIC_FIGURE_STORE_FILENAME
     if not path.exists():
         return {
             "schema": "public_figure_posts.v1",
@@ -4527,8 +5080,21 @@ def _read_public_figure_posts(state_dir: Path) -> dict[str, Any]:
                 ),
                 **interpret_public_figure_post(source),
             }
+            # owner 2026-08-26: 템플릿 위에 실물을 얹는다 — ①원문 실독 LLM 다이제스트
+            # ②확인 자산 실관측 + 결정적 우호/부담 판정. LOW(행정 공지)는 화면에서 제외되는
+            # 행이라 투영을 붙이지 않는다(파일 읽기 낭비 + 소비자 없음).
+            post_id = str(source.get("post_id") or "")
+            original_digest: dict[str, Any] | None = None
+            reaction_reading: dict[str, Any] | None = None
+            if str(interpretation.get("relevance") or "").upper() != "LOW":
+                cache_dir = digest_cache_dir(state_dir)
+                original_digest = _figure_digest_projection(cache_dir, post_id)
+                reaction_reading = _figure_reaction_projection(
+                    cache_dir, post_id, interpretation.get("category"),
+                    source.get("published_at_utc"),
+                )
             rows.append({
-                "post_id": str(source.get("post_id") or ""),
+                "post_id": post_id,
                 "person_id": str(source.get("person_id") or ""),
                 "display_name": str(source.get("display_name") or ""),
                 "platform": str(source.get("platform") or ""),
@@ -4543,6 +5109,8 @@ def _read_public_figure_posts(state_dir: Path) -> dict[str, Any]:
                     if isinstance(symbol, str)
                 ],
                 "interpretation": interpretation,
+                "original_digest": original_digest,
+                "reaction_reading": reaction_reading,
             })
     except (OSError, ValueError, TypeError) as exc:
         return {
@@ -4801,7 +5369,12 @@ def _ownership_events_from_analysis(
                 continue
             for source in (governance.get(key) or [])[:12]:
                 if isinstance(source, dict):
-                    destination.append({"symbol": symbol, "event_type": event_type, **source})
+                    destination.append({
+                        "symbol": symbol,
+                        "market": market,
+                        "event_type": event_type,
+                        **source,
+                    })
     return dart, sec
 
 
@@ -5048,7 +5621,9 @@ def build_surface_snapshot(
     watchlist_count = (
         None if watchlist_section.get("error") else len(watchlist_section.get("rows") or [])
     )
-    scenarios_section = _read_scenarios(state_dir, marks, watchlist_count=watchlist_count)
+    scenarios_section = _read_scenarios(
+        state_dir, marks, watchlist_count=watchlist_count, now=now
+    )
     # R2: 포지션 행에 소속 시나리오 계획 stop + 실행 stop 괴리율 각인(표시↔실행 발산 감시·in-place·신규 저장 0).
     annotate_position_plan_stops(positions_section, scenarios_section)
     position_rows = positions_section.get("rows")
@@ -5128,6 +5703,11 @@ def build_surface_snapshot(
             / "universe"
             / "nasdaq_screener.json"
         ),
+    )
+    ownership_registration_rows, ownership_registration_error = _ownership_registration_rows(
+        watchlist_section.get("rows") or [],
+        state_dir,
+        kr_error=watchlist_section.get("error"),
     )
     try:
         experiment_store = ExperimentStore(state_dir)
@@ -5211,12 +5791,17 @@ def build_surface_snapshot(
         kr_network = _kr_index_live(settings)
         # 미 선물 등락은 **이미 조회된 값을 그대로 넘긴다**(공포탐욕 재료 때문에 Yahoo 를 두 번
         # 부르지 않는다 — 같은 사실의 두 관측은 나이가 갈려 화면에서 서로 어긋난다).
+        # 관측 시각도 함께 넘긴다 — 시각 없는 재료는 공포탐욕 신선도 게이트가 제외한다.
+        us_futures_pcts, us_futures_observed_at = _us_futures_change_marks(
+            us_network["futures_live"]
+        )
         kr_night_network = _kr_night_live(
             settings,
-            us_futures_pcts=_us_futures_change_pcts(us_network["futures_live"]),
+            us_futures_pcts=us_futures_pcts,
+            us_futures_observed_at=us_futures_observed_at,
         )
         tokenized_markets_network = _tokenized_markets_live()
-        stock_whale_network = _stock_whale_live(watchlist_section.get("rows") or [])
+        stock_whale_network = _stock_whale_live(ownership_registration_rows)
         # 벤치마크 레이스(일봉 4심볼 · 6시간 TTL). 봇 축은 이 러너가 쓰는 **같은 파티션**의 청산
         # 원장을 읽는다 — 모드를 라벨로 실어 소비자가 어느 원장의 곡선인지 안다.
         benchmark_race_network = _benchmark_race_live(
@@ -5295,12 +5880,13 @@ def build_surface_snapshot(
 
     dart_ownership, sec_ownership = _ownership_events_from_analysis(company_analysis_section)
     stock_ownership_section = build_stock_ownership_radar(
-        watchlist_section.get("rows") or [],
+        ownership_registration_rows,
         dart=dart_ownership,
         sec=sec_ownership,
         derivative=stock_whale_network,
+        registration_error=ownership_registration_error,
     )
-    macro_release_analysis_section = _read_macro_release_analysis(state_dir)
+    macro_release_analysis_section = _read_macro_release_analysis(state_dir, now)
     public_figure_section = _read_public_figure_posts(state_dir)
     watchlist_disclosures_section = _read_watchlist_disclosures(resolve_observe_dir(settings))
     source_health_section = _read_source_health(state_dir)
@@ -5487,6 +6073,124 @@ def build_desk_surface_projection(snapshot: dict[str, Any]) -> dict[str, Any]:
         brief_projection["history"] = {}
         brief_projection["history_delivery"] = "DURABLE_STORE_ONLY"
         projected["market_briefs"] = brief_projection
+    return projected
+
+
+_BRIEFING_SURFACE_KEYS = frozenset({
+    "schema_version", "generated_at_utc", "source_as_of", "data_status",
+    "data_freshness", "system", "benchmark_race", "briefing_session", "candidates",
+    "company_analysis", "customs_trade", "external_context_features", "intake_funnel",
+    "interpretation", "kr_earnings", "kr_index_live", "kr_market_news", "kr_night_live",
+    "linked_ideas", "macro_kr", "macro_release_analysis", "market_briefs",
+    "market_flow_analysis", "market_flows", "open_gap_forecast", "public_figure_posts",
+    "sector_flow", "sector_rs", "signal_scorecard", "stock_ownership_radar",
+    "tokenized_markets", "us_market", "watchlist", "watchlist_disclosures",
+    "watchlist_news",
+})
+
+_BRIEF_CANDIDATE_FIELDS = frozenset({
+    "symbol", "name", "context_score", "scan_strategy", "sector_rs_flag",
+    "scenario_match_set", "scenario_match_status", "current_price",
+})
+_BRIEF_WATCHLIST_FIELDS = frozenset({
+    "symbol", "name", "market", "active", "action_state", "registered_at",
+    "observed_price", "current_price", "current_price_asof", "current_price_age_min",
+    "current_price_stale", "price_basis",
+})
+_BRIEF_EXTERNAL_CONTEXT_FIELDS = frozenset({
+    "symbol", "aggregate_score", "coverage", "quality_status", "judgment_status",
+    "judged_delta", "judged_applied_score", "clamped", "judgment_reason",
+})
+
+
+def _brief_row(row: object, fields: frozenset[str]) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    return {key: row[key] for key in fields if key in row}
+
+
+def build_briefing_surface_projection(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Small, loss-audited projection used only by the Desk briefing view.
+
+    The full Desk surface remains the authority for analysis/portfolio/system views.  This
+    projection keeps every top-level section read by ``renderBrief`` while replacing the three
+    largest row bodies with the exact fields that briefing cards consume.  Counts and health
+    envelopes stay intact so slimming can never masquerade as source-level absence.
+    """
+    projected = {
+        key: snapshot[key]
+        for key in _BRIEFING_SURFACE_KEYS
+        if key in snapshot
+    }
+    projected["projection"] = "DESK_BRIEFING_V1"
+
+    candidates = snapshot.get("candidates")
+    if isinstance(candidates, dict):
+        section = dict(candidates)
+        source_rows = candidates.get("top")
+        if not isinstance(source_rows, list):
+            source_rows = candidates.get("items") if isinstance(candidates.get("items"), list) else []
+        rows = [
+            slim for row in source_rows[:20]
+            if (slim := _brief_row(row, _BRIEF_CANDIDATE_FIELDS)) is not None
+        ]
+        section["top"] = rows
+        section["items"] = rows
+        section["omitted_item_count"] = max(0, len(candidates.get("items") or []) - len(rows))
+        projected["candidates"] = section
+
+    analyses = snapshot.get("company_analysis")
+    if isinstance(analyses, dict):
+        section = dict(analyses)
+        items: list[dict[str, Any]] = []
+        for item in analyses.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            full = item.get("full") if isinstance(item.get("full"), dict) else {}
+            news = full.get("news") if isinstance(full.get("news"), list) else []
+            if not news:
+                continue
+            identity = full.get("identity") if isinstance(full.get("identity"), dict) else {}
+            items.append({
+                "symbol": item.get("symbol"),
+                "market": item.get("market"),
+                "full": {"identity": {"market": identity.get("market")}, "news": news},
+            })
+        section["items"] = items
+        section["omitted_analysis_count"] = max(0, len(analyses.get("items") or []) - len(items))
+        section["delivery"] = "BRIEFING_NEWS_ONLY"
+        projected["company_analysis"] = section
+
+    watchlist = snapshot.get("watchlist")
+    if isinstance(watchlist, dict):
+        section = dict(watchlist)
+        section["rows"] = [
+            slim for row in watchlist.get("rows") or []
+            if (slim := _brief_row(row, _BRIEF_WATCHLIST_FIELDS)) is not None
+        ]
+        section.pop("transition_events", None)
+        projected["watchlist"] = section
+
+    context = snapshot.get("external_context_features")
+    if isinstance(context, dict):
+        section = dict(context)
+        section["rows"] = [
+            slim for row in context.get("rows") or []
+            if (slim := _brief_row(row, _BRIEF_EXTERNAL_CONTEXT_FIELDS)) is not None
+        ]
+        projected["external_context_features"] = section
+
+    watch_news = snapshot.get("watchlist_news")
+    if isinstance(watch_news, dict):
+        section = dict(watch_news)
+        rows: list[dict[str, Any]] = []
+        for row in watch_news.get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            rows.append({**row, "items": list(row.get("items") or [])[:1]})
+        section["rows"] = rows
+        projected["watchlist_news"] = section
+
     return projected
 
 

@@ -46,7 +46,8 @@ The loop (over accumulated or replayed candidate cohorts):
      With small T most runs PROMOTE NOTHING — that is CORRECT (§G), not a bug; the record says so.
 
   4. **Promotion record** — surviving configs/tags + their per-cohort DSR/PBO/lift evidence + cohort
-     dates → a JSON record under ``shared/improvement/`` (gitignored, like ``verdict_reports``). This
+     dates → a JSON record under ``data/learning/improvement/`` (``paths.improvement_dir`` —
+     gitignored, like ``verdict_reports``; 구 ``shared/improvement/`` 루트는 S7-W2 에서 폐지). This
      is the CALIBRATION INPUT: "these tags/configs have measured, out-of-sample,
      non-overfit edge → candidates for family-weight." It does NOT auto-assign family weights (that
      stays a deferred human/calibration decision per V3 ⑤). The loop PRODUCES the evidence.
@@ -546,6 +547,11 @@ class PromotionRecord:
     # dates to hold out) where the tag pre-screen and the DSR share one population → F2 caveat APPLIES.
     selection_mode: str = "held_out"
     f2_caveat_applies: bool = False        # True in pooled mode — a promotion here is NOT bias-controlled
+    # Where the candidate cohort came from (SB-4 funnel honesty): "accumulated_files" = live-produced
+    # candidate files passed in; "historical_replay_reduced_funnel" = files built by historical_replay,
+    # whose funnel omits status/news/fundamentals/disclosure providers → those tag families are
+    # definitionally absent, so any promotion here is evidence about the REDUCED funnel only.
+    cohort_source: str = "accumulated_files"
     aibrain_trial_contract_hint: tuple[dict, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict:
@@ -565,6 +571,7 @@ class PromotionRecord:
             "insufficient_evidence": self.insufficient_evidence,
             "selection_mode": self.selection_mode,
             "f2_caveat_applies": self.f2_caveat_applies,
+            "cohort_source": self.cohort_source,
             "note": self.note,
             "aibrain_trial_contract_hint": list(self.aibrain_trial_contract_hint),
         }
@@ -622,8 +629,14 @@ def build_promotion_record(
     forward_days: int,
     git_sha: str | None,
     selection_mode: str = "pooled",
+    cohort_source: str = "accumulated_files",
 ) -> PromotionRecord:
     """Assemble the promotion record from the adjudicated verdicts (honest small-T posture).
+
+    ``cohort_source`` ("accumulated_files" | "historical_replay_reduced_funnel") is PERSISTED
+    (SB-4): a replay-built cohort ran a REDUCED funnel (no status/news/fundamentals/disclosure
+    providers — those tag families definitionally absent), so its promotion evidence is about the
+    reduced price/daily-structure funnel, not the full live strategy. The note says so explicitly.
 
     ``selection_mode`` ("held_out" | "pooled") is PERSISTED so a consumer can tell a bias-controlled
     promotion from a pooled one (Codex F2): in pooled mode the F2 caveat applies and the note says so.
@@ -637,6 +650,12 @@ def build_promotion_record(
         # ("held_out") by the `pooled = selection_mode == "pooled"` test below — a typo must not
         # silently claim selection-bias control (Codex audit-2 #5).
         raise ValueError(f"selection_mode must be 'held_out' or 'pooled', got {selection_mode!r}")
+    if cohort_source not in ("accumulated_files", "historical_replay_reduced_funnel"):
+        # Same fail-loud posture: a typo must not silently claim the cohort was live-accumulated.
+        raise ValueError(
+            "cohort_source must be 'accumulated_files' or 'historical_replay_reduced_funnel', "
+            f"got {cohort_source!r}"
+        )
     promoted = tuple(v for v in verdicts if v.promoted)
     not_promoted = tuple(v for v in verdicts if not v.promoted)
     # insufficient = we couldn't even run the multi-cohort test (fewer than min_cohorts cohorts), OR
@@ -658,6 +677,14 @@ def build_promotion_record(
             "⚠️ POOLED selection mode (too few distinct dates to hold out): the tag pre-screen and "
             "the DSR share ONE population → F2 selection-bias is NOT controlled; treat any promotion "
             "as a WEAK candidate (not out-of-sample bias-controlled). " + note
+        )
+    if cohort_source == "historical_replay_reduced_funnel":
+        note = (
+            "⚠️ REPLAY COHORT — REDUCED FUNNEL: candidates were built by historical_replay, which "
+            "runs the scanner with ONLY daily bars (no status/news/fundamentals/disclosure "
+            "providers → 수급·공시·펀더·뉴스 계열 태그는 정의상 0건). Promotion evidence here is "
+            "about the reduced price/daily-structure funnel, NOT the full live strategy funnel. "
+            + note
         )
     cohort_dates_all = [list(c.dates) for c in cohorts]
     hints = tuple(
@@ -686,6 +713,7 @@ def build_promotion_record(
         insufficient_evidence=insufficient,
         selection_mode=selection_mode,
         f2_caveat_applies=pooled,
+        cohort_source=cohort_source,
         note=note,
         aibrain_trial_contract_hint=hints,
     )
@@ -706,6 +734,7 @@ def run_improvement_loop(
     fetch_fn=None,
     history_provider=None,
     selection_mode: str = "pooled",
+    cohort_source: str = "accumulated_files",
     now_iso: str | None = None,
 ) -> PromotionRecord:
     """Pure core: entries + tag_verdict report → promotion record (network only via ``fetch_fn``).
@@ -774,6 +803,7 @@ def run_improvement_loop(
         forward_days=forward_days,
         git_sha=git_sha,
         selection_mode=selection_mode,
+        cohort_source=cohort_source,
     )
 
 
@@ -901,7 +931,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--min-cohorts", type=int, default=2, help="independent cohorts to require (>=2)")
     p.add_argument("--max-hypotheses", type=int, default=24)
     p.add_argument("--git-sha", default=None, help="record this cohort's git_sha provenance")
-    p.add_argument("--out", default=None, help="promotion record JSON (atomic). default=shared/improvement/")
+    p.add_argument(
+        "--out", default=None,
+        help="promotion record JSON (atomic). default=data/learning/improvement/ (paths.improvement_dir)",
+    )
     p.add_argument("--log-json", action="store_true")
     return p.parse_args(argv)
 
@@ -931,6 +964,7 @@ def main(argv: list[str] | None = None) -> int:
     candidate_files: list[str]
     if args.candidates_file:
         candidate_files = list(args.candidates_file)
+        cohort_source = "accumulated_files"
     else:
         # No files passed → reuse historical_replay to BUILD a cohort of look-ahead-gated files.
         from trade.learn.measurement.historical_replay import (
@@ -947,6 +981,8 @@ def main(argv: list[str] | None = None) -> int:
         log.info("improvement_loop: replaying %d dates into %s", len(dates), replay_dir)
         summary = replay_dates(dates, replay_dir, market=args.market)
         candidate_files = [str(p) for p in summary.candidate_files]
+        # SB-4 funnel honesty: replay runs a REDUCED funnel (daily bars only) — stamp the record.
+        cohort_source = "historical_replay_reduced_funnel"
         if not candidate_files:
             log.error("historical_replay produced no candidate files — nothing to measure")
             return 1
@@ -1011,6 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
         label=f"{args.market}_improvement_loop",
         git_sha=args.git_sha,
         selection_mode=selection_mode,
+        cohort_source=cohort_source,
         now_iso=now_iso,  # same clock as the tag-side completeness gate (single convention)
         history_provider=(forward_source.get_daily_history if forward_source else None),
     )

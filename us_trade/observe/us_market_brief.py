@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +25,11 @@ logger = logging.getLogger(__name__)
 
 # 캐시 파일명(SSOT — surface_export 가 같은 이름을 읽는다).
 US_MARKET_BRIEF_FILENAME = "us_market_brief.json"
+US_MARKET_BRIEF_SCHEMA_VERSION = "us_market_brief.v2"
 _NEWS_LIMIT = 8  # 브리핑 헤드라인 수(표시용 — 과다 나열 방지)
+# 화면이 쓰는 예정 실적 상한과 동일. 전 종목 과거 실적을 추가 호출하지 않고 실제 표시 후보만
+# exact 회계분기 join한다. 기본 일 갱신 16콜 + 최대 12 unique-symbol 콜 = 무료 60콜/분 내 bounded burst.
+_EARNINGS_YOY_LIMIT = 12
 
 
 def _read_cache(path: Path) -> dict[str, Any] | None:
@@ -32,6 +38,126 @@ def _read_cache(path: Path) -> dict[str, Any] | None:
         return d if isinstance(d, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def _finite(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _eps_yoy_comparison(estimate: object, prior_actual: object) -> dict[str, Any]:
+    """예정 EPS와 전년 동일 회계분기 실제 EPS의 결정적 읽기(투자판정 아님)."""
+    current = _finite(estimate)
+    prior = _finite(prior_actual)
+    if current is None or prior is None:
+        return {
+            "eps_yoy_status": "UNAVAILABLE",
+            "eps_yoy_delta": None,
+            "eps_yoy_pct": None,
+        }
+    delta = current - prior
+    pct = (delta / abs(prior) * 100.0) if prior > 0 else None
+    if current == prior:
+        status = "UNCHANGED"
+    elif prior < 0 <= current:
+        status = "TURN_TO_PROFIT"
+    elif prior >= 0 > current:
+        status = "TURN_TO_LOSS"
+    elif prior < 0 and current < 0:
+        status = "LOSS_NARROWING" if delta > 0 else "LOSS_WIDENING"
+    else:
+        status = "PROFIT_GROWTH" if delta > 0 else "PROFIT_DECLINE"
+    return {
+        "eps_yoy_status": status,
+        "eps_yoy_delta": delta,
+        # 적자 분모의 부호반전 %는 '성장률'처럼 읽히기 쉬워 내지 않는다. 원값·delta는 보존한다.
+        "eps_yoy_pct": pct,
+    }
+
+
+def _enrich_upcoming_earnings(
+    client: Any,
+    rows: list[dict[str, Any]],
+    *,
+    limit: int = _EARNINGS_YOY_LIMIT,
+) -> list[dict[str, Any]]:
+    """표시 예정 행만 전년 동일 fiscal quarter 실제 EPS와 exact join한다.
+
+    ``quarter/year``가 없으면 날짜 근접으로 찍지 않는다. 호출 실패·과거 실제값 부재·일일 상한은
+    각각 reason으로 남고, 예정 EPS 자체는 그대로 표시된다.
+    """
+    enriched: list[dict[str, Any]] = []
+    displayed = 0
+    history_cache: dict[str, tuple[list[dict[str, Any]] | None, str | None]] = {}
+    for raw in rows:
+        row = {
+            **raw,
+            "eps_prior_year_actual": None,
+            "eps_prior_year_period": None,
+            "eps_yoy_status": "UNAVAILABLE",
+            "eps_yoy_delta": None,
+            "eps_yoy_pct": None,
+            "eps_yoy_reason": None,
+        }
+        estimate = _finite(row.get("eps_estimate"))
+        revenue_estimate = _finite(row.get("revenue_estimate"))
+        if estimate is not None or revenue_estimate is not None:
+            displayed += 1
+        quarter = row.get("quarter")
+        fiscal_year = row.get("year")
+        symbol = str(row.get("symbol") or "").strip().upper()
+        if estimate is None:
+            row["eps_yoy_reason"] = "EPS_ESTIMATE_MISSING"
+        elif not (
+            symbol and isinstance(quarter, int) and not isinstance(quarter, bool)
+            and 1 <= quarter <= 4
+            and isinstance(fiscal_year, int) and not isinstance(fiscal_year, bool)
+        ):
+            row["eps_yoy_reason"] = "FISCAL_IDENTITY_MISSING"
+        elif displayed > max(0, limit):
+            row["eps_yoy_reason"] = "DISPLAY_ENRICHMENT_LIMIT"
+        else:
+            cached_history = history_cache.get(symbol)
+            if cached_history is None:
+                try:
+                    history = client.fetch_company_earnings(
+                        symbol=symbol,
+                        limit=12,
+                        raise_on_error=True,
+                    )
+                except Exception:
+                    history_cache[symbol] = (None, "HISTORY_SOURCE_UNAVAILABLE")
+                else:
+                    history_cache[symbol] = (history, None)
+                cached_history = history_cache[symbol]
+            history, history_error = cached_history
+            if history_error is not None or history is None:
+                row["eps_yoy_reason"] = history_error or "HISTORY_SOURCE_UNAVAILABLE"
+            else:
+                prior = next(
+                    (
+                        event for event in history
+                        if str(event.get("symbol") or "").strip().upper() == symbol
+                        if event.get("quarter") == quarter
+                        and event.get("year") == fiscal_year - 1
+                        and _finite(event.get("eps_actual")) is not None
+                    ),
+                    None,
+                )
+                if prior is None:
+                    row["eps_yoy_reason"] = "PRIOR_YEAR_ACTUAL_NOT_RETURNED"
+                else:
+                    prior_actual = _finite(prior.get("eps_actual"))
+                    row.update(_eps_yoy_comparison(estimate, prior_actual))
+                    row["eps_prior_year_actual"] = prior_actual
+                    row["eps_prior_year_period"] = str(prior.get("period") or "") or None
+        enriched.append(row)
+    return enriched
 
 
 def refresh_us_market_brief(
@@ -68,6 +194,7 @@ def refresh_us_market_brief(
         # 스키마 업그레이드 재fetch: 오늘자라도 "sectors" 키가 없으면(구 스키마 캐시) stale 취급 —
         # 새 필드가 다음 날까지 빈 채 남는 것 방지. 정상 운영에선 하루 1회 그대로.
         if (cached is not None and cached.get("kst_date") == today_kst
+                and cached.get("schema_version") == US_MARKET_BRIEF_SCHEMA_VERSION
                 and "sectors" in cached and "earnings" in cached
                 and "econ_calendar" in cached):
             if official_econ is not None and cached.get("econ_calendar") != official_econ:
@@ -82,6 +209,7 @@ def refresh_us_market_brief(
                 return cached
             if cached is None and official_econ:
                 brief = {
+                    "schema_version": US_MARKET_BRIEF_SCHEMA_VERSION,
                     "kst_date": today_kst,
                     "fetched_at_utc": utc_now_iso(),
                     "quotes": [], "sectors": [], "earnings": [], "news": [],
@@ -97,12 +225,15 @@ def refresh_us_market_brief(
         sectors = client.fetch_us_sector_snapshot()  # 섹터 로테이션 11종(owner — 어느 섹터가 핫했나)
         news = client.fetch_market_news(limit=_NEWS_LIMIT)  # fail-soft: 실패 = []
         # 미장 실적 캘린더(향후 14일·일 1콜 — plan_desk_report §3). amc/bmo = 내일 국장 갭 축.
-        from datetime import date, timedelta
         _d0 = date.fromisoformat(f"{today_kst[:4]}-{today_kst[4:6]}-{today_kst[6:]}") \
             if len(today_kst) == 8 else date.fromisoformat(today_kst)
-        earnings = client.fetch_earnings_calendar(
-            from_date=_d0.isoformat(), to_date=(_d0 + timedelta(days=14)).isoformat(),
+        earnings = sorted(
+            client.fetch_earnings_calendar(
+                from_date=_d0.isoformat(), to_date=(_d0 + timedelta(days=14)).isoformat(),
+            ),
+            key=lambda row: (row["date"], row["symbol"]),
         )
+        earnings = _enrich_upcoming_earnings(client, earnings)
         if official_econ is not None:
             econ = official_econ
         else:
@@ -124,6 +255,7 @@ def refresh_us_market_brief(
             # 직전 캘린더를 승계해 load_us_event_soon 게이트가 조용히 꺼지는 것을 막는다.
             econ = cached["econ_calendar"]
         brief = {
+            "schema_version": US_MARKET_BRIEF_SCHEMA_VERSION,
             "kst_date": today_kst,
             "fetched_at_utc": utc_now_iso(),
             "quotes": [
@@ -143,7 +275,7 @@ def refresh_us_market_brief(
                 key=lambda r: r["change_pct"], reverse=True,
             ),
             # 미장 실적 캘린더(향후 14일·date 오름차순 — 표시가 곧 일정표).
-            "earnings": sorted(earnings, key=lambda r: (r["date"], r["symbol"])),
+            "earnings": earnings,
             # R5: 미 경제지표 일정(핵심 지표만·이름 화이트리스트).
             "econ_calendar": econ,
             # url = 클릭 이동(owner "제목만 띡 = 알 수 없다") · summary = Finnhub 제공 요약(해석 재료).
@@ -230,8 +362,6 @@ def read_us_event_soon(state_dir: str | Path, *, now=None) -> bool | None:
         logger.warning("us_market_brief: 이벤트 캘린더 스키마 결손 — econ_calendar 부재")
         return None
     try:
-        from datetime import date, timedelta
-
         kst = market_trading_date("KR", now)
         d0 = (
             date.fromisoformat(f"{kst[:4]}-{kst[4:6]}-{kst[6:]}")
@@ -242,8 +372,13 @@ def read_us_event_soon(state_dir: str | Path, *, now=None) -> bool | None:
         logger.warning("us_market_brief: 이벤트 창 기준일 산출 실패 — %s", exc)
         return None
     window = {d0.isoformat(), (d0 + timedelta(days=1)).isoformat()}
+    # 게이트 권위 = **공식 일정**만(감사 A7).  보조(비문서화 무료 export) 전용 행이 게이트 일수를
+    # 늘리면, 스위치 하나로 비공식 소스가 신규 진입 보류를 만들 수 있다.  quality 가
+    # SUPPLEMENTAL* 인 행은 표시·예상 축으로만 쓰고 게이트 계산에서 제외한다.
     return any(
-        isinstance(e, dict) and e.get("date") in window
+        isinstance(e, dict)
+        and e.get("date") in window
+        and not str(e.get("quality") or "").startswith("SUPPLEMENTAL")
         for e in cached["econ_calendar"]
     )
 
@@ -265,6 +400,7 @@ def load_us_event_soon(state_dir: str | Path, *, now=None) -> bool:
 __all__ = [
     "EVENT_GATE_UNREADABLE",
     "US_MARKET_BRIEF_FILENAME",
+    "US_MARKET_BRIEF_SCHEMA_VERSION",
     "load_us_event_soon",
     "read_us_event_soon",
     "refresh_us_market_brief",

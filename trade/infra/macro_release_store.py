@@ -127,13 +127,24 @@ class MacroReleaseStore:
                 """
             ).fetchall()
         accumulated: dict[str, dict[str, Any]] = {}
+        arrivals: dict[str, dict[str, str]] = {}
         for event_id, captured_at, payload in records:
             if as_of_utc and str(captured_at) > as_of_utc:
                 continue
             target = accumulated.setdefault(event_id, {})
-            for key, value in json.loads(payload).items():
+            decoded = json.loads(payload)
+            # 도착시각 파생(감사 A5): 수집기가 매 사이클 행을 새로 만들며 ``received_at_utc`` 를
+            # 갱신해 "언제 알게 됐나"가 매일 전진하던 결함의 원장측 정본.  스냅샷 자체는 불변이고,
+            # 여기서 **처음 관측된 시각**을 ledger 순서로 파생해 함께 낸다.
+            stamps = arrivals.setdefault(event_id, {})
+            stamps.setdefault("first_captured_at_utc", str(captured_at))
+            if decoded.get("actual") is not None:
+                stamps.setdefault("actual_first_captured_at_utc", str(captured_at))
+            for key, value in decoded.items():
                 if value is not None or key not in target:
                     target[key] = value
+        for event_id, target in accumulated.items():
+            target.update(arrivals.get(event_id, {}))
         selected: list[dict[str, Any]] = []
         for row in accumulated.values():
             event_time = str(

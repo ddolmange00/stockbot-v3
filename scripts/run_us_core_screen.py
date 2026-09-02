@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""US-1 — 미장 횡단면 펀더멘털 스크린 생성 + forward 예측 등록 (one-shot·오프라인).
+"""US-1 — 미장 횡단면 펀더멘털 스크린 생성 + forward 등록·정산 (one-shot·오프라인).
 
 두 가지를 한 번에 한다.
 
 1. **스크린 생성**: SEC compact 재무 캐시(``data/us/observe/sec_facts/``) + NASDAQ screener 캐시
    (섹터·시총 USD) + per-date 미장 OHLCV 원장(``data/us/state/us_market_ohlcv_history/``)을 조립해
    그날의 ``market="US"`` :class:`CoreScreenSnapshot` 을 ``data/us/observe/core_screen/`` 에 쓴다.
-2. **forward 등록**: 그 등재일의 예측을 판정 계약과 함께
-   ``data/us/learning/us_core_screen_forward.json`` 에 등록한다(정산은 후속 — 등록부 docstring).
+2. **forward 등록·정산**: 그 등재일의 예측을 판정 계약과 함께
+   ``data/us/learning/us_core_screen_forward.json`` 에 등록하고, 이미 +5/+21/+63 거래일이 도래한
+   과거 등재일의 ``NEXT_OPEN_TO_CLOSE`` 를 같은 가격 원장에서 정산한다.
 
 ## 네트워크 0 · 자격증명 0
 
@@ -65,7 +66,9 @@ from trade.shared.paths import (  # noqa: E402
 from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
 
 from us_trade.learn.us_core_screen_forward import (  # noqa: E402
+    read_us_forward_report,
     register_us_core_screen_forward,
+    settle_us_core_screen_forward,
 )
 from us_trade.observe.providers.sec_facts_store import (  # noqa: E402
     load_us_sec_facts,
@@ -90,6 +93,7 @@ from us_trade.strategy.us_core_screen import (  # noqa: E402
     build_us_core_screen,
     has_corporate_action_jump,
     intermediate_momentum,
+    median_dollar_volume_usd,
     us_axis_values_from_facts,
 )
 
@@ -164,7 +168,9 @@ def _print_top(snapshot: CoreScreenSnapshot, count: int) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="US-1 미장 횡단면 펀더멘털 스크린 + forward 등록")
+    p = argparse.ArgumentParser(
+        description="US-1 미장 횡단면 펀더멘털 스크린 + forward 등록·정산"
+    )
     p.add_argument("--state-dir", default=DATA_STATE_DIR, help="SU-1 유니버스 마스터가 있는 자리")
     p.add_argument("--us-state-dir", default=US_DATA_STATE_DIR, help="미장 일봉 원장 루트")
     p.add_argument("--observe-dir", default=US_DATA_OBSERVE_DIR)
@@ -234,6 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     end_floor = sessions[
         last - params.momentum_end_days - params.momentum_anchor_tolerance_days
     ].strftime(fmt)
+    liquidity_start = sessions[last - params.liquidity_window_days + 1].strftime(fmt)
     price_asof = latest.strftime(fmt)
     trading_date = latest.isoformat()
 
@@ -242,18 +249,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     ledger_days = store.load_cached_trading_days()
     symbols = [row[0] for row in universe]
-    momentum_series = (
-        store.close_series(symbols, start=mom_start, end=mom_end) if ledger_days else {}
-    )
-    latest_closes = (
-        store.close_series(symbols, start=price_asof, end=price_asof)
-        if ledger_days
-        else {}
+    # 모멘텀·최근가·유동성을 한 번의 날짜 파일 순회로 읽는다. 전 유니버스 × 날짜 파일을
+    # 지표마다 다시 열면 같은 원장을 세 번 읽게 되고, 세 판독 사이에 파일 집합이 달라질 여지도 있다.
+    bar_series = (
+        store.bar_series(symbols, start=mom_start, end=price_asof) if ledger_days else {}
     )
     value_asof = _value_asof(args.observe_dir)
 
     inputs: list[UsScreenInput] = []
     facts_found = 0
+    liquidity_found = 0
     corporate_action_suspect = 0
     for symbol, name, exchange in universe:
         reasons: list[str] = []
@@ -271,7 +276,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         reasons.extend(axis_reasons)
 
-        series = momentum_series.get(symbol, ())
+        symbol_bars = bar_series.get(symbol, ())
+        series = tuple(
+            (bar.date, bar.close) for bar in symbol_bars if bar.date <= mom_end
+        )
         momentum = intermediate_momentum(
             series,
             start_deadline=start_deadline,
@@ -288,7 +296,21 @@ def main(argv: list[str] | None = None) -> int:
                 reasons.append(
                     "momentum_window_unusable" if series else "momentum_history_missing"
                 )
-        close_rows = latest_closes.get(symbol, ())
+        liquidity_bars = tuple(
+            bar for bar in symbol_bars if bar.date >= liquidity_start
+        )
+        dollar_volume = median_dollar_volume_usd(
+            liquidity_bars, min_bars=params.liquidity_min_bars
+        )
+        if dollar_volume is None:
+            reasons.append(
+                "liquidity_window_unusable" if liquidity_bars else "liquidity_history_missing"
+            )
+        else:
+            liquidity_found += 1
+        latest_bar = next(
+            (bar for bar in reversed(symbol_bars) if bar.date == price_asof), None
+        )
         used_financials = any(value is not None for value in axis_values.values())
 
         inputs.append(
@@ -305,8 +327,9 @@ def main(argv: list[str] | None = None) -> int:
                     US_AXIS_OPERATING_CASH_FLOW_TO_ASSETS
                 ],
                 momentum_12_1=momentum,
-                close=close_rows[-1][1] if close_rows else None,
-                close_date=close_rows[-1][0] if close_rows else "",
+                median_dollar_volume_usd=dollar_volume,
+                close=latest_bar.close if latest_bar is not None else None,
+                close_date=latest_bar.date if latest_bar is not None else "",
                 fiscal_period_end=(
                     facts.fiscal_period_end if facts is not None and used_financials else ""
                 ),
@@ -340,6 +363,7 @@ def main(argv: list[str] | None = None) -> int:
         f"us core screen {snapshot.trading_date}: 유니버스 {snapshot.universe_count} · "
         f"재무보유 {facts_found} · 랭킹 {snapshot.ranked_count} · "
         f"제외 {len(snapshot.exclusions)} · 모멘텀창 {mom_start}~{mom_end} · "
+        f"유동성 {liquidity_found}종목({liquidity_start}~{price_asof}) · "
         f"가격원장 {len(ledger_days)}세션 · 재무 asof {value_asof or '—'} · "
         f"섹터 asof {sector_asof or '—'} → {out_path}"
     )
@@ -378,9 +402,36 @@ def main(argv: list[str] | None = None) -> int:
         snapshot_file=out_path,
         generated_at_utc=now.isoformat(),
     )
+    forward_report = read_us_forward_report(forward_path)
+    registered_asofs = [
+        str(item.get("price_asof"))
+        for item in (forward_report or {}).get("registrations", [])
+        if isinstance(item, dict)
+        and isinstance(item.get("price_asof"), str)
+        and len(item["price_asof"]) == 8
+        and item["price_asof"].isdigit()
+    ]
+    if not registered_asofs:
+        print(f"forward 등록부에 유효한 price_asof가 없다: {forward_path}")
+        return 1
+    settlement_calendar = [
+        day.strftime(fmt)
+        for day in calendar.trading_days_between(
+            datetime.strptime(min(registered_asofs), fmt).date(), latest
+        )
+    ]
+    settled = settle_us_core_screen_forward(
+        learning_dir=args.learning_dir,
+        observe_dir=args.observe_dir,
+        calendar=settlement_calendar,
+        available_dates=ledger_days,
+        price_lookup=store.bar_series,
+        generated_at_utc=now.isoformat(),
+    )
     print(
         f"forward 등록: 등재일 {snapshot.trading_date} · 상위 {snapshot.top_n} 예측 "
-        f"(primary +21거래일 NEXT_OPEN rank-IC · 정산 후속) → {forward_path}"
+        f"(primary +21거래일 NEXT_OPEN rank-IC) · 정산 {settled.measured_cell_count}셀 · "
+        f"대기 {settled.pending_cell_count}셀 → {forward_path}"
     )
     return 0
 

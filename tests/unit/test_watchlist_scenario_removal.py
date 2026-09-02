@@ -1,14 +1,14 @@
 """W7-2: 시나리오 무효화(ABORTED) → 워치리스트 자동 강등.
 
 계약:
-① 무효화/구조 붕괴 계열 reason → ``scenario_invalidated:<reason>`` (제거)
+① 무효화/구조 붕괴 계열 reason → ``scenario_invalidated:<reason>`` (셋업 분류)
 ② TTL/orphan/handoff 등 수명 관리 reason → None (유지)
 ③ 미지/애매 reason → None (보수·유지)
-④ 배선 통합: ABORTED 전이 발생 시 워치 스토어에서 심볼 제거 + removal_reason 기록
+④ 배선 통합: ABORTED 전이 발생 시 종목은 active 유지 + action_state=MONITOR
 ⑤ 워치 스토어 write 실패 시 advance 틱 예외 미전파(fail-soft)
-⑥ on_date = KST 시장일(UTC 자정 직후 = KST 익일 스탬프 — 스캔 큐레이션 trading_date 관례 정합)
+⑥ 시각대와 무관하게 setup 실패가 종목 제거시각을 만들지 않음
 ⑦ CURATION_WRITE_LOCK 경합 시 timeout skip(하드 블록 없음·락 미보유 release 없음)
-⑧ core_admission_candidate는 개별 셋업 무효화와 회사 투자 가설을 분리해 존치
+⑧ core/전술/수동 등록 모두 개별 셋업과 종목 관찰 가설을 분리해 존치
 """
 from __future__ import annotations
 
@@ -165,15 +165,16 @@ def test_abort_transition_demotes_watchlist(tmp_path: Path):
 
     # 큐: ABORTED terminal evict
     assert not q_store.active_records()
-    # 워치: 강등(active False) + removal_reason 각인
+    # 워치: 종목은 유지하고 실패한 setup 행동만 일반 관찰로 강등
     rec = w_store.load()[_SYM]
-    assert rec.active is False
-    assert rec.removal_reason == "scenario_invalidated:c1c_retest"
-    assert rec.removed_at == (_NOW + timedelta(seconds=1)).date().isoformat()
+    assert rec.active is True
+    assert rec.action_state == WATCHLIST_ACTION_MONITOR
+    assert rec.removal_reason is None
+    assert rec.removed_at is None
 
 
-def test_abort_removes_manual_registration_too(tmp_path: Path):
-    # registration_source 무관 — 수동 등록도 시나리오 붕괴면 제거(block_risk 선례).
+def test_abort_keeps_manual_registration_for_next_setup(tmp_path: Path):
+    # 수동 등록도 종목 가설과 개별 setup을 분리해 다음 재산출 기회를 보존한다.
     q_store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
     q_store.enqueue(_breakout_swing(), data_quality="OK", now=_NOW)
     w_store = WatchlistCurationStore(tmp_path / "watchlist.json")
@@ -184,9 +185,10 @@ def test_abort_removes_manual_registration_too(tmp_path: Path):
     _arm_then_abort(ledger)
 
     rec = w_store.load()[_SYM]
-    assert rec.active is False
+    assert rec.active is True
     assert rec.registration_source == "manual"
-    assert rec.removal_reason == "scenario_invalidated:c1c_retest"
+    assert rec.action_state == WATCHLIST_ACTION_MONITOR
+    assert rec.removal_reason is None
 
 
 def test_abort_keeps_core_thesis_while_invalidating_only_the_trade_setup(tmp_path: Path):
@@ -262,8 +264,8 @@ def test_watchlist_write_failure_is_fail_soft(tmp_path: Path):
 
 
 # ── ⑥ on_date = KST 시장일 (UTC 자정 직후 → KST 익일) ─────────────────────────────
-def test_removed_at_uses_kst_market_date(tmp_path: Path):
-    # abort 시각 = 2026-07-15 23:30 UTC = 2026-07-16 08:30 KST → removed_at 은 KST 날짜(16일).
+def test_abort_never_stamps_symbol_removal_time(tmp_path: Path):
+    # setup abort 시각대와 무관하게 종목 등록 자체의 removed_at은 만들지 않는다.
     arm_at = datetime(2026, 7, 15, 22, 0, 0, tzinfo=UTC)
     abort_at = datetime(2026, 7, 15, 23, 30, 0, tzinfo=UTC)
     q_store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
@@ -285,8 +287,9 @@ def test_removed_at_uses_kst_market_date(tmp_path: Path):
     )
 
     rec = w_store.load()[_SYM]
-    assert rec.active is False
-    assert rec.removed_at == "2026-07-16"  # KST(UTC 라면 2026-07-15 로 하루 어긋남)
+    assert rec.active is True
+    assert rec.action_state == WATCHLIST_ACTION_MONITOR
+    assert rec.removed_at is None
 
 
 # ── ⑦ 락 경합 → timeout skip (하드 블록 없음) ─────────────────────────────────────

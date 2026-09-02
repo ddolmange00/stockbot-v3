@@ -104,27 +104,40 @@ class CampaignInput:
     tags: tuple[str, ...] = ()
 
 
+# 코호트 판정 status: OK = 캠페인 >= 1 실측 · NO_EVIDENCE = 코호트 0건(측정 불가 — 통계 전부 None).
+# 0건을 mean_net_r=0.0 등 실수 지표로 내면 "측정 불가"가 "무효 엣지 0R"로 둔갑해 COMPLETED 영수증과
+# 대시보드에 그대로 실린다(SB-4 MAJOR — forward 미경과 코호트에서 100% 재현). 날조 금지.
+STATUS_OK = "OK"
+STATUS_NO_EVIDENCE = "NO_EVIDENCE"
+
+
 @dataclass(frozen=True)
 class ReplaySummary:
-    """코호트 재시뮬 집계. ``mean_net_r`` 이 1급 비교 지표(baseline vs 변형)."""
+    """코호트 재시뮬 집계. ``mean_net_r`` 이 1급 비교 지표(baseline vs 변형).
+
+    ``status``: ``OK``(n>=1) | ``NO_EVIDENCE``(n==0 — 이때 mean/median/win 통계는 전부 ``None``,
+    0.0 위장 금지). 소비자는 통계를 읽기 전 status 또는 ``n_campaigns`` 를 먼저 판정한다.
+    """
 
     n_campaigns: int
     n_skipped: int
     skip_reasons: dict[str, int]
-    mean_net_r: float
-    median_net_r: float
-    mean_gross_r: float
-    win_rate: float
+    status: str
+    mean_net_r: float | None
+    median_net_r: float | None
+    mean_gross_r: float | None
+    win_rate: float | None
     total_pyramid_adds: int
     campaigns_with_add: int
     total_partials: int
     campaigns_with_partial: int
-    mean_bars_held: float
+    mean_bars_held: float | None
     exit_reason_counts: dict[str, int]
     results: tuple[tuple[str, ResimResult], ...]  # (label, result) — 드릴다운·attribution
 
     def to_dict(self) -> dict:
         return {
+            "status": self.status,
             "n_campaigns": self.n_campaigns,
             "n_skipped": self.n_skipped,
             "skip_reasons": dict(self.skip_reasons),
@@ -246,15 +259,16 @@ def run_manage_replay(
     reasons = dict(skip_reasons) if skip_reasons else {}
     n_skipped = sum(reasons.values())
     if n == 0:
+        # 코호트 0건 = 측정 불가(NO_EVIDENCE). 통계를 0.0 으로 내면 "무효 엣지 0R"로 위장된다 — None.
         return ReplaySummary(
-            n_campaigns=0, n_skipped=n_skipped, skip_reasons=reasons,
-            mean_net_r=0.0, median_net_r=0.0, mean_gross_r=0.0, win_rate=0.0,
+            n_campaigns=0, n_skipped=n_skipped, skip_reasons=reasons, status=STATUS_NO_EVIDENCE,
+            mean_net_r=None, median_net_r=None, mean_gross_r=None, win_rate=None,
             total_pyramid_adds=0, campaigns_with_add=0, total_partials=0,
-            campaigns_with_partial=0, mean_bars_held=0.0, exit_reason_counts={}, results=(),
+            campaigns_with_partial=0, mean_bars_held=None, exit_reason_counts={}, results=(),
         )
     net_rs = [r.net_r for _, r in results]
     return ReplaySummary(
-        n_campaigns=n, n_skipped=n_skipped, skip_reasons=reasons,
+        n_campaigns=n, n_skipped=n_skipped, skip_reasons=reasons, status=STATUS_OK,
         mean_net_r=statistics.fmean(net_rs),
         median_net_r=statistics.median(net_rs),
         mean_gross_r=statistics.fmean([r.gross_r for _, r in results]),
@@ -370,6 +384,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"[manage-resim replay] {len(paths)} 파일 · forward={args.forward_days}봉 · "
           f"risk_budget={args.risk_budget:,.0f}원")
     print(f"  campaigns={summary.n_campaigns} skipped={summary.n_skipped} {summary.skip_reasons}")
+    if summary.status == STATUS_NO_EVIDENCE:
+        # 통계는 전부 None — 측정 불가를 그대로 말한다(0R 위장 금지).
+        print("  status=NO_EVIDENCE — 코호트 0건(예: forward 미경과·no_stop). 통계 미산출.")
+        print(f"  exit_reasons={summary.exit_reason_counts}")
+        return 0
     print(f"  mean_net_R={summary.mean_net_r:+.4f} median={summary.median_net_r:+.4f} "
           f"gross_R={summary.mean_gross_r:+.4f} win%={summary.win_rate:.1%}")
     print(f"  pyramid_adds={summary.total_pyramid_adds}(in {summary.campaigns_with_add} camp) "
@@ -382,6 +401,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         base = sweep["baseline"].mean_net_r
         for name, s in sweep.items():
             if name == "baseline":
+                continue
+            # inputs 가 동일하므로 status 도 동일(OK) — mean_net_r 은 실수. 방어적으로만 가드.
+            if s.mean_net_r is None or base is None:
+                print(f"    {name:22s} net_R=NO_EVIDENCE")
                 continue
             print(f"    {name:22s} net_R={s.mean_net_r:+.4f}  Δvs_base={s.mean_net_r - base:+.4f}")
     return 0

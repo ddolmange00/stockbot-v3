@@ -141,12 +141,17 @@ class EnricherError(RuntimeError):
 
 
 def run_enrichers(
-    votes: list[SpecialistVote], ctx: EnrichContext, toggle: EngineToggleConfig | None
+    votes: list[SpecialistVote],
+    ctx: EnrichContext,
+    toggle: EngineToggleConfig | None,
+    *,
+    errors: list[EnricherError] | None = None,
 ) -> None:
     """Apply every enabled enricher to ``ctx``, extending ``votes`` IN PLACE (table order).
 
-    In-place so the caller's try/except keeps votes accumulated before any raising enricher
-    (identical partial-failure behavior to the prior inline if-chain).
+    기본(``errors=None``)은 첫 실패를 raise 하는 기존 계약을 유지한다. 생산 스캔은 ``errors``를
+    넘겨 실패를 기록하면서 다음 독립 enricher까지 계속 실행한다. 한 선택 데이터 소스의 장애가
+    뒤쪽 fundamentals/disclosure 같은 무관한 사실까지 누락시키면 안 된다.
     """
     for name, intraday_capped, run in ENRICH_RUNNERS:
         if not _enrich_on(toggle, name):
@@ -156,4 +161,7 @@ def run_enrichers(
         try:
             votes.extend(run(ctx))
         except Exception as exc:
-            raise EnricherError(name, exc) from exc
+            error = EnricherError(name, exc)
+            if errors is None:
+                raise error from exc
+            errors.append(error)

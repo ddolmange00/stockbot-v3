@@ -29,8 +29,10 @@ tick 에 걸쳐 여러 번 등장할 수 있고, 그 심볼은 잔량 관리를 
     손상 = fail-safe ACTIVE).
   * 이벤트 임박(G10) — 오늘/내일(KST) 주요 미 경제지표 발표(us_market_brief 캐시 3상 판독:
     부재 = inert · 판독 실패 = ``EVENT_GATE_UNREADABLE`` 보류, safety-auditor S3-8).
-사유는 tick 요약 ``entry_gate`` 와 경고 로그에 각인한다(조용한 0 금지). 심볼 단위 실패는
-``summary["failed"]``·``failed_symbols``(권위 book)와 arm 별 ``failed``(비교 arm)로 분리 계상한다.
+사유는 tick 요약 ``entry_gate`` 와 경고 로그에 각인한다(조용한 0 금지). 정규장에서 pending limit이
+실제로 touch됐지만 이 게이트 때문에 체결되지 않은 armed 기회는 ``entry_deny.v1``에 영속한다.
+심볼 단위 실패는 ``summary["failed"]``·``failed_symbols``(권위 book)와 arm 별 ``failed``(비교 arm)로
+분리 계상한다.
 """
 from __future__ import annotations
 
@@ -38,7 +40,7 @@ import logging
 import sys
 import threading
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -53,8 +55,10 @@ from trade.shared.paths import (
     DATA_OBSERVE_DIR,
     resolve_state_dir,
     shadow_comparison_book_dir,
+    us_market_ohlcv_cache_dir,
     watchlist_path,
 )
+from trade.shared.quant.swings import nearest_swing_levels
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.atomic_json import read_json_or_none
@@ -81,6 +85,7 @@ from us_trade.infra.us_shadow_approval import (
     UsShadowComparisonGate,
     load_us_analysis_identity,
 )
+from us_trade.manage.us_entry_deny import UsEntryDenyLedger, UsEntryDenyRecord
 from us_trade.manage.us_shadow_book import (
     ExternalContextStampFn,
     UsPendingLeg,
@@ -88,6 +93,7 @@ from us_trade.manage.us_shadow_book import (
 )
 from us_trade.manage.us_trade_journal import UsTradeJournalWriter, us_counterfactual_dir
 from us_trade.observe.providers.kis_us_quote_feed import build_us_quote_client, fetch_us_quote
+from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.us_market_brief import EVENT_GATE_UNREADABLE, read_us_event_soon
 from us_trade.observe.us_market_clock import us_phase
 from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
@@ -105,12 +111,48 @@ US_WATCHLIST_RETENTION_DAYS = 30
 # test_kill_filename_matches_the_order_runner_file.
 US_KILL_SWITCH_FILENAME = "kill_switch.json"
 
+ManagementSwingLookup = Callable[[Sequence[str]], Mapping[str, float]]
+
+
+def _cached_management_swing_lookup(
+    store: UsMarketOhlcvStore,
+) -> ManagementSwingLookup:
+    """완료 일봉 원장의 최신 확정 swing-low를 세션별·심볼별 한 번만 계산한다."""
+    cache_asof = ""
+    cache: dict[str, float | None] = {}
+
+    def lookup(symbols: Sequence[str]) -> Mapping[str, float]:
+        nonlocal cache_asof, cache
+        dates = store.load_cached_trading_days(limit=300)
+        if not dates:
+            return {}
+        if dates[-1] != cache_asof:
+            cache_asof = dates[-1]
+            cache = {}
+        missing = [symbol for symbol in dict.fromkeys(symbols) if symbol not in cache]
+        if missing:
+            series = store.bar_series(missing, start=dates[0], end=dates[-1])
+            for symbol in missing:
+                bars = series.get(symbol, ())
+                support, _resistance = (
+                    nearest_swing_levels(bars, bars[-1].close) if bars else (None, None)
+                )
+                cache[symbol] = support
+        return {
+            symbol: value
+            for symbol in dict.fromkeys(symbols)
+            if (value := cache.get(symbol)) is not None
+        }
+
+    return lookup
+
 
 @dataclass(frozen=True)
 class UsShadowComparisonRuntime:
     arm: ShadowComparisonArm
     book: UsShadowBook
     approval_gate: UsShadowComparisonGate
+    deny_ledger: UsEntryDenyLedger | None = None
 
 
 def _latest_candidate_file(candidates_dir: Path) -> Path | None:
@@ -283,6 +325,54 @@ def _approved_candidates(
     return approved, lineage, reasons
 
 
+def _record_held_entries(
+    held_entries: list[UsPendingLeg],
+    *,
+    ledger: UsEntryDenyLedger | None,
+    holds: list[str],
+    observed_price: float,
+    now_iso: str,
+    trading_date: str,
+    comparison_arm: str,
+) -> list[dict[str, object]]:
+    """Persist actual pending-limit touches blocked by kill/event holds.
+
+    One deterministic record is emitted per leg × root reason. Repeated polls and process restarts
+    therefore remain idempotent while simultaneous holds stay separately measurable.
+    """
+    rows: list[dict[str, object]] = []
+    for leg in held_entries:
+        for reason in holds:
+            record = UsEntryDenyRecord(
+                at_utc=now_iso,
+                trading_date=trading_date,
+                symbol=leg.symbol,
+                reason=reason,
+                playbook=leg.playbook,
+                plan_id=leg.plan_id,
+                strategy_id=leg.strategy_id,
+                leg_index=leg.leg_index,
+                limit_price=leg.price,
+                observed_price=observed_price,
+                gate_holds=tuple(holds),
+                comparison_arm=comparison_arm,
+            )
+            outcome = ledger.record(record) if ledger is not None else None
+            rows.append({
+                "symbol": leg.symbol,
+                "plan_id": leg.plan_id,
+                "leg_index": leg.leg_index,
+                "reason": reason,
+                "ledger_status": (
+                    "RECORDED" if outcome is True
+                    else "DUPLICATE" if outcome is False
+                    else "FAILED" if ledger is not None
+                    else "NOT_CONFIGURED"
+                ),
+            })
+    return rows
+
+
 def run_tick(
     client,
     calendar: UsTradingCalendar,
@@ -291,10 +381,12 @@ def run_tick(
     *,
     now: datetime,
     approval_gate: UsShadowApprovalGate | None = None,
+    deny_ledger: UsEntryDenyLedger | None = None,
     analysis_identity_loader: Callable[
         [str | Path, str], UsAnalysisIdentity | None
     ] = load_us_analysis_identity,
     comparison_runtimes: tuple[UsShadowComparisonRuntime, ...] = (),
+    management_swing_lookup: ManagementSwingLookup | None = None,
 ) -> dict:
     """1 tick: 진입 보류 판정 → (허용 시) 시나리오 등록 → 만료 reap → 활성 심볼 폴링 →
     fill/manage → persist. 보류 사유는 ``summary["entry_gate"]`` 로 돌려준다."""
@@ -306,6 +398,7 @@ def run_tick(
                      # rejects = 발화하지 않은 관리 단의 사유 영수증(UsTickReport.rejects·S3-10)
                      # failed/failed_symbols = 권위 book 의 심볼 단위 실패(S2-2 — 비교 arm 과 대칭)
                      "rejects": [], "failed": 0, "failed_symbols": [],
+                     "entry_denies": [],
                      "approval_gaps": {}, "comparison": {},
                      "watchlist": {"promoted": 0, "removed": 0, "failed": 0}}
 
@@ -339,10 +432,9 @@ def run_tick(
         "new_entries_allowed": new_entries_allowed,
     }
     if entry_holds:
-        # 정직 각인 = 경고 로그 + tick 요약 + 러너 stdout 한 줄. 조용한 0 은 "기회가 없었다"와
-        # 구분되지 않는다. TradeEvent 원장에는 싣지 않는다 — 그 원장의 타입 집합(FILL·
-        # ENTRY_SNAPSHOT·TRADE_CLOSED…)은 KR 리더가 소비하는 공유 계약이라 체결 사건이 아닌
-        # 게이트 사유를 넣으려면 새 타입 신설이 필요하고, 그건 이 슬라이스 경계 밖이다.
+        # 정직 각인 = 경고 로그 + tick 요약 + 러너 stdout 한 줄. 체결 TradeEvent에는 싣지 않는다 —
+        # 대신 아래 quote 평가에서 실제 limit touch가 확인된 armed 기회만 별도 entry_deny 원장에
+        # 남긴다. 이렇게 해야 전역 hold 자체와 실제 막힌 기회를 구분하면서 체결 계약도 오염하지 않는다.
         logger.warning(
             "us_shadow: 신규 진입 보류 (%s) — 관리·청산은 계속", ",".join(entry_holds),
         )
@@ -356,7 +448,7 @@ def run_tick(
     for runtime in comparison_runtimes:
         summary["comparison"][runtime.arm.value] = {
             "registered": 0, "fills": [], "exits": [], "reaped": [],
-            "approval_gaps": {}, "failed": 0,
+            "approval_gaps": {}, "entry_denies": [], "failed": 0,
         }
         try:
             summary["comparison"][runtime.arm.value]["reaped"].extend(
@@ -512,6 +604,20 @@ def run_tick(
         },
     }
     active = sorted(set().union(*active_by_book.values())) if active_by_book else []
+    management_swings: Mapping[str, float] = {}
+    if management_swing_lookup is not None and active:
+        try:
+            management_swings = management_swing_lookup(active)
+            summary["management_inputs"] = {
+                "swing_low_count": len(management_swings), "status": "PRESENT"
+            }
+        except Exception as exc:
+            # 구조 트레일 입력은 보호 청산보다 낮은 우선순위다. 판독 실패가 기존 스톱/target 평가를
+            # 중단하면 EXIT-always를 깨므로 fixed-R+Chandelier로 강등하고 실패를 보인다.
+            summary["management_inputs"] = {
+                "swing_low_count": 0, "status": "UNREADABLE", "error": repr(exc)[:200]
+            }
+            logger.warning("us_shadow management swing lookup failed: %s", exc)
     invalidated_symbols: set[str] = set()
     for symbol in active:
         if not session_open and not any(
@@ -532,6 +638,8 @@ def run_tick(
                     now_iso=now_iso, trading_date=trading_date,
                     sessions_held_fn=held_fn, excd=quote.excd,
                     fills_enabled=fills_enabled,
+                    entry_hold_active=session_open and bool(entry_holds),
+                    live_swing_low=management_swings.get(symbol),
                 )
             except Exception as exc:
                 summary["failed"] += 1
@@ -542,6 +650,15 @@ def run_tick(
                 summary["exits"].extend(report.exits)
                 summary["reaped"].extend(report.reaped)
                 summary["rejects"].extend(report.rejects)
+                summary["entry_denies"].extend(_record_held_entries(
+                    report.held_entries,
+                    ledger=deny_ledger,
+                    holds=entry_holds,
+                    observed_price=quote.last,
+                    now_iso=now_iso,
+                    trading_date=trading_date,
+                    comparison_arm="LLM_SELECTED",
+                ))
                 invalidated_symbols.update(report.invalidated_symbols)
         for runtime in comparison_runtimes:
             if symbol not in active_by_book[runtime.arm.value]:
@@ -553,10 +670,21 @@ def run_tick(
                     now_iso=now_iso, trading_date=trading_date,
                     sessions_held_fn=held_fn, excd=quote.excd,
                     fills_enabled=fills_enabled,
+                    entry_hold_active=session_open and bool(entry_holds),
+                    live_swing_low=management_swings.get(symbol),
                 )
                 arm_summary["fills"].extend(report.fills)
                 arm_summary["exits"].extend(report.exits)
                 arm_summary["reaped"].extend(report.reaped)
+                arm_summary["entry_denies"].extend(_record_held_entries(
+                    report.held_entries,
+                    ledger=runtime.deny_ledger,
+                    holds=entry_holds,
+                    observed_price=quote.last,
+                    now_iso=now_iso,
+                    trading_date=trading_date,
+                    comparison_arm=runtime.arm.value,
+                ))
             except Exception as exc:
                 arm_summary["failed"] += 1
                 logger.warning("us_shadow comparison quote failed arm=%s: %s", runtime.arm, exc)
@@ -614,6 +742,9 @@ def run_loop(
 
     state_root = Path(settings.get("US_DATA_STATE_DIR", US_DATA_STATE_DIR) or US_DATA_STATE_DIR)
     state_root.mkdir(parents=True, exist_ok=True)
+    management_swing_lookup = _cached_management_swing_lookup(
+        UsMarketOhlcvStore(us_market_ohlcv_cache_dir(state_root), calendar=calendar)
+    )
     now = datetime.now(tz=UTC)
     journal = UsTradeJournalWriter(
         us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
@@ -624,6 +755,7 @@ def run_loop(
         emit=journal.emit,
         external_context_stamp=external_context_stamp,
     )
+    deny_ledger = UsEntryDenyLedger(us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")))
     comparison_runtimes = tuple(
         UsShadowComparisonRuntime(
             arm=arm,
@@ -640,6 +772,12 @@ def run_loop(
                 ).emit,
             ),
             approval_gate=UsShadowComparisonGate(state_root, arm),
+            deny_ledger=UsEntryDenyLedger(
+                shadow_comparison_book_dir(
+                    us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
+                    arm.value,
+                )
+            ),
         )
         for arm in ShadowComparisonArm
     )
@@ -652,7 +790,9 @@ def run_loop(
             book,
             settings,
             now=datetime.now(tz=UTC),
+            deny_ledger=deny_ledger,
             comparison_runtimes=comparison_runtimes,
+            management_swing_lookup=management_swing_lookup,
         )
         holds = summary["entry_gate"]["holds"]
         print(
@@ -663,6 +803,7 @@ def run_loop(
             f"reaped={summary['reaped']} "
             # 조용한 0 금지: 무발화 사유(rejects)와 심볼 단위 실패(failed)를 있을 때만 각인한다.
             f"{'rejects=' + str(summary['rejects']) + ' ' if summary['rejects'] else ''}"
+            f"{'entry_denies=' + str(summary['entry_denies']) + ' ' if summary['entry_denies'] else ''}"
             f"{'failed=' + str(summary['failed_symbols']) + ' ' if summary['failed'] else ''}"
             f"net_total=${book.realized_net_usd_total:,.2f}"
         )

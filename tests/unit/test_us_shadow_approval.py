@@ -18,6 +18,7 @@ from us_trade.infra.us_shadow_approval import (
     UsShadowComparisonGate,
     load_us_analysis_identity,
     publish_us_shadow_approval,
+    scenario_revision,
 )
 from us_trade.strategy.us_catalog import match_seed
 
@@ -98,6 +99,36 @@ def test_exact_us_candidate_analysis_and_strategy_revision_is_approved(tmp_path)
     assert lineage["model"] == "us-test-llm"
     assert lineage["prompt_revision"] == "us-desk.v1"
     assert lineage["fact_fingerprint"] == "us-facts-1"
+    assert lineage["degraded_cohort"] is False
+    assert lineage["cohort_tags"] == []
+
+
+def test_degraded_cohort_is_manifested_and_carried_into_every_selection_lineage(
+    tmp_path,
+) -> None:
+    selected = _identity()
+    tag = "degraded_cohort:bar_coverage=0.0032"
+    manifest = publish_us_shadow_approval(
+        [selected],
+        comparison_universe=[(1, selected)],
+        cohort_tags=[tag],
+        state_dir=tmp_path,
+        generated_at=_NOW,
+        source_plan_id="llm-us-plan-1",
+        **_LINEAGE,
+    )
+
+    assert manifest["degraded_cohort"] is True
+    assert manifest["cohort_tags"] == [tag]
+    selected_lineage = UsShadowApprovalGate(tmp_path).selection_lineage(selected, now=_NOW)
+    baseline_lineage = UsShadowComparisonGate(
+        tmp_path, ShadowComparisonArm.DETERMINISTIC_BASELINE,
+    ).selection_lineage(selected, now=_NOW)
+    assert selected_lineage is not None and baseline_lineage is not None
+    assert selected_lineage["degraded_cohort"] is True
+    assert selected_lineage["cohort_tags"] == [tag]
+    assert baseline_lineage["degraded_cohort"] is True
+    assert baseline_lineage["cohort_tags"] == [tag]
 
 
 def test_analysis_revision_change_invalidates_approval(tmp_path) -> None:
@@ -118,6 +149,23 @@ def test_sizing_change_invalidates_scenario_revision(tmp_path) -> None:
         [_identity()], state_dir=tmp_path, generated_at=_NOW, source_plan_id="llm-us-plan-1",
         **_LINEAGE,
     )
+
+
+def test_atr_and_confirmed_swing_change_the_approved_scenario_revision() -> None:
+    candidate = _candidate()
+    seed = match_seed(candidate.candidate_types)
+    assert seed is not None
+    baseline = scenario_revision(
+        candidate, seed, UsShadowSizing(), trading_date="2026-07-10"
+    )
+    stamped = replace(
+        candidate,
+        atr_at_scan=1.25,
+        key_levels=replace(candidate.key_levels, support=97.5),
+    )
+    assert scenario_revision(
+        stamped, seed, UsShadowSizing(), trading_date="2026-07-10"
+    ) != baseline
 
 
 def test_us_manifest_publishes_independent_baseline_and_not_selected_arms(tmp_path) -> None:

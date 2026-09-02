@@ -10,6 +10,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+# 저장 파일명 SSOT — writer(데스크 리프레시)·reader(surface export·분석 워커)가 같은 파일을 본다.
+PUBLIC_FIGURE_STORE_FILENAME = "public_figure_posts.sqlite3"
+
 
 def _sort_key_utc(value: object) -> str:
     """Normalise a published timestamp for the ordering column.
@@ -184,4 +187,4 @@ class PublicFigureStore:
         return [json.loads(row["payload_json"]) for row in rows]
 
 
-__all__ = ["PublicFigureStore"]
+__all__ = ["PUBLIC_FIGURE_STORE_FILENAME", "PublicFigureStore"]

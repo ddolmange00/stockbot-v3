@@ -21,12 +21,11 @@ The ``download`` callable is injected (default = yfinance) so tests run fully of
 from __future__ import annotations
 
 import logging
-import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 
 logger = logging.getLogger(__name__)
 
@@ -73,9 +72,9 @@ def _adapt_ticker_frame(frame) -> tuple[DailyBar, ...]:
             o, h, low, c, v = (float(row[k]) for k in _OHLCV)
         except (TypeError, ValueError):
             continue
-        if not all(math.isfinite(x) for x in (o, h, low, c, v)):
-            continue
-        if min(o, h, low, c) <= 0:
+        issue = daily_bar_issue_values(o, h, low, c, v)
+        if issue is not None:
+            logger.warning("yf daily bar %s rejected: %s", idx.strftime("%Y%m%d"), issue)
             continue
         bars.append(
             DailyBar(date=idx.strftime("%Y%m%d"), open=o, high=h, low=low, close=c, volume=v)
@@ -135,20 +134,28 @@ def fetch_yf_daily_bars_bulk(
     for start in range(0, len(unique), batch_size):
         batch = unique[start : start + batch_size]
         got: dict[str, tuple[DailyBar, ...]] = {}
+        remaining = list(batch)
         for attempt in range(max_retries + 1):
             try:
-                df = dl(batch, period=period, timeout=timeout)
+                df = dl(remaining, period=period, timeout=timeout)
             except Exception as exc:  # unofficial scraper; never abort the whole scan
-                logger.warning("yf batch [%d:%d] attempt %d error: %s", start, start + len(batch), attempt, exc)
+                logger.warning(
+                    "yf batch [%d:%d] attempt %d error (%d unresolved): %s",
+                    start, start + len(batch), attempt, len(remaining), exc,
+                )
                 df = None
-            got = _extract_frames(df, batch)
-            if got:
+            got.update(_extract_frames(df, remaining))
+            remaining = [symbol for symbol in remaining if symbol not in got]
+            if not remaining:
                 break
             if attempt < max_retries:
                 sleep(retry_sleep)
-        if not got:
+        if remaining:
             failed_batches += 1
-            logger.warning("yf batch [%d:%d] empty after retries (%d symbols)", start, start + len(batch), len(batch))
+            logger.warning(
+                "yf batch [%d:%d] incomplete after retries (%d/%d unresolved)",
+                start, start + len(batch), len(remaining), len(batch),
+            )
         bars.update(got)
         if inter_batch_sleep and start + batch_size < len(unique):
             sleep(inter_batch_sleep)

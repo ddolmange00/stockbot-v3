@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none, write_json
 
@@ -117,9 +117,7 @@ def _bar_to_ohlcv(bar: DailyBar) -> list[float] | None:
     하지만 쓰기 경계에서 한 번 더 본다 — 원장에 깨진 행이 영구 동결되는 것이 결측보다 나쁘다.
     """
     o, h, low_, c, v = bar.open, bar.high, bar.low, bar.close, bar.volume
-    if not all(math.isfinite(x) for x in (o, h, low_, c, v)):
-        return None
-    if o <= 0 or h <= 0 or low_ <= 0 or c <= 0 or v < 0:
+    if daily_bar_issue_values(o, h, low_, c, v) is not None:
         return None
     return [o, h, low_, c, v]
 
@@ -132,9 +130,7 @@ def _row_to_bar(date_str: str, value: object) -> DailyBar | None:
         o, h, low_, c, v = (float(x) for x in value)
     except (TypeError, ValueError):
         return None
-    if not all(math.isfinite(x) for x in (o, h, low_, c, v)):
-        return None
-    if o <= 0 or h <= 0 or low_ <= 0 or c <= 0 or v < 0:
+    if daily_bar_issue_values(o, h, low_, c, v) is not None:
         return None
     return DailyBar(date=date_str, open=o, high=h, low=low_, close=c, volume=v)
 
@@ -355,7 +351,7 @@ class UsMarketOhlcvStore:
 
         KR 판은 각 파일을 읽어 메모리에 올리지만 여기서는 **파일명만** 본다. US 파일 하나가
         수백 KB 라 목록을 얻자고 2y 를 전부 읽으면 수백 MB 를 든다. 내용 검증은 실제로 그 날짜를
-        읽는 :meth:`close_series`/:meth:`history_fetch` 가 하고, 읽히지 않는 파일은 그 자리에서
+        읽는 :meth:`bar_series`/:meth:`close_series`/:meth:`history_fetch` 가 하고, 읽히지 않는 파일은 그 자리에서
         정직하게 건너뛴다.
         """
         if not self._dir.exists():
@@ -388,22 +384,23 @@ class UsMarketOhlcvStore:
         bars = payload.get("bars")
         return bars if isinstance(bars, dict) else None
 
-    def close_series(
+    def bar_series(
         self,
         symbols: Iterable[str],
         *,
         start: str | None = None,
         end: str | None = None,
-    ) -> dict[str, tuple[tuple[str, float], ...]]:
-        """심볼별 종가 시계열 — {symbol: ((YYYYMMDD, close), ...)} 오래된→최신.
+    ) -> dict[str, tuple[DailyBar, ...]]:
+        """심볼별 OHLCV 시계열 — ``{symbol: (DailyBar, ...)}`` 오래된→최신.
 
-        스코어카드 US 정산·횡단면 forward 측정의 판독 진입점이다. 날짜 파일을 **한 번씩만**
+        횡단면 스크린의 모멘텀·최근가·거래대금을 한 번의 날짜 순회로 조립하는 벌크 판독
+        진입점이다. 날짜 파일을 **한 번씩만**
         열고 요청 심볼만 뽑으므로 메모리는 (요청 심볼 × 기간)에 비례한다 — 심볼마다 다시 여는
         방식이면 같은 파일을 N 번 읽는다. 그 날짜에 없는 심볼은 그냥 빠진다(0 채움 금지).
-        요청 심볼 중 한 관측도 없는 것은 결과 dict 에 빈 tuple 로 남아 "관측 0"이 보인다.
+        요청 심볼 중 한 봉도 없는 것은 결과 dict 에 빈 tuple 로 남아 "관측 0"이 보인다.
         """
         wanted = list(dict.fromkeys(symbols))
-        out: dict[str, list[tuple[str, float]]] = {s: [] for s in wanted}
+        out: dict[str, list[DailyBar]] = {s: [] for s in wanted}
         if not wanted:
             return {}
         wanted_set = frozenset(wanted)
@@ -414,8 +411,25 @@ class UsMarketOhlcvStore:
             for symbol in wanted_set:
                 bar = _row_to_bar(date_str, bars.get(symbol))
                 if bar is not None:
-                    out[symbol].append((date_str, bar.close))
+                    out[symbol].append(bar)
         return {s: tuple(rows) for s, rows in out.items()}
+
+    def close_series(
+        self,
+        symbols: Iterable[str],
+        *,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> dict[str, tuple[tuple[str, float], ...]]:
+        """심볼별 종가 시계열 — {symbol: ((YYYYMMDD, close), ...)} 오래된→최신.
+
+        스코어카드 US 정산·횡단면 forward 측정의 기존 판독 계약이다. OHLCV 벌크 판독을
+        단일 구현으로 두고 여기서는 종가만 투영해 두 API의 파일 검증 규칙이 갈리지 않게 한다.
+        """
+        return {
+            symbol: tuple((bar.date, bar.close) for bar in bars)
+            for symbol, bars in self.bar_series(symbols, start=start, end=end).items()
+        }
 
     def history_fetch(self, start: str, end: str, symbol: str) -> tuple[DailyBar, ...]:
         """[start,end] 완료 거래일의 symbol 일봉(오래된→최신) — KR ``history_fetch`` 대칭 시그니처.

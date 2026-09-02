@@ -70,6 +70,24 @@ def test_provider_anchors_at_injected_now_kst():
     assert client.calls[0]["FID_COND_MRKT_DIV_CODE"] == "UN"  # 통합시세 기본
 
 
+def test_provider_drops_forming_current_minute():
+    rows = [_row("103000", 999.0), _row("102900", 101.0), _row("090000", 100.0)]
+    prov = KisIntradayBarsProvider(_FakeClient(_payload(rows)), now_fn=_now_kst_1030)
+
+    bars = prov.get_intraday_bars("005930")
+
+    assert bars is not None
+    assert [bar.timestamp.strftime("%H%M%S") for bar in bars] == ["090000", "102900"]
+    assert all(bar.close != 999.0 for bar in bars)
+
+
+def test_provider_returns_none_when_only_forming_bar_exists():
+    prov = KisIntradayBarsProvider(
+        _FakeClient(_payload([_row("103000", 999.0)])), now_fn=_now_kst_1030
+    )
+    assert prov.get_intraday_bars("005930") is None
+
+
 def test_provider_fail_soft_on_kis_error_returns_none():
     """KisApiError → None(스캔 보호, soft 태그라 한 종목 실패가 전체 중단 안 함)."""
     client = _FakeClient(raise_exc=KisApiError("rate limit"))

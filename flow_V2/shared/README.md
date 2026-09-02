@@ -59,7 +59,7 @@
 | **entry_decision_schema** | entry_decision.v1 — EntryDecider의 최종 판정(ENTER_*/QUEUE_PULLBACK/WATCH_TRIGGER/REJECT/BLOCK). action×qty×stop×limit×hard_block 불변식 표를 `__post_init__`이 강제(원칙 H 분기표) | run_id+decided_at_utc provenance([[feedback-traceability]]) | [entry_decision_schema.py:18-28](../../trade/shared/contracts/entry_decision_schema.py)·[entry_decision_schema.py:67](../../trade/shared/contracts/entry_decision_schema.py) |
 | **market_context** | MarketContext — scan-level 시장 환경(board별 KOSPI/KOSDAQ sub-state + composite LABEL). 투자자 수급은 실제 board provider와 winning series 마지막 완료 거래일을 `flow_source/flow_asof_session`으로 함께 보존한다. hard_block은 거래소 객관 거래불가 4종만(하락장/패닉 비차단 — owner Q3 결정) | flow/03 layer_design·owner Q3("하락장=우량주 담을 기회") | [market_context.py](../../trade/shared/contracts/market_context.py) |
 | **scanner_models** | BarData — 스캔 펀넬 DTO(원본 OHLCV+지표: ATR14·RVOL·avg_volume_20 등). board 필드로 KOSPI/KOSDAQ 소속 스탬프(소프트 사이징 축) | 안 B board별 시장 레짐 라우팅 | [scanner_models.py:14](../../trade/shared/contracts/scanner_models.py) |
-| **trade_journal** | 청산-거래 원장 스키마 — EntrySnapshot(진입 시점 동결) vs ClosedOutcome(청산 후 산출) 분리로 look-ahead 구조 원천 차단. ClosedTrade가 둘+PnlAttribution/Excursions를 결합 | research/exit_attribution.md·trade_journal_standard.md | [trade_journal.py:8-14](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:211](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:288](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:345](../../trade/shared/contracts/trade_journal.py) |
+| **trade_journal** | 청산-거래 원장 스키마 — EntrySnapshot(진입 시점 동결) vs ClosedOutcome(청산 후 산출) 분리로 look-ahead 구조 원천 차단. ClosedTrade가 둘+PnlAttribution/Excursions를 결합. U7-i부터 ClosedOutcome이 실제/계획 주당 R과 `RMultipleBasis`를 가산 보존해 KR/US·부분체결 코호트의 분모 의미를 각인한다(구 원장은 None 호환) | research/exit_attribution.md·trade_journal_standard.md | [trade_journal.py:8-14](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:211](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:288](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:345](../../trade/shared/contracts/trade_journal.py) |
 | **grant_reconstruction** | 트레이더가 candidate의 engine_votes로부터 playbook grant를 **독립 재도출**해 scanner 판정과 비교(측정 전용 — 소비 미배선). tag∈engine_votes = byte-faithful proxy(재구현 아님) | 배선 ②-s2(2026-07-08 — 판정권 이관 전 단계) | [grant_reconstruction.py:1-9](../../trade/shared/contracts/grant_reconstruction.py)·[grant_reconstruction.py:52](../../trade/shared/contracts/grant_reconstruction.py) |
 | **strategy_catalog** | 전략 정체성(playbook 어휘 + producer 파티션)의 **단일 선언 소스** — candidate_schema의 PLAYBOOK_ORDER·candidate_ranker의 grant 화이트리스트가 여기서 파생(수기 병렬 화이트리스트 드리프트 제거). DATA-ONLY(policy 0 — 정책은 strategy_spec) | 배선 ① 화이트리스트 파생 붕괴 | [strategy_catalog.py:1-18](../../trade/shared/contracts/strategy_catalog.py) *(2026-07-12 trade/strategy→shared/contracts 역의존 해소 이동)* |
 | **daily_bar** | 일봉 OHLCV 정본 타입(DailyBar) — 스캔 펀넬·specialist·feed가 한 타입 공유(S1 이중정의 통일). ⚠️ parse는 당일 partial 봉을 최신 원소로 포함할 수 있음(KIS probe·소비자가 완료봉만) | S1 이중정의 통일 | [daily_bar.py:22](../../trade/shared/contracts/daily_bar.py) *(2026-07-12 trade/observe/market_data→shared/contracts 역의존 해소 이동)* |
@@ -155,7 +155,7 @@
 
 ---
 
-## 6. quant — 순수 측정 프리미티브 (17파일, `__init__` 제외 16종) — [../../trade/shared/quant/](../../trade/shared/quant/)
+## 6. quant — 순수 측정 프리미티브 (23파일, `__init__` 제외 22종) — [../../trade/shared/quant/](../../trade/shared/quant/)
 
 > ⚠️ 원 작업지시서 목록 외 추가 발견 그룹(전수 매핑). "측정(measurement)이지 게이트 아님"(원칙 G) — 봇
 > 파라미터를 자동으로 뒤집지 않는 순수 수식뿐. stdlib 전용(외부 API 0) + 상위 레이어 비의존이 설계 의도
@@ -166,6 +166,7 @@
 | **_numeric** | `_finite`(bool 오인 차단) 등 quant 전역에서 5곳 중복되던 수치 primitive 통합(과거 byte-identical 사본 드리프트 위험 제거) | dedup 감사(중복 verbatim 확인) | [_numeric.py:1-13](../../trade/shared/quant/_numeric.py) |
 | **backtest** | signal-labeling + net-of-cost 집계 코어 — triple_barrier(어느 배리어 먼저 닿았나) + cost_model(왕복비용 차감)을 결합. "win" = **NET 양수**(gross 상단터치 ≠ 승리) | T3/AB-0001 백테스트 substrate | [backtest.py:1-11](../../trade/shared/quant/backtest.py) |
 | **chandelier** | Chandelier ATR 트레일링 스톱(Chuck LeBeau) — look-ahead-safe forward labeler(bar t 스톱은 0..t 봉만 사용). tier별 atr_mult(micro 1.7~mega 3.0, V2 TIER_ATR_MULT verbatim) | V2 `engine/chandelier_exit.py` 이관 | [chandelier.py:1-20](../../trade/shared/quant/chandelier.py) |
+| **swings** | 완료 일봉 causal ATR-normalized zigzag — reversal 확정 전 active leg 미방출, KR/US 공용 swing SSOT | 구 `trade/levels/producers/_swings.py` 순수 구현을 base kernel로 승격; 구 경로는 호환 재수출 | [swings.py](../../trade/shared/quant/swings.py) |
 | **cost_model** | KR 현물 왕복비용 모델(수수료 양측+증권거래세 매도측+슬리피지) — PaperBroker와 scanner측 forward verdict가 **동일 소스** 공유(구: scanner가 비용모델 접근 불가해 GROSS로 낙관측정하던 결함 해소) | Codex parity review 2026-06-08(PaperBrokerParams↔DEFAULT_KR_COST 필드일치) | [cost_model.py:1-16](../../trade/shared/quant/cost_model.py) |
 | **cross_validation** | walk-forward + purged/embargoed CPCV(López de Prado) — forward-looking 라벨의 train/test 경계 누수(purge)·시리얼 상관 누수(embargo) 차단 인덱스 math | Advances in Financial ML Ch.7 | [cross_validation.py:1-20](../../trade/shared/quant/cross_validation.py) |
 | **information_coefficient** | Rank-IC(Spearman, tie-averaging 정확 구현) + ICIR — 연속 점수가 forward return과 순위상관하는지(Grinold-Kahn). V2 stdlib ordinal-rank 편향 수정 | Grinold-Kahn Active Portfolio Management | [information_coefficient.py:1-19](../../trade/shared/quant/information_coefficient.py) |
@@ -213,5 +214,5 @@
 | 순수 지표 | [indicators/daily_indicators.py](../../trade/shared/indicators/daily_indicators.py) | Wilder ATR/RVOL/RSI 단일 구현 |
 | read-only KIS 스택 | [kis/](../../trade/shared/kis/) | config·auth·transport·client·order_records·rate_limiter·holiday_calendar |
 | 영속 경로 SSOT | [paths.py](../../trade/shared/paths.py) | data/ 4계층, observe/company_analysis per-symbol, analysis/evaluation job 안전 경로 리졸버 |
-| 순수 측정 프리미티브 | [quant/](../../trade/shared/quant/) | backtest·chandelier·cost_model·risk_metrics·slippage·overfitting 등 16종 |
+| 순수 측정 프리미티브 | [quant/](../../trade/shared/quant/) | backtest·chandelier·swings·cost_model·risk_metrics·slippage·overfitting 등 22종 |
 | 유틸(env·I/O·로깅·시간) | [utils/](../../trade/shared/utils/) | atomic_json·env_loader(부트가드 3종)·logging·time_utils·provenance·kr_tick·log_partition |

@@ -603,10 +603,20 @@ def eligible_setup_playbooks(candidate: CandidateItem) -> list[str]:
     미등록/미분류 후보는 빈 목록(honest)."""
     seen_strats: set[str] = set()
     setups: list[str] = []
+    supported = (
+        {
+            outcome.playbook
+            for outcome in candidate.scenario_match_set.outcomes
+            if outcome.status.value == "SUPPORTED"
+        }
+        if candidate.scenario_match_set is not None else None
+    )
     for pb in sorted(
         candidate.allowed_playbooks,
         key=lambda p: (_PLAYBOOK_ORDER_IDX.get(p, len(PLAYBOOK_ORDER)), p),
     ):
+        if supported is not None and pb not in supported:
+            continue
         spec = resolve_strategy(pb)
         if spec is None or spec.strategy_id in seen_strats:
             continue
