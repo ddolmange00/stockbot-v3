@@ -402,34 +402,47 @@ def run_tick(
                      "approval_gaps": {}, "comparison": {},
                      "watchlist": {"promoted": 0, "removed": 0, "failed": 0}}
 
-    # ── 신규 진입 보류 게이트(G9 kill · G10 이벤트 임박) ────────────────────────────
-    # 두 채널 모두 **보수화 방향 전용**이다: 시나리오 등록과 사다리 touch-fill 만 멈추고, 보유
-    # 관리·청산(stop/target/time-stop/stale 강제청산)과 계획 무효화 reap 은 그대로 돈다
-    # (EXIT-always 불변식 — 보호적 청산은 어떤 게이트로도 차단하지 않는다).
+    # ── 신규 진입 게이트(G9 kill = 보류 · G10 이벤트 임박 = 사이징 다이얼) ─────────────
+    # 모든 채널은 **보수화 방향 전용**이다: 보유 관리·청산(stop/target/time-stop/stale 강제청산)과
+    # 계획 무효화 reap 은 어떤 게이트로도 멈추지 않는다(EXIT-always 불변식).
     #   * kill = US state root 의 kill_switch.json 매 틱 재읽기(외부 flip 관측·손상/판독불가 =
-    #     fail-safe ACTIVE). 주문 러너와 같은 파일이라 owner 가 한 번 내리면 양쪽이 함께 얼어붙는다.
+    #     fail-safe ACTIVE). 안전 불변식 — 전면 보류 유지, 다이얼 대상 아님.
     #   * event_soon = 오늘/내일(KST) 주요 미 경제지표 발표(us_market_brief 캐시 직독·3상 판독).
-    #     문서가 KR state root 에 있으므로 그쪽 루트로 판독한다: 캐시 **부재** = inert(생산자 미가동은
-    #     정상) · **판독 실패**(손상/스키마 결손) = 보류(EVENT_GATE_UNREADABLE — kill 손상과 같은
-    #     fail-safe 방향). 셋을 한 불리언으로 접으면 깨진 캐시가 "일정 없음"으로 위장한다.
+    #     owner 정정(2026-09-03): 발표 임박은 위험 *크기* 문제이지 기회 소멸이 아니다 — 전면 보류가
+    #     아니라 **리스크 예산 축소 진입**(US_EVENT_SOON_SIZE_MULT, 기본 0.5 = 문헌 관례 절반
+    #     사이징 prior·shadow 실측 조정 대상). 0 으로 내리면 구 전면 보류와 동치(운용 다이얼).
+    #     문서가 KR state root 에 있으므로 그쪽 루트로 판독한다: 캐시 **부재** = inert(생산자
+    #     미가동은 정상) · **판독 실패**(손상/스키마 결손) = 전면 보류(EVENT_GATE_UNREADABLE —
+    #     kill 손상과 같은 fail-safe 방향. 깨진 캐시는 "일정 없음"으로도 "축소 진입"으로도 위장
+    #     하지 않는다). 셋을 한 불리언으로 접으면 깨진 캐시가 "일정 없음"으로 위장한다.
     kill_active = us_kill_switch_active(book.path.parent / US_KILL_SWITCH_FILENAME)
     event_verdict = read_us_event_soon(resolve_state_dir(settings), now=now)
     event_soon = event_verdict is True
     event_gate_readable = event_verdict is not None
+    # 다이얼 판독은 [0,1] 클램프(음수/1 초과 env 오설정이 증폭·역방향이 되지 않게 보수 방향으로만).
+    event_size_mult = min(1.0, max(0.0, env_float(settings, "US_EVENT_SOON_SIZE_MULT", 0.5)))
+    event_dial_active = event_soon and event_size_mult > 0.0
     entry_holds = [
         *(["kill_switch_active"] if kill_active else []),
-        *(["us_macro_event_soon"] if event_soon else []),
+        # 다이얼 0 = owner 가 명시로 전면 보류를 선택한 상태 — 구 동작 보존(사유 문자열 동일).
+        *(["us_macro_event_soon"] if event_soon and event_size_mult == 0.0 else []),
         # 판독 실패 = "발표 없음"이 아니다. kill 손상과 같은 fail-safe 방향으로 신규 진입만 멈춘다
         # (safety-auditor S3-8 — 구 코드는 except → False 라 캐시가 깨진 날 게이트가 조용히 꺼졌다).
         *([EVENT_GATE_UNREADABLE] if not event_gate_readable else []),
     ]
     new_entries_allowed = not entry_holds
+    entry_size_mult = event_size_mult if (event_dial_active and new_entries_allowed) else 1.0
     summary["entry_gate"] = {
         "kill_active": kill_active,
         "event_soon": event_soon,
         "event_gate_readable": event_gate_readable,
         "holds": entry_holds,
         "new_entries_allowed": new_entries_allowed,
+        # 사이징 다이얼 각인(측정·표시 소비): 이 틱에 등록되는 시나리오의 리스크 예산 배수.
+        "entry_size_mult": entry_size_mult,
+        "size_dials": (
+            {"us_macro_event_soon": event_size_mult} if event_dial_active else {}
+        ),
     }
     if entry_holds:
         # 정직 각인 = 경고 로그 + tick 요약 + 러너 stdout 한 줄. 체결 TradeEvent에는 싣지 않는다 —
@@ -437,6 +450,12 @@ def run_tick(
         # 남긴다. 이렇게 해야 전역 hold 자체와 실제 막힌 기회를 구분하면서 체결 계약도 오염하지 않는다.
         logger.warning(
             "us_shadow: 신규 진입 보류 (%s) — 관리·청산은 계속", ",".join(entry_holds),
+        )
+    elif event_dial_active:
+        logger.info(
+            "us_shadow: 지표 발표 임박 — 신규 진입 리스크 예산 %.0f%% 축소 진입 "
+            "(US_EVENT_SOON_SIZE_MULT=%.2f · 전면 보류 아님)",
+            (1.0 - entry_size_mult) * 100.0, event_size_mult,
         )
 
     # D-day 만료 pending 정리(전 세션 계획은 재무장하지 않음 — 후보 파일 expiry 계약 동형)
@@ -474,10 +493,25 @@ def run_tick(
             cf = None
         if cf is not None and cf.trading_date == trading_date:
             equity = env_float(settings, "US_SHADOW_EQUITY_USD", 100_000.0)
+            # 승인 identity 는 **계약 원본 sizing** 으로 대조한다 — scenario_revision 이 sizing 을
+            # 지문에 포함하므로(from_facts), 다이얼을 여기 섞으면 이벤트일마다 전 승인 매니페스트가
+            # identity mismatch 로 무효화된다(G10 다이얼 도입 시 실측 재현).
             sizing = UsShadowSizing(
                 equity_usd=equity,
                 risk_per_trade_pct=env_float(settings, "US_SHADOW_RISK_PCT", 0.5),
                 max_position_pct=env_float(settings, "US_SHADOW_MAX_POSITION_PCT", 20.0),
+            )
+            # G10 사이징 다이얼: 이벤트 임박이면 **계획 빌드의 리스크 예산만** 축소(보수 방향
+            # 전용 — 승인 계약의 축소 집행이지 계약 이탈이 아니다). 거버너 합산 상한(gross/
+            # aggregate-risk)은 그대로 둔다. 다이얼은 이 틱 등록분에만 적용되고 기존 pending 불변.
+            entry_sizing = (
+                UsShadowSizing(
+                    equity_usd=equity,
+                    risk_per_trade_pct=sizing.risk_per_trade_pct * entry_size_mult,
+                    max_position_pct=sizing.max_position_pct,
+                )
+                if entry_size_mult != 1.0
+                else sizing
             )
             gate = approval_gate or UsShadowApprovalGate(book.path.parent)
             eligible: list[tuple[object, UsShadowApprovalIdentity]] = []
@@ -511,7 +545,7 @@ def run_tick(
             summary["approval_gaps"] = dict(sorted(approval_reasons.items()))
             scenarios, gaps = build_us_scenarios(
                 approved_candidates,
-                sizing=sizing,
+                sizing=entry_sizing,  # G10 다이얼 적용점(승인 identity 는 위 원본 sizing)
                 trading_date=trading_date,
                 now_iso=now_iso,
                 max_scenarios=env_int(settings, "US_SHADOW_MAX_SCENARIOS", 10),
@@ -541,7 +575,7 @@ def run_tick(
                     arm_summary["approval_gaps"] = dict(sorted(arm_reasons.items()))
                     arm_scenarios, arm_gaps = build_us_scenarios(
                         arm_candidates,
-                        sizing=sizing,
+                        sizing=entry_sizing,  # 비교 arm 도 같은 다이얼(조건 동일성 유지)
                         trading_date=trading_date,
                         now_iso=now_iso,
                         max_scenarios=env_int(settings, "US_SHADOW_MAX_SCENARIOS", 10),
@@ -795,9 +829,11 @@ def run_loop(
             management_swing_lookup=management_swing_lookup,
         )
         holds = summary["entry_gate"]["holds"]
+        _mult = summary["entry_gate"].get("entry_size_mult", 1.0)
         print(
             f"[us-shadow] {summary['trading_date']} phase={summary['phase']} "
             f"{'entry_hold=' + ','.join(holds) + ' ' if holds else ''}"
+            f"{f'entry_size_mult={_mult:.2f} ' if _mult != 1.0 else ''}"
             f"registered={summary['registered']} pending={len(book.pending)} "
             f"open={len(book.positions)} fills={summary['fills']} exits={summary['exits']} "
             f"reaped={summary['reaped']} "

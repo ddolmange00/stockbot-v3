@@ -1554,8 +1554,11 @@ def _write_us_event_brief(kr_state_dir, *, dates: list[str]) -> None:
 class TestEntryHoldGates:
     _NOW = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)   # 금요일 15:00 ET = REGULAR
 
-    def _registrable(self, tmp_path):
-        """run_tick 이 실제로 1건 등록·체결하는 좌표(기존 통과 테스트와 동일 fixture)."""
+    def _registrable(self, tmp_path, extra_env=None):
+        """run_tick 이 실제로 1건 등록·체결하는 좌표(기존 통과 테스트와 동일 fixture).
+
+        ``extra_env`` = Settings 에 병합할 추가 키(예: 이벤트 사이징 다이얼 US_EVENT_SOON_SIZE_MULT).
+        """
         from trade.shared.contracts.candidate_schema import parse_candidate_file
         from trade.shared.utils.atomic_json import write_json
         from trade.shared.utils.env_loader import Settings
@@ -1576,9 +1579,15 @@ class TestEntryHoldGates:
         candidate = parse_candidate_file(doc).candidates[0]
         seed = match_seed(candidate.candidate_types)
         assert seed is not None
+        # 승인 identity 는 sizing 을 지문에 포함한다(from_facts→scenario_revision) — extra_env 로
+        # 사이징 knob 을 바꾸는 테스트는 매니페스트도 같은 sizing 으로 발행해야 identity 가 맞는다.
+        approval_sizing = UsShadowSizing(
+            risk_per_trade_pct=float((extra_env or {}).get("US_SHADOW_RISK_PCT", 0.5)),
+            max_position_pct=float((extra_env or {}).get("US_SHADOW_MAX_POSITION_PCT", 20.0)),
+        )
         publish_us_shadow_approval(
             [UsShadowApprovalIdentity.from_facts(
-                candidate, seed, analysis, UsShadowSizing(),
+                candidate, seed, analysis, approval_sizing,
                 trading_date="2026-07-10", valid_until=doc["expires_at"],
             )],
             state_dir=state, generated_at=self._NOW, source_plan_id="test-us-llm-plan",
@@ -1592,6 +1601,7 @@ class TestEntryHoldGates:
             "DATA_OBSERVE_DIR": str(tmp_path / "kr-observe"),
             # 실 저장소 data/state 유출 차단(브리핑 캐시가 테스트 결과를 좌우하면 안 된다)
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
+            **(extra_env or {}),
         }, source="<test>")
         (tmp_path / "kr-state").mkdir(parents=True, exist_ok=True)
         return settings, book, events, analysis, state
@@ -1613,6 +1623,7 @@ class TestEntryHoldGates:
         assert summary["entry_gate"] == {
             "kill_active": False, "event_soon": False, "event_gate_readable": True,
             "holds": [], "new_entries_allowed": True,
+            "entry_size_mult": 1.0, "size_dials": {},  # G10 다이얼 — 무이벤트 = 미적용
         }
         assert summary["registered"] == 1 and summary["fills"]
         assert "NVDA" in book.positions
@@ -1716,24 +1727,76 @@ class TestEntryHoldGates:
         assert (pos.qty, pos.state, pos.stop) == (62, "tp1_locked", 99.0)
         assert any(e.event_type == TradeEventType.EXIT_SIGNAL for e in events)
 
-    def test_macro_event_soon_holds_new_entries_with_reason(self, tmp_path):
-        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+    def test_macro_event_soon_scales_entry_risk_instead_of_holding(self, tmp_path):
+        """G10 개정(owner 2026-09-03): 지표 임박 = 전면 보류가 아니라 리스크 예산 축소 진입.
+
+        기본 다이얼 0.5 — 등록은 계속되고(registered 1) 등록된 계획의 수량이 무이벤트 대비
+        축소된다. kill·판독불가 전면 보류는 이 개정의 대상이 아니다(별도 테스트 유지)."""
+        # 명목 상한(max_position_pct)이 바인딩되면 양쪽 수량이 같은 캡에 눌려 다이얼 효과가 안
+        # 보인다 — 상한을 풀어 리스크 예산이 바인딩되게 한다(다이얼은 예산 축소이지 캡 축소가 아님).
+        _env = {"US_SHADOW_MAX_POSITION_PCT": "100"}
+        # 무이벤트 기준 수량(동일 fixture 좌표 — 별도 subdir 로 book/state 격리)
+        s0, b0, _e0, a0, _st0 = self._registrable(tmp_path / "noevent", extra_env=_env)
+        base = self._run(s0, b0, a0)
+        assert base["registered"] == 1 and b0.pending
+        base_qty = b0.pending[0].qty
+
+        settings, book, _events, analysis, _state = self._registrable(
+            tmp_path / "event", extra_env=_env,
+        )
         # now = 2026-07-10 19:00 UTC → KST 2026-07-11 → 오늘/내일 창에 지표 발표
+        _write_us_event_brief(tmp_path / "event" / "kr-state", dates=["2026-07-11"])
+
+        summary = self._run(settings, book, analysis)
+
+        assert summary["entry_gate"]["event_soon"] is True
+        assert summary["entry_gate"]["holds"] == []                      # 보류 아님
+        assert summary["entry_gate"]["new_entries_allowed"] is True
+        assert summary["entry_gate"]["entry_size_mult"] == 0.5
+        assert summary["entry_gate"]["size_dials"] == {"us_macro_event_soon": 0.5}
+        assert summary["registered"] == 1 and book.pending               # 등록 계속
+        scaled_qty = book.pending[0].qty
+        # 리스크 예산 절반 → 정수 절사 포함 절반 이하(0 은 아님 — 예산이 fundable 한 fixture).
+        assert 0 < scaled_qty <= base_qty // 2 + 1
+        assert scaled_qty < base_qty
+
+    def test_macro_event_dial_zero_preserves_full_hold(self, tmp_path):
+        """다이얼 0 = owner 가 명시로 구 전면 보류를 선택 — 사유 문자열까지 구 계약 그대로."""
+        settings, book, _events, analysis, _state = self._registrable(
+            tmp_path, extra_env={"US_EVENT_SOON_SIZE_MULT": "0"},
+        )
         _write_us_event_brief(tmp_path / "kr-state", dates=["2026-07-11"])
 
         summary = self._run(settings, book, analysis)
 
         assert summary["entry_gate"]["event_soon"] is True
         assert summary["entry_gate"]["holds"] == ["us_macro_event_soon"]
+        assert summary["entry_gate"]["entry_size_mult"] == 1.0  # 보류 시 다이얼 미적용(등록 자체 0)
         assert summary["registered"] == 0 and not summary["fills"]
         assert not book.pending and not book.positions
 
+    def test_macro_event_dial_clamps_to_conservative_range(self, tmp_path):
+        """env 오설정(>1)은 증폭이 아니라 1.0 클램프 — 다이얼은 보수 방향 전용이다."""
+        settings, book, _events, analysis, _state = self._registrable(
+            tmp_path, extra_env={"US_EVENT_SOON_SIZE_MULT": "1.7"},
+        )
+        _write_us_event_brief(tmp_path / "kr-state", dates=["2026-07-11"])
+
+        summary = self._run(settings, book, analysis)
+
+        assert summary["entry_gate"]["entry_size_mult"] == 1.0
+        assert summary["entry_gate"]["holds"] == []
+        assert summary["registered"] == 1
+
     def test_macro_hold_has_a_distinct_durable_deny_reason(self, tmp_path):
+        """다이얼 0(명시 전면 보류) 상태에서만 event_soon deny 가 원장에 남는다 — 구 계약 보존."""
         import json
 
         from us_trade.manage.us_entry_deny import UsEntryDenyLedger
 
-        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        settings, book, _events, analysis, _state = self._registrable(
+            tmp_path, extra_env={"US_EVENT_SOON_SIZE_MULT": "0"},
+        )
         scenario = _scenario(symbol="NVDA", trading_date="2026-07-10")
         book.register_scenarios([scenario])
         _write_us_event_brief(tmp_path / "kr-state", dates=["2026-07-11"])
@@ -1762,8 +1825,12 @@ class TestEntryHoldGates:
         assert summary["registered"] == 1
 
     def test_plan_invalidation_still_reaps_while_entries_are_held(self, tmp_path):
-        """보류 중에도 정규장 폴링은 유지 — 죽은 계획(stop 관통)은 그대로 취소된다(보수)."""
-        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        """보류 중에도 정규장 폴링은 유지 — 죽은 계획(stop 관통)은 그대로 취소된다(보수).
+
+        다이얼 0(명시 전면 보류)으로 hold 를 만들어 구 보류-중-reap 계약을 그대로 검증한다."""
+        settings, book, _events, analysis, _state = self._registrable(
+            tmp_path, extra_env={"US_EVENT_SOON_SIZE_MULT": "0"},
+        )
         scenario = _scenario(symbol="NVDA")
         book.register_scenarios([scenario])
         _write_us_event_brief(tmp_path / "kr-state", dates=["2026-07-11"])

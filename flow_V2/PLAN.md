@@ -1799,6 +1799,32 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   Atlas 구조 경고 0건(결측기호 `—`와 한국어 본문을 집계한 em-dash 1건은 오탐으로 판정),
   `git diff --check`, temp-root 격리 Edge 데스크톱·모바일 실렌더. 운영 재기동·주문·env 변경 0.
 
+- [~] **DK-16 이벤트 게이트 완화 — 전면 보류 → 리스크 사이징 다이얼(2026-09-03, owner 지시
+  "위험 지표 직전이라고 매매를 안하는건 좀 그렇다 — 비중을 줄이던가"):** US shadow G10
+  `us_macro_event_soon`을 전면 진입 보류에서 **리스크 예산 축소 진입**으로 전환했다.
+  `US_EVENT_SOON_SIZE_MULT`(기본 0.5, [0,1] 클램프 — 보수 방향 전용, 0 = 구 전면 보류와 동치)로
+  이 틱 등록분의 plan 리스크 예산만 축소하고, 승인 identity 는 계약 원본 sizing 으로 대조한다
+  (scenario_revision 이 sizing 을 지문에 포함 — 다이얼을 identity 에 섞으면 이벤트일마다 전 승인이
+  mismatch 무효화되는 것을 실측 재현 후 분리). kill·EVENT_GATE_UNREADABLE 전면 보류와
+  EXIT-always·거버너 합산 상한은 불변. 각인 = `entry_gate.entry_size_mult`/`size_dials`·러너
+  stdout·데스크 deny 카드 문구. KR 코어는 이벤트 임박 시 불타기(증량)만 demote-only 라 전면 차단
+  인스턴스가 없음을 전수 확인(변경 0). 검증 = us_shadow_book·entry_deny·desk layout·comparison
+  **139건 exit 0**·ruff 클린. 잔여 = 다음 지표일 실가동 실측(축소 등록 실물)과 event-window 진입의
+  forward 성과 비교(다이얼 값 조정은 측정 후 — 측정 없는 가중 금지).
+- [ ] **DK-17 국면(레짐) 포트폴리오 플랜 + 지표 선행 포지셔닝(2026-09-03, owner 지시 "애가 알아서
+  어느 국면이니 뭐 사두고 어떤 상황되면 또 뭐 사두는 플랜 — 포트폴리오는 모든 국면을 대비"):**
+  ADVISORY_ONLY 국면 대비 배치 플랜 엔진. 계약:
+  ① **국면 판정기** — 기존 `regime_state` 신호(SSOT 재사용·이원화 금지)를 시장 수준 스냅샷으로
+  승격: 추세(risk-on/off)·변동성(고/저)·금리/매크로 축. 판정 근거·as-of 각인, 판정 불가 = UNKNOWN
+  정직(0 위장 금지). ② **국면별 배치 플레이북** — 국면 × 자산군(성장/가치/방어/현금/미장) 목표
+  비중 테이블. 초기값 = 문헌 prior 명시 등재(측정 전 가중 금지 — forward 적중 측정 후 조정).
+  ③ **지표 선행 포지셔닝 조언**(owner "지표발표 예상해서 미리 좀 사둔다") — 지표 D-1에 컨센서스
+  (DK-12 수집기) × Polymarket 확률(`macro_predictions` context-only)로 시나리오별 사전 배치 후보를
+  **조언 카드로만** 산출(자율 집행은 forward 표본 축적·별도 승인 후). ④ **표면** — 포트폴리오
+  탭 "국면 플랜" 카드: 현재 국면 + 근거 + 목표 배치 vs 실보유 갭 + 다음 트리거("어떤 상황되면 뭐").
+  ⑤ **측정** — 국면 판정 사후 적중과 플레이북 배치의 forward 수익을 판정 계약 사전 등록 방식
+  (SC-2 rank-IC 동형)으로 등재. 경계 = 주문·리스크·kill 무접촉, ADVISORY_ONLY 불변.
+
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
 아래 SH-1~SH-9는 삭제하거나 완료로 위장하지 않는다. 기존 Shadow 안전·전략·체결·성과 작업계약으로

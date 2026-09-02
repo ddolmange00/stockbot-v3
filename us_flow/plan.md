@@ -177,6 +177,10 @@ class UsShadowComparisonRuntime:
 - **G7·G9·G10** 섀도우 안전·측정: counterfactual 스탬프 DI(합성 루트 = runner.py — us_trade 계층
   경계상 직접 import 불가)·kill 판독(신규 진입만 차단·청산 불변)·이벤트 임박 보류(+세션 폴/체결
   분리로 reap 생존) — 실 KR 생산자 주입 테스트로 관통 실증.
+  **G10 개정(2026-09-03, owner "비중을 줄이던가")**: `us_macro_event_soon` 전면 보류 →
+  `US_EVENT_SOON_SIZE_MULT`(기본 0.5·[0,1] 클램프·0=구 보류) 리스크 예산 축소 진입. 승인 identity
+  는 원본 sizing 대조(다이얼 분리 — identity mismatch 실측 후), kill·판독불가 보류와 EXIT-always·
+  거버너 상한 불변. 각인 = `entry_gate.entry_size_mult`/`size_dials`. 상세 = `flow_V2/PLAN.md` DK-16.
 - **G8** 관리 사다리 KR 파리티: TP1 1.0R/40%·본전 래칫·TP2·trail 1.0R·우선순위 격자·스톱 3분기
   verbatim 복사 — 폴 해상도 제약은 전부 보수 방향 강등(판정표 = 구현 보고), leg 단위 비용 계상.
 - **B10** US 베타·변동성: SPY 일봉 캐시(KIS·`us_index_history`) + `_benchmark_for_symbol` US 분기

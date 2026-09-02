@@ -801,3 +801,6 @@ def test_us_shadow_perf_card_states_the_current_gap_and_decomposes_exits() -> No
     assert "실제로 닿았지만" in deny and "후보 수가 아니라" in deny
     for reason in ("kill_switch_active", "us_macro_event_soon", "EVENT_GATE_UNREADABLE"):
         assert f"{reason}:'" in _HTML
+    # G10 개정(2026-09-03): 지표 임박은 전면 보류가 아니라 리스크 축소 진입 — 화면 설명이 구
+    # 계약("이벤트 게이트로 체결하지 않은")으로 남으면 deny 0건을 게이트 고장으로 오독한다.
+    assert "리스크 예산 축소 진입" in deny

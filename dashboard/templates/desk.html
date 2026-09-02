@@ -7902,7 +7902,9 @@ function usEntryDenyBlock(d){
   return '<div class="note" style="margin:12px 0 5px">실제 limit touch 진입 보류 · 총 '+fmtNum(total)+'건 · 추적 '+esc(health)+'</div>'+
     '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">'+chips+'</div>'+
     '<div class="tbl-wrap"><table><thead><tr><th class="l">심볼</th><th class="l">차단 사유</th><th>leg</th><th>계획가</th><th>관측가</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
-    '<p class="note">후보 수가 아니라 정규장에서 대기 limit이 실제로 닿았지만 kill·이벤트 게이트로 체결하지 않은 armed 기회만 셉니다.</p>';
+    '<p class="note">후보 수가 아니라 정규장에서 대기 limit이 실제로 닿았지만 게이트로 체결하지 않은 armed 기회만 셉니다. '+
+    '지표 임박(us_macro_event_soon)은 2026-09-03부터 전면 보류가 아니라 <b>리스크 예산 축소 진입</b>(기본 50%)이라 '+
+    '다이얼을 0으로 두지 않는 한 새 deny를 만들지 않습니다 — 남은 전면 보류는 킬 스위치·캘린더 판독 실패뿐입니다.</p>';
 }
 function usPerfCard(){
   var d=_US_PERF;
