@@ -1895,7 +1895,15 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   6건 0.65~1.02) ②섹터/상관 집중 캡(12건 중 9건 단일 팩터) + 1R 예산이 실제 바인딩하도록 notional cap
   과의 우선순위 정리 ③`top_n=25` env 승격 + 스카우트 통과 835 중 적정 폭 실측 ④S02 눌림 시드 기하
   (leg2 < stop 무조건 탈락 43%) 수정 ⑤S01/S04 미발화(전 이력 0) 원인 = U7-a 분봉 생산자 실측.
-- [ ] **S5 승인 배선(진입 권한)**: ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
+- [~] **S5 승인 배선(진입 권한)** — ①② 완료(커밋 f72ad0c9: exact SSOT `check_analysis_candidate_consistency`
+  [bar_revision 일치·as-of 순서·같은 거래일, health 는 기록만] · 3중 LIVE 게이트 전부 통일 · supply_snapshot 타입화로
+  제출 전건 실패 131→0 · 멱등 재제출 · retryable 정직화 · 사유 샘플 보존 · 만료 파일 1회 계상. probe: exact 0→21,
+  nominations_created 0→19). **잔여 확인(lead 2026-09-03)**: 평가행은 REQUESTED 로 생성되고
+  `apply_scenario_queue_transitions`(observe_loop:3892 배선 확인)가 큐 APPROACH/IN_BAND/RETEST_ARMED→WATCHING·
+  TRIGGERED→READY 로 올린다 — 즉 개장 전 매니페스트는 전건 REQUESTED 라 `EVALUATION_STATE_INELIGIBLE`(설계상
+  정상), 장중 밴드 접근 후 재발행에서 적격이 된다. S3 의 pre-entry 오발화 해소 없이는 접근 전에 ABORTED→
+  INVALIDATED 로 소멸하므로 S3 와 결합 실측 필요. US 동형 게이트 `us_shadow_approval.py:138 health!=LIVE` 는
+  S6-① 에 편입. ③④ 진행: ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
   요구 모순 해소(`prepare_shadow_evaluations.py:155` — 후보 pin 봉 기준 as-of 정합으로 재정의) ②재시도
   루프 `retryable==0` 완료 오판(`runner.py:1129`) + 멱등 job 재제출 예외(`analyze_symbol_jobs.py:337`)
   ③**owner 정책 결정 필요**: LLM stance≠SELECTIVE → 진입 0 / US LLM 실패 → 결정론 baseline 까지 0.
