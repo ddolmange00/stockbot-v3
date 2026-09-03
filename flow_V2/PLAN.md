@@ -1873,7 +1873,13 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   `armed<price` 가드(`shadow_lifecycle.py:2984`·`position_manager.py:394`·`stop_manager.py`) ④US 무효화
   계획 재등록 차단 — plan_stop 관통 reap 도 consumed 로 각인(`us_shadow_book.py:438` — probe 재현: 재등록
   후 스톱 위 2센트 회복 시 204주 전량·실현 R 1/100). 각 건 실패 재현 테스트 선행.
-- [ ] **S2 관측 배선(수리 효과를 볼 눈)**: ①KR band ABORT 원장 — 사유(invalidation/price_stop)·마크·
+  **잔여 등재(S1-US 코더 발견 2026-09-03)**: `us_trade/infra/us_order_runner.py:742-749` 실주문 러너의 `_manage_exits`
+  는 phase 게이트가 없다(진입만 REGULAR 게이트). 실 러너는 가격을 날조하지 않고 브로커가 거부/큐잉으로 심판하므로
+  섀도우와 맹목 파리티는 부적절 — stale 강제청산의 장외 제출 가능성만 별도 판단(order-path = safety-auditor +
+  owner 승인 대상, Phase 6 이전 미가동).
+- [~] **S2 관측 배선(수리 효과를 볼 눈)** — ① 완료(커밋 90842f29: band_transitions-<date>.jsonl · 28필드 ·
+  observe/order 러너+리플레이 sink · retention 등록 · pre-entry reeval 경로는 S3 에서 같은 원장 통합) · ②~⑤ 진행:
+  ①KR band ABORT 원장 — 사유(invalidation/price_stop)·마크·
   좌표를 `scenario_queue.advance_band` 전이마다 기록(현재 개별 로그 0 — 104건 몰살이 무성) ②US
   `summary["approval_gaps"]`/`scenario_gaps`(계산 후 소비 0) 러너 stdout+surface 출력 ③비교장부
   (comparison_arms) 손익·포지션을 러너 한 줄 보고와 데스크에 노출(현 `net_total=$0.00` 이 -$900.98 을
@@ -1895,7 +1901,8 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   ③**owner 정책 결정 필요**: LLM stance≠SELECTIVE → 진입 0 / US LLM 실패 → 결정론 baseline 까지 0.
   권고 = 결정론 baseline 을 LLM 과 독립 발행(대조군 관측 보장) + LLM 은 선택 가산(권한 아님)으로 재정의
   — 진입 권한 설계라 owner 승인 후 착수. ④US 비교 arm 2개 항등(n=1) 정직 표기.
-- [ ] **S6 진입 3분기 US 이식 + 화면 배선**: ①US 에 KR `trigger_intent`(immediate/watch/queue)·
+- [~] **S6 진입 3분기 US 이식 + 화면 배선** — ② 완료(커밋 888e6f21: 칩 필터 4줄·태그 전량·KR 단타/스윙 점수·
+  퍼널 플레이북/사유 행 · surface 2필드 투영 · 재export+재기동 후 점수 반영) · ①③ 진행: ①US 에 KR `trigger_intent`(immediate/watch/queue)·
   `wait_better`·conviction 소비를 이식(현재 resting limit 2개가 전부 · JNJ 1·2차 동일 틱 동일가 체결)
   ②화면 3건 — 스캔 종류별 그룹/필터(`desk.html:6376 wlFilterChips` 패턴·`intake_by_playbook` 이미
   surface 도달)·`scan_strategies` 전량 태그·KR `candidate_types`/단타·스윙 점수 컬럼(US 표 선례,
