@@ -105,8 +105,9 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
     assert selected.path != baseline.path
     arm = summary["comparison"][ShadowComparisonArm.DETERMINISTIC_BASELINE.value]
     assert summary["registered"] == 1 and arm["registered"] == 1
-    # 영속 불가 arm 은 **두 지점**에서 실패를 각인한다(S2-1 이후): ①on_quote 변이 경계의 커밋
-    # (emit-after-persist — 상태를 못 쓰면 원장도 내지 않는다) ②tick 말 persist. 둘 다 격리돼
-    # 권위 book 의 등록·체결은 그대로다.
-    assert arm["failed"] == 2
+    # 영속 불가 arm 은 **세 지점**에서 실패를 각인한다: ①on_quote 변이 경계의 커밋
+    # (emit-after-persist — 상태를 못 쓰면 원장도 내지 않는다) ②quote 뒤로 옮긴 stale-close 의
+    # 변이 경계(codex S1 순서 수리 — 앞의 실패로 dirty 가 남아 같은 커밋을 재시도한다)
+    # ③tick 말 persist. 셋 다 격리돼 권위 book 의 등록·체결은 그대로다.
+    assert arm["failed"] == 3
     assert summary["failed"] == 0 and summary["failed_symbols"] == []

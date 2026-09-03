@@ -486,6 +486,39 @@ class TestSectorRsWiring:
         # market cap is still stamped (independent of sector rankability)
         assert all(c.market_cap_usd is not None for c in cf.candidates)
 
+    def test_sector_label_is_stamped_verbatim_and_blank_stays_absent(self, tmp_path):
+        """DK-18 S4 후속: 계획 계층의 섹터 집중도 캡이 읽는 유일한 생산자 경로.
+
+        공란 셀은 "UNKNOWN" 같은 합성 라벨이 아니라 부재로 남긴다 — 모르는 섹터를 한 버킷으로
+        묶으면 무관한 종목들이 서로의 캡 슬롯을 먹는다.
+        """
+        universe, bulk, _ = self._nine()
+        smap = _sector_map([
+            *[(f"S{i}", "Energy", 1e9) for i in range(3)],
+            *[(f"S{i}", "Finance", 1e9) for i in range(3, 6)],
+            *[(f"S{i}", "  ", 1e9) for i in range(6, 9)],      # 공란 셀
+        ])
+        _run(universe, bulk, output_dir=tmp_path, load_sectors=lambda: smap)
+        cf = parse_candidate_file(json.loads(
+            (tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")
+        ))
+        by_symbol = {c.symbol: c.sector for c in cf.candidates}
+        assert by_symbol, "expected typed candidates"
+        for symbol, sector in by_symbol.items():
+            expected = {0: "Energy", 1: "Finance", 2: None}[int(symbol[1:]) // 3]
+            assert sector == expected, (symbol, sector)
+
+    def test_no_sector_provider_leaves_the_label_absent(self, tmp_path):
+        universe, bulk, _ = self._nine()
+        _run(universe, bulk, output_dir=tmp_path)          # load_sectors 미주입
+        cf = parse_candidate_file(json.loads(
+            (tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")
+        ))
+        assert cf.candidates and all(c.sector is None for c in cf.candidates)
+        raw = json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8"))
+        # 부재 시 키 자체가 없다(구파일 byte 동일성 규약).
+        assert all("sector" not in c for c in raw["candidates"])
+
     def test_fail_soft_provider_error_still_writes(self, tmp_path):
         universe, bulk, _ = self._nine()
 
@@ -892,7 +925,18 @@ class TestScanWidthEnvKnobs:
 
         results = [_R(f"S{i}", ("SWING_TREND",), 100 - i) for i in range(30)]
         config = UsScanConfig(top_n=25, swing_top_n=20)
-        assert len(_select_strategy_top_k(results, config)) == 20   # top_n 25 가 아니라 20
-        assert len(_select_strategy_top_k(results, UsScanConfig(
+        bound_by_sleeve = _select_strategy_top_k(results, config)
+        assert len(bound_by_sleeve.selected) == 20   # top_n 25 가 아니라 20
+        # 어느 상한이 잘랐는지 카운터로 분리된다(quant 감사 U-7 — 구 코드는 둘 다 top_n_cut).
+        assert bound_by_sleeve.sleeve_cap_cut == 10 and bound_by_sleeve.top_n_cut == 0
+        assert bound_by_sleeve.no_sleeve_type == 0
+        bound_by_top_n = _select_strategy_top_k(results, UsScanConfig(
             top_n=25, swing_top_n=30,
-        ))) == 25                                                    # 슬리브를 열면 top_n 이 바인딩
+        ))
+        assert len(bound_by_top_n.selected) == 25    # 슬리브를 열면 top_n 이 바인딩
+        assert bound_by_top_n.sleeve_cap_cut == 0 and bound_by_top_n.top_n_cut == 5
+
+        # 어느 슬리브 타입에도 없는 결과는 "상한에 잘린 것"이 아니라 선별 대상 밖이다.
+        mixed = [*results[:5], _R("X", ("UNKNOWN_TYPE",), 99)]
+        no_sleeve = _select_strategy_top_k(mixed, UsScanConfig(top_n=25, swing_top_n=30))
+        assert no_sleeve.no_sleeve_type == 1 and no_sleeve.sleeve_cap_cut == 0

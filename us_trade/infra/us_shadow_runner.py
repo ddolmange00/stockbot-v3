@@ -10,6 +10,11 @@ env(us_scan_runner 동형 해석·전부 운용 파라미터·shadow 조정 대�
   US_SHADOW_MAX_POSITION_PCT  default 20.0
   US_SHADOW_MAX_SCENARIOS     default 10      (동시 계획 상한 — 후보 랭킹 순)
   US_SHADOW_POLL_SEC          default 10.0    (--loop 폴링 주기)
+  US_SHADOW_MAX_COST_R        default 0.35    (계획 왕복비용/총리스크 상한 · inf = 해제)
+  US_SHADOW_MIN_STOP_ATR      default 0.5     (계획 스톱거리 하한의 ATR 배수 · 0 = 해제)
+  US_SHADOW_MAX_PER_SECTOR    default 2       (섹터당 동시 계획 상한 · 0 = 해제)
+계획 게이트 3종은 ``UsPlanGates.from_settings`` 로 **한 번** 읽어 권위 book 과 비교 arm 이 같은
+객체를 쓴다(us_trade.entry.us_scenario — 산식·prior 근거는 그 모듈 상수 주석).
 
 거동: 최신 US 후보 파일(candidate.v1)을 파싱해 시드 매칭 시나리오를 등록(심볼당 1계획·D-day 유효)
 → tick 마다 활성 심볼(현재가 필요한 pending+open)만 KIS 현재가 폴링(rate 페이싱 = client limiter)
@@ -19,8 +24,12 @@ env(us_scan_runner 동형 해석·전부 운용 파라미터·shadow 조정 대�
 45.0 이 205주를 STOP_MARKET_EXIT · 그날 정규장 저가 48.44 · net -$788.75)로 KR SH-10
 (``is_kr_manage_session``) 파리티가 됐다: 시간외 폴은 mark 만 갱신하고 관리 격자는 다음 REGULAR
 첫 틱으로 유예하며, 유예 사실을 ``summary["manage_deferred"]`` + ``us_shadow_manage_deferred_
-off_session`` 로그로 각인한다(조용한 무평가 금지). 계획 무효화 reap 만 세션 무관(취소는 가격을
-날조하지 않는다).
+off_session`` 로그로 각인한다(조용한 무평가 금지). **장외 폴은 판정을 하나도 하지 않는다** —
+관리 격자뿐 아니라 계획 무효화 reap 과 ``seen_above`` 각인까지 정규장 전용이다(safety-auditor F1:
+시간외 프린트가 그날 계획을 죽이거나 체결 자격을 확정하던 비대칭을 제거). 무시세 강제청산도
+**정규장 관측 mark** 로만 체결가를 만들고, 그 틱의 quote 시도 **뒤에** 평가한다(codex 교차검수 S1 —
+살아난 시세가 있으면 지난 mark 로 자르지 않는다). 체결가로 쓸 수 없는 mark 는
+``summary["stale_close_deferred"]`` 로 각인한다.
 
 관리는 전량청산 하나가 아니라 KR 파리티 사다리다(G8 — 규칙·우선순위 SSOT =
 ``us_trade.manage.us_shadow_book.UsShadowBook._manage_open_position``): TP1/TP2 부분익절 · 본전
@@ -51,7 +60,10 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from trade.shared.contracts.candidate_schema import parse_candidate_file
-from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
+from trade.shared.contracts.shadow_comparison import (
+    SELECTION_SOURCE_LLM,
+    ShadowComparisonArm,
+)
 from trade.shared.contracts.watchlist import (
     WATCHLIST_ACTION_MONITOR,
     WATCHLIST_ACTION_SETUP_WAIT,
@@ -79,7 +91,7 @@ from trade.shared.watchlist import (
     set_action_state,
 )
 
-from us_trade.entry.us_scenario import UsShadowSizing, build_us_scenarios
+from us_trade.entry.us_scenario import UsPlanGates, UsShadowSizing, build_us_scenarios
 from us_trade.execute.us_kill_switch import read_active as us_kill_switch_active
 from us_trade.infra.us_scan_runner import env_float, env_int, resolve_env_file
 from us_trade.infra.us_shadow_approval import (
@@ -115,6 +127,18 @@ US_WATCHLIST_RETENTION_DAYS = 30
 # 드리프트 잠금 = tests/unit/test_us_shadow_book.py::TestEntryHoldGates::
 # test_kill_filename_matches_the_order_runner_file.
 US_KILL_SWITCH_FILENAME = "kill_switch.json"
+# 계획 게이트 env 오설정 시의 진입 보류 사유(typed — entry_deny 원장·요약 공통 어휘).
+US_PLAN_GATE_ENV_INVALID = "plan_gate_env_invalid"
+# 운영(권위) book 의 **내부 라우팅 키**. 코호트 라벨이 아니다 — 운영 선택의 출처는 날마다
+# LLM_SELECTED / DETERMINISTIC_FALLBACK 로 갈리므로(shadow_comparison.SELECTION_SOURCES) 그 값은
+# 계획별 승인 계보에서 읽어 원장에 각인한다(:func:`_leg_selection_source`). 여기에 "LLM_SELECTED"
+# 를 박아 두면 fallback 날의 기록이 전부 LLM 코호트로 귀속된다(safety-auditor S5-③ #4).
+OPERATIONAL_BOOK_KEY = "OPERATIONAL"
+# 사유별로 요약에 싣는 대표 detail 건수. 계획 계층은 사유마다 수치(cost_r=1.017 cap=0.350 …)를
+# 이미 계산해 두는데 러너가 카운트만 집계하면 그 수치가 사라져 "왜 오늘 계획이 0인가"를 사람이
+# 재현할 수 없다. 전건을 싣지 않는 이유 = 요약이 로그 한 줄과 tick 반환값이라 무제한 성장이
+# 곤란해서이며, 후보가 랭킹 순이므로 상위 N 이 대표성이 가장 높다(전체 건수는 카운트가 보존).
+US_GAP_DETAIL_TOP_N = 3
 
 ManagementSwingLookup = Callable[[Sequence[str]], Mapping[str, float]]
 
@@ -158,6 +182,33 @@ class UsShadowComparisonRuntime:
     book: UsShadowBook
     approval_gate: UsShadowComparisonGate
     deny_ledger: UsEntryDenyLedger | None = None
+
+
+def _gap_detail_index(gaps: Sequence[object]) -> dict[str, list[str]]:
+    """``UsScenarioGap`` 목록 → {사유: ["SYM detail", …] 상위 N}.
+
+    detail 이 없는 사유(no_seed_match 등)도 심볼만으로 한 줄 남긴다 — "몇 건"만 남기고 어느
+    종목인지 버리면 조사할 좌표가 사라진다.
+    """
+    out: dict[str, list[str]] = {}
+    for gap in gaps:
+        rows = out.setdefault(gap.reason, [])
+        if len(rows) < US_GAP_DETAIL_TOP_N:
+            rows.append(f"{gap.symbol} {gap.detail}" if gap.detail else gap.symbol)
+    return out
+
+
+def _gap_headline(counts: Mapping[str, int], details: Mapping[str, list[str]]) -> str:
+    """{사유: 건수} + detail → stdout 한 줄용 ``총건수(최다사유:건수 · 대표 1건)``.
+
+    빈 집계는 빈 문자열(있을 때만 각인 — 러너 stdout 의 기존 관례).
+    """
+    total = sum(counts.values())
+    if total <= 0:
+        return ""
+    top = max(sorted(counts), key=lambda reason: counts[reason])  # 동률은 사전순(결정론)
+    sample = next(iter(details.get(top, ())), "")
+    return f"{total}({top}:{counts[top]}{' · ' + sample if sample else ''})"
 
 
 def _latest_candidate_file(candidates_dir: Path) -> Path | None:
@@ -312,22 +363,47 @@ def _approved_candidates(
     *,
     gate: object,
     now: datetime,
-) -> tuple[list[object], dict[str, dict[str, object]], Counter[str]]:
+) -> tuple[list[object], dict[str, dict[str, object]], Counter[str], dict[str, list[str]]]:
+    """승인 게이트 통과분 + 사유별 건수 + **사유별 대표 심볼**(상위 N).
+
+    건수만으로는 "왜 오늘 계획이 0인가"를 사람이 재현할 수 없다(어느 종목이 어느 사유로 빠졌는지
+    가 사라진다) — 사유 카운트는 집계 키로 두고 심볼 표본을 별 축으로 함께 돌려준다.
+    """
     approved: list[object] = []
     lineage: dict[str, dict[str, object]] = {}
     reasons: Counter[str] = Counter()
+    samples: dict[str, list[str]] = {}
+
+    def _sample(reason: str, symbol: str) -> None:
+        rows = samples.setdefault(reason, [])
+        if len(rows) < US_GAP_DETAIL_TOP_N:
+            rows.append(symbol)
+
     for candidate, identity in eligible:
         reason = gate.authorize(identity, now=now)
         if reason is not None:
             reasons[reason] += 1
+            _sample(reason, identity.symbol)
             continue
         selection = gate.selection_lineage(identity, now=now)
         if selection is None:
             reasons["us_approval_lineage_missing"] += 1
+            _sample("us_approval_lineage_missing", identity.symbol)
             continue
         approved.append(candidate)
         lineage[identity.symbol] = selection
-    return approved, lineage, reasons
+    return approved, lineage, reasons, samples
+
+
+def _leg_selection_source(leg: UsPendingLeg) -> str:
+    """이 계획을 만든 **운영 선택의 출처**(승인 매니페스트 계보에 동결된 값).
+
+    ``selection_source`` 부재 = S5-③ 이전에 등록된 계획이며 그때는 운영 선택이 LLM 하나였다 —
+    그래서 폴백이 LLM 이고, 이것은 추측이 아니라 그 시기의 사실이다.
+    """
+    lineage = leg.approval_lineage or {}
+    source = lineage.get("selection_source") or lineage.get("cohort")
+    return str(source) if source else SELECTION_SOURCE_LLM
 
 
 def _record_held_entries(
@@ -338,15 +414,19 @@ def _record_held_entries(
     observed_price: float,
     now_iso: str,
     trading_date: str,
-    comparison_arm: str,
+    comparison_arm: str | None,
 ) -> list[dict[str, object]]:
     """Persist actual pending-limit touches blocked by kill/event holds.
 
     One deterministic record is emitted per leg × root reason. Repeated polls and process restarts
     therefore remain idempotent while simultaneous holds stay separately measurable.
+
+    ``comparison_arm=None`` = 운영 book — 코호트를 **계획별 승인 계보**에서 읽는다(같은 book 안에
+    LLM 선택일과 결정론 fallback 일의 계획이 함께 있을 수 있어 tick 단위 라벨로는 못 가른다).
     """
     rows: list[dict[str, object]] = []
     for leg in held_entries:
+        cohort = comparison_arm if comparison_arm is not None else _leg_selection_source(leg)
         for reason in holds:
             record = UsEntryDenyRecord(
                 at_utc=now_iso,
@@ -360,7 +440,7 @@ def _record_held_entries(
                 limit_price=leg.price,
                 observed_price=observed_price,
                 gate_holds=tuple(holds),
-                comparison_arm=comparison_arm,
+                comparison_arm=cohort,
             )
             outcome = ledger.record(record) if ledger is not None else None
             rows.append({
@@ -402,6 +482,18 @@ def run_tick(
     # DK-18 S1: PRE/AFTER/CLOSED = 관리 창 닫힘(실 브로커 STOP 은 정규장에서만 활성).
     session_open = phase is UsSessionPhase.REGULAR
     now_iso = now.astimezone(UTC).isoformat()
+    # 계획·체결 게이트(DK-18 S4 + quant 감사 U-1)는 틱당 **한 번** 읽어 한 객체로 쓴다: 등록
+    # (build_us_scenarios)·체결(on_quote 실현 cost/R)·비교 arm 이 전부 이 하나를 공유해야 env
+    # 해석이 이원화되지 않는다. env 미설정이면 모듈 prior 그대로(구 거동 불변).
+    # 오설정(비수치 등)은 **진입만** 멈춘다: 여기서 예외를 올리면 같은 틱의 스톱·target·time-stop
+    # 평가까지 죽어 env 오타 하나가 보호 청산을 끄는 경로가 된다(EXIT-always 불변식). kill 손상과
+    # 같은 fail-safe 방향으로 전면 보류 사유를 붙이고 관리는 계속한다.
+    try:
+        plan_gates: UsPlanGates | None = UsPlanGates.from_settings(settings)
+        plan_gate_error: str | None = None
+    except ValueError as exc:
+        plan_gates, plan_gate_error = None, str(exc)
+        logger.error("us_shadow: 계획 게이트 env 오설정 — 신규 진입 보류: %s", exc)
     summary: dict = {"trading_date": trading_date, "phase": str(phase),
                      "registered": 0, "fills": [], "exits": [], "reaped": [],
                      # rejects = 발화하지 않은 관리 단의 사유 영수증(UsTickReport.rejects·S3-10)
@@ -410,7 +502,15 @@ def run_tick(
                      # manage_deferred = 정규장 밖 관측이라 관리 격자를 평가하지 않고 mark 만
                      # 갱신한 보유 심볼(DK-18 S1 — 조용한 무평가 금지·다음 REGULAR 틱이 판정)
                      "manage_deferred": [], "entry_denies": [],
-                     "approval_gaps": {}, "comparison": {},
+                     # 마지막 mark 가 장외/미확인이라 강제청산을 미룬 보유 심볼(codex S1) —
+                     # "stale 이 없었다"와 "쓸 수 있는 정규장 mark 가 없었다"를 구분한다.
+                     "stale_close_deferred": [],
+                     # gaps 4종은 항상 존재하는 키다(등록 분기를 타지 않은 틱도 빈 dict) —
+                     # 소비자가 키 부재와 "0건"을 구분하려고 방어 코드를 쓰지 않게 한다.
+                     # *_detail = 사유별 대표 수치(계산해놓고 버리는 경로 0 · _gap_detail_index).
+                     "approval_gaps": {}, "approval_gaps_detail": {},
+                     "scenario_gaps": {}, "scenario_gaps_detail": {},
+                     "comparison": {},
                      "watchlist": {"promoted": 0, "removed": 0, "failed": 0}}
 
     # ── 신규 진입 게이트(G9 kill = 보류 · G10 이벤트 임박 = 사이징 다이얼) ─────────────
@@ -442,6 +542,8 @@ def run_tick(
         # 판독 실패 = "발표 없음"이 아니다. kill 손상과 같은 fail-safe 방향으로 신규 진입만 멈춘다
         # (safety-auditor S3-8 — 구 코드는 except → False 라 캐시가 깨진 날 게이트가 조용히 꺼졌다).
         *([EVENT_GATE_UNREADABLE] if not event_gate_readable else []),
+        # 계획 게이트 env 오설정 = 어떤 계획을 만들어도 근거가 불명 — 진입만 fail-safe 보류.
+        *([US_PLAN_GATE_ENV_INVALID] if plan_gates is None else []),
     ]
     new_entries_allowed = not entry_holds
     entry_size_mult = event_size_mult if (event_dial_active and new_entries_allowed) else 1.0
@@ -449,6 +551,7 @@ def run_tick(
         "kill_active": kill_active,
         "event_soon": event_soon,
         "event_gate_readable": event_gate_readable,
+        "plan_gate_error": plan_gate_error,
         "holds": entry_holds,
         "new_entries_allowed": new_entries_allowed,
         # 사이징 다이얼 각인(측정·표시 소비): 이 틱에 등록되는 시나리오의 리스크 예산 배수.
@@ -480,7 +583,9 @@ def run_tick(
     for runtime in comparison_runtimes:
         summary["comparison"][runtime.arm.value] = {
             "registered": 0, "fills": [], "exits": [], "reaped": [],
-            "approval_gaps": {}, "entry_denies": [], "failed": 0,
+            "approval_gaps": {}, "approval_gaps_detail": {},
+            "scenario_gaps": {}, "scenario_gaps_detail": {},
+            "entry_denies": [], "stale_close_deferred": [], "failed": 0,
         }
         try:
             summary["comparison"][runtime.arm.value]["reaped"].extend(
@@ -497,7 +602,9 @@ def run_tick(
         settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR
     )
     latest = _latest_candidate_file(observe_root / "candidates")
-    if latest is not None and new_entries_allowed:
+    # plan_gates None(env 오설정)은 위 hold 로 이미 new_entries_allowed=False 지만, 등록 블록이
+    # 게이트를 직접 쓰므로 조건에 명시해 둔다(암묵 의존 금지).
+    if latest is not None and new_entries_allowed and plan_gates is not None:
         try:
             doc = read_json_or_none(latest)
             cf = parse_candidate_file(doc) if isinstance(doc, dict) else None
@@ -529,14 +636,23 @@ def run_tick(
             gate = approval_gate or UsShadowApprovalGate(book.path.parent)
             eligible: list[tuple[object, UsShadowApprovalIdentity]] = []
             identity_reasons: Counter[str] = Counter()
+            identity_samples: dict[str, list[str]] = {}
+
+            def _identity_sample(reason: str, symbol: str) -> None:
+                rows = identity_samples.setdefault(reason, [])
+                if len(rows) < US_GAP_DETAIL_TOP_N:
+                    rows.append(symbol)
+
             for candidate in cf.candidates:
                 seed = match_seed(candidate.candidate_types)
                 if seed is None:
                     identity_reasons["observation_only_or_no_shadow_seed"] += 1
+                    _identity_sample("observation_only_or_no_shadow_seed", candidate.symbol)
                     continue
                 analysis = analysis_identity_loader(analysis_root, candidate.symbol)
                 if analysis is None:
                     identity_reasons["exact_us_analysis_missing"] += 1
+                    _identity_sample("exact_us_analysis_missing", candidate.symbol)
                     continue
                 try:
                     identity = UsShadowApprovalIdentity.from_facts(
@@ -549,19 +665,27 @@ def run_tick(
                     )
                 except UsShadowApprovalError:
                     identity_reasons["us_approval_identity_invalid"] += 1
+                    _identity_sample("us_approval_identity_invalid", candidate.symbol)
                     continue
                 eligible.append((candidate, identity))
-            approved_candidates, approval_lineage_by_symbol, approval_reasons = (
-                _approved_candidates(eligible, gate=gate, now=now)
-            )
+            (
+                approved_candidates,
+                approval_lineage_by_symbol,
+                approval_reasons,
+                approval_samples,
+            ) = _approved_candidates(eligible, gate=gate, now=now)
             approval_reasons.update(identity_reasons)
+            for reason, symbols in identity_samples.items():
+                approval_samples.setdefault(reason, symbols)
             summary["approval_gaps"] = dict(sorted(approval_reasons.items()))
+            summary["approval_gaps_detail"] = dict(sorted(approval_samples.items()))
             scenarios, gaps = build_us_scenarios(
                 approved_candidates,
                 sizing=entry_sizing,  # G10 다이얼 적용점(승인 identity 는 위 원본 sizing)
                 trading_date=trading_date,
                 now_iso=now_iso,
                 max_scenarios=env_int(settings, "US_SHADOW_MAX_SCENARIOS", 10),
+                gates=plan_gates,
             )
             # 포트폴리오 거버너(검수 F1): plan 간 합산 노출/리스크 상한 — 무제한 등록이
             # 실자본 전환 시 과베팅 경로이고 shadow 장부도 fundable 하지 않게 만든다.
@@ -577,21 +701,30 @@ def run_tick(
             )
             summary["scenario_gaps"] = {g.reason: sum(1 for x in gaps if x.reason == g.reason)
                                         for g in gaps}
+            # 사유별 수치(cost_r=… cap=… · sector=… planned=…)를 여기서 살린다 — 계획 계층이
+            # 이미 계산한 값이라 재산출이 아니고, 버리면 "왜 0인가"가 카운트로만 남는다.
+            summary["scenario_gaps_detail"] = _gap_detail_index(gaps)
 
             for runtime in comparison_runtimes:
                 arm_summary = summary["comparison"][runtime.arm.value]
                 try:
-                    arm_candidates, arm_lineage, arm_reasons = _approved_candidates(
-                        eligible, gate=runtime.approval_gate, now=now,
+                    arm_candidates, arm_lineage, arm_reasons, arm_samples = (
+                        _approved_candidates(
+                            eligible, gate=runtime.approval_gate, now=now,
+                        )
                     )
                     arm_reasons.update(identity_reasons)
+                    for reason, symbols in identity_samples.items():
+                        arm_samples.setdefault(reason, symbols)
                     arm_summary["approval_gaps"] = dict(sorted(arm_reasons.items()))
+                    arm_summary["approval_gaps_detail"] = dict(sorted(arm_samples.items()))
                     arm_scenarios, arm_gaps = build_us_scenarios(
                         arm_candidates,
                         sizing=entry_sizing,  # 비교 arm 도 같은 다이얼(조건 동일성 유지)
                         trading_date=trading_date,
                         now_iso=now_iso,
                         max_scenarios=env_int(settings, "US_SHADOW_MAX_SCENARIOS", 10),
+                        gates=plan_gates,  # 권위 book 과 **같은 객체**(게이트 이원화 금지)
                     )
                     arm_summary["registered"] = runtime.book.register_scenarios(
                         arm_scenarios,
@@ -605,6 +738,7 @@ def run_tick(
                         gap.reason: sum(1 for item in arm_gaps if item.reason == gap.reason)
                         for gap in arm_gaps
                     }
+                    arm_summary["scenario_gaps_detail"] = _gap_detail_index(arm_gaps)
                 except Exception as exc:
                     arm_summary["failed"] += 1
                     logger.warning(
@@ -612,35 +746,7 @@ def run_tick(
                         runtime.arm, exc,
                     )
 
-    # stale 포지션 강제청산(검수 F4): N 세션 무시세(거래정지/상폐) = 마지막 실측가 청산·태깅 —
-    # 패자가 장부에서 조용히 증발하는 생존편향 sink 차단.
-    # DK-18 S1: 이것도 합성 청산이므로 **정규장에서만** 평가한다(KR SH-10 이 stale-reap 을 관리
-    # 창 안에 두는 것과 동형). 시간외에 돌면 정규장에 없던 시각·가격의 청산이 원장에 들어간다 —
-    # 유예된 stale 은 사라지지 않고 다음 REGULAR 틱이 같은 기준으로 판정한다.
     held_fn = _sessions_held_factory(calendar)
-    if session_open:
-        stale_closed = book.force_close_stale(
-            current_trading_date=trading_date,
-            sessions_since_fn=held_fn,
-            max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
-            now_iso=now_iso,
-        )
-        summary["exits"].extend(f"{s} stale_forced" for s in stale_closed)
-        for runtime in comparison_runtimes:
-            arm_summary = summary["comparison"][runtime.arm.value]
-            try:
-                closed = runtime.book.force_close_stale(
-                    current_trading_date=trading_date,
-                    sessions_since_fn=held_fn,
-                    max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
-                    now_iso=now_iso,
-                )
-                arm_summary["exits"].extend(f"{symbol} stale_forced" for symbol in closed)
-            except Exception as exc:
-                arm_summary["failed"] += 1
-                logger.warning(
-                    "us_shadow comparison stale-close failed arm=%s: %s", runtime.arm, exc,
-                )
 
     # 활성 심볼 폴링 — 진입 fill 도 관리·청산 평가도 REGULAR 세션만(DK-18 S1·검수 S2).
     # 세션 게이트(session_open)와 진입 보류 게이트(G9/G10)는 분리한다: 보류 중에도 정규장이면
@@ -648,7 +754,7 @@ def run_tick(
     # 시간외에는 기존대로 보유 포지션 있는 심볼만 폴링(쿼트 예산) — 그 폴은 mark 갱신 전용이다.
     fills_enabled = session_open and new_entries_allowed
     active_by_book: dict[str, set[str]] = {
-        "LLM_SELECTED": {p.symbol for p in book.pending} | set(book.positions),
+        OPERATIONAL_BOOK_KEY: {p.symbol for p in book.pending} | set(book.positions),
         **{
             runtime.arm.value: {p.symbol for p in runtime.book.pending}
             | set(runtime.book.positions)
@@ -681,7 +787,7 @@ def run_tick(
         if quote is None:
             continue
         manage_deferred = False   # 이 심볼의 어느 book 이든 관리 격자를 유예했는가(DK-18 S1)
-        if symbol in active_by_book["LLM_SELECTED"]:
+        if symbol in active_by_book[OPERATIONAL_BOOK_KEY]:
             # 심볼 단위 격리(safety-auditor S2-2): 비교 arm 은 이미 try/except 였는데 **권위 book 만**
             # 무방비라, 한 심볼의 예외가 같은 tick 의 남은 심볼 청산 평가와 tick 말 persist 를 통째로
             # 건너뛰었다(EXIT-always 훼손). 실패는 삼키지 않고 카운터·경고로 각인한다.
@@ -694,6 +800,8 @@ def run_tick(
                     manage_enabled=session_open,
                     entry_hold_active=session_open and bool(entry_holds),
                     live_swing_low=management_swings.get(symbol),
+                    quote_phase=phase.value,
+                    max_fill_cost_r=plan_gates.max_cost_r if plan_gates else None,
                 )
             except Exception as exc:
                 summary["failed"] += 1
@@ -711,7 +819,7 @@ def run_tick(
                     observed_price=quote.last,
                     now_iso=now_iso,
                     trading_date=trading_date,
-                    comparison_arm="LLM_SELECTED",
+                    comparison_arm=None,   # 운영 book = 계획별 계보에서 코호트 파생
                 ))
                 invalidated_symbols.update(report.invalidated_symbols)
                 manage_deferred = manage_deferred or bool(report.manage_deferred)
@@ -728,6 +836,8 @@ def run_tick(
                     manage_enabled=session_open,
                     entry_hold_active=session_open and bool(entry_holds),
                     live_swing_low=management_swings.get(symbol),
+                    quote_phase=phase.value,
+                    max_fill_cost_r=plan_gates.max_cost_r if plan_gates else None,
                 )
                 manage_deferred = manage_deferred or bool(report.manage_deferred)
                 arm_summary["fills"].extend(report.fills)
@@ -752,6 +862,43 @@ def run_tick(
                 "us_shadow_manage_deferred_off_session symbol=%s phase=%s mark=%.4f",
                 symbol, phase, quote.last,
             )
+    # stale 포지션 강제청산(검수 F4): N 세션 무시세(거래정지/상폐) = 마지막 실측가 청산·태깅 —
+    # 패자가 장부에서 조용히 증발하는 생존편향 sink 차단.
+    # DK-18 S1: 이것도 합성 청산이므로 **정규장에서만** 평가한다(KR SH-10 이 stale-reap 을 관리
+    # 창 안에 두는 것과 동형). 시간외에 돌면 정규장에 없던 시각·가격의 청산이 원장에 들어간다 —
+    # 유예된 stale 은 사라지지 않고 다음 REGULAR 틱이 같은 기준으로 판정한다.
+    # 순서(codex 교차검수 S1): **이 틱의 quote 시도 이후**에 돌린다. 앞에 두면 살아난 시세를
+    # 조회하기도 전에 지난 mark 로 청산해, 오늘 다시 거래되는 종목이 며칠 전 값에 잘린다.
+    # 권위 book 과 비교 arm 이 같은 지점에서 같은 순서로 평가된다(순서 이원화 금지).
+    if session_open:
+        stale_report = book.force_close_stale(
+            current_trading_date=trading_date,
+            sessions_since_fn=held_fn,
+            max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
+            now_iso=now_iso,
+        )
+        summary["exits"].extend(f"{s} stale_forced" for s in stale_report.closed)
+        # 유예는 청산이 아니므로 exits 에 섞지 않고 별 축으로 각인한다(조용한 무처리 금지).
+        summary["stale_close_deferred"].extend(stale_report.deferred)
+        for runtime in comparison_runtimes:
+            arm_summary = summary["comparison"][runtime.arm.value]
+            try:
+                arm_stale = runtime.book.force_close_stale(
+                    current_trading_date=trading_date,
+                    sessions_since_fn=held_fn,
+                    max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
+                    now_iso=now_iso,
+                )
+                arm_summary["exits"].extend(
+                    f"{symbol} stale_forced" for symbol in arm_stale.closed
+                )
+                arm_summary["stale_close_deferred"].extend(arm_stale.deferred)
+            except Exception as exc:
+                arm_summary["failed"] += 1
+                logger.warning(
+                    "us_shadow comparison stale-close failed arm=%s: %s", runtime.arm, exc,
+                )
+
     summary["watchlist"] = _curate_scenario_watchlist(
         book,
         expired_unfilled=expired_unfilled,
@@ -861,6 +1008,14 @@ def run_loop(
         holds = summary["entry_gate"]["holds"]
         _mult = summary["entry_gate"].get("entry_size_mult", 1.0)
         _deferred = summary["manage_deferred"]
+        # 계획이 0인 날의 사유를 stdout 에서 바로 읽게 한다(요약 dict 를 열어봐야 알던 값 —
+        # 건수 + 최다 사유의 대표 1건 수치). 0건이면 빈 문자열이라 기존 줄과 동일하다.
+        _scenario_gaps = _gap_headline(
+            summary["scenario_gaps"], summary["scenario_gaps_detail"],
+        )
+        _approval_gaps = _gap_headline(
+            summary["approval_gaps"], summary["approval_gaps_detail"],
+        )
         print(
             f"[us-shadow] {summary['trading_date']} phase={summary['phase']} "
             f"{'entry_hold=' + ','.join(holds) + ' ' if holds else ''}"
@@ -872,8 +1027,11 @@ def run_loop(
             # 실패(failed)를 있을 때만 각인한다.
             f"{'rejects=' + str(summary['rejects']) + ' ' if summary['rejects'] else ''}"
             f"{'manage_deferred=' + str(_deferred) + ' ' if _deferred else ''}"
+            f"{'stale_close_deferred=' + str(summary['stale_close_deferred']) + ' ' if summary['stale_close_deferred'] else ''}"
             f"{'entry_denies=' + str(summary['entry_denies']) + ' ' if summary['entry_denies'] else ''}"
             f"{'failed=' + str(summary['failed_symbols']) + ' ' if summary['failed'] else ''}"
+            f"{'scenario_gaps=' + _scenario_gaps + ' ' if _scenario_gaps else ''}"
+            f"{'approval_gaps=' + _approval_gaps + ' ' if _approval_gaps else ''}"
             f"net_total=${book.realized_net_usd_total:,.2f}"
         )
         if once:

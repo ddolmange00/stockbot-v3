@@ -18,7 +18,7 @@ _reason 규약 동형). 통화 주의: shared 사이징/저널 필드명의 ``_k
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from trade.shared.contracts.candidate_schema import CandidateItem
@@ -53,11 +53,13 @@ class UsShadowSizing:
 
 
 # ── 수익성 게이트 prior (전부 env 튜너블 · shadow 실측 후 조정 대상) ────────────────
-# US_SHADOW_MAX_COST_R = 왕복비용/계획총리스크 상한. 0.35 근거: 목표 2R 에서 비용 0.35R 이면
-#   실현 손익비가 2:1 → 1.65:1.35 로 눌리고 손익분기 승률이 33% → 45% 로 오른다(2R 계획의
-#   기대값이 12%p 승률 여유만 남는 지점). 0.5 를 넘으면 2R 목표로도 손익분기 승률이 50% 이상이라
-#   방향성 우위가 없는 한 구조적 마이너스다. **측정 후 조정**: shadow 표본이 쌓이면 실현
-#   손익비·승률로 재설정한다(현재는 사전 prior 이지 최적값 주장이 아니다).
+# US_SHADOW_MAX_COST_R = 왕복비용/계획총리스크 상한. 0.35 근거(두 목표 배수 병기 — quant 감사
+#   U-2: 아래 2R 산식은 S01/S04 기준이고 2026-09-02 실계획 21건은 **전부 S02**였다):
+#     · target 2.0R(S01/S04): 손익비 2:1 → 1.65:1.35, 손익분기 승률 33.3% → 45.0%
+#     · target 2.5R(S02 — 실계획 21/21): 2.5:1 → 2.15:1.35, 손익분기 승률 28.6% → 38.6%
+#   두 경우 모두 상한 0.35 에서 승률 여유가 10~12%p 남는다. 0.5 를 넘으면 2R 목표로는 손익분기
+#   승률이 50% 이상이라 방향성 우위가 없는 한 구조적 마이너스다. **측정 후 조정**: shadow 표본이
+#   쌓이면 실현 손익비·승률로 재설정한다(현재는 사전 prior 이지 최적값 주장이 아니다).
 # 항등식(주의): cost/R = 왕복비용% ÷ 스톱거리%(계획 평단 기준)라 수량과 무관하다. 즉 이 상한은
 #   "스톱거리 하한"과 같은 말이고(0.35 ⇔ 스톱거리 ≥ 0.5523/0.35 = 1.58%), 수량을 줄여서는 절대
 #   통과할 수 없다. 그래서 미달분은 사이징이 아니라 **거부**로 처리한다.
@@ -68,11 +70,31 @@ DEFAULT_US_MAX_COST_R = 0.35
 #   R1=0.21 vs ATR=0.486 으로 스톱거리가 0.39 ATR 였다). R1 파생 구조 스톱을 **대체하지 않고**
 #   하한만 건다(더 넓은 쪽 채택). **측정 후 조정**: 실 shadow 의 스톱 적중 분포로 재설정한다.
 DEFAULT_US_MIN_STOP_ATR = 0.5
+# US_SHADOW_MAX_PER_SECTOR = 한 섹터에서 동시에 만들 계획 수 상한(0 = 해제). 2 근거: 같은 섹터의
+#   종목들은 같은 매크로 충격(유가·금리·규제)에 함께 움직이므로 계획 N 개가 사실상 하나의 베팅
+#   N 배다 — plan 당 1R 이 정직해도 섹터가 쏠리면 실제 1회 손실이 N R 이 된다(포트폴리오 거버너의
+#   gross/aggregate-risk 캡은 *총량*만 보고 이 상관을 못 본다). 2026-09-02 PREMARKET 실측: 21계획
+#   중 Energy 10 · Finance 7 = 두 섹터가 81%. 상한 2 는 동시 계획 상한 10(US_SHADOW_MAX_SCENARIOS)
+#   대비 한 섹터 노출을 20% 로 묶는 사전 prior 이며 최적값 주장이 아니다(**측정 후 조정**).
+DEFAULT_US_MAX_PER_SECTOR = 2
+# 실측 각인(2026-09-02 PREMARKET 후보 25건 · sizing 100k/0.5%/20% · 재현 = 후보 파일 + 그날
+# nasdaq_screener 스냅샷 read-only 재생). prior 를 조정할 때 이 표가 기준선이다:
+#   · 게이트 전부 OFF          : 계획 21 · 단일 leg 9  · cost/R 중앙 0.718 · 최대 5.203
+#   · k=0.5 만(비용 게이트 OFF): 계획 21 · 단일 leg 20 (ATR rung 하한이 2차를 대부분 흡수)
+#   · 기본 게이트(섹터 캡 OFF) : 계획 7  · 단일 leg 6  · cost/R 중앙 0.249 · 최대 0.338
+#                                 사이징 바인딩 = notional cap 6 / risk budget 1
+#   · 기본 게이트 + 섹터 캡 2  : 계획 4  · Energy 5→2 (제외 E·SU·SUN — 전부 랭크 하위)
+# 읽는 법: 계획 대부분이 1R 예산이 아니라 **명목 상한**에 묶여 있다 = 스톱이 좁아 1R 을 다 쓰면
+# 명목이 20% 를 넘는다는 뜻이고, 이는 cost/R 이 높은 것과 같은 뿌리(좁은 스톱)다.
 
 # provenance 스탬프 어휘(계획이 왜 이 모양인지의 정직 기록 — 라벨이지 판단이 아니다).
 PROV_LEG2_INFEASIBLE_SINGLE_LEG = "LEG2_INFEASIBLE_SINGLE_LEG"
 PROV_LEG2_WITHIN_ATR_FLOOR_SINGLE_LEG = "LEG2_WITHIN_ATR_FLOOR_SINGLE_LEG"
 PROV_STOP_WIDENED_TO_ATR_FLOOR = "STOP_WIDENED_TO_ATR_FLOOR"
+# 섹터 캡이 켜져 있는데 후보에 섹터 라벨이 없어 캡을 적용하지 못한 계획(구 후보 파일·스크리너
+# 미수록·공란 셀). 캡 통과가 아니라 **캡 미적용**이라는 사실을 계획에 각인한다 — 조용히 통과시키면
+# 사후에 "이 계획은 섹터 캡을 통과했다"로 오독된다.
+PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED = "SECTOR_UNKNOWN_CAP_NOT_APPLIED"
 PROV_SIZED_BY = {
     SizingBinding.RISK_BUDGET: "SIZED_BY_RISK_BUDGET",
     SizingBinding.NOTIONAL_CAP: "SIZED_BY_NOTIONAL_CAP",
@@ -84,18 +106,22 @@ PROV_SIZED_BY = {
 class UsPlanGates:
     """계획 생성 수익성 게이트(DK-18 S4). 값은 prior — 러너가 env 로 덮는다.
 
-    ``max_cost_r``  : env ``US_SHADOW_MAX_COST_R``  (기본 0.35 · ``inf`` = 게이트 해제)
-    ``min_stop_atr``: env ``US_SHADOW_MIN_STOP_ATR`` (기본 0.5 · 0 = 하한 없음)
+    ``max_cost_r``   : env ``US_SHADOW_MAX_COST_R``      (기본 0.35 · ``inf`` = 게이트 해제)
+    ``min_stop_atr`` : env ``US_SHADOW_MIN_STOP_ATR``     (기본 0.5 · 0 = 하한 없음)
+    ``max_per_sector``: env ``US_SHADOW_MAX_PER_SECTOR``  (기본 2 · 0 = 캡 해제)
     """
 
     max_cost_r: float = DEFAULT_US_MAX_COST_R
     min_stop_atr: float = DEFAULT_US_MIN_STOP_ATR
+    max_per_sector: int = DEFAULT_US_MAX_PER_SECTOR
 
     def __post_init__(self) -> None:
         if math.isnan(self.max_cost_r) or self.max_cost_r <= 0.0:
             raise ValueError(f"max_cost_r must be > 0 (inf=off), got {self.max_cost_r!r}")
         if not (math.isfinite(self.min_stop_atr) and self.min_stop_atr >= 0.0):
             raise ValueError(f"min_stop_atr must be finite >= 0, got {self.min_stop_atr!r}")
+        if self.max_per_sector < 0:
+            raise ValueError(f"max_per_sector must be >= 0 (0=off), got {self.max_per_sector!r}")
 
     @classmethod
     def from_settings(cls, settings: Any) -> UsPlanGates:
@@ -112,16 +138,27 @@ class UsPlanGates:
             except ValueError as exc:
                 raise ValueError(f"{key} must be numeric") from exc
 
+        def _i(key: str, default: int) -> int:
+            """정수 knob — 소수 입력은 fail-loud(0.5개 계획은 의미가 없다)."""
+            raw = settings.get(key)
+            if raw is None or str(raw).strip() == "":
+                return default
+            try:
+                return int(str(raw).strip())
+            except ValueError as exc:
+                raise ValueError(f"{key} must be an integer") from exc
+
         return cls(
             max_cost_r=_f("US_SHADOW_MAX_COST_R", DEFAULT_US_MAX_COST_R),
             min_stop_atr=_f("US_SHADOW_MIN_STOP_ATR", DEFAULT_US_MIN_STOP_ATR),
+            max_per_sector=_i("US_SHADOW_MAX_PER_SECTOR", DEFAULT_US_MAX_PER_SECTOR),
         )
 
 
 DEFAULT_US_PLAN_GATES = UsPlanGates()
 # 게이트 없는 좌표만 필요한 호출자(book 수명주기 단위 테스트 등)의 명시 우회 — 프로덕션 경로는
 # 기본값(DEFAULT_US_PLAN_GATES)을 쓴다.
-US_PLAN_GATES_OFF = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.0)
+US_PLAN_GATES_OFF = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.0, max_per_sector=0)
 
 
 def plan_cost_r(plan: TranchePlan, *, cost: UsCostModel = DEFAULT_US_COST) -> float:
@@ -134,6 +171,26 @@ def plan_cost_r(plan: TranchePlan, *, cost: UsCostModel = DEFAULT_US_COST) -> fl
     entry = plan.weighted_entry()
     round_trip_usd = cost.round_trip_pct(price=entry) / 100.0 * plan.total_notional_krw()
     return round_trip_usd / plan.total_risk_krw()
+
+
+def realized_cost_r(
+    *, fill_price: float, stop: float, cost: UsCostModel = DEFAULT_US_COST,
+) -> float:
+    """**체결 시점** 왕복비용 ÷ 리스크 — :func:`plan_cost_r` 과 같은 항등식의 leg 단위 형태.
+
+    ``plan_cost_r`` = 왕복% x 총명목 ÷ 총리스크이고, 단일 leg 에서는 수량이 약분돼
+    ``왕복% x 체결가 ÷ (체결가 - 스톱)`` 이 된다(수량 무관 — 산식 사본이 아니라 같은 식이다).
+
+    필요한 이유(quant 감사 U-1): 계획 게이트는 **계획가** 기준이라, marketable leg 이 계획가보다
+    훨씬 아래에서 체결되면(갭다운 → 스톱 바로 위 프린트) 실제 진입-스톱 거리가 무너져 실현
+    cost/R 이 상한의 수 배가 된다. 계획이 통과했다는 사실은 체결이 통과했다는 뜻이 아니다.
+
+    스톱 이하 체결(거리 <= 0)은 ``inf`` — 리스크 0 으로 나누지 않고 "무한히 나쁨"으로 낸다.
+    """
+    distance = fill_price - stop
+    if not (math.isfinite(distance) and distance > 0):
+        return math.inf
+    return cost.round_trip_pct(price=fill_price) / 100.0 * fill_price / distance
 
 
 @dataclass(frozen=True)
@@ -244,7 +301,11 @@ def build_us_scenario(
     #  ② leg2 - stop < k*ATR: 스톱에서 노이즈 폭 안에 붙은 rung. 스톱 위지만 체결되는 순간 1틱
     #     흔들림에 잘리는 자리이고, **평단을 스톱 쪽으로 끌어내려 계획 R 을 희석**한다(실측: BNY 는
     #     stop 을 ATR 하한까지 넓히자 죽어 있던 leg2 가 되살아나 cost/R 이 0.718 → 1.066 으로 오히려
-    #     악화됐다). 하한은 rung 단위로 걸어야 계획 평단 기준 스톱거리 >= k*ATR 이 실제로 보장된다.
+    #     악화됐다). 하한은 rung 단위로 걸어야 계획 평단 기준 스톱거리가 k*ATR 을 실질 보장한다 —
+    #     **정확히는 "1틱 이내 결손 허용"이다**(quant 감사 U-4): leg 가격과 스톱을 각각 독립으로
+    #     us_tick 격자에 내림하므로 두 라운딩 잔차가 반대로 겹치면 거리가 최대 1틱(>=$1 종목에서
+    #     $0.01) 짧아질 수 있다(실측 4건 0.485~0.496 ATR = 0.5 대비 최대 3% 결손). 격자 자체가
+    #     시장 제약이라 이 잔차는 제거 대상이 아니라 명시 대상이다.
     # 갭 시드(stop = thesis 무효화)는 두 강등 모두 금지 — 사다리가 앵커 아래로 내려간 좌표는
     # 시나리오 자체가 미성립이다(F5 구조 차단).
     provenance: list[str] = []
@@ -344,9 +405,16 @@ def build_us_scenarios(
     max_scenarios: int,
     gates: UsPlanGates = DEFAULT_US_PLAN_GATES,
 ) -> tuple[list[UsScenario], list[UsScenarioGap]]:
-    """후보 리스트(랭킹 순 가정) → 시나리오 상한까지. 무시드 후보 = 매칭 없음 gap(관측)."""
+    """후보 리스트(랭킹 순 가정) → 시나리오 상한까지. 무시드 후보 = 매칭 없음 gap(관측).
+
+    섹터 집중도 캡(``gates.max_per_sector``)은 이 **횡단면** 함수가 소유한다 — 개별 계획
+    (``build_us_scenario``)은 자기 좌표만 알아서 "이미 같은 섹터를 몇 개 만들었나"를 판정할 수
+    없다. 후보가 랭킹 순이므로 앞에서부터 채우면 초과분은 자동으로 **랭크 낮은 쪽**이 제외되고,
+    카운트는 실제로 **성립한 계획**만 센다(거부된 후보가 섹터 슬롯을 먹지 않는다).
+    """
     scenarios: list[UsScenario] = []
     gaps: list[UsScenarioGap] = []
+    sector_counts: dict[str, int] = {}
     for item in items:
         seed = match_seed(item.candidate_types)
         if seed is None:  # 무매칭은 cap 소비/보고 대상이 아님(관측 사유 분리)
@@ -359,8 +427,31 @@ def build_us_scenarios(
             item, seed=seed, sizing=sizing, trading_date=trading_date, now_iso=now_iso,
             gates=gates,
         )
-        if isinstance(out, UsScenario):
-            scenarios.append(out)
-        else:
+        if not isinstance(out, UsScenario):
             gaps.append(out)
+            continue
+        # 섹터 캡은 **성립한 계획**에만 적용한다(사유 귀속 정확성): 좌표·비용 게이트에 걸린
+        # 후보를 캡으로 먼저 자르면 그 후보의 진짜 탈락 사유(cost_r_above_cap 등)가 사라지고
+        # sector_cap 건수만 부풀어 "무엇이 바인딩했나"가 흐려진다. 슬롯도 같은 규칙으로 센다.
+        # 섹터 라벨 부재(구 후보 파일·스크리너 미수록·공란)는 캡 대상이 아니다 — 모르는 섹터를
+        # 하나의 버킷("")으로 묶으면 무관한 종목들이 서로의 슬롯을 잡아먹는다. 대신 캡을 적용하지
+        # **못했다는 사실**을 계획 provenance 에 각인한다.
+        sector = item.sector
+        if gates.max_per_sector > 0 and sector is None:
+            scenarios.append(replace(
+                out, provenance=(*out.provenance, PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED),
+            ))
+            continue
+        if sector is not None and gates.max_per_sector > 0:
+            planned = sector_counts.get(sector, 0)
+            if planned >= gates.max_per_sector:
+                gaps.append(UsScenarioGap(
+                    item.symbol,
+                    "sector_cap",
+                    detail=f"sector={sector} planned={planned} cap={gates.max_per_sector}",
+                ))
+                continue
+        if sector is not None:
+            sector_counts[sector] = sector_counts.get(sector, 0) + 1
+        scenarios.append(out)
     return scenarios, gaps

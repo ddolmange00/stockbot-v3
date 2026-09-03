@@ -442,6 +442,14 @@ class CandidateItem:
     # cap-weighting의 소스이자 향후 시총-버킷 유동성/사이징 게이트 입력. Optional: KR/구파일/미제공 소스는
     # None → to_dict 생략(byte 불변). 파생 라벨 아님(tier 분류는 소비처 정책).
     market_cap_usd: float | None = None
+    # 섹터 라벨(사실값 · DK-18 S4 후속): 스캐너가 소속 섹터를 그대로 스탬프한다(파생 판정 아님 —
+    # 집중도 캡·섹터 분산 같은 소비 정책은 소비처 소유). US 는 NASDAQ 스크리너의 12섹터 라벨
+    # (``us_trade.observe.providers.us_sector_provider.UsSectorRow.sector``)이고 KR 은 현재 생산자가
+    # 없어 항상 None 이다(빈 문자열·"UNKNOWN" 날조 금지 — 모르면 None). 어휘가 소스별 union 이라
+    # enum-lock 하지 않고 opaque string 으로만 검증한다(scan_profile/scan_strategy 선례).
+    # additive-optional: 부재 → None, to_dict 가 키를 생략하므로 구파일 byte-동일. trade-inert
+    # (랭킹·사이징·진입 게이트 무영향 — 계획 계층의 섹터 캡이 이 라벨을 읽는 유일한 소비처다).
+    sector: str | None = None
     # ATR stamp(2026-07-14·측정 정합·F2): 스캔 시점 진입-일 완료봉 ATR14(bar.atr_14). 라이브는 진입
     # 시점 재산출하나 **오프라인 EV 하네스(manage_resim_replay)가 실행 stop(structure_floor - 0.4·ATR)을
     # 재현**하려면 스캔 시점 ATR 이 필요(미영속 시 scenario_stop 직독=daily-scale 오모델·F2). measurement
@@ -554,6 +562,8 @@ class CandidateItem:
             out["market_cap_usd"] = self.market_cap_usd
         if self.atr_at_scan is not None:  # F2 measurement stamp — omitted when absent (byte stability)
             out["atr_at_scan"] = self.atr_at_scan
+        if self.sector is not None:  # omitted when absent (KR/older-file byte stability)
+            out["sector"] = self.sector
         if self.capture_price is not None:  # DASH-2b: omitted when absent (older-file byte stability)
             out["capture_price"] = self.capture_price
         if self.capture_volume is not None:
@@ -991,6 +1001,19 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
             )
         atr_at_scan = atr_val
 
+    # 섹터 라벨(DK-18 S4 후속): 부재 → None(KR/구파일 하위호환). 존재하면 **비어 있지 않은** 문자열만
+    # 허용한다 — 빈 문자열은 "섹터를 모른다"의 다른 표기인데 그대로 통과시키면 소비처(섹터 집중도 캡)가
+    # "" 를 하나의 실재 섹터 버킷으로 세어 서로 무관한 종목들을 같은 캡에 묶는다(조용한 의미오염).
+    # 어휘는 enum-lock 하지 않는다(scan_profile 선례 — 소스별 라벨 union 에 계약을 결합하지 않음).
+    sector = raw.get("sector")
+    if sector is not None:
+        if not isinstance(sector, str):
+            raise CandidateSchemaError(f"candidates[{idx}].sector must be a string when present")
+        if not sector.strip():
+            raise CandidateSchemaError(
+                f"candidates[{idx}].sector must be non-empty when present (omit the key instead)"
+            )
+
     # 포착시점 가격/거래량(optional, DASH-2b): 부재 → None(하위호환). 존재하면 유한 양수 강제(관찰
     # 메타데이터지만 무효값 silent None 강등 금지, 원칙 A). 거래량은 정수.
     capture_price: float | None = None
@@ -1154,6 +1177,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         playbook_levels=playbook_levels,
         market_cap_krw=market_cap_krw,
         market_cap_usd=market_cap_usd,
+        sector=sector,
         atr_at_scan=atr_at_scan,
         capture_price=capture_price,
         capture_volume=capture_volume,

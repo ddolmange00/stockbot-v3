@@ -16,6 +16,8 @@ from trade.shared.quant.us_cost_model import UsCostModel, realized_net_usd
 from trade.shared.us_calendar import UsTradingCalendar
 
 from us_trade.entry.us_scenario import (
+    PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED,
+    PROV_STOP_WIDENED_TO_ATR_FLOOR,
     US_PLAN_GATES_OFF,
     UsPlanGates,
     UsScenario,
@@ -24,6 +26,7 @@ from us_trade.entry.us_scenario import (
     build_us_scenario,
     build_us_scenarios,
     plan_cost_r,
+    realized_cost_r,
 )
 from us_trade.manage import us_shadow_book as usb
 from us_trade.manage.us_shadow_book import UsPendingLeg, UsShadowBook, market_from_excd
@@ -42,10 +45,12 @@ def _item(
     lo=98.0,
     support=None,
     atr=None,
+    sector=None,
+    rank=1,
 ):
     return CandidateItem(
         symbol=symbol,
-        rank=1,
+        rank=rank,
         context_score=80.0,
         intraday_potential_score=60.0,
         swing_context_score=85.0,
@@ -58,6 +63,7 @@ def _item(
         engine_votes=(),
         capture_price=capture,
         atr_at_scan=atr,
+        sector=sector,
     )
 
 
@@ -510,7 +516,8 @@ class TestShadowBook:
         assert abs(book.realized_net_usd_total - expect_net) < 1e-9
         assert closed[0].payload["pnl"]["realized_net_pnl_krw"] == pytest.approx(expect_net)
         exit_fill = [e for e in events if e.event_type == TradeEventType.FILL][-1]
-        assert exit_fill.payload["fill_model_revision"] == "us_last_touch_counterfactual.v2"
+        # v3 = seen_above 도입(8cd9a7b0) 이후의 정직 체결 모델 코호트(safety-auditor L4).
+        assert exit_fill.payload["fill_model_revision"] == "us_last_touch_counterfactual.v3"
         assert exit_fill.payload["execution_condition"] == "STOP_MARKET_EXIT"
 
     def test_target_hit_fills_at_target_take_profit(self, tmp_path):
@@ -1539,13 +1546,14 @@ class TestReviewFixes:
         sc = _scenario()
         book.register_scenarios([sc])
         book.on_quote("NVDA", sc.plan.legs[0].trigger_price, now_iso=_NOW_ISO, trading_date=_DATE)
-        closed = book.force_close_stale(
+        stale = book.force_close_stale(
             current_trading_date="2026-07-20",
             sessions_since_fn=lambda d0, d1: 4,
             max_stale_sessions=3,
             now_iso=_NOW_ISO,
         )
-        assert closed == ["NVDA"] and not book.positions
+        # 진입 fill 이 남긴 mark 는 정규장 관측이라 체결가로 쓸 수 있다(유예 0).
+        assert stale.closed == ["NVDA"] and stale.deferred == [] and not book.positions
         ev = next(e for e in events if e.event_type == TradeEventType.TRADE_CLOSED)
         assert ev.payload["exit_reason"] == ExitReason.DATA_STALE_FORCED_EXIT.value
 
@@ -1608,8 +1616,11 @@ class TestOffSessionManageGate:
         assert "NVDA" in book.positions           # 시간외 프린트로 잘리지 않는다
         assert events == []                       # 원장에 시간외 체결/청산 0
         assert report.manage_deferred == ["NVDA"]
-        # 관측은 버리지 않는다 — mark 는 갱신(stale 판정 축 보존)
+        # 관측은 버리지 않는다 — mark 와 그 mark 의 세션 라벨은 갱신한다.
         assert pos.last_price == off_print
+        assert pos.last_price_phase is None       # phase 미제공 + 관리 창 밖 = 미확인(보수)
+        # 다만 stale anchor 는 장외 폴로 갱신되지 않는다(safety-auditor F2) — 여기 값은 진입
+        # 체결이 남긴 정규장 관측 거래일 그대로다.
         assert pos.last_quote_trading_date == _DATE
         # 다만 excursion 은 오염시키지 않는다(정규장 밖 프린트는 관리 결정 입력이 아니다)
         assert pos.mae_price == entry_mae
@@ -1813,6 +1824,16 @@ def _entry_snapshot(events):
     return next(e for e in events if e.event_type == TradeEventType.ENTRY_SNAPSHOT)
 
 
+def _external_context_stamp(events):
+    """ENTRY_SNAPSHOT 의 외부 컨텍스트 스탬프(없으면 빈 dict).
+
+    ``entry_meta`` 는 계획 스탬프(plan_provenance·plan_cost_r·atr)와 공유하는 자리라 블록의
+    유무로 스탬프 유무를 판정하면 인접 필드가 늘 때마다 오탐이 난다 — 키 하나만 본다.
+    """
+    snapshot = _entry_snapshot(events).payload["feature_snapshot"]
+    return snapshot.get("entry_meta", {}).get("external_context", {})
+
+
 class TestExternalContextStamp:
     def _filled_book(self, tmp_path, *, case: str, bundles: str | None, stamp_fn=None):
         """등록 → leg1 touch-fill 까지 진행한 book(이벤트 동봉). ``bundles`` = None|usable|unusable."""
@@ -1898,7 +1919,7 @@ class TestExternalContextStamp:
 
     def test_absent_bundle_document_leaves_no_stamp(self, tmp_path):
         _, events, _sc, _ = self._filled_book(tmp_path, case="absent", bundles=None)
-        assert "entry_meta" not in _entry_snapshot(events).payload["feature_snapshot"]
+        assert not _external_context_stamp(events)
 
     def test_book_without_a_producer_is_completely_inert(self, tmp_path):
         events: list = []
@@ -1908,7 +1929,7 @@ class TestExternalContextStamp:
         assert all(leg.external_context is None for leg in book.pending)
         book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
                       now_iso=_NOW_ISO, trading_date=_DATE)
-        assert "entry_meta" not in _entry_snapshot(events).payload["feature_snapshot"]
+        assert not _external_context_stamp(events)
 
     def test_exploding_producer_never_blocks_registration_or_fill(self, tmp_path):
         def _boom(_symbol: str):
@@ -1918,7 +1939,7 @@ class TestExternalContextStamp:
             tmp_path, case="boom", bundles="usable", stamp_fn=_boom,
         )
         assert registered == 1 and book.positions["NVDA"].qty >= 1
-        assert "entry_meta" not in _entry_snapshot(events).payload["feature_snapshot"]
+        assert not _external_context_stamp(events)
 
     def test_entry_behaviour_is_identical_across_all_stamp_states(self, tmp_path):
         """절대 계약: 스탬프 유무·판정 어느 조합에서도 등록/체결/수량/가격/스톱이 같다.
@@ -1955,9 +1976,12 @@ class TestExternalContextStamp:
             "counterfactual_allowed"] is True
         assert unusable_snap["entry_meta"]["external_context"][
             "counterfactual_allowed"] is False
-        assert "entry_meta" not in absent_snap
-        assert "entry_meta" not in boom_snap
-        assert "entry_meta" not in inert_snap
+        # entry_meta 블록 자체는 계획 스탬프(plan_provenance·plan_cost_r·atr)도 싣는 공용
+        # 자리다 — 여기서 잠그는 계약은 "외부 컨텍스트 스탬프가 없으면 그 키가 없다"이지
+        # "블록이 통째로 없다"가 아니다(DK-18 S4 후속에서 계획 스탬프가 편입됨).
+        assert "external_context" not in absent_snap.get("entry_meta", {})
+        assert "external_context" not in boom_snap.get("entry_meta", {})
+        assert "external_context" not in inert_snap.get("entry_meta", {})
 
     def test_kr_bundle_under_a_us_symbol_is_flagged_not_adopted(self, tmp_path):
         """S3-3 재현: 번들 문서는 심볼→번들 **평면 dict** 라 KR·US 가 한 파일에 섞인다(실측
@@ -1999,69 +2023,104 @@ def _write_us_event_brief(kr_state_dir, *, dates: list[str]) -> None:
     )
 
 
-class TestEntryHoldGates:
-    _NOW = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)   # 금요일 15:00 ET = REGULAR
+_RUN_TICK_NOW = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)   # 금요일 15:00 ET = REGULAR
 
-    def _registrable(self, tmp_path, extra_env=None):
-        """run_tick 이 실제로 1건 등록·체결하는 좌표(기존 통과 테스트와 동일 fixture).
 
-        ``extra_env`` = Settings 에 병합할 추가 키(예: 이벤트 사이징 다이얼 US_EVENT_SOON_SIZE_MULT).
-        """
-        from trade.shared.contracts.candidate_schema import parse_candidate_file
-        from trade.shared.utils.atomic_json import write_json
-        from trade.shared.utils.env_loader import Settings
+def _registrable_tick(
+    tmp_path, *, extra_env=None, doc=None, now=_RUN_TICK_NOW, selection_fallback=False,
+):
+    """run_tick 이 실제로 등록·체결하는 좌표 fixture(승인 매니페스트까지 발행).
 
-        from us_trade.infra.us_shadow_approval import (
-            UsAnalysisIdentity,
-            UsShadowApprovalIdentity,
-            publish_us_shadow_approval,
-        )
+    ``extra_env`` = Settings 병합 키(사이징 다이얼·계획 게이트 env 등) · ``doc`` = 후보 파일
+    문서(미지정 = 기본 NVDA 1건). 문서의 **모든** 후보에 대해 분석 identity 와 승인을 발행하므로
+    다후보(섹터 캡 등) 시나리오도 같은 경로로 태울 수 있다.
 
-        doc = TestRunTick()._candidate_doc("2026-07-10")
-        write_json(tmp_path / "observe" / "candidates" / "US_CLOSE.json", doc)
-        state = tmp_path / "state"
-        analysis = UsAnalysisIdentity(
-            symbol="NVDA", revision="us-analysis-1", bar_revision="us-analysis-bars-1",
+    ``selection_fallback=True`` = LLM 선택 0 인 날(운영 선택이 결정론 baseline 로 내려간 날) —
+    같은 identity 를 comparison_universe 로만 발행해 ``selection_source=DETERMINISTIC_FALLBACK``
+    매니페스트를 만든다(US-6 경로).
+    """
+    from trade.shared.contracts.candidate_schema import parse_candidate_file
+    from trade.shared.utils.atomic_json import write_json
+    from trade.shared.utils.env_loader import Settings
+
+    from us_trade.infra.us_shadow_approval import (
+        UsAnalysisIdentity,
+        UsShadowApprovalIdentity,
+        publish_us_shadow_approval,
+    )
+
+    doc = doc if doc is not None else TestRunTick()._candidate_doc("2026-07-10")
+    write_json(tmp_path / "observe" / "candidates" / "US_CLOSE.json", doc)
+    state = tmp_path / "state"
+    analyses = {
+        c["symbol"]: UsAnalysisIdentity(
+            symbol=c["symbol"], revision=f"us-analysis-{c['symbol']}",
+            bar_revision=f"us-analysis-bars-{c['symbol']}",
             pit_cutoff="2026-07-10T18:40:00+00:00",
         )
-        candidate = parse_candidate_file(doc).candidates[0]
+        for c in doc["candidates"]
+    }
+    # 승인 identity 는 sizing 을 지문에 포함한다(from_facts→scenario_revision) — extra_env 로
+    # 사이징 knob 을 바꾸는 테스트는 매니페스트도 같은 sizing 으로 발행해야 identity 가 맞는다.
+    approval_sizing = UsShadowSizing(
+        risk_per_trade_pct=float((extra_env or {}).get("US_SHADOW_RISK_PCT", 0.5)),
+        max_position_pct=float((extra_env or {}).get("US_SHADOW_MAX_POSITION_PCT", 20.0)),
+    )
+    identities = []
+    for candidate in parse_candidate_file(doc).candidates:
         seed = match_seed(candidate.candidate_types)
         assert seed is not None
-        # 승인 identity 는 sizing 을 지문에 포함한다(from_facts→scenario_revision) — extra_env 로
-        # 사이징 knob 을 바꾸는 테스트는 매니페스트도 같은 sizing 으로 발행해야 identity 가 맞는다.
-        approval_sizing = UsShadowSizing(
-            risk_per_trade_pct=float((extra_env or {}).get("US_SHADOW_RISK_PCT", 0.5)),
-            max_position_pct=float((extra_env or {}).get("US_SHADOW_MAX_POSITION_PCT", 20.0)),
-        )
-        publish_us_shadow_approval(
-            [UsShadowApprovalIdentity.from_facts(
-                candidate, seed, analysis, approval_sizing,
-                trading_date="2026-07-10", valid_until=doc["expires_at"],
-            )],
-            state_dir=state, generated_at=self._NOW, source_plan_id="test-us-llm-plan",
-            source_model="us-test-llm", source_prompt_revision="us-desk.v1",
-            source_fact_fingerprint="us-facts-1",
-        )
-        events: list = []
-        book = UsShadowBook(state / "us_shadow_book.json", emit=events.append)
-        settings = Settings({
-            "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
-            "DATA_OBSERVE_DIR": str(tmp_path / "kr-observe"),
-            # 실 저장소 data/state 유출 차단(브리핑 캐시가 테스트 결과를 좌우하면 안 된다)
-            "DATA_STATE_DIR": str(tmp_path / "kr-state"),
-            **(extra_env or {}),
-        }, source="<test>")
-        (tmp_path / "kr-state").mkdir(parents=True, exist_ok=True)
-        return settings, book, events, analysis, state
+        identities.append(UsShadowApprovalIdentity.from_facts(
+            candidate, seed, analyses[candidate.symbol], approval_sizing,
+            trading_date="2026-07-10", valid_until=doc["expires_at"],
+        ))
+    publish_us_shadow_approval(
+        [] if selection_fallback else identities,
+        comparison_universe=(
+            [(rank, identity) for rank, identity in enumerate(identities, 1)]
+            if selection_fallback else None
+        ),
+        state_dir=state, generated_at=now, source_plan_id="test-us-llm-plan",
+        source_model="us-test-llm", source_prompt_revision="us-desk.v1",
+        source_fact_fingerprint="us-facts-1",
+    )
+    events: list = []
+    book = UsShadowBook(state / "us_shadow_book.json", emit=events.append)
+    settings = Settings({
+        "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        "DATA_OBSERVE_DIR": str(tmp_path / "kr-observe"),
+        # 실 저장소 data/state 유출 차단(브리핑 캐시가 테스트 결과를 좌우하면 안 된다)
+        "DATA_STATE_DIR": str(tmp_path / "kr-state"),
+        **(extra_env or {}),
+    }, source="<test>")
+    (tmp_path / "kr-state").mkdir(parents=True, exist_ok=True)
+    return settings, book, events, analyses, state
+
+
+def _run_registrable_tick(
+    settings, book, analyses, *, client=None, deny_ledger=None, now=_RUN_TICK_NOW,
+):
+    from us_trade.infra.us_shadow_runner import run_tick
+
+    return run_tick(
+        client if client is not None else _QuoteAt(97.90),
+        UsTradingCalendar(), book, settings, now=now,
+        deny_ledger=deny_ledger,
+        analysis_identity_loader=lambda _root, symbol: (
+            analyses.get(symbol) if isinstance(analyses, dict) else analyses
+        ),
+    )
+
+
+class TestEntryHoldGates:
+    _NOW = _RUN_TICK_NOW
+
+    def _registrable(self, tmp_path, extra_env=None):
+        return _registrable_tick(tmp_path, extra_env=extra_env)
 
     def _run(self, settings, book, analysis, *, client=None, deny_ledger=None):
-        from us_trade.infra.us_shadow_runner import run_tick
-
-        return run_tick(
-            client if client is not None else _QuoteAt(97.90),
-            UsTradingCalendar(), book, settings, now=self._NOW,
-            deny_ledger=deny_ledger,
-            analysis_identity_loader=lambda _root, _symbol: analysis,
+        return _run_registrable_tick(
+            settings, book, analysis, client=client, deny_ledger=deny_ledger,
         )
 
     def test_baseline_without_holds_registers_and_fills(self, tmp_path):
@@ -2070,6 +2129,7 @@ class TestEntryHoldGates:
         summary = self._run(settings, book, analysis)
         assert summary["entry_gate"] == {
             "kill_active": False, "event_soon": False, "event_gate_readable": True,
+            "plan_gate_error": None,   # 계획 게이트 env 정상 판독(오설정 = 진입 fail-safe 보류)
             "holds": [], "new_entries_allowed": True,
             "entry_size_mult": 1.0, "size_dials": {},  # G10 다이얼 — 무이벤트 = 미적용
         }
@@ -2376,3 +2436,679 @@ class _QuoteAt:
             "last": f"{self._last}", "sign": "2", "diff": "0", "rate": "0",
             "tvol": "1", "tamt": "1", "ordy": "",
         }}
+
+
+# ── DK-18 S4 후속: 섹터 집중도 캡(계획 횡단면) ────────────────────────────────────
+
+
+class TestSectorCap:
+    """같은 섹터 계획 N 개 = 사실상 한 베팅 N 배. 상한을 넘는 **랭크 낮은** 계획만 제외한다.
+
+    2026-09-02 PREMARKET 실측 = 21계획 중 Energy 10 · Finance 7(81%)이 근거이고, 포트폴리오
+    거버너(gross/aggregate-risk)는 총량만 봐서 이 상관을 잡지 못한다.
+    """
+
+    def _items(self, sectors, *, hi=102.0, lo=90.0):
+        # lo=90 = 스톱거리가 넓은 좌표라 cost/R 게이트를 통과한다(여기서 검증하는 축은 섹터 캡).
+        return [
+            _item(symbol=f"SYM{i}", sector=sector, hi=hi, lo=lo, rank=i + 1)
+            for i, sector in enumerate(sectors)
+        ]
+
+    def _build(self, items, *, gates, max_scenarios=10):
+        return build_us_scenarios(
+            items, sizing=_sizing(equity=10_000_000.0), trading_date=_DATE,
+            now_iso=_NOW_ISO, max_scenarios=max_scenarios, gates=gates,
+        )
+
+    def test_lower_ranked_plans_beyond_the_cap_are_excluded_with_the_numbers(self):
+        scenarios, gaps = self._build(
+            self._items(["Energy", "Energy", "Energy", "Finance"]),
+            gates=UsPlanGates(max_cost_r=0.35, min_stop_atr=0.0, max_per_sector=2),
+        )
+        # 랭크 순으로 채우므로 초과분은 랭크 낮은 SYM2 (3번째 Energy)
+        assert [s.symbol for s in scenarios] == ["SYM0", "SYM1", "SYM3"]
+        capped = [g for g in gaps if g.reason == "sector_cap"]
+        assert [g.symbol for g in capped] == ["SYM2"]
+        assert capped[0].detail == "sector=Energy planned=2 cap=2"
+
+    def test_unknown_sector_is_not_capped_but_says_the_cap_was_not_applied(self):
+        scenarios, gaps = self._build(
+            self._items([None, None, None]),
+            gates=UsPlanGates(max_cost_r=0.35, min_stop_atr=0.0, max_per_sector=2),
+        )
+        # 라벨 없는 후보를 한 버킷("")으로 묶으면 무관한 종목이 서로의 슬롯을 먹는다 — 캡 대상
+        # 아님. 대신 "캡을 적용하지 못했다"는 사실이 계획에 남는다(통과와 미적용의 구분).
+        assert len(scenarios) == 3 and not [g for g in gaps if g.reason == "sector_cap"]
+        assert all(
+            PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED in s.provenance for s in scenarios
+        )
+
+    def test_cap_zero_disables_the_gate_and_leaves_no_stamp(self):
+        scenarios, gaps = self._build(
+            self._items(["Energy", "Energy", "Energy", None]),
+            gates=UsPlanGates(max_cost_r=0.35, min_stop_atr=0.0, max_per_sector=0),
+        )
+        assert len(scenarios) == 4 and not [g for g in gaps if g.reason == "sector_cap"]
+        # 캡이 꺼져 있으면 "미적용" 각인도 하지 않는다(끈 것과 못 건 것은 다른 사실이다).
+        assert all(
+            PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED not in s.provenance for s in scenarios
+        )
+
+    def test_a_rejected_candidate_does_not_consume_a_sector_slot(self):
+        # 첫 Energy 후보는 cost/R 게이트에 걸려 계획이 안 된다(스톱거리 2.2% 좌표). 그것이
+        # 슬롯을 먹으면 뒤의 정상 Energy 후보가 부당하게 잘린다 — 카운트는 **성립한 계획**만.
+        items = [
+            _item(symbol="BAD", sector="Energy", hi=102.0, lo=98.0, rank=1),
+            *[
+                _item(symbol=f"OK{i}", sector="Energy", hi=102.0, lo=90.0, rank=i + 2)
+                for i in range(2)
+            ],
+        ]
+        scenarios, gaps = self._build(
+            items, gates=UsPlanGates(max_cost_r=0.35, min_stop_atr=0.0, max_per_sector=2),
+        )
+        assert [s.symbol for s in scenarios] == ["OK0", "OK1"]
+        assert [g.reason for g in gaps] == ["cost_r_above_cap"]
+
+    def test_env_reads_the_cap_and_rejects_a_non_integer(self):
+        assert UsPlanGates.from_settings({}).max_per_sector == 2
+        assert UsPlanGates.from_settings(
+            {"US_SHADOW_MAX_PER_SECTOR": " 1 "}
+        ).max_per_sector == 1
+        assert UsPlanGates.from_settings(
+            {"US_SHADOW_MAX_PER_SECTOR": ""}
+        ).max_per_sector == 2
+        assert UsPlanGates.from_settings({"US_SHADOW_MAX_PER_SECTOR": "0"}).max_per_sector == 0
+        with pytest.raises(ValueError, match="US_SHADOW_MAX_PER_SECTOR"):
+            UsPlanGates.from_settings({"US_SHADOW_MAX_PER_SECTOR": "2.5"})
+        with pytest.raises(ValueError, match="max_per_sector"):
+            UsPlanGates(max_per_sector=-1)
+
+
+class TestPlanStampsReachTheLedger:
+    """계획 provenance/cost_r 는 계산 후 버려지지 않고 pending → 포지션 → 원장까지 간다."""
+
+    def _scenario_with_stamps(self):
+        sc = _scenario()
+        assert sc.provenance and sc.cost_r is not None   # fixture 가 공허하지 않은지 확인
+        return sc
+
+    def test_register_and_fill_carry_the_stamps_into_the_entry_snapshot(self, tmp_path):
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = self._scenario_with_stamps()
+        book.register_scenarios([sc])
+        assert all(leg.plan_provenance == sc.provenance for leg in book.pending)
+        assert all(leg.plan_cost_r == sc.cost_r for leg in book.pending)
+
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE)
+        pos = book.positions["NVDA"]
+        assert pos.plan_provenance == sc.provenance and pos.plan_cost_r == sc.cost_r
+        meta = _entry_snapshot(events).payload["feature_snapshot"]["entry_meta"]
+        assert meta["plan_provenance"] == list(sc.provenance)
+        assert meta["plan_cost_r"] == pytest.approx(sc.cost_r)
+
+    def test_stamps_survive_a_restart_and_old_books_load_as_absent(self, tmp_path):
+        book = _book(tmp_path, [])
+        sc = self._scenario_with_stamps()
+        book.register_scenarios([sc])
+        book.persist()
+
+        reloaded = UsShadowBook(tmp_path / "book.json")
+        # JSON 왕복은 tuple 을 list 로 되돌린다 — 표현을 하나로 정규화한다.
+        assert reloaded.pending[0].plan_provenance == sc.provenance
+        assert reloaded.pending[0].plan_cost_r == pytest.approx(sc.cost_r)
+
+        raw = json.loads((tmp_path / "book.json").read_text(encoding="utf-8"))
+        for leg in raw["pending"]:
+            leg.pop("plan_provenance"), leg.pop("plan_cost_r")   # 구 book 파일 모양
+        (tmp_path / "old.json").write_text(json.dumps(raw), encoding="utf-8")
+        legacy = UsShadowBook(tmp_path / "old.json")
+        assert legacy.pending[0].plan_provenance == ()
+        assert legacy.pending[0].plan_cost_r is None
+
+
+# ── DK-18 S4 후속: 러너 ↔ 계획 게이트 배선(env 가 실제 계획을 바꾸는가) ──────────────
+
+
+def _doc_with(rows):
+    """기본 후보 문서를 복제해 (symbol, sector, prior_low) 조합의 다후보 문서를 만든다.
+
+    prior_low 94 = 스톱거리가 넓어 기본 cost/R 게이트를 통과하는 좌표 · 98 = 통과하지 못하는
+    좌표(TestRunTick._candidate_doc 주석의 실측 근거와 같은 축).
+    """
+    base = TestRunTick()._candidate_doc("2026-07-10")
+    template = base["candidates"][0]
+    candidates = []
+    for rank, (symbol, sector, prior_low) in enumerate(rows, start=1):
+        item = json.loads(json.dumps(template))
+        item["symbol"] = symbol
+        item["rank"] = rank
+        item["key_levels"] = {"prior_high": 102.0, "prior_low": prior_low}
+        if sector is not None:
+            item["sector"] = sector
+        evidence = item["candidate_evidence"]
+        evidence["symbol"] = symbol
+        evidence["candidate_id"] = f"us-run-1:{symbol}"
+        evidence["selection_rank"] = evidence["display_rank"] = rank
+        candidates.append(item)
+    base["candidates"] = candidates
+    return base
+
+
+class TestPlanGateWiring:
+    """러너가 ``UsPlanGates.from_settings`` 를 실제로 주입하는가(주입 전엔 env 가 무의미했다).
+
+    회귀 락 축(quant 감사 A-2): 기존 게이트 테스트는 전부 ``gates=`` 를 직접 넘겨서
+    ``DEFAULT_US_PLAN_GATES`` 를 (inf, 0.0) 으로 뮤테이트해도 아무 것도 빨개지지 않았다 —
+    아래 첫 테스트가 **기본 게이트로 도는 러너 경로**를 태워 그 구멍을 막는다.
+    """
+
+    def test_the_module_default_object_equals_the_unconfigured_env_read(self):
+        """``DEFAULT_US_PLAN_GATES``(기본 인자 경로 — LIVE us_order_runner 포함)와 env 미설정
+        러너 경로가 **같은 게이트**여야 한다. 두 기본값이 갈라지면 같은 후보가 경로에 따라 다른
+        계획이 되고, 뮤테이션(둘 중 하나만 완화)이 조용히 통과한다."""
+        from us_trade.entry.us_scenario import DEFAULT_US_PLAN_GATES
+
+        assert UsPlanGates.from_settings({}) == DEFAULT_US_PLAN_GATES
+
+    def test_default_gates_bind_when_env_is_unset(self, tmp_path):
+        # 스톱거리 2.2% 좌표 = cost/R 0.451 > 기본 상한 0.35 → env 없이도 계획이 생기지 않는다.
+        settings, book, _events, analyses, _state = _registrable_tick(
+            tmp_path, doc=_doc_with([("NVDA", None, 98.0)]),
+        )
+        summary = _run_registrable_tick(settings, book, analyses)
+        assert summary["registered"] == 0 and not book.pending
+        assert summary["scenario_gaps"] == {"cost_r_above_cap": 1}
+        assert "cost_r=0.451" in summary["scenario_gaps_detail"]["cost_r_above_cap"][0]
+
+    def test_env_override_relaxes_the_default_and_produces_a_plan(self, tmp_path):
+        # 같은 좌표 + env 완화 → 계획이 생긴다(위 테스트가 공허하지 않음 + env 가 실제로 닿음).
+        settings, book, _events, analyses, _state = _registrable_tick(
+            tmp_path, doc=_doc_with([("NVDA", None, 98.0)]),
+            extra_env={"US_SHADOW_MAX_COST_R": "1.0"},
+        )
+        summary = _run_registrable_tick(settings, book, analyses)
+        assert summary["registered"] == 1 and not summary["scenario_gaps"]
+
+    def test_env_tightening_blocks_a_plan_the_default_admits(self, tmp_path):
+        settings, book, _events, analyses, _state = _registrable_tick(
+            tmp_path, extra_env={"US_SHADOW_MAX_COST_R": "0.001"},
+        )
+        summary = _run_registrable_tick(settings, book, analyses)
+        assert summary["registered"] == 0
+        assert summary["scenario_gaps"] == {"cost_r_above_cap": 1}
+
+    def test_sector_cap_env_binds_through_the_runner(self, tmp_path):
+        doc = _doc_with([("NVDA", "Energy", 94.0), ("AMD", "Energy", 94.0)])
+        settings, book, _events, analyses, _state = _registrable_tick(
+            tmp_path, doc=doc, extra_env={"US_SHADOW_MAX_PER_SECTOR": "1"},
+        )
+        summary = _run_registrable_tick(settings, book, analyses)
+        assert summary["registered"] == 1
+        assert {p.symbol for p in book.pending} | set(book.positions) == {"NVDA"}
+        assert summary["scenario_gaps"] == {"sector_cap": 1}
+        assert summary["scenario_gaps_detail"]["sector_cap"] == [
+            "AMD sector=Energy planned=1 cap=1"
+        ]
+
+    def test_sector_cap_off_lets_both_plans_through(self, tmp_path):
+        doc = _doc_with([("NVDA", "Energy", 94.0), ("AMD", "Energy", 94.0)])
+        settings, book, _events, analyses, _state = _registrable_tick(
+            tmp_path, doc=doc, extra_env={"US_SHADOW_MAX_PER_SECTOR": "0"},
+        )
+        summary = _run_registrable_tick(settings, book, analyses)
+        assert summary["registered"] == 2 and not summary["scenario_gaps"]
+
+
+class TestGapVisibility:
+    """계획 계층이 계산한 사유·수치가 tick 요약과 stdout 까지 온다(조용히 버리는 경로 0)."""
+
+    def test_scenario_gap_detail_carries_the_numbers_not_just_a_count(self, tmp_path):
+        settings, book, _events, analyses, _state = _registrable_tick(
+            tmp_path, doc=_doc_with([("NVDA", None, 98.0)]),
+        )
+        summary = _run_registrable_tick(settings, book, analyses)
+        detail = summary["scenario_gaps_detail"]["cost_r_above_cap"][0]
+        assert detail.startswith("NVDA ")
+        for token in ("cost_r=", "cap=", "stop_dist_pct=", "risk_usd="):
+            assert token in detail
+
+    def test_approval_gap_detail_names_the_symbols(self, tmp_path):
+        settings, book, _events, _analyses, _state = _registrable_tick(tmp_path)
+        summary = _run_registrable_tick(
+            settings, book, {},   # 분석 identity 없음 → 승인 이전 단계에서 탈락
+        )
+        assert summary["registered"] == 0
+        assert summary["approval_gaps"] == {"exact_us_analysis_missing": 1}
+        assert summary["approval_gaps_detail"] == {"exact_us_analysis_missing": ["NVDA"]}
+
+    def test_headline_folds_count_and_one_representative(self):
+        from us_trade.infra.us_shadow_runner import _gap_headline
+
+        assert _gap_headline({}, {}) == ""
+        assert _gap_headline(
+            {"cost_r_above_cap": 5, "sector_cap": 2},
+            {"cost_r_above_cap": ["PAA cost_r=1.017 cap=0.350"], "sector_cap": ["XOM"]},
+        ) == "7(cost_r_above_cap:5 · PAA cost_r=1.017 cap=0.350)"
+        # 동률은 사전순 결정론(로그 diff 가 흔들리지 않게)
+        assert _gap_headline({"b": 1, "a": 1}, {"a": ["SYM"]}) == "2(a:1 · SYM)"
+
+    def test_detail_index_keeps_the_top_n_and_never_drops_a_reason(self):
+        from us_trade.entry.us_scenario import UsScenarioGap
+        from us_trade.infra.us_shadow_runner import US_GAP_DETAIL_TOP_N, _gap_detail_index
+
+        gaps = [UsScenarioGap(f"S{i}", "cost_r_above_cap", detail=f"cost_r={i}") for i in range(5)]
+        gaps.append(UsScenarioGap("NOSEED", "no_seed_match"))   # detail 없는 사유
+        index = _gap_detail_index(gaps)
+        assert len(index["cost_r_above_cap"]) == US_GAP_DETAIL_TOP_N
+        assert index["cost_r_above_cap"][0] == "S0 cost_r=0"    # 랭킹 상위가 대표
+        assert index["no_seed_match"] == ["NOSEED"]             # 심볼만으로도 남긴다
+
+
+# -- codex 교차검수 S1 / safety-auditor F1·F2: 장외 관측이 정규장 판정을 오염하지 않는다 --
+
+
+class _QuoteUnavailable:
+    """모든 거래소에서 판독 불가(무시세) — fetch_us_quote 가 None 을 낸다."""
+
+    def query(self, *, tr_id, path, params):
+        return {"rt_cd": "1", "msg1": "no data"}
+
+
+class TestStaleCloseUsesOnlyRegularMarks:
+    """무시세 강제청산의 **체결가**는 정규장 관측 mark 여야 한다(codex S1).
+
+    실사고 형태: 장외 폴이 ``last_price`` 를 갱신·영속하는데 강제청산이 그 값을 그대로 체결가로
+    썼다 — 관리 격자만 세션으로 막고 이 경로는 열려 있었다(정규장에 없던 가격이 원장에 남는다).
+    """
+
+    def _stale_position(self, tmp_path, events, *, mark_phase, mark=45.0):
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE)
+        pos = book.positions["NVDA"]
+        pos.last_price = mark
+        pos.last_price_phase = mark_phase
+        return book, pos
+
+    def _force(self, book):
+        return book.force_close_stale(
+            current_trading_date="2026-07-20",
+            sessions_since_fn=lambda d0, d1: 4,
+            max_stale_sessions=3,
+            now_iso=_NOW_ISO,
+        )
+
+    def test_after_hours_mark_is_deferred_with_a_typed_reason(self, tmp_path):
+        events: list = []
+        book, _pos = self._stale_position(tmp_path, events, mark_phase="after")
+        events.clear()
+
+        report = self._force(book)
+
+        assert report.closed == []
+        assert report.deferred == ["NVDA stale_close_deferred_no_regular_mark"]
+        assert "NVDA" in book.positions          # 포지션은 사라지지 않는다
+        assert events == []                      # $45 청산이 원장에 들어가지 않는다
+
+    def test_unknown_phase_from_an_old_book_file_is_conservative(self, tmp_path):
+        events: list = []
+        book, _pos = self._stale_position(tmp_path, events, mark_phase=None)
+        assert self._force(book).deferred == ["NVDA stale_close_deferred_no_regular_mark"]
+
+    def test_a_regular_mark_still_closes_the_stale_position(self, tmp_path):
+        # 공허하지 않음 — 정규장 관측 mark 면 종전대로 강제청산한다(생존편향 sink 유지).
+        events: list = []
+        book, _pos = self._stale_position(tmp_path, events, mark_phase="regular")
+        report = self._force(book)
+        assert report.closed == ["NVDA"] and report.deferred == []
+        closed = [e for e in events if e.event_type == TradeEventType.TRADE_CLOSED]
+        assert closed and closed[0].payload["exit_reason"] == (
+            ExitReason.DATA_STALE_FORCED_EXIT.value
+        )
+
+    def test_off_session_poll_stamps_the_phase_and_keeps_the_stale_anchor(self, tmp_path):
+        events: list = []
+        book, pos = self._stale_position(tmp_path, events, mark_phase="regular")
+        pos.last_quote_trading_date = "2026-07-13"
+
+        book.on_quote("NVDA", 44.9775, now_iso=_NOW_ISO, trading_date="2026-07-17",
+                      fills_enabled=False, manage_enabled=False, quote_phase="after")
+
+        assert pos.last_price == 44.9775 and pos.last_price_phase == "after"
+        # safety-auditor F2: 장외 폴은 stale 카운터를 리셋하지 않는다 — 리셋하면 "관측은 신선한데
+        # 판정은 한 번도 없는" 포지션이 영구히 강제청산을 피한다.
+        assert pos.last_quote_trading_date == "2026-07-13"
+        assert self._force(book).deferred == ["NVDA stale_close_deferred_no_regular_mark"]
+
+    def test_runner_evaluates_stale_after_the_quote_attempt(self, tmp_path):
+        """순서 수리(codex S1 세번째 요구): 살아난 시세가 있으면 지난 mark 로 자르지 않는다."""
+        settings, book, _events, analyses, _state = _registrable_tick(tmp_path)
+        assert _run_registrable_tick(settings, book, analyses)["fills"]
+        pos = book.positions["NVDA"]
+        pos.last_quote_trading_date = "2026-06-01"   # 무시세 N세션 경과로 위장
+        pos.last_price, pos.last_price_phase = 45.0, "regular"
+
+        live = _run_registrable_tick(settings, book, analyses)   # 이 틱에 시세가 돌아온다
+
+        assert "NVDA" in book.positions
+        assert not [e for e in live["exits"] if "stale_forced" in e]
+        assert book.positions["NVDA"].last_quote_trading_date == "2026-07-10"
+
+        # 대조군: 시세가 여전히 안 나오면 종전대로 강제청산한다(게이트가 공허하지 않다).
+        pos.last_quote_trading_date = "2026-06-01"
+        dead = _run_registrable_tick(settings, book, analyses, client=_QuoteUnavailable())
+        assert dead["exits"] == ["NVDA stale_forced"] and "NVDA" not in book.positions
+
+    def test_runner_surfaces_the_deferral_instead_of_closing_on_an_off_session_mark(
+        self, tmp_path,
+    ):
+        settings, book, _events, analyses, _state = _registrable_tick(tmp_path)
+        _run_registrable_tick(settings, book, analyses)
+        pos = book.positions["NVDA"]
+        pos.last_quote_trading_date = "2026-06-01"
+        pos.last_price, pos.last_price_phase = 45.0, "after"
+
+        summary = _run_registrable_tick(settings, book, analyses, client=_QuoteUnavailable())
+
+        assert summary["stale_close_deferred"] == ["NVDA stale_close_deferred_no_regular_mark"]
+        assert "NVDA" in book.positions and not summary["exits"]
+
+
+class TestOffSessionJudgmentDeferral:
+    """safety-auditor F1: 장외 프린트가 **계획 사망**과 **체결 자격**을 확정하던 비대칭 수리."""
+
+    def _plan_and_position(self, tmp_path, events):
+        """같은 심볼에 오픈 포지션 + 미체결 leg2 가 공존하는 실제 사다리 상태."""
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        assert len(book.pending) == 2, "사다리 2 leg fixture 전제"
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE)
+        assert "NVDA" in book.positions and len(book.pending) == 1
+        return book, sc
+
+    def test_off_session_pierce_does_not_reap_the_remaining_ladder_rung(self, tmp_path):
+        events: list = []
+        book, sc = self._plan_and_position(tmp_path, events)
+        events.clear()
+
+        report = book.on_quote("NVDA", sc.plan.plan_stop - 1.0, now_iso=_NOW_ISO,
+                               trading_date=_DATE, fills_enabled=False, manage_enabled=False,
+                               quote_phase="after")
+
+        # 구 코드: 장외 관통이 남은 leg2 를 reap 했다 — 그날 정규장엔 관통이 없었는데도 계획된
+        # 2차 진입이 시간외 프린트 하나로 사라진다(관리는 유예하면서 계획만 죽이는 비대칭).
+        assert len(book.pending) == 1 and not report.reaped
+        assert events == []
+
+        # 다음 REGULAR 관측에서 같은 관통이 오면 그때 죽는다(판정 유예이지 면제가 아니다).
+        resumed = book.on_quote("NVDA", sc.plan.plan_stop - 1.0,
+                                now_iso=_NOW_ISO, trading_date=_DATE)
+        assert not book.pending and resumed.reaped
+
+    def test_off_session_pierce_does_not_consume_an_unfilled_plan(self, tmp_path):
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+
+        book.on_quote("NVDA", sc.plan.plan_stop - 1.0, now_iso=_NOW_ISO, trading_date=_DATE,
+                      fills_enabled=False, manage_enabled=False, quote_phase="after")
+
+        # 구 코드: 장외 관통이 plan_id 를 "소비" 처리해 그날 정규장 재등록·재진입이 영구 봉쇄됐다.
+        assert len(book.pending) == 2 and not book.consumed_plan_ids
+        assert events == []
+
+        book.on_quote("NVDA", sc.plan.plan_stop - 1.0, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert not book.pending and sc.plan.plan_id in book.consumed_plan_ids
+
+    def test_off_session_spike_does_not_arm_the_limit_price_fill(self, tmp_path):
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        leg1 = book.pending[0]
+
+        # 장외 스파이크가 limit 위에서 프린트 — 구 코드는 여기서 seen_above 를 켰다.
+        book.on_quote("NVDA", leg1.price + 1.0, now_iso=_NOW_ISO, trading_date=_DATE,
+                      fills_enabled=False, manage_enabled=False, quote_phase="after")
+        assert leg1.seen_above is False
+
+        # 다음 정규장 갭다운 = 놓일 때부터 marketable -> **관측가** 체결(계획가 우호 편향 차단)
+        gap_down = leg1.price - 0.30
+        report = book.on_quote("NVDA", gap_down, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report.fills == [f"NVDA leg1@{gap_down}"]
+        assert book.positions["NVDA"].avg_price == gap_down
+
+    def test_regular_spike_still_arms_the_resting_touch(self, tmp_path):
+        # 공허하지 않음 — 정규장에서 위->아래 관통이면 종전대로 계획가 체결이다.
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        leg1 = book.pending[0]
+        book.on_quote("NVDA", leg1.price + 1.0, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert leg1.seen_above is True
+        report = book.on_quote("NVDA", leg1.price - 0.30, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report.fills == [f"NVDA leg1@{leg1.price}"]
+
+
+# -- quant 감사 U-1/U-4: 체결 시점 수익성 재평가 + ATR 하한의 격자 잔차 정직화 --
+
+
+class TestRealizedFillCostGate:
+    """계획이 통과했다는 사실은 **체결도** 통과했다는 뜻이 아니다(quant 감사 U-1).
+
+    marketable leg 은 관측 프린트가로 채워지고 무효화는 ``price <= plan_stop`` 만 reap 하므로,
+    스톱 **바로 위** 갭다운 프린트는 계획가 훨씬 아래에서 체결돼 진입-스톱 거리를 무너뜨린다 —
+    실현 cost/R 이 상한의 수 배가 되고, 그 손실은 계획 게이트가 막으려던 바로 그 손실이다.
+    """
+
+    def _registered(self, tmp_path, events):
+        book = _book(tmp_path, events)
+        sc = _scenario()          # leg1 99.0 · leg2 97.0 · plan_stop 96.8
+        book.register_scenarios([sc])
+        return book, sc
+
+    def test_gap_down_fill_next_to_the_stop_is_rejected_with_a_receipt(self, tmp_path):
+        events: list = []
+        book, sc = self._registered(tmp_path, events)
+        near_stop = sc.plan.plan_stop + 0.20      # 실현 cost/R 2.68 = 상한의 7배
+
+        report = book.on_quote("NVDA", near_stop, now_iso=_NOW_ISO, trading_date=_DATE,
+                               max_fill_cost_r=0.35)
+
+        assert not report.fills and not book.positions
+        assert len(book.pending) == 2             # 계획은 살아 있다(지금 이 가격이 아닐 뿐)
+        assert not book.consumed_plan_ids         # 소비도 아니다
+        assert events == []                       # 원장에 허구 체결 0
+        assert report.rejects and all(
+            r.startswith("NVDA leg") and "fill_rejected_realized_cost_r" in r
+            and "cost_r=" in r and "cap=0.350" in r
+            for r in report.rejects
+        )
+
+    def test_a_healthy_fill_still_passes_the_same_gate(self, tmp_path):
+        # 공허하지 않음 — 계획 근처 체결은 같은 상한을 통과한다.
+        events: list = []
+        book, sc = self._registered(tmp_path, events)
+        report = book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                               now_iso=_NOW_ISO, trading_date=_DATE, max_fill_cost_r=0.35)
+        assert report.fills and not report.rejects and "NVDA" in book.positions
+
+    def test_gate_is_off_unless_the_caller_passes_a_cap(self, tmp_path):
+        # 거버너 cap 규약 동형(register_scenarios) — 러너는 env 로 항상 주입한다.
+        events: list = []
+        book, sc = self._registered(tmp_path, events)
+        report = book.on_quote("NVDA", sc.plan.plan_stop + 0.20,
+                               now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report.fills and "NVDA" in book.positions
+
+    def test_fill_payload_records_the_realized_cost_r(self, tmp_path):
+        events: list = []
+        book, sc = self._registered(tmp_path, events)
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE, max_fill_cost_r=0.35)
+        fill = next(e for e in events if e.event_type == TradeEventType.FILL)
+        assert fill.payload["realized_cost_r"] == pytest.approx(
+            realized_cost_r(fill_price=sc.plan.legs[0].trigger_price, stop=sc.plan.plan_stop)
+        )
+        # 계획 cost_r 과 나란히 놓여야 "계획 대비 체결이 얼마나 나빠졌나"를 잴 수 있다.
+        meta = _entry_snapshot(events).payload["feature_snapshot"]["entry_meta"]
+        assert meta["plan_cost_r"] == pytest.approx(sc.cost_r)
+
+    def test_realized_and_plan_cost_r_share_one_identity(self):
+        # 산식 사본 금지 — 단일 leg 계획의 plan_cost_r 과 같은 체결가의 realized_cost_r 은 동일.
+        sc = _scenario(types=("SWING_TREND",), hi=102.0, lo=90.0)
+        single = sc.plan.legs[0]
+        if len(sc.plan.legs) == 1:
+            assert plan_cost_r(sc.plan) == pytest.approx(
+                realized_cost_r(fill_price=single.trigger_price, stop=sc.plan.plan_stop)
+            )
+        assert realized_cost_r(fill_price=100.0, stop=100.0) == math.inf   # 리스크 0 = 무한
+
+    def test_runner_injects_the_cap_from_the_same_env_object(self, tmp_path):
+        settings, book, _events, analyses, _state = _registrable_tick(tmp_path)
+        # plan_stop 91.6 바로 위 프린트 — 계획(cost/R 0.12)은 통과했지만 이 체결은 1.27 이다.
+        summary = _run_registrable_tick(settings, book, analyses, client=_QuoteAt(92.0))
+        assert summary["registered"] == 1 and not summary["fills"]
+        assert not book.positions and len(book.pending) == 2
+        assert summary["rejects"] and all(
+            "fill_rejected_realized_cost_r" in r for r in summary["rejects"]
+        )
+
+    def test_runner_env_relaxation_lets_the_same_fill_through(self, tmp_path):
+        # 게이트가 env 한 곳에서 온다는 증명(계획·체결 이원화 없음).
+        settings, book, _events, analyses, _state = _registrable_tick(
+            tmp_path, extra_env={"US_SHADOW_MAX_COST_R": "10"},
+        )
+        summary = _run_registrable_tick(settings, book, analyses, client=_QuoteAt(92.0))
+        assert summary["fills"] and "NVDA" in book.positions
+
+
+class TestAtrFloorTickResidual:
+    """ATR 스톱 하한의 보장은 **1틱 이내 결손 허용**이다(quant 감사 U-4).
+
+    leg 가격과 스톱을 각각 독립으로 us_tick 격자에 내림하므로 두 잔차가 반대로 겹치면 거리가
+    최대 1틱 짧아진다. 격자는 시장 제약이라 제거 대상이 아니고 명시 대상이다.
+    """
+
+    def test_random_geometry_never_loses_more_than_one_tick(self):
+        import random
+
+        from trade.shared.utils.us_tick import us_tick_size
+
+        seed = match_seed(["SWING_TREND"])
+        assert seed is not None and not seed.stop_is_thesis_invalidation
+        rng = random.Random(20260903)
+        gates = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5, max_per_sector=0)
+        checked = 0
+        for _ in range(400):
+            capture = round(rng.uniform(3.0, 400.0), 2)
+            day_range = round(capture * rng.uniform(0.005, 0.12), 2)
+            hi = round(capture + rng.uniform(0.0, day_range), 2)
+            lo = round(hi - day_range, 2)
+            atr = round(day_range * rng.uniform(0.5, 4.0), 4)
+            if not (hi > lo > 0):
+                continue
+            out = build_us_scenario(
+                _item(capture=capture, hi=hi, lo=lo, atr=atr), seed=seed,
+                sizing=_sizing(equity=5_000_000.0), trading_date=_DATE, now_iso=_NOW_ISO,
+                gates=gates,
+            )
+            if not isinstance(out, UsScenario):
+                continue
+            if PROV_STOP_WIDENED_TO_ATR_FLOOR not in out.provenance:
+                continue          # 하한이 바인딩한 경우만 판정 대상
+            checked += 1
+            leg1 = out.plan.legs[0].trigger_price
+            distance = leg1 - out.plan.plan_stop
+            floor = gates.min_stop_atr * atr
+            tick = us_tick_size(leg1)
+            assert distance >= floor - tick - 1e-12, (leg1, out.plan.plan_stop, floor, tick)
+            assert distance <= floor + tick + 1e-12
+        assert checked >= 20, f"ATR 하한이 바인딩한 표본이 너무 적다: {checked}"
+
+
+# -- safety-auditor S5-3 #4 / A7 계보 갭: 코호트·지평 revision 을 원장에 정직하게 각인 --
+
+
+class TestOperationalCohortLabel:
+    """운영 book 의 코호트는 tick 라벨이 아니라 **계획별 승인 계보**에서 온다.
+
+    구 코드는 운영 book 을 ``"LLM_SELECTED"`` 로 하드코딩해, LLM 선택이 0 이라 결정론 baseline 이
+    운영 선택이 된 날(US-6 fallback)의 entry_deny 기록이 전부 LLM 코호트로 귀속됐다 — 성과 비교의
+    두 모수가 섞인다.
+    """
+
+    def _held_touch(self, tmp_path, *, selection_fallback):
+        from trade.shared.utils.atomic_json import write_json
+
+        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from us_trade.manage.us_entry_deny import UsEntryDenyLedger
+
+        settings, book, _events, analyses, state = _registrable_tick(
+            tmp_path, selection_fallback=selection_fallback,
+        )
+        # 1틱: limit(98.0) 위 프린트 → 등록만 되고 체결은 없다.
+        first = _run_registrable_tick(settings, book, analyses, client=_QuoteAt(99.0))
+        assert first["registered"] == 1 and not first["fills"]
+        # 2틱: kill 로 진입 보류 + limit touch → armed-but-denied 원장 1건.
+        write_json(state / US_KILL_SWITCH_FILENAME, {"active": True, "reason": "test"})
+        ledger_dir = tmp_path / "ledger" / "counterfactual"
+        summary = _run_registrable_tick(
+            settings, book, analyses, client=_QuoteAt(97.90),
+            deny_ledger=UsEntryDenyLedger(ledger_dir),
+        )
+        assert summary["entry_denies"] and not summary["fills"]
+        rows = [
+            json.loads(line)
+            for path in sorted(ledger_dir.glob("entry_deny-*.jsonl"))
+            for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+        assert rows
+        return rows
+
+    def test_llm_selected_day_is_recorded_as_the_llm_cohort(self, tmp_path):
+        rows = self._held_touch(tmp_path, selection_fallback=False)
+        assert {r["features"]["comparison_arm"] for r in rows} == {"LLM_SELECTED"}
+
+    def test_deterministic_fallback_day_is_not_recorded_as_llm(self, tmp_path):
+        rows = self._held_touch(tmp_path, selection_fallback=True)
+        assert {r["features"]["comparison_arm"] for r in rows} == {"DETERMINISTIC_FALLBACK"}
+
+    def test_legacy_leg_without_lineage_falls_back_to_llm(self, tmp_path):
+        # S5-3 이전 등록분에는 selection_source 가 없고, 그 시기 운영 선택은 LLM 하나였다.
+        from us_trade.infra.us_shadow_runner import _leg_selection_source
+
+        book = _book(tmp_path, [])
+        book.register_scenarios([_scenario()])
+        assert _leg_selection_source(book.pending[0]) == "LLM_SELECTED"
+
+
+class TestSleeveRevisionStamp:
+    """지평(sleeve) 선언 revision 을 진입 표본에 동결한다.
+
+    찍어 두지 않으면 지평을 재선언한 뒤 과거 표본이 조용히 새 선언으로 재귀속돼, 성과 비교의
+    모수가 사후에 바뀐다(측정 오염). geometry 변경에는 불변인 지문이라 잡음도 없다.
+    """
+
+    def test_entry_snapshot_carries_the_declaration_revision(self, tmp_path):
+        from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION
+
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE)
+        snapshot = _entry_snapshot(events).payload["feature_snapshot"]
+        assert snapshot["sleeve_revision"] == US_SLEEVE_DECLARATION_REVISION
+        assert snapshot["sleeve_revision"].startswith("us-sleeve-")

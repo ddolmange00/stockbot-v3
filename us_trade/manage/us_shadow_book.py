@@ -76,15 +76,22 @@ from trade.shared.contracts.trade_journal import (
 from trade.shared.quant.limit_reaper import decide_plan_invalidation
 from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
 from trade.shared.quant.us_cost_model import UsCostModel, realized_costs_usd, realized_net_usd
+from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 
-from us_trade.entry.us_scenario import UsScenario
+from us_trade.entry.us_scenario import UsScenario, realized_cost_r
+from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION
 
 log = get_logger(__name__)
 
 _EXCD_TO_MARKET = {"NAS": Market.NASDAQ, "NYS": Market.NYSE, "AMS": Market.AMEX}
-_US_FILL_MODEL_REVISION = "us_last_touch_counterfactual.v2"
+# 체결 모델 revision — 코호트 키다(성과 표본을 어느 체결 규칙이 만들었는지). v3 승격 근거
+# (safety-auditor L4): 8cd9a7b0 이 marketable-at-placement leg 의 체결가를 계획가 → 관측가로
+# 바꿨는데(seen_above) revision 은 v2 그대로였다. 그러면 같은 v2 안에 "허구 계획가 체결"(구)과
+# "관측가 체결"(신)이 섞이고, ``execution_condition`` 만으로는 구 표본의 LIMIT_TOUCH 가 진짜
+# 관통이었는지 marketable 오분류였는지 사후에 가를 수 없다 — 표본 경계는 revision 이 긋는다.
+_US_FILL_MODEL_REVISION = "us_last_touch_counterfactual.v3"
 
 # ── 관리 사다리 파라미터: KR ``trade.manage.models.ManageParams`` 기본값 **복사** ──────────
 # us_trade 는 trade.manage 를 import 할 수 없다(tests/unit/test_us_layer_boundary.py:31) → 값을
@@ -172,6 +179,19 @@ class UsPendingLeg:
     # 뜻 — 실체결은 limit 가(위쪽 허구가)가 아니라 관측가로 난다. True 면 위→아래 관통 = 진짜
     # resting touch 라 limit 가 체결이 정직하다. 영속 왕복 대상(구 book 은 False 복원 = 보수 방향).
     seen_above: bool = False
+    # 계획 계층(us_scenario)이 각인한 "이 계획이 왜 이 모양인가" 스탬프와 계획 시점 왕복비용/
+    # 총리스크. 여기까지 실어야 사후 성과 분석이 "단일 leg 강등"·"ATR 하한으로 넓어진 스톱"·
+    # "비용이 R 의 몇 %였나"를 실현 결과와 대조할 수 있다(계산해놓고 버리면 원장에는 결과만 남고
+    # 그 결과가 어떤 계획 형태에서 나왔는지가 사라진다). 영속 왕복 대상 — 구 book 파일엔 키가
+    # 없고 from_dict 가 기본값(빈 tuple·None)으로 복원한다.
+    plan_provenance: tuple[str, ...] = ()
+    plan_cost_r: float | None = None
+
+    def __post_init__(self) -> None:
+        # JSON 왕복은 tuple 을 list 로 되돌린다 — 타입을 한 곳에서 정규화해 소비처가 두 표현을
+        # 알 필요가 없게 한다("스탬프 없음" 표현도 항상 빈 tuple 하나로 유지).
+        if not isinstance(self.plan_provenance, tuple):
+            self.plan_provenance = tuple(self.plan_provenance or ())
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -202,6 +222,13 @@ class UsShadowPosition:
     mae_price: float = 0.0   # 보유 중 최저 관측가
     last_price: float = 0.0            # 마지막 관측가(stale 강제청산의 mark — 날조 아닌 최종 실측)
     last_quote_trading_date: str = ""  # 마지막 관측 거래일(무시세 stale 판정 축 — 검수 F4)
+    # 그 mark 를 **어느 세션에서** 봤는가(``UsSessionPhase`` 값 어휘: regular/pre/after/closed).
+    # DK-18 S1 후속(codex 교차검수 S1): 장외 폴도 mark 를 갱신·영속하므로(on_quote step 3 유예
+    # 분기) 그 값이 다음 REGULAR 틱의 stale 강제청산 **체결가**가 될 수 있었다 — 정규장에 존재한
+    # 적 없는 가격이 원장에 들어가는 경로가 관리 격자 말고 하나 더 있었다는 뜻이다. 가격과 세션을
+    # 함께 실어야 소비처가 "이 mark 를 체결가로 써도 되는가"를 판정할 수 있다. None = 미확인
+    # (구 book 파일·phase 미제공 호출자) → 강제청산 불가(보수).
+    last_price_phase: str | None = None
     entry_arrival_price: float | None = None
     entry_arrival_notional: float = 0.0
     entry_filled_qty: int = 0
@@ -227,6 +254,14 @@ class UsShadowPosition:
     atr_at_entry: float | None = None
     swing_low_at_entry: float | None = None
     runner_swing_low: float | None = None
+    # 계획 계층 스탬프의 포지션 승계(UsPendingLeg 동형 주석). 첫 leg 체결 tick 에 동결되며 이후
+    # 재계산하지 않는다 — 계획은 진입 전에 확정된 사실이라 보유 중 갱신 대상이 아니다.
+    plan_provenance: tuple[str, ...] = ()
+    plan_cost_r: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.plan_provenance, tuple):
+            self.plan_provenance = tuple(self.plan_provenance or ())
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -253,9 +288,11 @@ class UsTickReport:
     # 걷어낸 미체결 leg — 계획 무효화(plan_invalidated)·상태 이탈(tp1_state_exit)·
     # 스톱 래칫(stop_ratchet_above_leg). 사유가 붙은 이유 = 셋은 성격이 다르다(thesis 사망 vs 계획대로 익절).
     reaped: list[str] = field(default_factory=list)
-    # 발화하지 **않은** 관리 단의 사유 영수증(KR PositionManager._reject 동형·safety-auditor S3-10).
-    # 현재 축 = TP 좌표는 닿았으나 덜 수량이 1주 미만("SYM tp1 exit_qty_below_one"). 조용한 무발화는
-    # "기회가 없었다"와 구분되지 않는다 — 러너 tick 요약이 카운트해 로그에 각인한다.
+    # 발화하지 **않은** 판정의 사유 영수증(KR PositionManager._reject 동형·safety-auditor S3-10).
+    # 축 2종: ①관리 — TP 좌표는 닿았으나 덜 수량이 1주 미만("SYM tp1 exit_qty_below_one")
+    # ②진입 — 실현 cost/R 상한 미달로 체결하지 않은 leg("SYM leg1 fill_rejected_realized_cost_r
+    # cost_r=… cap=…" · quant 감사 U-1). 조용한 무발화는 "기회가 없었다"와 구분되지 않는다 —
+    # 러너 tick 요약이 카운트해 로그에 각인한다.
     rejects: list[str] = field(default_factory=list)
     # 정규장 limit touch가 kill/event hold 때문에 체결되지 않은 실제 armed 기회. 러너가 durable
     # entry_deny 원장으로 옮기며, 시간외 fills_disabled는 이 목록에 넣지 않는다.
@@ -264,6 +301,23 @@ class UsTickReport:
     # DK-18 S1: 정규장 밖 관측이라 관리 격자를 평가하지 않고 mark 만 갱신한 보유 심볼. 조용한
     # 무평가는 "관리할 것이 없었다"와 구분되지 않으므로 러너가 phase·mark 와 함께 로그로 각인한다.
     manage_deferred: list[str] = field(default_factory=list)
+
+
+# 무시세 강제청산 유예 사유(typed — 로그 문자열 파싱 금지). 마지막 mark 가 장외/미확인이라
+# 정규장 체결가로 쓸 수 없다는 뜻이며, 포지션은 사라지지 않고 다음 REGULAR 관측이 판정한다.
+STALE_CLOSE_DEFERRED_NO_REGULAR_MARK = "stale_close_deferred_no_regular_mark"
+
+
+@dataclass
+class UsStaleCloseReport:
+    """``force_close_stale`` 1회 결과 — 닫은 심볼과 **사유 있는 유예** 심볼을 분리해 돌려준다.
+
+    유예를 조용히 삼키면 "stale 이 없었다"와 "stale 인데 쓸 수 있는 정규장 mark 가 없었다"가
+    구분되지 않는다(러너가 tick 요약·로그로 각인한다).
+    """
+
+    closed: list[str] = field(default_factory=list)
+    deferred: list[str] = field(default_factory=list)   # "SYM <reason>"
 
 
 class UsShadowBook:
@@ -499,6 +553,10 @@ class UsShadowBook:
                         external_context=dict(stamp) if stamp else None,
                         atr_at_entry=sc.atr_at_entry,
                         swing_low_at_entry=sc.swing_low_at_entry,
+                        # 계획 계층 스탬프 전달(계산 후 폐기 금지) — 사다리 전 leg 가 같은 계획의
+                        # 같은 값을 들고 가므로 어느 leg 이 먼저 체결돼도 포지션 각인이 동일하다.
+                        plan_provenance=tuple(sc.provenance),
+                        plan_cost_r=sc.cost_r,
                     )
                 )
             busy.add(sc.symbol)
@@ -532,12 +590,39 @@ class UsShadowBook:
         sessions_since_fn: Callable[[str, str], int],
         max_stale_sessions: int,
         now_iso: str,
-    ) -> list[str]:
-        closed: list[str] = []
+    ) -> UsStaleCloseReport:
+        """N 세션 무시세 포지션을 **정규장 관측 mark** 로만 강제청산한다.
+
+        체결가 진실성(DK-18 S1 후속·codex 교차검수 S1): 장외 폴도 ``last_price`` 를 갱신·영속
+        하므로 마지막 mark 가 시간외 프린트일 수 있다. 그 값으로 청산하면 정규장에 존재한 적
+        없는 가격이 원장에 남는다(실사고 형태와 동일 — 관리 격자만 세션으로 막고 이 경로는
+        열려 있었다). 따라서 mark 가 정규장 관측이 아니거나(``last_price_phase`` != regular)
+        **미확인**(None — 구 book 파일)이면 청산하지 않고 사유와 함께 유예한다: 포지션은
+        사라지지 않고 다음 REGULAR 관측이 같은 기준으로 판정한다(생존편향 sink 는 유예 기간
+        만큼 늦춰질 뿐 열리지 않으며, 유예는 요약·로그로 보인다).
+
+        ``last_price`` 가 0 인 포지션(진입 후 무관측)의 폴백 ``avg_price`` 는 정규장 체결가다 —
+        진입 fill 자체가 REGULAR 에서만 일어나므로(fills ⊂ manage 창) 이 폴백은 규칙과 정합한다.
+        """
+        report = UsStaleCloseReport()
         with self._transaction():   # 강제청산도 원장을 내므로 같은 emit-after-persist 경계
             for pos in list(self.positions.values()):
                 anchor = pos.last_quote_trading_date or pos.entry_trading_date
                 if sessions_since_fn(anchor, current_trading_date) < max_stale_sessions:
+                    continue
+                if (
+                    pos.last_price > 0
+                    and pos.last_price_phase != UsSessionPhase.REGULAR.value
+                ):
+                    log.warning(
+                        "us_shadow %s symbol=%s mark=%.4f phase=%s asof=%s",
+                        STALE_CLOSE_DEFERRED_NO_REGULAR_MARK, pos.symbol, pos.last_price,
+                        pos.last_price_phase or "unknown",
+                        pos.last_quote_trading_date or pos.entry_trading_date,
+                    )
+                    report.deferred.append(
+                        f"{pos.symbol} {STALE_CLOSE_DEFERRED_NO_REGULAR_MARK}"
+                    )
                     continue
                 mark = pos.last_price if pos.last_price > 0 else pos.avg_price
                 self._close(
@@ -548,8 +633,8 @@ class UsShadowBook:
                     market_exit=True,
                     execution_condition="STALE_FORCED_MARKET_EXIT",
                 )
-                closed.append(pos.symbol)
-        return closed
+                report.closed.append(pos.symbol)
+        return report
 
     # ── SL 올리기만(불변식의 단일 강제 지점) ─────────────────────────────────────────
     def raise_stop(
@@ -611,6 +696,8 @@ class UsShadowBook:
         manage_enabled: bool = True,
         entry_hold_active: bool = False,
         live_swing_low: float | None = None,
+        quote_phase: str | None = None,
+        max_fill_cost_r: float | None = None,
     ) -> UsTickReport:
         """관측가 1건 처리. ``sessions_held_fn(entry_date, today)`` = 보유 세션 수(캘린더 주입 —
         book 은 캘린더를 모름). 미주입 = time-stop 비평가(정직 skip).
@@ -627,14 +714,37 @@ class UsShadowBook:
         같다: 실 브로커 STOP 은 정규장에서만 활성이고, 시간외 얇은 프린트로 섀도우 스톱을
         체결시키면 **정규장에 존재한 적 없는 가격**이 원장에 들어간다(실사고: 19:17 ET 프린트
         45.0 으로 205주 STOP_MARKET_EXIT · 그날 정규장 저가 48.44 · net -$788.75 · -8.95R).
-        장외 관측을 버리지는 않는다 — 보유 포지션의 mark(``last_price``·``last_quote_trading_date``)
-        는 갱신하고 심볼을 ``report.manage_deferred`` 로 돌려준다(러너가 phase 와 함께 로그 각인).
-        excursion(``mfe_price``/``mae_price``)과 구조 트레일 입력은 갱신하지 않는다: 정규장 밖
-        고점이 트레일 바닥을 올리면 다음 정규장 첫 틱이 **시장에 없던 고점** 때문에 잘린다.
-        관리 창이 닫히면 진입 창도 반드시 닫힌다(KR 상위집합 관계) — 아래에서 구조로 강제한다.
+        장외 관측을 버리지는 않는다 — 보유 포지션의 mark(``last_price``·``last_price_phase``)는
+        갱신하고 심볼을 ``report.manage_deferred`` 로 돌려준다(러너가 phase 와 함께 로그 각인).
+        갱신하지 **않는** 것: ①excursion(``mfe_price``/``mae_price``)·구조 트레일 입력 — 정규장 밖
+        고점이 트레일 바닥을 올리면 다음 정규장 첫 틱이 **시장에 없던 고점** 때문에 잘린다
+        ②``last_quote_trading_date`` — 이것은 무시세 stale 판정의 anchor 라, 장외 폴이 갱신하면
+        "관측은 신선한데 판정은 한 번도 없는" 포지션이 영구히 강제청산을 피한다(safety-auditor
+        F2). 관리 창이 닫히면 진입 창도 반드시 닫힌다(KR 상위집합 관계) — 아래에서 구조로 강제한다.
 
-        plan invalidation reap(step 1)은 세션과 무관하게 항상 — 취소는 진입이 아니고(가격을
-        날조하지 않는다), 죽은 thesis 를 세션 밖이라고 살려두지 않는다.
+        **장외 = 판정 전면 유예**(safety-auditor F1 수리): 관리 격자뿐 아니라 step1(plan_stop 관통
+        무효화 reap + 계획 소비 각인)과 step2 의 ``seen_above`` 각인도 정규장에서만 한다. 구 코드는
+        이 둘이 세션과 무관해, 시간외 프린트 하나가 ①그날 계획을 사망·소비 처리해 정규장 재진입을
+        영구 봉쇄하고(실사고 형태: 19:17 ET $44.98 관통 · 그날 정규장 저가 $48.44 = 관통 없음)
+        ②장외 스파이크로 ``seen_above`` 를 켜 다음 정규장 갭다운을 관측가가 아닌 **계획가**로
+        체결시켰다(우호 편향). "스톱은 유예하면서 계획 사망과 체결자격은 장외로 확정"하는 비대칭은
+        보수화가 아니다. KR 파리티 = ``observe_loop._run_shadow_step`` 의 세션 조기 반환.
+
+        ``quote_phase`` (DK-18 S1 후속) = 이 관측의 세션 라벨(``UsSessionPhase`` 값 — 러너가
+        ``manage_enabled`` 를 파생시킨 것과 **같은 phase 1지점**에서 온다). 보유 포지션의
+        ``last_price_phase`` 로 함께 영속돼 무시세 강제청산이 "이 mark 를 체결가로 써도 되는가"를
+        판정한다(:meth:`force_close_stale`). 미제공이면 관리 창 자체가 정규장 판정이므로
+        ``manage_enabled`` 를 그대로 신뢰하되(True → regular), 관리 창 밖 관측은 **미확인**(None)
+        으로 남긴다 — 어느 장외 phase 였는지 모르는 mark 를 정규장 체결가로 승격하지 않는다.
+
+        ``max_fill_cost_r`` (quant 감사 U-1) = **체결 시점** 왕복비용/리스크 상한. 계획 게이트
+        (``UsPlanGates.max_cost_r``)와 **같은 env 값·같은 항등식**을 쓰며(러너가 한 객체에서
+        주입 — 이원화 금지), 계획가가 아니라 실제 체결가로 재평가한다: 갭다운으로 스톱 바로 위
+        프린트가 나면 marketable leg 이 계획가 훨씬 아래에서 체결돼 진입-스톱 거리가 무너지고
+        실현 cost/R 이 상한의 수 배가 된다("계획은 통과했다"가 "체결도 통과했다"는 아니다).
+        미달 leg 은 체결하지 않고 **pending 을 유지**하며(계획 사망이 아니라 지금 이 가격이
+        아니라는 판정 — 관통하면 step 1 이 죽인다) 사유 영수증을 남긴다. ``None`` = 게이트 off
+        (거버너 cap 규약 동형 — 호출자가 명시해야 살아난다. 러너는 env 로 항상 주입).
 
         ``entry_hold_active`` 는 정규장 gate hold와 단순 시간외를 구분한다. True이고 limit가 실제
         touch되면 ``held_entries``에 원 계획 leg를 남겨 러너가 armed-but-denied 원장을 쓴다.
@@ -650,8 +760,25 @@ class UsShadowBook:
         # ``is_kr_manage_session``). 호출자가 manage 만 내리고 fills 를 켜둔 조합으로 시간외
         # 체결이 새지 않게 여기서 종속을 구조로 고정한다.
         fills_enabled = fills_enabled and manage_enabled
+        # mark 의 세션 라벨 SSOT — 명시 phase 우선, 미제공이면 관리 창 판정을 따르고 관리 창
+        # 밖은 미확인(None). 이 한 줄이 아래 두 갱신 분기가 같은 값을 쓰게 만든다(이원화 금지).
+        mark_phase = quote_phase if quote_phase is not None else (
+            UsSessionPhase.REGULAR.value if manage_enabled else None
+        )
 
         with self._transaction():
+            # 0) 장외(관리 창 밖) = mark 갱신 전용 단일 게이트. 여기서 조기 반환해야 아래 판정
+            #    (계획 무효화·seen_above·관리 격자)이 하나도 새지 않는다 — 게이트를 단계마다
+            #    반복하면 다음에 추가되는 단계가 조용히 빠진다(KR 조기 반환 파리티).
+            if not manage_enabled:
+                pos = self.positions.get(symbol)
+                if pos is not None:
+                    pos.last_price = last
+                    pos.last_price_phase = mark_phase
+                    self._dirty = True   # 관측 mark 도 영속 대상(재기동 후 판정 근거)
+                    report.manage_deferred.append(symbol)
+                return report
+
             # 1) 계획 무효화: 가격이 plan_stop 관통 → 그 plan 의 pending 전부 reap(shared 결정 로직)
             for p in [p for p in self.pending if p.symbol == symbol]:
                 if decide_plan_invalidation(
@@ -697,9 +824,23 @@ class UsShadowBook:
             for p in [p for p in self.pending if p.symbol == symbol] if fills_enabled else []:
                 if last <= p.price:
                     fill_price = p.price if p.seen_above else last
+                    # 체결 시점 수익성 재평가(quant 감사 U-1) — 계획가가 아니라 이 체결가로.
+                    fill_cost_r = realized_cost_r(fill_price=fill_price, stop=p.plan_stop)
+                    if max_fill_cost_r is not None and fill_cost_r > max_fill_cost_r:
+                        log.info(
+                            "us_shadow fill_rejected_realized_cost_r %s leg%d fill=%.4f "
+                            "stop=%.4f cost_r=%.3f cap=%.3f",
+                            symbol, p.leg_index, fill_price, p.plan_stop,
+                            fill_cost_r, max_fill_cost_r,
+                        )
+                        report.rejects.append(
+                            f"{symbol} leg{p.leg_index} fill_rejected_realized_cost_r "
+                            f"cost_r={fill_cost_r:.3f} cap={max_fill_cost_r:.3f}"
+                        )
+                        continue   # pending 유지 — 계획 소비도 아니고 날조 체결도 아니다
                     self._fill_leg(
                         p, fill_price=fill_price, observed_last=last, now_iso=now_iso,
-                        trading_date=trading_date, excd=excd,
+                        trading_date=trading_date, excd=excd, realized_cost_r=fill_cost_r,
                     )
                     # "계획 1회 실행"(SB-4 churn 수리): 첫 체결 = 계획 소비. 같은 트랜잭션 안이라
                     # 포지션 생성과 원자적으로 영속된다 — 청산 후 재등록·같은 틱 되사기 차단.
@@ -708,20 +849,16 @@ class UsShadowBook:
                     report.fills.append(f"{symbol} leg{p.leg_index}@{fill_price}")
 
             # 3) manage: 오픈 포지션 — KR 우선순위 격자 미러(_manage_open_position docstring).
-            #    정규장 밖(manage_enabled=False)이면 mark 만 갱신하고 격자는 유예한다(DK-18 S1 —
-            #    본 메서드 docstring). 유예된 관통은 사라지지 않고 다음 REGULAR 첫 틱이 **그 시점
-            #    관측가**로 평가한다(갭 관통이면 그 가격에 체결 = 실계좌와 같은 정직한 모양).
+            #    여기는 정규장 전용 구간이다(장외는 step 0 에서 이미 반환) — 유예된 관통은
+            #    사라지지 않고 다음 REGULAR 첫 틱이 **그 시점 관측가**로 평가한다(갭 관통이면
+            #    그 가격에 체결 = 실계좌와 같은 정직한 모양).
             pos = self.positions.get(symbol)
-            if pos is not None and not manage_enabled:
-                pos.last_price = last
-                pos.last_quote_trading_date = trading_date
-                self._dirty = True   # 관측 mark 갱신도 stale 판정 축이라 영속 대상이다
-                report.manage_deferred.append(symbol)
-            elif pos is not None:
+            if pos is not None:
                 pos.mfe_price = max(pos.mfe_price, last)
                 pos.mae_price = min(pos.mae_price or last, last)
                 pos.last_price = last
                 pos.last_quote_trading_date = trading_date
+                pos.last_price_phase = mark_phase
                 if (
                     live_swing_low is not None
                     and math.isfinite(live_swing_low)
@@ -1012,6 +1149,7 @@ class UsShadowBook:
         now_iso: str,
         trading_date: str,
         excd: str | None,
+        realized_cost_r: float | None = None,
     ) -> None:
         """leg 1건 체결 반영. ``fill_price`` = 호출자가 판정한 정직 체결가(resting touch = limit 가 ·
         marketable = 관측가 — on_quote step 2). MFE/MAE 는 **관측 프린트**로만 시딩한다: 구 코드는
@@ -1044,6 +1182,9 @@ class UsShadowBook:
                 mae_price=observed_last,
                 last_price=observed_last,
                 last_quote_trading_date=trading_date,
+                # 진입 fill 은 구조적으로 정규장에서만 일어난다(fills ⊂ manage 창) — 그래서 이
+                # 최초 mark 는 정규장 관측이고 강제청산 체결가로 쓸 수 있다.
+                last_price_phase=UsSessionPhase.REGULAR.value,
                 entry_arrival_price=observed_last,
                 entry_arrival_notional=observed_last * leg.qty,
                 entry_filled_qty=leg.qty,
@@ -1053,6 +1194,8 @@ class UsShadowBook:
                 atr_at_entry=leg.atr_at_entry,
                 swing_low_at_entry=leg.swing_low_at_entry,
                 runner_swing_low=leg.swing_low_at_entry,
+                plan_provenance=tuple(leg.plan_provenance),
+                plan_cost_r=leg.plan_cost_r,
             )
             self.positions[leg.symbol] = pos
             snapshot = EntrySnapshot(
@@ -1071,6 +1214,11 @@ class UsShadowBook:
                 feature_snapshot={
                     "plan_id": leg.plan_id,
                     "leg_index": leg.leg_index,
+                    # 지평(sleeve) 선언 revision — {strategy_id: sleeve} 만의 지문이라 geometry
+                    # 변경에는 불변이고 **지평이 재선언될 때만** 바뀐다. 표본에 찍어 두지 않으면
+                    # 나중에 지평을 다시 선언했을 때 과거 표본이 조용히 새 선언으로 재귀속된다
+                    # (성과 비교의 모수가 사후에 바뀌는 것 = 측정 오염).
+                    "sleeve_revision": US_SLEEVE_DECLARATION_REVISION,
                     "llm_selection": dict(leg.approval_lineage),
                     # G7: KR 과 **같은 좌표**로 싣는다 — feature_snapshot["entry_meta"]
                     # ["external_context"](trade/infra/runtime/shadow_lifecycle.py:1462·5493).
@@ -1093,12 +1241,26 @@ class UsShadowBook:
                                     if leg.swing_low_at_entry is not None
                                     else {}
                                 ),
+                                # 계획 형태·비용의 원장 각인(DK-18 S4 후속). 부재면 키를 만들지
+                                # 않는다(구 레코드 동형 honest 결측 — 빈 리스트·0 날조 금지).
+                                **(
+                                    {"plan_provenance": list(leg.plan_provenance)}
+                                    if leg.plan_provenance
+                                    else {}
+                                ),
+                                **(
+                                    {"plan_cost_r": leg.plan_cost_r}
+                                    if leg.plan_cost_r is not None
+                                    else {}
+                                ),
                             }
                         }
                         if (
                             leg.external_context
                             or leg.atr_at_entry is not None
                             or leg.swing_low_at_entry is not None
+                            or leg.plan_provenance
+                            or leg.plan_cost_r is not None
                         )
                         else {}
                     ),
@@ -1134,6 +1296,9 @@ class UsShadowBook:
                 ).to_dict(),
                 "symbol": leg.symbol,
                 "leg_index": leg.leg_index, "plan_id": leg.plan_id,
+                # 실현 cost/R(quant 감사 U-1) — 계획 cost_r(entry_meta)과 대조해 "계획은
+                # 통과했는데 체결이 얼마나 나빠졌나"를 사후에 잰다. 부재 = 미평가(구 레코드).
+                **({"realized_cost_r": realized_cost_r} if realized_cost_r is not None else {}),
                 **self._fill_provenance(
                     observed_price=observed_last,
                     fill_price=fill_price,

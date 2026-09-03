@@ -181,7 +181,22 @@ def _bar_revision(symbol: str, bar: DailyBar) -> str:
     return "us-eod-yf-" + hashlib.sha256(payload.encode()).hexdigest()[:24]
 
 
-def _select_strategy_top_k(results, config: UsScanConfig):
+@dataclass(frozen=True)
+class UsSleeveSelection:
+    """슬리브 선별 1회 결과 — 어느 상한이 실제로 잘랐는지 분리 계상(quant 감사 U-7).
+
+    구 코드는 슬리브 상한 컷과 최종 top_n 컷을 둘 다 ``top_n_cut`` 하나로 세어, 폭을 넓히려면
+    무엇을 올려야 하는지가 운영 카운터로 보이지 않았다(2026-09-02 실측 = 후보 25 는 슬리브
+    20+5 라 top_n 은 바인딩하지 않았다 — 그 사실이 카운터에 없었다).
+    """
+
+    selected: list
+    sleeve_cap_cut: int   # 슬리브별 상한(swing/event/intraday top_n)에 잘린 수
+    no_sleeve_type: int   # 어느 슬리브 타입에도 속하지 않아 선별 대상이 아니었던 수
+    top_n_cut: int        # 슬리브 합집합을 최종 top_n 이 자른 수
+
+
+def _select_strategy_top_k(results, config: UsScanConfig) -> UsSleeveSelection:
     """Select EOD swing, event, and real intraday cohorts with independent caps."""
     swing_types = {"SWING_TREND", "SWING_BREAKOUT"}
     swing = sorted(
@@ -198,10 +213,18 @@ def _select_strategy_top_k(results, config: UsScanConfig):
         key=lambda r: (-r.intraday_score, -r.context_score, r.symbol),
     )[: config.intraday_top_n]
     selected_by_symbol = {r.symbol: r for r in (*swing, *event, *intraday)}
-    return sorted(
+    sleeve_all = swing_types | {"EVENT_DRIVEN"} | intraday_types
+    no_sleeve_type = sum(1 for r in results if not (sleeve_all & set(r.candidate_types)))
+    selected = sorted(
         selected_by_symbol.values(),
         key=lambda r: (-r.context_score, r.symbol),
     )[: config.top_n]
+    return UsSleeveSelection(
+        selected=selected,
+        sleeve_cap_cut=len(results) - no_sleeve_type - len(selected_by_symbol),
+        no_sleeve_type=no_sleeve_type,
+        top_n_cut=len(selected_by_symbol) - len(selected),
+    )
 
 
 def _intraday_shortlist(results, config: UsScanConfig):
@@ -371,6 +394,11 @@ _REJECT_ROUTES: dict[str, tuple[str, str]] = {
     "bars_missing": ("DATA_QUALITY", "MISSING_BARS"),
     "untyped_no_setup": ("SCOUT_SCORE", "NOT_PASSED"),
     "top_n_cut": ("RANKING", "TOP_N_CUT"),
+    # 슬리브별 상한(swing/event/intraday)과 최종 top_n 은 서로 다른 운영 knob 이라 영수증도
+    # 분리한다(quant 감사 U-7). stage/reason_code 는 자유 문자열 계약이고 데스크는 미등록
+    # 코드를 verbatim 렌더한다 — 스키마 변경 없음.
+    "sleeve_cap_cut": ("RANKING", "SLEEVE_CAP_CUT"),
+    "no_sleeve_type": ("RANKING", "NO_SLEEVE_TYPE"),
     "intraday_evidence_missing": ("INTRADAY_ENRICHMENT", "SOURCE_UNAVAILABLE"),
 }
 # us_gates reason heads → the desk's shared reason vocabulary (unknown codes render verbatim).
@@ -760,9 +788,15 @@ def run_us_scan(
     typed = [r for r in results if r.candidate_types]
     summary.typed = len(typed)
     summary.drop_reasons["untyped_no_setup"] += len(results) - len(typed)
-    selected = _select_strategy_top_k(typed, config)
-    if len(typed) > len(selected):
-        summary.drop_reasons["top_n_cut"] += len(typed) - len(selected)
+    selection = _select_strategy_top_k(typed, config)
+    selected = selection.selected
+    # 어느 상한이 바인딩했는지 분리 계상(quant 감사 U-7) — 0 인 축은 카운터에 넣지 않는다.
+    if selection.sleeve_cap_cut:
+        summary.drop_reasons["sleeve_cap_cut"] += selection.sleeve_cap_cut
+    if selection.no_sleeve_type:
+        summary.drop_reasons["no_sleeve_type"] += selection.no_sleeve_type
+    if selection.top_n_cut:
+        summary.drop_reasons["top_n_cut"] += selection.top_n_cut
 
     status = "WARN" if (bulk.failed_batches or bulk.empty_symbols or stale_symbols) else "OK"
     data_quality = DataQuality(
@@ -773,6 +807,20 @@ def run_us_scan(
             return None
         row = sector_map.rows.get(symbol)
         return row.market_cap_usd if row is not None else None
+
+    def _sector(symbol: str) -> str | None:
+        """NASDAQ 스크리너 섹터 라벨을 그대로(사실값) — 미제공/공란은 None(날조 금지).
+
+        provider 부재(fail-soft)·미수록 심볼·공란 셀 셋 다 None 이며, 소비처(계획 계층 섹터
+        집중도 캡)는 None 을 "캡 미적용"으로 정직하게 처리한다 — 여기서 "UNKNOWN" 같은 합성
+        라벨을 만들면 무관한 종목들이 한 버킷으로 묶여 캡이 엉뚱한 곳에서 바인딩한다.
+        """
+        if sector_map is None:
+            return None
+        row = sector_map.rows.get(symbol)
+        if row is None or not row.sector.strip():
+            return None
+        return row.sector.strip()
 
     inputs = [
         UsCandidateInput(
@@ -795,6 +843,7 @@ def run_us_scan(
             feature_revision=meta[r.symbol]["feature_revision"],
             missing_capabilities=meta[r.symbol]["missing_capabilities"],
             market_cap_usd=_cap_usd(r.symbol),
+            sector=_sector(r.symbol),
         )
         for r in selected
     ]

@@ -723,6 +723,47 @@ class TestMarketCapUsd:
 
 
 # ---------------------------------------------------------------------------
+# sector (DK-18 S4 후속: 섹터 라벨 사실 스탬프 — 계획 계층 집중도 캡의 유일한 입력)
+# ---------------------------------------------------------------------------
+
+class TestSectorLabel:
+    def test_absent_parses_to_none(self):
+        cf = parse_candidate_file(_sample())   # KR/구파일은 섹터 생산자가 없다
+        assert cf.candidates[0].sector is None
+
+    def test_none_omitted_keeps_kr_bytes_stable(self):
+        cf = parse_candidate_file(_sample())
+        assert "sector" not in cf.to_dict()["candidates"][0]
+
+    def test_roundtrip_preserves_the_label_verbatim(self):
+        raw = _sample()
+        raw["candidates"][0]["sector"] = "Health Care"   # NASDAQ 12섹터 라벨 원문
+        cf = parse_candidate_file(raw)
+        assert cf.candidates[0].sector == "Health Care"
+        out = cf.to_dict()
+        assert out["candidates"][0]["sector"] == "Health Care"
+        assert parse_candidate_file(out).candidates[0].sector == "Health Care"
+
+    def test_vocabulary_is_not_enum_locked(self):
+        # 라벨 어휘는 소스별 union(scan_profile 선례) — 계약을 스캐너 enum 에 결합하지 않는다.
+        raw = _sample()
+        raw["candidates"][0]["sector"] = "Consumer Discretionary"
+        assert parse_candidate_file(raw).candidates[0].sector == "Consumer Discretionary"
+
+    def test_blank_is_rejected_instead_of_becoming_a_phantom_bucket(self):
+        raw = _sample()
+        raw["candidates"][0]["sector"] = "   "
+        with pytest.raises(CandidateSchemaError, match="sector"):
+            parse_candidate_file(raw)
+
+    def test_non_string_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["sector"] = 7
+        with pytest.raises(CandidateSchemaError, match="sector"):
+            parse_candidate_file(raw)
+
+
+# ---------------------------------------------------------------------------
 # capture_price / capture_volume (DASH-2b: scan-time price/volume, observability)
 # ---------------------------------------------------------------------------
 

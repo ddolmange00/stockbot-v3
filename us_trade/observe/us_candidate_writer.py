@@ -89,6 +89,8 @@ class UsCandidateInput:
     )
     market_cap_usd: float | None = None   # NASDAQ-screener market cap (U3c/P-U3-3) — None when
     #                                       the sector provider is absent/blank for this symbol
+    sector: str | None = None             # NASDAQ-screener sector label verbatim — None when the
+    #                                       provider is absent or the cell is blank (never "UNKNOWN")
 
 
 def us_expires_at(trading_date: str, *, scan_mode: str = "PREMARKET") -> str:
@@ -168,6 +170,9 @@ def _to_item(
             if inp.market_cap_usd is not None and inp.market_cap_usd > 0
             else None
         ),
+        # 섹터는 사실 스탬프 그대로 — 공란/미제공은 None(호출자가 이미 정규화). 계획 계층의
+        # 섹터 집중도 캡이 유일한 소비처이며 스캔 랭킹에는 영향이 없다.
+        sector=(inp.sector.strip() or None) if inp.sector is not None else None,
         candidate_evidence=CandidateEvidence(
             candidate_id=f"{run_id}:{r.symbol}",
             scan_run_id=run_id,
