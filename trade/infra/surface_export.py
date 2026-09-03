@@ -1849,6 +1849,12 @@ def build_candidates_section(
                 "candidate_origin": candidate_origin,
                 "symbol": str(c.get("symbol") or ""),
                 "context_score": c.get("context_score"),
+                # DK-18 S6-②: 후보 계약(candidate_schema)의 지평 2축 점수 — 생산·영속은 완비였고
+                # (후보 파일 173/173) 이 화이트리스트에서만 끊겨 국장 표가 종합 점수 하나만 보여
+                # 줬다(미장 표는 같은 두 축을 이미 컬럼으로 소비 = us_observe_reader._ITEM_FIELDS_NUMERIC).
+                # 필드명은 계약 그대로, 결손·비유한값은 0 으로 강등하지 않고 None 으로 남긴다.
+                "intraday_potential_score": _finite(c.get("intraday_potential_score")),
+                "swing_context_score": _finite(c.get("swing_context_score")),
                 "scan_strategy": c.get("scan_strategy"),
                 "scan_strategies": [s for s in strategies if isinstance(s, str)]
                 if isinstance(strategies, list) else [],

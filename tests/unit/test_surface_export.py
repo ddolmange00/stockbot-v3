@@ -2336,6 +2336,33 @@ def test_candidates_items_project_strategy_labels_and_sector_flag():
     assert len(sec["strategy_vocab"]) >= 10
 
 
+def test_candidates_items_project_both_horizon_scores_for_the_desk_table():
+    """DK-18 S6-②: 단타(intraday_potential_score)·스윙(swing_context_score) 축은 후보 계약에
+    필수 필드로 있는데(candidate_schema) items 화이트리스트가 통째로 드롭해 국장 표에는 종합
+    점수 하나만 도달했다 — 미장 표는 같은 두 축을 이미 컬럼으로 쓴다(us_observe_reader).
+    구 파일·비유한값은 0 으로 강등하지 않고 None 으로 남긴다."""
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [
+            {"rank": 1, "symbol": "005930", "context_score": 82.0,
+             "intraday_potential_score": 67.31, "swing_context_score": 100.0},
+            {"rank": 2, "symbol": "000660", "context_score": 70.0,
+             "intraday_potential_score": float("nan"), "swing_context_score": "x"},
+            {"rank": 3, "symbol": "035720", "context_score": 60.0},          # 구 파일 = 키 부재
+        ],
+    }
+    sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json", now=_NOW)
+    first = sec["items"][0]
+    assert first["intraday_potential_score"] == 67.31
+    assert first["swing_context_score"] == 100.0
+    # NaN·비수치는 JSON 을 깨거나 0 으로 위장하지 않는다.
+    assert sec["items"][1]["intraday_potential_score"] is None
+    assert sec["items"][1]["swing_context_score"] is None
+    assert sec["items"][2]["intraday_potential_score"] is None
+    assert sec["items"][2]["swing_context_score"] is None
+    json.dumps(sec)                                                   # 직렬화 가능(NaN 누출 0)
+
+
 def test_candidates_empty_sections_still_carry_vocab_and_items_shape():
     for sec in (
         surface_export.build_candidates_section(None, None, now=_NOW),

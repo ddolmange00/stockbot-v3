@@ -2692,6 +2692,38 @@ function funnelCard(s){
     '<div class="c"><div class="k">시나리오 전환</div><div class="v">'+fmtNum(fn.converted)+'</div></div>'+
     '<div class="c"><div class="k">제외</div><div class="v">'+fmtNum(fn.skipped_total)+'</div></div>'+
     '<div class="c"><div class="k">전환율</div><div class="v">'+fmtFracPct(fn.intake_rate,{digits:0})+'</div></div></div>';
+  // DK-18 S6-②: 퍼널이 총계 4셀만 말하고 **어느 플레이북이 · 무엇 때문에** 막혔는지는 생산자가
+  // 이미 실어 준 채(intake_by_playbook·skipped_by_reason) 화면에서 끊겨 있었다. 재계산 0 —
+  // 키가 없으면 0 으로 강등하지 않고 "키 부재"를 그대로 쓴다(구 스냅샷과 진짜 0건을 구분).
+  var pb=fn.intake_by_playbook;
+  if(pb && typeof pb==='object'){
+    var pbKeys=Object.keys(pb);
+    body+='<p class="note" style="margin:8px 0 2px">플레이북별 전환 · 제외</p>';
+    body+= pbKeys.length
+      ? pbKeys.sort(function(a,b){ return (Number((pb[b]||{}).converted)||0)-(Number((pb[a]||{}).converted)||0); })
+          .map(function(k){
+            var v=pb[k]||{};
+            return '<div style="display:flex;gap:8px;align-items:center;padding:3px 0;border-bottom:1px solid var(--hairline)">'+
+              '<span class="tag lead" title="'+esc(k)+'">'+esc(prettyToken(k))+'</span>'+
+              '<span style="flex:1"></span>'+
+              '<span class="num" style="font-weight:650">전환 '+fmtNum(v.converted)+'</span>'+
+              '<span class="num" style="color:var(--text-3)">제외 '+fmtNum(v.skipped)+'</span></div>';
+          }).join('')
+      : '<p class="note" style="margin:0">이 스캔에서 평가된 플레이북이 0종입니다.</p>';
+  } else {
+    body+='<p class="note" style="margin:8px 0 0">플레이북별 집계 없음 — 스냅샷에 intake_by_playbook 키가 없습니다(구 퍼널).</p>';
+  }
+  var sk=fn.skipped_by_reason;
+  if(sk && typeof sk==='object'){
+    var skKeys=Object.keys(sk).sort(function(a,b){ return (Number(sk[b])||0)-(Number(sk[a])||0); });
+    body+='<p class="note" style="margin:8px 0 2px">제외 사유</p>';
+    body+= skKeys.length
+      ? '<div class="tag-row">'+skKeys.map(function(k){
+          return '<span class="tag">'+esc(scnEvalToken(k,SCN_EVAL_REJECT_KO))+' '+fmtNum(sk[k])+'</span>'; }).join('')+'</div>'
+      : '<p class="note" style="margin:0">제외 0건 — 전환에서 걸러진 후보가 없습니다.</p>';
+  } else {
+    body+='<p class="note" style="margin:8px 0 0">제외 사유 집계 없음 — 스냅샷에 skipped_by_reason 키가 없습니다(구 퍼널).</p>';
+  }
   return cardT('t3', '스캔 전환 퍼널', fn.trading_date||'', body);
 }
 // ── 외부 컨텍스트 신호층(external_context_features.v1) ────────────────────────────
@@ -6111,22 +6143,125 @@ function marketOf(code){
 }
 
 // ═══ 스캔 후보 ═══════════════════════════════════════════════════════════════
+// DK-18 S6-②: 후보 173건을 평면 표 하나로만 주면 "어떤 종류가 몇 건 잡혔나"를 사람이 셀 수 없다.
+// 칩은 **화면 상태**(_scanFilter)일 뿐이라 스냅샷·원장·요청 마커를 건드리지 않는다(관심종목
+// wlFilterChips 와 같은 형상). 칩 어휘는 전부 생산자가 이미 실어 준 값이다 — 플레이북 =
+// intake_funnel.intake_by_playbook 키 ∪ 후보의 scenario_match_set.evaluated_playbooks · 검색식 =
+// candidates.strategy_vocab(검색식 15종, 발화 0 전략도 0 칩으로 관측) · 후보 유형 = candidate_types.
+// 새 API·새 계산 0.
+var _scanFilter='';    // '' = 전체 · pb:<코드> · pb:__none__ · ss:<코드> · ct:<코드>
+function candPlaybooks(it){
+  var sms=it.scenario_match_set;
+  var eps=sms&&sms.evaluated_playbooks;
+  if(!(eps instanceof Array)) return [];
+  return eps.filter(function(p){ return typeof p==='string' && p; });
+}
+// 표시·필터의 스캔 전략 = 복수 태그가 원본(scan_strategies). 첫 태그만 남기고 나머지를 지우던 구
+// 표시의 반대다(정보 손실 0). 구 스냅샷처럼 복수 키가 없을 때만 단수 키로 되돌린다.
+function candScanStrategies(it){
+  var raw=it.scan_strategies;
+  var list=(raw instanceof Array)? raw.filter(function(t){ return typeof t==='string' && t; }) : [];
+  if(!list.length && it.scan_strategy) list=[String(it.scan_strategy)];
+  return list;
+}
+function candTypes(it){
+  var raw=it.candidate_types;
+  if(!(raw instanceof Array)) return [];
+  return raw.filter(function(t){ return typeof t==='string' && t; });
+}
+function candMatchesScanFilter(it){
+  if(!_scanFilter) return true;
+  var kind=_scanFilter.slice(0,3), key=_scanFilter.slice(3);
+  if(kind==='pb:'){
+    var pbs=candPlaybooks(it);
+    return key==='__none__' ? pbs.length===0 : pbs.indexOf(key)>=0;
+  }
+  if(kind==='ss:') return candScanStrategies(it).indexOf(key)>=0;
+  if(kind==='ct:') return candTypes(it).indexOf(key)>=0;
+  return true;
+}
+function scanFilter(key){ _scanFilter=(_scanFilter===key)?'':key; if(SNAP) renderScan(SNAP); }
+function scanChip(key, label, n, raw){
+  return '<button class="chip'+(_scanFilter===key?' open':'')+'" type="button"'+
+    (n?'':' style="opacity:.45"')+(raw?' title="'+esc(raw)+'"':'')+
+    ' onclick="scanFilter(\''+esc(key)+'\')">'+esc(label)+' '+fmtNum(n)+'</button>';
+}
+// 칩 순서 = 생산자 어휘 먼저(발화 0 전략도 자리를 지킨다) → 어휘 밖 관측 토큰(건수 내림차순).
+// 어휘 밖 토큰을 버리면 화면이 "그런 후보는 없다"고 말하게 된다(숨김 금지).
+function scanChipVocab(base, counts){
+  var out=[], seen={};
+  (base instanceof Array?base:[]).forEach(function(k){
+    if(typeof k==='string' && k && !seen[k]){ seen[k]=1; out.push(k); }
+  });
+  Object.keys(counts).filter(function(k){ return !seen[k]; })
+    .sort(function(a,b){ return (counts[b]-counts[a]) || (a<b?-1:1); })
+    .forEach(function(k){ out.push(k); });
+  return out;
+}
+function scanChipGroup(title, kind, vocab, counts, absentNote, extra){
+  var chips=vocab.map(function(k){ return scanChip(kind+k, prettyToken(k), counts[k]||0, k); }).join('');
+  var body=chips+(extra||'');
+  if(!body) body='<span class="note" style="margin:0">'+esc(absentNote)+'</span>';
+  return '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 6px">'+
+    '<span class="note" style="margin:0;min-width:62px">'+esc(title)+'</span>'+body+'</div>';
+}
+function scanFilterChips(items, s){
+  var pbC={}, ssC={}, ctC={}, noPb=0, shown=0;
+  items.forEach(function(it){
+    var pbs=candPlaybooks(it);
+    if(!pbs.length) noPb++;
+    pbs.forEach(function(p){ pbC[p]=(pbC[p]||0)+1; });
+    candScanStrategies(it).forEach(function(t){ ssC[t]=(ssC[t]||0)+1; });
+    candTypes(it).forEach(function(t){ ctC[t]=(ctC[t]||0)+1; });
+    if(candMatchesScanFilter(it)) shown++;
+  });
+  var fn=(s&&s.intake_funnel)||{}, cand=(s&&s.candidates)||{};
+  var byPb=fn.intake_by_playbook;
+  var pbBase=(byPb && typeof byPb==='object')? Object.keys(byPb) : [];
+  var none=noPb? scanChip('pb:__none__','시나리오 평가 없음',noPb,null) : '';
+  return '<div style="margin:0 0 10px">'+
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 6px">'+
+      '<span class="note" style="margin:0;min-width:62px">전체</span>'+
+      scanChip('','전체 후보',items.length,null)+
+      (_scanFilter? '<span class="note" style="margin:0">선택 '+fmtNum(shown)+'건 표시 — 같은 칩을 다시 누르면 전체</span>' : '')+
+    '</div>'+
+    scanChipGroup('플레이북','pb:',scanChipVocab(pbBase,pbC),pbC,
+      '플레이북 집계·판정이 모두 없습니다(퍼널 키 부재 + 시나리오 판정 0).',none)+
+    scanChipGroup('검색식','ss:',scanChipVocab(cand.strategy_vocab,ssC),ssC,
+      '검색식 어휘가 스냅샷에 없습니다(구 파일 — strategy_vocab 키 부재).','')+
+    scanChipGroup('후보 유형','ct:',scanChipVocab([],ctC),ctC,
+      '후보 유형 라벨이 0건입니다(분류기 미발화).','')+
+    '<p class="note" style="margin:2px 0 0">플레이북=시나리오로 평가된 전략 · 검색식=스캔이 붙인 전략 태그 · '+
+    '후보 유형=분류기 라벨. 한 종목이 여러 칩에 겹쳐 세어지므로 칩 합계는 후보 수와 다릅니다.</p></div>';
+}
 function candRowsHtml(items){
   return items.map(function(it){
     var code=it.symbol||'';
     var nm2=candName(it)||code;
-    var scan=it.scan_strategy||(it.scan_strategies&&it.scan_strategies[0])||'';
+    var lead=it.sector_rs_flag==='LEADING';
+    var strat=candScanStrategies(it);
+    var stratCell=strat.length
+      ? '<div class="tag-row">'+strat.map(function(t){
+          return '<span class="tag'+((lead||/LEADER/.test(t))?' lead':'')+'" title="'+esc(t)+'">'+
+            esc(prettyToken(t))+'</span>'; }).join('')+'</div>'
+      : '—';
+    var types=candTypes(it);
+    var typeCell=types.length
+      ? '<div class="tag-row">'+types.map(function(t){
+          return '<span class="tag" title="'+esc(t)+'">'+esc(prettyToken(t))+'</span>'; }).join('')+'</div>'
+      : '—';
     var entry=it.entry_strategy||'';
-    var lead=it.sector_rs_flag==='LEADING'||/THEME_LEADER|LEADER/.test(scan);
-    var score=fmtScore(it.context_score);
     var kl=it.key_levels||{};
     var supply=(kl.supply_zone_lo!=null&&kl.supply_zone_hi!=null)? fmtPx(kl.supply_zone_lo)+'~'+fmtPx(kl.supply_zone_hi) : '—';
     return '<tr class="clickable" onclick="openAnalysis(\''+esc(code)+'\')">'+
       '<td class="l"><button class="heart" id="h-'+esc(code)+'" type="button" title="관심 등록" onclick="event.stopPropagation();watchAdd(\''+esc(code)+'\')">♡</button></td>'+
       '<td class="l"><span class="num" style="color:var(--text-3)">'+fmtNum(it.display_rank||it.rank)+'</span>&nbsp;&nbsp;<span class="sym">'+esc(nm2)+'<span class="code">'+esc(code)+'</span></span></td>'+
-      '<td class="num">'+score+'</td>'+
-      '<td class="l"><span class="tag'+(lead?' lead':'')+'">'+esc(prettyToken(scan)||'—')+'</span></td>'+
+      '<td class="num">'+fmtScore(it.context_score)+'</td>'+
+      '<td class="num">'+fmtScore(it.intraday_potential_score)+'</td>'+
+      '<td class="num">'+fmtScore(it.swing_context_score)+'</td>'+
+      '<td class="l">'+stratCell+'</td>'+
       '<td class="l">'+esc(entry?prettyToken(entry):'—')+'</td>'+
+      '<td class="l">'+typeCell+'</td>'+
       '<td class="num">'+(kl.support!=null?fmtPx(kl.support):'—')+'</td>'+
       '<td class="num">'+(kl.resistance!=null?fmtPx(kl.resistance):'—')+'</td>'+
       '<td class="num">'+supply+'</td>'+
@@ -6269,11 +6404,17 @@ function renderScan(s){
       '<div class="atlas-top">'+tabs+coreScreenBanner()+scanFunnelHtml(cand)+'</div>'+
       tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single">'+blankBlock(cand,'국장 후보 없음')+'</div>')); return;
   }
-  $('v-scan').innerHTML=shell(fmtNum(cand.count||0)+'건 · '+esc(cand.freshness||''),
+  // DK-18 S6-②: 종류별 모아보기 — 칩은 화면 상태만 바꾸고 표 입력을 걸러낸다(스냅샷 무변경).
+  // 필터 결과 0건은 표를 조용히 비우지 않고 사유를 쓴다(빈 표 = "후보가 없다"는 거짓말).
+  var shownItems=items.filter(candMatchesScanFilter);
+  var scanTable=shownItems.length
+    ? '<div class="atlas-table"><div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th class="l">순위·종목</th><th>적합도</th><th>단타</th><th>스윙</th><th class="l">스캔 전략</th><th class="l">진입 전략</th><th class="l">후보 유형</th><th>지지</th><th>저항</th><th>매물대</th><th class="l">시장</th></tr></thead>'+
+      '<tbody>'+candRowsHtml(shownItems)+'</tbody></table></div></div>'
+    : '<p class="note">선택한 종류에 해당하는 후보가 0건입니다 — 후보 '+fmtNum(items.length)+'건 중 이 조합은 비어 있습니다(같은 칩을 다시 누르면 전체).</p>';
+  $('v-scan').innerHTML=shell(fmtNum(cand.count||0)+'건 · '+esc(cand.freshness||'')+(_scanFilter?' · 표시 '+fmtNum(shownItems.length)+'건':''),
     '<div class="atlas-top">'+tabs+coreScreenBanner()+scanFunnelHtml(cand)+'</div>'+
-    tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single"><div class="atlas-table"><div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th class="l">순위·종목</th><th>적합도</th><th class="l">스캔 전략</th><th class="l">진입 전략</th><th>지지</th><th>저항</th><th>매물대</th><th class="l">시장</th></tr></thead>'+
-    '<tbody>'+candRowsHtml(items)+'</tbody></table></div></div></div>'+
-    '<div class="atlas-fold-note">'+esc(cand.latest_file||'')+' · 2단 라벨(스캔=왜 뽑혔나 · 진입=유력 전략) + 주요 레벨. '+
+    tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single">'+scanFilterChips(items,s)+scanTable+'</div>'+
+    '<div class="atlas-fold-note">'+esc(cand.latest_file||'')+' · 2단 라벨(스캔=왜 뽑혔나 · 진입=유력 전략) + 단타·스윙 지평 점수 + 주요 레벨. '+
     '국장도 복합 검색식·셋업 성숙·진입 자리 미도달처럼 명시적 자격을 통과한 종목만 자동 선별되며, 하트를 직접 누른 종목은 수동 등록으로 남습니다. provenance '+esc((cand.provenance||{}).git_sha||'')+' · run '+esc((cand.provenance||{}).run_id||'')+'</div>'));
 }
 // 관심 등록 — 파일 경계 요청 마커(action:"add", 소비=trade.infra.surface_intake). 목업 아님.
@@ -11534,6 +11675,8 @@ window.setTossMonthMode=setTossMonthMode;
 window.toggleTossWeek=toggleTossWeek;
 window.openMarketSymbol=openMarketSymbol; window.openUsCandidate=openUsCandidate;
 window.scanTab=scanTab; window.autoTab=autoTab;
+// DK-18 S6-② 스캔 종류별 모아보기 칩(onclick 핸들러라 전역 노출 필요).
+window.scanFilter=scanFilter;
 // SC-5 분류 변경·필터 · core 스크린 → 분석/관심 동선(onclick 핸들러라 전역 노출 필요).
 window.setWatchClass=setWatchClass; window.setWatchAction=setWatchAction;
 window.wlFilter=wlFilter; window.wlMarket=wlMarket;

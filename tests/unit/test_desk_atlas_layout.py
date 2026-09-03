@@ -241,6 +241,121 @@ process.stdout.write(JSON.stringify({next:next,probabilityOnly:probabilityOnly,h
     assert "https://polymarket.com/event/cpi-above-3" in rendered["html"]
 
 
+def test_scan_kind_filter_and_horizon_scores_render_in_node_vm(tmp_path) -> None:
+    """DK-18 S6-②: 스캔 레일의 종류별 모아보기·2축 점수·전량 태그를 실제 렌더로 검증한다.
+
+    문자열 등록만 보면 "필드명은 남았는데 렌더러가 깨진" 회귀를 놓친다. 칩 어휘·건수는 전부
+    생산자 값(intake_by_playbook·strategy_vocab·candidate_types)에서 나와야 하고, 발화 0 전략도
+    자리를 지켜야 하며(관측), 점수 결손은 0 이 아니라 — 로 남아야 한다."""
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+
+        pytest.skip("node 부재 — 스캔 종류별 모아보기 런타임 검증 미실행")
+
+    stubs = r"""
+var _scanFilter='';
+function esc(v){return String(v==null?'':v);}
+function fmtNum(n){ if(n==null||n==='') return '—'; var v=Number(n); if(!isFinite(v)) return '—'; return String(v); }
+function fmtDec(v,d){ if(v==null||v===''||!isFinite(Number(v))) return '—'; return Number(v).toFixed(d); }
+function fmtScore(v){ return fmtDec(v,1); }
+function fmtPx(v){ return v==null?'—':String(v); }
+function fmtFracPct(v,o){ return v==null?'—':(Number(v)*100).toFixed(0)+'%'; }
+function prettyToken(t){ return String(t||'').replace(/_/g,' '); }
+function candName(it){ return it.name||null; }
+function cardT(a,title,meta,body){ return title+'|'+meta+'|'+body; }
+function blankBlock(o,label){ return '<div>blank:'+label+'</div>'; }
+function scnEvalToken(token,map){ var raw=String(token==null?'':token); return raw? (map[raw]? map[raw]+'('+raw+')':raw) : '—'; }
+var SCN_EVAL_REJECT_KO={rr_below_floor:'R:R 하한 미달'};
+"""
+
+    case = r"""
+const ITEMS=[
+ {symbol:'005930', rank:1, context_score:82.0, intraday_potential_score:67.31, swing_context_score:100.0,
+  scan_strategy:'SCREENER_THEME_LEADER', scan_strategies:['SCREENER_THEME_LEADER','SWING_BREAKOUT'],
+  entry_strategy:'BREAKOUT_WAIT', candidate_types:['INTRADAY_ORB','SWING_BREAKOUT'],
+  sector_rs_flag:'LEADING', key_levels:{support:70000, resistance:75000},
+  scenario_match_set:{evaluated_playbooks:['SWING_BREAKOUT']}},
+ {symbol:'000660', rank:2, context_score:70.0,
+  scan_strategy:'SWING_PULLBACK_BUY', scan_strategies:['SWING_PULLBACK_BUY'],
+  candidate_types:['SWING_PULLBACK'], key_levels:{},
+  scenario_match_set:{evaluated_playbooks:['SWING_BREAKOUT','SWING_PULLBACK_BUY']}},
+ {symbol:'035720', rank:3, context_score:60.0, scan_strategies:[], scan_strategy:null,
+  candidate_types:[], key_levels:{}, scenario_match_set:{evaluated_playbooks:[]}}
+];
+const SNAP={intake_funnel:{candidates:3, converted:2, skipped_total:1, intake_rate:0.667,
+   trading_date:'2026-09-03',
+   intake_by_playbook:{SWING_BREAKOUT:{converted:2, skipped:1}, WYCKOFF_SPRING:{converted:0, skipped:0}},
+   skipped_by_reason:{rr_below_floor:1}},
+ candidates:{strategy_vocab:['SCREENER_THEME_LEADER','SCREENER_LIMIT_UP_IMMINENT']}};
+const out={};
+out.chips=scanFilterChips(ITEMS,SNAP);
+out.rows=candRowsHtml(ITEMS);
+_scanFilter='ct:INTRADAY_ORB';
+out.byType=ITEMS.filter(candMatchesScanFilter).map(function(i){return i.symbol;});
+_scanFilter='pb:__none__';
+out.noPlaybook=ITEMS.filter(candMatchesScanFilter).map(function(i){return i.symbol;});
+_scanFilter='ss:SCREENER_THEME_LEADER';
+out.byStrategy=ITEMS.filter(candMatchesScanFilter).map(function(i){return i.symbol;});
+_scanFilter='';
+out.all=ITEMS.filter(candMatchesScanFilter).length;
+out.funnel=funnelCard(SNAP);
+process.stdout.write(JSON.stringify(out));
+"""
+
+    source = tmp_path / "desk_scan_kind_filter_case.js"
+    source.write_text(
+        stubs
+        + "".join(
+            _fn(name)
+            for name in (
+                "candPlaybooks", "candScanStrategies", "candTypes", "candMatchesScanFilter",
+                "scanChip", "scanChipVocab", "scanChipGroup", "scanFilterChips",
+                "candRowsHtml", "funnelCard",
+            )
+        )
+        + case,
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node, str(source)], capture_output=True, text=True, encoding="utf-8"
+    )
+    assert proc.returncode == 0, f"스캔 종류별 모아보기 런타임 실패:\n{proc.stderr}"
+    out = json.loads(proc.stdout)
+
+    chips, rows, funnel = out["chips"], out["rows"], out["funnel"]
+    # ① 칩 어휘·건수 = 생산자 값. 플레이북은 후보 기준으로 세고(퍼널의 전환 수와 단위가 다르다),
+    #    퍼널에만 있고 후보엔 없는 플레이북도 0 칩으로 남는다(관측 유지).
+    assert "scanFilter('pb:SWING_BREAKOUT')\">SWING BREAKOUT 2</button>" in chips
+    assert "scanFilter('pb:WYCKOFF_SPRING')\">WYCKOFF SPRING 0</button>" in chips
+    # ② 발화 0 검색식도 어휘 그대로 자리를 지킨다(빈 칩 = 관측).
+    assert "scanFilter('ss:SCREENER_LIMIT_UP_IMMINENT')\">SCREENER LIMIT UP IMMINENT 0</button>" in chips
+    assert "scanFilter('ss:SCREENER_THEME_LEADER')\">SCREENER THEME LEADER 1</button>" in chips
+    # ③ 어휘 밖 관측 토큰(SWING_BREAKOUT 태그)을 버리지 않는다.
+    assert "scanFilter('ss:SWING_BREAKOUT')" in chips
+    # ④ 시나리오가 평가되지 않은 후보를 조용히 지우지 않는다.
+    assert "scanFilter('pb:__none__')\">시나리오 평가 없음 1</button>" in chips
+    assert "scanFilter('ct:INTRADAY_ORB')\">INTRADAY ORB 1</button>" in chips
+
+    # ⑤ 필터는 실제로 후보를 고른다(화면 상태만 — 원장 호출 0).
+    assert out["byType"] == ["005930"]
+    assert out["noPlaybook"] == ["035720"]
+    assert out["byStrategy"] == ["005930"]
+    assert out["all"] == 3
+
+    # ⑥ 표 = 스캔 전략 전량 태그 + 단타·스윙 2축(결손은 0 이 아니라 —).
+    first = rows[: rows.index("035720")]
+    assert first.count('class="tag') >= 4, first          # 전략 2 + 후보 유형 2
+    assert "<td class=\"num\">67.3</td><td class=\"num\">100.0</td>" in first
+    assert "<td class=\"num\">70.0</td><td class=\"num\">—</td><td class=\"num\">—</td>" in rows
+    assert "SCREENER THEME LEADER" in first and "SWING BREAKOUT" in first
+
+    # ⑦ 퍼널이 플레이북별 전환·제외와 제외 사유를 낸다(총계 4셀만 있던 자리).
+    assert "전환 2" in funnel and "제외 1" in funnel
+    assert "WYCKOFF SPRING" in funnel
+    assert "R:R 하한 미달(rr_below_floor) 1" in funnel
+
+
 def test_briefing_uses_completed_session_and_does_not_clamp_house_view() -> None:
     assert "briefing_session" in _HTML
     assert "LATEST_COMPLETED_KR_SESSION" not in _HTML  # producer contract, not a UI literal
