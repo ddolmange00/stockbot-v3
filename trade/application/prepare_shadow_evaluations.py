@@ -1,9 +1,24 @@
-"""Close the durable candidate -> analysis -> evaluation -> nomination Shadow loop.
+"""Close the durable queue -> analysis -> evaluation -> nomination Shadow loop.
+
+The universe of this coordinator is the **scenario queue**, not the candidate directory.  The queue
+is the entry authority (``.claude/rules/architecture.md``): it holds the exact scenario identity
+(``scenario_id``/``scenario_revision``/``match_set_id``) that the approval manifest and the entry
+gate join on, together with the immutable candidate snapshot the scanner embedded in it.
+
+DK-18 S5-⑤ (root cause of the join that never once matched): every scan mints a fresh
+``run_id`` (:func:`trade.shared.utils.provenance.new_run_id`), ``candidate_id`` is
+``<run_id>:<symbol>``, and every ``scenario_id`` is derived from that candidate id - while the
+durable candidate file of a (market, scan_mode, trading date) is rewritten **in place**.  Choosing
+the evaluation universe by "newest candidate file per symbol" therefore produced rows for whichever
+run happened to sit on disk, which is never guaranteed to be the run the queue anchored; the
+approval join key (``scenario_id``) intersected in zero rows.  Reading the queue removes the
+mismatch by construction: the row is created for the very scenario the queue is tracking.
 
 This coordinator performs no provider calls and creates no synthetic research or price levels.  It
 submits the existing analysis-worker contract when an exact candidate-pinned analysis is missing,
-then only evaluates candidates whose stored analysis is exact for the candidate under the shared
-contract :func:`trade.application.nominate_candidate.check_analysis_candidate_consistency`
+then only evaluates queue records whose stored analysis is exact for the pinned candidate under the
+shared contract
+:func:`trade.application.nominate_candidate.check_analysis_candidate_consistency`
 (same bar revision, same trading day, analysis not older than the scan cutoff).
 """
 from __future__ import annotations
@@ -28,7 +43,7 @@ from trade.application.evaluate_scenarios_jobs import (
     ScenarioEvaluationJobStatus,
     ScenarioEvaluationJobStore,
     build_analysis_evaluation_document,
-    run_scenario_evaluation_job,
+    evaluate_scenario_job,
     submit_scenario_evaluation,
 )
 from trade.application.nominate_candidate import (
@@ -38,15 +53,11 @@ from trade.application.nominate_candidate import (
     check_analysis_candidate_consistency,
     nominate_candidate,
 )
-from trade.shared.contracts.candidate_schema import (
-    CandidateFile,
-    CandidateItem,
-    parse_candidate_file,
-)
+from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioRecord, ScenarioState
+from trade.shared.contracts.candidate_schema import CandidateItem
 from trade.shared.contracts.company_analysis import SupplySnapshot
 from trade.shared.contracts.scenario_match import ScenarioMatchStatus
-from trade.shared.paths import candidates_dir
-from trade.shared.utils.atomic_json import read_json_or_none
+from trade.shared.paths import scenario_queue_path
 
 _ACTOR = "shadow_premarket"
 _REASON_SAMPLE_LIMIT = 3
@@ -56,11 +67,27 @@ _ACTIVE_EVALUATION_STATES = frozenset({
     EvaluationRequestState.WATCHING,
     EvaluationRequestState.READY,
 })
+# DK-18 S5-⑤ requirement D: the durable queue state *is* the evaluation state.  A record the queue
+# already confirmed as triggered is READY; every other pre-position record is being watched.
+_TERMINAL_EVALUATION_STATES = frozenset({
+    EvaluationRequestState.ENTERED,
+    EvaluationRequestState.REJECTED,
+    EvaluationRequestState.EXPIRED,
+    EvaluationRequestState.INVALIDATED,
+})
+_QUEUE_STATE_TO_EVALUATION = {
+    ScenarioState.WATCH: EvaluationRequestState.WATCHING,
+    ScenarioState.APPROACH: EvaluationRequestState.WATCHING,
+    ScenarioState.RETEST_ARMED: EvaluationRequestState.WATCHING,
+    ScenarioState.IN_BAND: EvaluationRequestState.WATCHING,
+    ScenarioState.TRIGGERED: EvaluationRequestState.READY,
+}
 
 
 @dataclass(frozen=True)
 class PreparationReport:
-    candidate_files_read: int
+    queue_records_read: int
+    queue_records_evicted: int
     candidates_considered: int
     retryable_candidates: int
     analysis_jobs_submitted: int
@@ -113,8 +140,17 @@ class _ReasonLog:
 
 @dataclass(frozen=True)
 class _CandidateBundle:
-    candidate_file: CandidateFile
+    """One queue record projected onto the exact identity the approval join needs."""
+
+    market: str
     candidate: CandidateItem
+    playbook: str
+    scenario_id: str
+    scenario_revision: str
+    match_set_id: str
+    queue_expires_at: str
+    strategy_revision: str
+    evaluation_state: EvaluationRequestState
 
 
 def _parse_iso(value: str) -> datetime:
@@ -129,70 +165,123 @@ def _stable_id(prefix: str, payload: dict[str, Any]) -> str:
     return f"{prefix}-{hashlib.sha256(encoded.encode()).hexdigest()[:24]}"
 
 
-def _latest_unexpired_candidates(
-    observe_dir: str | Path, *, completed_at: datetime, reasons: _ReasonLog,
-) -> tuple[int, tuple[_CandidateBundle, ...]]:
-    """Return the newest unexpired candidate per (market, symbol) across the durable files.
+def _bundle_from_record(
+    record: ScenarioRecord, *, completed_at: datetime, reasons: _ReasonLog,
+) -> _CandidateBundle | None:
+    """Project one live queue record, or explain why it cannot back an evaluation row.
 
-    Expired and not-OK files are counted **once per file**, not once per candidate they hold: the
-    directory keeps every past trading day, so per-candidate counting grew without bound (35 stale
-    files x ~170 rows on every pass) and buried the reasons that describe today's candidates.  The
-    fact that files expired is kept; only the inflated unit is removed.
+    Only identity facts are read here - nothing is synthesized.  The embedded match set is the
+    scanner's own output and :func:`trade.entry.scenario_queue._heal_embedded_hypothesis_identity`
+    keeps the record's ``scenario_id``/``scenario_revision``/``match_set_id`` equal to it, so a
+    disagreement means the record is a hybrid the approval layer would reject anyway.
     """
-    root = candidates_dir(observe_dir)
-    if not root.exists():
-        return 0, ()
-    files_read = 0
-    latest: dict[tuple[str, str], _CandidateBundle] = {}
-    for path in sorted(root.glob("*.json")):
-        try:
-            raw = read_json_or_none(path)
-            if not isinstance(raw, dict):
-                raise ValueError("candidate file must be an object")
-            candidate_file = parse_candidate_file(raw)
-            expiry = _parse_iso(candidate_file.expires_at)
-            created = _parse_iso(candidate_file.created_at_utc)
-        except (OSError, TypeError, ValueError) as exc:
-            reasons.add_exception("candidate_file_unreadable", exc)
+    candidate = record.candidate_view
+    evidence = candidate.candidate_evidence
+    match_set = candidate.scenario_match_set
+    if evidence is None:
+        reasons.add("queue_candidate_evidence_missing", detail=record.symbol)
+        return None
+    if match_set is None:
+        reasons.add("queue_record_match_set_missing", detail=record.symbol)
+        return None
+    if evidence.symbol != record.symbol or match_set.symbol != record.symbol:
+        reasons.add("queue_record_identity_mismatch", detail=f"{record.symbol}: symbol")
+        return None
+    outcomes = [
+        outcome
+        for outcome in match_set.outcomes
+        if outcome.playbook == record.playbook
+        and outcome.status is ScenarioMatchStatus.SUPPORTED
+    ]
+    if len(outcomes) != 1:
+        reasons.add(
+            "queue_record_playbook_unresolved",
+            detail=f"{record.symbol}: {record.playbook} -> {len(outcomes)} supported",
+        )
+        return None
+    outcome = outcomes[0]
+    if (
+        outcome.scenario_id != record.scenario_id
+        or outcome.revision != record.scenario_revision
+        or match_set.match_set_id != record.match_set_id
+        or match_set.candidate_id != evidence.candidate_id
+    ):
+        reasons.add(
+            "queue_record_identity_mismatch",
+            detail=f"{record.symbol}: {record.scenario_id} vs {outcome.scenario_id}",
+        )
+        return None
+    try:
+        expiry = _parse_iso(record.expires_at)
+    except ValueError as exc:
+        reasons.add_exception("queue_record_expiry_unreadable", exc)
+        return None
+    if expiry <= completed_at:
+        reasons.add("queue_records_expired", detail=f"{record.symbol}: {record.expires_at}")
+        return None
+    evaluation_state = _QUEUE_STATE_TO_EVALUATION.get(record.state)
+    if evaluation_state is None:  # records_watching() is pre-position only; fail-closed boundary
+        reasons.add("queue_record_state_not_pre_position", detail=str(record.state))
+        return None
+    return _CandidateBundle(
+        market=evidence.market,
+        candidate=candidate,
+        playbook=record.playbook,
+        scenario_id=record.scenario_id,
+        scenario_revision=str(record.scenario_revision),
+        match_set_id=str(record.match_set_id),
+        queue_expires_at=record.expires_at,
+        # The scanner stamps the code revision it produced the features with; the embedded match
+        # set is authoritative here, so this value is provenance only (it never rebuilds a set).
+        strategy_revision=evidence.feature_revision or "",
+        evaluation_state=evaluation_state,
+    )
+
+
+def _queue_anchored_candidates(
+    state_dir: str | Path, *, completed_at: datetime, reasons: _ReasonLog,
+) -> tuple[int, int, tuple[_CandidateBundle, ...], frozenset[str]]:
+    """Return (records read, evicted, bundles, every live queue scenario id).
+
+    The last element is deliberately the ids of **all** live pre-position records, not only the
+    bundled ones: a record dropped by a projection failure is still tracked by the queue, so its
+    row must not be retired as "no longer tracked".
+    """
+    store = ScenarioQueueStore(scenario_queue_path(Path(state_dir)))
+    records = store.records_watching()
+    # A record that failed deserialization is silently dropped by the store; counting it keeps an
+    # all-evicted read from reading as a genuinely empty queue.
+    evicted = store.last_read_evicted()
+    if evicted:
+        reasons.add("queue_records_evicted", count=evicted)
+    bundles: dict[str, _CandidateBundle] = {}
+    for record in records:
+        bundle = _bundle_from_record(record, completed_at=completed_at, reasons=reasons)
+        if bundle is None:
             continue
-        files_read += 1
-        if expiry <= completed_at:
-            reasons.add("candidate_files_expired", detail=path.name)
+        if bundle.scenario_id in bundles:
+            reasons.add("queue_scenario_id_duplicated", detail=bundle.scenario_id)
             continue
-        if candidate_file.data_quality.status != "OK":
-            reasons.add(
-                "candidate_files_not_ok",
-                detail=f"{path.name}: {candidate_file.data_quality.status}",
-            )
-            continue
-        for candidate in candidate_file.candidates:
-            evidence = candidate.candidate_evidence
-            if evidence is None:
-                reasons.add("candidate_evidence_missing")
-                continue
-            if evidence.market != candidate_file.market or evidence.symbol != candidate.symbol:
-                reasons.add("candidate_identity_mismatch")
-                continue
-            key = (candidate_file.market, candidate.symbol)
-            existing = latest.get(key)
-            existing_created = (
-                _parse_iso(existing.candidate_file.created_at_utc) if existing is not None else None
-            )
-            if existing_created is None or (created, evidence.candidate_id) > (
-                existing_created,
-                existing.candidate.candidate_evidence.candidate_id,
-            ):
-                latest[key] = _CandidateBundle(candidate_file, candidate)
-    return files_read, tuple(
-        latest[key] for key in sorted(latest, key=lambda item: (item[0], item[1]))
+        bundles[bundle.scenario_id] = bundle
+    ordered = tuple(
+        bundles[key]
+        for key in sorted(
+            bundles, key=lambda key: (bundles[key].candidate.symbol, bundles[key].playbook, key)
+        )
+    )
+    return (
+        len(records),
+        evicted,
+        ordered,
+        frozenset(str(record.scenario_id) for record in records),
     )
 
 
 def _analysis_consistency(
-    analysis: Any, candidate: CandidateItem, market: str,
+    analysis: Any, bundle: _CandidateBundle,
 ) -> AnalysisCandidateConsistency:
-    """Judge one stored analysis against one candidate with the shared exactness contract."""
-    evidence = candidate.candidate_evidence
+    """Judge one stored analysis against one queued candidate with the shared exactness contract."""
+    evidence = bundle.candidate.candidate_evidence
     if evidence is None:
         return AnalysisCandidateConsistency(
             ok=False, code="CANDIDATE_EVIDENCE_MISSING", reason="candidate evidence is missing",
@@ -201,7 +290,10 @@ def _analysis_consistency(
         return AnalysisCandidateConsistency(
             ok=False, code="COMPANY_ANALYSIS_MISSING", reason="company analysis is unavailable",
         )
-    if analysis.identity.market != market or analysis.identity.symbol != candidate.symbol:
+    if (
+        analysis.identity.market != bundle.market
+        or analysis.identity.symbol != bundle.candidate.symbol
+    ):
         return AnalysisCandidateConsistency(
             ok=False,
             code="ANALYSIS_IDENTITY_MISMATCH",
@@ -227,11 +319,11 @@ def _submit_analysis_job(
     deterministic request id is **not** retryable - resubmitting cannot change its outcome - and is
     reported with its own reason instead of being counted as pending work.
     """
-    candidate, candidate_file = bundle.candidate, bundle.candidate_file
+    candidate = bundle.candidate
     evidence = candidate.candidate_evidence
     if evidence is None:
         return False, False
-    if candidate_file.market != "KR":
+    if bundle.market != "KR":
         reasons.add("exact_analysis_unavailable")
         return False, False
     price = candidate.capture_price
@@ -270,7 +362,7 @@ def _submit_analysis_job(
         symbol=candidate.symbol,
         fallback_name=candidate.symbol,
         actor=_ACTOR,
-        market=candidate_file.market,
+        market=bundle.market,
         request_id=request_id,
         requested_at=evidence.pit_cutoff,
         candidate_pin=pin,
@@ -297,10 +389,26 @@ def _invalidate_previous_nominations(
     state_dir: str | Path,
     *,
     symbol: str,
+    scenario_id: str,
     candidate_id: str,
     analysis_revision: str,
+    live_scenario_ids: frozenset[str],
     at: str,
 ) -> int:
+    """Retire this symbol's rows that the queue no longer backs, or that duplicate this scenario.
+
+    Two rules, both required by the queue-anchored universe:
+
+    * A row whose ``scenario_id`` is **not in the live queue** describes a scenario nobody tracks
+      any more (re-intake replaced the record), so it is superseded.
+    * A row for **this** scenario on a different candidate/analysis revision must retire, otherwise
+      the ledger would hold two rows for one ``scenario_id`` and the approval join - which requires
+      exactly one - would exclude the scenario entirely (EVALUATION_IDENTITY_COUNT_MISMATCH).
+
+    Symbol-level invalidation alone was correct only while the universe held one candidate per
+    symbol; the queue can hold several scenarios per symbol from different scan runs, and blanket
+    retirement would kill live siblings.
+    """
     store = ScenarioEvaluationStore(state_dir)
     changed = 0
     for request in store.load_all().requests:
@@ -308,17 +416,24 @@ def _invalidate_previous_nominations(
             request.actor != _ACTOR
             or request.symbol != symbol
             or request.state not in _ACTIVE_EVALUATION_STATES
-            or (
-                request.candidate_id == candidate_id
-                and request.analysis_revision == analysis_revision
-            )
         ):
+            continue
+        superseded = request.scenario_id not in live_scenario_ids
+        duplicate = request.scenario_id == scenario_id and (
+            request.candidate_id != candidate_id
+            or request.analysis_revision != analysis_revision
+        )
+        if not (superseded or duplicate):
             continue
         store.transition(
             request.request_id,
             EvaluationRequestState.INVALIDATED,
             at=at,
-            reason="superseded by newer exact candidate or analysis revision",
+            reason=(
+                "scenario is no longer tracked by the queue"
+                if superseded
+                else "superseded by newer exact candidate or analysis revision"
+            ),
             evidence_revision=candidate_id,
         )
         changed += 1
@@ -331,11 +446,11 @@ def prepare_shadow_evaluations(
     *,
     completed_at: str,
 ) -> PreparationReport:
-    """Prepare exact supported scenarios using only durable, revision-matched evidence."""
+    """Prepare exact evaluation rows for the scenarios the queue is actually tracking."""
     completed = _parse_iso(completed_at)
     reasons = _ReasonLog()
-    files_read, bundles = _latest_unexpired_candidates(
-        observe_dir, completed_at=completed, reasons=reasons,
+    records_read, evicted, bundles, live_scenario_ids = _queue_anchored_candidates(
+        state_dir, completed_at=completed, reasons=reasons,
     )
     analysis_submitted = evaluation_submitted = evaluation_succeeded = 0
     retryable_candidates = 0
@@ -345,17 +460,17 @@ def prepare_shadow_evaluations(
     nomination_store = ScenarioEvaluationStore(state_dir)
 
     for bundle in bundles:
-        candidate, candidate_file = bundle.candidate, bundle.candidate_file
+        candidate = bundle.candidate
         evidence = candidate.candidate_evidence
-        if evidence is None:  # guarded by loader; retained as a local fail-closed boundary
-            reasons.add("candidate_evidence_missing")
+        if evidence is None:  # guarded by the loader; retained as a local fail-closed boundary
+            reasons.add("queue_candidate_evidence_missing")
             continue
         try:
-            analysis = analysis_store.load(candidate_file.market, candidate.symbol)
+            analysis = analysis_store.load(bundle.market, candidate.symbol)
         except (OSError, TypeError, ValueError) as exc:
             reasons.add_exception("company_analysis_unreadable", exc)
             continue
-        consistency = _analysis_consistency(analysis, candidate, candidate_file.market)
+        consistency = _analysis_consistency(analysis, bundle)
         if not consistency.ok:
             if analysis is None:
                 reasons.add("company_analysis_missing")
@@ -384,6 +499,7 @@ def prepare_shadow_evaluations(
             "candidate_id": evidence.candidate_id,
             "analysis_revision": analysis.revision,
             "bar_revision": evidence.bar_revision,
+            "scenario_id": bundle.scenario_id,
         })
         existing_job = evaluation_job_store.load(request_id)
         try:
@@ -399,14 +515,14 @@ def prepare_shadow_evaluations(
                     requested_at=evidence.pit_cutoff,
                     candidate_id=evidence.candidate_id,
                     scan_run_id=evidence.scan_run_id,
-                    market=candidate_file.market,
+                    market=bundle.market,
                     request_id=request_id,
                 )
                 evaluation_submitted += 1
             else:
                 expected_identity = (
                     candidate.symbol,
-                    candidate_file.market,
+                    bundle.market,
                     analysis.analysis_id,
                     analysis.revision,
                     analysis.evidence.evidence_set_id,
@@ -427,10 +543,18 @@ def prepare_shadow_evaluations(
                 if actual_identity != expected_identity:
                     raise ValueError("deterministic evaluation job id collision")
                 job = existing_job
-            job = run_scenario_evaluation_job(
+            # The queue record carries the exact candidate snapshot the scenario was built from, so
+            # the evaluator is handed that snapshot directly.  Re-resolving the candidate id from
+            # the durable files (``run_scenario_evaluation_job``) rejects every record whose scan
+            # run has since been overwritten in place - which is what produced the live
+            # ``exact_candidate_identity`` rejections.
+            job = evaluate_scenario_job(
                 state_dir,
-                observe_dir,
                 request_id=job.request_id,
+                analysis=build_analysis_evaluation_document(analysis),
+                candidate=candidate,
+                expires_at=bundle.queue_expires_at,
+                strategy_revision=bundle.strategy_revision,
                 completed_at=completed_at,
             )
         except (OSError, TypeError, ValueError) as exc:
@@ -441,11 +565,31 @@ def prepare_shadow_evaluations(
                 reasons.add(str(missing), detail=f"{candidate.symbol}: {job.detail or ''}")
             continue
         evaluation_succeeded += 1
+        outcome = next(
+            (
+                item
+                for item in job.match_set.outcomes
+                if item.scenario_id == bundle.scenario_id
+                and item.status is ScenarioMatchStatus.SUPPORTED
+            ),
+            None,
+        )
+        if outcome is None:
+            # The evaluated set no longer supports the scenario the queue is tracking; creating a
+            # row for a different scenario id would recreate the very mismatch this loop exists to
+            # remove.
+            reasons.add(
+                "evaluated_set_lost_queued_scenario",
+                detail=f"{candidate.symbol}: {bundle.scenario_id}",
+            )
+            continue
         invalidated += _invalidate_previous_nominations(
             state_dir,
             symbol=candidate.symbol,
+            scenario_id=bundle.scenario_id,
             candidate_id=evidence.candidate_id,
             analysis_revision=analysis.revision,
+            live_scenario_ids=live_scenario_ids,
             at=completed_at,
         )
         candidate_payload = candidate.to_dict()
@@ -460,42 +604,50 @@ def prepare_shadow_evaluations(
             "scenario_match_set": job.match_set.to_dict(),
         })
         analysis_document = build_analysis_evaluation_document(analysis)
-        for outcome in job.match_set.outcomes:
-            if outcome.status is not ScenarioMatchStatus.SUPPORTED:
-                continue
-            nomination_id = _stable_id("auto-evaluation", {
-                "candidate_id": evidence.candidate_id,
-                "analysis_revision": analysis.revision,
-                "scenario_id": outcome.scenario_id,
-            })
-            existing = nomination_store.load(nomination_id)
-            if existing is not None:
-                if (
-                    existing.candidate_id != evidence.candidate_id
-                    or existing.analysis_revision != analysis.revision
-                    or existing.scenario_id != outcome.scenario_id
-                ):
-                    raise ValueError("deterministic nomination id collision")
-                nominations_reused += 1
-                continue
-            try:
-                nominate_candidate(
-                    state_dir,
-                    candidate=candidate_payload,
-                    analysis=analysis_document,
-                    scenario_id=outcome.scenario_id,
-                    expected_analysis_revision=analysis.revision,
-                    actor=_ACTOR,
-                    now=completed,
-                    request_id=nomination_id,
+        nomination_id = _stable_id("auto-evaluation", {
+            "candidate_id": evidence.candidate_id,
+            "analysis_revision": analysis.revision,
+            "scenario_id": bundle.scenario_id,
+        })
+        existing = nomination_store.load(nomination_id)
+        if existing is not None:
+            if (
+                existing.candidate_id != evidence.candidate_id
+                or existing.analysis_revision != analysis.revision
+                or existing.scenario_id != bundle.scenario_id
+            ):
+                raise ValueError("deterministic nomination id collision")
+            if existing.state in _TERMINAL_EVALUATION_STATES:
+                # The deterministic id cannot produce a second row, so a terminal row means this
+                # scenario stays outside the approval universe until a new revision arrives.  Say
+                # so instead of reporting it as reused work.
+                reasons.add(
+                    "nomination_row_is_terminal",
+                    detail=f"{candidate.symbol}: {existing.state.value}",
                 )
-            except (OSError, TypeError, ValueError) as exc:
-                reasons.add_exception("nomination_failed", exc)
                 continue
-            nominations_created += 1
+            nominations_reused += 1
+            continue
+        try:
+            nominate_candidate(
+                state_dir,
+                candidate=candidate_payload,
+                analysis=analysis_document,
+                scenario_id=bundle.scenario_id,
+                expected_analysis_revision=analysis.revision,
+                actor=_ACTOR,
+                now=completed,
+                request_id=nomination_id,
+                initial_state=bundle.evaluation_state,
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            reasons.add_exception("nomination_failed", exc)
+            continue
+        nominations_created += 1
 
     return PreparationReport(
-        candidate_files_read=files_read,
+        queue_records_read=records_read,
+        queue_records_evicted=evicted,
         candidates_considered=len(bundles),
         retryable_candidates=retryable_candidates,
         analysis_jobs_submitted=analysis_submitted,

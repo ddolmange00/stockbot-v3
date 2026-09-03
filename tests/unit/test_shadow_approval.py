@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +13,9 @@ from trade.application.nominate_candidate import (
 from trade.entry.scenario_intake import scenarios_from_candidates
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.infra.runtime.shadow_approval import (
+    DEFAULT_BASELINE_MAX_SELECT,
+    FAILURE_DOMAIN_LEDGER,
+    MAX_BASELINE_MAX_SELECT,
     ShadowApprovalError,
     ShadowApprovalGate,
     ShadowComparisonGate,
@@ -21,6 +24,7 @@ from trade.infra.runtime.shadow_approval import (
     build_approved_shadow_manifest,
     deactivate_shadow_manifest,
     publish_approved_shadow_manifest,
+    resolve_baseline_limit,
     shadow_identity_for_candidate,
 )
 from trade.shared.paths import scenario_queue_path, shadow_approval_manifest_path
@@ -256,18 +260,70 @@ def test_deterministic_fallback_is_rank_ordered_and_capped(monkeypatch) -> None:
     assert [row["priority"] for row in manifest["scenarios"]] == [1, 2, 3, 4, 5]
     assert manifest["comparison"]["eligible_count"] == 7
 
-    monkeypatch.setenv("SHADOW_BASELINE_MAX_SELECT", "2")
     capped = build_approved_shadow_manifest(
-        _plan(stance="WAIT"), records=records, evaluations=evaluations, now=NOW,
+        _plan(stance="WAIT"), records=records, evaluations=evaluations, now=NOW, max_select="2",
     )
     assert [row["scenario_id"] for row in capped["scenarios"]] == ["scenario-1", "scenario-2"]
+    assert capped["comparison"]["baseline_max_select"] == 2
 
-    monkeypatch.setenv("SHADOW_BASELINE_MAX_SELECT", "0")  # 오설정은 prior 로 되돌린다
-    assert len(
-        build_approved_shadow_manifest(
-            _plan(stance="WAIT"), records=records, evaluations=evaluations, now=NOW,
-        )["scenarios"]
-    ) == 5
+    # 오설정(0/음수/비정수)은 prior 로, 과대 설정은 상한으로 상계한다 — 노출 상한을 임의로 넓히는
+    # 설정은 존재하지 않는다.
+    for raw, expected in (("0", 5), ("-3", 5), ("nonsense", 5), (None, 5), ("1000", 7)):
+        assert len(
+            build_approved_shadow_manifest(
+                _plan(stance="WAIT"),
+                records=records,
+                evaluations=evaluations,
+                now=NOW,
+                max_select=raw,
+            )["scenarios"]
+        ) == expected
+    assert resolve_baseline_limit("1000") == MAX_BASELINE_MAX_SELECT
+
+
+def test_env_is_not_read_by_the_module_because_settings_owns_it(monkeypatch) -> None:
+    """``os.environ`` is not this process's configuration source (``load_env`` reads a file).
+
+    Reading ``SHADOW_BASELINE_MAX_SELECT`` with ``os.getenv`` therefore always returned the prior
+    in operation - the knob was unreachable.  The caller now resolves it from ``Settings``.
+    """
+    records, evaluations = _universe(7)
+    monkeypatch.setenv("SHADOW_BASELINE_MAX_SELECT", "2")
+
+    manifest = build_approved_shadow_manifest(
+        _plan(stance="WAIT"), records=records, evaluations=evaluations, now=NOW,
+    )
+
+    assert len(manifest["scenarios"]) == DEFAULT_BASELINE_MAX_SELECT
+
+
+def test_one_symbol_takes_one_fallback_slot(monkeypatch) -> None:
+    """심볼 claim 은 유일하므로 같은 심볼의 2번째 시나리오는 슬롯만 먹고 영수증을 못 낸다."""
+    twin = _identity(
+        scenario_id="scenario-1b",
+        scenario_revision="scenario.rev1b",
+        playbook="SWING_BREAKOUT",
+        strategy_id="S04_swing_breakout",
+        match_set_id="match-1b",
+    )
+    other = _identity(
+        scenario_id="scenario-2",
+        scenario_revision="scenario.rev2",
+        candidate_id="scan-1:000660",
+        symbol="000660",
+        match_set_id="match-2",
+    )
+
+    manifest = build_approved_shadow_manifest(
+        _plan(stance="WAIT"),
+        records=[_record(_identity(), rank=1), _record(twin, rank=2), _record(other, rank=3)],
+        evaluations=[_evaluation(_identity()), _evaluation(twin), _evaluation(other)],
+        now=NOW,
+        max_select="2",
+    )
+
+    assert [row["scenario_id"] for row in manifest["scenarios"]] == ["scenario-1", "scenario-2"]
+    assert manifest["comparison"]["symbol_duplicates_skipped"] == ["scenario-1b"]
 
 
 def test_fallback_reservation_carries_the_deterministic_cohort(tmp_path) -> None:
@@ -462,8 +518,11 @@ def test_llm_failure_revokes_only_the_llm_arm_and_republishes_the_baseline(tmp_p
     assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
     assert manifest["llm_status"] == "FAILED"
     assert manifest["source_model"] is None and manifest["source_plan_fingerprint"] is None
-    # 실패 사유는 sha256 으로 접지 않고 원문(앞 300자)으로 남긴다.
-    assert manifest["deactivation_reason"].startswith("TraderAdviceUnavailable: PromptBudget")
+    # 실패 사유는 sha256 으로 접지 않고 원문(앞 300자)으로 남긴다. 발행이 살아 있는 문서는
+    # "revoke"가 아니므로 사유는 llm_failure_reason 이 갖는다(자기모순 방지).
+    assert manifest["failure_domain"] == "LLM"
+    assert manifest["llm_failure_reason"].startswith("TraderAdviceUnavailable: PromptBudget")
+    assert manifest["deactivation_reason"] is None
     assert manifest["deterministic_universe_error"] is None
     assert [row["scenario_id"] for row in manifest["scenarios"]] == ["scenario-1"]
     assert manifest["execution_authority"] == "SHADOW_ONLY"
@@ -473,6 +532,123 @@ def test_llm_failure_revokes_only_the_llm_arm_and_republishes_the_baseline(tmp_p
     assert reservation is not None
     assert reservation.selection_lineage["cohort"] == "DETERMINISTIC_FALLBACK"
     assert reservation.selection_lineage["llm_status"] == "FAILED"
+
+
+def test_republishing_the_same_selection_keeps_the_id_and_the_one_shot_claim(tmp_path) -> None:
+    """재발행이 COMMITTED claim 을 지우면 "매니페스트 소속 = 1회 권한" 불변식이 무너진다.
+
+    구현 전에는 ``manifest_id`` 가 ``generated_at_utc`` 를 포함해 30초 재시도마다 회전했고, claim
+    원장은 id 가 다르면 통째로 비워졌다 → 같은 셋업이 30초마다 다시 진입 가능했다.
+    """
+    _seed_real_stores(tmp_path)
+    first = deactivate_shadow_manifest(tmp_path, now=NOW, reason="OllamaError: connection refused")
+    gate = ShadowApprovalGate(tmp_path)
+    reservation = gate.reserve(_identity(), now=NOW)
+    assert reservation is not None
+    gate.finalize(reservation, established=True)
+
+    later = NOW + timedelta(seconds=30)
+    second = deactivate_shadow_manifest(
+        tmp_path, now=later, reason="OllamaError: connection refused",
+    )
+
+    assert second["manifest_id"] == first["manifest_id"]
+    assert second["generated_at_utc"] != first["generated_at_utc"]
+    again = gate.reserve(_identity(), now=later)
+    assert again is not None and again.already_committed is True
+
+
+def test_a_changed_manifest_still_carries_live_claims_forward(tmp_path) -> None:
+    """내용이 바뀌어 id 가 바뀌어도 이미 성립한 claim 은 승계된다(소멸 금지)."""
+    other = _identity(
+        scenario_id="scenario-2",
+        scenario_revision="scenario.rev2",
+        candidate_id="scan-1:000660",
+        symbol="000660",
+        match_set_id="match-2",
+    )
+    manifest = build_approved_shadow_manifest(
+        _plan(stance="WAIT"), records=[_record()], evaluations=[_evaluation()], now=NOW,
+    )
+    write_json(shadow_approval_manifest_path(tmp_path), manifest)
+    gate = ShadowApprovalGate(tmp_path)
+    reservation = gate.reserve(_identity(), now=NOW)
+    assert reservation is not None
+    gate.finalize(reservation, established=True)
+
+    changed = build_approved_shadow_manifest(
+        _plan(stance="WAIT"),
+        records=[_record(), _record(other, rank=2)],
+        evaluations=[_evaluation(), _evaluation(other)],
+        now=NOW,
+    )
+    write_json(shadow_approval_manifest_path(tmp_path), changed)
+
+    assert changed["manifest_id"] != manifest["manifest_id"]
+    again = gate.reserve(_identity(), now=NOW)
+    assert again is not None and again.already_committed is True
+    # 새 시나리오는 승계된 원장 위에서 정상적으로 새 claim 을 받는다.
+    assert gate.reserve(other, now=NOW) is not None
+
+
+def test_ledger_preparation_failure_is_published_fail_closed(tmp_path) -> None:
+    """원장 준비 실패는 fallback 이 아니라 revoke 다 — 같은 원장을 읽어 active=True 를 내지 않는다."""
+    _seed_real_stores(tmp_path)
+
+    manifest = deactivate_shadow_manifest(
+        tmp_path,
+        now=NOW,
+        reason="OSError: scenario evaluation store is unwritable",
+        failure_domain=FAILURE_DOMAIN_LEDGER,
+    )
+
+    assert manifest["active"] is False and manifest["scenarios"] == []
+    assert manifest["failure_domain"] == "LEDGER"
+    assert manifest["deactivation_reason"].startswith("OSError: scenario evaluation store")
+    assert manifest["llm_failure_reason"] is None
+    assert manifest["comparison"]["excluded_reasons"] == {"LEDGER_PREPARATION_FAILED": 1}
+    assert ShadowApprovalGate(tmp_path).reserve(_identity(), now=NOW) is None
+
+
+def test_manifest_lives_to_the_last_pick_while_each_pick_expires_on_its_own(tmp_path) -> None:
+    """구 ``min(expiries)`` 는 가장 짧은 픽으로 문서 전체를 잘라 나머지 표본 수집을 조기 종료했다."""
+    short = _identity(
+        scenario_id="scenario-2",
+        scenario_revision="scenario.rev2",
+        candidate_id="scan-1:000660",
+        symbol="000660",
+        match_set_id="match-2",
+        valid_until="2026-06-26T02:00:00+00:00",
+    )
+    manifest = build_approved_shadow_manifest(
+        _plan(stance="WAIT"),
+        records=[_record(short, rank=1), _record(_identity(), rank=2)],
+        evaluations=[_evaluation(short), _evaluation(_identity())],
+        now=NOW,
+    )
+    write_json(shadow_approval_manifest_path(tmp_path), manifest)
+    after_short_expiry = datetime(2026, 6, 26, 2, 30, tzinfo=UTC)
+
+    assert manifest["expires_at"] == VALID_UNTIL
+    gate = ShadowApprovalGate(tmp_path)
+    assert gate.reserve(short, now=after_short_expiry) is None
+    assert gate.reserve(_identity(), now=after_short_expiry) is not None
+
+
+def test_evicted_queue_records_are_counted_not_hidden() -> None:
+    """손상 레코드는 store 가 조용히 버린다 — 세지 않으면 축소된 모수가 정상으로 읽힌다."""
+    manifest = build_approved_shadow_manifest(
+        _plan(stance="WAIT"),
+        records=[_record()],
+        evaluations=[_evaluation()],
+        now=NOW,
+        evicted_queue_records=3,
+    )
+
+    comparison = manifest["comparison"]
+    assert comparison["excluded_reasons"]["QUEUE_RECORDS_EVICTED"] == 3
+    assert comparison["excluded_count"] == 3
+    assert comparison["eligible_count"] == 1
 
 
 def test_comparison_manifest_uses_one_exact_ranked_universe_and_complement() -> None:
@@ -546,24 +722,39 @@ def test_comparison_gates_have_independent_claim_ledgers_and_exact_lineage(tmp_p
     assert (tmp_path / "not-selected" / "shadow_scenario_claims.json").exists()
 
 
-def test_llm_abstention_collapses_the_duplicate_arm_and_keeps_the_baseline(tmp_path) -> None:
-    """LLM 선택 0이면 ELIGIBLE_NOT_SELECTED ≡ baseline 이므로 n=1 을 n=2 로 발행하지 않는다."""
+def test_fallback_day_publishes_the_baseline_only_once(tmp_path) -> None:
+    """fallback 이 운영 선택이면 그 선택 자체가 DETERMINISTIC_BASELINE 이다 — 두 번 세지 않는다.
+
+    구현 전에는 운영 fallback(상한 5)이 무상한 baseline 팔의 접두 부분집합이라, 같은 시나리오가
+    운영 코호트(FALLBACK)와 비교 팔(BASELINE) 양쪽에 등장해 n=1 이 n=2 로 보였다.
+    """
+    other = _identity(
+        scenario_id="scenario-2",
+        scenario_revision="scenario.rev2",
+        candidate_id="scan-1:000660",
+        symbol="000660",
+        match_set_id="match-2",
+    )
     manifest = build_approved_shadow_manifest(
         _plan(stance="RISK_OFF"),
-        records=[_record()],
-        evaluations=[_evaluation()],
+        records=[_record(), _record(other, rank=2)],
+        evaluations=[_evaluation(), _evaluation(other)],
         now=NOW,
+        max_select="1",
     )
     write_json(shadow_approval_manifest_path(tmp_path), manifest)
 
     comparison = manifest["comparison"]
     assert comparison["arm_identity_collapsed"] is True
-    collapsed_arm = comparison["arms"]["ELIGIBLE_NOT_SELECTED"]
-    assert collapsed_arm["active"] is False and collapsed_arm["scenarios"] == []
-    assert collapsed_arm["identity_collapsed"] is True
-    assert collapsed_arm["inactive_reason"] == "IDENTICAL_TO_DETERMINISTIC_BASELINE"
+    baseline_arm = comparison["arms"]["DETERMINISTIC_BASELINE"]
+    assert baseline_arm["active"] is False and baseline_arm["scenarios"] == []
+    assert baseline_arm["identity_collapsed"] is True
+    assert baseline_arm["inactive_reason"] == "IDENTICAL_TO_OPERATIONAL_SELECTION"
+    # 선택되지 않은 나머지는 여전히 독립 비교 팔이다(운영 선택을 뺀 여집합).
+    not_selected_arm = comparison["arms"]["ELIGIBLE_NOT_SELECTED"]
+    assert [row["scenario_id"] for row in not_selected_arm["scenarios"]] == ["scenario-2"]
 
-    # 운영 book 은 fallback 선택을 집행하고, baseline arm 은 독립 원장으로 계속 돈다.
+    # 운영 book 만 fallback 선택을 집행하고, baseline 팔은 같은 거래를 두 번 청구하지 않는다.
     assert ShadowApprovalGate(tmp_path).reserve(_identity(), now=NOW) is not None
     baseline = ShadowComparisonGate(
         tmp_path,
@@ -575,8 +766,9 @@ def test_llm_abstention_collapses_the_duplicate_arm_and_keeps_the_baseline(tmp_p
         arm="ELIGIBLE_NOT_SELECTED",
         claims_dir=tmp_path / "not-selected",
     )
-    assert baseline.reserve(_identity(), now=NOW) is not None
+    assert baseline.reserve(_identity(), now=NOW) is None
     assert not_selected.reserve(_identity(), now=NOW) is None
+    assert not_selected.reserve(other, now=NOW) is not None
 
 
 def test_llm_selection_keeps_both_comparison_arms_distinct() -> None:

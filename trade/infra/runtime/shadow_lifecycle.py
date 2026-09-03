@@ -1508,8 +1508,11 @@ class ShadowBook:
                 (v for v in candidate.engine_votes if v.startswith("CATALYST_")), None
             ),
             "catalyst_age_sec": candidate.key_levels.catalyst_age_sec,
-            # Exact Shadow manifest에서 온 LLM 선택 계보. 승인되지 않은 테스트/legacy 호출은 None이며,
-            # observe-loop 승인 경로는 모델·프롬프트·fact/plan fingerprint가 완전할 때만 여기 도달한다.
+            # Exact Shadow manifest 에서 온 **선택 계보**(LLM 전용 아님). 승인되지 않은 테스트/legacy
+            # 호출은 None 이다. 완결성 요건은 출처별로 다르다(DK-18 S5-③④·shadow_approval.reserve):
+            # ``cohort=LLM_SELECTED`` 는 모델·프롬프트·fact/plan fingerprint 가, ``DETERMINISTIC_FALLBACK``
+            # 은 manifest_id·universe_fingerprint·selection_rule 이 완전할 때만 여기 도달한다
+            # (fallback 은 모델과 무관하게 성립하므로 model=None 이 정상이다).
             "llm_selection": dict(approval_lineage) if approval_lineage is not None else None,
         }
         # DK-8: 스탬프 부재(생산자 미주입·번들 없음·판독 실패) = 키 자체를 만들지 않는다 — 빈 dict·
@@ -5707,8 +5710,9 @@ class ShadowBook:
         }
         _llm_selection = prov.get("llm_selection")
         if isinstance(_llm_selection, dict):
-            # 모델/프롬프트/fact/plan fingerprint와 exact manifest 선택 순위를 진입 시점에 동결한다.
-            # 이 값은 매매 판정 입력이 아니라 LLM-selected cohort 성과 귀속 전용이다.
+            # 선택 출처(cohort=LLM_SELECTED|DETERMINISTIC_FALLBACK)와 그 계보(모델/프롬프트/fact/plan
+            # fingerprint 또는 universe_fingerprint/selection_rule), exact manifest 선택 순위를 진입
+            # 시점에 동결한다. 매매 판정 입력이 아니라 코호트별 성과 귀속 전용이다.
             feature_snapshot["llm_selection"] = dict(_llm_selection)
         _entry_meta = prov.get("entry_meta")
         if isinstance(_entry_meta, dict):

@@ -85,6 +85,9 @@ def _log_failsoft_failure(
 # (skip if late); measurement is EOD (trade-irrelevant). mode is the legacy scan-mode label consumed
 # by resolve_runnable_scan_profile (PREMARKET->PREMARKET_DAILY, INTRADAY->INTRADAY_HOT); MEASUREMENT
 # routes to execute_measurement_scan.
+# 스캔 뒤 Shadow 승인 매니페스트를 다시 발행해야 하는 모드(큐에 새 시나리오가 적재되는 모드).
+_MANIFEST_REPUBLISH_SCAN_MODES: frozenset[str] = frozenset({"PREMARKET", "INTRADAY"})
+
 _SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
     # owner 2026-07-22: "스캔을 좀 더 일찍 시작해보자. 어차피 장전이니까 상관없잖아. 그래서 스캔을
     # 일찍하고 llm한테 분석시켜서 시나리오 구체화하고 장 들어가고".
@@ -841,7 +844,10 @@ class _ScanScheduler:
             marker_status="completed", tries=1,
         )
         log.info("scan_slot_done", extra={"slot": key})
-        if mode == "PREMARKET" and self._post_premarket is not None:
+        # DK-18 S5-⑤(E): 재적재는 매번 새 ``run_id`` 로 새 scenario_id 를 만든다. 그 이전에 발행된
+        # 매니페스트는 새 시나리오를 절대 승인할 수 없고, 재시도 루프는 ``retryable_candidates == 0``
+        # 에서 종료하므로 재발행 채널이 아니다 → 큐를 다시 채우는 모든 슬롯 뒤에 재발행을 요청한다.
+        if mode in _MANIFEST_REPUBLISH_SCAN_MODES and self._post_premarket is not None:
             try:
                 self._post_premarket()
             except Exception as exc:
@@ -994,6 +1000,10 @@ def _publish_premarket_trader_plan(
     from trade.application.operator_commands import submit_llm_watchlist_proposals
     from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
     from trade.infra.runtime.shadow_approval import (
+        BASELINE_MAX_SELECT_ENV,
+        FAILURE_DOMAIN_LEDGER,
+        FAILURE_DOMAIN_LLM,
+        ShadowLedgerError,
         deactivate_shadow_manifest,
         publish_approved_shadow_manifest,
     )
@@ -1004,7 +1014,13 @@ def _publish_premarket_trader_plan(
     state_dir = resolve_state_dir(settings)
     observe_dir = resolve_observe_dir(settings)
     now = datetime.now(UTC)
+    # 이 프로세스의 설정 원본은 명시 경로 env 파일(load_env)이다. 승인 계층이 os.getenv 로 읽으면
+    # 운영에서 영원히 prior 만 보므로, 값은 여기서 읽어 넘긴다.
+    max_select = settings.get(BASELINE_MAX_SELECT_ENV)
     preparation = None
+    # 실패 도메인 분리(감사 #6): 원장·모수 준비 실패는 "모수를 모른다"이므로 fail-closed revoke 이고,
+    # LLM 산출 실패만 결정론 fallback 으로 계속 간다. 한 try 로 묶으면 준비가 깨진 날에도 같은
+    # 원장을 다시 읽어 ``active:true`` + ``deactivation_reason:<준비 실패>`` 라는 자기모순 문서가 나온다.
     try:
         preparation = prepare_shadow_evaluations(
             state_dir,
@@ -1015,6 +1031,16 @@ def _publish_premarket_trader_plan(
         snapshot = read_json_or_none(snapshot_path)
         if not isinstance(snapshot, dict):
             raise RuntimeError("post-scan surface snapshot is unreadable")
+    except Exception as exc:
+        deactivate_shadow_manifest(
+            state_dir,
+            now=now,
+            reason=f"{type(exc).__name__}: {exc}",
+            failure_domain=FAILURE_DOMAIN_LEDGER,
+            max_select=max_select,
+        )
+        raise
+    try:
         plan, cached = generate_premarket_trader_plan(
             snapshot,
             state_dir=state_dir,
@@ -1024,12 +1050,19 @@ def _publish_premarket_trader_plan(
             plan,
             state_dir=state_dir,
             now=now,
+            max_select=max_select,
         )
     except Exception as exc:
         deactivate_shadow_manifest(
             state_dir,
             now=now,
             reason=f"{type(exc).__name__}: {exc}",
+            failure_domain=(
+                FAILURE_DOMAIN_LEDGER
+                if isinstance(exc, ShadowLedgerError)
+                else FAILURE_DOMAIN_LLM
+            ),
+            max_select=max_select,
         )
         raise
     watch_receipts = ()

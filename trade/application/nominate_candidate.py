@@ -520,6 +520,10 @@ def apply_scenario_queue_transitions(
     for request in requests:
         by_scenario.setdefault(request.scenario_id, []).append(request)
     state_map = {
+        # DK-18 S5-⑤: ``WATCH`` is the state a freshly re-intaken record sits in for most of the
+        # session, and it was the one pre-position state with no mapping - so a row created before
+        # any band movement stayed ``REQUESTED`` and the approval join excluded it.
+        "WATCH": EvaluationRequestState.WATCHING,
         "APPROACH": EvaluationRequestState.WATCHING,
         "RETEST_ARMED": EvaluationRequestState.WATCHING,
         "IN_BAND": EvaluationRequestState.WATCHING,
@@ -571,8 +575,23 @@ def nominate_candidate(
     state_dir: str | Path, *, candidate: dict[str, Any], analysis: dict[str, Any],
     scenario_id: str, expected_analysis_revision: str, actor: str, now: datetime,
     request_id: str | None = None,
+    initial_state: EvaluationRequestState = EvaluationRequestState.REQUESTED,
 ) -> ScenarioEvaluationRequest:
-    """Pin current analysis + one supported scenario into a non-order evaluation request."""
+    """Pin current analysis + one supported scenario into a non-order evaluation request.
+
+    ``initial_state`` is the *honest* state of the row at creation, not a promotion shortcut:
+
+    * ``REQUESTED`` - nobody is tracking this scenario yet (a manual/operator nomination whose
+      scenario has no live queue record).
+    * ``WATCHING`` - **the scenario queue already holds a live pre-position record for this exact
+      scenario id**, so the row is not "waiting to be picked up"; the tracker is running.
+    * ``READY`` - the queue record already reached ``TRIGGERED`` (the entry authority confirmed the
+      trigger), which is the same fact ``apply_scenario_queue_transitions`` writes.
+
+    Creating a queue-anchored row as ``REQUESTED`` was a lie about the durable state and it made
+    the approval join reject the row (``EVALUATION_STATE_INELIGIBLE``) until a queue transition
+    happened to fire after publication - which for a record sitting in ``WATCH`` never came.
+    """
     symbol = _text(candidate.get("symbol"), "candidate symbol")
     if analysis.get("symbol") != symbol:
         raise EvaluationRequestError("analysis symbol does not match candidate")
@@ -612,10 +631,21 @@ def nominate_candidate(
     price = candidate.get("current_price")
     if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price):
         raise EvaluationRequestError("fresh current price is required")
+    if initial_state not in {
+        EvaluationRequestState.REQUESTED,
+        EvaluationRequestState.WATCHING,
+        EvaluationRequestState.READY,
+    }:
+        raise EvaluationRequestError("initial evaluation state must be REQUESTED/WATCHING/READY")
     created = now.isoformat()
     initial = EvaluationEvent(
-        None, EvaluationRequestState.REQUESTED, created,
-        "operator nominated supported scenario for evaluation", selected.revision,
+        None, initial_state, created,
+        (
+            "operator nominated supported scenario for evaluation"
+            if initial_state is EvaluationRequestState.REQUESTED
+            else f"scenario queue is tracking this scenario ({initial_state.value})"
+        ),
+        selected.revision,
     )
     entry = float(selected.entry)
     supported_count = sum(
@@ -641,7 +671,7 @@ def nominate_candidate(
         analysis_price_bars_health=consistency.price_bars_health,
         data_quality_status="VALID", bar_revision=bar_revision, price=float(price),
         price_asof=price_asof, distance_to_entry_pct=(float(price) - entry) / entry * 100.0,
-        state=EvaluationRequestState.REQUESTED, created_at=created, timeline=(initial,),
+        state=initial_state, created_at=created, timeline=(initial,),
     )
     return ScenarioEvaluationStore(state_dir).create(request)
 

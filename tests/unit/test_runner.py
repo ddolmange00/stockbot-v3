@@ -360,33 +360,12 @@ def test_premarket_retry_publisher_does_not_settle_when_every_submit_failed(
 
     from trade.application import prepare_shadow_evaluations as preparer
     from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
-    from trade.shared.contracts.candidate_schema import (
-        SCHEMA_VERSION as CANDIDATE_SCHEMA_VERSION,
-    )
-    from trade.shared.contracts.candidate_schema import CandidateFile, DataQuality, KeyLevels
-    from trade.shared.paths import candidates_dir
-    from trade.shared.utils.atomic_json import write_json
 
-    from tests.unit.test_scenario_matcher import _candidate
+    from tests.unit.test_prepare_shadow_evaluations import _enqueue, _one_playbook_candidate
 
+    # 평가행 모수는 후보 파일이 아니라 시나리오 큐다(DK-18 S5-⑤) — 실제 적재 경로로 seeding 한다.
     observe_dir = tmp_path / "observe"
-    candidate = _candidate(
-        key_levels=KeyLevels(support=90.0, resistance=110.0),
-        playbooks=("SWING_BREAKOUT",),
-    )
-    write_json(
-        candidates_dir(observe_dir) / "KR_PREMARKET_2026-07-30.json",
-        CandidateFile(
-            schema_version=CANDIDATE_SCHEMA_VERSION,
-            trading_date="2026-07-30",
-            market="KR",
-            scan_mode="PREMARKET",
-            created_at_utc="2026-07-30T00:00:00+00:00",
-            expires_at="2026-07-31T00:00:00+00:00",
-            data_quality=DataQuality(status="OK", provider="fixture"),
-            candidates=(candidate,),
-        ).to_dict(),
-    )
+    _enqueue(tmp_path / "state", _one_playbook_candidate())
 
     def _boom(*_args, **_kwargs):
         raise OSError("analysis job store is unwritable")

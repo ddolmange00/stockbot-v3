@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
 from trade.application import prepare_shadow_evaluations as preparer
 from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.application.nominate_candidate import EvaluationRequestState, ScenarioEvaluationStore
 from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
+from trade.entry.scenario_intake import scenarios_from_candidates
+from trade.entry.scenario_queue import ScenarioQueueStore
+from trade.infra.runtime.shadow_approval import (
+    _comparison_universe,
+    deactivate_shadow_manifest,
+)
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
@@ -15,8 +22,9 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.company_analysis import SupplySnapshot
 from trade.shared.contracts.instrument_evidence import EvidenceHealth
-from trade.shared.paths import candidates_dir
+from trade.shared.paths import candidates_dir, scenario_queue_path
 from trade.shared.utils.atomic_json import write_json
+from trade.strategy.scenario_matcher import build_scenario_match_set
 
 from tests.unit.test_company_analysis import _analysis as _stored_analysis
 from tests.unit.test_scenario_matcher import _candidate
@@ -50,6 +58,10 @@ def _analysis(*, price_bars_health=None, price_as_of: str | None = None, revisio
     )
 
 
+NOW = datetime(2026, 7, 30, 1, 0, tzinfo=UTC)
+FILE_EXPIRES_AT = "2026-07-31T00:00:00+00:00"
+
+
 def _write_candidate(
     observe_dir,
     candidate,
@@ -63,34 +75,147 @@ def _write_candidate(
         market="KR",
         scan_mode="PREMARKET",
         created_at_utc=created_at,
-        expires_at="2026-07-31T00:00:00+00:00",
+        expires_at=FILE_EXPIRES_AT,
         data_quality=DataQuality(status="OK", provider="fixture"),
         candidates=(candidate,),
     )
     write_json(candidates_dir(observe_dir) / name, candidate_file.to_dict())
 
 
-def _two_playbook_candidate():
-    return _candidate(
-        key_levels=KeyLevels(
-            support=90.0,
-            support_zone_lo=88.0,
-            support_zone_hi=92.0,
-            support_zone_count=2,
-            resistance=110.0,
-            prior_high=120.0,
-            prior_low=80.0,
+def _scanned(candidate):
+    """Embed the scanner's exact match set, exactly as ``candidate_writer`` persists it.
+
+    Every live KR candidate carries this set (verified on ``data/observe/candidates/``), and it is
+    the identity the scenario queue anchors, so a fixture without it cannot exercise the join.
+    """
+    return replace(
+        candidate,
+        scenario_match_set=build_scenario_match_set(
+            candidate, expires_at=FILE_EXPIRES_AT, strategy_revision="git:test",
         ),
-        playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
+        expires_at=FILE_EXPIRES_AT,
     )
 
 
-def test_preparation_closes_candidate_analysis_evaluation_nomination_loop_idempotently(
+def _enqueue(state_dir, candidate, *, now=NOW) -> ScenarioQueueStore:
+    """Load one scan run into the scenario queue through the real intake path."""
+    store = ScenarioQueueStore(scenario_queue_path(state_dir))
+    for record in scenarios_from_candidates([candidate]):
+        store.enqueue(record, now=now)
+    return store
+
+
+def _rerun(candidate, run_id: str, *, pit_cutoff: str | None = None):
+    """The same symbol re-scanned under a new ``run_id`` (a new candidate/scenario identity)."""
+    evidence = replace(
+        candidate.candidate_evidence,
+        candidate_id=f"{run_id}:{candidate.symbol}",
+        scan_run_id=run_id,
+        pit_cutoff=pit_cutoff or candidate.candidate_evidence.pit_cutoff,
+    )
+    return _scanned(replace(candidate, candidate_evidence=evidence, scenario_match_set=None))
+
+
+def _two_playbook_candidate():
+    return _scanned(
+        _candidate(
+            key_levels=KeyLevels(
+                support=90.0,
+                support_zone_lo=88.0,
+                support_zone_hi=92.0,
+                support_zone_count=2,
+                resistance=110.0,
+                prior_high=120.0,
+                prior_low=80.0,
+            ),
+            playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
+        )
+    )
+
+
+def _one_playbook_candidate():
+    return _scanned(
+        _candidate(
+            key_levels=KeyLevels(
+                support=90.0,
+                support_zone_lo=88.0,
+                support_zone_hi=92.0,
+                support_zone_count=2,
+                resistance=110.0,
+                prior_high=120.0,
+                prior_low=80.0,
+            ),
+            playbooks=("SWING_BREAKOUT",),
+        )
+    )
+
+
+def test_queue_anchored_universe_survives_the_candidate_file_overwrite(tmp_path) -> None:
+    """Closed loop: two scan runs -> queue anchors run 1 -> approval join must still be eligible.
+
+    ``run_id`` is a fresh uuid per scan (``trade.shared.utils.provenance.new_run_id``) and every
+    scenario id is derived from ``candidate_id = <run_id>:<symbol>``, while the durable candidate
+    file for a (market, scan_mode, date) is rewritten in place.  Sourcing the evaluation universe
+    from those files therefore produced rows for whichever run happened to be on disk, never for
+    the run the queue was anchored to - the join key intersection was empty by construction.
+    """
+    state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
+    CompanyAnalysisStore(observe_dir).save(_analysis())
+    first = _two_playbook_candidate()
+    _write_candidate(observe_dir, first)
+    queue = _enqueue(state_dir, first)
+    # The next scan overwrites the same durable file: run-1 rows no longer exist on disk.
+    _write_candidate(observe_dir, _rerun(first, "scan-2"), created_at="2026-07-30T00:30:00+00:00")
+
+    report = prepare_shadow_evaluations(state_dir, observe_dir, completed_at=NOW.isoformat())
+
+    records = queue.records_watching()
+    queued = {record.scenario_id for record in records}
+    requests = ScenarioEvaluationStore(state_dir).load_all().requests
+    assert len(queued) == 2
+    assert report.nominations_created == 2
+    assert {request.scenario_id for request in requests} == queued
+    rows, _expiries, excluded = _comparison_universe(records, requests, now_utc=NOW)
+    assert excluded == {}
+    assert {row["scenario_id"] for row in rows} == queued
+    manifest = deactivate_shadow_manifest(
+        state_dir, now=NOW, reason="OllamaError: producer failed",
+    )
+    assert manifest["active"] is True
+    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    assert [row["scenario_id"] for row in manifest["scenarios"]]
+
+
+def test_queue_anchored_rows_are_created_in_the_state_the_queue_is_actually_in(tmp_path) -> None:
+    """A row for a tracked scenario is WATCHING (or READY once triggered), never REQUESTED.
+
+    The approval join only accepts WATCHING/READY.  Creating queue-anchored rows as REQUESTED made
+    every freshly published manifest exclude them with ``EVALUATION_STATE_INELIGIBLE`` until some
+    queue transition happened to fire - which for a record sitting in ``WATCH`` never happened.
+    """
+    state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
+    CompanyAnalysisStore(observe_dir).save(_analysis())
+    queue = _enqueue(state_dir, _two_playbook_candidate())
+    triggered = queue.records_watching()[0]
+    queue.mark_triggered(triggered.scenario_id, at=NOW.isoformat())
+
+    prepare_shadow_evaluations(state_dir, observe_dir, completed_at=NOW.isoformat())
+
+    requests = ScenarioEvaluationStore(state_dir).load_all().requests
+    states = {request.scenario_id: request.state for request in requests}
+    assert states[triggered.scenario_id] is EvaluationRequestState.READY
+    assert set(states.values()) == {
+        EvaluationRequestState.READY,
+        EvaluationRequestState.WATCHING,
+    }
+
+
+def test_preparation_closes_queue_analysis_evaluation_nomination_loop_idempotently(
     tmp_path,
 ) -> None:
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
     CompanyAnalysisStore(observe_dir).save(_analysis())
-    _write_candidate(observe_dir, _two_playbook_candidate())
+    _enqueue(state_dir, _two_playbook_candidate())
 
     first = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
@@ -99,20 +224,20 @@ def test_preparation_closes_candidate_analysis_evaluation_nomination_loop_idempo
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
     )
 
-    assert first.candidates_considered == 1
-    assert first.evaluation_jobs_submitted == first.evaluation_jobs_succeeded == 1
+    assert first.queue_records_read == first.candidates_considered == 2
+    assert first.evaluation_jobs_submitted == first.evaluation_jobs_succeeded == 2
     assert first.nominations_created == 2 and first.reason_counts == {}
     assert second.evaluation_jobs_submitted == 0
     assert second.nominations_created == 0 and second.nominations_reused == 2
     requests = ScenarioEvaluationStore(state_dir).load_all().requests
     assert len(requests) == 2
-    assert {request.state for request in requests} == {EvaluationRequestState.REQUESTED}
+    assert {request.state for request in requests} == {EvaluationRequestState.WATCHING}
 
 
 def test_missing_analysis_submits_exact_candidate_pinned_analysis_job(tmp_path) -> None:
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
-    candidate = _two_playbook_candidate()
-    _write_candidate(observe_dir, candidate)
+    candidate = _one_playbook_candidate()
+    _enqueue(state_dir, candidate)
 
     report = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
@@ -131,7 +256,7 @@ def test_missing_analysis_submits_exact_candidate_pinned_analysis_job(tmp_path) 
 
 def test_retryable_candidate_closes_after_exact_analysis_arrives(tmp_path) -> None:
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
-    _write_candidate(observe_dir, _two_playbook_candidate())
+    _enqueue(state_dir, _two_playbook_candidate())
 
     pending = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
@@ -141,7 +266,10 @@ def test_retryable_candidate_closes_after_exact_analysis_arrives(tmp_path) -> No
         state_dir, observe_dir, completed_at="2026-07-30T01:01:00+00:00"
     )
 
-    assert pending.retryable_candidates == 1
+    # One deterministic analysis request covers the symbol; both queued scenarios stay retryable
+    # until it lands, and neither is silently dropped.
+    assert pending.retryable_candidates == 2
+    assert pending.analysis_jobs_submitted == 1
     assert completed.retryable_candidates == 0
     assert completed.nominations_created == 2
 
@@ -150,12 +278,17 @@ def test_analysis_bar_mismatch_never_reaches_scenario_evaluation(tmp_path) -> No
     """A LIVE-labelled analysis on a different bar revision stays rejected."""
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
     CompanyAnalysisStore(observe_dir).save(_analysis())
-    candidate = _two_playbook_candidate()
-    candidate = replace(
-        candidate,
-        candidate_evidence=replace(candidate.candidate_evidence, bar_revision="bars-new"),
+    candidate = _one_playbook_candidate()
+    candidate = _scanned(
+        replace(
+            candidate,
+            scenario_match_set=None,
+            candidate_evidence=replace(
+                candidate.candidate_evidence, bar_revision="bars-new",
+            ),
+        )
     )
-    _write_candidate(observe_dir, candidate)
+    _enqueue(state_dir, candidate)
 
     report = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
@@ -179,13 +312,13 @@ def test_stale_labelled_candidate_pinned_analysis_produces_the_evaluation_row(tm
     """
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
     CompanyAnalysisStore(observe_dir).save(_analysis(price_bars_health=EvidenceHealth.STALE))
-    _write_candidate(observe_dir, _two_playbook_candidate())
+    _enqueue(state_dir, _two_playbook_candidate())
 
     report = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
     )
 
-    assert report.evaluation_jobs_succeeded == 1
+    assert report.evaluation_jobs_succeeded == 2
     assert report.nominations_created == 2
     assert report.reason_counts == {}
     requests = ScenarioEvaluationStore(state_dir).load_all().requests
@@ -197,7 +330,7 @@ def test_analysis_from_another_trading_day_is_rejected_even_on_the_same_bar(tmp_
     CompanyAnalysisStore(observe_dir).save(
         _analysis(price_as_of="2026-07-31T00:00:00+00:00")
     )
-    _write_candidate(observe_dir, _two_playbook_candidate())
+    _enqueue(state_dir, _one_playbook_candidate())
 
     report = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
@@ -207,30 +340,24 @@ def test_analysis_from_another_trading_day_is_rejected_even_on_the_same_bar(tmp_
     assert report.nominations_created == 0
 
 
-def test_newer_candidate_revision_invalidates_only_old_automatic_nominations(tmp_path) -> None:
+def test_newer_queue_revision_invalidates_only_old_automatic_nominations(tmp_path) -> None:
+    """Re-intake replaces the queue record identity; the row it superseded must be INVALIDATED."""
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
     CompanyAnalysisStore(observe_dir).save(_analysis())
     first_candidate = _two_playbook_candidate()
-    _write_candidate(observe_dir, first_candidate, name="early.json")
+    _enqueue(state_dir, first_candidate)
     prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
     )
 
-    second_evidence = replace(
-        first_candidate.candidate_evidence,
-        candidate_id="scan-2:005930",
-        scan_run_id="scan-2",
-        pit_cutoff="2026-07-30T02:00:00+00:00",
+    second_candidate = _rerun(
+        first_candidate, "scan-2", pit_cutoff="2026-07-30T02:00:00+00:00"
     )
-    second_candidate = replace(first_candidate, candidate_evidence=second_evidence)
     # The newer scan cutoff needs an analysis that is not older than it; the worker re-runs the
     # pinned analysis for the new candidate id.
     CompanyAnalysisStore(observe_dir).save(_analysis(price_as_of="2026-07-30T02:00:00+00:00"))
-    _write_candidate(
-        observe_dir,
-        second_candidate,
-        name="main.json",
-        created_at="2026-07-30T02:00:00+00:00",
+    queue = _enqueue(
+        state_dir, second_candidate, now=datetime(2026, 7, 30, 2, 30, tzinfo=UTC),
     )
 
     report = prepare_shadow_evaluations(
@@ -240,11 +367,89 @@ def test_newer_candidate_revision_invalidates_only_old_automatic_nominations(tmp
     requests = ScenarioEvaluationStore(state_dir).load_all().requests
     old = [request for request in requests if request.candidate_id == "scan-1:005930"]
     new = [request for request in requests if request.candidate_id == "scan-2:005930"]
+    assert {
+        record.candidate_view.candidate_evidence.candidate_id
+        for record in queue.records_watching()
+    } == {"scan-2:005930"}
     assert report.previous_nominations_invalidated == 2
     assert {request.state for request in old} == {EvaluationRequestState.INVALIDATED}
     assert len(new) == 2 and {request.state for request in new} == {
-        EvaluationRequestState.REQUESTED
+        EvaluationRequestState.WATCHING
     }
+
+
+def test_sibling_scenarios_of_one_symbol_from_different_runs_both_survive(tmp_path) -> None:
+    """심볼 단위 일괄 무효화는 큐가 심볼당 여러 시나리오를 들 수 있는 순간 살아있는 형제를 죽인다.
+
+    구 규칙(모수 = 심볼당 후보 1건)에서는 옳았으나, 큐 앵커 모수에서는 다른 스캔 런에서 온 형제
+    레코드가 공존한다 — 두 번째 nomination 이 첫 번째를 superseded 로 지우면 안 된다.
+    """
+    state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
+    CompanyAnalysisStore(observe_dir).save(_analysis())
+    breakout = _one_playbook_candidate()
+    pullback = _scanned(
+        replace(
+            _candidate(
+                key_levels=KeyLevels(
+                    support=90.0,
+                    support_zone_lo=88.0,
+                    support_zone_hi=92.0,
+                    support_zone_count=2,
+                    resistance=110.0,
+                    prior_high=120.0,
+                    prior_low=80.0,
+                ),
+                playbooks=("SWING_PULLBACK_BUY",),
+            ),
+            candidate_evidence=replace(
+                breakout.candidate_evidence,
+                candidate_id="scan-2:005930",
+                scan_run_id="scan-2",
+            ),
+        )
+    )
+    queue = _enqueue(state_dir, breakout)
+    _enqueue(state_dir, pullback)
+
+    report = prepare_shadow_evaluations(state_dir, observe_dir, completed_at=NOW.isoformat())
+
+    requests = ScenarioEvaluationStore(state_dir).load_all().requests
+    assert report.nominations_created == 2
+    assert report.previous_nominations_invalidated == 0
+    assert {request.candidate_id for request in requests} == {"scan-1:005930", "scan-2:005930"}
+    assert {request.state for request in requests} == {EvaluationRequestState.WATCHING}
+    rows, _expiries, excluded = _comparison_universe(
+        queue.records_watching(), requests, now_utc=NOW,
+    )
+    assert len(rows) == 2 and excluded == {}
+
+
+def test_a_new_analysis_revision_leaves_exactly_one_row_per_scenario(tmp_path) -> None:
+    """한 scenario_id 에 행이 둘이면 승인 join 은 그 시나리오를 통째로 제외한다(정확히 1건 요구)."""
+    state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
+    CompanyAnalysisStore(observe_dir).save(_analysis())
+    queue = _enqueue(state_dir, _one_playbook_candidate())
+    first = prepare_shadow_evaluations(state_dir, observe_dir, completed_at=NOW.isoformat())
+
+    CompanyAnalysisStore(observe_dir).save(_analysis(revision="company_analysis.v1:git:next"))
+    second = prepare_shadow_evaluations(
+        state_dir, observe_dir, completed_at="2026-07-30T01:05:00+00:00"
+    )
+
+    requests = ScenarioEvaluationStore(state_dir).load_all().requests
+    active = [
+        request
+        for request in requests
+        if request.state is not EvaluationRequestState.INVALIDATED
+    ]
+    assert first.nominations_created == second.nominations_created == 1
+    assert second.previous_nominations_invalidated == 1
+    assert len(requests) == 2 and len(active) == 1
+    assert active[0].analysis_revision == "company_analysis.v1:git:next"
+    rows, _expiries, excluded = _comparison_universe(
+        queue.records_watching(), active, now_utc=NOW,
+    )
+    assert len(rows) == 1 and excluded == {}
 
 
 def test_every_submit_failure_stays_retryable_and_keeps_the_exception_detail(
@@ -259,7 +464,7 @@ def test_every_submit_failure_stays_retryable_and_keeps_the_exception_detail(
     tell a disk error from a contract conflict.
     """
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
-    _write_candidate(observe_dir, _two_playbook_candidate())
+    _enqueue(state_dir, _one_playbook_candidate())
 
     def _boom(*_args, **_kwargs):
         raise OSError("analysis job store is unwritable")
@@ -287,7 +492,7 @@ def test_resubmitting_an_already_succeeded_pinned_job_is_not_an_error(tmp_path) 
     ``analysis_job_submit_failed`` for the full candidate set.
     """
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
-    _write_candidate(observe_dir, _two_playbook_candidate())
+    _enqueue(state_dir, _one_playbook_candidate())
     prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
     )
@@ -315,18 +520,20 @@ def test_resubmitting_an_already_succeeded_pinned_job_is_not_an_error(tmp_path) 
     assert store.load(request_id).status.value == "SUCCEEDED"
 
 
-def test_expired_candidate_files_are_counted_once_per_file_not_per_candidate(tmp_path) -> None:
-    """Expiry stays visible without being multiplied by every row an old file happens to hold."""
+def test_expired_queue_records_are_reported_and_never_nominated(tmp_path) -> None:
+    """A record past its TTL is not evaluation material, and the drop stays visible."""
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
-    _write_candidate(observe_dir, _two_playbook_candidate(), name="KR_PREMARKET_old.json")
+    CompanyAnalysisStore(observe_dir).save(_analysis())
+    _enqueue(state_dir, _one_playbook_candidate())
 
     report = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-08-01T01:00:00+00:00"
     )
 
-    assert report.reason_counts["candidate_files_expired"] == 1
-    assert report.reason_samples["candidate_files_expired"] == ["KR_PREMARKET_old.json"]
+    assert report.queue_records_read == 1
+    assert report.reason_counts["queue_records_expired"] == 1
     assert report.candidates_considered == 0
+    assert report.nominations_created == 0
 
 
 def test_candidate_supply_snapshot_is_typed_into_the_analysis_pin(tmp_path) -> None:
@@ -338,22 +545,25 @@ def test_candidate_supply_snapshot_is_typed_into_the_analysis_pin(tmp_path) -> N
     analysis job was ever created, which is why the analyses this loop needs never existed.
     """
     state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
-    candidate = _two_playbook_candidate()
-    candidate = replace(
-        candidate,
-        candidate_evidence=replace(
-            candidate.candidate_evidence,
-            supply_snapshot={
-                "data_date": "2026-07-29",
-                "observed_at": "2026-07-30T00:00:00+00:00",
-                "source_unit": "KIS_TR_PBMN",
-                "source_revision": "candidate_supply_fixture",
-                "foreign_net_buy": -2683.0,
-                "institution_net_buy": 7.0,
-            },
-        ),
+    candidate = _one_playbook_candidate()
+    candidate = _scanned(
+        replace(
+            candidate,
+            scenario_match_set=None,
+            candidate_evidence=replace(
+                candidate.candidate_evidence,
+                supply_snapshot={
+                    "data_date": "2026-07-29",
+                    "observed_at": "2026-07-30T00:00:00+00:00",
+                    "source_unit": "KIS_TR_PBMN",
+                    "source_revision": "candidate_supply_fixture",
+                    "foreign_net_buy": -2683.0,
+                    "institution_net_buy": 7.0,
+                },
+            ),
+        )
     )
-    _write_candidate(observe_dir, candidate)
+    _enqueue(state_dir, candidate)
 
     report = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
