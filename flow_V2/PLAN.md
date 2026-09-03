@@ -1890,19 +1890,30 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   부모 커밋 daf56403 이 S1-US 테스트 7건으로 일시 red(메시지 각인·히스토리 정정은 owner 판단). 기각 = SL 인하
   경로 0(320케이스 probe)·live 청산 차단 없음. 잔여 관찰 = mark_price fail-loud 의 live 틱 격리 여부 미확인(L3).
 - [~] **S2 관측 배선(수리 효과를 볼 눈)** — ① 완료(커밋 90842f29: band_transitions-<date>.jsonl · 28필드 ·
-  observe/order 러너+리플레이 sink · retention 등록 · pre-entry reeval 경로는 S3 에서 같은 원장 통합) · ②~⑤ 진행:
+  observe/order 러너+리플레이 sink · retention 등록 · pre-entry reeval 경로도 S3 에서 같은 원장 통합 완료) · ②~⑤ 진행:
   ①KR band ABORT 원장 — 사유(invalidation/price_stop)·마크·
   좌표를 `scenario_queue.advance_band` 전이마다 기록(현재 개별 로그 0 — 104건 몰살이 무성) ②US
   `summary["approval_gaps"]`/`scenario_gaps`(계산 후 소비 0) 러너 stdout+surface 출력 ③비교장부
   (comparison_arms) 손익·포지션을 러너 한 줄 보고와 데스크에 노출(현 `net_total=$0.00` 이 -$900.98 을
   가림) ④`analysis_job_submit_failed` 예외 사유·타입 보존 ⑤`candidate_file_expired` 과거일 노이즈 제거.
-- [ ] **S3 KR 차단 A 해소(진입 모수)**: ①`scenario_invalidation_hit` 에 trigger_ref 전달 + pre-entry
-  상태(WATCH/APPROACH)에서 `trigger_level_break` 미적용(돌파 전 = 진입가 아래가 정상) ②pre-entry
-  `mark<=stop` ABORT 제거(스톱은 체결 이후 좌표) — `band_advance.py:117` ③쿨다운 앵커·기간 —
-  abort 벽시계 24h 가 당일·익일 프리마켓까지 봉쇄하던 것을 "당일 세션 내 재적재 허용 + 익일 새 증거
-  통과"로(`_fresh_evidence_bypasses_cooldown` 역산과 원자적 변경) ④RVOL None→0 강등 제거
-  (`observe_loop.py:2338 _finite_or_zero`) + 기록 dedup 을 "(거래일,심볼) 첫 1건"에서 장중 실측 포함으로
-  ⑤빈 candidate_type 의 `recorded_as_identity` → 상류(분류기) 원인 수리.
+- [x] **S3 KR 차단 A 해소(진입 모수)** — 완료. 판정 SSOT = `band_advance.evaluate_setup_phase_guard`
+  (archetype × pre-touch/post-touch 분기표) 하나이고 밴드 패스·pre-entry 재판정·리테스트 래치가 전부
+  이것을 소비한다(이원화 0). ①상방 트리거 셋업(breakout·reclaim)의 pre-touch 에서 `trigger_level_break_*`
+  를 평가 대상에서 제외 — 침묵 드롭이 아니라 `SKIPPED(setup_phase_not_applicable)` 로 사유 표면화 ·
+  trigger_ref 해소를 `invalidation.scenario_trigger_ref` 로 이름 있는 함수화(구 침묵 폴백 제거) ·
+  `ScenarioRecord.first_touch_at` 신설(영속·write-once)로 국면을 레코드가 소유 ②pre-touch `mark<=stop`
+  ABORT 를 상방 트리거 셋업에서만 비적용(눌림은 유지 = 011070 교정 보존) ③쿨다운 앵커를 `_stamp_cooldown`
+  한 헬퍼로 통일(band/retest/pre-entry/EXPIRED 4경로)하고 앵커를 `cooldown_anchors` 로 영속 —
+  `_fresh_evidence_bypasses_cooldown` 의 style 역산 드리프트(DAY 6h/SWING 24h 혼재 시 최대 18h) 제거
+  ④RVOL `RvolBand.UNKNOWN` 신설(None·비유한·<=0 = 측정 불가) → activation 은 FAIL 이 아니라 NA+`soft_unmet`
+  (`entry_confirm` X-1 fail-open 정책과 정합) · 표본 적재는 실측만·dedup 은 실제 적재 후에만 소진
+  ⑤빈 candidate_type → `rvol_band.UNCLASSIFIED_TYPE` 명시 라벨·ERROR→WARN(분류기의 빈 결과는 정직한
+  결과라 `CANDIDATE_TYPES` 스키마 어휘는 불변) ⑥pre-entry ABORT 를 S2 `BandTransitionRecord` 원장에 통합.
+  **실데이터 A/B 리플레이**(`KR_PREMARKET_2026-09-03` 173후보→154시나리오, capture_price 마크):
+  before 103 ABORT(66.9% — band `trigger_level_break_intraday` 55 + pre-entry `price_below_scenario_stop`
+  48, 전건 breakout·전건 pre-touch) → after **0 ABORT**(생존 154: WATCH 77·IN_BAND 71·APPROACH 6, 쿨다운
+  각인 103→0). 2패스 재실행에도 캐스케이드 0(IN_BAND 돌파는 first_touch 미각인). 마크 -20% 스트레스는
+  32 ABORT(pullback pre-entry 28 · support_break 4)로 **진짜 붕괴는 그대로 발동**.
 - [~] **S4 US 수익성 게이트** — ①②④⑤ 완료(커밋 daf56403 · cost/R 0.35·ATR k 0.5 prior env · 계획 12→7 ·
   quant-reviewer 검수 완료 — 항등식·커널 무회귀(200k 차등 퍼즈 mismatch 0)·look-ahead 없음·§E 무위반 확인,
   accepted = 게이트 판단이 원장·측정·테스트에 미도달(env 미주입·provenance 소실·gaps detail 소실·기본 게이트
@@ -1924,7 +1935,9 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   정상), 장중 밴드 접근 후 재발행에서 적격이 된다. S3 의 pre-entry 오발화 해소 없이는 접근 전에 ABORTED→
   INVALIDATED 로 소멸하므로 S3 와 결합 실측 필요. US 동형 게이트 `us_shadow_approval.py:138 health!=LIVE` 는
   S6-① 에 편입. ③④ 완료(lead 정책 결정·커밋 — baseline 독립 발행·LLM=가산·arm 항등 붕괴 정직·US deactivate 사유 원문).
-  **신규 결함(S5-③ probe)**: 큐 scenario_id ↔ 평가행 scenario_id 교집합 0 → join 구조적 실패(근본원인 조사 진행): ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
+  **신규 결함(S5-③ probe)**: 큐 scenario_id ↔ 평가행 scenario_id 교집합 0 → join 구조적 실패(근본원인 조사 진행).
+  **검수 상태(정직)**: S5-③ 커밋 da8ccc57 은 `self-reviewed, no cross-model` — codex 사용량 한도(9/7 재개)·grok headless 는 도구
+  미실행으로 검수 불가(memory 각인). 대체 = 맥락 독립 opus safety-auditor 진행. S8 a/b 도 codex 미완 → opus quant-reviewer 진행: ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
   요구 모순 해소(`prepare_shadow_evaluations.py:155` — 후보 pin 봉 기준 as-of 정합으로 재정의) ②재시도
   루프 `retryable==0` 완료 오판(`runner.py:1129`) + 멱등 job 재제출 예외(`analyze_symbol_jobs.py:337`)
   ③**owner 정책 결정 필요**: LLM stance≠SELECTIVE → 진입 0 / US LLM 실패 → 결정론 baseline 까지 0.
