@@ -391,8 +391,8 @@ SLEEVE_NARRATIVE_METRICS: dict[str, dict[str, str]] = {
     "narrative_coverage": {
         "definition": "서술 문장을 가진 보유 포지션 수 ÷ 전체 보유 포지션 수",
         "blank_reason": (
-            "포지션 서술(position_narrative.v1)이 아직 표면 payload 에 투영되지 않아 분자를 "
-            "셀 수 없습니다 — 배선(D4/A6) 후 산출됩니다."
+            "포지션 서술(position_narrative.v1)은 /api/position_narrative 로 투영되지만(A6/D4) 이 "
+            "portfolio payload 에는 실리지 않아 분자를 여기서 셀 수 없습니다 — 커버리지 산출은 후속."
         ),
     },
     "entry_rationale_coverage": {

@@ -133,7 +133,7 @@ class TestOffline:
         assert "STOCK DESK" in r.text
         assert r.text == client.get("/desk").text
 
-    def test_root_chart_requests_pin_bar_set_id_and_do_not_describe_pykrx_fetch(self, client):
+    def test_root_chart_requests_pin_bar_set_id_and_do_not_describe_scraper_fetch(self, client):
         text = client.get("/").text
 
         assert "bar_set_id" in text
@@ -7822,5 +7822,262 @@ class TestDeskMethodologyRoute:
 
     def test_route_holds_no_order_or_write_capability(self):
         src = _route_src("desk_methodology")
+        for forbidden in ("write_json", "open(", "subprocess", "requests", "httpx"):
+            assert forbidden not in src, f"판독 전용 라우트에 {forbidden} 이 있다"
+
+
+class TestPositionNarrativeRoute:
+    """DK-18 S7 D4: ``GET /api/position_narrative`` — 보유 포지션 서술 글루(재계산 0).
+
+    이 라우트가 잠그는 계약 5가지: ①표면 보유행 + 그 행의 ``_position_detail`` + **진입 당시
+    identity 가 맞는** 후보 + core 리뷰가 D1 조립기로 그대로 들어가 6섹션이 나온다 ②identity 가
+    안 맞는 오늘 후보로 **대체하지 않고** 사유를 남긴다 ③보유 0·미발견·스냅샷 손상은 각각
+    ``MISSING``/``NOT_FOUND``/``BROKEN`` + 사유다(빈 정상 위장 금지) ④미장 비교군 arm 은 본장부와
+    lane 이 분리된다 ⑤권한은 ``ADVISORY_ONLY`` 이고 라우트에 쓰기 능력이 없다.
+    """
+
+    # ------------------------------------------------------------------ 픽스처
+    def _client(self, dirs, snapshot_path, tmp_path, **over):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            equity_curve_path=tmp_path / "learning" / "equity_curve" / "counterfactual.json",
+            observe_dir=tmp_path / "observe",
+            **over,
+        ))
+
+    def _row(self) -> dict[str, Any]:
+        """``surface_export._shadow_position_view`` 행 + ``attach_position_details`` 상세."""
+        return {
+            "trade_id": "T-1001", "journal_trade_id": "T-1001", "symbol": "005930",
+            "entry_price": 71000.0, "actual_avg_entry": 71000.0, "current_price": 74500.0,
+            "r_now": 1.75, "mfe_r": 2.1, "mae_r": -0.4,
+            "active_sl": 70500.0, "initial_stop": 69000.0, "tp1_done": True,
+            "position_state": "TP1_TAKEN", "next_action": "",
+            "strategy_id": "S04_swing_breakout", "situation": "TREND_CONTINUATION",
+            "target_policy": "RUNNER_TRAIL",
+            "originating_scenario_id": "SCN-9001",
+            "originating_scenario_revision": "rev-3",
+            "bar_revision": "bar-20260902",
+            "qty_initial": 30, "qty_open": 15, "qty_added_total": 0,
+            "per_share_risk": 2000.0, "total_1r_frozen": 60000.0,
+            "ownership": "BOT_SHADOW", "execution_authority": "SHADOW_ONLY",
+            "style_at_entry": "SWING",
+            "_position_detail": {
+                "position_id": "T-1001", "symbol": "005930",
+                "originating_scenario_status": "PINNED",
+                "originating_scenario": {
+                    "scenario_id": "SCN-9001", "scenario_revision": "rev-3",
+                    "playbook": "SWING_BREAKOUT", "entry_band": [70500.0, 71500.0],
+                    "legs": [{"leg": 1, "entry_price": 71000.0, "source": "structure"}],
+                    "planned_stop": 69000.0, "planned_target": 78000.0,
+                    "valid_until": "2026-09-05T06:00:00+00:00",
+                    "invalidation_predicates": ["CLOSE_BELOW_SUPPORT"],
+                },
+                "invariants": {"stop_monotonic": True, "quantity_valid": True},
+            },
+        }
+
+    def _candidate(self, *, scenario_id: str = "SCN-9001", bar: str = "bar-20260902") -> dict:
+        return {
+            "symbol": "005930", "candidate_id": "CAND-77", "bar_revision": bar,
+            "thesis_text": "20일 신고가 눌림 후 재돌파 대기", "thesis_state": "READY",
+            "expected_path": "BREAK_AND_RUN", "invalidation": ["LOSE_TRIGGER_LEVEL"],
+            "do_not_chase_above": 73000.0,
+            "scenario_match_set": {
+                "candidate_id": "CAND-77", "symbol": "005930",
+                "outcomes": [
+                    {"scenario_id": scenario_id, "revision": "rev-3", "status": "SUPPORTED"}
+                ],
+            },
+        }
+
+    def _write(self, snapshot_path, *, rows, items):
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(snapshot_path, _surface_doc(
+            positions={
+                "rows": list(rows), "book_source": "shadow_book",
+                "blank_reason": None, "error": None,
+            },
+            candidates={
+                "latest_file": "KR_PREMARKET_20260902.json", "count": len(items),
+                "top": [], "items": list(items), "trading_date": "2026-09-02",
+                "blank_reason": None, "error": None,
+            },
+        ))
+
+    # ------------------------------------------------------------------ ① 6섹션
+    def test_a_pinned_position_yields_six_sections_from_the_ledger(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        self._write(snapshot_path, rows=[self._row()], items=[self._candidate()])
+
+        body = self._client(dirs, snapshot_path, tmp_path).get(
+            "/api/position_narrative"
+        ).json()
+
+        assert body["schema"] == "position_narrative_api.v1"
+        assert body["status"] == "PRESENT" and body["available"] is True
+        assert body["authority"] == "ADVISORY_ONLY" and body["display_only"] is True
+        assert body["count"] == 1 and body["skipped"] == []
+        row = body["rows"][0]
+        assert row["schema_version"] == "position_narrative.v1"
+        assert row["position_id"] == "T-1001" and row["symbol"] == "005930"
+        assert (row["sleeve"], row["sleeve_source"]) == ("SWING", "POSITION_STYLE_AT_ENTRY")
+        assert row["book_lane"] == "MAIN" and row["comparison_arm"] is None
+        assert row["authority"] == "ADVISORY_ONLY" and row["display_only_note"]
+        assert [section["name"] for section in row["sections"]] == [
+            "ENTRY_RATIONALE", "ORIGINAL_SCENARIO", "CURRENT_STATE",
+            "INVALIDATION", "NEXT_ACTION", "R_PROGRESS",
+        ]
+        sections = {section["name"]: section for section in row["sections"]}
+        entry = " ".join(sections["ENTRY_RATIONALE"]["sentences"])
+        assert "SWING_BREAKOUT" in entry and "20일 신고가 눌림 후 재돌파 대기" in entry
+        assert "SCN-9001" in " ".join(sections["ORIGINAL_SCENARIO"]["sentences"])
+        assert sections["ENTRY_RATIONALE"]["health"] == "VALID"
+        assert sections["ORIGINAL_SCENARIO"]["health"] == "VALID"
+        assert sections["CURRENT_STATE"]["health"] == "VALID"
+        # 모든 fact 는 출처 실명을 갖고, 문장은 그 fact 만 인용한다(날조 3중 차단은 D1 소관).
+        assert row["facts"] and all(fact["source"] for fact in row["facts"])
+        assert row["inputs"]["detail_status"] == "PINNED"
+        assert row["inputs"]["candidate_match"]["status"] == "MATCHED"
+        assert row["inputs"]["candidate_match"]["candidate_id"] == "CAND-77"
+        assert row["inputs"]["row_source"] == "surface_snapshot.positions.rows"
+
+    def test_a_single_position_can_be_fetched_by_id(self, dirs, snapshot_path, tmp_path):
+        self._write(snapshot_path, rows=[self._row()], items=[self._candidate()])
+        client = self._client(dirs, snapshot_path, tmp_path)
+
+        body = client.get("/api/position_narrative", params={"position_id": "T-1001"}).json()
+        missing = client.get("/api/position_narrative", params={"position_id": "T-9"}).json()
+
+        assert body["count"] == 1 and body["rows"][0]["position_id"] == "T-1001"
+        assert missing["status"] == "NOT_FOUND" and missing["rows"] == []
+        assert "T-9" in missing["blank_reason"]
+
+    # ------------------------------------------------------------------ ② identity
+    def test_a_todays_candidate_with_a_different_scenario_is_not_substituted(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        """같은 종목이라는 이유로 오늘 후보를 붙이면 진입 논지가 오늘 논지로 바뀐다(날조)."""
+        self._write(
+            snapshot_path, rows=[self._row()],
+            items=[self._candidate(scenario_id="SCN-OTHER")],
+        )
+
+        row = self._client(dirs, snapshot_path, tmp_path).get(
+            "/api/position_narrative"
+        ).json()["rows"][0]
+
+        match = row["inputs"]["candidate_match"]
+        assert match["status"] == "NO_IDENTITY_MATCH" and match["candidate_id"] is None
+        assert match["symbol_item_count"] == 1 and "대체하지 않" in match["blank_reason"]
+        assert "20일 신고가 눌림 후 재돌파 대기" not in json.dumps(row, ensure_ascii=False)
+
+    def test_a_different_bar_revision_is_not_substituted_either(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        self._write(
+            snapshot_path, rows=[self._row()], items=[self._candidate(bar="bar-20260903")],
+        )
+
+        row = self._client(dirs, snapshot_path, tmp_path).get(
+            "/api/position_narrative"
+        ).json()["rows"][0]
+
+        assert row["inputs"]["candidate_match"]["status"] == "NO_IDENTITY_MATCH"
+
+    def test_a_position_without_a_scenario_identity_says_so(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        row_doc = self._row()
+        del row_doc["originating_scenario_id"]
+        row_doc["_position_detail"]["originating_scenario"] = None
+        row_doc["_position_detail"]["originating_scenario_status"] = "MISSING"
+        self._write(snapshot_path, rows=[row_doc], items=[self._candidate()])
+
+        row = self._client(dirs, snapshot_path, tmp_path).get(
+            "/api/position_narrative"
+        ).json()["rows"][0]
+        sections = {section["name"]: section for section in row["sections"]}
+
+        assert row["inputs"]["candidate_match"]["status"] == "NO_SCENARIO_IDENTITY"
+        assert row["inputs"]["detail_status"] == "MISSING"
+        # 시나리오는 재구성하지 않는다 — 빈 섹션 + 사유(접어 숨기지 않는다).
+        assert sections["ORIGINAL_SCENARIO"]["health"] != "VALID"
+        assert sections["ORIGINAL_SCENARIO"]["blank_reason"]
+
+    # ------------------------------------------------------------------ ③ 결손 정직
+    def test_no_positions_is_missing_with_a_reason(self, dirs, snapshot_path, tmp_path):
+        body = self._client(dirs, snapshot_path, tmp_path).get(
+            "/api/position_narrative"
+        ).json()
+
+        assert body["status"] == "MISSING" and body["available"] is False
+        assert body["rows"] == [] and body["blank_reason"]
+
+    def test_a_broken_snapshot_is_broken_not_empty(self, dirs, snapshot_path, tmp_path):
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        snapshot_path.write_text("{corrupt", encoding="utf-8")
+
+        body = self._client(dirs, snapshot_path, tmp_path).get(
+            "/api/position_narrative"
+        ).json()
+
+        assert body["status"] == "BROKEN" and body["rows"] == []
+        assert body["blank_reason"]
+
+    # ------------------------------------------------------------------ ④ 비교군 분리
+    def test_us_main_book_and_comparison_arms_stay_in_separate_lanes(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        us_state = tmp_path / "us" / "state"
+        us_state.mkdir(parents=True)
+        book = {
+            "positions": {"AAPL": {
+                "trade_id": "US-42", "symbol": "AAPL", "strategy_id": "US01_gap_follow",
+                "qty": 10, "avg_price": 190.25, "last_price": 196.4,
+                "initial_stop": 186.0, "stop": 186.0, "target": 205.5,
+                "entry_ts": "2026-09-02T14:31:00+00:00",
+                "entry_trading_date": "2026-09-02",
+            }},
+            "realized_net_usd_total": 0.0,
+        }
+        write_json(us_state / "us_shadow_book.json", book)
+        arm_book = json.loads(json.dumps(book))
+        arm_book["positions"]["RPRX"] = dict(
+            arm_book["positions"].pop("AAPL"), symbol="RPRX", trade_id="US-ARM-7",
+        )
+        arm_dir = us_state / "comparison_arms" / "rule_eligible_all"
+        arm_dir.mkdir(parents=True)
+        write_json(arm_dir / "us_shadow_book.json", arm_book)
+        self._write(snapshot_path, rows=[], items=[])
+
+        body = self._client(
+            dirs, snapshot_path, tmp_path, us_state_dir=us_state,
+        ).get("/api/position_narrative").json()
+        lanes = {row["symbol"]: row for row in body["rows"]}
+
+        assert set(lanes) == {"AAPL", "RPRX"}
+        assert lanes["AAPL"]["book_lane"] == "MAIN"
+        assert lanes["AAPL"]["market"] == "US"
+        assert lanes["RPRX"]["book_lane"] == "COMPARISON_ARM"
+        assert lanes["RPRX"]["comparison_arm"] == "RULE_ELIGIBLE_ALL"
+        assert "comparison[RULE_ELIGIBLE_ALL]" in lanes["RPRX"]["inputs"]["row_source"]
+        # 미장에는 후보 thesis 축이 없다 — 없는 것을 붙이지 않고 사유로 남긴다.
+        assert lanes["AAPL"]["inputs"]["candidate_match"]["status"] == "UNSUPPORTED_MARKET"
+        state = {
+            section["name"]: section
+            for section in lanes["RPRX"]["sections"]
+        }["CURRENT_STATE"]
+        assert any("비교군" in sentence for sentence in state["sentences"])
+
+    # ------------------------------------------------------------------ ⑤ 권한·읽기전용
+    def test_route_is_advisory_only_and_read_only(self, dirs, snapshot_path, tmp_path):
+        client = self._client(dirs, snapshot_path, tmp_path)
+        assert client.post("/api/position_narrative").status_code == 405
+
+        src = _route_src("position_narrative_state")
+        assert "ADVISORY_ONLY" in src
         for forbidden in ("write_json", "open(", "subprocess", "requests", "httpx"):
             assert forbidden not in src, f"판독 전용 라우트에 {forbidden} 이 있다"

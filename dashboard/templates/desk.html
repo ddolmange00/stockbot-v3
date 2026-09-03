@@ -4784,7 +4784,10 @@ function pfBucketStrip(pf){
 function pfSeedAdviceBlock(pf){
   var s=(pf&&pf.seed_advice)||{};
   if(s.status!=='PRESENT' || s.shortfall_krw==null){
-    return '<p class="note">시드 충전 조언 — '+esc(s.blank_reason||'산출 불가.')+'</p>';
+    // 종목 목표 축(드리프트)이 없어도 **슬리브 축은 독립**이다 — 목표 원장이 비어도 국면 플랜
+    // 갭은 말할 수 있으므로 사유만 남기고 카드를 지우지 않는다.
+    return '<p class="note">시드 충전 조언 — '+esc(s.blank_reason||'산출 불가.')+'</p>'+
+      pfSeedSleeveBlock(pf);
   }
   var top=(s.recommendation==='TOP_UP');
   var body='<div style="margin-bottom:6px"><span class="chip'+(top?' closed':'')+'">'+
@@ -4798,7 +4801,43 @@ function pfSeedAdviceBlock(pf){
       '<div class="foot">'+(top?'충전 권고':'충전 불요')+'</div></div></div>';
   if(s.blank_reason) body+='<p class="note" style="color:var(--warn)">'+esc(s.blank_reason)+'</p>';
   body+='<p class="note">'+esc(s.tranche_note||'')+'</p>';
-  return body;
+  return body+pfSeedSleeveBlock(pf);
+}
+// 시드 충전의 **슬리브 축**(DK-18 S7 A4/A6). 위 블록은 *종목 목표* 축이고 이것은 *국면 플랜
+// 슬리브* 축이라 소스가 다르다 — 두 부족분을 더하지 않는다(같은 돈을 두 번 센다). 그래서 종목 축
+// status 가 PRESENT 가 아니어도 이 표는 **독립으로** 렌더된다(한 소스 부재가 카드를 지우지 않는다).
+function pfSeedSleeveBlock(pf){
+  var s=(pf&&pf.seed_advice)||{}, by=s.by_sleeve||{}, alloc=s.allocation_ratio||{}, dep=s.deposit_axis||{};
+  var rows=by.rows||[];
+  var head='<div class="eyebrow" style="margin:10px 0 5px">충전 배분 — 지평 슬리브 축'+
+    (by.status?' <span class="hbadge '+esc(by.status)+'">'+esc(by.status)+'</span>':'')+'</div>';
+  if(!rows.length){
+    return head+'<p class="note">'+esc(by.blank_reason||'슬리브 갭을 낼 수 없어 충전 배분을 계산하지 않았습니다.')+'</p>';
+  }
+  // 행 사유가 카드 사유와 같으면(플랜 1개 결손이 3행에 똑같이 걸린다) 행에서는 접고 아래에서 한 번 말한다.
+  var seen=[];
+  var body=rows.map(function(r){
+    var rowReason=(r.blank_reason && r.blank_reason!==by.blank_reason) ? r.blank_reason : null;
+    return '<tr><td class="num">'+fmtNum(r.priority)+'</td>'+
+      '<td class="l">'+esc(r.label||RP_SLEEVE_KO[r.sleeve]||r.sleeve)+'</td>'+
+      '<td class="num '+clsOf(r.gap_pp)+'">'+fmtDec(r.gap_pp,2,{signed:true})+'</td>'+
+      '<td class="num">'+fmtSignedWon(r.gap_krw)+'</td>'+
+      '<td class="num">'+fmtRatio(r.allocation_ratio,4)+'</td>'+
+      '<td class="l">'+esc(r.fill_path||'')+'</td></tr>'+
+      (rowReason?'<tr class="rowsub"><td colspan="6" class="reason">'+esc(rowReason)+'</td></tr>':'');
+  }).join('');
+  var table='<div class="tbl-wrap"><table><thead><tr><th>순위</th><th class="l">슬리브</th>'+
+    '<th>갭(%p)</th><th>갭(원)</th><th>충전 배분</th><th class="l">채우는 경로</th></tr></thead><tbody>'+
+    body+'</tbody></table></div>';
+  var notes=noteOnce(seen, by.note)+noteOnce(seen, by.blank_reason, 'color:var(--warn)');
+  var allocReason=(alloc.blank_reason && seen.indexOf(alloc.blank_reason)<0) ? alloc.blank_reason : null;
+  notes+='<p class="note">배분 근거 '+esc(alloc.basis||'—')+' · 합 '+fmtRatio(alloc.total,4)+
+    ' · 제외 '+esc((alloc.excluded||[]).join(', ')||'—')+
+    (allocReason?' · '+esc(allocReason):'')+(alloc.note?' · '+esc(alloc.note):'')+'</p>';
+  notes+='<p class="note"><span class="hbadge '+esc(dep.health||'UNSUPPORTED')+'">월 적립액 '+
+    esc(dep.health||'UNSUPPORTED')+'</span> '+esc(dep.note||'')+
+    ((dep.missing_capabilities||[]).length?' · 부재 능력: '+esc(dep.missing_capabilities.join(', ')):'')+'</p>';
+  return head+table+notes;
 }
 
 function pfCoreCard(pf){
@@ -5791,13 +5830,172 @@ function pfCohortCard(coh){
 // 판정은 봇의 정본 레짐 엔진 산출(surface market_context)을 소비만 하며, 결측은 사유 그대로.
 var RP_TREND_KO={bull:'강세', sideways:'횡보', bear:'약세'};
 var RP_VOL_KO={calm:'저변동', normal:'보통', elevated:'고변동', panic:'패닉'};
-function pfRegimePlanCard(rp){
+// ── f-1b-1. 슬리브 배치(DK-18 S7 A6) — 목표 vs 실보유 · 규율 · 시장 범위 ─────
+// 두 payload 를 한 카드에서 읽되 **다시 계산하지 않는다**: 목표·규율·시장범위 = /api/regime_plan
+// (플랜 파일 값 그대로) · 실보유·갭·구축 문장 = /api/portfolio 의 sleeve_plan(자본 버킷 분모 하나).
+// 표에는 데이터와 데이터 이름만 넣고 해석은 서버가 만든 narrative.sentences 만 싣는다(§7-6-b).
+var RP_SLEEVE_KO={DAY:'단타', SWING:'스윙', CORE:'장투(코어)', CASH:'현금', UNKNOWN:'슬리브 미상'};
+// 규율 행 이름(표시 전용). 값·출처는 전부 payload 소유이며 화면은 임계를 적어 넣지 않는다.
+var RP_RULE_KO={
+  eod_flatten:'장마감 강제청산', scenario_ttl_hours:'트리거 대기(시간)',
+  scenario_cooldown_hours:'재무장 쿨다운(시간)', max_stop_pct:'최대 손절폭(비율)',
+  min_rr:'최소 손익비(R:R)', per_symbol_stop:'종목별 하드 스탑',
+  review_horizon_days:'재평가 기한(일)', planned_exit_actions:'계획 청산 행동'
+};
+// 같은 사유 문구가 카드 안에서 반복되면(플랜 1개 결손이 행마다 걸린다) 사람이 그것을 여러 개의
+// 다른 문제로 읽는다. 사유를 **지우지 않고** 한 번만 보인다 — 접어 숨기는 것과 다르다(§3-O⑤).
+function noteOnce(seen, text, style){
+  if(!text || seen.indexOf(text)>=0) return '';
+  seen.push(text);
+  return '<p class="note"'+(style?' style="'+style+'"':'')+'>'+esc(text)+'</p>';
+}
+// 규율 값은 원문 그대로 — 단위를 지어내 곱하거나 나누지 않는다(0.03 은 0.03 으로 보인다).
+function rpRuleValue(v){
+  if(v===true) return '적용';
+  if(v===false) return '미적용';
+  if(v==null) return '—';
+  if(Object.prototype.toString.call(v)==='[object Array]') return v.length?v.join(', '):'—';
+  return String(v);
+}
+// 4버킷 스트립 — 목표 % / 실보유 % 두 숫자와 이름만.
+function rpSleeveStrip(sp){
+  var rows=(sp&&sp.rows)||[];
+  if(!rows.length) return '';
+  return '<div class="cellgrid" style="grid-template-columns:repeat(4,1fr);margin:9px 0">'+
+    rows.map(function(r){
+      return '<div class="c"><div class="k">'+esc(r.label||RP_SLEEVE_KO[r.sleeve]||r.sleeve)+'</div>'+
+        '<div class="v">'+fmtPct(r.target_pct,{digits:2})+'</div>'+
+        '<div class="foot">실보유 '+fmtPct(r.actual_pct,{digits:2})+'</div></div>';
+    }).join('')+'</div>';
+}
+// 갭 표 4행 + 슬리브 미상 격리 행(합산하지 않는 행이라 시각적으로 분리한다).
+function rpSleeveGapTable(sp, seen){
+  if(!sp) return '<p class="note">슬리브 갭 — /api/portfolio 조회 전입니다.</p>';
+  seen=seen||[];
+  var rows=sp.rows||[], uk=sp.unknown_sleeve||{};
+  var body=rows.map(function(r){
+    return '<tr><td class="l">'+esc(r.label||RP_SLEEVE_KO[r.sleeve]||r.sleeve)+'</td>'+
+      '<td class="num">'+fmtPct(r.target_pct,{digits:2})+'</td>'+
+      '<td class="num">'+fmtPct(r.actual_pct,{digits:2})+'</td>'+
+      '<td class="num '+clsOf(r.gap_pp)+'">'+fmtDec(r.gap_pp,2,{signed:true})+'</td>'+
+      '<td class="num">'+fmtSignedWon(r.gap_krw)+'</td></tr>';
+  }).join('');
+  var ukReasons=Object.keys(uk.reasons||{}).map(function(k){
+    return esc(k)+' '+fmtNum(uk.reasons[k])+'건';
+  }).join(' · ');
+  var ukRow=(uk.value_krw!=null||uk.position_count)
+    ? '<tr style="border-top:2px solid var(--border)"><td class="l">'+esc(uk.label||'슬리브 미상')+'</td>'+
+      '<td class="num">—</td><td class="num">'+fmtPct(uk.actual_pct,{digits:2})+'</td>'+
+      '<td class="num">—</td><td class="num">'+fmtWon(uk.value_krw)+'</td></tr>'+
+      (ukReasons?'<tr class="rowsub"><td colspan="5" class="reason">보유 '+fmtNum(uk.position_count)+
+        '건 · '+ukReasons+'</td></tr>':'')
+    : '';
+  var table='<div class="tbl-wrap"><table><thead><tr><th class="l">슬리브</th><th>목표</th>'+
+    '<th>실보유</th><th>갭(%p)</th><th>갭(원)</th></tr></thead><tbody>'+body+ukRow+'</tbody></table></div>';
+  var notes=noteOnce(seen, uk.note)+noteOnce(seen, sp.blank_reason, 'color:var(--warn)');
+  var ab=sp.actual_basis||{};
+  notes+='<p class="note">분모 = 시가평가 자본 '+fmtWon(sp.equity_krw)+'원 · 실보유 지평 비율 출처 '+
+    esc(ab.mix_basis||'—')+' · 표면·원장 합 차이 '+fmtPct(ab.mix_divergence_pct,{signed:true,digits:2})+
+    (ab.note?' · '+esc(ab.note):'')+'</p>';
+  return table+notes;
+}
+// 지평 분해 비율의 근거 배지 — 실측이 아니라는 사실과 owner 결정 대기 상태를 값 옆에 남긴다.
+function rpSplitBadge(sp, seen){
+  var s=(sp&&sp.split_source)||{};
+  seen=seen||[];
+  if(s.split_basis==null && s.day_share==null){
+    return noteOnce(seen, s.blank_reason);
+  }
+  return '<div style="margin:6px 0"><span class="chip closed">'+esc(s.split_basis||'—')+
+    (s.owner_decision_pending?' · owner 결정 대기':'')+'</span> '+
+    '<span class="note" style="margin:0">단타 지분(day_share) '+fmtRatio(s.day_share,4)+
+    (s.note?' · '+esc(s.note):'')+'</span></div>';
+}
+// 구축 계획 브리핑 — 서버 문장 그대로. 화면은 문장을 만들지도 잇지도 않는다(자기검증 실패면 폐기 사실을 표기).
+function rpSleeveNarrative(sp){
+  var n=(sp&&sp.narrative)||null;
+  if(!n) return '';
+  var check=n.self_check||{};
+  var head='<div class="eyebrow" style="margin:10px 0 5px">구축 계획 브리핑'+
+    (n.health?' <span class="hbadge '+esc(n.health)+'">'+esc(n.health)+'</span>':'')+'</div>';
+  if(check.passed===false){
+    return head+'<p class="note" style="color:var(--err)">문장 검증 실패 — '+
+      esc(n.blank_reason||'인용 근거가 없는 숫자가 섞여 문장을 폐기했습니다.')+
+      (check.unsourced_tokens&&check.unsourced_tokens.length
+        ? ' (토큰 '+esc(check.unsourced_tokens.join(', '))+')':'')+'</p>';
+  }
+  var lines=(n.sentences||[]);
+  if(!lines.length){
+    return head+'<p class="note">'+esc(n.blank_reason||'구축 계획 문장을 만들지 못했습니다.')+'</p>';
+  }
+  var body=lines.map(function(t){ return '<p class="note" style="margin:2px 0">'+esc(t)+'</p>'; }).join('');
+  var facts=(n.facts||[]).length;
+  return head+body+
+    (n.blank_reason?'<p class="note" style="color:var(--warn)">'+esc(n.blank_reason)+'</p>':'')+
+    '<p class="note">인용 근거 '+fmtNum(facts)+'건 · '+esc(n.display_only_note||'')+'</p>';
+}
+// 슬리브 규율 표 — 값과 출처를 함께 싣는다(화면이 임계를 소유하면 코드가 바뀔 때 화면만 옛말을 한다).
+function rpDisciplineTable(plan){
+  var d=(plan&&plan.sleeve_discipline)||null;
+  var keys=d?Object.keys(d):[];
+  if(!keys.length){
+    return '<div class="eyebrow" style="margin:10px 0 5px">슬리브 규율</div>'+
+      '<p class="note">이 플랜 파일에는 슬리브 규율 표가 없습니다 — 지평 분해(A2) 이전에 산출된 '+
+      '플랜이라 규율 값을 낼 수 없습니다(값을 지어내지 않습니다).</p>';
+  }
+  var rows=keys.map(function(sleeve){
+    var s=d[sleeve]||{}, rules=s.rules||{};
+    var head='<tr><td class="l" style="font-weight:650">'+esc(RP_SLEEVE_KO[sleeve]||sleeve)+
+      '</td><td class="l" colspan="3">'+esc(s.horizon||'—')+' · 자본 버킷 '+esc(s.capital_bucket||'—')+'</td></tr>';
+    return head+Object.keys(rules).map(function(name){
+      var r=rules[name]||{};
+      return '<tr><td class="l" style="padding-left:14px">'+esc(RP_RULE_KO[name]||name)+'</td>'+
+        '<td class="num">'+esc(rpRuleValue(r.value))+'</td>'+
+        '<td class="l"><span class="code">'+esc(r.source||'—')+'</span></td>'+
+        '<td class="l">'+esc(r.source_kind||'—')+'</td></tr>'+
+        (r.note?'<tr class="rowsub"><td colspan="4" class="reason">'+esc(r.note)+'</td></tr>':'');
+    }).join('');
+  }).join('');
+  return '<div class="eyebrow" style="margin:10px 0 5px">슬리브 규율 — 지평·손절폭·손익비(값 출처 병기)</div>'+
+    '<div class="tbl-wrap"><table><thead><tr><th class="l">항목</th><th>값</th>'+
+    '<th class="l">출처</th><th class="l">출처 종류</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+}
+// 시장 범위 — 미장은 UNSUPPORTED 를 사유·부재 능력과 함께 그대로 표시한다(빈 값·중립 위장 금지).
+function rpMarketScope(plan){
+  var ms=(plan&&plan.market_scope)||null;
+  var keys=ms?Object.keys(ms):[];
+  if(!keys.length){
+    return '<p class="note">시장 범위 표기가 이 플랜 파일에 없습니다 — 지평 분해(A2) 이전 산출입니다.</p>';
+  }
+  return '<div class="eyebrow" style="margin:10px 0 5px">시장 범위</div>'+
+    keys.map(function(k){
+      var m=ms[k]||{}, miss=(m.missing_capabilities||[]);
+      return '<p class="note"><span class="hbadge '+esc(m.health||'')+'">'+esc(k)+' '+esc(m.health||'')+'</span> '+
+        esc(m.note||'')+(miss.length?' · 부재 능력: '+esc(miss.join(', ')):'')+'</p>';
+    }).join('');
+}
+// 슬리브 섹션 조립(플랜 결손이어도 실보유·갭·사유는 그대로 렌더 — 접어 숨기지 않는다 §3-O⑤).
+function rpSleeveSection(plan, pf){
+  var sp=(pf&&pf.sleeve_plan)||null;
+  var status=(sp&&sp.plan_status)||null;
+  var head='<div class="eyebrow" style="margin:12px 0 5px">지평 슬리브 배치 — 목표 vs 실보유'+
+    (status?' <span class="hbadge '+esc(status)+'">'+esc(status)+'</span>':'')+
+    ((sp&&sp.build_phase)?' <span class="tag" style="padding:0 5px">'+esc(sp.build_phase)+'</span>':'')+'</div>';
+  // 같은 결손 사유가 표·배지·문장에 세 번 실리지 않게 카드 하나가 사유 목록을 공유한다.
+  var seen=[];
+  return head+rpSleeveStrip(sp)+rpSleeveGapTable(sp, seen)+rpSplitBadge(sp, seen)+
+    rpSleeveNarrative(sp)+rpDisciplineTable(plan)+rpMarketScope(plan);
+}
+function pfRegimePlanCard(rp, pf){
   var title='국면 배치 플랜 — 공격·코어·현금 (ADVISORY)';
   if(!rp) return cardT('t1',title,'', '<p class="note" style="margin:0">불러오는 중…</p>');
   var plan=rp.plan;
   if(!rp.available||!plan){
+    // 플랜이 없어도 **실보유 슬리브 배치와 그 사유**는 그대로 낸다 — 목표가 없다고 현재를 지우면
+    // 화면이 빈칸으로 거짓 정상이 된다(§3-O⑤ 숨김 금지).
     return cardT('t1',title,'',
-      blankBlock({blank_reason:rp.blank_reason||'국면 플랜 미산출.', health:rp.status||'MISSING'},'국면 플랜 없음'));
+      blankBlock({blank_reason:rp.blank_reason||'국면 플랜 미산출.', health:rp.status||'MISSING'},'국면 플랜 없음')+
+      rpSleeveSection(null, pf));
   }
   var reg=plan.regime||{}, tg=plan.targets;
   var trendKo=RP_TREND_KO[reg.trend_state]||reg.trend_state||'판정 불가';
@@ -5852,7 +6050,7 @@ function pfRegimePlanCard(rp){
     : '<p class="note">지표 선행 조언 없음 — '+esc(pe.blank_reason||'대상 이벤트 없음')+'.</p>';
   var meas=plan.measurement||{};
   return cardT('t1',title, esc(plan.trading_date||''),
-    head+picksHtml+trigHtml+peHtml+
+    head+rpSleeveSection(plan, pf)+picksHtml+trigHtml+peHtml+
     '<p class="note">권한 <b>ADVISORY_ONLY</b> — 이 카드는 주문·편입을 만들지 않는다. 배치 prior: '+
     esc(plan.prior_basis||'')+' · 판정 측정: '+esc(meas.contract||'')+
     (meas.settlement_blank_reason?' · '+esc(meas.settlement_blank_reason):'')+'</p>');
@@ -5863,6 +6061,113 @@ function pfRegimePlanCard(rp){
 // 비교군(LLM 증분가치 대조 arm)은 봇이 고른 보유가 아니므로 본장부와 절대 합산하지 않는다
 // (실사고: 비교군 RPRX 관리 로그를 본장부 보유로 오인). 소스 = SNAP.positions(국장 shadow book
 // 투영) + /api/us/shadow_perf(open_positions·comparison). 재계산 0 — 원장 값 그대로.
+// ── f-1c-1. 보유 포지션 서술 드릴다운(DK-18 S7 D4 — /api/position_narrative) ──
+// owner: "보유중인 포지션은 왜 들어갔는지 어떤 시나리오인지 정교하게 풀어내는". 문장은 **서버가
+// 원장 사실로만** 만든다(trade/application/position_narrative.py — LLM 무접촉·숫자는 인용 fact 에서만
+// 나온다). 화면은 그 문장을 그대로 놓고 문장을 만들지도 잇지도 않는다.
+// 폴링에 매달지 않고 행을 펼칠 때 한 번만 부른다(포트폴리오 15초 폴링에 판독 비용을 얹지 않는다).
+var PNAR_SECTION_KO={
+  ENTRY_RATIONALE:'왜 들어갔나', ORIGINAL_SCENARIO:'원 시나리오(진입 당시 계획)',
+  CURRENT_STATE:'지금 상태', INVALIDATION:'무효화 조건',
+  NEXT_ACTION:'계획상 다음 행동', R_PROGRESS:'리스크 단위(R) 진행'
+};
+var _PNAR=null, _pnarPromise=null;
+function pnarLoad(){
+  if(_PNAR) return Promise.resolve(_PNAR);
+  if(_pnarPromise) return _pnarPromise;
+  _pnarPromise=_pfFetch('/api/position_narrative').then(function(d){
+    _PNAR=d; _pnarPromise=null; return d;
+  });
+  return _pnarPromise;
+}
+// 드릴다운 키 = 포지션 식별자 + 시장 + 비교군 arm. **식별자 하나로 찾지 않는다** — 비교군 장부는
+// 본장부와 같은 trade_id 를 가질 수 있어서, 그때 본장부 서술이 비교군 행에 붙으면 2026-09-03 실사고
+// (비교군 보유를 봇 보유로 오인)와 같은 계열의 오표시가 된다.
+function pnarKey(positionId, market, arm){
+  return inlineToken(positionId||'')+'|'+inlineToken(market||'')+'|'+inlineToken(arm||'');
+}
+function pnarOpen(el, key){
+  if(!el || !el.open) return;
+  var host=el.querySelector('.pnar-body');
+  if(!host || host.getAttribute('data-loaded')==='1') return;
+  var parts=String(key||'').split('|');
+  host.innerHTML='<p class="note">보유 서술 조회 중…</p>';
+  pnarLoad().then(function(d){
+    host.setAttribute('data-loaded','1');
+    host.innerHTML=pnarBodyHtml(d, decodeURIComponent(parts[0]||''),
+      decodeURIComponent(parts[1]||''), decodeURIComponent(parts[2]||''));
+  });
+}
+// 보유 표의 각 행 아래 붙는 접이식 자리. 접혀 있어도 **결손을 숨기는 것이 아니다** — 펼치면
+// 사유까지 전부 나오고, 빈 섹션도 사유와 함께 남는다(§3-O⑤).
+function pnarDrillRow(positionId, cols, market, arm){
+  return '<tr class="rowsub"><td colspan="'+cols+'">'+
+    '<details ontoggle="pnarOpen(this,\'' + pnarKey(positionId, market, arm) + '\')">'+
+    '<summary class="note">왜 들어갔나 · 어떤 시나리오였나</summary>'+
+    '<div class="pnar-body"></div></details></td></tr>';
+}
+function pnarSectionHtml(sec){
+  if(!sec) return '';
+  var head='<div class="eyebrow" style="margin:8px 0 4px">'+
+    esc(PNAR_SECTION_KO[sec.name]||sec.name||'')+
+    (sec.health?' <span class="hbadge '+esc(sec.health)+'">'+esc(sec.health)+'</span>':'')+'</div>';
+  var lines=(sec.sentences||[]).map(function(t){
+    return '<p class="note" style="margin:2px 0">'+esc(t)+'</p>';
+  }).join('');
+  var blank=sec.blank_reason
+    ? '<p class="note" style="color:var(--warn);margin:2px 0">'+esc(sec.blank_reason)+'</p>' : '';
+  var miss=(sec.missing_capabilities||[]).length
+    ? '<p class="note" style="margin:2px 0">부재 능력: '+esc(sec.missing_capabilities.join(', '))+'</p>' : '';
+  return head+lines+blank+miss;
+}
+function pnarCardHtml(n){
+  var chips='<div style="margin:4px 0 6px">'+
+    '<span class="chip">슬리브 '+esc(RP_SLEEVE_KO[n.sleeve]||n.sleeve||'—')+'</span> '+
+    (n.book_lane==='COMPARISON_ARM'
+      ? '<span class="chip closed">비교군 '+esc(n.comparison_arm||'')+' · 본장부 아님</span> ' : '')+
+    '<span class="note" style="margin:0">귀속 근거 '+esc(n.sleeve_source||'—')+
+    ' · 시장 '+esc(n.market||'—')+' · 포지션 '+esc(n.position_id||'—')+'</span></div>';
+  var sections=(n.sections||[]).map(pnarSectionHtml).join('');
+  var facts=(n.facts||[]);
+  var factTbl=facts.length
+    ? '<details style="margin-top:6px"><summary class="note">인용 근거 '+fmtNum(facts.length)+
+      '건 — 값과 원장 출처</summary><div class="tbl-wrap"><table><thead><tr><th class="l">근거</th>'+
+      '<th class="l">값</th><th class="l">출처</th></tr></thead><tbody>'+
+      facts.map(function(f){
+        return '<tr><td class="l">'+esc(f.label||f.fact_id||'')+'</td>'+
+          '<td class="l">'+esc(f.text||'')+(f.unit?' '+esc(f.unit):'')+'</td>'+
+          '<td class="l"><span class="code">'+esc(f.source||'')+'</span></td></tr>';
+      }).join('')+'</tbody></table></div></details>'
+    : '<p class="note">인용 근거 0건 — 원장에서 확정된 값이 없습니다.</p>';
+  var inp=n.inputs||{}, cm=inp.candidate_match||{}, cr=inp.core_review||{};
+  var prov='<p class="note">원 시나리오 '+esc(inp.detail_status||'—')+
+    ' · 진입 당시 후보 '+esc(cm.status||'—')+(cm.candidate_id?' ('+esc(cm.candidate_id)+')':'')+
+    (cm.blank_reason?' — '+esc(cm.blank_reason):'')+
+    ' · 편입 계획 '+esc(cr.status||'—')+(cr.blank_reason?' — '+esc(cr.blank_reason):'')+
+    ' · 행 출처 '+esc(inp.row_source||'—')+'</p>';
+  return chips+sections+factTbl+prov+
+    '<p class="note">권한 <b>'+esc(n.authority||'ADVISORY_ONLY')+'</b> — '+
+    esc(n.display_only_note||'')+'</p>';
+}
+function pnarBodyHtml(d, positionId, market, arm){
+  if(!d) return '<p class="note">보유 서술을 불러오지 못했습니다.</p>';
+  function same(r){
+    if(!r || r.position_id!==positionId) return false;
+    if(market && r.market && r.market!==market) return false;
+    return arm ? (r.comparison_arm===arm) : (r.book_lane!=='COMPARISON_ARM');
+  }
+  var rows=(d.rows||[]).filter(same);
+  if(rows.length) return pnarCardHtml(rows[0]);
+  var skipped=(d.skipped||[]).filter(function(r){
+    return r && r.position_id===positionId && (!market || !r.market || r.market===market);
+  });
+  if(skipped.length){
+    return '<p class="note" style="color:var(--err)">서술 조립 거부 — '+
+      esc(skipped[0].reason||'')+'</p>';
+  }
+  return '<p class="note">'+esc(d.blank_reason||
+    '이 포지션의 서술 payload 를 찾지 못했습니다(청산됐거나 다른 장부의 식별자입니다).')+'</p>';
+}
 function pfHoldingsCard(s, usp){
   var title='보유 포지션 — 통합(국장·미장)';
   var pos=(s&&s.positions)||{};
@@ -5875,11 +6180,12 @@ function pfHoldingsCard(s, usp){
           '<td class="num">'+fmtNum(r.qty_open)+'</td><td class="num">'+fmtWon(r.actual_avg_entry)+'</td>'+
           '<td class="num">'+fmtWon(r.current_price)+'</td>'+
           '<td class="num '+clsOf(r.r_now)+'">'+fmtR(r.r_now)+'</td>'+
-          '<td class="num">'+fmtWon(r.active_sl)+'</td><td class="l">'+esc(r.position_state||'—')+'</td></tr>';
+          '<td class="num">'+fmtWon(r.active_sl)+'</td><td class="l">'+esc(r.position_state||'—')+'</td></tr>'+
+          pnarDrillRow(r.trade_id, 7, 'KR', '');
       }).join('')+'</tbody></table></div>'
     : '<p class="note">'+esc(pos.blank_reason||'국장 봇 보유 0건.')+'</p>';
   var usRows=(usp&&usp.open_positions)||[];
-  function usTbl(rows){
+  function usTbl(rows, arm){
     return '<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th>수량</th><th>평단</th><th>현재가</th><th>미실현</th><th>R</th><th>스톱</th></tr></thead><tbody>'+
       rows.map(function(r){
         return '<tr><td class="l"><span class="sym">'+esc(r.symbol)+'</span></td>'+
@@ -5887,7 +6193,8 @@ function pfHoldingsCard(s, usp){
           '<td class="num">'+usdText(r.last_price_usd,2)+'</td>'+
           '<td class="num '+clsOf(r.unrealized_usd)+'">'+usdText(r.unrealized_usd)+'</td>'+
           '<td class="num '+clsOf(r.unrealized_r)+'">'+fmtR(r.unrealized_r)+'</td>'+
-          '<td class="num">'+usdText(r.stop_usd,2)+'</td></tr>';
+          '<td class="num">'+usdText(r.stop_usd,2)+'</td></tr>'+
+          pnarDrillRow(r.trade_id, 7, 'US', arm);
       }).join('')+'</tbody></table></div>';
   }
   var usHtml=usRows.length ? usTbl(usRows)
@@ -5898,7 +6205,7 @@ function pfHoldingsCard(s, usp){
     if(!rows.length) return '';
     return '<details style="margin-top:6px"><summary class="note">비교군 '+esc(arm)+' — 보유 '+fmtNum(rows.length)+
       '건 · 실현 '+usdText(a.realized_net_usd_total)+' <span class="tag" style="padding:0 5px">관측 전용</span></summary>'+
-      usTbl(rows)+'</details>';
+      usTbl(rows, arm)+'</details>';
   }).join('');
   if(compHtml){
     compHtml='<div class="eyebrow" style="margin:10px 0 5px">미장 비교군(LLM 증분가치 대조 — 봇 보유 아님)</div>'+compHtml+
@@ -5910,6 +6217,9 @@ function pfHoldingsCard(s, usp){
     '<div class="eyebrow" style="margin:0 0 5px">국장 — 봇 섀도우 장부</div>'+krHtml+
     '<div class="eyebrow" style="margin:10px 0 5px">미장 — 본장부(LLM 선택)</div>'+usHtml+
     compHtml+
+    '<p class="note">각 행의 <b>왜 들어갔나 · 어떤 시나리오였나</b>를 펼치면 원장 사실로만 조립한 6섹션 '+
+    '서술(/api/position_narrative · ADVISORY_ONLY)이 나옵니다 — 진입 당시 identity 가 맞는 후보만 붙고, '+
+    '없으면 오늘 값으로 대체하지 않고 사유가 남습니다.</p>'+
     '<p class="note">수동(토스) 보유 '+fmtNum(manualN)+'건은 포지션 화면의 MANUAL_EXTERNAL 레인에서 봅니다. '+
     '전부 섀도우(실주문 0) 원장이며 이 카드는 재계산 없이 원장 값을 그대로 투영합니다.</p>');
 }
@@ -5982,6 +6292,84 @@ function pfScannerMeasureCard(shm){
   return cardT('',title,(over&&over.report_date)||'', body);
 }
 
+// ── e-4. 지평 슬리브별 성과(DK-18 S7 A5/A7) — 단타·스윙이 한 평균에 섞이지 않게 ────
+// 국장(/api/shadow_perf.by_sleeve)과 미장(/api/us/shadow_perf.by_sleeve)이 같은 형상·같은 판정
+// 계약을 쓴다. 표에는 payload 값과 이름만 넣고, 판정 문구(사전 등록 계약·크기 비교 금지)는
+// decision_contract 문자열을 그대로 인용한다 — 화면이 임계를 소유하지 않는다.
+function sleevePerfTable(bs){
+  var rows=(bs&&bs.rows)||[];
+  if(!rows.length){
+    return '<p class="note">슬리브 분리 집계가 payload 에 없습니다 — 판독기가 by_sleeve 를 내지 않습니다.</p>';
+  }
+  var seen=[];
+  var body=rows.map(function(r){
+    var gate=r.decision_gate||{};
+    return '<tr><td class="l">'+esc(RP_SLEEVE_KO[r.sleeve]||r.sleeve||'—')+'</td>'+
+      '<td class="l"><span class="hbadge '+esc(r.status||'')+'">'+esc(r.status||'—')+'</span></td>'+
+      '<td class="num">'+fmtNum(r.n_closed)+'</td>'+
+      '<td class="num '+clsOf(r.avg_net_r)+'">'+fmtR(r.avg_net_r)+'</td>'+
+      '<td class="num">'+fmtRatio(r.profit_factor,3)+'</td>'+
+      '<td class="num '+clsOf(r.max_drawdown_r)+'">'+fmtR(r.max_drawdown_r)+'</td>'+
+      '<td class="num">'+fmtNum(r.observation_months)+'</td>'+
+      '<td class="l">'+esc((r.turnover||{}).status||'—')+'</td>'+
+      '<td class="l">'+esc(gate.verdict||'—')+'</td></tr>'+
+      ((r.r_blank_reason||r.unsupported_reason)
+        ? '<tr class="rowsub"><td colspan="9" class="reason">'+
+          esc(r.unsupported_reason||'')+(r.unsupported_reason&&r.r_blank_reason?' · ':'')+
+          esc(r.r_blank_reason||'')+'</td></tr>' : '');
+  }).join('');
+  // 회전율 사유는 행마다 같은 긴 문단이라 표 아래에서 상태별로 한 번만 말한다(값 0 위장 금지는 그대로).
+  var turnover='';
+  rows.forEach(function(r){
+    var t=r.turnover||{};
+    if(!t.status || t.status==='OK') return;
+    turnover+=noteOnce(seen, '회전율 '+t.status+' — '+(t.blank_reason||''));
+  });
+  var cov=bs.coverage||{}, dc=bs.decision_contract||{};
+  var notes=turnover+'<p class="note">귀속 근거 '+esc(bs.attribution_basis||'—')+
+    ' · 집계 청산 '+fmtNum(cov.n_closed_total)+'건 중 슬리브 귀속 '+fmtNum(cov.n_attributed_total)+'건'+
+    ' · 측정 대상 '+esc((cov.measured_sleeves||[]).join(', ')||'—')+
+    ' · 측정 불가 '+esc((cov.unsupported_sleeves||[]).join(', ')||'—')+'</p>';
+  if(bs.attribution_note) notes+=noteOnce(seen, bs.attribution_note);
+  notes+='<p class="note">사전 등록 판정 계약 — 슬리브당 최소 청산 '+fmtNum(dc.min_closed_per_sleeve)+
+    '건 · 최소 관측 '+fmtNum(dc.min_observation_months)+'개월 · 1차 '+esc(dc.primary_metric||'—')+
+    ' · 2차 '+esc(dc.secondary_metric||'—')+' · 리스크 '+esc(dc.risk_metric||'—')+
+    ' · CORE 축 '+esc((dc.core_axis||[]).join(', ')||'—')+'</p>';
+  notes+=noteOnce(seen, dc.cross_sleeve_note, 'color:var(--warn)');
+  notes+=noteOnce(seen, (rows[0]||{}).max_drawdown_label);
+  return '<div class="tbl-wrap"><table><thead><tr><th class="l">슬리브</th><th class="l">상태</th>'+
+    '<th>청산</th><th>평균 net R</th><th>PF</th><th>최대낙폭(R)</th><th>관측(개월)</th>'+
+    '<th class="l">회전율</th><th class="l">판정</th></tr></thead><tbody>'+body+'</tbody></table></div>'+notes;
+}
+function pfSleevePerfCard(perf){
+  var title='슬리브별 성과 — 단타·스윙·장투 분리(청산 기준)';
+  if(!perf) return cardT('',title,'', '<p class="note" style="margin:0">불러오는 중…</p>');
+  var bs=perf.by_sleeve;
+  if(!bs){
+    return cardT('',title,'', blankBlock({
+      blank_reason:perf.blank_reason||'슬리브 분리 집계가 없습니다 — 청산 원장 판독 전이거나 구 판독기입니다.',
+      health:perf.status||'OFFLINE'},'슬리브 성과 없음'));
+  }
+  return cardT('',title,'', sleevePerfTable(bs)+
+    '<p class="note">통화 KRW · net 표시 여부 '+(bs.net_available?'net(비용 차감)':'net 미완성 — 평균 net R 은 결손')+
+    '. 표본이 없어도 행을 지우지 않습니다(0 은 "거래 0건"이고 결손은 —).</p>');
+}
+// 미장 성과 카드 안에 같은 표를 싣는다(러너 미가동이어도 사유와 함께 자리를 지킨다).
+function usSleevePerfBlock(d){
+  var bs=(d&&d.by_sleeve)||null;
+  var head='<div class="eyebrow" style="margin:12px 0 5px">지평 슬리브별 성과 — 단타·스윙(미장)</div>';
+  if(!bs){
+    return head+'<p class="note">슬리브 분리 집계가 payload 에 없습니다 — 판독기가 by_sleeve 를 내지 않습니다.</p>';
+  }
+  var rc=(bs.coverage||{}).revision_check||{};
+  var rev='<p class="note">슬리브 선언 계보 '+esc(rc.basis||'—')+' '+esc(rc.current||'—')+
+    ' · 스탬프 '+fmtNum(rc.stamped_n)+'건 · 미스탬프 '+fmtNum(rc.unstamped_n)+'건 · 불일치 '+
+    fmtNum(rc.mismatched_n)+'건'+(rc.unstamped_reason?' — '+esc(rc.unstamped_reason):'')+'</p>'+
+    (rc.gate_note?'<p class="note">'+esc(rc.gate_note)+'</p>':'');
+  return head+sleevePerfTable(bs)+rev+
+    '<p class="note">통화 '+esc(bs.currency||'USD')+' · net(비용 반영). 국장 표와 같은 자로 크기 비교하지 않습니다 '+
+    '— 통화·비용 규약이 다릅니다.</p>';
+}
 // ── g. 월별 수익률 격자(실현 기준 — pnl_series 파생) ─────────────────────────
 function pfMonthlyCard(perf){
   if(!perf||!perf.available){
@@ -6046,12 +6434,13 @@ function renderPortfolio(s){
     '<div class="atlas-single"><div class="pf-stack">'+
       pfCurveCard(pf)+
       pfHoldingsCard(s, _US_PERF)+
-      pfRegimePlanCard(_RPL)+
+      pfRegimePlanCard(_RPL, pf)+
       '<div class="pf-row">'+pfTargetsCard(pf)+pfDriftCard(pf)+'</div>'+
       pfUsTargetsCard(pf)+
       '<div class="pf-row">'+pfReviewCard(pf)+pfCoreCard(pf)+'</div>'+
       '<div class="pf-row">'+pfBridgeCard(pf)+pfCostCard(_PERF)+'</div>'+
       pfPerfCards(_PERF, pf)+
+      pfSleevePerfCard(_PERF)+
       pfMonthlyCard(_PERF)+
       '<div class="pf-row">'+pfConcentrationCard(pf)+pfSymbolCard(_PERF)+'</div>'+
       pfCompositionCard(pf)+
@@ -8189,6 +8578,7 @@ function usPerfCard(){
       blank_reason:d.blank_reason||'미장 shadow 체결 원장이 아직 없습니다. 진입 보류 기회는 아래 deny 원장에서 별도로 확인합니다.',
       error:d.error}, '미장 shadow 기록 없음')+
       usEntryDenyBlock(d)+
+      usSleevePerfBlock(d)+
       '<p class="note">러너가 돌면 이 카드에 오픈 포지션·청산 피드와 <b>사유별 청산 분해</b>(보호·본전·'+
       '트레일 스톱 / 목표·TP / 시간 손절)와 사다리 티어(TP1·TP2·최종)가 채워집니다. 표본이 생기기 '+
       '전에는 0 을 성과로 표시하지 않습니다.</p>');
@@ -8221,6 +8611,7 @@ function usPerfCard(){
     body+=usExitBreakdown(closed);
   }
   body+=usEntryDenyBlock(d);
+  body+=usSleevePerfBlock(d);
   body+='<p class="note">통화 USD · net(비용 반영). 국장 원화 곡선과 같은 축에 놓지 않습니다 — 환산은 벤치마크 레이스(포트폴리오 화면)가 소유합니다.</p>';
   return cardT('t1','미장 shadow 성과','/api/us/shadow_perf', body);
 }

@@ -189,6 +189,7 @@ from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
 from dashboard.ops_reader import OpsReader
 from dashboard.portfolio_reader import PortfolioReader
+from dashboard.position_narrative_reader import PositionNarrativeReader
 from dashboard.progress_reader import ProgressReader
 from dashboard.regime_plan_reader import RegimePlanReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
@@ -808,6 +809,15 @@ def create_app(
     us_shadow_perf = UsShadowPerfReader(
         resolved_us_ledger_dir, resolved_us_state_dir, mode="counterfactual"
     )
+    # DK-18 S7 D4: 보유 포지션 서술(왜 들어갔나·어떤 시나리오였나) — 조립기는 순수 함수
+    # (trade.application.position_narrative)이고 이 글루는 **이미 만들어진 판독기**를 주입만 한다.
+    # 표면·리뷰·미장을 각자 다시 열지 않는다(같은 화면에서 두 판독 경로가 갈리는 것을 막는다).
+    # core 리뷰는 KR 보유가 있을 때만 호출된다(글루 안에서 지연 호출).
+    position_narratives = PositionNarrativeReader(
+        snapshot_fn=surface.state,
+        review_fn=lambda: portfolio.state().get("review"),
+        us_perf_fn=us_shadow_perf.state,
+    )
     company_analyses = CompanyAnalysisStore(observe_dir)
     analysis_jobs = AnalyzeSymbolJobStore(state_dir)
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
@@ -1191,6 +1201,22 @@ def create_app(
         선행 포지셔닝 조언 직독. producer = 분석 워커 슬롯(기영속 파일 조립·재계산 0).
         ADVISORY_ONLY — 이 라우트는 편입 요청·주문을 만들지 않는다. 부재 MISSING·손상 UNREADABLE 정직."""
         return JSONResponse(regime_plan.state())
+
+    @app.get("/api/position_narrative")
+    def position_narrative_state(position_id: str | None = None) -> JSONResponse:
+        """DK-18 S7 D4 보유 포지션 서술 — "왜 들어갔나 / 어떤 시나리오였나"를 원장 사실로만 푼다.
+
+        조립기 = ``trade.application.position_narrative``(순수 함수·LLM 무접촉). 이 라우트는
+        표면 스냅샷 보유행 + 그 행에 이미 붙은 ``_position_detail`` + **진입 당시 identity 가 맞는**
+        후보 행 + core 리뷰 행을 먹여 6섹션(ENTRY_RATIONALE·ORIGINAL_SCENARIO·CURRENT_STATE·
+        INVALIDATION·NEXT_ACTION·R_PROGRESS)을 그대로 돌려준다 — 재계산 0·문장 생성 0.
+
+        ``position_id`` 를 주면 그 1건만 돌려주고, 없으면 국장 봇 장부 + 미장 본장부 + 미장
+        비교군(arm 별 분리 표기)의 전 보유를 돌려준다. 부재는 ``MISSING``·미발견은 ``NOT_FOUND``·
+        스냅샷 손상은 ``BROKEN`` 으로 사유와 함께 정직 반환한다(빈 정상 위장·접어 숨기기 금지).
+
+        권한 = **ADVISORY_ONLY** — 이 라우트는 주문·편입·요청을 만들지 않고 파일을 쓰지 않는다."""
+        return JSONResponse(position_narratives.state(position_id))
 
     @app.get("/api/core_screen")
     def core_screen_state() -> JSONResponse:

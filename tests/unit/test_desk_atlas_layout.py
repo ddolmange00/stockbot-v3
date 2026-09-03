@@ -850,7 +850,8 @@ def test_portfolio_wires_regime_plan_card() -> None:
     목표·전이 트리거·선행 포지셔닝·ADVISORY_ONLY 각인. 결측은 blankBlock 사유 정직."""
     loader = _fn("loadPortfolio")
     assert "_pfFetch('/api/regime_plan')" in loader and "_RPL=" in loader
-    assert "pfRegimePlanCard(_RPL)" in _fn("renderPortfolio")
+    # A6(2026-09-03): 슬리브 갭·구축 문장은 /api/portfolio 소유라 카드가 두 payload 를 받는다.
+    assert "pfRegimePlanCard(_RPL, pf)" in _fn("renderPortfolio")
 
     card = _fn("pfRegimePlanCard")
     assert "blankBlock" in card
@@ -953,3 +954,333 @@ def test_us_shadow_perf_card_states_the_current_gap_and_decomposes_exits() -> No
     # G10 개정(2026-09-03): 지표 임박은 전면 보류가 아니라 리스크 축소 진입 — 화면 설명이 구
     # 계약("이벤트 게이트로 체결하지 않은")으로 남으면 deny 0건을 게이트 고장으로 오독한다.
     assert "리스크 예산 축소 진입" in deny
+
+
+# ── DK-18 S7 A6/D4: 3-슬리브 포트폴리오 구축 계획 · 보유 서술 · 슬리브 성과 렌더 ───────────
+# 이 4개 테스트의 입력은 **전부 실제 생산자 산출물**이다(손으로 짠 dict 가 아니다) — 렌더러가
+# payload 키를 잘못 읽으면 그 자리에서 깨지고, 생산자가 키를 바꿔도 여기서 잡힌다.
+
+#: 조각 구분자. ``_fn`` 은 다음 함수 직전(개행 앞)까지 잘라 오므로 조각을 그냥 이으면 앞 조각의
+#: 꼬리 주석이 다음 조각을 통째로 주석 처리한다(조용히 빈 렌더가 되고 테스트만 통과한다).
+NEWLINE = "\n"
+
+_STUBS = r"""
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function fmtNum(v){if(v==null||v==='')return '—';var n=Number(v);return isFinite(n)?String(n):'—';}
+function fmtDec(v,d,o){o=o||{};if(v==null||v===''||!isFinite(Number(v)))return (o.dash!=null?o.dash:'—');
+  var n=Number(v);return (o.signed&&n>0?'+':'')+n.toFixed(d==null?2:d);}
+function fmtPct(v,o){o=o||{};if(v==null||v===''||!isFinite(Number(v)))return '—';
+  return fmtDec(v,(o.digits==null?2:o.digits),o)+'%';}
+function fmtFracPct(v,o){return (v==null||!isFinite(Number(v)))?'—':fmtPct(Number(v)*100,o);}
+function fmtRate(v){return fmtFracPct(v,{digits:1});}
+function fmtR(v,o){return fmtDec(v,2,o);}
+function fmtRatio(v,d){return fmtDec(v,d==null?2:d);}
+function fmtWon(v){return (v==null||!isFinite(Number(v)))?'—':String(Math.round(Number(v)));}
+function fmtSignedWon(v){if(v==null||!isFinite(Number(v)))return '—';var n=Number(v);
+  return (n>0?'+':'')+String(Math.round(n));}
+function clsOf(v){return v==null?'flat':(Number(v)>0?'up':(Number(v)<0?'down':'flat'));}
+function cardT(tier,title,asof,body){return '<card>'+String(title)+'|'+String(body)+'</card>';}
+function blankBlock(sec,fb){return '<blank>'+String(fb||'')+'|'+String((sec&&sec.blank_reason)||'')+'</blank>';}
+function inlineToken(v){return encodeURIComponent(String(v==null?'':v));}
+"""
+
+
+def _js_fn(name: str) -> str:
+    """``_fn`` + 개행. ``_fn`` 은 다음 함수 직전(개행 앞)까지 자르므로 그냥 ``+`` 로 이으면 앞
+    조각의 꼬리 주석이 다음 조각을 통째로 주석 처리한다(조용히 빈 렌더가 된다)."""
+    return _fn(name) + NEWLINE
+
+
+def _js_src(start: str, end: str) -> str:
+    """desk.html 원문 구간 1개(함수가 아닌 ``var`` 선언 묶음) + 개행."""
+    a = _HTML.index(start)
+    b = _HTML.index(end, a)
+    return _HTML[a:b] + NEWLINE
+
+
+def _node_run(tmp_path, name: str, source: str) -> str:
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+
+        pytest.skip(f"node 부재 — {name} 런타임 검증 미실행")
+    path = tmp_path / f"{name}.js"
+    path.write_text(source, encoding="utf-8")
+    proc = subprocess.run(
+        [node, str(path)], capture_output=True, text=True, encoding="utf-8"
+    )
+    assert proc.returncode == 0, f"{name} 런타임 실패:\n{proc.stderr}"
+    return proc.stdout
+
+
+def _real_sleeve_plan() -> dict:
+    """실 생산자 2개(``build_regime_plan`` → ``_sleeve_plan``)를 그대로 통과시킨 payload."""
+    from trade.strategy.regime_plan import build_regime_plan
+
+    from dashboard.portfolio_reader import _sleeve_plan
+
+    plan = build_regime_plan(
+        market_context={
+            "kospi": {"trend_state": "bull", "volatility_state": "normal"},
+            "asof_session": "2026-09-02",
+            "source": {"kind": "SCAN_PROVENANCE"},
+        },
+        candidate_doc=None, core_doc=None, upcoming_events=None,
+        trading_date="2026-09-02", now_utc_iso="2026-09-02T04:00:00+00:00",
+    )
+    buckets = {
+        "available": True, "equity_krw": 10_000_000.0,
+        "satellite_value_krw": 4_000_000.0, "core_value_krw": 0.0,
+        "cash_krw": 6_000_000.0, "blank_reason": None, "stale_row": False,
+    }
+    rows = [
+        {"symbol": "005930", "sleeve": "DAY", "sleeve_source": "style_at_entry",
+         "market_value_krw": 3_000_000.0},
+        {"symbol": "000660", "sleeve": "SWING", "sleeve_source": "style_at_entry",
+         "market_value_krw": 500_000.0},
+        # A3 착지 전 스냅샷 행 = 슬리브 미상(어느 갭에도 합산되지 않는 격리 행).
+        {"symbol": "035720", "market_value_krw": 500_000.0},
+    ]
+    return {"plan": plan, "sleeve_plan": _sleeve_plan(
+        {"status": "OK", "plan": plan, "source_file": "regime_plan_2026-09-02.json"},
+        buckets, rows,
+    )}
+
+
+def test_regime_plan_card_renders_sleeve_targets_gap_and_discipline_in_node_vm(tmp_path) -> None:
+    """A6: 4버킷 스트립·갭 4행+미상 격리행·분해 근거 배지·규율 표·시장 범위·브리핑 문장.
+
+    표에는 payload 값과 이름만 들어가고 해석 문장은 서버 narrative 만 실린다(§7-6-b) — 화면이
+    임계·비율을 스스로 계산하면 그 순간 두 번째 SSOT 가 된다.
+    """
+    real = _real_sleeve_plan()
+    case = (
+        "const plan=" + json.dumps(real["plan"], ensure_ascii=False) + ";\n"
+        "const pf={sleeve_plan:" + json.dumps(real["sleeve_plan"], ensure_ascii=False) + "};\n"
+        "process.stdout.write(rpSleeveSection(plan, pf));\n"
+    )
+    rendered = _node_run(tmp_path, "desk_sleeve_section_case", _STUBS
+        + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
+        + _js_fn("rpRuleValue") + _js_fn("rpSleeveStrip") + _js_fn("rpSleeveGapTable")
+        + _js_fn("rpSplitBadge") + _js_fn("rpSleeveNarrative") + _js_fn("rpDisciplineTable")
+        + _js_fn("rpMarketScope") + _js_fn("rpSleeveSection") + case)
+
+    by_sleeve = real["plan"]["targets"]["by_sleeve"]
+    # ① 4버킷 + 갭 4행: 목표는 플랜 값 그대로 찍힌다(화면 재계산 0).
+    for label in ("단타", "스윙", "장투(코어)", "현금"):
+        assert label in rendered
+    assert f"{by_sleeve['DAY']['pct']:.2f}%" in rendered
+    assert f"{by_sleeve['SWING']['pct']:.2f}%" in rendered
+    assert "갭(%p)" in rendered and "갭(원)" in rendered
+    # ② 미상 격리 행 — 사유 코드와 건수가 보이고 어느 슬리브에도 합산되지 않는다.
+    assert "슬리브 미상" in rendered and "SLEEVE_FIELD_ABSENT 1건" in rendered
+    # ③ 분해 근거: 실측이 아니라 prior 이고 owner 결정 대기라는 사실이 값 옆에 남는다.
+    assert "UNMEASURED_PRIOR" in rendered and "owner 결정 대기" in rendered
+    # ④ 규율 표 — 값 + 출처 + 출처 종류(화면 하드코딩 0).
+    day_rules = real["plan"]["sleeve_discipline"]["DAY"]["rules"]
+    assert "최대 손절폭(비율)" in rendered
+    assert str(day_rules["max_stop_pct"]["value"]) in rendered
+    assert day_rules["max_stop_pct"]["source"] in rendered
+    assert "dataclass_default" in rendered
+    assert "장마감 강제청산" in rendered and "적용" in rendered
+    # ⑤ 시장 범위 — 미장은 UNSUPPORTED + 부재 능력(중립 위장 금지).
+    assert "UNSUPPORTED" in rendered and "us_regime_board" in rendered
+    # ⑥ 구축 계획 브리핑 = 서버 문장 **그대로**(화면 재조립 0).
+    for sentence in real["sleeve_plan"]["narrative"]["sentences"]:
+        assert esc_like(sentence) in rendered
+    # ⑦ 표는 국소 스크롤을 소유한다(문서 가로 overflow 금지 규율).
+    assert rendered.count('class="tbl-wrap"') >= 2
+
+
+def esc_like(text: str) -> str:
+    """desk 의 ``esc`` 와 같은 치환(테스트 스텁과 동일 규칙)."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def test_a_missing_regime_plan_still_shows_holdings_and_the_reason(tmp_path) -> None:
+    """§3-O⑤: 목표가 없다고 **실보유 배치와 사유를 지우지 않는다**(빈 칸 = 거짓 정상).
+
+    플랜 부재는 카드 전체를 blankBlock 으로 접던 자리였다 — 이제 사유를 내면서 실보유 4행과
+    미상 격리 행을 그대로 렌더한다. 규율·시장 범위는 플랜이 없으므로 "없다 + 왜"로 남는다.
+    """
+    from dashboard.portfolio_reader import _sleeve_plan
+
+    sleeve_plan = _sleeve_plan(
+        {
+            "status": "MISSING", "plan": None,
+            "blank_reason": "국면 플랜 미산출 — 분석 워커 desk-regime-plan 슬롯 미산출",
+        },
+        {
+            "available": True, "equity_krw": 10_000_000.0,
+            "satellite_value_krw": 4_000_000.0, "core_value_krw": 0.0,
+            "cash_krw": 6_000_000.0, "blank_reason": None, "stale_row": False,
+        },
+        [{"symbol": "005930", "sleeve": "DAY", "sleeve_source": "style_at_entry",
+          "market_value_krw": 4_000_000.0}],
+    )
+    case = (
+        "const pf={sleeve_plan:" + json.dumps(sleeve_plan, ensure_ascii=False) + "};\n"
+        "process.stdout.write(rpSleeveSection(null, pf));\n"
+    )
+    rendered = _node_run(tmp_path, "desk_sleeve_missing_plan_case", _STUBS
+        + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
+        + _js_fn("rpRuleValue") + _js_fn("rpSleeveStrip")
+        + _js_fn("rpSleeveGapTable") + _js_fn("rpSplitBadge") + _js_fn("rpSleeveNarrative")
+        + _js_fn("rpDisciplineTable") + _js_fn("rpMarketScope") + _js_fn("rpSleeveSection")
+        + case)
+
+    assert "MISSING" in rendered and "desk-regime-plan" in rendered
+    assert "40.00%" in rendered            # 실보유(단타 400만 / 자본 1,000만)는 살아 있다
+    assert "60.00%" in rendered            # 현금 600만
+    assert "슬리브 규율" in rendered and "지평 분해(A2) 이전" in rendered
+    # 카드의 플랜-부재 분기도 같은 섹션을 렌더한다(접어 숨기지 않는다).
+    assert "rpSleeveSection(null, pf)" in _fn("pfRegimePlanCard")
+
+
+def test_seed_advice_renders_the_sleeve_axis_even_when_the_symbol_axis_is_missing(
+    tmp_path,
+) -> None:
+    """A6-②: 종목 목표 원장이 없어도(현 라이브 상태) 슬리브 충전 축은 독립으로 렌더된다."""
+    from dashboard.portfolio_reader import SEED_DEPOSIT_AXIS, _seed_sleeve_axis
+
+    sleeve_plan = _real_sleeve_plan()["sleeve_plan"]
+    rows, allocation = _seed_sleeve_axis(sleeve_plan)
+    seed = {
+        "status": "MISSING",
+        "blank_reason": "편입한 목표가 없어 부족분을 낼 수 없습니다 — 편입 후 산출됩니다.",
+        "shortfall_krw": None,
+        "by_sleeve": rows, "allocation_ratio": allocation,
+        "deposit_axis": dict(SEED_DEPOSIT_AXIS),
+    }
+    case = (
+        "const pf={seed_advice:" + json.dumps(seed, ensure_ascii=False) + "};\n"
+        "process.stdout.write(pfSeedAdviceBlock(pf));\n"
+    )
+    rendered = _node_run(tmp_path, "desk_seed_sleeve_case", _STUBS
+        + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
+        + _js_fn("pfSeedAdviceBlock") + _js_fn("pfSeedSleeveBlock") + case)
+
+    assert "편입한 목표가 없어" in rendered          # 종목 축 사유는 사라지지 않는다
+    assert "충전 배분 — 지평 슬리브 축" in rendered   # 슬리브 축은 그래도 나온다
+    assert "장투(코어)" in rendered and "채우는 경로" in rendered
+    assert "SLEEVE_GAP_KRW" in rendered
+    assert "UNSUPPORTED" in rendered and "deposit_ledger_event" in rendered
+    assert '<div class="tbl-wrap">' in rendered
+
+
+def test_position_narrative_drilldown_renders_six_sections_in_node_vm(tmp_path) -> None:
+    """D4: 드릴다운이 D1 서술 6섹션·인용 근거·비교군 lane·미조인 사유를 그대로 보여준다."""
+    from dashboard.position_narrative_reader import PositionNarrativeReader
+
+    row = {
+        "trade_id": "T-1001", "symbol": "005930", "name": "삼성전자",
+        "entry_price": 71000.0, "actual_avg_entry": 71000.0, "current_price": 74500.0,
+        "r_now": 1.75, "active_sl": 70500.0, "initial_stop": 69000.0,
+        "position_state": "TP1_TAKEN", "strategy_id": "S04_swing_breakout",
+        "situation": "TREND_CONTINUATION", "target_policy": "RUNNER_TRAIL",
+        "originating_scenario_id": "SCN-9001", "originating_scenario_revision": "rev-3",
+        "bar_revision": "bar-20260902", "qty_initial": 30, "qty_open": 15,
+        "per_share_risk": 2000.0, "total_1r_frozen": 60000.0,
+        "ownership": "BOT_SHADOW", "execution_authority": "SHADOW_ONLY",
+        "style_at_entry": "SWING",
+        "_position_detail": {
+            "position_id": "T-1001", "symbol": "005930",
+            "originating_scenario_status": "PINNED",
+            "originating_scenario": {
+                "scenario_id": "SCN-9001", "scenario_revision": "rev-3",
+                "playbook": "SWING_BREAKOUT", "entry_band": [70500.0, 71500.0],
+                "legs": [{"leg": 1, "entry_price": 71000.0, "source": "structure"}],
+                "planned_stop": 69000.0, "planned_target": 78000.0,
+                "valid_until": "2026-09-05T06:00:00+00:00",
+                "invalidation_predicates": ["CLOSE_BELOW_SUPPORT"],
+            },
+        },
+    }
+    snapshot = {
+        "schema_version": "surface_snapshot.v1", "data_status": "live",
+        "generated_at_utc": "2026-09-02T06:00:00+00:00",
+        "positions": {"rows": [row], "blank_reason": None, "error": None},
+        # 같은 종목의 **오늘** 후보(시나리오 identity 불일치) — 붙이지 않고 사유만 남아야 한다.
+        "candidates": {"items": [{
+            "symbol": "005930", "candidate_id": "CAND-TODAY",
+            "bar_revision": "bar-20260903", "thesis_text": "오늘 논지(붙이면 안 된다)",
+            "scenario_match_set": {"outcomes": [
+                {"scenario_id": "SCN-TODAY", "revision": "rev-1", "status": "SUPPORTED"}
+            ]},
+        }]},
+    }
+    payload = PositionNarrativeReader(lambda: snapshot).state()
+    case = (
+        "const d=" + json.dumps(payload, ensure_ascii=False) + ";\n"
+        # 같은 식별자·다른 lane: 비교군 arm 을 지정하면 본장부 서술이 붙으면 안 된다.
+        "process.stdout.write(pnarBodyHtml(d,'T-1001','KR','')+'\\n@@@\\n'"
+        "+pnarBodyHtml(d,'없는ID','KR','')+'\\n@@@\\n'"
+        "+pnarBodyHtml(d,'T-1001','KR','RULE_ELIGIBLE_ALL'));\n"
+    )
+    out = _node_run(tmp_path, "desk_position_narrative_case", _STUBS
+        + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
+        + _js_src("var PNAR_SECTION_KO=", "\nvar _PNAR=")
+        + _js_fn("pnarSectionHtml") + _js_fn("pnarCardHtml") + _js_fn("pnarBodyHtml") + case)
+    rendered, missing, wrong_lane = out.split("\n@@@\n")
+
+    for label in (
+        "왜 들어갔나", "원 시나리오(진입 당시 계획)", "지금 상태",
+        "무효화 조건", "계획상 다음 행동", "리스크 단위(R) 진행",
+    ):
+        assert label in rendered
+    assert "SWING_BREAKOUT" in rendered and "SCN-9001" in rendered
+    assert "슬리브 스윙" in rendered and "POSITION_STYLE_AT_ENTRY" in rendered
+    # 인용 근거는 값과 **원장 출처 실명**을 함께 보인다.
+    assert "인용 근거" in rendered and "shadow_book.positions" in rendered
+    # 오늘 후보로 대체하지 않았다는 사실이 화면에 남는다(조용한 대체 금지).
+    assert "NO_IDENTITY_MATCH" in rendered and "오늘 논지(붙이면 안 된다)" not in rendered
+    assert "ADVISORY_ONLY" in rendered
+    # 없는 포지션은 빈 칸이 아니라 사유다.
+    assert "찾지 못했" in missing or "없습니다" in missing
+    # 같은 식별자라도 비교군 lane 을 요구하면 본장부 서술을 붙이지 않는다(오인 표시 차단).
+    assert "SWING_BREAKOUT" not in wrong_lane
+    assert "찾지 못했" in wrong_lane or "없습니다" in wrong_lane
+
+
+def test_sleeve_performance_tables_render_for_both_markets_in_node_vm(tmp_path) -> None:
+    """A6-④: 국장·미장 슬리브 성과가 4행(DAY/SWING/CORE/UNKNOWN)·판정·결손 사유로 렌더된다."""
+    from dashboard.shadow_perf_reader import ShadowPerfReader
+    from dashboard.us_shadow_perf_reader import UsShadowPerfReader
+
+    kr = ShadowPerfReader(tmp_path / "kr", mode="counterfactual")._by_sleeve([], False)
+    us = UsShadowPerfReader(
+        tmp_path / "usled", tmp_path / "usstate", mode="counterfactual",
+    )._by_sleeve([], {})
+    case = (
+        "const kr={available:false, by_sleeve:" + json.dumps(kr, ensure_ascii=False) + "};\n"
+        "const us={available:false, by_sleeve:" + json.dumps(us, ensure_ascii=False) + "};\n"
+        "process.stdout.write(pfSleevePerfCard(kr)+'\\n@@@\\n'+usSleevePerfBlock(us));\n"
+    )
+    out = _node_run(tmp_path, "desk_sleeve_perf_case", _STUBS
+        + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
+        + _js_fn("sleevePerfTable") + _js_fn("pfSleevePerfCard") + _js_fn("usSleevePerfBlock") + case)
+    kr_html, us_html = out.split("\n@@@\n")
+
+    for html in (kr_html, us_html):
+        assert html.count("<tr><td class=\"l\">") >= 4  # DAY·SWING·CORE·UNKNOWN 4행
+        assert "단타" in html and "스윙" in html and "장투(코어)" in html
+        assert "평균 net R" in html and "최대낙폭(R)" in html
+        assert "INSUFFICIENT" in html          # 사전 등록 판정(표본 0 → 평가 불가)
+        assert "UNSUPPORTED" in html           # CORE 행은 0 이 아니라 측정 불가
+        assert "회전율 UNKNOWN" in html         # 값 없음을 0 으로 채우지 않는다
+        assert "크기 비교하지 말고" in html or "순위표에 세우지 말고" in html
+        assert '<div class="tbl-wrap">' in html
+    # 미장만: 슬리브 선언 계보 스탬프 관측(생산자 미스탬프 사실을 숫자로 남긴다).
+    assert "슬리브 선언 계보" in us_html and "미스탬프" in us_html
+
+
+def test_holdings_card_offers_the_narrative_drilldown_for_both_books() -> None:
+    """D4 배선 락: 보유 표의 국장·미장 행이 모두 서술 드릴다운을 연다(한쪽만 배선되면 red)."""
+    card = _fn("pfHoldingsCard")
+    assert "pnarDrillRow(r.trade_id, 7, 'KR', '')" in card
+    # 미장 표는 본장부와 비교군 arm 이 같은 렌더러를 쓰므로 arm 을 그대로 넘겨야 lane 이 갈린다.
+    assert "pnarDrillRow(r.trade_id, 7, 'US', arm)" in card
+    assert "usTbl(rows, arm)" in card and "function usTbl(rows, arm)" in card
+    assert "/api/position_narrative" in card
+    assert "pfRegimePlanCard(_RPL, pf)" in _HTML  # 슬리브 갭은 portfolio payload 를 받는다
+    assert "pfSleevePerfCard(_PERF)" in _HTML
