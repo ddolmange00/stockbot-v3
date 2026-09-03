@@ -137,7 +137,7 @@ from trade.observe.providers.public_figure_feed import interpret_public_figure_p
 from trade.observe.providers.stock_ownership_radar import build_stock_ownership_radar
 from trade.risk.kill_switch import read_active as read_kill_active
 from trade.risk.kill_switch import read_pause_active
-from trade.shared.contracts.candidate_schema import KeyLevels
+from trade.shared.contracts.candidate_schema import SLEEVES, KeyLevels
 from trade.shared.contracts.dashboard_state import PositionView
 from trade.shared.contracts.external_broker_snapshot import (
     ExternalBrokerContractError,
@@ -800,6 +800,25 @@ def build_performance_section(
 # 끌어오지 않고 화이트리스트 필드만 읽는다 — build_candidates_section 과 동형의 opaque-dict 투영).
 
 
+def _sleeve_of(style_at_entry: Any) -> tuple[str, str]:
+    """진입 시점 style → ``(sleeve, sleeve_source)``. 어휘 SSOT = ``candidate_schema.SLEEVES``.
+
+    슬리브는 **진입 시점** 라벨(``trade/strategy/strategy_spec.py`` ``entry_style_label`` =
+    eod_flatten 이면 ``DAY``, 아니면 ``SWING``)이 소유한다. ``Position.strategy_id`` 는 승격 후
+    값이라 슬리브 대용으로 쓰지 않는다(스윙 승격된 단타를 처음부터 스윙이었던 것으로 위조한다).
+
+    - 부재(``None``) → ``("UNKNOWN", "MISSING")``. ``DAY`` 로 접지 않는다 — 모르는 것을 단타로
+      강등하면 관리 사다리·EOD 청산 해석이 통째로 틀어진다(원칙 D).
+    - 값이 있으나 ``SLEEVES`` 밖 → sleeve 만 ``UNKNOWN``, 소스는 필드 실명을 유지한다(값이 있었는데
+      ``MISSING`` 이라 적으면 부재로 위장하는 것이다).
+    - ``CORE`` 는 ``SLEEVES`` 원소이므로 포트폴리오 장부 행이 같은 view 를 타면 그대로 ``"CORE"`` 다.
+    """
+    if style_at_entry is None:
+        return "UNKNOWN", "MISSING"
+    text = str(style_at_entry).strip().upper()
+    return (text if text in SLEEVES else "UNKNOWN"), "style_at_entry"
+
+
 def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
     """shadow_book.json 의 한 position 레코드 → PositionView dict(+situation/target_policy). 파손=None(skip).
 
@@ -871,6 +890,12 @@ def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
     )
     view["ownership"] = "BOT_SHADOW"
     view["execution_authority"] = "SHADOW_ONLY"
+    # DK-18 S7 A3: 슬리브(단타/스윙) 축. 원장에는 진입 시점부터 있었고(``shadow_lifecycle``
+    # ``_serialize_position`` 의 ``style_at_entry``) 이 화이트리스트에서만 끊겨 표면 소비자
+    # (``position_narrative._sleeve``)가 전건 ``UNKNOWN`` 을 봤다. 값은 원장 그대로 싣고 파생
+    # 라벨은 ``_sleeve_of`` 단일 지점에서만 만든다(재계산·강등 0).
+    view["style_at_entry"] = pos.get("style_at_entry")
+    view["sleeve"], view["sleeve_source"] = _sleeve_of(pos.get("style_at_entry"))
     pending_effects: list[dict[str, Any]] = []
     if isinstance(rec.get("pending_exit"), dict):
         pending_effects.append({"kind": "PENDING_EXIT", "payload": rec["pending_exit"]})
@@ -1873,6 +1898,11 @@ def build_candidates_section(
                 # 지지·저항·매물대·VP 좌표(KeyLevels 계약 그대로) — desk 차트/드릴다운이 소비.
                 # 구 화이트리스트가 통째로 드롭하던 축(생산·영속은 완비였고 표면에서만 끊겼다).
                 "key_levels": _key_levels_view(c),
+                # DK-18 S7 A3: 매매 논리(thesis) 축 — 왜 감시하고/어디서 무효이고/어느 슬리브가
+                # 다루는가. 생산·영속은 완비였고(2026-09-03 후보 173 중 thesis_text 173 ·
+                # invalidation/expected_path/do_not_chase_above 163 · ladder 79 · eligible_sleeves
+                # 173) 이 화이트리스트에서만 끊겨 데스크가 후보를 점수로만 봤다. 필드명은 계약 그대로.
+                **_thesis_view(c),
                 **identity_view,
             }
         )
@@ -2655,6 +2685,52 @@ def _key_levels_view(c: dict[str, Any]) -> dict[str, Any]:
             continue
         out[name] = v
     return out
+
+
+def _thesis_view(c: dict[str, Any]) -> dict[str, Any]:
+    """후보의 **매매 논리(thesis) 축** 투영 — ``candidate_schema`` 계약 필드명·값 그대로(평면).
+
+    소스 = candidate.v1 한 건. ``CandidateItem.to_dict`` 가 non-None/비어있지 않은 키만 실으므로
+    **키 부재 = 미산출**이고, 여기서는 그것을 ``None``(스칼라)·``[]``(집합)으로만 낸다 — 0 이나
+    "없음" 문자열로 강등하지 않는다(원칙 D). 구 후보 파일(필드 전무)도 같은 키 집합을 받는다
+    (소비자 타입 분기 불필요·round-trip 호환).
+
+    축의 의미:
+
+    - ``thesis_text``/``thesis_state``/``thesis_days_tracked`` — 왜 감시하는가·성숙도·추적 일수(W1/W2).
+      ``thesis_text`` 는 시나리오 view(:func:`_scenario_view`)가 이미 쓰는 것과 **같은 필드명**이다.
+    - ``expected_path``/``invalidation``/``do_not_chase_above`` — 기대 시나리오·무효 조건·추격 상한가.
+    - ``ladder_leg1``/``ladder_leg2``/``ladder_leg_source`` — 계획된 2-leg 사다리 좌표(leg1 > leg2).
+    - ``eligible_sleeves`` — 이 후보를 다룰 수 있는 sleeve 집합(``SLEEVES``). ``style`` 과 **별 축**이다:
+      ``style`` 은 단일 primary 셋업 분류라 실측(2026-09-03 후보 173건)에서 173/173 이 ``SWING`` 이었고,
+      단타/스윙 분리는 이 집합(``["DAY","SWING"]`` 95건 · ``["SWING"]`` 78건)이 소유한다.
+
+    trade-inert — 표시·측정용 사실 투영이며 랭킹/사이징/진입 가중에 쓰이지 않는다(원칙 G).
+    """
+    text = c.get("thesis_text")
+    state = c.get("thesis_state")
+    days = c.get("thesis_days_tracked")
+    path = c.get("expected_path")
+    inv = c.get("invalidation")
+    sleeves = c.get("eligible_sleeves")
+    leg_source = c.get("ladder_leg_source")
+    return {
+        "thesis_text": text if isinstance(text, str) else None,
+        "thesis_state": state if isinstance(state, str) else None,
+        # 계약 타입은 int(>=0) — float 로 승격하지 않는다(bool 은 int 하위형이라 명시 제외).
+        "thesis_days_tracked": (
+            days if isinstance(days, int) and not isinstance(days, bool) else None
+        ),
+        "expected_path": path if isinstance(path, str) else None,
+        "invalidation": [v for v in inv if isinstance(v, str)] if isinstance(inv, list) else [],
+        "do_not_chase_above": _finite(c.get("do_not_chase_above")),
+        "ladder_leg1": _finite(c.get("ladder_leg1")),
+        "ladder_leg2": _finite(c.get("ladder_leg2")),
+        "ladder_leg_source": leg_source if isinstance(leg_source, str) else None,
+        "eligible_sleeves": (
+            [v for v in sleeves if isinstance(v, str)] if isinstance(sleeves, list) else []
+        ),
+    }
 
 
 def _read_scenarios(

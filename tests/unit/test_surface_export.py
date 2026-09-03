@@ -3453,6 +3453,175 @@ def test_shadow_position_forecast_trace_passthrough_and_honest_none():
     assert surface_export._shadow_position_view(rec)["forecast_trace"] is None
 
 
+# ── DK-18 S7 A3: 포지션 슬리브 축(style_at_entry) ─────────────────────────────────────────
+@pytest.mark.parametrize("style", ["DAY", "SWING"])
+def test_shadow_position_projects_style_at_entry_and_sleeve(style):
+    """원장의 진입 시점 style 이 표면 행에 원본 그대로 + 파생 sleeve/sleeve_source 로 도달한다."""
+    rec = _shadow_pos_record("005930")
+    rec["position"]["style_at_entry"] = style
+    view = surface_export._shadow_position_view(rec)
+    assert view["style_at_entry"] == style          # 원장 값 그대로(가공 0)
+    assert view["sleeve"] == style
+    assert view["sleeve_source"] == "style_at_entry"
+
+
+def test_shadow_position_sleeve_absent_is_unknown_not_day():
+    """구 book(필드 부재) → UNKNOWN/MISSING. 모르는 것을 DAY 로 접지 않는다(관리 사다리 오해석 방지)."""
+    rec = _shadow_pos_record("005930")
+    assert "style_at_entry" not in rec["position"]
+    view = surface_export._shadow_position_view(rec)
+    assert view["style_at_entry"] is None
+    assert view["sleeve"] == "UNKNOWN"
+    assert view["sleeve_source"] == "MISSING"
+
+
+def test_shadow_position_sleeve_ignores_promoted_strategy_id():
+    """슬리브는 **진입 시점** 라벨 소유 — 승격 후 strategy_id 로 덮어쓰지 않는다."""
+    from trade.strategy.strategy_spec import entry_style_label
+    rec = _shadow_pos_record("005930")
+    rec["position"]["strategy_id"] = "S04_swing_breakout"
+    rec["position"]["style_at_entry"] = "DAY"
+    # 함정 증명: 현재 strategy_id 로 라벨을 만들면 SWING 이 나온다(= 단타가 스윙으로 위조됨).
+    assert entry_style_label("S04_swing_breakout") == "SWING"
+    view = surface_export._shadow_position_view(rec)
+    assert view["strategy_id"] == "S04_swing_breakout"
+    assert view["sleeve"] == "DAY"
+    assert view["sleeve_source"] == "style_at_entry"
+
+
+def test_shadow_position_sleeve_unrecognized_value_keeps_source_name():
+    """어휘 밖 값 → sleeve 만 UNKNOWN. 값이 있었는데 MISSING 이라 적어 부재로 위장하지 않는다."""
+    rec = _shadow_pos_record("005930")
+    rec["position"]["style_at_entry"] = "day-trade"
+    view = surface_export._shadow_position_view(rec)
+    assert view["style_at_entry"] == "day-trade"    # 원장 값 보존(정정·삭제 0)
+    assert view["sleeve"] == "UNKNOWN"
+    assert view["sleeve_source"] == "style_at_entry"
+
+
+def test_shadow_position_core_book_row_keeps_core_sleeve():
+    """CORE 장부 행이 같은 view 를 타면 CORE 로 나온다(SLEEVES 어휘 SSOT — DAY/SWING 로 강등 0)."""
+    from trade.shared.contracts.candidate_schema import SLEEVES
+    assert "CORE" in SLEEVES
+    rec = _shadow_pos_record("005930")
+    rec["position"]["style_at_entry"] = "CORE"
+    view = surface_export._shadow_position_view(rec)
+    assert view["sleeve"] == "CORE"
+    assert view["sleeve_source"] == "style_at_entry"
+
+
+def test_shadow_positions_section_rows_carry_sleeve_axis():
+    """섹션 조립까지 관통(행 화이트리스트 통과 — 대시보드/서술이 읽는 실제 경로)."""
+    rec = _shadow_pos_record("005930")
+    rec["position"]["style_at_entry"] = "SWING"
+    (row,) = surface_export.build_shadow_positions_section(
+        {"positions": {"p1": rec}}
+    )["rows"]
+    assert (row["style_at_entry"], row["sleeve"], row["sleeve_source"]) == (
+        "SWING", "SWING", "style_at_entry",
+    )
+
+
+# ── DK-18 S7 A3: 후보 items 매매 논리(thesis) 축 ──────────────────────────────────────────
+def _thesis_candidate_doc() -> dict:
+    """계약(CandidateItem.to_dict) 산출 그대로를 후보 파일 한 건으로 쓴다 — 필드명 드리프트 가드."""
+    view = dataclasses.replace(
+        _view("005930"),
+        style="SWING",
+        thesis_text="20일 신고가 눌림 후 재돌파 대기",
+        thesis_state="WATCHING",
+        thesis_days_tracked=3,
+        expected_path="BREAK_AND_RUN",
+        invalidation=("LOSE_TRIGGER_LEVEL",),
+        do_not_chase_above=75000.0,
+        ladder_leg1=71000.0,
+        ladder_leg2=70200.0,
+        ladder_leg_source="structure",
+        eligible_sleeves=("DAY", "SWING"),
+    )
+    return {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [view.to_dict()],
+    }
+
+
+def test_build_candidates_section_projects_thesis_axis():
+    sec = surface_export.build_candidates_section(
+        _thesis_candidate_doc(), "KR_PREMARKET_20260615.json", now=_NOW
+    )
+    (item,) = sec["items"]
+    assert item["thesis_text"] == "20일 신고가 눌림 후 재돌파 대기"
+    assert item["thesis_state"] == "WATCHING"
+    assert item["thesis_days_tracked"] == 3
+    assert isinstance(item["thesis_days_tracked"], int)   # 계약 타입 보존(float 승격 0)
+    assert item["expected_path"] == "BREAK_AND_RUN"
+    assert item["invalidation"] == ["LOSE_TRIGGER_LEVEL"]
+    assert item["do_not_chase_above"] == 75000.0
+    assert (item["ladder_leg1"], item["ladder_leg2"]) == (71000.0, 70200.0)
+    assert item["ladder_leg_source"] == "structure"
+
+
+def test_build_candidates_section_eligible_sleeves_is_separate_axis_from_style():
+    """style(단일 primary 셋업)과 eligible_sleeves(적격 sleeve 집합)는 별 축 — 하나로 접지 않는다."""
+    sec = surface_export.build_candidates_section(
+        _thesis_candidate_doc(), "KR_PREMARKET_20260615.json", now=_NOW
+    )
+    (item,) = sec["items"]
+    assert item["style"] == "SWING"
+    assert item["eligible_sleeves"] == ["DAY", "SWING"]
+
+
+def test_build_candidates_section_thesis_axis_absent_is_blank_not_zero():
+    """구 후보 파일(thesis 필드 전무) → 같은 키 집합 + None/빈 리스트. 0·"없음" 강등 0."""
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [{"rank": 1, "symbol": "005930", "context_score": 82.0}],
+    }
+    sec = surface_export.build_candidates_section(doc, "old.json", now=_NOW)
+    (item,) = sec["items"]
+    for field in (
+        "thesis_text", "thesis_state", "thesis_days_tracked", "expected_path",
+        "do_not_chase_above", "ladder_leg1", "ladder_leg2", "ladder_leg_source",
+    ):
+        assert field in item and item[field] is None, field
+    assert item["invalidation"] == []
+    assert item["eligible_sleeves"] == []
+
+
+def test_build_candidates_section_thesis_axis_rejects_corrupt_types():
+    """손상 타입은 스냅샷에 새지 않는다(bool→int 오인·NaN→JSON 오염·비리스트 집합)."""
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [{
+            "rank": 1, "symbol": "005930", "context_score": 82.0,
+            "thesis_text": 12345,                 # 문자열 아님
+            "thesis_days_tracked": True,          # bool 은 int 하위형이지만 일수가 아님
+            "do_not_chase_above": float("nan"),   # 비유한
+            "invalidation": "LOSE_TRIGGER_LEVEL",  # 리스트 아님
+            "eligible_sleeves": ["DAY", 7],       # 비문자열 원소
+            "ladder_leg_source": ["structure"],
+        }],
+    }
+    sec = surface_export.build_candidates_section(doc, "corrupt.json", now=_NOW)
+    (item,) = sec["items"]
+    assert item["thesis_text"] is None
+    assert item["thesis_days_tracked"] is None
+    assert item["do_not_chase_above"] is None
+    assert item["invalidation"] == []
+    assert item["eligible_sleeves"] == ["DAY"]
+    assert item["ladder_leg_source"] is None
+    json.dumps(sec)   # NaN 이 새면 여기서 값이 남는다
+
+
+def test_build_candidates_section_thesis_axis_not_in_top_rows():
+    """top 표는 기존 화이트리스트 그대로(A3 범위 = items). top 소비자 계약 무변경."""
+    sec = surface_export.build_candidates_section(
+        _thesis_candidate_doc(), "KR_PREMARKET_20260615.json", now=_NOW
+    )
+    (row,) = sec["top"]
+    assert "thesis_text" not in row and "eligible_sleeves" not in row
+
+
 def test_market_context_projects_posture_layer():
     """다층 국면(owner 2026-07-19): posture 라벨 + 단기 메트릭이 표면에 도달·부재는 honest None."""
     board = {
