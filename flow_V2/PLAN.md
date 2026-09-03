@@ -1880,6 +1880,15 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   는 phase 게이트가 없다(진입만 REGULAR 게이트). 실 러너는 가격을 날조하지 않고 브로커가 거부/큐잉으로 심판하므로
   섀도우와 맹목 파리티는 부적절 — stale 강제청산의 장외 제출 가능성만 별도 판단(order-path = safety-auditor +
   owner 승인 대상, Phase 6 이전 미가동).
+  **교차검수(2026-09-03, codex + safety-auditor, S1 커밋 2b0fd688) accepted → 후속 코더 배정**: [codex S1] US stale
+  강제청산이 저장된 장외 mark 를 체결가로 씀(run_tick 이 on_quote 전에 force_close_stale) · [codex S1] KR 등록 스냅샷을
+  "배치 후 위 프린트"로 인정(look-ahead) · [codex S2] raise-only no-op 영수증 오기록 · [audit F1 S2] US 장외 프린트가
+  계획 사망(consumed)·seen_above 를 확정하는 비대칭(KR 은 observe_loop 조기 반환으로 무해) · [audit F4 S2] KR leg2+
+  선마킹 후 psr≤0 skip = 갭관통 손실 삭제(live 200주 vs shadow 100주) · [audit F3 S3] 구 book seen_above={} 복원이
+  매수자 유리(낙관) → 3상태(UNKNOWN=계획가) · [audit L1 S3] KR RUNNER 구조 트레일 마크 가드 부재(US 는 가드) ·
+  [audit L4 S2] fill 모델 revision 미승격 → KR v3·US 확인 · [audit F2 S3] stale anchor 장외 갱신 · [audit F5 S3]
+  부모 커밋 daf56403 이 S1-US 테스트 7건으로 일시 red(메시지 각인·히스토리 정정은 owner 판단). 기각 = SL 인하
+  경로 0(320케이스 probe)·live 청산 차단 없음. 잔여 관찰 = mark_price fail-loud 의 live 틱 격리 여부 미확인(L3).
 - [~] **S2 관측 배선(수리 효과를 볼 눈)** — ① 완료(커밋 90842f29: band_transitions-<date>.jsonl · 28필드 ·
   observe/order 러너+리플레이 sink · retention 등록 · pre-entry reeval 경로는 S3 에서 같은 원장 통합) · ②~⑤ 진행:
   ①KR band ABORT 원장 — 사유(invalidation/price_stop)·마크·
@@ -1942,7 +1951,11 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   60)·sector_leading 0 → "3축 이상 = A" 시 13건(7.5%). A 그룹은 역행 잔차 ≥75분위 비율 58% vs 나머지 32% —
   약한 양의 관계·독립 정보. ④검색식 레벨 부정 영수증(`SCREENER_*_DIED_AT_Gn`) 부재 → 신설 대상. 아카이브 생존편향
   각인(폐지종목 0). forward edge 는 미검증 — measure-then-weight 사전 등재 필수.
-- [ ] **S8 KRX 의존 축 Open API 이관**: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
+- [~] **S8 KRX 완전 제거(owner 2026-09-03 "krx 완전히 빼고")** — S8-b(전시장 캐시·breadth·팩터 → Open API 1차·
+  아카이브 2차 · Open API probe 9/2 KOSPI 943·KOSDAQ 1,822행) · S8-c(측정 도구 4종+리플레이 아카이브 단일 경로·
+  PENDING 정직·analyze_stock 공매도 UNSUPPORTED) 코더 완료·lead 통합 검증 대기 · S8-a(라이브 봉 경로 KIS 승격·멤버십
+  SSOT·RS/팩터 provider 유니버스 주입) 진행 · S8-d(EOD 래퍼 --bars-archive 배선·resim/entry_selection·probe 삭제)
+  진행 · 최종 purge(krx_session·probe_krx_auth·pyproject pykrx·containment 테스트 반전)는 lead 일괄: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
   (`krx_openapi_client` 확장·owner 전서비스 구독) 로 1차 소스 전환, MDC 로그인은 공매도 잔고만 잔류
   (Open API 미제공 실측 2026-09-03). `membership_as_of` 후보 파일·화면 노출(현 8/28 동결이 OK/LIVE/
   coverage 1.0 으로 위장) + 공매도 provider None 무로그 → 사유 health.
