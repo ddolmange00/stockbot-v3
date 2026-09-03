@@ -51,7 +51,7 @@ PHASES.md
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
 현재: **[2026-09-03 — DK-18 정밀 자동매매 완성 캠페인 1일차(owner /goal 위임 · lead 지휘 · 코더 20여 팀 병렬 · 커밋 46건)]**
-전체 unit+integration **17,315 collected · 17,296 passed · 19 skipped · fail/error 0 · exit 0**(2분할 게이트, HEAD 13f01e13 + S8-e 진행 중).
+전체 unit+integration **17,315 collected · 17,296 passed · 19 skipped · fail/error 0 · exit 0**(2분할 게이트, HEAD 13f01e13; 이후 S8-e 커밋 921c9039·a76bab59 는 영향 테스트 501건 exit 0).
 **KRX 완전 제거**(owner 결정 — MDC 계정 CD007 잠금·해제 불가): pykrx import 0·실행 토큰 0(tokenize 가드), 라이브 = KIS 1차 ·
 KRX Open API 벌크(키 방식) · `orca/data/bars/kr.sqlite3` 아카이브(Creon 수집·수동 EOD), 측정 도구 4종·EOD 래퍼·LAB 리플레이
 아카이브 단일 경로, 공매도 잔고만 UNSUPPORTED 정직. RS/팩터 유니버스 주입으로 "꿀종목" 검색식 5종 0발화 근본(RS 맵 11일 중 9일
@@ -71,8 +71,8 @@ position_narrative)·꿀종목 선별층(역행 강도 = 잔차 모멘텀 하락
 원장 사건 없음·슬리브 예산 ADVISORY_ONLY·D5 LLM overlay OFF.
 **미완료/승인 경계(정직)** = 오늘 산출 전부 **실가동 미실측**(러너·대시보드·분석 워커 재기동 = owner 승인 대기; 재기동 후 첫 세션의
 `band_transitions-<date>.jsonl`·`scenario_evaluations/`·fallback 매니페스트 `selection_source`·Open API 1차 설치 후
-`market_context` 실물 확인이 완료 조건) · S8-e(데이터층 감사: KIS 스윕 조정기준 정직화·history() 1.7s·캐시 envelope v2·빈 캐시
-복구·spine 스테일 게이트) 진행 · 잔여 등재 = 섹터 RS 수치축 소스 부재·등급 정산기·COUNTER_TREND registry·narrative_coverage 분자·
+`market_context` 실물 확인이 완료 조건) · S8-e 완료(데이터층 감사: 스윕 원주가/히스토리 수정주가 분리·캐시 envelope v2·빈 캐시 복구·history()
+2.23s→0.8ms·spine 스테일 게이트·breadth 계보 후보파일 배선) · 잔여 등재 = 섹터 RS 수치축 소스 부재·등급 정산기·COUNTER_TREND registry·narrative_coverage 분자·
 us_order_runner gates 미주입(LIVE·보수)·approval revision v4. owner 액션 = `data/state/krx_auth_lockout.json` 삭제·`.venv` pykrx
 제거·루트 리플레이 잔재 로그 9개. 상세 = `flow_V2/PLAN.md` **DK-18**.
 

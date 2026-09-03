@@ -1969,7 +1969,19 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   latest_completed(9/2) 로 보고 → spine 끝 날짜 각인·스테일 게이트 · [S2] breadth provenance NON_TRADING_DAY 도달 불가·소비자 0 ·
   [S2] `_probe_daily_provider` fail-loud × `_with_retry` 3 × 러너 3 = 스윕 최대 9회 증폭(~24,500콜) → 스윕 실패 시 재시도 억제 ·
   [S2] turnover=close×volume 상향 편향(중앙 +0.29%·임계 flip 5~8건·공식 ACC_TRDVAL/MKTCAP 을 5필드 캐시가 폐기) → 캐시 v2 에
-  공식값 보존 · S3 문서 드리프트 다수(live_providers 405/651·verdict_runner·archive_bar_source·worker 1985). S2-2("trade/ 안
+  공식값 보존 · S3 문서 드리프트 다수(live_providers 405/651·verdict_runner·archive_bar_source·worker 1985). **→ S8-e 완료(커밋
+  921c9039·a76bab59, 코더 opus + lead 재검증)**: 스윕 원주가(`_ADJ_RAW="1"`)/history 수정주가(별도 저장소) 계약 분리 ·
+  캐시 envelope v2(source·price_basis·coverage·membership_as_of·failed_symbols·official ACC_TRDVAL/MKTCAP·v1 은 UNKNOWN 판독) ·
+  확정 basis 2종 혼재 → series omit + `market_ohlcv_cache_basis_mixed` · history() 재구축·write-through 제거(무네트워크 벤치
+  2.2287s→0.0008s/호출, 트레이드오프 = 종목당 KIS +1 콜 계산치) · 근거 없는 빈 캐시 재fetch + 빈 응답 파일 미생성 · 선점
+  우선순위 Open API > 아카이브 > KIS 스윕(덮기 금지·결손 보충만) · 스윕 프로세스 내 실패 마커 + 실패 비율 systemic(20/0.5) +
+  러너 probe 쿨다운 300s(억제도 실패로 재-raise) · 공식 turnover 소비(`krx_universe` 1차·`turnover_source` 각인) · spine 지연
+  1세션 초과 STALE+`FACTOR_INDEX_SPINE_STALE` · breadth `_seal()` 전 경로 계보 + `source_evidence()` + **후보 파일 배선(lead
+  1줄 + 회귀 락 `test_breadth_provider_evidence_lands_in_scan_run_evidence`)** · 아카이브 `asof`=커버리지 끝 · 낡은 주석 4곳.
+  실데이터 read-only probe: 캐시 639파일 전부 v1(UNKNOWN 정직) · 빈 파일 214 중 XKRX 세션일 20260603·20260717(감사 지목 일치),
+  tmp 복제 마이그레이션 212 봉인(주말 182·휴장 30)·2 재판정. 잔여(정직): 기존 v1 파일 basis 소급 불가(UNKNOWN 유지) ·
+  공식 MKTCAP 축 교체는 측정 후 별도 · systemic ratio·min_attempts·spine lag·cooldown = UNMEASURED_PRIOR · 실 KIS/Open API
+  호출 미실측(러너 승인 대기). S2-2("trade/ 안
   authenticate_krx 잔존")는 a07e0c8d 시점 사실이나 HEAD 에선 S8-c 로 0건(lead grep 재확인): ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
   요구 모순 해소(`prepare_shadow_evaluations.py:155` — 후보 pin 봉 기준 as-of 정합으로 재정의) ②재시도
   루프 `retryable==0` 완료 오판(`runner.py:1129`) + 멱등 job 재제출 예외(`analyze_symbol_jobs.py:337`)
