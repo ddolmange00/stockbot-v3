@@ -1840,6 +1840,81 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   다음 장전 스캔 후 OK 전환·judgment 첫 등록 확인) ⓒUS 축(SPY 레짐)·플레이북 배치 forward 성과
   측정은 표본 축적 후.
 
+### DK-18 — 정밀 자동매매 완성 캠페인 (owner /goal 2026-09-03 · 지휘관 = lead Fable · 일꾼 opus/sonnet/codex)
+
+owner 발화(원문): *"권고 수리순서대로 가는데 지금 하는김에 진짜 한번 제대로 하면서 개선할거 있나 파악해서
+더 보완할거 보완하고 우리가 구축해둔 데이터 소스들 최대한 활용하면서 매매할 수 있도록 … 단타+스윙+장투
+이 세가지를 적절하게 섞으면서 가야 … 하락장일때에도 오를 종목은 오르거든 그런 꿀종목들 골라내고 시장분석도
+정교하게 하면서 단타,스윙,장투 섞은 포트폴리오 구축하고 구축 계획 브리핑도 보여주면서 보유중인 포지션은
+왜 들어갔는지 어떤 시나리오인지 정교하게 풀어내는 그런 진짜 정교,정밀한 자동매매 봇이 되어야해"*
+
+착수 근거 = 2026-09-03 4팀 검수(KRX 근본원인 / KR 체인 / US 체인 / 선별·가시성) + lead 실코드 재검증.
+핵심 적발: KR 진입 0 = 3중 차단(개장 전 68% 오발화 ABORT+24h 쿨다운 → evaluation 행 만성 0 → LLM WAIT
+단일실패점) · US 진입 품질 계층 부재(즉시/대기/무효 없음·6체결 중 5건 즉시 시장가·장외 $45 스톱아웃이
+손실 88%) · KR/US 공통 체결가 진실성 미폐쇄 · KRX = CD007 계정 잠금(러너 재시도가 잠금 자가 연장).
+
+**경계(불변)**: 주문 능력·kill·env·실주문 무접촉(SHADOW_ONLY) · 러너 재기동은 owner 승인 · 새 계획 파일
+신설 금지(이 항목이 캠페인 SSOT) · 측정 없는 가중 금지(family_scores 등 신호 가중은 forward 후) ·
+안전 불변식(SL 인하 금지·anti-martingale·계획 1회 실행)은 제거·완화 대상 아님.
+
+**검증 게이트(슬라이스 공통)**: 실패 재현 테스트 → 최소 수정 → 영향 pytest+ruff → S1/S3/S5 는
+safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코드 재검증 → 커밋(슬라이스당 1).
+완료 = 러너 재기동(승인) 후 실가동 실측으로만 선언.
+
+- [x] **S0 KRX 진단층·서킷 브레이커** — 서버 `_error_code` 노출·계정상태 backoff 마커·만료 재로그인
+  결함 봉쇄(커밋 fix(krx)). **owner 액션** = KRX 잠금 해제·env KRX_PW 갱신(내가 못 하는 이유: 계정·env
+  소관). 잔여 = 측정 슬롯 이중 로그인(scan_orchestration:640 fail-soft vs live_providers:107 fail-loud)
+  단일화 → S8.
+- [ ] **S1 체결·청산 가격 진실성(0순위 — 이후 모든 표본의 전제)**: ①US 장외 관리/청산 게이트 —
+  `us_shadow_runner` 가 phase≠REGULAR 에 보유 심볼 관리 변이·스톱 체결을 평가하지 않는다(KR SH-10
+  `is_kr_manage_session` 파리티; 실사고 PBA 19:17 ET $45.00 vs 당일 저가 $48.44, -8.95R) ②KR 계획가
+  체결 정직화 — `shadow_lifecycle.py:2685` `price<=trigger` 를 계획가로 체결하던 것을 US seen_above 와
+  동형(위→아래 관통 touch 만 계획가, marketable 은 관측가)으로 ③KR MFE 계획가 시딩 제거 + 본전 arm
+  `armed<price` 가드(`shadow_lifecycle.py:2984`·`position_manager.py:394`·`stop_manager.py`) ④US 무효화
+  계획 재등록 차단 — plan_stop 관통 reap 도 consumed 로 각인(`us_shadow_book.py:438` — probe 재현: 재등록
+  후 스톱 위 2센트 회복 시 204주 전량·실현 R 1/100). 각 건 실패 재현 테스트 선행.
+- [ ] **S2 관측 배선(수리 효과를 볼 눈)**: ①KR band ABORT 원장 — 사유(invalidation/price_stop)·마크·
+  좌표를 `scenario_queue.advance_band` 전이마다 기록(현재 개별 로그 0 — 104건 몰살이 무성) ②US
+  `summary["approval_gaps"]`/`scenario_gaps`(계산 후 소비 0) 러너 stdout+surface 출력 ③비교장부
+  (comparison_arms) 손익·포지션을 러너 한 줄 보고와 데스크에 노출(현 `net_total=$0.00` 이 -$900.98 을
+  가림) ④`analysis_job_submit_failed` 예외 사유·타입 보존 ⑤`candidate_file_expired` 과거일 노이즈 제거.
+- [ ] **S3 KR 차단 A 해소(진입 모수)**: ①`scenario_invalidation_hit` 에 trigger_ref 전달 + pre-entry
+  상태(WATCH/APPROACH)에서 `trigger_level_break` 미적용(돌파 전 = 진입가 아래가 정상) ②pre-entry
+  `mark<=stop` ABORT 제거(스톱은 체결 이후 좌표) — `band_advance.py:117` ③쿨다운 앵커·기간 —
+  abort 벽시계 24h 가 당일·익일 프리마켓까지 봉쇄하던 것을 "당일 세션 내 재적재 허용 + 익일 새 증거
+  통과"로(`_fresh_evidence_bypasses_cooldown` 역산과 원자적 변경) ④RVOL None→0 강등 제거
+  (`observe_loop.py:2338 _finite_or_zero`) + 기록 dedup 을 "(거래일,심볼) 첫 1건"에서 장중 실측 포함으로
+  ⑤빈 candidate_type 의 `recorded_as_identity` → 상류(분류기) 원인 수리.
+- [ ] **S4 US 수익성 게이트**: ①계획 시점 cost/R 하한(왕복 0.50% 가 1R 을 먹는 계획 거부 — 12건 중
+  6건 0.65~1.02) ②섹터/상관 집중 캡(12건 중 9건 단일 팩터) + 1R 예산이 실제 바인딩하도록 notional cap
+  과의 우선순위 정리 ③`top_n=25` env 승격 + 스카우트 통과 835 중 적정 폭 실측 ④S02 눌림 시드 기하
+  (leg2 < stop 무조건 탈락 43%) 수정 ⑤S01/S04 미발화(전 이력 0) 원인 = U7-a 분봉 생산자 실측.
+- [ ] **S5 승인 배선(진입 권한)**: ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
+  요구 모순 해소(`prepare_shadow_evaluations.py:155` — 후보 pin 봉 기준 as-of 정합으로 재정의) ②재시도
+  루프 `retryable==0` 완료 오판(`runner.py:1129`) + 멱등 job 재제출 예외(`analyze_symbol_jobs.py:337`)
+  ③**owner 정책 결정 필요**: LLM stance≠SELECTIVE → 진입 0 / US LLM 실패 → 결정론 baseline 까지 0.
+  권고 = 결정론 baseline 을 LLM 과 독립 발행(대조군 관측 보장) + LLM 은 선택 가산(권한 아님)으로 재정의
+  — 진입 권한 설계라 owner 승인 후 착수. ④US 비교 arm 2개 항등(n=1) 정직 표기.
+- [ ] **S6 진입 3분기 US 이식 + 화면 배선**: ①US 에 KR `trigger_intent`(immediate/watch/queue)·
+  `wait_better`·conviction 소비를 이식(현재 resting limit 2개가 전부 · JNJ 1·2차 동일 틱 동일가 체결)
+  ②화면 3건 — 스캔 종류별 그룹/필터(`desk.html:6376 wlFilterChips` 패턴·`intake_by_playbook` 이미
+  surface 도달)·`scan_strategies` 전량 태그·KR `candidate_types`/단타·스윙 점수 컬럼(US 표 선례,
+  `surface_export.py:1843` 화이트리스트 3필드 추가) ③US-14 `risk_definition_mismatch` ERROR 상시화 정리.
+- [ ] **S7 owner 신규 요구(정밀 봇)**: (a) **3-슬리브 포트폴리오**(단타/스윙/장투) — DK-17 regime_plan
+  의 공격/코어/현금 3슬리브를 지평 3슬리브로 재정의(이원화 금지·같은 플랜 파일), 슬리브별 예산·회전
+  목표·국면별 tilt, 월 적립 시나리오(owner "매달 꾸준히") (b) **꿀종목 선별층** — family_scores 입력을
+  결정론 confluence(screener hit 수·candidate_types 수·support_zone_count·섹터 RS)로 채워 A/B/C 후보
+  등급 산출(가중은 forward 후 — 초기는 등급 표시·측정 등재만) + `SCREENER_MEGA_MULTIDAY` 14일 0발화
+  임계 실측 + **하락장 역행 강도 축**(지수 하락일 상대수익·52주 신고가 근접) (c) **시장분석 정교화** —
+  국면 실판정 실측(DK-17ⓑ)·섹터 RS 수치축 KRX MDC→Open API 이관·US SPY 국면 (d) **구축 계획 브리핑 +
+  보유 포지션 시나리오 서술** — 포트폴리오 탭에 "왜 이 배분인가"(국면·슬리브·후보 근거) + 보유 포지션마다
+  진입 근거·시나리오·무효화 조건·다음 액션을 원장 사실(thesis_text·scenario·ladder)로만 서술(LLM 은
+  요약, 날조 금지).
+- [ ] **S8 KRX 의존 축 Open API 이관**: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
+  (`krx_openapi_client` 확장·owner 전서비스 구독) 로 1차 소스 전환, MDC 로그인은 공매도 잔고만 잔류
+  (Open API 미제공 실측 2026-09-03). `membership_as_of` 후보 파일·화면 노출(현 8/28 동결이 OK/LIVE/
+  coverage 1.0 으로 위장) + 공매도 provider None 무로그 → 사유 health.
+
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
 아래 SH-1~SH-9는 삭제하거나 완료로 위장하지 않는다. 기존 Shadow 안전·전략·체결·성과 작업계약으로
@@ -2696,9 +2771,12 @@ finite 로 응답 ②bars_held 원천(seen_trading_dates)이 달력 날짜라 �
 
 ## 4. 현재 착수 순서
 
-1. **DK 트랙(데스크 단독 완결) 최우선** — 대표님 방향 재정의(2026-08-16). 순서 = DK-1(단독 데이터
+1. **DK-18 정밀 자동매매 완성 캠페인 최우선**(owner /goal 2026-09-03) — 슬라이스 순서 S1(진실성)→S2(관측)
+   →S3(KR 차단 A)→S4(US 수익성)→S5(승인·owner 정책)→S6(3분기 이식·화면)→S7(3-슬리브·꿀종목·브리핑)→S8
+   (Open API 이관). S0(KRX) 완료. 러너 재기동은 각 슬라이스 검증 후 owner 승인으로만.
+2. **DK 트랙(데스크 단독 완결)** — 대표님 방향 재정의(2026-08-16). 순서 = DK-1(단독 데이터
    플레인) ∥ DK-2(봉 정합·깊이) → DK-3(공시·LLM) → DK-4(UI) → DK-5(포폴 구성) → DK-6(exe 셸).
-2. **다음 승인 경계 유지** — Phase 4 자동매매 consumer·runner 재기동·cohort ARM은 백테스트·스캔전략·
+3. **다음 승인 경계 유지** — Phase 4 자동매매 consumer·runner 재기동·cohort ARM은 백테스트·스캔전략·
    시나리오 검증 완전 통과와 대표님 별도 승인 전 시작하지 않는다.
 
 Phase 4 Shadow backlog, 자동매매 재기동, live 주문, 토스 표면은 DK 트랙을 앞지르지 않는다.
