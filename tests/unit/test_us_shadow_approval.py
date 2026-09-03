@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
 from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from trade.shared.contracts.instrument_evidence import CandidateEvidence
 from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
@@ -13,11 +15,13 @@ from us_trade.entry.us_scenario import UsShadowSizing
 from us_trade.infra.us_shadow_approval import (
     US_APPROVAL_FILENAME,
     UsAnalysisIdentity,
+    UsShadowApprovalError,
     UsShadowApprovalGate,
     UsShadowApprovalIdentity,
     UsShadowComparisonGate,
     _manifest_id,
     deactivate_us_shadow_approval,
+    fallback_us_shadow_approval,
     load_us_analysis_identity,
     publish_us_shadow_approval,
     scenario_revision,
@@ -300,6 +304,133 @@ def test_fallback_selection_is_capped(tmp_path, monkeypatch) -> None:
     )["scenarios"]) == 5
 
 
+def test_llm_failure_fallback_invents_no_model_provenance(tmp_path) -> None:
+    """S5-⑥ #5: 실패 경로가 모델·프롬프트·사실 지문을 지어내지 않는다(계보 날조 금지).
+
+    구 코드는 ``source_model="NO_MODEL"``·``source_fact_fingerprint="deactivated-<sha256>"`` 을
+    만들어 selection_lineage → 거래 원장 ``llm_selection`` 까지 스탬프했다. 없는 계보는 None 이고,
+    fallback 표본의 신원은 모수 지문 + 선택 규칙이 증명한다.
+    """
+    universe = [(index, _peer(index)) for index in range(1, 3)]
+
+    manifest = fallback_us_shadow_approval(
+        tmp_path,
+        now=_NOW,
+        reason="UsLlmSelectionUnavailable: US LLM batch 1/1 failed: 1:PromptBudgetExceeded",
+        comparison_universe=universe,
+    )
+
+    assert manifest["active"] is True
+    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    assert manifest["llm_status"] == "FAILED"
+    assert manifest["source_model"] is None
+    assert manifest["source_prompt_revision"] is None
+    assert manifest["source_fact_fingerprint"] is None
+    assert manifest["source_plan_id"] is None
+    assert "PromptBudgetExceeded" in manifest["llm_failure_reason"]
+    assert manifest["deactivation_reason"] is None
+    assert manifest["baseline_publish_error"] is None
+    # 오류 문자열 다이제스트가 계보 필드로 둔갑하지 않는다.
+    assert "deactivated-" not in json.dumps(manifest)
+
+    gate = UsShadowApprovalGate(tmp_path)
+    assert gate.authorize(_peer(1), now=_NOW) is None
+    lineage = gate.selection_lineage(_peer(1), now=_NOW)
+    assert lineage is not None
+    assert lineage["model"] is None and lineage["fact_fingerprint"] is None
+    assert lineage["cohort"] == "DETERMINISTIC_FALLBACK"
+    assert lineage["llm_status"] == "FAILED"
+    assert lineage["manifest_id"] == manifest["manifest_id"]
+    assert lineage["selection_rule"] == "candidate_rank_asc_then_symbol_scenario.v1"
+    assert lineage["universe_fingerprint"] == manifest["comparison"]["universe_fingerprint"]
+
+
+def test_llm_selection_still_requires_its_full_provenance(tmp_path) -> None:
+    """계보 완화는 결정론 fallback 전용이다. LLM 선택은 모델 신원 없이 발행되지 않는다."""
+    for missing in ("source_model", "source_prompt_revision", "source_fact_fingerprint"):
+        lineage = {**_LINEAGE, missing: None}
+        with pytest.raises(UsShadowApprovalError):
+            publish_us_shadow_approval(
+                [_identity()],
+                state_dir=tmp_path,
+                generated_at=_NOW,
+                source_plan_id="llm-us-plan-1",
+                **lineage,
+            )
+
+
+def test_llm_selected_manifest_without_model_is_fail_closed_at_the_gate(tmp_path) -> None:
+    """LLM 팔로 표기된 manifest 의 모델 결손은 게이트에서 fail-closed 다(수기 편집 방어)."""
+    publish_us_shadow_approval(
+        [_identity()],
+        state_dir=tmp_path,
+        generated_at=_NOW,
+        source_plan_id="llm-us-plan-1",
+        **_LINEAGE,
+    )
+    path = tmp_path / US_APPROVAL_FILENAME
+    doc = read_json_or_none(path)
+    assert isinstance(doc, dict)
+    doc["source_model"] = None
+    doc["manifest_id"] = _manifest_id(
+        {key: value for key, value in doc.items() if key != "manifest_id"}
+    )
+    write_json(path, doc)
+
+    assert UsShadowApprovalGate(tmp_path).authorize(_identity(), now=_NOW) == (
+        "approval_manifest_invalid"
+    )
+
+
+def test_fallback_lineage_without_a_selection_rule_is_refused(tmp_path) -> None:
+    """fallback 표본의 필수 계보(manifest_id·모수 지문·선택 규칙) 결손 = 계보 없음(진입 불가)."""
+    fallback_us_shadow_approval(
+        tmp_path, now=_NOW, reason="RuntimeError: ollama down",
+        comparison_universe=[(1, _peer(1))],
+    )
+    path = tmp_path / US_APPROVAL_FILENAME
+    doc = read_json_or_none(path)
+    assert isinstance(doc, dict)
+    doc["comparison"]["universe_fingerprint"] = None
+    doc["manifest_id"] = _manifest_id(
+        {key: value for key, value in doc.items() if key != "manifest_id"}
+    )
+    write_json(path, doc)
+
+    gate = UsShadowApprovalGate(tmp_path)
+    assert gate.authorize(_peer(1), now=_NOW) is None  # 선택 자체는 매니페스트에 있다
+    assert gate.selection_lineage(_peer(1), now=_NOW) is None  # 그러나 측정 불가 → 계보 없음
+
+
+def test_baseline_publish_failure_is_imprinted_not_swallowed(tmp_path) -> None:
+    """S5-⑥ #12: baseline 발행이 계약 위반으로 실패하면 사유를 각인하고 fail-closed 한다."""
+    duplicate = [(1, _peer(1)), (2, replace(_peer(1), scenario_revision="us-scenario-dup"))]
+
+    manifest = fallback_us_shadow_approval(
+        tmp_path, now=_NOW, reason="RuntimeError: ollama down", comparison_universe=duplicate,
+    )
+
+    assert manifest["active"] is False and manifest["scenarios"] == []
+    assert "comparison universe symbols must be unique" in manifest["baseline_publish_error"]
+    assert "UsShadowApprovalError" in manifest["baseline_publish_error"]
+    assert "ollama down" in manifest["llm_failure_reason"]
+    assert "deterministic baseline publish failed" in manifest["deactivation_reason"]
+    assert UsShadowApprovalGate(tmp_path).authorize(_peer(1), now=_NOW) == (
+        "approval_manifest_invalid"
+    )
+
+
+def test_llm_failure_without_a_universe_stays_fail_closed(tmp_path) -> None:
+    manifest = fallback_us_shadow_approval(
+        tmp_path, now=_NOW, reason="RuntimeError: ollama down",
+    )
+
+    assert manifest["active"] is False and manifest["scenarios"] == []
+    assert manifest["llm_status"] == "FAILED"
+    assert "ollama down" in manifest["llm_failure_reason"]
+    assert "no proven deterministic universe" in manifest["deactivation_reason"]
+
+
 def test_deactivation_without_a_universe_stays_fail_closed(tmp_path) -> None:
     manifest = deactivate_us_shadow_approval(
         tmp_path, now=_NOW, reason="RuntimeError: ollama down",
@@ -308,6 +439,9 @@ def test_deactivation_without_a_universe_stays_fail_closed(tmp_path) -> None:
     assert manifest["active"] is False and manifest["scenarios"] == []
     assert manifest["llm_status"] == "FAILED"
     assert manifest["deactivation_reason"] == "RuntimeError: ollama down"
+    # 무결성 계열의 fail-closed 는 LLM 실패 사유가 아니다(원인 계열을 섞지 않는다).
+    assert manifest["llm_failure_reason"] is None
+    assert manifest["source_model"] is None and manifest["source_plan_id"] is None
     # 비활성 manifest 는 승인 자체가 없다(fail-closed).
     assert UsShadowApprovalGate(tmp_path).authorize(_identity(), now=_NOW) == (
         "approval_manifest_invalid"

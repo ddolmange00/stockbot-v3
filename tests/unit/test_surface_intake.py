@@ -12,6 +12,9 @@ from pathlib import Path
 
 import trade.strategy.watchlist as wl
 from trade.application.operator_commands import (
+    BASELINE_WATCHLIST_ACTOR,
+    BASELINE_WATCHLIST_REQUEST_PREFIX,
+    PROPOSAL_ONLY_DETAIL,
     submit_llm_watchlist_proposals,
     submit_watchlist_command,
 )
@@ -68,6 +71,55 @@ def test_intake_applies_exact_llm_watch_receipt_as_auto_registration(tmp_path: P
     assert record.action_state == "setup_wait"
     assert record.registration_provenance.source_context == "AUTO"
     assert record.registration_provenance.scenario_id == "sc-1"
+
+
+def test_deterministic_fallback_manifest_never_grows_the_watchlist(tmp_path: Path) -> None:
+    """S5-⑥ #10: fallback 날에는 등록 요청 자체가 없으므로 관심종목이 자동으로 늘지 않는다."""
+    state = tmp_path / "state"
+    submit_llm_watchlist_proposals(
+        state,
+        manifest={
+            "active": True,
+            "manifest_id": "shadow-manifest-fallback",
+            "source_model": None,
+            "selection_source": "DETERMINISTIC_FALLBACK",
+            "llm_status": "WAIT",
+            "scenarios": [{
+                "priority": 1, "symbol": "005930", "candidate_id": "cand-1",
+                "scan_run_id": "scan-1", "bar_revision": "bars-1",
+                "scenario_id": "sc-1", "scenario_revision": "sc.rev1", "conviction": None,
+            }],
+        },
+        created_at="2026-08-09T01:00:00+00:00",
+    )
+
+    assert list(watchlist_requests_dir(state).glob("*.json")) == []
+    assert consume_watchlist_requests(state, on_date="2026-08-09") == 0
+    assert "005930" not in _load(state)
+
+
+def test_intake_refuses_a_proposal_only_marker_that_reaches_it(tmp_path: Path) -> None:
+    """방어선 이중화: 제안 전용 어휘의 마커가 어떤 경로로든 도달해도 멤버십은 만들지 않는다."""
+    state = tmp_path / "state"
+    receipt = submit_watchlist_command(
+        state,
+        action=CommandAction.ADD_WATCHLIST,
+        symbol="005930",
+        actor=BASELINE_WATCHLIST_ACTOR,
+        reason="DETERMINISTIC_FALLBACK WATCH proposal | manifest=m1",
+        request_id=f"{BASELINE_WATCHLIST_REQUEST_PREFIX}deadbeef",
+        created_at="2026-08-09T01:00:00+00:00",
+    )
+    assert len(list(watchlist_requests_dir(state).glob("*.json"))) == 1
+
+    assert consume_watchlist_requests(state, on_date="2026-08-09") == 0
+
+    assert "005930" not in _load(state)
+    assert list(watchlist_requests_dir(state).glob("*.json")) == []
+    closed = SurfaceCommandReceiptStore(state).load(receipt.request_id)
+    assert closed is not None
+    assert closed.status is CommandReceiptStatus.REJECTED
+    assert closed.detail == PROPOSAL_ONLY_DETAIL
 
 
 def test_intake_add_marker_stamps_classification_in_one_save(tmp_path: Path) -> None:

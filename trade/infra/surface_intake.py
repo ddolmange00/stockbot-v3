@@ -17,6 +17,11 @@ from trade.application.nominate_candidate import (
     EvaluationRequestState,
     ScenarioEvaluationStore,
 )
+from trade.application.operator_commands import (
+    BASELINE_WATCHLIST_ACTOR,
+    BASELINE_WATCHLIST_REQUEST_PREFIX,
+    PROPOSAL_ONLY_DETAIL,
+)
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioState, ScenarioStoreError
 from trade.infra.surface_command_receipts import (
     CommandAction,
@@ -56,11 +61,31 @@ _MANUAL_SOURCE = "manual"
 _VALID_ACTIONS = ("add", "remove")
 
 
+def _is_proposal_only(payload: dict) -> bool:
+    """결정론 baseline 제안은 멤버십을 만들지 않는다(DK-18 S5-⑥).
+
+    생산자(:func:`trade.application.operator_commands.submit_llm_watchlist_proposals`)는 fallback
+    선택에 마커를 아예 쓰지 않으므로 정상 경로에서는 이 마커가 존재하지 않는다. 그래도 여기서
+    한 번 더 막는 이유 = 이 어휘의 요청이 어떤 경로로든(수동 재큐잉·구 마커 잔존·미래 생산자)
+    intake 에 도달하면 "LLM 이 고른 것만 자동 등록" 정책이 조용히 깨지기 때문이다.
+    """
+    if not payload.get("request_id"):
+        return False
+    actor = str(payload.get("actor") or "")
+    request_id = str(payload.get("request_id") or "")
+    return (
+        actor == BASELINE_WATCHLIST_ACTOR
+        or request_id.startswith(BASELINE_WATCHLIST_REQUEST_PREFIX)
+    )
+
+
 def _registration_source(payload: dict) -> str:
     if not payload.get("request_id"):
         return _MANUAL_SOURCE
     receipt = SurfaceCommandReceipt.from_dict(payload)
     provenance = receipt.registration_provenance
+    # "auto" = LLM 이 실제로 고른 선택만. 결정론 fallback 은 이 삼중을 쓰지 않으므로 여기 걸리지
+    # 않고, 애초에 _is_proposal_only 가 등록 자체를 거절한다.
     if (
         receipt.action is CommandAction.ADD_WATCHLIST
         and receipt.actor == LLM_WATCHLIST_ACTOR
@@ -349,6 +374,24 @@ def consume_watchlist_requests(
                             break  # leave marker for retry; never claim a terminal result
                     _unlink(marker)
                     continue
+            if _is_proposal_only(payload):
+                # 제안 전용 어휘 = 멤버십 금지. 마커는 소비하되 원장은 건드리지 않고 사유를 남긴다.
+                if receipt is not None:
+                    try:
+                        receipt_store.transition(
+                            request_id,
+                            CommandReceiptStatus.REJECTED,
+                            completed_at=utc_now_iso(),
+                            detail=PROPOSAL_ONLY_DETAIL,
+                        )
+                    except (CommandReceiptError, OSError):
+                        break  # receipt 불확실: 마커를 남겨 다음 tick 에 재시도
+                log.info(
+                    "watchlist_proposal_only_not_registered",
+                    extra={"file": marker.name, "request_id": request_id},
+                )
+                _unlink(marker)
+                continue
             try:
                 updated = (
                     records

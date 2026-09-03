@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.application.llm_prompt_budget import PromptBudgetExceeded
 from trade.shared.contracts.company_analysis import DisclosureFact
 from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
@@ -284,7 +286,13 @@ def test_us_llm_failure_keeps_the_deterministic_baseline_and_its_reason(tmp_path
     assert manifest["active"] is True
     assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
     assert manifest["llm_status"] == "FAILED"
-    assert "PromptBudgetExceeded" in manifest["deactivation_reason"]
+    # S5-⑥ #5/#7: LLM 계열 실패 사유는 llm_failure_reason 이고, 계보는 지어내지 않는다.
+    assert "PromptBudgetExceeded" in manifest["llm_failure_reason"]
+    assert manifest["deactivation_reason"] is None
+    assert manifest["source_model"] is None
+    assert manifest["source_prompt_revision"] is None
+    assert manifest["source_fact_fingerprint"] is None
+    assert manifest["source_plan_id"] is None
     assert len(manifest["scenarios"]) == 2
     assert manifest["expires_at"] != manifest["generated_at_utc"]
     assert manifest["execution_authority"] == "SHADOW_ONLY"
@@ -295,6 +303,89 @@ def test_us_llm_failure_keeps_the_deterministic_baseline_and_its_reason(tmp_path
     assert baseline["active"] is True and len(baseline["scenarios"]) == 2
     identity = UsShadowApprovalIdentity(**manifest["scenarios"][0])
     assert UsShadowApprovalGate(tmp_path / "us-state").authorize(identity, now=_NOW) is None
+
+
+def _plan_inputs(tmp_path) -> tuple[Path, Path]:
+    shared_observe = tmp_path / "shared-observe"
+    us_observe = tmp_path / "us-observe"
+    doc = _candidate_doc(2)
+    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
+    for index, row in enumerate(doc["candidates"]):
+        _save_analysis(shared_observe, row["symbol"], index)
+    return shared_observe, us_observe
+
+
+def _produce(tmp_path, shared_observe, us_observe, generate_fn):
+    return produce_us_shadow_plan(
+        shared_state_dir=tmp_path / "shared-state",
+        shared_observe_dir=shared_observe,
+        us_state_dir=tmp_path / "us-state",
+        us_observe_dir=us_observe,
+        now=_NOW,
+        model="test-model",
+        generate_fn=generate_fn,
+    )
+
+
+def test_prompt_budget_failure_keeps_the_deterministic_baseline(tmp_path) -> None:
+    """S5-⑥ #7: 예산 초과는 LLM 계열이다 → baseline 은 계속 발행된다(표본이 죽지 않는다)."""
+    shared_observe, us_observe = _plan_inputs(tmp_path)
+
+    def over_budget(_model, _facts):
+        raise PromptBudgetExceeded("required=22725 > max_num_ctx=22528")
+
+    with pytest.raises(UsTraderAdviceUnavailable):
+        _produce(tmp_path, shared_observe, us_observe, over_budget)
+
+    manifest = read_json_or_none(tmp_path / "us-state" / US_APPROVAL_FILENAME)
+    assert isinstance(manifest, dict)
+    assert manifest["active"] is True
+    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    assert manifest["llm_status"] == "FAILED"
+    assert "PromptBudgetExceeded" in manifest["llm_failure_reason"]
+    assert manifest["deactivation_reason"] is None
+    assert len(manifest["scenarios"]) == 2
+
+
+def test_plan_integrity_failure_is_fail_closed_not_a_baseline_publish(tmp_path) -> None:
+    """S5-⑥ #7: 무결성·원장 손상 계열은 결정론 모수도 신뢰할 수 없다 → 아무 권한도 주지 않는다."""
+    shared_observe, us_observe = _plan_inputs(tmp_path)
+
+    def _integrity_failure(_plan, **_kwargs):
+        raise UsTraderAdviceUnavailable("US plan integrity mismatch")
+
+    with pytest.raises(UsTraderAdviceUnavailable), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(us_trader_advisor, "_publish_plan", _integrity_failure)
+        _produce(tmp_path, shared_observe, us_observe, lambda model, facts: _batch_output(facts))
+
+    manifest = read_json_or_none(tmp_path / "us-state" / US_APPROVAL_FILENAME)
+    assert isinstance(manifest, dict)
+    assert manifest["active"] is False and manifest["scenarios"] == []
+    assert manifest["deactivation_reason"] == (
+        "UsTraderAdviceUnavailable: US plan integrity mismatch"
+    )
+    assert manifest["llm_failure_reason"] is None
+    assert manifest["comparison"]["arms"][
+        ShadowComparisonArm.DETERMINISTIC_BASELINE.value
+    ]["scenarios"] == []
+
+
+def test_unclassified_failure_is_fail_closed(tmp_path) -> None:
+    """분류되지 않은 예외(예: 원장 I/O)는 보수적으로 fail-closed 다."""
+    shared_observe, us_observe = _plan_inputs(tmp_path)
+
+    def _ledger_failure(_plan, **_kwargs):
+        raise OSError("us plan ledger unreadable")
+
+    with pytest.raises(OSError), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(us_trader_advisor, "_publish_plan", _ledger_failure)
+        _produce(tmp_path, shared_observe, us_observe, lambda model, facts: _batch_output(facts))
+
+    manifest = read_json_or_none(tmp_path / "us-state" / US_APPROVAL_FILENAME)
+    assert isinstance(manifest, dict)
+    assert manifest["active"] is False and manifest["scenarios"] == []
+    assert manifest["deactivation_reason"] == "OSError: us plan ledger unreadable"
+    assert manifest["llm_failure_reason"] is None
 
 
 def test_deterministic_filing_block_is_reviewed_but_excluded_from_every_book(tmp_path) -> None:

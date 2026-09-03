@@ -45,6 +45,7 @@ from us_trade.entry.us_scenario import UsShadowSizing
 from us_trade.infra.us_shadow_approval import (
     UsShadowApprovalIdentity,
     deactivate_us_shadow_approval,
+    fallback_us_shadow_approval,
     load_us_analysis_identity,
     publish_us_shadow_approval,
 )
@@ -122,7 +123,24 @@ DEGRADED_COHORT_TAG = "degraded_cohort"
 
 
 class UsTraderAdviceUnavailable(RuntimeError):
-    pass
+    """Base failure of the US shadow plan producer (fail-closed unless a subclass says otherwise)."""
+
+
+class UsLlmSelectionUnavailable(UsTraderAdviceUnavailable):
+    """LLM 팔만 실패했다(호출·예산·전송·출력계약).
+
+    DK-18 S5-⑥: 이 계열은 결정론 모수의 진실성과 무관하므로 승인 계층은 baseline 을 계속 발행한다
+    (``llm_status=FAILED`` · ``llm_failure_reason`` 원문). 무결성·원장 손상 계열과 섞으면 손상된
+    입력 위에서 진입이 계속되므로, 분류되지 않은 예외는 항상 fail-closed 로 떨어진다.
+    """
+
+
+# 결정론 baseline 을 살릴 수 있는 실패 계열. 여기에 없는 예외는 보수적으로 fail-closed 다.
+_LLM_FAILURE_CLASSES: tuple[type[BaseException], ...] = (
+    UsLlmSelectionUnavailable,
+    PromptBudgetExceeded,
+    httpx.HTTPError,
+)
 
 
 @dataclass(frozen=True)
@@ -720,7 +738,9 @@ def _publish_plan(
         state_dir=us_state_dir,
         generated_at=generated,
         source_plan_id=plan["source_fingerprint"],
-        source_model=plan["model"] or "NO_MODEL",
+        # 모델이 없으면 없는 것이다("NO_MODEL" 같은 대체 문자열을 계보에 심지 않는다 — S5-⑥ #5).
+        # LLM 선택이 실제로 있으면 publish 가 모델 신원을 필수로 강제한다.
+        source_model=plan["model"],
         source_prompt_revision=US_PROMPT_REVISION,
         source_fact_fingerprint=plan["facts_fingerprint"],
         cohort_tags=plan["cohort_tags"],
@@ -858,7 +878,8 @@ def produce_us_shadow_plan(
                     break
                 errors.append(f"{attempt}:contract_mismatch")
             if validated is None:
-                raise UsTraderAdviceUnavailable(
+                # LLM 호출·예산·출력계약 실패 = LLM 팔만 죽는다(결정론 모수는 그대로 증명돼 있다).
+                raise UsLlmSelectionUnavailable(
                     f"US LLM batch {index}/{len(batches)} failed: {' / '.join(errors)}"
                 )
             batch_advice.append(validated)
@@ -974,22 +995,30 @@ def produce_us_shadow_plan(
             selection, dict(sorted(candidate_reasons.items())),
         )
     except Exception as exc:
-        # LLM 실패는 LLM_SELECTED 팔만 비활성화한다. 같은 적격 모수의 결정론 baseline 은
-        # 모델과 무관하므로 계속 발행되고(selection_source=DETERMINISTIC_FALLBACK), 실패 사유는
-        # sha256 으로 접지 않고 원문으로 보존한다(US-6/US-16).
-        deactivate_us_shadow_approval(
-            us_state,
-            now=now,
-            reason=f"{type(exc).__name__}: {exc}",
-            comparison_universe=tuple(deterministic_universe),
-            cohort_tags=selection.cohort_tags,
-        )
+        # DK-18 S5-⑥ 정책 분기 — 실패 계열이 결과를 정한다.
+        #  · LLM 호출·예산·전송·출력계약 실패 → LLM 팔만 철회하고 같은 적격 모수의 결정론
+        #    baseline 을 계속 발행한다(llm_status=FAILED · llm_failure_reason 원문).
+        #  · 무결성·원장 손상(계획 무결성 불일치·집행 모수 발산·판독 불가) 또는 **미분류 예외**
+        #    → fail-closed. 손상된 입력 위에서 결정론 모수도 증명되지 않으므로 아무 권한도 주지
+        #    않고 사유를 원문으로 남긴다(deactivation_reason).
+        reason = f"{type(exc).__name__}: {exc}"
+        if isinstance(exc, _LLM_FAILURE_CLASSES):
+            fallback_us_shadow_approval(
+                us_state,
+                now=now,
+                reason=reason,
+                comparison_universe=tuple(deterministic_universe),
+                cohort_tags=selection.cohort_tags,
+            )
+        else:
+            deactivate_us_shadow_approval(us_state, now=now, reason=reason)
         raise
 
 
 __all__ = [
     "DEGRADED_COHORT_TAG",
     "US_ADVICE_FILENAME", "US_PLAN_FILENAME", "US_PLAN_SCHEMA", "US_PROMPT_REVISION",
-    "UsCandidateSourceSelection", "UsPlanProductionReport", "UsTraderAdviceUnavailable",
+    "UsCandidateSourceSelection", "UsLlmSelectionUnavailable", "UsPlanProductionReport",
+    "UsTraderAdviceUnavailable",
     "output_schema_for", "produce_us_shadow_plan",
 ]

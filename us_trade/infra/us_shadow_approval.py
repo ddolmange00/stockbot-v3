@@ -8,6 +8,12 @@ DK-18 US-6: the LLM is not a single point of failure. If it selects nothing or i
 fails, the operational selection falls back to the DETERMINISTIC_BASELINE rule over the same
 proven universe (``selection_source=DETERMINISTIC_FALLBACK``), and the failure reason is kept
 verbatim instead of being folded into a sha256.
+
+DK-18 S5-⑥: that fallback carries **no invented LLM provenance** — model, prompt revision, fact
+fingerprint and plan id stay ``None`` (a fallback manifest is proven by ``manifest_id`` +
+``universe_fingerprint`` + ``selection_rule``), and the two failure classes stay in separate
+fields: ``llm_failure_reason`` (LLM arm died, baseline still operational) versus
+``deactivation_reason`` (fail-closed: this manifest grants nothing).
 """
 from __future__ import annotations
 
@@ -51,6 +57,10 @@ DEGRADED_COHORT_TAG = "degraded_cohort"
 # 된다 — 승인 계층의 LLM 단일 실패점 제거. 어휘 SSOT = trade.shared.contracts.shadow_comparison.
 US_BASELINE_SELECTION_RULE = "candidate_rank_asc_then_symbol_scenario.v1"
 US_NOT_SELECTED_SELECTION_RULE = "eligible_universe_minus_exact_llm_selection.v1"
+# 승인 계보의 필수 필드(출처별). KR(trade.infra.runtime.shadow_approval) 예약 게이트와 같은 계약이며,
+# 결손이면 그 진입은 어느 팔의 표본인지 증명할 수 없으므로 승인하지 않는다.
+_LLM_LINEAGE_REQUIRED = ("model", "prompt_revision", "fact_fingerprint", "plan_fingerprint")
+_FALLBACK_LINEAGE_REQUIRED = ("manifest_id", "universe_fingerprint", "selection_rule")
 # fallback 상한(prior=5). env 오설정은 prior 로 되돌린다(상한을 임의로 넓히지 않는다).
 DEFAULT_BASELINE_MAX_SELECT = 5
 BASELINE_MAX_SELECT_ENV = "US_SHADOW_BASELINE_MAX_SELECT"
@@ -101,6 +111,18 @@ def _cohort_contract_valid(raw: dict[str, Any]) -> bool:
         and len(tags) == len(set(tags))
         and isinstance(degraded, bool)
         and degraded is _is_degraded_cohort(tags)
+    )
+
+
+def _provenance_contract_valid(raw: dict[str, Any], selection_source: object) -> bool:
+    """LLM lineage is required only for an LLM selection; a fallback keeps an honest ``None``."""
+    fields = ("source_model", "source_prompt_revision", "source_fact_fingerprint")
+    if selection_source == SELECTION_SOURCE_LLM:
+        return all(isinstance(raw.get(name), str) and raw[name].strip() for name in fields)
+    return all(
+        raw.get(name) is None
+        or (isinstance(raw.get(name), str) and str(raw.get(name)).strip())
+        for name in fields
     )
 
 
@@ -254,24 +276,42 @@ def publish_us_shadow_approval(
     *,
     state_dir: str | Path,
     generated_at: datetime,
-    source_plan_id: str,
-    source_model: str,
-    source_prompt_revision: str,
-    source_fact_fingerprint: str,
+    source_plan_id: str | None,
+    source_model: str | None,
+    source_prompt_revision: str | None,
+    source_fact_fingerprint: str | None,
     comparison_universe: Sequence[tuple[int, UsShadowApprovalIdentity]] | None = None,
     cohort_tags: Sequence[str] = (),
     llm_status: str | None = None,
+    llm_failure_reason: str | None = None,
     deactivation_reason: str | None = None,
+    baseline_publish_error: str | None = None,
 ) -> dict[str, Any]:
     """Publish the operational US allow-list; the deterministic baseline never needs the LLM.
 
     ``identities`` is the exact LLM selection. When it is empty and an eligible universe exists,
     the operational selection falls back to the DETERMINISTIC_BASELINE rule (US-6), and every
     consumer reads ``selection_source`` so LLM and fallback performance are never mixed.
+
+    DK-18 S5-⑥: the LLM provenance (``source_model``/``source_prompt_revision``/
+    ``source_fact_fingerprint``/``source_plan_id``) is **required only for an LLM selection**. A
+    deterministic fallback holds no model lineage, so a caller passes ``None`` and the manifest
+    keeps ``None`` — a synthetic model id or an error digest dressed up as a fact fingerprint would
+    travel into the trade ledger as fabricated provenance. KR does the same
+    (``trade.infra.runtime.shadow_approval``); the fallback lineage is proven by
+    ``manifest_id`` + ``universe_fingerprint`` + ``selection_rule`` instead.
     """
     if generated_at.tzinfo is None:
         raise UsShadowApprovalError("generated_at must be timezone-aware")
-    source = _text(source_plan_id, "source_plan_id")
+    llm_selected = bool(identities)
+
+    def _provenance(value: object, field: str) -> str | None:
+        if llm_selected:
+            return _text(value, field)
+        return None if value is None else _text(value, field)
+
+    source = _provenance(source_plan_id, "source_plan_id")
+    model_id = _provenance(source_model, "source_model")
     normalized_cohort_tags = _normalized_cohort_tags(cohort_tags)
     symbols = [identity.symbol for identity in identities]
     if len(symbols) != len(set(symbols)):
@@ -334,7 +374,7 @@ def publish_us_shadow_approval(
         },
     }
     # US-6: LLM 선택이 없으면 결정론 baseline(arm 규칙 그대로, 상한만 적용)이 운영 선택이 된다.
-    if identities:
+    if llm_selected:
         selection_source = SELECTION_SOURCE_LLM
         selected_rows = [identity.to_dict() for identity in identities]
         resolved_llm_status = llm_status or LLM_STATUS_SELECTED
@@ -344,7 +384,8 @@ def publish_us_shadow_approval(
         fallback = [identity for _rank, identity in universe][: _baseline_limit()]
         selected_rows = [identity.to_dict() for identity in fallback]
         resolved_llm_status = llm_status or (
-            LLM_STATUS_NOT_CALLED if source_model == "NO_MODEL" else LLM_STATUS_WAIT
+            # 모델 신원이 아예 없으면 호출된 적이 없는 것이고, 있는데 선택이 0이면 관망이다.
+            LLM_STATUS_NOT_CALLED if model_id in (None, "NO_MODEL") else LLM_STATUS_WAIT
         )
         expiries = [_aware(identity.valid_until, "valid_until") for identity in fallback]
     if resolved_llm_status not in {
@@ -355,10 +396,12 @@ def publish_us_shadow_approval(
         "schema": US_APPROVAL_SCHEMA,
         "generated_at_utc": generated.isoformat(),
         "source_plan_id": source,
-        "source_model": _text(source_model, "source_model"),
-        "source_prompt_revision": _text(source_prompt_revision, "source_prompt_revision"),
-        "source_fact_fingerprint": _text(
-            source_fact_fingerprint, "source_fact_fingerprint"
+        "source_model": model_id,
+        "source_prompt_revision": _provenance(
+            source_prompt_revision, "source_prompt_revision",
+        ),
+        "source_fact_fingerprint": _provenance(
+            source_fact_fingerprint, "source_fact_fingerprint",
         ),
         "degraded_cohort": _is_degraded_cohort(normalized_cohort_tags),
         "cohort_tags": list(normalized_cohort_tags),
@@ -369,7 +412,11 @@ def publish_us_shadow_approval(
         ),
         "selection_source": selection_source,
         "llm_status": resolved_llm_status,
+        # 왜 LLM 팔이 선택을 못 냈나(baseline 은 계속 유효) vs 왜 이 manifest 가 아무 권한도
+        # 주지 않나(fail-closed). 두 사유를 한 필드에 섞으면 원인 계열이 사라진다.
+        "llm_failure_reason": llm_failure_reason,
         "deactivation_reason": deactivation_reason,
+        "baseline_publish_error": baseline_publish_error,
         "market": "US",
         "active": bool(selected_rows),
         "expires_at": min(expiries).isoformat() if expiries else generated.isoformat(),
@@ -385,7 +432,7 @@ def publish_us_shadow_approval(
     return body
 
 
-def deactivate_us_shadow_approval(
+def fallback_us_shadow_approval(
     state_dir: str | Path,
     *,
     now: datetime,
@@ -393,14 +440,19 @@ def deactivate_us_shadow_approval(
     comparison_universe: Sequence[tuple[int, UsShadowApprovalIdentity]] = (),
     cohort_tags: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Revoke the LLM selection; keep the LLM-independent deterministic baseline alive.
+    """Revoke the LLM arm only; keep the LLM-independent deterministic baseline alive.
 
     US-6/US-16: an LLM failure (prompt budget, transport, output contract) revokes only the LLM
-    arm. The producer passes the exact deterministic universe it had already proven, so the
-    baseline selection and the comparison arm survive. The failure text is preserved verbatim
-    (first 300 chars) instead of being folded into an unrecoverable sha256.
+    selection. The producer passes the exact deterministic universe it had already proven, so the
+    baseline selection and the comparison arm survive, and the failure text stays verbatim (first
+    300 chars) in ``llm_failure_reason``.
+
+    DK-18 S5-⑥: no LLM provenance is invented for this manifest — model, prompt revision, fact
+    fingerprint and plan id are ``None`` because no model produced this selection. If the proven
+    universe itself cannot satisfy the publish contract, the error is **imprinted**
+    (``baseline_publish_error``) and the manifest is fail-closed; it is never swallowed.
     """
-    digest = hashlib.sha256(str(reason).encode()).hexdigest()[:24]
+    failure = str(reason)[:300]
     universe = list(comparison_universe or ())
     if universe:
         try:
@@ -408,29 +460,77 @@ def deactivate_us_shadow_approval(
                 (),
                 state_dir=state_dir,
                 generated_at=now,
-                source_plan_id=f"us-plan-deactivated-{digest}",
-                source_model="NO_MODEL",
-                source_prompt_revision="us-shadow-deactivated.v1",
-                source_fact_fingerprint=f"deactivated-{digest}",
+                source_plan_id=None,
+                source_model=None,
+                source_prompt_revision=None,
+                source_fact_fingerprint=None,
                 comparison_universe=universe,
                 cohort_tags=cohort_tags,
                 llm_status=LLM_STATUS_FAILED,
-                deactivation_reason=str(reason)[:300],
+                llm_failure_reason=failure,
             )
-        except UsShadowApprovalError:
-            # 모수 자체가 계약을 못 지키면 baseline 도 증명할 수 없다 — 아래 fail-closed 빈 manifest.
-            pass
+        except UsShadowApprovalError as exc:
+            # 모수 자체가 계약을 못 지키면 baseline 도 증명할 수 없다. 그 사유를 삼키면 "왜 오늘
+            # 아무것도 승인되지 않았나"가 영원히 사라지므로 manifest 에 각인하고 fail-closed 한다.
+            baseline_error = f"{type(exc).__name__}: {exc}"[:300]
+            return _publish_fail_closed(
+                state_dir,
+                now=now,
+                deactivation_reason=(
+                    f"deterministic baseline publish failed: {baseline_error}"
+                )[:300],
+                llm_failure_reason=failure,
+                baseline_publish_error=baseline_error,
+            )
+    return _publish_fail_closed(
+        state_dir,
+        now=now,
+        deactivation_reason=f"no proven deterministic universe: {failure}"[:300],
+        llm_failure_reason=failure,
+    )
+
+
+def deactivate_us_shadow_approval(
+    state_dir: str | Path, *, now: datetime, reason: str,
+) -> dict[str, Any]:
+    """Fail-closed: this manifest grants nothing and says why, verbatim.
+
+    Used for the integrity/ledger-corruption class (plan integrity mismatch, diverging execution
+    universes, unreadable inputs) where the deterministic universe itself is not trustworthy —
+    unlike :func:`fallback_us_shadow_approval`, which only revokes the LLM arm.
+    """
+    return _publish_fail_closed(
+        state_dir, now=now, deactivation_reason=str(reason)[:300],
+    )
+
+
+def _publish_fail_closed(
+    state_dir: str | Path,
+    *,
+    now: datetime,
+    deactivation_reason: str,
+    llm_failure_reason: str | None = None,
+    baseline_publish_error: str | None = None,
+) -> dict[str, Any]:
+    """Empty, inactive manifest with no invented provenance.
+
+    ``llm_status=FAILED`` states that the LLM arm did not become the operational selection in this
+    run; the cause classification lives in ``llm_failure_reason`` (LLM call/budget/transport) and
+    ``deactivation_reason`` (integrity / ledger / baseline publish).
+    """
     return publish_us_shadow_approval(
         (),
         state_dir=state_dir,
         generated_at=now,
-        source_plan_id=f"us-plan-deactivated-{digest}",
-        source_model="NO_MODEL",
-        source_prompt_revision="us-shadow-deactivated.v1",
-        source_fact_fingerprint=f"deactivated-{digest}",
+        source_plan_id=None,
+        source_model=None,
+        source_prompt_revision=None,
+        source_fact_fingerprint=None,
         comparison_universe=(),
         llm_status=LLM_STATUS_FAILED,
-        deactivation_reason=str(reason)[:300],
+        llm_failure_reason=llm_failure_reason,
+        deactivation_reason=deactivation_reason,
+        baseline_publish_error=baseline_publish_error,
     )
 
 
@@ -504,7 +604,8 @@ class UsShadowComparisonGate:
         if not isinstance(raw, dict):
             return None
         comparison = raw["comparison"]
-        return {
+        arm = comparison["arms"][self._arm.value]
+        lineage: dict[str, object] = {
             "cohort": self._arm.value,
             "manifest_id": raw.get("manifest_id"),
             "model": raw.get("source_model"),
@@ -512,9 +613,15 @@ class UsShadowComparisonGate:
             "fact_fingerprint": raw.get("source_fact_fingerprint"),
             "plan_fingerprint": raw.get("source_plan_id"),
             "universe_fingerprint": comparison.get("universe_fingerprint"),
+            "selection_rule": arm.get("selection_rule"),
             "degraded_cohort": raw.get("degraded_cohort"),
             "cohort_tags": list(raw.get("cohort_tags") or ()),
         }
+        # 비교 arm 은 규칙으로 뽑힌 모수이므로 모델 계보가 없을 수 있다(LLM 실패일). 대신 어느
+        # 모수를 어떤 규칙으로 뽑았는지가 없으면 그 표본은 측정 불가라 승인하지 않는다.
+        if any(lineage.get(key) in (None, "") for key in _FALLBACK_LINEAGE_REQUIRED):
+            return None
+        return lineage
 
 
 class UsShadowApprovalGate:
@@ -540,9 +647,10 @@ class UsShadowApprovalGate:
                 "LLM_DESK" if selection_source == SELECTION_SOURCE_LLM
                 else SELECTION_SOURCE_DETERMINISTIC
             )
-            or not isinstance(raw.get("source_model"), str)
-            or not isinstance(raw.get("source_prompt_revision"), str)
-            or not isinstance(raw.get("source_fact_fingerprint"), str)
+            # LLM 계보는 LLM 선택에서만 필수다. 결정론 fallback 에서 그 자리를 문자열로 채우면
+            # 그것이 곧 날조이므로 None 을 허용하고, 대신 계보 필수 필드는 selection_lineage 가
+            # 모수 지문·선택 규칙으로 강제한다(KR 예약 게이트와 같은 계약).
+            or not _provenance_contract_valid(raw, selection_source)
             or raw.get("active") is not True
             or raw.get("execution_authority") != "SHADOW_ONLY"
             or raw.get("eligible_for_live") is not False
@@ -595,6 +703,15 @@ class UsShadowApprovalGate:
                 comparison.get("universe_fingerprint") if isinstance(comparison, dict) else None
             )
             lineage["selection_rule"] = US_BASELINE_SELECTION_RULE
+        # 계보 완결성은 출처별로 다르다(KR 예약 게이트와 동일 계약): LLM 선택은 모델·프롬프트·
+        # 사실·계획 지문이 필수이고, 결정론 fallback 은 모수 지문과 선택 규칙이 필수다. 어느 쪽도
+        # 결손이면 측정 불가능한 진입이므로 승인 계보를 내주지 않는다.
+        required = (
+            _LLM_LINEAGE_REQUIRED if source == SELECTION_SOURCE_LLM
+            else _FALLBACK_LINEAGE_REQUIRED
+        )
+        if any(lineage.get(key) in (None, "") for key in required):
+            return None
         return lineage
 
 
@@ -612,6 +729,7 @@ __all__ = [
     "UsShadowApprovalIdentity",
     "UsShadowComparisonGate",
     "deactivate_us_shadow_approval",
+    "fallback_us_shadow_approval",
     "load_us_analysis_identity",
     "publish_us_shadow_approval",
     "scenario_revision",
