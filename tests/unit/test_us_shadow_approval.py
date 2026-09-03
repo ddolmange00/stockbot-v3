@@ -16,6 +16,8 @@ from us_trade.infra.us_shadow_approval import (
     UsShadowApprovalGate,
     UsShadowApprovalIdentity,
     UsShadowComparisonGate,
+    _manifest_id,
+    deactivate_us_shadow_approval,
     load_us_analysis_identity,
     publish_us_shadow_approval,
     scenario_revision,
@@ -206,6 +208,131 @@ def test_us_manifest_publishes_independent_baseline_and_not_selected_arms(tmp_pa
     )
     assert UsShadowApprovalGate(tmp_path).authorize(changed, now=_NOW) == (
         "exact_us_approval_missing"
+    )
+
+
+def _peer(index: int) -> UsShadowApprovalIdentity:
+    return replace(
+        _identity(),
+        candidate_id=f"us-run:SYM{index}",
+        symbol=f"SYM{index}",
+        scenario_revision=f"us-scenario-{index}",
+        analysis_revision=f"analysis-{index}",
+        analysis_bar_revision=f"analysis-bars-{index}",
+    )
+
+
+def test_llm_selecting_nothing_publishes_the_deterministic_fallback(tmp_path) -> None:
+    """US-6: LLM 선택 0이어도 결정론 baseline 이 운영 선택이 되고 게이트가 승인한다."""
+    universe = [(index, _peer(index)) for index in range(1, 3)]
+
+    manifest = publish_us_shadow_approval(
+        (),
+        comparison_universe=universe,
+        state_dir=tmp_path,
+        generated_at=_NOW,
+        source_plan_id="llm-us-plan-1",
+        **_LINEAGE,
+    )
+
+    assert manifest["active"] is True
+    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    assert manifest["decision_source"] == "DETERMINISTIC_FALLBACK"
+    assert manifest["llm_status"] == "WAIT"
+    assert [row["symbol"] for row in manifest["scenarios"]] == ["SYM1", "SYM2"]
+    assert manifest["comparison"]["arm_identity_collapsed"] is True
+    not_selected = manifest["comparison"]["arms"][
+        ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value
+    ]
+    assert not_selected["active"] is False and not_selected["scenarios"] == []
+    assert manifest["execution_authority"] == "SHADOW_ONLY"
+    assert manifest["eligible_for_live"] is False and manifest["order_calls"] == 0
+
+    gate = UsShadowApprovalGate(tmp_path)
+    assert gate.authorize(_peer(1), now=_NOW) is None
+    lineage = gate.selection_lineage(_peer(1), now=_NOW)
+    assert lineage is not None
+    assert lineage["cohort"] == "DETERMINISTIC_FALLBACK"
+    assert lineage["selection_rule"] == "candidate_rank_asc_then_symbol_scenario.v1"
+    assert lineage["universe_fingerprint"] == (
+        manifest["comparison"]["universe_fingerprint"]
+    )
+
+
+def test_fallback_without_a_model_is_marked_not_called(tmp_path) -> None:
+    manifest = publish_us_shadow_approval(
+        (),
+        comparison_universe=[(1, _peer(1))],
+        state_dir=tmp_path,
+        generated_at=_NOW,
+        source_plan_id="us-plan-1",
+        source_model="NO_MODEL",
+        source_prompt_revision="us-desk.v1",
+        source_fact_fingerprint="us-facts-1",
+    )
+
+    assert manifest["llm_status"] == "NOT_CALLED"
+    assert manifest["active"] is True
+
+
+def test_fallback_selection_is_capped(tmp_path, monkeypatch) -> None:
+    universe = [(index, _peer(index)) for index in range(1, 8)]
+
+    manifest = publish_us_shadow_approval(
+        (), comparison_universe=universe, state_dir=tmp_path,
+        generated_at=_NOW, source_plan_id="us-plan-1", **_LINEAGE,
+    )
+    assert [row["symbol"] for row in manifest["scenarios"]] == [
+        f"SYM{index}" for index in range(1, 6)
+    ]
+
+    monkeypatch.setenv("US_SHADOW_BASELINE_MAX_SELECT", "2")
+    capped = publish_us_shadow_approval(
+        (), comparison_universe=universe, state_dir=tmp_path,
+        generated_at=_NOW, source_plan_id="us-plan-1", **_LINEAGE,
+    )
+    assert [row["symbol"] for row in capped["scenarios"]] == ["SYM1", "SYM2"]
+
+    monkeypatch.setenv("US_SHADOW_BASELINE_MAX_SELECT", "-1")  # 오설정은 prior 로 되돌린다
+    assert len(publish_us_shadow_approval(
+        (), comparison_universe=universe, state_dir=tmp_path,
+        generated_at=_NOW, source_plan_id="us-plan-1", **_LINEAGE,
+    )["scenarios"]) == 5
+
+
+def test_deactivation_without_a_universe_stays_fail_closed(tmp_path) -> None:
+    manifest = deactivate_us_shadow_approval(
+        tmp_path, now=_NOW, reason="RuntimeError: ollama down",
+    )
+
+    assert manifest["active"] is False and manifest["scenarios"] == []
+    assert manifest["llm_status"] == "FAILED"
+    assert manifest["deactivation_reason"] == "RuntimeError: ollama down"
+    # 비활성 manifest 는 승인 자체가 없다(fail-closed).
+    assert UsShadowApprovalGate(tmp_path).authorize(_identity(), now=_NOW) == (
+        "approval_manifest_invalid"
+    )
+
+
+def test_unknown_selection_source_is_fail_closed(tmp_path) -> None:
+    publish_us_shadow_approval(
+        [_identity()],
+        state_dir=tmp_path,
+        generated_at=_NOW,
+        source_plan_id="llm-us-plan-1",
+        **_LINEAGE,
+    )
+    path = tmp_path / US_APPROVAL_FILENAME
+    doc = read_json_or_none(path)
+    assert isinstance(doc, dict)
+    doc["selection_source"] = "OPERATOR_OVERRIDE"
+    doc["manifest_id"] = _manifest_id(
+        {key: value for key, value in doc.items() if key != "manifest_id"}
+    )
+    write_json(path, doc)
+
+    assert UsShadowApprovalGate(tmp_path).authorize(_identity(), now=_NOW) == (
+        "approval_manifest_invalid"
     )
 
 

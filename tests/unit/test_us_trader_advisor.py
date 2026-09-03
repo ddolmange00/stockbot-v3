@@ -14,7 +14,16 @@ from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from tests.unit.test_company_analysis import _analysis as _base_analysis
 from tests.unit.test_us_shadow_book import TestRunTick
 from us_trade.application import us_trader_advisor
-from us_trade.application.us_trader_advisor import US_PLAN_FILENAME, produce_us_shadow_plan
+from us_trade.application.us_trader_advisor import (
+    US_PLAN_FILENAME,
+    UsTraderAdviceUnavailable,
+    produce_us_shadow_plan,
+)
+from us_trade.infra.us_shadow_approval import (
+    US_APPROVAL_FILENAME,
+    UsShadowApprovalGate,
+    UsShadowApprovalIdentity,
+)
 
 _NOW = datetime(2026, 7, 30, 19, 0, tzinfo=UTC)
 
@@ -187,7 +196,11 @@ def test_us_plan_reviews_every_eligible_candidate_in_twelve_item_batches_and_cac
     assert not_selected["active"] is False and not_selected["scenarios"] == []
 
 
-def test_us_full_abstention_keeps_baseline_and_not_selected_books_active(tmp_path) -> None:
+def test_us_full_abstention_falls_back_to_the_deterministic_baseline(tmp_path) -> None:
+    """LLM 이 전건 AVOID 여도 운영 book 은 결정론 baseline 선택을 집행한다(US-6).
+
+    ELIGIBLE_NOT_SELECTED 는 baseline 과 항등이므로 발행하지 않는다(US-5 — n=1 을 n=2 로
+    보이게 하지 않는다)."""
     shared_observe = tmp_path / "shared-observe"
     us_observe = tmp_path / "us-observe"
     doc = _candidate_doc(2)
@@ -217,10 +230,71 @@ def test_us_full_abstention_keeps_baseline_and_not_selected_books_active(tmp_pat
     not_selected = report.manifest["comparison"]["arms"][
         ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value
     ]
-    assert report.manifest["active"] is False and report.manifest["scenarios"] == []
+    assert report.manifest["active"] is True
+    assert report.manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    assert report.manifest["decision_source"] == "DETERMINISTIC_FALLBACK"
+    assert report.manifest["llm_status"] == "WAIT"
+    assert [row["symbol"] for row in report.manifest["scenarios"]] == [
+        row["symbol"] for row in baseline["scenarios"]
+    ]
     assert baseline["active"] is True and len(baseline["scenarios"]) == 2
-    assert not_selected["active"] is True
-    assert not_selected["scenarios"] == baseline["scenarios"]
+    assert report.manifest["comparison"]["arm_identity_collapsed"] is True
+    assert not_selected["active"] is False and not_selected["scenarios"] == []
+    assert not_selected["identity_collapsed"] is True
+    # 진입 권한 불변식은 fallback 경로에서도 동일하다.
+    assert report.manifest["execution_authority"] == "SHADOW_ONLY"
+    assert report.manifest["eligible_for_live"] is False
+    assert report.manifest["order_calls"] == 0
+    # 운영 게이트가 fallback 선택을 실제로 승인하고 계보에 출처를 각인한다.
+    identity = UsShadowApprovalIdentity(**report.manifest["scenarios"][0])
+    gate = UsShadowApprovalGate(tmp_path / "us-state")
+    assert gate.authorize(identity, now=_NOW) is None
+    lineage = gate.selection_lineage(identity, now=_NOW)
+    assert lineage is not None
+    assert lineage["cohort"] == "DETERMINISTIC_FALLBACK"
+    assert lineage["llm_status"] == "WAIT"
+    assert lineage["selection_rule"] == "candidate_rank_asc_then_symbol_scenario.v1"
+
+
+def test_us_llm_failure_keeps_the_deterministic_baseline_and_its_reason(tmp_path) -> None:
+    """LLM 실패(deactivate 경로)는 LLM 팔만 끈다. baseline 은 살아 있고 사유는 원문으로 남는다."""
+    shared_observe = tmp_path / "shared-observe"
+    us_observe = tmp_path / "us-observe"
+    doc = _candidate_doc(2)
+    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
+    for index, row in enumerate(doc["candidates"]):
+        _save_analysis(shared_observe, row["symbol"], index)
+
+    def explode(_model, _facts):
+        raise RuntimeError("PromptBudgetExceeded(required=22725 > max_num_ctx=22528)")
+
+    with pytest.raises(UsTraderAdviceUnavailable):
+        produce_us_shadow_plan(
+            shared_state_dir=tmp_path / "shared-state",
+            shared_observe_dir=shared_observe,
+            us_state_dir=tmp_path / "us-state",
+            us_observe_dir=us_observe,
+            now=_NOW,
+            model="test-model",
+            generate_fn=explode,
+        )
+
+    manifest = read_json_or_none(tmp_path / "us-state" / US_APPROVAL_FILENAME)
+    assert isinstance(manifest, dict)
+    assert manifest["active"] is True
+    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    assert manifest["llm_status"] == "FAILED"
+    assert "PromptBudgetExceeded" in manifest["deactivation_reason"]
+    assert len(manifest["scenarios"]) == 2
+    assert manifest["expires_at"] != manifest["generated_at_utc"]
+    assert manifest["execution_authority"] == "SHADOW_ONLY"
+    assert manifest["eligible_for_live"] is False and manifest["order_calls"] == 0
+    baseline = manifest["comparison"]["arms"][
+        ShadowComparisonArm.DETERMINISTIC_BASELINE.value
+    ]
+    assert baseline["active"] is True and len(baseline["scenarios"]) == 2
+    identity = UsShadowApprovalIdentity(**manifest["scenarios"][0])
+    assert UsShadowApprovalGate(tmp_path / "us-state").authorize(identity, now=_NOW) is None
 
 
 def test_deterministic_filing_block_is_reviewed_but_excluded_from_every_book(tmp_path) -> None:

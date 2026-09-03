@@ -767,6 +767,9 @@ def produce_us_shadow_plan(
     eligible: list[tuple[CandidateItem, UsShadowApprovalIdentity, Any]] = []
     pending = submitted = 0
     company_store = CompanyAnalysisStore(shared_observe)
+    # US-6: LLM 이 실패해도 살아남아야 하는 결정론 모수. 결정론 게이트까지 통과한 exact identity 는
+    # 모델과 무관하게 증명되므로, 실패 경로가 이 모수를 들고 baseline 을 재발행한다.
+    deterministic_universe: list[tuple[int, UsShadowApprovalIdentity]] = []
     try:
         for candidate in candidates:
             seed = match_seed(candidate.candidate_types)
@@ -808,6 +811,9 @@ def produce_us_shadow_plan(
         }
         execution_eligible = [
             row for row in eligible if row[1].scenario_revision not in blocked_revisions
+        ]
+        deterministic_universe = [
+            (candidate.rank, identity) for candidate, identity, _analysis in execution_eligible
         ]
         batches = _fact_batches(fact_rows) if fact_rows else ()
         resolved_model = (
@@ -968,8 +974,15 @@ def produce_us_shadow_plan(
             selection, dict(sorted(candidate_reasons.items())),
         )
     except Exception as exc:
+        # LLM 실패는 LLM_SELECTED 팔만 비활성화한다. 같은 적격 모수의 결정론 baseline 은
+        # 모델과 무관하므로 계속 발행되고(selection_source=DETERMINISTIC_FALLBACK), 실패 사유는
+        # sha256 으로 접지 않고 원문으로 보존한다(US-6/US-16).
         deactivate_us_shadow_approval(
-            us_state, now=now, reason=f"{type(exc).__name__}: {exc}",
+            us_state,
+            now=now,
+            reason=f"{type(exc).__name__}: {exc}",
+            comparison_universe=tuple(deterministic_universe),
+            cohort_tags=selection.cohort_tags,
         )
         raise
 

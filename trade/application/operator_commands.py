@@ -63,6 +63,10 @@ def submit_llm_watchlist_proposals(
     if not isinstance(rows, list):
         raise ValueError("active Shadow manifest scenarios must be a list")
     model = str(manifest.get("source_model") or "unknown")[:100]
+    # DK-18 S5-③④: 이 manifest 의 선택은 LLM 이 냈을 수도, 결정론 fallback 이 냈을 수도 있다.
+    # 결정론 선택을 "LLM 제안"이라고 적으면 운영자 receipt 가 거짓말이 된다.
+    selection_source = str(manifest.get("selection_source") or "LLM_SELECTED").strip()
+    label = "LLM" if selection_source == "LLM_SELECTED" else selection_source
     receipts: list[SurfaceCommandReceipt] = []
     seen_symbols: set[str] = set()
     for row in sorted(
@@ -86,7 +90,7 @@ def submit_llm_watchlist_proposals(
         digest = hashlib.sha256(f"{manifest_id}|{symbol}".encode()).hexdigest()[:24]
         conviction = row.get("conviction")
         reason = (
-            f"LLM WATCH proposal | manifest={manifest_id} | model={model} | "
+            f"{label} WATCH proposal | manifest={manifest_id} | model={model} | "
             f"conviction={conviction}"
         )[:500]
         receipts.append(submit_watchlist_command(

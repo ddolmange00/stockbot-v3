@@ -1,8 +1,14 @@
 """Revision-pinned, Shadow-only approval and FIRST_VALID_WINS claim ledger.
 
-This module has no broker or order capability.  It converts an LLM proposal into
-an exact deterministic allow-list and is consumed only before ShadowBook creates
-new counterfactual exposure.
+This module has no broker or order capability.  It converts an LLM proposal into an exact
+deterministic allow-list and is consumed only before ShadowBook creates new counterfactual
+exposure.
+
+DK-18 S5-③④: the LLM is not a single point of failure for entry. When it selects nothing
+(WAIT/RISK_OFF/not called) or its producer fails, the same eligible universe is selected by the
+DETERMINISTIC_BASELINE rule and that becomes the operational selection
+(``selection_source=DETERMINISTIC_FALLBACK``). Both sources are stamped on every claim so the
+measurement layer never mixes them.
 """
 
 from __future__ import annotations
@@ -10,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -26,7 +33,13 @@ from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioRecord
 from trade.shared.contracts.candidate_schema import CandidateItem
 from trade.shared.contracts.scenario_match import ScenarioMatchStatus
 from trade.shared.contracts.shadow_comparison import (
-    LLM_SELECTED_COHORT,
+    LLM_STATUS_FAILED,
+    LLM_STATUS_NOT_CALLED,
+    LLM_STATUS_SELECTED,
+    LLM_STATUS_WAIT,
+    SELECTION_SOURCE_DETERMINISTIC,
+    SELECTION_SOURCE_LLM,
+    SELECTION_SOURCES,
     ShadowComparisonArm,
     shadow_comparison_arm,
 )
@@ -42,6 +55,16 @@ from trade.strategy.strategy_spec import resolve_strategy
 MANIFEST_SCHEMA = "approved_shadow_scenario_manifest.v1"
 CLAIMS_SCHEMA = "shadow_scenario_claims.v1"
 COMPARISON_SCHEMA = "shadow_selection_comparison.v1"
+
+# DK-18 S5-③④: 승인 계층의 LLM 단일 실패점 제거. 선택 출처 어휘(SELECTION_SOURCE_*·
+# LLM_STATUS_*)는 KR/US 공통 SSOT = ``trade.shared.contracts.shadow_comparison``.
+BASELINE_SELECTION_RULE = "candidate_rank_asc_then_symbol_playbook_scenario.v1"
+NOT_SELECTED_SELECTION_RULE = "eligible_universe_minus_exact_llm_selection.v1"
+
+# fallback 이 선택하는 최대 시나리오 수. prior=5(선별일과 같은 노출 상한 감각). env 오설정은
+# prior 로 되돌린다(fail-safe 방향 — 상한을 임의로 넓히지 않는다).
+DEFAULT_BASELINE_MAX_SELECT = 5
+BASELINE_MAX_SELECT_ENV = "SHADOW_BASELINE_MAX_SELECT"
 
 
 class ShadowApprovalError(ValueError):
@@ -311,6 +334,41 @@ def _comparison_universe(
     return rows, expiries, dict(sorted(excluded.items()))
 
 
+def _baseline_limit() -> int:
+    """Cap for the deterministic fallback selection (env override, fail-safe to the prior)."""
+    raw = os.getenv(BASELINE_MAX_SELECT_ENV)
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_BASELINE_MAX_SELECT
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_BASELINE_MAX_SELECT
+    return value if value > 0 else DEFAULT_BASELINE_MAX_SELECT
+
+
+def _baseline_selection(
+    eligible_rows: Sequence[Mapping[str, Any]],
+    *,
+    limit: int,
+) -> tuple[list[dict[str, Any]], list[datetime]]:
+    """Select the operational book's scenarios from the exact universe without any LLM input.
+
+    The ordering rule is the DETERMINISTIC_BASELINE arm rule, already applied to ``eligible_rows``
+    (candidate rank asc, then symbol/playbook/scenario). No new rule is invented here: only the
+    count is capped so a fallback day cannot authorize more scenarios than a selective day.
+    """
+    selected: list[dict[str, Any]] = []
+    expiries: list[datetime] = []
+    for priority, row in enumerate(eligible_rows[:limit], 1):
+        entry = {key: value for key, value in row.items() if key != "queue_expires_at"}
+        entry["priority"] = priority
+        entry["selection_source"] = SELECTION_SOURCE_DETERMINISTIC
+        selected.append(entry)
+        expiries.append(_aware(row.get("valid_until"), "valid_until"))
+        expiries.append(_aware(row.get("queue_expires_at"), "queue_expires_at"))
+    return selected, expiries
+
+
 def _comparison_manifest(
     eligible_rows: Sequence[Mapping[str, Any]],
     *,
@@ -329,6 +387,12 @@ def _comparison_manifest(
     not_selected_rows = [
         dict(row) for row in canonical_rows if row["scenario_id"] not in selected_scenario_ids
     ]
+    # 정직한 표본 수: LLM 선택이 0이면 ELIGIBLE_NOT_SELECTED 는 DETERMINISTIC_BASELINE 과 같은
+    # 집합이다. 같은 모수를 두 arm 으로 발행하면 n=1 을 n=2 로 보이게 하므로 발행하지 않고
+    # 붕괴 사유를 남긴다(비교 팔은 서로 다른 선택일 때만 의미가 있다).
+    collapsed = bool(baseline_rows) and [row["scenario_id"] for row in not_selected_rows] == [
+        row["scenario_id"] for row in baseline_rows
+    ]
 
     def _arm(rows: list[dict[str, Any]], rule: str) -> dict[str, Any]:
         return {
@@ -337,21 +401,31 @@ def _comparison_manifest(
             "scenarios": [{**row, "priority": priority} for priority, row in enumerate(rows, 1)],
         }
 
+    not_selected_arm = (
+        {
+            "active": False,
+            "selection_rule": NOT_SELECTED_SELECTION_RULE,
+            "scenarios": [],
+            "identity_collapsed": True,
+            "inactive_reason": "IDENTICAL_TO_DETERMINISTIC_BASELINE",
+        }
+        if collapsed
+        else _arm(not_selected_rows, NOT_SELECTED_SELECTION_RULE)
+    )
+
     return {
         "schema": COMPARISON_SCHEMA,
         "universe_fingerprint": universe_fingerprint,
         "eligible_count": len(canonical_rows),
         "excluded_count": sum(excluded_reasons.values()),
         "excluded_reasons": dict(excluded_reasons),
+        "arm_identity_collapsed": collapsed,
         "arms": {
             ShadowComparisonArm.DETERMINISTIC_BASELINE.value: _arm(
                 baseline_rows,
-                "candidate_rank_asc_then_symbol_playbook_scenario.v1",
+                BASELINE_SELECTION_RULE,
             ),
-            ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value: _arm(
-                not_selected_rows,
-                "eligible_universe_minus_exact_llm_selection.v1",
-            ),
+            ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value: not_selected_arm,
         },
     }
 
@@ -476,6 +550,17 @@ def build_approved_shadow_manifest(
         selected_scenario_ids=seen,
         excluded_reasons=comparison_excluded,
     )
+    # DK-18 S5-③④: LLM 이 exact 선택을 내지 못했으면(WAIT/RISK_OFF/MANAGE_ONLY/미호출) 승인 자체가
+    # 사라지는 대신, 같은 적격 모수에서 결정론 baseline 규칙으로 뽑은 선택이 운영 선택이 된다.
+    # LLM 은 이제 "선택을 더 잘하는 층"이지 "진입 여부의 단일 실패점"이 아니다.
+    llm_selected = bool(scenarios)
+    if llm_selected:
+        selection_source = SELECTION_SOURCE_LLM
+        llm_status = LLM_STATUS_SELECTED
+    else:
+        selection_source = SELECTION_SOURCE_DETERMINISTIC
+        llm_status = LLM_STATUS_WAIT if plan.get("model") else LLM_STATUS_NOT_CALLED
+        scenarios, expiries = _baseline_selection(eligible_rows, limit=_baseline_limit())
     generated = _aware(plan.get("generated_at_utc") or now_utc.isoformat(), "generated_at_utc")
     if generated > now_utc + timedelta(minutes=5):
         raise ShadowApprovalError("premarket plan generation time is in the future")
@@ -493,10 +578,14 @@ def build_approved_shadow_manifest(
         ),
         "source_snapshot_id": _text(plan.get("source_snapshot_id"), "source_snapshot_id"),
         "source_prompt_revision": _text(plan.get("prompt_revision"), "prompt_revision"),
+        # 모델 신원은 LLM 이 실제로 선택한 manifest 에서만 필수다. 결정론 fallback 은 모델과
+        # 무관하게 성립하므로 model 결손이 baseline 발행을 막지 않는다(단일 실패점 제거의 핵심).
         "source_model": (
-            _text(plan.get("model"), "model") if scenarios or eligible_rows else plan.get("model")
+            _text(plan.get("model"), "model") if llm_selected else plan.get("model")
         ),
         "desk_stance": stance,
+        "selection_source": selection_source,
+        "llm_status": llm_status,
         "active": active,
         "expires_at": (min(expiries).isoformat() if expiries else generated_iso),
         "scenarios": scenarios,
@@ -531,16 +620,50 @@ def publish_approved_shadow_manifest(
     return manifest
 
 
+def _deterministic_universe(
+    state_dir: str | Path,
+    *,
+    now_utc: datetime,
+) -> tuple[list[dict[str, Any]], dict[str, int], str | None]:
+    """Read the exact eligible universe straight from the durable ledgers (no plan, no LLM).
+
+    Used when the LLM producer failed: the deterministic arm and the fallback selection do not
+    depend on the model, so an Ollama/budget failure must not take them down with it.
+    """
+    root = Path(state_dir)
+    try:
+        records = ScenarioQueueStore(scenario_queue_path(root)).records_watching()
+        catalog = ScenarioEvaluationStore(root).load_all()
+        if catalog.errors:
+            return [], {"EVALUATION_LEDGER_UNREADABLE": len(catalog.errors)}, (
+                "scenario evaluation ledger contains unreadable records"
+            )
+        rows, _expiries, excluded = _comparison_universe(
+            records, catalog.requests, now_utc=now_utc,
+        )
+    except Exception as exc:  # 원인은 삼키지 않고 manifest 에 남긴다(빈 모수 = 정직한 fail-closed)
+        return [], {"DETERMINISTIC_UNIVERSE_UNREADABLE": 1}, f"{type(exc).__name__}: {exc}"[:300]
+    return rows, excluded, None
+
+
 def deactivate_shadow_manifest(
     state_dir: str | Path,
     *,
     now: datetime,
     reason: str,
 ) -> dict[str, Any]:
-    """Atomically revoke stale approval after plan generation or validation failure."""
+    """Revoke the LLM selection, then republish the LLM-independent deterministic baseline.
+
+    DK-18 S5-③④: an LLM generation/validation failure revokes only the LLM-selected arm. The
+    deterministic baseline is computed from the same durable queue/evaluation ledgers, so it stays
+    live (``selection_source=DETERMINISTIC_FALLBACK``) unless the ledgers themselves are unusable.
+    """
     if now.tzinfo is None:
         raise ShadowApprovalError("now must be timezone-aware")
-    generated = now.astimezone(UTC).isoformat()
+    now_utc = now.astimezone(UTC)
+    generated = now_utc.isoformat()
+    eligible_rows, excluded, universe_error = _deterministic_universe(state_dir, now_utc=now_utc)
+    scenarios, expiries = _baseline_selection(eligible_rows, limit=_baseline_limit())
     body: dict[str, Any] = {
         "schema": MANIFEST_SCHEMA,
         "generated_at_utc": generated,
@@ -550,15 +673,18 @@ def deactivate_shadow_manifest(
         "source_prompt_revision": None,
         "source_model": None,
         "desk_stance": "WAIT",
-        "active": False,
-        "expires_at": generated,
-        "scenarios": [],
+        "selection_source": SELECTION_SOURCE_DETERMINISTIC,
+        "llm_status": LLM_STATUS_FAILED,
+        "active": bool(scenarios),
+        "expires_at": (min(expiries).isoformat() if expiries else generated),
+        "scenarios": scenarios,
         "comparison": _comparison_manifest(
-            [],
+            eligible_rows,
             selected_scenario_ids=set(),
-            excluded_reasons={"MANIFEST_DEACTIVATED": 1},
+            excluded_reasons=(excluded or {"MANIFEST_DEACTIVATED": 1}),
         ),
         "deactivation_reason": _text(reason, "reason")[:300],
+        "deterministic_universe_error": universe_error,
         "execution_authority": "SHADOW_ONLY",
         "eligible_for_live": False,
         "order_calls": 0,
@@ -605,6 +731,8 @@ def _read_valid_manifest(
     if (
         raw.get("schema") != MANIFEST_SCHEMA
         or (require_selected_active and raw.get("active") is not True)
+        # 알 수 없는 선택 출처는 측정 분리를 깨뜨리므로 fail-closed(구 manifest = LLM_SELECTED).
+        or raw.get("selection_source", SELECTION_SOURCE_LLM) not in SELECTION_SOURCES
         or raw.get("execution_authority") != "SHADOW_ONLY"
         or raw.get("eligible_for_live") is not False
         or raw.get("order_calls") != 0
@@ -660,8 +788,12 @@ class ShadowApprovalGate:
         manifest: Mapping[str, Any],
         entry: Mapping[str, Any],
     ) -> dict[str, object]:
-        return {
-            "cohort": LLM_SELECTED_COHORT,
+        """Stamp which source actually chose this trade so measurement never mixes the two."""
+        source = str(manifest.get("selection_source") or SELECTION_SOURCE_LLM)
+        lineage: dict[str, object] = {
+            "cohort": source,
+            "selection_source": source,
+            "llm_status": manifest.get("llm_status"),
             "manifest_id": manifest["manifest_id"],
             "model": manifest.get("source_model"),
             "prompt_revision": manifest.get("source_prompt_revision"),
@@ -671,6 +803,22 @@ class ShadowApprovalGate:
             "selection_priority": entry.get("priority"),
             "selection_conviction": entry.get("conviction"),
         }
+        if source != SELECTION_SOURCE_LLM:
+            comparison = manifest.get("comparison")
+            arms = comparison.get("arms") if isinstance(comparison, dict) else None
+            baseline = (
+                arms.get(ShadowComparisonArm.DETERMINISTIC_BASELINE.value)
+                if isinstance(arms, dict)
+                else None
+            )
+            lineage["universe_fingerprint"] = (
+                comparison.get("universe_fingerprint") if isinstance(comparison, dict) else None
+            )
+            lineage["selection_rule"] = (
+                baseline.get("selection_rule") if isinstance(baseline, dict) else None
+            )
+            lineage["candidate_rank"] = entry.get("candidate_rank")
+        return lineage
 
     @contextlib.contextmanager
     def _claim_lock(self):
@@ -710,10 +858,15 @@ class ShadowApprovalGate:
             return None
         manifest, entry = approved
         selection_lineage = self._selection_lineage(manifest, entry)
-        if any(
-            selection_lineage.get(key) in (None, "")
-            for key in ("model", "prompt_revision", "fact_fingerprint", "plan_fingerprint")
-        ):
+        # 계보 완결성은 출처별로 다르다: LLM 선택은 모델·프롬프트·사실 지문이 필수이고, 결정론
+        # fallback 은 모델과 무관하게 성립하므로 모수 지문과 선택 규칙이 필수다. 어느 쪽도
+        # 결손이면 진입을 승인하지 않는다(측정 불가능한 진입 금지).
+        required = (
+            ("model", "prompt_revision", "fact_fingerprint", "plan_fingerprint")
+            if selection_lineage.get("cohort") == SELECTION_SOURCE_LLM
+            else ("manifest_id", "universe_fingerprint", "selection_rule")
+        )
+        if any(selection_lineage.get(key) in (None, "") for key in required):
             return None
         with self._claim_lock() as lock:
             if lock is None:
@@ -904,9 +1057,20 @@ class ShadowComparisonGate(ShadowApprovalGate):
 
 
 __all__ = [
+    "BASELINE_MAX_SELECT_ENV",
+    "BASELINE_SELECTION_RULE",
     "CLAIMS_SCHEMA",
     "COMPARISON_SCHEMA",
+    "DEFAULT_BASELINE_MAX_SELECT",
+    "LLM_STATUS_FAILED",
+    "LLM_STATUS_NOT_CALLED",
+    "LLM_STATUS_SELECTED",
+    "LLM_STATUS_WAIT",
     "MANIFEST_SCHEMA",
+    "NOT_SELECTED_SELECTION_RULE",
+    "SELECTION_SOURCES",
+    "SELECTION_SOURCE_DETERMINISTIC",
+    "SELECTION_SOURCE_LLM",
     "ShadowApprovalError",
     "ShadowApprovalGate",
     "ShadowComparisonGate",

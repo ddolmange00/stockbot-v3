@@ -3,11 +3,17 @@
 This manifest never grants live-order authority and is deliberately separate from the KR
 premarket approval ledger. It binds one US candidate revision, one validated CompanyAnalysis
 revision, and one US strategy revision before a new counterfactual scenario may be registered.
+
+DK-18 US-6: the LLM is not a single point of failure. If it selects nothing or its producer
+fails, the operational selection falls back to the DETERMINISTIC_BASELINE rule over the same
+proven universe (``selection_source=DETERMINISTIC_FALLBACK``), and the failure reason is kept
+verbatim instead of being folded into a sha256.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -16,7 +22,17 @@ from typing import Any
 
 from trade.shared.contracts.candidate_schema import CandidateItem
 from trade.shared.contracts.company_analysis import parse_company_analysis
-from trade.shared.contracts.shadow_comparison import ShadowComparisonArm, shadow_comparison_arm
+from trade.shared.contracts.shadow_comparison import (
+    LLM_STATUS_FAILED,
+    LLM_STATUS_NOT_CALLED,
+    LLM_STATUS_SELECTED,
+    LLM_STATUS_WAIT,
+    SELECTION_SOURCE_DETERMINISTIC,
+    SELECTION_SOURCE_LLM,
+    SELECTION_SOURCES,
+    ShadowComparisonArm,
+    shadow_comparison_arm,
+)
 from trade.shared.paths import company_analysis_path
 from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
 
@@ -29,6 +45,15 @@ US_APPROVAL_SCHEMA = "us_approved_shadow_scenario_manifest.v2"
 US_APPROVAL_FILENAME = "us_shadow_approval.json"
 US_COMPARISON_SCHEMA = "shadow_selection_comparison.v1"
 DEGRADED_COHORT_TAG = "degraded_cohort"
+
+# DK-18 US-6: 결정론 baseline 은 LLM 과 독립으로 발행된다. LLM 이 선택을 못 내거나(WAIT/미호출)
+# 프롬프트 예산 초과 등으로 실패해도(FAILED) 같은 적격 모수에서 규칙대로 뽑은 선택이 운영 선택이
+# 된다 — 승인 계층의 LLM 단일 실패점 제거. 어휘 SSOT = trade.shared.contracts.shadow_comparison.
+US_BASELINE_SELECTION_RULE = "candidate_rank_asc_then_symbol_scenario.v1"
+US_NOT_SELECTED_SELECTION_RULE = "eligible_universe_minus_exact_llm_selection.v1"
+# fallback 상한(prior=5). env 오설정은 prior 로 되돌린다(상한을 임의로 넓히지 않는다).
+DEFAULT_BASELINE_MAX_SELECT = 5
+BASELINE_MAX_SELECT_ENV = "US_SHADOW_BASELINE_MAX_SELECT"
 
 
 class UsShadowApprovalError(ValueError):
@@ -212,6 +237,18 @@ class UsShadowApprovalIdentity:
         return asdict(self)
 
 
+def _baseline_limit() -> int:
+    """Cap for the deterministic fallback selection (env override, fail-safe to the prior)."""
+    raw = os.getenv(BASELINE_MAX_SELECT_ENV)
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_BASELINE_MAX_SELECT
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_BASELINE_MAX_SELECT
+    return value if value > 0 else DEFAULT_BASELINE_MAX_SELECT
+
+
 def publish_us_shadow_approval(
     identities: list[UsShadowApprovalIdentity] | tuple[UsShadowApprovalIdentity, ...],
     *,
@@ -223,7 +260,15 @@ def publish_us_shadow_approval(
     source_fact_fingerprint: str,
     comparison_universe: Sequence[tuple[int, UsShadowApprovalIdentity]] | None = None,
     cohort_tags: Sequence[str] = (),
+    llm_status: str | None = None,
+    deactivation_reason: str | None = None,
 ) -> dict[str, Any]:
+    """Publish the operational US allow-list; the deterministic baseline never needs the LLM.
+
+    ``identities`` is the exact LLM selection. When it is empty and an eligible universe exists,
+    the operational selection falls back to the DETERMINISTIC_BASELINE rule (US-6), and every
+    consumer reads ``selection_source`` so LLM and fallback performance are never mixed.
+    """
     if generated_at.tzinfo is None:
         raise UsShadowApprovalError("generated_at must be timezone-aware")
     source = _text(source_plan_id, "source_plan_id")
@@ -258,28 +303,54 @@ def publish_us_shadow_approval(
             "scenarios": [{**row, "priority": index} for index, row in enumerate(rows, 1)],
         }
 
+    not_selected_rows = [
+        row for row in universe_rows if row["scenario_revision"] not in selected_revisions
+    ]
+    # 정직한 표본 수(US-5): LLM 선택이 0이면 ELIGIBLE_NOT_SELECTED 는 DETERMINISTIC_BASELINE 과
+    # 같은 집합이다. 같은 모수를 두 arm 으로 발행하면 n=1 이 n=2 로 보이므로 발행하지 않는다.
+    collapsed = bool(universe_rows) and len(not_selected_rows) == len(universe_rows)
+    not_selected_arm = (
+        {
+            "active": False,
+            "selection_rule": US_NOT_SELECTED_SELECTION_RULE,
+            "scenarios": [],
+            "identity_collapsed": True,
+            "inactive_reason": "IDENTICAL_TO_DETERMINISTIC_BASELINE",
+        }
+        if collapsed
+        else arm(not_selected_rows, US_NOT_SELECTED_SELECTION_RULE)
+    )
     comparison = {
         "schema": US_COMPARISON_SCHEMA,
         "universe_fingerprint": universe_fingerprint,
         "eligible_count": len(universe_rows),
+        "arm_identity_collapsed": collapsed,
         "arms": {
             ShadowComparisonArm.DETERMINISTIC_BASELINE.value: arm(
                 universe_rows,
-                "candidate_rank_asc_then_symbol_scenario.v1",
+                US_BASELINE_SELECTION_RULE,
             ),
-            ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value: arm(
-                [
-                    row for row in universe_rows
-                    if row["scenario_revision"] not in selected_revisions
-                ],
-                "eligible_universe_minus_exact_llm_selection.v1",
-            ),
+            ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value: not_selected_arm,
         },
     }
-    expiries = [
-        _aware(identity.valid_until, "valid_until")
-        for _rank, identity in universe
-    ]
+    # US-6: LLM 선택이 없으면 결정론 baseline(arm 규칙 그대로, 상한만 적용)이 운영 선택이 된다.
+    if identities:
+        selection_source = SELECTION_SOURCE_LLM
+        selected_rows = [identity.to_dict() for identity in identities]
+        resolved_llm_status = llm_status or LLM_STATUS_SELECTED
+        expiries = [_aware(identity.valid_until, "valid_until") for identity in identities]
+    else:
+        selection_source = SELECTION_SOURCE_DETERMINISTIC
+        fallback = [identity for _rank, identity in universe][: _baseline_limit()]
+        selected_rows = [identity.to_dict() for identity in fallback]
+        resolved_llm_status = llm_status or (
+            LLM_STATUS_NOT_CALLED if source_model == "NO_MODEL" else LLM_STATUS_WAIT
+        )
+        expiries = [_aware(identity.valid_until, "valid_until") for identity in fallback]
+    if resolved_llm_status not in {
+        LLM_STATUS_SELECTED, LLM_STATUS_WAIT, LLM_STATUS_NOT_CALLED, LLM_STATUS_FAILED,
+    }:
+        raise UsShadowApprovalError("unsupported llm_status")
     body: dict[str, Any] = {
         "schema": US_APPROVAL_SCHEMA,
         "generated_at_utc": generated.isoformat(),
@@ -291,11 +362,18 @@ def publish_us_shadow_approval(
         ),
         "degraded_cohort": _is_degraded_cohort(normalized_cohort_tags),
         "cohort_tags": list(normalized_cohort_tags),
-        "decision_source": "LLM_DESK",
+        # 이 manifest 의 선택을 실제로 누가 냈는가. LLM 실패일에도 결정론 선택은 살아 있으므로
+        # decision_source 를 LLM_DESK 로 고정하면 거짓말이 된다.
+        "decision_source": (
+            "LLM_DESK" if selection_source == SELECTION_SOURCE_LLM else selection_source
+        ),
+        "selection_source": selection_source,
+        "llm_status": resolved_llm_status,
+        "deactivation_reason": deactivation_reason,
         "market": "US",
-        "active": bool(identities),
+        "active": bool(selected_rows),
         "expires_at": min(expiries).isoformat() if expiries else generated.isoformat(),
-        "scenarios": [identity.to_dict() for identity in identities],
+        "scenarios": selected_rows,
         "comparison": comparison,
         "execution_authority": "SHADOW_ONLY",
         "eligible_for_live": False,
@@ -308,10 +386,40 @@ def publish_us_shadow_approval(
 
 
 def deactivate_us_shadow_approval(
-    state_dir: str | Path, *, now: datetime, reason: str,
+    state_dir: str | Path,
+    *,
+    now: datetime,
+    reason: str,
+    comparison_universe: Sequence[tuple[int, UsShadowApprovalIdentity]] = (),
+    cohort_tags: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Fail-closed replacement used when the US plan producer cannot prove a current plan."""
+    """Revoke the LLM selection; keep the LLM-independent deterministic baseline alive.
+
+    US-6/US-16: an LLM failure (prompt budget, transport, output contract) revokes only the LLM
+    arm. The producer passes the exact deterministic universe it had already proven, so the
+    baseline selection and the comparison arm survive. The failure text is preserved verbatim
+    (first 300 chars) instead of being folded into an unrecoverable sha256.
+    """
     digest = hashlib.sha256(str(reason).encode()).hexdigest()[:24]
+    universe = list(comparison_universe or ())
+    if universe:
+        try:
+            return publish_us_shadow_approval(
+                (),
+                state_dir=state_dir,
+                generated_at=now,
+                source_plan_id=f"us-plan-deactivated-{digest}",
+                source_model="NO_MODEL",
+                source_prompt_revision="us-shadow-deactivated.v1",
+                source_fact_fingerprint=f"deactivated-{digest}",
+                comparison_universe=universe,
+                cohort_tags=cohort_tags,
+                llm_status=LLM_STATUS_FAILED,
+                deactivation_reason=str(reason)[:300],
+            )
+        except UsShadowApprovalError:
+            # 모수 자체가 계약을 못 지키면 baseline 도 증명할 수 없다 — 아래 fail-closed 빈 manifest.
+            pass
     return publish_us_shadow_approval(
         (),
         state_dir=state_dir,
@@ -321,6 +429,8 @@ def deactivate_us_shadow_approval(
         source_prompt_revision="us-shadow-deactivated.v1",
         source_fact_fingerprint=f"deactivated-{digest}",
         comparison_universe=(),
+        llm_status=LLM_STATUS_FAILED,
+        deactivation_reason=str(reason)[:300],
     )
 
 
@@ -344,6 +454,8 @@ class UsShadowComparisonGate:
         if (
             raw.get("schema") != US_APPROVAL_SCHEMA
             or raw.get("market") != "US"
+            # 알 수 없는 선택 출처는 측정 분리를 깨뜨린다(구 manifest 부재 = LLM_SELECTED).
+            or raw.get("selection_source", SELECTION_SOURCE_LLM) not in SELECTION_SOURCES
             or raw.get("execution_authority") != "SHADOW_ONLY"
             or raw.get("eligible_for_live") is not False
             or raw.get("order_calls") != 0
@@ -418,10 +530,16 @@ class UsShadowApprovalGate:
         raw = read_json_state(self._path)
         if raw in (JsonStateRead.MISSING, JsonStateRead.UNREADABLE) or not isinstance(raw, dict):
             return "approval_manifest_missing"
+        selection_source = raw.get("selection_source", SELECTION_SOURCE_LLM)
         if (
             raw.get("schema") != US_APPROVAL_SCHEMA
             or raw.get("market") != "US"
-            or raw.get("decision_source") != "LLM_DESK"
+            # 운영 선택의 출처는 LLM 데스크이거나 결정론 fallback 이다(그 외는 fail-closed).
+            or selection_source not in SELECTION_SOURCES
+            or raw.get("decision_source") != (
+                "LLM_DESK" if selection_source == SELECTION_SOURCE_LLM
+                else SELECTION_SOURCE_DETERMINISTIC
+            )
             or not isinstance(raw.get("source_model"), str)
             or not isinstance(raw.get("source_prompt_revision"), str)
             or not isinstance(raw.get("source_fact_fingerprint"), str)
@@ -458,8 +576,11 @@ class UsShadowApprovalGate:
         raw = read_json_state(self._path)
         if not isinstance(raw, dict):
             return None
-        return {
-            "cohort": "LLM_SELECTED",
+        source = str(raw.get("selection_source") or SELECTION_SOURCE_LLM)
+        lineage: dict[str, object] = {
+            "cohort": source,
+            "selection_source": source,
+            "llm_status": raw.get("llm_status"),
             "manifest_id": raw.get("manifest_id"),
             "model": raw.get("source_model"),
             "prompt_revision": raw.get("source_prompt_revision"),
@@ -468,12 +589,22 @@ class UsShadowApprovalGate:
             "degraded_cohort": raw.get("degraded_cohort"),
             "cohort_tags": list(raw.get("cohort_tags") or ()),
         }
+        if source != SELECTION_SOURCE_LLM:
+            comparison = raw.get("comparison")
+            lineage["universe_fingerprint"] = (
+                comparison.get("universe_fingerprint") if isinstance(comparison, dict) else None
+            )
+            lineage["selection_rule"] = US_BASELINE_SELECTION_RULE
+        return lineage
 
 
 __all__ = [
+    "BASELINE_MAX_SELECT_ENV",
+    "DEFAULT_BASELINE_MAX_SELECT",
     "DEGRADED_COHORT_TAG",
     "US_APPROVAL_FILENAME",
     "US_APPROVAL_SCHEMA",
+    "US_BASELINE_SELECTION_RULE",
     "US_COMPARISON_SCHEMA",
     "UsAnalysisIdentity",
     "UsShadowApprovalError",
