@@ -1936,7 +1936,7 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   6건 0.65~1.02) ②섹터/상관 집중 캡(12건 중 9건 단일 팩터) + 1R 예산이 실제 바인딩하도록 notional cap
   과의 우선순위 정리 ③`top_n=25` env 승격 + 스카우트 통과 835 중 적정 폭 실측 ④S02 눌림 시드 기하
   (leg2 < stop 무조건 탈락 43%) 수정 ⑤S01/S04 미발화(전 이력 0) 원인 = U7-a 분봉 생산자 실측.
-- [~] **S5 승인 배선(진입 권한)** — ①② 완료(커밋 f72ad0c9: exact SSOT `check_analysis_candidate_consistency`
+- [x] **S5 승인 배선(진입 권한)** — 전 항목 완료 · ①② 완료(커밋 f72ad0c9: exact SSOT `check_analysis_candidate_consistency`
   [bar_revision 일치·as-of 순서·같은 거래일, health 는 기록만] · 3중 LIVE 게이트 전부 통일 · supply_snapshot 타입화로
   제출 전건 실패 131→0 · 멱등 재제출 · retryable 정직화 · 사유 샘플 보존 · 만료 파일 1회 계상. probe: exact 0→21,
   nominations_created 0→19). **잔여 확인(lead 2026-09-03)**: 평가행은 REQUESTED 로 생성되고
@@ -1945,7 +1945,10 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   정상), 장중 밴드 접근 후 재발행에서 적격이 된다. S3 의 pre-entry 오발화 해소 없이는 접근 전에 ABORTED→
   INVALIDATED 로 소멸하므로 S3 와 결합 실측 필요. US 동형 게이트 `us_shadow_approval.py:138 health!=LIVE` 는
   S6-① 에 편입. ③④ 완료(lead 정책 결정·커밋 — baseline 독립 발행·LLM=가산·arm 항등 붕괴 정직·US deactivate 사유 원문).
-  **신규 결함(S5-③ probe)**: 큐 scenario_id ↔ 평가행 scenario_id 교집합 0 → join 구조적 실패(근본원인 조사 진행).
+  **⑤ 완료(커밋 b3f7200b)**: 큐↔평가행 join 근본 수리 — 모수 SSOT=시나리오 큐·WATCH→WATCHING·join 1함수·장중 재발행 + safety
+  감사 KR 8건(claim 승계·failure_domain·baseline 항등·settings 노브 상계·max 만료·evicted·심볼 유일). probe: join 100%·eligible
+  7~9·fallback picks 5. **⑥ 완료(커밋 eac62aea)**: US 계보 날조 제거·무결성=fail-closed·baseline 오류 각인·fallback 워치리스트
+  자동등록 중단.
   **검수 상태(정직)**: S5-③ 커밋 da8ccc57 은 `self-reviewed, no cross-model` — codex 사용량 한도(9/7 재개)·grok headless 는 도구
   미실행으로 검수 불가(memory 각인). 대체 = 맥락 독립 opus safety-auditor **완료**: 기각 = fallback 의 kill/pause/이벤트 hold 우회 없음
   (observe_loop:2055 gate_allowed 선행·us_shadow_runner:500 new_entries_allowed 안)·주문 경로 매니페스트 미참조(구조적 SHADOW_ONLY)·
@@ -1973,7 +1976,8 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   ③**owner 정책 결정 필요**: LLM stance≠SELECTIVE → 진입 0 / US LLM 실패 → 결정론 baseline 까지 0.
   권고 = 결정론 baseline 을 LLM 과 독립 발행(대조군 관측 보장) + LLM 은 선택 가산(권한 아님)으로 재정의
   — 진입 권한 설계라 owner 승인 후 착수. ④US 비교 arm 2개 항등(n=1) 정직 표기.
-- [~] **S6 진입 3분기 US 이식 + 화면 배선** — ② 완료(커밋 888e6f21: 칩 필터 4줄·태그 전량·KR 단타/스윙 점수·
+- [x] **S6 진입 3분기 US 이식 + 화면 배선** — ① 완료(커밋 c39dc950: us_entry_band 이식·KR 격자 파리티 802·시드별 무효화·
+  wait_better·사다리 불변식[JNJ 근본]·us_band_transitions 원장) · ③ 은 S4 후속 realized_cost_r 로 대체 · ② 완료(커밋 888e6f21: 칩 필터 4줄·태그 전량·KR 단타/스윙 점수·
   퍼널 플레이북/사유 행 · surface 2필드 투영 · 재export+재기동 후 점수 반영) · ①③ 진행: ①US 에 KR `trigger_intent`(immediate/watch/queue)·
   `wait_better`·conviction 소비를 이식(현재 resting limit 2개가 전부 · JNJ 1·2차 동일 틱 동일가 체결)
   ②화면 3건 — 스캔 종류별 그룹/필터(`desk.html:6376 wlFilterChips` 패턴·`intake_by_playbook` 이미
@@ -1982,8 +1986,10 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
 - [~] **S7 owner 신규 요구(정밀 봇)** — 설계안 채택(신 enum·신 플랜 파일 0 · DAY/SWING/CORE 매핑 · 관습해 기각 근거 PLAN 본문
   아래) · 완료 = A1(DK-17 키 경로 d7ca7666)·A2(슬리브 3분할 336bba25)·A5(슬리브 성과 e78af054)·D1(포지션 서술 조립기
   1b3f3dbc)·A3(표면 투영 29f6fbe4)·A4/D3(갭·시드·브리핑 문장 c6048cbd)·A7(US 슬리브 ea45e2f3)·A6/D4(데스크 렌더+
-  /api/position_narrative a12b7407) · 진행 = S7(b) 꿀종목 선별층 코더 · 대기 = D5(LLM overlay, 기본 OFF·owner 승인 시만)·
-  narrative_coverage 분자 산출 · owner 결정 항목 = DAY:SWING 1:2 prior(UNMEASURED_PRIOR 각인)·KR/US 자본 분할(통합
+  /api/position_narrative a12b7407)·**S7(b) 꿀종목 선별층 53e4c05b**(역행 강도 축 COUNTER_TREND_LEADER/LAGGARD — 잔차 루프
+  하락일 파티션·전체 창 byte-identical 락 · 검색식 15종 부정 영수증 SCREENER_*_DIED_AT_* · 결정론 등급 A/B/C candidate_grade+
+  측정 계약 · 랭킹/사이징 무영향 뮤테이션 락 · 오늘 A 13/B 39/C 121, 역행 리더 11·β 0.82) · 대기 = D5(LLM overlay, 기본 OFF·
+  owner 승인 시만)·narrative_coverage 분자·등급/영수증 표면 투영·정산기·COUNTER_TREND signal_unit_registry 등록 · owner 결정 항목 = DAY:SWING 1:2 prior(UNMEASURED_PRIOR 각인)·KR/US 자본 분할(통합
   NAV 선결)·월 적립 원장 사건(UNSUPPORTED 유지)·슬리브 예산의 사이징 바인딩(ADVISORY_ONLY 유지): (a) **3-슬리브 포트폴리오**(단타/스윙/장투) — DK-17 regime_plan
   의 공격/코어/현금 3슬리브를 지평 3슬리브로 재정의(이원화 금지·같은 플랜 파일), 슬리브별 예산·회전
   목표·국면별 tilt, 월 적립 시나리오(owner "매달 꾸준히") (b) **꿀종목 선별층** — family_scores 입력을
