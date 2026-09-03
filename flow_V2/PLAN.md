@@ -1915,7 +1915,10 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   48, 전건 breakout·전건 pre-touch) → after **0 ABORT**(생존 154: WATCH 77·IN_BAND 71·APPROACH 6, 쿨다운
   각인 103→0). 2패스 재실행에도 캐스케이드 0(IN_BAND 돌파는 first_touch 미각인). 마크 -20% 스트레스는
   32 ABORT(pullback pre-entry 28 · support_break 4)로 **진짜 붕괴는 그대로 발동**.
-- [~] **S4 US 수익성 게이트** — ①②④⑤ 완료(커밋 daf56403 · cost/R 0.35·ATR k 0.5 prior env · 계획 12→7 ·
+- [x] **S4 US 수익성 게이트** — 완료(커밋 daf56403 + 후속 897a5a29: 러너 게이트 주입·섹터 캡 2·gaps 수치·provenance 원장·
+  체결 시점 실현 cost/R 상한 + codex/safety/quant US 항목 9건[장외 mark stale 청산·장외 판정 비대칭·stale anchor·fill 모델 v3·
+  entry_deny 코호트·sleeve_revision]) · 잔여 = us_order_runner gates 미주입(LIVE·보수)·approval revision v4 · 원 기록:
+  ①②④⑤ 1차(cost/R 0.35·ATR k 0.5 prior env · 계획 12→7 ·
   quant-reviewer 검수 완료 — 항등식·커널 무회귀(200k 차등 퍼즈 mismatch 0)·look-ahead 없음·§E 무위반 확인,
   accepted = 게이트 판단이 원장·측정·테스트에 미도달(env 미주입·provenance 소실·gaps detail 소실·기본 게이트
   뮤테이션 미검출)·체결 시점 실현 cost/R 무제한(잠재) → 전부 S4 후속 코더에 배정. **미고지 사실 각인**: k=0.5 에서
