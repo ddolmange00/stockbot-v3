@@ -15,9 +15,24 @@ U7-a에서 S01/S04는 실제 시가·완료 1분봉·시간보정 거래량 prod
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
-from trade.shared.contracts.candidate_schema import PLAYBOOKS
+from trade.shared.contracts.candidate_schema import PLAYBOOKS, SLEEVES
+
+# ── 지평 슬리브 축(DK-18 S7 A7) ────────────────────────────────────────────────────────
+# 어휘 SSOT = ``candidate_schema.SLEEVES`` {DAY, SWING, CORE}. US 시드는 그중 **DAY/SWING 만**
+# 선언할 수 있다: CORE 는 장기 모아가기 자본 버킷인데 US 에는 그 버킷의 체결 장부(국장
+# ``core_fills.jsonl`` → ``core_book.json`` 대응물)가 존재하지 않는다 — 미장 코어는 현재 발굴
+# 스크린(``us_trade/learn/us_core_screen_forward.py``)까지만 있고 편입·체결 경로가 없다. 시드가
+# CORE 를 선언하면 그 성과가 측정 불가 행으로 흘러가므로 선언 자체를 여기서 막는다.
+US_SEED_SLEEVES: frozenset[str] = frozenset({"DAY", "SWING"})
+if not US_SEED_SLEEVES <= SLEEVES:
+    raise RuntimeError(
+        "US_SEED_SLEEVES must be a subset of candidate_schema.SLEEVES — 어휘가 갈리면 미장 성과가 "
+        f"국장과 다른 축으로 집계된다: extra={sorted(US_SEED_SLEEVES - SLEEVES)}"
+    )
 
 
 @dataclass(frozen=True)
@@ -33,6 +48,11 @@ class UsStrategySeed:
     stop_buffer_range: float         # stop = anchor - buffer*R1 (구조 하단 아래 버퍼)
     target_r: float                  # 목표 = entry + target_r * (entry - stop)  (R 배수)
     time_stop_sessions: int          # 보유 세션 상한(미도달 dead-money 청산)
+    # 지평 슬리브(DAY|SWING) — **명시 선언 의무**(기본값 없음 = 새 시드가 빠뜨리면 레지스트리
+    # 로드 시 TypeError 로 죽는다). ``time_stop_sessions`` 로 추론하지 않는 이유: 그 임계를 한 번
+    # 조정하는 순간 이미 청산된 과거 표본의 슬리브가 조용히 재귀속되어 DAY/SWING 성과 비교가
+    # 무의미해진다. 귀속은 선언이지 파생이 아니다(성과 리더 = dashboard/us_shadow_perf_reader.py).
+    sleeve: str
     authority: str = "SHADOW_ELIGIBLE"  # SHADOW_ELIGIBLE | OBSERVATION_ONLY
     # 손절/무효화 앵커(검수 F5 — 전제와 센서 정합): "prior_low"(기본 — 구조 하단) 또는
     # "prior_high"(갭 유지 전제 — 전일 고가 아래 = 갭 메움 진행 = thesis 사망. 갭이 얕아 사다리가
@@ -67,11 +87,19 @@ class UsStrategySeed:
                 f"{self.strategy_id}: stop_is_thesis_invalidation must be bool, "
                 f"got {self.stop_is_thesis_invalidation!r}"
             )
+        if self.sleeve not in US_SEED_SLEEVES:
+            raise ValueError(
+                f"{self.strategy_id}: sleeve {self.sleeve!r} not in {sorted(US_SEED_SLEEVES)} "
+                "(지평은 선언 필수 — 미선언·오타를 추론으로 메우지 않는다)"
+            )
         if self.authority not in {"SHADOW_ELIGIBLE", "OBSERVATION_ONLY"}:
             raise ValueError(f"{self.strategy_id}: unknown authority {self.authority!r}")
 
 
-# 우선순위 순 레지스트리(첫 매칭 채택 — 한 후보 = 한 시드·v1 단일 sleeve).
+# 우선순위 순 레지스트리(첫 매칭 채택 — 한 후보 = 한 시드).
+# ⚠️ 용어 충돌 주의: ``us_scan._select_strategy_top_k`` 가 말하는 "슬리브"는 **스캔 코호트**
+# (swing/event/intraday 독립 캡)이고, 아래 ``sleeve`` 는 **자본·지평 슬리브**(candidate_schema.SLEEVES)다.
+# 두 축은 이름만 같고 소유자가 다르다 — 성과 집계는 후자만 쓴다.
 # prior 출처: 비율/R 값은 전역 research §1 철학(널널한 1차)·§4(모멘텀 지속) + KR 사다리 prior
 # (flow_V2 entry — 얕은/깊은 되돌림 2단)와 동형 구조의 보수적 시작점. **전부 shadow 실측 조정 대상**
 # (prior-first — 정밀 최적값 주장 아님). time_stop: 단타성 = 2세션·스윙 = 8세션(KR time-stop 계열 동형).
@@ -85,6 +113,12 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         stop_buffer_range=0.2,
         target_r=2.0,            # 비대칭(잃을 때 1R·벌 때 2R) — §1 페이오프 방향 prior
         time_stop_sessions=2,
+        # 지평 = DAY. 근거(실존 필드만): ①``time_stop_sessions=2`` — 미도달 시 2세션째에 시장가
+        # 청산(집행부 us_trade/manage/us_shadow_book.py::_manage_open_position ``held >= pos.time_stop_sessions``)
+        # ②``match_types={"GAP_FOLLOW"}`` = us_scan ``_select_strategy_top_k`` 의 intraday 코호트.
+        # 국장 ``strategy_spec.eod_flatten`` 같은 **당일 강제청산 규율은 미장에 없다** — 여기서 DAY 는
+        # "당일 flatten"이 아니라 "≤2세션 초단기 지평"을 뜻한다(오버나이트 가능).
+        sleeve="DAY",
         # 갭 유지 전제: 무효화 = 전일 고가(갭 하단) 이탈 — 갭이 레인지 대비 얕으면(사다리가 앵커
         # 아래) 시나리오 미성립 = "갭 메워진 가격대 물타기"(F5) 구조 차단.
         stop_anchor="prior_high",
@@ -100,6 +134,9 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         stop_buffer_range=0.2,
         target_r=2.0,
         time_stop_sessions=2,
+        # 지평 = DAY. 근거: ``time_stop_sessions=2`` + ``match_types={"INTRADAY_MOMENTUM"}``
+        # (S01 과 같은 us_scan intraday 코호트). 당일 flatten 규율 부재는 S01 주석과 동일.
+        sleeve="DAY",
     ),
     UsStrategySeed(
         strategy_id="US-S02_52W_HIGH_PULLBACK",
@@ -110,8 +147,46 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         stop_buffer_range=0.3,
         target_r=2.5,
         time_stop_sessions=8,
+        # 지평 = SWING. 근거: ①``time_stop_sessions=8`` (S01/S04 의 4배 — 오버나이트 보유 전제)
+        # ②``match_types={"SWING_BREAKOUT","SWING_TREND"}`` = us_scan swing 코호트이고 그 상한이
+        # ``US_SCAN_SWING_TOP_N``(us_trade/infra/us_scan_runner.py — "EOD 스윙 슬리브 상한").
+        sleeve="SWING",
     ),
 )
+
+
+if len({seed.strategy_id for seed in US_STRATEGY_SEEDS}) != len(US_STRATEGY_SEEDS):
+    raise RuntimeError(
+        "US_STRATEGY_SEEDS has duplicate strategy_id — 아래 슬리브 맵이 조용히 덮어써져 성과가 "
+        "엉뚱한 지평으로 귀속된다"
+    )
+
+# 진입 시 동결된 strategy_id → 지평 슬리브. 성과 귀속(dashboard/us_shadow_perf_reader.py)의 SSOT.
+US_SLEEVE_BY_STRATEGY_ID: dict[str, str] = {
+    seed.strategy_id: seed.sleeve for seed in US_STRATEGY_SEEDS
+}
+
+
+# 슬리브 **선언** revision — ``{strategy_id: sleeve}`` 만 해싱한다.
+# ``us_shadow_approval.strategy_revision``(시드 전 필드 sha256)과 목적이 다르다: 저쪽은 geometry 를
+# 한 번만 조정해도 값이 바뀌므로(DK-18 S4 에서 실제로 3종 전부 바뀜 — S02 9ba131b1→c003f333) 그것을
+# 슬리브 귀속 게이트로 쓰면 지평과 무관한 튜닝마다 과거 표본이 통째로 UNKNOWN 이 되어 축이 죽는다.
+# 이 값은 **지평이 재선언될 때만** 바뀌므로 "과거 표본이 현재 선언으로 재귀속되는" 사건만 정확히 잡는다.
+def sleeve_declaration_revision(seeds: tuple[UsStrategySeed, ...]) -> str:
+    """``{strategy_id: sleeve}`` 만으로 만든 지평 선언 revision(geometry 변경에 불변)."""
+    declaration = {seed.strategy_id: seed.sleeve for seed in seeds}
+    encoded = json.dumps(declaration, sort_keys=True, separators=(",", ":"))
+    return "us-sleeve-" + hashlib.sha256(encoded.encode()).hexdigest()[:24]
+
+
+US_SLEEVE_DECLARATION_REVISION: str = sleeve_declaration_revision(US_STRATEGY_SEEDS)
+
+
+def seed_sleeve(strategy_id: str | None) -> str | None:
+    """진입 시 동결된 ``strategy_id`` → 지평 슬리브. 미상/미등록은 ``None``(추정 금지)."""
+    if strategy_id is None:
+        return None
+    return US_SLEEVE_BY_STRATEGY_ID.get(strategy_id)
 
 
 def match_seed(

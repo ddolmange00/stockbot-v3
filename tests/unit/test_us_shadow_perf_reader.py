@@ -20,8 +20,11 @@ _EXIT_TS = "2026-07-13T13:43:09.259246+00:00"
 
 
 def _entry_event(
-    trade_id: str, symbol: str, *, entry=10.0, stop=8.0, qty=100, strategy="US-S01_GAP_CONTINUATION"
+    trade_id: str, symbol: str, *, entry=10.0, stop=8.0, qty=100, strategy="US-S01_GAP_CONTINUATION",
+    feature_extra: dict | None = None,
 ) -> dict:
+    """``feature_extra`` = A7 귀속 계보 스탬프 주입구(sleeve_revision 등). 기본은 실 원장과 동일하게
+    스탬프 없음(2026-09-03 실측: 생산자가 아직 적지 않는다)."""
     return {
         "event_id": f"{trade_id}:entry",
         "event_type": "ENTRY_SNAPSHOT",
@@ -40,7 +43,10 @@ def _entry_event(
             "setup_archetype": "EVENT_CONTINUATION",
             "strategy_id": strategy,
             "entry_arrival_price_krw": None,
-            "feature_snapshot": {"plan_id": f"2026-07-13_{symbol}_{strategy}", "leg_index": 1},
+            "feature_snapshot": {
+                "plan_id": f"2026-07-13_{symbol}_{strategy}", "leg_index": 1,
+                **(feature_extra or {}),
+            },
             "policy_version": None,
         },
         "correction_of": None,
@@ -309,3 +315,233 @@ def test_corrupt_book_fail_soft(tmp_path):
     st = _reader(tmp_path).state()
     assert st["book_loaded"] is False                    # 손상 → 무raise
     assert st["kpis"]["n_closed"] == 1                   # 원장 집계는 정상
+
+
+# --------------------------------------------------- A7: 지평 슬리브(DAY/SWING/CORE) 분리 측정
+def _sleeves(state) -> dict:
+    return {row["sleeve"]: row for row in state["by_sleeve"]["rows"]}
+
+
+def _write_arm_ledger(tmp_path, arm: str, events: list[dict]) -> None:
+    """비교군 arm 파티션 — 본장부와 같은 스키마·같은 파일명, 위치만 다르다."""
+    part = tmp_path / "ledger" / "counterfactual" / "comparison_arms" / arm
+    part.mkdir(parents=True, exist_ok=True)
+    lines = "\n".join(json.dumps(e) for e in events) + "\n"
+    (part / "trade_events-2026-07-13.jsonl").write_text(lines, encoding="utf-8")
+
+
+def test_sleeve_split_conserves_closed_count_and_separates_horizons(tmp_path):
+    """계약 ①: DAY/SWING/UNKNOWN 의 n 합 = 집계 대상 청산 수이고 두 지평의 성과가 갈린다."""
+    events = [
+        _entry_event("t1", "AAA", strategy="US-S01_GAP_CONTINUATION"),        # DAY
+        _closed_event("t1", net_usd=100.0),                                    # +0.5R
+        _entry_event("t2", "BBB", strategy="US-S02_52W_HIGH_PULLBACK"),        # SWING
+        _closed_event("t2", net_usd=-200.0, exit_price=8.0,
+                      reason="PROTECTIVE_STOP_HIT"),                           # -1.0R
+        _entry_event("t3", "CCC", strategy="US-S04_VOLUME_SURGE"),             # DAY
+        _closed_event("t3", net_usd=-100.0, exit_price=9.0,
+                      reason="PROTECTIVE_STOP_HIT"),                           # -0.5R
+    ]
+    _write_ledger(tmp_path, events)
+
+    st = _reader(tmp_path).state()
+    block = st["by_sleeve"]
+    rows = _sleeves(st)
+
+    assert [r["sleeve"] for r in block["rows"]] == ["DAY", "SWING", "CORE", "UNKNOWN"]
+    assert block["market"] == "US" and block["currency"] == "USD"
+    assert rows["DAY"]["n_closed"] == 2 and rows["SWING"]["n_closed"] == 1
+    assert rows["UNKNOWN"]["n_closed"] == 0
+    coverage = block["coverage"]
+    assert coverage["n_closed_total"] == st["kpis"]["n_closed"] == 3
+    assert coverage["n_attributed_total"] == 3           # 슬리브에서 표본이 새지 않는다
+    # 한 평균에 섞였으면 셋 다 같은 수가 됐을 것: 단타와 스윙이 실제로 갈린다.
+    assert rows["DAY"]["total_net_usd"] == pytest.approx(0.0)
+    assert rows["SWING"]["total_net_usd"] == pytest.approx(-200.0)
+    assert rows["DAY"]["avg_net_r"] == pytest.approx(0.0)      # (+0.5 - 0.5)/2
+    assert rows["SWING"]["avg_net_r"] == pytest.approx(-1.0)
+    assert rows["DAY"]["observation_months"] == 1
+    assert rows["DAY"]["first_exit_month"] == rows["DAY"]["last_exit_month"] == "2026-07"
+    # 슬리브 단독 청산곡선 MDD(net R): DAY 는 +0.5 뒤 -0.5 → 낙폭 -0.5
+    assert rows["DAY"]["max_drawdown_r"] == pytest.approx(-0.5)
+    assert rows["SWING"]["max_drawdown_r"] == pytest.approx(-1.0)
+    # 기존 축은 무변경(additive)
+    assert st["kpis"]["total_net_usd"] == pytest.approx(-200.0)
+    assert len(st["closed_feed"]) == 3
+
+
+def test_unregistered_strategy_id_falls_to_unknown_sleeve(tmp_path):
+    """미등록 strategy_id 는 DAY/SWING 으로 추정하지 않고 UNKNOWN + 사유코드로 남긴다.
+
+    실 원장 근거: data/us/ledger/live/_quarantine 의 구 진입은 strategy_id="S01"(KR 형식)이라
+    US 레지스트리에 없다 — 이런 표본을 조용히 US-S01 로 붙이면 지평 성과가 오염된다.
+    """
+    events = [
+        _entry_event("t1", "AAA", strategy="S01"),
+        _closed_event("t1", net_usd=50.0),
+    ]
+    _write_ledger(tmp_path, events)
+
+    rows = _sleeves(_reader(tmp_path).state())
+    assert rows["UNKNOWN"]["n_closed"] == 1
+    assert rows["DAY"]["n_closed"] == 0 and rows["SWING"]["n_closed"] == 0
+    assert rows["UNKNOWN"]["unknown_reasons"] == {"UNREGISTERED_STRATEGY_ID": 1}
+
+
+def test_stale_sleeve_declaration_revision_is_quarantined_as_unknown(tmp_path):
+    """계약 ②: 진입 시 찍힌 슬리브 선언 revision 이 현행과 다르면 현재 선언으로 재귀속하지 않는다."""
+    from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION
+
+    events = [
+        _entry_event("t1", "AAA", strategy="US-S01_GAP_CONTINUATION",
+                     feature_extra={"sleeve_revision": "us-sleeve-STALEdeclaration0000"}),
+        _closed_event("t1", net_usd=100.0),
+        _entry_event("t2", "BBB", strategy="US-S01_GAP_CONTINUATION",
+                     feature_extra={"sleeve_revision": US_SLEEVE_DECLARATION_REVISION}),
+        _closed_event("t2", net_usd=100.0),
+    ]
+    _write_ledger(tmp_path, events)
+
+    st = _reader(tmp_path).state()
+    rows = _sleeves(st)
+    assert rows["DAY"]["n_closed"] == 1                    # 현행 스탬프 건만 귀속
+    assert rows["UNKNOWN"]["n_closed"] == 1
+    assert rows["UNKNOWN"]["unknown_reasons"] == {"SLEEVE_REVISION_MISMATCH": 1}
+    check = st["by_sleeve"]["coverage"]["revision_check"]
+    assert check["current"] == US_SLEEVE_DECLARATION_REVISION
+    assert check["stamped_n"] == 2 and check["unstamped_n"] == 0
+    assert check["mismatched_n"] == 1
+    assert check["unstamped_reason"] is None               # 전건 스탬프 → 사유 없음
+
+
+def test_unstamped_entries_are_counted_not_hidden(tmp_path):
+    """현재 생산자는 계보를 안 찍는다(실측) → 검증 불가를 검증됨으로 올리지 않고 숫자로 낸다."""
+    _write_ledger(tmp_path, [_entry_event("t1", "AAA"), _closed_event("t1", net_usd=10.0)])
+
+    check = _reader(tmp_path).state()["by_sleeve"]["coverage"]["revision_check"]
+    assert check["basis"] == "SLEEVE_DECLARATION_REVISION"
+    assert check["stamped_n"] == 0 and check["unstamped_n"] == 1
+    assert check["mismatched_n"] == 0                       # 미상은 불일치가 아니다
+    assert check["strategy_revision_stamped_n"] == 0
+    assert "us_shadow_runner" in check["unstamped_reason"]
+    assert "strategy_revision" in check["gate_note"]
+
+
+def test_comparison_arm_trades_never_enter_the_sleeve_axis(tmp_path):
+    """계약 ③: 비교군 arm 청산은 본장부 슬리브 표본에 섞이지 않는다(봇 성과 아님)."""
+    _write_ledger(tmp_path, [
+        _entry_event("t1", "AAA", strategy="US-S01_GAP_CONTINUATION"),
+        _closed_event("t1", net_usd=100.0),
+    ])
+    _write_arm_ledger(tmp_path, "deterministic_baseline", [
+        _entry_event("arm1", "ZZZ", strategy="US-S02_52W_HIGH_PULLBACK"),
+        _closed_event("arm1", net_usd=999.0),
+    ])
+
+    st = _reader(tmp_path).state()
+    rows = _sleeves(st)
+    assert rows["DAY"]["n_closed"] == 1
+    assert rows["SWING"]["n_closed"] == 0                  # arm 의 SWING 청산이 새어 들어오지 않는다
+    assert st["by_sleeve"]["coverage"]["n_closed_total"] == 1
+    assert st["kpis"]["total_net_usd"] == pytest.approx(100.0)
+
+
+def test_core_row_is_unsupported_with_us_specific_reason(tmp_path):
+    """계약 ④: 미장 CORE 는 0 이 아니라 UNSUPPORTED + 사유 2종(장부 부재·R 축 부재)."""
+    _write_ledger(tmp_path, [_entry_event("t1", "AAA"), _closed_event("t1", net_usd=10.0)])
+
+    core = _sleeves(_reader(tmp_path).state())["CORE"]
+    assert core["status"] == "UNSUPPORTED"
+    assert core["n_closed"] is None and core["total_net_usd"] is None
+    assert core["avg_net_r"] is None and core["profit_factor"] is None
+    assert core["max_drawdown_r"] is None and core["win_rate"] is None
+    assert "코어(장기 모아가기) 체결 장부가 존재하지 않는다" in core["unsupported_reason"]
+    assert "1R 분모가 정의되지 않는다" in core["r_blank_reason"]
+    assert core["turnover"]["status"] == "UNSUPPORTED"
+    assert core["decision_gate"]["verdict"] == "UNSUPPORTED"
+
+
+def test_sleeve_turnover_and_promotion_are_unknown_not_zero(tmp_path):
+    """계약 ⑤: 산출 경로가 없는 회전율과 **축 자체가 없는** 승격은 0 으로 채우지 않는다."""
+    _write_ledger(tmp_path, [_entry_event("t1", "AAA"), _closed_event("t1", net_usd=10.0)])
+
+    day = _sleeves(_reader(tmp_path).state())["DAY"]
+    turnover = day["turnover"]
+    assert turnover["status"] == "UNKNOWN"
+    assert turnover["bought_frac"] is None and turnover["sold_frac"] is None
+    assert "monthly_turnover_from_closed_trades" in turnover["blank_reason"]
+    assert "us_cash_ledger" in turnover["blank_reason"]
+    assert day["promoted_n"] is None                      # 0(관측)이 아니라 축 부재
+    assert "PROMOTE_TO_SWING" in day["promoted_blank_reason"]
+    assert day["realized_net_usd_total"] is None          # book running total 은 슬리브로 분해 불가
+    assert "분해되지 않는다" in day["realized_blank_reason"]
+
+
+def test_no_promotion_producer_exists_in_us_layer():
+    """위 행의 '축 부재' 주장을 코드로 잠근다 — us_trade 어디에도 승격 생산자가 없다."""
+    from pathlib import Path
+
+    us_root = Path(__file__).resolve().parents[2] / "us_trade"
+    sources = list(us_root.rglob("*.py"))
+    assert sources, "us_trade 소스를 못 찾았다(스캔 vacuous)"
+    offenders = [
+        p.name for p in sources
+        if "PROMOTE_TO_SWING" in (text := p.read_text(encoding="utf-8"))
+        or "MANAGE_DECISION" in text
+    ]
+    assert offenders == [], (
+        f"미장에 승격/관리판정 생산자가 생겼다 — promoted_n 을 축 부재로 두면 안 된다: {offenders}"
+    )
+
+
+def test_sleeve_decision_contract_is_pre_registered_and_matches_kr(tmp_path):
+    """판정 계약은 표본 0건에서도 고정값으로 실리고 국장 A5 와 같은 자를 쓴다."""
+    from dashboard.shadow_perf_reader import ShadowPerfReader
+
+    st = _reader(tmp_path).state()
+    block = st["by_sleeve"]
+    contract = block["decision_contract"]
+    assert contract["min_closed_per_sleeve"] == 30
+    assert contract["min_observation_months"] == 3
+    assert contract["primary_metric"] == "avg_net_r"
+    assert contract["secondary_metric"] == "profit_factor"
+    assert contract["risk_metric"] == "max_drawdown_r"
+    assert contract["core_axis"] == ["period_return", "turnover"]
+    assert "크기 비교하지 않는다" in contract["cross_sleeve_note"]
+    assert block["attribution_basis"] == "ENTRY_FROZEN_STRATEGY_ID"
+    day = _sleeves(st)["DAY"]
+    assert day["decision_gate"]["verdict"] == "INSUFFICIENT"
+    assert day["decision_gate"]["meets_min_closed"] is False
+    assert day["observation_months"] == 0
+    # 국장(A5)과 같은 문턱·같은 1·2차 지표 — 두 시장을 다른 자로 판정하지 않는다.
+    kr = ShadowPerfReader(tmp_path / "kr")._by_sleeve([], False)["decision_contract"]
+    assert kr == contract
+
+
+def test_sleeve_vocabulary_matches_candidate_schema():
+    """슬리브 어휘 락: 행 어휘 = candidate_schema.SLEEVES + UNKNOWN(추가 시 화면 누락 금지)."""
+    from trade.shared.contracts.candidate_schema import SLEEVES
+
+    from dashboard.us_shadow_perf_reader import _SLEEVE_ROW_ORDER
+
+    assert set(_SLEEVE_ROW_ORDER) == set(SLEEVES) | {"UNKNOWN"}
+
+
+def test_reader_imports_only_the_pure_us_strategy_registry():
+    """경계 락: 이 reader 가 import 하는 us_trade 모듈은 순수 선언 레지스트리 하나뿐이다.
+
+    슬리브 선언 SSOT 를 읽기 위한 예외이지 실행 계층(infra/execute/manage/observe) 개방이 아니다.
+    """
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "dashboard" / "us_shadow_perf_reader.py"
+    tree = ast.parse(src.read_text(encoding="utf-8"), filename=str(src))
+    imported: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            imported.append(node.module)
+    us_imports = sorted({m for m in imported if m == "us_trade" or m.startswith("us_trade.")})
+    assert us_imports == ["us_trade.strategy.us_catalog"], us_imports
