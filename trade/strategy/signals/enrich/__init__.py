@@ -68,6 +68,8 @@ from trade.strategy.signals.enrich.intraday import (
     obi_vote,
 )
 from trade.strategy.signals.enrich.momentum import (
+    TAG_COUNTER_TREND_LAGGARD,
+    TAG_COUNTER_TREND_LEADER,
     TAG_DYNAMIC_MOMENTUM_LAGGARD,
     TAG_DYNAMIC_MOMENTUM_LEADER,
     TAG_RESIDUAL_MOMENTUM_LAGGARD,
@@ -96,6 +98,8 @@ from trade.strategy.signals.enrich.news import (
 )
 
 __all__ = [
+    "TAG_COUNTER_TREND_LAGGARD",
+    "TAG_COUNTER_TREND_LEADER",
     "TAG_CREDIT_BALANCE_DROP",
     "TAG_DISCLOSURE_BLOCK_RISK",
     "TAG_DISCLOSURE_BONUS",

@@ -796,3 +796,51 @@ class TestApproachFactsAssembly:
         assert item is not None
         assert item.approach_facts.to_dict() == {}
         assert "approach_facts" not in item.to_dict()
+
+
+class TestCandidateGradeStamp:
+    """후보 등급(DK-18 S7(b))이 랭커 → writer → 파일 → 파서까지 관통하는지(생산자만 만들고 끝 금지)."""
+
+    def test_grade_reaches_the_written_file_and_parses_back(self, tmp_path):
+        from trade.shared.contracts.candidate_schema import CandidateGrade
+
+        r = _make_ranked("005930", 1)
+        r.candidate_grade = CandidateGrade(
+            grade="B", axes_hit=("SCREENER_HIT", "CANDIDATE_TYPES"),
+            axes_missing=("LEADERSHIP",),
+        )
+        path = _write_path([r], "2026-05-29", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        block = payload["candidates"][0]["candidate_grade"]
+        assert block["grade"] == "B"
+        assert block["axes_missing"] == ["LEADERSHIP"]
+        assert block["measurement_contract"]["horizon_days"] == 21
+        parsed = parse_candidate_file(payload).candidates[0].candidate_grade
+        assert parsed is not None and parsed.grade == "B"
+
+    def test_absent_grade_keeps_the_file_byte_identical(self, tmp_path):
+        r = _make_ranked("005930", 1)
+        assert r.candidate_grade is None
+        path = _write_path([r], "2026-05-29", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert "candidate_grade" not in payload["candidates"][0]
+
+    def test_grade_does_not_leak_into_trade_fields(self, tmp_path):
+        """등급을 바꿔도 후보 계약의 나머지 전부가 동일해야 한다(진입 계약 무접촉)."""
+        from trade.shared.contracts.candidate_schema import CandidateGrade
+
+        def _payload(grade: str | None) -> dict:
+            r = _make_ranked("005930", 1)
+            if grade is not None:
+                r.candidate_grade = CandidateGrade(grade=grade)
+            out = tmp_path / grade if grade else tmp_path / "none"
+            out.mkdir()
+            path = _write_path([r], "2026-05-29", "KR", "PREMARKET", _DQ_OK, out)
+            return json.loads(path.read_text(encoding="utf-8"))["candidates"][0]
+
+        a = _payload("A")
+        c = _payload("C")
+        assert a["candidate_grade"]["grade"] != c["candidate_grade"]["grade"]
+        assert {k: v for k, v in a.items() if k != "candidate_grade"} == (
+            {k: v for k, v in c.items() if k != "candidate_grade"}
+        )

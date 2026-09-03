@@ -410,6 +410,65 @@ class ApproachFacts:
         return {k: v for k, v in self.__dict__.items() if v is not None}
 
 
+# ── 후보 결정론 등급(DK-18 S7(b) "꿀종목 선별층") ─────────────────────────────
+GRADES: frozenset[str] = frozenset({"A", "B", "C"})
+# 등급 근거의 성격. 지금은 **측정 전 prior** 하나뿐이다 — forward edge 로 검증된 뒤에야 다른
+# basis 를 추가한다(그 전에 "VALIDATED" 류 어휘를 만들지 않는다·원칙 G).
+GRADE_BASIS_UNMEASURED_PRIOR = "UNMEASURED_PRIOR"
+GRADE_BASES: frozenset[str] = frozenset({GRADE_BASIS_UNMEASURED_PRIOR})
+
+
+@dataclass(frozen=True)
+class GradeMeasurementContract:
+    """등급의 **사전 등록 판정 계약**(결과를 보기 전에 고정 — 원칙 E).
+
+    SC-2 core 스크린 forward 계약과 동형이다: primary = +21 거래일 · ``NEXT_OPEN_TO_CLOSE`` 기준가
+    · 등급 간 rank-IC(Spearman) · **월 단위 독립 관측 12개** 축적 후 mean IC 의 |t| >= 2. 그 전에는
+    어떤 방향도 결론이 아니다. 이 값들을 후보 파일에 **같이 실어야** 나중에 지표를 갈아타는 사후
+    선택 편의가 원천 차단된다(계약이 데이터와 함께 동결된다). 정산기는 후속 슬라이스 소유.
+    ``basis`` 리터럴의 SSOT 대조 = ``trade.learn.measurement.core_screen_forward.
+    BASIS_NEXT_OPEN_TO_CLOSE``(드리프트 가드 = test_candidate_schema).
+    """
+
+    metric: str = "rank_ic_spearman"
+    horizon_days: int = 21
+    basis: str = "NEXT_OPEN_TO_CLOSE"
+    observation_unit: str = "MONTH"
+    min_observations: int = 12
+    min_abs_t: float = 2.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self.__dict__)
+
+
+@dataclass(frozen=True)
+class CandidateGrade:
+    """후보 4축 confluence 등급(A/B/C) + 커버리지 + 판정 계약. **trade-inert**.
+
+    랭킹·사이징·진입 게이트에 일절 들어가지 않는다(측정 없는 가중 금지) — 표시와 forward 측정
+    등재 전용이다. ``axes_missing`` 은 "못 잰 축"이며 0 점 축이 아니다: 결측을 0 으로 강등하면
+    데이터 결손 종목이 조용히 C 로 밀려 측정 실패가 후보 품질로 둔갑한다(원칙 D). 등급 산출
+    SSOT = ``trade.strategy.ranking.candidate_ranker.compute_candidate_grade``.
+    """
+
+    grade: str
+    axes_hit: tuple = ()
+    axes_missing: tuple = ()
+    basis: str = GRADE_BASIS_UNMEASURED_PRIOR
+    measurement_contract: GradeMeasurementContract = field(
+        default_factory=GradeMeasurementContract
+    )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "grade": self.grade,
+            "axes_hit": list(self.axes_hit),
+            "axes_missing": list(self.axes_missing),
+            "basis": self.basis,
+            "measurement_contract": self.measurement_contract.to_dict(),
+        }
+
+
 @dataclass(frozen=True)
 class CandidateItem:
     symbol: str
@@ -532,6 +591,10 @@ class CandidateItem:
     # 결정론 재구성 가능(이원화 회피 — 여기엔 4분류만 스탬프). 소비: 대시보드/측정 provenance + CONFLICT 는
     # scenario_gap_reason=evidence_conflict 로 큐 미적재(선별 deny). additive-optional(None=구파일 byte-동일).
     approach_route: str | None = None
+    # 후보 결정론 등급(S7(b) 꿀종목 선별층): 4축 confluence A/B/C + 커버리지 + 사전 등록 판정
+    # 계약. **랭킹/사이징/진입 무소비**(측정 없는 가중 금지) — 표시·측정 등재 전용이다.
+    # additive-optional(None = 구파일/미산출 → to_dict 키 생략 = byte-동일).
+    candidate_grade: CandidateGrade | None = None
     # Research identity (RD-1): 사람이 보는 후보와 향후 자동매매가 같은 정본을 참조하게 하는
     # additive-optional 블록. UI가 rank/ID/revision을 재생성하지 않는다. 구파일은 None.
     candidate_evidence: CandidateEvidence | None = None
@@ -626,6 +689,9 @@ class CandidateItem:
         # 접근 라우팅 4분류(W3-5): None(NEUTRAL 미판정 포함) 이면 키 생략(구파일 byte-동일).
         if self.approach_route is not None:
             out["approach_route"] = self.approach_route
+        # 후보 등급(S7(b)): 부재 시 키 생략(구파일 byte-동일).
+        if self.candidate_grade is not None:
+            out["candidate_grade"] = self.candidate_grade.to_dict()
         if self.candidate_evidence is not None:
             out["candidate_evidence"] = self.candidate_evidence.to_dict()
         if self.scenario_match_set is not None:
@@ -1131,6 +1197,9 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     # 접근 라우팅 4분류(W3-5): 부재 → None(구파일 byte-동일). 화이트리스트 밖은 fail-loud(드리프트 차단).
     approach_route = _opt_enum(raw.get("approach_route"), APPROACH_ROUTES, "approach_route", idx)
 
+    # 후보 등급(S7(b)): 부재 → None(구파일 하위호환). 존재하면 fail-loud 검증(원칙 A).
+    candidate_grade = _parse_candidate_grade(raw.get("candidate_grade"), idx)
+
     candidate_evidence: CandidateEvidence | None = None
     if raw.get("candidate_evidence") is not None:
         try:
@@ -1204,10 +1273,71 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         scan_strategy=scan_strategy,
         scan_strategies=scan_strategies,
         entry_strategy=entry_strategy,
+        candidate_grade=candidate_grade,
         approach_facts=approach_facts,
         approach_route=approach_route,
         candidate_evidence=candidate_evidence,
         scenario_match_set=scenario_match_set,
+    )
+
+
+def _parse_candidate_grade(raw: object, idx: int) -> CandidateGrade | None:
+    """후보 등급 블록: 부재 → None(구파일 byte-동일). 존재 시 fail-loud 검증(조용한 강등 금지).
+
+    ``grade`` 는 화이트리스트(A/B/C)·``basis`` 도 화이트리스트다 — 미등록 어휘를 조용히 통과시키면
+    등급이 의미 없는 문자열로 드리프트한다. 판정 계약은 부재 시 기본값(현행 계약)으로 채우되,
+    실린 값이 있으면 그대로 보존한다(과거 파일이 **그 시점 계약**으로 정산되게 — 계약 동결).
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise CandidateSchemaError(f"candidates[{idx}].candidate_grade must be an object")
+    grade = raw.get("grade")
+    if grade not in GRADES:
+        raise CandidateSchemaError(
+            f"candidates[{idx}].candidate_grade.grade must be one of {sorted(GRADES)}, got {grade!r}"
+        )
+    basis = raw.get("basis", GRADE_BASIS_UNMEASURED_PRIOR)
+    if basis not in GRADE_BASES:
+        raise CandidateSchemaError(
+            f"candidates[{idx}].candidate_grade.basis must be one of {sorted(GRADE_BASES)}"
+        )
+    axes: dict[str, tuple] = {}
+    for key in ("axes_hit", "axes_missing"):
+        seq = raw.get(key, [])
+        if not isinstance(seq, list) or not all(isinstance(x, str) for x in seq):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].candidate_grade.{key} must be a list of strings"
+            )
+        axes[key] = tuple(seq)
+    mc_raw = raw.get("measurement_contract")
+    if mc_raw is None:
+        contract = GradeMeasurementContract()
+    elif isinstance(mc_raw, dict):
+        d = GradeMeasurementContract()
+        try:
+            contract = GradeMeasurementContract(
+                metric=str(mc_raw.get("metric", d.metric)),
+                horizon_days=int(mc_raw.get("horizon_days", d.horizon_days)),
+                basis=str(mc_raw.get("basis", d.basis)),
+                observation_unit=str(mc_raw.get("observation_unit", d.observation_unit)),
+                min_observations=int(mc_raw.get("min_observations", d.min_observations)),
+                min_abs_t=float(mc_raw.get("min_abs_t", d.min_abs_t)),
+            )
+        except (TypeError, ValueError) as exc:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].candidate_grade.measurement_contract invalid: {exc}"
+            ) from exc
+    else:
+        raise CandidateSchemaError(
+            f"candidates[{idx}].candidate_grade.measurement_contract must be an object"
+        )
+    return CandidateGrade(
+        grade=grade,
+        axes_hit=axes["axes_hit"],
+        axes_missing=axes["axes_missing"],
+        basis=basis,
+        measurement_contract=contract,
     )
 
 

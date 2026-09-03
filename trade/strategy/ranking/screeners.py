@@ -9,6 +9,12 @@
 `SCREENER_*` cohort 태그(family={}·랭킹/진입 무영향) → 부착만 하고 봇은 이것만으론 진입 안 한다.
 전적 trade-inert: engine_votes 자유문자열 태그만 추가, 스키마·family 무접촉(quality_reversal_cohort 동형).
 
+**부정 영수증(DK-18 S7(b))**: 검색식이 안 맞았을 때 "어느 조건에서 죽었는가"를 남긴다
+(``SCREENER_<NAME>_DIED_AT_<GATE>`` — 검색식당 **첫 사망 게이트 1개**). 종전엔 매칭 태그만 emit 해
+0발화 검색식의 병목을 역산으로만 복원할 수 있었다(실측 2026-09-03: 5종 11일 0발화의 실제 병목이
+RS 맵 공백이었는데 그 사실이 후보 파일 어디에도 없었다). 게이트는 판정 함수와 **같은 테이블**을
+읽는다 — ``matches_*`` 가 게이트 테이블에서 파생되므로 영수증과 판정이 이원화될 수 없다.
+
 look-ahead-safe: 조건 태그가 전부 완료봉/reject-이전 산출물이라 검색식도 look-ahead-safe. 순수·stdlib만.
 """
 from __future__ import annotations
@@ -149,6 +155,174 @@ class ScreenerContext:
     thresholds: ScreenerThresholds = field(default_factory=ScreenerThresholds)
 
 
+# ── 게이트 분해(판정·부정 영수증 단일 SSOT) ────────────────────────────────────
+# 각 검색식은 **이름 붙은 게이트의 순서 있는 AND 목록**이다. ``matches_*`` 는 이 목록에서 파생되고
+# (전 게이트 통과 == 매칭), 부정 영수증은 같은 목록의 **첫 실패 게이트**를 읽는다 — 판정과 영수증이
+# 구조적으로 같은 소스라 이원화가 불가능하다(원칙 F). 게이트 이름은 조건의 실명이며 vocabulary
+# (``SCREENER_DEATH_TAGS``)로 고정된다 — 무한 카디널리티 태그가 아니다(F3 ASOF 사고 회피).
+_GatePredicate = Callable[[frozenset[str], ScreenerContext | None], bool]
+_Gate = tuple[str, _GatePredicate]
+
+
+@dataclass(frozen=True)
+class ScreenerSpec:
+    """(cohort 태그, 순서 있는 게이트 목록, 숫자 컨텍스트 요구 여부)."""
+
+    tag: str
+    gates: tuple[_Gate, ...]
+    requires_context: bool = False
+
+
+def _first_failed_gate(
+    spec: ScreenerSpec, votes: frozenset[str], ctx: ScreenerContext | None
+) -> str | None:
+    """첫 실패 게이트 이름(전부 통과 → None). 순수·단락 평가(뒤 게이트는 안 본다)."""
+    for name, predicate in spec.gates:
+        if not predicate(votes, ctx):
+            return name
+    return None
+
+
+def _spec_matches(
+    spec: ScreenerSpec, votes: frozenset[str], ctx: ScreenerContext | None
+) -> bool:
+    """검색식 매칭 = 전 게이트 통과. ``matches_*`` 의 단일 구현."""
+    return _first_failed_gate(spec, votes, ctx) is None
+
+
+def _turnover_gate(floor_of: Callable[[ScreenerThresholds], float]) -> _GatePredicate:
+    """거래대금 floor 게이트(컨텍스트 부재/거래대금 None = 불통과 — honest, 날조 금지)."""
+    return lambda _v, c: c is not None and _turnover_ok(c.turnover_krw, floor_of(c.thresholds))
+
+
+# 공유 게이트 — 같은 조건이 여러 검색식에 나오면 **같은 이름**을 써야 사망 분포가 합산 가능하다.
+_G_RS_LEADER: _Gate = ("RS_LEADER", lambda v, _c: _RS_LEADER in v)
+_G_BASE_BREAKOUT: _Gate = ("BASE_BREAKOUT", lambda v, _c: _VCP in v or _MOMENTUM_52W in v)
+_G_VOLUME_SUPPORT: _Gate = (
+    "VOLUME_SUPPORT", lambda v, _c: _VOLUME_DRYUP in v or _VOLUME_MONEY_SURGE in v,
+)
+_G_OVERHEAD_NOT_HEAVY: _Gate = (
+    "OVERHEAD_NOT_HEAVY", lambda v, _c: _OVERHEAD_CLEAR in v or _OVERHEAD_LIGHT in v,
+)
+_G_CLOSE_STRONG: _Gate = ("CLOSE_STRONG", lambda v, _c: _CLOSE_STRONG in v)
+_G_TREND_TEMPLATE_PASS: _Gate = (
+    "TREND_TEMPLATE_PASS", lambda v, _c: _TREND_TEMPLATE_PASS in v,
+)
+_G_UPSIDE_ROOM: _Gate = (
+    "UPSIDE_ROOM", lambda v, _c: _LIMIT_UP_FAR in v or _LIMIT_UP_MID in v,
+)
+
+_SPEC_SWING_QUALITY = ScreenerSpec(SCREENER_SWING_QUALITY, (
+    ("TREND_UPTREND", lambda v, _c: _TREND_UPTREND in v),
+    ("SUPPORT_CONFLUENCE", lambda v, _c: any(t.startswith(_CONFLUENCE_PREFIX) for t in v)),
+    ("VOLUME_DRYUP_PULLBACK", lambda v, _c: _VOLUME_DRYUP in v),
+    ("FUND_QUALITY_STRONG", lambda v, _c: _FUND_STRONG in v),
+    ("REVERSAL_CONFIRMED", lambda v, _c: _REVERSAL_CONFIRMED in v),
+    _G_RS_LEADER,
+))
+_SPEC_SEPA_STAGE2 = ScreenerSpec(SCREENER_SEPA_STAGE2, (
+    _G_TREND_TEMPLATE_PASS,
+    _G_RS_LEADER,
+))
+_SPEC_MEGA_MULTIDAY = ScreenerSpec(SCREENER_MEGA_MULTIDAY, (
+    _G_TREND_TEMPLATE_PASS,
+    _G_BASE_BREAKOUT, _G_VOLUME_SUPPORT, _G_RS_LEADER, _G_OVERHEAD_NOT_HEAVY,
+    _G_UPSIDE_ROOM,
+))
+_SPEC_MEGA_MULTIDAY_NEAR = ScreenerSpec(SCREENER_MEGA_MULTIDAY_NEAR, (
+    _G_TREND_TEMPLATE_PASS,
+    _G_BASE_BREAKOUT, _G_VOLUME_SUPPORT, _G_RS_LEADER, _G_OVERHEAD_NOT_HEAVY,
+    ("UPSIDE_ROOM_NEAR_OK",
+     lambda v, _c: _LIMIT_UP_FAR in v or _LIMIT_UP_MID in v or _LIMIT_UP_NEAR in v),
+))
+_SPEC_MEGA_MULTIDAY_TEMPLATE_NEAR = ScreenerSpec(SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR, (
+    ("TREND_TEMPLATE_PASS_OR_NEAR",
+     lambda v, _c: _TREND_TEMPLATE_PASS in v or _TREND_TEMPLATE_NEAR in v),
+    _G_BASE_BREAKOUT, _G_VOLUME_SUPPORT, _G_RS_LEADER, _G_OVERHEAD_NOT_HEAVY,
+    _G_UPSIDE_ROOM,
+))
+_SPEC_PULLBACK_MOMENTUM_LEADER = ScreenerSpec(SCREENER_PULLBACK_MOMENTUM_LEADER, (
+    ("PULLBACK_TIER", lambda v, _c: _MPL_T1 in v or _MPL_T2 in v or _MPL_T3 in v),
+    ("LEADER_RS_OR_THEME", lambda v, _c: _RS_LEADER in v or _THEME_LEADER_CANDIDATE in v),
+))
+_SPEC_SUPPLY_LEADER = ScreenerSpec(SCREENER_SUPPLY_LEADER, (
+    ("SUPPLY_STREAK", lambda v, _c: _SUPPLY_STREAK in v),
+    ("RS_LEADER_OR_SUPPLY_ACCEL", lambda v, _c: _RS_LEADER in v or _SUPPLY_ACCEL in v),
+))
+_SPEC_SHORT_SQUEEZE_SETUP = ScreenerSpec(SCREENER_SHORT_SQUEEZE_SETUP, (
+    ("SHORT_COVER_FUEL", lambda v, _c: _SHORT_COVER in v),
+    ("PRICE_IGNITION", lambda v, _c: _CLOSE_STRONG in v or _VOLUME_MONEY_SURGE in v),
+))
+_SPEC_EARNINGS_SURPRISE_DRIFT = ScreenerSpec(SCREENER_EARNINGS_SURPRISE_DRIFT, (
+    ("SUE_PREMIUM", lambda v, _c: _SUE_PREMIUM in v),
+    ("DRIFT_DIRECTION", lambda v, _c: _TREND_UPTREND in v or _RS_LEADER in v),
+))
+_SPEC_52W_HIGH_LEADER = ScreenerSpec(SCREENER_52W_HIGH_LEADER, (
+    ("MOMENTUM_52W_BREAKOUT", lambda v, _c: _MOMENTUM_52W in v),
+    _G_RS_LEADER,
+    _G_OVERHEAD_NOT_HEAVY,
+))
+_SPEC_SECTOR_ROTATION_LEADER = ScreenerSpec(SCREENER_SECTOR_ROTATION_LEADER, (
+    ("SECTOR_LEADING", lambda v, _c: _SECTOR_LEADING in v),
+    _G_RS_LEADER,
+))
+_SPEC_THEME_LEADER = ScreenerSpec(SCREENER_THEME_LEADER, (
+    ("THEME_CLUSTER_MEMBER", lambda v, _c: _THEME_CLUSTER_MEMBER in v),
+    ("THEME_LEADER_CANDIDATE", lambda v, _c: _THEME_LEADER_CANDIDATE in v),
+    ("TURNOVER_FLOOR", _turnover_gate(lambda t: t.theme_leader_turnover_floor_krw)),
+    ("NOT_LIMIT_UP_NEAR", lambda v, _c: _LIMIT_UP_NEAR not in v),
+), requires_context=True)
+_SPEC_DAY_SCALP_VOLATILITY = ScreenerSpec(SCREENER_DAY_SCALP_VOLATILITY, (
+    ("RVOL_MIN", lambda _v, c: c is not None and c.rvol >= _DAY_SCALP_RVOL_MIN),
+    ("TURNOVER_FLOOR", _turnover_gate(lambda t: t.day_scalp_turnover_floor_krw)),
+    ("ATR_PCT_MIN", lambda _v, c: (
+        c is not None and c.atr_pct is not None
+        and c.atr_pct >= c.thresholds.day_scalp_atr_pct_min
+    )),
+    _G_CLOSE_STRONG,
+), requires_context=True)
+_SPEC_LIMIT_UP_IMMINENT = ScreenerSpec(SCREENER_LIMIT_UP_IMMINENT, (
+    ("VOLUME_MONEY_SURGE", lambda v, _c: _VOLUME_MONEY_SURGE in v),
+    _G_CLOSE_STRONG,
+    _G_OVERHEAD_NOT_HEAVY,
+    ("LIMIT_UP_PROXIMITY", lambda v, _c: _LIMIT_UP_NEAR in v or _LIMIT_UP_MID in v),
+    # mcap 결측/0 = 불통(honest-skip) — 0-for-missing 이 "소형주"로 침묵 통과하는 결합 차단(원칙 J).
+    ("MCAP_CAP", lambda _v, c: (
+        c is not None and c.market_cap_krw > 0
+        and c.market_cap_krw <= c.thresholds.limit_up_imminent_mcap_cap_krw
+    )),
+), requires_context=True)
+_SPEC_CLOSE_BET_WHIPLASH = ScreenerSpec(SCREENER_CLOSE_BET_WHIPLASH, (
+    # OHLC/전일저가 결측·비유한·비양수 = 산출 불가(honest-skip) → 이 게이트에서 사망.
+    ("OHLC_USABLE", lambda _v, c: _whiplash_ohlc(c) is not None),
+    ("GAP_DOWN_OPEN", lambda _v, c: (b := _whiplash_ohlc(c)) is not None and b[0] < b[4]),
+    ("MIDPOINT_RECLAIM",
+     lambda _v, c: (b := _whiplash_ohlc(c)) is not None and b[3] > (b[1] + b[2]) / 2),
+    ("BULL_CANDLE", lambda _v, c: (b := _whiplash_ohlc(c)) is not None and b[3] > b[0]),
+    ("TURNOVER_FLOOR", _turnover_gate(lambda t: t.close_bet_turnover_floor_krw)),
+), requires_context=True)
+
+# 평가 순서 = 종전 (순수 태그 검색식) → (숫자 게이트 검색식). cohort 출력 순서와 SCREENER_TAGS
+# (= derive_scan_strategy tie-break · matrix/scenario_template 드리프트 가드) 순서를 보존한다.
+_SPECS: tuple[ScreenerSpec, ...] = (
+    _SPEC_SWING_QUALITY,
+    _SPEC_SEPA_STAGE2,
+    _SPEC_MEGA_MULTIDAY,
+    _SPEC_MEGA_MULTIDAY_NEAR,
+    _SPEC_MEGA_MULTIDAY_TEMPLATE_NEAR,
+    _SPEC_PULLBACK_MOMENTUM_LEADER,
+    _SPEC_SUPPLY_LEADER,
+    _SPEC_SHORT_SQUEEZE_SETUP,
+    _SPEC_EARNINGS_SURPRISE_DRIFT,
+    _SPEC_52W_HIGH_LEADER,
+    _SPEC_SECTOR_ROTATION_LEADER,
+    _SPEC_THEME_LEADER,
+    _SPEC_DAY_SCALP_VOLATILITY,
+    _SPEC_LIMIT_UP_IMMINENT,
+    _SPEC_CLOSE_BET_WHIPLASH,
+)
+
+
 def matches_swing_quality(engine_votes: Iterable[str]) -> bool:
     """통합 engine_votes가 SWING_QUALITY 검색식(6 AND)을 만족하면 True. 순수·부수효과 없음.
 
@@ -156,15 +330,7 @@ def matches_swing_quality(engine_votes: Iterable[str]) -> bool:
     풀백(VOLUME_DRYUP_PULLBACK_DETECTED) ∧ 펀더 우량(FUND_QUALITY_STRONG) ∧ 반전 확정(=falling-knife
     아님, REVERSAL_CANDLE_CONFIRMED) ∧ 상대강도 리더(RS_LEADER).
     """
-    votes = set(engine_votes)
-    return (
-        _TREND_UPTREND in votes
-        and any(v.startswith(_CONFLUENCE_PREFIX) for v in votes)
-        and _VOLUME_DRYUP in votes
-        and _FUND_STRONG in votes
-        and _REVERSAL_CONFIRMED in votes
-        and _RS_LEADER in votes
-    )
+    return _spec_matches(_SPEC_SWING_QUALITY, frozenset(engine_votes), None)
 
 
 def matches_sepa_stage2(engine_votes: Iterable[str]) -> bool:
@@ -175,39 +341,20 @@ def matches_sepa_stage2(engine_votes: Iterable[str]) -> bool:
     7기준을 판정하고 이 검색식이 RS를 AND해 8기준을 완성한다(관심사 분리: RS는 별도 rs_rating 엔진 축·프리마켓
     top-500 커버리지). SWING_QUALITY와 달리 순수 추세-성숙+상대강도 축(펀더/반전/confluence 무관).
     """
-    votes = set(engine_votes)
-    return _TREND_TEMPLATE_PASS in votes and _RS_LEADER in votes
-
-
-def _mega_shared_gates(votes: set[str]) -> bool:
-    """MEGA 계열 공통 4게이트(추세·상방 게이트 제외). 순수. MEGA_MULTIDAY와 두 완화 변종이 공유한다.
-
-    베이스 돌파(VCP 또는 52주 신고가) AND 거래량 뒷받침(dry-up 풀백 또는 대금 급증) AND 상대강도 리더
-    (RS_LEADER) AND 천장 비혼잡(매물벽 CLEAR/LIGHT = HEAVY 제외). 각 검색식은 여기에 추세/상방 게이트만 얹는다.
-    """
-    return (
-        (_VCP in votes or _MOMENTUM_52W in votes)
-        and (_VOLUME_DRYUP in votes or _VOLUME_MONEY_SURGE in votes)
-        and _RS_LEADER in votes
-        and (_OVERHEAD_CLEAR in votes or _OVERHEAD_LIGHT in votes)
-    )
+    return _spec_matches(_SPEC_SEPA_STAGE2, frozenset(engine_votes), None)
 
 
 def matches_mega_multiday(engine_votes: Iterable[str]) -> bool:
     """통합 engine_votes가 MEGA_MULTIDAY 검색식을 만족하면 True. 순수·부수효과 없음.
 
-    "며칠에 걸쳐 크게 갈 강세" = SEPA Stage-2 성숙(TREND_TEMPLATE_PASS) AND 공통 4게이트(_mega_shared_gates)
+    "며칠에 걸쳐 크게 갈 강세" = SEPA Stage-2 성숙(TREND_TEMPLATE_PASS) AND MEGA 공통 4게이트(BASE_BREAKOUT·
+    VOLUME_SUPPORT·RS_LEADER·OVERHEAD_NOT_HEAVY — 세 변종이 같은 이름의 게이트를 공유한다)
     AND 상방 여유(상한가까지 FAR/MID = NEAR 제외). 내부 OR는 중복/등가 신호 완화(단일 AND면 과소발화·recall
     손실)·바깥 AND는 강세 성숙+상방 여력을 동시 요구. SWING_QUALITY보다 엄격(추세 완성 TREND_TEMPLATE_PASS=7/7
     요구). MEGA_MULTIDAY 매칭 후보는 SEPA_STAGE2도 동반 매칭(포함관계·측정 축 겹침 정상). 두 완화 변종
     (_NEAR·_TEMPLATE_NEAR)의 부분집합. measure-then-weight(원칙 G): 부착만·봇은 이것만으론 진입 안 함.
     """
-    votes = set(engine_votes)
-    return (
-        _TREND_TEMPLATE_PASS in votes
-        and _mega_shared_gates(votes)
-        and (_LIMIT_UP_FAR in votes or _LIMIT_UP_MID in votes)
-    )
+    return _spec_matches(_SPEC_MEGA_MULTIDAY, frozenset(engine_votes), None)
 
 
 def matches_mega_multiday_near(engine_votes: Iterable[str]) -> bool:
@@ -218,12 +365,7 @@ def matches_mega_multiday_near(engine_votes: Iterable[str]) -> bool:
     게이트 상위집합). 별도 cohort로 등록해 "엄격(NEAR 제외) vs 완화(NEAR 포함)" 중 어느 쪽이 그날 강세주를 더
     잘 잡나 forward edge로 측정(measure-first). 현 MEGA_MULTIDAY 판정은 무변경.
     """
-    votes = set(engine_votes)
-    return (
-        _TREND_TEMPLATE_PASS in votes
-        and _mega_shared_gates(votes)
-        and (_LIMIT_UP_FAR in votes or _LIMIT_UP_MID in votes or _LIMIT_UP_NEAR in votes)
-    )
+    return _spec_matches(_SPEC_MEGA_MULTIDAY_NEAR, frozenset(engine_votes), None)
 
 
 def matches_mega_multiday_template_near(engine_votes: Iterable[str]) -> bool:
@@ -234,12 +376,7 @@ def matches_mega_multiday_template_near(engine_votes: Iterable[str]) -> bool:
     "완성(PASS만) vs 근접 포함(PASS 또는 NEAR)" 중 어느 쪽이 recall↑하며 forward edge를 유지하나 측정(measure-first).
     현 MEGA_MULTIDAY 판정은 무변경.
     """
-    votes = set(engine_votes)
-    return (
-        (_TREND_TEMPLATE_PASS in votes or _TREND_TEMPLATE_NEAR in votes)
-        and _mega_shared_gates(votes)
-        and (_LIMIT_UP_FAR in votes or _LIMIT_UP_MID in votes)
-    )
+    return _spec_matches(_SPEC_MEGA_MULTIDAY_TEMPLATE_NEAR, frozenset(engine_votes), None)
 
 
 def matches_pullback_momentum_leader(engine_votes: Iterable[str]) -> bool:
@@ -252,16 +389,33 @@ def matches_pullback_momentum_leader(engine_votes: Iterable[str]) -> bool:
     tier(얕은/깊은 되돌림)는 구별 없이 매칭 — 진입 대기 방식(T1/T2 지지 대기 vs T3 반전확인)은 스캔→진입
     매트릭스가 조건부 결정. measure-then-weight(원칙 G): 부착만·봇은 이것만으론 진입 안 함.
     """
-    votes = set(engine_votes)
-    return (
-        (_MPL_T1 in votes or _MPL_T2 in votes or _MPL_T3 in votes)
-        and (_RS_LEADER in votes or _THEME_LEADER_CANDIDATE in votes)
-    )
+    return _spec_matches(_SPEC_PULLBACK_MOMENTUM_LEADER, frozenset(engine_votes), None)
 
 
 def _turnover_ok(turnover: float | None, floor: float) -> bool:
     """거래대금 floor 통과. None(산출 불가) = 불통과(honest — floor 요구 검색식은 매칭 안 됨)."""
     return turnover is not None and turnover >= floor
+
+
+def _whiplash_ohlc(
+    ctx: ScreenerContext | None,
+) -> tuple[float, float, float, float, float] | None:
+    """Whiplash 입력 정규화 → ``(open, high, low, close, prev_low)`` 또는 None(산출 불가).
+
+    결측·비유한·비양수는 전부 None = honest-skip(날조 금지). 기하 게이트 3종이 이 한 함수를 읽어
+    "값이 없어서 죽었나(OHLC_USABLE) vs 조건이 안 맞아서 죽었나"가 영수증에서 갈린다.
+    """
+    if ctx is None:
+        return None
+    o, h, lo, c, pl = ctx.day_open, ctx.day_high, ctx.day_low, ctx.day_close, ctx.prev_low
+    if o is None or h is None or lo is None or c is None or pl is None:
+        return None
+    if not (
+        math.isfinite(o) and math.isfinite(h) and math.isfinite(lo)
+        and math.isfinite(c) and math.isfinite(pl) and min(o, h, lo, c, pl) > 0
+    ):
+        return None
+    return (o, h, lo, c, pl)
 
 
 def matches_theme_leader(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
@@ -272,13 +426,7 @@ def matches_theme_leader(engine_votes: Iterable[str], ctx: ScreenerContext) -> b
     리더 판정(클러스터 내 turnover rank ≤2 OR RS_LEADER)은 상류 assign_theme_membership 이 THEME_LEADER_
     CANDIDATE 태그로 이미 확정, 여기선 절대 turnover floor 만 추가 게이트한다.
     """
-    votes = set(engine_votes)
-    return (
-        _THEME_CLUSTER_MEMBER in votes
-        and _THEME_LEADER_CANDIDATE in votes
-        and _turnover_ok(ctx.turnover_krw, ctx.thresholds.theme_leader_turnover_floor_krw)
-        and _LIMIT_UP_NEAR not in votes
-    )
+    return _spec_matches(_SPEC_THEME_LEADER, frozenset(engine_votes), ctx)
 
 
 def matches_day_scalp_volatility(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
@@ -288,14 +436,7 @@ def matches_day_scalp_volatility(engine_votes: Iterable[str], ctx: ScreenerConte
     상위) ∧ CLOSE_STRONG(강한 마감 = close_strength_engine 태그). intraday 완성(체결강도·분봉 rvol·전일고
     돌파)은 B2 트랙 — 이 단계는 일봉 proxy 로 "그날 크게 움직인 유동 변동성주" cohort 를 측정.
     """
-    votes = set(engine_votes)
-    return (
-        ctx.rvol >= _DAY_SCALP_RVOL_MIN
-        and _turnover_ok(ctx.turnover_krw, ctx.thresholds.day_scalp_turnover_floor_krw)
-        and ctx.atr_pct is not None
-        and ctx.atr_pct >= ctx.thresholds.day_scalp_atr_pct_min
-        and _CLOSE_STRONG in votes
-    )
+    return _spec_matches(_SPEC_DAY_SCALP_VOLATILITY, frozenset(engine_votes), ctx)
 
 
 def matches_limit_up_imminent(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
@@ -305,17 +446,7 @@ def matches_limit_up_imminent(engine_votes: Iterable[str], ctx: ScreenerContext)
     HEAVY 제외) ∧ (LIMIT_UP_NEAR OR LIMIT_UP_MID — 상한가 근접) ∧ 시총 ≤ cap(초대형 상한가 희소 → 상한).
     intraday 완성(체결강도 raw·OBI·분봉 rvol·전일고 돌파)은 B2 트랙 — 이 단계는 일봉 proxy cohort 측정.
     """
-    votes = set(engine_votes)
-    return (
-        _VOLUME_MONEY_SURGE in votes
-        and _CLOSE_STRONG in votes
-        and (_OVERHEAD_CLEAR in votes or _OVERHEAD_LIGHT in votes)
-        and (_LIMIT_UP_NEAR in votes or _LIMIT_UP_MID in votes)
-        # mcap 결측/0 = 불통(honest-skip) — turnover/atr 게이트와 동일 방향. 0-for-missing 이
-        # "소형주"로 침묵 통과하는 미래 결합 차단(원칙 J).
-        and ctx.market_cap_krw > 0
-        and ctx.market_cap_krw <= ctx.thresholds.limit_up_imminent_mcap_cap_krw
-    )
+    return _spec_matches(_SPEC_LIMIT_UP_IMMINENT, frozenset(engine_votes), ctx)
 
 
 def matches_close_bet_whiplash(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
@@ -329,20 +460,7 @@ def matches_close_bet_whiplash(engine_votes: Iterable[str], ctx: ScreenerContext
     OHLC 검색식이라 미참조(_NUMERIC_SCREENERS 시그니처 정합용). OHLC/전일저가 결측·비유한·비양수 = honest-
     skip(불매칭·날조 금지). overnight(close→next open) 수익 분해 측정 = 후속(기존 per-tag forward 가 커버).
     """
-    o, h, lo, c, pl = ctx.day_open, ctx.day_high, ctx.day_low, ctx.day_close, ctx.prev_low
-    if o is None or h is None or lo is None or c is None or pl is None:
-        return False  # OHLC/전일저가 결측 = 산출 불가(honest-skip)
-    if not (
-        math.isfinite(o) and math.isfinite(h) and math.isfinite(lo)
-        and math.isfinite(c) and math.isfinite(pl) and min(o, h, lo, c, pl) > 0
-    ):
-        return False  # 비유한/비양수 = 산출 불가(honest-skip·날조 금지)
-    return (
-        o < pl                                # 갭다운 오픈(당일 시가 < 전일 저가)
-        and c > (h + lo) / 2                   # 중심선 상회 회복
-        and c > o                             # 양봉
-        and _turnover_ok(ctx.turnover_krw, ctx.thresholds.close_bet_turnover_floor_krw)
-    )
+    return _spec_matches(_SPEC_CLOSE_BET_WHIPLASH, frozenset(engine_votes), ctx)
 
 
 def matches_supply_leader(engine_votes: Iterable[str]) -> bool:
@@ -354,8 +472,7 @@ def matches_supply_leader(engine_votes: Iterable[str]) -> bool:
     SELECT). 유동성 floor 는 상류 hard filter(LiquidityFilter)가 담당 — 검색식 자체 floor 없음(v1·
     THEME 와 달리 flash-name 노이즈 아닌 잔존 유니버스 대상). measure-then-weight: 부착만.
     """
-    votes = set(engine_votes)
-    return _SUPPLY_STREAK in votes and (_RS_LEADER in votes or _SUPPLY_ACCEL in votes)
+    return _spec_matches(_SPEC_SUPPLY_LEADER, frozenset(engine_votes), None)
 
 
 def matches_short_squeeze_setup(engine_votes: Iterable[str]) -> bool:
@@ -365,8 +482,7 @@ def matches_short_squeeze_setup(engine_votes: Iterable[str]) -> bool:
     VOLUME_MONEY_SURGE — 가격/대금 강세 확인). 연료(숏 포지션 청산 압력)만으론 방향이 없다 — 강세
     트리거가 붙어야 스퀴즈 후보(연료∧점화 2축 AND). 노리는 현상 = 숏커버 강제 매수 유입의 비대칭 상방.
     """
-    votes = set(engine_votes)
-    return _SHORT_COVER in votes and (_CLOSE_STRONG in votes or _VOLUME_MONEY_SURGE in votes)
+    return _spec_matches(_SPEC_SHORT_SQUEEZE_SETUP, frozenset(engine_votes), None)
 
 
 def matches_earnings_surprise_drift(engine_votes: Iterable[str]) -> bool:
@@ -377,8 +493,7 @@ def matches_earnings_surprise_drift(engine_votes: Iterable[str]) -> bool:
     상방 지속 — 고전 알파·Bernard-Thomas 계열 문헌). 서프라이즈 단독은 하락 중 종목도 잡으므로 추세/
     상대강도 방향 확인을 AND(드리프트는 기존 방향의 지속이지 반전이 아님).
     """
-    votes = set(engine_votes)
-    return _SUE_PREMIUM in votes and (_TREND_UPTREND in votes or _RS_LEADER in votes)
+    return _spec_matches(_SPEC_EARNINGS_SURPRISE_DRIFT, frozenset(engine_votes), None)
 
 
 def matches_52w_high_leader(engine_votes: Iterable[str]) -> bool:
@@ -389,12 +504,7 @@ def matches_52w_high_leader(engine_votes: Iterable[str]) -> bool:
     거래량 게이트 없는 **신고가 단독 축**(MEGA ⊂ 이 검색식과 부분 겹침 정상 — 어느 조합이 forward
     edge 를 더 잘 잡나 분리 측정). 노리는 현상 = 신고가 돌파 후 오버행 없는 가격 진공 지속.
     """
-    votes = set(engine_votes)
-    return (
-        _MOMENTUM_52W in votes
-        and _RS_LEADER in votes
-        and (_OVERHEAD_CLEAR in votes or _OVERHEAD_LIGHT in votes)
-    )
+    return _spec_matches(_SPEC_52W_HIGH_LEADER, frozenset(engine_votes), None)
 
 
 def matches_sector_rotation_leader(engine_votes: Iterable[str]) -> bool:
@@ -405,42 +515,34 @@ def matches_sector_rotation_leader(engine_votes: Iterable[str]) -> bool:
     모멘텀의 교집합이 단독 축보다 지속성 높다는 상대강도 문헌 계열). 단독 태그는 per-tag cohort 가
     이미 측정 — 이 검색식은 교집합의 추가 edge 를 분리 측정한다.
     """
-    votes = set(engine_votes)
-    return _SECTOR_LEADING in votes and _RS_LEADER in votes
+    return _spec_matches(_SPEC_SECTOR_ROTATION_LEADER, frozenset(engine_votes), None)
 
-
-# (cohort 태그, 판정함수) 레지스트리 — 순수 태그-조합 검색식은 여기 한 줄 추가.
-_SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
-    (SCREENER_SWING_QUALITY, matches_swing_quality),
-    (SCREENER_SEPA_STAGE2, matches_sepa_stage2),
-    (SCREENER_MEGA_MULTIDAY, matches_mega_multiday),
-    (SCREENER_MEGA_MULTIDAY_NEAR, matches_mega_multiday_near),
-    (SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR, matches_mega_multiday_template_near),
-    (SCREENER_PULLBACK_MOMENTUM_LEADER, matches_pullback_momentum_leader),
-    (SCREENER_SUPPLY_LEADER, matches_supply_leader),
-    (SCREENER_SHORT_SQUEEZE_SETUP, matches_short_squeeze_setup),
-    (SCREENER_EARNINGS_SURPRISE_DRIFT, matches_earnings_surprise_drift),
-    (SCREENER_52W_HIGH_LEADER, matches_52w_high_leader),
-    (SCREENER_SECTOR_ROTATION_LEADER, matches_sector_rotation_leader),
-)
-
-# 태그 외에 per-candidate 숫자 게이트(ScreenerContext)를 함께 요구하는 검색식(A1~A3). context 미주입 시엔
-# 산출 불가(숫자 없음) → skip(honest·날조 금지). 순수 태그 검색식(_SCREENERS)과 분리해 기존 경로 무변경.
-_NUMERIC_SCREENERS: tuple[tuple[str, Callable[[Iterable[str], ScreenerContext], bool]], ...] = (
-    (SCREENER_THEME_LEADER, matches_theme_leader),
-    (SCREENER_DAY_SCALP_VOLATILITY, matches_day_scalp_volatility),
-    (SCREENER_LIMIT_UP_IMMINENT, matches_limit_up_imminent),
-    (SCREENER_CLOSE_BET_WHIPLASH, matches_close_bet_whiplash),
-)
 
 # 등록(signal_unit_registry)·drift-guard용 — 부착 가능한 모든 검색식 cohort 태그(순수 + 숫자게이트).
-SCREENER_TAGS: tuple[str, ...] = tuple(
-    tag for tag, _ in (*_SCREENERS, *_NUMERIC_SCREENERS)
+# 순서 = _SPECS 순서(순수 태그 11종 → 숫자 게이트 4종) = 종전과 동일.
+SCREENER_TAGS: tuple[str, ...] = tuple(spec.tag for spec in _SPECS)
+
+# ── 부정 영수증 vocabulary ─────────────────────────────────────────────────────
+SCREENER_DEATH_INFIX = "_DIED_AT_"
+
+
+def screener_death_tag(screener_tag: str, gate_name: str) -> str:
+    """``SCREENER_<NAME>_DIED_AT_<GATE>`` 조립(태그 문자열 SSOT — 리터럴 재작성 금지)."""
+    return f"{screener_tag}{SCREENER_DEATH_INFIX}{gate_name}"
+
+
+# 발행 가능한 부정 영수증 태그 전량(검색식 x 게이트). **유한 고정 vocabulary** 라 무한 카디널리티
+# 태그(F3 ASOF 사고)가 아니다 — signal_unit_registry 등록·측정 대상으로 쓸 수 있다.
+SCREENER_DEATH_TAGS: tuple[str, ...] = tuple(
+    screener_death_tag(spec.tag, name) for spec in _SPECS for name, _ in spec.gates
 )
 
 
 def compute_screener_cohorts(
-    votes: Iterable[str], *, context: ScreenerContext | None = None
+    votes: Iterable[str],
+    *,
+    context: ScreenerContext | None = None,
+    death_receipts: bool = False,
 ) -> list[str]:
     """통합 engine_votes에 매칭되는 검색식의 cohort 태그 리스트(없으면 []). 순수·부수효과 없음.
 
@@ -448,9 +550,23 @@ def compute_screener_cohorts(
     forward edge 측정으로 "어느 검색식이 강세주를 잘 잡나" 사후 검증(measure-then-weight, 원칙 G).
     ``context`` 주입 시(랭커 경로) 숫자 게이트 검색식(A1~A3)도 평가; 미주입(순수 태그 테스트/구 호출부)
     이면 숫자 게이트 검색식은 skip(숫자 없이 floor 판정 불가·honest) → 기존 순수 태그 출력 무변경.
+
+    ``death_receipts=True``(랭커 경로) 면 **미매칭 검색식마다 첫 사망 게이트 태그 1개**를 뒤에 덧붙인다
+    (검색식당 최대 1개 = 상한 ``len(SCREENER_TAGS)``). 기본 False 인 이유는 이 함수가 "매칭 cohort 목록"
+    계약으로 여러 곳에서 읽히기 때문 — 영수증은 opt-in 관측 채널이고, 매칭 태그 목록·순서는 어느
+    모드에서도 동일하다(영수증은 항상 그 뒤에 온다).
     """
     vs = frozenset(votes)
-    tags = [tag for tag, match in _SCREENERS if match(vs)]
-    if context is not None:
-        tags.extend(tag for tag, match in _NUMERIC_SCREENERS if match(vs, context))
+    evaluated = [
+        (spec, _first_failed_gate(spec, vs, context))
+        for spec in _SPECS
+        if context is not None or not spec.requires_context
+    ]
+    tags = [spec.tag for spec, failed in evaluated if failed is None]
+    if death_receipts:
+        tags.extend(
+            screener_death_tag(spec.tag, failed)
+            for spec, failed in evaluated
+            if failed is not None
+        )
     return tags

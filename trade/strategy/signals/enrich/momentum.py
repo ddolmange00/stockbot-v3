@@ -38,6 +38,15 @@ TAG_DYNAMIC_MOMENTUM_LEADER = "DYNAMIC_MOMENTUM_LEADER"
 TAG_DYNAMIC_MOMENTUM_LAGGARD = "DYNAMIC_MOMENTUM_LAGGARD"
 
 
+# 역행 강도(DK-18 S7(b)) — 잔차 모멘텀의 **하락일 파티션** 횡단면 리더/열위. "지수가 빠진 날에도
+# 자기 힘으로 오른 종목". 전체 창 RESIDUAL_MOMENTUM_* 과 별 축이며 동시 부착될 수 있다(같은 잔차의
+# 다른 구간 합이라 포함관계가 아니다). 파티션 표본 미달/무랭크면 둘 다 미부착(측정 불가 ≠ 열위).
+TAG_COUNTER_TREND_LEADER = "COUNTER_TREND_LEADER"
+
+
+TAG_COUNTER_TREND_LAGGARD = "COUNTER_TREND_LAGGARD"
+
+
 @runtime_checkable
 class SectorRsProvider(Protocol):
     """Cross-sectional sector RS seam. The live KRX-authed adapter builds the
@@ -175,6 +184,10 @@ def residual_momentum_vote(signal: ResidualMomentumSignal | None) -> SpecialistV
     """잔차 모멘텀(beta-hedged) → SpecialistVote 태그 + rating raw(랭킹 주입·owner 2026-07-12 "전부 주입").
 
     leader→RESIDUAL_MOMENTUM_LEADER, laggard→RESIDUAL_MOMENTUM_LAGGARD(상호배타 — 단일 percentile).
+    **하락일 파티션**(역행 강도·DK-18 S7(b))은 별 축이라 COUNTER_TREND_LEADER/LAGGARD 를 추가로
+    부착한다(전체 창 태그와 공존 가능). down_rating 미산출(하락일 표본 미달·부분 모집단 무랭크)이면
+    둘 다 미부착 = "역행 열위"가 아니라 "못 쟀다"(원칙 D). raw_factors 는 무접촉 — 이 축은 아직
+    랭킹 채널에 안 태운다(measure-then-weight·원칙 G).
     **rating(1-99)은 rated면 무조건 raw_factors로 emit**(rs_rating_vote 동형 — leader/laggard 만 raw 를
     내면 mid-pack 이 momentum family 서 빠져 selection-conditioned 편향): 중립도 votes=[]+raw. ranker
     SWING_FAMILIES["momentum"] 가 momentum_affine(BYPASS normalize — 이미 횡단면 percentile)으로 소비.
@@ -186,6 +199,10 @@ def residual_momentum_vote(signal: ResidualMomentumSignal | None) -> SpecialistV
         votes.append(TAG_RESIDUAL_MOMENTUM_LEADER)
     if signal.is_laggard:
         votes.append(TAG_RESIDUAL_MOMENTUM_LAGGARD)
+    if signal.is_counter_trend_leader:
+        votes.append(TAG_COUNTER_TREND_LEADER)
+    if signal.is_counter_trend_laggard:
+        votes.append(TAG_COUNTER_TREND_LAGGARD)
     return SpecialistVote(
         engine_name="residual_momentum",
         family_scores={},

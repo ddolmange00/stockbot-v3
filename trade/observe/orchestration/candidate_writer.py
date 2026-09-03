@@ -623,5 +623,8 @@ def _to_candidate_item(
         # 접근 라우팅 4분류(W3-5): classify_thesis 가 도출한 provenance(대시보드/측정 소비·additive).
         # None=미판정(재료 부재/NEUTRAL). CONFLICT 는 scenario_gap_reason=evidence_conflict 로 큐 미적재.
         approach_route=thesis.approach_route,
+        # 후보 결정론 등급(S7(b) 꿀종목 선별층): 랭커 산출값을 그대로 전파(재산출 0·이원화 0).
+        # trade-inert — 이 필드를 읽는 진입/사이징 경로는 없다(측정 없는 가중 금지).
+        candidate_grade=ranked.candidate_grade,
     )
     return item, ladder_split_reason

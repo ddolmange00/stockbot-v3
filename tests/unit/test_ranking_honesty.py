@@ -1146,3 +1146,163 @@ def test_momentum_family_sector_pctile_passthrough():
     ]
     for r in rank(cands):
         assert r.swing_context_score == 100.0  # (100 + 100)/2
+
+
+# --------------------------------------------------------------------------- #
+# 5. 후보 결정론 등급 A/B/C (DK-18 S7(b)) — 표시·측정 전용, 랭킹 무영향
+# --------------------------------------------------------------------------- #
+import trade.strategy.ranking.candidate_ranker as cr  # noqa: E402
+from trade.shared.contracts.candidate_schema import (  # noqa: E402
+    GRADE_BASIS_UNMEASURED_PRIOR,
+    CandidateGrade,
+    GradeMeasurementContract,
+)
+from trade.strategy.ranking.candidate_ranker import (  # noqa: E402
+    GRADE_AXES,
+    GRADE_AXIS_CANDIDATE_TYPES,
+    GRADE_AXIS_LEADERSHIP,
+    GRADE_AXIS_SCREENER_HIT,
+    GRADE_AXIS_SUPPORT_CONFLUENCE,
+    compute_candidate_grade,
+)
+from trade.strategy.ranking.screeners import SCREENER_SEPA_STAGE2  # noqa: E402
+from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER  # noqa: E402
+
+_RATED = frozenset({"rs_rating"})
+
+
+def test_grade_axes_vocabulary_is_closed():
+    """산출되는 축 이름은 전부 GRADE_AXES 안이어야 한다(자유문자열 드리프트 차단)."""
+    for kw in ({"support_zone_count": 3}, {"support_zone_count": None}):
+        for keys in (_RATED, frozenset()):
+            g = compute_candidate_grade(
+                [SCREENER_SEPA_STAGE2, TAG_RS_LEADER], ["A", "B", "C"],
+                raw_factor_keys=keys, **kw,
+            )
+            assert set(g.axes_hit) | set(g.axes_missing) <= set(GRADE_AXES)
+            assert not set(g.axes_hit) & set(g.axes_missing)   # 한 축이 양쪽에 못 든다
+
+
+def test_grade_three_way_split_by_axis_count():
+    a = compute_candidate_grade(
+        [SCREENER_SEPA_STAGE2, TAG_RS_LEADER], ["A", "B", "C"],
+        support_zone_count=3, raw_factor_keys=_RATED,
+    )
+    assert a.grade == "A" and len(a.axes_hit) == 4 and a.axes_missing == ()
+    b = compute_candidate_grade(
+        [SCREENER_SEPA_STAGE2], ["A", "B", "C"], support_zone_count=1, raw_factor_keys=_RATED,
+    )
+    assert b.grade == "B"
+    assert set(b.axes_hit) == {GRADE_AXIS_SCREENER_HIT, GRADE_AXIS_CANDIDATE_TYPES}
+    c = compute_candidate_grade([], ["A"], support_zone_count=0, raw_factor_keys=_RATED)
+    assert c.grade == "C" and c.axes_hit == ()
+    assert c.basis == GRADE_BASIS_UNMEASURED_PRIOR
+
+
+def test_grade_missing_axis_is_excluded_not_scored_zero():
+    """결측 축은 axes_missing 으로 남고 hit 로도 0점으로도 세지 않는다(원칙 D)."""
+    g = compute_candidate_grade(
+        [SCREENER_SEPA_STAGE2], ["A", "B", "C"],
+        support_zone_count=None,        # 지지 zone 자체 부재 = 못 쟀다
+        raw_factor_keys=frozenset(),    # 횡단면 rating 부재(오늘의 RS 공백) = 못 쟀다
+    )
+    assert g.grade == "B"
+    assert set(g.axes_missing) == {GRADE_AXIS_SUPPORT_CONFLUENCE, GRADE_AXIS_LEADERSHIP}
+    assert GRADE_AXIS_SUPPORT_CONFLUENCE not in g.axes_hit
+    # count=1 은 "측정된 낮은 밀집"이라 결측이 아니다 — 둘을 구분한다.
+    g1 = compute_candidate_grade(
+        [SCREENER_SEPA_STAGE2], ["A", "B", "C"], support_zone_count=1,
+        raw_factor_keys=frozenset(),
+    )
+    assert GRADE_AXIS_SUPPORT_CONFLUENCE not in g1.axes_missing
+    assert GRADE_AXIS_SUPPORT_CONFLUENCE not in g1.axes_hit
+
+
+def test_leadership_axis_counts_counter_trend_leader():
+    """역행 강도 리더도 리더십 축을 채운다(RS 단독 축이 아니다)."""
+    g = compute_candidate_grade(
+        [TAG_COUNTER_TREND_LEADER], ["A"], support_zone_count=0,
+        raw_factor_keys=frozenset({"residual_mom_rating"}),
+    )
+    assert GRADE_AXIS_LEADERSHIP in g.axes_hit
+    # rating 은 있는데 리더가 아니면 결측이 아니라 **미적중**이다.
+    g2 = compute_candidate_grade(
+        [], ["A"], support_zone_count=0, raw_factor_keys=frozenset({"residual_mom_rating"}),
+    )
+    assert GRADE_AXIS_LEADERSHIP not in g2.axes_hit
+    assert GRADE_AXIS_LEADERSHIP not in g2.axes_missing
+
+
+def test_grade_cutoffs_are_env_tunable_and_cannot_invert(monkeypatch):
+    monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", "2")
+    g = compute_candidate_grade(
+        [SCREENER_SEPA_STAGE2], ["A", "B", "C"], support_zone_count=0, raw_factor_keys=_RATED,
+    )
+    assert g.grade == "A"                       # 컷 완화 → 2축이 A
+    monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", "3")
+    monkeypatch.setenv("CANDIDATE_GRADE_B_MIN_AXES", "9")   # B 컷 > A 컷 = 등급 역전 시도
+    assert cr._grade_cutoffs() == (3, 3)        # 구조적으로 봉쇄
+    for bad in ("0", "-1", "x", ""):
+        monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", bad)
+        assert cr._grade_cutoffs()[0] == 3      # 무효 → prior
+
+
+def test_measurement_contract_is_frozen_into_the_candidate():
+    """등급마다 사전 등록 판정 계약이 같이 실린다(사후 지표 갈아타기 차단)."""
+    g = compute_candidate_grade([], ["A"], support_zone_count=0, raw_factor_keys=_RATED)
+    mc = g.measurement_contract
+    assert (mc.metric, mc.horizon_days, mc.basis) == ("rank_ic_spearman", 21, "NEXT_OPEN_TO_CLOSE")
+    assert (mc.observation_unit, mc.min_observations, mc.min_abs_t) == ("MONTH", 12, 2.0)
+    assert g.to_dict()["measurement_contract"] == mc.to_dict()
+
+
+def test_candidate_grade_does_not_affect_ranking():
+    """뮤테이션 락: 등급 산출기를 바꿔도 rank/scores/allowed_playbooks 가 byte-identical."""
+    def _fields(ranked):
+        return [
+            (
+                r.scored.classified.scout.symbol, r.rank, r.context_score,
+                r.intraday_potential_score, r.swing_context_score,
+                tuple(r.allowed_playbooks), tuple(r.engine_votes),
+                tuple(sorted(r.key_levels.items())), tuple(r.activation_conditions),
+                r.scan_strategy, r.scan_strategies, r.entry_strategy,
+            )
+            for r in ranked
+        ]
+
+    def _batch():
+        vote = SpecialistVote(
+            engine_name="t", family_scores={}, votes=[TAG_RS_LEADER, TAG_SUPPLY_STREAK],
+            key_levels={"support": 95.0}, activation_conditions=[], risk_flags=[],
+            allowed_playbooks=[],
+        )
+        return [_scored(f"S{i}", 50.0 + i, [vote]) for i in range(6)]
+
+    before = rank(_batch())
+    baseline = _fields(before)
+    assert {r.candidate_grade.grade for r in before} <= {"A", "B", "C"}
+
+    real = cr.compute_candidate_grade
+    try:
+        cr.compute_candidate_grade = lambda *a, **k: CandidateGrade(
+            grade="A", axes_hit=("MUTATED",), axes_missing=("MUTATED",),
+            basis=GRADE_BASIS_UNMEASURED_PRIOR,
+            measurement_contract=GradeMeasurementContract(horizon_days=999),
+        )
+        after = rank(_batch())
+    finally:
+        cr.compute_candidate_grade = real
+    assert _fields(after) == baseline
+    assert all(r.candidate_grade.grade == "A" for r in after)   # 뮤테이션이 실제로 먹었다
+
+
+def test_grade_is_stamped_through_the_ranker():
+    vote = SpecialistVote(
+        engine_name="t", family_scores={}, votes=[TAG_RS_LEADER],
+        key_levels={}, activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+    [r] = rank([_scored("X", 70.0, [vote])])
+    g = r.candidate_grade
+    assert g is not None and g.grade in {"A", "B", "C"}
+    # RS rating raw 가 없는 후보 = 리더십 축 결측(오늘 실제 상태와 같은 모양).
+    assert GRADE_AXIS_LEADERSHIP in g.axes_missing

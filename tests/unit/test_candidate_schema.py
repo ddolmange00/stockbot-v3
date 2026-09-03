@@ -1141,3 +1141,78 @@ class TestApproachFacts:
         raw["candidates"][0]["approach_facts"] = [1, 2, 3]
         with pytest.raises(CandidateSchemaError, match="approach_facts"):
             parse_candidate_file(raw)
+
+
+# ---------------------------------------------------------------------------
+# 후보 결정론 등급 candidate_grade (DK-18 S7(b)) — additive·구파일 byte-동일·fail-loud
+# ---------------------------------------------------------------------------
+
+class TestCandidateGradeContract:
+    """등급 블록: 부재 = 구파일 byte-동일 · 어휘 화이트리스트 · 판정 계약 동결."""
+
+    def _with_grade(self, **over) -> dict:
+        raw = _sample()
+        block = {
+            "grade": "A",
+            "axes_hit": ["SCREENER_HIT", "CANDIDATE_TYPES", "SUPPORT_CONFLUENCE"],
+            "axes_missing": ["LEADERSHIP"],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {
+                "metric": "rank_ic_spearman", "horizon_days": 21,
+                "basis": "NEXT_OPEN_TO_CLOSE", "observation_unit": "MONTH",
+                "min_observations": 12, "min_abs_t": 2.0,
+            },
+        }
+        block.update(over)
+        raw["candidates"][0]["candidate_grade"] = block
+        return raw
+
+    def test_absent_is_none_and_key_omitted(self):
+        cf = parse_candidate_file(_sample())
+        assert cf.candidates[0].candidate_grade is None
+        assert "candidate_grade" not in cf.to_dict()["candidates"][0]
+
+    def test_roundtrip_preserves_axes_and_contract(self):
+        cf = parse_candidate_file(self._with_grade())
+        g = cf.candidates[0].candidate_grade
+        assert g is not None and g.grade == "A"
+        assert g.axes_hit == ("SCREENER_HIT", "CANDIDATE_TYPES", "SUPPORT_CONFLUENCE")
+        assert g.axes_missing == ("LEADERSHIP",)
+        again = parse_candidate_file(cf.to_dict()).candidates[0].candidate_grade
+        assert again == g
+
+    def test_unknown_grade_or_basis_is_fail_loud(self):
+        for bad in ({"grade": "S"}, {"grade": None}, {"basis": "VALIDATED"}):
+            with pytest.raises(CandidateSchemaError):
+                parse_candidate_file(self._with_grade(**bad))
+
+    def test_axes_must_be_string_lists(self):
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_grade(axes_hit=[1, 2]))
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_grade(axes_missing="LEADERSHIP"))
+
+    def test_past_contract_is_preserved_not_overwritten(self):
+        """과거 파일은 **그 시점 계약**으로 정산돼야 한다 — 현행 기본값으로 덮어쓰지 않는다."""
+        old = self._with_grade(measurement_contract={"horizon_days": 5, "min_observations": 6})
+        g = parse_candidate_file(old).candidates[0].candidate_grade
+        assert g.measurement_contract.horizon_days == 5
+        assert g.measurement_contract.min_observations == 6
+        assert g.measurement_contract.basis == "NEXT_OPEN_TO_CLOSE"   # 미기재 필드는 기본값
+
+    def test_contract_basis_matches_sc2_forward_ssot(self):
+        """basis 리터럴 드리프트 가드 — SC-2 forward 정본과 같은 문자열이어야 한다."""
+        from trade.learn.measurement.core_screen_forward import BASIS_NEXT_OPEN_TO_CLOSE
+        from trade.shared.contracts.candidate_schema import GradeMeasurementContract
+
+        assert GradeMeasurementContract().basis == BASIS_NEXT_OPEN_TO_CLOSE
+
+    def test_grade_is_not_a_trade_input_in_the_contract_surface(self):
+        """등급이 계약의 금지 필드(action/buy/…)를 만들지 않고, 진입 필드도 안 건드린다."""
+        cf = parse_candidate_file(self._with_grade())
+        item = cf.to_dict()["candidates"][0]
+        assert set(item["candidate_grade"]) == {
+            "grade", "axes_hit", "axes_missing", "basis", "measurement_contract",
+        }
+        base = parse_candidate_file(_sample()).to_dict()["candidates"][0]
+        assert {k: v for k, v in item.items() if k != "candidate_grade"} == base

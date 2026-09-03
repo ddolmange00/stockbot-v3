@@ -17,13 +17,19 @@ scout_score의 0.5/0.5·RVOL cap 10x·level 2ATR은 v0 상수(config화·shadow 
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from trade.learn.measurement.reject_tracker.models import resolve_turnover_krw
 from trade.levels.producers.level_confluence import compute_level_confluence
 from trade.observe.market_context.theme_cluster import THEME_LEADER_CANDIDATE
-from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
+from trade.shared.contracts.candidate_schema import (
+    GRADE_BASIS_UNMEASURED_PRIOR,
+    PLAYBOOK_ORDER,
+    CandidateGrade,
+    GradeMeasurementContract,
+)
 from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from trade.shared.contracts.strategy_catalog import (
     derive_grant_trigger_map,
@@ -41,6 +47,7 @@ from trade.strategy.ranking.quality_reversal_cohort import (
     compute_quality_reversal_cohort,
 )
 from trade.strategy.ranking.screeners import (
+    SCREENER_TAGS,
     ScreenerContext,
     ScreenerThresholds,
     compute_screener_cohorts,
@@ -69,7 +76,7 @@ from trade.strategy.signals.enrich.fundamentals import (
     TAG_SUE_DRIFT,
     TAG_SUE_PREMIUM,
 )
-from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
+from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER, TAG_RS_LEADER
 from trade.strategy.signals.enrich.news import KEY_CATALYST_AGE_SEC, TAG_NEWS_VELOCITY
 from trade.strategy.signals.specialists.connors_rsi import ConnorsRsiParams
 from trade.strategy.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED
@@ -779,13 +786,102 @@ def _merge_specialist_votes(
     return votes, key_levels, playbook_levels, activation_conditions, risk_flags, allowed_playbooks
 
 
+# ── 후보 결정론 등급 A/B/C (DK-18 S7(b) — "꿀종목 선별층") ──────────────────────
+# 재료는 **이미 산출된 사실 4축**이고 새 계산·새 fetch 는 0 이다. 등급은 랭킹·사이징·진입에
+# 일절 들어가지 않는다(측정 없는 가중 금지·원칙 E/G) — 표시 + forward 측정 등재 전용이며,
+# 그 사실은 ``test_candidate_grade_does_not_affect_ranking`` 뮤테이션 테스트가 잠근다.
+#
+# 결측 처리(원칙 D): 축이 "못 쟀다"면 0 점이 아니라 **분모에서 빠지고** axes_missing 에 남는다.
+# 결측을 0 으로 강등하면 데이터가 없는 종목이 조용히 C 로 밀려 "측정 실패"가 "나쁜 후보"로
+# 둔갑한다 — 그래서 커버리지를 후보 파일에 그대로 각인한다.
+GRADE_AXIS_SCREENER_HIT = "SCREENER_HIT"            # 명명 검색식 1개 이상 매칭
+GRADE_AXIS_CANDIDATE_TYPES = "CANDIDATE_TYPES"      # 분류 유형 다중 성립(셋업 중첩)
+GRADE_AXIS_SUPPORT_CONFLUENCE = "SUPPORT_CONFLUENCE"  # 지지 confluence zone 밀집
+GRADE_AXIS_LEADERSHIP = "LEADERSHIP"                # 횡단면 상대강도/역행 강도 리더
+GRADE_AXES: tuple[str, ...] = (
+    GRADE_AXIS_SCREENER_HIT,
+    GRADE_AXIS_CANDIDATE_TYPES,
+    GRADE_AXIS_SUPPORT_CONFLUENCE,
+    GRADE_AXIS_LEADERSHIP,
+)
+# 축 임계 prior — 2026-09-03 실측 교차표(오늘 173 후보: hit>=1 34건·types>=3 52건·szc>=2 113건)에서
+# 각 축이 대략 상위 20~65% 를 가르도록 잡은 값이다. UNMEASURED_PRIOR(forward edge 미검증).
+_GRADE_TYPES_MIN = 3
+_GRADE_SUPPORT_ZONE_MIN = 2
+
+
+def _env_grade_cut(name: str, default: int) -> int:
+    """등급 컷오프 env(양수 int·부재/무효 → prior). approach_router._env_int 동형(fail-soft)."""
+    raw = os.getenv(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        v = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return v if v > 0 else default
+
+
+def _grade_cutoffs() -> tuple[int, int]:
+    """(A 컷, B 컷) — 적중 축 수 기준. A>=3 / B>=2 / 나머지 C 가 prior(env 로 재교정)."""
+    a = _env_grade_cut("CANDIDATE_GRADE_A_MIN_AXES", 3)
+    b = _env_grade_cut("CANDIDATE_GRADE_B_MIN_AXES", 2)
+    return a, min(b, a)   # B 컷이 A 컷을 넘으면 등급이 뒤집힌다 → 구조적으로 봉쇄
+
+
+def compute_candidate_grade(
+    votes: list[str],
+    candidate_types: tuple[str, ...] | list[str],
+    *,
+    support_zone_count: int | None,
+    raw_factor_keys: frozenset[str],
+) -> CandidateGrade:
+    """4축 confluence → A/B/C 등급. 순수·결정론·부수효과 없음(랭킹 무영향).
+
+    ``support_zone_count`` None = 지지 zone 자체가 산출되지 않음(= 못 쟀다) → 축 제외.
+    ``raw_factor_keys`` 는 이 후보에 실제로 실린 raw_factor 이름 집합이다 — 상대강도 rating 이
+    하나도 없으면(오늘처럼 RS 맵이 비면) 리더십 축은 "리더 아님"이 아니라 **결측**이다.
+    """
+    vote_set = frozenset(votes)
+    hit: list[str] = []
+    missing: list[str] = []
+
+    if any(t in vote_set for t in SCREENER_TAGS):
+        hit.append(GRADE_AXIS_SCREENER_HIT)
+    if len(candidate_types) >= _GRADE_TYPES_MIN:
+        hit.append(GRADE_AXIS_CANDIDATE_TYPES)
+    if support_zone_count is None:
+        missing.append(GRADE_AXIS_SUPPORT_CONFLUENCE)
+    elif support_zone_count >= _GRADE_SUPPORT_ZONE_MIN:
+        hit.append(GRADE_AXIS_SUPPORT_CONFLUENCE)
+    if not raw_factor_keys & {"rs_rating", "residual_mom_rating"}:
+        missing.append(GRADE_AXIS_LEADERSHIP)   # 횡단면 rating 부재 = 측정 불가
+    elif TAG_RS_LEADER in vote_set or TAG_COUNTER_TREND_LEADER in vote_set:
+        hit.append(GRADE_AXIS_LEADERSHIP)
+
+    a_cut, b_cut = _grade_cutoffs()
+    n = len(hit)
+    grade = "A" if n >= a_cut else ("B" if n >= b_cut else "C")
+    return CandidateGrade(
+        grade=grade,
+        axes_hit=tuple(hit),
+        axes_missing=tuple(missing),
+        basis=GRADE_BASIS_UNMEASURED_PRIOR,
+        measurement_contract=GradeMeasurementContract(),
+    )
+
+
 def _tag_confluence_cohorts(
     votes: list[str], key_levels: dict[str, float], candidate: ScoredCandidate, bar
-) -> None:
+) -> int | None:
     """support/resistance confluence cohort 태그 in-place (flow/04 분해 책임5·6, 로직 변경 0).
 
     cohort 측정축·trade-inert·family 무접촉. 현재가 이하 지지(LEVEL_CONFLUENCE_n)·현재가 위 저항
     (RESISTANCE_CONFLUENCE_n) zone count 를 votes 태그 + flat key_levels(zone_lo/hi/count)로 표면화.
+
+    반환값 = **관측된 지지 zone count**(zone 자체가 없으면 None = 못 쟀다). 태그/key_levels 는
+    종전대로 count>=2 일 때만 붙으므로 부착 출력은 무변경이고, 이 반환값만 등급 산출기가
+    "count 1 = 측정된 낮은 밀집" 과 "zone 부재 = 결측" 을 구분하는 데 쓴다(원칙 D).
     """
     # S3: support confluence cohort 태그(cohort 측정축·trade-inert, family 무접촉). 여러 specialist가
     # 병합 전 개별 emit한 buy-below 지지 좌표(_LEVEL_MIN_KEYS)를 ATR-비례로 클러스터링 → 몇 개의 독립
@@ -802,6 +898,7 @@ def _tag_confluence_cohorts(
     # price-agnostic이라 현재가 위 저항선 클러스터도 카운트→바운스 cohort 오염). nearest_support_zone
     # = center<=price 가장 가까운 지지 zone → 그 count가 "buy-below 지지 밀집도" 측정축.
     zone = confl.nearest_support_zone
+    support_zone_count = zone.count if zone is not None else None
     if zone is not None and zone.count >= 2:
         votes.append(f"LEVEL_CONFLUENCE_{zone.count}")
         # 지지 confluence zone(lo/hi/count)을 flat key_levels에 stamp — watcher(L1)가 진입 기하
@@ -832,6 +929,7 @@ def _tag_confluence_cohorts(
         key_levels["resistance_zone_lo"] = rzone.lo
         key_levels["resistance_zone_hi"] = rzone.hi
         key_levels["resistance_zone_count"] = rzone.count
+    return support_zone_count
 
 
 def _screener_context(bar, thresholds: ScreenerThresholds | None) -> ScreenerContext:
@@ -880,7 +978,8 @@ def _build_ranked(
     # merge 직후·activation 병합(아래) 전에 실행 → EVENT_CONTINUATION 의 activation_required
     # (catalyst_confirm·rvol_confirm)가 by_playbook 로 정상 합류. confluence 태그와 독립(raw vote 기반).
     _tag_event_continuation(votes, key_levels, allowed_playbooks, risk_flags, bar)
-    _tag_confluence_cohorts(votes, key_levels, candidate, bar)  # 책임5·6 (support/resistance confluence)
+    # 책임5·6 (support/resistance confluence). 반환 = 관측된 지지 zone count(None=zone 부재).
+    support_zone_count = _tag_confluence_cohorts(votes, key_levels, candidate, bar)
 
     # value cohort(VALUE_PULLBACK 3층 + 긴 TF 지지 BEAR_ACCUMULATE) — 책임7.
     _tag_value_cohorts(votes, candidate, bar)
@@ -894,8 +993,14 @@ def _build_ranked(
     # cohort 태그 부착(family={}·측정축·랭킹/진입 무영향). 전 cohort-tagger 뒤에 실행 → 통합 votes
     # 최종본을 읽는다. 숫자 게이트 검색식(A1~A3)엔 bar 에서 구성한 ScreenerContext(거래대금·시총·rvol·
     # atr%)를 함께 넘긴다. forward edge로 "어느 검색식이 강세주를 잘 잡나" 사후 검증(원칙 G).
+    # ``death_receipts=True``: 미매칭 검색식마다 첫 사망 게이트 1개(SCREENER_*_DIED_AT_*) — 0발화
+    # 검색식의 병목을 후보 파일에서 바로 읽는다(종전엔 역산 전용). 검색식당 1개 상한.
     votes.extend(
-        compute_screener_cohorts(votes, context=_screener_context(bar, screener_thresholds))
+        compute_screener_cohorts(
+            votes,
+            context=_screener_context(bar, screener_thresholds),
+            death_receipts=True,
+        )
     )
 
     # S3 SL1a(2026-07-11): 2단 전략 라벨 도출(1차 스캔 전략 provenance + 2차 진입 대기 상태). 전
@@ -924,6 +1029,17 @@ def _build_ranked(
         available_levels=frozenset(key_levels),
     )
 
+    # 후보 결정론 등급(S7(b)): 전 cohort/screener 태그 부착이 끝난 votes 최종본을 읽는다.
+    # 랭킹·사이징·진입 미소비 — RankedCandidate 스탬프 → candidate_writer 가 계약 필드로 전파.
+    candidate_grade = compute_candidate_grade(
+        votes,
+        candidate.classified.candidate_types,
+        support_zone_count=support_zone_count,
+        raw_factor_keys=frozenset(
+            k for v in candidate.specialist_votes for k in v.raw_factors
+        ),
+    )
+
     return RankedCandidate(
         scored=candidate,
         rank=0,  # assigned after sort
@@ -940,4 +1056,5 @@ def _build_ranked(
         scan_strategy=scan_strategy,
         scan_strategies=scan_strategies,
         entry_strategy=entry_strategy,
+        candidate_grade=candidate_grade,
     )

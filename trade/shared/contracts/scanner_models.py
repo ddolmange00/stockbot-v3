@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from trade.shared.contracts.candidate_schema import CandidateGrade
 from trade.shared.contracts.daily_bar import DailyBar
 
 
@@ -131,3 +132,7 @@ class RankedCandidate:
     scan_strategy: str | None = None
     scan_strategies: tuple[str, ...] = ()
     entry_strategy: str | None = None
+    # 후보 결정론 등급(DK-18 S7(b)): 랭커가 산출해 stamp → candidate_writer 가 CandidateItem 으로
+    # 전파(scan_strategy 선례와 동형 경로). **랭킹·사이징·진입 무소비**(측정 없는 가중 금지) —
+    # 표시·forward 측정 등재 전용. additive-optional(None = 미산출·구 경로 byte-동일).
+    candidate_grade: CandidateGrade | None = None

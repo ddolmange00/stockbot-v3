@@ -13,12 +13,18 @@ from trade.strategy.signals.enrich import (
     enrich_factor_momentum,
     residual_momentum_vote,
 )
+from trade.strategy.signals.enrich.momentum import (
+    TAG_COUNTER_TREND_LAGGARD,
+    TAG_COUNTER_TREND_LEADER,
+)
 from trade.strategy.signals.factors.factor_momentum import (
+    FACTOR_DOWN_DAYS_MIN_ENV,
     DynamicMomentumParams,
     DynamicMomentumSignal,
     ResidualMomentumParams,
     ResidualMomentumSignal,
     _annualized_std,
+    _env_min_down_days,
     _rolling_beta,
     compute_dynamic_momentum_map,
     compute_dynamic_momentum_value,
@@ -107,10 +113,9 @@ def test_residual_momentum_known_beta_zero_residual():
         stock.append(stock[-1] * (1.0 + 1.5 * r))
     res = compute_residual_momentum_value(stock, mkt, p)
     assert res is not None
-    residual_mom, avg_beta, n_days = res
-    assert avg_beta == pytest.approx(1.5, abs=1e-3)        # OLS recovers the hedge beta
-    assert residual_mom == pytest.approx(0.0, abs=1e-3)    # residual ≈ 0 (pure beta exposure)
-    assert n_days >= p.min_residual_days
+    assert res.avg_beta == pytest.approx(1.5, abs=1e-3)        # OLS recovers the hedge beta
+    assert res.residual_mom == pytest.approx(0.0, abs=1e-3)    # residual ≈ 0 (pure beta exposure)
+    assert res.n_days >= p.min_residual_days
 
 
 def test_constant_alpha_is_absorbed_by_intercept_zero_residual():
@@ -125,7 +130,7 @@ def test_constant_alpha_is_absorbed_by_intercept_zero_residual():
         stock.append(stock[-1] * (1.0 + 1.0 * r + 0.001))   # constant +0.1%/day excess
     res = compute_residual_momentum_value(stock, mkt, p)
     assert res is not None
-    assert res[0] == pytest.approx(0.0, abs=1e-3)   # absorbed by the intercept
+    assert res.residual_mom == pytest.approx(0.0, abs=1e-3)   # absorbed by the intercept
 
 
 def test_accelerating_outperformance_positive_residual():
@@ -141,7 +146,7 @@ def test_accelerating_outperformance_positive_residual():
             stock.append(stock[-1] * (1.0 + 1.0 * r + accel * i))
         out = compute_residual_momentum_value(stock, mkt, p)
         assert out is not None
-        return out[0]
+        return out.residual_mom
 
     flat = residual_for(0.0)
     ramp = residual_for(0.000005)
@@ -183,7 +188,9 @@ def test_residual_momentum_skip_month_excludes_recent_window():
     r_base = compute_residual_momentum_value(base, mkt, p)
     r_spk = compute_residual_momentum_value(spiked, mkt, p)
     assert r_base is not None and r_spk is not None
-    assert r_base[0] == pytest.approx(r_spk[0], abs=1e-9)   # skip window did not leak
+    # skip window did not leak — 전체 창 값도 하락일 파티션도 동일해야 한다.
+    assert r_base.residual_mom == pytest.approx(r_spk.residual_mom, abs=1e-9)
+    assert r_base.down_residual_mom == pytest.approx(r_spk.down_residual_mom, abs=1e-9)
 
 
 # ─────────────────────────────────────────────── dynamic momentum value
@@ -314,6 +321,160 @@ def test_residual_map_short_symbols_excluded():
     out = compute_residual_momentum_map(uni, mkt)
     assert "SHORT" not in out
     assert len(out) == 25
+
+
+# ───────────────────────────────── 하락일 파티션(역행 강도 · DK-18 S7(b))
+
+
+def _det_series(n: int = 460) -> tuple[list[float], list[float]]:
+    """RNG 없는 결정론 (종목, 시장) 종가쌍 — 회귀 락의 고정 입력."""
+    mkt = [1000.0]
+    stk = [100.0]
+    for i in range(n - 1):
+        rm = 0.013 * math.sin(i * 0.37) + 0.004 * math.cos(i * 1.13)
+        rs = 0.9 * rm + 0.011 * math.sin(i * 0.71 + 0.4) + 0.0006
+        mkt.append(mkt[-1] * (1.0 + rm))
+        stk.append(stk[-1] * (1.0 + rs))
+    return stk, mkt
+
+
+def test_residual_momentum_value_regression_lock():
+    """하락일 파티션 도입 전(HEAD) 산출과 **exact 동일**해야 한다.
+
+    아래 세 상수는 파티션 분기를 넣기 전 코드로 같은 결정론 입력을 돌려 얻은 값이다
+    (2026-09-03 실측 대조: 60 시드 x 460봉 + 40종목 횡단면에서 exact mismatch 0).
+    파티션은 같은 잔차를 한 번 더 세는 것뿐이라 전체 창 값은 절대 움직이면 안 된다.
+    """
+    stock, mkt = _det_series()
+    res = compute_residual_momentum_value(stock, mkt)
+    assert res is not None
+    assert res.residual_mom == 0.027816012770432438
+    assert res.avg_beta == 0.9004601467449732
+    assert res.n_days == 252
+
+
+def test_down_partition_counts_only_market_down_days():
+    """하락일 파티션 = 시장 수익률 < 0 세션의 잔차만. 표본 수·부분합 관계를 실제로 검증."""
+    stock, mkt = _det_series()
+    p = ResidualMomentumParams()
+    res = compute_residual_momentum_value(stock, mkt, p)
+    assert res is not None
+    # 시장 하락일 수를 독립 재계산(12-1 창 안, β 추정 가능 구간) → 파티션 표본과 같은 자릿수여야 한다.
+    m_rets = [mkt[i] / mkt[i - 1] - 1.0 for i in range(1, len(mkt))]
+    window = m_rets[len(m_rets) - p.skip_days - p.lookback_days:len(m_rets) - p.skip_days]
+    assert res.down_days_n == sum(1 for r in window if r < 0.0)
+    assert 0 < res.down_days_n < res.n_days
+    assert res.down_residual_mom is not None
+
+
+def test_down_partition_below_floor_is_none_not_zero():
+    """하락일 표본이 floor 미만이면 None(측정 불가) — 0 으로 강등하지 않는다(원칙 D)."""
+    stock, mkt = _det_series()
+    p = ResidualMomentumParams(min_down_days=10_000)   # 도달 불가 floor
+    res = compute_residual_momentum_value(stock, mkt, p)
+    assert res is not None
+    assert res.down_residual_mom is None
+    assert res.down_days_n > 0          # 몇 일이었는지는 그대로 보고(커버리지 각인)
+    # 전체 창 축은 floor 와 무관하게 불변.
+    base = compute_residual_momentum_value(stock, mkt, ResidualMomentumParams())
+    assert base is not None and res.residual_mom == base.residual_mom
+
+
+def test_down_days_floor_env_override(monkeypatch):
+    """FACTOR_DOWN_DAYS_MIN 이 기본 생성 params 에 도달한다(부재/무효 → prior 20)."""
+    monkeypatch.delenv(FACTOR_DOWN_DAYS_MIN_ENV, raising=False)
+    assert _env_min_down_days() == 20
+    assert ResidualMomentumParams().min_down_days == 20
+    monkeypatch.setenv(FACTOR_DOWN_DAYS_MIN_ENV, "45")
+    assert ResidualMomentumParams().min_down_days == 45
+    for bad in ("0", "-3", "abc", "  "):
+        monkeypatch.setenv(FACTOR_DOWN_DAYS_MIN_ENV, bad)
+        assert _env_min_down_days() == 20
+
+
+def test_counter_trend_leader_is_not_the_low_beta_artifact():
+    """역행 리더는 **β 헤지 후** 잔차로 뽑힌다 — 저베타 방어주가 자동 리더가 되면 안 된다.
+
+    유니버스 = 같은 알파를 가진 저베타(0.3)와 고베타(1.4) 그룹. 원시 상대수익(종목-지수)이면
+    하락장에서 저베타가 전부 상위를 먹지만, 잔차 파티션은 알파가 같으므로 저베타 그룹이
+    리더를 독식하지 않아야 한다.
+    """
+    n = _enough() + 5
+    mkt, m_rets = _varied_market(n)
+    uni: dict[str, list[float]] = {}
+    betas = {}
+    for k in range(40):
+        beta = 0.3 if k % 2 == 0 else 1.4
+        alpha = 0.0002 + 0.000004 * k     # 알파는 베타와 무관하게 단조 증가
+        closes = [100.0]
+        for i, r in enumerate(m_rets):
+            closes.append(closes[-1] * (1.0 + beta * r + alpha + 0.0009 * math.sin(i * 0.21 + k)))
+        uni[f"S{k:02d}"] = closes
+        betas[f"S{k:02d}"] = beta
+    out = compute_residual_momentum_map(uni, mkt)
+    assert len(out) == 40
+    leaders = [s for s, v in out.items() if v.is_counter_trend_leader]
+    assert leaders, "역행 리더가 하나도 없으면 축이 죽은 것"
+    # 저베타만으로 채워지지 않았음을 실제로 확인(원시 상대수익 축이었다면 전원 0.3 이었다).
+    assert any(betas[s] == 1.4 for s in leaders)
+    # 대조군 = **원시 상대수익의 하락일 합**(= 우리가 기각한 순진한 역행 강도 구현).
+    # 하락일엔 (beta-1)*r_m 이 저베타에게 양의 보너스를 주므로 상위가 저베타로 도배된다 —
+    # 같은 유니버스에서 그 편향이 실제로 발생함을 보이고, 잔차 축은 그렇지 않음을 대조한다.
+    raw_down: dict[str, float] = {}
+    for sym, closes in uni.items():
+        rs = [closes[i] / closes[i - 1] - 1.0 for i in range(1, len(closes))]
+        raw_down[sym] = sum(
+            rs[i] - m_rets[i] for i in range(len(m_rets)) if m_rets[i] < 0.0
+        )
+    raw_top = sorted(raw_down, key=lambda k: raw_down[k], reverse=True)[:8]
+    assert all(betas[s] == 0.3 for s in raw_top)   # 원시 축은 실제로 저베타 편향
+
+
+def test_down_partition_unrankable_axis_does_not_kill_full_window_axis():
+    """하락일 부분 모집단이 min_symbols 미만이면 **그 축만** 무랭크(전체 창 축은 그대로)."""
+    uni, mkt = _residual_universe(30)
+    out = compute_residual_momentum_map(uni, mkt, ResidualMomentumParams(min_down_days=10_000))
+    assert len(out) == 30                     # 전체 창 축 생존
+    assert all(v.rating >= 1 for v in out.values())
+    assert all(v.down_rating is None for v in out.values())
+    assert not any(v.is_counter_trend_leader or v.is_counter_trend_laggard for v in out.values())
+
+
+def test_counter_trend_votes_emitted_and_absent_when_unmeasured():
+    """COUNTER_TREND 태그는 down_rating 이 있을 때만 붙는다(측정 불가 != 열위)."""
+    lead = ResidualMomentumSignal(
+        symbol="A", residual_mom=0.1, avg_beta=1.0, n_days=252, rating=50,
+        is_leader=False, is_laggard=False,
+        down_residual_mom=0.05, down_days_n=100, down_rating=90,
+        is_counter_trend_leader=True, is_counter_trend_laggard=False,
+    )
+    v = residual_momentum_vote(lead)
+    assert v is not None and v.votes == [TAG_COUNTER_TREND_LEADER]
+    lag = ResidualMomentumSignal(
+        symbol="B", residual_mom=0.1, avg_beta=1.0, n_days=252, rating=50,
+        is_leader=False, is_laggard=False,
+        down_residual_mom=-0.05, down_days_n=100, down_rating=5,
+        is_counter_trend_leader=False, is_counter_trend_laggard=True,
+    )
+    assert residual_momentum_vote(lag).votes == [TAG_COUNTER_TREND_LAGGARD]
+    unmeasured = ResidualMomentumSignal(
+        symbol="C", residual_mom=0.1, avg_beta=1.0, n_days=252, rating=50,
+        is_leader=False, is_laggard=False,
+    )
+    v3 = residual_momentum_vote(unmeasured)
+    assert v3 is not None and v3.votes == []
+    # 전체 창 축과 공존 가능(포함관계 아님).
+    both = ResidualMomentumSignal(
+        symbol="D", residual_mom=0.9, avg_beta=1.0, n_days=252, rating=95,
+        is_leader=True, is_laggard=False,
+        down_residual_mom=0.4, down_days_n=100, down_rating=95,
+        is_counter_trend_leader=True, is_counter_trend_laggard=False,
+    )
+    assert residual_momentum_vote(both).votes == [
+        TAG_RESIDUAL_MOMENTUM_LEADER, TAG_COUNTER_TREND_LEADER
+    ]
+    # 랭킹 채널(raw_factors)은 무접촉 — 역행 축은 아직 가중 0(measure-then-weight).
+    assert set(residual_momentum_vote(both).raw_factors) == {"residual_mom_rating"}
 
 
 def test_dynamic_map_ranks_cross_sectionally():

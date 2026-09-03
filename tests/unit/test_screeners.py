@@ -771,3 +771,170 @@ def test_batch2_tags_registered_per_stock():
         assert tag in SCREENER_TAGS
         assert tag in reg.PER_STOCK_TAGS
         assert reg.family_of(tag) == "screener"
+
+
+# ─────────────────────────── 부정 영수증(DK-18 S7(b)) — 첫 사망 게이트 1개
+
+
+def _receipts(votes, ctx=None) -> dict[str, str]:
+    """{검색식 태그: 사망 게이트 이름} — 영수증 태그를 되풀어 읽기 쉽게 만든다."""
+    out: dict[str, str] = {}
+    for tag in screeners.compute_screener_cohorts(votes, context=ctx, death_receipts=True):
+        if screeners.SCREENER_DEATH_INFIX in tag:
+            scr, gate = tag.split(screeners.SCREENER_DEATH_INFIX, 1)
+            out[scr] = gate
+    return out
+
+
+def test_gate_table_and_matches_functions_cannot_diverge():
+    """``matches_*`` 는 게이트 테이블 파생이다 — 두 경로가 어긋나면 영수증이 거짓말이 된다.
+
+    전 검색식 x 무작위 태그 부분집합에서 "전 게이트 통과 == matches_*()" 를 실제로 대조한다.
+    """
+    import itertools
+    import random
+
+    matcher = {
+        screeners.SCREENER_SWING_QUALITY: matches_swing_quality,
+        screeners.SCREENER_SEPA_STAGE2: matches_sepa_stage2,
+        screeners.SCREENER_MEGA_MULTIDAY: matches_mega_multiday,
+        screeners.SCREENER_MEGA_MULTIDAY_NEAR: matches_mega_multiday_near,
+        screeners.SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR: matches_mega_multiday_template_near,
+        screeners.SCREENER_PULLBACK_MOMENTUM_LEADER: matches_pullback_momentum_leader,
+        SCREENER_SUPPLY_LEADER: matches_supply_leader,
+        SCREENER_SHORT_SQUEEZE_SETUP: matches_short_squeeze_setup,
+        SCREENER_EARNINGS_SURPRISE_DRIFT: matches_earnings_surprise_drift,
+        SCREENER_52W_HIGH_LEADER: matches_52w_high_leader,
+        SCREENER_SECTOR_ROTATION_LEADER: matches_sector_rotation_leader,
+    }
+    numeric = {
+        SCREENER_THEME_LEADER: matches_theme_leader,
+        SCREENER_DAY_SCALP_VOLATILITY: matches_day_scalp_volatility,
+        SCREENER_LIMIT_UP_IMMINENT: matches_limit_up_imminent,
+        SCREENER_CLOSE_BET_WHIPLASH: matches_close_bet_whiplash,
+    }
+    assert set(matcher) | set(numeric) == set(SCREENER_TAGS)   # 전수 커버(신규 검색식 누락 가드)
+
+    pool = sorted({
+        screeners._TREND_UPTREND, "LEVEL_CONFLUENCE_3", screeners._VOLUME_DRYUP,
+        screeners._FUND_STRONG, screeners._REVERSAL_CONFIRMED, TAG_RS_LEADER,
+        screeners._VCP, screeners._MOMENTUM_52W, screeners._VOLUME_MONEY_SURGE,
+        screeners._CLOSE_STRONG, TREND_TEMPLATE_PASS, TREND_TEMPLATE_NEAR,
+        LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR, OVERHEAD_SUPPLY_CLEAR,
+        OVERHEAD_SUPPLY_LIGHT, MPL_T1_DETECTED, MPL_T3_DETECTED, THEME_CLUSTER_MEMBER,
+        THEME_LEADER_CANDIDATE, TAG_SUPPLY_STREAK, TAG_SUE_PREMIUM, TAG_SECTOR_LEADING,
+    })
+    rng = random.Random(7)
+    ctx = _ctx(turnover=6e10, day_open=90.0, day_high=105.0, day_low=88.0,
+               day_close=100.0, prev_low=95.0)
+    cases = [frozenset(rng.sample(pool, k=rng.randint(0, len(pool)))) for _ in range(400)]
+    cases += [frozenset(c) for c in itertools.combinations(pool, 2)][:200]
+    for votes in cases:
+        for spec in screeners._SPECS:
+            fn = matcher.get(spec.tag) or numeric[spec.tag]
+            expected = fn(votes) if spec.tag in matcher else fn(votes, ctx)
+            failed = screeners._first_failed_gate(spec, votes, ctx)
+            assert (failed is None) is expected, (spec.tag, sorted(votes), failed)
+
+
+def test_death_receipt_names_the_first_failing_gate():
+    """SWING_QUALITY 를 앞에서부터 하나씩 채우며 사망 지점이 앞으로 전진하는지 확인."""
+    assert _receipts([])[SCREENER_SWING_QUALITY] == "TREND_UPTREND"
+    v = [screeners._TREND_UPTREND]
+    assert _receipts(v)[SCREENER_SWING_QUALITY] == "SUPPORT_CONFLUENCE"
+    v.append("LEVEL_CONFLUENCE_2")
+    assert _receipts(v)[SCREENER_SWING_QUALITY] == "VOLUME_DRYUP_PULLBACK"
+    v.append(screeners._VOLUME_DRYUP)
+    assert _receipts(v)[SCREENER_SWING_QUALITY] == "FUND_QUALITY_STRONG"
+    v.append(TAG_FUND_QUALITY_STRONG)
+    assert _receipts(v)[SCREENER_SWING_QUALITY] == "REVERSAL_CONFIRMED"
+    v.append(TAG_REVERSAL_CONFIRMED)
+    assert _receipts(v)[SCREENER_SWING_QUALITY] == "RS_LEADER"
+    v.append(TAG_RS_LEADER)
+    # 전 게이트 통과 → 영수증 없음, 매칭 태그가 대신 나온다.
+    assert SCREENER_SWING_QUALITY not in _receipts(v)
+    assert SCREENER_SWING_QUALITY in compute_screener_cohorts(v)
+
+
+def test_death_receipt_reproduces_the_measured_rs_bottleneck():
+    """RS 맵이 비면 RS 필수 검색식 4종이 전부 RS_LEADER 에서 죽는다(2026-09-03 실측 병목)."""
+    votes = [
+        TREND_TEMPLATE_PASS, screeners._VCP, screeners._VOLUME_DRYUP,
+        OVERHEAD_SUPPLY_CLEAR, LIMIT_UP_FAR, screeners._MOMENTUM_52W,
+    ]
+    r = _receipts(votes)
+    for tag in (
+        SCREENER_SEPA_STAGE2, SCREENER_MEGA_MULTIDAY, SCREENER_MEGA_MULTIDAY_NEAR,
+        SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR, SCREENER_52W_HIGH_LEADER,
+    ):
+        assert r[tag] == "RS_LEADER", tag
+    # RS 만 켜지면 5종이 동시에 살아난다 = 병목이 하나였음을 영수증이 증명.
+    assert not ({
+        SCREENER_SEPA_STAGE2, SCREENER_MEGA_MULTIDAY, SCREENER_52W_HIGH_LEADER,
+    } - set(compute_screener_cohorts([*votes, TAG_RS_LEADER])))
+
+
+def test_death_receipts_are_capped_at_one_per_screener():
+    """votes 폭증 방지: 영수증은 검색식당 최대 1개(= 상한 len(SCREENER_TAGS))."""
+    ctx = _ctx(turnover=None)
+    tags = screeners.compute_screener_cohorts([], context=ctx, death_receipts=True)
+    receipts = [t for t in tags if screeners.SCREENER_DEATH_INFIX in t]
+    assert len(receipts) == len(SCREENER_TAGS) == 15   # 전 검색식 미매칭 = 각 1개
+    assert len(receipts) == len(set(receipts))
+    assert all(t in screeners.SCREENER_DEATH_TAGS for t in receipts)
+
+
+def test_death_receipts_are_opt_in_and_never_reorder_match_tags():
+    """기본 호출(구 계약)은 매칭 태그만. 영수증 모드에서도 매칭 태그 목록·순서는 동일."""
+    votes = [TAG_SUPPLY_STREAK, TAG_RS_LEADER, TAG_SECTOR_LEADING]
+    base = compute_screener_cohorts(votes)
+    assert all(screeners.SCREENER_DEATH_INFIX not in t for t in base)
+    withr = compute_screener_cohorts(votes, death_receipts=True)
+    assert withr[:len(base)] == base
+    assert all(screeners.SCREENER_DEATH_INFIX in t for t in withr[len(base):])
+
+
+def test_context_free_call_emits_no_receipt_for_numeric_screeners():
+    """숫자 게이트 검색식은 context 없으면 **평가 자체가 불가** → 영수증도 없다(측정 불가 != 사망)."""
+    r = _receipts([])
+    assert SCREENER_THEME_LEADER not in r
+    assert SCREENER_DAY_SCALP_VOLATILITY not in r
+    assert SCREENER_LIMIT_UP_IMMINENT not in r
+    assert SCREENER_CLOSE_BET_WHIPLASH not in r
+    r2 = _receipts([], _ctx(turnover=1.0))
+    assert r2[SCREENER_THEME_LEADER] == "THEME_CLUSTER_MEMBER"
+    assert r2[SCREENER_DAY_SCALP_VOLATILITY] == "TURNOVER_FLOOR"   # rvol 8.0 은 통과·대금이 바닥
+    assert _receipts([], _ctx(turnover=1e12, rvol=0.5))[SCREENER_DAY_SCALP_VOLATILITY] == "RVOL_MIN"
+    assert r2[SCREENER_CLOSE_BET_WHIPLASH] == "OHLC_USABLE"   # OHLC 결측 = 산출 불가 게이트
+
+
+def test_death_tag_vocabulary_is_finite_and_disjoint_from_screener_tags():
+    """영수증 태그는 유한 고정 vocabulary 이고 SCREENER_TAGS 와 겹치지 않는다.
+
+    겹치면 derive_scan_strategy 가 영수증을 1차 스캔 전략으로 뽑고 matrix/scenario_template
+    드리프트 가드가 깨진다(미래 결합 차단·원칙 J).
+    """
+    assert len(screeners.SCREENER_DEATH_TAGS) == sum(
+        len(spec.gates) for spec in screeners._SPECS
+    )
+    assert len(set(screeners.SCREENER_DEATH_TAGS)) == len(screeners.SCREENER_DEATH_TAGS)
+    assert not set(screeners.SCREENER_DEATH_TAGS) & set(SCREENER_TAGS)
+    for tag in screeners.SCREENER_DEATH_TAGS:
+        assert tag.startswith("SCREENER_") and screeners.SCREENER_DEATH_INFIX in tag
+
+
+def test_ranker_attaches_death_receipts_to_engine_votes():
+    """실배선: 랭커 경유 후보의 engine_votes 에 영수증이 실제로 실린다."""
+    vote = SpecialistVote(
+        engine_name="t", family_scores={}, votes=[TAG_SUPPLY_STREAK],
+        key_levels={}, activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+    [r] = rank([_scored("X", 70.0, [vote])])
+    receipts = [t for t in r.engine_votes if screeners.SCREENER_DEATH_INFIX in t]
+    assert len(receipts) == len(SCREENER_TAGS)
+    assert screeners.screener_death_tag(SCREENER_SUPPLY_LEADER, "RS_LEADER_OR_SUPPLY_ACCEL") in (
+        r.engine_votes
+    )
+    # 영수증은 1차 스캔 전략 라벨을 오염시키지 않는다.
+    assert all(screeners.SCREENER_DEATH_INFIX not in (s or "") for s in r.scan_strategies)
+    assert screeners.SCREENER_DEATH_INFIX not in (r.scan_strategy or "")

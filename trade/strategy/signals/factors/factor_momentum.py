@@ -16,9 +16,18 @@ existing KRX daily-history path):
   momentum. raw 12-1 momentum x clamp(``vol_target`` / sigma_6m). sigma_6m is the trailing 6-month
   realized (annualized) vol; the scale deleverages in high-vol (crash) regimes. CROSS-SECTIONAL.
 
-Both are pure (stdlib only, no I/O). They take a stock close series + the MARKET (KOSPI index)
-close series — the live KRX-authed fetch of those series lives in ``krx_factor_provider.py``;
-this module only does the OLS / vol-scaling / cumulation math and the cross-sectional ranking.
+Residual momentum also carries a **down-day partition** (DK-18 S7(b)): the same residuals, summed
+only over sessions where the MARKET return was negative (``r_m,t < 0``) → ``down_residual_mom``.
+That is the "역행 강도" axis — 하락장에서도 오르는 종목. It must be read off the beta-hedged residual,
+never off raw relative return (종목 마이너스 지수): KR 유니버스의 β 중앙값이 0.46 이라 원시 상대수익 상위는
+저베타 방어주로 채워진다(2026-09-03 실측). The partition is cross-sectionally ranked exactly like
+the full-window value (같은 percentile 규약) → COUNTER_TREND leader/laggard flags.
+
+Both are pure (stdlib only, no I/O; the single ``os.getenv`` is a construction-time prior lookup —
+:func:`_env_min_down_days`, approach_router 선례). They take a stock close series + the MARKET
+(KOSPI index) close series — the live KRX-authed fetch of those series lives in
+``krx_factor_provider.py``; this module only does the OLS / vol-scaling / cumulation math and the
+cross-sectional ranking.
 
 Look-ahead discipline (원칙 A): every window is TRAILING. The caller supplies COMPLETED bars
 only (≤ latest_completed_date); the skip-month and vol windows look only backward; the rolling
@@ -33,8 +42,33 @@ percentile within the day's cross-section (self-normalizing), every cut in the p
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+# 하락일 파티션 최소 표본 floor 의 env 이름(prior 20). scan 조립 경계가 params 를 주입하지 않아도
+# ``ResidualMomentumParams()`` 기본 생성만으로 운영에 도달하도록 default_factory 로 해석한다.
+FACTOR_DOWN_DAYS_MIN_ENV = "FACTOR_DOWN_DAYS_MIN"
+_DOWN_DAYS_MIN_PRIOR = 20
+
+
+def _env_min_down_days() -> int:
+    """하락일 최소 표본 floor(부재/무효 → prior 20). approach_router._env_int 동형(fail-soft).
+
+    prior 근거: 12-1 창(252 거래일)에서 지수 하락일은 대략 45~50%지만, 전체 창 floor
+    (``min_residual_days``=60)를 하락일 서브셋에 그대로 요구하면 부분 표본 구간에서 축이
+    통째로 죽는다. 실측 앵커 = KOSPI 최근 60 거래일 중 하락 25 일(2026-09-03 조사팀) →
+    같은 비율이면 252 일 창의 하락일은 ~105 일이라 20 은 보수적 하한이다. 이 값은
+    UNMEASURED_PRIOR 이며 forward 표본 축적 후 재교정 대상(원칙 E).
+    """
+    raw = os.getenv(FACTOR_DOWN_DAYS_MIN_ENV)
+    if raw is None or str(raw).strip() == "":
+        return _DOWN_DAYS_MIN_PRIOR
+    try:
+        v = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return _DOWN_DAYS_MIN_PRIOR
+    return v if v > 0 else _DOWN_DAYS_MIN_PRIOR
 
 # ─────────────────────────────────────────────────────────────────────────────
 # params (V2-confirmed constants; all overridable — magic-numbers→frozen dataclass)
@@ -57,6 +91,10 @@ class ResidualMomentumParams:
     leader_pct: int = 80           # rating >= → residual-momentum leader
     laggard_pct: int = 20          # rating <= → residual-momentum laggard
     min_symbols: int = 20          # cross-sectional 분포 최소 표본(미만 → 무랭크)
+    # 하락일 파티션(역행 강도) 최소 표본 — 전체 창 floor(min_residual_days=60)를 하락일 서브셋에
+    # 그대로 요구하면 축이 죽는다. env FACTOR_DOWN_DAYS_MIN(prior 20·근거=_env_min_down_days).
+    # 미달 → down_residual_mom=None(정직 결측·0 강등 금지). 전체 창 값·rating 에는 무영향.
+    min_down_days: int = field(default_factory=_env_min_down_days)
 
     def __post_init__(self) -> None:
         if not (self.skip_days > 0 and self.lookback_days > 0):
@@ -65,6 +103,8 @@ class ResidualMomentumParams:
             raise ValueError("beta_window must be >= min_beta_obs")
         if self.min_residual_days < 1:
             raise ValueError("min_residual_days must be >= 1")
+        if self.min_down_days < 1:
+            raise ValueError("min_down_days must be >= 1")
         if not (1 <= self.laggard_pct < self.leader_pct <= 99):
             raise ValueError("require 1 <= laggard_pct < leader_pct <= 99")
         if self.min_symbols < 1:
@@ -108,6 +148,16 @@ class DynamicMomentumParams:
 
 @dataclass(frozen=True)
 class ResidualMomentumSignal:
+    """한 종목의 잔차 모멘텀 + **하락일 파티션**(역행 강도, DK-18 S7(b)).
+
+    전체 창 축(``residual_mom``/``rating``/``is_leader``/``is_laggard``)은 종전 그대로다 — 하락일
+    파티션은 같은 잔차를 시장 하락일에서만 다시 합한 **별 축**이고, 전체 창 값에 아무 영향을 주지
+    않는다(회귀 락 = ``test_factor_momentum``). ``down_residual_mom`` 이 None 이면 하락일 표본이
+    ``min_down_days`` 미만이라 **잴 수 없었다**는 뜻이며 0 이 아니다(원칙 D) — 이때 ``down_rating``
+    도 None 이고 두 COUNTER_TREND 플래그는 False(날조 금지·"측정 불가"와 "리더 아님"을 구분하려면
+    ``down_rating is None`` 을 읽는다).
+    """
+
     symbol: str
     residual_mom: float    # skip 후 lookback 누적 잔차 (decimal, 0.10 = +10%)
     avg_beta: float        # rolling β 평균 (관측용)
@@ -115,6 +165,12 @@ class ResidualMomentumSignal:
     rating: int            # 1-99 cross-sectional percentile (99 = strongest residual mom)
     is_leader: bool
     is_laggard: bool
+    # 하락일 파티션(r_m,t < 0 세션만) — 역행 강도 축. None = 표본 미달(측정 불가·0 아님).
+    down_residual_mom: float | None = None
+    down_days_n: int = 0                      # 파티션에 실제 들어간 하락일 수(커버리지 각인)
+    down_rating: int | None = None            # 1-99 cross-sectional percentile (하락일 분포)
+    is_counter_trend_leader: bool = False     # down_rating >= leader_pct
+    is_counter_trend_laggard: bool = False    # down_rating <= laggard_pct
 
 
 @dataclass(frozen=True)
@@ -234,17 +290,38 @@ def _rolling_beta(
     return out
 
 
+@dataclass(frozen=True)
+class ResidualMomentumValue:
+    """:func:`compute_residual_momentum_value` 산출 — 전체 창 값 + 하락일 파티션.
+
+    구 3-tuple ``(residual_mom, avg_beta, n_days)`` 을 대체한다(하락일 파티션이 붙으면서 arity 가
+    바뀌므로 이름 있는 필드로 승격 — 위치 언패킹 오독 차단). 전체 창 세 값은 파티션 도입 전과
+    **수치 동일**(회귀 락 = ``test_residual_momentum_value_regression_lock``).
+    """
+
+    residual_mom: float
+    avg_beta: float
+    n_days: int
+    down_residual_mom: float | None   # 하락일 잔차 합. None = 하락일 표본 < min_down_days(측정 불가)
+    down_days_n: int                  # 잔차 파티션에 실제 들어간 하락일 수
+
+
 def compute_residual_momentum_value(
     stock_closes: Sequence[float],
     market_closes: Sequence[float],
     params: ResidualMomentumParams | None = None,
-) -> tuple[float, float, int] | None:
-    """Residual momentum 12-1 for one stock vs the market index.
+) -> ResidualMomentumValue | None:
+    """Residual momentum 12-1 for one stock vs the market index (+ 하락일 파티션).
 
-    Returns ``(residual_mom, avg_beta, n_days)`` or None (insufficient / degenerate data).
+    Returns :class:`ResidualMomentumValue` or None (insufficient / degenerate data).
     closes = oldest-first COMPLETED daily closes (caller drops today's forming bar). The stock
     and market series are aligned by trailing position (both end at the same completed session;
     the caller guarantees same-calendar series from one fetch window). V2 1:1.
+
+    하락일 파티션(DK-18 S7(b)) = **같은 잔차를 한 번 더 거르는 것뿐**이다: 시장 수익률이 음수인
+    세션(``r_m,i < 0``)의 잔차만 따로 합한다. 잔차 자체가 β-헤지된 값이라 저베타 편향이 없다 —
+    "지수가 빠진 날 자기 힘으로 버틴 정도". 전체 창 산출 경로·값은 손대지 않는다(동일 루프 1회
+    통과 = 추가 fetch·추가 회귀 0).
     """
     p = params or ResidualMomentumParams()
     # align by trailing length so both series share the same recent sessions.
@@ -274,6 +351,7 @@ def compute_residual_momentum_value(
 
     residuals: list[float] = []
     betas: list[float] = []
+    down_residuals: list[float] = []   # 하락일(r_m,i < 0) 잔차만 — 역행 강도 축
     for i in range(start_idx, end_idx):
         ab = betas_ab[i]
         if ab is None:
@@ -283,15 +361,32 @@ def compute_residual_momentum_value(
         r_mi = r_m[i]
         if not (_finite(r_i) and _finite(r_mi)):
             continue
-        residuals.append(r_i - (a_t + b_t * r_mi))
+        resid = r_i - (a_t + b_t * r_mi)
+        residuals.append(resid)
         betas.append(b_t)
+        if r_mi < 0.0:
+            down_residuals.append(resid)
     if len(residuals) < p.min_residual_days or not betas:
         return None
     residual_mom = sum(residuals)
     avg_beta = sum(betas) / len(betas)
     if not (_finite(residual_mom) and _finite(avg_beta)):
         return None
-    return (residual_mom, avg_beta, len(residuals))
+    # 하락일 파티션: 표본 미달 또는 비유한 → None(정직 결측). down_days_n 은 사유가 표본인지
+    # 계산 실패인지 읽히도록 항상 실제 관측 수를 낸다.
+    down_days_n = len(down_residuals)
+    down_residual_mom: float | None = None
+    if down_days_n >= p.min_down_days:
+        _down_sum = sum(down_residuals)
+        if _finite(_down_sum):
+            down_residual_mom = _down_sum
+    return ResidualMomentumValue(
+        residual_mom=residual_mom,
+        avg_beta=avg_beta,
+        n_days=len(residuals),
+        down_residual_mom=down_residual_mom,
+        down_days_n=down_days_n,
+    )
 
 
 def compute_residual_momentum_map(
@@ -305,29 +400,50 @@ def compute_residual_momentum_map(
     1-99 percentiles. Symbols with insufficient/degenerate data are excluded from the distribution
     AND the output (honest — never None-injected). Sub-min_symbols sample or zero dispersion →
     empty map (no fabricated leadership). Mirrors rs_rating.compute_rs_ratings.
+
+    하락일 파티션(역행 강도)은 **두 번째 독립 횡단면**이다: ``down_residual_mom`` 을 실제로 낸
+    종목들만 모아 같은 percentile 규약으로 매겨 COUNTER_TREND leader/laggard 를 판정한다. 그 부분
+    모집단이 ``min_symbols`` 미만이거나 분산이 0 이면 **하락일 축만** 무랭크(down_rating=None·
+    플래그 False)로 두고 전체 창 축은 그대로 낸다 — 한 축의 결측이 다른 축을 죽이지 않는다.
     """
     p = params or ResidualMomentumParams()
-    raw: dict[str, tuple[float, float, int]] = {}
+    raw: dict[str, ResidualMomentumValue] = {}
     for sym, closes in stock_closes.items():
         val = compute_residual_momentum_value(closes, market_closes, p)
-        if val is not None and _finite(val[0]):
+        if val is not None and _finite(val.residual_mom):
             raw[sym] = val
     if len(raw) < p.min_symbols:
         return {}
-    distribution = [v[0] for v in raw.values()]
+    distribution = [v.residual_mom for v in raw.values()]
     if max(distribution) == min(distribution):
         return {}  # zero cross-sectional dispersion → no variability to rank (honest)
+    # 하락일 분포 = down_residual_mom 을 낸 종목만(결측 제외 — 0 으로 채워 분포를 오염시키지 않는다).
+    down_distribution = [
+        v.down_residual_mom for v in raw.values() if v.down_residual_mom is not None
+    ]
+    down_rankable = (
+        len(down_distribution) >= p.min_symbols
+        and max(down_distribution) != min(down_distribution)
+    )
     out: dict[str, ResidualMomentumSignal] = {}
-    for sym, (rmom, beta, ndays) in raw.items():
-        rating = _percentile_rank(rmom, distribution)
+    for sym, v in raw.items():
+        rating = _percentile_rank(v.residual_mom, distribution)
+        down_rating: int | None = None
+        if down_rankable and v.down_residual_mom is not None:
+            down_rating = _percentile_rank(v.down_residual_mom, down_distribution)
         out[sym] = ResidualMomentumSignal(
             symbol=sym,
-            residual_mom=rmom,
-            avg_beta=beta,
-            n_days=ndays,
+            residual_mom=v.residual_mom,
+            avg_beta=v.avg_beta,
+            n_days=v.n_days,
             rating=rating,
             is_leader=rating >= p.leader_pct,
             is_laggard=rating <= p.laggard_pct,
+            down_residual_mom=v.down_residual_mom,
+            down_days_n=v.down_days_n,
+            down_rating=down_rating,
+            is_counter_trend_leader=(down_rating is not None and down_rating >= p.leader_pct),
+            is_counter_trend_laggard=(down_rating is not None and down_rating <= p.laggard_pct),
         )
     return out
 
@@ -477,6 +593,7 @@ def compute_market_risk(
 
 
 __all__ = [
+    "FACTOR_DOWN_DAYS_MIN_ENV",
     "MARKET_RISK_MIN_OBS",
     "MARKET_RISK_WINDOW_DAYS",
     "DynamicMomentumParams",
@@ -484,6 +601,7 @@ __all__ = [
     "MarketRiskSignal",
     "ResidualMomentumParams",
     "ResidualMomentumSignal",
+    "ResidualMomentumValue",
     "compute_dynamic_momentum_map",
     "compute_dynamic_momentum_value",
     "compute_market_risk",
