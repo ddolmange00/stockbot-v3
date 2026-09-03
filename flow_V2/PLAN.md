@@ -1995,6 +1995,13 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   ②화면 3건 — 스캔 종류별 그룹/필터(`desk.html:6376 wlFilterChips` 패턴·`intake_by_playbook` 이미
   surface 도달)·`scan_strategies` 전량 태그·KR `candidate_types`/단타·스윙 점수 컬럼(US 표 선례,
   `surface_export.py:1843` 화이트리스트 3필드 추가) ③US-14 `risk_definition_mismatch` ERROR 상시화 정리.
+- [~] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST, opus 코더 4팀
+  병렬·쓰기 범위 서로소. (a) 섹터 RS 수치축 복원: S8-e 캐시 envelope v2(종목 close·공식 MKTCAP)+KIS 마스터 분류로 API 콜 0
+  계산(관습해 "KIS FHPUP02140000 신규 호출" 기각) → 후보 sector 태그·`exit_forecast.sector_bias` 재발화, v1-only 날짜는
+  basis unknown 사유 각인 (b) `COUNTER_TREND_LEADER/LAGGARD` registry·매트릭스 등록 → 시나리오 근거 채널까지(가중 0·순위/
+  사이징 byte-identical 뮤테이션 락) (c) 등급 A/B/C·검색식 영수증 데스크 투영(UNMEASURED_PRIOR 표기)+`narrative_coverage`
+  분자 n/6 (d) 등급·역행 리더 forward 정산기(기존 rank-IC/5분위·NEXT_OPEN 프리미티브 재사용·워커 슬롯·look-ahead 락). 완료 =
+  영향 pytest+ruff+quant-reviewer, 커밋 해시 각인.
 - [~] **S7 owner 신규 요구(정밀 봇)** — 설계안 채택(신 enum·신 플랜 파일 0 · DAY/SWING/CORE 매핑 · 관습해 기각 근거 PLAN 본문
   아래) · 완료 = A1(DK-17 키 경로 d7ca7666)·A2(슬리브 3분할 336bba25)·A5(슬리브 성과 e78af054)·D1(포지션 서술 조립기
   1b3f3dbc)·A3(표면 투영 29f6fbe4)·A4/D3(갭·시드·브리핑 문장 c6048cbd)·A7(US 슬리브 ea45e2f3)·A6/D4(데스크 렌더+
