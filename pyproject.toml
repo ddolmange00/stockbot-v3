@@ -25,19 +25,9 @@ dependencies = [
     "pandas>=2.0",
     "numpy>=1.26",
     "yfinance>=0.2",
-    # ⚠️ KRX 공지(2026-06-01) 비공식 라이브러리 금지 — **신규 사용 금지**. RD-8.9(2026-08-02)에서
-    # 종목명 해소(dashboard·naver_news)와 수급 폴백(종목별·시장 board)을 KIS/마스터로 이관해
-    # 제거했다. 잔존 소비처(=아직 KIS 대체가 없는 축)만 남는다:
-    #   공매도 **잔고**(krx_short_interest — KIS 동등 TR 미발견, 2026-08-02 재확인)
-    #   일봉·유니버스·RS·팩터·breadth·섹터분류(krx_ohlcv/_universe/_rs/_factor/_breadth/_sector — KRX 가
-    #     1차이고 KIS 는 폴백. 등락률·시총 프레임을 KIS 마스터가 대신하지 못한다)
-    #   위 경로가 쓰는 MDC 로그인 세션(krx_session)
-    "pykrx>=1.0",
     # KR 휴장일·수능 지연개장 캘린더(XKRX) — 런타임 KRX 무접촉(내장 데이터+음력 규칙). 대표님 승인 2026-08-02
     "exchange-calendars>=4.13",
     # 이미 .venv 에 설치·사용되던 미선언 의존성의 명시화(대표님 승인 2026-08-02).
-    # 🔴 'KRX:' 접두 경로는 data.krx.co.kr 직접 호출(pykrx 동급 금지) — 네이버/GitHub 캐시 경로만 사용
-    "finance-datareader>=0.9",
     "ta>=0.11",
     "finnhub-python>=2.4",
     "mplfinance>=0.12",
@@ -130,7 +120,6 @@ pretty = true
 module = [
     "discord.*",
     "telegram.*",
-    "pykrx.*",
     "ta.*",
     "finnhub.*",
     "mplfinance.*",

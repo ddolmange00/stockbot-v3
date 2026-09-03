@@ -1,20 +1,21 @@
-"""live_providers — 부분시장 결손 데이터무결성 가드 회귀 (보완 2026-06-22).
+"""live_providers — 섹터 RS 조립·수급 provider·종목명 해소·KIS 일봉 조립 회귀.
 
-build_sector_rs_provider의 docstring 계약("KR=KOSPI+KOSDAQ, 전 market 성공 필수, partial이면 None →
-sector 태그 전체 omit")을 집행 검증. 구버전은 fetch 예외 + all-empty(build_sector_members 후 `not members`)만
-막아, 한 market이 빈 dict({})를 반환하면(예외 아님) KOSPI-only benchmark가 KR-wide로 둔갑해 SECTOR_LEADING/
-LAGGING 태그·Track2 cohort를 오염시켰다. network 0(fetch_sector_classifications monkeypatch).
+DK-18 S8 최종 purge(2026-09-03): 섹터 RS 의 **수치축**(등락률·시총) 소스였던 KRX MDC 분류 프레임을
+폐기했다. 그래서 이 절의 주제가 바뀌었다 — 구 회귀("한 서브마켓이 빈 dict 를 주면 KOSPI-only
+benchmark 가 KR-wide 로 둔갑")는 그 프레임이 사라져 재현 대상 자체가 없다. 지금 잠그는 사실은
+**"RS 를 날조하지 않고 사유와 함께 omit 하되, 분류 축(KIS 마스터)의 소비자는 계속 채운다"** 이다.
+network 0.
 """
 from __future__ import annotations
 
+import pytest
 import trade.observe.orchestration.live_providers as lp
-from trade.observe.providers.krx_sector import SectorClassRow
 from trade.shared.paths import kis_value_master_cache_path
 from trade.shared.utils.env_loader import Settings
 
 
 def _offline_taxonomy(monkeypatch):
-    """KIS 마스터 조립을 차단한다 — 이 절의 주제는 KRX 부분시장 결손이지 마스터가 아니다.
+    """KIS 마스터 조립을 차단한다(반환 None = 마스터 확보 실패 경로).
 
     ⚠️ 없으면 ``build_sector_rs_provider(settings=None)`` 가 **기본 data/state 경로로** 마스터 zip
     을 실제로 받아 캐시를 쓴다(테스트가 네트워크·실 상태 디렉토리를 건드린다).
@@ -26,29 +27,89 @@ def _offline_taxonomy(monkeypatch):
     return calls
 
 
-def test_sector_rs_partial_submarket_empty_is_none(monkeypatch):
-    # KOSPI 유효 분류 존재 + KOSDAQ 빈 응답(no exception) → 부분시장 결손이므로 None(가드가
-    # build_sector_members 전에 차단). ⚠️가드 없으면 구버전은 KOSPI-only SectorRsLookup을 반환했다
-    # (KOSPI-only benchmark가 KR-wide로 둔갑). valid SectorClassRow로 실버그를 충실히 재현(Codex 지적 반영).
-    def partial_fetch(ref_date: str, mkt: str):
-        if mkt == "KOSPI":
-            return {"005930": SectorClassRow(sector="반도체", return_pct=1.5, market_cap_krw=4e14)}
-        return {}
-
-    calls = _offline_taxonomy(monkeypatch)
-    monkeypatch.setattr(lp, "fetch_sector_classifications", partial_fetch)
-    assert lp.build_sector_rs_provider("20260605", "KR") is None
-    assert calls == [None]
+class _TaxonomyRow:
+    def __init__(self, name: str, sector: str, blank_reason: str = "") -> None:
+        self.name = name
+        self.sector = sector
+        self.blank_reason = blank_reason
 
 
-def test_sector_rs_both_submarkets_empty_is_none(monkeypatch):
-    # 전 market 빈 응답도 None(기존 all-empty `not members` 경로 유지 — 계약 pin·회귀 가드).
-    _offline_taxonomy(monkeypatch)
-    monkeypatch.setattr(lp, "fetch_sector_classifications", lambda ref_date, mkt: {})
-    assert lp.build_sector_rs_provider("20260605", "KR") is None
+class _Taxonomy:
+    asof = "20260903"
+    fetched_at_utc = "2026-09-03T00:00:00+00:00"
+
+    def __init__(self, rows) -> None:
+        self.rows = rows
 
 
-def test_supply_short_builders_share_daily_cache_root(tmp_path):
+def test_sector_rs_is_omitted_with_an_explicit_numeric_source_reason(monkeypatch, caplog):
+    """분류(KIS 마스터)는 있어도 **등락률·시총 소스가 없으면 RS 를 만들지 않는다** — 사유 필수.
+
+    구 구현은 KRX 분류 프레임 fetch 실패를 "classification fetch failed" 로만 흘려 일시 장애처럼
+    보였다. 소스가 영구히 없어진 것이라 사유가 달라야 하고(조용한 폴백 금지), 그 사유가 로그에
+    남지 않으면 sector 태그 전멸이 관측되지 않는다.
+    """
+    import logging
+
+    monkeypatch.setattr(
+        lp, "build_kis_sector_taxonomy",
+        lambda settings: _Taxonomy({"005930": _TaxonomyRow("삼성전자", "전기전자")}),
+    )
+    with caplog.at_level(logging.WARNING):
+        assert lp.build_sector_rs_provider("20260605", "KR") is None
+
+    assert any(
+        getattr(rec, "reason", None)
+        == "SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE"
+        for rec in caplog.records
+    )
+
+
+def test_sector_rs_still_feeds_the_listed_name_dictionary_from_the_kis_master(monkeypatch):
+    """RS 가 omit 돼도 **상장사명 사전 소비자(뉴스 관련성 필터)는 계속 채워진다**.
+
+    구 구현은 이 사전을 KRX 분류 프레임의 ``종목명`` 에서 뽑았다. 프레임을 지우면서 여기를 안
+    옮기면 뉴스 관련성 필터가 조용히 빈 사전으로 돈다(소비자 유실 = O-① 배선 미완결).
+    """
+    monkeypatch.setattr(
+        lp, "build_kis_sector_taxonomy",
+        lambda settings: _Taxonomy({
+            "005930": _TaxonomyRow("삼성전자", "전기전자"),
+            "000660": _TaxonomyRow("SK하이닉스", "0013", blank_reason="sector_name_unresolved"),
+            "900000": _TaxonomyRow("스팩1호", ""),
+        }),
+    )
+    names: set[str] = set()
+
+    assert lp.build_sector_rs_provider("20260605", "KR", listed_names_out=names) is None
+    assert names == {"삼성전자", "SK하이닉스", "스팩1호"}
+
+
+def test_sector_rs_without_a_master_reports_zero_classification(monkeypatch, caplog):
+    """마스터 확보 실패 = 분류 0 + 같은 omit 사유(구 KRX 폴백 없음 — 없으면 없다고 말한다)."""
+    import logging
+
+    _offline_taxonomy(monkeypatch)  # build_kis_sector_taxonomy → None
+    names: set[str] = set()
+    with caplog.at_level(logging.WARNING):
+        assert lp.build_sector_rs_provider("20260605", "KR", listed_names_out=names) is None
+
+    assert names == set()
+    assert any(
+        getattr(rec, "classified_symbols", None) == 0
+        and getattr(rec, "reason", None) == "SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE"
+        for rec in caplog.records
+    )
+
+
+def test_supply_builder_uses_the_shared_daily_cache_root_and_short_builder_is_gone(tmp_path):
+    """수급은 공용 일 캐시 루트를 쓰고, 공매도 **잔고 빌더는 존재하지 않는다**(DK-18 S8).
+
+    잔고는 소스가 사라졌고 KIS 공매도 *거래량*은 등가가 아니다. 빌더 seam 을 남겨 두면 다음
+    배선이 거기에 거래량을 끼워 넣어 "급감=커버=스퀴즈" 해석이 조용히 거짓이 된다.
+    """
+    from trade.shared.paths import krx_supply_short_cache_dir
+
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
 
     class _StubClient:
@@ -57,21 +118,20 @@ def test_supply_short_builders_share_daily_cache_root(tmp_path):
             return {"output": []}
 
     supply = lp.build_supply_flow_provider(settings, client=_StubClient())
-    short = lp.build_short_interest_provider(settings)
 
     assert supply is not None
-    assert short is not None
-    assert supply.cache_dir.parent == short.cache_dir.parent
+    assert supply.cache_dir.parent == krx_supply_short_cache_dir(tmp_path)
+    assert not hasattr(lp, "build_short_interest_provider")
 
 
 def test_supply_builder_without_kis_client_returns_none(tmp_path):
-    """RD-8.9: KIS 없으면 수급 provider 자체가 없다(pykrx 폴백 삭제 — 정직 실패)."""
+    """RD-8.9: KIS 없으면 수급 provider 자체가 없다(KRX MDC 폴백 삭제 — 정직 실패)."""
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
 
     assert lp.build_supply_flow_provider(settings, client=None) is None
 
 
-# ── 종목명 해소 소스 (RD-8.9: pykrx → KIS 종목 마스터 캐시) ──────────────────────
+# ── 종목명 해소 소스 (RD-8.9: KRX MDC → KIS 종목 마스터 캐시) ──────────────────
 
 
 def _write_master(state_dir, markets):
@@ -197,10 +257,11 @@ class _MasterStubClient:
 
 
 def test_live_provider_assembles_with_krx_locked_and_never_logs_in(tmp_path, monkeypatch):
-    from trade.observe.providers import krx_session
+    """KRX 계정이 잠긴 상태에서도 조립이 완결된다 — 로그인 모듈은 삭제됐다(S8 최종 purge)."""
+    import importlib
 
-    logins: list[object] = []
-    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("trade.observe.providers.krx_session")
     # 마스터 재다운로드는 이 테스트 범위 밖(네트워크 0) — 이미 놓아둔 캐시를 쓰게 한다.
     monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
 
@@ -212,7 +273,6 @@ def test_live_provider_assembles_with_krx_locked_and_never_logs_in(tmp_path, mon
         settings, "KR", client=client, today_yyyymmdd="20260903"
     )
 
-    assert logins == []                                        # KRX 로그인 호출 0
     assert provider.name == "kis_daily@membership=20260903"     # as-of 가 provider 이름에 각인
     assert client.calls == []                                   # 조립만으로 스윕을 유발하지 않는다
 
@@ -220,6 +280,51 @@ def test_live_provider_assembles_with_krx_locked_and_never_logs_in(tmp_path, mon
     assert evidence.source == "kis_value_master_membership"
     assert evidence.revision == "membership:20260903:2"
     assert evidence.as_of == "2026-09-03T00:00:00+09:00"
+
+
+def test_live_assembly_installs_the_kr_daily_source_config_in_this_process(tmp_path, monkeypatch):
+    """**라이브 프로세스가 KRX Open API 키를 설치한다**(quant-reviewer S2-1 회귀 락).
+
+    ``krx_ohlcv`` 의 소스 구성은 프로세스 전역이고, 구 배선은 warmup CLI 만 그것을 설치했다.
+    그래서 러너/스캔 프로세스에서는 1차(Open API)가 통째로 빠져 항상 ``openapi_key_absent`` →
+    아카이브(야간 배치라 최신 완료세션 없음) → ``SOURCE_STALE`` → breadth omit → 후보 파일
+    ``market_context`` 결손이었는데, 화면은 지수 캐시 폴백으로 정상처럼 보였다(조용한 결손).
+    breadth 는 캐시를 안 거치고 ``fetch_ohlcv_by_ticker_with_source`` 를 직접 부르므로 설치 지점은
+    일봉 provider 조립이어야 한다.
+    """
+    from trade.observe.providers import krx_ohlcv
+
+    monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
+    krx_ohlcv.configure_daily_source(krx_ohlcv.DailySourceConfig())
+    assert krx_ohlcv.daily_source_config().openapi_key is None   # 설치 전 = 키 없음
+
+    _write_value_master(tmp_path, "20260903")
+    lp.build_live_provider(
+        Settings({"DATA_STATE_DIR": str(tmp_path), "KRX_OPENAPI_KEY": "SECRET"}, "test"),
+        "KR", client=_MasterStubClient(), today_yyyymmdd="20260903",
+    )
+
+    installed = krx_ohlcv.daily_source_config()
+    assert installed.openapi_key == "SECRET"                     # 1차 = Open API 키
+    assert callable(installed.kis_history_fetch)                 # 2차 seam = KIS 일봉 history
+
+
+def test_live_assembly_warns_when_the_openapi_key_is_absent(tmp_path, monkeypatch, caplog):
+    """키 부재는 조용히 넘기지 않는다 — 1차가 통째로 빠지는 사실이 사유로 남아야 한다."""
+    import logging
+
+    from trade.observe.providers import krx_ohlcv
+
+    monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
+    _write_value_master(tmp_path, "20260903")
+    with caplog.at_level(logging.WARNING):
+        lp.build_live_provider(
+            Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"),
+            "KR", client=_MasterStubClient(), today_yyyymmdd="20260903",
+        )
+
+    assert krx_ohlcv.daily_source_config().openapi_key is None
+    assert any("KRX_OPENAPI_KEY" in r.getMessage() for r in caplog.records)
 
 
 def test_live_provider_marks_stale_membership_instead_of_pretending_fresh(tmp_path, monkeypatch):
@@ -243,7 +348,6 @@ def test_live_provider_marks_stale_membership_instead_of_pretending_fresh(tmp_pa
 
 def test_live_provider_without_kis_credentials_fails_loud(tmp_path, monkeypatch):
     """KIS 자격증명 부재 = 빈 스캔 날조가 아니라 KisConfigError(원칙 D)."""
-    import pytest
     from trade.shared.kis.config import KisConfigError
 
     monkeypatch.setattr(lp, "_shared_quote_client_or_none", lambda _s: None)

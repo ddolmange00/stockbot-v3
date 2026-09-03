@@ -62,7 +62,6 @@ __all__ = [
     "INTAKE_SUMMARY_FILENAME",
     "KIS_SECTOR_MASTER_FILENAME",
     "KIS_SECTOR_NAMES_FILENAME",
-    "KRX_AUTH_LOCKOUT_FILENAME",
     "MANUAL_POSITIONS_FILENAME",
     "MARKET_BRIEFS_DIRNAME",
     "MARKET_CONTEXT_FALLBACK_FILENAME",
@@ -164,7 +163,6 @@ __all__ = [
     "knowledge_dir",
     "knowledge_item_path",
     "knowledge_kind_dir",
-    "krx_auth_lockout_path",
     "krx_supply_short_cache_dir",
     "live_chart_bars_path",
     "manual_positions_path",
@@ -346,11 +344,6 @@ TOSS_ORDERS_DIRNAME = "toss_orders"
 TOSS_PNL_SAMPLES_DIRNAME = "toss_pnl_samples"
 # 운영자 진입 일시정지 상태 파일(계약·fail-safe 리더 = trade/risk/kill_switch.py read_pause_active).
 ENTRY_PAUSE_FILENAME = "entry_pause.json"
-# KRX MDC 로그인 서킷 브레이커 마커(계약·writer/reader = trade/observe/providers/krx_session.py).
-# 계정 상태 코드(잠금·비밀번호 변경 필요·자격 거부)를 받으면 backoff 창을 기록해 러너가 잠긴 계정을
-# 반복 두드려 잠금을 스스로 연장하는 것을 막는다(2026-09-03 실사고 CD007 — 8/30 이후 100% 실패).
-KRX_AUTH_LOCKOUT_FILENAME = "krx_auth_lockout.json"
-
 # S6-B2 on-demand 스캔 완료 마커 디렉토리(러너 in-process 스케줄러가 slot-per-day .done 를 찍어
 # 재기동 시 같은 슬롯을 재실행하지 않음). data/state/ 아래(러너 소유 내부 상태).
 SCAN_MARKERS_DIRNAME = "scan_markers"
@@ -1388,15 +1381,6 @@ def toss_orders_dir(state_dir: str | Path | None = None) -> Path:
 def toss_pnl_samples_dir(learning_dir: str | Path | None = None) -> Path:
     """Daily Toss holdings+cash samples used to grow week/month P&L from today."""
     return _under(learning_dir, DATA_LEARNING_DIR, TOSS_PNL_SAMPLES_DIRNAME)
-
-
-def krx_auth_lockout_path(state_dir: str | Path | None = None) -> Path:
-    """KRX MDC 로그인 서킷 브레이커 마커 경로(``data/state/krx_auth_lockout.json``).
-
-    :mod:`trade.observe.providers.krx_session` 이 계정 상태 오류 코드를 받으면 ``blocked_until_utc`` 를
-    기록하고, 그 창 안의 재인증 호출은 네트워크 시도 없이 즉시 실패한다. 성공 로그인이 마커를 지운다.
-    """
-    return _under(state_dir, DATA_STATE_DIR, KRX_AUTH_LOCKOUT_FILENAME)
 
 
 def entry_pause_path(state_dir: str | Path | None = None) -> Path:

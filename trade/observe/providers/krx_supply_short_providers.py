@@ -1,17 +1,20 @@
-"""KRX 일별 공매도**잔고** provider 어댑터(authed pykrx 세션) + 소스중립 일 캐시 기반 클래스.
+"""소스중립 일 시계열 provider 기반 클래스(일 캐시 + 프로세스락 + scan-scoped breaker).
 
-수급(투자자 순매수)은 SH-8.12 에서 KIS 1차로 뒤집혔고, **RD-8.9 에서 이 모듈의 KRX 수급 폴백
-(``KrxSupplyFlowProvider``)을 삭제**했다 — KRX 공지(2026-06-01)가 비공식 사설 라이브러리 이용을
-금지했으므로 폴백은 "켜지는 순간이 위반"이다. 수급 provider = `kis_supply_short_providers.
-KisSupplyFlowProvider` 단일.
+수급(투자자 순매수)은 SH-8.12 에서 KIS 1차로 뒤집혔고, RD-8.9 에서 KRX 수급 폴백
+(``KrxSupplyFlowProvider``)을 삭제했다 — KRX 공지(2026-06-01)가 비공식 사설 라이브러리 이용을
+금지했으므로 폴백은 "켜지는 순간이 위반"이다. 수급 provider = ``kis_supply_short_providers.
+KisSupplyFlowProvider`` 단일.
 
-공매도 **잔고**는 KIS 에 동등 지표가 없어(KIS daily-short-sale = 공매도 *거래량*, 잔고 아님 ·
-대차잔고도 대용재일 뿐 — 상세는 kis_supply_short_providers 모듈 docstring §②) 이 모듈의
-``KrxShortInterestProvider`` 가 **유일 소스로 남는다**. 즉 이 파일은 pykrx 잔존이 의도된 곳이며,
-대체 TR 이 확인되면 그때 이관한다(현재 미발견 — 2026-08-02 재확인).
+**DK-18 S8 최종 purge(2026-09-03)**: 공매도 **잔고** provider(``KrxShortInterestProvider``)도
+삭제했다. 유일 소스였던 KRX MDC 로그인 세션을 owner 결정으로 폐기했고(계정 CD007 잠금), KIS
+``daily-short-sale`` 은 공매도 *거래량*이라 잔고의 대체재가 아니다(``kis_supply_short_providers``
+모듈 docstring §②). 그래서 이 축은 **대체하지 않고 사유를 남긴 채 omit** 한다 —
+``scan_orchestration._build_krx_flow_providers`` 의 ``SHORT_INTEREST_SOURCE_UNAVAILABLE`` 경고와
+``scripts/analyze_stock.py`` 의 ``EvidenceHealth.UNSUPPORTED`` 가 그 사유의 소비자다.
+대체 소스가 확인되면 그때 ``DailySeriesProvider`` 서브클래스로 되살린다.
 
-캐시·프로세스락·scan-scoped breaker 로직은 소스 중립이라 ``DailySeriesProvider`` 에 있고 KIS
-provider 들도 같은 기반을 재사용한다(이원화 0).
+⚠️ 파일명은 ``krx_`` 접두를 유지한다 — 여기 남은 것은 소스 중립 기반 클래스뿐이고, 이름 변경은
+``kis_supply_short_providers`` 를 포함한 import 경로 이동이라 별도 슬라이스 소관이다.
 """
 from __future__ import annotations
 
@@ -22,11 +25,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
-from trade.observe.providers.krx_short_interest import fetch_short_balance
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.logging import get_logger
-from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay
 
 log = get_logger(__name__)
 
@@ -35,14 +36,7 @@ _CACHE_VERSION = 1
 #
 #   수급(투자자 순매수) : 지연 T+1(2026-07-21 실측) → 창 14일이면 ~9-10 거래행.
 #                         SupplyFlowParams.min_streak=3 에 충분.
-#   공매도 잔고         : 지연 **T+6**(실측) → 창 14일이면 사용 가능 구간이 [T-14, T-6] = 9 캘린더일
-#                         ~ 5-7 거래행. 그런데 ShortInterestParams.lookback_days=5 는 최신 포함
-#                         **6행**이 필요하고, 부족하면 compute_short_signal 이 조용히 더 짧은
-#                         구간으로 폴백한다(short_interest.py:131 `max(0, len-1-lookback)`).
-#                         → 5일 변화라고 주장하면서 실제로는 2-3일 변화를 재게 된다.
-#                         필요 창 = 지연 6 + 6거래행(~8.4 캘린더일) + 연휴 버퍼 ~ 25일.
 _SUPPLY_LOOKBACK_CALENDAR_DAYS = 14
-_SHORT_LOOKBACK_CALENDAR_DAYS = 25
 _LOOKBACK_CALENDAR_DAYS = _SUPPLY_LOOKBACK_CALENDAR_DAYS  # 기본(하위호환)
 _MAX_CONSECUTIVE_FAILURES = 3
 T = TypeVar("T")
@@ -51,9 +45,9 @@ T = TypeVar("T")
 class DailySeriesProvider(Generic[T]):
     """Per-(symbol, scan date) memory+disk cache and scan-scoped systemic breaker.
 
-    **소스 중립**(SH-8.12): ``_fetch``/``_deserialize`` 훅만 서브클래스가 채우므로 KRX(pykrx)든
-    KIS(read-only client)든 같은 캐시·락·breaker 계약을 공유한다. KIS 서브클래스는
-    ``kis_supply_short_providers`` 에 있다.
+    **소스 중립**(SH-8.12): ``_fetch``/``_deserialize`` 훅만 서브클래스가 채우므로 소스가 무엇이든
+    같은 캐시·락·breaker 계약을 공유한다. 현행 유일 서브클래스는 ``kis_supply_short_providers.
+    KisSupplyFlowProvider``(KIS read-only client)다.
     """
 
     name: str
@@ -225,10 +219,10 @@ class DailySeriesProvider(Generic[T]):
             return ()
 
         # ⚠️ **빈 응답은 성공이 아니다**(safety-audit F1 · 2026-07-21). 파서 계약상 KRX 의 지배적
-        # 실패 형태는 예외가 아니라 **빈 프레임**이다(krx_short_interest.py — 네트워크/인증 실패로
-        # pykrx 가 빈 프레임을 반환하면 []). 빈 응답을 성공으로 처리하면 세 가지가 동시에 깨진다:
+        # 실패 형태는 예외가 아니라 **빈 응답**이다(네트워크/인증 실패로 provider 가 빈 시퀀스를
+        # 돌려주는 경우). 빈 응답을 성공으로 처리하면 세 가지가 동시에 깨진다:
         #   ① breaker 무력화 — _consecutive_failures 가 매번 0 으로 리셋돼 연속 실패가 안 쌓인다
-        #   ② **일 캐시 오염** — "확인된 빈 값"으로 디스크에 박혀 KRX 가 복구돼도 그날 내내 빈 값을
+        #   ② **일 캐시 오염** — "확인된 빈 값"으로 디스크에 박혀 소스가 복구돼도 그날 내내 빈 값을
         #      서빙한다(PREMARKET 의 장애가 CLOSE_REVIEW 까지 전염). unknown 을 fact 로 강등 = 원칙 D 위반
         #   ③ 지연 폭증 — breaker 가 안 걸려 20s 넷 타임아웃이 종목마다 반복(최악 20 x 20s x 2)
         # 같은 결함 클래스를 오늘 새벽 verdict_runner 에서도 고쳤다(빈 dict 를 succeeded 로 계수).
@@ -259,28 +253,4 @@ class DailySeriesProvider(Generic[T]):
         raise NotImplementedError
 
 
-class KrxShortInterestProvider(DailySeriesProvider[ShortBalanceDay]):
-    name = "krx_short_interest"
-    capabilities = frozenset({"short_interest"})
-    _cache_prefix = "KR_short_interest"
-    _failure_event = "krx_short_interest"
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        # 공매도는 공시 지연(T+6)이 커서 기본 창으로는 lookback_days=5 가 요구하는 6행을 못 채운다
-        # (safety-audit F2). 호출자가 명시 지정하지 않으면 short 전용 창을 쓴다.
-        kwargs.setdefault("lookback_calendar_days", _SHORT_LOOKBACK_CALENDAR_DAYS)
-        super().__init__(*args, **kwargs)
-
-    def _fetch(self, symbol: str, start: str, end: str) -> Sequence[ShortBalanceDay]:
-        return fetch_short_balance(symbol, start, end, fetch_fn=self._fetch_fn)
-
-    def _deserialize(self, row: dict[str, Any]) -> ShortBalanceDay:
-        return ShortBalanceDay(**row)
-
-    def get_short_balances(
-        self, symbol: str, trading_date: str
-    ) -> Sequence[ShortBalanceDay]:
-        return list(self._get(symbol, trading_date))
-
-
-__all__ = ["DailySeriesProvider", "KrxShortInterestProvider"]
+__all__ = ["DailySeriesProvider"]

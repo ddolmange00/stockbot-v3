@@ -1,20 +1,21 @@
-"""Tests for sector relative-strength (SCAN-9): pure signal + lookup + KRX adapter + enrichment.
+"""Tests for sector relative-strength (SCAN-9): pure signal + lookup + 분류 어댑터 + enrichment.
 
 Pure cross-sectional math (cap-weighting, market return, rank, leading/lagging), the symbol→RS
-lookup, the classification parser/builder, and the soft-tag vote/enrich wiring (family_scores
-empty, data-honest omit).
+lookup, KIS 마스터 업종 분류 어댑터, and the soft-tag vote/enrich wiring (family_scores empty,
+data-honest omit).
+
+DK-18 S8(2026-09-03): 분류 소스가 KRX MDC 프레임(업종명+등락률+시총 한 덩어리)에서 **KIS 종목
+마스터 단일**로 바뀌었다. 마스터는 업종만 주고 수치축(등락률·시총)은 주지 않으므로, 어댑터 테스트도
+"프레임 파싱"이 아니라 "분류 귀속 + 무분류 정직 표기"를 잠근다.
 """
 from __future__ import annotations
 
 import math
 
-import pandas as pd
 import pytest
 from trade.observe.providers.krx_sector import (
-    KrxSectorParseError,
-    SectorClassRow,
-    build_sector_members,
-    parse_sector_classifications,
+    SectorAssignment,
+    sector_taxonomy_from_kis_master,
 )
 from trade.shared.quant.sector_rs import (
     SectorMemberReturn,
@@ -123,64 +124,57 @@ def test_sector_rs_lookup_resolves_symbol_sector():
     assert look.get_sector_rs("UNKNOWN") is None  # symbol not in any sector
 
 
-# ── KRX adapter ───────────────────────────────────────────────────────────────
+# ── KIS 마스터 분류 어댑터 ────────────────────────────────────────────────────
 
-def _class_df(rows: dict[str, tuple[str, float, float]]):
-    """{ticker: (업종명, 등락률, 시가총액)}."""
-    tickers = list(rows)
-    return pd.DataFrame(
-        {
-            "종목명": [f"name_{t}" for t in tickers],
-            "업종명": [rows[t][0] for t in tickers],
-            "등락률": [rows[t][1] for t in tickers],
-            "시가총액": [rows[t][2] for t in tickers],
-        },
-        index=tickers,
+class _KisRow:
+    def __init__(self, name: str, sector: str, blank_reason: str = "") -> None:
+        self.name = name
+        self.sector = sector
+        self.blank_reason = blank_reason
+
+
+class _Taxonomy:
+    def __init__(self, rows) -> None:
+        self.rows = rows
+
+
+def test_taxonomy_maps_symbols_to_sectors_and_counts_named_rows():
+    rows, stats = sector_taxonomy_from_kis_master(
+        _Taxonomy({
+            "005930": _KisRow("삼성전자", "전기전자"),
+            "005380": _KisRow("현대차", "운송장비·부품"),
+        })
     )
 
-
-def test_parse_sector_classifications():
-    df = _class_df({"005930": ("전기전자", 1.5, 4e14), "005380": ("운송장비·부품", -0.8, 5e13)})
-    parsed = parse_sector_classifications(df)
-    assert parsed["005930"] == SectorClassRow(
-        sector="전기전자", return_pct=1.5, market_cap_krw=4e14, name="name_005930")
+    assert rows["005930"] == SectorAssignment(sector="전기전자", name="삼성전자")
+    assert (stats.total, stats.from_kis, stats.kis_code_only, stats.unclassified) == (2, 2, 0, 0)
 
 
-def test_parse_missing_column_raises():
-    df = pd.DataFrame({"종목명": ["x"], "업종명": ["전기전자"]}, index=["005930"])  # no 등락률/시총
-    with pytest.raises(KrxSectorParseError, match="missing column"):
-        parse_sector_classifications(df)
-
-
-def test_parse_empty_frame():
-    assert parse_sector_classifications(pd.DataFrame()) == {}
-
-
-def test_build_sector_members_drops_empty_sector():
-    rows = {
-        "005930": SectorClassRow("전기전자", 1.5, 4e14),
-        "999999": SectorClassRow("", 2.0, 1e12),  # empty 업종명 → dropped
-    }
-    members = build_sector_members(rows)
-    assert len(members) == 1 and members[0].symbol == "005930"
-
-
-def test_parse_nan_sector_becomes_empty_and_drops():
-    # a NaN/None 업종명 must not survive as a "nan" pseudo-sector
-    df = pd.DataFrame(
-        {
-            "종목명": ["a", "b", "c"],
-            "업종명": ["전기전자", float("nan"), None],
-            "등락률": [1.0, 2.0, 3.0],
-            "시가총액": [1e14, 1e12, 1e12],
-        },
-        index=["005930", "111111", "222222"],
+def test_unresolved_sector_name_keeps_the_code_value_and_is_counted_separately():
+    """한글명을 못 받았으면 **코드값 그대로** 노출한다 — 그룹핑은 정확하고 이름은 날조하지 않는다."""
+    rows, stats = sector_taxonomy_from_kis_master(
+        _Taxonomy({"000660": _KisRow("SK하이닉스", "0013", blank_reason="sector_name_unresolved")})
     )
-    parsed = parse_sector_classifications(df)
-    assert parsed["111111"].sector == ""   # NaN → ""
-    assert parsed["222222"].sector == ""   # None → ""
-    members = build_sector_members(parsed)
-    assert {m.symbol for m in members} == {"005930"}  # only the real sector survives
+
+    assert rows["000660"].sector == "0013"
+    assert (stats.from_kis, stats.kis_code_only) == (0, 1)
+
+
+def test_unassigned_sector_stays_empty_without_a_krx_fallback():
+    """KIS 가 업종을 안 준 종목(스팩 등)은 ""로 남는다 — 구 KRX 업종명 폴백은 삭제됐다."""
+    rows, stats = sector_taxonomy_from_kis_master(
+        _Taxonomy({"900000": _KisRow("스팩1호", "")})
+    )
+
+    assert rows["900000"] == SectorAssignment(sector="", name="스팩1호")
+    assert stats.unclassified == 1
+
+
+def test_missing_taxonomy_is_empty_not_fabricated():
+    for taxonomy in (None, object(), _Taxonomy(["not", "a", "dict"])):
+        rows, stats = sector_taxonomy_from_kis_master(taxonomy)
+        assert rows == {}
+        assert stats.total == 0
 
 
 # ── enrichment vote ──────────────────────────────────────────────────────────

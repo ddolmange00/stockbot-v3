@@ -16,8 +16,11 @@ V3 규율(설계서 §0, V2와의 차이):
   rel_change = (current - prior) / prior   (+ = 잔고 급증=리스크, - = 급감=커버)
   cover_drop = (prior - current) / prior   (+ = 커버 진행, V2 _MIN_SHORT_COVER_REL_DROP)
 
-데이터소스 무관: ShortBalanceDay 시퀀스를 받는 순수 함수. 라이브 어댑터
-(KRX get_shorting_balance_by_date)는 krx_short_interest.py.
+데이터소스 무관: ShortBalanceDay 시퀀스를 받는 순수 함수. ⚠️ **현재 이 함수에 먹일 라이브
+어댑터가 없다**(DK-18 S8, 2026-09-03): 유일 소스였던 KRX MDC 공매도 잔고를 owner 결정으로
+폐기했고 KIS/Open API 는 잔고를 제공하지 않는다(실측 부재). 스캔은 축을 omit 하고 사유를 남기며
+(``SHORT_INTEREST_SOURCE_UNAVAILABLE``) 종목분석은 ``EvidenceHealth.UNSUPPORTED`` 로 비운다.
+이 순수 함수는 소스가 생기면 그대로 재사용할 계약으로 남긴다.
 
 ⚠️ **KIS `daily-short-sale`(FHPST04830000)을 이 함수에 먹이지 말 것**(SH-8.12 실측 판정).
 그 TR 은 공매도 *거래*(그날 체결량/거래량 비중)이고 여기 입력은 공매도 *잔고*(미상환/상장주식수)다.

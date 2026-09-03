@@ -2017,7 +2017,7 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   PENDING 정직·analyze_stock 공매도 UNSUPPORTED) 코더 완료·lead 통합 검증 대기 · S8-a(라이브 봉 경로 KIS 승격·멤버십
   SSOT·RS/팩터 provider 유니버스 주입) 진행 · S8-d(EOD 래퍼 --bars-archive 배선·resim/entry_selection·probe 삭제)
   완료(커밋 daff3198 — EOD 래퍼·resim/entry_selection --bars-archive·probe 삭제·overfitting 테스트 키 정정) · **a/b 커밋
-  a07e0c8d · c 커밋 3cbdac8a** · **S8-e 최종 purge 완료(미커밋)**: `krx_session`·`probe_krx_auth`·
+  a07e0c8d · c 커밋 3cbdac8a** · **S8-e 최종 purge 완료**(삭제 5파일 = 커밋 4e3d9d36 · 나머지 코드·테스트는 워킹트리): `krx_session`·`probe_krx_auth`·
   `krx_short_interest`·`test_krx_session`·`test_krx_short_interest` 삭제 · `KrxShortInterestProvider`
   와 `build_short_interest_provider` 제거(공매도 잔고 = provider 부재 + 매 스캔
   `SHORT_INTEREST_SOURCE_UNAVAILABLE` 사유) · `krx_sector` 를 **KIS 마스터 단일 분류 어댑터**로 재작성

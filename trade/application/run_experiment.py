@@ -20,6 +20,7 @@ from trade.shared.utils.time_utils import utc_now_iso
 DECISION_CONTRACT = {
     "manage": "trade.manage.position_manager.PositionManager",
     "replay": "trade.learn.measurement.manage_resim_replay.load_and_replay",
+    "bars": "trade.learn.measurement.archive_bar_source.ArchiveBarSource",
     "cost": "trade.shared.quant.cost_model.DEFAULT_KR_COST",
     "lookahead": (
         "trade.learn.measurement.reject_tracker.backtest_overfitting_runner."
@@ -142,21 +143,47 @@ def _validate_datasets(request: ExperimentRequest) -> dict[str, int]:
 
 
 def _default_manage_executor(request: ExperimentRequest) -> dict[str, Any]:
+    """LAB manage-replay 실행 — forward 봉 소스 = **로컬 봉 아카이브**(네트워크·로그인 0).
+
+    ``load_and_replay`` 는 DK-18 S8-c 이후 봉 소스를 **필수 인자**로 받는다(구 "인자 없으면
+    pykrx + KRX MDC 로그인" 암묵 기본값 삭제). 이 executor 가 소스를 안 넘기면 모든 LAB 요청이
+    ``ValueError`` 로 떨어져 영구 ``FAILED`` 영수증만 쌓인다 — 실험 계약이 아니라 배선 결손이다.
+
+    아카이브 경로는 ``request.parameters['bars_archive']`` 가 정하며, 없으면
+    ``archive_daily_source.DEFAULT_ARCHIVE_DB``(SSOT·리터럴 재선언 0)다. 경로가 파라미터에 실리므로
+    **실험 identity(=content hash)에 봉 소스가 포함**된다 — 다른 아카이브로 돌린 결과가 같은
+    experiment_id 로 뭉개지지 않는다.
+    """
+    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
     from trade.learn.measurement.manage_resim_replay import load_and_replay
     from trade.manage.models import ManageParams
+    from trade.observe.providers.archive_daily_source import DEFAULT_ARCHIVE_DB
 
     params_raw = request.manage_manifest.get("params", {})
     if not isinstance(params_raw, dict):
         raise ValueError("manage_manifest.params must be an object")
     parameters = request.parameters
-    _, summary = load_and_replay(
-        [dataset.path for dataset in request.datasets],
-        now_iso=request.pit_cutoff,
-        forward_days=int(parameters.get("forward_days", 20)),
-        risk_budget_krw=float(parameters.get("risk_budget_krw", 1_000_000.0)),
-        params=ManageParams(**params_raw),
-        market=str(parameters.get("market", "KR")),
-    )
+    archive_db = str(parameters.get("bars_archive") or DEFAULT_ARCHIVE_DB)
+    try:
+        archive = ArchiveBarSource(archive_db)
+    except Exception as exc:
+        # 아카이브 부재/손상은 **terminal FAILED 영수증의 사유**로 남아야 한다 — run_experiment 의
+        # except 절이 잡는 타입으로 정규화하지 않으면 워커가 영수증 없이 크래시한다(사유 유실).
+        raise ValueError(
+            f"bars archive unavailable: {archive_db} ({type(exc).__name__}: {exc})"
+        ) from exc
+    try:
+        _, summary = load_and_replay(
+            [dataset.path for dataset in request.datasets],
+            now_iso=request.pit_cutoff,
+            forward_days=int(parameters.get("forward_days", 20)),
+            risk_budget_krw=float(parameters.get("risk_budget_krw", 1_000_000.0)),
+            params=ManageParams(**params_raw),
+            history_provider=archive.history_fn,
+            market=str(parameters.get("market", "KR")),
+        )
+    finally:
+        archive.close()
     return summary.to_dict()
 
 

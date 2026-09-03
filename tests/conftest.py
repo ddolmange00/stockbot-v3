@@ -385,6 +385,25 @@ def isolated_shared_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_kr_daily_source_config():
+    """테스트 격리: KR 일봉 소스 구성(``krx_ohlcv``)은 프로세스 전역이라 매 테스트 후 원복한다.
+
+    DK-18 S8 에서 라이브 조립(``build_kis_daily_provider``)이 부팅 1회 ``configure_daily_source``
+    를 설치하게 됐다 — 러너 프로세스에서 KRX Open API 키가 통째로 빠져 breadth·market_context 가
+    조용히 결손되던 사고(quant-reviewer S2-1)의 수리다. 그 결과 조립을 태우는 **모든 테스트**가
+    전역 구성(키·아카이브 핸들·KIS history seam)을 다음 테스트로 흘린다. "테스트 = 프로세스" 로
+    매핑하는 것이 격리 계약이므로 여기서 되돌린다.
+    """
+    from trade.observe.providers import krx_ohlcv as _ohlcv
+
+    previous = _ohlcv.daily_source_config()
+    previous_archive = _ohlcv._archive
+    yield
+    _ohlcv.configure_daily_source(previous)
+    _ohlcv._archive = previous_archive
+
+
+@pytest.fixture(autouse=True)
 def _isolate_shared_kis_limiters():
     """F-8 테스트 격리: 앱키 단위 공유 limiter 레지스트리를 테스트마다 비운다.
 

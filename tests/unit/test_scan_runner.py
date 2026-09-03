@@ -105,24 +105,20 @@ def test_watch_universe_below_trade_floor_but_positive():
     assert 0 < WATCH_UNIVERSE.min_turnover < KR_MIN_TURNOVER_KRW
 
 
-def test_build_live_provider_requires_kis_client_and_never_logs_into_krx(monkeypatch):
+def test_build_live_provider_requires_kis_client_and_never_logs_into_krx():
     """DK-18 S8-a: 라이브 provider 의 전제는 **KIS quote client** 다(KRX 로그인 아님).
 
-    구 계약은 ``KrxAuthError``(KRX MDC 로그인 실패)였다. owner 결정(2026-09-03)으로 KRX 를
-    라이브 경로에서 빼면서 전제가 뒤집혔다 — 자격증명 부재는 KisConfigError 로 fail-loud 하고,
-    **KRX 로그인 함수는 단 한 번도 불리지 않는다**(회귀 락: import 자체가 사라졌는지 확인).
+    구 계약은 KRX MDC 로그인 실패 예외였다. owner 결정(2026-09-03)으로 KRX 를 라이브 경로에서
+    빼면서 전제가 뒤집혔다 — 자격증명 부재는 KisConfigError 로 fail-loud 하고, KRX 로그인 배선은
+    모듈에 남아 있지 않다. S8 최종 purge 로 로그인 모듈 자체가 삭제됐으므로 monkeypatch 대상이
+    없다(호출 0 의 전수 증명 = ``tests/unit/test_pykrx_containment.py``).
     """
     import trade.observe.orchestration.live_providers as lp
-    from trade.observe.providers import krx_session
     from trade.shared.kis.config import KisConfigError
-
-    logins: list[object] = []
-    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
 
     with pytest.raises(KisConfigError):
         build_live_provider(Settings({}, "test"))
 
-    assert logins == []                      # 로그인 호출 0
     assert not hasattr(lp, "authenticate_krx")  # 모듈에 KRX 로그인 배선 자체가 없다
 
 
@@ -130,10 +126,11 @@ def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
     """SCAN-2 slice A: 비-runnable NXT profile은 **어떤 라이브 provider 조립보다 먼저**
     ScanProfileUnavailable로 fail-fast한다(not_runnable_reason 표면화).
 
-    빈 Settings면 build_live_provider가 KrxAuthError를 낸다(위 테스트). NXT가 이제 minute_bars를
-    요구(데이터는 있음)하므로, runnable 체크가 provider 조립보다 앞서지 않으면 KRX/KIS 인프라
-    오류가 정직한 'slice B 미배선' 사유를 가린다(Codex MAJOR-1). 따라서 여기선 KrxAuthError가
-    아니라 ScanProfileUnavailable이 나야 한다.
+    빈 Settings면 build_live_provider가 KisConfigError를 낸다(위 테스트 — 구 계약은 KRX MDC
+    로그인 예외였고 DK-18 S8 에서 그 경로가 삭제됐다). NXT가 이제 minute_bars를 요구(데이터는
+    있음)하므로, runnable 체크가 provider 조립보다 앞서지 않으면 KIS 인프라 오류가 정직한
+    'slice B 미배선' 사유를 가린다(Codex MAJOR-1). 따라서 여기선 자격증명 예외가 아니라
+    ScanProfileUnavailable이 나야 한다.
     """
     from trade.infra.scan_runner import execute_live_scan
     from trade.observe.scan_profile import ScanProfileUnavailable
@@ -908,7 +905,7 @@ def test_daily_provider_probe_tolerates_providers_without_probe_seam():
     assert sr._probe_daily_provider(_NoProbe()) is None
 
 
-def test_sector_rs_assembly_is_fail_soft_for_unexpected_pykrx_exception():
+def test_sector_rs_assembly_is_fail_soft_for_unexpected_provider_exception():
     import trade.infra.scan_orchestration as sr
 
     def _boom(*_args, **_kwargs):
@@ -1077,7 +1074,7 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
     assert factor_seen["anchor"] == "20260605"   # factor momentum gated to PREMARKET_DAILY + anchor
     assert breadth_seen["anchor"] == "20260605"  # breadth gated to daily profile + anchor
     # DK-18 S8-a: RS·factor 가 **같은 유니버스 콜러블 인스턴스**를 받는다(중복 조달 0). 구 구조는
-    # 두 provider 가 각자 pykrx 유니버스를 조달했고, 그 두 번째 경로가 조용히 깨지면 RS 맵이
+    # 두 provider 가 각자 유니버스를 조달했고, 그 두 번째 경로가 조용히 깨지면 RS 맵이
     # 통째로 비었다(2026-09-02 프리마켓 실측: 컬럼 부재 ValueError → RS map empty).
     assert seen["universe_fetch"] is not None
     assert seen["universe_fetch"] is factor_seen["universe_fetch"]
@@ -1137,12 +1134,11 @@ def test_execute_measurement_scan_uses_kis_daily_provider_without_krx_login(
     """16:10 measurement 도 거래 스캔과 같은 KIS 일봉 경로다 — KRX 로그인 호출 0(DK-18 S8-a).
 
     구 계약은 "KRX 캘린더 스키마 드리프트를 KIS 폴백으로 회복"이었다. KRX 를 라이브 경로에서
-    빼면서 폴백이 아니라 **1차 경로**가 됐고, 인증 함수는 아예 호출되지 않는다.
+    빼면서 폴백이 아니라 **1차 경로**가 됐고, S8 최종 purge 로 인증 모듈 자체가 삭제됐다.
     """
     import types
 
     import trade.infra.scan_orchestration as sr
-    from trade.observe.providers import krx_session
 
     class _Kis:
         name = "kis_daily@membership=20260722"
@@ -1154,8 +1150,6 @@ def test_execute_measurement_scan_uses_kis_daily_provider_without_krx_login(
 
     provider = _Kis()
     captured: dict[str, object] = {}
-    logins: list[object] = []
-    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
     monkeypatch.setattr(sr, "market_trading_date", lambda _m: "2026-07-22")
     monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: object())
     monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: provider)
@@ -1185,7 +1179,6 @@ def test_execute_measurement_scan_uses_kis_daily_provider_without_krx_login(
     sr.execute_measurement_scan(settings)
 
     assert getattr(captured["provider"], "name", "").startswith("kis_daily@membership=")
-    assert logins == []   # KRX MDC 로그인 시도 0
 
 
 
@@ -1414,67 +1407,29 @@ def test_export_sector_rs_snapshot_noop_without_accessor(tmp_path):
 # 0 이어야 한다"** 이다. 방향만 뒤집혔을 뿐 잠그는 대상(스캔 경로의 데이터 소스 배선)은 같다.
 # --------------------------------------------------------------------------- #
 
-def test_execute_live_scan_never_attempts_krx_mdc_login(tmp_path: Path, monkeypatch):
-    """거래 스캔 조립이 KRX MDC 로그인을 **시도하지 않는다**(호출 0)."""
-    from trade.infra import scan_orchestration
-    from trade.observe.providers import krx_session
+def test_krx_login_module_is_gone_from_the_scan_path(tmp_path: Path, monkeypatch):
+    """스캔 조립 경로에 KRX MDC 로그인 배선이 **존재하지 않는다**(S8 최종 purge).
 
-    logins: list[object] = []
-    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
-    monkeypatch.setattr(
-        scan_orchestration, "market_trading_date",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-early")),
-    )
-    with pytest.raises(RuntimeError, match="stop-early"):
-        scan_orchestration.execute_live_scan(_isolated_settings(tmp_path))
-    assert logins == []
-    assert not hasattr(scan_orchestration, "authenticate_krx")
-
-
-def test_execute_measurement_scan_never_attempts_krx_mdc_login(tmp_path: Path, monkeypatch):
-    """측정 슬롯도 동일 — KRX 로그인 배선이 남아 있으면 안 된다."""
-    from trade.infra import scan_orchestration
-    from trade.observe.providers import krx_session
-
-    logins: list[object] = []
-    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
-    monkeypatch.setattr(
-        scan_orchestration, "market_trading_date",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-early")),
-    )
-    with pytest.raises(RuntimeError, match="stop-early"):
-        scan_orchestration.execute_measurement_scan(_isolated_settings(tmp_path))
-    assert logins == []
-
-
-def test_scan_path_imports_no_pykrx():
-    """스캔 조립 모듈들이 pykrx 를 **import 하지 않는다**(라이브 경로 MDC 의존 0 증명).
-
-    ⚠️ 범위는 '조립·유니버스·일봉 seam' 이다. 업종 분류(``krx_sector``)와 시장 폭
-    (``krx_breadth_provider`` → ``krx_ohlcv`` 경유)은 아직 KRX 소스를 쓰고 fail-soft 로 omit
-    된다 — 별도 슬라이스 소관이며, 여기서 "전 경로 pykrx 0" 이라는 거짓 통과를 만들지 않기 위해
-    범위를 명시한다. 전 저장소 허용목록 동결은 ``tests/unit/test_pykrx_containment.py``.
+    구 버전은 ``krx_session.authenticate_krx`` 를 monkeypatch 해 "호출 0" 을 셌다. 모듈 자체를
+    삭제했으므로 이제 잠글 사실은 두 가지다: ①스캔 조립 두 진입점이 로그인 심볼을 들고 있지
+    않다 ②로그인 모듈은 import 조차 되지 않는다(ModuleNotFoundError).
     """
-    import ast
+    import importlib
 
-    scanned = (
-        "trade/infra/runner.py",
-        "trade/infra/scan_orchestration.py",
-        "trade/observe/orchestration/live_providers.py",
-        "trade/observe/providers/krx_universe.py",
-        "trade/observe/providers/kis_krx_fallback.py",
-    )
-    offenders: list[str] = []
-    for rel in scanned:
-        tree = ast.parse(Path(rel).read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import) and any(
-                a.name.split(".")[0] == "pykrx" for a in node.names
-            ):
-                offenders.append(rel)
-            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "pykrx":
-                offenders.append(rel)
-    assert offenders == []
+    from trade.infra import scan_orchestration
+
+    for entry in (scan_orchestration.execute_live_scan,
+                  scan_orchestration.execute_measurement_scan):
+        monkeypatch.setattr(
+            scan_orchestration, "market_trading_date",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-early")),
+        )
+        with pytest.raises(RuntimeError, match="stop-early"):
+            entry(_isolated_settings(tmp_path))
+
+    assert not hasattr(scan_orchestration, "authenticate_krx")
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("trade.observe.providers.krx_session")
 
 
 def test_short_interest_is_omitted_with_an_explicit_reason(caplog):
@@ -1487,15 +1442,18 @@ def test_short_interest_is_omitted_with_an_explicit_reason(caplog):
     from trade.infra import scan_orchestration
 
     with caplog.at_level(logging.WARNING):
-        supply, short = scan_orchestration._build_krx_flow_providers(
+        supply = scan_orchestration._build_supply_flow_provider_or_none(
             Settings({}, "test"), client=None
         )
 
-    assert (supply, short) == (None, None)
+    assert supply is None
     assert any(
         getattr(rec, "reason", None) == "SHORT_INTEREST_SOURCE_UNAVAILABLE"
         for rec in caplog.records
     )
+    # 공매도 잔고 provider 는 **조립 대상 자체가 없다** — seam 을 살려 두면 다음 배선이 KIS
+    # 공매도 *거래량*을 잔고 자리에 끼워 넣는다(등가 아님).
+    assert not hasattr(scan_orchestration, "_build_krx_flow_providers")
 
 
 def test_live_bar_provider_delegates_to_kis_builder_with_shared_client(monkeypatch):
@@ -1542,7 +1500,7 @@ class _StubQuoteClient:
 def test_build_supply_flow_provider_is_kis_only(tmp_path: Path):
     """프로덕션 빌더가 KIS 단일 provider 를 조립하고, 그 provider 가 KIS TR 을 실제로 호출한다.
 
-    RD-8.9: pykrx 폴백을 제거했으므로 조립 결과에 KRX 경로가 남아 있으면 안 된다.
+    RD-8.9: KRX MDC 폴백을 제거했으므로 조립 결과에 KRX 경로가 남아 있으면 안 된다.
     """
     from trade.observe.orchestration.live_providers import build_supply_flow_provider
     from trade.observe.providers.kis_supply_short_providers import (
@@ -1569,7 +1527,7 @@ def test_build_supply_flow_provider_is_kis_only(tmp_path: Path):
 
 
 def test_build_supply_flow_provider_omits_without_kis_credentials(tmp_path: Path):
-    """KIS 자격증명 부재 = provider None(정직 실패) — pykrx 폴백으로 몰래 강등하지 않는다."""
+    """KIS 자격증명 부재 = provider None(정직 실패) — KRX 폴백으로 몰래 강등하지 않는다."""
     from trade.observe.orchestration.live_providers import build_supply_flow_provider
 
     provider = build_supply_flow_provider(
@@ -1578,26 +1536,29 @@ def test_build_supply_flow_provider_omits_without_kis_credentials(tmp_path: Path
     assert provider is None
 
 
-def test_krx_flow_providers_keep_supply_on_kis_and_omit_short_balance(tmp_path: Path):
-    """조립 경계가 client 를 수급에 흘리고, 공매도 **잔고**는 소스 부재로 항상 omit 한다.
+def test_flow_provider_assembly_keeps_supply_on_kis_and_omits_short_balance(tmp_path: Path):
+    """조립 경계가 client 를 수급에 흘리고, 공매도 **잔고**는 provider 자체를 만들지 않는다.
 
-    DK-18 S8-a: 잔고의 유일 소스였던 KRX MDC 를 라이브 경로에서 뺐다. KIS ``daily-short-sale``
-    은 공매도 *거래량*이라 잔고의 대체재가 아니다 — 끼워 넣으면 'compute_short_signal 의
-    급감=커버=스퀴즈' 해석이 조용히 거짓이 된다. 그래서 대체하지 않고 사유와 함께 omit 한다.
+    DK-18 S8: 잔고의 유일 소스였던 KRX MDC 를 폐기했다. KIS ``daily-short-sale`` 은 공매도
+    *거래량*이라 잔고의 대체재가 아니다 — 끼워 넣으면 'compute_short_signal 의 급감=커버=
+    스퀴즈' 해석이 조용히 거짓이 된다. 그래서 대체하지 않고 사유와 함께 omit 한다.
     """
     from trade.infra import scan_orchestration
     from trade.observe.providers.kis_supply_short_providers import KisSupplyFlowProvider
 
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
 
-    supply, short = scan_orchestration._build_krx_flow_providers(
+    supply = scan_orchestration._build_supply_flow_provider_or_none(
         settings, client=_StubQuoteClient()
     )
     assert isinstance(supply, KisSupplyFlowProvider)
-    assert short is None                       # 잔고 = 소스 부재(대체재 금지)
 
-    # KIS client 가 없으면 수급도 omit(pykrx 폴백 부활 금지 · RD-8.9).
-    assert scan_orchestration._build_krx_flow_providers(settings, client=None) == (None, None)
+    # KIS client 가 없으면 수급도 omit(KRX 폴백 부활 금지 · RD-8.9).
+    assert scan_orchestration._build_supply_flow_provider_or_none(settings, client=None) is None
+    # 잔고 provider 빌더는 존재하지 않는다(소스 부재를 seam 으로 위장하지 않는다).
+    from trade.observe.orchestration import live_providers as lp
+
+    assert not hasattr(lp, "build_short_interest_provider")
 
 
 def test_realtime_rank_seed_is_intraday_only_and_uses_shared_client():
@@ -1714,9 +1675,12 @@ def test_every_observability_capable_provider_has_a_systemic_failure_backstop():
     backstopped = set(re.findall(r"(\w+),\s*\"had_systemic_failure\"", src))
 
     # 스캔에 조립되며 전멸 flag 를 노출하는 축 전부(providers 중 had_systemic_failure 보유 모듈 기준).
+    # DK-18 S8: ``short_provider`` 는 목록에서 빠졌다 — back-stop 이 사라진 게 아니라 **provider
+    # 자체가 없어졌다**(공매도 잔고 소스 부재 · 조립 지점이 매 스캔 사유를 로그로 남긴다).
+    # 소스가 생겨 provider 가 부활하면 여기 다시 넣어야 back-stop 없이 통과하지 못한다.
     expected = {
         "status_provider", "intraday_provider", "order_book_provider", "broker_provider",
-        "foreign_member_provider", "credit_provider", "supply_provider", "short_provider",
+        "foreign_member_provider", "credit_provider", "supply_provider",
     }
     missing = expected - backstopped
     assert not missing, f"전멸 신호를 계산하는데 소비자가 없는 축: {sorted(missing)}"

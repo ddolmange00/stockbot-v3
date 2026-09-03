@@ -1,19 +1,21 @@
-"""KrxBarProvider — 라이브 KRX 일봉 universe-bar + 일봉 history provider (A-1).
+"""KrxBarProvider — KR 일봉 universe-bar + 일봉 history provider (A-1).
 
 `BarProvider`(get_universe_bars) + `DailyHistoryProvider`(get_daily_history) 둘 다 구현.
-KRX-first(env/discord.env에 KIS 키 없음 + KRX 일봉으로 premarket 필수 필드 전부 조달).
+**소스는 주입점(by_ticker_fn/history_fn/calendar_fn)이 정한다** — 라이브는 KIS 일봉 백엔드
+(``build_kis_daily_provider``), 오프라인 측정은 로컬 봉 아카이브(``ArchiveBarSource``)다.
+구 KRX MDC(pykrx) 배선은 DK-18 S8 에서 전부 제거했다.
 
 핵심 안전 규율(라이브 probe로 확정한 함정 대응):
-- **비거래일 함정**: 주말/공휴일에 get_market_ohlcv_by_ticker는 빈 프레임이 아니라 **close=0
-  인 948행**을 반환한다. 따라서 절대 캘린더 날짜로 직접 호출하지 않고, 레퍼런스 ticker의
-  by_date 인덱스(=실제 거래일)로 거래일을 먼저 확정한 뒤 그 날짜에만 호출한다.
+- **비거래일 함정**: 캘린더 날짜로 직접 스냅샷을 부르지 않는다. 거래일을 캘린더(기본 = XKRX
+  로컬 세션 테이블)로 먼저 확정한 뒤 그 날짜에만 호출한다 — 무거래일 스냅샷은 소스에 따라
+  빈 프레임이 아니라 close=0 행으로 오기 때문이다.
 - **오늘 partial 봉**: 장중에는 오늘 봉이 포함된다 → 완료봉 지표는 오늘(today_yyyymmdd) 제외.
 - **RVOL 분모**: 최신 완료일 volume / 그 이전 20일 평균(최신 제외) — 이벤트 거래량이 분모를
   희석하지 않게(Codex 검수 반영).
 - **부족 이력 정직 제외**: 완료봉 < min_history_bars(또는 결손)인 종목은 BarData를 만들지
   못하므로 universe에서 제외(float 필드에 NaN/0 날조 금지). 신규상장·장기정지 종목.
-- adjusted: history(by_date)는 pykrx 기본 adjusted=True(수정주가=패턴 정확). universe 윈도우
-  bulk(by_ticker)는 unadjusted(KRX 스냅샷, split 드뭄 — coarse 필터/scout용, 경계 문서화).
+- adjusted: history 는 수정주가(패턴 정확), universe 윈도우 bulk 는 원주가 스냅샷(split 드뭄 —
+  coarse 필터/scout용, 경계 문서화).
 """
 from __future__ import annotations
 
@@ -29,20 +31,17 @@ from trade.observe.providers.krx_ohlcv import (
 from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.indicators.daily_indicators import avg_volume, wilder_atr
+from trade.shared.kr_calendar import xkrx_calendar_or_none
 from trade.shared.market_session import latest_completed_session
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date, utc_now
 
 log = get_logger(__name__)
 
-# candidate-schema market → pykrx 서브마켓. KR = KOSPI + KOSDAQ (전체 국장 universe).
+# candidate-schema market → 서브마켓. KR = KOSPI + KOSDAQ (전체 국장 universe).
 _MARKET_MAP: dict[str, tuple[str, ...]] = {
     "KR": ("KOSPI", "KOSDAQ"),
 }
-
-_KOSPI_INDEX = "1001"  # KRX KOSPI 지수 — 거래일 캘린더 소스(시장 개장일 = 지수 산출일).
-# 단일 종목(예: 005930) 정지 시 캘린더가 하루 밀리는 위험 회피(Codex A-1-6): 지수는 시장이
-# 열리는 한 항상 산출되므로 개별 종목 정지와 무관한 권위 있는 거래일 소스.
 
 # 최신 완료 세션 bulk가 이 수 미만의 유효종목만 내면 = 잘못된 거래일/대량 fetch 실패로 간주,
 # degenerate universe를 조용히 내보내지 않고 fail-loud. KOSPI+KOSDAQ 정상 세션은 수천 종목.
@@ -66,24 +65,43 @@ def _dash(yyyymmdd: str) -> str:
 
 
 def _default_calendar_fn(start: str, end: str) -> list[str]:
-    """KOSPI 지수(1001) 산출일 = 거래일 캘린더(YYYYMMDD 오름차순). 개별종목 정지 무관."""
-    from pykrx import stock
+    """거래일 캘린더 기본값 = **XKRX 로컬 세션 테이블**(네트워크·로그인 0, DK-18 S8 최종 purge).
 
-    df = stock.get_index_ohlcv_by_date(start, end, _KOSPI_INDEX)
+    구 구현은 pykrx 로 KOSPI 지수(1001) 산출일을 받아 왔다(= MDC 스크래핑). owner 결정으로 KRX
+    를 완전히 뺐으므로 기본값은 ``exchange_calendars`` XKRX 다 — 개별종목 정지와 무관한 시장
+    개장일이라는 성질은 지수 캘린더와 같고, 음력 공휴일까지 패키지 내장 데이터로 판정한다.
+
+    라이브 스캔은 이 기본값에 의존하지 않는다: ``build_kis_daily_provider`` 가 KIS 지수 일봉
+    (``KisDailyBarBackend.calendar``)을 ``calendar_fn`` 으로 주입한다. 이 기본값이 실제로 쓰이는
+    곳은 provider 를 갖지 않는 조립 경로(``build_sector_rs_lookup_for_session``)와 캘린더를 안
+    주입한 테스트다.
+
+    XKRX 를 못 얻으면 **요일 폴백으로 내려가지 않는다** — 공휴일을 거래일로 세면 최신 완료 세션
+    anchor 가 하루 밀려 미완료·부재 세션을 완료로 오판한다(look-ahead). 소스가 없으면 없다고
+    말한다(``KrxProviderError``).
+    """
+    calendar = xkrx_calendar_or_none()
+    if calendar is None:
+        raise KrxProviderError(
+            "KR trading-day calendar unavailable: exchange_calendars XKRX could not be loaded "
+            "(pykrx/KRX MDC index calendar was removed in DK-18 S8)"
+        )
+    try:
+        cursor = datetime.strptime(start, "%Y%m%d").date()
+        last = datetime.strptime(end, "%Y%m%d").date()
+    except (TypeError, ValueError) as exc:
+        raise KrxProviderError(f"invalid calendar range {start!r}..{end!r}") from exc
     dates: list[str] = []
-    for idx in getattr(df, "index", []):
-        strftime = getattr(idx, "strftime", None)
-        if callable(strftime):
-            dates.append(strftime("%Y%m%d"))
-        else:
-            s = str(idx).strip().replace("-", "")
-            if len(s) == 8 and s.isdigit():
-                dates.append(s)
-    return sorted(dates)
+    while cursor <= last:
+        yyyymmdd = cursor.strftime("%Y%m%d")
+        if calendar.is_open_day(yyyymmdd):
+            dates.append(yyyymmdd)
+        cursor += timedelta(days=1)
+    return dates
 
 
 class KrxBarProvider:
-    """라이브 KRX 일봉 provider. authed KRX 세션 선행(krx_session.authenticate_krx)."""
+    """KR 일봉 provider. 소스는 주입된 seam(KIS 백엔드 / 로컬 아카이브)이 결정한다."""
 
     name = "krx"
     # SCAN-2 capability advertisement: 완료 일봉 universe + 종목별 일봉 history만 제공.
@@ -379,7 +397,7 @@ class KrxBarProvider:
         ``lookback_days``(DK-2): 차트 기록용 deep 재조회 override(캘린더일). None = funnel
         기본 ``history_lookback_days`` — 기본값을 올리면 스카우트/레벨 신호 입력이
         드리프트하므로(§G 측정 없는 파라미터 변경 금지) 표시용 심도는 이 override 로만 쓴다.
-        pykrx per-symbol history 는 기간과 무관하게 1콜이라 콜 수는 같다.
+        per-symbol history 는 기간과 무관하게 seam 1콜이라 콜 수는 같다.
         """
         cutoff = self._cutoff()  # SCAN-3: 15:30 후 오늘 포함, 그 전 어제까지 (universe와 동일 기준)
         if cutoff is None:

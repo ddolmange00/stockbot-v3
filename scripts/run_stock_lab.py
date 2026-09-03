@@ -13,6 +13,9 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from trade.application.run_experiment import ExperimentStore, run_experiment  # noqa: E402
+from trade.observe.providers.archive_daily_source import (  # noqa: E402
+    DEFAULT_ARCHIVE_DB,
+)
 from trade.shared.contracts.experiment import (  # noqa: E402
     ExperimentKind,
     ExperimentRequest,
@@ -31,6 +34,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--manage-revision")
     parser.add_argument("--forward-days", type=int, default=20)
     parser.add_argument("--risk-budget-krw", type=float, default=1_000_000.0)
+    # forward 봉의 유일 소스(네트워크·로그인 0). 기본값은 archive_daily_source 의 SSOT 상수를
+    # 그대로 쓴다 — 경로 리터럴을 여기서 다시 선언하면 아카이브 이전 시 한쪽만 고쳐진다.
+    parser.add_argument("--bars-archive", type=Path, default=DEFAULT_ARCHIVE_DB)
     args = parser.parse_args(argv)
     store = ExperimentStore(args.state_dir)
     if args.experiment_id:
@@ -56,6 +62,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "forward_days": args.forward_days,
                 "risk_budget_krw": args.risk_budget_krw,
                 "market": "KR",
+                # 봉 소스를 identity 에 넣는다: 다른 아카이브로 돌린 결과가 같은 experiment_id
+                # 아래로 뭉개지면 재현 계약이 깨진다.
+                "bars_archive": str(args.bars_archive),
             },
             requested_at_utc=utc_now_iso(),
         )

@@ -33,7 +33,7 @@ from trade.observe.providers.kis_sector_master import (
     save_value_master_cache,
     unzip_master,
 )
-from trade.observe.providers.krx_sector import SectorClassRow, apply_kis_sector_taxonomy
+from trade.observe.providers.krx_sector import sector_taxonomy_from_kis_master
 
 _TAIL = {"KOSPI": 227, "KOSDAQ": 221}
 
@@ -346,15 +346,11 @@ def test_load_or_build_taxonomy_rejects_partial_market_refresh(tmp_path):
     assert "247540" in tax.rows                         # 코스닥이 유실되지 않았다
 
 
-# ── 오버레이(소비자 계약) ─────────────────────────────────────────────────────── #
-
-
-def _krx_rows() -> dict[str, SectorClassRow]:
-    return {
-        "005930": SectorClassRow(sector="전기전자", return_pct=1.5, market_cap_krw=5e14, name="삼성전자"),
-        "123456": SectorClassRow(sector="기타", return_pct=0.1, market_cap_krw=1e10, name="스팩1호"),
-        "999999": SectorClassRow(sector="서비스업", return_pct=-0.3, market_cap_krw=2e11, name="신규상장"),
-    }
+# ── 분류 소비자 계약(KIS 마스터 단일 · DK-18 S8) ──────────────────────────────── #
+#
+# 구 계약은 "KRX 분류 프레임 위에 KIS 업종명을 **오버레이**한다"였다. owner 결정(2026-09-03)으로
+# KRX MDC 를 폐기하면서 오버레이할 하단이 사라졌다 — 이제 마스터가 **유일 소스**이고, 소비자
+# 계약은 "무엇을 분류하고 무엇을 못 했는지 정직하게 센다"이다(``krx_sector`` 어댑터).
 
 
 def _taxonomy():
@@ -363,53 +359,37 @@ def _taxonomy():
     )
 
 
-def test_overlay_replaces_sector_but_never_the_numeric_axis():
-    rows, stats = apply_kis_sector_taxonomy(_krx_rows(), _taxonomy())
-    assert rows["005930"].sector == "전기·전자"           # KIS 1차
-    assert rows["005930"].return_pct == 1.5              # 수치 축 불변
-    assert rows["005930"].market_cap_krw == 5e14
-    assert stats.from_kis == 1
-
-
-def test_overlay_falls_back_to_krx_for_symbols_absent_from_master():
-    rows, stats = apply_kis_sector_taxonomy(_krx_rows(), _taxonomy())
-    assert rows["999999"].sector == "서비스업"           # 마스터 미수록 → KRX 유지
-    assert stats.krx_fallback_missing == 1
-
-
-def test_overlay_keeps_krx_sector_when_kis_leaves_it_unassigned():
-    rows, stats = apply_kis_sector_taxonomy(_krx_rows(), _taxonomy())
-    assert rows["123456"].sector == "기타"
-    assert stats.kis_unassigned_krx_kept == 1
-
-
-def test_overlay_reports_unclassified_instead_of_inventing_a_sector():
-    krx = {"123456": SectorClassRow(sector="", return_pct=0.1, market_cap_krw=1e10, name="")}
-    rows, stats = apply_kis_sector_taxonomy(krx, _taxonomy())
-    assert rows["123456"].sector == ""
-    assert stats.unclassified == 1
-
-
-def test_overlay_is_identity_when_taxonomy_is_none():
-    """마스터 확보 실패 = 구 KRX 단독 거동(회귀 0)."""
-    original = _krx_rows()
-    rows, stats = apply_kis_sector_taxonomy(original, None)
-    assert rows == original
-    assert stats.from_kis == 0
-
-
-def test_overlay_fills_missing_name_from_master():
-    krx = {"005930": SectorClassRow(sector="전기전자", return_pct=1.0, market_cap_krw=1e14, name="")}
-    rows, _ = apply_kis_sector_taxonomy(krx, _taxonomy())
+def test_master_is_the_only_sector_source_and_resolves_korean_names():
+    rows, stats = sector_taxonomy_from_kis_master(_taxonomy())
+    assert rows["005930"].sector == "전기·전자"
     assert rows["005930"].name == "삼성전자"
+    assert stats.from_kis >= 1
 
 
-def test_overlay_uses_sector_code_when_name_unresolved():
+def test_symbols_absent_from_the_master_are_absent_from_the_map():
+    """마스터에 없는 종목은 **없다** — 구 KRX 업종명 폴백은 삭제됐다(없으면 없다고 말한다)."""
+    rows, _stats = sector_taxonomy_from_kis_master(_taxonomy())
+    assert "999999" not in rows
+
+
+def test_unassigned_sector_is_reported_not_invented():
+    rows, stats = sector_taxonomy_from_kis_master(_taxonomy())
+    unassigned = [code for code, row in rows.items() if not row.sector]
+    assert unassigned, "업종 미부여(스팩 등) 종목이 표본에 있어야 계약이 검증된다"
+    assert stats.unclassified == len(unassigned)
+
+
+def test_missing_taxonomy_yields_an_empty_map_without_fabrication():
+    rows, stats = sector_taxonomy_from_kis_master(None)
+    assert rows == {}
+    assert (stats.total, stats.from_kis, stats.unclassified) == (0, 0, 0)
+
+
+def test_sector_code_is_exposed_verbatim_when_the_korean_name_is_unresolved():
     tax = build_taxonomy(_markets(), {}, fetched_at_utc="T", asof="20260722")
-    krx = {"005930": SectorClassRow(sector="전기전자", return_pct=1.0, market_cap_krw=1e14, name="")}
-    rows, stats = apply_kis_sector_taxonomy(krx, tax)
+    rows, stats = sector_taxonomy_from_kis_master(tax)
     assert rows["005930"].sector == "0013"
-    assert stats.kis_code_only == 1
+    assert stats.kis_code_only >= 1
 
 
 # ── 밸류 벌크(SC-1②) ─────────────────────────────────────────────────────────── #

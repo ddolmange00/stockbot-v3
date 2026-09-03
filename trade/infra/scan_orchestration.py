@@ -127,7 +127,7 @@ from trade.strategy.watchlist import WatchlistCurationStore, WatchlistPolicy
 
 log = get_logger(__name__)
 
-# 외부 시세 HTTP/소켓 응답 대기 상한(초). KRX/pykrx가 연결을 받고도 응답을 안 주면 recv가 무한 대기해
+# 외부 시세 HTTP/소켓 응답 대기 상한(초). 외부 소스가 연결을 받고도 응답을 안 주면 recv가 무한 대기해
 # 스캔 전체가 멈춘다(2026-06-08 실측: RS provider가 KRX 응답대기로 73분 hang → candidate 미생성).
 _SCAN_NET_TIMEOUT_S = 20.0
 
@@ -165,40 +165,39 @@ def _build_sector_rs_failsoft(
         return None
 
 
-def _build_krx_flow_providers(
+def _build_supply_flow_provider_or_none(
     settings: Settings,
     *,
     client: KisReadOnlyClient | None = None,
-) -> tuple[SupplyFlowProvider | None, ShortInterestProvider | None]:
-    """일별 수급/공매도잔고 provider 조립 — 수급은 **KIS 단일**, 공매도 잔고는 **소스 부재**.
+) -> SupplyFlowProvider | None:
+    """일별 수급 provider 조립(KIS 단일) + 공매도 **잔고** 축의 소스 부재 사유 기록.
 
     - 수급(``SupplyFlowProvider``): KIS ``inquire-investor`` 단일 소스. ``client`` 부재면
-      ``None``(정직 실패 — 대체 소스 없음, RD-8.9 에서 pykrx 폴백 삭제).
-    - 공매도 **잔고**(``ShortInterestProvider``): **항상 ``None``**(DK-18 S8-a, 2026-09-03).
-      유일 소스였던 KRX MDC 가 라이브 경로에서 제거됐고(계정 CD007 잠금 · owner 결정), KIS
-      ``daily-short-sale`` 은 공매도 *거래량*이라 **잔고의 대체재가 아니다** — 끼워 넣으면
-      ``compute_short_signal`` 의 "급감 = 커버 = 스퀴즈" 해석이 조용히 거짓이 된다
-      (``kis_supply_short_providers`` §②). 그래서 대체하지 않고 사유를 남긴 채 omit 한다.
-
-    ⚠️ 공매도 잔고 omit 은 **매번 사유를 로그로 남긴다**(``SHORT_INTEREST_SOURCE_UNAVAILABLE``).
-    구 구현은 ``krx_authenticated`` 가 False 면 아무 말 없이 ``None`` 을 돌려줘서, 축이 통째로
-    빠진 사실이 어디에도 안 남았다(조용한 폴백 = 거짓 정상).
+      ``None``(정직 실패 — 대체 소스 없음, RD-8.9 에서 KRX 폴백 삭제).
+    - 공매도 **잔고**: provider 자체가 **존재하지 않는다**(DK-18 S8 최종 purge, 2026-09-03).
+      유일 소스였던 KRX MDC 를 owner 결정으로 폐기했고(계정 CD007 잠금), KIS ``daily-short-sale``
+      은 공매도 *거래량*이라 **잔고의 대체재가 아니다** — 끼워 넣으면 ``compute_short_signal`` 의
+      "급감 = 커버 = 스퀴즈" 해석이 조용히 거짓이 된다(``kis_supply_short_providers`` §②).
+      그래서 대체하지 않고 **매번 사유를 로그로 남긴 채** omit 한다
+      (``SHORT_INTEREST_SOURCE_UNAVAILABLE``). 구 구현은 인증 실패 시 아무 말 없이 ``None`` 을
+      돌려줘서 축이 통째로 빠진 사실이 어디에도 안 남았다(조용한 폴백 = 거짓 정상).
+      같은 사유를 ``scripts/analyze_stock.py`` 는 ``EvidenceHealth.UNSUPPORTED`` 로 표면화한다.
     """
     log.warning(
         "short_interest_omitted",
         extra={
             "reason": "SHORT_INTEREST_SOURCE_UNAVAILABLE",
-            "detail": "KRX MDC removed from the live path; KIS daily-short-sale is TRADE volume, "
+            "detail": "KRX MDC removed (no session); KIS daily-short-sale is TRADE volume, "
                       "not outstanding balance — not an equivalent substitute",
         },
     )
     if client is None:
-        return None, None
+        return None
     try:
-        return build_supply_flow_provider(settings, client=client), None
+        return build_supply_flow_provider(settings, client=client)
     except Exception as exc:
         log.warning("supply provider assembly skipped (scan unaffected): %s", exc)
-        return None, None
+        return None
 
 
 def _build_realtime_seed_symbols(
@@ -246,8 +245,8 @@ def _build_live_bar_provider(
 ) -> BarProvider:
     """라이브 일봉 provider 조립 — KIS 정규 경로(DK-18 S8-a).
 
-    구 구현은 ``execute_live_scan`` 의 선행 ``authenticate_krx`` 뒤에 bare ``KrxBarProvider``
-    (pykrx 기본 seam)를 조립했다. KRX 를 뺀 뒤로는 공유 quote client 를 그대로 물려
+    구 구현은 ``execute_live_scan`` 의 선행 KRX MDC 로그인 뒤에 bare ``KrxBarProvider``
+    (MDC 스크래핑 기본 seam)를 조립했다. KRX 를 뺀 뒤로는 공유 quote client 를 그대로 물려
     ``build_live_provider`` 에 위임한다(client 재사용 = 앱키 rate-limit 단편화 방지).
     """
     return build_live_provider(
@@ -258,9 +257,10 @@ def _build_live_bar_provider(
 def _install_scan_net_timeout() -> None:
     """이 독립 스캔 프로세스의 외부 네트워크 호출에 응답 대기 상한을 건다(hang → 예외 → fail-soft).
 
-    ⚠️ ``socket.setdefaulttimeout``만으론 부족하다 — pykrx는 requests를 ``timeout=None``으로 호출해
-    전역 기본값을 무력화한다(2026-06-08 blackhole 실증). 그래서 ``requests.Session.request``에 기본
-    timeout을 주입해야 pykrx(RS·factor 등 모든 KRX 호출)의 hang을 끊을 수 있다. 초과 시 requests
+    ⚠️ ``socket.setdefaulttimeout``만으론 부족하다 — requests 를 ``timeout=None`` 으로 호출하는
+    클라이언트가 전역 기본값을 무력화한다(2026-06-08 blackhole 실증, 당시 소스 = KRX MDC 스크래핑).
+    그래서 ``requests.Session.request``에 기본 timeout 을 주입해야 requests 기반 외부 조회(뉴스·
+    공시 등)의 hang 을 끊을 수 있다. 초과 시 requests
     ReadTimeout/ConnectTimeout(OSError 하위)이 나고 provider별 ``except Exception``이 fail-soft로 받는다.
     ⚠️ main()(launchd 독립 프로세스)에서만 호출 — 봇 프로세스 공유 금지(discord 웹소켓 롱폴에 영향)."""
     socket.setdefaulttimeout(_SCAN_NET_TIMEOUT_S)  # 원시 소켓 backstop(requests엔 불충분)
@@ -821,10 +821,10 @@ def execute_live_scan(
     봇이 여러 번 재스캔해도 reject_records cohort(baseline)를 오염시키지 않는다 — Track2는
     launchd 1회 스캔의 reject만 측정 대상으로 본다(원칙: 측정 데이터 무결성).
     """
-    # DK-18 S8-a(2026-09-03): KRX MDC 로그인(``authenticate_krx``)을 이 경로에서 제거했다.
-    # 구 배선(2026-07-21 수리)은 pykrx 지수 캘린더·시총·수급·공매도가 전부 MDC 엔드포인트를
-    # 쓰기 때문에 필요했지만, KRX 계정이 CD007 로 잠기면서 매 스캔 실패만 남기는 죽은 호출이
-    # 됐다. owner 결정으로 일봉·유니버스·캘린더의 1차 소스를 KIS 로 바꿨다(아래 provider 조립).
+    # DK-18 S8(2026-09-03): KRX MDC 로그인을 이 경로에서 제거했다. 구 배선(2026-07-21 수리)은
+    # 지수 캘린더·시총·수급·공매도가 전부 MDC 엔드포인트를 쓰기 때문에 필요했지만, KRX 계정이
+    # CD007 로 잠기면서 매 스캔 실패만 남기는 죽은 호출이 됐다. owner 결정으로 일봉·유니버스·
+    # 캘린더의 1차 소스를 KIS 로 바꿨다(아래 provider 조립).
     trading_date = market_trading_date(market)
     # Engine on/off toggle (env SCAN_DISABLED_ENGINES) — lets an operator disable specialist engines
     # by name without code changes. None of this changes ranking/weighting (family_scores stay {});
@@ -1007,7 +1007,7 @@ def execute_live_scan(
     # 종가를 ohlcv_cache(벌크 per-date)에서 조립 — per-symbol fetch 대체. 종목→자기 RS soft 태그(family
     # 비움 = 가중 배선은 prior-first로 예정). legacy profile=None은 보수적 omit.
     # DK-18 S8-a: RS·factor 가 **같은 유니버스 콜러블 인스턴스**를 공유한다(메모이즈 → 스캔당
-    # 서브마켓 1회 조달). 구 구조는 두 provider 가 각자 pykrx 유니버스를 조달해 같은 스캔에서
+    # 서브마켓 1회 조달). 구 구조는 두 provider 가 각자 유니버스를 조달해 같은 스캔에서
     # 4회 fetch 했고, 그 두 번째 경로가 조용히 깨지면 RS 맵이 통째로 비었다(2026-09-02 실사고).
     shared_universe_fetch = (
         build_universe_fetch(resolve_state_dir(settings))
@@ -1059,7 +1059,8 @@ def execute_live_scan(
     # flow/03 F7-A board sub-state inputs (KOSPI/KOSDAQ index bars + market investor flow): scan-level
     # SOFT cohort context feeding build_market_context, same daily-profile gating as breadth. SH-8.16
     # (owner 2026-07-22): 지수 = SH-8.11 KIS 캐시 read-only 재사용, 수급 = KIS 시장 전체(FHPTJ04040000)
-    # 1차·pykrx 폴백. 공유 quote client(shared_quote)를 주입해 가동 중 러너와 같은 토큰/limiter 를 쓴다
+    # 단일 소스(RD-8.9 에서 구 KRX 폴백 삭제). 공유 quote client(shared_quote)를 주입해 가동 중
+    # 러너와 같은 토큰/limiter 를 쓴다
     # (새 클라이언트 금지 — 앱키 전역 rate-limit 단편화 방지). Non-KR → None. Feeds the trend/volatility/
     # kr_flow provenance axes ONLY (trade-inert — no gate, no ranking weight).
     board_context_provider = (
@@ -1104,15 +1105,14 @@ def execute_live_scan(
         else None
     )
 
-    # 수급/공매도잔고: 수급은 **KIS 단일 소스**(SH-8.12 배선 · RD-8.9 폴백 삭제)라 위에서 만든 공유
-    # quote client(P2-5 limiter 공유 — 새 클라이언트를 만들면 앱키 전역 rate-limit 이 프로세스 안에서
-    # 단편화된다)를 그대로 주입한다. 공매도 **잔고**는 KIS 대체재가 없어 KRX 전용으로 남는다.
-    supply_provider, short_provider = (
-        _build_krx_flow_providers(
-            settings, client=shared_quote
-        )
+    # 수급: **KIS 단일 소스**(SH-8.12 배선 · RD-8.9 폴백 삭제)라 위에서 만든 공유 quote client
+    # (P2-5 limiter 공유 — 새 클라이언트를 만들면 앱키 전역 rate-limit 이 프로세스 안에서 단편화
+    # 된다)를 그대로 주입한다. 공매도 **잔고**는 소스 자체가 없어 provider 를 만들지 않고 사유만
+    # 남긴다(``SHORT_INTEREST_SOURCE_UNAVAILABLE`` — 위 빌더 docstring).
+    supply_provider = (
+        _build_supply_flow_provider_or_none(settings, client=shared_quote)
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW) and market == "KR"
-        else (None, None)
+        else None
     )
 
     # SH-8.12 그룹 B: 장중 실시간 순위 seed(거래량·등락률 상위 30). 공유 quote client 재사용
@@ -1139,10 +1139,9 @@ def execute_live_scan(
     # U1: the enrichment providers assembled above, threaded as ONE bundle into both the capture
     # (run_scan_once) and on-demand (run_scan) calls below — instead of repeating the provider list
     # in each. as_run_scan_kwargs() expands to the exact *_provider kwargs they already accept (unset
-    # = None, identical to the prior explicit passing). KRX 인증 성공 시 supply/short도 이 번들로 주입한다.
+    # = None, identical to the prior explicit passing). 수급 provider 도 같은 번들로 주입한다(공매도 잔고는 소스 부재로 미주입).
     provider_kwargs = ScannerProviderBundle(
         supply=supply_provider,
-        short=short_provider,
         daily_history=provider,
         status=status_provider,
         news=news_provider,
@@ -1380,25 +1379,6 @@ def execute_live_scan(
                 "detail": (
                     "every 투자자 순매수 fetch failed on KIS inquire-investor (sole source) — "
                     "file has NO supply-flow tags despite being labeled scanned"
-                ),
-            },
-        )
-    # 공매도 **잔고** 축의 honesty back-stop. 수급과 같은 갭이었다(``DailySeriesProvider`` 가 flag 를
-    # 계산하는데 소비자가 없었다) — 같은 결함 클래스라 함께 닫는다. 잔고는 KIS 대체재가 없어 KRX
-    # 단일 소스이므로 KRX 가 죽으면 그대로 소실된다(수급처럼 살려줄 2차 소스가 없다 = 더 조용하다).
-    if short_provider is not None and getattr(
-        short_provider, "had_systemic_failure", False
-    ):
-        log.error(
-            "short_interest_systemic_failure",
-            extra={
-                "run_id": report.run_id,
-                "market": market,
-                "scan_profile": scan_profile,
-                "short_interest_failures": short_provider.failure_summary,
-                "detail": (
-                    "every 공매도 잔고 fetch failed (KRX MDC outage/scrape drift · 단일 소스라 "
-                    "폴백 없음) — file has NO short-interest tags despite being labeled scanned"
                 ),
             },
         )
