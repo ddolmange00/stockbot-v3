@@ -1945,7 +1945,20 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   env 노브 os.getenv 도달 불가+상한 없음[S3]·expires min·evicted 미반영·심볼 중복·낡은 주석) / S5-⑥(US: 오류 문자열 해시를
   fact_fingerprint 로 날조[S2]·무결성 실패까지 fallback[S2 정책: 무결성=fail-closed·전송/예산=fallback]·baseline 발행 오류 삼킴·
   fallback 픽 LLM actor 워치리스트 자동 등록[S3]) / S4후속(US 러너 active_by_book·entry_deny LLM_SELECTED 하드코딩). E2E 락
-  test_observe_shadow_wiring 은 da8ccc57 시점 red(워킹트리 수리분 = S3 커밋에 동반). S8 a/b quant-reviewer 진행: ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
+  test_observe_shadow_wiring 은 da8ccc57 시점 red(워킹트리 수리분 = S3 커밋에 동반). **S8 a/b quant-reviewer 완료**(200 passed·
+  probe 7종·실아카이브 대조): 기각 = 캘린더 "모름→휴장" 승격 없음·시총 as-of 정합(72% 0.1% 이내)·evidence 계약 위반 없음·부분
+  스윕 캐시 잔존 없음. accepted → **S8-e(purge 후 착수)**: [S1] KIS `FID_ORG_ADJ_PRC="0"` 은 repo SSOT(kis_daily_records.py:129)가
+  "수정주가"로 확정 — S8-a 가 "미확인"으로 재-미확인화했고 그 수정주가 행을 "미수정" 계약 per-date 캐시에 provenance 없이 씀
+  (두 writer 혼재 → 배당락·소규모 권리락이 조용히 틀린 수익률로 RS 채널 진입) → 스윕은 원주가("1")로 + 캐시 envelope 에 source/
+  coverage/membership_as_of(v2) · [S2] 라이브 러너에 `configure_daily_source` 미배선 → breadth·market_context 매 스캔 유실(purge
+  코더 편입) · [S2] `history()` 호출마다 date-map 재구축+전 날짜 write-through 1.7s(종목 300 = 170~500s·파일락 수만 회) →
+  스윕 1회로 한정 · [S2] 이미 봉인된 빈 캐시(실세션이면) 탐지·복구 경로 0 · [S2] write-through 실패 종목 목록 미영속+모집단
+  비대칭(REIT 46·신형우선주 79 가 스윕 선점 시 영구 소멸) · [S2] 잔차 모멘텀 지수 spine 이 아카이브 끝(9/1)인데 as_of 는
+  latest_completed(9/2) 로 보고 → spine 끝 날짜 각인·스테일 게이트 · [S2] breadth provenance NON_TRADING_DAY 도달 불가·소비자 0 ·
+  [S2] `_probe_daily_provider` fail-loud × `_with_retry` 3 × 러너 3 = 스윕 최대 9회 증폭(~24,500콜) → 스윕 실패 시 재시도 억제 ·
+  [S2] turnover=close×volume 상향 편향(중앙 +0.29%·임계 flip 5~8건·공식 ACC_TRDVAL/MKTCAP 을 5필드 캐시가 폐기) → 캐시 v2 에
+  공식값 보존 · S3 문서 드리프트 다수(live_providers 405/651·verdict_runner·archive_bar_source·worker 1985). S2-2("trade/ 안
+  authenticate_krx 잔존")는 a07e0c8d 시점 사실이나 HEAD 에선 S8-c 로 0건(lead grep 재확인): ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
   요구 모순 해소(`prepare_shadow_evaluations.py:155` — 후보 pin 봉 기준 as-of 정합으로 재정의) ②재시도
   루프 `retryable==0` 완료 오판(`runner.py:1129`) + 멱등 job 재제출 예외(`analyze_symbol_jobs.py:337`)
   ③**owner 정책 결정 필요**: LLM stance≠SELECTIVE → 진입 0 / US LLM 실패 → 결정론 baseline 까지 0.
